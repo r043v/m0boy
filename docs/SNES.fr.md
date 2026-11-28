@@ -245,6 +245,21 @@ transfert DMA ou unité HDMA (canal, adresse du bus A, registre du bus B,
 octets). Les accès du SA-1 à ses propres registres, à l'I-RAM et à la BW-RAM,
 et ceux du GSU à sa RAM, ne sont pas observés.
 
+La recherche de profil commune enchaîne ces parties et fusionne leurs
+couvertures (adresses, contextes, compteurs) :
+
+```sh
+python3 tools/profile/m0search.py run --system snes --harness build/bin/snes_host \
+    --rom cart.sfc -o output/snes-search --frames 1500 --sessions 4 --seed 7
+build/bin/m0recomp --system snes cart.sfc --target desktop -o projet --meta-precise \
+    --coverage output/snes-search/coverage.merged
+```
+
+La session `explore` est celle de `--explore` (trames × sessions), suivie de
+la session sans touches et des rejeux `--input` ; `--no-explore` les remplace
+par des scripts tirés au hasard. `compile.sh` et `play.sh`, liés aux
+firmwares de console, ne s'appliquent pas au SNES.
+
 Le balayage de la collection (`tools/snes_sweep.py`) enchaîne les deux pour
 chaque `.sfc`/`.smc` d'un répertoire : le harnais interpréteur joue les
 trames (le profil), le convertisseur repasse avec, et l'hôte du projet

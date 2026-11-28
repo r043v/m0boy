@@ -9,7 +9,8 @@ le coeur :
   - les coeurs à couverture (Game Boy, SG-1000, MSX, Game Gear, NES,
     Vectrex, Mega Drive, PC Engine) : une longue partie semée (--random
     GRAINE ; l'explorateur du harnais est retiré, deepeel explore) et
-    la couverture se écrit toute seule ;
+    la couverture se écrit toute seule ; le harnais SNES garde le sien
+    (--explore), deepeel n'ayant pas cette console ;
   - PICO-8 reçoit des scripts d'entrées générés ici, même politique que
     m0_explore : une direction tenue 8 à 63 trames, les boutons tenus ou
     tapotés, START de temps en temps, dans le dialecte d'entrées du
@@ -114,6 +115,16 @@ SYSTEMS = {
         names={"i": 1, "ii": 2, "select": 4, "run": 8,
                "up": 16, "right": 32, "down": 64, "left": 128},
         b1="i", b2="ii",
+    ),
+    "snes": dict(
+        explore=True, coverage=True, interp=["--interp"], rom_arg=False,
+        rom_optional=True, input="momentary-named",
+        # the host's own explorer (the whole pad, snapshots)
+        explore_args=lambda frames, seed: ["--explore", frames, "--random", seed],
+        names={"b": 1, "y": 2, "select": 4, "start": 8,
+               "up": 16, "down": 32, "left": 64, "right": 128,
+               "a": 256, "x": 512, "l": 1024, "r": 2048},
+        b1="b", b2="a",
     ),
     "pico8": dict(
         explore=False, coverage=False, interp=[], rom_arg=False,
@@ -255,7 +266,57 @@ def parse_coverage(path):
     return entries, single
 
 
+SNES_HEADER = "# m0boy SNES coverage"
+
+
+def is_snes_coverage(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.readline().startswith(SNES_HEADER)
+
+
+def parse_snes(path):
+    """« adresse contexte... compteur [d] » -> {adresse: [compteur, contextes,
+    dynamique]} ; un contexte fait dix chiffres hexadécimaux."""
+    entries = {}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            toks = line.split()
+            if not toks or toks[0].startswith("#"):
+                continue
+            e = entries.setdefault(toks[0], [0, set(), False])
+            for t in toks[1:]:
+                if t == "d":
+                    e[2] = True
+                elif len(t) == 10:
+                    e[1].add(t)
+                else:
+                    e[0] += int(t, 10)
+    return entries
+
+
+def coverage_keys(path):
+    return set(parse_snes(path) if is_snes_coverage(path) else parse_coverage(path)[0])
+
+
+def merge_snes(paths):
+    merged = {}
+    for p in paths:
+        for key, (count, contexts, dynamic) in parse_snes(p).items():
+            e = merged.setdefault(key, [0, set(), False])
+            e[0] += count
+            e[1] |= contexts
+            e[2] = e[2] or dynamic
+    return SNES_HEADER + ", merged\n" + "".join(
+        " ".join([k, *sorted(c), str(n)] + (["d"] if d else [])) + "\n"
+        for k, (n, c, d) in sorted(merged.items(), key=lambda kv: (-kv[1][0], kv[0])))
+
+
 def merge_coverage(paths):
+    snes = [is_snes_coverage(p) for p in paths]
+    if any(snes):
+        if not all(snes):
+            raise SystemExit("m0search : profils SNES et d'un autre cœur mêlés")
+        return merge_snes(paths)
     merged, single = {}, True
     for p in paths:
         entries, alone = parse_coverage(p)
@@ -282,7 +343,7 @@ def harness_argv(sys_, a, cov, input_path):
     argv = [a.harness]
     if getattr(a, "bios", None) and sys_.get("bios"):
         argv += ["--bios", a.bios]
-    if sys_["rom_arg"] and a.rom:
+    if (sys_["rom_arg"] or sys_.get("rom_optional")) and a.rom:
         argv += [a.rom]
     argv += sys_["interp"] if a.interp else []
     if input_path:
@@ -341,7 +402,10 @@ def cmd_run(a):
         if sys_["explore"] and name == "explore":
             # the coverage-guided explorer is retired (deepeel explores):
             # the explore session is a long seeded play
-            argv += ["--frames", str(frames), "--random", str(a.seed)]
+            if "explore_args" in sys_:
+                argv += sys_["explore_args"](str(frames), str(a.seed))
+            else:
+                argv += ["--frames", str(frames), "--random", str(a.seed)]
         else:
             argv += ["--frames", str(frames)]
         row = {"name": name, "argv": [str(x) for x in argv], "frames": frames}
@@ -350,7 +414,7 @@ def cmd_run(a):
             row["run_hash"] = h.group(1)
         if cov:
             covs.append(cov)
-            keys = set(parse_coverage(cov)[0])
+            keys = coverage_keys(cov)
             row["locations"] = len(keys)
             row["new"] = len(keys - union)
             union |= keys
