@@ -139,8 +139,8 @@ with tempfile.TemporaryDirectory() as tmp:
     run(host, '--frames', '2', '--interp', '--coverage', profile)
     contexts = {line.split()[0]: line.split()[1:] for line in profile.read_text().splitlines()
                 if not line.startswith('#')}
-    if '0100008080' not in contexts.get('808081', []):
-        raise AssertionError(f'coverage context of $80:8081: {contexts.get("808081")}')
+    if '0100008080' not in contexts.get('80808e', []):
+        raise AssertionError(f'coverage context of $80:808E: {contexts.get("80808e")}')
 
     # COP and BRK in the native mode take the native vectors in the recompiled
     # code as in the interpreter.  The data bank goes back to 0 first: the
