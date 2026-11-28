@@ -32,15 +32,16 @@ recompilateur.
   recompilés — l'émetteur pose le MDR du fetch à chaque instruction, si bien
   que les lectures en bus ouvert donnent la même valeur des deux chemins.
   Les vecteurs suivent le mode du processeur (BRK/COP/NMI/IRQ prennent la
-  table d'émulation $FFE4-$FFEE ou la native $FFF4-$FFFE), et les JMP
+  table native $FFE4-$FFEE ou celle d'émulation $FFF4-$FFFE), et les JMP
   indirects (abs), (abs,X) et [abs] lisent leur pointeur dans le banc
   programme K, jamais DBR.
 - **Unité de multiplication/division** ($4202-$4217) : WRMPYA (8×8 signé →
   produit $4216/7) et WRDIV (16/8 non signé → quotient $4214/5, reste dans
   $4216 ; division par zéro = $FFFF/$FF), les opérandes verrouillées à
   l'écriture comme sur la puce.
-  La SRAM de la cartouche ($6000-$7FFF, taille de l'en-tête) et le port WRAM
-  sont mappés. Les modes de cartouche : LoROM, HiROM et ExHiROM (l'en-tête
+  La SRAM de la cartouche (taille de l'en-tête : en HiROM $6000-$7FFF des
+  banques $20-$3F/$A0-$BF, en LoROM les banques $70-$7D/$F0-$FF) et le port
+  WRAM sont mappés. Les modes de cartouche : LoROM, HiROM et ExHiROM (l'en-tête
   à $40FFC0, checksum apparié et nibble de map 5 ; banques $C0-$FF au début
   du fichier, $00-$3F/$80-$BF à $400000) — l'ExHiROM n'a pas tourné sur une
   ROM réelle, la détection et les fenêtres sont celles de la référence.
@@ -60,8 +61,10 @@ recompilateur.
   principal et un sous-écran. Les lignes gardent les registres tels
   que le code les a laissés : une écriture pendant le HBlank d'une ligne
   atteint la suivante.
-- **APU** : le SPC700 interprété (les 256 opcodes, les timers à 8/64 kHz,
-  leurs sorties à source/(cible+1)), la RAM A de 64 Kio et l'amorce IPL
+- **APU** : le SPC700 interprété (les 256 opcodes avec leurs cycles, +2 par
+  branche prise ; les timers à 8/64 kHz, un compteur 8 bits comparé à la
+  cible, 0 valant 256, remis à zéro quand le bit de marche monte ; sorties
+  $FD-$FF sur quatre bits, effacées à la lecture), la RAM A de 64 Kio et l'amorce IPL
   simulée en C suivant le protocole réel de la ROM IPL (pas de ROM exécutée).
   Le DSP rend l'écho (le tampon dans la RAM A, le FIR à huit prises, le
   feedback, le EDL et les EVOL, les écritures coupées par ECEN), le bruit
@@ -74,17 +77,20 @@ recompilateur.
   haut non nul = blocs, nul = saut) ; chaque octet porte son compteur sur
   $2140, que le S-SMP renvoie en guise d'accusé ; un compteur signé en avance
   termine le transfert (port 1 nul = sauter à l'adresse, sinon bloc suivant,
-  compteur reparti à zéro). Les sorties des timers ($FD-$FF) répondaient
-  hors bornes (l'index $FF déborde du tableau de trois) — corrigé, les
-  empreintes run des sessions qui les lisent ont bougé, les audio_hash non.
+  compteur reparti à zéro). Le SMP n'exécute la RAM A qu'une fois ce
+  transfert terminé par le saut. Un pilote qui saute de nouveau dans la
+  fenêtre IPL ($FFC0, lue comme ROM tant que le bit 7 de $F1 est levé) y
+  retrouve le protocole : page zéro effacée, ports $AA/$BB, nouveau
+  transfert. Le S-CPU et le S-SMP se synchronisent à chaque accès aux ports
+  $2140-$217F, et à chaque tranche de trame.
   Le S-DSP rend huit voix BRR
   (filtres, bouclage, drapeaux de fin) avec ADSR ou GAIN, le pitch compteur
   et les volumes, dans un anneau que le harness et la fenêtre drainent à
   32000 Hz.
 - **Pad** : un contrôleur en lecture série ($4016) et automatique ($4218,
   temps approximé à trois lignes).
-- **DSP-1** : la cartouche qui déclare le coprocesseur (l'octet de map
-  d'en-tête, nibble haut $3 ou nibble bas 3 — $23, $30, $31) voit sa
+- **DSP-1** : la cartouche qui déclare le coprocesseur (octet chipset
+  $FFD6, $03-$06) voit sa
   fenêtre de registres répondre au protocole : LoROM banques
   $30-$3F/$B0-$BF dès $8000, HiROM banques $00-$0F/$80-$8F à $6000-$7FFF ;
   octet pair = DR (données), octet impair = SR (état). La machine
@@ -124,8 +130,9 @@ recompilateur.
   sans chemin spécial dans la PPU. Testé par `fx_test` (IWT, FROM, MULT,
   COLOR, PLOT à travers la fenêtre, le cache de pixels, STOP et son
   IRQ). Le mode précis sort des régions sur tout accès $3000-$34FF.
-  **Yoshi's Island (la ROM SuperFX de la collection locale) : écran
-  noir. Le CPU et le GSU suivent bsnes instruction par instruction ; la
+  **Yoshi's Island (la ROM SuperFX de la collection locale) : pas
+  d'écran titre. Dernière trace comparée, antérieure à la réécriture du
+  SPC700 : Le CPU et le GSU suivent bsnes instruction par instruction ; la
   divergence est au handshake APU ($2140-$2143) : la taille de bloc lue
   est 0x7e74 au lieu de 0x45. À tracer côté S-SMP/IPL**.
 - **SA-1** : le type d'en-tête $33/$34 attache une seconde puce 65816 —
@@ -159,17 +166,16 @@ recompilateur.
 
 Le délai de cinq échantillons du KON, les entrées EXTL/EXTR, le half du
 fixed color, les tables ADSR prises une à une (les formes et les périodes
-documentées sont celles du code) ; les modes PPU 5 et 6,
-l'EXBG du mode 7 ; le half sur l'addend fixe (le modèle halve toujours le
-second opérande, la quirk matérielle du fixed color n'est pas tranchée) ;
-la tranche où atterrit un DMA lancé en plein milieu d'une
-tranche (le total sur la trame est exact) ; le HTIME au-delà du dot 256
-(la comparaison tombe sur la frontière après le HDMA) ; le résultat exact
-du DIV en dépassement du SPC700 ; les jeux qui remettent le S-SMP à zéro
-en cours de jeu ; le temps de lecture automatique exact. Les jeux dont les
-régions recompilées s'étendent au-delà d'une frontière de ligne s'arrêtent
-à l'instruction suivante du mode rapide : le contrat native == interpréteur
-est celui du mode précis.
+documentées sont celles du code) ; les modes PPU 5 et 6, l'EXBG du mode 7 ;
+le half sur l'addend fixe (le modèle halve toujours le second opérande, la
+quirk matérielle du fixed color n'est pas tranchée) ; la tranche où atterrit
+un DMA lancé en plein milieu d'une tranche (le total sur la trame est
+exact) ; le HTIME au-delà du dot 256 (la comparaison tombe sur la frontière
+après le HDMA) ; la table de cycles du SPC700 et son DIV en dépassement
+n'ont pas été comparés à une machine ; le temps de lecture automatique
+exact. Les jeux dont les régions recompilées s'étendent au-delà d'une
+frontière de ligne s'arrêtent à l'instruction suivante du mode rapide : le
+contrat native == interpréteur est celui du mode précis.
 
 ## Le recompilateur 65C816 → C
 
@@ -225,37 +231,44 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   égalité tient en mode rapide, seul mode où ces instructions restent dans
   une région.
 - **Dr. Mario (Japan)** (LoROM rapide, 512 Kio, hors dépôt) démarre : écran
-  titre, menu d'options puis partie jouable avec l'input scripté de
-  `logs/dm_play.txt` (Start au titre, Start pour lancer). À 900 images le
-  projet `--meta-precise` imprime
-  `run_hash=e05f0049 image_hash=f2a41fc5 audio_hash=873178f5`, identiques à
-  son `--interp`, cycles compris. Le jeu sert son programme APU par le
-  protocole IPL et se sert de l'unité de multiplication/division — les deux
-  sont venues avec lui. Avec le profil du balayage (`tools/snes_sweep.py`,
-  300 images), le contrat tient aussi : `run_hash=535acb2e` des deux chemins,
-  5 399 instructions compilées (1 803 jouées).
+  titre, menu d'options puis partie avec un input scripté (Start au titre,
+  Start pour lancer). Sans input, à 900 images l'interpréteur imprime
+  `run_hash=c7e81ae8 image_hash=29f93ffe audio_hash=eeffbb39`
+  (cycles 46302568). Le jeu sert son programme APU par le protocole IPL et
+  se sert de l'unité de multiplication/division.
 - **Bucket** (homebrew, 256 Kio LoROM) démarre : après 120 images l'écran
   montre son fond pointillé animé (l'empreinte d'image change d'une image à
-  l'autre) et le seau — les sprites du bas — suit la croix ; sur le harnais,
-  le chemin natif imprime `run_hash=6be13877 image_hash=410285dd
-  audio_hash=59427325` à 120 images, identiques à son `--interp`. Bucket ne
-  boote pas le S-SMP (A-RAM vide, pas de poignée de main) : son silence est
-  le silence du jeu, pas un manque du cœur. Ces observations restent une
-  comparaison avec rien : aucun émulateur de référence n'a tourné ici.
-- Les cartouches de diagnostic locales (`output/snes/`, hors dépôt) : le
-  projet `--meta-precise` imprime le run_hash de son `--interp` sur les
-  trois, cycles compris — CPUADC `run_hash=6494f940 image_hash=a713d1ab`,
-  CPUMOV `run_hash=4bba5727 image_hash=53b0775f`, CPUMSC
-  `run_hash=0e00ccfe image_hash=4eaf47f3`, à 120 images.
-  Bucket et CPUMSC ont changé d'empreinte (CPUADC et CPUMOV non) le jour où
-  les vecteurs NMI/IRQ/BRK/COP ont été corrigés : les ternaires natif /
-  émulation étaient inversés, et ces deux ROMs ont des vecteurs différents
-  dans les deux modes (Bucket : NMI natif `$8091`, émulation `$8000` ;
-  CPUMSC : natif `$85FD`, émulation `$0000`). Les anciennes empreintes
-  venaient du mauvais vecteur ; natif = interp reste vérifié.
-  Yoshi : la SuperFX mappe `$40-$5F` en banques linéaires de 64 Kio, et la
-  poignée de main IPL décide « bloc ou saut » sur le port 1 (comme le vrai
-  IPL) ; le jeu avance au-delà de l'attente NMI. Pas encore d'écran titre.
+  l'autre) et le seau — les sprites du bas — suit la croix ;
+  `run_hash=5bed5e46 image_hash=410285dd audio_hash=59427325` à 120 images.
+  Bucket ne boote pas le S-SMP (A-RAM vide, pas de poignée de main) : son
+  silence est le silence du jeu, pas un manque du cœur.
+- Les cartouches de diagnostic locales (`output/snes/`, hors dépôt), à
+  120 images : CPUADC `run_hash=1139a06a image_hash=a713d1ab`, CPUMOV
+  `run_hash=fe885778 image_hash=53b0775f`, CPUMSC `run_hash=38a3d350
+  image_hash=4eaf47f3`.
+- **Yoshi's Island** à 300 images : `run_hash=15598cbb image_hash=06b24861
+  audio_hash=bd194555`. La SuperFX mappe `$40-$5F` en banques linéaires de
+  64 Kio ; le jeu dépasse l'attente NMI, sans écran titre.
+- **Illusion of Gaia (USA)** (HiROM, 2 Mio, hors dépôt) affiche l'écran
+  « Nintendo PRESENTS » puis **reste bloqué** autour de `$83:E088` : à 300,
+  900 et 1800 images l'image ne change plus (`image_hash=bbf77433`), alors
+  qu'un émulateur de référence (snes9x) montre à ces instants la suite de
+  l'introduction. Le projet `--meta-precise` (profil de 900 images) imprime
+  le résultat de son `--interp` à 8, 24, 64, 120, 300, 900, 1800 et 3600
+  images (`run_hash=adfcf674 audio_hash=3905f155` à 900).
+
+Ces empreintes remplacent les précédentes après trois changements : la NMI
+prend la main quelques cycles après l'entrée en VBlank (un jeu qui lit
+$4210 juste avant n'est plus interrompu au milieu), le cœur SPC700 a été
+réécrit, et les deux processeurs se synchronisent à chaque accès aux ports.
+Les images des six ROMs ci-dessus (hors Illusion of Gaia) sont inchangées.
+Hors la comparaison snes9x ci-dessus, ces observations ne sont comparées à
+rien.
+
+En mode natif, l'horloge du CPU est tenue à jour avant chaque accès à l'I/O
+d'une région recompilée, et `BRK`/`COP` prennent le vecteur du mode courant
+(le recompilateur les inversait : Illusion of Gaia, qui appelle son système
+par `COP`, divergeait de l'interpréteur).
 
 ## La cible PC
 

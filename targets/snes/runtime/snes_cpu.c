@@ -800,6 +800,7 @@ static int rom_at(const snes_cpu_t *c, uint32_t at, uint8_t *out) {
 void snes_run(snes_cpu_t *cpu, uint32_t until) {
     if (!snes_native) { snes_interp(cpu, until); return; }
     int32_t budget = (int32_t)(until - cpu->cycles);
+    cpu->until = until;
     while (budget > 0) {
         if (machine.cpu.halted) { /* STP: nothing but a reset wakes it */
             budget = 0;
@@ -841,6 +842,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
         /* one instruction: a budget of one cycle is spent by any of them */
         cpu->cycles = until - (uint32_t)budget;
         snes_interp(cpu, cpu->cycles + 1u);
+        cpu->until = until;
         budget = (int32_t)(until - cpu->cycles);
     }
     cpu->cycles = until - (uint32_t)budget;

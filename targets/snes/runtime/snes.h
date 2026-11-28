@@ -45,6 +45,7 @@ typedef struct {
     uint8_t e;       /* the emulation flag (not part of P) */
     uint16_t pc;
     uint32_t cycles;
+    uint32_t until;     /* the recompiled slice's end: until - budget is now */
     uint8_t mdr;     /* the open bus's last value */
     /* the bus */
     uint8_t *wram;   /* 128 KiB at $7E0000 */
@@ -85,6 +86,7 @@ typedef struct {
     uint8_t ipl_pending, ipl_fresh1; /* the byte-transfer handshaking */
     uint16_t ipl_addr;  /* $2142/3: the block's page or the entry point */
     uint8_t tick8k, tick64k;
+    uint8_t debt;       /* SPC cycles the last instruction ran past its slice */
     uint64_t acc, dsp_acc;
 } snes_smp_t;
 
@@ -250,6 +252,7 @@ typedef struct {
     uint8_t sa1_attached;  /* the header declared an SA-1 */
     uint8_t sa1_cpu_irq;   /* the SA-1's request on the S-CPU's IRQ line */
     uint32_t frames;
+    uint32_t apu_at;       /* the CPU cycle the S-SMP has been run to */
 } snes_t;
 
 /* rom must live as long as the machine; map is 0 LoROM, 1 HiROM,
@@ -308,6 +311,9 @@ uint64_t snes_ctx_key(const snes_cpu_t *cpu);
  * renders into the ring at 32000 Hz.  The IPL boot runs on the CPU's
  * writes through snes_smp_port_write. */
 void snes_apu_run(uint32_t cpu_cycles);
+/* run the S-SMP up to the CPU's present cycle: before every port access and
+ * at the slice boundaries */
+void snes_apu_sync(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
 /* drain n stereo samples the host (16-bit interleaved), for --wav and
  * audio_hash */

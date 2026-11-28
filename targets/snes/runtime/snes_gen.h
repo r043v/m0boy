@@ -55,6 +55,7 @@ extern int snes_native;
     machine.cpu.dbr = dbr_; machine.cpu.p = p_; machine.cpu.e = e_; \
 } while (0)
 
+#define SNES_NOW() (machine.cpu.cycles = machine.cpu.until - (uint32_t)budget)
 #define SNES_RD(at) snes_bus_read((uint32_t)(at))
 #define SNES_WR(at, v) snes_bus_write((uint32_t)(at), (v))
 

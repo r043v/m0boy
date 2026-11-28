@@ -132,3 +132,28 @@ with tempfile.TemporaryDirectory() as tmp:
     interp = run(stop_host, '--frames', '2', '--interp')
     if native != interp:
         raise AssertionError(f'STP native: {native}interpreter: {interp}')
+
+    # COP and BRK in the native mode take the native vectors in the recompiled
+    # code as in the interpreter.  The data bank goes back to 0 first: the
+    # generator entered the program with it, so the recompiled region runs.
+    soft_rom = bytearray(build_rom())
+    idle = 0x10 + program_bytes + len(_tail) - 2
+    soft_rom[idle:idle + 3] = bytes([0x4c, 0x00, 0x81])        # JMP $8100
+    soft_rom[0x100:0x10a] = bytes([0xa9, 0x00, 0x48, 0xab,    # LDA #0, PHA, PLB
+                                  0x02, 0x00, 0x00, 0x00,    # COP, BRK
+                                  0x80, 0xfe])
+    soft_rom[0x120:0x123] = bytes([0xe6, 0x30, 0x40])          # INC $30, RTI
+    soft_rom[0x128:0x12b] = bytes([0xe6, 0x31, 0x40])          # INC $31, RTI
+    soft_rom[0x7fe4:0x7fe8] = bytes([0x20, 0x81, 0x28, 0x81])  # native COP, BRK
+    image_path = root / 'soft.sfc'
+    image_path.write_bytes(soft_rom)
+    soft_project = root / 'soft-project'
+    run(sys.argv[1], '--system', 'snes', image_path, '--target', 'desktop',
+        '--output-prefix', 'soft', '-o', soft_project, '--meta-precise')
+    run('cmake', '-G', 'Ninja', '-S', soft_project / 'host', '-B', root / 'soft-build')
+    run('cmake', '--build', root / 'soft-build')
+    soft_host = root / 'soft-build' / 'soft_host'
+    native = run(soft_host, '--frames', '2')
+    interp = run(soft_host, '--frames', '2', '--interp')
+    if native != interp or 'pc=8108' not in native:
+        raise AssertionError(f'COP/BRK native: {native}interpreter: {interp}')

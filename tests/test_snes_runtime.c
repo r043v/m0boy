@@ -293,6 +293,57 @@ static void modes_test(void) {
 /* The APU: the boot handshake uploads a program and starts it, the
  * program keys a voice whose BRR block reaches the ring, the timers tick
  * at their documented rates. */
+/* the SPC700 itself: a program in A-RAM leaves its results in the direct page */
+static void spc_core_test(void) {
+    static const uint8_t program[] = {
+        0x60,                   /* CLRC */
+        0x8F, 0x5A, 0x20,       /* MOV $20,#$5A */
+        0xFA, 0x20, 0x21,       /* MOV $21,$20 */
+        0x98, 0x01, 0x21,       /* ADC $21,#1 */
+        0xCD, 0x02,             /* MOV X,#2 */
+        0xE8, 0x77,             /* MOV A,#$77 */
+        0xC7, 0x30,             /* MOV [$30+X],A */
+        0x8D, 0x00,             /* MOV Y,#0: sets Z */
+        0xF0, 0x03,             /* BEQ over the next store */
+        0x8F, 0xEE, 0x22,       /* MOV $22,#$EE */
+        0xCD, 0x45,             /* MOV X,#$45 */
+        0xE8, 0x34,             /* MOV A,#$34 */
+        0x8D, 0x12,             /* MOV Y,#$12 */
+        0x9E,                   /* DIV YA,X */
+        0xC4, 0x23,             /* MOV $23,A */
+        0xCB, 0x24,             /* MOV $24,Y */
+        0x01,                   /* TCALL 0 */
+        0x40,                   /* SETP */
+        0xCD, 0x10,             /* MOV X,#$10 */
+        0xAF,                   /* MOV (X)+,A: the direct page at $0100 */
+        0x20,                   /* CLRP */
+        0x8F, 0x01, 0xFA,       /* timer 0 target 1 */
+        0x8F, 0x01, 0xF1,       /* run it, RAM under the IPL region */
+        0xEB, 0xFD,             /* MOV Y,$FD */
+        0xF0, 0xFC,             /* BEQ: wait for a tick */
+        0x8F, 0x99, 0x26,       /* MOV $26,#$99 */
+        0xFF,                   /* STOP */
+    };
+    static const uint8_t handler[] = { 0x8F, 0x42, 0x25, 0x6F };
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
+    uint8_t *ram = machine.smp.ram;
+    memcpy(ram + 0x0200, program, sizeof program);
+    memcpy(ram + 0x0300, handler, sizeof handler);
+    ram[0x32] = 0x40; ram[0x33] = 0x03;
+    ram[0xFFDE] = 0x00; ram[0xFFDF] = 0x03;
+    machine.smp.control = 0; /* TCALL's vector comes from the RAM */
+    machine.smp.ipl_state = 3;
+    machine.smp.pc = 0x0200;
+    snes_apu_run(20000);
+    CHECK(machine.smp.halted == 2);
+    CHECK(ram[0x20] == 0x5A && ram[0x21] == 0x5B && ram[0x22] == 0);
+    CHECK(ram[0x340] == 0x77);
+    CHECK(ram[0x23] == 0x43 && ram[0x24] == 0x25);
+    CHECK(ram[0x25] == 0x42);
+    CHECK(ram[0x110] == 0x43);
+    CHECK(ram[0x26] == 0x99);
+}
+
 static void apu_test(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     /* the boot: the IPL's ready signature, the $CC command with the
@@ -901,6 +952,7 @@ int main(void) {
     object_limits_test();
     window_math_test();
     modes_test();
+    spc_core_test();
     apu_test();
     /* the SRAM window: mirrored through the $6000-$7FFF offsets of the
      * LoROM banks, open bus when nothing is declared */

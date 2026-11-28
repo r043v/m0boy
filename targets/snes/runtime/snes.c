@@ -39,6 +39,13 @@ static uint32_t rom_offset(const snes_cpu_t *c, uint32_t at) {
     return (uint32_t)(bank & 0x3F) * 0x8000u + (off & 0x7FFFu);
 }
 
+void snes_apu_sync(void) {
+    const uint32_t d = machine.cpu.cycles - machine.apu_at;
+    if ((int32_t)d <= 0) return;
+    snes_apu_run(d);
+    machine.apu_at = machine.cpu.cycles;
+}
+
 /* I/O page: PPU ports, DMA, the APU's comm ports, NMI and WRAM port.
  * Unimplemented devices return open bus. */
 static uint8_t io_read_raw(uint16_t at);
@@ -50,7 +57,10 @@ static uint8_t io_read_raw(uint16_t at) {
     snes_cpu_t *c = &machine.cpu;
     if (at >= 0x2100 && at <= 0x213f) return snes_ppu_read(at);
     if (at >= 0x4300 && at <= 0x437f) return machine.dma[(at >> 4) & 7][at & 15];
-    if (at >= 0x2140 && at <= 0x217f) return machine.smp.ports_out[at & 3];
+    if (at >= 0x2140 && at <= 0x217f) {
+        snes_apu_sync();
+        return machine.smp.ports_out[at & 3];
+    }
     switch (at) {
     case 0x4016: {
         unsigned bit;
@@ -100,7 +110,11 @@ static void io_write(uint16_t at, uint8_t v) {
     snes_cpu_t *c = &machine.cpu;
     if (at >= 0x2100 && at <= 0x213f) { snes_ppu_write(at, v); return; }
     if (at >= 0x4300 && at <= 0x437f) { machine.dma[(at >> 4) & 7][at & 15] = v; return; }
-    if (at >= 0x2140 && at <= 0x217f) { snes_smp_port_write(at & 3, v); return; }
+    if (at >= 0x2140 && at <= 0x217f) {
+        snes_apu_sync();
+        snes_smp_port_write(at & 3, v);
+        return;
+    }
     switch (at) {
     case 0x4016:
         if ((v & 1) || machine.joy_strobe) {
@@ -343,6 +357,7 @@ void snes_reset(void) {
     c->e = 1;
     c->cycles = 0;
     c->mdr = 0;
+    machine.apu_at = c->cycles;
     c->nmi_enable = 0;
     c->vblank_flag = 0;
     c->nmi_pending = 0;
@@ -356,6 +371,7 @@ void snes_reset(void) {
      * ready signature answers $AA/$BB on ports 0/1 */
     memset(&machine.smp, 0, offsetof(snes_smp_t, ram) + sizeof machine.smp.ram);
     machine.smp.sp = 0xEF;
+    machine.smp.control = 0x80; /* the IPL ROM is mapped out of reset */
     machine.smp.psw = 0x02;
     machine.smp.ports_out[0] = 0xAA;
     machine.smp.ports_out[1] = 0xBB;
@@ -409,7 +425,6 @@ static void irq_fire(void) {
  * they run in parallel on hardware. */
 void snes_frame(void) {
     const uint32_t start = machine.cpu.cycles;
-    uint32_t at_line = start;
     machine.frames++;
     machine.vblank = 0;
     machine.hblank = 0;
@@ -421,13 +436,23 @@ void snes_frame(void) {
         if (line == 225) {
             machine.vblank = 1;
             machine.cpu.vblank_flag = 1;
-            if (machine.cpu.nmi_enable) machine.cpu.nmi_pending = 1;
             if (machine.joy_auto_enable && !machine.joy_strobe) {
                 machine.joy_auto = machine.joypad;
                 machine.joy_shift = 0;
                 machine.joy_count = 16;
                 machine.joy_busy = 1;
             }
+        }
+        if (line == 225 && machine.cpu.nmi_enable) {
+            /* the NMI trails the flag: the instruction under way still
+             * completes, and a poll of $4210 in it reads the flag before
+             * the handler does (Illusion of Gaia waits that way).  Slices
+             * end between instructions here, so the lag walks over one to
+             * eight cycles with the frame count, standing in for the
+             * hardware's drifting phase: a poll loop cannot stay locked
+             * out of it */
+            snes_run(&machine.cpu, machine.cpu.cycles + 1u + (machine.frames & 7u));
+            if (machine.cpu.nmi_enable) machine.cpu.nmi_pending = 1;
         }
         if (line == 228) machine.joy_busy = 0;
         machine.hblank = 0; /* the visible part of every line: HBlank is over */
@@ -441,7 +466,6 @@ void snes_frame(void) {
         /* three quarters of the line's cycles before the HBlank flag, as
          * the visible part's share of the 1364 dots, rounded */
         const uint32_t visible = line_start + line_cy - line_cy / 4;
-        uint32_t at_slice = at_line;
         const int h_match = machine.h_irq_en && (!machine.v_irq_en || v_match);
         if (h_match && machine.htime < 256) {
             /* the H compare cuts the visible part at its own dot */
@@ -449,25 +473,22 @@ void snes_frame(void) {
                 (uint32_t)((uint64_t)machine.htime * line_cy / 1364) -
                 machine.dma_stolen;
             snes_run(&machine.cpu, h_at);
-            snes_apu_run(machine.cpu.cycles - at_slice);
+            snes_apu_sync();
             snes_fx_run(machine.cpu.cycles);
         if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles);
-            at_slice = machine.cpu.cycles;
             irq_fire();
         }
         snes_run(&machine.cpu, visible - machine.dma_stolen);
-        snes_apu_run(machine.cpu.cycles - at_slice);
+        snes_apu_sync();
         snes_fx_run(machine.cpu.cycles);
         if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles);
-        at_slice = machine.cpu.cycles;
         machine.hblank = 1;
         snes_hdma_line();
         if (h_match && machine.htime >= 256) irq_fire();
         snes_run(&machine.cpu, line_start + line_cy - machine.dma_stolen);
-        snes_apu_run(machine.cpu.cycles - at_slice);
+        snes_apu_sync();
         snes_fx_run(machine.cpu.cycles);
         if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles);
-        at_line = machine.cpu.cycles;
     }
     machine.hblank = 0;
 }

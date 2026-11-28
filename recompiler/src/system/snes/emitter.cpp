@@ -974,6 +974,9 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     const unsigned fetched = op == Op::brk || op == Op::cop || in.len == 1
                                  ? in.code : in.o[in.len - 2];
     o << "    machine.cpu.mdr = " << hex(fetched, 2) << ";\n";
+    /* a register access syncs the APU and the coprocessors on the cycle the
+     * instruction starts at, as the interpreter publishes it */
+    if (may_io(in)) o << "    SNES_NOW();\n";
     auto store = [&](const std::string& value) {
         std::string pre2;
         const std::string at = ea(in, pre2);
@@ -1314,7 +1317,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             return;
         }
         if (op == Op::brk || op == Op::cop) {
-            const unsigned vector = op == Op::brk ? (ef ? 0xFFE6 : 0xFFF6) : (ef ? 0xFFE4 : 0xFFF4);
+            const unsigned vector = op == Op::brk ? (ef ? 0xFFFE : 0xFFE6) : (ef ? 0xFFF4 : 0xFFE4);
             o << "    { pc_ = (uint16_t)(" << hex(unsigned(in.addr & 0xFFFF) + 2) << "u);"
               << " if (!e_) SNES_PUSH(k_); SNES_PUSH16(pc_); SNES_PUSH((uint8_t)(e_ ? (p_ | 0x30u) : p_));"
               << " p_ |= SNES_P_I; p_ &= (uint8_t)~SNES_P_D;"
