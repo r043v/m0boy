@@ -72,6 +72,19 @@ def test_merge():
         check(merged == "00 1234 3 15\n01 0040 3 4\n", "Game Boy v1 : %r" % merged)
 
 
+def test_merge_snes():
+    with tempfile.TemporaryDirectory() as tmp:
+        head = m0search.SNES_HEADER + ": ...\n"
+        # une adresse et ses contextes tout en chiffres : pas un profil Game Boy
+        a = write(Path(tmp) / "a.cov", head + "808010 0100008080 0100008180 49\n80808e 0100008080 1 d\n")
+        b = write(Path(tmp) / "b.cov", head + "808010 0100008280 1\n")
+        merged = m0search.merge_coverage([a, b])
+        check(merged == m0search.SNES_HEADER + ", merged\n"
+              "808010 0100008080 0100008180 0100008280 50\n80808e 0100008080 1 d\n",
+              "SNES : adresses et contextes unis : %r" % merged)
+        check(m0search.coverage_keys(a) == {"808010", "80808e"}, "SNES : les adresses comptées")
+
+
 def test_random_and_dialects():
     md = m0search.SYSTEMS["megadrive"]
     ev1 = m0search.random_events(3, 2000, md)
@@ -178,6 +191,7 @@ def test_run_and_merge():
 
 def main():
     test_merge()
+    test_merge_snes()
     test_random_and_dialects()
     test_run_and_merge()
     print("profile_search: OK")
