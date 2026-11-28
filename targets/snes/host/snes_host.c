@@ -5,12 +5,16 @@
  * a precise project must match.  --coverage writes the interpreter's
  * executions per address, the contexts (K, DBR, the direct page, the M/X/E
  * flags) they ran under, and the addresses a dynamic transfer (RTS, RTL,
- * RTI, a jump through a pointer, an interrupt) landed on. */
+ * RTI, a jump through a pointer, an interrupt) landed on.  --explore FRAMES
+ * --random SEED (needs --coverage) plays the cartridge with the shared
+ * explorer (m0_explore.h): segments from the start or from a snapshot of the
+ * machine that reached code never seen. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "pc_input.h"
+#include "m0_explore_host.h"
 
 #include "../runtime/snes.h"
 #include "../runtime/snes_header.h"
@@ -41,6 +45,7 @@ typedef struct {
     uint8_t dyn;
 } cov_ent;
 static cov_ent *cov;
+static uint32_t locations; /* addresses and contexts played: the explorer's novelty */
 
 static cov_ent *cov_at(uint32_t pc) {
     if (!cov) cov = calloc(COV_SLOTS, sizeof *cov);
@@ -59,7 +64,10 @@ void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx) {
     if (e->hits < 0xFFFFFFFFu) e->hits++;
     for (uint8_t i = 0; i < e->ctx_n; i++)
         if (e->ctx[i] == ctx) return;
-    if (e->ctx_n < SNES_CTX_MAX) e->ctx[e->ctx_n++] = ctx;
+    if (e->ctx_n < SNES_CTX_MAX) {
+        e->ctx[e->ctx_n++] = ctx;
+        locations++;
+    }
 }
 void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24) {
     if (cpu == &machine.cpu) cov_at(pc24 & 0xFFFFFFu)->dyn = 1;
@@ -97,6 +105,66 @@ static uint32_t header_sram(const uint8_t *rom, uint32_t bytes, int map) {
     if (at >= bytes) return 0;
     return rom[at] < 4 ? table[rom[at]] : 0;
 }
+/* the DSP's ring drained once per frame: the samples the S-DSP rendered,
+ * 32000 Hz stereo, for --wav and the audio_hash */
+static int16_t *audio;
+static size_t audio_n, audio_cap;
+static void run_frame(uint16_t report) {
+    snes_set_joypad(report);
+    snes_frame();
+    const unsigned fill = (unsigned)((machine.dsp.ring_w - machine.dsp.ring_r) & 8191);
+    if (audio_n + fill > audio_cap) {
+        audio_cap = (audio_n + fill + 8192u) * 2u;
+        audio = realloc(audio, audio_cap * sizeof *audio);
+        if (!audio) { fprintf(stderr, "cannot keep the audio\n"); exit(2); }
+    }
+    for (unsigned i = 0; i < fill; i++) {
+        audio[audio_n++] = machine.dsp.ring[machine.dsp.ring_r];
+        machine.dsp.ring_r = (machine.dsp.ring_r + 1) & 8191;
+    }
+}
+
+/* --explore: the whole machine is one struct (its pointers, into the ROM,
+ * hold for the run), so a snapshot is the struct itself */
+static m0xh_t xh;
+static void snapshot_save(void *ctx, void *state) {
+    (void)ctx;
+    memcpy(state, &machine, sizeof machine);
+}
+static void snapshot_load(void *ctx, const void *state) {
+    (void)ctx;
+    memcpy(&machine, state, sizeof machine);
+}
+/* the explorer's two buttons stand for another pair of the pad's from one
+ * segment to the next, so the face and shoulder buttons and Select all play */
+static unsigned explore_keys(unsigned k) {
+    static const uint16_t pairs[8][2] = {
+        { 0x8000, 0x4000 }, { 0x0080, 0x0040 }, { 0x8000, 0x0080 }, { 0x0020, 0x0010 },
+        { 0x8000, 0x4000 }, { 0x0080, 0x0040 }, { 0x2000, 0x4000 }, { 0x8000, 0x0080 },
+    }; /* B Y, A X, B A, L R, Select Y */
+    const uint16_t *pair = pairs[xh.x.segments & 7u];
+    unsigned report = 0;
+    if (k & M0X_UP) report |= 0x0800;
+    if (k & M0X_DOWN) report |= 0x0400;
+    if (k & M0X_LEFT) report |= 0x0200;
+    if (k & M0X_RIGHT) report |= 0x0100;
+    if (k & M0X_START) report |= 0x1000;
+    if (k & M0X_B1) report |= pair[0];
+    if (k & M0X_B2) report |= pair[1];
+    return report;
+}
+static uint32_t explore_locations(void) { return locations; }
+static void explore_play(unsigned count) {
+    (void)count;
+    while (!xh.stop) {
+        const unsigned report = m0xh_keys(&xh, explore_keys);
+        if (xh.stop) break;
+        run_frame((uint16_t)report);
+        audio_n = 0; /* restored snapshots: no single sound track to keep */
+        m0xh_seen(&xh, locations);
+    }
+}
+
 int main(int argc, char **argv) {
     const char *rom_path = 0, *input_path = 0, *coverage = 0, *capture = 0, *wav_path = 0;
     unsigned frames = 60;
@@ -111,7 +179,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ppu")) dump_ppu = 1;
         else if (!strcmp(argv[i], "--vram") && i + 1 < argc) vram_out = argv[++i];
         else if (!strcmp(argv[i], "--wram") && i + 1 < argc) wram_dump = (unsigned)strtoul(argv[++i], 0, 16);
+        else if (m0xh_arg(&xh, argc, argv, &i)) { /* --explore, --random */ }
         else rom_path = argv[i];
+    }
+    if (xh.total && !coverage) {
+        fprintf(stderr, "--explore needs --coverage: the explorer's novelty is the trace's addresses\n");
+        return 2;
     }
 #ifdef SNES_NATIVE
     /* the profile counts the interpreter's steps: every instruction then */
@@ -129,7 +202,7 @@ int main(int argc, char **argv) {
         hirom = SNES_MAP;
         sram_bytes = SNES_SRAM_BYTES;
 #else
-        fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--coverage f] [--interp]\n");
+        fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--coverage f] [--explore frames --random seed] [--interp]\n");
         return 2;
 #endif
     } else {
@@ -157,24 +230,19 @@ int main(int argc, char **argv) {
     };
     pc_input_t script = {0};
     if (input_path && !pc_input_load(&script, input_path, names, 12)) return 2;
-    /* the DSP's ring drained once per frame: the samples the S-DSP
-     * rendered, 32000 Hz stereo, for --wav and the audio_hash */
-    int16_t *audio = 0;
-    size_t audio_n = 0, audio_cap = 0;
-    for (unsigned f = 0; f < frames; f++) {
-        unsigned keys = pc_input_keys(&script, f);
-        uint16_t report = 0;
-        for (unsigned i = 0; i < 12; i++) if (keys & (1u << i)) report |= (uint16_t)(0x8000u >> i);
-        snes_set_joypad(report);
-        snes_frame();
-        const unsigned fill = (unsigned)((machine.dsp.ring_w - machine.dsp.ring_r) & 8191);
-        if (audio_n + fill > audio_cap) {
-            audio_cap = (audio_n + fill + 8192u) & ~(size_t)8191u;
-            audio = realloc(audio, audio_cap * sizeof *audio);
+    if (xh.total) {
+        const m0x_machine_t m = {0, sizeof(snes_t), snapshot_save, snapshot_load, 0};
+        if (!m0xh_run(&xh, &m, explore_locations, explore_play, 0)) {
+            fprintf(stderr, "explore: no memory for the first snapshot\n");
+            return 2;
         }
-        for (unsigned i = 0; i < fill; i++) {
-            audio[audio_n++] = machine.dsp.ring[machine.dsp.ring_r];
-            machine.dsp.ring_r = (machine.dsp.ring_r + 1) & 8191;
+        machine.frames = xh.x.frames; /* the snapshots rewound it */
+    } else {
+        for (unsigned f = 0; f < frames; f++) {
+            unsigned keys = pc_input_keys(&script, f);
+            uint16_t report = 0;
+            for (unsigned i = 0; i < 12; i++) if (keys & (1u << i)) report |= (uint16_t)(0x8000u >> i);
+            run_frame(report);
         }
     }
     pc_input_free(&script);

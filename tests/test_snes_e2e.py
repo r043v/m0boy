@@ -142,6 +142,15 @@ with tempfile.TemporaryDirectory() as tmp:
     if '0100008080' not in contexts.get('80808e', []):
         raise AssertionError(f'coverage context of $80:808E: {contexts.get("80808e")}')
 
+    # The explorer plays the card in the generated host: same seed, same
+    # profile, with the tail's addresses in it.
+    explored = []
+    for name in ('explore-a.txt', 'explore-b.txt'):
+        run(host, '--explore', '600', '--random', '3', '--coverage', root / name)
+        explored.append((root / name).read_text())
+    if explored[0] != explored[1] or '\n80808e ' not in explored[0]:
+        raise AssertionError('exploration is not reproducible or missed the program')
+
     # COP and BRK in the native mode take the native vectors in the recompiled
     # code as in the interpreter.  The data bank goes back to 0 first: the
     # generator entered the program with it, so the recompiled region runs.

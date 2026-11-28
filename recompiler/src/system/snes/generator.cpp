@@ -246,6 +246,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                       "#ifdef SNES_EMBEDDED", "#include \"../src/snes_config.h\"\n#ifdef SNES_EMBEDDED"));
         copy_template(tpl / "host" / "snes_hash.h", o.output / "host" / "snes_hash.h");
         copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / "pc_input.h", o.output / "host" / "pc_input.h");
+        for (const char* name : { "m0_explore.h", "m0_explore_host.h" })
+            copy_template(o.meta_templates.parent_path() / "common" / "host" / name, o.output / "host" / name);
         const std::string sources =
             "${SRC}/snes.c ${SRC}/snes_cpu.c ${SRC}/snes_ppu.c ${SRC}/snes_smp.c ${SRC}/snes_dsp.c"
             " ${SRC}/snes_dsp1.c ${SRC}/snes_fx.c ${SRC}/snes_sa1.c" + std::string(ext_rom ? "" : " ${SRC}/snes_cart.c") + std::string(native ? " ${SRC}/snes_gen.c" : "");

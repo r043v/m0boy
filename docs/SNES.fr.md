@@ -205,6 +205,17 @@ pas) et chaque contexte est lu dans les registres au moment de
 l'instruction. Les profils produits avant cette lecture portaient le
 contexte du début de la tranche : à régénérer.
 
+Sans joueur ni script, `--explore TRAMES --random GRAINE` (avec
+`--coverage`) fait jouer la cartouche à l'explorateur commun
+(`targets/common/host/m0_explore.h`) : des segments de 8 à 40 s repartant du
+début ou d'une copie de la machine prise là où du code inédit a été atteint ;
+les deux boutons de l'explorateur changent de paire à chaque segment (B/Y,
+A/X, B/A, L/R, Select/Y). L'exploration tourne sur l'interpréteur, sans son
+conservé. Observations à 30 000 trames, graine 1, contre 3 000 trames sans
+entrée (adresses couvertes) : Dr. Mario 4 787 contre 1 354, Yoshi's Island
+5 108 contre 1 880, Bucket 4 240 contre 3 892, Illusion of Gaia 3 572 contre
+3 556 (le jeu reste bloqué).
+
 Le balayage de la collection (`tools/snes_sweep.py`) enchaîne les deux pour
 chaque `.sfc`/`.smc` d'un répertoire : le harnais interpréteur joue les
 trames (le profil), le convertisseur repasse avec, et l'hôte du projet

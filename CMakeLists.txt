@@ -75,7 +75,7 @@ target_include_directories(ngp_host PRIVATE targets/ngp/runtime targets/sg1000/r
 add_executable(snes_host targets/snes/host/snes_host.c targets/snes/runtime/snes.c
     targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c)
 target_compile_definitions(snes_host PRIVATE SNES_TRACE=1)
-target_include_directories(snes_host PRIVATE targets/consoles/pc)
+target_include_directories(snes_host PRIVATE targets/consoles/pc targets/common/host)
 # Card cache and flash residency simulated on host ROM traces (tools/profile).
 add_executable(m0romsim tools/profile/m0romsim.cpp)
 target_link_libraries(m0romsim PRIVATE m0boy_rom_storage)
