@@ -224,6 +224,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             emit.hirom = map == 1;
             emit.exhirom = map == 2;
             emit.precise = o.precise;
+            emit.sweep = o.sweep;
             emit.superfx = fx != 0;
             emit.sa1 = sa1 != 0;
             emit.dsp1 = dsp1 != 0;
@@ -235,6 +236,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             stats.covered = es.covered;
             stats.regions = es.regions;
             stats.entries = es.entries;
+            stats.swept = es.swept;
         }
 
         /* the harness sits next to src/ in a generated project, not next to

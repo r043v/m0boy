@@ -203,6 +203,7 @@ void print_usage(const char* program) {
     std::cout << "  --meta-sync-cycles <n>  SG-1000/GG/SMS: also poll once n T-states ran since the last poll (default 40, 0: loop heads only)\n";
     std::cout << "  --nes-interp          NES, Vectrex: no recompiled code, the interpreter only (alias --interp)\n";
     std::cout << "  --pce-sweep           PC Engine: the card swept for JSR/JMP targets the reachability walk cannot prove (pairs with --meta-code-budget)\n";
+    std::cout << "  --snes-sweep          SNES: the cartridge swept for JSR/JMP/JSL/JML targets (pairs with --meta-code-budget)\n";
     std::cout << "  --nes-sweep           NES: the PRG swept the same way (pairs with --meta-code-budget)\n";
     std::cout << "  --frame-hz <n>        NES: the build's display rate (60 default; the option menu switches 50/60 at run time)\n";
     std::cout << "  --vectrex-sweep       Vectrex: the cartridge swept for JSR/JMP extended targets\n";
@@ -2165,6 +2166,7 @@ int m0recomp_main(int argc, char* argv[]) {
     unsigned nes_frame_hz = 0;
     bool pce_sweep = false;
     bool nes_sweep = false;
+    bool snes_sweep = false;
     bool vectrex_sweep = false;
     bool megadrive_sweep = false;
     bool megadrive_rom_external = false;
@@ -2373,6 +2375,8 @@ int m0recomp_main(int argc, char* argv[]) {
                 std::cerr << "Error: --frame-hz needs a rate of 25 to 120\n";
                 return 1;
             }
+        } else if (arg == "--snes-sweep") {
+            snes_sweep = true;
         } else if (arg == "--nes-sweep") {
             nes_sweep = true;
         } else if (arg == "--vectrex-sweep") {
@@ -3043,7 +3047,7 @@ int m0recomp_main(int argc, char* argv[]) {
             !symbol_file_path.empty() || !annotation_file_path.empty() ||
             specific_bank > 0 || !manual_entry_points.empty() || !trace_file_path.empty()) {
             std::cerr << "Error: unsupported SNES option; use --target, --coverage, --meta-precise, "
-                         "--nes-interp, --meta-code-budget and --meta-bytes-per-instruction\n";
+                         "--nes-interp, --snes-sweep, --meta-code-budget and --meta-bytes-per-instruction\n";
             return 1;
         }
         m0boy::snes::GenerateOptions options;
@@ -3061,6 +3065,7 @@ int m0recomp_main(int argc, char* argv[]) {
         options.interpret = nes_interp;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
+        options.sweep = snes_sweep;
         std::string error;
         m0boy::snes::GenerateStats stats;
         if (!m0boy::snes::generate(rom_path, options, stats, error)) {
@@ -3071,7 +3076,8 @@ int m0recomp_main(int argc, char* argv[]) {
         if (nes_interp)
             std::cout << "  mode:               interpreter only (--nes-interp)\n";
         else
-            std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played)\n"
+            std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played"
+                      << (snes_sweep ? ", " + std::to_string(stats.swept) + " swept" : std::string()) << ")\n"
                       << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
                       << (meta_precise ? "  mode:               precise (budget checked after every instruction)\n" : "");
         return 0;

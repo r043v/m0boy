@@ -20,11 +20,12 @@ struct GenerateOptions {
     bool precise = false;         /* --meta-precise: the slice ends on the interpreter's instruction */
     bool interpret = false;       /* --nes-interp: no recompiled code, the interpreter only */
     size_t code_budget_bytes = 0; /* the recompiled code's flash budget (0: all of it) */
+    bool sweep = false;           /* --snes-sweep */
     unsigned bytes_per_instruction = 0; /* the budget's cost estimate, default 24 */
 };
 
 struct GenerateStats {
-    size_t compiled = 0, covered = 0, regions = 0, entries = 0;
+    size_t compiled = 0, covered = 0, regions = 0, entries = 0, swept = 0;
 };
 
 bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,

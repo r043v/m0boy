@@ -173,6 +173,32 @@ with tempfile.TemporaryDirectory() as tmp:
     if not header.startswith(b'm0boy.romtrace.v2 32768 ') or frames != 2 or not {0, 1} <= kinds:
         raise AssertionError(f'ROM trace: {header} {frames} frames, token types {kinds}')
 
+    # --snes-sweep: a JSR the walk never reaches seeds its target under the
+    # bank's contexts, and a code budget cuts the instances beyond it.
+    swept_rom = bytearray(build_rom())
+    swept_rom[0x1000:0x1003] = bytes([0x20, 0x00, 0x91])      # JSR $9100
+    swept_rom[0x1100:0x1103] = bytes([0xa9, 0x01, 0x60])      # LDA #1, RTS
+    swept_image = root / 'swept.sfc'
+    swept_image.write_bytes(swept_rom)
+    for name, extra in (('plain', []), ('swept', ['--snes-sweep']),
+                        ('cut', ['--snes-sweep', '--meta-code-budget', '240'])):
+        out = root / f'{name}-project'
+        report = run(sys.argv[1], '--system', 'snes', swept_image, '--target', 'desktop',
+                     '--output-prefix', name, '-o', out, '--meta-precise', *extra)
+        generated = (out / 'src' / 'snes_gen.c').read_text().lower()
+        if ('0x809100' in generated) != (name == 'swept'):
+            raise AssertionError(f'{name}: sweep target in the code: {report}')
+        if name == 'cut' and '  instructions:       10 compiled' not in report:
+            raise AssertionError(f'code budget: {report}')
+        if name == 'swept':
+            run('cmake', '-G', 'Ninja', '-S', out / 'host', '-B', root / 'swept-build')
+            run('cmake', '--build', root / 'swept-build')
+            swept_host = root / 'swept-build' / 'swept_host'
+            native = run(swept_host, '--frames', '2')
+            plain = run(swept_host, '--frames', '2', '--interp')
+            if native != plain:
+                raise AssertionError(f'swept native: {native}interpreter: {plain}')
+
     # COP and BRK in the native mode take the native vectors in the recompiled
     # code as in the interpreter.  The data bank goes back to 0 first: the
     # generator entered the program with it, so the recompiled region runs.
