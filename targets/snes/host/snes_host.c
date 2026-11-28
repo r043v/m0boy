@@ -13,6 +13,7 @@
 #include "pc_input.h"
 
 #include "../runtime/snes.h"
+#include "../runtime/snes_header.h"
 #include "snes_hash.h"
 #ifdef SNES_EMBEDDED
 #include "snes_config.h"
@@ -93,27 +94,6 @@ static uint32_t header_sram(const uint8_t *rom, uint32_t bytes, int map) {
     if (at >= bytes) return 0;
     return rom[at] < 4 ? table[rom[at]] : 0;
 }
-/* the header's DSP-1 mark: the map byte's high nibble $3 (LoROM/HiROM +
- * DSP-1) or a low nibble of 3 (LoROM + SRAM + DSP-1, $23) */
-static int header_dsp1(const uint8_t *rom, uint32_t bytes, int map) {
-    const size_t at = (size_t)(map == 0 ? 0x7FC0u : (map == 1 ? 0xFFC0u : 0x40FFC0u)) + 0x15;
-    if (at + 1 > bytes) return 0;
-    const unsigned map_byte = rom[at];
-    return ((map_byte & 0xF0) == 0x30 || (map_byte & 0x0F) == 3) ? 1 : 0;
-}
-/* the header's SuperFX mark: type $15, or the map byte $13/$14 */
-static int header_fx(const uint8_t *rom, uint32_t bytes, int map) {
-    const size_t at = (size_t)(map == 0 ? 0x7FC0u : (map == 1 ? 0xFFC0u : 0x40FFC0u)) + 0x16;
-    if (at + 1 > bytes) return 0;
-    const unsigned map_byte = rom[at];
-    return map_byte == 0x15 || rom[at - 1] == 0x13 || rom[at - 1] == 0x14 ? 1 : 0;
-}
-static int header_sa1(const uint8_t *rom, uint32_t bytes, int map) {
-    (void)bytes; (void)map;
-    const uint8_t type = rom[0x16];
-    return type == 0x33 || type == 0x34;
-}
-
 int main(int argc, char **argv) {
     const char *rom_path = 0, *input_path = 0, *coverage = 0, *capture = 0, *wav_path = 0;
     unsigned frames = 60;
@@ -167,8 +147,8 @@ int main(int argc, char **argv) {
         sram_bytes = header_sram(rom, rom_bytes, hirom);
     }
 
-    snes_init(rom, rom_bytes, hirom, sram_bytes, header_dsp1(rom, rom_bytes, hirom),
-              header_sa1(rom, rom_bytes, hirom), header_fx(rom, rom_bytes, hirom));
+    snes_init(rom, rom_bytes, hirom, sram_bytes, snes_header_dsp1(rom, rom_bytes, hirom),
+              snes_header_sa1(rom, rom_bytes, hirom), snes_header_fx(rom, rom_bytes, hirom));
     static const char *const names[12] = {
         "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r"
     };

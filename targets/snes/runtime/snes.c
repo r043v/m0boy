@@ -157,8 +157,16 @@ static void io_write(uint16_t at, uint8_t v) {
 static int sram_window(snes_cpu_t *c, uint32_t at) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     if (off < 0x6000 || off >= 0x8000) return 0;
-    if (bank <= 0x3F) return !(c->hirom || c->exhirom) || (bank & 0x3F) >= 0x20;
-    return bank >= 0x80 && bank <= 0xBF && !(c->hirom || c->exhirom);
+    if (!(bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 0;
+    return !(c->hirom || c->exhirom) || (bank & 0x3F) >= 0x20;
+}
+
+/* LoROM cartridges put the SRAM at banks $70-$7D/$F0-$FF, offsets
+ * $0000-$7FFF (the SuperFX has its own RAM there) */
+static int sram_bank_window(snes_cpu_t *c, uint32_t at) {
+    const unsigned bank = at >> 16;
+    if (c->hirom || c->exhirom || (at & 0x8000u)) return 0;
+    return (bank >= 0x70 && bank <= 0x7D) || bank >= 0xF0;
 }
 
 /* the DSP-1's register window: LoROM banks $30-$3F/$B0-$BF from $8000,
@@ -232,6 +240,8 @@ uint8_t snes_bus_read(uint32_t at) {
         v = (off & 1) ? snes_dsp1_sr_read() : snes_dsp1_dr_read();
     } else if (machine.sram_bytes && sram_window(c, at)) {
         v = machine.sram[(off - 0x6000u) & (machine.sram_bytes - 1)];
+    } else if (machine.sram_bytes && sram_bank_window(c, at)) {
+        v = machine.sram[off & (machine.sram_bytes - 1)];
     } else if ((bank >= 0x40 && bank <= 0x7D) || bank >= 0xC0) {
         /* LoROM: those banks mirror $00-$3D (the offset maths already
          * masks); HiROM/ExHiROM: $C0-$FF is the ROM's start, the mirrors
@@ -286,6 +296,9 @@ void snes_bus_write(uint32_t at, uint8_t v) {
     } else if (machine.sram_bytes && sram_window(c, at)) {
         machine.sram[(off - 0x6000u) & (machine.sram_bytes - 1)] = v;
         machine.sram_dirty = 1;
+    } else if (machine.sram_bytes && sram_bank_window(c, at)) {
+        machine.sram[off & (machine.sram_bytes - 1)] = v;
+        machine.sram_dirty = 1;
     }
     /* cartridge writes: nothing (the games' registers live in the I/O page) */
 }
@@ -300,7 +313,7 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
     c->hirom = map == 1;
     c->exhirom = map == 2;
     {   /* the destination code: the games test $213F's NTSC/PAL bit against it */
-        const uint32_t at = map ? 0xFFD9u : 0x7FD9u;
+        const uint32_t at = map == 2 ? 0x40FFD9u : (map ? 0xFFD9u : 0x7FD9u);
         const unsigned dest = at < rom_bytes ? rom[at] : 1;
         machine.pal = (uint8_t)((dest >= 2 && dest <= 0x0C) || dest == 0x11);
     }

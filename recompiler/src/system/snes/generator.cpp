@@ -4,6 +4,7 @@
 #include "m0boy/rom_external.h"
 #include "m0boy/snes_generator.h"
 #include "m0boy/snes_emitter.h"
+#include "../../../../targets/snes/runtime/snes_header.h"
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -165,14 +166,10 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         const size_t head_at = map == 0 ? 0x7FC0 : (map == 1 ? 0xFFC0 : 0x40FFC0);
         const uint8_t ram_byte = head_at + 0x18 < image_bytes ? rom[head_at + 0x18] : 0;
         const uint32_t sram_bytes = ram_byte < 4 ? ram_table[ram_byte] : 0;
-        /* the header's DSP-1 mark: the map byte's high nibble $3 or a low
-         * nibble of 3 (LoROM + SRAM + DSP-1, $23) */
-        const unsigned map_byte = head_at + 0x16 <= image_bytes ? rom[head_at + 0x15] : 0;
-        const int dsp1 = ((map_byte & 0xF0) == 0x30 || (map_byte & 0x0F) == 3) ? 1 : 0;
-        /* the header's SuperFX mark: type $15, or the map byte $13/$14 */
-        const unsigned type_byte = head_at + 0x17 <= image_bytes ? rom[head_at + 0x16] : 0;
-        const int fx = type_byte == 0x15 || map_byte == 0x13 || map_byte == 0x14 ? 1 : 0;
-        const int sa1 = type_byte == 0x33 || type_byte == 0x34 ? 1 : 0;
+        /* the coprocessor, from the header's chipset byte */
+        const int dsp1 = snes_header_dsp1(rom.data(), uint32_t(image_bytes), map);
+        const int fx = snes_header_fx(rom.data(), uint32_t(image_bytes), map);
+        const int sa1 = snes_header_sa1(rom.data(), uint32_t(image_bytes), map);
 
         const auto marker = o.output / "snes-project.txt";
         if (fs::exists(o.output) && !fs::exists(marker) && !fs::is_empty(o.output)) {
@@ -213,7 +210,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
 
         for (const char* name :
              { "snes_cpu.c", "snes.c", "snes_ppu.c", "snes_smp.c", "snes_dsp.c", "snes_dsp1.c",
-               "snes_fx.c", "snes_sa1.c", "snes.h", "snes_gen.h" })
+               "snes_fx.c", "snes_sa1.c", "snes.h", "snes_gen.h", "snes_header.h" })
             copy_template(tpl / "runtime" / name, src / name);
         /* the idle loops' count (snes_gen.h, the dispatcher) */
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_idle.h", src / "m0_idle.h");
@@ -244,7 +241,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
          * ../runtime as in the checkout */
         write(o.output / "host" / "snes_host.c",
               replace(replace(read(tpl / "host" / "snes_host.c"),
-                              "#include \"../runtime/snes.h\"", "#include \"../src/snes.h\""),
+                              "#include \"../runtime/snes.h\"\n#include \"../runtime/snes_header.h\"",
+                              "#include \"../src/snes.h\"\n#include \"../src/snes_header.h\""),
                       "#ifdef SNES_EMBEDDED", "#include \"../src/snes_config.h\"\n#ifdef SNES_EMBEDDED"));
         copy_template(tpl / "host" / "snes_hash.h", o.output / "host" / "snes_hash.h");
         copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / "pc_input.h", o.output / "host" / "pc_input.h");

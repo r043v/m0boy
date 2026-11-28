@@ -1,5 +1,6 @@
 /* Bus mirrors, WRAM port and 65C816 interrupt stack frames. */
 #include "../targets/snes/runtime/snes.h"
+#include "../targets/snes/runtime/snes_header.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -411,7 +412,7 @@ static void apu_test(void) {
     machine.smp.pc = 0x0300;
     machine.smp.halted = 0;
     snes_frame();
-    CHECK(machine.smp.ram[0x00] == 0x33);
+    CHECK(machine.smp.ram[0x00] == 0x03); /* the outputs are 4 bits wide */
 }
 
 static void interrupt_test(int emulation, int interpreter) {
@@ -867,7 +868,24 @@ static void sa1_test(void) {
     snes_bus_write(0x220e, 0x34); snes_bus_write(0x220f, 0x12);
 }
 
+static void header_test(void) {
+    static const struct { uint8_t map, type; int dsp, fx, sa1; } k[] = {
+        {0x31, 0x02, 0, 0, 0}, {0x30, 0x00, 0, 0, 0}, {0x31, 0x05, 1, 0, 0},
+        {0x30, 0x03, 1, 0, 0}, {0x20, 0x13, 0, 1, 0}, {0x20, 0x15, 0, 1, 0},
+        {0x23, 0x35, 0, 0, 1}, {0x23, 0x33, 0, 0, 1},
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+        rom[0x7fd5] = k[i].map;
+        rom[0x7fd6] = k[i].type;
+        CHECK(snes_header_dsp1(rom, sizeof rom, 0) == k[i].dsp);
+        CHECK(snes_header_fx(rom, sizeof rom, 0) == k[i].fx);
+        CHECK(snes_header_sa1(rom, sizeof rom, 0) == k[i].sa1);
+    }
+    rom[0x7fd5] = rom[0x7fd6] = 0;
+}
+
 int main(void) {
+    header_test();
     rom[0] = 0x42;
     rom[0x7ffa] = rom[0x7fea] = rom[0x7ffc] = 0;
     rom[0x7ffb] = rom[0x7feb] = rom[0x7ffd] = 0x80;
@@ -901,6 +919,18 @@ int main(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     snes_bus_write(0x006001, 0x44);
     CHECK(!machine.sram_dirty && machine.sram[1] == 0);
+    /* HiROM: the SRAM at banks $20-$3F and their $A0-$BF mirrors */
+    snes_init(rom, sizeof rom, 1, 8192, 0, 0, 0);
+    snes_bus_write(0xb06002, 0x31);
+    CHECK(machine.sram[2] == 0x31 && snes_bus_read(0x306002) == 0x31);
+    machine.sram_dirty = 0;
+    snes_bus_write(0x106002, 0x32); /* banks $00-$1F: no SRAM */
+    CHECK(!machine.sram_dirty);
+    /* LoROM: banks $70-$7D/$F0-$FF below $8000 */
+    snes_init(rom, sizeof rom, 0, 8192, 0, 0, 0);
+    snes_bus_write(0x700003, 0x41);
+    CHECK(machine.sram[3] == 0x41 && snes_bus_read(0xf02003) == 0x41);
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     snes_bus_write(0x800123, 0x56);
     CHECK(snes_bus_read(0x000123) == 0x56);
     snes_bus_write(0x7f0123, 0x78);
