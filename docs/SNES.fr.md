@@ -293,7 +293,7 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
 - **Dr. Mario (Japan)** (LoROM rapide, 512 Kio, hors dépôt) démarre : écran
   titre, menu d'options puis partie avec un input scripté (Start au titre,
   Start pour lancer). Sans input, à 900 images l'interpréteur imprime
-  `run_hash=c7e81ae8 image_hash=29f93ffe audio_hash=eeffbb39`
+  `run_hash=51c67581 image_hash=29f93ffe audio_hash=8bd06c1d`
   (cycles 46302568). Le jeu sert son programme APU par le protocole IPL et
   se sert de l'unité de multiplication/division.
 - **Bucket** (homebrew, 256 Kio LoROM) démarre : après 120 images l'écran
@@ -310,19 +310,25 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   audio_hash=bd194555`. La SuperFX mappe `$40-$5F` en banques linéaires de
   64 Kio ; le jeu dépasse l'attente NMI, sans écran titre.
 - **Illusion of Gaia (USA)** (HiROM, 2 Mio, hors dépôt) affiche « Nintendo
-  PRESENTS » puis le logo Enix (lettres en partie manquantes, comparé à
-  snes9x), puis **reste sur un écran noir** autour de `$82:8BAC` dès 600
-  images (`image_hash=e5c51dc5`), alors que snes9x montre la Terre puis
-  l'écran titre. Le projet `--meta-precise` (profil de 900 images, balayage)
-  imprime le résultat de son `--interp` à 900 et 1800 images
-  (`run_hash=9ce25099 audio_hash=3dabedd5` à 900). Le blocage précédent (un
-  `STP` à `$83:E087`) venait de `TAX`/`TAY`, qui suivaient la largeur de A au
-  lieu de celle des index.
+  PRESENTS », le logo Enix (lettres en partie manquantes, comparé à snes9x),
+  la Terre puis l'écran titre « PUSH START BUTTON » à 1 800 images. Le projet
+  `--meta-precise` (profil de 1 800 images) imprime le résultat de son
+  `--interp` à 900, 1 800 et 3 600 images (`run_hash=c11dbda1
+  image_hash=ef595738 audio_hash=f9f5a5fd` à 1 800). La suite du jeu (après
+  Start) n'est pas vérifiée. Deux blocages précédents : `TAX`/`TAY` suivaient
+  la largeur de A au lieu de celle des index (`STP` à `$83:E087`), et le
+  S-SMP démarrait une instruction avant d'en avoir les cycles (le pilote son
+  lisait l'octet suivant pendant l'envoi d'un morceau, puis n'acquittait
+  jamais l'arrêt : écran noir à `$82:8BAC`).
 
 Ces empreintes remplacent les précédentes après trois changements : la NMI
 prend la main quelques cycles après l'entrée en VBlank (un jeu qui lit
 $4210 juste avant n'est plus interrompu au milieu), le cœur SPC700 a été
 réécrit, et les deux processeurs se synchronisent à chaque accès aux ports.
+Le S-SMP n'exécute une instruction qu'une fois tous ses cycles accordés : ses
+accès aux ports, faits sur les derniers cycles, ne sont plus vus en avance
+(cela a changé le `run_hash` ou l'`audio_hash` de certaines cartouches à
+l'interpréteur, par exemple Dr. Mario).
 Les images des six ROMs ci-dessus (hors Illusion of Gaia) sont inchangées.
 Hors la comparaison snes9x ci-dessus, ces observations ne sont comparées à
 rien.

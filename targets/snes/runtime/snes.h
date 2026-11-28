@@ -86,7 +86,7 @@ typedef struct {
     uint8_t ipl_pending, ipl_fresh1; /* the byte-transfer handshaking */
     uint16_t ipl_addr;  /* $2142/3: the block's page or the entry point */
     uint8_t tick8k, tick64k;
-    uint8_t debt;       /* SPC cycles the last instruction ran past its slice */
+    int8_t credit;      /* SPC cycles granted and not yet spent (negative: owed) */
     uint64_t acc, dsp_acc;
 } snes_smp_t;
 

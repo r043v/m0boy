@@ -629,13 +629,19 @@ void snes_apu_run(uint32_t cpu_cycles) {
         while (s->tick8k >= 128) { s->tick8k -= 128; smp_tick8k(); }
         s->dsp_acc += chunk;
         while (s->dsp_acc >= 32) { s->dsp_acc -= 32; snes_dsp_sample(); }
-        int left = (int)chunk - s->debt;
-        while (left > 0 && s->ipl_state == 3 && !s->halted) {
-            left -= (int)smp_step();
+        /* an instruction runs once the slices cover all of it: its port
+         * accesses are its last cycles, so the S-CPU must not see them
+         * early.  Started early, the echo of a byte reached the S-CPU an
+         * instruction ahead of the read that follows it, and a driver
+         * echoing then reading read the next byte. */
+        int credit = s->credit + (int)chunk;
+        while (s->ipl_state == 3 && !s->halted && credit >= smp_cycles[s->ram[s->pc]]) {
+            credit -= (int)smp_step();
             if (s->pc >= 0xFFC0 && (s->control & 0x80)) smp_ipl_enter();
         }
-        /* the overrun is paid by the next slice; an idle SMP owes nothing */
-        s->debt = left < 0 ? (uint8_t)-left : 0;
+        /* a taken branch's two extra cycles are paid by the next slice; an
+         * idle SMP banks nothing */
+        s->credit = s->ipl_state == 3 && !s->halted ? (int8_t)credit : 0;
     }
 }
 
