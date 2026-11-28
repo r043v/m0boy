@@ -200,6 +200,11 @@ host/build/cart_host --interp --coverage cov.txt   # le profil, 120 images de je
 build/bin/m0recomp --system snes cart.sfc --target desktop -o projet --meta-precise --coverage cov.txt
 ```
 
+La couverture est celle du S-CPU (le SA-1, jamais recompilé, n'y entre
+pas) et chaque contexte est lu dans les registres au moment de
+l'instruction. Les profils produits avant cette lecture portaient le
+contexte du début de la tranche : à régénérer.
+
 Le balayage de la collection (`tools/snes_sweep.py`) enchaîne les deux pour
 chaque `.sfc`/`.smc` d'un répertoire : le harnais interpréteur joue les
 trames (le profil), le convertisseur repasse avec, et l'hôte du projet

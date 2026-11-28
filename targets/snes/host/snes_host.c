@@ -52,15 +52,18 @@ static cov_ent *cov_at(uint32_t pc) {
     }
 }
 
-void snes_trace_step(uint32_t pc24) {
+/* the recompiler's profile is the S-CPU's: the SA-1 has no recompiled code */
+void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx) {
+    if (cpu != &machine.cpu) return;
     cov_ent *e = cov_at(pc24 & 0xFFFFFFu);
     if (e->hits < 0xFFFFFFFFu) e->hits++;
-    const uint64_t m = snes_ctx_key(&machine.cpu);
     for (uint8_t i = 0; i < e->ctx_n; i++)
-        if (e->ctx[i] == m) return;
-    if (e->ctx_n < SNES_CTX_MAX) e->ctx[e->ctx_n++] = m;
+        if (e->ctx[i] == ctx) return;
+    if (e->ctx_n < SNES_CTX_MAX) e->ctx[e->ctx_n++] = ctx;
 }
-void snes_trace_dyn(uint32_t pc24) { cov_at(pc24 & 0xFFFFFFu)->dyn = 1; }
+void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24) {
+    if (cpu == &machine.cpu) cov_at(pc24 & 0xFFFFFFu)->dyn = 1;
+}
 
 /* the header's map nibble, as the generator reads it: a paired checksum
  * complement or a known map byte, HiROM's $21/$25 winning over LoROM's

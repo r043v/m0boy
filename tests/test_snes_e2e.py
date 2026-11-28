@@ -133,6 +133,15 @@ with tempfile.TemporaryDirectory() as tmp:
     if native != interp:
         raise AssertionError(f'STP native: {native}interpreter: {interp}')
 
+    # The coverage records the context each instruction ran under, from the
+    # live registers: after PLB the tail runs with the data bank at $80.
+    profile = root / 'coverage.txt'
+    run(host, '--frames', '2', '--interp', '--coverage', profile)
+    contexts = {line.split()[0]: line.split()[1:] for line in profile.read_text().splitlines()
+                if not line.startswith('#')}
+    if '0100008080' not in contexts.get('808081', []):
+        raise AssertionError(f'coverage context of $80:8081: {contexts.get("808081")}')
+
     # COP and BRK in the native mode take the native vectors in the recompiled
     # code as in the interpreter.  The data bank goes back to 0 first: the
     # generator entered the program with it, so the recompiled region runs.

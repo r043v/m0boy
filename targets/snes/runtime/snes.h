@@ -305,6 +305,15 @@ void snes_take_interrupt(snes_cpu_t *c, uint16_t vector);
 /* the entry key the dispatcher and the recompiler share: K, DBR, the
  * direct page and the M/X/E flags packed, K lowest */
 uint64_t snes_ctx_key(const snes_cpu_t *cpu);
+/* the same key from the register values, for the interpreter's locals */
+static inline uint64_t snes_ctx_pack(uint8_t k, uint8_t dbr, uint16_t d, uint8_t p, uint8_t e) {
+    return (uint64_t)k | (uint64_t)dbr << 8 | (uint64_t)d << 16 |
+           (uint64_t)((p & SNES_P_M ? 1u : 0u) | (p & SNES_P_X ? 2u : 0u) | (e ? 4u : 0u)) << 32;
+}
+
+/* the harness's trace hooks, for a build with -DSNES_TRACE */
+void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx);
+void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24);
 
 /* the S-SMP: advance by `cpu_cycles` of the 65816's clock (the fixed
  * master ratio), interpret the SPC700 and tick the timers; the DSP

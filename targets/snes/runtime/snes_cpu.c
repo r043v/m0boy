@@ -19,12 +19,12 @@
 /* the debug tracer's per-instruction hook (the harness builds with
  * -DSNES_TRACE and provides snes_trace_step); the dyn hook marks the
  * addresses a dynamic transfer (RTS, RTL, RTI, a jump through a pointer,
- * an interrupt) landed on */
+ * an interrupt) landed on.  Both name the processor (the SA-1 runs the same
+ * interpreter), and the step hook gets the context from the live registers:
+ * `cpu` holds them only between two runs. */
 #ifdef SNES_TRACE
-extern void snes_trace_step(uint32_t pc24);
-extern void snes_trace_dyn(uint32_t pc24);
-#define SNES_TRACE_HOOK(pc24) snes_trace_step(pc24)
-#define SNES_DYN_HOOK(pc24) snes_trace_dyn(pc24)
+#define SNES_TRACE_HOOK(pc24) snes_trace_step(cpu, pc24, snes_ctx_pack(k_, dbr_, d_, p_, e_))
+#define SNES_DYN_HOOK(pc24) snes_trace_dyn(cpu, pc24)
 #else
 #define SNES_TRACE_HOOK(pc24) ((void)0)
 #define SNES_DYN_HOOK(pc24) ((void)0)
@@ -249,7 +249,6 @@ void snes_interp_run(snes_cpu_t *cpu, uint32_t until) { snes_interp(cpu, until);
 void snes_run(snes_cpu_t *cpu, uint32_t until) { snes_interp_run(cpu, until); }
 #endif
 SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
-    (void)cpu;
     int32_t budget = (int32_t)(until - cpu->cycles);
     uint16_t pc_ = cpu->pc;
     uint16_t a_ = cpu->a, x_ = cpu->x, y_ = cpu->y;

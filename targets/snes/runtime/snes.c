@@ -21,10 +21,7 @@ static const struct { char tag[8]; uint32_t version; const volatile void *frame,
 uint64_t snes_ctx_key(const snes_cpu_t *cpu) {
     /* the emitter's layout: K, DBR, the direct page, then M (bit 0),
      * X (bit 1), E (bit 2) */
-    return (uint64_t)cpu->k | (uint64_t)cpu->dbr << 8 | (uint64_t)(cpu->d & 0xFF) << 16 |
-           (uint64_t)(cpu->d >> 8) << 24 |
-           (uint64_t)(((cpu->p & SNES_P_M ? 1u : 0u) | (cpu->p & SNES_P_X ? 2u : 0u) |
-                       (cpu->e ? 4u : 0u))) << 32;
+    return snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e);
 }
 
 /* the cartridge's windows: LoROM banks repeat every $400000, HiROM every
