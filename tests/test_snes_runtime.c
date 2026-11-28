@@ -935,7 +935,44 @@ static void header_test(void) {
     rom[0x7fd5] = rom[0x7fd6] = 0;
 }
 
+/* The observation sinks: what each ROM byte was read for, the cartridge RAM,
+ * the registers and the transfers */
+void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx) { (void)cpu; (void)pc24; (void)ctx; }
+void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24) { (void)cpu; (void)pc24; }
+static unsigned seen_rom[SNES_ROM_SA1 + 1], seen_cart[2], seen_io[2], seen_dma, seen_hdma, seen_offset;
+static void sink_rom(void *ctx, uint32_t offset, unsigned kind) { (void)ctx; seen_rom[kind]++; seen_offset = offset; }
+static void sink_cart(void *ctx, uint32_t offset, unsigned write) { (void)ctx; (void)offset; seen_cart[write]++; }
+static void sink_io(void *ctx, uint16_t address, uint8_t value, int write) {
+    (void)ctx; (void)address; (void)value; seen_io[write]++;
+}
+static void sink_dma(void *ctx, unsigned channel, uint32_t abus, uint8_t bbus, uint32_t bytes, unsigned mode) {
+    (void)ctx; (void)channel; (void)abus; (void)bbus;
+    if (mode & 0x100) seen_hdma += bytes; else seen_dma += bytes;
+}
+
+static void sinks_test(void) {
+    snes_init(rom, sizeof rom, 0, 8192, 0, 0, 0);
+    snes_sinks.rom = sink_rom;
+    snes_sinks.cart = sink_cart;
+    snes_sinks.io = sink_io;
+    snes_sinks.dma = sink_dma;
+    (void)snes_bus_read(0x808123);
+    CHECK(seen_rom[SNES_ROM_DATA] == 1 && seen_offset == 0x123);
+    snes_bus_write(0x006001, 1);
+    (void)snes_bus_read(0x006001);
+    CHECK(seen_cart[1] == 1 && seen_cart[0] == 1);
+    uint8_t *d = machine.dma[0];
+    d[0] = 0; d[1] = 0x22; d[2] = 0; d[3] = 0x80; d[4] = 0x80; d[5] = 4; d[6] = 0;
+    snes_bus_write(0x420b, 1); /* four ROM bytes to CGDATA */
+    CHECK(seen_dma == 4 && seen_rom[SNES_ROM_DMA] == 4 && seen_io[1] >= 5);
+    CHECK(seen_rom[SNES_ROM_DATA] == 1); /* the kind does not outlive its read */
+    memset(&snes_sinks, 0, sizeof snes_sinks);
+    (void)snes_bus_read(0x808000);
+    CHECK(seen_rom[SNES_ROM_DATA] == 1);
+}
+
 int main(void) {
+    sinks_test();
     header_test();
     rom[0] = 0x42;
     rom[0x7ffa] = rom[0x7fea] = rom[0x7ffc] = 0;

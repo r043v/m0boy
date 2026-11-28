@@ -58,6 +58,7 @@ static uint8_t sa1_rom_read(uint32_t at) {
     } else {
         return machine.cpu.mdr;
     }
+    if (a < machine.cpu.rom_bytes) SNES_SINK(rom, a, SNES_ROM_SA1);
     return a < machine.cpu.rom_bytes ? machine.cpu.rom[a] : machine.cpu.mdr;
 }
 

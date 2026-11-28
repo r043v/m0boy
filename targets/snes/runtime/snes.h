@@ -311,6 +311,38 @@ static inline uint64_t snes_ctx_pack(uint8_t k, uint8_t dbr, uint16_t d, uint8_t
            (uint64_t)((p & SNES_P_M ? 1u : 0u) | (p & SNES_P_X ? 2u : 0u) | (e ? 4u : 0u)) << 32;
 }
 
+/* what a ROM byte was read for */
+enum {
+    SNES_ROM_DATA,  /* the S-CPU's data and vectors */
+    SNES_ROM_FETCH, /* the interpreter's instruction bytes */
+    SNES_ROM_DMA,   /* general DMA and HDMA, tables included */
+    SNES_ROM_GSU,   /* the SuperFX, code and data */
+    SNES_ROM_SA1    /* the SA-1, code and data */
+};
+#ifdef SNES_TRACE
+/* Observation sinks, set by a host: every member may stay null.  They live
+ * outside the machine, so a restored snapshot keeps them. */
+typedef struct {
+    void *ctx;
+    void (*rom)(void *ctx, uint32_t offset, unsigned kind);
+    /* cartridge RAM: SRAM, the SuperFX's RAM or the SA-1's BW-RAM, as the
+     * S-CPU's bus reaches it */
+    void (*cart)(void *ctx, uint32_t offset, unsigned write);
+    /* a register in the I/O page or a coprocessor's window */
+    void (*io)(void *ctx, uint16_t address, uint8_t value, int write);
+    /* a transfer about to run: the channel, the A-bus address, the B-bus
+     * register ($21xx), the bytes, DMAPx with bit 8 set for an HDMA unit */
+    void (*dma)(void *ctx, unsigned channel, uint32_t abus, uint8_t bbus, uint32_t bytes, unsigned mode);
+} snes_sinks_t;
+extern snes_sinks_t snes_sinks;
+extern uint8_t snes_access_kind; /* the purpose of the next bus read */
+#define SNES_SINK(name, ...) do { if (snes_sinks.name) snes_sinks.name(snes_sinks.ctx, __VA_ARGS__); } while (0)
+#define SNES_ACCESS(kind) (snes_access_kind = (kind))
+#else
+#define SNES_SINK(name, ...) ((void)0)
+#define SNES_ACCESS(kind) ((void)0)
+#endif
+
 /* the harness's trace hooks, for a build with -DSNES_TRACE */
 void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx);
 void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24);

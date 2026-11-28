@@ -48,6 +48,7 @@ void snes_apu_sync(void) {
 static uint8_t io_read_raw(uint16_t at);
 static uint8_t io_read(uint16_t at) {
     const uint8_t v = io_read_raw(at);
+    SNES_SINK(io, at, v, 0);
     return v;
 }
 static uint8_t io_read_raw(uint16_t at) {
@@ -104,6 +105,7 @@ static uint8_t io_read_raw(uint16_t at) {
 }
 
 static void io_write(uint16_t at, uint8_t v) {
+    SNES_SINK(io, at, v, 1);
     snes_cpu_t *c = &machine.cpu;
     if (at >= 0x2100 && at <= 0x213f) { snes_ppu_write(at, v); return; }
     if (at >= 0x4300 && at <= 0x437f) { machine.dma[(at >> 4) & 7][at & 15] = v; return; }
@@ -226,7 +228,27 @@ static const uint8_t fx_bus_vector[16] = {
     0x00, 0x01, 0x08, 0x01, 0x00, 0x01, 0x0c, 0x01,
 };
 
+#ifdef SNES_TRACE
+snes_sinks_t snes_sinks;
+uint8_t snes_access_kind;
+/* the S-CPU's side of the SA-1: its registers, or the banked BW-RAM */
+static void trace_sa1(uint32_t at, uint8_t v, int write) {
+    const unsigned off = at & 0xFFFF;
+    if (off >= 0x6000)
+        SNES_SINK(cart, (machine.sa1.sbm * 0x2000u + (off & 0x1FFFu)) & 0x3FFFFu, write);
+    else if (off < 0x3000)
+        SNES_SINK(io, (uint16_t)off, v, write);
+}
+#endif
+
 uint8_t snes_bus_read(uint32_t at) {
+#ifdef SNES_TRACE
+    const unsigned kind = snes_access_kind; /* consumed by every read */
+    snes_access_kind = SNES_ROM_DATA;
+#define TRACE_ROM(offset) SNES_SINK(rom, (offset), kind)
+#else
+#define TRACE_ROM(offset) ((void)0)
+#endif
     if (machine.sa1.active) return snes_sa1_bus_read(at);
     snes_cpu_t *c = &machine.cpu;
     const unsigned bank = at >> 16, off = at & 0xFFFF;
@@ -238,33 +260,44 @@ uint8_t snes_bus_read(uint32_t at) {
     } else if (machine.sa1_attached && snes_sa1_window(c, at)) {
         snes_sa1_run(c->cycles); /* the register access syncs the SA-1 */
         v = snes_sa1_cpu_read(at);
+#ifdef SNES_TRACE
+        trace_sa1(at, v, 0);
+#endif
     } else if (off >= 0x2000 && off < 0x6000 &&
                (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) && !fx_window(c, at)) {
         v = io_read(off);
     } else if (fx_window(c, at)) {
         snes_fx_run(c->cycles); /* the register access syncs the GSU */
         v = snes_fx_reg_read(off);
+        SNES_SINK(io, (uint16_t)off, v, 0);
     } else if (fx_ram_window(c, at)) {
         if ((machine.fx.sfr & 0x20) && (machine.fx.scmr & 0x08)) v = c->mdr; /* the GSU owns the RAM */
         else v = machine.fx_ram[fx_ram_index(at)];
+        SNES_SINK(cart, fx_ram_index(at), 0);
     } else if (dsp1_window(c, at)) {
         v = (off & 1) ? snes_dsp1_sr_read() : snes_dsp1_dr_read();
+        SNES_SINK(io, (uint16_t)off, v, 0);
     } else if (machine.sram_bytes && sram_window(c, at)) {
         v = machine.sram[(off - 0x6000u) & (machine.sram_bytes - 1)];
+        SNES_SINK(cart, (off - 0x6000u) & (machine.sram_bytes - 1), 0);
     } else if (machine.sram_bytes && sram_bank_window(c, at)) {
         v = machine.sram[off & (machine.sram_bytes - 1)];
+        SNES_SINK(cart, off & (machine.sram_bytes - 1), 0);
     } else if ((bank >= 0x40 && bank <= 0x7D) || bank >= 0xC0) {
         /* LoROM: those banks mirror $00-$3D (the offset maths already
          * masks); HiROM/ExHiROM: $C0-$FF is the ROM's start, the mirrors
          * wrap on the declared size */
-        if (c->hirom || c->exhirom)
-            v = c->rom[rom_offset(c, at) % (c->rom_bytes ? c->rom_bytes : 1)];
-        else {
+        if (c->hirom || c->exhirom) {
+            const uint32_t fo = rom_offset(c, at) % (c->rom_bytes ? c->rom_bytes : 1);
+            v = c->rom[fo];
+            TRACE_ROM(fo);
+        } else {
             /* SuperFX: $40-$5F are the ROM in whole 64 KiB banks */
             const uint32_t fo = (machine.fx_attached && bank <= 0x5F)
                                     ? (uint32_t)(bank - 0x40) * 0x10000u + off
                                     : rom_offset(c, at);
             v = fo < c->rom_bytes ? c->rom[fo] : c->mdr;
+            if (fo < c->rom_bytes) TRACE_ROM(fo);
         }
     } else { /* banks $00-$3F and $80-$BF from $8000: the cartridge */
         if (machine.fx_attached && (machine.fx.sfr & 0x20) && (machine.fx.scmr & 0x10))
@@ -272,6 +305,7 @@ uint8_t snes_bus_read(uint32_t at) {
         else {
             const uint32_t fo = rom_offset(c, at);
             v = fo < c->rom_bytes ? c->rom[fo] : c->mdr;
+            if (fo < c->rom_bytes) TRACE_ROM(fo);
         }
         if (machine.sa1_attached && bank == 0) { /* the SA-1's vector hand */
             const int vo = snes_sa1_vector_override(at);
@@ -294,22 +328,30 @@ void snes_bus_write(uint32_t at, uint8_t v) {
     } else if (machine.sa1_attached && snes_sa1_window(c, at)) {
         snes_sa1_run(c->cycles);
         snes_sa1_cpu_write(at, v);
+#ifdef SNES_TRACE
+        trace_sa1(at, v, 1);
+#endif
     } else if (off >= 0x2000 && off < 0x6000 &&
                (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) && !fx_window(c, at)) {
         io_write(off, v);
     } else if (fx_window(c, at)) {
         snes_fx_run(c->cycles); /* the register access syncs the GSU */
         snes_fx_reg_write(off, v);
+        SNES_SINK(io, (uint16_t)off, v, 1);
     } else if (fx_ram_window(c, at)) {
         machine.fx_ram[fx_ram_index(at)] = v; /* writes land even while the GSU runs */
+        SNES_SINK(cart, fx_ram_index(at), 1);
     } else if (dsp1_window(c, at)) {
         if (!(off & 1)) snes_dsp1_dr_write(v); /* the status register is read-only */
+        SNES_SINK(io, (uint16_t)off, v, 1);
     } else if (machine.sram_bytes && sram_window(c, at)) {
         machine.sram[(off - 0x6000u) & (machine.sram_bytes - 1)] = v;
         machine.sram_dirty = 1;
+        SNES_SINK(cart, (off - 0x6000u) & (machine.sram_bytes - 1), 1);
     } else if (machine.sram_bytes && sram_bank_window(c, at)) {
         machine.sram[off & (machine.sram_bytes - 1)] = v;
         machine.sram_dirty = 1;
+        SNES_SINK(cart, off & (machine.sram_bytes - 1), 1);
     }
     /* cartridge writes: nothing (the games' registers live in the I/O page) */
 }

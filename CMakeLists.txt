@@ -113,6 +113,7 @@ if(BUILD_TESTS)
     add_test(NAME wonderswan_color COMMAND ws_color_test)
     add_executable(test_snes_runtime tests/test_snes_runtime.c
         targets/snes/runtime/snes.c targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c)
+    target_compile_definitions(test_snes_runtime PRIVATE SNES_TRACE=1)
     add_test(NAME snes_runtime_bus_interrupt COMMAND test_snes_runtime)
     add_executable(test_m0plus_cpu tests/test_m0plus_cpu.c)
     target_link_libraries(test_m0plus_cpu PRIVATE m0boy_m0plus_runtime)

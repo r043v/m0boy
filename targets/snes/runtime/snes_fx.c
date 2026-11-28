@@ -60,9 +60,11 @@ static void fx_tick(uint32_t clocks) {
 static uint8_t fx_read(uint32_t addr) {
     if ((addr & 0xc00000) == 0x000000u) { /* banks $00-$3F */
         const uint32_t fo = ((addr & 0x3f0000u) >> 1) | (addr & 0x7fffu);
+        SNES_SINK(rom, fo % machine.cpu.rom_bytes, SNES_ROM_GSU);
         return machine.cpu.rom[fo % machine.cpu.rom_bytes];
     }
     if ((addr & 0xe00000) == 0x400000u) { /* banks $40-$5F: the ROM, linear */
+        SNES_SINK(rom, addr % machine.cpu.rom_bytes, SNES_ROM_GSU);
         return machine.cpu.rom[addr % machine.cpu.rom_bytes];
     }
     if ((addr & 0xe00000) == 0x600000u) { /* banks $60-$7F: the GSU's RAM */

@@ -8,13 +8,15 @@
  * RTI, a jump through a pointer, an interrupt) landed on.  --explore FRAMES
  * --random SEED (needs --coverage) plays the cartridge with the shared
  * explorer (m0_explore.h): segments from the start or from a snapshot of the
- * machine that reached code never seen. */
+ * machine that reached code never seen.  --rom-trace-out FILE records the
+ * ROM and cartridge RAM accesses (m0_rom_trace.h). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "pc_input.h"
 #include "m0_explore_host.h"
+#include "m0_rom_trace.h"
 
 #include "../runtime/snes.h"
 #include "../runtime/snes_header.h"
@@ -105,6 +107,17 @@ static uint32_t header_sram(const uint8_t *rom, uint32_t bytes, int map) {
     if (at >= bytes) return 0;
     return rom[at] < 4 ? table[rom[at]] : 0;
 }
+/* --rom-trace-out: every ROM and cartridge RAM access, for m0romsim */
+static m0_rom_trace_t rom_trace;
+static void trace_rom(void *ctx, uint32_t offset, unsigned kind) {
+    (void)ctx;
+    m0_rom_trace_access(&rom_trace, offset, kind == SNES_ROM_FETCH);
+}
+static void trace_cart(void *ctx, uint32_t offset, unsigned write) {
+    (void)ctx;
+    m0_rom_trace_cart(&rom_trace, offset, write);
+}
+
 /* the DSP's ring drained once per frame: the samples the S-DSP rendered,
  * 32000 Hz stereo, for --wav and the audio_hash */
 static int16_t *audio;
@@ -112,6 +125,7 @@ static size_t audio_n, audio_cap;
 static void run_frame(uint16_t report) {
     snes_set_joypad(report);
     snes_frame();
+    m0_rom_trace_frame(&rom_trace);
     const unsigned fill = (unsigned)((machine.dsp.ring_w - machine.dsp.ring_r) & 8191);
     if (audio_n + fill > audio_cap) {
         audio_cap = (audio_n + fill + 8192u) * 2u;
@@ -168,6 +182,7 @@ static void explore_play(unsigned count) {
 int main(int argc, char **argv) {
     const char *rom_path = 0, *input_path = 0, *coverage = 0, *capture = 0, *wav_path = 0;
     unsigned frames = 60;
+    const char *rom_trace_path = 0;
     int interp = 0, dump_ppu = 0; const char *vram_out = 0; unsigned wram_dump = 0xFFFFFFFFu;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -179,6 +194,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ppu")) dump_ppu = 1;
         else if (!strcmp(argv[i], "--vram") && i + 1 < argc) vram_out = argv[++i];
         else if (!strcmp(argv[i], "--wram") && i + 1 < argc) wram_dump = (unsigned)strtoul(argv[++i], 0, 16);
+        else if (!strcmp(argv[i], "--rom-trace-out") && i + 1 < argc) rom_trace_path = argv[++i];
         else if (m0xh_arg(&xh, argc, argv, &i)) { /* --explore, --random */ }
         else rom_path = argv[i];
     }
@@ -187,8 +203,9 @@ int main(int argc, char **argv) {
         return 2;
     }
 #ifdef SNES_NATIVE
-    /* the profile counts the interpreter's steps: every instruction then */
-    snes_native = !(interp || coverage);
+    /* the profile and the ROM trace see the interpreter's steps and
+     * fetches: every instruction then */
+    snes_native = !(interp || coverage || rom_trace_path);
 #endif
     (void)interp;
     const uint8_t *rom;
@@ -202,7 +219,7 @@ int main(int argc, char **argv) {
         hirom = SNES_MAP;
         sram_bytes = SNES_SRAM_BYTES;
 #else
-        fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--coverage f] [--explore frames --random seed] [--interp]\n");
+        fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--coverage f] [--explore frames --random seed] [--rom-trace-out f] [--interp]\n");
         return 2;
 #endif
     } else {
@@ -225,6 +242,16 @@ int main(int argc, char **argv) {
 
     snes_init(rom, rom_bytes, hirom, sram_bytes, snes_header_dsp1(rom, rom_bytes, hirom),
               snes_header_sa1(rom, rom_bytes, hirom), snes_header_fx(rom, rom_bytes, hirom));
+    if (rom_trace_path) {
+        /* after the reset: the vectors' read is not a frame's */
+        const uint32_t cart_bytes = machine.sa1_attached ? 0x40000u : machine.fx_attached ? 0x10000u : sram_bytes;
+        if (!m0_rom_trace_open(&rom_trace, rom_trace_path, rom_bytes, cart_bytes)) {
+            fprintf(stderr, "cannot write %s\n", rom_trace_path);
+            return 2;
+        }
+        snes_sinks.rom = trace_rom;
+        snes_sinks.cart = trace_cart;
+    }
     static const char *const names[12] = {
         "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r"
     };
@@ -246,6 +273,10 @@ int main(int argc, char **argv) {
         }
     }
     pc_input_free(&script);
+    if (rom_trace_path && m0_rom_trace_close(&rom_trace)) {
+        fprintf(stderr, "cannot write %s\n", rom_trace_path);
+        return 2;
+    }
     if (dump_ppu) { /* the PPU's registers $2100-$213F as the game left them */
         for (unsigned r = 0; r < 0x40; r++)
             {

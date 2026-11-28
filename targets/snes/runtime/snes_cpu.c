@@ -35,6 +35,10 @@
  * argument never shadows them. */
 #define rd(at) snes_bus_read((uint32_t)(at))
 #define wr(at, v) snes_bus_write((uint32_t)(at), (v))
+static inline uint8_t fetch8(uint32_t at) {
+    SNES_ACCESS(SNES_ROM_FETCH);
+    return rd(at);
+}
 
 #define MF (p_ & SNES_P_M)
 #define XF (p_ & SNES_P_X)
@@ -42,7 +46,7 @@
 
 /* the instruction's bytes at k_:pc_ (the operands are always literal
  * offsets: 1, 2, 3) */
-#define OP8(i) rd((uint32_t)k_ << 16 | (uint16_t)(pc_ + (i)))
+#define OP8(i) fetch8((uint32_t)k_ << 16 | (uint16_t)(pc_ + (i)))
 #define OP16(i) (unsigned)(OP8(i) | OP8((i) + 1) << 8)
 #define OP24(i) ((uint32_t)OP8(i) | (uint32_t)OP8((i) + 1) << 8 | (uint32_t)OP8((i) + 2) << 16)
 

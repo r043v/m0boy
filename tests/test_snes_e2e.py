@@ -151,6 +151,28 @@ with tempfile.TemporaryDirectory() as tmp:
     if explored[0] != explored[1] or '\n80808e ' not in explored[0]:
         raise AssertionError('exploration is not reproducible or missed the program')
 
+    # The ROM trace changes nothing in the run, and records every frame, the
+    # instruction bytes and the data reads.
+    trace = root / 'trace.rt'
+    traced = run(host, '--frames', '2', '--rom-trace-out', trace)
+    plain = run(host, '--frames', '2', '--interp')
+    if traced != plain:
+        raise AssertionError(f'traced: {traced}interpreter: {plain}')
+    header, _, body = trace.read_bytes().partition(b'\n')
+    frames, kinds, value, shift = 0, set(), 0, 0
+    for byte in body:
+        value |= (byte & 0x7f) << shift
+        shift += 7
+        if byte & 0x80:
+            continue
+        if value:
+            kinds.add((value - 1) & 3)
+        else:
+            frames += 1
+        value, shift = 0, 0
+    if not header.startswith(b'm0boy.romtrace.v2 32768 ') or frames != 2 or not {0, 1} <= kinds:
+        raise AssertionError(f'ROM trace: {header} {frames} frames, token types {kinds}')
+
     # COP and BRK in the native mode take the native vectors in the recompiled
     # code as in the interpreter.  The data bank goes back to 0 first: the
     # generator entered the program with it, so the recompiled region runs.

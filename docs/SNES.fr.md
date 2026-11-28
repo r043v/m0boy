@@ -216,6 +216,23 @@ entrée (adresses couvertes) : Dr. Mario 4 787 contre 1 354, Yoshi's Island
 5 108 contre 1 880, Bucket 4 240 contre 3 892, Illusion of Gaia 3 572 contre
 3 556 (le jeu reste bloqué).
 
+`--rom-trace-out TRACE` (suffixe `.gz` : compressée) consigne dans l'ordre
+les accès à la ROM et à la RAM de cartouche d'une exécution, au format commun
+de `targets/common/host/m0_rom_trace.h`, lu par `build/bin/m0romsim ROM
+TRACE`. L'exécution passe par l'interpréteur, avec les mêmes empreintes. Les
+octets d'instruction du S-CPU sont des « fetches » ; ses données, les
+vecteurs, le DMA, le HDMA, le SuperFX et le SA-1 des lectures de données.
+Les coûts simulés par `m0romsim` sont ceux du firmware Game Gear : ils ne
+disent rien d'un portage SNES.
+
+Un hôte compilé avec `SNES_TRACE` peut aussi poser les observateurs de
+`snes_sinks` (`snes.h`) : chaque octet de ROM lu avec son usage (donnée,
+fetch, DMA, GSU, SA-1), la RAM de cartouche (SRAM, RAM du SuperFX, BW-RAM vue
+du S-CPU), les registres de la page d'E/S et des coprocesseurs, et chaque
+transfert DMA ou unité HDMA (canal, adresse du bus A, registre du bus B,
+octets). Les accès du SA-1 à ses propres registres, à l'I-RAM et à la BW-RAM,
+et ceux du GSU à sa RAM, ne sont pas observés.
+
 Le balayage de la collection (`tools/snes_sweep.py`) enchaîne les deux pour
 chaque `.sfc`/`.smc` d'un répertoire : le harnais interpréteur joue les
 trames (le profil), le convertisseur repasse avec, et l'hôte du projet
