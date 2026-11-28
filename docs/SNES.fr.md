@@ -309,13 +309,15 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
 - **Yoshi's Island** à 300 images : `run_hash=15598cbb image_hash=06b24861
   audio_hash=bd194555`. La SuperFX mappe `$40-$5F` en banques linéaires de
   64 Kio ; le jeu dépasse l'attente NMI, sans écran titre.
-- **Illusion of Gaia (USA)** (HiROM, 2 Mio, hors dépôt) affiche l'écran
-  « Nintendo PRESENTS » puis **reste bloqué** autour de `$83:E088` : à 300,
-  900 et 1800 images l'image ne change plus (`image_hash=bbf77433`), alors
-  qu'un émulateur de référence (snes9x) montre à ces instants la suite de
-  l'introduction. Le projet `--meta-precise` (profil de 900 images) imprime
-  le résultat de son `--interp` à 8, 24, 64, 120, 300, 900, 1800 et 3600
-  images (`run_hash=adfcf674 audio_hash=3905f155` à 900).
+- **Illusion of Gaia (USA)** (HiROM, 2 Mio, hors dépôt) affiche « Nintendo
+  PRESENTS » puis le logo Enix (lettres en partie manquantes, comparé à
+  snes9x), puis **reste sur un écran noir** autour de `$82:8BAC` dès 600
+  images (`image_hash=e5c51dc5`), alors que snes9x montre la Terre puis
+  l'écran titre. Le projet `--meta-precise` (profil de 900 images, balayage)
+  imprime le résultat de son `--interp` à 900 et 1800 images
+  (`run_hash=9ce25099 audio_hash=3dabedd5` à 900). Le blocage précédent (un
+  `STP` à `$83:E087`) venait de `TAX`/`TAY`, qui suivaient la largeur de A au
+  lieu de celle des index.
 
 Ces empreintes remplacent les précédentes après trois changements : la NMI
 prend la main quelques cycles après l'entrée en VBlank (un jeu qui lit

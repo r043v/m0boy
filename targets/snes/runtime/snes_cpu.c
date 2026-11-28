@@ -598,8 +598,9 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x88: left = 2; if (XF) { y_ = (uint16_t)((y_ - 1) & 0xFF); set_zn8((uint8_t)y_); }
             else { y_--; set_zn16(y_); } break;
         /* ---- transfers, XBA ---- */
-        case 0xAA: left = 2; WR_X(MF ? (a_ & 0xFF) : a_); break;
-        case 0xA8: left = 2; WR_Y(MF ? (a_ & 0xFF) : a_); break;
+        /* the index width alone: an 8-bit A still hands over B */
+        case 0xAA: left = 2; WR_X(a_); break;
+        case 0xA8: left = 2; WR_Y(a_); break;
         case 0x8A: left = 2; if (MF) WR_A8(x_); else { a_ = x_; set_zn16(a_); } break;
         case 0x98: left = 2; if (MF) WR_A8(y_); else { a_ = y_; set_zn16(a_); } break;
         case 0xBA: left = 2; WR_X(s_); break;

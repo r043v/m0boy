@@ -1129,8 +1129,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         case Op::dex: body = "if (SNES_XF) { x_ = (uint16_t)((x_ - 1) & 0xFF); SNES_ZN8((uint8_t)x_); } else { x_--; SNES_ZN16(x_); }"; break;
         case Op::iny: body = "if (SNES_XF) { y_ = (uint16_t)((y_ + 1) & 0xFF); SNES_ZN8((uint8_t)y_); } else { y_++; SNES_ZN16(y_); }"; break;
         case Op::dey: body = "if (SNES_XF) { y_ = (uint16_t)((y_ - 1) & 0xFF); SNES_ZN8((uint8_t)y_); } else { y_--; SNES_ZN16(y_); }"; break;
-        case Op::tax: body = "SNES_WR_X(SNES_MF ? (a_ & 0xFF) : a_);"; break;
-        case Op::tay: body = "SNES_WR_Y(SNES_MF ? (a_ & 0xFF) : a_);"; break;
+        case Op::tax: body = "SNES_WR_X(a_);"; break;
+        case Op::tay: body = "SNES_WR_Y(a_);"; break;
         case Op::txa: body = mf ? "SNES_WR_A8(x_);" : "{ a_ = x_; SNES_ZN16(a_); }"; break;
         case Op::tya: body = mf ? "SNES_WR_A8(y_);" : "{ a_ = y_; SNES_ZN16(a_); }"; break;
         case Op::tsx: body = "SNES_WR_X(s_);"; break;

@@ -555,6 +555,19 @@ static void cpu_index_test(void) {
     snes_run(&machine.cpu, 4);
     CHECK(machine.cpu.x == 0 && machine.cpu.y == 0 && (machine.cpu.p & SNES_P_Z));
 
+    /* TAX, TAY take the index width: 16 bits move B even with M set. */
+    rom[0] = 0xaa; rom[1] = 0xa8;
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
+    machine.cpu.e = 0; machine.cpu.p = SNES_P_M;
+    machine.cpu.a = 0x8432;
+    snes_run(&machine.cpu, 4);
+    CHECK(machine.cpu.x == 0x8432 && machine.cpu.y == 0x8432 && (machine.cpu.p & SNES_P_N));
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
+    machine.cpu.e = 0; machine.cpu.p = SNES_P_X;
+    machine.cpu.a = 0x8432;
+    snes_run(&machine.cpu, 4);
+    CHECK(machine.cpu.x == 0x32 && machine.cpu.y == 0x32 && !(machine.cpu.p & SNES_P_N));
+
     rom[0] = 0xb5; rom[1] = 0xf0; /* LDA $f0,X */
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     machine.cpu.e = 0; machine.cpu.p = SNES_P_M | SNES_P_X;
