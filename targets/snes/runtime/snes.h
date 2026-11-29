@@ -375,6 +375,8 @@ void snes_run(snes_cpu_t *cpu, uint32_t until);
 /* one frame of emulation (the harness calls it once per frame) */
 void snes_frame(void);
 void snes_step(void);
+/* Also yield at entry to the requested scanline, before its line events. */
+void snes_step_to_scanline(unsigned line);
 unsigned snes_instruction_length(uint8_t op, uint8_t p);
 int32_t snes_rom_index(uint32_t addr);
 uint8_t snes_peek(uint32_t addr);

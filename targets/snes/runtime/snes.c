@@ -544,7 +544,7 @@ static void sync_coprocessors(void) {
 }
 
 /* Each phase is part of the snapshot so exploration can stop between CPU instructions. */
-static void run_frame(int single_step) {
+static void run_frame(int single_step, unsigned stop_scanline) {
     const unsigned lines = machine.pal ? 312 : 262;
     const uint32_t cycles = machine.pal ? SNES_PAL_FRAME_CYCLES : SNES_FRAME_CYCLES;
     int ran = 0;
@@ -646,6 +646,7 @@ static void run_frame(int single_step) {
                     return;
                 }
                 machine.frame_phase = LINE_START;
+                if (machine.scanline == stop_scanline) return;
                 break;
             }
             break;
@@ -653,5 +654,7 @@ static void run_frame(int single_step) {
     }
 }
 
-void snes_frame(void) { run_frame(0); }
-void snes_step(void) { run_frame(1); }
+void snes_frame(void) { run_frame(0, 0); }
+void snes_step(void) { run_frame(1, 0); }
+
+void snes_step_to_scanline(unsigned line) { run_frame(1, line); }
