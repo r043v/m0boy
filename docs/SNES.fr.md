@@ -132,8 +132,8 @@ recompilateur.
   sans chemin spécial dans la PPU. Testé par `fx_test` (IWT, FROM, MULT,
   COLOR, PLOT à travers la fenêtre, le cache de pixels, STOP et son
   IRQ). Le mode précis sort des régions sur tout accès $3000-$34FF.
-  Yoshi's Island (la ROM SuperFX de la collection locale) tourne jusqu'à
-  son introduction (voir « Ce qui a été vérifié »).
+  Yoshi's Island (la ROM SuperFX de la collection locale) atteint son premier
+  niveau (voir « Ce qui a été vérifié »).
 - **SA-1** : le type d'en-tête $33/$34 attache une seconde puce 65816 —
   le même interpréteur, seconde instance (pas de régions recompilées,
   trois coups d'horloge par cycle du S-CPU, ses propres vecteurs CRV/CNV/
@@ -321,7 +321,12 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   Presents », la sélection de langue et l'écran titre avec son île en 3D ;
   avec des appuis sur Start il enchaîne sur l'introduction racontée (suivie
   jusqu'à 6 000 images). À 300 images : `run_hash=59c185c2 image_hash=b622aac1
-  audio_hash=9dd7ed09`. Le niveau jouable n'est pas vérifié. Trois
+  audio_hash=9dd7ed09`. Avec des appuis scriptés sur Start, A et B, le jeu
+  passe le prologue et ouvre son premier niveau : Yoshi y marche, les panneaux
+  d'aide s'affichent, bébé Mario se fait éjecter et le compte à rebours
+  tourne (comparé à l'œil à snes9x jusqu'à 9 500 images ; ensuite les deux
+  parties divergent, la même suite d'appuis ne produisant plus le même jeu).
+  Le niveau n'a pas été terminé. Trois
   défauts bloquaient le jeu : HTIME/VTIME composés comme une paire à verrou
   (les IRQ de découpage d'écran manquaient), le DMA facturé 8 cycles CPU par
   octet au lieu de 8 cycles maîtres (la routine de VBlank débordait), et
@@ -332,8 +337,10 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   PRESENTS », le logo Enix, la Terre, l'écran titre « PUSH START BUTTON »
   (`run_hash=659b1bd8 image_hash=ffee92d9 audio_hash=f7f969e2` à 1 800 images)
   puis, sans entrée, sa démonstration (les bateaux en mode 7, les statues et
-  leur texte, suivie jusqu'à 7 200 images). La partie après Start n'est pas
-  vérifiée. Deux blocages précédents : `TAX`/`TAY` suivaient la largeur de A
+  leur texte, suivie jusqu'à 7 200 images). Avec des appuis scriptés sur Start
+  puis A, il ouvre une partie et arrive dans la salle de classe, avec son
+  bandeau d'état (comparée à l'œil à snes9x jusqu'à 12 000 images ; la suite du
+  jeu n'est pas vérifiée). Deux blocages précédents : `TAX`/`TAY` suivaient la largeur de A
   au lieu de celle des index (`STP` à `$83:E087`), et le S-SMP démarrait une
   instruction avant d'en avoir les cycles (écran noir à `$82:8BAC`).
 
