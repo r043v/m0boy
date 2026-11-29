@@ -257,9 +257,7 @@ uint8_t snes_access_kind;
 /* the S-CPU's side of the SA-1: its registers, or the banked BW-RAM */
 static void trace_sa1(uint32_t at, uint8_t v, int write) {
     const unsigned off = at & 0xFFFF;
-    if (off >= 0x6000)
-        SNES_SINK(cart, (machine.sa1.sbm * 0x2000u + (off & 0x1FFFu)) & 0x3FFFFu, write);
-    else if (off < 0x3000)
+    if ((at >> 20) != 4 && off < 0x2400)
         SNES_SINK(io, (uint16_t)off, v, write);
 }
 #endif

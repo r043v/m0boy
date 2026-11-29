@@ -208,7 +208,7 @@ void snes_dma_start(uint8_t mask) {
             uint32_t a = (uint32_t)d[4] << 16 | addr;
             uint32_t b = 0x2100u | (uint8_t)(d[1] + dma_offsets[mode][i % dma_periods[mode]]);
             if (d[0] & 0x80) snes_bus_write(a, snes_bus_read(b));
-            else { SNES_ACCESS(SNES_ROM_DMA); snes_bus_write(b, snes_bus_read(a)); }
+            else { SNES_ACCESS((b == 0x2118 || b == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA); snes_bus_write(b, snes_bus_read(a)); }
             if (!(d[0] & 8)) addr = (addr + ((d[0] & 0x10) ? -1 : 1)) & 0xffff;
         }
         d[2] = addr; d[3] = addr >> 8; d[5] = d[6] = 0;
@@ -274,13 +274,13 @@ void snes_hdma_line(void) {
                 if (d[0] & 0x40) { /* indirect: the data at DASBx/DASx */
                     const uint32_t a = (uint32_t)d[7] << 16 | d[5] | d[6] << 8;
                     if (d[0] & 0x80) snes_bus_write(a, snes_bus_read(bport));
-                    else { SNES_ACCESS(SNES_ROM_DMA); snes_bus_write(bport, snes_bus_read(a)); }
+                    else { SNES_ACCESS((bport == 0x2118 || bport == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA); snes_bus_write(bport, snes_bus_read(a)); }
                     const uint16_t da = (uint16_t)(d[5] | d[6] << 8) + 1;
                     d[5] = (uint8_t)da; d[6] = (uint8_t)(da >> 8);
                 } else { /* direct: the table itself is the data */
                     const uint32_t a = (uint32_t)d[4] << 16 | d[8] | d[9] << 8;
                     if (d[0] & 0x80) snes_bus_write(a, snes_bus_read(bport));
-                    else { SNES_ACCESS(SNES_ROM_DMA); snes_bus_write(bport, snes_bus_read(a)); }
+                    else { SNES_ACCESS((bport == 0x2118 || bport == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA); snes_bus_write(bport, snes_bus_read(a)); }
                     const uint16_t ta = (uint16_t)(d[8] | d[9] << 8) + 1;
                     d[8] = (uint8_t)ta; d[9] = (uint8_t)(ta >> 8);
                 }

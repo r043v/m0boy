@@ -47,7 +47,8 @@ static inline void timed_write(snes_cpu_t *c, uint32_t at, uint8_t v) {
 #define rd(at) timed_read(cpu, (uint32_t)(at))
 #define wr(at, v) timed_write(cpu, (uint32_t)(at), (v))
 static inline uint8_t fetch8(uint32_t at) {
-    SNES_ACCESS(SNES_ROM_FETCH);
+    if (machine.sa1.active) { SNES_SA1_MARK_FETCH(); }
+    else { SNES_ACCESS(SNES_ROM_FETCH); }
     return snes_bus_read(at);
 }
 /* an instruction's bytes: a nibble pattern's length, the immediates' by M
@@ -315,7 +316,11 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
             continue;
         }
-        SNES_TRACE_HOOK((uint32_t)k_ << 16 | pc_);
+        if (machine.sa1.active) {
+            SNES_SA1_SINK(step, (uint32_t)k_ << 16 | pc_, snes_ctx_pack(k_, dbr_, d_, p_, e_));
+        } else {
+            SNES_TRACE_HOOK((uint32_t)k_ << 16 | pc_);
+        }
         /* the coprocessors' register accesses sync on cpu->cycles, so the
          * count must be current mid-slice, not committed at the exit */
         const unsigned op_ = OP8(0);

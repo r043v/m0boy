@@ -140,8 +140,10 @@ recompilateur.
   CIV par le champ vec_custom du cœur) avec son bus : I-RAM 2 Kio
   ($3000-$37FF du S-CPU aussi, protections SIWP/CIWP par page), BW-RAM
   256 Kio (fenêtre 8 Kio du S-CPU à $6000-$7FFF projetée par $2224,
-  banques linéaires $40-$4F ; le mode bitmap et le DMA ne sont pas
-  modélisés), la ROM par les banques Super MMC ($2220-$2223). Le dialogue
+  banques linéaires $40-$4F), la ROM par les banques Super MMC
+  ($2220-$2223). Sur le SA-1, $223F sélectionne les pixels de 4 ou 2 bits
+  de la fenêtre bitmap $60-$6F. $2225 permet aussi de projeter cette
+  mémoire dans la fenêtre $6000-$7FFF. Le dialogue
   passe par $2200-$23FF : CCNT/SCNT (les nibbles de message smeg/cmeg, les
   demandes d'IRQ et de NMI, la sortie de remise à zéro), SIE/SIC/CIE/CIC,
   le bit ivsw qui fait répondre SNV/SIV aux vecteurs IRQ du S-CPU
@@ -151,8 +153,27 @@ recompilateur.
   puce monte sur la ligne du S-CPU avec celle du GSU. Testé par
   `sa1_test` (les trois commandes arithmétiques, un programme en I-RAM qui
   rend le message + 1 avec son IRQ, les fenêtres BW-RAM croisées, la main
-  de vecteur). **Aucune ROM SA-1 dans la collection locale : le protocole
-  n'a pas tourné dans un jeu réel**.
+  de vecteur).
+  Le DMA normal ($2230-$2239) relie la ROM aux deux RAM de la puce et
+  permet de copier entre elles. Il signale la fin au SA-1. La conversion
+  de caractères produit des tuiles planaires de 2, 4 ou 8 bits par pixel
+  en I-RAM. Le type 1 se déclenche à la lecture du premier octet de la
+  tuile par le S-CPU et signale l'activation du mode au S-CPU. Le type 2
+  reçoit les pixels ligne par ligne via $2240-$224F. Le DMA normal est
+  exécuté à l'écriture du registre de déclenchement, sans modéliser le
+  temps du transfert ni la contention du bus. Les tests utilisent des
+  données synthétiques et vérifient aussi le transfert d'une tuile
+  convertie vers la VRAM par le DMA général.
+  Les observateurs `snes_sa1_sinks` sont disponibles avec `SNES_TRACE`.
+  Ils transmettent les instructions du SA-1 avec leur contexte, les accès
+  aux registres et aux octets physiques de ROM, I-RAM et BW-RAM, ainsi que
+  les transferts normaux et les deux types de conversion. Les accès via
+  les fenêtres et les miroirs de RAM désignent les mêmes octets physiques.
+  Dans le harness, `--sa1-trace-out FICHIER` enregistre ces événements
+  dans l'ordre, une ligne par instruction, accès ou transfert.
+  Avec `--explore`, les nouveaux couples PC et contexte, les premiers accès
+  physiques par type et les types de transfert comptent dans le score de
+  recherche. Le profil de recompilation reste celui du S-CPU.
 - **Timing du bus** : le DMA général et le HDMA volent leur temps de bus au
   CPU, compté en cycles maîtres (DMA : 18 de démarrage, 8 par canal, 8 par
   octet ; HDMA : 18 par ligne, 8 par canal, 8 par octet, 16 par pointeur
@@ -260,8 +281,8 @@ Un hôte compilé avec `SNES_TRACE` peut aussi poser les observateurs de
 fetch, DMA, GSU, SA-1), la RAM de cartouche (SRAM, RAM du SuperFX, BW-RAM vue
 du S-CPU), les registres de la page d'E/S et des coprocesseurs, et chaque
 transfert DMA ou unité HDMA (canal, adresse du bus A, registre du bus B,
-octets). Les accès du SA-1 à ses propres registres, à l'I-RAM et à la BW-RAM,
-et ceux du GSU à sa RAM, ne sont pas observés.
+octets). La BW-RAM est observée sur les deux bus et lors des transferts
+internes.
 
 La recherche de profil commune enchaîne ces parties et fusionne leurs
 couvertures (adresses, contextes, compteurs) :
@@ -380,6 +401,6 @@ et la fenêtre tourne tête-bêche sur la CI (SDL2 requis).
 ## Chantiers suivants
 
 Le multitap et
-la souris, le DMA et le mode bitmap du SA-1,
+la souris, le timing et la contention du DMA du SA-1,
 les autres puces de cartouche, et — si un jour les budgets de RAM le
 permettent — le streaming des ROMs pour les consoles.

@@ -3,8 +3,7 @@
  * S-CPU through $2200-$23FF.  The register semantics follow the
  * published SA-1 documentation (Anomie's regs.txt, fullsnes) with the
  * bsnes core as reading reference; the implementation is our own C.
- * Not modelled: the DMA (CDMA and character conversion), the BW-RAM's
- * bitmap mode, the H/V timer IRQ matches, the arithmetic carry-in. */
+ * Not modelled: DMA bus contention, H/V timer IRQ matches, arithmetic carry-in. */
 #include <stdint.h>
 #include <string.h>
 #include "snes.h"
@@ -12,6 +11,18 @@
 void snes_interp_run(snes_cpu_t *cpu, uint32_t until);
 
 static snes_sa1_t *const s = &machine.sa1;
+#ifdef SNES_TRACE
+snes_sa1_sinks_t snes_sa1_sinks;
+snes_sa1_access_t snes_sa1_next_read;
+#endif
+
+static uint8_t observed_read(snes_sa1_space_t space, unsigned address,
+                             snes_sa1_access_t access, uint8_t value) {
+    (void)space; (void)address; (void)access;
+    SNES_SA1_SINK(access, space, address, access, value);
+    return value;
+}
+
 static uint8_t sa1_reg_read(uint32_t at);
 static void sa1_reg_write(uint32_t at, uint8_t v);
 
@@ -28,45 +39,94 @@ static unsigned sa1_iram_offset(uint32_t at) {
     return off < 0x0800 ? off : off - 0x3000;
 }
 
-/* the ROM through the Super MMC banks: $00-$1F/$80-$9F:8000-FFFF and
- * $C0-$CF go through bank C, $20-$3F/$A0-$BF/$D0-$DF through D, and so
- * on; a bank's xbmode bit switches the window to the programmed bank */
-static uint8_t sa1_rom_read(uint32_t at) {
+/* Each Super MMC register controls a 1 MiB ROM segment. The mode bits
+ * select whether to remap the half-bank windows as well as $C0-$FF. */
+static uint8_t sa1_rom_read(uint32_t at, snes_sa1_access_t access) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
-    const unsigned half = off < 0x8000 ? 0 : 1; /* the LoROM half of a bank */
-    uint32_t a;
-    if (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) {
-        /* the mapped banks: $00-$3F:8000-FFFF -> file by half-banks */
-        a = (uint32_t)(bank & 0x3F) * 0x8000u + (off & 0x7FFFu);
-        const unsigned chunk = (bank & 0x3F) >> 1; /* 0-31 */
-        uint8_t mode = 0, nb = 0;
-        if (chunk < 16)      { mode = s->cbmode; nb = s->cb; }
-        else                 { mode = s->dbmode; nb = s->db; }
-        if (mode && half) {
-            const uint32_t lo = (uint32_t)(bank & 1) * 0x8000u + (off & 0x7FFFu);
-            a = (uint32_t)nb * 0x100000u + lo;
-        }
-    } else if (bank >= 0xC0) {
-        const unsigned chunk = bank - 0xC0; /* 0-63 */
-        uint8_t mode = 0, nb = 0;
-        if (chunk < 16)      { mode = s->cbmode; nb = s->cb; }
-        else if (chunk < 32) { mode = s->dbmode; nb = s->db; }
-        else if (chunk < 48) { mode = s->ebmode; nb = s->eb; }
-        else                 { mode = s->fbmode; nb = s->fb; }
-        if (mode) a = (uint32_t)nb * 0x100000u + (((bank & 0x0F) << 16) | off);
-        else a = (uint32_t)(bank - 0xC0) * 0x10000u + off;
+    const uint8_t segment[] = {s->cb, s->db, s->eb, s->fb};
+    const uint8_t remap[] = {s->cbmode, s->dbmode, s->ebmode, s->fbmode};
+    uint32_t offset;
+    if (bank >= 0xC0) {
+        offset = (uint32_t)segment[(bank - 0xC0) >> 4] * 0x100000u +
+                 ((bank & 15) << 16) + off;
+    } else if (!(bank & 0x40) && off >= 0x8000) {
+        const unsigned slot = ((bank >> 6) & 2) | ((bank >> 5) & 1);
+        offset = ((bank & 31) << 15) | (off & 0x7FFF);
+        offset += (uint32_t)(remap[slot] ? segment[slot] : slot) * 0x100000u;
     } else {
         return machine.cpu.mdr;
     }
-    if (a < machine.cpu.rom_bytes) SNES_SINK(rom, a, SNES_ROM_SA1);
-    return a < machine.cpu.rom_bytes ? machine.cpu.rom[a] : machine.cpu.mdr;
+    if (offset >= machine.cpu.rom_bytes) return machine.cpu.mdr;
+    SNES_SINK(rom, offset, SNES_ROM_SA1);
+    return observed_read(SNES_SA1_ROM, offset, access, machine.cpu.rom[offset]);
+}
+
+#define BWRAM_MASK 0x3FFFFu
+#define IRAM_MASK 0x7FFu
+
+static uint8_t iram_read(unsigned address, snes_sa1_access_t access) {
+    address &= IRAM_MASK;
+    return observed_read(SNES_SA1_IRAM, address, access, s->iram[address]);
+}
+
+static void iram_write(unsigned address, uint8_t value) {
+    address &= IRAM_MASK;
+    s->iram[address] = value;
+    SNES_SA1_SINK(access, SNES_SA1_IRAM, address, SNES_SA1_WRITE, value);
+}
+
+static uint8_t bwram_read(unsigned address, snes_sa1_access_t access) {
+    address &= BWRAM_MASK;
+    SNES_SINK(cart, address, 0);
+    return observed_read(SNES_SA1_BWRAM, address, access, s->bwram[address]);
+}
+
+static void bwram_store(unsigned address, uint8_t value) {
+    address &= BWRAM_MASK;
+    s->bwram[address] = value;
+    SNES_SINK(cart, address, 1);
+    SNES_SA1_SINK(access, SNES_SA1_BWRAM, address, SNES_SA1_WRITE, value);
+}
+
+static void bwram_write(unsigned address, uint8_t value) {
+    address &= BWRAM_MASK;
+    if (s->swen || s->cwen || address >= (0x100u << s->bwp))
+        bwram_store(address, value);
+}
+
+static unsigned bitmap_shift(unsigned pixel) {
+    return s->bitmap_2bpp ? (pixel & 3) * 2 : (pixel & 1) * 4;
+}
+
+static unsigned bitmap_byte(unsigned pixel) {
+    return (pixel >> (s->bitmap_2bpp ? 2 : 1)) & BWRAM_MASK;
+}
+
+static uint8_t bitmap_read(unsigned pixel, snes_sa1_access_t access) {
+    return (bwram_read(bitmap_byte(pixel), access) >> bitmap_shift(pixel)) &
+           (s->bitmap_2bpp ? 3 : 15);
+}
+
+static void bitmap_write(unsigned pixel, uint8_t value) {
+    const unsigned address = bitmap_byte(pixel);
+    const unsigned shift = bitmap_shift(pixel);
+    const unsigned mask = (s->bitmap_2bpp ? 3u : 15u) << shift;
+    if (s->swen || s->cwen || address >= (0x100u << s->bwp)) {
+        const uint8_t previous = bwram_read(address, SNES_SA1_READ);
+        bwram_store(address, (previous & ~mask) | ((value << shift) & mask));
+    }
+}
+
+static unsigned sa1_bwram_window_offset(unsigned off) {
+    const unsigned bank = s->sw46 ? s->cbm : s->cbm & 31;
+    return bank * 0x2000u + (off & 0x1FFF);
 }
 
 /* the S-CPU can point its own NMI/IRQ vectors at the SA-1's: the reads
  * of $00:FFEA-B and $00:FFEE-F answer SNV/SIV when the switches stand */
 int snes_sa1_vector_override(uint32_t at) {
     const unsigned off = at & 0xFFFF;
-    if ((at >> 16) != 0x00 || off < 0xFFE0 || off > 0xFFEF) return 0;
+    if ((at >> 16) != 0x00 || off < 0xFFE0 || off > 0xFFEF) return -1;
     if (off == 0xFFEA && s->cpu_nvsw) return s->snv & 0xFF;
     if (off == 0xFFEB && s->cpu_nvsw) return s->snv >> 8;
     if (off == 0xFFEE && s->cpu_ivsw) return s->siv & 0xFF;
@@ -76,19 +136,25 @@ int snes_sa1_vector_override(uint32_t at) {
 
 uint8_t snes_sa1_bus_read(uint32_t at) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
+    snes_sa1_access_t access = SNES_SA1_READ;
+#ifdef SNES_TRACE
+    access = snes_sa1_next_read;
+    snes_sa1_next_read = SNES_SA1_READ;
+#endif
     uint8_t v;
     if ((bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) && off >= 0x2200 && off < 0x2400)
-        v = sa1_reg_read(at); /* the SA-1's side of the register file */
+        v = observed_read(SNES_SA1_REG, off, access, sa1_reg_read(at));
     else if (sa1_iram_window(at)) {
-        v = s->iram[sa1_iram_offset(at)];
+        v = iram_read(sa1_iram_offset(at), access);
     } else if ((bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) && off >= 0x6000 && off < 0x8000) {
-        v = s->bwram[((s->cbm & 0x1F) * 0x2000u + (off & 0x1FFFu)) & 0x3FFFFu];
+        const unsigned window = sa1_bwram_window_offset(off);
+        v = s->sw46 ? bitmap_read(window, access) : bwram_read(window, access);
     } else if (bank >= 0x40 && bank <= 0x4F) {
-        v = s->bwram[at & 0x3FFFFu]; /* linear */
+        v = bwram_read(at, access); /* linear */
     } else if (bank >= 0x60 && bank <= 0x6F) {
-        v = machine.cpu.mdr; /* the bitmap mode is not modelled */
+        v = bitmap_read(at & 0xFFFFFu, access);
     } else if ((bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF) || bank >= 0xC0) && (off >= 0x8000 || bank >= 0xC0)) {
-        v = sa1_rom_read(at);
+        v = sa1_rom_read(at, access);
     } else {
         v = machine.cpu.mdr;
     }
@@ -100,51 +166,179 @@ void snes_sa1_bus_write(uint32_t at, uint8_t v) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     machine.cpu.mdr = v;
     if ((bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) && off >= 0x2200 && off < 0x2400) {
+        SNES_SA1_SINK(access, SNES_SA1_REG, off, SNES_SA1_WRITE, v);
         sa1_reg_write(at, v);
         return;
     }
     if (sa1_iram_window(at)) {
         const unsigned o = sa1_iram_offset(at);
-        if (!(s->ciwp & (1u << (o >> 8)))) s->iram[o] = v;
+        if (!(s->ciwp & (1u << (o >> 8)))) iram_write(o, v);
         return;
     }
     if ((bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) && off >= 0x6000 && off < 0x8000) {
-        const unsigned o = ((s->cbm & 0x1F) * 0x2000u + (off & 0x1FFFu)) & 0x3FFFFu;
-        if (s->cwen) s->bwram[o] = v;
+        const unsigned window = sa1_bwram_window_offset(off);
+        if (s->sw46) bitmap_write(window, v);
+        else bwram_write(window, v);
         return;
     }
     if (bank >= 0x40 && bank <= 0x4F) {
-        if (s->cwen) s->bwram[at & 0x3FFFFu] = v;
+        bwram_write(at, v);
         return;
     }
+    if (bank >= 0x60 && bank <= 0x6F) bitmap_write(at & 0xFFFFFu, v);
     /* ROM and unmapped: ignored */
 }
 
-/* ---- the register file: the S-CPU's window is $2200-$23FF too ---- */
+/* ---- S-CPU bus, DMA and shared registers ---- */
 
 int snes_sa1_window(const snes_cpu_t *c, uint32_t at) {
     (void)c;
     const unsigned bank = at >> 16, off = at & 0xFFFF;
+    if (bank >= 0x40 && bank <= 0x4F) return 1;
     if (!(bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 0;
     return (off >= 0x2200 && off < 0x2400) || (off >= 0x3000 && off < 0x3800) ||
            (off >= 0x6000 && off < 0x8000); /* the BW-RAM's 8 KiB window */
 }
 
 static void sa1_message_to_cpu(void) {
-    /* SCNT bit 7: the SA-1's interrupt request, a level until cleared */
     machine.sa1_cpu_irq = (s->cpu_irqfl && s->cpu_irqen) ||
-                          (s->dma_irqfl && s->dma_irqen && 0); /* no DMA */
+                          (s->char_irqfl && s->char_irqen);
+    machine.cpu.irq_line = machine.timeup || machine.fx_irq || machine.sa1_cpu_irq;
 }
 
+static void sa1_update_irq(void) {
+    s->cpu.irq_line = (s->sa1_irqfl && s->sa1_irqen) ||
+                      (s->timer_irqfl && s->timer_irqen) ||
+                      (s->dma_irqfl && s->dma_irqen);
+}
+
+/* Normal DMA addresses the selected memory devices directly. */
+static void sa1_dma_transfer(void) {
+    const unsigned source = s->dma_control & 3;
+    const int to_bwram = s->dma_control & 4;
+#ifdef SNES_TRACE
+    if (source < 3 && (source == 0 || (source == 2) == !!to_bwram)) {
+        const snes_sa1_space_t spaces[] = {SNES_SA1_ROM, SNES_SA1_BWRAM, SNES_SA1_IRAM};
+        SNES_SA1_SINK(transfer, SNES_SA1_DMA, spaces[source], s->dma_source,
+                      to_bwram ? SNES_SA1_BWRAM : SNES_SA1_IRAM, s->dma_target,
+                      s->dma_count, 0);
+    }
+#endif
+    for (unsigned i = 0; i < s->dma_count; ++i) {
+        const unsigned from = s->dma_source;
+        const unsigned to = s->dma_target;
+        s->dma_source = (from + 1) & 0xFFFFFFu;
+        s->dma_target = (to + 1) & 0xFFFFFFu;
+        if (source == 0) {
+            const uint8_t value = sa1_rom_read(from, SNES_SA1_READ);
+            if (to_bwram) bwram_store(to, value);
+            else iram_write(to, value);
+        } else if (source == 1 && !to_bwram) {
+            iram_write(to, bwram_read(from, SNES_SA1_READ));
+        } else if (source == 2 && to_bwram) {
+            bwram_store(to, iram_read(from, SNES_SA1_READ));
+        }
+    }
+    s->dma_count = 0;
+    s->dma_irqfl = 1;
+    sa1_update_irq();
+}
+
+static unsigned char_bpp(void) {
+    return 8u >> s->char_depth;
+}
+
+static void char_write_row(unsigned target, const uint8_t pixels[8], unsigned bpp) {
+    for (unsigned plane = 0; plane < bpp; ++plane) {
+        uint8_t bits = 0;
+        for (unsigned x = 0; x < 8; ++x)
+            bits |= ((pixels[x] >> plane) & 1u) << (7 - x);
+        /* Consecutive plane pairs occupy consecutive 16-byte blocks. */
+        iram_write(target + (plane / 2) * 16 + (plane & 1), bits);
+    }
+}
+
+static uint8_t char_read(unsigned address) {
+    const unsigned bpp = char_bpp();
+    const unsigned tile_bytes = 8 * bpp;
+    const unsigned byte = address & (tile_bytes - 1);
+    if (byte == 0) {
+        const unsigned tile = ((address - s->dma_source) & BWRAM_MASK) / tile_bytes;
+        const unsigned width = 1u << s->char_width;
+        const unsigned stride = width * bpp;
+        unsigned row = s->dma_source + (tile / width) * 8 * stride + (tile % width) * bpp;
+        SNES_SA1_SINK(transfer, SNES_SA1_CHAR1, SNES_SA1_BWRAM, row & BWRAM_MASK,
+                      SNES_SA1_IRAM, s->dma_target & IRAM_MASK, tile_bytes, bpp);
+        for (unsigned y = 0; y < 8; ++y, row += stride) {
+            uint8_t pixels[8];
+            const unsigned pixels_per_byte = 8 / bpp;
+            for (unsigned byte = 0; byte < bpp; ++byte) {
+                const uint8_t packed = bwram_read(row + byte, SNES_SA1_READ);
+                for (unsigned x = 0; x < pixels_per_byte; ++x)
+                    pixels[byte * pixels_per_byte + x] = packed >> (x * bpp);
+            }
+            char_write_row(s->dma_target + 2 * y, pixels, bpp);
+        }
+    }
+    return iram_read(s->dma_target + byte, SNES_SA1_READ);
+}
+
+static void char_write_register(unsigned index, uint8_t v) {
+    s->bitmap_registers[index] = v;
+    if ((index & 7) != 7 || (s->dma_control & 0xB0) != 0xA0) return;
+    const unsigned bpp = char_bpp();
+    const unsigned line = s->char_line;
+    const unsigned base = s->dma_target & ~(16 * bpp - 1);
+    const unsigned target = base + (line / 8) * 8 * bpp + (line & 7) * 2;
+    const unsigned first = (line & 1) * 8;
+    SNES_SA1_SINK(transfer, SNES_SA1_CHAR2, SNES_SA1_REG, 0x2240 + first,
+                  SNES_SA1_IRAM, target & IRAM_MASK, bpp, bpp);
+    char_write_row(target, &s->bitmap_registers[first], bpp);
+    s->char_line = (line + 1) & 15;
+}
+
+static void sa1_dma_write(unsigned off, uint8_t v) {
+    if (off == 0x2231) {
+        const unsigned depth = v & 3;
+        const unsigned width = (v >> 2) & 7;
+        s->char_depth = depth > 2 ? 2 : depth;
+        s->char_width = width > 5 ? 5 : width;
+        if (v & 0x80) s->char_active = 0;
+        return;
+    }
+    const int source = off < 0x2235;
+    uint32_t *const address = source ? &s->dma_source : &s->dma_target;
+    const unsigned shift = 8 * (off - (source ? 0x2232 : 0x2235));
+    *address = (*address & ~(0xFFu << shift)) | ((uint32_t)v << shift);
+    if (off == 0x2236 && (s->dma_control & 0xB0) == 0xB0) {
+        s->char_active = 1;
+        s->char_irqfl = 1;
+        sa1_message_to_cpu();
+    } else if ((s->dma_control & 0xA0) == 0x80 &&
+               off == ((s->dma_control & 4) ? 0x2237u : 0x2236u)) {
+        sa1_dma_transfer();
+    }
+}
+
+static uint8_t cpu_reg_read(unsigned off);
+
 uint8_t snes_sa1_cpu_read(uint32_t at) {
-    const unsigned off = at & 0xFFFF;
-    if (off >= 0x3000 && off < 0x3800) return s->iram[off - 0x3000];
-    if (off >= 0x6000)
-        return s->bwram[((uint32_t)s->sbm * 0x2000u + (off & 0x1FFFu)) & 0x3FFFFu];
+    const unsigned bank = at >> 16, off = at & 0xFFFF;
+    const int linear_bwram = bank >= 0x40 && bank <= 0x4F;
+    if (linear_bwram || off >= 0x6000) {
+        const unsigned address = linear_bwram ? at & BWRAM_MASK
+                                             : s->sbm * 0x2000u + (off & 0x1FFF);
+        return s->char_active ? char_read(address) : bwram_read(address, SNES_SA1_READ);
+    }
+    if (off >= 0x3000 && off < 0x3800) return iram_read(off - 0x3000, SNES_SA1_READ);
+    return observed_read(SNES_SA1_REG, off, SNES_SA1_READ, cpu_reg_read(off));
+}
+
+static uint8_t cpu_reg_read(unsigned off) {
     switch (0x2200u | (off & 0x1FF)) {
     case 0x2300: /* SFR: the S-CPU's flag read */
-        return (uint8_t)((s->cpu_irqfl << 7) | (s->cpu_ivsw << 6) |
-                         (s->cpu_nvsw << 4) | s->cmeg);
+        return (uint8_t)((s->cpu_irqfl << 7) | (s->cpu_ivsw ? 0x40 : 0) |
+                         (s->char_irqfl << 5) | (s->cpu_nvsw ? 0x10 : 0) | s->cmeg);
     case 0x2302: /* HCR: the counters latch on the read */
         s->hcr = (uint16_t)(machine.cpu.cycles & 0x3FF); /* the line's dot/4 */
         s->vcr = (uint16_t)machine.frames;
@@ -163,17 +357,21 @@ uint8_t snes_sa1_cpu_read(uint32_t at) {
 }
 
 void snes_sa1_cpu_write(uint32_t at, uint8_t v) {
-    const unsigned off = at & 0xFFFF;
+    const unsigned bank = at >> 16, off = at & 0xFFFF;
+    if (bank >= 0x40 && bank <= 0x4F) {
+        bwram_write(at, v);
+        return;
+    }
     if (off >= 0x3000 && off < 0x3800) { /* the I-RAM, page-protected by SIWP */
         const unsigned o = off - 0x3000;
-        if (!(s->siwp & (1u << (o >> 8)))) s->iram[o] = v;
+        if (!(s->siwp & (1u << (o >> 8)))) iram_write(o, v);
         return;
     }
-    if (off >= 0x6000) { /* the BW-RAM, writes only when SWEN stands */
-        if (s->swen)
-            s->bwram[((uint32_t)s->sbm * 0x2000u + (off & 0x1FFFu)) & 0x3FFFFu] = v;
+    if (off >= 0x6000) {
+        bwram_write(s->sbm * 0x2000u + (off & 0x1FFF), v);
         return;
     }
+    SNES_SA1_SINK(access, SNES_SA1_REG, off, SNES_SA1_WRITE, v);
     switch (0x2200u | (off & 0x1FF)) {
     case 0x2200: { /* CCNT: the CPU's control of the SA-1 */
         const uint8_t resb = s->sa1_resb;
@@ -193,12 +391,12 @@ void snes_sa1_cpu_write(uint32_t at, uint8_t v) {
     }
     case 0x2201: /* SIE: the S-CPU's interrupt enable */
         s->cpu_irqen = (uint8_t)(v & 0x80);
-        s->dma_irqen = (uint8_t)(v & 0x20);
+        s->char_irqen = (uint8_t)(v & 0x20);
         sa1_message_to_cpu();
         return;
     case 0x2202: /* SIC: the S-CPU's interrupt clear */
         if (v & 0x80) s->cpu_irqfl = 0;
-        if (v & 0x20) s->dma_irqfl = 0;
+        if (v & 0x20) s->char_irqfl = 0;
         sa1_message_to_cpu();
         return;
     case 0x2203: s->crv = (uint16_t)((s->crv & 0xFF00) | v); return;
@@ -215,6 +413,10 @@ void snes_sa1_cpu_write(uint32_t at, uint8_t v) {
     case 0x2226: s->swen = (uint8_t)(v & 0x80); return;
     case 0x2228: s->bwp = (uint8_t)(v & 0x0F); return;
     case 0x2229: s->siwp = v; return;
+    case 0x2231: case 0x2232: case 0x2233: case 0x2234:
+    case 0x2235: case 0x2236: case 0x2237:
+        sa1_dma_write(off, v);
+        return;
     /* the arithmetic unit: the multiply/divide latches on the MBH write
      * like the S-CPU's own unit latches on its B write */
     case 0x2250:
@@ -301,12 +503,14 @@ static void sa1_reg_write(uint32_t at, uint8_t v) {
         s->timer_irqen = (uint8_t)(v & 0x40);
         s->dma_irqen = (uint8_t)(v & 0x20);
         s->sa1_nmien = (uint8_t)(v & 0x10);
+        sa1_update_irq();
         return;
     case 0x220B: /* CIC */
         if (v & 0x80) s->sa1_irqfl = 0;
         if (v & 0x40) s->timer_irqfl = 0;
         if (v & 0x20) s->dma_irqfl = 0;
         if (v & 0x10) s->sa1_nmifl = 0;
+        sa1_update_irq();
         return;
     case 0x220C: s->snv = (uint16_t)((s->snv & 0xFF00) | v); return;
     case 0x220D: s->snv = (uint16_t)((v << 8) | (s->snv & 0xFF)); return;
@@ -315,6 +519,23 @@ static void sa1_reg_write(uint32_t at, uint8_t v) {
     case 0x2225: s->sw46 = (uint8_t)(v & 0x80); s->cbm = (uint8_t)(v & 0x7F); return;
     case 0x2227: s->cwen = (uint8_t)(v & 0x80); return;
     case 0x222A: s->ciwp = v; return;
+    case 0x2230:
+        s->dma_control = v;
+        if (!(v & 0x80)) s->char_line = 0;
+        return;
+    case 0x2231: case 0x2232: case 0x2233: case 0x2234:
+    case 0x2235: case 0x2236: case 0x2237:
+        sa1_dma_write(off, v);
+        return;
+    case 0x2238: s->dma_count = (s->dma_count & 0xFF00) | v; return;
+    case 0x2239: s->dma_count = (s->dma_count & 0x00FF) | ((uint16_t)v << 8); return;
+    case 0x223F: s->bitmap_2bpp = v & 0x80; return;
+    case 0x2240: case 0x2241: case 0x2242: case 0x2243:
+    case 0x2244: case 0x2245: case 0x2246: case 0x2247:
+    case 0x2248: case 0x2249: case 0x224A: case 0x224B:
+    case 0x224C: case 0x224D: case 0x224E: case 0x224F:
+        char_write_register(off & 15, v);
+        return;
     default: return;
     }
 }
@@ -327,9 +548,7 @@ void snes_sa1_run(uint32_t target_cpu) {
     if (s->cpu.halted) return;
     const uint32_t target = target_cpu * 3; /* the SA-1 runs at three times */
     if ((int32_t)(target - s->cpu.cycles) <= 0) return;
-    s->cpu.irq_line = (uint8_t)((s->sa1_irqfl && s->sa1_irqen) ||
-                                (s->timer_irqfl && s->timer_irqen) ||
-                                (s->dma_irqfl && s->dma_irqen));
+    sa1_update_irq();
     if ((s->sa1_nmifl && s->sa1_nmien) && !s->nmi_latched) {
         s->nmi_latched = 1;
         s->cpu.nmi_pending = 1;
@@ -344,6 +563,7 @@ void snes_sa1_reset(void) {
     memset(n, 0, sizeof *n);
     n->sa1_resb = 1; /* the SA-1 waits in reset for CCNT */
     n->bwp = 0x0F;
+    n->db = 1; n->eb = 2; n->fb = 3;
     n->cpu.halted = 1;
     n->cpu.vec_custom = 1;
     n->cpu.vec_reset = 0;

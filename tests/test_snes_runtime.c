@@ -967,6 +967,193 @@ static void fx_test(void) {
     rom[0] = 0x42;                     /* restore the bus test's byte */
 }
 
+static void sa1_write_address(unsigned reg, unsigned address) {
+    for (unsigned byte = 0; byte < 3; ++byte)
+        snes_sa1_bus_write(reg + byte, (uint8_t)(address >> (8 * byte)));
+}
+
+static void sa1_dma_test(void) {
+    snes_init(rom, sizeof rom, 0, 0, 0, 1, 0);
+    rom[0x5000] = 0x19;
+    rom[0x5001] = 0xB7;
+    snes_sa1_bus_write(0x2230, 0x80);
+    snes_sa1_bus_write(0x2238, 2);
+    sa1_write_address(0x2232, 0x00D000);
+    snes_bus_write(0x2235, 0xFF);
+    CHECK((snes_sa1_bus_read(0x2301) & 0x20) == 0);
+    snes_bus_write(0x2236, 7);
+    CHECK(snes_bus_read(0x37FF) == 0x19 && snes_bus_read(0x3000) == 0xB7);
+    CHECK((snes_sa1_bus_read(0x2301) & 0x20) && !machine.sa1.cpu.irq_line);
+    CHECK(!(snes_bus_read(0x2300) & 0x20));
+    snes_sa1_bus_write(0x220A, 0x20);
+    CHECK(machine.sa1.cpu.irq_line);
+    snes_bus_write(0x2202, 0x20);
+    CHECK(machine.sa1.cpu.irq_line);
+    snes_sa1_bus_write(0x220B, 0x20);
+    CHECK(!machine.sa1.cpu.irq_line);
+
+    /* Source and destination wrap independently in the physical RAMs. */
+    snes_sa1_bus_write(0x2230, 0x86);
+    snes_sa1_bus_write(0x2238, 2);
+    sa1_write_address(0x2232, 0x0007FF);
+    snes_sa1_bus_write(0x2235, 0xFF);
+    snes_sa1_bus_write(0x2236, 0xFF);
+    CHECK(!machine.sa1.cpu.irq_line);
+    snes_sa1_bus_write(0x2237, 0x43);
+    CHECK(snes_bus_read(0x43FFFF) == 0x19 && snes_bus_read(0x440000) == 0xB7);
+    CHECK(machine.sa1.cpu.irq_line);
+
+    snes_sa1_bus_write(0x2230, 0x81);
+    snes_sa1_bus_write(0x2238, 2);
+    sa1_write_address(0x2232, 0x43FFFF);
+    sa1_write_address(0x2235, 0x000100);
+    CHECK(snes_bus_read(0x3100) == 0x19 && snes_bus_read(0x3101) == 0xB7);
+
+    snes_sa1_bus_write(0x2230, 0x84);
+    snes_sa1_bus_write(0x2238, 2);
+    sa1_write_address(0x2232, 0xC05000);
+    sa1_write_address(0x2235, 0x400100);
+    CHECK(snes_bus_read(0x400100) == 0x19 && snes_bus_read(0x400101) == 0xB7);
+}
+
+static void sa1_bitmap_test(void) {
+    snes_init(rom, sizeof rom, 0, 0, 0, 1, 0);
+    snes_sa1_bus_write(0x600000, 0xFF);
+    CHECK(snes_bus_read(0x400000) == 0);
+    snes_sa1_bus_write(0x2227, 0x80);
+    snes_sa1_bus_write(0x600000, 0xFA);
+    snes_sa1_bus_write(0x600001, 0xF5);
+    CHECK(snes_bus_read(0x400000) == 0x5A);
+    CHECK(snes_sa1_bus_read(0x600001) == 5);
+
+    snes_sa1_bus_write(0x2225, 0xA1); /* bitmap window, page 33 */
+    snes_sa1_bus_write(0x223F, 0x80); /* 2bpp */
+    snes_bus_write(0x410800, 0xE4);
+    CHECK(snes_sa1_bus_read(0x846002) == 2);
+    snes_sa1_bus_write(0x846002, 0xFF);
+    CHECK(snes_bus_read(0x410800) == 0xF4);
+    CHECK(snes_sa1_bus_read(0x642003) == 3);
+}
+
+static void sa1_conversion_test(void) {
+    snes_init(rom, sizeof rom, 0, 0, 0, 1, 0);
+    snes_bus_write(0x2226, 0x80);
+    snes_bus_write(0x400020, 0xE4); /* tile 2, row 0, pixels 0, 1, 2, 3 */
+    snes_bus_write(0x400025, 0xFF); /* tile 2, row 1, right half */
+    snes_sa1_bus_write(0x2230, 0xB0);
+    snes_bus_write(0x2231, 6); /* 2bpp, two tiles per row */
+    sa1_write_address(0x2232, 0x400000);
+    snes_bus_write(0x2235, 0xFF);
+    snes_bus_write(0x2236, 7);
+    CHECK((snes_bus_read(0x2300) & 0x20) && !machine.sa1_cpu_irq);
+    CHECK(!(snes_sa1_bus_read(0x2301) & 0x20));
+    snes_bus_write(0x2201, 0x20);
+    CHECK(machine.sa1_cpu_irq && machine.cpu.irq_line);
+    snes_sa1_bus_write(0x220B, 0x20);
+    CHECK(machine.sa1_cpu_irq);
+
+    /* The S-CPU's general DMA reads the converted tile from BW-RAM. */
+    snes_bus_write(0x2115, 0x80);
+    snes_bus_write(0x2116, 0);
+    snes_bus_write(0x2117, 0);
+    snes_bus_write(0x4300, 1);
+    snes_bus_write(0x4301, 0x18);
+    snes_bus_write(0x4302, 0x20);
+    snes_bus_write(0x4303, 0x60);
+    snes_bus_write(0x4304, 0);
+    snes_bus_write(0x4305, 16);
+    snes_bus_write(0x4306, 0);
+    snes_bus_write(0x420B, 1);
+    CHECK(snes_bus_read(0x37FF) == 0x50 && snes_bus_read(0x3000) == 0x30);
+    CHECK(snes_bus_read(0x400022) == 0x0F && snes_bus_read(0x400023) == 0x0F);
+    snes_bus_write(0x2116, 0);
+    snes_bus_write(0x2117, 0);
+    CHECK(snes_bus_read(0x2139) == 0x50 && snes_bus_read(0x213A) == 0x30);
+    snes_bus_write(0x2202, 0x20);
+    CHECK(!machine.sa1_cpu_irq && !(snes_bus_read(0x2300) & 0x20));
+    snes_bus_write(0x2231, 0x86);
+    CHECK(snes_bus_read(0x400020) == 0xE4);
+
+    /* Type 2 alternates register halves and fills two aligned tiles. */
+    snes_sa1_bus_write(0x2230, 0xA0);
+    snes_sa1_bus_write(0x2231, 0); /* 8bpp */
+    sa1_write_address(0x2235, 0x0307FF);
+    for (unsigned line = 0; line < 16; ++line) {
+        const unsigned reg = 0x2240 + (line & 1) * 8;
+        for (unsigned x = 0; x < 8; ++x)
+            snes_sa1_bus_write(reg + x, x == (line & 7) ? 0x81 : 0);
+    }
+    CHECK(snes_bus_read(0x3780) == 0x80 && snes_bus_read(0x37B1) == 0x80);
+    CHECK(snes_bus_read(0x3781) == 0 && snes_bus_read(0x37FF) == 1);
+    CHECK(!(snes_sa1_bus_read(0x2301) & 0x20));
+    CHECK(!(snes_bus_read(0x2300) & 0x20));
+
+    snes_sa1_bus_write(0x2230, 0);
+    snes_sa1_bus_write(0x2230, 0xA0);
+    snes_sa1_bus_write(0x2231, 1); /* 4bpp */
+    sa1_write_address(0x2235, 0x000100);
+    for (unsigned x = 0; x < 8; ++x)
+        snes_sa1_bus_write(0x2240 + x, x == 0 ? 0xFA : 0);
+    CHECK(snes_bus_read(0x3100) == 0 && snes_bus_read(0x3101) == 0x80);
+    CHECK(snes_bus_read(0x3110) == 0 && snes_bus_read(0x3111) == 0x80);
+}
+
+static unsigned sa1_accesses[4][3], sa1_transfers[3], sa1_steps;
+
+static void count_sa1_access(void *ctx, snes_sa1_space_t space, uint32_t address,
+                             snes_sa1_access_t access, uint8_t value) {
+    (void)ctx; (void)address; (void)value;
+    ++sa1_accesses[space][access];
+}
+
+static void count_sa1_transfer(void *ctx, snes_sa1_transfer_t kind,
+                               snes_sa1_space_t source, uint32_t from,
+                               snes_sa1_space_t target, uint32_t to,
+                               unsigned bytes, unsigned bpp) {
+    (void)ctx; (void)from; (void)to; (void)bytes;
+    CHECK((kind == SNES_SA1_DMA) == (bpp == 0));
+    CHECK(kind != SNES_SA1_CHAR1 || (source == SNES_SA1_BWRAM && target == SNES_SA1_IRAM));
+    CHECK(kind != SNES_SA1_CHAR2 || (source == SNES_SA1_REG && target == SNES_SA1_IRAM));
+    ++sa1_transfers[kind];
+}
+
+static void count_sa1_step(void *ctx, uint32_t pc, uint64_t cpu_context) {
+    (void)ctx;
+    CHECK(pc == 0xD000 && cpu_context == 0);
+    ++sa1_steps;
+}
+
+static void sa1_coverage_test(void) {
+    snes_sa1_sinks.access = count_sa1_access;
+    snes_sa1_sinks.transfer = count_sa1_transfer;
+    sa1_dma_test();
+    sa1_bitmap_test();
+    sa1_conversion_test();
+    CHECK(sa1_transfers[SNES_SA1_DMA] == 4);
+    CHECK(sa1_transfers[SNES_SA1_CHAR1] == 1);
+    CHECK(sa1_transfers[SNES_SA1_CHAR2] == 17);
+    CHECK(sa1_accesses[SNES_SA1_ROM][SNES_SA1_READ] == 4);
+    CHECK(sa1_accesses[SNES_SA1_IRAM][SNES_SA1_WRITE] > 0);
+    CHECK(sa1_accesses[SNES_SA1_BWRAM][SNES_SA1_READ] > 0);
+    CHECK(sa1_accesses[SNES_SA1_BWRAM][SNES_SA1_WRITE] > 0);
+    CHECK(sa1_accesses[SNES_SA1_REG][SNES_SA1_WRITE] > 0);
+
+    const uint8_t reset_lo = rom[0x7FFC], reset_hi = rom[0x7FFD];
+    rom[0x7FFC] = 0x23;
+    rom[0x7FFD] = 0x81;
+    snes_init(rom, sizeof rom, 0, 0, 0, 1, 0);
+    CHECK(machine.cpu.pc == 0x8123);
+    rom[0x7FFC] = reset_lo;
+    rom[0x7FFD] = reset_hi;
+    rom[0x5000] = 0xDB; /* STP */
+    snes_sa1_sinks.step = count_sa1_step;
+    snes_bus_write(0x2204, 0xD0);
+    snes_bus_write(0x2200, 0);
+    snes_sa1_run(4);
+    CHECK(sa1_steps == 1 && sa1_accesses[SNES_SA1_ROM][SNES_SA1_FETCH] == 1);
+    memset(&snes_sa1_sinks, 0, sizeof snes_sa1_sinks);
+}
+
 static void sa1_test(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 1, 0);
 
@@ -1055,7 +1242,7 @@ static void header_test(void) {
  * the registers and the transfers */
 void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx) { (void)cpu; (void)pc24; (void)ctx; }
 void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24) { (void)cpu; (void)pc24; }
-static unsigned seen_rom[SNES_ROM_SA1 + 1], seen_cart[2], seen_io[2], seen_dma, seen_hdma, seen_offset;
+static unsigned seen_rom[SNES_ROM_VRAM + 1], seen_cart[2], seen_io[2], seen_dma, seen_hdma, seen_offset;
 static void sink_rom(void *ctx, uint32_t offset, unsigned kind) { (void)ctx; seen_rom[kind]++; seen_offset = offset; }
 static void sink_cart(void *ctx, uint32_t offset, unsigned write) { (void)ctx; (void)offset; seen_cart[write]++; }
 static void sink_io(void *ctx, uint16_t address, uint8_t value, int write) {
@@ -1081,6 +1268,10 @@ static void sinks_test(void) {
     d[0] = 0; d[1] = 0x22; d[2] = 0; d[3] = 0x80; d[4] = 0x80; d[5] = 4; d[6] = 0;
     snes_bus_write(0x420b, 1); /* four ROM bytes to CGDATA */
     CHECK(seen_dma == 4 && seen_rom[SNES_ROM_DMA] == 4 && seen_io[1] >= 5);
+    d[1] = 0x18; d[5] = 4;
+    snes_bus_write(0x420b, 1); /* four ROM bytes to VMDATAL */
+    CHECK(seen_dma == 8 && seen_rom[SNES_ROM_VRAM] == 4);
+    CHECK(seen_rom[SNES_ROM_DMA] == 4);
     CHECK(seen_rom[SNES_ROM_DATA] == 1); /* the kind does not outlive its read */
     memset(&snes_sinks, 0, sizeof snes_sinks);
     (void)snes_bus_read(0x808000);
@@ -1162,6 +1353,7 @@ int main(void) {
     dsp1_test();
     fx_test();
     sa1_test();
+    sa1_coverage_test();
     return 0;
 }
 

@@ -130,7 +130,7 @@ typedef struct {
  * control/message nibbles, the interrupt flags both ways, the vectors
  * (CRV/CNV/CIV, and SNV/SIV overriding the S-CPU's own), the arithmetic
  * unit (signed multiply, unsigned divide, 40-bit sigma) and the H/V
- * latches.  The DMA and the bitmap mode of the BW-RAM are not modelled. */
+ * latches, DMA and bitmap memory. */
 typedef struct {
     snes_cpu_t cpu;
     uint8_t iram[2048];
@@ -153,6 +153,12 @@ typedef struct {
     /* the memories' write protection and windows */
     uint8_t swen, cwen, siwp, ciwp, bwp, sbm, cbm, sw46;
     uint8_t cbmode, dbmode, ebmode, fbmode, cb, db, eb, fb;
+    /* DMA and character conversion */
+    uint32_t dma_source, dma_target;
+    uint16_t dma_count;
+    uint8_t dma_control, char_depth, char_width, char_active, char_line;
+    uint8_t char_irqfl, char_irqen, bitmap_2bpp;
+    uint8_t bitmap_registers[16];
     /* the arithmetic unit */
     uint16_t ma, mb;
     uint64_t mr;
@@ -316,6 +322,37 @@ uint8_t snes_dsp1_sr_read(void);
 void snes_dsp1_dr_write(uint8_t v);
 /* the SuperFX (snes_fx.c) */
 void snes_fx_reset(void);
+/* SA-1 coverage uses physical offsets for ROM and RAM, and MMIO addresses
+ * for registers. Transfer addresses are the programmed offsets before wrapping. */
+typedef enum {
+    SNES_SA1_ROM, SNES_SA1_IRAM, SNES_SA1_BWRAM, SNES_SA1_REG
+} snes_sa1_space_t;
+typedef enum {
+    SNES_SA1_READ, SNES_SA1_FETCH, SNES_SA1_WRITE
+} snes_sa1_access_t;
+typedef enum {
+    SNES_SA1_DMA, SNES_SA1_CHAR1, SNES_SA1_CHAR2
+} snes_sa1_transfer_t;
+#ifdef SNES_TRACE
+typedef struct {
+    void *ctx;
+    void (*step)(void *ctx, uint32_t pc, uint64_t cpu_context);
+    void (*access)(void *ctx, snes_sa1_space_t space, uint32_t address,
+                   snes_sa1_access_t access, uint8_t value);
+    void (*transfer)(void *ctx, snes_sa1_transfer_t kind,
+                     snes_sa1_space_t source, uint32_t from,
+                     snes_sa1_space_t target, uint32_t to,
+                     unsigned bytes, unsigned bpp);
+} snes_sa1_sinks_t;
+extern snes_sa1_sinks_t snes_sa1_sinks;
+extern snes_sa1_access_t snes_sa1_next_read;
+#define SNES_SA1_SINK(name, ...) do { if (snes_sa1_sinks.name) snes_sa1_sinks.name(snes_sa1_sinks.ctx, __VA_ARGS__); } while (0)
+#define SNES_SA1_MARK_FETCH() (snes_sa1_next_read = SNES_SA1_FETCH)
+#else
+#define SNES_SA1_SINK(name, ...) ((void)0)
+#define SNES_SA1_MARK_FETCH() ((void)0)
+#endif
+
 void snes_sa1_reset(void);
 void snes_sa1_run(uint32_t target_cpu);
 int snes_sa1_window(const snes_cpu_t *c, uint32_t at);
@@ -371,7 +408,8 @@ enum {
     SNES_ROM_FETCH, /* the interpreter's instruction bytes */
     SNES_ROM_DMA,   /* general DMA and HDMA, tables included */
     SNES_ROM_GSU,   /* the SuperFX, code and data */
-    SNES_ROM_SA1    /* the SA-1, code and data */
+    SNES_ROM_SA1,   /* the SA-1, code and data */
+    SNES_ROM_VRAM   /* the ROM source of a DMA write to the VRAM data port */
 };
 #ifdef SNES_TRACE
 /* Observation sinks, set by a host: every member may stay null.  They live
