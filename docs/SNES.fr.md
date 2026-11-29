@@ -81,7 +81,8 @@ recompilateur.
   Pour chaque octet, le S-SMP lit la donnée, renvoie le compteur du port 0,
   puis écrit l'octet en ARAM. Les accès aux ports `$2140–$217F` et les
   tranches de trame synchronisent les deux processeurs. La simulation
-  avance à la granularité de l'instruction SPC700.
+  avance à la granularité de l'instruction SPC700. Le runtime accepte une
+  fréquence SPC700 de substitution pour les replays de référence.
   Le S-DSP rend huit voix BRR
   (filtres, bouclage, drapeaux de fin) avec ADSR ou GAIN, le pitch compteur
   et les volumes, dans un anneau que le harness et la fenêtre drainent à
@@ -336,7 +337,10 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   montre son fond pointillé animé et le seau — les sprites du bas — suit la
   croix ; `run_hash=331736b3 image_hash=fb247078 audio_hash=80e25805`. Bucket
   ne boote pas le S-SMP (A-RAM vide, pas de poignée de main) : son silence est
-  le silence du jeu, pas un manque du cœur.
+  le silence du jeu, pas un manque du cœur. Après la simulation cadencée de
+  l’IPL, le condensat d’état à 120 trames est `3dc9f92e`. Une mesure avant
+  et après ce changement donne les mêmes condensats d’image (`fb247078`)
+  et d’audio (`88eeaef5`).
 - Les cartouches de diagnostic locales (`output/snes/`, hors dépôt), à 120
   images : CPUADC `run_hash=61edca5d image_hash=193109ab`, CPUMOV
   `run_hash=c1a11f96 image_hash=1fdcbf5f`, CPUMSC `run_hash=fda384b0

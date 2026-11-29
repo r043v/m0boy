@@ -610,7 +610,8 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
  * The timers and DSP also keep running during SLEEP/STOP. */
 void snes_apu_run(uint32_t cpu_cycles) {
     snes_smp_t *s = &machine.smp;
-    s->acc += (uint64_t)cpu_cycles * 1024000ULL;
+    const uint32_t spc_hz = machine.spc_clock_hz ? machine.spc_clock_hz : 1024000u;
+    s->acc += (uint64_t)cpu_cycles * spc_hz;
     /* master/6: 21477272 Hz NTSC, 21281370 Hz PAL */
     const uint32_t cpu_hz = machine.pal ? 3546895u : 3579545u;
     uint64_t ticks = s->acc / cpu_hz;

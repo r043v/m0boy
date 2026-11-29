@@ -113,6 +113,13 @@ static void warm_reset_test(void) {
     CHECK(snes_bus_read(0x2140) == 0xaa);
     snes_apu_run(200);
     CHECK(snes_bus_read(0x2140) == 0xcc);
+
+    machine.spc_clock_hz = 1000000;
+    snes_reset();
+    snes_apu_run(8408); /* nominal clock has reached the ready signature */
+    CHECK(snes_bus_read(0x2140) == 0 && snes_bus_read(0x2141) == 0);
+    snes_apu_run(300);
+    CHECK(snes_bus_read(0x2140) == 0xaa && snes_bus_read(0x2141) == 0xbb);
 }
 
 /* the screen's first row is the PPU's line 1: a vertical scroll of -1 puts

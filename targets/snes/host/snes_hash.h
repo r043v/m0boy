@@ -102,6 +102,8 @@ static uint32_t snes_run_hash(void) {
         machine.smp.ports_in[0], machine.smp.ports_in[1], machine.smp.ports_in[2], machine.smp.ports_in[3],
         machine.smp.ports_out[0], machine.smp.ports_out[1], machine.smp.ports_out[2], machine.smp.ports_out[3],
     };
+    if (machine.spc_clock_hz)
+        h = snes_fnv(&machine.spc_clock_hz, sizeof machine.spc_clock_hz, h);
     h = snes_fnv(smp_state, sizeof smp_state, h);
     h = snes_fnv(machine.smp.ram, sizeof machine.smp.ram, h);
     h = snes_fnv(machine.dsp.regs, sizeof machine.dsp.regs, h);

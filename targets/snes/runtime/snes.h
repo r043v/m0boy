@@ -242,6 +242,7 @@ typedef struct {
     uint16_t vline;         /* the line the frame loop is on, and its start */
     uint32_t line_start;
     uint16_t fixed_color; /* $2132's latched fixed color, BGR555 */
+    uint32_t spc_clock_hz; /* optional SPC700 clock override, zero for nominal */
     uint8_t pal; /* the header's destination code is a PAL region: 312 lines, $213F bit 4 */
     uint8_t obj_range_over, obj_time_over; /* the $213F flags of the last evaluated line */
     uint8_t mpy_a, div_l, div_h; /* the multiply/divide unit's operands */
