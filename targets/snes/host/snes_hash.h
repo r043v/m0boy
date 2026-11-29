@@ -85,6 +85,9 @@ static uint32_t snes_run_hash(void) {
         machine.joy2_present, machine.joy2_count,
     };
     h = snes_fnv(state, sizeof state, h);
+    h = snes_fnv(&machine.mdma_prefetch, 1, h);
+    h = snes_fnv(&machine.mdma_prefetched, 1, h);
+    h = snes_fnv(&machine.mdma_fetch_pending, 1, h);
     h = snes_fnv(&machine.mdma_mask, 1, h);
     h = snes_fnv(&machine.mdma_phase, 1, h);
     h = snes_fnv(&machine.mdma_left, sizeof machine.mdma_left, h);

@@ -7,6 +7,7 @@ void snes_ppu_write(uint16_t at, uint8_t v);
 uint8_t snes_ppu_read(uint16_t at);
 void snes_dma_start(uint8_t mask, int immediate);
 void snes_dma_run(uint32_t deadline, int immediate);
+void snes_dma_prefetch(void);
 void snes_hdma_line(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
 
@@ -476,6 +477,7 @@ void snes_reset(void) {
     machine.dma_stolen = machine.dma_frac = 0;
     machine.mdma_mask = machine.mdma_phase = 0;
     machine.mdma_left = 0;
+    machine.mdma_prefetch = machine.mdma_prefetched = machine.mdma_fetch_pending = 0;
     c->nmi_enable = 0;
     c->vblank_flag = 0;
     c->nmi_pending = 0;
@@ -636,16 +638,16 @@ static void run_frame(int single_step, unsigned stop_scanline) {
         default:
             if (machine.mdma_mask) {
                 const uint32_t deadline = machine.slice_end + machine.dma_stolen;
-                snes_dma_run(deadline, 0);
+                if (machine.mdma_fetch_pending && (int32_t)(machine.slice_end - machine.cpu.cycles) > 0)
+                    snes_dma_prefetch();
+                if (!machine.mdma_fetch_pending) snes_dma_run(deadline, 0);
                 machine.slice_end = deadline - machine.dma_stolen;
             }
             if (!machine.mdma_mask && (int32_t)(machine.slice_end - machine.cpu.cycles) > 0) {
                 if (single_step && ran) return;
                 int idle = machine.cpu.halted ||
                     (machine.cpu.waiting && !machine.cpu.nmi_pending && !machine.cpu.irq_line);
-                const uint32_t stolen = machine.dma_stolen;
                 snes_run(&machine.cpu, single_step && !idle ? machine.cpu.cycles + 1 : machine.slice_end);
-                machine.slice_end -= machine.dma_stolen - stolen;
                 ran = 1;
                 break;
             }

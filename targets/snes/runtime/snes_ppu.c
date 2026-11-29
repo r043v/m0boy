@@ -227,8 +227,10 @@ void snes_dma_run(uint32_t deadline, int immediate) {
 void snes_dma_start(uint8_t mask, int immediate) {
     if (!mask || machine.mdma_mask) return;
     machine.mdma_mask = mask;
-    snes_dma_charge(18);
-    if (immediate) snes_dma_run(0, 1);
+    if (immediate) {
+        snes_dma_charge(18);
+        snes_dma_run(0, 1);
+    } else machine.mdma_fetch_pending = 1;
 }
 
 /* The HDMA: one unit per line, run at the line's H-Blank, its bus time

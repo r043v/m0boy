@@ -256,6 +256,9 @@ typedef struct {
     uint16_t htime, vtime; /* $4207-$420A, the H/V compare values */
     uint8_t timeup;        /* $4211 bit 7, cleared by the read */
     uint8_t h_irq_en, v_irq_en; /* $4200 bits 4-5 */
+    uint8_t mdma_prefetch; /* S-CPU opcode fetched at the DMA start edge */
+    uint8_t mdma_prefetched;
+    uint8_t mdma_fetch_pending;
     uint8_t mdma_mask;     /* channels queued by MDMAEN */
     uint8_t mdma_phase;    /* position in the current channel's B-bus pattern */
     uint32_t mdma_left;    /* bytes remaining in the current channel */

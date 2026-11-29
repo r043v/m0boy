@@ -52,6 +52,20 @@ static inline uint8_t fetch8(uint32_t at, int opcode) {
     else { SNES_ACCESS(opcode ? SNES_ROM_OPCODE : SNES_ROM_FETCH); }
     return snes_bus_read(at);
 }
+/* After MDMAEN the S-CPU gets one bus cycle. At an instruction
+ * boundary, that cycle fetches the opcode without executing it. */
+void snes_dma_prefetch(void) {
+    snes_cpu_t *cpu = &machine.cpu;
+    const uint32_t addr = (uint32_t)cpu->k << 16 | cpu->pc;
+    snes_dma_charge(cpu->slow + 6u + snes_speed_extra(addr));
+    cpu->slow = 0;
+    machine.mdma_prefetch = fetch8(addr, 1);
+    snes_dma_charge(18);
+    ++cpu->pc;
+    machine.mdma_prefetched = 1;
+    machine.mdma_fetch_pending = 0;
+}
+
 /* an instruction's bytes: a nibble pattern's length, the immediates' by M
  * and X */
 static inline unsigned fetch_length(unsigned op, unsigned m8, unsigned x8) {
@@ -301,21 +315,23 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
     int pc_set; /* the case put an address in pc_ by itself: the step below
         must not move it */
     while (budget > 0) {
+        const int prefetched = cpu == &machine.cpu && machine.mdma_prefetched;
         if (cpu->halted) { budget = 0; cpu->slow = 0; break; }
         if (cpu->waiting) {
             if (!cpu->nmi_pending && !cpu->irq_line) { budget = 0; cpu->slow = 0; break; }
             cpu->waiting = 0;
         }
         pc_set = 0;
+        if (prefetched) --pc_;
         const uint16_t pc0 = pc_;
-        if (cpu->nmi_pending) {
+        if (!prefetched && cpu->nmi_pending) {
             cpu->nmi_pending = 0;
             INTERRUPT(cpu->vec_custom ? cpu->vec_nmi : (e_ ? 0xFFFA : 0xFFEA));
             budget -= e_ ? 7 : 8;
             SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
             continue;
         }
-        if (cpu->irq_line && !(p_ & SNES_P_I)) {
+        if (!prefetched && cpu->irq_line && !(p_ & SNES_P_I)) {
             INTERRUPT(cpu->vec_custom ? cpu->vec_irq : (e_ ? 0xFFFE : 0xFFEE));
             budget -= e_ ? 7 : 8;
             SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
@@ -328,10 +344,11 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         }
         /* the coprocessors' register accesses sync on cpu->cycles, so the
          * count must be current mid-slice, not committed at the exit */
-        const unsigned op_ = OP8(0);
+        const unsigned op_ = prefetched ? machine.mdma_prefetch : OP8(0);
+        if (prefetched) machine.mdma_prefetch = machine.mdma_prefetched = 0;
         if (!cpu->vec_custom) {
             const uint32_t pc24_ = (uint32_t)k_ << 16 | pc_;
-            cpu->slow += snes_speed_extra(pc24_) * fetch_length(op_, MF, XF);
+            cpu->slow += snes_speed_extra(pc24_) * (fetch_length(op_, MF, XF) - prefetched);
             budget -= snes_settle(cpu);
         }
         cpu->cycles = (uint32_t)(until - budget);
@@ -799,7 +816,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         default: break;
         }
         if (!pc_set && pc_ == pc0) pc_ = (uint16_t)(pc0 + 1);
-        budget -= left;
+        budget -= left - prefetched;
         if (cpu == &machine.cpu && machine.mdma_mask) break;
     }
     cpu->pc = pc_;
@@ -857,6 +874,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
     int32_t budget = (int32_t)(until - cpu->cycles);
     cpu->until = until;
     while (budget > 0) {
+        const int prefetched = machine.mdma_prefetched;
         if (machine.cpu.halted) { /* STP: nothing but a reset wakes it */
             budget = 0;
             cpu->slow = 0;
@@ -866,20 +884,20 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
             if (!machine.cpu.nmi_pending && !machine.cpu.irq_line) { budget = 0; cpu->slow = 0; break; }
             machine.cpu.waiting = 0;
         }
-        if (machine.cpu.nmi_pending) {
+        if (!prefetched && machine.cpu.nmi_pending) {
             machine.cpu.nmi_pending = 0;
             snes_take_interrupt(cpu, cpu->e ? 0xFFFA : 0xFFEA);
             budget -= cpu->e ? 7 : 8;
             continue;
         }
-        if (machine.cpu.irq_line && !(cpu->p & SNES_P_I)) {
+        if (!prefetched && machine.cpu.irq_line && !(cpu->p & SNES_P_I)) {
             snes_take_interrupt(cpu, cpu->e ? 0xFFFE : 0xFFEE);
             budget -= cpu->e ? 7 : 8;
             continue;
         }
         uint8_t op = 0xFF;
         const uint32_t at = (uint32_t)cpu->k << 16 | cpu->pc;
-        if (rom_at(cpu, at, &op)) {
+        if (!prefetched && rom_at(cpu, at, &op)) {
             uint8_t o1 = 0, o2 = 0;
             rom_at(cpu, at + 1, &o1);
             rom_at(cpu, at + 2, &o2);
@@ -890,7 +908,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
                 break;
             }
         }
-        const int entry = snes_gen_lookup(at, snes_ctx_key(cpu));
+        const int entry = prefetched ? -1 : snes_gen_lookup(at, snes_ctx_key(cpu));
         if (entry >= 0) {
             budget = snes_gen_enter(entry, budget);
             if (machine.mdma_mask) break;

@@ -79,6 +79,7 @@ static void dma_frame_carry_test(void) {
     snes_bus_write(0x4306, 0);
     snes_frame();
     CHECK(machine.mdma_left > 0 && machine.mdma_left < 65536);
+    CHECK(machine.cpu.pc == 0x8006 && machine.mdma_prefetched && machine.mdma_prefetch == 0x80);
     CHECK(machine.wram[0] == 0xa9 && machine.wram[0xffff] == 0);
     CHECK(machine.wram[65536 - machine.mdma_left - 1] == 0xa9);
     CHECK(machine.wram[65536 - machine.mdma_left] == 0);
