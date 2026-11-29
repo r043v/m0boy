@@ -40,6 +40,31 @@ static void frame_step_test(void) {
     CHECK(!memcmp(machine.screen, expected.screen, sizeof machine.screen));
 }
 
+static void dma_audio_clock_test(void) {
+    static uint8_t dma_rom[0x8000];
+    static const uint8_t program[] = {0xa9, 1, 0x8d, 0x0b, 0x42, 0xdb}; /* LDA, STA MDMAEN, STP */
+    memcpy(dma_rom, program, sizeof program);
+    dma_rom[0x7ffd] = 0x80;
+
+    dma_rom[1] = 0;
+    snes_init(dma_rom, sizeof dma_rom, 0, 0, 0, 0, 0);
+    snes_frame();
+    snes_frame();
+    const unsigned samples = machine.dsp.ring_w;
+    const uint64_t remainder = machine.smp.acc;
+
+    dma_rom[1] = 1;
+    snes_init(dma_rom, sizeof dma_rom, 0, 0, 0, 0, 0);
+    snes_bus_write(0x4300, 8);    /* fixed source */
+    snes_bus_write(0x4301, 0x22); /* CGDATA */
+    snes_bus_write(0x4306, 0x80); /* 32 KiB transfer */
+    snes_frame();
+    CHECK(machine.dma_stolen > 40000);
+    CHECK(snes_bus_read(0x2140) == 0xaa);
+    snes_frame();
+    CHECK(machine.dsp.ring_w == samples && machine.smp.acc == remainder);
+}
+
 static void warm_reset_test(void) {
     snes_init(rom, sizeof rom, 0, 8192, 0, 0, 0);
     machine.smp.ipl_state = 3;
@@ -1351,6 +1376,7 @@ int main(void) {
      * (Yoshi's Island fetches its data through bank $42) */
     CHECK(snes_bus_read(0x428000) == 0x42 && snes_bus_read(0xc08000) == 0x42);
     hdma_test();
+    dma_audio_clock_test();
     speed_test();
     muldiv_test();
     irq_test();

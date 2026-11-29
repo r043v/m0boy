@@ -36,11 +36,29 @@ static uint32_t rom_offset(const snes_cpu_t *c, uint32_t at) {
     return (uint32_t)(bank & 0x3F) * 0x8000u + (off & 0x7FFFu);
 }
 
-void snes_apu_sync(void) {
-    const uint32_t d = machine.cpu.cycles - machine.apu_at;
+enum { FRAME_START, LINE_START, NMI_DELAY, VISIBLE_START, H_COMPARE, VISIBLE, HBLANK };
+
+static uint32_t line_clock(unsigned line) {
+    const unsigned lines = machine.pal ? 312 : 262;
+    const uint32_t cycles = machine.pal ? SNES_PAL_FRAME_CYCLES : SNES_FRAME_CYCLES;
+    return machine.frame_start + (uint32_t)((uint64_t)line * cycles / lines);
+}
+
+static void apu_sync_to(uint32_t clock) {
+    const uint32_t d = clock - machine.apu_at;
     if ((int32_t)d <= 0) return;
     snes_apu_run(d);
-    machine.apu_at = machine.cpu.cycles;
+    machine.apu_at = clock;
+}
+
+void snes_apu_sync(void) {
+    uint32_t clock = machine.cpu.cycles;
+    if (machine.frame_phase != FRAME_START) {
+        clock += machine.dma_stolen;
+        const uint32_t end = line_clock(machine.scanline + 1u);
+        if ((int32_t)(clock - end) > 0) clock = end;
+    }
+    apu_sync_to(clock);
 }
 
 /* I/O page: PPU ports, DMA, the APU's comm ports, NMI and WRAM port.
@@ -454,6 +472,7 @@ void snes_reset(void) {
     c->slow = 0;
     machine.memsel = 0;
     machine.apu_at = c->cycles;
+    machine.dma_stolen = machine.dma_frac = 0;
     c->nmi_enable = 0;
     c->vblank_flag = 0;
     c->nmi_pending = 0;
@@ -530,10 +549,8 @@ static void irq_fire(void) {
  * is exact, the slice where a mid-slice transfer lands is not); the S-SMP
  * and the S-DSP keep their line's full time — they run in parallel on
  * hardware. */
-enum { FRAME_START, LINE_START, NMI_DELAY, VISIBLE_START, H_COMPARE, VISIBLE, HBLANK };
-
-static void sync_coprocessors(void) {
-    snes_apu_sync();
+static void sync_coprocessors(uint32_t clock) {
+    apu_sync_to(clock);
     snes_fx_run(machine.cpu.cycles);
     if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles);
 }
@@ -541,16 +558,17 @@ static void sync_coprocessors(void) {
 /* Each phase is part of the snapshot so exploration can stop between CPU instructions. */
 static void run_frame(int single_step, unsigned stop_scanline) {
     const unsigned lines = machine.pal ? 312 : 262;
-    const uint32_t cycles = machine.pal ? SNES_PAL_FRAME_CYCLES : SNES_FRAME_CYCLES;
     int ran = 0;
     for (;;) {
         unsigned line = machine.scanline;
-        uint32_t start = machine.frame_start + (uint32_t)((uint64_t)line * cycles / lines);
-        uint32_t end = machine.frame_start + (uint32_t)((uint64_t)(line + 1) * cycles / lines);
+        uint32_t start = line_clock(line);
+        uint32_t end = line_clock(line + 1);
         int v_match = line == machine.vtime;
         switch (machine.frame_phase) {
         case FRAME_START:
             machine.frame_start = machine.cpu.cycles;
+            /* Rebase from the previous frame's video clock to the CPU origin. */
+            machine.apu_at = machine.frame_start;
             ++machine.frames;
             machine.scanline = 0;
             machine.vblank_line = 225;
@@ -620,13 +638,13 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                 machine.frame_phase = VISIBLE_START;
                 break;
             case H_COMPARE:
-                sync_coprocessors();
+                sync_coprocessors(start + (uint32_t)((uint64_t)machine.htime * (end - start) / 1364));
                 irq_fire();
                 machine.slice_end = end - (end - start) / 4 - machine.dma_stolen;
                 machine.frame_phase = VISIBLE;
                 break;
             case VISIBLE:
-                sync_coprocessors();
+                sync_coprocessors(end - (end - start) / 4);
                 machine.hblank = 1;
                 if (line < machine.vblank_line) snes_hdma_line();
                 if (machine.h_match && machine.htime >= 256) irq_fire();
@@ -634,7 +652,7 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                 machine.frame_phase = HBLANK;
                 break;
             case HBLANK:
-                sync_coprocessors();
+                sync_coprocessors(end);
                 if (++machine.scanline == lines) {
                     machine.hblank = 0;
                     machine.frame_phase = FRAME_START;

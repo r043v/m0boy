@@ -279,7 +279,7 @@ typedef struct {
     uint8_t sa1_attached;  /* the header declared an SA-1 */
     uint8_t sa1_cpu_irq;   /* the SA-1's request on the S-CPU's IRQ line */
     uint32_t frames;
-    uint32_t apu_at;       /* the CPU cycle the S-SMP has been run to */
+    uint32_t apu_at;       /* the video clock the S-SMP has been run to */
 } snes_t;
 
 /* rom must live as long as the machine; map is 0 LoROM, 1 HiROM,
