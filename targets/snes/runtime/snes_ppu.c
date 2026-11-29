@@ -183,18 +183,26 @@ static const uint8_t dma_offsets[8][4] = {
 };
 static const uint8_t dma_periods[8] = {1,2,2,4,4,4,2,4};
 
+/* DMA bus time is counted in master clocks and paid in CPU cycles of six,
+ * the remainder carried over. */
+static void dma_charge(uint32_t master) {
+    master += machine.dma_frac;
+    machine.dma_stolen += master / 6u;
+    machine.dma_frac = (uint8_t)(master % 6u);
+}
+
 /* The general DMA: the transfers run at once from the $420B write, and the
- * CPU pays their bus time — a model of 16 cycles of channel start-up then 8
- * cycles per byte (the full-speed transfer), accounted into dma_stolen and
- * taken off the CPU slices at their next boundary.  The model's shape is an
- * estimate: no SNES has measured it here. */
+ * CPU pays their bus time (18 master clocks of start-up, 8 a channel, 8 a
+ * byte) at its next slice boundary.  The CPU alignment delays are rounded
+ * into the start-up figure. */
 void snes_dma_start(uint8_t mask) {
+    if (mask) dma_charge(18);
     for (unsigned ch = 0; ch < 8; ch++) if (mask & (1u << ch)) {
         uint8_t *d = machine.dma[ch];
         unsigned mode = d[0] & 7, addr = d[2] | d[3] << 8;
         unsigned n = d[5] | d[6] << 8;
         if (!n) n = 65536;
-        machine.dma_stolen += 16 + 8u * n;
+        dma_charge(8u + 8u * n);
         SNES_SINK(dma, ch, (uint32_t)d[4] << 16 | addr, d[1], n, d[0]);
         for (unsigned i = 0; i < n; i++) {
             uint32_t a = (uint32_t)d[4] << 16 | addr;
@@ -208,17 +216,20 @@ void snes_dma_start(uint8_t mask) {
 }
 
 /* The HDMA: one unit per line, run at the line's H-Blank, its bus time
- * paid like the general DMA's (8 cycles a byte, 16 the table read, 16 more
- * an indirect pointer).  Each enabled channel walks its table at
+ * paid like the general DMA's (18 master clocks a line, 8 a channel, 8 a
+ * byte, 16 more an indirect pointer).  Each enabled channel walks its table at
  * A1Bx/A2Ax: a 0 count byte ends the channel for the frame, bit 7 of the
  * count byte repeats the entry's unit every line for count lines, and
  * 01h-7Fh transfer one unit then pause count-1 lines.  Indirect mode
  * (DMAPx bit 6) loads DASx from a 16-bit table pointer per entry, the
  * data bank being DASBx; the data address always increments. */
 void snes_hdma_line(void) {
+    unsigned overhead = 18; /* once a line, if any channel is live */
     for (unsigned ch = 0; ch < 8; ch++) {
         if (!(machine.hdma_enable & (1u << ch)) || machine.hdma_done[ch]) continue;
         uint8_t *d = machine.dma[ch];
+        dma_charge(overhead + 8);
+        overhead = 0;
         if (!machine.hdma_run[ch]) {
             machine.hdma_run[ch] = 1; /* started this frame, possibly mid-frame */
             machine.hdma_count[ch] = 0;
@@ -231,7 +242,6 @@ void snes_hdma_line(void) {
             const uint32_t at = (uint32_t)d[4] << 16 | table;
             SNES_ACCESS(SNES_ROM_DMA);
             const uint8_t b = snes_bus_read(at);
-            machine.dma_stolen += 8;
             table++;
             if (d[0] & 0x40) {
                 SNES_ACCESS(SNES_ROM_DMA);
@@ -239,7 +249,7 @@ void snes_hdma_line(void) {
                 SNES_ACCESS(SNES_ROM_DMA);
                 const uint8_t high = snes_bus_read((uint32_t)d[4] << 16 | (uint16_t)(table + 1));
                 const uint16_t p = (uint16_t)(low | high << 8);
-                machine.dma_stolen += 16;
+                dma_charge(16);
                 table += 2;
                 d[5] = (uint8_t)p; d[6] = (uint8_t)(p >> 8); /* DASx: the data address */
             }
@@ -255,7 +265,7 @@ void snes_hdma_line(void) {
         }
         if ((machine.hdma_rep[ch] && machine.hdma_count[ch]) ||
             (!machine.hdma_rep[ch] && machine.hdma_count[ch] == machine.hdma_len[ch])) {
-            machine.dma_stolen += 8u * period;
+            dma_charge(8u * period);
             SNES_SINK(dma, ch, (d[0] & 0x40) ? (uint32_t)d[7] << 16 | d[5] | d[6] << 8
                                              : (uint32_t)d[4] << 16 | d[8] | d[9] << 8,
                       d[1], period, d[0] | 0x100u);

@@ -694,7 +694,7 @@ static void irq_test(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     machine.cpu.e = 0;
     machine.cpu.p &= (uint8_t)~SNES_P_I;
-    snes_bus_write(0x4207, 100); /* HTIME = 100: the pair's latch composes */
+    snes_bus_write(0x4207, 100); /* HTIME = 100: low byte, then bit 8 */
     snes_bus_write(0x4208, 0);
     snes_bus_write(0x4200, 0x10); /* H-IRQ enabled */
     snes_frame();
@@ -725,14 +725,19 @@ static void irq_test(void) {
     machine.cpu.e = 0;
     machine.cpu.p &= (uint8_t)~SNES_P_I;
     snes_bus_write(0x4207, 100);
+    snes_bus_write(0x4208, 0);
     snes_bus_write(0x4200, 0x10);
     snes_frame();
     CHECK(machine.timeup == 1 && machine.cpu.irq_line == 1);
-    snes_bus_write(0x4200, 0x00);
+    snes_bus_write(0x4200, 0x00); /* both timers off: the flag drops */
+    CHECK(machine.timeup == 0 && machine.cpu.irq_line == 0);
+    snes_bus_write(0x4209, 7); /* the low byte alone leaves bit 8 */
+    CHECK(machine.vtime == 0x107);
 }
 
 /* The bus time of DMA and HDMA comes off the CPU's slices: the transfers
- * book into dma_stolen (16 cycles of channel start-up, 8 a byte), and a
+ * book into dma_stolen (18 master clocks of start-up, 8 a channel, 8 a
+ * byte, six to the CPU cycle), and a
  * frame of idle loops spends the frame's cycles less what the HDMA took. */
 static void timing_test(void) {
     rom[0] = 0x80; rom[1] = 0xfe;
@@ -747,7 +752,7 @@ static void timing_test(void) {
     snes_bus_write(0x4305, 0x00);
     snes_bus_write(0x4306, 0x01); /* 256 bytes */
     snes_bus_write(0x420b, 0x01);
-    CHECK(machine.dma_stolen == 16 + 8u * 256);
+    CHECK(machine.dma_stolen == (18 + 8 + 8u * 256) / 6);
     CHECK(machine.wram[0] == 0x80); /* the transfer happened */
     /* one HDMA channel, mode 0, direct: a one-unit table at $00:8100 */
     snes_bus_write(0x4300, 0x00);
@@ -764,9 +769,11 @@ static void timing_test(void) {
     /* the frame's full cycles, less what the HDMA took (a table read and
      * one unit): the frame's CPU spend and the stolen time add up */
     const uint32_t spent = machine.cpu.cycles - before;
-    CHECK(machine.dma_stolen == 24); /* the table read and unit, then the
-                                      * next line's zero count byte */
-    CHECK(spent == SNES_FRAME_CYCLES - machine.dma_stolen);
+    /* two lines of 18 + 8 clocks, one unit of 8, plus the 4 clocks the
+     * general DMA left over: 64 clocks */
+    CHECK(machine.dma_stolen == 10);
+    /* to the instruction boundary: the loop is one three-cycle branch */
+    CHECK(spent - (SNES_FRAME_CYCLES - machine.dma_stolen) < 3);
     snes_bus_write(0x420c, 0x00);
 }
 

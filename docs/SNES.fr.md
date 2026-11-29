@@ -131,11 +131,8 @@ recompilateur.
   sans chemin spécial dans la PPU. Testé par `fx_test` (IWT, FROM, MULT,
   COLOR, PLOT à travers la fenêtre, le cache de pixels, STOP et son
   IRQ). Le mode précis sort des régions sur tout accès $3000-$34FF.
-  **Yoshi's Island (la ROM SuperFX de la collection locale) : pas
-  d'écran titre. Dernière trace comparée, antérieure à la réécriture du
-  SPC700 : Le CPU et le GSU suivent bsnes instruction par instruction ; la
-  divergence est au handshake APU ($2140-$2143) : la taille de bloc lue
-  est 0x7e74 au lieu de 0x45. À tracer côté S-SMP/IPL**.
+  Yoshi's Island (la ROM SuperFX de la collection locale) tourne jusqu'à
+  son introduction (voir « Ce qui a été vérifié »).
 - **SA-1** : le type d'en-tête $33/$34 attache une seconde puce 65816 —
   le même interpréteur, seconde instance (pas de régions recompilées,
   trois coups d'horloge par cycle du S-CPU, ses propres vecteurs CRV/CNV/
@@ -156,12 +153,16 @@ recompilateur.
   de vecteur). **Aucune ROM SA-1 dans la collection locale : le protocole
   n'a pas tourné dans un jeu réel**.
 - **Timing du bus** : le DMA général et le HDMA volent leur temps de bus au
-  CPU (modèle : 16 cycles de démarrage par canal, 8 par octet ; la tranche
-  d'atterrissage d'un DMA lancé en plein milieu est approximative, le total
-  sur la trame est exact) ; le S-SMP et le S-DSP gardent le temps complet de
-  leur ligne (ils tournent en parallèle sur la machine). Le H-IRQ en
-  dessous du dot 256 coupe la partie visible à son dot ; au-delà, il reste
-  sur la frontière après le HDMA.
+  CPU, compté en cycles maîtres (DMA : 18 de démarrage, 8 par canal, 8 par
+  octet ; HDMA : 18 par ligne, 8 par canal, 8 par octet, 16 par pointeur
+  indirect) et payé en cycles CPU de six, le reste reporté. La tranche
+  d'atterrissage d'un DMA lancé en plein milieu est approximative (le total
+  sur la trame est exact). Le CPU compte tous ses cycles à six cycles maîtres :
+  les accès lents (ROM lente, WRAM) et rapides ne sont pas distingués. Le
+  S-SMP et le S-DSP gardent le temps complet de leur ligne. Le H-IRQ en
+  dessous du dot 256 coupe la partie visible à son dot ; au-delà, il reste sur
+  la frontière après le HDMA. Éteindre les deux timers ($4200) retire
+  TIMEUP.
 
 ### Ce qui n'est pas modélisé
 
@@ -292,40 +293,49 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   une région.
 - **Dr. Mario (Japan)** (LoROM rapide, 512 Kio, hors dépôt) démarre : écran
   titre, menu d'options puis partie avec un input scripté (Start au titre,
-  Start pour lancer). Sans input, à 900 images : `run_hash=4b83f308
-  image_hash=aed1066f audio_hash=eefe91a9` (cycles 49289462). Le jeu sert son
+  Start pour lancer). Sans input, à 900 images : `run_hash=b7535e8d
+  image_hash=aed1066f audio_hash=598c2ec4` (cycles 52288942). Le jeu sert son
   programme APU par le protocole IPL et se sert de l'unité de
   multiplication/division.
 - **Bucket** (homebrew, 256 Kio LoROM) démarre : après 120 images l'écran
   montre son fond pointillé animé et le seau — les sprites du bas — suit la
-  croix ; `run_hash=0c45cfe3 image_hash=864d1154 audio_hash=59427325`. Bucket
+  croix ; `run_hash=1a99e8be image_hash=864d1154 audio_hash=5196c255`. Bucket
   ne boote pas le S-SMP (A-RAM vide, pas de poignée de main) : son silence est
   le silence du jeu, pas un manque du cœur.
 - Les cartouches de diagnostic locales (`output/snes/`, hors dépôt), à 120
-  images : CPUADC `run_hash=cdf2bb67 image_hash=193109ab`, CPUMOV
-  `run_hash=aabc3029 image_hash=1fdcbf5f`, CPUMSC `run_hash=f37eb43d
+  images : CPUADC `run_hash=51fafa82 image_hash=193109ab`, CPUMOV
+  `run_hash=cfdf35ad image_hash=1fdcbf5f`, CPUMSC `run_hash=82a54bc8
   image_hash=b8365ff3`.
-- **Yoshi's Island** à 300 images : `run_hash=8b148bb7 image_hash=c0e21861
-  audio_hash=bd194555`. La SuperFX mappe `$40-$5F` en banques linéaires de
-  64 Kio ; le jeu dépasse l'attente NMI, sans écran titre.
+- **Yoshi's Island (Europe)** (SuperFX, hors dépôt) affiche « Nintendo
+  Presents », la sélection de langue et l'écran titre avec son île en 3D ;
+  avec des appuis sur Start il enchaîne sur l'introduction racontée (suivie
+  jusqu'à 6 000 images). À 300 images : `run_hash=87bf9908 image_hash=b622aac1
+  audio_hash=cd3d875e`. Défaut connu : un bandeau parasite traverse par
+  moments le logo de l'écran titre. Le niveau jouable n'est pas vérifié. Trois
+  défauts bloquaient le jeu : HTIME/VTIME composés comme une paire à verrou
+  (les IRQ de découpage d'écran manquaient), le DMA facturé 8 cycles CPU par
+  octet au lieu de 8 cycles maîtres (la routine de VBlank débordait), et
+  l'amorce APU qui prenait l'octet de commande d'une fin de bloc pour le
+  premier octet du bloc suivant (programme son décalé, S-SMP planté).
 - **Illusion of Gaia (USA)** (HiROM, 2 Mio, hors dépôt) affiche « Nintendo
-  PRESENTS », le logo Enix, la Terre puis l'écran titre « PUSH START BUTTON »
-  à 1 800 images (`run_hash=f8dc1331 image_hash=ffee92d9
-  audio_hash=f9f5a5fd`). La suite du jeu n'est pas vérifiée. Deux blocages
-  précédents : `TAX`/`TAY` suivaient la largeur de A au lieu de celle des
-  index (`STP` à `$83:E087`), et le S-SMP démarrait une instruction avant d'en
-  avoir les cycles (écran noir à `$82:8BAC`).
+  PRESENTS », le logo Enix, la Terre, l'écran titre « PUSH START BUTTON »
+  (`run_hash=d804cce8 image_hash=ffee92d9 audio_hash=f7f969e2` à 1 800 images)
+  puis, sans entrée, sa démonstration (les bateaux en mode 7, les statues et
+  leur texte, suivie jusqu'à 7 200 images). La partie après Start n'est pas
+  vérifiée. Deux blocages précédents : `TAX`/`TAY` suivaient la largeur de A
+  au lieu de celle des index (`STP` à `$83:E087`), et le S-SMP démarrait une
+  instruction avant d'en avoir les cycles (écran noir à `$82:8BAC`).
 
 Pour chacune de ces ROMs, le projet `--meta-precise` imprime le résultat de son
 `--interp`.
 
-**Images comparées à snes9x** (cœur libretro, sans entrée) : Illusion of Gaia
-(images 600, 700, 800, 900 et 1 800), Dr. Mario (900) et Bucket (120)
-coïncident au pixel près avec une image de snes9x, à la précision des cinq bits
-par canal. La coïncidence se fait à un autre numéro d'image, sauf à 1 800 : la
-cadence du runtime diffère (Illusion of Gaia atteint ses images 600 à 900 avec
-130 à 240 images de retard sur snes9x ; Bucket les atteint avec 10 images
-d'avance). C'est une comparaison à un émulateur, pas à une console.
+**Images comparées à snes9x** (cœur libretro) : sans entrée, Illusion of Gaia
+(écrans d'ouverture), Dr. Mario (900) et Bucket (120) coïncident au pixel près
+avec une image de snes9x, à la précision des cinq bits par canal, à un numéro
+d'image parfois différent. La démonstration d'Illusion of Gaia et
+l'introduction de Yoshi's Island ont été comparées à l'œil : mêmes scènes, des
+écarts de phase d'animation, et un fond plus blanc sur l'introduction de
+Yoshi's Island. Ce sont des comparaisons à un émulateur, pas à une console.
 
 En mode natif, l'horloge du CPU est tenue à jour avant chaque accès à l'I/O
 d'une région recompilée, et `BRK`/`COP` prennent le vecteur du mode courant
@@ -345,8 +355,8 @@ et la fenêtre tourne tête-bêche sur la CI (SDL2 requis).
 
 ## Chantiers suivants
 
-Le timing en cycles maîtres (accès lents/rapides, MEMSEL, coût du DMA), la
-durée PAL, le second port manette, le dispatch du noyau GSU de Yoshi's Island
-(la commande n'arrive pas où le noyau la lit), le DMA et le mode bitmap du SA-1,
+Le timing CPU en cycles maîtres (accès lents/rapides, MEMSEL), la durée PAL,
+le second port manette, le bandeau du titre de Yoshi's Island, le DMA et le
+mode bitmap du SA-1,
 les autres puces de cartouche, et — si un jour les budgets de RAM le
 permettent — le streaming des ROMs pour les consoles.

@@ -143,20 +143,20 @@ static void io_write(uint16_t at, uint8_t v) {
         machine.mpyed = 0;
         break;
     }
-    case 0x4207: case 0x4208:
-        machine.htime = (uint16_t)(((unsigned)v << 8 | machine.timer_latch) & 0x1FF);
-        machine.timer_latch = v;
-        break;
-    case 0x4209: case 0x420a:
-        machine.vtime = (uint16_t)(((unsigned)v << 8 | machine.timer_latch) & 0x1FF);
-        machine.timer_latch = v;
-        break;
+    case 0x4207: machine.htime = (uint16_t)((machine.htime & 0x100u) | v); break;
+    case 0x4208: machine.htime = (uint16_t)((machine.htime & 0x0FFu) | (v & 1u) << 8); break;
+    case 0x4209: machine.vtime = (uint16_t)((machine.vtime & 0x100u) | v); break;
+    case 0x420a: machine.vtime = (uint16_t)((machine.vtime & 0x0FFu) | (v & 1u) << 8); break;
     case 0x4200: /* NMI, the H/V timer IRQ enables and the auto-read */
         if ((v & 0x80) && !c->nmi_enable && c->vblank_flag) c->nmi_pending = 1;
         c->nmi_enable = (v & 0x80) != 0;
         machine.h_irq_en = (v & 0x10) != 0;
         machine.v_irq_en = (v & 0x20) != 0;
         machine.joy_auto_enable = v & 1;
+        if (!(v & 0x30)) { /* both timers off: the flag drops */
+            machine.timeup = 0;
+            c->irq_line = machine.fx_irq || machine.sa1_cpu_irq;
+        }
         break;
     case 0x2180:
         machine.wram[c->wram_addr & 0x1FFFF] = v;
@@ -410,6 +410,7 @@ void snes_reset(void) {
     c->waiting = 0;
     c->wram_addr = 0;
     machine.wrio = 0xFF;
+    machine.htime = machine.vtime = 0x1FF;
     machine.joypad = machine.joy_auto = machine.joy_shift = 0;
     machine.joy_strobe = machine.joy_count = machine.joy_auto_enable = machine.joy_busy = 0;
     /* the S-SMP waits for the boot handshake, the DSP silent; the IPL's

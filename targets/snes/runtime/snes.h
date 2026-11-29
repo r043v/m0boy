@@ -234,13 +234,13 @@ typedef struct {
     uint16_t fixed_color; /* $2132's latched fixed color, BGR555 */
     uint8_t pal; /* the header's destination code is a PAL region: $213F bit 4 (the timing stays 262 lines) */
     uint8_t obj_range_over, obj_time_over; /* the $213F flags of the last evaluated line */
-    uint8_t timer_latch;
     uint8_t mpy_a, div_l, div_h; /* the multiply/divide unit's operands */
     uint16_t mpy_product, div_quot; /* the unit's latched results */
     uint8_t div_rem, mpyed; /* $4216 shows the remainder until a new multiply */
     uint16_t htime, vtime; /* $4207-$420A, the H/V compare values */
     uint8_t timeup;        /* $4211 bit 7, cleared by the read */
     uint8_t h_irq_en, v_irq_en; /* $4200 bits 4-5 */
+    uint8_t dma_frac;      /* master clocks not yet worth a CPU cycle */
     uint32_t dma_stolen;   /* the bus time DMA/HDMA took this frame, paid by
                             * the CPU slices at their next boundary */
     uint8_t vblank, hblank;

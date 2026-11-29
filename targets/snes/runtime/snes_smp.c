@@ -537,6 +537,7 @@ void snes_smp_port_write(unsigned n, uint8_t v) {
                 s->ports_out[0] = v;
                 s->ports_out[1] = 0xBB;
                 s->ipl_pending = 0;
+                s->ipl_fresh1 = 0; /* the command's port-1 byte is not data */
                 if (s->ports_in[1] == 0) { /* port 1 clear: jump to $2142/3 */
                     s->pc = s->ipl_addr;
                     s->halted = 0;
