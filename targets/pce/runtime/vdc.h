@@ -72,6 +72,7 @@ void vdc_write(vdc_t *v, unsigned at, uint8_t value);
 /* one line of the frame: the phase machine's step, the scroll latches,
  * the DMAs' triggers, and the row composed when the line is in the active
  * area (linebuf holds row_width 9-bit indices, else the backdrop's 0) */
+int vdc_display_line(const vdc_t *v);
 void vdc_line(vdc_t *v, unsigned line);
 
 #ifdef __cplusplus

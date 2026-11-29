@@ -32,6 +32,12 @@ target_include_directories(ws_host PRIVATE targets/common/host targets/common/ru
 target_link_libraries(ws_host PRIVATE m0boy_ws_runtime)
 find_package(SDL2 QUIET)
 if(TARGET SDL2::SDL2)
+    if(TARGET deepeel_pce_runtime)
+        add_executable(pce_cd_pc targets/pce/platform/pce_cd_pc.c
+            targets/consoles/pc/pc_frontend.c)
+        target_include_directories(pce_cd_pc PRIVATE targets/consoles/pc)
+        target_link_libraries(pce_cd_pc PRIVATE deepeel_pce_runtime SDL2::SDL2)
+    endif()
     add_executable(ws_play targets/wonderswan/host/ws_play.c)
     target_link_libraries(ws_play PRIVATE m0boy_ws_runtime SDL2::SDL2)
 endif()

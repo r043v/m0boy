@@ -528,6 +528,10 @@ void vdc_vsync(vdc_t *v) {
     v->vsync_skip = 1;
 }
 
+int vdc_display_line(const vdc_t *v) {
+    return v->vphase == VP_VDW && !v->burst_mode;
+}
+
 void vdc_line(vdc_t *v, unsigned line) {
     if (v->dma_dv && --v->dma_lines == 0) { v->dma_dv = 0; v->status |= VDCS_DV; }
     v->row_width = (unsigned)(((v->hdr & 0x7F) + 1) * 8);
@@ -609,7 +613,7 @@ void vdc_line(vdc_t *v, unsigned line) {
 
     /* the row: composed where the active area would start; the BYR latch
      * uses the line's count (0 on the first active line: the register) */
-    if (!v->burst_mode && v->vphase == VP_VDW) {
+    if (vdc_display_line(v)) {
         v->bg_y = v->rcr_count == 0 ? (int)v->byr : v->bg_y + 1;
         if (v->cr & 0x80) draw_bg(v);
         else memset(v->linebuf, 0, v->row_width * sizeof v->linebuf[0]);
