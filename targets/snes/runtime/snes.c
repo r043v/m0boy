@@ -469,14 +469,9 @@ void snes_reset(void) {
     machine.joy_strobe = machine.joy_count = machine.joy_auto_enable = machine.joy_busy = 0;
     machine.joypad2 = machine.joy2_auto = machine.joy2_shift = 0;
     machine.joy2_count = 0;
-    /* the S-SMP waits for the boot handshake, the DSP silent; the IPL's
-     * ready signature answers $AA/$BB on ports 0/1 */
     memset(&machine.smp, 0, sizeof machine.smp);
-    machine.smp.sp = 0xEF;
     machine.smp.control = 0x80; /* the IPL ROM is mapped out of reset */
-    machine.smp.psw = 0x02;
-    machine.smp.ports_out[0] = machine.smp.ram[0xF4] = 0xAA;
-    machine.smp.ports_out[1] = machine.smp.ram[0xF5] = 0xBB;
+    snes_smp_ipl_start();
     machine.dsp.regs[0x6c] = 0xe0; /* mute and disable echo writes until the SPC configures the DSP */
     machine.dsp.echo_hist_pos = 0;
     machine.dsp.echo_offset = 0;

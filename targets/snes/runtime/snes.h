@@ -89,6 +89,7 @@ typedef struct {
     uint8_t ipl_state;  /* 0: ready, 1: command wait, 2: uploading, 3: program runs */
     uint8_t ipl_y;      /* the block's byte counter, echoed on port 0 */
     uint8_t ipl_pending, ipl_fresh1; /* the byte-transfer handshaking */
+    uint16_t ipl_boot_ticks; /* SPC700 cycles remaining before the ready handshake */
     uint16_t ipl_addr;  /* $2142/3: the block's page or the entry point */
     uint8_t tick8k, tick64k;
     int8_t credit;      /* SPC cycles granted and not yet spent (negative: owed) */
@@ -458,6 +459,7 @@ void snes_apu_run(uint32_t cpu_cycles);
 /* run the S-SMP up to the CPU's present cycle: before every port access and
  * at the slice boundaries */
 void snes_apu_sync(void);
+void snes_smp_ipl_start(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
 /* drain n stereo samples the host (16-bit interleaved), for --wav and
  * audio_hash */

@@ -515,6 +515,7 @@ commit:
 void snes_smp_port_write(unsigned n, uint8_t v) {
     snes_smp_t *s = &machine.smp;
     s->ports_in[n] = v;
+    if (s->ipl_boot_ticks) return;
     if (n == 2) {
         s->ipl_addr = (uint16_t)((s->ipl_addr & 0xFF00u) | v);
         return;
@@ -601,18 +602,38 @@ static void smp_tick64k(void) {
     }
 }
 
-/* the program jumped back into the IPL ROM: what that ROM does on entry (the
- * zero page below $F0 cleared, the stack and the ready signature set), then
- * the simulated machine waits for the next upload */
-static void smp_ipl_enter(void) {
+/* Three setup instructions, 239 clear-loop iterations (last branch
+ * untaken), then two five-cycle stores to the communication ports. */
+enum {
+    IPL_AA_BEFORE_READY = 5,
+    IPL_BOOT_TICKS = 6 + 239 * 10 - 2 + 2 * IPL_AA_BEFORE_READY,
+};
+
+void snes_smp_ipl_start(void) {
     snes_smp_t *s = &machine.smp;
-    memset(s->ram, 0, 0xF0);
-    s->sp = 0xEF;
-    s->psw = 0x02;
-    s->a = s->x = s->y = 0;
+    s->pc = 0xFFC0;
+    s->ipl_boot_ticks = IPL_BOOT_TICKS;
     s->ipl_state = s->ipl_pending = s->ipl_fresh1 = 0;
-    smp_write(0xF4, 0xAA);
-    smp_write(0xF5, 0xBB);
+}
+
+static void smp_ipl_tick(unsigned ticks) {
+    snes_smp_t *s = &machine.smp;
+    unsigned remaining = s->ipl_boot_ticks;
+    if (remaining > IPL_AA_BEFORE_READY && remaining <= ticks + IPL_AA_BEFORE_READY) {
+        memset(s->ram + 1, 0, 0xEF); /* the ROM clears $EF through $01 */
+        s->sp = 0xEF;
+        s->psw = 0x02 /* Z */;
+        s->a = s->x = 0;
+        smp_write(0xF4, 0xAA);
+    }
+    s->ipl_boot_ticks = remaining > ticks ? remaining - ticks : 0;
+    if (!s->ipl_boot_ticks) {
+        smp_write(0xF5, 0xBB);
+        s->pc = 0xFFCF;
+        snes_smp_port_write(2, s->ports_in[2]);
+        snes_smp_port_write(3, s->ports_in[3]);
+        snes_smp_port_write(0, s->ports_in[0]);
+    }
 }
 
 /* advance by `cpu_cycles` of the 65816's clock: the SPC700 runs an uploaded
@@ -634,6 +655,10 @@ void snes_apu_run(uint32_t cpu_cycles) {
         while (s->tick8k >= 128) { s->tick8k -= 128; smp_tick8k(); }
         s->dsp_acc += chunk;
         while (s->dsp_acc >= 32) { s->dsp_acc -= 32; snes_dsp_sample(); }
+        if (s->ipl_boot_ticks) {
+            smp_ipl_tick((unsigned)chunk);
+            continue;
+        }
         /* an instruction runs once the slices cover all of it: its port
          * accesses are its last cycles, so the S-CPU must not see them
          * early.  Started early, the echo of a byte reached the S-CPU an
@@ -642,7 +667,7 @@ void snes_apu_run(uint32_t cpu_cycles) {
         int credit = s->credit + (int)chunk;
         while (s->ipl_state == 3 && !s->halted && credit >= smp_cycles[s->ram[s->pc]]) {
             credit -= (int)smp_step();
-            if (s->pc >= 0xFFC0 && (s->control & 0x80)) smp_ipl_enter();
+            if (s->pc >= 0xFFC0 && (s->control & 0x80)) snes_smp_ipl_start();
         }
         /* a taken branch's two extra cycles are paid by the next slice; an
          * idle SMP banks nothing */

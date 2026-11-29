@@ -50,6 +50,8 @@ static void warm_reset_test(void) {
     snes_reset();
     CHECK(machine.smp.ipl_state == 0 && machine.smp.ipl_addr == 0 && machine.smp.credit == 0);
     CHECK(machine.smp.ports_in[1] == 0 && machine.sram[42] == 0xa5);
+    CHECK(snes_bus_read(0x2140) == 0 && snes_bus_read(0x2141) == 0);
+    snes_apu_run(9000);
     CHECK(snes_bus_read(0x2140) == 0xaa && snes_bus_read(0x2141) == 0xbb);
     snes_bus_write(0x2141, 1);
     snes_bus_write(0x2140, 0xcc);
@@ -412,6 +414,7 @@ static void spc_core_test(void) {
     ram[0x32] = 0x40; ram[0x33] = 0x03;
     ram[0xFFDE] = 0x00; ram[0xFFDF] = 0x03;
     machine.smp.control = 0; /* TCALL's vector comes from the RAM */
+    machine.smp.ipl_boot_ticks = 0;
     machine.smp.ipl_state = 3;
     machine.smp.pc = 0x0200;
     snes_apu_run(20000);
@@ -428,7 +431,12 @@ static void apu_test(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     /* the boot: the IPL's ready signature, the $CC command with the
      * block's page, the bytes with their counter on port 0, the go */
-    CHECK(machine.smp.ipl_state == 0 && machine.smp.ports_out[0] == 0xaa);
+    CHECK(machine.smp.ipl_state == 0 && machine.smp.ram[0xf4] == 0);
+    snes_apu_run(8386); /* 2398 SPC cycles, one short of the first store */
+    CHECK(machine.smp.ports_out[0] == 0 && machine.smp.ports_out[1] == 0);
+    snes_apu_run(4);
+    CHECK(machine.smp.ports_out[0] == 0xaa && machine.smp.ports_out[1] == 0);
+    snes_apu_run(18);
     CHECK(machine.smp.ports_out[1] == 0xbb);
     CHECK(machine.smp.ram[0xf4] == 0xaa && machine.smp.ram[0xf5] == 0xbb);
     snes_bus_write(0x2141, 0x01); snes_bus_write(0x2142, 0x00); snes_bus_write(0x2143, 0x02);
@@ -470,12 +478,13 @@ static void apu_test(void) {
     machine.dsp.regs[0x04] = 0x00;                                /* SRCN 0 */
     machine.dsp.regs[0x07] = 0x7f;                                /* GAIN direct */
     machine.dsp.regs[0x0c] = machine.dsp.regs[0x1c] = 0x7f;       /* main volume */
+    const unsigned first_sample = machine.dsp.ring_w;
     snes_frame();
     CHECK(machine.dsp.regs[0x4c] == 0x01); /* the program keyed the voice */
     CHECK(machine.dsp.voice[0].adsr_state == 0); /* the direct gain */
 
     /* two samples of $7 << 12 through env $7F0 and the volumes */
-    const int s0 = machine.dsp.ring[0];
+    const int s0 = machine.dsp.ring[first_sample];
     const int expected = (7 * 4096) * 0x7f0 / 2048 * 0x7f / 128 * 0x7f / 128;
     CHECK(s0 > expected - 500 && s0 < expected + 500);
 
