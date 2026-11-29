@@ -500,9 +500,13 @@ static void apu_test(void) {
     CHECK(machine.smp.ports_out[0] == 0xaa && machine.smp.ports_out[1] == 0);
     snes_apu_run(18);
     CHECK(machine.smp.ports_out[1] == 0xbb);
-    CHECK(machine.smp.ram[0xf4] == 0xaa && machine.smp.ram[0xf5] == 0xbb);
+    /* snes9x routes the SPC700's port writes to the output ports only:
+     * the A-RAM keeps the reset template's bytes at $F4-$F7. */
+    CHECK(machine.smp.ram[0xf4] == 0 && machine.smp.ram[0xf5] == 0);
     snes_bus_write(0x2141, 0x01); snes_bus_write(0x2142, 0x00); snes_bus_write(0x2143, 0x02);
     snes_bus_write(0x2140, 0xcc); /* the upload command, the block at $0200 */
+    /* the S-CPU's own port writes mirror into the A-RAM (S9xSetPPU) */
+    CHECK(machine.smp.ram[0xf4] == 0xcc);
     CHECK(machine.smp.ports_out[0] == 0xaa && machine.smp.ram[1] == 0);
     snes_apu_run(200);
     CHECK(machine.smp.ports_out[0] == 0xcc && machine.smp.ram[1] == 2);
@@ -607,7 +611,10 @@ static void apu_test(void) {
     machine.dsp.regs[0x6c] = 0;
 
     /* the timers: the period is the target (0 = 256): T0 at 8000/8 = 1000 Hz, T2 at 64000/8 */
-    CHECK(machine.smp.ports_out[0] == 0x12 && machine.smp.ram[0xf4] == 0x12);
+    CHECK(machine.smp.ports_out[0] == 0x12);
+    /* the SPC700's port write stays out of the A-RAM (snes9x OutPorts policy),
+     * while its DSP register writes at $F2/$F3 still land there */
+    CHECK(machine.smp.ram[0xf4] != 0x12);
     CHECK(machine.smp.ram[0xf2] == 0x4c && machine.smp.ram[0xf3] == 1);
     machine.smp.control = 0x07;
     machine.smp.ram[0xfa] = 8; machine.smp.ram[0xfc] = 8;

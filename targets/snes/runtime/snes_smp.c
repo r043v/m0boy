@@ -74,10 +74,10 @@ static void smp_control(uint8_t v) {
 
 static void smp_write(uint16_t at, uint8_t v) {
     /* The DSP sees the underlying RAM even where the SPC700 sees I/O —
-     * $F4-$F7 excepted: snes9x routes the SPC700's port writes to
-     * APU.OutPorts only (apumem.h S9xAPUSetByte) and the A-RAM keeps the
-     * reset template's bytes there. */
-    if ((at & 0xFFFCu) != 0xF4u) machine.smp.ram[at] = v;
+     * $F4-$F7 excepted when the profile routes the SPC700's port writes to
+     * the output ports only (snes9x, apumem.h S9xAPUSetByte): the A-RAM
+     * keeps its bytes there. */
+    if ((at & 0xFFFCu) != 0xF4u || machine.spc_ports_in_ram) machine.smp.ram[at] = v;
     switch (at & 0xFFF0u) {
     case 0x00F0:
         switch (at & 0xF) {

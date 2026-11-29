@@ -248,6 +248,10 @@ typedef struct {
     /* general DMA runs whole channels at the $420B write like snes9x 1.43
      * (0: paced byte by byte against the slice deadlines) */
     uint8_t mdma_bulk;
+    /* the SPC700's writes to $F4-$F7 also land in the A-RAM (bsnes/lsnes
+     * keep the ports in RAM there; snes9x routes them to OutPorts only,
+     * apumem.h S9xAPUSetByte) — the S-CPU's own writes always mirror */
+    uint8_t spc_ports_in_ram;
     uint8_t pal; /* the header's destination code is a PAL region: 312 lines, $213F bit 4 */
     uint8_t obj_range_over, obj_time_over; /* the $213F flags of the last evaluated line */
     uint8_t mpy_a, div_l, div_h; /* the multiply/divide unit's operands */

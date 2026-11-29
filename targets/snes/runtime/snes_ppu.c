@@ -197,9 +197,12 @@ void snes_dma_run(uint32_t deadline, int immediate) {
      * CPU.Cycles += count * SLOW_ONE_CYCLE), not to dma_stolen: a whole
      * channel charged into dma_stolen would underflow the slice ends. */
     #define DMA_CHARGE(master) do { \
-        const uint32_t m_ = (master) + machine.dma_frac; \
-        if (machine.mdma_bulk) { machine.cpu.cycles += m_ / 6u; machine.dma_frac = (uint8_t)(m_ % 6u); } \
-        else snes_dma_charge(m_); \
+        if (machine.mdma_bulk) { \
+            /* snes_dma_charge adds dma_frac itself; bulk mode pays the \
+             * whole master count to the CPU's clock instead. */ \
+            const uint32_t m_ = (master) + machine.dma_frac; \
+            machine.cpu.cycles += m_ / 6u; machine.dma_frac = (uint8_t)(m_ % 6u); \
+        } else snes_dma_charge(master); \
     } while (0)
     while (machine.mdma_mask) {
         unsigned ch = 0;
