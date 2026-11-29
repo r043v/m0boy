@@ -291,6 +291,14 @@ typedef struct {
  * its window answers the protocol; fx says it declared a SuperFX */
 extern snes_t machine;
 
+/* DMA bus time is counted in master clocks and paid in CPU cycles of six,
+ * the remainder carried over. */
+static inline void snes_dma_charge(uint32_t master) {
+    master += machine.dma_frac;
+    machine.dma_stolen += master / 6u;
+    machine.dma_frac = (uint8_t)(master % 6u);
+}
+
 /* The memory's speed.  A CPU cycle is counted as 6 master clocks; the
  * cartridge's ROM and RAM and the WRAM take 8 (the ROM of banks $80-$FF 6
  * once $420D asks), the old joypad ports $4000-$41FF take 12.  The excess

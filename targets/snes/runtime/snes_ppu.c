@@ -183,14 +183,6 @@ static const uint8_t dma_offsets[8][4] = {
 };
 static const uint8_t dma_periods[8] = {1,2,2,4,4,4,2,4};
 
-/* DMA bus time is counted in master clocks and paid in CPU cycles of six,
- * the remainder carried over. */
-static void dma_charge(uint32_t master) {
-    master += machine.dma_frac;
-    machine.dma_stolen += master / 6u;
-    machine.dma_frac = (uint8_t)(master % 6u);
-}
-
 void snes_dma_run(uint32_t deadline, int immediate) {
     while (machine.mdma_mask) {
         unsigned ch = 0;
@@ -202,7 +194,7 @@ void snes_dma_run(uint32_t deadline, int immediate) {
             machine.mdma_left = d[5] | d[6] << 8;
             if (!machine.mdma_left) machine.mdma_left = 65536;
             machine.mdma_phase = 0;
-            dma_charge(8);
+            snes_dma_charge(8);
             SNES_SINK(dma, ch, (uint32_t)d[4] << 16 | d[3] << 8 | d[2],
                       d[1], machine.mdma_left, d[0]);
         }
@@ -210,7 +202,7 @@ void snes_dma_run(uint32_t deadline, int immediate) {
         if (!immediate &&
             (int32_t)(deadline - machine.cpu.cycles - machine.dma_stolen - byte_cycles) < 0)
             return;
-        dma_charge(8);
+        snes_dma_charge(8);
         const unsigned mode = d[0] & 7;
         uint16_t addr = d[2] | d[3] << 8;
         const uint32_t a = (uint32_t)d[4] << 16 | addr;
@@ -235,7 +227,7 @@ void snes_dma_run(uint32_t deadline, int immediate) {
 void snes_dma_start(uint8_t mask, int immediate) {
     if (!mask || machine.mdma_mask) return;
     machine.mdma_mask = mask;
-    dma_charge(18);
+    snes_dma_charge(18);
     if (immediate) snes_dma_run(0, 1);
 }
 
@@ -252,7 +244,7 @@ void snes_hdma_line(void) {
     for (unsigned ch = 0; ch < 8; ch++) {
         if (!(machine.hdma_enable & (1u << ch)) || machine.hdma_done[ch]) continue;
         uint8_t *d = machine.dma[ch];
-        dma_charge(overhead + 8);
+        snes_dma_charge(overhead + 8);
         overhead = 0;
         if (!machine.hdma_run[ch]) {
             machine.hdma_run[ch] = 1; /* started this frame, possibly mid-frame */
@@ -273,7 +265,7 @@ void snes_hdma_line(void) {
                 SNES_ACCESS(SNES_ROM_DMA);
                 const uint8_t high = snes_bus_read((uint32_t)d[4] << 16 | (uint16_t)(table + 1));
                 const uint16_t p = (uint16_t)(low | high << 8);
-                dma_charge(16);
+                snes_dma_charge(16);
                 table += 2;
                 d[5] = (uint8_t)p; d[6] = (uint8_t)(p >> 8); /* DASx: the data address */
             }
@@ -289,7 +281,7 @@ void snes_hdma_line(void) {
         }
         if ((machine.hdma_rep[ch] && machine.hdma_count[ch]) ||
             (!machine.hdma_rep[ch] && machine.hdma_count[ch] == machine.hdma_len[ch])) {
-            dma_charge(8u * period);
+            snes_dma_charge(8u * period);
             SNES_SINK(dma, ch, (d[0] & 0x40) ? (uint32_t)d[7] << 16 | d[5] | d[6] << 8
                                              : (uint32_t)d[4] << 16 | d[8] | d[9] << 8,
                       d[1], period, d[0] | 0x100u);

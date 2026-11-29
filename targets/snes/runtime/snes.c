@@ -614,7 +614,9 @@ static void run_frame(int single_step, unsigned stop_scanline) {
         case VISIBLE_START: {
             if (line == (unsigned)machine.vblank_line + 3) machine.joy_busy = 0;
             machine.hblank = 0;
-            machine.cpu.slow += 40u;
+            /* DRAM refresh takes the bus even with the CPU suspended by MDMA. */
+            if (machine.mdma_mask) snes_dma_charge(40);
+            else machine.cpu.slow += 40u;
             machine.cpu.irq_line = machine.timeup || machine.fx_irq || machine.sa1_cpu_irq;
             if (machine.v_irq_en && v_match && !machine.h_irq_en) irq_fire();
             unsigned top = machine.vblank_line == 240 ? 8 : 1;
