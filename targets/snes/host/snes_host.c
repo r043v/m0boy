@@ -138,6 +138,13 @@ static void run_frame(uint16_t report) {
     }
 }
 
+/* a script's key bits to the pad's serial order */
+static uint16_t pad_report(unsigned keys) {
+    uint16_t report = 0;
+    for (unsigned i = 0; i < 12; i++) if (keys & (1u << i)) report |= (uint16_t)(0x8000u >> i);
+    return report;
+}
+
 /* --explore: the whole machine is one struct (its pointers, into the ROM,
  * hold for the run), so a snapshot is the struct itself */
 static m0xh_t xh;
@@ -180,13 +187,14 @@ static void explore_play(unsigned count) {
 }
 
 int main(int argc, char **argv) {
-    const char *rom_path = 0, *input_path = 0, *coverage = 0, *capture = 0, *wav_path = 0;
+    const char *rom_path = 0, *input_path = 0, *input2_path = 0, *coverage = 0, *capture = 0, *wav_path = 0;
     unsigned frames = 60;
     const char *rom_trace_path = 0;
     int interp = 0, dump_ppu = 0; const char *vram_out = 0; unsigned wram_dump = 0xFFFFFFFFu;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input_path = argv[++i];
+        else if (!strcmp(argv[i], "--input2") && i + 1 < argc) input2_path = argv[++i];
         else if (!strcmp(argv[i], "--coverage") && i + 1 < argc) coverage = argv[++i];
         else if (!strcmp(argv[i], "--capture") && i + 1 < argc) capture = argv[++i];
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_path = argv[++i];
@@ -219,7 +227,7 @@ int main(int argc, char **argv) {
         hirom = SNES_MAP;
         sram_bytes = SNES_SRAM_BYTES;
 #else
-        fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--coverage f] [--explore frames --random seed] [--rom-trace-out f] [--interp]\n");
+        fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--input2 f] [--coverage f] [--explore frames --random seed] [--rom-trace-out f] [--interp]\n");
         return 2;
 #endif
     } else {
@@ -257,6 +265,8 @@ int main(int argc, char **argv) {
     };
     pc_input_t script = {0};
     if (input_path && !pc_input_load(&script, input_path, names, 12)) return 2;
+    pc_input_t script2 = {0}; /* the second port's pad, plugged by --input2 */
+    if (input2_path && !pc_input_load(&script2, input2_path, names, 12)) return 2;
     if (xh.total) {
         const m0x_machine_t m = {0, sizeof(snes_t), snapshot_save, snapshot_load, 0};
         if (!m0xh_run(&xh, &m, explore_locations, explore_play, 0)) {
@@ -266,13 +276,12 @@ int main(int argc, char **argv) {
         machine.frames = xh.x.frames; /* the snapshots rewound it */
     } else {
         for (unsigned f = 0; f < frames; f++) {
-            unsigned keys = pc_input_keys(&script, f);
-            uint16_t report = 0;
-            for (unsigned i = 0; i < 12; i++) if (keys & (1u << i)) report |= (uint16_t)(0x8000u >> i);
-            run_frame(report);
+            if (input2_path) snes_set_joypad2(pad_report(pc_input_keys(&script2, f)));
+            run_frame(pad_report(pc_input_keys(&script, f)));
         }
     }
     pc_input_free(&script);
+    pc_input_free(&script2);
     if (rom_trace_path && m0_rom_trace_close(&rom_trace)) {
         fprintf(stderr, "cannot write %s\n", rom_trace_path);
         return 2;

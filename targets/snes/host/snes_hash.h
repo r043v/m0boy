@@ -80,6 +80,9 @@ static uint32_t snes_run_hash(void) {
         (uint8_t)machine.joy_auto, (uint8_t)(machine.joy_auto >> 8),
         (uint8_t)machine.joy_shift, (uint8_t)(machine.joy_shift >> 8),
         machine.joy_strobe, machine.joy_count, machine.joy_auto_enable, machine.joy_busy,
+        (uint8_t)machine.joy2_auto, (uint8_t)(machine.joy2_auto >> 8),
+        (uint8_t)machine.joy2_shift, (uint8_t)(machine.joy2_shift >> 8),
+        machine.joy2_present, machine.joy2_count,
     };
     h = snes_fnv(state, sizeof state, h);
     h = snes_fnv(&machine.frames, 4, h);

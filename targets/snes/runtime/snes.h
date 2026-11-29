@@ -33,6 +33,8 @@ extern "C" {
 /* the frame: 262 lines of 1364 master clocks, the CPU at master/6 (the
  * phase-1 runtime runs the same rate whatever MEMSEL says) */
 #define SNES_FRAME_CYCLES 59562u
+/* PAL: 312 lines of the same 1364 clocks, from a 21.281370 MHz crystal */
+#define SNES_PAL_FRAME_CYCLES 70928u
 
 typedef struct {
     uint16_t a;      /* C: B in the high byte, A in the low */
@@ -232,7 +234,7 @@ typedef struct {
     uint16_t vline;         /* the line the frame loop is on, and its start */
     uint32_t line_start;
     uint16_t fixed_color; /* $2132's latched fixed color, BGR555 */
-    uint8_t pal; /* the header's destination code is a PAL region: $213F bit 4 (the timing stays 262 lines) */
+    uint8_t pal; /* the header's destination code is a PAL region: 312 lines, $213F bit 4 */
     uint8_t obj_range_over, obj_time_over; /* the $213F flags of the last evaluated line */
     uint8_t mpy_a, div_l, div_h; /* the multiply/divide unit's operands */
     uint16_t mpy_product, div_quot; /* the unit's latched results */
@@ -246,6 +248,9 @@ typedef struct {
     uint8_t vblank, hblank;
     uint8_t screen[224 * 256 * 3]; /* the frame as the lines displayed it */
     uint16_t joypad, joy_auto, joy_shift;
+    /* the second port's pad, absent until the host plugs it in */
+    uint16_t joypad2, joy2_auto, joy2_shift;
+    uint8_t joy2_present, joy2_count;
     uint8_t joy_strobe, joy_count, joy_auto_enable, joy_busy;
     snes_smp_t smp;
     snes_dsp_t dsp;
@@ -296,6 +301,8 @@ void snes_run(snes_cpu_t *cpu, uint32_t until);
 void snes_frame(void);
 /* Standard controller report: BYsS UDLR AXLR 0000, pressed bits set. */
 void snes_set_joypad(uint16_t buttons);
+/* plugs a pad in the second port and sets its buttons */
+void snes_set_joypad2(uint16_t buttons);
 /* Render one line from the current registers as 256 RGB888 pixels. */
 void snes_render_line(unsigned y, uint8_t *row);
 /* the frame loop's PPU events: the end of VBlank (clears the sprite flags),

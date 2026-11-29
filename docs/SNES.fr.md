@@ -164,6 +164,16 @@ recompilateur.
   la frontière après le HDMA. Éteindre les deux timers ($4200) retire
   TIMEUP.
 
+### Région et manettes
+
+Le code de destination de l'en-tête choisit la région : une cartouche PAL
+tourne sur 312 lignes par trame (70 928 cycles CPU, horloge CPU 3 546 895 Hz
+face au S-SMP) au lieu de 262 (59 562 cycles, 3 579 545 Hz), et $213F bit 4 le
+signale. La seconde manette est absente par défaut (données à 0) ; l'option
+`--input2 fichier` de l'hôte la branche, avec le même format de script que
+`--input` : lecture série par $4017 et lecture automatique dans $421A/B. Ni
+multitap ni souris.
+
 ### Ce qui n'est pas modélisé
 
 Le délai de cinq échantillons du KON, les entrées EXTL/EXTR, les tables ADSR
@@ -173,8 +183,8 @@ l'entrelacement, la largeur 512 en sortie ; la tranche où atterrit un DMA lanc�
 en plein milieu d'une tranche (le total sur la trame est exact) ; le HTIME
 au-delà du dot 256 (la comparaison tombe sur la frontière après le HDMA) ; la
 table de cycles du SPC700 et son DIV en dépassement n'ont pas été comparés à
-une machine ; le temps de lecture automatique exact ; la durée PAL (262 lignes
-quelle que soit la région). Les jeux dont les régions recompilées s'étendent
+une machine ; le temps de lecture automatique exact ; la ligne courte et la ligne longue des
+trames impaires (NTSC et PAL entrelacé). Les jeux dont les régions recompilées s'étendent
 au-delà d'une frontière de ligne s'arrêtent à l'instruction suivante du mode
 rapide : le contrat native == interpréteur est celui du mode précis.
 
@@ -293,24 +303,24 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   une région.
 - **Dr. Mario (Japan)** (LoROM rapide, 512 Kio, hors dépôt) démarre : écran
   titre, menu d'options puis partie avec un input scripté (Start au titre,
-  Start pour lancer). Sans input, à 900 images : `run_hash=b7535e8d
+  Start pour lancer). Sans input, à 900 images : `run_hash=6fad64dd
   image_hash=aed1066f audio_hash=598c2ec4` (cycles 52288942). Le jeu sert son
   programme APU par le protocole IPL et se sert de l'unité de
   multiplication/division.
 - **Bucket** (homebrew, 256 Kio LoROM) démarre : après 120 images l'écran
   montre son fond pointillé animé et le seau — les sprites du bas — suit la
-  croix ; `run_hash=1a99e8be image_hash=864d1154 audio_hash=5196c255`. Bucket
+  croix ; `run_hash=34cebc8e image_hash=864d1154 audio_hash=5196c255`. Bucket
   ne boote pas le S-SMP (A-RAM vide, pas de poignée de main) : son silence est
   le silence du jeu, pas un manque du cœur.
 - Les cartouches de diagnostic locales (`output/snes/`, hors dépôt), à 120
-  images : CPUADC `run_hash=51fafa82 image_hash=193109ab`, CPUMOV
-  `run_hash=cfdf35ad image_hash=1fdcbf5f`, CPUMSC `run_hash=82a54bc8
+  images : CPUADC `run_hash=04c3d89a image_hash=193109ab`, CPUMOV
+  `run_hash=0a387215 image_hash=1fdcbf5f`, CPUMSC `run_hash=b201e2d8
   image_hash=b8365ff3`.
 - **Yoshi's Island (Europe)** (SuperFX, hors dépôt) affiche « Nintendo
   Presents », la sélection de langue et l'écran titre avec son île en 3D ;
   avec des appuis sur Start il enchaîne sur l'introduction racontée (suivie
-  jusqu'à 6 000 images). À 300 images : `run_hash=87bf9908 image_hash=b622aac1
-  audio_hash=cd3d875e`. Défaut connu : un bandeau parasite traverse par
+  jusqu'à 6 000 images). À 300 images : `run_hash=59c185c2 image_hash=b622aac1
+  audio_hash=9dd7ed09`. Défaut connu : un bandeau parasite traverse par
   moments le logo de l'écran titre. Le niveau jouable n'est pas vérifié. Trois
   défauts bloquaient le jeu : HTIME/VTIME composés comme une paire à verrou
   (les IRQ de découpage d'écran manquaient), le DMA facturé 8 cycles CPU par
@@ -319,7 +329,7 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   premier octet du bloc suivant (programme son décalé, S-SMP planté).
 - **Illusion of Gaia (USA)** (HiROM, 2 Mio, hors dépôt) affiche « Nintendo
   PRESENTS », le logo Enix, la Terre, l'écran titre « PUSH START BUTTON »
-  (`run_hash=d804cce8 image_hash=ffee92d9 audio_hash=f7f969e2` à 1 800 images)
+  (`run_hash=659b1bd8 image_hash=ffee92d9 audio_hash=f7f969e2` à 1 800 images)
   puis, sans entrée, sa démonstration (les bateaux en mode 7, les statues et
   leur texte, suivie jusqu'à 7 200 images). La partie après Start n'est pas
   vérifiée. Deux blocages précédents : `TAX`/`TAY` suivaient la largeur de A
@@ -355,8 +365,8 @@ et la fenêtre tourne tête-bêche sur la CI (SDL2 requis).
 
 ## Chantiers suivants
 
-Le timing CPU en cycles maîtres (accès lents/rapides, MEMSEL), la durée PAL,
-le second port manette, le bandeau du titre de Yoshi's Island, le DMA et le
+Le timing CPU en cycles maîtres (accès lents/rapides, MEMSEL), le multitap et
+la souris, le bandeau du titre de Yoshi's Island, le DMA et le
 mode bitmap du SA-1,
 les autres puces de cartouche, et — si un jour les budgets de RAM le
 permettent — le streaming des ROMs pour les consoles.

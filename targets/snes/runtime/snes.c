@@ -71,7 +71,19 @@ static uint8_t io_read_raw(uint16_t at) {
         }
         return (c->mdr & 0xfc) | bit;
     }
-    case 0x4017: return c->mdr & 0xfc; /* second port disconnected */
+    case 0x4017: { /* bits 2-4 are wired high; an empty port reads data 0 */
+        unsigned bit = 0;
+        if (machine.joy2_present) {
+            if (machine.joy_strobe) bit = (machine.joypad2 >> 15) & 1;
+            else if (machine.joy2_count >= 16) bit = 1;
+            else {
+                bit = (machine.joy2_shift >> 15) & 1;
+                machine.joy2_shift <<= 1;
+                machine.joy2_count++;
+            }
+        }
+        return (uint8_t)((c->mdr & 0xe0) | 0x1c | bit);
+    }
     case 0x4213: return machine.wrio; /* RDIO */
     case 0x4210: { /* RDNMI: the VBlank flag (cleared by the read), CPU 2 */
         const uint8_t v = (uint8_t)((c->vblank_flag ? 0x80 : 0) | 0x02);
@@ -99,8 +111,10 @@ static uint8_t io_read_raw(uint16_t at) {
     case 0x2183: return (uint8_t)(c->wram_addr >> 16);
     case 0x4218: return (uint8_t)machine.joy_auto;
     case 0x4219: return (uint8_t)(machine.joy_auto >> 8);
-    case 0x421A: case 0x421B: case 0x421C: case 0x421D: case 0x421E: case 0x421F:
-        return 0; /* disconnected ports */
+    case 0x421A: return (uint8_t)machine.joy2_auto;
+    case 0x421B: return (uint8_t)(machine.joy2_auto >> 8);
+    case 0x421C: case 0x421D: case 0x421E: case 0x421F:
+        return 0; /* the second data lines: no multitap */
     default: return c->mdr; /* open bus */
     }
 }
@@ -120,6 +134,8 @@ static void io_write(uint16_t at, uint8_t v) {
         if ((v & 1) || machine.joy_strobe) {
             machine.joy_shift = machine.joypad;
             machine.joy_count = 0;
+            machine.joy2_shift = machine.joypad2;
+            machine.joy2_count = 0;
         }
         machine.joy_strobe = v & 1;
         break;
@@ -387,6 +403,10 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
 }
 
 void snes_set_joypad(uint16_t buttons) { machine.joypad = buttons & 0xfff0u; }
+void snes_set_joypad2(uint16_t buttons) {
+    machine.joy2_present = 1;
+    machine.joypad2 = buttons & 0xfff0u;
+}
 
 void snes_reset(void) {
     snes_cpu_t *c = &machine.cpu;
@@ -413,6 +433,8 @@ void snes_reset(void) {
     machine.htime = machine.vtime = 0x1FF;
     machine.joypad = machine.joy_auto = machine.joy_shift = 0;
     machine.joy_strobe = machine.joy_count = machine.joy_auto_enable = machine.joy_busy = 0;
+    machine.joypad2 = machine.joy2_auto = machine.joy2_shift = 0;
+    machine.joy2_count = 0;
     /* the S-SMP waits for the boot handshake, the DSP silent; the IPL's
      * ready signature answers $AA/$BB on ports 0/1 */
     memset(&machine.smp, 0, offsetof(snes_smp_t, ram) + sizeof machine.smp.ram);
@@ -481,7 +503,9 @@ void snes_frame(void) {
     memset(machine.hdma_done, 0, sizeof machine.hdma_done);
     snes_ppu_frame_start();
     unsigned vblank_line = 225;
-    for (unsigned line = 0; line < 262; line++) {
+    const unsigned lines = machine.pal ? 312 : 262;
+    const uint32_t frame_cycles = machine.pal ? SNES_PAL_FRAME_CYCLES : SNES_FRAME_CYCLES;
+    for (unsigned line = 0; line < lines; line++) {
         machine.vline = (uint16_t)line;
         if (!machine.vblank) vblank_line = (machine.ppu_regs[0x33] & 4) ? 240 : 225;
         if (line == vblank_line) {
@@ -493,6 +517,11 @@ void snes_frame(void) {
                 machine.joy_shift = 0;
                 machine.joy_count = 16;
                 machine.joy_busy = 1;
+                if (machine.joy2_present) {
+                    machine.joy2_auto = machine.joypad2;
+                    machine.joy2_shift = 0;
+                    machine.joy2_count = 16;
+                }
             }
         }
         if (line == vblank_line && machine.cpu.nmi_enable) {
@@ -517,8 +546,8 @@ void snes_frame(void) {
             if (line >= top && line < top + 224)
                 snes_render_line(line - 1, machine.screen + (line - top) * 256u * 3u);
         }
-        const uint32_t line_start = start + (uint32_t)(((uint64_t)line * SNES_FRAME_CYCLES) / 262);
-        const uint32_t line_cy = start + (uint32_t)(((uint64_t)(line + 1) * SNES_FRAME_CYCLES) / 262) - line_start;
+        const uint32_t line_start = start + (uint32_t)(((uint64_t)line * frame_cycles) / lines);
+        const uint32_t line_cy = start + (uint32_t)(((uint64_t)(line + 1) * frame_cycles) / lines) - line_start;
         /* three quarters of the line's cycles before the HBlank flag, as
          * the visible part's share of the 1364 dots, rounded */
         const uint32_t visible = line_start + line_cy - line_cy / 4;

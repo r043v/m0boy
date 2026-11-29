@@ -577,6 +577,26 @@ static void joypad_test(void) {
     CHECK(machine.cpu.nmi_pending);
 }
 
+/* the second port: absent it reads data 0, plugged it shifts like the
+ * first and latches into $421A/B */
+static void joypad2_test(void) {
+    snes_bus_write(0x4016, 1);
+    snes_bus_write(0x4016, 0);
+    CHECK((snes_bus_read(0x4017) & 0x1f) == 0x1c);
+    snes_set_joypad2(0x9000); /* B and Start */
+    snes_bus_write(0x4016, 1);
+    snes_bus_write(0x4016, 0);
+    unsigned got = 0;
+    for (unsigned i = 0; i < 16; i++) got = got << 1 | (snes_bus_read(0x4017) & 1);
+    CHECK(got == 0x9000);
+    CHECK((snes_bus_read(0x4017) & 1) == 1);
+    snes_bus_write(0x4200, 0x01);
+    snes_frame();
+    CHECK(snes_bus_read(0x421a) == 0x00 && snes_bus_read(0x421b) == 0x90);
+    snes_bus_write(0x4200, 0x00);
+    machine.joy2_present = 0;
+}
+
 static void cpu_index_test(void) {
     rom[0] = 0x9b; rom[1] = 0xbb; /* TXY, TYX */
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
@@ -775,6 +795,19 @@ static void timing_test(void) {
     /* to the instruction boundary: the loop is one three-cycle branch */
     CHECK(spent - (SNES_FRAME_CYCLES - machine.dma_stolen) < 3);
     snes_bus_write(0x420c, 0x00);
+
+    /* a PAL machine runs 312 lines: a longer frame, and the V timer
+     * reaches the lines NTSC does not have */
+    machine.pal = 1;
+    snes_bus_write(0x4209, (uint8_t)300);
+    snes_bus_write(0x420a, 300 >> 8);
+    snes_bus_write(0x4200, 0x20);
+    const uint32_t pal_before = machine.cpu.cycles;
+    snes_frame();
+    CHECK(machine.cpu.cycles - pal_before - (SNES_PAL_FRAME_CYCLES - machine.dma_stolen) < 3);
+    CHECK(machine.timeup == 1 && machine.vline == 311);
+    snes_bus_write(0x4200, 0x00);
+    machine.pal = 0;
 }
 
 /* The hardware multiply/divide unit: signed 8x8 -> $4216/7, unsigned
@@ -1093,6 +1126,7 @@ int main(void) {
     video_test();
     object_test();
     joypad_test();
+    joypad2_test();
     cpu_index_test();
     dsp1_test();
     fx_test();

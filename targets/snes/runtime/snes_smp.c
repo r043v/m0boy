@@ -1,6 +1,7 @@
 /* The S-SMP: a complete SPC700 interpreter in front of the 64 KiB A-RAM,
  * the three timers and the comm ports.  Cycle counts follow the SPC700
- * opcode matrix; the master clock is the 65816's at 1024000/3579545,
+ * opcode matrix; the master clock is the 65816's at 1024000/3579545
+ * (1024000/3546895 on PAL),
  * driven from the frame loop through snes_apu_run.  The timers tick at
  * 8 kHz (T0/T1) and 64 kHz (T2), their readable outputs ($FD-$FF)
  * increment at source/target while the run bit of $F1 stands.
@@ -619,8 +620,10 @@ static void smp_ipl_enter(void) {
 void snes_apu_run(uint32_t cpu_cycles) {
     snes_smp_t *s = &machine.smp;
     s->acc += (uint64_t)cpu_cycles * 1024000ULL;
-    uint64_t ticks = s->acc / 3579545ULL;
-    s->acc %= 3579545ULL;
+    /* master/6: 21477272 Hz NTSC, 21281370 Hz PAL */
+    const uint32_t cpu_hz = machine.pal ? 3546895u : 3579545u;
+    uint64_t ticks = s->acc / cpu_hz;
+    s->acc %= cpu_hz;
     while (ticks) {
         const uint64_t chunk = ticks < 16 ? ticks : 16;
         ticks -= chunk;
