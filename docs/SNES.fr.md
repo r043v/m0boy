@@ -38,7 +38,7 @@ recompilateur.
   signé → quotient $4214/5, reste dans $4216/7 ; division par zéro = $FFFF et
   le dividende). Le résultat est disponible dès l'écriture (les cycles de
   calcul de la puce ne sont pas modélisés).
-  La SRAM de la cartouche (taille de l'en-tête : en HiROM $6000-$7FFF des
+  La SRAM de la cartouche (2 à 32 Kio selon l’exposant de l’en-tête : en HiROM $6000-$7FFF des
   banques $20-$3F/$A0-$BF, en LoROM les banques $70-$7D/$F0-$FF) et le port
   WRAM sont mappés. Les modes de cartouche : LoROM, HiROM et ExHiROM (l'en-tête
   à $40FFC0, checksum apparié et nibble de map 5 ; banques $C0-$FF au début

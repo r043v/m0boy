@@ -13,6 +13,11 @@ static inline uint8_t snes_header_byte(const uint8_t *rom, uint32_t bytes, int m
     const size_t at = (size_t)(map == 0 ? 0x7FC0u : (map == 1 ? 0xFFC0u : 0x40FFC0u)) + field;
     return at < bytes ? rom[at] : 0;
 }
+/* Zero declares no SRAM. The runtime supports up to 32 KiB of battery RAM. */
+static inline uint32_t snes_header_sram_size(uint8_t field) {
+    return field >= 1 && field <= 5 ? 1024u << field : 0;
+}
+
 /* chipset $03-$06: a DSP.  The map byte alone says nothing: $30/$31 are the
  * plain FastROM cartridges. */
 static inline int snes_header_dsp1(const uint8_t *rom, uint32_t bytes, int map) {

@@ -1359,6 +1359,9 @@ static void sa1_test(void) {
 }
 
 static void header_test(void) {
+    static const uint32_t sram_sizes[] = {0, 2048, 4096, 8192, 16384, 32768, 0};
+    for (unsigned i = 0; i < sizeof sram_sizes / sizeof *sram_sizes; i++)
+        CHECK(snes_header_sram_size(i) == sram_sizes[i]);
     static const struct { uint8_t map, type; int dsp, fx, sa1; } k[] = {
         {0x31, 0x02, 0, 0, 0}, {0x30, 0x00, 0, 0, 0}, {0x31, 0x05, 1, 0, 0},
         {0x30, 0x03, 1, 0, 0}, {0x20, 0x13, 0, 1, 0}, {0x20, 0x15, 0, 1, 0},

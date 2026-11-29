@@ -160,12 +160,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         if (size_t(file.gcount()) != image_bytes)
             throw std::runtime_error("Truncated image: " + cartridge.string());
         const int map = detect_map(rom);
-        /* the header's RAM byte: $01-$03 are 2/8/32 KiB, the runtime's
-         * window mirrors 32 KiB at most */
-        static const uint32_t ram_table[4] = {0, 2048, 8192, 32768};
-        const size_t head_at = map == 0 ? 0x7FC0 : (map == 1 ? 0xFFC0 : 0x40FFC0);
-        const uint8_t ram_byte = head_at + 0x18 < image_bytes ? rom[head_at + 0x18] : 0;
-        const uint32_t sram_bytes = ram_byte < 4 ? ram_table[ram_byte] : 0;
+        const uint32_t sram_bytes = snes_header_sram_size(
+            snes_header_byte(rom.data(), uint32_t(image_bytes), map, 0x18));
         /* the coprocessor, from the header's chipset byte */
         const int dsp1 = snes_header_dsp1(rom.data(), uint32_t(image_bytes), map);
         const int fx = snes_header_fx(rom.data(), uint32_t(image_bytes), map);

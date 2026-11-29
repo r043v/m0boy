@@ -146,14 +146,6 @@ static int detect_hirom(const uint8_t *rom, uint32_t bytes) {
     if (lo == 0 || lo == 2 || lo == 3) return 0;
     return hi >= 0 && lo < 0 ? 1 : 0;
 }
-/* the header's RAM byte, as the generator reads it: $01-$03 are 2/8/32 KiB,
- * the runtime's window mirrors 32 KiB at most */
-static uint32_t header_sram(const uint8_t *rom, uint32_t bytes, int map) {
-    static const uint32_t table[4] = {0, 2048, 8192, 32768};
-    const size_t at = (size_t)(map == 0 ? 0x7FC0u : (map == 1 ? 0xFFC0u : 0x40FFC0u)) + 0x18;
-    if (at >= bytes) return 0;
-    return rom[at] < 4 ? table[rom[at]] : 0;
-}
 /* --rom-trace-out: every ROM and cartridge RAM access, for m0romsim */
 static m0_rom_trace_t rom_trace;
 static void trace_rom(void *ctx, uint32_t offset, unsigned kind) {
@@ -295,7 +287,7 @@ int main(int argc, char **argv) {
         fclose(file);
         rom = bytes;
         hirom = detect_hirom(rom, rom_bytes);
-        sram_bytes = header_sram(rom, rom_bytes, hirom);
+        sram_bytes = snes_header_sram_size(snes_header_byte(rom, rom_bytes, hirom, 0x18));
     }
 
     snes_init(rom, rom_bytes, hirom, sram_bytes, snes_header_dsp1(rom, rom_bytes, hirom),
