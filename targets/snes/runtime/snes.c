@@ -97,10 +97,10 @@ static uint8_t io_read_raw(uint16_t at) {
         return v;
     }
     case 0x4212: return (machine.vblank ? 0x80 : 0) | (machine.hblank ? 0x40 : 0) | machine.joy_busy;
-    case 0x4214: return (uint8_t)machine.div_quot; /* the division's quotient */
-    case 0x4215: return (uint8_t)(machine.div_quot >> 8);
-    case 0x4216: return machine.mpyed ? (uint8_t)machine.mpy_product : machine.div_rem;
-    case 0x4217: return machine.mpyed ? (uint8_t)(machine.mpy_product >> 8) : (uint8_t)(c->mdr & 0x40);
+    case 0x4214: return (uint8_t)machine.rd_div; /* the division's quotient */
+    case 0x4215: return (uint8_t)(machine.rd_div >> 8);
+    case 0x4216: return (uint8_t)machine.rd_mpy;
+    case 0x4217: return (uint8_t)(machine.rd_mpy >> 8);
     case 0x2180: { /* the WRAM port */
         const uint8_t v = machine.wram[c->wram_addr & 0x1FFFF];
         c->wram_addr = (c->wram_addr + 1) & 0x1FFFF;
@@ -146,17 +146,18 @@ static void io_write(uint16_t at, uint8_t v) {
         machine.wrio = v;
         break;
     case 0x4202: machine.mpy_a = v; break;
-    case 0x4203: /* signed 8x8 -> 16, the product latched by the B write */
-        machine.mpy_product = (uint16_t)((int16_t)(int8_t)machine.mpy_a * (int8_t)v);
-        machine.mpyed = 1;
+    case 0x4203: /* unsigned 8x8 -> 16, started by the B write; RDDIV is
+                  * left holding the multiplier */
+        machine.rd_mpy = (uint16_t)(machine.mpy_a * v);
+        machine.rd_div = v;
         break;
     case 0x4204: machine.div_l = v; break;
     case 0x4205: machine.div_h = v; break;
-    case 0x4206: { /* unsigned 16/8 -> quotient + remainder 8; /0 = $FFFF/$FF */
+    case 0x4206: { /* unsigned 16/8 -> quotient and remainder; by zero:
+                    * $FFFF and the dividend */
         const uint16_t n = (uint16_t)(machine.div_l | machine.div_h << 8);
-        machine.div_quot = v ? (uint16_t)(n / v) : 0xFFFFu;
-        machine.div_rem = v ? (uint8_t)(n % v) : 0xFFu;
-        machine.mpyed = 0;
+        machine.rd_div = v ? (uint16_t)(n / v) : 0xFFFFu;
+        machine.rd_mpy = v ? (uint16_t)(n % v) : n;
         break;
     }
     case 0x4207: machine.htime = (uint16_t)((machine.htime & 0x100u) | v); break;
@@ -431,6 +432,8 @@ void snes_reset(void) {
     c->wram_addr = 0;
     machine.wrio = 0xFF;
     machine.htime = machine.vtime = 0x1FF;
+    machine.mpy_a = machine.div_l = machine.div_h = 0xFF;
+    machine.rd_div = machine.rd_mpy = 0;
     machine.joypad = machine.joy_auto = machine.joy_shift = 0;
     machine.joy_strobe = machine.joy_count = machine.joy_auto_enable = machine.joy_busy = 0;
     machine.joypad2 = machine.joy2_auto = machine.joy2_shift = 0;

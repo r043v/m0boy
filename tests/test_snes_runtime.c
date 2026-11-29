@@ -810,23 +810,26 @@ static void timing_test(void) {
     machine.pal = 0;
 }
 
-/* The hardware multiply/divide unit: signed 8x8 -> $4216/7, unsigned
- * 16/8 -> quotient $4214/5 and remainder $4216, /0 = $FFFF/$FF. */
+/* The hardware multiply/divide unit: unsigned 8x8 -> $4216/7 (the
+ * multiplier left in $4214), unsigned 16/8 -> quotient $4214/5 and remainder
+ * $4216/7, /0 = $FFFF and the dividend. */
 static void muldiv_test(void) {
     snes_bus_write(0x4202, 15);
     snes_bus_write(0x4203, 17);
     CHECK(snes_bus_read(0x4216) == 255 && snes_bus_read(0x4217) == 0);
-    snes_bus_write(0x4202, 0xFF); /* -1 times -13 = 13 */
+    CHECK(snes_bus_read(0x4214) == 17 && snes_bus_read(0x4215) == 0);
+    snes_bus_write(0x4202, 0xFF); /* 255 times 243 = $F20D */
     snes_bus_write(0x4203, 0xF3);
-    CHECK(snes_bus_read(0x4216) == 13 && snes_bus_read(0x4217) == 0);
+    CHECK(snes_bus_read(0x4216) == 0x0D && snes_bus_read(0x4217) == 0xF2);
     snes_bus_write(0x4204, 0x39); snes_bus_write(0x4205, 0x05); /* $0539 = 1337 */
     snes_bus_write(0x4206, 42);
     const unsigned quot = snes_bus_read(0x4214) | snes_bus_read(0x4215) << 8;
     CHECK(quot == 1337 / 42 && snes_bus_read(0x4216) == 1337 % 42);
-    snes_bus_write(0x4204, 0x00); snes_bus_write(0x4205, 0x01);
+    CHECK(snes_bus_read(0x4217) == 0);
+    snes_bus_write(0x4204, 0x34); snes_bus_write(0x4205, 0x12);
     snes_bus_write(0x4206, 0);
     CHECK(snes_bus_read(0x4214) == 0xFF && snes_bus_read(0x4215) == 0xFF);
-    CHECK(snes_bus_read(0x4216) == 0xFF); /* the /0 remainder */
+    CHECK(snes_bus_read(0x4216) == 0x34 && snes_bus_read(0x4217) == 0x12);
 }
 
 /* the DSP-1: one command through the bus window (LoROM bank $30, the even

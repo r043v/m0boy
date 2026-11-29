@@ -33,10 +33,11 @@ recompilateur.
   table native $FFE4-$FFEE ou celle d'émulation $FFF4-$FFFE), et les JMP
   indirects (abs), (abs,X) et [abs] lisent leur pointeur dans le banc
   programme K, jamais DBR.
-- **Unité de multiplication/division** ($4202-$4217) : WRMPYA (8×8 signé →
-  produit $4216/7) et WRDIV (16/8 non signé → quotient $4214/5, reste dans
-  $4216 ; division par zéro = $FFFF/$FF), les opérandes verrouillées à
-  l'écriture comme sur la puce.
+- **Unité de multiplication/division** ($4202-$4217) : WRMPYA (8×8 non signé →
+  produit $4216/7, le multiplicateur restant dans $4214) et WRDIV (16/8 non
+  signé → quotient $4214/5, reste dans $4216/7 ; division par zéro = $FFFF et
+  le dividende). Le résultat est disponible dès l'écriture (les cycles de
+  calcul de la puce ne sont pas modélisés).
   La SRAM de la cartouche (taille de l'en-tête : en HiROM $6000-$7FFF des
   banques $20-$3F/$A0-$BF, en LoROM les banques $70-$7D/$F0-$FF) et le port
   WRAM sont mappés. Les modes de cartouche : LoROM, HiROM et ExHiROM (l'en-tête
@@ -320,13 +321,13 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   Presents », la sélection de langue et l'écran titre avec son île en 3D ;
   avec des appuis sur Start il enchaîne sur l'introduction racontée (suivie
   jusqu'à 6 000 images). À 300 images : `run_hash=59c185c2 image_hash=b622aac1
-  audio_hash=9dd7ed09`. Défaut connu : un bandeau parasite traverse par
-  moments le logo de l'écran titre. Le niveau jouable n'est pas vérifié. Trois
+  audio_hash=9dd7ed09`. Le niveau jouable n'est pas vérifié. Trois
   défauts bloquaient le jeu : HTIME/VTIME composés comme une paire à verrou
   (les IRQ de découpage d'écran manquaient), le DMA facturé 8 cycles CPU par
   octet au lieu de 8 cycles maîtres (la routine de VBlank débordait), et
   l'amorce APU qui prenait l'octet de commande d'une fin de bloc pour le
-  premier octet du bloc suivant (programme son décalé, S-SMP planté).
+  premier octet du bloc suivant (programme son décalé, S-SMP planté). La
+  multiplication $4202/$4203, signée par erreur, découpait le bas du logo.
 - **Illusion of Gaia (USA)** (HiROM, 2 Mio, hors dépôt) affiche « Nintendo
   PRESENTS », le logo Enix, la Terre, l'écran titre « PUSH START BUTTON »
   (`run_hash=659b1bd8 image_hash=ffee92d9 audio_hash=f7f969e2` à 1 800 images)
@@ -366,7 +367,6 @@ et la fenêtre tourne tête-bêche sur la CI (SDL2 requis).
 ## Chantiers suivants
 
 Le timing CPU en cycles maîtres (accès lents/rapides, MEMSEL), le multitap et
-la souris, le bandeau du titre de Yoshi's Island, le DMA et le
-mode bitmap du SA-1,
+la souris, le DMA et le mode bitmap du SA-1,
 les autres puces de cartouche, et — si un jour les budgets de RAM le
 permettent — le streaming des ROMs pour les consoles.
