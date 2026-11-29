@@ -22,7 +22,6 @@ extern "C" {
 
 #include <stdint.h>
 #include "snes.h"
-#include "m0_idle.h"
 
 typedef int32_t (*snes_region_fn)(int32_t budget, unsigned entry);
 
@@ -32,11 +31,6 @@ int snes_gen_lookup(uint32_t pc24, uint64_t ctx);
 int32_t snes_gen_enter(int entry, int32_t budget);
 /* 0: everything through the interpreter (the reference) */
 extern int snes_native;
-
-/* BRA/JMP to themselves (3 cycles a lap), a game waiting for its
- * interrupt: the rest of the slice in laps at once (m0_idle.h), left with
- * pc on the loop as the interpreter would.  b > 0. */
-#define SNES_SPIN3(b_) ((b_) - 3 * (int32_t)m0_idle_loops((uint32_t)(b_), 3u))
 
 #ifdef SNES_GEN_IMPL
 /* The generated code's state — the registers as locals, the flags and the
@@ -56,8 +50,20 @@ extern int snes_native;
 } while (0)
 
 #define SNES_NOW() (machine.cpu.cycles = machine.cpu.until - (uint32_t)budget)
-#define SNES_RD(at) snes_bus_read((uint32_t)(at))
-#define SNES_WR(at, v) snes_bus_write((uint32_t)(at), (v))
+static inline uint8_t snes_gen_read(uint32_t at) {
+    machine.cpu.slow += snes_speed_extra(at);
+    return snes_bus_read(at);
+}
+static inline void snes_gen_write(uint32_t at, uint8_t v) {
+    machine.cpu.slow += snes_speed_extra(at);
+    snes_bus_write(at, v);
+}
+#define SNES_RD(at) snes_gen_read((uint32_t)(at))
+#define SNES_WR(at, v) snes_gen_write((uint32_t)(at), (v))
+/* an instruction's start: its n bytes at `at` charged, the owed cycles
+ * taken */
+#define SNES_FETCH(at, n) do { machine.cpu.slow += snes_speed_extra(at) * (n); \
+    budget -= snes_settle(&machine.cpu); } while (0)
 
 #define SNES_MF (p_ & SNES_P_M)
 #define SNES_XF (p_ & SNES_P_X)

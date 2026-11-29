@@ -660,7 +660,7 @@ static void cpu_index_test(void) {
     CHECK(machine.wram[0x10] == 3 && (machine.cpu.p & SNES_P_Z));
     snes_run(&machine.cpu, 10);
     CHECK(machine.wram[0x10] == 2 && !(machine.cpu.p & SNES_P_Z));
-    snes_run(&machine.cpu, 12);
+    snes_run(&machine.cpu, 13); /* the slow buses have stretched the two */
     CHECK((machine.cpu.p & (SNES_P_N | SNES_P_V | SNES_P_Z)) == (SNES_P_N | SNES_P_V | SNES_P_Z));
 
     rom[0] = 0x54; rom[1] = 0x7e; rom[2] = 0; /* MVN destination, source */
@@ -792,8 +792,9 @@ static void timing_test(void) {
     /* two lines of 18 + 8 clocks, one unit of 8, plus the 4 clocks the
      * general DMA left over: 64 clocks */
     CHECK(machine.dma_stolen == 10);
-    /* to the instruction boundary: the loop is one three-cycle branch */
-    CHECK(spent - (SNES_FRAME_CYCLES - machine.dma_stolen) < 3);
+    /* to the instruction boundary: the loop is one three-cycle branch, four
+     * with the slow ROM's fetch */
+    CHECK(spent - (SNES_FRAME_CYCLES - machine.dma_stolen) < 5);
     snes_bus_write(0x420c, 0x00);
 
     /* a PAL machine runs 312 lines: a longer frame, and the V timer
@@ -813,6 +814,32 @@ static void timing_test(void) {
 /* The hardware multiply/divide unit: unsigned 8x8 -> $4216/7 (the
  * multiplier left in $4214), unsigned 16/8 -> quotient $4214/5 and remainder
  * $4216/7, /0 = $FFFF and the dividend. */
+/* the 6/8/12 master-clock buses: the budget counts 6-clock cycles and the
+ * accesses add what a slower region holds the CPU beyond that */
+static void speed_test(void) {
+    static uint8_t nops[0x10000];
+    memset(nops, 0xea, sizeof nops);
+    nops[0x7ffc] = 0; nops[0x7ffd] = 0x80;
+    snes_init(nops, sizeof nops, 0, 0, 0, 0, 0);
+    CHECK(snes_speed_extra(0x7e0000) == 2 && snes_speed_extra(0x000000) == 2);
+    CHECK(snes_speed_extra(0x002100) == 0 && snes_speed_extra(0x004200) == 0);
+    CHECK(snes_speed_extra(0x004016) == 6 && snes_speed_extra(0x006000) == 2);
+    CHECK(snes_speed_extra(0x008000) == 2 && snes_speed_extra(0x808000) == 2);
+
+    snes_run(&machine.cpu, 700); /* 300 NOPs of 14 clocks */
+    CHECK(machine.cpu.pc - 0x8000 == 300 && machine.cpu.cycles == 700);
+
+    snes_init(nops, sizeof nops, 0, 0, 0, 0, 0);
+    snes_bus_write(0x00420d, 1); /* MEMSEL: banks $80 up turn fast */
+    CHECK(snes_speed_extra(0x808000) == 0 && snes_speed_extra(0xc00000) == 0);
+    CHECK(snes_speed_extra(0x008000) == 2 && snes_speed_extra(0x400000) == 2);
+    machine.cpu.k = 0x80;
+    snes_run(&machine.cpu, 600); /* 300 NOPs of 12 clocks */
+    CHECK(machine.cpu.pc - 0x8000 == 300 && machine.cpu.cycles == 600);
+    snes_init(nops, sizeof nops, 0, 0, 0, 0, 0);
+    CHECK(!machine.memsel);
+}
+
 static void muldiv_test(void) {
     snes_bus_write(0x4202, 15);
     snes_bus_write(0x4203, 17);
@@ -1072,6 +1099,7 @@ int main(void) {
      * (Yoshi's Island fetches its data through bank $42) */
     CHECK(snes_bus_read(0x428000) == 0x42 && snes_bus_read(0xc08000) == 0x42);
     hdma_test();
+    speed_test();
     muldiv_test();
     irq_test();
     timing_test();

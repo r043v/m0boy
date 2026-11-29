@@ -33,11 +33,41 @@
 /* the hot state — K, PC, the stack pointer, the registers, the banks —
  * lives in snes_interp's locals.  The macros' locals carry prefixes so an
  * argument never shadows them. */
-#define rd(at) snes_bus_read((uint32_t)(at))
-#define wr(at, v) snes_bus_write((uint32_t)(at), (v))
+/* the data accesses, charged their memory's speed; the fetches are
+ * charged once an instruction (CHARGE_FETCH), the operand macros may read a
+ * byte twice */
+static inline uint8_t timed_read(snes_cpu_t *c, uint32_t at) {
+    if (!c->vec_custom) c->slow += snes_speed_extra(at);
+    return snes_bus_read(at);
+}
+static inline void timed_write(snes_cpu_t *c, uint32_t at, uint8_t v) {
+    if (!c->vec_custom) c->slow += snes_speed_extra(at);
+    snes_bus_write(at, v);
+}
+#define rd(at) timed_read(cpu, (uint32_t)(at))
+#define wr(at, v) timed_write(cpu, (uint32_t)(at), (v))
 static inline uint8_t fetch8(uint32_t at) {
     SNES_ACCESS(SNES_ROM_FETCH);
-    return rd(at);
+    return snes_bus_read(at);
+}
+/* an instruction's bytes: a nibble pattern's length, the immediates' by M
+ * and X */
+static inline unsigned fetch_length(unsigned op, unsigned m8, unsigned x8) {
+    switch (op & 15u) {
+    case 0x0: /* BRK JSR RTI RTS, the branches, LDY/CPY/CPX # */
+        if (op & 0x10 || op == 0x00 || op == 0x80) return 2u;
+        if (op == 0x20) return 3u;
+        if (op == 0x40 || op == 0x60) return 1u;
+        return x8 ? 2u : 3u;
+    case 0x2: return op == 0x22 ? 4u : (op == 0x62 || op == 0x82) ? 3u : op == 0xA2 ? (x8 ? 2u : 3u) : 2u;
+    case 0x4: return (op == 0x44 || op == 0x54 || op == 0xF4) ? 3u : 2u;
+    case 0x8: case 0xA: case 0xB: return 1u;
+    case 0x9: return op & 0x10 ? 3u : (m8 ? 2u : 3u);
+    case 0xC: return op == 0x5C ? 4u : 3u;
+    case 0xD: case 0xE: return 3u;
+    case 0xF: return 4u;
+    default: return 2u; /* 1, 3, 5, 6, 7 */
+    }
 }
 
 #define MF (p_ & SNES_P_M)
@@ -78,6 +108,8 @@ static inline uint8_t fetch8(uint32_t at) {
 #define A_INDLP(i) (__extension__({ const uint32_t q_ = A_DP(i); \
     (uint32_t)rd(q_) | (uint32_t)rd(WRAP16(q_)) << 8 | (uint32_t)rd((uint32_t)(uint16_t)(q_ + 2)) << 16; }))
 #define A_INDLPY(i) (A_INDLP(i) + y_)
+/* a pointer already read (the page-cross penalty looks at it first), plus Y */
+#define A_PTRY(w_) ((uint32_t)dbr_ << 16 | (uint16_t)((w_) + y_))
 #define A_ABS(i) ((uint32_t)dbr_ << 16 | OP16(i))
 #define A_ABSX(i) ((uint32_t)dbr_ << 16 | (uint16_t)(OP16(i) + (XF ? (x_ & 0xFF) : x_)))
 #define A_ABSY(i) ((uint32_t)dbr_ << 16 | (uint16_t)(OP16(i) + (XF ? (y_ & 0xFF) : y_)))
@@ -263,9 +295,9 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
     int pc_set; /* the case put an address in pc_ by itself: the step below
         must not move it */
     while (budget > 0) {
-        if (cpu->halted) { budget = 0; break; }
+        if (cpu->halted) { budget = 0; cpu->slow = 0; break; }
         if (cpu->waiting) {
-            if (!cpu->nmi_pending && !cpu->irq_line) { budget = 0; break; }
+            if (!cpu->nmi_pending && !cpu->irq_line) { budget = 0; cpu->slow = 0; break; }
             cpu->waiting = 0;
         }
         pc_set = 0;
@@ -286,9 +318,15 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         SNES_TRACE_HOOK((uint32_t)k_ << 16 | pc_);
         /* the coprocessors' register accesses sync on cpu->cycles, so the
          * count must be current mid-slice, not committed at the exit */
+        const unsigned op_ = OP8(0);
+        if (!cpu->vec_custom) {
+            const uint32_t pc24_ = (uint32_t)k_ << 16 | pc_;
+            cpu->slow += snes_speed_extra(pc24_) * fetch_length(op_, MF, XF);
+            budget -= snes_settle(cpu);
+        }
         cpu->cycles = (uint32_t)(until - budget);
         left = 2;
-        switch (OP8(0)) {
+        switch (op_) {
         /* ---- ORA/AND/EOR/ADC/SBC/LDA/CMP, the A operand ---- */
         /* ORA */
         case 0x09: left = 2 + (MF ? 0 : 1); if (MF) WR_A8(a_ | OP8(1)); else WR_A16(a_ | OP16(1)); pc_ += MF ? 2 : 3; break;
@@ -302,12 +340,12 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x12: left = 5 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ | rd(A_INDP(1))); else WR_A16(a_ | RDW(A_INDP(1))); pc_ += 2; break;
         case 0x01: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ | rd(A_INDPX(1))); else WR_A16(a_ | RDW(A_INDPX(1))); pc_ += 2; break;
         case 0x11: { const unsigned w_ = RDW(A_DP(1)); left = 5 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) WR_A8(a_ | rd(A_INDPY(1))); else WR_A16(a_ | RDW(A_INDPY(1))); pc_ += 2; break; }
+            if (MF) WR_A8(a_ | rd(A_PTRY(w_))); else WR_A16(a_ | RDW(A_PTRY(w_))); pc_ += 2; break; }
         case 0x07: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ | rd(A_INDLP(1))); else WR_A16(a_ | RD24(A_INDLP(1))); pc_ += 2; break;
         case 0x17: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ | rd(A_INDLPY(1))); else WR_A16(a_ | RD24(A_INDLPY(1))); pc_ += 2; break;
         case 0x03: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ | rd(A_SR(1))); else WR_A16(a_ | RDW(A_SR(1))); pc_ += 2; break;
         case 0x13: { const unsigned w_ = RDW(A_SR(1)); left = 7 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) WR_A8(a_ | rd(A_SRIY(1))); else WR_A16(a_ | RDW(A_SRIY(1))); pc_ += 2; break; }
+            if (MF) WR_A8(a_ | rd(A_PTRY(w_))); else WR_A16(a_ | RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* ---- the long forms: the operand itself is the 24-bit address ---- */
         case 0x0F: left = 5 + (MF ? 0 : 1); if (MF) WR_A8(a_ | rd(A_LONG(1))); else WR_A16(a_ | RD24(A_LONG(1))); pc_ += 4; break;
         case 0x1F: left = 5 + (MF ? 0 : 1); if (MF) WR_A8(a_ | rd(A_LONGX(1))); else WR_A16(a_ | RD24(A_LONGX(1))); pc_ += 4; break;
@@ -337,12 +375,12 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x32: left = 5 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ & rd(A_INDP(1))); else WR_A16(a_ & RDW(A_INDP(1))); pc_ += 2; break;
         case 0x21: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ & rd(A_INDPX(1))); else WR_A16(a_ & RDW(A_INDPX(1))); pc_ += 2; break;
         case 0x31: { const unsigned w_ = RDW(A_DP(1)); left = 5 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) WR_A8(a_ & rd(A_INDPY(1))); else WR_A16(a_ & RDW(A_INDPY(1))); pc_ += 2; break; }
+            if (MF) WR_A8(a_ & rd(A_PTRY(w_))); else WR_A16(a_ & RDW(A_PTRY(w_))); pc_ += 2; break; }
         case 0x27: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ & rd(A_INDLP(1))); else WR_A16(a_ & RD24(A_INDLP(1))); pc_ += 2; break;
         case 0x37: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ & rd(A_INDLPY(1))); else WR_A16(a_ & RD24(A_INDLPY(1))); pc_ += 2; break;
         case 0x23: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ & rd(A_SR(1))); else WR_A16(a_ & RDW(A_SR(1))); pc_ += 2; break;
         case 0x33: { const unsigned w_ = RDW(A_SR(1)); left = 7 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) WR_A8(a_ & rd(A_SRIY(1))); else WR_A16(a_ & RDW(A_SRIY(1))); pc_ += 2; break; }
+            if (MF) WR_A8(a_ & rd(A_PTRY(w_))); else WR_A16(a_ & RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* EOR */
         case 0x49: left = 2 + (MF ? 0 : 1); if (MF) WR_A8(a_ ^ OP8(1)); else WR_A16(a_ ^ OP16(1)); pc_ += MF ? 2 : 3; break;
         case 0x45: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ ^ rd(A_DP(1))); else WR_A16(a_ ^ RDW(A_DP(1))); pc_ += 2; break;
@@ -355,12 +393,12 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x52: left = 5 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ ^ rd(A_INDP(1))); else WR_A16(a_ ^ RDW(A_INDP(1))); pc_ += 2; break;
         case 0x41: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ ^ rd(A_INDPX(1))); else WR_A16(a_ ^ RDW(A_INDPX(1))); pc_ += 2; break;
         case 0x51: { const unsigned w_ = RDW(A_DP(1)); left = 5 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) WR_A8(a_ ^ rd(A_INDPY(1))); else WR_A16(a_ ^ RDW(A_INDPY(1))); pc_ += 2; break; }
+            if (MF) WR_A8(a_ ^ rd(A_PTRY(w_))); else WR_A16(a_ ^ RDW(A_PTRY(w_))); pc_ += 2; break; }
         case 0x47: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ ^ rd(A_INDLP(1))); else WR_A16(a_ ^ RD24(A_INDLP(1))); pc_ += 2; break;
         case 0x57: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ ^ rd(A_INDLPY(1))); else WR_A16(a_ ^ RD24(A_INDLPY(1))); pc_ += 2; break;
         case 0x43: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ ^ rd(A_SR(1))); else WR_A16(a_ ^ RDW(A_SR(1))); pc_ += 2; break;
         case 0x53: { const unsigned w_ = RDW(A_SR(1)); left = 7 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) WR_A8(a_ ^ rd(A_SRIY(1))); else WR_A16(a_ ^ RDW(A_SRIY(1))); pc_ += 2; break; }
+            if (MF) WR_A8(a_ ^ rd(A_PTRY(w_))); else WR_A16(a_ ^ RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* ADC */
         case 0x69: left = 2 + (MF ? 0 : 1); if (MF) ADC8(OP8(1)); else ADC16(OP16(1)); pc_ += MF ? 2 : 3; break;
         case 0x65: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) ADC8(rd(A_DP(1))); else ADC16(RDW(A_DP(1))); pc_ += 2; break;
@@ -373,12 +411,12 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x72: left = 5 + (MF ? 0 : 1) + DPPEN; if (MF) ADC8(rd(A_INDP(1))); else ADC16(RDW(A_INDP(1))); pc_ += 2; break;
         case 0x61: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) ADC8(rd(A_INDPX(1))); else ADC16(RDW(A_INDPX(1))); pc_ += 2; break;
         case 0x71: { const unsigned w_ = RDW(A_DP(1)); left = 5 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) ADC8(rd(A_INDPY(1))); else ADC16(RDW(A_INDPY(1))); pc_ += 2; break; }
+            if (MF) ADC8(rd(A_PTRY(w_))); else ADC16(RDW(A_PTRY(w_))); pc_ += 2; break; }
         case 0x67: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) ADC8(rd(A_INDLP(1))); else ADC16(RD24(A_INDLP(1))); pc_ += 2; break;
         case 0x77: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) ADC8(rd(A_INDLPY(1))); else ADC16(RD24(A_INDLPY(1))); pc_ += 2; break;
         case 0x63: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) ADC8(rd(A_SR(1))); else ADC16(RDW(A_SR(1))); pc_ += 2; break;
         case 0x73: { const unsigned w_ = RDW(A_SR(1)); left = 7 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) ADC8(rd(A_SRIY(1))); else ADC16(RDW(A_SRIY(1))); pc_ += 2; break; }
+            if (MF) ADC8(rd(A_PTRY(w_))); else ADC16(RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* SBC */
         case 0xE9: left = 2 + (MF ? 0 : 1); if (MF) SBC8(OP8(1)); else SBC16(OP16(1)); pc_ += MF ? 2 : 3; break;
         case 0xE5: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) SBC8(rd(A_DP(1))); else SBC16(RDW(A_DP(1))); pc_ += 2; break;
@@ -391,12 +429,12 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0xF2: left = 5 + (MF ? 0 : 1) + DPPEN; if (MF) SBC8(rd(A_INDP(1))); else SBC16(RDW(A_INDP(1))); pc_ += 2; break;
         case 0xE1: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) SBC8(rd(A_INDPX(1))); else SBC16(RDW(A_INDPX(1))); pc_ += 2; break;
         case 0xF1: { const unsigned w_ = RDW(A_DP(1)); left = 5 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) SBC8(rd(A_INDPY(1))); else SBC16(RDW(A_INDPY(1))); pc_ += 2; break; }
+            if (MF) SBC8(rd(A_PTRY(w_))); else SBC16(RDW(A_PTRY(w_))); pc_ += 2; break; }
         case 0xE7: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) SBC8(rd(A_INDLP(1))); else SBC16(RD24(A_INDLP(1))); pc_ += 2; break;
         case 0xF7: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) SBC8(rd(A_INDLPY(1))); else SBC16(RD24(A_INDLPY(1))); pc_ += 2; break;
         case 0xE3: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) SBC8(rd(A_SR(1))); else SBC16(RDW(A_SR(1))); pc_ += 2; break;
         case 0xF3: { const unsigned w_ = RDW(A_SR(1)); left = 7 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) SBC8(rd(A_SRIY(1))); else SBC16(RDW(A_SRIY(1))); pc_ += 2; break; }
+            if (MF) SBC8(rd(A_PTRY(w_))); else SBC16(RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* CMP */
         case 0xC9: left = 2 + (MF ? 0 : 1); if (MF) CMP8(a_, OP8(1)); else CMP16(a_, OP16(1)); pc_ += MF ? 2 : 3; break;
         case 0xC5: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) CMP8(a_, rd(A_DP(1))); else CMP16(a_, RDW(A_DP(1))); pc_ += 2; break;
@@ -409,12 +447,12 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0xD2: left = 5 + (MF ? 0 : 1) + DPPEN; if (MF) CMP8(a_, rd(A_INDP(1))); else CMP16(a_, RDW(A_INDP(1))); pc_ += 2; break;
         case 0xC1: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) CMP8(a_, rd(A_INDPX(1))); else CMP16(a_, RDW(A_INDPX(1))); pc_ += 2; break;
         case 0xD1: { const unsigned w_ = RDW(A_DP(1)); left = 5 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) CMP8(a_, rd(A_INDPY(1))); else CMP16(a_, RDW(A_INDPY(1))); pc_ += 2; break; }
+            if (MF) CMP8(a_, rd(A_PTRY(w_))); else CMP16(a_, RDW(A_PTRY(w_))); pc_ += 2; break; }
         case 0xC7: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) CMP8(a_, rd(A_INDLP(1))); else CMP16(a_, RD24(A_INDLP(1))); pc_ += 2; break;
         case 0xD7: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) CMP8(a_, rd(A_INDLPY(1))); else CMP16(a_, RD24(A_INDLPY(1))); pc_ += 2; break;
         case 0xC3: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) CMP8(a_, rd(A_SR(1))); else CMP16(a_, RDW(A_SR(1))); pc_ += 2; break;
         case 0xD3: { const unsigned w_ = RDW(A_SR(1)); left = 7 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) CMP8(a_, rd(A_SRIY(1))); else CMP16(a_, RDW(A_SRIY(1))); pc_ += 2; break; }
+            if (MF) CMP8(a_, rd(A_PTRY(w_))); else CMP16(a_, RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* ---- LDA ---- */
         case 0xA9: left = 2 + (MF ? 0 : 1); if (MF) WR_A8(OP8(1)); else WR_A16(OP16(1)); pc_ += MF ? 2 : 3; break;
         case 0xA5: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_DP(1))); else WR_A16(RDW(A_DP(1))); pc_ += 2; break;
@@ -427,12 +465,12 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0xB2: left = 5 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_INDP(1))); else WR_A16(RDW(A_INDP(1))); pc_ += 2; break;
         case 0xA1: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_INDPX(1))); else WR_A16(RDW(A_INDPX(1))); pc_ += 2; break;
         case 0xB1: { const unsigned w_ = RDW(A_DP(1)); left = 5 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) WR_A8(rd(A_INDPY(1))); else WR_A16(RDW(A_INDPY(1))); pc_ += 2; break; }
+            if (MF) WR_A8(rd(A_PTRY(w_))); else WR_A16(RDW(A_PTRY(w_))); pc_ += 2; break; }
         case 0xA7: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_INDLP(1))); else WR_A16(RD24(A_INDLP(1))); pc_ += 2; break;
         case 0xB7: left = 6 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_INDLPY(1))); else WR_A16(RD24(A_INDLPY(1))); pc_ += 2; break;
         case 0xA3: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_SR(1))); else WR_A16(RDW(A_SR(1))); pc_ += 2; break;
         case 0xB3: { const unsigned w_ = RDW(A_SR(1)); left = 7 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
-            if (MF) WR_A8(rd(A_SRIY(1))); else WR_A16(RDW(A_SRIY(1))); pc_ += 2; break; }
+            if (MF) WR_A8(rd(A_PTRY(w_))); else WR_A16(RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* ---- STA ---- */
         case 0x85: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) wr(A_DP(1), (uint8_t)a_); else WRW(A_DP(1), a_); pc_ += 2; break;
         case 0x95: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) wr(A_DPX(1), (uint8_t)a_); else WRW(A_DPX(1), a_); pc_ += 2; break;
@@ -721,6 +759,8 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             const uint8_t db_ = OP8(1), sb_ = OP8(2);
             const uint16_t cnt_ = a_; const uint32_t bytes_ = (uint32_t)cnt_ + 1;
             const int back = OP8(0) == 0x44;
+            if (!cpu->vec_custom) /* every byte moved fetches the instruction again */
+                cpu->slow += snes_speed_extra((uint32_t)k_ << 16 | pc_) * 3u * (bytes_ - 1u);
             for (uint32_t i_ = 0; i_ < bytes_; i_++) {
                 const uint32_t s_at = (uint32_t)sb_ << 16 |
                     (XF ? (uint8_t)(back ? x_ - i_ : x_ + i_) : (uint16_t)(back ? x_ - i_ : x_ + i_));
@@ -808,10 +848,11 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
     while (budget > 0) {
         if (machine.cpu.halted) { /* STP: nothing but a reset wakes it */
             budget = 0;
+            cpu->slow = 0;
             break;
         }
         if (machine.cpu.waiting) {
-            if (!machine.cpu.nmi_pending && !machine.cpu.irq_line) { budget = 0; break; }
+            if (!machine.cpu.nmi_pending && !machine.cpu.irq_line) { budget = 0; cpu->slow = 0; break; }
             machine.cpu.waiting = 0;
         }
         if (machine.cpu.nmi_pending) {
@@ -834,7 +875,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
             if ((op == 0x80 && o1 == 0xFEu) ||
                 (op == 0x4C && (uint16_t)(o1 | o2 << 8) == cpu->pc)) {
                 cpu->mdr = op == 0x80 ? o1 : o2;
-                budget = SNES_SPIN3(budget);
+                budget = snes_spin(cpu, budget, snes_speed_extra(at) * (op == 0x80 ? 2u : 3u));
                 break;
             }
         }

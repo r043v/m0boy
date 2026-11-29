@@ -160,6 +160,7 @@ static void io_write(uint16_t at, uint8_t v) {
         machine.rd_mpy = v ? (uint16_t)(n % v) : n;
         break;
     }
+    case 0x420D: machine.memsel = v & 1u; break;
     case 0x4207: machine.htime = (uint16_t)((machine.htime & 0x100u) | v); break;
     case 0x4208: machine.htime = (uint16_t)((machine.htime & 0x0FFu) | (v & 1u) << 8); break;
     case 0x4209: machine.vtime = (uint16_t)((machine.vtime & 0x100u) | v); break;
@@ -422,6 +423,8 @@ void snes_reset(void) {
     c->e = 1;
     c->cycles = 0;
     c->mdr = 0;
+    c->slow = 0;
+    machine.memsel = 0;
     machine.apu_at = c->cycles;
     c->nmi_enable = 0;
     c->vblank_flag = 0;
@@ -473,6 +476,11 @@ void snes_take_interrupt(snes_cpu_t *c, uint16_t vector) {
     if (c->e) c->s = (uint16_t)(0x0100u | (c->s & 0xFF));
     c->pc = (uint16_t)(snes_bus_read(0x000000u | vector) |
                        snes_bus_read(0x000000u | (uint32_t)(vector + 1)) << 8);
+    /* the pushes go to low WRAM and the vector comes from the ROM: the
+     * same accesses the interpreter's entry is charged for */
+    if (!c->vec_custom)
+        c->slow += (c->e ? 3u : 4u) * snes_speed_extra(c->s) +
+                   2u * snes_speed_extra(vector);
 }
 
 /* the H/V timer's IRQ: TIMEUP rises at the match and stays until the
@@ -540,6 +548,7 @@ void snes_frame(void) {
         }
         if (line == vblank_line + 3) machine.joy_busy = 0;
         machine.hblank = 0; /* the visible part of every line: HBlank is over */
+        machine.cpu.slow += 40u; /* the WRAM refresh holds the CPU */
         const int v_match = line == machine.vtime;
         machine.cpu.irq_line = machine.timeup || machine.fx_irq ||
                                machine.sa1_cpu_irq; /* the level persists */

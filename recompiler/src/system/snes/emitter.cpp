@@ -876,14 +876,18 @@ std::string Emitter::operand(const Ins& in, std::string& pre) const {
         if (wide) {
             const auto w = rom_word(at);
             if (!w) return std::string();
-            /* the folded read never touches the bus, so the MDR's last
+            /* the folded read never touches the bus: its memory's speed is
+             * charged here, and the MDR's last
              * byte comes from the read itself, as the interpreter's rd() */
             pre += "machine.cpu.mdr = " + hex(*w >> 8 & 0xFF, 2) + "; ";
+            pre += "machine.cpu.slow += snes_speed_extra(" + hex24(at) + "u) + snes_speed_extra(" +
+                   hex24(at + 1) + "u); ";
             return hex(*w, 4) + "u";
         }
         const auto b = rom_at(at);
         if (!b) return std::string();
         pre += "machine.cpu.mdr = " + hex(*b, 2) + "; ";
+        pre += "machine.cpu.slow += snes_speed_extra(" + hex24(at) + "u); ";
         return hex(*b, 2) + "u";
     };
     switch (in.info.mode) {
@@ -1027,6 +1031,12 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     const unsigned fetched = op == Op::brk || op == Op::cop || in.len == 1
                                  ? in.code : in.o[in.len - 2];
     o << "    machine.cpu.mdr = " << hex(fetched, 2) << ";\n";
+    /* the memory's speed: the bytes the processor fetches (BRK and COP's
+     * signature included), as the interpreter charges them; a jump to
+     * itself charges its laps at once */
+    const unsigned bytes = op == Op::brk || op == Op::cop ? 2u : unsigned(in.len);
+    const bool self_jump = op == Op::jmp && m == Mode::abs && in.target == in.addr;
+    if (!self_jump) o << "    SNES_FETCH(" << hex24(in.addr) << "u, " << bytes << "u);\n";
     /* a register access syncs the APU and the coprocessors on the cycle the
      * instruction starts at, as the interpreter publishes it */
     if (may_io(in)) o << "    SNES_NOW();\n";
@@ -1228,6 +1238,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
                " const uint32_t d_at = (uint32_t)db_ << 16 | (SNES_XF ? (uint8_t)(y_ " +
                std::string(back ? "- (uint16_t)i_" : "+ (uint16_t)i_") + ")"
                " : (uint16_t)(y_ " + std::string(back ? "- (uint16_t)i_" : "+ (uint16_t)i_") + "));"
+               " if (i_) machine.cpu.slow += snes_speed_extra(" + hex24(in.addr) + "u) * 3u;"
                " SNES_WR(d_at, SNES_RD(s_at)); }"
                " const uint16_t step_ = (uint16_t)(bytes_ & 0xFFFFu);"
                " if (SNES_XF) { x_ = (uint8_t)(x_ " + std::string(back ? "-" : "+") + " step_);"
@@ -1272,7 +1283,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
                 /* the idle loop the other runtimes spend at once
                  * (m0_idle.h): left with pc on it, as the interpreter;
                  * the MDR carries the fetch store's target high byte */
-                o << "    budget = SNES_SPIN3(budget); { pc_ = " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
+                o << "    budget = snes_spin(&machine.cpu, budget, snes_speed_extra(" << hex24(in.addr)
+                  << "u) * 3u); { pc_ = " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
                 return;
             }
             o << "    budget -= 3;";

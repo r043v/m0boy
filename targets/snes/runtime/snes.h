@@ -19,6 +19,7 @@
 extern "C" {
 #endif
 
+#include "m0_idle.h"
 #include <stdint.h>
 
 #define SNES_P_C 0x01
@@ -67,6 +68,8 @@ typedef struct {
      * vec_custom, the interpreter takes these instead of the bus table */
     uint8_t vec_custom;
     uint16_t vec_reset, vec_nmi, vec_irq;
+    /* master clocks of the slow accesses not yet worth a CPU cycle */
+    uint32_t slow;
 } snes_cpu_t;
 
 /* the S-SMP (SPC700): the interpreter's state, the 64 KiB A-RAM and the
@@ -244,6 +247,7 @@ typedef struct {
     uint8_t timeup;        /* $4211 bit 7, cleared by the read */
     uint8_t h_irq_en, v_irq_en; /* $4200 bits 4-5 */
     uint8_t dma_frac;      /* master clocks not yet worth a CPU cycle */
+    uint8_t memsel;        /* $420D bit 0: banks $80-$FF's ROM at 6 clocks */
     uint32_t dma_stolen;   /* the bus time DMA/HDMA took this frame, paid by
                             * the CPU slices at their next boundary */
     uint8_t vblank, hblank;
@@ -273,6 +277,36 @@ typedef struct {
  * SRAM window stays open bus); dsp1 says the header declared a DSP-1 and
  * its window answers the protocol; fx says it declared a SuperFX */
 extern snes_t machine;
+
+/* The memory's speed.  A CPU cycle is counted as 6 master clocks; the
+ * cartridge's ROM and RAM and the WRAM take 8 (the ROM of banks $80-$FF 6
+ * once $420D asks), the old joypad ports $4000-$41FF take 12.  The excess
+ * gathers in cpu->slow and snes_settle turns it into whole cycles, at the
+ * start of every instruction, in both executions.  The SA-1 (vec_custom)
+ * keeps its own flat clock. */
+static inline uint32_t snes_speed_extra(uint32_t at) {
+    const unsigned bank = at >> 16, off = at & 0xFFFF;
+    if (bank & 0x40) return (bank & 0x80) && machine.memsel ? 0u : 2u;
+    if (off & 0x8000) return (bank & 0x80) && machine.memsel ? 0u : 2u;
+    if (off < 0x2000 || off >= 0x6000) return 2u;
+    return off - 0x4000u < 0x200u ? 6u : 0u;
+}
+/* the cycles now owed, taken out of cpu->slow */
+static inline int32_t snes_settle(snes_cpu_t *cpu) {
+    const uint32_t owed = cpu->slow / 6u;
+    cpu->slow -= owed * 6u;
+    return (int32_t)owed;
+}
+/* a jump to itself (3 cycles a lap, `extra` master clocks of fetch beyond
+ * them): the rest of the slice at once (m0_idle.h), the same laps the
+ * interpreter would run one by one, at least one */
+static inline int32_t snes_spin(snes_cpu_t *cpu, int32_t budget, uint32_t extra) {
+    const int64_t left = (int64_t)budget * 6 - cpu->slow;
+    const uint32_t laps = left > 0 ? m0_idle_loops((uint32_t)left, 18u + extra) : 1u;
+    cpu->slow += laps * extra;
+    const int32_t owed = snes_settle(cpu);
+    return budget - (int32_t)(3u * laps) - owed;
+}
 void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_bytes, int dsp1, int sa1,
                int fx);
 /* the DSP-1's registers on the bus (snes_dsp1.c) */

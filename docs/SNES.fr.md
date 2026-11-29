@@ -158,9 +158,15 @@ recompilateur.
   octet ; HDMA : 18 par ligne, 8 par canal, 8 par octet, 16 par pointeur
   indirect) et payé en cycles CPU de six, le reste reporté. La tranche
   d'atterrissage d'un DMA lancé en plein milieu est approximative (le total
-  sur la trame est exact). Le CPU compte tous ses cycles à six cycles maîtres :
-  les accès lents (ROM lente, WRAM) et rapides ne sont pas distingués. Le
-  S-SMP et le S-DSP gardent le temps complet de leur ligne. Le H-IRQ en
+  sur la trame est exact). Le budget du CPU compte des cycles de six cycles
+  maîtres ; chaque accès plus lent ajoute son supplément (lecture des octets
+  de l'instruction comprise) : 8 pour la WRAM, la zone cartouche basse et la
+  ROM lente, 12 pour $4000-$41FF (les ports manette série), 6 pour les
+  registres et, quand MEMSEL ($420D) bit 0 est levé, pour la ROM des banques
+  $80-$FF. Le rafraîchissement de la WRAM retient le CPU 40 cycles maîtres par
+  ligne ; le reste sous six cycles est reporté. Les cycles internes restent à
+  6. Le SA-1, sur ses propres bus, n'est pas concerné. Testé par `speed_test`.
+  Le S-SMP et le S-DSP gardent le temps complet de leur ligne. Le H-IRQ en
   dessous du dot 256 coupe la partie visible à son dot ; au-delà, il reste sur
   la frontière après le HDMA. Éteindre les deux timers ($4200) retire
   TIMEUP.
@@ -304,24 +310,24 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   une région.
 - **Dr. Mario (Japan)** (LoROM rapide, 512 Kio, hors dépôt) démarre : écran
   titre, menu d'options puis partie avec un input scripté (Start au titre,
-  Start pour lancer). Sans input, à 900 images : `run_hash=6fad64dd
-  image_hash=aed1066f audio_hash=598c2ec4` (cycles 52288942). Le jeu sert son
+  Start pour lancer). Sans input, à 900 images : `run_hash=d53fed3b
+  image_hash=aed1066f audio_hash=82f41d3f` (cycles 52300858). Le jeu sert son
   programme APU par le protocole IPL et se sert de l'unité de
   multiplication/division.
 - **Bucket** (homebrew, 256 Kio LoROM) démarre : après 120 images l'écran
   montre son fond pointillé animé et le seau — les sprites du bas — suit la
-  croix ; `run_hash=34cebc8e image_hash=864d1154 audio_hash=5196c255`. Bucket
+  croix ; `run_hash=331736b3 image_hash=fb247078 audio_hash=80e25805`. Bucket
   ne boote pas le S-SMP (A-RAM vide, pas de poignée de main) : son silence est
   le silence du jeu, pas un manque du cœur.
 - Les cartouches de diagnostic locales (`output/snes/`, hors dépôt), à 120
-  images : CPUADC `run_hash=04c3d89a image_hash=193109ab`, CPUMOV
-  `run_hash=0a387215 image_hash=1fdcbf5f`, CPUMSC `run_hash=b201e2d8
+  images : CPUADC `run_hash=61edca5d image_hash=193109ab`, CPUMOV
+  `run_hash=c1a11f96 image_hash=1fdcbf5f`, CPUMSC `run_hash=fda384b0
   image_hash=b8365ff3`.
 - **Yoshi's Island (Europe)** (SuperFX, hors dépôt) affiche « Nintendo
   Presents », la sélection de langue et l'écran titre avec son île en 3D ;
   avec des appuis sur Start il enchaîne sur l'introduction racontée (suivie
-  jusqu'à 6 000 images). À 300 images : `run_hash=59c185c2 image_hash=b622aac1
-  audio_hash=9dd7ed09`. Avec des appuis scriptés sur Start, A et B, le jeu
+  jusqu'à 6 000 images). À 300 images : `run_hash=3793bb48 image_hash=b622aac1
+  audio_hash=fe83d0ef`. Avec des appuis scriptés sur Start, A et B, le jeu
   passe le prologue et ouvre son premier niveau : Yoshi y marche, les panneaux
   d'aide s'affichent, bébé Mario se fait éjecter et le compte à rebours
   tourne (comparé à l'œil à snes9x jusqu'à 9 500 images ; ensuite les deux
@@ -335,7 +341,7 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   multiplication $4202/$4203, signée par erreur, découpait le bas du logo.
 - **Illusion of Gaia (USA)** (HiROM, 2 Mio, hors dépôt) affiche « Nintendo
   PRESENTS », le logo Enix, la Terre, l'écran titre « PUSH START BUTTON »
-  (`run_hash=659b1bd8 image_hash=ffee92d9 audio_hash=f7f969e2` à 1 800 images)
+  (`run_hash=d2f69205 image_hash=ffee92d9 audio_hash=34fbfc8f` à 1 800 images)
   puis, sans entrée, sa démonstration (les bateaux en mode 7, les statues et
   leur texte, suivie jusqu'à 7 200 images). Avec des appuis scriptés sur Start
   puis A, il ouvre une partie et arrive dans la salle de classe, avec son
@@ -347,10 +353,10 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
 Pour chacune de ces ROMs, le projet `--meta-precise` imprime le résultat de son
 `--interp`.
 
-**Images comparées à snes9x** (cœur libretro) : sans entrée, Illusion of Gaia
-(écrans d'ouverture), Dr. Mario (900) et Bucket (120) coïncident au pixel près
-avec une image de snes9x, à la précision des cinq bits par canal, à un numéro
-d'image parfois différent. La démonstration d'Illusion of Gaia et
+**Images comparées à snes9x** (cœur libretro), à la précision des cinq bits
+par canal : sans entrée, Illusion of Gaia (image 1 800) et Bucket (image 120,
+égale à l'image 116 de snes9x) coïncident au pixel près avec une image de
+snes9x ; Dr. Mario (900) en diffère de 30 pixels au plus près. La démonstration d'Illusion of Gaia et
 l'introduction de Yoshi's Island ont été comparées à l'œil : mêmes scènes, des
 écarts de phase d'animation, et un fond plus blanc sur l'introduction de
 Yoshi's Island. Ce sont des comparaisons à un émulateur, pas à une console.
@@ -373,7 +379,7 @@ et la fenêtre tourne tête-bêche sur la CI (SDL2 requis).
 
 ## Chantiers suivants
 
-Le timing CPU en cycles maîtres (accès lents/rapides, MEMSEL), le multitap et
+Le multitap et
 la souris, le DMA et le mode bitmap du SA-1,
 les autres puces de cartouche, et — si un jour les budgets de RAM le
 permettent — le streaming des ROMs pour les consoles.
