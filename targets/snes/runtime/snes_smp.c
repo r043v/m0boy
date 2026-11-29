@@ -77,6 +77,8 @@ static void smp_control(uint8_t v) {
 }
 
 static void smp_write(uint16_t at, uint8_t v) {
+    /* The DSP sees the underlying RAM even where the SPC700 sees I/O. */
+    machine.smp.ram[at] = v;
     switch (at & 0xFFF0u) {
     case 0x00F0:
         switch (at & 0xF) {
@@ -93,7 +95,6 @@ static void smp_write(uint16_t at, uint8_t v) {
         break;
     default: break; /* writes under the IPL ROM land in the RAM */
     }
-    machine.smp.ram[at] = v;
 }
 
 /* the flag and arithmetic helpers run on the interpreter's locals */
@@ -528,15 +529,15 @@ void snes_smp_port_write(unsigned n, uint8_t v) {
                 if (s->ipl_fresh1) { /* the byte arrived first: commit it */
                     s->ipl_fresh1 = 0;
                     s->ram[(uint16_t)(s->ipl_addr + s->ipl_y)] = s->ports_in[1];
-                    s->ports_out[0] = s->ipl_y;
+                    smp_write(0xF4, s->ipl_y);
                     if (++s->ipl_y == 0) /* the counter wrapped: next page */
                         s->ipl_addr = (uint16_t)(s->ipl_addr + 0x100u);
                 } else {
                     s->ipl_pending = 1; /* the byte follows on port 1 */
                 }
             } else if ((int8_t)(v - s->ipl_y) > 0) { /* the block's terminate */
-                s->ports_out[0] = v;
-                s->ports_out[1] = 0xBB;
+                smp_write(0xF4, v);
+                smp_write(0xF5, 0xBB);
                 s->ipl_pending = 0;
                 s->ipl_fresh1 = 0; /* the command's port-1 byte is not data */
                 if (s->ports_in[1] == 0) { /* port 1 clear: jump to $2142/3 */
@@ -551,8 +552,8 @@ void snes_smp_port_write(unsigned n, uint8_t v) {
             return;
         }
         if (v == 0xCC && s->ipl_state != 3) { /* the transfer or go command */
-            s->ports_out[0] = 0xCC;
-            s->ports_out[1] = 0xBB;
+            smp_write(0xF4, 0xCC);
+            smp_write(0xF5, 0xBB);
             s->ipl_pending = 0;
             s->ipl_fresh1 = 0; /* the command's own port-1 byte is not data */
             if (s->ports_in[1] != 0) { /* port 1 nonzero: block upload at $2142/3 */
@@ -571,7 +572,7 @@ void snes_smp_port_write(unsigned n, uint8_t v) {
         s->ipl_pending = 0;
         s->ipl_fresh1 = 0;
         s->ram[(uint16_t)(s->ipl_addr + s->ipl_y)] = v;
-        s->ports_out[0] = s->ipl_y;
+        smp_write(0xF4, s->ipl_y);
         if (++s->ipl_y == 0)
             s->ipl_addr = (uint16_t)(s->ipl_addr + 0x100u);
     } else if (n == 1) {
@@ -610,8 +611,8 @@ static void smp_ipl_enter(void) {
     s->psw = 0x02;
     s->a = s->x = s->y = 0;
     s->ipl_state = s->ipl_pending = s->ipl_fresh1 = 0;
-    s->ports_out[0] = 0xAA;
-    s->ports_out[1] = 0xBB;
+    smp_write(0xF4, 0xAA);
+    smp_write(0xF5, 0xBB);
 }
 
 /* advance by `cpu_cycles` of the 65816's clock: the SPC700 runs an uploaded

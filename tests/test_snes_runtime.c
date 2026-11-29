@@ -430,6 +430,7 @@ static void apu_test(void) {
      * block's page, the bytes with their counter on port 0, the go */
     CHECK(machine.smp.ipl_state == 0 && machine.smp.ports_out[0] == 0xaa);
     CHECK(machine.smp.ports_out[1] == 0xbb);
+    CHECK(machine.smp.ram[0xf4] == 0xaa && machine.smp.ram[0xf5] == 0xbb);
     snes_bus_write(0x2141, 0x01); snes_bus_write(0x2142, 0x00); snes_bus_write(0x2143, 0x02);
     snes_bus_write(0x2140, 0xcc); /* the upload command, the block at $0200 */
     CHECK(machine.smp.ipl_state == 2 && machine.smp.ports_out[0] == 0xcc);
@@ -438,7 +439,8 @@ static void apu_test(void) {
         0xc4, 0xf2,             /* MOV $F2,A */
         0xe8, 0x01,             /* MOV A,#$01 */
         0xc4, 0xf3,             /* MOV $F3,A: KON = voice 0 */
-        0x80, 0xfe,             /* BRA $FE */
+        0x8f, 0x12, 0xf4,       /* MOV $F4,#$12: port and underlying RAM */
+        0x2f, 0xfe,             /* BRA $FE */
     };
     for (unsigned i = 0; i < sizeof prog; i++) {
         snes_bus_write(0x2140, (uint8_t)i);   /* the byte's counter */
@@ -521,6 +523,8 @@ static void apu_test(void) {
     machine.dsp.regs[0x6c] = 0;
 
     /* the timers: the period is the target (0 = 256): T0 at 8000/8 = 1000 Hz, T2 at 64000/8 */
+    CHECK(machine.smp.ports_out[0] == 0x12 && machine.smp.ram[0xf4] == 0x12);
+    CHECK(machine.smp.ram[0xf2] == 0x4c && machine.smp.ram[0xf3] == 1);
     machine.smp.control = 0x07;
     machine.smp.ram[0xfa] = 8; machine.smp.ram[0xfc] = 8;
     const uint8_t t0 = machine.smp.timer_out[0], t2 = machine.smp.timer_out[2];
