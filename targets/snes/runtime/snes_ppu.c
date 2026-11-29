@@ -1,15 +1,19 @@
-/* Initial SNES PPU: VRAM/CGRAM/OAM ports, DMA, backgrounds and objects.
- * The renderer samples the registers per line — the frame's rows keep the
- * registers as the code left them, so a write during a line's HBlank
- * reaches the next line (writes inside the visible part too: the exact
- * mid-scanline change points are not modelled).
+/* The PPU: VRAM/CGRAM/OAM ports, the counter latches, DMA/HDMA, and a line
+ * renderer for the eight background modes and the objects.  The renderer
+ * samples the registers once per line, at the line's start: a write inside a
+ * line reaches the next one (mid-scanline change points are not modelled).
  *
- * The tile modes 0-4 render with their real depths: the offset-per-tile
- * maps of modes 2 and 4, and the direct color of modes 3/4.  Mode 7
- * renders its affine matrix (no EXBG).  Not modelled: modes 5/6, windows,
- * mosaic, color math, the sub screen, interlace, and the mode 7 line-count
- * quirk of the Y coordinate. */
+ * Rendered: modes 0-7 (offset-per-tile, direct color, the hires modes 5/6,
+ * mode 7 with EXBG), pseudo-hires, mosaic, the two windows and their logic,
+ * the sub screen and the color math, overscan and OBJ interlace.  The output
+ * stays 256 pixels wide: a hires pair is averaged.  Screen interlace shows
+ * one field only (the even rows of modes 5/6). */
 #include "snes.h"
+
+static uint16_t vword(unsigned a) {
+    a &= 0xffff;
+    return (uint16_t)(machine.vram[a] | (unsigned)machine.vram[(a + 1) & 0xffff] << 8);
+}
 
 static unsigned vram_word(void) {
     unsigned a = machine.vmaddr;
@@ -25,10 +29,36 @@ static void vram_inc(unsigned high) {
     if (((machine.ppu_regs[0x15] >> 7) & 1) == high)
         machine.vmaddr += step[machine.ppu_regs[0x15] & 3];
 }
+/* the word $2139/$213A read next: loaded when the address is set, then
+ * before each read's increment (the first word after an address reads twice) */
+static void vram_prefetch(void) { machine.vram_prefetch = vword(vram_word() << 1); }
 
 static unsigned oam_offset(unsigned addr) {
     addr &= 0x3ff;
     return addr < 0x200 ? addr : 0x200 + (addr & 31);
+}
+
+static void oam_reload(void) {
+    machine.oamaddr = ((machine.ppu_regs[2] | ((unsigned)machine.ppu_regs[3] & 1) << 8) << 1) & 0x3ff;
+}
+
+void snes_ppu_vblank(void) {
+    if (!(machine.ppu_regs[0] & 0x80)) oam_reload();
+}
+
+void snes_ppu_frame_start(void) {
+    if (!(machine.ppu_regs[0] & 0x80)) machine.obj_range_over = machine.obj_time_over = 0;
+}
+
+/* the H/V counters, latched by $2137 or the fall of $4201 bit 7: the dot is
+ * four master clocks, the CPU cycle six */
+void snes_ppu_latch_counters(void) {
+    const uint32_t in_line = machine.cpu.cycles + machine.dma_stolen - machine.line_start;
+    unsigned dot = (in_line * 3u) >> 1;
+    if (dot > 339) dot = 339;
+    machine.ophct = (uint16_t)dot;
+    machine.opvct = machine.vline;
+    machine.counters_latched = 1;
 }
 
 void snes_ppu_write(uint16_t at, uint8_t v) {
@@ -36,9 +66,7 @@ void snes_ppu_write(uint16_t at, uint8_t v) {
     if (r >= 0x40) return;
     machine.ppu_regs[r] = v;
     switch (r) {
-    case 0x02: case 0x03:
-        machine.oamaddr = ((machine.ppu_regs[2] | ((unsigned)machine.ppu_regs[3] & 1) << 8) << 1) & 0x3ff;
-        break;
+    case 0x02: case 0x03: oam_reload(); break;
     case 0x04: {
         unsigned a = machine.oamaddr;
         if (!(a & 1)) machine.oam_latch = v;
@@ -52,27 +80,33 @@ void snes_ppu_write(uint16_t at, uint8_t v) {
     }
     case 0x0d: case 0x0e: case 0x0f: case 0x10:
     case 0x11: case 0x12: case 0x13: case 0x14:
-        machine.scroll[r - 0x0d] = ((unsigned)v << 8 | machine.scroll_latch) & 0x1fff;
+        if (r <= 0x0e) { /* the same ports feed the mode 7 scroll, through its latch */
+            const uint16_t m7 = (uint16_t)(v << 8 | machine.m7_latch);
+            if (r == 0x0d) machine.m7_hofs = m7;
+            else machine.m7_vofs = m7;
+            machine.m7_latch = v;
+        }
+        if (r & 1) /* BGnHOFS: odd ports */
+            machine.scroll[r - 0x0d] = (uint16_t)(((unsigned)v << 8 | (machine.scroll_latch & ~7u) |
+                                                   (machine.scroll_latch2 & 7u)) & 0x1fff);
+        else machine.scroll[r - 0x0d] = (uint16_t)(((unsigned)v << 8 | machine.scroll_latch) & 0x1fff);
         machine.scroll_latch = v;
+        if (r & 1) machine.scroll_latch2 = v;
         break;
     case 0x1b: case 0x1c: case 0x1d: case 0x1e:
-    case 0x1f: case 0x20: /* the mode 7 parameters, two writes each */
-        if (!machine.m7_phase) {
-            machine.m7[(r - 0x1b) * 2] = v;
-            machine.m7_phase = 1;
-        } else {
-            machine.m7[(r - 0x1b) * 2 + 1] = v;
-            machine.m7_phase = 0;
-        }
+    case 0x1f: case 0x20: /* the mode 7 parameters share one latch */
+        machine.m7[(r - 0x1b) * 2] = machine.m7_latch;
+        machine.m7[(r - 0x1b) * 2 + 1] = v;
+        machine.m7_latch = v;
         break;
-    case 0x16: machine.vmaddr = (machine.vmaddr & 0xff00) | v; break;
-    case 0x17: machine.vmaddr = (machine.vmaddr & 0x00ff) | (unsigned)v << 8; break;
+    case 0x16: machine.vmaddr = (machine.vmaddr & 0xff00) | v; vram_prefetch(); break;
+    case 0x17: machine.vmaddr = (machine.vmaddr & 0x00ff) | (unsigned)v << 8; vram_prefetch(); break;
     case 0x18: case 0x19:
         machine.vram[((vram_word() << 1) + (r & 1)) & 0xffff] = v;
         vram_inc(r & 1);
         break;
     case 0x21: machine.cgaddr = (unsigned)v << 1; break;
-    case 0x32: /* COLDATA: the fixed color, one channel per write */
+    case 0x32: /* COLDATA: the fixed color, one channel per bit set */
         if (v & 0x20) machine.fixed_color = (uint16_t)((machine.fixed_color & ~31u) | (v & 31));
         if (v & 0x40) machine.fixed_color = (uint16_t)((machine.fixed_color & ~0x3e0u) | ((v & 31) << 5));
         if (v & 0x80) machine.fixed_color = (uint16_t)((machine.fixed_color & ~0x7c00u) | ((v & 31) << 10));
@@ -90,15 +124,22 @@ void snes_ppu_write(uint16_t at, uint8_t v) {
 
 uint8_t snes_ppu_read(uint16_t at) {
     unsigned r = at & 0xff;
+    if (r == 0x37) { /* SLHV */
+        if (machine.wrio & 0x80) snes_ppu_latch_counters();
+        return machine.cpu.mdr;
+    }
     if (r == 0x38) {
         uint8_t v = machine.oam[oam_offset(machine.oamaddr)];
         machine.oamaddr = (machine.oamaddr + 1) & 0x3ff;
         return v;
     }
     if (r == 0x39 || r == 0x3a) {
-        unsigned high = r == 0x3a;
-        uint8_t v = machine.vram[((vram_word() << 1) + high) & 0xffff];
-        vram_inc(high);
+        const unsigned high = r == 0x3a;
+        const uint8_t v = (uint8_t)(machine.vram_prefetch >> (high * 8));
+        if (((machine.ppu_regs[0x15] >> 7) & 1u) == high) {
+            vram_prefetch();
+            vram_inc(high);
+        }
         return v;
     }
     if (r == 0x3b) {
@@ -108,16 +149,29 @@ uint8_t snes_ppu_read(uint16_t at) {
     }
     if (r == 0x34 || r == 0x35 || r == 0x36) {
         /* MPYL/M/H: the signed product of the mode 7's A ($211B) and the
-         * sign-extended high byte of its B ($211C's second write) */
+         * last byte written to its B ($211C) */
         const unsigned p = (unsigned)((int32_t)(int16_t)(machine.m7[0] | machine.m7[1] << 8) *
                                       (int32_t)(int8_t)machine.m7[3]) & 0xFFFFFFu;
         return (uint8_t)(p >> ((r - 0x34) * 8));
     }
+    if (r == 0x3c || r == 0x3d) { /* OPHCT/OPVCT: low byte, then bit 8 */
+        const unsigned which = r - 0x3c, bit = 1u << which;
+        const uint16_t c = which ? machine.opvct : machine.ophct;
+        const uint8_t v = (machine.counter_toggle & bit)
+            ? (uint8_t)((machine.cpu.mdr & 0xfe) | ((c >> 8) & 1)) : (uint8_t)c;
+        machine.counter_toggle ^= (uint8_t)bit;
+        return v;
+    }
     if (r == 0x3e) /* STAT77: the sprite flags, PPU1's version */
         return (uint8_t)((machine.obj_time_over ? 0x80 : 0) | (machine.obj_range_over ? 0x40 : 0)) |
                (machine.cpu.mdr & 0x10) | 1;
-    if (r == 0x3f) /* STAT78: the region, PPU2's version */
-        return (uint8_t)((machine.pal ? 0x10 : 0) | (machine.cpu.mdr & 0x60) | 3);
+    if (r == 0x3f) { /* STAT78: field, latch flag, region, PPU2's version */
+        const uint8_t v = (uint8_t)(((machine.frames & 1u) << 7) | (machine.counters_latched << 6) |
+                                    (machine.pal ? 0x10 : 0) | (machine.cpu.mdr & 0x20) | 3);
+        if (machine.wrio & 0x80) machine.counters_latched = 0;
+        machine.counter_toggle = 0;
+        return v;
+    }
     return machine.cpu.mdr;
 }
 
@@ -226,311 +280,372 @@ void snes_hdma_line(void) {
     }
 }
 
-static uint16_t vword(unsigned a) {
-    a &= 0xffff;
-    return machine.vram[a] | (unsigned)machine.vram[(a + 1) & 0xffff] << 8;
-}
+/* ---- the line renderer ---- */
 
-/* Object pixels are selected in OAM order before their priority is
- * compared to backgrounds: 32 sprites at most per line, 34 8-pixel tile
- * slots (a wide sprite spends several), the extras setting the flags of
- * $213F and staying invisible.  The vertical range counts even for a
- * sprite whose X sits off screen, as the hardware's evaluation does. */
-static void object_line(unsigned y, uint8_t color[256], uint8_t prio[256]) {
-    static const uint8_t width[8][2] = {
-        {8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{16,32},{16,32}
-    };
-    static const uint8_t height[8][2] = {
-        {8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{32,64},{32,32}
-    };
+#define WIDE 512
+
+/* the objects' sizes by OBSEL bits 5-7, small and large */
+static const uint8_t obj_width[8][2] = {
+    {8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{16,32},{16,32}
+};
+static const uint8_t obj_height[8][2] = {
+    {8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{32,64},{32,32}
+};
+
+/* One line of objects: the 32 first sprites in priority order that touch the
+ * line (more set the range flag), then 34 tile slivers fetched from the last
+ * of them backwards, so the time-over losses fall on the highest priority
+ * ones.  Sprites left or right of the screen do not count, except X=-256.
+ * level[x] is 0 when empty, else the OAM priority plus one. */
+static void object_line(unsigned y, uint8_t color[256], uint8_t level[256]) {
     const uint8_t obsel = machine.ppu_regs[1];
     const unsigned size_mode = obsel >> 5;
+    const unsigned interlace = (machine.ppu_regs[0x33] >> 1) & 1;
     const unsigned first = (machine.ppu_regs[3] & 0x80) ? (machine.ppu_regs[2] >> 1) : 0;
-    unsigned selected[32], ns = 0, tiles = 0;
-    machine.obj_range_over = 0;
-    machine.obj_time_over = 0;
+    unsigned selected[32], ns = 0, slivers = 0;
     for (unsigned n = 0; n < 128; n++) {
         const unsigned i = (first + n) & 127;
         const uint8_t *o = machine.oam + i * 4;
         const unsigned high = (machine.oam[512 + i / 4] >> ((i & 3) * 2)) & 3;
-        const unsigned h = height[size_mode][high >> 1];
-        const unsigned py = (y - o[1]) & 255;
-        if (py >= h) continue;
+        const int w = obj_width[size_mode][high >> 1];
+        const unsigned h = obj_height[size_mode][high >> 1] >> interlace;
+        const int x0 = (int)o[0] - ((high & 1) ? 256 : 0);
+        if (((y - o[1]) & 255) >= h) continue;
+        if (x0 != -256 && x0 <= -w) continue;
         if (ns == 32) {
             machine.obj_range_over = 1;
             break;
         }
-        tiles += width[size_mode][high >> 1] / 8;
-        if (tiles > 34) {
-            machine.obj_time_over = 1;
-            break;
-        }
         selected[ns++] = i;
     }
-    /* the lowest OAM order paints last, as the hardware's priority */
     for (int n = (int)ns - 1; n >= 0; n--) {
         const unsigned i = selected[n];
         const uint8_t *o = machine.oam + i * 4;
         const unsigned high = (machine.oam[512 + i / 4] >> ((i & 3) * 2)) & 3;
-        const unsigned w = width[size_mode][high >> 1], h = height[size_mode][high >> 1];
+        const unsigned w = obj_width[size_mode][high >> 1], h = obj_height[size_mode][high >> 1];
         const int x0 = (int)o[0] - ((high & 1) ? 256 : 0);
-        unsigned py = (y - o[1]) & 255;
-        if (py >= h || x0 >= 256 || x0 + (int)w <= 0) continue;
-        if (o[3] & 0x80) py = h - 1 - py;
-        unsigned base = (obsel & 3) * 0x4000u;
+        unsigned py = ((y - o[1]) & 255) << interlace;
+        if (o[3] & 0x80) /* a tall sprite flips each square half on its own */
+            py = h <= w ? h - 1 - py : py < w ? w - 1 - py : w * 3 - 1 - py;
+        unsigned base = (obsel & 7) * 0x4000u;
         if (o[3] & 1) base += (((obsel >> 3) & 3) + 1) * 0x2000u;
-        for (unsigned dx = 0; dx < w; dx++) {
-            const int x = x0 + (int)dx;
-            if (x < 0 || x >= 256) continue;
-            const unsigned px = (o[3] & 0x40) ? w - 1 - dx : dx;
-            const unsigned tile = ((o[2] + (py >> 3) * 16) & 0xf0) | ((o[2] + (px >> 3)) & 15);
-            const unsigned row = base + tile * 32 + (py & 7) * 2, bit = 7 - (px & 7);
-            unsigned c = 0;
-            for (unsigned p = 0; p < 4; p++)
-                c |= ((machine.vram[(row + (p / 2) * 16 + (p & 1)) & 0xffff] >> bit) & 1) << p;
-            if (c) {
-                color[x] = (uint8_t)(128 + ((o[3] >> 1) & 7) * 16 + c);
-                prio[x] = (o[3] >> 4) & 3;
+        for (unsigned column = 0; column < w; column += 8) {
+            const int left = x0 + (int)column;
+            if (x0 != -256 && (left <= -8 || left >= 256)) continue;
+            if (slivers == 34) {
+                machine.obj_time_over = 1;
+                return;
+            }
+            slivers++;
+            const unsigned flipped = (o[3] & 0x40) ? w - 8 - column : column;
+            const unsigned tile = ((o[2] + (py >> 3) * 16) & 0xf0) | ((o[2] + (flipped >> 3)) & 15);
+            const unsigned row = base + tile * 32 + (py & 7) * 2;
+            const unsigned lo = vword(row), hi = vword(row + 16);
+            for (unsigned dx = 0; dx < 8; dx++) {
+                const int x = left + (int)dx;
+                if (x < 0 || x >= 256) continue;
+                const unsigned bit = (o[3] & 0x40) ? dx : 7 - dx;
+                const unsigned c = ((lo >> bit) & 1) | ((lo >> (bit + 7)) & 2) |
+                                   (((hi >> bit) & 1) << 2) | (((hi >> (bit + 8)) & 1) << 3);
+                if (c) {
+                    color[x] = (uint8_t)(128 + ((o[3] >> 1) & 7) * 16 + c);
+                    level[x] = (uint8_t)(((o[3] >> 4) & 3) + 1);
+                }
             }
         }
     }
 }
 
-static unsigned bg_priority(unsigned mode, unsigned bg, unsigned high, unsigned bg3_priority) {
-    static const uint8_t mode0[4][2] = {{8,11},{7,10},{2,5},{1,4}};
-    static const uint8_t mode1[3][2] = {{7,10},{6,9},{2,4}};
-    if (mode == 0) return mode0[bg][high];
-    if (bg == 2 && high && bg3_priority) return 12;
-    return mode1[bg][high];
-}
-
 /* the tile-based modes' bits per pixel, BG1 to BG4 */
-static const uint8_t mode_bpp[5][4] = {
-    {2,2,2,2}, /* 0 */
-    {4,4,2,0}, /* 1 */
-    {4,4,0,0}, /* 2: offset-per-tile */
-    {8,4,0,0}, /* 3: BG1 direct color capable */
-    {8,2,0,0}, /* 4: offset-per-tile */
+static const uint8_t mode_bpp[8][4] = {
+    {2,2,2,2}, {4,4,2,0}, {4,4,0,0}, {8,4,0,0},
+    {8,2,0,0}, {4,2,0,0}, {4,0,0,0}, {0,0,0,0},
 };
 
-/* One tile-mode background's pixel: the BGR555 color (0 = transparent)
- * and its priority.  Modes 2 and 4 add the offset-per-tile map one block
- * past the screen base: its entry's low byte shifts the horizontal
- * scroll, mode 2's high byte the vertical, mode 4's bit 15 flips the
- * tile.  Mode 3/4's BG1 honors the direct color bit of $2105. */
-static void tile_pixel(const uint8_t *r, unsigned mode, unsigned bg, unsigned x, unsigned y,
-                       unsigned *out_color, unsigned *out_prio) {
-    const unsigned bpp = mode_bpp[mode][bg];
-    if (!bpp) return;
-    const unsigned size = (r[5] & (0x10 << bg)) ? 16 : 8;
-    unsigned hscroll = machine.scroll[bg * 2], vscroll = machine.scroll[bg * 2 + 1];
-    unsigned opt_h = 0, opt_v = 0, opt_flip = 0;
-    if (mode == 2 || mode == 4) {
-        const unsigned opt = (r[7 + bg] & 0xfc) * 0x200u + 0x400u;
-        const unsigned tx = ((x + hscroll) & 0x3ff) / size, ty = ((y + vscroll) & 0x3ff) / size;
-        const uint16_t e = vword(opt + ((ty & 31) * 32 + (tx & 31)) * 2);
-        opt_h = e & 0xff;
-        if (mode == 2) opt_v = e >> 8;
-        else opt_flip = e >> 15;
-    }
-    const unsigned sx = (x + hscroll + opt_h) & 0x3ff;
-    const unsigned sy = (y + vscroll + opt_v) & 0x3ff;
-    unsigned tx = sx / size, ty = sy / size;
-    unsigned screen = r[7 + bg] & 3;
-    unsigned page_x = (tx >> 5) & (screen & 1);
-    unsigned page_y = (ty >> 5) & ((screen >> 1) & 1);
-    unsigned page = page_x + page_y * ((screen & 1) ? 2 : 1);
-    unsigned map = (r[7 + bg] & 0xfc) * 0x200u + page * 0x800u;
-    uint16_t entry = vword(map + ((ty & 31) * 32 + (tx & 31)) * 2);
-    unsigned px = sx % size, py = sy % size;
-    if (entry & 0x4000) px = size - 1 - px;
-    if (entry & 0x8000) py = size - 1 - py;
-    if (opt_flip) py = size - 1 - py;
-    unsigned tile = (entry & 0x3ff) + (px >> 3) + (py >> 3) * 16;
-    unsigned base = ((r[0x0b + bg / 2] >> ((bg & 1) * 4)) & 15) * 0x2000u;
-    unsigned row = base + tile * (bpp * 8) + (py & 7) * 2;
-    unsigned bit = 7 - (px & 7), index = 0;
-    for (unsigned p = 0; p < bpp; p += 2) {
-        const unsigned a = (row + (p / 2) * 16) & 0xffff;
-        index |= ((machine.vram[a] >> bit) & 1) << p;
-        index |= ((machine.vram[(a + 1) & 0xffff] >> bit) & 1) << (p + 1);
-    }
-    if (!index) return;
-    *out_prio = bg_priority(mode, bg, (entry >> 13) & 1, r[5] & 8);
-    if (bpp == 8) {
-        if ((r[0x30] & 1) && (mode == 3 || mode == 4)) { /* CGWSEL direct color: RRRGGGBB */
-            *out_color = ((index >> 5) << 10) | (((index >> 2) & 7) << 5) | (index & 3);
-            return;
-        }
-        *out_color = machine.cgram[(index * 2) & 511] | machine.cgram[(index * 2 + 1) & 511] << 8;
-        return;
-    }
-    const unsigned pal = mode == 0 ? bg * 32 : 0;
-    const unsigned c = pal + ((entry >> 10) & 7) * (1u << bpp) + index;
-    *out_color = machine.cgram[(c * 2) & 511] | machine.cgram[(c * 2 + 1) & 511] << 8;
+/* The priorities, higher in front: the table's class is mode 0, mode 1,
+ * modes 2-6 or mode 7; the BG values by the tile's priority bit, the
+ * objects' by OAM priority. */
+static const uint8_t bg_level[4][4][2] = {
+    {{8,11},{7,10},{2,5},{1,4}},
+    {{7,10},{6,9},{2,4},{0,0}},
+    {{3,7},{1,5},{0,0},{0,0}},
+    {{3,3},{1,5},{0,0},{0,0}},
+};
+static const uint8_t obj_level[4][4] = {{3,6,9,12}, {3,5,8,11}, {2,4,6,8}, {2,4,6,7}};
+
+static unsigned priority_class(unsigned mode) {
+    return mode == 0 ? 0 : mode == 1 ? 1 : mode == 7 ? 3 : 2;
 }
 
-/* Mode 7's BG1: the map's entries sit in the low bytes of the first 32 KiB,
- * the 8bpp tiles in the high bytes of the second (tile t, row r, pixel p at
- * $4000 + t*128 + r*16 + p*2 + 1).  The matrix is signed 8.8, the screen
- * coordinates flip per M7SEL bits 0-1, and bits 6-7 choose between the
- * 128x128 wrap, transparency and tile 0 outside.  BG2's EXBG is not
- * modelled, and the hardware's line-count quirk of the Y coordinate is
- * not reproduced. */
-static void mode7_pixel(const uint8_t *r, unsigned x, unsigned y, unsigned *out_color, unsigned *out_prio) {
+static uint16_t cg_color(unsigned index) {
+    return (uint16_t)(machine.cgram[(index * 2) & 511] | machine.cgram[(index * 2 + 1) & 511] << 8);
+}
+
+/* direct color: the index BBGGGRRR plus one low bit a channel from the
+ * tile's palette number */
+static uint16_t direct_color(unsigned index, unsigned palette) {
+    const unsigned red = (index & 7) << 2 | (palette & 1) << 1;
+    const unsigned green = ((index >> 3) & 7) << 2 | (palette & 2);
+    const unsigned blue = ((index >> 6) & 3) << 3 | (palette & 4);
+    return (uint16_t)(red | green << 5 | blue << 10);
+}
+
+/* the tilemap entry of background `bg` under the pixel (x, y); the tiles are
+ * 1 << wshift pixels wide and 1 << hshift high */
+static uint16_t map_entry(unsigned bg, unsigned x, unsigned y, unsigned wshift, unsigned hshift) {
+    const unsigned sc = machine.ppu_regs[7 + bg];
+    const unsigned tx = x >> wshift, ty = y >> hshift;
+    unsigned page = 0;
+    if (sc & 1) page = (tx >> 5) & 1;
+    if (sc & 2) page += ((ty >> 5) & 1) << (sc & 1);
+    return vword((sc & 0xfc) * 0x200u + page * 0x800u + ((ty & 31) * 32 + (tx & 31)) * 2);
+}
+
+/* One tile background's line: `width` pixels (512 in the hires modes) of
+ * BGR555 color and priority level, 0 transparent.  `line` is the vertical
+ * position before the scroll.  Modes 2, 4 and 6 replace a column's scroll
+ * from BG3's map (offset-per-tile): the first column excepted, the entry
+ * above the column gives the horizontal offset, the one below it the
+ * vertical (mode 4 has a single entry, its bit 15 choosing the axis);
+ * bit 13 applies it to BG1, bit 14 to BG2. */
+static void bg_line(unsigned mode, unsigned bg, unsigned line, unsigned width,
+                    uint16_t *color, uint8_t *level) {
+    const uint8_t *r = machine.ppu_regs;
+    const unsigned bpp = mode_bpp[mode][bg];
+    const unsigned hires = width == WIDE;
+    const unsigned big = (r[5] >> (4 + bg)) & 1;
+    const unsigned wshift = 3 + (big | hires), hshift = 3 + big;
+    const unsigned hscroll = machine.scroll[bg * 2] & 0x3ff, vscroll = machine.scroll[bg * 2 + 1] & 0x3ff;
+    const unsigned msize = (r[6] & (1u << bg)) ? (r[6] >> 4) + 1u : 1u;
+    const unsigned base = ((r[0x0b + bg / 2] >> ((bg & 1) * 4)) & 15) * 0x2000u;
+    const unsigned cls = priority_class(mode);
+    const unsigned opt = (mode == 2 || mode == 4 || mode == 6) && bg < 2;
+    const unsigned direct = bpp == 8 && (r[0x30] & 1);
+    unsigned cached_row = ~0u;
+    uint16_t planes[4] = {0};
+    unsigned block = 0, in_block = 0;
+    for (unsigned x = 0; x < width; x++) {
+        const unsigned column_x = x >> hires; /* in 256-dot units */
+        if (!hires || !(x & 1)) {
+            if (in_block == msize) { in_block = 0; block = column_x; }
+            in_block++;
+        }
+        const unsigned sx = msize > 1 ? block : column_x;
+        const unsigned fine = (hires && msize == 1) ? x & 1 : 0;
+        unsigned hx = (sx << hires) + fine + (hscroll << hires);
+        unsigned vy = line + vscroll;
+        if (opt) {
+            const unsigned pos = sx + (hscroll & 7);
+            if (pos >= 8) {
+                const unsigned big3 = (r[5] >> 6) & 1, shift3 = 3 + big3;
+                const unsigned ox = (pos - 8) + (machine.scroll[4] & 0x3f8);
+                const unsigned oy = machine.scroll[5] & 0x3ff;
+                const uint16_t first = map_entry(2, ox, oy, shift3, shift3);
+                uint16_t h = first, v = 0;
+                if (mode == 4) {
+                    if (first & 0x8000) { v = first; h = 0; }
+                } else v = map_entry(2, ox, oy + 8, shift3, shift3);
+                const unsigned valid = 0x2000u << bg;
+                if (h & valid) hx = (sx << hires) + fine + (((h & 0x3f8u) + (hscroll & 7)) << hires);
+                if (v & valid) vy = line + (v & 0x3ffu);
+            }
+        }
+        const uint16_t entry = map_entry(bg, hx, vy, wshift, hshift);
+        unsigned px = hx & ((1u << wshift) - 1), py = vy & ((1u << hshift) - 1);
+        if (entry & 0x4000) px = (1u << wshift) - 1 - px;
+        if (entry & 0x8000) py = (1u << hshift) - 1 - py;
+        const unsigned tile = (entry + (px >> 3) + (py >> 3) * 16) & 0x3ff;
+        const unsigned row = (base + tile * (bpp * 8u) + (py & 7) * 2) & 0xffff;
+        if (row != cached_row) {
+            cached_row = row;
+            for (unsigned p = 0; p < bpp / 2; p++) planes[p] = vword(row + p * 16);
+        }
+        const unsigned bit = 7 - (px & 7);
+        unsigned index = 0;
+        for (unsigned p = 0; p < bpp / 2; p++)
+            index |= (((planes[p] >> bit) & 1u) | (((planes[p] >> (bit + 8)) & 1u) << 1)) << (p * 2);
+        if (!index) { level[x] = 0; continue; }
+        const unsigned palette = (entry >> 10) & 7;
+        level[x] = bg_level[cls][bg][(entry >> 13) & 1];
+        if (mode == 1 && bg == 2 && (entry & 0x2000) && (r[5] & 8)) level[x] = 12;
+        if (bpp == 8) color[x] = direct ? direct_color(index, palette) : cg_color(index);
+        else color[x] = cg_color((mode == 0 ? bg * 32 : 0) + (palette << bpp) + index);
+    }
+}
+
+static int sext13(unsigned v) { return (int)((v & 0x1fffu) ^ 0x1000u) - 0x1000; }
+static int m7_clip(int n) { return (n & 0x2000) ? (n | ~0x3ff) : (n & 0x3ff); }
+
+/* Mode 7's line for BG1, or EXBG's BG2 (the same samples, bit 7 the
+ * priority).  The map sits in the low bytes of the first 32 KiB words, the
+ * 8bpp tiles in the high bytes.  The matrix is signed 8.8, the scroll and
+ * centre 13 bits, with the hardware's truncation of the products to 1/4
+ * pixel; M7SEL flips the screen and chooses the outside: wrap,
+ * transparent, or tile 0. */
+static void mode7_line(unsigned bg, unsigned line, uint16_t *color, uint8_t *level) {
+    const uint8_t *r = machine.ppu_regs;
     const unsigned sel = r[0x1a];
-    int cx = machine.m7[8] | (machine.m7[9] & 1) << 8;
-    int cy = machine.m7[10] | (machine.m7[11] & 1) << 8;
-    if (cx & 0x100) cx -= 0x200;
-    if (cy & 0x100) cy -= 0x200;
-    int px = (int)x, py = (int)y;
-    if (sel & 1) px = 255 - px;
-    if (sel & 2) py = 223 - py;
-    const int dx = px + (int)machine.scroll[0] - cx;
-    const int dy = py + (int)machine.scroll[1] - cy;
     const int a = (int16_t)(machine.m7[0] | machine.m7[1] << 8);
     const int b = (int16_t)(machine.m7[2] | machine.m7[3] << 8);
     const int c = (int16_t)(machine.m7[4] | machine.m7[5] << 8);
     const int d = (int16_t)(machine.m7[6] | machine.m7[7] << 8);
-    int u = ((a * dx + b * dy) >> 8) + cx;
-    int v = ((c * dx + d * dy) >> 8) + cy;
-    const unsigned over = (sel >> 6) & 3;
-    unsigned tile = 0;
-    if (over >= 2 && ((u | v) & ~0x3ff)) { /* outside the 128x128 map */
-        if (over == 2) return; /* transparent: the layers below show */
-        u &= 0x3ff; v &= 0x3ff; /* tile 0 fills the outside */
-    } else {
-        u &= 0x3ff; v &= 0x3ff;
-        tile = machine.vram[(v >> 3) * 256 + (u >> 3) * 2];
-    }
-    const unsigned col = machine.vram[0x4000u + tile * 128u + (v & 7) * 16u + (u & 7) * 2u + 1];
-    if (!col) return;
-    *out_color = machine.cgram[(col * 2) & 511] | machine.cgram[(col * 2 + 1) & 511] << 8;
-    *out_prio = 7;
-}
-
-/* Where the windows leave a layer visible: layers 0-3 the BGs, 4 the
- * objects, 5 the color window the math regions use.  A disabled window
- * stays neutral (visible); the color window with no window enabled is
- * "outside" everywhere, per the register doc. */
-static unsigned layer_window(const uint8_t *r, unsigned layer, unsigned x) {
-    const uint8_t sel = r[0x23 + (layer >> 1)] >> ((layer & 1) * 4);
-    const unsigned e1 = sel & 1, i1 = (sel >> 1) & 1, e2 = (sel >> 2) & 1, i2 = (sel >> 3) & 1;
-    const unsigned op = ((layer < 4 ? r[0x2a] : r[0x2b]) >> ((layer & 3) * 2)) & 3;
-    if (!e1 && !e2) return layer == 5 ? 0 : 1;
-    const unsigned neutral = (op == 1 || op == 3);
-    unsigned v1 = neutral, v2 = neutral;
-    if (e1) { const unsigned in = x >= r[0x26] && x < r[0x27]; v1 = i1 ^ in; }
-    if (e2) { const unsigned in = x >= r[0x28] && x < r[0x29]; v2 = i2 ^ in; }
-    unsigned v;
-    if (op == 0) v = v1 | v2;
-    else if (op == 1) v = v1 & v2;
-    else if (op == 2) v = v1 ^ v2;
-    else v = (v1 ^ v2) ^ 1;
-    return v;
-}
-
-/* One screen's row: each pixel's BGR555 color and the layer that painted
- * it (0-3 the BGs, 4 the objects, 5 the backdrop, 6 nothing — black).
- * The sub flag picks TM/TS and the sub windows; the sub screen exists for
- * the color math's addend (and one day the hires modes).  Mosaic samples
- * the mosaic-sized block's first pixel of the enabled BGs. */
-static void compose_row(const uint8_t *r, unsigned mode, unsigned y, unsigned sub,
-                        const uint8_t win[6][256], const uint8_t *obj_color,
-                        const uint8_t *obj_prio, uint16_t *color_row, uint8_t *layer_row) {
-    const unsigned tm = sub ? r[0x2d] : r[0x2c];
-    const unsigned tw = sub ? r[0x2f] : r[0x2e];
-    const unsigned mosa = r[6], msize = (mosa >> 4) + 1;
-    static const uint8_t sprite_priority[2][4] = {{3,6,9,12}, {3,5,8,11}};
+    const int cx = sext13(machine.m7[8] | machine.m7[9] << 8);
+    const int cy = sext13(machine.m7[10] | machine.m7[11] << 8);
+    const int h = m7_clip(sext13(machine.m7_hofs) - cx);
+    const int v = m7_clip(sext13(machine.m7_vofs) - cy);
+    const int y = (sel & 2) ? 255 - (int)line : (int)line;
+    const int ox = ((a * h) & ~63) + ((b * v) & ~63) + ((b * y) & ~63) + cx * 256;
+    const int oy = ((c * h) & ~63) + ((d * v) & ~63) + ((d * y) & ~63) + cy * 256;
+    const unsigned msize = (r[6] & (1u << bg)) ? (r[6] >> 4) + 1u : 1u;
+    const unsigned over = sel >> 6;
+    unsigned block = 0, in_block = 0;
     for (unsigned x = 0; x < 256; x++) {
-        unsigned color = 0, best = 0, layer = 6;
-        if (!(r[0] & 0x80) && (mode <= 4 || mode == 7)) {
-            const unsigned w4 = (tw & 0x10) ? win[4][x] : 1;
-            if ((tm & 0x10) && obj_color[x] && w4) {
-                best = sprite_priority[mode == 0 ? 0 : 1][obj_prio[x]];
-                const unsigned oc = obj_color[x];
-                color = machine.cgram[(oc * 2) & 511] | machine.cgram[(oc * 2 + 1) & 511] << 8;
-                layer = 4;
-            }
-            if (mode == 7) {
-                const unsigned mx = (mosa & 1) ? (x / msize) * msize : x;
-                unsigned c7 = 0, p7 = 0;
-                mode7_pixel(r, mx, y, &c7, &p7);
-                if (c7 && p7 > best && ((tw & 1) ? win[0][x] : 1)) {
-                    best = p7;
-                    color = c7;
-                    layer = 0;
-                }
-            } else if (mode <= 4) {
-                for (int bg = 3; bg >= 0; bg--) {
-                    if (!(tm & (1 << bg))) continue;
-                    if ((tw & (1 << bg)) && !win[bg][x]) continue;
-                    /* mosaic: the block's first pixel stands for the block */
-                    const unsigned mx = (mosa & (1 << bg)) ? (x / msize) * msize : x;
-                    unsigned c = 0, p = 0;
-                    tile_pixel(r, mode, (unsigned)bg, mx, y, &c, &p);
-                    if (c && p > best) {
-                        best = p;
-                        color = c;
-                        layer = (unsigned)bg;
-                    }
-                }
-            }
-        }
-        /* nothing painted: the backdrop, CGRAM's color 0 (also behind the
-         * layers' transparent pixels: the screens compose over it) */
-        if (layer == 6 && !(r[0] & 0x80)) {
-            color = machine.cgram[0] | machine.cgram[1] << 8;
-            layer = 5;
-        }
-        color_row[x] = (uint16_t)color;
-        layer_row[x] = (uint8_t)layer;
+        if (in_block == msize) { in_block = 0; block = x; }
+        in_block++;
+        const int sx = (sel & 1) ? 255 - (int)block : (int)block;
+        const int u = (ox + a * sx) >> 8, w = (oy + c * sx) >> 8;
+        const int outside = ((u | w) & ~0x3ff) != 0;
+        level[x] = 0;
+        if (outside && over == 2) continue;
+        unsigned tile = 0;
+        if (!(outside && over == 3))
+            tile = machine.vram[(((unsigned)w >> 3) & 127) * 256 + (((unsigned)u >> 3) & 127) * 2];
+        unsigned index = machine.vram[tile * 128u + (w & 7) * 16u + (u & 7) * 2u + 1];
+        unsigned high = 0;
+        if (bg) { high = index >> 7; index &= 127; }
+        if (!index) continue;
+        level[x] = bg_level[3][bg][high];
+        color[x] = (!bg && (r[0x30] & 1)) ? direct_color(index, 0) : cg_color(index);
     }
+}
+
+/* Whether the pixel is inside layer's window area: layers 0-3 the BGs, 4 the
+ * objects, 5 the color window.  A selector's bit 1 enables a window, bit 0
+ * inverts it; the bounds are inclusive; with both enabled the layer's logic
+ * combines them, with none the pixel is outside. */
+static unsigned in_window(unsigned layer, unsigned x) {
+    const uint8_t *r = machine.ppu_regs;
+    const unsigned sel = r[0x23 + (layer >> 1)] >> ((layer & 1) * 4);
+    const unsigned en1 = (sel >> 1) & 1, en2 = (sel >> 3) & 1;
+    const unsigned one = (unsigned)(x >= r[0x26] && x <= r[0x27]) ^ (sel & 1);
+    const unsigned two = (unsigned)(x >= r[0x28] && x <= r[0x29]) ^ ((sel >> 2) & 1);
+    if (!en2) return en1 ? one : 0;
+    if (!en1) return two;
+    switch (((layer < 4 ? r[0x2a] : r[0x2b]) >> ((layer & 3) * 2)) & 3) {
+    case 0: return one | two;
+    case 1: return one & two;
+    case 2: return one ^ two;
+    default: return one ^ two ^ 1;
+    }
+}
+
+typedef struct {
+    uint16_t bg[4][WIDE];
+    uint8_t level[4][WIDE];
+    uint8_t obj_color[256], obj_level[256];
+    uint8_t window[6][256];
+} line_t;
+
+/* One screen's pixel: the front layer among those TM/TS enables and the
+ * windows leave, as its color and its number (0-3 the BGs, 4 the objects,
+ * 5 the backdrop, CGRAM's color 0). */
+static unsigned front(const line_t *l, unsigned sub, unsigned x, unsigned at, unsigned cls, uint16_t *color) {
+    const uint8_t *r = machine.ppu_regs;
+    const unsigned enabled = r[0x2c + sub], masked = r[0x2e + sub];
+    unsigned best = 0, layer = 5;
+    for (unsigned bg = 0; bg < 4; bg++) {
+        if (!(enabled & (1u << bg)) || l->level[bg][at] <= best) continue;
+        if ((masked & (1u << bg)) && l->window[bg][x]) continue;
+        best = l->level[bg][at];
+        layer = bg;
+    }
+    if ((enabled & 0x10) && l->obj_level[x] && !((masked & 0x10) && l->window[4][x]) &&
+        obj_level[cls][l->obj_level[x] - 1] > best) {
+        *color = cg_color(l->obj_color[x]);
+        return 4;
+    }
+    *color = layer < 4 ? l->bg[layer][at] : cg_color(0);
+    return layer;
+}
+
+/* CGWSEL's two-bit region choices: never, outside the color window,
+ * inside it, always */
+static unsigned in_region(unsigned choice, unsigned inside) {
+    return choice == 3 || (choice == 1 && !inside) || (choice == 2 && inside);
+}
+
+static unsigned color_math(unsigned m, unsigned a, unsigned subtract, unsigned half) {
+    unsigned out = 0;
+    for (unsigned shift = 0; shift < 15; shift += 5) {
+        const int mv = (m >> shift) & 31, av = (a >> shift) & 31;
+        int v = subtract ? mv - av : mv + av;
+        if (v < 0) v = 0;
+        if (half) v >>= 1;
+        if (v > 31) v = 31;
+        out |= (unsigned)v << shift;
+    }
+    return out;
 }
 
 void snes_render_line(unsigned y, uint8_t *row) {
     const uint8_t *r = machine.ppu_regs;
-    unsigned mode = r[5] & 7, bright = r[0] & 15;
-    uint8_t obj_color[256] = {0}, obj_prio[256] = {0};
-    if (!(r[0] & 0x80) && ((r[0x2c] | r[0x2d]) & 0x10) && (mode <= 4 || mode == 7))
-        object_line(y, obj_color, obj_prio);
-    uint8_t win[6][256];
-    for (unsigned l = 0; l < 6; l++)
-        for (unsigned x = 0; x < 256; x++)
-            win[l][x] = (uint8_t)layer_window(r, l, x);
-    uint16_t main_c[256], sub_c[256];
-    uint8_t main_l[256], sub_l[256];
-    compose_row(r, mode, y, 0, win, obj_color, obj_prio, main_c, main_l);
-    /* the sub screen only feeds the math's addend: skipped when no layer
-     * adds it (the fixed color or no math at all leaves it unread) */
-    if ((r[0x30] & 2) && (r[0x31] & 0x3f))
-        compose_row(r, mode, y, 1, win, obj_color, obj_prio, sub_c, sub_l);
-    /* the color math ($2130 ccmm--sd): the main pixel clips to black in
-     * the color window's region (the spotlight's trick), math is prevented
-     * in another region, and the painted main pixel adds or subtracts the
-     * subscreen (or the fixed color), half if $2131.6 */
-    const unsigned clip = (r[0x30] >> 6) & 3, prevent = (r[0x30] >> 4) & 3;
-    const unsigned from_sub = r[0x30] & 2, half = r[0x31] & 0x40, op_sub = r[0x31] & 0x80;
-    for (unsigned x = 0; x < 256; x++) {
-        unsigned m = main_c[x], l = main_l[x];
-        if (clip == 3 || (clip && (clip == 1 ? !win[5][x] : win[5][x]))) m = 0;
-        const unsigned stopped =
-            prevent == 3 || (prevent && (prevent == 1 ? !win[5][x] : win[5][x]));
-        if (l < 6 && !stopped && (r[0x31] & (1u << l))) {
-            /* the sprites' math reaches their palettes 4-7 only */
-            if (l != 4 || obj_color[x] >= 0xc0) {
-                unsigned a = from_sub ? sub_c[x] : machine.fixed_color;
-                for (unsigned k = 0; k < 3; k++) {
-                    unsigned av = (a >> (k * 5)) & 31, mv = (m >> (k * 5)) & 31;
-                    if (half) av = (av >> 1) + (op_sub ? 1 : 0);
-                    mv = op_sub ? (mv > av ? mv - av : 0) : (mv + av > 31 ? 31 : mv + av);
-                    m = (m & ~(31u << (k * 5))) | (mv << (k * 5));
-                }
-            }
+    const unsigned mode = r[5] & 7, bright = r[0] & 15;
+    if (r[0] & 0x80) { /* forced blank */
+        for (unsigned i = 0; i < 256 * 3; i++) row[i] = 0;
+        return;
+    }
+    static line_t l; /* scratch: rebuilt for every line */
+    const unsigned hires_mode = mode == 5 || mode == 6;
+    const unsigned hires = hires_mode || (r[0x33] & 8);
+    const unsigned width = hires_mode ? WIDE : 256;
+    const unsigned used = r[0x2c] | r[0x2d];
+    for (unsigned x = 0; x < 256; x++) l.obj_level[x] = 0;
+    object_line(y, l.obj_color, l.obj_level);
+    for (unsigned bg = 0; bg < 4; bg++) {
+        const unsigned exists = mode == 7 ? bg == 0 || (bg == 1 && (r[0x33] & 0x40)) : mode_bpp[mode][bg] != 0;
+        if (!exists || !(used & (1u << bg))) {
+            for (unsigned x = 0; x < width; x++) l.level[bg][x] = 0;
+            continue;
         }
-        for (unsigned k = 0; k < 3; k++) {
-            unsigned v = (m >> (k * 5)) & 31;
-            *row++ = (uint8_t)((v * 255u * bright + 232u) / (31u * 15u));
+        /* the screen's line y is the PPU's line y+1; a vertical mosaic block
+         * repeats its first line */
+        unsigned line = y;
+        if (r[6] & (1u << (mode == 7 ? 0 : bg))) line = y - y % ((r[6] >> 4) + 1u);
+        line++;
+        if (hires_mode && (r[0x33] & 1)) line <<= 1;
+        if (mode == 7) mode7_line(bg, line, l.bg[bg], l.level[bg]);
+        else bg_line(mode, bg, line, width, l.bg[bg], l.level[bg]);
+    }
+    for (unsigned w = 0; w < 6; w++)
+        for (unsigned x = 0; x < 256; x++)
+            l.window[w][x] = (uint8_t)in_window(w, x);
+    /* the color math ($2130 ccpp--sd): the main pixel clips to black in one
+     * region, the math is prevented in another; the layers $2131 selects add
+     * or subtract the sub screen or the fixed color, halved by $2131 bit 6
+     * except over a clipped pixel or the sub screen's backdrop (which
+     * stands for the fixed color) */
+    const unsigned cls = priority_class(mode);
+    const unsigned clip = r[0x30] >> 6, prevent = (r[0x30] >> 4) & 3;
+    const unsigned from_sub = r[0x30] & 2, subtract = r[0x31] & 0x80;
+    for (unsigned x = 0; x < 256; x++) {
+        const unsigned main_at = hires_mode ? x * 2 + 1 : x, sub_at = hires_mode ? x * 2 : x;
+        uint16_t main_color, sub_color = 0;
+        const unsigned layer = front(&l, 0, x, main_at, cls, &main_color);
+        unsigned sub_layer = 5;
+        if (hires || from_sub) sub_layer = front(&l, 1, x, sub_at, cls, &sub_color);
+        const unsigned inside = l.window[5][x];
+        const unsigned clipped = in_region(clip, inside);
+        unsigned m = clipped ? 0 : main_color;
+        if (!in_region(prevent, inside) && (r[0x31] & (1u << layer)) &&
+            (layer != 4 || l.obj_color[x] >= 0xc0)) { /* the objects' palettes 4-7 only */
+            const unsigned backdrop = from_sub && sub_layer == 5;
+            const unsigned a = (from_sub && !backdrop) ? sub_color : machine.fixed_color;
+            m = color_math(m, a, subtract, (r[0x31] & 0x40) && !clipped && !backdrop);
+        }
+        for (unsigned k = 0; k < 15; k += 5) {
+            unsigned v = (((m >> k) & 31) * 255u * bright + 232u) / (31u * 15u);
+            if (hires) v = (v + ((((sub_color >> k) & 31) * 255u * bright + 232u) / (31u * 15u))) >> 1;
+            *row++ = (uint8_t)v;
         }
     }
 }

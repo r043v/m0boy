@@ -5,9 +5,7 @@ headless) ou `--target pc` (la fenêtre SDL2). Le cœur : le 65C816 interprété
 ou recompilé en C devant le bus LoROM/HiROM, le PPU rendu ligne par ligne,
 le S-SMP (SPC700) et le S-DSP interprétés. Ce n'est pas un firmware pour les
 consoles : la matrice de capacités tient le SNES hors du META et du Pokitto
-(le runtime demande ~436 Kio de RAM). Les modes 5/6 et l'EXBG du mode 7 ne sont
-pas implémentés (fenêtres, mosaïque, math de couleur et écho du DSP le
-sont). Le timing
+(le runtime demande ~436 Kio de RAM). Le timing
 CPU, DMA et vidéo est approximatif et n'a pas été comparé à une SNES ; les
 per-diagnostiques ci-dessous ne sont ni un émulateur de référence ni une
 preuve de compatibilité.
@@ -48,19 +46,22 @@ recompilateur.
   En LoROM, les banques $40-$7D renvoient la ROM aussi (miroirs de
   $00-$3D) — Yoshi's Island y lit ses données ; l'oubli laissait la
   cartouche en bus ouvert.
-- **PPU** : VRAM/CGRAM/OAM et leurs ports, le DMA général (modes 0-7) et le
-  HDMA (tables directes et indirectes, une unité par ligne pendant le
-  HBlank), les timers d'IRQ H/V ($4207-$420B, le niveau de TIMEUP), les
-  limites d'objets (32 sprites, 34 tuiles par ligne, les drapeaux de $213F)
-  et le rendu par ligne des modes 0-4 (offset-per-tile, direct color) et du
-  mode 7 (matrice affine, hors EXBG). Les fenêtres ($2123-$212F : deux
-  fenêtres par couche, inversions, ET/OU/XOR/XNOR, TMW/TSW), la math de
-  couleur ($2130-$2132 : clip noir et prévention par la fenêtre de couleur,
-  addend fixe ou sous-écran, addition/soustraction, half) et la mosaïque
-  ($2106) entrent dans le compositing : chaque ligne compose un écran
-  principal et un sous-écran. Les lignes gardent les registres tels
-  que le code les a laissés : une écriture pendant le HBlank d'une ligne
-  atteint la suivante.
+- **PPU** : VRAM/CGRAM/OAM et leurs ports (lecture VRAM avec son
+  préchargement, adresse OAM rechargée à l'entrée en VBlank), le DMA général
+  (modes 0-7) et le HDMA (tables directes et indirectes, une unité par ligne
+  affichée pendant le HBlank), les timers d'IRQ H/V ($4207-$420B, le niveau de
+  TIMEUP), les compteurs H/V verrouillés par $2137 ou $4201 (le point H est
+  déduit des cycles de la ligne) et le produit du mode 7 ($2134-$2136).
+- **Rendu**, une ligne à la fois (la ligne d'écran y est la ligne PPU y+1) :
+  les modes 0 à 7 — offset-per-tile (2, 4, 6), direct color, hires 5/6, mode 7
+  avec EXBG, scroll et centre sur 13 bits —, le pseudo-hires, la mosaïque, les
+  objets (32 sprites et 34 tuiles par ligne, rotation de priorité, retournement
+  par moitiés des sprites rectangulaires, entrelacement), les deux fenêtres et
+  leur logique (TMW/TSW masquent la couche dans la zone), le sous-écran et la
+  math de couleur ($2130-$2132), l'overscan (VBlank à la ligne 240, lignes
+  8-231 affichées). La sortie reste 256 × 224 : une paire hires est moyennée,
+  l'entrelacement n'affiche qu'une trame. Les lignes gardent les registres tels
+  que le code les a laissés : une écriture dans une ligne atteint la suivante.
 - **APU** : le SPC700 interprété (les 256 opcodes avec leurs cycles, +2 par
   branche prise ; les timers à 8/64 kHz, un compteur 8 bits comparé à la
   cible, 0 valant 256, remis à zéro quand le bit de marche monte ; sorties
@@ -164,18 +165,17 @@ recompilateur.
 
 ### Ce qui n'est pas modélisé
 
-Le délai de cinq échantillons du KON, les entrées EXTL/EXTR, le half du
-fixed color, les tables ADSR prises une à une (les formes et les périodes
-documentées sont celles du code) ; les modes PPU 5 et 6, l'EXBG du mode 7 ;
-le half sur l'addend fixe (le modèle halve toujours le second opérande, la
-quirk matérielle du fixed color n'est pas tranchée) ; la tranche où atterrit
-un DMA lancé en plein milieu d'une tranche (le total sur la trame est
-exact) ; le HTIME au-delà du dot 256 (la comparaison tombe sur la frontière
-après le HDMA) ; la table de cycles du SPC700 et son DIV en dépassement
-n'ont pas été comparés à une machine ; le temps de lecture automatique
-exact. Les jeux dont les régions recompilées s'étendent au-delà d'une
-frontière de ligne s'arrêtent à l'instruction suivante du mode rapide : le
-contrat native == interpréteur est celui du mode précis.
+Le délai de cinq échantillons du KON, les entrées EXTL/EXTR, les tables ADSR
+prises une à une (les formes et les périodes documentées sont celles du code) ;
+les changements de registres PPU au milieu d'une ligne, la trame impaire de
+l'entrelacement, la largeur 512 en sortie ; la tranche où atterrit un DMA lancé
+en plein milieu d'une tranche (le total sur la trame est exact) ; le HTIME
+au-delà du dot 256 (la comparaison tombe sur la frontière après le HDMA) ; la
+table de cycles du SPC700 et son DIV en dépassement n'ont pas été comparés à
+une machine ; le temps de lecture automatique exact ; la durée PAL (262 lignes
+quelle que soit la région). Les jeux dont les régions recompilées s'étendent
+au-delà d'une frontière de ligne s'arrêtent à l'instruction suivante du mode
+rapide : le contrat native == interpréteur est celui du mode précis.
 
 ## Le recompilateur 65C816 → C
 
@@ -273,14 +273,14 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   les interruptions (les deux voies, l'émulation et le natif), les appels
   longs, WAI/STP, le DMA et le HDMA (table qui peint la CGRAM), les timers
   d'IRQ (H chaque ligne, V une ligne, le niveau sans lecture de $4211), le
-  DMA vidéo, les ports OAM/CGRAM, les limites d'objets, les modes 2/3/7,
+  DMA vidéo, les ports OAM/CGRAM, les limites d'objets, les modes 2/3/5/7,
   l'amorce APU complète (un programme uploadé par le protocole IPL réel arme
   une voix, l'échantillon attendu arrive dans le ring ; la signature $AA/$BB
   de la remise à zéro vérifiée), l'écho du DSP (les écritures dans le
   tampon, stoppées par ECEN) et le bruit (le LFSR sème et alterne les
   signes), la multiplication et la division ($4202-
   $4217, division par zéro comprise), les fenêtres (les deux fenêtres, leurs
-  inversions, ET/OU/XOR/XNOR par couche, TMW/TSW), la math de couleur
+  inversions, la logique par couche, TMW/TSW), la math de couleur
   ($2130-$2132 : le clip noir, la prévention, l'addend fixe ou sous-écran,
   l'addition et la soustraction, le half), la mosaïque et les périodes des
   timers SPC700.
@@ -292,46 +292,40 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
   une région.
 - **Dr. Mario (Japan)** (LoROM rapide, 512 Kio, hors dépôt) démarre : écran
   titre, menu d'options puis partie avec un input scripté (Start au titre,
-  Start pour lancer). Sans input, à 900 images l'interpréteur imprime
-  `run_hash=51c67581 image_hash=29f93ffe audio_hash=8bd06c1d`
-  (cycles 46302568). Le jeu sert son programme APU par le protocole IPL et
-  se sert de l'unité de multiplication/division.
+  Start pour lancer). Sans input, à 900 images : `run_hash=4b83f308
+  image_hash=aed1066f audio_hash=eefe91a9` (cycles 49289462). Le jeu sert son
+  programme APU par le protocole IPL et se sert de l'unité de
+  multiplication/division.
 - **Bucket** (homebrew, 256 Kio LoROM) démarre : après 120 images l'écran
-  montre son fond pointillé animé (l'empreinte d'image change d'une image à
-  l'autre) et le seau — les sprites du bas — suit la croix ;
-  `run_hash=5bed5e46 image_hash=410285dd audio_hash=59427325` à 120 images.
-  Bucket ne boote pas le S-SMP (A-RAM vide, pas de poignée de main) : son
-  silence est le silence du jeu, pas un manque du cœur.
-- Les cartouches de diagnostic locales (`output/snes/`, hors dépôt), à
-  120 images : CPUADC `run_hash=1139a06a image_hash=a713d1ab`, CPUMOV
-  `run_hash=fe885778 image_hash=53b0775f`, CPUMSC `run_hash=38a3d350
-  image_hash=4eaf47f3`.
-- **Yoshi's Island** à 300 images : `run_hash=15598cbb image_hash=06b24861
+  montre son fond pointillé animé et le seau — les sprites du bas — suit la
+  croix ; `run_hash=0c45cfe3 image_hash=864d1154 audio_hash=59427325`. Bucket
+  ne boote pas le S-SMP (A-RAM vide, pas de poignée de main) : son silence est
+  le silence du jeu, pas un manque du cœur.
+- Les cartouches de diagnostic locales (`output/snes/`, hors dépôt), à 120
+  images : CPUADC `run_hash=cdf2bb67 image_hash=193109ab`, CPUMOV
+  `run_hash=aabc3029 image_hash=1fdcbf5f`, CPUMSC `run_hash=f37eb43d
+  image_hash=b8365ff3`.
+- **Yoshi's Island** à 300 images : `run_hash=8b148bb7 image_hash=c0e21861
   audio_hash=bd194555`. La SuperFX mappe `$40-$5F` en banques linéaires de
   64 Kio ; le jeu dépasse l'attente NMI, sans écran titre.
 - **Illusion of Gaia (USA)** (HiROM, 2 Mio, hors dépôt) affiche « Nintendo
-  PRESENTS », le logo Enix (lettres en partie manquantes, comparé à snes9x),
-  la Terre puis l'écran titre « PUSH START BUTTON » à 1 800 images. Le projet
-  `--meta-precise` (profil de 1 800 images) imprime le résultat de son
-  `--interp` à 900, 1 800 et 3 600 images (`run_hash=c11dbda1
-  image_hash=ef595738 audio_hash=f9f5a5fd` à 1 800). La suite du jeu (après
-  Start) n'est pas vérifiée. Deux blocages précédents : `TAX`/`TAY` suivaient
-  la largeur de A au lieu de celle des index (`STP` à `$83:E087`), et le
-  S-SMP démarrait une instruction avant d'en avoir les cycles (le pilote son
-  lisait l'octet suivant pendant l'envoi d'un morceau, puis n'acquittait
-  jamais l'arrêt : écran noir à `$82:8BAC`).
+  PRESENTS », le logo Enix, la Terre puis l'écran titre « PUSH START BUTTON »
+  à 1 800 images (`run_hash=f8dc1331 image_hash=ffee92d9
+  audio_hash=f9f5a5fd`). La suite du jeu n'est pas vérifiée. Deux blocages
+  précédents : `TAX`/`TAY` suivaient la largeur de A au lieu de celle des
+  index (`STP` à `$83:E087`), et le S-SMP démarrait une instruction avant d'en
+  avoir les cycles (écran noir à `$82:8BAC`).
 
-Ces empreintes remplacent les précédentes après trois changements : la NMI
-prend la main quelques cycles après l'entrée en VBlank (un jeu qui lit
-$4210 juste avant n'est plus interrompu au milieu), le cœur SPC700 a été
-réécrit, et les deux processeurs se synchronisent à chaque accès aux ports.
-Le S-SMP n'exécute une instruction qu'une fois tous ses cycles accordés : ses
-accès aux ports, faits sur les derniers cycles, ne sont plus vus en avance
-(cela a changé le `run_hash` ou l'`audio_hash` de certaines cartouches à
-l'interpréteur, par exemple Dr. Mario).
-Les images des six ROMs ci-dessus (hors Illusion of Gaia) sont inchangées.
-Hors la comparaison snes9x ci-dessus, ces observations ne sont comparées à
-rien.
+Pour chacune de ces ROMs, le projet `--meta-precise` imprime le résultat de son
+`--interp`.
+
+**Images comparées à snes9x** (cœur libretro, sans entrée) : Illusion of Gaia
+(images 600, 700, 800, 900 et 1 800), Dr. Mario (900) et Bucket (120)
+coïncident au pixel près avec une image de snes9x, à la précision des cinq bits
+par canal. La coïncidence se fait à un autre numéro d'image, sauf à 1 800 : la
+cadence du runtime diffère (Illusion of Gaia atteint ses images 600 à 900 avec
+130 à 240 images de retard sur snes9x ; Bucket les atteint avec 10 images
+d'avance). C'est une comparaison à un émulateur, pas à une console.
 
 En mode natif, l'horloge du CPU est tenue à jour avant chaque accès à l'I/O
 d'une région recompilée, et `BRK`/`COP` prennent le vecteur du mode courant
@@ -351,9 +345,8 @@ et la fenêtre tourne tête-bêche sur la CI (SDL2 requis).
 
 ## Chantiers suivants
 
-Les modes PPU 5/6 et l'EXBG du mode 7, SA-1 (le DSP-1 et le SuperFX sont
-faits), le dispatch du noyau GSU de Yoshi's Island (la commande
-n'arrive pas où le noyau la lit), le DMA et le mode bitmap du SA-1, une
-comparaison contre un émulateur de référence (le
-bilan mednafen de la PCE), et — si un jour les budgets de RAM le
+Le timing en cycles maîtres (accès lents/rapides, MEMSEL, coût du DMA), la
+durée PAL, le second port manette, le dispatch du noyau GSU de Yoshi's Island
+(la commande n'arrive pas où le noyau la lit), le DMA et le mode bitmap du SA-1,
+les autres puces de cartouche, et — si un jour les budgets de RAM le
 permettent — le streaming des ROMs pour les consoles.

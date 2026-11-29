@@ -221,9 +221,16 @@ typedef struct {
     uint8_t hdma_run[8], hdma_done[8];  /* started / ended this frame */
     uint8_t hdma_count[8], hdma_len[8], hdma_rep[8]; /* the current table entry */
     uint16_t vmaddr, cgaddr, oamaddr, scroll[8];
-    uint8_t cg_latch, oam_latch, scroll_latch;
+    uint8_t cg_latch, oam_latch, scroll_latch, scroll_latch2;
     uint8_t m7[12];      /* the mode 7 matrix A-D, then the center X and Y */
-    uint8_t m7_lo, m7_phase; /* the write-twice latch of $211B-$2120 */
+    uint8_t m7_latch;    /* the write-twice latch of $210D/E and $211B-$2120 */
+    uint16_t m7_hofs, m7_vofs; /* M7HOFS/M7VOFS */
+    uint16_t vram_prefetch; /* the word $2139/$213A return next */
+    uint16_t ophct, opvct;  /* the latched H/V counters */
+    uint8_t counters_latched, counter_toggle; /* $213F bit 6; $213C/D's byte */
+    uint8_t wrio;           /* $4201: bit 7 gates the counter latch */
+    uint16_t vline;         /* the line the frame loop is on, and its start */
+    uint32_t line_start;
     uint16_t fixed_color; /* $2132's latched fixed color, BGR555 */
     uint8_t pal; /* the header's destination code is a PAL region: $213F bit 4 (the timing stays 262 lines) */
     uint8_t obj_range_over, obj_time_over; /* the $213F flags of the last evaluated line */
@@ -291,6 +298,11 @@ void snes_frame(void);
 void snes_set_joypad(uint16_t buttons);
 /* Render one line from the current registers as 256 RGB888 pixels. */
 void snes_render_line(unsigned y, uint8_t *row);
+/* the frame loop's PPU events: the end of VBlank (clears the sprite flags),
+ * its start (reloads the OAM address); the H/V counter latch */
+void snes_ppu_frame_start(void);
+void snes_ppu_vblank(void);
+void snes_ppu_latch_counters(void);
 /* The whole 224-line frame from the current registers (the reference the
  * tests render; the frame loop fills machine.screen itself). */
 void snes_render(uint8_t *rgb);

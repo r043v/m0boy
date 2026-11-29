@@ -39,6 +39,7 @@ static uint32_t snes_run_hash(void) {
     h = snes_fnv(machine.ppu_regs, sizeof machine.ppu_regs, h);
     h = snes_fnv(machine.dma, sizeof machine.dma, h);
     h = snes_fnv(machine.scroll, sizeof machine.scroll, h);
+    h = snes_fnv(machine.m7, sizeof machine.m7, h);
     h = snes_fnv(machine.sram, machine.sram_bytes, h);
     const uint8_t state[] = {
         machine.cpu.mdr, (uint8_t)machine.cpu.nmi_enable,
@@ -50,6 +51,13 @@ static uint32_t snes_run_hash(void) {
         (uint8_t)machine.cgaddr, (uint8_t)(machine.cgaddr >> 8),
         (uint8_t)machine.oamaddr, (uint8_t)(machine.oamaddr >> 8),
         machine.cg_latch, machine.oam_latch, machine.scroll_latch, machine.vblank, machine.hblank,
+        machine.scroll_latch2, machine.m7_latch,
+        (uint8_t)machine.m7_hofs, (uint8_t)(machine.m7_hofs >> 8),
+        (uint8_t)machine.m7_vofs, (uint8_t)(machine.m7_vofs >> 8),
+        (uint8_t)machine.vram_prefetch, (uint8_t)(machine.vram_prefetch >> 8),
+        (uint8_t)machine.ophct, (uint8_t)(machine.ophct >> 8),
+        (uint8_t)machine.opvct, (uint8_t)(machine.opvct >> 8),
+        machine.counters_latched, machine.counter_toggle, machine.wrio,
         machine.obj_range_over, machine.obj_time_over,
         machine.timer_latch,
         (uint8_t)machine.htime, (uint8_t)(machine.htime >> 8),

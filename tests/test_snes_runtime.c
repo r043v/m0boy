@@ -9,6 +9,13 @@
 static uint8_t rom[0x10000];
 static uint8_t image[256 * 224 * 3];
 
+/* the screen's first row is the PPU's line 1: a vertical scroll of -1 puts
+ * a background's line 0 there */
+static void scroll_up(unsigned bg) {
+    snes_bus_write((uint32_t)(0x210e + bg * 2), 0xff);
+    snes_bus_write((uint32_t)(0x210e + bg * 2), 0x03);
+}
+
 static void video_test(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     /* DMA mode 1 interleaves VMDATAL/VMDATAH and advances the word address. */
@@ -47,6 +54,7 @@ static void video_test(void) {
     snes_bus_write(0x2107, 4);
     snes_bus_write(0x212c, 1);
     snes_bus_write(0x2100, 15);
+    scroll_up(0);
     snes_render(image);
     CHECK(image[0] == 255 && image[1] == 0 && image[2] == 0);
     CHECK(image[3] == 0 && image[4] == 0 && image[5] == 0);
@@ -108,7 +116,7 @@ static void object_test(void) {
     machine.oam[3] = 0;
     machine.vram[0x800] = 1;
     machine.cgram[2] = 0; machine.cgram[3] = 0x7c; /* blue */
-    snes_bus_write(0x2107, 4); snes_bus_write(0x212c, 0x11);
+    snes_bus_write(0x2107, 4); snes_bus_write(0x212c, 0x11); scroll_up(0);
     snes_bus_write(0x2102, 0); snes_bus_write(0x2103, 0);
     snes_render(image);
     CHECK(image[0] == 0 && image[1] == 0 && image[2] == 255);
@@ -152,8 +160,11 @@ static void object_limits_test(void) {
     CHECK(image[pixel] == 255 && image[pixel + 1] == 0 && image[pixel + 2] == 0);
     CHECK((snes_bus_read(0x213e) & 0xc0) == 0x40); /* range over */
 
-    /* 16-pixel objects spend two tile slots: 17 fit the 34, the 18th
-     * hits the time over */
+    /* 16-pixel objects spend two tile slots: 17 fit the 34, fetched from
+     * the last sprite backwards, so the 18th's slots are the first
+     * sprite's loss */
+    snes_ppu_frame_start(); /* the flags last until VBlank ends */
+    for (unsigned i = 18; i < 128; i++) machine.oam[i * 4 + 1] = 224;
     snes_bus_write(0x2101, 0x60); /* 16x16 objects, name base 0 */
     for (unsigned i = 0; i < 18; i++) {
         machine.oam[i * 4 + 0] = (uint8_t)(i * 8);
@@ -162,9 +173,9 @@ static void object_limits_test(void) {
         machine.oam[i * 4 + 3] = 0x00;
     }
     snes_render_line(8, image);
-    pixel = 8 * 17 * 3; /* the 18th is out */
+    pixel = 0; /* the first sprite is out */
     CHECK(image[pixel] == 0 && image[pixel + 1] == 0 && image[pixel + 2] == 0);
-    pixel = 8 * 16 * 3; /* the 17th is in */
+    pixel = 8 * 17 * 3; /* the 18th is in */
     CHECK(image[pixel] == 255 && image[pixel + 1] == 0 && image[pixel + 2] == 0);
     CHECK((snes_bus_read(0x213e) & 0xc0) == 0x80); /* time over */
 }
@@ -190,29 +201,31 @@ static void window_math_test(void) {
     }
     machine.vram[0x802] = 0x02;   /* entries 1-2 = tile 2, empty */
     machine.vram[0x804] = 0x02;
+    scroll_up(0);
     snes_render(image);
     CHECK(image[0] == 255 && image[1] == 0 && image[2] == 0);
     CHECK(image[8 * 3] == 0 && image[16 * 3] == 0);
 
-    /* window 1 on BG1, applied to the main screen: visible in [100,200) */
+    /* window 1 [100,200] on BG1: TMW hides the layer inside the area;
+     * selector bit 1 enables a window, bit 0 inverts it */
     snes_bus_write(0x2126, 100);
     snes_bus_write(0x2127, 200);
-    snes_bus_write(0x2123, 0x01);
+    snes_bus_write(0x2123, 0x02);
     snes_bus_write(0x212e, 0x01);
     snes_render(image);
-    CHECK(image[50 * 3] == 0 && image[150 * 3] == 255);
-    snes_bus_write(0x2123, 0x03); /* inverted */
+    CHECK(image[99 * 3] == 255 && image[100 * 3] == 0 && image[200 * 3] == 0 && image[201 * 3] == 255);
+    snes_bus_write(0x2123, 0x03); /* inverted: the area is outside */
     snes_render(image);
-    CHECK(image[50 * 3] == 255 && image[150 * 3] == 0);
-    snes_bus_write(0x2123, 0x05); /* window 2 [0,200) as well */
+    CHECK(image[50 * 3] == 0 && image[150 * 3] == 255);
+    snes_bus_write(0x2123, 0x0a); /* window 2 [0,150] as well */
     snes_bus_write(0x2128, 0);
-    snes_bus_write(0x2129, 200);
-    snes_bus_write(0x212a, 0x01); /* AND: as window 1 alone */
+    snes_bus_write(0x2129, 150);
+    snes_bus_write(0x212a, 0x01); /* AND: [100,150] */
     snes_render(image);
-    CHECK(image[50 * 3] == 0 && image[150 * 3] == 255);
-    snes_bus_write(0x212a, 0x02); /* XOR with [0,200): only [0,100) shows */
+    CHECK(image[50 * 3] == 255 && image[120 * 3] == 0 && image[180 * 3] == 255);
+    snes_bus_write(0x212a, 0x02); /* XOR: [0,99] and [151,200] */
     snes_render(image);
-    CHECK(image[50 * 3] == 255 && image[150 * 3] == 0);
+    CHECK(image[50 * 3] == 0 && image[120 * 3] == 255 && image[180 * 3] == 0);
     snes_bus_write(0x212a, 0);
     snes_bus_write(0x2123, 0);
 
@@ -233,10 +246,12 @@ static void window_math_test(void) {
     CHECK(image[0] == 255 && image[1] == 0 && image[2] == 0);
     CHECK(image[8 * 3] == 0 && image[8 * 3 + 1] == 0 && image[8 * 3 + 2] == 255);
     snes_bus_write(0x2131, 0x01);
-    snes_bus_write(0x2130, 0x02); /* the addend is the subscreen: its
-                                   * backdrop is black, nothing adds */
+    snes_bus_write(0x2130, 0x02); /* the addend is the subscreen: where
+                                   * it shows its backdrop, the fixed
+                                   * color stands, and nothing is halved */
+    snes_bus_write(0x2131, 0x41);
     snes_render(image);
-    CHECK(image[0] == 255 && image[1] == 0 && image[2] == 0);
+    CHECK(image[0] == 255 && image[1] == 0 && image[2] == 255 * 15 / 15);
     snes_bus_write(0x2131, 0);
     snes_bus_write(0x2130, 0);
 
@@ -247,47 +262,65 @@ static void window_math_test(void) {
     snes_bus_write(0x2106, 0);
 }
 
-/* Modes 3 (direct color), 2 (offset-per-tile) and 7 (the identity
- * matrix fetches the map and tileset bytes). */
+/* Modes 3 (direct color), 2 (offset-per-tile), 7 (the identity matrix
+ * fetches the map and tileset bytes) and 5 (the hires pair). */
 static void modes_test(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
-    /* Mode 3, BG1 8bpp: direct color turns the $FF index into RRRGGGBB.
+    /* Mode 3, BG1 8bpp: direct color turns the $FF index into BBGGGRRR.
      * The tileset sits at NBA 1 so the map at 0 stays empty; every plane's
      * bit 7 set gives the index $FF. */
     memset(machine.vram + 0x2000, 0x80, 64);
     machine.cgram[0xff * 2] = 0x1f; /* the CGRAM path shows red */
     snes_bus_write(0x2105, 3); snes_bus_write(0x210b, 1); snes_bus_write(0x212c, 1); snes_bus_write(0x2100, 15);
+    scroll_up(0);
     snes_render_line(0, image);
     CHECK(image[0] == 255 && image[1] == 0 && image[2] == 0); /* CGRAM path: red */
-    snes_bus_write(0x2130, 1); /* CGWSEL direct color */
+    snes_bus_write(0x2130, 1); /* CGWSEL direct color: R and G 28, B 24 */
     snes_render_line(0, image);
-    CHECK(image[0] == 25 && image[1] == 58 && image[2] == 58);
+    CHECK(image[0] == 230 && image[1] == 230 && image[2] == 197);
 
-    /* Mode 2: the offset-per-tile entry of tile (0,0) shifts the source
-     * right by one tile, so tile 1's pixel moves from x=8 to x=0. */
+    /* Mode 2: the offset-per-tile entry above column 1 (BG3's map at word
+     * $0400) shifts it by one more tile; column 0 never moves. */
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     machine.vram[32] = 0x80;      /* tile 1: one pixel at (0,0) */
-    machine.vram[2] = 0x01; machine.vram[3] = 0x00; /* map word 1 = tile 1 */
+    machine.vram[4] = 0x01;       /* map word 2 = tile 1: x = 16 */
     machine.cgram[2] = 0x1f;
-    snes_bus_write(0x2105, 2); snes_bus_write(0x212c, 1); snes_bus_write(0x2100, 15);
+    snes_bus_write(0x2105, 2); snes_bus_write(0x2109, 4); snes_bus_write(0x212c, 1);
+    snes_bus_write(0x2100, 15);
+    scroll_up(0);
     snes_render_line(0, image);
-    CHECK(image[8 * 3] == 255 && image[0] == 0); /* unshifted: x=8 shows it */
-    machine.vram[0x400] = 0x08; machine.vram[0x401] = 0; /* the opt map sits one map past the base: +8 */
+    CHECK(image[16 * 3] == 255 && image[8 * 3] == 0);
+    machine.vram[0x800] = 8; machine.vram[0x801] = 0x20; /* column 1: +8, BG1 */
     snes_render_line(0, image);
-    CHECK(image[0] == 255 && image[16 * 3] == 0); /* tile (0,0) shifted, (1,0) not */
+    CHECK(image[8 * 3] == 255 && image[16 * 3] == 255 && image[0] == 0);
 
     /* Mode 7 with the identity matrix: the map's low byte at (0,0) picks
-     * tile 1, whose (0,0) pixel sits in the high byte at $4081. */
+     * tile 1, whose (0,0) pixel sits in the high byte of word $40. */
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     machine.vram[0] = 1;                 /* map (0,0) = tile 1 */
-    machine.vram[0x4081] = 5;            /* tile 1's (0,0) = index 5 */
+    machine.vram[0x81] = 5;              /* tile 1's (0,0) = index 5 */
     machine.cgram[10] = 0x00; machine.cgram[11] = 0x7c; /* blue */
     snes_bus_write(0x2105, 7); snes_bus_write(0x212c, 1); snes_bus_write(0x2100, 15);
     snes_bus_write(0x211b, 0x00); snes_bus_write(0x211b, 0x01); /* M7A = 1.0 */
     snes_bus_write(0x211e, 0x00); snes_bus_write(0x211e, 0x01); /* M7D = 1.0 */
+    snes_bus_write(0x210e, 0xff); snes_bus_write(0x210e, 0x1f); /* M7VOFS = -1 */
     snes_render_line(0, image);
     CHECK(image[0] == 0 && image[1] == 0 && image[2] == 255);
     CHECK(image[8 * 3] == 0 && image[8 * 3 + 2] == 0); /* map (1,0) is empty */
+    snes_bus_write(0x211c, 1); /* MPY: A times B's last byte */
+    CHECK(snes_bus_read(0x2134) == 0 && snes_bus_read(0x2135) == 1); /* 256 * 1 */
+
+    /* Mode 5: the tiles are 16 hires pixels, the main screen takes the odd
+     * ones, the sub screen the even ones; the pair is averaged. */
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
+    machine.vram[32] = 0x40;      /* tile 1: the pixel x = 1 */
+    machine.vram[0x800] = 1;
+    machine.cgram[2] = 0x1f;
+    snes_bus_write(0x2105, 5); snes_bus_write(0x2107, 4); snes_bus_write(0x212c, 1);
+    snes_bus_write(0x212d, 1); snes_bus_write(0x2100, 15);
+    scroll_up(0);
+    snes_render_line(0, image);
+    CHECK(image[0] == 127 && image[1] == 0 && image[3] == 0);
 }
 
 /* The APU: the boot handshake uploads a program and starts it, the

@@ -72,6 +72,7 @@ static uint8_t io_read_raw(uint16_t at) {
         return (c->mdr & 0xfc) | bit;
     }
     case 0x4017: return c->mdr & 0xfc; /* second port disconnected */
+    case 0x4213: return machine.wrio; /* RDIO */
     case 0x4210: { /* RDNMI: the VBlank flag (cleared by the read), CPU 2 */
         const uint8_t v = (uint8_t)((c->vblank_flag ? 0x80 : 0) | 0x02);
         c->vblank_flag = 0;
@@ -124,6 +125,10 @@ static void io_write(uint16_t at, uint8_t v) {
         break;
     case 0x420b: snes_dma_start(v); break;
     case 0x420c: machine.hdma_enable = v; break;
+    case 0x4201: /* WRIO: the fall of bit 7 latches the counters */
+        if ((machine.wrio & 0x80) && !(v & 0x80)) snes_ppu_latch_counters();
+        machine.wrio = v;
+        break;
     case 0x4202: machine.mpy_a = v; break;
     case 0x4203: /* signed 8x8 -> 16, the product latched by the B write */
         machine.mpy_product = (uint16_t)((int16_t)(int8_t)machine.mpy_a * (int8_t)v);
@@ -404,6 +409,7 @@ void snes_reset(void) {
     c->halted = 0;
     c->waiting = 0;
     c->wram_addr = 0;
+    machine.wrio = 0xFF;
     machine.joypad = machine.joy_auto = machine.joy_shift = 0;
     machine.joy_strobe = machine.joy_count = machine.joy_auto_enable = machine.joy_busy = 0;
     /* the S-SMP waits for the boot handshake, the DSP silent; the IPL's
@@ -450,18 +456,19 @@ static void irq_fire(void) {
     machine.cpu.irq_line = 1;
 }
 
-/* Line-level approximation: the line's pixels go out with the registers as
- * the previous lines' code left them (a write during a line's HBlank
- * reaches the next line), the CPU runs the visible part, the HBlank flag
- * rises and the rest of the line runs.  VBlank and the NMI enter at line
- * 225; the auto-read latches there and its time is approximated at three
- * lines.  The V match without H fires at the line's start; the H match
- * below dot 256 cuts the visible part at its own dot, above it stays on
- * the boundary after the HDMA.  The DMA and the HDMA pay
- * their bus time out of the CPU's slices at their next boundary (the
- * total across the frame is exact, the slice where a mid-slice transfer
- * lands is not); the S-SMP and the S-DSP keep their line's full time —
- * they run in parallel on hardware. */
+/* Line-level approximation: line v's pixels (screen row v-1) go out at its
+ * start, with the registers as the previous lines' code and HDMA left them;
+ * the CPU runs the visible part, the HBlank flag rises and the rest of the
+ * line runs.  VBlank and the NMI enter at line 225, or 240 with overscan
+ * ($2133 bit 2: the screen then shows lines 8-231); the auto-read latches
+ * there and its time is approximated at three lines.  The V match without H
+ * fires at the line's start; the H match below dot 256 cuts the visible part
+ * at its own dot, above it stays on the boundary after the HDMA.  The HDMA
+ * runs on the lines before VBlank.  The DMA and the HDMA pay their bus time
+ * out of the CPU's slices at their next boundary (the total across the frame
+ * is exact, the slice where a mid-slice transfer lands is not); the S-SMP
+ * and the S-DSP keep their line's full time — they run in parallel on
+ * hardware. */
 void snes_frame(void) {
     const uint32_t start = machine.cpu.cycles;
     machine.frames++;
@@ -471,8 +478,13 @@ void snes_frame(void) {
     machine.cpu.vblank_flag = 0;
     memset(machine.hdma_run, 0, sizeof machine.hdma_run);
     memset(machine.hdma_done, 0, sizeof machine.hdma_done);
+    snes_ppu_frame_start();
+    unsigned vblank_line = 225;
     for (unsigned line = 0; line < 262; line++) {
-        if (line == 225) {
+        machine.vline = (uint16_t)line;
+        if (!machine.vblank) vblank_line = (machine.ppu_regs[0x33] & 4) ? 240 : 225;
+        if (line == vblank_line) {
+            snes_ppu_vblank();
             machine.vblank = 1;
             machine.cpu.vblank_flag = 1;
             if (machine.joy_auto_enable && !machine.joy_strobe) {
@@ -482,7 +494,7 @@ void snes_frame(void) {
                 machine.joy_busy = 1;
             }
         }
-        if (line == 225 && machine.cpu.nmi_enable) {
+        if (line == vblank_line && machine.cpu.nmi_enable) {
             /* the NMI trails the flag: the instruction under way still
              * completes, and a poll of $4210 in it reads the flag before
              * the handler does (Illusion of Gaia waits that way).  Slices
@@ -493,18 +505,23 @@ void snes_frame(void) {
             snes_run(&machine.cpu, machine.cpu.cycles + 1u + (machine.frames & 7u));
             if (machine.cpu.nmi_enable) machine.cpu.nmi_pending = 1;
         }
-        if (line == 228) machine.joy_busy = 0;
+        if (line == vblank_line + 3) machine.joy_busy = 0;
         machine.hblank = 0; /* the visible part of every line: HBlank is over */
         const int v_match = line == machine.vtime;
         machine.cpu.irq_line = machine.timeup || machine.fx_irq ||
                                machine.sa1_cpu_irq; /* the level persists */
         if (machine.v_irq_en && v_match && !machine.h_irq_en) irq_fire();
-        if (line < 224) snes_render_line(line, machine.screen + line * 256u * 3u);
+        if (line && line < vblank_line) {
+            const unsigned top = vblank_line == 240 ? 8 : 1;
+            if (line >= top && line < top + 224)
+                snes_render_line(line - 1, machine.screen + (line - top) * 256u * 3u);
+        }
         const uint32_t line_start = start + (uint32_t)(((uint64_t)line * SNES_FRAME_CYCLES) / 262);
         const uint32_t line_cy = start + (uint32_t)(((uint64_t)(line + 1) * SNES_FRAME_CYCLES) / 262) - line_start;
         /* three quarters of the line's cycles before the HBlank flag, as
          * the visible part's share of the 1364 dots, rounded */
         const uint32_t visible = line_start + line_cy - line_cy / 4;
+        machine.line_start = line_start;
         const int h_match = machine.h_irq_en && (!machine.v_irq_en || v_match);
         if (h_match && machine.htime < 256) {
             /* the H compare cuts the visible part at its own dot */
@@ -522,7 +539,7 @@ void snes_frame(void) {
         snes_fx_run(machine.cpu.cycles);
         if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles);
         machine.hblank = 1;
-        snes_hdma_line();
+        if (line < vblank_line) snes_hdma_line();
         if (h_match && machine.htime >= 256) irq_fire();
         snes_run(&machine.cpu, line_start + line_cy - machine.dma_stolen);
         snes_apu_sync();
