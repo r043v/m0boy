@@ -86,11 +86,6 @@ typedef struct {
     uint8_t halted;     /* SLEEP/STOP */
     uint16_t timer_phase[3];
     uint8_t timer_out[3];
-    uint8_t ipl_state;  /* 0: ready, 1: command wait, 2: uploading, 3: program runs */
-    uint8_t ipl_y;      /* the block's byte counter, echoed on port 0 */
-    uint8_t ipl_pending, ipl_fresh1; /* the byte-transfer handshaking */
-    uint16_t ipl_boot_ticks; /* SPC700 cycles remaining before the ready handshake */
-    uint16_t ipl_addr;  /* $2142/3: the block's page or the entry point */
     uint8_t tick8k, tick64k;
     int8_t credit;      /* SPC cycles granted and not yet spent (negative: owed) */
     uint64_t acc, dsp_acc;

@@ -98,20 +98,21 @@ static void dma_frame_carry_test(void) {
 
 static void warm_reset_test(void) {
     snes_init(rom, sizeof rom, 0, 8192, 0, 0, 0);
-    machine.smp.ipl_state = 3;
-    machine.smp.ipl_addr = 0x1234;
+    machine.smp.pc = 0x1234;
     machine.smp.ports_in[1] = 1;
     machine.smp.credit = 17;
     machine.sram[42] = 0xa5;
     snes_reset();
-    CHECK(machine.smp.ipl_state == 0 && machine.smp.ipl_addr == 0 && machine.smp.credit == 0);
+    CHECK(machine.smp.pc == 0xffc0 && machine.smp.credit == 0);
     CHECK(machine.smp.ports_in[1] == 0 && machine.sram[42] == 0xa5);
     CHECK(snes_bus_read(0x2140) == 0 && snes_bus_read(0x2141) == 0);
     snes_apu_run(9000);
     CHECK(snes_bus_read(0x2140) == 0xaa && snes_bus_read(0x2141) == 0xbb);
     snes_bus_write(0x2141, 1);
     snes_bus_write(0x2140, 0xcc);
-    CHECK(snes_bus_read(0x2140) == 0xcc && machine.smp.ipl_state == 2);
+    CHECK(snes_bus_read(0x2140) == 0xaa);
+    snes_apu_run(200);
+    CHECK(snes_bus_read(0x2140) == 0xcc);
 }
 
 /* the screen's first row is the PPU's line 1: a vertical scroll of -1 puts
@@ -470,8 +471,6 @@ static void spc_core_test(void) {
     ram[0x32] = 0x40; ram[0x33] = 0x03;
     ram[0xFFDE] = 0x00; ram[0xFFDF] = 0x03;
     machine.smp.control = 0; /* TCALL's vector comes from the RAM */
-    machine.smp.ipl_boot_ticks = 0;
-    machine.smp.ipl_state = 3;
     machine.smp.pc = 0x0200;
     snes_apu_run(20000);
     CHECK(machine.smp.halted == 2);
@@ -487,7 +486,7 @@ static void apu_test(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     /* the boot: the IPL's ready signature, the $CC command with the
      * block's page, the bytes with their counter on port 0, the go */
-    CHECK(machine.smp.ipl_state == 0 && machine.smp.ram[0xf4] == 0);
+    CHECK(machine.smp.pc == 0xffc0 && machine.smp.ram[0xf4] == 0);
     snes_apu_run(8386); /* 2398 SPC cycles, one short of the first store */
     CHECK(machine.smp.ports_out[0] == 0 && machine.smp.ports_out[1] == 0);
     snes_apu_run(4);
@@ -497,7 +496,9 @@ static void apu_test(void) {
     CHECK(machine.smp.ram[0xf4] == 0xaa && machine.smp.ram[0xf5] == 0xbb);
     snes_bus_write(0x2141, 0x01); snes_bus_write(0x2142, 0x00); snes_bus_write(0x2143, 0x02);
     snes_bus_write(0x2140, 0xcc); /* the upload command, the block at $0200 */
-    CHECK(machine.smp.ipl_state == 2 && machine.smp.ports_out[0] == 0xcc);
+    CHECK(machine.smp.ports_out[0] == 0xaa && machine.smp.ram[1] == 0);
+    snes_apu_run(200);
+    CHECK(machine.smp.ports_out[0] == 0xcc && machine.smp.ram[1] == 2);
     static const uint8_t prog[] = {
         0xe8, 0x4c,             /* MOV A,#$4C */
         0xc4, 0xf2,             /* MOV $F2,A */
@@ -507,15 +508,25 @@ static void apu_test(void) {
         0x2f, 0xfe,             /* BRA $FE */
     };
     for (unsigned i = 0; i < sizeof prog; i++) {
-        snes_bus_write(0x2140, (uint8_t)i);   /* the byte's counter */
-        snes_bus_write(0x2141, prog[i]);      /* the byte */
+        snes_bus_write(0x2141, prog[i]);      /* present data before the counter */
+        snes_bus_write(0x2140, (uint8_t)i);
+        CHECK(machine.smp.ram[0x200 + i] == 0);
+        if (i == 0) {
+            for (unsigned t = 0; t < 160 && machine.smp.ports_out[0] == 0xcc; t++)
+                snes_apu_run(1);
+            CHECK(machine.smp.ports_out[0] == 0 && machine.smp.ram[0x200] == 0);
+        }
+        snes_apu_run(160);
         CHECK(machine.smp.ports_out[0] == i); /* the counter echoed */
     }
     CHECK(machine.smp.ram[0x200] == prog[0] && machine.smp.ram[0x208] == prog[8]);
     snes_bus_write(0x2142, 0x00); snes_bus_write(0x2143, 0x02);
     snes_bus_write(0x2141, 0x00);
-    snes_bus_write(0x2140, 0x80); /* terminate: counter ahead, port 1 = 0: jump */
-    CHECK(machine.smp.ipl_state == 3 && machine.smp.pc == 0x0200);
+    snes_bus_write(0x2140, sizeof prog + 1); /* next command, port 1 = 0: jump */
+    CHECK(machine.smp.pc >= 0xffc0);
+    for (unsigned i = 0; i < 200 && machine.smp.pc >= 0xffc0; i++)
+        snes_apu_run(1);
+    CHECK(machine.smp.pc == 0x0200);
 
     /* the voice's sample source: the directory at $0300, the BRR block at
      * $0400 (block addresses in 8-byte units), one block of two $7
@@ -534,6 +545,7 @@ static void apu_test(void) {
     machine.dsp.regs[0x04] = 0x00;                                /* SRCN 0 */
     machine.dsp.regs[0x07] = 0x7f;                                /* GAIN direct */
     machine.dsp.regs[0x0c] = machine.dsp.regs[0x1c] = 0x7f;       /* main volume */
+    snes_apu_run(100); /* let the uploaded program key the voice */
     const unsigned first_sample = machine.dsp.ring_w;
     snes_frame();
     CHECK(machine.dsp.regs[0x4c] == 0x01); /* the program keyed the voice */

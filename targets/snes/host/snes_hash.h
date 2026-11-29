@@ -96,12 +96,9 @@ static uint32_t snes_run_hash(void) {
     const uint8_t smp_state[] = {
         (uint8_t)machine.smp.pc, (uint8_t)(machine.smp.pc >> 8),
         machine.smp.a, machine.smp.x, machine.smp.y, machine.smp.sp, machine.smp.psw,
-        machine.smp.control, machine.smp.dsp_addr, machine.smp.halted,
+        machine.smp.control, machine.smp.dsp_addr, machine.smp.halted, (uint8_t)machine.smp.credit,
         machine.smp.timer_phase[0], machine.smp.timer_phase[1], machine.smp.timer_phase[2],
         machine.smp.timer_out[0], machine.smp.timer_out[1], machine.smp.timer_out[2],
-        machine.smp.ipl_state, machine.smp.ipl_y,
-        (uint8_t)machine.smp.ipl_boot_ticks, (uint8_t)(machine.smp.ipl_boot_ticks >> 8),
-        (uint8_t)machine.smp.ipl_addr, (uint8_t)(machine.smp.ipl_addr >> 8),
         machine.smp.ports_in[0], machine.smp.ports_in[1], machine.smp.ports_in[2], machine.smp.ports_in[3],
         machine.smp.ports_out[0], machine.smp.ports_out[1], machine.smp.ports_out[2], machine.smp.ports_out[3],
     };

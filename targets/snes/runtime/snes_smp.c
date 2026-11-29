@@ -6,17 +6,13 @@
  * 8 kHz (T0/T1) and 64 kHz (T2), their readable outputs ($FD-$FF)
  * increment at source/target while the run bit of $F1 stands.
  *
- * The boot's IPL ROM is simulated by a state machine over the CPU's
- * $2140-$2143 writes — no ROM bytes: the $AA/$BB handshake starts an
- * upload whose bytes land in A-RAM and echo back on port 0, and a port-0
- * zero after fresh $2142/3 starts the game at that address (a block
- * whose first byte is $00 would jump instead).  A program that jumps back
- * into the IPL region while $F1 maps it re-enters that state machine.
+ * The boot IPL is simulated one SPC instruction at a time without a
+ * firmware image. CPU writes only update input latches; the IPL polls
+ * those latches, acknowledges bytes, and writes them to A-RAM itself.
  *
  * Not modelled: the TEST register ($F0) and the SPC700's own cycle-level
  * bus interleaving. */
 #include "snes.h"
-#include <string.h>
 #define PSW_N 0x80
 #define PSW_V 0x40
 #define PSW_P 0x20
@@ -58,7 +54,7 @@ static uint8_t smp_read(uint16_t at) {
         }
         break;
     default:
-        /* the IPL ROM's region while $F1 maps it: simulated, no bytes */
+        /* The IPL is simulated for execution. Its mapped bytes are unavailable. */
         if (at >= 0xFFC0 && (machine.smp.control & 0x80)) return 0;
         break;
     }
@@ -494,91 +490,8 @@ commit:
 #undef SHIFT
 }
 
-#undef PSW_N
-#undef PSW_V
-#undef PSW_P
-#undef PSW_B
-#undef PSW_H
-#undef PSW_I
-#undef PSW_Z
-#undef PSW_C
-
-/* the CPU-side comm port: the simulated IPL state machine (the real 64
- * bytes are Nintendo ROM, never shipped here) lives on these writes,
- * following the boot ROM's own protocol: at reset the S-SMP answers $AA
- * on port 0 and $BB on port 1; a $CC on port 0 (sent last) takes the
- * $2142/3 word as either the next block's address (high byte nonzero) or
- * the entry point (high byte zero, execution starts); during a block the
- * SNES sends each byte on port 1 with its counter on port 0, the counter
- * equal to the IPL's means store and echo, a counter signed-ahead means
- * the block ended and the ROM waits for the next $CC. */
 void snes_smp_port_write(unsigned n, uint8_t v) {
-    snes_smp_t *s = &machine.smp;
-    s->ports_in[n] = v;
-    if (s->ipl_boot_ticks) return;
-    if (n == 2) {
-        s->ipl_addr = (uint16_t)((s->ipl_addr & 0xFF00u) | v);
-        return;
-    }
-    if (n == 3) {
-        s->ipl_addr = (uint16_t)((s->ipl_addr & 0x00FFu) | (uint16_t)v << 8);
-        return;
-    }
-    if (n == 0) {
-        if (s->ipl_state == 2) { /* inside a block: counter semantics */
-            if (v == s->ipl_y) {
-                if (s->ipl_fresh1) { /* the byte arrived first: commit it */
-                    s->ipl_fresh1 = 0;
-                    s->ram[(uint16_t)(s->ipl_addr + s->ipl_y)] = s->ports_in[1];
-                    smp_write(0xF4, s->ipl_y);
-                    if (++s->ipl_y == 0) /* the counter wrapped: next page */
-                        s->ipl_addr = (uint16_t)(s->ipl_addr + 0x100u);
-                } else {
-                    s->ipl_pending = 1; /* the byte follows on port 1 */
-                }
-            } else if ((int8_t)(v - s->ipl_y) > 0) { /* the block's terminate */
-                smp_write(0xF4, v);
-                smp_write(0xF5, 0xBB);
-                s->ipl_pending = 0;
-                s->ipl_fresh1 = 0; /* the command's port-1 byte is not data */
-                if (s->ports_in[1] == 0) { /* port 1 clear: jump to $2142/3 */
-                    s->pc = s->ipl_addr;
-                    s->halted = 0;
-                    s->ipl_state = 3;
-                } else { /* the next block starts at the $2142/3 word,
-                          * its counter back at zero */
-                    s->ipl_y = 0;
-                }
-            }
-            return;
-        }
-        if (v == 0xCC && s->ipl_state != 3) { /* the transfer or go command */
-            smp_write(0xF4, 0xCC);
-            smp_write(0xF5, 0xBB);
-            s->ipl_pending = 0;
-            s->ipl_fresh1 = 0; /* the command's own port-1 byte is not data */
-            if (s->ports_in[1] != 0) { /* port 1 nonzero: block upload at $2142/3 */
-                s->ipl_state = 2;
-                s->ipl_y = 0;
-            } else { /* entry point: the uploaded program takes over */
-                s->pc = s->ipl_addr;
-                s->halted = 0;
-                s->ipl_state = 3;
-            }
-        }
-        return;
-    }
-    if (n == 1 && s->ipl_state == 2 && (s->ipl_pending || s->ports_in[0] == s->ipl_y)) {
-        /* the byte arrives with its counter already on port 0 */
-        s->ipl_pending = 0;
-        s->ipl_fresh1 = 0;
-        s->ram[(uint16_t)(s->ipl_addr + s->ipl_y)] = v;
-        smp_write(0xF4, s->ipl_y);
-        if (++s->ipl_y == 0)
-            s->ipl_addr = (uint16_t)(s->ipl_addr + 0x100u);
-    } else if (n == 1) {
-        s->ipl_fresh1 = 1; /* the byte precedes its counter */
-    }
+    machine.smp.ports_in[n] = v;
 }
 
 /* the timers tick at 8 kHz (T0/T1) and 64 kHz (T2); the outputs count at
@@ -602,43 +515,99 @@ static void smp_tick64k(void) {
     }
 }
 
-/* Three setup instructions, 239 clear-loop iterations (last branch
- * untaken), then two five-cycle stores to the communication ports. */
-enum {
-    IPL_AA_BEFORE_READY = 5,
-    IPL_BOOT_TICKS = 6 + 239 * 10 - 2 + 2 * IPL_AA_BEFORE_READY,
-};
-
 void snes_smp_ipl_start(void) {
-    snes_smp_t *s = &machine.smp;
-    s->pc = 0xFFC0;
-    s->ipl_boot_ticks = IPL_BOOT_TICKS;
-    s->ipl_state = s->ipl_pending = s->ipl_fresh1 = 0;
+    machine.smp.pc = 0xFFC0;
 }
 
-static void smp_ipl_tick(unsigned ticks) {
-    snes_smp_t *s = &machine.smp;
-    unsigned remaining = s->ipl_boot_ticks;
-    if (remaining > IPL_AA_BEFORE_READY && remaining <= ticks + IPL_AA_BEFORE_READY) {
-        memset(s->ram + 1, 0, 0xEF); /* the ROM clears $EF through $01 */
-        s->sp = 0xEF;
-        s->psw = 0x02 /* Z */;
-        s->a = s->x = 0;
-        smp_write(0xF4, 0xAA);
-    }
-    s->ipl_boot_ticks = remaining > ticks ? remaining - ticks : 0;
-    if (!s->ipl_boot_ticks) {
-        smp_write(0xF5, 0xBB);
-        s->pc = 0xFFCF;
-        snes_smp_port_write(2, s->ports_in[2]);
-        snes_smp_port_write(3, s->ports_in[3]);
-        snes_smp_port_write(0, s->ports_in[0]);
-    }
+static int smp_in_ipl(const snes_smp_t *s) {
+    return s->pc >= 0xFFC0 && (s->control & 0x80);
 }
 
-/* advance by `cpu_cycles` of the 65816's clock: the SPC700 runs an uploaded
- * program unless SLEEP/STOP holds it, the timers tick either way, and the DSP renders
- * one stereo sample per 32 SPC cycles (1024000/32000) */
+/* Execute the IPL's clear loop, command parser and byte receiver. The
+ * architectural PC selects which operation comes next so checkpoints also
+ * preserve partially processed bytes, including the echo before the store. */
+static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
+    unsigned cycles;
+    uint16_t next;
+    switch (s->pc) {
+    case 0xFFC0: cycles = 2; next = 0xFFC2; break;
+    case 0xFFC2: cycles = 2; next = 0xFFC3; break;
+    case 0xFFC3: cycles = 2; next = 0xFFC5; break;
+    case 0xFFC5: cycles = 4; next = 0xFFC6; break;
+    case 0xFFC6: cycles = 2; next = 0xFFC7; break;
+    case 0xFFC7: next = (s->psw & PSW_Z) ? 0xFFC9 : 0xFFC5; cycles = next == 0xFFC5 ? 4 : 2; break;
+    case 0xFFC9: cycles = 5; next = 0xFFCC; break;
+    case 0xFFCC: cycles = 5; next = 0xFFCF; break;
+    case 0xFFCF: cycles = 5; next = 0xFFD2; break;
+    case 0xFFD2: next = (s->psw & PSW_Z) ? 0xFFD4 : 0xFFCF; cycles = next == 0xFFCF ? 4 : 2; break;
+    case 0xFFD4: cycles = 4; next = 0xFFEF; break;
+    case 0xFFD6: cycles = 3; next = 0xFFD8; break;
+    case 0xFFD8: next = (s->psw & PSW_Z) ? 0xFFDA : 0xFFD6; cycles = next == 0xFFD6 ? 4 : 2; break;
+    case 0xFFDA: cycles = 3; next = 0xFFDC; break;
+    case 0xFFDC: next = (s->psw & PSW_Z) ? 0xFFDE : 0xFFE9; cycles = next == 0xFFE9 ? 4 : 2; break;
+    case 0xFFDE: cycles = 3; next = 0xFFE0; break;
+    case 0xFFE0: cycles = 4; next = 0xFFE2; break;
+    case 0xFFE2: cycles = 7; next = 0xFFE4; break;
+    case 0xFFE4: cycles = 2; next = 0xFFE5; break;
+    case 0xFFE5: next = (s->psw & PSW_Z) ? 0xFFE7 : 0xFFDA; cycles = next == 0xFFDA ? 4 : 2; break;
+    case 0xFFE7: cycles = 4; next = 0xFFE9; break;
+    case 0xFFE9: next = (s->psw & PSW_N) ? 0xFFEB : 0xFFDA; cycles = next == 0xFFDA ? 4 : 2; break;
+    case 0xFFEB: cycles = 3; next = 0xFFED; break;
+    case 0xFFED: next = (s->psw & PSW_N) ? 0xFFEF : 0xFFDA; cycles = next == 0xFFDA ? 4 : 2; break;
+    case 0xFFEF: cycles = 5; next = 0xFFF1; break;
+    case 0xFFF1: cycles = 5; next = 0xFFF3; break;
+    case 0xFFF3: cycles = 5; next = 0xFFF5; break;
+    case 0xFFF5: cycles = 4; next = 0xFFF7; break;
+    case 0xFFF7: cycles = 2; next = 0xFFF8; break;
+    case 0xFFF8: cycles = 2; next = 0xFFF9; break;
+    case 0xFFF9: next = (s->psw & PSW_Z) ? 0xFFFB : 0xFFD6; cycles = next == 0xFFD6 ? 4 : 2; break;
+    case 0xFFFB: cycles = 6; next = 0; break;
+    default:      cycles = 2; next = 0xFFC0; break;
+    }
+    if (credit < (int)cycles) return 0;
+
+    const uint16_t page = (s->psw & PSW_P) ? 0x100u : 0;
+    switch (s->pc) {
+    case 0xFFC0: s->x = 0xEF; nz(s->x, &s->psw); break;
+    case 0xFFC2: s->sp = s->x; break;
+    case 0xFFC3: s->a = 0; nz(s->a, &s->psw); break;
+    case 0xFFC5: smp_write(page + s->x, s->a); break;
+    case 0xFFC6: --s->x; nz(s->x, &s->psw); break;
+    case 0xFFC9: smp_write(page + 0xF4, 0xAA); break;
+    case 0xFFCC: smp_write(page + 0xF5, 0xBB); break;
+    case 0xFFCF: cmpv(smp_read(page + 0xF4), 0xCC, &s->psw); break;
+    case 0xFFD6: s->y = smp_read(page + 0xF4); nz(s->y, &s->psw); break;
+    case 0xFFDA: case 0xFFEB: cmpv(s->y, smp_read(page + 0xF4), &s->psw); break;
+    case 0xFFDE: s->a = smp_read(page + 0xF5); nz(s->a, &s->psw); break;
+    case 0xFFE0: smp_write(page + 0xF4, s->y); break;
+    case 0xFFE2: {
+        const uint16_t addr = smp_read(page) | (uint16_t)smp_read(page + 1) << 8;
+        smp_write((uint16_t)(addr + s->y), s->a);
+        break;
+    }
+    case 0xFFE4: ++s->y; nz(s->y, &s->psw); break;
+    case 0xFFE7: {
+        const uint8_t high = smp_read(page + 1) + 1;
+        smp_write(page + 1, high);
+        nz(high, &s->psw);
+        break;
+    }
+    case 0xFFEF: s->a = smp_read(page + 0xF6); s->y = smp_read(page + 0xF7);
+                 nz16(s->a | (uint16_t)s->y << 8, &s->psw); break;
+    case 0xFFF1: smp_write(page, s->a); smp_write(page + 1, s->y); break;
+    case 0xFFF3: s->a = smp_read(page + 0xF4); s->y = smp_read(page + 0xF5);
+                 nz16(s->a | (uint16_t)s->y << 8, &s->psw); break;
+    case 0xFFF5: smp_write(page + 0xF4, s->a); break;
+    case 0xFFF7: s->a = s->y; nz(s->a, &s->psw); break;
+    case 0xFFF8: s->x = s->a; nz(s->x, &s->psw); break;
+    case 0xFFFB: next = smp_read(s->x) | (uint16_t)smp_read(s->x + 1) << 8; break;
+    }
+    s->pc = next;
+    return cycles;
+}
+
+/* Advance the SPC700, including IPL execution, in S-CPU clock units.
+ * The timers and DSP also keep running during SLEEP/STOP. */
 void snes_apu_run(uint32_t cpu_cycles) {
     snes_smp_t *s = &machine.smp;
     s->acc += (uint64_t)cpu_cycles * 1024000ULL;
@@ -655,23 +624,20 @@ void snes_apu_run(uint32_t cpu_cycles) {
         while (s->tick8k >= 128) { s->tick8k -= 128; smp_tick8k(); }
         s->dsp_acc += chunk;
         while (s->dsp_acc >= 32) { s->dsp_acc -= 32; snes_dsp_sample(); }
-        if (s->ipl_boot_ticks) {
-            smp_ipl_tick((unsigned)chunk);
-            continue;
-        }
-        /* an instruction runs once the slices cover all of it: its port
-         * accesses are its last cycles, so the S-CPU must not see them
-         * early.  Started early, the echo of a byte reached the S-CPU an
-         * instruction ahead of the read that follows it, and a driver
-         * echoing then reading read the next byte. */
+        /* Commit each instruction once its cycle budget is available. */
         int credit = s->credit + (int)chunk;
-        while (s->ipl_state == 3 && !s->halted && credit >= smp_cycles[s->ram[s->pc]]) {
-            credit -= (int)smp_step();
-            if (s->pc >= 0xFFC0 && (s->control & 0x80)) snes_smp_ipl_start();
+        while (!s->halted && credit > 0) {
+            if (smp_in_ipl(s)) {
+                const unsigned cycles = smp_ipl_step(s, credit);
+                if (!cycles) break;
+                credit -= (int)cycles;
+            } else {
+                if (credit < smp_cycles[s->ram[s->pc]]) break;
+                credit -= (int)smp_step();
+            }
         }
-        /* a taken branch's two extra cycles are paid by the next slice; an
-         * idle SMP banks nothing */
-        s->credit = s->ipl_state == 3 && !s->halted ? (int8_t)credit : 0;
+        /* A regular instruction's taken-branch penalty can carry over. */
+        s->credit = s->halted ? 0 : (int8_t)credit;
     }
 }
 

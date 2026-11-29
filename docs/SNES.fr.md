@@ -67,24 +67,21 @@ recompilateur.
   branche prise ; les timers à 8/64 kHz, un compteur 8 bits comparé à la
   cible, 0 valant 256, remis à zéro quand le bit de marche monte ; sorties
   $FD-$FF sur quatre bits, effacées à la lecture), la RAM A de 64 Kio et l'amorce IPL
-  simulée en C suivant le protocole réel de la ROM IPL (pas de ROM exécutée).
+  simulée en C avec la durée de chaque instruction SPC700 de l'amorce.
   Le DSP rend l'écho (le tampon dans la RAM A, le FIR à huit prises, le
   feedback, le EDL et les EVOL, les écritures coupées par ECEN), le bruit
   ($4E, le LFSR de $6C), la modulation de pitch (PMON) et l'interpolation
   gaussienne — les algorithmes du noyau bsnes ; l'échantillon stéréo sort
   tous les 32 cycles SPC (1024000/32000), le rythme du ring est celui
   d'une SNS et le WAV du harnais est à 32000 Hz.
-  à la remise à zéro le S-SMP répond $AA/$BB sur les ports 0/1 ; $CC sur le
-  port 0 avec le mot de destination dans $2142/3 ouvre un transfert (octet
-  haut non nul = blocs, nul = saut) ; chaque octet porte son compteur sur
-  $2140, que le S-SMP renvoie en guise d'accusé ; un compteur signé en avance
-  termine le transfert (port 1 nul = sauter à l'adresse, sinon bloc suivant,
-  compteur reparti à zéro). Le SMP n'exécute la RAM A qu'une fois ce
-  transfert terminé par le saut. Un pilote qui saute de nouveau dans la
-  fenêtre IPL ($FFC0, lue comme ROM tant que le bit 7 de $F1 est levé) y
-  retrouve le protocole : page zéro effacée, ports $AA/$BB, nouveau
-  transfert. Le S-CPU et le S-SMP se synchronisent à chaque accès aux ports
-  $2140-$217F, et à chaque tranche de trame.
+  À la remise à zéro, le S-SMP efface la plage `$01–$EF`, puis publie
+  `$AA/$BB` sur les ports 0 et 1. Le S-CPU place la destination dans
+  `$2142/3`, le type de commande sur le port 1, puis `$CC` sur le port 0.
+  Le type de commande sélectionne un transfert ou un saut à la destination.
+  Pour chaque octet, le S-SMP lit la donnée, renvoie le compteur du port 0,
+  puis écrit l'octet en ARAM. Les accès aux ports `$2140–$217F` et les
+  tranches de trame synchronisent les deux processeurs. La simulation
+  avance à la granularité de l'instruction SPC700.
   Le S-DSP rend huit voix BRR
   (filtres, bouclage, drapeaux de fin) avec ADSR ou GAIN, le pitch compteur
   et les volumes, dans un anneau que le harness et la fenêtre drainent à
