@@ -258,8 +258,8 @@ typedef struct {
     uint8_t h_irq_en, v_irq_en; /* $4200 bits 4-5 */
     uint8_t dma_frac;      /* master clocks not yet worth a CPU cycle */
     uint8_t memsel;        /* $420D bit 0: banks $80-$FF's ROM at 6 clocks */
-    uint32_t dma_stolen;   /* the bus time DMA/HDMA took this frame, paid by
-                            * the CPU slices at their next boundary */
+    uint32_t dma_stolen;   /* DMA/HDMA bus time charged to CPU slices in this frame,
+                            * including any transfer time carried from the previous frame */
     uint8_t vblank, hblank;
     uint8_t screen[224 * 256 * 3]; /* the frame as the lines displayed it */
     uint16_t joypad, joy_auto, joy_shift;

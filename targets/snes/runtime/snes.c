@@ -565,7 +565,12 @@ static void run_frame(int single_step, unsigned stop_scanline) {
         uint32_t end = line_clock(line + 1);
         int v_match = line == machine.vtime;
         switch (machine.frame_phase) {
-        case FRAME_START:
+        case FRAME_START: {
+            /* A large transfer can still occupy the bus in the next frame. */
+            const int32_t overrun = (int32_t)(machine.cpu.cycles + machine.dma_stolen -
+                                              line_clock(lines));
+            if (overrun <= 0) machine.dma_stolen = 0;
+            else if ((uint32_t)overrun < machine.dma_stolen) machine.dma_stolen = (uint32_t)overrun;
             machine.frame_start = machine.cpu.cycles;
             /* Rebase from the previous frame's video clock to the CPU origin. */
             machine.apu_at = machine.frame_start;
@@ -573,12 +578,12 @@ static void run_frame(int single_step, unsigned stop_scanline) {
             machine.scanline = 0;
             machine.vblank_line = 225;
             machine.vblank = machine.hblank = machine.cpu.vblank_flag = 0;
-            machine.dma_stolen = 0;
             memset(machine.hdma_run, 0, sizeof machine.hdma_run);
             memset(machine.hdma_done, 0, sizeof machine.hdma_done);
             snes_ppu_frame_start();
             machine.frame_phase = LINE_START;
             break;
+        }
         case LINE_START:
             machine.vline = (uint16_t)line;
             if (!machine.vblank) machine.vblank_line = (machine.ppu_regs[0x33] & 4) ? 240 : 225;

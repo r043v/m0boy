@@ -65,6 +65,29 @@ static void dma_audio_clock_test(void) {
     CHECK(machine.dsp.ring_w == samples && machine.smp.acc == remainder);
 }
 
+static void dma_frame_carry_test(void) {
+    static uint8_t dma_rom[0x8000];
+    static const uint8_t program[] = {0xa9, 1, 0x8d, 0x0b, 0x42, 0x80, 0xfe}; /* Trigger DMA and loop */
+    memcpy(dma_rom, program, sizeof program);
+    dma_rom[0x7ffd] = 0x80;
+    snes_init(dma_rom, sizeof dma_rom, 0, 0, 0, 0, 0);
+    snes_bus_write(0x4300, 8);    /* fixed source */
+    snes_bus_write(0x4301, 0x22); /* CGDATA */
+    /* A zero count transfers 64 KiB and takes about 384 scanlines. */
+    snes_bus_write(0x4305, 0);
+    snes_bus_write(0x4306, 0);
+    snes_frame();
+    const uint32_t blocked_at = machine.cpu.cycles;
+    do {
+        snes_step_to_scanline(100);
+    } while (machine.scanline != 100);
+    CHECK(machine.frames == 2 && machine.cpu.cycles == blocked_at);
+    do {
+        snes_step_to_scanline(200);
+    } while (machine.scanline != 200);
+    CHECK(machine.frames == 2 && machine.cpu.cycles > blocked_at);
+}
+
 static void warm_reset_test(void) {
     snes_init(rom, sizeof rom, 0, 8192, 0, 0, 0);
     machine.smp.ipl_state = 3;
@@ -1377,6 +1400,7 @@ int main(void) {
     CHECK(snes_bus_read(0x428000) == 0x42 && snes_bus_read(0xc08000) == 0x42);
     hdma_test();
     dma_audio_clock_test();
+    dma_frame_carry_test();
     speed_test();
     muldiv_test();
     irq_test();
