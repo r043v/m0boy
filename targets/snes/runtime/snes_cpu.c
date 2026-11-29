@@ -46,9 +46,10 @@ static inline void timed_write(snes_cpu_t *c, uint32_t at, uint8_t v) {
 }
 #define rd(at) timed_read(cpu, (uint32_t)(at))
 #define wr(at, v) timed_write(cpu, (uint32_t)(at), (v))
-static inline uint8_t fetch8(uint32_t at) {
+static inline uint8_t fetch8(uint32_t at, int opcode) {
+    (void)opcode;
     if (machine.sa1.active) { SNES_SA1_MARK_FETCH(); }
-    else { SNES_ACCESS(SNES_ROM_FETCH); }
+    else { SNES_ACCESS(opcode ? SNES_ROM_OPCODE : SNES_ROM_FETCH); }
     return snes_bus_read(at);
 }
 /* an instruction's bytes: a nibble pattern's length, the immediates' by M
@@ -71,13 +72,17 @@ static inline unsigned fetch_length(unsigned op, unsigned m8, unsigned x8) {
     }
 }
 
+unsigned snes_instruction_length(uint8_t op, uint8_t p) {
+    return fetch_length(op, p & SNES_P_M, p & SNES_P_X);
+}
+
 #define MF (p_ & SNES_P_M)
 #define XF (p_ & SNES_P_X)
 #define DPPEN ((d_ & 0xFF) ? 1 : 0)
 
 /* the instruction's bytes at k_:pc_ (the operands are always literal
  * offsets: 1, 2, 3) */
-#define OP8(i) fetch8((uint32_t)k_ << 16 | (uint16_t)(pc_ + (i)))
+#define OP8(i) fetch8((uint32_t)k_ << 16 | (uint16_t)(pc_ + (i)), (i) == 0)
 #define OP16(i) (unsigned)(OP8(i) | OP8((i) + 1) << 8)
 #define OP24(i) ((uint32_t)OP8(i) | (uint32_t)OP8((i) + 1) << 8 | (uint32_t)OP8((i) + 2) << 16)
 
@@ -531,8 +536,8 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x06: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
             if (MF) { const uint8_t r_ = ASL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = ASL16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x16: { const uint32_t e_ = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
-            if (MF) { const uint8_t r_ = ASL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
+        case 0x16: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+            if (MF) { const uint8_t r_ = ASL8(rd(addr)); wr(addr, r_); set_zn8(r_); }
             else { const uint16_t r_ = ASL16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
         case 0x0E: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
             if (MF) { const uint8_t r_ = ASL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
@@ -543,8 +548,8 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x46: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
             if (MF) { const uint8_t r_ = LSR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = LSR16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x56: { const uint32_t e_ = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
-            if (MF) { const uint8_t r_ = LSR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
+        case 0x56: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+            if (MF) { const uint8_t r_ = LSR8(rd(addr)); wr(addr, r_); set_zn8(r_); }
             else { const uint16_t r_ = LSR16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
         case 0x4E: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
             if (MF) { const uint8_t r_ = LSR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
@@ -555,8 +560,8 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x26: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
             if (MF) { const uint8_t r_ = ROL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = ROL16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x36: { const uint32_t e_ = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
-            if (MF) { const uint8_t r_ = ROL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
+        case 0x36: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+            if (MF) { const uint8_t r_ = ROL8(rd(addr)); wr(addr, r_); set_zn8(r_); }
             else { const uint16_t r_ = ROL16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
         case 0x2E: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
             if (MF) { const uint8_t r_ = ROL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
@@ -567,8 +572,8 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x66: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
             if (MF) { const uint8_t r_ = ROR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = ROR16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x76: { const uint32_t e_ = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
-            if (MF) { const uint8_t r_ = ROR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
+        case 0x76: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+            if (MF) { const uint8_t r_ = ROR8(rd(addr)); wr(addr, r_); set_zn8(r_); }
             else { const uint16_t r_ = ROR16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
         case 0x6E: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
             if (MF) { const uint8_t r_ = ROR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
@@ -579,8 +584,8 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0xE6: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) + 1); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) + 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0xF6: { const uint32_t e_ = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
-            if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) + 1); wr(e_, r_); set_zn8(r_); }
+        case 0xF6: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+            if (MF) { const uint8_t r_ = (uint8_t)(rd(addr) + 1); wr(addr, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) + 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
         case 0xEE: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) + 1); wr(e_, r_); set_zn8(r_); }
@@ -591,8 +596,8 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0xC6: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) - 1); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) - 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0xD6: { const uint32_t e_ = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
-            if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) - 1); wr(e_, r_); set_zn8(r_); }
+        case 0xD6: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+            if (MF) { const uint8_t r_ = (uint8_t)(rd(addr) - 1); wr(addr, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) - 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
         case 0xCE: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) - 1); wr(e_, r_); set_zn8(r_); }
@@ -763,7 +768,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x54: case 0x44: { /* MVN, MVP */
             const uint8_t db_ = OP8(1), sb_ = OP8(2);
             const uint16_t cnt_ = a_; const uint32_t bytes_ = (uint32_t)cnt_ + 1;
-            const int back = OP8(0) == 0x44;
+            const int back = fetch8((uint32_t)k_ << 16 | pc_, 0) == 0x44;
             if (!cpu->vec_custom) /* every byte moved fetches the instruction again */
                 cpu->slow += snes_speed_extra((uint32_t)k_ << 16 | pc_) * 3u * (bytes_ - 1u);
             for (uint32_t i_ = 0; i_ < bytes_; i_++) {

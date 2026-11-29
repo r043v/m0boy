@@ -9,6 +9,53 @@
 static uint8_t rom[0x10000];
 static uint8_t image[256 * 224 * 3];
 
+static void frame_step_test(void) {
+    static const uint8_t program[] = {
+        0xa9, 0x81,        /* LDA #$81 */
+        0x8d, 0x00, 0x42,  /* STA $4200: enable NMI and joypad auto-read */
+        0xe6, 0x00,        /* INC $00 */
+        0x80, 0xfc,        /* BRA back to INC */
+        0x40               /* RTI */
+    };
+    static snes_t initial, expected;
+    static uint8_t frame_rom[0x8000];
+    memcpy(frame_rom, program, sizeof program);
+    frame_rom[0x7ffa] = 9;
+    frame_rom[0x7ffb] = frame_rom[0x7ffd] = 0x80;
+    snes_init(frame_rom, sizeof frame_rom, 0, 0, 0, 0, 0);
+    snes_set_joypad(0x8000);
+    initial = machine;
+    snes_frame();
+    expected = machine;
+    machine = initial;
+    unsigned steps = 0;
+    do {
+        snes_step();
+        CHECK(++steps < 100000);
+    } while (machine.frame_phase);
+    CHECK(steps > 1 && machine.frames == 1 && machine.joy_auto == 0x8000);
+    CHECK(machine.cpu.pc == expected.cpu.pc && machine.cpu.cycles == expected.cpu.cycles);
+    CHECK(machine.cpu.s == expected.cpu.s && machine.cpu.p == expected.cpu.p);
+    CHECK(!memcmp(machine.wram, expected.wram, sizeof machine.wram));
+    CHECK(!memcmp(machine.screen, expected.screen, sizeof machine.screen));
+}
+
+static void warm_reset_test(void) {
+    snes_init(rom, sizeof rom, 0, 8192, 0, 0, 0);
+    machine.smp.ipl_state = 3;
+    machine.smp.ipl_addr = 0x1234;
+    machine.smp.ports_in[1] = 1;
+    machine.smp.credit = 17;
+    machine.sram[42] = 0xa5;
+    snes_reset();
+    CHECK(machine.smp.ipl_state == 0 && machine.smp.ipl_addr == 0 && machine.smp.credit == 0);
+    CHECK(machine.smp.ports_in[1] == 0 && machine.sram[42] == 0xa5);
+    CHECK(snes_bus_read(0x2140) == 0xaa && snes_bus_read(0x2141) == 0xbb);
+    snes_bus_write(0x2141, 1);
+    snes_bus_write(0x2140, 0xcc);
+    CHECK(snes_bus_read(0x2140) == 0xcc && machine.smp.ipl_state == 2);
+}
+
 /* the screen's first row is the PPU's line 1: a vertical scroll of -1 puts
  * a background's line 0 there */
 static void scroll_up(unsigned bg) {
@@ -414,6 +461,7 @@ static void apu_test(void) {
     machine.smp.ram[0x409] = 0x03; /* the next block: end + loop */
     for (unsigned i = 0x40a; i <= 0x411; i++)
         machine.smp.ram[i] = 0x77; /* the loop block sounds the same */
+    machine.dsp.regs[0x6c] = 0x00; /* Leave reset, unmute and enable echo writes. */
     machine.dsp.regs[0x5d] = 0x03; /* DIR */
     machine.dsp.regs[0x02] = 0x00; machine.dsp.regs[0x03] = 0x10; /* pitch 1.0 */
     machine.dsp.regs[0x00] = machine.dsp.regs[0x01] = 0x7f;       /* volumes */
@@ -1354,6 +1402,8 @@ int main(void) {
     fx_test();
     sa1_test();
     sa1_coverage_test();
+    frame_step_test();
+    warm_reset_test();
     return 0;
 }
 

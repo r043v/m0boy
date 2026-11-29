@@ -103,6 +103,7 @@ static uint8_t io_read_raw(uint16_t at) {
     case 0x4217: return (uint8_t)(machine.rd_mpy >> 8);
     case 0x2180: { /* the WRAM port */
         const uint8_t v = machine.wram[c->wram_addr & 0x1FFFF];
+        SNES_SINK(wram, 0x7e0000u | c->wram_addr, v, 0);
         c->wram_addr = (c->wram_addr + 1) & 0x1FFFF;
         return v;
     }
@@ -178,6 +179,7 @@ static void io_write(uint16_t at, uint8_t v) {
         break;
     case 0x2180:
         machine.wram[c->wram_addr & 0x1FFFF] = v;
+        SNES_SINK(wram, 0x7e0000u | c->wram_addr, v, 1);
         c->wram_addr = (c->wram_addr + 1) & 0x1FFFF;
         break;
     case 0x2181: c->wram_addr = (c->wram_addr & 0x1FF00) | v; break;
@@ -262,6 +264,29 @@ static void trace_sa1(uint32_t at, uint8_t v, int write) {
 }
 #endif
 
+int32_t snes_rom_index(uint32_t at) {
+    snes_cpu_t *c = &machine.cpu;
+    unsigned bank = at >> 16, off = at & 0xffff;
+    int full = (bank >= 0x40 && bank <= 0x7d) || bank >= 0xc0;
+    if (bank == 0x7e || bank == 0x7f || (!full && off < 0x8000) ||
+        (machine.sa1_attached && snes_sa1_window(c, at)) ||
+        fx_ram_window(c, at) || dsp1_window(c, at) ||
+        (machine.sram_bytes && sram_bank_window(c, at))) return -1;
+    uint32_t index = machine.fx_attached && bank >= 0x40 && bank <= 0x5f ?
+                     (bank - 0x40) * 0x10000u + off : rom_offset(c, at);
+    if (full && (c->hirom || c->exhirom) && c->rom_bytes) index %= c->rom_bytes;
+    return index < c->rom_bytes ? (int32_t)index : -1;
+}
+
+uint8_t snes_peek(uint32_t at) {
+    int32_t index = snes_rom_index(at);
+    if (index >= 0) return machine.cpu.rom[index];
+    unsigned bank = at >> 16, off = at & 0xffff;
+    if (bank == 0x7e || bank == 0x7f) return machine.wram[at & 0x1ffff];
+    if (!(bank & 0x40) && off < 0x2000) return machine.wram[off];
+    return machine.cpu.mdr;
+}
+
 uint8_t snes_bus_read(uint32_t at) {
 #ifdef SNES_TRACE
     const unsigned kind = snes_access_kind; /* consumed by every read */
@@ -276,8 +301,10 @@ uint8_t snes_bus_read(uint32_t at) {
     uint8_t v;
     if (bank == 0x7E || bank == 0x7F) { /* the whole 128 KiB */
         v = machine.wram[at & 0x1FFFF];
+        SNES_SINK(wram, at, v, 0);
     } else if (off < 0x2000 && (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) {
         v = machine.wram[at & 0x1FFF]; /* the WRAM mirror */
+        SNES_SINK(wram, at, v, 0);
     } else if (machine.sa1_attached && snes_sa1_window(c, at)) {
         snes_sa1_run(c->cycles); /* the register access syncs the SA-1 */
         v = snes_sa1_cpu_read(at);
@@ -344,8 +371,10 @@ void snes_bus_write(uint32_t at, uint8_t v) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     if (bank == 0x7E || bank == 0x7F) {
         machine.wram[at & 0x1FFFF] = v;
+        SNES_SINK(wram, at, v, 1);
     } else if (off < 0x2000 && (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) {
         machine.wram[at & 0x1FFF] = v;
+        SNES_SINK(wram, at, v, 1);
     } else if (machine.sa1_attached && snes_sa1_window(c, at)) {
         snes_sa1_run(c->cycles);
         snes_sa1_cpu_write(at, v);
@@ -411,6 +440,7 @@ void snes_set_joypad2(uint16_t buttons) {
 void snes_reset(void) {
     snes_cpu_t *c = &machine.cpu;
     machine.frames = 0;
+    machine.frame_phase = 0;
     __asm__ volatile("" : : "r"(&snes_input_probe));
     c->a = c->x = c->y = 0;
     c->s = 0x01FF;
@@ -441,12 +471,16 @@ void snes_reset(void) {
     machine.joy2_count = 0;
     /* the S-SMP waits for the boot handshake, the DSP silent; the IPL's
      * ready signature answers $AA/$BB on ports 0/1 */
-    memset(&machine.smp, 0, offsetof(snes_smp_t, ram) + sizeof machine.smp.ram);
+    memset(&machine.smp, 0, sizeof machine.smp);
     machine.smp.sp = 0xEF;
     machine.smp.control = 0x80; /* the IPL ROM is mapped out of reset */
     machine.smp.psw = 0x02;
     machine.smp.ports_out[0] = 0xAA;
     machine.smp.ports_out[1] = 0xBB;
+    machine.dsp.regs[0x6c] = 0xe0; /* mute and disable echo writes until the SPC configures the DSP */
+    machine.dsp.echo_hist_pos = 0;
+    machine.dsp.echo_offset = 0;
+    machine.dsp.noise_count = 0;
     machine.dsp.noise_lfsr = 0x4000; /* the noise generator's seed */
     snes_fx_reset();
     snes_sa1_reset();
@@ -501,90 +535,123 @@ static void irq_fire(void) {
  * is exact, the slice where a mid-slice transfer lands is not); the S-SMP
  * and the S-DSP keep their line's full time — they run in parallel on
  * hardware. */
-void snes_frame(void) {
-    const uint32_t start = machine.cpu.cycles;
-    machine.frames++;
-    machine.vblank = 0;
-    machine.hblank = 0;
-    machine.dma_stolen = 0;
-    machine.cpu.vblank_flag = 0;
-    memset(machine.hdma_run, 0, sizeof machine.hdma_run);
-    memset(machine.hdma_done, 0, sizeof machine.hdma_done);
-    snes_ppu_frame_start();
-    unsigned vblank_line = 225;
+enum { FRAME_START, LINE_START, NMI_DELAY, VISIBLE_START, H_COMPARE, VISIBLE, HBLANK };
+
+static void sync_coprocessors(void) {
+    snes_apu_sync();
+    snes_fx_run(machine.cpu.cycles);
+    if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles);
+}
+
+/* Each phase is part of the snapshot so exploration can stop between CPU instructions. */
+static void run_frame(int single_step) {
     const unsigned lines = machine.pal ? 312 : 262;
-    const uint32_t frame_cycles = machine.pal ? SNES_PAL_FRAME_CYCLES : SNES_FRAME_CYCLES;
-    for (unsigned line = 0; line < lines; line++) {
-        machine.vline = (uint16_t)line;
-        if (!machine.vblank) vblank_line = (machine.ppu_regs[0x33] & 4) ? 240 : 225;
-        if (line == vblank_line) {
-            snes_ppu_vblank();
-            machine.vblank = 1;
-            machine.cpu.vblank_flag = 1;
-            if (machine.joy_auto_enable && !machine.joy_strobe) {
-                machine.joy_auto = machine.joypad;
-                machine.joy_shift = 0;
-                machine.joy_count = 16;
-                machine.joy_busy = 1;
-                if (machine.joy2_present) {
-                    machine.joy2_auto = machine.joypad2;
-                    machine.joy2_shift = 0;
-                    machine.joy2_count = 16;
+    const uint32_t cycles = machine.pal ? SNES_PAL_FRAME_CYCLES : SNES_FRAME_CYCLES;
+    int ran = 0;
+    for (;;) {
+        unsigned line = machine.scanline;
+        uint32_t start = machine.frame_start + (uint32_t)((uint64_t)line * cycles / lines);
+        uint32_t end = machine.frame_start + (uint32_t)((uint64_t)(line + 1) * cycles / lines);
+        int v_match = line == machine.vtime;
+        switch (machine.frame_phase) {
+        case FRAME_START:
+            machine.frame_start = machine.cpu.cycles;
+            ++machine.frames;
+            machine.scanline = 0;
+            machine.vblank_line = 225;
+            machine.vblank = machine.hblank = machine.cpu.vblank_flag = 0;
+            machine.dma_stolen = 0;
+            memset(machine.hdma_run, 0, sizeof machine.hdma_run);
+            memset(machine.hdma_done, 0, sizeof machine.hdma_done);
+            snes_ppu_frame_start();
+            machine.frame_phase = LINE_START;
+            break;
+        case LINE_START:
+            machine.vline = (uint16_t)line;
+            if (!machine.vblank) machine.vblank_line = (machine.ppu_regs[0x33] & 4) ? 240 : 225;
+            machine.frame_phase = VISIBLE_START;
+            if (line == machine.vblank_line) {
+                snes_ppu_vblank();
+                machine.vblank = machine.cpu.vblank_flag = 1;
+                if (machine.joy_auto_enable && !machine.joy_strobe) {
+                    machine.joy_auto = machine.joypad;
+                    machine.joy_shift = 0;
+                    machine.joy_count = 16;
+                    machine.joy_busy = 1;
+                    if (machine.joy2_present) {
+                        machine.joy2_auto = machine.joypad2;
+                        machine.joy2_shift = 0;
+                        machine.joy2_count = 16;
+                    }
+                }
+                if (machine.cpu.nmi_enable) {
+                    machine.slice_end = machine.cpu.cycles + 1u + (machine.frames & 7u);
+                    machine.frame_phase = NMI_DELAY;
                 }
             }
-        }
-        if (line == vblank_line && machine.cpu.nmi_enable) {
-            /* the NMI trails the flag: the instruction under way still
-             * completes, and a poll of $4210 in it reads the flag before
-             * the handler does (Illusion of Gaia waits that way).  Slices
-             * end between instructions here, so the lag walks over one to
-             * eight cycles with the frame count, standing in for the
-             * hardware's drifting phase: a poll loop cannot stay locked
-             * out of it */
-            snes_run(&machine.cpu, machine.cpu.cycles + 1u + (machine.frames & 7u));
-            if (machine.cpu.nmi_enable) machine.cpu.nmi_pending = 1;
-        }
-        if (line == vblank_line + 3) machine.joy_busy = 0;
-        machine.hblank = 0; /* the visible part of every line: HBlank is over */
-        machine.cpu.slow += 40u; /* the WRAM refresh holds the CPU */
-        const int v_match = line == machine.vtime;
-        machine.cpu.irq_line = machine.timeup || machine.fx_irq ||
-                               machine.sa1_cpu_irq; /* the level persists */
-        if (machine.v_irq_en && v_match && !machine.h_irq_en) irq_fire();
-        if (line && line < vblank_line) {
-            const unsigned top = vblank_line == 240 ? 8 : 1;
-            if (line >= top && line < top + 224)
+            break;
+        case VISIBLE_START: {
+            if (line == (unsigned)machine.vblank_line + 3) machine.joy_busy = 0;
+            machine.hblank = 0;
+            machine.cpu.slow += 40u;
+            machine.cpu.irq_line = machine.timeup || machine.fx_irq || machine.sa1_cpu_irq;
+            if (machine.v_irq_en && v_match && !machine.h_irq_en) irq_fire();
+            unsigned top = machine.vblank_line == 240 ? 8 : 1;
+            if (line < machine.vblank_line && line >= top && line < top + 224)
                 snes_render_line(line - 1, machine.screen + (line - top) * 256u * 3u);
+            machine.line_start = start;
+            machine.h_match = machine.h_irq_en && (!machine.v_irq_en || v_match);
+            if (machine.h_match && machine.htime < 256) {
+                machine.slice_end = start + (uint32_t)((uint64_t)machine.htime * (end - start) / 1364) - machine.dma_stolen;
+                machine.frame_phase = H_COMPARE;
+            } else {
+                machine.slice_end = end - (end - start) / 4 - machine.dma_stolen;
+                machine.frame_phase = VISIBLE;
+            }
+            break;
         }
-        const uint32_t line_start = start + (uint32_t)(((uint64_t)line * frame_cycles) / lines);
-        const uint32_t line_cy = start + (uint32_t)(((uint64_t)(line + 1) * frame_cycles) / lines) - line_start;
-        /* three quarters of the line's cycles before the HBlank flag, as
-         * the visible part's share of the 1364 dots, rounded */
-        const uint32_t visible = line_start + line_cy - line_cy / 4;
-        machine.line_start = line_start;
-        const int h_match = machine.h_irq_en && (!machine.v_irq_en || v_match);
-        if (h_match && machine.htime < 256) {
-            /* the H compare cuts the visible part at its own dot */
-            const uint32_t h_at = line_start +
-                (uint32_t)((uint64_t)machine.htime * line_cy / 1364) -
-                machine.dma_stolen;
-            snes_run(&machine.cpu, h_at);
-            snes_apu_sync();
-            snes_fx_run(machine.cpu.cycles);
-        if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles);
-            irq_fire();
+        default:
+            if ((int32_t)(machine.slice_end - machine.cpu.cycles) > 0) {
+                if (single_step && ran) return;
+                int idle = machine.cpu.halted ||
+                    (machine.cpu.waiting && !machine.cpu.nmi_pending && !machine.cpu.irq_line);
+                snes_run(&machine.cpu, single_step && !idle ? machine.cpu.cycles + 1 : machine.slice_end);
+                ran = 1;
+                break;
+            }
+            switch (machine.frame_phase) {
+            case NMI_DELAY:
+                if (machine.cpu.nmi_enable) machine.cpu.nmi_pending = 1;
+                machine.frame_phase = VISIBLE_START;
+                break;
+            case H_COMPARE:
+                sync_coprocessors();
+                irq_fire();
+                machine.slice_end = end - (end - start) / 4 - machine.dma_stolen;
+                machine.frame_phase = VISIBLE;
+                break;
+            case VISIBLE:
+                sync_coprocessors();
+                machine.hblank = 1;
+                if (line < machine.vblank_line) snes_hdma_line();
+                if (machine.h_match && machine.htime >= 256) irq_fire();
+                machine.slice_end = end - machine.dma_stolen;
+                machine.frame_phase = HBLANK;
+                break;
+            case HBLANK:
+                sync_coprocessors();
+                if (++machine.scanline == lines) {
+                    machine.hblank = 0;
+                    machine.frame_phase = FRAME_START;
+                    return;
+                }
+                machine.frame_phase = LINE_START;
+                break;
+            }
+            break;
         }
-        snes_run(&machine.cpu, visible - machine.dma_stolen);
-        snes_apu_sync();
-        snes_fx_run(machine.cpu.cycles);
-        if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles);
-        machine.hblank = 1;
-        if (line < vblank_line) snes_hdma_line();
-        if (h_match && machine.htime >= 256) irq_fire();
-        snes_run(&machine.cpu, line_start + line_cy - machine.dma_stolen);
-        snes_apu_sync();
-        snes_fx_run(machine.cpu.cycles);
-        if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles);
     }
-    machine.hblank = 0;
 }
+
+void snes_frame(void) { run_frame(0); }
+void snes_step(void) { run_frame(1); }

@@ -221,6 +221,9 @@ typedef struct {
 /* One machine: CPU, WRAM, the cartridge's SRAM, PPU memories, the APU and
  * general DMA state. */
 typedef struct {
+    uint32_t frame_start, slice_end;
+    uint16_t scanline, vblank_line;
+    uint8_t frame_phase, h_match;
     snes_cpu_t cpu;
     uint8_t wram[131072];
     uint8_t sram[32768]; /* the cartridge's battery window $6000-$7FFF */
@@ -371,6 +374,10 @@ void snes_reset(void);
 void snes_run(snes_cpu_t *cpu, uint32_t until);
 /* one frame of emulation (the harness calls it once per frame) */
 void snes_frame(void);
+void snes_step(void);
+unsigned snes_instruction_length(uint8_t op, uint8_t p);
+int32_t snes_rom_index(uint32_t addr);
+uint8_t snes_peek(uint32_t addr);
 /* Standard controller report: BYsS UDLR AXLR 0000, pressed bits set. */
 void snes_set_joypad(uint16_t buttons);
 /* plugs a pad in the second port and sets its buttons */
@@ -405,6 +412,7 @@ static inline uint64_t snes_ctx_pack(uint8_t k, uint8_t dbr, uint16_t d, uint8_t
 /* what a ROM byte was read for */
 enum {
     SNES_ROM_DATA,  /* the S-CPU's data and vectors */
+    SNES_ROM_OPCODE, /* the first byte of an instruction */
     SNES_ROM_FETCH, /* the interpreter's instruction bytes */
     SNES_ROM_DMA,   /* general DMA and HDMA, tables included */
     SNES_ROM_GSU,   /* the SuperFX, code and data */
@@ -417,6 +425,7 @@ enum {
 typedef struct {
     void *ctx;
     void (*rom)(void *ctx, uint32_t offset, unsigned kind);
+    void (*wram)(void *ctx, uint32_t address, uint8_t value, int write);
     /* cartridge RAM: SRAM, the SuperFX's RAM or the SA-1's BW-RAM, as the
      * S-CPU's bus reaches it */
     void (*cart)(void *ctx, uint32_t offset, unsigned write);

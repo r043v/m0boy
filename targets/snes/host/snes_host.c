@@ -47,9 +47,6 @@ typedef struct {
     uint8_t dyn;
 } cov_ent;
 static cov_ent *cov;
-#ifdef SNES_LIVE_COVERAGE
-static int live;
-#endif
 static uint32_t locations; /* addresses and contexts played: the explorer's novelty */
 
 static cov_ent *cov_at(uint32_t pc) {
@@ -64,9 +61,6 @@ static cov_ent *cov_at(uint32_t pc) {
 
 /* the recompiler's profile is the S-CPU's: the SA-1 has no recompiled code */
 void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx) {
-#ifdef SNES_LIVE_COVERAGE
-    if (live) return;
-#endif
     if (cpu != &machine.cpu) return;
     cov_ent *e = cov_at(pc24 & 0xFFFFFFu);
     if (e->hits < 0xFFFFFFFFu) e->hits++;
@@ -78,9 +72,6 @@ void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx) {
     }
 }
 void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24) {
-#ifdef SNES_LIVE_COVERAGE
-    if (live) return;
-#endif
     if (cpu == &machine.cpu) cov_at(pc24 & 0xFFFFFFu)->dyn = 1;
 }
 
@@ -167,7 +158,7 @@ static uint32_t header_sram(const uint8_t *rom, uint32_t bytes, int map) {
 static m0_rom_trace_t rom_trace;
 static void trace_rom(void *ctx, uint32_t offset, unsigned kind) {
     (void)ctx;
-    m0_rom_trace_access(&rom_trace, offset, kind == SNES_ROM_FETCH);
+    m0_rom_trace_access(&rom_trace, offset, kind == SNES_ROM_OPCODE || kind == SNES_ROM_FETCH);
 }
 static void trace_cart(void *ctx, uint32_t offset, unsigned write) {
     (void)ctx;
@@ -242,39 +233,15 @@ static void explore_play(unsigned count) {
     }
 }
 
-#ifdef SNES_LIVE_COVERAGE
-int snes_live_coverage(const char *name, uint32_t rom_bytes, unsigned frame_limit,
-                       void (*advance)(uint16_t), uint16_t (*input)(void *, unsigned), void *user);
-static void live_frame(uint16_t report) {
-    snes_set_joypad(report);
-    snes_frame();
-    m0_rom_trace_frame(&rom_trace);
-    machine.dsp.ring_r = machine.dsp.ring_w;
-}
-static uint16_t scripted_pad(void *user, unsigned frame) {
-    return pad_report(pc_input_keys(user, frame));
-}
-#endif
 
 int main(int argc, char **argv) {
     const char *rom_path = 0, *input_path = 0, *input2_path = 0, *coverage = 0, *capture = 0, *wav_path = 0;
     const char *sa1_trace_path = 0;
     unsigned frames = 60;
-#ifdef SNES_LIVE_COVERAGE
-    int frames_given = 0;
-#endif
     const char *rom_trace_path = 0;
     int interp = 0, dump_ppu = 0; const char *vram_out = 0; unsigned wram_dump = 0xFFFFFFFFu;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--frames") && i + 1 < argc) {
-            frames = atoi(argv[++i]);
-#ifdef SNES_LIVE_COVERAGE
-            frames_given = 1;
-#endif
-        }
-#ifdef SNES_LIVE_COVERAGE
-        else if (!strcmp(argv[i], "--live-coverage")) live = 1;
-#endif
+        if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input_path = argv[++i];
         else if (!strcmp(argv[i], "--input2") && i + 1 < argc) input2_path = argv[++i];
         else if (!strcmp(argv[i], "--sa1-trace-out") && i + 1 < argc) sa1_trace_path = argv[++i];
@@ -289,13 +256,6 @@ int main(int argc, char **argv) {
         else if (m0xh_arg(&xh, argc, argv, &i)) { /* --explore, --random */ }
         else rom_path = argv[i];
     }
-#ifdef SNES_LIVE_COVERAGE
-    if (live && (xh.total || coverage || capture || wav_path || input2_path || dump_ppu ||
-                 vram_out || wram_dump < 0x20000u)) {
-        fprintf(stderr, "--live-coverage accepts one input log, a frame limit and trace outputs\n");
-        return 2;
-    }
-#endif
     if (xh.total && !coverage) {
         fprintf(stderr, "--explore needs --coverage: the explorer's novelty is the trace's addresses\n");
         return 2;
@@ -317,9 +277,6 @@ int main(int argc, char **argv) {
         hirom = SNES_MAP;
         sram_bytes = SNES_SRAM_BYTES;
 #else
-#ifdef SNES_LIVE_COVERAGE
-        fprintf(stderr, "usage: snes_live rom.sfc --live-coverage [--input f] [--frames n]\n");
-#endif
         fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--input2 f] [--coverage f] [--explore frames --random seed] [--rom-trace-out f] [--sa1-trace-out f] [--interp]\n");
         return 2;
 #endif
@@ -375,23 +332,6 @@ int main(int argc, char **argv) {
     if (input_path && !pc_input_load(&script, input_path, names, 12)) return 2;
     pc_input_t script2 = {0}; /* the second port's pad, plugged by --input2 */
     if (input2_path && !pc_input_load(&script2, input2_path, names, 12)) return 2;
-#ifdef SNES_LIVE_COVERAGE
-    if (live) {
-        int rc = snes_live_coverage(rom_path, rom_bytes, frames_given ? frames : 0,
-                                   live_frame, input_path ? scripted_pad : NULL, &script);
-        pc_input_free(&script);
-        pc_input_free(&script2);
-        if (sa1_trace && fclose(sa1_trace)) {
-            fprintf(stderr, "cannot write %s\n", sa1_trace_path);
-            rc = 2;
-        }
-        if (rom_trace_path && m0_rom_trace_close(&rom_trace)) {
-            fprintf(stderr, "cannot write %s\n", rom_trace_path);
-            rc = 2;
-        }
-        return rc;
-    }
-#endif
     if (xh.total) {
         const m0x_machine_t m = {0, sizeof(snes_t), snapshot_save, snapshot_load, 0};
         if (!m0xh_run(&xh, &m, explore_locations, explore_play, 0)) {
