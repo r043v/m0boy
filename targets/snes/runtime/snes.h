@@ -21,6 +21,7 @@ extern "C" {
 
 #include "m0_idle.h"
 #include <stdint.h>
+#include <stdio.h>
 
 #define SNES_P_C 0x01
 #define SNES_P_Z 0x02
@@ -89,6 +90,7 @@ typedef struct {
     uint8_t tick8k, tick64k;
     int8_t credit;      /* SPC cycles granted and not yet spent (negative: owed) */
     uint64_t acc, dsp_acc;
+    uint64_t spc_cycles; /* total SPC cycles executed (the APU trace only) */
 } snes_smp_t;
 
 /* the S-DSP: the register file the SMP sees at $F2/$F3, the eight BRR
@@ -243,6 +245,9 @@ typedef struct {
     uint32_t line_start;
     uint16_t fixed_color; /* $2132's latched fixed color, BGR555 */
     uint32_t spc_clock_hz; /* optional SPC700 clock override, zero for nominal */
+    /* general DMA runs whole channels at the $420B write like snes9x 1.43
+     * (0: paced byte by byte against the slice deadlines) */
+    uint8_t mdma_bulk;
     uint8_t pal; /* the header's destination code is a PAL region: 312 lines, $213F bit 4 */
     uint8_t obj_range_over, obj_time_over; /* the $213F flags of the last evaluated line */
     uint8_t mpy_a, div_l, div_h; /* the multiply/divide unit's operands */
@@ -459,6 +464,7 @@ extern uint8_t snes_access_kind; /* the purpose of the next bus read */
 
 /* the harness's trace hooks, for a build with -DSNES_TRACE */
 void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx);
+FILE *snes_apu_trace_file(void);
 void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24);
 
 /* the S-SMP: advance by `cpu_cycles` of the 65816's clock (the fixed

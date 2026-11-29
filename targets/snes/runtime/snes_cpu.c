@@ -357,7 +357,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         /* ---- ORA/AND/EOR/ADC/SBC/LDA/CMP, the A operand ---- */
         /* ORA */
         case 0x09: left = 2 + (MF ? 0 : 1); if (MF) WR_A8(a_ | OP8(1)); else WR_A16(a_ | OP16(1)); pc_ += MF ? 2 : 3; break;
-        case 0x05: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ | rd(A_DP(1))); else WR_A16(a_ | RDW(A_DP(1))); pc_ += 2; break;
+        case 0x05: left = 3 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ | rd(A_DP(1))); else WR_A16(a_ | RDW(A_DP(1))); pc_ += 2; break;
         case 0x15: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ | rd(A_DPX(1))); else WR_A16(a_ | RDW(A_DPX(1))); pc_ += 2; break;
         case 0x0D: left = 4 + (MF ? 0 : 1); if (MF) WR_A8(a_ | rd(A_ABS(1))); else WR_A16(a_ | RDW(A_ABS(1))); pc_ += 3; break;
         case 0x1D: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, x_);
@@ -392,7 +392,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x9F: left = 5 + (MF ? 0 : 1); if (MF) wr(A_LONGX(1), (uint8_t)a_); else WR24(A_LONGX(1), a_); pc_ += 4; break;
         /* AND */
         case 0x29: left = 2 + (MF ? 0 : 1); if (MF) WR_A8(a_ & OP8(1)); else WR_A16(a_ & OP16(1)); pc_ += MF ? 2 : 3; break;
-        case 0x25: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ & rd(A_DP(1))); else WR_A16(a_ & RDW(A_DP(1))); pc_ += 2; break;
+        case 0x25: left = 3 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ & rd(A_DP(1))); else WR_A16(a_ & RDW(A_DP(1))); pc_ += 2; break;
         case 0x35: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ & rd(A_DPX(1))); else WR_A16(a_ & RDW(A_DPX(1))); pc_ += 2; break;
         case 0x2D: left = 4 + (MF ? 0 : 1); if (MF) WR_A8(a_ & rd(A_ABS(1))); else WR_A16(a_ & RDW(A_ABS(1))); pc_ += 3; break;
         case 0x3D: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, x_);
@@ -410,7 +410,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             if (MF) WR_A8(a_ & rd(A_PTRY(w_))); else WR_A16(a_ & RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* EOR */
         case 0x49: left = 2 + (MF ? 0 : 1); if (MF) WR_A8(a_ ^ OP8(1)); else WR_A16(a_ ^ OP16(1)); pc_ += MF ? 2 : 3; break;
-        case 0x45: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ ^ rd(A_DP(1))); else WR_A16(a_ ^ RDW(A_DP(1))); pc_ += 2; break;
+        case 0x45: left = 3 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ ^ rd(A_DP(1))); else WR_A16(a_ ^ RDW(A_DP(1))); pc_ += 2; break;
         case 0x55: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(a_ ^ rd(A_DPX(1))); else WR_A16(a_ ^ RDW(A_DPX(1))); pc_ += 2; break;
         case 0x4D: left = 4 + (MF ? 0 : 1); if (MF) WR_A8(a_ ^ rd(A_ABS(1))); else WR_A16(a_ ^ RDW(A_ABS(1))); pc_ += 3; break;
         case 0x5D: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, x_);
@@ -428,7 +428,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             if (MF) WR_A8(a_ ^ rd(A_PTRY(w_))); else WR_A16(a_ ^ RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* ADC */
         case 0x69: left = 2 + (MF ? 0 : 1); if (MF) ADC8(OP8(1)); else ADC16(OP16(1)); pc_ += MF ? 2 : 3; break;
-        case 0x65: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) ADC8(rd(A_DP(1))); else ADC16(RDW(A_DP(1))); pc_ += 2; break;
+        case 0x65: left = 3 + (MF ? 0 : 1) + DPPEN; if (MF) ADC8(rd(A_DP(1))); else ADC16(RDW(A_DP(1))); pc_ += 2; break;
         case 0x75: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) ADC8(rd(A_DPX(1))); else ADC16(RDW(A_DPX(1))); pc_ += 2; break;
         case 0x6D: left = 4 + (MF ? 0 : 1); if (MF) ADC8(rd(A_ABS(1))); else ADC16(RDW(A_ABS(1))); pc_ += 3; break;
         case 0x7D: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, x_);
@@ -446,7 +446,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             if (MF) ADC8(rd(A_PTRY(w_))); else ADC16(RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* SBC */
         case 0xE9: left = 2 + (MF ? 0 : 1); if (MF) SBC8(OP8(1)); else SBC16(OP16(1)); pc_ += MF ? 2 : 3; break;
-        case 0xE5: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) SBC8(rd(A_DP(1))); else SBC16(RDW(A_DP(1))); pc_ += 2; break;
+        case 0xE5: left = 3 + (MF ? 0 : 1) + DPPEN; if (MF) SBC8(rd(A_DP(1))); else SBC16(RDW(A_DP(1))); pc_ += 2; break;
         case 0xF5: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) SBC8(rd(A_DPX(1))); else SBC16(RDW(A_DPX(1))); pc_ += 2; break;
         case 0xED: left = 4 + (MF ? 0 : 1); if (MF) SBC8(rd(A_ABS(1))); else SBC16(RDW(A_ABS(1))); pc_ += 3; break;
         case 0xFD: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, x_);
@@ -464,7 +464,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             if (MF) SBC8(rd(A_PTRY(w_))); else SBC16(RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* CMP */
         case 0xC9: left = 2 + (MF ? 0 : 1); if (MF) CMP8(a_, OP8(1)); else CMP16(a_, OP16(1)); pc_ += MF ? 2 : 3; break;
-        case 0xC5: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) CMP8(a_, rd(A_DP(1))); else CMP16(a_, RDW(A_DP(1))); pc_ += 2; break;
+        case 0xC5: left = 3 + (MF ? 0 : 1) + DPPEN; if (MF) CMP8(a_, rd(A_DP(1))); else CMP16(a_, RDW(A_DP(1))); pc_ += 2; break;
         case 0xD5: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) CMP8(a_, rd(A_DPX(1))); else CMP16(a_, RDW(A_DPX(1))); pc_ += 2; break;
         case 0xCD: left = 4 + (MF ? 0 : 1); if (MF) CMP8(a_, rd(A_ABS(1))); else CMP16(a_, RDW(A_ABS(1))); pc_ += 3; break;
         case 0xDD: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, x_);
@@ -482,7 +482,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             if (MF) CMP8(a_, rd(A_PTRY(w_))); else CMP16(a_, RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* ---- LDA ---- */
         case 0xA9: left = 2 + (MF ? 0 : 1); if (MF) WR_A8(OP8(1)); else WR_A16(OP16(1)); pc_ += MF ? 2 : 3; break;
-        case 0xA5: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_DP(1))); else WR_A16(RDW(A_DP(1))); pc_ += 2; break;
+        case 0xA5: left = 3 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_DP(1))); else WR_A16(RDW(A_DP(1))); pc_ += 2; break;
         case 0xB5: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_DPX(1))); else WR_A16(RDW(A_DPX(1))); pc_ += 2; break;
         case 0xAD: left = 4 + (MF ? 0 : 1); if (MF) WR_A8(rd(A_ABS(1))); else WR_A16(RDW(A_ABS(1))); pc_ += 3; break;
         case 0xBD: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, x_);
@@ -499,7 +499,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0xB3: { const unsigned w_ = RDW(A_SR(1)); left = 7 + (MF ? 0 : 1) + DPPEN + CROSS(w_, y_);
             if (MF) WR_A8(rd(A_PTRY(w_))); else WR_A16(RDW(A_PTRY(w_))); pc_ += 2; break; }
         /* ---- STA ---- */
-        case 0x85: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) wr(A_DP(1), (uint8_t)a_); else WRW(A_DP(1), a_); pc_ += 2; break;
+        case 0x85: left = 3 + (MF ? 0 : 1) + DPPEN; if (MF) wr(A_DP(1), (uint8_t)a_); else WRW(A_DP(1), a_); pc_ += 2; break;
         case 0x95: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) wr(A_DPX(1), (uint8_t)a_); else WRW(A_DPX(1), a_); pc_ += 2; break;
         case 0x8D: left = 4 + (MF ? 0 : 1); if (MF) wr(A_ABS(1), (uint8_t)a_); else WRW(A_ABS(1), a_); pc_ += 3; break;
         case 0x9D: left = 5 + (MF ? 0 : 1); if (MF) wr(A_ABSX(1), (uint8_t)a_); else WRW(A_ABSX(1), a_); pc_ += 3; break;
@@ -513,38 +513,38 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x93: left = 7 + (MF ? 0 : 1) + DPPEN; if (MF) wr(A_SRIY(1), (uint8_t)a_); else WRW(A_SRIY(1), a_); pc_ += 2; break;
         /* ---- LDX/LDY/STX/STY/CPX/CPY ---- */
         case 0xA2: left = 2 + (XF ? 0 : 1); WR_X(XF ? OP8(1) : OP16(1)); pc_ += XF ? 2 : 3; break;
-        case 0xA6: left = 4 + (XF ? 0 : 1) + DPPEN; WR_X(XF ? rd(A_DP(1)) : RDW(A_DP(1))); pc_ += 2; break;
+        case 0xA6: left = 3 + (XF ? 0 : 1) + DPPEN; WR_X(XF ? rd(A_DP(1)) : RDW(A_DP(1))); pc_ += 2; break;
         case 0xB6: left = 4 + (XF ? 0 : 1) + DPPEN; WR_X(XF ? rd(A_DPY(1)) : RDW(A_DPY(1))); pc_ += 2; break;
         case 0xAE: left = 4 + (XF ? 0 : 1); WR_X(XF ? rd(A_ABS(1)) : RDW(A_ABS(1))); pc_ += 3; break;
         case 0xBE: { const unsigned b_ = OP16(1); left = 4 + CROSS(b_, y_);
             WR_X(XF ? rd(A_ABSY(1)) : RDW(A_ABSY(1))); pc_ += 3; break; }
         case 0xA0: left = 2 + (XF ? 0 : 1); WR_Y(XF ? OP8(1) : OP16(1)); pc_ += XF ? 2 : 3; break;
-        case 0xA4: left = 4 + (XF ? 0 : 1) + DPPEN; WR_Y(XF ? rd(A_DP(1)) : RDW(A_DP(1))); pc_ += 2; break;
+        case 0xA4: left = 3 + (XF ? 0 : 1) + DPPEN; WR_Y(XF ? rd(A_DP(1)) : RDW(A_DP(1))); pc_ += 2; break;
         case 0xB4: left = 4 + (XF ? 0 : 1) + DPPEN; WR_Y(XF ? rd(A_DPX(1)) : RDW(A_DPX(1))); pc_ += 2; break;
         case 0xAC: left = 4 + (XF ? 0 : 1); WR_Y(XF ? rd(A_ABS(1)) : RDW(A_ABS(1))); pc_ += 3; break;
         case 0xBC: { const unsigned b_ = OP16(1); left = 4 + CROSS(b_, x_);
             WR_Y(XF ? rd(A_ABSX(1)) : RDW(A_ABSX(1))); pc_ += 3; break; }
-        case 0x86: left = 4 + (XF ? 0 : 1) + DPPEN; if (XF) wr(A_DP(1), (uint8_t)x_); else WRW(A_DP(1), x_); pc_ += 2; break;
+        case 0x86: left = 3 + (XF ? 0 : 1) + DPPEN; if (XF) wr(A_DP(1), (uint8_t)x_); else WRW(A_DP(1), x_); pc_ += 2; break;
         case 0x96: left = 4 + (XF ? 0 : 1) + DPPEN; if (XF) wr(A_DPY(1), (uint8_t)x_); else WRW(A_DPY(1), x_); pc_ += 2; break;
         case 0x8E: left = 4 + (XF ? 0 : 1); if (XF) wr(A_ABS(1), (uint8_t)x_); else WRW(A_ABS(1), x_); pc_ += 3; break;
-        case 0x84: left = 4 + (XF ? 0 : 1) + DPPEN; if (XF) wr(A_DP(1), (uint8_t)y_); else WRW(A_DP(1), y_); pc_ += 2; break;
+        case 0x84: left = 3 + (XF ? 0 : 1) + DPPEN; if (XF) wr(A_DP(1), (uint8_t)y_); else WRW(A_DP(1), y_); pc_ += 2; break;
         case 0x94: left = 4 + (XF ? 0 : 1) + DPPEN; if (XF) wr(A_DPX(1), (uint8_t)y_); else WRW(A_DPX(1), y_); pc_ += 2; break;
         case 0x8C: left = 4 + (XF ? 0 : 1); if (XF) wr(A_ABS(1), (uint8_t)y_); else WRW(A_ABS(1), y_); pc_ += 3; break;
         case 0xE0: left = 2 + (XF ? 0 : 1); if (XF) CMP8(x_, OP8(1)); else CMP16(x_, OP16(1)); pc_ += XF ? 2 : 3; break;
-        case 0xE4: left = 4 + (XF ? 0 : 1) + DPPEN; if (XF) CMP8(x_, rd(A_DP(1))); else CMP16(x_, RDW(A_DP(1))); pc_ += 2; break;
+        case 0xE4: left = 3 + (XF ? 0 : 1) + DPPEN; if (XF) CMP8(x_, rd(A_DP(1))); else CMP16(x_, RDW(A_DP(1))); pc_ += 2; break;
         case 0xEC: left = 4 + (XF ? 0 : 1); if (XF) CMP8(x_, rd(A_ABS(1))); else CMP16(x_, RDW(A_ABS(1))); pc_ += 3; break;
         case 0xC0: left = 2 + (XF ? 0 : 1); if (XF) CMP8(y_, OP8(1)); else CMP16(y_, OP16(1)); pc_ += XF ? 2 : 3; break;
-        case 0xC4: left = 4 + (XF ? 0 : 1) + DPPEN; if (XF) CMP8(y_, rd(A_DP(1))); else CMP16(y_, RDW(A_DP(1))); pc_ += 2; break;
+        case 0xC4: left = 3 + (XF ? 0 : 1) + DPPEN; if (XF) CMP8(y_, rd(A_DP(1))); else CMP16(y_, RDW(A_DP(1))); pc_ += 2; break;
         case 0xCC: left = 4 + (XF ? 0 : 1); if (XF) CMP8(y_, rd(A_ABS(1))); else CMP16(y_, RDW(A_ABS(1))); pc_ += 3; break;
         /* ---- STZ ---- */
-        case 0x64: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) wr(A_DP(1), 0); else WRW(A_DP(1), 0); pc_ += 2; break;
+        case 0x64: left = 3 + (MF ? 0 : 1) + DPPEN; if (MF) wr(A_DP(1), 0); else WRW(A_DP(1), 0); pc_ += 2; break;
         case 0x74: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) wr(A_DPX(1), 0); else WRW(A_DPX(1), 0); pc_ += 2; break;
         case 0x9C: left = 4 + (MF ? 0 : 1); if (MF) wr(A_ABS(1), 0); else WRW(A_ABS(1), 0); pc_ += 3; break;
         case 0x9E: left = 5 + (MF ? 0 : 1); if (MF) wr(A_ABSX(1), 0); else WRW(A_ABSX(1), 0); pc_ += 3; break;
         /* ---- BIT ---- */
         case 0x89: { const unsigned m_ = MF ? OP8(1) : OP16(1); left = 2 + (MF ? 0 : 1);
             p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((a_ & m_) ? 0 : SNES_P_Z)); pc_ += MF ? 2 : 3; break; }
-        case 0x24: left = 4 + (MF ? 0 : 1) + DPPEN; BITW(MF ? rd(A_DP(1)) : RDW(A_DP(1)), !MF); pc_ += 2; break;
+        case 0x24: left = 3 + (MF ? 0 : 1) + DPPEN; BITW(MF ? rd(A_DP(1)) : RDW(A_DP(1)), !MF); pc_ += 2; break;
         case 0x34: left = 4 + (MF ? 0 : 1) + DPPEN; BITW(MF ? rd(A_DPX(1)) : RDW(A_DPX(1)), !MF); pc_ += 2; break;
         case 0x2C: left = 4 + (MF ? 0 : 1); BITW(MF ? rd(A_ABS(1)) : RDW(A_ABS(1)), !MF); pc_ += 3; break;
         case 0x3C: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, x_);

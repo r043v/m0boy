@@ -33,6 +33,9 @@ recompilateur.
   table native $FFE4-$FFEE ou celle d'émulation $FFF4-$FFFE), et les JMP
   indirects (abs), (abs,X) et [abs] lisent leur pointeur dans le banc
   programme K, jamais DBR.
+- Les lectures, écritures et opérations ALU à adressage direct (sans index)
+  prennent trois cycles S-CPU de base. Les modes indexés, les accès à
+  16 bits et une page directe désalignée gardent leurs cycles supplémentaires.
 - **Unité de multiplication/division** ($4202-$4217) : WRMPYA (8×8 non signé →
   produit $4216/7, le multiplicateur restant dans $4214) et WRDIV (16/8 non
   signé → quotient $4214/5, reste dans $4216/7 ; division par zéro = $FFFF et

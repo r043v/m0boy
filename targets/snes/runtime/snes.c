@@ -1,7 +1,21 @@
 #include "snes.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
+
+/* Opt-in APU exchange trace (DEEPEEL_SNES_APU_TRACE=path), never on by default. */
+FILE *snes_apu_trace_file(void) {
+    static FILE *f;
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        const char *p = getenv("DEEPEEL_SNES_APU_TRACE");
+        if (p) f = fopen(p, "w");
+    }
+    return f;
+}
 
 void snes_ppu_write(uint16_t at, uint8_t v);
 uint8_t snes_ppu_read(uint16_t at);
@@ -77,6 +91,12 @@ static uint8_t io_read_raw(uint16_t at) {
     if (at >= 0x4300 && at <= 0x437f) return machine.dma[(at >> 4) & 7][at & 15];
     if (at >= 0x2140 && at <= 0x217f) {
         snes_apu_sync();
+        {
+            FILE *tf = snes_apu_trace_file();
+            if (tf) fprintf(tf, "R c=%u d=%u l=%u f=%u p=%u v=%02x\n",
+                            machine.cpu.cycles, machine.dma_stolen, machine.scanline,
+                            machine.frames, at & 3, machine.smp.ports_out[at & 3]);
+        }
         return machine.smp.ports_out[at & 3];
     }
     switch (at) {
@@ -148,6 +168,12 @@ static void io_write(uint16_t at, uint8_t v) {
     if (at >= 0x2140 && at <= 0x217f) {
         snes_apu_sync();
         snes_smp_port_write(at & 3, v);
+        {
+            FILE *tf = snes_apu_trace_file();
+            if (tf) fprintf(tf, "W c=%u d=%u l=%u f=%u p=%u v=%02x\n",
+                            machine.cpu.cycles, machine.dma_stolen, machine.scanline,
+                            machine.frames, at & 3, v);
+        }
         return;
     }
     switch (at) {
@@ -638,9 +664,17 @@ static void run_frame(int single_step, unsigned stop_scanline) {
         default:
             if (machine.mdma_mask) {
                 const uint32_t deadline = machine.slice_end + machine.dma_stolen;
-                if (machine.mdma_fetch_pending && (int32_t)(machine.slice_end - machine.cpu.cycles) > 0)
-                    snes_dma_prefetch();
-                if (!machine.mdma_fetch_pending) snes_dma_run(deadline, 0);
+                if (machine.mdma_bulk) {
+                    /* snes9x transfers the whole channel at the write; the
+                     * charged time went straight onto the CPU's clock, so
+                     * there is no slice budget to pace against. */
+                    if (machine.mdma_fetch_pending) snes_dma_prefetch();
+                    snes_dma_run(0, 1);
+                } else {
+                    if (machine.mdma_fetch_pending && (int32_t)(machine.slice_end - machine.cpu.cycles) > 0)
+                        snes_dma_prefetch();
+                    if (!machine.mdma_fetch_pending) snes_dma_run(deadline, 0);
+                }
                 machine.slice_end = deadline - machine.dma_stolen;
             }
             if (!machine.mdma_mask && (int32_t)(machine.slice_end - machine.cpu.cycles) > 0) {

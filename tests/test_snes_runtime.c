@@ -976,6 +976,33 @@ static void speed_test(void) {
     CHECK(!machine.memsel);
 }
 
+static void direct_page_cycles_test(void) {
+    static uint8_t image[0x8000];
+    image[1] = 0x10;
+    image[0x7ffd] = 0x80;
+    static const uint8_t ops[] = {0x05, 0x24, 0x64, 0x85, 0xa5, 0xa6, 0xe4};
+    for (unsigned i = 0; i < sizeof ops; i++) {
+        image[0] = ops[i];
+        snes_init(image, sizeof image, 0, 0, 0, 0, 0);
+        snes_run(&machine.cpu, 1);
+        CHECK(machine.cpu.pc == 0x8002);
+        CHECK(machine.cpu.cycles * 6 + machine.cpu.slow == 24);
+    }
+    image[0] = 0xa5; /* Native mode, 16-bit accumulator, unaligned direct page. */
+    snes_init(image, sizeof image, 0, 0, 0, 0, 0);
+    machine.cpu.e = 0;
+    machine.cpu.p &= (uint8_t)~SNES_P_M;
+    machine.cpu.d = 1;
+    snes_run(&machine.cpu, 1);
+    CHECK(machine.cpu.pc == 0x8002);
+    CHECK(machine.cpu.cycles * 6 + machine.cpu.slow == 38);
+
+    image[0] = 0xb5; /* The indexed form still owes its internal cycle. */
+    snes_init(image, sizeof image, 0, 0, 0, 0, 0);
+    snes_run(&machine.cpu, 1);
+    CHECK(machine.cpu.cycles * 6 + machine.cpu.slow == 30);
+}
+
 static void muldiv_test(void) {
     snes_bus_write(0x4202, 15);
     snes_bus_write(0x4203, 17);
@@ -1432,6 +1459,7 @@ int main(void) {
     dma_audio_clock_test();
     dma_frame_carry_test();
     speed_test();
+    direct_page_cycles_test();
     muldiv_test();
     irq_test();
     timing_test();

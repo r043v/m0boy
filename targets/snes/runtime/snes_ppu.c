@@ -184,25 +184,42 @@ static const uint8_t dma_offsets[8][4] = {
 static const uint8_t dma_periods[8] = {1,2,2,4,4,4,2,4};
 
 void snes_dma_run(uint32_t deadline, int immediate) {
+    /* snes9x runs a whole general-DMA channel at the $420B write: it
+     * transfers every byte at once and charges the S-CPU a single
+     * SLOW_ONE_CYCLE * (count+1) (dma.cpp S9xDoDMA).  m0boy instead paces
+     * the channel byte by byte against the slice deadlines, which delays
+     * the boot WRAM clear by about a frame and a half.  In the snes9x
+     * compatibility profile the deadline check drops out: the transfers
+     * all happen at the write and the charged time still comes off the
+     * CPU's slices through dma_stolen. */
+    const uint32_t dl = machine.mdma_bulk ? UINT32_MAX : deadline;
+    /* bulk mode pays the bus time to the CPU's clock directly (snes9x's
+     * CPU.Cycles += count * SLOW_ONE_CYCLE), not to dma_stolen: a whole
+     * channel charged into dma_stolen would underflow the slice ends. */
+    #define DMA_CHARGE(master) do { \
+        const uint32_t m_ = (master) + machine.dma_frac; \
+        if (machine.mdma_bulk) { machine.cpu.cycles += m_ / 6u; machine.dma_frac = (uint8_t)(m_ % 6u); } \
+        else snes_dma_charge(m_); \
+    } while (0)
     while (machine.mdma_mask) {
         unsigned ch = 0;
         while (!(machine.mdma_mask & (1u << ch))) ++ch;
         uint8_t *d = machine.dma[ch];
         if (!machine.mdma_left) {
-            if (!immediate && (int32_t)(deadline - machine.cpu.cycles - machine.dma_stolen) <= 0)
+            if (!immediate && (int32_t)(dl - machine.cpu.cycles - machine.dma_stolen) <= 0)
                 return;
             machine.mdma_left = d[5] | d[6] << 8;
             if (!machine.mdma_left) machine.mdma_left = 65536;
             machine.mdma_phase = 0;
-            snes_dma_charge(8);
+            DMA_CHARGE(8);
             SNES_SINK(dma, ch, (uint32_t)d[4] << 16 | d[3] << 8 | d[2],
                       d[1], machine.mdma_left, d[0]);
         }
         const uint32_t byte_cycles = (8u + machine.dma_frac) / 6u;
         if (!immediate &&
-            (int32_t)(deadline - machine.cpu.cycles - machine.dma_stolen - byte_cycles) < 0)
+            (int32_t)(dl - machine.cpu.cycles - machine.dma_stolen - byte_cycles) < 0)
             return;
-        snes_dma_charge(8);
+        DMA_CHARGE(8);
         const unsigned mode = d[0] & 7;
         uint16_t addr = d[2] | d[3] << 8;
         const uint32_t a = (uint32_t)d[4] << 16 | addr;

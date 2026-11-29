@@ -73,8 +73,11 @@ static void smp_control(uint8_t v) {
 }
 
 static void smp_write(uint16_t at, uint8_t v) {
-    /* The DSP sees the underlying RAM even where the SPC700 sees I/O. */
-    machine.smp.ram[at] = v;
+    /* The DSP sees the underlying RAM even where the SPC700 sees I/O —
+     * $F4-$F7 excepted: snes9x routes the SPC700's port writes to
+     * APU.OutPorts only (apumem.h S9xAPUSetByte) and the A-RAM keeps the
+     * reset template's bytes there. */
+    if ((at & 0xFFFCu) != 0xF4u) machine.smp.ram[at] = v;
     switch (at & 0xFFF0u) {
     case 0x00F0:
         switch (at & 0xF) {
@@ -83,6 +86,12 @@ static void smp_write(uint16_t at, uint8_t v) {
         case 3: snes_dsp_write(machine.smp.dsp_addr, v); return;
         case 4: case 5: case 6: case 7:
             machine.smp.ports_out[at & 3] = v;
+            {
+                FILE *tf = snes_apu_trace_file();
+                if (tf) fprintf(tf, "S c=%u s=%llu l=%u f=%u p=%u v=%02x\n",
+                                machine.cpu.cycles, (unsigned long long)machine.smp.spc_cycles,
+                                machine.scanline, machine.frames, at & 3, v);
+            }
             return;
         case 0xD: case 0xE: case 0xF:
             return; /* the counters are read-only */
@@ -492,6 +501,9 @@ commit:
 
 void snes_smp_port_write(unsigned n, uint8_t v) {
     machine.smp.ports_in[n] = v;
+    /* snes9x's S9xSetPPU mirrors the S-CPU's audio-port bytes into
+     * IAPU.RAM (ppu.cpp, case 0x2140-3) — unlike the SPC700's own writes */
+    machine.smp.ram[0xf4 + n] = v;
 }
 
 /* the timers tick at 8 kHz (T0/T1) and 64 kHz (T2); the outputs count at
@@ -606,19 +618,13 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
     return cycles;
 }
 
-/* Advance the SPC700, including IPL execution, in S-CPU clock units.
- * The timers and DSP also keep running during SLEEP/STOP. */
-void snes_apu_run(uint32_t cpu_cycles) {
-    snes_smp_t *s = &machine.smp;
-    const uint32_t spc_hz = machine.spc_clock_hz ? machine.spc_clock_hz : 1024000u;
-    s->acc += (uint64_t)cpu_cycles * spc_hz;
-    /* master/6: 21477272 Hz NTSC, 21281370 Hz PAL */
-    const uint32_t cpu_hz = machine.pal ? 3546895u : 3579545u;
-    uint64_t ticks = s->acc / cpu_hz;
-    s->acc %= cpu_hz;
+/* Run n SPC cycles: timers, DSP, and the instruction interpreter once each
+ * instruction's cycle budget is available. */
+static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
     while (ticks) {
         const uint64_t chunk = ticks < 16 ? ticks : 16;
         ticks -= chunk;
+        s->spc_cycles += chunk;
         s->tick64k = (uint8_t)(s->tick64k + chunk);
         while (s->tick64k >= 16) { s->tick64k -= 16; smp_tick64k(); }
         s->tick8k = (uint8_t)(s->tick8k + chunk);
@@ -640,6 +646,19 @@ void snes_apu_run(uint32_t cpu_cycles) {
         /* A regular instruction's taken-branch penalty can carry over. */
         s->credit = s->halted ? 0 : (int8_t)credit;
     }
+}
+
+/* Advance the SPC700, including IPL execution, in S-CPU clock units.
+ * The timers and DSP also keep running during SLEEP/STOP. */
+void snes_apu_run(uint32_t cpu_cycles) {
+    snes_smp_t *s = &machine.smp;
+    const uint32_t spc_hz = machine.spc_clock_hz ? machine.spc_clock_hz : 1024000u;
+    s->acc += (uint64_t)cpu_cycles * spc_hz;
+    /* master/6: 21477272 Hz NTSC, 21281370 Hz PAL */
+    const uint32_t cpu_hz = machine.pal ? 3546895u : 3579545u;
+    uint64_t ticks = s->acc / cpu_hz;
+    s->acc %= cpu_hz;
+    smp_run_ticks(s, ticks);
 }
 
 /* drain n stereo samples for the host */
