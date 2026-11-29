@@ -191,28 +191,52 @@ static void dma_charge(uint32_t master) {
     machine.dma_frac = (uint8_t)(master % 6u);
 }
 
-/* The general DMA: the transfers run at once from the $420B write, and the
- * CPU pays their bus time (18 master clocks of start-up, 8 a channel, 8 a
- * byte) at its next slice boundary.  The CPU alignment delays are rounded
- * into the start-up figure. */
-void snes_dma_start(uint8_t mask) {
-    if (mask) dma_charge(18);
-    for (unsigned ch = 0; ch < 8; ch++) if (mask & (1u << ch)) {
+void snes_dma_run(uint32_t deadline, int immediate) {
+    while (machine.mdma_mask) {
+        unsigned ch = 0;
+        while (!(machine.mdma_mask & (1u << ch))) ++ch;
         uint8_t *d = machine.dma[ch];
-        unsigned mode = d[0] & 7, addr = d[2] | d[3] << 8;
-        unsigned n = d[5] | d[6] << 8;
-        if (!n) n = 65536;
-        dma_charge(8u + 8u * n);
-        SNES_SINK(dma, ch, (uint32_t)d[4] << 16 | addr, d[1], n, d[0]);
-        for (unsigned i = 0; i < n; i++) {
-            uint32_t a = (uint32_t)d[4] << 16 | addr;
-            uint32_t b = 0x2100u | (uint8_t)(d[1] + dma_offsets[mode][i % dma_periods[mode]]);
-            if (d[0] & 0x80) snes_bus_write(a, snes_bus_read(b));
-            else { SNES_ACCESS((b == 0x2118 || b == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA); snes_bus_write(b, snes_bus_read(a)); }
-            if (!(d[0] & 8)) addr = (addr + ((d[0] & 0x10) ? -1 : 1)) & 0xffff;
+        if (!machine.mdma_left) {
+            if (!immediate && (int32_t)(deadline - machine.cpu.cycles - machine.dma_stolen) <= 0)
+                return;
+            machine.mdma_left = d[5] | d[6] << 8;
+            if (!machine.mdma_left) machine.mdma_left = 65536;
+            machine.mdma_phase = 0;
+            dma_charge(8);
+            SNES_SINK(dma, ch, (uint32_t)d[4] << 16 | d[3] << 8 | d[2],
+                      d[1], machine.mdma_left, d[0]);
         }
-        d[2] = addr; d[3] = addr >> 8; d[5] = d[6] = 0;
+        const uint32_t byte_cycles = (8u + machine.dma_frac) / 6u;
+        if (!immediate &&
+            (int32_t)(deadline - machine.cpu.cycles - machine.dma_stolen - byte_cycles) < 0)
+            return;
+        dma_charge(8);
+        const unsigned mode = d[0] & 7;
+        uint16_t addr = d[2] | d[3] << 8;
+        const uint32_t a = (uint32_t)d[4] << 16 | addr;
+        const uint32_t b = 0x2100u | (uint8_t)(d[1] + dma_offsets[mode][machine.mdma_phase]);
+        if (d[0] & 0x80) snes_bus_write(a, snes_bus_read(b));
+        else {
+            SNES_ACCESS((b == 0x2118 || b == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA);
+            snes_bus_write(b, snes_bus_read(a));
+        }
+        if (!(d[0] & 8)) addr += (d[0] & 0x10) ? -1 : 1;
+        d[2] = addr;
+        d[3] = addr >> 8;
+        --machine.mdma_left;
+        d[5] = (uint8_t)machine.mdma_left;
+        d[6] = (uint8_t)(machine.mdma_left >> 8);
+        machine.mdma_phase = (machine.mdma_phase + 1u) % dma_periods[mode];
+        if (!machine.mdma_left) machine.mdma_mask &= (uint8_t)~(1u << ch);
     }
+    machine.mdma_phase = 0;
+}
+
+void snes_dma_start(uint8_t mask, int immediate) {
+    if (!mask || machine.mdma_mask) return;
+    machine.mdma_mask = mask;
+    dma_charge(18);
+    if (immediate) snes_dma_run(0, 1);
 }
 
 /* The HDMA: one unit per line, run at the line's H-Blank, its bus time

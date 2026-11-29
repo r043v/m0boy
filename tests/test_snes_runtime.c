@@ -72,11 +72,16 @@ static void dma_frame_carry_test(void) {
     dma_rom[0x7ffd] = 0x80;
     snes_init(dma_rom, sizeof dma_rom, 0, 0, 0, 0, 0);
     snes_bus_write(0x4300, 8);    /* fixed source */
-    snes_bus_write(0x4301, 0x22); /* CGDATA */
+    snes_bus_write(0x4301, 0x80); /* WMDATA */
+    snes_bus_write(0x4303, 0x80); /* source $00:8000, the first opcode */
     /* A zero count transfers 64 KiB and takes about 384 scanlines. */
     snes_bus_write(0x4305, 0);
     snes_bus_write(0x4306, 0);
     snes_frame();
+    CHECK(machine.mdma_left > 0 && machine.mdma_left < 65536);
+    CHECK(machine.wram[0] == 0xa9 && machine.wram[0xffff] == 0);
+    CHECK(machine.wram[65536 - machine.mdma_left - 1] == 0xa9);
+    CHECK(machine.wram[65536 - machine.mdma_left] == 0);
     const uint32_t blocked_at = machine.cpu.cycles;
     do {
         snes_step_to_scanline(100);
@@ -86,6 +91,8 @@ static void dma_frame_carry_test(void) {
         snes_step_to_scanline(200);
     } while (machine.scanline != 200);
     CHECK(machine.frames == 2 && machine.cpu.cycles > blocked_at);
+    CHECK(!machine.mdma_mask && !machine.mdma_left);
+    CHECK(machine.wram[0xffff] == 0xa9);
 }
 
 static void warm_reset_test(void) {

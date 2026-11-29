@@ -800,6 +800,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         }
         if (!pc_set && pc_ == pc0) pc_ = (uint16_t)(pc0 + 1);
         budget -= left;
+        if (cpu == &machine.cpu && machine.mdma_mask) break;
     }
     cpu->pc = pc_;
     cpu->a = a_;
@@ -892,6 +893,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
         const int entry = snes_gen_lookup(at, snes_ctx_key(cpu));
         if (entry >= 0) {
             budget = snes_gen_enter(entry, budget);
+            if (machine.mdma_mask) break;
             continue;
         }
         /* one instruction: a budget of one cycle is spent by any of them */
@@ -899,6 +901,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
         snes_interp(cpu, cpu->cycles + 1u);
         cpu->until = until;
         budget = (int32_t)(until - cpu->cycles);
+        if (machine.mdma_mask) break;
     }
     cpu->cycles = until - (uint32_t)budget;
 }

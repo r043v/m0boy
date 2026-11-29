@@ -256,6 +256,9 @@ typedef struct {
     uint16_t htime, vtime; /* $4207-$420A, the H/V compare values */
     uint8_t timeup;        /* $4211 bit 7, cleared by the read */
     uint8_t h_irq_en, v_irq_en; /* $4200 bits 4-5 */
+    uint8_t mdma_mask;     /* channels queued by MDMAEN */
+    uint8_t mdma_phase;    /* position in the current channel's B-bus pattern */
+    uint32_t mdma_left;    /* bytes remaining in the current channel */
     uint8_t dma_frac;      /* master clocks not yet worth a CPU cycle */
     uint8_t memsel;        /* $420D bit 0: banks $80-$FF's ROM at 6 clocks */
     uint32_t dma_stolen;   /* DMA/HDMA bus time charged to CPU slices in this frame,

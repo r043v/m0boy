@@ -1410,6 +1410,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     if (in.info.pen & P_CROSS_X) o << " " << cross(in, hex(in.o[0] | in.o[1] << 8).c_str(), "x_");
     else if ((in.info.pen & P_CROSS_Y) && m != Mode::indy && m != Mode::sry)
         o << " " << cross(in, hex(in.o[0] | in.o[1] << 8).c_str(), "y_");
+    if (may_io(in))
+        o << " if (machine.mdma_mask) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
     if (opt_.precise) {
         o << " if (budget <= 0) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
         if (may_io(in)) o << " { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";

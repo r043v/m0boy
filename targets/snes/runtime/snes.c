@@ -5,7 +5,8 @@
 
 void snes_ppu_write(uint16_t at, uint8_t v);
 uint8_t snes_ppu_read(uint16_t at);
-void snes_dma_start(uint8_t mask);
+void snes_dma_start(uint8_t mask, int immediate);
+void snes_dma_run(uint32_t deadline, int immediate);
 void snes_hdma_line(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
 
@@ -158,7 +159,7 @@ static void io_write(uint16_t at, uint8_t v) {
         }
         machine.joy_strobe = v & 1;
         break;
-    case 0x420b: snes_dma_start(v); break;
+    case 0x420b: snes_dma_start(v, machine.frame_phase == FRAME_START); break;
     case 0x420c: machine.hdma_enable = v; break;
     case 0x4201: /* WRIO: the fall of bit 7 latches the counters */
         if ((machine.wrio & 0x80) && !(v & 0x80)) snes_ppu_latch_counters();
@@ -473,6 +474,8 @@ void snes_reset(void) {
     machine.memsel = 0;
     machine.apu_at = c->cycles;
     machine.dma_stolen = machine.dma_frac = 0;
+    machine.mdma_mask = machine.mdma_phase = 0;
+    machine.mdma_left = 0;
     c->nmi_enable = 0;
     c->vblank_flag = 0;
     c->nmi_pending = 0;
@@ -544,11 +547,9 @@ static void irq_fire(void) {
  * there and its time is approximated at three lines.  The V match without H
  * fires at the line's start; the H match below dot 256 cuts the visible part
  * at its own dot, above it stays on the boundary after the HDMA.  The HDMA
- * runs on the lines before VBlank.  The DMA and the HDMA pay their bus time
- * out of the CPU's slices at their next boundary (the total across the frame
- * is exact, the slice where a mid-slice transfer lands is not); the S-SMP
- * and the S-DSP keep their line's full time — they run in parallel on
- * hardware. */
+ * runs on the lines before VBlank. General DMA advances to each scheduler
+ * boundary before the CPU can resume. The S-SMP and the S-DSP keep the
+ * line's full time: they run in parallel on hardware. */
 static void sync_coprocessors(uint32_t clock) {
     apu_sync_to(clock);
     snes_fx_run(machine.cpu.cycles);
@@ -603,7 +604,9 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                     }
                 }
                 if (machine.cpu.nmi_enable) {
-                    machine.slice_end = machine.cpu.cycles + 1u + (machine.frames & 7u);
+                    const uint32_t cpu_start = machine.mdma_mask ? start - machine.dma_stolen
+                                                                 : machine.cpu.cycles;
+                    machine.slice_end = cpu_start + 1u + (machine.frames & 7u);
                     machine.frame_phase = NMI_DELAY;
                 }
             }
@@ -629,11 +632,18 @@ static void run_frame(int single_step, unsigned stop_scanline) {
             break;
         }
         default:
-            if ((int32_t)(machine.slice_end - machine.cpu.cycles) > 0) {
+            if (machine.mdma_mask) {
+                const uint32_t deadline = machine.slice_end + machine.dma_stolen;
+                snes_dma_run(deadline, 0);
+                machine.slice_end = deadline - machine.dma_stolen;
+            }
+            if (!machine.mdma_mask && (int32_t)(machine.slice_end - machine.cpu.cycles) > 0) {
                 if (single_step && ran) return;
                 int idle = machine.cpu.halted ||
                     (machine.cpu.waiting && !machine.cpu.nmi_pending && !machine.cpu.irq_line);
+                const uint32_t stolen = machine.dma_stolen;
                 snes_run(&machine.cpu, single_step && !idle ? machine.cpu.cycles + 1 : machine.slice_end);
+                machine.slice_end -= machine.dma_stolen - stolen;
                 ran = 1;
                 break;
             }
