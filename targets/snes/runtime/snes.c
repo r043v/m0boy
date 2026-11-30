@@ -90,10 +90,8 @@ static uint8_t io_read_raw(uint16_t at) {
     if (at >= 0x2100 && at <= 0x213f) return snes_ppu_read(at);
     if (at >= 0x4300 && at <= 0x437f) return machine.dma[(at >> 4) & 7][at & 15];
     if (at >= 0x2140 && at <= 0x217f) {
-        snes_apu_sync();
-        /* snes9x's SPC700_SHUTDOWN (ppu.cpp, the $2140-$2143 read): the
-         * read feeds the S-SMP's spin counter and re-arms it */
         if (machine.s9x_idle_skip) machine.smp_wait_counter++;
+        snes_apu_sync();
         {
             FILE *tf = snes_apu_trace_file();
             if (tf) fprintf(tf, "R c=%u d=%u l=%u f=%u p=%u v=%02x\n",

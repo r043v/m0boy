@@ -103,9 +103,9 @@ static void smp_write(uint16_t at, uint8_t v) {
             machine.smp.ports_out[at & 3] = v;
             {
                 FILE *tf = snes_apu_trace_file();
-                if (tf) fprintf(tf, "S c=%u s=%llu l=%u f=%u p=%u v=%02x\n",
+                if (tf) fprintf(tf, "S c=%u s=%llu l=%u f=%u p=%u v=%02x a=%u\n",
                                 machine.cpu.cycles, (unsigned long long)machine.smp.spc_cycles,
-                                machine.scanline, machine.frames, at & 3, v);
+                                machine.scanline, machine.frames, at & 3, v, (uint32_t)machine.cpu.cycles * 6u);
             }
             return;
         case 0xD: case 0xE: case 0xF:
@@ -164,7 +164,7 @@ static void smp_shutdown_check(uint16_t target) {
     if (machine.smp_wait_counter == 0) {
         machine.smp_skip_sync = 1;
         machine.smp_idle = 1;
-    } else if (machine.smp_wait_counter >= 2) machine.smp_wait_counter = 1;
+    } else if (machine.smp_wait_counter > 1) machine.smp_wait_counter = 1;
     else machine.smp_wait_counter--;
 }
 
@@ -506,6 +506,10 @@ static unsigned smp_step(void) {
     }
 
 commit:
+    {
+        FILE *tf = snes_apu_trace_file();
+        if (tf) fprintf(tf, "O pc=%04x c=%u a=%u\n", smp_op_pc, cyc * 13u, (uint32_t)machine.cpu.cycles * 6u);
+    }
     machine.smp.pc = pc;
     machine.smp.a = a_;
     machine.smp.x = x_;
@@ -608,9 +612,9 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
     case 0xFFE9: next = (s->psw & PSW_N) ? 0xFFEB : 0xFFDA; cycles = next == 0xFFDA ? 4 : 2; break;
     case 0xFFEB: cycles = 3; next = 0xFFED; break;
     case 0xFFED: next = (s->psw & PSW_N) ? 0xFFEF : 0xFFDA; cycles = next == 0xFFDA ? 4 : 2; break;
-    case 0xFFEF: cycles = 5; next = 0xFFF1; break;
-    case 0xFFF1: cycles = 5; next = 0xFFF3; break;
-    case 0xFFF3: cycles = 5; next = 0xFFF5; break;
+    case 0xFFEF: cycles = 4; next = 0xFFF1; break;
+    case 0xFFF1: cycles = 3; next = 0xFFF3; break;
+    case 0xFFF3: cycles = 4; next = 0xFFF5; break;
     case 0xFFF5: cycles = 4; next = 0xFFF7; break;
     case 0xFFF7: cycles = 2; next = 0xFFF8; break;
     case 0xFFF8: cycles = 2; next = 0xFFF9; break;
@@ -661,6 +665,10 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
     case 0xFFFB: next = smp_read(s->x) | (uint16_t)smp_read(s->x + 1) << 8; break;
     }
     if (taken && machine.s9x_idle_skip) smp_shutdown_check(next);
+    {
+        FILE *tf = snes_apu_trace_file();
+        if (tf) fprintf(tf, "O pc=%04x c=%u a=%u\n", smp_op_pc, cycles * 13u, (uint32_t)machine.cpu.cycles * 6u);
+    }
     s->pc = next;
     return cycles;
 }
@@ -670,7 +678,8 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
 static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
     machine.smp_skip_sync = 0;
     while (ticks) {
-        const uint64_t chunk = ticks < 16 ? ticks : 16;
+        const uint64_t chunk = 1; /* per-tick grants: the echo timing the
+         * CPU's $2140 polling sees must not quantize */
         ticks -= chunk;
         s->spc_cycles += chunk;
         s->tick64k = (uint8_t)(s->tick64k + chunk);
