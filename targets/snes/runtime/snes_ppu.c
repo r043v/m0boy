@@ -218,10 +218,13 @@ void snes_dma_run(uint32_t deadline, int immediate) {
      * channel charged into dma_stolen would underflow the slice ends. */
     #define DMA_CHARGE(master) do { \
         if (machine.mdma_bulk) { \
-            /* snes_dma_charge adds dma_frac itself; bulk mode pays the \
-             * whole master count to the CPU's clock instead. */ \
-            const uint32_t m_ = (master) + machine.dma_frac; \
-            machine.cpu.cycles += m_ / 6u; machine.dma_frac = (uint8_t)(m_ % 6u); \
+            /* snes9x 1.43's S9xDoDMA (dma.cpp:485 vs 755) only bills \
+             * SLOW_ONE_CYCLE * (count + 1) on A->B transfers; the B->A \
+             * branch runs with CPU.InDMA = TRUE and bills zero cycles. */ \
+            if (!(d[0] & 0x80)) { \
+                const uint32_t m_ = (master) + machine.dma_frac; \
+                machine.cpu.cycles += m_ / 6u; machine.dma_frac = (uint8_t)(m_ % 6u); \
+            } \
         } else snes_dma_charge(master); \
     } while (0)
     while (machine.mdma_mask) {
@@ -308,7 +311,9 @@ void snes_hdma_line(void) {
                 SNES_ACCESS(SNES_ROM_DMA);
                 const uint8_t high = snes_bus_read((uint32_t)d[4] << 16 | (uint16_t)(table + 1));
                 const uint16_t p = (uint16_t)(low | high << 8);
-                snes_dma_charge(16);
+                /* snes9x 1.43 charges SLOW_ONE_CYCLE << 2 (32 master clocks) for
+                 * an indirect HDMA pointer reload (dma.cpp:987); hardware is 16. */
+                snes_dma_charge(machine.s9x_idle_skip ? 32 : 16);
                 table += 2;
                 d[5] = (uint8_t)p; d[6] = (uint8_t)(p >> 8); /* DASx: the data address */
             }

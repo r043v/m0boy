@@ -215,12 +215,12 @@ static void smp_shutdown_check(uint16_t target) {
     if (target != machine.smp_wait_addr1 && target != machine.smp_wait_addr2) return;
     if (machine.smp_wait_counter == 0) {
         if (!machine.cpu.waiting) {
-            /* ICPU.CPUExecuting stands: snes9x freezes the S-SMP here
+            /* ICPU.CPUExecuting stands: snes9x freezes only the S-SMP here
              * (IAPU.APUExecuting = FALSE, spc700.cpp APUShutdown) until the
-             * next timer target hit or CPU port access sets it back */
+             * next timer target hit or CPU port access sets it back; the
+             * 65816 does NOT jump to NextEvent, and APU.Cycles stays frozen
+             * until hblank_end resets it to 0 (i386/cpuexec.S:377). */
             smp_stat_freezes++;
-            machine.smp_skip_sync = 1;
-            machine.smp_idle = 1;
             machine.smp_frozen = 1;
         } else {
             /* in WAI (CPUExecuting clear) snes9x does not freeze: it jumps
@@ -513,9 +513,9 @@ static unsigned smp_step(void) {
                  const uint8_t v = (uint8_t)(RD(at) - 1);
                  WR(at, v);
                  BRANCH(v); } break;
-    case 0x2E: { const uint8_t m = RD(DP(P8())); BRANCH(a_ != m); } break;      /* CBNE dp */
+    case 0x2E: { const uint8_t m = RD(DP(P8())); BRANCH_S(a_ != m); } break;    /* CBNE dp */
     case 0xDE: { const uint8_t d = P8(); const uint8_t m = RD(DP(d + x_));
-                 BRANCH(a_ != m); } break;                            /* CBNE dp+X */
+                 BRANCH_S(a_ != m); } break;                                   /* CBNE dp+X */
     case 0x03: case 0x23: case 0x43: case 0x63:
     case 0x83: case 0xA3: case 0xC3: case 0xE3:
     case 0x13: case 0x33: case 0x53: case 0x73:
@@ -658,6 +658,9 @@ static void smp_wip_hit(unsigned t) {
 }
 void snes_smp_wip_line(void) {
     if (!machine.s9x_idle_skip) return;
+    /* i386/cpuexec.S:372-378: at hblank_end, if APUExecuting is clear,
+     * snes9x resets APU.Cycles = 0 before the WIP timer block runs. */
+    if (machine.smp_frozen) machine.smp.credit = 0;
     /* i386/cpuexec.S .hblank_end, WIP timing (this movie's SyncFlags carry
      * MOVIE_SYNC_WIP1TIMING): T2 gains 4 per scanline against its target;
      * T0/T1 gain 1 on the odd post-increment V_Counter.  A target hit
@@ -819,51 +822,29 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
 }
 
 /* Run n SPC cycles: timers, DSP, and the instruction interpreter once each
- * instruction's cycle budget is available. */
+ * instruction's cycle budget is available.  snes9x 1.43's S9xAPUCycleLengths
+ * table matches smp_cycles[] across all 256 opcodes; smp_step() adds +2 on
+ * taken branches, matching spc700.cpp's APU.Cycles += IAPU.TwoCycles. */
 
-/* snes9x 1.43's SPC700 opcode charges (globals.cpp S9xAPUCycleLengths),
- * transcribed mechanically — the compat profile bills these instead of the
- * hardware cycles, scaled by the game's APU timing hack. */
-static const uint8_t s9x_apu_len[256] = {
-    2, 8, 4, 5, 3, 4, 3, 6, 2, 6, 5, 4, 5, 4, 6, 8,
-    2, 8, 4, 5, 4, 5, 5, 6, 5, 5, 6, 5, 2, 2, 4, 6,
-    2, 8, 4, 5, 3, 4, 3, 6, 2, 6, 5, 4, 5, 4, 5, 4,
-    2, 8, 4, 5, 4, 5, 5, 6, 5, 5, 6, 5, 2, 2, 3, 8,
-    2, 8, 4, 5, 3, 4, 3, 6, 2, 6, 4, 4, 5, 4, 6, 6,
-    2, 8, 4, 5, 4, 5, 5, 6, 5, 5, 4, 5, 2, 2, 4, 3,
-    2, 8, 4, 5, 3, 4, 3, 6, 2, 6, 4, 4, 5, 4, 5, 5,
-    2, 8, 4, 5, 4, 5, 5, 6, 5, 5, 5, 5, 2, 2, 3, 6,
-    2, 8, 4, 5, 3, 4, 3, 6, 2, 6, 5, 4, 5, 2, 4, 5,
-    2, 8, 4, 5, 4, 5, 5, 6, 5, 5, 5, 5, 2, 2,12, 5,
-    3, 8, 4, 5, 3, 4, 3, 6, 2, 6, 4, 4, 5, 2, 4, 4,
-    2, 8, 4, 5, 4, 5, 5, 6, 5, 5, 5, 5, 2, 2, 3, 4,
-    3, 8, 4, 5, 4, 5, 4, 7, 2, 5, 6, 4, 5, 2, 4, 9,
-    2, 8, 4, 5, 5, 6, 6, 7, 4, 5, 4, 5, 2, 2, 6, 3,
-    2, 8, 4, 5, 3, 4, 3, 6, 2, 4, 5, 3, 4, 3, 4, 3,
-    2, 8, 4, 5, 4, 5, 5, 6, 3, 4, 5, 4, 2, 2, 4, 3
-};
-
-/* The compat charge of one opcode, in hardware SPC ticks.  snes9x 1.43
- * grants the S-SMP its cycle units at SNES_CYCLES_PER_SCANLINE per line
- * (CyclesPercentage=100) and bills len*OneCycle units per opcode
- * (apu.cpp APUReset).  The default OneCycle of 21 reproduces the hardware's
- * opcode density (1368*15726/21 ≈ the 1.024MHz SPC clock), so the game's
- * ROMId hack at 13 runs the S-SMP about 1.65x faster than hardware; the
- * compat charge follows.  The accumulator keeps the fractions drift-free. */
-static unsigned smp_compat_cost(snes_smp_t *s, unsigned op) {
+/* Convert executed SPC cycles (including taken-branch +2 penalty, matching
+ * snes9x 1.43's S9xAPUCycles[op] + IAPU.TwoCycles in spc700.cpp) to our
+ * SPC tick budget.  snes9x bills cyc * OneCycle master clocks against the
+ * 65816's 6 * cpu_hz master clock; the accumulator keeps fractions drift-free. */
+static unsigned smp_compat_cost(snes_smp_t *s, unsigned cyc) {
     const uint32_t spc_hz = machine.spc_clock_hz ? machine.spc_clock_hz : 1024000u;
-    const uint32_t lines_hz = machine.pal ? 15625u : 15726u;
-    /* units of SPC budget per second (1368 per scanline, CyclesPercentage=100);
-     * one opcode bills len*OneCycle of them, converted to SPC ticks */
-    const uint64_t rate = (uint64_t)1368 * lines_hz;
-    s->bill_acc += (uint64_t)s9x_apu_len[op] * machine.s9x_apu_onecycle * spc_hz;
-    const unsigned owed = (unsigned)(s->bill_acc / rate);
-    s->bill_acc %= rate;
+    const uint64_t master_hz = (uint64_t)6u * (machine.pal ? 3546895u : 3579545u);
+    s->bill_acc += (uint64_t)cyc * machine.s9x_apu_onecycle * spc_hz;
+    const unsigned owed = (unsigned)(s->bill_acc / master_hz);
+    s->bill_acc %= master_hz;
     return owed;
 }
 
 static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
     machine.smp_skip_sync = 0;
+    /* snes9x 1.43 (i386/cpuexec.S:99-127): .L9 checks APUExecuting once on
+     * entry, then .apuloop loops until APUCycles > CYCLES without re-checking
+     * APUExecuting even if APUShutdown() clears it mid-sync. */
+    const int frozen_on_entry = machine.s9x_idle_skip && machine.smp_frozen;
     while (ticks) {
         const uint64_t chunk = 1; /* per-tick grants: the echo timing the
          * CPU's $2140 polling sees must not quantize */
@@ -881,29 +862,25 @@ static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
         /* Commit each instruction once its cycle budget is available. */
         int credit = s->credit + (int)chunk;
         if (credit <= 0 || s->halted) smp_stat_starve++;
-        while (!s->halted && credit > 0) {
-            if (machine.smp_skip_sync || machine.smp_frozen) { smp_stat_guard++; credit = 0; break; }
+        while (!s->halted && (machine.s9x_idle_skip ? credit >= 0 : credit > 0)) {
+            if (machine.smp_skip_sync) { smp_stat_guard++; credit = 0; break; }
+            if (frozen_on_entry || (!machine.s9x_idle_skip && machine.smp_frozen)) { smp_stat_guard++; break; }
             if (smp_in_ipl(s)) {
                 const unsigned cycles = smp_ipl_step(s, credit);
                 if (!cycles) { smp_stat_cost++; break; }
                 credit -= (int)cycles;
             } else {
                 const unsigned op = s->ram[s->pc];
-                const unsigned cost = machine.s9x_idle_skip ? smp_compat_cost(s, op)
-                                                            : smp_cycles[op];
-                if (credit < (int)cost) {
+                if (!machine.s9x_idle_skip && credit < (int)smp_cycles[op]) {
                     smp_stat_cost++;
                     if ((int)credit < smp_stat_mincredit) smp_stat_mincredit = (int)credit;
-                    if (smp_stat_cost == 1 && getenv("DEEPEEL_SNES_SPC_STATS"))
-                        fprintf(stderr, "SPCCOST f=%u pc=%04x op=%02x cost=%u acc=%llu oc=%u hz=%u\n",
-                                machine.frames, s->pc, op, cost,
-                                (unsigned long long)s->bill_acc, machine.s9x_apu_onecycle,
-                                machine.spc_clock_hz);
                     break;
                 }
-                credit -= (int)cost;
                 smp_stat_ops++;
-                smp_step(); /* the hardware cycles; the charge is the compat one */
+                const unsigned cyc = smp_step();
+                const unsigned cost = machine.s9x_idle_skip ? smp_compat_cost(s, cyc)
+                                                            : cyc;
+                credit -= (int)cost;
             }
         }
         /* A regular instruction's taken-branch penalty can carry over. */

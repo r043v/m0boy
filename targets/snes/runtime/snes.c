@@ -114,13 +114,15 @@ static uint8_t io_read_raw(uint16_t at) {
     if (at >= 0x4300 && at <= 0x437f) return machine.dma[(at >> 4) & 7][at & 15];
     if (at >= 0x2140 && at <= 0x217f) {
         /* snes9x re-arms the S-SMP on CPU reads too (ppu.cpp, SPC700_SHUTDOWN:
-         * IAPU.APUExecuting = Settings.APUEnabled; IAPU.WaitCounter++) */
+         * IAPU.APUExecuting = Settings.APUEnabled; IAPU.WaitCounter++), and
+         * returns OutPorts without running APU_EXECUTE mid-instruction. */
         if (machine.s9x_idle_skip) {
             machine.smp_wait_counter++;
             machine.smp_idle = 0;
             machine.smp_frozen = 0;
+        } else {
+            snes_apu_sync();
         }
-        snes_apu_sync();
         {
             FILE *tf = snes_apu_trace_file();
             if (tf) fprintf(tf, "R c=%u d=%u l=%u f=%u p=%u v=%02x\n",
@@ -205,7 +207,7 @@ static void io_write(uint16_t at, uint8_t v) {
     if (at >= 0x2100 && at <= 0x213f) { snes_ppu_write(at, v); return; }
     if (at >= 0x4300 && at <= 0x437f) { machine.dma[(at >> 4) & 7][at & 15] = v; return; }
     if (at >= 0x2140 && at <= 0x217f) {
-        snes_apu_sync();
+        if (!machine.s9x_idle_skip) snes_apu_sync();
         snes_smp_port_write(at & 3, v);
         {
             FILE *tf = snes_apu_trace_file();
@@ -677,9 +679,15 @@ void snes_take_interrupt(snes_cpu_t *c, uint16_t vector) {
                        snes_bus_read(0x000000u | (uint32_t)(vector + 1)) << 8);
     /* the pushes go to low WRAM and the vector comes from the ROM: the
      * same accesses the interpreter's entry is charged for */
-    if (!c->vec_custom)
-        c->slow += (c->e ? 3u : 4u) * snes_speed_extra(c->s) +
-                   2u * snes_speed_extra(vector);
+    if (!c->vec_custom) {
+        if (machine.s9x_idle_skip)
+            /* snes9x's S9xOpcode_NMI/IRQ bills full SLOW_ONE_CYCLE (8) per
+             * stack push and vector fetch, not just the extra over 6. */
+            c->slow += (c->e ? 3u : 4u) * 8u + 2u * 8u;
+        else
+            c->slow += (c->e ? 3u : 4u) * snes_speed_extra(c->s) +
+                       2u * snes_speed_extra(vector);
+    }
 }
 
 /* the H/V timer's IRQ: TIMEUP rises at the match and stays until the
@@ -718,11 +726,20 @@ static void run_frame(int single_step, unsigned stop_scanline) {
         switch (machine.frame_phase) {
         case FRAME_START: {
             /* A large transfer can still occupy the bus in the next frame. */
+            const uint32_t prev_end = line_clock(lines);
             const int32_t overrun = (int32_t)(machine.cpu.cycles + machine.dma_stolen -
-                                              line_clock(lines));
+                                              prev_end);
             if (overrun <= 0) machine.dma_stolen = 0;
             else if ((uint32_t)overrun < machine.dma_stolen) machine.dma_stolen = (uint32_t)overrun;
-            machine.frame_start = machine.cpu.cycles;
+            /* In mdma_bulk mode, multi-frame DMAs advance cpu.cycles past
+             * prev_end directly (like snes9x's CPU.Cycles += 8*(count+1));
+             * keep prev_end as the next frame origin so the remaining DMA
+             * scanlines carry into the next frame instead of being wiped. */
+            if (machine.mdma_bulk && machine.frames > 0 &&
+                (int32_t)(machine.cpu.cycles - prev_end) > 0)
+                machine.frame_start = prev_end;
+            else
+                machine.frame_start = machine.cpu.cycles;
             snes_smp_frame_stats(machine.frames);
             /* Rebase from the previous frame's video clock to the CPU origin. */
             machine.apu_at = machine.frame_start;
@@ -784,7 +801,10 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                 machine.slice_end = start + (uint32_t)((uint64_t)machine.htime * (end - start) / (machine.s9x_idle_skip ? 1368u : 1364u)) - machine.dma_stolen;
                 machine.frame_phase = H_COMPARE;
             } else {
-                machine.slice_end = end - (end - start) / 4 - machine.dma_stolen;
+                const uint32_t hb = machine.s9x_idle_skip
+                    ? start + (uint32_t)((uint64_t)256u * (end - start) / 340u)
+                    : end - (end - start) / 4;
+                machine.slice_end = hb - machine.dma_stolen;
                 machine.frame_phase = VISIBLE;
             }
             break;
@@ -793,10 +813,10 @@ static void run_frame(int single_step, unsigned stop_scanline) {
             if (machine.mdma_mask) {
                 const uint32_t deadline = machine.slice_end + machine.dma_stolen;
                 if (machine.mdma_bulk) {
-                    /* snes9x transfers the whole channel at the write; the
-                     * charged time went straight onto the CPU's clock, so
-                     * there is no slice budget to pace against. */
-                    if (machine.mdma_fetch_pending) snes_dma_prefetch();
+                    /* snes9x transfers the whole channel at the $420B write
+                     * with no hardware prefetch cycle or 18-cycle overhead;
+                     * the charged time goes straight onto CPU.Cycles. */
+                    machine.mdma_fetch_pending = 0;
                     snes_dma_run(0, 1);
                 } else {
                     if (machine.mdma_fetch_pending && (int32_t)(machine.slice_end - machine.cpu.cycles) > 0)
@@ -836,7 +856,9 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                 /* snes9x's S9xDoHBlankProcessing feeds the idle spin counter
                  * at each of the line's two event boundaries */
                 if (machine.s9x_idle_skip) machine.cpu_wait_counter++;
-                sync_coprocessors(end - (end - start) / 4);
+                sync_coprocessors(machine.s9x_idle_skip
+                    ? start + (uint32_t)((uint64_t)256u * (end - start) / 340u)
+                    : end - (end - start) / 4);
                 machine.hblank = 1;
                 if (line < machine.vblank_line) snes_hdma_line();
                 if (machine.h_match && machine.htime >= 256) irq_fire();
@@ -869,10 +891,12 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                         fwrite(rec, 4, 6, tracef);
                     }
                 }
+                /* Finish the scanline's coprocessor slice before .hblank_end
+                 * resets frozen APU.Cycles = 0 and ticks the WIP timers. */
+                sync_coprocessors(end);
                 /* snes9x's .hblank_end runs the WIP timers after the
                  * V_Counter increment, so the block sees line + 1 */
                 snes_smp_wip_line();
-                sync_coprocessors(end);
                 if (machine.scanline == machine.vblank_line - 1u) {
                     /* snes9x arms the NMI in S9xUpdateJoypads at
                      * V_Counter == ScreenHeight, i.e. this line's hblank,

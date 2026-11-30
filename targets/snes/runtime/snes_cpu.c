@@ -80,11 +80,11 @@ static const uint8_t s9x_ms[256] = {
 
 static const uint8_t s9x_c6[256] = {
  2,  1,  2,  1,  1,  0,  1,  0,  1,  0,  1,  1,  1,  0,  1,  0,
- 1,  0,  0,  2,  0,  1,  2,  0,  1,  0,  1,  1,  0,  0,  1,  0,
+ 1,  0,  0,  2,  1,  1,  2,  0,  1,  0,  1,  1,  1,  0,  1,  0,
  1,  1,  0,  1,  0,  0,  1,  0,  2,  0,  1,  2,  0,  0,  1,  0,
  1,  0,  0,  2,  1,  1,  2,  0,  1,  0,  1,  1,  0,  0,  1,  0,
- 2,  1,  3,  1,  0,  0,  1,  0,  1,  0,  1,  1,  0,  0,  1,  0,
- 1,  0,  0,  2,  0,  1,  2,  0,  1,  0,  1,  1,  0,  0,  1,  0,
+ 2,  1,  3,  1,  2,  0,  1,  0,  1,  0,  1,  1,  0,  0,  1,  0,
+ 1,  0,  0,  2,  2,  1,  2,  0,  1,  0,  1,  1,  0,  0,  1,  0,
  3,  1,  1,  1,  0,  0,  1,  0,  2,  0,  1,  2,  0,  0,  1,  0,
  1,  0,  0,  2,  1,  1,  2,  0,  1,  0,  2,  1,  1,  0,  1,  0,
  1,  1,  1,  1,  0,  0,  0,  0,  1,  0,  1,  1,  0,  0,  0,  0,
@@ -108,7 +108,7 @@ static uint32_t s9x_memory_speed(uint32_t at) {
     const unsigned bank = at >> 16, n = (at >> 12) & 0xF;
     const uint32_t fast = machine.memsel ? 6u : 8u;
     if (n >= 8) return bank >= 0x80 ? fast : 8u;
-    if (n >= 2 && (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 6u;
+    if (n >= 2 && n <= 5 && (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 6u;
     return bank >= 0xC0 ? fast : 8u;
 }
 /* snes9x's CPUShutdown (cpuops.cpp, asmops.h CPUShutdown): a taken branch
@@ -125,8 +125,14 @@ static int snes_cpu_shutdown(uint32_t target, int32_t *budget) {
         *budget = 0;
         return 1;
     }
-    if (machine.cpu_wait_counter >= 2) machine.cpu_wait_counter = 1;
-    else machine.cpu_wait_counter--;
+    if (machine.cpu_wait_counter >= 2) {
+        /* snes9x i386/asmops.h:893 historical typo: `jp .NoCPUShutdown` tests
+         * even parity of the low byte of (WaitCounter - 2) instead of `jmp`,
+         * so odd parity falls through to `decl WaitCounter` (setting it to 0). */
+        const uint8_t diff = (uint8_t)(machine.cpu_wait_counter - 2u);
+        machine.cpu_wait_counter = __builtin_parity(diff) ? 0u : 1u;
+    } else
+        machine.cpu_wait_counter--;
     return 0;
 }
 static inline uint8_t timed_read(snes_cpu_t *c, uint32_t at) {
@@ -422,6 +428,13 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         if (cpu->waiting) {
             if (!cpu->nmi_pending && !cpu->irq_line) { budget = 0; cpu->slow = 0; break; }
             cpu->waiting = 0;
+        }
+        /* snes9x 1.43 (i386/cpuexec.S:99): APU_EXECUTE runs at the top of
+         * MainAsmLoop before each 65816 instruction whenever APUExecuting is
+         * set, rather than mid-instruction inside S9xGetPPU/S9xSetPPU. */
+        if (machine.s9x_idle_skip && cpu == &machine.cpu && !machine.smp_frozen) {
+            cpu->cycles = (uint32_t)(until - budget);
+            snes_apu_sync();
         }
         /* the S-SMP's fast-forward ends this slice at the boundary */
         if (cpu == &machine.cpu && machine.smp_idle) {
@@ -928,9 +941,13 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             const uint8_t db_ = OP8(1), sb_ = OP8(2);
             const uint16_t cnt_ = a_; const uint32_t bytes_ = (uint32_t)cnt_ + 1;
             const int back = fetch8((uint32_t)k_ << 16 | pc_, 0) == 0x44;
-            if (!cpu->vec_custom && !machine.s9x_idle_skip)
-                /* every byte moved fetches the instruction again */
-                cpu->slow += snes_speed_extra((uint32_t)k_ << 16 | pc_) * 3u * (bytes_ - 1u);
+            if (!cpu->vec_custom) {
+                /* every byte moved fetches and re-executes the instruction */
+                if (machine.s9x_idle_skip)
+                    cpu->slow += (3u * ms_ + 12u) * (bytes_ - 1u);
+                else
+                    cpu->slow += snes_speed_extra((uint32_t)k_ << 16 | pc_) * 3u * (bytes_ - 1u);
+            }
             for (uint32_t i_ = 0; i_ < bytes_; i_++) {
                 const uint32_t s_at = (uint32_t)sb_ << 16 |
                     (XF ? (uint8_t)(back ? x_ - i_ : x_ + i_) : (uint16_t)(back ? x_ - i_ : x_ + i_));
@@ -969,8 +986,9 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
              * branch ops' taken cycle is added where the branch is
              * taken, and WAI/STP keep the fetch only */
             unsigned units_ = s9x_ms[op_];
-            if (op_ == 0x09 || op_ == 0x29 || op_ == 0x49 || op_ == 0x89 ||
-                op_ == 0xA9 || op_ == 0xC9) units_ += MF ? 0u : 1u;
+            if (op_ == 0x09 || op_ == 0x29 || op_ == 0x49 || op_ == 0x69 ||
+                op_ == 0x89 || op_ == 0xA9 || op_ == 0xC9 || op_ == 0xE9)
+                units_ += MF ? 0u : 1u;
             if (op_ == 0xA0 || op_ == 0xA2 || op_ == 0xC0 || op_ == 0xE0)
                 units_ += XF ? 0u : 1u;
             if ((op_ & 0x1F) == 0x10 || op_ == 0x80)
