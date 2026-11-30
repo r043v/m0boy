@@ -35,6 +35,10 @@ static inline uint8_t smp_pop_(uint8_t *sp) {
     return machine.smp.ram[0x100u | ++*sp];
 }
 
+/* the opcode whose execution is reading: snes9x records IAPU.PC there
+ * (apumem.h S9xAPUGetByte/Z, the two-slot wait-address shift) */
+static uint16_t smp_op_pc;
+
 static uint8_t smp_read(uint16_t at) {
     switch (at & 0xFFF0u) {
     case 0x00F0:
@@ -42,8 +46,19 @@ static uint8_t smp_read(uint16_t at) {
         case 1: return machine.smp.control;
         case 2: return machine.smp.dsp_addr;
         case 3: return snes_dsp_read(machine.smp.dsp_addr);
-        case 4: case 5: case 6: case 7: return machine.smp.ports_in[at & 3];
+        case 4: case 5: case 6: case 7:
+            /* snes9x's SPC700_SHUTDOWN: a port read marks the reader's PC
+             * (apumem.h S9xAPUGetByte/Z, the two-slot shift) */
+            if (machine.s9x_idle_skip) {
+                machine.smp_wait_addr2 = machine.smp_wait_addr1;
+                machine.smp_wait_addr1 = smp_op_pc;
+            }
+            return machine.smp.ports_in[at & 3];
         case 0xD: case 0xE: case 0xF: { /* 4-bit counter, cleared by the read */
+            if (machine.s9x_idle_skip) {
+                machine.smp_wait_addr2 = machine.smp_wait_addr1;
+                machine.smp_wait_addr1 = smp_op_pc;
+            }
             uint8_t *o = &machine.smp.timer_out[(at & 0xF) - 0xD];
             const uint8_t v = (uint8_t)(*o & 0xF);
             *o = 0;
@@ -138,6 +153,21 @@ static uint8_t cmpv(uint8_t reg, uint8_t m, uint8_t *psw) {
     return (uint8_t)(reg - m); /* for N/Z only, never stored */
 }
 
+/* snes9x's APUShutdown (spc700.cpp): a taken branch onto the last port or
+ * timer reader spends the spin counter, and at zero — ICPU.CPUExecuting
+ * stands only inside WAI — both clocks jump to the event horizon: the SPC
+ * stops granting instructions for the rest of this sync and the S-CPU ends
+ * its slice. */
+static void smp_shutdown_check(uint16_t target) {
+    if (!machine.s9x_idle_skip) return;
+    if (target != machine.smp_wait_addr1 && target != machine.smp_wait_addr2) return;
+    if (machine.smp_wait_counter == 0) {
+        machine.smp_skip_sync = 1;
+        machine.smp_idle = 1;
+    } else if (machine.smp_wait_counter >= 2) machine.smp_wait_counter = 1;
+    else machine.smp_wait_counter--;
+}
+
 /* cycles per opcode; a taken branch adds 2 */
 static const uint8_t smp_cycles[256] = {
     2,8,4,5,3,4,3,6, 2,6,5,4,5,4,6,8,    2,8,4,5,4,5,5,6, 5,5,6,5,2,2,4,6,
@@ -146,7 +176,7 @@ static const uint8_t smp_cycles[256] = {
     2,8,4,5,3,4,3,6, 2,6,4,4,5,4,5,5,    2,8,4,5,4,5,5,6, 5,5,5,5,2,2,3,6,
     2,8,4,5,3,4,3,6, 2,6,5,4,5,2,4,5,    2,8,4,5,4,5,5,6, 5,5,5,5,2,2,12,5,
     3,8,4,5,3,4,3,6, 2,6,4,4,5,2,4,4,    2,8,4,5,4,5,5,6, 5,5,5,5,2,2,3,4,
-    3,8,4,5,4,5,4,7, 2,5,6,4,5,2,4,9,    2,8,4,5,5,6,6,7, 4,5,5,5,2,2,6,3,
+    3,8,4,5,4,5,4,7, 2,5,6,4,5,2,4,9,    2,8,4,5,5,6,6,7, 4,5,4,5,2,2,6,3,
     2,8,4,5,3,4,3,6, 2,4,5,3,4,3,4,3,    2,8,4,5,4,5,5,6, 3,4,5,4,2,2,4,3,
 };
 
@@ -154,6 +184,7 @@ static const uint8_t smp_cycles[256] = {
  * and commits at the end, as the 65816 interpreter's does */
 static unsigned smp_step(void) {
     uint16_t pc = machine.smp.pc;
+    smp_op_pc = pc;
     uint8_t a_ = machine.smp.a, x_ = machine.smp.x, y_ = machine.smp.y;
     uint8_t psw_ = machine.smp.psw, sp_ = machine.smp.sp;
 #define RD(at) smp_read((uint16_t)(at))
@@ -171,6 +202,10 @@ static unsigned smp_step(void) {
 #define CALL(to) do { const uint16_t to_ = (to); PUSH(pc >> 8); PUSH(pc); pc = to_; } while (0)
 #define BRANCH(c) do { const int8_t off_ = (int8_t)P8(); \
                        if (c) { pc = (uint16_t)(pc + off_); cyc += 2; } } while (0)
+/* the six conditional branches snes9x arms with APUShutdown (BVC/BVS and
+ * the BBS/BBC/CBNE/DBNE forms stand bare in 1.43) */
+#define BRANCH_S(c) do { const unsigned base_ = cyc; BRANCH(c); \
+                         if (cyc != base_) smp_shutdown_check(pc); } while (0)
 #define SETF(f, c) (psw_ = (uint8_t)((c) ? psw_ | (f) : psw_ & ~(f)))
 /* the loads set N and Z, as every move into a register but SP does */
 #define LOAD(r, v) do { r = (v); nz(r, &psw_); } while (0)
@@ -279,18 +314,18 @@ static unsigned smp_step(void) {
     SHIFT(0x20, ROL_)
     SHIFT(0x40, LSR_)
     SHIFT(0x60, ROR_)
-    case 0xAB: MODIFY(DP(P8()), m + 1); break;
-    case 0xBB: { const uint8_t d = P8(); MODIFY(DP(d + x_), m + 1); } break;
-    case 0xAC: MODIFY(P16(), m + 1); break;
-    case 0x8B: MODIFY(DP(P8()), m - 1); break;
-    case 0x9B: { const uint8_t d = P8(); MODIFY(DP(d + x_), m - 1); } break;
-    case 0x8C: MODIFY(P16(), m - 1); break;
-    case 0xBC: LOAD(a_, a_ + 1); break;
-    case 0x9C: LOAD(a_, a_ - 1); break;
-    case 0x3D: LOAD(x_, x_ + 1); break;
-    case 0x1D: LOAD(x_, x_ - 1); break;
-    case 0xFC: LOAD(y_, y_ + 1); break;
-    case 0xDC: LOAD(y_, y_ - 1); break;
+    case 0xAB: MODIFY(DP(P8()), m + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xBB: { const uint8_t d = P8(); MODIFY(DP(d + x_), m + 1); } if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xAC: MODIFY(P16(), m + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x8B: MODIFY(DP(P8()), m - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x9B: { const uint8_t d = P8(); MODIFY(DP(d + x_), m - 1); } if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x8C: MODIFY(P16(), m - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xBC: LOAD(a_, a_ + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x9C: LOAD(a_, a_ - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x3D: LOAD(x_, x_ + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0x1D: LOAD(x_, x_ - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xFC: LOAD(y_, y_ + 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
+    case 0xDC: LOAD(y_, y_ - 1); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
     case 0x3A: case 0x1A: { /* INCW/DECW dp */
         const uint8_t d = P8();
         const uint16_t w = (uint16_t)(PTR(d) + (op == 0x3A ? 1 : -1));
@@ -398,14 +433,14 @@ static unsigned smp_step(void) {
         break;
 
     /* ---- the branches ---- */
-    case 0x10: BRANCH(!(psw_ & PSW_N)); break;
-    case 0x30: BRANCH(psw_ & PSW_N); break;
+    case 0x10: BRANCH_S(!(psw_ & PSW_N)); break;
+    case 0x30: BRANCH_S(psw_ & PSW_N); break;
     case 0x50: BRANCH(!(psw_ & PSW_V)); break;
     case 0x70: BRANCH(psw_ & PSW_V); break;
-    case 0x90: BRANCH(!(psw_ & PSW_C)); break;
-    case 0xB0: BRANCH(psw_ & PSW_C); break;
-    case 0xD0: BRANCH(!(psw_ & PSW_Z)); break;
-    case 0xF0: BRANCH(psw_ & PSW_Z); break;
+    case 0x90: BRANCH_S(!(psw_ & PSW_C)); break;
+    case 0xB0: BRANCH_S(psw_ & PSW_C); break;
+    case 0xD0: BRANCH_S(!(psw_ & PSW_Z)); break;
+    case 0xF0: BRANCH_S(psw_ & PSW_Z); break;
     case 0x2F: { const int8_t off = (int8_t)P8(); pc = (uint16_t)(pc + off); } break; /* BRA, 4 */
     case 0xFE: y_--; BRANCH(y_); break;                               /* DBNZ Y */
     case 0x6E: { const uint16_t at = DP(P8());                        /* DBNZ dp */
@@ -500,6 +535,9 @@ commit:
 }
 
 void snes_smp_port_write(unsigned n, uint8_t v) {
+    /* snes9x's SPC700_SHUTDOWN (ppu.cpp, the $2140-$2143 write): the
+     * S-CPU's write feeds the spin counter and re-arms the S-SMP */
+    if (machine.s9x_idle_skip) machine.smp_wait_counter++;
     machine.smp.ports_in[n] = v;
     /* snes9x's S9xSetPPU mirrors the S-CPU's audio-port bytes into
      * IAPU.RAM (ppu.cpp, case 0x2140-3) — unlike the SPC700's own writes */
@@ -516,6 +554,8 @@ static void smp_tick8k(void) {
         if ((uint8_t)++machine.smp.timer_phase[t] == machine.smp.ram[0xFA + t]) {
             machine.smp.timer_phase[t] = 0;
             machine.smp.timer_out[t]++;
+            /* a target hit re-arms the SPC (apu.cpp S9xUpdateAPUTimer) */
+            if (machine.s9x_idle_skip) machine.smp_wait_counter++;
         }
     }
 }
@@ -524,6 +564,7 @@ static void smp_tick64k(void) {
     if ((uint8_t)++machine.smp.timer_phase[2] == machine.smp.ram[0xFC]) {
         machine.smp.timer_phase[2] = 0;
         machine.smp.timer_out[2]++;
+        if (machine.s9x_idle_skip) machine.smp_wait_counter++;
     }
 }
 
@@ -541,6 +582,7 @@ static int smp_in_ipl(const snes_smp_t *s) {
 static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
     unsigned cycles;
     uint16_t next;
+    smp_op_pc = s->pc;
     switch (s->pc) {
     case 0xFFC0: cycles = 2; next = 0xFFC2; break;
     case 0xFFC2: cycles = 2; next = 0xFFC3; break;
@@ -576,7 +618,10 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
     case 0xFFFB: cycles = 6; next = 0; break;
     default:      cycles = 2; next = 0xFFC0; break;
     }
+    /* the unconditional 4-cycle steps never target a wait address, so no
+     * false fires; the taken 2/4-cycle branches of the polling loops do */
     if (credit < (int)cycles) return 0;
+    const int taken = cycles == 4;
 
     const uint16_t page = (s->psw & PSW_P) ? 0x100u : 0;
     switch (s->pc) {
@@ -584,7 +629,7 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
     case 0xFFC2: s->sp = s->x; break;
     case 0xFFC3: s->a = 0; nz(s->a, &s->psw); break;
     case 0xFFC5: smp_write(page + s->x, s->a); break;
-    case 0xFFC6: --s->x; nz(s->x, &s->psw); break;
+    case 0xFFC6: --s->x; nz(s->x, &s->psw); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
     case 0xFFC9: smp_write(page + 0xF4, 0xAA); break;
     case 0xFFCC: smp_write(page + 0xF5, 0xBB); break;
     case 0xFFCF: cmpv(smp_read(page + 0xF4), 0xCC, &s->psw); break;
@@ -597,11 +642,12 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
         smp_write((uint16_t)(addr + s->y), s->a);
         break;
     }
-    case 0xFFE4: ++s->y; nz(s->y, &s->psw); break;
+    case 0xFFE4: ++s->y; nz(s->y, &s->psw); if (machine.s9x_idle_skip) machine.smp_wait_counter++; break;
     case 0xFFE7: {
         const uint8_t high = smp_read(page + 1) + 1;
         smp_write(page + 1, high);
         nz(high, &s->psw);
+        if (machine.s9x_idle_skip) machine.smp_wait_counter++;
         break;
     }
     case 0xFFEF: s->a = smp_read(page + 0xF6); s->y = smp_read(page + 0xF7);
@@ -614,6 +660,7 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
     case 0xFFF8: s->x = s->a; nz(s->x, &s->psw); break;
     case 0xFFFB: next = smp_read(s->x) | (uint16_t)smp_read(s->x + 1) << 8; break;
     }
+    if (taken && machine.s9x_idle_skip) smp_shutdown_check(next);
     s->pc = next;
     return cycles;
 }
@@ -621,6 +668,7 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
 /* Run n SPC cycles: timers, DSP, and the instruction interpreter once each
  * instruction's cycle budget is available. */
 static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
+    machine.smp_skip_sync = 0;
     while (ticks) {
         const uint64_t chunk = ticks < 16 ? ticks : 16;
         ticks -= chunk;
@@ -634,6 +682,7 @@ static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
         /* Commit each instruction once its cycle budget is available. */
         int credit = s->credit + (int)chunk;
         while (!s->halted && credit > 0) {
+            if (machine.smp_skip_sync) { credit = 0; break; }
             if (smp_in_ipl(s)) {
                 const unsigned cycles = smp_ipl_step(s, credit);
                 if (!cycles) break;

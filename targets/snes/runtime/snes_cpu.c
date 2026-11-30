@@ -36,12 +36,105 @@
 /* the data accesses, charged their memory's speed; the fetches are
  * charged once an instruction (CHARGE_FETCH), the operand macros may read a
  * byte twice */
+/* the opcode being executed, in the marking's flat form: snes9x records
+ * CPU.PCAtOpcodeStart (cpuexec.cpp) on every RAM byte the CPU reads */
+static uint32_t s_mark_pc;
+/* snes9x's BlockIsRAM blocks: the WRAM, its mirrors and the SRAM */
+static int idle_ram_at(uint32_t at) {
+    const unsigned bank = at >> 16, off = at & 0xFFFF;
+    if (bank == 0x7E || bank == 0x7F) return 1;
+    if (off < 0x2000 && (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 1;
+    if (machine.sram_bytes && off >= 0x6000 && off < 0x8000 &&
+        (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 1;
+    return 0;
+}
+/* the snes9x 1.43 addressing charge per opcode (cpuops.cpp + cpuaddr.h,
+ * the MemSpeed units and the whole cycles of the addressing macros and
+ * the ops' own adds; the opcode fetch adds one more MemSpeed unit at
+ * run time, and the immediate A/X forms one unit more when the flag
+ * says two bytes).  WAI/STP charge the fetch only: snes9x's Shutdown
+ * path jumps the clock instead. */
+static const uint8_t s9x_ms[256] = {
+     0,  0,  0,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+     2,  0,  3,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+     0,  0,  0,  1,  2,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+     1,  1,  1,  1,  2,  1,  1,  1,  0,  2,  0,  0,  3,  2,  2,  3,
+     0,  0,  2,  1,  1,  1,  1,  1,  0,  0,  0,  0,  2,  2,  2,  3,
+     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+     1,  0,  2,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+     1,  0,  1,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+     1,  0,  1,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+     1,  0,  1,  1,  1,  1,  1,  1,  0,  0,  0,  0,  2,  2,  2,  3,
+     1,  1,  1,  1,  2,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+ };
+
+static const uint8_t s9x_c6[256] = {
+     2,  0,  2,  1,  0,  0,  0,  0,  1,  0,  0,  1,  0,  0,  0,  0,
+     1,  0,  0,  2,  0,  1,  1,  0,  1,  0,  0,  1,  0,  0,  0,  0,
+     1,  0,  0,  1,  0,  0,  0,  0,  2,  0,  0,  2,  0,  0,  0,  0,
+     1,  0,  0,  2,  1,  1,  1,  0,  1,  0,  0,  1,  0,  0,  0,  0,
+     2,  0,  3,  1,  0,  0,  0,  0,  1,  0,  0,  1,  0,  0,  0,  0,
+     1,  0,  0,  2,  0,  1,  1,  0,  1,  0,  1,  1,  0,  0,  0,  0,
+     3,  0,  1,  1,  0,  0,  0,  0,  2,  0,  0,  2,  0,  0,  0,  0,
+     1,  0,  0,  2,  1,  1,  1,  0,  1,  0,  2,  1,  1,  0,  0,  0,
+     1,  1,  1,  1,  0,  0,  0,  0,  1,  0,  1,  1,  0,  0,  0,  0,
+     1,  0,  0,  2,  1,  1,  1,  0,  1,  0,  1,  1,  0,  0,  0,  0,
+     0,  0,  0,  1,  0,  0,  0,  0,  1,  0,  1,  2,  0,  0,  0,  0,
+     1,  0,  0,  2,  1,  1,  1,  0,  1,  0,  1,  1,  0,  0,  0,  0,
+     0,  0,  0,  1,  0,  0,  0,  0,  1,  0,  1,  4,  0,  0,  0,  0,
+     1,  0,  0,  2,  0,  1,  1,  0,  1,  0,  1,  0,  2,  0,  0,  0,
+     0,  0,  0,  1,  0,  0,  0,  0,  1,  0,  1,  2,  0,  0,  0,  0,
+     1,  0,  0,  2,  0,  1,  1,  0,  1,  0,  2,  1,  1,  0,  0,  0,
+ };
+
+/* snes9x 1.43's MemorySpeed (memmap.cpp ResetSpeedMap/FixROMSpeed): the
+ * master-clock cost of one byte in the four-kilobyte blocks of the map.
+ * The fixed regions ($2000-$7FFF of banks $00-$3F and $80-$BF) take one
+ * cycle, the ROM of banks $80-$FF and the whole of $C0-$FF take the
+ * fast-ROM speed ($420D.0), everything else (WRAM, its mirrors, the slow
+ * ROM) two.  The getset layer charges it per data byte and S9xSetPCBase
+ * copies it into CPU.MemSpeed, the operand-fetch unit below. */
+static uint32_t s9x_memory_speed(uint32_t at) {
+    const unsigned bank = at >> 16, n = (at >> 12) & 0xF;
+    const uint32_t fast = machine.memsel ? 6u : 8u;
+    if (n >= 8) return bank >= 0x80 ? fast : 8u;
+    if (n >= 2 && (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 6u;
+    return bank >= 0xC0 ? fast : 8u;
+}
+/* snes9x's CPUShutdown (cpuops.cpp, asmops.h CPUShutdown): a taken branch
+ * onto the last RAM reader spends the spin counter, and at zero — no
+ * interrupt pending — the CPU's clock jumps to the slice's end (until),
+ * where the frame loop's boundary sync runs the S-SMP.  Returns 1 when the
+ * slice ends here: the branch's own cost then completes the budget. */
+static int snes_cpu_shutdown(uint32_t target, int32_t *budget) {
+    if (!machine.s9x_idle_skip || machine.cpu_wait_addr != target) return 0;
+    if (machine.cpu_wait_counter == 0 && !machine.cpu.nmi_pending &&
+        !machine.cpu.irq_line) {
+        machine.cpu_wait_addr = 0;
+        machine.smp_idle = 1; /* the S-SMP catches up at the boundary sync */
+        *budget = 0;
+        return 1;
+    }
+    if (machine.cpu_wait_counter >= 2) machine.cpu_wait_counter = 1;
+    else machine.cpu_wait_counter--;
+    return 0;
+}
 static inline uint8_t timed_read(snes_cpu_t *c, uint32_t at) {
-    if (!c->vec_custom) c->slow += snes_speed_extra(at);
-    return snes_bus_read(at);
+    if (!c->vec_custom)
+        c->slow += machine.s9x_idle_skip ? s9x_memory_speed(at) : snes_speed_extra(at);
+    const uint8_t v = snes_bus_read(at);
+    if (machine.s9x_idle_skip && c == &machine.cpu && idle_ram_at(at))
+        machine.cpu_wait_addr = s_mark_pc;
+    return v;
 }
 static inline void timed_write(snes_cpu_t *c, uint32_t at, uint8_t v) {
-    if (!c->vec_custom) c->slow += snes_speed_extra(at);
+    if (!c->vec_custom)
+        c->slow += machine.s9x_idle_skip ? s9x_memory_speed(at) : snes_speed_extra(at);
     snes_bus_write(at, v);
 }
 #define rd(at) timed_read(cpu, (uint32_t)(at))
@@ -312,7 +405,11 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
     uint8_t k_ = cpu->k, dbr_ = cpu->dbr, p_ = cpu->p;
     uint8_t e_ = cpu->e;
     uint32_t left;
-    int pc_set; /* the case put an address in pc_ by itself: the step below
+    int pc_set;
+    /* a Shutdown fire ended the slice: the op's cost is discarded, like
+     * snes9x's Cycles = NextEvent (a single-instruction step also arrives
+     * at the tail with budget spent, so the fire needs its own mark) */
+    int fired_; /* the case put an address in pc_ by itself: the step below
         must not move it */
     while (budget > 0) {
         const int prefetched = cpu == &machine.cpu && machine.mdma_prefetched;
@@ -321,19 +418,30 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             if (!cpu->nmi_pending && !cpu->irq_line) { budget = 0; cpu->slow = 0; break; }
             cpu->waiting = 0;
         }
+        /* the S-SMP's fast-forward ends this slice at the boundary */
+        if (cpu == &machine.cpu && machine.smp_idle) {
+            machine.smp_idle = 0;
+            budget = 0;
+            break;
+        }
         pc_set = 0;
+        fired_ = 0;
         if (prefetched) --pc_;
         const uint16_t pc0 = pc_;
+        if (machine.s9x_idle_skip && cpu == &machine.cpu)
+            s_mark_pc = (uint32_t)k_ << 16 | pc0;
         if (!prefetched && cpu->nmi_pending) {
             cpu->nmi_pending = 0;
             INTERRUPT(cpu->vec_custom ? cpu->vec_nmi : (e_ ? 0xFFFA : 0xFFEA));
-            budget -= e_ ? 7 : 8;
+            if (machine.s9x_idle_skip) { cpu->slow += e_ ? 6u : 12u; budget -= snes_settle(cpu); }
+            else budget -= e_ ? 7 : 8;
             SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
             continue;
         }
         if (!prefetched && cpu->irq_line && !(p_ & SNES_P_I)) {
             INTERRUPT(cpu->vec_custom ? cpu->vec_irq : (e_ ? 0xFFFE : 0xFFEE));
-            budget -= e_ ? 7 : 8;
+            if (machine.s9x_idle_skip) { cpu->slow += e_ ? 6u : 12u; budget -= snes_settle(cpu); }
+            else budget -= e_ ? 7 : 8;
             SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
             continue;
         }
@@ -346,9 +454,15 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
          * count must be current mid-slice, not committed at the exit */
         const unsigned op_ = prefetched ? machine.mdma_prefetch : OP8(0);
         if (prefetched) machine.mdma_prefetch = machine.mdma_prefetched = 0;
+        /* MemSpeed, the operand-fetch unit: snes9x copies the PC block's
+         * speed at every S9xSetPCBase, and a same-bank value never moves */
+        const uint32_t ms_ = machine.s9x_idle_skip
+            ? s9x_memory_speed((uint32_t)k_ << 16 | pc0) : 0;
         if (!cpu->vec_custom) {
             const uint32_t pc24_ = (uint32_t)k_ << 16 | pc_;
-            cpu->slow += snes_speed_extra(pc24_) * (fetch_length(op_, MF, XF) - prefetched);
+            cpu->slow += machine.s9x_idle_skip
+                ? ms_
+                : snes_speed_extra(pc24_) * (fetch_length(op_, MF, XF) - prefetched);
             budget -= snes_settle(cpu);
         }
         cpu->cycles = (uint32_t)(until - budget);
@@ -598,28 +712,30 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x7E: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1);
             if (MF) { const uint8_t r_ = ROR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = ROR16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0xE6: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
+        /* INC/DEC drop the wait mark (cpumacro.h INC8/DEC8/A_INC8...) */
+        #define CLEAR_WAIT() do { if (machine.s9x_idle_skip) machine.cpu_wait_addr = 0; } while (0)
+        case 0xE6: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) + 1); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) + 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0xF6: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+        case 0xF6: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(addr) + 1); wr(addr, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) + 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0xEE: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
+        case 0xEE: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1); CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) + 1); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) + 1); WRW(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0xFE: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1);
+        case 0xFE: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1); CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) + 1); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) + 1); WRW(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0xC6: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
+        case 0xC6: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) - 1); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) - 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0xD6: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+        case 0xD6: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(addr) - 1); wr(addr, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) - 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0xCE: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
+        case 0xCE: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1); CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) - 1); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) - 1); WRW(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0xDE: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1);
+        case 0xDE: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1); CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) - 1); wr(e_, r_); set_zn8(r_); }
             else { const uint16_t r_ = (uint16_t)(RDW(e_) - 1); WRW(e_, r_); set_zn16(r_); } pc_ += 3; break; }
         /* TSB/TRB */
@@ -652,8 +768,9 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             else { a_ = ROL16(a_); set_zn16(a_); } break;
         case 0x6A: left = 2 + (MF ? 0 : 1); if (MF) { const uint8_t r_ = ROR8(a_); a_ = (a_ & 0xFF00u) | r_; set_zn8(r_); }
             else { a_ = ROR16(a_); set_zn16(a_); } break;
-        case 0x1A: left = 2 + (MF ? 0 : 1); if (MF) WR_A8((uint8_t)(a_ + 1)); else WR_A16((uint16_t)(a_ + 1)); break;
-        case 0x3A: left = 2 + (MF ? 0 : 1); if (MF) WR_A8((uint8_t)(a_ - 1)); else WR_A16((uint16_t)(a_ - 1)); break;
+        case 0x1A: left = 2 + (MF ? 0 : 1); CLEAR_WAIT(); if (MF) WR_A8((uint8_t)(a_ + 1)); else WR_A16((uint16_t)(a_ + 1)); break;
+        case 0x3A: left = 2 + (MF ? 0 : 1); CLEAR_WAIT(); if (MF) WR_A8((uint8_t)(a_ - 1)); else WR_A16((uint16_t)(a_ - 1)); break;
+        #undef CLEAR_WAIT
         case 0xE8: left = 2; if (XF) { x_ = (uint16_t)((x_ + 1) & 0xFF); set_zn8((uint8_t)x_); }
             else { x_++; set_zn16(x_); } break;
         case 0xCA: left = 2; if (XF) { x_ = (uint16_t)((x_ - 1) & 0xFF); set_zn8((uint8_t)x_); }
@@ -760,6 +877,13 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x02: { pc_ += 2; left = e_ ? 7 : 8; SOFTWARE(e_ ? 0xFFF4 : 0xFFE4); /* COP */
             pc_set = 1; SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_); break; }
         case 0x80: { const int8_t off_ = (int8_t)OP8(1); /* BRA */
+            const uint16_t t80_ = (uint16_t)(pc_ + 2 + off_);
+            if (machine.s9x_idle_skip) {
+                if (snes_cpu_shutdown((uint32_t)k_ << 16 | t80_, &budget))
+                    { budget = 0; fired_ = 1; }
+                else cpu->slow += 6u;
+                pc_ = t80_; left = 0; pc_set = 1; break;
+            }
             if (e_) { const uint16_t t_ = (uint16_t)(pc_ + 2 + off_);
                 left = 3 + (((pc_ + 2) & 0xFF00u) != (t_ & 0xFF00u) ? 1 : 0); }
             else left = 3;
@@ -767,7 +891,11 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         #define BRANCH(take) do { const int8_t off_ = (int8_t)OP8(1); \
             if (take) { const uint16_t t_ = (uint16_t)(pc_ + 2 + off_); \
                 left = e_ ? 3 + (((pc_ + 2) & 0xFF00u) != (t_ & 0xFF00u) ? 1 : 0) : 3; \
-                pc_ = t_; } \
+                pc_ = t_; \
+                if (snes_cpu_shutdown((uint32_t)k_ << 16 | t_, &budget)) \
+                    { budget = machine.s9x_idle_skip ? 0 : left; \
+                      if (machine.s9x_idle_skip) fired_ = 1; } \
+                else if (machine.s9x_idle_skip) cpu->slow += 6u; } \
             else { left = 2; pc_ = (uint16_t)(pc_ + 2); } \
             pc_set = 1; } while (0)
         case 0x10: BRANCH(!(p_ & SNES_P_N)); break;
@@ -786,7 +914,8 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             const uint8_t db_ = OP8(1), sb_ = OP8(2);
             const uint16_t cnt_ = a_; const uint32_t bytes_ = (uint32_t)cnt_ + 1;
             const int back = fetch8((uint32_t)k_ << 16 | pc_, 0) == 0x44;
-            if (!cpu->vec_custom) /* every byte moved fetches the instruction again */
+            if (!cpu->vec_custom && !machine.s9x_idle_skip)
+                /* every byte moved fetches the instruction again */
                 cpu->slow += snes_speed_extra((uint32_t)k_ << 16 | pc_) * 3u * (bytes_ - 1u);
             for (uint32_t i_ = 0; i_ < bytes_; i_++) {
                 const uint32_t s_at = (uint32_t)sb_ << 16 |
@@ -816,7 +945,28 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         default: break;
         }
         if (!pc_set && pc_ == pc0) pc_ = (uint16_t)(pc0 + 1);
-        budget -= left - prefetched;
+        if (machine.s9x_idle_skip && !cpu->vec_custom) {
+            if (fired_) {
+                cpu->slow = 0;
+                break;
+            }
+            /* the addressing charge: MemSpeed units (one more when the
+             * A/X immediate runs wide) and the op's whole cycles; the
+             * branch ops' taken cycle is added where the branch is
+             * taken, and WAI/STP keep the fetch only */
+            unsigned units_ = s9x_ms[op_];
+            if (op_ == 0x09 || op_ == 0x29 || op_ == 0x49 || op_ == 0x89 ||
+                op_ == 0xA9 || op_ == 0xC9) units_ += MF ? 0u : 1u;
+            if (op_ == 0xA0 || op_ == 0xA2 || op_ == 0xC0 || op_ == 0xE0)
+                units_ += XF ? 0u : 1u;
+            if ((op_ & 0x1F) == 0x10 || op_ == 0x80)
+                ; /* the branches: the taken cycle went in at the branch */
+            else
+                cpu->slow += s9x_c6[op_] * 6u;
+            cpu->slow += units_ * ms_;
+            budget -= snes_settle(cpu);
+        } else
+            budget -= left - prefetched;
         if (cpu == &machine.cpu && machine.mdma_mask) break;
     }
     cpu->pc = pc_;
@@ -870,7 +1020,9 @@ static int rom_at(const snes_cpu_t *c, uint32_t at, uint8_t *out) {
 }
 
 void snes_run(snes_cpu_t *cpu, uint32_t until) {
-    if (!snes_native) { snes_interp(cpu, until); return; }
+    /* the recompiled code has no wait-mark hook: the idle-skip profile
+     * runs the interpreter */
+    if (!snes_native || machine.s9x_idle_skip) { snes_interp(cpu, until); return; }
     int32_t budget = (int32_t)(until - cpu->cycles);
     cpu->until = until;
     while (budget > 0) {

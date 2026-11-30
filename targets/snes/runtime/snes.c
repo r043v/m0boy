@@ -91,6 +91,9 @@ static uint8_t io_read_raw(uint16_t at) {
     if (at >= 0x4300 && at <= 0x437f) return machine.dma[(at >> 4) & 7][at & 15];
     if (at >= 0x2140 && at <= 0x217f) {
         snes_apu_sync();
+        /* snes9x's SPC700_SHUTDOWN (ppu.cpp, the $2140-$2143 read): the
+         * read feeds the S-SMP's spin counter and re-arms it */
+        if (machine.s9x_idle_skip) machine.smp_wait_counter++;
         {
             FILE *tf = snes_apu_trace_file();
             if (tf) fprintf(tf, "R c=%u d=%u l=%u f=%u p=%u v=%02x\n",
@@ -477,6 +480,20 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
     snes_reset();
 }
 
+/* BizHawk Libsnes samples one continuous, zero-seeded stream on power-on. */
+void snes_power_ram_bsnes087(void) {
+    uint32_t lfsr = 0;
+    uint8_t *const domains[] = {machine.wram, machine.smp.ram};
+    const size_t sizes[] = {sizeof machine.wram, sizeof machine.smp.ram};
+    for (unsigned domain = 0; domain < sizeof sizes / sizeof *sizes; ++domain) {
+        for (size_t i = 0; i < sizes[domain]; ++i) {
+            lfsr = (lfsr >> 1) ^ ((lfsr & 1u) ? 0u : 0xedb88320u);
+            domains[domain][i] = (uint8_t)lfsr;
+        }
+    }
+    memset(machine.smp.ram + 0xf4, 0, 4);
+}
+
 void snes_set_joypad(uint16_t buttons) { machine.joypad = buttons & 0xfff0u; }
 void snes_set_joypad2(uint16_t buttons) {
     machine.joy2_present = 1;
@@ -697,6 +714,9 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                 machine.frame_phase = VISIBLE;
                 break;
             case VISIBLE:
+                /* snes9x's S9xDoHBlankProcessing feeds the idle spin counter
+                 * at each of the line's two event boundaries */
+                if (machine.s9x_idle_skip) machine.cpu_wait_counter++;
                 sync_coprocessors(end - (end - start) / 4);
                 machine.hblank = 1;
                 if (line < machine.vblank_line) snes_hdma_line();
@@ -705,6 +725,7 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                 machine.frame_phase = HBLANK;
                 break;
             case HBLANK:
+                if (machine.s9x_idle_skip) machine.cpu_wait_counter++;
                 sync_coprocessors(end);
                 if (++machine.scanline == lines) {
                     machine.hblank = 0;

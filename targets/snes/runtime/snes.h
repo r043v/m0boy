@@ -252,6 +252,20 @@ typedef struct {
      * keep the ports in RAM there; snes9x routes them to OutPorts only,
      * apumem.h S9xAPUSetByte) — the S-CPU's own writes always mirror */
     uint8_t spc_ports_in_ram;
+    /* snes9x 1.43's idle detection (CPU_SHUTDOWN / SPC700_SHUTDOWN, the
+     * harness runs Settings.Shutdown): a RAM read marks the opcode's PC and
+     * a taken branch back to it fast-forwards both clocks to the slice's
+     * end once the spin counter, fed by every scanline event and the INC/
+     * DEC idiom, has run out. */
+    uint8_t s9x_idle_skip;
+    uint32_t cpu_wait_addr;     /* the 65816's marked opcode address, 0: none */
+    uint32_t cpu_wait_counter;  /* fed per scanline event, spent by branches */
+    uint16_t smp_wait_addr1, smp_wait_addr2; /* the SPC700's last two port/timer readers */
+    uint32_t smp_wait_counter;
+    uint8_t smp_idle;      /* the SPC700 asked for the fast-forward: it stops
+                            * granting instructions until the next sync, the
+                            * S-CPU ends its slice at the next check */
+    uint8_t smp_skip_sync; /* the current smp_run_ticks call stops granting */
     uint8_t pal; /* the header's destination code is a PAL region: 312 lines, $213F bit 4 */
     uint8_t obj_range_over, obj_time_over; /* the $213F flags of the last evaluated line */
     uint8_t mpy_a, div_l, div_h; /* the multiply/divide unit's operands */
@@ -388,6 +402,7 @@ void snes_interp_run(snes_cpu_t *cpu, uint32_t until);
 void snes_fx_run(uint32_t target_cpu); /* credit the CPU time and drain it */
 uint8_t snes_fx_reg_read(uint16_t off);
 void snes_fx_reg_write(uint16_t off, uint8_t v);
+void snes_power_ram_bsnes087(void);
 void snes_reset(void);
 /* run until the cycle count reaches `until` (past the last instruction
  * that spends it, as the budget goes negative) */
