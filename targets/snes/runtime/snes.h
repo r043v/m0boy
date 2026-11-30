@@ -61,6 +61,11 @@ typedef struct {
     int nmi_enable;
     int vblank_flag;
     int nmi_pending; /* the frame's edge, latched */
+    /* snes9x's NMICycleCount (NMITriggerPoint=4): ops left before the
+     * dispatch, checked in the compat profile only */
+    int nmi_delay;
+    /* the frame's first $4210 read that saw the flag re-anchored the count */
+    int nmi_read_anchor;
     int irq_line;    /* the level of $4211's TIMEUP: set by the H/V timers */
     int halted;      /* STP: the CPU stopped until the next reset */
     int waiting;     /* WAI: waits for an interrupt request */
@@ -87,8 +92,10 @@ typedef struct {
     uint8_t halted;     /* SLEEP/STOP */
     uint16_t timer_phase[3];
     uint8_t timer_out[3];
+    uint16_t wip_phase[3];      /* compat: the WIP per-scanline timer stages */
     uint8_t tick8k, tick64k;
-    int8_t credit;      /* SPC cycles granted and not yet spent (negative: owed) */
+    uint32_t bill_acc;          /* the compat SPC charge accumulator (ticks) */
+    int16_t credit;     /* SPC cycles granted and not yet spent (negative: owed) */
     uint64_t acc, dsp_acc;
     uint64_t spc_cycles; /* total SPC cycles executed (the APU trace only) */
 } snes_smp_t;
@@ -258,13 +265,25 @@ typedef struct {
      * end once the spin counter, fed by every scanline event and the INC/
      * DEC idiom, has run out. */
     uint8_t s9x_idle_skip;
+    uint8_t s9x_apu_onecycle;  /* snes9x 1.43's APU timing hack: 21, or 13
+                                * for the ROMId "JG" games (memmap.cpp) */
     uint32_t cpu_wait_addr;     /* the 65816's marked opcode address, 0: none */
     uint32_t cpu_wait_counter;  /* fed per scanline event, spent by branches */
     uint16_t smp_wait_addr1, smp_wait_addr2; /* the SPC700's last two port/timer readers */
     uint32_t smp_wait_counter;
+    /* snes9x 1.43's SPC700 timer schedule (apu.cpp S9xUpdateAPUTimer, the
+     * movie has no WIP1TIMING flag): T2 ticks while V*10000 >= pos, pos += 3366142
+     * per tick, pos -= 13680000 (H_Max*10000) and origin += 1368 at each
+     * hblank_end; T0/T1 tick on every 8th T2 tick */
+    uint64_t wip_apu_pos;
+    uint32_t wip_cycles_origin;
+    uint8_t wip_t2_counter;
     uint8_t smp_idle;      /* the SPC700 asked for the fast-forward: it stops
                             * granting instructions until the next sync, the
                             * S-CPU ends its slice at the next check */
+    uint8_t smp_frozen;    /* snes9x's APUShutdown: the S-SMP stays suspended
+                            * (APUExecuting = FALSE) until the next timer
+                            * target hit re-arms it */
     uint8_t smp_skip_sync; /* the current smp_run_ticks call stops granting */
     uint8_t pal; /* the header's destination code is a PAL region: 312 lines, $213F bit 4 */
     uint8_t obj_range_over, obj_time_over; /* the $213F flags of the last evaluated line */
@@ -484,7 +503,11 @@ extern uint8_t snes_access_kind; /* the purpose of the next bus read */
 /* the harness's trace hooks, for a build with -DSNES_TRACE */
 void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx);
 FILE *snes_apu_trace_file(void);
+FILE *snes_cpu_trace_file(void);
 void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24);
+
+/* cumulative cycles actually billed to the S-CPU under compat billing */
+extern unsigned long long snes_billed_total;
 
 /* the S-SMP: advance by `cpu_cycles` of the 65816's clock (the fixed
  * master ratio), interpret the SPC700 and tick the timers; the DSP
@@ -496,6 +519,13 @@ void snes_apu_run(uint32_t cpu_cycles);
 void snes_apu_sync(void);
 void snes_smp_ipl_start(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
+/* compat: the WIP scanline timers (call at each line's end event, with the
+ * post-increment V_Counter as snes9x's .hblank_end sees it) */
+void snes_smp_wip_clock(uint32_t cycles_now);
+void snes_smp_wip_line(void);
+/* diagnosis only: per-frame S-SMP throttle counters to stderr when
+ * DEEPEEL_SNES_SPC_STATS is set (call at the frame's start) */
+void snes_smp_frame_stats(unsigned frame);
 /* drain n stereo samples the host (16-bit interleaved), for --wav and
  * audio_hash */
 unsigned snes_apu_read(int16_t *dst, unsigned n);

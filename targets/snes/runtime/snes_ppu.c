@@ -9,6 +9,8 @@
  * stays 256 pixels wide: a hires pair is averaged.  Screen interlace shows
  * one field only (the even rows of modes 5/6). */
 #include "snes.h"
+#include <stdio.h>
+#include <stdlib.h> /* getenv/strtoul/fopen: the diagnosis probes only */
 
 static uint16_t vword(unsigned a) {
     a &= 0xffff;
@@ -183,6 +185,24 @@ static const uint8_t dma_offsets[8][4] = {
 };
 static const uint8_t dma_periods[8] = {1,2,2,4,4,4,2,4};
 
+/* diagnosis only: date the DMA writes to the watched WRAM byte */
+static void dma_watch_probe(uint32_t a, uint8_t v) {
+    static FILE *f;
+    static unsigned watch = ~0u;
+    static int init;
+    if (!init) {
+        const char *p = getenv("DEEPEEL_SNES_DMA_TRACE");
+        if (p) f = fopen(p, "a");
+        const char *w = getenv("DEEPEEL_SNES_WATCH_ADDR");
+        if (w) watch = (unsigned)strtoul(w, 0, 0);
+        init = 1;
+    }
+    if (f && (((a >> 16) == 0x7e || (a >> 16) == 0x7f) ? (a & 0x1FFFF) == watch
+             : (a & 0x1FFF) == watch))
+        fprintf(f, "DMA sl=%u f=%u a=%06x v=%02x\n",
+                machine.scanline, machine.frames, a, v);
+}
+
 void snes_dma_run(uint32_t deadline, int immediate) {
     /* snes9x runs a whole general-DMA channel at the $420B write: it
      * transfers every byte at once and charges the S-CPU a single
@@ -227,7 +247,8 @@ void snes_dma_run(uint32_t deadline, int immediate) {
         uint16_t addr = d[2] | d[3] << 8;
         const uint32_t a = (uint32_t)d[4] << 16 | addr;
         const uint32_t b = 0x2100u | (uint8_t)(d[1] + dma_offsets[mode][machine.mdma_phase]);
-        if (d[0] & 0x80) snes_bus_write(a, snes_bus_read(b));
+        if (d[0] & 0x80) { const uint8_t bv_ = snes_bus_read(b);
+            dma_watch_probe(a, bv_); snes_bus_write(a, bv_); }
         else {
             SNES_ACCESS((b == 0x2118 || b == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA);
             snes_bus_write(b, snes_bus_read(a));
@@ -311,13 +332,13 @@ void snes_hdma_line(void) {
                 const uint32_t bport = 0x2100u | (uint8_t)(d[1] + dma_offsets[mode][j]);
                 if (d[0] & 0x40) { /* indirect: the data at DASBx/DASx */
                     const uint32_t a = (uint32_t)d[7] << 16 | d[5] | d[6] << 8;
-                    if (d[0] & 0x80) snes_bus_write(a, snes_bus_read(bport));
+                    if (d[0] & 0x80) { const uint8_t bv_ = snes_bus_read(bport); dma_watch_probe(a, bv_); snes_bus_write(a, bv_); }
                     else { SNES_ACCESS((bport == 0x2118 || bport == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA); snes_bus_write(bport, snes_bus_read(a)); }
                     const uint16_t da = (uint16_t)(d[5] | d[6] << 8) + 1;
                     d[5] = (uint8_t)da; d[6] = (uint8_t)(da >> 8);
                 } else { /* direct: the table itself is the data */
                     const uint32_t a = (uint32_t)d[4] << 16 | d[8] | d[9] << 8;
-                    if (d[0] & 0x80) snes_bus_write(a, snes_bus_read(bport));
+                    if (d[0] & 0x80) { const uint8_t bv_ = snes_bus_read(bport); dma_watch_probe(a, bv_); snes_bus_write(a, bv_); }
                     else { SNES_ACCESS((bport == 0x2118 || bport == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA); snes_bus_write(bport, snes_bus_read(a)); }
                     const uint16_t ta = (uint16_t)(d[8] | d[9] << 8) + 1;
                     d[8] = (uint8_t)ta; d[9] = (uint8_t)(ta >> 8);

@@ -48,48 +48,53 @@ static int idle_ram_at(uint32_t at) {
         (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 1;
     return 0;
 }
-/* the snes9x 1.43 addressing charge per opcode (cpuops.cpp + cpuaddr.h,
- * the MemSpeed units and the whole cycles of the addressing macros and
- * the ops' own adds; the opcode fetch adds one more MemSpeed unit at
- * run time, and the immediate A/X forms one unit more when the flag
- * says two bytes).  WAI/STP charge the fetch only: snes9x's Shutdown
- * path jumps the clock instead. */
+/* the snes9x 1.43 addressing charge per opcode (the fork's i386 ASM core:
+ * cpuops.S + asmaddr.h + asmops.h), regenerated mechanically — the
+ * addressing macro's MemSpeed units plus every handler- and
+ * macro-embedded `addl $6/$12, CYCLES` (the first port had missed the
+ * macro-embedded ONE_CYCLEs of the shift, increment, transfer and
+ * pull/push handlers, and a handful of immediate entries).  The opcode
+ * fetch adds one more MemSpeed unit at run time, and the immediate A/X
+ * forms one unit more when the flag says two bytes.  WAI/STP charge the
+ * fetch only: snes9x's Shutdown path jumps the clock instead.  The
+ * hardware matrix stays the WDC one: only this compatibility mirror
+ * tracks snes9x's charges. */
 static const uint8_t s9x_ms[256] = {
-     0,  0,  0,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
-     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
-     2,  0,  3,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
-     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
-     0,  0,  0,  1,  2,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
-     1,  1,  1,  1,  2,  1,  1,  1,  0,  2,  0,  0,  3,  2,  2,  3,
-     0,  0,  2,  1,  1,  1,  1,  1,  0,  0,  0,  0,  2,  2,  2,  3,
-     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
-     1,  0,  2,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
-     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
-     1,  0,  1,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
-     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
-     1,  0,  1,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
-     1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
-     1,  0,  1,  1,  1,  1,  1,  1,  0,  0,  0,  0,  2,  2,  2,  3,
-     1,  1,  1,  1,  2,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+ 0,  1,  0,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+ 2,  1,  3,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+ 0,  1,  0,  1,  2,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  2,  1,  1,  1,  0,  2,  0,  0,  3,  2,  2,  3,
+ 0,  1,  2,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+ 1,  1,  2,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  1,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  1,  1,  1,  1,  0,  1,  0,  0,  2,  2,  2,  3,
+ 1,  1,  1,  1,  2,  1,  1,  1,  0,  2,  0,  0,  2,  2,  2,  3,
  };
 
 static const uint8_t s9x_c6[256] = {
-     2,  0,  2,  1,  0,  0,  0,  0,  1,  0,  0,  1,  0,  0,  0,  0,
-     1,  0,  0,  2,  0,  1,  1,  0,  1,  0,  0,  1,  0,  0,  0,  0,
-     1,  0,  0,  1,  0,  0,  0,  0,  2,  0,  0,  2,  0,  0,  0,  0,
-     1,  0,  0,  2,  1,  1,  1,  0,  1,  0,  0,  1,  0,  0,  0,  0,
-     2,  0,  3,  1,  0,  0,  0,  0,  1,  0,  0,  1,  0,  0,  0,  0,
-     1,  0,  0,  2,  0,  1,  1,  0,  1,  0,  1,  1,  0,  0,  0,  0,
-     3,  0,  1,  1,  0,  0,  0,  0,  2,  0,  0,  2,  0,  0,  0,  0,
-     1,  0,  0,  2,  1,  1,  1,  0,  1,  0,  2,  1,  1,  0,  0,  0,
-     1,  1,  1,  1,  0,  0,  0,  0,  1,  0,  1,  1,  0,  0,  0,  0,
-     1,  0,  0,  2,  1,  1,  1,  0,  1,  0,  1,  1,  0,  0,  0,  0,
-     0,  0,  0,  1,  0,  0,  0,  0,  1,  0,  1,  2,  0,  0,  0,  0,
-     1,  0,  0,  2,  1,  1,  1,  0,  1,  0,  1,  1,  0,  0,  0,  0,
-     0,  0,  0,  1,  0,  0,  0,  0,  1,  0,  1,  4,  0,  0,  0,  0,
-     1,  0,  0,  2,  0,  1,  1,  0,  1,  0,  1,  0,  2,  0,  0,  0,
-     0,  0,  0,  1,  0,  0,  0,  0,  1,  0,  1,  2,  0,  0,  0,  0,
-     1,  0,  0,  2,  0,  1,  1,  0,  1,  0,  2,  1,  1,  0,  0,  0,
+ 2,  1,  2,  1,  1,  0,  1,  0,  1,  0,  1,  1,  1,  0,  1,  0,
+ 1,  0,  0,  2,  0,  1,  2,  0,  1,  0,  1,  1,  0,  0,  1,  0,
+ 1,  1,  0,  1,  0,  0,  1,  0,  2,  0,  1,  2,  0,  0,  1,  0,
+ 1,  0,  0,  2,  1,  1,  2,  0,  1,  0,  1,  1,  0,  0,  1,  0,
+ 2,  1,  3,  1,  0,  0,  1,  0,  1,  0,  1,  1,  0,  0,  1,  0,
+ 1,  0,  0,  2,  0,  1,  2,  0,  1,  0,  1,  1,  0,  0,  1,  0,
+ 3,  1,  1,  1,  0,  0,  1,  0,  2,  0,  1,  2,  0,  0,  1,  0,
+ 1,  0,  0,  2,  1,  1,  2,  0,  1,  0,  2,  1,  1,  0,  1,  0,
+ 1,  1,  1,  1,  0,  0,  0,  0,  1,  0,  1,  1,  0,  0,  0,  0,
+ 1,  0,  0,  2,  1,  1,  1,  0,  1,  0,  1,  1,  0,  0,  0,  0,
+ 0,  1,  0,  1,  0,  0,  0,  0,  1,  0,  1,  2,  0,  0,  0,  0,
+ 1,  0,  0,  2,  1,  1,  1,  0,  1,  0,  1,  1,  0,  0,  0,  0,
+ 0,  1,  1,  1,  0,  0,  1,  0,  1,  0,  1,  4,  0,  0,  1,  0,
+ 1,  0,  0,  2,  0,  1,  2,  0,  1,  0,  1,  0,  2,  0,  1,  0,
+ 0,  1,  1,  1,  0,  0,  1,  0,  1,  0,  1,  2,  0,  0,  1,  0,
+ 1,  0,  0,  2,  0,  1,  2,  0,  1,  0,  2,  1,  1,  0,  1,  0,
  };
 
 /* snes9x 1.43's MemorySpeed (memmap.cpp ResetSpeedMap/FixROMSpeed): the
@@ -431,12 +436,19 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         if (machine.s9x_idle_skip && cpu == &machine.cpu)
             s_mark_pc = (uint32_t)k_ << 16 | pc0;
         if (!prefetched && cpu->nmi_pending) {
-            cpu->nmi_pending = 0;
-            INTERRUPT(cpu->vec_custom ? cpu->vec_nmi : (e_ ? 0xFFFA : 0xFFEA));
-            if (machine.s9x_idle_skip) { cpu->slow += e_ ? 6u : 12u; budget -= snes_settle(cpu); }
-            else budget -= e_ ? 7 : 8;
-            SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
-            continue;
+            /* snes9x holds the dispatch for NMITriggerPoint main-loop
+             * iterations (cpuexec.cpp:127); the compat profile replays it */
+            if (machine.s9x_idle_skip && cpu->nmi_delay > 0) {
+                cpu->nmi_delay--;
+            } else {
+                cpu->nmi_pending = 0;
+                cpu->nmi_delay = 0;
+                INTERRUPT(cpu->vec_custom ? cpu->vec_nmi : (e_ ? 0xFFFA : 0xFFEA));
+                if (machine.s9x_idle_skip) { cpu->slow += e_ ? 6u : 12u; budget -= snes_settle(cpu); }
+                else budget -= e_ ? 7 : 8;
+                SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
+                continue;
+            }
         }
         if (!prefetched && cpu->irq_line && !(p_ & SNES_P_I)) {
             INTERRUPT(cpu->vec_custom ? cpu->vec_irq : (e_ ? 0xFFFE : 0xFFEE));
@@ -458,12 +470,14 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
          * speed at every S9xSetPCBase, and a same-bank value never moves */
         const uint32_t ms_ = machine.s9x_idle_skip
             ? s9x_memory_speed((uint32_t)k_ << 16 | pc0) : 0;
+        int fetch_cost_ = 0;
         if (!cpu->vec_custom) {
             const uint32_t pc24_ = (uint32_t)k_ << 16 | pc_;
             cpu->slow += machine.s9x_idle_skip
                 ? ms_
                 : snes_speed_extra(pc24_) * (fetch_length(op_, MF, XF) - prefetched);
-            budget -= snes_settle(cpu);
+            fetch_cost_ = snes_settle(cpu);
+            budget -= fetch_cost_;
         }
         cpu->cycles = (uint32_t)(until - budget);
         left = 2;
@@ -964,7 +978,14 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             else
                 cpu->slow += s9x_c6[op_] * 6u;
             cpu->slow += units_ * ms_;
-            budget -= snes_settle(cpu);
+            {   /* the per-instruction cost actually billed (env-gated) */
+                const int cost_ = snes_settle(cpu);
+                budget -= cost_;
+                snes_billed_total += (unsigned)(cost_ + fetch_cost_);
+                FILE *tf = snes_cpu_trace_file();
+                if (tf) fprintf(tf, "C pc=%02x%04x op=%02x c=%d\n",
+                                (unsigned)k_, (unsigned)pc0, op_, cost_ + fetch_cost_);
+            }
         } else
             budget -= left - prefetched;
         if (cpu == &machine.cpu && machine.mdma_mask) break;
@@ -1037,10 +1058,17 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
             machine.cpu.waiting = 0;
         }
         if (!prefetched && machine.cpu.nmi_pending) {
-            machine.cpu.nmi_pending = 0;
-            snes_take_interrupt(cpu, cpu->e ? 0xFFFA : 0xFFEA);
-            budget -= cpu->e ? 7 : 8;
-            continue;
+            /* snes9x holds the dispatch for NMITriggerPoint main-loop
+             * iterations (cpuexec.cpp:127); the compat profile replays it */
+            if (machine.s9x_idle_skip && machine.cpu.nmi_delay > 0) {
+                machine.cpu.nmi_delay--;
+            } else {
+                machine.cpu.nmi_pending = 0;
+                machine.cpu.nmi_delay = 0;
+                snes_take_interrupt(cpu, cpu->e ? 0xFFFA : 0xFFEA);
+                budget -= cpu->e ? 7 : 8;
+                continue;
+            }
         }
         if (!prefetched && machine.cpu.irq_line && !(cpu->p & SNES_P_I)) {
             snes_take_interrupt(cpu, cpu->e ? 0xFFFE : 0xFFEE);
