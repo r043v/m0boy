@@ -63,7 +63,12 @@ static uint8_t smp_read(uint16_t at) {
                 machine.smp_wait_addr2 = machine.smp_wait_addr1;
                 machine.smp_wait_addr1 = smp_op_pc;
             }
-            uint8_t *o = &machine.smp.timer_out[(at & 0xF) - 0xD];
+            /* Under the snes9x compat profile, the WIP ticks increment
+             * IAPU.RAM[0xFD+t] in place and S9xAPUGetByte clears it on read;
+             * hardware mode keeps timer_out separate from SPC RAM. */
+            uint8_t *o = machine.s9x_idle_skip
+                ? &machine.smp.ram[(at & 0xF) + 0xF0]
+                : &machine.smp.timer_out[(at & 0xF) - 0xD];
             const uint8_t v = (uint8_t)(*o & 0xF);
             *o = 0;
             return v;
@@ -87,8 +92,12 @@ static void smp_control(uint8_t v) {
     if (getenv("DEEPEEL_SNES_SPC_STATS"))
         fprintf(stderr, "SPCF1 f=%u l=%u ctrl=%02x\n", machine.frames, machine.scanline, v);
     for (unsigned t = 0; t < 3; t++)
-        if ((v & ~s->control) & (1u << t))
+        if ((v & ~s->control) & (1u << t)) {
             s->timer_phase[t] = s->timer_out[t] = s->wip_phase[t] = 0;
+            /* snes9x clears IAPU.RAM[0xFD+t] on the rising enable edge
+             * (apu.cpp S9xSetAPUControl) */
+            if (machine.s9x_idle_skip) s->ram[0xFD + t] = 0;
+        }
     if (v & 0x10) s->ports_in[0] = s->ports_in[1] = 0;
     if (v & 0x20) s->ports_in[2] = s->ports_in[3] = 0;
     s->control = v;
@@ -626,6 +635,9 @@ static uint16_t smp_wip_target(unsigned t) {
 }
 static void smp_wip_hit(unsigned t) {
     machine.smp.timer_out[t] = (uint8_t)((machine.smp.timer_out[t] + 1) & 0xF);
+    /* snes9x keeps the 4-bit outputs in IAPU.RAM[0xFD+t] (i386/cpuexec.S
+     * WIP block writes them in place and S9xAPUGetByte clears on read) */
+    machine.smp.ram[0xFD + t] = (uint8_t)((machine.smp.ram[0xFD + t] + 1) & 0xF);
     /* diagnosis only: date the timer hit (matches the reference harness's
      * DEEPEEL_SNES_WIP_TRACE record: frame, scanline, timer) */
     {
@@ -644,38 +656,31 @@ static void smp_wip_hit(unsigned t) {
     machine.smp_frozen = 0;
     smp_stat_wakes++;
 }
-void snes_smp_wip_clock(uint32_t cycles_now) {
+void snes_smp_wip_line(void) {
     if (!machine.s9x_idle_skip) return;
-    /* apu.cpp S9xUpdateAPUTimer: ticks land while the CPU's elapsed cycles
-     * (line-wrapped in snes9x; V here keeps the same arithmetic absolutely)
-     * reach the schedule, T2 every SNES_APUTIMER2_CYCLEx10000 */
-    const uint64_t v = (uint64_t)(cycles_now - machine.wip_cycles_origin) * 10000u;
-    while ((int64_t)machine.wip_apu_pos <= (int64_t)v) {
-        machine.wip_apu_pos += 3366142u;
-        if (machine.smp.control & 4u) {
-            if (++machine.smp.wip_phase[2] >= smp_wip_target(2)) {
-                machine.smp.wip_phase[2] = 0;
-                smp_wip_hit(2);
-            }
+    /* i386/cpuexec.S .hblank_end, WIP timing (this movie's SyncFlags carry
+     * MOVIE_SYNC_WIP1TIMING): T2 gains 4 per scanline against its target;
+     * T0/T1 gain 1 on the odd post-increment V_Counter.  A target hit
+     * (0 = 256) bumps the 4-bit output and restarts the stage; the C++
+     * twin is cpuexec.cpp:395 but the asm block is what links. */
+    const unsigned vc = machine.scanline + 1u;
+    if (machine.smp.control & 4u) {
+        machine.smp.wip_phase[2] = (uint16_t)(machine.smp.wip_phase[2] + 4);
+        while (machine.smp.wip_phase[2] >= smp_wip_target(2)) {
+            machine.smp.wip_phase[2] =
+                (uint16_t)(machine.smp.wip_phase[2] - smp_wip_target(2));
+            smp_wip_hit(2);
         }
-        if (++machine.wip_t2_counter == 8u) {
-            machine.wip_t2_counter = 0;
-            for (unsigned t = 0; t < 2; t++) {
-                if (!(machine.smp.control & (1u << t))) continue;
-                if (++machine.smp.wip_phase[t] >= smp_wip_target(t)) {
-                    machine.smp.wip_phase[t] = 0;
-                    smp_wip_hit(t);
-                }
+    }
+    if (vc & 1u) {
+        for (unsigned t = 0; t < 2; t++) {
+            if (!(machine.smp.control & (1u << t))) continue;
+            if (++machine.smp.wip_phase[t] >= smp_wip_target(t)) {
+                machine.smp.wip_phase[t] = 0;
+                smp_wip_hit(t);
             }
         }
     }
-}
-void snes_smp_wip_line(void) {
-    if (!machine.s9x_idle_skip) return;
-    /* the asm hblank_end: NextAPUTimerPos -= H_Max*10000, the CPU's line
-     * wrap (Cycles -= H_Max) mirrored by the origin bump */
-    machine.wip_apu_pos -= 13680000u;
-    machine.wip_cycles_origin += 1368u;
 }
 
 /* the timers tick at 8 kHz (T0/T1) and 64 kHz (T2); the outputs count at

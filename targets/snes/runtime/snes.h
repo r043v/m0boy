@@ -271,13 +271,6 @@ typedef struct {
     uint32_t cpu_wait_counter;  /* fed per scanline event, spent by branches */
     uint16_t smp_wait_addr1, smp_wait_addr2; /* the SPC700's last two port/timer readers */
     uint32_t smp_wait_counter;
-    /* snes9x 1.43's SPC700 timer schedule (apu.cpp S9xUpdateAPUTimer, the
-     * movie has no WIP1TIMING flag): T2 ticks while V*10000 >= pos, pos += 3366142
-     * per tick, pos -= 13680000 (H_Max*10000) and origin += 1368 at each
-     * hblank_end; T0/T1 tick on every 8th T2 tick */
-    uint64_t wip_apu_pos;
-    uint32_t wip_cycles_origin;
-    uint8_t wip_t2_counter;
     uint8_t smp_idle;      /* the SPC700 asked for the fast-forward: it stops
                             * granting instructions until the next sync, the
                             * S-CPU ends its slice at the next check */
@@ -521,7 +514,6 @@ void snes_smp_ipl_start(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
 /* compat: the WIP scanline timers (call at each line's end event, with the
  * post-increment V_Counter as snes9x's .hblank_end sees it) */
-void snes_smp_wip_clock(uint32_t cycles_now);
 void snes_smp_wip_line(void);
 /* diagnosis only: per-frame S-SMP throttle counters to stderr when
  * DEEPEEL_SNES_SPC_STATS is set (call at the frame's start) */

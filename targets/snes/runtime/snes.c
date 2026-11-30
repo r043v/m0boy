@@ -84,9 +84,6 @@ static uint32_t line_clock(unsigned line) {
 }
 
 static void apu_sync_to(uint32_t clock) {
-    /* the timer schedule follows the CPU's own progress (apu.cpp
-     * S9xUpdateAPUTimer) */
-    snes_smp_wip_clock(clock);
     const uint32_t d = clock - machine.apu_at;
     if ((int32_t)d <= 0) return;
     snes_apu_run(d);
@@ -646,9 +643,6 @@ void snes_reset(void) {
     machine.joy2_count = 0;
     memset(&machine.smp, 0, sizeof machine.smp);
     machine.smp.control = 0x80; /* the IPL ROM is mapped out of reset */
-    machine.wip_apu_pos = 0;    /* apu.cpp:192, APU.NextAPUTimerPos = 0 */
-    machine.wip_cycles_origin = 0;
-    machine.wip_t2_counter = 0;
     snes_smp_ipl_start();
     machine.dsp.regs[0x6c] = 0xe0; /* mute and disable echo writes until the SPC configures the DSP */
     machine.dsp.echo_hist_pos = 0;
@@ -772,9 +766,13 @@ static void run_frame(int single_step, unsigned stop_scanline) {
         case VISIBLE_START: {
             if (line == (unsigned)machine.vblank_line + 3) machine.joy_busy = 0;
             machine.hblank = 0;
-            /* DRAM refresh takes the bus even with the CPU suspended by MDMA. */
-            if (machine.mdma_mask) snes_dma_charge(40);
-            else machine.cpu.slow += 40u;
+            /* DRAM refresh takes 40 master clocks per scanline on hardware,
+             * even with the CPU suspended by MDMA; snes9x 1.43 omits DRAM
+             * refresh entirely (all H_Max = 1368 clocks go to the CPU). */
+            if (!machine.s9x_idle_skip) {
+                if (machine.mdma_mask) snes_dma_charge(40);
+                else machine.cpu.slow += 40u;
+            }
             machine.cpu.irq_line = machine.timeup || machine.fx_irq || machine.sa1_cpu_irq;
             if (machine.v_irq_en && v_match && !machine.h_irq_en) irq_fire();
             unsigned top = machine.vblank_line == 240 ? 8 : 1;
@@ -812,6 +810,13 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                 int idle = machine.cpu.halted ||
                     (machine.cpu.waiting && !machine.cpu.nmi_pending && !machine.cpu.irq_line);
                 snes_run(&machine.cpu, single_step && !idle ? machine.cpu.cycles + 1 : machine.slice_end);
+                /* snes9x's CPUShutdown jumps CPU.Cycles straight to NextEvent
+                 * (slice_end); in single-step mode snes_run's `until` was only
+                 * cycles + 1, so complete the jump here. */
+                if (machine.smp_idle) {
+                    machine.smp_idle = 0;
+                    machine.cpu.cycles = machine.slice_end;
+                }
                 ran = 1;
                 break;
             }
