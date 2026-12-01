@@ -222,6 +222,19 @@ unsigned snes_instruction_length(uint8_t op, uint8_t p) {
 #define WR24(ea, v) do { const uint32_t wr24_addr_ = (ea); wr(wr24_addr_ & 0xFFFFFFu, (uint8_t)(v)); \
     wr((wr24_addr_ + 1) & 0xFFFFFFu, (uint8_t)((v) >> 8)); } while (0)
 
+/* A native word RMW has both an extra read and an extra write. The
+ * 65816 writes the result high byte first. Keep the legacy replay path. */
+#define RMW_WIDTH_CYCLES (MF ? 0 : (machine.s9x_idle_skip ? 1 : 2))
+#define RMW_WRW(ea, v) do { \
+    if (machine.s9x_idle_skip) { WRW(ea, v); } \
+    else { wr(WRAP16(ea), (uint8_t)((v) >> 8)); wr(ea, (uint8_t)(v)); } \
+} while (0)
+#define RMW_WR24(ea, v) do { \
+    if (machine.s9x_idle_skip) { WR24(ea, v); } \
+    else { wr(((ea) + 1) & 0xFFFFFFu, (uint8_t)((v) >> 8)); \
+           wr((ea) & 0xFFFFFFu, (uint8_t)(v)); } \
+} while (0)
+
 /* addressing: the direct page lives in bank $00, its index wraps at 8
  * bits while the X flag is set. Absolute indexing adds to the full
  * 24-bit data address so the effective address can cross a bank. */
@@ -707,101 +720,101 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x3C: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, x_);
             BITW(MF ? rd(A_ABSX(1)) : RD24(A_ABSX(1)), !MF); pc_ += 3; break; }
         /* ---- shifts and RMW, in memory ---- */
-        case 0x06: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
+        case 0x06: { const uint32_t e_ = A_DP(1); left = 5 + RMW_WIDTH_CYCLES + DPPEN;
             if (MF) { const uint8_t r_ = ASL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ASL16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x16: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+            else { const uint16_t r_ = ASL16(RDW(e_)); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0x16: { const uint32_t addr = A_DPX(1); left = 6 + RMW_WIDTH_CYCLES + DPPEN;
             if (MF) { const uint8_t r_ = ASL8(rd(addr)); wr(addr, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ASL16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x0E: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
+            else { const uint16_t r_ = ASL16(RDW(e_)); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0x0E: { const uint32_t e_ = A_ABS(1); left = 6 + RMW_WIDTH_CYCLES;
             if (MF) { const uint8_t r_ = ASL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ASL16(RD24(e_)); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0x1E: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1);
+            else { const uint16_t r_ = ASL16(RD24(e_)); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+        case 0x1E: { const uint32_t e_ = A_ABSX(1); left = 7 + RMW_WIDTH_CYCLES;
             if (MF) { const uint8_t r_ = ASL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ASL16(RD24(e_)); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0x46: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
+            else { const uint16_t r_ = ASL16(RD24(e_)); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+        case 0x46: { const uint32_t e_ = A_DP(1); left = 5 + RMW_WIDTH_CYCLES + DPPEN;
             if (MF) { const uint8_t r_ = LSR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = LSR16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x56: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+            else { const uint16_t r_ = LSR16(RDW(e_)); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0x56: { const uint32_t addr = A_DPX(1); left = 6 + RMW_WIDTH_CYCLES + DPPEN;
             if (MF) { const uint8_t r_ = LSR8(rd(addr)); wr(addr, r_); set_zn8(r_); }
-            else { const uint16_t r_ = LSR16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x4E: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
+            else { const uint16_t r_ = LSR16(RDW(e_)); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0x4E: { const uint32_t e_ = A_ABS(1); left = 6 + RMW_WIDTH_CYCLES;
             if (MF) { const uint8_t r_ = LSR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = LSR16(RD24(e_)); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0x5E: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1);
+            else { const uint16_t r_ = LSR16(RD24(e_)); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+        case 0x5E: { const uint32_t e_ = A_ABSX(1); left = 7 + RMW_WIDTH_CYCLES;
             if (MF) { const uint8_t r_ = LSR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = LSR16(RD24(e_)); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0x26: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
+            else { const uint16_t r_ = LSR16(RD24(e_)); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+        case 0x26: { const uint32_t e_ = A_DP(1); left = 5 + RMW_WIDTH_CYCLES + DPPEN;
             if (MF) { const uint8_t r_ = ROL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ROL16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x36: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+            else { const uint16_t r_ = ROL16(RDW(e_)); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0x36: { const uint32_t addr = A_DPX(1); left = 6 + RMW_WIDTH_CYCLES + DPPEN;
             if (MF) { const uint8_t r_ = ROL8(rd(addr)); wr(addr, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ROL16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x2E: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
+            else { const uint16_t r_ = ROL16(RDW(e_)); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0x2E: { const uint32_t e_ = A_ABS(1); left = 6 + RMW_WIDTH_CYCLES;
             if (MF) { const uint8_t r_ = ROL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ROL16(RD24(e_)); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0x3E: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1);
+            else { const uint16_t r_ = ROL16(RD24(e_)); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+        case 0x3E: { const uint32_t e_ = A_ABSX(1); left = 7 + RMW_WIDTH_CYCLES;
             if (MF) { const uint8_t r_ = ROL8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ROL16(RD24(e_)); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0x66: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
+            else { const uint16_t r_ = ROL16(RD24(e_)); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+        case 0x66: { const uint32_t e_ = A_DP(1); left = 5 + RMW_WIDTH_CYCLES + DPPEN;
             if (MF) { const uint8_t r_ = ROR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ROR16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x76: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN;
+            else { const uint16_t r_ = ROR16(RDW(e_)); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0x76: { const uint32_t addr = A_DPX(1); left = 6 + RMW_WIDTH_CYCLES + DPPEN;
             if (MF) { const uint8_t r_ = ROR8(rd(addr)); wr(addr, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ROR16(RDW(e_)); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0x6E: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
+            else { const uint16_t r_ = ROR16(RDW(e_)); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0x6E: { const uint32_t e_ = A_ABS(1); left = 6 + RMW_WIDTH_CYCLES;
             if (MF) { const uint8_t r_ = ROR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ROR16(RD24(e_)); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0x7E: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1);
+            else { const uint16_t r_ = ROR16(RD24(e_)); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+        case 0x7E: { const uint32_t e_ = A_ABSX(1); left = 7 + RMW_WIDTH_CYCLES;
             if (MF) { const uint8_t r_ = ROR8(rd(e_)); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = ROR16(RD24(e_)); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+            else { const uint16_t r_ = ROR16(RD24(e_)); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
         /* INC/DEC drop the wait mark (cpumacro.h INC8/DEC8/A_INC8...) */
         #define CLEAR_WAIT() do { if (machine.s9x_idle_skip) machine.cpu_wait_addr = 0; } while (0)
-        case 0xE6: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN; CLEAR_WAIT();
+        case 0xE6: { const uint32_t e_ = A_DP(1); left = 5 + RMW_WIDTH_CYCLES + DPPEN; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) + 1); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = (uint16_t)(RDW(e_) + 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0xF6: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN; CLEAR_WAIT();
+            else { const uint16_t r_ = (uint16_t)(RDW(e_) + 1); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0xF6: { const uint32_t addr = A_DPX(1); left = 6 + RMW_WIDTH_CYCLES + DPPEN; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(addr) + 1); wr(addr, r_); set_zn8(r_); }
-            else { const uint16_t r_ = (uint16_t)(RDW(e_) + 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0xEE: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1); CLEAR_WAIT();
+            else { const uint16_t r_ = (uint16_t)(RDW(e_) + 1); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0xEE: { const uint32_t e_ = A_ABS(1); left = 6 + RMW_WIDTH_CYCLES; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) + 1); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = (uint16_t)(RD24(e_) + 1); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0xFE: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1); CLEAR_WAIT();
+            else { const uint16_t r_ = (uint16_t)(RD24(e_) + 1); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+        case 0xFE: { const uint32_t e_ = A_ABSX(1); left = 7 + RMW_WIDTH_CYCLES; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) + 1); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = (uint16_t)(RD24(e_) + 1); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0xC6: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN; CLEAR_WAIT();
+            else { const uint16_t r_ = (uint16_t)(RD24(e_) + 1); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+        case 0xC6: { const uint32_t e_ = A_DP(1); left = 5 + RMW_WIDTH_CYCLES + DPPEN; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) - 1); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = (uint16_t)(RDW(e_) - 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0xD6: { const uint32_t addr = A_DPX(1); left = 6 + (MF ? 0 : 1) + DPPEN; CLEAR_WAIT();
+            else { const uint16_t r_ = (uint16_t)(RDW(e_) - 1); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0xD6: { const uint32_t addr = A_DPX(1); left = 6 + RMW_WIDTH_CYCLES + DPPEN; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(addr) - 1); wr(addr, r_); set_zn8(r_); }
-            else { const uint16_t r_ = (uint16_t)(RDW(e_) - 1); WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
-        case 0xCE: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1); CLEAR_WAIT();
+            else { const uint16_t r_ = (uint16_t)(RDW(e_) - 1); RMW_WRW(e_, r_); set_zn16(r_); } pc_ += 2; break; }
+        case 0xCE: { const uint32_t e_ = A_ABS(1); left = 6 + RMW_WIDTH_CYCLES; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) - 1); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = (uint16_t)(RD24(e_) - 1); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
-        case 0xDE: { const uint32_t e_ = A_ABSX(1); left = 7 + (MF ? 0 : 1); CLEAR_WAIT();
+            else { const uint16_t r_ = (uint16_t)(RD24(e_) - 1); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+        case 0xDE: { const uint32_t e_ = A_ABSX(1); left = 7 + RMW_WIDTH_CYCLES; CLEAR_WAIT();
             if (MF) { const uint8_t r_ = (uint8_t)(rd(e_) - 1); wr(e_, r_); set_zn8(r_); }
-            else { const uint16_t r_ = (uint16_t)(RD24(e_) - 1); WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
+            else { const uint16_t r_ = (uint16_t)(RD24(e_) - 1); RMW_WR24(e_, r_); set_zn16(r_); } pc_ += 3; break; }
         /* TSB/TRB */
-        case 0x04: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
+        case 0x04: { const uint32_t e_ = A_DP(1); left = 5 + RMW_WIDTH_CYCLES + DPPEN;
             if (MF) { const uint8_t m_ = rd(e_); p_ = (uint8_t)((p_ & ~(SNES_P_Z)) | ((m_ & a_) ? 0 : SNES_P_Z));
                 wr(e_, (uint8_t)(m_ | (uint8_t)a_)); }
             else { const uint16_t m_ = RDW(e_); p_ = (uint8_t)((p_ & ~(SNES_P_Z)) | ((m_ & a_) ? 0 : SNES_P_Z));
-                WRW(e_, (uint16_t)(m_ | a_)); } pc_ += 2; break; }
-        case 0x0C: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
+                RMW_WRW(e_, (uint16_t)(m_ | a_)); } pc_ += 2; break; }
+        case 0x0C: { const uint32_t e_ = A_ABS(1); left = 6 + RMW_WIDTH_CYCLES;
             if (MF) { const uint8_t m_ = rd(e_); p_ = (uint8_t)((p_ & ~(SNES_P_Z)) | ((m_ & a_) ? 0 : SNES_P_Z));
                 wr(e_, (uint8_t)(m_ | (uint8_t)a_)); }
             else { const uint16_t m_ = RD24(e_); p_ = (uint8_t)((p_ & ~(SNES_P_Z)) | ((m_ & a_) ? 0 : SNES_P_Z));
-                WR24(e_, (uint16_t)(m_ | a_)); } pc_ += 3; break; }
-        case 0x14: { const uint32_t e_ = A_DP(1); left = 5 + (MF ? 0 : 1) + DPPEN;
+                RMW_WR24(e_, (uint16_t)(m_ | a_)); } pc_ += 3; break; }
+        case 0x14: { const uint32_t e_ = A_DP(1); left = 5 + RMW_WIDTH_CYCLES + DPPEN;
             if (MF) { const uint8_t m_ = rd(e_); p_ = (uint8_t)((p_ & ~(SNES_P_Z)) | ((m_ & a_) ? 0 : SNES_P_Z));
                 wr(e_, (uint8_t)(m_ & (uint8_t)~a_)); }
             else { const uint16_t m_ = RDW(e_); p_ = (uint8_t)((p_ & ~(SNES_P_Z)) | ((m_ & a_) ? 0 : SNES_P_Z));
-                WRW(e_, (uint16_t)(m_ & (uint16_t)~a_)); } pc_ += 2; break; }
-        case 0x1C: { const uint32_t e_ = A_ABS(1); left = 6 + (MF ? 0 : 1);
+                RMW_WRW(e_, (uint16_t)(m_ & (uint16_t)~a_)); } pc_ += 2; break; }
+        case 0x1C: { const uint32_t e_ = A_ABS(1); left = 6 + RMW_WIDTH_CYCLES;
             if (MF) { const uint8_t m_ = rd(e_); p_ = (uint8_t)((p_ & ~(SNES_P_Z)) | ((m_ & a_) ? 0 : SNES_P_Z));
                 wr(e_, (uint8_t)(m_ & (uint8_t)~a_)); }
             else { const uint16_t m_ = RD24(e_); p_ = (uint8_t)((p_ & ~(SNES_P_Z)) | ((m_ & a_) ? 0 : SNES_P_Z));
-                WR24(e_, (uint16_t)(m_ & (uint16_t)~a_)); } pc_ += 3; break; }
+                RMW_WR24(e_, (uint16_t)(m_ & (uint16_t)~a_)); } pc_ += 3; break; }
         /* ---- the accumulator's own shifts, INC/DEC A ---- */
         case 0x0A: left = 2 + (MF ? 0 : 1); if (MF) { const uint8_t r_ = ASL8(a_); a_ = (a_ & 0xFF00u) | r_; set_zn8(r_); }
             else { a_ = ASL16(a_); set_zn16(a_); } break;

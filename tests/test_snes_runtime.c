@@ -1090,6 +1090,16 @@ static void direct_page_cycles_test(void) {
     snes_init(image, sizeof image, 0, 0, 0, 0, 0);
     snes_run(&machine.cpu, 1);
     CHECK(machine.cpu.cycles * 6 + machine.cpu.slow == 30);
+
+    image[0] = 0xe6; /* INC direct page, two reads and two writes. */
+    snes_init(image, sizeof image, 0, 0, 0, 0, 0);
+    machine.cpu.e = 0;
+    machine.cpu.p &= (uint8_t)~SNES_P_M;
+    machine.wram[0x10] = 0xff;
+    snes_run(&machine.cpu, 1);
+    CHECK(machine.cpu.pc == 0x8002);
+    CHECK(machine.wram[0x10] == 0 && machine.wram[0x11] == 1);
+    CHECK(machine.cpu.cycles * 6 + machine.cpu.slow == 54);
 }
 
 static void muldiv_test(void) {
