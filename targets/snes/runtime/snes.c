@@ -387,7 +387,7 @@ static void trace_sa1(uint32_t at, uint8_t v, int write) {
 }
 #endif
 
-int32_t snes_rom_index(uint32_t at) {
+static int32_t __attribute__((noinline)) rom_index_mapped(uint32_t at) {
     snes_cpu_t *c = &machine.cpu;
     unsigned bank = at >> 16, off = at & 0xffff;
     int full = (bank >= 0x40 && bank <= 0x7d) || bank >= 0xc0;
@@ -399,6 +399,18 @@ int32_t snes_rom_index(uint32_t at) {
                      (bank - 0x40) * 0x10000u + off : rom_offset(c, at);
     if (full && (c->hirom || c->exhirom) && c->rom_bytes) index %= c->rom_bytes;
     return index < c->rom_bytes ? (int32_t)index : -1;
+}
+
+int32_t snes_rom_index(uint32_t at) {
+    const snes_cpu_t *c = &machine.cpu;
+    /* Every high half-bank in a plain LoROM is cartridge ROM except WRAM. */
+    if ((at & 0x8000u) && (at >> 17) != 0x3f &&
+        !c->hirom && !c->exhirom && !machine.sa1_attached &&
+        !machine.fx_attached && !machine.dsp1_attached) {
+        const uint32_t index = ((at & 0x3f0000u) >> 1) | (at & 0x7fffu);
+        return index < c->rom_bytes ? (int32_t)index : -1;
+    }
+    return rom_index_mapped(at);
 }
 
 uint8_t snes_peek(uint32_t at) {
@@ -956,5 +968,6 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
 void snes_frame(void) { run_frame(0, 0, 1); }
 void snes_step(void) { run_frame(1, 0, 1); }
 
-void snes_step_to_scanline(unsigned line) { run_frame(1, line, 1); }
+void snes_step_to_scanline(unsigned line) { snes_step_to_scanline_render(line, 1); }
+void snes_step_to_scanline_render(unsigned line, int draw) { run_frame(1, line, draw); }
 void snes_run_to_scanline(unsigned line, int draw) { run_frame(0, line, draw); }

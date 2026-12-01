@@ -11,6 +11,7 @@
 #include "snes.h"
 #include <stdio.h>
 #include <stdlib.h> /* getenv/strtoul/fopen: the diagnosis probes only */
+#include <string.h>
 
 static uint16_t vword(unsigned a) {
     a &= 0xffff;
@@ -515,12 +516,12 @@ static void bg_line(unsigned mode, unsigned bg, unsigned line, unsigned width,
     const unsigned cls = priority_class(mode);
     const unsigned opt = (mode == 2 || mode == 4 || mode == 6) && bg < 2;
     const unsigned direct = bpp == 8 && (r[0x30] & 1);
-    unsigned cached_row = ~0u;
-    uint16_t planes[4] = {0};
+    const unsigned map_width = 1u << wshift, map_height = 1u << hshift;
+    const unsigned base_level = mode == 1 && bg == 2 && (r[5] & 8) ? 12 : bg_level[cls][bg][1];
     unsigned block = 0, in_block = 0;
-    for (unsigned x = 0; x < width; x++) {
+    for (unsigned x = 0; x < width;) {
         const unsigned column_x = x >> hires; /* in 256-dot units */
-        if (!hires || !(x & 1)) {
+        if (msize > 1 && (!hires || !(x & 1))) {
             if (in_block == msize) { in_block = 0; block = column_x; }
             in_block++;
         }
@@ -545,25 +546,36 @@ static void bg_line(unsigned mode, unsigned bg, unsigned line, unsigned width,
             }
         }
         const uint16_t entry = map_entry(bg, hx, vy, wshift, hshift);
-        unsigned px = hx & ((1u << wshift) - 1), py = vy & ((1u << hshift) - 1);
-        if (entry & 0x4000) px = (1u << wshift) - 1 - px;
-        if (entry & 0x8000) py = (1u << hshift) - 1 - py;
+        const unsigned flip = !!(entry & 0x4000);
+        const unsigned px = (hx & (map_width - 1)) ^ (flip ? map_width - 1 : 0);
+        const unsigned py = (vy & (map_height - 1)) ^ ((entry & 0x8000) ? map_height - 1 : 0);
         const unsigned tile = (entry + (px >> 3) + (py >> 3) * 16) & 0x3ff;
-        const unsigned row = (base + tile * (bpp * 8u) + (py & 7) * 2) & 0xffff;
-        if (row != cached_row) {
-            cached_row = row;
-            for (unsigned p = 0; p < bpp / 2; p++) planes[p] = vword(row + p * 16);
+        const unsigned row = base + tile * (bpp * 8u) + (py & 7) * 2;
+        unsigned count = 1;
+        if (msize == 1 && !opt) {
+            count = 8 - (hx & 7);
+            if (count > width - x) count = width - x;
         }
-        const unsigned bit = 7 - (px & 7);
-        unsigned index = 0;
-        for (unsigned p = 0; p < bpp / 2; p++)
-            index |= (((planes[p] >> bit) & 1u) | (((planes[p] >> (bit + 8)) & 1u) << 1)) << (p * 2);
-        if (!index) { level[x] = 0; continue; }
         const unsigned palette = (entry >> 10) & 7;
-        level[x] = bg_level[cls][bg][(entry >> 13) & 1];
-        if (mode == 1 && bg == 2 && (entry & 0x2000) && (r[5] & 8)) level[x] = 12;
-        if (bpp == 8) color[x] = direct ? direct_color(index, palette) : cg_color(index);
-        else color[x] = cg_color((mode == 0 ? bg * 32 : 0) + (palette << bpp) + index);
+        const unsigned palette_start = (mode == 0 ? bg * 32 : 0) + (palette << bpp);
+        const unsigned priority = (entry & 0x2000) ? base_level : bg_level[cls][bg][0];
+        const unsigned p01 = vword(row);
+        const unsigned p23 = bpp >= 4 ? vword(row + 16) : 0;
+        const unsigned p45 = bpp == 8 ? vword(row + 32) : 0;
+        const unsigned p67 = bpp == 8 ? vword(row + 48) : 0;
+        const unsigned bit_start = 7 - (px & 7);
+        const unsigned bit_step = flip ? 1u : -1u;
+        for (unsigned end = x + count, bit = bit_start; x < end; x++, bit += bit_step) {
+            unsigned index = ((p01 >> bit) & 1) | ((p01 >> (bit + 7)) & 2) |
+                             (((p23 >> bit) & 1) << 2) | ((p23 >> (bit + 5)) & 8);
+            if (bpp == 8)
+                index |= (((p45 >> bit) & 1) << 4) | ((p45 >> (bit + 3)) & 32) |
+                         (((p67 >> bit) & 1) << 6) | ((p67 >> (bit + 1)) & 128);
+            level[x] = index ? priority : 0;
+            if (!index) continue;
+            if (bpp == 8) color[x] = direct ? direct_color(index, palette) : cg_color(index);
+            else color[x] = cg_color(palette_start + index);
+        }
     }
 }
 
@@ -688,7 +700,10 @@ void snes_render_line(unsigned y, uint8_t *row) {
         if (row) for (unsigned i = 0; i < 256 * 3; i++) row[i] = 0;
         return;
     }
-    if (!row) { object_line(y, NULL, NULL); return; }
+    if (!row) {
+        if (!machine.obj_range_over || !machine.obj_time_over) object_line(y, NULL, NULL);
+        return;
+    }
     static line_t l; /* scratch: rebuilt for every line */
     const unsigned hires_mode = mode == 5 || mode == 6;
     const unsigned hires = hires_mode || (r[0x33] & 8);
@@ -711,9 +726,16 @@ void snes_render_line(unsigned y, uint8_t *row) {
         if (mode == 7) mode7_line(bg, line, l.bg[bg], l.level[bg]);
         else bg_line(mode, bg, line, width, l.bg[bg], l.level[bg]);
     }
-    for (unsigned w = 0; w < 6; w++)
+    const unsigned windows = (r[0x2c] & r[0x2e]) | (r[0x2d] & r[0x2f]) | 0x20;
+    for (unsigned w = 0; w < 6; w++) {
+        if (!(windows & (1u << w))) continue;
+        if (!(r[0x23 + (w >> 1)] & (0xau << ((w & 1) * 4)))) {
+            memset(l.window[w], 0, sizeof l.window[w]);
+            continue;
+        }
         for (unsigned x = 0; x < 256; x++)
             l.window[w][x] = (uint8_t)in_window(w, x);
+    }
     /* the color math ($2130 ccpp--sd): the main pixel clips to black in one
      * region, the math is prevented in another; the layers $2131 selects add
      * or subtract the sub screen or the fixed color, halved by $2131 bit 6
@@ -722,6 +744,8 @@ void snes_render_line(unsigned y, uint8_t *row) {
     const unsigned cls = priority_class(mode);
     const unsigned clip = r[0x30] >> 6, prevent = (r[0x30] >> 4) & 3;
     const unsigned from_sub = r[0x30] & 2, subtract = r[0x31] & 0x80;
+    uint8_t intensity[32];
+    for (unsigned i = 0; i < 32; i++) intensity[i] = (uint8_t)((i * 255u * bright + 232u) / (31u * 15u));
     for (unsigned x = 0; x < 256; x++) {
         const unsigned main_at = hires_mode ? x * 2 + 1 : x, sub_at = hires_mode ? x * 2 : x;
         uint16_t main_color, sub_color = 0;
@@ -738,8 +762,8 @@ void snes_render_line(unsigned y, uint8_t *row) {
             m = color_math(m, a, subtract, (r[0x31] & 0x40) && !clipped && !backdrop);
         }
         for (unsigned k = 0; k < 15; k += 5) {
-            unsigned v = (((m >> k) & 31) * 255u * bright + 232u) / (31u * 15u);
-            if (hires) v = (v + ((((sub_color >> k) & 31) * 255u * bright + 232u) / (31u * 15u))) >> 1;
+            unsigned v = intensity[(m >> k) & 31];
+            if (hires) v = (v + intensity[(sub_color >> k) & 31]) >> 1;
             *row++ = (uint8_t)v;
         }
     }

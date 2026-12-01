@@ -427,6 +427,7 @@ void snes_frame(void);
 void snes_step(void);
 /* Also yield at entry to the requested scanline, before its line events. */
 void snes_step_to_scanline(unsigned line);
+void snes_step_to_scanline_render(unsigned line, int draw);
 void snes_run_to_scanline(unsigned line, int draw);
 unsigned snes_instruction_length(uint8_t op, uint8_t p);
 int32_t snes_rom_index(uint32_t addr);
