@@ -1100,6 +1100,15 @@ static void direct_page_cycles_test(void) {
     CHECK(machine.cpu.pc == 0x8002);
     CHECK(machine.wram[0x10] == 0 && machine.wram[0x11] == 1);
     CHECK(machine.cpu.cycles * 6 + machine.cpu.slow == 54);
+
+    image[0] = 0x0a; /* ASL A takes two cycles even with a 16-bit accumulator. */
+    snes_init(image, sizeof image, 0, 0, 0, 0, 0);
+    machine.cpu.e = 0;
+    machine.cpu.p &= (uint8_t)~SNES_P_M;
+    machine.cpu.a = 0x0100;
+    snes_run(&machine.cpu, 1);
+    CHECK(machine.cpu.a == 0x0200 && machine.cpu.pc == 0x8001);
+    CHECK(machine.cpu.cycles * 6 + machine.cpu.slow == 14);
 }
 
 static void muldiv_test(void) {

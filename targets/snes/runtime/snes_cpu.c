@@ -816,16 +816,16 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             else { const uint16_t m_ = RD24(e_); p_ = (uint8_t)((p_ & ~(SNES_P_Z)) | ((m_ & a_) ? 0 : SNES_P_Z));
                 RMW_WR24(e_, (uint16_t)(m_ & (uint16_t)~a_)); } pc_ += 3; break; }
         /* ---- the accumulator's own shifts, INC/DEC A ---- */
-        case 0x0A: left = 2 + (MF ? 0 : 1); if (MF) { const uint8_t r_ = ASL8(a_); a_ = (a_ & 0xFF00u) | r_; set_zn8(r_); }
+        case 0x0A: left = 2 + (machine.s9x_idle_skip && !MF); if (MF) { const uint8_t r_ = ASL8(a_); a_ = (a_ & 0xFF00u) | r_; set_zn8(r_); }
             else { a_ = ASL16(a_); set_zn16(a_); } break;
-        case 0x4A: left = 2 + (MF ? 0 : 1); if (MF) { const uint8_t r_ = LSR8(a_); a_ = (a_ & 0xFF00u) | r_; set_zn8(r_); }
+        case 0x4A: left = 2 + (machine.s9x_idle_skip && !MF); if (MF) { const uint8_t r_ = LSR8(a_); a_ = (a_ & 0xFF00u) | r_; set_zn8(r_); }
             else { a_ = LSR16(a_); set_zn16(a_); } break;
-        case 0x2A: left = 2 + (MF ? 0 : 1); if (MF) { const uint8_t r_ = ROL8(a_); a_ = (a_ & 0xFF00u) | r_; set_zn8(r_); }
+        case 0x2A: left = 2 + (machine.s9x_idle_skip && !MF); if (MF) { const uint8_t r_ = ROL8(a_); a_ = (a_ & 0xFF00u) | r_; set_zn8(r_); }
             else { a_ = ROL16(a_); set_zn16(a_); } break;
-        case 0x6A: left = 2 + (MF ? 0 : 1); if (MF) { const uint8_t r_ = ROR8(a_); a_ = (a_ & 0xFF00u) | r_; set_zn8(r_); }
+        case 0x6A: left = 2 + (machine.s9x_idle_skip && !MF); if (MF) { const uint8_t r_ = ROR8(a_); a_ = (a_ & 0xFF00u) | r_; set_zn8(r_); }
             else { a_ = ROR16(a_); set_zn16(a_); } break;
-        case 0x1A: left = 2 + (MF ? 0 : 1); CLEAR_WAIT(); if (MF) WR_A8((uint8_t)(a_ + 1)); else WR_A16((uint16_t)(a_ + 1)); break;
-        case 0x3A: left = 2 + (MF ? 0 : 1); CLEAR_WAIT(); if (MF) WR_A8((uint8_t)(a_ - 1)); else WR_A16((uint16_t)(a_ - 1)); break;
+        case 0x1A: left = 2 + (machine.s9x_idle_skip && !MF); CLEAR_WAIT(); if (MF) WR_A8((uint8_t)(a_ + 1)); else WR_A16((uint16_t)(a_ + 1)); break;
+        case 0x3A: left = 2 + (machine.s9x_idle_skip && !MF); CLEAR_WAIT(); if (MF) WR_A8((uint8_t)(a_ - 1)); else WR_A16((uint16_t)(a_ - 1)); break;
         case 0xE8: left = 2; CLEAR_WAIT(); if (XF) { x_ = (uint16_t)((x_ + 1) & 0xFF); set_zn8((uint8_t)x_); }
             else { x_++; set_zn16(x_); } break;
         case 0xCA: left = 2; CLEAR_WAIT(); if (XF) { x_ = (uint16_t)((x_ - 1) & 0xFF); set_zn8((uint8_t)x_); }
