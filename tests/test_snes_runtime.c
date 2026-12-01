@@ -1015,9 +1015,8 @@ static void timing_test(void) {
     snes_bus_write(0x4209, (uint8_t)300);
     snes_bus_write(0x420a, 300 >> 8);
     snes_bus_write(0x4200, 0x20);
-    const uint32_t pal_before = machine.cpu.cycles;
     snes_frame();
-    CHECK(machine.cpu.cycles - pal_before - (SNES_PAL_FRAME_CYCLES - machine.dma_stolen) < 3);
+    CHECK(machine.cpu.cycles + machine.dma_stolen - machine.frame_start - SNES_PAL_FRAME_CYCLES < 5);
     CHECK(machine.timeup == 1 && machine.vline == 311);
     snes_bus_write(0x4200, 0x00);
     machine.pal = 0;
@@ -1520,6 +1519,26 @@ static void sinks_test(void) {
     CHECK(seen_rom[SNES_ROM_DATA] == 1);
 }
 
+/* A scanline scheduler may round events to CPU ticks, but that rounding
+ * and the final instruction's overrun must not lengthen the next frame. */
+static void video_clock_test(void) {
+    rom[0] = 0x80; rom[1] = 0xfe; /* BRA with non-dividing instruction cost */
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
+    uint32_t elapsed = 0;
+    for (unsigned field = 0; field < 6; ++field) {
+        snes_frame();
+        CHECK(6 * machine.frame_start + machine.video_fraction == elapsed);
+        CHECK((snes_bus_read(0x213f) >> 7) == (field & 1u));
+        elapsed += 262u * 1364u - (field & 1u) * 4u;
+    }
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
+    snes_bus_write(0x2133, 1);
+    snes_frame();
+    CHECK(machine.scanline == 263);
+    snes_frame();
+    CHECK(machine.scanline == 262);
+}
+
 int main(void) {
     sinks_test();
     header_test();
@@ -1540,6 +1559,7 @@ int main(void) {
     muldiv_test();
     irq_test();
     timing_test();
+    video_clock_test();
     object_limits_test();
     window_math_test();
     modes_test();

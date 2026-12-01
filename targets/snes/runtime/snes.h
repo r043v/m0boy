@@ -34,7 +34,7 @@ extern "C" {
 
 /* the frame: 262 lines of 1364 master clocks, the CPU at master/6 (the
  * phase-1 runtime runs the same rate whatever MEMSEL says) */
-#define SNES_FRAME_CYCLES 59562u
+#define SNES_FRAME_CYCLES 59561u
 /* PAL: 312 lines of the same 1364 clocks, from a 21.281370 MHz crystal */
 #define SNES_PAL_FRAME_CYCLES 70928u
 
@@ -226,12 +226,16 @@ typedef struct {
     uint8_t irq;         /* the GSU stopped itself: the CPU's IRQ line */
 } snes_fx_t;
 
+enum { SNES_VIDEO_STARTED = 1, SNES_VIDEO_ODD = 2, SNES_VIDEO_INTERLACE = 4 };
+
 /* One machine: CPU, WRAM, the cartridge's SRAM, PPU memories, the APU and
  * general DMA state. */
 typedef struct {
     uint32_t frame_start, slice_end;
     uint16_t scanline, vblank_line;
     uint8_t frame_phase, h_match;
+    uint8_t video_fraction; /* master clocks beyond frame_start */
+    uint8_t video_flags;
     snes_cpu_t cpu;
     uint8_t wram[131072];
     uint8_t sram[32768]; /* the cartridge's battery window $6000-$7FFF */

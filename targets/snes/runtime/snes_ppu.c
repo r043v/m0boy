@@ -169,7 +169,9 @@ uint8_t snes_ppu_read(uint16_t at) {
         return (uint8_t)((machine.obj_time_over ? 0x80 : 0) | (machine.obj_range_over ? 0x40 : 0)) |
                (machine.cpu.mdr & 0x10) | 1;
     if (r == 0x3f) { /* STAT78: field, latch flag, region, PPU2's version */
-        const uint8_t v = (uint8_t)(((machine.frames & 1u) << 7) | (machine.counters_latched << 6) |
+        const unsigned field = machine.s9x_idle_skip ? machine.frames & 1u :
+                               (machine.video_flags & SNES_VIDEO_ODD) != 0;
+        const uint8_t v = (uint8_t)((field << 7) | (machine.counters_latched << 6) |
                                     (machine.pal ? 0x10 : 0) | (machine.cpu.mdr & 0x20) | 3);
         if (machine.wrio & 0x80) machine.counters_latched = 0;
         machine.counter_toggle = 0;

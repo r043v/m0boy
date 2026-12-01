@@ -88,17 +88,23 @@ static uint32_t hblank_clock(uint32_t start, uint32_t end) {
     return start + S9X_NTSC_HBLANK_CLOCK / 6u;
 }
 
+static unsigned video_lines(void) {
+    return (machine.pal ? 312u : 262u) +
+        ((machine.video_flags & (SNES_VIDEO_ODD | SNES_VIDEO_INTERLACE)) == SNES_VIDEO_INTERLACE);
+}
+
+static uint32_t video_line_master(unsigned line) {
+    const int short_line = !machine.pal && line > 240 &&
+        (machine.video_flags & (SNES_VIDEO_ODD | SNES_VIDEO_INTERLACE)) == SNES_VIDEO_ODD;
+    return machine.video_fraction + line * 1364u - (short_line ? 4u : 0u);
+}
+
 static uint32_t line_clock(unsigned line) {
-    const unsigned lines = machine.pal ? 312 : 262;
-    /* snes9x's SNES_CYCLES_PER_SCANLINE ((63.695us x 3579545) x 6 + .5) = 1368
-     * master ticks, not the hardware 1364: its whole machine clock (CPU
-     * budget, HTimerPosition, the APU timer carry) paces at that rate, so
-     * under the compat profile the frame is 262 x 228 CPU cycles.  PAL keeps
-     * the hardware clock (no compat measurement for it). */
-    const uint32_t cycles = machine.pal || !machine.s9x_idle_skip
-        ? (machine.pal ? SNES_PAL_FRAME_CYCLES : SNES_FRAME_CYCLES)
-        : 59736u; /* 262 x 1368/6 */
-    return machine.frame_start + (uint32_t)((uint64_t)line * cycles / lines);
+    if (!machine.s9x_idle_skip)
+        return machine.frame_start + video_line_master(line) / 6u;
+    /* Snes9x 1.43 sets H_Max to 1368 on NTSC. */
+    return machine.frame_start + line * (machine.pal ? 70928u : 59736u) /
+        (machine.pal ? 312u : 262u);
 }
 
 static void apu_sync_to(uint32_t clock) {
@@ -640,6 +646,9 @@ void snes_reset(void) {
     snes_cpu_t *c = &machine.cpu;
     machine.frames = 0;
     machine.frame_phase = 0;
+    machine.video_flags = machine.video_fraction = 0;
+    machine.frame_start = 0;
+    machine.scanline = 0;
     __asm__ volatile("" : : "r"(&snes_input_probe));
     c->a = c->x = c->y = 0;
     c->s = 0x01FF;
@@ -758,7 +767,6 @@ static uint32_t h_compare_clock(uint32_t start, uint32_t end) {
 
 /* Each phase is part of the snapshot so exploration can stop between CPU instructions. */
 static void run_frame(int single_step, unsigned stop_scanline, int draw) {
-    const unsigned lines = machine.pal ? 312 : 262;
     int ran = 0;
     for (;;) {
         unsigned line = machine.scanline;
@@ -768,7 +776,9 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
         switch (machine.frame_phase) {
         case FRAME_START: {
             /* A large transfer can still occupy the bus in the next frame. */
+            const unsigned lines = video_lines();
             const uint32_t prev_end = line_clock(lines);
+            const uint32_t prior_stolen = machine.dma_stolen;
             const int32_t overrun = (int32_t)(machine.cpu.cycles + machine.dma_stolen -
                                               prev_end);
             if (overrun <= 0) machine.dma_stolen = 0;
@@ -777,7 +787,18 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
              * prev_end directly (like snes9x's CPU.Cycles += 8*(count+1));
              * keep prev_end as the next frame origin so the remaining DMA
              * scanlines carry into the next frame instead of being wiped. */
-            if (machine.mdma_bulk && machine.frames > 0 &&
+            if (!machine.s9x_idle_skip) {
+                if (machine.video_flags & SNES_VIDEO_STARTED) {
+                    machine.video_fraction = (uint8_t)(video_line_master(lines) % 6u);
+                    machine.video_flags ^= SNES_VIDEO_ODD;
+                    /* Drop the elapsed DMA charge from both clocks while
+                     * keeping the beam phase independent of CPU overrun. */
+                    machine.frame_start = prev_end - (prior_stolen - machine.dma_stolen);
+                } else {
+                    machine.video_flags = SNES_VIDEO_STARTED;
+                    machine.frame_start = machine.cpu.cycles;
+                }
+            } else if (machine.mdma_bulk && machine.frames > 0 &&
                 (int32_t)(machine.cpu.cycles - prev_end) > 0)
                 machine.frame_start = prev_end;
             else
@@ -807,6 +828,10 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
         }
         case LINE_START:
             machine.vline = (uint16_t)line;
+            if (!machine.s9x_idle_skip && line == 128) {
+                machine.video_flags &= (uint8_t)~SNES_VIDEO_INTERLACE;
+                if (machine.ppu_regs[0x33] & 1) machine.video_flags |= SNES_VIDEO_INTERLACE;
+            }
             machine.line_start = start;
             if (!machine.vblank) machine.vblank_line = (machine.ppu_regs[0x33] & 4) ? 240 : 225;
             machine.frame_phase = VISIBLE_START;
@@ -989,7 +1014,7 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
                         machine.cpu.nmi_delay = 3;
                     }
                 }
-                if (++machine.scanline == lines) {
+                if (++machine.scanline == video_lines()) {
                     machine.hblank = 0;
                     machine.frame_phase = FRAME_START;
                     return;
