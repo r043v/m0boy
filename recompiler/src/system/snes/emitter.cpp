@@ -1236,16 +1236,14 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         break;
     case Shape::block: {
         const std::string step = op == Op::mvp ? " - 1" : " + 1";
-        body = "{ dbr_ = " + hex(in.o[0], 2) + "u;"
-               " SNES_WR((uint32_t)dbr_ << 16 | y_, SNES_RD(" +
-               hex24(uint32_t(in.o[1]) << 16) + "u | x_));"
-               " x_ = SNES_XF ? (uint8_t)(x_" + step + ") : (uint16_t)(x_" + step + ");"
-               " y_ = SNES_XF ? (uint8_t)(y_" + step + ") : (uint16_t)(y_" + step + ");"
-               " --a_; }";
-        cyc = 7;
-        after = "{ pc_ = a_ == 0xFFFF ? " + hex(in.next & 0xFFFF) +
-                " : " + hex(in.addr & 0xFFFF) + "; goto out; }";
-        break;
+        o << "    { dbr_ = " << hex(in.o[0], 2) << "u;"
+          << " SNES_WR((uint32_t)dbr_ << 16 | y_, SNES_RD("
+          << hex24(uint32_t(in.o[1]) << 16) << "u | x_));"
+          << " x_ = SNES_XF ? (uint8_t)(x_" << step << ") : (uint16_t)(x_" << step << ");"
+          << " y_ = SNES_XF ? (uint8_t)(y_" << step << ") : (uint16_t)(y_" << step << ");"
+          << " budget -= 7; pc_ = --a_ == 0xFFFF ? " << hex(in.next & 0xFFFF)
+          << " : " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
+        return;
     }
     case Shape::wai:
         /* the sleep spends the rest of the slice with pc past it, as the
