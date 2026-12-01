@@ -36,9 +36,6 @@
 /* the data accesses, charged their memory's speed; the fetches are
  * charged once an instruction (CHARGE_FETCH), the operand macros may read a
  * byte twice */
-/* the opcode being executed, in the marking's flat form: snes9x records
- * CPU.PCAtOpcodeStart (cpuexec.cpp) on reads that arm CPUShutdown */
-static uint32_t s_mark_pc;
 /* snes9x marks BlockIsRAM reads and the two status reads in S9xGetCPU. */
 static int s9x_wait_read(uint32_t at) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
@@ -48,6 +45,10 @@ static int s9x_wait_read(uint32_t at) {
     if (machine.sram_bytes && off >= 0x6000 && off < 0x8000 &&
         (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 1;
     return 0;
+}
+
+void snes_s9x_mark_data_read(uint32_t address) {
+    if (s9x_wait_read(address)) machine.cpu_wait_addr = machine.cpu.s9x_op_pc;
 }
 /* the snes9x 1.43 addressing charge per opcode (the fork's i386 ASM core:
  * cpuops.S + asmaddr.h + asmops.h), regenerated mechanically — the
@@ -140,8 +141,8 @@ static inline uint8_t timed_read(snes_cpu_t *c, uint32_t at) {
     if (!c->vec_custom)
         c->slow += machine.s9x_idle_skip ? s9x_memory_speed(at) : snes_speed_extra(at);
     const uint8_t v = snes_bus_read(at);
-    if (machine.s9x_idle_skip && c == &machine.cpu && s9x_wait_read(at))
-        machine.cpu_wait_addr = s_mark_pc;
+    if (machine.s9x_idle_skip && c == &machine.cpu)
+        snes_s9x_mark_data_read(at);
     return v;
 }
 static inline void timed_write(snes_cpu_t *c, uint32_t at, uint8_t v) {
@@ -426,7 +427,9 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
      * at the tail with budget spent, so the fire needs its own mark) */
     int fired_; /* the case put an address in pc_ by itself: the step below
         must not move it */
-    while (budget > 0) {
+    const unsigned fraction = cpu == &machine.cpu && until == machine.slice_end
+        ? snes_s9x_slice_fraction() : 0;
+    while (budget > 0 || (budget == 0 && cpu->slow < fraction)) {
         const int prefetched = cpu == &machine.cpu && machine.mdma_prefetched;
         if (cpu->halted) { budget = 0; cpu->slow = 0; break; }
         if (cpu->waiting) {
@@ -450,8 +453,6 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         fired_ = 0;
         if (prefetched) --pc_;
         const uint16_t pc0 = pc_;
-        if (machine.s9x_idle_skip && cpu == &machine.cpu)
-            s_mark_pc = (uint32_t)k_ << 16 | pc0;
         if (!prefetched && cpu->nmi_pending) {
             /* snes9x holds the dispatch for NMITriggerPoint main-loop
              * iterations (cpuexec.cpp:127); the compat profile replays it */
@@ -482,6 +483,8 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         /* the coprocessors' register accesses sync on cpu->cycles, so the
          * count must be current mid-slice, not committed at the exit */
         const unsigned op_ = prefetched ? machine.mdma_prefetch : OP8(0);
+        if (machine.s9x_idle_skip && cpu == &machine.cpu)
+            cpu->s9x_op_pc = (uint32_t)k_ << 16 | pc0;
 #ifdef SNES_TRACE
         if (cpu == &machine.cpu && snes_sinks.cpu_timing)
             SNES_SINK(cpu_timing, (uint32_t)k_ << 16 | pc_, op_,

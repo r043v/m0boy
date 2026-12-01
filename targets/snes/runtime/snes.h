@@ -49,7 +49,10 @@ typedef struct {
     uint8_t e;       /* the emulation flag (not part of P) */
     uint16_t pc;
     uint32_t cycles;
-    uint32_t until;     /* the recompiled slice's end: until - budget is now */
+    union {
+        uint32_t until;      /* the recompiled slice's end */
+        uint32_t s9x_op_pc;  /* last dispatched opcode in the interpreted Snes9x profile */
+    };
     uint8_t mdr;     /* the open bus's last value */
     /* the bus */
     uint8_t *wram;   /* 128 KiB at $7E0000 */
@@ -512,6 +515,8 @@ extern unsigned long long snes_billed_total;
  * writes through snes_smp_port_write. */
 void snes_apu_run(uint32_t cpu_cycles);
 void snes_apu_compat_run(int32_t clock, int cpu_idle);
+void snes_s9x_mark_data_read(uint32_t address);
+unsigned snes_s9x_slice_fraction(void);
 /* run the S-SMP up to the CPU's present cycle: before every port access and
  * at the slice boundaries */
 void snes_apu_sync(void);

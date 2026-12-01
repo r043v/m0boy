@@ -70,6 +70,21 @@ static uint32_t rom_offset(const snes_cpu_t *c, uint32_t at) {
 
 enum { FRAME_START, LINE_START, NMI_DELAY, VISIBLE_START, H_COMPARE, VISIBLE, HBLANK };
 
+/* Snes9x places the NTSC HBlank event at 256 * 1368 / 342 = 1024
+ * master clocks. The scheduler stores whole ticks of six clocks. */
+#define S9X_NTSC_HBLANK_CLOCK 1024u
+
+unsigned snes_s9x_slice_fraction(void) {
+    return machine.s9x_idle_skip && !machine.pal && machine.frame_phase == VISIBLE
+        ? S9X_NTSC_HBLANK_CLOCK % 6u : 0;
+}
+
+static uint32_t hblank_clock(uint32_t start, uint32_t end) {
+    if (!machine.s9x_idle_skip) return end - (end - start) / 4;
+    if (machine.pal) return start + 256u * (end - start) / 340u;
+    return start + S9X_NTSC_HBLANK_CLOCK / 6u;
+}
+
 static uint32_t line_clock(unsigned line) {
     const unsigned lines = machine.pal ? 312 : 262;
     /* snes9x's SNES_CYCLES_PER_SCANLINE ((63.695us x 3579545) x 6 + .5) = 1368
@@ -628,6 +643,7 @@ void snes_reset(void) {
     c->p = SNES_P_I | SNES_P_M | SNES_P_X;
     c->e = 1;
     c->cycles = 0;
+    c->s9x_op_pc = 0;
     c->mdr = 0;
     c->slow = 0;
     machine.memsel = 0;
@@ -820,10 +836,7 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
                 machine.slice_end = start + (uint32_t)((uint64_t)machine.htime * (end - start) / (machine.s9x_idle_skip ? 1368u : 1364u)) - machine.dma_stolen;
                 machine.frame_phase = H_COMPARE;
             } else {
-                const uint32_t hb = machine.s9x_idle_skip
-                    ? start + (uint32_t)((uint64_t)256u * (end - start) / 340u)
-                    : end - (end - start) / 4;
-                machine.slice_end = hb - machine.dma_stolen;
+                machine.slice_end = hblank_clock(start, end) - machine.dma_stolen;
                 machine.frame_phase = VISIBLE;
             }
             break;
@@ -849,7 +862,10 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
                 }
                 machine.slice_end = deadline - machine.dma_stolen;
             }
-            if (!machine.mdma_mask && (int32_t)(machine.slice_end - machine.cpu.cycles) > 0) {
+            const int32_t ticks_left = (int32_t)(machine.slice_end - machine.cpu.cycles);
+            const unsigned fraction = snes_s9x_slice_fraction();
+            if (!machine.mdma_mask && (ticks_left > 0 ||
+                    (ticks_left == 0 && machine.cpu.slow < fraction))) {
                 if (single_step && ran) return;
                 int idle = machine.cpu.halted ||
                     (machine.cpu.waiting && !machine.cpu.nmi_pending && !machine.cpu.irq_line);
@@ -860,6 +876,7 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
                 if (machine.s9x_idle_skip && (machine.smp_idle || machine.cpu.waiting || machine.cpu.halted)) {
                     machine.smp_idle = 0;
                     machine.cpu.cycles = machine.slice_end;
+                    machine.cpu.slow = fraction;
                     snes_apu_compat_run(apu_compat_cpu_clock(), !machine.cpu.halted);
                 }
                 ran = 1;
@@ -874,16 +891,14 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
             case H_COMPARE:
                 sync_coprocessors(start + (uint32_t)((uint64_t)machine.htime * (end - start) / (machine.s9x_idle_skip ? 1368u : 1364u)));
                 irq_fire();
-                machine.slice_end = end - (end - start) / 4 - machine.dma_stolen;
+                machine.slice_end = hblank_clock(start, end) - machine.dma_stolen;
                 machine.frame_phase = VISIBLE;
                 break;
             case VISIBLE:
                 /* snes9x's S9xDoHBlankProcessing feeds the idle spin counter
                  * at each of the line's two event boundaries */
                 if (machine.s9x_idle_skip) machine.cpu_wait_counter++;
-                sync_coprocessors(machine.s9x_idle_skip
-                    ? start + (uint32_t)((uint64_t)256u * (end - start) / 340u)
-                    : end - (end - start) / 4);
+                sync_coprocessors(hblank_clock(start, end));
                 machine.hblank = 1;
                 if (line < machine.vblank_line) snes_hdma_line();
                 if (machine.h_match && machine.htime >= 256) irq_fire();

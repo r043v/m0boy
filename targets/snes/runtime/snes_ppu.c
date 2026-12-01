@@ -277,6 +277,15 @@ void snes_dma_start(uint8_t mask, int immediate) {
     } else machine.mdma_fetch_pending = 1;
 }
 
+static void hdma_charge(unsigned master) {
+    if (machine.s9x_idle_skip) {
+        machine.cpu.slow += master;
+        machine.cpu.cycles += (uint32_t)snes_settle(&machine.cpu);
+    } else {
+        snes_dma_charge(master);
+    }
+}
+
 /* The HDMA: one unit per line, run at the line's H-Blank, its bus time
  * paid like the general DMA's (18 master clocks a line, 8 a channel, 8 a
  * byte, 16 more an indirect pointer).  Each enabled channel walks its table at
@@ -290,7 +299,7 @@ void snes_hdma_line(void) {
     for (unsigned ch = 0; ch < 8; ch++) {
         if (!(machine.hdma_enable & (1u << ch)) || machine.hdma_done[ch]) continue;
         uint8_t *d = machine.dma[ch];
-        snes_dma_charge(overhead + 8);
+        hdma_charge(overhead + 8);
         overhead = 0;
         if (!machine.hdma_run[ch]) {
             machine.hdma_run[ch] = 1; /* started this frame, possibly mid-frame */
@@ -304,16 +313,26 @@ void snes_hdma_line(void) {
             const uint32_t at = (uint32_t)d[4] << 16 | table;
             SNES_ACCESS(SNES_ROM_DMA);
             const uint8_t b = snes_bus_read(at);
+            /* S9xGetByte marks RAM reads even while InDMA is set. Only
+             * the descriptor and indirect pointer use the mapped reads
+             * in S9xDoHDMA. The payload is read through a raw pointer. */
+            if (machine.s9x_idle_skip) snes_s9x_mark_data_read(at);
             table++;
-            if (d[0] & 0x40) {
+            if ((d[0] & 0x40) && (b || !machine.s9x_idle_skip)) {
+                const uint32_t base = (uint32_t)d[4] << 16;
                 SNES_ACCESS(SNES_ROM_DMA);
-                const uint8_t low = snes_bus_read((uint32_t)d[4] << 16 | table);
+                const uint8_t low = snes_bus_read(base | table);
                 SNES_ACCESS(SNES_ROM_DMA);
-                const uint8_t high = snes_bus_read((uint32_t)d[4] << 16 | (uint16_t)(table + 1));
+                const uint32_t next = base | (uint16_t)(table + 1);
+                const uint8_t high = snes_bus_read(next);
+                if (machine.s9x_idle_skip) {
+                    snes_s9x_mark_data_read(base | table);
+                    snes_s9x_mark_data_read(next);
+                }
                 const uint16_t p = (uint16_t)(low | high << 8);
                 /* snes9x 1.43 charges SLOW_ONE_CYCLE << 2 (32 master clocks) for
                  * an indirect HDMA pointer reload (dma.cpp:987); hardware is 16. */
-                snes_dma_charge(machine.s9x_idle_skip ? 32 : 16);
+                hdma_charge(machine.s9x_idle_skip ? 32 : 16);
                 table += 2;
                 d[5] = (uint8_t)p; d[6] = (uint8_t)(p >> 8); /* DASx: the data address */
             }
@@ -329,7 +348,7 @@ void snes_hdma_line(void) {
         }
         if ((machine.hdma_rep[ch] && machine.hdma_count[ch]) ||
             (!machine.hdma_rep[ch] && machine.hdma_count[ch] == machine.hdma_len[ch])) {
-            snes_dma_charge(8u * period);
+            hdma_charge(8u * period);
             SNES_SINK(dma, ch, (d[0] & 0x40) ? (uint32_t)d[7] << 16 | d[5] | d[6] << 8
                                              : (uint32_t)d[4] << 16 | d[8] | d[9] << 8,
                       d[1], period, d[0] | 0x100u);
