@@ -68,7 +68,10 @@ static uint32_t rom_offset(const snes_cpu_t *c, uint32_t at) {
     return (uint32_t)(bank & 0x3F) * 0x8000u + (off & 0x7FFFu);
 }
 
-enum { FRAME_START, LINE_START, NMI_DELAY, VISIBLE_START, H_COMPARE, VISIBLE, HBLANK };
+enum {
+    FRAME_START, LINE_START, NMI_DELAY, VISIBLE_START, H_COMPARE, VISIBLE,
+    HBLANK, DRAM_REFRESH, H_COMPARE_BEFORE_REFRESH
+};
 
 /* Snes9x places the NTSC HBlank event at 256 * 1368 / 342 = 1024
  * master clocks. The scheduler stores whole ticks of six clocks. */
@@ -742,6 +745,17 @@ static void sync_coprocessors(uint32_t clock) {
     if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles);
 }
 
+/* Keep the 40-clock bus stall within the visible slice. The scheduler
+ * still rounds the refresh position to a six-clock CPU slice boundary. */
+static uint32_t dram_refresh_clock(uint32_t start) {
+    return start + 536u / 6u;
+}
+
+static uint32_t h_compare_clock(uint32_t start, uint32_t end) {
+    return start + (uint32_t)((uint64_t)machine.htime * (end - start) /
+                              (machine.s9x_idle_skip ? 1368u : 1364u));
+}
+
 /* Each phase is part of the snapshot so exploration can stop between CPU instructions. */
 static void run_frame(int single_step, unsigned stop_scanline, int draw) {
     const unsigned lines = machine.pal ? 312 : 262;
@@ -822,22 +836,23 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
         case VISIBLE_START: {
             if (line == (unsigned)machine.vblank_line + 3) machine.joy_busy = 0;
             machine.hblank = 0;
-            /* DRAM refresh takes 40 master clocks per scanline on hardware,
-             * even with the CPU suspended by MDMA; snes9x 1.43 omits DRAM
-             * refresh entirely (all H_Max = 1368 clocks go to the CPU). */
-            if (!machine.s9x_idle_skip) {
-                if (machine.mdma_mask) snes_dma_charge(40);
-                else machine.cpu.slow += 40u;
-            }
             machine.cpu.irq_line = machine.timeup || machine.fx_irq || machine.sa1_cpu_irq;
             if (machine.v_irq_en && v_match && !machine.h_irq_en) irq_fire();
             unsigned top = machine.vblank_line == 240 ? 8 : 1;
             if (line < machine.vblank_line && line >= top && line < top + 224)
                 snes_render_line(line - 1, draw ? machine.screen + (line - top) * 256u * 3u : NULL);
             machine.h_match = machine.h_irq_en && (!machine.v_irq_en || v_match);
-            if (machine.h_match && machine.htime < 256) {
-                machine.slice_end = start + (uint32_t)((uint64_t)machine.htime * (end - start) / (machine.s9x_idle_skip ? 1368u : 1364u)) - machine.dma_stolen;
-                machine.frame_phase = H_COMPARE;
+            const int visible_compare = machine.h_match && machine.htime < 256;
+            const uint32_t compare = h_compare_clock(start, end);
+            const uint32_t refresh = dram_refresh_clock(start);
+            /* Snes9x 1.43 does not charge DRAM refresh. */
+            if (!machine.s9x_idle_skip &&
+                (!visible_compare || (int32_t)(compare - refresh) >= 0)) {
+                machine.slice_end = refresh - machine.dma_stolen;
+                machine.frame_phase = DRAM_REFRESH;
+            } else if (visible_compare) {
+                machine.slice_end = compare - machine.dma_stolen;
+                machine.frame_phase = machine.s9x_idle_skip ? H_COMPARE : H_COMPARE_BEFORE_REFRESH;
             } else {
                 machine.slice_end = hblank_clock(start, end) - machine.dma_stolen;
                 machine.frame_phase = VISIBLE;
@@ -894,11 +909,34 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
                 machine.frame_phase = VISIBLE_START;
                 break;
             case H_COMPARE:
-                sync_coprocessors(start + (uint32_t)((uint64_t)machine.htime * (end - start) / (machine.s9x_idle_skip ? 1368u : 1364u)));
+            case H_COMPARE_BEFORE_REFRESH: {
+                const uint32_t compare = h_compare_clock(start, end);
+                const uint32_t refresh = dram_refresh_clock(start);
+                sync_coprocessors(compare);
                 irq_fire();
-                machine.slice_end = hblank_clock(start, end) - machine.dma_stolen;
-                machine.frame_phase = VISIBLE;
+                if (machine.frame_phase == H_COMPARE_BEFORE_REFRESH) {
+                    machine.slice_end = refresh - machine.dma_stolen;
+                    machine.frame_phase = DRAM_REFRESH;
+                } else {
+                    machine.slice_end = hblank_clock(start, end) - machine.dma_stolen;
+                    machine.frame_phase = VISIBLE;
+                }
                 break;
+            }
+            case DRAM_REFRESH: {
+                if (machine.mdma_mask) snes_dma_charge(40);
+                else machine.cpu.slow += 40u;
+                const uint32_t compare = h_compare_clock(start, end);
+                if (machine.h_match && machine.htime < 256 &&
+                    (int32_t)(compare - dram_refresh_clock(start)) >= 0) {
+                    machine.slice_end = compare - machine.dma_stolen;
+                    machine.frame_phase = H_COMPARE;
+                } else {
+                    machine.slice_end = hblank_clock(start, end) - machine.dma_stolen;
+                    machine.frame_phase = VISIBLE;
+                }
+                break;
+            }
             case VISIBLE:
                 /* snes9x's S9xDoHBlankProcessing feeds the idle spin counter
                  * at each of the line's two event boundaries */
