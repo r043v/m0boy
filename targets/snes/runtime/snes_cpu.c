@@ -145,6 +145,9 @@ static inline uint8_t timed_read(snes_cpu_t *c, uint32_t at) {
     return v;
 }
 static inline void timed_write(snes_cpu_t *c, uint32_t at, uint8_t v) {
+    /* S9xSetByteWrapped and S9xSetWordWrapped invalidate the wait address. */
+    if (machine.s9x_idle_skip && c == &machine.cpu)
+        machine.cpu_wait_addr = 0;
     if (!c->vec_custom)
         c->slow += machine.s9x_idle_skip ? s9x_memory_speed(at) : snes_speed_extra(at);
     snes_bus_write(at, v);
