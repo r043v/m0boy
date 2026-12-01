@@ -14,6 +14,7 @@
  * bus interleaving. */
 #include "snes.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -210,11 +211,13 @@ void snes_smp_frame_stats(unsigned frame) {
     smp_stat_ticks = 0;
 }
 
+static int smp_compat_cpu_idle;
+
 static void smp_shutdown_check(uint16_t target) {
     if (!machine.s9x_idle_skip) return;
     if (target != machine.smp_wait_addr1 && target != machine.smp_wait_addr2) return;
     if (machine.smp_wait_counter == 0) {
-        if (!machine.cpu.waiting) {
+        if (!smp_compat_cpu_idle) {
             /* ICPU.CPUExecuting stands: snes9x freezes only the S-SMP here
              * (IAPU.APUExecuting = FALSE, spc700.cpp APUShutdown) until the
              * next timer target hit or CPU port access sets it back; the
@@ -228,7 +231,6 @@ static void smp_shutdown_check(uint16_t target) {
              * CPU.NextEvent), so the SPC loses the rest of the line — about
              * one spin iteration per scanline */
             machine.smp_skip_sync = 1;
-            machine.smp_idle = 1;
         }
     } else if (machine.smp_wait_counter > 1) machine.smp_wait_counter = 1;
     else machine.smp_wait_counter--;
@@ -656,11 +658,14 @@ static void smp_wip_hit(unsigned t) {
     machine.smp_frozen = 0;
     smp_stat_wakes++;
 }
-void snes_smp_wip_line(void) {
+static int32_t smp_compat_next(void);
+static void smp_compat_set_next(int32_t clock);
+
+void snes_smp_wip_line(unsigned master_clocks) {
     if (!machine.s9x_idle_skip) return;
     /* i386/cpuexec.S:372-378: at hblank_end, if APUExecuting is clear,
      * snes9x resets APU.Cycles = 0 before the WIP timer block runs. */
-    if (machine.smp_frozen) machine.smp.credit = 0;
+    smp_compat_set_next(machine.smp_frozen ? 0 : smp_compat_next() - (int32_t)master_clocks);
     /* i386/cpuexec.S .hblank_end, WIP timing (this movie's SyncFlags carry
      * MOVIE_SYNC_WIP1TIMING): T2 gains 4 per scanline against its target;
      * T0/T1 gain 1 on the odd post-increment V_Counter.  A target hit
@@ -730,7 +735,7 @@ static int smp_in_ipl(const snes_smp_t *s) {
 /* Execute the IPL's clear loop, command parser and byte receiver. The
  * architectural PC selects which operation comes next so checkpoints also
  * preserve partially processed bytes, including the echo before the store. */
-static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
+static unsigned smp_ipl_step(snes_smp_t *s, int credit, int32_t trace_clock) {
     unsigned cycles;
     uint16_t next;
     smp_op_pc = s->pc;
@@ -772,6 +777,8 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
     /* the unconditional 4-cycle steps never target a wait address, so no
      * false fires; the taken 2/4-cycle branches of the polling loops do */
     if (credit < (int)cycles) return 0;
+    (void)trace_clock;
+    SNES_SINK(smp_timing, -1, trace_clock);
     smp_stat_ops++;
     const int taken = cycles == 4;
 
@@ -821,30 +828,50 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit) {
     return cycles;
 }
 
-/* Run n SPC cycles: timers, DSP, and the instruction interpreter once each
- * instruction's cycle budget is available.  snes9x 1.43's S9xAPUCycleLengths
- * table matches smp_cycles[] across all 256 opcodes; smp_step() adds +2 on
- * taken branches, matching spc700.cpp's APU.Cycles += IAPU.TwoCycles. */
+/* Keep the master-clock offset in the former billing accumulator's slot.
+ * Legacy snapshots stored a nonnegative fractional remainder below 2^25
+ * there. Start their next scheduled instruction at the scanline origin. */
+#define S9X_APU_CLOCK_BIAS INT32_C(0x40000000)
 
-/* Convert executed SPC cycles (including taken-branch +2 penalty, matching
- * snes9x 1.43's S9xAPUCycles[op] + IAPU.TwoCycles in spc700.cpp) to our
- * SPC tick budget.  snes9x bills cyc * OneCycle master clocks against the
- * 65816's 6 * cpu_hz master clock; the accumulator keeps fractions drift-free. */
-static unsigned smp_compat_cost(snes_smp_t *s, unsigned cyc) {
-    const uint32_t spc_hz = machine.spc_clock_hz ? machine.spc_clock_hz : 1024000u;
-    const uint64_t master_hz = (uint64_t)6u * (machine.pal ? 3546895u : 3579545u);
-    s->bill_acc += (uint64_t)cyc * machine.s9x_apu_onecycle * spc_hz;
-    const unsigned owed = (unsigned)(s->bill_acc / master_hz);
-    s->bill_acc %= master_hz;
-    return owed;
+static int32_t smp_compat_next(void) {
+    const uint32_t saved = machine.smp.compat_clock;
+    return saved >= S9X_APU_CLOCK_BIAS / 2 ? (int32_t)saved - S9X_APU_CLOCK_BIAS : 0;
+}
+
+static void smp_compat_set_next(int32_t clock) {
+    machine.smp.compat_clock = (uint32_t)(clock + S9X_APU_CLOCK_BIAS);
+}
+
+void snes_apu_compat_run(int32_t clock, int cpu_idle) {
+    snes_smp_t *s = &machine.smp;
+    if (machine.smp_frozen || s->halted) return;
+    int32_t next = smp_compat_next();
+    /* MainAsmLoop and DMA finish catch-up even if APUShutdown stops the
+     * SPC700 during the loop. CPUShutdown instead executes at least one
+     * instruction and stops once APU.Cycles reaches NextEvent. */
+    machine.smp_skip_sync = 0;
+    smp_compat_cpu_idle = cpu_idle;
+    do {
+        if (!cpu_idle && next > clock) break;
+        unsigned cycles;
+        if (smp_in_ipl(s)) {
+            cycles = smp_ipl_step(s, INT_MAX, next);
+        } else {
+            smp_stat_ops++;
+            SNES_SINK(smp_timing, s->ram[s->pc], next);
+            cycles = smp_step();
+        }
+        next += (int32_t)cycles * machine.s9x_apu_onecycle;
+        if (machine.smp_skip_sync) {
+            next = clock;
+            break;
+        }
+    } while (!s->halted && (!cpu_idle || next < clock));
+    smp_compat_cpu_idle = 0;
+    smp_compat_set_next(next);
 }
 
 static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
-    machine.smp_skip_sync = 0;
-    /* snes9x 1.43 (i386/cpuexec.S:99-127): .L9 checks APUExecuting once on
-     * entry, then .apuloop loops until APUCycles > CYCLES without re-checking
-     * APUExecuting even if APUShutdown() clears it mid-sync. */
-    const int frozen_on_entry = machine.s9x_idle_skip && machine.smp_frozen;
     while (ticks) {
         const uint64_t chunk = 1; /* per-tick grants: the echo timing the
          * CPU's $2140 polling sees must not quantize */
@@ -859,28 +886,27 @@ static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
         }
         s->dsp_acc += chunk;
         while (s->dsp_acc >= 32) { s->dsp_acc -= 32; snes_dsp_sample(); }
+        if (machine.s9x_idle_skip) continue;
         /* Commit each instruction once its cycle budget is available. */
         int credit = s->credit + (int)chunk;
         if (credit <= 0 || s->halted) smp_stat_starve++;
-        while (!s->halted && (machine.s9x_idle_skip ? credit >= 0 : credit > 0)) {
-            if (machine.smp_skip_sync) { smp_stat_guard++; credit = 0; break; }
-            if (frozen_on_entry || (!machine.s9x_idle_skip && machine.smp_frozen)) { smp_stat_guard++; break; }
+        while (!s->halted && credit > 0) {
+            if (machine.smp_frozen) { smp_stat_guard++; break; }
             if (smp_in_ipl(s)) {
-                const unsigned cycles = smp_ipl_step(s, credit);
+                const unsigned cycles = smp_ipl_step(s, credit, credit);
                 if (!cycles) { smp_stat_cost++; break; }
                 credit -= (int)cycles;
             } else {
                 const unsigned op = s->ram[s->pc];
-                if (!machine.s9x_idle_skip && credit < (int)smp_cycles[op]) {
+                if (credit < (int)smp_cycles[op]) {
                     smp_stat_cost++;
                     if ((int)credit < smp_stat_mincredit) smp_stat_mincredit = (int)credit;
                     break;
                 }
                 smp_stat_ops++;
+                SNES_SINK(smp_timing, op, credit);
                 const unsigned cyc = smp_step();
-                const unsigned cost = machine.s9x_idle_skip ? smp_compat_cost(s, cyc)
-                                                            : cyc;
-                credit -= (int)cost;
+                credit -= (int)cyc;
             }
         }
         /* A regular instruction's taken-branch penalty can carry over. */

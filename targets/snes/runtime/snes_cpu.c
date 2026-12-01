@@ -482,6 +482,12 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         /* the coprocessors' register accesses sync on cpu->cycles, so the
          * count must be current mid-slice, not committed at the exit */
         const unsigned op_ = prefetched ? machine.mdma_prefetch : OP8(0);
+#ifdef SNES_TRACE
+        if (cpu == &machine.cpu && snes_sinks.cpu_timing)
+            SNES_SINK(cpu_timing, (uint32_t)k_ << 16 | pc_, op_,
+                      6 * (int32_t)(until - budget + machine.dma_stolen - machine.line_start) +
+                      (int32_t)cpu->slow, a_, x_, y_, s_);
+#endif
         if (prefetched) machine.mdma_prefetch = machine.mdma_prefetched = 0;
         /* MemSpeed, the operand-fetch unit: snes9x copies the PC block's
          * speed at every S9xSetPCBase, and a same-bank value never moves */

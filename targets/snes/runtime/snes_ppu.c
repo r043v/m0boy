@@ -411,6 +411,7 @@ static void object_line(unsigned y, uint8_t color[256], uint8_t level[256]) {
                 return;
             }
             slivers++;
+            if (!color) continue;
             const unsigned flipped = (o[3] & 0x40) ? w - 8 - column : column;
             const unsigned tile = ((o[2] + (py >> 3) * 16) & 0xf0) | ((o[2] + (flipped >> 3)) & 15);
             const unsigned row = base + tile * 32 + (py & 7) * 2;
@@ -665,9 +666,10 @@ void snes_render_line(unsigned y, uint8_t *row) {
     const uint8_t *r = machine.ppu_regs;
     const unsigned mode = r[5] & 7, bright = r[0] & 15;
     if (r[0] & 0x80) { /* forced blank */
-        for (unsigned i = 0; i < 256 * 3; i++) row[i] = 0;
+        if (row) for (unsigned i = 0; i < 256 * 3; i++) row[i] = 0;
         return;
     }
+    if (!row) { object_line(y, NULL, NULL); return; }
     static line_t l; /* scratch: rebuilt for every line */
     const unsigned hires_mode = mode == 5 || mode == 6;
     const unsigned hires = hires_mode || (r[0x33] & 8);

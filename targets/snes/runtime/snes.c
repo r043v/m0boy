@@ -90,7 +90,16 @@ static void apu_sync_to(uint32_t clock) {
     machine.apu_at = clock;
 }
 
+static int32_t apu_compat_cpu_clock(void) {
+    return 6 * (int32_t)(machine.cpu.cycles + machine.dma_stolen -
+                         machine.line_start) + (int32_t)machine.cpu.slow;
+}
+
 void snes_apu_sync(void) {
+    if (machine.s9x_idle_skip) {
+        snes_apu_compat_run(apu_compat_cpu_clock(), 0);
+        return;
+    }
     uint32_t clock = machine.cpu.cycles;
     if (machine.frame_phase != FRAME_START) {
         clock += machine.dma_stolen;
@@ -715,7 +724,7 @@ static void sync_coprocessors(uint32_t clock) {
 }
 
 /* Each phase is part of the snapshot so exploration can stop between CPU instructions. */
-static void run_frame(int single_step, unsigned stop_scanline) {
+static void run_frame(int single_step, unsigned stop_scanline, int draw) {
     const unsigned lines = machine.pal ? 312 : 262;
     int ran = 0;
     for (;;) {
@@ -794,7 +803,7 @@ static void run_frame(int single_step, unsigned stop_scanline) {
             if (machine.v_irq_en && v_match && !machine.h_irq_en) irq_fire();
             unsigned top = machine.vblank_line == 240 ? 8 : 1;
             if (line < machine.vblank_line && line >= top && line < top + 224)
-                snes_render_line(line - 1, machine.screen + (line - top) * 256u * 3u);
+                snes_render_line(line - 1, draw ? machine.screen + (line - top) * 256u * 3u : NULL);
             machine.line_start = start;
             machine.h_match = machine.h_irq_en && (!machine.v_irq_en || v_match);
             if (machine.h_match && machine.htime < 256) {
@@ -822,7 +831,7 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                      * charged CPU clock before processing overdue HBlank
                      * events. The WIP timers still tick at those events. */
                     machine.smp_frozen = 0;
-                    apu_sync_to(machine.cpu.cycles + machine.dma_stolen);
+                    snes_apu_compat_run(apu_compat_cpu_clock(), 0);
                 } else {
                     if (machine.mdma_fetch_pending && (int32_t)(machine.slice_end - machine.cpu.cycles) > 0)
                         snes_dma_prefetch();
@@ -838,9 +847,10 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                 /* snes9x's CPUShutdown jumps CPU.Cycles straight to NextEvent
                  * (slice_end); in single-step mode snes_run's `until` was only
                  * cycles + 1, so complete the jump here. */
-                if (machine.smp_idle) {
+                if (machine.s9x_idle_skip && (machine.smp_idle || machine.cpu.waiting)) {
                     machine.smp_idle = 0;
                     machine.cpu.cycles = machine.slice_end;
+                    snes_apu_compat_run(6 * (int32_t)(machine.slice_end + machine.dma_stolen - start), 1);
                 }
                 ran = 1;
                 break;
@@ -901,7 +911,7 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                 sync_coprocessors(end);
                 /* snes9x's .hblank_end runs the WIP timers after the
                  * V_Counter increment, so the block sees line + 1 */
-                snes_smp_wip_line();
+                snes_smp_wip_line(6u * (end - start));
                 if (machine.scanline == machine.vblank_line - 1u) {
                     /* snes9x arms the NMI in S9xUpdateJoypads at
                      * V_Counter == ScreenHeight, i.e. this line's hblank,
@@ -926,7 +936,8 @@ static void run_frame(int single_step, unsigned stop_scanline) {
     }
 }
 
-void snes_frame(void) { run_frame(0, 0); }
-void snes_step(void) { run_frame(1, 0); }
+void snes_frame(void) { run_frame(0, 0, 1); }
+void snes_step(void) { run_frame(1, 0, 1); }
 
-void snes_step_to_scanline(unsigned line) { run_frame(1, line); }
+void snes_step_to_scanline(unsigned line) { run_frame(1, line, 1); }
+void snes_run_to_scanline(unsigned line, int draw) { run_frame(0, line, draw); }

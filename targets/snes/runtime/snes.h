@@ -94,7 +94,7 @@ typedef struct {
     uint8_t timer_out[3];
     uint16_t wip_phase[3];      /* compat: the WIP per-scanline timer stages */
     uint8_t tick8k, tick64k;
-    uint32_t bill_acc;          /* the compat SPC charge accumulator (ticks) */
+    uint32_t compat_clock;      /* biased Snes9x SPC master-clock offset */
     int16_t credit;     /* SPC cycles granted and not yet spent (negative: owed) */
     uint64_t acc, dsp_acc;
     uint64_t spc_cycles; /* total SPC cycles executed (the APU trace only) */
@@ -424,6 +424,7 @@ void snes_frame(void);
 void snes_step(void);
 /* Also yield at entry to the requested scanline, before its line events. */
 void snes_step_to_scanline(unsigned line);
+void snes_run_to_scanline(unsigned line, int draw);
 unsigned snes_instruction_length(uint8_t op, uint8_t p);
 int32_t snes_rom_index(uint32_t addr);
 uint8_t snes_peek(uint32_t addr);
@@ -480,6 +481,9 @@ typedef struct {
     void (*cart)(void *ctx, uint32_t offset, unsigned write);
     /* a register in the I/O page or a coprocessor's window */
     void (*io)(void *ctx, uint16_t address, uint8_t value, int write);
+    void (*cpu_timing)(void *ctx, uint32_t pc, uint8_t op, int32_t clock,
+                       uint16_t a, uint16_t x, uint16_t y, uint16_t sp);
+    void (*smp_timing)(void *ctx, int op, int32_t credit);
     /* a transfer about to run: the channel, the A-bus address, the B-bus
      * register ($21xx), the bytes, DMAPx with bit 8 set for an HDMA unit */
     void (*dma)(void *ctx, unsigned channel, uint32_t abus, uint8_t bbus, uint32_t bytes, unsigned mode);
@@ -507,6 +511,7 @@ extern unsigned long long snes_billed_total;
  * renders into the ring at 32000 Hz.  The IPL boot runs on the CPU's
  * writes through snes_smp_port_write. */
 void snes_apu_run(uint32_t cpu_cycles);
+void snes_apu_compat_run(int32_t clock, int cpu_idle);
 /* run the S-SMP up to the CPU's present cycle: before every port access and
  * at the slice boundaries */
 void snes_apu_sync(void);
@@ -514,7 +519,7 @@ void snes_smp_ipl_start(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
 /* compat: the WIP scanline timers (call at each line's end event, with the
  * post-increment V_Counter as snes9x's .hblank_end sees it) */
-void snes_smp_wip_line(void);
+void snes_smp_wip_line(unsigned master_clocks);
 /* diagnosis only: per-frame S-SMP throttle counters to stderr when
  * DEEPEEL_SNES_SPC_STATS is set (call at the frame's start) */
 void snes_smp_frame_stats(unsigned frame);
