@@ -15,6 +15,7 @@ static void frame_step_test(void) {
         0x8d, 0x00, 0x42,  /* STA $4200: enable NMI and joypad auto-read */
         0xe6, 0x00,        /* INC $00 */
         0x80, 0xfc,        /* BRA back to INC */
+        0xe6, 0x01,        /* INC $01: count VBlank NMIs */
         0x40               /* RTI */
     };
     static snes_t initial, expected;
@@ -26,6 +27,7 @@ static void frame_step_test(void) {
     snes_set_joypad(0x8000);
     initial = machine;
     snes_frame();
+    CHECK(machine.wram[1] == 1);
     expected = machine;
     machine = initial;
     unsigned steps = 0;

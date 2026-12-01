@@ -884,8 +884,10 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
             }
             switch (machine.frame_phase) {
             case NMI_DELAY:
-                /* the NMI itself is armed at the previous line's hblank
-                 * (snes9x's V_Counter == ScreenHeight), not here */
+                /* Native VBlank raises NMI here. Snes9x compatibility
+                 * arms its delayed dispatch at the preceding HBlank end. */
+                if (!machine.s9x_idle_skip && machine.cpu.nmi_enable)
+                    machine.cpu.nmi_pending = 1;
                 machine.frame_phase = VISIBLE_START;
                 break;
             case H_COMPARE:
