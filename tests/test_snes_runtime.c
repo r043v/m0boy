@@ -541,8 +541,11 @@ static void apu_test(void) {
     CHECK(machine.smp.ram[0xf4] == 0 && machine.smp.ram[0xf5] == 0);
     snes_bus_write(0x2141, 0x01); snes_bus_write(0x2142, 0x00); snes_bus_write(0x2143, 0x02);
     snes_bus_write(0x2140, 0xcc); /* the upload command, the block at $0200 */
-    /* the S-CPU's own port writes mirror into the A-RAM (S9xSetPPU) */
-    CHECK(machine.smp.ram[0xf4] == 0xcc);
+    CHECK(machine.smp.ports_in[0] == 0xcc && machine.smp.ram[0xf4] == 0);
+    machine.s9x_idle_skip = 1;
+    snes_bus_write(0x2141, 0x01);
+    CHECK(machine.smp.ram[0xf5] == 0x01);
+    machine.s9x_idle_skip = 0;
     CHECK(machine.smp.ports_out[0] == 0xaa && machine.smp.ram[1] == 0);
     snes_apu_run(200);
     CHECK(machine.smp.ports_out[0] == 0xcc && machine.smp.ram[1] == 2);

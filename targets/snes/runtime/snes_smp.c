@@ -607,18 +607,16 @@ commit:
 }
 
 void snes_smp_port_write(unsigned n, uint8_t v) {
-    /* snes9x's SPC700_SHUTDOWN (ppu.cpp, the $2140-$2143 write): the
-     * S-CPU's write feeds the spin counter and re-arms the S-SMP */
+    /* The S-CPU writes the input latch. Snes9x 1.43 (S9xSetPPU)
+     * additionally mirrors that write into A-RAM and wakes the S-SMP. */
+    machine.smp.ports_in[n] = v;
     if (machine.s9x_idle_skip) {
+        machine.smp.ram[0xf4 + n] = v;
         machine.smp_wait_counter++;
         machine.smp_idle = 0;
         machine.smp_frozen = 0;
         smp_stat_wakes++;
     }
-    machine.smp.ports_in[n] = v;
-    /* snes9x's S9xSetPPU mirrors the S-CPU's audio-port bytes into
-     * IAPU.RAM (ppu.cpp, case 0x2140-3) — unlike the SPC700's own writes */
-    machine.smp.ram[0xf4 + n] = v;
 }
 
 /* snes9x 1.43's live timers under movie replay are the inline WIP block of
