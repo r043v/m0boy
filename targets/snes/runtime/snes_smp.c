@@ -658,14 +658,26 @@ static void smp_wip_hit(unsigned t) {
     machine.smp_frozen = 0;
     smp_stat_wakes++;
 }
-static int32_t smp_compat_next(void);
-static void smp_compat_set_next(int32_t clock);
+/* Keep the master-clock offset in the former billing accumulator's slot.
+ * Legacy snapshots stored a nonnegative fractional remainder below 2^25
+ * there. Start their next scheduled instruction at the scanline origin. */
+#define S9X_APU_CLOCK_BIAS INT32_C(0x40000000)
+
+static int32_t smp_compat_next(void) {
+    const uint32_t saved = machine.smp.compat_clock;
+    return saved >= S9X_APU_CLOCK_BIAS / 2 ? (int32_t)saved - S9X_APU_CLOCK_BIAS : 0;
+}
+
+static void smp_compat_set_next(int32_t clock) {
+    machine.smp.compat_clock = (uint32_t)(clock + S9X_APU_CLOCK_BIAS);
+}
 
 void snes_smp_wip_line(unsigned master_clocks) {
     if (!machine.s9x_idle_skip) return;
     /* i386/cpuexec.S:372-378: at hblank_end, if APUExecuting is clear,
      * snes9x resets APU.Cycles = 0 before the WIP timer block runs. */
-    smp_compat_set_next(machine.smp_frozen ? 0 : smp_compat_next() - (int32_t)master_clocks);
+    const int stopped = machine.smp_frozen || machine.smp.halted;
+    smp_compat_set_next(stopped ? 0 : smp_compat_next() - (int32_t)master_clocks);
     /* i386/cpuexec.S .hblank_end, WIP timing (this movie's SyncFlags carry
      * MOVIE_SYNC_WIP1TIMING): T2 gains 4 per scanline against its target;
      * T0/T1 gain 1 on the odd post-increment V_Counter.  A target hit
@@ -826,20 +838,6 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit, int32_t trace_clock) {
     }
     s->pc = next;
     return cycles;
-}
-
-/* Keep the master-clock offset in the former billing accumulator's slot.
- * Legacy snapshots stored a nonnegative fractional remainder below 2^25
- * there. Start their next scheduled instruction at the scanline origin. */
-#define S9X_APU_CLOCK_BIAS INT32_C(0x40000000)
-
-static int32_t smp_compat_next(void) {
-    const uint32_t saved = machine.smp.compat_clock;
-    return saved >= S9X_APU_CLOCK_BIAS / 2 ? (int32_t)saved - S9X_APU_CLOCK_BIAS : 0;
-}
-
-static void smp_compat_set_next(int32_t clock) {
-    machine.smp.compat_clock = (uint32_t)(clock + S9X_APU_CLOCK_BIAS);
 }
 
 void snes_apu_compat_run(int32_t clock, int cpu_idle) {

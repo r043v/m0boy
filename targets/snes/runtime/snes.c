@@ -847,10 +847,10 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
                 /* snes9x's CPUShutdown jumps CPU.Cycles straight to NextEvent
                  * (slice_end); in single-step mode snes_run's `until` was only
                  * cycles + 1, so complete the jump here. */
-                if (machine.s9x_idle_skip && (machine.smp_idle || machine.cpu.waiting)) {
+                if (machine.s9x_idle_skip && (machine.smp_idle || machine.cpu.waiting || machine.cpu.halted)) {
                     machine.smp_idle = 0;
                     machine.cpu.cycles = machine.slice_end;
-                    snes_apu_compat_run(6 * (int32_t)(machine.slice_end + machine.dma_stolen - start), 1);
+                    snes_apu_compat_run(apu_compat_cpu_clock(), !machine.cpu.halted);
                 }
                 ran = 1;
                 break;
