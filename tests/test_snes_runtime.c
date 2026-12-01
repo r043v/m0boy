@@ -782,6 +782,19 @@ static void cpu_index_test(void) {
     snes_run(&machine.cpu, 5);
     CHECK((machine.cpu.a & 0xff) == 0x22); /* unaligned D crosses */
 
+    /* Absolute indexing and the high byte of a word both carry into
+     * the next data bank. */
+    rom[0] = 0xb9; rom[1] = 0; rom[2] = 0;       /* LDA $0000,Y */
+    rom[3] = 0x9d; rom[4] = 0xff; rom[5] = 0xff; /* STA $ffff,X */
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
+    machine.cpu.e = 0; machine.cpu.p = 0;
+    machine.cpu.dbr = 0x7e; machine.cpu.y = 0xffff; machine.cpu.x = 1;
+    machine.wram[0xffff] = 0x34; machine.wram[0x10000] = 0x12;
+    snes_run(&machine.cpu, 1);
+    CHECK(machine.cpu.a == 0x1234);
+    snes_run(&machine.cpu, machine.cpu.cycles + 1);
+    CHECK(machine.wram[0x10000] == 0x34 && machine.wram[0x10001] == 0x12);
+
     /* Wide read-modify-write must address the requested word. */
     rom[0] = 0x46; rom[1] = 0x18; rom[2] = 0x06; rom[3] = 0x1c;
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);

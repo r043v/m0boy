@@ -846,9 +846,9 @@ std::string Emitter::ea(const Ins& in, std::string& pre) const {
         return hex24(at);
     }
     case Mode::absx:
-        return "(uint32_t)" + hex((uint32_t)dbr << 16) + "u | (uint16_t)(" + hex(in.o[0] | in.o[1] << 8) + "u + " + xi + ")";
+        return "((" + hex24((uint32_t)dbr << 16 | in.o[0] | in.o[1] << 8) + "u + " + xi + ") & 0xFFFFFFu)";
     case Mode::absy:
-        return "(uint32_t)" + hex((uint32_t)dbr << 16) + "u | (uint16_t)(" + hex(in.o[0] | in.o[1] << 8) + "u + " + yi + ")";
+        return "((" + hex24((uint32_t)dbr << 16 | in.o[0] | in.o[1] << 8) + "u + " + yi + ") & 0xFFFFFFu)";
     case Mode::long_:
         return hex24(in.o[0] | in.o[1] << 8 | in.o[2] << 16);
     case Mode::longx:
@@ -900,9 +900,14 @@ std::string Emitter::operand(const Ins& in, std::string& pre) const {
     }
     case Mode::abs: {
         const uint32_t at = (uint32_t)ctx_dbr(in.ctx) << 16 | in.o[0] | in.o[1] << 8;
-        if (const std::string f = fold(at); !f.empty()) return f;
-        return wide ? "SNES_RDW(" + hex24(at) + "u)" : "SNES_RD(" + hex24(at) + "u)";
+        if ((at & 0xFFFF) != 0xFFFF || !wide) {
+            if (const std::string f = fold(at); !f.empty()) return f;
+        }
+        return wide ? "SNES_RD24(" + hex24(at) + "u)" : "SNES_RD(" + hex24(at) + "u)";
     }
+    case Mode::absx:
+    case Mode::absy:
+        return wide ? "SNES_RD24(" + ea(in, pre) + ")" : "SNES_RD(" + ea(in, pre) + ")";
     case Mode::long_: {
         const uint32_t at = in.o[0] | in.o[1] << 8 | in.o[2] << 16;
         if (const std::string f = fold(at); !f.empty()) return f;
@@ -1040,15 +1045,17 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     /* a register access syncs the APU and the coprocessors on the cycle the
      * instruction starts at, as the interpreter publishes it */
     if (may_io(in)) o << "    SNES_NOW();\n";
+    const bool absolute = m == Mode::abs || m == Mode::absx || m == Mode::absy;
+    const std::string read_word = absolute ? "SNES_RD24" : "SNES_RDW";
+    const std::string write_word = absolute ? "SNES_WR24" : "SNES_WRW";
     auto store = [&](const std::string& value) {
         std::string pre2;
         const std::string at = ea(in, pre2);
         if (!pre2.empty()) pre += pre2;
         const bool wide = (op == Op::sta || op == Op::stz) ? !mf : !xf;
         if (!wide) return "SNES_WR(" + at + ", (uint8_t)(" + value + "));";
-        /* the long forms' second byte carries into the next bank, as the
-         * interpreter's WR24 */
-        return m == Mode::long_ || m == Mode::longx
+        /* Absolute and long operands can span banks. */
+        return absolute || m == Mode::long_ || m == Mode::longx
                    ? "SNES_WR24(" + at + ", (uint16_t)(" + value + "));"
                    : "SNES_WRW(" + at + ", (uint16_t)(" + value + "));";
     };
@@ -1107,14 +1114,14 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         body = mf ? "{ const uint32_t e_ = " + at + "; const uint8_t r_ = " + std::string(f8) +
                         "(SNES_RD(e_)); SNES_WR(e_, r_); SNES_ZN8(r_); }"
                   : "{ const uint32_t e_ = " + at + "; const uint16_t r_ = " + std::string(f16) +
-                        "(SNES_RDW(e_)); SNES_WRW(e_, r_); SNES_ZN16(r_); }";
+                        "(" + read_word + "(e_)); " + write_word + "(e_, r_); SNES_ZN16(r_); }";
         break;
     }
     case Shape::incdec: {
         const std::string at = ea(in, pre);
         const char* aop = op == Op::inc ? "+" : "-";
         body = mf ? "{ const uint32_t e_ = " + at + "; const uint8_t r_ = (uint8_t)(SNES_RD(e_) " + aop + " 1u); SNES_WR(e_, r_); SNES_ZN8(r_); }"
-                  : "{ const uint32_t e_ = " + at + "; const uint16_t r_ = (uint16_t)(SNES_RDW(e_) " + aop + " 1u); SNES_WRW(e_, r_); SNES_ZN16(r_); }";
+                  : "{ const uint32_t e_ = " + at + "; const uint16_t r_ = (uint16_t)(" + read_word + "(e_) " + aop + " 1u); " + write_word + "(e_, r_); SNES_ZN16(r_); }";
         break;
     }
     case Shape::tsbtrb: {
@@ -1122,13 +1129,13 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         if (op == Op::tsb)
             body = mf ? "{ const uint32_t e_ = " + at + "; const uint8_t m_ = SNES_RD(e_); "
                         "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); SNES_WR(e_, (uint8_t)(m_ | (uint8_t)a_)); }"
-                      : "{ const uint32_t e_ = " + at + "; const uint16_t m_ = SNES_RDW(e_); "
-                        "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); SNES_WRW(e_, (uint16_t)(m_ | a_)); }";
+                      : "{ const uint32_t e_ = " + at + "; const uint16_t m_ = " + read_word + "(e_); "
+                        "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); " + write_word + "(e_, (uint16_t)(m_ | a_)); }";
         else
             body = mf ? "{ const uint32_t e_ = " + at + "; const uint8_t m_ = SNES_RD(e_); "
                         "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); SNES_WR(e_, (uint8_t)(m_ & (uint8_t)~a_)); }"
-                      : "{ const uint32_t e_ = " + at + "; const uint16_t m_ = SNES_RDW(e_); "
-                        "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); SNES_WRW(e_, (uint16_t)(m_ & (uint16_t)~a_)); }";
+                      : "{ const uint32_t e_ = " + at + "; const uint16_t m_ = " + read_word + "(e_); "
+                        "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); " + write_word + "(e_, (uint16_t)(m_ & (uint16_t)~a_)); }";
         break;
     }
     case Shape::imp:
