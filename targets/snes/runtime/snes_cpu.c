@@ -453,7 +453,6 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         pc_set = 0;
         fired_ = 0;
         if (prefetched) --pc_;
-        const uint16_t pc0 = pc_;
         if (!prefetched && cpu->nmi_pending) {
             /* snes9x holds the dispatch for NMITriggerPoint main-loop
              * iterations (cpuexec.cpp:127); the compat profile replays it */
@@ -466,7 +465,9 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
                 if (machine.s9x_idle_skip) { cpu->slow += e_ ? 6u : 12u; budget -= snes_settle(cpu); }
                 else budget -= e_ ? 7 : 8;
                 SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
-                continue;
+                /* MainAsmLoop fetches the first handler opcode without
+                 * another APU catch-up or event check after NMI. */
+                if (!machine.s9x_idle_skip || cpu != &machine.cpu) continue;
             }
         }
         if (!prefetched && cpu->irq_line && !(p_ & SNES_P_I)) {
@@ -474,8 +475,9 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             if (machine.s9x_idle_skip) { cpu->slow += e_ ? 6u : 12u; budget -= snes_settle(cpu); }
             else budget -= e_ ? 7 : 8;
             SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
-            continue;
+            if (!machine.s9x_idle_skip || cpu != &machine.cpu) continue;
         }
+        const uint16_t pc0 = pc_;
         if (machine.sa1.active) {
             SNES_SA1_SINK(step, (uint32_t)k_ << 16 | pc_, snes_ctx_pack(k_, dbr_, d_, p_, e_));
         } else {

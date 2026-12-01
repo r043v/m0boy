@@ -42,6 +42,22 @@ static void frame_step_test(void) {
     CHECK(!memcmp(machine.screen, expected.screen, sizeof machine.screen));
 }
 
+static void s9x_interrupt_dispatch_test(void) {
+    static uint8_t interrupt_rom[0x8000] = {
+        [2] = 0xe6, /* INC $00 */
+        [0x7ffa] = 2,
+        [0x7ffb] = 0x80,
+        [0x7ffd] = 0x80,
+    };
+    snes_init(interrupt_rom, sizeof interrupt_rom, 0, 0, 0, 0, 0);
+    machine.s9x_idle_skip = 1;
+    machine.smp.halted = 1;
+    machine.cpu.nmi_pending = 1;
+    snes_run(&machine.cpu, 1);
+    /* The interrupt and first handler opcode share a main loop iteration. */
+    CHECK(machine.wram[0] == 1 && machine.cpu.pc == 0x8004);
+}
+
 static void dma_audio_clock_test(void) {
     static uint8_t dma_rom[0x8000];
     static const uint8_t program[] = {0xa9, 1, 0x8d, 0x0b, 0x42, 0xdb}; /* LDA, STA MDMAEN, STP */
@@ -1578,6 +1594,7 @@ int main(void) {
     sa1_test();
     sa1_coverage_test();
     frame_step_test();
+    s9x_interrupt_dispatch_test();
     warm_reset_test();
     return 0;
 }
