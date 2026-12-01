@@ -37,12 +37,13 @@
  * charged once an instruction (CHARGE_FETCH), the operand macros may read a
  * byte twice */
 /* the opcode being executed, in the marking's flat form: snes9x records
- * CPU.PCAtOpcodeStart (cpuexec.cpp) on every RAM byte the CPU reads */
+ * CPU.PCAtOpcodeStart (cpuexec.cpp) on reads that arm CPUShutdown */
 static uint32_t s_mark_pc;
-/* snes9x's BlockIsRAM blocks: the WRAM, its mirrors and the SRAM */
-static int idle_ram_at(uint32_t at) {
+/* snes9x marks BlockIsRAM reads and the two status reads in S9xGetCPU. */
+static int s9x_wait_read(uint32_t at) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     if (bank == 0x7E || bank == 0x7F) return 1;
+    if (!(bank & 0x40) && (off == 0x4210 || off == 0x4212)) return 1;
     if (off < 0x2000 && (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 1;
     if (machine.sram_bytes && off >= 0x6000 && off < 0x8000 &&
         (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 1;
@@ -139,7 +140,7 @@ static inline uint8_t timed_read(snes_cpu_t *c, uint32_t at) {
     if (!c->vec_custom)
         c->slow += machine.s9x_idle_skip ? s9x_memory_speed(at) : snes_speed_extra(at);
     const uint8_t v = snes_bus_read(at);
-    if (machine.s9x_idle_skip && c == &machine.cpu && idle_ram_at(at))
+    if (machine.s9x_idle_skip && c == &machine.cpu && s9x_wait_read(at))
         machine.cpu_wait_addr = s_mark_pc;
     return v;
 }
