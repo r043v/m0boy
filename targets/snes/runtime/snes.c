@@ -183,15 +183,6 @@ static uint8_t io_read_raw(uint16_t at) {
     case 0x4213: return machine.wrio; /* RDIO */
     case 0x4210: { /* RDNMI: the VBlank flag (cleared by the read), CPU 2 */
         const uint8_t v = (uint8_t)((c->vblank_flag ? 0x80 : 0) | 0x02);
-        /* snes9x dispatches NMITriggerPoint iterations after arming; the
-         * event boundary drifts across ops with the billing residue, so
-         * re-anchor the count at the poll's first read that sees the flag:
-         * its position in the loop is stable (compat profile only) */
-        if (machine.s9x_idle_skip && (v & 0x80) && c->nmi_pending &&
-            !c->nmi_read_anchor) {
-            c->nmi_delay = 2;
-            c->nmi_read_anchor = 1;
-        }
         c->vblank_flag = 0;
         return v;
     }
@@ -946,7 +937,6 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
                     if (machine.s9x_idle_skip) {
                         machine.cpu.nmi_pending = machine.cpu.nmi_enable;
                         machine.cpu.nmi_delay = 3;
-                        machine.cpu.nmi_read_anchor = 0;
                     }
                 }
                 if (++machine.scanline == lines) {

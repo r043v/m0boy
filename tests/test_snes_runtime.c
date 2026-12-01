@@ -53,6 +53,11 @@ static void s9x_interrupt_dispatch_test(void) {
     machine.s9x_idle_skip = 1;
     machine.smp.halted = 1;
     machine.cpu.nmi_pending = 1;
+    machine.cpu.nmi_delay = 1;
+    machine.cpu.vblank_flag = 1;
+    CHECK(snes_bus_read(0x4210) & 0x80);
+    CHECK(machine.cpu.nmi_delay == 1 && machine.cpu.nmi_pending);
+    machine.cpu.nmi_delay = 0;
     snes_run(&machine.cpu, 1);
     /* The interrupt and first handler opcode share a main loop iteration. */
     CHECK(machine.wram[0] == 1 && machine.cpu.pc == 0x8004);

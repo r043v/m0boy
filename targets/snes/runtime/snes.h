@@ -68,7 +68,7 @@ typedef struct {
      * dispatch, checked in the compat profile only */
     int nmi_delay;
     /* the frame's first $4210 read that saw the flag re-anchored the count */
-    int nmi_read_anchor;
+    int reserved_nmi_anchor; /* saved-state slot from the old Snes9x NMI heuristic */
     int irq_line;    /* the level of $4211's TIMEUP: set by the H/V timers */
     int halted;      /* STP: the CPU stopped until the next reset */
     int waiting;     /* WAI: waits for an interrupt request */
