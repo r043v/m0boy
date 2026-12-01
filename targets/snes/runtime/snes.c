@@ -758,12 +758,23 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
             machine.vblank = machine.hblank = machine.cpu.vblank_flag = 0;
             memset(machine.hdma_run, 0, sizeof machine.hdma_run);
             memset(machine.hdma_done, 0, sizeof machine.hdma_done);
+            if (machine.s9x_idle_skip && machine.hdma_enable) {
+                /* S9xStartHDMA charges the setup at V_Counter wrap,
+                 * before the first instruction of the new frame. */
+                machine.cpu.slow += 18;
+                for (unsigned ch = 0; ch < 8; ch++) {
+                    if (machine.hdma_enable & (1u << ch))
+                        machine.cpu.slow += (machine.dma[ch][0] & 0x40) ? 40 : 8;
+                }
+                machine.cpu.cycles += (uint32_t)snes_settle(&machine.cpu);
+            }
             snes_ppu_frame_start();
             machine.frame_phase = LINE_START;
             break;
         }
         case LINE_START:
             machine.vline = (uint16_t)line;
+            machine.line_start = start;
             if (!machine.vblank) machine.vblank_line = (machine.ppu_regs[0x33] & 4) ? 240 : 225;
             machine.frame_phase = VISIBLE_START;
             if (line == machine.vblank_line) {
@@ -804,7 +815,6 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
             unsigned top = machine.vblank_line == 240 ? 8 : 1;
             if (line < machine.vblank_line && line >= top && line < top + 224)
                 snes_render_line(line - 1, draw ? machine.screen + (line - top) * 256u * 3u : NULL);
-            machine.line_start = start;
             machine.h_match = machine.h_irq_en && (!machine.v_irq_en || v_match);
             if (machine.h_match && machine.htime < 256) {
                 machine.slice_end = start + (uint32_t)((uint64_t)machine.htime * (end - start) / (machine.s9x_idle_skip ? 1368u : 1364u)) - machine.dma_stolen;
