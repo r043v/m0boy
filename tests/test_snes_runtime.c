@@ -835,6 +835,20 @@ static void cpu_index_test(void) {
     CHECK(machine.cpu.x == 0x8012 && machine.cpu.y == 0x236 && machine.cpu.pc == 0x8003);
 }
 
+static void s9x_index_wait_mark_test(void) {
+    static const uint8_t ops[] = {0xe8, 0xca, 0xc8, 0x88}; /* INX, DEX, INY, DEY */
+    memcpy(rom, ops, sizeof ops);
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
+    machine.s9x_idle_skip = 1;
+    machine.smp.halted = 1;
+    for (unsigned i = 0; i < sizeof ops; ++i) {
+        machine.cpu_wait_addr = 0x8000;
+        snes_run(&machine.cpu, machine.cpu.cycles + 1);
+        CHECK(machine.cpu_wait_addr == 0);
+        CHECK(machine.cpu.pc == 0x8001 + i);
+    }
+}
+
 /* The HDMA feeds one unit per line: a direct-mode table paints three red
  * colors then one blue into CGRAM, the repeat entry carrying three units. */
 static void hdma_test(void) {
@@ -1544,6 +1558,7 @@ int main(void) {
     joypad_test();
     joypad2_test();
     cpu_index_test();
+    s9x_index_wait_mark_test();
     dsp1_test();
     fx_test();
     sa1_test();

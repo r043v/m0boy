@@ -811,15 +811,15 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             else { a_ = ROR16(a_); set_zn16(a_); } break;
         case 0x1A: left = 2 + (MF ? 0 : 1); CLEAR_WAIT(); if (MF) WR_A8((uint8_t)(a_ + 1)); else WR_A16((uint16_t)(a_ + 1)); break;
         case 0x3A: left = 2 + (MF ? 0 : 1); CLEAR_WAIT(); if (MF) WR_A8((uint8_t)(a_ - 1)); else WR_A16((uint16_t)(a_ - 1)); break;
-        #undef CLEAR_WAIT
-        case 0xE8: left = 2; if (XF) { x_ = (uint16_t)((x_ + 1) & 0xFF); set_zn8((uint8_t)x_); }
+        case 0xE8: left = 2; CLEAR_WAIT(); if (XF) { x_ = (uint16_t)((x_ + 1) & 0xFF); set_zn8((uint8_t)x_); }
             else { x_++; set_zn16(x_); } break;
-        case 0xCA: left = 2; if (XF) { x_ = (uint16_t)((x_ - 1) & 0xFF); set_zn8((uint8_t)x_); }
+        case 0xCA: left = 2; CLEAR_WAIT(); if (XF) { x_ = (uint16_t)((x_ - 1) & 0xFF); set_zn8((uint8_t)x_); }
             else { x_--; set_zn16(x_); } break;
-        case 0xC8: left = 2; if (XF) { y_ = (uint16_t)((y_ + 1) & 0xFF); set_zn8((uint8_t)y_); }
+        case 0xC8: left = 2; CLEAR_WAIT(); if (XF) { y_ = (uint16_t)((y_ + 1) & 0xFF); set_zn8((uint8_t)y_); }
             else { y_++; set_zn16(y_); } break;
-        case 0x88: left = 2; if (XF) { y_ = (uint16_t)((y_ - 1) & 0xFF); set_zn8((uint8_t)y_); }
+        case 0x88: left = 2; CLEAR_WAIT(); if (XF) { y_ = (uint16_t)((y_ - 1) & 0xFF); set_zn8((uint8_t)y_); }
             else { y_--; set_zn16(y_); } break;
+        #undef CLEAR_WAIT
         /* ---- transfers, XBA ---- */
         /* the index width alone: an 8-bit A still hands over B */
         case 0xAA: left = 2; WR_X(a_); break;
