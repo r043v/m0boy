@@ -818,6 +818,11 @@ static void run_frame(int single_step, unsigned stop_scanline) {
                      * the charged time goes straight onto CPU.Cycles. */
                     machine.mdma_fetch_pending = 0;
                     snes_dma_run(0, 1);
+                    /* S9xDoDMA wakes the SPC700 and catches it up to the
+                     * charged CPU clock before processing overdue HBlank
+                     * events. The WIP timers still tick at those events. */
+                    machine.smp_frozen = 0;
+                    apu_sync_to(machine.cpu.cycles + machine.dma_stolen);
                 } else {
                     if (machine.mdma_fetch_pending && (int32_t)(machine.slice_end - machine.cpu.cycles) > 0)
                         snes_dma_prefetch();
