@@ -226,7 +226,8 @@ typedef struct {
     uint8_t irq;         /* the GSU stopped itself: the CPU's IRQ line */
 } snes_fx_t;
 
-enum { SNES_VIDEO_STARTED = 1, SNES_VIDEO_ODD = 2, SNES_VIDEO_INTERLACE = 4 };
+enum { SNES_VIDEO_STARTED = 1, SNES_VIDEO_ODD = 2, SNES_VIDEO_INTERLACE = 4,
+       SNES_VIDEO_RDNMI_ACK = 8 };
 
 /* One machine: CPU, WRAM, the cartridge's SRAM, PPU memories, the APU and
  * general DMA state. */
@@ -453,6 +454,7 @@ void snes_render(uint8_t *rgb);
 
 /* the bus: everything but the ROM/WRAM windows */
 uint8_t snes_bus_read(uint32_t at);
+uint8_t snes_read_rdnmi_timed(uint32_t ticks_after_fetch);
 void snes_bus_write(uint32_t at, uint8_t v);
 /* the interrupt sequence on the machine's fields (the dispatcher's;
  * the B bit clear on the stack, D cleared) */

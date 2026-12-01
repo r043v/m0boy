@@ -1554,6 +1554,29 @@ static void sinks_test(void) {
 
 /* A scanline scheduler may round events to CPU ticks, but that rounding
  * and the final instruction's overrun must not lengthen the next frame. */
+static void rdnmi_crossing_test(void) {
+    static uint8_t test_rom[0x8000] = {
+        0xdb,                    /* STP until the last visible scanline. */
+        0xaf, 0x10, 0x42, 0x80, /* LDA $804210 */
+        0xdb,
+        [0x7ffd] = 0x80,
+    };
+    for (unsigned crossing = 0; crossing <= 1; ++crossing) {
+        snes_init(test_rom, sizeof test_rom, 0, 0, 0, 0, 0);
+        snes_run_to_scanline(224, 0);
+        snes_cpu_t *cpu = &machine.cpu;
+        const uint32_t clock = 225u * 1364u - (crossing ? 24u : 36u);
+        cpu->cycles = machine.frame_start + clock / 6u;
+        cpu->slow = clock % 6u;
+        cpu->pc = 0x8001;
+        cpu->halted = 0;
+        snes_run(cpu, cpu->cycles + 1);
+        CHECK((cpu->a & 0xff) == (crossing ? 0x82 : 0x02));
+        snes_run_to_scanline(226, 0);
+        CHECK(snes_bus_read(0x4210) == (crossing ? 0x02 : 0x82));
+    }
+}
+
 static void video_clock_test(void) {
     rom[0] = 0x80; rom[1] = 0xfe; /* BRA with non-dividing instruction cost */
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
@@ -1593,6 +1616,7 @@ int main(void) {
     irq_test();
     timing_test();
     video_clock_test();
+    rdnmi_crossing_test();
     object_limits_test();
     window_math_test();
     modes_test();

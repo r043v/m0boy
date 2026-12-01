@@ -133,6 +133,30 @@ void snes_apu_sync(void) {
     apu_sync_to(clock);
 }
 
+/* A direct CPU data read can sample the NMI latch after the beam
+ * crosses into VBlank, even while the interpreter is finishing the
+ * preceding scanline's slice. The latch rises two master clocks in. */
+uint8_t snes_read_rdnmi_timed(uint32_t ticks_after_fetch) {
+    snes_cpu_t *c = &machine.cpu;
+    const unsigned vblank = machine.vblank_line;
+    const uint32_t line_master = video_line_master(vblank);
+    const uint32_t edge = machine.frame_start + line_master / 6u;
+    const int32_t from_edge = 6 * (int32_t)(c->cycles + machine.dma_stolen - edge) +
+                              (int32_t)(c->slow + ticks_after_fetch) -
+                              (int32_t)(line_master % 6u) - 2;
+    uint8_t result = 0x02;
+    if (machine.scanline + 1u == vblank && from_edge >= 0) {
+        machine.video_flags |= SNES_VIDEO_RDNMI_ACK;
+        result |= 0x80;
+    } else if (c->vblank_flag && (machine.scanline != vblank || from_edge >= 0)) {
+        c->vblank_flag = 0;
+        result |= 0x80;
+    }
+    SNES_SINK(io, 0x4210, result, 0);
+    c->mdr = result;
+    return result;
+}
+
 /* I/O page: PPU ports, DMA, the APU's comm ports, NMI and WRAM port.
  * Unimplemented devices return open bus. */
 static uint8_t io_read_raw(uint16_t at);
@@ -837,7 +861,9 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
             machine.frame_phase = VISIBLE_START;
             if (line == machine.vblank_line) {
                 snes_ppu_vblank();
-                machine.vblank = machine.cpu.vblank_flag = 1;
+                machine.vblank = 1;
+                machine.cpu.vblank_flag = !(machine.video_flags & SNES_VIDEO_RDNMI_ACK);
+                machine.video_flags &= (uint8_t)~SNES_VIDEO_RDNMI_ACK;
                 if (machine.joy_auto_enable && !machine.joy_strobe) {
                     machine.joy_auto = machine.joypad;
                     machine.joy_shift = 0;

@@ -145,6 +145,15 @@ static inline uint8_t timed_read(snes_cpu_t *c, uint32_t at) {
         snes_s9x_mark_data_read(at);
     return v;
 }
+/* Direct reads have no intervening bus operation between the operand
+ * fetches and the data cycle. Fetch wait states have already been paid. */
+static inline uint8_t direct_read(snes_cpu_t *c, uint32_t at, unsigned fetches) {
+    if ((at & 0x40ffffu) == 0x4210 && c == &machine.cpu &&
+        !machine.s9x_idle_skip && !machine.sa1.active)
+        return snes_read_rdnmi_timed(fetches * 6u + 2u);
+    return timed_read(c, at);
+}
+
 static inline void timed_write(snes_cpu_t *c, uint32_t at, uint8_t v) {
     /* S9xSetByteWrapped and S9xSetWordWrapped invalidate the wait address. */
     if (machine.s9x_idle_skip && c == &machine.cpu)
@@ -556,7 +565,14 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0xFF: left = 5 + (MF ? 0 : 1); if (MF) SBC8(rd(A_LONGX(1))); else SBC16(RD24(A_LONGX(1))); pc_ += 4; break;
         case 0xCF: left = 5 + (MF ? 0 : 1); if (MF) CMP8(a_, rd(A_LONG(1))); else CMP16(a_, RD24(A_LONG(1))); pc_ += 4; break;
         case 0xDF: left = 5 + (MF ? 0 : 1); if (MF) CMP8(a_, rd(A_LONGX(1))); else CMP16(a_, RD24(A_LONGX(1))); pc_ += 4; break;
-        case 0xAF: left = 5 + (MF ? 0 : 1); if (MF) WR_A8(rd(A_LONG(1))); else WR_A16(RD24(A_LONG(1))); pc_ += 4; break;
+        case 0xAF: {
+            left = 5 + (MF ? 0 : 1);
+            const uint32_t address = A_LONG(1);
+            const uint8_t low = direct_read(cpu, address, 4u - prefetched);
+            if (MF) WR_A8(low);
+            else WR_A16(low | rd((address + 1) & 0xFFFFFFu) << 8);
+            pc_ += 4; break;
+        }
         case 0xBF: left = 5 + (MF ? 0 : 1); if (MF) WR_A8(rd(A_LONGX(1))); else WR_A16(RD24(A_LONGX(1))); pc_ += 4; break;
         case 0x8F: left = 5 + (MF ? 0 : 1); if (MF) wr(A_LONG(1), (uint8_t)a_); else WR24(A_LONG(1), a_); pc_ += 4; break;
         case 0x9F: left = 5 + (MF ? 0 : 1); if (MF) wr(A_LONGX(1), (uint8_t)a_); else WR24(A_LONGX(1), a_); pc_ += 4; break;
@@ -654,7 +670,14 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0xA9: left = 2 + (MF ? 0 : 1); if (MF) WR_A8(OP8(1)); else WR_A16(OP16(1)); pc_ += MF ? 2 : 3; break;
         case 0xA5: left = 3 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_DP(1))); else WR_A16(RDW(A_DP(1))); pc_ += 2; break;
         case 0xB5: left = 4 + (MF ? 0 : 1) + DPPEN; if (MF) WR_A8(rd(A_DPX(1))); else WR_A16(RDW(A_DPX(1))); pc_ += 2; break;
-        case 0xAD: left = 4 + (MF ? 0 : 1); if (MF) WR_A8(rd(A_ABS(1))); else WR_A16(RD24(A_ABS(1))); pc_ += 3; break;
+        case 0xAD: {
+            left = 4 + (MF ? 0 : 1);
+            const uint32_t address = A_ABS(1);
+            const uint8_t low = direct_read(cpu, address, 3u - prefetched);
+            if (MF) WR_A8(low);
+            else WR_A16(low | rd((address + 1) & 0xFFFFFFu) << 8);
+            pc_ += 3; break;
+        }
         case 0xBD: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, x_);
             if (MF) WR_A8(rd(A_ABSX(1))); else WR_A16(RD24(A_ABSX(1))); pc_ += 3; break; }
         case 0xB9: { const unsigned b_ = OP16(1); left = 4 + (MF ? 0 : 1) + CROSS(b_, y_);
