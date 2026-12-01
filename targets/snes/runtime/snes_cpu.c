@@ -907,33 +907,31 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x80: { const int8_t off_ = (int8_t)OP8(1); /* BRA */
             const uint16_t t80_ = (uint16_t)(pc_ + 2 + off_);
             if (machine.s9x_idle_skip) {
-                if (snes_cpu_shutdown((uint32_t)k_ << 16 | t80_, &budget))
-                    { budget = 0; fired_ = 1; }
-                else cpu->slow += 6u;
+                cpu->slow += 6u;
                 pc_ = t80_; left = 0; pc_set = 1; break;
             }
             if (e_) { const uint16_t t_ = (uint16_t)(pc_ + 2 + off_);
                 left = 3 + (((pc_ + 2) & 0xFF00u) != (t_ & 0xFF00u) ? 1 : 0); }
             else left = 3;
             pc_ = (uint16_t)(pc_ + 2 + off_); pc_set = 1; break; }
-        #define BRANCH(take) do { const int8_t off_ = (int8_t)OP8(1); \
+        /* The i386 core omits CPUShutdown from BRA, BCC and BCS. */
+        #define BRANCH(take, shutdown) do { const int8_t off_ = (int8_t)OP8(1); \
             if (take) { const uint16_t t_ = (uint16_t)(pc_ + 2 + off_); \
                 left = e_ ? 3 + (((pc_ + 2) & 0xFF00u) != (t_ & 0xFF00u) ? 1 : 0) : 3; \
                 pc_ = t_; \
-                if (snes_cpu_shutdown((uint32_t)k_ << 16 | t_, &budget)) \
-                    { budget = machine.s9x_idle_skip ? 0 : left; \
-                      if (machine.s9x_idle_skip) fired_ = 1; } \
+                if ((shutdown) && snes_cpu_shutdown((uint32_t)k_ << 16 | t_, &budget)) \
+                    fired_ = 1; \
                 else if (machine.s9x_idle_skip) cpu->slow += 6u; } \
             else { left = 2; pc_ = (uint16_t)(pc_ + 2); } \
             pc_set = 1; } while (0)
-        case 0x10: BRANCH(!(p_ & SNES_P_N)); break;
-        case 0x30: BRANCH(p_ & SNES_P_N); break;
-        case 0x50: BRANCH(!(p_ & SNES_P_V)); break;
-        case 0x70: BRANCH(p_ & SNES_P_V); break;
-        case 0x90: BRANCH(!(p_ & SNES_P_C)); break;
-        case 0xB0: BRANCH(p_ & SNES_P_C); break;
-        case 0xD0: BRANCH(!(p_ & SNES_P_Z)); break;
-        case 0xF0: BRANCH(p_ & SNES_P_Z); break;
+        case 0x10: BRANCH(!(p_ & SNES_P_N), 1); break;
+        case 0x30: BRANCH(p_ & SNES_P_N, 1); break;
+        case 0x50: BRANCH(!(p_ & SNES_P_V), 1); break;
+        case 0x70: BRANCH(p_ & SNES_P_V, 1); break;
+        case 0x90: BRANCH(!(p_ & SNES_P_C), 0); break;
+        case 0xB0: BRANCH(p_ & SNES_P_C, 0); break;
+        case 0xD0: BRANCH(!(p_ & SNES_P_Z), 1); break;
+        case 0xF0: BRANCH(p_ & SNES_P_Z, 1); break;
         #undef BRANCH
         case 0x82: { const unsigned t_ = OP16(1); pc_ = (uint16_t)(pc_ + 3 + (int16_t)t_);
             left = 3; pc_set = 1; break; } /* BRL */
