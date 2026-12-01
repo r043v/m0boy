@@ -525,6 +525,20 @@ static void spc_core_test(void) {
     CHECK(ram[0x26] == 0x99);
 }
 
+static void spc_ipl_store_test(void) {
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
+    machine.spc_clock_hz = 3579545u; /* one SPC cycle per test step */
+    machine.smp.pc = 0xfff1;
+    machine.smp.a = 0x40;
+    machine.smp.y = 0x04;
+    machine.smp.ram[0xfff1] = 0; /* opcode fetch comes from IPL ROM */
+    snes_apu_run(4);
+    CHECK(machine.smp.pc == 0xfff1 && machine.smp.ram[0] == 0);
+    snes_apu_run(1);
+    CHECK(machine.smp.pc == 0xfff3);
+    CHECK(machine.smp.ram[0] == 0x40 && machine.smp.ram[1] == 0x04);
+}
+
 static void apu_test(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     /* the boot: the IPL's ready signature, the $CC command with the
@@ -1564,6 +1578,7 @@ int main(void) {
     window_math_test();
     modes_test();
     spc_core_test();
+    spc_ipl_store_test();
     apu_test();
     /* the SRAM window: mirrored through the $6000-$7FFF offsets of the
      * LoROM banks, open bus when nothing is declared */

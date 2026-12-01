@@ -44,6 +44,14 @@ static inline uint8_t smp_pop_(uint8_t *sp) {
  * (apumem.h S9xAPUGetByte/Z, the two-slot wait-address shift) */
 static uint16_t smp_op_pc;
 
+const uint8_t snes_smp_ipl_rom[64] = {
+    0xCD,0xEF,0xBD,0xE8,0x00,0xC6,0x1D,0xD0,0xFC,0x8F,0xAA,0xF4,0x8F,
+    0xBB,0xF5,0x78,0xCC,0xF4,0xD0,0xFB,0x2F,0x19,0xEB,0xF4,0xD0,0xFC,
+    0x7E,0xF4,0xD0,0x0B,0xE4,0xF5,0xCB,0xF4,0xD7,0x00,0xFC,0xD0,0xF3,
+    0xAB,0x01,0x10,0xEF,0x7E,0xF4,0x10,0xEB,0xBA,0xF6,0xDA,0x00,0xBA,
+    0xF4,0xC4,0xF4,0xDD,0x5D,0xD0,0xDB,0x1F,0x00,0x00,0xC0,0xFF
+};
+
 static uint8_t smp_read(uint16_t at) {
     switch (at & 0xFFF0u) {
     case 0x00F0:
@@ -79,8 +87,8 @@ static uint8_t smp_read(uint16_t at) {
         }
         break;
     default:
-        /* The IPL is simulated for execution. Its mapped bytes are unavailable. */
-        if (at >= 0xFFC0 && (machine.smp.control & 0x80)) return 0;
+        if (at >= 0xFFC0 && (machine.smp.control & 0x80))
+            return machine.s9x_idle_skip ? 0 : snes_smp_ipl_rom[at - 0xFFC0];
         break;
     }
     return machine.smp.ram[at];
@@ -248,6 +256,11 @@ static const uint8_t smp_cycles[256] = {
     2,8,4,5,3,4,3,6, 2,4,5,3,4,3,4,3,    2,8,4,5,4,5,5,6, 3,4,5,4,2,2,4,3,
 };
 
+static inline unsigned smp_instruction_cycles(uint8_t op) {
+    /* MOVW dp,YA reads the low byte before the two writes. */
+    return smp_cycles[op] + (op == 0xDA && !machine.s9x_idle_skip);
+}
+
 /* one instruction, its cycles returned; the hot state lives in locals
  * and commits at the end, as the 65816 interpreter's does */
 static unsigned smp_step(void) {
@@ -281,7 +294,7 @@ static unsigned smp_step(void) {
 #define MODIFY(at, expr) do { const uint16_t ma_ = (at); uint8_t m = RD(ma_); \
                               m = (uint8_t)(expr); WR(ma_, m); nz(m, &psw_); } while (0)
     const uint8_t op = RD(pc++);
-    unsigned cyc = smp_cycles[op];
+    unsigned cyc = smp_instruction_cycles(op);
     const unsigned lo = op & 0x1F;
 
     /* ---- the ALU matrix: OR 0x, AND 2x, EOR 4x, CMP 6x, ADC 8x, SBC Ax,
@@ -366,7 +379,13 @@ static unsigned smp_step(void) {
     case 0xC9: WR(P16(), x_); break;
     case 0xD9: { const uint8_t d = P8(); WR(DP(d + y_), x_); } break;
     case 0xDB: { const uint8_t d = P8(); WR(DP(d + x_), y_); } break;
-    case 0xDA: { const uint8_t d = P8(); WR(DP(d), a_); WR(DP(d + 1), y_); } break;
+    case 0xDA: {
+        const uint8_t d = P8();
+        if (!machine.s9x_idle_skip) (void)RD(DP(d));
+        WR(DP(d), a_);
+        WR(DP(d + 1), y_);
+        break;
+    }
 
     /* ---- the shifts and the inc/dec ---- */
 #define ASL_(v) (SETF(PSW_C, (v) & 0x80), (v) << 1)
@@ -888,22 +907,18 @@ static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
         if (credit <= 0 || s->halted) smp_stat_starve++;
         while (!s->halted && credit > 0) {
             if (machine.smp_frozen) { smp_stat_guard++; break; }
-            if (smp_in_ipl(s)) {
-                const unsigned cycles = smp_ipl_step(s, credit, credit);
-                if (!cycles) { smp_stat_cost++; break; }
-                credit -= (int)cycles;
-            } else {
-                const unsigned op = s->ram[s->pc];
-                if (credit < (int)smp_cycles[op]) {
-                    smp_stat_cost++;
-                    if ((int)credit < smp_stat_mincredit) smp_stat_mincredit = (int)credit;
-                    break;
-                }
-                smp_stat_ops++;
-                SNES_SINK(smp_timing, op, credit);
-                const unsigned cyc = smp_step();
-                credit -= (int)cyc;
+            const uint16_t pc = s->pc;
+            const uint8_t op = smp_in_ipl(s)
+                ? snes_smp_ipl_rom[pc - 0xFFC0] : s->ram[pc];
+            if (credit < (int)smp_instruction_cycles(op)) {
+                smp_stat_cost++;
+                if ((int)credit < smp_stat_mincredit) smp_stat_mincredit = (int)credit;
+                break;
             }
+            smp_stat_ops++;
+            SNES_SINK(smp_timing, op, credit);
+            const unsigned cyc = smp_step();
+            credit -= (int)cyc;
         }
         /* A regular instruction's taken-branch penalty can carry over. */
         s->credit = s->halted ? 0 : (int16_t)credit;

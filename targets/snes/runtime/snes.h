@@ -525,6 +525,7 @@ unsigned snes_s9x_slice_fraction(void);
 /* run the S-SMP up to the CPU's present cycle: before every port access and
  * at the slice boundaries */
 void snes_apu_sync(void);
+extern const uint8_t snes_smp_ipl_rom[64];
 void snes_smp_ipl_start(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
 /* compat: the WIP scanline timers (call at each line's end event, with the
