@@ -211,7 +211,7 @@ void snes_dma_run(uint32_t deadline, int immediate) {
      * the boot WRAM clear by about a frame and a half.  In the snes9x
      * compatibility profile the deadline check drops out: the transfers
      * all happen at the write and the charged time still comes off the
-     * CPU's slices through dma_stolen. */
+     * CPU's slices through its own clock. */
     const uint32_t dl = machine.mdma_bulk ? UINT32_MAX : deadline;
     /* bulk mode pays the bus time to the CPU's clock directly (snes9x's
      * CPU.Cycles += count * SLOW_ONE_CYCLE), not to dma_stolen: a whole
@@ -222,8 +222,8 @@ void snes_dma_run(uint32_t deadline, int immediate) {
              * SLOW_ONE_CYCLE * (count + 1) on A->B transfers; the B->A \
              * branch runs with CPU.InDMA = TRUE and bills zero cycles. */ \
             if (!(d[0] & 0x80)) { \
-                const uint32_t m_ = (master) + machine.dma_frac; \
-                machine.cpu.cycles += m_ / 6u; machine.dma_frac = (uint8_t)(m_ % 6u); \
+                machine.cpu.slow += (master); \
+                machine.cpu.cycles += (uint32_t)snes_settle(&machine.cpu); \
             } \
         } else snes_dma_charge(master); \
     } while (0)

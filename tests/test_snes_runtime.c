@@ -67,6 +67,19 @@ static void dma_audio_clock_test(void) {
     CHECK(machine.dsp.ring_w == samples && machine.smp.acc == remainder);
 }
 
+static void s9x_dma_master_clock_test(void) {
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
+    machine.mdma_bulk = 1;
+    machine.cpu.cycles = 10;
+    machine.cpu.slow = 2;
+    snes_bus_write(0x4300, 8);    /* fixed source */
+    snes_bus_write(0x4301, 0x22); /* CGDATA */
+    snes_bus_write(0x4305, 1);
+    snes_bus_write(0x420b, 1);
+    /* One setup and one data beat add 16 master clocks to the CPU. */
+    CHECK(machine.cpu.cycles == 13 && machine.cpu.slow == 0);
+}
+
 static void dma_frame_carry_test(void) {
     static uint8_t dma_rom[0x8000];
     static const uint8_t program[] = {0xa9, 1, 0x8d, 0x0b, 0x42, 0x80, 0xfe}; /* Trigger DMA and loop */
@@ -1496,6 +1509,7 @@ int main(void) {
     CHECK(snes_bus_read(0x428000) == 0x42 && snes_bus_read(0xc08000) == 0x42);
     hdma_test();
     dma_audio_clock_test();
+    s9x_dma_master_clock_test();
     dma_frame_carry_test();
     speed_test();
     direct_page_cycles_test();
