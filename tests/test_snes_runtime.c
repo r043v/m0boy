@@ -826,7 +826,10 @@ static void cpu_index_test(void) {
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0);
     machine.cpu.e = 0; machine.cpu.p = 0;
     machine.cpu.a = 1; machine.cpu.x = 0x8010; machine.cpu.y = 0x234;
-    snes_run(&machine.cpu, 14);
+    snes_run(&machine.cpu, 1);
+    CHECK(machine.wram[0x234] == 0x61 && machine.wram[0x235] == 0);
+    CHECK(machine.cpu.a == 0 && machine.cpu.pc == 0x8000);
+    snes_run(&machine.cpu, machine.cpu.cycles + 1);
     CHECK(machine.wram[0x234] == 0x61 && machine.wram[0x235] == 0x72);
     CHECK(machine.cpu.dbr == 0x7e && machine.cpu.a == 0xffff);
     CHECK(machine.cpu.x == 0x8012 && machine.cpu.y == 0x236 && machine.cpu.pc == 0x8003);

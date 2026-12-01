@@ -951,31 +951,16 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         /* ---- the block moves: X to Y, A bytes plus one ---- */
         case 0x54: case 0x44: { /* MVN, MVP */
             const uint8_t db_ = OP8(1), sb_ = OP8(2);
-            const uint16_t cnt_ = a_; const uint32_t bytes_ = (uint32_t)cnt_ + 1;
-            const int back = fetch8((uint32_t)k_ << 16 | pc_, 0) == 0x44;
-            if (!cpu->vec_custom) {
-                /* every byte moved fetches and re-executes the instruction */
-                if (machine.s9x_idle_skip)
-                    cpu->slow += (3u * ms_ + 12u) * (bytes_ - 1u);
-                else
-                    cpu->slow += snes_speed_extra((uint32_t)k_ << 16 | pc_) * 3u * (bytes_ - 1u);
-            }
-            for (uint32_t i_ = 0; i_ < bytes_; i_++) {
-                const uint32_t s_at = (uint32_t)sb_ << 16 |
-                    (XF ? (uint8_t)(back ? x_ - i_ : x_ + i_) : (uint16_t)(back ? x_ - i_ : x_ + i_));
-                const uint32_t d_at = (uint32_t)db_ << 16 |
-                    (XF ? (uint8_t)(back ? y_ - i_ : y_ + i_) : (uint16_t)(back ? y_ - i_ : y_ + i_));
-                wr(d_at, rd(s_at));
-            }
-            const uint16_t step_ = (uint16_t)(bytes_ & 0xFFFF);
-            if (XF) { x_ = back ? (uint8_t)(x_ - step_) : (uint8_t)(x_ + step_);
-                      y_ = back ? (uint8_t)(y_ - step_) : (uint8_t)(y_ + step_); }
-            else { x_ = back ? (uint16_t)(x_ - step_) : (uint16_t)(x_ + step_);
-                   y_ = back ? (uint16_t)(y_ - step_) : (uint16_t)(y_ + step_); }
-            a_ = 0xFFFF; /* the accumulator's done mark */
+            const int step_ = op_ == 0x44 ? -1 : 1;
             dbr_ = db_;
-            left = (uint32_t)(7u * bytes_);
-            pc_ += 3; break; }
+            wr((uint32_t)db_ << 16 | y_, rd((uint32_t)sb_ << 16 | x_));
+            x_ = XF ? (uint8_t)(x_ + step_) : (uint16_t)(x_ + step_);
+            y_ = XF ? (uint8_t)(y_ + step_) : (uint16_t)(y_ + step_);
+            /* Each byte is interruptible. Resume at the opcode until A wraps. */
+            if (--a_ == 0xffff) pc_ += 3;
+            pc_set = 1;
+            left = 7;
+            break; }
         /* ---- sleeps ---- */
         case 0xCB: /* WAI: wakes on the next interrupt; nothing pending, the
             rest of the slice is spent here (the frame's NMI lands at its

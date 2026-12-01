@@ -1235,27 +1235,16 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         }
         break;
     case Shape::block: {
-        const int back = op == Op::mvp;
-        body = "{ const uint8_t db_ = " + hex(in.o[0], 2) + "u, sb_ = " + hex(in.o[1], 2) + "u;"
-               " const uint32_t bytes_ = (uint32_t)a_ + 1u;"
-               " for (uint32_t i_ = 0; i_ < bytes_; i_++) {"
-               " const uint32_t s_at = (uint32_t)sb_ << 16 | (SNES_XF ? (uint8_t)(x_ " +
-               std::string(back ? "- (uint16_t)i_" : "+ (uint16_t)i_") + ")"
-               " : (uint16_t)(x_ " + std::string(back ? "- (uint16_t)i_" : "+ (uint16_t)i_") + "));"
-               " const uint32_t d_at = (uint32_t)db_ << 16 | (SNES_XF ? (uint8_t)(y_ " +
-               std::string(back ? "- (uint16_t)i_" : "+ (uint16_t)i_") + ")"
-               " : (uint16_t)(y_ " + std::string(back ? "- (uint16_t)i_" : "+ (uint16_t)i_") + "));"
-               " if (i_) machine.cpu.slow += snes_speed_extra(" + hex24(in.addr) + "u) * 3u;"
-               " SNES_WR(d_at, SNES_RD(s_at)); }"
-               " const uint16_t step_ = (uint16_t)(bytes_ & 0xFFFFu);"
-               " if (SNES_XF) { x_ = (uint8_t)(x_ " + std::string(back ? "-" : "+") + " step_);"
-               " y_ = (uint8_t)(y_ " + std::string(back ? "-" : "+") + " step_); }"
-               " else { x_ = (uint16_t)(x_ " + std::string(back ? "-" : "+") + " step_);"
-               " y_ = (uint16_t)(y_ " + std::string(back ? "-" : "+") + " step_); }"
-               " a_ = 0xFFFF; dbr_ = db_;"
-               " budget -= 7u * bytes_; }";
-        cyc = 0; /* subtracted inside */
-        after = "{ pc_ = " + hex(in.next & 0xFFFF) + "; goto out; }";
+        const std::string step = op == Op::mvp ? " - 1" : " + 1";
+        body = "{ dbr_ = " + hex(in.o[0], 2) + "u;"
+               " SNES_WR((uint32_t)dbr_ << 16 | y_, SNES_RD(" +
+               hex24(uint32_t(in.o[1]) << 16) + "u | x_));"
+               " x_ = SNES_XF ? (uint8_t)(x_" + step + ") : (uint16_t)(x_" + step + ");"
+               " y_ = SNES_XF ? (uint8_t)(y_" + step + ") : (uint16_t)(y_" + step + ");"
+               " --a_; }";
+        cyc = 7;
+        after = "{ pc_ = a_ == 0xFFFF ? " + hex(in.next & 0xFFFF) +
+                " : " + hex(in.addr & 0xFFFF) + "; goto out; }";
         break;
     }
     case Shape::wai:
