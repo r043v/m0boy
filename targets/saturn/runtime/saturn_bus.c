@@ -18,6 +18,7 @@ static size_t bus_offset(uint32_t addr)
         return offsetof(SaturnState, wram) + (a - SATURN_WRAM_L);
     if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE)
         return offsetof(SaturnState, wram) + SATURN_WRAM_SIZE + (a - SATURN_WRAM_H);
+    REGION(0x00000000u, bios);
     REGION(SATURN_SMPC, smpc);
     REGION(0x00180000u, backup);
     REGION(0x05890000u, cd);
@@ -44,34 +45,31 @@ static uint64_t byte_hash(size_t offset, uint8_t value)
     return h ^ (h >> 31);
 }
 
-// No BIOS image is shipped: a game's IP.BIN calls the BIOS through function pointers the BIOS leaves in the
-// work area (system vectors $06000200..$0600035F).  The stand-in points every one of them at a `rts; nop` stub
-// in the reserved page ($06000100), so a call returns (r0 = 0) instead of jumping to address 0.  This is an
-// HLE approximation of the BIOS surface, not its behaviour: what a real BIOS service computes is not modelled.
-#define SATURN_BIOS_STUB 0x06000100u
-#define SATURN_BIOS_VECTORS 0x06000200u
-#define SATURN_BIOS_VECTORS_END 0x06000360u
-
+// No BIOS image is shipped.  A game's IP.BIN calls BIOS services through function pointers the BIOS leaves in
+// the work area ($06000200..), and some of those slots are data pointers (relocation targets), so they cannot be
+// guessed.  The stand-in leaves them zero and makes address 0 (the BIOS ROM window) answer `rts; nop`: a call to
+// an unset service returns (r0 and every other register untouched) instead of stopping the machine.  This is
+// an HLE approximation of the BIOS surface, not its behaviour: what a real BIOS service computes is not modelled.
 static void bios_stand_in(Saturn *s)
 {
     static const uint8_t stub[4] = { 0x00, 0x0b, 0x00, 0x09 };   // rts ; nop
     for (unsigned i = 0; i < sizeof stub; i++) saturn_poke(s, SATURN_BIOS_STUB + i, stub[i]);
-    for (uint32_t a = SATURN_BIOS_VECTORS; a < SATURN_BIOS_VECTORS_END; a += 4) {
-        saturn_poke(s, a, (uint8_t)(SATURN_BIOS_STUB >> 24));
-        saturn_poke(s, a + 1, (uint8_t)(SATURN_BIOS_STUB >> 16));
-        saturn_poke(s, a + 2, (uint8_t)(SATURN_BIOS_STUB >> 8));
-        saturn_poke(s, a + 3, (uint8_t)SATURN_BIOS_STUB);
-    }
 }
 
 void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
 {
+    const uint8_t *bios = s->bios; const size_t bios_size = s->bios_size;   // the image outlives a reset
     memset(s, 0, sizeof *s);
+    s->bios = bios; s->bios_size = bios_size;
+    if (bios && bios_size >= 8) {   // power-on reset: PC and SP come from the BIOS vector table
+        pc = ((uint32_t)bios[0] << 24) | (uint32_t)bios[1] << 16 | (uint32_t)bios[2] << 8 | bios[3];
+        sp = ((uint32_t)bios[4] << 24) | (uint32_t)bios[5] << 16 | (uint32_t)bios[6] << 8 | bios[7];
+    }
     s->state.cpu.pc = pc;
     s->state.cpu.r[15] = sp;
     s->state.cpu.sr = 0xf0;
     saturn_devices_reset(s);
-    bios_stand_in(s);
+    if (!bios) bios_stand_in(s);
 }
 
 int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size)
@@ -86,12 +84,17 @@ int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size)
 
 uint8_t saturn_peek(const Saturn *s, uint32_t addr)
 {
+    if (s->bios) {
+        const uint32_t a = saturn_physical(addr);
+        if (a < s->bios_size) return s->bios[a];
+    }
     const size_t offset = bus_offset(addr);
     return offset ? ((const uint8_t *)&s->state)[offset] : 0;
 }
 
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
 {
+    if (s->bios && saturn_physical(addr) < s->bios_size) return;   // ROM
     const size_t offset = bus_offset(addr);
     if (!offset) return;
     uint8_t *byte = (uint8_t *)&s->state + offset;

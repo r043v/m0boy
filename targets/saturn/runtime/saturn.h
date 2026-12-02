@@ -12,6 +12,8 @@
 #define SATURN_SMPC 0x00100000u
 #define SATURN_SCU 0x05fe0000u
 #define SATURN_VDP2_REGS 0x05f80000u
+#define SATURN_BIOS_STUB 0x00000000u        /* BIOS stand-in: `rts; nop` answering a call to an unset BIOS pointer */
+#define SATURN_BIOS_STUB_SIZE 4u
 #define SATURN_IP 0x06002000u
 #define SATURN_IP_ENTRY 0x06002e00u
 
@@ -50,6 +52,7 @@ typedef struct {
     uint8_t vdp2[0x80000], cram[0x1000], vdp2_regs[0x200];
     uint8_t smpc[0x80], scu[0x100], cd[0x40];
     uint8_t backup[0x10000], onchip[0x200];
+    uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
 } SaturnState;
 
 typedef struct {
@@ -57,6 +60,8 @@ typedef struct {
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
     void (*copy)(void *user, uint32_t src, uint32_t dst, unsigned width);
     void *user;
+    const uint8_t *bios;   /* optional 512 KiB BIOS image (not part of the state: read-only, shared) */
+    size_t bios_size;
 } Saturn;
 
 typedef enum {

@@ -116,7 +116,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     for (unsigned i = 0; i < width; i++) {
         const uint8_t byte = value >> ((width - i - 1) * 8);
         observed(s, SATURN_WRITE, addr + i, byte);
-        saturn_poke(s, addr + i, byte);
+        if (saturn_physical(addr + i) - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE) saturn_poke(s, addr + i, byte);   // the BIOS window is ROM
     }
     if (physical - SATURN_SCU < 0x100) saturn_mmio_write(s, addr, width, previous, value);
 }
@@ -391,7 +391,8 @@ static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
         c->stop = SATURN_ADDRESS_ERROR;
         return 0;
     }
-    if (p - SATURN_WRAM_L >= SATURN_WRAM_SIZE && p - SATURN_WRAM_H >= SATURN_WRAM_SIZE) {
+    if (p - SATURN_WRAM_L >= SATURN_WRAM_SIZE && p - SATURN_WRAM_H >= SATURN_WRAM_SIZE &&
+        p - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE && !(s->bios && p < s->bios_size)) {   // WRAM, the BIOS image or the stand-in stub
         c->stop = SATURN_BAD_FETCH;
         return 0;
     }
