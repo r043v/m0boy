@@ -144,7 +144,7 @@ uint8_t snes_read_rdnmi_timed(uint32_t ticks_after_fetch) {
     const int32_t from_edge = 6 * (int32_t)(c->cycles + machine.dma_stolen - edge) +
                               (int32_t)(c->slow + ticks_after_fetch) -
                               (int32_t)(line_master % 6u) - 2;
-    uint8_t result = 0x02;
+    uint8_t result = (uint8_t)(0x02 | (c->mdr & 0x70));
     if (machine.scanline + 1u == vblank && from_edge >= 0) {
         machine.video_flags |= SNES_VIDEO_RDNMI_ACK;
         result |= 0x80;
@@ -215,17 +215,21 @@ static uint8_t io_read_raw(uint16_t at) {
     }
     case 0x4213: return machine.wrio; /* RDIO */
     case 0x4210: { /* RDNMI: the VBlank flag (cleared by the read), CPU 2 */
-        const uint8_t v = (uint8_t)((c->vblank_flag ? 0x80 : 0) | 0x02);
+        /* bits 6-4 are open bus on bsnes; Snes9x returns none */
+        const uint8_t v = (uint8_t)((c->vblank_flag ? 0x80 : 0) | 0x02 |
+                                    (machine.s9x_idle_skip ? 0 : c->mdr & 0x70));
         c->vblank_flag = 0;
         return v;
     }
     case 0x4211: { /* TIMEUP: the H/V timer's flag, cleared by the read */
-        const uint8_t v = machine.timeup ? 0x80 : 0;
+        const uint8_t v = (uint8_t)((machine.timeup ? 0x80 : 0) |
+                                    (machine.s9x_idle_skip ? 0 : c->mdr & 0x7f));
         machine.timeup = 0;
         c->irq_line = machine.fx_irq || machine.sa1_cpu_irq;
         return v;
     }
-    case 0x4212: return (machine.vblank ? 0x80 : 0) | (machine.hblank ? 0x40 : 0) | machine.joy_busy;
+    case 0x4212: return (uint8_t)((machine.vblank ? 0x80 : 0) | (machine.hblank ? 0x40 : 0) |
+                                  machine.joy_busy | (machine.s9x_idle_skip ? 0 : c->mdr & 0x3e));
     case 0x4214: return (uint8_t)machine.rd_div; /* the division's quotient */
     case 0x4215: return (uint8_t)(machine.rd_div >> 8);
     case 0x4216: return (uint8_t)machine.rd_mpy;
@@ -643,6 +647,7 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
     snes_dsp1_reset();
     snes_fx_reset();
     snes_sa1_reset();
+    machine.dma_d = 0;
     snes_reset();
 }
 
@@ -781,7 +786,10 @@ static void sync_coprocessors(uint32_t clock) {
 /* Keep the 40-clock bus stall within the visible slice. The scheduler
  * still rounds the refresh position to a six-clock CPU slice boundary. */
 static uint32_t dram_refresh_clock(uint32_t start) {
-    return start + 536u / 6u;
+    if (machine.s9x_idle_skip) return start + 536u / 6u;
+    /* bsnes: position 530 + 8 - dma_counter() at the line start, in master clocks. */
+    const unsigned phase = video_line_master(machine.scanline) % 6u;
+    return start + (phase + 538u - machine.dma_d) / 6u;
 }
 
 static uint32_t h_compare_clock(uint32_t start, uint32_t end) {
@@ -851,6 +859,11 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
             break;
         }
         case LINE_START:
+            {
+                const int prev_short = !machine.pal && line == 241 &&
+                    (machine.video_flags & (SNES_VIDEO_ODD | SNES_VIDEO_INTERLACE)) == SNES_VIDEO_ODD;
+                machine.dma_d = (uint8_t)((machine.dma_d + (prev_short ? 1360u : 1364u)) & 7u);
+            }
             machine.vline = (uint16_t)line;
             if (!machine.s9x_idle_skip && line == 128) {
                 machine.video_flags &= (uint8_t)~SNES_VIDEO_INTERLACE;
@@ -878,7 +891,10 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
                 if (machine.cpu.nmi_enable) {
                     const uint32_t cpu_start = machine.mdma_mask ? start - machine.dma_stolen
                                                                  : machine.cpu.cycles;
-                    machine.slice_end = cpu_start + 1u + (machine.frames & 7u);
+                    /* Snes9x keeps its historical phase; bsnes latches the NMI one
+                     * poll after the edge whatever the frame number. */
+                    machine.slice_end = cpu_start + 1u +
+                        (machine.s9x_idle_skip ? (machine.frames & 7u) : 0u);
                     machine.frame_phase = NMI_DELAY;
                 }
                 break;

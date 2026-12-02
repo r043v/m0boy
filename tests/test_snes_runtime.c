@@ -1573,7 +1573,8 @@ static void rdnmi_crossing_test(void) {
         snes_run(cpu, cpu->cycles + 1);
         CHECK((cpu->a & 0xff) == (crossing ? 0x82 : 0x02));
         snes_run_to_scanline(226, 0);
-        CHECK(snes_bus_read(0x4210) == (crossing ? 0x02 : 0x82));
+        /* bits 6-4 are open bus, as on bsnes */
+        CHECK((snes_bus_read(0x4210) & 0x8f) == (crossing ? 0x02 : 0x82));
     }
 }
 

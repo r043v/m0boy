@@ -303,6 +303,7 @@ typedef struct {
     uint32_t mdma_left;    /* bytes remaining in the current channel */
     uint8_t dma_frac;      /* master clocks not yet worth a CPU cycle */
     uint8_t memsel;        /* $420D bit 0: banks $80-$FF's ROM at 6 clocks */
+    uint8_t dma_d;         /* bsnes status.dma_counter: sum of line clocks mod 8, kept across resets */
     uint32_t dma_stolen;   /* DMA/HDMA bus time charged to CPU slices in this frame,
                             * including any transfer time carried from the previous frame */
     uint8_t vblank, hblank;
