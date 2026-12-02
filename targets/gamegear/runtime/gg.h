@@ -251,6 +251,8 @@ typedef struct {
     uint16_t irq_sp[8];
     uint8_t irq_depth;
     uint8_t cart_ram_used;        /* cartridge RAM was enabled */
+    uint32_t frame_phase;    /* cycles the capture boundary precedes line 0 (0 = at line 0) */
+    uint8_t cap_done;        /* the capture of the current video frame has happened */
 } gg_t;
 
 extern M0_TL gg_t machine;

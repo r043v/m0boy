@@ -433,6 +433,7 @@ static void schedule(void) {
     gg_t *m = &machine;
     z80_t *c = &m->cpu;
     m->next_evt = m->frame_start + (m->vblank_done ? GG_FRAME_CYCLES : GG_VBLANK_CYCLES);
+    if (m->frame_phase && !m->cap_done) { const uint32_t cap = m->frame_start + GG_FRAME_CYCLES - m->frame_phase; if ((int32_t)(cap - m->next_evt) < 0) m->next_evt = cap; }
     const uint32_t line = gg_vdp_next_event();
     if (line && (int32_t)(line - m->next_evt) < 0) m->next_evt = line;
     /* Consoles: lines are drawn every GG_RENDER_STEP lines, so that rows
@@ -516,6 +517,13 @@ void gg_reset(void) {
     m->sprites_dirty = 1;
     for (unsigned i = 0; i < 32; i++) m->pal[i] = 0;
     m->cyc = m->frame_start = 0;
+    m->frame_phase = 0; m->cap_done = 0;
+    { /* GG_FRAME_PHASE=n: movie-frame boundaries (capture, input latch) fall n cycles before
+       * line 0, as in the oracle emulators; the CPU then starts n cycles before line 0 */
+        const char *e = getenv("GG_FRAME_PHASE");
+        unsigned n = e ? (unsigned)strtoul(e, NULL, 0) : 0;
+        if (n && n < GG_FRAME_CYCLES) { m->frame_phase = n; m->frame_start = (uint32_t)0 - (GG_FRAME_CYCLES - n); m->cap_done = 1; }
+    }
     m->render_line = 0;
     /* line N renders at the start of line N, not of N+1: the sprite
      * collision/overflow flags must be visible to a mid-line $BF poll
@@ -574,6 +582,11 @@ void sg_sync(void) {
 #endif
     for (;;) {
         gg_line_counter_catchup();
+        if (m->frame_phase && !m->cap_done && (int32_t)(m->cyc - (m->frame_start + GG_FRAME_CYCLES - m->frame_phase)) >= 0) {
+            m->cap_done = 1; m->frames++;
+            if (m->frame) m->frame(m->platform);
+            continue;
+        }
         if (!m->vblank_done) {
             if ((int32_t)(m->cyc - (m->frame_start + GG_VBLANK_CYCLES)) < 0) break;
             gg_vdp_catchup(); /* the 192 lines have ended */
@@ -587,8 +600,8 @@ void sg_sync(void) {
             m->render_line = 0;
             m->render_at = m->frame_start; /* line 0 at its own start, see init */
             gg_vdp_frame_start();
-            m->frames++;
-            if (m->frame) m->frame(m->platform);
+            if (m->frame_phase) m->cap_done = 0;
+            else { m->frames++; if (m->frame) m->frame(m->platform); }
         }
     }
     gg_irq_update();
