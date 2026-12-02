@@ -10,9 +10,11 @@
 #ifndef M0_TL
 #define M0_TL   /* deepeel builds with -DM0_TL=__thread: one machine per worker thread */
 #endif
+#include <stdlib.h>
 #include "pce_config.h"
 #endif
 #include "huc6280.h"
+#include <stdlib.h>
 
 /* the debug tracer's per-instruction hook (the harness builds with
  * -DPCE_TRACE and provides pce_trace_step); the dyn hook marks the
@@ -47,8 +49,11 @@ static uint8_t rd_out(huc6280_t *cpu, uint16_t at) {
 #define rd(cpu, at) (__extension__({ uint16_t rd_at_ = (at); \
     const uint8_t *rd_b_ = rbase_[rd_at_ >> 13]; \
     rd_b_ ? rd_b_[rd_at_ & 0x1FFFu] : (cpu->cycles = until - (uint32_t)budget, pce_bus_read(rd_at_)); }))
-#define wr(cpu, at, v) do { uint16_t wr_at_ = (at); uint8_t *wr_b_ = wbase_[wr_at_ >> 13]; \
-    if (wr_b_) { wr_b_[wr_at_ & 0x1FFFu] = (v); PCE_TRACE_WW(wr_at_, (v)); } else { cpu->cycles = until - (uint32_t)budget; pce_bus_write(wr_at_, (v)); } } while (0)
+/* the value is evaluated once: ROR/ROL carry side effects must not run twice (the trace hook used to re-evaluate it) */
+/* DP_PCE_PHP_RAW=1: PHP pushes P as stored (B power-on 0, reloaded by PLP/RTI, T kept), as BizHawk does */
+static inline int pce_php_raw(void) { static int c = -1; if (c < 0) { const char *e = getenv("DP_PCE_PHP_RAW"); c = e && *e == '1'; } return c; }
+#define wr(cpu, at, v) do { uint16_t wr_at_ = (at); uint8_t wr_v_ = (uint8_t)(v); uint8_t *wr_b_ = wbase_[wr_at_ >> 13]; \
+    if (wr_b_) { wr_b_[wr_at_ & 0x1FFFu] = wr_v_; PCE_TRACE_WW(wr_at_, wr_v_); } else { cpu->cycles = until - (uint32_t)budget; pce_bus_write(wr_at_, wr_v_); } } while (0)
 #define push(cpu, v) do { wr(cpu, (uint16_t)(0x2100u | s_), (v)); s_--; } while (0)
 #define pop(cpu) (__extension__({ s_++; rd(cpu, (uint16_t)(0x2100u | s_)); }))
 
@@ -550,7 +555,8 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
         case 0x48: push(cpu, a_); left = 3; break;
         case 0xDA: push(cpu, x_); left = 3; break;
         case 0x5A: push(cpu, y_); left = 3; break;
-        case 0x08: p_ &= (uint8_t)~PCE_P_T; push(cpu, (uint8_t)(p_ | PCE_P_B)); left = 3; break;
+        case 0x08: { uint8_t pb_ = pce_php_raw() ? p_ : (uint8_t)(p_ | PCE_P_B); p_ &= (uint8_t)~PCE_P_T; /* raw: BizHawk pushes B as stored, T as set */
+            push(cpu, pb_); left = 3; break; }
         case 0x68: a_ = pop(cpu); set_zn(a_); left = 4; break;
         case 0xFA: x_ = pop(cpu); set_zn(x_); left = 4; break;
         case 0x7A: y_ = pop(cpu); set_zn(y_); left = 4; break;
