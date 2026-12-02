@@ -20,6 +20,19 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 add_subdirectory(recompiler)
+add_library(m0boy_dos_runtime STATIC
+    targets/dos/runtime/dos_x86.c
+    targets/dos/runtime/dos_services.c
+    targets/dos/runtime/dos_stk.c
+    targets/dos/runtime/dos_assets.c
+    targets/dos/runtime/dos_le.c)
+if(NOT MSVC)
+  target_link_libraries(m0boy_dos_runtime PUBLIC m)
+endif()
+target_include_directories(m0boy_dos_runtime PUBLIC targets/dos/runtime)
+add_executable(dos_host targets/dos/host/dos_host.c)
+target_link_libraries(dos_host PRIVATE m0boy_dos_runtime)
+
 add_library(m0boy_ws_runtime STATIC targets/wonderswan/runtime/ws.c
     targets/wonderswan/runtime/ws_cpu.c targets/wonderswan/runtime/ws_video.c
     targets/wonderswan/runtime/ws_eeprom.c targets/wonderswan/runtime/ws_uart.c
@@ -32,6 +45,8 @@ target_include_directories(ws_host PRIVATE targets/common/host targets/common/ru
 target_link_libraries(ws_host PRIVATE m0boy_ws_runtime)
 find_package(SDL2 QUIET)
 if(TARGET SDL2::SDL2)
+    target_compile_definitions(dos_host PRIVATE DOS_HOST_SDL=1)
+    target_link_libraries(dos_host PRIVATE SDL2::SDL2)
     if(TARGET deepeel_pce_runtime)
         add_executable(pce_cd_pc targets/pce/platform/pce_cd_pc.c
             targets/consoles/pc/pc_frontend.c)
@@ -99,6 +114,9 @@ endif()
 option(BUILD_TESTS "Build the META and Pokitto target tests" OFF)
 if(BUILD_TESTS)
     enable_testing()
+    add_executable(dos_x86_test targets/dos/tests/dos_x86_test.c)
+    target_link_libraries(dos_x86_test PRIVATE m0boy_dos_runtime)
+    add_test(NAME dos_x86_test COMMAND dos_x86_test)
 endif()
 add_subdirectory(targets/gp32/runtime)
 if(BUILD_TESTS)
