@@ -118,7 +118,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         observed(s, SATURN_WRITE, addr + i, byte);
         if (saturn_physical(addr + i) - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE) saturn_poke(s, addr + i, byte);   // the BIOS window is ROM
     }
-    if (physical - SATURN_SCU < 0x100) saturn_mmio_write(s, addr, width, previous, value);
+    if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80) saturn_mmio_write(s, addr, width, previous, value);
 }
 
 static void push(Saturn *s, uint32_t value)

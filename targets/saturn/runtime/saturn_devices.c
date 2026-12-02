@@ -133,9 +133,30 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     s->state.video_phase = now;
 }
 
+// SMPC (system manager): registers sit on odd bytes.  HLE at command level: a write to COMREG ($1F) runs the
+// command at once, clears SF ($63) and raises the System Manager interrupt (source 7).  INTBACK answers with
+// the status-returned flag in SR; every other command only echoes its code in OREG31 ($5F).
+#define SMPC_COMREG 0x1fu
+#define SMPC_SR 0x61u
+#define SMPC_SF 0x63u
+#define SMPC_OREG31 0x5fu
+#define SMPC_INTBACK 0x10u
+
+static void smpc_command(Saturn *s, uint8_t command)
+{
+    s->state.smpc[SMPC_OREG31] = command;
+    s->state.smpc[SMPC_SR] = command == SMPC_INTBACK ? 0x40u : 0u;
+    s->state.smpc[SMPC_SF] = 0;
+    raise_irq(s, 7);
+}
+
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value)
 {
     const uint32_t addr = saturn_physical(address);
+    if (addr - SATURN_SMPC < 0x80) {
+        if (width == 1 && addr == SATURN_SMPC + SMPC_COMREG) smpc_command(s, (uint8_t)value);
+        return;
+    }
     if (width != 4) return;
     if (addr == SCU_IST) {
         const uint32_t retained = previous & value;
