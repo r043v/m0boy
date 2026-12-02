@@ -457,10 +457,10 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
             p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ | a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
             wr(cpu, at_, (uint8_t)(m_ | a_)); pc_ += 3; left = 7; break; }
         case 0x14: { const uint16_t at_ = A_ZP(); const uint8_t m_ = rd(cpu, at_);
-            p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ & (uint8_t)~a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
+            p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ & a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
             wr(cpu, at_, (uint8_t)(m_ & (uint8_t)~a_)); pc_ += 2; left = 6; break; }
         case 0x1C: { const uint16_t at_ = A_ABS(); const uint8_t m_ = rd(cpu, at_);
-            p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ & (uint8_t)~a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
+            p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) | ((m_ & a_) ? 0 : PCE_P_Z) | (m_ & 0xC0u));
             wr(cpu, at_, (uint8_t)(m_ & (uint8_t)~a_)); pc_ += 3; left = 7; break; }
         /* TST #m,ea: BIT's flags with an immediate mask.  The zp/abs
          * operand follows the immediate byte (83 imm zp), so A_ZP()'s
