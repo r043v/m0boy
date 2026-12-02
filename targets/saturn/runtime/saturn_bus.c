@@ -1,0 +1,113 @@
+#include "saturn_devices.h"
+
+#include <string.h>
+
+uint32_t saturn_physical(uint32_t addr)
+{
+    // P0 and P1 alias the same external bus. On-chip registers are separate.
+    return addr < 0x40000000u ? addr & 0x1fffffffu : addr;
+}
+
+static size_t bus_offset(uint32_t addr)
+{
+    const uint32_t a = saturn_physical(addr);
+#define REGION(base, member) \
+    if (a - (base) < sizeof(((SaturnState *)0)->member)) \
+        return offsetof(SaturnState, member) + (a - (base))
+    if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE)
+        return offsetof(SaturnState, wram) + (a - SATURN_WRAM_L);
+    if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE)
+        return offsetof(SaturnState, wram) + SATURN_WRAM_SIZE + (a - SATURN_WRAM_H);
+    REGION(SATURN_SMPC, smpc);
+    REGION(0x00180000u, backup);
+    REGION(0x05890000u, cd);
+    REGION(0x05a00000u, sound);
+    REGION(0x05b00000u, scsp);
+    REGION(SATURN_VDP1, vdp1);
+    REGION(0x05c80000u, framebuffer);
+    REGION(0x05d00000u, vdp1_regs);
+    REGION(SATURN_VDP2, vdp2);
+    REGION(0x05f00000u, cram);
+    REGION(0x05f80000u, vdp2_regs);
+    REGION(0x05fe0000u, scu);
+    REGION(0xfffffe00u, onchip);
+#undef REGION
+    return 0;
+}
+
+static uint64_t byte_hash(size_t offset, uint8_t value)
+{
+    if (!value) return 0;
+    uint64_t h = (uint64_t)offset * 256 + value;
+    h = (h ^ (h >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    h = (h ^ (h >> 27)) * UINT64_C(0x94d049bb133111eb);
+    return h ^ (h >> 31);
+}
+
+// No BIOS image is shipped: a game's IP.BIN calls the BIOS through function pointers the BIOS leaves in the
+// work area (system vectors $06000200..$0600035F).  The stand-in points every one of them at a `rts; nop` stub
+// in the reserved page ($06000100), so a call returns (r0 = 0) instead of jumping to address 0.  This is an
+// HLE approximation of the BIOS surface, not its behaviour: what a real BIOS service computes is not modelled.
+#define SATURN_BIOS_STUB 0x06000100u
+#define SATURN_BIOS_VECTORS 0x06000200u
+#define SATURN_BIOS_VECTORS_END 0x06000360u
+
+static void bios_stand_in(Saturn *s)
+{
+    static const uint8_t stub[4] = { 0x00, 0x0b, 0x00, 0x09 };   // rts ; nop
+    for (unsigned i = 0; i < sizeof stub; i++) saturn_poke(s, SATURN_BIOS_STUB + i, stub[i]);
+    for (uint32_t a = SATURN_BIOS_VECTORS; a < SATURN_BIOS_VECTORS_END; a += 4) {
+        saturn_poke(s, a, (uint8_t)(SATURN_BIOS_STUB >> 24));
+        saturn_poke(s, a + 1, (uint8_t)(SATURN_BIOS_STUB >> 16));
+        saturn_poke(s, a + 2, (uint8_t)(SATURN_BIOS_STUB >> 8));
+        saturn_poke(s, a + 3, (uint8_t)SATURN_BIOS_STUB);
+    }
+}
+
+void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
+{
+    memset(s, 0, sizeof *s);
+    s->state.cpu.pc = pc;
+    s->state.cpu.r[15] = sp;
+    s->state.cpu.sr = 0xf0;
+    saturn_devices_reset(s);
+    bios_stand_in(s);
+}
+
+int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size)
+{
+    const uint32_t a = saturn_physical(addr);
+    uint32_t offset = a - SATURN_WRAM_H;
+    if (offset >= SATURN_WRAM_SIZE) offset = a - SATURN_WRAM_L;
+    if (offset >= SATURN_WRAM_SIZE || size > SATURN_WRAM_SIZE - offset) return 0;
+    for (size_t i = 0; i < size; i++) saturn_poke(s, a + (uint32_t)i, image[i]);
+    return 1;
+}
+
+uint8_t saturn_peek(const Saturn *s, uint32_t addr)
+{
+    const size_t offset = bus_offset(addr);
+    return offset ? ((const uint8_t *)&s->state)[offset] : 0;
+}
+
+void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
+{
+    const size_t offset = bus_offset(addr);
+    if (!offset) return;
+    uint8_t *byte = (uint8_t *)&s->state + offset;
+    s->state.memory_hash ^= byte_hash(offset, *byte) ^ byte_hash(offset, value);
+    *byte = value;
+}
+
+const char *saturn_stop_name(SaturnStop stop)
+{
+    switch (stop) {
+    case SATURN_RUNNING: return "running";
+    case SATURN_SLEEP: return "sleep";
+    case SATURN_ILLEGAL: return "illegal opcode";
+    case SATURN_SLOT_ILLEGAL: return "illegal delay slot";
+    case SATURN_BAD_FETCH: return "unmapped instruction fetch";
+    case SATURN_ADDRESS_ERROR: return "misaligned access";
+    }
+    return "unknown stop";
+}

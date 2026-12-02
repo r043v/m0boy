@@ -1,0 +1,150 @@
+#include "saturn_devices.h"
+
+// Approximate NTSC video cadence for polling and VBlank events.
+#define LINE_CYCLES 1716u
+#define ACTIVE_CYCLES (224u * LINE_CYCLES)
+#define FRAME_CYCLES (263u * LINE_CYCLES)
+#define DMA_INDIRECT (1u << 24)
+#define SCU_IMS (SATURN_SCU + 0xa0)
+#define SCU_IST (SATURN_SCU + 0xa4)
+#define VDP2_TVSTAT_LO (SATURN_VDP2_REGS + 5)
+
+static uint32_t peek32(const Saturn *s, uint32_t addr)
+{
+    uint32_t value = 0;
+    for (unsigned i = 0; i < 4; i++) value = (value << 8) | saturn_peek(s, addr + i);
+    return value;
+}
+
+static void poke32(Saturn *s, uint32_t addr, uint32_t value)
+{
+    for (unsigned i = 0; i < 4; i++) saturn_poke(s, addr + i, value >> (24 - i * 8));
+}
+
+static void raise_irq(Saturn *s, unsigned source)
+{
+    s->state.irq_pending |= 1u << source;
+    poke32(s, SCU_IST, peek32(s, SCU_IST) | 1u << source);
+}
+
+void saturn_irq_ack(Saturn *s, unsigned source)
+{
+    s->state.irq_pending &= ~(1u << source);
+    poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << source));
+}
+
+unsigned saturn_irq_level(unsigned source)
+{
+    static const uint8_t levels[SATURN_IRQ_COUNT] = { 15, 14, 13, 12, 11, 10, 9, 8, 8, 6, 6, 5, 3 };
+    return levels[source];
+}
+
+int saturn_irq_ready(const Saturn *s)
+{
+    if (!s->state.irq_pending || s->state.irq_hold) return -1;
+    const unsigned pending = s->state.irq_pending & ~peek32(s, SCU_IMS);
+    const unsigned mask = (s->state.cpu.sr >> 4) & 15;
+    for (unsigned i = 0; i < SATURN_IRQ_COUNT; i++)
+        if ((pending & (1u << i)) && saturn_irq_level(i) > mask) return (int)i;
+    return -1;
+}
+
+static int range_contains(uint32_t addr, unsigned width, uint32_t base, unsigned size)
+{
+    return addr - base <= size - width;
+}
+
+static int in_wram(uint32_t addr, unsigned width)
+{
+    return range_contains(addr, width, SATURN_WRAM_L, SATURN_WRAM_SIZE) ||
+           range_contains(addr, width, SATURN_WRAM_H, SATURN_WRAM_SIZE);
+}
+
+static int dma_destination(uint32_t addr, unsigned width)
+{
+    return in_wram(addr, width) ||
+           range_contains(addr, width, 0x05a00000, 0x80000) ||
+           range_contains(addr, width, SATURN_VDP1, 0xc0000) ||
+           range_contains(addr, width, SATURN_VDP2, 0x80000) ||
+           range_contains(addr, width, 0x05f00000, 0x1000);
+}
+
+static void dma(Saturn *s, unsigned channel)
+{
+    const uint32_t base = SATURN_SCU + channel * 0x20;
+    uint32_t src = saturn_physical(peek32(s, base));
+    uint32_t dst = saturn_physical(peek32(s, base + 4));
+    const uint32_t size_mask = channel ? 0x0fffu : 0xfffffu;
+    uint32_t count = peek32(s, base + 8) & size_mask;
+    if (!count) count = size_mask + 1;
+    const uint32_t mode = peek32(s, base + 0x14);
+    const uint32_t add = peek32(s, base + 0x0c);
+    const unsigned width = dst >= 0x05a00000u && dst < 0x05ff0000u ? 2 : 4;
+    const unsigned write_add = (add & 7) ? 1u << (add & 7) : 0;
+    // Direct bursts from working RAM. Indirect tables and unmodeled buses
+    // are recorded and raise the illegal-DMA source.
+    if ((mode & DMA_INDIRECT) || ((src | dst | count) & (width - 1))) goto unsupported;
+    for (uint32_t off = 0; off < count; off += width) {
+        const uint32_t from = (add & 0x100) ? src + off : src + (off & (4u - width));
+        if (!in_wram(from, width) || !dma_destination(dst, width)) goto unsupported;
+        uint8_t data[4];
+        for (unsigned i = 0; i < width; i++) data[i] = saturn_peek(s, from + i);
+        if (s->copy) s->copy(s->user, from, dst, width);
+        for (unsigned i = 0; i < width; i++) saturn_poke(s, dst + i, data[i]);
+        dst += write_add;
+    }
+    raise_irq(s, 11 - channel);
+    return;
+unsupported:
+    s->state.dma_unsupported++;
+    raise_irq(s, 12);
+}
+
+static void trigger(Saturn *s, unsigned event)
+{
+    for (unsigned channel = 0; channel < 3; channel++) {
+        const uint32_t base = SATURN_SCU + channel * 0x20;
+        if ((peek32(s, base + 0x10) & 0x100) && (peek32(s, base + 0x14) & 7) == event)
+            dma(s, channel);
+    }
+}
+
+void saturn_devices_reset(Saturn *s)
+{
+    poke32(s, SCU_IMS, 0xbfff);
+}
+
+void saturn_devices_tick(Saturn *s, unsigned cycles)
+{
+    const uint32_t old = s->state.video_phase;
+    uint32_t now = old + cycles;
+    if (old < ACTIVE_CYCLES && now >= ACTIVE_CYCLES) {
+        saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) | 8);
+        raise_irq(s, 0);
+        trigger(s, 0);
+    }
+    if (now >= FRAME_CYCLES) {
+        now -= FRAME_CYCLES;
+        s->state.frame++;
+        saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) & ~8u);
+        raise_irq(s, 1);
+        trigger(s, 1);
+    }
+    s->state.video_phase = now;
+}
+
+void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value)
+{
+    const uint32_t addr = saturn_physical(address);
+    if (width != 4) return;
+    if (addr == SCU_IST) {
+        const uint32_t retained = previous & value;
+        poke32(s, SCU_IST, retained);
+        s->state.irq_pending &= retained;
+    }
+    if (addr - SATURN_SCU < 0x60 && ((addr - SATURN_SCU) & 0x1f) == 0x10 &&
+        (value & 1) && (peek32(s, addr + 4) & 7) == 7) {
+        dma(s, (addr - SATURN_SCU) >> 5);
+        poke32(s, addr, value & ~1u);
+    }
+}

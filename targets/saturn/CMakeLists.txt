@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(saturn_host LANGUAGES C)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+add_subdirectory(runtime)
+add_executable(saturn_host host/saturn_host.c)
+target_link_libraries(saturn_host PRIVATE m0boy_saturn_runtime)

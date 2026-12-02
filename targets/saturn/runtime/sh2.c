@@ -1,0 +1,475 @@
+#include "saturn_devices.h"
+
+#include <stdbool.h>
+
+// SH-1/SH-2/SH-DSP Software Manual, REJ09B0171-0500O.
+#define SR_MASK 0x3f3u
+#define T_BIT 1u
+#define S_BIT 2u
+#define Q_BIT 0x100u
+#define M_BIT 0x200u
+
+static int32_t sign_extend(uint32_t value, unsigned bits)
+{
+    const uint32_t sign = 1u << (bits - 1);
+    return (int32_t)(value ^ sign) - (int32_t)sign;
+}
+
+SaturnInsn saturn_decode(uint16_t op)
+{
+    const unsigned n = (op >> 8) & 15, key = op >> 8, group = op >> 12, low = op & 15;
+    SaturnInsn i = { .kind = SATURN_SEQ };
+    if (group == 10 || group == 11) {
+        i.kind = group == 10 ? SATURN_BRANCH : SATURN_CALL;
+        i.delay = 1;
+        i.displacement = sign_extend(op & 0xfff, 12) * 2;
+    } else if (key == 0x89 || key == 0x8b || key == 0x8d || key == 0x8f) {
+        i.kind = SATURN_CONDITIONAL;
+        i.delay = (key & 4) != 0;
+        i.displacement = sign_extend(op & 255, 8) * 2;
+    } else if ((op & 0xf0ff) == 0x402b || (op & 0xf0ff) == 0x400b ||
+               (op & 0xf0ff) == 0x0023 || (op & 0xf0ff) == 0x0003) {
+        i.kind = (op & 0x20) ? SATURN_INDIRECT : SATURN_CALL;
+        i.reg = n;
+        i.delay = 1;
+        i.relative = group == 0;
+    } else if (op == 0x000b || op == 0x002b) {
+        i.kind = SATURN_RETURN;
+        i.delay = 1;
+    } else if (key == 0xc3) {
+        i.kind = SATURN_TRAP;
+    } else if (op == 0x001b) {
+        i.kind = SATURN_HALT;
+    } else {
+        bool valid;
+        switch (group) {
+        case 0:
+            valid = (low >= 4 && low <= 7) || (low >= 12) ||
+                    ((low == 2 || low == 10) && (op & 0xf0) <= 0x20) ||
+                    (op & 0xf0ff) == 0x0029 || op == 0x0008 || op == 0x0018 ||
+                    op == 0x0028 || op == 0x0019 || op == 0x0009;
+            break;
+        case 2: valid = low != 3; break;
+        case 3: valid = low != 1 && low != 9; break;
+        case 4:
+            switch (op & 255) {
+            case 0x00: case 0x01: case 0x02: case 0x03: case 0x04: case 0x05:
+            case 0x06: case 0x07: case 0x08: case 0x09: case 0x0a: case 0x0e:
+            case 0x10: case 0x11: case 0x12: case 0x13: case 0x15: case 0x16:
+            case 0x17: case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x1e:
+            case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:
+            case 0x26: case 0x27: case 0x28: case 0x29: case 0x2a: case 0x2e:
+                valid = true; break;
+            default: valid = low == 15; break;
+            }
+            break;
+        case 8: valid = n == 0 || n == 1 || n == 4 || n == 5 || n == 8; break;
+        case 15: valid = false; break;
+        default: valid = true; break;
+        }
+        if (!valid) i.kind = SATURN_INVALID;
+    }
+    return i;
+}
+
+static void set_t(SaturnCpu *c, bool t)
+{
+    c->sr = (c->sr & ~T_BIT) | (uint32_t)t;
+}
+
+static void observed(Saturn *s, SaturnAccess access, uint32_t addr, uint8_t value)
+{
+    if (s->observe) s->observe(s->user, access, addr, value);
+}
+
+static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
+{
+    uint32_t value = 0;
+    if (addr & (width - 1)) {
+        s->state.cpu.stop = SATURN_ADDRESS_ERROR;
+        return 0;
+    }
+    for (unsigned i = 0; i < width; i++) {
+        const uint8_t byte = saturn_peek(s, addr + i);
+        observed(s, SATURN_READ, addr + i, byte);
+        value = (value << 8) | byte;
+    }
+    return value;
+}
+
+static uint32_t read_signed(Saturn *s, uint32_t addr, unsigned width)
+{
+    const uint32_t v = read_bus(s, addr, width);
+    return width == 4 ? v : (uint32_t)sign_extend(v, width * 8);
+}
+
+static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
+{
+    if (addr & (width - 1)) {
+        s->state.cpu.stop = SATURN_ADDRESS_ERROR;
+        return;
+    }
+    const uint32_t physical = saturn_physical(addr);
+    uint32_t previous = 0;
+    if (width == 4 && physical == SATURN_SCU + 0xa4)
+        for (unsigned i = 0; i < 4; i++) previous = (previous << 8) | saturn_peek(s, addr + i);
+    for (unsigned i = 0; i < width; i++) {
+        const uint8_t byte = value >> ((width - i - 1) * 8);
+        observed(s, SATURN_WRITE, addr + i, byte);
+        saturn_poke(s, addr + i, byte);
+    }
+    if (physical - SATURN_SCU < 0x100) saturn_mmio_write(s, addr, width, previous, value);
+}
+
+static void push(Saturn *s, uint32_t value)
+{
+    s->state.cpu.r[15] -= 4;
+    write_bus(s, s->state.cpu.r[15], 4, value);
+}
+
+static uint32_t pop(Saturn *s)
+{
+    uint32_t value = read_bus(s, s->state.cpu.r[15], 4);
+    s->state.cpu.r[15] += 4;
+    return value;
+}
+
+static uint32_t get_special(const SaturnCpu *c, unsigned index, bool control)
+{
+    if (control) {
+        if (index == 0) return c->sr;
+        if (index == 1) return c->gbr;
+        return c->vbr;
+    }
+    if (index == 0) return c->mach;
+    if (index == 1) return c->macl;
+    return c->pr;
+}
+
+static void set_special(SaturnCpu *c, unsigned index, bool control, uint32_t value)
+{
+    if (control) {
+        if (index == 0) c->sr = value & SR_MASK;
+        else if (index == 1) c->gbr = value;
+        else c->vbr = value;
+    } else {
+        if (index == 0) c->mach = value;
+        else if (index == 1) c->macl = value;
+        else c->pr = value;
+    }
+}
+
+static void div1(SaturnCpu *c, unsigned n, uint32_t divisor)
+{
+    const bool old_q = (c->sr & Q_BIT) != 0, m = (c->sr & M_BIT) != 0;
+    bool q = (c->r[n] >> 31) != 0;
+    uint32_t value = (c->r[n] << 1) | (c->sr & T_BIT);
+    if (old_q == m) {
+        q ^= value < divisor;
+        value -= divisor;
+    } else {
+        const uint32_t sum = value + divisor;
+        q ^= sum < value;
+        value = sum;
+    }
+    q ^= m;
+    c->r[n] = value;
+    c->sr = (c->sr & ~Q_BIT) | (q ? Q_BIT : 0);
+    set_t(c, q == m);
+}
+
+static void multiply_accumulate(Saturn *s, unsigned n, unsigned m, unsigned width)
+{
+    SaturnCpu *c = &s->state.cpu;
+    const int32_t a = (int32_t)read_signed(s, c->r[m], width);
+    c->r[m] += width;
+    const int32_t b = (int32_t)read_signed(s, c->r[n], width);
+    c->r[n] += width;
+    const int64_t product = (int64_t)a * b;
+    if (c->sr & S_BIT) {
+        if (width == 2) {
+            int64_t result = (int32_t)c->macl + product;
+            if (result > INT32_MAX) result = INT32_MAX;
+            if (result < INT32_MIN) result = INT32_MIN;
+            c->macl = (uint32_t)result;
+            return;
+        }
+        int64_t result = (int64_t)sign_extend(c->mach & 0xffff, 16) * INT64_C(0x100000000) + c->macl + product;
+        const int64_t max = (INT64_C(1) << 47) - 1;
+        if (result > max) result = max;
+        if (result < -max - 1) result = -max - 1;
+        c->mach = (uint32_t)((uint64_t)result >> 32) & 0xffff;
+        c->macl = (uint32_t)result;
+    } else {
+        const uint64_t result = (((uint64_t)c->mach << 32) | c->macl) + (uint64_t)product;
+        c->mach = (uint32_t)(result >> 32);
+        c->macl = (uint32_t)result;
+    }
+}
+
+static void group4(Saturn *s, uint16_t op, unsigned n, unsigned m)
+{
+    SaturnCpu *c = &s->state.cpu;
+    uint32_t *r = &c->r[n];
+    const unsigned byte = op & 255;
+    const uint32_t x = *r;
+    switch (byte) {
+    case 0x00: case 0x20: set_t(c, x >> 31); *r = x << 1; break;
+    case 0x01: set_t(c, x & 1); *r = x >> 1; break;
+    case 0x21: set_t(c, x & 1); *r = (x >> 1) | (x & 0x80000000u); break;
+    case 0x04: set_t(c, x >> 31); *r = (x << 1) | (x >> 31); break;
+    case 0x05: set_t(c, x & 1); *r = (x >> 1) | (x << 31); break;
+    case 0x24: *r = (x << 1) | (c->sr & T_BIT); set_t(c, x >> 31); break;
+    case 0x25: *r = (x >> 1) | ((c->sr & T_BIT) << 31); set_t(c, x & 1); break;
+    case 0x08: *r = x << 2; break;
+    case 0x09: *r = x >> 2; break;
+    case 0x18: *r = x << 8; break;
+    case 0x19: *r = x >> 8; break;
+    case 0x28: *r = x << 16; break;
+    case 0x29: *r = x >> 16; break;
+    case 0x10: *r = x - 1; set_t(c, !*r); break;
+    case 0x11: set_t(c, (int32_t)x >= 0); break;
+    case 0x15: set_t(c, (int32_t)x > 0); break;
+    case 0x1b: {
+        const uint32_t value = read_bus(s, x, 1);
+        set_t(c, !value);
+        write_bus(s, x, 1, value | 0x80);
+        break;
+    }
+    default:
+        switch (op & 15) {
+        case 2: case 3:
+            *r = x - 4;
+            write_bus(s, *r, 4, get_special(c, m, op & 1));
+            break;
+        case 6: case 7:
+            set_special(c, m, op & 1, read_bus(s, x, 4));
+            *r = x + 4;
+            break;
+        case 10: case 14: set_special(c, m, (op & 4) != 0, x); break;
+        case 15: multiply_accumulate(s, n, m, 2); break;
+        }
+        break;
+    }
+}
+
+static void sequential(Saturn *s, uint16_t op, uint32_t pc_operand)
+{
+    SaturnCpu *c = &s->state.cpu;
+    uint32_t *r = c->r;
+    const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15, imm = op & 255;
+    const uint32_t a = r[n], b = r[m], t = c->sr & T_BIT;
+    uint32_t value, address;
+    uint64_t result;
+    switch (op >> 12) {
+    case 0:
+        switch (low) {
+        case 2: case 10: r[n] = get_special(c, m, low == 2); break;
+        case 4: case 5: case 6: write_bus(s, a + r[0], 1u << (low - 4), b); break;
+        case 7: c->macl = a * b; break;
+        case 8:
+            if (op == 0x0028) c->mach = c->macl = 0;
+            else set_t(c, op == 0x0018);
+            break;
+        case 9:
+            if (op == 0x0019) c->sr &= ~(Q_BIT | M_BIT | T_BIT);
+            else if (m == 2) r[n] = t;
+            break;
+        case 12: case 13: case 14: r[n] = read_signed(s, b + r[0], 1u << (low - 12)); break;
+        case 15: multiply_accumulate(s, n, m, 4); break;
+        }
+        break;
+    case 1: write_bus(s, a + low * 4, 4, b); break;
+    case 2:
+        switch (low) {
+        case 0: case 1: case 2: write_bus(s, a, 1u << low, b); break;
+        case 4: case 5: case 6:
+            r[n] -= 1u << (low - 4);
+            write_bus(s, r[n], 1u << (low - 4), b);
+            break;
+        case 7:
+            c->sr = (c->sr & ~(Q_BIT | M_BIT | T_BIT)) |
+                    ((a >> 31) ? Q_BIT : 0) | ((b >> 31) ? M_BIT : 0) | ((a ^ b) >> 31);
+            break;
+        case 8: set_t(c, !(a & b)); break;
+        case 9: r[n] = a & b; break;
+        case 10: r[n] = a ^ b; break;
+        case 11: r[n] = a | b; break;
+        case 12:
+            value = a ^ b;
+            set_t(c, !(value & 0xff) || !(value & 0xff00) ||
+                     !(value & 0xff0000) || !(value & 0xff000000));
+            break;
+        case 13: r[n] = (a >> 16) | (b << 16); break;
+        case 14: c->macl = (a & 0xffff) * (b & 0xffff); break;
+        case 15: c->macl = (uint32_t)(sign_extend(a & 0xffff, 16) * sign_extend(b & 0xffff, 16)); break;
+        }
+        break;
+    case 3:
+        switch (low) {
+        case 0: set_t(c, a == b); break;
+        case 2: set_t(c, a >= b); break;
+        case 3: set_t(c, (int32_t)a >= (int32_t)b); break;
+        case 4: div1(c, n, b); break;
+        case 5: case 13:
+            result = low == 5 ? (uint64_t)a * b : (uint64_t)((int64_t)(int32_t)a * (int32_t)b);
+            c->mach = result >> 32;
+            c->macl = (uint32_t)result;
+            break;
+        case 6: set_t(c, a > b); break;
+        case 7: set_t(c, (int32_t)a > (int32_t)b); break;
+        case 8: r[n] = a - b; break;
+        case 10: r[n] = a - b - t; set_t(c, (uint64_t)a < (uint64_t)b + t); break;
+        case 11: r[n] = a - b; set_t(c, ((a ^ b) & (a ^ r[n])) >> 31); break;
+        case 12: r[n] = a + b; break;
+        case 14: result = (uint64_t)a + b + t; r[n] = (uint32_t)result; set_t(c, result >> 32); break;
+        case 15: r[n] = a + b; set_t(c, ((a ^ r[n]) & (b ^ r[n])) >> 31); break;
+        }
+        break;
+    case 4: group4(s, op, n, m); break;
+    case 5: r[n] = read_bus(s, b + low * 4, 4); break;
+    case 6:
+        switch (low) {
+        case 0: case 1: case 2: r[n] = read_signed(s, b, 1u << low); break;
+        case 3: r[n] = b; break;
+        case 4: case 5: case 6:
+            r[n] = read_signed(s, b, 1u << (low - 4));
+            if (n != m) r[m] += 1u << (low - 4);
+            break;
+        case 7: r[n] = ~b; break;
+        case 8: r[n] = (b & 0xffff0000) | ((b & 255) << 8) | ((b >> 8) & 255); break;
+        case 9: r[n] = (b << 16) | (b >> 16); break;
+        case 10: r[n] = 0u - b - t; set_t(c, b != 0 || t); break;
+        case 11: r[n] = 0u - b; break;
+        case 12: r[n] = b & 255; break;
+        case 13: r[n] = b & 65535; break;
+        case 14: r[n] = (uint32_t)sign_extend(b & 255, 8); break;
+        case 15: r[n] = (uint32_t)sign_extend(b & 65535, 16); break;
+        }
+        break;
+    case 7: r[n] = a + (uint32_t)sign_extend(imm, 8); break;
+    case 8:
+        if (n == 8) set_t(c, r[0] == (uint32_t)sign_extend(imm, 8));
+        else if (n < 2) write_bus(s, b + (low << n), 1u << n, r[0]);
+        else r[0] = read_signed(s, b + (low << (n - 4)), 1u << (n - 4));
+        break;
+    case 9: r[n] = read_signed(s, pc_operand + imm * 2, 2); break;
+    case 12:
+        switch (n) {
+        case 0: case 1: case 2: write_bus(s, c->gbr + (imm << n), 1u << n, r[0]); break;
+        case 4: case 5: case 6: r[0] = read_signed(s, c->gbr + (imm << (n - 4)), 1u << (n - 4)); break;
+        case 7: r[0] = (pc_operand & ~3u) + imm * 4; break;
+        case 8: set_t(c, !(r[0] & imm)); break;
+        case 9: r[0] &= imm; break;
+        case 10: r[0] ^= imm; break;
+        case 11: r[0] |= imm; break;
+        default:
+            address = c->gbr + r[0];
+            value = read_bus(s, address, 1);
+            if (n == 12) set_t(c, !(value & imm));
+            else {
+                if (n == 13) value &= imm;
+                if (n == 14) value ^= imm;
+                if (n == 15) value |= imm;
+                write_bus(s, address, 1, value);
+            }
+            break;
+        }
+        break;
+    case 13: r[n] = read_bus(s, (pc_operand & ~3u) + imm * 4, 4); break;
+    case 14: r[n] = (uint32_t)sign_extend(imm, 8); break;
+    }
+}
+
+static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
+{
+    SaturnCpu *c = &s->state.cpu;
+    const uint32_t p = saturn_physical(pc);
+    c->fault_pc = pc;
+    c->fault_opcode = 0;
+    if (pc & 1) {
+        c->stop = SATURN_ADDRESS_ERROR;
+        return 0;
+    }
+    if (p - SATURN_WRAM_L >= SATURN_WRAM_SIZE && p - SATURN_WRAM_H >= SATURN_WRAM_SIZE) {
+        c->stop = SATURN_BAD_FETCH;
+        return 0;
+    }
+    const uint8_t hi = saturn_peek(s, pc), lo = saturn_peek(s, pc + 1);
+    *op = ((uint16_t)hi << 8) | lo;
+    c->fault_opcode = *op;
+    observed(s, SATURN_FETCH, pc, hi);
+    observed(s, SATURN_FETCH, pc + 1, lo);
+    return 1;
+}
+
+int saturn_step_branch(Saturn *s, int alternate)
+{
+    SaturnCpu *c = &s->state.cpu;
+    const uint32_t pc = c->pc;
+    uint32_t next = pc + 2;
+    uint16_t op;
+    if (c->stop != SATURN_RUNNING) return 0;
+    const int irq = alternate ? -1 : saturn_irq_ready(s);
+    if (irq >= 0) {
+        saturn_irq_ack(s, (unsigned)irq);
+        push(s, c->sr);
+        push(s, pc);
+        c->sr = (c->sr & ~0xf0u) | (saturn_irq_level((unsigned)irq) << 4);
+        c->pc = read_bus(s, c->vbr + (0x40u + (unsigned)irq) * 4, 4);
+        saturn_devices_tick(s, 5);
+        return c->stop == SATURN_RUNNING;
+    }
+    if (s->state.irq_hold) s->state.irq_hold--;
+    if (!fetch(s, pc, &op)) return 0;
+    const SaturnInsn i = saturn_decode(op);
+    switch (i.kind) {
+    case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
+    case SATURN_HALT: c->stop = SATURN_SLEEP; return 0;
+    case SATURN_SEQ: sequential(s, op, pc + 4); break;
+    case SATURN_CONDITIONAL: {
+        const bool take = ((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0);
+        next = (take != (alternate != 0)) ? pc + 4 + (uint32_t)i.displacement : pc + 2 + i.delay * 2;
+        break;
+    }
+    case SATURN_CALL:
+        c->pr = pc + 4;
+        if ((op >> 12) == 11) next = pc + 4 + (uint32_t)i.displacement;
+        else next = c->r[i.reg] + (i.relative ? pc + 4 : 0);
+        break;
+    case SATURN_BRANCH: next = pc + 4 + (uint32_t)i.displacement; break;
+    case SATURN_INDIRECT: next = c->r[i.reg] + (i.relative ? pc + 4 : 0); break;
+    case SATURN_RETURN:
+        if (op == 0x002b) {
+            next = pop(s);
+            c->sr = pop(s) & SR_MASK;
+        } else next = c->pr;
+        break;
+    case SATURN_TRAP:
+        push(s, c->sr);
+        push(s, pc + 2);
+        next = read_bus(s, c->vbr + (op & 255) * 4, 4);
+        break;
+    }
+    if (c->stop != SATURN_RUNNING) return 0;
+    if (i.delay) {
+        uint16_t slot;
+        if (!fetch(s, pc + 2, &slot)) return 0;
+        if (saturn_decode(slot).kind != SATURN_SEQ) {
+            c->stop = SATURN_SLOT_ILLEGAL;
+            return 0;
+        }
+        sequential(s, slot, next + 2);
+        if (c->stop != SATURN_RUNNING) return 0;
+    }
+    c->pc = next;
+    c->fault_pc = 0;
+    c->fault_opcode = 0;
+    saturn_devices_tick(s, i.delay ? 2 : 1);
+    return 1;
+}
+
+int saturn_step(Saturn *s)
+{
+    return saturn_step_branch(s, 0);
+}
