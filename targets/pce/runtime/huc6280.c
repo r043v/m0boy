@@ -23,15 +23,18 @@
  * see */
 #ifdef PCE_TRACE
 extern void pce_trace_step(uint16_t pc);
+extern void pce_trace_clk(uint32_t cyc);
 extern void pce_trace_dyn(uint16_t pc);
 extern void pce_trace_regs(uint8_t a, uint8_t x, uint8_t y, uint8_t s, uint8_t p, uint32_t cyc);
 extern void pce_trace_wram_write(uint16_t at, uint8_t v);
 #define PCE_TRACE_REGS(a,x,y,s,p,c) pce_trace_regs(a,x,y,s,p,c)
 #define PCE_TRACE_HOOK(pc) pce_trace_step(pc)
+#define PCE_TRACE_CLK(c) pce_trace_clk(c)
 #define PCE_DYN_HOOK(pc) pce_trace_dyn(pc)
 #define PCE_TRACE_WW(at, v) pce_trace_wram_write((at), (v))
 #else
 #define PCE_TRACE_HOOK(pc) ((void)0)
+#define PCE_TRACE_CLK(c) ((void)0)
 #define PCE_TRACE_REGS(a,x,y,s,p,c) ((void)0)
 #define PCE_DYN_HOOK(pc) ((void)0)
 #define PCE_TRACE_WW(at, v) ((void)0)
@@ -248,7 +251,7 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
             PCE_TRACE_HOOK(pc_);
             continue;
         }
-        PCE_TRACE_HOOK(pc_); PCE_TRACE_REGS(a_, x_, y_, s_, p_, until - (uint32_t)budget);
+        PCE_TRACE_CLK(until - (uint32_t)budget); PCE_TRACE_HOOK(pc_); PCE_TRACE_REGS(a_, x_, y_, s_, p_, until - (uint32_t)budget);
         {
             const uint8_t op = rd(cpu, pc_); /* pc_ stays on the opcode;
                 the cases advance it by the instruction's length */
