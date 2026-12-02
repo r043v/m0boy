@@ -44,8 +44,9 @@ M0_TL NesTrace nes_trace;
     : a_ >= 0x8000u ? prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? fixed_base_ : cpu->bank_base)] \
     : nes_bus_read(a_); \
     NES_T_RD(cpu, a_, v_); v_; }))
-#define wr(cpu, at, v) do { (void)(cpu); uint16_t a_ = (at); NES_T_WR(cpu, a_, (v)); \
-    if (a_ < 0x2000u) ram_[a_ & 0x7FFu] = (v); else nes_bus_write(a_, (v)); } while (0)
+/* the value is evaluated once: ROR/ROL carry side effects must not run twice */
+#define wr(cpu, at, v) do { (void)(cpu); uint16_t a_ = (at); uint8_t wv_ = (uint8_t)(v); NES_T_WR(cpu, a_, wv_); \
+    if (a_ < 0x2000u) ram_[a_ & 0x7FFu] = wv_; else nes_bus_write(a_, wv_); } while (0)
 #endif
 #define push(cpu, v) do { (void)(cpu); ram_[0x100u | s_] = (v); s_--; } while (0)
 #define pop(cpu) ram_[0x100u | ++s_]
