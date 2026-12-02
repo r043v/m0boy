@@ -1,6 +1,7 @@
 #ifndef M0_TL
 #define M0_TL   /* deepeel builds with -DM0_TL=__thread: one machine per worker thread */
 #endif
+#include <stdlib.h>
 #include "ppu.h"
 #if __has_include("nes_config.h") /* a generated project's; the checkout has none */
 #include "nes_config.h"
@@ -67,7 +68,7 @@ void nes_ppu_set_rows(nes_ppu_t *ppu, unsigned rows) {
 }
 
 void nes_ppu_reset(nes_ppu_t *ppu) {
-    ppu->ctrl = ppu->mask = ppu->status = 0;
+    ppu->ctrl = ppu->mask = 0; ppu->status = getenv("DP_NES_PWR_VBL") ? 0x80 : 0;   /* recorder power-on state (profiles/compat) */
     ppu->v = ppu->t = 0;
     ppu->x = ppu->w = 0;
     ppu->buffer = 0;
