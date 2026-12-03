@@ -250,6 +250,7 @@ static void command(Saturn *s)
     }
     case 0x04:                                                              // Initialize CD System
         cd->buf_count = 0; cd->xfer_kind = 0; cd->status = s->disc ? ST_PAUSE : ST_NODISC; cd->fad = FAD_ORIGIN;
+        cd->hirq |= HIRQ_ESEL;   // the selectors are reset: a game waits for this flag after the initialisation
         respond_status(s);
         break;
     case 0x06:                                                              // End Data Transfer
@@ -263,6 +264,7 @@ static void command(Saturn *s)
     case 0x10: play(s, cr1, cr2, cr3, cr4); respond_status(s); break;       // Play Disc
     case 0x30: case 0x40: case 0x42: case 0x44: case 0x46:                  // device connection, filter range/subheader/mode/connection
         respond_status(s); break;                                           // single buffer partition: the filters are not modelled
+    case 0x60: respond_status(s); break;                                    // Set Sector Length: only 2048-byte user data is modelled
     case 0x48: cd->buf_count = 0; cd->hirq |= HIRQ_ESEL; respond_status(s); break;   // Reset Selector
     case 0x50:                                                              // Get Buffer Size
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0x0000);
