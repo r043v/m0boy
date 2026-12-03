@@ -120,7 +120,7 @@ int main(int argc, char **argv)
         free(s);
         return 2;
     }
-    if (!bios_path) saturn_image_close(&image);   // with a BIOS the mapped disc is the CD block data
+    // the mapped disc stays open for the whole run: the CD block reads its sectors from it
     uint32_t done = 0;
 #ifdef SATURN_HOST_SDL
     if (window) return run_window(s);   // image stays mapped: the CD block reads from it
