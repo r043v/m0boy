@@ -12,6 +12,11 @@
 #define SATURN_SMPC 0x00100000u
 #define SATURN_SCU 0x05fe0000u
 #define SATURN_VDP2_REGS 0x05f80000u
+#define SATURN_CD_REGS 0x05890000u          /* CD block registers: HIRQ +08, HIRQ mask +0C, CR1..CR4 +18..+24 */
+#define SATURN_CD_DATA 0x05818000u          /* CD block data transfer register (32-bit FIFO) */
+#define SATURN_CD_DATA16 0x05898000u        /* the same FIFO through the 16-bit window */
+#define SATURN_DISC_WINDOW 0x70000000u      /* observation-only addresses: window + user-data byte offset of the disc */
+#define SATURN_CD_BUFFER 200u               /* sector buffer blocks of the CD block */
 #define SATURN_BIOS_STUB 0x00000000u        /* BIOS stand-in: `rts; nop` answering a call to an unset BIOS pointer */
 #define SATURN_BIOS_STUB_SIZE 4u
 #define SATURN_IP 0x06002000u
@@ -40,12 +45,26 @@ typedef struct {
 } SaturnCpu;
 
 typedef struct {
+    uint16_t hirq;                          /* interrupt status; a write of 0 bits clears them */
+    uint8_t status;                         /* CD status code (1 = PAUSE, 7 = NO DISC) */
+    uint8_t xfer_kind;                      /* 0 idle, 1 sector data, 2 inline buffer (TOC) */
+    uint32_t fad, play_end;                 /* current and last frame address played */
+    uint32_t buf_fad[SATURN_CD_BUFFER];     /* frame address of each buffered sector */
+    uint16_t buf_count, xfer_first, xfer_count;
+    uint32_t xfer_pos;                      /* byte position inside the transfer */
+    uint8_t xfer_delete;                    /* Get-then-Delete: free the sectors at End Data Transfer */
+    uint8_t inline_buf[408];
+    uint32_t commands, unhandled, last_unhandled;
+} SaturnCd;
+
+typedef struct {
     SaturnCpu cpu;
     uint64_t memory_hash, frame;
     uint32_t video_phase;
     uint16_t irq_pending;
     uint8_t irq_hold;
     uint32_t dma_unsupported;
+    SaturnCd cdb;
     uint8_t wram[2 * SATURN_WRAM_SIZE];
     uint8_t sound[0x80000], scsp[0x1000];
     uint8_t vdp1[0x80000], framebuffer[0x40000], vdp1_regs[0x20];
@@ -62,6 +81,9 @@ typedef struct {
     void *user;
     const uint8_t *bios;   /* optional 512 KiB BIOS image (not part of the state: read-only, shared) */
     size_t bios_size;
+    const uint8_t *disc;   /* optional mapped disc image (read-only, shared) */
+    size_t disc_size;
+    unsigned disc_sector, disc_header;
 } Saturn;
 
 typedef enum {

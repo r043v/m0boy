@@ -85,11 +85,17 @@ static void dma(Saturn *s, unsigned channel)
     // are recorded and raise the illegal-DMA source.
     if ((mode & DMA_INDIRECT) || ((src | dst | count) & (width - 1))) goto unsupported;
     for (uint32_t off = 0; off < count; off += width) {
-        const uint32_t from = (add & 0x100) ? src + off : src + (off & (4u - width));
-        if (!in_wram(from, width) || !dma_destination(dst, width)) goto unsupported;
+        const uint32_t from = (add & 0x100) ? src + off : src + (off & (4u - width));   // bit 8: the read address advances
+        const int port = saturn_cd_is_data_port(src);
+        if ((!port && !in_wram(from, width)) || !dma_destination(dst, width)) goto unsupported;
         uint8_t data[4];
-        for (unsigned i = 0; i < width; i++) data[i] = saturn_peek(s, from + i);
-        if (s->copy) s->copy(s->user, from, dst, width);
+        uint32_t seen = from;   // the address the observers see: a disc window address for CD data
+        for (unsigned i = 0; i < width; i++) {
+            uint32_t disc;
+            data[i] = port ? saturn_cd_data_byte(s, &disc) : saturn_peek(s, from + i);
+            if (port && !i) seen = disc == UINT32_MAX ? from : SATURN_DISC_WINDOW + disc;
+        }
+        if (s->copy) s->copy(s->user, seen, dst, width);
         for (unsigned i = 0; i < width; i++) saturn_poke(s, dst + i, data[i]);
         dst += write_add;
     }
@@ -112,6 +118,7 @@ static void trigger(Saturn *s, unsigned event)
 void saturn_devices_reset(Saturn *s)
 {
     poke32(s, SCU_IMS, 0xbfff);
+    saturn_cd_reset(s);
 }
 
 void saturn_devices_tick(Saturn *s, unsigned cycles)
@@ -153,6 +160,7 @@ static void smpc_command(Saturn *s, uint8_t command)
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value)
 {
     const uint32_t addr = saturn_physical(address);
+    if (addr - SATURN_CD_REGS < 0x40) { saturn_cd_write(s, address, width, value); return; }
     if (addr - SATURN_SMPC < 0x80) {
         if (width == 1 && addr == SATURN_SMPC + SMPC_COMREG) smpc_command(s, (uint8_t)value);
         return;

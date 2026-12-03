@@ -89,9 +89,11 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
         s->state.cpu.stop = SATURN_ADDRESS_ERROR;
         return 0;
     }
+    const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
-        const uint8_t byte = saturn_peek(s, addr + i);
-        observed(s, SATURN_READ, addr + i, byte);
+        uint32_t disc = UINT32_MAX;
+        const uint8_t byte = port ? saturn_cd_data_byte(s, &disc) : saturn_peek(s, addr + i);
+        observed(s, SATURN_READ, disc == UINT32_MAX ? addr + i : SATURN_DISC_WINDOW + disc, byte);
         value = (value << 8) | byte;
     }
     return value;
@@ -118,7 +120,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         observed(s, SATURN_WRITE, addr + i, byte);
         if (saturn_physical(addr + i) - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE) saturn_poke(s, addr + i, byte);   // the BIOS window is ROM
     }
-    if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80) saturn_mmio_write(s, addr, width, previous, value);
+    if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80 || physical - SATURN_CD_REGS < 0x40) saturn_mmio_write(s, addr, width, previous, value);
 }
 
 static void push(Saturn *s, uint32_t value)

@@ -6,6 +6,12 @@
 void saturn_devices_reset(Saturn *s);
 void saturn_devices_tick(Saturn *s, unsigned cycles);
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value);
+void saturn_cd_reset(Saturn *s);
+void saturn_cd_write(Saturn *s, uint32_t address, unsigned width, uint32_t value);
+int saturn_cd_is_data_port(uint32_t address);
+// Next byte of the CD data transfer; *disc_offset is its user-data offset on the disc, or UINT32_MAX when it does not come from the disc.
+uint8_t saturn_cd_data_byte(Saturn *s, uint32_t *disc_offset);
+uint32_t saturn_cd_signature(const SaturnCd *cd);
 unsigned saturn_irq_level(unsigned source);
 void saturn_irq_ack(Saturn *s, unsigned source);
 

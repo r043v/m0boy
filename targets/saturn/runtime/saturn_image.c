@@ -3,6 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 
 #define SECTOR 2048u
 
@@ -144,6 +147,14 @@ int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
             }
         }
     }
+#ifndef _WIN32
+    if (ok && f && image->sector_size) {   // a disc: map it for the CD block (failure leaves the drive empty)
+        fseek(f, 0, SEEK_END);
+        const size_t length = (size_t)ftell(f);   // the reads above moved the position
+        void *map = length ? mmap(NULL, length, PROT_READ, MAP_PRIVATE, fileno(f), 0) : MAP_FAILED;
+        if (map != MAP_FAILED) { image->disc = map; image->disc_size = length; }
+    }
+#endif
     if (f) fclose(f);
     if (!ok) {
         if (error_size) snprintf(error, error_size, "%s: %s", path, reason);
@@ -154,12 +165,17 @@ int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
 
 void saturn_image_close(SaturnImage *image)
 {
+#ifndef _WIN32
+    if (image->disc) munmap((void *)image->disc, image->disc_size);
+#endif
     free(image->bytes);
     memset(image, 0, sizeof *image);
 }
 
 int saturn_boot(Saturn *s, const SaturnImage *image)
 {
+    s->disc = image->disc; s->disc_size = image->disc_size;
+    s->disc_sector = image->sector_size; s->disc_header = image->sector_header;
     saturn_reset(s, image->entry, image->stack);
     return saturn_load(s, image->base, image->bytes, image->size);
 }

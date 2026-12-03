@@ -1,0 +1,241 @@
+#include "saturn_devices.h"
+
+#include <string.h>
+
+// HLE of the Saturn CD block at command level (no drive timing, no subcode, no CD-DA): a command written to
+// CR1..CR4 is answered at once in the same registers and the sectors it asks for are in the buffer when it
+// returns.  The disc is the read-only image the `Saturn` points at; the buffer holds frame addresses, not
+// data, so a fork copies a few hundred bytes of state and the data is read from the image when it is
+// transferred.  Unhandled commands are counted and the last one is recorded: nothing is silently accepted.
+#define REG_HIRQ 0x08u
+#define REG_MASK 0x0cu
+#define REG_CR1 0x18u
+#define REG_CR2 0x1cu
+#define REG_CR3 0x20u
+#define REG_CR4 0x24u
+
+#define HIRQ_CMOK 0x0001u
+#define HIRQ_DRDY 0x0002u
+#define HIRQ_CSCT 0x0004u
+#define HIRQ_BFUL 0x0008u
+#define HIRQ_PEND 0x0010u
+#define HIRQ_SCDQ 0x0400u
+#define HIRQ_EHST 0x0080u
+#define HIRQ_ESEL 0x0040u
+
+#define ST_PAUSE 0x01u
+#define ST_NODISC 0x07u
+#define FAD_ORIGIN 150u
+#define SECTOR_USER 2048u
+
+static uint16_t reg_get(const Saturn *s, unsigned reg)
+{
+    return (uint16_t)(s->state.cd[reg] << 8 | s->state.cd[reg + 1]);
+}
+
+static void reg_set(Saturn *s, unsigned reg, uint16_t value)
+{
+    s->state.cd[reg] = (uint8_t)(value >> 8);
+    s->state.cd[reg + 1] = (uint8_t)value;
+}
+
+static uint32_t disc_sectors(const Saturn *s)
+{
+    if (!s->disc || !s->disc_sector) return 0;
+    return (uint32_t)(s->disc_size / s->disc_sector);
+}
+
+// Byte `offset` of the user data of the data track (sector = offset / 2048), or -1 past the end of the image.
+static int disc_byte(const Saturn *s, uint32_t offset)
+{
+    const uint64_t at = (uint64_t)(offset / SECTOR_USER) * s->disc_sector + s->disc_header + offset % SECTOR_USER;
+    return s->disc && at < s->disc_size ? s->disc[at] : -1;
+}
+
+static void sync(Saturn *s)
+{
+    reg_set(s, REG_HIRQ, s->state.cdb.hirq);
+}
+
+static void respond_status(Saturn *s)
+{
+    const SaturnCd *cd = &s->state.cdb;
+    reg_set(s, REG_CR1, (uint16_t)(cd->status << 8));
+    reg_set(s, REG_CR2, 0x4101);
+    reg_set(s, REG_CR3, (uint16_t)(0x0100 | (cd->fad >> 16 & 0xff)));
+    reg_set(s, REG_CR4, (uint16_t)cd->fad);
+}
+
+static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
+{
+    if (first >= cd->buf_count) return;
+    if (count > cd->buf_count - first) count = cd->buf_count - first;
+    memmove(&cd->buf_fad[first], &cd->buf_fad[first + count], (cd->buf_count - first - count) * sizeof cd->buf_fad[0]);
+    cd->buf_count -= count;
+}
+
+static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t cr4)
+{
+    SaturnCd *cd = &s->state.cdb;
+    const uint32_t first = (uint32_t)(cr1 & 0xff) << 16 | cr2, last = (uint32_t)(cr3 & 0xff) << 16 | cr4;
+    // bit 23 flags a frame address; otherwise the start is a track number (track 1: the one data track) and the
+    // end is a sector count.  A flagged end is a frame address, exclusive.
+    uint32_t fad = first & 0x800000u ? first & 0x7fffffu : FAD_ORIGIN;
+    uint32_t count = last & 0x800000u ? ((last & 0x7fffffu) > fad ? (last & 0x7fffffu) - fad : 0) : last;
+    if (!count && !(first & 0x800000u)) count = disc_sectors(s);
+    const uint32_t start = fad;
+    for (; count && fad - FAD_ORIGIN < disc_sectors(s); fad++, count--) {
+        if (cd->buf_count == SATURN_CD_BUFFER) { cd->hirq |= HIRQ_BFUL; break; }
+        cd->buf_fad[cd->buf_count++] = fad;
+    }
+    if (fad != start) cd->hirq |= HIRQ_CSCT | HIRQ_SCDQ;
+    cd->hirq |= HIRQ_PEND;
+    cd->fad = fad;
+    cd->play_end = fad;
+    cd->status = ST_PAUSE;
+}
+
+static void toc(Saturn *s)
+{
+    SaturnCd *cd = &s->state.cdb;
+    uint8_t *t = cd->inline_buf;
+    memset(t, 0xff, 408);
+    const uint32_t lead_out = disc_sectors(s) + FAD_ORIGIN;
+    // track 1 (data, ctrl/adr 41) at FAD 150, then A0 (first track), A1 (last track), A2 (lead-out); the other entries stay unused
+    const uint32_t words[4] = { 0x41000000u | FAD_ORIGIN, 0x41010000u, 0x41010000u, 0x41000000u | lead_out };
+    for (unsigned i = 0; i < 4; i++)
+        for (unsigned b = 0; b < 4; b++) t[i * 4 + b] = (uint8_t)(words[i] >> (24 - 8 * b));
+    cd->xfer_kind = 2;
+    cd->xfer_pos = 0;
+    cd->xfer_count = 1;
+}
+
+static void command(Saturn *s)
+{
+    SaturnCd *cd = &s->state.cdb;
+    const uint16_t cr1 = reg_get(s, REG_CR1), cr2 = reg_get(s, REG_CR2), cr3 = reg_get(s, REG_CR3), cr4 = reg_get(s, REG_CR4);
+    cd->commands++;
+    if (!s->disc) cd->status = ST_NODISC;
+    cd->hirq |= HIRQ_CMOK;
+    switch (cr1 >> 8) {
+    case 0x00: respond_status(s); break;                                    // Get Status
+    case 0x01:                                                              // Get Hardware Info
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0);
+        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        break;
+    case 0x02: toc(s); cd->hirq |= HIRQ_DRDY;                               // Get TOC
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0xcc);
+        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        break;
+    case 0x03: {                                                            // Get Session Info
+        const uint32_t out = disc_sectors(s) + FAD_ORIGIN;
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0);
+        reg_set(s, REG_CR3, (uint16_t)(0x0100 | (cr1 & 0xff ? 0 : out >> 16 & 0xff)));
+        reg_set(s, REG_CR4, (uint16_t)out);
+        break;
+    }
+    case 0x04:                                                              // Initialize CD System
+        cd->buf_count = 0; cd->xfer_kind = 0; cd->status = s->disc ? ST_PAUSE : ST_NODISC; cd->fad = FAD_ORIGIN;
+        respond_status(s);
+        break;
+    case 0x06:                                                              // End Data Transfer
+        if (cd->xfer_kind == 1 && cd->xfer_delete) drop_sectors(cd, cd->xfer_first, cd->xfer_count);
+        cd->xfer_kind = 0; cd->xfer_delete = 0;
+        cd->hirq |= HIRQ_EHST;
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0xffff); reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        break;
+    case 0x10: play(s, cr1, cr2, cr3, cr4); respond_status(s); break;       // Play Disc
+    case 0x30: case 0x40: case 0x42: case 0x44: case 0x46:                  // device connection, filter range/subheader/mode/connection
+        respond_status(s); break;                                           // single buffer partition: the filters are not modelled
+    case 0x48: cd->buf_count = 0; cd->hirq |= HIRQ_ESEL; respond_status(s); break;   // Reset Selector
+    case 0x50:                                                              // Get Buffer Size
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0x0000);
+        reg_set(s, REG_CR3, 0x1800); reg_set(s, REG_CR4, (uint16_t)(SATURN_CD_BUFFER - cd->buf_count));
+        break;
+    case 0x51:                                                              // Get Sector Number
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0); reg_set(s, REG_CR3, 0);
+        reg_set(s, REG_CR4, cd->buf_count);
+        break;
+    case 0x53: case 0x54: {                                                 // Calculate / Get Actual Size
+        const uint32_t words = (uint32_t)cd->buf_count * (SECTOR_USER / 2);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0);
+        reg_set(s, REG_CR3, (uint16_t)(words >> 16)); reg_set(s, REG_CR4, (uint16_t)words);
+        break;
+    }
+    case 0x61: case 0x63: {                                                 // Get Sector Data / Get then Delete
+        const unsigned first = cr2, count = cr4 == 0xffff ? cd->buf_count - (first < cd->buf_count ? first : cd->buf_count) : cr4;
+        if (first >= cd->buf_count || !count) { cd->unhandled++; cd->last_unhandled = cr1 >> 8; respond_status(s); break; }
+        cd->xfer_kind = 1; cd->xfer_pos = 0; cd->xfer_first = (uint16_t)first;
+        cd->xfer_count = (uint16_t)(count > (unsigned)(cd->buf_count - first) ? cd->buf_count - first : count);
+        cd->xfer_delete = (cr1 >> 8) == 0x63;
+        cd->hirq |= HIRQ_DRDY;
+        respond_status(s);
+        break;
+    }
+    case 0x62:                                                              // Delete Sector Data
+        drop_sectors(cd, cr2, cr4 == 0xffff ? cd->buf_count : cr4);
+        respond_status(s);
+        break;
+    default:
+        cd->unhandled++;
+        cd->last_unhandled = cr1 >> 8;
+        respond_status(s);
+        break;
+    }
+    sync(s);
+}
+
+void saturn_cd_reset(Saturn *s)
+{
+    SaturnCd *cd = &s->state.cdb;
+    memset(cd, 0, sizeof *cd);
+    cd->status = s->disc ? ST_PAUSE : ST_NODISC;
+    cd->fad = FAD_ORIGIN;
+    cd->hirq = HIRQ_CMOK | HIRQ_DRDY | HIRQ_SCDQ;   // a power-on CD block reports command-ready
+    reg_set(s, REG_MASK, 0);
+    sync(s);
+}
+
+void saturn_cd_write(Saturn *s, uint32_t address, unsigned width, uint32_t value)
+{
+    const uint32_t reg = saturn_physical(address) - SATURN_CD_REGS;
+    if (reg == REG_HIRQ && width == 2) s->state.cdb.hirq &= (uint16_t)value;
+    sync(s);   // the generic store may have overwritten HIRQ; its value lives in the block state
+    if (reg == REG_CR4 && width == 2) command(s);
+}
+
+int saturn_cd_is_data_port(uint32_t address)
+{
+    const uint32_t a = saturn_physical(address);
+    return a - SATURN_CD_DATA < 4 || a - SATURN_CD_DATA16 < 4;
+}
+
+uint8_t saturn_cd_data_byte(Saturn *s, uint32_t *disc_offset)
+{
+    SaturnCd *cd = &s->state.cdb;
+    *disc_offset = UINT32_MAX;
+    if (cd->xfer_kind == 2) {
+        const uint8_t v = cd->xfer_pos < sizeof cd->inline_buf ? cd->inline_buf[cd->xfer_pos] : 0;
+        cd->xfer_pos++;
+        return v;
+    }
+    if (cd->xfer_kind != 1) return 0;
+    const uint32_t sector = cd->xfer_pos / SECTOR_USER;
+    if (sector >= cd->xfer_count) return 0;
+    const uint32_t fad = cd->buf_fad[cd->xfer_first + sector];
+    const uint32_t offset = (fad - FAD_ORIGIN) * SECTOR_USER + cd->xfer_pos % SECTOR_USER;
+    cd->xfer_pos++;
+    const int byte = disc_byte(s, offset);
+    if (byte < 0) return 0;
+    *disc_offset = offset;
+    return (uint8_t)byte;
+}
+
+uint32_t saturn_cd_signature(const SaturnCd *cd)
+{
+    uint32_t h = cd->hirq * 2654435761u ^ cd->status ^ cd->fad * 40503u;
+    h = (h ^ cd->buf_count) * 2654435761u;
+    for (unsigned i = 0; i < cd->buf_count; i++) h = (h ^ cd->buf_fad[i]) * 2654435761u;
+    h = (h ^ cd->xfer_kind ^ (uint32_t)cd->xfer_first << 8 ^ (uint32_t)cd->xfer_count << 16) * 2654435761u;
+    return (h ^ cd->xfer_pos) * 2654435761u;
+}
