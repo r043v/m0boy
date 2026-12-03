@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef SATURN_HOST_SDL
+#include <SDL.h>
+#endif
 
 static int read_number(const char *arg, uint32_t *value)
 {
@@ -32,14 +35,61 @@ static void watch_access(void *user, SaturnAccess access, uint32_t addr, uint8_t
         printf("write %08x <- %02x at pc=%08x\n", (unsigned)addr, value, (unsigned)s->state.cpu.pc);
 }
 
+#ifdef SATURN_HOST_SDL
+// Standard m0boy window: the on-demand VDP renderer's frame, paced at ~60 Hz, keyboard -> pad 1.
+static int run_window(Saturn *s)
+{
+    if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 2; }
+    SDL_Window *win = SDL_CreateWindow("m0boy Saturn", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SATURN_VDP_MAX_W * 2, SATURN_VDP_MAX_H * 2, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
+    SDL_Renderer *r = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED) : NULL;
+    if (win && !r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+    SDL_Texture *tex = r ? SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, SATURN_VDP_MAX_W, SATURN_VDP_MAX_H) : NULL;
+    uint32_t *px = malloc(SATURN_VDP_MAX_W * SATURN_VDP_MAX_H * sizeof *px);
+    if (!tex || !px) { fprintf(stderr, "SDL window: %s\n", SDL_GetError()); return 2; }
+    SDL_RenderSetLogicalSize(r, 4, 3);   // letterboxed 4:3
+    int running = 1;
+    while (running) {
+        const uint64_t frame = s->state.frame;
+        const Uint32 t0 = SDL_GetTicks();
+        for (unsigned n = 0; s->state.frame == frame && n < 4000000u; n++)
+            if (!saturn_step(s)) { fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.cpu.stop), (unsigned)s->state.cpu.pc); running = 0; break; }
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT) running = 0;
+        const Uint8 *k = SDL_GetKeyboardState(NULL);
+        static const struct { int sc; unsigned bit; } map[] = {
+            { SDL_SCANCODE_UP, 0 }, { SDL_SCANCODE_DOWN, 1 }, { SDL_SCANCODE_LEFT, 2 }, { SDL_SCANCODE_RIGHT, 3 },
+            { SDL_SCANCODE_Z, 4 }, { SDL_SCANCODE_X, 5 }, { SDL_SCANCODE_C, 6 }, { SDL_SCANCODE_RETURN, 7 },
+            { SDL_SCANCODE_A, 8 }, { SDL_SCANCODE_S, 9 }, { SDL_SCANCODE_D, 10 }, { SDL_SCANCODE_Q, 11 }, { SDL_SCANCODE_W, 12 } };
+        uint16_t pad = 0;
+        for (unsigned i = 0; i < sizeof map / sizeof *map; i++) if (k[map[i].sc]) pad |= (uint16_t)(1u << map[i].bit);
+        s->state.pad[0] = pad;
+        unsigned w = 320, h = 224;
+        saturn_render(s, px, &w, &h);
+        SDL_Rect src = { 0, 0, (int)w, (int)h };
+        SDL_UpdateTexture(tex, NULL, px, SATURN_VDP_MAX_W * sizeof *px);
+        SDL_RenderClear(r);
+        SDL_RenderSetLogicalSize(r, (int)w, (int)h);
+        SDL_RenderCopy(r, tex, &src, NULL);
+        SDL_RenderPresent(r);
+        const Uint32 spent = SDL_GetTicks() - t0;
+        if (spent < 16) SDL_Delay(16 - spent);
+    }
+    free(px); SDL_DestroyTexture(tex); SDL_DestroyRenderer(r); SDL_DestroyWindow(win); SDL_Quit();
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     uint32_t addr = 0, entry = 0, steps = 100000;
-    const char *ppm = NULL, *dump = NULL;
+    const char *ppm = NULL, *dump = NULL, *bios_path = NULL;
+    int window = 0;
     if (argc < 2) goto usage;
     for (int i = 2; i < argc; i += 2) {
+        if (!strcmp(argv[i], "--window")) { window = 1; i--; continue; }
         if (i + 1 == argc) goto usage;
         if (!strcmp(argv[i], "--dump")) { dump = argv[i + 1]; continue; }
+        if (!strcmp(argv[i], "--bios")) { bios_path = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--ppm")) { ppm = argv[i + 1]; continue; }
         uint32_t *value = NULL;
         if (!strcmp(argv[i], "--load")) value = &addr;
@@ -55,14 +105,28 @@ int main(int argc, char **argv)
         return 2;
     }
     Saturn *s = malloc(sizeof *s);
+    if (s) memset(s, 0, sizeof *s);
+    if (s && bios_path) {   // optional real BIOS: boots through it, the disc image is the CD block's data
+        FILE *bf = fopen(bios_path, "rb");
+        uint8_t *bios = bf ? malloc(0x80000) : NULL;
+        const size_t n = bios ? fread(bios, 1, 0x80000, bf) : 0;
+        if (bf) fclose(bf);
+        if (!n) { fprintf(stderr, "cannot read BIOS %s\n", bios_path); return 2; }
+        s->bios = bios; s->bios_size = n;
+    }
     if (!s || !saturn_boot(s, &image)) {
         fprintf(stderr, "cannot initialize Saturn\n");
         saturn_image_close(&image);
         free(s);
         return 2;
     }
-    saturn_image_close(&image);
+    if (!bios_path) saturn_image_close(&image);   // with a BIOS the mapped disc is the CD block data
     uint32_t done = 0;
+#ifdef SATURN_HOST_SDL
+    if (window) return run_window(s);   // image stays mapped: the CD block reads from it
+#else
+    if (window) { fprintf(stderr, "saturn_host: built without SDL2\n"); return 2; }
+#endif
     if (getenv("SATURN_WATCH_ADDR")) { g_watch_addr = (unsigned)strtoul(getenv("SATURN_WATCH_ADDR"), NULL, 16); s->observe = watch_access; s->user = s; }
     if (getenv("SATURN_BOOT_SR")) s->state.cpu.sr = (uint32_t)strtoul(getenv("SATURN_BOOT_SR"), NULL, 16);
     if (getenv("SATURN_BOOT_IMS")) { const uint32_t v = (uint32_t)strtoul(getenv("SATURN_BOOT_IMS"), NULL, 16); for (int i = 0; i < 4; i++) saturn_poke(s, 0x25fe00a0u + i, v >> (24 - 8 * i)); }
@@ -128,6 +192,6 @@ int main(int argc, char **argv)
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host IMAGE [--load ADDR] [--entry ADDR] [--steps N]\n");
+    fprintf(stderr, "usage: saturn_host IMAGE [--bios F] [--window] [--load ADDR] [--entry ADDR] [--steps N]\n");
     return 2;
 }
