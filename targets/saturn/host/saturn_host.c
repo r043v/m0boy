@@ -86,6 +86,27 @@ int main(int argc, char **argv)
            (unsigned)((saturn_peek(s, 0x25fe00a4) << 24) | (saturn_peek(s, 0x25fe00a5) << 16) | (saturn_peek(s, 0x25fe00a6) << 8) | saturn_peek(s, 0x25fe00a7)));
     printf("r1=%08x r5=%08x\n", (unsigned)c->r[1], (unsigned)c->r[5]);
     printf("slave_on=%d slave_wait=%d slave_pc=%08x slave_sr=%08x\n", s->state.slave_on, s->state.slave_wait, (unsigned)s->state.slave.cpu.pc, (unsigned)s->state.slave.cpu.sr);
+    if (getenv("SATURN_VDP2_VRAM")) {
+        for (unsigned blk = 0; blk < 0x80000; blk += 0x8000) { unsigned nz = 0; for (unsigned i = 0; i < 0x8000; i++) nz += saturn_peek(s, 0x25e00000u + blk + i) != 0; if (nz) printf("vram %05x: %u nonzero\n", blk, nz); }
+        printf("cram:"); for (unsigned i = 0; i < 32; i += 2) printf(" %04x", (saturn_peek(s, 0x25f00000u + i) << 8) | saturn_peek(s, 0x25f00000u + i + 1)); printf("\n");
+    }
+    if (getenv("SATURN_VDP1_CMDS")) {
+        uint32_t a = 0;
+        for (int i = 0; i < 2000; i++) {
+            uint16_t w[16];
+            for (int k = 0; k < 16; k++) w[k] = (saturn_peek(s, 0x25c00000u + a + k * 2) << 8) | saturn_peek(s, 0x25c00000u + a + k * 2 + 1);
+            if ((w[0] & 15) != 6 || w[6] != 0x2328) { printf("%05x:", a); for (int k = 0; k < 16; k++) printf(" %04x", w[k]); printf("\n"); }
+            if (w[0] & 0x8000) break;
+            const unsigned jm = (w[0] >> 12) & 7;
+            if (jm == 1) a = w[1] * 8u; else if (jm == 0) a += 32; else break;
+        }
+        printf("PTMR/FBCR etc: "); for (unsigned r = 0; r < 0x12; r += 2) printf(" %04x", (saturn_peek(s, 0x25d00000u + r) << 8) | saturn_peek(s, 0x25d00000u + r + 1)); printf("\n");
+    }
+    if (getenv("SATURN_VDP2_REGS")) {
+        for (unsigned a = 0; a < 0x120; a += 2) { if (!(a & 15)) printf("\n%03x:", a);
+            printf(" %04x", (saturn_peek(s, 0x25f80000u + a) << 8) | saturn_peek(s, 0x25f80000u + a + 1)); }
+        printf("\n");
+    }
     if (dump) {   // --dump FILE: work RAM $06000000.. as raw bytes (for disassembly)
         FILE *o = fopen(dump, "wb");
         if (o) { for (uint32_t a = 0; a < 0x100000; a++) fputc(saturn_peek(s, 0x06000000u + a), o); fclose(o); }

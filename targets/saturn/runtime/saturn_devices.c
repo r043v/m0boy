@@ -295,6 +295,22 @@ static void smpc_command(Saturn *s, uint8_t command)
 {
     s->state.smpc[SMPC_OREG31] = command;
     s->state.smpc[SMPC_SR] = command == SMPC_INTBACK ? 0x40u : 0u;
+    if (command == SMPC_INTBACK && !(s->state.smpc[0x01] & 1u) && (s->state.smpc[0x03] & 8u)) {   // IREG0 bit0 clear, IREG1 bit3 set: peripheral data only
+        uint8_t *o = &s->state.smpc[0x21];                  // OREG0.., one per odd byte
+        unsigned n = 0;
+#define OREG(v) (o[2 * n++] = (uint8_t)(v))
+        for (unsigned port = 0; port < 2; port++) {
+            if (port == 0) {                                // port 1: a digital pad (id 0x02, two data bytes), no multitap
+                const unsigned b = s->state.pad[0];
+                OREG(0xf1); OREG(0x02);
+                OREG(~((b & 8 ? 0x80 : 0) | (b & 4 ? 0x40 : 0) | (b & 2 ? 0x20 : 0) | (b & 1 ? 0x10 : 0) |
+                       (b & 0x80 ? 8 : 0) | (b & 0x10 ? 4 : 0) | (b & 0x40 ? 2 : 0) | (b & 0x20 ? 1 : 0)));   // R L D U Start A C B, active low
+                OREG(~((b & 0x100 ? 0x80 : 0) | (b & 0x200 ? 0x40 : 0) | (b & 0x400 ? 0x20 : 0) | (b & 0x1000 ? 0x10 : 0) | (b & 0x800 ? 8 : 0)));   // X Y Z R L, bits 2..0 read 1
+            } else OREG(0xf0);                              // port 2: nothing connected
+        }
+#undef OREG
+        s->state.smpc[SMPC_SR] = 0x80u | 0x40u;             // PDE: peripheral data exists
+    }
     s->state.smpc[SMPC_SF] = 0;
     if (command == 0x02u || command == 0x03u) {   // SSHON / SSHOFF
         if (command == 0x02u && !s->state.slave_on) {   // power-on reset of the slave SH-2

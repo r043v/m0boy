@@ -90,6 +90,7 @@ typedef struct {
     uint8_t vdp1[0x80000], framebuffer[0x40000], vdp1_regs[0x20];
     uint8_t vdp2[0x80000], cram[0x1000], vdp2_regs[0x200];
     uint8_t smpc[0x80], scu[0x100], cd[0x40];
+    uint16_t pad[2];   /* host controller state, port 1 and 2: bit0 Up 1 Down 2 Left 3 Right 4 A 5 B 6 C 7 Start 8 X 9 Y 10 Z 11 L 12 R (1 = pressed) */
     uint8_t backup[0x10000], onchip[0x200];
     uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
 } SaturnState;
