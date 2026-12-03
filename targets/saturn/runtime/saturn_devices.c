@@ -207,6 +207,18 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         raise_irq(s, 2);
         trigger(s, 2);
     }
+    // SCU timers: timer 0 (source 3) fires when the line counter reaches T0C (+$90); timer 1 (source 4) fires at each
+    // line start when T1MD (+$98) bit 0 enables it, and, with bit 8 set, only on the line where timer 0 matched.
+    // The in-line position T1S (+$94) is not modelled: the interrupt is raised at the line start.
+    {
+        const uint32_t t0c = peek32(s, SATURN_SCU + 0x90) & 0x3ff, t1md = peek32(s, SATURN_SCU + 0x98);
+        for (uint32_t k = old / LINE_CYCLES + 1; k * LINE_CYCLES <= now; k++) {
+            const uint32_t line = k % 263u;
+            const int t0 = line == t0c;
+            if (t0) raise_irq(s, 3);
+            if ((t1md & 1u) && (!(t1md & 0x100u) || t0)) raise_irq(s, 4);
+        }
+    }
     {
         const uint32_t vcnt = (now >= FRAME_CYCLES ? now - FRAME_CYCLES : now) / LINE_CYCLES;
         saturn_poke(s, SATURN_VDP2_REGS + 0x0a, (uint8_t)(vcnt >> 8));
