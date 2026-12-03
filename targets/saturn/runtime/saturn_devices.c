@@ -378,7 +378,7 @@ static void smpc_command(Saturn *s, uint8_t command)
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value)
 {
     const uint32_t addr = saturn_physical(address);
-    if (addr - SATURN_CD_REGS < 0x40) { saturn_cd_write(s, address, width, value); return; }
+    if (addr - SATURN_CD_REGS < 0x8000) { saturn_cd_write(s, address, width, value); return; }
     if (addr - 0x05d00000u < 0x20) {   // VDP1 registers: PTMR (+$04) starts the drawing; the drawing is instantaneous here, so EDSR (+$10) reports
         const uint32_t reg = addr - 0x05d00000u;   // the current frame end (CEF, bit 1) and the before-frame end (BEF, bit 0)
         if (reg == 0x04 || reg == 0x05) { const uint32_t v = width == 2 ? (value & 0xffffu) : reg == 0x05 ? (value & 0xffu) : (value << 8); if (v & 3u) s->state.vdp1_regs[0x11] |= 3u; }

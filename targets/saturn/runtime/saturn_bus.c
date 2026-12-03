@@ -21,7 +21,7 @@ static size_t bus_offset(uint32_t addr)
     REGION(0x00000000u, bios);
     REGION(SATURN_SMPC, smpc);
     REGION(0x00180000u, backup);
-    REGION(0x05890000u, cd);
+    if (a - 0x05890000u < 0x8000u) return offsetof(SaturnState, cd) + (a & (sizeof(((SaturnState *)0)->cd) - 1));   // the block's registers repeat every $40 across $25890000-$25897FFF (a game echo-tests them at $25895001)
     REGION(0x05a00000u, sound);
     REGION(0x05b00000u, scsp);
     REGION(SATURN_VDP1, vdp1);

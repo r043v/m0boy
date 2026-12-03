@@ -393,7 +393,7 @@ void saturn_cd_reset(Saturn *s)
 
 void saturn_cd_write(Saturn *s, uint32_t address, unsigned width, uint32_t value)
 {
-    const uint32_t reg = saturn_physical(address) - SATURN_CD_REGS;
+    const uint32_t reg = (saturn_physical(address) - SATURN_CD_REGS) & 0x3f;
     if (reg == REG_HIRQ && width == 2) s->state.cdb.hirq &= (uint16_t)value;
     if (reg == REG_CR1 || reg == REG_CR2 || reg == REG_CR3) s->state.cdb.cmd_partial = 1;
     sync(s);   // the generic store may have overwritten HIRQ; its value lives in the block state
