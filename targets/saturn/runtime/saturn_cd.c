@@ -170,6 +170,14 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
             iso_entries(s, (unsigned)id, &e, &found);
             if (found && (e.flags & 2)) { cd->dir_lba = e.lba; cd->dir_size = e.size; }
         }
+        if (op == 0x71) {   // Read Directory: the directory sectors go into the buffer; a game parses the names from them
+            uint32_t lba, size;
+            cd_dir(s, &lba, &size);
+            cd->buf_count = 0;
+            for (uint32_t i = 0; i < (size + SECTOR_USER - 1) / SECTOR_USER && cd->buf_count < SATURN_CD_BUFFER; i++)
+                cd->buf_fad[cd->buf_count++] = lba + i + FAD_ORIGIN;
+            if (cd->buf_count) cd->hirq |= HIRQ_CSCT;
+        }
         cd->hirq |= HIRQ_EFLS;
         respond_status(s);
         break;
