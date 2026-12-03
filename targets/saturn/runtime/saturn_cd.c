@@ -93,12 +93,16 @@ static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
 
 // A play or a file read feeds the buffer as it has room: what does not fit stays pending (the drive keeps playing)
 // and moves in when the host frees sectors.  The end of the stream raises PEND (and EFLS for a file read).
-static void stream_fill(Saturn *s)
+// A play runs at the drive's pace (about 2 sectors per video frame (two ticks per frame) at double speed, the rate seen on the Yabause oracle);
+// a file read stays instantaneous.  `paced` limits the sectors moved by this call to that rate.
+#define SECTORS_PER_TICK 1u
+static void stream_fill(Saturn *s, int paced)
 {
     SaturnCd *cd = &s->state.cdb;
     if (!cd->pend_count) return;
     const uint32_t before = cd->pend_fad;
-    while (cd->pend_count && cd->pend_fad - FAD_ORIGIN < disc_sectors(s) && cd->buf_count < SATURN_CD_BUFFER) {
+    unsigned room = paced && !cd->pend_file ? SECTORS_PER_TICK : ~0u;
+    while (room-- && cd->pend_count && cd->pend_fad - FAD_ORIGIN < disc_sectors(s) && cd->buf_count < SATURN_CD_BUFFER) {
         cd->buf_fad[cd->buf_count++] = cd->pend_fad++;
         cd->pend_count--;
     }
@@ -118,7 +122,7 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     cd->pend_fad = fad; cd->pend_count = count; cd->pend_file = (uint8_t)file;
     cd->fad = fad;
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
-    stream_fill(s);
+    stream_fill(s, 1);   // a play delivers its first sector at once, the following ones at the drive's pace
 }
 
 static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t cr4)
@@ -378,7 +382,7 @@ static void command(Saturn *s)
         respond_status(s);
         break;
     }
-    if (cd->xfer_kind != 1) stream_fill(s);   // sectors freed by a delete let the pending stream move on
+    if (cd->xfer_kind != 1 && cd->pend_file) stream_fill(s, 0);   // sectors freed by a delete let the pending stream move on
     sync(s);
 }
 
@@ -400,7 +404,7 @@ void saturn_cd_tick(Saturn *s)
     SaturnCd *cd = &s->state.cdb;
     if (!s->disc) return;
     cd->hirq |= HIRQ_SCDQ;
-    if (cd->xfer_kind != 1) stream_fill(s);
+    if (cd->xfer_kind != 1) stream_fill(s, 1);
     // Idle drive: the response registers carry the periodic status report (status code | 0x20) instead of the last response.
     if ((cd->commands || cd->quiet_ticks) && !cd->cmd_cycles && !cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2)
         respond_periodic_status(s);
