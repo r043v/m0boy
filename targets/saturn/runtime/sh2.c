@@ -487,6 +487,100 @@ static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
     return 1;
 }
 
+// JP v1.00 BUP entry point and the work-area pointer to its dispatch table.
+#define BUP_INIT_PC 0x0007d600u
+#define BUP_TABLE_PTR 0x06000354u
+#define BUP_HLE_ENTRIES 0x0007d700u
+
+static int bup_wram(uint32_t address, unsigned size, unsigned alignment)
+{
+    const uint32_t a = saturn_physical(address);
+    return !(a & (alignment - 1)) && (a - SATURN_WRAM_H <= SATURN_WRAM_SIZE - size ||
+                        a - SATURN_WRAM_L <= SATURN_WRAM_SIZE - size);
+}
+
+#define BUP_RAM 0x00180000u
+#define BUP_BLOCK_SIZE 64u
+#define BUP_BLOCKS 512u
+
+static const char bup_signature[] = "BackUpRam Format";
+
+static uint8_t bup_header_byte(unsigned i)
+{
+    return (uint8_t)bup_signature[i % (sizeof bup_signature - 1)];
+}
+
+static int bup_hle_storage(Saturn *s, unsigned function)
+{
+    SaturnCpu *c = &s->state.cpu;
+    if (c->r[4] != 0) return 0;
+
+    if (function == 2) {  // BUP_Format
+        for (unsigned i = 0; i < BUP_BLOCKS * BUP_BLOCK_SIZE; i++)
+            write_bus(s, BUP_RAM + i * 2 + 1, 1, i < BUP_BLOCK_SIZE ? bup_header_byte(i) : 0);
+        c->r[0] = 0;
+        return 1;
+    }
+
+    if (function != 3) return 0;  // BUP_Stat
+    for (unsigned i = 0; i < BUP_BLOCK_SIZE; i++) {
+        if (read_bus(s, BUP_RAM + i * 2 + 1, 1) != bup_header_byte(i)) {
+            c->r[0] = 2;  // BUP_UNFORMAT
+            return 1;
+        }
+    }
+
+    // Only the empty filesystem is handled until file chains are supported.
+    const uint32_t status = c->r[6];
+    if (!bup_wram(status, 24, 4)) return 0;
+    for (unsigned i = BUP_BLOCK_SIZE; i < BUP_BLOCKS * BUP_BLOCK_SIZE; i++)
+        if (saturn_peek(s, BUP_RAM + i * 2 + 1)) return 0;
+    const unsigned free_blocks = BUP_BLOCKS - 2;
+    const unsigned free_bytes = 58 * free_blocks - 30;
+    const uint64_t file_blocks = ((uint64_t)c->r[5] + 30 + 57) / 58;
+    const uint32_t values[] = { BUP_BLOCKS * BUP_BLOCK_SIZE, BUP_BLOCKS, BUP_BLOCK_SIZE,
+                                free_bytes, free_blocks, free_blocks / file_blocks };
+    for (unsigned i = 0; i < sizeof values / sizeof *values; i++)
+        write_bus(s, status + i * 4, 4, values[i]);
+    c->r[0] = 0;
+    return 1;
+}
+
+static int bup_hle_init(Saturn *s)
+{
+    SaturnCpu *c = &s->state.cpu;
+    const uint32_t library = c->r[4], work = c->r[5], config = c->r[6];
+    if (!bup_wram(library, 0x4000, 4) || !bup_wram(work, 0x2000, 4) || !bup_wram(config, 12, 2))
+        return 0;
+
+    write_bus(s, BUP_TABLE_PTR, 4, work);
+    write_bus(s, work, 4, library);
+    for (unsigned i = 1; i < 12; i++)
+        write_bus(s, work + i * 4, 4, BUP_HLE_ENTRIES + i * 2);
+    // BupConfig: unit ID and partition count as two 16-bit fields.
+    write_bus(s, config, 2, 1);
+    write_bus(s, config + 2, 2, 1);
+    write_bus(s, config + 4, 2, 0);
+    write_bus(s, config + 6, 2, 1);
+    write_bus(s, config + 8, 2, 0);
+    write_bus(s, config + 10, 2, 0);
+    c->r[0] = 0;
+    return 1;
+}
+
+static int bup_hle(Saturn *s, uint32_t pc)
+{
+    if (pc == BUP_INIT_PC) {
+        if (!bup_hle_init(s)) return 0;
+    } else {
+        const uint32_t entry = pc - BUP_HLE_ENTRIES;
+        if ((entry & 1) || entry >= 24 || !bup_hle_storage(s, entry / 2)) return 0;
+    }
+    s->state.cpu.pc = s->state.cpu.pr;
+    saturn_devices_tick(s, 1);
+    return 1;
+}
+
 static int step_inner(Saturn *s, int alternate)
 {
     SaturnCpu *c = &s->state.cpu;
@@ -507,6 +601,7 @@ static int step_inner(Saturn *s, int alternate)
         return c->stop == SATURN_RUNNING;
     }
     if (s->state.irq_hold) s->state.irq_hold--;
+    if (!s->bios && saturn_physical(pc) < 0x80000u && bup_hle(s, saturn_physical(pc))) return 1;
     if (!fetch(s, pc, &op)) return 0;
     const SaturnInsn i = saturn_decode(op);
     unsigned cycles = i.delay ? 2 : 1;
