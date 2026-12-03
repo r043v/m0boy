@@ -105,6 +105,41 @@ static uint32_t read_signed(Saturn *s, uint32_t addr, unsigned width)
     return width == 4 ? v : (uint32_t)sign_extend(v, width * 8);
 }
 
+static uint32_t chip32(Saturn *s, uint32_t reg)
+{
+    uint32_t v = 0;
+    for (unsigned i = 0; i < 4; i++) v = (v << 8) | saturn_peek(s, 0xffffff00u + reg + i);
+    return v;
+}
+
+static void chip32_set(Saturn *s, uint32_t reg, uint32_t v)
+{
+    for (unsigned i = 0; i < 4; i++) saturn_poke(s, 0xffffff00u + reg + i, (uint8_t)(v >> (24 - 8 * i)));
+}
+
+// SH7604 hardware divider (DIVU, $FFFFFF00): DVSR 00, DVDNT 04 (32/32), DVCR 08, DVDNTH 10, DVDNTL 14 (64/32);
+// 18/1C mirror 10/14.  The quotient lands in DVDNT/DVDNTL, the remainder in DVDNTH.  Overflow and division by
+// zero set DVCR.OVF and saturate the quotient; the remainder in those cases is an approximation (the dividend).
+static void divu_write(Saturn *s, uint32_t reg)
+{
+    int64_t dividend;
+    if (reg == 0x04) dividend = (int32_t)chip32(s, 0x04);
+    else dividend = (int64_t)((uint64_t)chip32(s, 0x10) << 32 | chip32(s, 0x14));
+    const int32_t divisor = (int32_t)chip32(s, 0x00);
+    int64_t q, r;
+    int overflow = 0;
+    if (!divisor) { overflow = 1; q = 0; r = dividend; }
+    else if (dividend == INT64_MIN && divisor == -1) { overflow = 1; q = 0; r = 0; }
+    else { q = dividend / divisor; r = dividend % divisor; if (q != (int32_t)q) overflow = 1; }
+    if (overflow) {
+        q = dividend < 0 ? (int64_t)INT32_MIN : (int64_t)INT32_MAX;
+        if (!divisor) r = (int32_t)(uint32_t)dividend;
+        chip32_set(s, 0x08, chip32(s, 0x08) | 1u);
+    }
+    chip32_set(s, 0x04, (uint32_t)q); chip32_set(s, 0x14, (uint32_t)q); chip32_set(s, 0x1c, (uint32_t)q);
+    chip32_set(s, 0x10, (uint32_t)r); chip32_set(s, 0x18, (uint32_t)r);
+}
+
 static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
     if (addr & (width - 1)) {
@@ -119,6 +154,10 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         const uint8_t byte = value >> ((width - i - 1) * 8);
         observed(s, SATURN_WRITE, addr + i, byte);
         if (saturn_physical(addr + i) - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE) saturn_poke(s, addr + i, byte);   // the BIOS window is ROM
+    }
+    if (width == 4 && physical - 0xffffff00u < 0x20u) {   // the mirror at 20-3F is not modelled
+        const uint32_t reg = physical & 0x1fu;
+        if (reg == 0x04 || reg == 0x14) divu_write(s, reg);
     }
     if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80 || physical - SATURN_CD_REGS < 0x40) saturn_mmio_write(s, addr, width, previous, value);
 }
