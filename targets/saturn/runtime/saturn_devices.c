@@ -201,6 +201,17 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     wdt_tick(s, cycles);
     const uint32_t old = s->state.video_phase;
     uint32_t now = old + cycles;
+    // HBlank-in: the end of each visible line (224 per frame; the 224th coincides with VBlank-in) raises SCU source 2
+    // and starts the DMA of start factor 2.  VCNT (VDP2 +$0A) follows the line counter.
+    for (uint32_t line = old / LINE_CYCLES + 1; line * LINE_CYCLES <= now && line <= 224u; line++) {
+        raise_irq(s, 2);
+        trigger(s, 2);
+    }
+    {
+        const uint32_t vcnt = (now >= FRAME_CYCLES ? now - FRAME_CYCLES : now) / LINE_CYCLES;
+        saturn_poke(s, SATURN_VDP2_REGS + 0x0a, (uint8_t)(vcnt >> 8));
+        saturn_poke(s, SATURN_VDP2_REGS + 0x0b, (uint8_t)vcnt);
+    }
     if (old < ACTIVE_CYCLES && now >= ACTIVE_CYCLES) {
         saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) | 8);
         raise_irq(s, 0);
