@@ -341,7 +341,7 @@ static void smpc_peripherals(Saturn *s)
 static void smpc_status(Saturn *s, int peripherals_follow)
 {
     uint8_t *o = &s->state.smpc[0x21];
-    static const uint8_t head[9] = { 0x80, 0x19, 0x96, 0x01, 0x01, 0x00, 0x00, 0x00, 0xff };   // STE; 1996, Jan 1, 00:00:00; no cartridge
+    static const uint8_t head[9] = { 0xc0, 0x19, 0x96, 0x01, 0x01, 0x00, 0x00, 0x00, 0xff };   // STE + RESD; 1996, Jan 1, 00:00:00; no cartridge
     unsigned n = 0;
     for (unsigned i = 0; i < 9; i++) o[2 * n++] = head[i];
     o[2 * n++] = 0x04;                                  // area code: North America
