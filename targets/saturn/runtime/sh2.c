@@ -187,6 +187,8 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         s->state.onchip[0x80] = wdt_csr; s->state.onchip[0x81] = wdt_cnt;
         saturn_wdt_write(s, value);
     }
+    if (physical - 0x01000000u < 0x01000000u && (width != 1 || (physical & 1)))   // MINIT / SINIT
+        saturn_ici(s, (physical >> 23) & 1);
     if (width == 4 && (physical == 0xffffff8cu || physical == 0xffffff9cu)) dmac_run(s, physical == 0xffffff9cu);
     if (width == 4 && physical - 0xffffff00u < 0x20u) {   // the mirror at 20-3F is not modelled
         const uint32_t reg = physical & 0x1fu;
@@ -478,7 +480,7 @@ static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
     return 1;
 }
 
-int saturn_step_branch(Saturn *s, int alternate)
+static int step_inner(Saturn *s, int alternate)
 {
     SaturnCpu *c = &s->state.cpu;
     const uint32_t pc = c->pc;
@@ -544,23 +546,47 @@ int saturn_step_branch(Saturn *s, int alternate)
     return 1;
 }
 
+
+// The slave SH-2 runs concurrently with the master: after each master step it executes instructions until its clock
+// has caught up with the master's bus clock.  Its context is swapped into the master's slots for the duration (the
+// bus code addresses `state.cpu`); while swapped in, device ticks only advance its own on-chip timers.
+static void swap_side(Saturn *s)
+{
+    SaturnState *st = &s->state;
+    SaturnSh2Side cur = { .cpu = st->cpu, .irq_pending = st->irq_pending, .irq_hold = st->irq_hold,
+                          .wdt_acc = st->wdt_acc, .frt_acc = st->frt_acc };
+    memcpy(cur.onchip, st->onchip, sizeof cur.onchip);
+    st->cpu = st->slave.cpu; st->irq_pending = st->slave.irq_pending; st->irq_hold = st->slave.irq_hold;
+    st->wdt_acc = st->slave.wdt_acc; st->frt_acc = st->slave.frt_acc;
+    memcpy(st->onchip, st->slave.onchip, sizeof cur.onchip);
+    st->slave = cur;
+}
+
+static void slave_catch_up(Saturn *s)
+{
+    if (!s->state.slave_on || s->state.slave_cycles >= s->state.cycles) return;
+    const uint64_t target = s->state.cycles;
+    swap_side(s);
+    s->state.in_slave = 1;
+    while (s->state.slave_cycles < target) {
+        if (s->state.slave_wait || s->state.cpu.stop != SATURN_RUNNING) {   // idle: only the on-chip timers advance
+            const uint64_t gap = target - s->state.slave_cycles;
+            saturn_devices_tick(s, gap > 0x10000 ? 0x10000u : (unsigned)gap);
+        } else step_inner(s, 0);
+    }
+    s->state.in_slave = 0;
+    swap_side(s);
+    if (s->state.master_ici) { s->state.master_ici = 0; saturn_ici(s, 0); }
+}
+
+int saturn_step_branch(Saturn *s, int alternate)
+{
+    const int ok = step_inner(s, alternate);
+    if (!s->state.in_slave) slave_catch_up(s);
+    return ok;
+}
+
 int saturn_step(Saturn *s)
 {
     return saturn_step_branch(s, 0);
-}
-
-int saturn_step_slave(Saturn *s)
-{
-    if (!s->state.slave_on || s->state.slave.stop != SATURN_RUNNING) return 0;
-    SaturnCpu master = s->state.cpu;   // the bus code addresses the master's registers: swap the slave in
-    uint8_t onchip[sizeof s->state.onchip];
-    memcpy(onchip, s->state.onchip, sizeof onchip);
-    s->state.cpu = s->state.slave;
-    memcpy(s->state.onchip, s->state.slave_onchip, sizeof onchip);
-    const int ok = saturn_step(s);
-    s->state.slave = s->state.cpu;
-    memcpy(s->state.slave_onchip, s->state.onchip, sizeof onchip);
-    s->state.cpu = master;
-    memcpy(s->state.onchip, onchip, sizeof onchip);
-    return ok;
 }

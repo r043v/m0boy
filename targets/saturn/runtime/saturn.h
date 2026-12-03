@@ -45,6 +45,14 @@ typedef struct {
 } SaturnCpu;
 
 typedef struct {
+    SaturnCpu cpu;
+    uint8_t onchip[0x200];
+    uint32_t irq_pending;
+    uint8_t irq_hold;
+    uint32_t wdt_acc, frt_acc;
+} SaturnSh2Side;   /* everything that is per SH-2: registers, on-chip block, pending on-chip interrupts, timer phases */
+
+typedef struct {
     uint16_t hirq;                          /* interrupt status; a write of 0 bits clears them */
     uint8_t status;                         /* CD status code (1 = PAUSE, 7 = NO DISC) */
     uint8_t xfer_kind;                      /* 0 idle, 1 sector data, 2 inline buffer (TOC) */
@@ -60,12 +68,15 @@ typedef struct {
 
 typedef struct {
     SaturnCpu cpu;
-    SaturnCpu slave;           /* slave SH-2: registers; its on-chip block is parked in slave_onchip while the master runs */
+    SaturnSh2Side slave;       /* the slave SH-2's context, parked here while the master runs (swapped in to run the slave) */
     uint8_t slave_on;          /* SMPC SSHON/SSHOFF */
-    uint8_t slave_onchip[0x200];
+    uint8_t slave_wait;        /* HLE BIOS: the slave idles until SINIT, then jumps through the pointer at $06000250 */
+    uint8_t in_slave;          /* the slave's context is currently swapped in */
+    uint8_t master_ici;        /* MINIT written by the slave: delivered to the master after the slave's step */
+    uint64_t cycles, slave_cycles;   /* master bus clock and the clock the slave has caught up to */
     uint64_t memory_hash, frame;
     uint32_t video_phase;
-    uint16_t irq_pending;
+    uint32_t irq_pending;
     uint8_t irq_hold;
     uint32_t dma_unsupported;
     uint32_t wdt_acc;   /* cycles toward the next watchdog count */
@@ -109,10 +120,10 @@ int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size);
 uint8_t saturn_peek(const Saturn *s, uint32_t addr);
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
 SaturnInsn saturn_decode(uint16_t op);
-enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15 };   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
+enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16 };   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
-int saturn_step_slave(Saturn *s);   /* one slave SH-2 instruction (0 while the slave is off or stopped) */
+void saturn_ici(Saturn *s, int to_slave);   /* MINIT (0) / SINIT (1): FRT input capture of the master / slave */
 int saturn_step_branch(Saturn *s, int alternate);
 const char *saturn_stop_name(SaturnStop stop);
 

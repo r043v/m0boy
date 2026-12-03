@@ -22,6 +22,34 @@ static void poke32(Saturn *s, uint32_t addr, uint32_t value)
     for (unsigned i = 0; i < 4; i++) saturn_poke(s, addr + i, value >> (24 - i * 8));
 }
 
+static uint32_t peek_long(const Saturn *s, uint32_t a)
+{
+    return (uint32_t)saturn_peek(s, a) << 24 | (uint32_t)saturn_peek(s, a + 1) << 16 | (uint32_t)saturn_peek(s, a + 2) << 8 | saturn_peek(s, a + 3);
+}
+
+static void ici_apply(uint8_t *onchip, uint32_t *pending)
+{
+    onchip[0x11] |= 0x80;   // FTCSR.ICF
+    if (onchip[0x10] & 0x80) *pending |= 1u << SATURN_IRQ_FRT_ICI;   // TIER.ICIE
+}
+
+// MINIT ($01000000..) and SINIT ($01800000..): a write there triggers the FRT input capture of the master / slave.
+// With the HLE BIOS, an idle slave then starts as the BIOS would start it: through the pointer at $06000250.
+void saturn_ici(Saturn *s, int to_slave)
+{
+    if (!!s->state.in_slave == !!to_slave) { ici_apply(s->state.onchip, &s->state.irq_pending); return; }   // the running CPU's own FRT
+    if (!to_slave) { s->state.master_ici = 1; return; }   // the master is parked: delivered when the slave's step ends
+    SaturnSh2Side *p = &s->state.slave;
+    ici_apply(p->onchip, &p->irq_pending);
+    if (s->state.slave_on && s->state.slave_wait) {
+        s->state.slave_wait = 0;
+        p->cpu.pc = peek_long(s, 0x06000250u);
+        p->cpu.vbr = 0x06000400u;
+        const uint32_t sp = peek_long(s, 0x060002acu);
+        p->cpu.r[15] = sp ? sp : 0x06001000u;   // the slave stack of the disc header is not parsed
+    }
+}
+
 static void raise_irq(Saturn *s, unsigned source)
 {
     s->state.irq_pending |= 1u << source;
@@ -38,6 +66,7 @@ void saturn_irq_ack(Saturn *s, unsigned source)
 // SH7604 INTC: the watchdog level is IPRA bits 7-4 ($FFFFFEE2), its vector VCRWDT bits 14-8 ($FFFFFEE4).
 unsigned saturn_irq_level(const Saturn *s, unsigned source)
 {
+    if (source == SATURN_IRQ_FRT_ICI) return s->state.onchip[0x60] & 15;   // IPRB high byte: FRT 11-8
     if (source == SATURN_IRQ_WDT) return (s->state.onchip[0x1e3] >> 4) & 15;   // IPRA low byte: WDT 7-4
     if (source > SATURN_IRQ_WDT) return s->state.onchip[0x1e2] & 15;   // IPRA high byte: DMAC 11-8
     static const uint8_t levels[SATURN_IRQ_COUNT] = { 15, 14, 13, 12, 11, 10, 9, 8, 8, 6, 6, 5, 3 };
@@ -46,6 +75,7 @@ unsigned saturn_irq_level(const Saturn *s, unsigned source)
 
 unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 {
+    if (source == SATURN_IRQ_FRT_ICI) return s->state.onchip[0x66] & 0x7f;   // VCRC: FICV
     if (source == SATURN_IRQ_WDT) return s->state.onchip[0x1e4] & 0x7f;
     if (source == SATURN_IRQ_DMAC0) return s->state.onchip[0x1a3] & 0x7f;   // VCRDMA0 $FFFFFFA0
     if (source == SATURN_IRQ_DMAC1) return s->state.onchip[0x1ab] & 0x7f;   // VCRDMA1 $FFFFFFA8
@@ -55,9 +85,9 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 int saturn_irq_ready(const Saturn *s)
 {
     if (!s->state.irq_pending || s->state.irq_hold) return -1;
-    const unsigned pending = s->state.irq_pending & (~peek32(s, SCU_IMS) | 7u << SATURN_IRQ_WDT);
+    const uint32_t pending = s->state.irq_pending & (~peek32(s, SCU_IMS) | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
     const unsigned mask = (s->state.cpu.sr >> 4) & 15;
-    for (unsigned i = 0; i <= SATURN_IRQ_DMAC1; i++)
+    for (unsigned i = 0; i <= SATURN_IRQ_FRT_ICI; i++)
         if ((pending & (1u << i)) && saturn_irq_level(s, i) > mask) return (int)i;
     return -1;
 }
@@ -200,6 +230,8 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
     frt_tick(s, cycles);
     wdt_tick(s, cycles);
+    if (s->state.in_slave) { s->state.slave_cycles += cycles; return; }   // the slave only advances its own on-chip timers
+    s->state.cycles += cycles;
     const uint32_t old = s->state.video_phase;
     uint32_t now = old + cycles;
     // HBlank-in: the end of each visible line (224 per frame; the 224th coincides with VBlank-in) raises SCU source 2
@@ -257,13 +289,21 @@ static void smpc_command(Saturn *s, uint8_t command)
     s->state.smpc[SMPC_SR] = command == SMPC_INTBACK ? 0x40u : 0u;
     s->state.smpc[SMPC_SF] = 0;
     if (command == 0x02u || command == 0x03u) {   // SSHON / SSHOFF
-        const int on = command == 0x02u;
-        if (on && !s->state.slave_on) {   // power-on: the slave starts at the BIOS vector, here the master's reset values
-            memset(&s->state.slave, 0, sizeof s->state.slave);
-            s->state.slave.sr = 0xf0;
-            s->state.slave.pc = s->state.cpu.pc;
+        if (command == 0x02u && !s->state.slave_on) {   // power-on reset of the slave SH-2
+            SaturnSh2Side *p = &s->state.slave;
+            memset(p, 0, sizeof *p);
+            p->cpu.sr = 0xf0;
+            p->onchip[0x10] = 0x81;   // TIER: ICIE and OVIE, as the BIOS leaves them
+            p->onchip[0x66] = 0x64; p->onchip[0x67] = 0x65;   // VCRC: FICV $64, FOCV $65
+            s->state.slave_cycles = s->state.cycles;
+            if (s->bios && s->bios_size >= 8) {   // a real BIOS image: the slave runs its own reset vectors
+                const uint8_t *b = s->bios;
+                p->cpu.pc = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+                p->cpu.r[15] = (uint32_t)b[4] << 24 | (uint32_t)b[5] << 16 | (uint32_t)b[6] << 8 | b[7];
+                s->state.slave_wait = 0;
+            } else s->state.slave_wait = 1;   // HLE BIOS: idle until SINIT
         }
-        s->state.slave_on = (uint8_t)on;
+        s->state.slave_on = command == 0x02u;
     }
     raise_irq(s, 7);
 }
