@@ -34,21 +34,27 @@ static void ici_apply(uint8_t *onchip, uint32_t *pending)
     if (onchip[0x10] & 0x80) *pending |= 1u << SATURN_IRQ_FRT_ICI;   // TIER.ICIE
 }
 
+static void slave_hle_start(Saturn *s)
+{
+    const uint32_t entry = peek_long(s, 0x06000250u);
+    // The seeded BIOS points here at its default idle loop.
+    s->state.slave_wait = !entry || entry == 0x06000646u;
+    if (s->state.slave_wait) return;
+    SaturnCpu *cpu = &s->state.slave.cpu;
+    cpu->pc = entry;
+    cpu->vbr = 0x06000400u;
+    const uint32_t sp = peek_long(s, 0x060002acu);
+    cpu->r[15] = sp ? sp : 0x06001000u;
+}
+
 // MINIT ($01000000..) and SINIT ($01800000..): a write there triggers the FRT input capture of the master / slave.
-// With the HLE BIOS, an idle slave then starts as the BIOS would start it: through the pointer at $06000250.
 void saturn_ici(Saturn *s, int to_slave)
 {
     if (!!s->state.in_slave == !!to_slave) { ici_apply(s->state.onchip, &s->state.irq_pending); return; }   // the running CPU's own FRT
     if (!to_slave) { s->state.master_ici = 1; return; }   // the master is parked: delivered when the slave's step ends
     SaturnSh2Side *p = &s->state.slave;
     ici_apply(p->onchip, &p->irq_pending);
-    if (s->state.slave_on && s->state.slave_wait) {
-        s->state.slave_wait = 0;
-        p->cpu.pc = peek_long(s, 0x06000250u);
-        p->cpu.vbr = 0x06000400u;
-        const uint32_t sp = peek_long(s, 0x060002acu);
-        p->cpu.r[15] = sp ? sp : 0x06001000u;   // the slave stack of the disc header is not parsed
-    }
+    if (s->state.slave_on && s->state.slave_wait) slave_hle_start(s);
 }
 
 static void raise_irq(Saturn *s, unsigned source)
@@ -446,7 +452,7 @@ static void smpc_command(Saturn *s, uint8_t command)
                 p->cpu.pc = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
                 p->cpu.r[15] = (uint32_t)b[4] << 24 | (uint32_t)b[5] << 16 | (uint32_t)b[6] << 8 | b[7];
                 s->state.slave_wait = 0;
-            } else s->state.slave_wait = 1;   // HLE BIOS: idle until SINIT
+            } else slave_hle_start(s);
         }
         s->state.slave_on = command == 0x02u;
     }

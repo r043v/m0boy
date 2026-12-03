@@ -78,7 +78,7 @@ typedef struct {
     SaturnCpu cpu;
     SaturnSh2Side slave;       /* the slave SH-2's context, parked here while the master runs (swapped in to run the slave) */
     uint8_t slave_on;          /* SMPC SSHON/SSHOFF */
-    uint8_t slave_wait;        /* HLE BIOS: the slave idles until SINIT, then jumps through the pointer at $06000250 */
+    uint8_t slave_wait;        /* HLE BIOS: no guest entry installed when SSHON released reset */
     uint8_t in_slave;          /* the slave's context is currently swapped in */
     uint8_t master_ici;        /* MINIT written by the slave: delivered to the master after the slave's step */
     uint64_t cycles, slave_cycles;   /* master bus clock and the clock the slave has caught up to */
