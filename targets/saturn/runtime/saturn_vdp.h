@@ -6,8 +6,8 @@
 
 #include "saturn.h"
 
-#define SATURN_VDP_MAX_W 352u
-#define SATURN_VDP_MAX_H 256u
+#define SATURN_VDP_MAX_W 704u
+#define SATURN_VDP_MAX_H 512u
 
 // Draws the current frame as 0xFFRRGGBB pixels, row-major with a pitch of *w.  `argb` must hold
 // SATURN_VDP_MAX_W * SATURN_VDP_MAX_H entries.  Returns 0, or -1 when the display is off (frame filled with black).

@@ -40,7 +40,7 @@ static void watch_access(void *user, SaturnAccess access, uint32_t addr, uint8_t
 static int run_window(Saturn *s)
 {
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 2; }
-    SDL_Window *win = SDL_CreateWindow("m0boy Saturn", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SATURN_VDP_MAX_W * 2, SATURN_VDP_MAX_H * 2, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
+    SDL_Window *win = SDL_CreateWindow("m0boy Saturn", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 720, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
     SDL_Renderer *r = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED) : NULL;
     if (win && !r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     SDL_Texture *tex = r ? SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, SATURN_VDP_MAX_W, SATURN_VDP_MAX_H) : NULL;
@@ -197,6 +197,9 @@ int main(int argc, char **argv)
             const uint8_t *r = s->state.vdp2_regs;
             for (unsigned a = 0; a < 0x100; a += 2) { if (!(a & 15)) printf("\nreg%02x:", a); printf(" %04x", r[a] << 8 | r[a + 1]); }
             for (unsigned a = 0; a < 0x100; a += 2) { if (!(a & 31)) printf("\ncram%03x:", a); printf(" %04x", s->state.cram[a] << 8 | s->state.cram[a + 1]); }
+            printf("\nvram0:"); for (unsigned a = 0; a < 48; a++) printf(" %02x", s->state.vdp2[a]);
+            unsigned hist[256] = {0}; for (unsigned a = 0; a < 0x80000; a++) hist[s->state.vdp2[a]]++;
+            printf("\nvram histogram:"); for (unsigned i = 0; i < 256; i++) if (hist[i] > 3000) printf(" %02x:%u", i, hist[i]);
             printf("\n");
         }
         printf("frame %llu display %s\n", (unsigned long long)s->state.frame, off < 0 ? "off" : "on");
