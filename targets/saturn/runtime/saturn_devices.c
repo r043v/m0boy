@@ -138,12 +138,15 @@ static int dma_destination(uint32_t addr, unsigned width)
 // One direct burst. Returns 0, or -1 when the source/destination bus is not modelled.
 static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint32_t add)
 {
-    const unsigned width = dst >= 0x05a00000u && dst < 0x05ff0000u ? 2 : 4;
+    const unsigned burst_width = dst >= 0x05a00000u && dst < 0x05ff0000u ? 2 : 4;
     const unsigned write_add = (add & 7) ? 1u << (add & 7) : 0;
-    if ((src | dst | count) & (width - 1)) return -1;
-    for (uint32_t off = 0; off < count; off += width) {
-        const uint32_t from = (add & 0x100) ? src + off : src + (off & (4u - width));   // bit 8: the read address advances
-        const int port = saturn_cd_is_data_port(src);
+    const int port = saturn_cd_is_data_port(src);
+    if ((src | dst) & (burst_width - 1)) return -1;
+    for (uint32_t off = 0; off < count; off += burst_width) {
+        // The transfer count is in bytes. The last bus access can write a partial word.
+        const unsigned remaining = count - off;
+        const unsigned width = remaining < burst_width ? remaining : burst_width;
+        const uint32_t from = (add & 0x100) ? src + off : src + (off & (4u - burst_width));
         if ((!port && !in_wram(from, width)) || !dma_destination(dst, width)) return -1;
         uint8_t data[4];
         uint32_t seen = from;   // the address the observers see: a disc window address for CD data
