@@ -30,29 +30,33 @@ static void raise_irq(Saturn *s, unsigned source)
 void saturn_irq_ack(Saturn *s, unsigned source)
 {
     s->state.irq_pending &= ~(1u << source);
-    if (source == SATURN_IRQ_WDT) return;   // on-chip source: SCU_IST does not carry it
+    if (source >= SATURN_IRQ_WDT) return;   // on-chip source: SCU_IST does not carry it
     poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << source));
 }
 
 // SH7604 INTC: the watchdog level is IPRA bits 7-4 ($FFFFFEE2), its vector VCRWDT bits 14-8 ($FFFFFEE4).
 unsigned saturn_irq_level(const Saturn *s, unsigned source)
 {
-    if (source == SATURN_IRQ_WDT) return (s->state.onchip[0x1e2] >> 4) & 15;
+    if (source == SATURN_IRQ_WDT) return (s->state.onchip[0x1e3] >> 4) & 15;   // IPRA low byte: WDT 7-4
+    if (source > SATURN_IRQ_WDT) return s->state.onchip[0x1e2] & 15;   // IPRA high byte: DMAC 11-8
     static const uint8_t levels[SATURN_IRQ_COUNT] = { 15, 14, 13, 12, 11, 10, 9, 8, 8, 6, 6, 5, 3 };
     return levels[source];
 }
 
 unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 {
-    return source == SATURN_IRQ_WDT ? s->state.onchip[0x1e4] & 0x7f : 0x40u + source;
+    if (source == SATURN_IRQ_WDT) return s->state.onchip[0x1e4] & 0x7f;
+    if (source == SATURN_IRQ_DMAC0) return s->state.onchip[0x1a3] & 0x7f;   // VCRDMA0 $FFFFFFA0
+    if (source == SATURN_IRQ_DMAC1) return s->state.onchip[0x1ab] & 0x7f;   // VCRDMA1 $FFFFFFA8
+    return 0x40u + source;
 }
 
 int saturn_irq_ready(const Saturn *s)
 {
     if (!s->state.irq_pending || s->state.irq_hold) return -1;
-    const unsigned pending = s->state.irq_pending & (~peek32(s, SCU_IMS) | 1u << SATURN_IRQ_WDT);
+    const unsigned pending = s->state.irq_pending & (~peek32(s, SCU_IMS) | 7u << SATURN_IRQ_WDT);
     const unsigned mask = (s->state.cpu.sr >> 4) & 15;
-    for (unsigned i = 0; i <= SATURN_IRQ_WDT; i++)
+    for (unsigned i = 0; i <= SATURN_IRQ_DMAC1; i++)
         if ((pending & (1u << i)) && saturn_irq_level(s, i) > mask) return (int)i;
     return -1;
 }

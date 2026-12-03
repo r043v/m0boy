@@ -140,6 +140,32 @@ static void divu_write(Saturn *s, uint32_t reg)
     chip32_set(s, 0x10, (uint32_t)r); chip32_set(s, 0x18, (uint32_t)r);
 }
 
+static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
+
+// SH7604 DMAC (on-chip, $FFFFFF80): per channel SAR, DAR, TCR (24 bit), CHCR; DMAOR at $FFFFFFB0.  A word-wise
+// transfer starts when CHCR is written with DE=1 and DMAOR.DME=1 (auto-request, cycle-steal): TCR units of 1, 2, 4
+// or 16 bytes (CHCR.TS), source/destination fixed, incremented or decremented (SM/DM).  The whole block moves at
+// once; TE is set at the end and IE requests the channel interrupt.  Not modelled: external requests, DMAOR.NMIF/AE,
+// channel priority/round-robin timing, dual-address-mode bus cycles.
+static void dmac_run(Saturn *s, unsigned ch)
+{
+    const uint32_t base = 0x80u + ch * 0x10u;
+    uint32_t sar = chip32(s, base), dar = chip32(s, base + 4), tcr = chip32(s, base + 8) & 0xffffffu, chcr = chip32(s, base + 12);
+    if (!(chcr & 1) || (chcr & 2) || !(chip32(s, 0xb0) & 1)) return;
+    static const unsigned unit_bytes[4] = { 1, 2, 4, 16 };
+    const unsigned unit = unit_bytes[(chcr >> 10) & 3], width = unit == 16 ? 4 : unit;
+    const int sstep = ((chcr >> 12) & 3) == 1 ? (int)unit : ((chcr >> 12) & 3) == 2 ? -(int)unit : 0;
+    const int dstep = ((chcr >> 14) & 3) == 1 ? (int)unit : ((chcr >> 14) & 3) == 2 ? -(int)unit : 0;
+    if (!tcr) tcr = 0x1000000u;
+    for (; tcr; tcr--) {
+        for (unsigned o = 0; o < unit; o += width) write_bus(s, dar + o, width, read_bus(s, sar + o, width));
+        sar += (uint32_t)sstep; dar += (uint32_t)dstep;
+    }
+    chip32_set(s, base, sar); chip32_set(s, base + 4, dar); chip32_set(s, base + 8, 0);
+    chip32_set(s, base + 12, chcr | 2u);
+    if (chcr & 4) s->state.irq_pending |= 1u << (SATURN_IRQ_DMAC0 + ch);
+}
+
 static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
     if (addr & (width - 1)) {
@@ -160,6 +186,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         s->state.onchip[0x80] = wdt_csr; s->state.onchip[0x81] = wdt_cnt;
         saturn_wdt_write(s, value);
     }
+    if (width == 4 && (physical == 0xffffff8cu || physical == 0xffffff9cu)) dmac_run(s, physical == 0xffffff9cu);
     if (width == 4 && physical - 0xffffff00u < 0x20u) {   // the mirror at 20-3F is not modelled
         const uint32_t reg = physical & 0x1fu;
         if (reg == 0x04 || reg == 0x14) divu_write(s, reg);
