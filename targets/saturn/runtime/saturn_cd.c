@@ -265,7 +265,7 @@ static void command(Saturn *s)
     case 0x00: respond_status(s); break;                                    // Get Status
     case 0x01:                                                              // Get Hardware Info
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0x0002);   // hardware flags, then the hardware version
-        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0x0400);
+        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0x0600);
         break;
     case 0x02: toc(s); cd->hirq |= HIRQ_DRDY;                               // Get TOC
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0xcc);
@@ -376,7 +376,7 @@ void saturn_cd_tick(Saturn *s)
     cd->hirq |= HIRQ_SCDQ;
     if (cd->xfer_kind != 1) stream_fill(s);
     // Idle drive: the response registers carry the periodic status report (status code | 0x20) instead of the last response.
-    if (!cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2) {
+    if (cd->commands && !cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2) {
         respond_status(s);
         reg_set(s, REG_CR1, (uint16_t)(reg_get(s, REG_CR1) | 0x2000));
     }
@@ -391,6 +391,8 @@ void saturn_cd_reset(Saturn *s)
     cd->fad = FAD_ORIGIN;
     cd->hirq = 0x0be1u;   // power-on: command-ready, disc changed (the BIOS reads the new disc and clears it), selector/host/copy/file flags
     reg_set(s, REG_MASK, 0);
+    // Until the first command the response registers hold the block's signature, ASCII "\0CDBLOCK" (seen on the Ymir oracle).
+    reg_set(s, REG_CR1, 0x0043); reg_set(s, REG_CR2, 0x4442); reg_set(s, REG_CR3, 0x4c4f); reg_set(s, REG_CR4, 0x434b);
     sync(s);
 }
 
