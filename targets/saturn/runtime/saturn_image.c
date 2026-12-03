@@ -140,7 +140,7 @@ int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
                 if (!read_at(f, size, headers[i], header, sizeof header) ||
                     memcmp(header, "SEGA SEGASATURN ", 16)) continue;
                 reason = "invalid Saturn boot header or unsupported first-read ISO 9660 extent";
-                image->sector_size = i ? 2352 : SECTOR;
+                image->sector_size = !i ? SECTOR : (size % 2448 == 0 && size % 2352 != 0) ? 2448 : 2352;   // .mdf images carry 96 subchannel bytes per sector
                 image->sector_header = headers[i];
                 ok = load_disc(f, size, image, header);
                 break;
