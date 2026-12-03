@@ -22,6 +22,7 @@
 #define HIRQ_CSCT 0x0004u
 #define HIRQ_BFUL 0x0008u
 #define HIRQ_PEND 0x0010u
+#define HIRQ_DCHG 0x0020u
 #define HIRQ_SCDQ 0x0400u
 #define HIRQ_EHST 0x0080u
 #define HIRQ_ESEL 0x0040u
@@ -74,6 +75,12 @@ static void respond_status(Saturn *s)
     reg_set(s, REG_CR2, 0x4101);
     reg_set(s, REG_CR3, (uint16_t)(0x0100 | (cd->fad >> 16 & 0xff)));
     reg_set(s, REG_CR4, (uint16_t)cd->fad);
+}
+
+static void respond_periodic_status(Saturn *s)
+{
+    respond_status(s);
+    reg_set(s, REG_CR1, (uint16_t)(reg_get(s, REG_CR1) | 0x2000));
 }
 
 static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
@@ -395,10 +402,8 @@ void saturn_cd_tick(Saturn *s)
     cd->hirq |= HIRQ_SCDQ;
     if (cd->xfer_kind != 1) stream_fill(s);
     // Idle drive: the response registers carry the periodic status report (status code | 0x20) instead of the last response.
-    if (cd->commands && !cd->cmd_cycles && !cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2) {
-        respond_status(s);
-        reg_set(s, REG_CR1, (uint16_t)(reg_get(s, REG_CR1) | 0x2000));
-    }
+    if ((cd->commands || cd->quiet_ticks) && !cd->cmd_cycles && !cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2)
+        respond_periodic_status(s);
     sync(s);
 }
 
@@ -412,6 +417,17 @@ void saturn_cd_reset(Saturn *s)
     reg_set(s, REG_MASK, 0);
     // Until the first command the response registers hold the block's signature, ASCII "\0CDBLOCK" (seen on the Ymir oracle).
     reg_set(s, REG_CR1, 0x0043); reg_set(s, REG_CR2, 0x4442); reg_set(s, REG_CR3, 0x4c4f); reg_set(s, REG_CR4, 0x434b);
+    sync(s);
+}
+
+// Direct disc boot starts after disc detection and the first periodic report.
+void saturn_cd_boot_hle(Saturn *s)
+{
+    if (!s->disc) return;
+    SaturnCd *cd = &s->state.cdb;
+    cd->hirq = (cd->hirq & (uint16_t)~HIRQ_DCHG) | HIRQ_SCDQ;
+    cd->quiet_ticks = 2;
+    respond_periodic_status(s);
     sync(s);
 }
 

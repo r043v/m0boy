@@ -1,4 +1,5 @@
 #include "saturn_image.h"
+#include "saturn_devices.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,5 +179,6 @@ int saturn_boot(Saturn *s, const SaturnImage *image)
     s->disc_sector = image->sector_size; s->disc_header = image->sector_header;
     saturn_reset(s, image->entry, image->stack);
     if (s->bios && s->bios_size >= 8) return 1;   // a real BIOS boots from its own reset vector and loads the disc itself
+    saturn_cd_boot_hle(s);
     return saturn_load(s, image->base, image->bytes, image->size);
 }
