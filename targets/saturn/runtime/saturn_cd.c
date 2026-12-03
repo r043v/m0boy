@@ -58,6 +58,10 @@ static int disc_byte(const Saturn *s, uint32_t offset)
 static void sync(Saturn *s)
 {
     reg_set(s, REG_HIRQ, s->state.cdb.hirq);
+    // The interrupt output follows HIRQ & HIRQMASK; the SCU latches it on the rising edge (external interrupt 0).
+    const uint8_t line = (s->state.cdb.hirq & reg_get(s, REG_MASK)) != 0;
+    if (line && !s->state.cdb.irq_line) saturn_raise_ext0(s);
+    s->state.cdb.irq_line = line;
 }
 
 static void respond_status(Saturn *s)

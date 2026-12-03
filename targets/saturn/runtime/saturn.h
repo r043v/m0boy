@@ -67,6 +67,7 @@ typedef struct {
     uint32_t commands, unhandled, last_unhandled;
     uint32_t pend_fad, pend_count;          /* sectors a play or a file read still has to put into the buffer (it is full) */
     uint8_t pend_file;                      /* the pending read is a file read: its end raises EFLS */
+    uint8_t irq_line;                       /* the CD block interrupt output (HIRQ & HIRQMASK != 0) at the last evaluation */
     uint8_t cmd_partial;                    /* the host has started writing a command (CR1-CR3) and not yet triggered it with CR4 */
     uint8_t quiet_ticks;                    /* ticks since the last command: the periodic report replaces the response only after a while */
 } SaturnCd;
@@ -133,7 +134,7 @@ int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size);
 uint8_t saturn_peek(const Saturn *s, uint32_t addr);
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
 SaturnInsn saturn_decode(uint16_t op);
-enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18 };   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
+enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19 };   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
 void saturn_ici(Saturn *s, int to_slave);   /* MINIT (0) / SINIT (1): FRT input capture of the master / slave */

@@ -53,12 +53,19 @@ void saturn_ici(Saturn *s, int to_slave)
 static void raise_irq(Saturn *s, unsigned source)
 {
     s->state.irq_pending |= 1u << source;
-    poke32(s, SCU_IST, peek32(s, SCU_IST) | 1u << source);
+    // SCU IST bit 16 is external interrupt 0 (the CD block); the other internal sources above 12 are not SCU bits.
+    poke32(s, SCU_IST, peek32(s, SCU_IST) | (source == SATURN_IRQ_EXT0 ? 1u << 16 : 1u << source));
+}
+
+void saturn_raise_ext0(Saturn *s)
+{
+    raise_irq(s, SATURN_IRQ_EXT0);
 }
 
 void saturn_irq_ack(Saturn *s, unsigned source)
 {
     s->state.irq_pending &= ~(1u << source);
+    if (source == SATURN_IRQ_EXT0) { poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << 16)); return; }
     if (source >= SATURN_IRQ_WDT) return;   // on-chip source: SCU_IST does not carry it
     poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << source));
 }
@@ -75,6 +82,7 @@ unsigned saturn_irq_level(const Saturn *s, unsigned source)
 
 unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 {
+    if (source == SATURN_IRQ_EXT0) return 0x50u;
     if (source == SATURN_IRQ_FRT_ICI) return s->state.onchip[0x66] & 0x7f;   // VCRC: FICV
     if (source == SATURN_IRQ_FRT_OCI) return s->state.onchip[0x67] & 0x7f;   // VCRC: FOCV
     if (source == SATURN_IRQ_FRT_OVI) return s->state.onchip[0x68] & 0x7f;   // VCRD: FOVV
@@ -87,12 +95,15 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 int saturn_irq_ready(const Saturn *s)
 {
     if (s->state.irq_hold || (!s->state.irq_pending && !(s->state.onchip[0x10] & s->state.onchip[0x11] & 0x0e))) return -1;
-    uint32_t pending = s->state.irq_pending & (~peek32(s, SCU_IMS) | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
+    const uint32_t ims = peek32(s, SCU_IMS);
+    uint32_t pending = s->state.irq_pending & (~ims | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
+    if (ims & 0x8000u) pending &= ~(1u << SATURN_IRQ_EXT0);   // IMS bit 15 masks the A-bus (external) interrupts
+    else pending |= s->state.irq_pending & (1u << SATURN_IRQ_EXT0);
     const uint8_t frt = s->state.onchip[0x10] & s->state.onchip[0x11];   // TIER & FTCSR: the compare / overflow requests stay while the flag is set
     if (frt & 0x0c) pending |= 1u << SATURN_IRQ_FRT_OCI;
     if (frt & 0x02) pending |= 1u << SATURN_IRQ_FRT_OVI;
     const unsigned mask = (s->state.cpu.sr >> 4) & 15;
-    for (unsigned i = 0; i <= SATURN_IRQ_FRT_OVI; i++)
+    for (unsigned i = 0; i <= SATURN_IRQ_EXT0; i++)
         if ((pending & (1u << i)) && saturn_irq_level(s, i) > mask) return (int)i;
     return -1;
 }
