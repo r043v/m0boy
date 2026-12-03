@@ -185,6 +185,20 @@ int main(int argc, char **argv)
             for (unsigned i = 0; i < w * h; i++) { const uint8_t rgb[3] = { px[i] >> 16, px[i] >> 8, px[i] }; fwrite(rgb, 1, 3, o); }
             fclose(o);
         }
+        printf("VDP2 TVMD %04x EXTEN %04x RAMCTL %04x BGON %04x SPCTL %04x BKTA %04x%04x CRAM0-3 %04x %04x %04x %04x\n",
+               (unsigned)s->state.vdp2_regs[0] << 8 | s->state.vdp2_regs[1], (unsigned)s->state.vdp2_regs[2] << 8 | s->state.vdp2_regs[3],
+               (unsigned)s->state.vdp2_regs[0xe] << 8 | s->state.vdp2_regs[0xf], (unsigned)s->state.vdp2_regs[0x20] << 8 | s->state.vdp2_regs[0x21],
+               (unsigned)s->state.vdp2_regs[0xe0] << 8 | s->state.vdp2_regs[0xe1],
+               (unsigned)s->state.vdp2_regs[0xac] << 8 | s->state.vdp2_regs[0xad], (unsigned)s->state.vdp2_regs[0xae] << 8 | s->state.vdp2_regs[0xaf],
+               (unsigned)s->state.cram[0] << 8 | s->state.cram[1], (unsigned)s->state.cram[2] << 8 | s->state.cram[3],
+               (unsigned)s->state.cram[4] << 8 | s->state.cram[5], (unsigned)s->state.cram[6] << 8 | s->state.cram[7]);
+        printf("back word %02x%02x  VDP1 TVMR/FBCR/EWDR %02x%02x %02x%02x %02x%02x\n", s->state.vdp2[0x3fffe], s->state.vdp2[0x3ffff], s->state.vdp1_regs[0], s->state.vdp1_regs[1], s->state.vdp1_regs[2], s->state.vdp1_regs[3], s->state.vdp1_regs[4], s->state.vdp1_regs[5]);
+        if (getenv("SATURN_VDP_INFO")) {
+            const uint8_t *r = s->state.vdp2_regs;
+            for (unsigned a = 0; a < 0x100; a += 2) { if (!(a & 15)) printf("\nreg%02x:", a); printf(" %04x", r[a] << 8 | r[a + 1]); }
+            for (unsigned a = 0; a < 0x100; a += 2) { if (!(a & 31)) printf("\ncram%03x:", a); printf(" %04x", s->state.cram[a] << 8 | s->state.cram[a + 1]); }
+            printf("\n");
+        }
         printf("frame %llu display %s\n", (unsigned long long)s->state.frame, off < 0 ? "off" : "on");
         free(px);
     }

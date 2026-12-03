@@ -338,7 +338,9 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
 int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
 {
     const unsigned tvmd = reg(s, 0x00);
-    const unsigned width = (tvmd & 1) ? 352 : 320;       // 640/704 modes are drawn at half width
+    const unsigned width = (tvmd & 1) ? 352 : 320;       // 640/704 modes are drawn at half width (every other dot)
+    const unsigned xs = (tvmd & 2) ? 2 : 1;              // HRESO bit 1: hi-res, a backdrop dot is two output dots
+    const unsigned ys = ((tvmd >> 6) & 3) == 3 ? 2 : 1;  // LSMD double density: the backdrop has two lines per output line
     const unsigned vres = (tvmd >> 4) & 3;
     const unsigned height = vres == 0 ? 224 : vres == 1 ? 240 : 256;
     *w = width; *h = height;
@@ -362,7 +364,7 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
             for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
                 if (!bg[n].on || !bg[n].prio) continue;
                 uint32_t c;
-                if (bg_pixel(s, &bg[n], (bg[n].scx >> 8) + x, (bg[n].scy >> 8) + y, &c) && bg[n].prio >= best) {
+                if (bg_pixel(s, &bg[n], (bg[n].scx >> 8) + x * xs, (bg[n].scy >> 8) + y * ys, &c) && bg[n].prio >= best) {
                     best = bg[n].prio; col = c;
                 }
             }
