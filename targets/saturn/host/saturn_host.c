@@ -31,6 +31,17 @@ static unsigned g_watch_addr;
 static void watch_access(void *user, SaturnAccess access, uint32_t addr, uint8_t value)
 {
     const Saturn *s = user;
+    static unsigned snd_seen, snd_shown;
+    if (getenv("SATURN_WATCH_SND")) {   // sound RAM / SCSP accesses after the first N: the handshake the game polls
+        const uint32_t p = saturn_physical(addr);
+        if (p >= 0x05a00000u && p < 0x05c00000u && snd_seen++ > (unsigned)strtoul(getenv("SATURN_WATCH_SND"), NULL, 0) && snd_shown++ < 40)
+            printf("snd %s %08x = %02x at pc=%08x\n", access == SATURN_READ ? "R" : "W", (unsigned)p, value, (unsigned)s->state.cpu.pc);
+    }
+    static unsigned abus_seen;
+    if (access == SATURN_READ && getenv("SATURN_WATCH_ABUS")) {   // A-bus (cartridge / NetLink modem) reads: first 40
+        const uint32_t p = saturn_physical(addr);
+        if (p >= 0x02000000u && p < 0x05000000u && abus_seen++ < 40) printf("A-bus read %08x at pc=%08x\n", (unsigned)addr, (unsigned)s->state.cpu.pc);
+    }
     if (access == SATURN_WRITE && g_watch_addr && saturn_physical(addr) - g_watch_addr < 2)
         printf("write %08x <- %02x at pc=%08x\n", (unsigned)addr, value, (unsigned)s->state.cpu.pc);
 }
@@ -122,25 +133,49 @@ int main(int argc, char **argv)
     }
     // the mapped disc stays open for the whole run: the CD block reads its sectors from it
     uint32_t done = 0;
+    if (getenv("SATURN_BACKUP_FORMAT")) {   // experiment: what the real BIOS leaves in the internal backup RAM; the game then calls the BIOS backup services (not in the HLE)
+    // The BIOS formats an empty internal backup RAM at power-on: the even bytes read $FF, the data sits on the odd bytes
+    // and the first 64 bytes spell "BackUpRam Format" four times (matches an empty Yabause save file).  A game that
+    // finds it unformatted takes its first-run path.
+    static const char tag[17] = "BackUpRam Format";
+    for (unsigned i = 0; i < sizeof s->state.backup; i += 2) { s->state.backup[i] = 0xff; s->state.backup[i + 1] = 0; }
+    for (unsigned i = 0; i < 64; i++) s->state.backup[i * 2 + 1] = (uint8_t)tag[i & 15];
+    }
+    if (getenv("SATURN_BIOS_ROM")) {   // HLE boot, but the BIOS image answers reads of its ROM window: the services the work area points to run for real
+        FILE *bf = fopen(getenv("SATURN_BIOS_ROM"), "rb");
+        uint8_t *rom = bf ? malloc(0x80000) : NULL;
+        const size_t n = rom ? fread(rom, 1, 0x80000, bf) : 0;
+        if (bf) fclose(bf);
+        if (n) { s->bios = rom; s->bios_size = n; } else fprintf(stderr, "cannot read SATURN_BIOS_ROM\n");
+    }
     if (dp_saturn_hle_seed) { dp_saturn_hle_seed(s, hle_write32); s->state.cpu.vbr = 0x06000000u; s->state.cpu.sr = 0; }
 #ifdef SATURN_HOST_SDL
     if (window) return run_window(s);   // image stays mapped: the CD block reads from it
 #else
     if (window) { fprintf(stderr, "saturn_host: built without SDL2\n"); return 2; }
 #endif
-    if (getenv("SATURN_WATCH_ADDR")) { g_watch_addr = (unsigned)strtoul(getenv("SATURN_WATCH_ADDR"), NULL, 16); s->observe = watch_access; s->user = s; }
+    if (getenv("SATURN_WATCH_ADDR") || getenv("SATURN_WATCH_SND")) { g_watch_addr = getenv("SATURN_WATCH_ADDR") ? (unsigned)strtoul(getenv("SATURN_WATCH_ADDR"), NULL, 16) : 0; s->observe = watch_access; s->user = s; }
     if (getenv("SATURN_BOOT_SR")) s->state.cpu.sr = (uint32_t)strtoul(getenv("SATURN_BOOT_SR"), NULL, 16);
     if (getenv("SATURN_BOOT_IMS")) { const uint32_t v = (uint32_t)strtoul(getenv("SATURN_BOOT_IMS"), NULL, 16); for (int i = 0; i < 4; i++) saturn_poke(s, 0x25fe00a0u + i, v >> (24 - 8 * i)); }
     const int watch_sr = getenv("SATURN_WATCH_SR") != NULL;
     uint32_t last_sr = 0, shown = 0;
+    const int pc_hist = getenv("SATURN_PC_HIST") != NULL;
+    static uint32_t hist_pc[4096], hist_n[4096]; unsigned nh = 0;
     while (done < steps) {
         if (watch_sr && shown < 40 && s->state.cpu.sr != last_sr) {
             printf("step %u pc=%08x sr %08x -> %08x\n", done, (unsigned)s->state.cpu.pc, (unsigned)last_sr, (unsigned)s->state.cpu.sr);
             last_sr = s->state.cpu.sr; shown++;
         }
+        if (pc_hist && done + 3000000u > steps && !(done % 97)) { const uint32_t k = s->state.cpu.pc; unsigned j = 0; while (j < nh && hist_pc[j] != k) j++; if (j == nh && nh < 4096) hist_pc[nh++] = k; if (j < nh) hist_n[j]++; }
         if (!saturn_step(s)) break;
         done++;
     }
+    for (unsigned a = 0; pc_hist && a < nh; a++) for (unsigned b = a + 1; b < nh; b++) if (hist_n[b] > hist_n[a]) { uint32_t t = hist_n[a]; hist_n[a] = hist_n[b]; hist_n[b] = t; t = hist_pc[a]; hist_pc[a] = hist_pc[b]; hist_pc[b] = t; }
+    if (pc_hist) { printf("regs"); for (unsigned k = 0; k < 16; k++) printf(" r%u=%08x", k, (unsigned)s->state.cpu.r[k]); printf("\n");
+        const uint32_t b = s->state.cpu.r[9]; for (uint32_t o = 0; o < 0x200; o++) printf("%s%02x", (o & 15) == 0 ? "\ntab " : " ", saturn_peek(s, b + o)); printf("\n"); }
+    if (pc_hist) { printf("stack"); for (unsigned k = 0; k < 16; k++) { const uint32_t a = s->state.cpu.r[15] + 4 * k; printf(" %08x", (unsigned)((saturn_peek(s, a) << 24) | (saturn_peek(s, a + 1) << 16) | (saturn_peek(s, a + 2) << 8) | saturn_peek(s, a + 3))); } printf("\n"); }
+    if (pc_hist && nh) { for (uint32_t a = 0x06054970u; a < 0x060549c0u; a += 2) printf("%s%04x", (a & 15) == 0 ? "\ncode " : " ", (unsigned)((saturn_peek(s, a) << 8) | saturn_peek(s, a + 1))); printf("\n"); }
+    for (unsigned a = 0; pc_hist && a < nh && a < 12; a++) printf("hot pc %08x x%u\n", (unsigned)hist_pc[a], (unsigned)hist_n[a]);
     const SaturnCpu *c = &s->state.cpu;
     printf("steps=%" PRIu32 " pc=%08" PRIx32 " r0=%08" PRIx32
            " stop=%s fault_pc=%08" PRIx32 " opcode=%04x\n",

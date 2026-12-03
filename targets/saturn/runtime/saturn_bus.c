@@ -94,7 +94,10 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         if (a < s->bios_size) return s->bios[a];
     }
     const size_t offset = bus_offset(addr);
-    return offset ? ((const uint8_t *)&s->state)[offset] : 0;
+    // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
+    // a game that reads 0 there believes a NetLink modem is plugged in and waits for it.
+    if (!offset) { const uint32_t a = saturn_physical(addr); return a - 0x02000000u < 0x03000000u ? 0xff : 0; }
+    return ((const uint8_t *)&s->state)[offset];
 }
 
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)

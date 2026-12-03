@@ -1,3 +1,5 @@
+#include <stdio.h>
+#include <stdlib.h>
 #include "saturn_devices.h"
 
 #include <string.h>
@@ -276,6 +278,9 @@ static void command(Saturn *s)
     SaturnCd *cd = &s->state.cdb;
     const uint16_t cr1 = cd->cmd_words[0], cr2 = cd->cmd_words[1], cr3 = cd->cmd_words[2], cr4 = cd->cmd_words[3];
     cd->commands++;
+    static int cd_log = -1;
+    if (cd_log < 0) cd_log = getenv("SATURN_CD_LOG") != NULL;
+    if (cd_log) fprintf(stderr, "cd#%u %04x %04x %04x %04x pc=%08x\n", (unsigned)cd->commands, cr1, cr2, cr3, cr4, (unsigned)s->state.cpu.pc);
     cd->cmd_partial = 0; cd->quiet_ticks = 0;
     if (!s->disc) cd->status = ST_NODISC;
     cd->hirq |= HIRQ_CMOK;
