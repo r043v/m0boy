@@ -71,6 +71,7 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     s->state.cpu.pc = pc;
     s->state.cpu.r[15] = sp;
     s->state.cpu.sr = 0xf0;
+    s->state.cpu.vbr = 0x06000000u;   // the BIOS leaves VBR on the work RAM vector table that the disc fills
     saturn_devices_reset(s);
     if (!bios) bios_stand_in(s);
 }

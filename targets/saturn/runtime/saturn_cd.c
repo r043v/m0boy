@@ -325,6 +325,12 @@ static void command(Saturn *s)
         cd->hirq |= HIRQ_EHST;
         respond_status(s);
         break;
+    case 0xe0:                                                              // Authenticate Device: the disc is taken as an authentic Saturn disc
+        cd->hirq |= HIRQ_EFLS; respond_status(s); break;
+    case 0xe1:                                                              // Get Device Authentication Status: 4 = Saturn disc authenticated
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, s->disc ? 4 : 0);
+        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        break;
     default:
         cd->unhandled++;
         cd->last_unhandled = cr1 >> 8;
