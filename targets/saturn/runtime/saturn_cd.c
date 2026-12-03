@@ -263,8 +263,18 @@ static void command(Saturn *s)
         file_system(s, cr1 >> 8, cr1, cr2, cr3, cr4); break;
     case 0x10: play(s, cr1, cr2, cr3, cr4); respond_status(s); break;       // Play Disc
     case 0x30: case 0x40: case 0x42: case 0x44: case 0x46:                  // device connection, filter range/subheader/mode/connection
-        respond_status(s); break;                                           // single buffer partition: the filters are not modelled
-    case 0x60: respond_status(s); break;                                    // Set Sector Length: only 2048-byte user data is modelled
+        cd->hirq |= HIRQ_ESEL; respond_status(s); break;                    // single buffer partition: the filters are not modelled, but the selector flag is raised
+    case 0x11: case 0x12:                                                   // Pause / Seek: the drive stays on its frame address
+        cd->status = ST_PAUSE; cd->hirq |= HIRQ_PEND; respond_status(s); break;
+    case 0x52: {                                                            // Get Sector Info: frame address of a buffered sector, no subheader
+        const unsigned i = cr2 & 0xff;
+        if (i >= cd->buf_count) { cd->unhandled++; cd->last_unhandled = 0x52; respond_status(s); break; }
+        const uint32_t fad = cd->buf_fad[i];
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (fad >> 16 & 0xff))); reg_set(s, REG_CR2, (uint16_t)fad);
+        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        break;
+    }
+    case 0x60: cd->hirq |= HIRQ_ESEL; respond_status(s); break;                                    // Set Sector Length: only 2048-byte user data is modelled
     case 0x48: cd->buf_count = 0; cd->hirq |= HIRQ_ESEL; respond_status(s); break;   // Reset Selector
     case 0x50:                                                              // Get Buffer Size
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0x0000);
@@ -300,6 +310,14 @@ static void command(Saturn *s)
         respond_status(s);
         break;
     }
+    sync(s);
+}
+
+// The drive reports a subcode-Q update about every 1/75 s while the disc turns: the host raises it at each video edge.
+void saturn_cd_tick(Saturn *s)
+{
+    if (!s->disc) return;
+    s->state.cdb.hirq |= HIRQ_SCDQ;
     sync(s);
 }
 

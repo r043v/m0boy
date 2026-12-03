@@ -129,6 +129,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) | 8);
         raise_irq(s, 0);
         trigger(s, 0);
+        saturn_cd_tick(s);
     }
     if (now >= FRAME_CYCLES) {
         now -= FRAME_CYCLES;
@@ -136,6 +137,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) & ~8u);
         raise_irq(s, 1);
         trigger(s, 1);
+        saturn_cd_tick(s);
     }
     s->state.video_phase = now;
 }
