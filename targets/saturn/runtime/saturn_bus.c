@@ -19,6 +19,7 @@ static size_t bus_offset(uint32_t addr)
     if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE)
         return offsetof(SaturnState, wram) + SATURN_WRAM_SIZE + (a - SATURN_WRAM_H);
     REGION(0x00000000u, bios);
+    REGION(SATURN_BIOS_VECTOR_DEFAULTS, bios_default_vectors);
     REGION(SATURN_SMPC, smpc);
     REGION(0x00180000u, backup);
     if (a - 0x05890000u < 0x8000u) return offsetof(SaturnState, cd) + (a & (sizeof(((SaturnState *)0)->cd) - 1));   // the block's registers repeat every $40 across $25890000-$25897FFF (a game echo-tests them at $25895001)

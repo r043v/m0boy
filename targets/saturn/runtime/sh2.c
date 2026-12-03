@@ -183,7 +183,10 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     for (unsigned i = 0; i < width; i++) {
         const uint8_t byte = value >> ((width - i - 1) * 8);
         observed(s, SATURN_WRITE, addr + i, byte);
-        if (saturn_physical(addr + i) - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE) saturn_poke(s, addr + i, byte);   // the BIOS window is ROM
+        const uint32_t target = physical + i;
+        if (target - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE &&
+            target - SATURN_BIOS_VECTOR_DEFAULTS >= SATURN_BIOS_VECTOR_BYTES)
+            saturn_poke(s, addr + i, byte);  // the BIOS window is ROM
     }
     if (width == 2 && physical == 0xfffffe80u) {   // WTCSR/WTCNT keyed word write: the raw poke above stored the key
         s->state.onchip[0x80] = wdt_csr; s->state.onchip[0x81] = wdt_cnt;

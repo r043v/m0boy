@@ -19,6 +19,8 @@
 #define SATURN_CD_BUFFER 200u               /* sector buffer blocks of the CD block */
 #define SATURN_BIOS_STUB 0x00000000u        /* BIOS stand-in: `rts; nop` answering a call to an unset BIOS pointer */
 #define SATURN_BIOS_STUB_SIZE 4u
+#define SATURN_BIOS_VECTOR_DEFAULTS 0x00000600u
+#define SATURN_BIOS_VECTOR_BYTES 0x200u
 #define SATURN_IP 0x06002000u
 #define SATURN_IP_ENTRY 0x06002e00u
 
@@ -106,6 +108,7 @@ typedef struct {
     uint8_t intback_next;     /* an INTBACK reported its status and the peripheral data follows on CONTINUE (IREG0 bit 7) */
     uint16_t pad[2];   /* host controller state, port 1 and 2: bit0 Up 1 Down 2 Left 3 Right 4 A 5 B 6 C 7 Start 8 X 9 Y 10 Z 11 L 12 R (1 = pressed) */
     uint8_t backup[0x10000], onchip[0x200];
+    uint8_t bios_default_vectors[SATURN_BIOS_VECTOR_BYTES];
     uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
 } SaturnState;
 
