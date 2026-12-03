@@ -203,6 +203,10 @@ if(BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_sg1000_e2e.py"
                 --recompiler "$<TARGET_FILE:m0recomp>" --host "$<TARGET_FILE:sg1000_host>")
     set_tests_properties(sg1000_native_end_to_end PROPERTIES TIMEOUT 300)
+    add_test(NAME sg1000_generated_sources_reference
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_sg1000_golden.py"
+                --recompiler "$<TARGET_FILE:m0recomp>" --host "$<TARGET_FILE:sg1000_host>")
+    set_tests_properties(sg1000_generated_sources_reference PROPERTIES TIMEOUT 120)
     add_executable(test_msx_runtime tests/test_msx_runtime.c)
     target_link_libraries(test_msx_runtime PRIVATE m0boy_msx_runtime)
     add_test(NAME msx_native_end_to_end
