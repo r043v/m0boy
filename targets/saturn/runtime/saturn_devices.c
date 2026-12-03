@@ -291,26 +291,50 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
 #define SMPC_OREG31 0x5fu
 #define SMPC_INTBACK 0x10u
 
+static void smpc_peripherals(Saturn *s)
+{
+    uint8_t *o = &s->state.smpc[0x21];                  // OREG0.., one per odd byte
+    unsigned n = 0;
+#define OREG(v) (o[2 * n++] = (uint8_t)(v))
+    for (unsigned port = 0; port < 2; port++) {
+        if (port == 0) {                                // port 1: a digital pad (id 0x02, two data bytes), no multitap
+            const unsigned b = s->state.pad[0];
+            OREG(0xf1); OREG(0x02);
+            OREG(~((b & 8 ? 0x80 : 0) | (b & 4 ? 0x40 : 0) | (b & 2 ? 0x20 : 0) | (b & 1 ? 0x10 : 0) |
+                   (b & 0x80 ? 8 : 0) | (b & 0x10 ? 4 : 0) | (b & 0x40 ? 2 : 0) | (b & 0x20 ? 1 : 0)));   // R L D U Start A C B, active low
+            OREG(~((b & 0x100 ? 0x80 : 0) | (b & 0x200 ? 0x40 : 0) | (b & 0x400 ? 0x20 : 0) | (b & 0x1000 ? 0x10 : 0) | (b & 0x800 ? 8 : 0)));   // X Y Z R L, bits 2..0 read 1
+        } else OREG(0xf0);                              // port 2: nothing connected
+    }
+#undef OREG
+    s->state.intback_next = 0;
+    s->state.smpc[SMPC_SR] = 0x80u | 0x40u;             // PDE: peripheral data exists
+}
+
+// INTBACK status report in OREG0-15: settings valid, the real-time clock (BCD), cartridge and area codes, system status, SMEM1-4.
+static void smpc_status(Saturn *s, int peripherals_follow)
+{
+    uint8_t *o = &s->state.smpc[0x21];
+    static const uint8_t head[9] = { 0x80, 0x19, 0x96, 0x01, 0x01, 0x00, 0x00, 0x00, 0xff };   // STE; 1996, Jan 1, 00:00:00; no cartridge
+    unsigned n = 0;
+    for (unsigned i = 0; i < 9; i++) o[2 * n++] = head[i];
+    o[2 * n++] = 0x04;                                  // area code: North America
+    o[2 * n++] = 0x34; o[2 * n++] = 0x00;               // system status: DOTSEL clear, SYSRES/NMI clear
+    for (unsigned i = 0; i < 4; i++) o[2 * n++] = s->state.smem[i];
+    o[2 * n++] = 0x00;                                  // SMPC status
+    s->state.intback_next = (uint8_t)peripherals_follow;
+    s->state.smpc[SMPC_SR] = 0x40u | (peripherals_follow ? 0x20u : 0u);   // NPE: the peripheral data is next
+}
+
 static void smpc_command(Saturn *s, uint8_t command)
 {
     s->state.smpc[SMPC_OREG31] = command;
     s->state.smpc[SMPC_SR] = command == SMPC_INTBACK ? 0x40u : 0u;
-    if (command == SMPC_INTBACK && !(s->state.smpc[0x01] & 1u) && (s->state.smpc[0x03] & 8u)) {   // IREG0 bit0 clear, IREG1 bit3 set: peripheral data only
-        uint8_t *o = &s->state.smpc[0x21];                  // OREG0.., one per odd byte
-        unsigned n = 0;
-#define OREG(v) (o[2 * n++] = (uint8_t)(v))
-        for (unsigned port = 0; port < 2; port++) {
-            if (port == 0) {                                // port 1: a digital pad (id 0x02, two data bytes), no multitap
-                const unsigned b = s->state.pad[0];
-                OREG(0xf1); OREG(0x02);
-                OREG(~((b & 8 ? 0x80 : 0) | (b & 4 ? 0x40 : 0) | (b & 2 ? 0x20 : 0) | (b & 1 ? 0x10 : 0) |
-                       (b & 0x80 ? 8 : 0) | (b & 0x10 ? 4 : 0) | (b & 0x40 ? 2 : 0) | (b & 0x20 ? 1 : 0)));   // R L D U Start A C B, active low
-                OREG(~((b & 0x100 ? 0x80 : 0) | (b & 0x200 ? 0x40 : 0) | (b & 0x400 ? 0x20 : 0) | (b & 0x1000 ? 0x10 : 0) | (b & 0x800 ? 8 : 0)));   // X Y Z R L, bits 2..0 read 1
-            } else OREG(0xf0);                              // port 2: nothing connected
-        }
-#undef OREG
-        s->state.smpc[SMPC_SR] = 0x80u | 0x40u;             // PDE: peripheral data exists
+    if (command == SMPC_INTBACK) {
+        const uint8_t ireg0 = s->state.smpc[0x01], ireg1 = s->state.smpc[0x03];
+        if (ireg0 & 1u) smpc_status(s, (ireg1 & 8u) != 0);   // status acquisition, the peripheral data follows on CONTINUE
+        else if (ireg1 & 8u) smpc_peripherals(s);
     }
+    if (command == 0x17u) memcpy(s->state.smem, &(uint8_t[4]){ s->state.smpc[0x01], s->state.smpc[0x03], s->state.smpc[0x05], s->state.smpc[0x07] }, 4);   // SETSMEM
     s->state.smpc[SMPC_SF] = 0;
     if (command == 0x02u || command == 0x03u) {   // SSHON / SSHOFF
         if (command == 0x02u && !s->state.slave_on) {   // power-on reset of the slave SH-2
@@ -338,6 +362,10 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
     if (addr - SATURN_CD_REGS < 0x40) { saturn_cd_write(s, address, width, value); return; }
     if (addr - SATURN_SMPC < 0x80) {
         if (width == 1 && addr == SATURN_SMPC + SMPC_COMREG) smpc_command(s, (uint8_t)value);
+        else if (width == 1 && addr == SATURN_SMPC + 0x01 && (value & 0x80u) && s->state.intback_next) {   // CONTINUE: the peripheral data
+            smpc_peripherals(s);
+            raise_irq(s, 7);
+        }
         return;
     }
     if (width != 4) return;
