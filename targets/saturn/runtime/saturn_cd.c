@@ -79,11 +79,13 @@ static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t c
 {
     SaturnCd *cd = &s->state.cdb;
     const uint32_t first = (uint32_t)(cr1 & 0xff) << 16 | cr2, last = (uint32_t)(cr3 & 0xff) << 16 | cr4;
-    // bit 23 flags a frame address; otherwise the start is a track number (track 1: the one data track) and the
-    // end is a sector count.  A flagged end is a frame address, exclusive.
-    uint32_t fad = first & 0x800000u ? first & 0x7fffffu : FAD_ORIGIN;
-    uint32_t count = last & 0x800000u ? ((last & 0x7fffffu) > fad ? (last & 0x7fffffu) - fad : 0) : last;
-    if (!count && !(first & 0x800000u)) count = disc_sectors(s);
+    // Start: bit 23 flags a frame address, otherwise a track (track 1, the one data track, starts at FAD 150).
+    // End: with bit 23, a number of frames counted from the start; otherwise a track, i.e. the end of that track,
+    // which on this one-track image is the end of the disc.  All ones mean "no change" (the current end).
+    uint32_t fad = first == 0xffffffu ? cd->fad : first & 0x800000u ? first & 0xfffffu : FAD_ORIGIN;
+    const uint32_t disc_end = disc_sectors(s) + FAD_ORIGIN;
+    uint32_t count = last == 0xffffffu ? (cd->play_end > fad ? cd->play_end - fad : 0)
+                   : last & 0x800000u ? last & 0xfffffu : (disc_end > fad ? disc_end - fad : 0);
     const uint32_t start = fad;
     for (; count && fad - FAD_ORIGIN < disc_sectors(s); fad++, count--) {
         if (cd->buf_count == SATURN_CD_BUFFER) { cd->hirq |= HIRQ_BFUL; break; }
@@ -278,42 +280,49 @@ static void command(Saturn *s)
         cd->hirq |= HIRQ_ESEL; respond_status(s); break;                    // single buffer partition: the filters are not modelled, but the selector flag is raised
     case 0x11: case 0x12:                                                   // Pause / Seek: the drive stays on its frame address
         cd->status = ST_PAUSE; cd->hirq |= HIRQ_PEND; respond_status(s); break;
-    case 0x52: {                                                            // Get Sector Info: frame address of a buffered sector, no subheader
+    case 0x54: {                                                            // Get Sector Info: frame address of a buffered sector, no subheader
         const unsigned i = cr2 & 0xff;
-        if (i >= cd->buf_count) { cd->unhandled++; cd->last_unhandled = 0x52; respond_status(s); break; }
+        if (i >= cd->buf_count) { cd->unhandled++; cd->last_unhandled = 0x54; reg_set(s, REG_CR1, (uint16_t)(0x80u << 8 | (cr1 & 0xff))); break; }   // rejected
         const uint32_t fad = cd->buf_fad[i];
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (fad >> 16 & 0xff))); reg_set(s, REG_CR2, (uint16_t)fad);
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        cd->hirq |= HIRQ_ESEL;
         break;
     }
     case 0x60: cd->hirq |= HIRQ_ESEL; respond_status(s); break;                                    // Set Sector Length: only 2048-byte user data is modelled
     case 0x48: cd->buf_count = 0; cd->hirq |= HIRQ_ESEL; respond_status(s); break;   // Reset Selector
     case 0x50:                                                              // Get Buffer Size
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0x0000);
-        reg_set(s, REG_CR3, 0x1800); reg_set(s, REG_CR4, (uint16_t)(SATURN_CD_BUFFER - cd->buf_count));
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, (uint16_t)(SATURN_CD_BUFFER - cd->buf_count));   // free blocks
+        reg_set(s, REG_CR3, 0x1800); reg_set(s, REG_CR4, SATURN_CD_BUFFER);   // 24 selectors, total blocks
         break;
     case 0x51:                                                              // Get Sector Number
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0); reg_set(s, REG_CR3, 0);
         reg_set(s, REG_CR4, cd->buf_count);
         break;
-    case 0x53: case 0x54: {                                                 // Calculate / Get Actual Size
-        const uint32_t words = (uint32_t)cd->buf_count * (SECTOR_USER / 2);
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0);
-        reg_set(s, REG_CR3, (uint16_t)(words >> 16)); reg_set(s, REG_CR4, (uint16_t)words);
-        break;
+    case 0x52: {                                                            // Calculate Actual Size: 2048-byte sectors, counted in words
+        const unsigned first = cr2, count = cr4;
+        const unsigned avail = first < cd->buf_count ? cd->buf_count - first : 0;
+        cd->calc_words = (uint32_t)(count < avail ? count : avail) * (SECTOR_USER / 2);
+        cd->hirq |= HIRQ_ESEL; respond_status(s); break;
     }
+    case 0x53:                                                              // Get Actual Size
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (cd->calc_words >> 16 & 0xff))); reg_set(s, REG_CR2, (uint16_t)cd->calc_words);
+        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        cd->hirq |= HIRQ_ESEL;
+        break;
     case 0x61: case 0x63: {                                                 // Get Sector Data / Get then Delete
         const unsigned first = cr2, count = cr4 == 0xffff ? cd->buf_count - (first < cd->buf_count ? first : cd->buf_count) : cr4;
         if (first >= cd->buf_count || !count) { cd->unhandled++; cd->last_unhandled = cr1 >> 8; respond_status(s); break; }
         cd->xfer_kind = 1; cd->xfer_pos = 0; cd->xfer_first = (uint16_t)first;
         cd->xfer_count = (uint16_t)(count > (unsigned)(cd->buf_count - first) ? cd->buf_count - first : count);
         cd->xfer_delete = (cr1 >> 8) == 0x63;
-        cd->hirq |= HIRQ_DRDY;
+        cd->hirq |= HIRQ_DRDY | HIRQ_EHST;
         respond_status(s);
         break;
     }
     case 0x62:                                                              // Delete Sector Data
         drop_sectors(cd, cr2, cr4 == 0xffff ? cd->buf_count : cr4);
+        cd->hirq |= HIRQ_EHST;
         respond_status(s);
         break;
     default:

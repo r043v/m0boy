@@ -61,6 +61,7 @@ typedef struct {
     uint16_t buf_count, xfer_first, xfer_count;
     uint32_t xfer_pos;                      /* byte position inside the transfer */
     uint8_t xfer_delete;                    /* Get-then-Delete: free the sectors at End Data Transfer */
+    uint32_t calc_words;                    /* Calculate Actual Size: result, in words, read back by Get Actual Size */
     uint8_t inline_buf[408];
     uint32_t dir_lba, dir_size;             /* current ISO9660 directory (0 = the root, read on first use) */
     uint32_t commands, unhandled, last_unhandled;
