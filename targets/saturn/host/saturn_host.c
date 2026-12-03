@@ -122,6 +122,7 @@ int main(int argc, char **argv)
     }
     // the mapped disc stays open for the whole run: the CD block reads its sectors from it
     uint32_t done = 0;
+    if (dp_saturn_hle_seed) { dp_saturn_hle_seed(s, hle_write32); s->state.cpu.vbr = 0x06000000u; s->state.cpu.sr = 0; }
 #ifdef SATURN_HOST_SDL
     if (window) return run_window(s);   // image stays mapped: the CD block reads from it
 #else
@@ -130,7 +131,6 @@ int main(int argc, char **argv)
     if (getenv("SATURN_WATCH_ADDR")) { g_watch_addr = (unsigned)strtoul(getenv("SATURN_WATCH_ADDR"), NULL, 16); s->observe = watch_access; s->user = s; }
     if (getenv("SATURN_BOOT_SR")) s->state.cpu.sr = (uint32_t)strtoul(getenv("SATURN_BOOT_SR"), NULL, 16);
     if (getenv("SATURN_BOOT_IMS")) { const uint32_t v = (uint32_t)strtoul(getenv("SATURN_BOOT_IMS"), NULL, 16); for (int i = 0; i < 4; i++) saturn_poke(s, 0x25fe00a0u + i, v >> (24 - 8 * i)); }
-    if (dp_saturn_hle_seed) { dp_saturn_hle_seed(s, hle_write32); s->state.cpu.vbr = 0x06000000u; s->state.cpu.sr = 0; }
     const int watch_sr = getenv("SATURN_WATCH_SR") != NULL;
     uint32_t last_sr = 0, shown = 0;
     while (done < steps) {
