@@ -256,6 +256,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     wdt_tick(s, cycles);
     if (s->state.in_slave) { s->state.slave_cycles += cycles; return; }   // the slave only advances its own on-chip timers
     s->state.cycles += cycles;
+    if (s->state.smpc[0x63] && s->state.cycles >= s->state.smpc_done) s->state.smpc[0x63] = 0;
     // The sound CPU (MC68EC000 + SCSP) is not emulated.  The BIOS sound driver takes commands through the byte at
     // sound RAM +$700 and the 68K clears it once consumed; that acknowledgement is modelled here (HLE of the driver).
     if (s->state.sound[0x700]) s->state.sound[0x700] = 0;
@@ -362,7 +363,8 @@ static void smpc_command(Saturn *s, uint8_t command)
         else if (ireg1 & 8u) smpc_peripherals(s);
     }
     if (command == 0x17u) memcpy(s->state.smem, &(uint8_t[4]){ s->state.smpc[0x01], s->state.smpc[0x03], s->state.smpc[0x05], s->state.smpc[0x07] }, 4);   // SETSMEM
-    s->state.smpc[SMPC_SF] = 0;
+    s->state.smpc[SMPC_SF] = 1;                         // busy: cleared by the tick after a short delay
+    s->state.smpc_done = s->state.cycles + 300u;
     if (command == 0x02u || command == 0x03u) {   // SSHON / SSHOFF
         if (command == 0x02u && !s->state.slave_on) {   // power-on reset of the slave SH-2
             SaturnSh2Side *p = &s->state.slave;

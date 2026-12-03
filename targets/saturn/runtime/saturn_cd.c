@@ -63,7 +63,7 @@ static void sync(Saturn *s)
 static void respond_status(Saturn *s)
 {
     const SaturnCd *cd = &s->state.cdb;
-    reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (s->disc ? 0x80 : 0)));   // low byte: flags (bit 7 = data track), repeat count
+    reg_set(s, REG_CR1, (uint16_t)(cd->status << 8));   // low byte: options and repeat count, both 0 here (the oracle reports 0 too)
     reg_set(s, REG_CR2, 0x4101);
     reg_set(s, REG_CR3, (uint16_t)(0x0100 | (cd->fad >> 16 & 0xff)));
     reg_set(s, REG_CR4, (uint16_t)cd->fad);
