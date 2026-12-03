@@ -278,8 +278,8 @@ static void command(Saturn *s)
     switch (cr1 >> 8) {
     case 0x00: respond_status(s); break;                                    // Get Status
     case 0x01:                                                              // Get Hardware Info
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0x0002);   // hardware flags, then the hardware version
-        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0x0600);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0x0201);   // hardware flags, then the hardware version
+        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0x0400);
         break;
     case 0x02: toc(s); cd->hirq |= HIRQ_DRDY;                               // Get TOC
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0xcc);
