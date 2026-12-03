@@ -257,6 +257,14 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         saturn_poke(s, SATURN_VDP2_REGS + 0x0a, (uint8_t)(vcnt >> 8));
         saturn_poke(s, SATURN_VDP2_REGS + 0x0b, (uint8_t)vcnt);
     }
+    {   // HCNT (+$08): dot position in the line (427 dots per 1716 cycles, 320-dot mode); TVSTAT bit 2 = HBLANK, set
+        // once the 320 visible dots of the line have been drawn.
+        const uint32_t pos = (now >= FRAME_CYCLES ? now - FRAME_CYCLES : now) % LINE_CYCLES, dot = pos * 427u / LINE_CYCLES;
+        saturn_poke(s, SATURN_VDP2_REGS + 0x08, (uint8_t)(dot >> 8));
+        saturn_poke(s, SATURN_VDP2_REGS + 0x09, (uint8_t)dot);
+        const uint8_t tv = saturn_peek(s, VDP2_TVSTAT_LO);
+        saturn_poke(s, VDP2_TVSTAT_LO, dot >= 320u ? tv | 4u : tv & ~4u);
+    }
     if (old < ACTIVE_CYCLES && now >= ACTIVE_CYCLES) {
         saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) | 8);
         raise_irq(s, 0);
