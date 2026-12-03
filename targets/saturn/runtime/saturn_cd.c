@@ -22,6 +22,7 @@
 #define HIRQ_SCDQ 0x0400u
 #define HIRQ_EHST 0x0080u
 #define HIRQ_ESEL 0x0040u
+#define HIRQ_EFLS 0x0200u
 
 #define ST_PAUSE 0x01u
 #define ST_NODISC 0x07u
@@ -110,6 +111,119 @@ static void toc(Saturn *s)
     cd->xfer_count = 1;
 }
 
+// ISO9660 view of the data track for the file-system commands (70-75).  Entry 0 is the directory itself, 1 its
+// parent, 2.. the files, the numbering the CD block gives a game.
+static uint32_t le32(const Saturn *s, uint32_t offset)
+{
+    uint32_t v = 0;
+    for (unsigned i = 0; i < 4; i++) { const int b = disc_byte(s, offset + i); v |= (uint32_t)(b < 0 ? 0 : b) << (8 * i); }
+    return v;
+}
+
+static void cd_root(const Saturn *s, uint32_t *lba, uint32_t *size)
+{
+    *lba = le32(s, 16 * SECTOR_USER + 156 + 2);
+    *size = le32(s, 16 * SECTOR_USER + 156 + 10);
+}
+
+static void cd_dir(Saturn *s, uint32_t *lba, uint32_t *size)
+{
+    SaturnCd *cd = &s->state.cdb;
+    if (!cd->dir_lba) cd_root(s, &cd->dir_lba, &cd->dir_size);
+    *lba = cd->dir_lba; *size = cd->dir_size;
+}
+
+typedef struct { uint32_t lba, size; uint8_t flags, unit, gap; } IsoEntry;
+
+// Number of entries of the current directory; fills `out` with entry `id` when it exists.
+static unsigned iso_entries(Saturn *s, unsigned id, IsoEntry *out, int *found)
+{
+    uint32_t lba, size;
+    cd_dir(s, &lba, &size);
+    unsigned n = 0;
+    *found = 0;
+    for (uint32_t pos = 0; pos < size;) {
+        const uint32_t at = lba * SECTOR_USER + pos;
+        const int len = disc_byte(s, at);
+        if (len <= 0) { pos = (pos / SECTOR_USER + 1) * SECTOR_USER; continue; }   // padding up to the next sector
+        if (n == id && out) {
+            out->lba = le32(s, at + 2); out->size = le32(s, at + 10);
+            out->flags = (uint8_t)disc_byte(s, at + 25); out->unit = (uint8_t)disc_byte(s, at + 26); out->gap = (uint8_t)disc_byte(s, at + 27);
+            *found = 1;
+        }
+        n++;
+        pos += (uint32_t)len;
+    }
+    return n;
+}
+
+static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t cr4)
+{
+    SaturnCd *cd = &s->state.cdb;
+    const uint32_t id = (uint32_t)(cr3 & 0xff) << 16 | cr4;
+    IsoEntry e = { 0, 0, 0, 0, 0 };
+    int found = 0;
+    switch (op) {
+    case 0x70: case 0x71:                                                   // Change Directory / Read Directory
+        if (id == 0xffffffu) { cd->dir_lba = 0; }
+        else {
+            iso_entries(s, (unsigned)id, &e, &found);
+            if (found && (e.flags & 2)) { cd->dir_lba = e.lba; cd->dir_size = e.size; }
+        }
+        cd->hirq |= HIRQ_EFLS;
+        respond_status(s);
+        break;
+    case 0x72: {                                                            // Get File System Scope
+        const unsigned n = iso_entries(s, 0, NULL, &found);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, (uint16_t)(n > 2 ? n - 2 : 0));
+        reg_set(s, REG_CR3, 0x0100); reg_set(s, REG_CR4, 2);
+        cd->hirq |= HIRQ_EFLS;
+        break;
+    }
+    case 0x73: {                                                            // Get File Info (one entry, or all of them for 0xffffff)
+        const unsigned n = iso_entries(s, 0, NULL, &found);
+        const unsigned first = id == 0xffffffu ? 2 : (unsigned)id, last = id == 0xffffffu ? n : first + 1;
+        unsigned put = 0;
+        memset(cd->inline_buf, 0, sizeof cd->inline_buf);
+        for (unsigned i = first; i < last && put + 12 <= sizeof cd->inline_buf; i++) {
+            iso_entries(s, i, &e, &found);
+            if (!found) break;
+            const uint32_t fad = e.lba + FAD_ORIGIN;
+            uint8_t *r = &cd->inline_buf[put];
+            for (unsigned b = 0; b < 4; b++) { r[b] = (uint8_t)(fad >> (24 - 8 * b)); r[4 + b] = (uint8_t)(e.size >> (24 - 8 * b)); }
+            r[8] = e.unit; r[9] = e.gap; r[10] = (uint8_t)i; r[11] = e.flags;
+            put += 12;
+        }
+        cd->xfer_kind = 2; cd->xfer_pos = 0; cd->xfer_count = 1;
+        cd->hirq |= HIRQ_DRDY;
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, (uint16_t)(put / 2));
+        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        break;
+    }
+    case 0x74: {                                                            // Read File: the sectors of a file go into the buffer
+        const uint32_t offset = (uint32_t)(cr1 & 0xff) << 16 | cr2;
+        iso_entries(s, (unsigned)id, &e, &found);
+        uint32_t count = found ? (e.size + SECTOR_USER - 1) / SECTOR_USER : 0;
+        uint32_t fad = e.lba + FAD_ORIGIN + (offset < count ? offset : count);
+        count = offset < count ? count - offset : 0;
+        const uint32_t start = fad;
+        for (; count && fad - FAD_ORIGIN < disc_sectors(s); fad++, count--) {
+            if (cd->buf_count == SATURN_CD_BUFFER) { cd->hirq |= HIRQ_BFUL; break; }
+            cd->buf_fad[cd->buf_count++] = fad;
+        }
+        if (fad != start) cd->hirq |= HIRQ_CSCT | HIRQ_SCDQ;
+        cd->hirq |= HIRQ_EFLS | HIRQ_PEND;
+        cd->fad = fad;
+        respond_status(s);
+        break;
+    }
+    default:                                                                // 75: Abort File
+        cd->hirq |= HIRQ_EFLS;
+        respond_status(s);
+        break;
+    }
+}
+
 static void command(Saturn *s)
 {
     SaturnCd *cd = &s->state.cdb;
@@ -144,6 +258,8 @@ static void command(Saturn *s)
         cd->hirq |= HIRQ_EHST;
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0xffff); reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         break;
+    case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
+        file_system(s, cr1 >> 8, cr1, cr2, cr3, cr4); break;
     case 0x10: play(s, cr1, cr2, cr3, cr4); respond_status(s); break;       // Play Disc
     case 0x30: case 0x40: case 0x42: case 0x44: case 0x46:                  // device connection, filter range/subheader/mode/connection
         respond_status(s); break;                                           // single buffer partition: the filters are not modelled
