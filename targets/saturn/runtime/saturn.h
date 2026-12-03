@@ -65,6 +65,7 @@ typedef struct {
     uint16_t irq_pending;
     uint8_t irq_hold;
     uint32_t dma_unsupported;
+    uint32_t frt_acc;   /* cycles toward the next free-running-timer tick (clock/8) */
     SaturnCd cdb;
     uint8_t wram[2 * SATURN_WRAM_SIZE];
     uint8_t sound[0x80000], scsp[0x1000];

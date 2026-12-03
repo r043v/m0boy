@@ -139,8 +139,23 @@ void saturn_devices_reset(Saturn *s)
     saturn_cd_reset(s);
 }
 
+// SH7604 free-running timer: FRC ($FFFFFE12) counts at clock/8; wrapping sets FTCSR.OVF (bit 1, $FFFFFE11).
+// The clock-select bits of TCR, the output compares and the input capture are not modelled.
+static void frt_tick(Saturn *s, unsigned cycles)
+{
+    s->state.frt_acc += cycles;
+    const uint32_t n = s->state.frt_acc >> 3;
+    if (!n) return;
+    s->state.frt_acc &= 7;
+    uint8_t *frc = &s->state.onchip[0x12];
+    const uint32_t v = (uint32_t)(frc[0] << 8 | frc[1]) + n;
+    frc[0] = (uint8_t)(v >> 8); frc[1] = (uint8_t)v;
+    if (v > 0xffff) s->state.onchip[0x11] |= 2;
+}
+
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
+    frt_tick(s, cycles);
     const uint32_t old = s->state.video_phase;
     uint32_t now = old + cycles;
     if (old < ACTIVE_CYCLES && now >= ACTIVE_CYCLES) {
