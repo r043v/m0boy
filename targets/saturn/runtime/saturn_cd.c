@@ -25,6 +25,8 @@
 #define HIRQ_EFLS 0x0200u
 
 #define ST_PAUSE 0x01u
+#define ST_PLAY 0x03u
+#define ST_STANDBY 0x02u
 #define ST_NODISC 0x07u
 #define FAD_ORIGIN 150u
 #define SECTOR_USER 2048u
@@ -61,7 +63,7 @@ static void sync(Saturn *s)
 static void respond_status(Saturn *s)
 {
     const SaturnCd *cd = &s->state.cdb;
-    reg_set(s, REG_CR1, (uint16_t)(cd->status << 8));
+    reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (s->disc ? 0x80 : 0)));   // low byte: flags (bit 7 = data track), repeat count
     reg_set(s, REG_CR2, 0x4101);
     reg_set(s, REG_CR3, (uint16_t)(0x0100 | (cd->fad >> 16 & 0xff)));
     reg_set(s, REG_CR4, (uint16_t)cd->fad);
@@ -75,6 +77,36 @@ static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
     cd->buf_count -= count;
 }
 
+// A play or a file read feeds the buffer as it has room: what does not fit stays pending (the drive keeps playing)
+// and moves in when the host frees sectors.  The end of the stream raises PEND (and EFLS for a file read).
+static void stream_fill(Saturn *s)
+{
+    SaturnCd *cd = &s->state.cdb;
+    if (!cd->pend_count) return;
+    const uint32_t before = cd->pend_fad;
+    while (cd->pend_count && cd->pend_fad - FAD_ORIGIN < disc_sectors(s) && cd->buf_count < SATURN_CD_BUFFER) {
+        cd->buf_fad[cd->buf_count++] = cd->pend_fad++;
+        cd->pend_count--;
+    }
+    if (cd->pend_fad - FAD_ORIGIN >= disc_sectors(s)) cd->pend_count = 0;   // the disc ends
+    if (cd->pend_fad != before) cd->hirq |= HIRQ_CSCT | HIRQ_SCDQ;
+    cd->fad = cd->pend_fad;
+    if (cd->pend_count) { cd->hirq |= HIRQ_BFUL; cd->status = ST_PLAY; return; }
+    cd->hirq |= HIRQ_PEND | (cd->pend_file ? HIRQ_EFLS : 0u);
+    cd->pend_file = 0;
+    cd->play_end = cd->fad;
+    cd->status = ST_PAUSE;
+}
+
+static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
+{
+    SaturnCd *cd = &s->state.cdb;
+    cd->pend_fad = fad; cd->pend_count = count; cd->pend_file = (uint8_t)file;
+    cd->fad = fad;
+    if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
+    stream_fill(s);
+}
+
 static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t cr4)
 {
     SaturnCd *cd = &s->state.cdb;
@@ -86,16 +118,8 @@ static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t c
     const uint32_t disc_end = disc_sectors(s) + FAD_ORIGIN;
     uint32_t count = last == 0xffffffu ? (cd->play_end > fad ? cd->play_end - fad : 0)
                    : last & 0x800000u ? last & 0xfffffu : (disc_end > fad ? disc_end - fad : 0);
-    const uint32_t start = fad;
-    for (; count && fad - FAD_ORIGIN < disc_sectors(s); fad++, count--) {
-        if (cd->buf_count == SATURN_CD_BUFFER) { cd->hirq |= HIRQ_BFUL; break; }
-        cd->buf_fad[cd->buf_count++] = fad;
-    }
-    if (fad != start) cd->hirq |= HIRQ_CSCT | HIRQ_SCDQ;
-    cd->hirq |= HIRQ_PEND;
-    cd->fad = fad;
-    cd->play_end = fad;
-    cd->status = ST_PAUSE;
+    stream_begin(s, fad, count, 0);
+    cd->play_end = fad + count;
 }
 
 static void toc(Saturn *s)
@@ -104,10 +128,11 @@ static void toc(Saturn *s)
     uint8_t *t = cd->inline_buf;
     memset(t, 0xff, 408);
     const uint32_t lead_out = disc_sectors(s) + FAD_ORIGIN;
-    // track 1 (data, ctrl/adr 41) at FAD 150, then A0 (first track), A1 (last track), A2 (lead-out); the other entries stay unused
-    const uint32_t words[4] = { 0x41000000u | FAD_ORIGIN, 0x41010000u, 0x41010000u, 0x41000000u | lead_out };
+    // 102 entries of 4 bytes: tracks 1-99, then A0 (first track), A1 (last track), A2 (lead-out); ctrl/adr 41 = data track
+    const uint32_t track1 = 0x41000000u | FAD_ORIGIN, a0 = 0x41010000u, a1 = 0x41010000u, a2 = 0x41000000u | lead_out;
+    const uint32_t entries[4] = { track1, a0, a1, a2 }, at[4] = { 0, 99, 100, 101 };
     for (unsigned i = 0; i < 4; i++)
-        for (unsigned b = 0; b < 4; b++) t[i * 4 + b] = (uint8_t)(words[i] >> (24 - 8 * b));
+        for (unsigned b = 0; b < 4; b++) t[at[i] * 4 + b] = (uint8_t)(entries[i] >> (24 - 8 * b));
     cd->xfer_kind = 2;
     cd->xfer_pos = 0;
     cd->xfer_count = 1;
@@ -216,18 +241,12 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         uint32_t count = found ? (e.size + SECTOR_USER - 1) / SECTOR_USER : 0;
         uint32_t fad = e.lba + FAD_ORIGIN + (offset < count ? offset : count);
         count = offset < count ? count - offset : 0;
-        const uint32_t start = fad;
-        for (; count && fad - FAD_ORIGIN < disc_sectors(s); fad++, count--) {
-            if (cd->buf_count == SATURN_CD_BUFFER) { cd->hirq |= HIRQ_BFUL; break; }
-            cd->buf_fad[cd->buf_count++] = fad;
-        }
-        if (fad != start) cd->hirq |= HIRQ_CSCT | HIRQ_SCDQ;
-        cd->hirq |= HIRQ_EFLS | HIRQ_PEND;
-        cd->fad = fad;
+        stream_begin(s, fad, count, 1);
         respond_status(s);
         break;
     }
     default:                                                                // 75: Abort File
+        cd->pend_count = 0; cd->pend_file = 0; if (cd->status == ST_PLAY) cd->status = ST_PAUSE;
         cd->hirq |= HIRQ_EFLS;
         respond_status(s);
         break;
@@ -239,13 +258,14 @@ static void command(Saturn *s)
     SaturnCd *cd = &s->state.cdb;
     const uint16_t cr1 = reg_get(s, REG_CR1), cr2 = reg_get(s, REG_CR2), cr3 = reg_get(s, REG_CR3), cr4 = reg_get(s, REG_CR4);
     cd->commands++;
+    cd->cmd_partial = 0; cd->quiet_ticks = 0;
     if (!s->disc) cd->status = ST_NODISC;
     cd->hirq |= HIRQ_CMOK;
     switch (cr1 >> 8) {
     case 0x00: respond_status(s); break;                                    // Get Status
     case 0x01:                                                              // Get Hardware Info
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0);
-        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0x0002);   // hardware flags, then the hardware version
+        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0x0400);
         break;
     case 0x02: toc(s); cd->hirq |= HIRQ_DRDY;                               // Get TOC
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0xcc);
@@ -254,12 +274,16 @@ static void command(Saturn *s)
     case 0x03: {                                                            // Get Session Info
         const uint32_t out = disc_sectors(s) + FAD_ORIGIN;
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0);
-        reg_set(s, REG_CR3, (uint16_t)(0x0100 | (cr1 & 0xff ? 0 : out >> 16 & 0xff)));
-        reg_set(s, REG_CR4, (uint16_t)out);
+        // session 0: the session count and the lead-out; session 1: the first track and the start of the session as an LBA
+        // (0: the BIOS adds the 150-frame lead-in itself, a FAD here would put every read 150 frames too far); beyond: none
+        const unsigned session = cr1 & 0xff;
+        const uint32_t fad = session ? 0 : out;
+        reg_set(s, REG_CR3, session > 1 ? 0xffffu : (uint16_t)(0x0100 | (fad >> 16 & 0xff)));
+        reg_set(s, REG_CR4, session > 1 ? 0xffffu : (uint16_t)fad);
         break;
     }
     case 0x04:                                                              // Initialize CD System
-        cd->buf_count = 0; cd->xfer_kind = 0; cd->status = s->disc ? ST_PAUSE : ST_NODISC; cd->fad = FAD_ORIGIN;
+        cd->buf_count = 0; cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0; cd->status = s->disc ? ST_PAUSE : ST_NODISC; cd->fad = FAD_ORIGIN;
         cd->hirq |= HIRQ_ESEL;   // the selectors are reset: a game waits for this flag after the initialisation
         respond_status(s);
         break;
@@ -278,8 +302,8 @@ static void command(Saturn *s)
     case 0x10: play(s, cr1, cr2, cr3, cr4); respond_status(s); break;       // Play Disc
     case 0x30: case 0x40: case 0x42: case 0x44: case 0x46:                  // device connection, filter range/subheader/mode/connection
         cd->hirq |= HIRQ_ESEL; respond_status(s); break;                    // single buffer partition: the filters are not modelled, but the selector flag is raised
-    case 0x11: case 0x12:                                                   // Pause / Seek: the drive stays on its frame address
-        cd->status = ST_PAUSE; cd->hirq |= HIRQ_PEND; respond_status(s); break;
+    case 0x11: case 0x12:                                                   // Seek: start 0 stops the drive (standby), otherwise it pauses on its frame address
+        cd->status = (cr1 >> 8) == 0x11 && !(cr1 & 0xff) && !cr2 && s->disc ? ST_STANDBY : ST_PAUSE; cd->hirq |= HIRQ_PEND; respond_status(s); break;
     case 0x54: {                                                            // Get Sector Info: frame address of a buffered sector, no subheader
         const unsigned i = cr2 & 0xff;
         if (i >= cd->buf_count) { cd->unhandled++; cd->last_unhandled = 0x54; reg_set(s, REG_CR1, (uint16_t)(0x80u << 8 | (cr1 & 0xff))); break; }   // rejected
@@ -337,14 +361,22 @@ static void command(Saturn *s)
         respond_status(s);
         break;
     }
+    if (cd->xfer_kind != 1) stream_fill(s);   // sectors freed by a delete let the pending stream move on
     sync(s);
 }
 
 // The drive reports a subcode-Q update about every 1/75 s while the disc turns: the host raises it at each video edge.
 void saturn_cd_tick(Saturn *s)
 {
+    SaturnCd *cd = &s->state.cdb;
     if (!s->disc) return;
-    s->state.cdb.hirq |= HIRQ_SCDQ;
+    cd->hirq |= HIRQ_SCDQ;
+    if (cd->xfer_kind != 1) stream_fill(s);
+    // Idle drive: the response registers carry the periodic status report (status code | 0x20) instead of the last response.
+    if (!cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2) {
+        respond_status(s);
+        reg_set(s, REG_CR1, (uint16_t)(reg_get(s, REG_CR1) | 0x2000));
+    }
     sync(s);
 }
 
@@ -354,7 +386,7 @@ void saturn_cd_reset(Saturn *s)
     memset(cd, 0, sizeof *cd);
     cd->status = s->disc ? ST_PAUSE : ST_NODISC;
     cd->fad = FAD_ORIGIN;
-    cd->hirq = HIRQ_CMOK | HIRQ_DRDY | HIRQ_SCDQ;   // a power-on CD block reports command-ready
+    cd->hirq = 0x0be1u;   // power-on: command-ready, disc changed (the BIOS reads the new disc and clears it), selector/host/copy/file flags
     reg_set(s, REG_MASK, 0);
     sync(s);
 }
@@ -363,6 +395,7 @@ void saturn_cd_write(Saturn *s, uint32_t address, unsigned width, uint32_t value
 {
     const uint32_t reg = saturn_physical(address) - SATURN_CD_REGS;
     if (reg == REG_HIRQ && width == 2) s->state.cdb.hirq &= (uint16_t)value;
+    if (reg == REG_CR1 || reg == REG_CR2 || reg == REG_CR3) s->state.cdb.cmd_partial = 1;
     sync(s);   // the generic store may have overwritten HIRQ; its value lives in the block state
     if (reg == REG_CR4 && width == 2) command(s);
 }

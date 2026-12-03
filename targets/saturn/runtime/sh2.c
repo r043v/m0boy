@@ -194,7 +194,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         const uint32_t reg = physical & 0x1fu;
         if (reg == 0x04 || reg == 0x14) divu_write(s, reg);
     }
-    if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80 || physical - SATURN_CD_REGS < 0x40) saturn_mmio_write(s, addr, width, previous, value);
+    if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80 || physical - SATURN_CD_REGS < 0x40 || physical - 0x05d00000u < 0x20) saturn_mmio_write(s, addr, width, previous, value);
 }
 
 static void push(Saturn *s, uint32_t value)

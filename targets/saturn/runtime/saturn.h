@@ -65,6 +65,10 @@ typedef struct {
     uint8_t inline_buf[408];
     uint32_t dir_lba, dir_size;             /* current ISO9660 directory (0 = the root, read on first use) */
     uint32_t commands, unhandled, last_unhandled;
+    uint32_t pend_fad, pend_count;          /* sectors a play or a file read still has to put into the buffer (it is full) */
+    uint8_t pend_file;                      /* the pending read is a file read: its end raises EFLS */
+    uint8_t cmd_partial;                    /* the host has started writing a command (CR1-CR3) and not yet triggered it with CR4 */
+    uint8_t quiet_ticks;                    /* ticks since the last command: the periodic report replaces the response only after a while */
 } SaturnCd;
 
 typedef struct {

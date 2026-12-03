@@ -232,6 +232,9 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     wdt_tick(s, cycles);
     if (s->state.in_slave) { s->state.slave_cycles += cycles; return; }   // the slave only advances its own on-chip timers
     s->state.cycles += cycles;
+    // The sound CPU (MC68EC000 + SCSP) is not emulated.  The BIOS sound driver takes commands through the byte at
+    // sound RAM +$700 and the 68K clears it once consumed; that acknowledgement is modelled here (HLE of the driver).
+    if (s->state.sound[0x700]) s->state.sound[0x700] = 0;
     const uint32_t old = s->state.video_phase;
     uint32_t now = old + cycles;
     // HBlank-in: the end of each visible line (224 per frame; the 224th coincides with VBlank-in) raises SCU source 2
@@ -360,6 +363,11 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
 {
     const uint32_t addr = saturn_physical(address);
     if (addr - SATURN_CD_REGS < 0x40) { saturn_cd_write(s, address, width, value); return; }
+    if (addr - 0x05d00000u < 0x20) {   // VDP1 registers: PTMR (+$04) starts the drawing; the drawing is instantaneous here, so EDSR (+$10) reports
+        const uint32_t reg = addr - 0x05d00000u;   // the current frame end (CEF, bit 1) and the before-frame end (BEF, bit 0)
+        if (reg == 0x04 || reg == 0x05) { const uint32_t v = width == 2 ? (value & 0xffffu) : reg == 0x05 ? (value & 0xffu) : (value << 8); if (v & 3u) s->state.vdp1_regs[0x11] |= 3u; }
+        return;
+    }
     if (addr - SATURN_SMPC < 0x80) {
         if (width == 1 && addr == SATURN_SMPC + SMPC_COMREG) smpc_command(s, (uint8_t)value);
         else if (width == 1 && addr == SATURN_SMPC + 0x01 && (value & 0x80u) && s->state.intback_next) {   // CONTINUE: the peripheral data
@@ -374,6 +382,7 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         poke32(s, SCU_IST, retained);
         s->state.irq_pending &= retained;
     }
+    if (addr == SATURN_SCU + 0x80 && (value & 0x10000)) poke32(s, addr, value & ~0x10000u);   // DSP program control: the DSP is not modelled, a started program ends at once
     if (addr - SATURN_SCU < 0x60 && ((addr - SATURN_SCU) & 0x1f) == 0x10 &&
         (value & 1) && (peek32(s, addr + 4) & 7) == 7) {
         dma(s, (addr - SATURN_SCU) >> 5);
