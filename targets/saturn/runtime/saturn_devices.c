@@ -69,25 +69,16 @@ static int dma_destination(uint32_t addr, unsigned width)
            range_contains(addr, width, 0x05f00000, 0x1000);
 }
 
-static void dma(Saturn *s, unsigned channel)
+// One direct burst. Returns 0, or -1 when the source/destination bus is not modelled.
+static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint32_t add)
 {
-    const uint32_t base = SATURN_SCU + channel * 0x20;
-    uint32_t src = saturn_physical(peek32(s, base));
-    uint32_t dst = saturn_physical(peek32(s, base + 4));
-    const uint32_t size_mask = channel ? 0x0fffu : 0xfffffu;
-    uint32_t count = peek32(s, base + 8) & size_mask;
-    if (!count) count = size_mask + 1;
-    const uint32_t mode = peek32(s, base + 0x14);
-    const uint32_t add = peek32(s, base + 0x0c);
     const unsigned width = dst >= 0x05a00000u && dst < 0x05ff0000u ? 2 : 4;
     const unsigned write_add = (add & 7) ? 1u << (add & 7) : 0;
-    // Direct bursts from working RAM. Indirect tables and unmodeled buses
-    // are recorded and raise the illegal-DMA source.
-    if ((mode & DMA_INDIRECT) || ((src | dst | count) & (width - 1))) goto unsupported;
+    if ((src | dst | count) & (width - 1)) return -1;
     for (uint32_t off = 0; off < count; off += width) {
         const uint32_t from = (add & 0x100) ? src + off : src + (off & (4u - width));   // bit 8: the read address advances
         const int port = saturn_cd_is_data_port(src);
-        if ((!port && !in_wram(from, width)) || !dma_destination(dst, width)) goto unsupported;
+        if ((!port && !in_wram(from, width)) || !dma_destination(dst, width)) return -1;
         uint8_t data[4];
         uint32_t seen = from;   // the address the observers see: a disc window address for CD data
         for (unsigned i = 0; i < width; i++) {
@@ -99,6 +90,33 @@ static void dma(Saturn *s, unsigned channel)
         for (unsigned i = 0; i < width; i++) saturn_poke(s, dst + i, data[i]);
         dst += write_add;
     }
+    return 0;
+}
+
+static void dma(Saturn *s, unsigned channel)
+{
+    const uint32_t base = SATURN_SCU + channel * 0x20;
+    uint32_t src = saturn_physical(peek32(s, base));
+    uint32_t dst = saturn_physical(peek32(s, base + 4));
+    const uint32_t size_mask = channel ? 0x0fffu : 0xfffffu;
+    uint32_t count = peek32(s, base + 8) & size_mask;
+    if (!count) count = size_mask + 1;
+    const uint32_t mode = peek32(s, base + 0x14);
+    const uint32_t add = peek32(s, base + 0x0c);
+    if (mode & DMA_INDIRECT) {
+        // Indirect: the write-address register points at a table of {byte count, destination, source|end<<31}.
+        uint32_t table = dst;
+        for (unsigned entry = 0; entry < 256; entry++, table += 12) {
+            if (!in_wram(table, 12)) goto unsupported;
+            const uint32_t n = peek32(s, table) & 0xfffffu, d = saturn_physical(peek32(s, table + 4));
+            const uint32_t r = peek32(s, table + 8);
+            if (dma_burst(s, saturn_physical(r & 0x7fffffffu), d, n ? n : 0x100000u, add) < 0) goto unsupported;
+            if (r & 0x80000000u) break;
+        }
+        raise_irq(s, 11 - channel);
+        return;
+    }
+    if (dma_burst(s, src, dst, count, add) < 0) goto unsupported;
     raise_irq(s, 11 - channel);
     return;
 unsupported:
