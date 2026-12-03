@@ -1,0 +1,382 @@
+#include "saturn_vdp.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define VRAM_MASK 0x7ffffu
+
+static unsigned r16(const uint8_t *p, unsigned o) { return (unsigned)p[o] << 8 | p[o + 1]; }
+static int s16(const uint8_t *p, unsigned o) { return (int16_t)r16(p, o); }
+static unsigned v2w(const Saturn *s, unsigned o) { return r16(s->state.vdp2, o & VRAM_MASK & ~1u); }
+static unsigned reg(const Saturn *s, unsigned o) { return r16(s->state.vdp2_regs, o); }
+
+static uint32_t rgb555(unsigned w)
+{
+    const unsigned r = w & 31, g = (w >> 5) & 31, b = (w >> 10) & 31;
+    return 0xff000000u | ((r << 3 | r >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (b << 3 | b >> 2);
+}
+
+// Colour RAM: the RAMCTL mode picks the entry format.
+static uint32_t cram_color(const Saturn *s, unsigned idx)
+{
+    const unsigned mode = (reg(s, 0x0e) >> 12) & 3;
+    if (mode >= 2) {
+        const uint8_t *p = s->state.cram + ((idx & 0x3ff) << 2);
+        return 0xff000000u | ((uint32_t)p[3] << 16) | ((uint32_t)p[2] << 8) | p[1];
+    }
+    return rgb555(r16(s->state.cram, (idx & (mode ? 0x7ffu : 0x3ffu)) << 1));
+}
+
+// ---------------------------------------------------------------- VDP1 ----------------------------------------
+
+typedef struct {
+    uint16_t *fb;                 // 512 x 256 sprite frame buffer (16 bpp), 0 = nothing drawn
+    int sys_x, sys_y;             // system clipping (inclusive)
+    int usr_x0, usr_y0, usr_x1, usr_y1;
+    int loc_x, loc_y;
+} V1;
+
+static void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
+{
+    if (x < 0 || y < 0 || x > v->sys_x || y > v->sys_y || x >= 512 || y >= 256) return;
+    if (pmod & 0x400) {           // user clipping enabled; bit 9 selects "draw outside"
+        const int in = x >= v->usr_x0 && x <= v->usr_x1 && y >= v->usr_y0 && y <= v->usr_y1;
+        if (((pmod >> 9) & 1) ? in : !in) return;
+    }
+    if ((pmod & 0x100) && ((x ^ y) & 1)) return;   // mesh: checkerboard
+    v->fb[y * 512 + x] = col;
+}
+
+static int iabs(int a) { return a < 0 ? -a : a; }
+static int imax(int a, int b) { return a > b ? a : b; }
+
+static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned src, unsigned w, unsigned u, unsigned v, int *opaque)
+{
+    const uint8_t *m = s->state.vdp1;
+    const unsigned mode = pmod & 7, spd = (pmod >> 6) & 1;
+    unsigned code, out;
+    switch (mode) {
+    case 0: case 1:
+        code = m[(src + v * (w >> 1) + (u >> 1)) & VRAM_MASK];
+        code = (u & 1) ? code & 15 : code >> 4;
+        out = mode == 0 ? (colr & 0xfff0) | code : r16(m, ((colr << 3) + code * 2) & VRAM_MASK);
+        break;
+    case 2: case 3: case 4:
+        code = m[(src + v * w + u) & VRAM_MASK];
+        out = mode == 2 ? (colr & 0xffc0) | (code & 0x3f) : mode == 3 ? (colr & 0xff80) | (code & 0x7f) : (colr & 0xff00) | code;
+        break;
+    default:
+        code = out = r16(m, (src + (v * w + u) * 2) & VRAM_MASK);
+        break;
+    }
+    *opaque = spd || code != 0;
+    return out;
+}
+
+// One textured quad: A-B is the top edge, D-C the bottom edge.  It is walked along the left/right edges and each
+// span is mapped linearly onto one texture row, so a rectangle at 1:1 reproduces the texture exactly.
+static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, int textured)
+{
+    const int rows = imax(imax(iabs(p[6] - p[0]), iabs(p[7] - p[1])), imax(iabs(p[4] - p[2]), iabs(p[5] - p[3]))) + 1;
+    for (int i = 0; i < rows; i++) {
+        const double t = (double)i / rows, tp = rows > 1 ? (double)i / (rows - 1) : 0;
+        const double lx = p[0] + (p[6] - p[0]) * tp, ly = p[1] + (p[7] - p[1]) * tp;
+        const double rx = p[2] + (p[4] - p[2]) * tp, ry = p[3] + (p[5] - p[3]) * tp;
+        const int cols = imax((int)(iabs((int)(rx - lx)) + 1), (int)iabs((int)(ry - ly)) + 1);
+        unsigned tv = textured ? (unsigned)(t * th) : 0;
+        if (tv >= th && th) tv = th - 1;
+        if (textured && (ctrl & 0x20)) tv = th - 1 - tv;
+        for (int j = 0; j < cols; j++) {
+            const double sj = (double)j / cols, sp = cols > 1 ? (double)j / (cols - 1) : 0;
+            unsigned col;
+            if (textured) {
+                unsigned tu = (unsigned)(sj * tw);
+                if (tu >= tw) tu = tw - 1;
+                if (ctrl & 0x10) tu = tw - 1 - tu;
+                int opaque;
+                col = v1_texel(s, pmod, colr, src, tw, tu, tv, &opaque);
+                if (!opaque) continue;
+            } else {
+                col = colr;
+            }
+            const double fx = lx + (rx - lx) * sp, fy = ly + (ry - ly) * sp;
+            v1_plot(v, (int)(fx + (fx < 0 ? -0.5 : 0.5)), (int)(fy + (fy < 0 ? -0.5 : 0.5)), pmod, (uint16_t)col);
+        }
+    }
+}
+
+static void v1_line(V1 *v, int x0, int y0, int x1, int y1, unsigned pmod, unsigned col)
+{
+    const int n = imax(iabs(x1 - x0), iabs(y1 - y0));
+    for (int i = 0; i <= n; i++)
+        v1_plot(v, n ? x0 + (x1 - x0) * i / n : x0, n ? y0 + (y1 - y0) * i / n : y0, pmod, (uint16_t)col);
+}
+
+static void vdp1_draw(const Saturn *s, V1 *v)
+{
+    const uint8_t *m = s->state.vdp1;
+    unsigned addr = 0, ret = 0;
+    int has_ret = 0;
+    v->sys_x = 511; v->sys_y = 255; v->usr_x0 = v->usr_y0 = 0; v->usr_x1 = 511; v->usr_y1 = 255; v->loc_x = v->loc_y = 0;
+    for (unsigned n = 0; n < 8192; n++) {
+        const unsigned ctrl = r16(m, addr), link = r16(m, addr + 2) * 8u;
+        if (ctrl & 0x8000) break;                                     // END
+        const unsigned pmod = r16(m, addr + 4), colr = r16(m, addr + 6), src = r16(m, addr + 8) * 8u, size = r16(m, addr + 10);
+        int p[8];
+        for (int i = 0; i < 8; i++) p[i] = s16(m, addr + 12 + i * 2);
+        if (!(ctrl & 0x4000)) {                                       // SKIP bit clear: execute the command
+            const unsigned tw = ((size >> 8) & 0x3f) * 8, th = size & 0xff;
+            int q[8];
+            switch (ctrl & 0xf) {
+            case 0:               // normal sprite
+                q[0] = p[0] + v->loc_x; q[1] = p[1] + v->loc_y;
+                q[2] = q[0] + (int)tw - 1; q[3] = q[1];
+                q[4] = q[2]; q[5] = q[1] + (int)th - 1;
+                q[6] = q[0]; q[7] = q[5];
+                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1);
+                break;
+            case 1: {             // scaled sprite: two corners, or an anchor plus a width/height
+                int x0, y0, x1, y1;
+                const unsigned zp = (ctrl >> 8) & 15;
+                if (!zp) { x0 = p[0]; y0 = p[1]; x1 = p[4]; y1 = p[5]; }
+                else {
+                    const int W = p[2], H = p[3];
+                    const unsigned hz = zp & 3, vz = zp >> 2;
+                    x0 = p[0] - (hz == 2 ? W / 2 : hz == 3 ? W : 0); x1 = x0 + W;
+                    y0 = p[1] - (vz == 1 ? H / 2 : vz == 2 ? H : 0); y1 = y0 + H;
+                }
+                q[0] = x0 + v->loc_x; q[1] = y0 + v->loc_y; q[2] = x1 + v->loc_x; q[3] = q[1];
+                q[4] = q[2]; q[5] = y1 + v->loc_y; q[6] = q[0]; q[7] = q[5];
+                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1);
+                break;
+            }
+            case 2: case 4:       // distorted sprite / polygon
+                for (int i = 0; i < 4; i++) { q[i * 2] = p[i * 2] + v->loc_x; q[i * 2 + 1] = p[i * 2 + 1] + v->loc_y; }
+                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, (ctrl & 0xf) == 2);
+                break;
+            case 5:               // polyline
+                for (int i = 0; i < 4; i++)
+                    v1_line(v, p[i * 2] + v->loc_x, p[i * 2 + 1] + v->loc_y, p[((i + 1) & 3) * 2] + v->loc_x,
+                            p[((i + 1) & 3) * 2 + 1] + v->loc_y, pmod, colr);
+                break;
+            case 6:
+                v1_line(v, p[0] + v->loc_x, p[1] + v->loc_y, p[2] + v->loc_x, p[3] + v->loc_y, pmod, colr);
+                break;
+            case 8: v->usr_x0 = p[0]; v->usr_y0 = p[1]; v->usr_x1 = p[4]; v->usr_y1 = p[5]; break;
+            case 9: v->sys_x = p[4]; v->sys_y = p[5]; break;
+            case 10: v->loc_x = p[0]; v->loc_y = p[1]; break;
+            default: break;
+            }
+        }
+        switch ((ctrl >> 12) & 3) {                                   // jump mode
+        case 0: addr += 0x20; break;
+        case 1: addr = link; break;
+        case 2: ret = addr + 0x20; has_ret = 1; addr = link; break;
+        default: if (has_ret) { addr = ret; has_ret = 0; } else addr += 0x20; break;
+        }
+        addr &= VRAM_MASK;
+    }
+}
+
+// ---------------------------------------------------------------- VDP2 normal backgrounds -----------------------
+
+typedef struct {
+    int on, bitmap, big_char, ncolors_mode;   // ncolors_mode: 0 16c, 1 256c, 2 2048c, 3 RGB555, 4 RGB888
+    int one_word, no_flip;
+    unsigned supp;                            // PNCNn supplement bits
+    unsigned plane_w, plane_h;                // in pages (1 or 2)
+    unsigned plane_addr[4];
+    unsigned scx, scy;                        // 8.8 fixed
+    unsigned prio, caos, transp_off;
+    unsigned bm_w, bm_h, bm_addr, bm_pal;
+} Bg;
+
+static void bg_setup(const Saturn *s, Bg *b, int n)
+{
+    memset(b, 0, sizeof *b);
+    const unsigned bgon = reg(s, 0x20), cha = reg(s, 0x28), chb = reg(s, 0x2a);
+    b->on = (bgon >> n) & 1;
+    b->transp_off = (bgon >> (8 + n)) & 1;
+    if (n < 2) {
+        const unsigned sh = n * 8;
+        b->big_char = (cha >> sh) & 1;
+        b->bitmap = (cha >> (sh + 1)) & 1;
+        const unsigned bmsz = (cha >> (sh + 2)) & 3;
+        b->bm_w = bmsz & 2 ? 1024 : 512; b->bm_h = bmsz & 1 ? 512 : 256;
+        b->ncolors_mode = n == 0 ? (int)((cha >> 4) & 7) : (int)((cha >> 12) & 3);
+        b->bm_pal = (reg(s, 0x2c) >> (n * 8)) & 7;
+    } else {
+        b->big_char = (chb >> ((n - 2) * 4)) & 1;
+        b->ncolors_mode = (int)((chb >> ((n - 2) * 4 + 1)) & 1);
+    }
+    if (b->ncolors_mode > 4) b->ncolors_mode = 4;
+    const unsigned pnc = reg(s, 0x30 + n * 2);
+    b->one_word = (pnc >> 15) & 1;
+    b->no_flip = (pnc >> 14) & 1;
+    b->supp = pnc & 0x3ff;                    // bits 9-5 priority/colour-calc/palette, 4-0 character number bits
+    const unsigned plsz = (reg(s, 0x3a) >> (n * 2)) & 3;
+    b->plane_w = (plsz & 1) ? 2 : 1;
+    b->plane_h = (plsz & 2) ? 2 : 1;
+    if (plsz == 1) b->plane_h = 1;
+    if (plsz == 2) { b->plane_w = 2; b->plane_h = 2; }  // value 2 is not a valid size; treated like 3
+    if (plsz == 3) { b->plane_w = 2; b->plane_h = 2; }
+    const unsigned off = (reg(s, 0x3c) >> (n * 4)) & 7;
+    const unsigned page_bytes = (b->big_char ? 32 * 32 : 64 * 64) * (b->one_word ? 2 : 4);
+    const unsigned plane_bytes = page_bytes * b->plane_w * b->plane_h;
+    const unsigned shift = (b->plane_w * b->plane_h == 4) ? 2 : (b->plane_w * b->plane_h == 2 ? 1 : 0);
+    for (int k = 0; k < 4; k++) {
+        const unsigned r = reg(s, 0x40 + n * 4 + (k >> 1) * 2);
+        const unsigned v = ((off << 6) | ((k & 1 ? r >> 8 : r) & 0x3f)) >> shift;
+        b->plane_addr[k] = (v * plane_bytes) & VRAM_MASK;
+    }
+    if (b->bitmap) b->bm_addr = ((reg(s, 0x3c) >> (n * 4)) & 7) * 0x20000u;
+    const unsigned scx = n < 2 ? reg(s, 0x70 + n * 0x10) << 8 | (reg(s, 0x72 + n * 0x10) >> 8)
+                                : reg(s, 0x90 + (n - 2) * 4) << 8;
+    const unsigned scy = n < 2 ? reg(s, 0x74 + n * 0x10) << 8 | (reg(s, 0x76 + n * 0x10) >> 8)
+                                : reg(s, 0x92 + (n - 2) * 4) << 8;
+    b->scx = scx & 0x7ffff; b->scy = scy & 0x7ffff;
+    const unsigned pri = n < 2 ? reg(s, 0xf8) >> (n * 8) : reg(s, 0xfa) >> ((n - 2) * 8);
+    b->prio = pri & 7;
+    b->caos = (reg(s, 0xe4) >> (n * 4)) & 7;
+}
+
+// Returns 0 for a transparent dot, otherwise 1 and the colour.
+static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32_t *out)
+{
+    const uint8_t *vr = s->state.vdp2;
+    unsigned code = 0, pal = 0;
+    unsigned cell_addr, ix, iy;
+    if (b->bitmap) {
+        x %= b->bm_w; y %= b->bm_h;
+        const unsigned bpp = b->ncolors_mode == 0 ? 4 : b->ncolors_mode == 1 ? 8 : b->ncolors_mode == 4 ? 32 : 16;
+        cell_addr = (b->bm_addr + (y * b->bm_w + x) * bpp / 8) & VRAM_MASK;
+        ix = x; iy = 0;
+        pal = b->bm_pal << (b->ncolors_mode == 0 ? 4 : 8);
+        switch (b->ncolors_mode) {
+        case 0: code = (vr[cell_addr] >> ((x & 1) ? 0 : 4)) & 15; break;
+        case 1: code = vr[cell_addr]; break;
+        case 2: code = r16(vr, cell_addr) & 0x7ff; break;
+        case 3: { const unsigned w = r16(vr, cell_addr); if (!(w & 0x8000) && !b->transp_off) return 0; *out = rgb555(w); return 1; }
+        default: { const uint8_t *p = vr + cell_addr; if (!(p[0] & 0x80) && !b->transp_off) return 0;
+                   *out = 0xff000000u | ((uint32_t)p[3] << 16) | ((uint32_t)p[2] << 8) | p[1]; return 1; }
+        }
+        if (!code && !b->transp_off && b->ncolors_mode < 3) return 0;
+        *out = cram_color(s, ((b->ncolors_mode == 2 ? 0 : pal) + code) + (b->caos << 8));
+        return 1;
+    }
+    const unsigned charpx = b->big_char ? 16 : 8;
+    const unsigned pagechars = b->big_char ? 32 : 64;
+    const unsigned plane_px_w = 512 * b->plane_w, plane_px_h = 512 * b->plane_h;
+    x &= plane_px_w * 2 - 1; y &= plane_px_h * 2 - 1;
+    const unsigned plane = (y / plane_px_h) * 2 + x / plane_px_w;
+    const unsigned px = x % plane_px_w, py = y % plane_px_h;
+    const unsigned page = (py / 512) * b->plane_w + px / 512;
+    const unsigned qx = px % 512, qy = py % 512;
+    const unsigned entry = (qy / charpx) * pagechars + qx / charpx;
+    const unsigned pn_bytes = b->one_word ? 2 : 4;
+    const unsigned page_bytes = pagechars * pagechars * pn_bytes;
+    const unsigned pn_addr = (b->plane_addr[plane] + page * page_bytes + entry * pn_bytes) & VRAM_MASK;
+    unsigned charnum, vflip, hflip;
+    if (b->one_word) {
+        const unsigned w = r16(vr, pn_addr), sup_char = b->supp & 31, sup_pal = (b->supp >> 5) & 7;
+        const unsigned base = b->no_flip ? w & 0xfff : w & 0x3ff;
+        hflip = b->no_flip ? 0 : (w >> 10) & 1; vflip = b->no_flip ? 0 : (w >> 11) & 1;
+        if (b->big_char) charnum = (base << 2 | (sup_char & 3)) | (sup_char >> 2) << 12;
+        else             charnum = base | sup_char << (b->no_flip ? 12 : 10);
+        charnum &= 0x7fff;
+        pal = b->ncolors_mode == 0 ? (sup_pal << 4 | (w >> 12)) : (w >> 12) & 7;
+    } else {
+        const unsigned w0 = r16(vr, pn_addr), w1 = r16(vr, pn_addr + 2);
+        vflip = (w0 >> 15) & 1; hflip = (w0 >> 14) & 1;
+        pal = w0 & 0x7f; charnum = w1 & 0x7fff;
+    }
+    ix = qx % charpx; iy = qy % charpx;
+    if (hflip) ix = charpx - 1 - ix;
+    if (vflip) iy = charpx - 1 - iy;
+    unsigned bits;
+    switch (b->ncolors_mode) { case 0: bits = 4; break; case 1: bits = 8; break; case 4: bits = 32; break; default: bits = 16; break; }
+    const unsigned cell_bytes = 8 * 8 * bits / 8;
+    const unsigned sub = (iy / 8) * 2 + (ix / 8);
+    ix &= 7; iy &= 7;
+    cell_addr = (charnum * 0x20 + (b->big_char ? sub * cell_bytes : 0)) & VRAM_MASK;
+    const unsigned off = (iy * 8 + ix) * bits / 8;
+    switch (b->ncolors_mode) {
+    case 0: code = (vr[(cell_addr + off) & VRAM_MASK] >> ((ix & 1) ? 0 : 4)) & 15; break;
+    case 1: code = vr[(cell_addr + off) & VRAM_MASK]; break;
+    case 2: code = r16(vr, (cell_addr + off) & VRAM_MASK) & 0x7ff; break;
+    case 3: { const unsigned w = r16(vr, (cell_addr + off) & VRAM_MASK); if (!(w & 0x8000) && !b->transp_off) return 0; *out = rgb555(w); return 1; }
+    default: { const uint8_t *p = vr + ((cell_addr + off) & VRAM_MASK); if (!(p[0] & 0x80) && !b->transp_off) return 0;
+               *out = 0xff000000u | ((uint32_t)p[3] << 16) | ((uint32_t)p[2] << 8) | p[1]; return 1; }
+    }
+    if (!code && !b->transp_off) return 0;
+    const unsigned base = b->ncolors_mode == 0 ? pal << 4 : b->ncolors_mode == 1 ? pal << 8 : 0;
+    *out = cram_color(s, base + code + (b->caos << 8));
+    return 1;
+}
+
+// ---------------------------------------------------------------- composition ------------------------------------
+
+int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
+{
+    const unsigned tvmd = reg(s, 0x00);
+    const unsigned width = (tvmd & 1) ? 352 : 320;       // 640/704 modes are drawn at half width
+    const unsigned vres = (tvmd >> 4) & 3;
+    const unsigned height = vres == 0 ? 224 : vres == 1 ? 240 : 256;
+    *w = width; *h = height;
+    if (!(tvmd & 0x8000)) { memset(argb, 0, (size_t)width * height * sizeof *argb); return -1; }
+
+    Bg bg[4];
+    for (int n = 0; n < 4; n++) bg_setup(s, &bg[n], n);
+
+    // VDP1 sprite layer
+    uint16_t *fb = calloc(512 * 256, sizeof *fb);
+    if (fb) { V1 v1 = { .fb = fb }; vdp1_draw(s, &v1); }
+    const unsigned spctl = reg(s, 0xe0), sptype = spctl & 15, sp_rgb_mode = (spctl >> 5) & 1;
+    const unsigned sp_caos = (reg(s, 0xe6) >> 4) & 7;
+    const unsigned back = reg(s, 0xac), back_addr = (((back & 7) << 16) | reg(s, 0xae)) * 2;
+
+    for (unsigned y = 0; y < height; y++) {
+        uint32_t back_col = rgb555(v2w(s, (back & 0x8000) ? back_addr + y * 2 : back_addr));
+        for (unsigned x = 0; x < width; x++) {
+            uint32_t col = back_col;
+            unsigned best = 0;
+            for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
+                if (!bg[n].on || !bg[n].prio) continue;
+                uint32_t c;
+                if (bg_pixel(s, &bg[n], (bg[n].scx >> 8) + x, (bg[n].scy >> 8) + y, &c) && bg[n].prio >= best) {
+                    best = bg[n].prio; col = c;
+                }
+            }
+            if (fb && fb[y * 512 + x]) {                 // sprite: wins ties against every background
+                const unsigned px = fb[y * 512 + x];
+                unsigned prio = 0, data = px;
+                uint32_t c = 0;
+                int opaque = 1;
+                if (sp_rgb_mode && (px & 0x8000)) {
+                    c = rgb555(px); prio = reg(s, 0xf0) & 7;
+                } else {
+                    unsigned pi = 0, mask = 0x7ff;
+                    switch (sptype) {
+                    case 0: pi = px >> 14; mask = 0x7ff; break;
+                    case 1: pi = px >> 13; mask = 0x7ff; break;
+                    case 2: pi = (px >> 14) & 1; mask = 0x7ff; break;
+                    case 3: pi = (px >> 13) & 3; mask = 0x7ff; break;
+                    case 4: pi = (px >> 13) & 3; mask = 0x3ff; break;
+                    case 5: pi = (px >> 12) & 7; mask = 0x7ff; break;
+                    case 6: pi = (px >> 12) & 7; mask = 0x3ff; break;
+                    case 7: pi = (px >> 12) & 7; mask = 0x1ff; break;
+                    default: pi = 0; mask = 0xff; break;
+                    }
+                    data = px & mask;
+                    if (!data) opaque = 0;
+                    prio = (reg(s, 0xf0 + (pi >> 1) * 2) >> ((pi & 1) * 8)) & 7;
+                    c = cram_color(s, data + (sp_caos << 8));
+                }
+                if (opaque && prio && prio >= best) col = c;
+            }
+            argb[y * width + x] = col;
+        }
+    }
+    free(fb);
+    return 0;
+}
