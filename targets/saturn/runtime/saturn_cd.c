@@ -263,9 +263,13 @@ static void command(Saturn *s)
         break;
     case 0x06:                                                              // End Data Transfer
         if (cd->xfer_kind == 1 && cd->xfer_delete) drop_sectors(cd, cd->xfer_first, cd->xfer_count);
-        cd->xfer_kind = 0; cd->xfer_delete = 0;
-        cd->hirq |= HIRQ_EHST;
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0xffff); reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        {   // the response carries the number of words that were read from the data port (0xffffff when none)
+            const uint32_t words = cd->xfer_kind ? cd->xfer_pos / 2 : 0;
+            cd->xfer_kind = 0; cd->xfer_delete = 0;
+            cd->hirq |= HIRQ_EHST;
+            reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (words ? words >> 16 & 0xff : 0xff)));
+            reg_set(s, REG_CR2, words ? (uint16_t)words : 0xffff); reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        }
         break;
     case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
         file_system(s, cr1 >> 8, cr1, cr2, cr3, cr4); break;
