@@ -53,7 +53,7 @@ static int imax(int a, int b) { return a > b ? a : b; }
 static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned src, unsigned w, unsigned u, unsigned v, int *opaque)
 {
     const uint8_t *m = s->state.vdp1;
-    const unsigned mode = pmod & 7, spd = (pmod >> 6) & 1;
+    const unsigned mode = (pmod >> 3) & 7, spd = (pmod >> 6) & 1;
     unsigned code, out;
     switch (mode) {
     case 0: case 1:
@@ -73,10 +73,27 @@ static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned
     return out;
 }
 
+static unsigned v1_gouraud(unsigned color, const unsigned shade[4], double x, double y)
+{
+    unsigned result = color & 0x8000;
+    for (unsigned shift = 0; shift < 15; shift += 5) {
+        const int a = (shade[0] >> shift) & 31, b = (shade[1] >> shift) & 31;
+        const int c = (shade[2] >> shift) & 31, d = (shade[3] >> shift) & 31;
+        const double left = a + (d - a) * y, right = b + (c - b) * y;
+        const int channel = (int)((color >> shift) & 31) + (int)(left + (right - left) * x) - 16;
+        result |= (unsigned)(channel < 0 ? 0 : channel > 31 ? 31 : channel) << shift;
+    }
+    return result;
+}
+
 // One textured quad: A-B is the top edge, D-C the bottom edge.  It is walked along the left/right edges and each
 // span is mapped linearly onto one texture row, so a rectangle at 1:1 reproduces the texture exactly.
-static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, int textured)
+static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, int textured, unsigned grda)
 {
+    const int gouraud = (pmod & 7) == 4;
+    unsigned shade[4];
+    if (gouraud)
+        for (unsigned i = 0; i < 4; i++) shade[i] = r16(s->state.vdp1, grda + i * 2);
     const int rows = imax(imax(iabs(p[6] - p[0]), iabs(p[7] - p[1])), imax(iabs(p[4] - p[2]), iabs(p[5] - p[3]))) + 1;
     for (int i = 0; i < rows; i++) {
         const double t = (double)i / rows, tp = rows > 1 ? (double)i / (rows - 1) : 0;
@@ -99,6 +116,7 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             } else {
                 col = colr;
             }
+            if (gouraud && (col & 0x8000)) col = v1_gouraud(col, shade, sp, tp);
             const double fx = lx + (rx - lx) * sp, fy = ly + (ry - ly) * sp;
             v1_plot(v, (int)(fx + (fx < 0 ? -0.5 : 0.5)), (int)(fy + (fy < 0 ? -0.5 : 0.5)), pmod, (uint16_t)col);
         }
@@ -126,6 +144,7 @@ static void vdp1_draw(const Saturn *s, V1 *v)
         for (int i = 0; i < 8; i++) p[i] = s16(m, addr + 12 + i * 2);
         if (!(ctrl & 0x4000)) {                                       // SKIP bit clear: execute the command
             const unsigned tw = ((size >> 8) & 0x3f) * 8, th = size & 0xff;
+            const unsigned grda = r16(m, addr + 28) * 8u;
             int q[8];
             switch (ctrl & 0xf) {
             case 0:               // normal sprite
@@ -133,7 +152,7 @@ static void vdp1_draw(const Saturn *s, V1 *v)
                 q[2] = q[0] + (int)tw - 1; q[3] = q[1];
                 q[4] = q[2]; q[5] = q[1] + (int)th - 1;
                 q[6] = q[0]; q[7] = q[5];
-                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1);
+                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1, grda);
                 break;
             case 1: {             // scaled sprite: two corners, or an anchor plus a width/height
                 int x0, y0, x1, y1;
@@ -147,12 +166,12 @@ static void vdp1_draw(const Saturn *s, V1 *v)
                 }
                 q[0] = x0 + v->loc_x; q[1] = y0 + v->loc_y; q[2] = x1 + v->loc_x; q[3] = q[1];
                 q[4] = q[2]; q[5] = y1 + v->loc_y; q[6] = q[0]; q[7] = q[5];
-                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1);
+                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1, grda);
                 break;
             }
             case 2: case 4:       // distorted sprite / polygon
                 for (int i = 0; i < 4; i++) { q[i * 2] = p[i * 2] + v->loc_x; q[i * 2 + 1] = p[i * 2 + 1] + v->loc_y; }
-                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, (ctrl & 0xf) == 2);
+                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, (ctrl & 0xf) == 2, grda);
                 break;
             case 5:               // polyline
                 for (int i = 0; i < 4; i++)

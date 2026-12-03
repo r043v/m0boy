@@ -509,13 +509,16 @@ static int step_inner(Saturn *s, int alternate)
     if (s->state.irq_hold) s->state.irq_hold--;
     if (!fetch(s, pc, &op)) return 0;
     const SaturnInsn i = saturn_decode(op);
+    unsigned cycles = i.delay ? 2 : 1;
     switch (i.kind) {
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
     case SATURN_HALT: c->stop = SATURN_SLEEP; return 0;
     case SATURN_SEQ: sequential(s, op, pc + 4); break;
     case SATURN_CONDITIONAL: {
-        const bool take = ((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0);
-        next = (take != (alternate != 0)) ? pc + 4 + (uint32_t)i.displacement : pc + 2 + i.delay * 2;
+        const bool condition = ((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0);
+        const bool take = condition != (alternate != 0);
+        next = take ? pc + 4 + (uint32_t)i.displacement : pc + 2 + i.delay * 2;
+        if (!i.delay && take) cycles = 3;  // BT/BF incur two extra states when taken.
         break;
     }
     case SATURN_CALL:
@@ -551,7 +554,7 @@ static int step_inner(Saturn *s, int alternate)
     c->pc = next;
     c->fault_pc = 0;
     c->fault_opcode = 0;
-    saturn_devices_tick(s, i.delay ? 2 : 1);
+    saturn_devices_tick(s, cycles);
     return 1;
 }
 

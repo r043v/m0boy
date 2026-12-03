@@ -3,7 +3,7 @@
 #include <string.h>
 
 // HLE of the Saturn CD block at command level (no drive timing, no subcode, no CD-DA): a command written to
-// CR1..CR4 is answered at once in the same registers and the sectors it asks for are in the buffer when it
+// CR1..CR4 is answered after a short command latency and the sectors it asks for are in the buffer when it
 // returns.  The disc is the read-only image the `Saturn` points at; the buffer holds frame addresses, not
 // data, so a fork copies a few hundred bytes of state and the data is read from the image when it is
 // transferred.  Unhandled commands are counted and the last one is recorded: nothing is silently accepted.
@@ -13,6 +13,9 @@
 #define REG_CR2 0x1cu
 #define REG_CR3 0x20u
 #define REG_CR4 0x24u
+
+// Approximate host handshake latency, separate from mechanical and sector timing.
+#define COMMAND_CYCLES 64u
 
 #define HIRQ_CMOK 0x0001u
 #define HIRQ_DRDY 0x0002u
@@ -260,7 +263,7 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
 static void command(Saturn *s)
 {
     SaturnCd *cd = &s->state.cdb;
-    const uint16_t cr1 = reg_get(s, REG_CR1), cr2 = reg_get(s, REG_CR2), cr3 = reg_get(s, REG_CR3), cr4 = reg_get(s, REG_CR4);
+    const uint16_t cr1 = cd->cmd_words[0], cr2 = cd->cmd_words[1], cr3 = cd->cmd_words[2], cr4 = cd->cmd_words[3];
     cd->commands++;
     cd->cmd_partial = 0; cd->quiet_ticks = 0;
     if (!s->disc) cd->status = ST_NODISC;
@@ -372,6 +375,18 @@ static void command(Saturn *s)
     sync(s);
 }
 
+void saturn_cd_advance(Saturn *s, unsigned cycles)
+{
+    SaturnCd *cd = &s->state.cdb;
+    if (!cd->cmd_cycles) return;
+    if (cycles < cd->cmd_cycles) {
+        cd->cmd_cycles -= cycles;
+        return;
+    }
+    cd->cmd_cycles = 0;
+    command(s);
+}
+
 // The drive reports a subcode-Q update about every 1/75 s while the disc turns: the host raises it at each video edge.
 void saturn_cd_tick(Saturn *s)
 {
@@ -380,7 +395,7 @@ void saturn_cd_tick(Saturn *s)
     cd->hirq |= HIRQ_SCDQ;
     if (cd->xfer_kind != 1) stream_fill(s);
     // Idle drive: the response registers carry the periodic status report (status code | 0x20) instead of the last response.
-    if (cd->commands && !cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2) {
+    if (cd->commands && !cd->cmd_cycles && !cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2) {
         respond_status(s);
         reg_set(s, REG_CR1, (uint16_t)(reg_get(s, REG_CR1) | 0x2000));
     }
@@ -405,8 +420,16 @@ void saturn_cd_write(Saturn *s, uint32_t address, unsigned width, uint32_t value
     const uint32_t reg = (saturn_physical(address) - SATURN_CD_REGS) & 0x3f;
     if (reg == REG_HIRQ && width == 2) s->state.cdb.hirq &= (uint16_t)value;
     if (reg == REG_CR1 || reg == REG_CR2 || reg == REG_CR3) s->state.cdb.cmd_partial = 1;
+    SaturnCd *cd = &s->state.cdb;
+    if (reg == REG_CR4 && width == 2 && !cd->cmd_cycles) {
+        cd->cmd_words[0] = reg_get(s, REG_CR1);
+        cd->cmd_words[1] = reg_get(s, REG_CR2);
+        cd->cmd_words[2] = reg_get(s, REG_CR3);
+        cd->cmd_words[3] = (uint16_t)value;
+        cd->cmd_cycles = COMMAND_CYCLES;
+        cd->hirq &= (uint16_t)~HIRQ_CMOK;
+    }
     sync(s);   // the generic store may have overwritten HIRQ; its value lives in the block state
-    if (reg == REG_CR4 && width == 2) command(s);
 }
 
 int saturn_cd_is_data_port(uint32_t address)
@@ -439,6 +462,10 @@ uint8_t saturn_cd_data_byte(Saturn *s, uint32_t *disc_offset)
 uint32_t saturn_cd_signature(const SaturnCd *cd)
 {
     uint32_t h = cd->hirq * 2654435761u ^ cd->status ^ cd->fad * 40503u;
+    if (cd->cmd_cycles) {
+        h = (h ^ cd->cmd_cycles) * 2654435761u;
+        for (unsigned i = 0; i < 4; i++) h = (h ^ cd->cmd_words[i]) * 2654435761u;
+    }
     h = (h ^ cd->buf_count) * 2654435761u;
     for (unsigned i = 0; i < cd->buf_count; i++) h = (h ^ cd->buf_fad[i]) * 2654435761u;
     h = (h ^ cd->xfer_kind ^ (uint32_t)cd->xfer_first << 8 ^ (uint32_t)cd->xfer_count << 16) * 2654435761u;

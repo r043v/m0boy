@@ -66,7 +66,7 @@ static int run_window(Saturn *s)
         unsigned w = 320, h = 224;
         saturn_render(s, px, &w, &h);
         SDL_Rect src = { 0, 0, (int)w, (int)h };
-        SDL_UpdateTexture(tex, NULL, px, SATURN_VDP_MAX_W * sizeof *px);
+        SDL_UpdateTexture(tex, &src, px, w * sizeof *px);
         SDL_RenderClear(r);
         SDL_RenderSetLogicalSize(r, (int)w, (int)h);
         SDL_RenderCopy(r, tex, &src, NULL);

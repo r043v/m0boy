@@ -68,6 +68,8 @@ typedef struct {
     uint32_t pend_fad, pend_count;          /* sectors a play or a file read still has to put into the buffer (it is full) */
     uint8_t pend_file;                      /* the pending read is a file read: its end raises EFLS */
     uint8_t irq_line;                       /* the CD block interrupt output (HIRQ & HIRQMASK != 0) at the last evaluation */
+    uint16_t cmd_words[4];                 /* latched command at the CR4 write */
+    unsigned cmd_cycles;                   /* remaining master cycles before the response */
     uint8_t cmd_partial;                    /* the host has started writing a command (CR1-CR3) and not yet triggered it with CR4 */
     uint8_t quiet_ticks;                    /* ticks since the last command: the periodic report replaces the response only after a while */
 } SaturnCd;
@@ -96,7 +98,11 @@ typedef struct {
     uint8_t vdp2[0x80000], cram[0x1000], vdp2_regs[0x200];
     uint8_t smpc[0x80], scu[0x100], cd[0x40];
     uint8_t smem[4];          /* SMPC battery-backed settings (SETSMEM): the BIOS keeps its language there */
+    uint8_t smpc_rtc[7];      /* SETTIME/INTBACK fields, year through seconds */
+    uint8_t smpc_time_set;    /* INTBACK OREG0 bit 7 (STE) */
+    uint64_t smpc_rtc_next;   /* master cycle of the next virtual second */
     uint64_t smpc_done;       /* master clock at which the running SMPC command clears SF */
+    uint8_t smpc_reset_disabled; /* RESENAB / RESDISA, reported by INTBACK OREG0 bit 6 */
     uint8_t intback_next;     /* an INTBACK reported its status and the peripheral data follows on CONTINUE (IREG0 bit 7) */
     uint16_t pad[2];   /* host controller state, port 1 and 2: bit0 Up 1 Down 2 Left 3 Right 4 A 5 B 6 C 7 Start 8 X 9 Y 10 Z 11 L 12 R (1 = pressed) */
     uint8_t backup[0x10000], onchip[0x200];

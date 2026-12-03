@@ -5,6 +5,7 @@
 #define LINE_CYCLES 1716u
 #define ACTIVE_CYCLES (224u * LINE_CYCLES)
 #define FRAME_CYCLES (263u * LINE_CYCLES)
+#define RTC_SECOND_CYCLES (60u * FRAME_CYCLES)
 #define DMA_INDIRECT (1u << 24)
 #define SCU_IMS (SATURN_SCU + 0xa0)
 #define SCU_IST (SATURN_SCU + 0xa4)
@@ -194,6 +195,10 @@ static void trigger(Saturn *s, unsigned event)
 
 void saturn_devices_reset(Saturn *s)
 {
+    static const uint8_t cold_clock[7] = { 0x19, 0x93, 0x5c, 0x31, 0x23, 0x59, 0x59 };
+    memcpy(s->state.smpc_rtc, cold_clock, sizeof cold_clock);
+    s->state.smpc_rtc_next = RTC_SECOND_CYCLES;
+    s->state.smpc_reset_disabled = 1;
     poke32(s, SCU_IMS, 0xbfff);
     // SH7604 on-chip register reset values (hardware manual): SCI SMR/BRR/SCR/TDR/SSR, FRT TIER/OCR/TOCR, bus state controller BCR1/BCR2/WCR.
     uint8_t *oc = s->state.onchip;
@@ -261,13 +266,62 @@ void saturn_wdt_write(Saturn *s, uint32_t value)
     else if ((value >> 8) == 0x5a) *cnt = lo;
 }
 
+#define SMPC_COMREG 0x1fu
+#define SMPC_SR 0x61u
+#define SMPC_SF 0x63u
+#define SMPC_OREG31 0x5fu
+#define SMPC_INTBACK 0x10u
+
+static unsigned from_bcd(uint8_t value) { return 10u * (value >> 4) + (value & 15u); }
+static uint8_t to_bcd(unsigned value) { return (uint8_t)((value / 10u << 4) | (value % 10u)); }
+
+static int rtc_increment(uint8_t *field, unsigned limit)
+{
+    const unsigned next = from_bcd(*field) + 1;
+    *field = next < limit ? to_bcd(next) : 0;
+    return next >= limit;
+}
+
+static void smpc_rtc_second(Saturn *s)
+{
+    uint8_t *date = s->state.smpc_rtc;
+    if (!rtc_increment(&date[6], 60) || !rtc_increment(&date[5], 60) || !rtc_increment(&date[4], 24)) return;
+    unsigned year = from_bcd(date[0]) * 100 + from_bcd(date[1]);
+    unsigned month = date[2] & 15u;
+    if (!month || month > 12) month = 1;
+    const unsigned weekday = ((date[2] >> 4) + 1) % 7;
+    static const unsigned days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const int leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    unsigned day = from_bcd(date[3]) + 1;
+    if (day > days[month - 1] + (month == 2 && leap)) {
+        day = 1;
+        if (++month == 13) {
+            month = 1;
+            year = (year + 1) % 10000;
+            date[0] = to_bcd(year / 100);
+            date[1] = to_bcd(year % 100);
+        }
+    }
+    date[2] = (uint8_t)(weekday << 4 | month);
+    date[3] = to_bcd(day);
+}
+
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
     frt_tick(s, cycles);
     wdt_tick(s, cycles);
     if (s->state.in_slave) { s->state.slave_cycles += cycles; return; }   // the slave only advances its own on-chip timers
     s->state.cycles += cycles;
-    if (s->state.smpc[0x63] && s->state.cycles >= s->state.smpc_done) s->state.smpc[0x63] = 0;
+    saturn_cd_advance(s, cycles);
+    if (s->state.cycles >= s->state.smpc_rtc_next) {
+        smpc_rtc_second(s);
+        s->state.smpc_rtc_next += RTC_SECOND_CYCLES;
+    }
+    if (s->state.smpc_done && s->state.cycles >= s->state.smpc_done) {
+        s->state.smpc_done = 0;
+        s->state.smpc[SMPC_SF] = 0;
+        if (s->state.smpc[SMPC_OREG31] == SMPC_INTBACK) raise_irq(s, 7);
+    }
     // The sound CPU (MC68EC000 + SCSP) is not emulated.  The BIOS sound driver takes commands through the byte at
     // sound RAM +$700 and the 68K clears it once consumed; that acknowledgement is modelled here (HLE of the driver).
     if (s->state.sound[0x700]) s->state.sound[0x700] = 0;
@@ -322,14 +376,8 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
 }
 
 // SMPC (system manager): registers sit on odd bytes.  HLE at command level: a write to COMREG ($1F) runs the
-// command at once, clears SF ($63) and raises the System Manager interrupt (source 7).  INTBACK answers with
+// command immediately. SF ($63) clears after a delay, when INTBACK alone raises the System Manager interrupt. INTBACK answers with
 // the status-returned flag in SR; every other command only echoes its code in OREG31 ($5F).
-#define SMPC_COMREG 0x1fu
-#define SMPC_SR 0x61u
-#define SMPC_SF 0x63u
-#define SMPC_OREG31 0x5fu
-#define SMPC_INTBACK 0x10u
-
 static void smpc_peripherals(Saturn *s)
 {
     uint8_t *o = &s->state.smpc[0x21];                  // OREG0.., one per odd byte
@@ -353,9 +401,10 @@ static void smpc_peripherals(Saturn *s)
 static void smpc_status(Saturn *s, int peripherals_follow)
 {
     uint8_t *o = &s->state.smpc[0x21];
-    static const uint8_t head[9] = { 0xc0, 0x19, 0x96, 0x01, 0x01, 0x00, 0x00, 0x00, 0xff };   // STE + RESD; 1996, Jan 1, 00:00:00; no cartridge
     unsigned n = 0;
-    for (unsigned i = 0; i < 9; i++) o[2 * n++] = head[i];
+    o[2 * n++] = (s->state.smpc_time_set ? 0x80u : 0u) | (s->state.smpc_reset_disabled ? 0x40u : 0u);
+    for (unsigned i = 0; i < sizeof s->state.smpc_rtc; i++) o[2 * n++] = s->state.smpc_rtc[i];
+    o[2 * n++] = 0xff;                                  // no cartridge
     o[2 * n++] = 0x04;                                  // area code: North America
     o[2 * n++] = 0x34; o[2 * n++] = 0x00;               // system status: DOTSEL clear, SYSRES/NMI clear
     for (unsigned i = 0; i < 4; i++) o[2 * n++] = s->state.smem[i];
@@ -372,6 +421,14 @@ static void smpc_command(Saturn *s, uint8_t command)
         const uint8_t ireg0 = s->state.smpc[0x01], ireg1 = s->state.smpc[0x03];
         if (ireg0 & 1u) smpc_status(s, (ireg1 & 8u) != 0);   // status acquisition, the peripheral data follows on CONTINUE
         else if (ireg1 & 8u) smpc_peripherals(s);
+    }
+    if (command == 0x19u || command == 0x1au)
+        s->state.smpc_reset_disabled = command == 0x1au;   // RESENAB / RESDISA
+    if (command == 0x16u) {   // SETTIME: the RTC epoch is independent of host time.
+        for (unsigned i = 0; i < sizeof s->state.smpc_rtc; i++)
+            s->state.smpc_rtc[i] = s->state.smpc[1 + 2 * i];
+        s->state.smpc_time_set = 1;
+        s->state.smpc_rtc_next = s->state.cycles + RTC_SECOND_CYCLES;
     }
     if (command == 0x17u) memcpy(s->state.smem, &(uint8_t[4]){ s->state.smpc[0x01], s->state.smpc[0x03], s->state.smpc[0x05], s->state.smpc[0x07] }, 4);   // SETSMEM
     s->state.smpc[SMPC_SF] = 1;                         // busy: cleared by the tick after a short delay
@@ -393,7 +450,6 @@ static void smpc_command(Saturn *s, uint8_t command)
         }
         s->state.slave_on = command == 0x02u;
     }
-    raise_irq(s, 7);
 }
 
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value)
