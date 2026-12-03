@@ -66,7 +66,7 @@ void saturn_irq_ack(Saturn *s, unsigned source)
 // SH7604 INTC: the watchdog level is IPRA bits 7-4 ($FFFFFEE2), its vector VCRWDT bits 14-8 ($FFFFFEE4).
 unsigned saturn_irq_level(const Saturn *s, unsigned source)
 {
-    if (source == SATURN_IRQ_FRT_ICI) return s->state.onchip[0x60] & 15;   // IPRB high byte: FRT 11-8
+    if (source >= SATURN_IRQ_FRT_ICI) return s->state.onchip[0x60] & 15;   // IPRB high byte: FRT 11-8
     if (source == SATURN_IRQ_WDT) return (s->state.onchip[0x1e3] >> 4) & 15;   // IPRA low byte: WDT 7-4
     if (source > SATURN_IRQ_WDT) return s->state.onchip[0x1e2] & 15;   // IPRA high byte: DMAC 11-8
     static const uint8_t levels[SATURN_IRQ_COUNT] = { 15, 14, 13, 12, 11, 10, 9, 8, 8, 6, 6, 5, 3 };
@@ -76,6 +76,8 @@ unsigned saturn_irq_level(const Saturn *s, unsigned source)
 unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 {
     if (source == SATURN_IRQ_FRT_ICI) return s->state.onchip[0x66] & 0x7f;   // VCRC: FICV
+    if (source == SATURN_IRQ_FRT_OCI) return s->state.onchip[0x67] & 0x7f;   // VCRC: FOCV
+    if (source == SATURN_IRQ_FRT_OVI) return s->state.onchip[0x68] & 0x7f;   // VCRD: FOVV
     if (source == SATURN_IRQ_WDT) return s->state.onchip[0x1e4] & 0x7f;
     if (source == SATURN_IRQ_DMAC0) return s->state.onchip[0x1a3] & 0x7f;   // VCRDMA0 $FFFFFFA0
     if (source == SATURN_IRQ_DMAC1) return s->state.onchip[0x1ab] & 0x7f;   // VCRDMA1 $FFFFFFA8
@@ -84,10 +86,13 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 
 int saturn_irq_ready(const Saturn *s)
 {
-    if (!s->state.irq_pending || s->state.irq_hold) return -1;
-    const uint32_t pending = s->state.irq_pending & (~peek32(s, SCU_IMS) | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
+    if (s->state.irq_hold || (!s->state.irq_pending && !(s->state.onchip[0x10] & s->state.onchip[0x11] & 0x0e))) return -1;
+    uint32_t pending = s->state.irq_pending & (~peek32(s, SCU_IMS) | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
+    const uint8_t frt = s->state.onchip[0x10] & s->state.onchip[0x11];   // TIER & FTCSR: the compare / overflow requests stay while the flag is set
+    if (frt & 0x0c) pending |= 1u << SATURN_IRQ_FRT_OCI;
+    if (frt & 0x02) pending |= 1u << SATURN_IRQ_FRT_OVI;
     const unsigned mask = (s->state.cpu.sr >> 4) & 15;
-    for (unsigned i = 0; i <= SATURN_IRQ_FRT_ICI; i++)
+    for (unsigned i = 0; i <= SATURN_IRQ_FRT_OVI; i++)
         if ((pending & (1u << i)) && saturn_irq_level(s, i) > mask) return (int)i;
     return -1;
 }
@@ -182,18 +187,29 @@ void saturn_devices_reset(Saturn *s)
     saturn_cd_reset(s);
 }
 
-// SH7604 free-running timer: FRC ($FFFFFE12) counts at clock/8; wrapping sets FTCSR.OVF (bit 1, $FFFFFE11).
-// The clock-select bits of TCR, the output compares and the input capture are not modelled.
+// SH7604 free-running timer: FRC ($FFFFFE12) counts at clock/8, /32 or /128 (TCR.CKS; external clock does not count).
+// A wrap sets FTCSR.OVF (bit 1), a match with OCRA / OCRB sets OCFA / OCFB (bits 3 / 2) and FTCSR.CCLRA (bit 0) clears
+// FRC on an OCRA match.  The compare values live in hidden on-chip bytes $38-$3B (stored inverted so that zero is the
+// reset value $FFFF); the input capture is requested by MINIT / SINIT only.
 static void frt_tick(Saturn *s, unsigned cycles)
 {
+    uint8_t *oc = s->state.onchip;
+    const unsigned cks = oc[0x16] & 3;
+    if (cks == 3) return;
+    const unsigned shift = 3 + 2 * cks;
     s->state.frt_acc += cycles;
-    const uint32_t n = s->state.frt_acc >> 3;
+    const uint32_t n = s->state.frt_acc >> shift;
     if (!n) return;
-    s->state.frt_acc &= 7;
-    uint8_t *frc = &s->state.onchip[0x12];
-    const uint32_t v = (uint32_t)(frc[0] << 8 | frc[1]) + n;
-    frc[0] = (uint8_t)(v >> 8); frc[1] = (uint8_t)v;
-    if (v > 0xffff) s->state.onchip[0x11] |= 2;
+    s->state.frt_acc &= (1u << shift) - 1;
+    const uint32_t old = (uint32_t)(oc[0x12] << 8 | oc[0x13]);
+    const uint32_t ocra = (uint32_t)((oc[0x38] << 8 | oc[0x39]) ^ 0xffffu), ocrb = (uint32_t)((oc[0x3a] << 8 | oc[0x3b]) ^ 0xffffu);
+    uint32_t v = old + n;
+    const uint32_t da = ((ocra - old) & 0xffffu) ? ((ocra - old) & 0xffffu) : 0x10000u;
+    const uint32_t db = ((ocrb - old) & 0xffffu) ? ((ocrb - old) & 0xffffu) : 0x10000u;
+    if (n >= da) { oc[0x11] |= 8; if (oc[0x11] & 1) v = (n - da) % (ocra + 1u); }
+    if (n >= db) oc[0x11] |= 4;
+    if (v > 0xffff) { oc[0x11] |= 2; v &= 0xffff; }
+    oc[0x12] = (uint8_t)(v >> 8); oc[0x13] = (uint8_t)v;
 }
 
 // SH7604 watchdog (interval-timer mode): WTCSR $FFFFFE80 (OVF 7, WT/IT 6, TME 5, CKS 2-0), WTCNT $FFFFFE81.

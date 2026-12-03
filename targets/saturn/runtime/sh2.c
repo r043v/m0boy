@@ -187,6 +187,11 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         s->state.onchip[0x80] = wdt_csr; s->state.onchip[0x81] = wdt_cnt;
         saturn_wdt_write(s, value);
     }
+    if (physical - 0xfffffe14u < 2u + (width == 2)) {   // OCRA / OCRB share $FE14: TOCR.OCRS picks the one the access reaches
+        uint8_t *oc = s->state.onchip;
+        const unsigned at = (oc[0x17] & 0x10) ? 0x3a : 0x38;
+        oc[at] = oc[0x14] ^ 0xff; oc[at + 1] = oc[0x15] ^ 0xff;
+    }
     if (physical - 0x01000000u < 0x01000000u && (width != 1 || (physical & 1)))   // MINIT / SINIT
         saturn_ici(s, (physical >> 23) & 1);
     if (width == 4 && (physical == 0xffffff8cu || physical == 0xffffff9cu)) dmac_run(s, physical == 0xffffff9cu);
