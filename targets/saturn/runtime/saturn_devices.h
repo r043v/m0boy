@@ -13,7 +13,9 @@ int saturn_cd_is_data_port(uint32_t address);
 // Next byte of the CD data transfer; *disc_offset is its user-data offset on the disc, or UINT32_MAX when it does not come from the disc.
 uint8_t saturn_cd_data_byte(Saturn *s, uint32_t *disc_offset);
 uint32_t saturn_cd_signature(const SaturnCd *cd);
-unsigned saturn_irq_level(unsigned source);
+unsigned saturn_irq_level(const Saturn *s, unsigned source);
+unsigned saturn_irq_vector(const Saturn *s, unsigned source);
+void saturn_wdt_write(Saturn *s, uint32_t value);
 void saturn_irq_ack(Saturn *s, unsigned source);
 
 #endif

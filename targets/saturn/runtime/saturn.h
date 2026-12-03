@@ -65,6 +65,7 @@ typedef struct {
     uint16_t irq_pending;
     uint8_t irq_hold;
     uint32_t dma_unsupported;
+    uint32_t wdt_acc;   /* cycles toward the next watchdog count */
     uint32_t frt_acc;   /* cycles toward the next free-running-timer tick (clock/8) */
     SaturnCd cdb;
     uint8_t wram[2 * SATURN_WRAM_SIZE];
@@ -105,7 +106,7 @@ int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size);
 uint8_t saturn_peek(const Saturn *s, uint32_t addr);
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
 SaturnInsn saturn_decode(uint16_t op);
-enum { SATURN_IRQ_COUNT = 13 };
+enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13 };   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
 int saturn_step_branch(Saturn *s, int alternate);

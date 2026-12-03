@@ -148,12 +148,17 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     }
     const uint32_t physical = saturn_physical(addr);
     uint32_t previous = 0;
+    const uint8_t wdt_csr = s->state.onchip[0x80], wdt_cnt = s->state.onchip[0x81];   // restored after the keyed write
     if (width == 4 && physical == SATURN_SCU + 0xa4)
         for (unsigned i = 0; i < 4; i++) previous = (previous << 8) | saturn_peek(s, addr + i);
     for (unsigned i = 0; i < width; i++) {
         const uint8_t byte = value >> ((width - i - 1) * 8);
         observed(s, SATURN_WRITE, addr + i, byte);
         if (saturn_physical(addr + i) - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE) saturn_poke(s, addr + i, byte);   // the BIOS window is ROM
+    }
+    if (width == 2 && physical == 0xfffffe80u) {   // WTCSR/WTCNT keyed word write: the raw poke above stored the key
+        s->state.onchip[0x80] = wdt_csr; s->state.onchip[0x81] = wdt_cnt;
+        saturn_wdt_write(s, value);
     }
     if (width == 4 && physical - 0xffffff00u < 0x20u) {   // the mirror at 20-3F is not modelled
         const uint32_t reg = physical & 0x1fu;
@@ -457,8 +462,8 @@ int saturn_step_branch(Saturn *s, int alternate)
         saturn_irq_ack(s, (unsigned)irq);
         push(s, c->sr);
         push(s, pc);
-        c->sr = (c->sr & ~0xf0u) | (saturn_irq_level((unsigned)irq) << 4);
-        c->pc = read_bus(s, c->vbr + (0x40u + (unsigned)irq) * 4, 4);
+        c->sr = (c->sr & ~0xf0u) | (saturn_irq_level(s, (unsigned)irq) << 4);
+        c->pc = read_bus(s, c->vbr + saturn_irq_vector(s, (unsigned)irq) * 4, 4);
         saturn_devices_tick(s, 5);
         return c->stop == SATURN_RUNNING;
     }

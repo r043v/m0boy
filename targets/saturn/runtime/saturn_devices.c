@@ -30,22 +30,30 @@ static void raise_irq(Saturn *s, unsigned source)
 void saturn_irq_ack(Saturn *s, unsigned source)
 {
     s->state.irq_pending &= ~(1u << source);
+    if (source == SATURN_IRQ_WDT) return;   // on-chip source: SCU_IST does not carry it
     poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << source));
 }
 
-unsigned saturn_irq_level(unsigned source)
+// SH7604 INTC: the watchdog level is IPRA bits 7-4 ($FFFFFEE2), its vector VCRWDT bits 14-8 ($FFFFFEE4).
+unsigned saturn_irq_level(const Saturn *s, unsigned source)
 {
+    if (source == SATURN_IRQ_WDT) return (s->state.onchip[0x1e2] >> 4) & 15;
     static const uint8_t levels[SATURN_IRQ_COUNT] = { 15, 14, 13, 12, 11, 10, 9, 8, 8, 6, 6, 5, 3 };
     return levels[source];
+}
+
+unsigned saturn_irq_vector(const Saturn *s, unsigned source)
+{
+    return source == SATURN_IRQ_WDT ? s->state.onchip[0x1e4] & 0x7f : 0x40u + source;
 }
 
 int saturn_irq_ready(const Saturn *s)
 {
     if (!s->state.irq_pending || s->state.irq_hold) return -1;
-    const unsigned pending = s->state.irq_pending & ~peek32(s, SCU_IMS);
+    const unsigned pending = s->state.irq_pending & (~peek32(s, SCU_IMS) | 1u << SATURN_IRQ_WDT);
     const unsigned mask = (s->state.cpu.sr >> 4) & 15;
-    for (unsigned i = 0; i < SATURN_IRQ_COUNT; i++)
-        if ((pending & (1u << i)) && saturn_irq_level(i) > mask) return (int)i;
+    for (unsigned i = 0; i <= SATURN_IRQ_WDT; i++)
+        if ((pending & (1u << i)) && saturn_irq_level(s, i) > mask) return (int)i;
     return -1;
 }
 
@@ -153,9 +161,40 @@ static void frt_tick(Saturn *s, unsigned cycles)
     if (v > 0xffff) s->state.onchip[0x11] |= 2;
 }
 
+// SH7604 watchdog (interval-timer mode): WTCSR $FFFFFE80 (OVF 7, WT/IT 6, TME 5, CKS 2-0), WTCNT $FFFFFE81.
+// WTCNT counts every 2^k cycles (k = 1, 6, 7, 8, 9, 10, 12, 13 for CKS 0-7); an overflow sets OVF and requests the
+// interval interrupt.  Watchdog-timer (reset) mode is not modelled: it only sets OVF.
+static void wdt_tick(Saturn *s, unsigned cycles)
+{
+    uint8_t *csr = &s->state.onchip[0x80], *cnt = &s->state.onchip[0x81];
+    if (!(*csr & 0x20)) { s->state.wdt_acc = 0; return; }
+    static const uint8_t shift[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
+    const unsigned k = shift[*csr & 7];
+    s->state.wdt_acc += cycles;
+    const uint32_t n = s->state.wdt_acc >> k;
+    if (!n) return;
+    s->state.wdt_acc &= (1u << k) - 1;
+    const uint32_t v = *cnt + n;
+    *cnt = (uint8_t)v;
+    if (v > 0xff) {
+        *csr |= 0x80;
+        if (!(*csr & 0x40)) s->state.irq_pending |= 1u << SATURN_IRQ_WDT;
+    }
+}
+
+// WTCSR/WTCNT are written as words: $A5xx sets WTCSR (OVF only clears), $5Axx sets WTCNT.
+void saturn_wdt_write(Saturn *s, uint32_t value)
+{
+    uint8_t *csr = &s->state.onchip[0x80], *cnt = &s->state.onchip[0x81];
+    const uint8_t lo = (uint8_t)value;
+    if ((value >> 8) == 0xa5) { *csr = (uint8_t)((*csr & lo & 0x80) | (lo & 0x67)); if (!(*csr & 0x80)) s->state.irq_pending &= ~(1u << SATURN_IRQ_WDT); }
+    else if ((value >> 8) == 0x5a) *cnt = lo;
+}
+
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
     frt_tick(s, cycles);
+    wdt_tick(s, cycles);
     const uint32_t old = s->state.video_phase;
     uint32_t now = old + cycles;
     if (old < ACTIVE_CYCLES && now >= ACTIVE_CYCLES) {
