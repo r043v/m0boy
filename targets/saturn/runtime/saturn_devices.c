@@ -1,4 +1,5 @@
 #include "saturn_devices.h"
+#include <string.h>
 
 // Approximate NTSC video cadence for polling and VBlank events.
 #define LINE_CYCLES 1716u
@@ -255,6 +256,15 @@ static void smpc_command(Saturn *s, uint8_t command)
     s->state.smpc[SMPC_OREG31] = command;
     s->state.smpc[SMPC_SR] = command == SMPC_INTBACK ? 0x40u : 0u;
     s->state.smpc[SMPC_SF] = 0;
+    if (command == 0x02u || command == 0x03u) {   // SSHON / SSHOFF
+        const int on = command == 0x02u;
+        if (on && !s->state.slave_on) {   // power-on: the slave starts at the BIOS vector, here the master's reset values
+            memset(&s->state.slave, 0, sizeof s->state.slave);
+            s->state.slave.sr = 0xf0;
+            s->state.slave.pc = s->state.cpu.pc;
+        }
+        s->state.slave_on = (uint8_t)on;
+    }
     raise_irq(s, 7);
 }
 

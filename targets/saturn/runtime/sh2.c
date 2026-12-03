@@ -1,4 +1,5 @@
 #include "saturn_devices.h"
+#include <string.h>
 
 #include <stdbool.h>
 
@@ -546,4 +547,20 @@ int saturn_step_branch(Saturn *s, int alternate)
 int saturn_step(Saturn *s)
 {
     return saturn_step_branch(s, 0);
+}
+
+int saturn_step_slave(Saturn *s)
+{
+    if (!s->state.slave_on || s->state.slave.stop != SATURN_RUNNING) return 0;
+    SaturnCpu master = s->state.cpu;   // the bus code addresses the master's registers: swap the slave in
+    uint8_t onchip[sizeof s->state.onchip];
+    memcpy(onchip, s->state.onchip, sizeof onchip);
+    s->state.cpu = s->state.slave;
+    memcpy(s->state.onchip, s->state.slave_onchip, sizeof onchip);
+    const int ok = saturn_step(s);
+    s->state.slave = s->state.cpu;
+    memcpy(s->state.slave_onchip, s->state.onchip, sizeof onchip);
+    s->state.cpu = master;
+    memcpy(s->state.onchip, onchip, sizeof onchip);
+    return ok;
 }

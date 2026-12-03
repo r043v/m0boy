@@ -60,6 +60,9 @@ typedef struct {
 
 typedef struct {
     SaturnCpu cpu;
+    SaturnCpu slave;           /* slave SH-2: registers; its on-chip block is parked in slave_onchip while the master runs */
+    uint8_t slave_on;          /* SMPC SSHON/SSHOFF */
+    uint8_t slave_onchip[0x200];
     uint64_t memory_hash, frame;
     uint32_t video_phase;
     uint16_t irq_pending;
@@ -109,6 +112,7 @@ SaturnInsn saturn_decode(uint16_t op);
 enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15 };   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
+int saturn_step_slave(Saturn *s);   /* one slave SH-2 instruction (0 while the slave is off or stopped) */
 int saturn_step_branch(Saturn *s, int alternate);
 const char *saturn_stop_name(SaturnStop stop);
 
