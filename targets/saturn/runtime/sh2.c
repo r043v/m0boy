@@ -490,6 +490,8 @@ static int step_inner(Saturn *s, int alternate)
     const int irq = alternate ? -1 : saturn_irq_ready(s);
     if (irq >= 0) {
         saturn_irq_ack(s, (unsigned)irq);
+        if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = (uint32_t)irq; e[2] = saturn_irq_vector(s, (unsigned)irq); e[3] = pc; }
+        else s->state.ev_lost++;
         push(s, c->sr);
         push(s, pc);
         c->sr = (c->sr & ~0xf0u) | (saturn_irq_level(s, (unsigned)irq) << 4);

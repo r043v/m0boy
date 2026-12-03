@@ -76,6 +76,8 @@ typedef struct {
     uint8_t master_ici;        /* MINIT written by the slave: delivered to the master after the slave's step */
     uint64_t cycles, slave_cycles;   /* master bus clock and the clock the slave has caught up to */
     uint64_t memory_hash, frame;
+    uint32_t ev_n, ev_lost;     /* events (interrupts taken) since the host last drained them: {clock, source, vector, pc} */
+    uint32_t ev[64][4];
     uint32_t video_phase;
     uint32_t irq_pending;
     uint8_t irq_hold;
