@@ -82,7 +82,7 @@ typedef struct {
     uint8_t slave_on;          /* SMPC SSHON/SSHOFF */
     uint8_t slave_wait;        /* HLE BIOS: no guest entry installed when SSHON released reset */
     uint8_t in_slave;          /* the slave's context is currently swapped in */
-    uint8_t master_ici;        /* MINIT written by the slave: delivered to the master after the slave's step */
+    uint8_t master_ici;        /* the slave wrote $01800000: delivered to the master after the slave's step */
     uint64_t cycles, slave_cycles;   /* master bus clock and the clock the slave has caught up to */
     uint64_t memory_hash, frame;
     uint32_t ev_n, ev_lost;     /* events (interrupts taken) since the host last drained them: {clock, source, vector, pc} */
@@ -146,7 +146,7 @@ SaturnInsn saturn_decode(uint16_t op);
 enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19 };   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
-void saturn_ici(Saturn *s, int to_slave);   /* MINIT (0) / SINIT (1): FRT input capture of the master / slave */
+void saturn_ici(Saturn *s, int to_slave);   /* FRT input capture of the master (0, written at $01800000) / slave (1, written at $01000000) */
 int saturn_step_branch(Saturn *s, int alternate);
 const char *saturn_stop_name(SaturnStop stop);
 

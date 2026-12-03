@@ -47,7 +47,7 @@ static void slave_hle_start(Saturn *s)
     cpu->r[15] = sp ? sp : 0x06001000u;
 }
 
-// MINIT ($01000000..) and SINIT ($01800000..): a write there triggers the FRT input capture of the master / slave.
+// A write at $01000000.. (MINIT) triggers the FRT input capture of the slave, one at $01800000.. (SINIT) the master's.
 void saturn_ici(Saturn *s, int to_slave)
 {
     if (!!s->state.in_slave == !!to_slave) { ici_apply(s->state.onchip, &s->state.irq_pending); return; }   // the running CPU's own FRT

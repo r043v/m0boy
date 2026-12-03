@@ -198,7 +198,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         oc[at] = oc[0x14] ^ 0xff; oc[at + 1] = oc[0x15] ^ 0xff;
     }
     if (physical - 0x01000000u < 0x01000000u && (width != 1 || (physical & 1)))   // MINIT / SINIT
-        saturn_ici(s, (physical >> 23) & 1);
+        saturn_ici(s, !((physical >> 23) & 1));   // $01000000 (MINIT) reaches the slave's FRT, $01800000 (SINIT) the master's: the game's master wakes its slave queue with a write at $21000000
     if (width == 4 && (physical == 0xffffff8cu || physical == 0xffffff9cu)) dmac_run(s, physical == 0xffffff9cu);
     if (width == 4 && physical - 0xffffff00u < 0x20u) {   // the mirror at 20-3F is not modelled
         const uint32_t reg = physical & 0x1fu;
