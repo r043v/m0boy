@@ -104,6 +104,8 @@ typedef struct {
 typedef struct {
     SaturnState state;
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
+    // Optional whole-access probe (one call per CPU/DMA bus access, with the value read or written, the pc and the CPU): hardware tracing.
+    void (*probe)(void *user, int write, uint32_t addr, unsigned width, uint32_t value, uint32_t pc, int slave);
     void (*copy)(void *user, uint32_t src, uint32_t dst, unsigned width);
     void *user;
     const uint8_t *bios;   /* optional 512 KiB BIOS image (not part of the state: read-only, shared) */

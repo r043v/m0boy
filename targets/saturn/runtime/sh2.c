@@ -97,6 +97,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
         observed(s, SATURN_READ, disc == UINT32_MAX ? addr + i : SATURN_DISC_WINDOW + disc, byte);
         value = (value << 8) | byte;
     }
+    if (s->probe) s->probe(s->user, 0, addr, width, value, s->state.cpu.pc, s->state.in_slave);
     return value;
 }
 
@@ -173,6 +174,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         s->state.cpu.stop = SATURN_ADDRESS_ERROR;
         return;
     }
+    if (s->probe) s->probe(s->user, 1, addr, width, value, s->state.cpu.pc, s->state.in_slave);
     const uint32_t physical = saturn_physical(addr);
     uint32_t previous = 0;
     const uint8_t wdt_csr = s->state.onchip[0x80], wdt_cnt = s->state.onchip[0x81];   // restored after the keyed write

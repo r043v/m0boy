@@ -67,8 +67,8 @@ void saturn_irq_ack(Saturn *s, unsigned source)
 unsigned saturn_irq_level(const Saturn *s, unsigned source)
 {
     if (source >= SATURN_IRQ_FRT_ICI) return s->state.onchip[0x60] & 15;   // IPRB high byte: FRT 11-8
-    if (source == SATURN_IRQ_WDT) return (s->state.onchip[0x1e3] >> 4) & 15;   // IPRA low byte: WDT 7-4
-    if (source > SATURN_IRQ_WDT) return s->state.onchip[0x1e2] & 15;   // IPRA high byte: DMAC 11-8
+    if (source == SATURN_IRQ_WDT) return (s->state.onchip[0xe3] >> 4) & 15;   // IPRA low byte: WDT 7-4
+    if (source > SATURN_IRQ_WDT) return s->state.onchip[0xe2] & 15;   // IPRA high byte: DMAC 11-8
     static const uint8_t levels[SATURN_IRQ_COUNT] = { 15, 14, 13, 12, 11, 10, 9, 8, 8, 6, 6, 5, 3 };
     return levels[source];
 }
@@ -78,7 +78,7 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source)
     if (source == SATURN_IRQ_FRT_ICI) return s->state.onchip[0x66] & 0x7f;   // VCRC: FICV
     if (source == SATURN_IRQ_FRT_OCI) return s->state.onchip[0x67] & 0x7f;   // VCRC: FOCV
     if (source == SATURN_IRQ_FRT_OVI) return s->state.onchip[0x68] & 0x7f;   // VCRD: FOVV
-    if (source == SATURN_IRQ_WDT) return s->state.onchip[0x1e4] & 0x7f;
+    if (source == SATURN_IRQ_WDT) return s->state.onchip[0xe4] & 0x7f;
     if (source == SATURN_IRQ_DMAC0) return s->state.onchip[0x1a3] & 0x7f;   // VCRDMA0 $FFFFFFA0
     if (source == SATURN_IRQ_DMAC1) return s->state.onchip[0x1ab] & 0x7f;   // VCRDMA1 $FFFFFFA8
     return 0x40u + source;
@@ -184,6 +184,13 @@ static void trigger(Saturn *s, unsigned event)
 void saturn_devices_reset(Saturn *s)
 {
     poke32(s, SCU_IMS, 0xbfff);
+    // SH7604 on-chip register reset values (hardware manual): SCI SMR/BRR/SCR/TDR/SSR, FRT TIER/OCR/TOCR, bus state controller BCR1/BCR2/WCR.
+    uint8_t *oc = s->state.onchip;
+    oc[0x01] = 0xff; oc[0x03] = 0xff; oc[0x04] = 0x84;
+    oc[0x10] = 0x01; oc[0x14] = 0xff; oc[0x15] = 0xff; oc[0x17] = 0xe0;
+    oc[0x1e2] = 0x03; oc[0x1e3] = 0xf0;   // BCR1 $FFFFFFE0
+    oc[0x1e6] = 0x00; oc[0x1e7] = 0xfc;   // BCR2 $FFFFFFE4
+    oc[0x1ea] = 0xaa; oc[0x1eb] = 0xff;   // WCR  $FFFFFFE8
     saturn_cd_reset(s);
 }
 
@@ -238,6 +245,7 @@ void saturn_wdt_write(Saturn *s, uint32_t value)
 {
     uint8_t *csr = &s->state.onchip[0x80], *cnt = &s->state.onchip[0x81];
     const uint8_t lo = (uint8_t)value;
+    value &= 0xffffu;   // a word store arrives sign-extended
     if ((value >> 8) == 0xa5) { *csr = (uint8_t)((*csr & lo & 0x80) | (lo & 0x67)); if (!(*csr & 0x80)) s->state.irq_pending &= ~(1u << SATURN_IRQ_WDT); }
     else if ((value >> 8) == 0x5a) *cnt = lo;
 }
