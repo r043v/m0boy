@@ -447,6 +447,13 @@ static void smpc_command(Saturn *s, uint8_t command)
             SaturnSh2Side *p = &s->state.slave;
             memset(p, 0, sizeof *p);
             p->cpu.sr = 0xf0;
+            // SH7604 reset values as for the master, except BCR1.MASTER (bit 15) which is set on the slave: the BIOS reset code reads it
+            // to tell the two CPUs apart (the master runs the cold start that clears work RAM, the slave waits for its entry)
+            p->onchip[0x01] = 0xff; p->onchip[0x03] = 0xff; p->onchip[0x04] = 0x84;
+            p->onchip[0x14] = 0xff; p->onchip[0x15] = 0xff; p->onchip[0x17] = 0xe0;
+            p->onchip[0x1e2] = 0x83; p->onchip[0x1e3] = 0xf0;   // BCR1 $FFFFFFE0
+            p->onchip[0x1e6] = 0x00; p->onchip[0x1e7] = 0xfc;   // BCR2
+            p->onchip[0x1ea] = 0xaa; p->onchip[0x1eb] = 0xff;   // WCR
             p->onchip[0x10] = 0x81;   // TIER: ICIE and OVIE, as the BIOS leaves them
             p->onchip[0x66] = 0x64; p->onchip[0x67] = 0x65;   // VCRC: FICV $64, FOCV $65
             s->state.slave_cycles = s->state.cycles;

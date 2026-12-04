@@ -159,7 +159,8 @@ int main(int argc, char **argv)
     if (getenv("SATURN_BOOT_IMS")) { const uint32_t v = (uint32_t)strtoul(getenv("SATURN_BOOT_IMS"), NULL, 16); for (int i = 0; i < 4; i++) saturn_poke(s, 0x25fe00a0u + i, v >> (24 - 8 * i)); }
     const int watch_sr = getenv("SATURN_WATCH_SR") != NULL;
     uint32_t last_sr = 0, shown = 0;
-    const int pc_hist = getenv("SATURN_PC_HIST") != NULL;
+    const int pc_hist = getenv("SATURN_PC_HIST") != NULL, trace_ring = getenv("SATURN_TRACE_LAST") != NULL;
+    uint32_t ring_pc[64] = {0}, ring_pr[64] = {0}, ring_i = 0;
     static uint32_t hist_pc[4096], hist_n[4096]; unsigned nh = 0;
     while (done < steps) {
         if (watch_sr && shown < 40 && s->state.cpu.sr != last_sr) {
@@ -167,10 +168,13 @@ int main(int argc, char **argv)
             last_sr = s->state.cpu.sr; shown++;
         }
         if (pc_hist && done + 3000000u > steps && !(done % 97)) { const uint32_t k = s->state.cpu.pc; unsigned j = 0; while (j < nh && hist_pc[j] != k) j++; if (j == nh && nh < 4096) hist_pc[nh++] = k; if (j < nh) hist_n[j]++; }
+        if (trace_ring) { ring_pc[ring_i & 63] = s->state.cpu.pc; ring_pr[ring_i & 63] = s->state.cpu.pr; ring_i++; }
         if (!saturn_step(s)) break;
         done++;
     }
     for (unsigned a = 0; pc_hist && a < nh; a++) for (unsigned b = a + 1; b < nh; b++) if (hist_n[b] > hist_n[a]) { uint32_t t = hist_n[a]; hist_n[a] = hist_n[b]; hist_n[b] = t; t = hist_pc[a]; hist_pc[a] = hist_pc[b]; hist_pc[b] = t; }
+    for (unsigned k = 0; trace_ring && k < s->state.ev_n && k < 64; k++) printf("irq cycle=%u src=%u vec=%02x from=%08x\n", (unsigned)s->state.ev[k][0], (unsigned)s->state.ev[k][1], (unsigned)s->state.ev[k][2], (unsigned)s->state.ev[k][3]);
+    for (unsigned k = 0; trace_ring && k < 64; k++) { const unsigned j = (ring_i + k) & 63; printf("trace pc=%08x pr=%08x\n", (unsigned)ring_pc[j], (unsigned)ring_pr[j]); }
     if (pc_hist) { printf("regs"); for (unsigned k = 0; k < 16; k++) printf(" r%u=%08x", k, (unsigned)s->state.cpu.r[k]); printf("\n");
         const uint32_t b = s->state.cpu.r[9]; for (uint32_t o = 0; o < 0x200; o++) printf("%s%02x", (o & 15) == 0 ? "\ntab " : " ", saturn_peek(s, b + o)); printf("\n"); }
     if (pc_hist) { printf("stack"); for (unsigned k = 0; k < 16; k++) { const uint32_t a = s->state.cpu.r[15] + 4 * k; printf(" %08x", (unsigned)((saturn_peek(s, a) << 24) | (saturn_peek(s, a + 1) << 16) | (saturn_peek(s, a + 2) << 8) | saturn_peek(s, a + 3))); } printf("\n"); }
