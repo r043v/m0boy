@@ -383,28 +383,28 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     uint32_t now = old + cycles;
     // HBlank-in: the end of each visible line (224 per frame; the 224th coincides with VBlank-in) raises SCU source 2
     // and starts the DMA of start factor 2.  VCNT (VDP2 +$0A) follows the line counter.
-    for (uint32_t line = old / LINE_CYCLES + 1; line * LINE_CYCLES <= now && line <= 224u; line++) {
+    const uint32_t first_line = old / LINE_CYCLES + 1;
+    const uint32_t last_line = now / LINE_CYCLES;
+    for (uint32_t line = first_line; line <= last_line && line <= 224u; line++) {
         raise_irq(s, 2);
         trigger(s, 2);
     }
-    // SCU timers: timer 0 (source 3) fires when the line counter reaches T0C (+$90); timer 1 (source 4) fires at each
-    // line start when T1MD (+$98) bit 0 enables it, and, with bit 8 set, only on the line where timer 0 matched.
-    // The in-line position T1S (+$94) is not modelled: the interrupt is raised at the line start.
-    {
+    // SCU timer 0 matches T0C, and timer 1 can be gated by the same match.
+    // The timer 1 in-line position (T1S) is not modelled.
+    if (first_line <= last_line) {
         const uint8_t *scu = s->state.scu;
-        const uint32_t t0c = ((uint32_t)scu[0x92] << 8 | scu[0x93]) & 0x3ff, t1md = (uint32_t)scu[0x98] << 24 | (uint32_t)scu[0x99] << 16 | (uint32_t)scu[0x9a] << 8 | scu[0x9b];
-        for (uint32_t k = old / LINE_CYCLES + 1; k * LINE_CYCLES <= now; k++) {
-            const uint32_t line = k % 263u;
-            const int t0 = line == t0c;
+        const uint32_t t0c = ((uint32_t)scu[0x92] << 8 | scu[0x93]) & 0x3ff;
+        const uint32_t t1md = (uint32_t)scu[0x98] << 24 | (uint32_t)scu[0x99] << 16 |
+                              (uint32_t)scu[0x9a] << 8 | scu[0x9b];
+        for (uint32_t k = first_line; k <= last_line; k++) {
+            const int t0 = k % 263u == t0c;
             if (t0) raise_irq(s, 3);
             if ((t1md & 1u) && (!(t1md & 0x100u) || t0)) raise_irq(s, 4);
         }
     }
-    {
-        const uint32_t vcnt = (now >= FRAME_CYCLES ? now - FRAME_CYCLES : now) / LINE_CYCLES;
-        vdp2reg_set(s, 0x0a, (uint8_t)(vcnt >> 8));
-        vdp2reg_set(s, 0x0b, (uint8_t)vcnt);
-    }
+    const uint32_t vcnt = now >= FRAME_CYCLES ? (now - FRAME_CYCLES) / LINE_CYCLES : last_line;
+    vdp2reg_set(s, 0x0a, (uint8_t)(vcnt >> 8));
+    vdp2reg_set(s, 0x0b, (uint8_t)vcnt);
     {   // HCNT (+$08): dot position in the line (427 dots per 1716 cycles, 320-dot mode); TVSTAT bit 2 = HBLANK, set
         // once the 320 visible dots of the line have been drawn.
         const uint32_t pos = (now >= FRAME_CYCLES ? now - FRAME_CYCLES : now) % LINE_CYCLES, dot = pos * 427u / LINE_CYCLES;

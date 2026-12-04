@@ -27,6 +27,7 @@ set_target_properties(m0boy_cpu_m0plus PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(m0boy_frontends STATIC
     src/system.cpp
     src/system/gp32/cartridge.cpp
+    src/system/saturn/cartridge.cpp
     src/system/gameboy/cartridge.cpp
     src/system/gameboy/frontend.cpp
     src/system/sg1000/cartridge.cpp
@@ -42,7 +43,7 @@ add_library(m0boy_frontends STATIC
     src/system/m0plus/firmware.cpp
     src/system/m0plus/generator.cpp
 )
-target_link_libraries(m0boy_frontends PUBLIC m0boy_common)
+target_link_libraries(m0boy_frontends PUBLIC m0boy_common PRIVATE m0boy_saturn_runtime)
 set_target_properties(m0boy_frontends PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Existing Game Boy analysis, IR and emitters retain their public API.
@@ -136,7 +137,7 @@ endif()
 add_library(m0recomp_lib STATIC src/main.cpp)
 set_target_properties(m0recomp_lib PROPERTIES OUTPUT_NAME m0recomp POSITION_INDEPENDENT_CODE ON)
 target_include_directories(m0recomp_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(m0recomp_lib PUBLIC m0recomp_core m0boy_cpu_z80 m0boy_cpu_6502 m0boy_cpu_huc6280 m0boy_cpu_m0plus)
+target_link_libraries(m0recomp_lib PUBLIC m0recomp_core m0boy_cpu_z80 m0boy_cpu_6502 m0boy_cpu_huc6280 m0boy_cpu_m0plus PRIVATE m0boy_saturn_runtime)
 add_executable(m0recomp src/m0recomp_cli.cpp)
 target_link_libraries(m0recomp PRIVATE m0recomp_lib)
 target_compile_definitions(m0recomp_lib PRIVATE
@@ -157,6 +158,7 @@ add_executable(m0boy src/m0boy_main.cpp)
 target_link_libraries(m0boy PRIVATE ZLIB::ZLIB m0recomp_lib)
 # libdeepeel (the sibling checkout): linked in, so `m0boy ROM` needs no deepeel executable
 set(DEEPEEL_DIR "${PROJECT_SOURCE_DIR}/../memscan" CACHE PATH "deepeel checkout (libdeepeel); empty to run an external deepeel")
+target_compile_definitions(m0boy PRIVATE M0BOY_DEEPEEL_SOURCE_DIR="${DEEPEEL_DIR}")
 if(DEEPEEL_DIR AND EXISTS "${DEEPEEL_DIR}/CMakeLists.txt" AND NOT TARGET deepeel_lib)
     set(M0BOY_DIR "${PROJECT_SOURCE_DIR}" CACHE PATH "" FORCE)
     add_subdirectory("${DEEPEEL_DIR}" "${CMAKE_BINARY_DIR}/deepeel" EXCLUDE_FROM_ALL)

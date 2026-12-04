@@ -970,3 +970,34 @@ Le profil SG automatique joue `AUTO_SECONDS` secondes émulées en tenant le
 bouton 1 ; `SG_AUTO_FRAMES` permet de régler ce nombre d’images. `PLAY=1` ouvre
 le lecteur natif. Le frontend firmware SG utilise GCC ; les options PACK,
 les états et les sauvegardes propres à la Game Boy ne lui sont pas appliqués.
+
+
+## Saturn sur ordinateur
+
+`m0recomp --system saturn --target desktop --coverage jeu.sh2 -o sortie jeu.iso`
+génère un projet CMake autonome. Le profil provient de
+`deepeel saturn explore jeu.iso --sh2-coverage jeu.sh2`. Plusieurs options
+`--coverage` réunissent les parcours. Garder les images et les profils de jeu
+hors du dépôt.
+
+Le projet compile en C les opérations séquentielles SH‑2 couvertes. Le
+runtime choisit leur traduction après lecture du mot en mémoire. Le moteur
+commun conserve les branchements, interruptions et cycles ainsi que le
+traitement des mots hors profil. Le mode `saturn_host --interp` force
+l'interpréteur pour les comparaisons. La cible `pc` construit le lecteur Vulkan de deepeel avec les traductions
+générées et un thread d'émulation dédié.
+
+```sh
+m0recomp --system saturn --target pc --coverage jeu.sh2 -o sortie-pc jeu.iso
+cmake -G Ninja -S sortie-pc -B sortie-pc/build -DDEEPEEL_SOURCE_DIR=/chemin/deepeel
+cmake --build sortie-pc/build
+sortie-pc/build/deepeel/deepeel saturn play jeu.iso
+```
+
+La commande `m0boy jeu.iso pc --run` réutilise un profil `jeu.sh2`
+ou lance une exploration bornée pour le produire. Si la source deepeel
+se trouve ailleurs que dans le chemin configuré par `DEEPEEL_DIR`, indiquer
+son dossier avec la variable d'environnement `DEEPEEL_SOURCE_DIR`.
+
+`DEEPEEL_SATURN_VIDEO=software` sélectionne le rendu logiciel.
+`DEEPEEL_SATURN_SINGLE_THREAD=1` exécute l'émulation sur le thread de la fenêtre.

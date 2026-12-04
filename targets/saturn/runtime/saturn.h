@@ -143,6 +143,9 @@ typedef struct {
     size_t disc_size;
     unsigned disc_sector, disc_header;
     void (*audio)(void *user, int16_t left, int16_t right); // optional stereo PCM sink at the SCSP sample clock
+    void (*observe_opcode)(void *user, uint16_t opcode);
+    int interp_only;
+    uint64_t native_steps;
 } Saturn;
 
 typedef enum {

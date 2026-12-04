@@ -111,9 +111,10 @@ int main(int argc, char **argv)
 {
     uint32_t addr = 0, entry = 0, steps = 100000;
     const char *ppm = NULL, *dump = NULL, *bios_path = NULL;
-    int window = 0;
+    int window = 0, interp_only = 0;
     if (argc < 2) goto usage;
     for (int i = 2; i < argc; i += 2) {
+        if (!strcmp(argv[i], "--interp")) { interp_only = 1; i--; continue; }
         if (!strcmp(argv[i], "--window")) { window = 1; i--; continue; }
         if (i + 1 == argc) goto usage;
         if (!strcmp(argv[i], "--dump")) { dump = argv[i + 1]; continue; }
@@ -148,6 +149,7 @@ int main(int argc, char **argv)
         free(s);
         return 2;
     }
+    s->interp_only = interp_only;
     // the mapped disc stays open for the whole run: the CD block reads its sectors from it
     uint32_t done = 0;
     // Formatted by default (the BIOS formats an empty backup RAM at power-on; the HLE answers the game's BUP calls on it);
@@ -285,10 +287,11 @@ int main(int argc, char **argv)
         printf("frame %llu display %s\n", (unsigned long long)s->state.frame, off < 0 ? "off" : "on");
         free(px);
     }
+    if (getenv("SATURN_NATIVE_STATS")) fprintf(stderr, "native SH-2 words=%" PRIu64 "\n", s->native_steps);
     const int ok = c->stop == SATURN_RUNNING || c->stop == SATURN_SLEEP;
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host IMAGE [--bios F] [--window] [--load ADDR] [--entry ADDR] [--steps N]\n");
+    fprintf(stderr, "usage: saturn_host IMAGE [--bios F] [--interp] [--window] [--load ADDR] [--entry ADDR] [--steps N]\n");
     return 2;
 }

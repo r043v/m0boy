@@ -95,12 +95,31 @@ static void observed(Saturn *s, SaturnAccess access, uint32_t addr, uint8_t valu
     if (s->observe) s->observe(s->user, access, addr, value);
 }
 
+static inline const uint8_t *work_ram(const Saturn *s, uint32_t addr)
+{
+    const uint32_t p = addr < 0x40000000u ? addr & 0x1fffffffu : addr;
+    if (p - SATURN_WRAM_H < SATURN_WRAM_SIZE)
+        return s->state.wram + SATURN_WRAM_SIZE + (p - SATURN_WRAM_H);
+    if (p - SATURN_WRAM_L < SATURN_WRAM_SIZE)
+        return s->state.wram + (p - SATURN_WRAM_L);
+    return NULL;
+}
+
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
 {
     uint32_t value = 0;
     if (addr & (width - 1)) {
         s->state.cpu.stop = SATURN_ADDRESS_ERROR;
         return 0;
+    }
+    if (!s->observe && !s->probe) {
+        const uint8_t *ram = work_ram(s, addr);
+        if (ram) {
+            if (width == 1) return ram[0];
+            const uint32_t high = (uint32_t)ram[0] << 8 | ram[1];
+            if (width == 2) return high;
+            return high << 16 | (uint32_t)ram[2] << 8 | ram[3];
+        }
     }
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
@@ -351,7 +370,10 @@ static void group4(Saturn *s, uint16_t op, unsigned n, unsigned m)
     }
 }
 
-static void sequential(Saturn *s, uint16_t op, uint32_t pc_operand)
+#ifdef SATURN_NATIVE_HEADER
+__attribute__((always_inline))
+#endif
+static inline void sequential(Saturn *s, uint16_t op, uint32_t pc_operand)
 {
     SaturnCpu *c = &s->state.cpu;
     uint32_t *r = c->r;
@@ -479,24 +501,63 @@ static void sequential(Saturn *s, uint16_t op, uint32_t pc_operand)
     }
 }
 
+#ifdef SATURN_NATIVE_HEADER
+static int native_sequential(Saturn *s, uint16_t op, uint32_t pc_operand)
+{
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(__aarch64__))
+    // Relative offsets avoid dynamic relocations and keep entries at four bytes.
+    static const int32_t offsets[65536] = {
+#define SATURN_NATIVE_OP(word) [word] = &&op_##word - &&miss,
+#include SATURN_NATIVE_HEADER
+#undef SATURN_NATIVE_OP
+    };
+    goto *(&&miss + offsets[op]);
+#define SATURN_NATIVE_OP(word) op_##word: sequential(s, word, pc_operand); goto hit;
+#include SATURN_NATIVE_HEADER
+#undef SATURN_NATIVE_OP
+miss:
+    return 0;
+hit:
+#else
+    switch (op) {
+#define SATURN_NATIVE_OP(word) case word: sequential(s, word, pc_operand); break;
+#include SATURN_NATIVE_HEADER
+#undef SATURN_NATIVE_OP
+    default: return 0;
+    }
+#endif
+    s->native_steps++;
+    return 1;
+}
+#endif
+
 static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
 {
     SaturnCpu *c = &s->state.cpu;
-    const uint32_t p = saturn_physical(pc);
+    const uint32_t p = pc < 0x40000000u ? pc & 0x1fffffffu : pc;
     c->fault_pc = pc;
-    c->fault_opcode = 0;
     if (pc & 1) {
+        c->fault_opcode = 0;
         c->stop = SATURN_ADDRESS_ERROR;
         return 0;
     }
-    if (p - SATURN_WRAM_L >= SATURN_WRAM_SIZE && p - SATURN_WRAM_H >= SATURN_WRAM_SIZE &&
-        p - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE && !(s->bios && p < s->bios_size)) {   // WRAM, the BIOS image or the stand-in stub
-        c->stop = SATURN_BAD_FETCH;
-        return 0;
+    const uint8_t *ram = work_ram(s, p);
+    uint8_t hi, lo;
+    if (ram) {
+        hi = ram[0];
+        lo = ram[1];
+    } else {
+        if (p - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE && !(s->bios && p < s->bios_size)) {
+            c->fault_opcode = 0;
+            c->stop = SATURN_BAD_FETCH;
+            return 0;
+        }
+        hi = saturn_peek(s, pc);
+        lo = saturn_peek(s, pc + 1);
     }
-    const uint8_t hi = saturn_peek(s, pc), lo = saturn_peek(s, pc + 1);
     *op = ((uint16_t)hi << 8) | lo;
     c->fault_opcode = *op;
+    if (s->observe_opcode) s->observe_opcode(s->user, *op);
     observed(s, SATURN_FETCH, pc, hi);
     observed(s, SATURN_FETCH, pc + 1, lo);
     return 1;
@@ -628,10 +689,17 @@ static int step_inner(Saturn *s, int alternate)
         return c->stop == SATURN_RUNNING;
     }
     if (s->state.irq_hold) s->state.irq_hold--;
-    if (!s->bios && saturn_physical(pc) < 0x80000u && bup_hle(s, saturn_physical(pc))) return 1;
+    if (!s->bios && pc < 0x40000000u) {
+        const uint32_t physical = pc & 0x1fffffffu;
+        if (physical < 0x80000u && bup_hle(s, physical)) return 1;
+    }
     if (!fetch(s, pc, &op)) return 0;
+    unsigned cycles = 1;
+#ifdef SATURN_NATIVE_HEADER
+    if (!s->interp_only && native_sequential(s, op, pc + 4)) goto complete;
+#endif
     const SaturnInsn i = saturn_decode(op);
-    unsigned cycles = i.delay ? 2 : 1;
+    cycles = i.delay ? 2 : 1;
     switch (i.kind) {
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
     case SATURN_HALT: c->stop = SATURN_SLEEP; return 0;
@@ -662,17 +730,23 @@ static int step_inner(Saturn *s, int alternate)
         next = read_bus(s, c->vbr + (op & 255) * 4, 4);
         break;
     }
-    if (c->stop != SATURN_RUNNING) return 0;
     if (i.delay) {
+        if (c->stop != SATURN_RUNNING) return 0;
         uint16_t slot;
         if (!fetch(s, pc + 2, &slot)) return 0;
+#ifdef SATURN_NATIVE_HEADER
+        if (!s->interp_only && native_sequential(s, slot, next + 2)) goto complete;
+#endif
         if (saturn_decode(slot).kind != SATURN_SEQ) {
             c->stop = SATURN_SLOT_ILLEGAL;
             return 0;
         }
         sequential(s, slot, next + 2);
-        if (c->stop != SATURN_RUNNING) return 0;
     }
+#ifdef SATURN_NATIVE_HEADER
+complete:
+#endif
+    if (c->stop != SATURN_RUNNING) return 0;
     c->pc = next;
     c->fault_pc = 0;
     c->fault_opcode = 0;

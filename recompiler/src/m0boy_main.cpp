@@ -301,7 +301,7 @@ void usage() {
     std::cerr << "usage: m0boy ROM [target] [--out DIR] [--jobs N] [--no-deepeel] [--system S] [--run] [-- m0recomp options]\n"
                  "  target: pc (default: this machine), meta, pokitto, espboy, odroid, aka\n"
                  "  writes <ROM stem>.m0boy/<name>-<target>-release.tar.gz and -source.tar.gz\n"
-                 "  --run starts the GP32 emulator after building it\n";
+                 "  --run starts the GP32 or Saturn emulator after building it\n";
 }
 
 }  // namespace
@@ -331,16 +331,63 @@ int main(int argc, char** argv) {
     fs::path rom = fs::absolute(rom_arg);
     if (!fs::is_regular_file(rom)) die(rom.string() + ": no such file");
     if (jobs == 0) jobs = std::max(1u, std::thread::hardware_concurrency() > 1 ? std::thread::hardware_concurrency() - 1 : 1);
-    if (target.empty()) target = "pc";
-
     std::string system = detect_system(rom, forced);
-    if (run_after && system != "gp32") die("--run is currently available for GP32");
+    if (target.empty()) target = "pc";
+    if (run_after && system != "gp32" && system != "saturn")
+        die("--run is currently available for GP32 and Saturn");
     std::string name = rom.stem().string();
     fs::path out = out_arg.empty()
         ? (system == "gp32" ? fs::absolute("output") : rom.parent_path()) / (name + ".m0boy")
         : fs::absolute(out_arg);
     fs::create_directories(out);
     say(rom.filename().string() + ": " + system + " -> " + target);
+
+    if (system == "saturn") {
+        const fs::path project = out / "project";
+        std::vector<std::string> args = {rom.string(), "--system", system, "--target", target,
+                                         "-o", project.string()};
+        if (std::find(extra.begin(), extra.end(), "--coverage") == extra.end()) {
+            fs::path profile = rom.parent_path() / (name + ".sh2");
+            if (!fs::is_regular_file(profile)) profile = out / (name + ".sh2");
+            if (fs::is_regular_file(profile)) {
+                args.insert(args.end(), {"--coverage", profile.string()});
+            } else if (!no_deepeel) {
+                std::vector<std::string> coverage = {"saturn", "explore", rom.string(), "--jobs",
+                    std::to_string(jobs), "--max-total", "1000000", "--sh2-coverage", profile.string()};
+#ifdef M0BOY_HAVE_DEEPEEL
+                const int rc = run_fn(deepeel_main, "deepeel", coverage);
+#else
+                const auto deepeel = find_tool("deepeel", "DEEPEEL");
+                int rc = 0;
+                if (!deepeel.empty()) {
+                    coverage.insert(coverage.begin(), deepeel.string());
+                    rc = run(coverage);
+                }
+#endif
+                if (rc) die("deepeel failed (" + std::to_string(rc) + ")");
+                if (fs::is_regular_file(profile)) args.insert(args.end(), {"--coverage", profile.string()});
+            }
+        }
+        args.insert(args.end(), extra.begin(), extra.end());
+        if (int rc = m0recomp_call(args)) die("m0recomp failed (" + std::to_string(rc) + ")");
+        const fs::path build = project / "build";
+        std::vector<std::string> configure = {"cmake", "-G", "Ninja", "-S", project.string(),
+                                              "-B", build.string(), "-DCMAKE_BUILD_TYPE=Release"};
+        const bool pc = target == "pc";
+        if (pc) {
+            const char* source_dir = getenv("DEEPEEL_SOURCE_DIR");
+            configure.push_back(std::string("-DDEEPEEL_SOURCE_DIR=") +
+                                (source_dir ? source_dir : M0BOY_DEEPEEL_SOURCE_DIR));
+        }
+        must(configure, true);
+        must({"cmake", "--build", build.string(), "-j", std::to_string(jobs)}, true);
+        const fs::path runner = build / (pc ? "deepeel/deepeel" : "saturn_host");
+        if (run_after) {
+            if (pc) must({runner.string(), "saturn", "play", rom.string()}, true);
+            else must({runner.string(), rom.string()}, true);
+        } else say("Saturn emulator built at " + runner.string());
+        return 0;
+    }
 
     if (system == "gp32") {
         const fs::path project = out / "project";

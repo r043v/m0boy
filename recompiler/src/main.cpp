@@ -1,3 +1,7 @@
+extern "C" {
+#include "saturn.h"
+}
+#include <bitset>
 /**
  * @file main.cpp
  * @brief GameBoy Recompiler CLI entry point
@@ -173,7 +177,7 @@ void print_usage(const char* program) {
     std::cout << "  --trace               Trace execution analysis (very verbose)\n";
     std::cout << "  --limit <n>           Limit analysis to n instructions\n";
     std::cout << "  -j, --jobs <n>        Parallel workers for codegen and batch generation (0=auto)\n";
-    std::cout << "  --system auto|gameboy|sg1000|gg|sms|pico8|msx|nes|pce|vectrex|megadrive|snes|ngp|gp32|meta|pokitto  Source console (default auto; raw firmware needs explicit system)\n";
+    std::cout << "  --system auto|gameboy|sg1000|gg|sms|pico8|msx|nes|pce|vectrex|megadrive|snes|ngp|gp32|saturn|meta|pokitto  Source console (default auto; raw firmware needs explicit system)\n";
     std::cout << "  --cpu sm83|z80|6502|huc6280|6809|m68k|m0plus|arm920t  Check the CPU required by the source console\n";
     std::cout << "  --list-systems       List source consoles, CPUs and available pipelines\n";
     std::cout << "  --list-targets       List destination consoles and their hardware facts\n";
@@ -186,7 +190,7 @@ void print_usage(const char* program) {
     std::cout << "  --target pc           PC: the same firmware as a SDL2 window (SD card as a file image)\n";
     std::cout << "  --target odroid       ODROID-GO (ESP32, ILI9341 320x240, SD, 4 MiB PSRAM)\n";
     std::cout << "  --target aka          Gamebuino AKA (ESP32-S3, 320x240, SD, 8 MiB PSRAM)\n";
-    std::cout << "  --coverage <file>     gbl coverage profile for --target meta (repeatable)\n";
+    std::cout << "  --coverage <file>     coverage profile (repeatable); Saturn: deepeel --sh2-coverage\n";
     std::cout << "  --ram-code <file>     deepeel's executed-RAM-code variants (Game Boy WRAM/HRAM): compiled\n"
                  "                        and entered only while the RAM holds the recorded bytes\n";
     std::cout << "  --rtcode <file>       deepeel's runtime-code archive (rtcode v1: `pc bytes hits\n"
@@ -2515,6 +2519,101 @@ int m0recomp_main(int argc, char* argv[]) {
         if (source.id == m0boy::SystemId::ngp)
             std::cout << "\ncolour=" << (cartridge->colour ? "yes" : "no");
         std::cout << "\n";
+        return 0;
+    }
+    if (source.id == m0boy::SystemId::saturn) {
+        if (disasm_only || analyze_only || !coverage_map.empty()) {
+            std::cerr << "Error: Saturn project generation accepts SH-2 profiles through --coverage\n";
+            return 1;
+        }
+        if (!source.supports(*m0boy::parse_target(target))) {
+            std::cerr << "Error: Saturn supports --target pc and desktop\n";
+            return 1;
+        }
+        std::string error;
+        if (!source.inspect(rom_path, error)) {
+            std::cerr << "Error: " << error << "\n";
+            return 1;
+        }
+        const fs::path output = output_dir.empty()
+            ? fs::path("output") / (fs::path(rom_path).stem().string() + "_saturn") : fs::path(output_dir);
+        const fs::path project = resolve_meta_dir(argv[0], meta_dir).parent_path() / "saturn";
+        std::bitset<65536> native_ops;
+        for (const auto& profile : coverage_paths) {
+            std::ifstream input(profile);
+            std::string line;
+            std::getline(input, line);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line != "deepeel-saturn-sh2-v1") {
+                std::cerr << "Error: invalid Saturn coverage header in " << profile << "\n";
+                return 1;
+            }
+            unsigned line_number = 1;
+            while (std::getline(input, line)) {
+                ++line_number;
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.size() != 4 || line.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+                    std::cerr << "Error: invalid SH-2 word at " << profile << ':' << line_number << "\n";
+                    return 1;
+                }
+                const auto op = static_cast<uint16_t>(std::stoul(line, nullptr, 16));
+                if (saturn_decode(op).kind == SATURN_SEQ) native_ops.set(op);
+            }
+            if (!input.eof() || input.bad()) {
+                std::cerr << "Error: reading Saturn coverage " << profile << "\n";
+                return 1;
+            }
+        }
+        try {
+            for (const char* file : {"CMakeLists.txt", "runtime/CMakeLists.txt",
+                    "runtime/saturn.h", "runtime/saturn_bus.c", "runtime/sh2.c",
+                    "runtime/saturn_image.h", "runtime/saturn_image.c",
+                    "runtime/saturn_devices.h", "runtime/saturn_devices.c", "runtime/saturn_cd.c",
+                    "runtime/saturn_vdp.h", "runtime/saturn_vdp.c", "runtime/saturn_m68k.c",
+                    "host/saturn_host.c"}) {
+                const auto dest = output / file;
+                fs::create_directories(dest.parent_path());
+                fs::copy_file(project / file, dest, fs::copy_options::overwrite_existing);
+            }
+            for (const char* file : {"megadrive/runtime/md_full_cpu.c", "megadrive/runtime/md_full.h",
+                    "megadrive/runtime/md_dbg.h", "megadrive/runtime/md_m68k_ops.h",
+                    "megadrive/runtime/md_m68k_time.h", "megadrive/runtime/md_ym2612.h",
+                    "megadrive/runtime/md_trace.h",
+                    "sg1000/runtime/z80.h"}) {
+                const auto dest = output / "dependencies" / file;
+                fs::create_directories(dest.parent_path());
+                fs::copy_file(project.parent_path() / file, dest, fs::copy_options::overwrite_existing);
+            }
+            const auto pc_config = output / "saturn_pc.cmake";
+            if (*m0boy::parse_target(target) == m0boy::TargetId::pc) {
+                std::ofstream config(pc_config);
+                config << "set(SATURN_PC ON)\n";
+                config.close();
+                if (!config) {
+                    std::cerr << "Error: writing Saturn PC configuration " << pc_config << "\n";
+                    return 1;
+                }
+            } else {
+                fs::remove(pc_config);
+            }
+            const auto header = output / "runtime/saturn_native_ops.inc";
+            if (native_ops.any()) {
+                std::ofstream out(header);
+                for (unsigned op = 0; op < native_ops.size(); ++op)
+                    if (native_ops.test(op)) out << "SATURN_NATIVE_OP(0x" << std::hex << op << ")\n";
+                out.close();
+                if (!out) {
+                    std::cerr << "Error: writing Saturn native code " << header << "\n";
+                    return 1;
+                }
+            } else {
+                fs::remove(header);
+            }
+        } catch (const fs::filesystem_error& e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
+        std::cout << "Saturn project: " << output << " (" << native_ops.count() << " native SH-2 words)\n";
         return 0;
     }
     if (source.id == m0boy::SystemId::gp32) {
