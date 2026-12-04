@@ -163,8 +163,8 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
             s->state.snd.slot_pos[n] += inc;
             const uint32_t lea = (uint32_t)sl[6] << 8 | sl[7];
             if ((s->state.snd.slot_pos[n] >> 10) >= lea) {
-                if (sl[0] >> 5 & 3u) s->state.snd.slot_pos[n] = ((uint32_t)sl[4] << 8 | sl[5]) << 10;
-                else s->state.snd.slot_on &= ~(1u << n);
+                if (sl[1] >> 5 & 3u) s->state.snd.slot_pos[n] = ((uint32_t)sl[4] << 8 | sl[5]) << 10;
+                else { s->state.snd.slot_on &= ~(1u << n); if (dbg()) fprintf(stderr, "snd: f%llu slot %u stops: %02x%02x sa=%02x%02x lsa=%04x lea=%04x oct/fns=%02x%02x\n", (unsigned long long)s->state.frame, n, sl[0], sl[1], sl[2], sl[3], sl[4] << 8 | sl[5], lea, sl[0x10], sl[0x11]); }
             }
         }
         for (unsigned t = 0; t < 3; t++) {
