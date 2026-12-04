@@ -424,7 +424,8 @@ void saturn_cd_tick(Saturn *s)
     SaturnCd *cd = &s->state.cdb;
     if (!s->disc) return;
     cd->hirq |= HIRQ_SCDQ;
-    if (cd->xfer_kind != 1 && !cd->seek_cycles) stream_fill(s, 1);
+    if (getenv("DEEPEEL_SAT_CDTRACE")) fprintf(stderr, "cdt f%u buf=%u pend=%u fad=%x xfer=%u seek=%u\n", (unsigned)s->state.frame, (unsigned)cd->buf_count, (unsigned)cd->pend_count, (unsigned)cd->fad, (unsigned)cd->xfer_kind, cd->seek_cycles);
+    if (!cd->seek_cycles) stream_fill(s, 1);   // the drive keeps reading while the host transfers: sectors only append at the tail
     // Idle drive: the response registers carry the periodic status report (status code | 0x20) instead of the last response.
     if ((cd->commands || cd->quiet_ticks) && !cd->cmd_cycles && !cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2)
         respond_periodic_status(s);
