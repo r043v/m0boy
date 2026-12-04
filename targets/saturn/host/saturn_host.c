@@ -58,6 +58,9 @@ static int run_window(Saturn *s)
     uint32_t *px = malloc(SATURN_VDP_MAX_W * SATURN_VDP_MAX_H * sizeof *px);
     if (!tex || !px) { fprintf(stderr, "SDL window: %s\n", SDL_GetError()); return 2; }
     SDL_RenderSetLogicalSize(r, 4, 3);   // letterboxed 4:3
+    // SATURN_PADS=file.p1: replays a movie (tools/saturn_bkm.py output: 2 bytes per frame, little-endian libretro joypad bits) on pad 1
+    FILE *movie = getenv("SATURN_PADS") ? fopen(getenv("SATURN_PADS"), "rb") : NULL;
+    unsigned long shown = 0;
     int running = 1;
     while (running) {
         const uint64_t frame = s->state.frame;
@@ -73,6 +76,14 @@ static int run_window(Saturn *s)
             { SDL_SCANCODE_A, 8 }, { SDL_SCANCODE_S, 9 }, { SDL_SCANCODE_D, 10 }, { SDL_SCANCODE_Q, 11 }, { SDL_SCANCODE_W, 12 } };
         uint16_t pad = 0;
         for (unsigned i = 0; i < sizeof map / sizeof *map; i++) if (k[map[i].sc]) pad |= (uint16_t)(1u << map[i].bit);
+        if (movie) {
+            static const unsigned char lr_to_pad[14] = { 4, 8, 0xff, 7, 0, 1, 2, 3, 5, 9, 10, 6, 11, 12 };   // libretro bit -> pad bit
+            uint8_t b[2];
+            pad = 0;
+            if (fread(b, 1, 2, movie) == 2)
+                for (unsigned i = 0; i < 14; i++) if ((b[0] | b[1] << 8) & (1u << i) && lr_to_pad[i] != 0xff) pad |= (uint16_t)(1u << lr_to_pad[i]);
+            if (++shown % 600 == 0) fprintf(stderr, "movie frame %lu\n", shown);
+        }
         s->state.pad[0] = pad;
         unsigned w = 320, h = 224;
         saturn_render(s, px, &w, &h);
