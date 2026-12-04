@@ -180,5 +180,9 @@ int saturn_boot(Saturn *s, const SaturnImage *image)
     saturn_reset(s, image->entry, image->stack);
     if (s->bios && s->bios_size >= 8) return 1;   // a real BIOS boots from its own reset vector and loads the disc itself
     saturn_cd_boot_hle(s);
+    // The BIOS copies the first 256 bytes of the disc's system area (sector 0 user data: "SEGA SEGASATURN ", maker, product, area codes,
+    // IP size and entry) to $06000C00 before running the IP; Yabause's BIOS leaves the same bytes there.
+    if (image->disc && image->sector_size && image->disc_size >= (size_t)image->sector_header + 256)
+        saturn_load(s, 0x06000c00u, image->disc + image->sector_header, 256);
     return saturn_load(s, image->base, image->bytes, image->size);
 }
