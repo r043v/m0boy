@@ -27,6 +27,7 @@ static void hle_write32(void *context, uint32_t address, uint32_t value)
     for (unsigned i = 0; i < 4; i++) saturn_poke(context, address + i, (uint8_t)(value >> (24 - i * 8)));
 }
 
+static uint32_t getenv_pc_from(void) { return 0; }
 static unsigned g_watch_addr;
 static void watch_access(void *user, SaturnAccess access, uint32_t addr, uint8_t value)
 {
@@ -41,6 +42,11 @@ static void watch_access(void *user, SaturnAccess access, uint32_t addr, uint8_t
     if (access == SATURN_READ && getenv("SATURN_WATCH_ABUS")) {   // A-bus (cartridge / NetLink modem) reads: first 40
         const uint32_t p = saturn_physical(addr);
         if (p >= 0x02000000u && p < 0x05000000u && abus_seen++ < 40) printf("A-bus read %08x at pc=%08x\n", (unsigned)addr, (unsigned)s->state.cpu.pc);
+    }
+    if (getenv("SATURN_WATCH_UART")) {   // CS2 reads above the CD registers (the NetLink UART window): count and PCs
+        const uint32_t p = saturn_physical(addr);
+        static unsigned uart_n;
+        if (p - 0x05895000u < 0x100u && (uart_n++ & 0x3f) == 0) printf("uart #%u %s %08x=%02x pc=%08x\n", uart_n, access == SATURN_READ ? "R" : "W", (unsigned)p, value, (unsigned)s->state.cpu.pc);
     }
     if (access == SATURN_WRITE && g_watch_addr && saturn_physical(addr) - g_watch_addr < 2)
         printf("write %08x <- %02x at pc=%08x\n", (unsigned)addr, value, (unsigned)s->state.cpu.pc);
@@ -168,12 +174,15 @@ int main(int argc, char **argv)
 #else
     if (window) { fprintf(stderr, "saturn_host: built without SDL2\n"); return 2; }
 #endif
-    if (getenv("SATURN_WATCH_ADDR") || getenv("SATURN_WATCH_SND")) { g_watch_addr = getenv("SATURN_WATCH_ADDR") ? (unsigned)strtoul(getenv("SATURN_WATCH_ADDR"), NULL, 16) : 0; s->observe = watch_access; s->user = s; }
+    if (getenv("SATURN_WATCH_ADDR") || getenv("SATURN_WATCH_SND") || getenv("SATURN_WATCH_UART")) { g_watch_addr = getenv("SATURN_WATCH_ADDR") ? (unsigned)strtoul(getenv("SATURN_WATCH_ADDR"), NULL, 16) : 0; s->observe = watch_access; s->user = s; }
     if (getenv("SATURN_BOOT_SR")) s->state.cpu.sr = (uint32_t)strtoul(getenv("SATURN_BOOT_SR"), NULL, 16);
     if (getenv("SATURN_BOOT_IMS")) { const uint32_t v = (uint32_t)strtoul(getenv("SATURN_BOOT_IMS"), NULL, 16); for (int i = 0; i < 4; i++) saturn_poke(s, 0x25fe00a0u + i, v >> (24 - 8 * i)); }
     const int watch_sr = getenv("SATURN_WATCH_SR") != NULL;
     uint32_t last_sr = 0, shown = 0;
     const int pc_hist = getenv("SATURN_PC_HIST") != NULL, trace_ring = getenv("SATURN_TRACE_LAST") != NULL;
+    const uint32_t pc_break = getenv("SATURN_PC_BREAK") ? (uint32_t)strtoul(getenv("SATURN_PC_BREAK"), NULL, 16) : 0; unsigned pb_shown = 0;
+    const unsigned pc_from = getenv("SATURN_PC_FROM") ? (unsigned)strtoul(getenv("SATURN_PC_FROM"), NULL, 0) : 0;
+    const unsigned pc_pages = getenv("SATURN_PC_PAGES") ? (unsigned)strtoul(getenv("SATURN_PC_PAGES"), NULL, 0) : 0; uint32_t last_pg = 0; unsigned pages_shown = 0;
     uint32_t ring_pc[64] = {0}, ring_pr[64] = {0}, ring_i = 0;
     static uint32_t hist_pc[4096], hist_n[4096]; unsigned nh = 0;
     while (done < steps) {
@@ -182,6 +191,12 @@ int main(int argc, char **argv)
             last_sr = s->state.cpu.sr; shown++;
         }
         if (pc_hist && done + 3000000u > steps && !(done % 97)) { const uint32_t k = s->state.cpu.pc; unsigned j = 0; while (j < nh && hist_pc[j] != k) j++; if (j == nh && nh < 4096) hist_pc[nh++] = k; if (j < nh) hist_n[j]++; }
+        if (pc_break && s->state.cpu.pc == pc_break && pb_shown++ < 6) {   // SATURN_PC_BREAK=hex: registers and stack at each hit
+            printf("hit step %u pc=%08x pr=%08x", done, (unsigned)s->state.cpu.pc, (unsigned)s->state.cpu.pr);
+            for (unsigned k = 0; k < 16; k++) printf(" r%u=%08x", k, (unsigned)s->state.cpu.r[k]);
+            printf("\n stack"); for (unsigned k = 0; k < 8; k++) { const uint32_t a = s->state.cpu.r[15] + 4 * k; printf(" %08x", (unsigned)((saturn_peek(s, a) << 24) | (saturn_peek(s, a + 1) << 16) | (saturn_peek(s, a + 2) << 8) | saturn_peek(s, a + 3))); } printf("\n");
+        }
+        if (pc_pages) { const uint32_t pg = s->state.cpu.pc >> 8; if (pg != last_pg) { last_pg = pg; if (done >= pc_from && (s->state.cpu.pc >= getenv_pc_from() && pages_shown++ < pc_pages)) printf("page step %u pc=%08x\n", done, (unsigned)s->state.cpu.pc); } }   // SATURN_PC_PAGES=N: first N page changes
         if (trace_ring) { ring_pc[ring_i & 63] = s->state.cpu.pc; ring_pr[ring_i & 63] = s->state.cpu.pr; ring_i++; }
         if (!saturn_step(s)) break;
         done++;

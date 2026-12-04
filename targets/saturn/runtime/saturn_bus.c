@@ -22,7 +22,9 @@ static size_t bus_offset(uint32_t addr)
     REGION(SATURN_BIOS_VECTOR_DEFAULTS, bios_default_vectors);
     REGION(SATURN_SMPC, smpc);
     REGION(0x00180000u, backup);
-    if (a - 0x05890000u < 0x8000u) return offsetof(SaturnState, cd) + (a & (sizeof(((SaturnState *)0)->cd) - 1));   // the block's registers repeat every $40 across $25890000-$25897FFF (a game echo-tests them at $25895001)
+    // The block's registers sit once at $25890000-$2589003F: elsewhere in CS2 nothing answers (the Yabause oracle reads $FF there
+    // and ignores writes), which is how the NetLink kernel finds no modem when it echo-tests the UART scratch register at $25895001.
+    if (a - 0x05890000u < sizeof(((SaturnState *)0)->cd)) return offsetof(SaturnState, cd) + (a - 0x05890000u);
     REGION(0x05a00000u, sound);
     REGION(0x05b00000u, scsp);
     REGION(SATURN_VDP1, vdp1);
@@ -96,7 +98,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
     const size_t offset = bus_offset(addr);
     // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
     // a game that reads 0 there believes a NetLink modem is plugged in and waits for it.
-    if (!offset) { const uint32_t a = saturn_physical(addr); return a - 0x02000000u < 0x03000000u ? 0xff : 0; }
+    if (!offset) { const uint32_t a = saturn_physical(addr); return a - 0x02000000u < 0x03000000u || a - 0x05800000u < 0x00100000u ? 0xff : 0; }
     return ((const uint8_t *)&s->state)[offset];
 }
 

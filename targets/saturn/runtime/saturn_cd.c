@@ -34,6 +34,7 @@
 #define ST_PLAY 0x03u
 #define ST_STANDBY 0x02u
 #define ST_NODISC 0x07u
+#define ST_SEEK 0x04u
 #define FAD_ORIGIN 150u
 #define SECTOR_USER 2048u
 
@@ -73,7 +74,7 @@ static void sync(Saturn *s)
 static void respond_status(Saturn *s)
 {
     const SaturnCd *cd = &s->state.cdb;
-    reg_set(s, REG_CR1, (uint16_t)(cd->status << 8));   // low byte: options and repeat count, both 0 here (the oracle reports 0 too)
+    reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4));   // low byte: options and repeat count, both 0 here (the oracle reports 0 too)
     reg_set(s, REG_CR2, 0x4101);
     reg_set(s, REG_CR3, (uint16_t)(0x0100 | (cd->fad >> 16 & 0xff)));
     reg_set(s, REG_CR4, (uint16_t)cd->fad);
@@ -98,12 +99,13 @@ static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
 // A play runs at the drive's pace (about 2 sectors per video frame (two ticks per frame) at double speed, the rate seen on the Yabause oracle);
 // a file read stays instantaneous.  `paced` limits the sectors moved by this call to that rate.
 #define SECTORS_PER_TICK 1u
+#define SEEK_CYCLES 40000u   // what the Yabause oracle shows between Play and the first sector (about 20 polls of Get Sector Number)
 static void stream_fill(Saturn *s, int paced)
 {
     SaturnCd *cd = &s->state.cdb;
     if (!cd->pend_count) return;
     const uint32_t before = cd->pend_fad;
-    unsigned room = paced && !cd->pend_file ? SECTORS_PER_TICK : ~0u;
+    unsigned room = paced ? SECTORS_PER_TICK : ~0u;
     while (room-- && cd->pend_count && cd->pend_fad - FAD_ORIGIN < disc_sectors(s) && cd->buf_count < SATURN_CD_BUFFER) {
         cd->buf_fad[cd->buf_count++] = cd->pend_fad++;
         cd->pend_count--;
@@ -124,11 +126,12 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     cd->pend_fad = fad; cd->pend_count = count; cd->pend_file = (uint8_t)file;
     cd->fad = fad;
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
-    stream_fill(s, 1);   // a play delivers its first sector at once, the following ones at the drive's pace
+    cd->status = ST_PLAY; cd->seek_cycles = SEEK_CYCLES;   // a play and a file read both go through the seek, then deliver sector by sector at the drive's pace (the oracle's Read File gives 3, 1, 1 sectors per poll)   // the drive seeks before the first sector (the Yabause game polls ~20 times)
 }
 
 static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t cr4)
 {
+    s->state.cdb.options = 0;
     SaturnCd *cd = &s->state.cdb;
     const uint32_t first = (uint32_t)(cr1 & 0xff) << 16 | cr2, last = (uint32_t)(cr3 & 0xff) << 16 | cr4;
     // Start: bit 23 flags a frame address, otherwise a track (track 1, the one data track, starts at FAD 150).
@@ -230,7 +233,7 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         break;
     case 0x72: {                                                            // Get File System Scope
         const unsigned n = iso_entries(s, 0, NULL, &found);
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, (uint16_t)(n > 2 ? n - 2 : 0));
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, (uint16_t)(n > 2 ? n - 2 : 0));
         reg_set(s, REG_CR3, 0x0100); reg_set(s, REG_CR4, 2);
         cd->hirq |= HIRQ_EFLS;
         break;
@@ -251,7 +254,7 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         }
         cd->xfer_kind = 2; cd->xfer_pos = 0; cd->xfer_count = 1;
         cd->hirq |= HIRQ_DRDY;
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, (uint16_t)(put / 2));
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, (uint16_t)(put / 2));
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         break;
     }
@@ -261,6 +264,7 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         uint32_t count = found ? (e.size + SECTOR_USER - 1) / SECTOR_USER : 0;
         uint32_t fad = e.lba + FAD_ORIGIN + (offset < count ? offset : count);
         count = offset < count ? count - offset : 0;
+        cd->options = 8;
         stream_begin(s, fad, count, 1);
         respond_status(s);
         break;
@@ -287,16 +291,16 @@ static void command(Saturn *s)
     switch (cr1 >> 8) {
     case 0x00: respond_status(s); break;                                    // Get Status
     case 0x01:                                                              // Get Hardware Info
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0x0201);   // hardware flags, then the hardware version
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, 0x0201);   // hardware flags, then the hardware version
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0x0400);
         break;
     case 0x02: toc(s); cd->hirq |= HIRQ_DRDY;                               // Get TOC
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0xcc);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, 0xcc);
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         break;
     case 0x03: {                                                            // Get Session Info
         const uint32_t out = disc_sectors(s) + FAD_ORIGIN;
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, 0);
         // session 0: the session count and the lead-out; session 1: the first track and the start of the session as an LBA
         // (0: the BIOS adds the 150-frame lead-in itself, a FAD here would put every read 150 frames too far); beyond: none
         const unsigned session = cr1 & 0xff;
@@ -316,7 +320,7 @@ static void command(Saturn *s)
             const uint32_t words = cd->xfer_kind ? cd->xfer_pos / 2 : 0;
             cd->xfer_kind = 0; cd->xfer_delete = 0;
             cd->hirq |= HIRQ_EHST;
-            reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (words ? words >> 16 & 0xff : 0xff)));
+            reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4 | (words ? words >> 16 & 0xff : 0xff)));
             reg_set(s, REG_CR2, words ? (uint16_t)words : 0xffff); reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         }
         break;
@@ -331,22 +335,22 @@ static void command(Saturn *s)
         const unsigned i = cr2 & 0xff;
         if (i >= cd->buf_count) { cd->unhandled++; cd->last_unhandled = 0x54; reg_set(s, REG_CR1, (uint16_t)(0x80u << 8 | (cr1 & 0xff))); break; }   // rejected
         const uint32_t fad = cd->buf_fad[i];
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (fad >> 16 & 0xff))); reg_set(s, REG_CR2, (uint16_t)fad);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4 | (fad >> 16 & 0xff))); reg_set(s, REG_CR2, (uint16_t)fad);
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         cd->hirq |= HIRQ_ESEL;
         break;
     }
     case 0x67:                                                              // Get Copy Error: no copy ever fails
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0); reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, 0); reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         break;
     case 0x60: cd->hirq |= HIRQ_ESEL; respond_status(s); break;                                    // Set Sector Length: only 2048-byte user data is modelled
     case 0x48: cd->buf_count = 0; cd->hirq |= HIRQ_ESEL; respond_status(s); break;   // Reset Selector
     case 0x50:                                                              // Get Buffer Size
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, (uint16_t)(SATURN_CD_BUFFER - cd->buf_count));   // free blocks
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, (uint16_t)(SATURN_CD_BUFFER - cd->buf_count));   // free blocks
         reg_set(s, REG_CR3, 0x1800); reg_set(s, REG_CR4, SATURN_CD_BUFFER);   // 24 selectors, total blocks
         break;
     case 0x51:                                                              // Get Sector Number
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0); reg_set(s, REG_CR3, 0);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, 0); reg_set(s, REG_CR3, 0);
         reg_set(s, REG_CR4, cd->buf_count);
         break;
     case 0x52: {                                                            // Calculate Actual Size: 2048-byte sectors, counted in words
@@ -356,7 +360,7 @@ static void command(Saturn *s)
         cd->hirq |= HIRQ_ESEL; respond_status(s); break;
     }
     case 0x53:                                                              // Get Actual Size
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (cd->calc_words >> 16 & 0xff))); reg_set(s, REG_CR2, (uint16_t)cd->calc_words);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4 | (cd->calc_words >> 16 & 0xff))); reg_set(s, REG_CR2, (uint16_t)cd->calc_words);
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         cd->hirq |= HIRQ_ESEL;
         break;
@@ -378,7 +382,7 @@ static void command(Saturn *s)
     case 0xe0:                                                              // Authenticate Device: the disc is taken as an authentic Saturn disc
         cd->hirq |= HIRQ_EFLS; respond_status(s); break;
     case 0xe1:                                                              // Get Device Authentication Status: 4 = Saturn disc authenticated
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, s->disc ? 4 : 0);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, s->disc ? 4 : 0);
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         break;
     default:
@@ -394,6 +398,10 @@ static void command(Saturn *s)
 void saturn_cd_advance(Saturn *s, unsigned cycles)
 {
     SaturnCd *cd = &s->state.cdb;
+    if (cd->seek_cycles) {
+        cd->seek_cycles = cycles < cd->seek_cycles ? cd->seek_cycles - cycles : 0;
+        if (!cd->seek_cycles) { stream_fill(s, 1); sync(s); }   // the first sector lands when the seek ends
+    }
     if (!cd->cmd_cycles) return;
     if (cycles < cd->cmd_cycles) {
         cd->cmd_cycles -= cycles;
@@ -401,6 +409,15 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
     }
     cd->cmd_cycles = 0;
     command(s);
+    {   // the command ring the DSY block "cdlog" exports (same entries as the oracle patch: tools/yabause_dsy.patch)
+        const unsigned op = cd->cmd_words[0] >> 8;
+        if (op != 0x00 && op != 0x50 && op != 0x51) {
+            memmove(cd->log[0], cd->log[1], sizeof cd->log - sizeof cd->log[0]);
+            for (unsigned i = 0; i < 4; i++) { cd->log[31][i] = cd->cmd_words[i]; cd->log[31][4 + i] = reg_get(s, REG_CR1 + 4 * i); }
+            cd->log_total++;
+        }
+    }
+    if (getenv("SATURN_CD_LOG")) fprintf(stderr, "  -> %04x %04x %04x %04x hirq=%04x\n", reg_get(s, REG_CR1), reg_get(s, REG_CR2), reg_get(s, REG_CR3), reg_get(s, REG_CR4), (unsigned)cd->hirq);
 }
 
 // The drive reports a subcode-Q update about every 1/75 s while the disc turns: the host raises it at each video edge.
@@ -409,7 +426,7 @@ void saturn_cd_tick(Saturn *s)
     SaturnCd *cd = &s->state.cdb;
     if (!s->disc) return;
     cd->hirq |= HIRQ_SCDQ;
-    if (cd->xfer_kind != 1) stream_fill(s, 1);
+    if (cd->xfer_kind != 1 && !cd->seek_cycles) stream_fill(s, 1);
     // Idle drive: the response registers carry the periodic status report (status code | 0x20) instead of the last response.
     if ((cd->commands || cd->quiet_ticks) && !cd->cmd_cycles && !cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2)
         respond_periodic_status(s);
@@ -495,4 +512,17 @@ uint32_t saturn_cd_signature(const SaturnCd *cd)
     for (unsigned i = 0; i < cd->buf_count; i++) h = (h ^ cd->buf_fad[i]) * 2654435761u;
     h = (h ^ cd->xfer_kind ^ (uint32_t)cd->xfer_first << 8 ^ (uint32_t)cd->xfer_count << 16) * 2654435761u;
     return (h ^ cd->xfer_pos) * 2654435761u;
+}
+
+// The DSY block "cdlog" (528 bytes): {u32 total, 3 zero words}, then the 32 entries as little-endian words.
+void saturn_cd_export_log(const Saturn *s, uint8_t out[528])
+{
+    const SaturnCd *cd = &s->state.cdb;
+    memset(out, 0, 16);
+    for (unsigned k = 0; k < 4; k++) out[k] = (uint8_t)(cd->log_total >> (8 * k));
+    // header bytes 4..15: HIRQ, HIRQ mask, CR1..CR4 as they are now (the same layout as the oracle's export)
+    const uint16_t now[6] = { cd->hirq, reg_get(s, REG_MASK), reg_get(s, REG_CR1), reg_get(s, REG_CR2), reg_get(s, REG_CR3), reg_get(s, REG_CR4) };
+    for (unsigned k = 0; k < 6; k++) { out[4 + k * 2] = (uint8_t)now[k]; out[5 + k * 2] = (uint8_t)(now[k] >> 8); }
+    for (unsigned e = 0; e < 32; e++)
+        for (unsigned w = 0; w < 8; w++) { out[16 + e * 16 + w * 2] = (uint8_t)cd->log[e][w]; out[17 + e * 16 + w * 2] = (uint8_t)(cd->log[e][w] >> 8); }
 }

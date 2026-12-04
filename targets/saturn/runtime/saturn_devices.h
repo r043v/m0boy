@@ -10,6 +10,7 @@ void saturn_cd_reset(Saturn *s);
 void saturn_cd_boot_hle(Saturn *s);
 void saturn_cd_advance(Saturn *s, unsigned cycles);
 void saturn_cd_tick(Saturn *s);
+void saturn_cd_export_log(const Saturn *s, uint8_t out[528]);   /* DSY block "cdlog" */
 void saturn_cd_write(Saturn *s, uint32_t address, unsigned width, uint32_t value);
 int saturn_cd_is_data_port(uint32_t address);
 // Next byte of the CD data transfer; *disc_offset is its user-data offset on the disc, or UINT32_MAX when it does not come from the disc.

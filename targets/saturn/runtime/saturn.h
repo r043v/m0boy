@@ -72,6 +72,10 @@ typedef struct {
     uint8_t irq_line;                       /* the CD block interrupt output (HIRQ & HIRQMASK != 0) at the last evaluation */
     uint16_t cmd_words[4];                 /* latched command at the CR4 write */
     unsigned cmd_cycles;                   /* remaining master cycles before the response */
+    unsigned char options;                 /* status low byte high nibble: 8 after Read File, 0 after Play (the oracle keeps it between commands) */
+    unsigned seek_cycles;                  /* remaining master cycles before a play delivers its first sector */
+    uint32_t log_total;                    /* deepeel DSY "cdlog": executed commands (polls $00/$50/$51 left out) */
+    uint16_t log[32][8];                   /* the last 32: CR1..CR4 in, CR1..CR4 out, oldest first */
     uint8_t cmd_partial;                    /* the host has started writing a command (CR1-CR3) and not yet triggered it with CR4 */
     uint8_t quiet_ticks;                    /* ticks since the last command: the periodic report replaces the response only after a while */
 } SaturnCd;
