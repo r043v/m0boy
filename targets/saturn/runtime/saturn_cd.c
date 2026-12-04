@@ -235,7 +235,7 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         break;
     case 0x72: {                                                            // Get File System Scope
         const unsigned n = iso_entries(s, 0, NULL, &found);
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, (uint16_t)(n > 2 ? n - 2 : 0));
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, (uint16_t)(n > 2 ? n - 2 : 0));
         reg_set(s, REG_CR3, 0x0100); reg_set(s, REG_CR4, 2);
         cd->hirq |= HIRQ_EFLS;
         break;
@@ -256,7 +256,7 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         }
         cd->xfer_kind = 2; cd->xfer_pos = 0; cd->xfer_count = 1;
         cd->hirq |= HIRQ_DRDY;
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, (uint16_t)(put / 2));
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, (uint16_t)(put / 2));
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         break;
     }
@@ -322,7 +322,7 @@ static void command(Saturn *s)
             const uint32_t words = cd->xfer_kind ? cd->xfer_pos / 2 : 0;
             cd->xfer_kind = 0; cd->xfer_delete = 0;
             cd->hirq |= HIRQ_EHST;
-            reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4 | (words ? words >> 16 & 0xff : 0xff)));
+            reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (words ? words >> 16 & 0xff : 0xff)));
             reg_set(s, REG_CR2, words ? (uint16_t)words : 0xffff); reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         }
         break;
@@ -393,7 +393,6 @@ static void command(Saturn *s)
         respond_status(s);
         break;
     }
-    if (cd->xfer_kind != 1 && cd->pend_file) stream_fill(s, 0);   // sectors freed by a delete let the pending stream move on
     sync(s);
 }
 
@@ -415,7 +414,7 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
         const unsigned op = cd->cmd_words[0] >> 8;
         if (op != 0x00 && op != 0x50 && op != 0x51) {
             memmove(cd->log[0], cd->log[1], sizeof cd->log - sizeof cd->log[0]);
-            for (unsigned i = 0; i < 4; i++) { cd->log[31][i] = cd->cmd_words[i]; cd->log[31][4 + i] = reg_get(s, REG_CR1 + 4 * i); }
+            for (unsigned i = 0; i < 4; i++) { cd->log[255][i] = cd->cmd_words[i]; cd->log[255][4 + i] = reg_get(s, REG_CR1 + 4 * i); }
             cd->log_total++;
         }
     }
@@ -516,8 +515,8 @@ uint32_t saturn_cd_signature(const SaturnCd *cd)
     return (h ^ cd->xfer_pos) * 2654435761u;
 }
 
-// The DSY block "cdlog" (528 bytes): {u32 total, 3 zero words}, then the 32 entries as little-endian words.
-void saturn_cd_export_log(const Saturn *s, uint8_t out[528])
+// The DSY block "cdlog" (4112 bytes): {u32 total, 3 zero words}, then the 256 entries as little-endian words.
+void saturn_cd_export_log(const Saturn *s, uint8_t out[4112])
 {
     const SaturnCd *cd = &s->state.cdb;
     memset(out, 0, 16);
@@ -525,6 +524,6 @@ void saturn_cd_export_log(const Saturn *s, uint8_t out[528])
     // header bytes 4..15: HIRQ, HIRQ mask, CR1..CR4 as they are now (the same layout as the oracle's export)
     const uint16_t now[6] = { cd->hirq, reg_get(s, REG_MASK), reg_get(s, REG_CR1), reg_get(s, REG_CR2), reg_get(s, REG_CR3), reg_get(s, REG_CR4) };
     for (unsigned k = 0; k < 6; k++) { out[4 + k * 2] = (uint8_t)now[k]; out[5 + k * 2] = (uint8_t)(now[k] >> 8); }
-    for (unsigned e = 0; e < 32; e++)
+    for (unsigned e = 0; e < 256; e++)
         for (unsigned w = 0; w < 8; w++) { out[16 + e * 16 + w * 2] = (uint8_t)cd->log[e][w]; out[17 + e * 16 + w * 2] = (uint8_t)(cd->log[e][w] >> 8); }
 }
