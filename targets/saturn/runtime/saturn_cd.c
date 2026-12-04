@@ -107,7 +107,9 @@ static void stream_fill(Saturn *s, int paced)
     SaturnCd *cd = &s->state.cdb;
     if (!cd->pend_count) return;
     const uint32_t before = cd->pend_fad;
-    unsigned room = paced ? SECTORS_PER_TICK : ~0u;
+    static unsigned per_tick;   // DEEPEEL_SAT_SECTORS=N: diagnostic override of the paced sectors per tick
+    if (!per_tick) { const char *e = getenv("DEEPEEL_SAT_SECTORS"); per_tick = e && atoi(e) > 0 ? (unsigned)atoi(e) : SECTORS_PER_TICK; }
+    unsigned room = paced ? per_tick : ~0u;
     while (room-- && cd->pend_count && cd->pend_fad - FAD_ORIGIN < disc_sectors(s) && cd->buf_count < SATURN_CD_BUFFER) {
         cd->buf_fad[cd->buf_count++] = cd->pend_fad++;
         cd->pend_count--;
