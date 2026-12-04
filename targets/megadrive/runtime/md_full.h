@@ -97,7 +97,21 @@ typedef struct MdFull {
      * called at the end of every active line, before the ARGB row write */
     void (*line_hook)(void *user, const struct MdFull *m, unsigned line);
     void *hook_user;
+#ifdef MD_EXT_BUS
+    /* Sound-CPU use (Saturn SCSP, any 68000 whose bus is not a Mega Drive's): when ext_rd is set every access of the CPU goes through
+     * ext_rd/ext_wr (24-bit address, size 1/2/4 -> 1/2/4 bytes of the access), ext_level gives the interrupt level (0-7, autovector) and
+     * ext_ack is told when one is taken.  md_full_ext_reset / md_full_ext_run (md_full_cpu.c) drive it. */
+    uint32_t (*ext_rd)(void *user, uint32_t addr, unsigned size);
+    void (*ext_wr)(void *user, uint32_t addr, unsigned size, uint32_t value);
+    unsigned (*ext_level)(void *user);
+    void (*ext_ack)(void *user, unsigned level);
+    void *ext_user;
+#endif
 } MdFull;
+#ifdef MD_EXT_BUS
+void md_full_ext_reset(MdFull *m);               /* SSP and PC from the vectors at 0 and 4, supervisor, mask 7 */
+void md_full_ext_run(MdFull *m, uint32_t cycles); /* runs about `cycles` 68000 cycles (a STOP idles the rest) */
+#endif
 
 #ifdef MD_ROM_EXTERNAL   /* PC build whose ROM is loaded at run time (md_rom_ext.c) */
 extern const uint8_t *md_rom;

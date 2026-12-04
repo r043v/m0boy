@@ -622,3 +622,32 @@ uint32_t md_full_hash(const MdFull *m) {
     for (unsigned i = 0; i < 4; ++i) h = (h ^ ((m->pc >> (i * 8)) & 255u)) * 16777619u;
     return h;
 }
+
+#ifdef MD_EXT_BUS
+void md_full_ext_reset(MdFull *m) {
+    m->fault = 0; m->stopped = 0;
+    m->sr = 0x2700; m->usp = 0;
+    m->a[7] = md_rd32(m, 0); m->pc = md_rd32(m, 4);
+}
+/* The interrupt is taken between instructions at the level the bus reports; time is counted in m->cycles. */
+void md_full_ext_run(MdFull *m, uint32_t cycles) {
+    const uint32_t end = m->cycles + cycles;
+    while ((int32_t)(end - m->cycles) > 0 && !m->fault) {
+        const unsigned level = m->ext_level ? m->ext_level(m->ext_user) : 0;
+        if (level && level > ((m->sr >> 8) & 7u)) {
+            md_spend(m, 44);
+            const uint16_t old = m->sr;
+            md_set_sr(m, (uint16_t)(((old | MD_S) & ~0x8000u & 0xf8ffu) | (level << 8)));
+            md_push32(m, m->pc);
+            md_push16(m, old);
+            m->pc = md_rd32(m, (24u + level) * 4u);
+            m->stopped = 0;
+            if (m->ext_ack) m->ext_ack(m->ext_user, level);
+            continue;
+        }
+        if (m->stopped) { m->frame_cycles += end - m->cycles; m->cycles = end; break; }
+        m->slice_limit = m->frame_cycles + (end - m->cycles);
+        md_full_step_interp(m);
+    }
+}
+#endif

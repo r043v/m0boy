@@ -114,6 +114,16 @@ typedef struct {
     uint16_t pad[2];   /* host controller state, port 1 and 2: bit0 Up 1 Down 2 Left 3 Right 4 A 5 B 6 C 7 Start 8 X 9 Y 10 Z 11 L 12 R (1 = pressed) */
     uint8_t backup[0x10000], onchip[0x200];
     uint8_t bios_default_vectors[SATURN_BIOS_VECTOR_BYTES];
+    struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) driven by the megadrive core; see saturn_m68k.c */
+        uint32_t d[8], a[8], pc, usp;
+        uint16_t sr;
+        uint8_t on, stopped;       /* on: SNDON given and the CPU runs; stopped: after STOP, waits for an interrupt */
+        uint32_t budget;           /* 68000 cycles owed (fixed point, 1/1000) */
+        uint32_t sample_acc;       /* 68000 cycles toward the next 44.1 kHz SCSP sample (256) */
+        uint32_t timer_div[3];     /* samples toward the next count of timer A, B, C */
+        uint32_t slot_pos[32];     /* SCSP slot read position, 1/1024 sample (the CA monitor register); no audio is produced */
+        uint32_t slot_on;          /* bit n: slot n is playing (key on) */
+    } snd;
     uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
 } SaturnState;
 

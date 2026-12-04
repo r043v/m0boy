@@ -361,10 +361,13 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         s->state.smpc[SMPC_SF] = 0;
         if (s->state.smpc[SMPC_OREG31] == SMPC_INTBACK) raise_irq(s, 7);
     }
-    // The sound CPU (MC68EC000 + SCSP) is not emulated.  The BIOS sound driver takes commands through the byte at
-    // sound RAM +$700 and the 68K clears it once consumed; that acknowledgement is modelled here (HLE of the driver).
-    if (s->state.sound[0x700] == 0x08) sound_driver_load_directory(s, s->state.sound[0x702]);
-    if (s->state.sound[0x700]) s->state.sound[0x700] = 0;
+    // The sound CPU: with the 68000 running (SNDON) it executes the driver; without it, the driver's command byte at sound RAM
+    // +$700 is acknowledged here (HLE of the BIOS driver).
+    if (s->state.snd.on) { if (saturn_snd_tick(s, cycles)) raise_irq(s, 6); }
+    else {
+        if (s->state.sound[0x700] == 0x08) sound_driver_load_directory(s, s->state.sound[0x702]);
+        if (s->state.sound[0x700]) s->state.sound[0x700] = 0;
+    }
     const uint32_t old = s->state.video_phase;
     uint32_t now = old + cycles;
     // HBlank-in: the end of each visible line (224 per frame; the 224th coincides with VBlank-in) raises SCU source 2
@@ -468,6 +471,7 @@ static void smpc_command(Saturn *s, uint8_t command)
         if (ireg0 & 1u) smpc_status(s, (ireg1 & 8u) != 0);   // status acquisition, the peripheral data follows on CONTINUE
         else if (ireg1 & 8u) smpc_peripherals(s);
     }
+    if (command == 0x06u || command == 0x07u) saturn_snd_command(s, command == 0x06u);   // SNDON / SNDOFF
     if (command == 0x19u || command == 0x1au)
         s->state.smpc_reset_disabled = command == 0x1au;   // RESENAB / RESDISA
     if (command == 0x16u) {   // SETTIME: the RTC epoch is independent of host time.

@@ -37,6 +37,9 @@ static inline uint32_t md_sext(uint32_t v, unsigned size) {
 /* ---- Bus: work RAM and ROM directly, the rest through md_full_bus.c -- */
 static inline uint8_t md_rd8(MdFull *m, uint32_t a) {
     a &= 0xffffffu;
+#ifdef MD_EXT_BUS
+    if (m->ext_rd) return (uint8_t)m->ext_rd(m->ext_user, a, 1u);
+#endif
     MD_T_RD(m, a, 1u);
     if (m->sram_enable && a >= 0x200000u && a < 0x210000u) return m->sram[a & 0xffffu];
     if (a >= 0xff0000u) return m->ram[a & 0xffffu];
@@ -45,6 +48,9 @@ static inline uint8_t md_rd8(MdFull *m, uint32_t a) {
 }
 static inline uint16_t md_rd16(MdFull *m, uint32_t a) {
     a &= 0xffffffu;
+#ifdef MD_EXT_BUS
+    if (m->ext_rd) return (uint16_t)m->ext_rd(m->ext_user, a, 2u);
+#endif
     MD_T_RD(m, a, 2u);
     if (!(a & 1u)) {
         if (m->sram_enable && a >= 0x200000u && a < 0x20ffffu)
@@ -60,12 +66,18 @@ static inline uint32_t md_rd32(MdFull *m, uint32_t a) {
 }
 static inline void md_wr8(MdFull *m, uint32_t a, uint8_t v) {
     a &= 0xffffffu;
+#ifdef MD_EXT_BUS
+    if (m->ext_wr) { m->ext_wr(m->ext_user, a, 1u, v); return; }
+#endif
     MD_T_WR(m, a, 1u, v);
     if (a >= 0xff0000u) m->ram[a & 0xffffu] = v;
     else md_full_write8(m, a, v);
 }
 static inline void md_wr16(MdFull *m, uint32_t a, uint16_t v) {
     a &= 0xffffffu;
+#ifdef MD_EXT_BUS
+    if (m->ext_wr) { m->ext_wr(m->ext_user, a, 2u, v); return; }
+#endif
     MD_T_WR(m, a, 2u, v);
     if (a >= 0xff0000u && !(a & 1u)) { m->ram[a & 0xffffu] = (uint8_t)(v >> 8); m->ram[(a + 1u) & 0xffffu] = (uint8_t)v; }
     else md_full_write16(m, a, v);

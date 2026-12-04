@@ -22,4 +22,8 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source);
 void saturn_wdt_write(Saturn *s, uint32_t value);
 void saturn_irq_ack(Saturn *s, unsigned source);
 
+/* Sound CPU (saturn_m68k.c): SNDON/SNDOFF; the tick returns 1 when the SCSP raises its SCU interrupt (source 6). */
+void saturn_snd_command(Saturn *s, int on);
+int saturn_snd_tick(Saturn *s, unsigned cycles);
+
 #endif
