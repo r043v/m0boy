@@ -57,11 +57,15 @@ void saturn_ici(Saturn *s, int to_slave)
     if (s->state.slave_on && s->state.slave_wait) slave_hle_start(s);
 }
 
+// The drawing itself is instantaneous here; its end is signalled this long after PTMR starts it (about 0.3 ms of VDP1 time), so a
+// game that clears its completion flag right after starting the drawing does not lose the interrupt.
+#define SPRITE_DRAW_CYCLES 8000u
+
 static void raise_irq(Saturn *s, unsigned source)
 {
     s->state.irq_pending |= 1u << source;
     // SCU IST bit 16 is external interrupt 0 (the CD block); the other internal sources above 12 are not SCU bits.
-    poke32(s, SCU_IST, peek32(s, SCU_IST) | (source == SATURN_IRQ_EXT0 ? 1u << 16 : 1u << source));
+    poke32(s, SCU_IST, peek32(s, SCU_IST) | (source == SATURN_IRQ_EXT0 ? 1u << 16 : source == SATURN_IRQ_SPRITE ? 1u << 13 : 1u << source));
 }
 
 void saturn_raise_ext0(Saturn *s)
@@ -73,6 +77,7 @@ void saturn_irq_ack(Saturn *s, unsigned source)
 {
     s->state.irq_pending &= ~(1u << source);
     if (source == SATURN_IRQ_EXT0) { poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << 16)); return; }
+    if (source == SATURN_IRQ_SPRITE) { poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << 13)); return; }
     if (source >= SATURN_IRQ_WDT) return;   // on-chip source: SCU_IST does not carry it
     poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << source));
 }
@@ -80,6 +85,7 @@ void saturn_irq_ack(Saturn *s, unsigned source)
 // SH7604 INTC: the watchdog level is IPRA bits 7-4 ($FFFFFEE2), its vector VCRWDT bits 14-8 ($FFFFFEE4).
 unsigned saturn_irq_level(const Saturn *s, unsigned source)
 {
+    if (source == SATURN_IRQ_SPRITE) return 2;   // SCU draw end
     if (source >= SATURN_IRQ_FRT_ICI) return s->state.onchip[0x60] & 15;   // IPRB high byte: FRT 11-8
     if (source == SATURN_IRQ_WDT) return (s->state.onchip[0xe3] >> 4) & 15;   // IPRA low byte: WDT 7-4
     if (source > SATURN_IRQ_WDT) return s->state.onchip[0xe2] & 15;   // IPRA high byte: DMAC 11-8
@@ -90,6 +96,7 @@ unsigned saturn_irq_level(const Saturn *s, unsigned source)
 unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 {
     if (source == SATURN_IRQ_EXT0) return 0x50u;
+    if (source == SATURN_IRQ_SPRITE) return 0x4du;
     if (source == SATURN_IRQ_FRT_ICI) return s->state.onchip[0x66] & 0x7f;   // VCRC: FICV
     if (source == SATURN_IRQ_FRT_OCI) return s->state.onchip[0x67] & 0x7f;   // VCRC: FOCV
     if (source == SATURN_IRQ_FRT_OVI) return s->state.onchip[0x68] & 0x7f;   // VCRD: FOVV
@@ -106,11 +113,13 @@ int saturn_irq_ready(const Saturn *s)
     uint32_t pending = s->state.irq_pending & (~ims | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
     if (ims & 0x8000u) pending &= ~(1u << SATURN_IRQ_EXT0);   // IMS bit 15 masks the A-bus (external) interrupts
     else pending |= s->state.irq_pending & (1u << SATURN_IRQ_EXT0);
+    if (ims & 0x2000u) pending &= ~(1u << SATURN_IRQ_SPRITE);   // IMS bit 13 masks the sprite draw end
+    else pending |= s->state.irq_pending & (1u << SATURN_IRQ_SPRITE);
     const uint8_t frt = s->state.onchip[0x10] & s->state.onchip[0x11];   // TIER & FTCSR: the compare / overflow requests stay while the flag is set
     if (frt & 0x0c) pending |= 1u << SATURN_IRQ_FRT_OCI;
     if (frt & 0x02) pending |= 1u << SATURN_IRQ_FRT_OVI;
     const unsigned mask = (s->state.cpu.sr >> 4) & 15;
-    for (unsigned i = 0; i <= SATURN_IRQ_EXT0; i++)
+    for (unsigned i = 0; i <= SATURN_IRQ_SPRITE; i++)
         if ((pending & (1u << i)) && saturn_irq_level(s, i) > mask) return (int)i;
     return -1;
 }
@@ -315,6 +324,23 @@ static void smpc_rtc_second(Saturn *s)
     date[3] = to_bcd(day);
 }
 
+// Sound driver command $08 (the game's bank loader: byte +$702 = bank number).  Port of the driver routine at $190C: the
+// 256-byte entry table at +$500 (32 entries of 8 bytes: {type/index/address, size|loaded flag}) is cleared and refilled from
+// the directory the game uploaded at +$A000 (the driver stops at +$B000).  Bank 0 is the directory head; bank n skips n
+// sentinel entries (first byte bit 7).  The driver's own work state (+$7000, SCSP registers) is not modelled.
+static void sound_driver_load_directory(Saturn *s, unsigned bank)
+{
+    uint8_t *ram = s->state.sound;
+    memset(ram + 0x500, 0, 0x100);
+    unsigned from = 0xa000;
+    for (unsigned left = bank & 0xff; left; ) {
+        if (ram[from] & 0x80) { from += 1; left--; continue; }
+        from += 8;
+        if (from >= 0xb000) return;   // the driver flags error 1 and leaves the table empty
+    }
+    for (unsigned i = 0; i < 0x100; i++) ram[0x500 + i] = ram[(from + i) & 0x7ffff];
+}
+
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
     frt_tick(s, cycles);
@@ -326,6 +352,10 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         smpc_rtc_second(s);
         s->state.smpc_rtc_next += RTC_SECOND_CYCLES;
     }
+    if (s->state.sprite_end_at && s->state.cycles >= s->state.sprite_end_at) {   // VDP1 finished: SCU 'sprite draw end'
+        s->state.sprite_end_at = 0;
+        raise_irq(s, SATURN_IRQ_SPRITE);
+    }
     if (s->state.smpc_done && s->state.cycles >= s->state.smpc_done) {
         s->state.smpc_done = 0;
         s->state.smpc[SMPC_SF] = 0;
@@ -333,6 +363,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     // The sound CPU (MC68EC000 + SCSP) is not emulated.  The BIOS sound driver takes commands through the byte at
     // sound RAM +$700 and the 68K clears it once consumed; that acknowledgement is modelled here (HLE of the driver).
+    if (s->state.sound[0x700] == 0x08) sound_driver_load_directory(s, s->state.sound[0x702]);
     if (s->state.sound[0x700]) s->state.sound[0x700] = 0;
     const uint32_t old = s->state.video_phase;
     uint32_t now = old + cycles;
@@ -379,6 +410,12 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) & ~8u);
         raise_irq(s, 1);
         trigger(s, 1);
+        {   // VDP1 frame buffer change: automatic every frame (FCM=0, FCT=0 / 3-cycle) or on a manual request (FCM=1, FCT=1); PTMR=2 draws then
+            uint8_t *fbcr = &s->state.vdp1_regs[3];
+            const int change = !(*fbcr & 2u) || (*fbcr & 1u);
+            if (change && (s->state.vdp1_regs[5] & 3u) == 2u) s->state.sprite_end_at = s->state.cycles + SPRITE_DRAW_CYCLES;
+            if ((*fbcr & 3u) == 3u) *fbcr &= ~1u;   // the manual change request is consumed
+        }
         saturn_cd_tick(s);
     }
     s->state.video_phase = now;
@@ -474,7 +511,12 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
     if (addr - SATURN_CD_REGS < 0x8000) { saturn_cd_write(s, address, width, value); return; }
     if (addr - 0x05d00000u < 0x20) {   // VDP1 registers: PTMR (+$04) starts the drawing; the drawing is instantaneous here, so EDSR (+$10) reports
         const uint32_t reg = addr - 0x05d00000u;   // the current frame end (CEF, bit 1) and the before-frame end (BEF, bit 0)
-        if (reg == 0x04 || reg == 0x05) { const uint32_t v = width == 2 ? (value & 0xffffu) : reg == 0x05 ? (value & 0xffu) : (value << 8); if (v & 3u) s->state.vdp1_regs[0x11] |= 3u; }
+        if (reg < 0x10) for (unsigned i = 0; i < width && reg + i < 0x10; i++) s->state.vdp1_regs[reg + i] = (uint8_t)(value >> (8 * (width - 1 - i)));   // TVMR, FBCR, PTMR ... as written
+        if (reg == 0x04 || reg == 0x05) {   // PTMR: 1 starts the drawing now, 2 arms it for the next frame buffer change (see the VBlank-out below)
+            const uint32_t v = width == 2 ? (value & 0xffffu) : reg == 0x05 ? (value & 0xffu) : (value << 8);
+            if (v & 3u) s->state.vdp1_regs[0x11] |= 3u;
+            if (v & 1u) s->state.sprite_end_at = s->state.cycles + SPRITE_DRAW_CYCLES;
+        }
         return;
     }
     if (addr - SATURN_SMPC < 0x80) {

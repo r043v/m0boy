@@ -57,6 +57,14 @@ static void bios_stand_in(Saturn *s)
 {
     static const uint8_t stub[4] = { 0x00, 0x0b, 0x00, 0x09 };   // rts ; nop
     for (unsigned i = 0; i < sizeof stub; i++) saturn_poke(s, SATURN_BIOS_STUB + i, stub[i]);
+    // The BIOS sound driver leaves pointers to its memory manager at +$400 (the game's own driver image, uploaded to sound RAM
+    // later, overwrites them with the same layout).  Words big endian, as Yabause and the real driver image hold them.
+    static const struct { uint16_t at; uint32_t v; } bios_sound[] = {
+        { 0x400, 0x00000440 }, { 0x404, 0x00000700 }, { 0x408, 0x00000500 }, { 0x40c, 0x00000600 }, { 0x414, 0x04800000 },
+        { 0x440, 0x00001000 }, { 0x444, 0x00006000 }, { 0x448, 0x0000a000 }, { 0x44c, 0x00001000 }, { 0x450, 0x00007000 }, { 0x454, 0x00003000 },
+    };
+    for (unsigned i = 0; i < sizeof bios_sound / sizeof *bios_sound; i++)
+        for (unsigned k = 0; k < 4; k++) s->state.sound[bios_sound[i].at + k] = (uint8_t)(bios_sound[i].v >> (24 - 8 * k));
 }
 
 void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)

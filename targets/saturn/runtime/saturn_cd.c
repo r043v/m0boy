@@ -291,12 +291,12 @@ static void command(Saturn *s)
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0x0400);
         break;
     case 0x02: toc(s); cd->hirq |= HIRQ_DRDY;                               // Get TOC
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, 0xcc);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0xcc);   // no option flags here: the game reads CR1:CR2 as a 24-bit word count
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         break;
     case 0x03: {                                                            // Get Session Info
         const uint32_t out = disc_sectors(s) + FAD_ORIGIN;
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, 0);
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0);
         // session 0: the session count and the lead-out; session 1: the first track and the start of the session as an LBA
         // (0: the BIOS adds the 150-frame lead-in itself, a FAD here would put every read 150 frames too far); beyond: none
         const unsigned session = cr1 & 0xff;
