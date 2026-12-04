@@ -1,5 +1,7 @@
 #include "saturn_devices.h"
 
+#include <stdint.h>
+#include <stddef.h>
 #include <string.h>
 
 uint32_t saturn_physical(uint32_t addr)
@@ -99,6 +101,11 @@ int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size)
 
 uint8_t saturn_peek(const Saturn *s, uint32_t addr)
 {
+    {   // fast path: work RAM (HWRAM / LWRAM, cached or not) is by far the most frequent target
+        const uint32_t a = addr < 0x40000000u ? addr & 0x1fffffffu : addr;
+        if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE) return s->state.wram[SATURN_WRAM_SIZE + (a - SATURN_WRAM_H)];
+        if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) return s->state.wram[a - SATURN_WRAM_L];
+    }
     if (s->bios) {
         const uint32_t a = saturn_physical(addr);
         if (a < s->bios_size) return s->bios[a];
@@ -112,6 +119,18 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
 
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
 {
+    {
+        const uint32_t a = addr < 0x40000000u ? addr & 0x1fffffffu : addr;
+        size_t offset = SIZE_MAX;
+        if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE) offset = SATURN_WRAM_SIZE + (a - SATURN_WRAM_H);
+        else if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) offset = a - SATURN_WRAM_L;
+        if (offset != SIZE_MAX) {   // same bookkeeping as the general path
+            uint8_t *byte = s->state.wram + offset;
+            if (*byte != value) s->state.memory_hash ^= byte_hash(offsetof(SaturnState, wram) + offset, *byte) ^ byte_hash(offsetof(SaturnState, wram) + offset, value);
+            *byte = value;
+            return;
+        }
+    }
     if (s->bios && saturn_physical(addr) < s->bios_size) return;   // ROM
     const size_t offset = bus_offset(addr);
     if (!offset) return;

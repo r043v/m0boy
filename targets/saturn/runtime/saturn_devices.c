@@ -11,6 +11,12 @@
 #define SCU_IST (SATURN_SCU + 0xa4)
 #define VDP2_TVSTAT_LO (SATURN_VDP2_REGS + 5)
 
+// VDP2 register write that skips the bus when the byte already holds the value (the beam registers are refreshed every instruction).
+static void vdp2reg_set(Saturn *s, unsigned index, uint8_t value)
+{
+    if (s->state.vdp2_regs[index] != value) saturn_poke(s, SATURN_VDP2_REGS + index, value);
+}
+
 static uint32_t peek32(const Saturn *s, uint32_t addr)
 {
     uint32_t value = 0;
@@ -109,7 +115,8 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 int saturn_irq_ready(const Saturn *s)
 {
     if (s->state.irq_hold || (!s->state.irq_pending && !(s->state.onchip[0x10] & s->state.onchip[0x11] & 0x0e))) return -1;
-    const uint32_t ims = peek32(s, SCU_IMS);
+    const uint8_t *scu = s->state.scu + 0xa0;   // IMS, read straight from the register image (called for every instruction)
+    const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
     uint32_t pending = s->state.irq_pending & (~ims | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
     if (ims & 0x8000u) pending &= ~(1u << SATURN_IRQ_EXT0);   // IMS bit 15 masks the A-bus (external) interrupts
     else pending |= s->state.irq_pending & (1u << SATURN_IRQ_EXT0);
@@ -380,7 +387,8 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     // line start when T1MD (+$98) bit 0 enables it, and, with bit 8 set, only on the line where timer 0 matched.
     // The in-line position T1S (+$94) is not modelled: the interrupt is raised at the line start.
     {
-        const uint32_t t0c = peek32(s, SATURN_SCU + 0x90) & 0x3ff, t1md = peek32(s, SATURN_SCU + 0x98);
+        const uint8_t *scu = s->state.scu;
+        const uint32_t t0c = ((uint32_t)scu[0x92] << 8 | scu[0x93]) & 0x3ff, t1md = (uint32_t)scu[0x98] << 24 | (uint32_t)scu[0x99] << 16 | (uint32_t)scu[0x9a] << 8 | scu[0x9b];
         for (uint32_t k = old / LINE_CYCLES + 1; k * LINE_CYCLES <= now; k++) {
             const uint32_t line = k % 263u;
             const int t0 = line == t0c;
@@ -390,16 +398,16 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     {
         const uint32_t vcnt = (now >= FRAME_CYCLES ? now - FRAME_CYCLES : now) / LINE_CYCLES;
-        saturn_poke(s, SATURN_VDP2_REGS + 0x0a, (uint8_t)(vcnt >> 8));
-        saturn_poke(s, SATURN_VDP2_REGS + 0x0b, (uint8_t)vcnt);
+        vdp2reg_set(s, 0x0a, (uint8_t)(vcnt >> 8));
+        vdp2reg_set(s, 0x0b, (uint8_t)vcnt);
     }
     {   // HCNT (+$08): dot position in the line (427 dots per 1716 cycles, 320-dot mode); TVSTAT bit 2 = HBLANK, set
         // once the 320 visible dots of the line have been drawn.
         const uint32_t pos = (now >= FRAME_CYCLES ? now - FRAME_CYCLES : now) % LINE_CYCLES, dot = pos * 427u / LINE_CYCLES;
-        saturn_poke(s, SATURN_VDP2_REGS + 0x08, (uint8_t)(dot >> 8));
-        saturn_poke(s, SATURN_VDP2_REGS + 0x09, (uint8_t)dot);
-        const uint8_t tv = saturn_peek(s, VDP2_TVSTAT_LO);
-        saturn_poke(s, VDP2_TVSTAT_LO, dot >= 320u ? tv | 4u : tv & ~4u);
+        vdp2reg_set(s, 0x08, (uint8_t)(dot >> 8));
+        vdp2reg_set(s, 0x09, (uint8_t)dot);
+        const uint8_t tv = s->state.vdp2_regs[5];
+        vdp2reg_set(s, 5, dot >= 320u ? tv | 4u : tv & ~4u);
     }
     if (old < ACTIVE_CYCLES && now >= ACTIVE_CYCLES) {
         saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) | 8);
