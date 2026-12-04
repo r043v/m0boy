@@ -100,17 +100,14 @@ static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
 // and moves in when the host frees sectors.  The end of the stream raises PEND (and EFLS for a file read).
 // A play runs at the drive's pace (150 sectors/s at double speed = 2.5 per video frame, the rate seen on the Yabause oracle; two ticks per frame);
 // a file read stays instantaneous.  `paced` limits the sectors moved by this call to that rate.
-#define SECTORS_PER_TICK_Q 5u   // quarter-sectors per tick: two ticks per frame = 2.5 sectors/frame = 150 sectors/s (2x drive)
+#define SECTOR_CYCLES 180523u   // one video frame (263 x 1716) / 2.5 = 150 sectors/s
 #define SEEK_CYCLES 40000u   // what the Yabause oracle shows between Play and the first sector (about 20 polls of Get Sector Number)
 static void stream_fill(Saturn *s, int paced)
 {
     SaturnCd *cd = &s->state.cdb;
     if (!cd->pend_count) return;
     const uint32_t before = cd->pend_fad;
-    static unsigned quarters;   // DEEPEEL_SAT_QUARTERS=N: diagnostic override of the quarter-sectors per tick (default 5)
-    if (!quarters) { const char *e = getenv("DEEPEEL_SAT_QUARTERS"); quarters = e && atoi(e) > 0 ? (unsigned)atoi(e) : SECTORS_PER_TICK_Q; }
-    unsigned room = ~0u;
-    if (paced) { cd->pace_acc += quarters; room = cd->pace_acc / 4; cd->pace_acc %= 4; }
+    unsigned room = paced ? 1u : ~0u;
     while (room-- && cd->pend_count && cd->pend_fad - FAD_ORIGIN < disc_sectors(s) && cd->buf_count < SATURN_CD_BUFFER) {
         cd->buf_fad[cd->buf_count++] = cd->pend_fad++;
         cd->pend_count--;
@@ -400,6 +397,10 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
         cd->seek_cycles = cycles < cd->seek_cycles ? cd->seek_cycles - cycles : 0;
         if (!cd->seek_cycles) { stream_fill(s, 1); sync(s); }   // the first sector lands when the seek ends
     }
+    if (cd->pend_count && !cd->seek_cycles) {   // the drive delivers one sector every 1/150 s of emulated time
+        cd->pace_acc += cycles;
+        while (cd->pace_acc >= SECTOR_CYCLES) { cd->pace_acc -= SECTOR_CYCLES; stream_fill(s, 1); sync(s); }
+    }
     if (!cd->cmd_cycles) return;
     if (cycles < cd->cmd_cycles) {
         cd->cmd_cycles -= cycles;
@@ -425,7 +426,6 @@ void saturn_cd_tick(Saturn *s)
     if (!s->disc) return;
     cd->hirq |= HIRQ_SCDQ;
     if (getenv("DEEPEEL_SAT_CDTRACE")) fprintf(stderr, "cdt f%u buf=%u pend=%u fad=%x xfer=%u seek=%u\n", (unsigned)s->state.frame, (unsigned)cd->buf_count, (unsigned)cd->pend_count, (unsigned)cd->fad, (unsigned)cd->xfer_kind, cd->seek_cycles);
-    if (!cd->seek_cycles) stream_fill(s, 1);   // the drive keeps reading while the host transfers: sectors only append at the tail
     // Idle drive: the response registers carry the periodic status report (status code | 0x20) instead of the last response.
     if ((cd->commands || cd->quiet_ticks) && !cd->cmd_cycles && !cd->cmd_partial && cd->quiet_ticks < 255 && ++cd->quiet_ticks >= 2)
         respond_periodic_status(s);
