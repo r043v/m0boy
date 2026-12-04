@@ -220,6 +220,9 @@ int main(int argc, char **argv)
     if (getenv("SATURN_VDP2_REGS")) {   // every VDP2 register, 16 per line
         for (unsigned r = 0; r < 0x120; r += 2) { if (!(r & 0x1e)) printf("\nvdp2 %03x:", r); printf(" %02x%02x", s->state.vdp2_regs[r], s->state.vdp2_regs[r + 1]); }
         printf("\n");
+        { const unsigned bk = (((s->state.vdp2_regs[0xad] & 7) << 16) | (s->state.vdp2_regs[0xae] << 8 | s->state.vdp2_regs[0xaf])) * 2;
+          printf("back screen word at %05x: %02x%02x; CRAM[0..3] %02x%02x %02x%02x %02x%02x %02x%02x\n", bk, s->state.vdp2[bk & 0x7ffff], s->state.vdp2[(bk + 1) & 0x7ffff],
+                 s->state.cram[0], s->state.cram[1], s->state.cram[2], s->state.cram[3], s->state.cram[4], s->state.cram[5], s->state.cram[6], s->state.cram[7]); }
     }
     if (ppm) {   // the current frame as drawn by the on-demand VDP renderer
         uint32_t *px = malloc(SATURN_VDP_MAX_W * SATURN_VDP_MAX_H * sizeof *px);
