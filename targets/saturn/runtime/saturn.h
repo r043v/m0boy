@@ -124,8 +124,8 @@ typedef struct {
         uint32_t slot_pos[32];     /* SCSP slot read position, 1/1024 sample (the CA monitor register); no audio is produced */
         uint32_t slot_on;          /* bit n: slot n is playing (key on) */
     } snd;
-    uint32_t irqlog_total;     /* interrupts taken since the start, every CPU (deepeel DSY "irqlog") */
-    uint8_t irqlog[256][16];   /* ring: clock u32, interrupted pc u32, vector u16, source u8, cpu u8 (0 master, 2 sound 68000), level u8 */
+    uint32_t irqlog_total[2];     /* interrupts taken since the start, every CPU (deepeel DSY "irqlog" = master, "irqlog68" = sound 68000) */
+    uint8_t irqlog[2][256][16];   /* ring: clock u32, interrupted pc u32, vector u16, source u8, cpu u8 (0 master, 2 sound 68000), level u8 */
     uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
 } SaturnState;
 
