@@ -217,6 +217,10 @@ int main(int argc, char **argv)
         FILE *o = fopen(dump, "wb");
         if (o) { for (uint32_t a = 0; a < 0x100000; a++) fputc(saturn_peek(s, 0x06000000u + a), o); fclose(o); }
     }
+    if (getenv("SATURN_VDP2_REGS")) {   // every VDP2 register, 16 per line
+        for (unsigned r = 0; r < 0x120; r += 2) { if (!(r & 0x1e)) printf("\nvdp2 %03x:", r); printf(" %02x%02x", s->state.vdp2_regs[r], s->state.vdp2_regs[r + 1]); }
+        printf("\n");
+    }
     if (ppm) {   // the current frame as drawn by the on-demand VDP renderer
         uint32_t *px = malloc(SATURN_VDP_MAX_W * SATURN_VDP_MAX_H * sizeof *px);
         unsigned w, h;
