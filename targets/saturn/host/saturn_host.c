@@ -224,6 +224,7 @@ int main(int argc, char **argv)
           printf("back screen word at %05x: %02x%02x; CRAM[0..3] %02x%02x %02x%02x %02x%02x %02x%02x\n", bk, s->state.vdp2[bk & 0x7ffff], s->state.vdp2[(bk + 1) & 0x7ffff],
                  s->state.cram[0], s->state.cram[1], s->state.cram[2], s->state.cram[3], s->state.cram[4], s->state.cram[5], s->state.cram[6], s->state.cram[7]); }
     }
+    if (getenv("SATURN_CRAM")) for (unsigned i = 0; i < 1024; i++) { const unsigned w = s->state.cram[i * 2] << 8 | s->state.cram[i * 2 + 1]; if (w) printf("cram %03x: %04x\n", i, w); }
     if (ppm) {   // the current frame as drawn by the on-demand VDP renderer
         uint32_t *px = malloc(SATURN_VDP_MAX_W * SATURN_VDP_MAX_H * sizeof *px);
         unsigned w, h;
