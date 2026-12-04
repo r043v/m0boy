@@ -101,6 +101,12 @@ static unsigned bus_level(void *user)
     return level;
 }
 
+static void bus_ack(void *user, unsigned level)
+{
+    Saturn *s = user;
+    saturn_irqlog_add(s, 2, level, 24u + level, level, bus_read(s, core->a[7] + 2u, 4u));   // the stacked pc is the interrupted instruction
+}
+
 static void load_core(Saturn *s)
 {
     if (!core) core = calloc(1, sizeof *core);
@@ -108,7 +114,7 @@ static void load_core(Saturn *s)
     memcpy(core->a, s->state.snd.a, sizeof core->a);
     core->pc = s->state.snd.pc; core->usp = s->state.snd.usp; core->sr = s->state.snd.sr;
     core->stopped = s->state.snd.stopped; core->fault = 0;
-    core->ext_rd = bus_read; core->ext_wr = bus_write; core->ext_level = bus_level; core->ext_ack = NULL; core->ext_user = s;
+    core->ext_rd = bus_read; core->ext_wr = bus_write; core->ext_level = bus_level; core->ext_ack = bus_ack; core->ext_user = s;
 }
 
 static void store_core(Saturn *s)

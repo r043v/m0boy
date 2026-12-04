@@ -26,4 +26,8 @@ void saturn_irq_ack(Saturn *s, unsigned source);
 void saturn_snd_command(Saturn *s, int on);
 int saturn_snd_tick(Saturn *s, unsigned cycles);
 
+/* Interrupt journal (all CPUs): append an entry; export 4112 bytes in the DSY log convention (16-byte header with the total, then the ring oldest first). */
+void saturn_irqlog_add(Saturn *s, unsigned cpu, unsigned source, unsigned vector, unsigned level, uint32_t pc);
+void saturn_irqlog_export(const Saturn *s, uint8_t *out);
+
 #endif

@@ -544,3 +544,21 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         poke32(s, addr, value & ~1u);
     }
 }
+
+void saturn_irqlog_add(Saturn *s, unsigned cpu, unsigned source, unsigned vector, unsigned level, uint32_t pc)
+{
+    uint8_t *e = s->state.irqlog[s->state.irqlog_total++ & 255u];
+    const uint32_t clock = (uint32_t)s->state.cycles;
+    memset(e, 0, 16);
+    for (unsigned i = 0; i < 4; i++) { e[i] = (uint8_t)(clock >> (8 * i)); e[4 + i] = (uint8_t)(pc >> (8 * i)); }
+    e[8] = (uint8_t)vector; e[9] = (uint8_t)(vector >> 8); e[10] = (uint8_t)source; e[11] = (uint8_t)cpu; e[12] = (uint8_t)level;
+}
+
+void saturn_irqlog_export(const Saturn *s, uint8_t *out)
+{
+    const uint32_t total = s->state.irqlog_total, n = total < 256u ? total : 256u;
+    memset(out, 0, 4112);
+    for (unsigned i = 0; i < 4; i++) out[i] = (uint8_t)(total >> (8 * i));
+    // oldest first, newest last, right-aligned in the ring like the CD log
+    for (uint32_t k = 0; k < n; k++) memcpy(out + 16 + (256u - n + k) * 16, s->state.irqlog[(total - n + k) & 255u], 16);
+}
