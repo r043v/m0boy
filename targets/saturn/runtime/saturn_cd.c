@@ -64,6 +64,8 @@ static int disc_byte(const Saturn *s, uint32_t offset)
 
 static void sync(Saturn *s)
 {
+    // CSCT mirrors the buffer (Yabause derives it on each HIRQ read): up while a sector is stored, down once all are freed.
+    if (s->state.cdb.buf_count) s->state.cdb.hirq |= HIRQ_CSCT; else s->state.cdb.hirq &= (uint16_t)~HIRQ_CSCT;
     reg_set(s, REG_HIRQ, s->state.cdb.hirq);
     // The interrupt output follows HIRQ & HIRQMASK; the SCU latches it on the rising edge (external interrupt 0).
     const uint8_t line = (s->state.cdb.hirq & reg_get(s, REG_MASK)) != 0;
