@@ -133,10 +133,10 @@ int main(int argc, char **argv)
     }
     // the mapped disc stays open for the whole run: the CD block reads its sectors from it
     uint32_t done = 0;
-    // Formatted by default when a BIOS image is mapped (the game then calls the BIOS backup services, which only that image provides);
-    // SATURN_BACKUP_FORMAT=0 keeps it blank.  Without a BIOS image it stays blank unless SATURN_BACKUP_FORMAT asks for it (the HLE has no backup services).
+    // Formatted by default (the BIOS formats an empty backup RAM at power-on; the HLE answers the game's BUP calls on it);
+    // SATURN_BACKUP_FORMAT=0 keeps it blank.
     const char *bfmt = getenv("SATURN_BACKUP_FORMAT");
-    if (bfmt ? bfmt[0] != '0' : getenv("SATURN_BIOS_ROM") != NULL) {   // what the real BIOS leaves in the internal backup RAM
+    if (!bfmt || bfmt[0] != '0') {   // what the real BIOS leaves in the internal backup RAM
     // The BIOS formats an empty internal backup RAM at power-on: the even bytes read $FF, the data sits on the odd bytes
     // and the first 64 bytes spell "BackUpRam Format" four times (matches an empty Yabause save file).  A game that
     // finds it unformatted takes its first-run path.

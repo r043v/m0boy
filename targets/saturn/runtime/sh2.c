@@ -525,6 +525,17 @@ static int bup_hle_storage(Saturn *s, unsigned function)
         return 1;
     }
 
+    // Empty-filesystem services: a formatted memory holds no file, so the file-addressed calls answer "not found"
+    // (BUP_NOT_FOUND = 5), BUP_Dir lists nothing and BUP_SelPart always selects the single partition.
+    if (function == 1) { c->r[0] = 0; return 1; }   // BUP_SelPart
+    if (function == 5 || function == 6 || function == 8) {   // BUP_Read, BUP_Delete, BUP_Verify
+        for (unsigned i = 0; i < BUP_BLOCK_SIZE; i++)
+            if (read_bus(s, BUP_RAM + i * 2 + 1, 1) != bup_header_byte(i)) { c->r[0] = 2; return 1; }
+        c->r[0] = 5;
+        return 1;
+    }
+    if (function == 7) { c->r[0] = 0; return 1; }   // BUP_Dir: number of files found
+
     if (function != 3) return 0;  // BUP_Stat
     for (unsigned i = 0; i < BUP_BLOCK_SIZE; i++) {
         if (read_bus(s, BUP_RAM + i * 2 + 1, 1) != bup_header_byte(i)) {
