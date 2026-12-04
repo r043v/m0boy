@@ -390,15 +390,27 @@ static void command(Saturn *s)
     sync(s);
 }
 
+unsigned saturn_cd_deadline(const Saturn *s)
+{
+    const SaturnCd *cd = &s->state.cdb;
+    unsigned d = UINT32_MAX;
+    if (cd->seek_cycles) d = cd->seek_cycles;
+    else if (cd->pend_count) d = cd->pace_acc < SECTOR_CYCLES ? SECTOR_CYCLES - cd->pace_acc : 1;
+    if (cd->cmd_cycles && cd->cmd_cycles < d) d = cd->cmd_cycles;
+    return d ? d : 1;
+}
+
 void saturn_cd_advance(Saturn *s, unsigned cycles)
 {
     SaturnCd *cd = &s->state.cdb;
+    unsigned credit = cycles;
     if (cd->seek_cycles) {
+        credit = s->last_cycles && s->last_cycles < cycles ? s->last_cycles : cycles;   // a seek ending inside a batch: only the closing instruction ran streaming
         cd->seek_cycles = cycles < cd->seek_cycles ? cd->seek_cycles - cycles : 0;
         if (!cd->seek_cycles) { stream_fill(s, 1); sync(s); }   // the first sector lands when the seek ends
     }
     if (cd->pend_count && !cd->seek_cycles) {   // the drive delivers one sector every 1/150 s of emulated time
-        cd->pace_acc += cycles;
+        cd->pace_acc += credit;
         while (cd->pace_acc >= SECTOR_CYCLES) { cd->pace_acc -= SECTOR_CYCLES; stream_fill(s, 1); sync(s); }
     }
     if (!cd->cmd_cycles) return;

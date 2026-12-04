@@ -211,6 +211,11 @@ int main(int argc, char **argv)
     if (pc_hist) { printf("stack"); for (unsigned k = 0; k < 16; k++) { const uint32_t a = s->state.cpu.r[15] + 4 * k; printf(" %08x", (unsigned)((saturn_peek(s, a) << 24) | (saturn_peek(s, a + 1) << 16) | (saturn_peek(s, a + 2) << 8) | saturn_peek(s, a + 3))); } printf("\n"); }
     if (pc_hist && nh) { for (uint32_t a = 0x06054970u; a < 0x060549c0u; a += 2) printf("%s%04x", (a & 15) == 0 ? "\ncode " : " ", (unsigned)((saturn_peek(s, a) << 8) | saturn_peek(s, a + 1))); printf("\n"); }
     for (unsigned a = 0; pc_hist && a < nh && a < 12; a++) printf("hot pc %08x x%u\n", (unsigned)hist_pc[a], (unsigned)hist_n[a]);
+    saturn_flush(s);
+    printf("clock cycles=%" PRIu64 " frame=%" PRIu64 " hash=%016" PRIx64 " vphase=%u irqs=%u cd=%u slave_cycles=%" PRIu64 "\n", s->state.cycles, s->state.frame,
+           s->state.memory_hash, (unsigned)s->state.video_phase, (unsigned)s->state.irqlog_total[0], (unsigned)s->state.cdb.commands, s->state.slave_cycles);
+    if (getenv("SATURN_STATE_DUMP")) { FILE *o = fopen(getenv("SATURN_STATE_DUMP"), "wb"); if (o) { fwrite(&s->state, 1, sizeof s->state, o); fclose(o); } }
+    if (getenv("SATURN_BATCH_STATS")) fprintf(stderr, "batched steps=%" PRIu64 " flushes=%" PRIu64 "\n", s->batched_steps, s->flushes);
     const SaturnCpu *c = &s->state.cpu;
     printf("steps=%" PRIu32 " pc=%08" PRIx32 " r0=%08" PRIx32
            " stop=%s fault_pc=%08" PRIx32 " opcode=%04x\n",

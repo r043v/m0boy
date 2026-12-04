@@ -146,6 +146,11 @@ typedef struct {
     void (*observe_opcode)(void *user, uint16_t opcode);
     int interp_only;
     uint64_t native_steps;
+    // Deferred device time (play path: no observe/probe, slave off).  `owed` cycles have run on the master but the devices
+    // have not been ticked for them; the first device event is `deadline` cycles after the last flush, so a batch never
+    // straddles one.  Any access outside the work RAM synchronizes first, so the result equals a tick per instruction.
+    uint32_t owed, deadline, last_cycles;   /* last_cycles: cost of the instruction that closes a batch (0 = unknown) */
+    uint64_t batched_steps, flushes;
 } Saturn;
 
 typedef enum {
@@ -168,6 +173,7 @@ SaturnInsn saturn_decode(uint16_t op);
 enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19, SATURN_IRQ_SPRITE = 20 };   /* 20: SCU sprite draw end (IST bit 13, vector $4D, level 2) */   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
+void saturn_flush(Saturn *s);   /* tick the devices for the cycles still owed (call before reading device time or the state) */
 void saturn_ici(Saturn *s, int to_slave);   /* FRT input capture of the master (0, written at $01800000) / slave (1, written at $01000000) */
 int saturn_step_branch(Saturn *s, int alternate);
 const char *saturn_stop_name(SaturnStop stop);

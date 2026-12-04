@@ -177,6 +177,14 @@ static void mix_pcm(Saturn *s)
     s->audio(s->user, clip_pcm(left * (int)volume / 15), clip_pcm(right * (int)volume / 15));
 }
 
+unsigned saturn_snd_deadline(const Saturn *s)
+{
+    if (!s->state.snd.on) return UINT32_MAX;
+    if (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) return 1;   // the interrupt line is asserted: raised again after every instruction
+    const uint32_t budget = s->state.snd.budget;
+    return budget >= 64000u ? 1u : (64000u - budget + 393u) / 394u;
+}
+
 int saturn_snd_tick(Saturn *s, unsigned cycles)
 {
     { static long at = -2; static int done; if (at == -2) at = getenv("DEEPEEL_SAT_SNDDUMP") ? atol(getenv("DEEPEEL_SAT_SNDDUMP")) : -1;

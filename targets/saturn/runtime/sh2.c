@@ -105,6 +105,14 @@ static inline const uint8_t *work_ram(const Saturn *s, uint32_t addr)
     return NULL;
 }
 
+// An access outside the work RAM can observe or change device state: bring the devices up to date first and make the
+// instruction end with a tick of its own, exactly what a tick per instruction did.
+static inline void time_sync(Saturn *s)
+{
+    if (s->owed) { const unsigned c = s->owed; s->owed = 0; s->flushes++; saturn_devices_tick(s, c); }
+    s->deadline = 0;
+}
+
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
 {
     uint32_t value = 0;
@@ -121,6 +129,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
             return high << 16 | (uint32_t)ram[2] << 8 | ram[3];
         }
     }
+    time_sync(s);
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
         uint32_t disc = UINT32_MAX;
@@ -206,6 +215,11 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         return;
     }
     if (s->probe) s->probe(s->user, 1, addr, width, value, s->state.cpu.pc, s->state.in_slave);
+    if (!s->observe && !s->probe && work_ram(s, addr)) {   // work RAM: no device can see the write
+        for (unsigned i = 0; i < width; i++) saturn_poke(s, addr + i, (uint8_t)(value >> ((width - i - 1) * 8)));
+        return;
+    }
+    time_sync(s);
     const uint32_t physical = saturn_physical(addr);
     uint32_t previous = 0;
     const uint8_t wdt_csr = s->state.onchip[0x80], wdt_cnt = s->state.onchip[0x81];   // restored after the keyed write
@@ -664,7 +678,9 @@ static int bup_hle(Saturn *s, uint32_t pc)
         if ((entry & 1) || entry >= 24 || !bup_hle_storage(s, entry / 2)) return 0;
     }
     s->state.cpu.pc = s->state.cpu.pr;
+    if (s->owed) saturn_flush(s);
     saturn_devices_tick(s, 1);
+    s->deadline = 0;
     return 1;
 }
 
@@ -675,8 +691,11 @@ static int step_inner(Saturn *s, int alternate)
     uint32_t next = pc + 2;
     uint16_t op;
     if (c->stop != SATURN_RUNNING) return 0;
-    const int irq = alternate ? -1 : saturn_irq_ready(s);
+    const int batch = !alternate && !s->state.in_slave && !s->state.slave_on && !s->observe && !s->probe;
+    if (!batch && s->owed) saturn_flush(s);
+    const int irq = alternate || s->state.irq_hold || (!s->state.irq_pending && !(s->state.onchip[0x10] & s->state.onchip[0x11] & 0x0e)) ? -1 : saturn_irq_ready(s);
     if (irq >= 0) {
+        if (s->owed) saturn_flush(s);   // the interrupt is logged and taken at the exact bus clock
         saturn_irq_ack(s, (unsigned)irq);
         if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = (uint32_t)irq; e[2] = saturn_irq_vector(s, (unsigned)irq); e[3] = pc; }
         else s->state.ev_lost++;
@@ -685,7 +704,7 @@ static int step_inner(Saturn *s, int alternate)
         push(s, pc);
         c->sr = (c->sr & ~0xf0u) | (saturn_irq_level(s, (unsigned)irq) << 4);
         c->pc = read_bus(s, c->vbr + saturn_irq_vector(s, (unsigned)irq) * 4, 4);
-        saturn_devices_tick(s, 5);
+        if (batch) { s->owed = 5; s->last_cycles = 5; saturn_flush(s); } else { saturn_devices_tick(s, 5); s->deadline = 0; }
         return c->stop == SATURN_RUNNING;
     }
     if (s->state.irq_hold) s->state.irq_hold--;
@@ -750,7 +769,14 @@ complete:
     c->pc = next;
     c->fault_pc = 0;
     c->fault_opcode = 0;
-    saturn_devices_tick(s, cycles);
+    if (batch) {
+        s->batched_steps++;
+        s->owed += cycles;
+        if (s->owed >= s->deadline) { s->last_cycles = cycles; saturn_flush(s); }
+    } else {
+        saturn_devices_tick(s, cycles);
+        s->deadline = 0;
+    }
     return 1;
 }
 

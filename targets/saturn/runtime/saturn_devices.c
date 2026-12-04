@@ -352,6 +352,53 @@ static void sound_driver_load_directory(Saturn *s, unsigned bank)
     for (unsigned i = 0; i < 0x100; i++) ram[0x500 + i] = ram[(from + i) & 0x7ffff];
 }
 
+// Cycles after which the next device event can fire if nothing but time passes (each source is a threshold on an
+// accumulator, so the sum of the cycles in between is what a per-instruction tick would have added up).
+static uint32_t cycles_to_event(const Saturn *s)
+{
+    const SaturnState *st = &s->state;
+    uint32_t d = LINE_CYCLES - st->video_phase % LINE_CYCLES;   // HBlank, VBlank, ACTIVE and FRAME edges sit on line edges
+    const uint8_t *oc = st->onchip;
+    const unsigned cks = oc[0x16] & 3;
+    if (cks != 3) {   // free-running timer: compare matches and overflow
+        const unsigned shift = 3 + 2 * cks;
+        const uint32_t old = (uint32_t)(oc[0x12] << 8 | oc[0x13]);
+        const uint32_t ocra = (uint32_t)((oc[0x38] << 8 | oc[0x39]) ^ 0xffffu), ocrb = (uint32_t)((oc[0x3a] << 8 | oc[0x3b]) ^ 0xffffu);
+        uint32_t da = (ocra - old) & 0xffffu, db = (ocrb - old) & 0xffffu, dov = 0x10000u - old;
+        if (!da) da = 0x10000u;
+        if (!db) db = 0x10000u;
+        uint32_t m = da < db ? da : db;
+        if (dov < m) m = dov;
+        const uint64_t c = ((uint64_t)m << shift) - st->frt_acc;
+        if (c < d) d = (uint32_t)(c ? c : 1);
+    }
+    if (oc[0x80] & 0x20) {   // watchdog interval timer
+        static const uint8_t shift[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
+        const unsigned k = shift[oc[0x80] & 7];
+        const uint64_t c = ((uint64_t)(0x100u - oc[0x81]) << k) - st->wdt_acc;
+        if (c < d) d = (uint32_t)(c ? c : 1);
+    }
+    uint32_t x = saturn_cd_deadline(s); if (x < d) d = x;
+    x = saturn_snd_deadline(s); if (x < d) d = x;
+    const uint64_t now = st->cycles;
+    const uint64_t at[3] = { st->smpc_rtc_next, st->sprite_end_at, st->smpc_done };
+    for (unsigned i = 0; i < 3; i++) {
+        if (!at[i] && i) continue;
+        const uint64_t c = at[i] > now ? at[i] - now : 1;
+        if (c < d) d = (uint32_t)c;
+    }
+    return d ? d : 1;
+}
+
+void saturn_flush(Saturn *s)
+{
+    const unsigned c = s->owed;
+    s->owed = 0;
+    if (c) { s->flushes++; saturn_devices_tick(s, c); }
+    s->last_cycles = 0;
+    s->deadline = cycles_to_event(s);
+}
+
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
     frt_tick(s, cycles);
