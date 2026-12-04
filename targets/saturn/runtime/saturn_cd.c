@@ -98,18 +98,19 @@ static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
 
 // A play or a file read feeds the buffer as it has room: what does not fit stays pending (the drive keeps playing)
 // and moves in when the host frees sectors.  The end of the stream raises PEND (and EFLS for a file read).
-// A play runs at the drive's pace (about 2 sectors per video frame (two ticks per frame) at double speed, the rate seen on the Yabause oracle);
+// A play runs at the drive's pace (150 sectors/s at double speed = 2.5 per video frame, the rate seen on the Yabause oracle; two ticks per frame);
 // a file read stays instantaneous.  `paced` limits the sectors moved by this call to that rate.
-#define SECTORS_PER_TICK 1u
+#define SECTORS_PER_TICK_Q 5u   // quarter-sectors per tick: two ticks per frame = 2.5 sectors/frame = 150 sectors/s (2x drive)
 #define SEEK_CYCLES 40000u   // what the Yabause oracle shows between Play and the first sector (about 20 polls of Get Sector Number)
 static void stream_fill(Saturn *s, int paced)
 {
     SaturnCd *cd = &s->state.cdb;
     if (!cd->pend_count) return;
     const uint32_t before = cd->pend_fad;
-    static unsigned per_tick;   // DEEPEEL_SAT_SECTORS=N: diagnostic override of the paced sectors per tick
-    if (!per_tick) { const char *e = getenv("DEEPEEL_SAT_SECTORS"); per_tick = e && atoi(e) > 0 ? (unsigned)atoi(e) : SECTORS_PER_TICK; }
-    unsigned room = paced ? per_tick : ~0u;
+    static unsigned quarters;   // DEEPEEL_SAT_QUARTERS=N: diagnostic override of the quarter-sectors per tick (default 5)
+    if (!quarters) { const char *e = getenv("DEEPEEL_SAT_QUARTERS"); quarters = e && atoi(e) > 0 ? (unsigned)atoi(e) : SECTORS_PER_TICK_Q; }
+    unsigned room = ~0u;
+    if (paced) { cd->pace_acc += quarters; room = cd->pace_acc / 4; cd->pace_acc %= 4; }
     while (room-- && cd->pend_count && cd->pend_fad - FAD_ORIGIN < disc_sectors(s) && cd->buf_count < SATURN_CD_BUFFER) {
         cd->buf_fad[cd->buf_count++] = cd->pend_fad++;
         cd->pend_count--;

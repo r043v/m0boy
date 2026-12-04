@@ -73,6 +73,7 @@ typedef struct {
     uint16_t cmd_words[4];                 /* latched command at the CR4 write */
     unsigned cmd_cycles;                   /* remaining master cycles before the response */
     unsigned char options;                 /* status low byte high nibble: 8 after Read File, 0 after Play (the oracle keeps it between commands) */
+    unsigned pace_acc;                     /* quarter-sectors owed to the paced stream (5 per tick = 150 sectors/s at 2x) */
     unsigned seek_cycles;                  /* remaining master cycles before a play delivers its first sector */
     uint32_t log_total;                    /* deepeel DSY "cdlog": executed commands (polls $00/$50/$51 left out) */
     uint16_t log[256][8];                   /* the last 256: CR1..CR4 in, CR1..CR4 out, oldest first */
