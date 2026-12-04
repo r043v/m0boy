@@ -226,6 +226,7 @@ int main(int argc, char **argv)
     }
     if (getenv("SATURN_LOAD_VRAM")) { FILE *o = fopen(getenv("SATURN_LOAD_VRAM"), "rb"); if (o) { if (fread(((Saturn *)s)->state.vdp2, 1, sizeof s->state.vdp2, o)) {} fclose(o); } }   // oracle overlay: big-endian VRAM image
     if (getenv("SATURN_LOAD_CRAM")) { FILE *o = fopen(getenv("SATURN_LOAD_CRAM"), "rb"); if (o) { if (fread(((Saturn *)s)->state.cram, 1, sizeof s->state.cram, o)) {} fclose(o); } }   // big-endian CRAM image
+    if (getenv("SATURN_DUMP_WRAM")) { FILE *o = fopen(getenv("SATURN_DUMP_WRAM"), "wb"); if (o) { fwrite(s->state.wram, 1, sizeof s->state.wram, o); fclose(o); } }   // raw work RAM (LWRAM then HWRAM)
     if (getenv("SATURN_DUMP_VRAM")) { FILE *o = fopen(getenv("SATURN_DUMP_VRAM"), "wb"); if (o) { fwrite(s->state.vdp2, 1, sizeof s->state.vdp2, o); fclose(o); } }   // raw VDP2 VRAM
     if (getenv("SATURN_CRAM")) for (unsigned i = 0; i < 1024; i++) { const unsigned w = s->state.cram[i * 2] << 8 | s->state.cram[i * 2 + 1]; if (w) printf("cram %03x: %04x\n", i, w); }
     if (ppm) {   // the current frame as drawn by the on-demand VDP renderer
