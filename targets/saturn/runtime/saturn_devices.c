@@ -492,8 +492,8 @@ static void smpc_peripherals(Saturn *s)
     unsigned n = 0;
 #define OREG(v) (o[2 * n++] = (uint8_t)(v))
     for (unsigned port = 0; port < 2; port++) {
-        if (port == 0) {                                // port 1: a digital pad (id 0x02, two data bytes), no multitap
-            const unsigned b = s->state.pad[0];
+        const unsigned b = s->state.pad[port];
+        if (port == 0 || (b & 0x8000u)) {              // Digital pad: ID 0x02, two bytes, no multitap
             OREG(0xf1); OREG(0x02);
             OREG(~((b & 8 ? 0x80 : 0) | (b & 4 ? 0x40 : 0) | (b & 2 ? 0x20 : 0) | (b & 1 ? 0x10 : 0) |
                    (b & 0x80 ? 8 : 0) | (b & 0x10 ? 4 : 0) | (b & 0x40 ? 2 : 0) | (b & 0x20 ? 1 : 0)));   // R L D U Start A C B, active low
