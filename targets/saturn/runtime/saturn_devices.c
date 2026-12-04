@@ -126,8 +126,12 @@ int saturn_irq_ready(const Saturn *s)
     if (frt & 0x0c) pending |= 1u << SATURN_IRQ_FRT_OCI;
     if (frt & 0x02) pending |= 1u << SATURN_IRQ_FRT_OVI;
     const unsigned mask = (s->state.cpu.sr >> 4) & 15;
-    for (unsigned i = 0; i <= SATURN_IRQ_SPRITE; i++)
-        if ((pending & (1u << i)) && saturn_irq_level(s, i) > mask) return (int)i;
+    pending &= (2u << SATURN_IRQ_SPRITE) - 1u;
+    while (pending) {   // lowest source first, as the plain loop did; only the set bits are visited
+        const unsigned i = (unsigned)__builtin_ctz(pending);
+        if (saturn_irq_level(s, i) > mask) return (int)i;
+        pending &= pending - 1u;
+    }
     return -1;
 }
 

@@ -16,7 +16,7 @@ static int32_t sign_extend(uint32_t value, unsigned bits)
     return (int32_t)(value ^ sign) - (int32_t)sign;
 }
 
-SaturnInsn saturn_decode(uint16_t op)
+static SaturnInsn decode_slow(uint16_t op)
 {
     const unsigned n = (op >> 8) & 15, key = op >> 8, group = op >> 12, low = op & 15;
     SaturnInsn i = { .kind = SATURN_SEQ };
@@ -71,6 +71,18 @@ SaturnInsn saturn_decode(uint16_t op)
         if (!valid) i.kind = SATURN_INVALID;
     }
     return i;
+}
+
+// decode is a pure function of the opcode: a 64K-entry table, filled once before main, replaces it on the hot path.
+static SaturnInsn decode_table[65536];
+__attribute__((constructor)) static void decode_table_init(void)
+{
+    for (unsigned op = 0; op < 65536; op++) decode_table[op] = decode_slow((uint16_t)op);
+}
+
+SaturnInsn saturn_decode(uint16_t op)
+{
+    return decode_table[op];
 }
 
 static void set_t(SaturnCpu *c, bool t)
