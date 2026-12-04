@@ -122,7 +122,7 @@ typedef struct {
         uint32_t budget;           /* 68000 cycles owed (fixed point, 1/1000) */
         uint32_t sample_acc;       /* 68000 cycles toward the next 44.1 kHz SCSP sample (256) */
         uint32_t timer_div[3];     /* samples toward the next count of timer A, B, C */
-        uint32_t slot_pos[32];     /* SCSP slot read position, 1/1024 sample (the CA monitor register); no audio is produced */
+        uint32_t slot_pos[32];     /* SCSP slot read position, 1/1024 sample (the CA monitor register) */
         uint32_t slot_on;          /* bit n: slot n is playing (key on) */
     } snd;
     uint32_t irqlog_total[2];     /* interrupts taken since the start, every CPU (deepeel DSY "irqlog" = master, "irqlog68" = sound 68000) */
@@ -142,6 +142,7 @@ typedef struct {
     const uint8_t *disc;   /* optional mapped disc image (read-only, shared) */
     size_t disc_size;
     unsigned disc_sector, disc_header;
+    void (*audio)(void *user, int16_t left, int16_t right); // optional stereo PCM sink at the SCSP sample clock
 } Saturn;
 
 typedef enum {

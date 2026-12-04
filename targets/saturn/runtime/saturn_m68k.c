@@ -2,7 +2,7 @@
 // core is the Mega Drive one (targets/megadrive/runtime/md_full_cpu.c, built with MD_EXT_BUS so that its bus is ours).
 // Modelled from the SCSP registers (memory map m68k.h): timers A/B/C (+$418/41A/41C, counted in 44.1 kHz samples through a
 // 2^TACTL prescaler), the interrupt enable/pending/reset/level registers of both CPUs (SCIEB/SCIPD/SCIRE/SCILV0-2 for the 68K,
-// MCIEB/MCIPD/MCIRE for the SH-2, source 5 = the other CPU, 6-8 = timers).  The slots and the DSP are plain registers: no audio.
+// MCIEB/MCIPD/MCIRE for the SH-2, source 5 = the other CPU, 6-8 = timers).  The optional audio sink receives a direct PCM mix.
 #include "saturn.h"
 #include "saturn_devices.h"
 #include "md_full.h"
@@ -137,6 +137,46 @@ void saturn_snd_command(Saturn *s, int on)
 
 // Advances the sound CPU by `cycles` bus-clock cycles (the SH-2 side counts about one per instruction at 28.6 MHz; the 68000 runs at
 // 11.2896 MHz: 394 per 1000).  Returns 1 when MCIPD & MCIEB is non-empty (the SCU sound request).
+// Direct send levels are spaced 6 dB apart. Pan attenuates only the far channel.
+static int pan_gain(unsigned pan)
+{
+    return pan == 15 ? 0 : ((pan & 1u) ? 181 : 256) >> (pan >> 1);
+}
+
+static int16_t clip_pcm(int x)
+{
+    return x < -32768 ? -32768 : x > 32767 ? 32767 : (int16_t)x;
+}
+
+static void mix_pcm(Saturn *s)
+{
+    int left = 0, right = 0;
+    for (unsigned n = 0; n < 32; n++) {
+        if (!(s->state.snd.slot_on & (1u << n))) continue;
+        const uint8_t *sl = s->state.scsp + n * 0x20u;
+        const unsigned send = sl[0x16] >> 5;
+        if (!send || (sl[0] & 1u) || (sl[1] & 0x80u)) continue; // PCM only
+        const unsigned pcm8 = (sl[1] >> 4) & 1u;
+        const unsigned start = ((unsigned)(sl[1] & 15u) << 16) | ((unsigned)sl[2] << 8) | sl[3];
+        const unsigned pos = s->state.snd.slot_pos[n] >> 10;
+        const unsigned address = ((pcm8 ? start + pos : (start & ~1u) + pos * 2u) & 0x7ffffu);
+        int value = pcm8 ? (int8_t)s->state.sound[address] * 256 :
+                          (int16_t)((unsigned)s->state.sound[address] << 8 | s->state.sound[address + 1]);
+        if (!(sl[0xc] & 1u)) {
+            static const int fine[] = {256, 245, 235, 225, 215, 206, 197, 189,
+                                       181, 173, 166, 159, 152, 146, 140, 134};
+            const unsigned total = sl[0xd];
+            value = value * fine[total & 15u] / (256 << (total >> 4));
+        }
+        value /= 1 << (7 - send);
+        const int far = value * pan_gain(sl[0x16] & 15u) / 256;
+        left += sl[0x16] & 16u ? value : far;
+        right += sl[0x16] & 16u ? far : value;
+    }
+    const unsigned volume = s->state.scsp[0x401] & 15u;
+    s->audio(s->user, clip_pcm(left * (int)volume / 15), clip_pcm(right * (int)volume / 15));
+}
+
 int saturn_snd_tick(Saturn *s, unsigned cycles)
 {
     { static long at = -2; static int done; if (at == -2) at = getenv("DEEPEEL_SAT_SNDDUMP") ? atol(getenv("DEEPEEL_SAT_SNDDUMP")) : -1;
@@ -154,6 +194,7 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     s->state.snd.sample_acc += run;
     while (s->state.snd.sample_acc >= 256u) {
         s->state.snd.sample_acc -= 256u;
+        if (s->audio) mix_pcm(s);
         for (unsigned n = 0; n < 32; n++) {   // slot positions: the pitch gives the step, the end address stops or loops the slot
             if (!(s->state.snd.slot_on >> n & 1u)) continue;
             const uint8_t *sl = s->state.scsp + n * 0x20u;
