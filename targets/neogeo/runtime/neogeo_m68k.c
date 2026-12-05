@@ -2,6 +2,7 @@
  * Keeping the configuration in this translation unit lets all three builds
  * (Mega Drive, Saturn and Neo Geo) coexist in one executable. */
 #define MD_EXT_BUS
+#define MD_FIXED_REGISTER_BIT_TIMING
 #define MD_TRACE
 #define MD_THREAD_LOCAL _Thread_local
 #define md_trace ng_md_trace

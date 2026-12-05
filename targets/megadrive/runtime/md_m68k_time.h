@@ -62,8 +62,14 @@ static inline unsigned md_m68k_cycles(uint16_t op) {
         if ((op & 0x0100u) || (op & 0x0f00u) == 0x0800u) {
             if ((op & 0x0138u) == 0x0108u) return (op & 0x0040u) ? 24u : 16u;   /* MOVEP: long = bit 6 */
             const unsigned kind = (op >> 6) & 3u, dynamic = !!(op & 0x0100u);
-            if (mode == 0u)
-                return (kind == 0u ? 6u : kind == 2u ? 8u : 6u) + (dynamic ? 0u : 4u);   /* +2 when the bit is >= 16: charged at run time */
+            if (mode == 0u) {
+                unsigned cycles = kind == 2u ? 8u : 6u;
+#ifdef MD_FIXED_REGISTER_BIT_TIMING
+                /* Neo Geo reference uses the documented fixed Dn timings. */
+                if (kind) cycles += 2;
+#endif
+                return cycles + (dynamic ? 0u : 4u);
+            }
             return (kind == 0u ? 4u : 8u) + (dynamic ? 0u : 4u) + md_m68k_ea(mode, reg, 0);
         }
         if ((op & 0x00ffu) == 0x003cu || (op & 0x00ffu) == 0x007cu) return 20;   /* to CCR/SR */
