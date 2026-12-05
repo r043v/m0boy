@@ -425,6 +425,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         s->state.smpc_done = 0;
         s->state.smpc[SMPC_SF] = 0;
         if (s->state.smpc[SMPC_OREG31] == SMPC_INTBACK) raise_irq(s, 7);
+        if (saturn_smpc_clock_change(s->state.smpc[SMPC_OREG31])) s->state.master_nmi_pending = 1;
     }
     // The sound CPU: with the 68000 running (SNDON) it executes the driver; without it, the driver's command byte at sound RAM
     // +$700 is acknowledged here (HLE of the BIOS driver).
@@ -550,6 +551,15 @@ static void smpc_command(Saturn *s, uint8_t command)
     if (command == 0x17u) memcpy(s->state.smem, &(uint8_t[4]){ s->state.smpc[0x01], s->state.smpc[0x03], s->state.smpc[0x05], s->state.smpc[0x07] }, 4);   // SETSMEM
     s->state.smpc[SMPC_SF] = 1;                         // busy: cleared by the tick after a short delay
     s->state.smpc_done = s->state.cycles + 300u;
+    if (saturn_smpc_clock_change(command)) {
+        s->state.slave_on = 0;
+        saturn_snd_command(s, 0);
+        // Approximate the completion edge after three VBlank entries.
+        const unsigned phase = s->state.video_phase;
+        const unsigned next_vblank = phase < ACTIVE_CYCLES ? ACTIVE_CYCLES - phase :
+                                     FRAME_CYCLES - phase + ACTIVE_CYCLES;
+        s->state.smpc_done = s->state.cycles + next_vblank + 2 * FRAME_CYCLES;
+    }
     if (command == 0x02u || command == 0x03u) {   // SSHON / SSHOFF
         if (command == 0x02u && !s->state.slave_on) {   // power-on reset of the slave SH-2
             SaturnSh2Side *p = &s->state.slave;

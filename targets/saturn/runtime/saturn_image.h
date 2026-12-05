@@ -20,6 +20,8 @@ typedef struct {
     unsigned count, sector_size, sector_header;
     const uint8_t *disc;     // the whole disc image, mapped read-only (NULL for a flat binary): the CD block's data
     size_t disc_size;
+    char *data_path;         // first track path if opened through a CUE
+    SaturnToc toc;
 } SaturnImage;
 
 // Flat binaries use explicit load and entry addresses. ISO images use their boot header.

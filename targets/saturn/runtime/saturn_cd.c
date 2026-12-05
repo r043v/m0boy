@@ -93,6 +93,15 @@ static void respond_periodic_status(Saturn *s)
     reg_set(s, REG_CR1, s->state.cdb.startup_cycles ? 0x2000 : (uint16_t)(reg_get(s, REG_CR1) | 0x2000));
 }
 
+static uint8_t disc_auth_type(const Saturn *s)
+{
+    static const char id[] = "SEGA SEGASATURN ";
+    if (!s->disc) return 0;
+    for (unsigned i = 0; i < sizeof id - 1; ++i)
+        if (disc_byte(s, i) != id[i]) return 2;
+    return 4;
+}
+
 static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
 {
     if (first >= cd->buf_count) return;
@@ -145,6 +154,7 @@ static void stream_fill(Saturn *s, int paced)
 static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
 {
     SaturnCd *cd = &s->state.cdb;
+    cd->dir_seek_cycles = 0;
     const uint32_t old_fad = cd->fad;
     cd->pend_fad = fad; cd->pend_count = count; cd->pend_file = (uint8_t)file;
     cd->fad = fad;
@@ -171,17 +181,29 @@ static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t c
     cd->play_end = fad + count;
 }
 
+static uint32_t lead_out_fad(const Saturn *s)
+{
+    return s->disc_toc ? s->disc_toc->lead_out : disc_sectors(s) + FAD_ORIGIN;
+}
+
+static void toc_entry(uint8_t *t, unsigned i, uint32_t value)
+{
+    for (unsigned b = 0; b < 4; b++) t[i * 4 + b] = (uint8_t)(value >> (24 - 8 * b));
+}
+
 static void toc(Saturn *s)
 {
     SaturnCd *cd = &s->state.cdb;
     uint8_t *t = cd->inline_buf;
-    memset(t, 0xff, 408);
-    const uint32_t lead_out = disc_sectors(s) + FAD_ORIGIN;
-    // 102 entries of 4 bytes: tracks 1-99, then A0 (first track), A1 (last track), A2 (lead-out); ctrl/adr 41 = data track
-    const uint32_t track1 = 0x41000000u | FAD_ORIGIN, a0 = 0x41010000u, a1 = 0x41010000u, a2 = 0x41000000u | lead_out;
-    const uint32_t entries[4] = { track1, a0, a1, a2 }, at[4] = { 0, 99, 100, 101 };
-    for (unsigned i = 0; i < 4; i++)
-        for (unsigned b = 0; b < 4; b++) t[at[i] * 4 + b] = (uint8_t)(entries[i] >> (24 - 8 * b));
+    memset(t, 0xff, sizeof cd->inline_buf);
+    const SaturnToc *info = s->disc_toc;
+    const unsigned count = info ? info->count : 1;
+    const uint32_t last_control = info ? info->track[count - 1] & 0xff000000u : 0x41000000u;
+    for (unsigned i = 0; i < count; ++i)
+        toc_entry(t, i, info ? info->track[i] : 0x41000000u | FAD_ORIGIN);
+    toc_entry(t, 99, 0x41010000u);
+    toc_entry(t, 100, last_control | count << 16);
+    toc_entry(t, 101, last_control | lead_out_fad(s));
     cd->xfer_kind = 2;
     cd->xfer_pos = 0;
     cd->xfer_count = 1;
@@ -276,6 +298,9 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         if (sectors > 1) cd->dir_cycles += (uint64_t)(sectors - 1) * SECTOR_CYCLES;
         cd->dir_lba = lba; cd->dir_size = size;
         cd->dir_end_fad = lba + FAD_ORIGIN + sectors;
+        cd->dir_seek_fad = cd->root_cached ? lba + FAD_ORIGIN : FAD_ORIGIN + 16;
+        // The drive reports the target shortly after starting its mechanical seek.
+        cd->dir_seek_cycles = 500u * SECTOR_CYCLES / (44100u * 256u / 150u);
         cd->pend_count = 0; cd->pend_file = 0; cd->seek_cycles = 0;
         cd->status = ST_SEEK;
         cd->hirq &= (uint16_t)~HIRQ_EFLS;
@@ -322,7 +347,8 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
     default:                                                                // 75: Abort File
         cd->pend_count = 0; cd->pend_file = 0; cd->seek_cycles = 0;
         cd->dir_cycles = 0;
-        if (cd->status == ST_PLAY || cd->status == ST_SEEK) cd->status = ST_PAUSE;
+        if (cd->status == ST_PLAY || cd->status == ST_SEEK)
+            cd->status = cd->auth_seek_cycles ? ST_BUSY : ST_PAUSE;
         cd->hirq |= HIRQ_EFLS;
         respond_status(s);
         break;
@@ -344,6 +370,11 @@ static void command(Saturn *s)
     if (!cd->report_cycles && s->disc) cd->report_cycles = REPORT_IDLE_CYCLES;
     if (!s->disc) cd->status = ST_NODISC;
     cd->hirq |= HIRQ_CMOK;
+    if (cd->auth_cycles) {
+        for (unsigned reg = REG_CR1; reg <= REG_CR4; reg += 4) reg_set(s, reg, 0xffff);
+        sync(s);
+        return;
+    }
     switch (cr1 >> 8) {
     case 0x00: respond_status(s); break;                                    // Get Status
     case 0x01:                                                              // Get Hardware Info
@@ -367,7 +398,7 @@ static void command(Saturn *s)
         reg_set(s, REG_CR4, 0);
         break;
     case 0x03: {                                                            // Get Session Info
-        const uint32_t out = disc_sectors(s) + FAD_ORIGIN;
+        const uint32_t out = lead_out_fad(s);
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0);
         // session 0: the session count and the lead-out; session 1: the first track and the start of the session as an LBA
         // (0: the BIOS adds the 150-frame lead-in itself, a FAD here would put every read 150 frames too far); beyond: none
@@ -378,7 +409,11 @@ static void command(Saturn *s)
         break;
     }
     case 0x04:                                                              // Initialize CD System
-        cd->buf_count = 0; cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0; cd->status = s->disc ? ST_PAUSE : ST_NODISC; cd->fad = FAD_ORIGIN;
+        cd->buf_count = 0; cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0;
+        if (!cd->auth_seek_cycles) {
+            cd->status = s->disc ? ST_PAUSE : ST_NODISC;
+            cd->fad = FAD_ORIGIN;
+        }
         cd->seek_cycles = 0; cd->dir_cycles = 0; cd->root_cached = 0;
         cd->dir_lba = 0; cd->dir_size = 0;
         cd->hirq |= HIRQ_ESEL;   // the selectors are reset: a game waits for this flag after the initialisation
@@ -450,10 +485,23 @@ static void command(Saturn *s)
         cd->hirq |= HIRQ_EHST;
         respond_status(s);
         break;
-    case 0xe0:                                                              // Authenticate Device: the disc is taken as an authentic Saturn disc
-        cd->hirq |= HIRQ_EFLS; respond_status(s); break;
-    case 0xe1:                                                              // Get Device Authentication Status: 4 = Saturn disc authenticated
-        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, s->disc ? 4 : 0);
+    case 0xe0:                                                              // Authenticate Device
+        respond_status(s);
+        if (!s->disc) {
+            cd->hirq |= HIRQ_EFLS;
+            break;
+        }
+        cd->auth_type = 0;
+        cd->auth_cycles = seek_time(cd->fad, FAD_ORIGIN) + SECTOR_CYCLES;
+        cd->auth_seek_cycles = 0;
+        cd->dir_seek_cycles = 0;
+        cd->pend_count = 0;
+        cd->seek_cycles = 0;
+        cd->dir_cycles = 0;
+        cd->status = ST_BUSY;
+        break;
+    case 0xe1:                                                              // Get Device Authentication Status
+        reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, cd->auth_type);
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         break;
     default:
@@ -472,7 +520,10 @@ unsigned saturn_cd_deadline(const Saturn *s)
     if (cd->seek_cycles) d = cd->seek_cycles;
     else if (cd->pend_count) d = cd->pace_acc < SECTOR_CYCLES ? SECTOR_CYCLES - cd->pace_acc : 1;
     if (cd->report_cycles && cd->report_cycles < d) d = cd->report_cycles;
+    if (cd->dir_seek_cycles && cd->dir_seek_cycles < d) d = cd->dir_seek_cycles;
     if (cd->dir_cycles && cd->dir_cycles < d) d = (unsigned)cd->dir_cycles;
+    if (cd->auth_cycles && cd->auth_cycles < d) d = cd->auth_cycles;
+    if (cd->auth_seek_cycles && cd->auth_seek_cycles < d) d = cd->auth_seek_cycles;
     if (cd->startup_cycles && cd->startup_cycles < d) d = cd->startup_cycles;
     if (cd->cmd_cycles && cd->cmd_cycles < d) d = cd->cmd_cycles;
     return d ? d : 1;
@@ -481,6 +532,22 @@ unsigned saturn_cd_deadline(const Saturn *s)
 void saturn_cd_advance(Saturn *s, unsigned cycles)
 {
     SaturnCd *cd = &s->state.cdb;
+    if (cd->auth_seek_cycles && cycles >= cd->auth_seek_cycles) {
+        cd->auth_seek_cycles = 0;
+        if (cd->status == ST_BUSY) cd->status = ST_PAUSE;
+    } else if (cd->auth_seek_cycles) {
+        cd->auth_seek_cycles -= cycles;
+    }
+    if (cd->auth_cycles && cycles >= cd->auth_cycles) {
+        cd->auth_cycles = 0;
+        cd->auth_type = disc_auth_type(s);
+        cd->fad = FAD_ORIGIN;
+        cd->auth_seek_cycles = seek_time(FAD_ORIGIN, FAD_ORIGIN);
+        cd->hirq |= HIRQ_EFLS;
+        sync(s);
+    } else if (cd->auth_cycles) {
+        cd->auth_cycles -= cycles;
+    }
     if (cd->startup_cycles && cycles >= cd->startup_cycles) {
         cd->startup_cycles = 0;
         cd->status = ST_PAUSE;
@@ -498,6 +565,12 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
         sync(s);
     } else if (cd->report_cycles) {
         cd->report_cycles -= cycles;
+    }
+    if (cd->dir_seek_cycles && cycles >= cd->dir_seek_cycles) {
+        cd->dir_seek_cycles = 0;
+        cd->fad = cd->dir_seek_fad;
+    } else if (cd->dir_seek_cycles) {
+        cd->dir_seek_cycles -= cycles;
     }
     if (cd->dir_cycles && cycles >= cd->dir_cycles) {
         cd->dir_cycles = 0;
@@ -582,6 +655,7 @@ void saturn_cd_boot_hle(Saturn *s)
     SaturnCd *cd = &s->state.cdb;
     cd->hirq = (cd->hirq & (uint16_t)~HIRQ_DCHG) | HIRQ_SCDQ;
     cd->results_read = 1;
+    cd->auth_type = disc_auth_type(s);
     cd->report_cycles = REPORT_IDLE_CYCLES;
     respond_periodic_status(s);
     sync(s);
@@ -635,6 +709,8 @@ uint32_t saturn_cd_signature(const SaturnCd *cd)
 {
     uint32_t h = cd->hirq * 2654435761u ^ cd->status ^ cd->fad * 40503u;
     if (cd->startup_cycles) h ^= cd->startup_cycles * 2654435761u;
+    if (cd->auth_cycles || cd->auth_seek_cycles || cd->auth_type)
+        h = (h ^ cd->auth_cycles ^ cd->auth_seek_cycles ^ cd->auth_type) * 2654435761u;
     if (cd->cmd_cycles) {
         h = (h ^ cd->cmd_cycles) * 2654435761u;
         for (unsigned i = 0; i < 4; i++) h = (h ^ cd->cmd_words[i]) * 2654435761u;
@@ -645,6 +721,7 @@ uint32_t saturn_cd_signature(const SaturnCd *cd)
         h = (h ^ cd->seek_cycles ^ cd->pace_acc) * 2654435761u;
     }
     h = (h ^ cd->dir_lba ^ cd->dir_size ^ cd->root_cached) * 2654435761u;
+    if (cd->dir_seek_cycles) h = (h ^ cd->dir_seek_cycles ^ cd->dir_seek_fad) * 2654435761u;
     if (cd->dir_cycles) h = (h ^ (uint32_t)cd->dir_cycles ^ (uint32_t)(cd->dir_cycles >> 32) ^ cd->dir_end_fad) * 2654435761u;
     h = (h ^ cd->report_cycles ^ cd->results_read) * 2654435761u;
     h = (h ^ cd->buf_count) * 2654435761u;

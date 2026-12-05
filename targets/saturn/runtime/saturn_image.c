@@ -100,7 +100,7 @@ static int load_disc(FILE *f, uint64_t size, SaturnImage *image, const uint8_t *
     }
     if (!image->entry) image->entry = SATURN_IP_ENTRY;
     image->stack = be32(header + 0xe8);
-    if (!image->stack) image->stack = SATURN_WRAM_H + SATURN_WRAM_SIZE;
+    if (!image->stack) image->stack = SATURN_IP;   // initial IP stack grows below the loaded system area
     image->segments[0] = (SaturnSegment){ SATURN_IP, ip_size, image->sector_header };
     image->count = first_size ? 2 : 1;
     if (first_size) {
@@ -113,7 +113,7 @@ static int load_disc(FILE *f, uint64_t size, SaturnImage *image, const uint8_t *
             image->bytes + first_addr - image->base, first_size);
 }
 
-int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
+static int image_open_data(SaturnImage *image, const char *path, uint32_t load,
                       uint32_t entry, char *error, size_t error_size)
 {
     memset(image, 0, sizeof *image);
@@ -164,21 +164,120 @@ int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
     return ok;
 }
 
+// A separate 2352-byte BIN per track. Only track 1 supplies sector data.
+static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *error, size_t error_size)
+{
+    FILE *cue = fopen(path, "r");
+    char line[4096], bin_path[4096], data_path[4096] = "";
+    const char *slash = strrchr(path, '/');
+    const size_t dir = slash ? (size_t)(slash + 1 - path) : 0;
+    uint32_t fad = 150;
+    SaturnToc toc = {0};
+    unsigned pending = 0, index0 = 0;
+    if (!cue) goto fail;
+    while (fgets(line, sizeof line, cue)) {
+        char *word = line + strspn(line, " \t");
+        word[strcspn(word, "\r\n")] = 0;
+        if (!*word || !strncmp(word, "REM ", 4) || !strncmp(word, "CATALOG ", 8)) continue;
+        if (!strncmp(word, "FILE \"", 6)) {
+            const char *end = strrchr(word + 6, '"');
+            if (pending || !end || end == word + 6 || strcmp(end + 1, " BINARY")) goto fail;
+            const size_t length = (size_t)(end - word - 6);
+            const size_t prefix = word[6] == '/' ? 0 : dir;
+            if (prefix + length >= sizeof bin_path) goto fail;
+            memcpy(bin_path, path, prefix);
+            memcpy(bin_path + prefix, word + 6, length);
+            bin_path[prefix + length] = 0;
+            pending = 1;
+            index0 = 0;
+        } else if (!strncmp(word, "TRACK ", 6)) {
+            unsigned track;
+            char mode[32], extra;
+            if (pending != 1 || sscanf(word + 6, "%u %31s %c", &track, mode, &extra) != 2 ||
+                track != toc.count + 1 || track > 99 ||
+                strcmp(mode, track == 1 ? "MODE1/2352" : "AUDIO")) goto fail;
+            pending = 2;
+        } else if (!strncmp(word, "INDEX ", 6)) {
+            unsigned num, minute, second, sector;
+            char extra;
+            if (pending != 2 || sscanf(word + 6, "%u %u:%u:%u %c", &num, &minute, &second, &sector, &extra) != 4 ||
+                minute > 999 || second >= 60 || sector >= 75) goto fail;
+            const unsigned offset = (minute * 60 + second) * 75 + sector;
+            if (num == 0 && !offset && toc.count && !index0) {
+                index0 = 1;
+                continue;
+            }
+            if (num != 1 || (offset && !index0)) goto fail;
+            FILE *bin = fopen(bin_path, "rb");
+            if (!bin) goto fail;
+            const long size = fseek(bin, 0, SEEK_END) == 0 ? ftell(bin) : -1;
+            fclose(bin);
+            if (size <= 0 || size % 2352 || (unsigned long)size / 2352 <= offset ||
+                (unsigned long)size / 2352 > 0xffffffu - fad) goto fail;
+            if (!toc.count) memcpy(data_path, bin_path, strlen(bin_path) + 1);
+            toc.track[toc.count] = (toc.count ? 0x01000000u : 0x41000000u) | (fad + offset);
+            toc.count++;
+            fad += (uint32_t)(size / 2352);
+            pending = 0;
+        } else {
+            goto fail;
+        }
+    }
+    if (!toc.count || pending || ferror(cue)) goto fail;
+    fclose(cue);
+    if (!image_open_data(image, data_path, 0, entry, error, error_size)) return 0;
+    image->data_path = malloc(strlen(data_path) + 1);
+    if (!image->data_path || image->sector_size != 2352) {
+        saturn_image_close(image);
+        cue = NULL;
+        goto fail;
+    }
+    strcpy(image->data_path, data_path);
+    toc.lead_out = fad;
+    image->toc = toc;
+    return 1;
+
+fail:
+    if (cue) fclose(cue);
+    if (error_size) snprintf(error, error_size, "%s: expected one MODE1/2352 BIN followed by separate AUDIO BIN tracks", path);
+    return 0;
+}
+
+int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
+                      uint32_t entry, char *error, size_t error_size)
+{
+    const size_t n = strlen(path);
+    if (!load && n >= 4 && (!strcmp(path + n - 4, ".cue") || !strcmp(path + n - 4, ".CUE"))) {
+        memset(image, 0, sizeof *image);
+        return cue_open(image, path, entry, error, error_size);
+    }
+    return image_open_data(image, path, load, entry, error, error_size);
+}
+
 void saturn_image_close(SaturnImage *image)
 {
 #ifndef _WIN32
     if (image->disc) munmap((void *)image->disc, image->disc_size);
 #endif
     free(image->bytes);
+    free(image->data_path);
     memset(image, 0, sizeof *image);
 }
 
 int saturn_boot(Saturn *s, const SaturnImage *image)
 {
+    s->disc_toc = image->toc.count ? &image->toc : NULL;
     s->disc = image->disc; s->disc_size = image->disc_size;
     s->disc_sector = image->sector_size; s->disc_header = image->sector_header;
     saturn_reset(s, image->entry, image->stack);
     if (s->bios && s->bios_size >= 8) return 1;   // a real BIOS boots from its own reset vector and loads the disc itself
+    if (image->sector_size) {
+        // The IP enters with interrupts unmasked and the BIOS's master FRT/DMAC vectors configured.
+        s->state.cpu.sr = 0;
+        s->state.onchip[0x10] = 0x81;    // TIER: enable input capture interrupts
+        s->state.onchip[0x1a3] = 0x6d;   // VCRDMA0
+        s->state.onchip[0x1ab] = 0x6c;   // VCRDMA1
+    }
     saturn_cd_boot_hle(s);
     // The BIOS copies the first 256 bytes of the disc's system area (sector 0 user data: "SEGA SEGASATURN ", maker, product, area codes,
     // IP size and entry) to $06000C00 before running the IP; Yabause's BIOS leaves the same bytes there.

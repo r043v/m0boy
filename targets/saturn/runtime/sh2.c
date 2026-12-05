@@ -674,20 +674,20 @@ static int bios_hle(Saturn *s, uint32_t pc)
 {
     if (pc == 0x000004c8u) {   // SYS_CHGSYSCK, reached through $06000328
         SaturnCpu *c = &s->state.cpu;
-        if (!(c->r[4] & 1u)) return 0;   // The device scheduler supports the 320-dot clock only.
+        const unsigned mode = c->r[4] & 1u;
         if (s->owed) saturn_flush(s);
 
-        // Model the completed 320-dot transition at the BIOS API boundary.
+        // Model the completed command at the BIOS API boundary.
         // Leave the HLE's high-WRAM vector table installed for subsequent interrupts.
         write_bus(s, SATURN_SMPC + 0x1f, 1, 0x1a);   // RESDISA
         write_bus(s, SATURN_SMPC + 0x1f, 1, 0x03);   // SSHOFF
         write_bus(s, SATURN_SMPC + 0x1f, 1, 0x07);   // SNDOFF
-        write_bus(s, SATURN_SMPC + 0x1f, 1, 0x0f);   // CKCHG320
+        write_bus(s, SATURN_SMPC + 0x1f, 1, mode ? SATURN_SMPC_CKCHG352 : SATURN_SMPC_CKCHG320);
         write_bus(s, SATURN_SCU + 0xa8, 4, 0);
         write_bus(s, SATURN_SCU + 0xb8, 4, 0);
         write_bus(s, SATURN_SCU + 0xc4, 4, 1);
-        write_bus(s, 0x06000324u, 4, 1);
-        write_bus(s, SATURN_VDP2_REGS, 2, 1);
+        write_bus(s, 0x06000324u, 4, mode);
+        write_bus(s, SATURN_VDP2_REGS, 2, mode);
         saturn_devices_tick(s, 300);
         write_bus(s, SATURN_SMPC + 0x1f, 1, 0);
         saturn_devices_tick(s, 300);
@@ -696,7 +696,7 @@ static int bios_hle(Saturn *s, uint32_t pc)
         c->r[1] = 0xfffffe10u;
         c->r[2] = 0;
         c->r[3] = 0x25f80000u;
-        c->r[4] = 1;
+        c->r[4] = mode;
         c->r[5] = 0x2010001fu;
         c->r[6] = c->sr;
     } else if (pc == 0x00001800u) {   // SYS_INITSCU, reached through $0600032c
@@ -746,6 +746,27 @@ static int step_inner(Saturn *s, int alternate)
     const uint32_t pc = c->pc;
     uint32_t next = pc + 2;
     uint16_t op;
+    if (!s->state.in_slave && !alternate && s->state.master_nmi_pending &&
+        (c->stop == SATURN_RUNNING || c->stop == SATURN_SLEEP)) {
+        if (s->owed) saturn_flush(s);
+        s->state.master_nmi_pending = 0;
+        saturn_irqlog_add(s, 0, SATURN_IRQ_NMI, 11, 15, pc);
+        push(s, c->sr);
+        push(s, pc + (c->stop == SATURN_SLEEP ? 2 : 0));
+        c->sr |= 0xf0u;
+        c->pc = read_bus(s, c->vbr + 11 * 4, 4);
+        c->stop = SATURN_RUNNING;
+        saturn_devices_tick(s, 5);
+        s->deadline = 0;
+        return 1;
+    }
+    if (c->stop == SATURN_SLEEP && !s->state.in_slave && s->state.smpc_done &&
+        saturn_smpc_clock_change(s->state.smpc[0x5f])) {
+        saturn_flush(s);
+        if (!s->state.master_nmi_pending) saturn_devices_tick(s, s->deadline);
+        s->deadline = 0;
+        return 1;
+    }
     if (c->stop != SATURN_RUNNING) return 0;
     const int batch = !alternate && !s->state.in_slave && !s->state.slave_on && !s->observe && !s->probe;
     if (!batch && s->owed) saturn_flush(s);
@@ -777,7 +798,10 @@ static int step_inner(Saturn *s, int alternate)
     cycles = i.delay ? 2 : 1;
     switch (i.kind) {
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
-    case SATURN_HALT: c->stop = SATURN_SLEEP; return 0;
+    case SATURN_HALT:
+        c->stop = SATURN_SLEEP;
+        return !s->state.in_slave && (s->state.master_nmi_pending ||
+               (s->state.smpc_done && saturn_smpc_clock_change(s->state.smpc[0x5f])));
     case SATURN_SEQ: sequential(s, op, pc + 4); break;
     case SATURN_CONDITIONAL: {
         const bool condition = ((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0);

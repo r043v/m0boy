@@ -74,8 +74,10 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     const uint8_t *bios = s->bios; const size_t bios_size = s->bios_size;   // the images outlive a reset
     const uint8_t *disc = s->disc; const size_t disc_size = s->disc_size;
     const unsigned disc_sector = s->disc_sector, disc_header = s->disc_header;
+    const SaturnToc *disc_toc = s->disc_toc;
     memset(s, 0, sizeof *s);
     s->bios = bios; s->bios_size = bios_size;
+    s->disc_toc = disc_toc;
     s->disc = disc; s->disc_size = disc_size; s->disc_sector = disc_sector; s->disc_header = disc_header;
     if (bios && bios_size >= 8) {   // power-on reset: PC and SP come from the BIOS vector table
         pc = ((uint32_t)bios[0] << 24) | (uint32_t)bios[1] << 16 | (uint32_t)bios[2] << 8 | bios[3];

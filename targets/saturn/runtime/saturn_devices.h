@@ -3,6 +3,13 @@
 
 #include "saturn.h"
 
+#define SATURN_SMPC_CKCHG352 0x0eu
+#define SATURN_SMPC_CKCHG320 0x0fu
+static inline int saturn_smpc_clock_change(unsigned command)
+{
+    return command == SATURN_SMPC_CKCHG352 || command == SATURN_SMPC_CKCHG320;
+}
+
 void saturn_devices_reset(Saturn *s);
 void saturn_devices_tick(Saturn *s, unsigned cycles);
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value);

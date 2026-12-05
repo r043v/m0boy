@@ -67,6 +67,8 @@ typedef struct {
     uint8_t inline_buf[408];
     uint32_t dir_lba, dir_size;             /* current ISO9660 directory (0 = the root, read on first use) */
     uint64_t dir_cycles;                   /* remaining master cycles for the private directory read */
+    unsigned dir_seek_cycles;              /* time before the position report reflects the initial directory seek */
+    uint32_t dir_seek_fad;
     uint32_t dir_end_fad;                  /* pickup position on completion */
     uint8_t root_cached;
     uint32_t commands, unhandled, last_unhandled;
@@ -74,6 +76,9 @@ typedef struct {
     uint8_t pend_file;                      /* the pending read is a file read: its end raises EFLS */
     uint8_t irq_line;                       /* the CD block interrupt output (HIRQ & HIRQMASK != 0) at the last evaluation */
     uint16_t cmd_words[4];                 /* latched command at the CR4 write */
+    unsigned auth_cycles;                  /* reading the disc identifier for authentication */
+    unsigned auth_seek_cycles;             /* returning the pickup to track 1 after authentication */
+    uint8_t auth_type;
     unsigned startup_cycles;               /* drive spin-up before the TOC becomes available */
     unsigned cmd_cycles;                   /* remaining master cycles before the response */
     unsigned char options;                 /* status low byte high nibble: 8 after Read File, 0 after Play (the oracle keeps it between commands) */
@@ -116,6 +121,7 @@ typedef struct {
     uint8_t vdp1_manual_pending;
     uint64_t sprite_end_at;   /* master clock at which the running VDP1 drawing ends (0 = idle) */
     uint64_t smpc_done;       /* master clock at which the running SMPC command clears SF */
+    uint8_t master_nmi_pending;   /* SMPC completion raises an edge on the master NMI pin */
     uint8_t smpc_reset_disabled; /* RESENAB / RESDISA, reported by INTBACK OREG0 bit 6 */
     uint8_t intback_next;     /* an INTBACK reported its status and the peripheral data follows on CONTINUE (IREG0 bit 7) */
     uint16_t pad[2];   /* host controller state, port 1 and 2: bit0 Up 1 Down 2 Left 3 Right 4 A 5 B 6 C 7 Start 8 X 9 Y 10 Z 11 L 12 R (1 = pressed) */
@@ -138,6 +144,12 @@ typedef struct {
 } SaturnState;
 
 typedef struct {
+    uint32_t track[99];    /* control/ADR in the high byte, FAD in the low 24 bits */
+    unsigned count;
+    uint32_t lead_out;
+} SaturnToc;
+
+typedef struct {
     SaturnState state;
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
     // Optional whole-access probe (one call per CPU/DMA bus access, with the value read or written, the pc and the CPU): hardware tracing.
@@ -148,6 +160,7 @@ typedef struct {
     size_t bios_size;
     const uint8_t *disc;   /* optional mapped disc image (read-only, shared) */
     size_t disc_size;
+    const SaturnToc *disc_toc;
     unsigned disc_sector, disc_header;
     void (*audio)(void *user, int16_t left, int16_t right); // optional stereo PCM sink at the SCSP sample clock
     void (*observe_opcode)(void *user, uint16_t opcode);
@@ -177,7 +190,7 @@ int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size);
 uint8_t saturn_peek(const Saturn *s, uint32_t addr);
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
 SaturnInsn saturn_decode(uint16_t op);
-enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19, SATURN_IRQ_SPRITE = 20 };   /* 20: SCU sprite draw end (IST bit 13, vector $4D, level 2) */   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
+enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19, SATURN_IRQ_SPRITE = 20, SATURN_IRQ_NMI = 21 };   /* 20: SCU sprite draw end (IST bit 13, vector $4D, level 2) */   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
 void saturn_flush(Saturn *s);   /* tick the devices for the cycles still owed (call before reading device time or the state) */
