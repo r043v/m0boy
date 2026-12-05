@@ -1,4 +1,6 @@
 #include "saturn_devices.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <stdbool.h>
@@ -264,7 +266,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         const uint32_t reg = physical & 0x1fu;
         if (reg == 0x04 || reg == 0x14) divu_write(s, reg);
     }
-    if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80 || physical - SATURN_CD_REGS < 0x8000 || physical - 0x05d00000u < 0x20) saturn_mmio_write(s, addr, width, previous, value);
+    if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80 || physical - SATURN_CD_REGS < 0x8000 || physical - 0x05c80000u < 0x20) saturn_mmio_write(s, addr, width, previous, value);
 }
 
 static void push(Saturn *s, uint32_t value)
@@ -825,8 +827,33 @@ static int step_inner(Saturn *s, int alternate)
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
     case SATURN_HALT:
         c->stop = SATURN_SLEEP;
-        return !s->state.in_slave && (s->state.master_nmi_pending ||
-               (s->state.smpc_done && saturn_smpc_clock_change(s->state.smpc[0x5f])));
+        if (s->state.in_slave) return 0;   // the slave's catch-up loop ticks its timers while it sleeps
+        if (!s->state.master_nmi_pending &&
+            !(s->state.smpc_done && saturn_smpc_clock_change(s->state.smpc[0x5f]))) {
+            // Sleep is a wait state, not a fault: time keeps flowing while the CPU waits, and any
+            // interrupt at an accepted level (or an NMI / SMPC clock change) wakes it at the exact
+            // bus clock of the event, like the hardware.  A main loop parked on sleep until the
+            // next VBlank would otherwise end the emulation instead of resuming.
+            if (s->owed) saturn_flush(s);
+            uint64_t waited = 0;
+            while (!s->state.master_nmi_pending &&
+                   !(s->state.smpc_done && saturn_smpc_clock_change(s->state.smpc[0x5f])) &&
+                   saturn_irq_ready(s) < 0) {
+                const uint32_t gap = saturn_next_event(s);
+                saturn_devices_tick(s, gap);
+                waited += gap;
+                if (waited > 4ull * 263u * 1716u) break;   // nothing wakes it: report the stall as before
+            }
+            if (c->stop == SATURN_SLEEP && !s->state.master_nmi_pending &&
+                !(s->state.smpc_done && saturn_smpc_clock_change(s->state.smpc[0x5f]))) {
+                if (getenv("DP_SATURN_SLEEP_DEBUG"))
+                    fprintf(stderr, "sleep unwoken f%llu waited=%llu pending=%08x ims=%08x sr=%04x\n",
+                            (unsigned long long)s->state.frame, (unsigned long long)waited,
+                            s->state.irq_pending, (s->state.scu[0xa0] << 24) | (s->state.scu[0xa1] << 16) | (s->state.scu[0xa2] << 8) | s->state.scu[0xa3], c->sr);
+                c->stop = saturn_irq_ready(s) >= 0 ? SATURN_RUNNING : SATURN_SLEEP;
+            }
+        }
+        return c->stop == SATURN_RUNNING;
     case SATURN_SEQ: sequential(s, op, pc + 4); break;
     case SATURN_CONDITIONAL: {
         const bool condition = ((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0);

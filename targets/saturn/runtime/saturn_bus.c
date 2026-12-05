@@ -111,10 +111,11 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         const uint32_t a = saturn_physical(addr);
         if (a < s->bios_size) return s->bios[a];
     }
-    {   // VDP1 framebuffer window ($05C80020..): the CPUs see the buffer the VDP1 draws into; the display shows the
-        // other one until the next exchange (the 32-byte register window sits in front of the two buffers).
+    {   // VDP1 framebuffer window ($05C80020..): the CPUs see both 256 KB buffers — the low half is the one the VDP1
+        // draws into, the high half the displayed one; the halves swap at each frame change (the 32-byte register
+        // window sits in front of the two buffers).
         const uint32_t a = saturn_physical(addr);
-        if (a - 0x05c80020u < 0x40000u) return s->state.framebuffer[s->state.vdp1_draw_fb][a - 0x05c80020u];
+        if (a - 0x05c80020u < 2u * 0x40000u) return s->state.framebuffer[s->state.vdp1_draw_fb ^ (a - 0x05c80020u >= 0x40000u)][(a - 0x05c80020u) & 0x3ffffu];
     }
     const size_t offset = bus_offset(addr);
     // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
@@ -145,10 +146,11 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         }
     }
     if (s->bios && saturn_physical(addr) < s->bios_size) return;   // ROM
-    {   // VDP1 framebuffer window (see saturn_peek): writes reach the buffer the VDP1 draws into
+    {   // VDP1 framebuffer window (see saturn_peek): writes reach the buffer they address (low half = draw side,
+        // high half = displayed side)
         const uint32_t a = saturn_physical(addr);
-        if (a - 0x05c80020u < 0x40000u) {
-            uint8_t *byte = &s->state.framebuffer[s->state.vdp1_draw_fb][a - 0x05c80020u];
+        if (a - 0x05c80020u < 2u * 0x40000u) {
+            uint8_t *byte = &s->state.framebuffer[s->state.vdp1_draw_fb ^ (a - 0x05c80020u >= 0x40000u)][(a - 0x05c80020u) & 0x3ffffu];
             if (*byte != value) s->state.memory_hash ^= byte_hash((size_t)(byte - (uint8_t *)&s->state), *byte) ^ byte_hash((size_t)(byte - (uint8_t *)&s->state), value);
             *byte = value;
             return;

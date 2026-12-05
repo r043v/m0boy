@@ -405,6 +405,8 @@ static uint32_t cycles_to_event(const Saturn *s)
     return d ? d : 1;
 }
 
+uint32_t saturn_next_event(const Saturn *s) { return cycles_to_event(s); }   /* cycles to the next device event (sleep wait loop) */
+
 void saturn_flush(Saturn *s)
 {
     const unsigned c = s->owed;
@@ -487,11 +489,57 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     if (now >= FRAME_CYCLES) {
         now -= FRAME_CYCLES;
         s->state.frame++;
+        {   // diagnostic: DEEPEEL_SAT_PCSAMPLE=1 prints one master PC sample per frame
+            static int ps = -1;
+            if (ps < 0) ps = getenv("DEEPEEL_SAT_PCSAMPLE") != NULL;
+            if (ps) {   // while the slave is swapped in the master's context parks in state.slave
+                const unsigned mpc = s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc;
+                const unsigned spc = s->state.in_slave ? s->state.cpu.pc : s->state.slave.cpu.pc;
+                fprintf(stderr, "pc m %06x s %06x%s (frame %llu)\n", mpc, spc, s->state.in_slave ? " in-slave" : "", (unsigned long long)s->state.frame);
+            }
+        }
+        {   // diagnostic: DEEPEEL_SAT_V1DUMP=frame prints TVMD and the first VDP1 commands at that frame
+            static int vd = -1; static unsigned vd_frame;
+            if (vd < 0) vd_frame = (unsigned)atol(getenv("DEEPEEL_SAT_V1DUMP") ? getenv("DEEPEEL_SAT_V1DUMP") : "0"), vd = 1;
+            if (vd && s->state.frame == vd_frame) {
+                for (unsigned r = 0; r < 0x180; r += 2) {
+                    const unsigned v = (s->state.vdp2_regs[r] << 8) | s->state.vdp2_regs[r + 1];
+                    if (v) fprintf(stderr, "r%03x %04x\n", r, v);
+                }
+                for (unsigned a = 0; a < 0x100; a += 0x20) {
+                    const uint8_t *m = s->state.vdp1;
+                    const unsigned ctrl = (m[a] << 8) | m[a + 1], size = (m[a + 10] << 8) | m[a + 11];
+                    fprintf(stderr, "cmd %03x ctrl %04x pmod %04x colr %04x src %04x size %04x A %5d %5d B %5d %5d C %5d %5d D %5d %5d\n",
+                            a, ctrl, (m[a + 4] << 8) | m[a + 5], (m[a + 6] << 8) | m[a + 7], (m[a + 8] << 8) | m[a + 9], size,
+                            (int16_t)((m[a + 12] << 8) | m[a + 13]), (int16_t)((m[a + 14] << 8) | m[a + 15]),
+                            (int16_t)((m[a + 16] << 8) | m[a + 17]), (int16_t)((m[a + 18] << 8) | m[a + 19]),
+                            (int16_t)((m[a + 20] << 8) | m[a + 21]), (int16_t)((m[a + 22] << 8) | m[a + 23]),
+                            (int16_t)((m[a + 24] << 8) | m[a + 25]), (int16_t)((m[a + 26] << 8) | m[a + 27]));
+                }
+            }
+        }
+        {   // diagnostic: DEEPEEL_SAT_PCDUMP=addr dumps 64 bytes of work RAM High once at a given frame
+            static int pd = -1;
+            if (pd < 0) pd = getenv("DEEPEEL_SAT_PCDUMP") != NULL;
+            if (pd && s->state.frame == 2200) {
+                const unsigned *r = s->state.in_slave ? s->state.slave.cpu.r : s->state.cpu.r;
+                fprintf(stderr, "regs r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x r14=%08x pc=%06x pr=%08x\n",
+                        r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[14],
+                        s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc,
+                        s->state.in_slave ? s->state.slave.cpu.pr : s->state.cpu.pr);
+                for (unsigned i = 0; i < 0x200; i += 16) {
+                    fprintf(stderr, "%06x:", 0x06003000 + i);
+                    for (unsigned j = 0; j < 16; j += 2)
+                        fprintf(stderr, " %04x", (s->state.wram[SATURN_WRAM_SIZE + 0x3000 + i + j] << 8) | s->state.wram[SATURN_WRAM_SIZE + 0x3000 + i + j + 1]);
+                    fprintf(stderr, "\n");
+                }
+            }
+        }
         saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) & ~8u);
         raise_irq(s, 1);
         trigger(s, 1);
         const uint8_t fbcr = s->state.vdp1_regs[3];
-        if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && (fbcr & 1u))) {
+        if (!(fbcr & 1u) || (s->state.vdp1_manual_pending && (fbcr & 2u))) {
             // A buffer change moves the current draw completion flag to the previous buffer (and copies COPR to
             // LOPR), then the two framebuffers exchange: the display shows the drawing that just finished, the VDP1
             // draws into the other one from now on.  With TVMR.VBE the buffer being drawn into is erased first.

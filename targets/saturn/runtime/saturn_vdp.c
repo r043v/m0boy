@@ -1,5 +1,6 @@
 #include "saturn_vdp.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -34,6 +35,9 @@ typedef struct {
     int sys_x, sys_y;             // system clipping (inclusive)
     int usr_x0, usr_y0, usr_x1, usr_y1;
     int loc_x, loc_y;
+    unsigned cur_cmd;             // diagnostic: command address the current draw belongs to
+    unsigned long drawn;          // diagnostic: pixels plotted since the last reset
+    int stat;                     // diagnostic: log per-command pixel counts
 } V1;
 
 static void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
@@ -151,6 +155,7 @@ static void vdp1_draw(const Saturn *s, V1 *v)
         int p[8];
         for (int i = 0; i < 8; i++) p[i] = s16(m, addr + 12 + i * 2);
         if (!(ctrl & 0x4000)) {                                       // SKIP bit clear: execute the command
+            v->cur_cmd = addr; v->drawn = 0;
             const unsigned tw = ((size >> 8) & 0x3f) * 8, th = size & 0xff;
             const unsigned grda = r16(m, addr + 28) * 8u;
             int q[8];
@@ -195,6 +200,7 @@ static void vdp1_draw(const Saturn *s, V1 *v)
             default: break;
             }
         }
+        if (v->stat) fprintf(stderr, "v1 cmd %03x ctrl %04x drawn %lu\n", addr, ctrl, v->drawn);
         switch ((ctrl >> 12) & 3) {                                   // jump mode
         case 0: addr += 0x20; break;
         case 1: addr = link; break;
@@ -366,6 +372,11 @@ void saturn_vdp1_execute(Saturn *s)
     uint16_t *tmp = calloc(512 * 256, sizeof *tmp);
     if (!tmp) return;
     V1 v1 = { .fb = tmp };
+    {   // diagnostic: DEEPEEL_SAT_V1STAT=1 prints one line per command with its plotted pixel count
+        static int vs = -1;
+        if (vs < 0) vs = getenv("DEEPEEL_SAT_V1STAT") != NULL;
+        v1.stat = vs;
+    }
     vdp1_draw(s, &v1);
     uint8_t *dst = s->state.framebuffer[s->state.vdp1_draw_fb];
     for (unsigned i = 0; i < 512 * 256; i++) {   // the buffer is big-endian bytes on the bus
