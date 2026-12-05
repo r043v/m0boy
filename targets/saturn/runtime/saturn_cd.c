@@ -46,6 +46,22 @@ static int drive_fast(void)
     return v;
 }
 
+// Read-speed multiplier (DEEPEEL_SAT_CD_SPEED, 1 = real drive, 150 sectors/s at double speed): Saturnus delivers its
+// stream in bursts rather than one sector every sector period, so the effective consumption rate the host sees can
+// differ; the multiplier scales only the sector delivery pacing (the seek and spin-up stay mechanical/real).
+static unsigned cd_speed(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("DEEPEEL_SAT_CD_SPEED");
+        long n = e ? atol(e) : 1;
+        if (n < 1) n = 1;
+        if (n > 16) n = 16;
+        v = (int)n;
+    }
+    return (unsigned)v;
+}
+
 static uint16_t reg_get(const Saturn *s, unsigned reg)
 {
     return (uint16_t)(s->state.cd[reg] << 8 | s->state.cd[reg + 1]);
@@ -136,6 +152,12 @@ static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
 #define REPORT_IDLE_CYCLES 448694u
 #define REPORT_SECTOR_DELAY 42480u
 #define SECTOR_CYCLES 180523u   // one video frame (263 x 1716) / 2.5 = 150 sectors/s
+
+// The emulated time the drive needs to hand over one sector of the stream at the configured speed.
+static unsigned sector_cycles(void)
+{
+    return SECTOR_CYCLES / cd_speed();
+}
 
 static unsigned seek_time(uint32_t from, uint32_t to)
 {
@@ -315,7 +337,7 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         }
         const uint32_t sectors = size / SECTOR_USER + (size % SECTOR_USER != 0);
         cd->dir_cycles += seek_time(pickup, lba + FAD_ORIGIN);
-        if (sectors > 1) cd->dir_cycles += (uint64_t)(sectors - 1) * SECTOR_CYCLES;
+        if (sectors > 1) cd->dir_cycles += (uint64_t)(sectors - 1) * sector_cycles();
         cd->dir_lba = lba; cd->dir_size = size;
         cd->dir_end_fad = lba + FAD_ORIGIN + sectors;
         cd->dir_seek_fad = cd->root_cached ? lba + FAD_ORIGIN : FAD_ORIGIN + 16;
@@ -538,7 +560,7 @@ unsigned saturn_cd_deadline(const Saturn *s)
     const SaturnCd *cd = &s->state.cdb;
     unsigned d = UINT32_MAX;
     if (cd->seek_cycles) d = cd->seek_cycles;
-    else if (cd->pend_count) d = cd->pace_acc < SECTOR_CYCLES ? SECTOR_CYCLES - cd->pace_acc : 1;
+    else if (cd->pend_count) { const unsigned sc = sector_cycles(); d = cd->pace_acc < sc ? sc - cd->pace_acc : 1; }
     if (cd->report_cycles && cd->report_cycles < d) d = cd->report_cycles;
     if (cd->dir_seek_cycles && cd->dir_seek_cycles < d) d = cd->dir_seek_cycles;
     if (cd->dir_cycles && cd->dir_cycles < d) d = (unsigned)cd->dir_cycles;
@@ -616,7 +638,7 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
     if (drive_fast() && cd->pend_count && !cd->seek_cycles) stream_fill(s, 0);
     else if (cd->pend_count && !cd->seek_cycles) {   // the drive delivers one sector every 1/150 s of emulated time
         cd->pace_acc += credit;
-        while (cd->pend_count && cd->pace_acc >= SECTOR_CYCLES) { cd->pace_acc -= SECTOR_CYCLES; stream_fill(s, !drive_fast()); sync(s); }
+        while (cd->pend_count && cd->pace_acc >= sector_cycles()) { cd->pace_acc -= sector_cycles(); stream_fill(s, !drive_fast()); sync(s); }
     }
     if (!cd->cmd_cycles) return;
     if (cycles < cd->cmd_cycles) {
