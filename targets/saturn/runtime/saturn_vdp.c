@@ -50,7 +50,7 @@ static void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
 static int iabs(int a) { return a < 0 ? -a : a; }
 static int imax(int a, int b) { return a > b ? a : b; }
 
-static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned src, unsigned w, unsigned u, unsigned v, int *opaque)
+static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned src, unsigned w, unsigned u, unsigned v, int *opaque, int *end_code)
 {
     const uint8_t *m = s->state.vdp1;
     const unsigned mode = (pmod >> 3) & 7, spd = (pmod >> 6) & 1;
@@ -69,7 +69,9 @@ static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned
         code = out = r16(m, (src + (v * w + u) * 2) & VRAM_MASK);
         break;
     }
-    *opaque = spd || code != 0;
+    *end_code = !(pmod & 0x80) &&
+        (mode <= 1 ? code == 0xf : mode <= 4 ? code == 0xff : (code & 0xc000) == 0x4000);
+    *opaque = spd || (mode <= 4 ? code != 0 : code >= 0x4000);
     return out;
 }
 
@@ -90,6 +92,7 @@ static unsigned v1_gouraud(unsigned color, const unsigned shade[4], double x, do
 // span is mapped linearly onto one texture row, so a rectangle at 1:1 reproduces the texture exactly.
 static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, int textured, unsigned grda)
 {
+    if (textured && (!tw || !th)) return;
     const int gouraud = (pmod & 7) == 4;
     unsigned shade[4];
     if (gouraud)
@@ -103,6 +106,7 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
         unsigned tv = textured ? (unsigned)(t * th) : 0;
         if (tv >= th && th) tv = th - 1;
         if (textured && (ctrl & 0x20)) tv = th - 1 - tv;
+        unsigned ends = 0, last_u = tw;
         for (int j = 0; j < cols; j++) {
             const double sj = (double)j / cols, sp = cols > 1 ? (double)j / (cols - 1) : 0;
             unsigned col;
@@ -110,8 +114,12 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
                 unsigned tu = (unsigned)(sj * tw);
                 if (tu >= tw) tu = tw - 1;
                 if (ctrl & 0x10) tu = tw - 1 - tu;
-                int opaque;
-                col = v1_texel(s, pmod, colr, src, tw, tu, tv, &opaque);
+                int opaque, end_code;
+                col = v1_texel(s, pmod, colr, src, tw, tu, tv, &opaque, &end_code);
+                if (end_code && tu != last_u) ++ends;
+                last_u = tu;
+                if (ends == 2) break;
+                if (end_code) continue;
                 if (!opaque) continue;
             } else {
                 col = colr;
