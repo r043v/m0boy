@@ -122,6 +122,9 @@ if(BUILD_TESTS)
     add_test(NAME dos_x86_test COMMAND dos_x86_test)
 endif()
 add_subdirectory(targets/gp32/runtime)
+add_executable(neogeo_host targets/neogeo/host/neogeo_host.c)
+target_link_libraries(neogeo_host PRIVATE m0boy_neogeo_rom)
+
 add_executable(saturn_host targets/saturn/host/saturn_host.c)
 target_link_libraries(saturn_host PRIVATE m0boy_saturn_runtime)
 # Developer option: seed the BIOS work area with deepeel's HLE tables (no BIOS image needed to boot a disc).

@@ -21,3 +21,17 @@ timing instruction par instruction restent à faire.
 
 Sources matérielles : [NeoGeo Development Wiki](https://wiki.neogeodev.org/index.php/Memory_mapped_registers)
 et [pilote Neo Geo de MAME](https://github.com/mamedev/mame/blob/master/src/mame/snk/neogeo.cpp).
+
+## Essai sur l'hôte
+
+```sh
+cmake --build build --target neogeo_host
+build/bin/neogeo_host roms/neogeo/tophuntr.zip roms/neogeo/neogeo.zip \
+  --frames 300 --ppm output/neogeo/boot.ppm
+```
+
+Le chargeur vérifie les puces de la version MVS et accepte l'archive fusionnée
+qui contient aussi le clone AES. Le BIOS par défaut est `sp1-u2` (US v2).
+`--bios-entry NOM` choisit un autre BIOS 128 Kio de l'archive. Le rendu
+compose les sprites et la couche FIX à partir de la VRAM observée au point
+de capture. Les effets de changements en milieu de trame restent à vérifier.

@@ -618,3 +618,122 @@ int ng_frame(NgMachine *m)
     } while (m->state.frame == n);
     return 1;
 }
+
+static uint8_t video_rom(NgMachine *m, NgRom rom, NgDomain domain, uint32_t off, unsigned n)
+{
+    if (!rom.size) return 0;
+    off %= rom.size;
+    uint32_t value = rom.bytes[off];
+    if (m->observe) {
+        for (unsigned i = 1; i < n; ++i) value = value << 8 | rom.bytes[(off + i) % rom.size];
+        emit(m, NG_READ, NG_VIDEO, domain, off, off, n, value);
+    }
+    return rom.bytes[off];
+}
+
+static uint32_t color(uint16_t word, int shadow)
+{
+    unsigned r = ((word >> 7) & 30) | ((word >> 14) & 1);
+    unsigned g = ((word >> 3) & 30) | ((word >> 13) & 1);
+    unsigned b = ((word << 1) & 30) | ((word >> 12) & 1);
+    unsigned scale = shadow ? ((word & 0x8000) ? 128 : 150) : ((word & 0x8000) ? 225 : 255);
+    return 0xff000000u | (r * scale / 31 << 16) | (g * scale / 31 << 8) | b * scale / 31;
+}
+
+static void fixed_row(NgMachine *m, const uint32_t *palette, unsigned y, uint32_t *row)
+{
+    const NgState *s = &m->state;
+    unsigned cart = !!(s->sys & 0x20);
+    NgRom rom = cart ? m->rom.s : m->rom.sfix;
+    if (!rom.size) return;
+    static const unsigned offsets[] = {16, 24, 0, 8};
+    for (unsigned x = 0; x < NG_WIDTH / 8; ++x) {
+        uint16_t word = s->vram[0x7000 + x * 32 + y / 8];
+        unsigned addr = (word & 0xfff) * 32 + (y & 7);
+        const uint32_t *pens = palette + (word >> 12) * 16;
+        for (unsigned i = 0; i < 4; ++i) {
+            uint8_t pix = video_rom(m, rom, cart ? NG_S : NG_SFIX, addr + offsets[i], 1);
+            if (pix & 15) row[x * 8 + i * 2] = pens[pix & 15];
+            if (pix >> 4) row[x * 8 + i * 2 + 1] = pens[pix >> 4];
+        }
+    }
+}
+
+static void sprite_row(NgMachine *m, const uint32_t *palette, unsigned line, uint32_t *row)
+{
+    static const uint16_t zoom_mask[] = {
+        0x0080, 0x0880, 0x0888, 0x2888, 0x288a, 0x2a8a, 0x2aaa, 0xaaaa,
+        0xaaea, 0xbaea, 0xbaeb, 0xbbeb, 0xbbef, 0xfbef, 0xfbff, 0xffff
+    };
+    NgState *s = &m->state;
+    if (!m->rom.c.size || !m->rom.lo.size) return;
+    unsigned x = 0, y = 0, h = 0, width = 0, zoom_y = 0, active = 0;
+    for (unsigned i = 0; i < 381 && active < 96; ++i) {
+        uint16_t vertical = s->vram[0x8200 + i];
+        uint16_t zoom = s->vram[0x8000 + i];
+        if (vertical & 0x40) x = (x + width) & 511;
+        else {
+            x = s->vram[0x8400 + i] >> 7;
+            y = (512 - (vertical >> 7)) & 511;
+            h = vertical & 63;
+            zoom_y = zoom & 255;
+        }
+        width = ((zoom >> 8) & 15) + 1;
+        unsigned dy = (line - y) & 511;
+        if (!h || (h < 32 && dy >= 16 * h)) continue;
+        ++active;
+        if (x >= NG_WIDTH && x <= 496) continue;
+        unsigned backwards = dy >> 8;
+        unsigned zy = (dy & 255) ^ (backwards ? 255 : 0);
+        if (h > 32) {
+            unsigned repeat = 2 * (zoom_y + 1);
+            zy %= repeat;
+            if (zy > zoom_y) {
+                zy = repeat - 1 - zy;
+                backwards ^= 1;
+            }
+        }
+        unsigned line_tile = video_rom(m, m->rom.lo, NG_LO, zoom_y * 256 + zy, 1);
+        unsigned tile = (line_tile >> 4) ^ (backwards ? 31 : 0);
+        unsigned py = (line_tile & 15) ^ (backwards ? 15 : 0);
+        unsigned cell = i * 64 + tile * 2;
+        uint16_t attr = s->vram[cell + 1];
+        unsigned code = s->vram[cell] | ((attr & 0xf0u) << 12);
+        if (!(s->vmode & 8)) {
+            unsigned mask = attr & 8 ? 7 : attr & 4 ? 3 : 0;
+            code = (code & ~mask) | (s->anim & mask);
+        }
+        if (attr & 2) py ^= 15;
+        unsigned base = (code * 128 + py * 4) % m->rom.c.size;
+        unsigned dst = x;
+        uint16_t mask = zoom_mask[width - 1];
+        for (unsigned half = 0; half < 2; ++half) {
+            unsigned src = base + ((half ^ (attr & 1)) ? 0 : 64);
+            uint8_t planes[4];
+            for (unsigned j = 0; j < 4; ++j) planes[j] = m->rom.c.bytes[(src + j) % m->rom.c.size];
+            video_rom(m, m->rom.c, NG_C, src, 4);
+            for (unsigned p = 0; p < 8; ++p) {
+                if (!(mask & (0x8000u >> (half * 8 + p)))) continue;
+                unsigned bit = p ^ ((attr & 1) ? 7 : 0);
+                unsigned pixel = ((planes[0] >> bit) & 1) | ((planes[2] >> bit) & 1) << 1 |
+                                 ((planes[1] >> bit) & 1) << 2 | ((planes[3] >> bit) & 1) << 3;
+                if (dst < NG_WIDTH && pixel) row[dst] = palette[(attr >> 8) * 16 + pixel];
+                dst = (dst + 1) & 511;
+            }
+        }
+    }
+}
+
+void ng_render(NgMachine *m, uint32_t pixels[NG_WIDTH * NG_HEIGHT])
+{
+    const NgState *s = &m->state;
+    const uint16_t *words = s->palette[s->sys >> 7];
+    uint32_t palette[0x1000];
+    for (unsigned n = 0; n < 0x1000; ++n) palette[n] = color(words[n], s->sys & 1);
+    for (unsigned y = 0; y < NG_HEIGHT; ++y) {
+        uint32_t *row = pixels + y * NG_WIDTH;
+        for (unsigned x = 0; x < NG_WIDTH; ++x) row[x] = palette[0xfff];
+        sprite_row(m, palette, y + 16, row);
+        fixed_row(m, palette, y + 16, row);
+    }
+}

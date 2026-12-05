@@ -74,6 +74,7 @@ void ng_reset(NgMachine *m);
 /* One main CPU instruction, interrupt or idle period, plus elapsed peripheral cycles. */
 int ng_step(NgMachine *m);
 int ng_frame(NgMachine *m);
+void ng_render(NgMachine *m, uint32_t pixels[NG_WIDTH * NG_HEIGHT]);
 uint16_t ng_peek16(const NgMachine *m, uint32_t address);
 NgDomain ng_main_rom(const NgMachine *m, uint32_t address, uint32_t *offset);
 NgDomain ng_sound_rom(const NgMachine *m, uint16_t address, uint32_t *offset);
