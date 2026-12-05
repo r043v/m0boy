@@ -147,7 +147,8 @@ static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
 }
 
 // A play or a file read feeds the buffer as it has room: what does not fit stays pending (the drive keeps playing)
-// and moves in when the host frees sectors.  The end of the stream raises PEND (and EFLS for a file read).
+// and moves in when the host frees sectors.  The end of the stream goes busy for two report frames, then shows the
+// pause state and raises PEND (and EFLS for a file read) — cd_end_pause below.
 // Play and file reads run at the drive's pace (150 sectors/s at double speed).
 #define REPORT_IDLE_CYCLES 448694u
 #define REPORT_SECTOR_DELAY 42480u
@@ -169,6 +170,7 @@ static unsigned seek_time(uint32_t from, uint32_t to)
                           + (to < from || distance >= 150u ? sector_clocks : 0u);
     return (unsigned)(clocks * SECTOR_CYCLES / sector_clocks);
 }
+static void cd_end_pause(Saturn *s);
 static void stream_fill(Saturn *s, int paced)
 {
     SaturnCd *cd = &s->state.cdb;
@@ -187,10 +189,15 @@ static void stream_fill(Saturn *s, int paced)
     cd->fad = cd->pend_fad;
     if (cd->buf_count == SATURN_CD_BUFFER) cd->hirq |= HIRQ_BFUL;
     if (cd->pend_count) { cd->status = ST_PLAY; return; }
-    cd->hirq |= HIRQ_PEND | (cd->pend_file ? HIRQ_EFLS : 0u);
-    cd->pend_file = 0;
+    // The end of a play or a file read is not instantaneous: like the drive (Saturnus cdb.cpp), the status goes
+    // busy for about two periodic-report frames before the pause state is shown and the play-end IRQ is raised.
     cd->play_end = cd->fad;
-    cd->status = ST_PAUSE;
+    if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd end f%u fad=%x buf=%u\n", (unsigned)s->state.frame, cd->fad, cd->buf_count);
+    cd->status = ST_BUSY;
+    cd->end_efls = cd->pend_file;
+    cd->pend_file = 0;
+    cd->end_pause_cycles = drive_fast() ? 0u : 2u * (263u * 1716u);
+    if (!cd->end_pause_cycles) cd_end_pause(s);
 }
 
 static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
@@ -202,9 +209,11 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     cd->fad = fad;
     cd->pace_acc = 0;
     cd->seek_cycles = 0;
+    cd->end_pause_cycles = 0; cd->end_efls = 0;   // a new stream replaces a play end that has not landed yet
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
     cd->status = ST_SEEK;
     cd->seek_cycles = drive_fast() ? 0 : seek_time(old_fad, fad);
+    if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd begin f%u fad=%x n=%u file=%d seek=%u\n", (unsigned)s->state.frame, fad, count, file, cd->seek_cycles);
 }
 
 static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t cr4)
@@ -451,7 +460,7 @@ static void command(Saturn *s)
         break;
     }
     case 0x04:                                                              // Initialize CD System
-        cd->buf_count = 0; cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0;
+        cd->buf_count = 0; cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;
         if (!cd->auth_seek_cycles) {
             cd->status = s->disc ? ST_PAUSE : ST_NODISC;
             cd->fad = FAD_ORIGIN;
@@ -477,6 +486,7 @@ static void command(Saturn *s)
     case 0x30: case 0x40: case 0x42: case 0x44: case 0x46:                  // device connection, filter range/subheader/mode/connection
         cd->hirq |= HIRQ_ESEL; respond_status(s); break;                    // single buffer partition: the filters are not modelled, but the selector flag is raised
     case 0x11: case 0x12:                                                   // Seek: start 0 stops the drive (standby), otherwise it pauses on its frame address
+        cd->end_pause_cycles = 0; cd->end_efls = 0;
         cd->status = (cr1 >> 8) == 0x11 && !(cr1 & 0xff) && !cr2 && s->disc ? ST_STANDBY : ST_PAUSE; cd->hirq |= HIRQ_PEND; respond_status(s); break;
     case 0x54: {                                                            // Get Sector Info: frame address of a buffered sector, no subheader
         const unsigned i = cr2 & 0xff;
@@ -555,6 +565,19 @@ static void command(Saturn *s)
     sync(s);
 }
 
+// The end of the busy pause: the pause status becomes visible and the play-end IRQ (PEND, plus EFLS for a
+// file read) is raised — two periodic-report frames after the last sector, like the drive.
+static void cd_end_pause(Saturn *s)
+{
+    SaturnCd *cd = &s->state.cdb;
+    cd->end_pause_cycles = 0;
+    cd->status = ST_PAUSE;
+    cd->hirq |= HIRQ_PEND | (cd->end_efls ? HIRQ_EFLS : 0u);
+    cd->end_efls = 0;
+    if (!cd->cmd_partial && !cd->cmd_cycles) respond_status(s);
+    sync(s);
+}
+
 unsigned saturn_cd_deadline(const Saturn *s)
 {
     const SaturnCd *cd = &s->state.cdb;
@@ -568,6 +591,7 @@ unsigned saturn_cd_deadline(const Saturn *s)
     if (cd->auth_seek_cycles && cd->auth_seek_cycles < d) d = cd->auth_seek_cycles;
     if (cd->startup_cycles && cd->startup_cycles < d) d = cd->startup_cycles;
     if (cd->cmd_cycles && cd->cmd_cycles < d) d = cd->cmd_cycles;
+    if (cd->end_pause_cycles && cd->end_pause_cycles < d) d = cd->end_pause_cycles;
     return d ? d : 1;
 }
 
@@ -607,6 +631,10 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
         sync(s);
     } else if (cd->report_cycles) {
         cd->report_cycles -= cycles;
+    }
+    if (cd->end_pause_cycles) {
+        if (cycles >= cd->end_pause_cycles) cd_end_pause(s);
+        else cd->end_pause_cycles -= cycles;
     }
     if (cd->dir_seek_cycles && cycles >= cd->dir_seek_cycles) {
         cd->dir_seek_cycles = 0;

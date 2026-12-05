@@ -93,6 +93,8 @@ typedef struct {
     uint8_t cmd_partial;                    /* the host has started writing a command (CR1-CR3) and not yet triggered it with CR4 */
     uint8_t results_read;                  /* CR4 was consumed by the host */
     unsigned report_cycles;                /* countdown to the next drive status report */
+    unsigned end_pause_cycles;             /* remaining master cycles of the busy pause a play end enters before the pause status and PEND */
+    uint8_t end_efls;                      /* the ending stream is a file read: its play-end raises EFLS with PEND */
 } SaturnCd;
 
 typedef struct {
