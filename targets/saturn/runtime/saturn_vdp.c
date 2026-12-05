@@ -220,6 +220,7 @@ typedef struct {
     unsigned plane_w, plane_h;                // in pages (1 or 2)
     unsigned plane_addr[4];
     unsigned scx, scy;                        // 8.8 fixed
+    unsigned zmx, zmy;                        // bitmap sampling step in 1/256 pixel (0x100 = 1.0); tiles have none
     unsigned prio, caos, transp_off;
     unsigned bm_w, bm_h, bm_addr, bm_pal;
 } Bg;
@@ -268,6 +269,17 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
     const unsigned scy = n < 2 ? reg(s, 0x74 + n * 0x10) << 8 | (reg(s, 0x76 + n * 0x10) >> 8)
                                 : reg(s, 0x92 + (n - 2) * 4) << 8;
     b->scx = scx & 0x7ffff; b->scy = scy & 0x7ffff;
+    if (n < 2 && b->bitmap) {
+        // ZMXIN0/ZMYIN0 (and NBG1's ZMXIN1/ZMYIN1), read like the scroll: 21-bit window over two 16-bit registers.
+        // Values below 0x100 sample the bitmap faster than one pixel per screen pixel, i.e. enlarge it:
+        // Clockwork Knight's FMV (ZMXIN0 = 230) stretches its 288-px rasters to 288 * 256/230 = 320.7 px.
+        const unsigned zmx = n == 0 ? reg(s, 0x78) << 8 | (reg(s, 0x7a) >> 8) : reg(s, 0x88) << 8 | (reg(s, 0x8a) >> 8);
+        const unsigned zmy = n == 0 ? reg(s, 0x7c) << 8 | (reg(s, 0x7e) >> 8) : reg(s, 0x8c) << 8 | (reg(s, 0x8e) >> 8);
+        b->zmx = zmx ? zmx & 0x3ff : 0x100;
+        b->zmy = zmy ? zmy & 0x3ff : 0x100;
+    } else {
+        b->zmx = 0x100; b->zmy = 0x100;
+    }
     const unsigned pri = n < 2 ? reg(s, 0xf8) >> (n * 8) : reg(s, 0xfa) >> ((n - 2) * 8);
     b->prio = pri & 7;
     b->caos = (reg(s, 0xe4) >> (n * 4)) & 7;
@@ -424,7 +436,11 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
             for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
                 if (!bg[n].on || !bg[n].prio) continue;
                 uint32_t c;
-                if (bg_pixel(s, &bg[n], (bg[n].scx >> 8) + x, (bg[n].scy >> 8) + y, &c) && bg[n].prio >= best) {
+                // Bitmap zoom scales the screen-to-bitmap step; the scroll itself is not zoomed (Clockwork Knight's
+                // FMV lands at screen 14 with scroll 19 and bitmap offset 32: (32 - 19) * 256/230, like the oracle).
+                const unsigned bx = bg[n].bitmap ? (bg[n].scx >> 8) + ((x * bg[n].zmx) >> 8) : (bg[n].scx >> 8) + x;
+                const unsigned by = bg[n].bitmap ? (bg[n].scy >> 8) + ((y * bg[n].zmy) >> 8) : (bg[n].scy >> 8) + y;
+                if (bg_pixel(s, &bg[n], bx, by, &c) && bg[n].prio >= best) {
                     best = bg[n].prio; col = c; source = 1u << n;
                 }
             }
