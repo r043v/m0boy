@@ -361,6 +361,20 @@ static uint32_t apply_color_offset(uint32_t color, const int offset[3])
     return 0xff000000u | r << 16 | g << 8 | b;
 }
 
+void saturn_vdp1_execute(Saturn *s)
+{
+    uint16_t *tmp = calloc(512 * 256, sizeof *tmp);
+    if (!tmp) return;
+    V1 v1 = { .fb = tmp };
+    vdp1_draw(s, &v1);
+    uint8_t *dst = s->state.framebuffer[s->state.vdp1_draw_fb];
+    for (unsigned i = 0; i < 512 * 256; i++) {   // the buffer is big-endian bytes on the bus
+        dst[i * 2] = (uint8_t)(tmp[i] >> 8);
+        dst[i * 2 + 1] = (uint8_t)tmp[i];
+    }
+    free(tmp);
+}
+
 int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
 {
     const unsigned tvmd = reg(s, 0x00);
@@ -375,9 +389,9 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
     Bg bg[4];
     for (int n = 0; n < 4; n++) bg_setup(s, &bg[n], n);
 
-    // VDP1 sprite layer
-    uint16_t *fb = calloc(512 * 256, sizeof *fb);
-    if (fb) { V1 v1 = { .fb = fb }; vdp1_draw(s, &v1); }
+    // VDP1 sprite layer: the display shows the buffer the VDP1 does NOT draw into (the exchange publishes a finished
+    // drawing); 0x0000 words are transparent.
+    const uint8_t *vis = s->state.framebuffer[s->state.vdp1_draw_fb ^ 1];
     const unsigned spctl = reg(s, 0xe0), sptype = spctl & 15, sp_rgb_mode = (spctl >> 5) & 1;
     const unsigned sp_caos = (reg(s, 0xe6) >> 4) & 7;
     const unsigned back = reg(s, 0xac), back_addr = (((back & 7) << 16) | reg(s, 0xae)) * 2;
@@ -403,8 +417,9 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                     best = bg[n].prio; col = c; source = 1u << n;
                 }
             }
-            if (fb && fb[(y / ys) * 512 + x / xs]) {                 // sprite: wins ties against every background
-                const unsigned px = fb[(y / ys) * 512 + x / xs];
+            const unsigned fo = ((y / ys) * 512u + x / xs) * 2u;
+            const unsigned px = ((unsigned)vis[fo] << 8) | vis[fo + 1];
+            if (px) {                 // sprite: wins ties against every background
                 unsigned prio = 0, data = px;
                 uint32_t c = 0;
                 int opaque = 1;
@@ -438,6 +453,5 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
             argb[y * width + x] = col;
         }
     }
-    free(fb);
     return 0;
 }

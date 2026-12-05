@@ -30,8 +30,7 @@ static size_t bus_offset(uint32_t addr)
     REGION(0x05a00000u, sound);
     REGION(0x05b00000u, scsp);
     REGION(SATURN_VDP1, vdp1);
-    REGION(0x05c80000u, framebuffer);
-    REGION(0x05d00000u, vdp1_regs);
+    REGION(0x05c80000u, vdp1_regs);
     REGION(SATURN_VDP2, vdp2);
     REGION(0x05f00000u, cram);
     REGION(0x05f80000u, vdp2_regs);
@@ -112,6 +111,11 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         const uint32_t a = saturn_physical(addr);
         if (a < s->bios_size) return s->bios[a];
     }
+    {   // VDP1 framebuffer window ($05C80020..): the CPUs see the buffer the VDP1 draws into; the display shows the
+        // other one until the next exchange (the 32-byte register window sits in front of the two buffers).
+        const uint32_t a = saturn_physical(addr);
+        if (a - 0x05c80020u < 0x40000u) return s->state.framebuffer[s->state.vdp1_draw_fb][a - 0x05c80020u];
+    }
     const size_t offset = bus_offset(addr);
     // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
     // a game that reads 0 there believes a NetLink modem is plugged in and waits for it.
@@ -141,6 +145,15 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         }
     }
     if (s->bios && saturn_physical(addr) < s->bios_size) return;   // ROM
+    {   // VDP1 framebuffer window (see saturn_peek): writes reach the buffer the VDP1 draws into
+        const uint32_t a = saturn_physical(addr);
+        if (a - 0x05c80020u < 0x40000u) {
+            uint8_t *byte = &s->state.framebuffer[s->state.vdp1_draw_fb][a - 0x05c80020u];
+            if (*byte != value) s->state.memory_hash ^= byte_hash((size_t)(byte - (uint8_t *)&s->state), *byte) ^ byte_hash((size_t)(byte - (uint8_t *)&s->state), value);
+            *byte = value;
+            return;
+        }
+    }
     const size_t offset = bus_offset(addr);
     if (!offset) return;
     store_bus_byte(s, offset, value);

@@ -1,4 +1,7 @@
 #include "saturn_devices.h"
+#include "saturn_vdp.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // Approximate NTSC video cadence for polling and VBlank events.
@@ -241,6 +244,13 @@ void saturn_devices_reset(Saturn *s)
     oc[0x1e2] = 0x03; oc[0x1e3] = 0xf0;   // BCR1 $FFFFFFE0
     oc[0x1e6] = 0x00; oc[0x1e7] = 0xfc;   // BCR2 $FFFFFFE4
     oc[0x1ea] = 0xaa; oc[0x1eb] = 0xff;   // WCR  $FFFFFFE8
+    // VDP1 state the real BIOS leaves after its video init (Saturnus, Clockwork Knight US at BIOS start):
+    // 16-bit colour (TVMR), manual frame change (FBCR.FCM — no automatic exchange at VBlank), drawing ready to run
+    // (PTMR), erase window over the full screen (EWRR).  Without FCM the buffers would exchange every VBlank and the
+    // game's direct framebuffer writes would alternate between the two halves until the game sets the mode itself.
+    const uint8_t vdp1_init[] = { 0x00, 0x03, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x58, 0xe0 };
+    memcpy(s->state.vdp1_regs, vdp1_init, sizeof vdp1_init);
+    s->state.vdp1_regs[0x10] = 0x01;   // EDSR: before-frame end
     saturn_cd_reset(s);
 }
 
@@ -482,9 +492,19 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         trigger(s, 1);
         const uint8_t fbcr = s->state.vdp1_regs[3];
         if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && (fbcr & 1u))) {
-            // A buffer change moves the current draw completion flag to the previous buffer.
+            // A buffer change moves the current draw completion flag to the previous buffer (and copies COPR to
+            // LOPR), then the two framebuffers exchange: the display shows the drawing that just finished, the VDP1
+            // draws into the other one from now on.  With TVMR.VBE the buffer being drawn into is erased first.
             s->state.vdp1_regs[0x11] >>= 1;
+            s->state.vdp1_regs[0x12] = s->state.vdp1_regs[0x14];
+            s->state.vdp1_regs[0x13] = s->state.vdp1_regs[0x15];
+            s->state.vdp1_draw_fb ^= 1u;
+            if (s->state.vdp1_regs[0] & 8u) {
+                uint8_t *fb = s->state.framebuffer[s->state.vdp1_draw_fb];
+                for (unsigned i = 0; i + 1 < 0x40000u; i += 2) { fb[i] = s->state.vdp1_regs[6]; fb[i + 1] = s->state.vdp1_regs[7]; }   // EWDR fill word
+            }
             s->state.sprite_end_at = (s->state.vdp1_regs[5] & 2u) ? s->state.cycles + SPRITE_DRAW_CYCLES : 0;
+            if (s->state.vdp1_regs[5] & 2u) saturn_vdp1_execute(s);
         }
         s->state.vdp1_manual_pending = 0;
         saturn_cd_tick(s);
@@ -590,13 +610,19 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
 {
     const uint32_t addr = saturn_physical(address);
     if (addr - SATURN_CD_REGS < 0x8000) { saturn_cd_write(s, address, width, value); return; }
-    if (addr - 0x05d00000u < 0x20) {   // VDP1 registers: PTMR (+$04) starts the drawing; the drawing is instantaneous here, so EDSR (+$10) reports
-        const uint32_t reg = addr - 0x05d00000u;   // the current frame end (CEF, bit 1) and the before-frame end (BEF, bit 0)
+    if (addr - 0x05c80000u < 0x20) {   // VDP1 registers: PTMR (+$04) starts the drawing; the drawing is instantaneous here, so EDSR (+$10) reports
+        const uint32_t reg = addr - 0x05c80000u;   // the current frame end (CEF, bit 1) and the before-frame end (BEF, bit 0)
+        {   // diagnostic: DEEPEEL_SAT_VDP1TRACE=1 logs the game's register writes
+            static int trace = -1;
+            if (trace < 0) trace = getenv("DEEPEEL_SAT_VDP1TRACE") != NULL;
+            if (trace) fprintf(stderr, "vdp1 w %04x w%u = %0*x (frame %llu)\n", (unsigned)(0x05c80000u + reg), width, width * 2, value, (unsigned long long)s->state.frame);
+        }
         if (reg < 0x10) for (unsigned i = 0; i < width && reg + i < 0x10; i++) s->state.vdp1_regs[reg + i] = (uint8_t)(value >> (8 * (width - 1 - i)));   // TVMR, FBCR, PTMR ... as written
         if (reg <= 3 && reg + width > 3 && (s->state.vdp1_regs[3] & 2u)) s->state.vdp1_manual_pending = 1;
         if (reg <= 5 && reg + width > 5 && (s->state.vdp1_regs[5] & 1u)) {
             s->state.vdp1_regs[0x11] &= ~2u;
             s->state.sprite_end_at = s->state.cycles + SPRITE_DRAW_CYCLES;
+            saturn_vdp1_execute(s);   // the drawing lands in the draw-side framebuffer; the display sees it at the next exchange
         }
         if (reg <= 0x0d && reg + width > 0x0d) s->state.sprite_end_at = 0;   // ENDR aborts drawing without a Draw End interrupt.
         return;

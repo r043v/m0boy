@@ -115,7 +115,8 @@ typedef struct {
     SaturnCd cdb;
     uint8_t wram[2 * SATURN_WRAM_SIZE];
     uint8_t sound[0x80000], scsp[0x1000];
-    uint8_t vdp1[0x80000], framebuffer[0x40000], vdp1_regs[0x20];
+    uint8_t vdp1[0x80000], framebuffer[2][0x40000], vdp1_regs[0x20];
+    uint8_t vdp1_draw_fb;   /* the framebuffer the VDP1 draws into; the display shows the other one until the next exchange */
     uint8_t vdp2[0x80000], cram[0x1000], vdp2_regs[0x200];
     uint8_t smpc[0x80], scu[0x100], cd[0x40];
     uint8_t smem[4];          /* SMPC battery-backed settings (SETSMEM): the BIOS keeps its language there */
