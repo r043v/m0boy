@@ -37,6 +37,15 @@
 #define FAD_ORIGIN 150u
 #define SECTOR_USER 2048u
 
+// Diagnostic override (unit fixtures cannot spend the ~3M-cycle real seek of a step budget):
+// the seek completes instantly and the pending stream is delivered in one burst instead of 150 sectors/s.
+static int drive_fast(void)
+{
+    static int v = -1;
+    if (v < 0) v = getenv("DEEPEEL_SAT_DRIVE_FAST") != NULL;
+    return v;
+}
+
 static uint16_t reg_get(const Saturn *s, unsigned reg)
 {
     return (uint16_t)(s->state.cd[reg] << 8 | s->state.cd[reg + 1]);
@@ -162,7 +171,7 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     cd->seek_cycles = 0;
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
     cd->status = ST_SEEK;
-    cd->seek_cycles = seek_time(old_fad, fad);
+    cd->seek_cycles = drive_fast() ? 0 : seek_time(old_fad, fad);
 }
 
 static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t cr4)
@@ -587,15 +596,16 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
         if (cycles >= cd->seek_cycles) {
             credit -= cd->seek_cycles;
             cd->seek_cycles = 0;
-            stream_fill(s, 1);   // The next sector starts accruing time after this delivery.
+            stream_fill(s, !drive_fast());   // The next sector starts accruing time after this delivery.
             sync(s);
         } else {
             cd->seek_cycles -= cycles;
         }
     }
-    if (cd->pend_count && !cd->seek_cycles) {   // the drive delivers one sector every 1/150 s of emulated time
+    if (drive_fast() && cd->pend_count && !cd->seek_cycles) stream_fill(s, 0);
+    else if (cd->pend_count && !cd->seek_cycles) {   // the drive delivers one sector every 1/150 s of emulated time
         cd->pace_acc += credit;
-        while (cd->pend_count && cd->pace_acc >= SECTOR_CYCLES) { cd->pace_acc -= SECTOR_CYCLES; stream_fill(s, 1); sync(s); }
+        while (cd->pend_count && cd->pace_acc >= SECTOR_CYCLES) { cd->pace_acc -= SECTOR_CYCLES; stream_fill(s, !drive_fast()); sync(s); }
     }
     if (!cd->cmd_cycles) return;
     if (cycles < cd->cmd_cycles) {

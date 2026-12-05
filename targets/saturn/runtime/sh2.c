@@ -113,13 +113,28 @@ static inline void time_sync(Saturn *s)
     s->deadline = 0;
 }
 
+// A misaligned data access is a CPU address error on the SH-2: the bus still performs the access with the low address
+// bits ignored, and the exception (vector 9) is taken at the instruction boundary.  A DMA transfer raising it instead
+// keeps the historical halt (the DMA address error is its own exception, not modelled yet).
+static int bus_misaligned(Saturn *s, uint32_t *addr, unsigned width)
+{
+    if (!(*addr & (width - 1))) return 0;
+    if (s->in_dmac) {
+        s->state.cpu.stop = SATURN_ADDRESS_ERROR;
+        return 1;
+    }
+    *addr &= ~(uint32_t)(width - 1);
+    if (!s->state.cpu.addr_err_pending) {
+        s->state.cpu.addr_err_pending = 1;
+        s->state.cpu.addr_err_pc = s->state.cpu.pc;
+    }
+    return 0;
+}
+
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
 {
     uint32_t value = 0;
-    if (addr & (width - 1)) {
-        s->state.cpu.stop = SATURN_ADDRESS_ERROR;
-        return 0;
-    }
+    if (bus_misaligned(s, &addr, width)) return 0;
     if (!s->observe && !s->probe) {
         const uint8_t *ram = work_ram(s, addr);
         if (ram) {
@@ -200,10 +215,12 @@ static void dmac_run(Saturn *s, unsigned ch)
     const int sstep = ((chcr >> 12) & 3) == 1 ? (int)unit : ((chcr >> 12) & 3) == 2 ? -(int)unit : 0;
     const int dstep = ((chcr >> 14) & 3) == 1 ? (int)unit : ((chcr >> 14) & 3) == 2 ? -(int)unit : 0;
     if (!tcr) tcr = 0x1000000u;
+    s->in_dmac = 1;
     for (; tcr; tcr--) {
         for (unsigned o = 0; o < unit; o += width) write_bus(s, dar + o, width, read_bus(s, sar + o, width));
         sar += (uint32_t)sstep; dar += (uint32_t)dstep;
     }
+    s->in_dmac = 0;
     chip32_set(s, base, sar); chip32_set(s, base + 4, dar); chip32_set(s, base + 8, 0);
     chip32_set(s, base + 12, chcr | 2u);
     if (chcr & 4) s->state.irq_pending |= 1u << (SATURN_IRQ_DMAC0 + ch);
@@ -211,10 +228,7 @@ static void dmac_run(Saturn *s, unsigned ch)
 
 static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
-    if (addr & (width - 1)) {
-        s->state.cpu.stop = SATURN_ADDRESS_ERROR;
-        return;
-    }
+    if (bus_misaligned(s, &addr, width)) return;
     if (s->probe) s->probe(s->user, 1, addr, width, value, s->state.cpu.pc, s->state.in_slave);
     if (!s->observe && !s->probe && work_ram(s, addr)) {   // work RAM: no device can see the write
         for (unsigned i = 0; i < width; i++) saturn_poke(s, addr + i, (uint8_t)(value >> ((width - i - 1) * 8)));
@@ -770,6 +784,17 @@ static int step_inner(Saturn *s, int alternate)
     if (c->stop != SATURN_RUNNING) return 0;
     const int batch = !alternate && !s->state.in_slave && !s->state.slave_on && !s->observe && !s->probe;
     if (!batch && s->owed) saturn_flush(s);
+    if (c->addr_err_pending) {   // CPU address error (vector 9): higher priority than any interrupt, like Saturnus
+        if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = 9; e[2] = 9; e[3] = c->addr_err_pc; }
+        else s->state.ev_lost++;
+        push(s, c->sr);
+        push(s, c->addr_err_pc);   // the faulting instruction: the handler either repairs or resumes past it
+        c->addr_err_pending = 0;
+        c->sr |= 0xf0u;
+        c->pc = read_bus(s, c->vbr + 9 * 4, 4);
+        if (batch) { s->owed = 5; s->last_cycles = 5; saturn_flush(s); } else { saturn_devices_tick(s, 5); s->deadline = 0; }
+        return c->stop == SATURN_RUNNING;
+    }
     const int irq = alternate || s->state.irq_hold || (!s->state.irq_pending && !(s->state.onchip[0x10] & s->state.onchip[0x11] & 0x0e)) ? -1 : saturn_irq_ready(s);
     if (irq >= 0) {
         if (s->owed) saturn_flush(s);   // the interrupt is logged and taken at the exact bus clock

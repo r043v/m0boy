@@ -44,6 +44,10 @@ typedef struct {
     SaturnStop stop;
     uint32_t fault_pc;
     uint16_t fault_opcode;
+    /* Misaligned data access: the bus ignores the low address bits (the access lands on the aligned address) and the
+       CPU takes an address error exception (vector 9, VBR + $24) at the instruction boundary, before any interrupt. */
+    uint8_t addr_err_pending;
+    uint32_t addr_err_pc;
 } SaturnCpu;
 
 typedef struct {
@@ -166,6 +170,7 @@ typedef struct {
     void (*observe_opcode)(void *user, uint16_t opcode);
     int interp_only;
     uint64_t native_steps;
+    uint8_t in_dmac;   // the on-chip DMAC loop is running: a misaligned transfer halts (DMA address error) instead of raising a CPU exception
     // Deferred device time (play path: no observe/probe, slave off).  `owed` cycles have run on the master but the devices
     // have not been ticked for them; the first device event is `deadline` cycles after the last flush, so a batch never
     // straddles one.  Any access outside the work RAM synchronizes first, so the result equals a tick per instruction.
