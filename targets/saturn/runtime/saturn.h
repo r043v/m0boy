@@ -145,6 +145,8 @@ typedef struct {
     } snd;
     uint32_t irqlog_total[2];     /* interrupts taken since the start, every CPU (deepeel DSY "irqlog" = master, "irqlog68" = sound 68000) */
     uint8_t irqlog[2][256][16];   /* ring: clock u32, interrupted pc u32, vector u16, source u8, cpu u8 (0 master, 2 sound 68000), level u8 */
+    uint32_t dmalog_total;       /* SCU DMA transfers started since the start (deepeel DSY "dmalog") */
+    uint32_t dmalog[256][4];     /* ring, words LE: source u32, destination u32, byte count u32, address-increment register u32 */
     uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
 } SaturnState;
 

@@ -40,4 +40,7 @@ int saturn_snd_tick(Saturn *s, unsigned cycles);
 void saturn_irqlog_add(Saturn *s, unsigned cpu, unsigned source, unsigned vector, unsigned level, uint32_t pc);
 void saturn_irqlog_export(const Saturn *s, unsigned ring, uint8_t *out);   /* ring 0 master SH-2, 1 sound 68000 */
 
+/* SCU DMA journal: one entry per burst started (direct, or every indirect-table entry); same 4112-byte DSY export, 16-byte entries = source, destination, byte count, address-increment register. */
+void saturn_dmalog_export(const Saturn *s, uint8_t *out);   /* DSY block "dmalog" */
+
 #endif

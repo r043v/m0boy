@@ -148,6 +148,25 @@ static int range_contains(uint32_t addr, unsigned width, uint32_t base, unsigned
     return addr - base <= size - width;
 }
 
+static void dmalog_add(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint32_t add)
+{
+    uint32_t *e = s->state.dmalog[s->state.dmalog_total++ & 255u];
+    e[0] = src; e[1] = dst; e[2] = count; e[3] = add;
+}
+
+void saturn_dmalog_export(const Saturn *s, uint8_t *out)
+{
+    const uint32_t total = s->state.dmalog_total;
+    memset(out, 0, 4112);
+    for (unsigned i = 0; i < 4; i++) out[i] = (uint8_t)(total >> (8 * i));
+    const uint32_t n = total < 256u ? total : 256u;
+    for (uint32_t k = 0; k < n; k++) {
+        const uint32_t *e = s->state.dmalog[(total - n + k) & 255u];
+        for (unsigned w = 0; w < 4; w++) for (unsigned b = 0; b < 4; b++)
+            out[16 + k * 16 + w * 4 + b] = (uint8_t)(e[w] >> (8 * b));
+    }
+}
+
 static int in_wram(uint32_t addr, unsigned width)
 {
     return range_contains(addr, width, SATURN_WRAM_L, SATURN_WRAM_SIZE) ||
@@ -158,7 +177,8 @@ static int dma_destination(uint32_t addr, unsigned width)
 {
     return in_wram(addr, width) ||
            range_contains(addr, width, 0x05a00000, 0x80000) ||
-           range_contains(addr, width, SATURN_VDP1, 0xc0000) ||
+           range_contains(addr, width, SATURN_VDP1, 0x80000) ||          // VDP1 command/texture VRAM
+           range_contains(addr, width, 0x05c80000, 0x80000) ||           // register window + the two framebuffers
            range_contains(addr, width, SATURN_VDP2, 0x80000) ||
            range_contains(addr, width, 0x05f00000, 0x1000);
 }
@@ -207,12 +227,14 @@ static void dma(Saturn *s, unsigned channel)
             if (!in_wram(table, 12)) goto unsupported;
             const uint32_t n = peek32(s, table) & 0xfffffu, d = saturn_physical(peek32(s, table + 4));
             const uint32_t r = peek32(s, table + 8);
+            dmalog_add(s, r & 0x7fffffffu, d, n ? n : 0x100000u, add);
             if (dma_burst(s, saturn_physical(r & 0x7fffffffu), d, n ? n : 0x100000u, add) < 0) goto unsupported;
             if (r & 0x80000000u) break;
         }
         raise_irq(s, 11 - channel);
         return;
     }
+    dmalog_add(s, src, dst, count, add);
     if (dma_burst(s, src, dst, count, add) < 0) goto unsupported;
     raise_irq(s, 11 - channel);
     return;
