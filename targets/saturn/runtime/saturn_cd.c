@@ -79,6 +79,17 @@ static void sync(Saturn *s)
     s->state.cdb.irq_line = line;
 }
 
+static uint32_t lead_out_fad(const Saturn *s);
+
+// CR1 bit 7 (Saturnus CurPosInfo.is_cdrom): the pickup sits on a CD-ROM (data) sector — true whenever the current
+// FAD is inside the data track, false over the audio tracks and the lead-out.  A CD-DA play, a parked pickup on
+// an audio track and a no-disc state all report 0.
+static unsigned on_data_track(const Saturn *s)
+{
+    const SaturnCd *cd = &s->state.cdb;
+    return s->disc && cd->fad >= FAD_ORIGIN && cd->fad < lead_out_fad(s);
+}
+
 static void respond_status(Saturn *s)
 {
     const SaturnCd *cd = &s->state.cdb;
@@ -89,7 +100,7 @@ static void respond_status(Saturn *s)
         reg_set(s, REG_CR4, 0xffff);
         return;
     }
-    const unsigned data_track = cd->status == ST_PLAY || cd->options != 0;
+    const unsigned data_track = on_data_track(s);
     reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | data_track << 7));
     reg_set(s, REG_CR2, 0x4101);
     reg_set(s, REG_CR3, (uint16_t)(0x0100 | (cd->fad >> 16 & 0xff)));
