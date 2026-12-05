@@ -156,11 +156,6 @@ target_compile_definitions(m0recomp_lib PRIVATE
 find_package(ZLIB REQUIRED)
 add_executable(m0boy src/m0boy_main.cpp)
 target_link_libraries(m0boy PRIVATE ZLIB::ZLIB m0recomp_lib)
-if(TARGET neogeo_host)
-    target_link_libraries(m0boy PRIVATE m0boy_neogeo_rom)
-    target_compile_definitions(m0boy PRIVATE M0BOY_HAVE_NEOGEO=1)
-    add_dependencies(m0boy neogeo_host)
-endif()
 # libdeepeel (the sibling checkout): linked in, so `m0boy ROM` needs no deepeel executable
 set(DEEPEEL_DIR "${PROJECT_SOURCE_DIR}/../memscan" CACHE PATH "deepeel checkout (libdeepeel); empty to run an external deepeel")
 target_compile_definitions(m0boy PRIVATE M0BOY_DEEPEEL_SOURCE_DIR="${DEEPEEL_DIR}")
