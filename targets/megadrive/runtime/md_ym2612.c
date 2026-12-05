@@ -297,14 +297,18 @@ static void ym_timers(MdYm2612 *y) {
     }
 }
 
-static int clip9(int v) { return v > 256 ? 256 : v < -257 ? -257 : v; }
+static int clip_mix(int v, int opnb)
+{
+    if (opnb) return v;
+    return v > 256 ? 256 : v < -257 ? -257 : v;
+}
 
-void md_ym_sample(MdYm2612 *y, int *left, int *right) {
+static void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb) {
     /* Key state is sampled once per sample: an off and on between two
      * samples changes nothing. */
     for (unsigned ch = 0; ch < 6; ++ch) ym_keys(y, ch);
     y->csm_key = 0;
-    ym_timers(y);
+    if (!opnb) ym_timers(y);
     /* The envelope runs on every third sample; its counter counts those. */
     if ((++y->env_counter & 3u) == 3u) ++y->env_counter;
     const int envelope = (y->env_counter & 3u) == 0u;
@@ -323,6 +327,7 @@ void md_ym_sample(MdYm2612 *y, int *left, int *right) {
     } else y->lfo_counter = 0;
     *left = *right = 0;
     for (unsigned ch = 0; ch < 6; ++ch) {
+        if (!(mask & (1u << ch))) continue;
         MdFmOperator *s1 = &y->op[ch][0];
         s1->prev = s1->out;           /* S1's last two outputs feed it back */
         s1->out = s1->next;
@@ -365,32 +370,49 @@ void md_ym_sample(MdYm2612 *y, int *left, int *right) {
             s1->next = (int16_t)a;
             MdFmOperator *const s2 = &y->op[ch][1], *const s3 = &y->op[ch][2], *const s4 = &y->op[ch][3];
             int b, c, d;
+            const unsigned shift = opnb ? 1 : 5;
             switch (b0 & 7u) {
             case 0: b = op_volume(s2, a >> 1, am); c = op_volume(s3, b >> 1, am);
-                    out = clip9(op_volume(s4, c >> 1, am) >> 5); break;
+                    out = clip_mix(op_volume(s4, c >> 1, am) >> shift, opnb); break;
             case 1: b = op_volume(s2, 0, am); c = op_volume(s3, (a + b) >> 1, am);
-                    out = clip9(op_volume(s4, c >> 1, am) >> 5); break;
+                    out = clip_mix(op_volume(s4, c >> 1, am) >> shift, opnb); break;
             case 2: b = op_volume(s2, 0, am); c = op_volume(s3, b >> 1, am);
-                    out = clip9(op_volume(s4, (a + c) >> 1, am) >> 5); break;
+                    out = clip_mix(op_volume(s4, (a + c) >> 1, am) >> shift, opnb); break;
             case 3: b = op_volume(s2, a >> 1, am); c = op_volume(s3, 0, am);
-                    out = clip9(op_volume(s4, (b + c) >> 1, am) >> 5); break;
+                    out = clip_mix(op_volume(s4, (b + c) >> 1, am) >> shift, opnb); break;
             case 4: b = op_volume(s2, a >> 1, am); c = op_volume(s3, 0, am);
-                    out = clip9((op_volume(s4, c >> 1, am) >> 5) + (b >> 5)); break;
+                    out = clip_mix((op_volume(s4, c >> 1, am) >> shift) + (b >> shift), opnb); break;
             case 5: b = op_volume(s2, a >> 1, am); c = op_volume(s3, a >> 1, am);
-                    d = op_volume(s4, a >> 1, am) >> 5;
-                    out = clip9(clip9(d + (b >> 5)) + (c >> 5)); break;
+                    d = op_volume(s4, a >> 1, am) >> shift;
+                    out = clip_mix(clip_mix(d + (b >> shift), opnb) + (c >> shift), opnb); break;
             case 6: b = op_volume(s2, a >> 1, am); c = op_volume(s3, 0, am);
-                    d = op_volume(s4, 0, am) >> 5;
-                    out = clip9(clip9(d + (b >> 5)) + (c >> 5)); break;
+                    d = op_volume(s4, 0, am) >> shift;
+                    out = clip_mix(clip_mix(d + (b >> shift), opnb) + (c >> shift), opnb); break;
             default: b = op_volume(s2, 0, am); c = op_volume(s3, 0, am);
-                     d = op_volume(s4, 0, am) >> 5;
-                     out = clip9(clip9(clip9(d + (a >> 5)) + (b >> 5)) + (c >> 5)); break;
+                     d = op_volume(s4, 0, am) >> shift;
+                     out = clip_mix(clip_mix(clip_mix(d + (a >> shift), opnb) +
+                                    (b >> shift), opnb) + (c >> shift), opnb); break;
             }
         }
         /* 9-bit DAC of the discrete YM2612 and its discontinuity around
          * zero (the "ladder effect"): a muted side still outputs it. */
-        const int ladder = out < 0 ? out - 3 : out + 4;
-        *left += ((b4 & 0x80u) ? ladder : 4) * 32;
-        *right += ((b4 & 0x40u) ? ladder : 4) * 32;
+        if (opnb) {
+            if (b4 & 0x80u) *left += out;
+            if (b4 & 0x40u) *right += out;
+        } else {
+            const int ladder = out < 0 ? out - 3 : out + 4;
+            *left += ((b4 & 0x80u) ? ladder : 4) * 32;
+            *right += ((b4 & 0x40u) ? ladder : 4) * 32;
+        }
     }
+}
+
+void md_ym_sample(MdYm2612 *y, int *left, int *right)
+{
+    ym_sample(y, left, right, 0x3f, 0);
+}
+
+void md_ym_sample_opnb(MdYm2612 *y, int *left, int *right)
+{
+    ym_sample(y, left, right, 0x36, 1);
 }

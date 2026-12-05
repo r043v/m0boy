@@ -14,6 +14,8 @@ struct NgMachine {
     MdFull main;
     z80_t sound;
     NgObserve observe;
+    NgPcm pcm;
+    void *pcm_user;
     void *user;
     uint32_t exec_offset;
     NgDomain exec_domain;
@@ -40,7 +42,7 @@ static void emit(NgMachine *m, NgEventKind kind, NgDevice device, NgDomain domai
                  uint32_t address, uint32_t offset, uint32_t size, uint32_t value)
 {
     if (!m->observe) return;
-    uint64_t cycle = device == NG_SOUND ? m->state.zcycle * 3 : m->state.cycle;
+    uint64_t cycle = device == NG_SOUND && domain != NG_V ? m->state.zcycle * 3 : m->state.cycle;
     const NgEvent e = {kind, device, domain, address, offset, value, size, cycle};
     m->observe(m->user, &e);
 }
@@ -431,10 +433,19 @@ static uint8_t sound_in(void *user, uint16_t a)
     NgState *s = &m->state;
     unsigned port = a & 0xff;
     unsigned v = 0xff;
-    if (port == 0) v = s->sound_command;
-    else if (port == 4) v = s->ym_status & 3;
-    else if (port == 6) v = s->ym_status & 0xfc;
-    else if ((port & 0x8c) == 8) {
+    if (port == 0) {
+        v = s->sound_command;
+        s->sound_pending = 0;
+    }
+    else if (port == 4)
+        v = (s->ym_status & 3) | ((s->zcycle * 3 < s->audio.busy_until) ? 0x80 : 0);
+    else if (port == 5) {
+        unsigned reg = s->ym_addr[0];
+        v = s->audio.bank ? 0 : reg < 14 ? s->ym_regs[0][reg] :
+            reg < 16 ? 0xff : reg == 0xff;
+    } else if (port == 6) v = s->audio.eos & s->audio.mask;
+    else if (port == 7) v = 0;
+    else if ((port & 0x0c) == 8) {
         unsigned index = port & 3;
         uint8_t old = s->m_bank[index];
         s->m_bank[index] = (uint8_t)(a >> 8);
@@ -448,7 +459,9 @@ static uint8_t sound_in(void *user, uint16_t a)
 static unsigned ym_period(const NgState *s, unsigned i)
 {
     const uint8_t *r = s->ym_regs[0];
-    return i ? (256u - r[0x26]) * 1728u : (1024u - (r[0x24] * 4u | (r[0x25] & 3))) * 108u;
+    /* 8 MHz / (24 operators * 6 prescale), expressed at 12 MHz. */
+    return i ? (256u - r[0x26]) * 3456u :
+               (1024u - (r[0x24] * 4u | (r[0x25] & 3))) * 216u;
 }
 
 static void sound_out(void *user, uint16_t a, uint8_t v)
@@ -457,19 +470,27 @@ static void sound_out(void *user, uint16_t a, uint8_t v)
     NgState *s = &m->state;
     unsigned port = a & 0xff;
     switch (port) {
-    case 0: s->sound_pending = 0; break;
-    case 4: case 6: s->ym_addr[(port - 4) >> 1] = v; break;
+    case 0: s->sound_pending = s->sound_command = 0; break;
+    case 4: case 6:
+        s->audio.bank = (uint8_t)((port - 4) >> 1);
+        s->ym_addr[s->audio.bank] = v;
+        break;
     case 5: case 7: {
         unsigned bank = (port - 5) >> 1;
+        if (bank != s->audio.bank) break;
         unsigned reg = s->ym_addr[bank];
         uint8_t old = s->ym_regs[bank][reg];
         s->ym_regs[bank][reg] = v;
+        ng_ym_write(s, bank, reg, v);
         if (!bank && reg == 0x27) {
             s->ym_status &= (uint8_t)~((v >> 4) & 3);
             for (unsigned i = 0; i < 2; ++i) {
                 unsigned bit = 1u << i;
                 if (!(v & bit)) s->ym_at[i] = 0;
-                else if (!(old & bit)) s->ym_at[i] = s->zcycle * 3 + ym_period(s, i);
+                else if (!(old & bit)) {
+                    unsigned phase = i ? (s->cycle / 216) & 15 : 0;
+                    s->ym_at[i] = s->zcycle * 3 + ym_period(s, i) - phase * 216;
+                }
             }
         }
         break;
@@ -530,6 +551,7 @@ void ng_reset(NgMachine *m)
     s->m_bank[3] = 2;
     s->nmi_enable = s->sound_pending = s->sound_command = s->sound_reply = 0;
     s->ym_status = 0;
+    ng_ym_reset(&s->audio, s->cycle);
     memset(s->ym_regs, 0, sizeof s->ym_regs);
     memset(s->ym_addr, 0, sizeof s->ym_addr);
     s->ym_at[0] = s->ym_at[1] = 0;
@@ -591,6 +613,12 @@ NgMachine *ng_create(const NgRoms *rom)
 }
 
 void ng_destroy(NgMachine *m) { free(m); }
+void ng_pcm(NgMachine *m, NgPcm sink, void *user)
+{
+    m->pcm = sink;
+    m->pcm_user = user;
+}
+
 void ng_observe(NgMachine *m, NgObserve observe, void *user)
 {
     m->observe = observe;
@@ -698,6 +726,17 @@ static int main_instruction(NgMachine *m)
     return s->main_pending && !m->main.fault;
 }
 
+static unsigned sample_read(void *user, NgAdpcm *channel, unsigned bank)
+{
+    NgMachine *m = user;
+    uint32_t offset = channel->nibble >> 1;
+    unsigned low = channel->nibble++ & 1;
+    uint8_t byte = offset < m->rom.v.size ? m->rom.v.bytes[offset] : 0;
+    if (!low && offset < m->rom.v.size)
+        emit(m, NG_READ, NG_SOUND, NG_V, bank << 24 | offset, offset, 1, byte);
+    return low ? byte & 15 : byte >> 4;
+}
+
 static int tick(NgMachine *m)
 {
     NgState *s = &m->state;
@@ -729,6 +768,8 @@ static int tick(NgMachine *m)
         ++s->frame;
         emit(m, NG_FRAME, NG_VIDEO, NG_NONE, 0, 0, 0, (uint32_t)s->frame);
     }
+    if (s->cycle >= s->audio.next)
+        ng_ym_sample(s, sample_read, m, m->pcm, m->pcm_user);
     if (s->cycle >= s->watchdog_at) ng_reset(m);
     if (!m->sound.fault && s->zcycle * 3 < s->cycle) {
         sound_step(m);

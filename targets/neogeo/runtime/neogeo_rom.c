@@ -256,6 +256,7 @@ int ng_boot_profile(NgMachine *machine, const char *path, uint32_t *frame)
     s->rtc_data_period = 0;
     s->raster_at = 0;
     s->main_pending = 0;
+    ng_ym_reset(&s->audio, s->cycle);
     ng_load(machine, snapshot);
     if (frame) *frame = boot_frame;
     ok = 1;

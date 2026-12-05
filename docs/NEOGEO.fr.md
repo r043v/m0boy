@@ -16,8 +16,12 @@ physique, les commutations, les interruptions, les resets et les trames.
 
 Un essai local avec le BIOS MVS US v2 et Top Hunter NGM-046 a atteint le code de
 la cartouche pendant les 900 premières trames. Le calendrier tourne à partir
-d'une date initiale déterministe. La synthèse FM/ADPCM et la validation du
-timing instruction par instruction restent à faire.
+d'une date initiale déterministe. Le YM2610 produit un flux PCM stéréo à
+8 MHz / 144. Il combine quatre voies FM, le SSG et les décodeurs ADPCM-A/B.
+Le Z80 voit les états des timers et les fins d’échantillons. Les lectures des
+ROM V sont observables et le frontend SDL met le son en file par trame. Le
+mixage et les formes d’onde restent à comparer échantillon par échantillon
+avec BizHawk.
 
 Sources matérielles : [NeoGeo Development Wiki](https://wiki.neogeodev.org/index.php/Memory_mapped_registers)
 et [pilote Neo Geo de MAME](https://github.com/mamedev/mame/blob/master/src/mame/snk/neogeo.cpp).

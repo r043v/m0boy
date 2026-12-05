@@ -4,9 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "z80.h"
+#include "neogeo_audio.h"
 
 enum { NG_LINE_CYCLES = 768, NG_LINES = 264, NG_FRAME_CYCLES = NG_LINE_CYCLES * NG_LINES };
-enum { NG_WIDTH = 320, NG_HEIGHT = 224 };
+enum { NG_WIDTH = 320, NG_HEIGHT = 224, NG_PCM_RATE = 55556 };
 
 typedef enum {
     NG_NONE, NG_P, NG_BIOS, NG_M, NG_SM1, NG_WRAM, NG_SRAM, NG_ZRAM,
@@ -22,6 +23,7 @@ typedef struct {
     uint32_t address, offset, value, size;
     uint64_t cycle; /* 12 MHz main CPU clock */
 } NgEvent;
+typedef void (*NgPcm)(void *user, int16_t left, int16_t right);
 typedef void (*NgObserve)(void *user, const NgEvent *event);
 
 typedef struct { const uint8_t *bytes; uint32_t size; } NgRom;
@@ -45,6 +47,7 @@ typedef struct {
     uint8_t m_bank[4], ym_addr[2], ym_regs[2][256], ym_status;
     uint8_t board_io[128], rtc_pins, rtc_command, rtc_serial, rtc_tp, rtc_data;
     NgInputs input;
+    NgAudioState audio;
 } NgState;
 
 typedef struct {
@@ -63,6 +66,7 @@ typedef struct NgMachine NgMachine;
 
 NgMachine *ng_create(const NgRoms *rom);
 void ng_destroy(NgMachine *m);
+void ng_pcm(NgMachine *m, NgPcm sink, void *user);
 void ng_observe(NgMachine *m, NgObserve observe, void *user);
 NgState *ng_state(NgMachine *m);
 void ng_main_state(const NgMachine *m, NgMainState *cpu);
@@ -91,5 +95,11 @@ const uint32_t *ng_picture(const NgMachine *m);
 uint16_t ng_peek16(const NgMachine *m, uint32_t address);
 NgDomain ng_main_rom(const NgMachine *m, uint32_t address, uint32_t *offset);
 NgDomain ng_sound_rom(const NgMachine *m, uint16_t address, uint32_t *offset);
+
+/* Internal YM2610 synthesis interface. */
+typedef unsigned (*NgSampleRead)(void *user, NgAdpcm *channel, unsigned bank);
+void ng_ym_reset(NgAudioState *audio, uint64_t cycle);
+void ng_ym_write(NgState *s, unsigned bank, unsigned reg, uint8_t value);
+void ng_ym_sample(NgState *s, NgSampleRead read, void *user, NgPcm sink, void *sink_user);
 
 #endif

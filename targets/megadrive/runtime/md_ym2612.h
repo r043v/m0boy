@@ -37,4 +37,5 @@ void md_ym_write(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t value);
 /* One sample (fM/144): the six channels through the 9-bit DAC, summed, in
  * 14-bit channel units. */
 void md_ym_sample(MdYm2612 *y, int *left, int *right);
+void md_ym_sample_opnb(MdYm2612 *y, int *left, int *right);
 #endif

@@ -31,6 +31,21 @@ static int write_picture(NgMachine *m, const char *path)
 }
 
 #ifdef NEOGEO_HOST_SDL
+enum { PCM_FRAME_SAMPLES = NG_FRAME_CYCLES / 216 + 2 };
+
+typedef struct {
+    int16_t samples[PCM_FRAME_SAMPLES * 2];
+    unsigned count;
+} NgPcmFrame;
+
+static void collect_pcm(void *user, int16_t left, int16_t right)
+{
+    NgPcmFrame *frame = user;
+    if (frame->count + 2 > sizeof frame->samples / sizeof frame->samples[0]) return;
+    frame->samples[frame->count++] = left;
+    frame->samples[frame->count++] = right;
+}
+
 static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
 {
     PcFrontend pc = {0};
@@ -46,6 +61,16 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
         SDL_Quit();
         return 0;
     }
+    SDL_AudioDeviceID device = 0;
+    NgPcmFrame pcm = {0};
+    int audio_started = 0;
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
+        SDL_AudioSpec format = {.freq = NG_PCM_RATE, .format = AUDIO_S16SYS,
+                               .channels = 2, .samples = 1024};
+        device = SDL_OpenAudioDevice(NULL, 0, &format, NULL, 0);
+    }
+    if (device) ng_pcm(m, collect_pcm, &pcm);
+    else fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
     SDL_GameController *previous_pad = NULL;
     SDL_Joystick *previous_joystick = NULL;
     uint64_t deadline = SDL_GetPerformanceCounter();
@@ -70,7 +95,19 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
         in->p1 = pad;
         in->coins = coin;
         in->starts = start;
+        pcm.count = 0;
         if (!(ok = ng_frame(m))) break;
+        if (device && pcm.count) {
+            if (SDL_QueueAudio(device, pcm.samples, pcm.count * sizeof pcm.samples[0]) < 0) {
+                fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
+                ng_pcm(m, NULL, NULL);
+                SDL_CloseAudioDevice(device);
+                device = 0;
+            } else if (!audio_started && SDL_GetQueuedAudioSize(device) >= 4096 * 4) {
+                SDL_PauseAudioDevice(device, 0);
+                audio_started = 1;
+            }
+        }
         ++*frame;
         const uint32_t *picture = ng_picture(m);
         if (picture) ok = pc_frontend_present(&pc, picture, NG_WIDTH, NG_HEIGHT, NG_WIDTH);
@@ -81,6 +118,8 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
         else if (now - deadline > interval)
             deadline = now;
     }
+    ng_pcm(m, NULL, NULL);
+    if (device) SDL_CloseAudioDevice(device);
     pc_frontend_close(&pc);
     SDL_Quit();
     return ok;
