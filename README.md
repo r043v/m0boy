@@ -7,7 +7,10 @@ ODROID-GO) and into SDL2 programs for the PC.**
 
 *Version française : [README.fr.md](README.fr.md).*
 
-GP32 FXE executables run through the PC interpreter. See the [GP32 guide](docs/GP32.fr.md).
+GP32 FXE executables and Saturn disc images run through their dedicated
+interpreters on the PC; the Neo Geo MVS set is likewise launched as its own
+machine. See the [GP32 guide](docs/GP32.fr.md) and the
+[Neo Geo notes](docs/NEOGEO.fr.md).
 
 For the recompiled systems, m0boy translates a game's own code into C, compiles
 that C for the handheld's processor and links it with a compact runtime that
@@ -24,7 +27,7 @@ on the ESPboy, an image to flash).
 | Memory | 32 KiB RAM, 240 KiB flash for the game | 36 KiB RAM, 228 KiB flash | 80 KiB RAM, 4 MiB flash |
 | Screen | 160×128 | 220×176 | 128×128 |
 | Storage | SD card | SD card | flash only |
-| Runtime version | 0.10.56 | 0.10.40 | 0.3.11 |
+| Runtime version | 0.10.67 | 0.10.40 | 0.3.11 |
 
 Newer targets, built on the shared ESP32 core `targets/common/consoles/esp32/`
 (PlatformIO), and the PC window:
@@ -35,7 +38,7 @@ Newer targets, built on the shared ESP32 core `targets/common/consoles/esp32/`
 | Memory | 8 MiB PSRAM, 3000 KiB game slot | 320 KiB RAM, 4 MiB PSRAM | the host's |
 | Screen | 320×240 | 320×240 | the source's native resolution |
 | Storage | SD card | SD card | the card as an `sd.img` file |
-| Runtime version | 0.3.8 | 0.1.0 | 0.2.4 |
+| Runtime version | 0.3.8 | 0.1.0 | 0.2.5 |
 
 The AKA wiring follows the official Gamebuino_AKA_lib (`docs/AKA.fr.md`); it
 can be exercised without hardware in `tools/AKA_Emulator` (a real ESP32-S3
@@ -141,6 +144,8 @@ has not been compared with a console (see the Mega Drive notes).
 | Mega Drive (bounded M68k profile; experimental) | ✅ | — | — | — | ✅ | — | ✅ |
 | Neo Geo Pocket / Neo Geo Pocket Color (interpreter, K2GE colour and mono; experimental) | ✅ | — | — | — | — | — | ✅ |
 | SNES (65816 recompiler; experimental) | ✅ | — | — | — | — | — | ✅ |
+| Saturn (SH-2 interpreter, MODE1/2352 images; experimental) | ✅ | — | — | — | — | — | ✅ |
+| GP32 (ARM920T interpreter, FXE; experimental) | ✅ | — | — | — | — | — | ✅ |
 | M0+ source: a META firmware (`--system meta`) | — | — | — | — | ✅ | — | ✅ |
 | M0+ source: a Pokitto firmware (`--system pokitto`) | — | — | — | — | — | — | ✅ |
 
@@ -159,6 +164,13 @@ SNES (`--system snes`): the 65816 is recompiled to C with a context walk, with
 a per-line PPU/HDMA/IRQ, an SPC700 interpreter and BRR DSP, DSP-1, SuperFX and
 SA-1 support in progress. State, proofs and open items, with their evidence
 labels, are in `docs/SNES_STATUS_2026-10-31.md` and `docs/SNES.fr.md`.
+
+Saturn (`--system saturn`, MODE1/2352 images): the two SH-2, the SCU (DMA),
+the VDP1/VDP2 and the SCSP run in an interpreter for the desktop harness and
+the PC window; the CD stream is paced like the drive. GP32 (`--system gp32`,
+FXE): the ARM920T interpreter with the firmware HLE. The Neo Geo MVS set
+is verified from its `.zip` and launched as its own machine (68000, Z80,
+YM2610); see [Neo Geo notes](docs/NEOGEO.fr.md).
 
 META and Pokitto firmware `.bin` images are also explicit M0+ source systems:
 `--system meta|pokitto --target pc` packages an integrated PC board emulator
@@ -488,7 +500,7 @@ card; `EMU_INPUT` scripts buttons (`frame:keys:frames,...`).
 | `compile.sh`, `tools/meta-compiler/` | batch conversion (shell, Node) |
 | `tests/`, `targets/meta/tests/` | tests |
 | `targets/common/consoles/esp32/`, `targets/consoles/{aka,odroid,pc}/` | shared ESP32 core and the AKA, ODROID-GO and PC drivers |
-| `targets/{nes,pce,vectrex,megadrive,snes,msx,ngp,m0plus}/` | the other cores' runtimes and harnesses |
+| `targets/{nes,pce,vectrex,megadrive,snes,msx,ngp,m0plus,saturn,neogeo,gp32,dos,wonderswan}/` | the other cores' runtimes and harnesses |
 | `tools/` | `meta-usb.py`, profiles and play search, AKA emulator, sweeps |
 | `docs/` | French guide, development notes |
 

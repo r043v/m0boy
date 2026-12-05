@@ -7,7 +7,10 @@ AKA et ODROID-GO) et en programmes SDL2 pour le PC.**
 
 *English version: [README.md](README.md).*
 
-La GP32 fonctionne en émulation sur PC. Voir [le guide GP32](docs/GP32.fr.md).
+Les exécutables GP32 (FXE) et les images de disque Saturn tournent dans
+leurs interpréteurs dédiés sur PC ; le set Neo Geo MVS est lui lancé comme
+sa propre machine. Voir [le guide GP32](docs/GP32.fr.md) et les
+[notes Neo Geo](docs/NEOGEO.fr.md).
 
 Pour les systèmes recompilés, m0boy traduit le code du jeu en C,
 compile ce C pour le processeur de la console et le lie à un petit runtime qui
@@ -24,7 +27,7 @@ l'ESPboy, une image à flasher).
 | Mémoire | 32 Kio de RAM, 240 Kio de flash pour le jeu | 36 Kio de RAM, 228 Kio de flash | 80 Kio de RAM, 4 Mio de flash |
 | Écran | 160×128 | 220×176 | 128×128 |
 | Stockage | carte SD | carte SD | flash seulement |
-| Version du runtime | 0.10.56 | 0.10.40 | 0.3.11 |
+| Version du runtime | 0.10.67 | 0.10.40 | 0.3.11 |
 
 Cibles plus récentes, bâties sur le cœur ESP32 commun
 `targets/common/consoles/esp32/` (PlatformIO), et la fenêtre PC :
@@ -35,7 +38,7 @@ Cibles plus récentes, bâties sur le cœur ESP32 commun
 | Mémoire | 8 Mio de PSRAM, slot de jeu de 3000 Kio | 320 Kio de RAM, 4 Mio de PSRAM | celle de l'hôte |
 | Écran | 320×240 | 320×240 | la résolution native de la source |
 | Stockage | carte SD | carte SD | la carte en fichier `sd.img` |
-| Version du runtime | 0.3.8 | 0.1.0 | 0.2.4 |
+| Version du runtime | 0.3.8 | 0.1.0 | 0.2.5 |
 
 Le câblage de l'AKA suit la Gamebuino_AKA_lib officielle (`docs/AKA.fr.md`) ;
 on peut l'essayer sans matériel dans `tools/AKA_Emulator` (un vrai émulateur
@@ -54,7 +57,12 @@ build/bin/m0boy jeu.gb pokitto       # autre console : projet (+ firmware si la 
 Un seul exécutable, aucun script : seule la ROM est requise. La console source vient du fichier, la cible vaut `pc`
 par défaut. La couverture est cherchée à côté de la ROM (`<nom>.deepeel/` ou
 `<nom>.cov`) ; absente, `deepeel` est lancé sur la ROM (il reprend seul une analyse
-existante ; `DEEPEEL=/chemin/deepeel` s'il n'est pas dans le `PATH`). La Game Boy lit
+existante ; `DEEPEEL=/chemin/deepeel` s'il n'est pas dans le `PATH`). deepeel
+et m0recomp sont liés dans l'exécutable `m0boy` comme bibliothèques
+(`libdeepeel`, `libm0recomp` : `deepeel_main()`, `m0recomp_main()`), aucun
+autre exécutable n'est nécessaire ; construit sans le checkout voisin
+`../memscan` (`-DDEEPEEL_DIR=`), il retombe sur un `deepeel` du `PATH` ou
+`DEEPEEL=/chemin`. La Game Boy lit
 l'archive de code à l'exécution de deepeel, la famille Z80 son profil et sa carte
 (convertis dans l'exécutable `m0boy`) ; les autres systèmes utilisent la marche statique.
 Sortie dans `<nom>.m0boy/` : `<nom>-<cible>-release.tar.gz` (exécutable et README)
@@ -72,16 +80,77 @@ telles quelles à `m0recomp`.
 | Master System | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | MSX1 (ASCII8/16, Konami, Konami SCC ; AY-3-8910, SCC ; expérimental) | ✅ | ✅ | ✅ | — | — | — | ✅ |
 | PICO-8 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ |
-| NES (NROM, PRG 16/32 Kio, CHR ROM 8 Kio ; expérimental) | ✅ | ✅ | ✅ | — | — | — | ✅ |
+| NES (NROM 16/32 Kio ou UxROM jusqu'à 128 Kio, CHR ROM ou CHR-RAM ; expérimental) | ✅ | ✅ | ✅ | — | — | — | ✅ |
 | PC Engine (HuCards, recompilateur HuC6280 + interpréteur ; expérimental) | ✅ | — | — | — | ✅ | — | ✅ |
 | Vectrex (≤ 32 Kio, ROM système ; expérimental) | — | ✅ | — | — | ✅ | — | ✅ |
 | Mega Drive (profil M68k borné ; expérimental) | ✅ | — | — | — | ✅ | — | ✅ |
 | Neo Geo Pocket / Neo Geo Pocket Color (interpréteur, K2GE couleur et mono ; expérimental) | ✅ | — | — | — | — | — | ✅ |
 | SNES (recompilateur 65816 ; expérimental) | ✅ | — | — | — | — | — | ✅ |
+| Saturn (interpréteur SH-2, images MODE1/2352 ; expérimental) | ✅ | — | — | — | — | — | ✅ |
+| GP32 (interpréteur ARM920T, FXE ; expérimental) | ✅ | — | — | — | — | — | ✅ |
 | Source M0+ : un firmware META (`--system meta`) | — | — | — | — | ✅ | — | ✅ |
 | Source M0+ : un firmware Pokitto (`--system pokitto`) | — | — | — | — | — | — | ✅ |
 
 ✅ = la matrice de capacités autorise la génération (`m0recomp --list-systems`) ; — = refusé. Une coche dit que le projet se génère, pas que le jeu est jouable : ce qui a été exécuté, sur quoi et avec quelle étiquette de preuve (vérifié sur l'hôte, gm0, console, estimé) est dans les notes de chaque système et dans `docs/META_STATUS_2026-09-30.md`. Le Mega Drive n'est plus une cible META.
+
+Un interpréteur PC Engine expérimental génère des projets de harnais bureau et
+des projets de fenêtre PC SDL2 (`--system pce --target desktop|pc`,
+`tools/pce/build_pc_binaries.sh` construit un binaire Linux et un `.exe`
+Windows avec la HuCard embarquée, plus `SDL2.dll` et un `README.txt`, sous
+`output/raiden-pc/`) : le HuC6280 complet (table d'opcodes et comptes de
+cycles du cœur mednafen, le jeu 65C02 et les extensions Hudson), le VDC, le
+VCE, le timer, le pad et un PSG réduit. Raiden démarre par son menu HuCard
+jusqu'à l'écran titre exact et, depuis une entrée RUN, joue : le vaisseau
+décolle du portavion, le stage 1 défile, les escadres attaquent avec tirs
+visibles et le pad répond. Contrôles : flèches, X = I, Z = II, Entrée = RUN,
+Maj = SELECT ; une manette fonctionne aussi. Le budget CPU suit la bascule
+d'horloge CSL/CSH du HuC6280 (le bug qui laissait le jeu bloqué en script)
+et le décodage de `TST #imm,zp/abs` (le bug qui avortait la démo d'attraction
+à sa première tick de 8 trames et laissait un RUN lancé pendant elle dans un
+jeu piloté par script au pad mort). La démo d'attraction joue maintenant
+comme la référence et RUN sur l'écran titre lance une partie que le pad
+contrôle ; l'item ouvert restant est quelques pixels de défilement de stage
+contre la référence. La fenêtre PC et le harnais headless impriment le même
+run_hash, et la sortie du `.exe` correspond octet pour octet à celle du build
+Linux. Voir [les notes PC Engine](docs/PCE.fr.md).
+
+Un profil de recompilateur M68k Mega Drive expérimental génère des projets
+de harnais bureau, PC SDL2 et AKA (pas la META). Le projet PC émet les
+opcodes 68000 couverts en C avec un repli 68000 dans l'arbre, 64 Kio de work
+RAM, la VRAM et un rendu de tuiles Plane A. Sonic 1 atteint Green Hill et
+répond aux entrées de déplacement et de saut dans le projet C natif. Le
+frontend PC accepte maintenant les manettes SDL, a des filtres d'affichage à
+la gm0 et produit un audio Z80/PSG/YM2612 expérimental (SDL ou WAV).
+Les traits VDP et la précision FM restent incomplets. Voir
+[les notes Mega Drive](docs/MEGADRIVE.fr.md).
+
+Construire des binaires PC Linux et Windows depuis une ROM Sonic fournie
+localement avec `tools/megadrive/build_pc_binaries.sh [ROM] [DIR_SORTIE]`.
+Cela demande les fichiers de développement SDL2 ; les cross-builds Windows
+demandent aussi la chaîne x86-64 MinGW et son paquet SDL2. L'exécutable Linux
+et le `.exe` Windows plus `SDL2.dll` sont écrits sous `output/sonic1-pc/` par
+défaut. Ces fichiers générés contenant la ROM restent hors de Git et des
+archives de release ; voir les notes Mega Drive pour les contrôles et les
+détails.
+
+```bash
+tools/megadrive/build_pc_binaries.sh \
+  'roms/md/Sonic The Hedgehog (USA, Europe).md' output/sonic1-pc
+output/sonic1-pc/sonic1-linux
+# Sur Windows, garder sonic1.exe et SDL2.dll dans le même dossier.
+```
+
+Flèches ou manette (croix/stick gauche) pour se déplacer. Touches X/Z/C ou
+boutons manette B/A/X pour Mega Drive A/B/C ; Entrée ou Start lance. L'image
+n'est pas filtrée par défaut. F8 fait défiler les
+filtres d'affichage à la gm0, F10 change l'échelle et F11 bascule le plein
+écran. `--frames N --wav FICHIER` enregistre un audio stéréo 44,1 kHz sans
+ouvrir de fenêtre.
+Le 68000 est recompilé en C (régions derrière un répartiteur, temporisations
+MC68000) ; le YM2612 correspond à ymfm échantillon pour échantillon dans les
+tests, le PSG et le Z80 partagent son horloge, et le VDP tourne ligne par
+ligne avec interruptions horizontales. Le son n'a pas été comparé à une
+console (voir les notes Mega Drive).
 
 Neo Geo Pocket (`--system ngp`) : l'interpréteur TLCS-900H exécute la
 cartouche entière (mono et couleur par le K2GE, le son T6W28, le Z80 son,
@@ -98,6 +167,22 @@ contextes, un PPU/HDMA/IRQ par ligne, un interpréteur SPC700 et un DSP BRR ;
 DSP-1, SuperFX et SA-1 en cours. L'état, les preuves et ce qui reste, avec
 leurs étiquettes, sont dans `docs/SNES_STATUS_2026-10-31.md` et
 `docs/SNES.fr.md`.
+
+Les images `.bin` de firmware META et Pokitto sont aussi des systèmes sources
+M0+ explicites : `--system meta|pokitto --target pc` embarque un émulateur de
+carte PC intégré dérivé de gm0 (MIT avec ses notices tierces conservées). Les
+instructions Thumb atteignables sont traduites en C ; le code atteint
+dynamiquement, l'exécution en RAM et la flash modifiée passent par
+l'interpréteur. Le modèle de carte hérite de la couverture matérielle et des
+limites de gm0. L'exécution de firmware AKA n'est pas disponible. Voir
+[les notes multi-systèmes](docs/MULTI_SYSTEM.fr.md).
+
+Saturn (`--system saturn`, images MODE1/2352) : les deux SH-2, la SCU (DMA),
+les VDP1/VDP2 et la SCSP tournent en interpréteur pour le harnais bureau et
+la fenêtre PC ; le flux CD est cadencé comme le lecteur. GP32 (`--system
+gp32`, FXE) : l'interpréteur ARM920T avec le firmware HLE. Le set Neo Geo MVS
+est vérifié depuis son `.zip` et lancé comme sa propre machine (68000, Z80,
+YM2610) ; voir [les notes Neo Geo](docs/NEOGEO.fr.md).
 
 La cible PC (`--target pc`) ajoute une fenêtre SDL2 pour Game Boy, SG-1000,
 Game Gear, Master System, MSX, NES, PICO-8, PC Engine, Vectrex, Mega Drive, Neo Geo Pocket et SNES (expérimental).
@@ -129,6 +214,32 @@ d'échantillon une à une : sur 3 600 images gm0 de Gradius 2, 3,4 s de moins
 dans les routines de tuiles et 0,8 s de moins dans la génération audio
 (estimations), l'écran et la RAM du jeu restant identiques à la build
 précédente à la même image. Notes : `docs/MSX.fr.md`.
+
+NES : le code 6502 est recompilé en C (l'interpréteur pour le reste), le 2C02
+rend ligne par ligne directement dans le 160×128 de la META (filtre boîte
+5-in-8 en largeur, paires de lignes moyennées en hauteur, 240 → 128 ; les
+boucles en Thumb-1), les quatre voix de l'APU sont rendues aux 22 049 Hz du
+pilote. Super Mario Bros. a tenu 60 images de jeu par seconde sur une META
+courant et sautant dans le 1-1 (compteur d'images lu par USB, 2026-10-25 ;
+images affichées non mesurées). Sur la Pokitto le même PPU mélange moins de
+lignes (240 → 176, lignes élargies à 200 comme pour les cœurs Sega) :
+Super Mario Bros. traverse le 1-1 dans gm0 à 59 images de jeu par seconde,
+des trames vidéo sautées pour garder ce rythme (pas encore essayé sur une
+Pokitto). Coût estimé d'une trame avec chaque trame affichée : 0,91 M cycles
+sur la META (contre 1,05 M) et 1,21 M sur la Pokitto à 48 MHz (contre
+1,36 M) : runs de ciel écrits en mots, boucle d'idle dépensée d'un coup,
+boucles du PPU en SRAM sur la Pokitto. Le NES a maintenant dix emplacements
+d'état sur les deux consoles ; le harnais hôte vérifie une partie reprise
+contre une partie ininterrompue. Les builds firmware et les vérifications de
+taille passent ; sauvegarde/chargement sur l'appareil non vérifiés.
+
+Partagé par les cœurs : un seul plan vertical (lignes source vers lignes de
+panneau, `m0_scale.h`), un seul envoyeur de lignes (`m0_rows.h`), les boucles
+d'idle (un saut vers elles-mêmes) dépensées d'un coup sur le 6502 et le Z80
+(`m0_idle.h`), et sur la Pokitto un seul jeu d'écrits de pixels Thumb-1 depuis
+la SRAM pour tous les cœurs (PICO-8, SG-1000 et MSX écrivaient les leurs en
+C). Notes : `docs/MULTI_SYSTEM.fr.md` (« Recompilation 6502 (NES) », « Rendu
+NES sur le panneau »).
 
 Vectrex (expérimental) : le 6809 est recompilé en C devant l'interpréteur,
 la VIA (en Thumb-1 sur la META) et l'AY-3-8912 sont émulés, le faisceau est
@@ -404,7 +515,7 @@ comme carte SD ; `EMU_INPUT` scripte les boutons (`image:touches:durée,...`).
 | `compile.sh`, `tools/meta-compiler/` | conversion par lots (shell, Node) |
 | `tests/`, `targets/meta/tests/` | tests |
 | `targets/common/consoles/esp32/`, `targets/consoles/{aka,odroid,pc}/` | cœur ESP32 commun et pilotes AKA, ODROID-GO et PC |
-| `targets/{nes,pce,vectrex,megadrive,snes,msx,m0plus}/` | runtimes et harnais des autres cœurs |
+| `targets/{nes,pce,vectrex,megadrive,snes,msx,ngp,m0plus,saturn,neogeo,gp32,dos,wonderswan}/` | runtimes et harnais des autres cœurs |
 | `tools/` | `meta-usb.py`, profils et recherche de parties, émulateur AKA, balayages |
 | `docs/` | guide, notes de développement |
 
