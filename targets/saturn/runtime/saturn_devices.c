@@ -67,11 +67,17 @@ void saturn_ici(Saturn *s, int to_slave)
 // game that clears its completion flag right after starting the drawing does not lose the interrupt.
 #define SPRITE_DRAW_CYCLES 8000u
 
+static uint32_t scu_status_bit(unsigned source)
+{
+    if (source == SATURN_IRQ_EXT0) return 1u << 16;
+    if (source == SATURN_IRQ_SPRITE) return 1u << 13;
+    return source < SATURN_IRQ_COUNT ? 1u << source : 0;
+}
+
 static void raise_irq(Saturn *s, unsigned source)
 {
     s->state.irq_pending |= 1u << source;
-    // SCU IST bit 16 is external interrupt 0 (the CD block); the other internal sources above 12 are not SCU bits.
-    poke32(s, SCU_IST, peek32(s, SCU_IST) | (source == SATURN_IRQ_EXT0 ? 1u << 16 : source == SATURN_IRQ_SPRITE ? 1u << 13 : 1u << source));
+    poke32(s, SCU_IST, peek32(s, SCU_IST) | scu_status_bit(source));
 }
 
 void saturn_raise_ext0(Saturn *s)
@@ -82,15 +88,14 @@ void saturn_raise_ext0(Saturn *s)
 void saturn_irq_ack(Saturn *s, unsigned source)
 {
     s->state.irq_pending &= ~(1u << source);
-    if (source == SATURN_IRQ_EXT0) { poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << 16)); return; }
-    if (source == SATURN_IRQ_SPRITE) { poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << 13)); return; }
-    if (source >= SATURN_IRQ_WDT) return;   // on-chip source: SCU_IST does not carry it
-    poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << source));
+    const uint32_t mask = scu_status_bit(source);
+    if (mask) poke32(s, SCU_IST, peek32(s, SCU_IST) & ~mask);
 }
 
 // SH7604 INTC: the watchdog level is IPRA bits 7-4 ($FFFFFEE2), its vector VCRWDT bits 14-8 ($FFFFFEE4).
 unsigned saturn_irq_level(const Saturn *s, unsigned source)
 {
+    if (source == SATURN_IRQ_EXT0) return 7;   // SCU A-bus external interrupt 0
     if (source == SATURN_IRQ_SPRITE) return 2;   // SCU draw end
     if (source >= SATURN_IRQ_FRT_ICI) return s->state.onchip[0x60] & 15;   // IPRB high byte: FRT 11-8
     if (source == SATURN_IRQ_WDT) return (s->state.onchip[0xe3] >> 4) & 15;   // IPRA low byte: WDT 7-4
@@ -412,7 +417,9 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     if (s->state.sprite_end_at && s->state.cycles >= s->state.sprite_end_at) {   // VDP1 finished: SCU 'sprite draw end'
         s->state.sprite_end_at = 0;
+        s->state.vdp1_regs[0x11] |= 2u;
         raise_irq(s, SATURN_IRQ_SPRITE);
+        trigger(s, 6);
     }
     if (s->state.smpc_done && s->state.cycles >= s->state.smpc_done) {
         s->state.smpc_done = 0;
@@ -472,12 +479,13 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) & ~8u);
         raise_irq(s, 1);
         trigger(s, 1);
-        {   // VDP1 frame buffer change: automatic every frame (FCM=0, FCT=0 / 3-cycle) or on a manual request (FCM=1, FCT=1); PTMR=2 draws then
-            uint8_t *fbcr = &s->state.vdp1_regs[3];
-            const int change = !(*fbcr & 2u) || (*fbcr & 1u);
-            if (change && (s->state.vdp1_regs[5] & 3u) == 2u) s->state.sprite_end_at = s->state.cycles + SPRITE_DRAW_CYCLES;
-            if ((*fbcr & 3u) == 3u) *fbcr &= ~1u;   // the manual change request is consumed
+        const uint8_t fbcr = s->state.vdp1_regs[3];
+        if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && (fbcr & 1u))) {
+            // A buffer change moves the current draw completion flag to the previous buffer.
+            s->state.vdp1_regs[0x11] >>= 1;
+            s->state.sprite_end_at = (s->state.vdp1_regs[5] & 2u) ? s->state.cycles + SPRITE_DRAW_CYCLES : 0;
         }
+        s->state.vdp1_manual_pending = 0;
         saturn_cd_tick(s);
     }
     s->state.video_phase = now;
@@ -575,11 +583,12 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
     if (addr - 0x05d00000u < 0x20) {   // VDP1 registers: PTMR (+$04) starts the drawing; the drawing is instantaneous here, so EDSR (+$10) reports
         const uint32_t reg = addr - 0x05d00000u;   // the current frame end (CEF, bit 1) and the before-frame end (BEF, bit 0)
         if (reg < 0x10) for (unsigned i = 0; i < width && reg + i < 0x10; i++) s->state.vdp1_regs[reg + i] = (uint8_t)(value >> (8 * (width - 1 - i)));   // TVMR, FBCR, PTMR ... as written
-        if (reg == 0x04 || reg == 0x05) {   // PTMR: 1 starts the drawing now, 2 arms it for the next frame buffer change (see the VBlank-out below)
-            const uint32_t v = width == 2 ? (value & 0xffffu) : reg == 0x05 ? (value & 0xffu) : (value << 8);
-            if (v & 3u) s->state.vdp1_regs[0x11] |= 3u;
-            if (v & 1u) s->state.sprite_end_at = s->state.cycles + SPRITE_DRAW_CYCLES;
+        if (reg <= 3 && reg + width > 3 && (s->state.vdp1_regs[3] & 2u)) s->state.vdp1_manual_pending = 1;
+        if (reg <= 5 && reg + width > 5 && (s->state.vdp1_regs[5] & 1u)) {
+            s->state.vdp1_regs[0x11] &= ~2u;
+            s->state.sprite_end_at = s->state.cycles + SPRITE_DRAW_CYCLES;
         }
+        if (reg <= 0x0d && reg + width > 0x0d) s->state.sprite_end_at = 0;   // ENDR aborts drawing without a Draw End interrupt.
         return;
     }
     if (addr - SATURN_SMPC < 0x80) {
@@ -594,7 +603,12 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
     if (addr == SCU_IST) {
         const uint32_t retained = previous & value;
         poke32(s, SCU_IST, retained);
-        s->state.irq_pending &= retained;
+        const uint32_t scu_sources = ((1u << SATURN_IRQ_COUNT) - 1) |
+                                     (1u << SATURN_IRQ_SPRITE) | (1u << SATURN_IRQ_EXT0);
+        const uint32_t pending = (retained & ((1u << SATURN_IRQ_COUNT) - 1)) |
+                                 ((retained & scu_status_bit(SATURN_IRQ_SPRITE)) ? 1u << SATURN_IRQ_SPRITE : 0) |
+                                 ((retained & scu_status_bit(SATURN_IRQ_EXT0)) ? 1u << SATURN_IRQ_EXT0 : 0);
+        s->state.irq_pending &= ~scu_sources | pending;
     }
     if (addr == SATURN_SCU + 0x80 && (value & 0x10000)) poke32(s, addr, value & ~0x10000u);   // DSP program control: the DSP is not modelled, a started program ends at once
     if (addr - SATURN_SCU < 0x60 && ((addr - SATURN_SCU) & 0x1f) == 0x10 &&

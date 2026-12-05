@@ -137,6 +137,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
         observed(s, SATURN_READ, disc == UINT32_MAX ? addr + i : SATURN_DISC_WINDOW + disc, byte);
         value = (value << 8) | byte;
     }
+    if (saturn_physical(addr) - SATURN_CD_REGS < 0x8000) saturn_cd_read(s, addr, width);
     if (s->probe) s->probe(s->user, 0, addr, width, value, s->state.cpu.pc, s->state.in_slave);
     return value;
 }
@@ -669,9 +670,64 @@ static int bup_hle_init(Saturn *s)
     return 1;
 }
 
-static int bup_hle(Saturn *s, uint32_t pc)
+static int bios_hle(Saturn *s, uint32_t pc)
 {
-    if (pc == BUP_INIT_PC) {
+    if (pc == 0x000004c8u) {   // SYS_CHGSYSCK, reached through $06000328
+        SaturnCpu *c = &s->state.cpu;
+        if (!(c->r[4] & 1u)) return 0;   // The device scheduler supports the 320-dot clock only.
+        if (s->owed) saturn_flush(s);
+
+        // Model the completed 320-dot transition at the BIOS API boundary.
+        // Leave the HLE's high-WRAM vector table installed for subsequent interrupts.
+        write_bus(s, SATURN_SMPC + 0x1f, 1, 0x1a);   // RESDISA
+        write_bus(s, SATURN_SMPC + 0x1f, 1, 0x03);   // SSHOFF
+        write_bus(s, SATURN_SMPC + 0x1f, 1, 0x07);   // SNDOFF
+        write_bus(s, SATURN_SMPC + 0x1f, 1, 0x0f);   // CKCHG320
+        write_bus(s, SATURN_SCU + 0xa8, 4, 0);
+        write_bus(s, SATURN_SCU + 0xb8, 4, 0);
+        write_bus(s, SATURN_SCU + 0xc4, 4, 1);
+        write_bus(s, 0x06000324u, 4, 1);
+        write_bus(s, SATURN_VDP2_REGS, 2, 1);
+        saturn_devices_tick(s, 300);
+        write_bus(s, SATURN_SMPC + 0x1f, 1, 0);
+        saturn_devices_tick(s, 300);
+
+        c->r[0] = 0xffffff81u;
+        c->r[1] = 0xfffffe10u;
+        c->r[2] = 0;
+        c->r[3] = 0x25f80000u;
+        c->r[4] = 1;
+        c->r[5] = 0x2010001fu;
+        c->r[6] = c->sr;
+    } else if (pc == 0x00001800u) {   // SYS_INITSCU, reached through $0600032c
+        SaturnCpu *c = &s->state.cpu;
+        if (s->owed) saturn_flush(s);
+        for (unsigned base = 0; base < 0x60; base += 0x20) {
+            for (unsigned reg = 0; reg <= 0x10; reg += 4)
+                write_bus(s, SATURN_SCU + base + reg, 4, 0);
+            write_bus(s, SATURN_SCU + base + 0x14, 4, 7);
+        }
+        write_bus(s, SATURN_SCU + 0x60, 4, 0);
+        write_bus(s, SATURN_SCU + 0x80, 4, 0);
+        write_bus(s, SATURN_SCU + 0xb0, 4, 0x1ff01ff0u);
+        write_bus(s, SATURN_SCU + 0xb4, 4, 0x1ff01ff0u);
+        write_bus(s, SATURN_SCU + 0xb8, 4, 0x1fu);
+        write_bus(s, SATURN_SCU + 0xa8, 4, 1);
+        write_bus(s, SATURN_SCU + 0x90, 4, 0x3ff);
+        write_bus(s, SATURN_SCU + 0x94, 4, 0x1ff);
+        write_bus(s, SATURN_SCU + 0x98, 4, 0);
+        c->r[0] = 0;
+        c->r[1] = c->vbr = 0x06000000u;
+        c->r[3] = 0x25fe0060u;
+        c->r[4] = read_bus(s, 0x06000348u, 4);
+        c->r[5] = read_bus(s, 0x06000340u, 4);
+        c->r[6] = 7;
+        c->r[7] = c->gbr;
+        c->pc = c->r[5];   // Tail-call the installed SYS_CHGSCUIM handler with the original PR.
+        saturn_devices_tick(s, 1);
+        s->deadline = 0;
+        return 1;
+    } else if (pc == BUP_INIT_PC) {
         if (!bup_hle_init(s)) return 0;
     } else {
         const uint32_t entry = pc - BUP_HLE_ENTRIES;
@@ -710,7 +766,7 @@ static int step_inner(Saturn *s, int alternate)
     if (s->state.irq_hold) s->state.irq_hold--;
     if (!s->bios && pc < 0x40000000u) {
         const uint32_t physical = pc & 0x1fffffffu;
-        if (physical < 0x80000u && bup_hle(s, physical)) return 1;
+        if (physical < 0x80000u && bios_hle(s, physical)) return 1;
     }
     if (!fetch(s, pc, &op)) return 0;
     unsigned cycles = 1;

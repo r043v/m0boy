@@ -10,6 +10,7 @@ void saturn_cd_reset(Saturn *s);
 void saturn_cd_boot_hle(Saturn *s);
 void saturn_cd_advance(Saturn *s, unsigned cycles);
 void saturn_cd_tick(Saturn *s);
+void saturn_cd_read(Saturn *s, uint32_t address, unsigned width);
 unsigned saturn_cd_deadline(const Saturn *s);   /* cycles until the CD block's next time-driven event */
 unsigned saturn_snd_deadline(const Saturn *s);  /* same for the sound CPU / SCSP */
 void saturn_cd_export_log(const Saturn *s, uint8_t out[4112]);   /* DSY block "cdlog" */

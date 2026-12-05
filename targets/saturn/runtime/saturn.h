@@ -66,11 +66,15 @@ typedef struct {
     uint32_t calc_words;                    /* Calculate Actual Size: result, in words, read back by Get Actual Size */
     uint8_t inline_buf[408];
     uint32_t dir_lba, dir_size;             /* current ISO9660 directory (0 = the root, read on first use) */
+    uint64_t dir_cycles;                   /* remaining master cycles for the private directory read */
+    uint32_t dir_end_fad;                  /* pickup position on completion */
+    uint8_t root_cached;
     uint32_t commands, unhandled, last_unhandled;
     uint32_t pend_fad, pend_count;          /* sectors a play or a file read still has to put into the buffer (it is full) */
     uint8_t pend_file;                      /* the pending read is a file read: its end raises EFLS */
     uint8_t irq_line;                       /* the CD block interrupt output (HIRQ & HIRQMASK != 0) at the last evaluation */
     uint16_t cmd_words[4];                 /* latched command at the CR4 write */
+    unsigned startup_cycles;               /* drive spin-up before the TOC becomes available */
     unsigned cmd_cycles;                   /* remaining master cycles before the response */
     unsigned char options;                 /* status low byte high nibble: 8 after Read File, 0 after Play (the oracle keeps it between commands) */
     unsigned pace_acc;                     /* master cycles accumulated toward the next paced sector (150 sectors/s at 2x) */
@@ -78,7 +82,8 @@ typedef struct {
     uint32_t log_total;                    /* deepeel DSY "cdlog": executed commands (polls $00/$50/$51 left out) */
     uint16_t log[256][8];                   /* the last 256: CR1..CR4 in, CR1..CR4 out, oldest first */
     uint8_t cmd_partial;                    /* the host has started writing a command (CR1-CR3) and not yet triggered it with CR4 */
-    uint8_t quiet_ticks;                    /* ticks since the last command: the periodic report replaces the response only after a while */
+    uint8_t results_read;                  /* CR4 was consumed by the host */
+    unsigned report_cycles;                /* countdown to the next drive status report */
 } SaturnCd;
 
 typedef struct {
@@ -108,6 +113,7 @@ typedef struct {
     uint8_t smpc_rtc[7];      /* SETTIME/INTBACK fields, year through seconds */
     uint8_t smpc_time_set;    /* INTBACK OREG0 bit 7 (STE) */
     uint64_t smpc_rtc_next;   /* master cycle of the next virtual second */
+    uint8_t vdp1_manual_pending;
     uint64_t sprite_end_at;   /* master clock at which the running VDP1 drawing ends (0 = idle) */
     uint64_t smpc_done;       /* master clock at which the running SMPC command clears SF */
     uint8_t smpc_reset_disabled; /* RESENAB / RESDISA, reported by INTBACK OREG0 bit 6 */
