@@ -300,14 +300,17 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
         const unsigned w = r16(vr, pn_addr), sup_char = b->supp & 31, sup_pal = (b->supp >> 5) & 7;
         const unsigned base = b->no_flip ? w & 0xfff : w & 0x3ff;
         hflip = b->no_flip ? 0 : (w >> 10) & 1; vflip = b->no_flip ? 0 : (w >> 11) & 1;
-        if (b->big_char) charnum = (base << 2 | (sup_char & 3)) | (sup_char >> 2) << 12;
-        else             charnum = base | sup_char << (b->no_flip ? 12 : 10);
+        const unsigned upper = sup_char & (b->big_char
+            ? (b->no_flip ? 0x10 : 0x1c) : (b->no_flip ? 0x1c : 0x1f));
+        if (b->big_char) charnum = (base << 2) | (sup_char & 3) | (upper << 10);
+        else             charnum = base | (upper << 10);
         charnum &= 0x7fff;
         pal = b->ncolors_mode == 0 ? (sup_pal << 4 | (w >> 12)) : (w >> 12) & 7;
     } else {
         const unsigned w0 = r16(vr, pn_addr), w1 = r16(vr, pn_addr + 2);
         vflip = (w0 >> 15) & 1; hflip = (w0 >> 14) & 1;
-        pal = w0 & 0x7f; charnum = w1 & 0x7fff;
+        pal = b->ncolors_mode == 1 ? (w0 >> 4) & 7 : w0 & 0x7f;
+        charnum = w1 & 0x7fff;
     }
     ix = qx % charpx; iy = qy % charpx;
     if (hflip) ix = charpx - 1 - ix;
