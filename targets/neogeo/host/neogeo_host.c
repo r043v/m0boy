@@ -89,12 +89,13 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
 
 int main(int argc, char **argv)
 {
-    const char *bios_entry = NULL, *picture = NULL;
+    const char *bios_entry = NULL, *picture = NULL, *boot_profile = NULL;
     unsigned frames = 0;
     int interactive = 0, input_trace = 0;
     if (argc < 3) goto usage;
     for (int i = 3; i < argc; ++i) {
         if (!strcmp(argv[i], "--bios-entry") && i + 1 < argc) bios_entry = argv[++i];
+        else if (!strcmp(argv[i], "--boot-profile") && i + 1 < argc) boot_profile = argv[++i];
         else if (!strcmp(argv[i], "--play")) interactive = 1;
         else if (!strcmp(argv[i], "--input-trace")) input_trace = 1;
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) picture = argv[++i];
@@ -122,6 +123,13 @@ int main(int argc, char **argv)
     }
     NgMachine *m = ng_create(&rom);
     if (!m) { ng_roms_free(&rom); return 1; }
+    if (boot_profile && ((bios_entry && strcmp(bios_entry, "sp1-u2")) ||
+                         !ng_boot_profile(m, boot_profile, NULL))) {
+        fprintf(stderr, "neogeo_host: invalid US MVS v2 boot profile %s\n", boot_profile);
+        ng_destroy(m);
+        ng_roms_free(&rom);
+        return 2;
+    }
     unsigned f = 0;
     ng_scanout(m, interactive || picture);
     int ok;
@@ -144,6 +152,6 @@ int main(int argc, char **argv)
     ng_roms_free(&rom);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: neogeo_host tophuntr.zip neogeo.zip [--bios-entry NAME] [--play [--input-trace]] [--frames N] [--ppm FILE]\n");
+    fprintf(stderr, "usage: neogeo_host tophuntr.zip neogeo.zip [--bios-entry NAME] [--boot-profile FILE] [--play [--input-trace]] [--frames N] [--ppm FILE]\n");
     return 2;
 }

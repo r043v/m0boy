@@ -80,13 +80,18 @@ static uint8_t rom_byte(NgRom rom, uint32_t off)
     return off < rom.size ? rom.bytes[off] : 0xff;
 }
 
+static unsigned rtc_level(uint64_t cycle, uint64_t origin, unsigned half_period, unsigned initial)
+{
+    return half_period ? initial ^ (unsigned)((cycle - origin) / half_period & 1) : initial;
+}
+
 static uint16_t video_read(const NgState *s, unsigned reg)
 {
     switch (reg) {
     case 0: case 2: return s->vread;
     case 4: return s->vmod;
     case 6: {
-        unsigned y = (unsigned)(s->cycle / NG_LINE_CYCLES % NG_LINES) + 0x100;
+        unsigned y = (unsigned)((s->cycle + s->frame_phase) / NG_LINE_CYCLES % NG_LINES) + 0x100;
         if (y >= 0x200) y -= 0x108;
         return (uint16_t)(y << 7 | (s->anim & 7));
     }
@@ -123,15 +128,15 @@ static uint32_t main_read(const NgMachine *m, uint32_t a, unsigned n,
             *domain = NG_IO;
             switch (a & 0xfe0000) {
             case 0x300000:
-                io = (uint16_t)((uint8_t)~s->input.p1 << 8 |
-                                ((a & 0x80) ? (s->input.test ? 0x7f : 0xff) : s->input.dips));
+                io = (a & 0x80) ? (s->input.test ? 0xff00 : 0xff80) :
+                    (uint16_t)((uint8_t)~s->input.p1 << 8 | s->input.dips);
                 break;
             case 0x320000: {
-                unsigned pulse = s->rtc_half_period
-                    ? 1u ^ (unsigned)((s->cycle - s->rtc_pulse_origin) / s->rtc_half_period & 1) : 0;
-                unsigned data = s->rtc_command == 1 ? s->rtc_shift & 1 :
-                    1u ^ (unsigned)((s->cycle - s->rtc_data_origin) / 6000000 & 1);
-                io = (uint16_t)(s->sound_reply << 8 | data << 7 | pulse << 6 | (0x3f & ~s->input.coins));
+                unsigned pulse = rtc_level(s->cycle, s->rtc_pulse_origin,
+                                           s->rtc_half_period, s->rtc_tp);
+                unsigned data = rtc_level(s->cycle, s->rtc_data_origin,
+                                           s->rtc_data_period, s->rtc_data);
+                io = (uint16_t)(s->sound_reply << 8 | data << 7 | pulse << 6 | (0x1f & ~s->input.coins));
                 break;
             }
             case 0x340000: io = (uint16_t)((uint8_t)~s->input.p2 << 8 | 0xff); break;
@@ -252,19 +257,29 @@ static void rtc_write(NgState *s, unsigned pins)
         93750, 23437, 2929, 1464, 6000000, 60000000, 180000000, 360000000
     };
     if (!(s->rtc_pins & 2) && (pins & 2)) {
-        if (s->rtc_command == 1) s->rtc_shift = (s->rtc_shift >> 1) | (uint64_t)(s->rtc_serial & 1) << 47;
+        if (s->rtc_command == 1) {
+            s->rtc_shift = (s->rtc_shift >> 1) | (uint64_t)(s->rtc_serial & 1) << 47;
+            s->rtc_data = s->rtc_shift & 1;
+        }
         s->rtc_serial = (uint8_t)((s->rtc_serial >> 1) | ((pins & 1) << 3));
     }
     if (!(s->rtc_pins & 4) && (pins & 4)) {
         unsigned command = s->rtc_serial;
         s->rtc_command = (uint8_t)command;
-        if (!command || command == 3) s->rtc_data_origin = s->cycle;
-        if (command == 3) s->rtc_shift = rtc_date(s);
-        if (command >= 4 && command <= 11) {
-            s->rtc_half_period = half_period[command - 4];
-            s->rtc_pulse_origin = s->cycle;
-        } else if (command == 0 && !s->rtc_half_period) {
-            s->rtc_half_period = half_period[0];
+        if (command == 0 || command == 3) {
+            s->rtc_data = rtc_level(s->cycle, s->rtc_data_origin,
+                                    s->rtc_data_period, s->rtc_data) ^ 1;
+            s->rtc_data_period = 6000000;
+            s->rtc_data_origin = s->cycle;
+            if (command == 3) s->rtc_shift = rtc_date(s);
+        } else if (command == 1 || command == 2) {
+            s->rtc_data = s->rtc_shift & 1;
+            s->rtc_data_period = 0;
+        }
+        if (command == 0 || (command >= 4 && command <= 11)) {
+            s->rtc_tp = rtc_level(s->cycle, s->rtc_pulse_origin,
+                                  s->rtc_half_period, s->rtc_tp) ^ 1;
+            s->rtc_half_period = half_period[command ? command - 4 : 0];
             s->rtc_pulse_origin = s->cycle;
         }
     }
@@ -695,7 +710,7 @@ static int tick(NgMachine *m)
         }
         if (s->vmode & 0x80) raster_reload(m);
     }
-    unsigned phase = (unsigned)(s->cycle % NG_FRAME_CYCLES);
+    unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
     if (phase == VBLANK_RELOAD && (s->vmode & 0x40)) raster_reload(m);
     if (phase == VBLANK_IRQ) {
         s->irq |= 4;
@@ -709,7 +724,8 @@ static int tick(NgMachine *m)
         } else --s->anim_timer;
         emit(m, NG_ANIMATION, NG_VIDEO, NG_LSPC, 6, 6, 2, s->anim_timer << 8 | s->anim);
     }
-    if (phase == 0) {
+    if (phase == s->frame_phase) {
+        m->picture_ready = m->scanout && m->scanned == NG_HEIGHT;
         ++s->frame;
         emit(m, NG_FRAME, NG_VIDEO, NG_NONE, 0, 0, 0, (uint32_t)s->frame);
     }
@@ -909,7 +925,6 @@ static void video_boundary(NgMachine *m, unsigned line)
                  m->picture[s->frame & 1] + y * NG_WIDTH);
         ++m->scanned;
     }
-    if (!line) m->picture_ready = m->scanout && m->scanned == NG_HEIGHT;
     emit(m, NG_SCANLINE, NG_VIDEO, NG_LSPC, line, list_base(line) * 2, 0, s->vmode);
     uint16_t active[LINE_SPRITES + 1];
     select_sprites(m, line, active);
