@@ -1,0 +1,23 @@
+# Neo Geo MVS
+
+Le runtime `m0boy_neogeo_runtime` réutilise le 68000 de Mega Drive via son
+bus externe et le Z80 de SG-1000 via ses callbacks de bus et de ports.
+Le matériel avance sur une horloge de 12 MHz. Une trame compte 264 lignes de
+768 cycles et le Z80 avance à 4 MHz.
+
+Le runtime charge ses régions via `NgRoms`. Les programmes 68000 sont en ordre
+big endian dans cette interface (les dumps à mots inversés doivent être
+convertis à la lecture). Les vecteurs BIOS et cartouche, les fenêtres de banque,
+la WRAM et la SRAM, la VRAM du LSPC, les palettes, les manettes, les latches
+audio, les timers YM2610, le watchdog et le calendrier ont un état par instance.
+Les observateurs reçoivent les instructions, les accès avec leur région
+physique, les commutations, les interruptions, les resets et les trames.
+`NgSnapshot` conserve le matériel et les deux CPU sans les pointeurs hôte.
+
+Un essai local avec le BIOS MVS US v2 et Top Hunter NGM-046 a atteint le code de
+la cartouche pendant les 900 premières trames. Le calendrier tourne à partir
+d'une date initiale déterministe. La synthèse FM/ADPCM et la validation du
+timing instruction par instruction restent à faire.
+
+Sources matérielles : [NeoGeo Development Wiki](https://wiki.neogeodev.org/index.php/Memory_mapped_registers)
+et [pilote Neo Geo de MAME](https://github.com/mamedev/mame/blob/master/src/mame/snk/neogeo.cpp).

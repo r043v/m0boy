@@ -20,6 +20,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 add_subdirectory(targets/saturn/runtime)
+add_subdirectory(targets/neogeo/runtime)
 add_subdirectory(recompiler)
 add_library(m0boy_dos_runtime STATIC
     targets/dos/runtime/dos_x86.c
@@ -64,6 +65,7 @@ target_include_directories(m0boy_m0plus_runtime PUBLIC targets/m0plus/runtime)
 
 add_library(m0boy_z80_runtime STATIC targets/sg1000/runtime/z80.c)
 target_include_directories(m0boy_z80_runtime PUBLIC targets/sg1000/runtime)
+target_link_libraries(m0boy_neogeo_runtime PUBLIC m0boy_z80_runtime)
 add_library(m0boy_sg1000_runtime STATIC targets/sg1000/runtime/sg1000.c targets/sg1000/runtime/sg_audio.c targets/sg1000/runtime/tms9918.c)
 target_include_directories(m0boy_sg1000_runtime PUBLIC targets/common/runtime) # sg_psg.h
 target_link_libraries(m0boy_sg1000_runtime PUBLIC m0boy_z80_runtime)
