@@ -10,6 +10,11 @@
 #include <zlib.h>
 
 #include "m0boy/m0recomp.h"
+#ifdef M0BOY_HAVE_NEOGEO
+extern "C" {
+#include "neogeo_rom.h"
+}
+#endif
 #ifdef M0BOY_HAVE_DEEPEEL
 #include "deepeel.h"
 #endif
@@ -141,6 +146,10 @@ std::string lower(std::string s) { for (auto& c : s) c = (char)tolower((unsigned
 
 std::string detect_system(const fs::path& rom, const std::string& forced) {
     if (!forced.empty()) return forced;
+#ifdef M0BOY_HAVE_NEOGEO
+    if (lower(rom.extension().string()) == ".zip" && ng_tophuntr_verify(rom.c_str()))
+        return "neogeo";
+#endif
     std::string out;
     m0recomp_call({rom.string(), "--info"}, &out);
     std::stringstream ss(out); std::string line;
@@ -301,13 +310,14 @@ void usage() {
     std::cerr << "usage: m0boy ROM [target] [--out DIR] [--jobs N] [--no-deepeel] [--system S] [--run] [-- m0recomp options]\n"
                  "  target: pc (default: this machine), meta, pokitto, espboy, odroid, aka\n"
                  "  writes <ROM stem>.m0boy/<name>-<target>-release.tar.gz and -source.tar.gz\n"
-                 "  --run starts the GP32 or Saturn emulator after building it\n";
+                 "  --run starts the GP32 or Saturn emulator after building it\n"
+                 "  m0boy TOPHUNTR.ZIP --run [--bios FILE] [-- --frames N --ppm FILE]\n";
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string rom_arg, target, out_arg, forced;
+    std::string rom_arg, target, out_arg, forced, bios;
     unsigned jobs = 0; bool no_deepeel = false;
     std::vector<std::string> extra;
     bool passthru = false;
@@ -319,6 +329,7 @@ int main(int argc, char** argv) {
         else if (a == "--out" && i + 1 < argc) out_arg = argv[++i];
         else if (a == "--jobs" && i + 1 < argc) jobs = (unsigned)atoi(argv[++i]);
         else if (a == "--system" && i + 1 < argc) forced = argv[++i];
+        else if (a == "--bios" && i + 1 < argc) bios = argv[++i];
         else if (a == "--no-deepeel") no_deepeel = true;
         else if (a == "--run") run_after = true;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
@@ -333,6 +344,17 @@ int main(int argc, char** argv) {
     if (jobs == 0) jobs = std::max(1u, std::thread::hardware_concurrency() > 1 ? std::thread::hardware_concurrency() - 1 : 1);
     std::string system = detect_system(rom, forced);
     if (target.empty()) target = "pc";
+    if (system == "neogeo") {
+        if (target != "pc") die("Neo Geo requires the pc target");
+        if (!run_after) die("use --run to launch the Neo Geo runtime");
+        const auto host = find_tool("neogeo_host", "NEOGEO_HOST");
+        if (host.empty()) die("neogeo_host executable is missing");
+        const auto bios_path = bios.empty() ? rom.parent_path() / "neogeo.zip" : fs::absolute(bios);
+        std::vector<std::string> args = {host.string(), rom.string(), bios_path.string(), "--play"};
+        args.insert(args.end(), extra.begin(), extra.end());
+        return run(args);
+    }
+    if (!bios.empty()) die("--bios applies to Neo Geo");
     if (run_after && system != "gp32" && system != "saturn")
         die("--run is currently available for GP32 and Saturn");
     std::string name = rom.stem().string();

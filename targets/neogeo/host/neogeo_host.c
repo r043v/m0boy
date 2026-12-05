@@ -6,12 +6,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef NEOGEO_HOST_SDL
+#include "pc_frontend.h"
+#endif
+
 static int write_picture(NgMachine *m, const char *path)
 {
     uint32_t *pixels = malloc(NG_WIDTH * NG_HEIGHT * sizeof *pixels);
     FILE *f = pixels ? fopen(path, "wb") : NULL;
     if (!f) { free(pixels); return 0; }
-    ng_render(m, pixels);
+    const uint32_t *picture = ng_picture(m);
+    if (picture) memcpy(pixels, picture, NG_WIDTH * NG_HEIGHT * sizeof *pixels);
+    else ng_render(m, pixels);
     fprintf(f, "P6\n%d %d\n255\n", NG_WIDTH, NG_HEIGHT);
     for (unsigned i = 0; i < NG_WIDTH * NG_HEIGHT; ++i) {
         uint32_t p = pixels[i];
@@ -24,13 +30,73 @@ static int write_picture(NgMachine *m, const char *path)
     return ok;
 }
 
+#ifdef NEOGEO_HOST_SDL
+static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
+{
+    PcFrontend pc = {0};
+#ifdef __linux__
+    /* Prefer the kernel input mapping, including the 8BitDo D-input mode. */
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI, "0", SDL_HINT_DEFAULT);
+#endif
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
+        fprintf(stderr, "SDL: %s\n", SDL_GetError());
+        return 0;
+    }
+    if (!pc_frontend_open(&pc, "m0boy | Top Hunter (Neo Geo MVS)", NG_WIDTH, NG_HEIGHT)) {
+        SDL_Quit();
+        return 0;
+    }
+    SDL_GameController *previous_pad = NULL;
+    SDL_Joystick *previous_joystick = NULL;
+    uint64_t deadline = SDL_GetPerformanceCounter();
+    uint64_t interval = SDL_GetPerformanceFrequency() * NG_FRAME_CYCLES / 12000000;
+    int ok = 1;
+    while ((!limit || *frame < limit) && ok) {
+        pc_frontend_poll(&pc, 1);
+        if (pc.quit) break;
+        if (pc.pad && pc.pad != previous_pad)
+            fprintf(stderr, "Gamepad: %s\n", SDL_GameControllerName(pc.pad));
+        else if (!pc.pad && pc.joystick && pc.joystick != previous_joystick)
+            fprintf(stderr, "Joystick: %s\n", SDL_JoystickName(pc.joystick));
+        previous_pad = pc.pad;
+        previous_joystick = pc.joystick;
+        uint16_t buttons = pc_frontend_buttons(&pc);
+        NgInputs *in = &ng_state(m)->input;
+        uint8_t pad = (uint8_t)(buttons & 0x7f) | ((buttons & PC_D) ? 0x80 : 0);
+        uint8_t coin = !!(buttons & (PC_SELECT | PC_L));
+        uint8_t start = !!(buttons & PC_START);
+        if (input_trace && (pad != in->p1 || coin != in->coins || start != in->starts))
+            fprintf(stderr, "frame=%u pad=%02x coin=%u start=%u\n", *frame, pad, coin, start);
+        in->p1 = pad;
+        in->coins = coin;
+        in->starts = start;
+        if (!(ok = ng_frame(m))) break;
+        ++*frame;
+        const uint32_t *picture = ng_picture(m);
+        if (picture) ok = pc_frontend_present(&pc, picture, NG_WIDTH, NG_HEIGHT, NG_WIDTH);
+        deadline += interval;
+        uint64_t now = SDL_GetPerformanceCounter();
+        if (now < deadline)
+            SDL_Delay((Uint32)((deadline - now) * 1000 / SDL_GetPerformanceFrequency()));
+        else if (now - deadline > interval)
+            deadline = now;
+    }
+    pc_frontend_close(&pc);
+    SDL_Quit();
+    return ok;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     const char *bios_entry = NULL, *picture = NULL;
-    unsigned frames = 300;
+    unsigned frames = 0;
+    int interactive = 0, input_trace = 0;
     if (argc < 3) goto usage;
     for (int i = 3; i < argc; ++i) {
         if (!strcmp(argv[i], "--bios-entry") && i + 1 < argc) bios_entry = argv[++i];
+        else if (!strcmp(argv[i], "--play")) interactive = 1;
+        else if (!strcmp(argv[i], "--input-trace")) input_trace = 1;
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) picture = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) {
             char *end;
@@ -40,6 +106,14 @@ int main(int argc, char **argv)
             frames = (unsigned)n;
         } else goto usage;
     }
+    if (input_trace && !interactive) goto usage;
+#ifndef NEOGEO_HOST_SDL
+    if (interactive) {
+        fprintf(stderr, "neogeo_host: --play requires an SDL2 build\n");
+        return 2;
+    }
+#endif
+    if (!interactive && !frames) frames = 300;
     NgRoms rom;
     char error[256];
     if (!ng_tophuntr_load(&rom, argv[1], argv[2], bios_entry, error, sizeof error)) {
@@ -49,18 +123,27 @@ int main(int argc, char **argv)
     NgMachine *m = ng_create(&rom);
     if (!m) { ng_roms_free(&rom); return 1; }
     unsigned f = 0;
-    while (f < frames && ng_frame(m)) ++f;
+    ng_scanout(m, interactive || picture);
+    int ok;
+#ifdef NEOGEO_HOST_SDL
+    if (interactive) ok = play(m, &f, frames, input_trace);
+    else
+#endif
+    {
+        while (f < frames && ng_frame(m)) ++f;
+        ok = f == frames;
+    }
     NgMainState c;
     ng_main_state(m, &c);
     const z80_t *z = ng_sound_state(m);
     printf("frames=%u m68k_pc=%06" PRIx32 " z80_pc=%04x m68k_instructions=%" PRIu32
            " cycles=%" PRIu64 " faults=%u,%u\n",
            f, c.pc, z->pc, c.instructions, ng_state(m)->cycle, c.fault, z->fault);
-    int ok = f == frames && (!picture || write_picture(m, picture));
+    ok = ok && (!picture || write_picture(m, picture));
     ng_destroy(m);
     ng_roms_free(&rom);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: neogeo_host tophuntr.zip neogeo.zip [--bios-entry NAME] [--frames N] [--ppm FILE]\n");
+    fprintf(stderr, "usage: neogeo_host tophuntr.zip neogeo.zip [--bios-entry NAME] [--play [--input-trace]] [--frames N] [--ppm FILE]\n");
     return 2;
 }

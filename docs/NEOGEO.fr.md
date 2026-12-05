@@ -32,6 +32,20 @@ build/bin/neogeo_host roms/neogeo/tophuntr.zip roms/neogeo/neogeo.zip \
 
 Le chargeur vérifie les puces de la version MVS et accepte l'archive fusionnée
 qui contient aussi le clone AES. Le BIOS par défaut est `sp1-u2` (US v2).
-`--bios-entry NOM` choisit un autre BIOS 128 Kio de l'archive. Le rendu
-compose les sprites et la couche FIX à partir de la VRAM observée au point
-de capture. Les effets de changements en milieu de trame restent à vérifier.
+`--bios-entry NOM` choisit un autre BIOS 128 Kio de l'archive. Le LSPC
+sélectionne les sprites à chaque ligne, conserve les deux listes en VRAM et
+compose sprites, FIX et palette active. Le frontend affiche la dernière
+trame complète. Les accès VRAM et ROM vidéo, les lectures de palette et les
+événements du raster passent par le même observateur que les CPU.
+
+Pour jouer avec SDL2 :
+
+```sh
+build/bin/m0boy roms/neogeo/tophuntr.zip --run
+```
+
+Sur la manette, **Select** ou **L** insère un crédit, **Start** lance la partie.
+La croix ou le stick gauche dirige le joueur. Les quatre boutons de façade
+correspondent aux boutons arcade A à D. Au clavier, utiliser Maj pour le crédit,
+Entrée pour Start, les flèches et X/Z/C/S. F11 bascule le plein écran.
+Ajouter `-- --input-trace` pour afficher les transitions d'entrée.

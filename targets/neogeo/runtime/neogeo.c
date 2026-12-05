@@ -18,6 +18,10 @@ struct NgMachine {
     uint32_t exec_offset;
     NgDomain exec_domain;
     uint8_t zfetch;
+    uint8_t scanout, picture_ready;
+    unsigned scanned;
+    uint8_t dac[4][32];
+    uint32_t picture[2][NG_WIDTH * NG_HEIGHT];
 };
 
 
@@ -25,8 +29,12 @@ struct NgMachine {
 void ng_md_reset(MdFull *cpu);
 void ng_md_run(MdFull *cpu, uint32_t cycles);
 
-enum { VBLANK_RELOAD = 240 * NG_LINE_CYCLES + 574,
-       VBLANK_IRQ = 240 * NG_LINE_CYCLES + 652, WATCHDOG = 1622015 };
+enum { VBLANK_RELOAD = 240 * NG_LINE_CYCLES + 573,
+       VBLANK_IRQ = 240 * NG_LINE_CYCLES + 29, VSYNC = 256 * NG_LINE_CYCLES, WATCHDOG = 1622015 };
+enum { FIRST_VISIBLE = 16, SPRITES = 381, LINE_SPRITES = 96 };
+
+static void video_boundary(NgMachine *m, unsigned line);
+static void video_reg_write(NgMachine *m, unsigned reg, uint16_t value);
 
 static void emit(NgMachine *m, NgEventKind kind, NgDevice device, NgDomain domain,
                  uint32_t address, uint32_t offset, uint32_t size, uint32_t value)
@@ -128,7 +136,7 @@ static uint32_t main_read(const NgMachine *m, uint32_t a, unsigned n,
             }
             case 0x340000: io = (uint16_t)((uint8_t)~s->input.p2 << 8 | 0xff); break;
             case 0x380000: io = (uint16_t)((uint8_t)~s->input.starts << 8 | 0xff); break;
-            case 0x3c0000: io = video_read(s, a & 14); break;
+            case 0x3c0000: io = n == 1 && (a & 1) ? 0xffff : video_read(s, a & 14); break;
             }
         }
         break;
@@ -152,36 +160,56 @@ static uint32_t main_read_cb(void *user, uint32_t a, unsigned n)
     NgDomain domain;
     uint32_t off;
     uint32_t value = main_read(m, a, n, &domain, &off);
-    if (!md_trace.quiet) emit(m, NG_READ, NG_MAIN, domain, a, off, n, value);
+    NgState *s = &m->state;
+    if (!md_trace.quiet && s->armed_read && s->armed_addr >= a && s->armed_addr < a + n) {
+        unsigned shift = 8 * (a + n - 1 - s->armed_addr);
+        value = (value & ~(0xffu << shift)) | ((uint32_t)s->armed_value << shift);
+        s->armed_read = 0;
+    }
+    if (!md_trace.quiet) {
+        emit(m, NG_READ, NG_MAIN, domain, a, off, n, value);
+        if ((a & 0xfe0000) == 0x3c0000)
+            emit(m, NG_READ, NG_VIDEO, NG_LSPC, a & 15, a & 15, n, value);
+    }
     return value;
 }
 
-static void raster_reload(NgState *s)
-{
-    s->raster_at = (s->cycle & ~(uint64_t)1) + 2 * ((uint64_t)s->timer_reload + 1);
-}
-
-static void video_write(NgMachine *m, unsigned reg, uint16_t value)
+static void raster_reload(NgMachine *m)
 {
     NgState *s = &m->state;
+    s->raster_at = (s->cycle & ~(uint64_t)1) + 2 * ((uint64_t)s->timer_reload + 1);
+    emit(m, NG_WRITE, NG_VIDEO, NG_LSPC, 8, 8, 4, s->timer_reload);
+}
+
+static uint16_t video_vram_read(NgMachine *m, unsigned word)
+{
+    uint16_t value = m->state.vram[word];
+    emit(m, NG_READ, NG_VIDEO, NG_VRAM, word, word * 2, 2, value);
+    return value;
+}
+
+static void video_reg_write(NgMachine *m, unsigned reg, uint16_t value)
+{
+    NgState *s = &m->state;
+    emit(m, NG_WRITE, NG_VIDEO, NG_LSPC, reg, reg, 2, value);
     switch (reg) {
     case 0:
         s->vaddr = value & ((value & 0x8000) ? 0x87ff : 0x7fff);
-        s->vread = s->vram[s->vaddr];
+        s->vread = video_vram_read(m, s->vaddr);
         break;
     case 2:
         s->vram[s->vaddr] = value;
         emit(m, NG_WRITE, NG_VIDEO, NG_VRAM, s->vaddr, 2u * s->vaddr, 2, value);
         s->vaddr = (uint16_t)((s->vaddr & 0x8000) | ((s->vaddr + s->vmod) & 0x7fff));
         if (s->vaddr & 0x8000) s->vaddr &= 0x87ff;
-        s->vread = s->vram[s->vaddr];
+        s->vread = video_vram_read(m, s->vaddr);
         break;
     case 4: s->vmod = value; break;
     case 6: s->vmode = value; break;
     case 8: s->timer_reload = (s->timer_reload & 0xffff) | ((uint32_t)value << 16); break;
     case 10:
         s->timer_reload = (s->timer_reload & 0xffff0000) | value;
-        if (s->vmode & 0x20) raster_reload(s);
+        if (s->vmode & 0x20) raster_reload(m);
         break;
     case 12:
         s->irq &= (uint8_t)~value;
@@ -298,7 +326,7 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
             }
             break;
         case 0x3c0000:
-            if (!(a & 1)) video_write(m, a & 14, (uint16_t)(n == 2 ? value : byte * 0x101));
+            if (!(a & 1)) video_reg_write(m, a & 14, (uint16_t)(n == 2 ? value : byte * 0x101));
             break;
         }
     }
@@ -309,7 +337,29 @@ static unsigned main_irq(void *user)
 {
     const NgMachine *m = user;
     unsigned irq = m->state.irq;
-    return irq & 1 ? 3 : irq & 2 ? 2 : irq & 4 ? 1 : 0;
+    for (unsigned i = 0; i < 3; ++i)
+        if ((irq & (1u << i)) && !m->state.irq_delay[i]) return 3 - i;
+    return 0;
+}
+
+unsigned ng_irq_ready(const NgMachine *m)
+{
+    unsigned level = main_irq((void *)m);
+    return level > ((m->main.sr >> 8) & 7) ? 1u << (3 - level) : 0;
+}
+
+void ng_irq_delay(NgMachine *m, unsigned source, unsigned steps)
+{
+    if (source < 3) m->state.irq_delay[source] = (uint8_t)steps;
+}
+
+int ng_arm_read(NgMachine *m, uint32_t address, uint8_t value)
+{
+    if (address >= 0x1000000) return 0;
+    m->state.armed_addr = address;
+    m->state.armed_value = value;
+    m->state.armed_read = 1;
+    return 1;
 }
 
 static void main_ack(void *user, unsigned level)
@@ -425,7 +475,11 @@ static void sound_step(NgMachine *m)
     NgState *s = &m->state;
     for (unsigned i = 0; i < 2; ++i) {
         if (s->ym_at[i] && s->zcycle * 3 >= s->ym_at[i]) {
-            if (s->ym_regs[0][0x27] & (4u << i)) s->ym_status |= (uint8_t)(1u << i);
+            if (s->ym_regs[0][0x27] & (4u << i)) {
+                if (!(s->ym_status & (1u << i)))
+                    emit(m, NG_IRQ_RAISE, NG_SOUND, NG_ZPORT, 4, i, 0, 1);
+                s->ym_status |= (uint8_t)(1u << i);
+            }
             s->ym_at[i] += ym_period(s, i);
         }
     }
@@ -465,6 +519,8 @@ void ng_reset(NgMachine *m)
     memset(s->ym_addr, 0, sizeof s->ym_addr);
     s->ym_at[0] = s->ym_at[1] = 0;
     s->irq = 1;
+    s->armed_read = 0;
+    memset(s->irq_delay, 0, sizeof s->irq_delay);
     s->raster_at = 0;
     s->zcycle = s->cycle / 3;
     s->watchdog_at = s->cycle + WATCHDOG;
@@ -479,6 +535,20 @@ static int ng_init(NgMachine *m, const NgRoms *rom)
         !rom->m.bytes || !rom->m.size) return 0;
     memset(m, 0, sizeof *m);
     m->rom = *rom;
+    /* Conductance of the five weighted DAC inputs and the two pulldowns. */
+    const double conductance[] = {1.0 / 3900, 1.0 / 2200, 1.0 / 1000, 1.0 / 470, 1.0 / 220};
+    double total = 0;
+    for (unsigned bit = 0; bit < 5; ++bit) total += conductance[bit];
+    for (unsigned value = 0; value < 32; ++value) {
+        double active = 0;
+        for (unsigned bit = 0; bit < 5; ++bit)
+            if (value & (1u << bit)) active += conductance[bit];
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            double load = total + ((mode & 1) ? 1.0 / 8200 : 0) +
+                                  ((mode & 2) ? 1.0 / 150 : 0);
+            m->dac[mode][value] = (uint8_t)(255 * active / load + 0.5);
+        }
+    }
     m->main.ext_rd = main_read_cb;
     m->main.ext_wr = main_write_cb;
     m->main.ext_level = main_irq;
@@ -531,6 +601,26 @@ void ng_main_state(const NgMachine *m, NgMainState *cpu)
 
 const z80_t *ng_sound_state(const NgMachine *m) { return &m->sound; }
 
+void ng_set_sound_pc(NgMachine *m, uint16_t pc)
+{
+    m->sound.pc = pc;
+    m->sound.halted = 0;
+}
+
+int ng_invert_sound_condition(NgMachine *m, int condition)
+{
+    static const uint8_t flags[] = {0x40, 0x01, 0x04, 0x80};
+    if (condition < 0 || condition > 7) return 0;
+    m->sound.f ^= flags[condition >> 1];
+    return 1;
+}
+
+void ng_seed_sound(NgMachine *m, uint8_t a, uint16_t sp)
+{
+    if (a != 0xff) m->sound.a = a;
+    if (sp != 0xffff) m->sound.sp = sp;
+}
+
 void ng_save(const NgMachine *m, NgSnapshot *out)
 {
     memset(out, 0, sizeof *out);
@@ -544,6 +634,8 @@ void ng_load(NgMachine *m, const NgSnapshot *in)
     const NgMainState *cpu = &in->main;
     MdFull *c = &m->main;
     m->state = in->board;
+    m->scanned = 0;
+    m->picture_ready = 0;
     memcpy(c->d, cpu->d, sizeof c->d);
     memcpy(c->a, cpu->a, sizeof c->a);
     c->pc = cpu->pc;
@@ -577,7 +669,7 @@ void ng_poke(NgMachine *m, uint32_t address, uint8_t value)
     m->observe = observer;
 }
 
-int ng_step(NgMachine *m)
+static int main_instruction(NgMachine *m)
 {
     NgState *s = &m->state;
     uint32_t previous = m->main.cycles;
@@ -585,28 +677,66 @@ int ng_step(NgMachine *m)
     md_trace = (MdTrace){.user = m, .step = main_start, .end = main_end};
     ng_md_run(&m->main, 1);
     md_trace = trace;
-    unsigned elapsed = m->main.cycles - previous;
-    if (!elapsed || m->main.fault) return 0;
-    while (elapsed--) {
-        ++s->cycle;
-        if (s->cycle == s->raster_at) {
-            if (s->vmode & 0x10) s->irq |= 2;
-            if (s->vmode & 0x80) raster_reload(s);
+    for (unsigned i = 0; i < 3; ++i)
+        if (s->irq_delay[i]) --s->irq_delay[i];
+    s->main_pending = m->main.cycles - previous;
+    return s->main_pending && !m->main.fault;
+}
+
+static int tick(NgMachine *m)
+{
+    NgState *s = &m->state;
+    --s->main_pending;
+    ++s->cycle;
+    if (s->cycle == s->raster_at) {
+        if (s->vmode & 0x10) {
+            s->irq |= 2;
+            emit(m, NG_IRQ_RAISE, NG_VIDEO, NG_LSPC, 0x68, 0, 0, 2);
         }
-        unsigned phase = (unsigned)(s->cycle % NG_FRAME_CYCLES);
-        if (phase == VBLANK_RELOAD && (s->vmode & 0x40)) raster_reload(s);
-        if (phase == VBLANK_IRQ) s->irq |= 4;
-        if (phase == 0) {
-            ++s->frame;
-            if (!s->anim_timer) {
-                s->anim_timer = (uint8_t)(s->vmode >> 8);
-                ++s->anim;
-            } else --s->anim_timer;
-            emit(m, NG_FRAME, NG_VIDEO, NG_NONE, 0, 0, 0, (uint32_t)s->frame);
-        }
-        if (s->cycle >= s->watchdog_at) ng_reset(m);
-        if (!m->sound.fault && s->zcycle * 3 < s->cycle) sound_step(m);
+        if (s->vmode & 0x80) raster_reload(m);
     }
+    unsigned phase = (unsigned)(s->cycle % NG_FRAME_CYCLES);
+    if (phase == VBLANK_RELOAD && (s->vmode & 0x40)) raster_reload(m);
+    if (phase == VBLANK_IRQ) {
+        s->irq |= 4;
+        emit(m, NG_IRQ_RAISE, NG_VIDEO, NG_LSPC, 0x64, 0, 0, 1);
+    }
+    if (!(phase % NG_LINE_CYCLES)) video_boundary(m, phase / NG_LINE_CYCLES);
+    if (phase == VSYNC) {
+        if (!s->anim_timer) {
+            s->anim_timer = (uint8_t)(s->vmode >> 8);
+            ++s->anim;
+        } else --s->anim_timer;
+        emit(m, NG_ANIMATION, NG_VIDEO, NG_LSPC, 6, 6, 2, s->anim_timer << 8 | s->anim);
+    }
+    if (phase == 0) {
+        ++s->frame;
+        emit(m, NG_FRAME, NG_VIDEO, NG_NONE, 0, 0, 0, (uint32_t)s->frame);
+    }
+    if (s->cycle >= s->watchdog_at) ng_reset(m);
+    if (!m->sound.fault && s->zcycle * 3 < s->cycle) {
+        sound_step(m);
+        return 1;
+    }
+    return 0;
+}
+
+int ng_step(NgMachine *m)
+{
+    NgState *s = &m->state;
+    if (!s->main_pending && !main_instruction(m)) return 0;
+    while (s->main_pending) tick(m);
+    return !m->sound.fault;
+}
+
+int ng_step_sound(NgMachine *m)
+{
+    NgState *s = &m->state;
+    int stepped = 0;
+    do {
+        if (!s->main_pending && !main_instruction(m)) return 0;
+        stepped = tick(m);
+    } while (!stepped && !m->sound.fault);
     return !m->sound.fault;
 }
 
@@ -631,16 +761,16 @@ static uint8_t video_rom(NgMachine *m, NgRom rom, NgDomain domain, uint32_t off,
     return rom.bytes[off];
 }
 
-static uint32_t color(uint16_t word, int shadow)
+static uint32_t color(const NgMachine *m, uint16_t word, int shadow)
 {
     unsigned r = ((word >> 7) & 30) | ((word >> 14) & 1);
     unsigned g = ((word >> 3) & 30) | ((word >> 13) & 1);
     unsigned b = ((word << 1) & 30) | ((word >> 12) & 1);
-    unsigned scale = shadow ? ((word & 0x8000) ? 128 : 150) : ((word & 0x8000) ? 225 : 255);
-    return 0xff000000u | (r * scale / 31 << 16) | (g * scale / 31 << 8) | b * scale / 31;
+    const uint8_t *dac = m->dac[(word >> 15) | (shadow ? 2 : 0)];
+    return 0xff000000u | ((uint32_t)dac[r] << 16) | ((uint32_t)dac[g] << 8) | dac[b];
 }
 
-static void fixed_row(NgMachine *m, const uint32_t *palette, unsigned y, uint32_t *row)
+static void fixed_row(NgMachine *m, unsigned y, uint16_t *row)
 {
     const NgState *s = &m->state;
     unsigned cart = !!(s->sys & 0x20);
@@ -648,18 +778,42 @@ static void fixed_row(NgMachine *m, const uint32_t *palette, unsigned y, uint32_
     if (!rom.size) return;
     static const unsigned offsets[] = {16, 24, 0, 8};
     for (unsigned x = 0; x < NG_WIDTH / 8; ++x) {
-        uint16_t word = s->vram[0x7000 + x * 32 + y / 8];
+        uint16_t word = video_vram_read(m, 0x7000 + x * 32 + y / 8);
         unsigned addr = (word & 0xfff) * 32 + (y & 7);
-        const uint32_t *pens = palette + (word >> 12) * 16;
+        unsigned pens = (word >> 12) * 16;
         for (unsigned i = 0; i < 4; ++i) {
             uint8_t pix = video_rom(m, rom, cart ? NG_S : NG_SFIX, addr + offsets[i], 1);
-            if (pix & 15) row[x * 8 + i * 2] = pens[pix & 15];
-            if (pix >> 4) row[x * 8 + i * 2 + 1] = pens[pix >> 4];
+            if (pix & 15) row[x * 8 + i * 2] = pens + (pix & 15);
+            if (pix >> 4) row[x * 8 + i * 2 + 1] = pens + (pix >> 4);
         }
     }
 }
 
-static void sprite_row(NgMachine *m, const uint32_t *palette, unsigned line, uint32_t *row)
+static int sprite_visible(unsigned line, unsigned y, unsigned height)
+{
+    return !height || height >= 32 || ((line - y) & 511) < height * 16;
+}
+
+static unsigned list_base(unsigned line)
+{
+    return (line & 1) ? 0x8680 : 0x8600;
+}
+
+static void select_sprites(NgMachine *m, unsigned line, uint16_t *list)
+{
+    unsigned y = 0, height = 0, active = 0;
+    for (unsigned i = 0; i < SPRITES && active < LINE_SPRITES; ++i) {
+        uint16_t vertical = video_vram_read(m, 0x8200 + i);
+        if (!(vertical & 0x40)) {
+            y = (512 - (vertical >> 7)) & 511;
+            height = vertical & 63;
+        }
+        if (height && sprite_visible(line, y, height)) list[active++] = (uint16_t)i;
+    }
+    while (active <= LINE_SPRITES) list[active++] = 0;
+}
+
+static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16_t *row)
 {
     static const uint16_t zoom_mask[] = {
         0x0080, 0x0880, 0x0888, 0x2888, 0x288a, 0x2a8a, 0x2aaa, 0xaaaa,
@@ -667,21 +821,26 @@ static void sprite_row(NgMachine *m, const uint32_t *palette, unsigned line, uin
     };
     NgState *s = &m->state;
     if (!m->rom.c.size || !m->rom.lo.size) return;
-    unsigned x = 0, y = 0, h = 0, width = 0, zoom_y = 0, active = 0;
-    for (unsigned i = 0; i < 381 && active < 96; ++i) {
-        uint16_t vertical = s->vram[0x8200 + i];
-        uint16_t zoom = s->vram[0x8000 + i];
+    unsigned x = 0, y = 0, h = 0, width = 0, zoom_y = 0;
+    unsigned count = LINE_SPRITES;
+    while (count && !list[count - 1]) --count;
+    if (count < LINE_SPRITES) ++count;
+    for (unsigned j = 0; j < count; ++j) {
+        unsigned i = list[j] & 0x1ff;
+        if (list == s->vram + list_base(line))
+            i = video_vram_read(m, list_base(line) + j) & 0x1ff;
+        uint16_t vertical = video_vram_read(m, 0x8200 + i);
+        uint16_t zoom = video_vram_read(m, 0x8000 + i);
         if (vertical & 0x40) x = (x + width) & 511;
         else {
-            x = s->vram[0x8400 + i] >> 7;
+            x = video_vram_read(m, 0x8400 + i) >> 7;
             y = (512 - (vertical >> 7)) & 511;
             h = vertical & 63;
             zoom_y = zoom & 255;
         }
         width = ((zoom >> 8) & 15) + 1;
         unsigned dy = (line - y) & 511;
-        if (!h || (h < 32 && dy >= 16 * h)) continue;
-        ++active;
+        if (!sprite_visible(line, y, h)) continue;
         if (x >= NG_WIDTH && x <= 496) continue;
         unsigned backwards = dy >> 8;
         unsigned zy = (dy & 255) ^ (backwards ? 255 : 0);
@@ -697,8 +856,8 @@ static void sprite_row(NgMachine *m, const uint32_t *palette, unsigned line, uin
         unsigned tile = (line_tile >> 4) ^ (backwards ? 31 : 0);
         unsigned py = (line_tile & 15) ^ (backwards ? 15 : 0);
         unsigned cell = i * 64 + tile * 2;
-        uint16_t attr = s->vram[cell + 1];
-        unsigned code = s->vram[cell] | ((attr & 0xf0u) << 12);
+        uint16_t attr = video_vram_read(m, cell + 1);
+        unsigned code = video_vram_read(m, cell) | ((attr & 0xf0u) << 12);
         if (!(s->vmode & 8)) {
             unsigned mask = attr & 8 ? 7 : attr & 4 ? 3 : 0;
             code = (code & ~mask) | (s->anim & mask);
@@ -717,23 +876,73 @@ static void sprite_row(NgMachine *m, const uint32_t *palette, unsigned line, uin
                 unsigned bit = p ^ ((attr & 1) ? 7 : 0);
                 unsigned pixel = ((planes[0] >> bit) & 1) | ((planes[2] >> bit) & 1) << 1 |
                                  ((planes[1] >> bit) & 1) << 2 | ((planes[3] >> bit) & 1) << 3;
-                if (dst < NG_WIDTH && pixel) row[dst] = palette[(attr >> 8) * 16 + pixel];
+                if (dst < NG_WIDTH && pixel) row[dst] = (uint16_t)((attr >> 8) * 16 + pixel);
                 dst = (dst + 1) & 511;
             }
         }
     }
 }
 
-void ng_render(NgMachine *m, uint32_t pixels[NG_WIDTH * NG_HEIGHT])
+static void scan_row(NgMachine *m, unsigned line, const uint16_t *list, uint32_t *pixels)
 {
     const NgState *s = &m->state;
-    const uint16_t *words = s->palette[s->sys >> 7];
-    uint32_t palette[0x1000];
-    for (unsigned n = 0; n < 0x1000; ++n) palette[n] = color(words[n], s->sys & 1);
-    for (unsigned y = 0; y < NG_HEIGHT; ++y) {
-        uint32_t *row = pixels + y * NG_WIDTH;
-        for (unsigned x = 0; x < NG_WIDTH; ++x) row[x] = palette[0xfff];
-        sprite_row(m, palette, y + 16, row);
-        fixed_row(m, palette, y + 16, row);
+    uint16_t pens[NG_WIDTH];
+    unsigned bank = s->sys >> 7;
+    for (unsigned x = 0; x < NG_WIDTH; ++x) pens[x] = 0xfff;
+    sprite_row(m, line, list, pens);
+    fixed_row(m, line, pens);
+    for (unsigned x = 0; x < NG_WIDTH; ++x) {
+        unsigned pen = pens[x];
+        uint16_t word = s->palette[bank][pen];
+        emit(m, NG_READ, NG_VIDEO, NG_PALETTE, pen * 2, bank * 0x2000 + pen * 2, 2, word);
+        pixels[x] = color(m, word, s->sys & 1);
     }
+}
+
+static void video_boundary(NgMachine *m, unsigned line)
+{
+    NgState *s = &m->state;
+    if (m->scanout && line > FIRST_VISIBLE && line <= FIRST_VISIBLE + NG_HEIGHT) {
+        unsigned y = line - 1 - FIRST_VISIBLE;
+        if (!y) m->scanned = 0;
+        scan_row(m, line - 1, s->vram + list_base(line - 1),
+                 m->picture[s->frame & 1] + y * NG_WIDTH);
+        ++m->scanned;
+    }
+    if (!line) m->picture_ready = m->scanout && m->scanned == NG_HEIGHT;
+    emit(m, NG_SCANLINE, NG_VIDEO, NG_LSPC, line, list_base(line) * 2, 0, s->vmode);
+    uint16_t active[LINE_SPRITES + 1];
+    select_sprites(m, line, active);
+    for (unsigned i = 0; i <= LINE_SPRITES; ++i) {
+        unsigned word = list_base(line) + i;
+        s->vram[word] = active[i];
+        emit(m, NG_WRITE, NG_VIDEO, NG_VRAM, word, word * 2, 2, active[i]);
+    }
+}
+
+void ng_scanout(NgMachine *m, int enabled)
+{
+    if (m->scanout != !!enabled) {
+        m->scanout = !!enabled;
+        m->picture_ready = 0;
+        m->scanned = 0;
+    }
+}
+
+const uint32_t *ng_picture(const NgMachine *m)
+{
+    return m->picture_ready ? m->picture[(m->state.frame - 1) & 1] : NULL;
+}
+
+void ng_render(NgMachine *m, uint32_t pixels[NG_WIDTH * NG_HEIGHT])
+{
+    NgObserve observer = m->observe;
+    m->observe = NULL;
+    for (unsigned y = 0; y < NG_HEIGHT; ++y) {
+        unsigned line = y + FIRST_VISIBLE;
+        uint16_t list[LINE_SPRITES + 1];
+        select_sprites(m, line, list);
+        scan_row(m, line, list, pixels + y * NG_WIDTH);
+    }
+    m->observe = observer;
 }
