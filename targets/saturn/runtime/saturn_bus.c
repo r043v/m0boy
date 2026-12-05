@@ -119,6 +119,13 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
     return ((const uint8_t *)&s->state)[offset];
 }
 
+static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
+{
+    uint8_t *byte = (uint8_t *)&s->state + offset;
+    s->state.memory_hash ^= byte_hash(offset, *byte) ^ byte_hash(offset, value);
+    *byte = value;
+}
+
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
 {
     {
@@ -136,9 +143,12 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
     if (s->bios && saturn_physical(addr) < s->bios_size) return;   // ROM
     const size_t offset = bus_offset(addr);
     if (!offset) return;
-    uint8_t *byte = (uint8_t *)&s->state + offset;
-    s->state.memory_hash ^= byte_hash(offset, *byte) ^ byte_hash(offset, value);
-    *byte = value;
+    store_bus_byte(s, offset, value);
+    // Both physical banks receive writes in 1024-color RGB555 mode.
+    // A later RAMCTL mode change can expose the two banks independently.
+    const size_t cram = offset - offsetof(SaturnState, cram);
+    if (cram < sizeof s->state.cram && !(s->state.vdp2_regs[0x0e] & 0x30))
+        store_bus_byte(s, offsetof(SaturnState, cram) + (cram ^ 0x800), value);
 }
 
 const char *saturn_stop_name(SaturnStop stop)

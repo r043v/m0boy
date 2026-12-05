@@ -335,6 +335,21 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
 
 // ---------------------------------------------------------------- composition ------------------------------------
 
+static unsigned clamp_channel(int value)
+{
+    if (value < 0) return 0;
+    if (value > 255) return 255;
+    return (unsigned)value;
+}
+
+static uint32_t apply_color_offset(uint32_t color, const int offset[3])
+{
+    const unsigned r = clamp_channel((int)((color >> 16) & 255) + offset[0]);
+    const unsigned g = clamp_channel((int)((color >> 8) & 255) + offset[1]);
+    const unsigned b = clamp_channel((int)(color & 255) + offset[2]);
+    return 0xff000000u | r << 16 | g << 8 | b;
+}
+
 int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
 {
     const unsigned tvmd = reg(s, 0x00);
@@ -356,16 +371,25 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
     const unsigned sp_caos = (reg(s, 0xe6) >> 4) & 7;
     const unsigned back = reg(s, 0xac), back_addr = (((back & 7) << 16) | reg(s, 0xae)) * 2;
 
+    const unsigned offset_enable = reg(s, 0x110), offset_select = reg(s, 0x112);
+    int offsets[2][3];
+    for (unsigned bank = 0; bank < 2; ++bank) {
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            const unsigned raw = reg(s, 0x114 + 6 * bank + 2 * channel) & 0x1ff;
+            offsets[bank][channel] = (int)raw - (raw & 0x100 ? 512 : 0);
+        }
+    }
+
     for (unsigned y = 0; y < height; y++) {
         uint32_t back_col = rgb555(v2w(s, (back & 0x8000) ? back_addr + y * 2 : back_addr));
         for (unsigned x = 0; x < width; x++) {
             uint32_t col = back_col;
-            unsigned best = 0;
+            unsigned best = 0, source = 1u << 5;  // Back screen.
             for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
                 if (!bg[n].on || !bg[n].prio) continue;
                 uint32_t c;
                 if (bg_pixel(s, &bg[n], (bg[n].scx >> 8) + x, (bg[n].scy >> 8) + y, &c) && bg[n].prio >= best) {
-                    best = bg[n].prio; col = c;
+                    best = bg[n].prio; col = c; source = 1u << n;
                 }
             }
             if (fb && fb[(y / ys) * 512 + x / xs]) {                 // sprite: wins ties against every background
@@ -393,8 +417,13 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                     prio = (reg(s, 0xf0 + (pi >> 1) * 2) >> ((pi & 1) * 8)) & 7;
                     c = cram_color(s, data + (sp_caos << 8));
                 }
-                if (opaque && prio && prio >= best) col = c;
+                if (opaque && prio && prio >= best) {
+                    col = c;
+                    source = 1u << 6;
+                }
             }
+            if (offset_enable & source)
+                col = apply_color_offset(col, offsets[(offset_select & source) != 0]);
             argb[y * width + x] = col;
         }
     }
