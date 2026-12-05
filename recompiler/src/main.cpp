@@ -2568,6 +2568,7 @@ int m0recomp_main(int argc, char* argv[]) {
             for (const char* file : {"CMakeLists.txt", "runtime/CMakeLists.txt",
                     "runtime/saturn.h", "runtime/saturn_bus.c", "runtime/sh2.c",
                     "runtime/saturn_image.h", "runtime/saturn_image.c",
+                    "runtime/saturn_replay.h", "runtime/saturn_replay.c",
                     "runtime/saturn_devices.h", "runtime/saturn_devices.c", "runtime/saturn_cd.c",
                     "runtime/saturn_vdp.h", "runtime/saturn_vdp.c", "runtime/saturn_m68k.c",
                     "host/saturn_host.c"}) {
