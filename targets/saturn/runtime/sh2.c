@@ -853,7 +853,10 @@ static int step_inner(Saturn *s, int alternate)
                 c->stop = saturn_irq_ready(s) >= 0 ? SATURN_RUNNING : SATURN_SLEEP;
             }
         }
-        return c->stop == SATURN_RUNNING;
+        // Like before the wait state: a step that parks on sleep still reports progress when a wake is already
+        // pending (NMI or SMPC clock change) — the next step delivers it at the exact bus clock.
+        return c->stop == SATURN_RUNNING || s->state.master_nmi_pending ||
+               (s->state.smpc_done && saturn_smpc_clock_change(s->state.smpc[0x5f]));
     case SATURN_SEQ: sequential(s, op, pc + 4); break;
     case SATURN_CONDITIONAL: {
         const bool condition = ((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0);
