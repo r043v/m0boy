@@ -332,7 +332,8 @@ int ng_cart_load(NgRoms *out, const char *cart, const char *bios,
         snprintf(error, cap, "out of memory");
         goto fail;
     }
-    memcpy((void *)r.bios.bytes, security->data, security->size);
+    for (uint32_t j = 0; j < security->size; ++j)   /* MAME loads the BIOS word-swapped (ROM_LOAD16_WORD_SWAP_BIOS) */
+        ((uint8_t *)r.bios.bytes)[j] = security->data[j ^ 1];
     if (!r.sfix.bytes || !r.lo.bytes) {
         snprintf(error, cap, "%s: missing sfix or zoom table", bios);
         goto fail;
