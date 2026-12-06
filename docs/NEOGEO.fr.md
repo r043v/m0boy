@@ -5,7 +5,13 @@ bus externe et le Z80 de SG-1000 via ses callbacks de bus et de ports.
 Le matériel avance sur une horloge de 12 MHz. Une trame compte 264 lignes de
 768 cycles et le Z80 avance à 4 MHz.
 
-Le runtime charge ses régions via `NgRoms`. Les programmes 68000 sont en ordre
+Le runtime charge ses régions via `NgRoms`. Le chargeur `ng_cart_load` est
+générique : les puces d'un set MVS sont reconnues par leur suffixe MAME
+(`p1`, `sp2`… pour P avec entrelacement de mots de 16 bits, `mN`, `sN`, `cN`
+par paires entrelacées, `vN`), les tailles de régions suivent la cartouche.
+Le chip sécurité est choisi par CRC d'après le nom court MAME du BIOS
+(table `NEOGEO_BIOS` de MAME 0.252) dans le zip BIOS, qui fournit aussi
+`sm1`, `sfix` et `lo`. Les programmes 68000 sont en ordre
 big endian dans cette interface (les dumps à mots inversés doivent être
 convertis à la lecture). Les vecteurs BIOS et cartouche, les fenêtres de banque,
 la WRAM et la SRAM, la VRAM du LSPC, les palettes, les manettes, les latches

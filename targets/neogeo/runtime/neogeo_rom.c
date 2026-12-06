@@ -9,13 +9,226 @@
 
 enum { MB = 0x100000, SMALL_ROM = 0x20000 };
 
+/* Generic cartridge loader: regions are recognised from MVS chip suffixes, so
+ * any MAME-conforming set loads without a per-game table.
+ *   p1/sp2../pN  P (68000 program, 16-bit word swap)   mN  M (Z80 program)
+ *   sN           S (fix graphics)                      cN  C (sprites, pairs)
+ *   vN           V (ADPCM samples)                     sp1 security chip (BIOS zip)
+ *   sm1 YM2610 delta-T ROM, sfix fix board ROM, lo zoom table (BIOS zip) */
+enum { RP, RM, RS, RC, RV, RSM1, RSFIX, RLO, RBIOS, R_REGIONS };
+
 typedef struct {
+    uint8_t *data;
     const char *name;
-    NgRom *region;
-    uint32_t offset, size, crc;
-    unsigned stride, swap;
-    int seen;
-} Member;
+    uint32_t size, number, crc;
+    unsigned region;
+} Chip;
+
+/* Suffix = letters then digits after the last dot; "sp2".. are P chips 2+. */
+static int chip_suffix(const char *base, unsigned *region, uint32_t *number)
+{
+    const char *dot = strrchr(base, '.'), *s = dot ? dot + 1 : NULL;
+    if (!s || !*s || dot == base) return 0;
+    for (const char *p = s; *p; ++p)
+        if ((*p < '0' || *p > '9') && (*p < 'a' || *p > 'z')) return 0;
+    size_t letters = strspn(s, "abcdefghijklmnopqrstuvwxyz");
+    const char *digits = s + letters;
+    if (!strcmp(s, "sm1")) { *region = RSM1; *number = 0; return 1; }
+    if (!strcmp(s, "sfix")) { *region = RSFIX; *number = 0; return 1; }
+    if (!strcmp(s, "lo")) { *region = RLO; *number = 0; return 1; }
+    if (!letters || !*digits || strspn(digits, "0123456789") != strlen(digits)) return 0;
+    uint32_t n = (uint32_t)strtoul(digits, NULL, 10);
+    if (letters == 2 && s[0] == 's' && s[1] == 'p') {
+        if (n < 2) { *region = RBIOS; *number = 1; return 1; }   /* sp1: security chip */
+        *region = RP;
+        *number = n;
+        return 1;
+    }
+    if (letters != 1) return 0;
+    switch (s[0]) {
+    case 'p': *region = RP; *number = n; return 1;
+    case 'm': *region = RM; *number = n; return 1;
+    case 's': *region = RS; *number = n; return 1;
+    case 'c': *region = RC; *number = n; return 1;
+    case 'v': *region = RV; *number = n; return 1;
+    }
+    return 0;
+}
+
+/* One archive pass: collect every accepted member into its own chip buffer.
+ * Carts accept only game chips; the BIOS zip also carries sm1/sfix/lo and the
+ * security chip named by bios_entry (or any "sp1" member when absent). */
+static int collect_chips(const char *path, Chip **out, unsigned *count, int cart,
+                         const char *bios_entry, char *error, size_t cap)
+{
+    struct archive *zip = archive_read_new();
+    uint8_t *buffer = malloc(MB);
+    Chip *chips = NULL;
+    unsigned n = 0, room = 0;
+    int ok = 0, status;
+    if (!zip || !buffer) {
+        snprintf(error, cap, "out of memory");
+        goto done;
+    }
+    archive_read_support_format_zip(zip);
+    if (archive_read_open_filename(zip, path, 16384) != ARCHIVE_OK) {
+        snprintf(error, cap, "%s: %s", path, archive_error_string(zip));
+        goto done;
+    }
+    struct archive_entry *entry;
+    while ((status = archive_read_next_header(zip, &entry)) == ARCHIVE_OK) {
+        const char *name = archive_entry_pathname(entry);
+        if (archive_entry_filetype(entry) != AE_IFREG || strchr(name, '/')) continue;
+        const char *slash = strrchr(name, '/');
+        const char *base = slash ? slash + 1 : name;
+        unsigned region;
+        uint32_t number;
+        if (cart) {
+            if (!chip_suffix(base, &region, &number) ||
+                region == RSM1 || region == RSFIX || region == RLO || region == RBIOS)
+                continue;
+        } else {
+            if (bios_entry && !strcmp(base, bios_entry)) {
+                region = RBIOS;
+                number = 1;
+            } else if (!chip_suffix(base, &region, &number)) {
+                continue;
+            } else if (region != RSM1 && region != RSFIX && region != RLO &&
+                       (region != RBIOS || number > 1)) {
+                continue;   /* BIOS zip: security chips stay candidates for select_bios */
+            }
+        }
+        uint32_t size = (uint32_t)archive_entry_size(entry);
+        if (!size) {
+            snprintf(error, cap, "%s: empty member %s", path, name);
+            goto done;
+        }
+        if (n == room) {
+            room = room ? room * 2 : 16;
+            Chip *next = realloc(chips, room * sizeof *chips);
+            if (!next) {
+                snprintf(error, cap, "out of memory");
+                goto done;
+            }
+            chips = next;
+        }
+        Chip *c = chips + n;
+        char *stored = malloc(strlen(base) + 1);
+        strcpy(stored, base);
+        *c = (Chip){malloc(size), stored, size, number, 0, region};
+        if (!c->data) {
+            snprintf(error, cap, "out of memory");
+            goto done;
+        }
+        for (unsigned k = 0; k < n; ++k)
+            if (chips[k].region == region && chips[k].number == number &&
+                region != RBIOS) {   /* several security chip variants may sit in a BIOS zip */
+                snprintf(error, cap, "%s: duplicate member %s", path, name);
+                goto done;
+            }
+        size_t got = 0;
+        while (got < size) {
+            la_ssize_t r = archive_read_data(zip, buffer, size - got < MB ? size - got : MB);
+            if (r <= 0) break;
+            memcpy(c->data + got, buffer, (size_t)r);
+            got += (size_t)r;
+        }
+        if (got != size) {
+            snprintf(error, cap, "%s: truncated member %s", path, name);
+            goto done;
+        }
+        c->crc = crc32(0, c->data, size);
+        ++n;
+    }
+    if (status != ARCHIVE_EOF) {
+        snprintf(error, cap, "%s: %s", path, archive_error_string(zip));
+        goto done;
+    }
+    *out = chips;
+    *count = n;
+    chips = NULL;
+    ok = 1;
+done:
+    if (!ok) {
+        *out = NULL;
+        *count = 0;
+    }
+    for (unsigned k = 0; k < n; ++k) if (chips) { free(chips[k].name); free(chips[k].data); }
+    free(chips);
+    archive_read_free(zip);
+    free(buffer);
+    return ok;
+}
+
+static int cmp_chip(const void *a, const void *b)
+{
+    const Chip *x = a, *y = b;
+    return x->region != y->region ? (int)x->region - (int)y->region
+         : (int)x->number - (int)y->number;
+}
+
+/* Assemble regions: P words swapped, C pairs interleaved, the rest raw. */
+static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap)
+{
+    qsort(chips, n, sizeof *chips, cmp_chip);
+    NgRom *regions[R_REGIONS] = {[RP] = &r->p, [RM] = &r->m, [RS] = &r->s, [RC] = &r->c,
+        [RV] = &r->v, [RSM1] = &r->sm1, [RSFIX] = &r->sfix, [RLO] = &r->lo, [RBIOS] = &r->bios};
+    uint32_t total[R_REGIONS] = {0};
+    unsigned counts[R_REGIONS] = {0};
+    for (unsigned i = 0; i < n; ++i) {
+        total[chips[i].region] += chips[i].size;
+        ++counts[chips[i].region];
+    }
+    if (!counts[RP] || !counts[RM]) {
+        snprintf(error, cap, "cart has no program or sound chip");
+        return 0;
+    }
+    if (counts[RC] & 1) {
+        snprintf(error, cap, "odd number of sprite chips (%u)", counts[RC]);
+        return 0;
+    }
+    for (unsigned k = 0; k < n; ++k) {
+        Chip *c = chips + k;
+        NgRom *rom = regions[c->region];
+        if (!rom->bytes) {
+            rom->bytes = malloc(total[c->region]);
+            rom->size = total[c->region];
+            if (!rom->bytes) {
+                snprintf(error, cap, "out of memory");
+                return 0;
+            }
+        }
+    }
+    uint32_t offset[R_REGIONS] = {0};
+    uint32_t c_pair_size = 0;
+    for (unsigned k = 0; k < n; ++k) {
+        Chip *c = chips + k;
+        if (c->region == RBIOS) continue;   /* copied by ng_cart_load after selection */
+        uint8_t *dest = regions[c->region]->bytes + offset[c->region];
+        if (c->region == RP) {
+            if (c->size & 1) {
+                snprintf(error, cap, "odd P chip %u (%u bytes)", c->number, c->size);
+                return 0;
+            }
+            for (uint32_t j = 0; j < c->size; ++j) dest[j] = c->data[j ^ 1];
+            offset[RP] += c->size;
+        } else if (c->region == RC) {
+            uint32_t half = (c->number - 1) & 1;
+            if (!half) c_pair_size = c->size;
+            else if (c->size != c_pair_size) {
+                snprintf(error, cap, "sprite pair %u/%u sizes differ", c->number - 1, c->number);
+                return 0;
+            }
+            dest = regions[RC]->bytes + offset[RC] + half;
+            for (uint32_t j = 0; j < c->size; ++j) dest[j * 2] = c->data[j];
+            if (half) offset[RC] += c->size;   /* the pair now spans 2 * size */
+        } else {
+            memcpy(dest, c->data, c->size);
+            offset[c->region] += c->size;
+        }
+    }
+    return 1;
+}
 
 void ng_roms_free(NgRoms *r)
 {
@@ -31,126 +244,125 @@ void ng_roms_free(NgRoms *r)
     memset(r, 0, sizeof *r);
 }
 
-static int read_archive(const char *path, Member *files, unsigned count, char *error, size_t cap)
+
+/* MAME BIOS short names (MAME 0.252 NEOGEO_BIOS, the version BizHawk 2.9.1
+ * drives) to security chip CRCs. Member names in a BIOS zip vary, the chip
+ * contents do not. */
+typedef struct { const char *name; uint32_t crc; } Bios;
+static const Bios bios_table[] = {
+    {"euro", 0x9036d879}, {"euro-s1", 0xc7f2fa45}, {"asia-mv1c", 0x03cc9f6a},
+    {"asia-mv1b", 0x91b64be3}, {"us", 0xe72943de}, {"us-e", 0x2723a5b5},
+    {"us-v2", 0x62f021f4}, {"us-u4", 0x1179a30f}, {"us-u3", 0x2025b7a2},
+    {"japan", 0xf0e8f27d}, {"japan-s2", 0xacede59c}, {"japan-s1", 0x9fb0abe4},
+    {"japan-mv1b", 0xdff6d41f}, {"japan-j3a", 0xfbc6d469}, {"japan-mv1c", 0x486cb450},
+    {"japan-hotel", 0x162f0ebe}
+};
+
+/* Security chip selection: the CRC keyed by the MAME BIOS short name wins,
+ * else the member named bios_entry, else the single candidate present. */
+static int select_bios(Chip *chips, unsigned n, const char *bios_key,
+                       const char *bios_entry, Chip **out, char *error, size_t cap)
 {
-    struct archive *zip = archive_read_new();
-    uint8_t *buffer = malloc(MB);
-    int ok = 0, status;
-    if (!zip || !buffer) {
+    uint32_t want = 0;
+    for (unsigned i = 0; i < sizeof bios_table / sizeof *bios_table; ++i)
+        if (!strcmp(bios_table[i].name, bios_key)) want = bios_table[i].crc;
+    Chip *named = NULL, *unique = NULL;
+    unsigned candidates = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        if (chips[i].region != RBIOS) continue;
+        ++candidates;
+        if (want && chips[i].crc == want) { *out = chips + i; return 1; }
+        if (bios_entry && !strcmp(bios_entry, chips[i].name)) named = chips + i;
+        if (candidates == 1) unique = chips + i;
+    }
+    if (named) { *out = named; return 1; }
+    if (candidates == 1 && unique) { *out = unique; return 1; }
+    snprintf(error, cap, "no security chip for BIOS %s", bios_key);
+    return 0;
+}
+
+int ng_cart_load(NgRoms *out, const char *cart, const char *bios,
+                 const char *bios_key, const char *bios_entry, char *error, size_t cap)
+{
+    NgRoms r = {0};
+    if (!bios_key) bios_key = "us-v2";
+    Chip *chips = NULL;
+    unsigned n = 0;
+    if (!collect_chips(cart, &chips, &n, 1, NULL, error, cap)) goto fail;
+    Chip *bios_chips = NULL;
+    unsigned bios_n = 0;
+    if (!collect_chips(bios, &bios_chips, &bios_n, 0, bios_entry, error, cap)) {
+        for (unsigned i = 0; i < n; ++i) { free(chips[i].name); free(chips[i].data); }
+        free(chips);
+        return 0;
+    }
+    Chip *all = realloc(chips, (n + bios_n) * sizeof *all);
+    if (!all) {
         snprintf(error, cap, "out of memory");
-        goto done;
+        goto fail;
     }
-    archive_read_support_format_zip(zip);
-    if (archive_read_open_filename(zip, path, 16384) != ARCHIVE_OK) {
-        snprintf(error, cap, "%s: %s", path, archive_error_string(zip));
-        goto done;
+    chips = all;
+    memcpy(chips + n, bios_chips, bios_n * sizeof *bios_chips);
+    free(bios_chips);
+    n += bios_n;
+    Chip *security = NULL;
+    if (!select_bios(chips, n, bios_key, bios_entry, &security, error, cap)) goto fail;
+    if (!assemble(&r, chips, n, error, cap)) goto fail;
+    r.bios.bytes = malloc(security->size);
+    r.bios.size = security->size;
+    if (!r.bios.bytes) {
+        snprintf(error, cap, "out of memory");
+        goto fail;
     }
-    struct archive_entry *entry;
-    while ((status = archive_read_next_header(zip, &entry)) == ARCHIVE_OK) {
-        const char *name = archive_entry_pathname(entry);
-        for (unsigned i = 0; i < count; ++i) {
-            Member *f = &files[i];
-            if (strcmp(name, f->name)) continue;
-            if (f->seen || archive_entry_filetype(entry) != AE_IFREG ||
-                archive_entry_size(entry) != f->size) {
-                snprintf(error, cap, "%s: invalid or duplicate member %s", path, name);
-                goto done;
-            }
-            size_t n = 0;
-            while (n < f->size) {
-                la_ssize_t got = archive_read_data(zip, buffer + n, f->size - n);
-                if (got <= 0) break;
-                n += (size_t)got;
-            }
-            if (n != f->size || (f->crc && crc32(0, buffer, (uInt)n) != f->crc)) {
-                snprintf(error, cap, "%s: wrong ROM dump for %s", path, name);
-                goto done;
-            }
-            if (f->region->bytes) {
-                uint8_t *dest = (uint8_t *)f->region->bytes + f->offset;
-                if (f->stride == 1 && !f->swap) memcpy(dest, buffer, n);
-                else for (size_t j = 0; j < n; ++j) dest[j * f->stride] = buffer[j ^ f->swap];
-            }
-            f->seen = 1;
-            break;
-        }
+    memcpy((void *)r.bios.bytes, security->data, security->size);
+    if (!r.sfix.bytes || !r.lo.bytes) {
+        snprintf(error, cap, "%s: missing sfix or zoom table", bios);
+        goto fail;
     }
-    if (status != ARCHIVE_EOF) {
-        snprintf(error, cap, "%s: %s", path, archive_error_string(zip));
-        goto done;
-    }
-    for (unsigned i = 0; i < count; ++i) {
-        if (files[i].seen) continue;
-        snprintf(error, cap, "%s: missing member %s", path, files[i].name);
-        goto done;
-    }
-    ok = 1;
-done:
-    if (zip) archive_read_free(zip);
-    free(buffer);
+    for (unsigned i = 0; i < n; ++i) { free(chips[i].name); free(chips[i].data); }
+    free(chips);
+    *out = r;
+    return 1;
+fail:
+    for (unsigned i = 0; i < n; ++i) free(chips ? chips[i].data : NULL);
+    free(chips);
+    ng_roms_free(&r);
+    return 0;
+}
+
+int ng_cart_verify(const char *cart)
+{
+    NgRoms r = {0};
+    Chip *chips = NULL;
+    unsigned n = 0;
+    char error[128];
+    int ok = collect_chips(cart, &chips, &n, 1, NULL, error, sizeof error) && assemble(&r, chips, n, error, sizeof error);
+    for (unsigned i = 0; i < n; ++i) free(chips ? chips[i].data : NULL);
+    free(chips);
+    ng_roms_free(&r);
     return ok;
 }
 
-static int tophuntr_cart(NgRoms *r, const char *path, char *error, size_t cap)
+/* Top Hunter pin for the TASVideos database line: same chips as the pinned table. */
+static int chip_is(Chip *chips, unsigned n, unsigned region, uint32_t number, uint32_t crc)
 {
-    Member cart_files[] = {
-        {"046-p1.p1", &r->p, 0, MB, 0x69fa9e29, 1, 1},
-        {"046-p2.sp2", &r->p, MB, MB, 0xf182cb3e, 1, 1},
-        {"046-m1.m1", &r->m, 0, SMALL_ROM, 0x3f84bb9f, 1, 0},
-        {"046-s1.s1", &r->s, 0, SMALL_ROM, 0x14b01d7b, 1, 0},
-        {"046-c1.c1", &r->c, 0, MB, 0xfa720a4a, 2, 0},
-        {"046-c2.c2", &r->c, 1, MB, 0xc900c205, 2, 0},
-        {"046-c3.c3", &r->c, 2 * MB, MB, 0x880e3c25, 2, 0},
-        {"046-c4.c4", &r->c, 2 * MB + 1, MB, 0x7a2248aa, 2, 0},
-        {"046-c5.c5", &r->c, 4 * MB, MB, 0x4b735e45, 2, 0},
-        {"046-c6.c6", &r->c, 4 * MB + 1, MB, 0x273171df, 2, 0},
-        {"046-c7.c7", &r->c, 6 * MB, MB, 0x12829c4c, 2, 0},
-        {"046-c8.c8", &r->c, 6 * MB + 1, MB, 0xc944e03d, 2, 0},
-        {"046-v1.v1", &r->v, 0, MB, 0xc1f9c2db, 1, 0},
-        {"046-v2.v2", &r->v, MB, MB, 0x56254a64, 1, 0},
-        {"046-v3.v3", &r->v, 2 * MB, MB, 0x58113fb1, 1, 0},
-        {"046-v4.v4", &r->v, 3 * MB, MB, 0x4f54c187, 1, 0},
-    };
-    return read_archive(path, cart_files, sizeof cart_files / sizeof *cart_files, error, cap);
+    for (unsigned i = 0; i < n; ++i)
+        if (chips[i].region == region && chips[i].number == number)
+            return chips[i].crc == crc;
+    return 0;
 }
 
 int ng_tophuntr_verify(const char *cart)
 {
-    NgRoms r = {0};
+    Chip *chips = NULL;
+    unsigned n = 0;
     char error[128];
-    return tophuntr_cart(&r, cart, error, sizeof error);
-}
-
-int ng_tophuntr_load(NgRoms *out, const char *cart, const char *bios,
-                    const char *bios_entry, char *error, size_t cap)
-{
-    NgRoms r = {0};
-    if (!bios_entry) bios_entry = "sp1-u2";
-    uint32_t bios_crc = strcmp(bios_entry, "sp1-u2") ? 0 : 0x62f021f4;
-    Member bios_files[] = {
-        {bios_entry, &r.bios, 0, SMALL_ROM, bios_crc, 1, 1},
-        {"sm1.sm1", &r.sm1, 0, SMALL_ROM, 0x94416d67, 1, 0},
-        {"sfix.sfix", &r.sfix, 0, SMALL_ROM, 0xc2ea0cfd, 1, 0},
-        {"000-lo.lo", &r.lo, 0, SMALL_ROM, 0x5a86cff2, 1, 0},
-    };
-    NgRom *regions[] = {&r.p, &r.m, &r.s, &r.c, &r.v, &r.bios, &r.sm1, &r.sfix, &r.lo};
-    const uint32_t sizes[] = {2 * MB, SMALL_ROM, SMALL_ROM, 8 * MB, 4 * MB,
-                              SMALL_ROM, SMALL_ROM, SMALL_ROM, SMALL_ROM};
-    for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
-        *regions[i] = (NgRom){malloc(sizes[i]), sizes[i]};
-        if (!regions[i]->bytes) {
-            snprintf(error, cap, "out of memory");
-            ng_roms_free(&r);
-            return 0;
-        }
-    }
-    if (!tophuntr_cart(&r, cart, error, cap) ||
-        !read_archive(bios, bios_files, sizeof bios_files / sizeof *bios_files, error, cap)) {
-        ng_roms_free(&r);
-        return 0;
-    }
-    *out = r;
-    return 1;
+    int ok = collect_chips(cart, &chips, &n, 1, NULL, error, sizeof error) &&
+        chip_is(chips, n, RP, 1, 0x69fa9e29) && chip_is(chips, n, RM, 1, 0x3f84bb9f) &&
+        chip_is(chips, n, RC, 1, 0xfa720a4a) && chip_is(chips, n, RV, 1, 0xc1f9c2db);
+    for (unsigned i = 0; i < n; ++i) free(chips ? chips[i].data : NULL);
+    free(chips);
+    return ok;
 }
 
 /* Little-endian, versioned post-BIOS state. Keep host and core structs out of
