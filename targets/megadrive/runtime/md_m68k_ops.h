@@ -8,6 +8,7 @@
 #include "md_full.h"
 #include "md_m68k_time.h"
 #include <stdlib.h>
+#include <stdio.h>
 #if defined(MD_PERF)
 /* one counting of the emitted code per executed instruction (the
  * interpreter's md_full_execute already does m->instructions++): the

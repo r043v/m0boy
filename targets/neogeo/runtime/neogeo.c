@@ -1,9 +1,6 @@
 #include "neogeo.h"
 
-#define MD_EXT_BUS
-#define MD_THREAD_LOCAL _Thread_local
-#define md_trace ng_md_trace
-#include "md_trace.h"
+#include "neogeo_native.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -22,6 +19,7 @@ struct NgMachine {
     uint8_t zfetch, move_video_write;
     uint8_t scanout, picture_ready;
     unsigned scanned;
+    uint64_t sound_native, sound_interp;
     uint8_t dac[4][32];
     uint32_t picture[2][NG_WIDTH * NG_HEIGHT];
 };
@@ -76,6 +74,34 @@ NgDomain ng_sound_rom(const NgMachine *m, uint16_t a, uint32_t *offset)
     *offset = (((unsigned)m->state.m_bank[window] << bits) | (a & ((1u << bits) - 1))) % m->rom.m.size;
     return NG_M;
 }
+
+#ifdef NG_NATIVE
+int ng_native_main_mapped(const MdFull *cpu, uint32_t pc)
+{
+    uint32_t offset;
+    const NgDomain domain = ng_main_rom(cpu->ext_user, pc, &offset);
+    switch (domain) {
+    case NG_P:
+        return pc < 0x100000 ? offset == pc : offset == pc - 0x100000;
+    case NG_BIOS:
+        return pc == 0xc00000u + offset;
+    default:
+        return 0;
+    }
+}
+
+static NgNativeSound native_sound_at(const NgMachine *m, NgDomain domain, uint16_t pc, uint32_t off)
+{
+    const NgNativeSound entry = ng_native_sound(domain, off);
+    if (!entry.run) return entry;
+    for (unsigned i = 1; i < entry.length; ++i) {
+        uint32_t next;
+        if (ng_sound_rom(m, (uint16_t)(pc + i), &next) != domain || next != off + i)
+            return (NgNativeSound){0};
+    }
+    return entry;
+}
+#endif
 
 static uint8_t rom_byte(NgRom rom, uint32_t off)
 {
@@ -531,16 +557,27 @@ static void sound_step(NgMachine *m)
     if (irq && cycles) emit(m, NG_IRQ, NG_SOUND, NG_ZPORT, c->pc, 0, 0, (uint32_t)irq);
     if (!cycles && !c->fault) {
         uint16_t pc = c->pc;
-        z80_decoded_t d;
-        m->zfetch = 1;
-        int ok = z80_decode(c, &d);
-        m->zfetch = 0;
-        if (!ok) { c->fault = 1; return; }
         uint32_t off = pc;
         NgDomain domain = ng_sound_rom(m, pc, &off);
-        if (domain == NG_NONE) { domain = NG_ZRAM; off = pc & 0x7ff; }
-        emit(m, NG_EXEC, NG_SOUND, domain, pc, off, d.length, d.opcode);
-        cycles = z80_execute_decoded(c, &d);
+#ifdef NG_NATIVE
+        const NgNativeSound entry = native_sound_at(m, domain, pc, off);
+        if (entry.run) {
+            emit(m, NG_EXEC, NG_SOUND, domain, pc, off, entry.length, entry.opcode);
+            cycles = entry.run(c);
+            ++m->sound_native;
+        } else
+#endif
+        {
+            z80_decoded_t d;
+            m->zfetch = 1;
+            int ok = z80_decode(c, &d);
+            m->zfetch = 0;
+            if (!ok) { c->fault = 1; return; }
+            if (domain == NG_NONE) { domain = NG_ZRAM; off = pc & 0x7ff; }
+            emit(m, NG_EXEC, NG_SOUND, domain, pc, off, d.length, d.opcode);
+            cycles = z80_execute_decoded(c, &d);
+            ++m->sound_interp;
+        }
         z80_finish(c, cycles);
     }
     s->zcycle += cycles;
@@ -647,6 +684,14 @@ void ng_main_state(const NgMachine *m, NgMainState *cpu)
     cpu->opcode = c->last_opcode;
     cpu->stopped = c->stopped;
     cpu->fault = c->fault;
+}
+
+void ng_code_stats(const NgMachine *m, uint64_t count[4])
+{
+    count[0] = m->main.native_hits;
+    count[1] = m->main.fallback_hits;
+    count[2] = m->sound_native;
+    count[3] = m->sound_interp;
 }
 
 const z80_t *ng_sound_state(const NgMachine *m) { return &m->sound; }

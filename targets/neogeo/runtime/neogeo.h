@@ -78,6 +78,8 @@ void ng_pcm(NgMachine *m, NgPcm sink, void *user);
 void ng_observe(NgMachine *m, NgObserve observe, void *user);
 NgState *ng_state(NgMachine *m);
 void ng_main_state(const NgMachine *m, NgMainState *cpu);
+/* Main native/interpreted, then sound native/interpreted. */
+void ng_code_stats(const NgMachine *m, uint64_t count[4]);
 const z80_t *ng_sound_state(const NgMachine *m);
 void ng_set_sound_pc(NgMachine *m, uint16_t pc);
 int ng_invert_sound_condition(NgMachine *m, int condition);

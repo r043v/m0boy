@@ -53,11 +53,13 @@ struct Ins {
 
 class Emitter {
 public:
-    Emitter(const std::vector<uint8_t> &rom) : rom_(rom) {}
+    Emitter(const std::vector<uint8_t> &rom, bool fold_reads = true) : rom_(rom), fold_reads_(fold_reads) {}
+    std::string bus(const std::set<uint32_t> &starts, EmitStats &stats, std::vector<std::string> &chunks);
     std::string run(const std::set<uint32_t> &seeds, EmitStats &stats);
 
 private:
     const std::vector<uint8_t> &rom_;
+    const bool fold_reads_;
     std::map<uint32_t, Ins> ins_;
     std::vector<std::vector<uint32_t>> regions_;
     unsigned tmp_ = 0;
@@ -141,7 +143,7 @@ std::string Emitter::load(const Ea &e, unsigned size, std::string &pre, std::str
     if (addr) *addr = a;
     const std::string v = fresh("v");
     /* constant ROM words fold (md_rd* would read the same bytes) */
-    if (e.constant_addr() && (size == 1 || !(e.value & 1u)) && (e.value & 0xffffffu) + size <= rom_.size()) {
+    if (fold_reads_ && e.constant_addr() && (size == 1 || !(e.value & 1u)) && (e.value & 0xffffffu) + size <= rom_.size()) {
         const uint32_t at = e.value & 0xffffffu;
         const uint32_t k = size == 1 ? rom_[at] : size == 2 ? w16(at) : w32(at);
         pre += "const uint32_t " + v + " = " + hx(k) + "; ";
@@ -760,11 +762,93 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     return o.str();
 }
 
+std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std::vector<std::string> &chunks) {
+    std::ostringstream out;
+    const char *header = "#include \"neogeo_native.h\"\n";
+    out << header;
+    std::map<unsigned, std::vector<std::string>> pages;
+    for (uint32_t pc : starts) {
+        Ins in;
+        std::string body;
+        tmp_ = 0;
+        if (!decode(pc, in, &body) || in.next <= pc ||
+            (pc >> 17) != ((in.next - 1) >> 17) ||
+            (pc < 0x80 && in.next > 0x80)) continue;
+        const unsigned op = in.op, top = op >> 12, cc = (op >> 8) & 15u;
+        // MOVEM needs the external bus interpreter's per-register ordering.
+        if ((op & 0xfb80u) == 0x4880u && ((op >> 3) & 7u) >= 2u) continue;
+        std::ostringstream entry;
+        entry << "case " << hx(pc) << ": {\n"
+              << "    if (op != " << hx(op) << ") return 0;\n"
+              << "    ng_native_begin(m, op, md_m68k_cycles(" << hx(op) << "), " << in.next - pc - 2
+              << ", " << hx(in.next) << ");\n"
+              << "    uint32_t fc_ = m->frame_cycles;\n";
+        // MUL/DIV helpers can spend cycles themselves and use the shared
+        // emitter's cycle shadow synchronization.
+        if (body.find("st_") != std::string::npos) {
+            for (std::string::size_type at; (at = body.find("fc_ = st_ = ")) != std::string::npos;)
+                body.erase(at + 6, 6);
+        }
+        if (top == 6) {
+            if (cc == 1) entry << "    md_push32(m, m->pc);\n";
+            if (cc < 2) entry << "    m->pc = " << hx(in.target) << ";\n";
+            else entry << "    if (md_cc(m, " << cc << ")) { fc_ += (unsigned)"
+                       << md_m68k_branch_taken(in.op) << "; m->pc = " << hx(in.target) << "; }\n";
+        } else if (top == 5 && (op & 0xf8u) == 0xc8u) {
+            entry << "    if (!md_cc(m, " << cc << ")) {\n"
+                  << "        const uint16_t v = (uint16_t)(m->d[" << (op & 7u) << "] - 1u);\n"
+                  << "        md_setd(m, " << (op & 7u) << ", v, 2);\n"
+                  << "        if (v == 0xffffu) fc_ += MD_DBCC_EXPIRED;\n"
+                  << "        else { fc_ += MD_DBCC_LOOP; m->pc = " << hx(in.target) << "; }\n"
+                  << "    }\n";
+        } else {
+            // Dynamic exits already update m->pc. Finish only the current entry.
+            for (std::string::size_type at; (at = body.find("goto dyn;")) != std::string::npos;)
+                body.replace(at, 9, "{ MDFLUSH(); return 1; }");
+            entry << "    " << body << "\n";
+            if (in.has_target) entry << "    m->pc = " << hx(in.target) << ";\n";
+        }
+        entry << "    MDFLUSH();\n    return 1;\n}\n";
+        pages[pc >> 11].push_back(entry.str());
+        ++stats.compiled;
+    }
+    std::ostringstream chunk;
+    unsigned pages_in_chunk = 0;
+    for (const auto &[page, entries] : pages) {
+        if (!pages_in_chunk)
+            chunk << header << "#define MDFLUSH() (md_spend(m, fc_ - m->frame_cycles))\n";
+        out << "int ng_page_" << page << "(MdFull *, uint32_t, uint16_t);\n";
+        chunk << "int ng_page_" << page << "(MdFull *m, uint32_t pc, uint16_t op) {\n"
+              << "    switch (pc) {\n";
+        for (const auto &entry : entries) chunk << entry;
+        chunk << "    default: return 0;\n    }\n}\n";
+        if (++pages_in_chunk == 16) {
+            chunks.push_back(chunk.str());
+            chunk.str({});
+            pages_in_chunk = 0;
+        }
+    }
+    if (pages_in_chunk) chunks.push_back(chunk.str());
+    out << "int ng_native_main(MdFull *m, uint32_t pc, uint16_t op) {\n"
+        << "    if (!ng_native_main_mapped(m, pc)) return 0;\n"
+        << "    switch (pc >> 11) {\n";
+    for (const auto &[page, entries] : pages)
+        out << "    case " << page << ": return ng_page_" << page << "(m, pc, op);\n";
+    out << "    default: return 0;\n    }\n}\n";
+    stats.regions = pages.size();
+    return out.str();
+}
+
 } // namespace
 
 std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats) {
     Emitter e(rom);
     return e.run(seeds, stats);
+}
+
+std::string emit_m68k_bus(const std::vector<uint8_t> &rom, const std::set<uint32_t> &starts,
+                         EmitStats &stats, std::vector<std::string> &chunks) {
+    return Emitter(rom, false).bus(starts, stats, chunks);
 }
 
 } // namespace m0boy::megadrive

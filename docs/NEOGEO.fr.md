@@ -53,3 +53,28 @@ La croix ou le stick gauche dirige le joueur. Les quatre boutons de façade
 correspondent aux boutons arcade A à D. Au clavier, utiliser Maj pour le crédit,
 Entrée pour Start, les flèches et X/Z/C/S. F11 bascule le plein écran.
 Ajouter `-- --input-trace` pour afficher les transitions d'entrée.
+
+## Recompilation à partir d'une campagne deepeel
+
+Les débuts d'instruction exécutés, naturels et forcés, de la couverture
+fusionnée `COV1` alimentent le générateur. Le 68000 réutilise le décodeur et
+l'émetteur C de Mega Drive. Chaque entrée exécute une instruction afin que le
+LSPC, les IRQ et les autres événements gardent leur cadence. Le générateur Z80
+spécialise les opérations du cœur partagé à partir des instructions
+décodées et de leurs opérandes constants. Le dispatch vérifie le mappage
+ROM actif. La RAM exécutable et les entrées absentes utilisent le repli
+interprété.
+
+Pour Top Hunter NGM-046 et le BIOS MVS US v2 :
+
+```sh
+tools/neogeo/emit.sh roms/neogeo/tophuntr.zip roms/neogeo/neogeo.zip \
+  /chemin/deepeel/campagne/coverage.bin "$PWD/output/tophuntr-c"
+cmake -S . -B build-neogeo -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DM0BOY_NEOGEO_NATIVE_DIR="$PWD/output/tophuntr-c"
+cmake --build build-neogeo --target neogeo_host
+```
+
+Le dossier de C généré correspond à la cartouche et au BIOS passés au
+générateur. Pour la livraison PC avec ROM intégrée, le projet autonome
+lie les régions ROM en lecture seule et lance SDL2 directement.

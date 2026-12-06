@@ -456,7 +456,13 @@ void md_full_step_interp(MdFull *m) {
     if (md_trace.step) md_trace.step(md_trace.user, m, pc, op);
     if (m->fault) return;   /* a budget cut: the instruction must not run (its effects would replay) */
 #endif
-    md_full_execute(m, op);
+#ifdef MD_NATIVE_BUS_STEP
+    if (MD_NATIVE_BUS_STEP(m, pc, op)) {
+        ++m->native_hits;
+        --m->fallback_hits;
+    } else
+#endif
+        md_full_execute(m, op);
 #ifdef MD_TRACE
     if (md_trace.end) md_trace.end(md_trace.user, m, pc, m->pc);
 #endif

@@ -1,13 +1,6 @@
 /* Compile the shared interpreter on an external bus, with private symbols.
  * Keeping the configuration in this translation unit lets all three builds
  * (Mega Drive, Saturn and Neo Geo) coexist in one executable. */
-#define MD_EXT_BUS
-#define MD_FIXED_REGISTER_BIT_TIMING
-/* Match the fixed 54-cycle MUL.W base in the MAME TAS reference. */
-#define MD_FIXED_MULTIPLY_TIMING
-#define MD_TRACE
-#define MD_THREAD_LOCAL _Thread_local
-#define md_trace ng_md_trace
 #define md_full_execute ng_md_execute
 #define md_full_ext_reset ng_md_reset
 #define md_full_ext_run ng_md_run
@@ -15,10 +8,6 @@
 #define md_full_hash ng_md_unused_hash
 #define md_full_idle ng_md_idle
 #define md_full_step_interp ng_md_step
-#define md_full_read8 ng_md_unused_read8
-#define md_full_read16 ng_md_unused_read16
-#define md_full_write8 ng_md_unused_write8
-#define md_full_write16 ng_md_unused_write16
 #define md_full_gens_dma_line ng_md_unused_dma_line
 #define md_full_gens_dmaph ng_md_unused_dmaph
 #define md_full_gens_trip ng_md_unused_trip
@@ -26,9 +15,23 @@
 #define md_full_sound_frame ng_md_unused_sound_frame
 #define md_full_sound_line ng_md_unused_sound_line
 #define md_full_step_native ng_md_step
-#define md_rom ng_md_unused_rom
-#define md_rom_size ng_md_unused_rom_size
+#include "neogeo_native.h"
+#ifdef NG_NATIVE
+#define MD_NATIVE_BUS_STEP ng_native_main
+#endif
 #include "../../megadrive/runtime/md_full_cpu.c"
+
+#ifdef NG_NATIVE
+void ng_native_begin(MdFull *cpu, uint16_t op, unsigned cycles, unsigned fetched, uint32_t next)
+{
+    cpu->last_opcode = op;
+    cpu->insn_cycles = cpu->cycles;
+    md_spend(cpu, md_star_time() ? md_star_adjust(op, cycles) : cycles);
+    ++cpu->instructions;
+    cpu->pc = next;
+    md_trace.fetched = fetched;
+}
+#endif
 
 const uint8_t ng_md_unused_rom[1] = {0};
 const uint32_t ng_md_unused_rom_size = 0;
