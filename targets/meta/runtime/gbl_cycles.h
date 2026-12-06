@@ -29,13 +29,24 @@ const uint8_t gbl_cyc_main[256] = {
  * their last M-cycle: the bus sees it at the start of that M-cycle, 4
  * cycles before the end of the instruction (SameBoy and Gambatte agree:
  * LDH A,(n) reads at +8 of 12).  The interpreter charges cycles - 4 before
- * the access and 4 after; the precise emitter does the same. */
+ * the access and 4 after; the precise emitter does the same.  Positional
+ * table: GCC's C++ does not accept designated initialisers. */
 const uint8_t gbl_acc_last[256] = {
-    [0x02] = 1, [0x12] = 1, [0x0A] = 1, [0x1A] = 1, [0x22] = 1, [0x2A] = 1, [0x32] = 1, [0x3A] = 1,
-    [0x34] = 1, [0x35] = 1, [0x36] = 1,
-    [0x46] = 1, [0x4E] = 1, [0x56] = 1, [0x5E] = 1, [0x66] = 1, [0x6E] = 1, [0x7E] = 1,
-    [0x70] = 1, [0x71] = 1, [0x72] = 1, [0x73] = 1, [0x74] = 1, [0x75] = 1, [0x77] = 1,
-    [0x86] = 1, [0x8E] = 1, [0x96] = 1, [0x9E] = 1, [0xA6] = 1, [0xAE] = 1, [0xB6] = 1, [0xBE] = 1,
-    [0xE0] = 1, [0xF0] = 1, [0xE2] = 1, [0xF2] = 1, [0xEA] = 1, [0xFA] = 1,
+     0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,   /* 0x00-0x0f */
+     0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,   /* 0x10-0x1f */
+     0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,   /* 0x20-0x2f */
+     0, 0, 1, 0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0,   /* 0x30-0x3f */
+     0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,   /* 0x40-0x4f */
+     0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,   /* 0x50-0x5f */
+     0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,   /* 0x60-0x6f */
+     1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0,   /* 0x70-0x7f */
+     0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,   /* 0x80-0x8f */
+     0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,   /* 0x90-0x9f */
+     0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,   /* 0xa0-0xaf */
+     0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,   /* 0xb0-0xbf */
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* 0xc0-0xcf */
+     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* 0xd0-0xdf */
+     1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,   /* 0xe0-0xef */
+     1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,   /* 0xf0-0xff */
 };
 #endif

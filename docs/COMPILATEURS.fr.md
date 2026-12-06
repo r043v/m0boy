@@ -94,6 +94,34 @@ pas pris en charge dans cette configuration : `-flto` avec Clang provoque
 une erreur explicite. Une installation Clang absente produit également une
 erreur, sans retour silencieux à GCC.
 
+## LTO et PGO du build hôte
+
+Le build CMake natif active l'optimisation au lien (LTO) sur tous les
+binaires hôtes quand la chaîne d'outils la supporte : `m0recomp`, les
+lecteurs, les runtimes, et l'arbre deepeel construit dans l'arbre par
+`recompiler/` (les archives deepeel renommées par objcopy — `*_raw` —
+restent des objets ordinaires). Les firmwares générés par `compile.sh`
+(arm-none-eabi, PlatformIO) ne sont pas concernés ; le LTO LLVM n'y est
+pas pris en charge (voir plus haut).
+
+Une construction profil-guidée (PGO) de tout l'arbre hôte s'obtient par
+le script `cmake/pgo.cmake` : build instrumenté GCC, entraînement sur la
+suite CTest du dépôt (les tests end-to-end pilotent m0recomp et tous les
+runtimes ; les cibles qui construisent des firmwares sont exclues par
+défaut, `-DEXCLUDE=` pour changer), puis build optimisé
+`-fprofile-use -fprofile-partial-training`. GCC est requis
+(`M0BOY_PREFER_CLANG=OFF` ou `CC=gcc CXX=g++`) :
+
+```bash
+cmake -P cmake/pgo.cmake                 # -> build-pgo/obj/bin
+cmake -DEXCLUDE='target$|end_to_end' -P cmake/pgo.cmake   # entraînement réduit
+```
+
+Le runtime GP32 garde son propre parcours LTO/PGO
+(`targets/gp32/runtime/CMakeLists.txt`, `pgo.sh`), de même que le harnais
+Saturn autonome (`targets/saturn/CMakeLists.txt`, `SATURN_LTO`,
+`SATURN_PBO`).
+
 ## Estimation et comparaison
 
 ```bash

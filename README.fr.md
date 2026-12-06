@@ -50,6 +50,15 @@ comme bibliothèques ; construit sans le checkout voisin `../memscan`
 (`-DDEEPEEL_DIR=`), il retombe sur un `deepeel` du `PATH`. Sortie dans
 `<nom>.m0boy/` (archive release + archive des sources générées).
 
+Les binaires hôtes (m0recomp, lecteurs, runtimes, deepeel lié) sont
+construits avec LTO quand la chaîne d'outils la supporte ; les firmwares
+générés par `compile.sh` ne sont pas concernés. Une construction
+profil-guidée entraîne sur la suite CTest du dépôt :
+
+```bash
+cmake -P cmake/pgo.cmake   # -> build-pgo/obj/bin (gcc requis)
+```
+
 ## Ce qui tourne où
 
 | Source | Harnais bureau | META | Pokitto | ESPboy | AKA | ODROID-GO | PC (SDL2) |
