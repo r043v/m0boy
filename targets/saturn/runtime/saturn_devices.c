@@ -9,6 +9,13 @@
 #define ACTIVE_CYCLES (224u * LINE_CYCLES)
 #define FRAME_CYCLES (263u * LINE_CYCLES)
 #define RTC_SECOND_CYCLES (60u * FRAME_CYCLES)
+// Experimental: raise SCU source 2 on every line of the frame (the hblank pin toggles on the
+// 263 lines, borders and VBlank included — the Mednafen oracle keeps the HPhase machine running
+// through VBlank) instead of the end of the 224 visible lines only.  Tried for a TAS sync, it
+// did not turn out to be the desync cause: off by default.
+#ifndef SATURN_HBLANK_EVERY_LINE
+#define SATURN_HBLANK_EVERY_LINE 0
+#endif
 #define DMA_INDIRECT (1u << 24)
 #define SCU_IMS (SATURN_SCU + 0xa0)
 #define SCU_IST (SATURN_SCU + 0xa4)
@@ -470,11 +477,16 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     const uint32_t old = s->state.video_phase;
     uint32_t now = old + cycles;
-    // HBlank-in: the end of each visible line (224 per frame; the 224th coincides with VBlank-in) raises SCU source 2
-    // and starts the DMA of start factor 2.  VCNT (VDP2 +$0A) follows the line counter.
+    // HBlank-in: the end of each visible line (224 per frame; the 224th coincides with VBlank-in)
+    // raises SCU source 2 and starts the DMA of start factor 2 — every line of the frame under
+    // SATURN_HBLANK_EVERY_LINE (see above).  VCNT (VDP2 +$0A) follows the line counter.
     const uint32_t first_line = old / LINE_CYCLES + 1;
     const uint32_t last_line = now / LINE_CYCLES;
+#if SATURN_HBLANK_EVERY_LINE
+    for (uint32_t line = first_line; line <= last_line; line++) {
+#else
     for (uint32_t line = first_line; line <= last_line && line <= 224u; line++) {
+#endif
         raise_irq(s, 2);
         trigger(s, 2);
     }
@@ -500,7 +512,9 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         vdp2reg_set(s, 0x08, (uint8_t)(dot >> 8));
         vdp2reg_set(s, 0x09, (uint8_t)dot);
         const uint8_t tv = s->state.vdp2_regs[5];
-        vdp2reg_set(s, 5, dot >= 320u ? tv | 4u : tv & ~4u);
+        // bit 1 = odd field: the Mednafen oracle keeps it true outside interlace (reset value, toggled only by the
+        // interlace modes, not modelled here); the 240p test suite polls it in its vertical waits.
+        vdp2reg_set(s, 5, dot >= 320u ? (tv | 6u) : ((tv & ~4u) | 2u));
     }
     if (old < ACTIVE_CYCLES && now >= ACTIVE_CYCLES) {
         saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) | 8);
@@ -518,6 +532,16 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
                 const unsigned mpc = s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc;
                 const unsigned spc = s->state.in_slave ? s->state.cpu.pc : s->state.slave.cpu.pc;
                 fprintf(stderr, "pc m %06x s %06x%s (frame %llu)\n", mpc, spc, s->state.in_slave ? " in-slave" : "", (unsigned long long)s->state.frame);
+            }
+        }
+        {   // diagnostic: DEEPEEL_SAT_TVMD=1 prints every display-enable change of TVMD (bit 15)
+            static int tv = -1;
+            if (tv < 0) tv = getenv("DEEPEEL_SAT_TVMD") != NULL;
+            if (tv) {
+                const unsigned disp = s->state.vdp2_regs[0] >> 7;   // TVMD bit 15 lives in the high byte (offset 0)
+                static unsigned prev = ~0u;
+                if (prev != ~0u && disp != prev) fprintf(stderr, "tvmd disp %u->%u (frame %llu)\n", prev, disp, (unsigned long long)s->state.frame);
+                prev = disp;
             }
         }
         {   // diagnostic: DEEPEEL_SAT_V1DUMP=frame prints TVMD and the first VDP1 commands at that frame
