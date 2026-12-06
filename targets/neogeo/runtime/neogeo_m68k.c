@@ -3,6 +3,8 @@
  * (Mega Drive, Saturn and Neo Geo) coexist in one executable. */
 #define MD_EXT_BUS
 #define MD_FIXED_REGISTER_BIT_TIMING
+/* Match the fixed 54-cycle MUL.W base in the MAME TAS reference. */
+#define MD_FIXED_MULTIPLY_TIMING
 #define MD_TRACE
 #define MD_THREAD_LOCAL _Thread_local
 #define md_trace ng_md_trace

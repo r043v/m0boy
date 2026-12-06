@@ -152,14 +152,24 @@ static inline int md_m68k_branch_taken(uint16_t op) { return (op & 255u) ? 2 : -
 /* DBcc with cc false: -2 when it loops (10), +2 when the count expires (14). */
 enum { MD_DBCC_LOOP = -2, MD_DBCC_EXPIRED = 2, MD_SCC_TRUE_DN = 2 };
 static inline unsigned md_m68k_mulu_cycles(uint16_t src) {
+#ifdef MD_FIXED_MULTIPLY_TIMING
+    (void)src;
+    return 16u; /* Added to the shared 38-cycle base. */
+#else
     unsigned n = 0;
     for (; src; src &= (uint16_t)(src - 1u)) ++n;
     return 2u * n;
+#endif
 }
 static inline unsigned md_m68k_muls_cycles(uint16_t src) {
+#ifdef MD_FIXED_MULTIPLY_TIMING
+    (void)src;
+    return 16u; /* Added to the shared 38-cycle base. */
+#else
     unsigned n = 0, x = (unsigned)src << 1;
     for (unsigned i = 0; i < 16u; ++i, x >>= 1) n += ((x ^ (x >> 1)) & 1u);
     return 2u * n;
+#endif
 }
 /* DIVU/DIVS steps (Jorge Cwik's derivation of the microcode); overflow
  * included, divide by zero excluded (a trap). */
