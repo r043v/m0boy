@@ -35,6 +35,12 @@ typedef struct {
 } NgInputs; /* pressed switches are set, except dips (raw byte) */
 
 typedef struct {
+    uint32_t address;
+    uint16_t value;
+    uint8_t size;
+} NgVideoWrite;
+
+typedef struct {
     uint8_t wram[0x10000], sram[0x10000], zram[0x800];
     uint16_t palette[2][0x1000], vram[0x8800];
     uint64_t cycle, frame, raster_at, watchdog_at, ym_at[2], zcycle;
@@ -48,6 +54,8 @@ typedef struct {
     uint8_t board_io[128], rtc_pins, rtc_command, rtc_serial, rtc_tp, rtc_data;
     NgInputs input;
     NgAudioState audio;
+    NgVideoWrite video_writes[2];
+    uint8_t video_write_count;
 } NgState;
 
 typedef struct {

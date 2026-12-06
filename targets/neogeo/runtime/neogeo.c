@@ -19,7 +19,7 @@ struct NgMachine {
     void *user;
     uint32_t exec_offset;
     NgDomain exec_domain;
-    uint8_t zfetch;
+    uint8_t zfetch, move_video_write;
     uint8_t scanout, picture_ready;
     unsigned scanned;
     uint8_t dac[4][32];
@@ -292,6 +292,11 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
 {
     NgMachine *m = user;
     NgState *s = &m->state;
+    if (m->move_video_write && (a & 0xfe0000) == 0x3c0000 &&
+        (a & 14) <= 4 && s->video_write_count < 2) {
+        s->video_writes[s->video_write_count++] = (NgVideoWrite){a, value, n};
+        return;
+    }
     NgDomain domain = NG_NONE;
     uint32_t off = a;
     unsigned byte = value & 0xff;
@@ -389,7 +394,8 @@ static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
 {
     NgMachine *m = user;
     (void)cpu;
-    (void)opcode;
+    unsigned group = opcode >> 12;
+    m->move_video_write = group >= 1 && group <= 3;
     m->exec_offset = pc;
     m->exec_domain = ng_main_rom(m, pc & 0xffffff, &m->exec_offset);
     if (m->exec_domain == NG_NONE && (pc & 0xf00000) == 0x100000) {
@@ -543,6 +549,7 @@ static void sound_step(NgMachine *m)
 void ng_reset(NgMachine *m)
 {
     NgState *s = &m->state;
+    s->video_write_count = 0;
     s->sys = 0x20;
     s->p_bank = m->rom.p.size > 0x100000 ? 0x100000 : 0;
     s->m_bank[0] = 0x1e;
@@ -719,6 +726,7 @@ static int main_instruction(NgMachine *m)
     MdTrace trace = md_trace;
     md_trace = (MdTrace){.user = m, .step = main_start, .end = main_end};
     ng_md_run(&m->main, 1);
+    m->move_video_write = 0;
     md_trace = trace;
     for (unsigned i = 0; i < 3; ++i)
         if (s->irq_delay[i]) --s->irq_delay[i];
@@ -756,6 +764,16 @@ static int tick(NgMachine *m)
         emit(m, NG_IRQ_RAISE, NG_VIDEO, NG_LSPC, 0x64, 0, 0, 1);
     }
     if (!(phase % NG_LINE_CYCLES)) video_boundary(m, phase / NG_LINE_CYCLES);
+    /* Commit MOVE writes in the final bus phase, after any scanline
+     * boundary reached while the instruction was still executing. */
+    if (s->video_write_count && s->main_pending <= 2) {
+        for (unsigned i = 0; i < s->video_write_count; ++i) {
+            const NgVideoWrite *write = &s->video_writes[i];
+            main_write_cb(m, write->address, write->size, write->value);
+        }
+        memset(s->video_writes, 0, sizeof s->video_writes);
+        s->video_write_count = 0;
+    }
     if (phase == VSYNC) {
         if (!s->anim_timer) {
             s->anim_timer = (uint8_t)(s->vmode >> 8);
