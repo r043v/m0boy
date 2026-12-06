@@ -55,6 +55,17 @@ static int chip_suffix(const char *base, unsigned *region, uint32_t *number)
     return 0;
 }
 
+typedef struct { const char *name; uint32_t crc; } Bios;
+static const Bios bios_table[] = {
+    {"euro", 0x9036d879}, {"euro-s1", 0xc7f2fa45}, {"asia-mv1c", 0x03cc9f6a},
+    {"asia-mv1b", 0x91b64be3}, {"us", 0xe72943de}, {"us-e", 0x2723a5b5},
+    {"us-v2", 0x62f021f4}, {"us-u4", 0x1179a30f}, {"us-u3", 0x2025b7a2},
+    {"japan", 0xf0e8f27d}, {"japan-s2", 0xacede59c}, {"japan-s1", 0x9fb0abe4},
+    {"japan-mv1b", 0xdff6d41f}, {"japan-j3a", 0xfbc6d469}, {"japan-mv1c", 0x486cb450},
+    {"japan-hotel", 0x162f0ebe}
+};
+
+
 /* One archive pass: collect every accepted member into its own chip buffer.
  * Carts accept only game chips; the BIOS zip also carries sm1/sfix/lo and the
  * security chip named by bios_entry (or any "sp1" member when absent). */
@@ -88,14 +99,20 @@ static int collect_chips(const char *path, Chip **out, unsigned *count, int cart
                 region == RSM1 || region == RSFIX || region == RLO || region == RBIOS)
                 continue;
         } else {
+            /* BIOS zip: sm1/sfix/lo by suffix, security chips as candidates
+             * (by suffix, member name, or provisional: MVS chip size, decided
+             * by CRC after the read) */
             if (bios_entry && !strcmp(base, bios_entry)) {
                 region = RBIOS;
                 number = 1;
             } else if (!chip_suffix(base, &region, &number)) {
-                continue;
+                uint32_t sz = (uint32_t)archive_entry_size(entry);
+                if (sz != 0x20000 && sz != 0x80000) continue;
+                region = RBIOS;
+                number = 3;   /* provisional: dropped unless the CRC is known */
             } else if (region != RSM1 && region != RSFIX && region != RLO &&
                        (region != RBIOS || number > 1)) {
-                continue;   /* BIOS zip: security chips stay candidates for select_bios */
+                continue;
             }
         }
         uint32_t size = (uint32_t)archive_entry_size(entry);
@@ -138,6 +155,16 @@ static int collect_chips(const char *path, Chip **out, unsigned *count, int cart
             goto done;
         }
         c->crc = crc32(0, c->data, size);
+        if (!cart && c->number == 3) {   /* provisional security chip: only a known BIOS keeps it */
+            unsigned known = 0;
+            for (unsigned b = 0; b < sizeof bios_table / sizeof *bios_table; ++b)
+                if (bios_table[b].crc == c->crc) known = 1;
+            if (!known) {
+                free(c->name);
+                free(c->data);
+                continue;
+            }
+        }
         ++n;
     }
     if (status != ARCHIVE_EOF) {
@@ -248,15 +275,6 @@ void ng_roms_free(NgRoms *r)
 /* MAME BIOS short names (MAME 0.252 NEOGEO_BIOS, the version BizHawk 2.9.1
  * drives) to security chip CRCs. Member names in a BIOS zip vary, the chip
  * contents do not. */
-typedef struct { const char *name; uint32_t crc; } Bios;
-static const Bios bios_table[] = {
-    {"euro", 0x9036d879}, {"euro-s1", 0xc7f2fa45}, {"asia-mv1c", 0x03cc9f6a},
-    {"asia-mv1b", 0x91b64be3}, {"us", 0xe72943de}, {"us-e", 0x2723a5b5},
-    {"us-v2", 0x62f021f4}, {"us-u4", 0x1179a30f}, {"us-u3", 0x2025b7a2},
-    {"japan", 0xf0e8f27d}, {"japan-s2", 0xacede59c}, {"japan-s1", 0x9fb0abe4},
-    {"japan-mv1b", 0xdff6d41f}, {"japan-j3a", 0xfbc6d469}, {"japan-mv1c", 0x486cb450},
-    {"japan-hotel", 0x162f0ebe}
-};
 
 /* Security chip selection: the CRC keyed by the MAME BIOS short name wins,
  * else the member named bios_entry, else the single candidate present. */
