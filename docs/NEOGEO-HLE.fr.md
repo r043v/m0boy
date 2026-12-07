@@ -836,3 +836,25 @@ donc alignée ; il reste à faire rendre aux services C (`H_SYSIO`,
 `H_MESS_OUT`) les mêmes registres de travail que les routines réelles (le
 jeu peut lire `d0`/les registres après l'appel), puis à retrouver les
 4 cycles manquants du chemin direct.
+
+## Journal du 2026-12-07 (suite) — 9 trames depuis le profil post-menu
+
+- **Double `rts`** : `H_MESS_OUT` et `H_SYSIO` facturaient un `rts` de plus
+  que `bios_mess_out`/`bios_system_io` (qui le facturent déjà). +16 cycles
+  par appel direct : la trame 574 était décalée, puis le jeu prenait un
+  autre chemin. Supprimé → trames 0-8 bit-identiques, dérive 0.
+- **`$C116C8`** (compte à rebours de crédit démo) et **`$C1183C`** (second
+  test crédit/attract) portés exactement pour le chemin déterministe sans
+  entrée : boucle `addx` 4 bits, `sbcd` du compteur, branchements
+  `$D00034/$D00043/$D00060/$D00042/$10FEC5/$10FEE0/$10FEDD`. Coûts calés
+  sur la trace : 316 cycles/33 i pour `$C116C8`, 306/26 pour `$C1183C`.
+- **`$C129D4`** (timeout démo) : corrige `$10FE8D` (et non `$10FEBC`),
+  `subq.b $10FEE2`, et le `jsr $134.w` (callback jeu enregistré).
+- **Mesures** : reset `--bios-check 7` → 7 trames ; profil
+  `--check-profile 569 --bios-check 9` → **9 trames bit-identiques,
+  dérive 0** (contre 5).
+- **Trame 9** : premières différences `wram+00007A` (vecteur bas),
+  `$106EE1`, résidu de pile `$10F2B5`. Le vrai BIOS exécute le **callback
+  cartouche** `jsr $134.w` ; le HLE ne facture que son coût (48/4) sans
+  l'exécuter. Prochaine cible : transférer réellement le contrôle au
+  vecteur `$134` puis revenir en `$C12A0A`.

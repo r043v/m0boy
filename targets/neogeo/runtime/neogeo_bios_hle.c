@@ -854,7 +854,20 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
                     if (!w[0xFEE2]) { BR(10); O(0x4E75); }
                     else {
                         BR(8);
-                        TRACE_UNPORTED("demo timeout path\n");
+                        O(0x532D); w[0xFEE2]--;   /* subq.b #1,$10FEE2 */
+                        O(0x4A2D);              /* tst.b $10FE8D */
+                        if (!w[0xFE8D]) {
+                            BR(10);
+                            O(0x4EB8);          /* jsr $134.w: registered callback */
+                            TRACE_UNPORTED("demo-timeout callback $134 (cost only)\n");
+                            cycles += 48; instructions += 4;
+                            O(0x49F9);          /* lea $D08000,a4 */
+                            O(0x4BF9);          /* lea $10F300,a5 */
+                        } else {
+                            BR(8);
+                            O(0x13FC); hle_poke(m, 0x320000, 0x7f);
+                            O(0x6000);          /* bra.s $C12A16 */
+                        }
                         O(0x4E75);
                     }
                 }
@@ -1023,7 +1036,7 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
 {
     NgState *s = ng_state(m);
     unsigned cycles = *cp, instructions = *ip;
-    uint8_t *w = s->wram;
+    uint8_t *w = s->wram, *k = s->sram;
     O(0x4BF9);                          /* lea $10F300,a5 */
     O(0x41ED);                          /* lea 2708(a5),a0 */
     O(0x45F9);                          /* lea $380001,a2 */
@@ -1202,7 +1215,7 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
 {
     NgState *s = ng_state(m);
     unsigned cycles = *cp, instructions = *ip;
-    uint8_t *w = s->wram;
+    uint8_t *w = s->wram, *k = s->sram;
     O(0x4BF9);                          /* lea $10F300,a5 */
     O(0x52AD);                          /* addq.l #1,2952(a5) */
     uint32_t frames = wram_rd32(s, 0xFE88) + 1;
@@ -1230,24 +1243,133 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
     if (fee1 == 0) {
         O(0x4A2D);                      /* tst.b $10FD80 */
         if (w[0xFD80] & 0x80) {
-            BR(8); /* bpl.s not taken */
-            O(0x4EBA);                      /* jsr $116C8 */
-            TRACE_UNPORTED("attract logic $C116C8 (approximate cost)\n");
-            cycles += 100; instructions += 20;
-            O(0x4EBA);                      /* jsr $1183C */
-            O(0x4A2D);                      /* tst.b $10FEBB */
-            if (!w[0xFEBB]) {
+            BR(8); /* bpl.s not taken -> attract/credit logic */
+            /* $C116C8: demo-credit countdown, ported for the deterministic
+             * no-input path (rts exits seen on the game hand-off profile) */
+            O(0x4EBA);                  /* jsr $116C8 */
+            O(0x4A2D);                  /* tst.b $10FDAF */
+            if (!w[0xFDAF]) { BR(10); O(0x4E75); goto sysio_after_attract; }
+            BR(12);
+            O(0x7000);                  /* moveq #0,d0 */
+            O(0x122D);                  /* move.b $10FDAD,d1 */
+            unsigned d1a = w[0xFDAD];
+            O(0x7E03);                  /* moveq #3,d7 */
+            {
+                unsigned d0a = 0;
+                for (int n = 4; n > 0; --n) {
+                    O(0xD201); d1a = (d1a << 1) & 0xff;
+                    unsigned x = d1a >> 7;
+                    O(0xD201); d1a = (d1a << 1) & 0xff; x = d1a >> 7;
+                    O(0xD100); d0a = ((d0a << 1) | x) & 0xff;
+                    if (n > 1) BR(10); else BR(14);   /* dbra taken / last */
+                }
+                O(0x4A00);                  /* tst.b d0 */
+                if (d0a) { BR(10); goto c1173a; }
                 BR(8);
-                O(0x13FC); hle_poke(m, 0x380031, 0xff);
-            } else BR(10);
-            O(0x4A2D);                      /* tst.b $10FEE1 */
-            if (w[0xFEE1]) { BR(10); }
-            else {
-                BR(8);
-                TRACE_UNPORTED("credit decision path (approximate cost)\n");
-                cycles += 100; instructions += 20;
             }
-            O(0x4E75);                      /* rts */
+            O(0x0C2D);                  /* cmpi.b #1,$10FDAF */
+            if (w[0xFDAF] != 1) { BR(10); O(0x4E75); goto sysio_after_attract; }
+            BR(12);
+            O(0x4A79);                  /* tst.w $D00034 */
+            if (!(k[0x34] | k[0x35])) { BR(10); O(0x4E75); goto sysio_after_attract; }
+            BR(12);
+            O(0x4A39);                  /* tst.b $D00043 */
+            if (k[0x43]) { BR(10); O(0x4E75); goto sysio_after_attract; }
+            BR(12);
+            O(0x122D);                  /* move.b $10FDDA,d1 */
+            unsigned count = w[0xFDDA];
+            if (!count) { BR(10); goto c11728; }
+            BR(12);
+            O(0x532D);                  /* subq.b #1,$10FDDB */
+            int8_t t = (int8_t)(uint8_t)(w[0xFDDB] - 1);
+            w[0xFDDB] = (uint8_t)t;
+            if (t >= 0) { BR(10); O(0x4E75); goto sysio_after_attract; }   /* bpl.w */
+            BR(12);
+            O(0x1B7C); w[0xFDDB] = 0x3B;
+            O(0x9402);                  /* sub.b d2,d2 */
+            O(0x7401);                  /* moveq #1,d2 */
+            O(0x8302);                  /* sbcd.b d2,d1 */
+            {
+                unsigned lo = (count & 0xf), hi = (count >> 4) & 0xf;
+                if (lo == 0) { lo = 9; hi = (hi - 1) & 0xf; } else lo -= 1;
+                count = (hi << 4) | lo;
+            }
+            O(0x1B41); w[0xFDDA] = (uint8_t)count;
+            if (count) { BR(10); O(0x4E75); goto sysio_after_attract; }
+            BR(12);
+        c11728:
+            O(0x1B7C); w[0xFEE0] = 1;
+            O(0x7001);                  /* moveq #1,d0 */
+            O(0x4A39);                  /* tst.b $D00034 */
+            unsigned d0b = 1;
+            if (k[0x34]) { BR(10); }
+            else { BR(8); O(0x7002); d0b = 2; }
+        c1173a:
+            O(0x1B40); w[0xFDB4] = (uint8_t)(d0b);
+            O(0x4EBA);                  /* jsr $C1177A */
+            O(0x4A2D);                  /* tst.b $10FD82 */
+            if (!w[0xFD82]) { BR(10); TRACE_UNPORTED("$C1177A tail ($C0C22A)\n"); }
+            else { BR(12); TRACE_UNPORTED("$C1177A credit apply\n"); }
+            O(0x4E75);
+        sysio_after_attract:
+            /* $C1183C: second credit/attract check */
+            O(0x4EBA);                  /* jsr $1183C */
+            O(0x4A2D);                  /* tst.b $10FEBB */
+            if (w[0xFEBB]) { BR(10); }
+            else { BR(8); O(0x13FC); hle_poke(m, 0x380031, 0xff); }
+            O(0x4A2D);                  /* tst.b $10FEE1 */
+            if (w[0xFEE1]) { BR(10); goto sysio_credit_done; }
+            BR(12);
+            O(0x102D);                  /* move.b $10FDAF,d0 */
+            unsigned aaf = w[0xFDAF];
+            O(0x0C00);                  /* cmpi.b #1,d0 */
+            if (aaf != 1) { BR(10); goto sysio_credit_done; }
+            BR(12);
+            O(0x4A2D);                  /* tst.b $10FEE0 */
+            if (w[0xFEE0]) { BR(10); goto c118ae; }
+            BR(12);
+            O(0x4A79);                  /* tst.w $D00034 */
+            if (!(k[0x34] | k[0x35])) { BR(10); goto c11888; }
+            BR(8);
+            O(0x4A2D);                  /* tst.b $10FEC5 */
+            if (w[0xFEC5]) { BR(10); goto c11888; }
+            BR(8);
+            O(0x4A39);                  /* tst.b $D00043 */
+            if (k[0x43]) { BR(10); goto c11888; }
+            BR(8);
+            O(0x7206);                  /* moveq #6,d1 */
+            O(0x13FC); hle_poke(m, 0x10FEC5, 1);
+            O(0x6030);                  /* bra.w $C118B8 */
+            goto c118b8;
+        c11888:
+            O(0x4A79);                  /* tst.w $D00060 */
+            if (k[0x60] | k[0x61]) { BR(10); goto c118a2; }
+            BR(8);
+            O(0x4A39);                  /* tst.b $D00042 */
+            if (k[0x42]) { BR(10); goto c118a2; }
+            BR(8);
+            O(0x4A79);                  /* tst.w $D00034 */
+            if (!(k[0x34] | k[0x35])) { BR(10); goto sysio_credit_done; }
+            BR(12);
+        c118a2:
+            O(0x102D);                  /* move.b $10FEDD,d0 */
+            unsigned bdd = w[0xFEDD];
+            O(0x0200);                  /* andi.b #$A,d0 */
+            if (!(bdd & 0x0A)) { BR(10); goto sysio_credit_done; }
+            BR(12);
+        c118ae:
+            O(0x7204);                  /* moveq #4,d1 */
+            O(0x0200);                  /* andi.b #8,d0 */
+            if (!(bdd & 8)) { BR(10); }
+            else { BR(8); O(0x7205); }  /* moveq #5,d1 */
+        c118b8:
+            O(0x422D); w[0xFEE0] = 0;
+            O(0x1B41); w[0xFD81] = 6;   /* move.b d1,$10FD81 */
+            O(0x4EB8);                  /* jsr $12E.w */
+            O(0x4EFA);                  /* jmp $C112D2 (system restart) */
+            TRACE_UNPORTED("credit apply restarts SYSTEM_RETURN\n");
+        sysio_credit_done:
+            O(0x4E75);                  /* rts of $C1183C */
         } else {
             BR(10); /* bpl.s taken -> $C116B2 */
         }
@@ -1374,14 +1496,14 @@ static int service(NgMachine *m, const Hook *hk)
                 ng_poke(m, addr + 3, (uint8_t)v);
             }
         }
-        O(0x4E75);                      /* rts */
+        /* $C1167A ends with its own rts, already charged by bios_system_io */
         ng_bios_hle_work(m, cycles, instructions);
         break;
     }
     case H_MESS_OUT: {
         unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;
         bios_mess_out(m, &cycles, &instructions);
-        O(0x4E75);
+        /* $C1871E ends with its own rts, already charged by bios_mess_out */
         ng_bios_hle_work(m, cycles, instructions);
         break;
     }
