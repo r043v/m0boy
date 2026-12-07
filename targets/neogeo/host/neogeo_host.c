@@ -354,6 +354,7 @@ int main(int argc, char **argv)
         /* the timing the HLE gained over the real BIOS boot: a movie runner
          * schedules movie frame F on machine frame F - boot_frames */
         uint32_t boot_frames; uint64_t boot_cycle;
+        fprintf(stderr, "neogeo_host: hle bios variant: %s\n", ng_bios_hle_variant_name(m));
         if (ng_bios_hle_offset(m, &boot_frames, &boot_cycle))
             fprintf(stderr, "neogeo_host: hle boot offset: %u frames (cycle %llu) — schedule movie frame F on machine frame F-%u\n",
                     boot_frames, (unsigned long long)boot_cycle, boot_frames);

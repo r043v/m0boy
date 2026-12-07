@@ -46,4 +46,9 @@ int ng_bios_hle_boot(NgMachine *m);
  * BIOS timeline.  Returns 0 when the HLE is not armed/booted. */
 int ng_bios_hle_offset(const NgMachine *m, uint32_t *boot_frames, uint64_t *cycle);
 
+/* The variant actually serving the machine: ng_bios_hle_boot auto-detects it
+ * from the cartridge CRC when the requested variant ships no frozen boot for
+ * it.  NULL when the HLE is not armed. */
+const char *ng_bios_hle_variant_name(const NgMachine *m);
+
 #endif

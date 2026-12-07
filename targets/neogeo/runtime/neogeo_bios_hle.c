@@ -919,7 +919,16 @@ int ng_bios_hle_boot(NgMachine *m)
     ng_cart_roms(m, &roms);
     uint32_t cart = crc32(0, roms.p.bytes, roms.p.size);
     NgSnapshot snap;
-    if (!ng_bios_boot_load(h->v->name, cart, &snap)) return 0;
+    if (!ng_bios_boot_load(h->v->name, cart, &snap)) {
+        /* region auto-detect: the cart identifies its own BIOS revision — when
+         * the asked variant ships no frozen boot for this cart, scan the table
+         * for one that does, so the HLE works whatever region is requested. */
+        const NgBiosVariant *hit = NULL;
+        for (unsigned i = 0; i < sizeof variants / sizeof *variants; ++i)
+            if (ng_bios_boot_load(variants[i].name, cart, &snap)) { hit = &variants[i]; break; }
+        if (!hit) return 0;
+        h->v = hit;
+    }
     ng_load(m, &snap);
     /* nothing to derive: the frozen snapshot carries the whole board state,
      * cycle-accurate (the reference is the real BIOS run that produced it) */
@@ -935,4 +944,12 @@ int ng_bios_hle_offset(const NgMachine *m, uint32_t *boot_frames, uint64_t *cycl
     if (boot_frames) *boot_frames = (uint32_t)s->frame;
     if (cycle) *cycle = s->cycle;
     return 1;
+}
+
+/* The variant actually serving the machine (auto-detected at boot when the
+ * requested one ships no frozen state for the cart); NULL when not armed. */
+const char *ng_bios_hle_variant_name(const NgMachine *m)
+{
+    struct NgBiosHle *h = hle_of(m);
+    return h && h->armed ? h->v->name : NULL;
 }
