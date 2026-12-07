@@ -109,6 +109,7 @@ void ng_seed_sound(NgMachine *m, uint8_t a, uint16_t sp);
 void ng_save(const NgMachine *m, NgSnapshot *out);
 void ng_load(NgMachine *m, const NgSnapshot *in);
 void ng_set_pc(NgMachine *m, uint32_t pc);
+void ng_bios_hle_set_a7(NgMachine *m, uint32_t a7);
 int ng_invert_condition(NgMachine *m, int condition);
 unsigned ng_irq_ready(const NgMachine *m);
 void ng_irq_delay(NgMachine *m, unsigned source, unsigned steps);

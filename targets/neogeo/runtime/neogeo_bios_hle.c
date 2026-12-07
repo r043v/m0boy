@@ -47,6 +47,10 @@ struct NgBiosHle {
     NgRom synthetic;          /* the BIOS window the CPU sees ($C00000-$C7FFFF) */
     int armed;
     int attract_jsr;          /* SYSTEM_IO tail executed jsr $C1183C */
+    int sysio_direct;         /* SYSTEM_IO came from the game, not from INT1 */
+    uint32_t sysio_a7;        /* a7 at that direct SYSTEM_IO entry */
+    int pending_credit_call;  /* $C1174E jsr $128.w handed to the CPU */
+    int tail_12be6;           /* SYSTEM_IO tail called $C12BE6 (credit counter) */
 };
 
 static struct NgBiosHle *hle_of(const NgMachine *m)
@@ -297,6 +301,73 @@ static const uint8_t menu_17e26[] = {
 /* appended launch at $C17E66 */
 static const uint8_t launch_jmp[] = { 0x4e,0xf9,0x00,0x00,0x01,0x22 };
 
+/* $C116AE..$C116C5 */
+static const uint8_t credit_apply[] = {
+    0x4e, 0xba, 0x01, 0x8c, 0x4a, 0x2d, 0x0a, 0x82, 0x67, 0x0c, 0x0c, 0x2d,
+    0x00, 0x02, 0x0a, 0xaf, 0x66, 0x04, 0x4e, 0xba, 0x15, 0x24, 0x4e, 0x75,
+};
+/* $C11752..$C11779 */
+static const uint8_t credit_after_cb[] = {
+    0x4c, 0xdf, 0x20, 0x00, 0x10, 0x2d, 0x0a, 0xb4, 0x02, 0x00, 0x00, 0x0f,
+    0x67, 0x18, 0x1b, 0x7c, 0x00, 0x01, 0x0b, 0xe1, 0x42, 0x6d, 0x0a, 0xda,
+    0x42, 0x2d, 0x0b, 0xe0, 0x1b, 0x7c, 0x00, 0x03, 0x0a, 0x81, 0x4e, 0xba,
+    0x00, 0xc0, 0x4e, 0x75,
+};
+/* $C11836..$C1183B */
+static const uint8_t credit_11836[] = {
+    0x4e, 0xba, 0x10, 0xda, 0x4e, 0x75,
+};
+/* $C1183C..$C118C9 */
+static const uint8_t credit_1183c[] = {
+    0x4a, 0x2d, 0x0b, 0xbb, 0x66, 0x08, 0x13, 0xfc, 0x00, 0xff, 0x00, 0x38,
+    0x00, 0x31, 0x4a, 0x2d, 0x0b, 0xe1, 0x66, 0x00, 0x00, 0x78, 0x10, 0x2d,
+    0x0a, 0xaf, 0x0c, 0x00, 0x00, 0x01, 0x66, 0x00, 0x00, 0x6c, 0x4a, 0x2d,
+    0x0b, 0xe0, 0x66, 0x00, 0x00, 0x4a, 0x4a, 0x79, 0x00, 0xd0, 0x00, 0x34,
+    0x67, 0x1a, 0x4a, 0x2d, 0x0b, 0xc5, 0x66, 0x14, 0x4a, 0x39, 0x00, 0xd0,
+    0x00, 0x43, 0x66, 0x0c, 0x72, 0x06, 0x13, 0xfc, 0x00, 0x01, 0x00, 0x10,
+    0xfe, 0xc5, 0x60, 0x30, 0x4a, 0x79, 0x00, 0xd0, 0x00, 0x60, 0x66, 0x12,
+    0x4a, 0x39, 0x00, 0xd0, 0x00, 0x42, 0x66, 0x0a, 0x4a, 0x79, 0x00, 0xd0,
+    0x00, 0x34, 0x67, 0x00, 0x00, 0x28, 0x10, 0x2d, 0x0b, 0xdd, 0x02, 0x00,
+    0x00, 0x0a, 0x67, 0x00, 0x00, 0x1c, 0x72, 0x04, 0x02, 0x00, 0x00, 0x08,
+    0x67, 0x02, 0x72, 0x05, 0x42, 0x2d, 0x0b, 0xe0, 0x1b, 0x41, 0x0a, 0x81,
+    0x4e, 0xb8, 0x01, 0x2e, 0x4e, 0xfa, 0xfa, 0x0c, 0x4e, 0x75,
+};
+/* $C12912..$C12999 */
+static const uint8_t credit_12912[] = {
+    0x13, 0xc0, 0x00, 0x3a, 0x00, 0x1d, 0x49, 0xf9, 0x00, 0xd0, 0x80, 0x00,
+    0x43, 0xed, 0x0a, 0xba, 0x10, 0x2d, 0x0a, 0xb4, 0x4e, 0xba, 0x00, 0x0c,
+    0x4e, 0xba, 0x00, 0x08, 0x4e, 0xba, 0xf8, 0x96, 0x4e, 0x75, 0x14, 0x19,
+    0xe2, 0x18, 0x64, 0x5c, 0x78, 0x01, 0x1a, 0x39, 0x00, 0x30, 0x00, 0x01,
+    0x02, 0x05, 0x00, 0x40, 0x67, 0x10, 0x16, 0x2c, 0x80, 0x34, 0x9a, 0x05,
+    0x87, 0x04, 0x64, 0x02, 0x76, 0x00, 0x19, 0x43, 0x80, 0x34, 0x24, 0x6c,
+    0x81, 0x0a, 0x4e, 0xba, 0x00, 0x68, 0x24, 0x6c, 0x81, 0x0e, 0x4e, 0xba,
+    0x00, 0x60, 0x24, 0x6c, 0x81, 0xa4, 0x4e, 0xba, 0x00, 0x58, 0x24, 0x6c,
+    0x81, 0x12, 0x45, 0xea, 0x02, 0x40, 0x4e, 0xba, 0x00, 0x4c, 0x24, 0x6c,
+    0x81, 0x16, 0x45, 0xea, 0x00, 0xc0, 0x4e, 0xba, 0x00, 0x40, 0x24, 0x6c,
+    0x81, 0xa8, 0x78, 0x00, 0x18, 0x2c, 0x80, 0x5a, 0x52, 0xb2, 0x40, 0x00,
+    0x58, 0x88, 0x4e, 0x75,
+};
+/* $C129C6..$C129D3 */
+static const uint8_t credit_129c6[] = {
+    0x52, 0xaa, 0x00, 0x04, 0x4a, 0x02, 0x67, 0x04, 0x52, 0xaa, 0x00, 0x08,
+    0x4e, 0x75,
+};
+/* $C121C6..$C121D5 */
+static const uint8_t credit_121c6[] = {
+    0x4a, 0x39, 0x00, 0x10, 0xfe, 0xbf, 0x66, 0x06, 0x13, 0xc0, 0x00, 0x3a,
+    0x00, 0x0d, 0x4e, 0x75,
+};
+
+/* $C12BE6..$C12C23 */
+static const uint8_t credit_12be6[] = {
+    0x13, 0xc0, 0x00, 0x3a, 0x00, 0x1d, 0x49, 0xf9, 0x00, 0xd0, 0x80, 0x00,
+    0x4b, 0xf9, 0x00, 0x10, 0xf3, 0x00, 0x0c, 0x2d, 0x00, 0x01, 0x0a, 0xba,
+    0x67, 0x08, 0x0c, 0x2d, 0x00, 0x01, 0x0a, 0xbb, 0x66, 0x10, 0x53, 0x2c,
+    0x80, 0x4c, 0x6a, 0x0a, 0x19, 0x7c, 0x00, 0x3b, 0x80, 0x4c, 0x52, 0xac,
+    0x80, 0x48, 0x2b, 0x6d, 0x0a, 0xb6, 0x0a, 0xba, 0x4e, 0xba, 0xf5, 0xa6,
+    0x4e, 0x75,
+};
+
 static void synth_rom(NgRom *rom)
 {
     rom->size = 0x20000;
@@ -341,6 +412,14 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x184ec, delay_184ec, sizeof delay_184ec);
     memcpy(bytes + 0x17e26, menu_17e26, sizeof menu_17e26);
     memcpy(bytes + 0x17e66, launch_jmp, sizeof launch_jmp);
+    memcpy(bytes + 0x116ae, credit_apply, sizeof credit_apply);
+    memcpy(bytes + 0x11752, credit_after_cb, sizeof credit_after_cb);
+    memcpy(bytes + 0x11836, credit_11836, sizeof credit_11836);
+    memcpy(bytes + 0x1183c, credit_1183c, sizeof credit_1183c);
+    memcpy(bytes + 0x12912, credit_12912, sizeof credit_12912);
+    memcpy(bytes + 0x129c6, credit_129c6, sizeof credit_129c6);
+    memcpy(bytes + 0x121c6, credit_121c6, sizeof credit_121c6);
+    memcpy(bytes + 0x12be6, credit_12be6, sizeof credit_12be6);
 }
 
 int ng_bios_hle_enable(NgMachine *m, const NgBiosVariant *v)
@@ -1319,20 +1398,20 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
                 BR(12);
                 O(0x0200); d0b &= 3;
                 if (!d0b) { BR(10); goto c117bc; }
-                BR(8);
+                BR(12);
                 O(0x0800);
                 if (d0b & 2) {
-                    BR(10);
+                    BR(8);
                     O(0x0C2D);
                     if (w[0xFDAF] == 1) { BR(8); d0b = 0; }
                     else BR(10);
-                } else BR(8);
+                } else BR(10);
                 O(0x1239);
                 {
                     unsigned dip1 = ng_peek16(m, 0x300001) & 0xff;
                     O(0x0201);
                     if (!(dip1 & 0x40)) { BR(10); goto c117bc; }
-                    BR(8);
+                    BR(12);
                 }
                 O(0x123B);
                 {
@@ -1353,8 +1432,14 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
             O(0x4A2D);                  /* tst.b $10FDB4 */
             if (!w[0xFDB4]) { BR(10); goto sysio_after_attract; }
             BR(12);
+            MOVEM(0x48E7, 1);           /* movem.l a5,-(a7) */
             O(0x4EBA);                  /* jsr $128.w */
-            TRACE_UNPORTED("credit callback $128 (cost only)\n");
+            if (hle_of(m)->sysio_direct) {
+                hle_of(m)->pending_credit_call = 1;
+                *cp = cycles; *ip = instructions;
+                return;
+            }
+            TRACE_UNPORTED("credit callback $128 (INT1 path, cost only)\n");
             cycles += 596 - 18; instructions += 120;
             O(0x4E75);
         sysio_after_attract:
@@ -1428,8 +1513,53 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
         O(0x0C2D);                      /* cmpi.b #$2,$10FDAF */
         if (w[0xFDAF] == 2) {
             BR(8);
-            TRACE_UNPORTED("second counters $C12BE6 (approximate cost)\n");
-            cycles += 100; instructions += 15;
+            if (hle_of(m)->sysio_direct) hle_of(m)->tail_12be6 = 1;
+            O(0x4EBA);                  /* jsr $C12BE6 (at $C116C0) */
+            /* $C12BE6: second credits counter */
+            uint32_t d0v;
+            {
+                uint32_t dd[8], aa[8];
+                ng_bios_hle_regs(m, dd, aa);
+                (void)aa;
+                d0v = (uint8_t)dd[0];
+            }
+            O(0x13C0); hle_poke(m, 0x3A001D, (uint8_t)d0v);
+            O(0x49F9);                  /* lea $D08000,a4 */
+            O(0x4BF9);                  /* lea $10F300,a5 */
+            O(0x0C2D);                  /* cmpi.b #1,$10FDBA */
+            int dec = 0;
+            if (w[0xFDBA] == 1) { BR(10); dec = 1; }
+            else {
+                BR(8);
+                O(0x0C2D);              /* cmpi.b #1,$10FDBB */
+                if (w[0xFDBB] == 1) { BR(10); dec = 1; }
+                else BR(10);
+            }
+            if (dec) {
+                O(0x532C);              /* subq.b #1,$D0004C */
+                k[0x4C] = (uint8_t)(k[0x4C] - 1);
+                if ((int8_t)k[0x4C] >= 0) { BR(10); }
+                else {
+                    BR(8);
+                    O(0x197C); k[0x4C] = 0x3B;
+                    O(0x52AC);          /* addq.l #1,$D00048 */
+                    {
+                        uint32_t v = (uint32_t)k[0x48] << 24 | (uint32_t)k[0x49] << 16 |
+                                     (uint32_t)k[0x4A] << 8 | k[0x4B];
+                        v++;
+                        k[0x48] = (uint8_t)(v >> 24); k[0x49] = (uint8_t)(v >> 16);
+                        k[0x4A] = (uint8_t)(v >> 8); k[0x4B] = (uint8_t)v;
+                    }
+                }
+            }
+            O(0x2B6D);                  /* move.l $10FDB6,$10FDBA */
+            wram_wr32(s, 0xFDBA, wram_rd32(s, 0xFDB6));
+            O(0x4EBA);                  /* jsr $C121C6 */
+            O(0x4A39);                  /* tst.b $10FEBF */
+            if (w[0xFEBF]) { BR(10); }
+            else { BR(8); O(0x13C0); hle_poke(m, 0x3A000D, (uint8_t)d0v); }
+            O(0x4E75);                  /* rts $C121C6 */
+            O(0x4E75);                  /* rts $C12BE6 */
         } else BR(10);
         O(0x4E75);
     }
@@ -1475,6 +1605,7 @@ static void service_int1(NgMachine *m)
         if (hle_trace()) fprintf(stderr, "NGHLEC f=%llu after MESS_OUT cycles=%u\n",
                 (unsigned long long)s->frame, cycles);
         O(0x4EBA);                      /* jsr SYSTEM_IO */
+        hle_of(m)->sysio_direct = 0;
         bios_system_io(m, &cycles, &instructions);
         if (hle_trace()) fprintf(stderr, "NGHLEC f=%llu after SYSTEM_IO cycles=%u\n",
                 (unsigned long long)s->frame, cycles);
@@ -1528,12 +1659,43 @@ static int service(NgMachine *m, const Hook *hk)
     case H_INT2: service_int2(m); return 1;
     case H_SYSIO: {
         unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;   /* jmp abs.l */
+        {
+            uint32_t dd[8], aa[8];
+            ng_bios_hle_regs(m, dd, aa);
+            struct NgBiosHle *h = hle_of(m);
+            h->sysio_direct = 1;
+            h->tail_12be6 = 0;
+            h->attract_jsr = 0;
+            h->sysio_a7 = aa[7];
+        }
         bios_system_io(m, &cycles, &instructions);
+        if (hle_of(m)->pending_credit_call) {
+            struct NgBiosHle *h = hle_of(m);
+            uint32_t A = h->sysio_a7;
+            h->pending_credit_call = 0;
+            h->sysio_direct = 0;
+            static const struct { uint32_t off, val; } slots[3] = {
+                {4, 0xc116ae}, {8, 0x10f300}, {12, 0xc11752}
+            };
+            for (unsigned i = 0; i < 3; ++i) {
+                uint32_t addr = (A - slots[i].off) & 0xffffff, v = slots[i].val;
+                ng_poke(m, addr, (uint8_t)(v >> 24));
+                ng_poke(m, addr + 1, (uint8_t)(v >> 16));
+                ng_poke(m, addr + 2, (uint8_t)(v >> 8));
+                ng_poke(m, addr + 3, (uint8_t)v);
+            }
+            ng_bios_hle_set_a7(m, (A - 12) & 0xffffff);
+            ng_bios_hle_work(m, cycles, instructions);
+            ng_set_pc(m, 0x128);
+            return 1;
+        }
         /* $C1167A leaves the jsr return addresses below the caller stack */
         {
             uint32_t d[8], a[8];
             ng_bios_hle_regs(m, d, a);
-            static const uint32_t residue[3] = {0xc1168c, 0xc185d6, 0xc18662};
+            static const uint32_t residue_plain[3] = {0xc1168c, 0xc185d6, 0xc18662};
+            static const uint32_t residue_12be6[3] = {0xc116c4, 0xc12c22, 0xc18662};
+            const uint32_t *residue = hle_of(m)->tail_12be6 ? residue_12be6 : residue_plain;
             for (unsigned i = 0; i < 3; ++i) {
                 uint32_t addr = (a[7] - 4 * (i + 1)) & 0xffffff;
                 uint32_t v = residue[i];
@@ -1544,7 +1706,7 @@ static int service(NgMachine *m, const Hook *hk)
             }
             /* the attract branch's last jsr ($C1183C at $C116AE) leaves
              * $C116B2 at the same slot, after the door's residue */
-            if (hle_of(m)->attract_jsr) {
+            if (hle_of(m)->attract_jsr && !hle_of(m)->tail_12be6) {
                 uint32_t addr = (a[7] - 4) & 0xffffff, v = 0xc116b2;
                 ng_poke(m, addr, (uint8_t)(v >> 24));
                 ng_poke(m, addr + 1, (uint8_t)(v >> 16));
@@ -1631,6 +1793,43 @@ static int service(NgMachine *m, const Hook *hk)
             } else BR(10);                  /* bcc.s $C11814 taken */
             O(0x4E75);                      /* rts */
         }
+        ng_bios_hle_work(m, cycles, instructions);
+        break;
+    }
+    case H_CARD: {
+        /* $C00468 -> $C1334C: memory-card status probe.  The no-card path
+         * ($380000 status bits set) just records the status bytes. */
+        unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;   /* jmp */
+        uint8_t *w = s->wram;
+        uint32_t d[8], a[8];
+        ng_bios_hle_regs(m, d, a);
+        O(0x4BF9);                          /* lea $10F300,a5 */
+        O(0x487A);                          /* pea $C133BA */
+        uint32_t sp = (a[7] - 4) & 0xffffff;
+        ng_poke(m, sp, 0x00); ng_poke(m, sp + 1, 0xc1);
+        ng_poke(m, sp + 2, 0x33); ng_poke(m, sp + 3, 0xba);
+        O(0x2B4F);                          /* move.l a7,$a00(a5) */
+        wram_wr32(s, 0xFD00, sp);
+        O(0x1B7C); w[0xFCF4] = 0xff;        /* move.b #$ff,$9f4(a5) */
+        O(0x1039); unsigned d0v = ng_peek16(m, 0x380000) & 0xff;
+        O(0x0200); d0v &= 0x30;             /* andi.b #$30,d0 */
+        if (!d0v) { BR(10); goto card_present; }
+        BR(8);
+        O(0x1B7C); w[0xFDC6] = 0x80;        /* move.b #$80,$ac6(a5) */
+        O(0x4E75);                          /* rts $C1334C -> $C133BA */
+        O(0x4EBA);                          /* jsr $C14E94 */
+        ng_poke(m, sp, 0x00); ng_poke(m, sp + 1, 0xc1);
+        ng_poke(m, sp + 2, 0x33); ng_poke(m, sp + 3, 0xbe);
+        O(0x13C0); hle_poke(m, 0x3A0007, (uint8_t)d0v);
+        O(0x13C0); hle_poke(m, 0x3A0015, (uint8_t)d0v);
+        O(0x4E75);                          /* rts $C14E94 */
+        O(0x4E75);                          /* rts $C133BE -> game */
+        ng_bios_hle_work(m, cycles, instructions);
+        break;                              /* common return pops game_ret */
+    card_present:
+        TRACE_UNPORTED("card-present $C13374 path (approximate)\n");
+        O(0x4E75);                          /* rts $C1334C -> $C133BA */
+        O(0x4E75);                          /* rts $C133BE -> game */
         ng_bios_hle_work(m, cycles, instructions);
         break;
     }

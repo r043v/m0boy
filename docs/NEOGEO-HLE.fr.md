@@ -982,3 +982,35 @@ l'état courant) : c'est l'exécution CPU de ce callback qui reste à faire
 fonctionner (le handoff précédent exécutait bien le code mais le
 `$C1183C` invité prenait la branche crédit/redémarrage — à re-tracer avec
 la sonde ci-dessus comme référence).
+
+### Parité profil 2000 trames (post-menu mslug)
+
+La chaîne crédit est désormais exacte de bout en bout :
+
+- `$C1174E` : handoff du callback cartouche `$128` sur le CPU, pile
+  `[A-4]=$C116AE`, `[A-8]=$10F300`, `[A-12]=$C11752` ; le callback
+  `$128/$24E76` s'exécute réellement, puis la reprise `$C11752` est du code
+  68000 canonique placé aux adresses réelles (`$C11752..$C11778`,
+  `$C11836`, `$C1183C..$C118C8`, `$C12912`, `$C129C6`, `$C121C6`,
+  `$C116AE..$C116C4`).
+- Coût manquant du `movem.l a5,-(a7)` (`MOVEM` +8) avant `jsr $128` : sans
+  lui le bloc SYSTEM_IO était 16 cycles trop court.
+- Coût exact du `jsr $C12BE6` et de son corps (228 cycles) puis effets
+  portés : `$D0004C` décrémenté (BCD, remise à `$3B` et `addq.l #1,$D00048`
+  sur emprunt), copie `$10FDB6 → $10FDBA`, `$3A001D`/`$3A000D`.
+- Résidus de pile du chemin crédit : `$C116C4` en `sp-4`, `$C12C22` en
+  `sp-8` (au lieu des résidus du chemin porte), `$C18662` en `sp-12`.
+- `H_CARD` (`$C00468 → $C1334C`) porté pour le chemin sans carte :
+  `pea $C133BA`, `move.l a7,$10FD00`, `$10FCF4=$FF`, statut `$380000`,
+  `$10FDC6=$80`, résidus `$C133BA`/`$C133BE`, `$3A0007`/`$3A0015`.
+
+Preuves (mêmes commandes que ci-dessus) :
+
+```
+bios-check euro (reset)                      -> 7 frames bit-identical
+--check-profile .../profile-mslug-569.bin --bios-check 2000
+                                             -> 2000 frames bit-identical
+```
+
+La parité snapshot couvre donc les trames 569 à 2568 de mslug sans aucune
+dérive d'horloge ni octet divergent.
