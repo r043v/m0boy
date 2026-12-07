@@ -46,6 +46,12 @@ voie de livraison (aucune image BIOS SNK expédiée).
   le hand-off invité maintenant exact, puis remplacer l'état gelé par un boot
   HLE depuis le reset (ou, à défaut, un boot BIOS réel à l'exécution comme pont
   de sync). L'état gelé ne doit pas être la livraison finale.
+- **Outillage de mesure (2026-12-07)** : deepeel capture désormais le boot réel
+  complet (282 trames, sans budget d'exploration) et `deepeel desync events
+  --summary` liste ce que le BIOS accomplit avant le hand-off : hand-off
+  `f280 $0008F6` cycle 56 752 214, écritures de la page contrat
+  (`$10FD80/$10FD81/$10FE8C`), palette, IRQ et changements de banque. C'est la
+  spécification à rejouer dans le HLE.
 
 ## 2. Modèle HLE actuel
 
@@ -334,14 +340,19 @@ L'ancienne note « les blobs commités sont périmés (cycle 56 770 566 vs
 56 770 562) » venait d'un mélange de variantes (`euro` vs `euro-s1`), pas
 d'une péremption. Ne pas régénérer les blobs en croyant corriger cela.
 
-### 3.6 Capture du boot complet : plafond du noyau
+### 3.6 Capture du boot complet : budget de pas, pas plafond par trame
 
-`deepeel neogeo explore … --dsy-boot 281` s'arrête après **202 trames** sur
-281. Cause probable : `core_dsy.c` coupe une trame à
-`frame_steps >= 20 000 000` instructions ; le clear RAM/VRAM du BIOS dépasse
-ce plafond. L'hôte m0boy, qui n'a pas ce plafond, atteint bien 280 trames.
-Pour obtenir la trace événementielle complète du boot (spécification du HLE),
-il faut rendre ce plafond configurable ou le lever pour Neo Geo.
+`deepeel neogeo explore … --dsy-boot 281` s'arrêtait après **202 trames** sur
+281. La cause réelle n'était pas un plafond de 20 M pas/trame : la capture
+consommait le **budget global d'exploration** (`cfg->max_total`, 5 M pas par
+défaut) avant d'atteindre le hand-off. Le `frame_steps >= 20 000 000` de
+`core_dsy_boot` était un garde-fou séparé, jamais atteint ici.
+
+Corrigé dans deepeel (`018b1469`) : `core_dsy_boot` n'est plus borné par
+`max_total` et `DEEPEEL_DSY_MAX_STEPS` règle le plafond par trame
+(0 = illimité). Une capture complète de 282 trames (f1 → f282) passe
+maintenant, et `desync events --summary` remonte le hand-off réel :
+`f280`, adresse `$0008F6`, cycle 56 752 214 pour mslug/sp-s2.
 
 ### 3.7 Nouveaux points après le hand-off invité
 
@@ -390,8 +401,11 @@ il faut rendre ce plafond configurable ou le lever pour Neo Geo.
    réel jusqu'au premier EXEC cartouche puis compare N trames ; le HLE part
    du freeze. Il ne compare jamais « réel depuis reset » vs « HLE depuis
    reset ». Un boot HLE sans état gelé a besoin d'un contrôle dédié.
-5. **Pas de trace de boot complète.** Le plafond de 20 M pas/trame empêche
-   la capture DSY du boot entier, donc la spécification événementielle du HLE.
+5. **Trace de boot complète : outillée.** Le blocage « 202/282 » venait du
+   budget global d'exploration, pas d'un plafond par trame ; il est levé
+   (`018b1469`). La capture DSY complète existe et `desync events --summary`
+   donne la spécification événementielle du BIOS avant le hand-off. Le reste
+   à faire est de **rejouer** ce dispatch dans le HLE, pas de le capturer.
 
 ## 5. Décision à prendre
 
@@ -458,8 +472,9 @@ arme les services HLE. Aucun état gelé, exact par construction.
 
 ### P2 — Boot sans état gelé
 
-- Rendre le plafond `frame_steps` de `core_dsy_boot` configurable et capturer
-  le boot complet (0 → 290 trames) en DSY événementiel.
+- ~~Capturer le boot complet en DSY événementiel~~ : fait (`018b1469`), le
+  boot capture n'est plus borné par `max_total` et 282 trames sont capturées ;
+  `/tmp/real282.dsy` + `deepeel desync events --summary` servent de référence.
 - Enumérer les routines de boot BIOS et leurs effets observables :
   tests RAM/VRAM, checksums, init entrées/crédits, RTC, palette, hand-off.
 - Implémenter le boot HLE depuis le reset (voie A) ou brancher le boot réel
@@ -543,14 +558,34 @@ NG_FREEZE_ENTRY=/tmp/entry.bin NG_DUMP_RESET=/tmp/reset.bin \
   --bios-key euro --bios-freeze /tmp/freeze.ngb
 ```
 
-Capture DSY du boot (deepeel) :
+Capture DSY du boot complet (deepeel) :
 
 ```sh
-DEEPEEL_DSY_FROM=1 ./build/deepeel neogeo explore \
+cd /home/m/dev/memscan
+./build/deepeel neogeo explore \
   /home/m/Téléchargements/mslug.zip \
   --bios /home/m/Téléchargements/neogeo.zip \
-  --dsy-boot 281 /tmp/ngboot-full.dsy --dsy-events
+  --bios-key euro-s1 --bios-entry sp-s2.sp1 \
+  --dsy-boot 282 /tmp/real282.dsy --dsy-events --dsy-no-image
 ```
+
+Ce que le BIOS accomplit avant de donner la main au jeu :
+
+```sh
+./build/deepeel desync events /tmp/real282.dsy --summary
+# → hand-off f280 $0008F6 cycle 56 752 214 ; page contrat, palette, IRQ, banques
+```
+
+Capture équivalente en HLE (pour comparer la sortie de boot) :
+
+```sh
+./build/deepeel neogeo explore \
+  /home/m/Téléchargements/mslug.zip \
+  --bios /home/m/Téléchargements/neogeo.zip \
+  --bios-hle euro --dsy-boot 6 /tmp/hle6.dsy --dsy-events --dsy-no-image
+```
+
+`DEEPEEL_DSY_MAX_STEPS=0` lève le plafond de pas par trame (0 = illimité).
 
 ## 8. Artefacts
 
@@ -559,6 +594,9 @@ DEEPEEL_DSY_FROM=1 ./build/deepeel neogeo explore \
 - États dumpés : `/tmp/mslug.entry`, `/tmp/mslug.reset`, `/tmp/top.entry`.
 - Sondes : `/tmp/probe-hle.txt`, `/tmp/probe-top.txt`,
   `/tmp/top-trace.txt`, `/tmp/realboot.txt`.
+- Capture réelle complète : `/tmp/real282.dsy` (mslug/sp-s2, f1 → f282,
+  ~98,5 M événements bus) ; trace du hand-off extraite : `/tmp/ho2.txt`
+  (trames 284–292).
 - BIOS désassemblé : `/tmp/ngbios/sp-s2.swap`, `/tmp/ngbios/mslug-p.bin`.
 - Blobs : `targets/neogeo/runtime/neogeo_bios_boot.h`.
 - Générateur : `tools/neogeo_bios_freeze.py`.
@@ -589,8 +627,9 @@ DEEPEEL_DSY_FROM=1 ./build/deepeel neogeo explore \
 - Identifié `H_RETURN`/`$C112D2` comme cause du crash mslug (PC `0x4` à la
   6e trame) et de la boucle tophuntr (397 × `$C00444` contre 1 côté réel).
 - Mesuré la dérive de cycles (±4 puis +3 080) et la divergence de pile.
-- Constaté le plafond de 20 M pas/trame de `core_dsy_boot` (boot DSY arrêté à
-  202/281).
+- Constaté le boot DSY arrêté à 202/282 ; la cause était le budget global
+  d'exploration (5 M pas), pas un plafond de 20 M pas/trame. Corrigé côté
+  deepeel (`018b1469`) : capture complète de 282 trames obtenue.
 - Ajouté les sondes `NG_FREEZE_ENTRY`, `NG_DUMP_RESET`, `NG_HLE_TRACE` et
   `NG_HLE_OPS` (derrière variables d'environnement) pour rendre ces mesures
   reproductibles.
@@ -603,3 +642,7 @@ DEEPEEL_DSY_FROM=1 ./build/deepeel neogeo explore \
   WRAM/SRAM/palette/VRAM concordent désormais à la trame de hand-off.
 - Reste : dispatch BIOS exact (registres CPU, cycles, YM) pour la parité
   snapshot ; re-mesurer Top Hunter avec le comparateur corrigé.
+- **Outillage deepeel poussé (`018b1469`)** : `--bios-hle`, `--bios-key`,
+  boot capture sans budget d'exploration, `desync events --summary /
+  --landmarks / --exec`. Capture réelle complète `/tmp/real282.dsy` ; hand-off
+  mesuré `f280 $0008F6` cycle 56 752 214.
