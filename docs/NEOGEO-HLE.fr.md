@@ -686,3 +686,30 @@ Capture équivalente en HLE (pour comparer la sortie de boot) :
   nouveau VBlank à `$C1870C` vers +198 000 cycles. Le HLE saute donc à la
   cartouche environ une demi-trame trop tôt (PC final `$0400C0` contre
   `$C1871A`).
+
+## Journal du 2026-12-07 (suite) — tail SYSTEM_RETURN : purge et clears
+
+- **Porté et vérifié** : après le clear palette, `$C112D2` exécute maintenant
+  `jsr $C18462` (purge des quatre fiches, libération `$380001`), remet
+  `a5=$10F300`, `clr.b $10FDC2`, `move.l #$10FF00,$10FDBE`, puis
+  `jsr $C13A3C` (0x500 mots `$20` vers `$3C0002` par auto-incrément) et
+  `jsr $C1839A` (remplissages `$FFF`, `0`, `$BE00`, `$FF`). Ces trois
+  routines sont du code 68000 canonique placé aux adresses BIOS réelles de
+  l'image synthétique, comme le hand-off.
+- **Preuve cycle par cycle (Metal Slug/euro, `NG_HLE_TRACE`)** : le BIOS réel
+  et le HLE exécutent les mêmes jalons aux mêmes cycles et compteurs
+  d'instructions : `$C1134A` 57 991 252/6 880 114, `$C18462` 57 991 270,
+  `$C13A3C` 57 991 486, `$C1839A` 58 035 160, `$C11368` 58 063 660/6 887 139.
+  `--bios-check 6` reste **6 trames bit-identiques, dérive 0**.
+- **Correction de l'analyse précédente** : après la deuxième attente
+  `$C1870C` (`$C17E26`), le vrai BIOS **ne revient pas à la cartouche** : il
+  entre dans sa boucle système/menu (`$C17E4C` → table `$C17EC8`), et la
+  cartouche n'exécute plus que son trampoline d'IRQ `$0008F6` (qui saute à
+  `$C00438`) à chaque VBlank. Les relevés `CARTLOG ->cart $8F6` étaient ce
+  trampoline, pas un retour au jeu. Le HLE, lui, lance le jeu par `jmp $122`
+  après `$C11368` : c'est la divergence assumée de livraison (pas de menu).
+- **Reste à porter pour la parité** : dispatch `$C1137A`/`$C11168`
+  (`$C11396`, `$C122D8`, `$C12322`, `$C11174`/`$C121D6`, `$C11F94`), puis
+  `$C17E26` et la boucle système. Le dispatch est la prochaine étape ; il
+  conditionne l'état contrat (`$D00109`, `$10FD81`, `$3A000D`, `$10FD80`)
+  avant l'entrée dans la boucle.
