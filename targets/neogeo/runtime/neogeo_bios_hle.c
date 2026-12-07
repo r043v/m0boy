@@ -1311,9 +1311,51 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
         c1173a:
             O(0x1B40); w[0xFDB4] = (uint8_t)(d0b);
             O(0x4EBA);                  /* jsr $C1177A */
-            O(0x4A2D);                  /* tst.b $10FD82 */
-            if (!w[0xFD82]) { BR(10); TRACE_UNPORTED("$C1177A tail ($C0C22A)\n"); }
-            else { BR(12); TRACE_UNPORTED("$C1177A credit apply\n"); }
+            {
+                static const uint8_t t1[8] = {0x02,0x01,0x01,0x02,0x03,0x01,0x02,0x03};
+                static const uint8_t t2[8] = {0x03,0x01,0x02,0x03,0x00,0x00,0x4b,0xf9};
+                O(0x4A2D);
+                if (!w[0xFD82]) { BR(10); goto c11742; }
+                BR(12);
+                O(0x0200); d0b &= 3;
+                if (!d0b) { BR(10); goto c117bc; }
+                BR(8);
+                O(0x0800);
+                if (d0b & 2) {
+                    BR(10);
+                    O(0x0C2D);
+                    if (w[0xFDAF] == 1) { BR(8); d0b = 0; }
+                    else BR(10);
+                } else BR(8);
+                O(0x1239);
+                {
+                    unsigned dip1 = ng_peek16(m, 0x300001) & 0xff;
+                    O(0x0201);
+                    if (!(dip1 & 0x40)) { BR(10); goto c117bc; }
+                    BR(8);
+                }
+                O(0x123B);
+                {
+                    unsigned d1t = t1[d0b & 7];
+                    O(0x1439);
+                    unsigned d2t = k[0x34];
+                    O(0xB401);
+                    if (d2t >= d1t) { BR(10); }
+                    else { BR(8); O(0x5800); d0b = (d0b + 4) & 0xff; }
+                }
+            c117b8:
+                O(0x103B); d0b = t2[d0b & 7];
+            c117bc:
+                O(0x1B40); w[0xFDB4] = (uint8_t)d0b;
+                O(0x4E75);
+            }
+        c11742:
+            O(0x4A2D);                  /* tst.b $10FDB4 */
+            if (!w[0xFDB4]) { BR(10); goto sysio_after_attract; }
+            BR(12);
+            O(0x4EBA);                  /* jsr $128.w */
+            TRACE_UNPORTED("credit callback $128 (cost only)\n");
+            cycles += 596 - 18; instructions += 120;
             O(0x4E75);
         sysio_after_attract:
             /* $C1183C: second credit/attract check */

@@ -964,3 +964,21 @@ l'état lu (`$10FDAF`/`$10FDB4`, bits crédit) diffère encore. L'essai
 reste 1808 trames. Prochain pas : comparer `$10FDB4`/`$10FDAF` au point
 `$C11742` entre réel et HLE et corriger la sélection `$C1177A` (ou les
 entrées du callback) avant de replacer la chaîne invitée.
+
+### Sonde `$C11742` (trame 1808) : sélection crédit correcte
+
+Sonde mémoire au point `$C11742` (réel vs HLE) :
+
+```
+REALWB4 fdb4=01 fdaf=01 fdb6=00 fdb7=00 d34=02 d5a=00 d60=0000 d42=00 fec5=01 fedd=00
+HLEWB4  fdb4=01 fdaf=01 fdb6=00 fdb7=00 d34=02 d5a=00 d60=0000 d42=00 fec5=01 fedd=00
+```
+
+La sélection `$C1177A` (tables `$C117C2/$C117C6`, DIP `$300001`, SRAM
+`$D00034`) est donc **exacte** et la porte `$C11742` aussi. Le port de la
+sélection (avec ses coûts) est conservé. La divergence restante vient
+uniquement des **effets du callback `$128/$24E76`** (non exécuté dans
+l'état courant) : c'est l'exécution CPU de ce callback qui reste à faire
+fonctionner (le handoff précédent exécutait bien le code mais le
+`$C1183C` invité prenait la branche crédit/redémarrage — à re-tracer avec
+la sonde ci-dessus comme référence).
