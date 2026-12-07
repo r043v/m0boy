@@ -55,7 +55,7 @@ typedef struct { FILE *f; char tag; } ProbeCtx;
 static void wram_probe(void *user, const NgEvent *e)
 {
     ProbeCtx *p = user;
-    if (e->kind != NG_WRITE || e->address < 0x10F200 || e->address >= 0x10F400) return;
+    if (e->kind != NG_WRITE || e->address < 0x10F200 || e->address >= 0x10FF00) return;
     fprintf(p->f, "%c frame? cycle %llu %06x <- %0*x (%u b)\n", p->tag,
             (unsigned long long)e->cycle, e->address, e->size * 2, e->value, e->size);
 }
@@ -81,7 +81,10 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
     NgMachine *real = ng_create(roms);
     NgMachine *hle = ng_create(roms);
     int ok = real && hle;
-    if (ok && (!ng_bios_hle_enable(hle, v) || !ng_bios_hle_boot(hle))) {
+    /* NG_HLE_BOOT_LATE=1: enable/boot the HLE only after the real arm, to
+     * bisect whether the pre-boot perturbs the real machine's timing */
+    int late = getenv("NG_HLE_BOOT_LATE") != NULL;
+    if (ok && !late && (!ng_bios_hle_enable(hle, v) || !ng_bios_hle_boot(hle))) {
         fprintf(stderr, "neogeo_host: no HLE boot state for %s\n", v->name);
         ok = 0;
     }
@@ -104,8 +107,20 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
         ng_observe(real, wram_probe, &pr);
         ng_observe(hle, wram_probe, &ph);
     }
+    if (late && (!ng_bios_hle_enable(hle, v) || !ng_bios_hle_boot(hle))) {
+        fprintf(stderr, "neogeo_host: no HLE boot state for %s\n", v->name);
+        ok = 0;
+    }
+    if (probe)
+        fprintf(probe, "# arm real cycle %llu frame %u | hle cycle %llu frame %u\n",
+                (unsigned long long)ng_state(real)->cycle, (unsigned)ng_state(real)->frame,
+                (unsigned long long)ng_state(hle)->cycle, (unsigned)ng_state(hle)->frame);
     for (unsigned f = 0; ok && f < frames; ++f) {
         if (!ng_frame(real) || !ng_frame(hle)) { fprintf(stderr, "frame %u: a machine halted\n", f); ok = 0; break; }
+        if (probe)
+            fprintf(probe, "# frame %u real cycle %llu hle cycle %llu (drift %lld)\n", f,
+                    (unsigned long long)ng_state(real)->cycle, (unsigned long long)ng_state(hle)->cycle,
+                    (long long)(ng_state(hle)->cycle - ng_state(real)->cycle));
         NgSnapshot a, b;
         ng_save(real, &a);
         ng_save(hle, &b);
