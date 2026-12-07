@@ -895,3 +895,15 @@ avant de transférer le contrôle ; la pile seule ne suffit pas.
   `$D00021/22`), pas la pile ni les registres → échantillonnage RTC à un
   front. Prochaine cible : caler l'offset de `hle_peek16_at($320001)` sur
   le cycle réel de l'instruction de lecture.
+
+## Journal du 2026-12-07 (suite) — 1808 trames, échantillonnage RTC calé
+
+- **Pièce/RTC `$320001`** : le service lisait le port avec l'horloge déjà
+  avancée de l'instruction complète ; le bus réel échantillonne 8 cycles
+  plus tôt. `hle_peek16_at($320001, cycles - 8)` : la divergence
+  `sram+000021/22` de la trame 842 disparaît.
+- **Mesures** : `--check-profile 569 --bios-check 900` → 900 trames ;
+  `--bios-check 2000` s'arrête à la **trame 1808** (1808 trames
+  identiques, dérive 0 avant). Trame 1808 : dérive -10, écarts
+  `$106EE1` et résidus de pile `$10F2A4+` (chemin de service différent),
+  puis PC `002002` contre `001FE8`. Reset : 7 trames inchangé.

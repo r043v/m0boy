@@ -732,7 +732,7 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     /* The coin/RTC port reads a free-running pulse; the real CPU samples it
      * at this instruction's cycle, so shift the clock to the service offset
      * (the whole service is charged at once when it returns). */
-    unsigned coin = ~(uint8_t)hle_peek16_at(m, 0x320001, cycles) & 0xff;
+    unsigned coin = ~(uint8_t)hle_peek16_at(m, 0x320001, cycles - 8) & 0xff;
     O(0x4600);                          /* not.b d0 */
     O(0x142C); unsigned cur2 = k[0x20]; /* move.b $D00020,d2 */
     O(0x122C); unsigned cur1 = k[0x21]; /* move.b $D00021,d1 */
