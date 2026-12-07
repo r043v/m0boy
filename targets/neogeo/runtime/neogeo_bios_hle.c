@@ -368,6 +368,39 @@ static const uint8_t credit_12be6[] = {
     0x4e, 0x75,
 };
 
+/* $C02000: the BIOS arctangent table, 64x64 bytes.  Entry (row, col) is
+ * round(64 * atan2(row, col) / (pi/2)): the angle of the vector in units of
+ * 1/64 of a quadrant, with (0,0) defined as a full quadrant.  Games use it
+ * to aim objects at each other.  It is mathematical data, so the HLE
+ * generates it (integer CORDIC) instead of shipping bytes from an SNK ROM;
+ * this reproduces every entry of the sp-s2/sp-e/us BIOS copies exactly. */
+static void fill_atan_table(uint8_t *bytes)
+{
+    static const int32_t atan_step[24] = {
+        32768, 19344, 10221, 5188, 2604, 1303, 652, 326, 163, 81, 41, 20,
+        10, 5, 3, 1, 1, 0, 0, 0, 0, 0, 0, 0
+    };
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) {
+            unsigned v;
+            if (!x && !y) v = 0x40;
+            else if (!y) v = 0;
+            else {
+                int64_t X = (int64_t)x << 16, Y = (int64_t)y << 16, A = 0;
+                for (unsigned i = 0; i < sizeof atan_step / sizeof atan_step[0]; ++i) {
+                    int64_t Xo = X, Yo = Y;
+                    if (Yo > 0) {
+                        X = Xo + (Yo >> i); Y = Yo - (Xo >> i); A += atan_step[i];
+                    } else {
+                        X = Xo - (Yo >> i); Y = Yo + (Xo >> i); A -= atan_step[i];
+                    }
+                }
+                v = (unsigned)((A * 64 + 32768) >> 16) & 0xff;
+            }
+            bytes[0x2000 + y * 64 + x] = (uint8_t)v;
+        }
+}
+
 static void synth_rom(NgRom *rom)
 {
     rom->size = 0x20000;
@@ -378,6 +411,7 @@ static void synth_rom(NgRom *rom)
     for (unsigned i = 0x402; i < 0x544; i += 4)   /* call table: `rts` safety net */
         memcpy(bytes + i, &rts, 2);
     memcpy(bytes + 0x400, &rte, 2);               /* stray entry lands on RTE */
+    fill_atan_table(bytes);                 /* $C02000: arctangent table */
     const uint32_t sp = 0x100000f3, pc = 0xc0000204;
     memcpy(bytes + 0, &sp, 4);
     memcpy(bytes + 4, &pc, 4);
@@ -939,11 +973,50 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
                         if (!w[0xFE8D]) {
                             BR(10);
                             O(0x4EB8);          /* jsr $134.w: registered callback */
-                            /* the callback is the cart's demo-timeout stub:
-                             * jmp $22BE / move.b #1,$10007A / rts */
-                            O(0x4EF9); hle_poke(m, 0x10007A, 1);
-                            O(0x13FC);
-                            O(0x4E75);
+                            /* $000134 holds the cart's callback stub.  It is not
+                             * the same stub in every game: Metal Slug jumps to
+                             * `move.b #1,$10007A` (demo timeout flag) while Top
+                             * Hunter jumps to `addq.w #1,$100076` (demo counter).
+                             * Decode the cart's own vector and long target so the
+                             * HLE applies the game's effect, never one game's
+                             * bytes to another. */
+                            uint16_t vec = ng_peek16(m, 0x134);
+                            if (vec == 0x4EF9) {    /* jmp abs.l */
+                                uint32_t cb = ((uint32_t)ng_peek16(m, 0x136) << 16) |
+                                              ng_peek16(m, 0x138);
+                                uint16_t cop = ng_peek16(m, cb);
+                                O(0x4EF9);
+                                if (cop == 0x13FC) {   /* move.b #imm,abs.l */
+                                    unsigned imm = ng_peek16(m, cb + 2) & 0xff;
+                                    uint32_t a = ((uint32_t)ng_peek16(m, cb + 4) << 16) |
+                                                 ng_peek16(m, cb + 6);
+                                    O(0x13FC);
+                                    if (a >= 0x100000 && a < 0x110000)
+                                        w[a & 0xffff] = (uint8_t)imm;
+                                    else hle_poke(m, a, (uint8_t)imm);
+                                    if (ng_peek16(m, cb + 8) == 0x4E75) O(0x4E75);
+                                    else TRACE_UNPORTED("demo stub tail at %06x\n", cb + 8);
+                                } else if (cop == 0x5279) { /* addq.w #n,abs.l */
+                                    unsigned n = (cop >> 9) & 7u;
+                                    if (!n) n = 8;
+                                    uint32_t a = ((uint32_t)ng_peek16(m, cb + 2) << 16) |
+                                                 ng_peek16(m, cb + 4);
+                                    O(0x5279);
+                                    if (a >= 0x100000 && a < 0x110000) {
+                                        unsigned o = a & 0xffff;
+                                        unsigned v = (((unsigned)w[o] << 8) |
+                                                      w[(o + 1) & 0xffff]) + n;
+                                        w[o] = (uint8_t)(v >> 8);
+                                        w[(o + 1) & 0xffff] = (uint8_t)v;
+                                    }
+                                    if (ng_peek16(m, cb + 6) == 0x4E75) O(0x4E75);
+                                    else TRACE_UNPORTED("demo stub tail at %06x\n", cb + 6);
+                                } else {
+                                    TRACE_UNPORTED("demo stub opcode %04x at %06x\n", cop, cb);
+                                }
+                            } else {
+                                TRACE_UNPORTED("demo callback vector %04x\n", vec);
+                            }
                             O(0x49F9);          /* lea $D08000,a4 */
                             O(0x4BF9);          /* lea $10F300,a5 */
                         } else {
@@ -1722,7 +1795,9 @@ static int service(NgMachine *m, const Hook *hk)
         /* $C00450 -> $C117CE: coin/credit check against the BCD counters */
         unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;
         uint8_t *w = s->wram, *k = s->sram;
+        uint32_t dd[8], aa[8];
         unsigned d0;
+        ng_bios_hle_regs(m, dd, aa);
         O(0x4BF9);                          /* lea $10F300,a5 */
         O(0x4A2D);                          /* tst.b $10FD82 */
         if (!w[0xFD82]) { BR(10); O(0x4E75); break; }
@@ -1746,12 +1821,15 @@ static int service(NgMachine *m, const Hook *hk)
                 O(0x1210); d1 = w[a0];      /* move.b (a0),d1 */
                 O(0xC301); d1 = bcd_add(d1, d1) & 0xff;   /* abcd.b d1,d1 */
                 O(0x60EA);                  /* bra.s $C1180A */
-                goto credit_block;
+                goto credit_sbcd;           /* $C1180A: the move.b is done */
             }
             BR(8);
         } else BR(10);                      /* bne.s $C11802 taken */
         O(0x4EBA);                          /* jsr $C11808 */
         {
+            uint32_t sp = (aa[7] - 4) & 0xffffff;
+            ng_poke(m, sp, 0x00); ng_poke(m, sp + 1, 0xc1);
+            ng_poke(m, sp + 2, 0x18); ng_poke(m, sp + 3, 0x06);
             int borrow;
             O(0x1210); d1 = w[a0];          /* move.b (a0),d1 */
             O(0x9402);                      /* sub.b d2,d2 */
@@ -1773,9 +1851,10 @@ static int service(NgMachine *m, const Hook *hk)
         }
         O(0x5288); a0++;                    /* addq.l #1,a0 */
     credit_block:
+        O(0x1210); d1 = w[a0];              /* move.b (a0),d1 */
+    credit_sbcd:
         {
             int borrow;
-            O(0x1210); d1 = w[a0];          /* move.b (a0),d1 */
             O(0x9402);                      /* sub.b d2,d2 */
             O(0x8101);                      /* sbcd.b d1,d0 */
             {

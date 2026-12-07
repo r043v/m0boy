@@ -1014,3 +1014,48 @@ bios-check euro (reset)                      -> 7 frames bit-identical
 
 La parité snapshot couvre donc les trames 569 à 2568 de mslug sans aucune
 dérive d'horloge ni octet divergent.
+
+## Journal du 2026-12-07 (suite) — parité profil Top Hunter 2000 trames
+
+La parité depuis un état de jeu est maintenant démontrée sur **Top Hunter**
+(CRC cartouche `0x336859a4`), pas seulement sur Metal Slug :
+
+```
+--bios-hle=euro --bios-key euro --check-profile /tmp/t0prof-569.bin --bios-check 2000
+  -> 2000 frames bit-identical
+```
+
+Trois causes distinctes ont été corrigées, toutes prouvées par la sonde
+`--bios-check` :
+
+- **Callback de démo `$134` décodé dans la cartouche.** Le HLE supposait le
+  stub de Metal Slug (`jmp $22BE` / `move.b #1,$10007A`). Top Hunter expose
+  au vecteur `$000134` un autre stub (`jmp $0E0E` /
+  `addq.w #1,$100076`). Le HLE lit désormais le vecteur et la cible longs
+  dans la ROM de la cartouche et applique l'effet réel (les deux formes
+  rencontrées sont décodées ; toute autre forme est signalée par
+  `TRACE_UNPORTED`), au lieu d'écrire un octet d'un autre jeu.
+- **CREDIT_CHECK (`$C00450`)** : deux écarts de la même routine.
+  - `jsr $C11808` laisse `$C11806` sous la pile (`a7-4`) ; le port C
+    facturait l'appel sans écrire ce résidu. Il est maintenant posé.
+  - les deux entrées de `$C11808`/`$C1180A` ont été séparées : la branche
+    `beq $C11816` (rayon nul) arrive en `$C1180A` et ne doit pas refaire le
+    `move.b (a0),d1` déjà exécuté. Le port le facturait deux fois (+8
+    cycles). Les deux appels de la trame 2537 tombent maintenant sur les
+    cycles réels (284 et 244).
+- **Table d'arctangente `$C02000`** : le jeu lit la table 64×64 du BIOS
+  (`round(64·atan2(ligne,colonne)/(π/2))`, `(0,0)=$40`) pour viser. Le BIOS
+  synthétique du HLE la laissait à zéro, donc `$103D36` valait `0` au lieu
+  de `$11` à la trame 1968. Elle est générée à l'exécution par CORDIC
+  entière (24 itérations) : elle reproduit **les 4096 octets** des copies
+  `sp-s2`, `sp-e`, `sp1-u2`, `sp-45` et `sp-j2`, sans embarquer d'image SNK.
+
+Fenêtre depuis le reset : les trames 0–1 sont bit-identiques, puis la
+trame 2 mesure la frontière déclarée (le vrai BIOS entre dans sa boucle
+menu `$C17F2A`, le HLE lance la cartouche à `$122`). Cette frontière tombe
+plus tôt que sur Metal Slug (7 trames) parce que le chemin BIOS dépend des
+callbacks de la cartouche ; ce n'est pas une divergence de service. La
+mesure de parité utile est le profil post-menu, désormais 2000/2000.
+
+Régression Metal Slug : reset 7/7 et profil 2000/2000 toujours
+bit-identiques.
