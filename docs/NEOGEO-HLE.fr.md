@@ -920,3 +920,32 @@ vraie routine jeu (~600 cycles) qui lit/écrit `$10FDB4`, `$10FDB6/7`,
 contrat (`$10FDAF`, etc.), d'où `$106EE1` et les résidus `$10F2A4+`.
 Prochain pas : exécuter ce callback sur le CPU (comme `$134`) avec un
 hook de reprise en `$C11752`, puis porter le reste de `$C1177A`/`$C11836`.
+
+### Plan d'implémentation du callback `$128` (trame 1808)
+
+Désassemblage confirmé de la chaîne à porter :
+
+- `$C1173E: jsr $C1177A` — sélection crédit : `tst $10FD82`, `andi.w #3,d0`,
+  `btst #1`, `cmpi #1,$10FDAF`, `move.b $300001 / andi #$40`, tables
+  `$C117C2` et `$C117C6`, puis `move.b d0,$10FDB4` (`$C117BC`) et `rts`.
+- retour `$C11742`: `tst.b $10FDB4` ; si nul → `rts $C11778`. Sinon
+  `$C1174A movem.l a5,-(a7)` ; `$C1174E jsr $128.w` (callback cartouche
+  `$84A -> $24E76`, ~600 cycles, écrit `$10FDB4/$10FDB6-7/$10FDAF`) ;
+  retour `$C11752`: `movem.l (a7)+,a5`, `move.b $10FDB4,d0`,
+  `andi.b #$F`, `$C11760..$C1176E` (be1=1, ada=0, be0=0, a81=3),
+  `$C11774 jsr $C11836` → `$C12912`, puis `rts $C11778`.
+- `$C12912` est portable en C : `move.b d0,$3A001D`, `lea $D08000,a4`,
+  `lea $10FDBA,a1`, `move.b $10FDB4,d0`, deux appels à `$C12934`
+  (`ror.b #1,d0` ; si bit sorti : `sbcd` de `$D00034` puis `addq.l #1` des
+  compteurs pointés par `$D0010A/$D0010E/$D001A4/$D00112+$240/$D00116+$C0/
+  $D001A8[$D0005A]`), puis `jsr $C121C6` ; `$C129C6` = `addq.l #1,4(a2);
+  tst.b d2; beq; addq.l #1,8(a2)`.
+- Handoff CPU pour un `SYSTEM_IO` direct : à `$C1174E`, `a7 = A-8` où
+  `A` est le `a7` d'entrée du service (`[A]=retour jeu`), avec
+  `[A-8]=a5 ($10F300)` et `[A-12]=$C11752` ; mettre `a7=A-12`, `PC=$128`.
+  Hook de reprise en `$C11752` : `movem` pop a5, `$C11756..$C11778`,
+  `$C11836→$C12912`, puis `$C1183C` et `$C116B2..$C116C4`.
+
+L'essai partiel (sélection `$C1177A` + apply, callback seulement facturé)
+laisse la trame 1808 à -12 cycles : les **effets** du callback manquent.
+Le prochain commit doit porter le handoff ci-dessus.
