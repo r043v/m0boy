@@ -11,18 +11,29 @@ voie de livraison (aucune image BIOS SNK expédiée).
 
 ## 1. Résumé exécutif
 
-- **P0 est fait et prouvé** : `H_RETURN` (`$C00444`) n'est plus un `rts`
-  générique. Il saute à `$C112D2`, et `$C112D2` + le handshake VBlank
-  `$C1870C` sont maintenant du **code 68000 invité** placé aux adresses BIOS
-  réelles de l'image synthétique. Le hand-off s'exécute donc sur le CPU, traverse
-  la frontière de trame comme le vrai BIOS et reste cycle-exact.
-- Résultat mesuré (2026-12-07) : Metal Slug / variante `euro` /
-  `--bios-check 400` : **400 trames bit-identiques** (contre 5 avant). Le même
-  chemin passe aussi à 80 trames sur `euro-s1`, mais `euro-s1` diverge ensuite
-  (trame 5 d'un run direct) : voir §3.7.
+- **P0 est fait** : `H_RETURN` (`$C00444`) n'est plus un `rts` générique. Il
+  saute à `$C112D2`, et `$C112D2` + le handshake VBlank `$C1870C` sont
+  maintenant du **code 68000 invité** placé aux adresses BIOS réelles de l'image
+  synthétique. Le hand-off s'exécute donc sur le CPU, traverse la frontière de
+  trame comme le vrai BIOS et ne part plus à `0`.
+- **Correction de mesure importante (2026-12-07)** : le comparateur
+  `snapshot_diff` de l'hôte traitait un écart négatif (`real < hle`) comme
+  « égal ». Toutes les mesures « bit-identique » d'avant ce correctif étaient
+  donc fausses dès que le premier octet divergent baissait. Après correctif, au
+  point de hand-off (trame 285/286), la **WRAM, la SRAM et la palette sont
+  identiques**, mais l'état n'est pas encore bit-identique : les registres CPU
+  de travail, `board.cycle` et les registres YM diffèrent encore. Le hand-off
+  invité doit donc être complété (dispatch réel, cycles exacts) pour retrouver
+  la parité complète.
+- Deux vrais bugs de transcription du HLE ont été trouvés et corrigés grâce à
+  ce correctif : le second enregistrement du lecteur de porte utilisait `0xFF`
+  au lieu de `~P2` (`wram+00FD9C..9F`), et les compteurs son-latch/l horloge
+  BIOS utilisaient `$D00014/$D0007D` au lieu des vraies adresses
+  `$D00038/$D0005D` calculées depuis `a4=$D08000` (ce qui écrasait la chaîne
+  « BACKUP RAM OK ! » en SRAM). WRAM/SRAM concordent maintenant à la trame 0.
 - La cause n'est pas « l'état gelé est périmé » : les blobs commités sont
   **identiques** à un freeze frais (vérifié pour euro et euro-s1 sur Metal
-  Slug). Le problème était le hand-off, pas les blobs.
+  Slug). Le problème était le hand-off et deux transcriptions, pas les blobs.
 - L'état gelé est capturé **à la fin de la trame** qui contient la première
   exécution cartouche, pas à l'instruction de hand-off. C'est acceptable pour
   Metal Slug et Top Hunter (le hand-off a lieu dans la même trame), mais c'est
@@ -274,13 +285,13 @@ Cette étape ne modélise pas encore le dispatch de lancement réel
 directement à `$122`. Pour mslug c'est suffisant et bit-identique sur 400
 trames ; c'est à compléter pour les variantes/cartouches qui en dépendent.
 
-Mesures après P0 :
+Mesures après P0 (comparateur corrigé) :
 
-| cartouche / variante | avant | après |
+| cartouche / variante | avant | après P0 + transcriptions |
 |---|---|---|
-| Metal Slug `euro` | 5 trames, puis PC `0x4` | **400 trames bit-identiques** |
-| Metal Slug `euro-s1` | 5 trames, puis PC `0x4` | 80 trames OK, divergence ensuite (§3.7) |
-| Top Hunter `euro` | diverged at frame 0 | divergence trame 0 persiste (autre cause) |
+| Metal Slug `euro` | 5 trames (mesure faussée) | WRAM/SRAM/palette identiques à la trame 0 ; CPU/cycles/YM diffèrent |
+| Metal Slug `euro-s1` | 5 trames (mesure faussée) | idem euro (même cause) |
+| Top Hunter `euro` | diverged at frame 0 | à re-mesurer avec le comparateur corrigé |
 
 ### 3.4 Divergence de pile : ce n'est pas « le HLE écrit moins »
 
@@ -334,19 +345,33 @@ il faut rendre ce plafond configurable ou le lever pour Neo Geo.
 
 ### 3.7 Nouveaux points après le hand-off invité
 
-- **`--bios-check 400` euro/mslug passe.** C'est la première preuve que le HLE
-  rejoue le boot jusqu'à 4 secondes de jeu sans dérive d'état, cycles compris.
-- **`euro-s1` diverge encore.** Un `--bios-check 80` sur mslug/euro-s1 diverge
-  à la trame 5. Les premiers octets divergents sont `wram+00f2fb`, `+00fd9b..9f`,
-  `+00feef..fef3`, `sram+000014`. Les valeurs `0xfd9b-9f` ressemblent aux
-  miroirs d'entrée / compteurs de crédits, `0xfeef-fef3` à l'état RTC/calendrier
-  et `sram+0x14` à l'état de sauvegarde. Piste : le BIOS `sp-s2` fait, avant le
-  hand-off, une initialisation calendrier/carte/crédits que la variante `euro`
-  ne fait pas ; le HLE ne la modélise pas encore.
-- **Top Hunter diverge toujours à la trame 0.** Ce n'est donc pas (seulement)
-  `H_RETURN` : l'état gelé Top Hunter contient déjà une divergence de WRAM que
-  Metal Slug n'a pas. À investiguer séparément (§3.1 : le freeze Top Hunter a
-  un `SR` différent, `2704` contre `2004`).
+- **Le comparateur de l'hôte était faux** : `snapshot_diff` renvoyait
+  `(long)real - (long)hle`, et l'appelant testait `d >= 0`. Dès que le premier
+  octet divergent avait `real < hle`, le résultat négatif était pris pour
+  « aucun écart ». Conséquence : les succès « 5 trames » et « 400 trames »
+  étaient des faux positifs. Corrigé : la fonction renvoie 1/0 et l'octet est
+  rapporté indépendamment de son signe.
+- **Deux vrais bugs HLE, trouvés par ce comparateur** :
+  1. Le second enregistrement du lecteur de porte (`$10FD9A`) passait `0xFF`
+     comme valeur courante au lieu de `~P2` (`$340000`). La vraie routine
+     `$C18656` utilise `d4` après `swap`, c.-à-d. le port P2. Corrigé :
+     `door_record_update(w + 0xFD9A, ~p2b)`. Avant, `$10FD9C..9F` et leur copie
+     `$10FEF0..FEF3` restaient à `FF/10` au lieu de `00/07`.
+  2. Les blocs « sound latch » et « horloge 60 trames » de `$C12xxx` sont
+     adressés via `a4 = $D08000` avec des déplacements négatifs. Le HLE avait
+     translaté `-$7FC8(a4)` en `$D00014` (au lieu de `$D00038`), `-$7FD4(a4)`
+     en `$D00014` (au lieu de `$D0002C`), `-$7FA3(a4)` en `$D0007D` (au lieu de
+     `$D0005D`), etc. Cela écrasait la chaîne SRAM « BACKUP RAM OK ! ».
+     Corrigé : `$D00038/$D00039/$D0002C..2D` et `$D0005D/$D0005C/$D0005B/$D0005A`.
+- Après ces corrections, à la trame de hand-off : **WRAM, SRAM, ZRAM, palette
+  et VRAM sont identiques**. Les octets restants qui diffèrent sont
+  `board.cycle` (dérive de quelques cycles), les registres CPU de travail
+  (`main.d[]`) et les registres YM. Ce sont les traces du dispatch BIOS réel
+  (`$C18462`, `$C13A3C`, `$C1839A`, tables `$C1137A`/`$C11168`) que le
+  raccourci `jmp $122` ne rejoue pas. Pour une parité snapshot complète, il faut
+  rejouer ce dispatch (cycles et registres compris).
+- **Top Hunter** doit être re-mesuré avec le comparateur corrigé : l'ancien
+  « diverged at frame 0 » peut être un vrai écart ou un faux négatif.
 
 ## 4. Causes racines
 
@@ -410,16 +435,16 @@ arme les services HLE. Aucun état gelé, exact par construction.
 
 ## 6. Plan de travail
 
-### P0 — Hand-off `$C112D2` (FAIT le 2026-12-07)
+### P0 — Hand-off `$C112D2` (fait, à compléter)
 
 - `H_RETURN` saute à `$C112D2` au lieu de popper la pile.
 - `$C112D2` et `$C1870C` sont du code 68000 invité aux adresses réelles :
   flags contrat, watchdog, SR, attente VBlank, reset pile/registres, clear
   palette, `jmp $122`.
-- Prouvé : mslug/euro `--bios-check 400` bit-identique.
+- État mémoire (WRAM/SRAM/ZRAM/palette/VRAM) identique au hand-off.
 - Reste de P0 : modéliser le dispatch réel (`$C18462`, `$C13A3C`, `$C1839A`,
-  tables `$C1137A`/`$C11168`) pour les cartouches/variantes qui en dépendent
-  (euro-s1, tophuntr).
+  tables `$C1137A`/`$C11168`) pour les cycles et registres CPU/YM exacts, puis
+  viser la parité snapshot complète.
 
 ### P1 — Freeze exact (si on garde le banc)
 
@@ -570,7 +595,11 @@ DEEPEEL_DSY_FROM=1 ./build/deepeel neogeo explore \
   `NG_HLE_OPS` (derrière variables d'environnement) pour rendre ces mesures
   reproductibles.
 - **P0 livré** : `$C112D2` + `$C1870C` réimplémentés en 68000 invité aux
-  adresses BIOS réelles ; `H_RETURN` y saute. Metal Slug / `euro`
-  `--bios-check 400` = **400 trames bit-identiques**.
-- Relevé les deux divergences restantes : `euro-s1` trame 5, Top Hunter
-  trame 0 (cause distincte du hand-off).
+  adresses BIOS réelles ; `H_RETURN` y saute.
+- **Comparateur corrigé** : l'ancien `d >= 0` masquait tout écart négatif ; les
+  « 400 trames bit-identiques » étaient un faux positif. Corrigé et re-mesuré.
+- **Deux bugs HLE corrigés** : `~P2` pour le second enregistrement de porte et
+  les adresses SRAM réelles `$D00038/$D0005D` (au lieu de `$D00014/$D0007D`).
+  WRAM/SRAM/palette/VRAM concordent désormais à la trame de hand-off.
+- Reste : dispatch BIOS exact (registres CPU, cycles, YM) pour la parité
+  snapshot ; re-mesurer Top Hunter avec le comparateur corrigé.

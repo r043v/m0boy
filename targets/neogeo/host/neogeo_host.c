@@ -74,17 +74,16 @@ static void wram_probe(void *user, const NgEvent *e)
 }
 
 /* the first differing byte of two snapshots, described */
-static long snapshot_diff(const NgSnapshot *a, const NgSnapshot *b, uint32_t *at)
+static int snapshot_diff(const NgSnapshot *a, const NgSnapshot *b, uint32_t *at)
 {
     const uint8_t *x = (const uint8_t *)a, *y = (const uint8_t *)b;
     size_t size = offsetof(NgSnapshot, sound) + sizeof a->sound;
-    /* the cycle fields ride the real BIOS timeline; only the booted-out state matters */
     for (size_t i = 0; i < size; ++i)
         if (x[i] != y[i]) {
             *at = (uint32_t)i;
-            return (long)x[i] - y[i];
+            return 1;
         }
-    return -1;
+    return 0;
 }
 
 static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
@@ -137,9 +136,16 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
         NgSnapshot a, b;
         ng_save(real, &a);
         ng_save(hle, &b);
-        uint32_t at;
-        long d = snapshot_diff(&a, &b, &at);
-        if (d >= 0) {
+        uint32_t at = 0;
+        int d = snapshot_diff(&a, &b, &at);
+        if (getenv("NG_PROBE_STATE")) {
+            fprintf(stderr, "frame %u:", f);
+            for (unsigned i = 0xFD94; i < 0xFDB0; ++i) fprintf(stderr, " %02x/%02x", a.board.wram[i], b.board.wram[i]);
+            fprintf(stderr, " | fee8:");
+            for (unsigned i = 0xFEE8; i < 0xFEF8; ++i) fprintf(stderr, " %02x/%02x", a.board.wram[i], b.board.wram[i]);
+            fprintf(stderr, " | sram14: %02x/%02x d=%d at=%u\n", a.board.sram[0x14], b.board.sram[0x14], d, at);
+        }
+        if (d) {
             unsigned shown = 0;
             fprintf(stderr, "neogeo_host: bios-check diverged at frame %u\n", f);
             for (uint32_t i = 0; i < sizeof a && shown < 8; ++i)

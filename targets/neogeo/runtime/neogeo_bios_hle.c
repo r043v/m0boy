@@ -443,23 +443,24 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
             }
         }
     }
-    /* sound-latch countdown block */
+    /* sound-latch countdown block (a4 = $D08000: -$7FC8(a4) = $D00038,
+     * -$7FD4(a4) = $D0002C) */
     O(0x4A2D);                          /* tst.b $10FEBC */
     if (w[0xFEBC]) { BR(10); }
     else {
         BR(8);
-        unsigned timer = k[0x14];
-        O(0x102C);                      /* move.b $D00014,d0 */
+        unsigned timer = k[0x38];
+        O(0x102C);                      /* move.b $D00038,d0 */
         if (timer) {
             BR(12);   /* beq.w not taken */
             O(0x41F9);                  /* lea $380061,a0 */
             O(0x7200);                  /* moveq #0,d1 */
-            O(0x122C);                  /* move.b $D00015,d1 */
-            unsigned idx = k[0x15];
+            O(0x122C);                  /* move.b $D00039,d1 */
+            unsigned idx = k[0x39];
             O(0xD241);                  /* add.w d1,d1 */
             O(0x5300);                  /* subq.b #1,d0 */
             timer = (uint8_t)(timer - 1);
-            O(0x1940); k[0x14] = (uint8_t)timer;
+            O(0x1940); k[0x38] = (uint8_t)timer;
             O(0x0200);                  /* andi.b #$10,d0 */
             if (timer & 0x10) { BR(8); O(0x41F9); }   /* beq + lea $3800E1 */
             else BR(10);
@@ -470,16 +471,16 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         } else {
             BR(10);   /* beq.w taken */
             O(0x7E00);                  /* moveq #0,d7 */
-            O(0x4DEC);                  /* lea $D00014,a6 */
+            O(0x4DEC);                  /* lea $D0002C,a6 */
             unsigned d7 = 0;
             for (;;) {
                 O(0x4A36);              /* tst.b 0(a6,d7.w) */
-                if (k[0x14 + d7]) {
+                if (k[0x2C + d7]) {
                     BR(8);   /* beq.s not taken */
                     O(0x5336);          /* subq.b #1,0(a6,d7.w) */
-                    k[0x14 + d7]--;
-                    O(0x1947); k[0x15] = (uint8_t)d7;   /* move.b d7,$D00015 */
-                    O(0x197C); k[0x14] = 0x1F;          /* move.b #$1F,$D00014 */
+                    k[0x2C + d7]--;
+                    O(0x1947); k[0x39] = (uint8_t)d7;   /* move.b d7,$D00039 */
+                    O(0x197C); k[0x38] = 0x1F;          /* move.b #$1F,$D00038 */
                     O(0x6008);          /* bra.s */
                     break;
                 }
@@ -492,33 +493,33 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
             }
         }
     }
-    /* $C12860: the 60-frame clock chain */
+    /* $C12860: the 60-frame clock chain (a4 = $D08000, -$7FA3(a4) = $D0005D) */
     O(0x4EBA);                          /* jsr $12860 */
     {
-        unsigned tick = (uint8_t)(k[0x7D] - 1);
-        O(0x532C); k[0x7D] = (uint8_t)tick;   /* subq.b #1,$D0007D */
+        unsigned tick = (uint8_t)(k[0x5D] - 1);
+        O(0x532C); k[0x5D] = (uint8_t)tick;   /* subq.b #1,$D0005D */
         if (tick) { BR(10); }   /* bne.w taken */
         else {
             BR(12);
-            O(0x197C); k[0x7D] = 0x3C;  /* move.b #$3C,$D0007D */
-            O(0x522C); k[0x7C]++;       /* addq.b #1,$D0007C */
-            O(0x0C2C);                  /* cmpi.b #$3C,$D0007C */
-            if (k[0x7C] < 0x3C) { BR(10); }
+            O(0x197C); k[0x5D] = 0x3C;  /* move.b #$3C,$D0005D */
+            O(0x522C); k[0x5C]++;       /* addq.b #1,$D0005C */
+            O(0x0C2C);                  /* cmpi.b #$3C,$D0005C */
+            if (k[0x5C] < 0x3C) { BR(10); }
             else {
                 BR(12);   /* bcs.w not taken */
-                O(0x422C); k[0x7C] = 0; /* clr.b */
-                O(0x522C); k[0x7B]++;   /* addq.b #1,$D0007B */
-                O(0x0C2C);              /* cmpi.b #$3C,$D0007B */
-                if (k[0x7B] < 0x3C) { BR(10); }
+                O(0x422C); k[0x5C] = 0; /* clr.b */
+                O(0x522C); k[0x5B]++;   /* addq.b #1,$D0005B */
+                O(0x0C2C);              /* cmpi.b #$3C,$D0005B */
+                if (k[0x5B] < 0x3C) { BR(10); }
                 else {
                     BR(12);
-                    O(0x422C); k[0x7B] = 0;
-                    O(0x582C); k[0x7A] = (uint8_t)(k[0x7A] + 4);   /* addq.b #4,$D0007A */
-                    O(0x0C2C);          /* cmpi.b #$60,$D0007A */
-                    if (k[0x7A] < 0x60) { BR(10); }
+                    O(0x422C); k[0x5B] = 0;
+                    O(0x582C); k[0x5A] = (uint8_t)(k[0x5A] + 4);   /* addq.b #4,$D0005A */
+                    O(0x0C2C);          /* cmpi.b #$60,$D0005A */
+                    if (k[0x5A] < 0x60) { BR(10); }
                     else {
                         BR(12);
-                        O(0x422C); k[0x7A] = 0;
+                        O(0x422C); k[0x5A] = 0;
                     }
                 }
             }
@@ -636,7 +637,7 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
     O(0x1439);                          /* move.b $380000,d2 */
     unsigned b2 = (uint8_t)(ng_peek16(m, 0x380000) >> 8);
     O(0x1839);                          /* move.b $340000,d4 */
-    (void)ng_peek16(m, 0x340000);
+    unsigned p2b = (uint8_t)(ng_peek16(m, 0x340000) >> 8);
     O(0x4844);                          /* swap d4 */
     O(0x1839);                          /* move.b $300000,d4 */
     unsigned p1b = (uint8_t)(ng_peek16(m, 0x300000) >> 8);
@@ -703,9 +704,9 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
             TRACE_UNPORTED("door slot type 3 path\n"); }
         else {
             BR(8);
-            O(0x1004);                  /* move.b d4,d0 (swapped d4 low byte = 0) */
+            O(0x1004);                  /* move.b d4,d0 (swapped d4 low byte = P2) */
             O(0x4EBA);                  /* jsr $1866C */
-            door_record_update(w + 0xFD9A, 0xff, &cycles, &instructions);
+            door_record_update(w + 0xFD9A, (uint8_t)~p2b, &cycles, &instructions);
             O(0x41E8);
             O(0x4A10);
             if (!w[0xFDA6]) {
