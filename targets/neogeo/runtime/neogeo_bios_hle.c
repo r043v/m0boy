@@ -46,6 +46,7 @@ struct NgBiosHle {
     const NgBiosVariant *v;
     NgRom synthetic;          /* the BIOS window the CPU sees ($C00000-$C7FFFF) */
     int armed;
+    int attract_jsr;          /* SYSTEM_IO tail executed jsr $C1183C */
 };
 
 static struct NgBiosHle *hle_of(const NgMachine *m)
@@ -678,9 +679,9 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
             if (request == 1) { BR(10); }
             else {
                 BR(8);
-                O(0x0C2D);              /* cmpi.b #1,$10FDAA */
-                if (w[0xFDAA] == 1) { BR(10); }
-                else { BR(8); goto input_12a34; }
+                O(0x0C2D);              /* cmpi.b #1,$10FDAF */
+                if (w[0xFDAF] == 1) { BR(8); }   /* bne.s $C12A34 not taken */
+                else { BR(10); goto input_12a34; }
             }
             O(0x1039);                  /* move.b $380000,d0 */
             unsigned sys = ng_peek16(m, 0x380000) & 0xff;
@@ -859,8 +860,11 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
                         if (!w[0xFE8D]) {
                             BR(10);
                             O(0x4EB8);          /* jsr $134.w: registered callback */
-                            TRACE_UNPORTED("demo-timeout callback $134 (cost only)\n");
-                            cycles += 48; instructions += 4;
+                            /* the callback is the cart's demo-timeout stub:
+                             * jmp $22BE / move.b #1,$10007A / rts */
+                            O(0x4EF9); hle_poke(m, 0x10007A, 1);
+                            O(0x13FC);
+                            O(0x4E75);
                             O(0x49F9);          /* lea $D08000,a4 */
                             O(0x4BF9);          /* lea $10F300,a5 */
                         } else {
@@ -1314,6 +1318,7 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
         sysio_after_attract:
             /* $C1183C: second credit/attract check */
             O(0x4EBA);                  /* jsr $1183C */
+            hle_of(m)->attract_jsr = 1;
             O(0x4A2D);                  /* tst.b $10FEBB */
             if (w[0xFEBB]) { BR(10); }
             else { BR(8); O(0x13FC); hle_poke(m, 0x380031, 0xff); }
@@ -1495,8 +1500,95 @@ static int service(NgMachine *m, const Hook *hk)
                 ng_poke(m, addr + 2, (uint8_t)(v >> 8));
                 ng_poke(m, addr + 3, (uint8_t)v);
             }
+            /* the attract branch's last jsr ($C1183C at $C116AE) leaves
+             * $C116B2 at the same slot, after the door's residue */
+            if (hle_of(m)->attract_jsr) {
+                uint32_t addr = (a[7] - 4) & 0xffffff, v = 0xc116b2;
+                ng_poke(m, addr, (uint8_t)(v >> 24));
+                ng_poke(m, addr + 1, (uint8_t)(v >> 16));
+                ng_poke(m, addr + 2, (uint8_t)(v >> 8));
+                ng_poke(m, addr + 3, (uint8_t)v);
+            }
         }
         /* $C1167A ends with its own rts, already charged by bios_system_io */
+        ng_bios_hle_work(m, cycles, instructions);
+        break;
+    }
+    case H_CREDIT_CHECK: {
+        /* $C00450 -> $C117CE: coin/credit check against the BCD counters */
+        unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;
+        uint8_t *w = s->wram, *k = s->sram;
+        unsigned d0;
+        O(0x4BF9);                          /* lea $10F300,a5 */
+        O(0x4A2D);                          /* tst.b $10FD82 */
+        if (!w[0xFD82]) { BR(10); O(0x4E75); break; }
+        BR(12);
+        O(0x426D); w[0xFDB2] = w[0xFDB3] = 0;   /* clr.w $10FDB2 */
+        O(0x1039); d0 = ng_peek16(m, 0x300001) & 0xff;
+        O(0x0200);                          /* andi.b #$40,d0 */
+        if (!(d0 & 0x40)) { BR(10); O(0x4E75); break; }
+        BR(8);
+        O(0x1039); d0 = k[0x34];            /* move.b $D00034,d0 */
+        O(0x41ED);                          /* lea $10FDB0,a0 */
+        unsigned a0 = 0xFDB0, d1 = 0;
+        O(0x0C2D);                          /* cmpi.b #1,$10FDAF */
+        if (w[0xFDAF] == 1) {
+            BR(8);                          /* bne.s $C11802 not taken */
+            O(0x4A10);                      /* tst.b (a0) */
+            if (!w[a0]) {
+                BR(10);                     /* beq.s $C11816 */
+                O(0x5288); a0++;            /* addq.l #1,a0 */
+                O(0x9201); d1 = 0;          /* sub.b d1,d1 */
+                O(0x1210); d1 = w[a0];      /* move.b (a0),d1 */
+                O(0xC301); d1 = bcd_add(d1, d1) & 0xff;   /* abcd.b d1,d1 */
+                O(0x60EA);                  /* bra.s $C1180A */
+                goto credit_block;
+            }
+            BR(8);
+        } else BR(10);                      /* bne.s $C11802 taken */
+        O(0x4EBA);                          /* jsr $C11808 */
+        {
+            int borrow;
+            O(0x1210); d1 = w[a0];          /* move.b (a0),d1 */
+            O(0x9402);                      /* sub.b d2,d2 */
+            O(0x8101);                      /* sbcd.b d1,d0 */
+            {
+                unsigned lo = d0 & 0xf, hi = (d0 >> 4) & 0xf, sl = d1 & 0xf, sh = (d1 >> 4) & 0xf;
+                int l = (int)lo - (int)sl; borrow = 0;
+                if (l < 0) { l += 10; borrow = 1; }
+                int h = (int)hi - (int)sh - borrow;
+                if (h < 0) { h += 10; borrow = 1; }
+                d0 = (unsigned)((h << 4) | l);
+            }
+            if (borrow) {
+                BR(8);                      /* bcc.s not taken */
+                O(0x7000); d0 = 0;
+                O(0x1080); w[a0] = 0;
+            } else BR(10);                  /* bcc.s $C11814 taken */
+            O(0x4E75);                      /* rts of the jsr */
+        }
+        O(0x5288); a0++;                    /* addq.l #1,a0 */
+    credit_block:
+        {
+            int borrow;
+            O(0x1210); d1 = w[a0];          /* move.b (a0),d1 */
+            O(0x9402);                      /* sub.b d2,d2 */
+            O(0x8101);                      /* sbcd.b d1,d0 */
+            {
+                unsigned lo = d0 & 0xf, hi = (d0 >> 4) & 0xf, sl = d1 & 0xf, sh = (d1 >> 4) & 0xf;
+                int l = (int)lo - (int)sl; borrow = 0;
+                if (l < 0) { l += 10; borrow = 1; }
+                int h = (int)hi - (int)sh - borrow;
+                if (h < 0) { h += 10; borrow = 1; }
+                d0 = (unsigned)((h << 4) | l);
+            }
+            if (borrow) {
+                BR(8);                      /* bcc.s not taken */
+                O(0x7000); d0 = 0;
+                O(0x1080); w[a0] = 0;
+            } else BR(10);                  /* bcc.s $C11814 taken */
+            O(0x4E75);                      /* rts */
+        }
         ng_bios_hle_work(m, cycles, instructions);
         break;
     }

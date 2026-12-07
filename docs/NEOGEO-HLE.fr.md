@@ -871,3 +871,27 @@ pas les **registres de travail** que le BIOS a posés avant l'appel
 etc.). Le callback lit ces registres. Prochain pas : ajouter un setter de
 registres et modéliser l'état final de `bios_input_read`/`bios_coin_door`
 avant de transférer le contrôle ; la pile seule ne suffit pas.
+
+## Journal du 2026-12-07 (suite) — 842 trames depuis le profil
+
+- **Callback `$134`** : le vecteur mène au stub cartouche `jmp $22BE` /
+  `move.b #1,$10007A` / `rts`. Exécuté en ligne (2 instructions + jmp,
+  coût exact) : `$7A` cesse de diverger. Le setter de registres complet
+  n'était pas nécessaire pour ce callback.
+- **`$C00450` (CREDIT_CHECK)** porté depuis `$C117CE` : `clr.w $10FDB2`,
+  test du DIP `$300001 & $40`, `sbcd`/`abcd` des compteurs BCD, double
+  passage `jsr $C11808` + fall-through. Les doubles `bcc` (coût O + BR)
+  sont corrigés.
+- **`bios_input_read`** : le port de `$C12A18` comparait `$10FDAA` au lieu
+  de `$10FDAF`, et le `bne.s $C12A34` n'était pas facturé 8. Corrigé : le
+  chemin `$380000`/`andi #$30`/rts est maintenant exact.
+- **Résidu `SYSTEM_IO` attract** : le dernier `jsr $C1183C` de `$C116AE`
+  laisse `$C116B2` au slot `a7-4` (au lieu de `$C1168C` de la porte) ;
+  `bios_sysio_tail` signale le chemin, `H_SYSIO` écrit le bon résidu.
+- **Mesures** : reset `--bios-check 7` → 7 trames ; profil
+  `--check-profile 569 --bios-check 300` → **300 trames bit-identiques** ;
+  `--bios-check 2000` s'arrête à la **trame 842** (842 trames identiques,
+  dérive 0). Première différence : `sram+000021/22` (octets pièce/RTC
+  `$D00021/22`), pas la pile ni les registres → échantillonnage RTC à un
+  front. Prochaine cible : caler l'offset de `hle_peek16_at($320001)` sur
+  le cycle réel de l'instruction de lecture.
