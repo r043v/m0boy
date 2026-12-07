@@ -49,6 +49,17 @@ static void freeze_observe(void *user, const NgEvent *e)
     w->entry_pc = e->address;
 }
 
+/* divergence forensics: which machine writes the contested WRAM bytes, when */
+typedef struct { FILE *f; char tag; } ProbeCtx;
+
+static void wram_probe(void *user, const NgEvent *e)
+{
+    ProbeCtx *p = user;
+    if (e->kind != NG_WRITE || e->address < 0x10F200 || e->address >= 0x10F400) return;
+    fprintf(p->f, "%c frame? cycle %llu %06x <- %0*x (%u b)\n", p->tag,
+            (unsigned long long)e->cycle, e->address, e->size * 2, e->value, e->size);
+}
+
 /* the first differing byte of two snapshots, described */
 static long snapshot_diff(const NgSnapshot *a, const NgSnapshot *b, uint32_t *at)
 {
@@ -85,6 +96,14 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
         ok = watch.armed;
         if (!ok) fprintf(stderr, "neogeo_host: the BIOS never reached the game\n");
     }
+    /* NG_PROBE_WRAM: log every WRAM write in 0x10F200-0x10F400 from both
+     * machines over the compared frames (divergence forensics, not a feature) */
+    FILE *probe = getenv("NG_PROBE_WRAM") ? fopen(getenv("NG_PROBE_WRAM"), "w") : NULL;
+    ProbeCtx pr = {probe, 'R'}, ph = {probe, 'H'};
+    if (probe) {
+        ng_observe(real, wram_probe, &pr);
+        ng_observe(hle, wram_probe, &ph);
+    }
     for (unsigned f = 0; ok && f < frames; ++f) {
         if (!ng_frame(real) || !ng_frame(hle)) { fprintf(stderr, "frame %u: a machine halted\n", f); ok = 0; break; }
         NgSnapshot a, b;
@@ -112,6 +131,7 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
         }
     }
     if (ok) fprintf(stderr, "neogeo_host: bios-check %s: %u frames bit-identical\n", v->name, frames);
+    if (probe) { ng_observe(real, NULL, NULL); ng_observe(hle, NULL, NULL); fclose(probe); }
     ng_destroy(real);
     ng_destroy(hle);
     return ok;
@@ -256,7 +276,7 @@ int main(int argc, char **argv)
             check_frames = (unsigned)n;
         }
         else if (!strncmp(argv[i], "--bios-hle", 10) && (!argv[i][10] || argv[i][10] == '=')) {
-            hle_variant = argv[i][10] == '=' ? argv[i] + 11 : NULL;
+            hle_variant = argv[i][10] == '=' ? argv[i] + 11 : "";
         }
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) {
             char *end;
@@ -316,6 +336,12 @@ int main(int argc, char **argv)
             ng_roms_free(&rom);
             return 2;
         }
+        /* the timing the HLE gained over the real BIOS boot: a movie runner
+         * schedules movie frame F on machine frame F - boot_frames */
+        uint32_t boot_frames; uint64_t boot_cycle;
+        if (ng_bios_hle_offset(m, &boot_frames, &boot_cycle))
+            fprintf(stderr, "neogeo_host: hle boot offset: %u frames (cycle %llu) — schedule movie frame F on machine frame F-%u\n",
+                    boot_frames, (unsigned long long)boot_cycle, boot_frames);
     }
     if (boot_profile && ((bios_entry && strcmp(bios_entry, "sp1-u2")) ||
                          !ng_boot_profile(m, boot_profile, NULL))) {

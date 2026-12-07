@@ -926,3 +926,13 @@ int ng_bios_hle_boot(NgMachine *m)
     ng_bios_hle_invalidate_picture(m);
     return 1;
 }
+
+int ng_bios_hle_offset(const NgMachine *m, uint32_t *boot_frames, uint64_t *cycle)
+{
+    struct NgBiosHle *h = hle_of(m);
+    if (!h || !h->armed) return 0;
+    const NgState *s = ng_state(m);
+    if (boot_frames) *boot_frames = (uint32_t)s->frame;
+    if (cycle) *cycle = s->cycle;
+    return 1;
+}

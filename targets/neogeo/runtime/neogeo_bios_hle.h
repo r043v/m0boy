@@ -37,4 +37,13 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op);
  * next).  Returns 0 when the variant ships no frozen state. */
 int ng_bios_hle_boot(NgMachine *m);
 
+/* Timing the HLE gained over the real BIOS boot: after ng_bios_hle_boot the
+ * machine stands at the game's first instruction, but the reference timeline
+ * (BizHawk, the TAS movie) spent boot_frames whole frames (plus `cycle`
+ * main-clock cycles into the next one) getting there.  A runner replaying a
+ * movie must schedule movie frame F on machine frame F - boot_frames: this is
+ * the offset that keeps the TAS inputs, the watch pacing and the audio on the
+ * BIOS timeline.  Returns 0 when the HLE is not armed/booted. */
+int ng_bios_hle_offset(const NgMachine *m, uint32_t *boot_frames, uint64_t *cycle);
+
 #endif
