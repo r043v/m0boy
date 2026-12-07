@@ -70,7 +70,16 @@ typedef struct {
     uint8_t sound[offsetof(z80_t, user)];
 } NgSnapshot;
 
+typedef struct NgBiosHle NgBiosHle;
 typedef struct NgMachine NgMachine;
+/* internals shared with neogeo_bios_hle.c (the struct itself stays private) */
+void ng_bios_hle_set_rom(NgMachine *m, NgRom synthetic);
+void ng_bios_hle_return(NgMachine *m);          /* pop the game's return address into PC */
+void ng_bios_hle_spend(NgMachine *m, unsigned cycles);
+void ng_bios_hle_invalidate_picture(NgMachine *m);
+/* HLE BIOS state owned by neogeo_bios_hle.c (one per machine, NULL by default) */
+NgBiosHle *ng_bios_hle_state(NgMachine *m);
+void ng_set_bios_hle_state(NgMachine *m, NgBiosHle *h);
 
 NgMachine *ng_create(const NgRoms *rom);
 void ng_destroy(NgMachine *m);

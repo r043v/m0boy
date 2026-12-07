@@ -455,14 +455,18 @@ void md_full_step_interp(MdFull *m) {
     md_trace.fetched = 0;
     if (md_trace.step) md_trace.step(md_trace.user, m, pc, op);
     if (m->fault) return;   /* a budget cut: the instruction must not run (its effects would replay) */
+    const uint8_t handled = md_trace.handled;   /* HLE: the step hook already applied the effect */
+    md_trace.handled = 0;
+#else
+    const uint8_t handled = 0;
 #endif
 #ifdef MD_NATIVE_BUS_STEP
-    if (MD_NATIVE_BUS_STEP(m, pc, op)) {
+    if (!handled && MD_NATIVE_BUS_STEP(m, pc, op)) {
         ++m->native_hits;
         --m->fallback_hits;
-    } else
+    } else if (!handled)
 #endif
-        md_full_execute(m, op);
+        if (!handled) md_full_execute(m, op);
 #ifdef MD_TRACE
     if (md_trace.end) md_trace.end(md_trace.user, m, pc, m->pc);
 #endif

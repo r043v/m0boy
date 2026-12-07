@@ -15,6 +15,10 @@ typedef struct {
     void (*wr)(void *user, MdFull *m, uint32_t addr, unsigned size, uint32_t value);
     uint32_t fetched; /* extension bytes fetched by the current instruction */
     int quiet;   /* >0: instruction fetch in progress, do not report reads */
+    /* set by the step hook: the hook already performed the instruction's
+     * effect (a high-level emulation of a device entry point); the dispatcher
+     * must not execute the fetched opcode, only its end hook and the idle scan */
+    uint8_t handled;
 } MdTrace;
 /* deepeel runs several machines in parallel: it builds with -DMD_THREAD_LOCAL=__thread */
 #ifndef MD_THREAD_LOCAL

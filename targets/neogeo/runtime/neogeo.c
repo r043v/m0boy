@@ -1,6 +1,7 @@
 #include "neogeo.h"
 
 #include "neogeo_native.h"
+#include "neogeo_bios_hle.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@ struct NgMachine {
     NgPcm pcm;
     void *pcm_user;
     void *user;
+    NgBiosHle *bios_hle;
     uint32_t exec_offset;
     NgDomain exec_domain;
     uint8_t zfetch, move_video_write;
@@ -23,8 +25,6 @@ struct NgMachine {
     uint8_t dac[4][32];
     uint32_t picture[2][NG_WIDTH * NG_HEIGHT];
 };
-
-
 
 void ng_md_reset(MdFull *cpu);
 void ng_md_run(MdFull *cpu, uint32_t cycles);
@@ -432,6 +432,11 @@ static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
         m->exec_domain = NG_WRAM;
         m->exec_offset = pc & 0xffff;
     }
+    /* HLE BIOS: a BIOS entry point is served by neogeo_bios_hle.c instead of
+     * the (synthetic) ROM bytes the dispatcher just fetched. */
+    if (m->exec_domain == NG_BIOS && m->bios_hle &&
+        ng_bios_hle_step(m, pc & 0xffffff, opcode))
+        md_trace.handled = 1;
 }
 
 static void main_end(void *user, MdFull *cpu, uint32_t pc, uint32_t next)
@@ -651,8 +656,7 @@ static int ng_init(NgMachine *m, const NgRoms *rom)
     return 1;
 }
 
-NgMachine *ng_create(const NgRoms *rom)
-{
+NgMachine *ng_create(const NgRoms *rom){
     NgMachine *m = malloc(sizeof *m);
     if (m && !ng_init(m, rom)) {
         free(m);
@@ -674,6 +678,17 @@ void ng_observe(NgMachine *m, NgObserve observe, void *user)
     m->user = user;
 }
 NgState *ng_state(NgMachine *m) { return &m->state; }
+NgBiosHle *ng_bios_hle_state(NgMachine *m) { return m->bios_hle; }
+void ng_set_bios_hle_state(NgMachine *m, NgBiosHle *h) { m->bios_hle = h; }
+void ng_bios_hle_set_rom(NgMachine *m, NgRom synthetic) { m->rom.bios = synthetic; }
+void ng_bios_hle_return(NgMachine *m)
+{
+    const uint32_t pc = (uint32_t)md_rd32(&m->main, m->main.a[7]);
+    m->main.a[7] += 4;
+    m->main.pc = pc;
+}
+void ng_bios_hle_spend(NgMachine *m, unsigned cycles) { md_spend(&m->main, cycles); }
+void ng_bios_hle_invalidate_picture(NgMachine *m) { m->scanned = 0; m->picture_ready = 0; }
 
 void ng_main_state(const NgMachine *m, NgMainState *cpu)
 {

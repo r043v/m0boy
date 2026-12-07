@@ -1,4 +1,5 @@
 #include "neogeo_rom.h"
+#include "neogeo_bios_hle.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -9,6 +10,109 @@
 #ifdef NEOGEO_HOST_SDL
 #include "pc_frontend.h"
 #endif
+
+/* ---- HLE BIOS freeze and differential check ---------------------------- */
+
+/* NGB3: whole-machine snapshot at the game's first instruction, the state the
+ * official BIOS leaves at game start (the HLE boot source and its reference). */
+static int write_freeze(NgMachine *m, const char *path)
+{
+    NgSnapshot snap;
+    ng_save(m, &snap);
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    int ok = fwrite("NGB3", 1, 4, f) == 4;
+    const uint64_t fields[] = {ng_state(m)->cycle, ng_state(m)->frame,
+                               ng_state(m)->frame_phase};
+    for (unsigned i = 0; i < 3; ++i) {
+        uint64_t v = fields[i];
+        uint8_t le[8];
+        for (unsigned k = 0; k < 8; ++k) le[k] = (uint8_t)(v >> (8 * k));
+        ok = ok && fwrite(le, 1, 8, f) == 8;
+    }
+    ok = ok && fwrite(&snap, sizeof snap, 1, f) == 1;
+    ok = !fclose(f) && ok;
+    fprintf(stderr, "neogeo_host: freeze %s at frame %llu (cycle %llu)\n", path,
+            (unsigned long long)ng_state(m)->frame, (unsigned long long)ng_state(m)->cycle);
+    return ok;
+}
+
+typedef struct { int armed; uint32_t entry_pc; } FreezeWatch;
+
+static void freeze_observe(void *user, const NgEvent *e)
+{
+    FreezeWatch *w = user;
+    if (w->armed || e->kind != NG_EXEC || e->device != NG_MAIN || e->domain != NG_P) return;
+    if (e->address < 0x80) return;
+    w->armed = 1;   /* the BIOS jumped into the game: first cart instruction */
+    w->entry_pc = e->address;
+}
+
+/* the first differing byte of two snapshots, described */
+static long snapshot_diff(const NgSnapshot *a, const NgSnapshot *b, uint32_t *at)
+{
+    const uint8_t *x = (const uint8_t *)a, *y = (const uint8_t *)b;
+    size_t size = offsetof(NgSnapshot, sound) + sizeof a->sound;
+    /* the cycle fields ride the real BIOS timeline; only the booted-out state matters */
+    for (size_t i = 0; i < size; ++i)
+        if (x[i] != y[i]) {
+            *at = (uint32_t)i;
+            return (long)x[i] - y[i];
+        }
+    return -1;
+}
+
+static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
+{
+    NgMachine *real = ng_create(roms);
+    NgMachine *hle = ng_create(roms);
+    int ok = real && hle;
+    if (ok && (!ng_bios_hle_enable(hle, v) || !ng_bios_hle_boot(hle))) {
+        fprintf(stderr, "neogeo_host: no HLE boot state for %s\n", v->name);
+        ok = 0;
+    }
+    /* both machines start on the game's first instruction: the real one by
+     * booting the BIOS from reset (deterministic, no input), the HLE one from
+     * its frozen state */
+    if (ok) {
+        FreezeWatch watch = {0};
+        ng_observe(real, freeze_observe, &watch);
+        while (!watch.armed && ng_frame(real)) ;
+        ng_observe(real, NULL, NULL);
+        ok = watch.armed;
+        if (!ok) fprintf(stderr, "neogeo_host: the BIOS never reached the game\n");
+    }
+    for (unsigned f = 0; ok && f < frames; ++f) {
+        if (!ng_frame(real) || !ng_frame(hle)) { fprintf(stderr, "frame %u: a machine halted\n", f); ok = 0; break; }
+        NgSnapshot a, b;
+        ng_save(real, &a);
+        ng_save(hle, &b);
+        uint32_t at;
+        long d = snapshot_diff(&a, &b, &at);
+        if (d >= 0) {
+            unsigned shown = 0;
+            fprintf(stderr, "neogeo_host: bios-check diverged at frame %u\n", f);
+            for (uint32_t i = 0; i < sizeof a && shown < 8; ++i)
+                if (((uint8_t *)&a)[i] != ((uint8_t *)&b)[i]) {
+                    const char *area = i < 0x10000 ? "wram" : i < 0x20000 ? "sram"
+                                     : i < 0x20800 ? "zram" : i < 0x22000 ? "palette"
+                                     : i < 0x2D000 ? "vram" : "cpu/board";
+                    uint32_t off = i < 0x10000 ? i : i < 0x20000 ? i - 0x10000
+                                 : i < 0x20800 ? i - 0x20000 : i < 0x22000 ? (i - 0x22000) / 2
+                                 : i < 0x2D000 ? (i - 0x22000 - 0x10000) / 2 : i;
+                    fprintf(stderr, "  %s+%06x real %02x hle %02x\n", area, off,
+                            ((uint8_t *)&a)[i], ((uint8_t *)&b)[i]);
+                    ++shown;
+                }
+            ok = 0;
+            break;
+        }
+    }
+    if (ok) fprintf(stderr, "neogeo_host: bios-check %s: %u frames bit-identical\n", v->name, frames);
+    ng_destroy(real);
+    ng_destroy(hle);
+    return ok;
+}
 
 static int write_picture(NgMachine *m, const char *path)
 {
@@ -129,15 +233,28 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
 int main(int argc, char **argv)
 {
     const char *bios_entry = NULL, *picture = NULL, *boot_profile = NULL;
-    unsigned frames = 0;
+    const char *bios_key = NULL, *freeze_path = NULL, *hle_variant = NULL;
+    unsigned frames = 0, check_frames = 0;
     int interactive = 0, input_trace = 0;
     if (argc < 3) goto usage;
     for (int i = 3; i < argc; ++i) {
         if (!strcmp(argv[i], "--bios-entry") && i + 1 < argc) bios_entry = argv[++i];
+        else if (!strcmp(argv[i], "--bios-key") && i + 1 < argc) bios_key = argv[++i];
         else if (!strcmp(argv[i], "--boot-profile") && i + 1 < argc) boot_profile = argv[++i];
         else if (!strcmp(argv[i], "--play")) interactive = 1;
         else if (!strcmp(argv[i], "--input-trace")) input_trace = 1;
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) picture = argv[++i];
+        else if (!strcmp(argv[i], "--bios-freeze") && i + 1 < argc) freeze_path = argv[++i];
+        else if (!strcmp(argv[i], "--bios-check") && i + 1 < argc) {
+            char *end;
+            errno = 0;
+            unsigned long n = strtoul(argv[++i], &end, 10);
+            if (errno || *end || !n || n > 100000) goto usage;
+            check_frames = (unsigned)n;
+        }
+        else if (!strncmp(argv[i], "--bios-hle", 10) && (!argv[i][10] || argv[i][10] == '=')) {
+            hle_variant = argv[i][10] == '=' ? argv[i] + 11 : NULL;
+        }
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) {
             char *end;
             errno = 0;
@@ -153,15 +270,48 @@ int main(int argc, char **argv)
         return 2;
     }
 #endif
-    if (!interactive && !frames) frames = 300;
+    if (!interactive && !frames && !freeze_path && !check_frames) frames = 300;
     NgRoms rom;
     char error[256];
-    if (!ng_cart_load(&rom, argv[1], argv[2], NULL, bios_entry, error, sizeof error)) {
+    if (!ng_cart_load(&rom, argv[1], argv[2], bios_key, bios_entry, error, sizeof error)) {
         fprintf(stderr, "neogeo_host: %s\n", error);
         return 1;
     }
+    if (check_frames) {
+        const NgBiosVariant *v = ng_bios_variant(hle_variant);
+        if (!v) { fprintf(stderr, "neogeo_host: unknown BIOS variant %s\n", hle_variant); ng_roms_free(&rom); return 2; }
+        int ok = bios_check(&rom, v, check_frames);
+        ng_roms_free(&rom);
+        return ok ? 0 : 1;
+    }
     NgMachine *m = ng_create(&rom);
     if (!m) { ng_roms_free(&rom); return 1; }
+    if (freeze_path) {   /* boot the real BIOS, freeze at the game's first instruction */
+        FreezeWatch watch = {0};
+        ng_observe(m, freeze_observe, &watch);
+        unsigned f = 0;
+        while (!watch.armed && f < 600 && ng_frame(m)) ++f;
+        int ok = watch.armed && write_freeze(m, freeze_path);
+        if (watch.armed) fprintf(stderr, "neogeo_host: game entry pc %06x\n", watch.entry_pc);
+        ng_destroy(m);
+        ng_roms_free(&rom);
+        return ok ? 0 : 1;
+    }
+    if (hle_variant || getenv("NG_BIOS_HLE")) {   /* delivery path: no BIOS image executes */
+        const NgBiosVariant *v = ng_bios_variant(hle_variant);
+        if (!v) {
+            fprintf(stderr, "neogeo_host: unknown BIOS variant %s\n", hle_variant);
+            ng_destroy(m);
+            ng_roms_free(&rom);
+            return 2;
+        }
+        if (!ng_bios_hle_enable(m, v) || !ng_bios_hle_boot(m)) {
+            fprintf(stderr, "neogeo_host: no frozen boot state for %s yet\n", v->name);
+            ng_destroy(m);
+            ng_roms_free(&rom);
+            return 2;
+        }
+    }
     if (boot_profile && ((bios_entry && strcmp(bios_entry, "sp1-u2")) ||
                          !ng_boot_profile(m, boot_profile, NULL))) {
         fprintf(stderr, "neogeo_host: invalid US MVS v2 boot profile %s\n", boot_profile);
@@ -191,6 +341,8 @@ int main(int argc, char **argv)
     ng_roms_free(&rom);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: neogeo_host tophuntr.zip neogeo.zip [--bios-entry NAME] [--boot-profile FILE] [--play [--input-trace]] [--frames N] [--ppm FILE]\n");
+    fprintf(stderr, "usage: neogeo_host cart.zip neogeo.zip [--bios-entry NAME] [--boot-profile FILE]\n"
+                    "  [--bios-key NAME] [--bios-hle[=VARIANT]] [--bios-freeze FILE] [--bios-check FRAMES]\n"
+                    "  [--play [--input-trace]] [--frames N] [--ppm FILE]\n");
     return 2;
 }
