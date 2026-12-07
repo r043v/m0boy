@@ -9,26 +9,29 @@
 /* ---------------------------------------------------------------- variants */
 
 static const NgBiosVariant variants[] = {
-    {"euro",        "sp-e",           1, 1, 0},   /* MVS export */
-    {"euro-s1",     "sp-s2",          1, 1, 0},   /* no-logo euro (sp-s2), the sync reference */
-    {"asia-mv1c",   "sp-45",          1, 1, 0},
-    {"asia-mv1b",   "sp-s2",          1, 1, 0},
-    {"us",          "sp1-u2",         1, 1, 0},
-    {"us-e",        "sp1-u4",         1, 1, 0},
-    {"us-v2",       "sp1-u3",         1, 1, 0},
-    {"us-u4",       "sp1-u4",         1, 1, 0},
-    {"us-u3",       "sp1-u3",         1, 1, 0},
-    {"japan",       "sp-j2",          1, 1, 0},
-    {"japan-s2",    "sp-s2",          1, 1, 0},
-    {"japan-s1",    "sp-s",           1, 1, 0},
+    /* `entry` is the BIOS program member actually selected by the CRC table in
+     * neogeo_rom.c (the MAME zip names).  The old table was shifted by one
+     * slot: `euro` is sp-s2, `euro-s1` is sp-s. */
+    {"euro",        "sp-s2.sp1",      1, 1, 0},   /* CRC 9036d879, the verified reference */
+    {"euro-s1",     "sp-s.sp1",       1, 1, 0},   /* CRC c7f2fa45, no-logo euro */
+    {"asia-mv1c",   "sp-45.sp1",      1, 1, 0},
+    {"asia-mv1b",   "sp-s3.sp1",      1, 1, 0},
+    {"us",          "sp-u2.sp1",      1, 1, 0},
+    {"us-e",        "sp-e.sp1",       1, 1, 0},
+    {"us-v2",       "sp1-u2",         1, 1, 0},
+    {"us-u4",       "sp1-u4.bin",     1, 1, 0},
+    {"us-u3",       "sp1-u3.bin",     1, 1, 0},
+    {"japan",       "vs-bios.rom",    1, 1, 0},
+    {"japan-s2",    "sp-j2.sp1",      1, 1, 0},
+    {"japan-s1",    "sp1.jipan.1024", 1, 1, 0},
     /* japan-mv1b: with the chip-selection bug fixed (the BIOS actually booted
      * used to be a different security chip than the key asked), this variant
      * boots and freezes like the others; the "never reaches the game" report
      * was an artifact of that bug. */
-    {"japan-mv1b",  "sp-j3",          1, 1, 0},
-    {"japan-j3a",   "japan-j3",       1, 1, 0},
-    {"japan-mv1c",  "sp-j3",          1, 1, 0},
-    {"japan-hotel", "sp-j3",          1, 1, 0},
+    {"japan-mv1b",  "japan-j3.bin",   1, 1, 0},
+    {"japan-j3a",   "sp1-j3.bin",     1, 1, 0},
+    {"japan-mv1c",  "sp-j3.sp1",      1, 1, 0},
+    {"japan-hotel", "sp-1v1_3db8c.bin", 1, 1, 0},
 };
 unsigned ng_bios_variant_count(void) { return sizeof variants / sizeof *variants; }
 
@@ -46,6 +49,7 @@ struct NgBiosHle {
     const NgBiosVariant *v;
     NgRom synthetic;          /* the BIOS window the CPU sees ($C00000-$C7FFFF) */
     int armed;
+    int keep_rom;             /* real BIOS kept: boot/entry code must run */
     int attract_jsr;          /* SYSTEM_IO tail executed jsr $C1183C */
     int sysio_direct;         /* SYSTEM_IO came from the game, not from INT1 */
     uint32_t sysio_a7;        /* a7 at that direct SYSTEM_IO entry */
@@ -456,7 +460,7 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x12be6, credit_12be6, sizeof credit_12be6);
 }
 
-int ng_bios_hle_enable(NgMachine *m, const NgBiosVariant *v)
+static int arm(NgMachine *m, const NgBiosVariant *v, int replace_rom)
 {
     struct NgBiosHle *h = hle_of(m);
     if (h) return 1;   /* already armed */
@@ -464,12 +468,29 @@ int ng_bios_hle_enable(NgMachine *m, const NgBiosVariant *v)
     if (!h) return 0;
     h->v = v ? v : ng_bios_variant(NULL);
     if (!h->v) { free(h); return 0; }
-    synth_rom(&h->synthetic);
-    if (!h->synthetic.bytes) { free(h); return 0; }
-    ng_bios_hle_set_rom(m, h->synthetic);
+    h->keep_rom = !replace_rom;
+    if (replace_rom) {
+        synth_rom(&h->synthetic);
+        if (!h->synthetic.bytes) { free(h); return 0; }
+        ng_bios_hle_set_rom(m, h->synthetic);
+    }
     h->armed = 1;
     ng_set_bios_hle_state(m, h);
     return 1;
+}
+
+int ng_bios_hle_enable(NgMachine *m, const NgBiosVariant *v)
+{
+    return arm(m, v, 1);
+}
+
+/* Arm the service hooks but keep the real BIOS image: the original ROM runs
+ * every non-service instruction (boot, menu, hand-off), so a differential run
+ * against the same real BIOS isolates the C ports exactly, on every cartridge
+ * and every BIOS variant. */
+int ng_bios_hle_arm(NgMachine *m, const NgBiosVariant *v)
+{
+    return arm(m, v, 0);
 }
 
 int ng_bios_hle_active(const NgMachine *m)
@@ -541,29 +562,49 @@ static int hle_trace(void)
 #define TRACE_UNPORTED(...) do { if (hle_trace()) fprintf(stderr, "NGHLE f=%llu: " __VA_ARGS__, \
         (unsigned long long)s->frame); } while (0)
 
+/* MESS_OUT command blocks can live in the cartridge ROM as well as in work
+ * RAM (a game queues a pointer to its own fix-layer script), so every byte the
+ * drainer reads goes through the machine's memory map, never a raw WRAM
+ * index. */
+static uint8_t mess_rd8(NgMachine *m, uint32_t a)
+{
+    a &= 0xffffff;
+    uint16_t v = ng_peek16(m, a & ~1u);
+    return (a & 1) ? (uint8_t)v : (uint8_t)(v >> 8);
+}
+static uint16_t mess_rd16(NgMachine *m, uint32_t a)
+{
+    uint32_t b = a & 0xffffff;
+    return (uint16_t)(mess_rd8(m, b) << 8 | mess_rd8(m, b + 1));
+}
+static uint32_t mess_rd32(NgMachine *m, uint32_t a)
+{
+    return (uint32_t)mess_rd16(m, a) << 16 | mess_rd16(m, a + 2);
+}
+
 /* MESS_OUT ($C1871E): drain the message list rooted at $10FDBE into the fix
- * layer.  Ported for the empty/reset queue states; a game-authored message
- * block (fix-layer command stream) is reported and reset like the end-of-list
- * walk (approximate cost) until a game is shown to need it. */
+ * layer.  The queue holds pointers to command streams (WRAM or cartridge ROM)
+ * and the drainer walks them exactly like the real routine. */
 static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
 {
     NgState *s = ng_state(m);
     unsigned cycles = *cp, instructions = *ip;
     uint8_t *w = s->wram;
     O(0x4A39);                          /* tst.b $10FDC2 */
-    if (w[0xFDC2]) { BR(10); *cp = cycles; *ip = instructions; return; }
+    if (w[0xFDC2]) { BR(10); O(0x4E75); *cp = cycles; *ip = instructions; return; }
     BR(8);     /* bne.s not taken */
     O(0x5239); w[0xFDC2] = 1;           /* addq.b #1,$10FDC2 */
     O(0x23FC); wram_wr32(s, 0xFEC6, 0x0010FECA);   /* move.l #$10FECA,$10FEC6 */
     O(0x41F9);                          /* lea $10FF00,a0 */
     O(0x4DF9);                          /* lea $3C0000,a6 */
     O(0x49EE);                          /* lea 2(a6),a4 */
-    O(0xB1F9);                          /* cmpa.l $10FDBE,a0 */
     uint32_t a0 = 0x10FF00;
-    uint32_t cursor = wram_rd32(s, 0xFDBE);
     uint32_t d5 = 0, d6 = 0;
-    while (a0 < cursor) {               /* c1874c bcs.s $18760 */
-        BR(10);
+    for (;;) {                          /* c18746: cmpa $10FDBE,a0; bcs */
+        O(0xB1F9);
+        uint32_t cursor = wram_rd32(s, 0xFDBE);
+        if (a0 < cursor) BR(10);
+        else { BR(8); break; }
         uint32_t a2 = 0, d2 = 0, d4 = 0, d7 = 0;
         int d3 = 0;
         O(0x2258);                      /* movea.l (a0)+,a1 */
@@ -574,10 +615,10 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
         else { BR(8); O(0x2248); a1 = a0; }
         for (;;) {
             O(0x1219);                  /* move.b (a1)+,d1 */
-            unsigned d1 = s->wram[a1 & 0xffff]; a1 = (a1 + 1) & 0xffffff;
+            unsigned d1 = mess_rd8(m, a1); a1 = (a1 + 1) & 0xffffff;
             O(0x7000);                  /* moveq #0,d0 */
             O(0x1019);                  /* move.b (a1)+,d0 */
-            unsigned d0 = s->wram[a1 & 0xffff]; a1 = (a1 + 1) & 0xffffff;
+            unsigned d0 = mess_rd8(m, a1); a1 = (a1 + 1) & 0xffffff;
             O(0x0C00);                  /* cmpi.b #$E,d0 */
             if (d0 >= 0xE) { BR(10); goto mess_reset; }
             BR(8);
@@ -595,35 +636,35 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
                 O(0x4841); O(0x2A01);
                 d5 = (d1 << 16) & 0xffff0000;
                 O(0x3A19);
-                d5 |= (s->wram[a1 & 0xffff] << 8 | s->wram[(a1 + 1) & 0xffff]);
+                d5 |= mess_rd16(m, a1);
                 a1 = (a1 + 2) & 0xffffff;
                 O(0x4E75);
                 break;
-            case 2:                     /* VRAM module */
+            case 2:                     /* VRAM address increment (ext.w d1 -> $3C0004) */
                 O(0x4881);
-                O(0x3941); ng_bios_hle_video_write(m, 2, (uint16_t)(int8_t)(d1 & 0xff));
+                O(0x3941); ng_bios_hle_video_write(m, 4, (uint16_t)(int16_t)(int8_t)(d1 & 0xff));
                 O(0x4E75);
                 break;
             case 3:                     /* VRAM address = word */
                 O(0x3C19);
-                d6 = (s->wram[a1 & 0xffff] << 8 | s->wram[(a1 + 1) & 0xffff]);
+                d6 = mess_rd16(m, a1);
                 a1 = (a1 + 2) & 0xffffff;
                 O(0x3C86); ng_bios_hle_video_write(m, 0, (uint16_t)d6);
                 O(0x4E75);
                 break;
             case 5:                     /* VRAM address += word */
                 O(0xDC59);
-                d6 = (d6 + (s->wram[a1 & 0xffff] << 8 | s->wram[(a1 + 1) & 0xffff])) & 0xffff;
+                d6 = (d6 + mess_rd16(m, a1)) & 0xffff;
                 a1 = (a1 + 2) & 0xffffff;
                 O(0x3C86); ng_bios_hle_video_write(m, 0, (uint16_t)d6);
                 O(0x4E75);
                 break;
             case 12:                    /* repeat one word d1 times */
                 O(0x3019);
-                d0 = (s->wram[a1 & 0xffff] << 8 | s->wram[(a1 + 1) & 0xffff]);
+                d0 = mess_rd16(m, a1);
                 a1 = (a1 + 2) & 0xffffff;
                 do {
-                    O(0x3880); ng_bios_hle_video_write(m, 1, (uint16_t)d0);
+                    O(0x3880); ng_bios_hle_video_write(m, 2, (uint16_t)d0);
                     O(0x5301); d1 = (d1 - 1) & 0xff;
                     if (d1) BR(10); else BR(8);
                 } while (d1);
@@ -631,10 +672,10 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
                 break;
             case 13:                    /* incrementing word fill */
                 O(0x3019);
-                d0 = (s->wram[a1 & 0xffff] << 8 | s->wram[(a1 + 1) & 0xffff]);
+                d0 = mess_rd16(m, a1);
                 a1 = (a1 + 2) & 0xffffff;
                 do {
-                    O(0x3880); ng_bios_hle_video_write(m, 1, (uint16_t)d0);
+                    O(0x3880); ng_bios_hle_video_write(m, 2, (uint16_t)d0);
                     O(0x5200); d0 = (d0 & 0xff00) | ((d0 + 1) & 0xff);
                     O(0x5301); d1 = (d1 - 1) & 0xff;
                     if (d1) BR(10); else BR(8);
@@ -642,7 +683,7 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
                 O(0x4E75);
                 break;
             case 10:                    /* push block pointer */
-                O(0x2019); d0 = wram_rd32(s, a1 & 0xffff); a1 = (a1 + 4) & 0xffffff;
+                O(0x2019); d0 = mess_rd32(m, a1); a1 = (a1 + 4) & 0xffffff;
                 O(0x2679);
                 { uint32_t a3 = wram_rd32(s, 0xFEC6);
                   O(0x26C9); wram_wr32(s, a3 & 0xffff, a1); a3 = (a3 + 4) & 0xffffff;
@@ -660,25 +701,26 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
             case 4:  case 7:
             case 6: {                   /* fill from pointer/inline/current a2 */
                 if (d0 == 4) {
-                    O(0x2459); a2 = wram_rd32(s, a1 & 0xffff); a1 = (a1 + 4) & 0xffffff;
+                    O(0x2459); a2 = mess_rd32(m, a1); a1 = (a1 + 4) & 0xffffff;
                     O(0x7601); d3 = 1;
                 } else if (d0 == 7) {
                     O(0x2449); a2 = a1;
                     O(0x7600); d3 = 0;
                 }
-                if (d0 != 6) O(0x6004);     /* bra into the fill body */
+                if (d0 == 7) O(0x6004);     /* bra into the fill body */
+                if (d0 != 6) O(0x6100);     /* bsr into the fill body */
                 do {
                     O(0x0805);              /* btst #$11,d5 */
                     if (d5 & 0x20000) {
-                        BR(10); O(0x3E05);  /* move.w d5,d7 */
+                        BR(10); O(0x3E05); d7 = d5 & 0xffff;  /* move.w d5,d7 */
                         O(0x0805);
                         if (d5 & 0x10000) {
                             BR(10);
                             do {
                                 O(0x389A);
-                                unsigned v = (s->wram[a2 & 0xffff] << 8 | s->wram[(a2 + 1) & 0xffff]);
+                                unsigned v = mess_rd16(m, a2);
                                 a2 = (a2 + 2) & 0xffffff;
-                                ng_bios_hle_video_write(m, 1, (uint16_t)v);
+                                ng_bios_hle_video_write(m, 2, (uint16_t)v);
                                 O(0x5347); d7 = (d7 - 1) & 0xffff;
                                 if (d7) BR(10); else BR(8);
                             } while (d7);
@@ -686,23 +728,26 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
                             BR(8);
                             for (;;) {
                                 O(0x341A);
-                                unsigned v = (s->wram[a2 & 0xffff] << 8 | s->wram[(a2 + 1) & 0xffff]);
+                                unsigned v = mess_rd16(m, a2);
                                 a2 = (a2 + 2) & 0xffffff;
                                 O(0xBA42);
                                 if (v == (d5 & 0xffff)) { BR(10); break; }
-                                BR(8); O(0x3882); ng_bios_hle_video_write(m, 1, (uint16_t)v);
+                                BR(8); O(0x3882); ng_bios_hle_video_write(m, 2, (uint16_t)v);
                                 O(0x60F6); BR(10);
                             }
                         }
                     } else {
-                        BR(8); O(0x3405); O(0x1E05);
+                        BR(8); O(0x3405); d2 = d5 & 0xffff;
+                        O(0x1E05); d7 = d5 & 0xff;
                         O(0x0805);
                         if (d5 & 0x10000) {
                             BR(10);
                             do {
                                 O(0x141A);
-                                unsigned v = s->wram[a2 & 0xffff]; a2 = (a2 + 1) & 0xffffff;
-                                O(0x3882); ng_bios_hle_video_write(m, 1, (uint16_t)v);
+                                unsigned v = mess_rd8(m, a2); a2 = (a2 + 1) & 0xffffff;
+                                /* move.b (a2)+,d2 keeps d2's upper bits (68k MOVE.B):
+                                 * the word written is (d5&0xff00)|byte, not the byte */
+                                O(0x3882); ng_bios_hle_video_write(m, 2, (uint16_t)((d5 & 0xff00) | v));
                                 O(0x5307); d7 = (d7 - 1) & 0xff;
                                 if (d7) BR(10); else BR(8);
                             } while (d7);
@@ -710,10 +755,10 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
                             BR(8);
                             for (;;) {
                                 O(0x141A);
-                                unsigned v = s->wram[a2 & 0xffff]; a2 = (a2 + 1) & 0xffffff;
+                                unsigned v = mess_rd8(m, a2); a2 = (a2 + 1) & 0xffffff;
                                 O(0xBE02);
                                 if (v == (d7 & 0xff)) { BR(10); break; }
-                                BR(8); O(0x3882); ng_bios_hle_video_write(m, 1, (uint16_t)v);
+                                BR(8); O(0x3882); ng_bios_hle_video_write(m, 2, (uint16_t)((d5 & 0xff00) | v));
                                 O(0x60F6); BR(10);
                             }
                         }
@@ -734,9 +779,8 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
             O(0x60EA);                  /* bra back to the command loop */
         }
     block_done:
-        ;
+        ;                               /* end-of-block rts lands on c18746 */
     }
-    BR(8);                              /* c1874c bcs.s not taken */
 mess_reset:
     O(0x23FC); wram_wr32(s, 0xFDBE, 0x0010FF00);
     O(0x4239); w[0xFDC2] = 0;
@@ -841,11 +885,11 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
             TRACE_UNPORTED("P2 change hook $C18F74\n");
         }
     }
+    /* The coin/RTC port reads a free-running pulse level; the real CPU
+     * samples it at the start of `move.b $320001,d0`.  The whole service is
+     * charged at once, so shift the clock to this instruction's offset. */
+    unsigned coin = ~(uint8_t)hle_peek16_at(m, 0x320001, cycles) & 0xff;
     O(0x1039);                          /* move.b $320001,d0 */
-    /* The coin/RTC port reads a free-running pulse; the real CPU samples it
-     * at this instruction's cycle, so shift the clock to the service offset
-     * (the whole service is charged at once when it returns). */
-    unsigned coin = ~(uint8_t)hle_peek16_at(m, 0x320001, cycles - 8) & 0xff;
     O(0x4600);                          /* not.b d0 */
     O(0x142C); unsigned cur2 = k[0x20]; /* move.b $D00020,d2 */
     O(0x122C); unsigned cur1 = k[0x21]; /* move.b $D00021,d1 */
@@ -1742,6 +1786,9 @@ static int service(NgMachine *m, const Hook *hk)
             h->sysio_a7 = aa[7];
         }
         bios_system_io(m, &cycles, &instructions);
+        /* $C1167A starts with `lea $10F300.l,a5` and never restores it: a
+         * direct SYSTEM_IO call from the game leaves a5 = the BIOS work base. */
+        ng_bios_hle_set_a5(m, 0x10f300);
         if (hle_of(m)->pending_credit_call) {
             struct NgBiosHle *h = hle_of(m);
             uint32_t A = h->sysio_a7;
@@ -1937,6 +1984,16 @@ static int service(NgMachine *m, const Hook *hk)
         return 1;
     default: break;
     }
+    switch (hk->kind) {
+    case H_SYSIO: case H_CREDIT_CHECK: case H_CREDIT_DOWN:
+    case H_SETUP_CALENDAR: case H_CARD: case H_CARD_ERROR: case H_CONTROLLER_SETUP:
+        /* These BIOS entry functions start with `lea $10F300.l,a5` and never
+         * restore it: a direct call from the game leaves a5 = the BIOS work
+         * base.  The interrupt paths save/restore a5 themselves. */
+        ng_bios_hle_set_a5(m, 0x10f300);
+        break;
+    default: break;
+    }
     ng_bios_hle_return(m);
     return 1;
 }
@@ -1947,13 +2004,28 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
     struct NgBiosHle *h = hle_of(m);
     if (!h || !h->armed) return 0;
     const Hook *hk = hook_at(pc);
-    if (!hk) {
+    if (!hk || (hk->kind == H_ENTRY && h->keep_rom)) {
         /* a BIOS fetch outside the hook table: report it, serve nothing */
         if (hle_trace())
             fprintf(stderr, "NGHLE f=%llu cyc=%llu pc=%06x: no hook\n",
                     (unsigned long long)ng_state(m)->frame,
                     (unsigned long long)ng_state(m)->cycle, pc);
         return 0;
+    }
+    if (hle_trace() || getenv("NG_HLE_HOOKS"))
+        fprintf(stderr, "NGHOOK f=%llu cyc=%llu pc=%06x kind=%d\n",
+                (unsigned long long)ng_state(m)->frame,
+                (unsigned long long)ng_state(m)->cycle, pc, (int)hk->kind);
+    /* Services the HLE does not reimplement yet: when the real BIOS image is
+     * present (armed differential), let its own code run so the comparison
+     * measures the ports that *are* reimplemented instead of a no-op stub. */
+    if (h->keep_rom) {
+        switch (hk->kind) {
+        case H_CREDIT_DOWN: case H_READ_CALENDAR: case H_SETUP_CALENDAR:
+        case H_CARD_ERROR: case H_HOW_TO_PLAY: case H_CONTROLLER_SETUP:
+            return 0;
+        default: break;
+        }
     }
     ng_set_pc(m, pc + 2);
     service(m, hk);
@@ -1990,6 +2062,11 @@ int ng_bios_hle_boot(NgMachine *m)
      * cycle-accurate (the reference is the real BIOS run that produced it) */
     ng_bios_hle_invalidate_picture(m);
     return 1;
+}
+
+int ng_bios_hle_boot_snapshot(const char *variant, uint32_t cart, NgSnapshot *out)
+{
+    return ng_bios_boot_load(variant, cart, out);
 }
 
 int ng_bios_hle_offset(const NgMachine *m, uint32_t *boot_frames, uint64_t *cycle)

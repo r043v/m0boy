@@ -71,16 +71,34 @@ table d'appels dans `main_start()` quand `exec_domain == NG_BIOS` :
 ### 2.2 Variantes
 
 `variants[]` dans `neogeo_bios_hle.c` : 16 variantes MVS/AES, avec le nom MAME
-(la clé TASVideos), le membre BIOS attendu, et les capacités (`mvs`,
-`calendar`, `cd`).
+(la clé TASVideos), le membre BIOS réellement sélectionné par la table CRC de
+`neogeo_rom.c`, et les capacités (`mvs`, `calendar`, `cd`).
 
-| variante | membre BIOS | usage |
+> **Correction (2026-12-07).** L'ancien tableau annonçait `euro → sp-e` et
+> `euro-s1 → sp-s2` : c'était faux, d'un cran. La clé `--bios-key` sélectionne
+> la puce par CRC, et le CRC de `euro` est `9036d879` = **`sp-s2.sp1`**, celui de
+> `euro-s1` est `c7f2fa45` = **`sp-s.sp1`**. Seule `sp-s2.sp1` a été validée
+> bit-identique par le différentiel ; c'est donc elle, et elle seule, qui sert
+> de référence de synchronisation. `--bios-key euro` = `sp-s2.sp1`.
+
+| variante | puce BIOS (CRC) | usage |
 |---|---|---|
-| `euro` | `sp-e` | défaut HLE, BIOS euro |
-| `euro-s1` | `sp-s2` | **référence de sync** (sp-s2) |
-| `us`, `us-e`, `us-v2`, `us-u3`, `us-u4` | `sp1-u*` | BIOS US |
-| `japan*` | `sp-j*`, `sp-s` | BIOS japonais |
-| `asia-*` | `sp-45`, `sp-s2` | BIOS asie |
+| `euro` | `sp-s2.sp1` (`9036d879`) | défaut HLE, **référence de sync** |
+| `euro-s1` | `sp-s.sp1` (`c7f2fa45`) | euro sans logo |
+| `asia-mv1c` | `sp-45.sp1` (`03cc9f6a`) | BIOS asie |
+| `asia-mv1b` | `sp-s3.sp1` (`91b64be3`) | BIOS asie |
+| `us` | `sp-u2.sp1` (`e72943de`) | BIOS US |
+| `us-e` | `sp-e.sp1` (`2723a5b5`) | BIOS US |
+| `us-v2` | `sp1-u2` (`62f021f4`) | BIOS US |
+| `us-u4` | `sp1-u4.bin` (`1179a30f`) | BIOS US |
+| `us-u3` | `sp1-u3.bin` (`2025b7a2`) | BIOS US |
+| `japan` | `vs-bios.rom` (`f0e8f27d`) | BIOS japonais |
+| `japan-s2` | `sp-j2.sp1` (`acede59c`) | BIOS japonais |
+| `japan-s1` | `sp1.jipan.1024` (`9fb0abe4`) | BIOS japonais |
+| `japan-mv1b` | `japan-j3.bin` (`dff6d41f`) | BIOS japonais |
+| `japan-j3a` | `sp1-j3.bin` (`fbc6d469`) | BIOS japonais |
+| `japan-mv1c` | `sp-j3.sp1` (`486cb450`) | BIOS japonais |
+| `japan-hotel` | `sp-1v1_3db8c.bin` (`162f0ebe`) | BIOS hôtel |
 
 `--bios-key` choisit la puce de sécurité / le programme BIOS réel ;
 `--bios-hle= VARIANTE` choisit la variante HLE. **Les deux doivent matcher**
@@ -1059,3 +1077,63 @@ mesure de parité utile est le profil post-menu, désormais 2000/2000.
 
 Régression Metal Slug : reset 7/7 et profil 2000/2000 toujours
 bit-identiques.
+
+## Journal du 2026-12-07 (suite) — différentiel services armé, 170 cartouches
+
+La mesure `--check-armed` compare deux machines qui exécutent le **même BIOS
+réel depuis le reset** ; seule la machine HLE a les hooks armés. Toute
+divergence est donc un bug de port des services, indépendant de l'état gelé.
+
+### 1. Frontières de trame traversées par un service atomique
+
+Un service HLE est facturé en un bloc (parfois plusieurs milliers de cycles :
+`SYSTEM_IO` ≈ 3 064). Quand ce bloc chevauche la frontière vidéo, la machine
+HLE s'arrête quelques centaines de cycles après la frontière alors que le vrai
+BIOS est encore au milieu du même service : comparer cette trame compare deux
+points différents du même travail. L'hôte **saute désormais ces trames**
+(`NG_CHECK_SKIP`, compteur « service-straddle frames skipped ») tant que
+l'écart de cycles reste borné (< 8 192) ; les deux machines se réalignent à la
+frontière suivante. Un écart qui ne se résorbe pas reste une erreur. Résultat
+mesuré : Top Hunter 2 000/2 000 (4 trames sautées), Metal Slug 2 000/2 000
+(50 trames sautées). Les profils post-menu restent 2 000/2 000.
+
+### 2. Contrat de registres des entrées BIOS directes
+
+Le vrai BIOS laisse des registres modifiés après un appel direct de la table
+`$C00402` ; le jeu peut les observer et les sauvegarder (même s'il les
+restaure ensuite). Deux contrats ont été ajoutés :
+
+- `SYSTEM_IO` (`$C1167A`) et les autres entrées qui commencent par
+  `lea $10F300.l,a5` (`CREDIT_CHECK`, `CREDIT_DOWN`, `SETUP_CALENDAR`,
+  `CARD`, `CARD_ERROR`, `CONTROLLER_SETUP`) laissent **`a5 = $10F300`**.
+  L'oublier faisait diverger Metal Slug trame 766 (a5 sauvegardé = `$108080`).
+- Les services non encore réimplémentés (`READ_CALENDAR`, `SETUP_CALENDAR`,
+  `CREDIT_DOWN`, `CARD_ERROR`, `HOW_TO_PLAY`, `CONTROLLER_SETUP`) ne sont plus
+  des `rts` muets quand l'image BIOS réelle est présente : le HLE laisse le
+  **code BIOS réel s'exécuter**. C'est le contrat honnête (« le BIOS réel reste
+  la référence ») et cela a resynchronisé douze cartouches qui lisaient le
+  calendrier RTC à l'écran attract (gpilots, irrmaze, quizkof, aof, aof2,
+  sonicwi3, shocktro, shocktr2, maglord, bjourney, kof2001, …).
+
+### 3. Campagne de mesure (170 cartouches FBNeo, `euro` = `sp-s2.sp1`)
+
+`tools/neogeo/neogeo_hle_sweep.sh --frames 400` :
+
+| résultat | nombre |
+|---|---|
+| bit-identique (services armés) | **153 / 170** |
+| divergence de registres résiduels | 6 |
+| non bootable (P ROM chiffrée / pas de P) | 11 |
+
+Les 6 divergences restantes (flipshot 290, ganryu 286, mslug4 341, nitd 291,
+preisle2 285, rotd 324) ne touchent **que des registres de travail sauvegardés
+puis restaurés** (aucun écart de WRAM utile, de VRAM, de PC ni de SP au point
+de divergence). Cause : `SYSTEM_IO` direct laisse `d0..d7/a0..a6` à des valeurs
+que le HLE ne reproduit pas (`d4=$00FF00FF`, `d5=$00FF00FF`,
+`d6=$FFFF0000`, `d7=$0000003F`, `a2=$00380001`, `a3=$00D0003C`,
+`a4=$00D08000`, `a6=$00D0002C` sur ganryu). Ce sont des registres
+« caller-saved » que le jeu recopie dans sa pile avant de les restaurer : la
+divergence est de la résidu de pile, pas du contrôle. Le port complet de ces
+sorties de registres (y compris les chemins type-3 `$C186DA`) reste le travail
+suivant ; il demande de reproduire l'arithmétique exacte de `$C1850E` jusqu'au
+`rts`, pas des constantes par jeu.

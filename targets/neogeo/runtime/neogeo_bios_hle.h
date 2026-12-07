@@ -28,6 +28,14 @@ unsigned ng_bios_variant_count(void);
 /* Replace the BIOS ROM with the synthetic image and arm the interception. */
 int ng_bios_hle_enable(NgMachine *m, const NgBiosVariant *v);
 int ng_bios_hle_active(const NgMachine *m);
+/* Arm the service hooks without replacing the BIOS ROM (differential test of
+ * the C ports against the original ROM, on any cartridge/variant). */
+int ng_bios_hle_arm(NgMachine *m, const NgBiosVariant *v);
+
+/* The frozen real-BIOS handoff state shipped for (variant, cartridge), as a
+ * snapshot both machines can load.  Used by the differential check to start
+ * the real BIOS and the HLE from the same point without a BizHawk profile. */
+int ng_bios_hle_boot_snapshot(const char *variant, uint32_t cart, NgSnapshot *out);
 
 /* Called from the instruction-start hook; returns 1 when the fetched BIOS
  * instruction was replaced (the caller must set its trace `handled` flag). */

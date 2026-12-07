@@ -812,6 +812,11 @@ void ng_bios_hle_set_a7(NgMachine *m, uint32_t a7)
     m->main.a[7] = a7 & 0xffffff;
 }
 
+void ng_bios_hle_set_a5(NgMachine *m, uint32_t a5)
+{
+    m->main.a[5] = a5 & 0xffffff;
+}
+
 void ng_set_pc(NgMachine *m, uint32_t pc)
 {
     m->main.pc = pc & 0xffffff;
