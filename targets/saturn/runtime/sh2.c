@@ -862,7 +862,9 @@ static int step_inner(Saturn *s, int alternate)
         const bool condition = ((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0);
         const bool take = condition != (alternate != 0);
         next = take ? pc + 4 + (uint32_t)i.displacement : pc + 2 + i.delay * 2;
-        if (!i.delay && take) cycles = 3;  // BT/BF incur two extra states when taken.
+        // Taken BT/BF take three states. Taken BT/S and BF/S take two
+        // states plus the delay-slot instruction, which this step also executes.
+        if (take) cycles = 3;
         break;
     }
     case SATURN_CALL:
