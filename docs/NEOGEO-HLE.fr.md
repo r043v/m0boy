@@ -713,3 +713,26 @@ Capture équivalente en HLE (pour comparer la sortie de boot) :
   `$C17E26` et la boucle système. Le dispatch est la prochaine étape ; il
   conditionne l'état contrat (`$D00109`, `$10FD81`, `$3A000D`, `$10FD80`)
   avant l'entrée dans la boucle.
+
+## Journal du 2026-12-07 (suite) — dispatch de lancement porté, 7 trames
+
+- **Dispatch `$C1137A`/`$C11168` exécuté** : après les clears, `$C11368`
+  (`pea $C11142` + table `$C1137A`), `$C11396` (compteur `$D00109`,
+  `$C122D8`/`$C12322`, `$C11F94`), `$C11174` (`$C121D6`), `$C11142` puis
+  `$C111A0` → `$C17E26`. Les routines `$C122D8`, `$C12322`, `$C121D6`,
+  `$C11F94` et le délai `$C184EC` sont réimplémentées en 68000 canonique aux
+  adresses BIOS réelles ; `$C17E26` fait les deux attentes VBlank puis lance
+  la cartouche à `$122` (au lieu de la boucle menu réelle).
+- **INT1 corrigé** : `bios_input_read` appelait `$C12A18` sans le facturer ni
+  l'exécuter, et le `beq.s $C12760` (bit 7 du changement P2) inversait
+  pris/non-pris. Corrigé : le cas déterministe `$380000 & $30 != 0` et le
+  `move.b $300001`/`andi #$80` qui suit sont maintenant comptés.
+- **Résultat mesuré** : `--bios-check 7` → **7 trames bit-identiques, dérive 0**
+  (contre 6 avant). Trame 6 : real et HLE au même cycle (58 189 826) et même
+  PC `$C1871A` (attente VBlank).
+- **Trame 7** : divergence attendue et localisée — le vrai BIOS entre dans sa
+  boucle système/menu (`PC $C17F36`), le HLE lance le jeu (`PC $00089C`) ;
+  premières différences `$106EAA` (pointeurs de callback), `$106ECC`, puis
+  `$10F2F9+`. C'est le contrat de livraison (pas de menu), pas un défaut de
+  timing : la parité BIOS complète au-delà exigerait de porter la boucle
+  attract/input du menu (`$C17EC8` et le chemin INT1 associé).
