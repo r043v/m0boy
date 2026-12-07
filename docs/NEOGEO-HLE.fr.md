@@ -858,3 +858,16 @@ jeu peut lire `d0`/les registres après l'appel), puis à retrouver les
   cartouche** `jsr $134.w` ; le HLE ne facture que son coût (48/4) sans
   l'exécuter. Prochaine cible : transférer réellement le contrôle au
   vecteur `$134` puis revenir en `$C12A0A`.
+
+### Callback `$134` : pile correcte mais registres de travail manquants
+
+Tentative mesurée (non conservée) : transférer le PC à `$134` avec la pile
+réelle imbriquée (`$C11688`/`$C127CE`/`$C12A0A`) et reprendre en `$C127CE`.
+Le callback s'exécute bien et les jalons `$C12A0A`/`$C127CE` sont
+bit-identiques au réel (mêmes cycles, mêmes instructions). Mais son effet
+sur `$106EE1` reste faux (`$91` contre `$8E`) : les services C ne rendent
+pas les **registres de travail** que le BIOS a posés avant l'appel
+(`a4=$D08000`, `a5=$10F300`, `a6=$D00024`, `d4/d5/d6` = entrées brutes,
+etc.). Le callback lit ces registres. Prochain pas : ajouter un setter de
+registres et modéliser l'état final de `bios_input_read`/`bios_coin_door`
+avant de transférer le contrôle ; la pile seule ne suffit pas.
