@@ -1,0 +1,576 @@
+# Neo Geo — HLE BIOS : état, faits et plan de travail
+
+Document de travail du 2026-12-07. Il remplace, pour la partie HLE, les
+affirmations optimistes de `deepeel/docs/NEOGEO-SYNC.fr.md` et sert de contexte
+pour la suite : ce qui marche, ce qui est prouvé, ce qui est faux, et par quoi
+commencer.
+
+Le HLE vit dans **m0boy** (`targets/neogeo/runtime/neogeo_bios_hle.c`), pas dans
+deepeel. Le BIOS réel reste la référence de synchronisation ; le HLE est la
+voie de livraison (aucune image BIOS SNK expédiée).
+
+## 1. Résumé exécutif
+
+- **P0 est fait et prouvé** : `H_RETURN` (`$C00444`) n'est plus un `rts`
+  générique. Il saute à `$C112D2`, et `$C112D2` + le handshake VBlank
+  `$C1870C` sont maintenant du **code 68000 invité** placé aux adresses BIOS
+  réelles de l'image synthétique. Le hand-off s'exécute donc sur le CPU, traverse
+  la frontière de trame comme le vrai BIOS et reste cycle-exact.
+- Résultat mesuré (2026-12-07) : Metal Slug / variante `euro` /
+  `--bios-check 400` : **400 trames bit-identiques** (contre 5 avant). Le même
+  chemin passe aussi à 80 trames sur `euro-s1`, mais `euro-s1` diverge ensuite
+  (trame 5 d'un run direct) : voir §3.7.
+- La cause n'est pas « l'état gelé est périmé » : les blobs commités sont
+  **identiques** à un freeze frais (vérifié pour euro et euro-s1 sur Metal
+  Slug). Le problème était le hand-off, pas les blobs.
+- L'état gelé est capturé **à la fin de la trame** qui contient la première
+  exécution cartouche, pas à l'instruction de hand-off. C'est acceptable pour
+  Metal Slug et Top Hunter (le hand-off a lieu dans la même trame), mais c'est
+  fragile et dépend de la cartouche. Le nom `game entry pc` de l'hôte est
+  trompeur : c'est la première exécution cartouche, souvent le handler VBlank.
+- Le contrôle actuel compare le HLE depuis l'état gelé au BIOS réel déjà
+  hand-offé : il valide la **reprise**, pas le boot complet depuis le reset.
+  La route « sans état gelé » (§5, P2) reste à faire.
+- Décision recommandée : garder le BIOS réel comme référence, capitaliser sur
+  le hand-off invité maintenant exact, puis remplacer l'état gelé par un boot
+  HLE depuis le reset (ou, à défaut, un boot BIOS réel à l'exécution comme pont
+  de sync). L'état gelé ne doit pas être la livraison finale.
+
+## 2. Modèle HLE actuel
+
+### 2.1 Image BIOS synthétique
+
+`ng_bios_hle_enable()` remplace la région BIOS par une image de 128 Kio
+(`$C00000-$C1FFFF`) :
+
+- table d'appels `$C00402-$C004DA` remplie de `rts` de sûreté ;
+- vecteurs d'exception vers un stub `rte` partagé `$C0000400` ;
+- entrée `sp=$100000F3`, `pc=$C0000204`.
+
+Aucun octet du BIOS SNK n'est embarqué. Le HLE intercepte les entrées de la
+table d'appels dans `main_start()` quand `exec_domain == NG_BIOS` :
+`ng_bios_hle_step()` sert l'entrée et positionne `md_trace.handled`.
+
+### 2.2 Variantes
+
+`variants[]` dans `neogeo_bios_hle.c` : 16 variantes MVS/AES, avec le nom MAME
+(la clé TASVideos), le membre BIOS attendu, et les capacités (`mvs`,
+`calendar`, `cd`).
+
+| variante | membre BIOS | usage |
+|---|---|---|
+| `euro` | `sp-e` | défaut HLE, BIOS euro |
+| `euro-s1` | `sp-s2` | **référence de sync** (sp-s2) |
+| `us`, `us-e`, `us-v2`, `us-u3`, `us-u4` | `sp1-u*` | BIOS US |
+| `japan*` | `sp-j*`, `sp-s` | BIOS japonais |
+| `asia-*` | `sp-45`, `sp-s2` | BIOS asie |
+
+`--bios-key` choisit la puce de sécurité / le programme BIOS réel ;
+`--bios-hle= VARIANTE` choisit la variante HLE. **Les deux doivent matcher**
+pour un `--bios-check` significatif : sans clé, l'hôte boote `us-v2` et
+l'armement diffère de 4 cycles (faux « divergé trame 0 »).
+
+### 2.3 État de boot gelé
+
+`ng_bios_hle_boot()` :
+
+1. calcule le CRC32 du P ROM assemblé (`roms.p.bytes`, pas le zip) ;
+2. cherche un blob `(variante, crc)` dans `neogeo_bios_boot.h` ;
+3. si absent, parcourt les variantes et prend la première qui a un blob pour
+   cette cartouche (`ng_bios_hle_variant_name()` expose le choix) ;
+4. `ng_load()` du `NgSnapshot`, invalide l'image.
+
+Format NGB3 (hôte `--bios-freeze`) :
+
+```
+offset 0   : "NGB3"
+offset 4   : u64 LE cycle board
+offset 12  : u64 LE frame
+offset 20  : u64 LE frame_phase
+offset 28  : NgSnapshot brut (221 624 octets)
+total      : 221 652 octets
+```
+
+`neogeo_bios_boot.h` : ~354 809 lignes, 32 blobs = 16 variantes × 2 cartouches.
+Cartouches couvertes : CRC `0x336859a4` (Top Hunter) et `0x3aba33bc`
+(Metal Slug). Aucune autre cartouche n'a d'état gelé ; le HLE ne peut pas
+démarrer une cartouche non couverte.
+
+### 2.4 Services
+
+Table interceptée (`hooks[]`) :
+
+| adresse | service |
+|---|---|
+| `$C00402` | ENTRY |
+| `$C00438` | SYSTEM_INT1 (IRQ1) |
+| `$C0043E` | SYSTEM_INT2 |
+| `$C00444` | SYSTEM_RETURN |
+| `$C0044A` | SYSTEM_IO |
+| `$C00450` | CREDIT_CHECK |
+| `$C00456` | CREDIT_DOWN |
+| `$C0045C` | READ_CALENDAR |
+| `$C00462` | SETUP_CALENDAR |
+| `$C00468` | CARD |
+| `$C0046E` | CARD_ERROR |
+| `$C00474` | HOW_TO_PLAY |
+| `$C0047A` | RTS |
+| `$C004C2` | FIX_CLEAR |
+| `$C004C8` | LSP_1ST |
+| `$C004CE` | MESS_OUT |
+| `$C004D4` | CONTROLLER_SETUP |
+| `$C004DA` | RTS |
+
+`SYSTEM_INT1` (`$C11646`) est le gros morceau : ack `$3C000C=4`, watchdog
+`$300001`, test `$10FEE3`, `movem.l d0-d7/a0-a6,-(a7)` (15 longwords sous le
+pointeur de pile), MESS_OUT, SYSTEM_IO, `clr.b $10FE8C`, `addq.b
+$1,$10FEE4`, `rte`. Les services sont facturés avec les cycles de la table
+`md_m68k_time.h` ; certains chemins sont approximés (`+100 cycles`,
+`+20 instructions`) et le dit `TRACE_UNPORTED`.
+
+Page contrat WRAM utilisée par le BIOS et les jeux :
+
+- `$10FD80` bit 7 : handshake BIOS/jeu ;
+- `$10FD81` : `user_request` (3 = demande de lancement) ;
+- `$10FD82` : compteur / état de session ;
+- `$10FD98-$10FD9F` : miroirs des ports d'entrée ;
+- `$10FDAF-$10FDB4` : décision (start/crédits) ;
+- `$10FDDA-$10FDDB` : compteur de crédits BCD ;
+- `$10FEDC-$10FEDF` : miroirs / fronts ;
+- `$10FEE1` : attente de crédit ;
+- `$10FEE3` : inhibiteur du chemin movem/MESS_OUT ;
+- `$10FEE4` : compteur de VBlank.
+
+### 2.5 Décalage temporel
+
+`ng_bios_hle_offset()` renvoie `frame` et `cycle` du snapshot gelé. Exemples
+mesurés (euro, mslug/tophuntr) :
+
+| cartouche | variante | offset | cycle |
+|---|---|---|---|
+| Metal Slug | `euro` | 280 trames | 56 770 562 |
+| Metal Slug | `euro-s1` | 280 trames | 56 770 566 |
+| Top Hunter | `euro` | 280 trames | 56 770 568 |
+
+Ce n'est **pas** la trame d'entrée du jeu : c'est la trame du freeze, une
+trame après le hand-off réel. Le cycle exact permet à un runner de recaler un
+film, mais le chemin TAS utilise aujourd'hui le profil de boot NGB2
+(`--boot-profile`, trame 569), pas ce décalage.
+
+## 3. Faits mesurés (2026-12-07)
+
+### 3.1 Ce que `--bios-freeze` capture réellement
+
+`neogeo_host --bios-freeze` :
+
+```c
+while (!watch.armed && f < 600 && ng_frame(m)) ++f;
+int ok = watch.armed && write_freeze(m, freeze_path);
+```
+
+`freeze_observe()` arme au premier `NG_EXEC` cartouche (`e->address >= 0x80`)
+et peut dumper l'état à cet instant (`NG_FREEZE_ENTRY`), mais le fichier NGB3
+est écrit **après** la boucle, donc à la fin de la trame. L'état NGB3 n'est
+donc pas l'état de la première instruction cartouche.
+
+Metal Slug (euro) :
+
+| état | trame | cycle board | PC | a7 | SR |
+|---|---:|---:|---|---:|---:|
+| reset | 0 | 0 | `C00402` | `10F300` | `2700` |
+| premier EXEC cartouche (dump entrée) | 279 | 56 752 214 | `08FC` | `10F2F6` | `2104` |
+| freeze NGB3 | 280 | 56 770 562 | `089E` | `10F2FC` | `2004` |
+
+Le freeze est 18 348 cycles après le premier EXEC cartouche. Il est dans la
+routine de clear RAM du **jeu** (`$868`, appelée depuis `$85E`), pas dans le
+BIOS : le hand-off BIOS a déjà eu lieu.
+
+Top Hunter (euro) :
+
+| état | trame | cycle board | PC | a7 | SR |
+|---|---:|---:|---|---:|---:|
+| premier EXEC cartouche | 279 | 56 752 202 | `0E6E` (dump) | `10F2F6` | `2104` |
+| freeze NGB3 | 280 | 56 770 568 | `DA8E` | `10F2FC` | `2704` |
+
+### 3.2 Séquence de boot réelle (Metal Slug)
+
+- Vecteurs CPU dans le P ROM cartouche à `$000000` : SP `$10F300`, PC
+  `$C00402`.
+- Le BIOS boote ; la première exécution cartouche est le handler VBlank à
+  `$0008F6`, trame 279, cycle 56 752 214. Ce handler teste `$10FD80` bit 7 :
+  si le bit est clair, il saute à `$C00438` (SYSTEM_INT1 du BIOS) ; sinon il
+  exécute le handler jeu `$0906`.
+- Le BIOS saute dans le jeu par `$C112CE: jmp $122.w`, trame 279, cycle
+  56 756 130. `$122` est `jmp $7CC.l`.
+- `$7CC` : `lea $8F2(pc),a0` (callback VBlank = `rts`), `bclr.b #7,$10FD80`,
+  `move.w #7,$3C000C`, masque SR, lit `$10FDAE`, saute par la table `$7FC`.
+- Le jeu appelle ensuite son helper de clear RAM `$868` (clear
+  `$100080-$10E48C`), d'où le freeze à `$89E`.
+- Après le clear, le jeu appelle `$C00444` (SYSTEM_RETURN). Le vrai BIOS
+  exécute `$C112D2` :
+
+```
+C112D2: move.b #$FF,$10FEE1
+        move.w #$4000,$3C0006
+        bclr.b #7,$10FD80
+        move.b d0,$300001          ; watchdog
+        move.w #$7,$3C000C
+        move.w #$2000,SR
+        jsr $C1870C                ; $10FE8C=1, attend 0 (handshake son)
+        move.b d0,$3A0003
+        lea $10F300,a7
+        clear d0-d6/a0 ; d7=$1F
+        clear palette $402000 (32*8 longwords)
+        jsr $C18462                ; controller setup
+        lea $10F300,a5
+        clr.b $AC2(a5)             ; $10FDC2
+        move.l #$10FF00,$ABE(a5)   ; $10FDBE
+        jsr $C13A3C
+        jsr $C1839A                ; LSP_1ST
+        pea $C11142
+        move.b $A81(a5),d0         ; $10FD81 user_request
+        lsl.w #2,d0
+        jmp table(pc,d0.w)         ; $C1137A
+```
+
+`$C11142` refait `a7=$10F300`, `bclr.b #7,$10FD80`, lit `$10FD81` et saute
+par la table `$C11168` ; les handlers `$C11396/$C11432/...` finissent par
+`jmp $122`. C'est la vraie routine de hand-off, pas un `rts`.
+
+- Pour Metal Slug, `$C112D2` est appelé trame 285, cycle 57 827 240 (après le
+  clear RAM du jeu). Pour Top Hunter, trame 280, cycle 56 951 902.
+
+### 3.3 Ce que fait le HLE maintenant (P0 corrigé)
+
+L'ancien `H_RETURN` exécutait un `rts` générique (`pop` de `[a7]`, `a7 += 4`).
+Sur le chemin de hand-off la pile ne contient pas l'adresse de retour attendue :
+pour Metal Slug, au freeze `a7=$10F2FC`, `[a7]=$00000862` (retour du
+`bsr $868`), puis `[a7+4]=$00000000`. Après le clear, le `rts` allait à `$862`,
+qui fait `jmp $C00444` ; le HLE popait `0` et le PC partait à `0`. C'était la
+signature du bug (PC `0x000004` à la 6e trame mslug ; boucle `$C00444` sur
+Top Hunter, 397 appels contre 1 côté réel).
+
+Le HLE fait désormais :
+
+1. `H_RETURN` (`$C00444`) facture le `jmp $C112D2.l` et pose
+   `main.pc = $C112D2` — **aucun pop**.
+2. `synth_rom()` copie à `$C112D2` une **réimplémentation 68000** de
+   `SYSTEM_RETURN`, et à `$C1870C` le handshake VBlank. Ce sont les encodages
+   canoniques des mêmes opérations, pas une copie de l'image SNK :
+   - `move.b #$FF,$10FEE1`, `move.w #$4000,$3C0006`, `bclr #7,$10FD80`,
+     watchdog `$300001`, `move.w #$7,$3C000C`, `move.w #$2000,SR` ;
+   - `jsr $C1870C` : pose `$10FE8C=1` et boucle tant qu'il n'est pas à 0.
+     C'est `SYSTEM_INT1` (servi par le HLE) qui le remet à 0 ;
+   - `$3A0003=d0`, `a7=$10F300`, `d0-d6/a0=0`, `d7=$1F`,
+     clear palette `$402000` (8 × `movem.l d0-d6/a0,-(a1)` par itération,
+     `dbra`), puis `jmp $122` (entrée cartouche).
+3. Comme ce code s'exécute sur le CPU, la boucle d'attente VBlank et le clear
+   de palette traversent la frontière de trame **exactement** comme le vrai
+   BIOS : le snapshot de fin de trame tombe au même endroit relatif (au milieu
+   du clear palette, trame 285→286 pour mslug).
+
+Cette étape ne modélise pas encore le dispatch de lancement réel
+(`$C18462`/`$C13A3C`/`$C1839A`, tables `$C1137A`/`$C11168`) : elle saute
+directement à `$122`. Pour mslug c'est suffisant et bit-identique sur 400
+trames ; c'est à compléter pour les variantes/cartouches qui en dépendent.
+
+Mesures après P0 :
+
+| cartouche / variante | avant | après |
+|---|---|---|
+| Metal Slug `euro` | 5 trames, puis PC `0x4` | **400 trames bit-identiques** |
+| Metal Slug `euro-s1` | 5 trames, puis PC `0x4` | 80 trames OK, divergence ensuite (§3.7) |
+| Top Hunter `euro` | diverged at frame 0 | divergence trame 0 persiste (autre cause) |
+
+### 3.4 Divergence de pile : ce n'est pas « le HLE écrit moins »
+
+`NG_PROBE_WRAM` journalise les écritures `$10F200-$10FF00` des deux machines.
+Attention : `ng_poke()` (utilisé par les services pour le `movem` et les
+écritures BIOS) **coupe l'observateur**. Les écritures HLE ne sont donc pas
+visibles dans la sonde ; leur absence n'est pas une absence d'écriture.
+
+Le vrai `SYSTEM_INT1` écrit 15 longwords (30 mots de 16 bits) sous `a7` :
+`a7-4` (a6) jusqu'à `a7-60` (d0). La sonde les voit en writes 16 bits. Le HLE
+écrit les mêmes 15 longwords avec `ng_poke`. La divergence observée
+(`wram+00f2bc`, `+00f2c4`, `+00f2d8`, `+00f2db`, ...) est donc une divergence
+de **registres ou de chemin**, pas de nombre d'écritures.
+
+Dérive de cycles mesurée sur Metal Slug (euro, `--bios-check`) :
+
+| trame comparée | dérive HLE-réel |
+|---:|---:|
+| 0 | -4 |
+| 1 | +4 |
+| 2 | +4 |
+| 3 | +2 |
+| 4 | 0 |
+| 5 | +3 080 |
+
+Le saut à +3 080 cycles coïncide avec le chemin `$C00444` divergent. Les
+premières trames à ±4 cycles montrent aussi que les services ne sont pas
+cycle-exacts au cycle près.
+
+### 3.5 Blobs commités : pas de péremption
+
+Vérifié le 2026-12-07 :
+
+- `euro_p3aba33bc` : header `(cycle=56 770 562, frame=280, phase=0)` ;
+  freeze frais identique, **0 octet de différence**.
+- `euro_s1_p3aba33bc` : header `(56 770 566, 280, 0)` ; freeze frais
+  identique, **0 octet de différence**.
+
+L'ancienne note « les blobs commités sont périmés (cycle 56 770 566 vs
+56 770 562) » venait d'un mélange de variantes (`euro` vs `euro-s1`), pas
+d'une péremption. Ne pas régénérer les blobs en croyant corriger cela.
+
+### 3.6 Capture du boot complet : plafond du noyau
+
+`deepeel neogeo explore … --dsy-boot 281` s'arrête après **202 trames** sur
+281. Cause probable : `core_dsy.c` coupe une trame à
+`frame_steps >= 20 000 000` instructions ; le clear RAM/VRAM du BIOS dépasse
+ce plafond. L'hôte m0boy, qui n'a pas ce plafond, atteint bien 280 trames.
+Pour obtenir la trace événementielle complète du boot (spécification du HLE),
+il faut rendre ce plafond configurable ou le lever pour Neo Geo.
+
+### 3.7 Nouveaux points après le hand-off invité
+
+- **`--bios-check 400` euro/mslug passe.** C'est la première preuve que le HLE
+  rejoue le boot jusqu'à 4 secondes de jeu sans dérive d'état, cycles compris.
+- **`euro-s1` diverge encore.** Un `--bios-check 80` sur mslug/euro-s1 diverge
+  à la trame 5. Les premiers octets divergents sont `wram+00f2fb`, `+00fd9b..9f`,
+  `+00feef..fef3`, `sram+000014`. Les valeurs `0xfd9b-9f` ressemblent aux
+  miroirs d'entrée / compteurs de crédits, `0xfeef-fef3` à l'état RTC/calendrier
+  et `sram+0x14` à l'état de sauvegarde. Piste : le BIOS `sp-s2` fait, avant le
+  hand-off, une initialisation calendrier/carte/crédits que la variante `euro`
+  ne fait pas ; le HLE ne la modélise pas encore.
+- **Top Hunter diverge toujours à la trame 0.** Ce n'est donc pas (seulement)
+  `H_RETURN` : l'état gelé Top Hunter contient déjà une divergence de WRAM que
+  Metal Slug n'a pas. À investiguer séparément (§3.1 : le freeze Top Hunter a
+  un `SR` différent, `2704` contre `2004`).
+
+## 4. Causes racines
+
+1. **`H_RETURN` faux.** `$C00444` n'est pas un `rts` : c'est `$C112D2`, le
+   hand-off. Le `pop` générique envoie le HLE à `0` (mslug) ou le fait boucler
+   sur `$C00444` (tophuntr). C'est la cause n°1 des échecs actuels.
+2. **Capture du freeze à la fin de trame.** Le NGB3 est écrit après
+   `ng_frame`, pas à l'instruction de hand-off. Pour mslug/tophuntr le
+   hand-off est dans la même trame, donc le freeze reste un état de jeu
+   valide ; mais le nom `game entry pc` est faux et une cartouche dont le
+   hand-off tombe après la frontière de trame serait mal gelée.
+3. **Services non cycle-exacts.** Les chemins `TRACE_UNPORTED` facturent
+   `+100 cycles`, `+20 instructions` ; les premières trames dérivent de ±4
+   cycles. La comparaison octet par octet exige le cycle près.
+4. **Le contrôle valide la reprise, pas le boot.** `bios_check()` boote le
+   réel jusqu'au premier EXEC cartouche puis compare N trames ; le HLE part
+   du freeze. Il ne compare jamais « réel depuis reset » vs « HLE depuis
+   reset ». Un boot HLE sans état gelé a besoin d'un contrôle dédié.
+5. **Pas de trace de boot complète.** Le plafond de 20 M pas/trame empêche
+   la capture DSY du boot entier, donc la spécification événementielle du HLE.
+
+## 5. Décision à prendre
+
+Le propriétaire a demandé : « fonctionner sans état boot gelé ». Le P0 (hand-off
+invité) est fait ; il reste à choisir la voie du boot autonome. Deux voies
+techniques, à trancher :
+
+### A. Boot HLE pur depuis le reset (recommandé pour la livraison)
+
+Le HLE démarre à `$C00402` et rejoue le boot BIOS en C (ou via des services
+de boot), jusqu'à `$C112D2` puis `$122`. Aucune image BIOS, aucun état gelé.
+Le BIOS réel reste la référence de `--bios-check-boot`.
+
+- Avantage : cohérent avec la livraison « tout le code invité recompilé »,
+  aucune donnée SNK.
+- Coût : modéliser les phases de boot (tests RAM/VRAM, checksums, init
+  entrées/crédits, RTC, clear palette, hand-off). Le travail est borné mais
+  réel ; la trace DSY complète du boot en est la spécification.
+- Risque : le boot BIOS contient des boucles de test très longues ; il faut
+  reproduire leurs effets observables et leur durée, pas chaque instruction.
+
+### B. Boot BIOS réel à l'exécution (pont de sync)
+
+Le HLE laisse le vrai BIOS booter depuis le reset jusqu'à `$C112D2`, puis
+arme les services HLE. Aucun état gelé, exact par construction.
+
+- Avantage : débloque immédiatement la sync sans état gelé ; le BIOS réel est
+  déjà fourni par l'utilisateur (`neogeo.zip`).
+- Inconvénient : ce n'est pas la livraison sans BIOS propriétaire. C'est un
+  pont de validation, pas la cible.
+
+### Recommandation
+
+1. Corriger `H_RETURN`/`$C112D2` tout de suite (utile aux deux voies).
+2. Garder l'état gelé uniquement comme **banc de calibration** le temps du
+   boot HLE pur ; ne pas le considérer comme livrable.
+3. Implémenter le boot HLE pur depuis le reset, valider avec un
+   `--bios-check-boot N` qui compare réel et HLE **depuis le reset**.
+4. Si le temps manque, utiliser la voie B comme pont de sync, mais laisser la
+   voie A comme critère de livraison.
+
+## 6. Plan de travail
+
+### P0 — Hand-off `$C112D2` (FAIT le 2026-12-07)
+
+- `H_RETURN` saute à `$C112D2` au lieu de popper la pile.
+- `$C112D2` et `$C1870C` sont du code 68000 invité aux adresses réelles :
+  flags contrat, watchdog, SR, attente VBlank, reset pile/registres, clear
+  palette, `jmp $122`.
+- Prouvé : mslug/euro `--bios-check 400` bit-identique.
+- Reste de P0 : modéliser le dispatch réel (`$C18462`, `$C13A3C`, `$C1839A`,
+  tables `$C1137A`/`$C11168`) pour les cartouches/variantes qui en dépendent
+  (euro-s1, tophuntr).
+
+### P1 — Freeze exact (si on garde le banc)
+
+- Détecter le vrai hand-off (`$C112CE`/`$122` ou `$7CC`), pas le premier EXEC
+  cartouche.
+- Sauver l'état **à l'instruction** de hand-off, pas après `ng_frame`.
+- Renommer le rapport `game entry pc` en `first cart exec` ; exposer
+  séparément `handoff pc/frame/cycle`.
+- Régénérer les 32 blobs séquentiellement (pas en parallèle : deux boots
+  parallèles divergent de 19 octets, cf. commit `32dd323`).
+
+### P2 — Boot sans état gelé
+
+- Rendre le plafond `frame_steps` de `core_dsy_boot` configurable et capturer
+  le boot complet (0 → 290 trames) en DSY événementiel.
+- Enumérer les routines de boot BIOS et leurs effets observables :
+  tests RAM/VRAM, checksums, init entrées/crédits, RTC, palette, hand-off.
+- Implémenter le boot HLE depuis le reset (voie A) ou brancher le boot réel
+  (voie B).
+- Ajouter `--bios-check-boot N` : deux machines depuis le reset, comparaison
+  octet par octet à chaque trame.
+- Supprimer `neogeo_bios_boot.h` et `tools/neogeo_bios_freeze.py` de la
+  livraison quand la voie A passe.
+
+### P3 — Validation
+
+- 2000 trames bit-identiques par variante et par cartouche de la campagne.
+- Vérifier les 16 variantes (ou justifier celles qui n'ont pas de blob).
+- Refaire le comptage « 20 cartouches démarrent à 320 trames » avec un
+  critère de PC/état, pas seulement le nombre de trames : mslug est un
+  contre-exemple actuel (PC `0x4` à la 6e trame).
+- Comparer les images et la WRAM, pas seulement le PC.
+
+### P4 — Nettoyage / doc
+
+- Mettre à jour `docs/NEOGEO.fr.md` et `deepeel/docs/NEOGEO-SYNC.fr.md`.
+- Incrémenter la version dans `CMakeLists.txt` (m0boy) à chaque changement
+  visible.
+- Retirer ou garder les sondes `NG_FREEZE_ENTRY`, `NG_DUMP_RESET`,
+  `NG_PROBE_WRAM`, `NG_HLE_TRACE`, `NG_HLE_OPS` : elles sont utiles, mais
+  doivent rester derrière une variable d'environnement et documentées.
+
+## 7. Commandes utiles
+
+Build hôte (m0boy) :
+
+```sh
+cd /home/m/dev/m0boy
+cmake --build build-nolto --target neogeo_host -j8
+```
+
+Freeze réel (Metal Slug, euro) :
+
+```sh
+./build-nolto/bin/neogeo_host \
+  /home/m/Téléchargements/mslug.zip \
+  /home/m/Téléchargements/neogeo.zip \
+  --bios-key euro --bios-freeze /tmp/mslug-euro.ngb
+```
+
+Contrôle différentiel (5 trames = passe, 6 = divergence) :
+
+```sh
+./build-nolto/bin/neogeo_host \
+  /home/m/Téléchargements/mslug.zip \
+  /home/m/Téléchargements/neogeo.zip \
+  --bios-hle=euro --bios-key euro --bios-check 6
+```
+
+Top Hunter :
+
+```sh
+./build-nolto/bin/neogeo_host \
+  /home/m/Téléchargements/tophuntr.zip \
+  /home/m/Téléchargements/neogeo.zip \
+  --bios-hle=euro --bios-key euro --bios-check 5
+```
+
+Sonde des écritures WRAM + trace des fetches BIOS :
+
+```sh
+NG_PROBE_WRAM=/tmp/probe.txt NG_HLE_TRACE=1 \
+./build-nolto/bin/neogeo_host \
+  /home/m/Téléchargements/mslug.zip \
+  /home/m/Téléchargements/neogeo.zip \
+  --bios-hle=euro --bios-key euro --bios-check 6
+```
+
+Dump de l'état au premier EXEC cartouche et au reset :
+
+```sh
+NG_FREEZE_ENTRY=/tmp/entry.bin NG_DUMP_RESET=/tmp/reset.bin \
+./build-nolto/bin/neogeo_host \
+  /home/m/Téléchargements/mslug.zip \
+  /home/m/Téléchargements/neogeo.zip \
+  --bios-key euro --bios-freeze /tmp/freeze.ngb
+```
+
+Capture DSY du boot (deepeel) :
+
+```sh
+DEEPEEL_DSY_FROM=1 ./build/deepeel neogeo explore \
+  /home/m/Téléchargements/mslug.zip \
+  --bios /home/m/Téléchargements/neogeo.zip \
+  --dsy-boot 281 /tmp/ngboot-full.dsy --dsy-events
+```
+
+## 8. Artefacts
+
+- Freeze frais : `/tmp/fresh-euro.ngb`, `/tmp/fresh-euro-s1.ngb`,
+  `/tmp/fresh-top.ngb`.
+- États dumpés : `/tmp/mslug.entry`, `/tmp/mslug.reset`, `/tmp/top.entry`.
+- Sondes : `/tmp/probe-hle.txt`, `/tmp/probe-top.txt`,
+  `/tmp/top-trace.txt`, `/tmp/realboot.txt`.
+- BIOS désassemblé : `/tmp/ngbios/sp-s2.swap`, `/tmp/ngbios/mslug-p.bin`.
+- Blobs : `targets/neogeo/runtime/neogeo_bios_boot.h`.
+- Générateur : `tools/neogeo_bios_freeze.py`.
+
+## 9. Questions ouvertes
+
+- Le hand-off `$C112D2` suffit-il à lui seul à rendre mslug/tophuntr
+  bit-identiques après 6 trames, ou les services `MESS_OUT`/`SYSTEM_IO` et les
+  chemins approximés divergent-ils ensuite ?
+- Quelle est la vraie trame d'entrée jeu pour le mapping d'un film TAS :
+  `$C112CE` (trame 279) ou le freeze (trame 280) ? Le cycle exact est connu ;
+  le chemin TAS actuel utilise le profil NGB2 à la trame 569, donc ce point
+  concerne surtout le boot autonome.
+- Les 16 variantes ont-elles toutes un intérêt de livraison, ou peut-on
+  réduire la matrice ?
+- Le boot HLE pur doit-il modéliser les tests RAM/VRAM du BIOS au cycle près,
+  ou seulement leurs effets observables ? La réponse dépend de la tolérance
+  de `--bios-check-boot` (octet par octet = il faut les effets exacts).
+
+## 10. Journal
+
+### 2026-12-07
+
+- Vérifié que les blobs `euro` et `euro-s1` (mslug) sont identiques aux
+  freezes frais ; l'hypothèse « blobs périmés » est retirée.
+- Mesuré la séquence réelle : premier EXEC cartouche `$8F6` trame 279,
+  hand-off `$C112CE` trame 279, freeze trame 280 dans le clear RAM du jeu.
+- Identifié `H_RETURN`/`$C112D2` comme cause du crash mslug (PC `0x4` à la
+  6e trame) et de la boucle tophuntr (397 × `$C00444` contre 1 côté réel).
+- Mesuré la dérive de cycles (±4 puis +3 080) et la divergence de pile.
+- Constaté le plafond de 20 M pas/trame de `core_dsy_boot` (boot DSY arrêté à
+  202/281).
+- Ajouté les sondes `NG_FREEZE_ENTRY`, `NG_DUMP_RESET`, `NG_HLE_TRACE` et
+  `NG_HLE_OPS` (derrière variables d'environnement) pour rendre ces mesures
+  reproductibles.
+- **P0 livré** : `$C112D2` + `$C1870C` réimplémentés en 68000 invité aux
+  adresses BIOS réelles ; `H_RETURN` y saute. Metal Slug / `euro`
+  `--bios-check 400` = **400 trames bit-identiques**.
+- Relevé les deux divergences restantes : `euro-s1` trame 5, Top Hunter
+  trame 0 (cause distincte du hand-off).

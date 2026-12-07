@@ -92,6 +92,35 @@ static const Hook *hook_at(uint32_t pc)
     return NULL;
 }
 
+/* Reimplementation of SYSTEM_RETURN ($C112D2) as guest code placed at the
+ * real BIOS address.  The routine is not a plain `rts`: it sets the contract
+ * flags, asks for the VBlank handshake ($C1870C waits until SYSTEM_INT1
+ * clears $10FE8C), then resets the stack, clears the registers and the
+ * palette, and jumps into the cart.  Executing it on the CPU (rather than
+ * charging it synchronously from C) is what keeps the hand-off cycle-exact:
+ * it spans a frame boundary exactly like the real BIOS, so the VBlank IRQ
+ * and the snapshot taken inside the palette clear line up.  The bytes are the
+ * canonical 68000 encodings of the same operations, not a copy of the SNK
+ * image.  Stage 1 stops after the palette clear and jumps to the cart entry;
+ * the launch dispatch of the real BIOS is still to be modelled. */
+static const uint8_t handoff_code[] = {
+    0x13, 0xfc, 0x00, 0xff, 0x00, 0x10, 0xfe, 0xe1, 0x33, 0xfc, 0x40, 0x00,
+    0x00, 0x3c, 0x00, 0x06, 0x08, 0xb9, 0x00, 0x07, 0x00, 0x10, 0xfd, 0x80,
+    0x13, 0xc0, 0x00, 0x30, 0x00, 0x01, 0x33, 0xfc, 0x00, 0x07, 0x00, 0x3c,
+    0x00, 0x0c, 0x46, 0xfc, 0x20, 0x00, 0x4e, 0xba, 0x74, 0x0e, 0x13, 0xc0,
+    0x00, 0x3a, 0x00, 0x03, 0x4f, 0xf9, 0x00, 0x10, 0xf3, 0x00, 0x70, 0x00,
+    0x22, 0x00, 0x24, 0x00, 0x26, 0x00, 0x28, 0x00, 0x2a, 0x00, 0x2c, 0x00,
+    0x20, 0x40, 0x3e, 0x3c, 0x00, 0x1f, 0x43, 0xf9, 0x00, 0x40, 0x20, 0x00,
+    0x48, 0xe1, 0xfe, 0x80, 0x48, 0xe1, 0xfe, 0x80, 0x48, 0xe1, 0xfe, 0x80,
+    0x48, 0xe1, 0xfe, 0x80, 0x48, 0xe1, 0xfe, 0x80, 0x48, 0xe1, 0xfe, 0x80,
+    0x48, 0xe1, 0xfe, 0x80, 0x48, 0xe1, 0xfe, 0x80, 0x51, 0xcf, 0xff, 0xde,
+    0x4e, 0xf9, 0x00, 0x00, 0x01, 0x22,
+};
+static const uint8_t wait_code[] = {
+    0x13, 0xfc, 0x00, 0x01, 0x00, 0x10, 0xfe, 0x8c, 0x4a, 0x39, 0x00, 0x10,
+    0xfe, 0x8c, 0x66, 0xf8, 0x4e, 0x75,
+};
+
 static void synth_rom(NgRom *rom)
 {
     rom->size = 0x20000;
@@ -110,6 +139,10 @@ static void synth_rom(NgRom *rom)
      * guard calls made before the game replaces them */
     const uint32_t vec = 0xc0000400;
     for (unsigned i = 8; i < 0x80; i += 4) memcpy(bytes + i, &vec, 4);
+    /* the reimplemented SYSTEM_RETURN and its VBlank wait, at the BIOS
+     * addresses the game/BIOS call */
+    memcpy(bytes + 0x112d2, handoff_code, sizeof handoff_code);
+    memcpy(bytes + 0x1870c, wait_code, sizeof wait_code);
 }
 
 int ng_bios_hle_enable(NgMachine *m, const NgBiosVariant *v)
@@ -148,7 +181,11 @@ int ng_bios_hle_active(const NgMachine *m)
 #include "../../megadrive/runtime/md_m68k_time.h"
 
 /* Charge one emulated instruction exactly like md_full_execute would. */
-#define O(op) do { cycles += md_m68k_cycles(op); instructions += 1; } while (0)
+static int o_trace(void) { static int f = -1; if (f < 0) f = getenv("NG_HLE_OPS") != NULL; return f; }
+#define O(op) do { cycles += md_m68k_cycles(op); instructions += 1; \
+    if (o_trace()) fprintf(stderr, "NGHLEO cyc+%u total=%u op=%04x\n", md_m68k_cycles(op), cycles, (unsigned)(op)); } while (0)
+#define BR(n) do { cycles += (n); instructions += 1; \
+    if (o_trace()) fprintf(stderr, "NGHLEO cyc+%u total=%u op=br\n", (unsigned)(n), cycles); } while (0)
 #define MOVEM(op, n) do { O(op); cycles += (n) * 8u; } while (0)
 
 /* A BIOS-visible byte write through the board bus (latches, io board).
@@ -203,8 +240,8 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
     unsigned cycles = *cp, instructions = *ip;
     uint8_t *w = s->wram;
     O(0x4A39);                          /* tst.b $10FDC2 */
-    if (w[0xFDC2]) { cycles += 10; instructions += 1; *cp = cycles; *ip = instructions; return; }
-    cycles += 8; instructions += 1;     /* bne.s not taken */
+    if (w[0xFDC2]) { BR(10); *cp = cycles; *ip = instructions; return; }
+    BR(8);     /* bne.s not taken */
     O(0x5239); w[0xFDC2] = 1;           /* addq.b #1,$10FDC2 */
     O(0x23FC); wram_wr32(s, 0xFEC6, 0x0010FECA);   /* move.l #$10FECA,$10FEC6 */
     O(0x41F9);                          /* lea $10FF00,a0 */
@@ -214,7 +251,7 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
     const uint32_t a0 = 0x10FF00;
     const uint32_t cursor = wram_rd32(s, 0xFDBE);
     if (a0 < cursor) {                  /* bcs.s $18760: queued blocks */
-        cycles += 10; instructions += 1;
+        BR(10);
         if (wram_rd32(s, a0))
             TRACE_UNPORTED("MESS_OUT block at %08x not emulated\n", wram_rd32(s, a0));
         /* the walk ends by resetting the cursor ($1874E path) */
@@ -224,7 +261,7 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
         *cp = cycles; *ip = instructions;
         return;
     }
-    cycles += 8; instructions += 1;     /* bcs.s not taken */
+    BR(8);     /* bcs.s not taken */
     O(0x23FC); wram_wr32(s, 0xFDBE, 0x0010FF00);
     O(0x4239); w[0xFDC2] = 0;
     O(0x4E75);
@@ -242,28 +279,28 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     unsigned request = w[0xFD81];
     O(0x4A2D);                          /* tst.b $10FD82 */
     if (!w[0xFD82]) {
-        cycles += 8; instructions += 1; O(0x4E75);
+        BR(8); O(0x4E75);
         *cp = cycles; *ip = instructions;
         return;
     }
-    cycles += 10; instructions += 1;    /* bne.s taken */
+    BR(10);    /* bne.s taken */
     O(0x0C2D);                          /* cmpi.b #1,$10FD81 (dead) */
     O(0x6026);                          /* bra.s $126EA */
     O(0x4A2D);                          /* tst.b $10FEBB */
-    if (w[0xFEBB]) { cycles += 10; instructions += 1; }
+    if (w[0xFEBB]) { BR(10); }
     else {
-        cycles += 8; instructions += 1;
+        BR(8);
         O(0x13FC); hle_poke(m, 0x380031, 0xff);   /* move.b #$FF,$380031 */
     }
     O(0x4A2D);                          /* tst.b $10FD81 */
-    if (!request) { cycles += 10; instructions += 1; }   /* beq.s $12732 */
+    if (!request) { BR(10); }   /* beq.s $12732 */
     else {
-        cycles += 8; instructions += 1;
+        BR(8);
         O(0x0839);                      /* btst #4,$D00038 */
         if (!(k[0x38] & 0x10)) {
-            cycles += 8; instructions += 1;
+            BR(8);
             TRACE_UNPORTED("$C12A18 card/start check (request %u)\n", request);
-        } else cycles += 10; instructions += 1;
+        } else BR(10);
     }
     O(0x13C0); hle_poke(m, 0x3A001D, 0);   /* move.b d0,$3A001D: SRAM window on */
     O(0x49F9);                          /* lea $D08000,a4 */
@@ -278,14 +315,14 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     O(0xC200);                          /* and.b d0,d1 */
     O(0x1B41); w[0xFEDF] = (uint8_t)p2_change;   /* move.b d1,$10FEDF */
     O(0x4A2D);                          /* tst.b $10FD81 */
-    if (!request) { cycles += 10; instructions += 1; }   /* beq.s $12768 */
+    if (!request) { BR(10); }   /* beq.s $12768 */
     else {
-        cycles += 8; instructions += 1; /* beq.s not taken */
+        BR(8); /* beq.s not taken */
         O(0x0801);                      /* btst #7,d1 */
         if (p2_change & 0x80) {
-            cycles += 10; instructions += 1;
+            BR(10);
             TRACE_UNPORTED("P2 change hook $C18F74\n");
-        } else cycles += 8; instructions += 1;
+        } else BR(8);
     }
     O(0x1039);                          /* move.b $320001,d0 */
     unsigned coin = ~(uint8_t)ng_peek16(m, 0x320001) & 0xff;
@@ -316,8 +353,8 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         O(0x4EBA);                      /* jsr $128A6 */
         unsigned mask = d2 & (pass ? 2u : 1u);
         O(0xC602);                      /* and.b d2,d3 */
-        if (!mask) { cycles += 10; instructions += 1; O(0x4E75); continue; }
-        cycles += 8; instructions += 1; /* beq.s not taken */
+        if (!mask) { BR(10); O(0x4E75); continue; }
+        BR(8); /* beq.s not taken */
         any_button = 1;
         O(0x7E01);                      /* moveq #1,d7 */
         O(0xDF36); (void)0;             /* add.b d7,0(a6,d4.w) */
@@ -326,28 +363,28 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         k[0x2C + pass]++;
         O(0x4A2D);                      /* tst.b $10FEBC */
         if (!w[0xFEBC]) {
-            cycles += 8; instructions += 1;
+            BR(8);
             unsigned off = pass ? 8u : 4u;
             uint32_t a2 = (uint32_t)k[0x12] << 24 | k[0x13] << 16 | k[0x14] << 8 | k[0x15];
             uint32_t a1 = (uint32_t)k[0x16] << 24 | k[0x17] << 16 | k[0x18] << 8 | k[0x19];
             if (a2) { ng_poke(m, (a2 + off) & 0xffffff, 1); ng_poke(m, (a2 + off) & 0xffffff, 0); }
             if (a1) { ng_poke(m, (a1 + off) & 0xffffff, 1); ng_poke(m, (a1 + off) & 0xffffff, 0); }
             O(0xDFB2); O(0xDFB1);       /* add.l d7,0(a2,d5) / 0(a1,d5) */
-        } else cycles += 10; instructions += 1;
+        } else BR(10);
         unsigned counter = k[0x24 + pass];
         O(0x1036);                      /* move.b 0(a6,d4.w),d0 */
         unsigned threshold = k[0x38 + 2 * pass];
         O(0x9013);                      /* sub.b (a3),d0 */
-        if (counter < threshold) { cycles += 10; instructions += 1; O(0x4E75); continue; }
-        cycles += 8; instructions += 1; /* bcs.s not taken */
+        if (counter < threshold) { BR(10); O(0x4E75); continue; }
+        BR(8); /* bcs.s not taken */
         O(0x1D80); k[0x24 + pass] = (uint8_t)(counter - threshold);   /* move.b d0,0(a6,d4) */
         O(0x9000);                      /* sub.b d0,d0 */
         O(0x102B);                      /* move.b 1(a3),d0 */
         O(0x122C);                      /* move.b $D0001C,d1 */
         O(0xC101);                      /* abcd d1,d0 */
         unsigned sum = bcd_add(k[0x39 + 2 * pass], k[0x1C]);
-        if (sum & 0x100) { cycles += 8; instructions += 1; O(0x103C); }   /* bcs + move #$99 */
-        else { cycles += 10; instructions += 1; }
+        if (sum & 0x100) { BR(8); O(0x103C); }   /* bcs + move #$99 */
+        else { BR(10); }
         k[0x1C] = (uint8_t)(sum & 0x100 ? 0x99 : sum);
         O(0x1940); k[0x1C] = (uint8_t)(sum & 0x100 ? 0x99 : sum);   /* move.b d0,$D0001C */
         O(0x4E75);                      /* rts */
@@ -356,7 +393,7 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     O(0x4EBA);                          /* jsr $128E6 */
     O(0x082C);                          /* btst #2,$D00022 */
     if (d1 & 4) {
-        cycles += 8; instructions += 1;
+        BR(8);
         unsigned off = 12;
         uint32_t a2 = (uint32_t)k[0x12] << 24 | k[0x13] << 16 | k[0x14] << 8 | k[0x15];
         uint32_t a1 = (uint32_t)k[0x16] << 24 | k[0x17] << 16 | k[0x18] << 8 | k[0x19];
@@ -367,38 +404,38 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         O(0x102C);                      /* move.b $D0001C,d0 */
         O(0xC107);                      /* abcd d7,d0 */
         unsigned sum = bcd_add(1, k[0x1C]);
-        if (sum & 0x100) { cycles += 8; instructions += 1; O(0x103C); }
-        else { cycles += 10; instructions += 1; }
+        if (sum & 0x100) { BR(8); O(0x103C); }
+        else { BR(10); }
         O(0x1940); k[0x1C] = (uint8_t)(sum & 0x100 ? 0x99 : sum);
         O(0x4E75);
-    } else { cycles += 10; instructions += 1; }
+    } else { BR(10); }
     /* d7 set by the counter passes -> countdown refresh */
     O(0x4A07);                          /* tst.b d7 */
     if (any_button) {
-        cycles += 8; instructions += 1; /* beq.s not taken */
+        BR(8); /* beq.s not taken */
         O(0x3B6C);                      /* move.w $D00044,$10FDDA */
         w[0xFDDA] = k[0x44], w[0xFDDB] = k[0x45];
         O(0x522D); w[0xFEE2]++;         /* addq.b #1,$10FEE2 */
-    } else cycles += 10; instructions += 1;
+    } else BR(10);
     /* $C129D4 demo timeout */
     O(0x4EBA);                          /* jsr $129D4 */
     {
         O(0x4A2D);                      /* tst.b $10FEE1 */
-        if (w[0xFEE1]) { cycles += 10; instructions += 1; O(0x4E75); }
+        if (w[0xFEE1]) { BR(10); O(0x4E75); }
         else {
-            cycles += 12; instructions += 1;   /* bne.w not taken */
+            BR(12);   /* bne.w not taken */
             O(0x0C2D);                  /* cmpi.b #2,$10FD81 */
-            if (request < 2) { cycles += 10; instructions += 1; O(0x4E75); }
+            if (request < 2) { BR(10); O(0x4E75); }
             else {
-                cycles += 12; instructions += 1;   /* bcs.w not taken */
+                BR(12);   /* bcs.w not taken */
                 O(0x4A2D);              /* tst.b $10FEDB */
-                if (w[0xFEDB]) { cycles += 10; instructions += 1; O(0x4E75); }
+                if (w[0xFEDB]) { BR(10); O(0x4E75); }
                 else {
-                    cycles += 8; instructions += 1;
+                    BR(8);
                     O(0x4A2D);          /* tst.b $10FEE2 */
-                    if (!w[0xFEE2]) { cycles += 10; instructions += 1; O(0x4E75); }
+                    if (!w[0xFEE2]) { BR(10); O(0x4E75); }
                     else {
-                        cycles += 8; instructions += 1;
+                        BR(8);
                         TRACE_UNPORTED("demo timeout path\n");
                         O(0x4E75);
                     }
@@ -408,13 +445,13 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     }
     /* sound-latch countdown block */
     O(0x4A2D);                          /* tst.b $10FEBC */
-    if (w[0xFEBC]) { cycles += 10; instructions += 1; }
+    if (w[0xFEBC]) { BR(10); }
     else {
-        cycles += 8; instructions += 1;
+        BR(8);
         unsigned timer = k[0x14];
         O(0x102C);                      /* move.b $D00014,d0 */
         if (timer) {
-            cycles += 12; instructions += 1;   /* beq.w not taken */
+            BR(12);   /* beq.w not taken */
             O(0x41F9);                  /* lea $380061,a0 */
             O(0x7200);                  /* moveq #0,d1 */
             O(0x122C);                  /* move.b $D00015,d1 */
@@ -424,21 +461,21 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
             timer = (uint8_t)(timer - 1);
             O(0x1940); k[0x14] = (uint8_t)timer;
             O(0x0200);                  /* andi.b #$10,d0 */
-            if (timer & 0x10) { cycles += 8; instructions += 1; O(0x41F9); }   /* beq + lea $3800E1 */
-            else cycles += 10; instructions += 1;
+            if (timer & 0x10) { BR(8); O(0x41F9); }   /* beq + lea $3800E1 */
+            else BR(10);
             uint32_t addr = (timer & 0x10) ? 0x3800E1u : 0x380061u;
             O(0x1180);                  /* move.b d0,0(a0,d1.w) */
             hle_poke(m, addr + 2u * idx, (uint8_t)(timer & 0x10));
             O(0x6000);                  /* bra.w $1282A */
         } else {
-            cycles += 10; instructions += 1;   /* beq.w taken */
+            BR(10);   /* beq.w taken */
             O(0x7E00);                  /* moveq #0,d7 */
             O(0x4DEC);                  /* lea $D00014,a6 */
             unsigned d7 = 0;
             for (;;) {
                 O(0x4A36);              /* tst.b 0(a6,d7.w) */
                 if (k[0x14 + d7]) {
-                    cycles += 8; instructions += 1;   /* beq.s not taken */
+                    BR(8);   /* beq.s not taken */
                     O(0x5336);          /* subq.b #1,0(a6,d7.w) */
                     k[0x14 + d7]--;
                     O(0x1947); k[0x15] = (uint8_t)d7;   /* move.b d7,$D00015 */
@@ -446,11 +483,11 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
                     O(0x6008);          /* bra.s */
                     break;
                 }
-                cycles += 10; instructions += 1;   /* beq.s taken */
+                BR(10);   /* beq.s taken */
                 O(0x5207);              /* addq.b #1,d7 */
                 O(0x0C07);              /* cmpi.b #2,d7 */
-                if (d7 == 1) { cycles += 8; instructions += 1; break; }   /* bne.s not taken */
-                cycles += 10; instructions += 1;   /* bne.s taken */
+                if (d7 == 1) { BR(8); break; }   /* bne.s not taken */
+                BR(10);   /* bne.s taken */
                 d7 = 1;
             }
         }
@@ -460,27 +497,27 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     {
         unsigned tick = (uint8_t)(k[0x7D] - 1);
         O(0x532C); k[0x7D] = (uint8_t)tick;   /* subq.b #1,$D0007D */
-        if (tick) { cycles += 10; instructions += 1; }   /* bne.w taken */
+        if (tick) { BR(10); }   /* bne.w taken */
         else {
-            cycles += 12; instructions += 1;
+            BR(12);
             O(0x197C); k[0x7D] = 0x3C;  /* move.b #$3C,$D0007D */
             O(0x522C); k[0x7C]++;       /* addq.b #1,$D0007C */
             O(0x0C2C);                  /* cmpi.b #$3C,$D0007C */
-            if (k[0x7C] < 0x3C) { cycles += 10; instructions += 1; }
+            if (k[0x7C] < 0x3C) { BR(10); }
             else {
-                cycles += 12; instructions += 1;   /* bcs.w not taken */
+                BR(12);   /* bcs.w not taken */
                 O(0x422C); k[0x7C] = 0; /* clr.b */
                 O(0x522C); k[0x7B]++;   /* addq.b #1,$D0007B */
                 O(0x0C2C);              /* cmpi.b #$3C,$D0007B */
-                if (k[0x7B] < 0x3C) { cycles += 10; instructions += 1; }
+                if (k[0x7B] < 0x3C) { BR(10); }
                 else {
-                    cycles += 12; instructions += 1;
+                    BR(12);
                     O(0x422C); k[0x7B] = 0;
                     O(0x582C); k[0x7A] = (uint8_t)(k[0x7A] + 4);   /* addq.b #4,$D0007A */
                     O(0x0C2C);          /* cmpi.b #$60,$D0007A */
-                    if (k[0x7A] < 0x60) { cycles += 10; instructions += 1; }
+                    if (k[0x7A] < 0x60) { BR(10); }
                     else {
-                        cycles += 12; instructions += 1;
+                        BR(12);
                         O(0x422C); k[0x7A] = 0;
                     }
                 }
@@ -490,29 +527,29 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     }
     /* coin-counter output latch */
     O(0x4A2D);                          /* tst.b $10FEBB */
-    if (w[0xFEBB]) { cycles += 10; instructions += 1; }
+    if (w[0xFEBB]) { BR(10); }
     else {
-        cycles += 8; instructions += 1;
+        BR(8);
         unsigned bcd = k[0x1C];
         O(0x102C);                      /* move.b $D0001C,d0 */
         O(0x123C);                      /* move.b #$EF,d1 */
         unsigned latch = 0xEF;
         O(0x082D);                      /* btst #0,$10FE8B */
         if (w[0xFE8B] & 1) {
-            cycles += 8; instructions += 1;   /* beq.s not taken */
+            BR(8);   /* beq.s not taken */
             O(0x102C);                  /* move.b $D0001D,d0 */
             bcd = k[0x1D];
             O(0x123C);                  /* move.b #$DF,d1 */
             latch = 0xDF;
-        } else { cycles += 10; instructions += 1; }
+        } else { BR(10); }
         O(0x4600);                      /* not.b d0 */
         O(0x13C0); hle_poke(m, 0x380041, (uint8_t)~bcd);
         O(0x4EBA);                      /* jsr $121C6 */
         {
             O(0x4A39);                  /* tst.b $10FEBF */
-            if (w[0xFEBF]) { cycles += 10; instructions += 1; }
+            if (w[0xFEBF]) { BR(10); }
             else {
-                cycles += 8; instructions += 1;
+                BR(8);
                 O(0x13C0); hle_poke(m, 0x3A000D, 0);   /* SRAM window off */
             }
             O(0x4E75);
@@ -532,17 +569,17 @@ static void door_record_update(uint8_t *rec, unsigned cur, unsigned *cp, unsigne
     unsigned d1 = rec[2];
     O(0xB200);                          /* cmp.b d0,d1 */
     if (d1 != cur) {
-        cycles += 10; instructions += 1;   /* bne.s taken */
+        BR(10);   /* bne.s taken */
         O(0x117C); rec[5] = 0x10;       /* move.b #$10,5(a0) */
         O(0x1140); rec[4] = (uint8_t)cur;   /* move.b d0,4(a0) */
     } else {
-        cycles += 8; instructions += 1; /* bne.s not taken */
+        BR(8); /* bne.s not taken */
         O(0x5328);                      /* subq.b #1,5(a0) */
         unsigned t = (uint8_t)(rec[5] - 1);
-        if ((int8_t)t >= 0) { cycles += 10; instructions += 1;   /* bpl.s taken */
+        if ((int8_t)t >= 0) { BR(10);   /* bpl.s taken */
             O(0x4228); rec[4] = 0;      /* clr.b 4(a0) */
             rec[5] = (uint8_t)t;
-        } else { cycles += 8; instructions += 1;   /* bpl.s not taken */
+        } else { BR(8);   /* bpl.s not taken */
             O(0x117C); rec[5] = 8;      /* move.b #$8,5(a0) */
             O(0x6006);                  /* bra.s */
             O(0x1140); rec[4] = (uint8_t)cur;
@@ -616,13 +653,13 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
     /* device-type checks ($186DA adjust: only for record type 3) */
     O(0x0C2D);                          /* cmpi.b #$3,$10FD94 */
     if (w[0xFD94] == 3) {
-        cycles += 10; instructions += 1;
+        BR(10);
         TRACE_UNPORTED("$C186DA device adjust\n");
     } else {
-        cycles += 8; instructions += 1;
+        BR(8);
         O(0x0C2D);                      /* cmpi.b #$3,$10FD9A */
-        if (w[0xFD9A] != 3) { cycles += 10; instructions += 1; }   /* bne.s taken */
-        else { cycles += 8; instructions += 1;
+        if (w[0xFD9A] != 3) { BR(10); }   /* bne.s taken */
+        else { BR(8);
             TRACE_UNPORTED("$C186DA device adjust\n"); }
     }
     /* $C18656 pass 1: slot $10FD94 with ~p1 (d4 low byte), d7 = $CF */
@@ -630,24 +667,24 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
     O(0x4EBA);                          /* jsr $18656 */
     {
         O(0x0C10);                      /* cmpi.b #3,(a0) */
-        if (w[0xFD94] == 3) { cycles += 10; instructions += 1;
+        if (w[0xFD94] == 3) { BR(10);
             TRACE_UNPORTED("door slot type 3 path\n"); }
         else {
-            cycles += 8; instructions += 1;
+            BR(8);
             O(0x1004);                  /* move.b d4,d0 */
             O(0x4EBA);                  /* jsr $1866C */
             door_record_update(w + 0xFD94, (uint8_t)~p1b, &cycles, &instructions);
             O(0x41E8);                  /* lea 12(a0),a0 */
             O(0x4A10);                  /* tst.b (a0) */
             if (!w[0xFDA0]) {           /* beq.s $186A6 */
-                cycles += 10; instructions += 1;
+                BR(10);
                 O(0x4228); w[0xFDA1] = 0;   /* clr.b 1(a0) */
                 O(0x42A8); w[0xFDA2] = w[0xFDA3] = w[0xFDA4] = w[0xFDA5] = 0;   /* clr.l 2(a0) */
                 O(0xC407); d2 &= 0xCF;  /* and.b d7,d2 */
                 O(0xC607); d3 &= 0xCF;  /* and.b d7,d3 */
                 O(0x4E75);              /* rts */
             } else {
-                cycles += 8; instructions += 1;
+                BR(8);
                 TRACE_UNPORTED("coin-door second record path\n");
                 O(0x1005);              /* move.b d5,d0 */
                 O(0x4EBA);              /* jsr $1866C */
@@ -662,24 +699,24 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
     O(0x4EBA);                          /* jsr $18656 */
     {
         O(0x0C10);
-        if (w[0xFD9A] == 3) { cycles += 10; instructions += 1;
+        if (w[0xFD9A] == 3) { BR(10);
             TRACE_UNPORTED("door slot type 3 path\n"); }
         else {
-            cycles += 8; instructions += 1;
+            BR(8);
             O(0x1004);                  /* move.b d4,d0 (swapped d4 low byte = 0) */
             O(0x4EBA);                  /* jsr $1866C */
             door_record_update(w + 0xFD9A, 0xff, &cycles, &instructions);
             O(0x41E8);
             O(0x4A10);
             if (!w[0xFDA6]) {
-                cycles += 10; instructions += 1;
+                BR(10);
                 O(0x4228); w[0xFDA7] = 0;
                 O(0x42A8); w[0xFDA8] = w[0xFDA9] = w[0xFDAA] = w[0xFDAB] = 0;
                 O(0xC407); d2 &= 0x3F;
                 O(0xC607); d3 &= 0x3F;
                 O(0x4E75);
             } else {
-                cycles += 8; instructions += 1;
+                BR(8);
                 TRACE_UNPORTED("coin-door fourth record path\n");
                 O(0x1005);
                 O(0x4EBA);
@@ -693,12 +730,12 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
     O(0x7001);                          /* moveq #1,d0 */
     O(0x4EBA);                          /* jsr $1862E */
     O(0x0C10);                          /* cmpi.b #3,(a0) */
-    if (w[0xFD94] != 3) { cycles += 10; instructions += 1; O(0x4E75); }
-    else { cycles += 8; instructions += 1; TRACE_UNPORTED("1862E type-3 path\n"); O(0x4E75); }
+    if (w[0xFD94] != 3) { BR(10); O(0x4E75); }
+    else { BR(8); TRACE_UNPORTED("1862E type-3 path\n"); O(0x4E75); }
     O(0x41ED); O(0x7003); O(0x4EBA);    /* second $1862E */
     O(0x0C10);
-    if (w[0xFD9A] != 3) { cycles += 10; instructions += 1; O(0x4E75); }
-    else { cycles += 8; instructions += 1; TRACE_UNPORTED("1862E type-3 path\n"); O(0x4E75); }
+    if (w[0xFD9A] != 3) { BR(10); O(0x4E75); }
+    else { BR(8); TRACE_UNPORTED("1862E type-3 path\n"); O(0x4E75); }
     /* store the group */
     O(0x1B42); w[0xFEDC] = (uint8_t)d2; /* move.b d2,$10FEDC */
     O(0x1B43); w[0xFEDD] = (uint8_t)d3;
@@ -716,10 +753,10 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
         O(0x4EBA);                      /* jsr $185DE */
         O(0x0C10);                      /* cmpi.b #3,(a0) */
         if (*src == 3) {
-            cycles += 10; instructions += 1;
+            BR(10);
             TRACE_UNPORTED("$C185EE device-3 copy\n");
         } else {
-            cycles += 8; instructions += 1;
+            BR(8);
             O(0x2290);                  /* move.l (a0),(a1) */
             memcpy(dst, src, 4);
             O(0x3368);                  /* move.w 4(a0),4(a1) */
@@ -748,50 +785,50 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
     O(0x4EBA);                          /* jsr $1850E */
     bios_coin_door(m, &cycles, &instructions);
     O(0x4A79);                          /* tst.w $C116C6 */
-    cycles += 10; instructions += 1;    /* bne.w taken (target is the fall-through) */
+    BR(10);    /* bne.w taken (target is the fall-through) */
     O(0x4A2D);                          /* tst.b $10FEE1 */
     int fee1 = (int8_t)w[0xFEE1];
-    if (fee1 < 0) { cycles += 10; instructions += 1; }   /* bmi.s taken */
+    if (fee1 < 0) { BR(10); }   /* bmi.s taken */
     else {
-        cycles += 8; instructions += 1;
-        if (fee1 == 0) { cycles += 10; instructions += 1; }   /* beq.s taken */
+        BR(8);
+        if (fee1 == 0) { BR(10); }   /* beq.s taken */
         else {
-            cycles += 8; instructions += 1;
+            BR(8);
             O(0x532D); w[0xFEE1]--;     /* subq.b #1,$10FEE1 */
             O(0x600E);                  /* bra.s $116B2 */
         }
     }
     if (fee1 == 0 && (w[0xFD80] & 0x80)) {
         O(0x4A2D);                      /* tst.b $10FD80 */
-        cycles += 8; instructions += 1; /* bpl.s not taken */
+        BR(8); /* bpl.s not taken */
         O(0x4EBA);                      /* jsr $116C8 */
         TRACE_UNPORTED("attract logic $C116C8 (approximate cost)\n");
         cycles += 100; instructions += 20;
         O(0x4EBA);                      /* jsr $1183C */
         O(0x4A2D);                      /* tst.b $10FEBB */
         if (!w[0xFEBB]) {
-            cycles += 8; instructions += 1;
+            BR(8);
             O(0x13FC); hle_poke(m, 0x380031, 0xff);
-        } else cycles += 10; instructions += 1;
+        } else BR(10);
         O(0x4A2D);                      /* tst.b $10FEE1 */
-        if (w[0xFEE1]) { cycles += 10; instructions += 1; }
+        if (w[0xFEE1]) { BR(10); }
         else {
-            cycles += 8; instructions += 1;
+            BR(8);
             TRACE_UNPORTED("credit decision path (approximate cost)\n");
             cycles += 100; instructions += 20;
         }
         O(0x4E75);                      /* rts */
     }
     O(0x4A2D);                          /* tst.b $10FD82 */
-    if (!w[0xFD82]) { cycles += 10; instructions += 1; O(0x4E75); }
+    if (!w[0xFD82]) { BR(10); O(0x4E75); }
     else {
-        cycles += 8; instructions += 1;
+        BR(8);
         O(0x0C2D);                      /* cmpi.b #$2,$10FDAF */
         if (w[0xFDAF] == 2) {
-            cycles += 8; instructions += 1;
+            BR(8);
             TRACE_UNPORTED("second counters $C12BE6 (approximate cost)\n");
             cycles += 100; instructions += 15;
-        } else cycles += 10; instructions += 1;
+        } else BR(10);
         O(0x4E75);
     }
     *cp = cycles; *ip = instructions;
@@ -804,6 +841,8 @@ static void service_int1(NgMachine *m)
     NgState *s = ng_state(m);
     uint32_t d[8], a[8];
     ng_bios_hle_regs(m, d, a);
+    if (hle_trace()) fprintf(stderr, "NGHLEI f=%llu cyc=%llu a7=%06x d0=%08x d2=%08x d7=%08x a0=%08x fee3=%02x\n",
+        (unsigned long long)s->frame, (unsigned long long)s->cycle, a[7], d[0], d[2], d[7], a[0], s->wram[0xFEE3]);
     unsigned cycles = 0, instructions = 0;
     uint8_t *w = s->wram;
     O(0x4EF9);                          /* jmp abs.l (the jump-table entry) */
@@ -815,9 +854,9 @@ static void service_int1(NgMachine *m)
     O(0x13C0);                          /* move.b d0,$300001: watchdog poke */
     O(0x4A39);                          /* tst.b $10FEE3 */
     if (w[0xFEE3]) {
-        cycles += 10; instructions += 1;   /* bne.s taken */
+        BR(10);   /* bne.s taken */
     } else {
-        cycles += 8; instructions += 1;
+        BR(8);
         /* movem.l d0-d7/a0-a6,-(sp): 15 longwords left below the caller stack
          * (mask $FFFE; predecrement: a6 at sp-4, d0 at sp-60) */
         MOVEM(0x48E7, 15);
@@ -831,13 +870,24 @@ static void service_int1(NgMachine *m)
         }
         O(0x4EBA);                      /* jsr MESS_OUT */
         bios_mess_out(m, &cycles, &instructions);
+        if (hle_trace()) fprintf(stderr, "NGHLEC f=%llu after MESS_OUT cycles=%u\n",
+                (unsigned long long)s->frame, cycles);
         O(0x4EBA);                      /* jsr SYSTEM_IO */
         bios_system_io(m, &cycles, &instructions);
+        if (hle_trace()) fprintf(stderr, "NGHLEC f=%llu after SYSTEM_IO cycles=%u\n",
+                (unsigned long long)s->frame, cycles);
         O(0x4239); w[0xFE8C] = 0;       /* clr.b $10FE8C */
         MOVEM(0x4CDF, 15);              /* movem.l (sp)+,d0-d7/a0-a6 (discarded) */
     }
     O(0x5239); w[0xFEE4]++;             /* addq.b #1,$10FEE4 */
     O(0x4E73);                          /* rte */
+    if (hle_trace()) {
+        NgMainState st;
+        ng_main_state(m, &st);
+        fprintf(stderr, "NGHLEC f=%llu INT1 board=%llu cpu=%llu cycles=%u instructions=%u\n",
+                (unsigned long long)s->frame, (unsigned long long)s->cycle,
+                (unsigned long long)st.cycles, cycles, instructions);
+    }
     ng_bios_hle_work(m, cycles, instructions);
     ng_bios_hle_rte(m);
 }
@@ -879,6 +929,14 @@ static int service(NgMachine *m, const Hook *hk)
     case H_LSP_1ST:     /* every sprite tile parked off-screen (vertical disable) */
         for (unsigned i = 0x8200; i < 0x8200 + 381; ++i) s->vram[i] |= 0x40;
         break;
+    case H_RETURN:
+        /* $C00444 is `jmp $C112D2.l` (SYSTEM_RETURN).  Charge the jump and
+         * let the CPU run the reimplemented hand-off in the synthetic BIOS;
+         * it busy-waits for the VBlank IRQ, so it crosses the frame boundary
+         * exactly like the real routine.  Do not pop the stack here. */
+        ng_bios_hle_work(m, md_m68k_cycles(0x4EF9), 1);
+        ng_set_pc(m, 0xc112d2);
+        return 1;
     default: break;
     }
     ng_bios_hle_return(m);

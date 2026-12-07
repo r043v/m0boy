@@ -38,7 +38,7 @@ static int write_freeze(NgMachine *m, const char *path)
     return ok;
 }
 
-typedef struct { int armed; uint32_t entry_pc; } FreezeWatch;
+typedef struct { int armed; uint32_t entry_pc; NgMachine *m; const char *entry_dump; } FreezeWatch;
 
 static void freeze_observe(void *user, const NgEvent *e)
 {
@@ -47,6 +47,16 @@ static void freeze_observe(void *user, const NgEvent *e)
     if (e->address < 0x80) return;
     w->armed = 1;   /* the BIOS jumped into the game: first cart instruction */
     w->entry_pc = e->address;
+    if (w->entry_dump && w->m) {   /* debug: dump the state at the hand-off */
+        NgSnapshot snap;
+        ng_save(w->m, &snap);
+        FILE *f = fopen(w->entry_dump, "wb");
+        if (f) { fwrite(&snap, sizeof snap, 1, f); fclose(f); }
+        fprintf(stderr, "neogeo_host: entry dump %s pc=%06x frame=%llu cycle=%llu\n",
+                w->entry_dump, e->address,
+                (unsigned long long)ng_state(w->m)->frame,
+                (unsigned long long)ng_state(w->m)->cycle);
+    }
 }
 
 /* divergence forensics: which machine writes the contested WRAM bytes, when */
@@ -55,6 +65,9 @@ typedef struct { FILE *f; char tag; } ProbeCtx;
 static void wram_probe(void *user, const NgEvent *e)
 {
     ProbeCtx *p = user;
+    if (e->kind == NG_IRQ_RAISE && e->device == NG_VIDEO)
+        fprintf(p->f, "%c irq-raise cycle %llu src %u\n", p->tag,
+                (unsigned long long)e->cycle, e->address);
     if (e->kind != NG_WRITE || e->address < 0x10F200 || e->address >= 0x10FF00) return;
     fprintf(p->f, "%c frame? cycle %llu %06x <- %0*x (%u b)\n", p->tag,
             (unsigned long long)e->cycle, e->address, e->size * 2, e->value, e->size);
@@ -328,6 +341,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "neogeo_host: cart p-crc %08x (%u bytes)\n",
                 (unsigned)crc32(0, rom.p.bytes, rom.p.size), rom.p.size);
         FreezeWatch watch = {0};
+        watch.m = m;
+        watch.entry_dump = getenv("NG_FREEZE_ENTRY");
+        if (getenv("NG_DUMP_RESET")) {
+            NgSnapshot snap;
+            ng_save(m, &snap);
+            FILE *rf = fopen(getenv("NG_DUMP_RESET"), "wb");
+            if (rf) { fwrite(&snap, sizeof snap, 1, rf); fclose(rf); }
+            fprintf(stderr, "neogeo_host: reset dump %s\n", getenv("NG_DUMP_RESET"));
+        }
         ng_observe(m, freeze_observe, &watch);
         unsigned f = 0;
         while (!watch.armed && f < 600 && ng_frame(m)) ++f;
