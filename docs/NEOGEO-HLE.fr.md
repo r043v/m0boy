@@ -780,3 +780,24 @@ hand-off est déjà chargé.
   `$32800` (mots `$20`). L'INT1 de la trame 573 réel = 327 instructions ;
   le port en facture 325 → prochaine cible : la branche `$C12706`/minuteur
   `$D00038` du lecteur d'entrées.
+
+### Localisation de la trame 5 (profil 569)
+
+Mesures cumulées depuis le début de l'INT1 de la trame 573 (réel vs HLE) :
+
+| jalon | réel | HLE |
+|---|---:|---:|
+| `$C126B4` entrée input | 488 | 488 |
+| `$C126EA` | 536 | 536 |
+| `$C12732` (après la branche `$D00038`) | 642 | 642 |
+| `$C127B8` | 1042 | 1042 |
+| `$C127BC` | 1102 | 1102 |
+| `$C127CE` | 1172 | 1172 |
+| retour input `$C11688` | 1572 / 123 i | 1572 / 123 i |
+| retour porte `$C1168C` | 3400 / 311 i | 3380 / 309 i |
+
+Le lecteur d'entrées est donc **exact** à cette trame ; l'écart
+(-20 cycles, -2 instructions) est entièrement dans `bios_coin_door`
+(`$C1850E`), sur le chemin des enregistrements de fiches
+(`$C18568`/`$C1856E`/`$C18576`). C'est la prochaine cible : aligner cette
+branche sur la trace réelle f573, puis re-mesurer le profil sur 2000 trames.
