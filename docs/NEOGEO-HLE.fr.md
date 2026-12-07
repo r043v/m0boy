@@ -736,3 +736,23 @@ Capture équivalente en HLE (pour comparer la sortie de boot) :
   `$10F2F9+`. C'est le contrat de livraison (pas de menu), pas un défaut de
   timing : la parité BIOS complète au-delà exigerait de porter la boucle
   attract/input du menu (`$C17EC8` et le chemin INT1 associé).
+
+## Frontière du HLE : hand-off jeu, pas l'écran attract du BIOS
+
+La parité snapshot complète avec le BIOS réel s'arrête à la trame 7 pour une
+raison de **contrat**, pas de timing : après `$C17E26` le vrai BIOS entre dans
+sa boucle attract/menu, dont le premier état (`$C17F0E`) écrit des données
+graphiques du BIOS (crosshatch : `$C1F27E`, `$C1F2C6`, `$C1F30E`) en palette
+et VRAM. Rejouer cet écran à l'octet exigerait d'embarquer ces données SNK,
+ce que le HLE s'interdit. Le HLE lance donc la cartouche à `$122` ; c'est la
+frontière de livraison (jeu sans menu), et `--bios-check` au-delà de la trame
+6 mesure cette divergence volontaire, pas un défaut du tail.
+
+La surface contractuelle que le jeu utilise (page `$10FD80`, entrées de la
+table `$C004xx`, IRQ1, `SYSTEM_RETURN`, purge contrôleurs/VRAM, dispatch)
+reste, elle, le domaine de la sync : les trames 0 à 6 sont bit-identiques et
+le jeu démarre ensuite sans faute (`--frames 600`, 0 fault). La validation
+« HLE complet » doit donc se poursuivre sur un **état de référence jeu**
+(profil post-menu), pas sur l'écran attract du BIOS. La synchronisation du
+film TAS se fait dans deepeel (`docs/NEOGEO-SYNC.fr.md`), où le profil de
+hand-off est déjà chargé.
