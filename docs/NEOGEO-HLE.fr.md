@@ -756,3 +756,27 @@ le jeu démarre ensuite sans faute (`--frames 600`, 0 fault). La validation
 (profil post-menu), pas sur l'écran attract du BIOS. La synchronisation du
 film TAS se fait dans deepeel (`docs/NEOGEO-SYNC.fr.md`), où le profil de
 hand-off est déjà chargé.
+
+## Journal du 2026-12-07 (suite) — mesure depuis un profil post-menu
+
+- **Nouveau mode de mesure** : `neogeo_host … --bios-hle=V --bios-key K
+  --check-profile PROFIL.bin --bios-check N`. Les deux machines (BIOS réel et
+  HLE) chargent le **même** profil NGB2 post-menu (`profile-mslug-569.bin`,
+  PC `$05A868`) ; seule l'implémentation des services diffère. C'est la
+  mesure « état jeu de référence » demandée, au lieu de l'écran attract BIOS.
+- **Résidus de pile BIOS** : l'INT1 réel laisse sous `a7` les adresses de
+  retour de ses `jsr` (`$C11668`, `$C1168C`, `$C185D6`, `$C18662`). Les
+  services C ne poussaient rien ; `service_int1` écrit maintenant ces quatre
+  résidus aux mêmes adresses. Première divergence du profil (WRAM
+  `$10F2A3-$10F2B1`) supprimée.
+- **Interpréteur de file LSPC (`$C1871E`)** : les blocs de commandes
+  (adresse/module VRAM, remplissages mot, push/pop de blocs, compteurs) sont
+  maintenant exécutés au lieu d'être ignorés ; les commandes non encore
+  portées restent signalées par `TRACE_UNPORTED` et ne sont pas silencieuses.
+- **Mesures** : `--bios-check 7` (reset) reste **7 trames bit-identiques,
+  dérive 0** ; `--check-profile …569 --bios-check 4` → **4 trames
+  bit-identiques, dérive 0** depuis l'état post-menu. Trame 5 : dérive +10
+  cycles ; premières différences `$106EE0`, résidu de pile `$10F2F5`, VRAM
+  `$32800` (mots `$20`). L'INT1 de la trame 573 réel = 327 instructions ;
+  le port en facture 325 → prochaine cible : la branche `$C12706`/minuteur
+  `$D00038` du lecteur d'entrées.

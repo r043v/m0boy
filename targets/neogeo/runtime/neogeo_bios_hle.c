@@ -435,20 +435,185 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
     O(0x4DF9);                          /* lea $3C0000,a6 */
     O(0x49EE);                          /* lea 2(a6),a4 */
     O(0xB1F9);                          /* cmpa.l $10FDBE,a0 */
-    const uint32_t a0 = 0x10FF00;
-    const uint32_t cursor = wram_rd32(s, 0xFDBE);
-    if (a0 < cursor) {                  /* bcs.s $18760: queued blocks */
+    uint32_t a0 = 0x10FF00;
+    uint32_t cursor = wram_rd32(s, 0xFDBE);
+    uint32_t d5 = 0, d6 = 0;
+    while (a0 < cursor) {               /* c1874c bcs.s $18760 */
         BR(10);
-        if (wram_rd32(s, a0))
-            TRACE_UNPORTED("MESS_OUT block at %08x not emulated\n", wram_rd32(s, a0));
-        /* the walk ends by resetting the cursor ($1874E path) */
-        O(0x23FC); wram_wr32(s, 0xFDBE, 0x0010FF00);
-        O(0x4239); w[0xFDC2] = 0;
-        O(0x4E75);
-        *cp = cycles; *ip = instructions;
-        return;
+        uint32_t a2 = 0, d2 = 0, d4 = 0, d7 = 0;
+        int d3 = 0;
+        O(0x2258);                      /* movea.l (a0)+,a1 */
+        uint32_t a1 = wram_rd32(s, a0 & 0xffff);
+        a0 = (a0 + 4) & 0xffffff;
+        O(0x2809); d4 = a1;             /* move.l a1,d4 */
+        if (d4) { BR(10); }
+        else { BR(8); O(0x2248); a1 = a0; }
+        for (;;) {
+            O(0x1219);                  /* move.b (a1)+,d1 */
+            unsigned d1 = s->wram[a1 & 0xffff]; a1 = (a1 + 1) & 0xffffff;
+            O(0x7000);                  /* moveq #0,d0 */
+            O(0x1019);                  /* move.b (a1)+,d0 */
+            unsigned d0 = s->wram[a1 & 0xffff]; a1 = (a1 + 1) & 0xffffff;
+            O(0x0C00);                  /* cmpi.b #$E,d0 */
+            if (d0 >= 0xE) { BR(10); goto mess_reset; }
+            BR(8);
+            O(0xE548); O(0x267B); O(0x4E93);   /* lsl / movea table / jsr (a3) */
+            switch (d0) {
+            case 0: {                   /* end of block: hijack the return */
+                O(0x8884);              /* or.l d4,d4 */
+                if (d4) { BR(10); }
+                else { BR(8); O(0x2049); a0 = a1; }
+                O(0x2EBC);              /* move.l #$C18746,(a7) */
+                O(0x4E75);
+                goto block_done;
+            }
+            case 1:                     /* VRAM address high + low */
+                O(0x4841); O(0x2A01);
+                d5 = (d1 << 16) & 0xffff0000;
+                O(0x3A19);
+                d5 |= (s->wram[a1 & 0xffff] << 8 | s->wram[(a1 + 1) & 0xffff]);
+                a1 = (a1 + 2) & 0xffffff;
+                O(0x4E75);
+                break;
+            case 2:                     /* VRAM module */
+                O(0x4881);
+                O(0x3941); ng_bios_hle_video_write(m, 2, (uint16_t)(int8_t)(d1 & 0xff));
+                O(0x4E75);
+                break;
+            case 3:                     /* VRAM address = word */
+                O(0x3C19);
+                d6 = (s->wram[a1 & 0xffff] << 8 | s->wram[(a1 + 1) & 0xffff]);
+                a1 = (a1 + 2) & 0xffffff;
+                O(0x3C86); ng_bios_hle_video_write(m, 0, (uint16_t)d6);
+                O(0x4E75);
+                break;
+            case 5:                     /* VRAM address += word */
+                O(0xDC59);
+                d6 = (d6 + (s->wram[a1 & 0xffff] << 8 | s->wram[(a1 + 1) & 0xffff])) & 0xffff;
+                a1 = (a1 + 2) & 0xffffff;
+                O(0x3C86); ng_bios_hle_video_write(m, 0, (uint16_t)d6);
+                O(0x4E75);
+                break;
+            case 12:                    /* repeat one word d1 times */
+                O(0x3019);
+                d0 = (s->wram[a1 & 0xffff] << 8 | s->wram[(a1 + 1) & 0xffff]);
+                a1 = (a1 + 2) & 0xffffff;
+                do {
+                    O(0x3880); ng_bios_hle_video_write(m, 1, (uint16_t)d0);
+                    O(0x5301); d1 = (d1 - 1) & 0xff;
+                    if (d1) BR(10); else BR(8);
+                } while (d1);
+                O(0x4E75);
+                break;
+            case 13:                    /* incrementing word fill */
+                O(0x3019);
+                d0 = (s->wram[a1 & 0xffff] << 8 | s->wram[(a1 + 1) & 0xffff]);
+                a1 = (a1 + 2) & 0xffffff;
+                do {
+                    O(0x3880); ng_bios_hle_video_write(m, 1, (uint16_t)d0);
+                    O(0x5200); d0 = (d0 & 0xff00) | ((d0 + 1) & 0xff);
+                    O(0x5301); d1 = (d1 - 1) & 0xff;
+                    if (d1) BR(10); else BR(8);
+                } while (d1);
+                O(0x4E75);
+                break;
+            case 10:                    /* push block pointer */
+                O(0x2019); d0 = wram_rd32(s, a1 & 0xffff); a1 = (a1 + 4) & 0xffffff;
+                O(0x2679);
+                { uint32_t a3 = wram_rd32(s, 0xFEC6);
+                  O(0x26C9); wram_wr32(s, a3 & 0xffff, a1); a3 = (a3 + 4) & 0xffffff;
+                  O(0x23CB); wram_wr32(s, 0xFEC6, a3); }
+                O(0x2240); a1 = d0;
+                O(0x4E75);
+                break;
+            case 11:                    /* pop block pointer */
+                O(0x2679);
+                { uint32_t a3 = wram_rd32(s, 0xFEC6);
+                  O(0x2263); a1 = wram_rd32(s, (a3 - 4) & 0xffffff);
+                  O(0x23CB); wram_wr32(s, 0xFEC6, a3); }
+                O(0x4E75);
+                break;
+            case 4:  case 7:
+            case 6: {                   /* fill from pointer/inline/current a2 */
+                if (d0 == 4) {
+                    O(0x2459); a2 = wram_rd32(s, a1 & 0xffff); a1 = (a1 + 4) & 0xffffff;
+                    O(0x7601); d3 = 1;
+                } else if (d0 == 7) {
+                    O(0x2449); a2 = a1;
+                    O(0x7600); d3 = 0;
+                }
+                if (d0 != 6) O(0x6004);     /* bra into the fill body */
+                do {
+                    O(0x0805);              /* btst #$11,d5 */
+                    if (d5 & 0x20000) {
+                        BR(10); O(0x3E05);  /* move.w d5,d7 */
+                        O(0x0805);
+                        if (d5 & 0x10000) {
+                            BR(10);
+                            do {
+                                O(0x389A);
+                                unsigned v = (s->wram[a2 & 0xffff] << 8 | s->wram[(a2 + 1) & 0xffff]);
+                                a2 = (a2 + 2) & 0xffffff;
+                                ng_bios_hle_video_write(m, 1, (uint16_t)v);
+                                O(0x5347); d7 = (d7 - 1) & 0xffff;
+                                if (d7) BR(10); else BR(8);
+                            } while (d7);
+                        } else {
+                            BR(8);
+                            for (;;) {
+                                O(0x341A);
+                                unsigned v = (s->wram[a2 & 0xffff] << 8 | s->wram[(a2 + 1) & 0xffff]);
+                                a2 = (a2 + 2) & 0xffffff;
+                                O(0xBA42);
+                                if (v == (d5 & 0xffff)) { BR(10); break; }
+                                BR(8); O(0x3882); ng_bios_hle_video_write(m, 1, (uint16_t)v);
+                                O(0x60F6); BR(10);
+                            }
+                        }
+                    } else {
+                        BR(8); O(0x3405); O(0x1E05);
+                        O(0x0805);
+                        if (d5 & 0x10000) {
+                            BR(10);
+                            do {
+                                O(0x141A);
+                                unsigned v = s->wram[a2 & 0xffff]; a2 = (a2 + 1) & 0xffffff;
+                                O(0x3882); ng_bios_hle_video_write(m, 1, (uint16_t)v);
+                                O(0x5307); d7 = (d7 - 1) & 0xff;
+                                if (d7) BR(10); else BR(8);
+                            } while (d7);
+                        } else {
+                            BR(8);
+                            for (;;) {
+                                O(0x141A);
+                                unsigned v = s->wram[a2 & 0xffff]; a2 = (a2 + 1) & 0xffffff;
+                                O(0xBE02);
+                                if (v == (d7 & 0xff)) { BR(10); break; }
+                                BR(8); O(0x3882); ng_bios_hle_video_write(m, 1, (uint16_t)v);
+                                O(0x60F6); BR(10);
+                            }
+                        }
+                    }
+                    O(0x4E75);
+                } while (0);
+                if (d0 == 6) break;
+                O(0x8603);              /* or.b d3,d3 */
+                if (d3) { BR(10); }
+                else { BR(8); O(0x200A); O(0x5280); O(0x0240); a1 = (a2 + 1) & 0xfffffe; }
+                O(0x4E75);
+                break;
+            }
+            default:
+                TRACE_UNPORTED("MESS_OUT command %u not emulated\n", d0);
+                break;
+            }
+            O(0x60EA);                  /* bra back to the command loop */
+        }
+    block_done:
+        ;
     }
-    BR(8);     /* bcs.s not taken */
+    BR(8);                              /* c1874c bcs.s not taken */
+mess_reset:
     O(0x23FC); wram_wr32(s, 0xFDBE, 0x0010FF00);
     O(0x4239); w[0xFDC2] = 0;
     O(0x4E75);
@@ -1132,6 +1297,21 @@ static void service_int1(NgMachine *m)
         bios_system_io(m, &cycles, &instructions);
         if (hle_trace()) fprintf(stderr, "NGHLEC f=%llu after SYSTEM_IO cycles=%u\n",
                 (unsigned long long)s->frame, cycles);
+        /* $C1167A / $C1850E leave their jsr return addresses below the movem
+         * frame (the callees are C ports, so write the residues the real
+         * pushes would have left: $C11668, $C1168C, $C185D6, $C18662). */
+        {
+            static const uint32_t residue[4] = {0xc11668, 0xc1168c, 0xc185d6, 0xc18662};
+            uint32_t sp = (a[7] - 60) & 0xffffff;
+            for (unsigned i = 0; i < 4; ++i) {
+                uint32_t addr = (sp - 4 * (i + 1)) & 0xffffff;
+                uint32_t v = residue[i];
+                ng_poke(m, addr, (uint8_t)(v >> 24));
+                ng_poke(m, addr + 1, (uint8_t)(v >> 16));
+                ng_poke(m, addr + 2, (uint8_t)(v >> 8));
+                ng_poke(m, addr + 3, (uint8_t)v);
+            }
+        }
         O(0x4239); w[0xFE8C] = 0;       /* clr.b $10FE8C */
         MOVEM(0x4CDF, 15);              /* movem.l (sp)+,d0-d7/a0-a6 (discarded) */
     }

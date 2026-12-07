@@ -86,7 +86,7 @@ static int snapshot_diff(const NgSnapshot *a, const NgSnapshot *b, uint32_t *at)
     return 0;
 }
 
-static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
+static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames, const char *profile)
 {
     fprintf(stderr, "neogeo_host: cart p-crc %08x (%u bytes)\n",
             (unsigned)crc32(0, roms->p.bytes, roms->p.size), roms->p.size);
@@ -96,14 +96,25 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
     /* NG_HLE_BOOT_LATE=1: enable/boot the HLE only after the real arm, to
      * bisect whether the pre-boot perturbs the real machine's timing */
     int late = getenv("NG_HLE_BOOT_LATE") != NULL;
-    if (ok && !late && (!ng_bios_hle_enable(hle, v) || !ng_bios_hle_boot(hle))) {
+    if (profile) {
+        /* compare from a captured post-menu game state instead of the reset
+         * boot: both machines load the same NGB2 profile, only the HLE
+         * services differ from the real BIOS for the frames that follow */
+        if (ok && !ng_bios_hle_enable(hle, v)) ok = 0;
+        if (ok && (!ng_boot_profile(real, profile, NULL) ||
+                   !ng_boot_profile(hle, profile, NULL))) {
+            fprintf(stderr, "neogeo_host: cannot load check profile %s\n", profile);
+            ok = 0;
+        }
+        if (ok) fprintf(stderr, "neogeo_host: check from profile %s\n", profile);
+    } else if (ok && !late && (!ng_bios_hle_enable(hle, v) || !ng_bios_hle_boot(hle))) {
         fprintf(stderr, "neogeo_host: no HLE boot state for %s\n", v->name);
         ok = 0;
     }
     /* both machines start on the game's first instruction: the real one by
      * booting the BIOS from reset (deterministic, no input), the HLE one from
      * its frozen state */
-    if (ok) {
+    if (ok && !profile) {
         FreezeWatch watch = {0};
         ng_observe(real, freeze_observe, &watch);
         while (!watch.armed && ng_frame(real)) ;
@@ -119,7 +130,7 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
         ng_observe(real, wram_probe, &pr);
         ng_observe(hle, wram_probe, &ph);
     }
-    if (late && (!ng_bios_hle_enable(hle, v) || !ng_bios_hle_boot(hle))) {
+    if (late && !profile && (!ng_bios_hle_enable(hle, v) || !ng_bios_hle_boot(hle))) {
         fprintf(stderr, "neogeo_host: no HLE boot state for %s\n", v->name);
         ok = 0;
     }
@@ -308,6 +319,7 @@ int main(int argc, char **argv)
 {
     const char *bios_entry = NULL, *picture = NULL, *boot_profile = NULL;
     const char *bios_key = NULL, *freeze_path = NULL, *hle_variant = NULL;
+    const char *check_profile = NULL;
     unsigned frames = 0, check_frames = 0;
     int interactive = 0, input_trace = 0;
     if (argc < 3) goto usage;
@@ -319,6 +331,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--input-trace")) input_trace = 1;
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) picture = argv[++i];
         else if (!strcmp(argv[i], "--bios-freeze") && i + 1 < argc) freeze_path = argv[++i];
+        else if (!strcmp(argv[i], "--check-profile") && i + 1 < argc) check_profile = argv[++i];
         else if (!strcmp(argv[i], "--bios-check") && i + 1 < argc) {
             char *end;
             errno = 0;
@@ -354,7 +367,7 @@ int main(int argc, char **argv)
     if (check_frames) {
         const NgBiosVariant *v = ng_bios_variant(hle_variant);
         if (!v) { fprintf(stderr, "neogeo_host: unknown BIOS variant %s\n", hle_variant); ng_roms_free(&rom); return 2; }
-        int ok = bios_check(&rom, v, check_frames);
+        int ok = bios_check(&rom, v, check_frames, check_profile);
         ng_roms_free(&rom);
         return ok ? 0 : 1;
     }
@@ -435,6 +448,7 @@ int main(int argc, char **argv)
 usage:
     fprintf(stderr, "usage: neogeo_host cart.zip neogeo.zip [--bios-entry NAME] [--boot-profile FILE]\n"
                     "  [--bios-key NAME] [--bios-hle[=VARIANT]] [--bios-freeze FILE] [--bios-check FRAMES]\n"
+                    "  [--check-profile FILE]\n"
                     "  [--play [--input-trace]] [--frames N] [--ppm FILE]\n");
     return 2;
 }
