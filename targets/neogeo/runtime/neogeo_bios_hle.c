@@ -474,7 +474,7 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     O(0x4A2D);                          /* tst.b $10FEBC */
     if (w[0xFEBC]) { BR(10); }
     else {
-        BR(8);
+        BR(12);   /* bne.w not taken */
         unsigned timer = k[0x38];
         O(0x102C);                      /* move.b $D00038,d0 */
         if (timer) {
@@ -724,6 +724,7 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
     }
     /* swap d4/d5/d6, then pass 2: slot $10FD9A, d7 = $3F */
     O(0x4844); O(0x4845); O(0x4846);    /* swap x3 */
+    O(0x41ED);                          /* lea 2714(a5),a0: slot $10FD9A */
     O(0x1E3C);                          /* move.b #$3F,d7 */
     O(0x4EBA);                          /* jsr $18656 */
     {
@@ -779,7 +780,9 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
     for (unsigned c = 0; c < 2; ++c) {
         const uint8_t *src = w + (c ? 0xFD9A : 0xFD94);
         uint8_t *dst = w + (c ? 0xFEEE : 0xFEE8);
-        O(0x4EBA);                      /* jsr $185DE */
+        /* the first slot is entered with jsr $185DE; the second one falls
+         * through the lea pair above (and its rts returns to the caller) */
+        if (!c) O(0x4EBA);              /* jsr $185DE */
         O(0x0C10);                      /* cmpi.b #3,(a0) */
         if (*src == 3) {
             BR(10);
@@ -792,10 +795,11 @@ static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
             memcpy(dst + 4, src + 4, 2);
             O(0x4E75);                  /* rts */
         }
-        O(0x41ED);                      /* lea 2714(a5),a0 */
-        O(0x43ED);                      /* lea 3054(a5),a1 */
+        if (!c) {
+            O(0x41ED);                  /* lea 2714(a5),a0: slot $10FD9A */
+            O(0x43ED);                  /* lea 3054(a5),a1 */
+        }
     }
-    O(0x4E75);                          /* rts */
     *cp = cycles; *ip = instructions;
 }
 
@@ -829,26 +833,30 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
             O(0x600E);                  /* bra.s $116B2 */
         }
     }
-    if (fee1 == 0 && (w[0xFD80] & 0x80)) {
+    if (fee1 == 0) {
         O(0x4A2D);                      /* tst.b $10FD80 */
-        BR(8); /* bpl.s not taken */
-        O(0x4EBA);                      /* jsr $116C8 */
-        TRACE_UNPORTED("attract logic $C116C8 (approximate cost)\n");
-        cycles += 100; instructions += 20;
-        O(0x4EBA);                      /* jsr $1183C */
-        O(0x4A2D);                      /* tst.b $10FEBB */
-        if (!w[0xFEBB]) {
-            BR(8);
-            O(0x13FC); hle_poke(m, 0x380031, 0xff);
-        } else BR(10);
-        O(0x4A2D);                      /* tst.b $10FEE1 */
-        if (w[0xFEE1]) { BR(10); }
-        else {
-            BR(8);
-            TRACE_UNPORTED("credit decision path (approximate cost)\n");
+        if (w[0xFD80] & 0x80) {
+            BR(8); /* bpl.s not taken */
+            O(0x4EBA);                      /* jsr $116C8 */
+            TRACE_UNPORTED("attract logic $C116C8 (approximate cost)\n");
             cycles += 100; instructions += 20;
+            O(0x4EBA);                      /* jsr $1183C */
+            O(0x4A2D);                      /* tst.b $10FEBB */
+            if (!w[0xFEBB]) {
+                BR(8);
+                O(0x13FC); hle_poke(m, 0x380031, 0xff);
+            } else BR(10);
+            O(0x4A2D);                      /* tst.b $10FEE1 */
+            if (w[0xFEE1]) { BR(10); }
+            else {
+                BR(8);
+                TRACE_UNPORTED("credit decision path (approximate cost)\n");
+                cycles += 100; instructions += 20;
+            }
+            O(0x4E75);                      /* rts */
+        } else {
+            BR(10); /* bpl.s taken -> $C116B2 */
         }
-        O(0x4E75);                      /* rts */
     }
     O(0x4A2D);                          /* tst.b $10FD82 */
     if (!w[0xFD82]) { BR(10); O(0x4E75); }

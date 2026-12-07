@@ -665,7 +665,24 @@ Capture équivalente en HLE (pour comparer la sortie de boot) :
   +42 cycles (1792 contre 1750) et `bne.w` non prise de `$C127D2` facturée 8
   au lieu de 12 (-4). `service_int1` f280 = 3670 cycles / 321 instructions
   contre 3654 / 320 réels.
-- **Suite** : aligner `bios_coin_door` ($C1850E) instruction par instruction,
-  corriger le coût des `Bcc.w` non prises, puis re-mesurer
-  `--bios-check 6/10/40/400`. Le tail de `$C112D2` fait encore `jmp $122` au
-  lieu du dispatch réel `$C18462 → $C13A3C → $C1839A → table $C1137A`.
+- **`bios_coin_door` aligné cycle par cycle** : il manquait le `lea
+  $A9A(a5),a0` (`$C1858A`) après les trois `swap` (-8), le `jsr $C185DE`
+  était facturé aussi au second passage alors que le code réel y tombe en
+  séquence (+18), et deux `lea` + un `rts` étaient émis après le second
+  `rts` (+32). Net : +42 supprimés. La porte dure maintenant 1750 cycles,
+  comme le BIOS.
+- **`Bcc.w` non prise** : le `bne.w` de `$C127D2` coûte 12, pas 8 (-4).
+- **Épilogue INT1** : quand `$10FD80` bit 7 est clair, le `tst.b` + `bpl.s`
+  pris (22 cycles, 2 instructions) n'étaient pas facturés ; le test est
+  maintenant émis dans les deux cas.
+- **État mesuré** : `--bios-check 6` → **6 trames bit-identiques, dérive 0**
+  (real = HLE à chaque trame). Tous les jalons de `service_int1` f280
+  concordent au cycle : MESS_OUT +416, input +470, porte +1554, épilogue
+  `$C1168C` +3322.
+- **Prochaine divergence (trame 6)** : le tail de `$C112D2` fait encore
+  `jmp $122` à `$C1134A`, alors que le vrai BIOS exécute
+  `jsr $C18462` (purge des 4 fiches), `jsr $C13A3C`, `jsr $C1839A`, puis
+  `pea $C11142` + table `$C1137A` → `$C11396` … `$C11142`, et attend un
+  nouveau VBlank à `$C1870C` vers +198 000 cycles. Le HLE saute donc à la
+  cartouche environ une demi-trame trop tôt (PC final `$0400C0` contre
+  `$C1871A`).
