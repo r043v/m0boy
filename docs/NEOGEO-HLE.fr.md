@@ -907,3 +907,16 @@ avant de transférer le contrôle ; la pile seule ne suffit pas.
   identiques, dérive 0 avant). Trame 1808 : dérive -10, écarts
   `$106EE1` et résidus de pile `$10F2A4+` (chemin de service différent),
   puis PC `002002` contre `001FE8`. Reset : 7 trames inchangé.
+
+### Trame 1808 : chaîne de crédit `$C1177A` et callback cartouche `$128`
+
+La trame 1808 prend, dans `$C116C8`, le chemin crédit (`$C11714` remet
+`$10FDDB=3B`, `sbcd` du compteur, `$C11728`/`$C1173A`) puis **`jsr
+$C1177A`**. `$C1177A` (avec `$10FD82 != 0`) déroule `$C11782..$C117C0`
+et appelle `jsr $128.w` : vecteur cartouche `jmp $84A` → `$24E76`, une
+vraie routine jeu (~600 cycles) qui lit/écrit `$10FDB4`, `$10FDB6/7`,
+`$10FDAF`, `$1081BF/C0` et appelle `$24F86`. Le HLE ne facture que
+`$C1177A` en approximation : il manque ~1800 cycles et les effets
+contrat (`$10FDAF`, etc.), d'où `$106EE1` et les résidus `$10F2A4+`.
+Prochain pas : exécuter ce callback sur le CPU (comme `$134`) avec un
+hook de reprise en `$C11752`, puis porter le reste de `$C1177A`/`$C11836`.
