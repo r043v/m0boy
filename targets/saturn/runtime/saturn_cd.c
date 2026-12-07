@@ -485,9 +485,24 @@ static void command(Saturn *s)
     case 0x10: play(s, cr1, cr2, cr3, cr4); respond_status(s); break;       // Play Disc
     case 0x30: case 0x40: case 0x42: case 0x44: case 0x46:                  // device connection, filter range/subheader/mode/connection
         cd->hirq |= HIRQ_ESEL; respond_status(s); break;                    // single buffer partition: the filters are not modelled, but the selector flag is raised
-    case 0x11: case 0x12:                                                   // Seek: start 0 stops the drive (standby), otherwise it pauses on its frame address
+    case 0x11: {                                                            // Seek, Stop, or Pause
+        const uint32_t target = (uint32_t)(cr1 & 0xff) << 16 | cr2;
+        // Stop feeding sectors from the previous Play. Buffered sectors stay
+        // available until the host deletes them or resets the selector.
+        cd->pend_count = 0;
+        cd->pend_file = 0;
+        cd->seek_cycles = 0;
+        cd->pace_acc = 0;
+        cd->end_pause_cycles = 0;
+        cd->end_efls = 0;
+        cd->status = !target && s->disc ? ST_STANDBY : ST_PAUSE;
+        if (target != 0xffffffu) cd->hirq |= HIRQ_PEND;
+        respond_status(s);
+        break;
+    }
+    case 0x12:                                                              // Scan
         cd->end_pause_cycles = 0; cd->end_efls = 0;
-        cd->status = (cr1 >> 8) == 0x11 && !(cr1 & 0xff) && !cr2 && s->disc ? ST_STANDBY : ST_PAUSE; cd->hirq |= HIRQ_PEND; respond_status(s); break;
+        cd->status = ST_PAUSE; cd->hirq |= HIRQ_PEND; respond_status(s); break;
     case 0x54: {                                                            // Get Sector Info: frame address of a buffered sector, no subheader
         const unsigned i = cr2 & 0xff;
         if (i >= cd->buf_count) { cd->unhandled++; cd->last_unhandled = 0x54; reg_set(s, REG_CR1, (uint16_t)(0x80u << 8 | (cr1 & 0xff))); break; }   // rejected
