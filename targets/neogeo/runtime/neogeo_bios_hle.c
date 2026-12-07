@@ -1360,6 +1360,20 @@ static int service(NgMachine *m, const Hook *hk)
     case H_SYSIO: {
         unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;   /* jmp abs.l */
         bios_system_io(m, &cycles, &instructions);
+        /* $C1167A leaves the jsr return addresses below the caller stack */
+        {
+            uint32_t d[8], a[8];
+            ng_bios_hle_regs(m, d, a);
+            static const uint32_t residue[3] = {0xc1168c, 0xc185d6, 0xc18662};
+            for (unsigned i = 0; i < 3; ++i) {
+                uint32_t addr = (a[7] - 4 * (i + 1)) & 0xffffff;
+                uint32_t v = residue[i];
+                ng_poke(m, addr, (uint8_t)(v >> 24));
+                ng_poke(m, addr + 1, (uint8_t)(v >> 16));
+                ng_poke(m, addr + 2, (uint8_t)(v >> 8));
+                ng_poke(m, addr + 3, (uint8_t)v);
+            }
+        }
         O(0x4E75);                      /* rts */
         ng_bios_hle_work(m, cycles, instructions);
         break;

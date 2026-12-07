@@ -822,3 +822,17 @@ branche sur la trace réelle f573, puis re-mesurer le profil sur 2000 trames.
   dérive -4 cycles, premiers écarts `$10F2AC-$10F2B3` (résidus de pile) —
   prochaine cible : le jeu d'adresses de retour laissé par l'INT1 selon la
   branche `$C12A18`/`$C12706` de la trame.
+
+### Trame 5 : WRAM/VRAM alignées, reste le timing des appels API directs
+
+La trame 574 exécute, dans le jeu, des appels directs à la table BIOS :
+`$C004CE` (MESS_OUT, file vide), `$C0044A` (SYSTEM_IO complet) puis
+`$C004C2` (FIX_CLEAR). Le `SYSTEM_IO` réel laisse aussi ses adresses de
+retour sous `a7` ; `H_SYSIO` écrit maintenant `$C1168C`, `$C185D6`,
+`$C18662` aux mêmes emplacements. Conséquence : à la trame 5 les premières
+différences ne sont plus en WRAM/VRAM mais uniquement `board.cycle` (-4) et
+l'état CPU (`pc 002d56/002cec`, quelques registres). La partie mémoire est
+donc alignée ; il reste à faire rendre aux services C (`H_SYSIO`,
+`H_MESS_OUT`) les mêmes registres de travail que les routines réelles (le
+jeu peut lire `d0`/les registres après l'appel), puis à retrouver les
+4 cycles manquants du chemin direct.
