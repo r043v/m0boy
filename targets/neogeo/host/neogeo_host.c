@@ -156,7 +156,7 @@ int main(int argc, char **argv)
     if (!interactive && !frames) frames = 300;
     NgRoms rom;
     char error[256];
-    if (!ng_tophuntr_load(&rom, argv[1], argv[2], bios_entry, error, sizeof error)) {
+    if (!ng_cart_load(&rom, argv[1], argv[2], NULL, bios_entry, error, sizeof error)) {
         fprintf(stderr, "neogeo_host: %s\n", error);
         return 1;
     }

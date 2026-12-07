@@ -168,7 +168,11 @@ static uint32_t main_read(const NgMachine *m, uint32_t a, unsigned n,
                 break;
             }
             case 0x340000: io = (uint16_t)((uint8_t)~s->input.p2 << 8 | 0xff); break;
-            case 0x380000: io = (uint16_t)((uint8_t)~s->input.starts << 8 | 0xff); break;
+            case 0x380000:   /* MAME "SYSTEM" port: bit 15 MVS hardware type, memcard status
+                                 12-14 set, next/previous game 9/11 set (active low), P1/P2
+                                 start 8/10 go low while pressed (MAME startsel_edge_joy_r) */
+                io = (uint16_t)(0xfa00 | ((~s->input.starts & 0x05) << 8) | 0xff);
+                break;
             case 0x3c0000: io = n == 1 && (a & 1) ? 0xffff : video_read(s, a & 14); break;
             }
         }
@@ -640,7 +644,8 @@ static int ng_init(NgMachine *m, const NgRoms *rom)
     m->sound.write = sound_write;
     m->sound.in = sound_in;
     m->sound.out = sound_out;
-    m->state.input.dips = 0xff;
+    m->state.input.dips = 0xff;   /* MAME default DIP word: every switch Off reads 0xff and the euro
+                                     BIOS checksums its boot table from this byte */
     m->state.rtc_epoch = 315619200; /* 2010-01-01 */
     ng_reset(m);
     return 1;

@@ -195,6 +195,37 @@ static int cmp_chip(const void *a, const void *b)
 }
 
 /* Assemble regions: P words swapped, C pairs interleaved, the rest raw. */
+/* P dumps are byte-swapped 16-bit words (MAME ROM_LOAD16_WORD_SWAP). Some SNK mask
+ * ROMs (Metal Slug NGM-201…) ship the upper bank first: MAME's ROM_LOAD at size/2 +
+ * ROM_CONTINUE(0). The halves' order is decided by the "NEO-GEO" cart signature that
+ * lives at offset $100 of the low bank (read after the byte swap); dumps without the
+ * signature fall back to a padding test (leading 0x00/FF padding against real code at
+ * the midpoint). */
+static int p_halves_swapped(const uint8_t *data, uint32_t size)
+{
+    uint32_t half = size / 2;
+    if (half >= 0x110) {
+        /* "NEO-GEO\0" at $100 of the low bank, byte-swapped in the file (odd/even swap) */
+        static const char sig[8] = {'N', 'E', 'O', '-', 'G', 'E', 'O', 0};
+        unsigned swapped = 0, straight = 0;
+        for (unsigned j = 0; j < 8; ++j) {
+            if (data[half + 0x100 + (j ^ 1)] == (uint8_t)sig[j]) ++swapped;
+            if (data[0x100 + (j ^ 1)] == (uint8_t)sig[j]) ++straight;
+        }
+        if (swapped == 8) return 1;
+        if (straight == 8) return 0;
+    }
+    for (uint32_t j = 0; j < 64; ++j) {
+        uint8_t a = data[(j * 2) ^ 1] | data[j * 2];
+        if (a != 0x00 && a != 0xff) return 0;   /* first half holds code: file order stands */
+    }
+    for (uint32_t j = 0; j < 64; ++j) {
+        uint8_t b = data[(half + j * 2) ^ 1] | data[half + j * 2];
+        if (b != 0x00 && b != 0xff) return 1;   /* first half is padding, second is code: reversed */
+    }
+    return 0;
+}
+
 static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap)
 {
     qsort(chips, n, sizeof *chips, cmp_chip);
@@ -237,7 +268,16 @@ static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap)
                 snprintf(error, cap, "odd P chip %u (%u bytes)", c->number, c->size);
                 return 0;
             }
-            for (uint32_t j = 0; j < c->size; ++j) dest[j] = c->data[j ^ 1];
+            if (c->size >= 0x200000 && p_halves_swapped(c->data, c->size)) {
+                /* MAME loads the upper half first (ROM_LOAD at size/2, ROM_CONTINUE at 0):
+                 * Metal Slug NGM-201 and friends keep the vectors' bank last in the file. */
+                for (uint32_t j = 0; j < c->size / 2; ++j) {
+                    dest[j] = c->data[c->size / 2 + (j ^ 1)];
+                    dest[c->size / 2 + j] = c->data[j ^ 1];
+                }
+            } else {
+                for (uint32_t j = 0; j < c->size; ++j) dest[j] = c->data[j ^ 1];
+            }
             offset[RP] += c->size;
         } else if (c->region == RC) {
             uint32_t half = (c->number - 1) & 1;
