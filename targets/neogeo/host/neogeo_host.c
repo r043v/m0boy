@@ -127,6 +127,19 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
         fprintf(probe, "# arm real cycle %llu frame %u | hle cycle %llu frame %u\n",
                 (unsigned long long)ng_state(real)->cycle, (unsigned)ng_state(real)->frame,
                 (unsigned long long)ng_state(hle)->cycle, (unsigned)ng_state(hle)->frame);
+    if (getenv("NG_CHECK_INIT")) {   /* initial states after arming: are they the same point? */
+        NgSnapshot a, b;
+        ng_save(real, &a); ng_save(hle, &b);
+        unsigned n = 0;
+        for (uint32_t i = 0; i < sizeof a; ++i)
+            if (((uint8_t *)&a)[i] != ((uint8_t *)&b)[i]) {
+                if (n++ < 12) fprintf(stderr, "NG_CHECK_INIT diff +%06x real %02x hle %02x\n",
+                                      i, ((uint8_t *)&a)[i], ((uint8_t *)&b)[i]);
+            }
+        fprintf(stderr, "NG_CHECK_INIT %u differing bytes (real cycle %llu frame %u, hle cycle %llu frame %u)\n",
+                n, (unsigned long long)a.board.cycle, (unsigned)a.board.frame,
+                (unsigned long long)b.board.cycle, (unsigned)b.board.frame);
+    }
     for (unsigned f = 0; ok && f < frames; ++f) {
         if (!ng_frame(real) || !ng_frame(hle)) { fprintf(stderr, "frame %u: a machine halted\n", f); ok = 0; break; }
         if (probe)
@@ -138,6 +151,10 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
         ng_save(hle, &b);
         uint32_t at = 0;
         int d = snapshot_diff(&a, &b, &at);
+        if (getenv("NG_CHECK_DRIFT"))
+            fprintf(stderr, "NG_CHECK_DRIFT frame %u real %llu hle %llu drift %lld pc %06x/%06x\n",
+                    f, (unsigned long long)a.board.cycle, (unsigned long long)b.board.cycle,
+                    (long long)(b.board.cycle - a.board.cycle), a.main.pc, b.main.pc);
         if (getenv("NG_PROBE_STATE")) {
             fprintf(stderr, "frame %u:", f);
             for (unsigned i = 0xFD94; i < 0xFDB0; ++i) fprintf(stderr, " %02x/%02x", a.board.wram[i], b.board.wram[i]);

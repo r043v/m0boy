@@ -646,3 +646,26 @@ Capture équivalente en HLE (pour comparer la sortie de boot) :
   boot capture sans budget d'exploration, `desync events --summary /
   --landmarks / --exec`. Capture réelle complète `/tmp/real282.dsy` ; hand-off
   mesuré `f280 $0008F6` cycle 56 752 214.
+
+- **Référence BIOS confirmée** : `--bios-key euro` = CRC `9036d879` =
+  `sp-s2.sp1`. L'attente VBlank est donc `$C1870C` (variante sp-s2), pas
+  `$C18780` (sp-s). Le saut `$C112FC → $C1870C` est correct.
+- **Latch compteur corrigé** : le BIOS lit `$D00034`/`$D00035` via
+  `a4=$D08000` (`-$7FCC(a4)`/`-$7FCB(a4)`), et non `$D0001C`. C'était la
+  dernière différence de la trame 0 (`$380041 = b4` au lieu de `ff`).
+- **Lecture pièce/RTC** : `$320001` doit être échantillonné au cycle virtuel
+  de l'instruction ; `hle_peek16_at()` décale l'horloge du service le temps
+  de la lecture. Sans cela, la phase de l'oscillation RTC divergeait dès la
+  trame suivante.
+- **`rts` partagé `$C12910`** : il s'exécute dans les deux branches du test
+  « pièce insérée » ; la branche non prise ne le facturait pas.
+- **État mesuré après ces correctifs** : trames 0 à 4 identiques, divergence
+  à la trame 5 avec dérive de cycles. Après ajout du `rts` partagé, la trame
+  0 dérive de -2. Causes restantes identifiées : `bios_coin_door` surfacture
+  +42 cycles (1792 contre 1750) et `bne.w` non prise de `$C127D2` facturée 8
+  au lieu de 12 (-4). `service_int1` f280 = 3670 cycles / 321 instructions
+  contre 3654 / 320 réels.
+- **Suite** : aligner `bios_coin_door` ($C1850E) instruction par instruction,
+  corriger le coût des `Bcc.w` non prises, puis re-mesurer
+  `--bios-check 6/10/40/400`. Le tail de `$C112D2` fait encore `jmp $122` au
+  lieu du dispatch réel `$C18462 → $C13A3C → $C1839A → table $C1137A`.

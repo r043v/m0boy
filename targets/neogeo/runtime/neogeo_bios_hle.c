@@ -268,6 +268,16 @@ static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
     *cp = cycles; *ip = instructions;
 }
 
+static uint16_t hle_peek16_at(NgMachine *m, uint32_t a, unsigned offset)
+{
+    NgState *s = ng_state(m);
+    uint64_t save = s->cycle;
+    s->cycle = save + offset;
+    uint16_t v = ng_peek16(m, a);
+    s->cycle = save;
+    return v;
+}
+
 /* Input reader ($C126B4).  The BIOS's backup-RAM block lives at $D00000
  * (s->sram); writes are only committed while the board latch $3A001D has set
  * sys bit 0x40, exactly like the real write path. */
@@ -277,6 +287,7 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     unsigned cycles = *cp, instructions = *ip;
     uint8_t *w = s->wram, *k = s->sram;
     unsigned request = w[0xFD81];
+    if (hle_trace()) fprintf(stderr, "NGHLEC input enter bcd=%02x thr38=%02x thr39=%02x fd82=%02x\n", k[0x1C], k[0x38], k[0x39], w[0xFD82]);
     O(0x4A2D);                          /* tst.b $10FD82 */
     if (!w[0xFD82]) {
         BR(8); O(0x4E75);
@@ -325,7 +336,10 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         } else BR(8);
     }
     O(0x1039);                          /* move.b $320001,d0 */
-    unsigned coin = ~(uint8_t)ng_peek16(m, 0x320001) & 0xff;
+    /* The coin/RTC port reads a free-running pulse; the real CPU samples it
+     * at this instruction's cycle, so shift the clock to the service offset
+     * (the whole service is charged at once when it returns). */
+    unsigned coin = ~(uint8_t)hle_peek16_at(m, 0x320001, cycles) & 0xff;
     O(0x4600);                          /* not.b d0 */
     O(0x142C); unsigned cur2 = k[0x20]; /* move.b $D00020,d2 */
     O(0x122C); unsigned cur1 = k[0x21]; /* move.b $D00021,d1 */
@@ -343,13 +357,23 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     /* two $C128A6 counter passes */
     unsigned any_button = 0;
     for (unsigned pass = 0; pass < 2; ++pass) {
-        O(0x7600 | (pass + 1));         /* moveq #1/#2,d3 */
-        O(0x7800 | pass);               /* moveq #0/#1,d4 */
-        O(0x3A3C);                      /* move.w #4/#8,d5 */
-        O(0x246C);                      /* movea.l $D00112+..,a2 */
-        O(0x226C);                      /* movea.l $D00116+..,a1 */
-        O(0x4DEC);                      /* lea $D00024+..,a6 */
-        O(0x47EC);                      /* lea $D00038+2p,a3 */
+        if (!pass) {
+            O(0x7601);                  /* moveq #1,d3 */
+            O(0x7800);                  /* moveq #0,d4 */
+            O(0x3A3C);                  /* move.w #4,d5 */
+            O(0x246C);                  /* movea.l $D00112,a2 */
+            O(0x226C);                  /* movea.l $D00116,a1 */
+            O(0x4DEC);                  /* lea $D00024,a6 */
+            O(0x47EC);                  /* lea $D00038,a3 */
+        } else {
+            /* $C127AC: the second pass reuses a2/a1/a6 and only bumps a3 by 2
+             * and sets d4=1, d5=8, d3=2 (the real code does not reload the
+             * address registers) */
+            O(0x7801);                  /* moveq #1,d4 */
+            O(0x7A08);                  /* move.w #8,d5 */
+            O(0x7602);                  /* moveq #2,d3 */
+            O(0x548B);                  /* addq.l #2,a3 */
+        }
         O(0x4EBA);                      /* jsr $128A6 */
         unsigned mask = d2 & (pass ? 2u : 1u);
         O(0xC602);                      /* and.b d2,d3 */
@@ -383,6 +407,7 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         O(0x122C);                      /* move.b $D0001C,d1 */
         O(0xC101);                      /* abcd d1,d0 */
         unsigned sum = bcd_add(k[0x39 + 2 * pass], k[0x1C]);
+        if (hle_trace()) fprintf(stderr, "NGHLEC counter pass=%u thr=%02x bcd_in=%02x sum=%03x\n", pass, k[0x39 + 2 * pass], k[0x1C], sum);
         if (sum & 0x100) { BR(8); O(0x103C); }   /* bcs + move #$99 */
         else { BR(10); }
         k[0x1C] = (uint8_t)(sum & 0x100 ? 0x99 : sum);
@@ -407,8 +432,9 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         if (sum & 0x100) { BR(8); O(0x103C); }
         else { BR(10); }
         O(0x1940); k[0x1C] = (uint8_t)(sum & 0x100 ? 0x99 : sum);
-        O(0x4E75);
     } else { BR(10); }
+    /* $C12910: shared rts of the coin-inserted check */
+    O(0x4E75);
     /* d7 set by the counter passes -> countdown refresh */
     O(0x4A07);                          /* tst.b d7 */
     if (any_button) {
@@ -531,15 +557,17 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     if (w[0xFEBB]) { BR(10); }
     else {
         BR(8);
-        unsigned bcd = k[0x1C];
-        O(0x102C);                      /* move.b $D0001C,d0 */
+        unsigned bcd = k[0x34];
+        O(0x102C);                      /* move.b $D00034,d0 (a4=$D08000, -$7FCC(a4)) */
         O(0x123C);                      /* move.b #$EF,d1 */
         unsigned latch = 0xEF;
+        if (hle_trace()) fprintf(stderr, "NGHLEC latch bcd=%02x d1=%02x d2=%02x k24=%02x k2c=%02x\n",
+                                 bcd, d1, d2, k[0x24], k[0x2C]);
         O(0x082D);                      /* btst #0,$10FE8B */
         if (w[0xFE8B] & 1) {
             BR(8);   /* beq.s not taken */
-            O(0x102C);                  /* move.b $D0001D,d0 */
-            bcd = k[0x1D];
+            O(0x102C);                  /* move.b $D00035,d0 (-$7FCB(a4)) */
+            bcd = k[0x35];
             O(0x123C);                  /* move.b #$DF,d1 */
             latch = 0xDF;
         } else { BR(10); }
@@ -783,8 +811,10 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
     wram_wr32(s, 0xFE88, frames);
     O(0x4EBA);                          /* jsr $126B4 */
     bios_input_read(m, &cycles, &instructions);
+    if (hle_trace()) fprintf(stderr, "NGHLEC after INPUT cycles=%u instructions=%u\n", cycles, instructions);
     O(0x4EBA);                          /* jsr $1850E */
     bios_coin_door(m, &cycles, &instructions);
+    if (hle_trace()) fprintf(stderr, "NGHLEC after DOOR cycles=%u instructions=%u\n", cycles, instructions);
     O(0x4A79);                          /* tst.w $C116C6 */
     BR(10);    /* bne.w taken (target is the fall-through) */
     O(0x4A2D);                          /* tst.b $10FEE1 */
