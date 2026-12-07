@@ -145,6 +145,15 @@ static const uint8_t vram_clear_code[] = {
     0x04, 0xff, 0x13, 0xc0, 0x00, 0x30, 0x00, 0x01, 0x32, 0x80, 0x51, 0xcf,
     0xff, 0xf6, 0x53, 0x2d, 0x0a, 0xc2, 0x4e, 0x75,
 };
+/* $C1835E: FIX_CLEAR ($C004C2) - fill the fix layer with $FF then two
+ * 32-word runs of $20, through the auto-increment VRAM port. */
+static const uint8_t fix_clear_code[] = {
+    0x41, 0xf9, 0x00, 0x3c, 0x00, 0x02, 0x31, 0x7c, 0x00, 0x01, 0x00, 0x02,
+    0x31, 0x7c, 0x70, 0x20, 0xff, 0xfe, 0x30, 0x3c, 0x00, 0xff, 0x32, 0x3c,
+    0x04, 0xbf, 0x4e, 0xba, 0x00, 0x18, 0x30, 0x3c, 0x00, 0x20, 0x32, 0x3c,
+    0x00, 0x1f, 0x4e, 0xba, 0x00, 0x0c, 0x31, 0x7c, 0x70, 0x00, 0xff, 0xfe,
+    0x32, 0x3c, 0x00, 0x1f,
+};
 /* $C18392: the shared word fill loop. */
 static const uint8_t vram_fill_loop[] = {
     0x30, 0x80, 0x51, 0xc9, 0xff, 0xfc, 0x4e, 0x75,
@@ -312,6 +321,7 @@ static void synth_rom(NgRom *rom)
     /* the purge/VRAM tail it calls, at the same BIOS addresses */
     memcpy(bytes + 0x18462, purge_code, sizeof purge_code);
     memcpy(bytes + 0x13a3c, vram_clear_code, sizeof vram_clear_code);
+    memcpy(bytes + 0x1835e, fix_clear_code, sizeof fix_clear_code);
     memcpy(bytes + 0x18392, vram_fill_loop, sizeof vram_fill_loop);
     memcpy(bytes + 0x1839a, vram_fill_code, sizeof vram_fill_code);
     /* launch dispatch and the system services it calls, at their real
@@ -983,6 +993,7 @@ static void door_record_update(uint8_t *rec, unsigned cur, unsigned *cp, unsigne
         BR(10);   /* bne.s taken */
         O(0x117C); rec[5] = 0x10;       /* move.b #$10,5(a0) */
         O(0x1140); rec[4] = (uint8_t)cur;   /* move.b d0,4(a0) */
+        O(0x6004);                      /* bra.s $18694 */
     } else {
         BR(8); /* bne.s not taken */
         O(0x5328);                      /* subq.b #1,5(a0) */
@@ -992,8 +1003,9 @@ static void door_record_update(uint8_t *rec, unsigned cur, unsigned *cp, unsigne
             rec[5] = (uint8_t)t;
         } else { BR(8);   /* bpl.s not taken */
             O(0x117C); rec[5] = 8;      /* move.b #$8,5(a0) */
-            O(0x6006);                  /* bra.s */
+            O(0x6006);                  /* bra.s $1868A */
             O(0x1140); rec[4] = (uint8_t)cur;
+            O(0x6004);                  /* bra.s $18694 */
         }
     }
     O(0x1141); rec[1] = d1;             /* move.b d1,1(a0) */
@@ -1359,12 +1371,14 @@ static int service(NgMachine *m, const Hook *hk)
         ng_bios_hle_work(m, cycles, instructions);
         break;
     }
-    case H_FIX_CLEAR:   /* fix layer tilemap cleared */
-        memset(s->vram + 0x7000, 0, 40 * 32 * sizeof s->vram[0]);
-        break;
-    case H_LSP_1ST:     /* every sprite tile parked off-screen (vertical disable) */
-        for (unsigned i = 0x8200; i < 0x8200 + 381; ++i) s->vram[i] |= 0x40;
-        break;
+    case H_FIX_CLEAR:   /* $C004C2: jmp $C1835E, run the guest fill */
+        ng_bios_hle_work(m, md_m68k_cycles(0x4EF9), 1);
+        ng_set_pc(m, 0xc1835e);
+        return 1;
+    case H_LSP_1ST:     /* $C004C8: jmp $C1839A, run the guest fills */
+        ng_bios_hle_work(m, md_m68k_cycles(0x4EF9), 1);
+        ng_set_pc(m, 0xc1839a);
+        return 1;
     case H_RETURN:
         /* $C00444 is `jmp $C112D2.l` (SYSTEM_RETURN).  Charge the jump and
          * let the CPU run the reimplemented hand-off in the synthetic BIOS;

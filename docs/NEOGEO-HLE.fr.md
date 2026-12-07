@@ -801,3 +801,24 @@ Le lecteur d'entrées est donc **exact** à cette trame ; l'écart
 (`$C1850E`), sur le chemin des enregistrements de fiches
 (`$C18568`/`$C1856E`/`$C18576`). C'est la prochaine cible : aligner cette
 branche sur la trace réelle f573, puis re-mesurer le profil sur 2000 trames.
+
+## Journal du 2026-12-07 (suite) — porte et FIX_CLEAR, 5 trames depuis le profil
+
+- **`door_record_update`** : le vrai `$C1866C` exécute toujours le `bra.s
+  $C18694` avant les stores communs ; le port l'omettait dans les deux
+  branches (10 cycles / 1 instruction par appel). Avec les deux appels de
+  `bios_coin_door`, c'était exactement l'écart -20/-2 de la trame 573.
+  L'INT1 f573 est maintenant **3734 cycles / 327 instructions**, comme le
+  réel.
+- **`FIX_CLEAR` / `LSP_1ST`** : les hooks faisaient un `memset` (0) et un
+  `|= 0x40` approximatifs. Ils redirigent désormais vers le code 68000
+  canonique `$C1835E` / `$C1839A` (déjà présent pour le tail), donc les
+  écritures VRAM passent par l'auto-incrément et les `jsr` laissent leurs
+  résidus de pile. La différence VRAM `$7000` (mots `$20`) et le résidu
+  `$10F2F4` de la trame 4 disparaissent.
+- **Mesures** : reset `--bios-check 7` → toujours **7 trames
+  bit-identiques**. Profil post-menu `--check-profile 569` → **5 trames
+  bit-identiques, dérive 0** (trames 0-4 ; contre 4 avant). Trame 5 :
+  dérive -4 cycles, premiers écarts `$10F2AC-$10F2B3` (résidus de pile) —
+  prochaine cible : le jeu d'adresses de retour laissé par l'INT1 selon la
+  branche `$C12A18`/`$C12706` de la trame.
