@@ -14,7 +14,12 @@ enum { MB = 0x100000, SMALL_ROM = 0x20000 };
  *   p1/sp2../pN  P (68000 program, 16-bit word swap)   mN  M (Z80 program)
  *   sN           S (fix graphics)                      cN  C (sprites, pairs)
  *   vN           V (ADPCM samples)                     sp1 security chip (BIOS zip)
- *   sm1 YM2610 delta-T ROM, sfix fix board ROM, lo zoom table (BIOS zip) */
+ *   sm1 YM2610 delta-T ROM, sfix fix board ROM, lo zoom table (BIOS zip)
+ * FBNeo sets keep the role in the stem under a .bin/.rom extension
+ * ("cnbe-c1.bin"); the role tag falls back to the stem after the last
+ * "-" / "_".  A whole TerraOnion .neo container (bare file, or zipped like
+ * the Geolith sets) loads directly: header + P/S/M/V1/V2/C, C already
+ * hardware-interleaved, decrypted protected carts included. */
 enum { RP, RM, RS, RC, RV, RSM1, RSFIX, RLO, RBIOS, R_REGIONS };
 
 typedef struct {
@@ -25,10 +30,11 @@ typedef struct {
 } Chip;
 
 /* Suffix = letters then digits after the last dot; "sp2".. are P chips 2+. */
-static int chip_suffix(const char *base, unsigned *region, uint32_t *number)
+/* Role tag ("p1", "sp2", "sm1", "sfix", "lo") shared by the extension and the
+ * FBNeo stem fallback ("cnbe-c1.bin" carries it after the last separator). */
+static int chip_role(const char *s, unsigned *region, uint32_t *number)
 {
-    const char *dot = strrchr(base, '.'), *s = dot ? dot + 1 : NULL;
-    if (!s || !*s || dot == base) return 0;
+    if (!*s) return 0;
     for (const char *p = s; *p; ++p)
         if ((*p < '0' || *p > '9') && (*p < 'a' || *p > 'z')) return 0;
     size_t letters = strspn(s, "abcdefghijklmnopqrstuvwxyz");
@@ -53,6 +59,24 @@ static int chip_suffix(const char *base, unsigned *region, uint32_t *number)
     case 'v': *region = RV; *number = n; return 1;
     }
     return 0;
+}
+
+static int chip_suffix(const char *base, unsigned *region, uint32_t *number)
+{
+    const char *dot = strrchr(base, '.');
+    if (dot && dot != base && chip_role(dot + 1, region, number)) return 1;
+    /* FBNeo sets rename chips but keep the role in the stem: "cnbe-c1.bin",
+     * "pong_p1.rom".  The extension alone failed, so try after the last
+     * "-" / "_" separator before the dot. */
+    const char *sep = dot ? dot : base + strlen(base);
+    while (sep > base && *(sep - 1) != '-' && *(sep - 1) != '_') --sep;
+    if (sep == base) return 0;
+    size_t len = (dot ? dot : base + strlen(base)) - sep;
+    char tail[16];
+    if (len >= sizeof tail) return 0;
+    memcpy(tail, sep, len);
+    tail[len] = 0;
+    return chip_role(tail, region, number);
 }
 
 typedef struct { const char *name; uint32_t crc; } Bios;
@@ -226,7 +250,8 @@ static int p_halves_swapped(const uint8_t *data, uint32_t size)
     return 0;
 }
 
-static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap)
+static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap,
+                    int require_cart)
 {
     qsort(chips, n, sizeof *chips, cmp_chip);
     NgRom *regions[R_REGIONS] = {[RP] = &r->p, [RM] = &r->m, [RS] = &r->s, [RC] = &r->c,
@@ -237,7 +262,7 @@ static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap)
         total[chips[i].region] += chips[i].size;
         ++counts[chips[i].region];
     }
-    if (!counts[RP] || !counts[RM]) {
+    if (require_cart && (!counts[RP] || !counts[RM])) {
         snprintf(error, cap, "cart has no program or sound chip");
         return 0;
     }
@@ -264,6 +289,29 @@ static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap)
         if (c->region == RBIOS) continue;   /* copied by ng_cart_load after selection */
         uint8_t *dest = regions[c->region]->bytes + offset[c->region];
         if (c->region == RP) {
+            if (c->number == 1 && offset[RP] == 0 && c->size >= 0x220) {
+                /* encrypted MAME sets (kof95+, garou, svc…) ship a scrambled
+                 * first chip: no "NEO-GEO" signature at $100 — of either half
+                 * (half-reversed dumps), in either byte order.  Reject them
+                 * here rather than booting garbage. */
+                static const char sn[7] = {'N', 'E', 'O', '-', 'G', 'E', 'O'};
+                unsigned found = 0;
+                for (unsigned o = 0; o < 2 && !found; ++o) {
+                    uint32_t base = o ? c->size / 2 + 0x100 : 0x100;
+                    unsigned sig = 0, straight = 0;
+                    for (unsigned j = 0; j < 7; ++j) {   /* $107 is the holder id, not text */
+                        if (c->data[base + (j ^ 1)] == (uint8_t)sn[j]) ++sig;
+                        if (c->data[base + j] == (uint8_t)sn[j]) ++straight;
+                    }
+                    if (sig == 7 || straight == 7) found = 1;
+                }
+                if (!found) {
+                    snprintf(error, cap,
+                             "P ROM without the NEO-GEO signature at $100 "
+                             "(encrypted MAME set? not supported)");
+                    return 0;
+                }
+            }
             if (c->size & 1) {
                 snprintf(error, cap, "odd P chip %u (%u bytes)", c->number, c->size);
                 return 0;
@@ -288,7 +336,7 @@ static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap)
             }
             dest = regions[RC]->bytes + offset[RC] + half;
             for (uint32_t j = 0; j < c->size; ++j) dest[j * 2] = c->data[j];
-            if (half) offset[RC] += c->size;   /* the pair now spans 2 * size */
+            if (half) offset[RC] += 2 * c->size;   /* the pair spans 2 * size */
         } else {
             memcpy(dest, c->data, c->size);
             offset[c->region] += c->size;
@@ -339,6 +387,132 @@ static int select_bios(Chip *chips, unsigned n, const char *bios_key,
     return 0;
 }
 
+/* TerraOnion .neo container (NeoSD / Geolith packs): 4096-byte header, then
+ * P, S, M, V1, V2, C raw.  C is already hardware-interleaved (even bytes c1,
+ * odd c2) and V is the v1+v2 concatenation — both match this runtime's
+ * assembled layout byte for byte (checked against the MAME route).  P carries
+ * the MAME word-swap with the reset vectors already in the low half, so only
+ * P needs de-interleaving here.  Protected carts ship decrypted this way;
+ * their MAME zips hold encrypted chips instead. */
+static int load_neo(NgRoms *r, const uint8_t *data, uint32_t size, char *error, size_t cap)
+{
+    enum { HEADER = 4096, REGIONS = 6 };
+    if (size < HEADER || memcmp(data, "NEO\x01", 4)) {
+        snprintf(error, cap, "not a .neo container");
+        return 0;
+    }
+    uint32_t sz[REGIONS] = {0};
+    uint64_t total = HEADER;
+    for (unsigned i = 0; i < REGIONS; ++i) {
+        for (unsigned k = 0; k < 4; ++k) sz[i] |= (uint32_t)data[4 + 4 * i + k] << (8 * k);
+        total += sz[i];
+    }
+    if (total != size) {
+        snprintf(error, cap, ".neo: header sizes sum to %llu, file is %u bytes",
+                 (unsigned long long)total, size);
+        return 0;
+    }
+    const uint8_t *cur = data + HEADER;
+    NgRom *region[REGIONS] = {&r->p, &r->s, &r->m, &r->v, &r->v, &r->c};
+    for (unsigned i = 0; i < REGIONS; ++i) {
+        NgRom *rom = region[i];
+        if (i == 4) {   /* V2 appends to the V1 bytes already in place */
+            uint8_t *grown = realloc((void *)rom->bytes, rom->size + sz[i]);
+            if (sz[i] && !grown) { snprintf(error, cap, "out of memory"); return 0; }
+            rom->bytes = grown;
+            memcpy((void *)rom->bytes + rom->size, cur, sz[i]);
+            rom->size += sz[i];
+        } else if (sz[i]) {
+            rom->bytes = malloc(sz[i]);
+            rom->size = sz[i];
+            if (!rom->bytes) { snprintf(error, cap, "out of memory"); return 0; }
+            if (i == 0)   /* P: MAME-style word swap */
+                for (uint32_t j = 0; j < sz[0]; ++j) ((uint8_t *)rom->bytes)[j] = cur[j ^ 1];
+            else memcpy((void *)rom->bytes, cur, sz[i]);
+        }
+        cur += sz[i];
+    }
+    if (!r->p.size || !r->m.size) {
+        snprintf(error, cap, ".neo: empty program or sound region");
+        return 0;
+    }
+    return 1;
+}
+
+/* A .neo source is either a bare .neo file or an archive holding one (the
+ * Geolith sets zip each container).  1 = loaded, 0 = not a .neo source,
+ * -1 = read error. */
+static int read_neo_source(const char *path, uint8_t **out, uint32_t *size,
+                           char *error, size_t cap)
+{
+    *out = NULL;
+    *size = 0;
+    FILE *f = fopen(path, "rb");
+    uint8_t magic[4] = {0};
+    size_t got = f ? fread(magic, 1, 4, f) : 0;
+    if (f) fclose(f);
+    if (got == 4 && !memcmp(magic, "NEO\x01", 4)) {   /* bare container */
+        f = fopen(path, "rb");
+        if (!f) { snprintf(error, cap, "%s: cannot open", path); return -1; }
+        fseek(f, 0, SEEK_END);
+        long end = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (end < 0 || (unsigned long)end > 0xfffffffful) { fclose(f); return -1; }
+        uint8_t *data = malloc((size_t)end);
+        if (!data || fread(data, 1, (size_t)end, f) != (size_t)end) {
+            free(data);
+            fclose(f);
+            snprintf(error, cap, "%s: read error", path);
+            return -1;
+        }
+        fclose(f);
+        *out = data;
+        *size = (uint32_t)end;
+        return 1;
+    }
+    struct archive *zip = archive_read_new();
+    uint8_t *buffer = malloc(MB);
+    int ok = 0, status = ARCHIVE_EOF;
+    if (!zip || !buffer) goto done;
+    archive_read_support_format_zip(zip);
+    if (archive_read_open_filename(zip, path, 16384) != ARCHIVE_OK) goto done;
+    struct archive_entry *entry;
+    while ((status = archive_read_next_header(zip, &entry)) == ARCHIVE_OK) {
+        const char *name = archive_entry_pathname(entry);
+        const char *base = strrchr(name, '/');
+        base = base ? base + 1 : name;
+        size_t len = strlen(base);
+        if (archive_entry_filetype(entry) != AE_IFREG || len < 4 ||
+            strcasecmp(base + len - 4, ".neo"))
+            continue;
+        uint32_t esize = (uint32_t)archive_entry_size(entry);
+        uint8_t *data = malloc(esize);
+        if (!data) goto done;
+        size_t filled = 0;
+        while (filled < esize) {
+            la_ssize_t got2 = archive_read_data(zip, buffer, esize - filled < MB ? esize - filled : MB);
+            if (got2 <= 0) break;
+            memcpy(data + filled, buffer, (size_t)got2);
+            filled += (size_t)got2;
+        }
+        if (filled != esize) { free(data); goto done; }
+        *out = data;
+        *size = esize;
+        ok = 1;
+        break;
+    }
+done:
+    if (ok != 1) {
+        free(*out);
+        *out = NULL;
+        *size = 0;
+        if (ok == -1 && error && cap) snprintf(error, cap, "%s: read error", path);
+    }
+    archive_read_free(zip);
+    free(buffer);
+    return ok;
+}
+
 int ng_cart_load(NgRoms *out, const char *cart, const char *bios,
                  const char *bios_key, const char *bios_entry, char *error, size_t cap)
 {
@@ -346,26 +520,44 @@ int ng_cart_load(NgRoms *out, const char *cart, const char *bios,
     if (!bios_key) bios_key = "us-v2";
     Chip *chips = NULL;
     unsigned n = 0;
-    if (!collect_chips(cart, &chips, &n, 1, NULL, error, cap)) goto fail;
-    Chip *bios_chips = NULL;
-    unsigned bios_n = 0;
-    if (!collect_chips(bios, &bios_chips, &bios_n, 0, bios_entry, error, cap)) {
-        for (unsigned i = 0; i < n; ++i) { free(chips[i].name); free(chips[i].data); }
-        free(chips);
-        return 0;
-    }
-    Chip *all = realloc(chips, (n + bios_n) * sizeof *all);
-    if (!all) {
-        snprintf(error, cap, "out of memory");
+    uint8_t *neo = NULL;
+    uint32_t neo_size = 0;
+    int is_neo = read_neo_source(cart, &neo, &neo_size, NULL, 0);
+    if (is_neo < 0) {
+        snprintf(error, cap, "%s: read error", cart);
         goto fail;
     }
-    chips = all;
-    memcpy(chips + n, bios_chips, bios_n * sizeof *bios_chips);
-    free(bios_chips);
-    n += bios_n;
+    if (is_neo) {
+        /* the cart regions come whole from the container; only the BIOS zip
+         * feeds the chip list (security chip, sfix, lo, sm1) */
+        if (!load_neo(&r, neo, neo_size, error, cap)) goto fail;
+        free(neo);
+        neo = NULL;
+        if (!collect_chips(bios, &chips, &n, 0, bios_entry, error, cap)) goto fail;
+    } else {
+        if (!collect_chips(cart, &chips, &n, 1, NULL, error, cap)) goto fail;
+        Chip *bios_chips = NULL;
+        unsigned bios_n = 0;
+        if (!collect_chips(bios, &bios_chips, &bios_n, 0, bios_entry, error, cap)) {
+            for (unsigned i = 0; i < n; ++i) { free(chips[i].name); free(chips[i].data); }
+            free(chips);
+            return 0;
+        }
+        Chip *all = realloc(chips, (n + bios_n) * sizeof *all);
+        if (!all) {
+            snprintf(error, cap, "out of memory");
+            goto fail;
+        }
+        chips = all;
+        memcpy(chips + n, bios_chips, bios_n * sizeof *bios_chips);
+        free(bios_chips);
+        n += bios_n;
+    }
+    if (!assemble(&r, chips, n, error, cap, !is_neo)) goto fail;
+    /* after assemble: its qsort moves the chip slots, and a selection made
+     * earlier would point at a different chip once sorted */
     Chip *security = NULL;
     if (!select_bios(chips, n, bios_key, bios_entry, &security, error, cap)) goto fail;
-    if (!assemble(&r, chips, n, error, cap)) goto fail;
     r.bios.bytes = malloc(security->size);
     r.bios.size = security->size;
     if (!r.bios.bytes) {
@@ -383,6 +575,7 @@ int ng_cart_load(NgRoms *out, const char *cart, const char *bios,
     *out = r;
     return 1;
 fail:
+    free(neo);
     for (unsigned i = 0; i < n; ++i) free(chips ? chips[i].data : NULL);
     free(chips);
     ng_roms_free(&r);
@@ -395,7 +588,7 @@ int ng_cart_verify(const char *cart)
     Chip *chips = NULL;
     unsigned n = 0;
     char error[128];
-    int ok = collect_chips(cart, &chips, &n, 1, NULL, error, sizeof error) && assemble(&r, chips, n, error, sizeof error);
+    int ok = collect_chips(cart, &chips, &n, 1, NULL, error, sizeof error) && assemble(&r, chips, n, error, sizeof error, 1);
     for (unsigned i = 0; i < n; ++i) free(chips ? chips[i].data : NULL);
     free(chips);
     ng_roms_free(&r);

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
 
 #ifdef NEOGEO_HOST_SDL
 #include "pc_frontend.h"
@@ -64,6 +65,8 @@ static long snapshot_diff(const NgSnapshot *a, const NgSnapshot *b, uint32_t *at
 
 static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames)
 {
+    fprintf(stderr, "neogeo_host: cart p-crc %08x (%u bytes)\n",
+            (unsigned)crc32(0, roms->p.bytes, roms->p.size), roms->p.size);
     NgMachine *real = ng_create(roms);
     NgMachine *hle = ng_create(roms);
     int ok = real && hle;
@@ -287,6 +290,8 @@ int main(int argc, char **argv)
     NgMachine *m = ng_create(&rom);
     if (!m) { ng_roms_free(&rom); return 1; }
     if (freeze_path) {   /* boot the real BIOS, freeze at the game's first instruction */
+        fprintf(stderr, "neogeo_host: cart p-crc %08x (%u bytes)\n",
+                (unsigned)crc32(0, rom.p.bytes, rom.p.size), rom.p.size);
         FreezeWatch watch = {0};
         ng_observe(m, freeze_observe, &watch);
         unsigned f = 0;

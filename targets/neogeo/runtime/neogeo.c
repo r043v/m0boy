@@ -434,9 +434,17 @@ static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
     }
     /* HLE BIOS: a BIOS entry point is served by neogeo_bios_hle.c instead of
      * the (synthetic) ROM bytes the dispatcher just fetched. */
-    if (m->exec_domain == NG_BIOS && m->bios_hle &&
-        ng_bios_hle_step(m, pc & 0xffffff, opcode))
-        md_trace.handled = 1;
+    if (m->exec_domain == NG_BIOS) {
+        /* diagnostic: every BIOS instruction fetch, with the machine clock
+         * (calibrates the HLE services against the real BIOS run) */
+        if (md_trace.quiet == 0 && getenv("NG_HLE_TRACE"))
+            fprintf(stderr, "NGHLE%c f=%llu cyc=%llu ins=%llu pc=%06x op=%04x\n",
+                    m->bios_hle ? 'H' : 'R',
+                    (unsigned long long)m->state.frame, (unsigned long long)m->state.cycle,
+                    (unsigned long long)cpu->instructions, pc & 0xffffff, opcode);
+        if (m->bios_hle && ng_bios_hle_step(m, pc & 0xffffff, opcode))
+            md_trace.handled = 1;
+    }
 }
 
 static void main_end(void *user, MdFull *cpu, uint32_t pc, uint32_t next)
@@ -666,6 +674,7 @@ NgMachine *ng_create(const NgRoms *rom){
 }
 
 void ng_destroy(NgMachine *m) { free(m); }
+void ng_cart_roms(const NgMachine *m, NgRoms *out) { *out = m->rom; }
 void ng_pcm(NgMachine *m, NgPcm sink, void *user)
 {
     m->pcm = sink;
@@ -689,6 +698,34 @@ void ng_bios_hle_return(NgMachine *m)
 }
 void ng_bios_hle_spend(NgMachine *m, unsigned cycles) { md_spend(&m->main, cycles); }
 void ng_bios_hle_invalidate_picture(NgMachine *m) { m->scanned = 0; m->picture_ready = 0; }
+
+void ng_bios_hle_regs(const NgMachine *m, uint32_t d[8], uint32_t a[8])
+{
+    memcpy(d, m->main.d, sizeof m->main.d);
+    memcpy(a, m->main.a, sizeof m->main.a);
+}
+
+void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value)
+{
+    m->move_video_write = 0;   /* the BIOS moves are plain writes, not deferred */
+    video_reg_write(m, reg, value);
+}
+
+void ng_bios_hle_rte(NgMachine *m)
+{
+    MdFull *c = &m->main;
+    const uint16_t sr = md_rd16(c, c->a[7]);
+    const uint32_t pc = md_rd32(c, c->a[7] + 2);
+    c->a[7] += 6;
+    md_set_sr(c, sr);
+    c->pc = pc & 0xffffff;
+}
+
+void ng_bios_hle_work(NgMachine *m, unsigned cycles, unsigned instructions)
+{
+    md_spend(&m->main, cycles);
+    m->main.instructions += instructions;
+}
 
 void ng_main_state(const NgMachine *m, NgMainState *cpu)
 {

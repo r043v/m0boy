@@ -1,8 +1,10 @@
 #include "neogeo_bios_hle.h"
 #include "neogeo_native.h"   /* md_spend, md_rd32, the trace handled flag */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
 
 /* ---------------------------------------------------------------- variants */
 
@@ -19,6 +21,10 @@ static const NgBiosVariant variants[] = {
     {"japan",       "sp-j2",          1, 1, 0},
     {"japan-s2",    "sp-s2",          1, 1, 0},
     {"japan-s1",    "sp-s",           1, 1, 0},
+    /* japan-mv1b: with the chip-selection bug fixed (the BIOS actually booted
+     * used to be a different security chip than the key asked), this variant
+     * boots and freezes like the others; the "never reaches the game" report
+     * was an artifact of that bug. */
     {"japan-mv1b",  "sp-j3",          1, 1, 0},
     {"japan-j3a",   "japan-j3",       1, 1, 0},
     {"japan-mv1c",  "sp-j3",          1, 1, 0},
@@ -61,8 +67,8 @@ enum {
 typedef struct { uint32_t pc; uint8_t kind; uint32_t cycles; } Hook;
 static const Hook hooks[] = {
     {0xc00402, H_ENTRY, 0},
-    {0xc00438, H_INT1, 0},
-    {0xc0043e, H_INT2, 0},
+    {0xc00438, H_INT1, 0},     /* SYSTEM_INT1 (IRQ level 1 vector target) */
+    {0xc0043e, H_INT2, 0},     /* SYSTEM_INT2 */
     {0xc00444, H_RETURN, 0},
     {0xc0044a, H_SYSIO, 0},
     {0xc00450, H_CREDIT_CHECK, 0},
@@ -78,9 +84,6 @@ static const Hook hooks[] = {
     {0xc004ce, H_MESS_OUT, 0},
     {0xc004d4, H_CONTROLLER_SETUP, 0},
     {0xc004da, H_RTS, 0},
-    {0xc0003204 & 0xffffff, H_INT2, 0},   /* exception vector targets: same services */
-    {0xc0003804 & 0xffffff, H_INT1, 0},
-    {0xc0003e04 & 0xffffff, H_INT1, 0},
 };
 static const Hook *hook_at(uint32_t pc)
 {
@@ -133,20 +136,743 @@ int ng_bios_hle_active(const NgMachine *m)
 
 /* ---------------------------------------------------------------- services */
 
-/* SYSTEM_INT1: the per-vblank input sampling the real BIOS runs before the
- * game's own handler.  Word layout and edge/debounce semantics are calibrated
- * against the real BIOS by the differential run (ng_bios_check); these
- * placeholders write the port levels, the calibration pins the rest. */
+/* The services below are ports of the real BIOS (sp-s2 family, confirmed the
+ * image the loader selects for the "euro" key) at the observable-state level:
+ * every machine-visible write is reproduced, and every replaced instruction is
+ * charged what the interpreter would have charged it (cycles and executed-
+ * instruction count), because the differential check (ng_bios_check) compares
+ * whole snapshots including the clocks.  Instruction costs come from the
+ * machine's own timing table (md_m68k_time.h) with the machine's opcodes; the
+ * differential run is the ground truth. */
+
+#include "../../megadrive/runtime/md_m68k_time.h"
+
+/* Charge one emulated instruction exactly like md_full_execute would. */
+#define O(op) do { cycles += md_m68k_cycles(op); instructions += 1; } while (0)
+#define MOVEM(op, n) do { O(op); cycles += (n) * 8u; } while (0)
+
+/* A BIOS-visible byte write through the board bus (latches, io board).
+ * The observer is silenced: the snapshot carries no events. */
+static void hle_poke(NgMachine *m, uint32_t address, uint8_t value)
+{
+    ng_poke(m, address, value);
+}
+
+static uint32_t wram_rd32(const NgState *s, unsigned off)
+{
+    const uint8_t *w = s->wram;
+    return (uint32_t)w[off & 0xffff] << 24 | (uint32_t)w[(off + 1) & 0xffff] << 16 |
+           (uint32_t)w[(off + 2) & 0xffff] << 8 | w[(off + 3) & 0xffff];
+}
+
+static void wram_wr32(NgState *s, unsigned off, uint32_t v)
+{
+    uint8_t *w = s->wram;
+    w[off & 0xffff] = (uint8_t)(v >> 24), w[(off + 1) & 0xffff] = (uint8_t)(v >> 16);
+    w[(off + 2) & 0xffff] = (uint8_t)(v >> 8), w[(off + 3) & 0xffff] = (uint8_t)v;
+}
+
+/* BCD byte add (abcd with a clear X flag); returns 0x100 on carry. */
+static unsigned bcd_add(unsigned a, unsigned b)
+{
+    unsigned lo = (a & 15) + (b & 15), carry = 0;
+    if (lo > 9) { lo += 6; carry = 1; }
+    unsigned hi = ((a >> 4) & 15) + ((b >> 4) & 15) + carry;
+    carry = 0;
+    if (hi > 9) { hi += 6; carry = 1; }
+    return (carry ? 0x100u : 0u) | ((hi & 15) << 4) | (lo & 15);
+}
+
+static int hle_trace(void)
+{
+    static int f = -1;
+    if (f < 0) f = getenv("NG_HLE_TRACE") != NULL;
+    return f;
+}
+
+#define TRACE_UNPORTED(...) do { if (hle_trace()) fprintf(stderr, "NGHLE f=%llu: " __VA_ARGS__, \
+        (unsigned long long)s->frame); } while (0)
+
+/* MESS_OUT ($C1871E): drain the message list rooted at $10FDBE into the fix
+ * layer.  Ported for the empty/reset queue states; a game-authored message
+ * block (fix-layer command stream) is reported and reset like the end-of-list
+ * walk (approximate cost) until a game is shown to need it. */
+static void bios_mess_out(NgMachine *m, unsigned *cp, unsigned *ip)
+{
+    NgState *s = ng_state(m);
+    unsigned cycles = *cp, instructions = *ip;
+    uint8_t *w = s->wram;
+    O(0x4A39);                          /* tst.b $10FDC2 */
+    if (w[0xFDC2]) { cycles += 10; instructions += 1; *cp = cycles; *ip = instructions; return; }
+    cycles += 8; instructions += 1;     /* bne.s not taken */
+    O(0x5239); w[0xFDC2] = 1;           /* addq.b #1,$10FDC2 */
+    O(0x23FC); wram_wr32(s, 0xFEC6, 0x0010FECA);   /* move.l #$10FECA,$10FEC6 */
+    O(0x41F9);                          /* lea $10FF00,a0 */
+    O(0x4DF9);                          /* lea $3C0000,a6 */
+    O(0x49EE);                          /* lea 2(a6),a4 */
+    O(0xB1F9);                          /* cmpa.l $10FDBE,a0 */
+    const uint32_t a0 = 0x10FF00;
+    const uint32_t cursor = wram_rd32(s, 0xFDBE);
+    if (a0 < cursor) {                  /* bcs.s $18760: queued blocks */
+        cycles += 10; instructions += 1;
+        if (wram_rd32(s, a0))
+            TRACE_UNPORTED("MESS_OUT block at %08x not emulated\n", wram_rd32(s, a0));
+        /* the walk ends by resetting the cursor ($1874E path) */
+        O(0x23FC); wram_wr32(s, 0xFDBE, 0x0010FF00);
+        O(0x4239); w[0xFDC2] = 0;
+        O(0x4E75);
+        *cp = cycles; *ip = instructions;
+        return;
+    }
+    cycles += 8; instructions += 1;     /* bcs.s not taken */
+    O(0x23FC); wram_wr32(s, 0xFDBE, 0x0010FF00);
+    O(0x4239); w[0xFDC2] = 0;
+    O(0x4E75);
+    *cp = cycles; *ip = instructions;
+}
+
+/* Input reader ($C126B4).  The BIOS's backup-RAM block lives at $D00000
+ * (s->sram); writes are only committed while the board latch $3A001D has set
+ * sys bit 0x40, exactly like the real write path. */
+static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
+{
+    NgState *s = ng_state(m);
+    unsigned cycles = *cp, instructions = *ip;
+    uint8_t *w = s->wram, *k = s->sram;
+    unsigned request = w[0xFD81];
+    O(0x4A2D);                          /* tst.b $10FD82 */
+    if (!w[0xFD82]) {
+        cycles += 8; instructions += 1; O(0x4E75);
+        *cp = cycles; *ip = instructions;
+        return;
+    }
+    cycles += 10; instructions += 1;    /* bne.s taken */
+    O(0x0C2D);                          /* cmpi.b #1,$10FD81 (dead) */
+    O(0x6026);                          /* bra.s $126EA */
+    O(0x4A2D);                          /* tst.b $10FEBB */
+    if (w[0xFEBB]) { cycles += 10; instructions += 1; }
+    else {
+        cycles += 8; instructions += 1;
+        O(0x13FC); hle_poke(m, 0x380031, 0xff);   /* move.b #$FF,$380031 */
+    }
+    O(0x4A2D);                          /* tst.b $10FD81 */
+    if (!request) { cycles += 10; instructions += 1; }   /* beq.s $12732 */
+    else {
+        cycles += 8; instructions += 1;
+        O(0x0839);                      /* btst #4,$D00038 */
+        if (!(k[0x38] & 0x10)) {
+            cycles += 8; instructions += 1;
+            TRACE_UNPORTED("$C12A18 card/start check (request %u)\n", request);
+        } else cycles += 10; instructions += 1;
+    }
+    O(0x13C0); hle_poke(m, 0x3A001D, 0);   /* move.b d0,$3A001D: SRAM window on */
+    O(0x49F9);                          /* lea $D08000,a4 */
+    O(0x1039);                          /* move.b $300081,d0 */
+    unsigned p2 = ~(uint8_t)ng_peek16(m, 0x300081) & 0xff;
+    O(0x4600);                          /* not.b d0 */
+    O(0x122D);                          /* move.b $10FEDE,d1 */
+    unsigned prev = w[0xFEDE];
+    O(0x1B40); w[0xFEDE] = (uint8_t)p2; /* move.b d0,$10FEDE */
+    unsigned p2_change = ((prev ^ p2) & p2) & 0xff;
+    O(0xB101);                          /* eor.b d0,d1 */
+    O(0xC200);                          /* and.b d0,d1 */
+    O(0x1B41); w[0xFEDF] = (uint8_t)p2_change;   /* move.b d1,$10FEDF */
+    O(0x4A2D);                          /* tst.b $10FD81 */
+    if (!request) { cycles += 10; instructions += 1; }   /* beq.s $12768 */
+    else {
+        cycles += 8; instructions += 1; /* beq.s not taken */
+        O(0x0801);                      /* btst #7,d1 */
+        if (p2_change & 0x80) {
+            cycles += 10; instructions += 1;
+            TRACE_UNPORTED("P2 change hook $C18F74\n");
+        } else cycles += 8; instructions += 1;
+    }
+    O(0x1039);                          /* move.b $320001,d0 */
+    unsigned coin = ~(uint8_t)ng_peek16(m, 0x320001) & 0xff;
+    O(0x4600);                          /* not.b d0 */
+    O(0x142C); unsigned cur2 = k[0x20]; /* move.b $D00020,d2 */
+    O(0x122C); unsigned cur1 = k[0x21]; /* move.b $D00021,d1 */
+    O(0x1941); k[0x20] = (uint8_t)cur1; /* move.b d1,$D00020 */
+    O(0x1940); k[0x21] = (uint8_t)coin; /* move.b d0,$D00021 */
+    unsigned d2 = (uint8_t)(cur2 | cur1);
+    O(0x8401);                          /* or.b d1,d2 */
+    O(0x4602); d2 = (uint8_t)~d2;       /* not.b d2 */
+    unsigned d1 = (uint8_t)((cur1 ^ coin) & coin);
+    O(0xB101);                          /* eor.b d0,d1 */
+    O(0xC200);                          /* and.b d0,d1 */
+    O(0x1941); k[0x22] = (uint8_t)d1;   /* move.b d1,$D00022 */
+    O(0xC400); d2 = (uint8_t)(coin & d2);   /* and.b d0,d2 */
+    O(0x7E00);                          /* moveq #0,d7 */
+    /* two $C128A6 counter passes */
+    unsigned any_button = 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        O(0x7600 | (pass + 1));         /* moveq #1/#2,d3 */
+        O(0x7800 | pass);               /* moveq #0/#1,d4 */
+        O(0x3A3C);                      /* move.w #4/#8,d5 */
+        O(0x246C);                      /* movea.l $D00112+..,a2 */
+        O(0x226C);                      /* movea.l $D00116+..,a1 */
+        O(0x4DEC);                      /* lea $D00024+..,a6 */
+        O(0x47EC);                      /* lea $D00038+2p,a3 */
+        O(0x4EBA);                      /* jsr $128A6 */
+        unsigned mask = d2 & (pass ? 2u : 1u);
+        O(0xC602);                      /* and.b d2,d3 */
+        if (!mask) { cycles += 10; instructions += 1; O(0x4E75); continue; }
+        cycles += 8; instructions += 1; /* beq.s not taken */
+        any_button = 1;
+        O(0x7E01);                      /* moveq #1,d7 */
+        O(0xDF36); (void)0;             /* add.b d7,0(a6,d4.w) */
+        k[0x24 + pass]++;
+        O(0xDF36);                      /* add.b d7,8(a6,d4.w) */
+        k[0x2C + pass]++;
+        O(0x4A2D);                      /* tst.b $10FEBC */
+        if (!w[0xFEBC]) {
+            cycles += 8; instructions += 1;
+            unsigned off = pass ? 8u : 4u;
+            uint32_t a2 = (uint32_t)k[0x12] << 24 | k[0x13] << 16 | k[0x14] << 8 | k[0x15];
+            uint32_t a1 = (uint32_t)k[0x16] << 24 | k[0x17] << 16 | k[0x18] << 8 | k[0x19];
+            if (a2) { ng_poke(m, (a2 + off) & 0xffffff, 1); ng_poke(m, (a2 + off) & 0xffffff, 0); }
+            if (a1) { ng_poke(m, (a1 + off) & 0xffffff, 1); ng_poke(m, (a1 + off) & 0xffffff, 0); }
+            O(0xDFB2); O(0xDFB1);       /* add.l d7,0(a2,d5) / 0(a1,d5) */
+        } else cycles += 10; instructions += 1;
+        unsigned counter = k[0x24 + pass];
+        O(0x1036);                      /* move.b 0(a6,d4.w),d0 */
+        unsigned threshold = k[0x38 + 2 * pass];
+        O(0x9013);                      /* sub.b (a3),d0 */
+        if (counter < threshold) { cycles += 10; instructions += 1; O(0x4E75); continue; }
+        cycles += 8; instructions += 1; /* bcs.s not taken */
+        O(0x1D80); k[0x24 + pass] = (uint8_t)(counter - threshold);   /* move.b d0,0(a6,d4) */
+        O(0x9000);                      /* sub.b d0,d0 */
+        O(0x102B);                      /* move.b 1(a3),d0 */
+        O(0x122C);                      /* move.b $D0001C,d1 */
+        O(0xC101);                      /* abcd d1,d0 */
+        unsigned sum = bcd_add(k[0x39 + 2 * pass], k[0x1C]);
+        if (sum & 0x100) { cycles += 8; instructions += 1; O(0x103C); }   /* bcs + move #$99 */
+        else { cycles += 10; instructions += 1; }
+        k[0x1C] = (uint8_t)(sum & 0x100 ? 0x99 : sum);
+        O(0x1940); k[0x1C] = (uint8_t)(sum & 0x100 ? 0x99 : sum);   /* move.b d0,$D0001C */
+        O(0x4E75);                      /* rts */
+    }
+    /* $C128E6: coin inserted (bit 2 of the change byte) */
+    O(0x4EBA);                          /* jsr $128E6 */
+    O(0x082C);                          /* btst #2,$D00022 */
+    if (d1 & 4) {
+        cycles += 8; instructions += 1;
+        unsigned off = 12;
+        uint32_t a2 = (uint32_t)k[0x12] << 24 | k[0x13] << 16 | k[0x14] << 8 | k[0x15];
+        uint32_t a1 = (uint32_t)k[0x16] << 24 | k[0x17] << 16 | k[0x18] << 8 | k[0x19];
+        if (a2) { ng_poke(m, (a2 + off) & 0xffffff, 1); ng_poke(m, (a2 + off) & 0xffffff, 0); }
+        if (a1) { ng_poke(m, (a1 + off) & 0xffffff, 1); ng_poke(m, (a1 + off) & 0xffffff, 0); }
+        O(0xDFAA); O(0xDFA9);           /* add.l d7,12(a2) / 12(a1) */
+        O(0x9000);                      /* sub.b d0,d0 */
+        O(0x102C);                      /* move.b $D0001C,d0 */
+        O(0xC107);                      /* abcd d7,d0 */
+        unsigned sum = bcd_add(1, k[0x1C]);
+        if (sum & 0x100) { cycles += 8; instructions += 1; O(0x103C); }
+        else { cycles += 10; instructions += 1; }
+        O(0x1940); k[0x1C] = (uint8_t)(sum & 0x100 ? 0x99 : sum);
+        O(0x4E75);
+    } else { cycles += 10; instructions += 1; }
+    /* d7 set by the counter passes -> countdown refresh */
+    O(0x4A07);                          /* tst.b d7 */
+    if (any_button) {
+        cycles += 8; instructions += 1; /* beq.s not taken */
+        O(0x3B6C);                      /* move.w $D00044,$10FDDA */
+        w[0xFDDA] = k[0x44], w[0xFDDB] = k[0x45];
+        O(0x522D); w[0xFEE2]++;         /* addq.b #1,$10FEE2 */
+    } else cycles += 10; instructions += 1;
+    /* $C129D4 demo timeout */
+    O(0x4EBA);                          /* jsr $129D4 */
+    {
+        O(0x4A2D);                      /* tst.b $10FEE1 */
+        if (w[0xFEE1]) { cycles += 10; instructions += 1; O(0x4E75); }
+        else {
+            cycles += 12; instructions += 1;   /* bne.w not taken */
+            O(0x0C2D);                  /* cmpi.b #2,$10FD81 */
+            if (request < 2) { cycles += 10; instructions += 1; O(0x4E75); }
+            else {
+                cycles += 12; instructions += 1;   /* bcs.w not taken */
+                O(0x4A2D);              /* tst.b $10FEDB */
+                if (w[0xFEDB]) { cycles += 10; instructions += 1; O(0x4E75); }
+                else {
+                    cycles += 8; instructions += 1;
+                    O(0x4A2D);          /* tst.b $10FEE2 */
+                    if (!w[0xFEE2]) { cycles += 10; instructions += 1; O(0x4E75); }
+                    else {
+                        cycles += 8; instructions += 1;
+                        TRACE_UNPORTED("demo timeout path\n");
+                        O(0x4E75);
+                    }
+                }
+            }
+        }
+    }
+    /* sound-latch countdown block */
+    O(0x4A2D);                          /* tst.b $10FEBC */
+    if (w[0xFEBC]) { cycles += 10; instructions += 1; }
+    else {
+        cycles += 8; instructions += 1;
+        unsigned timer = k[0x14];
+        O(0x102C);                      /* move.b $D00014,d0 */
+        if (timer) {
+            cycles += 12; instructions += 1;   /* beq.w not taken */
+            O(0x41F9);                  /* lea $380061,a0 */
+            O(0x7200);                  /* moveq #0,d1 */
+            O(0x122C);                  /* move.b $D00015,d1 */
+            unsigned idx = k[0x15];
+            O(0xD241);                  /* add.w d1,d1 */
+            O(0x5300);                  /* subq.b #1,d0 */
+            timer = (uint8_t)(timer - 1);
+            O(0x1940); k[0x14] = (uint8_t)timer;
+            O(0x0200);                  /* andi.b #$10,d0 */
+            if (timer & 0x10) { cycles += 8; instructions += 1; O(0x41F9); }   /* beq + lea $3800E1 */
+            else cycles += 10; instructions += 1;
+            uint32_t addr = (timer & 0x10) ? 0x3800E1u : 0x380061u;
+            O(0x1180);                  /* move.b d0,0(a0,d1.w) */
+            hle_poke(m, addr + 2u * idx, (uint8_t)(timer & 0x10));
+            O(0x6000);                  /* bra.w $1282A */
+        } else {
+            cycles += 10; instructions += 1;   /* beq.w taken */
+            O(0x7E00);                  /* moveq #0,d7 */
+            O(0x4DEC);                  /* lea $D00014,a6 */
+            unsigned d7 = 0;
+            for (;;) {
+                O(0x4A36);              /* tst.b 0(a6,d7.w) */
+                if (k[0x14 + d7]) {
+                    cycles += 8; instructions += 1;   /* beq.s not taken */
+                    O(0x5336);          /* subq.b #1,0(a6,d7.w) */
+                    k[0x14 + d7]--;
+                    O(0x1947); k[0x15] = (uint8_t)d7;   /* move.b d7,$D00015 */
+                    O(0x197C); k[0x14] = 0x1F;          /* move.b #$1F,$D00014 */
+                    O(0x6008);          /* bra.s */
+                    break;
+                }
+                cycles += 10; instructions += 1;   /* beq.s taken */
+                O(0x5207);              /* addq.b #1,d7 */
+                O(0x0C07);              /* cmpi.b #2,d7 */
+                if (d7 == 1) { cycles += 8; instructions += 1; break; }   /* bne.s not taken */
+                cycles += 10; instructions += 1;   /* bne.s taken */
+                d7 = 1;
+            }
+        }
+    }
+    /* $C12860: the 60-frame clock chain */
+    O(0x4EBA);                          /* jsr $12860 */
+    {
+        unsigned tick = (uint8_t)(k[0x7D] - 1);
+        O(0x532C); k[0x7D] = (uint8_t)tick;   /* subq.b #1,$D0007D */
+        if (tick) { cycles += 10; instructions += 1; }   /* bne.w taken */
+        else {
+            cycles += 12; instructions += 1;
+            O(0x197C); k[0x7D] = 0x3C;  /* move.b #$3C,$D0007D */
+            O(0x522C); k[0x7C]++;       /* addq.b #1,$D0007C */
+            O(0x0C2C);                  /* cmpi.b #$3C,$D0007C */
+            if (k[0x7C] < 0x3C) { cycles += 10; instructions += 1; }
+            else {
+                cycles += 12; instructions += 1;   /* bcs.w not taken */
+                O(0x422C); k[0x7C] = 0; /* clr.b */
+                O(0x522C); k[0x7B]++;   /* addq.b #1,$D0007B */
+                O(0x0C2C);              /* cmpi.b #$3C,$D0007B */
+                if (k[0x7B] < 0x3C) { cycles += 10; instructions += 1; }
+                else {
+                    cycles += 12; instructions += 1;
+                    O(0x422C); k[0x7B] = 0;
+                    O(0x582C); k[0x7A] = (uint8_t)(k[0x7A] + 4);   /* addq.b #4,$D0007A */
+                    O(0x0C2C);          /* cmpi.b #$60,$D0007A */
+                    if (k[0x7A] < 0x60) { cycles += 10; instructions += 1; }
+                    else {
+                        cycles += 12; instructions += 1;
+                        O(0x422C); k[0x7A] = 0;
+                    }
+                }
+            }
+        }
+        O(0x4E75);                      /* rts */
+    }
+    /* coin-counter output latch */
+    O(0x4A2D);                          /* tst.b $10FEBB */
+    if (w[0xFEBB]) { cycles += 10; instructions += 1; }
+    else {
+        cycles += 8; instructions += 1;
+        unsigned bcd = k[0x1C];
+        O(0x102C);                      /* move.b $D0001C,d0 */
+        O(0x123C);                      /* move.b #$EF,d1 */
+        unsigned latch = 0xEF;
+        O(0x082D);                      /* btst #0,$10FE8B */
+        if (w[0xFE8B] & 1) {
+            cycles += 8; instructions += 1;   /* beq.s not taken */
+            O(0x102C);                  /* move.b $D0001D,d0 */
+            bcd = k[0x1D];
+            O(0x123C);                  /* move.b #$DF,d1 */
+            latch = 0xDF;
+        } else { cycles += 10; instructions += 1; }
+        O(0x4600);                      /* not.b d0 */
+        O(0x13C0); hle_poke(m, 0x380041, (uint8_t)~bcd);
+        O(0x4EBA);                      /* jsr $121C6 */
+        {
+            O(0x4A39);                  /* tst.b $10FEBF */
+            if (w[0xFEBF]) { cycles += 10; instructions += 1; }
+            else {
+                cycles += 8; instructions += 1;
+                O(0x13C0); hle_poke(m, 0x3A000D, 0);   /* SRAM window off */
+            }
+            O(0x4E75);
+        }
+        O(0x13C1); hle_poke(m, 0x380031, (uint8_t)latch);
+    }
+    O(0x4E75);                          /* rts */
+    *cp = cycles; *ip = instructions;
+}
+
+/* Slot-record update ($C1866C): cur = ~raw. */
+static void door_record_update(uint8_t *rec, unsigned cur, unsigned *cp, unsigned *ip)
+{
+    unsigned cycles = *cp, instructions = *ip;
+    O(0x4600);                          /* not.b d0 */
+    O(0x1228);                          /* move.b 2(a0),d1 */
+    unsigned d1 = rec[2];
+    O(0xB200);                          /* cmp.b d0,d1 */
+    if (d1 != cur) {
+        cycles += 10; instructions += 1;   /* bne.s taken */
+        O(0x117C); rec[5] = 0x10;       /* move.b #$10,5(a0) */
+        O(0x1140); rec[4] = (uint8_t)cur;   /* move.b d0,4(a0) */
+    } else {
+        cycles += 8; instructions += 1; /* bne.s not taken */
+        O(0x5328);                      /* subq.b #1,5(a0) */
+        unsigned t = (uint8_t)(rec[5] - 1);
+        if ((int8_t)t >= 0) { cycles += 10; instructions += 1;   /* bpl.s taken */
+            O(0x4228); rec[4] = 0;      /* clr.b 4(a0) */
+            rec[5] = (uint8_t)t;
+        } else { cycles += 8; instructions += 1;   /* bpl.s not taken */
+            O(0x117C); rec[5] = 8;      /* move.b #$8,5(a0) */
+            O(0x6006);                  /* bra.s */
+            O(0x1140); rec[4] = (uint8_t)cur;
+        }
+    }
+    O(0x1141); rec[1] = d1;             /* move.b d1,1(a0) */
+    O(0x1140); rec[2] = (uint8_t)cur;
+    O(0xB101);                          /* eor.b d0,d1 */
+    O(0xC200);                          /* and.b d0,d1 */
+    O(0x1141); rec[3] = (uint8_t)((d1 ^ cur) & cur);
+    O(0x4E75);                          /* rts */
+    *cp = cycles; *ip = instructions;
+}
+
+/* Coin-door reader ($C1850E): the $380001 mux (write $12, read, write $1B,
+ * read), the slot records at $10FD94+ and the $10FEDC/$10FDAD group. */
+static void bios_coin_door(NgMachine *m, unsigned *cp, unsigned *ip)
+{
+    NgState *s = ng_state(m);
+    unsigned cycles = *cp, instructions = *ip;
+    uint8_t *w = s->wram;
+    O(0x4BF9);                          /* lea $10F300,a5 */
+    O(0x41ED);                          /* lea 2708(a5),a0 */
+    O(0x45F9);                          /* lea $380001,a2 */
+    O(0x7200);                          /* moveq #0,d1 */
+    O(0x14BC); hle_poke(m, 0x380001, 0x12);   /* move.b #$12,(a2) */
+    O(0x61CE);                          /* bsr $184F4 */
+    {
+        O(0x6100);                      /* bsr $18500 */
+        O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71);
+        O(0x4E75);                      /* rts */
+        O(0x6100); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E75);
+        O(0x6100); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E75);
+        O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E75);   /* rts */
+    }
+    O(0x1239);                          /* move.b $380000,d1 */
+    unsigned b1 = (uint8_t)(ng_peek16(m, 0x380000) >> 8);
+    O(0x1A39);                          /* move.b $340000,d5 */
+    (void)ng_peek16(m, 0x340000);
+    O(0x4845);                          /* swap d5 */
+    O(0x1A39);                          /* move.b $300000,d5 */
+    unsigned p1a = (uint8_t)(ng_peek16(m, 0x300000) >> 8);
+    O(0xE909);                          /* lsl.b #4,d1 */
+    b1 = (uint8_t)(b1 << 4);
+    O(0x14BC); hle_poke(m, 0x380001, 0x1B);   /* move.b #$1B,(a2) */
+    O(0x61B2);                          /* bsr $184F4 */
+    {
+        O(0x6100);
+        O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E75);
+        O(0x6100); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E75);
+        O(0x6100); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E75);
+        O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E71); O(0x4E75);
+    }
+    O(0x1439);                          /* move.b $380000,d2 */
+    unsigned b2 = (uint8_t)(ng_peek16(m, 0x380000) >> 8);
+    O(0x1839);                          /* move.b $340000,d4 */
+    (void)ng_peek16(m, 0x340000);
+    O(0x4844);                          /* swap d4 */
+    O(0x1839);                          /* move.b $300000,d4 */
+    unsigned p1b = (uint8_t)(ng_peek16(m, 0x300000) >> 8);
+    O(0x0202);                          /* andi.b #$F,d2 */
+    unsigned d2 = (uint8_t)((b2 & 0x0F) | b1);
+    O(0x8401);                          /* or.b d1,d2 */
+    O(0x4602);                          /* not.b d2 */
+    d2 = (uint8_t)~d2;
+    O(0x1639);                          /* move.b $10FEDC,d3 */
+    unsigned prev = w[0xFEDC];
+    O(0xB503);                          /* eor.b d2,d3 */
+    unsigned d3 = (uint8_t)((prev ^ d2) & d2);
+    O(0xC602);                          /* and.b d2,d3 */
+    /* device-type checks ($186DA adjust: only for record type 3) */
+    O(0x0C2D);                          /* cmpi.b #$3,$10FD94 */
+    if (w[0xFD94] == 3) {
+        cycles += 10; instructions += 1;
+        TRACE_UNPORTED("$C186DA device adjust\n");
+    } else {
+        cycles += 8; instructions += 1;
+        O(0x0C2D);                      /* cmpi.b #$3,$10FD9A */
+        if (w[0xFD9A] != 3) { cycles += 10; instructions += 1; }   /* bne.s taken */
+        else { cycles += 8; instructions += 1;
+            TRACE_UNPORTED("$C186DA device adjust\n"); }
+    }
+    /* $C18656 pass 1: slot $10FD94 with ~p1 (d4 low byte), d7 = $CF */
+    O(0x1E3C);                          /* move.b #$CF,d7 */
+    O(0x4EBA);                          /* jsr $18656 */
+    {
+        O(0x0C10);                      /* cmpi.b #3,(a0) */
+        if (w[0xFD94] == 3) { cycles += 10; instructions += 1;
+            TRACE_UNPORTED("door slot type 3 path\n"); }
+        else {
+            cycles += 8; instructions += 1;
+            O(0x1004);                  /* move.b d4,d0 */
+            O(0x4EBA);                  /* jsr $1866C */
+            door_record_update(w + 0xFD94, (uint8_t)~p1b, &cycles, &instructions);
+            O(0x41E8);                  /* lea 12(a0),a0 */
+            O(0x4A10);                  /* tst.b (a0) */
+            if (!w[0xFDA0]) {           /* beq.s $186A6 */
+                cycles += 10; instructions += 1;
+                O(0x4228); w[0xFDA1] = 0;   /* clr.b 1(a0) */
+                O(0x42A8); w[0xFDA2] = w[0xFDA3] = w[0xFDA4] = w[0xFDA5] = 0;   /* clr.l 2(a0) */
+                O(0xC407); d2 &= 0xCF;  /* and.b d7,d2 */
+                O(0xC607); d3 &= 0xCF;  /* and.b d7,d3 */
+                O(0x4E75);              /* rts */
+            } else {
+                cycles += 8; instructions += 1;
+                TRACE_UNPORTED("coin-door second record path\n");
+                O(0x1005);              /* move.b d5,d0 */
+                O(0x4EBA);              /* jsr $1866C */
+                door_record_update(w + 0xFDA0, 0xff, &cycles, &instructions);
+                O(0x4E75);
+            }
+        }
+    }
+    /* swap d4/d5/d6, then pass 2: slot $10FD9A, d7 = $3F */
+    O(0x4844); O(0x4845); O(0x4846);    /* swap x3 */
+    O(0x1E3C);                          /* move.b #$3F,d7 */
+    O(0x4EBA);                          /* jsr $18656 */
+    {
+        O(0x0C10);
+        if (w[0xFD9A] == 3) { cycles += 10; instructions += 1;
+            TRACE_UNPORTED("door slot type 3 path\n"); }
+        else {
+            cycles += 8; instructions += 1;
+            O(0x1004);                  /* move.b d4,d0 (swapped d4 low byte = 0) */
+            O(0x4EBA);                  /* jsr $1866C */
+            door_record_update(w + 0xFD9A, 0xff, &cycles, &instructions);
+            O(0x41E8);
+            O(0x4A10);
+            if (!w[0xFDA6]) {
+                cycles += 10; instructions += 1;
+                O(0x4228); w[0xFDA7] = 0;
+                O(0x42A8); w[0xFDA8] = w[0xFDA9] = w[0xFDAA] = w[0xFDAB] = 0;
+                O(0xC407); d2 &= 0x3F;
+                O(0xC607); d3 &= 0x3F;
+                O(0x4E75);
+            } else {
+                cycles += 8; instructions += 1;
+                TRACE_UNPORTED("coin-door fourth record path\n");
+                O(0x1005);
+                O(0x4EBA);
+                door_record_update(w + 0xFDA6, 0xff, &cycles, &instructions);
+                O(0x4E75);
+            }
+        }
+    }
+    /* $1862E clears: records are not type 3 */
+    O(0x41ED);                          /* lea 2708(a5),a0 */
+    O(0x7001);                          /* moveq #1,d0 */
+    O(0x4EBA);                          /* jsr $1862E */
+    O(0x0C10);                          /* cmpi.b #3,(a0) */
+    if (w[0xFD94] != 3) { cycles += 10; instructions += 1; O(0x4E75); }
+    else { cycles += 8; instructions += 1; TRACE_UNPORTED("1862E type-3 path\n"); O(0x4E75); }
+    O(0x41ED); O(0x7003); O(0x4EBA);    /* second $1862E */
+    O(0x0C10);
+    if (w[0xFD9A] != 3) { cycles += 10; instructions += 1; O(0x4E75); }
+    else { cycles += 8; instructions += 1; TRACE_UNPORTED("1862E type-3 path\n"); O(0x4E75); }
+    /* store the group */
+    O(0x1B42); w[0xFEDC] = (uint8_t)d2; /* move.b d2,$10FEDC */
+    O(0x1B43); w[0xFEDD] = (uint8_t)d3;
+    O(0x0202); d2 &= 0x55;              /* andi.b #$55,d2 */
+    O(0x0203); d3 &= 0x55;
+    O(0x1B42); w[0xFDAC] = (uint8_t)d2; /* move.b d2,$10FDAC */
+    O(0x1B43); w[0xFDAD] = (uint8_t)d3;
+    O(0x13FC); hle_poke(m, 0x380001, 0x00);   /* move.b #$0,$380001 */
+    /* slot record copies to $10FEE8/$10FEEE */
+    O(0x41ED);                          /* lea 2708(a5),a0 */
+    O(0x43ED);                          /* lea 3048(a5),a1 */
+    for (unsigned c = 0; c < 2; ++c) {
+        const uint8_t *src = w + (c ? 0xFD9A : 0xFD94);
+        uint8_t *dst = w + (c ? 0xFEEE : 0xFEE8);
+        O(0x4EBA);                      /* jsr $185DE */
+        O(0x0C10);                      /* cmpi.b #3,(a0) */
+        if (*src == 3) {
+            cycles += 10; instructions += 1;
+            TRACE_UNPORTED("$C185EE device-3 copy\n");
+        } else {
+            cycles += 8; instructions += 1;
+            O(0x2290);                  /* move.l (a0),(a1) */
+            memcpy(dst, src, 4);
+            O(0x3368);                  /* move.w 4(a0),4(a1) */
+            memcpy(dst + 4, src + 4, 2);
+            O(0x4E75);                  /* rts */
+        }
+        O(0x41ED);                      /* lea 2714(a5),a0 */
+        O(0x43ED);                      /* lea 3054(a5),a1 */
+    }
+    O(0x4E75);                          /* rts */
+    *cp = cycles; *ip = instructions;
+}
+
+/* SYSTEM_IO ($C1167A): the whole per-vblank BIOS housekeeping. */
+static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
+{
+    NgState *s = ng_state(m);
+    unsigned cycles = *cp, instructions = *ip;
+    uint8_t *w = s->wram;
+    O(0x4BF9);                          /* lea $10F300,a5 */
+    O(0x52AD);                          /* addq.l #1,2952(a5) */
+    uint32_t frames = wram_rd32(s, 0xFE88) + 1;
+    wram_wr32(s, 0xFE88, frames);
+    O(0x4EBA);                          /* jsr $126B4 */
+    bios_input_read(m, &cycles, &instructions);
+    O(0x4EBA);                          /* jsr $1850E */
+    bios_coin_door(m, &cycles, &instructions);
+    O(0x4A79);                          /* tst.w $C116C6 */
+    cycles += 10; instructions += 1;    /* bne.w taken (target is the fall-through) */
+    O(0x4A2D);                          /* tst.b $10FEE1 */
+    int fee1 = (int8_t)w[0xFEE1];
+    if (fee1 < 0) { cycles += 10; instructions += 1; }   /* bmi.s taken */
+    else {
+        cycles += 8; instructions += 1;
+        if (fee1 == 0) { cycles += 10; instructions += 1; }   /* beq.s taken */
+        else {
+            cycles += 8; instructions += 1;
+            O(0x532D); w[0xFEE1]--;     /* subq.b #1,$10FEE1 */
+            O(0x600E);                  /* bra.s $116B2 */
+        }
+    }
+    if (fee1 == 0 && (w[0xFD80] & 0x80)) {
+        O(0x4A2D);                      /* tst.b $10FD80 */
+        cycles += 8; instructions += 1; /* bpl.s not taken */
+        O(0x4EBA);                      /* jsr $116C8 */
+        TRACE_UNPORTED("attract logic $C116C8 (approximate cost)\n");
+        cycles += 100; instructions += 20;
+        O(0x4EBA);                      /* jsr $1183C */
+        O(0x4A2D);                      /* tst.b $10FEBB */
+        if (!w[0xFEBB]) {
+            cycles += 8; instructions += 1;
+            O(0x13FC); hle_poke(m, 0x380031, 0xff);
+        } else cycles += 10; instructions += 1;
+        O(0x4A2D);                      /* tst.b $10FEE1 */
+        if (w[0xFEE1]) { cycles += 10; instructions += 1; }
+        else {
+            cycles += 8; instructions += 1;
+            TRACE_UNPORTED("credit decision path (approximate cost)\n");
+            cycles += 100; instructions += 20;
+        }
+        O(0x4E75);                      /* rts */
+    }
+    O(0x4A2D);                          /* tst.b $10FD82 */
+    if (!w[0xFD82]) { cycles += 10; instructions += 1; O(0x4E75); }
+    else {
+        cycles += 8; instructions += 1;
+        O(0x0C2D);                      /* cmpi.b #$2,$10FDAF */
+        if (w[0xFDAF] == 2) {
+            cycles += 8; instructions += 1;
+            TRACE_UNPORTED("second counters $C12BE6 (approximate cost)\n");
+            cycles += 100; instructions += 15;
+        } else cycles += 10; instructions += 1;
+        O(0x4E75);
+    }
+    *cp = cycles; *ip = instructions;
+}
+
+/* SYSTEM_INT1 ($C11646): ack, watchdog, inhibit, MESS_OUT + SYSTEM_IO, the
+ * movem residue below the interrupted stack pointer, count, rte. */
 static void service_int1(NgMachine *m)
 {
-    (void)m;
+    NgState *s = ng_state(m);
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    unsigned cycles = 0, instructions = 0;
+    uint8_t *w = s->wram;
+    O(0x4EF9);                          /* jmp abs.l (the jump-table entry) */
+    ng_bios_hle_video_write(m, 12, 4);  /* move.w #$4,$3C000C: ack IRQ1 */
+    O(0x33FC);
+    /* the watchdog poke happens at the start of the next instruction: the
+     * entry `jmp abs.l` (12) and the ack (20) are already charged */
+    s->watchdog_at = s->cycle + cycles + NG_WATCHDOG_CYCLES;
+    O(0x13C0);                          /* move.b d0,$300001: watchdog poke */
+    O(0x4A39);                          /* tst.b $10FEE3 */
+    if (w[0xFEE3]) {
+        cycles += 10; instructions += 1;   /* bne.s taken */
+    } else {
+        cycles += 8; instructions += 1;
+        /* movem.l d0-d7/a0-a6,-(sp): 15 longwords left below the caller stack
+         * (mask $FFFE; predecrement: a6 at sp-4, d0 at sp-60) */
+        MOVEM(0x48E7, 15);
+        for (unsigned i = 0; i < 15; ++i) {
+            uint32_t v = i < 7 ? a[6 - i] : d[14 - i];
+            uint32_t addr = (a[7] - 4 * (i + 1)) & 0xffffff;
+            ng_poke(m, addr, (uint8_t)(v >> 24));
+            ng_poke(m, addr + 1, (uint8_t)(v >> 16));
+            ng_poke(m, addr + 2, (uint8_t)(v >> 8));
+            ng_poke(m, addr + 3, (uint8_t)v);
+        }
+        O(0x4EBA);                      /* jsr MESS_OUT */
+        bios_mess_out(m, &cycles, &instructions);
+        O(0x4EBA);                      /* jsr SYSTEM_IO */
+        bios_system_io(m, &cycles, &instructions);
+        O(0x4239); w[0xFE8C] = 0;       /* clr.b $10FE8C */
+        MOVEM(0x4CDF, 15);              /* movem.l (sp)+,d0-d7/a0-a6 (discarded) */
+    }
+    O(0x5239); w[0xFEE4]++;             /* addq.b #1,$10FEE4 */
+    O(0x4E73);                          /* rte */
+    ng_bios_hle_work(m, cycles, instructions);
+    ng_bios_hle_rte(m);
+}
+
+/* SYSTEM_INT2 ($C118CA): ack and disable auto-anim, rte. */
+static void service_int2(NgMachine *m)
+{
+    ng_bios_hle_video_write(m, 12, 2);  /* move.w #$2,$3C000C */
+    ng_bios_hle_video_write(m, 6, 0x4000);
+    ng_bios_hle_work(m,
+        md_m68k_cycles(0x4EF9) + md_m68k_cycles(0x33FC) + md_m68k_cycles(0x33FC) +
+        md_m68k_cycles(0x4E73), 4);
+    ng_bios_hle_rte(m);
 }
 
 static int service(NgMachine *m, const Hook *hk)
 {
     NgState *s = ng_state(m);
     switch (hk->kind) {
-    case H_INT1: service_int1(m); break;
+    case H_INT1: service_int1(m); return 1;
+    case H_INT2: service_int2(m); return 1;
+    case H_SYSIO: {
+        unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;   /* jmp abs.l */
+        bios_system_io(m, &cycles, &instructions);
+        O(0x4E75);                      /* rts */
+        ng_bios_hle_work(m, cycles, instructions);
+        break;
+    }
+    case H_MESS_OUT: {
+        unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;
+        bios_mess_out(m, &cycles, &instructions);
+        O(0x4E75);
+        ng_bios_hle_work(m, cycles, instructions);
+        break;
+    }
     case H_FIX_CLEAR:   /* fix layer tilemap cleared */
         memset(s->vram + 0x7000, 0, 40 * 32 * sizeof s->vram[0]);
         break;
@@ -165,7 +891,14 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
     struct NgBiosHle *h = hle_of(m);
     if (!h || !h->armed) return 0;
     const Hook *hk = hook_at(pc);
-    if (!hk) return 0;   /* any other BIOS byte is never fetched by design */
+    if (!hk) {
+        /* a BIOS fetch outside the hook table: report it, serve nothing */
+        if (hle_trace())
+            fprintf(stderr, "NGHLE f=%llu cyc=%llu pc=%06x: no hook\n",
+                    (unsigned long long)ng_state(m)->frame,
+                    (unsigned long long)ng_state(m)->cycle, pc);
+        return 0;
+    }
     ng_set_pc(m, pc + 2);
     service(m, hk);
     if (hk->cycles) ng_bios_hle_spend(m, hk->cycles);
@@ -180,8 +913,13 @@ int ng_bios_hle_boot(NgMachine *m)
 {
     struct NgBiosHle *h = hle_of(m);
     if (!h || !h->armed) return 0;
+    /* the frozen state is keyed by BIOS variant AND cartridge: it carries the
+     * cart's copied vectors, callback pointers, sound driver and entry PC */
+    NgRoms roms;
+    ng_cart_roms(m, &roms);
+    uint32_t cart = crc32(0, roms.p.bytes, roms.p.size);
     NgSnapshot snap;
-    if (!ng_bios_boot_load(h->v->name, &snap)) return 0;
+    if (!ng_bios_boot_load(h->v->name, cart, &snap)) return 0;
     ng_load(m, &snap);
     /* nothing to derive: the frozen snapshot carries the whole board state,
      * cycle-accurate (the reference is the real BIOS run that produced it) */

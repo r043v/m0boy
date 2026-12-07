@@ -72,17 +72,30 @@ typedef struct {
 
 typedef struct NgBiosHle NgBiosHle;
 typedef struct NgMachine NgMachine;
+/* Watchdog refresh window written by every BIOS IRQ entry ($300001 poke). */
+enum { NG_WATCHDOG_CYCLES = 1622015 };
+
 /* internals shared with neogeo_bios_hle.c (the struct itself stays private) */
 void ng_bios_hle_set_rom(NgMachine *m, NgRom synthetic);
 void ng_bios_hle_return(NgMachine *m);          /* pop the game's return address into PC */
 void ng_bios_hle_spend(NgMachine *m, unsigned cycles);
 void ng_bios_hle_invalidate_picture(NgMachine *m);
+/* HLE service helpers: the game's registers, the BIOS stack frame (RTE:
+ * restore SR and PC from the exception frame), the video registers as a BIOS
+ * word write would reach them, and the work the replaced instructions would
+ * have been charged (cycles and executed-instruction count). */
+void ng_bios_hle_regs(const NgMachine *m, uint32_t d[8], uint32_t a[8]);
+void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value);
+void ng_bios_hle_rte(NgMachine *m);
+void ng_bios_hle_work(NgMachine *m, unsigned cycles, unsigned instructions);
 /* HLE BIOS state owned by neogeo_bios_hle.c (one per machine, NULL by default) */
 NgBiosHle *ng_bios_hle_state(NgMachine *m);
 void ng_set_bios_hle_state(NgMachine *m, NgBiosHle *h);
 
 NgMachine *ng_create(const NgRoms *rom);
 void ng_destroy(NgMachine *m);
+/* The loaded cartridge/BIOS regions (borrowed, not copied). */
+void ng_cart_roms(const NgMachine *m, NgRoms *out);
 void ng_pcm(NgMachine *m, NgPcm sink, void *user);
 void ng_observe(NgMachine *m, NgObserve observe, void *user);
 NgState *ng_state(NgMachine *m);
