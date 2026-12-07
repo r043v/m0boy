@@ -949,3 +949,18 @@ Désassemblage confirmé de la chaîne à porter :
 L'essai partiel (sélection `$C1177A` + apply, callback seulement facturé)
 laisse la trame 1808 à -12 cycles : les **effets** du callback manquent.
 Le prochain commit doit porter le handoff ci-dessus.
+
+### Essai du handoff `$128` (non conservé)
+
+Le handoff CPU fonctionne : à `$C1174E` la pile imbriquée est posée
+(`[A-4]=$C116AE`, `[A-8]=$10F300`, `[A-12]=$C11752`) et le callback
+cartouche `$128/$24E76` s'exécute (jalons de cycles identiques au réel).
+La reprise est faite en code 68000 canonique placé aux adresses réelles
+(`$C11752..$C11778`, `$C11836`, `$C1183C..$C118C8`, `$C12912`, `$C129C6`,
+`$C121C6`, `$C116AE..$C116C4`). Mais le `$C1183C` invité prend la branche
+« crédit appliqué » (`jsr $12E` + `jmp $C112D2`) au lieu du `rts` réel :
+l'état lu (`$10FDAF`/`$10FDB4`, bits crédit) diffère encore. L'essai
+(cycle +3958, redémarrage SYSTEM_RETURN) a été retiré ; l'état vérifié
+reste 1808 trames. Prochain pas : comparer `$10FDB4`/`$10FDAF` au point
+`$C11742` entre réel et HLE et corriger la sélection `$C1177A` (ou les
+entrées du callback) avant de replacer la chaîne invitée.
