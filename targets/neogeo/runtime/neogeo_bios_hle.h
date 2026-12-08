@@ -32,11 +32,6 @@ int ng_bios_hle_active(const NgMachine *m);
  * the C ports against the original ROM, on any cartridge/variant). */
 int ng_bios_hle_arm(NgMachine *m, const NgBiosVariant *v);
 
-/* The frozen real-BIOS handoff state shipped for (variant, cartridge), as a
- * snapshot both machines can load.  Used by the differential check to start
- * the real BIOS and the HLE from the same point without a BizHawk profile. */
-int ng_bios_hle_boot_snapshot(const char *variant, uint32_t cart, NgSnapshot *out);
-
 /* Called from the instruction-start hook; returns 1 when the fetched BIOS
  * instruction was replaced (the caller must set its trace `handled` flag). */
 int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op);

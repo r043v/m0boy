@@ -588,42 +588,59 @@ int ng_cart_load(NgRoms *out, const char *cart, const char *bios,
         if (!load_neo(&r, neo, neo_size, error, cap)) goto fail;
         free(neo);
         neo = NULL;
-        if (!collect_chips(bios, &chips, &n, 0, bios_entry, error, cap)) goto fail;
+        if (bios && !collect_chips(bios, &chips, &n, 0, bios_entry, error, cap)) goto fail;
     } else {
         if (!collect_chips(cart, &chips, &n, 1, NULL, error, cap)) goto fail;
-        Chip *bios_chips = NULL;
-        unsigned bios_n = 0;
-        if (!collect_chips(bios, &bios_chips, &bios_n, 0, bios_entry, error, cap)) {
-            for (unsigned i = 0; i < n; ++i) { free(chips[i].name); free(chips[i].data); }
-            free(chips);
-            return 0;
+        if (bios) {
+            Chip *bios_chips = NULL;
+            unsigned bios_n = 0;
+            if (!collect_chips(bios, &bios_chips, &bios_n, 0, bios_entry, error, cap)) {
+                for (unsigned i = 0; i < n; ++i) { free(chips[i].name); free(chips[i].data); }
+                free(chips);
+                return 0;
+            }
+            Chip *all = realloc(chips, (n + bios_n) * sizeof *all);
+            if (!all) {
+                snprintf(error, cap, "out of memory");
+                goto fail;
+            }
+            chips = all;
+            memcpy(chips + n, bios_chips, bios_n * sizeof *bios_chips);
+            free(bios_chips);
+            n += bios_n;
         }
-        Chip *all = realloc(chips, (n + bios_n) * sizeof *all);
-        if (!all) {
+    }
+    if (!assemble(&r, chips, n, error, cap, !is_neo)) goto fail;
+    if (bios) {
+        /* after assemble: its qsort moves the chip slots, and a selection made
+         * earlier would point at a different chip once sorted */
+        Chip *security = NULL;
+        if (!select_bios(chips, n, bios_key, bios_entry, &security, error, cap)) goto fail;
+        r.bios.bytes = malloc(security->size);
+        r.bios.size = security->size;
+        if (!r.bios.bytes) {
             snprintf(error, cap, "out of memory");
             goto fail;
         }
-        chips = all;
-        memcpy(chips + n, bios_chips, bios_n * sizeof *bios_chips);
-        free(bios_chips);
-        n += bios_n;
-    }
-    if (!assemble(&r, chips, n, error, cap, !is_neo)) goto fail;
-    /* after assemble: its qsort moves the chip slots, and a selection made
-     * earlier would point at a different chip once sorted */
-    Chip *security = NULL;
-    if (!select_bios(chips, n, bios_key, bios_entry, &security, error, cap)) goto fail;
-    r.bios.bytes = malloc(security->size);
-    r.bios.size = security->size;
-    if (!r.bios.bytes) {
-        snprintf(error, cap, "out of memory");
-        goto fail;
-    }
-    for (uint32_t j = 0; j < security->size; ++j)   /* MAME loads the BIOS word-swapped (ROM_LOAD16_WORD_SWAP_BIOS) */
-        ((uint8_t *)r.bios.bytes)[j] = security->data[j ^ 1];
-    if (!r.sfix.bytes || !r.lo.bytes) {
-        snprintf(error, cap, "%s: missing sfix or zoom table", bios);
-        goto fail;
+        for (uint32_t j = 0; j < security->size; ++j)   /* MAME loads the BIOS word-swapped (ROM_LOAD16_WORD_SWAP_BIOS) */
+            ((uint8_t *)r.bios.bytes)[j] = security->data[j ^ 1];
+        if (!r.sfix.bytes || !r.lo.bytes) {
+            snprintf(error, cap, "%s: missing sfix or zoom table", bios);
+            goto fail;
+        }
+    } else {
+        /* HLE boot: no BIOS image is needed.  The machine still wants a BIOS
+         * region to exist before ng_bios_hle_enable replaces it with the
+         * synthetic one, so hand it a zeroed window; sfix/lo are never read
+         * once the HLE maps the cartridge's own S/SM1 chips. */
+        r.bios.size = 0x20000;
+        r.bios.bytes = calloc(1, r.bios.size);
+        r.sfix.bytes = calloc(1, 1); r.sfix.size = 1;
+        r.lo.bytes = calloc(1, 1); r.lo.size = 1;
+        if (!r.bios.bytes || !r.sfix.bytes || !r.lo.bytes) {
+            snprintf(error, cap, "out of memory");
+            goto fail;
+        }
     }
     for (unsigned i = 0; i < n; ++i) { free(chips[i].name); free(chips[i].data); }
     free(chips);

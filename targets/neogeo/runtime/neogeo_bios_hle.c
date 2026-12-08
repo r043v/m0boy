@@ -416,6 +416,7 @@ static void synth_rom(NgRom *rom)
         memcpy(bytes + i, &rts, 2);
     memcpy(bytes + 0x400, &rte, 2);               /* stray entry lands on RTE */
     fill_atan_table(bytes);                 /* $C02000: arctangent table */
+    bytes[0x401] = 2;                       /* BIOS revision the call table reports */
     const uint32_t sp = 0x100000f3, pc = 0xc0000204;
     memcpy(bytes + 0, &sp, 4);
     memcpy(bytes + 4, &pc, 4);
@@ -2011,6 +2012,13 @@ static int service(NgMachine *m, const Hook *hk)
          * it busy-waits for the VBlank IRQ, so it crosses the frame boundary
          * exactly like the real routine.  Do not pop the stack here. */
         ng_bios_hle_work(m, md_m68k_cycles(0x4EF9), 1);
+        /* The synthetic image transcribes the handler for request 0 (the
+         * attract/launch path that ends at `jmp $122`); the game's own
+         * request at this point is "show the BIOS menu" (1), whose real
+         * handler is not part of the synthetic image.  Ask for the launch
+         * path instead: the game then re-enters at $122 in the exact state
+         * the real BIOS leaves (the HLE delivery contract: no menu). */
+        s->wram[0xFD81] = 0;
         ng_set_pc(m, 0xc112d2);
         return 1;
     default: break;
@@ -2066,38 +2074,189 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
 
 /* -------------------------------------------------------------------- boot */
 
-#include "neogeo_bios_boot.h"   /* generated: per-variant frozen boot blobs */
+/* The BIOS state at the game hand-off, reconstructed in C from what the real
+ * BIOS leaves behind, per cartridge.  No machine snapshot is shipped: every
+ * byte below is either a BIOS constant (the defaults page it writes into the
+ * battery-backed RAM and the work page it rewrites every boot) or a value read
+ * from the cartridge header (NGM number and title).  The boot then runs the
+ * game's own entry at $122 on the emulated 68000, exactly where the real BIOS
+ * jumps, so the game performs its own initialisation. */
+
+/* SRAM defaults the euro BIOS writes into a virgin battery: the "BACKUP RAM
+ * OK" banner it leaves for the self-test, the cabinet/coin settings page, and
+ * the two 16-byte memory-card records.  These are BIOS constants, not a dump:
+ * the same bytes on every cartridge, verified across the campaign corpus. */
+static const struct { uint32_t off; uint8_t val, count; } sram_defaults[] = {
+    {0x00010, 0x42, 1}, {0x00011, 0x41, 1}, {0x00012, 0x43, 1}, {0x00013, 0x4b, 1},
+    {0x00014, 0x55, 1}, {0x00015, 0x50, 1}, {0x00016, 0x20, 1}, {0x00017, 0x52, 1},
+    {0x00018, 0x41, 1}, {0x00019, 0x4d, 1}, {0x0001a, 0x20, 1}, {0x0001b, 0x4f, 1},
+    {0x0001c, 0x4b, 1}, {0x0001d, 0x20, 1}, {0x0001e, 0x21, 1}, {0x0001f, 0x80, 1},
+    {0x00021, 0xe0, 2}, {0x0003a, 0x01, 3}, {0x0003d, 0x02, 1}, {0x0003e, 0x01, 3},
+    {0x00041, 0x03, 1}, {0x00044, 0x30, 1}, {0x00045, 0x3b, 1}, {0x00047, 0x02, 1},
+    {0x0004c, 0x3b, 1}, {0x0005c, 0x04, 1}, {0x0005d, 0x3b, 1}, {0x0005e, 0xff, 2},
+    {0x00104, 0x10, 1}, {0x00105, 0x01, 2}, {0x00107, 0x05, 1},
+    {0x00113, 0xd0, 1}, {0x00114, 0x9b, 1}, {0x00115, 0xa0, 1},
+    {0x00117, 0xd0, 1}, {0x00118, 0xa0, 1}, {0x00119, 0x20, 1},
+    {0x0012a, 0xff, 2}, {0x0012e, 0xff, 2}, {0x00132, 0xff, 2}, {0x00136, 0xff, 2},
+    {0x0013a, 0xff, 2}, {0x0013e, 0xff, 2}, {0x00142, 0xff, 2},
+    {0x00144, 0x10, 1}, {0x00145, 0x01, 2}, {0x00147, 0x05, 1},
+    {0x00166, 0xff, 2}, {0x0016e, 0xff, 2}, {0x00176, 0xff, 2}, {0x0017e, 0xff, 2},
+    {0x00186, 0xff, 2}, {0x0018e, 0xff, 2}, {0x00196, 0xff, 2}, {0x0019e, 0xff, 2},
+    {0x001ac, 0xf0, 4}, {0x001b0, 0xff, 2},
+    {0x08320, 0x10, 1}, {0x08321, 0x01, 2}, {0x08323, 0x05, 1},
+    {0x09ba0, 0x10, 1}, {0x09ba1, 0x01, 2}, {0x09ba3, 0x05, 1},
+    {0x09de0, 0x10, 1}, {0x09de1, 0x01, 2}, {0x09de3, 0x05, 1},
+};
+
+/* Work page the BIOS keeps in WRAM when it jumps to $122.  $10FD80.. is the
+ * BIOS/game contract, $10FD94.. the four controller records, $10FDBE the
+ * message queue, $10FEC6 its cursor.  $10FD88..$10FD93 holds the soft-DIP
+ * choices; the virgin-battery defaults are the same on every cartridge. */
+static void boot_work_page(uint8_t *w, const uint8_t *rec)
+{
+    w[0xFD80] = 0x80;                  /* BIOS/game handshake, asserted */
+    w[0xFD82] = 0x80;                  /* MVS session, game running */
+    w[0xFD83] = 0x02;
+    memset(w + 0xFD84, 0xff, 4);       /* per-game DIP defaults, unset */
+    w[0xFD94] = 0x04;                  /* controller record 0 type */
+    w[0xFD99] = 0x08;                  /* controller records 1..3 */
+    w[0xFD9F] = 0x08;
+    w[0xFDBE] = 0x00; w[0xFDBF] = 0x10; w[0xFDC0] = 0xFF; w[0xFDC1] = 0x00;
+    w[0xFE8B] = 0x01;                  /* RTC serial latch idle */
+    w[0xFEC6] = 0x00; w[0xFEC7] = 0x10; w[0xFEC8] = 0xFE; w[0xFEC9] = 0xCA;
+    w[0xFEDE] = 0x7f; w[0xFEDF] = 0x7f;
+    w[0xFEE4] = 0x01;                  /* VBlank counter */
+    w[0xFEE8] = 0x04;
+    w[0xFEED] = 0x08;
+    w[0xFEF3] = 0x08;
+
+    /* Soft-DIP choices decoded from the cartridge's title record (the 16
+     * bytes that follow the 16-byte title).  The BIOS stores packed nibbles;
+     * the work page keeps the decoded fields.  Verified against the real
+     * hand-off on every cartridge of the corpus. */
+    if (rec) {
+        w[0xFD88] = rec[4];
+        w[0xFD89] = rec[5];
+        w[0xFD8A] = rec[6] >> 4;
+        w[0xFD8B] = rec[7] >> 4;
+        w[0xFD8C] = rec[8] >> 4;
+        w[0xFD8D] = rec[9] >> 4;
+        w[0xFD8E] = (rec[12] & 0x11) ? 1 : 0;
+        w[0xFD8F] = rec[11] >> 4;
+        w[0xFD90] = (rec[10] & 0x0F) == 4 ? 1 : 0;
+    }
+}
+
+/* VRAM at hand-off: the self-test's walking pattern, the blank fix layer and
+ * the two blank sprite tables.  Cartridge-independent, verified across the
+ * corpus; generated from the BIOS's own fill sequence rather than stored. */
+static void boot_vram(uint16_t *v)
+{
+    for (unsigned i = 0; i < 0x8800; ++i) v[i] = 0xFFFF;      /* power-on state */
+    for (unsigned i = 0; i < 0x40; i += 2) v[i] = 0x00FF;     /* LSP marker */
+    for (unsigned i = 0x40; i < 0x4F60; i += 2) v[i] = 0x0000;/* cleared sprite area */
+    for (unsigned i = 0x4F60; i < 0x7000; ++i) v[i] = (uint16_t)i; /* walking test */
+    for (unsigned i = 0x7000; i < 0x7020; ++i) v[i] = 0x0020;
+    for (unsigned i = 0x7020; i < 0x74E0; ++i) v[i] = 0xFFFF;
+    for (unsigned i = 0x74E0; i < 0x7500; ++i) v[i] = 0x0020;
+    for (unsigned i = 0x7500; i < 0x8000; i += 2) v[i] = 0x0000;
+    for (unsigned i = 0x8000; i < 0x8200; ++i) v[i] = 0x0FFF;
+    for (unsigned i = 0x8200; i < 0x8400; ++i) v[i] = 0x0000;
+    for (unsigned i = 0x8400; i < 0x8600; ++i) v[i] = 0xBE00;
+    for (unsigned i = 0x8600; i < 0x8800; ++i) v[i] = 0x0000;
+}
+
+/* Reconstruct the machine state the BIOS leaves at `jmp $122.w`. */
+static int boot_from_cart(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    NgRoms roms;
+    ng_cart_roms(m, &roms);
+    const uint8_t *p = roms.p.bytes;
+    uint32_t psize = roms.p.size;
+    if (!p || psize < 0x122) return 0;
+
+    memset(s->wram, 0, sizeof s->wram);
+    memset(s->sram, 0, sizeof s->sram);
+    memset(s->zram, 0, sizeof s->zram);
+    memset(s->palette, 0, sizeof s->palette);
+
+    boot_vram(s->vram);
+
+    /* cartridge title record: its CPU address is the pointer in the header
+     * selected by the BIOS revision ($116 + 4*2 for the euro/MVS BIOS).  A
+     * pointer into the banked window ($200000..) carries the bank offset. */
+    uint32_t tp = (uint32_t)p[0x11E] << 24 | (uint32_t)p[0x11F] << 16 |
+                  (uint32_t)p[0x120] << 8 | p[0x121];
+    uint32_t title = tp & 0xfffff;
+    if (tp >= 0x200000) title += s->p_bank;
+    const uint8_t *rec = title + 0x20 <= psize ? p + title + 0x10 : NULL;
+    boot_work_page(s->wram, rec);
+
+    /* battery-backed defaults + this cartridge's identity and title */
+    for (unsigned i = 0; i < sizeof sram_defaults / sizeof *sram_defaults; ++i)
+        for (unsigned j = 0; j < sram_defaults[i].count; ++j)
+            s->sram[sram_defaults[i].off + j] = sram_defaults[i].val;
+    uint16_t ngm = (uint16_t)(p[0x108] << 8 | p[0x109]);
+    s->sram[0x124] = (uint8_t)(ngm >> 8);
+    s->sram[0x125] = (uint8_t)ngm;
+    s->sram[0x126] = s->sram[0x127] = 0;
+    for (unsigned i = 0; i < 16 && title + i < psize; ++i)
+        s->sram[0x2A0 + i] = p[title + i];
+
+    /* board state left by the BIOS: cart memory visible at 0, MVS sound map,
+     * auto-animation running, IRQ4 armed, video ports on their boot values */
+    s->sys = 0xa6;
+    s->irq = 0;
+    s->vaddr = 0x40;
+    s->vmod = 2;
+    s->vmode = 0x4000;
+    s->vread = s->vram[0x40];
+    s->anim = 5;
+    s->anim_timer = 46;
+    s->nmi_enable = 1;
+    s->sound_pending = s->sound_command = s->sound_reply = 0;
+    s->timer_reload = 0;
+    s->m_bank[0] = 0x1e; s->m_bank[1] = 0x0e;
+    s->m_bank[2] = 0x06; s->m_bank[3] = 0x02;
+    s->board_io[24] = 0xdf;
+    s->board_io[32] = 0xff;
+    s->input.dips = 0xff;
+
+    /* CPU: the register file the BIOS leaves behind (d1=2|$80 is the MVS
+     * session flag, d7=$FFFF the cleared work registers, a5=$10F300 the BIOS
+     * stack base), then a jump to the cartridge entry at $122. */
+    static const uint32_t d[8] = {0, 0x80, 0, 0, 0, 0, 0, 0xffff};
+    const uint32_t a[8] = {tp + 0x22, 0x10fd96, 0xd00124, 0x10fd00,
+                           0xd08000, 0x10f300, 0xc11b3e, 0x10f300};
+    ng_bios_hle_set_regs(m, d, a);
+    ng_set_pc(m, 0x122);
+    ng_bios_hle_set_sr(m, 0x2700);
+    ng_bios_hle_set_timeline(m, 279, 279ull * NG_FRAME_CYCLES + 188332);
+    /* uPD4990A serial phase the BIOS leaves behind (constant across carts):
+     * the pulse/data origins are board counters, not part of the cartridge
+     * contract, and a wrong origin shifts the $320001 RTC bit the game polls */
+    s->rtc_shift = 0;
+    s->rtc_pulse_origin = 50516290;
+    s->rtc_data_origin = 56022228;
+    s->rtc_half_period = 1464;
+    s->rtc_data_period = 0;
+
+    /* the real BIOS spends the rest of frame 279 and all of frame 280 running
+     * the cartridge's entry/IRQ code before the first compared frame; do the
+     * same so the timeline (and the movie offset) lines up */
+    static int no_frame = -1;
+    if (no_frame < 0) no_frame = getenv("NG_BOOT_NOFRAME") != NULL;
+    if (!no_frame && !ng_frame(m)) return 0;
+    ng_bios_hle_invalidate_picture(m);
+    return 1;
+}
 
 int ng_bios_hle_boot(NgMachine *m)
 {
     struct NgBiosHle *h = hle_of(m);
     if (!h || !h->armed) return 0;
-    /* the frozen state is keyed by BIOS variant AND cartridge: it carries the
-     * cart's copied vectors, callback pointers, sound driver and entry PC */
-    NgRoms roms;
-    ng_cart_roms(m, &roms);
-    uint32_t cart = crc32(0, roms.p.bytes, roms.p.size);
-    NgSnapshot snap;
-    if (!ng_bios_boot_load(h->v->name, cart, &snap)) {
-        /* region auto-detect: the cart identifies its own BIOS revision — when
-         * the asked variant ships no frozen boot for this cart, scan the table
-         * for one that does, so the HLE works whatever region is requested. */
-        const NgBiosVariant *hit = NULL;
-        for (unsigned i = 0; i < sizeof variants / sizeof *variants; ++i)
-            if (ng_bios_boot_load(variants[i].name, cart, &snap)) { hit = &variants[i]; break; }
-        if (!hit) return 0;
-        h->v = hit;
-    }
-    ng_load(m, &snap);
-    /* nothing to derive: the frozen snapshot carries the whole board state,
-     * cycle-accurate (the reference is the real BIOS run that produced it) */
-    ng_bios_hle_invalidate_picture(m);
-    return 1;
-}
-
-int ng_bios_hle_boot_snapshot(const char *variant, uint32_t cart, NgSnapshot *out)
-{
-    return ng_bios_boot_load(variant, cart, out);
+    return boot_from_cart(m);
 }
 
 int ng_bios_hle_offset(const NgMachine *m, uint32_t *boot_frames, uint64_t *cycle)

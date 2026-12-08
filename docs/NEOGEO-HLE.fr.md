@@ -105,17 +105,55 @@ table d'appels dans `main_start()` quand `exec_domain == NG_BIOS` :
 pour un `--bios-check` significatif : sans clé, l'hôte boote `us-v2` et
 l'armement diffère de 4 cycles (faux « divergé trame 0 »).
 
-### 2.3 État de boot gelé
+### 2.3 État de boot reconstruit en C (plus d'état gelé)
 
-`ng_bios_hle_boot()` :
+Depuis le 2026-12-08, `ng_bios_hle_boot()` ne charge plus aucun blob : il
+**calcule** en C l'état exact du hand-off `jmp $122` à partir des constantes du
+BIOS (image synthétique, vecteurs, table d'appels) et des données d'en-tête de
+la cartouche. `neogeo_bios_boot.h` n'est plus inclus ni consulté ; l'état n'est
+pas une copie mémoire, c'est une construction reproductible pour n'importe
+quelle cartouche.
 
-1. calcule le CRC32 du P ROM assemblé (`roms.p.bytes`, pas le zip) ;
-2. cherche un blob `(variante, crc)` dans `neogeo_bios_boot.h` ;
-3. si absent, parcourt les variantes et prend la première qui a un blob pour
-   cette cartouche (`ng_bios_hle_variant_name()` expose le choix) ;
-4. `ng_load()` du `NgSnapshot`, invalide l'image.
+`boot_from_cart()` :
 
-Format NGB3 (hôte `--bios-freeze`) :
+1. réinitialise la machine au cycle zéro, installe l'image BIOS synthétique et
+   les vecteurs d'exception ;
+2. remplit la VRAM du motif de boot réel (voir le journal du 2026-12-08), la SRAM des valeurs
+   vierges par page et la page de travail WRAM (`$FD80..$FEF3`) ;
+3. lit le pointeur de titre dans l'en-tête cartouche (`$11E`, sélectionné par
+   la révision BIOS `$C00401 = 2`), en déduit le décalage physique
+   (`(tp & 0xFFFFF) + (tp >= 0x200000 ? p_bank : 0)`), copie le titre de
+   16 octets en SRAM `$2A0` et **décode le soft-DIP** des 16 octets qui le
+   suivent vers `$FD88..$FD90` ;
+4. pose les registres CPU du hand-off (`d0=0, d1=0x80, d7=0xffff`,
+   `a0 = tp + 0x22`, `a1=$10FD96`, `a2=$D00124`, `a3=$10FD00`, `a4=$D08000`,
+   `a5=$10F300`, `a6=$C11B3E`, `a7=$10F300`), `sr=$2704`, les registres
+   LSPC/board (`sys=0xA6`, `vaddr`, `vmod`, `vmode`, `anim`, banques M,
+   `board_io[24]=0xDF`, `board_io[32]=0xFF`, DIP `0xFF`), et la phase série
+   uPD4990A (`rtc_pulse_origin`, `rtc_data_origin=56022228`,
+   `rtc_half_period=1464`) ;
+5. se place à la fin de la trame 279, cycle
+   `279 * NG_FRAME_CYCLES + 188332 = 56 756 140` (le vrai hand-off), puis
+   exécute une trame `ng_frame()` pour atteindre la trame 280, cycle
+   `56 770 562`, comme la référence réelle. `ng_bios_hle_offset()` renvoie donc
+   280 : une trame de film F se planifie sur la trame machine F-280.
+
+`ng_bios_hle_set_timeline()` permet aux outils de replacer explicitement cette
+frontière. `H_RETURN` force `$10FD81 = 0` avant de sauter à `$C112D2` : le
+service `SYSTEM_RETURN` demande normalement le menu BIOS (requête 1), dont le
+gestionnaire n'est pas transcrit dans l'image synthétique ; la livraison HLE
+choisit donc le chemin de lancement direct (requête 0, « pas de menu »).
+
+**Sans image BIOS.** `ng_cart_load(..., bios = NULL, ...)` construit une
+fenêtre BIOS de 128 Kio à zéro plus des `sfix`/`lo` factices ; l'hôte accepte
+`neogeo_host CART --bios-hle=euro` sans troisième argument. Le HLE livre la
+cartouche sans qu'aucun octet SNK ne soit présent, ni dans le dépôt ni à
+l'exécution.
+
+`--bios-freeze` reste un outil de **mesure** : il capture un `NgSnapshot`
+(préfixe NGB3) pour comparer le boot reconstruit au vrai BIOS, mais n'est plus
+une entrée du HLE. `--check-blob` est supprimé (message explicite). Format NGB3
+de la capture :
 
 ```
 offset 0   : "NGB3"
@@ -126,10 +164,11 @@ offset 28  : NgSnapshot brut (221 624 octets)
 total      : 221 652 octets
 ```
 
-`neogeo_bios_boot.h` : ~354 809 lignes, 32 blobs = 16 variantes × 2 cartouches.
-Cartouches couvertes : CRC `0x336859a4` (Top Hunter) et `0x3aba33bc`
-(Metal Slug). Aucune autre cartouche n'a d'état gelé ; le HLE ne peut pas
-démarrer une cartouche non couverte.
+Pour mémoire, l'ancien état gelé (`neogeo_bios_boot.h`, ~354 809 lignes,
+32 blobs = 16 variantes × 2 cartouches, CRC `0x336859a4` Top Hunter et
+`0x3aba33bc` Metal Slug) ne couvrait que ces deux jeux. Le fichier demeure
+dans l'arbre comme archive historique mais n'est plus lu : la reconstruction
+C couvre toute cartouche dont l'en-tête est lisible.
 
 ### 2.4 Services
 
@@ -531,12 +570,15 @@ arme les services HLE. Aucun état gelé, exact par construction.
   `/tmp/real282.dsy` + `deepeel desync events --summary` servent de référence.
 - Enumérer les routines de boot BIOS et leurs effets observables :
   tests RAM/VRAM, checksums, init entrées/crédits, RTC, palette, hand-off.
-- Implémenter le boot HLE depuis le reset (voie A) ou brancher le boot réel
-  (voie B).
+- ~~Implémenter le boot HLE depuis le reset (voie A)~~ : fait le 2026-12-08.
+  L'état du hand-off est reconstruit en C, sans blob ni image BIOS ; le
+  lancement `neogeo_host CART --bios-hle=euro` ne demande plus de BIOS. Reste
+  la parité complète de la campagne (121/170 sans faute sur 200 trames, voir le
+  journal).
 - Ajouter `--bios-check-boot N` : deux machines depuis le reset, comparaison
-  octet par octet à chaque trame.
-- Supprimer `neogeo_bios_boot.h` et `tools/neogeo_bios_freeze.py` de la
-  livraison quand la voie A passe.
+  octet par octet à chaque trame. La comparaison actuelle part du hand-off.
+- ~~Supprimer `neogeo_bios_boot.h`~~ : le fichier n'est plus inclus ni lu ; le
+  retirer de la livraison quand la parité de campagne sera complète.
 
 ### P3 — Validation
 
@@ -1282,3 +1324,69 @@ split : il faut le set parent pour les C/M/V.
 Résultat de campagne avec ces correctifs : **153/170 bit-identiques**, 7
 divergences (les 6 résidus de registres + jockeygp), 10 non bootables expliqués
 (7 P chiffrées, `powerins` non Neo Geo, `puzzldpr` split, `neogeo.zip` BIOS).
+
+## Journal du 2026-12-08 (suite) — boot reconstruit en C, sans image BIOS
+
+Objectif : lancer **toutes** les cartouches sans aucun BIOS, en remplaçant
+l'instantané de boot gelé par un état **calculé en C** à partir des constantes
+du BIOS et de l'en-tête cartouche.
+
+### Ce qui a été fait
+
+- `ng_bios_hle_boot()` appelle `boot_from_cart()` : plus de CRC de P ROM, plus
+  de recherche de blob, plus d'include de `neogeo_bios_boot.h`. Le calcul
+  couvre registres CPU, SRAM vierge par page, titre/NGM en SRAM, motif VRAM,
+  page de travail WRAM, registres LSPC/board et phase série RTC, puis place la
+  machine à la trame 279 / cycle 56 756 140 et exécute une trame pour arriver à
+  la trame 280 / cycle 56 770 562 (offset de film 280).
+- Les valeurs de soft-DIP `$FD88..$FD90` sont décodées du **titre record**
+  (16 octets après le titre), plus de constantes par jeu. `a0` vaut
+  `tp + 0x22` (pointeur brut), `tp` venant du long à `$11E`.
+- `ng_cart_load(..., bios = NULL, ...)` fabrique une fenêtre BIOS nulle de
+  128 Kio et des `sfix`/`lo` factices : `neogeo_host CART --bios-hle=euro` boote
+  sans BIOS. `--check-blob` est retiré, `--bios-freeze` reste un outil de
+  mesure.
+- Nouveaux diagnostics hôte : `NG_FREEZE_PC`, `NG_SRAMLOG`, `NG_BOOT_NOFRAME`,
+  `NG_PC_RING`, `NG_WATCH_PC`, et `NG_CHECK_IGNORE` accepte des plages
+  multiples séparées par des virgules.
+
+### Validation contre le vrai BIOS
+
+Capture réelle au hand-off (`jmp $122`, BIOS `$C112CE`, cycle ~56 756 140) sur
+mslug, tophuntr, pbobblen, s1945p, ganryu, flipshot, jockeygp, neodrift. Le
+comparateur `bootdiff3` compare l'état C à ces captures. Metal Slug : les
+registres CPU du hand-off concordent (dont `a0`), la WRAM vivante ne diffère
+plus ; les écarts restants sont la pile morte, la ZRAM, la région VRAM
+touchée par l'IRQ précoce et des registres YM/RTC non fonctionnels.
+
+Contrôle différentiel `--bios-check` : la trame 0 ne divergait plus que sur des
+octets non fonctionnels, la trame 1 sur l'état de dispatch du menu
+(`$FD80`, `$FD81`, `$FDAE`, `$FDAF`, `$FEE1`, SRAM `$108..$10C`). Constat
+documenté : le vrai BIOS entre dans son menu/attract (`$C17F36`) alors que le
+HLE relance le jeu immédiatement — contrat « pas de menu ».
+
+### Campagne sans BIOS (200 trames, 170 zips FBNeo)
+
+**121/170 sans faute**, 49 en échec. Les 7 jeux à P chiffrée restent
+non bootables par conception (protection CMC/SMA/PCM2/PVC non déchiffrée).
+Classes d'échec restantes :
+
+1. faute à la première trame (`breakers`, `breakrev`, `2020bb`, `3countb`,
+   `legendos`, `karnovr`, …) ;
+2. faute pendant le boot (`ctomaday`, `stakwin2`, `sengoku3`, `ssideki4`,
+   `pgoal`) — `ng_frame()` dans la construction échoue ;
+3. `s1945p` : faute à `$0400EC` (cycle 57 360 566, trame 282) dans
+   l'attente/hand-off malgré les correctifs `a0` et `$FD81=0` — ouvert.
+
+Écarts de hand-off encore visibles : SRAM `$58` (s1945p, ganryu), `$FD8E`
+(neodrift), `$FD90` (ganryu). Les règles soft-DIP restent partiellement
+empiriques et doivent être dérivées complètement du titre record.
+
+### Suites
+
+- Reproduire en C les transitions de lancement/menu (requêtes 0–6), en
+  particulier l'état laissé par le vrai BIOS avant de revenir à `$122`.
+- Extraire SRAM `$58`, `$FD8E`, `$FD90` du titre record.
+- Relancer la campagne, puis comparer 300+ trames au vrai BIOS avec les plages
+  `NG_CHECK_IGNORE` ; viser la parité hors menu.
+- Brancher deepeel `neogeo explore` sur ce boot C et la cartouche sans BIOS.

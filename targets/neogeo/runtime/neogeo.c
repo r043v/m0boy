@@ -827,6 +827,29 @@ void ng_bios_hle_set_a5(NgMachine *m, uint32_t a5)
     m->main.a[5] = a5 & 0xffffff;
 }
 
+void ng_bios_hle_set_sr(NgMachine *m, uint16_t sr)
+{
+    md_set_sr(&m->main, sr);
+}
+
+/* Place a freshly constructed machine on the BIOS timeline.  The board cycle
+ * drives the video/RTC/watchdog schedule and the CPU cycle drives the 68k
+ * timing; both must start at the same point or the first frame is paid twice
+ * or not at all. */
+void ng_bios_hle_set_timeline(NgMachine *m, uint64_t frame, uint64_t cycle)
+{
+    NgState *s = &m->state;
+    s->frame = frame;
+    s->cycle = cycle;
+    s->frame_phase = 0;
+    s->zcycle = cycle / 3;
+    s->watchdog_at = cycle + NG_WATCHDOG_CYCLES;
+    s->raster_at = 0;
+    s->ym_at[0] = s->ym_at[1] = cycle;
+    s->rtc_pulse_origin = s->rtc_data_origin = cycle;
+    m->main.cycles = m->main.frame_cycles = (uint32_t)cycle;
+}
+
 /* RTC epoch as real Unix seconds (the uPD4990A model stores days since 2000).
  * The machine boots on 2010-01-01 UTC (the MAME arcade reference clock); a TAS
  * replay or a live session stamps the movie / host clock after the boot state

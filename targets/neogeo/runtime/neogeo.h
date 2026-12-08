@@ -115,6 +115,10 @@ void ng_load(NgMachine *m, const NgSnapshot *in);
 void ng_set_pc(NgMachine *m, uint32_t pc);
 void ng_bios_hle_set_a7(NgMachine *m, uint32_t a7);
 void ng_bios_hle_set_a5(NgMachine *m, uint32_t a5);
+/* Boot construction helpers: set the supervisor status register and place the
+ * machine on a given frame/cycle timeline (board and CPU counters together). */
+void ng_bios_hle_set_sr(NgMachine *m, uint16_t sr);
+void ng_bios_hle_set_timeline(NgMachine *m, uint64_t frame, uint64_t cycle);
 /* RTC epoch in seconds since 1970 (uPD4990A calendar). */
 void ng_set_rtc_epoch(NgMachine *m, uint32_t seconds);
 int ng_invert_condition(NgMachine *m, int condition);
