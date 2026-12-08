@@ -1685,3 +1685,21 @@ déjà de trois trames, le HLE de quatre. Le BIOS de référence est **euro**
 `SyncSettings.json`, MAME prend son défaut Europe MVS Ver. 2. La mention
 « US MVS v2 » plus haut dans ce journal est une erreur de nommage ; le code
 (`dpmovie.c`, `ng_cart_load`) retombe bien sur `euro`.
+
+### Frontière de trame au VBlank (2026-12-08)
+
+Le runtime avançait `s->frame`, émettait `NG_FRAME` et fixait
+`picture_ready` au début du balayage visible (`phase == frame_phase`, phase 0),
+alors que le BIOS échantillonne les manettes au VBlank et que la capture de
+référence BizHawk/MAME prend sa « fin de trame N » au VBlank. L'entrée du film
+était donc appliquée une fraction de trame trop tôt, ce qui faisait perdre un
+`Down` pendant l'initialisation du menu test : deepeel ouvrait HARD DIP au lieu
+de SOFT DIP et le jeu restait sur HOW TO PLAY.
+
+Le tick de trame (compteur, `NG_FRAME`, `picture_ready`, tick HLE) est
+désormais exécuté dans la branche `VBLANK_IRQ`, au même instant que
+l'échantillonnage des pads. La numérotation deepeel coincide avec celle de
+BizHawk. Mesuré sur `mamuuuut-metalslug.bk2` : `$D00226` passe de `0103` à
+`0107` à la trame 314, les images 285-335 et 590-620 sont identiques à la
+référence, à quelques lignes du HUD près sur les trames 591/597/602/607/612/617
+(compteur d'animation LSPC déphasé d'une trame).

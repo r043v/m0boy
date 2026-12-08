@@ -919,9 +919,17 @@ static int tick(NgMachine *m)
     unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
     if (phase == VBLANK_RELOAD && (s->vmode & 0x40)) raster_reload(m);
     if (phase == VBLANK_IRQ) {
-        s->input_vblank = s->input;   /* the BIOS contract samples the pads at VBlank */
+        /* Frame boundary: the BIOS (and the movie contract) samples the pads at
+         * VBlank, so the frame counter and the movie input advance here, not at
+         * the top of the visible scan.  This matches the reference capture's
+         * "end of frame N" boundary (it is taken at VBlank). */
+        s->input_vblank = s->input;
         s->irq |= 4;
         emit(m, NG_IRQ_RAISE, NG_VIDEO, NG_LSPC, 0x64, 0, 0, 1);
+        m->picture_ready = m->scanout && m->scanned == NG_HEIGHT;
+        ++s->frame;
+        if (m->bios_hle) ng_bios_hle_frame(m);
+        emit(m, NG_FRAME, NG_VIDEO, NG_NONE, 0, 0, 0, (uint32_t)s->frame);
     }
     if (!(phase % NG_LINE_CYCLES)) video_boundary(m, phase / NG_LINE_CYCLES);
     /* Commit MOVE writes in the final bus phase, after any scanline
@@ -940,12 +948,6 @@ static int tick(NgMachine *m)
             ++s->anim;
         } else --s->anim_timer;
         emit(m, NG_ANIMATION, NG_VIDEO, NG_LSPC, 6, 6, 2, s->anim_timer << 8 | s->anim);
-    }
-    if (phase == s->frame_phase) {
-        m->picture_ready = m->scanout && m->scanned == NG_HEIGHT;
-        ++s->frame;
-        if (m->bios_hle) ng_bios_hle_frame(m);
-        emit(m, NG_FRAME, NG_VIDEO, NG_NONE, 0, 0, 0, (uint32_t)s->frame);
     }
     if (s->cycle >= s->audio.next)
         ng_ym_sample(s, sample_read, m, m->pcm, m->pcm_user);
