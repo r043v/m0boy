@@ -5,6 +5,7 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 struct NgMachine {
     NgRoms rom;
@@ -375,6 +376,9 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
                 unsigned bit = 1u << ((a >> 1) & 7);
                 uint8_t old = s->sys;
                 s->sys = (uint8_t)((s->sys & ~bit) | ((a & 16) ? bit : 0));
+                if (getenv("NG_SYSLOG"))
+                    fprintf(stderr, "SYSLOG cyc=%llu pc=%06x addr=%06x byte=%02x old=%02x new=%02x\n",
+                            (unsigned long long)s->cycle, m->main.pc & 0xffffff, a, byte, old, s->sys);
                 if ((old ^ s->sys) & bit) {
                     NgDomain target = bit == 2 ? NG_P : bit == 0x20 ? NG_M : bit == 0x80 ? NG_PALETTE : NG_IO;
                     emit(m, NG_BANK, NG_BOARD, target, a, old, 0, s->sys);

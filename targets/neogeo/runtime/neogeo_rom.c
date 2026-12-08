@@ -295,15 +295,17 @@ static int p_halves_swapped(const uint8_t *data, uint32_t size)
 {
     uint32_t half = size / 2;
     if (half >= 0x110) {
-        /* "NEO-GEO\0" at $100 of the low bank, byte-swapped in the file (odd/even swap) */
-        static const char sig[8] = {'N', 'E', 'O', '-', 'G', 'E', 'O', 0};
+        /* "NEO-GEO" at $100 of the low bank, byte-swapped in the file
+         * (odd/even swap).  $107 is the holder id, not text: some sets put
+         * 0x01 there (Galaxy Fight, Twin Spri, Ragnagard), so match 7 bytes. */
+        static const char sig[7] = {'N', 'E', 'O', '-', 'G', 'E', 'O'};
         unsigned swapped = 0, straight = 0;
-        for (unsigned j = 0; j < 8; ++j) {
+        for (unsigned j = 0; j < 7; ++j) {
             if (data[half + 0x100 + (j ^ 1)] == (uint8_t)sig[j]) ++swapped;
             if (data[0x100 + (j ^ 1)] == (uint8_t)sig[j]) ++straight;
         }
-        if (swapped == 8) return 1;
-        if (straight == 8) return 0;
+        if (swapped == 7) return 1;
+        if (straight == 7) return 0;
     }
     for (uint32_t j = 0; j < 64; ++j) {
         uint8_t a = data[(j * 2) ^ 1] | data[j * 2];

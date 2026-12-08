@@ -1390,3 +1390,39 @@ empiriques et doivent être dérivées complètement du titre record.
 - Relancer la campagne, puis comparer 300+ trames au vrai BIOS avec les plages
   `NG_CHECK_IGNORE` ; viser la parité hors menu.
 - Brancher deepeel `neogeo explore` sur ce boot C et la cartouche sans BIOS.
+
+### Trois correctifs de boot (2026-12-08, suite)
+
+Trois causes générales expliquaient la majorité des échecs restants ; la
+campagne sans BIOS passe de **121/170** à **140/170** (200 trames).
+
+1. **Stub de hand-off `$C11286` manquant.** Le chemin de lancement réel passe
+   par `$C11286`: il attend le VBlank, publie les octets de travail, sélectionne
+   les vecteurs cartouche (`$3A0013`) puis `jmp $122`. L'image synthétique ne
+   transcrivait que `$C112D2`, si bien que le dispatch retombait dans les zéros
+   jusqu'à `$C112D2` (routine de retour/menu), qui effaçait le bit vecteurs et
+   laissait le VBlank suivant vectoriser dans le BIOS. Le stub est maintenant
+   présent à son adresse réelle. C'est le correctif de `s1945p`
+   (`$0400EC` trame 282).
+
+2. **Signature cartouche sur 7 octets.** `p_halves_swapped()` exigeait les
+   8 octets `NEO-GEO\0`; or `$107` est l'identifiant du support, pas du texte
+   (Galaxy Fight, Twin Spri, Ragnagard y mettent `0x01`). Les dump 2 Mio de ces
+   jeux n'étaient donc pas réordonnés : vecteurs et en-tête restaient dans la
+   banque haute, l'entrée sautait dans les données. La détection utilise
+   désormais les 7 octets `NEO-GEO` comme `p_has_signature()`.
+
+3. **Vecteurs synthétiques en little-endian.** `synth_rom()` copiait `sp`, `pc`,
+   `rts`, `rte` et la valeur de vecteur avec `memcpy` d'entiers hôte : le 68000
+   lisait `$000400C0` au lieu de `$C0000400`, donc toute exception sautait dans
+   la ROM P. Les constantes sont maintenant écrites en octets big-endian, le
+   stub `rte` partagé est placé hors de la table d'appels (`$C0000600`), et les
+   vecteurs d'interruption du BIOS pointent sur leurs vraies cibles
+   (`$C00432`, `$C00438`, `$C0043E`, `$C00426`).
+
+État : 140/170 sans faute sur 200 trames. Échecs restants hors 7 P chiffrées
+et 3 entrées non jouables : `superspy`, `wh1`, `wh2`, `whp`, `wjammers`,
+`mslug2`, `neocup98`, `fightfev`, `gururin`, `irrmaze`, `quizdais`, `pulstar`,
+`quizkof`, `rotd`, `androdun`, `crswd2bl`, `jockeygp`, `shocktr2`, `ninjamas`,
+`overtop`. Plusieurs fautent à `$C0006E` (retour d'exception vers une adresse
+de la table de vecteurs) : le contrat d'exception/RTE reste à aligner.

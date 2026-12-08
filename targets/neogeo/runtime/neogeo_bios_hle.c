@@ -134,6 +134,22 @@ static const uint8_t handoff_code[] = {
     0x4e, 0xba, 0x26, 0xda, 0x4e, 0xba, 0x70, 0x34,
     /* execution continues at $C11368 (the BIOS launch dispatch) */
 };
+/* $C11286..$C112D1: the real launch hand-off the BIOS runs after the
+ * dispatch/menu code has chosen the game: it charges the IRQ ack, waits for
+ * the next VBlank, publishes the soft-DIP/handshake bytes and selects the
+ * cartridge vector table ($3A0013) before `jmp $122`.  Without it the
+ * synthetic image falls through zero bytes into $C112D2 (the menu-return
+ * routine), which clears the cartridge-vector bit and leaves the next VBlank
+ * vectoring into the BIOS. */
+static const uint8_t handoff_11286[] = {
+    0x42, 0xad, 0x0a, 0xb6, 0x42, 0xad, 0x0a, 0xba, 0x33, 0xfc, 0x00, 0x07,
+    0x00, 0x3c, 0x00, 0x0c, 0x46, 0xfc, 0x20, 0x00, 0x13, 0xfc, 0x00, 0x03,
+    0x00, 0x32, 0x00, 0x00, 0x4e, 0xba, 0x74, 0x68, 0x46, 0xfc, 0x27, 0x00,
+    0x33, 0xfc, 0x40, 0x00, 0x00, 0x3c, 0x00, 0x06, 0x1b, 0x40, 0x0a, 0xae,
+    0x00, 0x01, 0x00, 0x80, 0x1b, 0x41, 0x0a, 0x80, 0x42, 0x2d, 0x0b, 0xbf,
+    0x13, 0xc0, 0x00, 0x3a, 0x00, 0x13, 0x13, 0xc0, 0x00, 0x3a, 0x00, 0x0d,
+    0x4e, 0xf8, 0x01, 0x22,
+};
 static const uint8_t wait_code[] = {
     0x13, 0xfc, 0x00, 0x01, 0x00, 0x10, 0xfe, 0x8c, 0x4a, 0x39, 0x00, 0x10,
     0xfe, 0x8c, 0x66, 0xf8, 0x4e, 0x75,
@@ -411,22 +427,35 @@ static void synth_rom(NgRom *rom)
     rom->bytes = calloc(rom->size, 1);
     if (!rom->bytes) return;
     uint8_t *bytes = (uint8_t *)rom->bytes;   /* the machine only reads it back */
-    const uint16_t rts = 0x4e75, rte = 0x4e73;
+    /* 68000 big-endian: write these as bytes, never memcpy a host integer */
+    static const uint8_t rts[2] = {0x4e, 0x75}, rte[2] = {0x4e, 0x73};
     for (unsigned i = 0x402; i < 0x544; i += 4)   /* call table: `rts` safety net */
-        memcpy(bytes + i, &rts, 2);
-    memcpy(bytes + 0x400, &rte, 2);               /* stray entry lands on RTE */
+        memcpy(bytes + i, rts, 2);
+    /* shared exception stub, clear of the call table ($402-$543) and of the
+     * revision byte at $401 that the call table reports */
+    memcpy(bytes + 0x600, rte, 2);
     fill_atan_table(bytes);                 /* $C02000: arctangent table */
     bytes[0x401] = 2;                       /* BIOS revision the call table reports */
-    const uint32_t sp = 0x100000f3, pc = 0xc0000204;
-    memcpy(bytes + 0, &sp, 4);
-    memcpy(bytes + 4, &pc, 4);
+    static const uint8_t reset[8] = {0x10, 0x00, 0x00, 0xf3, 0xc0, 0x00, 0x02, 0x04};
+    memcpy(bytes + 0, reset, sizeof reset); /* sp=$100000F3, pc=$C0000204 */
     /* exception vectors -> the shared RTE stub; after hand-off the game
      * installs its own vectors through the low-memory window, so these only
      * guard calls made before the game replaces them */
-    const uint32_t vec = 0xc0000400;
-    for (unsigned i = 8; i < 0x80; i += 4) memcpy(bytes + i, &vec, 4);
+    static const uint8_t vec[4] = {0xc0, 0x00, 0x06, 0x00};
+    for (unsigned i = 8; i < 0x60; i += 4) memcpy(bytes + i, vec, 4);
+    /* interrupt vectors must hit the HLE entries, not the shared RTE stub:
+     * 0x60 spare, 0x64 IRQ1 (SYSTEM_INT1), 0x68 IRQ2 (SYSTEM_INT2), then
+     * IRQ3..6 (the real BIOS points them all at $C00426). */
+    static const uint8_t irqv[8][4] = {
+        {0xc0, 0x00, 0x04, 0x32}, {0xc0, 0x00, 0x04, 0x38},
+        {0xc0, 0x00, 0x04, 0x3e}, {0xc0, 0x00, 0x04, 0x26},
+        {0xc0, 0x00, 0x04, 0x26}, {0xc0, 0x00, 0x04, 0x26},
+        {0xc0, 0x00, 0x04, 0x26}, {0xc0, 0x00, 0x04, 0x26},
+    };
+    for (unsigned i = 0; i < 8; ++i) memcpy(bytes + 0x60 + i * 4, irqv[i], 4);
     /* the reimplemented SYSTEM_RETURN and its VBlank wait, at the BIOS
      * addresses the game/BIOS call */
+    memcpy(bytes + 0x11286, handoff_11286, sizeof handoff_11286);
     memcpy(bytes + 0x112d2, handoff_code, sizeof handoff_code);
     memcpy(bytes + 0x1870c, wait_code, sizeof wait_code);
     /* the purge/VRAM tail it calls, at the same BIOS addresses */
@@ -2117,7 +2146,11 @@ static void boot_work_page(uint8_t *w, const uint8_t *rec)
     w[0xFD80] = 0x80;                  /* BIOS/game handshake, asserted */
     w[0xFD82] = 0x80;                  /* MVS session, game running */
     w[0xFD83] = 0x02;
-    memset(w + 0xFD84, 0xff, 4);       /* per-game DIP defaults, unset */
+    /* per-game soft-DIP defaults: the title record's first four bytes.
+     * Most sets leave them 0xFF (all switches off); a few (Super Baseball
+     * 2020: 03 00 03 00) pre-select options. */
+    if (rec) memcpy(w + 0xFD84, rec, 4);
+    else memset(w + 0xFD84, 0xff, 4);
     w[0xFD94] = 0x04;                  /* controller record 0 type */
     w[0xFD99] = 0x08;                  /* controller records 1..3 */
     w[0xFD9F] = 0x08;

@@ -201,18 +201,23 @@ static void watch_pc_observe(void *user, const NgEvent *e)
                 st.pc & 0xffffff);
 }
 
-typedef struct { uint32_t ring[256]; unsigned n; } PcRing;
+typedef struct { uint32_t pc[131072]; uint64_t cyc[131072]; unsigned n; } PcRing;
 static void pc_ring_observe(void *user, const NgEvent *e)
 {
     PcRing *r = user;
     if (e->kind != NG_EXEC || e->device != NG_MAIN) return;
-    r->ring[r->n++ & 255] = e->address & 0xffffff;
+    r->pc[r->n & 131071] = e->address & 0xffffff; r->cyc[r->n & 131071] = e->cycle; ++r->n;
 }
 static void pc_ring_dump(const PcRing *r)
 {
-    unsigned start = r->n > 128 ? r->n - 128 : 0;
-    fprintf(stderr, "neogeo_host: last %u main PCs:", r->n < 128 ? r->n : 128);
-    for (unsigned i = start; i < r->n; ++i) fprintf(stderr, " %06x", r->ring[i & 255]);
+    uint64_t lo = getenv("NG_PC_FROM") ? strtoull(getenv("NG_PC_FROM"), NULL, 0) : 0;
+    uint64_t hi = getenv("NG_PC_TO") ? strtoull(getenv("NG_PC_TO"), NULL, 0) : ~(uint64_t)0;
+    unsigned start = r->n > 131072 ? r->n - 131072 : 0;
+    fprintf(stderr, "neogeo_host: main PCs:");
+    for (unsigned i = start; i < r->n; ++i) {
+        uint64_t c = r->cyc[i & 131071];
+        if (c >= lo && c <= hi) fprintf(stderr, " %06x@%llu", r->pc[i & 131071], (unsigned long long)c);
+    }
     fprintf(stderr, "\n");
 }
 
