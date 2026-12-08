@@ -9,6 +9,7 @@
 static unsigned r16(const uint8_t *p, unsigned o) { return (unsigned)p[o] << 8 | p[o + 1]; }
 static int s16(const uint8_t *p, unsigned o) { return (int16_t)r16(p, o); }
 static unsigned v2w(const Saturn *s, unsigned o) { return r16(s->state.vdp2, o & VRAM_MASK & ~1u); }
+static unsigned v2l(const Saturn *s, unsigned o) { return v2w(s, o) << 16 | v2w(s, o + 2); }
 static unsigned reg(const Saturn *s, unsigned o) { return r16(s->state.vdp2_regs, o); }
 
 static uint32_t rgb555(unsigned w)
@@ -220,7 +221,9 @@ typedef struct {
     unsigned plane_w, plane_h;                // in pages (1 or 2)
     unsigned plane_addr[4];
     unsigned scx, scy;                        // 8.8 fixed
-    unsigned zmx, zmy;                        // bitmap sampling step in 1/256 pixel (0x100 = 1.0); tiles have none
+    unsigned zmx, zmy;                        // sampling step in 1/256 pixel (0x100 = 1.0)
+    unsigned line_control, line_table;
+    unsigned pattern_banks;
     unsigned prio, caos, transp_off;
     unsigned bm_w, bm_h, bm_addr, bm_pal;
 } Bg;
@@ -269,7 +272,11 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
     const unsigned scy = n < 2 ? reg(s, 0x74 + n * 0x10) << 8 | (reg(s, 0x76 + n * 0x10) >> 8)
                                 : reg(s, 0x92 + (n - 2) * 4) << 8;
     b->scx = scx & 0x7ffff; b->scy = scy & 0x7ffff;
-    if (n < 2 && b->bitmap) {
+    if (n < 2) {
+        b->line_control = (reg(s, 0x9a) >> (n * 8)) & 0x3e;
+        b->line_table = ((reg(s, 0xa0 + n * 4) & 7) << 17) | ((reg(s, 0xa2 + n * 4) & 0xfffe) << 1);
+    }
+    if (n < 2 && (b->bitmap || (b->line_control & 0x0e))) {
         // ZMXIN0/ZMYIN0 (and NBG1's ZMXIN1/ZMYIN1), read like the scroll: 21-bit window over two 16-bit registers.
         // Values below 0x100 sample the bitmap faster than one pixel per screen pixel, i.e. enlarge it:
         // Clockwork Knight's FMV (ZMXIN0 = 230) stretches its 288-px rasters to 288 * 256/230 = 320.7 px.
@@ -281,8 +288,43 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
         b->zmx = 0x100; b->zmy = 0x100;
     }
     const unsigned pri = n < 2 ? reg(s, 0xf8) >> (n * 8) : reg(s, 0xfa) >> ((n - 2) * 8);
+    unsigned configured = 0;
+    for (unsigned bank = 0; bank < 4; ++bank) {
+        const unsigned partition = 0x100u << (bank / 2);
+        const unsigned mapped = reg(s, 0x0e) & partition ? bank : bank & ~1u;
+        const unsigned cycles = reg(s, 0x10 + mapped * 4) << 16 | reg(s, 0x12 + mapped * 4);
+        configured |= cycles;
+        const unsigned slots = (reg(s, 0) & 2) ? 4 : 8;
+        for (unsigned slot = 0; slot < slots; ++slot) {
+            if (((cycles >> (28 - slot * 4)) & 15u) == (unsigned)n)
+                b->pattern_banks |= 1u << bank;
+        }
+    }
+    if (!configured) b->pattern_banks = 15;  // Legacy register-only snapshots and test scenes.
     b->prio = pri & 7;
     b->caos = (reg(s, 0xe4) >> (n * 4)) & 7;
+}
+
+static void bg_line(const Saturn *s, const Bg *bg, unsigned y, unsigned *x, unsigned *row, unsigned *step)
+{
+    const unsigned control = bg->line_control;
+    *x = control & 0x0e ? bg->scx : bg->scx & ~255u;
+    *row = (control & 0x0e ? bg->scy : bg->scy & ~255u) + y * bg->zmy;
+    *step = bg->zmx;
+    if (!(control & 0x0e)) return;
+    const unsigned shift = control >> 4;
+    const unsigned within = y & ((1u << shift) - 1);
+    const unsigned stride = !!(control & 2) + !!(control & 4) + !!(control & 8);
+    unsigned address = bg->line_table + (y >> shift) * stride * 4;
+    if (control & 2) {
+        *x += (v2l(s, address) >> 8) & 0x7ffff;
+        address += 4;
+    }
+    if (control & 4) {
+        *row = bg->scy + ((v2l(s, address) >> 8) & 0x7ffff) + within * bg->zmy;
+        address += 4;
+    }
+    if ((control & 8) && !within) *step = (v2l(s, address) >> 8) & 0x7ff;
 }
 
 // Returns 0 for a transparent dot, otherwise 1 and the colour.
@@ -321,6 +363,7 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
     const unsigned pn_bytes = b->one_word ? 2 : 4;
     const unsigned page_bytes = pagechars * pagechars * pn_bytes;
     const unsigned pn_addr = (b->plane_addr[plane] + page * page_bytes + entry * pn_bytes) & VRAM_MASK;
+    if (!(b->pattern_banks & (1u << (pn_addr >> 17)))) return 0;
     unsigned charnum, vflip, hflip;
     if (b->one_word) {
         const unsigned w = r16(vr, pn_addr), sup_char = b->supp & 31, sup_pal = (b->supp >> 5) & 7;
@@ -429,6 +472,9 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
     }
 
     for (unsigned y = 0; y < height; y++) {
+        unsigned line_x[4], line_y[4], line_step[4];
+        for (unsigned n = 0; n < 4; ++n)
+            bg_line(s, &bg[n], y, &line_x[n], &line_y[n], &line_step[n]);
         uint32_t back_col = rgb555(v2w(s, (back & 0x8000) ? back_addr + y * 2 : back_addr));
         for (unsigned x = 0; x < width; x++) {
             uint32_t col = back_col;
@@ -436,10 +482,8 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
             for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
                 if (!bg[n].on || !bg[n].prio) continue;
                 uint32_t c;
-                // Bitmap zoom scales the screen-to-bitmap step; the scroll itself is not zoomed (Clockwork Knight's
-                // FMV lands at screen 14 with scroll 19 and bitmap offset 32: (32 - 19) * 256/230, like the oracle).
-                const unsigned bx = bg[n].bitmap ? (bg[n].scx >> 8) + ((x * bg[n].zmx) >> 8) : (bg[n].scx >> 8) + x;
-                const unsigned by = bg[n].bitmap ? (bg[n].scy >> 8) + ((y * bg[n].zmy) >> 8) : (bg[n].scy >> 8) + y;
+                const unsigned bx = (line_x[n] + x * line_step[n]) >> 8;
+                const unsigned by = line_y[n] >> 8;
                 if (bg_pixel(s, &bg[n], bx, by, &c) && bg[n].prio >= best) {
                     best = bg[n].prio; col = c; source = 1u << n;
                 }

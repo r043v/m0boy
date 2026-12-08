@@ -12,8 +12,8 @@
 // Draws the current frame as 0xFFRRGGBB pixels, row-major with a pitch of *w.  `argb` must hold
 // SATURN_VDP_MAX_W * SATURN_VDP_MAX_H entries.  Returns 0, or -1 when the display is off (frame filled with black).
 // Modelled: VDP2 back screen, NBG0-NBG3 (cell and bitmap modes, 16/256/2048/RGB555/RGB888 colours, 1- and 2-word
-// pattern names, flips, integer + fractional scroll), CRAM modes, priorities, VDP1 command list (sprites, polygons,
-// lines, clipping, local coordinates) as the sprite layer.  Not modelled: RBG0/RBG1, zoom, line/cell scroll, windows,
+// pattern names, flips, line scroll and pattern-name bank access), CRAM modes, priorities, VDP1 command list (sprites, polygons,
+// lines, clipping, local coordinates) as the sprite layer.  Not modelled: RBG0/RBG1, vertical cell scroll, full VRAM cycle timing, windows,
 // colour calculation, shadows, mosaic, interlace, 640/704-wide modes (drawn at half width), VDP1 8 bpp frame buffer.
 int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h);
 
