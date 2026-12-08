@@ -121,7 +121,7 @@ static void live_observe(void *user, const NgEvent *e)
 }
 
 /* divergence forensics: which machine writes the contested WRAM bytes, when */
-typedef struct { FILE *f; char tag; } ProbeCtx;
+typedef struct { FILE *f; char tag; NgMachine *m; } ProbeCtx;
 static void wram_probe(void *user, const NgEvent *e)
 {
     ProbeCtx *p = user;
@@ -129,8 +129,10 @@ static void wram_probe(void *user, const NgEvent *e)
         fprintf(p->f, "%c irq-raise cycle %llu src %u\n", p->tag,
                 (unsigned long long)e->cycle, e->address);
     if (e->kind != NG_WRITE || e->address < 0x10F200 || e->address >= 0x10FF00) return;
-    fprintf(p->f, "%c frame? cycle %llu %06x <- %0*x (%u b)\n", p->tag,
-            (unsigned long long)e->cycle, e->address, e->size * 2, e->value, e->size);
+    NgMainState c;
+    ng_main_state(p->m, &c);
+    fprintf(p->f, "%c frame? cycle %llu pc %06x %06x <- %0*x (%u b)\n", p->tag,
+            (unsigned long long)e->cycle, c.pc, e->address, e->size * 2, e->value, e->size);
 }
 
 /* NG_SRAMLOG: every write into the battery-backed SRAM, with the instruction
@@ -381,16 +383,16 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames,
         ok = watch.armed;
         if (!ok) fprintf(stderr, "neogeo_host: the BIOS never reached the game\n");
     }
-    SramCtx sr = {real, 'R'};
-    if (getenv("NG_SRAMLOG")) ng_observe(real, sram_log, &sr);
-    /* NG_PROBE_WRAM: log every WRAM write in 0x10F200-0x10F400 from both
-     * machines over the compared frames (divergence forensics, not a feature) */
     FILE *probe = getenv("NG_PROBE_WRAM") ? fopen(getenv("NG_PROBE_WRAM"), "w") : NULL;
-    ProbeCtx pr = {probe, 'R'}, ph = {probe, 'H'};
+    ProbeCtx pr = {probe, 'R', real}, ph = {probe, 'H', hle};
     if (probe) {
         ng_observe(real, wram_probe, &pr);
         ng_observe(hle, wram_probe, &ph);
     }
+    SramCtx sr = {real, 'R'};
+    if (getenv("NG_SRAMLOG")) ng_observe(real, sram_log, &sr);
+    /* NG_PROBE_WRAM: log every WRAM write in 0x10F200-0x10F400 from both
+     * machines over the compared frames (divergence forensics, not a feature) */
     if (late && !profile && !from_armed && (!ng_bios_hle_enable(hle, v) || !ng_bios_hle_boot(hle))) {
         fprintf(stderr, "neogeo_host: no HLE boot state for %s\n", v->name);
         ok = 0;

@@ -1426,3 +1426,46 @@ et 3 entrées non jouables : `superspy`, `wh1`, `wh2`, `whp`, `wjammers`,
 `quizkof`, `rotd`, `androdun`, `crswd2bl`, `jockeygp`, `shocktr2`, `ninjamas`,
 `overtop`. Plusieurs fautent à `$C0006E` (retour d'exception vers une adresse
 de la table de vecteurs) : le contrat d'exception/RTE reste à aligner.
+
+### Campagne sans BIOS complète (2026-12-08, troisième passe)
+
+Après analyse de chaque échec restant, trois causes générales supplémentaires
+sont corrigées. **Les 160 cartouches jouables du corpus démarrent maintenant
+300 trames sans faute sans aucune image BIOS** (les 7 P chiffrées et les 3
+entrées sans programme restent hors sujet, voir plus bas).
+
+1. **Soft-DIP : la boucle exacte du BIOS.** Le BIOS copie le titre record avec
+   une boucle littérale en `$C11616`: 4 octets bruts, 2 octets bruts, puis
+   12 octets décalés de 4 bits vers `$FD8A..$FD95`. Autrement dit
+   `$FD8A..$FD95 = rec[6..17] >> 4`. `$FD94/$FD95` ne sont donc pas une
+   constante de manette mais les poids forts des deux octets qui *suivent* le
+   record de 16 octets. Le poll manette du VBlank réécrit `$FD95` (nul sans
+   entrée), et `$FEE8/$FEE9` recopie `$FD94/$FD95` (`$C185E6`). Les heuristiques
+   précédentes sur `$FD8E/$FD90` sont supprimées. Correctif de `pulstar`
+   (désormais 8 trames bit-identiques au vrai BIOS) et de plusieurs chemins de
+   boot.
+
+2. **Vecteurs 68000 sur 32 bits.** Le BIOS est à `$00C00000`: un vecteur
+   s'écrit `00 C0 xx xx`. La passe précédente écrivait `C0 00 xx xx`, soit
+   `$C0000438`, dont les 24 bits bas valent `$000438` : le CPU quittait le BIOS
+   et exécutait les données de la cartouche (les PC `$000438`, `$00043C`…
+   observés). Écrire `00 C0 04 38` fait atterrir l'IRQ sur le hook
+   `SYSTEM_INT1` (`$C00438`) au lieu de glisser dans les données. Correctifs de
+   `wh1`, `wh2`, `whp`, `superspy`, `crswd2bl`, `ninjamas`, `overtop`,
+   `shocktr2`, `irrmaze`, `quizkof` — et `s1945p` n'est plus une exception.
+
+3. **Handler d'état de menu `$C111EA`.** La troisième entrée de la table de
+   sous-dispatch (`$C11168`) pointe sur `$C111EA` : construction du message de
+   retour, sélection des vecteurs BIOS, puis relance par `$C11286` avec
+   l'index de jeu. Cette routine n'était pas transcrite ; `jockeygp` glissait
+   dans les zéros jusqu'au stub de hand-off et se relançait avec `d0=8`, hors
+   de la table d'initialisation (`$1002`), d'où la faute. Transcrite telle
+   quelle, elle laisse le jeu relancer proprement (`d0=2/3`).
+
+État mesuré : **160/160 cartouches jouables** sans faute sur 300 trames,
+sans image BIOS. Les 7 P chiffrées (MAME/FBNeo à clés) ne sont pas bootables
+par conception et les 3 entrées `neogeo`, `powerins`, `puzzldpr` n'ont pas de
+programme. La parité stricte avec le vrai BIOS reste en retrait sur le timing
+menu/relance (`superspy`, `neocup98`, `jockeygp`) et sur le record de carte
+mémoire `$FDD2` (`irrmaze`, `quizkof`) ; ces écarts ne provoquent plus de faute
+mais restent suivis.
