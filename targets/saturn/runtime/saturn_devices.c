@@ -597,6 +597,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
             s->state.vdp1_regs[0x13] = s->state.vdp1_regs[0x15];
             s->state.vdp1_draw_fb ^= 1u;
             if (s->state.vdp1_regs[0] & 8u) {
+                if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
                 uint8_t *fb = s->state.framebuffer[s->state.vdp1_draw_fb];
                 for (unsigned i = 0; i + 1 < 0x40000u; i += 2) { fb[i] = s->state.vdp1_regs[6]; fb[i + 1] = s->state.vdp1_regs[7]; }   // EWDR fill word
             }

@@ -163,6 +163,12 @@ typedef struct {
     uint32_t lead_out;
 } SaturnToc;
 
+typedef enum {
+    SATURN_VDP1_READ,
+    SATURN_VDP1_WRITE,
+    SATURN_VDP1_OVERWRITE,
+} SaturnVdp1Access;
+
 typedef struct {
     SaturnState state;
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
@@ -177,6 +183,8 @@ typedef struct {
     const SaturnToc *disc_toc;
     unsigned disc_sector, disc_header;
     uint8_t cart_ram_enabled;
+    int (*draw_vdp1)(void *user, const uint8_t *vram, unsigned buffer);
+    void (*access_vdp1)(void *user, unsigned buffer, SaturnVdp1Access access);
     void (*audio)(void *user, int16_t left, int16_t right); // optional stereo PCM sink at the SCSP sample clock
     void (*observe_opcode)(void *user, uint16_t opcode);
     int interp_only;

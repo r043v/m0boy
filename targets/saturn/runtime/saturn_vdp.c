@@ -175,8 +175,8 @@ static void vdp1_draw(const Saturn *s, V1 *v)
                 else {
                     const int W = p[2], H = p[3];
                     const unsigned hz = zp & 3, vz = zp >> 2;
-                    x0 = p[0] - (hz == 2 ? W / 2 : hz == 3 ? W : 0); x1 = x0 + W;
-                    y0 = p[1] - (vz == 1 ? H / 2 : vz == 2 ? H : 0); y1 = y0 + H;
+                    x0 = p[0] - (hz == 2 ? W >> 1 : hz == 3 ? W : 0); x1 = x0 + W;
+                    y0 = p[1] - (vz == 2 ? H >> 1 : vz == 3 ? H : 0); y1 = y0 + H;
                 }
                 q[0] = x0 + v->loc_x; q[1] = y0 + v->loc_y; q[2] = x1 + v->loc_x; q[3] = q[1];
                 q[4] = q[2]; q[5] = y1 + v->loc_y; q[6] = q[0]; q[7] = q[5];
@@ -424,6 +424,9 @@ static uint32_t apply_color_offset(uint32_t color, const int offset[3])
 
 void saturn_vdp1_execute(Saturn *s)
 {
+    uint8_t *dst = s->state.framebuffer[s->state.vdp1_draw_fb];
+    if (s->draw_vdp1 && s->draw_vdp1(s->user, s->state.vdp1, s->state.vdp1_draw_fb)) return;
+    if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
     uint16_t *tmp = calloc(512 * 256, sizeof *tmp);
     if (!tmp) return;
     V1 v1 = { .fb = tmp };
@@ -433,7 +436,6 @@ void saturn_vdp1_execute(Saturn *s)
         v1.stat = vs;
     }
     vdp1_draw(s, &v1);
-    uint8_t *dst = s->state.framebuffer[s->state.vdp1_draw_fb];
     for (unsigned i = 0; i < 512 * 256; i++) {   // the buffer is big-endian bytes on the bus
         dst[i * 2] = (uint8_t)(tmp[i] >> 8);
         dst[i * 2 + 1] = (uint8_t)tmp[i];
@@ -457,6 +459,7 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
 
     // VDP1 sprite layer: the display shows the buffer the VDP1 does NOT draw into (the exchange publishes a finished
     // drawing); 0x0000 words are transparent.
+    if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb ^ 1, SATURN_VDP1_READ);
     const uint8_t *vis = s->state.framebuffer[s->state.vdp1_draw_fb ^ 1];
     const unsigned spctl = reg(s, 0xe0), sptype = spctl & 15, sp_rgb_mode = (spctl >> 5) & 1;
     const unsigned sp_caos = (reg(s, 0xe6) >> 4) & 7;

@@ -122,7 +122,11 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         // draws into, the high half the displayed one; the halves swap at each frame change (the 32-byte register
         // window sits in front of the two buffers).
         const uint32_t a = saturn_physical(addr);
-        if (a - 0x05c80020u < 2u * 0x40000u) return s->state.framebuffer[s->state.vdp1_draw_fb ^ (a - 0x05c80020u >= 0x40000u)][(a - 0x05c80020u) & 0x3ffffu];
+        if (a - 0x05c80020u < 2u * 0x40000u) {
+            unsigned buffer = s->state.vdp1_draw_fb ^ (a - 0x05c80020u >= 0x40000u);
+            if (s->access_vdp1) s->access_vdp1(s->user, buffer, SATURN_VDP1_READ);
+            return s->state.framebuffer[buffer][(a - 0x05c80020u) & 0x3ffffu];
+        }
     }
     const size_t offset = bus_offset(s, addr);
     if (s->cart_ram_enabled && saturn_physical(addr) == 0x04ffffffu) return 0x5c;
@@ -158,7 +162,9 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         // high half = displayed side)
         const uint32_t a = saturn_physical(addr);
         if (a - 0x05c80020u < 2u * 0x40000u) {
-            uint8_t *byte = &s->state.framebuffer[s->state.vdp1_draw_fb ^ (a - 0x05c80020u >= 0x40000u)][(a - 0x05c80020u) & 0x3ffffu];
+            unsigned buffer = s->state.vdp1_draw_fb ^ (a - 0x05c80020u >= 0x40000u);
+            if (s->access_vdp1) s->access_vdp1(s->user, buffer, SATURN_VDP1_WRITE);
+            uint8_t *byte = &s->state.framebuffer[buffer][(a - 0x05c80020u) & 0x3ffffu];
             if (*byte != value) s->state.memory_hash ^= byte_hash((size_t)(byte - (uint8_t *)&s->state), *byte) ^ byte_hash((size_t)(byte - (uint8_t *)&s->state), value);
             *byte = value;
             return;
