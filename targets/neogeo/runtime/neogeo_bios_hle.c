@@ -1966,6 +1966,37 @@ static int service(NgMachine *m, const Hook *hk)
         ng_bios_hle_work(m, cycles, instructions);
         break;
     }
+    case H_CONTROLLER_SETUP: {
+        /* $C004D4 -> $C18462: initialise the four controller records and
+         * release the system latch.  The host feeds the pads through the
+         * memory-mapped ports, so the routine only reads $300001 (system DIP
+         * word: bit 2 marks the controller type) and writes $380001; there is
+         * nothing to scan or latch here.  The register residue is part of the
+         * contract: the routine leaves a5=$10F300, a4=$C18402, a2=$380001 and
+         * d0 = $300001 & 4 behind. */
+        unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;   /* jmp abs.l */
+        uint8_t *w = s->wram;
+        uint32_t d[8], a[8];
+        ng_bios_hle_regs(m, d, a);
+        O(0x4BF9); a[5] = 0x10f300;             /* lea $10F300,a5 */
+        O(0x49FA); a[4] = 0xc18402;             /* lea $C18402(pc),a4 */
+        O(0x45F9); a[2] = 0x380001;             /* lea $380001,a2 */
+        O(0x7000); d[0] = 0;                    /* moveq #0,d0 */
+        O(0x1B40); w[0xFD94] = 0;               /* move.b d0,$A94(a5) */
+        O(0x1B40); w[0xFD9A] = 0;               /* move.b d0,$A9A(a5) */
+        O(0x1B40); w[0xFDA0] = 0;               /* move.b d0,$AA0(a5) */
+        O(0x1B40); w[0xFDA6] = 0;               /* move.b d0,$AA6(a5) */
+        O(0x1039); unsigned d0 = ng_peek16(m, 0x300001) & 0xff;
+        O(0x0200); d0 &= 4;                     /* andi.b #4,d0 */
+        if (d0) BR(10);                         /* bne.s $C18496 (skip) */
+        else { BR(8); O(0x1B7C); w[0xFD94] = 3; }  /* move.b #3,$A94(a5) */
+        d[0] = (d[0] & 0xffffff00u) | d0;       /* move.b only touches d0 low */
+        O(0x14BC); ng_poke(m, 0x380001, 0x00);  /* move.b #0,(a2) */
+        O(0x4E75);                              /* rts */
+        ng_bios_hle_set_regs(m, d, a);
+        ng_bios_hle_work(m, cycles, instructions);
+        break;                                  /* common return pops game_ret */
+    }
     case H_FIX_CLEAR:   /* $C004C2: jmp $C1835E, run the guest fill */
         ng_bios_hle_work(m, md_m68k_cycles(0x4EF9), 1);
         ng_set_pc(m, 0xc1835e);
@@ -2022,7 +2053,7 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
     if (h->keep_rom) {
         switch (hk->kind) {
         case H_CREDIT_DOWN: case H_READ_CALENDAR: case H_SETUP_CALENDAR:
-        case H_CARD_ERROR: case H_HOW_TO_PLAY: case H_CONTROLLER_SETUP:
+        case H_CARD_ERROR: case H_HOW_TO_PLAY:
             return 0;
         default: break;
         }

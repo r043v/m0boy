@@ -85,6 +85,10 @@ void ng_bios_hle_invalidate_picture(NgMachine *m);
  * word write would reach them, and the work the replaced instructions would
  * have been charged (cycles and executed-instruction count). */
 void ng_bios_hle_regs(const NgMachine *m, uint32_t d[8], uint32_t a[8]);
+/* Write back a register file (the d/a arrays from ng_bios_hle_regs, possibly
+ * modified): a service that reproduces the caller-visible register residue of
+ * a BIOS routine needs the exact d/a left behind, not just the return PC. */
+void ng_bios_hle_set_regs(NgMachine *m, const uint32_t d[8], const uint32_t a[8]);
 void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value);
 void ng_bios_hle_rte(NgMachine *m);
 void ng_bios_hle_work(NgMachine *m, unsigned cycles, unsigned instructions);
@@ -111,6 +115,8 @@ void ng_load(NgMachine *m, const NgSnapshot *in);
 void ng_set_pc(NgMachine *m, uint32_t pc);
 void ng_bios_hle_set_a7(NgMachine *m, uint32_t a7);
 void ng_bios_hle_set_a5(NgMachine *m, uint32_t a5);
+/* RTC epoch in seconds since 1970 (uPD4990A calendar). */
+void ng_set_rtc_epoch(NgMachine *m, uint32_t seconds);
 int ng_invert_condition(NgMachine *m, int condition);
 unsigned ng_irq_ready(const NgMachine *m);
 void ng_irq_delay(NgMachine *m, unsigned source, unsigned steps);

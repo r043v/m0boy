@@ -50,6 +50,15 @@ static int chip_role(const char *s, unsigned *region, uint32_t *number)
         *number = n;
         return 1;
     }
+    /* "ep1": the FBNeo / MAME name of an alternate/encrypted P chip
+     * (Puzzle Bobble d96-07.ep1, Metal Slug X 250-p2.ep1).  It follows the
+     * normal P chip of the same cart, so number it after it; the encrypted
+     * ones are dropped by the signature check in collect_chips. */
+    if (letters == 2 && s[0] == 'e' && s[1] == 'p') {
+        *region = RP;
+        *number = n + 1;
+        return 1;
+    }
     if (letters != 1) return 0;
     switch (s[0]) {
     case 'p': *region = RP; *number = n; return 1;
@@ -79,6 +88,42 @@ static int chip_suffix(const char *base, unsigned *region, uint32_t *number)
     return chip_role(tail, region, number);
 }
 
+/* The cart signature ("NEO-GEO\0" at $100 of the low P bank, in either byte
+ * order, in the straight or half-reversed file layout).  Encrypted P chips
+ * fail this test; the loader refuses to boot them. */
+static int p_has_signature(const uint8_t *data, uint32_t size)
+{
+    static const char sn[7] = {'N', 'E', 'O', '-', 'G', 'E', 'O'};
+    if (size < 0x120) return 0;
+    for (unsigned o = 0; o < 2; ++o) {
+        uint32_t base = o ? size / 2 + 0x100 : 0x100;
+        if (base + 8 > size) continue;
+        unsigned sig = 0, straight = 0;
+        for (unsigned j = 0; j < 7; ++j) {   /* $107 is the holder id, not text */
+            if (data[base + (j ^ 1)] == (uint8_t)sn[j]) ++sig;
+            if (data[base + j] == (uint8_t)sn[j]) ++straight;
+        }
+        if (sig == 7 || straight == 7) return 1;
+    }
+    return 0;
+}
+
+/* "ep<N>" role tag (after the last dot, or the FBNeo stem fallback). */
+static int role_is_ep(const char *s)
+{
+    return s[0] == 'e' && s[1] == 'p' && s[2] >= '0' && s[2] <= '9';
+}
+static int chip_role_is_ep(const char *base)
+{
+    const char *dot = strrchr(base, '.');
+    unsigned region, number;
+    if (dot && dot != base && chip_role(dot + 1, &region, &number))
+        return role_is_ep(dot + 1);          /* the extension is the role */
+    const char *sep = dot ? dot : base + strlen(base);
+    while (sep > base && sep[-1] != '-' && sep[-1] != '_') --sep;
+    return sep != base && role_is_ep(sep);   /* FBNeo stem fallback */
+}
+
 typedef struct { const char *name; uint32_t crc; } Bios;
 static const Bios bios_table[] = {
     {"euro", 0x9036d879}, {"euro-s1", 0xc7f2fa45}, {"asia-mv1c", 0x03cc9f6a},
@@ -89,6 +134,17 @@ static const Bios bios_table[] = {
     {"japan-hotel", 0x162f0ebe}
 };
 
+
+/* Containers a ROM can arrive in: MAME/FBNeo zips, 7z and rar packs (the
+ * archiver's own formats; libarchive decodes all three).  A bare .neo file is
+ * handled before any archive pass. */
+static void archive_support_formats(struct archive *a)
+{
+    archive_read_support_format_zip(a);
+    archive_read_support_format_7zip(a);
+    archive_read_support_format_rar(a);
+    archive_read_support_format_rar5(a);
+}
 
 /* One archive pass: collect every accepted member into its own chip buffer.
  * Carts accept only game chips; the BIOS zip also carries sm1/sfix/lo and the
@@ -105,7 +161,7 @@ static int collect_chips(const char *path, Chip **out, unsigned *count, int cart
         snprintf(error, cap, "out of memory");
         goto done;
     }
-    archive_read_support_format_zip(zip);
+    archive_support_formats(zip);
     if (archive_read_open_filename(zip, path, 16384) != ARCHIVE_OK) {
         snprintf(error, cap, "%s: %s", path, archive_error_string(zip));
         goto done;
@@ -179,6 +235,16 @@ static int collect_chips(const char *path, Chip **out, unsigned *count, int cart
             goto done;
         }
         c->crc = crc32(0, c->data, size);
+        /* An encrypted "ep" P chip (Metal Slug X 250-p2.ep1) has no cart
+         * signature: drop it, exactly as the loader ignored it before, instead
+         * of feeding ciphertext to the CPU.  A plain one (Puzzle Bobble
+         * d96-07.ep1) is kept as P. */
+        if (cart && c->region == RP && chip_role_is_ep(base) &&
+            !p_has_signature(c->data, size)) {
+            free(c->name);
+            free(c->data);
+            continue;
+        }
         if (!cart && c->number == 3) {   /* provisional security chip: only a known BIOS keeps it */
             unsigned known = 0;
             for (unsigned b = 0; b < sizeof bios_table / sizeof *bios_table; ++b)
@@ -294,18 +360,7 @@ static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap,
                  * first chip: no "NEO-GEO" signature at $100 — of either half
                  * (half-reversed dumps), in either byte order.  Reject them
                  * here rather than booting garbage. */
-                static const char sn[7] = {'N', 'E', 'O', '-', 'G', 'E', 'O'};
-                unsigned found = 0;
-                for (unsigned o = 0; o < 2 && !found; ++o) {
-                    uint32_t base = o ? c->size / 2 + 0x100 : 0x100;
-                    unsigned sig = 0, straight = 0;
-                    for (unsigned j = 0; j < 7; ++j) {   /* $107 is the holder id, not text */
-                        if (c->data[base + (j ^ 1)] == (uint8_t)sn[j]) ++sig;
-                        if (c->data[base + j] == (uint8_t)sn[j]) ++straight;
-                    }
-                    if (sig == 7 || straight == 7) found = 1;
-                }
-                if (!found) {
+                if (!p_has_signature(c->data, c->size)) {
                     snprintf(error, cap,
                              "P ROM without the NEO-GEO signature at $100 "
                              "(encrypted MAME set? not supported)");
@@ -474,7 +529,7 @@ static int read_neo_source(const char *path, uint8_t **out, uint32_t *size,
     uint8_t *buffer = malloc(MB);
     int ok = 0, status = ARCHIVE_EOF;
     if (!zip || !buffer) goto done;
-    archive_read_support_format_zip(zip);
+    archive_support_formats(zip);
     if (archive_read_open_filename(zip, path, 16384) != ARCHIVE_OK) goto done;
     struct archive_entry *entry;
     while ((status = archive_read_next_header(zip, &entry)) == ARCHIVE_OK) {

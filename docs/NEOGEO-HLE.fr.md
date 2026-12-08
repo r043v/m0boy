@@ -192,6 +192,42 @@ trame après le hand-off réel. Le cycle exact permet à un runner de recaler un
 film, mais le chemin TAS utilise aujourd'hui le profil de boot NGB2
 (`--boot-profile`, trame 569), pas ce décalage.
 
+### 2.7 Horloge RTC (uPD4990A)
+
+Le calendrier est modélisé au cycle près (`rtc_date`, `rtc_write`) et part
+d'une **époque fixe : 2010-01-01T00:00:00 UTC** (Unix `1262304000`, soit
+`315619200` dans l'encodage interne du modèle, qui compte en jours depuis
+2000-01-01), la même horloge que MAME/BizHawk pour les TAS d'arcade. Ce n'est
+ni l'horloge de l'hôte ni une valeur lue au hasard : un rejeu TAS doit être
+reproductible, donc le temps est une entrée du problème.
+
+Ordre de priorité :
+
+1. **`--rtc VALEUR` explicite** (hôte m0boy et deepeel). Formes acceptées :
+   `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS`, une époque Unix décimale, ou `system`
+   (horloge de l'hôte, pour le jeu libre uniquement).
+2. **Le temps du film TAS** : le BK2 porte
+   `SyncSettings.RTCSettings.InitialTime` ; deepeel l'applique tel quel.
+   `UseRealTime` doit valoir `false`, sinon le film est refusé (un rejeu avec
+   l'heure réelle n'est pas déterministe).
+3. **Défaut** : 2010-01-01 UTC.
+
+Côté m0boy, `NG_RTC` fait la même chose que `--rtc`. L'époque est estampillée
+après le chargement du profil/bloc gelé (`ng_set_rtc_epoch`), donc elle
+survit au snapshot de boot ; les lectures `READ_CALENDAR` ultérieures, déléguées
+au vrai BIOS en mode différentiel, voient la nouvelle date.
+
+```sh
+# rejeu fidèle au film : rien à passer, l'InitialTime du BK2 est utilisé
+deepeel neogeo explore mslug.zip --bios neogeo.zip --tas 9785S --bios-hle euro
+
+# forcer une date (mise au point, comparaison)
+neogeo_host mslug.zip neogeo.zip --bios-hle=euro --rtc 2015-06-15T12:34:56 --frames 120
+
+# jeu libre : horloge de l'hôte
+deepeel neogeo explore mslug.zip --bios neogeo.zip --rtc system
+```
+
 ## 3. Faits mesurés (2026-12-07)
 
 ### 3.1 Ce que `--bios-freeze` capture réellement
@@ -554,6 +590,21 @@ Top Hunter :
   /home/m/Téléchargements/tophuntr.zip \
   /home/m/Téléchargements/neogeo.zip \
   --bios-hle=euro --bios-key euro --bios-check 5
+```
+
+Vérifier une entrée de la table que les jeux n'appellent pas d'eux-mêmes
+(ici `CONTROLLER_SETUP`) : les deux machines reçoivent le même appel injecté à
+la trame 300, et `NG_CHECK_CALL_STEP` l'exécute instruction par instruction
+pour comparer le coût exact et les registres.
+
+```sh
+NG_CHECK_CALL=c004d4 NG_CHECK_CALL_FRAME=300 NG_CHECK_CALL_STEP=1 \
+./build-nolto/bin/neogeo_host \
+  /home/m/Téléchargements/mslug.zip \
+  /home/m/Téléchargements/neogeo.zip \
+  --bios-key euro --bios-hle=euro --check-armed --bios-check 305
+# NG_CALL_STEP R c004d4: 14 steps, 158 cycles, d0=00000004 a2=380001 …
+# NG_CALL_STEP H c004d4:  1 step,  158 cycles, d0=00000004 a2=380001 …
 ```
 
 Sonde des écritures WRAM + trace des fetches BIOS :
@@ -1108,12 +1159,24 @@ restaure ensuite). Deux contrats ont été ajoutés :
   `CARD`, `CARD_ERROR`, `CONTROLLER_SETUP`) laissent **`a5 = $10F300`**.
   L'oublier faisait diverger Metal Slug trame 766 (a5 sauvegardé = `$108080`).
 - Les services non encore réimplémentés (`READ_CALENDAR`, `SETUP_CALENDAR`,
-  `CREDIT_DOWN`, `CARD_ERROR`, `HOW_TO_PLAY`, `CONTROLLER_SETUP`) ne sont plus
-  des `rts` muets quand l'image BIOS réelle est présente : le HLE laisse le
-  **code BIOS réel s'exécuter**. C'est le contrat honnête (« le BIOS réel reste
-  la référence ») et cela a resynchronisé douze cartouches qui lisaient le
-  calendrier RTC à l'écran attract (gpilots, irrmaze, quizkof, aof, aof2,
-  sonicwi3, shocktro, shocktr2, maglord, bjourney, kof2001, …).
+  `CREDIT_DOWN`, `CARD_ERROR`, `HOW_TO_PLAY`) ne sont plus des `rts` muets
+  quand l'image BIOS réelle est présente : le HLE laisse le **code BIOS réel
+  s'exécuter**. C'est le contrat honnête (« le BIOS réel reste la référence »)
+  et cela a resynchronisé douze cartouches qui lisaient le calendrier RTC à
+  l'écran attract (gpilots, irrmaze, quizkof, aof, aof2, sonicwi3, shocktro,
+  shocktr2, maglord, bjourney, kof2001, …).
+
+- `CONTROLLER_SETUP` (`$C004D4 -> $C18462`) est désormais **porté en C**, sans
+  délégation. Le service initialise les quatre fiches de manette
+  (`$10FD94/$10FD9A/$10FDA0/$10FDA6`), lit le mot de DIP système par le port
+  hôte (`$300001`, bit 2 = type de manette) et relâche le verrou système
+  (`$380001 = 0`). Les manettes elles-mêmes restent servies par les ports
+  mémoire de l'hôte (`$300000`, `$340000`, `$380000`) : le HLE ne simule ni
+  scan ni latence, il lit l'état fourni par l'hôte au cycle de l'instruction.
+  Le résidu de registres est reproduit (`a5=$10F300`, `a4=$C18402`,
+  `a2=$380001`, `d0=$300001 & 4`) et le coût exact (158 cycles) a été mesuré
+  par `NG_CHECK_CALL=c004d4 NG_CHECK_CALL_STEP=1` : 158 cycles des deux côtés,
+  mêmes registres, puis trames bit-identiques.
 
 ### 3. Campagne de mesure (170 cartouches FBNeo, `euro` = `sp-s2.sp1`)
 
@@ -1122,11 +1185,21 @@ restaure ensuite). Deux contrats ont été ajoutés :
 | résultat | nombre |
 |---|---|
 | bit-identique (services armés) | **153 / 170** |
-| divergence de registres résiduels | 6 |
-| non bootable (P ROM chiffrée / pas de P) | 11 |
+| divergence (registres résiduels ou dérive persistante) | 7 |
+| non bootable par le chargeur actuel | 10 |
 
-Les 6 divergences restantes (flipshot 290, ganryu 286, mslug4 341, nitd 291,
-preisle2 285, rotd 324) ne touchent **que des registres de travail sauvegardés
+Sur les 10 rejets : 7 sont des P ROM **chiffrées** (`garou`, `kof99`, `kof2000`,
+`kof2003`, `mslug3`, `mslug5`, `svc`) que la garde de signature refuse — elle
+préfère ne pas démarrer plutôt que d'exécuter du charabia ; `powerins` n'est
+pas un jeu Neo Geo (c'est *Power Instinct*, NMK16/Atlus, égaré dans le
+répertoire) ; `puzzldpr` est un prototype **split** qui ne contient que P et S
+(les C/M/V sont dans le parent) ; `neogeo.zip` est le BIOS lui-même. Aucune de
+ces archives n'est corrompue. Détail et statut dans `§2.6`.
+
+Les 7 divergences restantes : flipshot 290, ganryu 286, mslug4 341, nitd 291,
+preisle2 285, rotd 324, et **jockeygp** (jeu à carte mémoire) dont la dérive
+apparaît à la trame 294 après un appel direct de `SYSTEM_IO` et ne se résorbe
+plus. Les six premières ne touchent **que des registres de travail sauvegardés
 puis restaurés** (aucun écart de WRAM utile, de VRAM, de PC ni de SP au point
 de divergence). Cause : `SYSTEM_IO` direct laisse `d0..d7/a0..a6` à des valeurs
 que le HLE ne reproduit pas (`d4=$00FF00FF`, `d5=$00FF00FF`,
@@ -1137,3 +1210,75 @@ divergence est de la résidu de pile, pas du contrôle. Le port complet de ces
 sorties de registres (y compris les chemins type-3 `$C186DA`) reste le travail
 suivant ; il demande de reproduire l'arithmétique exacte de `$C1850E` jusqu'au
 `rts`, pas des constantes par jeu.
+
+jockeygp révèle un second cas : la machine HLE sort de `SYSTEM_IO` alors que le
+vrai BIOS est encore dans la boucle de crédit (`$C116D8`) ; l'écart de cycles
+(~530) ne se résorbe pas. Le contrôle de fin de campagne (`cycle drift
+persists`) le compte désormais comme divergence ; l'ancien saut de trames sans
+plafond le comptait à tort comme identique (108 trames sautées).
+
+### 2.6 Formats de ROM et cartouches rejetées
+
+**Conteneurs acceptés.** Le chargeur (`neogeo_rom.c`) passe par libarchive :
+`zip` (MAME/FBNeo), `7z`, `rar`/`rar5`, plus le conteneur TerraOnion `.neo`
+(fichier nu, ou `.neo` rangé dans une archive). Un `.neo` contient P/S/M/V/C
+déjà assemblés et **déchiffrés** ; c'est la voie des cartouches protégées.
+Ne sont **pas** acceptés : CHD/ISO (il n'y a pas de lecteur CD Neo Geo dans le
+runtime), les dossiers de ROM décompressés, les sets *split* dont les puces
+manquantes sont dans un parent, et les P ROM chiffrées (protection CMC/SMA/
+PCM2/PVC non émulée).
+
+**Pourquoi `pbobblen` ne bootait pas.** Son P ROM s'appelle `d96-07.ep1` :
+`ep1` n'était pas reconnu comme rôle P (le parseur n'acceptait que `p1`/`sp1`).
+La puce est un P ordinaire (signature `NEO-GEO` à `$100`), donc `ep<N>` est
+maintenant accepté ; la cartouche est bit-identique sur 400 trames.
+
+**Les 7 P ROM chiffrées** (`garou`, `kof99`, `kof2000`, `kof2003`, `mslug3`,
+`mslug5`, `svc`) ne sont pas corrompues : les sets MAME/FBNeo stockent la
+puce encore chiffrée et l'émulateur la déchiffre à l'octet près selon la puce
+de protection du PCB (CMC 42G, SMA, PCM2, PVC…). Le runtime n'implémente pas
+ces déchiffreurs ; il faudra soit les porter, soit charger un `.neo` déchiffré.
+`neogeo.zip` n'est pas une cartouche (c'est l'archive BIOS) et `powerins` est
+un jeu NMK16 (Atlas *Power Instinct*) présent par erreur dans le répertoire ;
+ni l'un ni l'autre ne peut démarrer comme cartouche Neo Geo. `puzzldpr`
+(prototype de *Puzzle de Pon R*) n'a que `235-p1` et `235-s1` dans ce set
+split : il faut le set parent pour les C/M/V.
+
+
+## Journal du 2026-12-08 — contrôleur, formats, RTC
+
+- **`CONTROLLER_SETUP` porté en C.** Le service ne délègue plus au vrai BIOS :
+  il lit le mot DIP par le port hôte (`$300001`), initialise les quatre fiches
+  (`$10FD94/$10FD9A/$10FDA0/$10FDA6`), relâche `$380001` et laisse le même
+  résidu (`a5=$10F300`, `a4=$C18402`, `a2=$380001`, `d0=$300001&4`). Coût
+  mesuré identique des deux côtés (158 cycles, 14 instructions réelles contre
+  le service atomique), validé par le nouveau mode de sonde.
+
+- **Sonde d'entrée de table.** `NG_CHECK_CALL=c004d4
+  NG_CHECK_CALL_FRAME=300 NG_CHECK_CALL_STEP=1` injecte le même appel sur les
+  deux machines, l'exécute instruction par instruction et compare cycles +
+  registres (`NG_CALL_STEP match`). Cela valide les entrées que les jeux
+  n'appellent pas d'eux-mêmes.
+
+- **Formats de ROM.** Le chargeur accepte désormais `zip`, `7z` et `rar/rar5`
+  (libarchive) en plus du conteneur `.neo` nu ou zippé. Une puce P nommée
+  `ep<N>` (Puzzle Bobble `d96-07.ep1`) est reconnue comme P : `pbobblen` boote
+  et est bit-identique sur 400 trames. Une `ep` chiffrée (Metal Slug X
+  `250-p2.ep1`, sans signature `NEO-GEO`) reste ignorée : le HLE ne peut pas
+  déchiffrer la protection CMC/SMA/PCM2/PVC.
+
+- **Saut de trames de boot et dérive finale.** Pendant le boot BIOS, les deux
+  machines peuvent rester déphasées des dizaines de trames (jockeygp 108,
+  s1945p 9) sans que l'état du jeu diffère ; ces trames sont sautées sans
+  plafond. Après le hand-off le plafond de 8 trames revient, et une dérive
+  encore présente à la dernière trame est désormais une **divergence**
+  (jockeygp, chemin `SYSTEM_IO`/crédit, trame 294). L'ancien saut sans fin la
+  comptait à tort comme identique.
+
+- **RTC paramétrable.** L'époque uPD4990A reste 2010-01-01 UTC par défaut.
+  `--rtc` / `NG_RTC` (`YYYY-MM-DD[THH:MM:SS]`, époque Unix ou `system`) et, côté
+  deepeel, l'`InitialTime` du film TAS sont appliqués après le boot (§2.7).
+
+Résultat de campagne avec ces correctifs : **153/170 bit-identiques**, 7
+divergences (les 6 résidus de registres + jockeygp), 10 non bootables expliqués
+(7 P chiffrées, `powerins` non Neo Geo, `puzzldpr` split, `neogeo.zip` BIOS).

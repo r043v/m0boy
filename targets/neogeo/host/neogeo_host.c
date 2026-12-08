@@ -6,11 +6,55 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <zlib.h>
 
 #ifdef NEOGEO_HOST_SDL
 #include "pc_frontend.h"
 #endif
+
+/* NG_RTC / --rtc: the Neo Geo RTC epoch (seconds since 1970).  Accepted forms:
+ * "system" (host clock, interactive play), "YYYY-MM-DD[THH:MM:SS]" (the
+ * BizHawk / TAS SyncSettings form), or a decimal epoch.  The TAS path uses the
+ * movie's own InitialTime; this option is the explicit override for non-TAS
+ * runs and the live host clock.  Default: 2010-01-01T00:00:00 (the MAME arcade
+ * clock the reference TASes pin). */
+static uint32_t rtc_days_from_civil(int y, unsigned m, unsigned d)
+{
+    y -= m <= 2;
+    int era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153u * (m + (m > 2 ? -3u : 9u)) + 2u) / 5u + d - 1u;
+    unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return (uint32_t)(era * 146097 + (int)doe - 719468);
+}
+static int parse_rtc(const char *s, uint32_t *out)
+{
+    if (!s || !*s) return 0;
+    if (!strcmp(s, "system") || !strcmp(s, "host")) {
+        time_t now = time(NULL);
+        if (now < 0) return 0;
+        *out = (uint32_t)now;
+        return 1;
+    }
+    int Y, M, D, h = 0, mi = 0, se = 0;
+    if (sscanf(s, "%d-%d-%dT%d:%d:%d", &Y, &M, &D, &h, &mi, &se) == 6 ||
+        sscanf(s, "%d-%d-%d", &Y, &M, &D) == 3) {
+        if (M < 1 || M > 12 || D < 1 || D > 31 || h < 0 || h > 23 ||
+            mi < 0 || mi > 59 || se < 0 || se > 60) return 0;
+        *out = rtc_days_from_civil(Y, (unsigned)M, (unsigned)D) * 86400u +
+               (uint32_t)h * 3600u + (uint32_t)mi * 60u + (uint32_t)se;
+        return 1;
+    }
+    char *end;
+    errno = 0;
+    unsigned long v = strtoul(s, &end, 10);
+    if (errno || *end || v > 0xfffffffful) return 0;
+    *out = (uint32_t)v;
+    return 1;
+}
+/* 2010-01-01T00:00:00 UTC, the reference clock (real Unix seconds). */
+#define NG_DEFAULT_RTC 1262304000u
 
 /* ---- HLE BIOS freeze and differential check ---------------------------- */
 
@@ -135,6 +179,56 @@ static void exec_log(void *user, const NgEvent *e)
             (unsigned long long)e->cycle, a);
 }
 
+/* NG_CHECK_CALL=hex: make both machines call a BIOS call-table entry (for
+ * example c004d4 = CONTROLLER_SETUP) at one frame boundary, returning to the
+ * game PC through the address pushed on the stack.  Both machines receive the
+ * same injection, so a snapshot difference afterwards is the C port's own;
+ * this exercises entries no game in the sweep calls directly yet.  The frame
+ * is NG_CHECK_CALL_FRAME (default 300). */
+static void inject_bios_call(NgMachine *m, uint32_t target)
+{
+    NgMainState c;
+    ng_main_state(m, &c);
+    uint32_t sp = (c.a[7] - 4) & 0xffffff;
+    for (unsigned i = 0; i < 4; ++i)
+        ng_poke(m, sp + i, (uint8_t)(c.pc >> (24 - 8 * i)));
+    ng_bios_hle_set_a7(m, sp);
+    ng_set_pc(m, target);
+}
+
+/* NG_CHECK_CALL_STEP=1: run the injected call to its rts on each machine one
+ * instruction at a time and report the exact cycle cost and register residue.
+ * This removes the frame-boundary ambiguity (an atomic service and the real
+ * instruction stream can stop at different points inside a frame). */
+typedef struct {
+    unsigned steps;
+    unsigned long long cycles;
+    uint32_t d0, a2, a4, a5, sp, pc;
+} CallProbe;
+
+static void verify_bios_call(NgMachine *m, uint32_t target, char tag, CallProbe *out)
+{
+    NgMainState before, after;
+    ng_main_state(m, &before);
+    uint32_t ret = before.pc & 0xffffff;
+    uint64_t cycle0 = before.cycles;
+    unsigned steps = 0;
+    inject_bios_call(m, target);
+    do {
+        if (!ng_step(m)) break;
+        ng_main_state(m, &after);
+        ++steps;
+    } while ((after.pc & 0xffffff) != ret && steps < 200000);
+    out->steps = steps;
+    out->cycles = after.cycles - cycle0;
+    out->d0 = after.d[0]; out->a2 = after.a[2] & 0xffffff;
+    out->a4 = after.a[4] & 0xffffff; out->a5 = after.a[5] & 0xffffff;
+    out->sp = after.a[7] & 0xffffff; out->pc = after.pc & 0xffffff;
+    fprintf(stderr, "NG_CALL_STEP %c %06x: %u steps, %llu cycles, d0=%08x a2=%06x a4=%06x a5=%06x sp=%06x pc=%06x\n",
+            tag, target, out->steps, out->cycles, out->d0, out->a2,
+            out->a4, out->a5, out->sp, out->pc);
+}
+
 /* the first differing byte of two snapshots, described */
 /* NG_CHECK_IGNORE=lo-hi: skip WRAM offsets in [lo,hi) (dead stack residue
  * forensics: proves a divergence lives only below the game's stack pointer). */
@@ -162,7 +256,8 @@ static int snapshot_diff(const NgSnapshot *a, const NgSnapshot *b, uint32_t *at)
 }
 
 static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames,
-                      const char *profile, int from_blob, int from_armed)
+                      const char *profile, int from_blob, int from_armed,
+                      uint32_t rtc_epoch)
 {
     uint32_t cart = (uint32_t)crc32(0, roms->p.bytes, roms->p.size);
     fprintf(stderr, "neogeo_host: cart p-crc %08x (%u bytes)\n",
@@ -245,6 +340,9 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames,
         fprintf(stderr, "neogeo_host: no HLE boot state for %s\n", v->name);
         ok = 0;
     }
+    /* the RTC is not part of the boot state contract: stamp the requested
+     * clock on both machines after every boot/profile load */
+    if (ok) { ng_set_rtc_epoch(real, rtc_epoch); ng_set_rtc_epoch(hle, rtc_epoch); }
     if (probe)
         fprintf(probe, "# arm real cycle %llu frame %u | hle cycle %llu frame %u\n",
                 (unsigned long long)ng_state(real)->cycle, (unsigned)ng_state(real)->frame,
@@ -263,7 +361,34 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames,
                 (unsigned long long)b.board.cycle, (unsigned)b.board.frame);
     }
     unsigned skipped = 0, skipped_run = 0;
+    long long final_drift = 0;
+    int call_probe = 0;
+    uint32_t check_call = 0;
+    unsigned check_call_frame = 300;
+    if (getenv("NG_CHECK_CALL")) {
+        sscanf(getenv("NG_CHECK_CALL"), "%x", &check_call);
+        if (getenv("NG_CHECK_CALL_FRAME")) check_call_frame = (unsigned)atoi(getenv("NG_CHECK_CALL_FRAME"));
+    }
     for (unsigned f = 0; ok && f < frames; ++f) {
+        if (check_call && f == check_call_frame) {
+            if (getenv("NG_CHECK_CALL_STEP")) {
+                CallProbe pr, ph;
+                verify_bios_call(real, check_call, 'R', &pr);
+                verify_bios_call(hle, check_call, 'H', &ph);
+                int match = pr.cycles == ph.cycles && pr.d0 == ph.d0 &&
+                            pr.a2 == ph.a2 && pr.a4 == ph.a4 && pr.a5 == ph.a5 &&
+                            pr.sp == ph.sp && pr.pc == ph.pc;
+                fprintf(stderr, "NG_CALL_STEP %s\n", match ? "match" : "MISMATCH");
+                ok = match;
+                call_probe = 1;
+                /* the injected call clobbers live caller-saved registers, so
+                 * the following frames are a different game run: stop here */
+                break;
+            }
+            inject_bios_call(real, check_call);
+            inject_bios_call(hle, check_call);
+            fprintf(stderr, "neogeo_host: injected call %06x at frame %u\n", check_call, f);
+        }
         if (!ng_frame(real) || !ng_frame(hle)) { fprintf(stderr, "frame %u: a machine halted\n", f); ok = 0; break; }
         /* An atomic HLE service (one instruction costing thousands of cycles)
          * can straddle the video frame boundary: the machine then stops a few
@@ -275,8 +400,22 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames,
          * still reported. */
         if (from_armed) {
             long long drift = (long long)ng_state(hle)->cycle - (long long)ng_state(real)->cycle;
+            /* While either machine is still in the BIOS, the two run the same
+             * boot code with different service representations and can stay
+             * phase-shifted for the whole boot (jockeygp: 108 frames, s1945p:
+             * 9).  The snapshots at those boundaries compare two points of the
+             * same boot work; skip them without a run cap, since any real state
+             * difference would show at the hand-off.  After both are in the
+             * cartridge the strict cap applies again, so a persistent drift is
+             * still an error. */
+            NgMainState rp, hp;
+            ng_main_state(real, &rp);
+            ng_main_state(hle, &hp);
+            int in_bios = (rp.pc >= 0xc00000 && rp.pc < 0xc80000) ||
+                          (hp.pc >= 0xc00000 && hp.pc < 0xc80000);
+            if (in_bios) skipped_run = 0;
             if (drift) {
-                if (drift < -8192 || drift > 8192 || skipped_run >= 8) {
+                if (drift < -8192 || drift > 8192 || (!in_bios && skipped_run >= 8)) {
                     fprintf(stderr, "neogeo_host: cycle drift %lld at frame %u exceeds a service\n",
                             drift, f);
                     ok = 0;
@@ -284,15 +423,17 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames,
                 }
                 ++skipped;
                 ++skipped_run;
+                final_drift = drift;
                 if (getenv("NG_CHECK_DRIFT")) {
-                    NgMainState rp, hp;
-                    ng_main_state(real, &rp);
-                    ng_main_state(hle, &hp);
+                    NgMainState rp2, hp2;
+                    ng_main_state(real, &rp2);
+                    ng_main_state(hle, &hp2);
                     fprintf(stderr, "NG_CHECK_SKIP frame %u drift %lld pc %06x/%06x\n", f, drift,
-                            rp.pc, hp.pc);
+                            rp2.pc, hp2.pc);
                 }
                 continue;
             }
+            final_drift = 0;
         }
         skipped_run = 0;
         if (probe)
@@ -355,7 +496,14 @@ static int bios_check(NgRoms *roms, const NgBiosVariant *v, unsigned frames,
             break;
         }
     }
-    if (ok) fprintf(stderr, "neogeo_host: bios-check %s: %u frames bit-identical (%u service-straddle frames skipped)\n", v->name, frames, skipped);
+    if (ok && final_drift && !call_probe) {
+        fprintf(stderr, "neogeo_host: cycle drift %lld persists at the last compared frame\n", final_drift);
+        ok = 0;
+    }
+    if (ok && call_probe)
+        fprintf(stderr, "neogeo_host: injected call probe %06x: implementation matches the real BIOS\n", check_call);
+    else if (ok)
+        fprintf(stderr, "neogeo_host: bios-check %s: %u frames bit-identical (%u service-straddle frames skipped)\n", v->name, frames, skipped);
     if (probe) { ng_observe(real, NULL, NULL); ng_observe(hle, NULL, NULL); fclose(probe); }
     ng_destroy(real);
     ng_destroy(hle);
@@ -482,7 +630,8 @@ int main(int argc, char **argv)
 {
     const char *bios_entry = NULL, *picture = NULL, *boot_profile = NULL;
     const char *bios_key = NULL, *freeze_path = NULL, *hle_variant = NULL;
-    const char *check_profile = NULL;
+    const char *check_profile = NULL, *rtc_arg = NULL;
+    uint32_t rtc_epoch = NG_DEFAULT_RTC;
     int check_blob = 0, check_armed = 0;
     unsigned frames = 0, check_frames = 0, live_frames = 0;
     int interactive = 0, input_trace = 0;
@@ -496,6 +645,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) picture = argv[++i];
         else if (!strcmp(argv[i], "--bios-freeze") && i + 1 < argc) freeze_path = argv[++i];
         else if (!strcmp(argv[i], "--check-profile") && i + 1 < argc) check_profile = argv[++i];
+        else if (!strcmp(argv[i], "--rtc") && i + 1 < argc) rtc_arg = argv[++i];
         else if (!strcmp(argv[i], "--check-blob")) check_blob = 1;
         else if (!strcmp(argv[i], "--check-armed")) check_armed = 1;
         else if (!strcmp(argv[i], "--live-run") && i + 1 < argc) {
@@ -523,6 +673,11 @@ int main(int argc, char **argv)
             frames = (unsigned)n;
         } else goto usage;
     }
+    if (!rtc_arg) rtc_arg = getenv("NG_RTC");
+    if (rtc_arg && !parse_rtc(rtc_arg, &rtc_epoch)) {
+        fprintf(stderr, "neogeo_host: invalid --rtc value %s\n", rtc_arg);
+        return 2;
+    }
     if (input_trace && !interactive) goto usage;
 #ifndef NEOGEO_HOST_SDL
     if (interactive) {
@@ -540,7 +695,7 @@ int main(int argc, char **argv)
     if (check_frames) {
         const NgBiosVariant *v = ng_bios_variant(hle_variant);
         if (!v) { fprintf(stderr, "neogeo_host: unknown BIOS variant %s\n", hle_variant); ng_roms_free(&rom); return 2; }
-        int ok = bios_check(&rom, v, check_frames, check_profile, check_blob, check_armed);
+        int ok = bios_check(&rom, v, check_frames, check_profile, check_blob, check_armed, rtc_epoch);
         ng_roms_free(&rom);
         return ok ? 0 : 1;
     }
@@ -551,6 +706,7 @@ int main(int argc, char **argv)
                 (unsigned)crc32(0, rom.p.bytes, rom.p.size), rom.p.size);
         NgMachine *lm = ng_create(&rom);
         if (!lm) { ng_roms_free(&rom); return 1; }
+        ng_set_rtc_epoch(lm, rtc_epoch);
         LiveWatch watch = {0};
         ng_observe(lm, live_observe, &watch);
         unsigned f = 0;
@@ -645,6 +801,7 @@ int main(int argc, char **argv)
         ng_roms_free(&rom);
         return 2;
     }
+    ng_set_rtc_epoch(m, rtc_epoch);
     unsigned f = 0;
     ng_scanout(m, interactive || picture);
     int ok;
@@ -670,6 +827,6 @@ usage:
     fprintf(stderr, "usage: neogeo_host cart.zip neogeo.zip [--bios-entry NAME] [--boot-profile FILE]\n"
                     "  [--bios-key NAME] [--bios-hle[=VARIANT]] [--bios-freeze FILE] [--bios-check FRAMES]\n"
                     "  [--check-profile FILE] [--check-blob] [--check-armed] [--live-run FRAMES]\n"
-                    "  [--play [--input-trace]] [--frames N] [--ppm FILE]\n");
+                    "  [--rtc ISO|SECONDS|system] [--play [--input-trace]] [--frames N] [--ppm FILE]\n");
     return 2;
 }

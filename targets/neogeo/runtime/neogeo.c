@@ -264,6 +264,10 @@ static void sound_latch(NgMachine *m, uint8_t value)
 
 static unsigned bcd(unsigned value) { return value / 10 * 16 + value % 10; }
 
+/* rtc_epoch is stored internally as "seconds since 2000-01-01" (the uPD4990A
+ * model counts days from there); the public setter takes real Unix seconds. */
+#define NG_RTC_UNIX_2000 946684800u   /* 2000-01-01T00:00:00 UTC */
+
 static uint64_t rtc_date(const NgState *s)
 {
     uint64_t seconds = s->rtc_epoch + s->cycle / 12000000;
@@ -665,7 +669,7 @@ static int ng_init(NgMachine *m, const NgRoms *rom)
     m->sound.out = sound_out;
     m->state.input.dips = 0xff;   /* MAME default DIP word: every switch Off reads 0xff and the euro
                                      BIOS checksums its boot table from this byte */
-    m->state.rtc_epoch = 315619200; /* 2010-01-01 */
+    m->state.rtc_epoch = 1262304000u - NG_RTC_UNIX_2000;   /* 2010-01-01 UTC */
     ng_reset(m);
     return 1;
 }
@@ -709,6 +713,12 @@ void ng_bios_hle_regs(const NgMachine *m, uint32_t d[8], uint32_t a[8])
 {
     memcpy(d, m->main.d, sizeof m->main.d);
     memcpy(a, m->main.a, sizeof m->main.a);
+}
+void ng_bios_hle_set_regs(NgMachine *m, const uint32_t d[8], const uint32_t a[8])
+{
+    memcpy(m->main.d, d, sizeof m->main.d);
+    memcpy(m->main.a, a, sizeof m->main.a);
+    for (unsigned i = 0; i < 8; ++i) m->main.a[i] &= 0xffffff;
 }
 
 void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value)
@@ -815,6 +825,15 @@ void ng_bios_hle_set_a7(NgMachine *m, uint32_t a7)
 void ng_bios_hle_set_a5(NgMachine *m, uint32_t a5)
 {
     m->main.a[5] = a5 & 0xffffff;
+}
+
+/* RTC epoch as real Unix seconds (the uPD4990A model stores days since 2000).
+ * The machine boots on 2010-01-01 UTC (the MAME arcade reference clock); a TAS
+ * replay or a live session stamps the movie / host clock after the boot state
+ * is loaded. */
+void ng_set_rtc_epoch(NgMachine *m, uint32_t seconds)
+{
+    m->state.rtc_epoch = seconds >= NG_RTC_UNIX_2000 ? seconds - NG_RTC_UNIX_2000 : 0;
 }
 
 void ng_set_pc(NgMachine *m, uint32_t pc)

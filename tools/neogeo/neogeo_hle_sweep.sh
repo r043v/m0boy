@@ -81,9 +81,14 @@ run_one() {
     elif printf '%s\n' "$out" | grep -q "diverged at frame"; then
         verdict=diverged; frame=$(printf '%s\n' "$out" | sed -n 's/.*diverged at frame \([0-9]*\).*/\1/p')
         skipped=-
+    elif printf '%s\n' "$out" | grep -q "cycle drift .*persists"; then
+        # a service path that never realigns: a real divergence, not a boot
+        # failure (the machine booted; it just runs at a different point)
+        verdict=diverged; frame=drift; skipped=-
+        reason="cycle drift persists (service path never realigns)"
     else
         verdict=fail; frame=-
-        reason=$(printf '%s\n' "$out" | grep -E "no HLE boot|never reached|halted|no frozen|P ROM without|has no program|encrypted|signature|no such file" | head -1)
+        reason=$(printf '%s\n' "$out" | grep -E "no HLE boot|never reached|halted|no frozen|P ROM without|has no program|encrypted|signature|no such file|cycle drift" | head -1)
         skipped=-
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$verdict" "$frame" "${skipped:--}" "${reason:--}"
