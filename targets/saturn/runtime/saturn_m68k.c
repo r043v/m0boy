@@ -135,8 +135,6 @@ void saturn_snd_command(Saturn *s, int on)
     s->state.snd.on = 1; s->state.snd.budget = 0;
 }
 
-// Advances the sound CPU by `cycles` bus-clock cycles (the SH-2 side counts about one per instruction at 28.6 MHz; the 68000 runs at
-// 11.2896 MHz: 394 per 1000).  Returns 1 when MCIPD & MCIEB is non-empty (the SCU sound request).
 // Direct send levels are spaced 6 dB apart. Pan attenuates only the far channel.
 static int pan_gain(unsigned pan)
 {
@@ -177,12 +175,20 @@ static void mix_pcm(Saturn *s)
     s->audio(s->user, clip_pcm(left * (int)volume / 15), clip_pcm(right * (int)volume / 15));
 }
 
+// The 68K runs at 11.2896 MHz in both NTSC modes. Convert master cycles
+// (26.84659 MHz or 28.63636 MHz) to thousandths of a sound CPU cycle.
+static unsigned sound_clock_ratio(const Saturn *s)
+{
+    return s->state.smpc_dot352 ? 394u : 420u;
+}
+
 unsigned saturn_snd_deadline(const Saturn *s)
 {
     if (!s->state.snd.on) return UINT32_MAX;
     if (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) return 1;   // the interrupt line is asserted: raised again after every instruction
     const uint32_t budget = s->state.snd.budget;
-    return budget >= 64000u ? 1u : (64000u - budget + 393u) / 394u;
+    const unsigned ratio = sound_clock_ratio(s);
+    return budget >= 64000u ? 1u : (64000u - budget + ratio - 1) / ratio;
 }
 
 int saturn_snd_tick(Saturn *s, unsigned cycles)
@@ -190,7 +196,7 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     { static long at = -2; static int done; if (at == -2) at = getenv("DEEPEEL_SAT_SNDDUMP") ? atol(getenv("DEEPEEL_SAT_SNDDUMP")) : -1;
       if (at >= 0 && !done && (long)s->state.frame >= at) { done = 1; FILE *f = fopen(getenv("DEEPEEL_SAT_SNDDUMP_FILE") ? getenv("DEEPEEL_SAT_SNDDUMP_FILE") : "snd.bin", "wb"); if (f) { fwrite(s->state.sound, 1, sizeof s->state.sound, f); fclose(f); } } }
     if (!s->state.snd.on) return 0;
-    s->state.snd.budget += cycles * 394u;
+    s->state.snd.budget += cycles * sound_clock_ratio(s);
     if (s->state.snd.budget < 64000u) return (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) != 0;
     const uint32_t run = s->state.snd.budget / 1000u;
     s->state.snd.budget -= run * 1000u;

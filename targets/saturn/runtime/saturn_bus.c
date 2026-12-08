@@ -10,7 +10,7 @@ uint32_t saturn_physical(uint32_t addr)
     return addr < 0x40000000u ? addr & 0x1fffffffu : addr;
 }
 
-static size_t bus_offset(uint32_t addr)
+static size_t bus_offset(const Saturn *s, uint32_t addr)
 {
     const uint32_t a = saturn_physical(addr);
 #define REGION(base, member) \
@@ -20,6 +20,7 @@ static size_t bus_offset(uint32_t addr)
         return offsetof(SaturnState, wram) + (a - SATURN_WRAM_L);
     if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE)
         return offsetof(SaturnState, wram) + SATURN_WRAM_SIZE + (a - SATURN_WRAM_H);
+    if (s->cart_ram_enabled) { REGION(SATURN_CART_RAM_BASE, cart_ram); }
     REGION(0x00000000u, bios);
     REGION(SATURN_BIOS_VECTOR_DEFAULTS, bios_default_vectors);
     REGION(SATURN_SMPC, smpc);
@@ -74,7 +75,13 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     const uint8_t *disc = s->disc; const size_t disc_size = s->disc_size;
     const unsigned disc_sector = s->disc_sector, disc_header = s->disc_header;
     const SaturnToc *disc_toc = s->disc_toc;
-    memset(s, 0, sizeof *s);
+    const uint8_t cart_ram_enabled = s->cart_ram_enabled;
+    if (cart_ram_enabled) memset(s, 0, sizeof *s);
+    else {
+        memset(&s->state, 0, offsetof(SaturnState, cart_ram));
+        memset(&s->observe, 0, sizeof *s - offsetof(Saturn, observe));
+    }
+    s->cart_ram_enabled = cart_ram_enabled;
     s->bios = bios; s->bios_size = bios_size;
     s->disc_toc = disc_toc;
     s->disc = disc; s->disc_size = disc_size; s->disc_sector = disc_sector; s->disc_header = disc_header;
@@ -117,7 +124,8 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         const uint32_t a = saturn_physical(addr);
         if (a - 0x05c80020u < 2u * 0x40000u) return s->state.framebuffer[s->state.vdp1_draw_fb ^ (a - 0x05c80020u >= 0x40000u)][(a - 0x05c80020u) & 0x3ffffu];
     }
-    const size_t offset = bus_offset(addr);
+    const size_t offset = bus_offset(s, addr);
+    if (s->cart_ram_enabled && saturn_physical(addr) == 0x04ffffffu) return 0x5c;
     // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
     // a game that reads 0 there believes a NetLink modem is plugged in and waits for it.
     if (!offset) { const uint32_t a = saturn_physical(addr); return a - 0x02000000u < 0x03000000u || a - 0x05800000u < 0x00100000u ? 0xff : 0; }
@@ -156,7 +164,7 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
             return;
         }
     }
-    const size_t offset = bus_offset(addr);
+    const size_t offset = bus_offset(s, addr);
     if (!offset) return;
     store_bus_byte(s, offset, value);
     // Both physical banks receive writes in 1024-color RGB555 mode.

@@ -466,7 +466,10 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         s->state.smpc_done = 0;
         s->state.smpc[SMPC_SF] = 0;
         if (s->state.smpc[SMPC_OREG31] == SMPC_INTBACK) raise_irq(s, 7);
-        if (saturn_smpc_clock_change(s->state.smpc[SMPC_OREG31])) s->state.master_nmi_pending = 1;
+        if (saturn_smpc_clock_change(s->state.smpc[SMPC_OREG31])) {
+            s->state.smpc_dot352 = s->state.smpc[SMPC_OREG31] == SATURN_SMPC_CKCHG352;
+            s->state.master_nmi_pending = 1;
+        }
     }
     // The sound CPU: with the 68000 running (SNDON) it executes the driver; without it, the driver's command byte at sound RAM
     // +$700 is acknowledged here (HLE of the BIOS driver).
@@ -637,7 +640,7 @@ static void smpc_status(Saturn *s, int peripherals_follow)
     for (unsigned i = 0; i < sizeof s->state.smpc_rtc; i++) o[2 * n++] = s->state.smpc_rtc[i];
     o[2 * n++] = 0xff;                                  // no cartridge
     o[2 * n++] = 0x04;                                  // area code: North America
-    o[2 * n++] = 0x34; o[2 * n++] = 0x00;               // system status: DOTSEL clear, SYSRES/NMI clear
+    o[2 * n++] = 0x34 | (s->state.smpc_dot352 ? 0x40 : 0); o[2 * n++] = 0x00; // system status: DOTSEL, SYSRES/NMI
     for (unsigned i = 0; i < 4; i++) o[2 * n++] = s->state.smem[i];
     o[2 * n++] = 0x00;                                  // SMPC status
     s->state.intback_next = (uint8_t)peripherals_follow;

@@ -133,6 +133,12 @@ static int bus_misaligned(Saturn *s, uint32_t *addr, unsigned width)
     return 0;
 }
 
+enum {
+    FRC_HIGH = 0xfffffe12u,
+    FRC_LOW = 0xfffffe13u,
+    FRT_TEMP = 0x3c, // private scratch in the on-chip state, outside the FRT register range
+};
+
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
 {
     uint32_t value = 0;
@@ -150,7 +156,12 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
         uint32_t disc = UINT32_MAX;
-        const uint8_t byte = port ? saturn_cd_data_byte(s, &disc) : saturn_peek(s, addr + i);
+        const uint32_t target = addr + i;
+        uint8_t byte = port ? saturn_cd_data_byte(s, &disc) : saturn_peek(s, target);
+        if (target == FRC_HIGH)
+            s->state.onchip[FRT_TEMP] = s->state.onchip[0x13];
+        else if (target == FRC_LOW)
+            byte = s->state.onchip[FRT_TEMP];
         observed(s, SATURN_READ, disc == UINT32_MAX ? addr + i : SATURN_DISC_WINDOW + disc, byte);
         value = (value << 8) | byte;
     }
@@ -246,9 +257,21 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         const uint8_t byte = value >> ((width - i - 1) * 8);
         observed(s, SATURN_WRITE, addr + i, byte);
         const uint32_t target = physical + i;
-        if (target - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE &&
-            target - SATURN_BIOS_VECTOR_DEFAULTS >= SATURN_BIOS_VECTOR_BYTES)
+        if (target == FRC_HIGH) {
+            s->state.onchip[FRT_TEMP] = byte;
+        } else if (target == FRC_LOW) {
+            saturn_poke(s, FRC_HIGH, s->state.onchip[FRT_TEMP]);
+            saturn_poke(s, FRC_LOW, byte);
+        } else if (target - 0x05b0042eu < 2) {   // MCIRE: clear the corresponding MCIPD bits
+            const uint32_t pending = target - 2;
+            saturn_poke(s, pending, saturn_peek(s, pending) & (uint8_t)~byte);
+        } else if (target - 0x05b00418u < 6) {   // SCSP timers A, B and C
+            saturn_poke(s, target, byte);
+            s->state.snd.timer_div[(target - 0x05b00418u) / 2] = 0;
+        } else if (target - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE &&
+                   target - SATURN_BIOS_VECTOR_DEFAULTS >= SATURN_BIOS_VECTOR_BYTES) {
             saturn_poke(s, addr + i, byte);  // the BIOS window is ROM
+        }
     }
     if (width == 2 && physical == 0xfffffe80u) {   // WTCSR/WTCNT keyed word write: the raw poke above stored the key
         s->state.onchip[0x80] = wdt_csr; s->state.onchip[0x81] = wdt_cnt;
@@ -578,7 +601,8 @@ static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
         hi = ram[0];
         lo = ram[1];
     } else {
-        if (p - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE && !(s->bios && p < s->bios_size)) {
+        if (p - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE && !(s->bios && p < s->bios_size) &&
+            !(s->cart_ram_enabled && p - SATURN_CART_RAM_BASE < SATURN_CART_RAM_SIZE)) {
             c->fault_opcode = 0;
             c->stop = SATURN_BAD_FETCH;
             return 0;

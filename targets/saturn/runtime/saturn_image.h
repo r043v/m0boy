@@ -22,6 +22,7 @@ typedef struct {
     size_t disc_size;
     char *data_path;         // first track path if opened through a CUE
     SaturnToc toc;
+    uint8_t cart_ram_enabled;
 } SaturnImage;
 
 // Flat binaries use explicit load and entry addresses. ISO images use their boot header.

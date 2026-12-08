@@ -1,12 +1,15 @@
 #ifndef M0_SATURN_H
 #define M0_SATURN_H
 
+#include <stdalign.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #define SATURN_WRAM_L 0x00200000u
 #define SATURN_WRAM_H 0x06000000u
 #define SATURN_WRAM_SIZE 0x100000u
+#define SATURN_CART_RAM_BASE 0x02400000u
+#define SATURN_CART_RAM_SIZE 0x400000u
 #define SATURN_VDP1 0x05c00000u
 #define SATURN_VDP2 0x05e00000u
 #define SATURN_SMPC 0x00100000u
@@ -131,6 +134,7 @@ typedef struct {
     uint8_t master_nmi_pending;   /* SMPC completion raises an edge on the master NMI pin */
     uint8_t smpc_reset_disabled; /* RESENAB / RESDISA, reported by INTBACK OREG0 bit 6 */
     uint8_t intback_next;     /* an INTBACK reported its status and the peripheral data follows on CONTINUE (IREG0 bit 7) */
+    uint8_t smpc_dot352;      /* SMPC clock mode: 0 = 320 dots, 1 = 352 dots */
     uint16_t pad[2];   /* host controller state, port 1 and 2: bit0 Up 1 Down 2 Left 3 Right 4 A 5 B 6 C 7 Start 8 X 9 Y 10 Z 11 L 12 R (1 = pressed) */
                        /* pad[1] bit 15 indicates a connected controller. */
     uint8_t backup[0x10000], onchip[0x200];
@@ -150,6 +154,7 @@ typedef struct {
     uint32_t dmalog_total;       /* SCU DMA transfers started since the start (deepeel DSY "dmalog") */
     uint32_t dmalog[256][4];     /* ring, words LE: source u32, destination u32, byte count u32, address-increment register u32 */
     uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
+    alignas(uint64_t) uint8_t cart_ram[SATURN_CART_RAM_SIZE];
 } SaturnState;
 
 typedef struct {
@@ -171,6 +176,7 @@ typedef struct {
     size_t disc_size;
     const SaturnToc *disc_toc;
     unsigned disc_sector, disc_header;
+    uint8_t cart_ram_enabled;
     void (*audio)(void *user, int16_t left, int16_t right); // optional stereo PCM sink at the SCSP sample clock
     void (*observe_opcode)(void *user, uint16_t opcode);
     int interp_only;

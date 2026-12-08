@@ -269,6 +269,7 @@ int saturn_boot(Saturn *s, const SaturnImage *image)
     s->disc_toc = image->toc.count ? &image->toc : NULL;
     s->disc = image->disc; s->disc_size = image->disc_size;
     s->disc_sector = image->sector_size; s->disc_header = image->sector_header;
+    s->cart_ram_enabled = image->cart_ram_enabled;
     saturn_reset(s, image->entry, image->stack);
     if (s->bios && s->bios_size >= 8) return 1;   // a real BIOS boots from its own reset vector and loads the disc itself
     if (image->sector_size) {
