@@ -164,7 +164,8 @@ static int image_open_data(SaturnImage *image, const char *path, uint32_t load,
     return ok;
 }
 
-// A separate 2352-byte BIN per track. Only track 1 supplies sector data.
+// A separate 2352-byte BIN per track, or one BIN for the whole disc (tracks placed by their INDEX 01 offsets; PREGAP sectors are
+// absent from the file and shift the following tracks, POSTGAP is ignored). Only track 1 supplies sector data.
 static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *error, size_t error_size)
 {
     FILE *cue = fopen(path, "r");
@@ -173,7 +174,8 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
     const size_t dir = slash ? (size_t)(slash + 1 - path) : 0;
     uint32_t fad = 150;
     SaturnToc toc = {0};
-    unsigned pending = 0, index0 = 0;
+    unsigned pending = 0, index0 = 0, files = 0;
+    unsigned long single_sectors = 0;
     if (!cue) goto fail;
     while (fgets(line, sizeof line, cue)) {
         char *word = line + strspn(line, " \t");
@@ -181,7 +183,7 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
         if (!*word || !strncmp(word, "REM ", 4) || !strncmp(word, "CATALOG ", 8)) continue;
         if (!strncmp(word, "FILE \"", 6)) {
             const char *end = strrchr(word + 6, '"');
-            if (pending || !end || end == word + 6 || strcmp(end + 1, " BINARY")) goto fail;
+            if (pending || !end || end == word + 6 || strcmp(end + 1, " BINARY") || (files == 1 && toc.count > 1)) goto fail;
             const size_t length = (size_t)(end - word - 6);
             const size_t prefix = word[6] == '/' ? 0 : dir;
             if (prefix + length >= sizeof bin_path) goto fail;
@@ -190,10 +192,11 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
             bin_path[prefix + length] = 0;
             pending = 1;
             index0 = 0;
+            files++;
         } else if (!strncmp(word, "TRACK ", 6)) {
             unsigned track;
             char mode[32], extra;
-            if (pending != 1 || sscanf(word + 6, "%u %31s %c", &track, mode, &extra) != 2 ||
+            if (!(pending == 1 || (pending == 0 && files == 1 && toc.count)) || sscanf(word + 6, "%u %31s %c", &track, mode, &extra) != 2 ||
                 track != toc.count + 1 || track > 99 ||
                 strcmp(mode, track == 1 ? "MODE1/2352" : "AUDIO")) goto fail;
             pending = 2;
@@ -203,11 +206,13 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
             if (pending != 2 || sscanf(word + 6, "%u %u:%u:%u %c", &num, &minute, &second, &sector, &extra) != 4 ||
                 minute > 999 || second >= 60 || sector >= 75) goto fail;
             const unsigned offset = (minute * 60 + second) * 75 + sector;
-            if (num == 0 && !offset && toc.count && !index0) {
+            const int single = files == 1;
+            if (single && num == 0) continue;
+            if (!single && num == 0 && !offset && toc.count && !index0) {
                 index0 = 1;
                 continue;
             }
-            if (num != 1 || (offset && !index0)) goto fail;
+            if (num != 1 || (!single && offset && !index0)) goto fail;
             FILE *bin = fopen(bin_path, "rb");
             if (!bin) goto fail;
             const long size = fseek(bin, 0, SEEK_END) == 0 ? ftell(bin) : -1;
@@ -217,8 +222,16 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
             if (!toc.count) memcpy(data_path, bin_path, strlen(bin_path) + 1);
             toc.track[toc.count] = (toc.count ? 0x01000000u : 0x41000000u) | (fad + offset);
             toc.count++;
-            fad += (uint32_t)(size / 2352);
+            if (single) single_sectors = (unsigned long)size / 2352;
+            else fad += (uint32_t)(size / 2352);
             pending = 0;
+        } else if (!strncmp(word, "PREGAP ", 7) || !strncmp(word, "POSTGAP ", 8)) {
+            unsigned minute, second, sector;
+            char extra;
+            const int pre = word[0] == 'P' && word[1] == 'R';
+            if (sscanf(word + (pre ? 7 : 8), "%u:%u:%u %c", &minute, &second, &sector, &extra) != 3 ||
+                minute > 99 || second >= 60 || sector >= 75 || (pre ? pending != 2 : pending != 0 || !toc.count)) goto fail;
+            if (pre) fad += (minute * 60 + second) * 75 + sector;
         } else {
             goto fail;
         }
@@ -233,7 +246,7 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
         goto fail;
     }
     strcpy(image->data_path, data_path);
-    toc.lead_out = fad;
+    toc.lead_out = single_sectors ? fad + (uint32_t)single_sectors : fad;
     image->toc = toc;
     return 1;
 
