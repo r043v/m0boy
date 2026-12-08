@@ -283,12 +283,14 @@ static inline unsigned md_star_adjust0(uint16_t op, unsigned c) {
     return c;
 }
 static inline void md_mulu(MdFull *m, unsigned reg, uint16_t src) {
-    md_spend(m, md_m68k_mulu_cycles(src));
+    /* MAME's 68000 table charges a flat 54 clocks (38 + 16) for MULU/MULS;
+     * the MC68000 charges 38 + 2n.  Recorder compatibility only. */
+    md_spend(m, m->mul_fixed ? 16u : md_m68k_mulu_cycles(src));
     m->d[reg] = (uint32_t)(uint16_t)m->d[reg] * src;
     md_logic(m, m->d[reg], 4);
 }
 static inline void md_muls(MdFull *m, unsigned reg, uint16_t src) {
-    md_spend(m, md_m68k_muls_cycles(src));
+    md_spend(m, m->mul_fixed ? 16u : md_m68k_muls_cycles(src));
     m->d[reg] = (uint32_t)((int32_t)(int16_t)m->d[reg] * (int16_t)src);
     md_logic(m, m->d[reg], 4);
 }

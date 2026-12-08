@@ -15,6 +15,9 @@ typedef struct {
 typedef struct MdFull {
     uint32_t d[8], a[8], pc, usp;
     uint16_t sr, last_opcode;
+    /* Recorder compatibility: MAME's fixed 54-clock MULU/MULS instead of the
+     * MC68000's 38+2n (set by the Neo Geo runtime from NG_MAME_ALU_TIMING). */
+    uint8_t mul_fixed;
     uint8_t ram[65536], vram[65536], vsram[80];
     uint16_t cram[64], vdp_reg[24];
     /* CRAM as colours, built once per write (no per-pixel or per-line

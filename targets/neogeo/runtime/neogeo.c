@@ -669,6 +669,11 @@ static int ng_init(NgMachine *m, const NgRoms *rom)
     m->state.input.dips = 0xff;   /* MAME default DIP word: every switch Off reads 0xff and the euro
                                      BIOS checksums its boot table from this byte */
     m->state.rtc_epoch = 1262304000u - NG_RTC_UNIX_2000;   /* 2010-01-01 UTC */
+    /* Recorder compatibility: MAME's 68000 table charges a flat 54 clocks for
+     * MULU/MULS where the MC68000 takes 38+2n.  Exploration keeps the hardware
+     * timing; TAS replay opts in through the Neo Geo compat profile. */
+    const char *mame_alu = getenv("NG_MAME_ALU_TIMING");
+    m->main.mul_fixed = mame_alu && strcmp(mame_alu, "0");
     ng_reset(m);
     return 1;
 }
@@ -931,9 +936,10 @@ static int tick(NgMachine *m)
         if (m->bios_hle) ng_bios_hle_frame(m);
         emit(m, NG_FRAME, NG_VIDEO, NG_NONE, 0, 0, 0, (uint32_t)s->frame);
     }
-    /* Auto animation ticks at the start of the visible scan (MAME schedules its
-     * timer at VSSTART, which lands just before the picture is drawn), so the
-     * picture captured at the next VBlank uses the freshly advanced counter. */
+    /* Auto animation ticks once per frame.  MAME schedules the timer at
+     * VSSTART (line 256, inside VBlank): the counter is already advanced when
+     * the next visible scan starts, so ticking at the first visible line (16)
+     * gives the same value on every drawn line and at the frame capture. */
     if (phase == FIRST_VISIBLE * NG_LINE_CYCLES) {
         if (!s->anim_timer) {
             s->anim_timer = (uint8_t)(s->vmode >> 8);

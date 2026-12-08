@@ -1720,3 +1720,15 @@ compteur BIOS `$106F28` (phase des clignotements), en avance d'un cran sur MAME
 — incrémenté aux mêmes trames mais une fois de trop à la transition d'écran du
 démarrage. Variables de jeu et entrées identiques : ce n'est pas un défaut du
 rendu.
+
+### Fidélité matérielle : multiplicateur du 68000 (2026-12-09)
+
+Le runtime Neo Geo utilisait `MD_FIXED_MULTIPLY_TIMING` (54 cycles fixes pour
+MULU/MULS, le tableau 68000 de MAME) pour toutes ses exécutions. Le MC68000
+consomme `38+2n` cycles (manuel Motorola, section 8 ; `n` = bits à 1 de la
+source pour MULU, transitions 01/10 de la source<<1 pour MULS), soit 38 à 70.
+Le champ `MdFull.mul_fixed` garde les 54 clocks pour rejouer un film enregistré
+sur un cœur dérivé de MAME, et `NG_MAME_ALU_TIMING=1` l'active ; sans lui, le
+multiplicateur suit le matériel. Les opérations de bit sur registre de données
+(6/8/10/8, +4 en immédiat) et les temps d'adressage effective concordent déjà
+avec le manuel ; DIVU/DIVS gardent le modèle microcode variable.

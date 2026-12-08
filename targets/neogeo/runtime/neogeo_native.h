@@ -4,7 +4,6 @@
 /* Generated 68000 entries use the same external bus and timing profile. */
 #define MD_EXT_BUS
 #define MD_FIXED_REGISTER_BIT_TIMING
-#define MD_FIXED_MULTIPLY_TIMING
 #define MD_TRACE
 #define MD_THREAD_LOCAL _Thread_local
 #define md_trace ng_md_trace
