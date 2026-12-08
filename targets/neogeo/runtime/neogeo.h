@@ -53,6 +53,7 @@ typedef struct {
     uint8_t m_bank[4], ym_addr[2], ym_regs[2][256], ym_status;
     uint8_t board_io[128], rtc_pins, rtc_command, rtc_serial, rtc_tp, rtc_data;
     NgInputs input;
+    NgInputs input_vblank;   /* switches as latched at the VBlank that drives the BIOS poll */
     NgAudioState audio;
     NgVideoWrite video_writes[2];
     uint8_t video_write_count;

@@ -55,11 +55,93 @@ struct NgBiosHle {
     uint32_t sysio_a7;        /* a7 at that direct SYSTEM_IO entry */
     int pending_credit_call;  /* $C1174E jsr $128.w handed to the CPU */
     int tail_12be6;           /* SYSTEM_IO tail called $C12BE6 (credit counter) */
+    /* Movie/menu handshake: the real BIOS sits at the game-title "PUSH P1 OR
+     * P2 START" screen and only launches the cartridge when a start button
+     * arrives (Metal Slug: frame 578, two coins inserted at 564/567).  The
+     * default HLE delivery skips that menu and launches at boot; a TAS replay
+     * must keep the machine parked on the title until the movie's start, or
+     * the game begins hundreds of frames early and consumes the menu inputs
+     * as empty in-game attract.  Parked = a synthetic `bra.s *` at
+     * $C1FF00; the input tick credits coins and launches like the menu. */
+    int menu_wait, menu_active, menu_started, menu_countdown, menu_launched;
+    uint64_t menu_last_frame;
 };
 
 static struct NgBiosHle *hle_of(const NgMachine *m)
 {
     return (struct NgBiosHle *)ng_bios_hle_state((NgMachine *)m);
+}
+
+#define NG_HLE_MENU_PC 0xc1ff00u  /* synthetic BIOS offset $1FF00, addressed as the CPU sees it */
+static unsigned bcd_add(unsigned a, unsigned b);   /* defined with the credit services below */
+
+/* Publish the launch state the real menu leaves at frame 580 and run the
+ * BIOS hand-off ($C11286): $10FD80=$82 (game bit + two credits), $10FD81=3,
+ * $10FDAE=3, $10FDAF=2, the credit record at $10FDB0..$10FDB7 and the
+ * cleared coin counters.  The synthetic $C11286 then jumps to the cartridge
+ * entry at $122. */
+static void hle_menu_launch(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    struct NgBiosHle *h = hle_of(m);
+    uint8_t *k = s->sram;
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    uint32_t d0 = (k[0x34] | k[0x35]) ? 3u : 2u;
+    d[0] = d0;
+    d[1] = 2;
+    ng_bios_hle_set_regs(m, d, a);
+    ng_bios_hle_set_a5(m, 0x10f300);   /* the hand-off code addresses BIOS RAM through a5 */
+    h->menu_active = 0;
+    s->wram[0xFD81] = 3;
+    s->wram[0xFDAE] = (uint8_t)d0;
+    s->wram[0xFDAF] = 2;
+    s->wram[0xFDB0] = 1; s->wram[0xFDB1] = 1;
+    s->wram[0xFDB2] = 0; s->wram[0xFDB3] = 0;
+    s->wram[0xFDB4] = 3;
+    s->wram[0xFDB5] = 0;
+    s->wram[0xFDB6] = 1; s->wram[0xFDB7] = 1;
+    s->wram[0xFDDA] = 0; s->wram[0xFDDB] = 0;
+    s->wram[0xFD94] = 0; s->wram[0xFD9A] = 0;
+    k[0x34] = k[0x35] = 0;
+    k[0x24] = k[0x25] = 0;
+    h->menu_launched = 1;
+    ng_set_pc(m, 0xc11286);
+}
+
+/* One movie/menu frame: the BIOS's own per-VBlank coin and start handling.
+ * The coin counter is BCD at $D00024/$D00025 against the pulses-per-coin
+ * byte at $D0003A/$D0003C; the credits-per-coin byte follows it.  The real
+ * menu launches on the start press (Metal Slug: start at 578, game at 580). */
+static void hle_menu_tick(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    struct NgBiosHle *h = hle_of(m);
+    if (s->frame == h->menu_last_frame) return;
+    h->menu_last_frame = s->frame;
+    uint8_t *k = s->sram;
+    unsigned coins = s->input.coins;
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        if (!(coins & (1u << slot))) continue;
+        unsigned count = k[0x24 + slot];
+        unsigned threshold = k[0x3A + 2 * slot];
+        if (!threshold) continue;
+        count++;
+        if (count >= threshold) {
+            count -= threshold;
+            unsigned paid = bcd_add(1, k[0x34 + slot]);
+            k[0x34 + slot] = (uint8_t)(paid & 0x100 ? 0x99 : paid);
+        }
+        k[0x24 + slot] = (uint8_t)count;
+    }
+    if (s->input.starts) {
+        if (!h->menu_started) { h->menu_started = 1; h->menu_countdown = 2; }
+    }
+    if (h->menu_started && h->menu_countdown && --h->menu_countdown == 0) {
+        hle_menu_launch(m);
+    } else {
+        s->watchdog_at = s->cycle + NG_WATCHDOG_CYCLES;   /* the parked BIOS still refreshes the watchdog */
+    }
 }
 
 /* Call-table and vector entry points every SNK BIOS exposes. */
@@ -509,6 +591,8 @@ static void synth_rom(NgRom *rom)
     memcpy(bytes + 0x129c6, credit_129c6, sizeof credit_129c6);
     memcpy(bytes + 0x121c6, credit_121c6, sizeof credit_121c6);
     memcpy(bytes + 0x12be6, credit_12be6, sizeof credit_12be6);
+    /* parked title-screen loop (movie sync): bra.s * */
+    bytes[0x1ff00] = 0x60; bytes[0x1ff01] = 0xfe;
 }
 
 static int arm(NgMachine *m, const NgBiosVariant *v, int replace_rom)
@@ -858,7 +942,7 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     unsigned cycles = *cp, instructions = *ip;
     uint8_t *w = s->wram, *k = s->sram;
     unsigned request = w[0xFD81];
-    if (hle_trace()) fprintf(stderr, "NGHLEC input enter bcd=%02x thr38=%02x thr39=%02x fd82=%02x\n", k[0x1C], k[0x38], k[0x39], w[0xFD82]);
+    if (hle_trace()) fprintf(stderr, "NGHLEC f=%llu input enter bcd=%02x thr38=%02x thr39=%02x fd82=%02x\n", (unsigned long long)s->frame, k[0x1C], k[0x38], k[0x39], w[0xFD82]);
     O(0x4A2D);                          /* tst.b $10FD82 */
     if (!w[0xFD82]) {
         BR(8); O(0x4E75);
@@ -940,6 +1024,7 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
      * samples it at the start of `move.b $320001,d0`.  The whole service is
      * charged at once, so shift the clock to this instruction's offset. */
     unsigned coin = ~(uint8_t)hle_peek16_at(m, 0x320001, cycles) & 0xff;
+    if (hle_trace()) fprintf(stderr, "NGHLEC f=%llu coin=%02x req=%u p2=%02x credits=%02x\n", (unsigned long long)s->frame, coin, request, p2, k[0x34]);
     O(0x1039);                          /* move.b $320001,d0 */
     O(0x4600);                          /* not.b d0 */
     O(0x142C); unsigned cur2 = k[0x20]; /* move.b $D00020,d2 */
@@ -998,7 +1083,11 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         } else BR(10);
         unsigned counter = k[0x24 + pass];
         O(0x1036);                      /* move.b 0(a6,d4.w),d0 */
-        unsigned threshold = k[0x38 + 2 * pass];
+        /* a3 walks $D0003A: (a3)=pulses per coin, 1(a3)=credits per
+         * coin in BCD.  The sound-latch countdown reuses $D00038/$D00039,
+         * which is why reading those here looked plausible but made every
+         * coin wait for the sound timer and add the latch index as credit. */
+        unsigned threshold = k[0x3A + 2 * pass];
         O(0x9013);                      /* sub.b (a3),d0 */
         if (counter < threshold) { BR(10); O(0x4E75); continue; }
         BR(8); /* bcs.s not taken */
@@ -1007,8 +1096,8 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         O(0x102B);                      /* move.b 1(a3),d0 */
         O(0x122C);                      /* move.b $D0001C,d1 */
         O(0xC101);                      /* abcd d1,d0 */
-        unsigned sum = bcd_add(k[0x39 + 2 * pass], k[0x1C]);
-        if (hle_trace()) fprintf(stderr, "NGHLEC counter pass=%u thr=%02x bcd_in=%02x sum=%03x\n", pass, k[0x39 + 2 * pass], k[0x1C], sum);
+        unsigned sum = bcd_add(k[0x3B + 2 * pass], k[0x1C]);
+        if (hle_trace()) fprintf(stderr, "NGHLEC counter pass=%u thr=%02x bcd_in=%02x sum=%03x\n", pass, k[0x3A + 2 * pass], k[0x1C], sum);
         if (sum & 0x100) { BR(8); O(0x103C); }   /* bcs + move #$99 */
         else { BR(10); }
         k[0x1C] = (uint8_t)(sum & 0x100 ? 0x99 : sum);
@@ -1217,8 +1306,8 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         O(0x102C);                      /* move.b $D00034,d0 (a4=$D08000, -$7FCC(a4)) */
         O(0x123C);                      /* move.b #$EF,d1 */
         unsigned latch = 0xEF;
-        if (hle_trace()) fprintf(stderr, "NGHLEC latch bcd=%02x d1=%02x d2=%02x k24=%02x k2c=%02x\n",
-                                 bcd, d1, d2, k[0x24], k[0x2C]);
+        if (hle_trace()) fprintf(stderr, "NGHLEC f=%llu latch bcd=%02x d1=%02x d2=%02x k24=%02x k2c=%02x\n",
+                                 (unsigned long long)s->frame, bcd, d1, d2, k[0x24], k[0x2C]);
         O(0x082D);                      /* btst #0,$10FE8B */
         if (w[0xFE8B] & 1) {
             BR(8);   /* beq.s not taken */
@@ -1467,13 +1556,18 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
     NgState *s = ng_state(m);
     unsigned cycles = *cp, instructions = *ip;
     uint8_t *w = s->wram, *k = s->sram;
+    /* The BIOS input record is a VBlank sample, not a live-port read: a TAS
+     * movie changes its switches every frame, and the game's IRQ handler can
+     * call SYSTEM_IO a little after the boundary.  Sample the latched VBlank
+     * state so the movie's single-frame presses are never missed. */
+    NgInputs live = s->input;
+    s->input = s->input_vblank;
     O(0x4BF9);                          /* lea $10F300,a5 */
     O(0x52AD);                          /* addq.l #1,2952(a5) */
     uint32_t frames = wram_rd32(s, 0xFE88) + 1;
     wram_wr32(s, 0xFE88, frames);
     O(0x4EBA);                          /* jsr $126B4 */
     bios_input_read(m, &cycles, &instructions);
-    if (hle_trace()) fprintf(stderr, "NGHLEC after INPUT cycles=%u instructions=%u\n", cycles, instructions);
     O(0x4EBA);                          /* jsr $1850E */
     bios_coin_door(m, &cycles, &instructions);
     if (hle_trace()) fprintf(stderr, "NGHLEC after DOOR cycles=%u instructions=%u\n", cycles, instructions);
@@ -1731,6 +1825,7 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
         } else BR(10);
         O(0x4E75);
     }
+    s->input = live;                    /* the game's own later port reads stay live */
     *cp = cycles; *ip = instructions;
 }
 
@@ -2071,6 +2166,21 @@ static int service(NgMachine *m, const Hook *hk)
          * chosen in the menu: with $D00060 clear it reaches $C11260 and
          * launches with d0=2, the cartridge's real entry.  Skip the menu and
          * take that selection path (the HLE delivery contract: no menu). */
+        if (hle_of(m)->menu_wait && !hle_of(m)->menu_launched) {
+            /* A movie replay keeps the real BIOS's title/menu phase: the
+             * cartridge returns here after its initial entry, the BIOS then
+             * waits for the coin and start the movie inserts, and only then
+             * relaunches.  Parking here (not at boot) keeps the game's own
+             * title/attract state exactly where the reference has it. */
+            NgState *st = ng_state(m);
+            st->wram[0xFD80] = 0;
+            st->wram[0xFD81] = 0;
+            hle_of(m)->menu_active = 1;
+            hle_of(m)->menu_last_frame = st->frame;
+            st->watchdog_at = st->cycle + NG_WATCHDOG_CYCLES;
+            ng_set_pc(m, NG_HLE_MENU_PC);
+            return 1;
+        }
         s->wram[0xFD81] = 2;
         ng_set_pc(m, 0xc112d2);
         return 1;
@@ -2095,6 +2205,11 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
     (void)op;
     struct NgBiosHle *h = hle_of(m);
     if (!h || !h->armed) return 0;
+    if (h->menu_active && pc == NG_HLE_MENU_PC) {
+        hle_menu_tick(m);
+        if (h->menu_active) return 0;   /* let the parked bra loop run */
+        return 1;                       /* launched: PC is now $122 */
+    }
     const Hook *hk = hook_at(pc);
     if (!hk || (hk->kind == H_ENTRY && h->keep_rom)) {
         /* a BIOS fetch outside the hook table: report it, serve nothing */
@@ -2297,6 +2412,7 @@ static int boot_from_cart(NgMachine *m)
     ng_set_pc(m, 0x122);
     ng_bios_hle_set_sr(m, 0x2700);
     ng_bios_hle_set_timeline(m, 279, 279ull * NG_FRAME_CYCLES + 188332);
+    if (getenv("NG_MENU_TRACE")) fprintf(stderr, "NGMENU boot wait=%d frame=%llu\n", hle_of(m)->menu_wait, (unsigned long long)s->frame);
     /* uPD4990A serial phase the BIOS leaves behind (constant across carts):
      * the pulse/data origins are board counters, not part of the cartridge
      * contract, and a wrong origin shifts the $320001 RTC bit the game polls */
@@ -2321,6 +2437,13 @@ int ng_bios_hle_boot(NgMachine *m)
     struct NgBiosHle *h = hle_of(m);
     if (!h || !h->armed) return 0;
     return boot_from_cart(m);
+}
+
+void ng_bios_hle_wait_start(NgMachine *m, int on)
+{
+    struct NgBiosHle *h = hle_of(m);
+    if (getenv("NG_MENU_TRACE")) fprintf(stderr, "NGMENU set wait=%d armed=%d\n", on, h ? h->armed : -1);
+    if (h && h->armed) h->menu_wait = on ? 1 : 0;
 }
 
 int ng_bios_hle_offset(const NgMachine *m, uint32_t *boot_frames, uint64_t *cycle)

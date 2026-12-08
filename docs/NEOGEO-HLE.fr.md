@@ -1500,3 +1500,56 @@ mesurait l'absence de faute CPU, pas la progression du jeu. Restent noirs les
 sets dont la banque P protégée manque (`mslugx` avec `250-p2.ep1`, `kof98`) :
 leur test de banque `$2FFFFF` attend l'octet du P2 déchiffré (NEO-PCM2), hors
 du périmètre du boot BIOS. À suivre avec la déchiffrage P.
+
+### Synchronisation TAS : menu, pièces et état de lancement (2026-12-08, cinquième passe)
+
+Le rejeu TAS `mamuuuut-metalslug.bk2` restait sur l'attract écran-titre alors
+que le vrai BIOS joue. La mesure trames par trames (rejeu réel avec
+`DP_NG_ENTRYLOG=1`, PJM/PPM de 280 à 800) a montré que le décalage ne vient pas
+du hand-off mais du **menu**, que le HLE sautait entièrement :
+
+- le vrai BIOS entre au hand-off à la trame 279-280, puis tient l'écran titre
+  « PUSH P1 OR P2 START » jusqu'aux pièces (trames 564 et 567) et au start
+  2 joueurs (578) ; le jeu ne démarre qu'en 580 ;
+- le HLE relançait la cartouche dès le boot, consommait les entrées du menu
+  comme de l'attract vide et restait sur « INSERT COIN ».
+
+Le HLE garde donc désormais le menu : `SYSTEM_RETURN` gare la machine sur une
+boucle `bra.s *` synthétique (`$C1FF00`) tant qu'aucun film ne l'a choisie
+(`ng_bios_hle_wait_start`, activé par `--tas`), compte les pièces au rythme du
+BIOS (`$D00024/$D00025` contre `$D0003A/$D0003C`, crédits `$D0003B/$D0003D`,
+compteurs `$D00034/$D00035`) et ne relance qu'à l'appui start, deux trames
+après, par l'état de lancement réel mesuré en trame 580 :
+
+| octet | valeur | sens |
+|---|---|---|
+| `$10FD80` | `$82` | mode jeu + 2 crédits |
+| `$10FD81` | `$03` | sélection 2 joueurs |
+| `$10FDAE` | `$03` | mode joueurs |
+| `$10FDAF` | `$02` | drapeau de lancement du menu |
+| `$10FDB0..$10FDB7` | `01 01 00 00 03 00 01 01` | record de crédits |
+| `$10FDDA/$10FDDB` | `00/00` | compte à rebours démo consommé |
+
+Deux autres écarts corrigés au passage : les pièces du HLE étaient lues sur
+`$D00038/$D00039` (compteur de son) au lieu de `$D0003A/$D0003B`, et le BIOS
+échantillonne les manettes **au VBlank** ; le HLE mémorise cet échantillon
+(`input_vblank`) pour qu'un appui d'une seule trame d'un film ne soit pas perdu
+quand le service `SYSTEM_IO` est appelé un peu après la frontière de trame.
+
+Mesure après ces correctifs (pur HLE, `--bios-hle=euro --tas`) : `mslug`
+affiche **HOW TO PLAY** en trame 600 comme la référence (137 couleurs), la
+trame 720 est identique à la référence, et l'état
+`$FD80=82 $FD81=03 $FDAE=03 $FDAF=02` est atteint. **Limite restante :** le vrai
+BIOS quitte le HOW TO PLAY vers le jeu en trames 733-736 (écran noir + « 60 »,
+HUD 2 joueurs) ; le HLE reste sur les pages. L'analyse du BIOS réel situe la
+transition dans la séquence du menu de la cartouche elle-même : le chemin de
+crédit `$C11728` calcule `$10FDB4`, appelle le handler `$128` de la cartouche,
+puis, au retour en `$C11752`, pose `$10FD81=3` et `$C11836` ; la cartouche
+poursuit alors en `$1AF8`/`$2002`. Le HLE exécute bien le hand-off et les
+drapeaux mais pas encore cette reprise asynchrone du handler `$128` (le
+`jsr $128.w` est aujourd'hui facturé, pas exécuté dans ce chemin).
+
+Outils de diagnostic ajoutés : `NG_MENU_TRACE` (parking, relance),
+`NG_HLE_NO_WAIT` (désactive l'attente du menu pour comparer l'ancien
+comportement) et `DP_NG_ENTRYLOG` côté deepeel (PC cartouche + drapeaux FD par
+trame). La suite de tests reste verte (225/225, `ctest --test-dir build`).

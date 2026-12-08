@@ -40,6 +40,13 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op);
  * next).  Returns 0 when the variant ships no frozen state. */
 int ng_bios_hle_boot(NgMachine *m);
 
+/* Keep the reconstructed title/menu parked until the movie selects the game:
+ * the machine refreshes the watchdog, credits the coin inputs and launches on
+ * the start press exactly on the movie frame, instead of booting the cartridge
+ * at the BIOS hand-off frame (Metal Slug's TAS inserts its coins and start
+ * while the real BIOS is still on "PUSH P1 OR P2 START"). */
+void ng_bios_hle_wait_start(NgMachine *m, int on);
+
 /* Timing the HLE gained over the real BIOS boot: after ng_bios_hle_boot the
  * machine stands at the game's first instruction, but the reference timeline
  * (BizHawk, the TAS movie) spent boot_frames whole frames (plus `cycle`

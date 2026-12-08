@@ -327,11 +327,6 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
 {
     NgMachine *m = user;
     NgState *s = &m->state;
-    if (m->move_video_write && (a & 0xfe0000) == 0x3c0000 &&
-        (a & 14) <= 4 && s->video_write_count < 2) {
-        s->video_writes[s->video_write_count++] = (NgVideoWrite){a, value, n};
-        return;
-    }
     NgDomain domain = NG_NONE;
     uint32_t off = a;
     unsigned byte = value & 0xff;
@@ -924,6 +919,7 @@ static int tick(NgMachine *m)
     unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
     if (phase == VBLANK_RELOAD && (s->vmode & 0x40)) raster_reload(m);
     if (phase == VBLANK_IRQ) {
+        s->input_vblank = s->input;   /* the BIOS contract samples the pads at VBlank */
         s->irq |= 4;
         emit(m, NG_IRQ_RAISE, NG_VIDEO, NG_LSPC, 0x64, 0, 0, 1);
     }
