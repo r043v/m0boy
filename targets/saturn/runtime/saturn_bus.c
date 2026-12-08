@@ -139,6 +139,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
 static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
 {
     uint8_t *byte = (uint8_t *)&s->state + offset;
+    if (*byte == value) return;   // the two hash terms cancel
     s->state.memory_hash ^= byte_hash(offset, *byte) ^ byte_hash(offset, value);
     *byte = value;
 }
