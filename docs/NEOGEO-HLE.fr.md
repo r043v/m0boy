@@ -1553,3 +1553,33 @@ Outils de diagnostic ajoutés : `NG_MENU_TRACE` (parking, relance),
 `NG_HLE_NO_WAIT` (désactive l'attente du menu pour comparer l'ancien
 comportement) et `DP_NG_ENTRYLOG` côté deepeel (PC cartouche + drapeaux FD par
 trame). La suite de tests reste verte (225/225, `ctest --test-dir build`).
+
+### Reprise asynchrone du handler de crédit `$128` (2026-12-08, sixième passe)
+
+Suite de l'écart menu→jeu : le chemin de crédit du BIOS réel (`$C11728` →
+`$C1174E jsr $128.w` → retour `$C11752`) est maintenant câblé dans le HLE.
+
+- `SYSTEM_IO` peut désormais rendre la main au CPU sur `jsr $128.w` depuis le
+  chemin direct du jeu (`credit_pending`), avec un garde (`credit_guarded`)
+  pour que les `SYSTEM_IO` imbriqués du handler ne ré-entrent pas dans la
+  reprise ;
+- au retour, `ng_bios_hle_step` intercepte `$C11752` : il applique le code ROM
+  `$C11756..$C11778` (`$10FD81=3`, `$FEE1=1`, `$FDDA=$00`, `$FEE0=$00`) puis
+  restaure la pile du `SYSTEM_IO` appelant (`credit_a7`) et rend la main à la
+  cartouche — le PC ne part plus sur `$000004` ;
+- correction du test de crédit `$C116D8` : le vrai code fait `add.b d1,d1`
+  deux fois puis `addx.b d0,d0`, donc il collecte les bits **6,4,2,0** de
+  `$10FDAD` ; la transcription lisait à tort les bits 5,3,1,7. C'est ce test
+  qui décide du saut `$C1173A` (crédit) au lieu du compte à rebours démo.
+
+Limite mesurée : la référence écrit `$10FD81=3` depuis le **menu BIOS**
+(`pc=$C11774`), pas depuis la branche `SYSTEM_IO` transcrite. Dans le HLE, la
+branche crédit directe reste court-circuitée par le compte à rebours
+`$10FDDA` et, quand on force la main au menu sur la pièce, le BIOS prend la
+branche « crédit appliqué » (`$C118B8`, `$10FD81=6`) au lieu du chemin réel.
+La relance directe au start (état `$FD80=$82 $FD81=$03 $FDAE=$03 $FDAF=$02`)
+reste donc le comportement livré : `mslug` affiche toujours HOW TO PLAY en
+trames 600/720 comme la référence, et la transition vers le jeu (trame ~736)
+reste l'écart ouvert. La machinerie `$128`/`$C11752` est en place et testée
+comme code de service ; il reste à localiser l'appel `$C1174E` du menu BIOS
+réel pour l'alimenter.

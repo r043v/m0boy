@@ -54,6 +54,9 @@ struct NgBiosHle {
     int sysio_direct;         /* SYSTEM_IO came from the game, not from INT1 */
     uint32_t sysio_a7;        /* a7 at that direct SYSTEM_IO entry */
     int pending_credit_call;  /* $C1174E jsr $128.w handed to the CPU */
+    int credit_pending;       /* $128 credit callback in flight */
+    int credit_guarded;       /* inside the callback: do not recurse */
+    uint32_t credit_a7;       /* outer SYSTEM_IO frame to return to */
     int tail_12be6;           /* SYSTEM_IO tail called $C12BE6 (credit counter) */
     /* Movie/menu handshake: the real BIOS sits at the game-title "PUSH P1 OR
      * P2 START" screen and only launches the cartridge when a start button
@@ -1602,10 +1605,12 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
             {
                 unsigned d0a = 0;
                 for (int n = 4; n > 0; --n) {
-                    O(0xD201); d1a = (d1a << 1) & 0xff;
-                    unsigned x = d1a >> 7;
-                    O(0xD201); d1a = (d1a << 1) & 0xff; x = d1a >> 7;
-                    O(0xD100); d0a = ((d0a << 1) | x) & 0xff;
+                    /* add.b d1,d1 twice then addx.b d0,d0: the carry out of
+                     * the second add is bit 6 of the current d1, so four
+                     * passes collect bits 6,4,2,0 of $10FDAD into d0. */
+                    O(0xD201);
+                    O(0xD201); unsigned x = (d1a >> 6) & 1; d1a = (d1a << 2) & 0xff;
+                    O(0xD100); d0a = ((d0a << 1) + x) & 0xff;
                     if (n > 1) BR(10); else BR(14);   /* dbra taken / last */
                 }
                 O(0x4A00);                  /* tst.b d0 */
@@ -1696,7 +1701,7 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
             BR(12);
             MOVEM(0x48E7, 1);           /* movem.l a5,-(a7) */
             O(0x4EBA);                  /* jsr $128.w */
-            if (hle_of(m)->sysio_direct) {
+            if (hle_of(m)->sysio_direct && !hle_of(m)->credit_guarded) {
                 hle_of(m)->pending_credit_call = 1;
                 *cp = cycles; *ip = instructions;
                 return;
@@ -1940,6 +1945,9 @@ static int service(NgMachine *m, const Hook *hk)
             uint32_t A = h->sysio_a7;
             h->pending_credit_call = 0;
             h->sysio_direct = 0;
+            h->credit_pending = 1;
+            h->credit_guarded = 1;
+            h->credit_a7 = A;
             static const struct { uint32_t off, val; } slots[3] = {
                 {4, 0xc116ae}, {8, 0x10f300}, {12, 0xc11752}
             };
@@ -2205,6 +2213,24 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
     (void)op;
     struct NgBiosHle *h = hle_of(m);
     if (!h || !h->armed) return 0;
+    if (h->credit_pending && pc == 0xc11752) {
+        /* $C11752..$C11778 of the ROM credit path, executed after the
+         * cartridge's $128 handler returns: a credit applied, so publish
+         * $10FD81=3, arm the credit clear ($FEE1/$FDDA/$FEE0) and return to
+         * the cartridge at its original SYSTEM_IO call frame. */
+        NgState *st = ng_state(m);
+        if (st->wram[0xFDB4] & 0x0f) {
+            st->wram[0xFD81] = 3;
+            st->wram[0xFEE1] = 1;
+            st->wram[0xFDDA] = 0;
+            st->wram[0xFEE0] = 0;
+        }
+        h->credit_pending = 0;
+        h->credit_guarded = 0;
+        ng_bios_hle_set_a7(m, h->credit_a7);
+        ng_bios_hle_return(m);
+        return 1;
+    }
     if (h->menu_active && pc == NG_HLE_MENU_PC) {
         hle_menu_tick(m);
         if (h->menu_active) return 0;   /* let the parked bra loop run */
