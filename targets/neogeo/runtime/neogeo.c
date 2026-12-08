@@ -31,7 +31,7 @@ void ng_md_reset(MdFull *cpu);
 void ng_md_run(MdFull *cpu, uint32_t cycles);
 
 enum { VBLANK_RELOAD = 240 * NG_LINE_CYCLES + 573,
-       VBLANK_IRQ = 240 * NG_LINE_CYCLES + 29, VSYNC = 256 * NG_LINE_CYCLES, WATCHDOG = 1622015 };
+       VBLANK_IRQ = 240 * NG_LINE_CYCLES + 29, WATCHDOG = 1622015 };
 enum { FIRST_VISIBLE = 16, SPRITES = 381, LINE_SPRITES = 96 };
 
 static void video_boundary(NgMachine *m, unsigned line);
@@ -931,6 +931,16 @@ static int tick(NgMachine *m)
         if (m->bios_hle) ng_bios_hle_frame(m);
         emit(m, NG_FRAME, NG_VIDEO, NG_NONE, 0, 0, 0, (uint32_t)s->frame);
     }
+    /* Auto animation ticks at the start of the visible scan (MAME schedules its
+     * timer at VSSTART, which lands just before the picture is drawn), so the
+     * picture captured at the next VBlank uses the freshly advanced counter. */
+    if (phase == FIRST_VISIBLE * NG_LINE_CYCLES) {
+        if (!s->anim_timer) {
+            s->anim_timer = (uint8_t)(s->vmode >> 8);
+            ++s->anim;
+        } else --s->anim_timer;
+        emit(m, NG_ANIMATION, NG_VIDEO, NG_LSPC, 6, 6, 2, s->anim_timer << 8 | s->anim);
+    }
     if (!(phase % NG_LINE_CYCLES)) video_boundary(m, phase / NG_LINE_CYCLES);
     /* Commit MOVE writes in the final bus phase, after any scanline
      * boundary reached while the instruction was still executing. */
@@ -941,13 +951,6 @@ static int tick(NgMachine *m)
         }
         memset(s->video_writes, 0, sizeof s->video_writes);
         s->video_write_count = 0;
-    }
-    if (phase == VSYNC) {
-        if (!s->anim_timer) {
-            s->anim_timer = (uint8_t)(s->vmode >> 8);
-            ++s->anim;
-        } else --s->anim_timer;
-        emit(m, NG_ANIMATION, NG_VIDEO, NG_LSPC, 6, 6, 2, s->anim_timer << 8 | s->anim);
     }
     if (s->cycle >= s->audio.next)
         ng_ym_sample(s, sample_read, m, m->pcm, m->pcm_user);

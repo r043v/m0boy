@@ -1702,4 +1702,14 @@ l'échantillonnage des pads. La numérotation deepeel coincide avec celle de
 BizHawk. Mesuré sur `mamuuuut-metalslug.bk2` : `$D00226` passe de `0103` à
 `0107` à la trame 314, les images 285-335 et 590-620 sont identiques à la
 référence, à quelques lignes du HUD près sur les trames 591/597/602/607/612/617
-(compteur d'animation LSPC déphasé d'une trame).
+(décalage de balayage en cours de trame, pas le compteur d'animation).
+
+Le tick du compteur d'animation LSPC se faisait à la ligne 256, après l'image.
+MAME programme son timer à VSSTART : le compteur est déjà avancé quand la trame
+suivante est dessinée. Conséquence mesurée : `lspc[8]`/`[9]` avaient un cran de
+retard sur `bz_spritegen[0]`/`[2]` aux trames d'incrément, et les trames
+622/627/632 différaient de 960 à 2 880 pixels, puis des milliers de pixels sur
+les sprites animés à partir de 2030. Le tick se fait désormais au début du
+balayage visible (ligne 16), avant `video_boundary` : compteur identique à
+MAME, trames 618-650 identiques, et l'écart des trames 2080-2120 tombe de
+1 619-1 899 pixels à 64 pixels.
