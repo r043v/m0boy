@@ -1583,3 +1583,38 @@ trames 600/720 comme la référence, et la transition vers le jeu (trame ~736)
 reste l'écart ouvert. La machinerie `$128`/`$C11752` est en place et testée
 comme code de service ; il reste à localiser l'appel `$C1174E` du menu BIOS
 réel pour l'alimenter.
+
+### `$C1173A` et latence du menu cartouche (2026-12-08, septième passe)
+
+Le traceur d'instructions du vrai BIOS (`NG_HLE_TRACE_REAL`, trames 578-580)
+a permis de suivre le chemin de crédit instruction par instruction :
+
+```
+$C116D8 add.b d1,d1 x2 / addx.b d0,d0   (4 passes)
+$C116E4 bne $C1173A                      <- pris, d0 = bits {6,4,2,0} de $10FDAD
+$C1173A move.b d0,$10FDB4
+$C1173E jsr  $C1177A
+$C11742 tst.b $10FDB4                    <- non nul
+$C1174E jsr  $128.w                      <- handler cartouche
+$C11752 .. $C1176E                       <- $10FD81=3
+```
+
+Correctif livré : `$C1173A` doit écrire dans `$10FDB4` la valeur **rotée de
+`$10FDAD`** (variable `d0reg`), pas le mode de crédit calculé en `$C11728`.
+Sans cela `$C11742` voyait toujours `FDB4=0` et sautait la reprise.
+
+Deux mesures complémentaires, non livrées car l'écart visible reste :
+
+- les deux pièces du film se créditent bien (`$D00034=0200`) dès qu'on les
+  compte par bordure de trame (hook `ng_bios_hle_frame`) et non dans la seule
+  boucle garée ;
+- mais la séquence propre du menu cartouche (`$5A86A` → `$5DC28`) prend ~19
+  trames dans le HLE contre ~6 dans la référence, et le hand-off synthétique
+  `$C11286` (attente VBlank `$C1870C`) démarre la cartouche ~13 trames trop
+  tard. Résultat : `$10FD80=82` n'est atteint qu'en trame ~584 au lieu de
+  ~572, donc l'appui start de 578 passe avant la fenêtre du chemin de crédit.
+
+Prochain axe : la fidélité des coûts de service (`SYSTEM_IO`/`$C1870C`) et de
+l'attente VBlank du hand-off, responsables de ces ~13 trames. En attendant, la
+relance directe au start reste le comportement livré (HOW TO PLAY synchronisé
+en 600/720, bascule vers le jeu toujours ouverte). Suite 225/225.

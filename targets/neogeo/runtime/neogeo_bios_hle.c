@@ -1592,6 +1592,7 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
         O(0x4A2D);                      /* tst.b $10FD80 */
         if (w[0xFD80] & 0x80) {
             BR(8); /* bpl.s not taken -> attract/credit logic */
+            unsigned d0reg = 0;             /* d0 tracked across $C1173A */
             /* $C116C8: demo-credit countdown, ported for the deterministic
              * no-input path (rts exits seen on the game hand-off profile) */
             O(0x4EBA);                  /* jsr $116C8 */
@@ -1614,7 +1615,10 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
                     if (n > 1) BR(10); else BR(14);   /* dbra taken / last */
                 }
                 O(0x4A00);                  /* tst.b d0 */
-                if (d0a) { BR(10); goto c1173a; }
+                /* $C1173A stores the rotated $10FDAD value in $10FDB4, not the
+                 * credit-mode value; the real trace takes this branch when
+                 * $10FDAD has a bit in {6,4,2,0} (start/coin group). */
+                if (d0a) { BR(10); d0reg = d0a; goto c1173a; }
                 BR(8);
             }
             O(0x0C2D);                  /* cmpi.b #1,$10FDAF */
@@ -1651,11 +1655,11 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
             O(0x1B7C); w[0xFEE0] = 1;
             O(0x7001);                  /* moveq #1,d0 */
             O(0x4A39);                  /* tst.b $D00034 */
-            unsigned d0b = 1;
+            d0reg = 1;
             if (k[0x34]) { BR(10); }
-            else { BR(8); O(0x7002); d0b = 2; }
+            else { BR(8); O(0x7002); d0reg = 2; }
         c1173a:
-            O(0x1B40); w[0xFDB4] = (uint8_t)(d0b);
+            O(0x1B40); w[0xFDB4] = (uint8_t)d0reg;
             O(0x4EBA);                  /* jsr $C1177A */
             {
                 static const uint8_t t1[8] = {0x02,0x01,0x01,0x02,0x03,0x01,0x02,0x03};
@@ -1663,14 +1667,14 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
                 O(0x4A2D);
                 if (!w[0xFD82]) { BR(10); goto c11742; }
                 BR(12);
-                O(0x0200); d0b &= 3;
-                if (!d0b) { BR(10); goto c117bc; }
+                O(0x0200); d0reg &= 3;
+                if (!d0reg) { BR(10); goto c117bc; }
                 BR(12);
                 O(0x0800);
-                if (d0b & 2) {
+                if (d0reg & 2) {
                     BR(8);
                     O(0x0C2D);
-                    if (w[0xFDAF] == 1) { BR(8); d0b = 0; }
+                    if (w[0xFDAF] == 1) { BR(8); d0reg = 0; }
                     else BR(10);
                 } else BR(10);
                 O(0x1239);
@@ -1682,17 +1686,17 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
                 }
                 O(0x123B);
                 {
-                    unsigned d1t = t1[d0b & 7];
+                    unsigned d1t = t1[d0reg & 7];
                     O(0x1439);
                     unsigned d2t = k[0x34];
                     O(0xB401);
                     if (d2t >= d1t) { BR(10); }
-                    else { BR(8); O(0x5800); d0b = (d0b + 4) & 0xff; }
+                    else { BR(8); O(0x5800); d0reg = (d0reg + 4) & 0xff; }
                 }
             c117b8:
-                O(0x103B); d0b = t2[d0b & 7];
+                O(0x103B); d0reg = t2[d0reg & 7];
             c117bc:
-                O(0x1B40); w[0xFDB4] = (uint8_t)d0b;
+                O(0x1B40); w[0xFDB4] = (uint8_t)d0reg;
                 O(0x4E75);
             }
         c11742:
