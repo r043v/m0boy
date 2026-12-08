@@ -1653,3 +1653,13 @@ montre que la zone de travail BIOS `$10FC00..$10FCFF` est peuplée en référenc
 et nulle dans le HLE (plus `$F275/$F2F7`) ; le déclencheur exact (fin de page /
 appui P2 B) reste à identifier. Le reste du film est désormais synchrone.
 Suite 225/225.
+
+### Piste `$10FC00` écartée (2026-12-08)
+
+Le watch d'écritures `$10FC00..$10FCFF` sur le vrai BIOS (`DP_NG_WATCH_FC`)
+montre que cette zone est de la comptabilité interne BIOS (son/RTC) réécrite
+en permanence (`$C17EBA`, `$C181B8`, `$C18356`, `$C181D6`…), pas un bloc
+d'état statique du hand-off : en trame 733 une seule écriture y a lieu
+(`$C13360 → $10FCF4=$FF`). Ce n'est donc pas le déclencheur direct de la
+bascule 733→736. Le prochain axe reste l'état caché qui diffère en 734 (le
+reste du film, trames 566→733, est identique à la référence).
