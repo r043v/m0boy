@@ -1469,3 +1469,34 @@ programme. La parité stricte avec le vrai BIOS reste en retrait sur le timing
 menu/relance (`superspy`, `neocup98`, `jockeygp`) et sur le record de carte
 mémoire `$FDD2` (`irrmaze`, `quizkof`) ; ces écarts ne provoquent plus de faute
 mais restent suivis.
+
+### Écran noir des replays sans BIOS (2026-12-08, quatrième passe)
+
+Les cartouches démarraient sans faute mais la fenêtre restait noire. Deux
+causes distinctes, toutes deux dans la restitution de l'état BIOS :
+
+1. **Table de zoom `$000-lo.lo` absente.** `sprite_row` sort tôt quand
+   `rom.lo.size == 0` : aucune sprite n'est dessinée. Or le sprite layer porte
+   aussi les décors Neo Geo, et le fix layer seul reste vide en jeu. La table
+   n'est plus stockée : elle est **régénérée en C** (`neogeo_rom.c`) à partir
+   de la séquence d'insertion `n -> (bitrev4(n&15)^8)*16 + (bitrev4(n>>4)^8)` ;
+   la ligne de zoom `z` est le tri croissant des `z+1` premiers éléments,
+   complété par `$FF`, et le bloc de 64 Kio est répété. Vérifié octet pour
+   octet contre le `000-lo.lo` de référence (aucune donnée SNK au dépôt).
+
+2. **Relance `SYSTEM_RETURN` par la requête 0.** La requête 0 (`$FD81=0`)
+   relance la cartouche avec `d0=0`, c'est-à-dire `$10FDAE=0` : le stub
+   d'entrée du jeu exécute son auto-test puis rappelle `SYSTEM_RETURN`, encore
+   et encore (boucle d'initialisation, aucune écriture palette/VRAM). La
+   requête 2 est le chemin que le vrai BIOS exécute quand le jeu est choisi au
+   menu ; avec `$D00060` nul elle saute en `$C11260` et fixe `d0=2/3`, l'entrée
+   réelle du jeu. Le HLE saute le menu mais prend cette sélection
+   (`$FD81=2`) : la cartouche démarre pour de vrai.
+
+Mesure : `mslug` sans BIOS à 900 trames passe de 0 à 157 605 pixels non nuls
+(55 couleurs), et le rejeu TAS `mamuuuut-metalslug.bk2` dessine 162 couleurs
+au lieu du noir. La campagne « sans faute » ne suffisait donc pas : elle
+mesurait l'absence de faute CPU, pas la progression du jeu. Restent noirs les
+sets dont la banque P protégée manque (`mslugx` avec `250-p2.ep1`, `kof98`) :
+leur test de banque `$2FFFFF` attend l'octet du P2 déchiffré (NEO-PCM2), hors
+du périmètre du boot BIOS. À suivre avec la déchiffrage P.

@@ -2063,12 +2063,15 @@ static int service(NgMachine *m, const Hook *hk)
          * exactly like the real routine.  Do not pop the stack here. */
         ng_bios_hle_work(m, md_m68k_cycles(0x4EF9), 1);
         /* The synthetic image transcribes the handler for request 0 (the
-         * attract/launch path that ends at `jmp $122`); the game's own
-         * request at this point is "show the BIOS menu" (1), whose real
-         * handler is not part of the synthetic image.  Ask for the launch
-         * path instead: the game then re-enters at $122 in the exact state
-         * the real BIOS leaves (the HLE delivery contract: no menu). */
-        s->wram[0xFD81] = 0;
+         * attract/launch path that ends at `jmp $122`) and request 2 (the
+         * menu selection).  Request 0 relaunches with d0=0: the cartridge
+         * runs its self-test/initialisation stub and returns to SYSTEM_RETURN
+         * forever, so a direct launch never reaches the game (all sprites
+         * stay black).  Request 2 is what the real BIOS runs once a game is
+         * chosen in the menu: with $D00060 clear it reaches $C11260 and
+         * launches with d0=2, the cartridge's real entry.  Skip the menu and
+         * take that selection path (the HLE delivery contract: no menu). */
+        s->wram[0xFD81] = 2;
         ng_set_pc(m, 0xc112d2);
         return 1;
     default: break;

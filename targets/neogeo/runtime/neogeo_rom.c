@@ -318,6 +318,37 @@ static int p_halves_swapped(const uint8_t *data, uint32_t size)
     return 0;
 }
 
+/* The BIOS's $000-lo.lo zoom table, rebuilt rather than copied.  The 64 KiB
+ * table is the ascending prefix order of one fixed sequence: source line
+ * n is (bitrev4(n & 15) ^ 8) * 16 + (bitrev4(n >> 4) ^ 8).  Row z holds the
+ * first z+1 values sorted, padded with $FF; the real 128 KiB ROM repeats the
+ * 64 KiB block.  The order is what the LSPC's Y-zoom DDA needs, the table
+ * itself carries no per-cartridge data, so the HLE boot can generate it. */
+static uint8_t bitrev4(uint8_t v)
+{
+    return (uint8_t)(((v & 1) << 3) | ((v & 2) << 1) | ((v & 4) >> 1) | ((v & 8) >> 3));
+}
+
+static int lo_table(uint8_t **out, uint32_t *size)
+{
+    uint8_t seq[256], *t = malloc(0x20000);
+    if (!t) return 0;
+    for (unsigned n = 0; n < 256; ++n)
+        seq[n] = (uint8_t)(((bitrev4((uint8_t)(n & 15)) ^ 8) << 4) | (bitrev4((uint8_t)(n >> 4)) ^ 8));
+    for (unsigned z = 0; z < 256; ++z) {
+        uint8_t *row = t + z * 256;
+        memcpy(row, seq, z + 1);
+        for (unsigned i = 0; i < z + 1; ++i)   /* insertion sort: 256 rows, <=256 entries */
+            for (unsigned j = i; j > 0 && row[j - 1] > row[j]; --j) {
+                uint8_t tmp = row[j]; row[j] = row[j - 1]; row[j - 1] = tmp;
+            }
+        memset(row + z + 1, 0xff, 255 - z);
+    }
+    memcpy(t + 0x10000, t, 0x10000);
+    *out = t; *size = 0x20000;
+    return 1;
+}
+
 static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap,
                     int require_cart)
 {
@@ -633,16 +664,19 @@ int ng_cart_load(NgRoms *out, const char *cart, const char *bios,
     } else {
         /* HLE boot: no BIOS image is needed.  The machine still wants a BIOS
          * region to exist before ng_bios_hle_enable replaces it with the
-         * synthetic one, so hand it a zeroed window; sfix/lo are never read
-         * once the HLE maps the cartridge's own S/SM1 chips. */
+         * synthetic one, so hand it a zeroed window.  The fix layer uses the
+         * cartridge's own S chip (sys bit $20), but sprites always sample the
+         * BIOS zoom table: generate it, or every sprite row is skipped and
+         * the screen stays black. */
         r.bios.size = 0x20000;
         r.bios.bytes = calloc(1, r.bios.size);
         r.sfix.bytes = calloc(1, 1); r.sfix.size = 1;
-        r.lo.bytes = calloc(1, 1); r.lo.size = 1;
-        if (!r.bios.bytes || !r.sfix.bytes || !r.lo.bytes) {
+        uint8_t *lo = NULL;
+        if (!r.bios.bytes || !r.sfix.bytes || !lo_table(&lo, &r.lo.size)) {
             snprintf(error, cap, "out of memory");
             goto fail;
         }
+        r.lo.bytes = lo;
     }
     for (unsigned i = 0; i < n; ++i) { free(chips[i].name); free(chips[i].data); }
     free(chips);
