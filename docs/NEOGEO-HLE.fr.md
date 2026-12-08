@@ -1713,3 +1713,10 @@ les sprites animés à partir de 2030. Le tick se fait désormais au début du
 balayage visible (ligne 16), avant `video_boundary` : compteur identique à
 MAME, trames 618-650 identiques, et l'écart des trames 2080-2120 tombe de
 1 619-1 899 pixels à 64 pixels.
+
+Résidu : les 64 px restants (trames 2080-2120), les bandes d'une ligne des
+trames 591/597/… et l'objet clignotant créé en plus à la trame 4557 viennent du
+compteur BIOS `$106F28` (phase des clignotements), en avance d'un cran sur MAME
+— incrémenté aux mêmes trames mais une fois de trop à la transition d'écran du
+démarrage. Variables de jeu et entrées identiques : ce n'est pas un défaut du
+rendu.
