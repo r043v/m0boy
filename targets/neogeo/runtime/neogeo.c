@@ -944,6 +944,7 @@ static int tick(NgMachine *m)
     if (phase == s->frame_phase) {
         m->picture_ready = m->scanout && m->scanned == NG_HEIGHT;
         ++s->frame;
+        if (m->bios_hle) ng_bios_hle_frame(m);
         emit(m, NG_FRAME, NG_VIDEO, NG_NONE, 0, 0, 0, (uint32_t)s->frame);
     }
     if (s->cycle >= s->audio.next)

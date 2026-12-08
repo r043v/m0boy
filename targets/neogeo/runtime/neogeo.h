@@ -132,6 +132,7 @@ void ng_reset(NgMachine *m);
 int ng_step(NgMachine *m);
 int ng_step_sound(NgMachine *m);
 int ng_frame(NgMachine *m);
+void ng_bios_hle_frame(NgMachine *m);
 /* Inspect the current VRAM without generating device bus events. */
 void ng_render(NgMachine *m, uint32_t pixels[NG_WIDTH * NG_HEIGHT]);
 /* Enable visible raster fetches and retain the last complete scanned frame. */

@@ -68,6 +68,8 @@ struct NgBiosHle {
      * $C1FF00; the input tick credits coins and launches like the menu. */
     int menu_wait, menu_active, menu_started, menu_countdown, menu_launched;
     uint64_t menu_last_frame;
+    uint64_t credit_last_frame;
+    int credit_fresh;         /* a coin was credited this frame (frame hook) */
 };
 
 static struct NgBiosHle *hle_of(const NgMachine *m)
@@ -116,13 +118,40 @@ static void hle_menu_launch(NgMachine *m)
  * The coin counter is BCD at $D00024/$D00025 against the pulses-per-coin
  * byte at $D0003A/$D0003C; the credits-per-coin byte follows it.  The real
  * menu launches on the start press (Metal Slug: start at 578, game at 580). */
-static void hle_menu_tick(NgMachine *m)
+static void hle_menu_handoff(NgMachine *m)
 {
     NgState *s = ng_state(m);
     struct NgBiosHle *h = hle_of(m);
-    if (s->frame == h->menu_last_frame) return;
-    h->menu_last_frame = s->frame;
     uint8_t *k = s->sram;
+    uint32_t d[8], a[8];
+    ng_bios_hle_regs(m, d, a);
+    d[0] = (k[0x34] | k[0x35]) ? 3u : 2u;
+    d[1] = 2;
+    ng_bios_hle_set_regs(m, d, a);
+    ng_bios_hle_set_a5(m, 0x10f300);
+    s->wram[0xFD80] = 0x82;
+    s->wram[0xFD81] = 2;
+    s->wram[0xFDAE] = 3;
+    s->wram[0xFDAF] = 1;
+    s->wram[0xFDB4] = 0;
+    /* the door pass clears the boot record type (4) to 0 once a standard pad
+     * answers; otherwise the cartridge treats the pad as absent and ignores
+     * the movie's start/buttons */
+    s->wram[0xFD94] = 0;
+    s->wram[0xFD9A] = 0;
+    h->menu_active = 0;
+    h->menu_launched = 1;
+    ng_set_pc(m, 0x122);
+}
+
+static int hle_coin_tick(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    struct NgBiosHle *h = hle_of(m);
+    if (s->frame == h->credit_last_frame) return 0;
+    h->credit_last_frame = s->frame;
+    uint8_t *k = s->sram;
+    int credited = 0;
     unsigned coins = s->input.coins;
     for (unsigned slot = 0; slot < 2; ++slot) {
         if (!(coins & (1u << slot))) continue;
@@ -134,14 +163,31 @@ static void hle_menu_tick(NgMachine *m)
             count -= threshold;
             unsigned paid = bcd_add(1, k[0x34 + slot]);
             k[0x34 + slot] = (uint8_t)(paid & 0x100 ? 0x99 : paid);
+            credited = 1;
         }
         k[0x24 + slot] = (uint8_t)count;
     }
-    if (s->input.starts) {
-        if (!h->menu_started) { h->menu_started = 1; h->menu_countdown = 2; }
-    }
-    if (h->menu_started && h->menu_countdown && --h->menu_countdown == 0) {
-        hle_menu_launch(m);
+    return credited;
+}
+
+void ng_bios_hle_frame(NgMachine *m)
+{
+    struct NgBiosHle *h = hle_of(m);
+    if (h && h->armed && hle_coin_tick(m)) h->credit_fresh = 1;
+}
+
+static void hle_menu_tick(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    struct NgBiosHle *h = hle_of(m);
+    if (s->frame == h->menu_last_frame) return;
+    h->menu_last_frame = s->frame;
+    int credited = hle_coin_tick(m) | h->credit_fresh;
+    h->credit_fresh = 0;
+    if (credited && !h->menu_launched) {
+        hle_menu_handoff(m);
+    } else if (s->input.starts && !h->menu_launched) {
+        hle_menu_handoff(m);
     } else {
         s->watchdog_at = s->cycle + NG_WATCHDOG_CYCLES;   /* the parked BIOS still refreshes the watchdog */
     }
@@ -2228,6 +2274,10 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
             st->wram[0xFEE1] = 1;
             st->wram[0xFDDA] = 0;
             st->wram[0xFEE0] = 0;
+            /* the launch consumes the inserted coins (reference: $D00034=0000
+             * at frame 580, and the HUD shows CREDIT 00, not CREDITS 02) */
+            st->sram[0x34] = st->sram[0x35] = 0;
+            st->sram[0x24] = st->sram[0x25] = 0;
         }
         h->credit_pending = 0;
         h->credit_guarded = 0;

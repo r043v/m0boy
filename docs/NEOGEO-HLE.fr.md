@@ -1618,3 +1618,38 @@ Prochain axe : la fidélité des coûts de service (`SYSTEM_IO`/`$C1870C`) et de
 l'attente VBlank du hand-off, responsables de ces ~13 trames. En attendant, la
 relance directe au start reste le comportement livré (HOW TO PLAY synchronisé
 en 600/720, bascule vers le jeu toujours ouverte). Suite 225/225.
+
+### Démarrage cartouche à la trame de la référence (2026-12-08, huitième passe)
+
+La latence n'était pas dans `$C1870C` (mesuré ~0,93 trame, comme la référence)
+mais dans **le moment du hand-off** : le HLE ne rendait la main qu'à l'appui
+start (trame 579), alors que le vrai BIOS la rend à la **première pièce**
+(trame 566). Trois correctifs :
+
+1. un hook de trame (`ng_bios_hle_frame`) crédite les pièces à chaque frontière
+   de trame, indépendamment de la cadence des appels `SYSTEM_IO` ;
+2. un drapeau collant `credit_fresh` porte ce crédit jusqu'à la boucle garée
+   (point sûr), qui rend la main sur la première pièce ;
+3. le hand-off entre directement au dispatch cartouche `$122` (les drapeaux
+   `$FD80=82`, `$FD81=02`, `$FDAE=03`, `$FDAF=01` sont publiés) au lieu
+   d'attendre le hand-shake VBlank, et le type de record manette repasse de 4
+   à 0 (`$FD94/$FD9A`) comme après la passe « door » réelle.
+
+Mesures (mslug, pur HLE vs vrai BIOS, comparaison pixel à pixel) :
+
+| trame | HLE | référence |
+|---|---|---|
+| 566 | cartouche à `$5A86A` | 567 `$137B0` |
+| 571 | `$FD80=82` | 572 `$FD80=82` |
+| 579 | `pc=$128` (handler crédit) | 579 `jsr $128` |
+| 580 | `FD80=82 FD81=03 FDAE=03 FDAF=02 D00034=0000` | identique |
+| 600 | **0 octet de différence** | — |
+| 720 | **0 octet de différence** | — |
+| 733 | **0 octet de différence** | — |
+| 736 | encore HOW TO PLAY | écran noir + « 60 », HUD 2 joueurs |
+
+Écart restant : la sortie du HOW TO PLAY se joue entre 733 et 736. Le dump RAM
+montre que la zone de travail BIOS `$10FC00..$10FCFF` est peuplée en référence
+et nulle dans le HLE (plus `$F275/$F2F7`) ; le déclencheur exact (fin de page /
+appui P2 B) reste à identifier. Le reste du film est désormais synchrone.
+Suite 225/225.
