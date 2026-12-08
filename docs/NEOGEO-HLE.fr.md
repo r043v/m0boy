@@ -1663,3 +1663,25 @@ d'état statique du hand-off : en trame 733 une seule écriture y a lieu
 (`$C13360 → $10FCF4=$FF`). Ce n'est donc pas le déclencheur direct de la
 bascule 733→736. Le prochain axe reste l'état caché qui diffère en 734 (le
 reste du film, trames 566→733, est identique à la référence).
+
+### État exact à la sortie BIOS (2026-12-08, mesure)
+
+Un hook `DP_NG_BIOS_EXIT=STEM` (côté deepeel) capture chaque entrée à `$122`
+avec le cycle 12 MHz, les registres et un NGB3 complet. Sur `mslug`/TAS :
+
+- sortie automatique trame 279, cycle 56756140 : réel et HLE donnent le même
+  état, à 39 octets de pile BIOS près (SR réel `$2704`, HLE `$2700`) ;
+- relance après pièce : réel **trame 566**, cycle 114945870, D0=3,
+  D1=$0000FF82, SR `$2704` (masque d'interruption 7), A0=$00C111EA,
+  A1=$00D0011A, A2=$0010007E ; HLE **trame 565**, cycle 114554888, D0=3,
+  D1=$00000002, SR `$2004` (masque 0), A0=$0010E48C, A1=$0010007A,
+  A2=$00D00124. 187 octets de WRAM (pile) et 127 octets de SRAM changent au
+  relancement : `hle_menu_handoff` ne reproduit pas encore ces résidus.
+
+Référence BizHawk/MAME (DSY `main_pc`, trames 560-582) : première instruction
+cartouche **trame 569**, `pc=$05A868` ; le BIOS réel deepeel (566) avance donc
+déjà de trois trames, le HLE de quatre. Le BIOS de référence est **euro**
+(`sp-s2.sp1`, CRC32 `9036d879`) : le film ne pin pas de BIOS dans son
+`SyncSettings.json`, MAME prend son défaut Europe MVS Ver. 2. La mention
+« US MVS v2 » plus haut dans ce journal est une erreur de nommage ; le code
+(`dpmovie.c`, `ng_cart_load`) retombe bien sur `euro`.
