@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+#define SPRITES_N 381   /* sprites of the LSPC */
+
 struct NgMachine {
     NgRoms rom;
     NgState state;
@@ -25,6 +27,12 @@ struct NgMachine {
     unsigned scanned;
     uint64_t sound_native, sound_interp;
     uint8_t dac[4][32];
+    /* Render caches (not machine state: rebuilt on demand, so they never need saving or invalidating) */
+    uint16_t ycopy[SPRITES_N];            /* the vertical words the chain table below was built from */
+    uint16_t chain_y[SPRITES_N], chain_h[SPRITES_N];   /* per sprite: first line and height after the sticky chain bit is resolved */
+    uint8_t chain_ok;
+    uint32_t lut[2][4096], lut_word[2][4096];          /* palette word -> ARGB, per bank, keyed by the word it was made from */
+    uint8_t lut_shadow, lut_init;
     uint32_t picture[2][NG_WIDTH * NG_HEIGHT];
 };
 
@@ -36,7 +44,7 @@ enum { VBLANK_RELOAD = 240 * NG_LINE_CYCLES + 573,
 /* The reference captures a frame this many cycles before the LSPC raises the V-int (the IRQ itself
  * keeps its time: VBLANK_IRQ_LATENCY counts from the capture instant plus this lead). */
 enum { FRAME_LEAD = 9 };
-enum { FIRST_VISIBLE = 16, SPRITES = 381, LINE_SPRITES = 96 };
+enum { FIRST_VISIBLE = 16, SPRITES = SPRITES_N, LINE_SPRITES = 96 };
 
 static void video_boundary(NgMachine *m, unsigned line);
 static void video_reg_write(NgMachine *m, unsigned reg, uint16_t value);
@@ -1109,6 +1117,15 @@ static void fixed_row(NgMachine *m, unsigned y, uint16_t *row)
         uint16_t word = video_vram_read(m, 0x7000 + x * 32 + y / 8);
         unsigned addr = (word & 0xfff) * 32 + (y & 7);
         unsigned pens = (word >> 12) * 16;
+        if (!m->observe && addr + 24 < rom.size) {   /* the four bytes of the row are inside the ROM: no per-byte wrap or event */
+            const uint8_t *src = rom.bytes + addr;
+            for (unsigned i = 0; i < 4; ++i) {
+                uint8_t pix = src[offsets[i]];
+                if (pix & 15) row[x * 8 + i * 2] = pens + (pix & 15);
+                if (pix >> 4) row[x * 8 + i * 2 + 1] = pens + (pix >> 4);
+            }
+            continue;
+        }
         for (unsigned i = 0; i < 4; ++i) {
             uint8_t pix = video_rom(m, rom, cart ? NG_S : NG_SFIX, addr + offsets[i], 1);
             if (pix & 15) row[x * 8 + i * 2] = pens + (pix & 15);
@@ -1129,28 +1146,50 @@ static unsigned list_base(unsigned line)
 
 static void select_sprites(NgMachine *m, unsigned line, uint16_t *list)
 {
-    unsigned y = 0, height = 0, active = 0;
-    for (unsigned i = 0; i < SPRITES && active < LINE_SPRITES; ++i) {
-        uint16_t vertical = video_vram_read(m, 0x8200 + i);
-        if (!(vertical & 0x40)) {
-            y = (512 - (vertical >> 7)) & 511;
-            height = vertical & 63;
+    unsigned active = 0;
+    if (!m->observe) {
+        /* No observer: the vertical words are not read one by one every line; the chain (sticky bit) is resolved once
+         * per change of the table, found by comparing it with the copy it was built from. */
+        const uint16_t *vertical = m->state.vram + 0x8200;
+        if (!m->chain_ok || memcmp(vertical, m->ycopy, sizeof m->ycopy)) {
+            unsigned y = 0, height = 0;
+            for (unsigned i = 0; i < SPRITES; ++i) {
+                if (!(vertical[i] & 0x40)) {
+                    y = (512 - (vertical[i] >> 7)) & 511;
+                    height = vertical[i] & 63;
+                }
+                m->chain_y[i] = (uint16_t)y;
+                m->chain_h[i] = (uint16_t)height;
+            }
+            memcpy(m->ycopy, vertical, sizeof m->ycopy);
+            m->chain_ok = 1;
         }
-        if (height && sprite_visible(line, y, height)) list[active++] = (uint16_t)i;
+        for (unsigned i = 0; i < SPRITES && active < LINE_SPRITES; ++i)
+            if (m->chain_h[i] && sprite_visible(line, m->chain_y[i], m->chain_h[i])) list[active++] = (uint16_t)i;
+    } else {
+        unsigned y = 0, height = 0;
+        for (unsigned i = 0; i < SPRITES && active < LINE_SPRITES; ++i) {
+            uint16_t vertical = video_vram_read(m, 0x8200 + i);
+            if (!(vertical & 0x40)) {
+                y = (512 - (vertical >> 7)) & 511;
+                height = vertical & 63;
+            }
+            if (height && sprite_visible(line, y, height)) list[active++] = (uint16_t)i;
+        }
     }
     while (active <= LINE_SPRITES) list[active++] = 0;
 }
 
-static uint32_t nibble_spread[256];   /* bit k of the index -> bit 4k */
+/* bit k of the index -> bit 4k (a constant table: no lazy initialisation, so no race between machines run in threads) */
+#define NS(b) ((uint32_t)(((b) >> 0 & 1) << 0 | ((b) >> 1 & 1) << 4 | ((b) >> 2 & 1) << 8 | ((b) >> 3 & 1) << 12 | \
+                          ((b) >> 4 & 1) << 16 | ((b) >> 5 & 1) << 20 | ((b) >> 6 & 1) << 24 | ((uint32_t)((b) >> 7 & 1)) << 28))
+#define NS4(b) NS(b), NS((b) + 1), NS((b) + 2), NS((b) + 3)
+#define NS16(b) NS4(b), NS4((b) + 4), NS4((b) + 8), NS4((b) + 12)
+#define NS64(b) NS16(b), NS16((b) + 16), NS16((b) + 32), NS16((b) + 48)
+static const uint32_t nibble_spread[256] = { NS64(0), NS64(64), NS64(128), NS64(192) };
 
 static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16_t *row)
 {
-    if (!nibble_spread[1])
-        for (unsigned b = 0; b < 256; ++b) {
-            uint32_t v = 0;
-            for (unsigned k = 0; k < 8; ++k) v |= (uint32_t)((b >> k) & 1) << (4 * k);
-            nibble_spread[b] = v;
-        }
     static const uint16_t zoom_mask[] = {
         0x0080, 0x0880, 0x0888, 0x2888, 0x288a, 0x2a8a, 0x2aaa, 0xaaaa,
         0xaaea, 0xbaea, 0xbaeb, 0xbbeb, 0xbbef, 0xfbef, 0xfbff, 0xffff
@@ -1163,7 +1202,7 @@ static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16
     if (count < LINE_SPRITES) ++count;
     for (unsigned j = 0; j < count; ++j) {
         unsigned i = list[j] & 0x1ff;
-        if (list == s->vram + list_base(line))
+        if (m->observe && list == s->vram + list_base(line))   /* the list is that VRAM line: re-reading it only emits the events */
             i = video_vram_read(m, list_base(line) + j) & 0x1ff;
         uint16_t vertical = video_vram_read(m, 0x8200 + i);
         uint16_t zoom = video_vram_read(m, 0x8000 + i);
@@ -1209,7 +1248,7 @@ static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16
             uint8_t planes[4];
             if (src + 4 <= m->rom.c.size) memcpy(planes, m->rom.c.bytes + src, 4);
             else for (unsigned j = 0; j < 4; ++j) planes[j] = m->rom.c.bytes[(src + j) % m->rom.c.size];
-            video_rom(m, m->rom.c, NG_C, src, 4);
+            if (m->observe) video_rom(m, m->rom.c, NG_C, src, 4);
             unsigned hmask = (mask >> (8 - half * 8)) & 0xff;   /* bit (7 - p) selects pixel p */
             if (!(planes[0] | planes[1] | planes[2] | planes[3])) {
                 dst = (dst + (unsigned)__builtin_popcount(hmask)) & 511;   /* fully transparent half */
@@ -1238,14 +1277,19 @@ static void scan_row(NgMachine *m, unsigned line, const uint16_t *list, uint32_t
     sprite_row(m, line, list, pens);
     fixed_row(m, line, pens);
     const uint16_t *palette = s->palette[bank];
-    unsigned shadow = s->sys & 1, last = 0x10000;
-    uint32_t last_color = 0;
+    unsigned shadow = s->sys & 1;
+    if (!m->lut_init || m->lut_shadow != shadow) {   /* the shadow bit changes every colour: start the cache over */
+        memset(m->lut_word, 0xff, sizeof m->lut_word);
+        m->lut_init = 1;
+        m->lut_shadow = (uint8_t)shadow;
+    }
+    uint32_t *lut = m->lut[bank & 1], *lut_word = m->lut_word[bank & 1];
     for (unsigned x = 0; x < NG_WIDTH; ++x) {
         unsigned pen = pens[x];
         uint16_t word = palette[pen];
         if (m->observe) emit(m, NG_READ, NG_VIDEO, NG_PALETTE, pen * 2, bank * 0x2000 + pen * 2, 2, word);
-        if (pen != last) { last = pen; last_color = color(m, word, shadow); }
-        pixels[x] = last_color;
+        if (lut_word[pen] != word) { lut_word[pen] = word; lut[pen] = color(m, word, shadow); }
+        pixels[x] = lut[pen];
     }
 }
 
