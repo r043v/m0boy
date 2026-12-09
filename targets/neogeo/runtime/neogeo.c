@@ -391,7 +391,9 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
                 unsigned bit = 1u << ((a >> 1) & 7);
                 uint8_t old = s->sys;
                 s->sys = (uint8_t)((s->sys & ~bit) | ((a & 16) ? bit : 0));
-                if (getenv("NG_SYSLOG"))
+                static int syslog_on = -1;
+                if (syslog_on < 0) syslog_on = getenv("NG_SYSLOG") != NULL;
+                if (syslog_on)
                     fprintf(stderr, "SYSLOG cyc=%llu pc=%06x addr=%06x byte=%02x old=%02x new=%02x\n",
                             (unsigned long long)s->cycle, m->main.pc & 0xffffff, a, byte, old, s->sys);
                 if ((old ^ s->sys) & bit) {
@@ -460,13 +462,20 @@ static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
     if (m->exec_domain == NG_BIOS) {
         /* diagnostic: every BIOS instruction fetch, with the machine clock
          * (calibrates the HLE services against the real BIOS run) */
-        const char *tf = getenv("NG_HLE_TRACE_FROM");
-        unsigned long long tfrom = tf ? strtoull(tf, NULL, 0) : 0;
-        tf = getenv("NG_HLE_TRACE_TO");
-        unsigned long long tto = tf ? strtoull(tf, NULL, 0) : ~0ull;
-        if (md_trace.quiet == 0 && getenv("NG_HLE_TRACE") &&
-            (m->bios_hle || getenv("NG_HLE_TRACE_REAL")) &&
-            m->state.frame >= tfrom && m->state.frame <= tto)
+        /* environment read once: this runs on every BIOS instruction fetch */
+        static struct { int init, on, real; unsigned long long from, to; } tr;
+        if (!tr.init) {
+            const char *tf = getenv("NG_HLE_TRACE_FROM");
+            tr.from = tf ? strtoull(tf, NULL, 0) : 0;
+            tf = getenv("NG_HLE_TRACE_TO");
+            tr.to = tf ? strtoull(tf, NULL, 0) : ~0ull;
+            tr.on = getenv("NG_HLE_TRACE") != NULL;
+            tr.real = getenv("NG_HLE_TRACE_REAL") != NULL;
+            tr.init = 1;
+        }
+        if (tr.on && md_trace.quiet == 0 &&
+            (m->bios_hle || tr.real) &&
+            m->state.frame >= tr.from && m->state.frame <= tr.to)
             fprintf(stderr, "NGHLE%c f=%llu cyc=%llu ins=%llu pc=%06x op=%04x\n",
                     m->bios_hle ? 'H' : 'R',
                     (unsigned long long)m->state.frame, (unsigned long long)m->state.cycle,
