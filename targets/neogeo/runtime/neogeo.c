@@ -1012,11 +1012,41 @@ static int tick(NgMachine *m)
     return 0;
 }
 
+/* Number of upcoming ticks that only count cycles: none of the event checks of
+ * tick() can fire inside them.  Skipping them in bulk avoids the per-cycle
+ * frame-phase modulo; the result is bit-identical to ticking one by one. */
+static uint64_t quiet_ticks(const NgMachine *m)
+{
+    const NgState *s = &m->state;
+    if (s->irq_late || s->video_write_count) return 0;
+    unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
+    uint64_t k = NG_LINE_CYCLES - phase % NG_LINE_CYCLES - 1;
+    if (phase < VBLANK_RELOAD && VBLANK_RELOAD - phase - 1 < k) k = VBLANK_RELOAD - phase - 1;
+    if (phase < VBLANK_IRQ && VBLANK_IRQ - phase - 1 < k) k = VBLANK_IRQ - phase - 1;
+    if (s->raster_at > s->cycle && s->raster_at - s->cycle - 1 < k) k = s->raster_at - s->cycle - 1;
+    if (s->audio.next <= s->cycle) return 0;
+    if (s->audio.next - s->cycle - 1 < k) k = s->audio.next - s->cycle - 1;
+    if (s->watchdog_at <= s->cycle) return 0;
+    if (s->watchdog_at - s->cycle - 1 < k) k = s->watchdog_at - s->cycle - 1;
+    if (!m->sound.fault) {
+        if (s->zcycle * 3 < s->cycle + 1) return 0;
+        if (s->zcycle * 3 - s->cycle - 1 < k) k = s->zcycle * 3 - s->cycle - 1;
+    }
+    return k;
+}
+
 int ng_step(NgMachine *m)
 {
     NgState *s = &m->state;
     if (!s->main_pending && !main_instruction(m)) return 0;
-    while (s->main_pending) tick(m);
+    while (s->main_pending) {
+        uint64_t k = quiet_ticks(m);
+        if (k > s->main_pending) k = s->main_pending;
+        if (k > 1) {
+            s->main_pending -= (uint32_t)k;
+            s->cycle += k;
+        } else tick(m);
+    }
     return !m->sound.fault;
 }
 
