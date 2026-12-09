@@ -26,7 +26,9 @@ void ng_native_begin(MdFull *cpu, uint16_t op, unsigned cycles, unsigned fetched
 {
     cpu->last_opcode = op;
     cpu->insn_cycles = cpu->cycles;
-    md_spend(cpu, md_star_time() ? md_star_adjust(op, cycles) : cycles);
+    unsigned cyc = md_star_time() ? md_star_adjust(op, cycles) : cycles;
+    if (cpu->mul_fixed && (op & 0xf1f8u) == 0x5048u) cyc = 4u;   /* MAME ALU profile: ADDQ.W #n,An costs 4 */
+    md_spend(cpu, cyc);
     ++cpu->instructions;
     cpu->pc = next;
     md_trace.fetched = fetched;

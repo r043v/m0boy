@@ -80,7 +80,9 @@ void md_full_execute(MdFull *m, uint16_t op) {
       if (pw > 1u && start == pw) fprintf(stderr, "PW f=%u fc=%u\n", (unsigned)m->frames, (unsigned)m->frame_cycles); }
     { static int pf = -1; static uint8_t *seen; if (pf < 0) { pf = getenv("DP_MD_PCFIRST") ? atoi(getenv("DP_MD_PCFIRST")) : 0; if (pf) seen = calloc(1, 1u << 23); }   /* diagnostic: first execution of each PC up to frame N */
       if (pf && seen && m->frames <= (unsigned)pf && start < (1u << 23) && !seen[start]) { seen[start] = 1; fprintf(stderr, "PF %u %u %06x\n", (unsigned)m->frames, (unsigned)m->frame_cycles, (unsigned)start); } }
-    md_spend(m, md_star_time() ? md_star_adjust(op, md_m68k_cycles(op)) : md_m68k_cycles(op));
+    { unsigned cyc = md_star_time() ? md_star_adjust(op, md_m68k_cycles(op)) : md_m68k_cycles(op);
+      if (m->mul_fixed && (op & 0xf1f8u) == 0x5048u) cyc = 4u;   /* MAME ALU profile: ADDQ.W #n,An costs 4, not the manual's 8 */
+      md_spend(m, cyc); }
     ++m->instructions;
     switch (top) {
     case 1: case 2: case 3: {
