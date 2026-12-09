@@ -31,6 +31,7 @@ struct NgMachine {
     uint16_t ycopy[SPRITES_N];            /* the vertical words the chain table below was built from */
     uint16_t chain_y[SPRITES_N], chain_h[SPRITES_N];   /* per sprite: first line and height after the sticky chain bit is resolved */
     uint8_t chain_ok;
+    struct QuietCache { uint8_t valid; uint64_t raster_at, watchdog_at, audio_next, frame_phase, cycle, horizon; } quiet;   /* see quiet_ticks */
     uint32_t lut[2][4096], lut_word[2][4096];          /* palette word -> ARGB, per bank, keyed by the word it was made from */
     uint8_t lut_shadow, lut_init;
     uint32_t picture[2][NG_WIDTH * NG_HEIGHT];
@@ -49,14 +50,15 @@ enum { FIRST_VISIBLE = 16, SPRITES = SPRITES_N, LINE_SPRITES = 96 };
 static void video_boundary(NgMachine *m, unsigned line);
 static void video_reg_write(NgMachine *m, unsigned reg, uint16_t value);
 
-static void emit(NgMachine *m, NgEventKind kind, NgDevice device, NgDomain domain,
-                 uint32_t address, uint32_t offset, uint32_t size, uint32_t value)
+static void emit_event(NgMachine *m, NgEventKind kind, NgDevice device, NgDomain domain,
+                       uint32_t address, uint32_t offset, uint32_t size, uint32_t value)
 {
-    if (!m->observe) return;
     uint64_t cycle = device == NG_SOUND && domain != NG_V ? m->state.zcycle * 3 : m->state.cycle;
     const NgEvent e = {kind, device, domain, address, offset, value, size, cycle};
     m->observe(m->user, &e);
 }
+/* The observer test is made at the call site: without an observer the arguments are never even computed. */
+#define emit(m, ...) do { if ((m)->observe) emit_event((m), __VA_ARGS__); } while (0)
 
 NgDomain ng_main_rom(const NgMachine *m, uint32_t a, uint32_t *offset)
 {
@@ -1029,19 +1031,32 @@ static int tick(NgMachine *m)
 /* Number of upcoming ticks that only count cycles: none of the event checks of
  * tick() can fire inside them.  Skipping them in bulk avoids the per-cycle
  * frame-phase modulo; the result is bit-identical to ticking one by one. */
-static uint64_t quiet_ticks(const NgMachine *m)
+static uint64_t quiet_ticks(NgMachine *m)
 {
     const NgState *s = &m->state;
     if (s->irq_late || s->video_write_count) return 0;
-    unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
-    uint64_t k = NG_LINE_CYCLES - phase % NG_LINE_CYCLES - 1;
-    if (phase < VBLANK_RELOAD && VBLANK_RELOAD - phase - 1 < k) k = VBLANK_RELOAD - phase - 1;
-    if (phase < VBLANK_IRQ - FRAME_LEAD && VBLANK_IRQ - FRAME_LEAD - phase - 1 < k) k = VBLANK_IRQ - FRAME_LEAD - phase - 1;
-    if (s->raster_at > s->cycle && s->raster_at - s->cycle - 1 < k) k = s->raster_at - s->cycle - 1;
-    if (s->audio.next <= s->cycle) return 0;
-    if (s->audio.next - s->cycle - 1 < k) k = s->audio.next - s->cycle - 1;
-    if (s->watchdog_at <= s->cycle) return 0;
-    if (s->watchdog_at - s->cycle - 1 < k) k = s->watchdog_at - s->cycle - 1;
+    if (s->audio.next <= s->cycle || s->watchdog_at <= s->cycle) return 0;
+    /* The line, V-blank, raster, audio and watchdog events only depend on these inputs: their horizon (absolute
+     * cycle of the first event) is kept until one of them changes or the clock goes back (state load). */
+    struct QuietCache *q = &m->quiet;
+    if (!q->valid || q->raster_at != s->raster_at || q->watchdog_at != s->watchdog_at ||
+        q->audio_next != s->audio.next || q->frame_phase != s->frame_phase || s->cycle < q->cycle || s->cycle >= q->horizon) {
+        unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
+        uint64_t k = NG_LINE_CYCLES - phase % NG_LINE_CYCLES - 1;
+        if (phase < VBLANK_RELOAD && VBLANK_RELOAD - phase - 1 < k) k = VBLANK_RELOAD - phase - 1;
+        if (phase < VBLANK_IRQ - FRAME_LEAD && VBLANK_IRQ - FRAME_LEAD - phase - 1 < k) k = VBLANK_IRQ - FRAME_LEAD - phase - 1;
+        if (s->raster_at > s->cycle && s->raster_at - s->cycle - 1 < k) k = s->raster_at - s->cycle - 1;
+        if (s->audio.next - s->cycle - 1 < k) k = s->audio.next - s->cycle - 1;
+        if (s->watchdog_at - s->cycle - 1 < k) k = s->watchdog_at - s->cycle - 1;
+        q->valid = 1;
+        q->raster_at = s->raster_at;
+        q->watchdog_at = s->watchdog_at;
+        q->audio_next = s->audio.next;
+        q->frame_phase = s->frame_phase;
+        q->cycle = s->cycle;
+        q->horizon = s->cycle + k + 1;   /* the cycle of the first event: k quiet ticks before it */
+    }
+    uint64_t k = q->horizon - s->cycle - 1;
     if (!m->sound.fault) {
         if (s->zcycle * 3 < s->cycle + 1) return 0;
         if (s->zcycle * 3 - s->cycle - 1 < k) k = s->zcycle * 3 - s->cycle - 1;
