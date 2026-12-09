@@ -298,7 +298,9 @@ static inline void md_muls(MdFull *m, unsigned reg, uint16_t src) {
 static inline int md_divu(MdFull *m, unsigned reg, uint16_t src, uint32_t next) {
     if (!src) { md_spend(m, 38); md_exception(m, 5, next); return 0; }
     const uint32_t dividend = m->d[reg];
-    md_spend(m, md_star_div() ? (unsigned)md_star_div() : md_m68k_divu_cycles(dividend, src));
+    /* MAME's 68000 table fixes DIVU at 140 and DIVS at 158; the MC68000 varies
+     * with the microcode.  mul_fixed (the MAME ALU profile) selects the table. */
+    md_spend(m, m->mul_fixed ? 140u : md_star_div() ? (unsigned)md_star_div() : md_m68k_divu_cycles(dividend, src));
     const uint32_t q = dividend / src, r = dividend % src;
     if (q > 0xffffu) m->sr = (uint16_t)((m->sr & ~MD_C) | MD_V | MD_N);
     else { m->d[reg] = r << 16 | q; md_logic(m, q, 2); }
@@ -307,7 +309,7 @@ static inline int md_divu(MdFull *m, unsigned reg, uint16_t src, uint32_t next) 
 static inline int md_divs(MdFull *m, unsigned reg, uint16_t src, uint32_t next) {
     if (!src) { md_spend(m, 38); md_exception(m, 5, next); return 0; }
     const int32_t dividend = (int32_t)m->d[reg], divisor = (int16_t)src;
-    md_spend(m, md_star_div() ? (unsigned)md_star_div() + 17u : md_m68k_divs_cycles(dividend, (int16_t)divisor));
+    md_spend(m, m->mul_fixed ? 158u : md_star_div() ? (unsigned)md_star_div() + 17u : md_m68k_divs_cycles(dividend, (int16_t)divisor));
     if (dividend == INT32_MIN && divisor == -1) { m->sr = (uint16_t)((m->sr & ~MD_C) | MD_V | MD_N); return 1; }
     const int32_t q = dividend / divisor, r = dividend % divisor;
     if (q < -32768 || q > 32767) m->sr = (uint16_t)((m->sr & ~MD_C) | MD_V | MD_N);

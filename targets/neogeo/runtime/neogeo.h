@@ -51,7 +51,7 @@ typedef struct {
     uint16_t vaddr, vmod, vmode, vread;
     uint8_t anim, anim_timer, irq, sys, sound_command, sound_reply, sound_pending, nmi_enable;
     uint8_t m_bank[4], ym_addr[2], ym_regs[2][256], ym_status;
-    uint8_t board_io[128], rtc_pins, rtc_command, rtc_serial, rtc_tp, rtc_data;
+    uint8_t board_io[128], rtc_pins, rtc_command, rtc_serial, rtc_tp, rtc_data, rtc_mame_tp;
     NgInputs input;
     NgInputs input_vblank;   /* switches as latched at the VBlank that drives the BIOS poll */
     NgAudioState audio;

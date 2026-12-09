@@ -313,11 +313,31 @@ static void rtc_write(NgState *s, unsigned pins)
             s->rtc_data = s->rtc_shift & 1;
             s->rtc_data_period = 0;
         }
-        if (command == 0 || (command >= 4 && command <= 11)) {
-            s->rtc_tp = rtc_level(s->cycle, s->rtc_pulse_origin,
-                                  s->rtc_half_period, s->rtc_tp) ^ 1;
-            s->rtc_half_period = half_period[command ? command - 4 : 0];
-            s->rtc_pulse_origin = s->cycle;
+        if (command == 0) {
+            /* Register hold restarts the 64 Hz time pulse only when none is
+             * running; otherwise the uPD4990A keeps the pulse mode last set
+             * (MAME: was_testmode || !m_timer_tp->enabled()).  A BIOS loop that
+             * polls TP therefore keeps its phase across register-hold commands. */
+            if (!s->rtc_half_period) {
+                s->rtc_tp = rtc_level(s->cycle, s->rtc_pulse_origin,
+                                      s->rtc_half_period, s->rtc_tp) ^ 1;
+                s->rtc_half_period = half_period[0];
+                s->rtc_pulse_origin = s->cycle;
+            }
+        } else if (command >= 4 && command <= 11) {
+            if (s->rtc_mame_tp && command == 7) {
+                /* MAME recorder quirk: after the 4096 Hz select the BIOS still
+                 * observes a 1 Hz time pulse (no edge at the command write), so
+                 * it waits half a second before the palette loop.  Reproducing
+                 * that keeps the boot phase and $106F28 aligned with the film. */
+                s->rtc_half_period = 6000000u;
+                s->rtc_pulse_origin = s->cycle;
+            } else {
+                s->rtc_tp = rtc_level(s->cycle, s->rtc_pulse_origin,
+                                      s->rtc_half_period, s->rtc_tp) ^ 1;
+                s->rtc_half_period = half_period[command - 4];
+                s->rtc_pulse_origin = s->cycle;
+            }
         }
     }
     s->rtc_pins = (uint8_t)pins;
@@ -674,6 +694,8 @@ static int ng_init(NgMachine *m, const NgRoms *rom)
      * timing; TAS replay opts in through the Neo Geo compat profile. */
     const char *mame_alu = getenv("NG_MAME_ALU_TIMING");
     m->main.mul_fixed = mame_alu && strcmp(mame_alu, "0");
+    const char *mame_rtc = getenv("NG_MAME_RTC_TP");
+    m->state.rtc_mame_tp = mame_rtc && strcmp(mame_rtc, "0");
     ng_reset(m);
     return 1;
 }

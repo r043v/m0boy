@@ -1732,3 +1732,22 @@ sur un cœur dérivé de MAME, et `NG_MAME_ALU_TIMING=1` l'active ; sans lui, le
 multiplicateur suit le matériel. Les opérations de bit sur registre de données
 (6/8/10/8, +4 en immédiat) et les temps d'adressage effective concordent déjà
 avec le manuel ; DIVU/DIVS gardent le modèle microcode variable.
+
+### Horloge RTC et phase du compteur BIOS (2026-12-09)
+
+Deux écarts d'émulateur ont été isolés dans le profil de compatibilité MAME,
+sans changer le défaut matériel du runtime :
+
+- DIVU/DIVS : la table 68000 de MAME les fixe à 140/158 clocks ; le MC68000
+  exécute son microcode variable. `MdFull.mul_fixed` (déjà utilisé pour
+  MULU/MULS) sélectionne aussi ces valeurs fixes.
+- uPD4990A TP : après la commande 7 (4096 Hz), le BIOS rejoué par MAME observe
+  encore une impulsion à 1 Hz sans front à l'écriture. Sans cela, notre BIOS
+  quitte sa boucle de palette une demi-seconde trop tôt : le cartouche démarre
+  deux trames avant la référence et `$106F28` reste en avance d'un cran, ce qui
+  crée un objet clignotant de plus à la trame 4557. `NG_MAME_RTC_TP=1` reproduit
+  l'observation ; par défaut la puce bascule immédiatement à 4096 Hz.
+
+Avec les deux réglages : menu 285-335 identique 51/51, première instruction
+cartouche trame 569 (`$05A868`), `$106F28` identique, fenêtre 4400-4700
+pixel-identique sauf 48 px transitoires à la trame 4468.
