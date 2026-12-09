@@ -139,6 +139,15 @@ enum {
     FRT_TEMP = 0x3c, // private scratch in the on-chip state, outside the FRT register range
 };
 
+// Experimental B-bus cost (DEEPEEL_SAT_BBUS_READ / _WRITE, extra cycles per SH-2 access to $05A00000..$05FDFFFF); 0 = free.
+static unsigned bbus_env(const char *name)
+{
+    const char *v = getenv(name);
+    return v ? (unsigned)atoi(v) : 0;
+}
+static unsigned bbus_read_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_BBUS_READ"); return v; }
+static unsigned bbus_write_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_BBUS_WRITE"); return v; }
+
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
 {
     uint32_t value = 0;
@@ -152,6 +161,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
             return high << 16 | (uint32_t)ram[2] << 8 | ram[3];
         }
     }
+    if (saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_read_cost();
     time_sync(s);
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
@@ -247,6 +257,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         for (unsigned i = 0; i < width; i++) saturn_poke(s, addr + i, (uint8_t)(value >> ((width - i - 1) * 8)));
         return;
     }
+    if (saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_write_cost();
     time_sync(s);
     const uint32_t physical = saturn_physical(addr);
     uint32_t previous = 0;
@@ -927,6 +938,7 @@ static int step_inner(Saturn *s, int alternate)
 complete:
 #endif
     if (c->stop != SATURN_RUNNING) return 0;
+    cycles += s->extra_cycles; s->extra_cycles = 0;
     c->pc = next;
     c->fault_pc = 0;
     c->fault_opcode = 0;

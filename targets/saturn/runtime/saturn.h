@@ -188,6 +188,7 @@ typedef struct {
     void (*audio)(void *user, int16_t left, int16_t right); // optional stereo PCM sink at the SCSP sample clock
     void (*observe_opcode)(void *user, uint16_t opcode);
     int interp_only;
+    unsigned extra_cycles;            // accumulated by the current instruction, added to its cost
     uint64_t native_steps;
     uint8_t in_dmac;   // the on-chip DMAC loop is running: a misaligned transfer halts (DMA address error) instead of raising a CPU exception
     // Deferred device time (play path: no observe/probe, slave off).  `owed` cycles have run on the master but the devices
