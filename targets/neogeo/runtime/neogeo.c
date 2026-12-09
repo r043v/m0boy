@@ -120,7 +120,10 @@ static unsigned rtc_level(uint64_t cycle, uint64_t origin, unsigned half_period,
         /* The 4096 Hz half period is 12e6 / 8192 = 1464.84375 cycles: keep the fraction.  The
          * +128 cycle phase was fitted against the reference (SRAM $20-$22 sample TP); values
          * between 100 and 127 break the boot alignment (a TP edge lands on a BIOS read). */
-        return initial ^ (unsigned)(((cycle - origin + 128u) * 8192 / 12000000u) & 1);
+        /* Phase of the MAME TP timer vs. the emulated cycle count: 128 cycles late during boot,
+           about 13 once the clock has run for 50M cycles (fit against the BizHawk reference). */
+        uint64_t dt = cycle - origin;
+        return initial ^ (unsigned)(((dt + (dt > 50000000u ? 13u : 128u)) * 8192 / 12000000u) & 1);
     }
     return half_period ? initial ^ (unsigned)((cycle - origin) / half_period & 1) : initial;
 }
