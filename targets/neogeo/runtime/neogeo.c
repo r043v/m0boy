@@ -1,3 +1,4 @@
+
 #include "neogeo.h"
 
 #include "neogeo_native.h"
@@ -1031,7 +1032,8 @@ int ng_frame(NgMachine *m)
 static uint8_t video_rom(NgMachine *m, NgRom rom, NgDomain domain, uint32_t off, unsigned n)
 {
     if (!rom.size) return 0;
-    off %= rom.size;
+    if (off >= rom.size) off %= rom.size;
+    if (!m->observe) return rom.bytes[off];
     uint32_t value = rom.bytes[off];
     if (m->observe) {
         for (unsigned i = 1; i < n; ++i) value = value << 8 | rom.bytes[(off + i) % rom.size];
@@ -1142,13 +1144,16 @@ static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16
             code = (code & ~mask) | (s->anim & mask);
         }
         if (attr & 2) py ^= 15;
-        unsigned base = (code * 128 + py * 4) % m->rom.c.size;
+        unsigned base = code * 128 + py * 4;
+        if (base >= m->rom.c.size) base %= m->rom.c.size;
         unsigned dst = x;
         uint16_t mask = zoom_mask[width - 1];
         for (unsigned half = 0; half < 2; ++half) {
             unsigned src = base + ((half ^ (attr & 1)) ? 0 : 64);
+            if (src >= m->rom.c.size) src %= m->rom.c.size;
             uint8_t planes[4];
-            for (unsigned j = 0; j < 4; ++j) planes[j] = m->rom.c.bytes[(src + j) % m->rom.c.size];
+            if (src + 4 <= m->rom.c.size) memcpy(planes, m->rom.c.bytes + src, 4);
+            else for (unsigned j = 0; j < 4; ++j) planes[j] = m->rom.c.bytes[(src + j) % m->rom.c.size];
             video_rom(m, m->rom.c, NG_C, src, 4);
             for (unsigned p = 0; p < 8; ++p) {
                 if (!(mask & (0x8000u >> (half * 8 + p)))) continue;
@@ -1170,11 +1175,15 @@ static void scan_row(NgMachine *m, unsigned line, const uint16_t *list, uint32_t
     for (unsigned x = 0; x < NG_WIDTH; ++x) pens[x] = 0xfff;
     sprite_row(m, line, list, pens);
     fixed_row(m, line, pens);
+    const uint16_t *palette = s->palette[bank];
+    unsigned shadow = s->sys & 1, last = 0x10000;
+    uint32_t last_color = 0;
     for (unsigned x = 0; x < NG_WIDTH; ++x) {
         unsigned pen = pens[x];
-        uint16_t word = s->palette[bank][pen];
-        emit(m, NG_READ, NG_VIDEO, NG_PALETTE, pen * 2, bank * 0x2000 + pen * 2, 2, word);
-        pixels[x] = color(m, word, s->sys & 1);
+        uint16_t word = palette[pen];
+        if (m->observe) emit(m, NG_READ, NG_VIDEO, NG_PALETTE, pen * 2, bank * 0x2000 + pen * 2, 2, word);
+        if (pen != last) { last = pen; last_color = color(m, word, shadow); }
+        pixels[x] = last_color;
     }
 }
 
