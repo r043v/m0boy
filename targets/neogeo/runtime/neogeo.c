@@ -112,6 +112,7 @@ static uint8_t rom_byte(NgRom rom, uint32_t off)
 
 static unsigned rtc_level(uint64_t cycle, uint64_t origin, unsigned half_period, unsigned initial)
 {
+    if (cycle < origin) return initial ^ 1;   /* a switch of rate pending until `origin`: the old level still holds */
     return half_period ? initial ^ (unsigned)((cycle - origin) / half_period & 1) : initial;
 }
 
@@ -327,12 +328,16 @@ static void rtc_write(NgState *s, unsigned pins)
             }
         } else if (command >= 4 && command <= 11) {
             if (s->rtc_mame_tp && command == 7) {
-                /* MAME recorder quirk: after the 4096 Hz select the BIOS still
-                 * observes a 1 Hz time pulse (no edge at the command write), so
-                 * it waits half a second before the palette loop.  Reproducing
-                 * that keeps the boot phase and $106F28 aligned with the film. */
-                s->rtc_half_period = 6000000u;
-                s->rtc_pulse_origin = s->cycle;
+                /* MAME recorder quirk: the BIOS still sees the old (1 Hz) level for half a
+                 * second after the 4096 Hz select (first edge at +6e6 cycles, which keeps the
+                 * boot phase aligned with the film), then the fast pulse runs from that edge.
+                 * The fast pulse phase is still ~41 cycles / one polarity off the reference
+                 * (SRAM bytes $20-$22 sample TP); any shift of it breaks the boot alignment. */
+                unsigned level = rtc_level(s->cycle, s->rtc_pulse_origin, s->rtc_half_period, s->rtc_tp);
+                uint64_t edge = s->cycle + 6000000u;   /* the first edge comes half a second after the select (observed) */
+                s->rtc_tp = level ^ 1;        /* level after the edge; before it rtc_level reports `level` */
+                s->rtc_half_period = half_period[3];
+                s->rtc_pulse_origin = edge;
             } else {
                 s->rtc_tp = rtc_level(s->cycle, s->rtc_pulse_origin,
                                       s->rtc_half_period, s->rtc_tp) ^ 1;
