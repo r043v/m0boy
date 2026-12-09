@@ -219,10 +219,22 @@ uint16_t ng_peek16(const NgMachine *m, uint32_t a)
 static uint32_t main_read_cb(void *user, uint32_t a, unsigned n)
 {
     NgMachine *m = user;
+    NgState *s = &m->state;
+    if (!m->observe && !s->armed_read) {
+        /* Plain code and data fetches (P ROM below 1 MiB, work RAM) skip the domain classification and the event
+         * plumbing: same bytes as main_read, nothing to report. */
+        if (a < 0x100000 && (a >= 0x80 || (s->sys & 2))) {
+            const NgRom rom = m->rom.p;
+            return n == 1 ? rom_byte(rom, a) : (uint32_t)(rom_byte(rom, a) << 8 | rom_byte(rom, a + 1));
+        }
+        if ((a >> 20) == 1) {
+            const uint8_t *ram = s->wram;
+            return n == 1 ? ram[a & 0xffff] : (uint32_t)(ram[a & 0xffff] << 8 | ram[(a + 1) & 0xffff]);
+        }
+    }
     NgDomain domain;
     uint32_t off;
     uint32_t value = main_read(m, a, n, &domain, &off);
-    NgState *s = &m->state;
     if (!md_trace.quiet && s->armed_read && s->armed_addr >= a && s->armed_addr < a + n) {
         unsigned shift = 8 * (a + n - 1 - s->armed_addr);
         value = (value & ~(0xffu << shift)) | ((uint32_t)s->armed_value << shift);
@@ -479,6 +491,10 @@ static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
     (void)cpu;
     unsigned group = opcode >> 12;
     m->move_video_write = group >= 1 && group <= 3;
+    /* The fetch domain only feeds the EXEC event, the HLE BIOS entry points and the BIOS fetch diagnostic. */
+    static int trace_real = -1;
+    if (trace_real < 0) trace_real = getenv("NG_HLE_TRACE") && getenv("NG_HLE_TRACE_REAL");
+    if (!m->observe && !m->bios_hle && !trace_real) return;
     m->exec_offset = pc;
     m->exec_domain = ng_main_rom(m, pc & 0xffffff, &m->exec_offset);
     if (m->exec_domain == NG_NONE && (pc & 0xf00000) == 0x100000) {
