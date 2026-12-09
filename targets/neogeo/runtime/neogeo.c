@@ -1141,8 +1141,16 @@ static void select_sprites(NgMachine *m, unsigned line, uint16_t *list)
     while (active <= LINE_SPRITES) list[active++] = 0;
 }
 
+static uint32_t nibble_spread[256];   /* bit k of the index -> bit 4k */
+
 static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16_t *row)
 {
+    if (!nibble_spread[1])
+        for (unsigned b = 0; b < 256; ++b) {
+            uint32_t v = 0;
+            for (unsigned k = 0; k < 8; ++k) v |= (uint32_t)((b >> k) & 1) << (4 * k);
+            nibble_spread[b] = v;
+        }
     static const uint16_t zoom_mask[] = {
         0x0080, 0x0880, 0x0888, 0x2888, 0x288a, 0x2a8a, 0x2aaa, 0xaaaa,
         0xaaea, 0xbaea, 0xbaeb, 0xbbeb, 0xbbef, 0xfbef, 0xfbff, 0xffff
@@ -1202,12 +1210,19 @@ static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16
             if (src + 4 <= m->rom.c.size) memcpy(planes, m->rom.c.bytes + src, 4);
             else for (unsigned j = 0; j < 4; ++j) planes[j] = m->rom.c.bytes[(src + j) % m->rom.c.size];
             video_rom(m, m->rom.c, NG_C, src, 4);
+            unsigned hmask = (mask >> (8 - half * 8)) & 0xff;   /* bit (7 - p) selects pixel p */
+            if (!(planes[0] | planes[1] | planes[2] | planes[3])) {
+                dst = (dst + (unsigned)__builtin_popcount(hmask)) & 511;   /* fully transparent half */
+                continue;
+            }
+            uint32_t nib = nibble_spread[planes[0]] | nibble_spread[planes[2]] << 1 |
+                           nibble_spread[planes[1]] << 2 | nibble_spread[planes[3]] << 3;
+            unsigned pal = (attr >> 8) * 16;
             for (unsigned p = 0; p < 8; ++p) {
-                if (!(mask & (0x8000u >> (half * 8 + p)))) continue;
+                if (!(hmask & (0x80u >> p))) continue;
                 unsigned bit = p ^ ((attr & 1) ? 7 : 0);
-                unsigned pixel = ((planes[0] >> bit) & 1) | ((planes[2] >> bit) & 1) << 1 |
-                                 ((planes[1] >> bit) & 1) << 2 | ((planes[3] >> bit) & 1) << 3;
-                if (dst < NG_WIDTH && pixel) row[dst] = (uint16_t)((attr >> 8) * 16 + pixel);
+                unsigned pixel = (nib >> (bit * 4)) & 15;
+                if (dst < NG_WIDTH && pixel) row[dst] = (uint16_t)(pal + pixel);
                 dst = (dst + 1) & 511;
             }
         }
