@@ -31,6 +31,8 @@ struct NgMachine {
     uint16_t ycopy[SPRITES_N];            /* the vertical words the chain table below was built from */
     uint16_t chain_y[SPRITES_N], chain_h[SPRITES_N];   /* per sprite: first line and height after the sticky chain bit is resolved */
     uint8_t chain_ok;
+    z80_decoded_t zdec[0x8000];   /* decoded sound-CPU instructions of the fixed ROM window, by address (read-only memory) */
+    uint8_t zdec_tag[0x8000];     /* 0 not decoded, else 1 + the ROM that was mapped when it was (M1 cart or BIOS SM1) */
     struct QuietCache { uint8_t valid; uint64_t raster_at, watchdog_at, audio_next, frame_phase, cycle, horizon; } quiet;   /* see quiet_ticks */
     uint32_t lut[2][4096], lut_word[2][4096];          /* palette word -> ARGB, per bank, keyed by the word it was made from */
     uint8_t lut_shadow, lut_init;
@@ -86,7 +88,8 @@ NgDomain ng_sound_rom(const NgMachine *m, uint16_t a, uint32_t *offset)
     if (a >= 0xf800) return NG_NONE;
     unsigned window = a < 0xc000 ? 3 : a < 0xe000 ? 2 : a < 0xf000 ? 1 : 0;
     unsigned bits = 11 + window;
-    *offset = (((unsigned)m->state.m_bank[window] << bits) | (a & ((1u << bits) - 1))) % m->rom.m.size;
+    const uint32_t size = m->rom.m.size, at = ((unsigned)m->state.m_bank[window] << bits) | (a & ((1u << bits) - 1));
+    *offset = size & (size - 1) ? at % size : at & (size - 1);   /* a power of two (the usual M1) needs no division */
     return NG_M;
 }
 
@@ -667,11 +670,23 @@ static void sound_step(NgMachine *m)
         } else
 #endif
         {
-            z80_decoded_t d;
-            m->zfetch = 1;
-            int ok = z80_decode(c, &d);
-            m->zfetch = 0;
-            if (!ok) { c->fault = 1; return; }
+            z80_decoded_t local;
+            const z80_decoded_t *dp = &local;
+            /* The window below 0x8000 is ROM: without an observer an instruction is decoded once per address. */
+            const unsigned tag = domain == NG_M ? 1u : 2u;
+            if (!m->observe && pc < 0x8000 && (domain == NG_M || domain == NG_SM1) && m->zdec_tag[pc] == tag) {
+                dp = &m->zdec[pc];
+            } else {
+                m->zfetch = 1;
+                int ok = z80_decode(c, &local);
+                m->zfetch = 0;
+                if (!ok) { c->fault = 1; return; }
+                if (!m->observe && pc + local.length <= 0x8000 && (domain == NG_M || domain == NG_SM1)) {
+                    m->zdec[pc] = local;
+                    m->zdec_tag[pc] = (uint8_t)tag;
+                }
+            }
+            const z80_decoded_t d = *dp;
             if (domain == NG_NONE) { domain = NG_ZRAM; off = pc & 0x7ff; }
             emit(m, NG_EXEC, NG_SOUND, domain, pc, off, d.length, d.opcode);
             cycles = z80_execute_decoded(c, &d);
