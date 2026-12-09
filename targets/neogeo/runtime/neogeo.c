@@ -33,6 +33,9 @@ void ng_md_run(MdFull *cpu, uint32_t cycles);
 
 enum { VBLANK_RELOAD = 240 * NG_LINE_CYCLES + 573,
        VBLANK_IRQ = 240 * NG_LINE_CYCLES + 29, WATCHDOG = 1622015, VBLANK_IRQ_LATENCY = 20 };
+/* The reference captures a frame this many cycles before the LSPC raises the V-int (the IRQ itself
+ * keeps its time: VBLANK_IRQ_LATENCY counts from the capture instant plus this lead). */
+enum { FRAME_LEAD = 9 };
 enum { FIRST_VISIBLE = 16, SPRITES = 381, LINE_SPRITES = 96 };
 
 static void video_boundary(NgMachine *m, unsigned line);
@@ -967,13 +970,13 @@ static int tick(NgMachine *m)
     unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
     if (phase == VBLANK_RELOAD && (s->vmode & 0x40)) raster_reload(m);
     if (s->irq_late && --s->irq_late == 0) s->irq |= 4;
-    if (phase == VBLANK_IRQ) {
+    if (phase == VBLANK_IRQ - FRAME_LEAD) {
         /* Frame boundary: the BIOS (and the movie contract) samples the pads at
          * VBlank, so the frame counter and the movie input advance here, not at
          * the top of the visible scan.  This matches the reference capture's
          * "end of frame N" boundary (it is taken at VBlank). */
         s->input_vblank = s->input;
-        s->irq_late = VBLANK_IRQ_LATENCY;   /* MAME's V-int reaches the CPU this many cycles after the LSPC raises it */
+        s->irq_late = (uint8_t)(VBLANK_IRQ_LATENCY + FRAME_LEAD);   /* MAME's V-int reaches the CPU this many cycles after the LSPC raises it */
         emit(m, NG_IRQ_RAISE, NG_VIDEO, NG_LSPC, 0x64, 0, 0, 1);
         m->picture_ready = m->scanout && m->scanned == NG_HEIGHT;
         ++s->frame;
@@ -1022,7 +1025,7 @@ static uint64_t quiet_ticks(const NgMachine *m)
     unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
     uint64_t k = NG_LINE_CYCLES - phase % NG_LINE_CYCLES - 1;
     if (phase < VBLANK_RELOAD && VBLANK_RELOAD - phase - 1 < k) k = VBLANK_RELOAD - phase - 1;
-    if (phase < VBLANK_IRQ && VBLANK_IRQ - phase - 1 < k) k = VBLANK_IRQ - phase - 1;
+    if (phase < VBLANK_IRQ - FRAME_LEAD && VBLANK_IRQ - FRAME_LEAD - phase - 1 < k) k = VBLANK_IRQ - FRAME_LEAD - phase - 1;
     if (s->raster_at > s->cycle && s->raster_at - s->cycle - 1 < k) k = s->raster_at - s->cycle - 1;
     if (s->audio.next <= s->cycle) return 0;
     if (s->audio.next - s->cycle - 1 < k) k = s->audio.next - s->cycle - 1;
