@@ -31,7 +31,7 @@ void ng_md_reset(MdFull *cpu);
 void ng_md_run(MdFull *cpu, uint32_t cycles);
 
 enum { VBLANK_RELOAD = 240 * NG_LINE_CYCLES + 573,
-       VBLANK_IRQ = 240 * NG_LINE_CYCLES + 29, WATCHDOG = 1622015 };
+       VBLANK_IRQ = 240 * NG_LINE_CYCLES + 29, WATCHDOG = 1622015, VBLANK_IRQ_LATENCY = 20 };
 enum { FIRST_VISIBLE = 16, SPRITES = 381, LINE_SPRITES = 96 };
 
 static void video_boundary(NgMachine *m, unsigned line);
@@ -954,13 +954,14 @@ static int tick(NgMachine *m)
     }
     unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
     if (phase == VBLANK_RELOAD && (s->vmode & 0x40)) raster_reload(m);
+    if (s->irq_late && --s->irq_late == 0) s->irq |= 4;
     if (phase == VBLANK_IRQ) {
         /* Frame boundary: the BIOS (and the movie contract) samples the pads at
          * VBlank, so the frame counter and the movie input advance here, not at
          * the top of the visible scan.  This matches the reference capture's
          * "end of frame N" boundary (it is taken at VBlank). */
         s->input_vblank = s->input;
-        s->irq |= 4;
+        s->irq_late = VBLANK_IRQ_LATENCY;   /* MAME's V-int reaches the CPU this many cycles after the LSPC raises it */
         emit(m, NG_IRQ_RAISE, NG_VIDEO, NG_LSPC, 0x64, 0, 0, 1);
         m->picture_ready = m->scanout && m->scanned == NG_HEIGHT;
         ++s->frame;

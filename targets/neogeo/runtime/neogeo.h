@@ -47,7 +47,7 @@ typedef struct {
     uint64_t rtc_shift, rtc_pulse_origin, rtc_data_origin;
     uint32_t timer_reload, p_bank, rtc_epoch, rtc_half_period, rtc_data_period;
     uint32_t armed_addr, main_pending, frame_phase;
-    uint8_t armed_read, armed_value, irq_delay[3];
+    uint8_t armed_read, armed_value, irq_delay[3], irq_late;
     uint16_t vaddr, vmod, vmode, vread;
     uint8_t anim, anim_timer, irq, sys, sound_command, sound_reply, sound_pending, nmi_enable;
     uint8_t m_bank[4], ym_addr[2], ym_regs[2][256], ym_status;
