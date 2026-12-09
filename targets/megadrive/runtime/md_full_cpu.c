@@ -68,19 +68,41 @@ static uint32_t ea_address(MdFull *m, unsigned bits) {
     return e.addr;
 }
 
+/* Diagnostics of the environment (DP_MD_PCLOG, DP_MD_PCWATCH, DP_MD_PCFIRST): read once, then a single test per instruction.
+ * md_diag starts at -1 (unknown): the first instruction settles it. */
+static int md_diag = -1;
+static __attribute__((noinline, cold)) void md_diag_trace(MdFull *m, uint32_t start) {
+    static int pl = -2;
+    if (pl == -2) pl = getenv("DP_MD_PCLOG") ? atoi(getenv("DP_MD_PCLOG")) : -1;
+    static unsigned pw = 0;
+    if (!pw) pw = getenv("DP_MD_PCWATCH") ? (unsigned)strtoul(getenv("DP_MD_PCWATCH"), NULL, 16) : 1u;
+    static int pf = -1;
+    static uint8_t *seen;
+    if (pf < 0) { pf = getenv("DP_MD_PCFIRST") ? atoi(getenv("DP_MD_PCFIRST")) : 0; if (pf) seen = calloc(1, 1u << 23); }   /* first execution of each PC up to frame N */
+    md_diag = pl >= 0 || pw > 1u || (pf && seen);
+    if (pl >= 0 && m->frames == (unsigned)pl) fprintf(stderr, "PC %u %06x\n", (unsigned)m->frame_cycles, (unsigned)start);
+    if (pw > 1u && start == pw) fprintf(stderr, "PW f=%u fc=%u\n", (unsigned)m->frames, (unsigned)m->frame_cycles);
+    if (pf && seen && m->frames <= (unsigned)pf && start < (1u << 23) && !seen[start]) { seen[start] = 1; fprintf(stderr, "PF %u %u %06x\n", (unsigned)m->frames, (unsigned)m->frame_cycles, (unsigned)start); }
+}
+
+/* What an opcode costs by itself (md_m68k_cycles), for all 65536 opcodes: one load instead of the decode switch.
+ * Built once; every thread would write the same bytes, and the flag is only set after the last one. */
+static uint8_t md_cycle_table[65536];
+static int md_cycle_ready;
+static void md_cycle_build(void) {
+    for (unsigned op = 0; op < 65536u; ++op) md_cycle_table[op] = (uint8_t)md_m68k_cycles((uint16_t)op);
+    __atomic_store_n(&md_cycle_ready, 1, __ATOMIC_RELEASE);
+}
+
 void md_full_execute(MdFull *m, uint16_t op) {
     const unsigned top = op >> 12, reg = (op >> 9) & 7u, bits = op & 63u, mode = (op >> 3) & 7u;
     const uint32_t start = m->fault_pc;
     unsigned size;
     m->last_opcode = op;
     m->insn_cycles = m->cycles;
-    { static int pl = -2; if (pl == -2) pl = getenv("DP_MD_PCLOG") ? atoi(getenv("DP_MD_PCLOG")) : -1;
-      static unsigned pw = 0; if (!pw) pw = getenv("DP_MD_PCWATCH") ? (unsigned)strtoul(getenv("DP_MD_PCWATCH"), NULL, 16) : 1u;
-      if (pl >= 0 && m->frames == (unsigned)pl) fprintf(stderr, "PC %u %06x\n", (unsigned)m->frame_cycles, (unsigned)start);
-      if (pw > 1u && start == pw) fprintf(stderr, "PW f=%u fc=%u\n", (unsigned)m->frames, (unsigned)m->frame_cycles); }
-    { static int pf = -1; static uint8_t *seen; if (pf < 0) { pf = getenv("DP_MD_PCFIRST") ? atoi(getenv("DP_MD_PCFIRST")) : 0; if (pf) seen = calloc(1, 1u << 23); }   /* diagnostic: first execution of each PC up to frame N */
-      if (pf && seen && m->frames <= (unsigned)pf && start < (1u << 23) && !seen[start]) { seen[start] = 1; fprintf(stderr, "PF %u %u %06x\n", (unsigned)m->frames, (unsigned)m->frame_cycles, (unsigned)start); } }
-    { unsigned cyc = md_star_time() ? md_star_adjust(op, md_m68k_cycles(op)) : md_m68k_cycles(op);
+    if (__builtin_expect(md_diag != 0, 0)) md_diag_trace(m, start);
+    { if (__builtin_expect(!__atomic_load_n(&md_cycle_ready, __ATOMIC_ACQUIRE), 0)) md_cycle_build();
+      unsigned cyc = md_star_time() ? md_star_adjust(op, md_m68k_cycles(op)) : md_cycle_table[op];
       if (m->mul_fixed && (op & 0xf1f8u) == 0x5048u) cyc = 4u;   /* MAME ALU profile: ADDQ.W #n,An costs 4, not the manual's 8 */
       md_spend(m, cyc); }
     ++m->instructions;
