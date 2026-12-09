@@ -113,6 +113,12 @@ static uint8_t rom_byte(NgRom rom, uint32_t off)
 static unsigned rtc_level(uint64_t cycle, uint64_t origin, unsigned half_period, unsigned initial)
 {
     if (cycle < origin) return initial ^ 1;   /* a switch of rate pending until `origin`: the old level still holds */
+    if (half_period == 1464) {
+        /* The 4096 Hz half period is 12e6 / 8192 = 1464.84375 cycles: keep the fraction.  The
+         * +128 cycle phase was fitted against the reference (SRAM $20-$22 sample TP); values
+         * between 100 and 127 break the boot alignment (a TP edge lands on a BIOS read). */
+        return initial ^ (unsigned)(((cycle - origin + 128u) * 8192 / 12000000u) & 1);
+    }
     return half_period ? initial ^ (unsigned)((cycle - origin) / half_period & 1) : initial;
 }
 
