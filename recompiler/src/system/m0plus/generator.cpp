@@ -31,6 +31,16 @@ std::set<uint32_t> walk(const std::vector<uint8_t>& bytes, uint32_t base,
         const uint32_t handler = word(bytes, i * 4);
         if (handler & 1u) enqueue(handler & ~1u);
     }
+    /* Functions only reached through pointers (callback and method tables): an
+     * odd word of the image aimed at a push {..., lr}.  A false positive costs
+     * code size only: the translation of constant bytes stays exact. */
+    for (size_t at = 0; at + 4 <= bytes.size(); at += 4) {
+        const uint32_t value = word(bytes, at);
+        const uint32_t target = value & ~1u;
+        if ((value & 1u) && target >= base && uint64_t(target) + 2 <= uint64_t(base) + bytes.size() &&
+            (half(bytes, target - base) & 0xff00u) == 0xb500u)
+            enqueue(target);
+    }
     for (const auto& path : coverage) {
         std::ifstream file(path);
         if (!file) { error = "Cannot read M0+ coverage: " + path.string(); return {}; }
@@ -50,7 +60,31 @@ std::set<uint32_t> walk(const std::vector<uint8_t>& bytes, uint32_t base,
             }
         }
     }
-    while (!todo.empty()) {
+    std::vector<uint32_t> switches;     /* sites of `mov pc, rm`, jump tables to find */
+    auto jump_tables = [&] {
+        /* a compiled switch: a run of at least three words, even addresses
+         * close to the `mov pc` that loads them */
+        auto near_switch = [&](size_t at) {
+            const uint32_t value = word(bytes, at);
+            if ((value & 1u) || value < base || uint64_t(value) + 2 > uint64_t(base) + bytes.size())
+                return false;
+            for (uint32_t site : switches)
+                if (value - site + 4096u < 8192u) return true;
+            return false;
+        };
+        size_t run = 0;
+        for (size_t at = 0; at + 4 <= bytes.size(); at += 4) {
+            run = near_switch(at) ? run + 1 : 0;
+            if (run < 3) continue;
+            for (size_t k = run == 3 ? 0 : 2; k < 3; ++k) {
+                const uint32_t value = word(bytes, at - (2 - k) * 4);
+                if (!found.count(value)) enqueue(value);
+            }
+        }
+        switches.clear();
+    };
+    while (!todo.empty() || !switches.empty()) {
+        if (todo.empty()) { jump_tables(); continue; }
         const uint32_t pc = todo.back(); todo.pop_back();
         if (!found.insert(pc).second) continue;
         const size_t at = pc - base;
@@ -76,7 +110,8 @@ std::set<uint32_t> walk(const std::vector<uint8_t>& bytes, uint32_t base,
                                  ((op & 0x3ffu) << 12) | ((second & 0x7ffu) << 1);
             enqueue(pc + 4u + uint32_t(int32_t(imm << 7) >> 7));
         }
-        if ((op & 0xff00u) == 0x4700u || /* BX / BLX register */
+        if ((op & 0xff87u) == 0x4687u) switches.push_back(pc);
+        if ((op & 0xff80u) == 0x4700u || /* BX (BLX returns to the next instruction) */
             ((op & 0xfe00u) == 0xbc00u && (op & 0x100u)) || /* POP PC */
             ((op & 0xfc00u) == 0x4400u && ((op >> 8) & 3u) != 1u &&
              ((op & 7u) | ((op >> 4) & 8u)) == 15u)) /* ADD/MOV PC */
