@@ -1,48 +1,60 @@
-# Profile-guided build with link-time optimisation of any project m0recomp generated (cmake -P,
-# gcc): instrumented build, one training run of the game, optimised build.
-#   cmake -DSRC=<project dir with CMakeLists.txt, e.g. <out>/host> -DOUT=<dir>
-#         -DTRAIN="<executable>;<argument>;..." [-DJOBS=<n>] -P cmake/pgo-project.cmake
-# TRAIN names an executable of the build and its arguments, e.g. "rom_host;--frames;1800".
-# OUT/obj then holds the optimised binaries.  The training run must exit with status 0.
-foreach(v SRC OUT TRAIN)
-  if(NOT ${v})
-    message(FATAL_ERROR "pgo-project: -D${v}=... is required")
-  endif()
-endforeach()
+# One-command profile-guided build (cmake -P) of a project m0recomp generated, where this file
+# travels as m0boy_pgo.cmake, or of any tree that includes cmake/optimise.cmake: instrumented
+# build, training run, optimised build.  gcc or clang.
+#   cmake -DTRAIN="rom_host;--frames;1800" -P <project>/m0boy_pgo.cmake
+#
+#   TRAIN      an executable of the build and its arguments.  A generated host carries its ROM,
+#              so it needs nothing but a frame count.  The run must exit with status 0.
+#   SRC        the project (default: the directory of this file)
+#   OUT        the build directory (default: <SRC>/build-pgo); the binaries end up there
+#   TARGET     build this target only
+#   CONFIGURE  extra cmake arguments, ;-separated
+#   JOBS       parallel compilations (default 4: big generated projects need memory)
+if(NOT TRAIN)
+  message(FATAL_ERROR "pgo: -DTRAIN=\"<executable>;<argument>;...\" is required")
+endif()
+if(NOT SRC)
+  set(SRC "${CMAKE_CURRENT_LIST_DIR}")
+endif()
+get_filename_component(SRC "${SRC}" ABSOLUTE)
+if(NOT EXISTS "${SRC}/CMakeLists.txt")
+  message(FATAL_ERROR "pgo: no CMakeLists.txt in ${SRC} (-DSRC=<project>)")
+endif()
+if(NOT OUT)
+  set(OUT "${SRC}/build-pgo")
+endif()
+get_filename_component(OUT "${OUT}" ABSOLUTE)
 if(NOT JOBS)
   set(JOBS 4)
 endif()
-get_filename_component(SRC "${SRC}" ABSOLUTE)
-get_filename_component(OUT "${OUT}" ABSOLUTE)
-set(PROF "${OUT}/profile")
-set(B "${OUT}/obj")   # the same path for both stages: the profile files are named after the objects
-find_program(GCC_AR gcc-ar REQUIRED)
-find_program(GCC_RANLIB gcc-ranlib REQUIRED)
-file(REMOVE_RECURSE "${PROF}" "${B}")
-file(MAKE_DIRECTORY "${PROF}")
-file(WRITE "${OUT}/gen.rsp" "-flto=auto -fprofile-generate=${PROF}\n")
-file(WRITE "${OUT}/use.rsp" "-flto=auto -fprofile-use=${PROF} -fprofile-partial-training -Wno-missing-profile\n")
+set(only "")
+if(TARGET)
+  set(only --target ${TARGET})
+endif()
 
 function(run)
-  execute_process(COMMAND ${ARGN} RESULT_VARIABLE r OUTPUT_QUIET ERROR_VARIABLE e)
+  execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${OUT}" RESULT_VARIABLE r OUTPUT_QUIET ERROR_VARIABLE e)
   if(NOT r EQUAL 0)
-    message(FATAL_ERROR "pgo-project: ${ARGN}\n${e}")
+    message(FATAL_ERROR "pgo: ${ARGN}\n${e}")
   endif()
 endfunction()
 function(build stage)
-  run(${CMAKE_COMMAND} -S "${SRC}" -B "${B}" -G Ninja -DCMAKE_BUILD_TYPE=Release
-      -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
-      "-DCMAKE_C_FLAGS=@${OUT}/${stage}.rsp" "-DCMAKE_CXX_FLAGS=@${OUT}/${stage}.rsp"
-      "-DCMAKE_EXE_LINKER_FLAGS=@${OUT}/${stage}.rsp"
-      "-DCMAKE_AR=${GCC_AR}" "-DCMAKE_RANLIB=${GCC_RANLIB}")
-  run(${CMAKE_COMMAND} --build "${B}" -j${JOBS})
+  run(${CMAKE_COMMAND} -S "${SRC}" -B "${OUT}" -DCMAKE_BUILD_TYPE=Release -DM0BOY_PGO=${stage} ${CONFIGURE})
+  run(${CMAKE_COMMAND} --build "${OUT}" --clean-first -j ${JOBS} ${only})
 endfunction()
 
-message(STATUS "pgo-project: instrumented build")
-build(gen)
-message(STATUS "pgo-project: training run")
-list(POP_FRONT TRAIN exe)
-run("${B}/${exe}" ${TRAIN})
-message(STATUS "pgo-project: optimised build")
+file(MAKE_DIRECTORY "${OUT}")
+file(REMOVE_RECURSE "${OUT}/pgo")   # a profile of older sources would only mislead
+message(STATUS "pgo: instrumented build")
+build(generate)
+message(STATUS "pgo: training run")
+set(train ${TRAIN})
+list(POP_FRONT train exe)
+find_program(PGO_EXE NAMES ${exe} PATHS "${OUT}" "${OUT}/bin" NO_DEFAULT_PATH NO_CACHE)
+if(NOT PGO_EXE)
+  message(FATAL_ERROR "pgo: no executable ${exe} in ${OUT}")
+endif()
+run("${PGO_EXE}" ${train})
+message(STATUS "pgo: optimised build")
 build(use)
-message(STATUS "pgo-project: ${B}/${exe}")
+message(STATUS "pgo: ${PGO_EXE}")

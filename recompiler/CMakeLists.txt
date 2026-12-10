@@ -135,11 +135,14 @@ endif()
 # compile.sh, the Node frontend and existing generated-project tests.
 # libm0recomp: the whole command line as m0recomp_main() (include/m0boy/m0recomp.h)
 add_library(m0recomp_lib STATIC src/main.cpp)
-# cmake/optimise.cmake (LTO, PGO) travels with every generated host project
-set(_optimise "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/optimise.cmake")
+# cmake/optimise.cmake (LTO, PGO) and the one-command PGO build travel with every generated host project
+get_filename_component(_optimise "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/optimise.cmake" ABSOLUTE)
+get_filename_component(_pgo_project "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/pgo-project.cmake" ABSOLUTE)
 file(READ "${_optimise}" _optimise_text)
+file(READ "${_pgo_project}" _pgo_text)
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/m0boy_optimise_cmake.h"
-     CONTENT "static const char M0BOY_OPTIMISE_CMAKE[] = R\"M0OPT(@_optimise_text@)M0OPT\";\n" @ONLY)
+     CONTENT "static const char M0BOY_OPTIMISE_CMAKE[] = R\"M0OPT(@_optimise_text@)M0OPT\";\nstatic const char M0BOY_PGO_CMAKE[] = R\"M0OPT(@_pgo_text@)M0OPT\";\n" @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_pgo_project}")
 target_include_directories(m0recomp_lib PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_target_properties(m0recomp_lib PROPERTIES OUTPUT_NAME m0recomp POSITION_INDEPENDENT_CODE ON)
 target_include_directories(m0recomp_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

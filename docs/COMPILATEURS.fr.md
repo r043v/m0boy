@@ -132,7 +132,16 @@ Observé sur Metal Slug natif (clang, 3000 trames, une machine) : environ
 
 Les projets générés par `m0recomp` reçoivent le même fichier
 (`m0boy_optimise.cmake`, dans `host/` et dans les fenêtres SDL2) : LTO actif
-par défaut (`-DM0BOY_LTO=OFF` pour le couper) et PGO sur demande :
+par défaut (`-DM0BOY_LTO=OFF` pour le couper) et PGO sur demande. Ils
+reçoivent aussi `m0boy_pgo.cmake`, qui fait le tout en une commande (gcc ou
+clang) : la ROM étant compilée dans l'hôte, l'entraînement n'a besoin que d'un
+nombre de trames.
+
+```bash
+cmake -DTRAIN="jeu_host;--frames;1800" -P sortie/host/m0boy_pgo.cmake   # -> sortie/host/build-pgo
+```
+
+Le même enchaînement à la main :
 
 ```bash
 cmake -S sortie/host -B b -DM0BOY_PGO=generate && cmake --build b

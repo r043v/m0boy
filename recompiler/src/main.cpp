@@ -2117,7 +2117,8 @@ static void add_optimise(const fs::path& dir, bool host) {
         add += "set(M0BOY_LTO OFF CACHE BOOL \"Link-time optimisation of the host binaries\")\n";
     add += "include(\"${CMAKE_CURRENT_SOURCE_DIR}/m0boy_optimise.cmake\")\n";
     text.insert(after + 1, add);
-    if (write_text_file(dir / "m0boy_optimise.cmake", M0BOY_OPTIMISE_CMAKE))
+    if (write_text_file(dir / "m0boy_optimise.cmake", M0BOY_OPTIMISE_CMAKE) &&
+        write_text_file(dir / "m0boy_pgo.cmake", M0BOY_PGO_CMAKE))
         write_text_file(lists, text);
 }
 
