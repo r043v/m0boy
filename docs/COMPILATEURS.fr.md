@@ -117,6 +117,19 @@ cmake -P cmake/pgo.cmake                 # -> build-pgo/obj/bin
 cmake -DEXCLUDE='target$|end_to_end' -P cmake/pgo.cmake   # entraînement réduit
 ```
 
+Pour entraîner sur un jeu précis plutôt que sur la suite de tests, avec
+clang ou GCC, l'option `M0BOY_PGO` (`cmake/pgo-option.cmake`) s'applique à
+tout l'arbre, dans un même répertoire de build :
+
+```bash
+cmake -B build -DM0BOY_PGO=generate . && cmake --build build
+build/bin/neogeo_host jeu.zip --frames 3000      # entraînement
+cmake -B build -DM0BOY_PGO=use . && cmake --build build --clean-first
+```
+
+Observé sur Metal Slug natif (clang, 3000 trames, une machine) : environ
+20 % de cycles en moins, états identiques au bit près.
+
 Le runtime GP32 garde son propre parcours LTO/PGO
 (`targets/gp32/runtime/CMakeLists.txt`, `pgo.sh`), de même que le harnais
 Saturn autonome (`targets/saturn/CMakeLists.txt`, `SATURN_LTO`,

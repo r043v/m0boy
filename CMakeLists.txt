@@ -30,6 +30,7 @@ option(M0BOY_LTO "link-time optimisation of the host tree" ON)
 if(M0BOY_HAS_LTO AND M0BOY_LTO)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/pgo-option.cmake")
 
 add_subdirectory(targets/saturn/runtime)
 add_subdirectory(targets/neogeo/runtime)
