@@ -34,6 +34,8 @@ struct NgMachine {
     z80_decoded_t zdec[0x8000];   /* decoded sound-CPU instructions of the fixed ROM window, by address (read-only memory) */
     uint8_t zdec_tag[0x8000];     /* 0 not decoded, else 1 + the ROM that was mapped when it was (M1 cart or BIOS SM1) */
     struct QuietCache { uint8_t valid; uint64_t raster_at, watchdog_at, audio_next, frame_phase, cycle, horizon; } quiet;   /* see quiet_ticks */
+    uint64_t sound_floor;   /* run_frame: cycles already offered to the sound CPU */
+    uint8_t sound_lazy;     /* run_frame: the sound CPU catches up on demand */
     uint32_t lut[2][4096], lut_word[2][4096];          /* palette word -> ARGB, per bank, keyed by the word it was made from */
     uint8_t lut_shadow, lut_init;
     uint32_t picture[2][NG_WIDTH * NG_HEIGHT];
@@ -220,6 +222,8 @@ uint16_t ng_peek16(const NgMachine *m, uint32_t a)
     return (uint16_t)main_read(m, a & 0xffffff, 2, &domain, &off);
 }
 
+static void sound_catch_up(NgMachine *m, uint64_t end);
+
 static uint32_t main_read_cb(void *user, uint32_t a, unsigned n)
 {
     NgMachine *m = user;
@@ -236,6 +240,7 @@ static uint32_t main_read_cb(void *user, uint32_t a, unsigned n)
             return n == 1 ? ram[a & 0xffff] : (uint32_t)(ram[a & 0xffff] << 8 | ram[(a + 1) & 0xffff]);
         }
     }
+    if (m->sound_lazy && (a & 0xfe0000) == 0x320000) sound_catch_up(m, s->cycle);   /* sound reply */
     NgDomain domain;
     uint32_t off;
     uint32_t value = main_read(m, a, n, &domain, &off);
@@ -393,6 +398,9 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
 {
     NgMachine *m = user;
     NgState *s = &m->state;
+    /* Sound latch and sound ROM selection: what the sound CPU can see. */
+    if (m->sound_lazy && ((a & 0xfe0000) == 0x320000 || (a & 0xfe0000) == 0x3a0000))
+        sound_catch_up(m, s->cycle);
     NgDomain domain = NG_NONE;
     uint32_t off = a;
     unsigned byte = value & 0xff;
@@ -460,6 +468,7 @@ static unsigned main_irq(void *user)
 {
     const NgMachine *m = user;
     unsigned irq = m->state.irq;
+    if (!irq) return 0;
     for (unsigned i = 0; i < 3; ++i)
         if ((irq & (1u << i)) && !m->state.irq_delay[i]) return 3 - i;
     return 0;
@@ -539,6 +548,7 @@ static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
     /* HLE BIOS: a BIOS entry point is served by neogeo_bios_hle.c instead of
      * the (synthetic) ROM bytes the dispatcher just fetched. */
     if (m->exec_domain == NG_BIOS) {
+        if (m->sound_lazy) sound_catch_up(m, m->state.cycle);   /* a service may touch the sound board */
         /* diagnostic: every BIOS instruction fetch, with the machine clock
          * (calibrates the HLE services against the real BIOS run) */
         /* environment read once: this runs on every BIOS instruction fetch */
@@ -1015,19 +1025,27 @@ void ng_poke(NgMachine *m, uint32_t address, uint8_t value)
     m->observe = observer;
 }
 
-static int main_instruction(NgMachine *m)
+/* One 68000 instruction (or interrupt entry), md_trace already pointing here. */
+static inline int main_execute(NgMachine *m)
 {
     NgState *s = &m->state;
     uint32_t previous = m->main.cycles;
-    MdTrace trace = md_trace;
-    md_trace = (MdTrace){.user = m, .step = main_start, .end = main_end};
     ng_md_run(&m->main, 1);
     m->move_video_write = 0;
-    md_trace = trace;
-    for (unsigned i = 0; i < 3; ++i)
-        if (s->irq_delay[i]) --s->irq_delay[i];
+    if (s->irq_delay[0] | s->irq_delay[1] | s->irq_delay[2])
+        for (unsigned i = 0; i < 3; ++i)
+            if (s->irq_delay[i]) --s->irq_delay[i];
     s->main_pending = m->main.cycles - previous;
     return s->main_pending && !m->main.fault;
+}
+
+static int main_instruction(NgMachine *m)
+{
+    MdTrace trace = md_trace;
+    md_trace = (MdTrace){.user = m, .step = main_start, .end = main_end};
+    int ok = main_execute(m);
+    md_trace = trace;
+    return ok;
 }
 
 static unsigned sample_read(void *user, NgAdpcm *channel, unsigned bank)
@@ -1168,6 +1186,63 @@ int ng_step(NgMachine *m)
     return !m->sound.fault;
 }
 
+/* Runs the sound CPU through the cycles up to `end`, exactly where ng_step
+ * would have: on the first cycle that passes it, one instruction per cycle. */
+static void sound_catch_up(NgMachine *m, uint64_t end)
+{
+    NgState *s = &m->state;
+    const uint64_t now = s->cycle;
+    while (!m->sound.fault) {
+        uint64_t due = s->zcycle * 3;
+        uint64_t at = (due > m->sound_floor ? due : m->sound_floor) + 1;
+        if (at > end) break;
+        s->cycle = m->sound_floor = at;
+        sound_step(m);
+    }
+    s->cycle = now;
+    if (m->sound_floor < end) m->sound_floor = end;
+}
+
+/* A frame without an observer: the 68000 runs instruction after instruction up
+ * to the next hardware event; the sound CPU only catches up before an event or
+ * when the 68000 reaches something they share.  Same states as ng_step. */
+static int run_frame(NgMachine *m)
+{
+    NgState *s = &m->state;
+    const uint64_t frame = s->frame;
+    const MdTrace trace = md_trace;
+    md_trace = (MdTrace){.user = m, .step = main_start};
+    m->sound_floor = s->cycle;
+    m->sound_lazy = 1;
+    int ok = 1;
+    do {
+        if (!s->main_pending && !main_execute(m)) {
+            ok = 0;
+            break;
+        }
+        do {
+            uint64_t k = quiet_ticks(m);
+            if (k >= s->main_pending) {
+                s->cycle += s->main_pending;
+                s->main_pending = 0;
+            } else if (k) {
+                s->cycle += k;
+                s->main_pending -= (uint32_t)k;
+            } else {
+                sound_catch_up(m, s->cycle);
+                m->sound_lazy = 0;   /* the event does its own sound step, in order */
+                tick(m);
+                m->sound_lazy = 1;
+                m->sound_floor = s->cycle;
+            }
+        } while (s->main_pending);
+    } while (s->frame == frame && !m->sound.fault);
+    sound_catch_up(m, s->cycle);
+    m->sound_lazy = 0;
+    md_trace = trace;
+    return ok && !m->sound.fault;
+}
+
 int ng_step_sound(NgMachine *m)
 {
     NgState *s = &m->state;
@@ -1181,6 +1256,7 @@ int ng_step_sound(NgMachine *m)
 
 int ng_frame(NgMachine *m)
 {
+    if (!m->observe) return run_frame(m);
     uint64_t n = m->state.frame;
     do {
         if (!ng_step(m)) return 0;
