@@ -23,7 +23,7 @@ struct NgMachine {
     NgBiosHle *bios_hle;
     uint32_t exec_offset;
     NgDomain exec_domain;
-    uint8_t zfetch, move_video_write;
+    uint8_t zfetch;
     uint8_t scanout, picture_ready;
     unsigned scanned;
     uint64_t sound_native, sound_interp;
@@ -236,8 +236,6 @@ static void chain_sync(NgMachine *m)
     if (!m->sound_lazy || !d) return;
     m->state.cycle += d;
     m->chain_mark += d;
-    unsigned group = m->main.last_opcode >> 12;   /* what main_start would have noted */
-    m->move_video_write = group >= 1 && group <= 3;
 }
 
 static uint32_t main_read_cb(void *user, uint32_t a, unsigned n)
@@ -415,9 +413,15 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
 {
     NgMachine *m = user;
     NgState *s = &m->state;
-    if (m->sound_lazy && (a >> 20) != 1) {
-        /* Anything but work RAM may move an event, raise an interrupt or switch
-         * a bank: be on time for it and end the chain. */
+    /* VRAM address, data and modulo: the bulk of the I/O writes. */
+    if ((a & 0xfe0009) == 0x3c0000 && (a & 6) != 6 && n == 2 && !m->observe) {
+        video_reg_write(m, a & 14, (uint16_t)value);
+        return;
+    }
+    if (m->sound_lazy && (a >> 20) != 1 && (a >> 22) != 1) {
+        /* Anything but work RAM and palette may move an event, raise an
+         * interrupt or switch a bank (so may the other video registers): be on
+         * time for it and end the chain. */
         chain_sync(m);
         m->main.chain_end = m->main.chain_at;
     }
@@ -551,8 +555,7 @@ static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
 {
     NgMachine *m = user;
     (void)cpu;
-    unsigned group = opcode >> 12;
-    m->move_video_write = group >= 1 && group <= 3;
+    (void)opcode;
     /* The fetch domain only feeds the EXEC event, the HLE BIOS entry points and the BIOS fetch diagnostic. */
     static int trace_real = -1;
     if (trace_real < 0) trace_real = getenv("NG_HLE_TRACE") && getenv("NG_HLE_TRACE_REAL");
@@ -894,7 +897,6 @@ void ng_bios_hle_set_regs(NgMachine *m, const uint32_t d[8], const uint32_t a[8]
 
 void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value)
 {
-    m->move_video_write = 0;   /* the BIOS moves are plain writes, not deferred */
     video_reg_write(m, reg, value);
 }
 
@@ -1075,7 +1077,6 @@ static inline int main_execute(NgMachine *m)
     }
     m->main.chain_end = previous + chain;
     ng_md_run(&m->main, 1);
-    m->move_video_write = 0;
     if (s->irq_delay[0] | s->irq_delay[1] | s->irq_delay[2])
         for (unsigned i = 0; i < 3; ++i)
             if (s->irq_delay[i]) --s->irq_delay[i];
