@@ -52,7 +52,7 @@ enum { VBLANK_RELOAD = 240 * NG_LINE_CYCLES + 573,
 /* The reference captures a frame this many cycles before the LSPC raises the V-int (the IRQ itself
  * keeps its time: VBLANK_IRQ_LATENCY counts from the capture instant plus this lead). */
 enum { FRAME_LEAD = 9 };
-enum { FIRST_VISIBLE = 16, SPRITES = SPRITES_N, LINE_SPRITES = 96 };
+enum { FIRST_VISIBLE = 16, SPRITES = SPRITES_N, LINE_SPRITES = 96, ROW_PENS = 512 };
 
 static void video_boundary(NgMachine *m, unsigned line);
 static void video_reg_write(NgMachine *m, unsigned reg, uint16_t value);
@@ -1354,6 +1354,22 @@ static uint32_t color(const NgMachine *m, uint16_t word, int shadow)
     return 0xff000000u | ((uint32_t)dac[r] << 16) | ((uint32_t)dac[g] << 8) | dac[b];
 }
 
+/* Eight pixels at once: byte k of `pixels` is the colour number of row[k], and
+ * a zero leaves what is there. */
+static inline void paint8(uint16_t *row, uint64_t pixels, unsigned palette)
+{
+    typedef uint8_t Bytes __attribute__((vector_size(8)));
+    typedef uint16_t Pens __attribute__((vector_size(16)));
+    Bytes bytes;
+    memcpy(&bytes, &pixels, sizeof bytes);
+    const Pens pen = __builtin_convertvector(bytes, Pens);
+    Pens old;
+    memcpy(&old, row, sizeof old);
+    const Pens clear = (Pens)(pen == 0);
+    const Pens out = (old & clear) | ((pen + (uint16_t)palette) & ~clear);
+    memcpy(row, &out, sizeof out);
+}
+
 static void fixed_row(NgMachine *m, unsigned y, uint16_t *row)
 {
     const NgState *s = &m->state;
@@ -1367,11 +1383,12 @@ static void fixed_row(NgMachine *m, unsigned y, uint16_t *row)
         unsigned pens = (word >> 12) * 16;
         if (!m->observe && addr + 24 < rom.size) {   /* the four bytes of the row are inside the ROM: no per-byte wrap or event */
             const uint8_t *src = rom.bytes + addr;
-            for (unsigned i = 0; i < 4; ++i) {
-                uint8_t pix = src[offsets[i]];
-                if (pix & 15) row[x * 8 + i * 2] = pens + (pix & 15);
-                if (pix >> 4) row[x * 8 + i * 2 + 1] = pens + (pix >> 4);
-            }
+            uint64_t v = src[16] | (uint32_t)src[24] << 8 | (uint32_t)src[0] << 16 | (uint32_t)src[8] << 24;
+            if (!v) continue;   /* most of the fixed layer is transparent */
+            v = (v | v << 16) & 0x0000ffff0000ffffull;   /* one nibble per byte */
+            v = (v | v << 8) & 0x00ff00ff00ff00ffull;
+            v = (v | v << 4) & 0x0f0f0f0f0f0f0f0full;
+            paint8(row + x * 8, v, pens);
             continue;
         }
         for (unsigned i = 0; i < 4; ++i) {
@@ -1450,13 +1467,14 @@ static void select_sprites(NgMachine *m, unsigned line, uint16_t *list)
     memset(list + active, 0, (LINE_SPRITES + 1 - active) * sizeof *list);
 }
 
-/* bit k of the index -> bit 4k (a constant table: no lazy initialisation, so no race between machines run in threads) */
-#define NS(b) ((uint32_t)(((b) >> 0 & 1) << 0 | ((b) >> 1 & 1) << 4 | ((b) >> 2 & 1) << 8 | ((b) >> 3 & 1) << 12 | \
-                          ((b) >> 4 & 1) << 16 | ((b) >> 5 & 1) << 20 | ((b) >> 6 & 1) << 24 | ((uint32_t)((b) >> 7 & 1)) << 28))
-#define NS4(b) NS(b), NS((b) + 1), NS((b) + 2), NS((b) + 3)
-#define NS16(b) NS4(b), NS4((b) + 4), NS4((b) + 8), NS4((b) + 12)
-#define NS64(b) NS16(b), NS16((b) + 16), NS16((b) + 32), NS16((b) + 48)
-static const uint32_t nibble_spread[256] = { NS64(0), NS64(64), NS64(128), NS64(192) };
+/* bit k of the index -> byte k (a constant table: no lazy initialisation, so no race between machines run in threads) */
+#define BS(b) ((uint64_t)((b) >> 0 & 1) << 0 | (uint64_t)((b) >> 1 & 1) << 8 | (uint64_t)((b) >> 2 & 1) << 16 | \
+               (uint64_t)((b) >> 3 & 1) << 24 | (uint64_t)((b) >> 4 & 1) << 32 | (uint64_t)((b) >> 5 & 1) << 40 | \
+               (uint64_t)((b) >> 6 & 1) << 48 | (uint64_t)((b) >> 7 & 1) << 56)
+#define BS4(b) BS(b), BS((b) + 1), BS((b) + 2), BS((b) + 3)
+#define BS16(b) BS4(b), BS4((b) + 4), BS4((b) + 8), BS4((b) + 12)
+#define BS64(b) BS16(b), BS16((b) + 16), BS16((b) + 32), BS16((b) + 48)
+static const uint64_t byte_spread[256] = { BS64(0), BS64(64), BS64(128), BS64(192) };
 
 static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16_t *row)
 {
@@ -1524,14 +1542,19 @@ static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16
                 dst = (dst + (unsigned)__builtin_popcount(hmask)) & 511;   /* fully transparent half */
                 continue;
             }
-            uint32_t nib = nibble_spread[planes[0]] | nibble_spread[planes[2]] << 1 |
-                           nibble_spread[planes[1]] << 2 | nibble_spread[planes[3]] << 3;
+            uint64_t pixels = byte_spread[planes[0]] | byte_spread[planes[2]] << 1 |
+                              byte_spread[planes[1]] << 2 | byte_spread[planes[3]] << 3;
+            if (attr & 1) pixels = __builtin_bswap64(pixels);   /* byte p: the p-th pixel on screen */
             unsigned pal = (attr >> 8) * 16;
+            if (hmask == 0xff && dst <= ROW_PENS - 8) {   /* full width, no wrap */
+                paint8(row + dst, pixels, pal);
+                dst = (dst + 8) & 511;
+                continue;
+            }
             for (unsigned p = 0; p < 8; ++p) {
                 if (!(hmask & (0x80u >> p))) continue;
-                unsigned bit = p ^ ((attr & 1) ? 7 : 0);
-                unsigned pixel = (nib >> (bit * 4)) & 15;
-                if (dst < NG_WIDTH && pixel) row[dst] = (uint16_t)(pal + pixel);
+                unsigned pixel = (pixels >> (p * 8)) & 15;
+                if (pixel) row[dst] = (uint16_t)(pal + pixel);
                 dst = (dst + 1) & 511;
             }
         }
@@ -1541,9 +1564,9 @@ static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16
 static void scan_row(NgMachine *m, unsigned line, const uint16_t *list, uint32_t *pixels)
 {
     const NgState *s = &m->state;
-    uint16_t pens[NG_WIDTH];
+    uint16_t pens[ROW_PENS];   /* sprites wrap at 512: only the first NG_WIDTH are shown */
     unsigned bank = s->sys >> 7;
-    for (unsigned x = 0; x < NG_WIDTH; ++x) pens[x] = 0xfff;
+    for (unsigned x = 0; x < ROW_PENS; ++x) pens[x] = 0xfff;
     sprite_row(m, line, list, pens);
     fixed_row(m, line, pens);
     const uint16_t *palette = s->palette[bank];
