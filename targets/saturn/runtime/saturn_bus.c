@@ -36,7 +36,7 @@ static size_t bus_offset(const Saturn *s, uint32_t addr)
     REGION(0x05f00000u, cram);
     REGION(0x05f80000u, vdp2_regs);
     REGION(0x05fe0000u, scu);
-    REGION(0xfffffe00u, onchip);
+    REGION(SATURN_ONCHIP_BASE, onchip);
 #undef REGION
     return 0;
 }
@@ -114,6 +114,8 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE) return s->state.wram[SATURN_WRAM_SIZE + (a - SATURN_WRAM_H)];
         if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) return s->state.wram[a - SATURN_WRAM_L];
     }
+    // the SH-2's own registers: the divider and the timers are polled in tight loops
+    if (addr >= SATURN_ONCHIP_BASE) return saturn_onchip(&s->state)[addr - SATURN_ONCHIP_BASE];
     if (s->bios) {
         const uint32_t a = saturn_physical(addr);
         if (a < s->bios_size) return s->bios[a];
@@ -151,9 +153,9 @@ static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
 
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value) { store_bus_byte(s, offset, value); }
 
-void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value)
+// A big-endian store of `width` bytes at `at`, hashed as the state bytes from `offset`.
+static inline void store_bytes(Saturn *s, uint8_t *at, size_t offset, unsigned width, uint32_t value)
 {
-    const size_t offset = (size_t)(at - (uint8_t *)&s->state);
     uint64_t hash = 0;
     for (unsigned i = 0; i < width; i++) {
         const uint8_t byte = (uint8_t)(value >> ((width - i - 1) * 8));
@@ -162,6 +164,17 @@ void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value)
         at[i] = byte;
     }
     s->state.memory_hash ^= hash;
+}
+
+void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value)
+{
+    store_bytes(s, at, (size_t)(at - (uint8_t *)&s->state), width, value);
+}
+
+void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value)
+{
+    // the slave's on-chip block hashes at the same address as the master's
+    store_bytes(s, saturn_onchip(&s->state) + reg, offsetof(SaturnState, onchip) + reg, 4, value);
 }
 
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
@@ -177,6 +190,10 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
             *byte = value;
             return;
         }
+    }
+    if (addr >= SATURN_ONCHIP_BASE) {
+        store_bus_byte(s, offsetof(SaturnState, onchip) + (addr - SATURN_ONCHIP_BASE), value);
+        return;
     }
     if (s->bios && saturn_physical(addr) < s->bios_size) return;   // ROM
     {   // VDP1 framebuffer window (see saturn_peek): writes reach the buffer they address (low half = draw side,

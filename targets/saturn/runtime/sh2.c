@@ -202,14 +202,13 @@ static uint32_t read_signed(Saturn *s, uint32_t addr, unsigned width)
 
 static uint32_t chip32(Saturn *s, uint32_t reg)
 {
-    uint32_t v = 0;
-    for (unsigned i = 0; i < 4; i++) v = (v << 8) | saturn_peek(s, 0xffffff00u + reg + i);
-    return v;
+    const uint8_t *at = saturn_onchip(&s->state) + 0x100u + reg;
+    return (uint32_t)at[0] << 24 | (uint32_t)at[1] << 16 | (uint32_t)at[2] << 8 | at[3];
 }
 
 static void chip32_set(Saturn *s, uint32_t reg, uint32_t v)
 {
-    for (unsigned i = 0; i < 4; i++) saturn_poke(s, 0xffffff00u + reg + i, (uint8_t)(v >> (24 - 8 * i)));
+    saturn_poke_chip32(s, 0x100u + reg, v);   /* these are the registers from $FFFFFF00 */
 }
 
 // SH7604 hardware divider (DIVU, $FFFFFF00): DVSR 00, DVDNT 04 (32/32), DVCR 08, DVDNTH 10, DVDNTL 14 (64/32);

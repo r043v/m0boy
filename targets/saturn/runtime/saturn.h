@@ -15,6 +15,7 @@
 #define SATURN_SMPC 0x00100000u
 #define SATURN_SCU 0x05fe0000u
 #define SATURN_VDP2_REGS 0x05f80000u
+#define SATURN_ONCHIP_BASE 0xfffffe00u   /* SH-2 on-chip registers, up to the end of the address space */
 #define SATURN_CD_REGS 0x05890000u          /* CD block registers: HIRQ +08, HIRQ mask +0C, CR1..CR4 +18..+24 */
 #define SATURN_CD_DATA 0x05818000u          /* CD block data transfer register (32-bit FIFO) */
 #define SATURN_CD_DATA16 0x05898000u        /* the same FIFO through the 16-bit window */
@@ -219,6 +220,7 @@ int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size);
 uint8_t saturn_peek(const Saturn *s, uint32_t addr);
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
 void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value);   /* aligned big-endian store into the work RAM */
+void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value);   /* the same into the current SH-2's on-chip block */
 /* A byte of the state given by its offset: for device registers whose address needs no decoding. */
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value);
 SaturnInsn saturn_decode(uint16_t op);
