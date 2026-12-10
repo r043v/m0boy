@@ -1238,3 +1238,142 @@ DosX86Result dos_x86_step(DosX86 *cpu, DosX86Read read, void *context) {
     const DosX86Bus bus = { .read = read, .context = context };
     return dos_x86_execute(cpu, &bus, NULL);
 }
+
+/* ---- wait loops ------------------------------------------------------------ */
+
+enum {
+    IDLE_REACH = 64,  /* bytes a loop's closing jump may go back */
+    IDLE_LAP = 64,    /* instructions in a lap */
+    IDLE_RETRY = 256, /* backward jumps ignored after a loop that did work */
+    IDLE_HEADS = 64   /* loops remembered as doing work (a power of two) */
+};
+
+/* the caller's bus, watched for anything a skipped lap would lose */
+typedef struct {
+    const DosX86Bus *real;
+    bool busy;
+} IdleBus;
+
+static uint8_t idle_read(void *context, uint32_t at) {
+    const DosX86Bus *bus = ((IdleBus *)context)->real;
+    return at < bus->direct_size ? bus->direct[at] : bus->read(bus->context, at);
+}
+
+static uint8_t idle_fetch(void *context, uint32_t at) {
+    const DosX86Bus *bus = ((IdleBus *)context)->real;
+    if (at < bus->direct_size) return bus->direct[at];
+    return (bus->fetch ? bus->fetch : bus->read)(bus->context, at);
+}
+
+static void idle_write(void *context, uint32_t at, uint8_t value) {
+    IdleBus *watch = context;
+    const DosX86Bus *bus = watch->real;
+    if (idle_read(context, at) != value) watch->busy = true;
+    if (at < bus->direct_size) bus->direct[at] = value;
+    else bus->write(bus->context, at, value);
+}
+
+static bool same_cpu(const DosX86 *a, const DosX86 *b) {
+    if (memcmp(a->reg, b->reg, sizeof a->reg) || a->eip != b->eip || a->eflags != b->eflags ||
+        a->cr0 != b->cr0 || a->gdtr_base != b->gdtr_base || a->ldtr_base != b->ldtr_base ||
+        a->idtr_base != b->idtr_base || a->gdtr_limit != b->gdtr_limit ||
+        a->ldtr_limit != b->ldtr_limit || a->idtr_limit != b->idtr_limit)
+        return false;
+    for (unsigned i = 0; i < 6; i++)
+        if (a->seg[i].selector != b->seg[i].selector || a->seg[i].base != b->seg[i].base ||
+            a->seg[i].limit != b->seg[i].limit || a->seg[i].default32 != b->seg[i].default32)
+            return false;
+    return a->x87_control == b->x87_control && a->x87_status == b->x87_status &&
+           a->x87_tags == b->x87_tags && a->repeated == b->repeated && a->halted == b->halted &&
+           !memcmp(a->x87_registers, b->x87_registers, sizeof a->x87_registers);
+}
+
+/* the watched bus's port, interrupt and clock: the real ones, remembered */
+static bool idle_port(const DosX86Bus *bus, const DosX86 *cpu, uint16_t port, unsigned width,
+                      bool output, uint32_t *value) {
+    IdleBus *watch = bus->context;
+    watch->busy = true;
+    return watch->real->port(watch->real, cpu, port, width, output, value);
+}
+
+static bool idle_interrupt(const DosX86Bus *bus, DosX86 *cpu, uint8_t vector) {
+    IdleBus *watch = bus->context;
+    watch->busy = true;
+    return watch->real->interrupt(watch->real, cpu, vector);
+}
+
+static void idle_clock(const DosX86Bus *bus, const DosX86 *cpu) {
+    const IdleBus *watch = bus->context;
+    watch->real->clock(watch->real, cpu);
+}
+
+/* At a loop head: runs one watched lap, then the laps left before the next
+ * clock event.  Returns the instructions spent; *idle tells whether the loop
+ * qualified. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static uint64_t idle_loop(DosX86 *cpu, const DosX86Bus *bus, uint64_t max_steps,
+                          uint32_t event_steps, DosX86Result *result, bool *idle) {
+    IdleBus watch = { bus, false };
+    DosX86Bus watched = *bus;
+    watched.read = idle_read;
+    watched.fetch = idle_fetch;
+    watched.write = bus->write ? idle_write : NULL;
+    watched.port = bus->port ? idle_port : NULL;
+    watched.interrupt = bus->interrupt ? idle_interrupt : NULL;
+    watched.clock = bus->clock ? idle_clock : NULL;
+    watched.context = &watch;
+    watched.direct = NULL;
+    watched.direct_size = 0;
+    const DosX86 head = *cpu;
+    uint64_t used = 0;
+    *idle = false;
+    while (used < IDLE_LAP && used < max_steps) {
+        *result = dos_x86_execute(cpu, &watched, NULL);
+        if (*result != DOS_X86_OK) return used;
+        used++;
+        if (cpu->eip == head.eip || watch.busy) break;
+    }
+    /* a lap that met the clock saw it act: not comparable */
+    if (watch.busy || cpu->eip != head.eip || !used ||
+        (head.ticks & (event_steps - 1u)) + used >= event_steps || !same_cpu(cpu, &head))
+        return used;
+    *idle = true;
+    uint64_t laps = (event_steps - 1u - (cpu->ticks & (event_steps - 1u))) / used;
+    if (laps > (max_steps - used) / used) laps = (max_steps - used) / used;
+    cpu->ticks += (uint32_t)(laps * used);
+    return used + laps * used;
+}
+
+/* the interpreter inlined in the hot loop, as in a host that loops itself */
+#if defined(__GNUC__)
+__attribute__((flatten))
+#endif
+DosX86Result dos_x86_run(DosX86 *cpu, const DosX86Bus *bus, uint64_t max_steps,
+                         uint32_t event_steps, uint64_t *done) {
+    DosX86Result result = DOS_X86_OK;
+    uint64_t n = 0;
+    struct { uint32_t head, ignore; } busy[IDLE_HEADS] = {{0, 0}};
+    while (n < max_steps) {
+        const uint32_t from = cpu->eip;
+        result = dos_x86_execute(cpu, bus, NULL);
+        if (result != DOS_X86_OK) break;
+        n++;
+        if (from - cpu->eip - 1u >= IDLE_REACH) continue; /* not a short jump back */
+        const uint32_t head = cpu->eip, slot = head & (IDLE_HEADS - 1);
+        if (busy[slot].head == head && busy[slot].ignore) {
+            busy[slot].ignore--;
+            continue;
+        }
+        bool idle;
+        n += idle_loop(cpu, bus, max_steps - n, event_steps, &result, &idle);
+        if (result != DOS_X86_OK) break;
+        if (!idle) {
+            busy[slot].head = head;
+            busy[slot].ignore = IDLE_RETRY;
+        }
+    }
+    *done = n;
+    return result;
+}

@@ -66,4 +66,13 @@ DosX86Result dos_x86_irq(DosX86 *cpu, const DosX86Bus *bus, uint16_t selector, u
 DosX86Result dos_x86_execute(DosX86 *cpu, const DosX86Bus *bus, unsigned *length);
 DosX86Result dos_x86_step(DosX86 *cpu, DosX86Read read, void *context);
 
+/* Up to `max_steps` instructions: the same state as that many dos_x86_execute
+ * calls, with wait loops spent at once.  A loop qualifies when a whole lap
+ * leaves the CPU and memory as they were and touches no port or interrupt:
+ * only the clock can then end it, and the clock acts every `event_steps`
+ * ticks (a power of two).  Reads of the bus must have no side effect.  `done` receives the instructions run; fewer than
+ * asked means the returned result is not DOS_X86_OK. */
+DosX86Result dos_x86_run(DosX86 *cpu, const DosX86Bus *bus, uint64_t max_steps,
+                         uint32_t event_steps, uint64_t *done);
+
 #endif

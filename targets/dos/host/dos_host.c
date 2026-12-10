@@ -267,8 +267,19 @@ int main(int argc, char **argv) {
 #endif
     uint64_t step = 0;
     DosX86Result result = DOS_X86_OK;
-    while (step < steps && (result = dos_x86_execute(&cpu, &bus, NULL)) == DOS_X86_OK) {
-        ++step;
+    while (step < steps && result == DOS_X86_OK) {
+        uint64_t slice = steps - step, done = 0;
+#ifdef DOS_HOST_SDL
+        if (video) {
+            /* stop at the next frame; one instruction at a time while a key waits */
+            uint64_t frame_left = DOS_FRAME_STEPS - (cpu.ticks & (DOS_FRAME_STEPS - 1));
+            if (frame_left < slice) slice = frame_left;
+            if (display.keyboard_read != display.keyboard_write) slice = 1;
+        }
+#endif
+        result = dos_x86_run(&cpu, &bus, slice, DOS_AUDIO_CHUNK_STEPS, &done);
+        step += done;
+        if (result != DOS_X86_OK) break;
 #ifdef DOS_HOST_SDL
         if (video && (cpu.ticks & (DOS_FRAME_STEPS - 1)) == 0) {
             if (!display_frame(&display, &services, ram)) break;
