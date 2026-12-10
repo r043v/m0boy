@@ -744,10 +744,12 @@ uint32_t samd21_room(const Samd21 *b) {
 }
 
 /* Registers whose read changes nothing (SERCOM4 INTFLAG, TC4/TC5 INTFLAG,
- * STATUS, COUNT, DAC STATUS): the board only has to know the time. */
+ * STATUS, COUNT, DAC STATUS, SysTick VAL, ICSR): the board only has to know
+ * the time. */
 static int pure_status(uint32_t a) {
     const uint32_t lo = a & 0x3ffu;
-    return ((a & 0xfffffc00u) == 0x42001800u && lo == 0x18u) ||
+    return (a & ~3u) == 0xe000e018u || (a & ~3u) == 0xe000ed04u ||
+           ((a & 0xfffffc00u) == 0x42001800u && lo == 0x18u) ||
            ((a & 0xfffff800u) == 0x42003000u && (lo == 0x0eu || lo == 0x0fu || lo == 0x10u)) ||
            ((a & 0xfffffc00u) == 0x42004800u && lo == 0x07u);
 }

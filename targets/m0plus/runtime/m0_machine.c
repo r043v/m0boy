@@ -107,7 +107,10 @@ uint32_t m0_machine_read(void *context, uint32_t address, unsigned width) {
         return load_le(m->ram + address - m->ram_base, width);
     if (address >= 0xe000e000u && address < 0xe0010000u) {
         unsigned shift = (address & 3u) * 8u;
-        account(m, &m->cpu);        /* a native chain may be ahead of the timers */
+        /* A native chain may be ahead of the timers.  SysTick VAL and ICSR are
+         * read in place: VAL counts those cycles itself, and a chain never runs
+         * past a wrap, so no pending bit can change. */
+        if ((address & ~3u) != 0xe000e018u && (address & ~3u) != 0xe000ed04u) account(m, &m->cpu);
         uint32_t value = scs_word(m, address & ~3u);
         if ((address & ~3u) == 0xe000e010u)
             m->systick_ctrl &= ~(1u << 16); /* COUNTFLAG clears on read */
