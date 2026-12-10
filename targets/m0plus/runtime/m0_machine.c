@@ -80,6 +80,24 @@ static void scs_write(M0Machine *m, uint32_t address, uint32_t value, uint32_t m
     }
 }
 
+/* Brings the timers up to the CPU clock, without taking an exception. */
+static void account(M0Machine *m, const M0Cpu *cpu) {
+    uint64_t delta = cpu->cycles - m->accounted_cycles;
+    m->accounted_cycles += delta;
+    if (m->peripheral_tick) m->peripheral_tick(m->peripheral, (uint32_t)delta);
+    if ((m->systick_ctrl & 1u) && m->systick_val > delta) {
+        m->systick_val -= (uint32_t)delta;                    /* no wrap: the common case */
+    } else if (m->systick_ctrl & 1u) {
+        while (delta) {
+            uint32_t remaining = m->systick_val ? m->systick_val : m->systick_load + 1u;
+            if (delta < remaining) { m->systick_val = remaining - (uint32_t)delta; break; }
+            delta -= remaining;
+            m->systick_val = 0;
+            m->systick_ctrl |= 1u << 16;
+            if (m->systick_ctrl & 2u) m->systick_pending = 1;
+        }
+    }
+}
 uint32_t m0_machine_read(void *context, uint32_t address, unsigned width) {
     M0Machine *m = context;
     if (width != 1 && width != 2 && width != 4) { m->bus_fault = m->cpu.fault = 1; return 0; }
@@ -89,6 +107,7 @@ uint32_t m0_machine_read(void *context, uint32_t address, unsigned width) {
         return load_le(m->ram + address - m->ram_base, width);
     if (address >= 0xe000e000u && address < 0xe0010000u) {
         unsigned shift = (address & 3u) * 8u;
+        account(m, &m->cpu);        /* a native chain may be ahead of the timers */
         uint32_t value = scs_word(m, address & ~3u);
         if ((address & ~3u) == 0xe000e010u)
             m->systick_ctrl &= ~(1u << 16); /* COUNTFLAG clears on read */
@@ -109,6 +128,7 @@ void m0_machine_write(void *context, uint32_t address, uint32_t value, unsigned 
     if (address >= 0xe000e000u && address < 0xe0010000u) {
         unsigned shift = (address & 3u) * 8u;
         uint32_t mask = width == 4 ? 0xffffffffu : ((1u << (width * 8)) - 1u) << shift;
+        account(m, &m->cpu);        /* the cycles before this write run under the old registers */
         scs_write(m, address & ~3u, value << shift, mask);
         return;
     }
@@ -152,22 +172,8 @@ void m0_machine_tick(void *context, M0Cpu *cpu, uint32_t cycles) {
     M0Machine *m = context;
     /* CPU exceptions and block-accumulated cycles reach the clock without a
      * callback: account from the absolute counter. */
-    uint64_t delta = cpu->cycles - m->accounted_cycles;
     (void)cycles;
-    m->accounted_cycles += delta;
-    if (m->peripheral_tick) m->peripheral_tick(m->peripheral, (uint32_t)delta);
-    if ((m->systick_ctrl & 1u) && m->systick_val > delta) {
-        m->systick_val -= (uint32_t)delta;                    /* no wrap: the common case */
-    } else if (m->systick_ctrl & 1u) {
-        while (delta) {
-            uint32_t remaining = m->systick_val ? m->systick_val : m->systick_load + 1u;
-            if (delta < remaining) { m->systick_val = remaining - (uint32_t)delta; break; }
-            delta -= remaining;
-            m->systick_val = 0;
-            m->systick_ctrl |= 1u << 16;
-            if (m->systick_ctrl & 2u) m->systick_pending = 1;
-        }
-    }
+    account(m, cpu);
     unsigned selected = m0_machine_pending_exception(m);
     if (!selected) return;
     if (selected == 15) m->systick_pending = 0;

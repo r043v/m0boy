@@ -604,8 +604,9 @@ void samd21_idle(Samd21 *b, uint32_t loop_pc, uint32_t addr) {
     if (m->cpu.primask ? 0 : (m->nvic_pending & m->nvic_enable) || m->systick_pending || m->pendsv_pending) return;
     uint64_t limit = b->next_event < b->frame_end ? b->next_event : b->frame_end;
     if (m->systick_ctrl & 1u) {
-        uint64_t st = m->systick_val ? m->systick_val : (uint64_t)m->systick_load + 1u;
-        if (now + st < limit) limit = now + st;
+        /* from the last tick, like samd21_room: SysTick has not seen the cycles since */
+        uint64_t st = m->accounted_cycles + (m->systick_val ? m->systick_val : (uint64_t)m->systick_load + 1u);
+        if (st < limit) limit = st;
     }
     if (limit <= now + 2 * period) return;
     uint64_t n = (limit - now) / period - 1u;
