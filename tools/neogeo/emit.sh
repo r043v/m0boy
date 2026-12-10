@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "$#" -ne 4 ]; then
-    echo "Usage: $0 tophuntr.zip neogeo.zip coverage.bin OUTPUT_DIR" >&2
+    echo "Usage: $0 cart.zip neogeo.zip coverage.bin OUTPUT_DIR" >&2
     exit 2
 fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)

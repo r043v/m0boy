@@ -102,7 +102,8 @@ int ng_native_main_mapped(const MdFull *cpu, uint32_t pc)
     case NG_P:
         return pc < 0x100000 ? offset == pc : offset == pc - 0x100000;
     case NG_BIOS:
-        return pc == 0xc00000u + offset;
+        /* the HLE BIOS is a synthetic ROM: the code compiled from the real BIOS image must not run over it */
+        return !((const NgMachine *)cpu->ext_user)->bios_hle && pc == 0xc00000u + offset;
     default:
         return 0;
     }

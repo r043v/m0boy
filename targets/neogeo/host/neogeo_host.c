@@ -893,6 +893,11 @@ int main(int argc, char **argv)
     printf("frames=%u m68k_pc=%06" PRIx32 " z80_pc=%04x m68k_instructions=%" PRIu32
            " cycles=%" PRIu64 " faults=%u,%u\n",
            f, c.pc, z->pc, c.instructions, ng_state(m)->cycle, c.fault, z->fault);
+    uint64_t code[4];
+    ng_code_stats(m, code);
+    if (code[0] + code[1] + code[2] + code[3])
+        printf("native: m68k %" PRIu64 " compiled / %" PRIu64 " interpreted, z80 %" PRIu64 " compiled / %" PRIu64 " interpreted\n",
+               code[0], code[1], code[2], code[3]);
     ok = ok && (!picture || write_picture(m, picture));
     ng_destroy(m);
     ng_roms_free(&rom);

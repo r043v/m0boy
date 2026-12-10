@@ -75,12 +75,12 @@ size_t emit_sound(std::ostream &out, const std::vector<uint8_t> &coverage,
 int main(int argc, char **argv)
 {
     if (argc != 6) {
-        std::cerr << "usage: emit-neogeo tophuntr.zip neogeo.zip coverage.bin main.c sound.c\n";
+        std::cerr << "usage: emit-neogeo cart.zip neogeo.zip coverage.bin main.c sound.c\n";
         return 2;
     }
     NgRoms rom;
     char error[256];
-    if (!ng_tophuntr_load(&rom, argv[1], argv[2], nullptr, error, sizeof error)) {
+    if (!ng_cart_load(&rom, argv[1], argv[2], nullptr, nullptr, error, sizeof error)) {
         std::cerr << error << '\n';
         return 1;
     }
