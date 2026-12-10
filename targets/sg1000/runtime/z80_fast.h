@@ -381,4 +381,59 @@ static inline unsigned z80_step_fast(z80_t *c) {
     z80_finish(c, (unsigned)cycles);
     return (unsigned)cycles;
 }
+
+/* A waiting loop of an interpreted Z80, spent at once.  Call it after a step
+ * that did not move pc forward.  `room`: T-states that may pass with nothing
+ * from outside changing (no interrupt line, no other bus master); addresses
+ * below `ram_end` are plain memory, code and polled flags must be there.
+ * Returns the T-states consumed, already added to c->cycles; the state is the
+ * one stepping would have reached.
+ *  - HALT: refresh cycles until something happens.
+ *  - DJNZ $: the taken laps.
+ *  - polling loop made of NOP, EI, LD A,(nn), OR A, AND A, AND n, CP n and
+ *    jumps: nothing but A and F can change, so one lap is run for real and, if
+ *    it comes back with the same A and F, every later one is identical. */
+static inline unsigned z80_idle(z80_t *c, unsigned room, uint16_t ram_end) {
+    if (c->nmi | c->fault | c->ei_delay | (c->irq && c->iff1)) return 0;
+    if (c->halted) {
+        const unsigned n = room / 4u;
+        c->cycles += n * 4u;
+        c->r = (uint8_t)((c->r & 128) | ((c->r + n) & 127));
+        return n * 4u;
+    }
+    const uint16_t start = c->pc;
+    if (start >= ram_end - 4u) return 0;
+    uint8_t op = Z80_FAST_FETCH(start);
+    if (op == 0x10) {
+        if (Z80_FAST_FETCH((uint16_t)(start + 1)) != 0xfe) return 0;
+        unsigned n = (uint8_t)(c->b - 1);
+        if (n > room / 13u) n = room / 13u;
+        c->b = (uint8_t)(c->b - n);
+        c->cycles += n * 13u;
+        c->r = (uint8_t)((c->r & 128) | ((c->r + n) & 127));
+        return n * 13u;
+    }
+    if (op != 0x3a && op != 0xfb) return 0;
+    const uint8_t a = c->a, f = c->f, r = c->r;
+    unsigned spent = 0;
+    for (unsigned i = 0; i < 12u; ++i) {
+        const uint16_t pc = c->pc;
+        if (pc >= ram_end - 4u || spent + 13u > room) break;
+        op = Z80_FAST_FETCH(pc);
+        if (op == 0x3a) {
+            if ((uint16_t)(Z80_FAST_FETCH((uint16_t)(pc + 1)) | Z80_FAST_FETCH((uint16_t)(pc + 2)) << 8) >= ram_end) break;
+        } else if (!(op == 0x00 || op == 0xfb || op == 0xb7 || op == 0xa7 || op == 0xe6 || op == 0xfe ||
+                     op == 0x18 || (op & 0xe7) == 0x20 || op == 0xc3 || (op & 0xc7) == 0xc2))
+            break;
+        spent += z80_step_fast(c);
+        if (c->pc == start && !c->ei_delay) {
+            if (c->a != a || c->f != f) break;
+            const unsigned n = (room - spent) / spent, refresh = (unsigned)(c->r - r) & 127u;
+            c->cycles += n * spent;
+            c->r = (uint8_t)((c->r & 128) | ((c->r + n * refresh) & 127));
+            return spent + n * spent;
+        }
+    }
+    return spent;
+}
 #endif

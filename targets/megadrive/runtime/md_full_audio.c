@@ -256,7 +256,18 @@ static void z80_run(MdFull *m, uint64_t until) {
     if (!traced)
         while (z->cycles < target && !z->fault) {
             z->irq = at >= VINT_MASTER + irq_off && at < VINT_MASTER + VINT_LENGTH;
+            const uint16_t from = z->pc;
             at += z80_step_fast(z) * 15u;
+            if (at >= FRAME_MASTER) at -= FRAME_MASTER;
+            if (z->pc > from || z->cycles >= target) continue;
+            /* a waiting loop: nothing can change before the 68000 gets the
+             * bus again (past `target`) or /INT rises */
+            const uint32_t rise = VINT_MASTER + irq_off;
+            if (at >= rise && at < VINT_MASTER + VINT_LENGTH) continue;
+            uint64_t room = (at < rise ? rise - at : FRAME_MASTER - at + rise) / 15u;
+            if (room > target - z->cycles) room = target - z->cycles;
+            z->irq = 0;
+            at += z80_idle(z, (unsigned)room, 0x4000u) * 15u;
             if (at >= FRAME_MASTER) at -= FRAME_MASTER;
         }
 #endif
