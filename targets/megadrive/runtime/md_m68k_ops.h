@@ -39,7 +39,11 @@ static inline uint32_t md_sext(uint32_t v, unsigned size) {
 static inline uint8_t md_rd8(MdFull *m, uint32_t a) {
     a &= 0xffffffu;
 #ifdef MD_EXT_BUS
-    if (m->ext_rd) return (uint8_t)m->ext_rd(m->ext_user, a, 1u);
+    if (m->ext_rd) {
+        if ((a >> 20) + 1u == m->win_ram_tag) return m->win_ram[a & 0xffffu];
+        if (a - m->win_rom_lo < m->win_rom_len) return m->win_rom[a];
+        return (uint8_t)m->ext_rd(m->ext_user, a, 1u);
+    }
 #endif
     MD_T_RD(m, a, 1u);
     if (m->sram_enable && a >= 0x200000u && a < 0x210000u) return m->sram[a & 0xffffu];
@@ -50,7 +54,12 @@ static inline uint8_t md_rd8(MdFull *m, uint32_t a) {
 static inline uint16_t md_rd16(MdFull *m, uint32_t a) {
     a &= 0xffffffu;
 #ifdef MD_EXT_BUS
-    if (m->ext_rd) return (uint16_t)m->ext_rd(m->ext_user, a, 2u);
+    if (m->ext_rd) {
+        if ((a >> 20) + 1u == m->win_ram_tag)
+            return (uint16_t)(m->win_ram[a & 0xffffu] << 8 | m->win_ram[(a + 1u) & 0xffffu]);
+        if (a - m->win_rom_lo < m->win_rom_len) return (uint16_t)(m->win_rom[a] << 8 | m->win_rom[a + 1u]);
+        return (uint16_t)m->ext_rd(m->ext_user, a, 2u);
+    }
 #endif
     MD_T_RD(m, a, 2u);
     if (!(a & 1u)) {
@@ -68,7 +77,11 @@ static inline uint32_t md_rd32(MdFull *m, uint32_t a) {
 static inline void md_wr8(MdFull *m, uint32_t a, uint8_t v) {
     a &= 0xffffffu;
 #ifdef MD_EXT_BUS
-    if (m->ext_wr) { m->ext_wr(m->ext_user, a, 1u, v); return; }
+    if (m->ext_wr) {
+        if ((a >> 20) + 1u == m->win_ram_tag) m->win_ram[a & 0xffffu] = v;
+        else m->ext_wr(m->ext_user, a, 1u, v);
+        return;
+    }
 #endif
     MD_T_WR(m, a, 1u, v);
     if (a >= 0xff0000u) m->ram[a & 0xffffu] = v;
@@ -77,7 +90,13 @@ static inline void md_wr8(MdFull *m, uint32_t a, uint8_t v) {
 static inline void md_wr16(MdFull *m, uint32_t a, uint16_t v) {
     a &= 0xffffffu;
 #ifdef MD_EXT_BUS
-    if (m->ext_wr) { m->ext_wr(m->ext_user, a, 2u, v); return; }
+    if (m->ext_wr) {
+        if ((a >> 20) + 1u == m->win_ram_tag) {
+            m->win_ram[a & 0xffffu] = (uint8_t)(v >> 8);
+            m->win_ram[(a + 1u) & 0xffffu] = (uint8_t)v;
+        } else m->ext_wr(m->ext_user, a, 2u, v);
+        return;
+    }
 #endif
     MD_T_WR(m, a, 2u, v);
     if (a >= 0xff0000u && !(a & 1u)) { m->ram[a & 0xffffu] = (uint8_t)(v >> 8); m->ram[(a + 1u) & 0xffffu] = (uint8_t)v; }

@@ -1298,6 +1298,16 @@ static int run_frame(NgMachine *m)
     md_trace = (MdTrace){.user = m, .step = main_start};
     m->sound_floor = s->cycle;
     m->sound_lazy = m->audio_lazy = 1;
+    if (!s->armed_read) {
+        /* Work RAM, and the P ROM past the vectors the BIOS can swap: the
+         * same bytes as main_read_cb / main_write_cb, without the call. */
+        const uint32_t p = m->rom.p.size < 0x100000 ? m->rom.p.size : 0x100000;
+        m->main.win_ram = s->wram;
+        m->main.win_ram_tag = 2;
+        m->main.win_rom = m->rom.p.bytes;
+        m->main.win_rom_lo = 0x80;
+        m->main.win_rom_len = p > 0x81 ? p - 0x81 : 0;
+    }
     int ok = 1;
     do {
         if (!s->main_pending && !main_execute(m)) {
@@ -1324,6 +1334,7 @@ static int run_frame(NgMachine *m)
     sound_catch_up(m, s->cycle);
     audio_catch_up(m, s->cycle);
     m->sound_lazy = m->audio_lazy = 0;
+    m->main.win_ram_tag = m->main.win_rom_len = 0;
     md_trace = trace;
     return ok && !m->sound.fault;
 }

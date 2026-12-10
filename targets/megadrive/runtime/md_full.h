@@ -133,6 +133,14 @@ typedef struct MdFull {
     unsigned (*ext_level)(void *user);
     void (*ext_ack)(void *user, unsigned level);
     void *ext_user;
+    /* Direct windows around ext_rd/ext_wr, for accesses with nothing to do but
+     * move bytes.  A platform opens them only while no observer wants those
+     * accesses; all zero means closed.  Reads at win_rom_lo .. +win_rom_len-1
+     * come from win_rom[address] (both bytes of a word are readable there);
+     * the megabyte numbered win_ram_tag-1 is a 64 KiB RAM, mirrored. */
+    const uint8_t *win_rom;
+    uint32_t win_rom_lo, win_rom_len, win_ram_tag;
+    uint8_t *win_ram;
 #endif
 } MdFull;
 #ifdef MD_EXT_BUS
