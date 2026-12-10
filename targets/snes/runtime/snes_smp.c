@@ -94,11 +94,18 @@ static uint8_t smp_read(uint16_t at) {
     return machine.smp.ram[at];
 }
 
+/* DEEPEEL_SNES_SPC_STATS, asked once: these probes sit on register writes. */
+static int spc_stats(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("DEEPEEL_SNES_SPC_STATS") != NULL;
+    return on;
+}
+
 /* $F1: a timer's run bit going up restarts its stage and its output; bits 4
  * and 5 clear the CPU's bytes on ports 0/1 and 2/3 */
 static void smp_control(uint8_t v) {
     snes_smp_t *s = &machine.smp;
-    if (getenv("DEEPEEL_SNES_SPC_STATS"))
+    if (spc_stats())
         fprintf(stderr, "SPCF1 f=%u l=%u ctrl=%02x\n", machine.frames, machine.scanline, v);
     for (unsigned t = 0; t < 3; t++)
         if ((v & ~s->control) & (1u << t)) {
@@ -120,7 +127,7 @@ static void smp_write(uint16_t at, uint8_t v) {
     if ((at & 0xFFFCu) != 0xF4u || machine.spc_ports_in_ram) machine.smp.ram[at] = v;
     switch (at & 0xFFF0u) {
     case 0x00F0:
-        if ((at & 0xF) >= 0xA && (at & 0xF) <= 0xC && getenv("DEEPEEL_SNES_SPC_STATS"))
+        if ((at & 0xF) >= 0xA && (at & 0xF) <= 0xC && spc_stats())
             fprintf(stderr, "SPCTGT f=%u l=%u reg=%x v=%02x\n",
                     machine.frames, machine.scanline, at & 0xF, v);
         switch (at & 0xF) {
@@ -661,7 +668,9 @@ static void smp_wip_hit(unsigned t) {
      * DEEPEEL_SNES_WIP_TRACE record: frame, scanline, timer) */
     {
         static FILE *wf;
-        if (!wf) {
+        static int wf_tried;
+        if (!wf_tried) {
+            wf_tried = 1;
             const char *p = getenv("DEEPEEL_SNES_WIP_TRACE");
             if (p) wf = fopen(p, "wb");
         }

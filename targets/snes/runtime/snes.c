@@ -1019,7 +1019,9 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
                 if (machine.s9x_idle_skip) machine.cpu_wait_counter++;
                 {   /* the per-scanline differential trace (diagnosis only) */
                     static FILE *tracef;
-                    if (!tracef) {
+                    static int trace_tried;
+                    if (!trace_tried) {
+                        trace_tried = 1;
                         const char *path = getenv("DEEPEEL_SNES_LINE_TRACE");
                         if (path) tracef = fopen(path, "wb");
                     }
