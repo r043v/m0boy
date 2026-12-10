@@ -31,6 +31,26 @@ static void hash32(uint32_t x) {
     run_hash *= 16777619u;
   }
 }
+/* the phosphor fades to 3/4 each frame: p - ceil(p / 4), 64 pixels at a
+ * time, and most of a vector screen is black */
+typedef uint8_t Px16 __attribute__((vector_size(16)));
+static void decay(void) {
+  unsigned i = 0;
+  for (; i + 64 <= VX_W * VX_H; i += 64) {
+    Px16 w[4];
+    memcpy(w, pixels + i, 64);
+    const Px16 any = w[0] | w[1] | w[2] | w[3];
+    uint64_t lit[2];
+    memcpy(lit, &any, 16);
+    if (!(lit[0] | lit[1]))
+      continue;
+    for (int k = 0; k < 4; k++) /* a true comparison is all ones: -1 */
+      w[k] = w[k] - (w[k] >> 2) + (Px16)((w[k] & 3) != 0);
+    memcpy(pixels + i, w, 64);
+  }
+  for (; i < VX_W * VX_H; i++)
+    pixels[i] = (uint8_t)(pixels[i] * 3u / 4u);
+}
 static void plot(int x, int y, unsigned z) {
   uint8_t *p = &pixels[(unsigned)y * VX_W + (unsigned)x];
   if (*p < z)
@@ -238,8 +258,7 @@ static void explore_play(unsigned count) {
   (void)count; /* the segments bound themselves: m0x_keys ends them */
   while (!xh.stop) {
     input(explore_v, explore_keys(m0xh_keys(&xh, explore_keys)));
-    for (unsigned i = 0; i < VX_W * VX_H; i++)
-      pixels[i] = (uint8_t)(pixels[i] * 3u / 4u);
+    decay();
     vx_frame(explore_v);
     /* a discovery stops the frame run at this boundary: the machine is
      * checkpointed with the observation, the segment goes on */
@@ -455,8 +474,7 @@ int main(int argc, char **argv) {
     } else if (script) {
       input(v, script_keys((unsigned)frame));
     }
-    for (unsigned i = 0; i < VX_W * VX_H; i++)
-      pixels[i] = (uint8_t)(pixels[i] * 3u / 4u);
+    decay();
     vx_frame(v);
     frame++;
     audio_fraction += 44100u * VX_FRAME_CYCLES;
