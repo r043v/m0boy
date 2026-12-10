@@ -176,6 +176,9 @@ static void ym_key(MdYm2612 *y, unsigned ch, unsigned op, unsigned on) {
 }
 static void ym_keys(MdYm2612 *y, unsigned ch) {
     const unsigned bits = y->reg_key[ch] | (ch == 2u ? y->csm_key : 0u);
+    const MdFmOperator *const o = y->op[ch];
+    /* Keys change on a few samples only: compare the four at once. */
+    if ((unsigned)(o[0].key | o[1].key << 1 | o[2].key << 2 | o[3].key << 3) == (bits & 15u)) return;
     for (unsigned op = 0; op < 4; ++op) ym_key(y, ch, op, (bits >> op) & 1u);
 }
 
@@ -280,6 +283,15 @@ static int op_silent(const MdFmOperator *o) {
     return !o->key && o->att > EG_QUIET && !(o->ssg & 8u);
 }
 
+/* Every operator silent with its envelope at the floor: nothing of the
+ * channel moves until a key-on, and it outputs zero. */
+static int channel_idle(const MdFmOperator *o) {
+    unsigned busy = 0;
+    for (unsigned op = 0; op < 4; ++op)
+        busy |= o[op].key | (o[op].ssg & 8u) | (o[op].att ^ (unsigned)EG_FLOOR);
+    return !busy;
+}
+
 static void ym_timers(MdYm2612 *y) {
     const uint8_t control = y->reg[0][0x27];
     if ((control & 1u) && ++y->timer_a >= 1024u) {
@@ -303,7 +315,9 @@ static int clip_mix(int v, int opnb)
     return v > 256 ? 256 : v < -257 ? -257 : v;
 }
 
-static void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb) {
+/* Inlined into each chip's entry point, where the mask and the mix are constants. */
+static inline __attribute__((always_inline))
+void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb) {
     /* Key state is sampled once per sample: an off and on between two
      * samples changes nothing. */
     for (unsigned ch = 0; ch < 6; ++ch) ym_keys(y, ch);
@@ -331,6 +345,11 @@ static void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opn
         MdFmOperator *s1 = &y->op[ch][0];
         s1->prev = s1->out;           /* S1's last two outputs feed it back */
         s1->out = s1->next;
+        if (channel_idle(s1) && !(ch == 5 && (y->reg[0][0x2b] & 0x80u))) {
+            s1->next = 0;
+            if (!opnb) { *left += 4 * 32; *right += 4 * 32; }   /* the ladder effect */
+            continue;
+        }
         const unsigned bank = ch / 3u, lane = ch % 3u;
         const uint8_t b0 = y->reg[bank][0xb0 + lane], b4 = y->reg[bank][0xb4 + lane];
         /* One phase base per block/F-num: the channel's, plus channel 3's
