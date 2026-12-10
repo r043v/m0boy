@@ -11,8 +11,9 @@
 static uint8_t mem[65536], ref_mem[65536];
 static uint8_t rd(void *u, uint16_t a) { return ((uint8_t *)u)[a]; }
 static void wr(void *u, uint16_t a, uint8_t v) { ((uint8_t *)u)[a] = v; }
-static uint8_t io_in(void *u, uint16_t p) { (void)u; (void)p; return 0xff; }
-static void io_out(void *u, uint16_t p, uint8_t v) { (void)u; (void)p; (void)v; }
+static uint32_t io_log;   /* port and value of the instruction's I/O */
+static uint8_t io_in(void *u, uint16_t p) { (void)u; io_log = io_log * 31u + 0x1000000u + p; return (uint8_t)(p ^ (p >> 8) ^ 0x5a); }
+static void io_out(void *u, uint16_t p, uint8_t v) { (void)u; io_log = io_log * 31u + ((uint32_t)p << 8 | v); }
 
 #define Z80_FAST_FETCH(a) (mem[(uint16_t)(a)])
 static inline uint8_t native_read(z80_t *c, uint16_t a) { (void)c; return mem[a]; }
@@ -27,13 +28,14 @@ static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
 
 int main(void) {
     unsigned checked = 0, declined = 0, failures = 0;
-    for (unsigned prefix = 0; prefix < 3; prefix++) {
+    for (unsigned prefix = 0; prefix < 5; prefix++) { /* none, DD, FD, then every CB xx and ED xx */
         for (unsigned op = 0; op < 256; op++) {
             for (unsigned trial = 0; trial < 64; trial++) {
                 for (unsigned i = 0; i < 65536; i++) mem[i] = (uint8_t)rnd();
                 const uint16_t pc = (uint16_t)(0x4000 + (rnd() & 0x3ff));
                 unsigned n = 0;
-                if (prefix) mem[(uint16_t)(pc + n++)] = prefix == 1 ? 0xdd : 0xfd;
+                static const uint8_t lead[5] = { 0, 0xdd, 0xfd, 0xcb, 0xed };
+                if (prefix) mem[(uint16_t)(pc + n++)] = lead[prefix];
                 mem[(uint16_t)(pc + n++)] = (uint8_t)op;
                 z80_t a;
                 memset(&a, 0, sizeof a);
@@ -46,6 +48,7 @@ int main(void) {
                 b.user = ref_mem; /* the reference runs on its own copy of memory */
                 memcpy(ref_mem, mem, sizeof mem);
                 /* fast path */
+                io_log = 0;
                 int jumped;
                 const int fast = z80_fast(&a, &jumped);
                 if (fast < 0) { declined++; continue; }
@@ -54,6 +57,8 @@ int main(void) {
                 static uint8_t keep[65536];
                 memcpy(keep, mem, sizeof mem);
                 memcpy(mem, ref_mem, sizeof mem); /* native_read/write use mem */
+                const uint32_t fast_io = io_log;
+                io_log = 0;
                 z80_decoded_t d;
                 if (!z80_decode(&b, &d)) { printf("decode failed %02x %02x\n", prefix, op); failures++; memcpy(mem, keep, sizeof mem); continue; }
                 const unsigned cycles = z80_execute(&b, &d);
@@ -63,7 +68,7 @@ int main(void) {
                 memcpy(mem, keep, sizeof mem);
                 checked++;
                 if (memcmp(&a.bc, &b.bc, 6) || a.a != b.a || a.f != b.f || a.bc2 != b.bc2 || a.de2 != b.de2 || a.hl2 != b.hl2 || a.af2 != b.af2 ||
-                    a.ix != b.ix || a.iy != b.iy || a.sp != b.sp || a.pc != b.pc || a.r != b.r || a.iff1 != b.iff1 || a.iff2 != b.iff2 ||
+                    a.ix != b.ix || a.iy != b.iy || a.sp != b.sp || a.pc != b.pc || a.r != b.r || a.iff1 != b.iff1 || a.iff2 != b.iff2 || a.ei_delay != b.ei_delay || fast_io != io_log ||
                     (unsigned)fast != cycles || (!!jumped != reference_jumped && !(jumped && a.pc == b.pc)) || memcmp(mem, ref_mem, sizeof mem)) {
                     if (failures++ < 20)
                         printf("MISMATCH prefix %u op %02x: cycles %d/%u pc %04x/%04x f %02x/%02x a %02x/%02x r %02x/%02x jumped %d/%d\n",

@@ -91,6 +91,69 @@ static inline int z80_fast_index(z80_t *c, int *jumped, unsigned prefix) {
     return cycles;
 }
 
+/* A PC also takes the CB and ED prefixes, port I/O and the flag opcodes here:
+ * polling loops live on them.  Small targets keep them generic (flash size). */
+#ifndef Z80_FAST_WIDE
+#if defined(__x86_64__) || defined(__aarch64__)
+#define Z80_FAST_WIDE 1
+#else
+#define Z80_FAST_WIDE 0
+#endif
+#endif
+
+static inline void zf_refresh(z80_t *c) { c->r = (uint8_t)((c->r & 128) | ((c->r + 1) & 127)); }
+
+/* CB xx: rotates, BIT, RES, SET on a register or (HL). */
+static inline int z80_fast_cb(z80_t *c) {
+    const uint8_t op = Z80_FAST_FETCH((uint16_t)(c->pc + 1));
+    const unsigned x = op >> 6, y = (op >> 3) & 7, z = op & 7;
+    c->pc = (uint16_t)(c->pc + 2);
+    zf_refresh(c);
+    const uint8_t v = zf_get(c, z);
+    if (x == 1) {
+        c->f = (uint8_t)((c->f & Z80_C) | Z80_H | (v & (Z80_Y | Z80_X)) |
+                         ((v & (1u << y)) ? ((y == 7) ? Z80_S : 0) : (Z80_Z | Z80_PV)));
+        return z == 6 ? 12 : 8;
+    }
+    zf_set(c, z, x == 0 ? z80_rotate(c, v, y) : x == 2 ? (uint8_t)(v & ~(1u << y)) : (uint8_t)(v | (1u << y)));
+    return z == 6 ? 15 : 8;
+}
+
+/* ED xx: IN r,(C), OUT (C),r, ADC/SBC HL,rr and LD (nn),rr both ways. */
+static inline int z80_fast_ed(z80_t *c) {
+    const uint8_t op = Z80_FAST_FETCH((uint16_t)(c->pc + 1));
+    const unsigned y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
+    if ((op >> 6) != 1 || z > 3) return -1;
+    if (z == 3) {
+        const uint16_t nn = (uint16_t)(Z80_FAST_FETCH((uint16_t)(c->pc + 2)) | (Z80_FAST_FETCH((uint16_t)(c->pc + 3)) << 8));
+        c->pc = (uint16_t)(c->pc + 4);
+        zf_refresh(c);
+        if (q) *z80_pair(c, p, 0) = z80_word(c, nn); else z80_store_word(c, nn, *z80_pair(c, p, 0));
+        return 20;
+    }
+    c->pc = (uint16_t)(c->pc + 2);
+    zf_refresh(c);
+    if (z == 0) {
+        const uint8_t v = c->in(c->user, c->bc);
+        if (y != 6) zf_set(c, y, v);
+        c->f = (uint8_t)((c->f & 1) | z80_szp(v));
+        return 12;
+    }
+    if (z == 1) {
+        c->out(c->user, c->bc, y == 6 ? 0 : zf_get(c, y));
+        return 12;
+    }
+    const uint16_t a = c->hl, b = *z80_pair(c, p, 0);
+    const unsigned carry = c->f & 1;
+    const uint32_t value = q ? (uint32_t)a + b + carry : (uint32_t)a - b - carry;
+    const uint16_t r = (uint16_t)value;
+    c->f = (uint8_t)(((r >> 8) & (Z80_S | Z80_Y | Z80_X)) | (r ? 0 : Z80_Z) |
+                     (((a ^ b ^ r) & 0x1000) ? Z80_H : 0) | ((value >> 16) & 1) | (q ? 0 : Z80_N) |
+                     ((((q ? ~(a ^ b) : (a ^ b)) & (a ^ r)) & 0x8000) ? Z80_PV : 0));
+    c->hl = r;
+    return 15;
+}
+
 /* T-states of the instruction, or -1 when it needs the generic decoder.
  * *jumped: the instruction transferred control (the interpreter ends its
  * block there, exactly as when the generic path changes pc).  On success
@@ -194,6 +257,14 @@ static inline int z80_fast(z80_t *c, int *jumped) {
             }
             return 8;
         }
+        if (Z80_FAST_WIDE && z == 7) { /* DAA, CPL, SCF, CCF */
+            if (y == 4) z80_daa(c);
+            else if (y == 5) { c->a = (uint8_t)~c->a; c->f = (uint8_t)((c->f & (Z80_S | Z80_Z | Z80_PV | Z80_C)) | Z80_H | Z80_N | (c->a & (Z80_Y | Z80_X))); }
+            else if (y == 6) c->f = (uint8_t)((c->f & (Z80_S | Z80_Z | Z80_PV)) | Z80_C | (c->a & (Z80_Y | Z80_X)));
+            else c->f = (uint8_t)((c->f & (Z80_S | Z80_Z | Z80_PV)) | ((c->f & 1) ? Z80_H : Z80_C) | (c->a & (Z80_Y | Z80_X)));
+            c->pc = (uint16_t)(c->pc + 1);
+            return 4;
+        }
         return -1;
     }
     if (x == 2) { /* ALU A,r / A,(HL) */
@@ -247,7 +318,18 @@ static inline int z80_fast(z80_t *c, int *jumped) {
                 c->pc = (uint16_t)(c->pc + 1);
                 return 19;
             }
-            return -1; /* CB prefix, OUT/IN (n), DI, EI */
+            if (!Z80_FAST_WIDE) return -1;
+            if (y == 1) return z80_fast_cb(c);
+            if (y == 2 || y == 3) { /* OUT (n),A / IN A,(n) */
+                const uint16_t port = (uint16_t)((c->a << 8) | Z80_FAST_FETCH((uint16_t)(c->pc + 1)));
+                c->pc = (uint16_t)(c->pc + 2);
+                if (y == 2) c->out(c->user, port, c->a); else c->a = c->in(c->user, port);
+                return 11;
+            }
+            c->iff1 = c->iff2 = (y == 7); /* DI, EI */
+            c->ei_delay = y == 7 ? 2 : 0;
+            c->pc = (uint16_t)(c->pc + 1);
+            return 4;
         case 4: { /* CALL cc,nn */
             const uint16_t nn = (uint16_t)(Z80_FAST_FETCH((uint16_t)(c->pc + 1)) | (Z80_FAST_FETCH((uint16_t)(c->pc + 2)) << 8));
             c->pc = (uint16_t)(c->pc + 3);
@@ -267,7 +349,7 @@ static inline int z80_fast(z80_t *c, int *jumped) {
                 *jumped = 1;
                 return 17;
             }
-            return -1; /* DD, ED, FD prefixes */
+            return Z80_FAST_WIDE && p == 2 ? z80_fast_ed(c) : -1; /* ED; DD and FD came first */
         case 6: /* ALU A,n */
             z80_alu(c, y, Z80_FAST_FETCH((uint16_t)(c->pc + 1)));
             c->pc = (uint16_t)(c->pc + 2);
