@@ -47,21 +47,19 @@ static int chip_role(const char *s, unsigned *region, uint32_t *number)
     if (letters == 2 && s[0] == 's' && s[1] == 'p') {
         if (n < 2) { *region = RBIOS; *number = 1; return 1; }   /* sp1: security chip */
         *region = RP;
-        *number = n;
+        *number = 2 * n;
         return 1;
     }
-    /* "ep1": the FBNeo / MAME name of an alternate/encrypted P chip
-     * (Puzzle Bobble d96-07.ep1, Metal Slug X 250-p2.ep1).  It follows the
-     * normal P chip of the same cart, so number it after it; the encrypted
-     * ones are dropped by the signature check in collect_chips. */
+    /* "epN": mask-ROM P chips.  They sort by N, after a "pN" of the same N:
+     * ep1..ep4 then p5 (Samurai Shodown III), p1 then ep1 (Metal Slug X). */
     if (letters == 2 && s[0] == 'e' && s[1] == 'p') {
         *region = RP;
-        *number = n + 1;
+        *number = 2 * n + 1;
         return 1;
     }
     if (letters != 1) return 0;
     switch (s[0]) {
-    case 'p': *region = RP; *number = n; return 1;
+    case 'p': *region = RP; *number = 2 * n; return 1;
     case 'm': *region = RM; *number = n; return 1;
     case 's': *region = RS; *number = n; return 1;
     case 'c': *region = RC; *number = n; return 1;
@@ -70,10 +68,25 @@ static int chip_role(const char *s, unsigned *region, uint32_t *number)
     return 0;
 }
 
+static int chip_stem(const char *base, unsigned *region, uint32_t *number);
+
 static int chip_suffix(const char *base, unsigned *region, uint32_t *number)
 {
     const char *dot = strrchr(base, '.');
-    if (dot && dot != base && chip_role(dot + 1, region, number)) return 1;
+    if (dot && dot != base && chip_role(dot + 1, region, number)) {
+        /* a mislabelled sprite chip keeps its real number in the stem
+         * (Janshin Densetsu "048-c2.c1") */
+        unsigned r;
+        uint32_t n;
+        if (*region == RC && chip_stem(base, &r, &n) && r == RC) *number = n;
+        return 1;
+    }
+    return chip_stem(base, region, number);
+}
+
+static int chip_stem(const char *base, unsigned *region, uint32_t *number)
+{
+    const char *dot = strrchr(base, '.');
     /* FBNeo sets rename chips but keep the role in the stem: "cnbe-c1.bin",
      * "pong_p1.rom".  The extension alone failed, so try after the last
      * "-" / "_" separator before the dot. */
@@ -106,22 +119,6 @@ static int p_has_signature(const uint8_t *data, uint32_t size)
         if (sig == 7 || straight == 7) return 1;
     }
     return 0;
-}
-
-/* "ep<N>" role tag (after the last dot, or the FBNeo stem fallback). */
-static int role_is_ep(const char *s)
-{
-    return s[0] == 'e' && s[1] == 'p' && s[2] >= '0' && s[2] <= '9';
-}
-static int chip_role_is_ep(const char *base)
-{
-    const char *dot = strrchr(base, '.');
-    unsigned region, number;
-    if (dot && dot != base && chip_role(dot + 1, &region, &number))
-        return role_is_ep(dot + 1);          /* the extension is the role */
-    const char *sep = dot ? dot : base + strlen(base);
-    while (sep > base && sep[-1] != '-' && sep[-1] != '_') --sep;
-    return sep != base && role_is_ep(sep);   /* FBNeo stem fallback */
 }
 
 typedef struct { const char *name; uint32_t crc; } Bios;
@@ -235,16 +232,6 @@ static int collect_chips(const char *path, Chip **out, unsigned *count, int cart
             goto done;
         }
         c->crc = crc32(0, c->data, size);
-        /* An encrypted "ep" P chip (Metal Slug X 250-p2.ep1) has no cart
-         * signature: drop it, exactly as the loader ignored it before, instead
-         * of feeding ciphertext to the CPU.  A plain one (Puzzle Bobble
-         * d96-07.ep1) is kept as P. */
-        if (cart && c->region == RP && chip_role_is_ep(base) &&
-            !p_has_signature(c->data, size)) {
-            free(c->name);
-            free(c->data);
-            continue;
-        }
         if (!cart && c->number == 3) {   /* provisional security chip: only a known BIOS keeps it */
             unsigned known = 0;
             for (unsigned b = 0; b < sizeof bios_table / sizeof *bios_table; ++b)
@@ -388,7 +375,7 @@ static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap,
         if (c->region == RBIOS) continue;   /* copied by ng_cart_load after selection */
         uint8_t *dest = regions[c->region]->bytes + offset[c->region];
         if (c->region == RP) {
-            if (c->number == 1 && offset[RP] == 0 && c->size >= 0x220) {
+            if (offset[RP] == 0 && c->size >= 0x220) {
                 /* encrypted MAME sets (kof95+, garou, svc…) ship a scrambled
                  * first chip: no "NEO-GEO" signature at $100 — of either half
                  * (half-reversed dumps), in either byte order.  Reject them
@@ -401,10 +388,12 @@ static int assemble(NgRoms *r, Chip *chips, unsigned n, char *error, size_t cap,
                 }
             }
             if (c->size & 1) {
-                snprintf(error, cap, "odd P chip %u (%u bytes)", c->number, c->size);
+                snprintf(error, cap, "odd P chip %u (%u bytes)", c->number / 2, c->size);
                 return 0;
             }
-            if (c->size >= 0x200000 && p_halves_swapped(c->data, c->size)) {
+            /* only the chip holding the vectors: a banked chip starts with
+             * padding often enough to fool the half-order test */
+            if (offset[RP] == 0 && c->size >= 0x200000 && p_halves_swapped(c->data, c->size)) {
                 /* MAME loads the upper half first (ROM_LOAD at size/2, ROM_CONTINUE at 0):
                  * Metal Slug NGM-201 and friends keep the vectors' bank last in the file. */
                 for (uint32_t j = 0; j < c->size / 2; ++j) {
@@ -718,7 +707,7 @@ int ng_tophuntr_verify(const char *cart)
     unsigned n = 0;
     char error[128];
     int ok = collect_chips(cart, &chips, &n, 1, NULL, error, sizeof error) &&
-        chip_is(chips, n, RP, 1, 0x69fa9e29) && chip_is(chips, n, RM, 1, 0x3f84bb9f) &&
+        chip_is(chips, n, RP, 2 /* p1 */, 0x69fa9e29) && chip_is(chips, n, RM, 1, 0x3f84bb9f) &&
         chip_is(chips, n, RC, 1, 0xfa720a4a) && chip_is(chips, n, RV, 1, 0xc1f9c2db);
     for (unsigned i = 0; i < n; ++i) free(chips ? chips[i].data : NULL);
     free(chips);
