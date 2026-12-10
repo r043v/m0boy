@@ -895,16 +895,69 @@ void snes_apu_compat_run(int32_t clock, int cpu_idle) {
     smp_compat_set_next(next);
 }
 
+/* MOV A/X/Y,$FD..$FF followed by BEQ back to it: the program waits for a
+ * timer.  Returns the timer's number plus one while that wait cannot end
+ * before the timer's next tick. */
+static unsigned smp_timer_wait(const snes_smp_t *s) {
+    const uint16_t pc = s->pc;
+    if (pc >= 0xFFB0u || (s->psw & PSW_P)) return 0;
+    const uint8_t op = s->ram[pc];
+    if (op != 0xE4 && op != 0xF8 && op != 0xEB) return 0;
+    const unsigned t = (unsigned)s->ram[pc + 1] - 0xFDu;
+    if (t > 2u || s->ram[pc + 2] != 0xF0 || s->ram[pc + 3] != 0xFC || s->timer_out[t]) return 0;
+    return t + 1u;
+}
+
+/* Run at once the laps of that wait whose instructions commit before the last
+ * tick of a grant (`due`: the credit they can see); each reads 0 again.  A
+ * lap is MOV (needs 3, takes 3) and BEQ taken (needs 2, takes 4). */
+static void smp_skip_wait(snes_smp_t *s, int due) {
+    const unsigned laps = due >= 5 ? (unsigned)(due + 2) / 7u : 0u;
+    const int rest = due - (int)laps * 7;
+    if (!laps && rest < 3) return;
+    const uint8_t op = s->ram[s->pc];
+    *(op == 0xE4 ? &s->a : op == 0xF8 ? &s->x : &s->y) = 0;
+    nz(0, &s->psw);
+    s->credit = (int16_t)(s->credit - (int)laps * 7);
+    if (rest >= 3) { s->pc = (uint16_t)(s->pc + 2); s->credit = (int16_t)(s->credit - 3); }
+}
+
+/* The instructions that commit before the last tick of a grant see no timer
+ * step and no DSP sample of it: run them in a row, ahead of those. */
+static inline void smp_run_due(snes_smp_t *s, int due) {
+    while (!s->halted) {
+        const uint16_t pc = s->pc;
+        const uint8_t op = smp_in_ipl(s) ? snes_smp_ipl_rom[pc - 0xFFC0] : s->ram[pc];
+        if (due < (int)smp_instruction_cycles(op)) break;
+        const int cyc = (int)smp_step();
+        smp_stat_ops++;
+        due -= cyc;
+        s->credit = (int16_t)(s->credit - cyc);
+    }
+}
+
 static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
+    /* a timing sink wants every instruction at its own tick */
+    int stepped = 0;
+#ifdef SNES_TRACE
+    stepped = snes_sinks.smp_timing || snes_apu_trace_file();
+#endif
     while (ticks) {
-        /* Nothing happens before the next timer step, DSP sample or the tick
-         * that pays for the next instruction: go there in one grant, with
-         * the same order of events as tick by tick. */
+        /* Nothing happens before the next timer step or DSP sample: go there
+         * in one grant, with the same order of events as tick by tick. */
         unsigned chunk = 32u - s->dsp_acc;
-        if (!machine.s9x_idle_skip) {
+        unsigned wait = 0;
+        const int running = !machine.s9x_idle_skip && !s->halted && !machine.smp_frozen;
+        if (running && !stepped)
+            wait = smp_timer_wait(s);
+        if (wait) {
+            /* only the awaited timer matters: the loops below take any number
+             * of DSP samples and of the other timers' ticks */
+            chunk = wait == 3u ? 16u - s->tick64k : 128u - s->tick8k;
+        } else if (!machine.s9x_idle_skip) {
             if (16u - s->tick64k < chunk) chunk = 16u - s->tick64k;
             if (128u - s->tick8k < chunk) chunk = 128u - s->tick8k;
-            if (!s->halted && !machine.smp_frozen) {
+            if (running && stepped) {
                 const uint8_t next = smp_in_ipl(s)
                     ? snes_smp_ipl_rom[s->pc - 0xFFC0] : s->ram[s->pc];
                 const int owed = (int)smp_instruction_cycles(next) - s->credit;
@@ -913,6 +966,8 @@ static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
         }
         if (chunk > ticks) chunk = (unsigned)ticks;
         ticks -= chunk;
+        if (wait) smp_skip_wait(s, s->credit + (int)chunk - 1);
+        else if (running && !stepped) smp_run_due(s, s->credit + (int)chunk - 1);
         s->spc_cycles += chunk;
         smp_stat_ticks += chunk;
         if (!machine.s9x_idle_skip) {
