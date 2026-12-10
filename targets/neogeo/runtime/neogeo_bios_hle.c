@@ -75,6 +75,13 @@ struct NgBiosHle {
      * as empty in-game attract.  Parked = a synthetic `bra.s *` at
      * $C1FF00; the input tick credits coins and launches like the menu. */
     int menu_wait, menu_active, menu_started, menu_countdown, menu_launched;
+    uint64_t menu_launch_frame;   /* end of the BIOS's logo animation */
+    /* Service Mode, reduced to what changes the machine: which screen, the
+     * cursor of each, and the pad of the previous frame (edge detection). */
+    int service_screen;           /* 0 closed, 1 top, 2 soft-DIP list, 3 game settings */
+    int service_cursor[4];
+    uint8_t service_pad;
+    uint8_t launch_trim;          /* INT1s left before the one that ends the BIOS phase */
     uint64_t menu_last_frame;
     uint64_t credit_last_frame;
     int credit_fresh;         /* a coin was credited this frame (frame hook) */
@@ -93,6 +100,24 @@ static unsigned bcd_add(unsigned a, unsigned b);   /* defined with the credit se
  * $10FDAE=3, $10FDAF=2, the credit record at $10FDB0..$10FDB7 and the
  * cleared coin counters.  The synthetic $C11286 then jumps to the cartridge
  * entry at $122. */
+static void wram_wr32(NgState *s, unsigned off, uint32_t v);
+
+/* The battery-RAM time chains SYSTEM_IO runs once a frame: the real BIOS has
+ * run them 16 frames further than the parked HLE when it relaunches (the
+ * 60-frame chain $D0005D/5C), and one frame further for the seconds divider
+ * $D0004C and the output timer $D00038.  Their carries change the cost of
+ * SYSTEM_IO, hence the cycle the game resumes on. */
+static void hle_advance_clocks(uint8_t *k)
+{
+    for (unsigned i = 0; i < 16; ++i) {
+        if (--k[0x5D]) continue;
+        k[0x5D] = 0x3C;
+        if (++k[0x5C] >= 0x3C) { k[0x5C] = 0; ++k[0x5B]; }
+    }
+    k[0x4C] = k[0x4C] ? (uint8_t)(k[0x4C] - 1) : 0x3B;
+    if (k[0x38]) --k[0x38];
+}
+
 static void hle_menu_launch(NgMachine *m)
 {
     NgState *s = ng_state(m);
@@ -106,52 +131,30 @@ static void hle_menu_launch(NgMachine *m)
     ng_bios_hle_set_regs(m, d, a);
     ng_bios_hle_set_a5(m, 0x10f300);   /* the hand-off code addresses BIOS RAM through a5 */
     h->menu_active = 0;
-    s->wram[0xFD81] = 3;
+    s->wram[0xFD81] = 2;
     s->wram[0xFDAE] = (uint8_t)d0;
-    s->wram[0xFDAF] = 2;
-    s->wram[0xFDB0] = 1; s->wram[0xFDB1] = 1;
+    s->wram[0xFDAF] = 1;
+    s->wram[0xFDB0] = 0; s->wram[0xFDB1] = 0;
     s->wram[0xFDB2] = 0; s->wram[0xFDB3] = 0;
-    s->wram[0xFDB4] = 3;
+    s->wram[0xFDB4] = 0;
     s->wram[0xFDB5] = 0;
     s->wram[0xFDB6] = 1; s->wram[0xFDB7] = 1;
     s->wram[0xFDDA] = 0; s->wram[0xFDDB] = 0;
     s->wram[0xFD94] = 0; s->wram[0xFD9A] = 0;
-    k[0x34] = k[0x35] = 0;
-    k[0x24] = k[0x25] = 0;
+    /* The BIOS timers as the relaunch leaves them: SYSTEM_IO ignores credits
+     * while $10FEE1 counts down, its frame counter ($10FE88) has just been
+     * restarted, and the two controller records are mid-period. */
+    s->wram[0xFEE1] = 11; s->wram[0xFEE2] = 1;
+    wram_wr32(s, 0xFE88, 3);
+    s->wram[0xFD99] = 6; s->wram[0xFD9F] = 6;
+    hle_advance_clocks(k);
     h->menu_launched = 1;
+    h->launch_trim = 2;           /* the hand-off waits for two VBlanks */
     ng_set_pc(m, 0xc11286);
 }
 
-/* One movie/menu frame: the BIOS's own per-VBlank coin and start handling.
- * The coin counter is BCD at $D00024/$D00025 against the pulses-per-coin
- * byte at $D0003A/$D0003C; the credits-per-coin byte follows it.  The real
- * menu launches on the start press (Metal Slug: start at 578, game at 580). */
-static void hle_menu_handoff(NgMachine *m)
-{
-    NgState *s = ng_state(m);
-    struct NgBiosHle *h = hle_of(m);
-    uint8_t *k = s->sram;
-    uint32_t d[8], a[8];
-    ng_bios_hle_regs(m, d, a);
-    d[0] = (k[0x34] | k[0x35]) ? 3u : 2u;
-    d[1] = 2;
-    ng_bios_hle_set_regs(m, d, a);
-    ng_bios_hle_set_a5(m, 0x10f300);
-    s->wram[0xFD80] = 0x82;
-    s->wram[0xFD81] = 2;
-    s->wram[0xFDAE] = 3;
-    s->wram[0xFDAF] = 1;
-    s->wram[0xFDB4] = 0;
-    /* the door pass clears the boot record type (4) to 0 once a standard pad
-     * answers; otherwise the cartridge treats the pad as absent and ignores
-     * the movie's start/buttons */
-    s->wram[0xFD94] = 0;
-    s->wram[0xFD9A] = 0;
-    h->menu_active = 0;
-    h->menu_launched = 1;
-    ng_set_pc(m, 0x122);
-}
-
+/* The coin counter is BCD at $D00024/$D00025 against the pulses-per-coin
+ * byte at $D0003A/$D0003C; the credits-per-coin byte follows it. */
 static int hle_coin_tick(NgMachine *m)
 {
     NgState *s = ng_state(m);
@@ -184,21 +187,128 @@ void ng_bios_hle_frame(NgMachine *m)
     if (h && h->armed && hle_coin_tick(m)) h->credit_fresh = 1;
 }
 
+/* What the BIOS saves to battery RAM when the cartridge returns from its first
+ * (initialisation) entry: the soft-DIP bytes ($C122D8: $10FD84..93 into
+ * $D00220 + 16*index) and the game's own backup block ($C12322: the area the
+ * header names at $10E, length at $112, into $D00320 + $1000*index).  The index
+ * is the per-slot word at $D00124 + 4*slot + 2; slot is $D00108. */
+static void hle_save_game_backup(NgMachine *m)
+{
+    uint8_t *k = ng_state(m)->sram;
+    unsigned slot = k[0x108];
+    if (slot >= 8) return;
+    unsigned index = (unsigned)k[0x124 + slot * 4 + 2] << 8 | k[0x124 + slot * 4 + 3];
+    if (index >= 8) return;
+    for (unsigned i = 0; i < 16; ++i)
+        k[0x220 + index * 16 + i] = ng_state(m)->wram[0xFD84 + i];
+    uint32_t from = (uint32_t)ng_peek16(m, 0x10e) << 16 | ng_peek16(m, 0x110);
+    unsigned len = ng_peek16(m, 0x112);
+    uint32_t to = 0x320 + (index << 12);
+    if (from < 0x100000 || from + len > 0x110000 || len > 0x1000 || to + len > 0x10000) return;
+    memcpy(k + to, ng_state(m)->wram + (from - 0x100000), len);
+}
+
+/* The BIOS's logo animation: frames between the cartridge's first
+ * SYSTEM_RETURN (or the exit from Service Mode) and the next `jmp $122`
+ * (observed with the euro BIOS on Metal Slug). */
+#define NG_HLE_LOGO_FRAMES 243u
+#define NG_HLE_LAUNCH_TRIM 54u
+#define NG_HLE_SERVICE_ITEMS 7       /* top menu; the third is SOFT DIP, the last EXIT */
+
+/* The rows of a game's settings screen, from its title record (already decoded
+ * into the work page): two time options (word, FFFF absent), two count options
+ * (byte, FF absent), then the enumerated options (low nibble of the record byte
+ * = number of choices, 0 absent).  Returns the work-RAM offset of row `row` and
+ * its number of choices, or 0 when there is no such row. */
+static unsigned service_row(NgMachine *m, const uint8_t *rec, int row, unsigned *choices)
+{
+    const uint8_t *w = ng_state(m)->wram;
+    *choices = 0;
+    for (unsigned t = 0; t < 2; ++t)
+        if (rec[2 * t] != 0xff || rec[2 * t + 1] != 0xff)
+            if (!row--) return 0xFD84 + 2 * t;
+    for (unsigned c = 0; c < 2; ++c)
+        if (rec[4 + c] != 0xff)
+            if (!row--) { *choices = 100; return 0xFD88 + c; }
+    for (unsigned o = 0; o < 10; ++o)
+        if (rec[6 + o] & 15)
+            if (!row--) { *choices = rec[6 + o] & 15; return 0xFD8A + o; }
+    (void)w;
+    return 0;
+}
+
+/* The cartridge's soft-DIP record: 16 bytes after its title (region pointer at $116). */
+static int service_record(NgMachine *m, uint8_t rec[16])
+{
+    uint32_t at = 0x116 + 4 * hle_of(m)->v->region;
+    uint32_t title = (uint32_t)ng_peek16(m, at) << 16 | ng_peek16(m, at + 2);
+    if (!title) return 0;
+    for (unsigned i = 0; i < 16; i += 2) {
+        uint16_t v = ng_peek16(m, title + 16 + i);
+        rec[i] = (uint8_t)(v >> 8);
+        rec[i + 1] = (uint8_t)v;
+    }
+    return 1;
+}
+
+static void hle_save_game_backup(NgMachine *m);
+
+/* One frame of Service Mode: up/down move, A enters or steps the value, B steps
+ * it back, C returns.  Leaving by EXIT saves the settings and starts the logo. */
+static void hle_service_tick(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    struct NgBiosHle *h = hle_of(m);
+    uint8_t pad = s->input.p1, hit = (uint8_t)(pad & ~h->service_pad);
+    h->service_pad = pad;
+    int *cur = &h->service_cursor[h->service_screen];
+    uint8_t rec[16];
+    int items = NG_HLE_SERVICE_ITEMS;
+    unsigned choices = 0;
+    if (h->service_screen == 2) items = 2;                    /* system, the one cartridge */
+    if (h->service_screen == 3) {
+        if (!service_record(m, rec)) { h->service_screen = 2; return; }
+        for (items = 0; service_row(m, rec, items, &choices); ++items) {}
+        if (!items) items = 1;
+    }
+    if (hit & 0x01) *cur = (*cur + items - 1) % items;
+    if (hit & 0x02) *cur = (*cur + 1) % items;
+    if (h->service_screen == 3) {
+        unsigned off = service_row(m, rec, *cur, &choices);
+        if (off && choices && (hit & 0x10)) s->wram[off] = (uint8_t)((s->wram[off] + 1u) % choices);
+        if (off && choices && (hit & 0x20)) s->wram[off] = (uint8_t)((s->wram[off] + choices - 1u) % choices);
+        if (hit & 0x40) { hle_save_game_backup(m); h->service_screen = 2; }
+    } else if (h->service_screen == 2) {
+        if ((hit & 0x10) && *cur == 1) { h->service_cursor[3] = 0; h->service_screen = 3; }
+        if (hit & 0x40) h->service_screen = 1;
+    } else if (hit & 0x10) {
+        if (*cur == 2) { h->service_cursor[2] = 0; h->service_screen = 2; }
+        if (*cur == NG_HLE_SERVICE_ITEMS - 1) {
+            h->service_screen = 0;
+            h->menu_launch_frame = s->frame + NG_HLE_LOGO_FRAMES;
+        }
+    }
+}
+
 static void hle_menu_tick(NgMachine *m)
 {
     NgState *s = ng_state(m);
     struct NgBiosHle *h = hle_of(m);
     if (s->frame == h->menu_last_frame) return;
     h->menu_last_frame = s->frame;
-    int credited = hle_coin_tick(m) | h->credit_fresh;
+    hle_coin_tick(m);
     h->credit_fresh = 0;
-    if (credited && !h->menu_launched) {
-        hle_menu_handoff(m);
-    } else if (s->input.starts && !h->menu_launched) {
-        hle_menu_handoff(m);
-    } else {
-        s->watchdog_at = s->cycle + NG_WATCHDOG_CYCLES;   /* the parked BIOS still refreshes the watchdog */
+    if (!h->service_screen && s->input.test && !h->menu_launched) {
+        h->service_screen = 1;
+        h->service_cursor[1] = 0;
+        h->service_pad = s->input.p1;
+    } else if (h->service_screen) {
+        hle_service_tick(m);
     }
+    if (!h->service_screen && s->frame >= h->menu_launch_frame && !h->menu_launched)
+        hle_menu_launch(m);
+    else
+        s->watchdog_at = s->cycle + NG_WATCHDOG_CYCLES;   /* the parked BIOS still refreshes the watchdog */
 }
 
 /* Call-table and vector entry points every SNK BIOS exposes. */
@@ -1618,7 +1728,7 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
      * call SYSTEM_IO a little after the boundary.  Sample the latched VBlank
      * state so the movie's single-frame presses are never missed. */
     NgInputs live = s->input;
-    s->input = s->input_vblank;
+    if (!hle_of(m)->menu_launched) s->input = s->input_vblank;
     O(0x4BF9);                          /* lea $10F300,a5 */
     O(0x52AD);                          /* addq.l #1,2952(a5) */
     uint32_t frames = wram_rd32(s, 0xFE88) + 1;
@@ -1962,6 +2072,11 @@ static void service_int1(NgMachine *m)
                 (unsigned long long)s->frame, (unsigned long long)s->cycle,
                 (unsigned long long)st.cycles, cycles, instructions);
     }
+    /* The game's frame work can end within a few cycles of a VBlank: the
+     * relaunch must reach `jmp $122` on the cycle the real BIOS does. */
+    if (hle_of(m)->launch_trim && !--hle_of(m)->launch_trim) {
+        cycles -= NG_HLE_LAUNCH_TRIM;
+    }
     ng_bios_hle_work(m, cycles, instructions);
     ng_bios_hle_rte(m);
 }
@@ -2243,6 +2358,8 @@ static int service(NgMachine *m, const Hook *hk)
             st->wram[0xFD81] = 0;
             hle_of(m)->menu_active = 1;
             hle_of(m)->menu_last_frame = st->frame;
+            hle_of(m)->menu_launch_frame = st->frame + NG_HLE_LOGO_FRAMES;
+            hle_save_game_backup(m);
             st->watchdog_at = st->cycle + NG_WATCHDOG_CYCLES;
             ng_set_pc(m, NG_HLE_MENU_PC);
             return 1;
@@ -2555,7 +2672,7 @@ static int boot_from_cart(NgMachine *m)
     memset(s->zram, 0, sizeof s->zram);
     memset(s->palette, 0, sizeof s->palette);
 
-    ng_bios_hle_set_timeline(m, 279, 279ull * NG_FRAME_CYCLES + 188332);
+    ng_bios_hle_set_timeline(m, 280, 279ull * NG_FRAME_CYCLES + 188332);
     boot_vram(s->vram);
 
     /* cartridge title record: its CPU address is the pointer in the header

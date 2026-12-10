@@ -752,10 +752,9 @@ int main(int argc, char **argv)
     /* `--bios-hle` alone follows the BIOS the run is compared with (--bios-key);
      * `--bios-hle=NAME` stays the optional override. */
     if (hle_variant && !*hle_variant && bios_key && ng_bios_variant(bios_key)) hle_variant = bios_key;
-    if (!bios_path && !hle_variant && !getenv("NG_BIOS_HLE")) {
-        fprintf(stderr, "neogeo_host: no BIOS image given and no --bios-hle variant\n");
-        return 2;
-    }
+    /* No BIOS image: the HLE BIOS is the default. */
+    if (!bios_path && !hle_variant && !getenv("NG_BIOS_HLE"))
+        hle_variant = bios_key && ng_bios_variant(bios_key) ? bios_key : "euro";
     if (check_frames && !bios_path) {
         fprintf(stderr, "neogeo_host: --bios-check needs the real BIOS image as reference\n");
         return 2;
