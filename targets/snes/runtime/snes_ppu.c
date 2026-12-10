@@ -15,6 +15,13 @@
 
 static uint16_t vword(unsigned a) {
     a &= 0xffff;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (__builtin_expect(a != 0xffff, 1)) { /* one load */
+        uint16_t w;
+        __builtin_memcpy(&w, machine.vram + a, 2);
+        return w;
+    }
+#endif
     return (uint16_t)(machine.vram[a] | (unsigned)machine.vram[(a + 1) & 0xffff] << 8);
 }
 
@@ -409,14 +416,15 @@ static unsigned object_line(unsigned y, uint8_t color[256], uint8_t level[256]) 
     const unsigned interlace = (machine.ppu_regs[0x33] >> 1) & 1;
     const unsigned first = (machine.ppu_regs[3] & 0x80) ? (machine.ppu_regs[2] >> 1) : 0;
     unsigned selected[32], ns = 0, slivers = 0;
+    const unsigned heights[2] = { obj_height[size_mode][0] >> interlace,
+                                  obj_height[size_mode][1] >> interlace };
     for (unsigned n = 0; n < 128; n++) {
         const unsigned i = (first + n) & 127;
         const uint8_t *o = machine.oam + i * 4;
         const unsigned high = (machine.oam[512 + i / 4] >> ((i & 3) * 2)) & 3;
+        if (((y - o[1]) & 255) >= heights[high >> 1]) continue;
         const int w = obj_width[size_mode][high >> 1];
-        const unsigned h = obj_height[size_mode][high >> 1] >> interlace;
         const int x0 = (int)o[0] - ((high & 1) ? 256 : 0);
-        if (((y - o[1]) & 255) >= h) continue;
         if (x0 != -256 && x0 <= -w) continue;
         if (ns == 32) {
             machine.obj_range_over = 1;
@@ -749,17 +757,21 @@ static unsigned in_region(unsigned choice, unsigned inside) {
     return choice == 3 || (choice == 1 && !inside) || (choice == 2 && inside);
 }
 
+/* The three 5-bit channels at once: saturating add or subtract of two BGR555
+ * colors, then halved (an added half cannot overflow, so it is the mean). */
 static unsigned color_math(unsigned m, unsigned a, unsigned subtract, unsigned half) {
-    unsigned out = 0;
-    for (unsigned shift = 0; shift < 15; shift += 5) {
-        const int mv = (m >> shift) & 31, av = (a >> shift) & 31;
-        int v = subtract ? mv - av : mv + av;
-        if (v < 0) v = 0;
-        if (half) v >>= 1;
-        if (v > 31) v = 31;
-        out |= (unsigned)v << shift;
+    m &= 0x7fffu;
+    a &= 0x7fffu;
+    if (!subtract) {
+        if (half) return (m + a - ((m ^ a) & 0x0421u)) >> 1;
+        const unsigned sum = m + a;
+        const unsigned carry = (sum - ((m ^ a) & 0x0421u)) & 0x8420u;
+        return (sum - carry) | (carry - (carry >> 5));
     }
-    return out;
+    const unsigned diff = m - a + 0x8420u;
+    const unsigned kept = (diff - ((m ^ a) & 0x8420u)) & 0x8420u; /* no borrow */
+    const unsigned v = (diff - kept) & (kept - (kept >> 5));
+    return half ? (v & 0x7bdeu) >> 1 : v;
 }
 
 /* 5-bit channel to 8 bits under INIDISP's brightness, rebuilt on a change */
@@ -842,23 +854,28 @@ void snes_render_line(unsigned y, uint8_t *row) {
     /* by the pixel being outside or inside the color window */
     const unsigned clips[2] = { in_region(clip, 0), in_region(clip, 1) };
     const unsigned maths[2] = { math && !in_region(prevent, 0), math && !in_region(prevent, 1) };
-    for (unsigned x = 0; x < 256; x++) {
+    const unsigned layers = r[0x31] & 0x3f, halve = r[0x31] & 0x40;
+    const unsigned fixed = machine.fixed_color;
+    for (unsigned x = 0; x < 256; x++, row += 3) {
         const unsigned layer = main_screen.layer[x];
         const unsigned sub_color = need_sub ? sub_screen.color[x] : 0;
         const unsigned inside = color_window ? l.window[5][x] : 0;
         const unsigned clipped = clips[inside];
         unsigned m = clipped ? 0 : main_screen.color[x];
-        if (maths[inside] && (r[0x31] & (1u << layer)) &&
+        if (maths[inside] && (layers & (1u << layer)) &&
             (layer != 4 || l.obj_color[x] >= 0xc0)) { /* the objects' palettes 4-7 only */
             const unsigned backdrop = from_sub && sub_screen.layer[x] == 5;
-            const unsigned a = (from_sub && !backdrop) ? sub_color : machine.fixed_color;
-            m = color_math(m, a, subtract, (r[0x31] & 0x40) && !clipped && !backdrop);
+            const unsigned a = (from_sub && !backdrop) ? sub_color : fixed;
+            m = color_math(m, a, subtract, halve && !clipped && !backdrop);
         }
-        for (unsigned k = 0; k < 15; k += 5) {
-            unsigned v = intensity[(m >> k) & 31];
-            if (hires) v = (v + intensity[(sub_color >> k) & 31]) >> 1;
-            *row++ = (uint8_t)v;
+        if (!hires) {
+            row[0] = intensity[m & 31];
+            row[1] = intensity[(m >> 5) & 31];
+            row[2] = intensity[(m >> 10) & 31];
+            continue;
         }
+        for (unsigned k = 0; k < 3; k++)
+            row[k] = (uint8_t)((intensity[(m >> 5 * k) & 31] + intensity[(sub_color >> 5 * k) & 31]) >> 1);
     }
 }
 
