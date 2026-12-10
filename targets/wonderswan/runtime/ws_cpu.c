@@ -65,7 +65,7 @@ typedef struct {
     uint16_t offset;
 } Operand;
 
-static Operand decode_operand(Ws *ws, unsigned modrm, const uint16_t *override)
+static WS_INLINE Operand decode_operand(Ws *ws, unsigned modrm, const uint16_t *override)
 {
     Operand operand = { .mode = modrm >> 6, .rm = modrm & 7 };
     if (operand.mode == 3)
@@ -100,14 +100,14 @@ static Operand decode_operand(Ws *ws, unsigned modrm, const uint16_t *override)
     return operand;
 }
 
-static unsigned read_reg(const Ws *ws, unsigned reg, bool word)
+static WS_INLINE unsigned read_reg(const Ws *ws, unsigned reg, bool word)
 {
     if (word)
         return ws->reg[reg];
     return (ws->reg[reg & 3] >> ((reg & 4) ? 8 : 0)) & 255;
 }
 
-static void write_reg(Ws *ws, unsigned reg, bool word, unsigned value)
+static WS_INLINE void write_reg(Ws *ws, unsigned reg, bool word, unsigned value)
 {
     if (word)
         ws->reg[reg] = value;
@@ -115,26 +115,26 @@ static void write_reg(Ws *ws, unsigned reg, bool word, unsigned value)
         set_reg_byte(ws, reg, value);
 }
 
-static unsigned read_mem(const Ws *ws, uint32_t address, bool word)
+static WS_INLINE unsigned read_mem(const Ws *ws, uint32_t address, bool word)
 {
     unsigned value = ws_read(ws, address);
     return word ? value | ((unsigned)ws_read(ws, address + 1) << 8) : value;
 }
 
-static void write_mem(Ws *ws, uint32_t address, bool word, unsigned value)
+static WS_INLINE void write_mem(Ws *ws, uint32_t address, bool word, unsigned value)
 {
     ws_write(ws, address, value);
     if (word)
         ws_write(ws, address + 1, value >> 8);
 }
 
-static unsigned read_operand(const Ws *ws, Operand operand, bool word)
+static WS_INLINE unsigned read_operand(const Ws *ws, Operand operand, bool word)
 {
     return operand.mode == 3 ? read_reg(ws, operand.rm, word)
                              : read_mem(ws, operand.address, word);
 }
 
-static void write_operand(Ws *ws, Operand operand, bool word, unsigned value)
+static WS_INLINE void write_operand(Ws *ws, Operand operand, bool word, unsigned value)
 {
     if (operand.mode == 3)
         write_reg(ws, operand.rm, word, value);
@@ -406,13 +406,13 @@ static unsigned string_step(Ws *ws, unsigned op, const uint16_t *segment,
     return 0; // already charged chunk by chunk
 }
 
-static void push(Ws *ws, unsigned value)
+static WS_INLINE void push(Ws *ws, unsigned value)
 {
     ws->reg[4] -= 2;
     write_mem(ws, ws_address(ws->ss, ws->reg[4]), true, value);
 }
 
-static unsigned pop(Ws *ws)
+static WS_INLINE unsigned pop(Ws *ws)
 {
     unsigned value = read_mem(ws, ws_address(ws->ss, ws->reg[4]), true);
     ws->reg[4] += 2;
