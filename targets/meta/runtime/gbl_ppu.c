@@ -17,6 +17,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __SSE2__
+#include "m0_oam.h"
+#endif
 
 #define LCDC gbl_io[0x40]
 #define STAT gbl_io[0x41]
@@ -1087,10 +1090,15 @@ static uint16_t mode3_end(void) {
     if (LCDC & 0x02) {
         uint8_t h = (LCDC & 0x04) ? 16 : 8;
         uint8_t sel[10], n = 0;
+#ifdef __SSE2__
+        for (uint64_t hits = m0_sprites_on_line(gbl_oam, 40, ly + 16, h); hits && n < 10; hits &= hits - 1)
+            sel[n++] = (uint8_t)__builtin_ctzll(hits);
+#else
         for (uint8_t i = 0; i < 40 && n < 10; i++) {
             int y = (int)gbl_oam[i * 4] - 16;
             if ((int)ly >= y && (int)ly < y + h) sel[n++] = i;
         }
+#endif
         /* leftmost first, ties by OAM index (selection order is by index) */
         for (uint8_t a = 1; a < n; a++) {
             uint8_t v = sel[a], b = a;

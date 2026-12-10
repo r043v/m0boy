@@ -13,6 +13,9 @@
 /* the panel's byte order is the generated project's (nes_config.h) */
 #define M0_PANEL_SWAP NES_PANEL_SWAP
 #include "m0_scale.h"
+#ifdef __SSE2__
+#include "m0_oam.h"
+#endif
 
 /* NES master palette as RGB565: the classic 2C02 mix used by nes-py
  * (FCEUX-style), converted from its 24-bit table. */
@@ -719,10 +722,17 @@ static void render_line(nes_ppu_t *ppu, unsigned line) {
     if (spr_on) {
         const unsigned height = (ppu->ctrl & CTRL_SPR16) ? 16 : 8;
         unsigned found = 0;
+#ifdef __SSE2__
+        for (uint64_t hits = m0_sprites_on_line(ppu->oam, 64, (int)line - 1, height); hits; hits &= hits - 1) {
+            const unsigned sprite = (unsigned)__builtin_ctzll(hits);
+            const uint8_t *oam = ppu->oam + sprite * 4;
+            const unsigned sy = oam[0] + 1; /* a sprite at y covers y+1.. */
+#else
         for (unsigned sprite = 0; sprite < 64; sprite++) {
             const uint8_t *oam = ppu->oam + sprite * 4;
             const unsigned sy = oam[0] + 1; /* a sprite at y covers y+1.. */
             if (line < sy || line >= sy + height) continue;
+#endif
             if (++found > 8) break; /* the over-the-limit drop, no overflow flag yet */
             const uint8_t *p = ppu->chr ? sprite_pattern(ppu, oam, line - sy) : 0;
             const uint8_t lo = p ? p[0] : 0;
