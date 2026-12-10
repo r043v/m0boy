@@ -38,4 +38,6 @@ void md_ym_write(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t value);
  * 14-bit channel units. */
 void md_ym_sample(MdYm2612 *y, int *left, int *right);
 void md_ym_sample_opnb(MdYm2612 *y, int *left, int *right);
+/* The same state change as md_ym_sample_opnb when the output is discarded. */
+void md_ym_clock_opnb(MdYm2612 *y);
 #endif

@@ -111,7 +111,8 @@ static void clock_adpcm_b(NgState *s, NgSampleRead read, void *user)
     }
 }
 
-static int ssg_sample(NgState *s)
+/* `listen` zero: only the generators advance and nothing is mixed. */
+static int ssg_sample(NgState *s, int listen)
 {
     static const int volume[32] = {
         0, 0, 16, 20, 25, 31, 39, 49, 62, 78, 98, 124, 156, 196, 247, 311,
@@ -147,7 +148,14 @@ static int ssg_sample(NgState *s)
     for (unsigned i = 0; i < 3; ++i) {
         period = (r[i * 2] | (r[i * 2 + 1] & 15) << 8) * 32u;
         if (!period) period = 32;
-        a->tone[i] = (a->tone[i] + 144) % (period * 2);
+        /* The counter is almost always within one wrap: no division. */
+        unsigned t = a->tone[i] + 144, wrap = period * 2;
+        if (t >= wrap) {
+            t -= wrap;
+            if (t >= wrap) t %= wrap;
+        }
+        a->tone[i] = t;
+        if (!listen) continue;
         unsigned level = r[8 + i] & 15;
         if ((r[7] & (1u << i) || a->tone[i] < period) &&
             (r[7] & (8u << i) || a->noise & 1))
@@ -166,10 +174,14 @@ void ng_ym_sample(NgState *s, NgSampleRead read, void *user, NgPcm sink, void *s
         clock_adpcm_a(s, read, user);
     }
     clock_adpcm_b(s, read, user);
+    if (!sink) {
+        md_ym_clock_opnb(&audio->fm);
+        (void)ssg_sample(s, 0);
+        return;
+    }
     int left, right;
     md_ym_sample_opnb(&audio->fm, &left, &right);
-    int ssg = ssg_sample(s) / 4;
-    if (!sink) return;
+    int ssg = ssg_sample(s, 1) / 4;
     left += ssg;
     right += ssg;
     const uint8_t *r = s->ym_regs[1];

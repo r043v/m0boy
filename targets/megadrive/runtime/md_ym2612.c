@@ -71,6 +71,20 @@ static const uint16_t power[256] = {
 4264,4256,4244,4232,4220,4208,4196,4184,4176,4164,4152,4140,4128,4120,4108,4096,
 };
 
+/* On hosted builds the shift of `power` is applied once for every level an
+ * operator can reach (log sine + attenuation), so the sample loop does one
+ * load.  Small targets keep the 256-entry table. */
+#if __STDC_HOSTED__ && (defined(__x86_64__) || defined(__aarch64__))
+#define YM_LEVELS (2137 + (0x3ff << 2) + 1)
+static uint16_t expo[YM_LEVELS];
+static __attribute__((constructor)) void ym_expo_init(void) {
+    for (unsigned i = 0; i < YM_LEVELS; ++i) expo[i] = (uint16_t)(power[i & 255u] >> (i >> 8));
+}
+#define YM_EXP(level) ((int)expo[level])
+#else
+#define YM_EXP(level) ((int)(power[(level) & 255u] >> ((level) >> 8)))
+#endif
+
 /* Detune per key code, DT 1..3 (DT 0 is none; bit 2 negates). */
 static const uint8_t detune[32][3] = {
     {0,1,2}, {0,1,2}, {0,1,2}, {0,1,2}, {1,2,2}, {1,2,3}, {1,2,3}, {1,2,3},
@@ -193,12 +207,15 @@ static void ym_key(MdYm2612 *y, unsigned ch, unsigned op, unsigned on) {
         if (o->ssg_invert) { o->att = (uint16_t)((0x200u - o->att) & 0x3ffu); o->ssg_invert = 0; }
     }
 }
-static void ym_keys(MdYm2612 *y, unsigned ch) {
-    const unsigned bits = y->reg_key[ch] | (ch == 2u ? y->csm_key : 0u);
+static __attribute__((noinline)) void ym_keys_changed(MdYm2612 *y, unsigned ch, unsigned bits) {
+    for (unsigned op = 0; op < 4; ++op) ym_key(y, ch, op, (bits >> op) & 1u);
+}
+static inline __attribute__((always_inline)) void ym_keys(MdYm2612 *y, unsigned ch) {
+    const unsigned bits = (y->reg_key[ch] | (ch == 2u ? y->csm_key : 0u)) & 15u;
     const MdFmOperator *const o = y->op[ch];
     /* Keys change on a few samples only: compare the four at once. */
-    if ((unsigned)(o[0].key | o[1].key << 1 | o[2].key << 2 | o[3].key << 3) == (bits & 15u)) return;
-    for (unsigned op = 0; op < 4; ++op) ym_key(y, ch, op, (bits >> op) & 1u);
+    if ((unsigned)(o[0].key | o[1].key << 1 | o[2].key << 2 | o[3].key << 3) != bits)
+        ym_keys_changed(y, ch, bits);
 }
 
 void md_ym_write(MdYm2612 *y, unsigned bank, uint8_t reg, uint8_t v) {
@@ -291,7 +308,7 @@ static inline __attribute__((always_inline)) int op_volume(const MdFmOperator *o
     if (level > 0x3ffu) level = 0x3ffu;
     const unsigned p = (o->phase >> 10) + (unsigned)mod;
     level = half_logsin[p & 511u] + (level << 2);
-    const int out = power[level & 255u] >> (level >> 8), sign = -(int)(p >> 9 & 1u);
+    const int out = YM_EXP(level), sign = -(int)(p >> 9 & 1u);
     return (out ^ sign) - sign;
 }
 
@@ -335,7 +352,7 @@ static int clip_mix(int v, int opnb)
 
 /* Inlined into each chip's entry point, where the mask and the mix are constants. */
 static inline __attribute__((always_inline))
-void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb) {
+void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb, int mute) {
     /* Key state is sampled once per sample: an off and on between two
      * samples changes nothing. */
     for (unsigned ch = 0; ch < 6; ++ch) ym_keys(y, ch);
@@ -357,7 +374,7 @@ void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb) {
         if ((y->lfo_counter >> 13) & 1u) lfo_pm ^= 7;
         if ((y->lfo_counter >> 14) & 1u) lfo_pm = -lfo_pm;
     } else y->lfo_counter = 0;
-    *left = *right = 0;
+    if (!mute) *left = *right = 0;
     for (unsigned ch = 0; ch < 6; ++ch) {
         if (!(mask & (1u << ch))) continue;
         MdFmOperator *s1 = &y->op[ch][0];
@@ -365,7 +382,7 @@ void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb) {
         s1->out = s1->next;
         if (channel_idle(s1) && !(ch == 5 && (y->reg[0][0x2b] & 0x80u))) {
             s1->next = 0;
-            if (!opnb) { *left += 4 * 32; *right += 4 * 32; }   /* the ladder effect */
+            if (!opnb && !mute) { *left += 4 * 32; *right += 4 * 32; }   /* the ladder effect */
             continue;
         }
         const unsigned bank = ch / 3u, lane = ch % 3u;
@@ -405,6 +422,9 @@ void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb) {
             const unsigned fb = (b0 >> 3) & 7u;
             const int a = op_volume(s1, fb ? (s1->out + s1->prev) >> (10u - fb) : 0, am);
             s1->next = (int16_t)a;
+            /* S1's feedback is the only state an operator output reaches:
+             * with nobody listening the rest of the algorithm is skipped. */
+            if (mute) continue;
             MdFmOperator *const s2 = &y->op[ch][1], *const s3 = &y->op[ch][2], *const s4 = &y->op[ch][3];
             int b, c, d;
             const unsigned shift = opnb ? 1 : 5;
@@ -431,6 +451,7 @@ void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb) {
                                     (b >> shift), opnb) + (c >> shift), opnb); break;
             }
         }
+        if (mute) continue;
         /* 9-bit DAC of the discrete YM2612 and its discontinuity around
          * zero (the "ladder effect"): a muted side still outputs it. */
         if (opnb) {
@@ -446,10 +467,15 @@ void ym_sample(MdYm2612 *y, int *left, int *right, unsigned mask, int opnb) {
 
 void md_ym_sample(MdYm2612 *y, int *left, int *right)
 {
-    ym_sample(y, left, right, 0x3f, 0);
+    ym_sample(y, left, right, 0x3f, 0, 0);
 }
 
 void md_ym_sample_opnb(MdYm2612 *y, int *left, int *right)
 {
-    ym_sample(y, left, right, 0x36, 1);
+    ym_sample(y, left, right, 0x36, 1, 0);
+}
+
+void md_ym_clock_opnb(MdYm2612 *y)
+{
+    ym_sample(y, 0, 0, 0x36, 1, 1);
 }
