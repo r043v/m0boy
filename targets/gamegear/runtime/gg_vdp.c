@@ -176,7 +176,24 @@ unsigned gg_bg_tiles(uint16_t *out, const uint8_t *names_row, unsigned tx, const
 #else
 #define GG_RENDER_ASM 0
 #endif
-#if !GG_RENDER_ASM || defined(GG_SELFTEST)
+#if !GG_RENDER_ASM && (defined(__x86_64__) || defined(__aarch64__))
+#include "m0_pal16.h"
+#endif
+#ifdef M0_PAL16
+M0_PAL16_FN static unsigned gg_bg_tiles_c(uint16_t *o, const uint8_t *names_row, unsigned tx, const gg_bg_args *args) {
+    unsigned prio = 0;
+    const m0_pal16 pals[2] = { m0_pal16_make(args->pal), m0_pal16_make(args->pal + 16) };
+    for (unsigned k = 0; k < args->count; k++, o += 8, tx = (tx + 1) & 31) {
+        const unsigned entry = names_row[2 * tx] | (names_row[2 * tx + 1] << 8);
+        const unsigned tr = (entry & 0x400) ? 7 - args->tr : args->tr;
+        uint32_t w;   /* the row's four planes */
+        __builtin_memcpy(&w, args->vram + (entry & 0x1ff) * 32 + tr * 4, 4);
+        m0_planar4_put8(o, w, (entry >> 9) & 1, &pals[(entry >> 11) & 1]);
+        if ((entry & 0x1000) && w) prio |= 1u << k;
+    }
+    return prio;
+}
+#elif !GG_RENDER_ASM || defined(GG_SELFTEST)
 static unsigned gg_bg_tiles_c(uint16_t *o, const uint8_t *names_row, unsigned tx, const gg_bg_args *args) {
     unsigned prio = 0;
     for (unsigned k = 0; k < args->count; k++, o += 8, tx = (tx + 1) & 31) {
