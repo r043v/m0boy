@@ -228,7 +228,7 @@ def exercise_vdp(args, root, system):
     # The counters (line interrupts, PAUSE NMIs) and the registers land in
     # the run hash: the build pairs must agree on the whole program.
     baseline = fingerprint(run(args.host, rom, *common, '--shot', root / 'ref.ppm'))
-    paused = fingerprint(run(args.host, rom, *common, '--input', PAUSE))
+    paused = fingerprint(run(args.host, rom, *common, '--input', PAUSE, '--shot', root / 'paused.ppm'))
     if system == 'sms':
         assert paused != baseline, 'the PAUSE press did not raise the NMI'
     else:
@@ -268,8 +268,8 @@ def exercise_vdp(args, root, system):
         assert fingerprint(native) == fingerprint(interpreted) == paused, \
             f'{system}/{target}: native != interpreter on the VDP program'
         if system == 'sms':
-            assert (root / 'native.ppm').read_bytes() == (root / 'ref.ppm').read_bytes(), \
-                'the native pixels differ from the reference at frame 60 (without the PAUSE edit)' 
+            assert (root / 'native.ppm').read_bytes() == (root / 'paused.ppm').read_bytes(), \
+                'the native pixels differ from the reference with the same PAUSE press'
         fast_output = root / (target + '-fast')
         run(args.recompiler, rom, '--target', target, '--output-prefix', 'vdp', '-o', fast_output)
         fast_host = fast_output / 'host/build'
