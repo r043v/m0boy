@@ -60,6 +60,17 @@ static inline void snes_gen_write(uint32_t at, uint8_t v) {
 }
 #define SNES_RD(at) snes_gen_read((uint32_t)(at))
 #define SNES_WR(at, v) snes_gen_write((uint32_t)(at), (v))
+/* LDA abs/long of RDNMI: sampled at the data cycle, as the interpreter's
+ * direct_read; `fetches` is the instruction's length */
+static inline uint8_t snes_gen_rdnmi(uint32_t at, unsigned fetches) {
+    if (!machine.s9x_idle_skip && !machine.sa1.active)
+        return snes_read_rdnmi_timed(fetches * 6u + 2u);
+    return snes_gen_read(at);
+}
+static inline uint16_t snes_gen_rdnmi_word(uint32_t at, unsigned fetches) {
+    const unsigned low = snes_gen_rdnmi(at, fetches);
+    return (uint16_t)(low | snes_gen_read((at + 1u) & 0xFFFFFFu) << 8);
+}
 /* an instruction's start: its n bytes at `at` charged, the owed cycles
  * taken */
 #define SNES_FETCH(at, n) do { machine.cpu.slow += snes_speed_extra(at) * (n); \
@@ -81,6 +92,11 @@ static inline void snes_gen_write(uint32_t at, uint8_t v) {
     SNES_WR(SNES_WRAP16(wrw_addr_), (uint8_t)((v) >> 8)); } while (0)
 #define SNES_WR24(ea, v) do { const uint32_t wr24_addr_ = (ea); SNES_WR(wr24_addr_ & 0xFFFFFFu, (uint8_t)(v)); \
     SNES_WR((wr24_addr_ + 1) & 0xFFFFFFu, (uint8_t)((v) >> 8)); } while (0)
+/* the store of a word read-modify-write: high byte first */
+#define SNES_RMW_WRW(ea, v) do { const uint32_t rmw_addr_ = (ea); SNES_WR(SNES_WRAP16(rmw_addr_), (uint8_t)((v) >> 8)); \
+    SNES_WR(rmw_addr_, (uint8_t)(v)); } while (0)
+#define SNES_RMW_WR24(ea, v) do { const uint32_t rmw_addr_ = (ea); SNES_WR((rmw_addr_ + 1) & 0xFFFFFFu, (uint8_t)((v) >> 8)); \
+    SNES_WR(rmw_addr_ & 0xFFFFFFu, (uint8_t)(v)); } while (0)
 
 #define SNES_PUSH(v_) do { SNES_WR((uint32_t)s_, (v_)); \
     s_ = e_ ? (uint16_t)(0x0100u | ((s_ - 1) & 0xFF)) : (uint16_t)(s_ - 1); } while (0)

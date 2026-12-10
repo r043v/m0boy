@@ -89,7 +89,7 @@ const std::vector<OpInfo>& table() {
         auto group = [&](Op op, Shape shape, const unsigned c[13], unsigned dp_base,
                          unsigned abs_base, bool keeps_a = false) {
             set(c[0], op, shape, Mode::imm, 2, 2, P_M, keeps_a);
-            set(c[1], op, shape, Mode::dp, dp_base, 2, P_M | P_DP, keeps_a);
+            set(c[1], op, shape, Mode::dp, dp_base - 1, 2, P_M | P_DP, keeps_a);
             set(c[2], op, shape, Mode::dpx, dp_base, 2, P_M | P_DP, keeps_a);
             set(c[3], op, shape, Mode::abs, abs_base, 3, P_M, keeps_a);
             set(c[4], op, shape, Mode::absx, abs_base, 3, P_M | P_CROSS_X, keeps_a);
@@ -135,7 +135,7 @@ const std::vector<OpInfo>& table() {
         set(0xCF, Op::cmp, Shape::cmp, Mode::long_, 5, 4, P_M, true);
         set(0xDF, Op::cmp, Shape::cmp, Mode::longx, 5, 4, P_M, true);
         /* the stores pay no page-cross penalty; (sr,S),Y closes the set */
-        set(sta[1], Op::sta, Shape::store, Mode::dp, 4, 2, P_M | P_DP);
+        set(sta[1], Op::sta, Shape::store, Mode::dp, 3, 2, P_M | P_DP);
         set(sta[2], Op::sta, Shape::store, Mode::dpx, 4, 2, P_M | P_DP);
         set(sta[3], Op::sta, Shape::store, Mode::abs, 4, 3, P_M);
         set(sta[4], Op::sta, Shape::store, Mode::absx, 5, 3, P_M);
@@ -148,33 +148,33 @@ const std::vector<OpInfo>& table() {
         set(sta[11], Op::sta, Shape::store, Mode::sr, 4, 2, P_M | P_DP);
         set(sta_sry, Op::sta, Shape::store, Mode::sry, 7, 2, P_M | P_DP);
         set(0xA2, Op::ldx, Shape::load, Mode::imm, 2, 2, P_X, true);
-        set(0xA6, Op::ldx, Shape::load, Mode::dp, 4, 2, P_X | P_DP, true);
+        set(0xA6, Op::ldx, Shape::load, Mode::dp, 3, 2, P_X | P_DP, true);
         set(0xB6, Op::ldx, Shape::load, Mode::dpy, 4, 2, P_X | P_DP, true);
         set(0xAE, Op::ldx, Shape::load, Mode::abs, 4, 3, P_X, true);
         set(0xBE, Op::ldx, Shape::load, Mode::absy, 4, 3, P_CROSS_Y, true);
         set(0xA0, Op::ldy, Shape::load, Mode::imm, 2, 2, P_X, true);
-        set(0xA4, Op::ldy, Shape::load, Mode::dp, 4, 2, P_X | P_DP, true);
+        set(0xA4, Op::ldy, Shape::load, Mode::dp, 3, 2, P_X | P_DP, true);
         set(0xB4, Op::ldy, Shape::load, Mode::dpx, 4, 2, P_X | P_DP, true);
         set(0xAC, Op::ldy, Shape::load, Mode::abs, 4, 3, P_X, true);
         set(0xBC, Op::ldy, Shape::load, Mode::absx, 4, 3, P_CROSS_X, true);
-        set(0x86, Op::stx, Shape::store, Mode::dp, 4, 2, P_X | P_DP);
+        set(0x86, Op::stx, Shape::store, Mode::dp, 3, 2, P_X | P_DP);
         set(0x96, Op::stx, Shape::store, Mode::dpy, 4, 2, P_X | P_DP);
         set(0x8E, Op::stx, Shape::store, Mode::abs, 4, 3, P_X);
-        set(0x84, Op::sty, Shape::store, Mode::dp, 4, 2, P_X | P_DP);
+        set(0x84, Op::sty, Shape::store, Mode::dp, 3, 2, P_X | P_DP);
         set(0x94, Op::sty, Shape::store, Mode::dpx, 4, 2, P_X | P_DP);
         set(0x8C, Op::sty, Shape::store, Mode::abs, 4, 3, P_X);
         set(0xE0, Op::cpx, Shape::cmp, Mode::imm, 2, 2, P_X, true);
-        set(0xE4, Op::cpx, Shape::cmp, Mode::dp, 4, 2, P_X | P_DP, true);
+        set(0xE4, Op::cpx, Shape::cmp, Mode::dp, 3, 2, P_X | P_DP, true);
         set(0xEC, Op::cpx, Shape::cmp, Mode::abs, 4, 3, P_X, true);
         set(0xC0, Op::cpy, Shape::cmp, Mode::imm, 2, 2, P_X, true);
-        set(0xC4, Op::cpy, Shape::cmp, Mode::dp, 4, 2, P_X | P_DP, true);
+        set(0xC4, Op::cpy, Shape::cmp, Mode::dp, 3, 2, P_X | P_DP, true);
         set(0xCC, Op::cpy, Shape::cmp, Mode::abs, 4, 3, P_X, true);
-        set(0x64, Op::stz, Shape::store, Mode::dp, 4, 2, P_M | P_DP);
+        set(0x64, Op::stz, Shape::store, Mode::dp, 3, 2, P_M | P_DP);
         set(0x74, Op::stz, Shape::store, Mode::dpx, 4, 2, P_M | P_DP);
         set(0x9C, Op::stz, Shape::store, Mode::abs, 4, 3, P_M);
         set(0x9E, Op::stz, Shape::store, Mode::absx, 5, 3, P_M);
         set(0x89, Op::bit, Shape::bit, Mode::imm, 2, 2, P_M, true);
-        set(0x24, Op::bit, Shape::bit, Mode::dp, 4, 2, P_M | P_DP, true);
+        set(0x24, Op::bit, Shape::bit, Mode::dp, 3, 2, P_M | P_DP, true);
         set(0x34, Op::bit, Shape::bit, Mode::dpx, 4, 2, P_M | P_DP, true);
         set(0x2C, Op::bit, Shape::bit, Mode::abs, 4, 3, P_M, true);
         set(0x3C, Op::bit, Shape::bit, Mode::absx, 4, 3, P_M | P_CROSS_X, true);
@@ -890,6 +890,14 @@ std::string Emitter::operand(const Ins& in, std::string& pre) const {
         pre += "machine.cpu.slow += snes_speed_extra(" + hex24(at) + "u); ";
         return hex(*b, 2) + "u";
     };
+    if (in.info.op == Op::lda && (in.info.mode == Mode::abs || in.info.mode == Mode::long_)) {
+        const uint32_t at = in.info.mode == Mode::abs
+            ? (uint32_t)ctx_dbr(in.ctx) << 16 | in.o[0] | in.o[1] << 8
+            : (uint32_t)(in.o[0] | in.o[1] << 8 | in.o[2] << 16);
+        if ((at & 0x40FFFFu) == 0x4210u)
+            return std::string(wide ? "snes_gen_rdnmi_word(" : "snes_gen_rdnmi(") + hex24(at) +
+                   "u, " + std::to_string(in.info.len) + "u)";
+    }
     switch (in.info.mode) {
     case Mode::imm:
         return wide ? hex(in.o[0] | in.o[1] << 8, 4) + "u" : hex(in.o[0], 2) + "u";
@@ -935,7 +943,13 @@ std::string Emitter::cross(const Ins& in, const char* base, const char* idx) con
 
 unsigned Emitter::cycles(const Ins& in) const {
     unsigned c = in.info.base;
-    if (in.info.pen & P_M) c += ctx_m(in.ctx) ? 0 : 1;
+    if ((in.info.pen & P_M) && !ctx_m(in.ctx)) {
+        /* as the interpreter: a word read-modify-write has two more accesses,
+         * a shift or INC/DEC of the accumulator none */
+        const Shape s = in.info.shape;
+        if (in.info.mode == Mode::imp && (s == Shape::shift || s == Shape::imp)) c += 0;
+        else c += s == Shape::shift || s == Shape::incdec || s == Shape::tsbtrb ? 2 : 1;
+    }
     if (in.info.pen & P_X) c += ctx_x(in.ctx) ? 0 : 1;
     if (in.info.pen & P_DP) c += (ctx_d(in.ctx) & 0xFF) ? 1 : 0;
     return c;
@@ -1048,6 +1062,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     const bool absolute = m == Mode::abs || m == Mode::absx || m == Mode::absy;
     const std::string read_word = absolute ? "SNES_RD24" : "SNES_RDW";
     const std::string write_word = absolute ? "SNES_WR24" : "SNES_WRW";
+    const std::string write_back = absolute ? "SNES_RMW_WR24" : "SNES_RMW_WRW"; /* high byte first */
     auto store = [&](const std::string& value) {
         std::string pre2;
         const std::string at = ea(in, pre2);
@@ -1114,14 +1129,14 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         body = mf ? "{ const uint32_t e_ = " + at + "; const uint8_t r_ = " + std::string(f8) +
                         "(SNES_RD(e_)); SNES_WR(e_, r_); SNES_ZN8(r_); }"
                   : "{ const uint32_t e_ = " + at + "; const uint16_t r_ = " + std::string(f16) +
-                        "(" + read_word + "(e_)); " + write_word + "(e_, r_); SNES_ZN16(r_); }";
+                        "(" + read_word + "(e_)); " + write_back + "(e_, r_); SNES_ZN16(r_); }";
         break;
     }
     case Shape::incdec: {
         const std::string at = ea(in, pre);
         const char* aop = op == Op::inc ? "+" : "-";
         body = mf ? "{ const uint32_t e_ = " + at + "; const uint8_t r_ = (uint8_t)(SNES_RD(e_) " + aop + " 1u); SNES_WR(e_, r_); SNES_ZN8(r_); }"
-                  : "{ const uint32_t e_ = " + at + "; const uint16_t r_ = (uint16_t)(" + read_word + "(e_) " + aop + " 1u); " + write_word + "(e_, r_); SNES_ZN16(r_); }";
+                  : "{ const uint32_t e_ = " + at + "; const uint16_t r_ = (uint16_t)(" + read_word + "(e_) " + aop + " 1u); " + write_back + "(e_, r_); SNES_ZN16(r_); }";
         break;
     }
     case Shape::tsbtrb: {
@@ -1130,12 +1145,12 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             body = mf ? "{ const uint32_t e_ = " + at + "; const uint8_t m_ = SNES_RD(e_); "
                         "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); SNES_WR(e_, (uint8_t)(m_ | (uint8_t)a_)); }"
                       : "{ const uint32_t e_ = " + at + "; const uint16_t m_ = " + read_word + "(e_); "
-                        "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); " + write_word + "(e_, (uint16_t)(m_ | a_)); }";
+                        "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); " + write_back + "(e_, (uint16_t)(m_ | a_)); }";
         else
             body = mf ? "{ const uint32_t e_ = " + at + "; const uint8_t m_ = SNES_RD(e_); "
                         "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); SNES_WR(e_, (uint8_t)(m_ & (uint8_t)~a_)); }"
                       : "{ const uint32_t e_ = " + at + "; const uint16_t m_ = " + read_word + "(e_); "
-                        "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); " + write_word + "(e_, (uint16_t)(m_ & (uint16_t)~a_)); }";
+                        "p_ = (uint8_t)((p_ & ~SNES_P_Z) | ((m_ & a_) ? 0 : SNES_P_Z)); " + write_back + "(e_, (uint16_t)(m_ & (uint16_t)~a_)); }";
         break;
     }
     case Shape::imp:
