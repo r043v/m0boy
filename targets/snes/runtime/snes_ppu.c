@@ -388,12 +388,22 @@ static const uint8_t obj_height[8][2] = {
     {8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{32,64},{32,32}
 };
 
+/* Eight pixels at once: byte i of the result is bit 7-i of `plane`, the i-th
+ * pixel from the left; mirrored, byte i is bit i. */
+static inline uint64_t spread(unsigned plane) {
+    return ((uint64_t)(plane & 255u) * 0x8040201008040201ULL >> 7) & 0x0101010101010101ULL;
+}
+static inline uint64_t spread_mirrored(unsigned plane) {
+    return __builtin_bswap64(spread(plane));
+}
+
 /* One line of objects: the 32 first sprites in priority order that touch the
  * line (more set the range flag), then 34 tile slivers fetched from the last
  * of them backwards, so the time-over losses fall on the highest priority
  * ones.  Sprites left or right of the screen do not count, except X=-256.
  * level[x] is 0 when empty, else the OAM priority plus one. */
-static void object_line(unsigned y, uint8_t color[256], uint8_t level[256]) {
+static unsigned object_line(unsigned y, uint8_t color[256], uint8_t level[256]) {
+    unsigned drawn = 0;
     const uint8_t obsel = machine.ppu_regs[1];
     const unsigned size_mode = obsel >> 5;
     const unsigned interlace = (machine.ppu_regs[0x33] >> 1) & 1;
@@ -430,7 +440,7 @@ static void object_line(unsigned y, uint8_t color[256], uint8_t level[256]) {
             if (x0 != -256 && (left <= -8 || left >= 256)) continue;
             if (slivers == 34) {
                 machine.obj_time_over = 1;
-                return;
+                return drawn;
             }
             slivers++;
             if (!color) continue;
@@ -438,19 +448,24 @@ static void object_line(unsigned y, uint8_t color[256], uint8_t level[256]) {
             const unsigned tile = ((o[2] + (py >> 3) * 16) & 0xf0) | ((o[2] + (flipped >> 3)) & 15);
             const unsigned row = base + tile * 32 + (py & 7) * 2;
             const unsigned lo = vword(row), hi = vword(row + 16);
-            for (unsigned dx = 0; dx < 8; dx++) {
-                const int x = left + (int)dx;
-                if (x < 0 || x >= 256) continue;
-                const unsigned bit = (o[3] & 0x40) ? dx : 7 - dx;
-                const unsigned c = ((lo >> bit) & 1) | ((lo >> (bit + 7)) & 2) |
-                                   (((hi >> bit) & 1) << 2) | (((hi >> (bit + 8)) & 1) << 3);
-                if (c) {
-                    color[x] = (uint8_t)(128 + ((o[3] >> 1) & 7) * 16 + c);
-                    level[x] = (uint8_t)(((o[3] >> 4) & 3) + 1);
+            if (!(lo | hi)) continue;
+            drawn = 1;
+            uint64_t pixels = (o[3] & 0x40)
+                ? spread_mirrored(lo) | spread_mirrored(lo >> 8) << 1 |
+                  spread_mirrored(hi) << 2 | spread_mirrored(hi >> 8) << 3
+                : spread(lo) | spread(lo >> 8) << 1 | spread(hi) << 2 | spread(hi >> 8) << 3;
+            const uint8_t base_color = (uint8_t)(128 + ((o[3] >> 1) & 7) * 16);
+            const uint8_t rank = (uint8_t)(((o[3] >> 4) & 3) + 1);
+            for (int x = left; pixels; x++, pixels >>= 8) {
+                const unsigned c = pixels & 255u;
+                if (c && (unsigned)x < 256u) {
+                    color[x] = (uint8_t)(base_color + c);
+                    level[x] = rank;
                 }
             }
         }
     }
+    return drawn;
 }
 
 /* the tile-based modes' bits per pixel, BG1 to BG4 */
@@ -565,14 +580,29 @@ static void bg_line(unsigned mode, unsigned bg, unsigned line, unsigned width,
         const unsigned p23 = bpp >= 4 ? vword(row + 16) : 0;
         const unsigned p45 = bpp == 8 ? vword(row + 32) : 0;
         const unsigned p67 = bpp == 8 ? vword(row + 48) : 0;
-        const unsigned bit_start = 7 - (px & 7);
-        const unsigned bit_step = flip ? 1u : -1u;
-        for (unsigned end = x + count, bit = bit_start; x < end; x++, bit += bit_step) {
-            unsigned index = ((p01 >> bit) & 1) | ((p01 >> (bit + 7)) & 2) |
-                             (((p23 >> bit) & 1) << 2) | ((p23 >> (bit + 5)) & 8);
+        if (!(p01 | p23 | p45 | p67)) { /* an empty sliver */
+            memset(level + x, 0, count);
+            x += count;
+            continue;
+        }
+        uint64_t pixels;
+        if (flip) {
+            pixels = spread_mirrored(p01) | spread_mirrored(p01 >> 8) << 1;
+            if (bpp >= 4) pixels |= spread_mirrored(p23) << 2 | spread_mirrored(p23 >> 8) << 3;
             if (bpp == 8)
-                index |= (((p45 >> bit) & 1) << 4) | ((p45 >> (bit + 3)) & 32) |
-                         (((p67 >> bit) & 1) << 6) | ((p67 >> (bit + 1)) & 128);
+                pixels |= spread_mirrored(p45) << 4 | spread_mirrored(p45 >> 8) << 5 |
+                          spread_mirrored(p67) << 6 | spread_mirrored(p67 >> 8) << 7;
+        } else {
+            pixels = spread(p01) | spread(p01 >> 8) << 1;
+            if (bpp >= 4) pixels |= spread(p23) << 2 | spread(p23 >> 8) << 3;
+            if (bpp == 8)
+                pixels |= spread(p45) << 4 | spread(p45 >> 8) << 5 |
+                          spread(p67) << 6 | spread(p67 >> 8) << 7;
+        }
+        /* the leftmost pixel on screen first: px runs backwards when flipped */
+        pixels >>= 8u * ((px & 7) ^ (flip ? 7u : 0u));
+        for (unsigned end = x + count; x < end; x++, pixels >>= 8) {
+            const unsigned index = pixels & 255u;
             level[x] = index ? priority : 0;
             if (!index) continue;
             if (bpp == 8) color[x] = direct ? direct_color(index, palette) : cg_color(index);
@@ -654,26 +684,63 @@ typedef struct {
     uint8_t window[6][256];
 } line_t;
 
-/* One screen's pixel: the front layer among those TM/TS enables and the
- * windows leave, as its color and its number (0-3 the BGs, 4 the objects,
- * 5 the backdrop, CGRAM's color 0). */
-static unsigned front(const line_t *l, unsigned sub, unsigned x, unsigned at, unsigned cls, uint16_t *color) {
+/* One screen of the line: each dot's color and front layer (0-3 the BGs,
+ * 4 the objects, 5 the backdrop, CGRAM's color 0). */
+typedef struct {
+    uint16_t color[256];
+    uint8_t layer[256];
+} screen_t;
+
+/* One background over a screen: it takes the dots where its level is above
+ * what is there and no window masks it.  `step` and `first` pick the main or
+ * sub half-dots of a hires line.  No branch on data: the compiler runs it
+ * several dots at a time. */
+static inline void compose_bg(screen_t *restrict s, uint8_t *restrict best,
+                              const uint16_t *restrict color, const uint8_t *restrict level,
+                              const uint8_t *restrict mask, unsigned bg,
+                              unsigned step, unsigned first) {
+    for (unsigned x = 0; x < 256; x++) {
+        const unsigned at = x * step + first;
+        const uint8_t v = level[at];
+        const unsigned take = (v > best[x]) & !mask[x];
+        best[x] = take ? v : best[x];
+        s->layer[x] = take ? (uint8_t)bg : s->layer[x];
+        s->color[x] = take ? color[at] : s->color[x];
+    }
+}
+
+/* The front layer among those TM/TS enables and the windows leave, over the
+ * whole line.  `present` holds the backgrounds this line has drawn, `objects`
+ * whether any sprite dot exists. */
+static void compose(screen_t *s, const line_t *l, unsigned sub, unsigned present,
+                    unsigned objects, unsigned step, unsigned first, unsigned cls) {
+    static const uint8_t no_mask[256];
     const uint8_t *r = machine.ppu_regs;
     const unsigned enabled = r[0x2c + sub], masked = r[0x2e + sub];
-    unsigned best = 0, layer = 5;
+    uint8_t best[256];
+    const uint16_t backdrop = cg_color(0);
+    for (unsigned x = 0; x < 256; x++) {
+        best[x] = 0;
+        s->layer[x] = 5;
+        s->color[x] = backdrop;
+    }
     for (unsigned bg = 0; bg < 4; bg++) {
-        if (!(enabled & (1u << bg)) || l->level[bg][at] <= best) continue;
-        if ((masked & (1u << bg)) && l->window[bg][x]) continue;
-        best = l->level[bg][at];
-        layer = bg;
+        if (!(enabled & present & (1u << bg))) continue;
+        const uint8_t *mask = (masked & (1u << bg)) ? l->window[bg] : no_mask;
+        if (step == 1)
+            compose_bg(s, best, l->bg[bg], l->level[bg], mask, bg, 1, 0);
+        else
+            compose_bg(s, best, l->bg[bg], l->level[bg], mask, bg, 2, first);
     }
-    if ((enabled & 0x10) && l->obj_level[x] && !((masked & 0x10) && l->window[4][x]) &&
-        obj_level[cls][l->obj_level[x] - 1] > best) {
-        *color = cg_color(l->obj_color[x]);
-        return 4;
+    if (!objects || !(enabled & 0x10)) return;
+    const uint8_t *mask = (masked & 0x10) ? l->window[4] : no_mask;
+    for (unsigned x = 0; x < 256; x++) {
+        const unsigned rank = l->obj_level[x];
+        if (rank && !mask[x] && obj_level[cls][rank - 1] > best[x]) {
+            s->color[x] = cg_color(l->obj_color[x]);
+            s->layer[x] = 4;
+        }
     }
-    *color = layer < 4 ? l->bg[layer][at] : cg_color(0);
-    return layer;
 }
 
 /* CGWSEL's two-bit region choices: never, outside the color window,
@@ -695,11 +762,22 @@ static unsigned color_math(unsigned m, unsigned a, unsigned subtract, unsigned h
     return out;
 }
 
+/* 5-bit channel to 8 bits under INIDISP's brightness, rebuilt on a change */
+static const uint8_t *intensity_table(unsigned bright) {
+    static uint8_t table[32];
+    static unsigned built = 16;
+    if (built != bright) {
+        built = bright;
+        for (unsigned i = 0; i < 32; i++) table[i] = (uint8_t)((i * 255u * bright + 232u) / (31u * 15u));
+    }
+    return table;
+}
+
 void snes_render_line(unsigned y, uint8_t *row) {
     const uint8_t *r = machine.ppu_regs;
     const unsigned mode = r[5] & 7, bright = r[0] & 15;
     if (r[0] & 0x80) { /* forced blank */
-        if (row) for (unsigned i = 0; i < 256 * 3; i++) row[i] = 0;
+        if (row) memset(row, 0, 256 * 3);
         return;
     }
     if (!row) {
@@ -711,14 +789,13 @@ void snes_render_line(unsigned y, uint8_t *row) {
     const unsigned hires = hires_mode || (r[0x33] & 8);
     const unsigned width = hires_mode ? WIDE : 256;
     const unsigned used = r[0x2c] | r[0x2d];
-    for (unsigned x = 0; x < 256; x++) l.obj_level[x] = 0;
-    object_line(y, l.obj_color, l.obj_level);
+    memset(l.obj_level, 0, sizeof l.obj_level);
+    const unsigned objects = object_line(y, l.obj_color, l.obj_level);
+    unsigned present = 0;
     for (unsigned bg = 0; bg < 4; bg++) {
         const unsigned exists = mode == 7 ? bg == 0 || (bg == 1 && (r[0x33] & 0x40)) : mode_bpp[mode][bg] != 0;
-        if (!exists || !(used & (1u << bg))) {
-            for (unsigned x = 0; x < width; x++) l.level[bg][x] = 0;
-            continue;
-        }
+        if (!exists || !(used & (1u << bg))) continue;
+        present |= 1u << bg;
         /* the screen's line y is the PPU's line y+1; a vertical mosaic block
          * repeats its first line */
         unsigned line = y;
@@ -728,7 +805,16 @@ void snes_render_line(unsigned y, uint8_t *row) {
         if (mode == 7) mode7_line(bg, line, l.bg[bg], l.level[bg]);
         else bg_line(mode, bg, line, width, l.bg[bg], l.level[bg]);
     }
-    const unsigned windows = (r[0x2c] & r[0x2e]) | (r[0x2d] & r[0x2f]) | 0x20;
+    /* the color math ($2130 ccpp--sd): the main pixel clips to black in one
+     * region, the math is prevented in another; the layers $2131 selects add
+     * or subtract the sub screen or the fixed color, halved by $2131 bit 6
+     * except over a clipped pixel or the sub screen's backdrop (which
+     * stands for the fixed color) */
+    const unsigned clip = r[0x30] >> 6, prevent = (r[0x30] >> 4) & 3;
+    const unsigned from_sub = r[0x30] & 2, subtract = r[0x31] & 0x80;
+    const unsigned math = prevent != 3 && (r[0x31] & 0x3f);
+    const unsigned color_window = clip == 1 || clip == 2 || (math && (prevent == 1 || prevent == 2));
+    const unsigned windows = (r[0x2c] & r[0x2e]) | (r[0x2d] & r[0x2f]) | (color_window ? 0x20u : 0);
     for (unsigned w = 0; w < 6; w++) {
         if (!(windows & (1u << w))) continue;
         if (!(r[0x23 + (w >> 1)] & (0xau << ((w & 1) * 4)))) {
@@ -738,28 +824,33 @@ void snes_render_line(unsigned y, uint8_t *row) {
         for (unsigned x = 0; x < 256; x++)
             l.window[w][x] = (uint8_t)in_window(w, x);
     }
-    /* the color math ($2130 ccpp--sd): the main pixel clips to black in one
-     * region, the math is prevented in another; the layers $2131 selects add
-     * or subtract the sub screen or the fixed color, halved by $2131 bit 6
-     * except over a clipped pixel or the sub screen's backdrop (which
-     * stands for the fixed color) */
     const unsigned cls = priority_class(mode);
-    const unsigned clip = r[0x30] >> 6, prevent = (r[0x30] >> 4) & 3;
-    const unsigned from_sub = r[0x30] & 2, subtract = r[0x31] & 0x80;
-    uint8_t intensity[32];
-    for (unsigned i = 0; i < 32; i++) intensity[i] = (uint8_t)((i * 255u * bright + 232u) / (31u * 15u));
+    const unsigned need_sub = hires || (math && from_sub);
+    static screen_t main_screen, sub_screen;
+    compose(&main_screen, &l, 0, present, objects, hires_mode ? 2 : 1, hires_mode, cls);
+    if (need_sub) compose(&sub_screen, &l, 1, present, objects, hires_mode ? 2 : 1, 0, cls);
+    const uint8_t *intensity = intensity_table(bright);
+    if (!math && !clip && !hires) { /* the front colors go out as they are */
+        for (unsigned x = 0; x < 256; x++, row += 3) {
+            const unsigned m = main_screen.color[x];
+            row[0] = intensity[m & 31];
+            row[1] = intensity[(m >> 5) & 31];
+            row[2] = intensity[(m >> 10) & 31];
+        }
+        return;
+    }
+    /* by the pixel being outside or inside the color window */
+    const unsigned clips[2] = { in_region(clip, 0), in_region(clip, 1) };
+    const unsigned maths[2] = { math && !in_region(prevent, 0), math && !in_region(prevent, 1) };
     for (unsigned x = 0; x < 256; x++) {
-        const unsigned main_at = hires_mode ? x * 2 + 1 : x, sub_at = hires_mode ? x * 2 : x;
-        uint16_t main_color, sub_color = 0;
-        const unsigned layer = front(&l, 0, x, main_at, cls, &main_color);
-        unsigned sub_layer = 5;
-        if (hires || from_sub) sub_layer = front(&l, 1, x, sub_at, cls, &sub_color);
-        const unsigned inside = l.window[5][x];
-        const unsigned clipped = in_region(clip, inside);
-        unsigned m = clipped ? 0 : main_color;
-        if (!in_region(prevent, inside) && (r[0x31] & (1u << layer)) &&
+        const unsigned layer = main_screen.layer[x];
+        const unsigned sub_color = need_sub ? sub_screen.color[x] : 0;
+        const unsigned inside = color_window ? l.window[5][x] : 0;
+        const unsigned clipped = clips[inside];
+        unsigned m = clipped ? 0 : main_screen.color[x];
+        if (maths[inside] && (r[0x31] & (1u << layer)) &&
             (layer != 4 || l.obj_color[x] >= 0xc0)) { /* the objects' palettes 4-7 only */
-            const unsigned backdrop = from_sub && sub_layer == 5;
+            const unsigned backdrop = from_sub && sub_screen.layer[x] == 5;
             const unsigned a = (from_sub && !backdrop) ? sub_color : machine.fixed_color;
             m = color_math(m, a, subtract, (r[0x31] & 0x40) && !clipped && !backdrop);
         }

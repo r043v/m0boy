@@ -944,7 +944,7 @@ void snes_apu_run(uint32_t cpu_cycles) {
     const uint32_t cpu_hz = machine.pal ? 3546895u : 3579545u;
     uint64_t ticks = s->acc / cpu_hz;
     s->acc %= cpu_hz;
-    if (getenv("DEEPEEL_SNES_SPC_STATS")) {
+    if (spc_stats()) {
         static uint64_t tot_c, tot_t; static unsigned calls;
         tot_c += cpu_cycles; tot_t += ticks; calls++;
         if (calls == 524) {
