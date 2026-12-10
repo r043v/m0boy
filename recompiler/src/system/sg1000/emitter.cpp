@@ -436,6 +436,7 @@ private:
     void emit_region(std::ostringstream& o, int r);
     void emit_ins(std::ostringstream& o, Ins& in, const Ins* following);
     bool emit_native(std::ostringstream& o, const Ins& in, bool flags);
+    std::string poll_skip(const Ins& back);
     void emit_generic(std::ostringstream& o, const Ins& in);
     std::string reg8(unsigned r, const z80_decoded_t& d) const;
     std::string addr_hl(const z80_decoded_t& d) const;
@@ -979,6 +980,37 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
     }
 }
 
+/* A game polling a flag its interrupt handler sets: LD A,(nn) from RAM, then
+ * OR A / AND A / CP n / AND n, closed by JR/JP cc back (or by a JR cc out and
+ * a JR back).  A lap only rewrites A and F from that byte, so while A still
+ * agrees with it every lap before the next event is the same one: they are
+ * spent at once (SG_IDLE).  Returns the C line for the back edge, or nothing.
+ * An interrupt taken inside the lap may have changed the byte after A was
+ * loaded, hence the comparison. */
+std::string Emitter::poll_skip(const Ins& back) {
+    const Ins* load = find(back.target_dest.loc);
+    if (!load || load->addr != back.target || load->d.group != 0 || load->d.opcode != 0x3a ||
+        load->d.immediate < 0xc000) return "";
+    const Ins* test = find(load->next_dest.loc);
+    if (!test || test->addr != load->next() || test->d.group != 0) return "";
+    std::string value = "sg_rd(" + hex(load->d.immediate) + ")";
+    const unsigned op = test->d.opcode;
+    if (op == 0xe6) value = "(" + value + " & " + hex(test->d.immediate & 255, 2) + ")";
+    else if (op != 0xb7 && op != 0xa7 && op != 0xfe) return "";
+    const Ins* branch = find(test->next_dest.loc);
+    if (!branch || branch->addr != test->next() || branch->flow == Flow::Djnz) return "";
+    unsigned cycles = load->cycles + test->cycles;
+    unsigned refresh = load->d.refresh + test->d.refresh + back.d.refresh;
+    if (back.flow == Flow::JumpCond && branch->loc == back.loc) cycles += back.taken;
+    else if (back.flow == Flow::Jump && branch->flow == Flow::JumpCond && branch->next() == back.addr &&
+             branch->next_dest.loc == back.loc) {
+        cycles += branch->cycles + back.cycles;
+        refresh += branch->d.refresh;
+    } else return "";
+    stats_->idle++;
+    return "    if (Z.a == " + value + ") SG_IDLE(" + std::to_string(cycles) + ", " + std::to_string(refresh) + ");\n";
+}
+
 void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
     const z80_decoded_t& d = in.d;
     const uint16_t next = in.next();
@@ -1017,6 +1049,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         }
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
+        o << poll_skip(in);
         transfer(o, in, in.target, in.target_dest);
         return;
     case Flow::JumpCond: case Flow::Djnz: {
@@ -1025,6 +1058,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (in.flow == Flow::Djnz) o << "    if (--Z.b) {\n";
         else o << "    if (" << cond_expr(in.d.group == 0 && (d.opcode >> 6) == 0 ? ((d.opcode >> 3) & 7) - 4 : (d.opcode >> 3) & 7) << ") {\n";
         o << "    CY(" << in.taken << ");\n";
+        o << poll_skip(in);
         transfer(o, in, in.target, in.target_dest);
         o << "    }\n";
         pend_cy_ += in.cycles;
