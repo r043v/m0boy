@@ -969,6 +969,144 @@ static void swap_side(Saturn *s)
     st->slave.wdt_acc = wdt_acc; st->slave.frt_acc = frt_acc;
 }
 
+/* Wait loops: a few instructions that only load from places which stay put
+ * until a device event, test, and branch back.  Both SH-2s spend most of their
+ * time in them (work RAM flags, VDP2 TVSTAT, the slave's input capture), so
+ * laps are skipped instead of run, same state as stepping. */
+enum { WAIT_MAX = 6, WAIT_PURE = 0x100 /* TVSTAT: the caller must run it to know it holds */ };
+
+static const uint8_t *wait_ram(const Saturn *s, uint32_t phys, unsigned size)
+{
+    if (phys & (size - 1u)) return NULL;
+    if ((phys & 0x1ff00000u) == SATURN_WRAM_H) return s->state.wram + SATURN_WRAM_SIZE + (phys & (SATURN_WRAM_SIZE - 1u));
+    if ((phys & 0x1ff00000u) == SATURN_WRAM_L) return s->state.wram + (phys & (SATURN_WRAM_SIZE - 1u));
+    return NULL;
+}
+
+static uint32_t wait_extend(const uint8_t *b, unsigned size)
+{
+    if (size == 1) return (uint32_t)(int8_t)b[0];
+    if (size == 2) return (uint32_t)(int16_t)((b[0] << 8) | b[1]);
+    return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+}
+
+/* The length of the wait loop `c` is in (0: it is in none, or about to leave),
+ * evaluated without running anything: the rest of this lap, then a whole one. */
+static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *onchip)
+{
+    const uint32_t pc = c->pc;
+    uint32_t end = pc;
+    uint16_t branch = 0;
+    for (unsigned k = 0;; k++, end += 2) {
+        const uint8_t *b = wait_ram(s, end & 0x1fffffffu, 2);
+        if (!b || k == WAIT_MAX) return 0;
+        if ((b[0] & 0xfd) == 0x89) { branch = (uint16_t)((b[0] << 8) | b[1]); break; }   /* BT, BF */
+    }
+    const uint32_t head = end + 4u + 2u * (uint32_t)(int8_t)branch;
+    if (head > pc || end - head >= 2u * WAIT_MAX) return 0;
+    uint32_t r[16];
+    memcpy(r, c->r, sizeof r);
+    unsigned t = c->sr & 1u, unknown = 0;
+    for (unsigned pass = 0; pass < 2; pass++) {
+        for (uint32_t at = pass ? head : pc; at < end; at += 2) {
+            const uint8_t *code = wait_ram(s, at & 0x1fffffffu, 2);
+            if (!code) return 0;
+            const unsigned op = (code[0] << 8) | code[1];
+            const unsigned n = (op >> 8) & 15u, m = (op >> 4) & 15u, d = op & 15u, imm = op & 0xffu;
+            uint32_t addr = 0;
+            unsigned size = 0, to = n;
+            switch (op >> 12) {
+            case 0x0: if (op != 0x0009) return 0; break;                                      /* NOP */
+            case 0x2: if (d != 8) return 0; t = !(r[n] & r[m]); break;                        /* TST */
+            case 0x3:
+                if (d == 0) t = r[n] == r[m];
+                else if (d == 2) t = r[n] >= r[m];
+                else if (d == 3) t = (int32_t)r[n] >= (int32_t)r[m];
+                else if (d == 6) t = r[n] > r[m];
+                else if (d == 7) t = (int32_t)r[n] > (int32_t)r[m];
+                else return 0;
+                break;
+            case 0x4:
+                if (imm == 0x11) t = (int32_t)r[n] >= 0;
+                else if (imm == 0x15) t = (int32_t)r[n] > 0;
+                else return 0;
+                break;
+            case 0x5: size = 4; addr = r[m] + 4u * d; break;
+            case 0x6:
+                if (d <= 2) { size = 1u << d; addr = r[m]; }
+                else if (d == 3) r[n] = r[m];
+                else if (d == 12) r[n] = r[m] & 0xffu;
+                else if (d == 13) r[n] = r[m] & 0xffffu;
+                else if (d == 14) r[n] = (uint32_t)(int8_t)r[m];
+                else if (d == 15) r[n] = (uint32_t)(int16_t)r[m];
+                else return 0;
+                break;
+            case 0x8:
+                if (n == 4 || n == 5) { size = n - 3u; addr = r[m] + size * d; to = 0; }
+                else if (n == 8) t = r[0] == (uint32_t)(int8_t)imm;
+                else return 0;
+                break;
+            case 0x9: size = 2; addr = at + 4u + 2u * imm; break;
+            case 0xc:
+                if (n >= 4 && n <= 6) { size = 1u << (n - 4u); addr = c->gbr + size * imm; to = 0; }
+                else if (n == 8) t = !(r[0] & imm);
+                else if (n == 9) r[0] &= imm;
+                else return 0;
+                break;
+            case 0xd: size = 4; addr = (at & ~3u) + 4u + 4u * imm; break;
+            case 0xe: r[n] = (uint32_t)(int8_t)imm; break;
+            default: return 0;
+            }
+            if (!size) continue;
+            const uint8_t *b = wait_ram(s, addr & 0x1fffffffu, size);
+            if (b) { r[to] = wait_extend(b, size); continue; }
+            if (addr == 0xfffffe11u && size == 1) { r[to] = (uint32_t)(int8_t)onchip[0x11]; continue; }   /* FTCSR */
+            /* TVSTAT, read then tested on bits that only move between lines */
+            const uint8_t *next = wait_ram(s, (at + 2u) & 0x1fffffffu, 2);
+            if (size != 2 || to != 0 || at + 2u >= end || !next || next[0] != 0xc8 || (next[1] & 0x06) ||
+                saturn_physical(addr) != SATURN_VDP2_REGS + 4u)
+                return 0;
+            unknown = WAIT_PURE;
+        }
+        if (!unknown && t != (((branch >> 8) & 0xffu) == 0x89)) return 0;
+    }
+    return ((end - head) / 2u + 1u) | unknown;
+}
+
+/* The slave only waits: nothing it does can be seen.  With its timer
+ * interrupts and watchdog off, only the master or a device event ends that. */
+static unsigned slave_waits(const Saturn *s, const SaturnCpu *c, const uint8_t *onchip)
+{
+    if ((onchip[0x10] & 0x0e) || (onchip[0x80] & 0x20)) return 0;
+    const unsigned n = wait_loop(s, c, onchip);
+    return n & WAIT_PURE ? 0 : n;
+}
+
+enum { SLAVE_SKIP_GAP = 128 };
+
+/* With the slave swapped in and far behind: skips whole laps of its wait loop,
+ * keeping at least one to run, same state as stepping. */
+static
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void slave_skip_wait(Saturn *s, uint64_t target)
+{
+    if (s->observe || s->probe || s->state.slave_wait || s->state.cpu.stop != SATURN_RUNNING) return;
+    const unsigned n = slave_waits(s, &s->state.cpu, saturn_onchip(&s->state));
+    if (!n) return;
+    for (unsigned i = 0; i < n; i++) step_inner(s, 0);   /* settles the registers */
+    const SaturnCpu was = s->state.cpu;
+    const uint64_t from = s->state.slave_cycles;
+    for (unsigned i = 0; i < n; i++) step_inner(s, 0);
+    const uint64_t lap = s->state.slave_cycles - from;
+    if (!lap || s->state.cpu.pc != was.pc || s->state.cpu.sr != was.sr ||
+        memcmp(s->state.cpu.r, was.r, sizeof was.r) || target <= s->state.slave_cycles + 2 * lap)
+        return;
+    const uint64_t laps = (target - s->state.slave_cycles - 1u) / lap - 1u;
+    if (laps * lap <= 0x10000u) saturn_devices_tick(s, (unsigned)(laps * lap));
+}
+
 static void slave_catch_up(Saturn *s)
 {
     if (!s->state.slave_on || s->state.slave_cycles >= s->state.cycles) return;
@@ -977,6 +1115,7 @@ static void slave_catch_up(Saturn *s)
     else {
         swap_side(s);
         s->state.in_slave = 1;
+        if (target - s->state.slave_cycles > SLAVE_SKIP_GAP) slave_skip_wait(s, target);
         while (s->state.slave_cycles < target) {
             if (s->state.slave_wait || s->state.cpu.stop != SATURN_RUNNING) {   // idle: only the on-chip timers advance
                 const uint64_t gap = target - s->state.slave_cycles;
@@ -1003,22 +1142,44 @@ int saturn_step(Saturn *s)
 
 /* ---- wait loops ------------------------------------------------------------ */
 
-/* MOV.L @Rm,Rn ; TST Rn,Rn ; BF/BT back: the CPU polling a work RAM word that
- * only an interrupt handler or a DMA will change. */
-static int polls_work_ram(const Saturn *s, uint32_t head)
-{
-    const uint32_t at = head & (SATURN_WRAM_SIZE - 1u);
-    if ((head & 0x1ff00000u) != SATURN_WRAM_H || at > SATURN_WRAM_SIZE - 6u) return 0;
-    const uint8_t *b = s->state.wram + SATURN_WRAM_SIZE + at;
-    const unsigned back = b[4] << 8 | b[5];
-    if (back != 0x8bfcu && back != 0x89fcu) return 0;
-    const unsigned load = b[0] << 8 | b[1], test = b[2] << 8 | b[3];
-    const unsigned n = (load >> 8) & 15, m = (load >> 4) & 15;
-    if ((load & 0xf00fu) != 0x6002u || n == m || test != (0x2008u | n << 8 | n << 4)) return 0;
-    return (s->state.cpu.r[m] & 0x1ff00000u) == SATURN_WRAM_H;
-}
-
 enum { IDLE_ROOM = 48 };
+
+/* A wait loop that ticks the devices at every step (a TVSTAT poll, or a slave
+ * SH-2 that is on): possible when the slave only waits too.  Two real laps,
+ * then one tick for every lap that ends before the next device event, and one
+ * last real lap. */
+static uint32_t idle_ticked(Saturn *s, uint32_t max_steps, unsigned n)
+{
+    const uint32_t head = s->state.cpu.pc;
+    if (s->state.slave_on && !s->state.slave_wait && s->state.slave.cpu.stop == SATURN_RUNNING &&
+        (s->state.slave.irq_pending || !slave_waits(s, &s->state.slave.cpu, s->state.slave.onchip)))
+        return 0;
+    if (max_steps < 4u * n || saturn_next_event(s) - s->owed < IDLE_ROOM) return 0;
+    uint32_t used = 0, room = 0;
+    uint64_t before = 0;
+    for (unsigned lap = 0; lap < 2; lap++) {
+        before = s->state.cycles + s->owed;
+        room = saturn_next_event(s) - s->owed;
+        for (unsigned i = 0; i < n; i++, used++)
+            if (!saturn_step(s)) return used;
+        if (s->state.cpu.pc != head) return used;
+    }
+    const uint32_t cost = (uint32_t)(s->state.cycles + s->owed - before);
+    if (!cost || cost >= room) return used;   /* an event fell inside the lap: its read may predate it */
+    if (s->owed) saturn_flush(s);
+    const uint32_t event = saturn_next_event(s);
+    if (event <= 2u * cost) return used;
+    uint32_t laps = (event - 1u) / cost - 1u;
+    if (laps > (max_steps - used) / n - 1u) laps = (max_steps - used) / n - 1u;
+    saturn_devices_tick(s, laps * cost);
+    s->deadline = 0;
+    s->batched_steps += n * laps;
+    used += n * laps;
+    slave_catch_up(s);
+    for (unsigned i = 0; i < n; i++, used++)
+        if (!saturn_step(s)) break;
+    return used;
+}
 
 /* At the head of a wait loop: runs up to `max_steps` instructions of it at
  * once, same state as stepping.  Returns how many it ran, 0 when this is no
@@ -1026,28 +1187,29 @@ enum { IDLE_ROOM = 48 };
 static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
 {
     const uint32_t head = s->state.cpu.pc;
+    if (s->observe || s->probe || s->state.cpu.stop != SATURN_RUNNING) return 0;
+    const unsigned found = wait_loop(s, &s->state.cpu, saturn_onchip(&s->state)), n = found & (WAIT_PURE - 1u);
+    if (!found) return 0;
+    if ((found & WAIT_PURE) || s->state.slave_on) return idle_ticked(s, max_steps, n);
     /* under three laps to the next event there is nothing to win */
-    if (s->deadline < s->owed + IDLE_ROOM || max_steps < 6 || !polls_work_ram(s, head) || s->state.slave_on ||
-        s->observe || s->probe || s->state.cpu.stop != SATURN_RUNNING)
-        return 0;
+    if (s->deadline < s->owed + IDLE_ROOM || max_steps < 2u * n) return 0;
     /* two real laps: the first settles the registers, the second gives the
      * cost of a lap; a device event or an interrupt in between ends it */
     uint32_t used = 0, before = 0;
     const uint64_t flushes = s->flushes;
     for (unsigned lap = 0; lap < 2; lap++) {
         before = s->owed;
-        for (unsigned i = 0; i < 3; i++, used++)
+        for (unsigned i = 0; i < n; i++, used++)
             if (!saturn_step(s)) return used;
-        if (s->state.cpu.pc != head || s->flushes != flushes) return used;
+        if (s->state.cpu.pc != head || s->flushes != flushes || !s->deadline) return used;
     }
     const uint32_t cost = s->owed - before;
-    if (!cost || s->owed >= s->deadline) return used;
-    /* whole laps that end before the event: nothing can change the word */
+    if (!cost || s->deadline <= s->owed) return used;
     uint32_t laps = (s->deadline - s->owed - 1u) / cost;
-    if (laps > (max_steps - used) / 3u) laps = (max_steps - used) / 3u;
+    if (laps > (max_steps - used) / n) laps = (max_steps - used) / n;
     s->owed += laps * cost;
-    s->batched_steps += 3u * laps;
-    return used + 3u * laps;
+    s->batched_steps += (uint64_t)n * laps;
+    return used + n * laps;
 }
 
 uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame)
@@ -1057,7 +1219,8 @@ uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame)
         const uint32_t from = s->state.cpu.pc;
         if (!saturn_step(s)) break;
         n++;
-        if (from - s->state.cpu.pc == 4u) n += idle(s, max_steps - n);   /* a wait loop closes on such a branch */
+        /* a wait loop closes on a short backward branch */
+        if (from - s->state.cpu.pc - 2u <= 2u * (WAIT_MAX - 2u)) n += idle(s, max_steps - n);
     }
     return n;
 }
