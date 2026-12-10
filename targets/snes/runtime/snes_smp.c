@@ -52,7 +52,8 @@ const uint8_t snes_smp_ipl_rom[64] = {
     0xF4,0xC4,0xF4,0xDD,0x5D,0xD0,0xDB,0x1F,0x00,0x00,0xC0,0xFF
 };
 
-static uint8_t smp_read(uint16_t at) {
+/* the registers ($00F0-$00FF) and the IPL window */
+static uint8_t smp_read_special(uint16_t at) {
     switch (at & 0xFFF0u) {
     case 0x00F0:
         switch (at & 0xF) {
@@ -92,6 +93,17 @@ static uint8_t smp_read(uint16_t at) {
         break;
     }
     return machine.smp.ram[at];
+}
+
+/* A read, almost always of plain RAM: that case stays in line. */
+static inline uint8_t smp_read(uint16_t at) {
+#if defined(__GNUC__)
+    if (__builtin_expect((at & 0xFFF0u) != 0x00F0u && at < 0xFFC0u, 1))
+#else
+    if ((at & 0xFFF0u) != 0x00F0u && at < 0xFFC0u)
+#endif
+        return machine.smp.ram[at];
+    return smp_read_special(at);
 }
 
 /* DEEPEEL_SNES_SPC_STATS, asked once: these probes sit on register writes. */
@@ -268,11 +280,20 @@ static inline unsigned smp_instruction_cycles(uint8_t op) {
     return smp_cycles[op] + (op == 0xDA && !machine.s9x_idle_skip);
 }
 
-/* one instruction, its cycles returned; the hot state lives in locals
- * and commits at the end, as the 65816 interpreter's does */
-static unsigned smp_step(void) {
-    uint16_t pc = machine.smp.pc;
-    smp_op_pc = pc;
+/* A PC gets one copy of the SPC700 decoder per opcode: with the opcode
+ * constant the range test and the switches fold away. */
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__GNUC__)
+#define SMP_WIDE_DECODE 1
+#define SMP_INLINE inline __attribute__((always_inline))
+#else
+#define SMP_WIDE_DECODE 0
+#define SMP_INLINE
+#endif
+
+/* the instruction `op`, already fetched (`pc` is past it), its cycles
+ * returned; the hot state lives in locals and commits at the end, as the
+ * 65816 interpreter's does */
+static SMP_INLINE unsigned smp_exec(const uint8_t op, uint16_t pc) {
     uint8_t a_ = machine.smp.a, x_ = machine.smp.x, y_ = machine.smp.y;
     uint8_t psw_ = machine.smp.psw, sp_ = machine.smp.sp;
 #define RD(at) smp_read((uint16_t)(at))
@@ -300,7 +321,6 @@ static unsigned smp_step(void) {
 /* read-modify-write: the new byte sets N and Z */
 #define MODIFY(at, expr) do { const uint16_t ma_ = (at); uint8_t m = RD(ma_); \
                               m = (uint8_t)(expr); WR(ma_, m); nz(m, &psw_); } while (0)
-    const uint8_t op = RD(pc++);
     unsigned cyc = smp_instruction_cycles(op);
     const unsigned lo = op & 0x1F;
 
@@ -630,6 +650,29 @@ commit:
 #undef ROL_
 #undef ROR_
 #undef SHIFT
+}
+
+/* one instruction, its cycles returned */
+static unsigned smp_step(void) {
+    const uint16_t pc = machine.smp.pc;
+    smp_op_pc = pc;
+    const uint8_t op = smp_read(pc);
+#if SMP_WIDE_DECODE
+#define SMP_1(n) case (n): return smp_exec((n), (uint16_t)(pc + 1));
+#define SMP_4(n) SMP_1(n) SMP_1((n) + 1) SMP_1((n) + 2) SMP_1((n) + 3)
+#define SMP_16(n) SMP_4(n) SMP_4((n) + 4) SMP_4((n) + 8) SMP_4((n) + 12)
+#define SMP_64(n) SMP_16(n) SMP_16((n) + 16) SMP_16((n) + 32) SMP_16((n) + 48)
+    switch (op) {
+    SMP_64(0) SMP_64(64) SMP_64(128) SMP_64(192)
+    }
+    __builtin_unreachable();
+#undef SMP_1
+#undef SMP_4
+#undef SMP_16
+#undef SMP_64
+#else
+    return smp_exec(op, (uint16_t)(pc + 1));
+#endif
 }
 
 void snes_smp_port_write(unsigned n, uint8_t v) {

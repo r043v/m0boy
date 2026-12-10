@@ -291,6 +291,10 @@ void snes_dsp_sample(void) {
                 d->voice[v].buf_pos = (uint8_t)((d->voice[v].buf_pos + 1) & 3);
             }
         }
+        if (!d->voice[v].env) { /* silent: it adds nothing to any mix */
+            prev_amp = 0;
+            continue;
+        }
         const int32_t s = voice_amplitude(v);
         prev_amp = s;
         const int8_t vl = (int8_t)VREG(v, 0), vr = (int8_t)VREG(v, 1);
