@@ -218,6 +218,7 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp);
 int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size);
 uint8_t saturn_peek(const Saturn *s, uint32_t addr);
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
+void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value);   /* aligned big-endian store into the work RAM */
 /* A byte of the state given by its offset: for device registers whose address needs no decoding. */
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value);
 SaturnInsn saturn_decode(uint16_t op);

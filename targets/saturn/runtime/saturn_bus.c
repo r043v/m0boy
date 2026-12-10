@@ -151,6 +151,19 @@ static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
 
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value) { store_bus_byte(s, offset, value); }
 
+void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value)
+{
+    const size_t offset = (size_t)(at - (uint8_t *)&s->state);
+    uint64_t hash = 0;
+    for (unsigned i = 0; i < width; i++) {
+        const uint8_t byte = (uint8_t)(value >> ((width - i - 1) * 8));
+        if (at[i] == byte) continue;   // the two hash terms cancel
+        hash ^= byte_hash(offset + i, at[i]) ^ byte_hash(offset + i, byte);
+        at[i] = byte;
+    }
+    s->state.memory_hash ^= hash;
+}
+
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
 {
     {

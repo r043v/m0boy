@@ -107,6 +107,15 @@ static inline const uint8_t *work_ram(const Saturn *s, uint32_t addr)
     return NULL;
 }
 
+// Cheap filter in front of saturn_irq_ready: games leave sources pending that the SCU mask (IMS) hides for good.
+static inline int irq_possible(const Saturn *s)
+{
+    const uint8_t *chip = saturn_onchip(&s->state), *scu = s->state.scu + 0xa0;
+    const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
+    const uint32_t unmaskable = 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI | 1u << SATURN_IRQ_EXT0 | 1u << SATURN_IRQ_SPRITE;
+    return (s->state.irq_pending & (~ims | unmaskable)) || (chip[0x10] & chip[0x11] & 0x0e);
+}
+
 // An access outside the work RAM can observe or change device state: bring the devices up to date first and make the
 // instruction end with a tick of its own, exactly what a tick per instruction did.
 static inline void time_sync(Saturn *s)
@@ -253,8 +262,9 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
     if (bus_misaligned(s, &addr, width)) return;
     if (s->probe) s->probe(s->user, 1, addr, width, value, s->state.cpu.pc, s->state.in_slave);
-    if (!s->observe && !s->probe && work_ram(s, addr)) {   // work RAM: no device can see the write
-        for (unsigned i = 0; i < width; i++) saturn_poke(s, addr + i, (uint8_t)(value >> ((width - i - 1) * 8)));
+    const uint8_t *ram = !s->observe && !s->probe ? work_ram(s, addr) : NULL;
+    if (ram) {   // work RAM: no device can see the write
+        saturn_poke_ram(s, (uint8_t *)ram, width, value);
         return;
     }
     if (saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_write_cost();
@@ -832,7 +842,7 @@ static int step_inner(Saturn *s, int alternate)
         if (batch) { s->owed = 5; s->last_cycles = 5; saturn_flush(s); } else { saturn_devices_tick(s, 5); s->deadline = 0; }
         return c->stop == SATURN_RUNNING;
     }
-    const int irq = alternate || s->state.irq_hold || (!s->state.irq_pending && !(saturn_onchip(&s->state)[0x10] & saturn_onchip(&s->state)[0x11] & 0x0e)) ? -1 : saturn_irq_ready(s);
+    const int irq = alternate || s->state.irq_hold || !irq_possible(s) ? -1 : saturn_irq_ready(s);
     if (irq >= 0) {
         if (s->owed) saturn_flush(s);   // the interrupt is logged and taken at the exact bus clock
         saturn_irq_ack(s, (unsigned)irq);
