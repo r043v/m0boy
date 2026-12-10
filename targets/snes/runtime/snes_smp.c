@@ -897,11 +897,24 @@ void snes_apu_compat_run(int32_t clock, int cpu_idle) {
 
 static void smp_run_ticks(snes_smp_t *s, uint64_t ticks) {
     while (ticks) {
-        const uint64_t chunk = 1; /* per-tick grants: the echo timing the
-         * CPU's $2140 polling sees must not quantize */
+        /* Nothing happens before the next timer step, DSP sample or the tick
+         * that pays for the next instruction: go there in one grant, with
+         * the same order of events as tick by tick. */
+        unsigned chunk = 32u - s->dsp_acc;
+        if (!machine.s9x_idle_skip) {
+            if (16u - s->tick64k < chunk) chunk = 16u - s->tick64k;
+            if (128u - s->tick8k < chunk) chunk = 128u - s->tick8k;
+            if (!s->halted && !machine.smp_frozen) {
+                const uint8_t next = smp_in_ipl(s)
+                    ? snes_smp_ipl_rom[s->pc - 0xFFC0] : s->ram[s->pc];
+                const int owed = (int)smp_instruction_cycles(next) - s->credit;
+                if (owed < (int)chunk) chunk = owed > 1 ? (unsigned)owed : 1u;
+            }
+        }
+        if (chunk > ticks) chunk = (unsigned)ticks;
         ticks -= chunk;
         s->spc_cycles += chunk;
-        smp_stat_ticks++;
+        smp_stat_ticks += chunk;
         if (!machine.s9x_idle_skip) {
             s->tick64k = (uint8_t)(s->tick64k + chunk);
             while (s->tick64k >= 16) { s->tick64k -= 16; smp_tick64k(); }
