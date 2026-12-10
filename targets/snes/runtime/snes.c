@@ -467,8 +467,18 @@ uint8_t snes_bus_read(uint32_t at) {
 #else
 #define TRACE_ROM(offset) ((void)0)
 #endif
-    if (machine.sa1.active) return snes_sa1_bus_read(at);
     snes_cpu_t *c = &machine.cpu;
+    /* Nearly every read: banks $00-$3F/$80-$BF from $8000 on a cartridge with
+     * no coprocessor to overlay them.  Past the image it falls through. */
+    if ((at & 0x408000u) == 0x8000u &&
+        !(machine.sa1.active | machine.sa1_attached | machine.fx_attached | machine.dsp1_attached)) {
+        const uint32_t fo = rom_offset(c, at);
+        if (fo < c->rom_bytes) {
+            TRACE_ROM(fo);
+            return c->mdr = c->rom[fo];
+        }
+    }
+    if (machine.sa1.active) return snes_sa1_bus_read(at);
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     uint8_t v;
     if (bank == 0x7E || bank == 0x7F) { /* the whole 128 KiB */
