@@ -357,6 +357,7 @@ private:
     void emit_region(std::ostream& o, int r);
     bool emit_ins(std::ostream& o, const Ins& in, bool t_zero, bool tail);
     std::string go(const Ins& from, uint16_t to) const;
+    bool poll_head(const Ins& lda) const;
     int hint_of(const Ins& from, uint16_t to) const;
     std::string operand(const Ins& in, std::string& pre) const;
     std::string ea(const Ins& in, std::string& pre) const;
@@ -606,12 +607,23 @@ void Emitter::plan() {
         }
 }
 
+/* LDA zp / zp,X / abs then BEQ or BNE back onto it: the dispatcher runs such
+ * a wait at once (huc6280.c), so the branch back goes through it */
+bool Emitter::poll_head(const Ins& lda) const {
+    if (lda.code != 0xA5 && lda.code != 0xB5 && lda.code != 0xAD) return false;
+    auto b = ins_.find(Key{lda.next, lda.ctx});
+    if (b == ins_.end()) return false;
+    return (b->second.code == 0xF0 || b->second.code == 0xD0) && b->second.target == lda.addr;
+}
+
 /* where control goes to reach `to` in the from-instance's context.  Every
  * exit shares one epilogue (`out`), which stores `ni` into the dispatcher's
  * hint: a known entry lands as a hint, anything else leaves -1. */
 std::string Emitter::go(const Ins& from, uint16_t to) const {
     auto p = ins_.find(Key{to, from.ctx});
     if (p == ins_.end() || !p->second.label) return "{ pc_ = " + hex(to) + "; goto out; }";
+    if (opt_.precise && poll_head(p->second))
+        return "{ pc_ = " + hex(to) + "; ni = " + std::to_string(p->second.global) + "; goto out; }";
     if (p->second.region == from.region) {
         char b[96];
         /* precise mode checks the budget after every instruction, taken
@@ -1092,12 +1104,23 @@ bool Emitter::emit_ins(std::ostream& o, const Ins& in, bool t_zero, bool tail) {
     o << "    { " << pre << body << t_clear;
     if (cycles) o << " budget -= " << cycles << ";";
     o << " }";
-    if (opt_.precise)
-        /* precise: the dispatcher regains control after every
-         * instruction — the budget and the IRQ line are sampled exactly
-         * where the interpreter samples them, whatever the region's
-         * length (the fast mode keeps its regions whole) */
-        o << " { pc_ = " << hex(in.next) << "; ni = " << std::to_string(next_hint) << "; goto out; }";
+    if (opt_.precise) {
+        /* precise: the budget and the IRQ line are sampled where the
+         * interpreter samples them.  The line only moves on a bus access
+         * (CLI and PLP have their own exit below), so the region runs on
+         * while neither asks for the dispatcher; a TAM always does: what
+         * follows it may be another bank's. */
+        const std::string leave = "{ pc_ = " + hex(in.next) + "; ni = " + std::to_string(next_hint) + "; goto out; }";
+        if (op == Op::tam) {
+            o << " " << leave;
+        } else {
+            o << " if (budget <= 0) " << leave;
+            const std::string code = pre + body;
+            if (in.info.shape == Shape::block || code.find("PCE_RD(") != std::string::npos ||
+                code.find("PCE_WR(") != std::string::npos || code.find("pce_bus_") != std::string::npos)
+                o << " if (PCE_IRQ_UP()) " << leave;
+        }
+    }
     if (op == Op::cli)
         after = "if (machine.cpu.irq_low & machine.cpu.irq_mask) { pc_ = " + hex(in.next) +
                 "; ni = " + std::to_string(next_hint) + "; goto out; }";
