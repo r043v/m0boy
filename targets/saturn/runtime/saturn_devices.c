@@ -66,7 +66,7 @@ static void slave_hle_start(Saturn *s)
 // A write at $01000000.. (MINIT) triggers the FRT input capture of the slave, one at $01800000.. (SINIT) the master's.
 void saturn_ici(Saturn *s, int to_slave)
 {
-    if (!!s->state.in_slave == !!to_slave) { ici_apply(s->state.onchip, &s->state.irq_pending); return; }   // the running CPU's own FRT
+    if (!!s->state.in_slave == !!to_slave) { ici_apply(saturn_onchip(&s->state), &s->state.irq_pending); return; }   // the running CPU's own FRT
     if (!to_slave) { s->state.master_ici = 1; return; }   // the master is parked: delivered when the slave's step ends
     SaturnSh2Side *p = &s->state.slave;
     ici_apply(p->onchip, &p->irq_pending);
@@ -107,9 +107,9 @@ unsigned saturn_irq_level(const Saturn *s, unsigned source)
 {
     if (source == SATURN_IRQ_EXT0) return 7;   // SCU A-bus external interrupt 0
     if (source == SATURN_IRQ_SPRITE) return 2;   // SCU draw end
-    if (source >= SATURN_IRQ_FRT_ICI) return s->state.onchip[0x60] & 15;   // IPRB high byte: FRT 11-8
-    if (source == SATURN_IRQ_WDT) return (s->state.onchip[0xe3] >> 4) & 15;   // IPRA low byte: WDT 7-4
-    if (source > SATURN_IRQ_WDT) return s->state.onchip[0xe2] & 15;   // IPRA high byte: DMAC 11-8
+    if (source >= SATURN_IRQ_FRT_ICI) return saturn_onchip(&s->state)[0x60] & 15;   // IPRB high byte: FRT 11-8
+    if (source == SATURN_IRQ_WDT) return (saturn_onchip(&s->state)[0xe3] >> 4) & 15;   // IPRA low byte: WDT 7-4
+    if (source > SATURN_IRQ_WDT) return saturn_onchip(&s->state)[0xe2] & 15;   // IPRA high byte: DMAC 11-8
     static const uint8_t levels[SATURN_IRQ_COUNT] = { 15, 14, 13, 12, 11, 10, 9, 8, 8, 6, 6, 5, 3 };
     return levels[source];
 }
@@ -118,18 +118,18 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 {
     if (source == SATURN_IRQ_EXT0) return 0x50u;
     if (source == SATURN_IRQ_SPRITE) return 0x4du;
-    if (source == SATURN_IRQ_FRT_ICI) return s->state.onchip[0x66] & 0x7f;   // VCRC: FICV
-    if (source == SATURN_IRQ_FRT_OCI) return s->state.onchip[0x67] & 0x7f;   // VCRC: FOCV
-    if (source == SATURN_IRQ_FRT_OVI) return s->state.onchip[0x68] & 0x7f;   // VCRD: FOVV
-    if (source == SATURN_IRQ_WDT) return s->state.onchip[0xe4] & 0x7f;
-    if (source == SATURN_IRQ_DMAC0) return s->state.onchip[0x1a3] & 0x7f;   // VCRDMA0 $FFFFFFA0
-    if (source == SATURN_IRQ_DMAC1) return s->state.onchip[0x1ab] & 0x7f;   // VCRDMA1 $FFFFFFA8
+    if (source == SATURN_IRQ_FRT_ICI) return saturn_onchip(&s->state)[0x66] & 0x7f;   // VCRC: FICV
+    if (source == SATURN_IRQ_FRT_OCI) return saturn_onchip(&s->state)[0x67] & 0x7f;   // VCRC: FOCV
+    if (source == SATURN_IRQ_FRT_OVI) return saturn_onchip(&s->state)[0x68] & 0x7f;   // VCRD: FOVV
+    if (source == SATURN_IRQ_WDT) return saturn_onchip(&s->state)[0xe4] & 0x7f;
+    if (source == SATURN_IRQ_DMAC0) return saturn_onchip(&s->state)[0x1a3] & 0x7f;   // VCRDMA0 $FFFFFFA0
+    if (source == SATURN_IRQ_DMAC1) return saturn_onchip(&s->state)[0x1ab] & 0x7f;   // VCRDMA1 $FFFFFFA8
     return 0x40u + source;
 }
 
 int saturn_irq_ready(const Saturn *s)
 {
-    if (s->state.irq_hold || (!s->state.irq_pending && !(s->state.onchip[0x10] & s->state.onchip[0x11] & 0x0e))) return -1;
+    if (s->state.irq_hold || (!s->state.irq_pending && !(saturn_onchip(&s->state)[0x10] & saturn_onchip(&s->state)[0x11] & 0x0e))) return -1;
     const uint8_t *scu = s->state.scu + 0xa0;   // IMS, read straight from the register image (called for every instruction)
     const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
     uint32_t pending = s->state.irq_pending & (~ims | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
@@ -137,7 +137,7 @@ int saturn_irq_ready(const Saturn *s)
     else pending |= s->state.irq_pending & (1u << SATURN_IRQ_EXT0);
     if (ims & 0x2000u) pending &= ~(1u << SATURN_IRQ_SPRITE);   // IMS bit 13 masks the sprite draw end
     else pending |= s->state.irq_pending & (1u << SATURN_IRQ_SPRITE);
-    const uint8_t frt = s->state.onchip[0x10] & s->state.onchip[0x11];   // TIER & FTCSR: the compare / overflow requests stay while the flag is set
+    const uint8_t frt = saturn_onchip(&s->state)[0x10] & saturn_onchip(&s->state)[0x11];   // TIER & FTCSR: the compare / overflow requests stay while the flag is set
     if (frt & 0x0c) pending |= 1u << SATURN_IRQ_FRT_OCI;
     if (frt & 0x02) pending |= 1u << SATURN_IRQ_FRT_OVI;
     const unsigned mask = (s->state.cpu.sr >> 4) & 15;
@@ -267,7 +267,7 @@ void saturn_devices_reset(Saturn *s)
     s->state.smpc_reset_disabled = 1;
     poke32(s, SCU_IMS, 0xbfff);
     // SH7604 on-chip register reset values (hardware manual): SCI SMR/BRR/SCR/TDR/SSR, FRT TIER/OCR/TOCR, bus state controller BCR1/BCR2/WCR.
-    uint8_t *oc = s->state.onchip;
+    uint8_t *oc = saturn_onchip(&s->state);
     oc[0x01] = 0xff; oc[0x03] = 0xff; oc[0x04] = 0x84;
     oc[0x10] = 0x01; oc[0x14] = 0xff; oc[0x15] = 0xff; oc[0x17] = 0xe0;
     oc[0x1e2] = 0x03; oc[0x1e3] = 0xf0;   // BCR1 $FFFFFFE0
@@ -289,7 +289,7 @@ void saturn_devices_reset(Saturn *s)
 // reset value $FFFF); the input capture is requested by MINIT / SINIT only.
 static void frt_tick(Saturn *s, unsigned cycles)
 {
-    uint8_t *oc = s->state.onchip;
+    uint8_t *oc = saturn_onchip(&s->state);
     const unsigned cks = oc[0x16] & 3;
     if (cks == 3) return;
     const unsigned shift = 3 + 2 * cks;
@@ -313,7 +313,7 @@ static void frt_tick(Saturn *s, unsigned cycles)
 // interval interrupt.  Watchdog-timer (reset) mode is not modelled: it only sets OVF.
 static void wdt_tick(Saturn *s, unsigned cycles)
 {
-    uint8_t *csr = &s->state.onchip[0x80], *cnt = &s->state.onchip[0x81];
+    uint8_t *csr = &saturn_onchip(&s->state)[0x80], *cnt = &saturn_onchip(&s->state)[0x81];
     if (!(*csr & 0x20)) { s->state.wdt_acc = 0; return; }
     static const uint8_t shift[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
     const unsigned k = shift[*csr & 7];
@@ -332,7 +332,7 @@ static void wdt_tick(Saturn *s, unsigned cycles)
 // WTCSR/WTCNT are written as words: $A5xx sets WTCSR (OVF only clears), $5Axx sets WTCNT.
 void saturn_wdt_write(Saturn *s, uint32_t value)
 {
-    uint8_t *csr = &s->state.onchip[0x80], *cnt = &s->state.onchip[0x81];
+    uint8_t *csr = &saturn_onchip(&s->state)[0x80], *cnt = &saturn_onchip(&s->state)[0x81];
     const uint8_t lo = (uint8_t)value;
     value &= 0xffffu;   // a word store arrives sign-extended
     if ((value >> 8) == 0xa5) { *csr = (uint8_t)((*csr & lo & 0x80) | (lo & 0x67)); if (!(*csr & 0x80)) s->state.irq_pending &= ~(1u << SATURN_IRQ_WDT); }
@@ -402,7 +402,7 @@ static uint32_t cycles_to_event(const Saturn *s)
 {
     const SaturnState *st = &s->state;
     uint32_t d = LINE_CYCLES - st->video_phase % LINE_CYCLES;   // HBlank, VBlank, ACTIVE and FRAME edges sit on line edges
-    const uint8_t *oc = st->onchip;
+    const uint8_t *oc = saturn_onchip(st);
     const unsigned cks = oc[0x16] & 3;
     if (cks != 3) {   // free-running timer: compare matches and overflow
         const unsigned shift = 3 + 2 * cks;

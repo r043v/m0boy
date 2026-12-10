@@ -157,6 +157,10 @@ typedef struct {
     alignas(uint64_t) uint8_t cart_ram[SATURN_CART_RAM_SIZE];
 } SaturnState;
 
+/* The on-chip block of the SH-2 that is running.  Each side keeps its own array in place: the master's in
+ * `onchip`, the slave's in `slave.onchip`; only the registers are swapped to run the slave. */
+#define saturn_onchip(st) ((st)->in_slave ? (st)->slave.onchip : (st)->onchip)
+
 typedef struct {
     uint32_t track[99];    /* control/ADR in the high byte, FAD in the low 24 bits */
     unsigned count;

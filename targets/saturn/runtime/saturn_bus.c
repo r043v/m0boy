@@ -133,12 +133,17 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
     // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
     // a game that reads 0 there believes a NetLink modem is plugged in and waits for it.
     if (!offset) { const uint32_t a = saturn_physical(addr); return a - 0x02000000u < 0x03000000u || a - 0x05800000u < 0x00100000u ? 0xff : 0; }
+    if (s->state.in_slave && offset - offsetof(SaturnState, onchip) < sizeof s->state.onchip)
+        return s->state.slave.onchip[offset - offsetof(SaturnState, onchip)];
     return ((const uint8_t *)&s->state)[offset];
 }
 
 static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
 {
     uint8_t *byte = (uint8_t *)&s->state + offset;
+    // The slave's on-chip block sits elsewhere but hashes at the same address as the master's.
+    if (s->state.in_slave && offset - offsetof(SaturnState, onchip) < sizeof s->state.onchip)
+        byte = &s->state.slave.onchip[offset - offsetof(SaturnState, onchip)];
     if (*byte == value) return;   // the two hash terms cancel
     s->state.memory_hash ^= byte_hash(offset, *byte) ^ byte_hash(offset, value);
     *byte = value;

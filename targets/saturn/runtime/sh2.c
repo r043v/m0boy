@@ -169,9 +169,9 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
         const uint32_t target = addr + i;
         uint8_t byte = port ? saturn_cd_data_byte(s, &disc) : saturn_peek(s, target);
         if (target == FRC_HIGH)
-            s->state.onchip[FRT_TEMP] = s->state.onchip[0x13];
+            saturn_onchip(&s->state)[FRT_TEMP] = saturn_onchip(&s->state)[0x13];
         else if (target == FRC_LOW)
-            byte = s->state.onchip[FRT_TEMP];
+            byte = saturn_onchip(&s->state)[FRT_TEMP];
         observed(s, SATURN_READ, disc == UINT32_MAX ? addr + i : SATURN_DISC_WINDOW + disc, byte);
         value = (value << 8) | byte;
     }
@@ -261,7 +261,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     time_sync(s);
     const uint32_t physical = saturn_physical(addr);
     uint32_t previous = 0;
-    const uint8_t wdt_csr = s->state.onchip[0x80], wdt_cnt = s->state.onchip[0x81];   // restored after the keyed write
+    const uint8_t wdt_csr = saturn_onchip(&s->state)[0x80], wdt_cnt = saturn_onchip(&s->state)[0x81];   // restored after the keyed write
     if (width == 4 && physical == SATURN_SCU + 0xa4)
         for (unsigned i = 0; i < 4; i++) previous = (previous << 8) | saturn_peek(s, addr + i);
     for (unsigned i = 0; i < width; i++) {
@@ -269,9 +269,9 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         observed(s, SATURN_WRITE, addr + i, byte);
         const uint32_t target = physical + i;
         if (target == FRC_HIGH) {
-            s->state.onchip[FRT_TEMP] = byte;
+            saturn_onchip(&s->state)[FRT_TEMP] = byte;
         } else if (target == FRC_LOW) {
-            saturn_poke(s, FRC_HIGH, s->state.onchip[FRT_TEMP]);
+            saturn_poke(s, FRC_HIGH, saturn_onchip(&s->state)[FRT_TEMP]);
             saturn_poke(s, FRC_LOW, byte);
         } else if (target - 0x05b0042eu < 2) {   // MCIRE: clear the corresponding MCIPD bits
             const uint32_t pending = target - 2;
@@ -285,11 +285,11 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         }
     }
     if (width == 2 && physical == 0xfffffe80u) {   // WTCSR/WTCNT keyed word write: the raw poke above stored the key
-        s->state.onchip[0x80] = wdt_csr; s->state.onchip[0x81] = wdt_cnt;
+        saturn_onchip(&s->state)[0x80] = wdt_csr; saturn_onchip(&s->state)[0x81] = wdt_cnt;
         saturn_wdt_write(s, value);
     }
     if (physical - 0xfffffe14u < 2u + (width == 2)) {   // OCRA / OCRB share $FE14: TOCR.OCRS picks the one the access reaches
-        uint8_t *oc = s->state.onchip;
+        uint8_t *oc = saturn_onchip(&s->state);
         const unsigned at = (oc[0x17] & 0x10) ? 0x3a : 0x38;
         oc[at] = oc[0x14] ^ 0xff; oc[at + 1] = oc[0x15] ^ 0xff;
     }
@@ -832,7 +832,7 @@ static int step_inner(Saturn *s, int alternate)
         if (batch) { s->owed = 5; s->last_cycles = 5; saturn_flush(s); } else { saturn_devices_tick(s, 5); s->deadline = 0; }
         return c->stop == SATURN_RUNNING;
     }
-    const int irq = alternate || s->state.irq_hold || (!s->state.irq_pending && !(s->state.onchip[0x10] & s->state.onchip[0x11] & 0x0e)) ? -1 : saturn_irq_ready(s);
+    const int irq = alternate || s->state.irq_hold || (!s->state.irq_pending && !(saturn_onchip(&s->state)[0x10] & saturn_onchip(&s->state)[0x11] & 0x0e)) ? -1 : saturn_irq_ready(s);
     if (irq >= 0) {
         if (s->owed) saturn_flush(s);   // the interrupt is logged and taken at the exact bus clock
         saturn_irq_ack(s, (unsigned)irq);
@@ -960,13 +960,13 @@ complete:
 static void swap_side(Saturn *s)
 {
     SaturnState *st = &s->state;
-    SaturnSh2Side cur = { .cpu = st->cpu, .irq_pending = st->irq_pending, .irq_hold = st->irq_hold,
-                          .wdt_acc = st->wdt_acc, .frt_acc = st->frt_acc };
-    memcpy(cur.onchip, st->onchip, sizeof cur.onchip);
+    const SaturnCpu cpu = st->cpu;
+    const uint32_t irq_pending = st->irq_pending, wdt_acc = st->wdt_acc, frt_acc = st->frt_acc;
+    const uint8_t irq_hold = st->irq_hold;
     st->cpu = st->slave.cpu; st->irq_pending = st->slave.irq_pending; st->irq_hold = st->slave.irq_hold;
     st->wdt_acc = st->slave.wdt_acc; st->frt_acc = st->slave.frt_acc;
-    memcpy(st->onchip, st->slave.onchip, sizeof cur.onchip);
-    st->slave = cur;
+    st->slave.cpu = cpu; st->slave.irq_pending = irq_pending; st->slave.irq_hold = irq_hold;
+    st->slave.wdt_acc = wdt_acc; st->slave.frt_acc = frt_acc;
 }
 
 static void slave_catch_up(Saturn *s)
