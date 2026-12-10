@@ -13,12 +13,16 @@
  * bit-identical to the real BIOS at the game's first instruction, and the
  * services must keep every following frame identical. */
 
+#include <stdint.h>
 typedef struct {
     const char *name;    /* MAME bios short name (the TASVideos database key) */
     const char *entry;   /* security chip / BIOS program member in neogeo.zip */
     unsigned mvs;        /* MVS cab: coin/credits machine and calendar present */
     unsigned calendar;   /* READ_CALENDAR/SETUP_CALENDAR do real work */
     unsigned cd;         /* CD-only call-table entries are implemented */
+    unsigned region;     /* BIOS region byte ($C00401): 0 Japan, 1 USA, 2 Europe/Asia; selects the cartridge title pointer ($116+4*region) */
+    unsigned slots;      /* slot count the BIOS finds on the board ($47 of the battery RAM): 2 or 4 */
+    const uint8_t *slotcfg; /* 13-byte cabinet/slot table the BIOS copies from its ROM ($C1F000/$C1F800) to SRAM $3A */
 } NgBiosVariant;
 
 /* The variants m0boy ships HLE for; NULL name means the default (euro). */

@@ -749,6 +749,9 @@ int main(int argc, char **argv)
     if (!interactive && !frames && !freeze_path && !check_frames && !live_frames) frames = 300;
     NgRoms rom;
     char error[256];
+    /* `--bios-hle` alone follows the BIOS the run is compared with (--bios-key);
+     * `--bios-hle=NAME` stays the optional override. */
+    if (hle_variant && !*hle_variant && bios_key && ng_bios_variant(bios_key)) hle_variant = bios_key;
     if (!bios_path && !hle_variant && !getenv("NG_BIOS_HLE")) {
         fprintf(stderr, "neogeo_host: no BIOS image given and no --bios-hle variant\n");
         return 2;

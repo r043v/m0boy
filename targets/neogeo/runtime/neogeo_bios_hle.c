@@ -8,30 +8,38 @@
 
 /* ---------------------------------------------------------------- variants */
 
+/* The 13 bytes each BIOS ROM keeps at $C1F000 (or $C1F800) and copies into
+ * the battery RAM at $3A: per-slot cabinet configuration.  Read from the
+ * BIOS images; only four distinct tables exist across the 16 variants. */
+static const uint8_t cfg_euro[13]  = {1,1,1,2,1,1,1,3,0,0,0x30,0x3b,0};
+static const uint8_t cfg_us[13]    = {1,1,1,1,1,1,1,1,1,1,0x30,0x3b,0};
+static const uint8_t cfg_japan[13] = {1,1,1,2,1,1,1,2,0,0,0x30,0x3b,0};
+static const uint8_t cfg_hotel[13] = {1,1,1,2,1,1,1,2,0,1,0x30,0x3b,0};
+
 static const NgBiosVariant variants[] = {
     /* `entry` is the BIOS program member actually selected by the CRC table in
      * neogeo_rom.c (the MAME zip names).  The old table was shifted by one
      * slot: `euro` is sp-s2, `euro-s1` is sp-s. */
-    {"euro",        "sp-s2.sp1",      1, 1, 0},   /* CRC 9036d879, the verified reference */
-    {"euro-s1",     "sp-s.sp1",       1, 1, 0},   /* CRC c7f2fa45, no-logo euro */
-    {"asia-mv1c",   "sp-45.sp1",      1, 1, 0},
-    {"asia-mv1b",   "sp-s3.sp1",      1, 1, 0},
-    {"us",          "sp-u2.sp1",      1, 1, 0},
-    {"us-e",        "sp-e.sp1",       1, 1, 0},
-    {"us-v2",       "sp1-u2",         1, 1, 0},
-    {"us-u4",       "sp1-u4.bin",     1, 1, 0},
-    {"us-u3",       "sp1-u3.bin",     1, 1, 0},
-    {"japan",       "vs-bios.rom",    1, 1, 0},
-    {"japan-s2",    "sp-j2.sp1",      1, 1, 0},
-    {"japan-s1",    "sp1.jipan.1024", 1, 1, 0},
+    {"euro",        "sp-s2.sp1",      1, 1, 0, 2, 2, cfg_euro},   /* CRC 9036d879, the verified reference */
+    {"euro-s1",     "sp-s.sp1",       1, 1, 0, 2, 4, cfg_euro},   /* CRC c7f2fa45, no-logo euro */
+    {"asia-mv1c",   "sp-45.sp1",      1, 1, 0, 2, 2, cfg_euro},
+    {"asia-mv1b",   "sp-s3.sp1",      1, 1, 0, 2, 2, cfg_euro},
+    {"us",          "sp-u2.sp1",      1, 1, 0, 1, 2, cfg_us},
+    {"us-e",        "sp-e.sp1",       1, 1, 0, 1, 2, cfg_euro},
+    {"us-v2",       "sp1-u2",         1, 1, 0, 1, 4, cfg_us},
+    {"us-u4",       "sp1-u4.bin",     1, 1, 0, 1, 4, cfg_euro},
+    {"us-u3",       "sp1-u3.bin",     1, 1, 0, 1, 4, cfg_euro},
+    {"japan",       "vs-bios.rom",    1, 1, 0, 0, 2, cfg_japan},
+    {"japan-s2",    "sp-j2.sp1",      1, 1, 0, 0, 2, cfg_japan},
+    {"japan-s1",    "sp1.jipan.1024", 1, 1, 0, 0, 4, cfg_japan},
     /* japan-mv1b: with the chip-selection bug fixed (the BIOS actually booted
      * used to be a different security chip than the key asked), this variant
      * boots and freezes like the others; the "never reaches the game" report
      * was an artifact of that bug. */
-    {"japan-mv1b",  "japan-j3.bin",   1, 1, 0},
-    {"japan-j3a",   "sp1-j3.bin",     1, 1, 0},
-    {"japan-mv1c",  "sp-j3.sp1",      1, 1, 0},
-    {"japan-hotel", "sp-1v1_3db8c.bin", 1, 1, 0},
+    {"japan-mv1b",  "japan-j3.bin",   1, 1, 0, 0, 2, cfg_japan},
+    {"japan-j3a",   "sp1-j3.bin",     1, 1, 0, 0, 4, cfg_japan},
+    {"japan-mv1c",  "sp-j3.sp1",      1, 1, 0, 0, 2, cfg_japan},
+    {"japan-hotel", "sp-1v1_3db8c.bin", 1, 1, 0, 0, 2, cfg_hotel},
 };
 unsigned ng_bios_variant_count(void) { return sizeof variants / sizeof *variants; }
 
@@ -2337,7 +2345,6 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
  * a dump: dates and times come from the machine's calendar, the slot count
  * from the board ports, the game entry from the cartridge header. */
 static const uint8_t bios_sram_banner[16] = {'B','A','C','K','U','P',' ','R','A','M',' ','O','K',' ','!',0x80};
-static const uint8_t bios_sram_slotcfg[13] = {1,1,1,2,1,1,1,3,0,0,0x30,0x3b,0};
 
 static uint8_t bcd_to_bin(uint8_t v) { return (uint8_t)((v >> 4) * 10 + (v & 15)); }
 static void w32be(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = (uint8_t)v; }
@@ -2351,10 +2358,10 @@ static void sram_dated_record(uint8_t *S, uint32_t base, unsigned index)
 }
 
 /* $C125F4: backup RAM initialisation (the memory is first cleared) */
-static void bios_backup_init(uint8_t *S)
+static void bios_backup_init(uint8_t *S, const uint8_t *slotcfg)
 {
     memcpy(S + 0x10, bios_sram_banner, 16);
-    memcpy(S + 0x3A, bios_sram_slotcfg, 13);
+    memcpy(S + 0x3A, slotcfg, 13);
     S[0x122] = 0x23;
     for (unsigned i = 0; i < 8; ++i) { S[0x124 + i * 4 + 2] = S[0x124 + i * 4 + 3] = 0xff; }
     w32be(S + 0x1AC, 0xf0f0f0f0);
@@ -2407,8 +2414,8 @@ static void bios_system_init(NgMachine *m, uint8_t *S, const uint8_t *p, uint32_
 
     /* slot count from the board: $300081 bit 6 (test switch) and $320001
      * bit 5 (MVS slot jumper) select 2, 4 or 6 slots */
-    unsigned n = 2;
-    if (ng_peek16(m, 0x300080) & 0x40) {
+    unsigned n = hle_of(m)->v->slots;
+    if (n == 2 && (ng_peek16(m, 0x300080) & 0x40)) {
         n = 6;
         if (!(ng_peek16(m, 0x320000) & 0x20)) n = 4;
     }
@@ -2426,7 +2433,14 @@ static void bios_system_init(NgMachine *m, uint8_t *S, const uint8_t *p, uint32_
     /* merge into the battery tables ($C12074..$C12142): all empty on a virgin
      * battery, so the slot table takes the scan and the spare entries come
      * from the 8 x {0000FFFF,0} defaults at $164 */
-    for (unsigned i = 0; i < 8; ++i) { w32be(S + 0x164 + i * 8, 0xffff); w32be(S + 0x168 + i * 8, 0); }
+    /* the spare-entry table: {0000FFFF,0} x 8 on the 2-slot BIOS builds; the
+     * 4-slot builds leave {0000FFFF,0000FFFF} for the n live slots and zeros
+     * after (observed against the real BIOS images) */
+    for (unsigned i = 0; i < 8; ++i) {
+        int four = hle_of(m)->v->slots == 4;
+        w32be(S + 0x164 + i * 8, four && i >= n ? 0 : 0xffff);
+        w32be(S + 0x168 + i * 8, four && i < n ? 0xffff : 0);
+    }
     for (unsigned i = 0; i < 8; ++i) {
         w32be(S + 0x124 + i * 4, i < n ? a3[i] : 0xffff);
         w32be(S + 0x144 + i * 4, i < n ? a3c[i] : 0);
@@ -2463,11 +2477,11 @@ static void bios_system_init(NgMachine *m, uint8_t *S, const uint8_t *p, uint32_
  * BIOS/game contract, $10FD94.. the four controller records, $10FDBE the
  * message queue, $10FEC6 its cursor.  $10FD88..$10FD93 holds the soft-DIP
  * choices; the virgin-battery defaults are the same on every cartridge. */
-static void boot_work_page(uint8_t *w, const uint8_t *rec)
+static void boot_work_page(uint8_t *w, const uint8_t *rec, unsigned region)
 {
     w[0xFD80] = 0x80;                  /* BIOS/game handshake, asserted */
     w[0xFD82] = 0x80;                  /* MVS session, game running */
-    w[0xFD83] = 0x02;
+    w[0xFD83] = (uint8_t)region;       /* BIOS region byte */
     /* per-game soft-DIP defaults: the title record's first four bytes.
      * Most sets leave them 0xFF (all switches off); a few (Super Baseball
      * 2020: 03 00 03 00) pre-select options. */
@@ -2547,17 +2561,17 @@ static int boot_from_cart(NgMachine *m)
     /* cartridge title record: its CPU address is the pointer in the header
      * selected by the BIOS revision ($116 + 4*2 for the euro/MVS BIOS).  A
      * pointer into the banked window ($200000..) carries the bank offset. */
-    uint32_t tp = (uint32_t)p[0x11E] << 24 | (uint32_t)p[0x11F] << 16 |
-                  (uint32_t)p[0x120] << 8 | p[0x121];
+    const uint8_t *tpp = p + 0x116 + 4 * hle_of(m)->v->region;
+    uint32_t tp = (uint32_t)tpp[0] << 24 | (uint32_t)tpp[1] << 16 | (uint32_t)tpp[2] << 8 | tpp[3];
     uint32_t title = tp & 0xfffff;
     if (tp >= 0x200000) title += s->p_bank;
     /* the BIOS reads 18 bytes past the record start (rec[6..17]), not just
      * the 16-byte record; guard the extra two bytes too */
     const uint8_t *rec = title + 0x22 <= psize ? p + title + 0x10 : NULL;
-    boot_work_page(s->wram, rec);
+    boot_work_page(s->wram, rec, hle_of(m)->v->region);
 
     /* battery-backed RAM: virgin battery initialised the way the BIOS does it */
-    bios_backup_init(s->sram);
+    bios_backup_init(s->sram, hle_of(m)->v->slotcfg);
     bios_system_init(m, s->sram, p, psize, title, memcmp(p + 0x100, "NEO-GEO", 7) == 0 ? p : NULL);
 
     /* board state left by the BIOS: cart memory visible at 0, MVS sound map,
