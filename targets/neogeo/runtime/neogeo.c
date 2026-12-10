@@ -37,7 +37,7 @@ struct NgMachine {
     uint8_t zdec_tag[0x8000];     /* 0 not decoded, else 1 + the ROM that was mapped when it was (M1 cart or BIOS SM1) */
     struct QuietCache { uint8_t valid; uint64_t raster_at, watchdog_at, audio_next, frame_phase, cycle, horizon; } quiet;   /* see quiet_ticks */
     uint64_t sound_floor;   /* run_frame: cycles already offered to the sound CPU */
-    uint8_t sound_lazy;     /* run_frame: the sound CPU catches up on demand */
+    uint8_t sound_lazy, audio_lazy;     /* run_frame: the sound CPU catches up on demand */
     uint32_t chain_mark;    /* run_frame: the 68000 cycle count state.cycle stands for */
     uint32_t lut[2][4096], lut_word[2][4096];          /* palette word -> ARGB, per bank, keyed by the word it was made from */
     uint8_t lut_shadow, lut_init;
@@ -226,6 +226,7 @@ uint16_t ng_peek16(const NgMachine *m, uint32_t a)
 }
 
 static void sound_catch_up(NgMachine *m, uint64_t end);
+static void audio_catch_up(NgMachine *m, uint64_t upto);
 
 /* Brings state.cycle to the start of the instruction in progress, which chained
  * compiled code may have reached without the runtime seeing it. */
@@ -641,7 +642,10 @@ static uint8_t sound_in(void *user, uint16_t a)
         unsigned reg = s->ym_addr[0];
         v = s->audio.bank ? 0 : reg < 14 ? s->ym_regs[0][reg] :
             reg < 16 ? 0xff : reg == 0xff;
-    } else if (port == 6) v = s->audio.eos & s->audio.mask;
+    } else if (port == 6) {
+        if (m->audio_lazy) audio_catch_up(m, s->cycle);   /* the samples raise the end flags */
+        v = s->audio.eos & s->audio.mask;
+    }
     else if (port == 7) v = 0;
     else if ((port & 0x0c) == 8) {
         unsigned index = port & 3;
@@ -676,6 +680,7 @@ static void sound_out(void *user, uint16_t a, uint8_t v)
     case 5: case 7: {
         unsigned bank = (port - 5) >> 1;
         if (bank != s->audio.bank) break;
+        if (m->audio_lazy) audio_catch_up(m, s->cycle);   /* the samples before this write use the old value */
         unsigned reg = s->ym_addr[bank];
         uint8_t old = s->ym_regs[bank][reg];
         s->ym_regs[bank][reg] = v;
@@ -765,6 +770,7 @@ void ng_reset(NgMachine *m)
 {
     NgState *s = &m->state;
     m->main.wait.length = 0;
+    if (m->audio_lazy) audio_catch_up(m, s->cycle);
     s->video_write_count = 0;
     s->sys = 0x20;
     s->p_bank = m->rom.p.size > 0x100000 ? 0x100000 : 0;
@@ -1147,7 +1153,7 @@ static int tick(NgMachine *m)
         memset(s->video_writes, 0, sizeof s->video_writes);
         s->video_write_count = 0;
     }
-    if (s->cycle >= s->audio.next)
+    if (!m->audio_lazy && s->cycle >= s->audio.next)
         ng_ym_sample(s, sample_read, m, m->pcm, m->pcm_user);
     if (s->cycle >= s->watchdog_at) ng_reset(m);
     if (!m->sound.fault && s->zcycle * 3 < s->cycle) {
@@ -1165,23 +1171,24 @@ static uint64_t quiet_ticks(NgMachine *m)
 {
     const NgState *s = &m->state;
     if (s->irq_late) return 0;
-    if (s->audio.next <= s->cycle || s->watchdog_at <= s->cycle) return 0;
+    const uint64_t sample = m->audio_lazy ? UINT64_MAX : s->audio.next;   /* made in blocks: not an event */
+    if (sample <= s->cycle || s->watchdog_at <= s->cycle) return 0;
     /* The line, V-blank, raster, audio and watchdog events only depend on these inputs: their horizon (absolute
      * cycle of the first event) is kept until one of them changes or the clock goes back (state load). */
     struct QuietCache *q = &m->quiet;
     if (!q->valid || q->raster_at != s->raster_at || q->watchdog_at != s->watchdog_at ||
-        q->audio_next != s->audio.next || q->frame_phase != s->frame_phase || s->cycle < q->cycle || s->cycle >= q->horizon) {
+        q->audio_next != sample || q->frame_phase != s->frame_phase || s->cycle < q->cycle || s->cycle >= q->horizon) {
         unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
         uint64_t k = NG_LINE_CYCLES - phase % NG_LINE_CYCLES - 1;
         if (phase < VBLANK_RELOAD && VBLANK_RELOAD - phase - 1 < k) k = VBLANK_RELOAD - phase - 1;
         if (phase < VBLANK_IRQ - FRAME_LEAD && VBLANK_IRQ - FRAME_LEAD - phase - 1 < k) k = VBLANK_IRQ - FRAME_LEAD - phase - 1;
         if (s->raster_at > s->cycle && s->raster_at - s->cycle - 1 < k) k = s->raster_at - s->cycle - 1;
-        if (s->audio.next - s->cycle - 1 < k) k = s->audio.next - s->cycle - 1;
+        if (sample - s->cycle - 1 < k) k = sample - s->cycle - 1;
         if (s->watchdog_at - s->cycle - 1 < k) k = s->watchdog_at - s->cycle - 1;
         q->valid = 1;
         q->raster_at = s->raster_at;
         q->watchdog_at = s->watchdog_at;
-        q->audio_next = s->audio.next;
+        q->audio_next = sample;
         q->frame_phase = s->frame_phase;
         q->cycle = s->cycle;
         q->horizon = s->cycle + k + 1;   /* the cycle of the first event: k quiet ticks before it */
@@ -1251,6 +1258,15 @@ static int sound_chain(NgMachine *m, uint64_t end)
 }
 #endif
 
+/* The samples due up to cycle `upto`.  Only the sound CPU sees the sound chip,
+ * so without an observer they are made in blocks: before it writes a register or
+ * reads the end flags, and at the end of the frame. */
+static void audio_catch_up(NgMachine *m, uint64_t upto)
+{
+    while (m->state.audio.next <= upto)
+        ng_ym_sample(&m->state, sample_read, m, m->pcm, m->pcm_user);
+}
+
 /* Runs the sound CPU through the cycles up to `end`, exactly where ng_step
  * would have: on the first cycle that passes it, one instruction per cycle. */
 static void sound_catch_up(NgMachine *m, uint64_t end)
@@ -1281,7 +1297,7 @@ static int run_frame(NgMachine *m)
     const MdTrace trace = md_trace;
     md_trace = (MdTrace){.user = m, .step = main_start};
     m->sound_floor = s->cycle;
-    m->sound_lazy = 1;
+    m->sound_lazy = m->audio_lazy = 1;
     int ok = 1;
     do {
         if (!s->main_pending && !main_execute(m)) {
@@ -1306,7 +1322,8 @@ static int run_frame(NgMachine *m)
         } while (s->main_pending);
     } while (s->frame == frame && !m->sound.fault);
     sound_catch_up(m, s->cycle);
-    m->sound_lazy = 0;
+    audio_catch_up(m, s->cycle);
+    m->sound_lazy = m->audio_lazy = 0;
     md_trace = trace;
     return ok && !m->sound.fault;
 }
