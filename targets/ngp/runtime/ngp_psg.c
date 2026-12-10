@@ -33,6 +33,7 @@ void ngp_psg_reset(void) {
 }
 
 void ngp_psg_write_left(uint8_t v) {
+    ngp_psg_sync();
     unsigned index;
     if (v & 0x80) machine.latch_left = v;
     index = (machine.latch_left >> 5) & 3;
@@ -45,6 +46,7 @@ void ngp_psg_write_left(uint8_t v) {
 }
 
 void ngp_psg_write_right(uint8_t v) {
+    ngp_psg_sync();
     unsigned index;
     if (v & 0x80) machine.latch_right = v;
     index = (machine.latch_right >> 5) & 3;
@@ -81,28 +83,48 @@ static uint16_t noise_feedback(uint16_t shifter, unsigned tap) {
  * every period*2.  The phases live on the machine's clock (ngp_tick drives
  * this at half the CPU rate), so what a session hashes does not depend on
  * whether anyone listened. */
-void ngp_psg_tick(void) {
+/* The ticks a counter at `acc` needs to reach its period: it resets there, and
+ * a period just written below the counter fires at once. */
+static inline uint32_t until_fire(uint32_t acc, uint32_t period) {
+    return acc < period ? period - acc : 1;
+}
+
+/* Run the ticks the machine's clock has accumulated: called before a register
+ * changes, before the phases are read and at the frame's end, so the chip costs
+ * its edges and not its ticks. */
+void ngp_psg_sync(void) {
+    if (machine.psg_runtime < 2) return;
+    const uint32_t ticks = (uint32_t)machine.psg_runtime >> 1;
+    machine.psg_runtime &= 1;
     for (unsigned ch = 0; ch < 3; ch++) {
-        const uint16_t period = machine.sq_period[ch];
-        if (period > 128 && ++machine.sq_acc[ch] >= period) {
-            machine.sq_acc[ch] = 0;
-            machine.sq_phase[ch] ^= 1;
-        }
+        const uint32_t period = machine.sq_period[ch];
+        if (period <= 128) continue;
+        uint32_t left = ticks, need = until_fire(machine.sq_acc[ch], period);
+        if (left < need) { machine.sq_acc[ch] += left; continue; }
+        left -= need;
+        machine.sq_phase[ch] ^= 1;
+        while (left >= period) { left -= period; machine.sq_phase[ch] ^= 1; }
+        machine.sq_acc[ch] = left;
     }
     uint16_t period = machine.noise_period_select < 3 ? noise_periods[machine.noise_period_select] : machine.noise_period_extra;
     period = (uint16_t)(period * 2);
     if (!period) period = 16;
-    if (++machine.noise_acc >= period) {
+    uint32_t left = ticks, need = until_fire(machine.noise_acc, period);
+    while (left >= need) {
+        left -= need;
+        need = period;
         machine.noise_acc = 0;
         if (machine.noise_shifter & 1) machine.noise_phase ^= 1;
         machine.noise_shifter = noise_feedback(machine.noise_shifter, machine.noise_tap);
     }
+    machine.noise_acc += left;
 }
 
 /* the read side: one stereo sample pair per frame, the instantaneous mix of
  * the phases, the noise and the two DACs */
 unsigned ngp_audio(int16_t *out, unsigned frames, unsigned rate) {
     (void)rate;
+    ngp_psg_sync();
     for (unsigned f = 0; f < frames; f++) {
         int32_t psg = 0;
         for (unsigned ch = 0; ch < 3; ch++) {

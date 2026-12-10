@@ -114,6 +114,12 @@ void ngp_check_pending(void) {
     uint8_t mask;
     unsigned i;
     if (machine.cpu.halted) return;
+    {   /* nearly always nothing is pending: three words say so */
+        uint64_t any[3];
+        _Static_assert(sizeof machine.int_pending == sizeof any, "int_pending");
+        memcpy(any, machine.int_pending, sizeof any);
+        if (!(any[0] | any[1] | any[2])) return;
+    }
     mask = (uint8_t)((machine.cpu.sr >> 12) & 7);
     if (mask == 1) return; /* DI */
     for (i = 0; i < sizeof sources / sizeof *sources; i++) {
@@ -293,11 +299,7 @@ void ngp_tick(uint32_t ticks) {
         }
     }
     /* the T6W28 runs at half the CPU clock: one of its ticks per two */
-    machine.psg_runtime += (int32_t)ticks;
-    while (machine.psg_runtime >= 2) {
-        ngp_psg_tick();
-        machine.psg_runtime -= 2;
-    }
+    machine.psg_runtime += (int32_t)ticks;   /* run when someone looks (ngp_psg_sync) */
     ngp_z80_run(ticks);
     ngp_check_pending();
 }
@@ -519,6 +521,7 @@ unsigned ngp_run_frame(void) {
             break;
         }
     }
+    ngp_psg_sync();
     return machine.gfx.raster_line;
 }
 

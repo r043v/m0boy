@@ -228,7 +228,7 @@ void ngp_z80_state_io(uint8_t *data, int load);
 void ngp_z80_nmi(void);
 void ngp_z80_run(uint32_t ticks);
 void ngp_psg_reset(void);
-void ngp_psg_tick(void);
+void ngp_psg_sync(void);
 void ngp_psg_write_left(uint8_t v);
 void ngp_psg_write_right(uint8_t v);
 uint8_t ngp_psg_read_left(void);
