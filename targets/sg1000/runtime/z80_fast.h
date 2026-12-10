@@ -281,4 +281,16 @@ static inline int z80_fast(z80_t *c, int *jumped) {
     }
     return -1;
 }
+
+/* z80_step through the fast path: interrupts, HALT and the opcodes it declines
+ * go to the reference z80_step.  Same states, cycles included. */
+static inline unsigned z80_step_fast(z80_t *c) {
+    if (__builtin_expect(c->nmi | c->halted | c->fault | (c->irq && c->iff1 && !c->ei_delay), 0)) return z80_step(c);
+    int jumped;
+    const int cycles = z80_fast(c, &jumped);
+    if (cycles < 0) return z80_step(c);
+    c->r = (uint8_t)((c->r & 128) | ((c->r + 1) & 127));
+    z80_finish(c, (unsigned)cycles);
+    return (unsigned)cycles;
+}
 #endif

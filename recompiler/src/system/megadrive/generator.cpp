@@ -63,7 +63,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     copy_template(o.targets_dir / "common/runtime/m0_divide.h", src / "m0_divide.h");
     if (o.target == TargetId::aka)
         copy_template(tpl / "runtime/md_video_asm.S", src / "md_video_asm.S");
-    for (const char *n : {"z80.h", "z80.c", "z80_ops.h"})
+    for (const char *n : {"z80.h", "z80.c", "z80_ops.h", "z80_fast.h"})
         copy_template(o.targets_dir / "sg1000/runtime" / n, src / n);
     if (pc) {
         copy_template(tpl / "platform/md_full_pc.c", src / "md_full_pc.c");

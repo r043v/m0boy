@@ -210,6 +210,26 @@ static void int_latch(MdFull *m, uint64_t zc) {
     if (m->z80_int_at <= zc) m->z80_int_at += 59736u;
 }
 
+static uint8_t zread(void *user, uint16_t addr);
+static void zwrite(void *user, uint16_t addr, uint8_t value);
+
+/* The shared fast path, with the sound CPU's RAM read and written in place:
+ * only an access outside it needs the machine's clock. */
+static inline uint8_t z80_load(z80_t *z, uint16_t addr) {
+    return addr < 0x4000u ? ((MdFull *)z->user)->zram[addr & 0x1fffu] : zread(z->user, addr);
+}
+static inline void z80_save(z80_t *z, uint16_t addr, uint8_t value) {
+    static int logged = -1;
+    if (__builtin_expect(logged < 0, 0)) logged = getenv("DP_MD_W2ELOG") != NULL;
+    if (addr < 0x4000u && !logged) ((MdFull *)z->user)->zram[addr & 0x1fffu] = value;
+    else zwrite(z->user, addr, value);
+}
+#define Z80_NATIVE_READ z80_load
+#define Z80_NATIVE_WRITE z80_save
+#define Z80_FAST_FETCH(a) z80_load(c, (a))
+#include "z80_ops.h"
+#include "z80_fast.h"
+
 static void z80_run(MdFull *m, uint64_t until) {
     z80_t *z = &m->sound_cpu;
 #if defined(MD_PERF)
@@ -230,6 +250,16 @@ static void z80_run(MdFull *m, uint64_t until) {
     static int ldadj = -1, ldpend = 0; if (ldadj < 0) ldadj = getenv("DP_MD_LDIRADJ") ? atoi(getenv("DP_MD_LDIRADJ")) : 0;   /* diagnostic */
     if (ldpend) { ldpend = 0; z->cycles = (uint64_t)((int64_t)z->cycles + ldadj); }
     { const int nowld = z->read(z->user, z->pc) == 0xedu && z->read(z->user, (uint16_t)(z->pc + 1u)) == 0xb0u; if (nowld) ++ld_re; else ld_re = 0; }
+    static int traced = -1;
+    if (traced < 0) traced = gens_latch() || gens_z80time() || getenv("DP_MD_ZTRACE") != NULL;
+#if !defined(MD_PERF)
+    if (!traced)
+        while (z->cycles < target && !z->fault) {
+            z->irq = at >= VINT_MASTER + irq_off && at < VINT_MASTER + VINT_LENGTH;
+            at += z80_step_fast(z) * 15u;
+            if (at >= FRAME_MASTER) at -= FRAME_MASTER;
+        }
+#endif
     while (z->cycles < target && !z->fault) {
         int taken = 0;
         if (gens_latch()) { int_latch(m, z->cycles); z->irq = m->z80_int_latch; taken = z->irq && z->iff1 && !z->ei_delay && !z->nmi; }
