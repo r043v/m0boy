@@ -41,6 +41,28 @@ static uint16_t palette_entry(unsigned byte_offset) {
     return color12_to_rgb565(c);
 }
 
+/* The palette does not change while a line is drawn: each entry is converted
+ * once a line, on first use. */
+static M0_TL uint16_t line_color[256];
+static M0_TL uint32_t line_color_ok[8];
+
+static inline uint16_t line_entry(unsigned byte_offset) {
+    const unsigned i = (byte_offset & 0x1FF) >> 1;
+    if (!(line_color_ok[i >> 5] >> (i & 31) & 1)) {
+        line_color_ok[i >> 5] |= 1u << (i & 31);
+        line_color[i] = palette_entry(i * 2);
+    }
+    return line_color[i];
+}
+
+/* a tile row mirrored: its 16 bits reversed */
+static inline uint16_t reverse16(unsigned v) {
+    v = (v >> 8) | ((v & 0xFF) << 8);
+    v = ((v >> 4) & 0x0F0F) | ((v & 0x0F0F) << 4);
+    v = ((v >> 2) & 0x3333) | ((v & 0x3333) << 2);
+    return (uint16_t)(((v >> 1) & 0x5555) | ((v & 0x5555) << 1));
+}
+
 /* K1GE-compat mode on the K2GE: a pixel resolves in two hops -- a 3-bit
  * level out of the plane's LUT (the spplt/scrp1plt/scrp2plt registers),
  * then a 12-bit colour out of the plane's compat palette (sprite 0x8380,
@@ -48,7 +70,7 @@ static uint16_t palette_entry(unsigned byte_offset) {
  * tints mono cartridges on a colour console; the BIOS fills the tables
  * with a grey ramp at boot. */
 static uint16_t mono_compat(unsigned compat_base, unsigned pal_hi, unsigned level) {
-    return palette_entry(compat_base + (pal_hi * 8 + level) * 2);
+    return line_entry(compat_base + (pal_hi * 8 + level) * 2);
 }
 
 /* one 2bpp tile row (16 bits, pixel 0 = the top two bits) into the zbuffer */
@@ -63,12 +85,8 @@ static void draw_pattern(int scanline, uint8_t screenx, uint16_t tile, uint8_t r
         const uint8_t *p = machine.gfx.character_ram + (tile & 0x1FF) * 16 + row * 2;
         index = (uint16_t)(p[0] | (p[1] << 8));
     }
-    if (mirror) { /* reverse the 16 bits */
-        uint16_t m = 0;
-        for (unsigned b = 0; b < 16; b++)
-            if (index & (1u << b)) m |= (uint16_t)(0x8000u >> b);
-        index = m;
-    }
+    if (!index) return; /* an empty row */
+    if (mirror) index = reverse16(index);
     left = x > view.winx ? x : view.winx;
     right = x + 7;
     {
@@ -78,13 +96,11 @@ static void draw_pattern(int scanline, uint8_t screenx, uint16_t tile, uint8_t r
             right = highmark;
         }
     }
-    for (xx = right; xx >= left; xx--, index >>= 2) {
-        uint16_t c;
-        const unsigned entry = palette_base + pal * 8 + (index & 3) * 2;
-        if (depth <= zbuffer[xx] || (index & 3) == 0) continue;
+    for (xx = right; xx >= left && index; xx--, index >>= 2) {
+        if ((index & 3) == 0 || depth <= zbuffer[xx]) continue;
         zbuffer[xx] = depth;
-        c = palette_entry(entry);
-        if (scanline < NGP_SCREEN_H) frame[scanline][xx] = c;
+        if (scanline < NGP_SCREEN_H)
+            frame[scanline][xx] = line_entry(palette_base + pal * 8 + (index & 3) * 2);
     }
 }
 
@@ -101,12 +117,8 @@ static void draw_pattern_mono(int scanline, uint8_t screenx, uint16_t tile, uint
         const uint8_t *p = machine.gfx.character_ram + (tile & 0x1FF) * 16 + row * 2;
         index = (uint16_t)(p[0] | (p[1] << 8));
     }
-    if (mirror) {
-        uint16_t m = 0;
-        for (unsigned b = 0; b < 16; b++)
-            if (index & (1u << b)) m |= (uint16_t)(0x8000u >> b);
-        index = m;
-    }
+    if (!index) return; /* an empty row */
+    if (mirror) index = reverse16(index);
     left = x > view.winx ? x : view.winx;
     right = x + 7;
     {
@@ -116,9 +128,9 @@ static void draw_pattern_mono(int scanline, uint8_t screenx, uint16_t tile, uint
             right = highmark;
         }
     }
-    for (xx = right; xx >= left; xx--, index >>= 2) {
+    for (xx = right; xx >= left && index; xx--, index >>= 2) {
         const unsigned px = index & 3; /* bits 1-0 = the row's rightmost pixel */
-        if (depth <= zbuffer[xx] || px == 0) continue;
+        if (px == 0 || depth <= zbuffer[xx]) continue;
         zbuffer[xx] = depth;
         if (scanline < NGP_SCREEN_H) {
             const unsigned level = lut[(pal_hi ? 3 : 0) + px - 1] & 7;
@@ -182,6 +194,7 @@ static void draw_sprites(int scanline) {
 static void draw_scanline(int scanline) {
     int x = 0;
     memset(zbuffer, 0, sizeof zbuffer);
+    memset(line_color_ok, 0, sizeof line_color_ok);
     /* the window colour fills what the window does not cover (its 8-entry
      * palette at 0x83F0 serves both the colour and the compat mode) */
     {
