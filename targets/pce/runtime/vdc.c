@@ -144,6 +144,10 @@ static void nib2_init(void) {
     nib2_ready = 1;
 }
 
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
+
 typedef uint32_t __attribute__((may_alias)) u32a;
 typedef uint64_t __attribute__((may_alias, aligned(8))) u64a;
 
@@ -177,12 +181,21 @@ static void draw_bg(vdc_t *v) {
             cell_cache_addr[slot] = (uint16_t)address;
             cell_cache_bits[slot] = s;
         }
+#ifdef __SSE2__
+        /* the eight nibbles to bytes, the palette in their high half, then
+         * to eight 16-bit pixels */
+        const __m128i n = _mm_cvtsi32_si128((int)s), low = _mm_set1_epi8(0x0F);
+        const __m128i px = _mm_unpacklo_epi8(_mm_and_si128(n, low), _mm_and_si128(_mm_srli_epi32(n, 4), low));
+        const __m128i pal = _mm_set_epi64x(0, (long long)((uint64_t)((bat >> 8) & 0xF0) * 0x0101010101010101ull));
+        _mm_storeu_si128((__m128i *)(out + c * 8), _mm_unpacklo_epi8(_mm_or_si128(px, pal), _mm_setzero_si128()));
+#else
         const uint32_t pal2 = (uint32_t)((bat >> 8) & 0xF0) * 0x00010001u;
         u32a *d = (u32a *)(out + c * 8);
         d[0] = nib2[s & 255] | pal2;
         d[1] = nib2[(s >> 8) & 255] | pal2;
         d[2] = nib2[(s >> 16) & 255] | pal2;
         d[3] = nib2[s >> 24] | pal2;
+#endif
     }
     if (skip) memcpy(v->linebuf, scratch + skip, width * sizeof v->linebuf[0]);
 }
