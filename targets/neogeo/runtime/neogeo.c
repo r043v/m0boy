@@ -1222,6 +1222,33 @@ int ng_step(NgMachine *m)
     return !m->sound.fault;
 }
 
+#ifdef NG_NATIVE
+_Thread_local NgSoundBus ng_sound_bus;
+
+/* The sound CPU from `zcycle` up to `end` or its next timer, in compiled code
+ * that chains instructions: same states as sound_step one by one.  Returns 0
+ * when sound_step has to run the next instruction (interrupt, port, banked
+ * code). */
+static int sound_chain(NgMachine *m, uint64_t end)
+{
+    z80_t *c = &m->sound;
+    NgState *s = &m->state;
+    if (c->nmi || c->halted || c->ei_delay || c->pc >= 0x8000) return 0;
+    uint64_t limit = end;
+    for (unsigned i = 0; i < 2; ++i)
+        if (s->ym_at[i] && s->ym_at[i] < limit) limit = s->ym_at[i];
+    if (s->zcycle * 3 >= limit || ((s->ym_status & 3) && c->iff1)) return 0;
+    c->irq = !!(s->ym_status & 3);
+    const int cart = (s->sys & 0x20) || !m->rom.sm1.size;
+    const NgRom rom = cart ? m->rom.m : m->rom.sm1;
+    ng_sound_bus = (NgSoundBus){rom.bytes, rom.size < 0x8000 ? rom.size : 0x8000, s->zram};
+    const uint64_t before = c->cycles, stop = before + ((limit + 2) / 3 - s->zcycle);
+    m->sound_native += cart ? ng_z80_chain_m(c, stop) : ng_z80_chain_sm1(c, stop);
+    s->zcycle += c->cycles - before;
+    return c->cycles != before;
+}
+#endif
+
 /* Runs the sound CPU through the cycles up to `end`, exactly where ng_step
  * would have: on the first cycle that passes it, one instruction per cycle. */
 static void sound_catch_up(NgMachine *m, uint64_t end)
@@ -1232,6 +1259,9 @@ static void sound_catch_up(NgMachine *m, uint64_t end)
         uint64_t due = s->zcycle * 3;
         uint64_t at = (due > m->sound_floor ? due : m->sound_floor) + 1;
         if (at > end) break;
+#ifdef NG_NATIVE
+        if (due >= m->sound_floor && sound_chain(m, end)) continue;
+#endif
         s->cycle = m->sound_floor = at;
         sound_step(m);
     }

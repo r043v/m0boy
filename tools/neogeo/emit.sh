@@ -20,10 +20,10 @@ trap 'rm -rf -- "$tmp"' EXIT
 "$tmp/emit" "$1" "$2" "$3" "$tmp/main.c" "$tmp/sound.c"
 {
     printf 'set(NEOGEO_NATIVE_SOURCES\n'
-    for source in "$tmp/main.c" "$tmp"/main.c-*.c "$tmp/sound.c"; do
+    for source in "$tmp/main.c" "$tmp"/main.c-*.c "$tmp/sound.c" "$tmp"/sound.c-*.c; do
         printf '    "${CMAKE_CURRENT_LIST_DIR}/%s"\n' "${source##*/}"
     done
     printf ')\n'
 } >"$tmp/sources.cmake"
-mv -- "$tmp/main.c" "$tmp"/main.c-*.c "$tmp/sound.c" "$4/"
+mv -- "$tmp/main.c" "$tmp"/main.c-*.c "$tmp/sound.c" "$tmp"/sound.c-*.c "$4/"
 mv -- "$tmp/sources.cmake" "$4/"

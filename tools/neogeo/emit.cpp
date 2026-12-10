@@ -1,4 +1,5 @@
 #include "../../recompiler/src/system/megadrive/emitter.h"
+#include "../../recompiler/src/z80_chain_emit.h"
 extern "C" {
 #include "neogeo_rom.h"
 }
@@ -70,6 +71,32 @@ size_t emit_sound(std::ostream &out, const std::vector<uint8_t> &coverage,
         << "    default: break;\n    }\n    return (NgNativeSound){0};\n}\n";
     return count;
 }
+// The fixed window below $8000, once for the cartridge sound ROM and once for
+// the BIOS one: instructions chained up to the next deadline (z80_chain_emit.h).
+bool write_sound_chain(const std::string &path, const std::vector<uint8_t> &coverage,
+                       const NgRoms &rom, size_t base, size_t &count)
+{
+    const std::string preamble =
+        "#include \"neogeo_native.h\"\n"
+        "#define Z80_NATIVE_INLINE __attribute__((always_inline))\n"
+        "#define Z80_NATIVE_READ(c, a) ng_z80_read(c, a)\n"
+        "#define Z80_NATIVE_WRITE(c, a, v) ng_z80_write(c, a, v)\n"
+        "#include \"z80_ops.h\"\n"
+        "#include \"z80_chain.h\"\n";
+    unsigned file = 0;
+    for (const auto &[name, region] : {std::pair{"ng_z80_chain_m", rom.m}, std::pair{"ng_z80_chain_sm1", rom.sm1}}) {
+        const m0boy::z80chain::Rom window{region.bytes, std::min<size_t>(region.size, 0x8000)};
+        for (const std::string &text : m0boy::z80chain::emit(
+                 name, window, [&, at = base](size_t pc) { return (coverage[at + pc] & start_flags) != 0; },
+                 preamble, count)) {
+            std::ofstream out(path + "-" + std::to_string(file++) + ".c");
+            out << text;
+            if (!out) return false;
+        }
+        base += region.size;
+    }
+    return true;
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -126,10 +153,12 @@ int main(int argc, char **argv)
         wrote_chunks &= bool(file);
     }
     const size_t sound = emit_sound(sound_code, coverage, rom, rom.p.size + rom.bios.size);
+    size_t chained = 0;
+    wrote_chunks &= write_sound_chain(argv[5], coverage, rom, rom.p.size + rom.bios.size, chained);
     ng_roms_free(&rom);
     main_code.close();
     sound_code.close();
     std::cout << "68000=" << stats.compiled << '/' << starts.size()
-              << " starts, " << stats.regions << " pages; Z80=" << sound << " starts\n";
+              << " starts, " << stats.regions << " pages; Z80=" << sound << " starts, " << chained << " chained\n";
     return main_code && sound_code && wrote_chunks && stats.compiled && sound ? 0 : 1;
 }
