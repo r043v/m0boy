@@ -1073,7 +1073,7 @@ int snes_native = 1;
 /* BRA/JMP to themselves in a ROM window, a game waiting for its
  * interrupt: the rest of the slice in laps at once (m0_idle.h), left with
  * pc on the loop as the interpreter would */
-static int rom_at(const snes_cpu_t *c, uint32_t at, uint8_t *out) {
+static inline int rom_at(const snes_cpu_t *c, uint32_t at, uint8_t *out) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     if (bank == 0x7E || bank == 0x7F) return 0;
     if (off < 0x2000 || (off >= 0x2000 && off < 0x8000)) return 0;
@@ -1130,7 +1130,9 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
         }
         uint8_t op = 0xFF;
         const uint32_t at = (uint32_t)cpu->k << 16 | cpu->pc;
-        if (!prefetched && rom_at(cpu, at, &op)) {
+        /* a branch or jump to itself: only these two opcodes need their
+         * operands read */
+        if (!prefetched && rom_at(cpu, at, &op) && (op == 0x80 || op == 0x4C)) {
             uint8_t o1 = 0, o2 = 0;
             rom_at(cpu, at + 1, &o1);
             rom_at(cpu, at + 2, &o2);
@@ -1141,7 +1143,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
                 break;
             }
         }
-        const int entry = prefetched ? -1 : snes_gen_lookup(at, snes_ctx_key(cpu));
+        const int entry = prefetched ? -1 : snes_gen_lookup(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e));
         if (entry >= 0) {
             budget = snes_gen_enter(entry, budget);
             if (machine.mdma_mask) break;

@@ -50,6 +50,9 @@ extern int snes_native;
 } while (0)
 
 #define SNES_NOW() (machine.cpu.cycles = machine.cpu.until - (uint32_t)budget)
+/* an interrupt line the dispatcher has to sample before the next
+ * instruction (the masked IRQ included: the dispatcher decides) */
+#define SNES_LINE_UP() (machine.cpu.nmi_pending | machine.cpu.irq_line)
 static inline uint8_t snes_gen_read(uint32_t at) {
     machine.cpu.slow += snes_speed_extra(at);
     return snes_bus_read(at);

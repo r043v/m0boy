@@ -1423,7 +1423,13 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         o << " if (machine.mdma_mask) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
     if (opt_.precise) {
         o << " if (budget <= 0) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
-        if (may_io(in)) o << " { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
+        if (may_io(in)) {
+            /* the dispatcher has only the interrupt lines to look at: a
+             * region that runs on into its next instruction leaves when one
+             * is up, the others always */
+            if (in.falls && !in.breaks && after.empty()) o << " if (SNES_LINE_UP())";
+            o << " { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
+        }
     }
     if (!after.empty()) o << " " << after;
     o << "\n";
