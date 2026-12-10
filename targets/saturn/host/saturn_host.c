@@ -71,8 +71,7 @@ static int run_window(Saturn *s)
     while (running) {
         const uint64_t frame = s->state.frame;
         const Uint32 t0 = SDL_GetTicks();
-        for (unsigned n = 0; s->state.frame == frame && n < 4000000u; n++)
-            if (!saturn_step(s)) { fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.cpu.stop), (unsigned)s->state.cpu.pc); running = 0; break; }
+        if (saturn_run(s, 4000000u, frame + 1) < 4000000u && s->state.frame == frame) { fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.cpu.stop), (unsigned)s->state.cpu.pc); running = 0; }
         SDL_Event e;
         while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT) running = 0;
         const Uint8 *k = SDL_GetKeyboardState(NULL);
@@ -187,6 +186,9 @@ int main(int argc, char **argv)
     const unsigned pc_pages = getenv("SATURN_PC_PAGES") ? (unsigned)strtoul(getenv("SATURN_PC_PAGES"), NULL, 0) : 0; uint32_t last_pg = 0; unsigned pages_shown = 0;
     uint32_t ring_pc[64] = {0}, ring_pr[64] = {0}, ring_i = 0;
     static uint32_t hist_pc[4096], hist_n[4096]; unsigned nh = 0;
+    if (!watch_sr && !pc_hist && !trace_ring && !pc_break && !pc_pages)   // nothing looks at each step
+        done = saturn_run(s, steps, UINT64_MAX);
+    else
     while (done < steps) {
         if (watch_sr && shown < 40 && s->state.cpu.sr != last_sr) {
             printf("step %u pc=%08x sr %08x -> %08x\n", done, (unsigned)s->state.cpu.pc, (unsigned)last_sr, (unsigned)s->state.cpu.sr);

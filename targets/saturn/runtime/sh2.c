@@ -997,3 +997,64 @@ int saturn_step(Saturn *s)
 {
     return saturn_step_branch(s, 0);
 }
+
+/* ---- wait loops ------------------------------------------------------------ */
+
+/* MOV.L @Rm,Rn ; TST Rn,Rn ; BF/BT back: the CPU polling a work RAM word that
+ * only an interrupt handler or a DMA will change. */
+static int polls_work_ram(const Saturn *s, uint32_t head)
+{
+    const uint32_t at = head & (SATURN_WRAM_SIZE - 1u);
+    if ((head & 0x1ff00000u) != SATURN_WRAM_H || at > SATURN_WRAM_SIZE - 6u) return 0;
+    const uint8_t *b = s->state.wram + SATURN_WRAM_SIZE + at;
+    const unsigned back = b[4] << 8 | b[5];
+    if (back != 0x8bfcu && back != 0x89fcu) return 0;
+    const unsigned load = b[0] << 8 | b[1], test = b[2] << 8 | b[3];
+    const unsigned n = (load >> 8) & 15, m = (load >> 4) & 15;
+    if ((load & 0xf00fu) != 0x6002u || n == m || test != (0x2008u | n << 8 | n << 4)) return 0;
+    return (s->state.cpu.r[m] & 0x1ff00000u) == SATURN_WRAM_H;
+}
+
+enum { IDLE_ROOM = 48 };
+
+/* At the head of a wait loop: runs up to `max_steps` instructions of it at
+ * once, same state as stepping.  Returns how many it ran, 0 when this is no
+ * such loop. */
+static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
+{
+    const uint32_t head = s->state.cpu.pc;
+    /* under three laps to the next event there is nothing to win */
+    if (s->deadline < s->owed + IDLE_ROOM || max_steps < 6 || !polls_work_ram(s, head) || s->state.slave_on ||
+        s->observe || s->probe || s->state.cpu.stop != SATURN_RUNNING)
+        return 0;
+    /* two real laps: the first settles the registers, the second gives the
+     * cost of a lap; a device event or an interrupt in between ends it */
+    uint32_t used = 0, before = 0;
+    const uint64_t flushes = s->flushes;
+    for (unsigned lap = 0; lap < 2; lap++) {
+        before = s->owed;
+        for (unsigned i = 0; i < 3; i++, used++)
+            if (!saturn_step(s)) return used;
+        if (s->state.cpu.pc != head || s->flushes != flushes) return used;
+    }
+    const uint32_t cost = s->owed - before;
+    if (!cost || s->owed >= s->deadline) return used;
+    /* whole laps that end before the event: nothing can change the word */
+    uint32_t laps = (s->deadline - s->owed - 1u) / cost;
+    if (laps > (max_steps - used) / 3u) laps = (max_steps - used) / 3u;
+    s->owed += laps * cost;
+    s->batched_steps += 3u * laps;
+    return used + 3u * laps;
+}
+
+uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame)
+{
+    uint32_t n = 0;
+    while (n < max_steps && s->state.frame < until_frame) {
+        const uint32_t from = s->state.cpu.pc;
+        if (!saturn_step(s)) break;
+        n++;
+        if (from - s->state.cpu.pc == 4u) n += idle(s, max_steps - n);   /* a wait loop closes on such a branch */
+    }
+    return n;
+}

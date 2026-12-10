@@ -224,6 +224,11 @@ SaturnInsn saturn_decode(uint16_t op);
 enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19, SATURN_IRQ_SPRITE = 20, SATURN_IRQ_NMI = 21 };   /* 20: SCU sprite draw end (IST bit 13, vector $4D, level 2) */   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
+/* Up to `max_steps` instructions, or until the frame counter reaches
+ * `until_frame`: the same state as that many saturn_step calls, with the wait
+ * loops that poll work RAM spent at once.  Returns the instructions run; fewer
+ * than asked with the frame not reached means the CPU stopped. */
+uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame);
 uint32_t saturn_next_event(const Saturn *s);   /* cycles to the next device event */
 void saturn_flush(Saturn *s);   /* tick the devices for the cycles still owed (call before reading device time or the state) */
 void saturn_ici(Saturn *s, int to_slave);   /* FRT input capture of the master (0, written at $01800000) / slave (1, written at $01000000) */
