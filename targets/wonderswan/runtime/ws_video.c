@@ -214,7 +214,10 @@ static void copy_sprites(Ws *ws, unsigned clock, unsigned clocks)
 // line, not at the boundary. Measured against the Rockman & Forte TAS: its
 // line-wait loops exit 32 clocks earlier there, which drifts a full frame
 // every ~13000 frames if the register only moves at the boundary.
-void ws_video_clock(Ws *ws, unsigned clocks, WsLineSink sink, void *context)
+#ifdef __GNUC__
+__attribute__((noinline))
+#endif
+static void video_events(Ws *ws, unsigned clocks, WsLineSink sink, void *context)
 {
 #if WS_ENABLE_BIZHAWK_TIMING
     bool bizhawk_timing = ws->bizhawk_timing;
@@ -289,4 +292,22 @@ void ws_video_clock(Ws *ws, unsigned clocks, WsLineSink sink, void *context)
     if (!bizhawk_timing && ws->line == WS_HEIGHT && clocks)
         copy_sprites(ws, ws->line_clock, clocks);
     ws->line_clock += clocks;
+}
+
+void ws_video_clock(Ws *ws, unsigned clocks, WsLineSink sink, void *context)
+{
+    // Most instructions end inside a line, with nothing but the audio to count.
+    unsigned end = ws->line_clock + clocks;
+    unsigned limit = 256;
+#if WS_ENABLE_BIZHAWK_TIMING
+    if (ws->bizhawk_timing && ws->line_clock < 224)
+        limit = 224;
+#endif
+    if (end < limit && ws->line != WS_HEIGHT && !ws->uart_tx_clocks &&
+        !ws->rtc.present && !ws->rtc.delay) {
+        ws_audio_clock(ws, clocks);
+        ws->line_clock = end;
+        return;
+    }
+    video_events(ws, clocks, sink, context);
 }

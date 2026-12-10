@@ -1,7 +1,21 @@
 #include "ws.h"
 #include <stddef.h>
 
-static uint8_t fetch(Ws *ws)
+// A PC gets one copy of the decoder per opcode; small targets keep a single one.
+#ifndef WS_WIDE_DECODE
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__GNUC__)
+#define WS_WIDE_DECODE 1
+#else
+#define WS_WIDE_DECODE 0
+#endif
+#endif
+#if WS_WIDE_DECODE
+#define WS_INLINE inline __attribute__((always_inline))
+#else
+#define WS_INLINE
+#endif
+
+static WS_INLINE uint8_t fetch(Ws *ws)
 {
     // opcode fetches are not data reads: they bypass the memory read sink
     uint32_t address = ws_address(ws->cs, ws->ip++);
@@ -15,8 +29,19 @@ static uint8_t fetch(Ws *ws)
     return ws_peek(ws, address);
 }
 
-static uint16_t fetch_word(Ws *ws)
+static WS_INLINE uint16_t fetch_word(Ws *ws)
 {
+    // Both bytes at once when they sit side by side in the cartridge.
+    uint32_t address = ws_address(ws->cs, ws->ip);
+    if (ws->rom.data && address >= 0x20000 && !ws->flash.identify && !ws->flash.fast &&
+        (!ws->boot_rom || (ws->system_control & 1)) &&
+        ws->ip != 0xffff && (address & 0xffff) != 0xffff) {
+        uint32_t at = ws->rom_window[address >> 16] + (address & 0xffff);
+        if (at + 1 < ws->rom.size) {
+            ws->ip += 2;
+            return (uint16_t)(ws->rom.data[at] | ws->rom.data[at + 1] << 8);
+        }
+    }
     uint8_t low = fetch(ws);
     return low | ((uint16_t)fetch(ws) << 8);
 }
@@ -45,11 +70,24 @@ static Operand decode_operand(Ws *ws, unsigned modrm, const uint16_t *override)
     Operand operand = { .mode = modrm >> 6, .rm = modrm & 7 };
     if (operand.mode == 3)
         return operand;
-    uint16_t bx = ws->reg[3], bp = ws->reg[5], si = ws->reg[6], di = ws->reg[7];
-    const uint16_t bases[] = {bx + si, bx + di, bp + si, bp + di, si, di, bp, bx};
     bool direct = !operand.mode && operand.rm == 6;
     bool stack = operand.rm == 2 || operand.rm == 3 || operand.rm == 6;
-    uint16_t offset = direct ? fetch_word(ws) : bases[operand.rm];
+    const uint16_t *r = ws->reg; // bx = 3, bp = 5, si = 6, di = 7
+    uint16_t offset;
+    if (direct) {
+        offset = fetch_word(ws);
+    } else {
+        switch (operand.rm) {
+        case 0: offset = (uint16_t)(r[3] + r[6]); break;
+        case 1: offset = (uint16_t)(r[3] + r[7]); break;
+        case 2: offset = (uint16_t)(r[5] + r[6]); break;
+        case 3: offset = (uint16_t)(r[5] + r[7]); break;
+        case 4: offset = r[6]; break;
+        case 5: offset = r[7]; break;
+        case 6: offset = r[5]; break;
+        default: offset = r[3]; break;
+        }
+    }
     if (operand.mode == 1) {
         unsigned displacement = fetch(ws);
         offset += displacement < 128 ? displacement : displacement - 256;
@@ -104,7 +142,7 @@ static void write_operand(Ws *ws, Operand operand, bool word, unsigned value)
         write_mem(ws, operand.address, word, value);
 }
 
-static unsigned alu(Ws *ws, unsigned left, unsigned right, bool word, unsigned operation)
+static WS_INLINE unsigned alu(Ws *ws, unsigned left, unsigned right, bool word, unsigned operation)
 {
     unsigned sign = word ? 0x8000 : 0x80;
     unsigned mask = sign * 2 - 1;
@@ -408,73 +446,14 @@ bool ws_can_wake(const Ws *ws)
     return (ws->irq_enable & sources) != 0;
 }
 
-WsStep ws_step_with_video(Ws *ws, WsLineSink sink, void *context)
+// Everything after the prefixes. Returns the clocks, or -1 when the instruction
+// is not supported. Always inlined, so that a constant opcode folds the decode away.
+static WS_INLINE int exec_op(Ws *ws, const unsigned op, const uint16_t *segment,
+                             const unsigned repeat, const uint16_t start_ip,
+                             const unsigned start_flags, WsLineSink sink, void *context)
 {
-    bool shadow = ws->irq_shadow;
-    bool stack_shadow = ws->stack_shadow;
-    ws->irq_shadow = ws->stack_shadow = false;
-    if (!stack_shadow && ws->nmi_pending) {
-        ws->nmi_pending = false;
-        interrupt(ws, 2);
-        ws->halted = false;
-        ws_video_clock(ws, 2, sink, context);
-        return WS_STEP_OK;
-    }
-    if (!shadow && !stack_shadow && (ws->flags & IF) &&
-        (ws->irq_pending & ws->irq_enable)) {
-        unsigned source = 7;
-        while (!(ws->irq_pending & ws->irq_enable & (1u << source)))
-            --source;
-        interrupt(ws, ws->irq_base | source);
-        ws->halted = false;
-        ws_video_clock(ws, 2, sink, context);
-        return WS_STEP_OK;
-    }
-    // INT releases standby even when IF prevents taking the vector.
-    if (ws->halted && (ws->irq_pending & ws->irq_enable))
-        ws->halted = false;
-    if (ws->halted) {
-        if (!ws_can_wake(ws))
-            return WS_STEP_HALTED;
-        unsigned clocks = 256 - ws->line_clock;
-        if ((ws->uart_control & 0x80) && ws->uart_tx_clocks &&
-            ws->uart_tx_clocks < clocks)
-            clocks = ws->uart_tx_clocks;
-        ws_video_clock(ws, clocks, sink, context);
-        return WS_STEP_OK;
-    }
-
-    if (ws->instruction_sink) {
-        uint32_t pc = ws_address(ws->cs, ws->ip);
-        ws->instruction_sink(ws->instruction_context, pc, ws_rom_offset(ws, pc));
-    }
-
-    unsigned start_flags = ws->flags;
-    uint16_t start_ip = ws->ip;
-    const uint16_t *segment = NULL;
-    unsigned repeat = 0;
-    uint8_t op;
-    unsigned prefixes = 0;
-    // BizHawk's core charges one clock per segment/lock prefix; a segment
-    // prefix attached to a rep costs two (charged once per execute slice).
-    unsigned segment_prefixes = 0, lock_prefixes = 0;
-    for (;;) {
-        op = fetch(ws);
-        switch (op) {
-        case 0x26: segment = &ws->es; ++segment_prefixes; break;
-        case 0x2e: segment = &ws->cs; ++segment_prefixes; break;
-        case 0x36: segment = &ws->ss; ++segment_prefixes; break;
-        case 0x3e: segment = &ws->ds; ++segment_prefixes; break;
-        case 0xf0: ++lock_prefixes; break; // No other bus master executes mid-instruction.
-        case 0xf2: case 0xf3: repeat = op; break;
-        default: goto decoded;
-        }
-        if (++prefixes == 15)
-            goto unsupported;
-    }
-decoded:
     if (repeat && !string_opcode(op))
-        goto unsupported;
+        return -1;
 
     unsigned clocks = 1;
     if (op >= 0xb0 && op <= 0xb7) {
@@ -530,7 +509,7 @@ decoded:
         unsigned modrm = fetch(ws);
         Operand operand = decode_operand(ws, modrm, segment);
         if (operand.mode == 3)
-            goto unsupported;
+            return -1;
         unsigned value = ws->reg[(modrm >> 3) & 7];
         unsigned low = read_mem(ws, operand.address, true);
         unsigned high = read_mem(ws, operand.address + 2, true);
@@ -632,7 +611,7 @@ decoded:
         unsigned modrm = fetch(ws);
         Operand operand = decode_operand(ws, modrm, segment);
         if (operand.mode == 3)
-            goto unsupported;
+            return -1;
         unsigned reg = (modrm >> 3) & 7;
         if (op == 0x8d) {
             ws->reg[reg] = operand.offset;
@@ -647,7 +626,7 @@ decoded:
     case 0x8f: {
         unsigned modrm = fetch(ws);
         if ((modrm >> 3) & 7)
-            goto unsupported;
+            return -1;
         Operand operand = decode_operand(ws, modrm, segment);
         unsigned value = pop(ws);
         write_operand(ws, operand, true, value);
@@ -670,10 +649,10 @@ decoded:
         unsigned modrm = fetch(ws);
         unsigned reg = (modrm >> 3) & 7;
         if ((op == 0xc6 || op == 0xc7) && reg)
-            goto unsupported;
+            return -1;
         uint16_t *segments[] = {&ws->es, &ws->cs, &ws->ss, &ws->ds};
         if ((op == 0x8c || op == 0x8e) && (reg >= 4 || (op == 0x8e && reg == 1)))
-            goto unsupported;
+            return -1;
         Operand operand = decode_operand(ws, modrm, segment);
         bool word = (op & 1) || op == 0x8c || op == 0x8e;
         // BizHawk's core follows the V30MZ timings: register-form operands
@@ -816,7 +795,7 @@ decoded:
         unsigned modrm = fetch(ws);
         unsigned operation = (modrm >> 3) & 7;
         if (operation == 6)
-            goto unsupported;
+            return -1;
         Operand operand = decode_operand(ws, modrm, segment);
         bool word = op & 1;
         unsigned count = op < 0xd0 ? fetch(ws) : (op & 2) ? ws->reg[1] : 1;
@@ -876,7 +855,7 @@ decoded:
         unsigned modrm = fetch(ws);
         unsigned operation = (modrm >> 3) & 7;
         if (operation == 1)
-            goto unsupported;
+            return -1;
         bool word = op & 1;
         Operand operand = decode_operand(ws, modrm, segment);
         if (!operation) {
@@ -951,11 +930,11 @@ decoded:
         unsigned modrm = fetch(ws);
         unsigned operation = (modrm >> 3) & 7;
         if ((op == 0xfe && operation > 1) || operation == 7)
-            goto unsupported;
+            return -1;
         Operand operand = decode_operand(ws, modrm, segment);
         bool far = operation == 3 || operation == 5;
         if (far && operand.mode == 3)
-            goto unsupported;
+            return -1;
         bool word = op & 1;
         unsigned value = read_operand(ws, operand, word);
         if (operation < 2) {
@@ -1033,8 +1012,105 @@ decoded:
         break;
     case 0xfc: ws->flags &= ~DF; clocks = 4; break;
     case 0xfd: ws->flags |= DF; clocks = 4; break;
-    default: goto unsupported;
+    default: return -1;
     }
+    return (int)clocks;
+}
+
+WsStep ws_step_with_video(Ws *ws, WsLineSink sink, void *context)
+{
+    bool shadow = ws->irq_shadow;
+    bool stack_shadow = ws->stack_shadow;
+    ws->irq_shadow = ws->stack_shadow = false;
+    // Nothing to service on almost every instruction: one test skips it all.
+    if (ws->nmi_pending | ws->halted | ((ws->irq_pending & ws->irq_enable) != 0)) {
+    if (!stack_shadow && ws->nmi_pending) {
+        ws->nmi_pending = false;
+        interrupt(ws, 2);
+        ws->halted = false;
+        ws_video_clock(ws, 2, sink, context);
+        return WS_STEP_OK;
+    }
+    if (!shadow && !stack_shadow && (ws->flags & IF) &&
+        (ws->irq_pending & ws->irq_enable)) {
+        unsigned source = 7;
+        while (!(ws->irq_pending & ws->irq_enable & (1u << source)))
+            --source;
+        interrupt(ws, ws->irq_base | source);
+        ws->halted = false;
+        ws_video_clock(ws, 2, sink, context);
+        return WS_STEP_OK;
+    }
+    // INT releases standby even when IF prevents taking the vector.
+    if (ws->halted && (ws->irq_pending & ws->irq_enable))
+        ws->halted = false;
+    if (ws->halted) {
+        if (!ws_can_wake(ws))
+            return WS_STEP_HALTED;
+        unsigned clocks = 256 - ws->line_clock;
+        if ((ws->uart_control & 0x80) && ws->uart_tx_clocks &&
+            ws->uart_tx_clocks < clocks)
+            clocks = ws->uart_tx_clocks;
+        ws_video_clock(ws, clocks, sink, context);
+        return WS_STEP_OK;
+    }
+    }
+
+    if (ws->instruction_sink) {
+        uint32_t pc = ws_address(ws->cs, ws->ip);
+        ws->instruction_sink(ws->instruction_context, pc, ws_rom_offset(ws, pc));
+    }
+
+    unsigned start_flags = ws->flags;
+    uint16_t start_ip = ws->ip;
+    const uint16_t *segment = NULL;
+    unsigned repeat = 0;
+    unsigned prefixes = 0;
+    // BizHawk's core charges one clock per segment/lock prefix; a segment
+    // prefix attached to a rep costs two (charged once per execute slice).
+    unsigned segment_prefixes = 0, lock_prefixes = 0;
+    int executed;
+    for (;;) {
+        const unsigned op = fetch(ws);
+        switch (op) {
+        case 0x26: segment = &ws->es; ++segment_prefixes; break;
+        case 0x2e: segment = &ws->cs; ++segment_prefixes; break;
+        case 0x36: segment = &ws->ss; ++segment_prefixes; break;
+        case 0x3e: segment = &ws->ds; ++segment_prefixes; break;
+        case 0xf0: ++lock_prefixes; break; // No other bus master executes mid-instruction.
+        case 0xf2: case 0xf3: repeat = op; break;
+        default:
+#if WS_WIDE_DECODE
+#define WS_PREFIX(n) (((n) & 0xe7) == 0x26 || (n) == 0xf0 || (n) == 0xf2 || (n) == 0xf3)
+#define WS_1(n) case (n): if (WS_PREFIX(n)) __builtin_unreachable(); \
+    executed = exec_op(ws, WS_PREFIX(n) ? 0x90 : (n), segment, repeat, start_ip, \
+                       start_flags, sink, context); break;
+#define WS_4(n) WS_1(n) WS_1((n) + 1) WS_1((n) + 2) WS_1((n) + 3)
+#define WS_16(n) WS_4(n) WS_4((n) + 4) WS_4((n) + 8) WS_4((n) + 12)
+#define WS_64(n) WS_16(n) WS_16((n) + 16) WS_16((n) + 32) WS_16((n) + 48)
+            goto decoded;
+#else
+            executed = exec_op(ws, op, segment, repeat, start_ip, start_flags, sink, context);
+            goto done;
+#endif
+        }
+        if (++prefixes == 15)
+            goto unsupported;
+        continue;
+#if WS_WIDE_DECODE
+    decoded:
+        switch (op) {
+        WS_64(0) WS_64(64) WS_64(128) WS_64(192)
+        default: __builtin_unreachable();
+        }
+        goto done;
+#endif
+    }
+done:
+    if (executed < 0)
+        goto unsupported;
+    unsigned clocks = (unsigned)executed;
+
     // Non-rep paths charge the prefix clocks here; a rep re-pays a segment
     // prefix's two clocks once per execute slice inside string_step.
     if (!repeat)
