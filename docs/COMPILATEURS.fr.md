@@ -147,6 +147,13 @@ une release sans LTO, sorties identiques, une machine) : le LTO seul gagne de
 (PC Engine : environ 6 Go de mémoire à la compilation) demandent de limiter
 `-j`.
 
+Le même fichier fixe le niveau de processeur, `M0BOY_ARCH` : `auto` (défaut)
+compile en `x86-64-v3` (AVX2, BMI2) quand la machine qui construit l'exécute,
+avec `-ffp-contract=off` pour que les flottants restent identiques. Pour un
+binaire destiné à un PC plus ancien : `-DM0BOY_ARCH=off`. Observé avec GCC
+(instructions, sorties identiques, une machine) : SNES −6,5 %, NES −5,5 %,
+Game Gear −3 %, Vectrex −2 %, Mega Drive −0,3 %.
+
 Le runtime GP32 garde son propre parcours LTO/PGO
 (`targets/gp32/runtime/CMakeLists.txt`, `pgo.sh`), de même que le harnais
 Saturn autonome (`targets/saturn/CMakeLists.txt`, `SATURN_LTO`,
