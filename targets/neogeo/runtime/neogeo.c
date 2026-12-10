@@ -1476,7 +1476,15 @@ static void select_sprites(NgMachine *m, unsigned line, uint16_t *list)
 #define BS64(b) BS16(b), BS16((b) + 16), BS16((b) + 32), BS16((b) + 48)
 static const uint64_t byte_spread[256] = { BS64(0), BS64(64), BS64(128), BS64(192) };
 
-static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16_t *row)
+static inline __attribute__((always_inline)) uint16_t sprite_word(NgMachine *m, const int watched, unsigned word)
+{
+    return watched ? video_vram_read(m, word) : m->state.vram[word];
+}
+
+/* `watched` is a constant in each of the two copies, so that the unobserved one
+ * does not ask again at every word whether somebody listens. */
+static inline __attribute__((always_inline))
+void paint_sprites(NgMachine *m, unsigned line, const uint16_t *list, uint16_t *row, const int watched)
 {
     static const uint16_t zoom_mask[] = {
         0x0080, 0x0880, 0x0888, 0x2888, 0x288a, 0x2a8a, 0x2aaa, 0xaaaa,
@@ -1484,19 +1492,20 @@ static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16
     };
     NgState *s = &m->state;
     if (!m->rom.c.size || !m->rom.lo.size) return;
+    const uint32_t lo_mask = m->rom.lo.size - 1;
     unsigned x = 0, y = 0, h = 0, width = 0, zoom_y = 0;
     unsigned count = LINE_SPRITES;
     while (count && !list[count - 1]) --count;
     if (count < LINE_SPRITES) ++count;
     for (unsigned j = 0; j < count; ++j) {
         unsigned i = list[j] & 0x1ff;
-        if (m->observe && list == s->vram + list_base(line))   /* the list is that VRAM line: re-reading it only emits the events */
-            i = video_vram_read(m, list_base(line) + j) & 0x1ff;
-        uint16_t vertical = video_vram_read(m, 0x8200 + i);
-        uint16_t zoom = video_vram_read(m, 0x8000 + i);
+        if (watched && list == s->vram + list_base(line))   /* the list is that VRAM line: re-reading it only emits the events */
+            i = sprite_word(m, watched, list_base(line) + j) & 0x1ff;
+        uint16_t vertical = sprite_word(m, watched, 0x8200 + i);
+        uint16_t zoom = sprite_word(m, watched, 0x8000 + i);
         if (vertical & 0x40) x = (x + width) & 511;
         else {
-            x = video_vram_read(m, 0x8400 + i) >> 7;
+            x = sprite_word(m, watched, 0x8400 + i) >> 7;
             y = (512 - (vertical >> 7)) & 511;
             h = vertical & 63;
             zoom_y = zoom & 255;
@@ -1515,12 +1524,13 @@ static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16
                 backwards ^= 1;
             }
         }
-        unsigned line_tile = video_rom(m, m->rom.lo, NG_LO, zoom_y * 256 + zy, 1);
+        unsigned line_tile = watched ? video_rom(m, m->rom.lo, NG_LO, zoom_y * 256 + zy, 1)
+                                   : m->rom.lo.bytes[(zoom_y * 256 + zy) & lo_mask];
         unsigned tile = (line_tile >> 4) ^ (backwards ? 31 : 0);
         unsigned py = (line_tile & 15) ^ (backwards ? 15 : 0);
         unsigned cell = i * 64 + tile * 2;
-        uint16_t attr = video_vram_read(m, cell + 1);
-        unsigned code = video_vram_read(m, cell) | ((attr & 0xf0u) << 12);
+        uint16_t attr = sprite_word(m, watched, cell + 1);
+        unsigned code = sprite_word(m, watched, cell) | ((attr & 0xf0u) << 12);
         if (!(s->vmode & 8)) {
             unsigned mask = attr & 8 ? 7 : attr & 4 ? 3 : 0;
             code = (code & ~mask) | (s->anim & mask);
@@ -1536,7 +1546,7 @@ static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16
             uint8_t planes[4];
             if (src + 4 <= m->rom.c.size) memcpy(planes, m->rom.c.bytes + src, 4);
             else for (unsigned j = 0; j < 4; ++j) planes[j] = m->rom.c.bytes[(src + j) % m->rom.c.size];
-            if (m->observe) video_rom(m, m->rom.c, NG_C, src, 4);
+            if (watched) video_rom(m, m->rom.c, NG_C, src, 4);
             unsigned hmask = (mask >> (8 - half * 8)) & 0xff;   /* bit (7 - p) selects pixel p */
             if (!(planes[0] | planes[1] | planes[2] | planes[3])) {
                 dst = (dst + (unsigned)__builtin_popcount(hmask)) & 511;   /* fully transparent half */
@@ -1561,6 +1571,13 @@ static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16
     }
 }
 
+static void sprite_row(NgMachine *m, unsigned line, const uint16_t *list, uint16_t *row)
+{
+    const uint32_t lo = m->rom.lo.size;
+    if (m->observe || (lo & (lo - 1)) || lo < 0x10000) paint_sprites(m, line, list, row, 1);
+    else paint_sprites(m, line, list, row, 0);
+}
+
 static void scan_row(NgMachine *m, unsigned line, const uint16_t *list, uint32_t *pixels)
 {
     const NgState *s = &m->state;
@@ -1577,11 +1594,19 @@ static void scan_row(NgMachine *m, unsigned line, const uint16_t *list, uint32_t
         m->lut_shadow = (uint8_t)shadow;
     }
     uint32_t *lut = m->lut[bank & 1], *lut_word = m->lut_word[bank & 1];
+    if (m->observe) {
+        for (unsigned x = 0; x < NG_WIDTH; ++x) {
+            const unsigned pen = pens[x];
+            emit(m, NG_READ, NG_VIDEO, NG_PALETTE, pen * 2, bank * 0x2000 + pen * 2, 2, palette[pen]);
+        }
+    }
     for (unsigned x = 0; x < NG_WIDTH; ++x) {
-        unsigned pen = pens[x];
-        uint16_t word = palette[pen];
-        if (m->observe) emit(m, NG_READ, NG_VIDEO, NG_PALETTE, pen * 2, bank * 0x2000 + pen * 2, 2, word);
-        if (lut_word[pen] != word) { lut_word[pen] = word; lut[pen] = color(m, word, shadow); }
+        const unsigned pen = pens[x];
+        const uint16_t word = palette[pen];
+        if (__builtin_expect(lut_word[pen] != word, 0)) {
+            lut_word[pen] = word;
+            lut[pen] = color(m, word, shadow);
+        }
         pixels[x] = lut[pen];
     }
 }
