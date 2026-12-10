@@ -287,16 +287,15 @@ void saturn_devices_reset(Saturn *s)
 // A wrap sets FTCSR.OVF (bit 1), a match with OCRA / OCRB sets OCFA / OCFB (bits 3 / 2) and FTCSR.CCLRA (bit 0) clears
 // FRC on an OCRA match.  The compare values live in hidden on-chip bytes $38-$3B (stored inverted so that zero is the
 // reset value $FFFF); the input capture is requested by MINIT / SINIT only.
-static void frt_tick(Saturn *s, unsigned cycles)
+static inline void frt_tick(uint8_t *oc, uint32_t *acc, unsigned cycles)
 {
-    uint8_t *oc = saturn_onchip(&s->state);
     const unsigned cks = oc[0x16] & 3;
     if (cks == 3) return;
     const unsigned shift = 3 + 2 * cks;
-    s->state.frt_acc += cycles;
-    const uint32_t n = s->state.frt_acc >> shift;
+    *acc += cycles;
+    const uint32_t n = *acc >> shift;
     if (!n) return;
-    s->state.frt_acc &= (1u << shift) - 1;
+    *acc &= (1u << shift) - 1;
     const uint32_t old = (uint32_t)(oc[0x12] << 8 | oc[0x13]);
     const uint32_t ocra = (uint32_t)((oc[0x38] << 8 | oc[0x39]) ^ 0xffffu), ocrb = (uint32_t)((oc[0x3a] << 8 | oc[0x3b]) ^ 0xffffu);
     uint32_t v = old + n;
@@ -311,21 +310,21 @@ static void frt_tick(Saturn *s, unsigned cycles)
 // SH7604 watchdog (interval-timer mode): WTCSR $FFFFFE80 (OVF 7, WT/IT 6, TME 5, CKS 2-0), WTCNT $FFFFFE81.
 // WTCNT counts every 2^k cycles (k = 1, 6, 7, 8, 9, 10, 12, 13 for CKS 0-7); an overflow sets OVF and requests the
 // interval interrupt.  Watchdog-timer (reset) mode is not modelled: it only sets OVF.
-static void wdt_tick(Saturn *s, unsigned cycles)
+static inline void wdt_tick(uint8_t *oc, uint32_t *acc, uint32_t *irq_pending, unsigned cycles)
 {
-    uint8_t *csr = &saturn_onchip(&s->state)[0x80], *cnt = &saturn_onchip(&s->state)[0x81];
-    if (!(*csr & 0x20)) { s->state.wdt_acc = 0; return; }
+    uint8_t *csr = &oc[0x80], *cnt = &oc[0x81];
+    if (!(*csr & 0x20)) { *acc = 0; return; }
     static const uint8_t shift[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
     const unsigned k = shift[*csr & 7];
-    s->state.wdt_acc += cycles;
-    const uint32_t n = s->state.wdt_acc >> k;
+    *acc += cycles;
+    const uint32_t n = *acc >> k;
     if (!n) return;
-    s->state.wdt_acc &= (1u << k) - 1;
+    *acc &= (1u << k) - 1;
     const uint32_t v = *cnt + n;
     *cnt = (uint8_t)v;
     if (v > 0xff) {
         *csr |= 0x80;
-        if (!(*csr & 0x40)) s->state.irq_pending |= 1u << SATURN_IRQ_WDT;
+        if (!(*csr & 0x40)) *irq_pending |= 1u << SATURN_IRQ_WDT;
     }
 }
 
@@ -445,10 +444,26 @@ void saturn_flush(Saturn *s)
     s->deadline = cycles_to_event(s);
 }
 
+// A waiting slave only advances its on-chip timers: they run on its parked context, without swapping it in.
+void saturn_slave_idle(Saturn *s, uint64_t target)
+{
+    SaturnState *st = &s->state;
+    while (st->slave_cycles < target) {
+        const uint64_t gap = target - st->slave_cycles;
+        const unsigned cycles = gap > 0x10000 ? 0x10000u : (unsigned)gap;
+        frt_tick(st->slave.onchip, &st->slave.frt_acc, cycles);
+        wdt_tick(st->slave.onchip, &st->slave.wdt_acc, &st->slave.irq_pending, cycles);
+        st->slave_cycles += cycles;
+    }
+}
+
+static void frame_end(Saturn *s);
+
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
-    frt_tick(s, cycles);
-    wdt_tick(s, cycles);
+    uint8_t *oc = saturn_onchip(&s->state);
+    frt_tick(oc, &s->state.frt_acc, cycles);
+    wdt_tick(oc, &s->state.wdt_acc, &s->state.irq_pending, cycles);
     if (s->state.in_slave) { s->state.slave_cycles += cycles; return; }   // the slave only advances its own on-chip timers
     s->state.cycles += cycles;
     saturn_cd_advance(s, cycles);
@@ -527,87 +542,96 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     if (now >= FRAME_CYCLES) {
         now -= FRAME_CYCLES;
-        s->state.frame++;
-        {   // diagnostic: DEEPEEL_SAT_PCSAMPLE=1 prints one master PC sample per frame
-            static int ps = -1;
-            if (ps < 0) ps = getenv("DEEPEEL_SAT_PCSAMPLE") != NULL;
-            if (ps) {   // while the slave is swapped in the master's context parks in state.slave
-                const unsigned mpc = s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc;
-                const unsigned spc = s->state.in_slave ? s->state.cpu.pc : s->state.slave.cpu.pc;
-                fprintf(stderr, "pc m %06x s %06x%s (frame %llu)\n", mpc, spc, s->state.in_slave ? " in-slave" : "", (unsigned long long)s->state.frame);
-            }
-        }
-        {   // diagnostic: DEEPEEL_SAT_TVMD=1 prints every display-enable change of TVMD (bit 15)
-            static int tv = -1;
-            if (tv < 0) tv = getenv("DEEPEEL_SAT_TVMD") != NULL;
-            if (tv) {
-                const unsigned disp = s->state.vdp2_regs[0] >> 7;   // TVMD bit 15 lives in the high byte (offset 0)
-                static unsigned prev = ~0u;
-                if (prev != ~0u && disp != prev) fprintf(stderr, "tvmd disp %u->%u (frame %llu)\n", prev, disp, (unsigned long long)s->state.frame);
-                prev = disp;
-            }
-        }
-        {   // diagnostic: DEEPEEL_SAT_V1DUMP=frame prints TVMD and the first VDP1 commands at that frame
-            static int vd = -1; static unsigned vd_frame;
-            if (vd < 0) vd_frame = (unsigned)atol(getenv("DEEPEEL_SAT_V1DUMP") ? getenv("DEEPEEL_SAT_V1DUMP") : "0"), vd = 1;
-            if (vd && s->state.frame == vd_frame) {
-                for (unsigned r = 0; r < 0x180; r += 2) {
-                    const unsigned v = (s->state.vdp2_regs[r] << 8) | s->state.vdp2_regs[r + 1];
-                    if (v) fprintf(stderr, "r%03x %04x\n", r, v);
-                }
-                for (unsigned a = 0; a < 0x100; a += 0x20) {
-                    const uint8_t *m = s->state.vdp1;
-                    const unsigned ctrl = (m[a] << 8) | m[a + 1], size = (m[a + 10] << 8) | m[a + 11];
-                    fprintf(stderr, "cmd %03x ctrl %04x pmod %04x colr %04x src %04x size %04x A %5d %5d B %5d %5d C %5d %5d D %5d %5d\n",
-                            a, ctrl, (m[a + 4] << 8) | m[a + 5], (m[a + 6] << 8) | m[a + 7], (m[a + 8] << 8) | m[a + 9], size,
-                            (int16_t)((m[a + 12] << 8) | m[a + 13]), (int16_t)((m[a + 14] << 8) | m[a + 15]),
-                            (int16_t)((m[a + 16] << 8) | m[a + 17]), (int16_t)((m[a + 18] << 8) | m[a + 19]),
-                            (int16_t)((m[a + 20] << 8) | m[a + 21]), (int16_t)((m[a + 22] << 8) | m[a + 23]),
-                            (int16_t)((m[a + 24] << 8) | m[a + 25]), (int16_t)((m[a + 26] << 8) | m[a + 27]));
-                }
-            }
-        }
-        {   // diagnostic: DEEPEEL_SAT_PCDUMP=addr dumps 64 bytes of work RAM High once at a given frame
-            static int pd = -1;
-            if (pd < 0) pd = getenv("DEEPEEL_SAT_PCDUMP") != NULL;
-            if (pd && s->state.frame == 2200) {
-                const unsigned *r = s->state.in_slave ? s->state.slave.cpu.r : s->state.cpu.r;
-                fprintf(stderr, "regs r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x r14=%08x pc=%06x pr=%08x\n",
-                        r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[14],
-                        s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc,
-                        s->state.in_slave ? s->state.slave.cpu.pr : s->state.cpu.pr);
-                for (unsigned i = 0; i < 0x200; i += 16) {
-                    fprintf(stderr, "%06x:", 0x06003000 + i);
-                    for (unsigned j = 0; j < 16; j += 2)
-                        fprintf(stderr, " %04x", (s->state.wram[SATURN_WRAM_SIZE + 0x3000 + i + j] << 8) | s->state.wram[SATURN_WRAM_SIZE + 0x3000 + i + j + 1]);
-                    fprintf(stderr, "\n");
-                }
-            }
-        }
-        saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) & ~8u);
-        raise_irq(s, 1);
-        trigger(s, 1);
-        const uint8_t fbcr = s->state.vdp1_regs[3];
-        if (!(fbcr & 1u) || (s->state.vdp1_manual_pending && (fbcr & 2u))) {
-            // A buffer change moves the current draw completion flag to the previous buffer (and copies COPR to
-            // LOPR), then the two framebuffers exchange: the display shows the drawing that just finished, the VDP1
-            // draws into the other one from now on.  With TVMR.VBE the buffer being drawn into is erased first.
-            s->state.vdp1_regs[0x11] >>= 1;
-            s->state.vdp1_regs[0x12] = s->state.vdp1_regs[0x14];
-            s->state.vdp1_regs[0x13] = s->state.vdp1_regs[0x15];
-            s->state.vdp1_draw_fb ^= 1u;
-            if (s->state.vdp1_regs[0] & 8u) {
-                if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
-                uint8_t *fb = s->state.framebuffer[s->state.vdp1_draw_fb];
-                for (unsigned i = 0; i + 1 < 0x40000u; i += 2) { fb[i] = s->state.vdp1_regs[6]; fb[i + 1] = s->state.vdp1_regs[7]; }   // EWDR fill word
-            }
-            s->state.sprite_end_at = (s->state.vdp1_regs[5] & 2u) ? s->state.cycles + SPRITE_DRAW_CYCLES : 0;
-            if (s->state.vdp1_regs[5] & 2u) saturn_vdp1_execute(s);
-        }
-        s->state.vdp1_manual_pending = 0;
-        saturn_cd_tick(s);
+        frame_end(s);
     }
     s->state.video_phase = now;
+}
+
+// The work of a frame boundary, out of the per-instruction tick.
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void frame_end(Saturn *s)
+{
+    s->state.frame++;
+    {   // diagnostic: DEEPEEL_SAT_PCSAMPLE=1 prints one master PC sample per frame
+        static int ps = -1;
+        if (ps < 0) ps = getenv("DEEPEEL_SAT_PCSAMPLE") != NULL;
+        if (ps) {   // while the slave is swapped in the master's context parks in state.slave
+            const unsigned mpc = s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc;
+            const unsigned spc = s->state.in_slave ? s->state.cpu.pc : s->state.slave.cpu.pc;
+            fprintf(stderr, "pc m %06x s %06x%s (frame %llu)\n", mpc, spc, s->state.in_slave ? " in-slave" : "", (unsigned long long)s->state.frame);
+        }
+    }
+    {   // diagnostic: DEEPEEL_SAT_TVMD=1 prints every display-enable change of TVMD (bit 15)
+        static int tv = -1;
+        if (tv < 0) tv = getenv("DEEPEEL_SAT_TVMD") != NULL;
+        if (tv) {
+            const unsigned disp = s->state.vdp2_regs[0] >> 7;   // TVMD bit 15 lives in the high byte (offset 0)
+            static unsigned prev = ~0u;
+            if (prev != ~0u && disp != prev) fprintf(stderr, "tvmd disp %u->%u (frame %llu)\n", prev, disp, (unsigned long long)s->state.frame);
+            prev = disp;
+        }
+    }
+    {   // diagnostic: DEEPEEL_SAT_V1DUMP=frame prints TVMD and the first VDP1 commands at that frame
+        static int vd = -1; static unsigned vd_frame;
+        if (vd < 0) vd_frame = (unsigned)atol(getenv("DEEPEEL_SAT_V1DUMP") ? getenv("DEEPEEL_SAT_V1DUMP") : "0"), vd = 1;
+        if (vd && s->state.frame == vd_frame) {
+            for (unsigned r = 0; r < 0x180; r += 2) {
+                const unsigned v = (s->state.vdp2_regs[r] << 8) | s->state.vdp2_regs[r + 1];
+                if (v) fprintf(stderr, "r%03x %04x\n", r, v);
+            }
+            for (unsigned a = 0; a < 0x100; a += 0x20) {
+                const uint8_t *m = s->state.vdp1;
+                const unsigned ctrl = (m[a] << 8) | m[a + 1], size = (m[a + 10] << 8) | m[a + 11];
+                fprintf(stderr, "cmd %03x ctrl %04x pmod %04x colr %04x src %04x size %04x A %5d %5d B %5d %5d C %5d %5d D %5d %5d\n",
+                        a, ctrl, (m[a + 4] << 8) | m[a + 5], (m[a + 6] << 8) | m[a + 7], (m[a + 8] << 8) | m[a + 9], size,
+                        (int16_t)((m[a + 12] << 8) | m[a + 13]), (int16_t)((m[a + 14] << 8) | m[a + 15]),
+                        (int16_t)((m[a + 16] << 8) | m[a + 17]), (int16_t)((m[a + 18] << 8) | m[a + 19]),
+                        (int16_t)((m[a + 20] << 8) | m[a + 21]), (int16_t)((m[a + 22] << 8) | m[a + 23]),
+                        (int16_t)((m[a + 24] << 8) | m[a + 25]), (int16_t)((m[a + 26] << 8) | m[a + 27]));
+            }
+        }
+    }
+    {   // diagnostic: DEEPEEL_SAT_PCDUMP=addr dumps 64 bytes of work RAM High once at a given frame
+        static int pd = -1;
+        if (pd < 0) pd = getenv("DEEPEEL_SAT_PCDUMP") != NULL;
+        if (pd && s->state.frame == 2200) {
+            const unsigned *r = s->state.in_slave ? s->state.slave.cpu.r : s->state.cpu.r;
+            fprintf(stderr, "regs r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x r14=%08x pc=%06x pr=%08x\n",
+                    r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[14],
+                    s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc,
+                    s->state.in_slave ? s->state.slave.cpu.pr : s->state.cpu.pr);
+            for (unsigned i = 0; i < 0x200; i += 16) {
+                fprintf(stderr, "%06x:", 0x06003000 + i);
+                for (unsigned j = 0; j < 16; j += 2)
+                    fprintf(stderr, " %04x", (s->state.wram[SATURN_WRAM_SIZE + 0x3000 + i + j] << 8) | s->state.wram[SATURN_WRAM_SIZE + 0x3000 + i + j + 1]);
+                fprintf(stderr, "\n");
+            }
+        }
+    }
+    saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) & ~8u);
+    raise_irq(s, 1);
+    trigger(s, 1);
+    const uint8_t fbcr = s->state.vdp1_regs[3];
+    if (!(fbcr & 1u) || (s->state.vdp1_manual_pending && (fbcr & 2u))) {
+        // A buffer change moves the current draw completion flag to the previous buffer (and copies COPR to
+        // LOPR), then the two framebuffers exchange: the display shows the drawing that just finished, the VDP1
+        // draws into the other one from now on.  With TVMR.VBE the buffer being drawn into is erased first.
+        s->state.vdp1_regs[0x11] >>= 1;
+        s->state.vdp1_regs[0x12] = s->state.vdp1_regs[0x14];
+        s->state.vdp1_regs[0x13] = s->state.vdp1_regs[0x15];
+        s->state.vdp1_draw_fb ^= 1u;
+        if (s->state.vdp1_regs[0] & 8u) {
+            if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
+            uint8_t *fb = s->state.framebuffer[s->state.vdp1_draw_fb];
+            for (unsigned i = 0; i + 1 < 0x40000u; i += 2) { fb[i] = s->state.vdp1_regs[6]; fb[i + 1] = s->state.vdp1_regs[7]; }   // EWDR fill word
+        }
+        s->state.sprite_end_at = (s->state.vdp1_regs[5] & 2u) ? s->state.cycles + SPRITE_DRAW_CYCLES : 0;
+        if (s->state.vdp1_regs[5] & 2u) saturn_vdp1_execute(s);
+    }
+    s->state.vdp1_manual_pending = 0;
+    saturn_cd_tick(s);
 }
 
 // SMPC (system manager): registers sit on odd bytes.  HLE at command level: a write to COMREG ($1F) runs the

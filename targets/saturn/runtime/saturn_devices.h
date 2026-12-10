@@ -12,6 +12,7 @@ static inline int saturn_smpc_clock_change(unsigned command)
 
 void saturn_devices_reset(Saturn *s);
 void saturn_devices_tick(Saturn *s, unsigned cycles);
+void saturn_slave_idle(Saturn *s, uint64_t target);
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value);
 void saturn_cd_reset(Saturn *s);
 void saturn_cd_boot_hle(Saturn *s);

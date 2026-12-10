@@ -973,16 +973,19 @@ static void slave_catch_up(Saturn *s)
 {
     if (!s->state.slave_on || s->state.slave_cycles >= s->state.cycles) return;
     const uint64_t target = s->state.cycles;
-    swap_side(s);
-    s->state.in_slave = 1;
-    while (s->state.slave_cycles < target) {
-        if (s->state.slave_wait || s->state.cpu.stop != SATURN_RUNNING) {   // idle: only the on-chip timers advance
-            const uint64_t gap = target - s->state.slave_cycles;
-            saturn_devices_tick(s, gap > 0x10000 ? 0x10000u : (unsigned)gap);
-        } else step_inner(s, 0);
+    if (s->state.slave_wait || s->state.slave.cpu.stop != SATURN_RUNNING) saturn_slave_idle(s, target);
+    else {
+        swap_side(s);
+        s->state.in_slave = 1;
+        while (s->state.slave_cycles < target) {
+            if (s->state.slave_wait || s->state.cpu.stop != SATURN_RUNNING) {   // idle: only the on-chip timers advance
+                const uint64_t gap = target - s->state.slave_cycles;
+                saturn_devices_tick(s, gap > 0x10000 ? 0x10000u : (unsigned)gap);
+            } else step_inner(s, 0);
+        }
+        s->state.in_slave = 0;
+        swap_side(s);
     }
-    s->state.in_slave = 0;
-    swap_side(s);
     if (s->state.master_ici) { s->state.master_ici = 0; saturn_ici(s, 0); }
 }
 
