@@ -328,6 +328,8 @@ static uint64_t rtc_date(const NgState *s)
            bcd(seconds / 60 % 60) << 8 | bcd(seconds % 60);
 }
 
+uint64_t ng_rtc_calendar(const NgMachine *m) { return rtc_date(&m->state); }
+
 static void rtc_write(NgState *s, unsigned pins)
 {
     static const uint32_t half_period[] = {

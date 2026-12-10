@@ -139,6 +139,9 @@ void ng_render(NgMachine *m, uint32_t pixels[NG_WIDTH * NG_HEIGHT]);
 void ng_scanout(NgMachine *m, int enabled);
 const uint32_t *ng_picture(const NgMachine *m);
 uint16_t ng_peek16(const NgMachine *m, uint32_t address);
+/* uPD4990A calendar at the machine's current cycle, BCD packed: year<<40 |
+ * (month<<4|weekday)<<32 | day<<24 | hour<<16 | minute<<8 | second. */
+uint64_t ng_rtc_calendar(const NgMachine *m);
 NgDomain ng_main_rom(const NgMachine *m, uint32_t address, uint32_t *offset);
 NgDomain ng_sound_rom(const NgMachine *m, uint16_t address, uint32_t *offset);
 

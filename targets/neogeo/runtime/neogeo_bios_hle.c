@@ -2330,31 +2330,134 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
  * game's own entry at $122 on the emulated 68000, exactly where the real BIOS
  * jumps, so the game performs its own initialisation. */
 
-/* SRAM defaults the euro BIOS writes into a virgin battery: the "BACKUP RAM
- * OK" banner it leaves for the self-test, the cabinet/coin settings page, and
- * the two 16-byte memory-card records.  These are BIOS constants, not a dump:
- * the same bytes on every cartridge, verified across the campaign corpus. */
-static const struct { uint32_t off; uint8_t val, count; } sram_defaults[] = {
-    {0x00010, 0x42, 1}, {0x00011, 0x41, 1}, {0x00012, 0x43, 1}, {0x00013, 0x4b, 1},
-    {0x00014, 0x55, 1}, {0x00015, 0x50, 1}, {0x00016, 0x20, 1}, {0x00017, 0x52, 1},
-    {0x00018, 0x41, 1}, {0x00019, 0x4d, 1}, {0x0001a, 0x20, 1}, {0x0001b, 0x4f, 1},
-    {0x0001c, 0x4b, 1}, {0x0001d, 0x20, 1}, {0x0001e, 0x21, 1}, {0x0001f, 0x80, 1},
-    {0x00021, 0xe0, 2}, {0x0003a, 0x01, 3}, {0x0003d, 0x02, 1}, {0x0003e, 0x01, 3},
-    {0x00041, 0x03, 1}, {0x00044, 0x30, 1}, {0x00045, 0x3b, 1}, {0x00047, 0x02, 1},
-    {0x0004c, 0x3b, 1}, {0x0005c, 0x04, 1}, {0x0005d, 0x3b, 1}, {0x0005e, 0xff, 2},
-    {0x00104, 0x10, 1}, {0x00105, 0x01, 2}, {0x00107, 0x05, 1},
-    {0x00113, 0xd0, 1}, {0x00114, 0x9b, 1}, {0x00115, 0xa0, 1},
-    {0x00117, 0xd0, 1}, {0x00118, 0xa0, 1}, {0x00119, 0x20, 1},
-    {0x0012a, 0xff, 2}, {0x0012e, 0xff, 2}, {0x00132, 0xff, 2}, {0x00136, 0xff, 2},
-    {0x0013a, 0xff, 2}, {0x0013e, 0xff, 2}, {0x00142, 0xff, 2},
-    {0x00144, 0x10, 1}, {0x00145, 0x01, 2}, {0x00147, 0x05, 1},
-    {0x00166, 0xff, 2}, {0x0016e, 0xff, 2}, {0x00176, 0xff, 2}, {0x0017e, 0xff, 2},
-    {0x00186, 0xff, 2}, {0x0018e, 0xff, 2}, {0x00196, 0xff, 2}, {0x0019e, 0xff, 2},
-    {0x001ac, 0xf0, 4}, {0x001b0, 0xff, 2},
-    {0x08320, 0x10, 1}, {0x08321, 0x01, 2}, {0x08323, 0x05, 1},
-    {0x09ba0, 0x10, 1}, {0x09ba1, 0x01, 2}, {0x09ba3, 0x05, 1},
-    {0x09de0, 0x10, 1}, {0x09de1, 0x01, 2}, {0x09de3, 0x05, 1},
-};
+/* Battery-backed RAM, built the way the BIOS builds it on a virgin battery:
+ * backup init ($C125F4), the system init ($C11DB0: calendar, date records,
+ * per-month areas, slot tables) and the per-game record ($C121D6).  Offsets
+ * are from $D00000; the BIOS addresses them off a4=$D08000.  Nothing here is
+ * a dump: dates and times come from the machine's calendar, the slot count
+ * from the board ports, the game entry from the cartridge header. */
+static const uint8_t bios_sram_banner[16] = {'B','A','C','K','U','P',' ','R','A','M',' ','O','K',' ','!',0x80};
+static const uint8_t bios_sram_slotcfg[13] = {1,1,1,2,1,1,1,3,0,0,0x30,0x3b,0};
+
+static uint8_t bcd_to_bin(uint8_t v) { return (uint8_t)((v >> 4) * 10 + (v & 15)); }
+static void w32be(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = (uint8_t)v; }
+static uint32_t r32be(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+/* 16-byte record cleared then stamped with the current date long ($C12592) */
+static void sram_dated_record(uint8_t *S, uint32_t base, unsigned index)
+{
+    memset(S + base + index * 16, 0, 16);
+    memcpy(S + base + index * 16, S + 0x104, 4);
+}
+
+/* $C125F4: backup RAM initialisation (the memory is first cleared) */
+static void bios_backup_init(uint8_t *S)
+{
+    memcpy(S + 0x10, bios_sram_banner, 16);
+    memcpy(S + 0x3A, bios_sram_slotcfg, 13);
+    S[0x122] = 0x23;
+    for (unsigned i = 0; i < 8; ++i) { S[0x124 + i * 4 + 2] = S[0x124 + i * 4 + 3] = 0xff; }
+    w32be(S + 0x1AC, 0xf0f0f0f0);
+    S[0x1B0] = S[0x1B1] = 0xff;
+}
+
+/* $C11DB0 + $C121D6 for the single cartridge slot 0 */
+static void bios_system_init(NgMachine *m, uint8_t *S, const uint8_t *p, uint32_t psize,
+                             uint32_t title, const uint8_t *cart_header_ok)
+{
+    uint64_t cal = ng_rtc_calendar(m);
+    uint8_t date[7], tm[3];
+    date[0] = (uint8_t)(cal >> 40);                    /* year (BCD) */
+    unsigned month = (cal >> 36) & 15;                 /* uPD4990 hex month */
+    date[1] = (uint8_t)(month > 9 ? month + 6 : month);/* -> BCD ($C12C78) */
+    date[2] = (uint8_t)(cal >> 24);                    /* day */
+    date[3] = (uint8_t)((cal >> 32) & 15);             /* weekday */
+    tm[0] = (uint8_t)(cal >> 16); tm[1] = (uint8_t)(cal >> 8); tm[2] = (uint8_t)cal;
+
+    S[0x5E] = S[0x5F] = 0xff;
+    S[0x60] = S[0x61] = 0;
+    memset(S + 0x48, 0, 4);
+    memset(S + 0x20, 0, 4);
+    S[0x4C] = 0x3b;
+    memset(S + 0x24, 0, 22);
+    /* wall clock words: hour*4, minute, second (binary) and the 60-second marker */
+    S[0x5A] = (uint8_t)(bcd_to_bin(tm[0]) << 2);
+    S[0x5B] = bcd_to_bin(tm[1]);
+    S[0x5C] = bcd_to_bin(tm[2]);
+    S[0x5D] = 0x3b;      /* reset value $3C, one V-blank tick already taken */
+
+    int new_date = memcmp(date, S + 0x104, 3) != 0;
+    if (new_date) {
+        uint8_t old_month = S[0x105];
+        memcpy(S + 0x104, date, 4);
+        unsigned idx = S[0x122] + 1;
+        if (idx >= 0x24) idx = 0;
+        S[0x122] = (uint8_t)idx;
+        sram_dated_record(S, 0x9DE0, idx);
+        sram_dated_record(S, 0x9BA0, idx);
+        w32be(S + 0x112, 0xD00000 + 0x9BA0 + idx * 16);
+        if (S[0x105] != old_month) {
+            unsigned m16 = (unsigned)(bcd_to_bin(S[0x105]) - 1) * 16;
+            memset(S + 0xA0E0 + m16, 0, 16);
+            memset(S + 0xA020 + m16, 0, 16);
+            w32be(S + 0x116, 0xD00000 + 0xA020 + m16);
+            for (unsigned k = 0; k < 8; ++k) memset(S + 0x9520 + m16 + 0xC0 * k, 0, 16);
+        }
+    }
+
+    /* slot count from the board: $300081 bit 6 (test switch) and $320001
+     * bit 5 (MVS slot jumper) select 2, 4 or 6 slots */
+    unsigned n = 2;
+    if (ng_peek16(m, 0x300080) & 0x40) {
+        n = 6;
+        if (!(ng_peek16(m, 0x320000) & 0x20)) n = 4;
+    }
+    S[0x47] = (uint8_t)n;
+
+    /* slot scan ($C11F5A): slot 0 holds the cartridge, the others are empty */
+    uint32_t a3[8], a3c[8];
+    for (unsigned i = 0; i < 8; ++i) { a3[i] = 0xffff; a3c[i] = 0; }
+    S[0x58] = 0xff;
+    int cart = cart_header_ok != NULL;
+    if (cart) {
+        a3[0] = (uint32_t)(p[0x108] << 8 | p[0x109]) << 16 | 0xffff;
+        if (p[0x114] == 0) S[0x58] = 0;
+    }
+    /* merge into the battery tables ($C12074..$C12142): all empty on a virgin
+     * battery, so the slot table takes the scan and the spare entries come
+     * from the 8 x {0000FFFF,0} defaults at $164 */
+    for (unsigned i = 0; i < 8; ++i) { w32be(S + 0x164 + i * 8, 0xffff); w32be(S + 0x168 + i * 8, 0); }
+    for (unsigned i = 0; i < 8; ++i) {
+        w32be(S + 0x124 + i * 4, i < n ? a3[i] : 0xffff);
+        w32be(S + 0x144 + i * 4, i < n ? a3c[i] : 0);
+    }
+    for (unsigned i = 0; i < 8; ++i)
+        if (r32be(S + 0x124 + i * 4) >> 16 && (r32be(S + 0x124 + i * 4) & 0xffff) == 0xffff)
+            memcpy(S + 0x144 + i * 4, S + 0x104, 4);   /* $C12142 stamps new games */
+
+    /* per-game record ($C121D6): slot 0's game takes the first free index */
+    if (cart && (r32be(S + 0x124) >> 16)) {
+        unsigned d0 = 0;
+        for (;;) {                       /* first index no entry's low byte claims */
+            unsigned i = 0;
+            while (i < 8 && S[0x124 + i * 4 + 3] != d0) ++i;
+            if (i == 8) break;
+            ++d0;
+        }
+        S[0x126] = (uint8_t)(d0 >> 8); S[0x127] = (uint8_t)d0;
+        S[0x11A + d0] = 0;
+        static const uint32_t game_area[8] = {0x8320, 0x8560, 0x87A0, 0x89E0, 0x8C20, 0x8E60, 0x90A0, 0x92E0};
+        static const uint32_t clear_area[8] = {0x9520, 0x95E0, 0x96A0, 0x9760, 0x9820, 0x98E0, 0x99A0, 0x9A60};
+        memset(S + game_area[d0], 0, 0x240);
+        sram_dated_record(S, game_area[d0], 0);
+        memset(S + 0x9B20 + d0 * 16, 0, 16);
+        memset(S + 0xA1A0 + 0x60 * d0, 0, 0x60);
+        memset(S + 0x200 + d0 * 4, 0, 4);
+        memset(S + clear_area[d0], 0, 0xC0);
+        S[0x108] = 0;
+        if (title + 16 <= psize) memcpy(S + 0x2A0 + d0 * 16, p + title, 16);
+    }
+}
 
 /* Work page the BIOS keeps in WRAM when it jumps to $122.  $10FD80.. is the
  * BIOS/game contract, $10FD94.. the four controller records, $10FDBE the
@@ -2438,6 +2541,7 @@ static int boot_from_cart(NgMachine *m)
     memset(s->zram, 0, sizeof s->zram);
     memset(s->palette, 0, sizeof s->palette);
 
+    ng_bios_hle_set_timeline(m, 279, 279ull * NG_FRAME_CYCLES + 188332);
     boot_vram(s->vram);
 
     /* cartridge title record: its CPU address is the pointer in the header
@@ -2452,16 +2556,9 @@ static int boot_from_cart(NgMachine *m)
     const uint8_t *rec = title + 0x22 <= psize ? p + title + 0x10 : NULL;
     boot_work_page(s->wram, rec);
 
-    /* battery-backed defaults + this cartridge's identity and title */
-    for (unsigned i = 0; i < sizeof sram_defaults / sizeof *sram_defaults; ++i)
-        for (unsigned j = 0; j < sram_defaults[i].count; ++j)
-            s->sram[sram_defaults[i].off + j] = sram_defaults[i].val;
-    uint16_t ngm = (uint16_t)(p[0x108] << 8 | p[0x109]);
-    s->sram[0x124] = (uint8_t)(ngm >> 8);
-    s->sram[0x125] = (uint8_t)ngm;
-    s->sram[0x126] = s->sram[0x127] = 0;
-    for (unsigned i = 0; i < 16 && title + i < psize; ++i)
-        s->sram[0x2A0 + i] = p[title + i];
+    /* battery-backed RAM: virgin battery initialised the way the BIOS does it */
+    bios_backup_init(s->sram);
+    bios_system_init(m, s->sram, p, psize, title, memcmp(p + 0x100, "NEO-GEO", 7) == 0 ? p : NULL);
 
     /* board state left by the BIOS: cart memory visible at 0, MVS sound map,
      * auto-animation running, IRQ4 armed, video ports on their boot values */
@@ -2491,7 +2588,6 @@ static int boot_from_cart(NgMachine *m)
     ng_bios_hle_set_regs(m, d, a);
     ng_set_pc(m, 0x122);
     ng_bios_hle_set_sr(m, 0x2700);
-    ng_bios_hle_set_timeline(m, 279, 279ull * NG_FRAME_CYCLES + 188332);
     if (getenv("NG_MENU_TRACE")) fprintf(stderr, "NGMENU boot wait=%d frame=%llu\n", hle_of(m)->menu_wait, (unsigned long long)s->frame);
     /* uPD4990A serial phase the BIOS leaves behind (constant across carts):
      * the pulse/data origins are board counters, not part of the cartridge
