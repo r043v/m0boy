@@ -190,6 +190,7 @@ void ngp_write32(uint32_t addr, uint32_t v);
 void ngp_interrupt(unsigned index, uint8_t level);
 void ngp_set_int(unsigned index, int set);
 void ngp_check_pending(void);
+void ngp_idle_wake(void);   /* before the sound Z80 touches the main CPU */
 /* an IRQ source fired: a micro-DMA channel may name its vector, else it raises */
 void ngp_test_int_hdma(unsigned index, uint8_t vector);
 

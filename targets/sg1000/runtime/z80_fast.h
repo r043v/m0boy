@@ -158,9 +158,8 @@ static inline int z80_fast_ed(z80_t *c) {
  * *jumped: the instruction transferred control (the interpreter ends its
  * block there, exactly as when the generic path changes pc).  On success
  * the caller owns the refresh increment, once, as z80_execute does. */
-static inline int z80_fast(z80_t *c, int *jumped) {
+static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jumped, const unsigned op) {
     *jumped = 0;
-    const uint8_t op = Z80_FAST_FETCH(c->pc);
     if (op == 0xdd || op == 0xfd) return z80_fast_index(c, jumped, op);
     const unsigned x = op >> 6, y = (op >> 3) & 7, z = op & 7;
     if (x == 1 && op != 0x76) { /* LD r,r': both sides in registers, or HL */
@@ -368,6 +367,29 @@ static inline int z80_fast(z80_t *c, int *jumped) {
         }
     }
     return -1;
+}
+
+/* On a PC every opcode gets its own copy of the decoder above, where the
+ * opcode is a constant and the field tests fold away: one indirect jump
+ * instead of a walk down the cascade.  Small targets keep the single copy. */
+static inline __attribute__((always_inline)) int z80_fast(z80_t *c, int *jumped) {
+    const uint8_t op = Z80_FAST_FETCH(c->pc);
+#if Z80_FAST_WIDE
+#define ZF_1(n) case (n): return z80_fast_op(c, jumped, (n));
+#define ZF_4(n) ZF_1(n) ZF_1((n) + 1) ZF_1((n) + 2) ZF_1((n) + 3)
+#define ZF_16(n) ZF_4(n) ZF_4((n) + 4) ZF_4((n) + 8) ZF_4((n) + 12)
+#define ZF_64(n) ZF_16(n) ZF_16((n) + 16) ZF_16((n) + 32) ZF_16((n) + 48)
+    switch (op) {
+        ZF_64(0) ZF_64(64) ZF_64(128) ZF_64(192)
+    }
+    __builtin_unreachable();
+#undef ZF_1
+#undef ZF_4
+#undef ZF_16
+#undef ZF_64
+#else
+    return z80_fast_op(c, jumped, op);
+#endif
 }
 
 /* z80_step through the fast path: interrupts, HALT and the opcodes it declines

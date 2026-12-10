@@ -529,6 +529,14 @@ int ngp_load_rom(const uint8_t *data, uint32_t bytes) {
 
 /* ---- idle loops ---------------------------------------------------------------- */
 
+/* While a wait is being skipped, the CPU state the current instruction left:
+ * it is only copied back when something is about to look at it. */
+static M0_TL const ngp_cpu_t *idle_cpu;
+
+void ngp_idle_wake(void) {
+    if (idle_cpu) { machine.cpu = *idle_cpu; idle_cpu = 0; }
+}
+
 #ifndef NGP_TRACE   /* the tracer wants every instruction */
 /* A game waits for its interrupt in a few instructions that only read RAM:
  * CP (flag),n / JR back, or LD, AND, CP, JR.  Once a lap has left the CPU as
@@ -639,13 +647,19 @@ static __attribute__((noinline)) void idle_loop(uint32_t head, uint32_t *steps) 
             machine.z80_runtime += (int32_t)c;
             continue;
         }
-        machine.cpu = after[at];                       /* the Z80 may interrupt here */
+        idle_cpu = &after[at];                         /* the Z80 may interrupt here */
         ngp_z80_run(c);
+        if (idle_cpu) {                                /* it did not: memory is all it can move */
+            if (!idle_moved(&l, seen)) continue;
+            ngp_idle_wake();
+            return;
+        }
         ngp_check_pending();
         if (machine.cpu.pc != after[at].pc || machine.trun != trun || machine.t23mod != mod ||
             idle_moved(&l, seen))
             return;
     }
+    idle_cpu = 0;
     machine.cpu = after[k ? k - 1 : l.n - 1];
 }
 #endif

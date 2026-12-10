@@ -28,7 +28,7 @@ static void ngp_z80_write(void *u, uint16_t addr, uint8_t v) {
         case 0x8000: machine.comm_byte = v; return;
         case 0x4001: ngp_psg_write_left(v); return;
         case 0x4000: ngp_psg_write_right(v); return;
-        case 0xC000: ngp_test_int_hdma(NGP_INT_Z80, 0x0C); return;
+        case 0xC000: ngp_idle_wake(); ngp_test_int_hdma(NGP_INT_Z80, 0x0C); return;
     }
 }
 
