@@ -107,13 +107,18 @@ static inline const uint8_t *work_ram(const Saturn *s, uint32_t addr)
     return NULL;
 }
 
-// Cheap filter in front of saturn_irq_ready: games leave sources pending that the SCU mask (IMS) hides for good.
+// Whether any interrupt source could be taken at some SR level: games leave sources pending that the SCU mask (IMS)
+// hides for good, or a timer request whose priority is 0.  Nothing but a bus access or a device tick changes the
+// answer, so it filters saturn_irq_ready and lets chain() run without looking again.
 static inline int irq_possible(const Saturn *s)
 {
     const uint8_t *chip = saturn_onchip(&s->state), *scu = s->state.scu + 0xa0;
     const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
-    const uint32_t unmaskable = 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI | 1u << SATURN_IRQ_EXT0 | 1u << SATURN_IRQ_SPRITE;
-    return (s->state.irq_pending & (~ims | unmaskable)) || (chip[0x10] & chip[0x11] & 0x0e);
+    const uint32_t internal = 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI;
+    // EXT0 and the sprite draw end are masked by IMS bits 15 and 13, not by their own number
+    const uint32_t seen = ((~ims | internal) & ~(1u << SATURN_IRQ_EXT0 | 1u << SATURN_IRQ_SPRITE)) |
+                          (~ims & 0x8000u) << (SATURN_IRQ_EXT0 - 15) | (~ims & 0x2000u) << (SATURN_IRQ_SPRITE - 13);
+    return (s->state.irq_pending & seen) || ((chip[0x10] & chip[0x11] & 0x0e) && (chip[0x60] & 15));
 }
 
 // An access outside the work RAM can observe or change device state: bring the devices up to date first and make the
@@ -801,12 +806,26 @@ static int bios_hle(Saturn *s, uint32_t pc)
     return 1;
 }
 
-static int step_inner(Saturn *s, int alternate)
+/* One instruction.  `chained`: chain() already knows that nothing can happen
+ * before it (no event, interrupt or hook), so only the instruction runs. */
+static inline
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+int step_body(Saturn *s, int alternate, const int chained)
 {
     SaturnCpu *c = &s->state.cpu;
     const uint32_t pc = c->pc;
     uint32_t next = pc + 2;
     uint16_t op;
+    int batch = 1;
+    if (chained) {
+        const uint8_t *code = work_ram(s, pc);
+        op = (uint16_t)((code[0] << 8) | code[1]);
+        c->fault_pc = pc;
+        c->fault_opcode = op;
+        goto execute;
+    }
     if (!s->state.in_slave && !alternate && s->state.master_nmi_pending &&
         (c->stop == SATURN_RUNNING || c->stop == SATURN_SLEEP)) {
         if (s->owed) saturn_flush(s);
@@ -829,7 +848,7 @@ static int step_inner(Saturn *s, int alternate)
         return 1;
     }
     if (c->stop != SATURN_RUNNING) return 0;
-    const int batch = !alternate && !s->state.in_slave && !s->state.slave_on && !s->observe && !s->probe;
+    batch = !alternate && !s->state.in_slave && !s->state.slave_on && !s->observe && !s->probe;
     if (!batch && s->owed) saturn_flush(s);
     if (c->addr_err_pending) {   // CPU address error (vector 9): higher priority than any interrupt, like Saturnus
         if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = 9; e[2] = 9; e[3] = c->addr_err_pc; }
@@ -862,6 +881,7 @@ static int step_inner(Saturn *s, int alternate)
         if (physical < 0x80000u && bios_hle(s, physical)) return 1;
     }
     if (!fetch(s, pc, &op)) return 0;
+execute:;
     unsigned cycles = 1;
 #ifdef SATURN_NATIVE_HEADER
     if (!s->interp_only && native_sequential(s, op, pc + 4)) goto complete;
@@ -961,6 +981,11 @@ complete:
         s->deadline = 0;
     }
     return 1;
+}
+
+static int step_inner(Saturn *s, int alternate)
+{
+    return step_body(s, alternate, 0);
 }
 
 
@@ -1222,15 +1247,57 @@ static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
     return used + n * laps;
 }
 
+/* a wait loop closes on a short backward branch */
+static inline int closes_wait(uint32_t from, uint32_t to)
+{
+    return from - to - 2u <= 2u * (WAIT_MAX - 2u);
+}
+
+/* Straight-line execution: while the master runs alone, from work RAM, with
+ * nothing observing it, only a bus access outside the work RAM or the device
+ * deadline can make the next instruction different from the last; both empty
+ * the batch, which ends the chain. */
+static int chainable(const Saturn *s)
+{
+    return s->deadline && !s->observe && !s->probe && !s->observe_opcode && !s->state.slave_on && !s->state.in_slave &&
+           s->state.cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !irq_possible(s);
+}
+
+/* Runs up to `max_steps` chained instructions, adding them to `*done`; `*from`
+ * is the address of the last one.  0: the CPU stopped. */
+static
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
+{
+    const uint64_t flushes = s->flushes;
+    uint32_t n = 0;
+    int ok = 1;
+    while (n < max_steps) {
+        const uint32_t pc = s->state.cpu.pc;
+        if ((pc & 1u) || !work_ram(s, pc) || s->state.cpu.addr_err_pending || s->state.irq_hold) break;
+        *from = pc;
+        if (!step_body(s, 0, 1)) { ok = 0; break; }
+        n++;
+        if (s->flushes != flushes || !s->deadline || closes_wait(pc, s->state.cpu.pc)) break;
+    }
+    *done += n;
+    slave_catch_up(s);   /* the last instruction may have started the slave */
+    return ok;
+}
+
 uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame)
 {
     uint32_t n = 0;
     while (n < max_steps && s->state.frame < until_frame) {
-        const uint32_t from = s->state.cpu.pc;
-        if (!saturn_step(s)) break;
-        n++;
-        /* a wait loop closes on a short backward branch */
-        if (from - s->state.cpu.pc - 2u <= 2u * (WAIT_MAX - 2u)) n += idle(s, max_steps - n);
+        uint32_t from = s->state.cpu.pc, before = n;
+        if (chainable(s) && !chain(s, max_steps - n, &n, &from)) break;
+        if (n == before) {   /* something to look at first: one full step */
+            if (!saturn_step(s)) break;
+            n++;
+        }
+        if (closes_wait(from, s->state.cpu.pc)) n += idle(s, max_steps - n);
     }
     return n;
 }
