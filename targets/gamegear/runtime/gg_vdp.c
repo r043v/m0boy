@@ -161,6 +161,26 @@ static inline uint32_t row_fields(const uint8_t *p, int flip) {
     return t[p[0]] | t[p[1]] << 1 | t[p[2]] << 2 | t[p[3]] << 3;
 }
 
+/* A tile row of VRAM, decoded.  On a PC the decoded rows are kept, each with
+ * the four bytes it came from: nothing to invalidate, and the zeroed cache is
+ * already right (four zero bytes decode to zero). */
+#if defined(__x86_64__) || defined(__aarch64__)
+static struct { uint32_t raw, fields; } row_memo[2][0x4000 / 4];
+static inline uint32_t vram_row(unsigned at, int flip) {
+    const uint8_t *p = machine.vram + at;
+    uint32_t raw;
+    memcpy(&raw, p, 4);
+    const unsigned f = flip != 0, i = at >> 2;
+    if (__builtin_expect(row_memo[f][i].raw != raw, 0)) {
+        row_memo[f][i].raw = raw;
+        row_memo[f][i].fields = row_fields(p, flip);
+    }
+    return row_memo[f][i].fields;
+}
+#else
+static inline uint32_t vram_row(unsigned at, int flip) { return row_fields(machine.vram + at, flip); }
+#endif
+
 /* count tiles of one name row from column tx into out (8 pixels each), row
  * tr of each tile; returns the tiles (bit k) with priority and a pixel. */
 typedef struct {
@@ -262,7 +282,7 @@ static int background(unsigned y, uint16_t *out, uint32_t *bg_prio, const sprite
         const uint8_t *e = vram + names + ((r >> 3) * 32 + tx) * 2;
         const unsigned entry = e[0] | (e[1] << 8);
         const unsigned tr = (entry & 0x400) ? 7 - (r & 7) : (r & 7);
-        const uint32_t w = row_fields(vram + (entry & 0x1ff) * 32 + tr * 4, entry & 0x200);
+        const uint32_t w = vram_row((entry & 0x1ff) * 32 + tr * 4, entry & 0x200);
         const unsigned x0 = 8 * k + 8 - fine; /* bit of o[0] */
         for (unsigned px = 0; px < 8; px++)
             if ((w >> (4 * px)) & 15) bg_prio[(x0 + px) >> 5] |= 1u << ((x0 + px) & 31);
@@ -374,7 +394,7 @@ static void sms_bg_indices(unsigned y, uint8_t *line, uint64_t tiles) {
         const uint8_t *e = vram + names + ((r >> 3) * 32 + tx) * 2;
         const unsigned entry = e[0] | (e[1] << 8);
         const unsigned tr = (entry & 0x400) ? 7 - (r & 7) : (r & 7);
-        const uint32_t w = row_fields(vram + (entry & 0x1ff) * 32 + tr * 4, entry & 0x200);
+        const uint32_t w = vram_row((entry & 0x1ff) * 32 + tr * 4, entry & 0x200);
         const unsigned base = (entry & 0x800) ? 16 : 0, prio = (entry & 0x1000) ? 0x80 : 0;
         for (unsigned px = 0; px < 8; px++) {
             const unsigned c = (w >> (4 * px)) & 15;
@@ -413,7 +433,7 @@ static uint32_t sms_bg_fast_c(unsigned y, uint16_t *out) {
         const uint8_t *e = vram + names + ((r >> 3) * 32 + tx) * 2;
         const unsigned entry = e[0] | (e[1] << 8);
         const unsigned tr = (entry & 0x400) ? 7 - (r & 7) : (r & 7);
-        const uint32_t w = row_fields(vram + (entry & 0x1ff) * 32 + tr * 4, entry & 0x200);
+        const uint32_t w = vram_row((entry & 0x1ff) * 32 + tr * 4, entry & 0x200);
         const uint32_t pal = entry & 0x800;
         if (k) { /* group k - 1: the end of tile k - 1, the start of tile k */
             const unsigned g = k - 1;
