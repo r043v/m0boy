@@ -610,7 +610,7 @@ unsigned saturn_cd_deadline(const Saturn *s)
     return d ? d : 1;
 }
 
-void saturn_cd_advance(Saturn *s, unsigned cycles)
+static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycles)
 {
     SaturnCd *cd = &s->state.cdb;
     if (cd->auth_seek_cycles && cycles >= cd->auth_seek_cycles) {
@@ -701,6 +701,25 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
         }
     }
     if (getenv("SATURN_CD_LOG")) fprintf(stderr, "  -> %04x %04x %04x %04x hirq=%04x\n", reg_get(s, REG_CR1), reg_get(s, REG_CR2), reg_get(s, REG_CR3), reg_get(s, REG_CR4), (unsigned)cd->hirq);
+}
+
+// Most ticks reach no drive event: every running countdown stays above zero and they only move down.
+void saturn_cd_advance(Saturn *s, unsigned cycles)
+{
+    SaturnCd *cd = &s->state.cdb;
+#define LATER(x) ((x) - 1u >= cycles)   /* idle (0 wraps) or expiring after this tick */
+    if (!cd->pend_count && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
+        LATER(cd->report_cycles) && LATER(cd->end_pause_cycles) && LATER(cd->dir_seek_cycles) &&
+        LATER(cd->dir_cycles) && LATER(cd->seek_cycles) && LATER(cd->cmd_cycles)) {
+#define PASS(x) if (x) (x) -= cycles
+        PASS(cd->auth_seek_cycles); PASS(cd->auth_cycles); PASS(cd->startup_cycles); PASS(cd->report_cycles);
+        PASS(cd->end_pause_cycles); PASS(cd->dir_seek_cycles); PASS(cd->dir_cycles); PASS(cd->seek_cycles);
+        PASS(cd->cmd_cycles);
+#undef PASS
+#undef LATER
+        return;
+    }
+    cd_advance_events(s, cycles);
 }
 
 void saturn_cd_tick(Saturn *s)

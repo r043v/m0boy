@@ -24,7 +24,7 @@
 // VDP2 register write that skips the bus when the byte already holds the value (the beam registers are refreshed every instruction).
 static void vdp2reg_set(Saturn *s, unsigned index, uint8_t value)
 {
-    if (s->state.vdp2_regs[index] != value) saturn_poke(s, SATURN_VDP2_REGS + index, value);
+    if (s->state.vdp2_regs[index] != value) saturn_poke_state(s, offsetof(SaturnState, vdp2_regs) + index, value);
 }
 
 static uint32_t peek32(const Saturn *s, uint32_t addr)

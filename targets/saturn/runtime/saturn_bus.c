@@ -149,6 +149,8 @@ static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
     *byte = value;
 }
 
+void saturn_poke_state(Saturn *s, size_t offset, uint8_t value) { store_bus_byte(s, offset, value); }
+
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
 {
     {
