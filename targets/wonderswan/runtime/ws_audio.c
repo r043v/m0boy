@@ -5,6 +5,8 @@ static unsigned frequency(const WsAudio *audio, unsigned channel)
     return audio->io[channel * 2] | (audio->io[channel * 2 + 1] << 8);
 }
 
+static void audio_flush(Ws *ws);
+
 static void advance(WsAudio *audio, unsigned clocks)
 {
     static const uint8_t taps[8] = {14, 10, 13, 4, 8, 6, 9, 11};
@@ -170,6 +172,7 @@ static void pcm_latch(WsAudio *audio)
 
 uint8_t ws_color_audio_read(const Ws *ws, unsigned port)
 {
+    audio_flush((Ws *)ws);
     if (!(ws->video_mode & 0x80))
         return 0xff;
     const WsAudio *audio = &ws->audio;
@@ -194,6 +197,7 @@ static void dma_register_write(uint32_t *reg, unsigned offset, uint8_t value)
 
 void ws_color_audio_write(Ws *ws, unsigned port, uint8_t value)
 {
+    audio_flush(ws);
     if (!(ws->video_mode & 0x80))
         return;
     WsAudio *audio = &ws->audio;
@@ -222,7 +226,7 @@ void ws_color_audio_write(Ws *ws, unsigned port, uint8_t value)
 }
 #endif
 
-void ws_audio_clock(Ws *ws, unsigned clocks)
+static void audio_run(Ws *ws, unsigned clocks)
 {
     WsAudio *audio = &ws->audio;
     while (clocks) {
@@ -294,8 +298,46 @@ void ws_audio_clock(Ws *ws, unsigned clocks)
     }
 }
 
+void ws_audio_clock(Ws *ws, unsigned clocks)
+{
+    WsAudio *audio = &ws->audio;
+    if (clocks < audio->due) {
+        audio->due -= clocks;
+        audio->pending += clocks;
+        return;
+    }
+    audio_run(ws, audio->pending + clocks);
+    audio->pending = 0;
+    // Between two events only the channels' phases advance, and they add up.
+    unsigned due = 128 - audio->sample_clock;
+    if ((audio->io[0x10] & 0x44) == 0x44) {
+        unsigned sweep_left = (1u + audio->io[0x0d]) * ((audio->io[0x15] & 2) ? 1u : 8192u) -
+                              audio->sweep_clock;
+        if (sweep_left < due)
+            due = sweep_left;
+    }
+#if WS_ENABLE_COLOR
+    // Counted down only in color mode, so this may be early, never late.
+    if ((audio->dma_control & 0x80) && audio->dma_clocks < due)
+        due = audio->dma_clocks;
+#endif
+    audio->due = due;
+}
+
+// Run what was held back, before a register is read or changed.
+static void audio_flush(Ws *ws)
+{
+    WsAudio *audio = &ws->audio;
+    if (audio->pending) {
+        audio_run(ws, audio->pending);
+        audio->pending = 0;
+    }
+    audio->due = 0;
+}
+
 uint8_t ws_audio_read(const Ws *ws, unsigned reg)
 {
+    audio_flush((Ws *)ws);
     const WsAudio *audio = &ws->audio;
     if (reg == 0x12 || reg == 0x13)
         return audio->noise >> ((reg - 0x12) * 8);
@@ -314,6 +356,7 @@ uint8_t ws_audio_read(const Ws *ws, unsigned reg)
 
 void ws_audio_write(Ws *ws, unsigned reg, uint8_t value)
 {
+    audio_flush(ws);
     WsAudio *audio = &ws->audio;
     if (reg < 8 && (reg & 1))
         value &= 7;

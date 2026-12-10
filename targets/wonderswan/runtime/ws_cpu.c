@@ -4,7 +4,15 @@
 static uint8_t fetch(Ws *ws)
 {
     // opcode fetches are not data reads: they bypass the memory read sink
-    return ws_peek(ws, ws_address(ws->cs, ws->ip++));
+    uint32_t address = ws_address(ws->cs, ws->ip++);
+    // Straight from the cartridge when nothing overlays it.
+    if (ws->rom.data && address >= 0x20000 && !ws->flash.identify && !ws->flash.fast &&
+        (!ws->boot_rom || (ws->system_control & 1))) {
+        uint32_t base = ws->rom_window[address >> 16];
+        if (base < ws->rom.size)
+            return ws->rom.data[base + (address & 0xffff)];
+    }
+    return ws_peek(ws, address);
 }
 
 static uint16_t fetch_word(Ws *ws)

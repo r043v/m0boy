@@ -23,6 +23,9 @@ typedef struct {
     uint8_t (*read)(void *context, uint32_t offset);
     void *context;
     uint32_t size;
+    // Optional: the whole cartridge in host memory.  The CPU then fetches its
+    // instructions straight from it; data reads still go through read().
+    const uint8_t *data;
 } WsRom;
 
 typedef struct {
@@ -44,6 +47,9 @@ typedef struct {
     WsAudioSink sink;
     void *context;
     uint32_t sweep_clock;
+    // Clocks not yet run, and how many may still be held back before the next
+    // sample, sweep step or sound DMA (0: run at once).
+    uint32_t pending, due;
     uint16_t phase[4], noise;
     uint8_t index[4], io[0x1f], sample_clock;
 #if WS_ENABLE_COLOR

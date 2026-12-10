@@ -339,7 +339,7 @@ int main(int argc, char **argv)
     uint32_t sector_reads[WS_MAX_ROM_SIZE / 512] = {0};
     HostRom source = {rom, trace_path ? sector_reads : NULL};
     Ws ws;
-    if (!loaded || !ws_boot_model(&ws, (WsRom){read_rom, &source, (uint32_t)size}, color,
+    if (!loaded || !ws_boot_model(&ws, (WsRom){read_rom, &source, (uint32_t)size, trace_path ? NULL : rom}, color,
                                  bios_path ? bios : NULL)) {
         fprintf(stderr, "Could not load cartridge\n");
         free(rom);
