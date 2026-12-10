@@ -357,7 +357,7 @@ private:
     void emit_region(std::ostream& o, int r);
     bool emit_ins(std::ostream& o, const Ins& in, bool t_zero, bool tail);
     std::string go(const Ins& from, uint16_t to) const;
-    bool poll_head(const Ins& lda) const;
+    bool poll_head(const Ins& head) const;
     int hint_of(const Ins& from, uint16_t to) const;
     std::string operand(const Ins& in, std::string& pre) const;
     std::string ea(const Ins& in, std::string& pre) const;
@@ -607,13 +607,16 @@ void Emitter::plan() {
         }
 }
 
-/* LDA zp / zp,X / abs then BEQ or BNE back onto it: the dispatcher runs such
- * a wait at once (huc6280.c), so the branch back goes through it */
-bool Emitter::poll_head(const Ins& lda) const {
-    if (lda.code != 0xA5 && lda.code != 0xB5 && lda.code != 0xAD) return false;
-    auto b = ins_.find(Key{lda.next, lda.ctx});
+/* The wait loops the dispatcher runs at once (huc6280.c), so the branch back
+ * goes through it: LDA zp / zp,X / abs or CMP zp / abs then BEQ or BNE onto
+ * it, and BBRn / BBSn branching onto itself */
+bool Emitter::poll_head(const Ins& head) const {
+    if ((head.code & 0x0F) == 0x0F) return head.target == head.addr;
+    if (head.code != 0xA5 && head.code != 0xB5 && head.code != 0xAD &&
+        head.code != 0xC5 && head.code != 0xCD) return false;
+    auto b = ins_.find(Key{head.next, head.ctx});
     if (b == ins_.end()) return false;
-    return (b->second.code == 0xF0 || b->second.code == 0xD0) && b->second.target == lda.addr;
+    return (b->second.code == 0xF0 || b->second.code == 0xD0) && b->second.target == head.addr;
 }
 
 /* where control goes to reach `to` in the from-instance's context.  Every

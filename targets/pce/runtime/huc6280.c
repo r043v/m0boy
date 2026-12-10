@@ -671,74 +671,65 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
             budget -= 8;
             continue;
         }
-        /* the idle poll loop: LDA zp/zp,X/abs followed by (B)EQ backwards
-         * to the LDA — the game waiting for its vblank flag, most of its
-         * time in a menu or an attract mode.  The lap runs here: one
-         * windowed read and the exact cycles the regions spend (the zp
-         * fetch is 4, the taken branch 4), IRQs sampled every lap.  The
-         * MPR windows are live (huc6280_map keeps them in step), so the
-         * poll reads whatever the handler left mapped; a handler that
-         * rewrites the loop's own bytes is the one case this misses (the
-         * JMP-self spin below shares the assumption). */
+        /* the wait loops, a game polling the flag its interrupt handler
+         * sets: LDA zp/zp,X/abs or CMP zp/abs followed by BEQ/BNE back
+         * onto it, and BBRn/BBSn zp branching onto itself.  Nothing writes
+         * the polled byte before the slice ends, so the laps that cannot
+         * leave the loop are spent at once (m0_idle.h); the last one runs
+         * instruction by instruction, the budget may expire inside it.
+         * Memory only: a poll of I/O has wait states and a read dated to
+         * the cycle, left to the regions.  The MPR windows are live
+         * (huc6280_map keeps them in step), so the poll reads whatever the
+         * handler left mapped; a handler that rewrites the loop's own bytes
+         * is the one case this misses (the JMP-self spin below shares the
+         * assumption). */
         {
             const uint8_t *b = cpu->rbase[cpu->pc >> 13];
             if (b) {
                 const unsigned at = cpu->pc & 0x1FFFu;
                 const uint8_t op = b[at];
+                if ((op & 0x0Fu) == 0x0Fu && b[(at + 2) & 0x1FFFu] == 0xFDu) {
+                    const uint8_t *zp = cpu->rbase[1];
+                    if (zp && ((zp[b[(at + 1) & 0x1FFFu]] >> ((op >> 4) & 7)) & 1) == op >> 7) {
+                        cpu->p &= (uint8_t)~PCE_P_T;
+                        budget -= 8 * (int32_t)m0_idle_loops((uint32_t)budget, 8u);
+                        continue;
+                    }
+                }
                 unsigned size = 0; /* instruction bytes up to the branch */
-                if (op == 0xA5u || op == 0xB5u) size = 2;       /* LDA zp / zp,X */
-                else if (op == 0xADu) size = 3;                 /* LDA abs */
+                if (op == 0xA5u || op == 0xB5u || op == 0xC5u) size = 2; /* zp / zp,X */
+                else if (op == 0xADu || op == 0xCDu) size = 3;           /* abs */
                 if (size) {
                     const uint8_t bop = b[(at + size) & 0x1FFFu];
-                    if (bop == 0xF0u || bop == 0xD0u) {         /* BEQ / BNE */
+                    if ((bop == 0xF0u || bop == 0xD0u) &&       /* BEQ / BNE */
+                        b[(at + size + 1) & 0x1FFFu] == (uint8_t)(0u - size - 2u)) {
+                        const int compare = (op & 0xE0u) == 0xC0u;
+                        const int32_t load = size == 3 ? 5 : 4;
                         const uint16_t br_at = (uint16_t)(cpu->pc + size);
-                        const uint16_t target = (uint16_t)(br_at + 2 + (int8_t)b[(at + size + 1) & 0x1FFFu]);
-                        if (target == cpu->pc) {
-                            const unsigned poll_bne = (bop == 0xD0u);
-                            uint16_t addr;         /* the byte's full bus address */
-                            const uint8_t *w;      /* its window, NULL = the bus */
-                            if (op == 0xADu) {
-                                addr = (uint16_t)(b[(at + 1) & 0x1FFFu] | b[(at + 2) & 0x1FFFu] << 8);
-                                w = cpu->rbase[addr >> 13];
-                            } else {
-                                addr = (uint16_t)(0x2000u | b[(at + 1) & 0x1FFFu]);
-                                w = cpu->rbase[1];
-                            }
-                            /* memory only: a poll of I/O has wait states
-                             * and a read dated to the cycle, left to the
-                             * regions */
-                            while (w) {
-                                if (cpu->irq_low & cpu->irq_mask && !(cpu->p & PCE_P_I)) break;
-                                const uint16_t e = op == 0xB5u
-                                    ? (uint16_t)(0x2000u | (uint8_t)(addr + cpu->x)) : addr;
-                                const uint8_t a = w[e & 0x1FFFu];
-                                cpu->cycles += 4;
-                                budget -= 4;
-                                /* the LDA is done whatever the budget says:
-                                 * the register and the flags the reference
-                                 * leaves, then the budget may have expired
-                                 * on the read — the interpreter's loop-top
-                                 * check stops here, pc left on the branch;
-                                 * spending the branch anyway adds 4 cycles
-                                 * the reference never spends */
-                                cpu->a = a;
-                                cpu->p &= (uint8_t)~(PCE_P_T | PCE_P_Z | PCE_P_N);
-                                if (a & 0x80u) cpu->p |= PCE_P_N; else if (a == 0) cpu->p |= PCE_P_Z;
-                                if (budget <= 0) {
-                                    cpu->pc = br_at;
-                                    break;
-                                }
-                                if (poll_bne ? a == 0 : a != 0) {
-                                    cpu->cycles += 2; /* the branch not taken */
-                                    budget -= 2;
-                                    cpu->pc = (uint16_t)(br_at + 2); /* and it falls through */
-                                    break;
-                                }
-                                cpu->cycles += 4; /* the branch taken back */
-                                budget -= 4;
-                                if (budget <= 0) break;
-                            }
-                            if (w) continue;
+                        uint16_t addr = size == 3
+                            ? (uint16_t)(b[(at + 1) & 0x1FFFu] | b[(at + 2) & 0x1FFFu] << 8)
+                            : (uint16_t)(0x2000u | b[(at + 1) & 0x1FFFu]);
+                        if (op == 0xB5u) addr = (uint16_t)(0x2000u | (uint8_t)(addr + cpu->x));
+                        const uint8_t *w = cpu->rbase[addr >> 13]; /* NULL = the bus */
+                        if (w) {
+                            const uint8_t v = w[addr & 0x1FFFu];
+                            const unsigned diff = (compare ? cpu->a : v) - (compare ? v : 0u);
+                            const uint8_t r = (uint8_t)diff;
+                            const int taken = (bop == 0xF0u) == (r == 0);
+                            if (!compare) cpu->a = v;
+                            cpu->p &= (uint8_t)~(PCE_P_T | PCE_P_Z | PCE_P_N);
+                            cpu->p |= (uint8_t)((r & 0x80u ? PCE_P_N : 0) | (r ? 0 : PCE_P_Z));
+                            if (compare)
+                                cpu->p = (uint8_t)((cpu->p & ~PCE_P_C) | (((diff >> 8) & 1u) ^ 1u));
+                            if (taken)
+                                budget -= (load + 4) * (int32_t)(m0_idle_loops((uint32_t)budget,
+                                                                               (uint32_t)load + 4u) - 1u);
+                            budget -= load;
+                            cpu->pc = br_at;
+                            if (budget <= 0) continue;
+                            budget -= taken ? 4 : 2;
+                            cpu->pc = (uint16_t)(taken ? br_at - size : br_at + 2);
+                            continue;
                         }
                     }
                 }
