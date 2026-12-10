@@ -135,6 +135,12 @@ endif()
 # compile.sh, the Node frontend and existing generated-project tests.
 # libm0recomp: the whole command line as m0recomp_main() (include/m0boy/m0recomp.h)
 add_library(m0recomp_lib STATIC src/main.cpp)
+# cmake/optimise.cmake (LTO, PGO) travels with every generated host project
+set(_optimise "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/optimise.cmake")
+file(READ "${_optimise}" _optimise_text)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/m0boy_optimise_cmake.h"
+     CONTENT "static const char M0BOY_OPTIMISE_CMAKE[] = R\"M0OPT(@_optimise_text@)M0OPT\";\n" @ONLY)
+target_include_directories(m0recomp_lib PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_target_properties(m0recomp_lib PROPERTIES OUTPUT_NAME m0recomp POSITION_INDEPENDENT_CODE ON)
 target_include_directories(m0recomp_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(m0recomp_lib PUBLIC m0recomp_core m0boy_cpu_z80 m0boy_cpu_6502 m0boy_cpu_huc6280 m0boy_cpu_m0plus PRIVATE m0boy_saturn_runtime)

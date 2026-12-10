@@ -10,6 +10,7 @@ extern "C" {
 #include "m0boy/rom_external.h"
 #include "m0boy/system.h"
 #include "m0boy/m0plus_generator.h"
+#include "m0boy_optimise_cmake.h"
 #include "m0boy/sg1000.h"
 #include "m0_msx_layout.h"
 #include "m0boy/sg1000_generator.h"
@@ -1918,6 +1919,9 @@ static std::string g_sd_name;                   /* --sd-name */
 
 /* Refuse a (system, target) pair: when the hardware cannot run the runtime,
  * say so with the numbers; otherwise name the missing pipeline. */
+// Where the project of this run goes; set wherever the output directory is decided.
+static fs::path g_project_dir;
+
 static int refuse_target(const m0boy::SystemDescriptor& source, m0boy::TargetId id,
                          const std::string& target) {
     const auto& facts = m0boy::target_descriptor(id);
@@ -1966,6 +1970,7 @@ static int run_meta_target(const char* argv0, const std::string& rom_path,
     options.output_dir = output_dir.empty()
                              ? fs::path(fs::path(rom_path).stem().string() + ("_" + std::string(m0boy::target_descriptor(target_id).name)))
                              : fs::path(output_dir);
+    g_project_dir = options.output_dir;
     options.coverage_files = coverage_paths;
     options.ram_code_files = g_ram_code;
     options.rtcode_files = rtcode_files;
@@ -2089,7 +2094,46 @@ static int run_meta_target(const char* argv0, const std::string& rom_path,
     return 0;
 }
 
+// Every generated host project gets link-time optimisation and the M0BOY_PGO option:
+// cmake/optimise.cmake is copied next to its CMakeLists.txt and included after project().
+// Firmware projects keep their own settings: only host/ and the SDL2 windows qualify.
+static void add_optimise(const fs::path& dir, bool host) {
+    const fs::path lists = dir / "CMakeLists.txt";
+    std::ifstream in(lists, std::ios::binary);
+    if (!in) return;
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    if ((!host && text.find("SDL2") == std::string::npos) ||
+        text.find("idf_component_register") != std::string::npos ||
+        text.find("m0boy_optimise.cmake") != std::string::npos)
+        return;
+    const size_t project = text.find("\nproject(");
+    if (project == std::string::npos) return;
+    const size_t after = text.find('\n', project + 1);
+    if (after == std::string::npos) return;
+    std::string add;
+    // Game Boy projects choose LTO themselves (off in quick developer builds)
+    if (text.find("GBRECOMP_ENABLE_IPO") != std::string::npos)
+        add += "set(M0BOY_LTO OFF CACHE BOOL \"Link-time optimisation of the host binaries\")\n";
+    add += "include(\"${CMAKE_CURRENT_SOURCE_DIR}/m0boy_optimise.cmake\")\n";
+    text.insert(after + 1, add);
+    if (write_text_file(dir / "m0boy_optimise.cmake", M0BOY_OPTIMISE_CMAKE))
+        write_text_file(lists, text);
+}
+
+static int m0recomp_run(int argc, char* argv[]);
+
 int m0recomp_main(int argc, char* argv[]) {
+    g_project_dir.clear();
+    const int status = m0recomp_run(argc, argv);
+    if (status == 0 && !g_project_dir.empty()) {
+        add_optimise(g_project_dir, false);
+        add_optimise(g_project_dir / "host", true);
+    }
+    return status;
+}
+
+static int m0recomp_run(int argc, char* argv[]) {
     // Parse command line
     if (argc < 2) {
         print_banner();
@@ -2196,6 +2240,7 @@ int m0recomp_main(int argc, char* argv[]) {
         } else if (arg == "-o" || arg == "--output") {
             if (i + 1 < argc) {
                 output_dir = argv[++i];
+                g_project_dir = output_dir;
             }
         } else if (arg == "--runtime-dir") {
             if (i + 1 < argc) {
@@ -3273,6 +3318,7 @@ int m0recomp_main(int argc, char* argv[]) {
 
         if (output_dir.empty()) {
             output_dir = input_path.filename().string() + "_output";
+            g_project_dir = output_dir;
         }
 
         fs::path out_path = output_dir;
@@ -3463,6 +3509,7 @@ int m0recomp_main(int argc, char* argv[]) {
     // Set default output directory
     if (output_dir.empty()) {
         output_dir = fs::path(rom_path).stem().string() + "_output";
+        g_project_dir = output_dir;
     }
     
     // Disassemble only mode

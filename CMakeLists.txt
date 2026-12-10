@@ -21,16 +21,10 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 # Link-time optimisation of every host binary (m0recomp, the hosts/players,
 # the runtimes, and the deepeel tree built in-tree by recompiler/) when the
-# toolchain supports it.  The firmware targets are not affected: their
-# per-game projects are generated and built separately by compile.sh
-# (arm-none-eabi-gcc / PlatformIO), outside this build.
-include(CheckIPOSupported)
-check_ipo_supported(RESULT M0BOY_HAS_LTO LANGUAGES C CXX)
-option(M0BOY_LTO "link-time optimisation of the host tree" ON)
-if(M0BOY_HAS_LTO AND M0BOY_LTO)
-    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
-endif()
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/pgo-option.cmake")
+# toolchain supports it, and optional PGO.  The firmware targets are not
+# affected: their per-game projects are generated and built separately by
+# compile.sh (arm-none-eabi-gcc / PlatformIO), outside this build.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/optimise.cmake")
 
 add_subdirectory(targets/saturn/runtime)
 add_subdirectory(targets/neogeo/runtime)

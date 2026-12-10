@@ -118,7 +118,7 @@ cmake -DEXCLUDE='target$|end_to_end' -P cmake/pgo.cmake   # entraînement rédui
 ```
 
 Pour entraîner sur un jeu précis plutôt que sur la suite de tests, avec
-clang ou GCC, l'option `M0BOY_PGO` (`cmake/pgo-option.cmake`) s'applique à
+clang ou GCC, l'option `M0BOY_PGO` (`cmake/optimise.cmake`) s'applique à
 tout l'arbre, dans un même répertoire de build :
 
 ```bash
@@ -129,6 +129,23 @@ cmake -B build -DM0BOY_PGO=use . && cmake --build build --clean-first
 
 Observé sur Metal Slug natif (clang, 3000 trames, une machine) : environ
 20 % de cycles en moins, états identiques au bit près.
+
+Les projets générés par `m0recomp` reçoivent le même fichier
+(`m0boy_optimise.cmake`, dans `host/` et dans les fenêtres SDL2) : LTO actif
+par défaut (`-DM0BOY_LTO=OFF` pour le couper) et PGO sur demande :
+
+```bash
+cmake -S sortie/host -B b -DM0BOY_PGO=generate && cmake --build b
+b/jeu_host --frames 1800                          # entraînement
+cmake -S sortie/host -B b -DM0BOY_PGO=use && cmake --build b --clean-first
+```
+
+Observé avec GCC sur des projets générés (instructions / cycles par rapport à
+une release sans LTO, sorties identiques, une machine) : le LTO seul gagne de
+0 à 6 % de cycles ; avec PGO, NES −4 / −3 %, Game Gear −7 / −12 %, SNES
+−5 / −11 %, Vectrex −5 / −14 %, Mega Drive −9 / −11 %. Les gros projets
+(PC Engine : environ 6 Go de mémoire à la compilation) demandent de limiter
+`-j`.
 
 Le runtime GP32 garde son propre parcours LTO/PGO
 (`targets/gp32/runtime/CMakeLists.txt`, `pgo.sh`), de même que le harnais
