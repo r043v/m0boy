@@ -107,6 +107,14 @@ static void bus_ack(void *user, unsigned level)
     saturn_irqlog_add(s, 2, level, 24u + level, level, bus_read(s, core->a[7] + 2u, 4u));   // the stacked pc is the interrupted instruction
 }
 
+// Wait loops of the 68000 (md_m68k_wait.h): during a slice it alone writes the sound RAM; interrupts only follow its
+// own register writes or what happens between slices.
+static uint8_t *wait_ram(void *user, uint32_t a, unsigned size)
+{
+    Saturn *s = user;
+    return a < 0x100000u && (a & 0x7ffffu) + size <= 0x80000u ? s->state.sound + (a & 0x7ffffu) : NULL;
+}
+
 static void load_core(Saturn *s)
 {
     if (!core) core = calloc(1, sizeof *core);
@@ -115,6 +123,8 @@ static void load_core(Saturn *s)
     core->pc = s->state.snd.pc; core->usp = s->state.snd.usp; core->sr = s->state.snd.sr;
     core->stopped = s->state.snd.stopped; core->fault = 0;
     core->ext_rd = bus_read; core->ext_wr = bus_write; core->ext_level = bus_level; core->ext_ack = bus_ack; core->ext_user = s;
+    core->wait_ram = wait_ram; core->wait_user = s;
+    core->wait.length = 0;   // the scratch core serves every machine of the thread
 }
 
 static void store_core(Saturn *s)

@@ -10,6 +10,16 @@ typedef struct {
     uint8_t volume[4], noise, latch, high[4];
 } MdPsg;
 
+/* A wait loop being followed (md_m68k_wait.h): host side only, never machine state. */
+#define MD_WAIT_MAX 8
+typedef struct {
+    uint32_t pc[MD_WAIT_MAX];                         /* its instructions, in order */
+    struct { uint8_t *at; uint8_t size, step; } add[4];   /* the RAM counters one lap advances */
+    uint32_t head_cycles, head_instructions;
+    uint32_t rejected[16];                            /* backward branches already found not to close a wait loop */
+    uint8_t length, adds, next;                       /* length 0: none followed */
+} MdWait;
+
 /* PC reference machine for the 68000 recompiler. ROM instructions can be
  * dispatched from generated C; uncovered addresses use md_step_interp. */
 typedef struct MdFull {
@@ -100,6 +110,14 @@ typedef struct MdFull {
      * called at the end of every active line, before the ARGB row write */
     void (*line_hook)(void *user, const struct MdFull *m, unsigned line);
     void *hook_user;
+    /* Wait loops (md_m68k_wait.h).  A platform opts in with wait_ram: the host pointer of `size` bytes of RAM (68000
+     * byte order) that only this CPU writes while it waits, NULL elsewhere.  wait_horizon gives the cycles during which
+     * no interrupt can arrive (0: do not skip); without it, what is left of the slice. */
+    uint8_t *(*wait_ram)(void *user, uint32_t addr, unsigned size);
+    uint32_t (*wait_horizon)(void *user);
+    void *wait_user;
+    uint64_t wait_skipped;   /* instructions accounted without being run */
+    MdWait wait;
 #ifdef MD_EXT_BUS
     /* Sound-CPU use (Saturn SCSP, any 68000 whose bus is not a Mega Drive's): when ext_rd is set every access of the CPU goes through
      * ext_rd/ext_wr (24-bit address, size 1/2/4 -> 1/2/4 bytes of the access), ext_level gives the interrupt level (0-7, autovector) and

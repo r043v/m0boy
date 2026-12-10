@@ -19,6 +19,8 @@ MD_THREAD_LOCAL MdTrace md_trace;
 #define MD_UNQUIET() ((void)0)
 #define MD_FETCHED(n) ((void)0)
 #endif
+#include "md_m68k_wait.h"
+
 static uint16_t fetch16(MdFull *m) { const uint16_t v = MD_QUIET(md_rd16(m, m->pc)); MD_UNQUIET(); MD_FETCHED(2u); m->pc += 2u; return v; }
 static uint32_t fetch32(MdFull *m) { const uint32_t v = MD_QUIET(md_rd32(m, m->pc)); MD_UNQUIET(); MD_FETCHED(4u); m->pc += 4u; return v; }
 static uint32_t index_disp(MdFull *m, uint32_t base) {
@@ -461,6 +463,7 @@ void md_full_execute(MdFull *m, uint16_t op) {
 
 void md_full_step_interp(MdFull *m) {
     if (m->fault) return;
+    if (m->wait.length) md_wait_step(m, m->pc);
     ++m->fallback_hits;
     const uint32_t pc = m->pc;
     m->fault_pc = pc;
@@ -494,6 +497,8 @@ void md_full_step_interp(MdFull *m) {
 #ifdef MD_TRACE
     if (md_trace.end) md_trace.end(md_trace.user, m, pc, m->pc);
 #endif
+    if (m->wait_ram && !m->wait.length && (op & 0xf000u) == 0x6000u && m->pc <= pc && pc - m->pc < 48u)
+        md_wait_branch(m, pc);
     /* An idle loop's test just ran: spend the rest of the spin at once, as
      * the recompiled loop does (md_m68k_idle_loop). */
     static int no_idle = -1;

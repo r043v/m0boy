@@ -900,6 +900,8 @@ int main(int argc, char **argv)
     if (code[0] + code[1] + code[2] + code[3])
         printf("native: m68k %" PRIu64 " compiled / %" PRIu64 " interpreted, z80 %" PRIu64 " compiled / %" PRIu64 " interpreted\n",
                code[0], code[1], code[2], code[3]);
+    if (ng_wait_skipped(m))
+        printf("wait loops: m68k %" PRIu64 " instructions skipped\n", ng_wait_skipped(m));
     ok = ok && (!picture || write_picture(m, picture));
     ng_destroy(m);
     ng_roms_free(&rom);

@@ -485,6 +485,30 @@ int ng_arm_read(NgMachine *m, uint32_t address, uint8_t value)
     return 1;
 }
 
+/* Wait loops of the 68000 (md_m68k_wait.h): work RAM is written by it alone. */
+static uint8_t *main_wait_ram(void *user, uint32_t a, unsigned size)
+{
+    NgMachine *m = user;
+    if ((a >> 20) != 1 || (a & 0xffff) + size > 0x10000) return NULL;
+    return m->state.wram + (a & 0xffff);
+}
+
+/* Cycles before anything can raise an interrupt: V-blank, the raster timer or
+ * the watchdog.  An observer sees every instruction, so nothing is skipped. */
+static uint32_t main_wait_horizon(void *user)
+{
+    const NgMachine *m = user;
+    const NgState *s = &m->state;
+    if (m->observe || s->irq_late || s->video_write_count || s->armed_read || ng_irq_ready(m)) return 0;
+    if (s->irq_delay[0] | s->irq_delay[1] | s->irq_delay[2]) return 0;
+    unsigned phase = (unsigned)((s->cycle + s->frame_phase) % NG_FRAME_CYCLES);
+    uint64_t limit = (VBLANK_IRQ - FRAME_LEAD + NG_FRAME_CYCLES - phase) % NG_FRAME_CYCLES;
+    if (s->raster_at > s->cycle && s->raster_at - s->cycle < limit) limit = s->raster_at - s->cycle;
+    if (s->watchdog_at <= s->cycle) return 0;
+    if (s->watchdog_at - s->cycle < limit) limit = s->watchdog_at - s->cycle;
+    return (uint32_t)limit;
+}
+
 static void main_ack(void *user, unsigned level)
 {
     NgMachine *m = user;
@@ -500,7 +524,12 @@ static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
     /* The fetch domain only feeds the EXEC event, the HLE BIOS entry points and the BIOS fetch diagnostic. */
     static int trace_real = -1;
     if (trace_real < 0) trace_real = getenv("NG_HLE_TRACE") && getenv("NG_HLE_TRACE_REAL");
-    if (!m->observe && !m->bios_hle && !trace_real) return;
+    if (!m->observe && !trace_real) {
+        /* Only the HLE entry points are left to serve: they are BIOS fetches, from
+         * the BIOS window or through the vector table. */
+        uint32_t a = pc & 0xffffff;
+        if (!m->bios_hle || (a >= 0x80 && (a & 0xf00000) != 0xc00000)) return;
+    }
     m->exec_offset = pc;
     m->exec_domain = ng_main_rom(m, pc & 0xffffff, &m->exec_offset);
     if (m->exec_domain == NG_NONE && (pc & 0xf00000) == 0x100000) {
@@ -703,6 +732,7 @@ static void sound_step(NgMachine *m)
 void ng_reset(NgMachine *m)
 {
     NgState *s = &m->state;
+    m->main.wait.length = 0;
     s->video_write_count = 0;
     s->sys = 0x20;
     s->p_bank = m->rom.p.size > 0x100000 ? 0x100000 : 0;
@@ -752,6 +782,9 @@ static int ng_init(NgMachine *m, const NgRoms *rom)
     m->main.ext_level = main_irq;
     m->main.ext_ack = main_ack;
     m->main.ext_user = m;
+    m->main.wait_ram = main_wait_ram;
+    m->main.wait_horizon = main_wait_horizon;
+    m->main.wait_user = m;
     m->sound.user = m;
     m->sound.read = sound_read;
     m->sound.write = sound_write;
@@ -886,6 +919,11 @@ void ng_seed_sound(NgMachine *m, uint8_t a, uint16_t sp)
     if (sp != 0xffff) m->sound.sp = sp;
 }
 
+uint64_t ng_wait_skipped(const NgMachine *m)
+{
+    return m->main.wait_skipped;
+}
+
 void ng_save(const NgMachine *m, NgSnapshot *out)
 {
     memset(out, 0, sizeof *out);
@@ -899,6 +937,7 @@ void ng_load(NgMachine *m, const NgSnapshot *in)
     const NgMainState *cpu = &in->main;
     MdFull *c = &m->main;
     m->state = in->board;
+    m->main.wait.length = 0;
     m->scanned = 0;
     m->picture_ready = 0;
     memcpy(c->d, cpu->d, sizeof c->d);
@@ -1062,13 +1101,14 @@ static int tick(NgMachine *m)
     return 0;
 }
 
-/* Number of upcoming ticks that only count cycles: none of the event checks of
- * tick() can fire inside them.  Skipping them in bulk avoids the per-cycle
- * frame-phase modulo; the result is bit-identical to ticking one by one. */
+/* Number of upcoming ticks in which none of the hardware event checks of tick()
+ * can fire (the sound CPU is scheduled separately by ng_step).  Skipping them in
+ * bulk avoids the per-cycle frame-phase modulo; the result is bit-identical to
+ * ticking one by one. */
 static uint64_t quiet_ticks(NgMachine *m)
 {
     const NgState *s = &m->state;
-    if (s->irq_late || s->video_write_count) return 0;
+    if (s->irq_late) return 0;
     if (s->audio.next <= s->cycle || s->watchdog_at <= s->cycle) return 0;
     /* The line, V-blank, raster, audio and watchdog events only depend on these inputs: their horizon (absolute
      * cycle of the first event) is kept until one of them changes or the clock goes back (state load). */
@@ -1091,9 +1131,10 @@ static uint64_t quiet_ticks(NgMachine *m)
         q->horizon = s->cycle + k + 1;   /* the cycle of the first event: k quiet ticks before it */
     }
     uint64_t k = q->horizon - s->cycle - 1;
-    if (!m->sound.fault) {
-        if (s->zcycle * 3 < s->cycle + 1) return 0;
-        if (s->zcycle * 3 - s->cycle - 1 < k) k = s->zcycle * 3 - s->cycle - 1;
+    /* Pending MOVE writes commit once two cycles or less remain in the instruction. */
+    if (s->video_write_count) {
+        uint64_t room = s->main_pending > 3 ? s->main_pending - 3 : 0;
+        if (room < k) k = room;
     }
     return k;
 }
@@ -1105,10 +1146,24 @@ int ng_step(NgMachine *m)
     while (s->main_pending) {
         uint64_t k = quiet_ticks(m);
         if (k > s->main_pending) k = s->main_pending;
-        if (k > 1) {
-            s->main_pending -= (uint32_t)k;
-            s->cycle += k;
-        } else tick(m);
+        if (!k) {
+            tick(m);
+            continue;
+        }
+        if (!m->sound.fault) {
+            /* The sound CPU steps on the first cycle that passes it: when that
+             * cycle is a quiet one, the sound step is all tick() would do. */
+            uint64_t due = s->zcycle * 3;
+            uint64_t n = due > s->cycle ? due - s->cycle + 1 : 1;
+            if (n <= k) {
+                s->main_pending -= (uint32_t)n;
+                s->cycle += n;
+                sound_step(m);
+                continue;
+            }
+        }
+        s->main_pending -= (uint32_t)k;
+        s->cycle += k;
     }
     return !m->sound.fault;
 }

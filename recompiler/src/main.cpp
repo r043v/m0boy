@@ -2579,6 +2579,7 @@ int m0recomp_main(int argc, char* argv[]) {
             for (const char* file : {"megadrive/runtime/md_full_cpu.c", "megadrive/runtime/md_full.h",
                     "megadrive/runtime/md_dbg.h", "megadrive/runtime/md_m68k_ops.h",
                     "megadrive/runtime/md_m68k_time.h", "megadrive/runtime/md_ym2612.h",
+                    "megadrive/runtime/md_m68k_wait.h",
                     "megadrive/runtime/md_trace.h",
                     "sg1000/runtime/z80.h"}) {
                 const auto dest = output / "dependencies" / file;
