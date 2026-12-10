@@ -22,17 +22,9 @@
 #include "../../megadrive/runtime/md_full_cpu.c"
 
 #ifdef NG_NATIVE
-void ng_native_begin(MdFull *cpu, uint16_t op, unsigned cycles, unsigned fetched, uint32_t next)
-{
-    cpu->last_opcode = op;
-    cpu->insn_cycles = cpu->cycles;
-    unsigned cyc = md_star_time() ? md_star_adjust(op, cycles) : cycles;
-    if (cpu->mul_fixed && (op & 0xf1f8u) == 0x5048u) cyc = 4u;   /* MAME ALU profile: ADDQ.W #n,An costs 4 */
-    md_spend(cpu, cyc);
-    ++cpu->instructions;
-    cpu->pc = next;
-    md_trace.fetched = fetched;
-}
+uint8_t ng_star_time;
+unsigned ng_star_cycles(uint16_t op, unsigned cycles) { return md_star_adjust(op, cycles); }
+void ng_native_init(void) { ng_star_time = (uint8_t)md_star_time(); }
 #endif
 
 const uint8_t ng_md_unused_rom[1] = {0};

@@ -497,8 +497,12 @@ void md_full_step_interp(MdFull *m) {
 #ifdef MD_TRACE
     if (md_trace.end) md_trace.end(md_trace.user, m, pc, m->pc);
 #endif
-    if (m->wait_ram && !m->wait.length && (op & 0xf000u) == 0x6000u && m->pc <= pc && pc - m->pc < 48u)
+    if (m->branch_at) {                       /* a chain ended on a backward branch */
+        if (m->wait_ram && !m->wait.length) md_wait_branch(m, m->branch_at);
+        m->branch_at = 0;
+    } else if (!m->chained && m->wait_ram && !m->wait.length && (op & 0xf000u) == 0x6000u && m->pc <= pc && pc - m->pc < 48u)
         md_wait_branch(m, pc);
+    m->chained = 0;
     /* An idle loop's test just ran: spend the rest of the spin at once, as
      * the recompiled loop does (md_m68k_idle_loop). */
     static int no_idle = -1;

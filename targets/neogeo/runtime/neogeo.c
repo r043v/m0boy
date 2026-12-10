@@ -36,6 +36,7 @@ struct NgMachine {
     struct QuietCache { uint8_t valid; uint64_t raster_at, watchdog_at, audio_next, frame_phase, cycle, horizon; } quiet;   /* see quiet_ticks */
     uint64_t sound_floor;   /* run_frame: cycles already offered to the sound CPU */
     uint8_t sound_lazy;     /* run_frame: the sound CPU catches up on demand */
+    uint32_t chain_mark;    /* run_frame: the 68000 cycle count state.cycle stands for */
     uint32_t lut[2][4096], lut_word[2][4096];          /* palette word -> ARGB, per bank, keyed by the word it was made from */
     uint8_t lut_shadow, lut_init;
     uint32_t picture[2][NG_WIDTH * NG_HEIGHT];
@@ -224,6 +225,18 @@ uint16_t ng_peek16(const NgMachine *m, uint32_t a)
 
 static void sound_catch_up(NgMachine *m, uint64_t end);
 
+/* Brings state.cycle to the start of the instruction in progress, which chained
+ * compiled code may have reached without the runtime seeing it. */
+static void chain_sync(NgMachine *m)
+{
+    uint32_t d = m->main.chain_at - m->chain_mark;
+    if (!m->sound_lazy || !d) return;
+    m->state.cycle += d;
+    m->chain_mark += d;
+    unsigned group = m->main.last_opcode >> 12;   /* what main_start would have noted */
+    m->move_video_write = group >= 1 && group <= 3;
+}
+
 static uint32_t main_read_cb(void *user, uint32_t a, unsigned n)
 {
     NgMachine *m = user;
@@ -240,6 +253,7 @@ static uint32_t main_read_cb(void *user, uint32_t a, unsigned n)
             return n == 1 ? ram[a & 0xffff] : (uint32_t)(ram[a & 0xffff] << 8 | ram[(a + 1) & 0xffff]);
         }
     }
+    chain_sync(m);
     if (m->sound_lazy && (a & 0xfe0000) == 0x320000) sound_catch_up(m, s->cycle);   /* sound reply */
     NgDomain domain;
     uint32_t off;
@@ -398,6 +412,12 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
 {
     NgMachine *m = user;
     NgState *s = &m->state;
+    if (m->sound_lazy && (a >> 20) != 1) {
+        /* Anything but work RAM may move an event, raise an interrupt or switch
+         * a bank: be on time for it and end the chain. */
+        chain_sync(m);
+        m->main.chain_end = m->main.chain_at;
+    }
     /* Sound latch and sound ROM selection: what the sound CPU can see. */
     if (m->sound_lazy && ((a & 0xfe0000) == 0x320000 || (a & 0xfe0000) == 0x3a0000))
         sound_catch_up(m, s->cycle);
@@ -772,6 +792,9 @@ static int ng_init(NgMachine *m, const NgRoms *rom)
     if (!rom->p.bytes || rom->p.size < 0x80 || !rom->bios.bytes || rom->bios.size < 0x80 ||
         !rom->m.bytes || !rom->m.size) return 0;
     memset(m, 0, sizeof *m);
+#ifdef NG_NATIVE
+    ng_native_init();
+#endif
     m->rom = *rom;
     /* Conductance of the five weighted DAC inputs and the two pulldowns. */
     const double conductance[] = {1.0 / 3900, 1.0 / 2200, 1.0 / 1000, 1.0 / 470, 1.0 / 220};
@@ -1025,18 +1048,31 @@ void ng_poke(NgMachine *m, uint32_t address, uint8_t value)
     m->observe = observer;
 }
 
-/* One 68000 instruction (or interrupt entry), md_trace already pointing here. */
+static uint64_t quiet_ticks(NgMachine *m);
+
+/* One 68000 instruction (or interrupt entry), or a chain of compiled ones in
+ * run_frame; md_trace already points here. */
 static inline int main_execute(NgMachine *m)
 {
     NgState *s = &m->state;
     uint32_t previous = m->main.cycles;
+    m->chain_mark = m->main.chain_at = previous;
+    uint32_t chain = 0;
+    /* A chain needs nothing to happen between its instructions: no interrupt
+     * to take or delayed, no deferred write, no loop being watched. */
+    if (m->sound_lazy && !s->irq && !s->video_write_count && !s->armed_read && !m->main.wait.length &&
+        !(s->irq_delay[0] | s->irq_delay[1] | s->irq_delay[2])) {
+        uint64_t k = quiet_ticks(m);
+        chain = k ? (uint32_t)k + 1 : 0;
+    }
+    m->main.chain_end = previous + chain;
     ng_md_run(&m->main, 1);
     m->move_video_write = 0;
     if (s->irq_delay[0] | s->irq_delay[1] | s->irq_delay[2])
         for (unsigned i = 0; i < 3; ++i)
             if (s->irq_delay[i]) --s->irq_delay[i];
-    s->main_pending = m->main.cycles - previous;
-    return s->main_pending && !m->main.fault;
+    s->main_pending = m->main.cycles - m->chain_mark;
+    return m->main.cycles != previous && !m->main.fault;
 }
 
 static int main_instruction(NgMachine *m)

@@ -116,6 +116,12 @@ typedef struct MdFull {
     uint8_t *(*wait_ram)(void *user, uint32_t addr, unsigned size);
     uint32_t (*wait_horizon)(void *user);
     void *wait_user;
+    /* Chained compiled code (Neo Geo): an instruction may start without going
+     * back to the runtime while `cycles` is before `chain_end`.  `chain_at` is
+     * where the current one started, `branch_at` the short backward branch
+     * that ended a chain. */
+    uint32_t chain_end, chain_at, branch_at;
+    uint8_t chained;
     uint64_t wait_skipped;   /* instructions accounted without being run */
     MdWait wait;
 #ifdef MD_EXT_BUS

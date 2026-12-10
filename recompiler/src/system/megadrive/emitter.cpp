@@ -766,7 +766,10 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
     std::ostringstream out;
     const char *header = "#include \"neogeo_native.h\"\n";
     out << header;
-    std::map<unsigned, std::vector<std::string>> pages;
+    /* An entry and the addresses it may continue at without leaving its page
+     * function (a chain): the next instruction and a static target. */
+    struct Entry { uint32_t pc; unsigned op; std::string body; std::vector<uint32_t> next; uint32_t back; };
+    std::map<unsigned, std::vector<Entry>> pages;
     for (uint32_t pc : starts) {
         Ins in;
         std::string body;
@@ -778,9 +781,7 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
         // MOVEM needs the external bus interpreter's per-register ordering.
         if ((op & 0xfb80u) == 0x4880u && ((op >> 3) & 7u) >= 2u) continue;
         std::ostringstream entry;
-        entry << "case " << hx(pc) << ": {\n"
-              << "    if (op != " << hx(op) << ") return 0;\n"
-              << "    ng_native_begin(m, op, md_m68k_cycles(" << hx(op) << "), " << in.next - pc - 2
+        entry << "    ng_native_begin(m, " << hx(op) << ", md_m68k_cycles(" << hx(op) << "), " << in.next - pc - 2
               << ", " << hx(in.next) << ");\n"
               << "    uint32_t fc_ = m->frame_cycles;\n";
         // MUL/DIV helpers can spend cycles themselves and use the shared
@@ -808,8 +809,19 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
             entry << "    " << body << "\n";
             if (in.has_target) entry << "    m->pc = " << hx(in.target) << ";\n";
         }
-        entry << "    MDFLUSH();\n    return 1;\n}\n";
-        pages[pc >> 11].push_back(entry.str());
+        entry << "    MDFLUSH();\n";
+        Entry e{pc, op, entry.str(), {}, 0};
+        const bool dbcc = top == 5 && (op & 0xf8u) == 0xc8u;
+        const bool jumps = top == 6 || dbcc || in.has_target;
+        /* A short backward branch hands back to the runtime: it watches
+         * those for wait loops (md_m68k_wait.h). */
+        const bool back = top == 6 && in.target <= pc && pc - in.target < 48u;
+        if (back) e.back = in.target;
+        if (op != 0x4e72u) {                       /* STOP never chains */
+            if (!(top == 6 && cc < 2)) e.next.push_back(in.next);
+            if (jumps && !back) e.next.push_back(in.target);
+        }
+        pages[pc >> 11].push_back(std::move(e));
         ++stats.compiled;
     }
     std::ostringstream chunk;
@@ -820,7 +832,24 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
         out << "int ng_page_" << page << "(MdFull *, uint32_t, uint16_t);\n";
         chunk << "int ng_page_" << page << "(MdFull *m, uint32_t pc, uint16_t op) {\n"
               << "    switch (pc) {\n";
-        for (const auto &entry : entries) chunk << entry;
+        std::set<uint32_t> here, labels;
+        for (const auto &e : entries) here.insert(e.pc);
+        /* $00-$7f is the vector window, mapped apart from what follows it. */
+        const auto chains = [&](const Entry &e, uint32_t to) {
+            return here.count(to) && (e.pc < 0x80) == (to < 0x80);
+        };
+        for (const auto &e : entries)
+            for (uint32_t to : e.next)
+                if (chains(e, to)) labels.insert(to);
+        for (const auto &e : entries) {
+            chunk << "case " << hx(e.pc) << ":\n    if (op != " << hx(e.op) << ") return 0;\n";
+            if (labels.count(e.pc)) chunk << "at_" << hx(e.pc) << ":\n";
+            chunk << "{\n" << e.body;
+            if (e.back) chunk << "    if (m->pc == " << hx(e.back) << ") m->branch_at = " << hx(e.pc) << ";\n";
+            for (uint32_t to : e.next)
+                if (chains(e, to)) chunk << "    if (ng_chain(m, " << hx(to) << ")) goto at_" << hx(to) << ";\n";
+            chunk << "    return 1;\n}\n";
+        }
         chunk << "    default: return 0;\n    }\n}\n";
         if (++pages_in_chunk == 16) {
             chunks.push_back(chunk.str());
