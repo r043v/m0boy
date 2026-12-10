@@ -86,7 +86,16 @@ static inline uint32_t little_endian(const uint8_t *p, unsigned bytes) {
     return value;
 }
 
-static uint32_t load(Decode *d, uint32_t linear, unsigned bytes) {
+/* A PC gets one copy of the decoder per opcode, with the operand access inlined. */
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__GNUC__)
+#define DOS_WIDE_DECODE 1
+#define DOS_INLINE inline __attribute__((always_inline))
+#else
+#define DOS_WIDE_DECODE 0
+#define DOS_INLINE
+#endif
+
+static DOS_INLINE uint32_t load(Decode *d, uint32_t linear, unsigned bytes) {
     const DosX86Bus *bus = d->bus;
     if (bus->direct && linear < bus->direct_size && bus->direct_size - linear >= bytes)
         return little_endian(bus->direct + linear, bytes);
@@ -96,7 +105,7 @@ static uint32_t load(Decode *d, uint32_t linear, unsigned bytes) {
     return value;
 }
 
-static uint32_t fetch(Decode *d, unsigned bytes) {
+static DOS_INLINE uint32_t fetch(Decode *d, unsigned bytes) {
     DosX86 *cpu = d->cpu;
     const DosX86Segment *code = &cpu->seg[X86_CS];
     uint32_t value = 0;
@@ -162,7 +171,7 @@ static Operand memory(Decode *d, uint32_t offset, unsigned segment, unsigned wid
     return (Operand){ .linear = seg->base + offset, .offset = offset, .segment = segment, .memory = true };
 }
 
-static Operand decode_rm(Decode *d, unsigned modrm, bool address32,
+static DOS_INLINE Operand decode_rm(Decode *d, unsigned modrm, bool address32,
                          unsigned segment, unsigned width) {
     unsigned mod = modrm >> 6, rm = modrm & 7;
     if (mod == 3) return (Operand){ .reg = rm };
@@ -198,12 +207,12 @@ static Operand decode_rm(Decode *d, unsigned modrm, bool address32,
     return memory(d, offset, segment < 6 ? segment : default_segment, width);
 }
 
-static uint32_t get(Decode *d, Operand operand, unsigned width) {
+static DOS_INLINE uint32_t get(Decode *d, Operand operand, unsigned width) {
     if (d->fault) return 0;
     return operand.memory ? load(d, operand.linear, width) : read_reg(d->cpu, operand.reg, width);
 }
 
-static void put(Decode *d, Operand operand, unsigned width, uint32_t value) {
+static DOS_INLINE void put(Decode *d, Operand operand, unsigned width, uint32_t value) {
     if (!operand.memory) {
         write_reg(d->cpu, operand.reg, width, value);
         return;
@@ -217,7 +226,7 @@ static void put(Decode *d, Operand operand, unsigned width, uint32_t value) {
 enum { CF = 1, PF = 4, AF = 16, ZF = 64, SF = 128, OF = 2048 };
 enum { ADD, OR, ADC, SBB, AND, SUB, XOR, CMP };
 
-static uint32_t alu(DosX86 *cpu, unsigned op, unsigned width, uint32_t a, uint32_t b) {
+static DOS_INLINE uint32_t alu(DosX86 *cpu, unsigned op, unsigned width, uint32_t a, uint32_t b) {
     uint32_t mask = width_mask(width), sign = (mask >> 1) + 1;
     uint32_t carry = cpu->eflags & CF;
     uint32_t flags = cpu->eflags & ~(CF | PF | ZF | SF | OF);
@@ -921,32 +930,21 @@ static DosX86Result extended(Decode *d, bool operand32, bool address32, unsigned
     return DOS_X86_OK;
 }
 
-DosX86Result dos_x86_execute(DosX86 *cpu, const DosX86Bus *bus, unsigned *length) {
-    if (cpu->halted) return DOS_X86_HALTED;
-    DosX86 next;
-    copy_head(&next, cpu);
-    next.repeated = false;
-    Decode d;
-    decode_begin(&d, &next, bus);
-    bool operand_override = false, address_override = false;
-    unsigned repeat = 0;
-    unsigned segment = 6;
-    unsigned op;
-    for (;;) {
-        op = fetch(&d, 1);
-        switch (op) {
-        case 0x26: segment = X86_ES; continue;
-        case 0x2e: segment = X86_CS; continue;
-        case 0x36: segment = X86_SS; continue;
-        case 0x3e: segment = X86_DS; continue;
-        case 0x64: segment = X86_FS; continue;
-        case 0x65: segment = X86_GS; continue;
-        case 0x66: operand_override = true; continue;
-        case 0x67: address_override = true; continue;
-        case 0xf2: case 0xf3: repeat = op; continue;
-        }
-        break;
-    }
+/* With the opcode constant the range tests and the switch fold away.  Small
+ * targets keep a single copy. */
+/* set on the result when the body ran to its end and still has to commit */
+#define DOS_FINISH 0x100
+
+/* Everything after the prefixes.  An early return gives up without commit. */
+static DOS_INLINE unsigned execute_opcode(DosX86 *cpu, const DosX86Bus *bus, unsigned *length,
+                                          Decode *decode, const unsigned op, unsigned repeat,
+                                          const unsigned segment, const bool operand_override,
+                                          const bool address_override) {
+#define d (*decode)
+#define next (*decode->cpu)
+    (void)cpu;
+    (void)bus;
+    (void)length;
     if (repeat && op == 0x90 && repeat == 0xf3) repeat = 0; // PAUSE
     if (repeat && !(op >= 0xa4 && op <= 0xaf && op != 0xa8 && op != 0xa9))
         return DOS_X86_UNSUPPORTED;
@@ -1223,6 +1221,54 @@ DosX86Result dos_x86_execute(DosX86 *cpu, const DosX86Bus *bus, unsigned *length
     case 0xfb: next.eflags |= 0x200u; break;
     default: result = DOS_X86_UNSUPPORTED; break;
     }
+    return DOS_FINISH | (unsigned)result;
+#undef next
+#undef d
+}
+
+DosX86Result dos_x86_execute(DosX86 *cpu, const DosX86Bus *bus, unsigned *length) {
+    if (cpu->halted) return DOS_X86_HALTED;
+    DosX86 next;
+    copy_head(&next, cpu);
+    next.repeated = false;
+    Decode d;
+    decode_begin(&d, &next, bus);
+    bool operand_override = false, address_override = false;
+    unsigned repeat = 0;
+    unsigned segment = 6;
+    unsigned op;
+    for (;;) {
+        op = fetch(&d, 1);
+        switch (op) {
+        case 0x26: segment = X86_ES; continue;
+        case 0x2e: segment = X86_CS; continue;
+        case 0x36: segment = X86_SS; continue;
+        case 0x3e: segment = X86_DS; continue;
+        case 0x64: segment = X86_FS; continue;
+        case 0x65: segment = X86_GS; continue;
+        case 0x66: operand_override = true; continue;
+        case 0x67: address_override = true; continue;
+        case 0xf2: case 0xf3: repeat = op; continue;
+        }
+        break;
+    }
+#if DOS_WIDE_DECODE
+#define DOS_1(n) case (n): done = execute_opcode(cpu, bus, length, &d, (n), repeat, segment, \
+                                                operand_override, address_override); break;
+#define DOS_4(n) DOS_1(n) DOS_1((n) + 1) DOS_1((n) + 2) DOS_1((n) + 3)
+#define DOS_16(n) DOS_4(n) DOS_4((n) + 4) DOS_4((n) + 8) DOS_4((n) + 12)
+#define DOS_64(n) DOS_16(n) DOS_16((n) + 16) DOS_16((n) + 32) DOS_16((n) + 48)
+    unsigned done;
+    switch (op) {
+    DOS_64(0) DOS_64(64) DOS_64(128) DOS_64(192)
+    default: __builtin_unreachable();
+    }
+#else
+    unsigned done = execute_opcode(cpu, bus, length, &d, op, repeat, segment,
+                                   operand_override, address_override);
+#endif
+    if (!(done & DOS_FINISH)) return (DosX86Result)done;
+    DosX86Result result = (DosX86Result)(done & ~DOS_FINISH);
     if (length) *length = d.length;
     if (d.fault) return DOS_X86_SEGMENT_FAULT;
     if (result == DOS_X86_OK) {
