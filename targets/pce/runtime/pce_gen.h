@@ -70,6 +70,8 @@ static inline uint8_t pce_bus_read_charged(int32_t *budget, uint16_t at) {
     rd_b_ ? rd_b_[rd_at_ & 0x1FFFu] : (PCE_BUS_SYNC(), pce_bus_read_charged(&budget, rd_at_)); }))
 #define PCE_WR(at, v) do { uint16_t wr_at_ = (at); uint8_t *wr_b_ = wb_[wr_at_ >> 13]; \
     if (wr_b_) wr_b_[wr_at_ & 0x1FFFu] = (v); else { const uint8_t wr_v_ = (v); PCE_BUS_SYNC(); pce_bus_write(wr_at_, wr_v_); PCE_BUS_DONE(); } } while (0)
+/* an interrupt the CPU would take before its next instruction */
+#define PCE_IRQ_UP() ((machine.cpu.irq_low & machine.cpu.irq_mask) && !(p_ & PCE_P_I))
 #define PCE_PUSH(v_) do { PCE_WR((uint16_t)(0x2100u | s_), (v_)); s_--; } while (0)
 #define PCE_POP() (__extension__({ s_++; PCE_RD((uint16_t)(0x2100u | s_)); }))
 
@@ -142,10 +144,12 @@ static inline uint8_t pce_bus_read_charged(int32_t *budget, uint16_t at) {
         PCE_WR(PCE_ZP_AT(x_), a_); a_ = aback_; \
     } else { core(m_, lv_); } } while (0)
 
-#define PCE_CMP(r_, m_, lv_) do { const unsigned t_ = (r_) - (m_); \
+/* its local has a name of its own: the operand is an expression that may use
+ * the emitter's t_ (the effective address) */
+#define PCE_CMP(r_, m_, lv_) do { const unsigned cmp_t_ = (r_) - (m_); \
     p_ = (uint8_t)((p_ & ~(PCE_P_NZC & (lv_))) \
-        | ((lv_) & PCE_P_NZ ? PCE_ZNOF((uint8_t)t_) : 0) \
-        | ((lv_) & PCE_P_C ? (((t_ >> 8) & 1) ^ 1) : 0)); } while (0)
+        | ((lv_) & PCE_P_NZ ? PCE_ZNOF((uint8_t)cmp_t_) : 0) \
+        | ((lv_) & PCE_P_C ? (((cmp_t_ >> 8) & 1) ^ 1) : 0)); } while (0)
 /* BIT and TST: the Z from the and, the N and V from the operand itself */
 #define PCE_BIT(m_, lv_) do { const uint8_t m__ = (m_); \
     p_ = (uint8_t)((p_ & ~(PCE_P_NZV & (lv_))) \

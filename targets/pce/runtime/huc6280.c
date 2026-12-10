@@ -361,8 +361,10 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
         case 0xC4: cmp(y_, rd(cpu, A_ZP())); pc_ += 2; left = 4; break;
         case 0xCC: cmp(y_, rd(cpu, A_ABS())); pc_ += 3; left = 5; break;
         /* BIT: the Z from A & m, the N and V from m itself */
-        #define BIT_OF(m_) do { p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) \
-            | (a_ & (m_) ? 0 : PCE_P_Z) | ((m_) & 0xC0u)); } while (0)
+        /* the operand is read once: the VDC's status drops its flags on a read */
+        #define BIT_OF(get_) do { const uint8_t bit_ = (get_); \
+            p_ = (uint8_t)((p_ & ~(PCE_P_Z | PCE_P_V | PCE_P_N)) \
+            | (a_ & bit_ ? 0 : PCE_P_Z) | (bit_ & 0xC0u)); } while (0)
         case 0x89: BIT_OF(rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; break;
         case 0x24: BIT_OF(rd(cpu, A_ZP())); pc_ += 2; left = 4; break;
         case 0x34: BIT_OF(rd(cpu, A_ZPI(x_))); pc_ += 2; left = 4; break;
@@ -702,15 +704,14 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
                                 addr = (uint16_t)(0x2000u | b[(at + 1) & 0x1FFFu]);
                                 w = cpu->rbase[1];
                             }
-                            for (;;) {
+                            /* memory only: a poll of I/O has wait states
+                             * and a read dated to the cycle, left to the
+                             * regions */
+                            while (w) {
                                 if (cpu->irq_low & cpu->irq_mask && !(cpu->p & PCE_P_I)) break;
-                                uint8_t a;
-                                if (op == 0xB5u) {
-                                    const uint16_t e = (uint16_t)(0x2000u | (uint8_t)(addr + cpu->x));
-                                    a = w ? w[e & 0x1FFFu] : pce_bus_read(e);
-                                } else {
-                                    a = w ? w[addr & 0x1FFFu] : pce_bus_read(addr);
-                                }
+                                const uint16_t e = op == 0xB5u
+                                    ? (uint16_t)(0x2000u | (uint8_t)(addr + cpu->x)) : addr;
+                                const uint8_t a = w[e & 0x1FFFu];
                                 cpu->cycles += 4;
                                 budget -= 4;
                                 /* the LDA is done whatever the budget says:
@@ -737,7 +738,7 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
                                 budget -= 4;
                                 if (budget <= 0) break;
                             }
-                            continue;
+                            if (w) continue;
                         }
                     }
                 }
