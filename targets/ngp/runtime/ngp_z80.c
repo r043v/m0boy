@@ -82,12 +82,18 @@ void ngp_z80_state_io(uint8_t *p, int load) {
 void ngp_z80_irq(void) { z80_cpu.irq = 1; }
 void ngp_z80_nmi(void) { z80_cpu.nmi = 1; }
 
-void ngp_z80_run(uint32_t ticks) {
-    machine.z80_runtime += (int32_t)ticks;
+static __attribute__((noinline)) void z80_catch_up(void) {
     while (machine.z80_runtime > 0) {
         if (!machine.z80_enabled) { machine.z80_runtime = 0; return; }
         const unsigned t = z80_step_fast(&z80_cpu);
         if (!t) { z80_cpu.fault = 1; machine.z80_runtime = 0; return; }
         machine.z80_runtime -= (int32_t)(t << 1);
     }
+}
+
+/* called after every main CPU instruction, and about half the calls leave the
+ * Z80 nothing to do: only a call that does pays for the loop's frame */
+void ngp_z80_run(uint32_t ticks) {
+    machine.z80_runtime += (int32_t)ticks;
+    if (machine.z80_runtime > 0) z80_catch_up();
 }

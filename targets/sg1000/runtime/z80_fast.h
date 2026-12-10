@@ -237,6 +237,12 @@ static inline int z80_fast(z80_t *c, int *jumped) {
             c->pc = (uint16_t)(c->pc + 3);
             return 13;
         }
+        if (z == 0 && y == 1) { /* EX AF,AF' */
+            const uint16_t af = (uint16_t)((c->a << 8) | c->f);
+            c->a = (uint8_t)(c->af2 >> 8); c->f = (uint8_t)c->af2; c->af2 = af;
+            c->pc = (uint16_t)(c->pc + 1);
+            return 4;
+        }
         if (z == 0 && (y == 0 || y >= 3)) { /* NOP / JR / JR cc */
             if (y == 0) { c->pc = (uint16_t)(c->pc + 1); return 4; }
             if (y == 3 || z80_condition(c, y - 4)) {
