@@ -527,6 +527,129 @@ int ngp_load_rom(const uint8_t *data, uint32_t bytes) {
     return 1;
 }
 
+/* ---- idle loops ---------------------------------------------------------------- */
+
+#ifndef NGP_TRACE   /* the tracer wants every instruction */
+/* A game waits for its interrupt in a few instructions that only read RAM:
+ * CP (flag),n / JR back, or LD, AND, CP, JR.  Once a lap has left the CPU as
+ * it found it, the next laps do the same until something else moves, so only
+ * the clocks and the sound Z80 advance, instruction by instruction, up to the
+ * next line or timer step; an interrupt or a write to a polled byte (the Z80
+ * or a micro-DMA) ends the wait where it happens. */
+enum { IDLE_MAX = 4, IDLE_FRAME_STEPS = 4000000 };
+
+typedef struct {
+    unsigned n, watches;
+    uint32_t pc[IDLE_MAX];
+    struct { uint16_t at, bytes; } watch[IDLE_MAX];   /* offsets in machine.ram */
+} idle_t;
+
+/* Is the code at head a loop of read-only instructions closed by a JR? */
+static int idle_scan(uint32_t head, idle_t *l) {
+    uint32_t p = head;
+    l->n = l->watches = 0;
+    while (l->n < IDLE_MAX) {
+        const uint8_t a = ngp_read(p);
+        const unsigned size = (a >> 4) - 0xCu;   /* C byte, D word, E long */
+        l->pc[l->n++] = p;
+        if ((a & 0xF0) == 0x60)                   /* JR cc,d8 */
+            return p + 2 + (uint32_t)(int8_t)ngp_read(p + 1) == head;
+        if (size > 2) return 0;
+        if ((a & 0x0F) == 1 || (a & 0x0F) == 2) { /* (abs16) or (abs24) source */
+            const unsigned abs = (a & 0x0F) + 1u;
+            const uint32_t addr = ngp_read(p + 1) | ((uint32_t)ngp_read(p + 2) << 8) |
+                                  (abs == 3 ? (uint32_t)ngp_read(p + 3) << 16 : 0);
+            const uint8_t op = ngp_read(p + 1 + abs);
+            p += 2 + abs;
+            if (op == 0x3F && size < 2) p += 1u << size;             /* CP (mem),n */
+            else if (!((op >= 0x20 && op <= 0x27) ||                 /* LD R,(mem) */
+                       (op >= 0xF0 && (op <= 0xF7 || size < 2))))    /* CP either way */
+                return 0;
+            if (addr < 0x4000 || addr + (1u << size) > 0x8000) return 0;   /* work RAM only */
+            l->watch[l->watches].at = (uint16_t)(addr - 0x4000);
+            l->watch[l->watches++].bytes = (uint16_t)(1u << size);
+        } else if (a & 0x08) {                    /* a register operand */
+            const uint8_t op = ngp_read(p + 1);
+            if (op == 0xCC || op == 0xCE || op == 0xCF) p += 2 + (1u << size);   /* AND OR CP r,n */
+            else if (op >= 0xD8 && op <= 0xDF && size < 2) p += 2;               /* CP r,#3 */
+            else return 0;
+        } else return 0;
+    }
+    return 0;
+}
+
+static void idle_read(const idle_t *l, uint32_t *v) {
+    for (unsigned i = 0; i < l->watches; i++) {
+        v[i] = 0;
+        memcpy(&v[i], machine.ram + l->watch[i].at, l->watch[i].bytes);
+    }
+}
+
+static int idle_moved(const idle_t *l, const uint32_t *seen) {
+    for (unsigned i = 0; i < l->watches; i++)
+        if (memcmp(&seen[i], machine.ram + l->watch[i].at, l->watch[i].bytes)) return 1;
+    return 0;
+}
+
+static __attribute__((noinline)) void idle_loop(uint32_t head, uint32_t *steps) {
+    static M0_TL uint32_t rejected;
+    idle_t l;
+    ngp_cpu_t before, after[IDLE_MAX];
+    uint32_t cy[IDLE_MAX], seen[IDLE_MAX];
+    unsigned k;
+    if (head == rejected || head < 0x200000) return;   /* cartridge code only */
+    if (!idle_scan(head, &l)) { rejected = head; return; }
+    before = machine.cpu;
+    idle_read(&l, seen);
+    for (k = 0; k < l.n; k++) {                        /* one lap for real */
+        if (machine.cpu.pc != l.pc[k]) return;
+        cy[k] = (uint32_t)ngp_step();
+        after[k] = machine.cpu;
+        ngp_tick(cy[k]);
+        machine.executed++;
+        ++*steps;
+        if (machine.v_int || idle_moved(&l, seen)) return;
+    }
+    if (memcmp(&machine.cpu, &before, sizeof before)) return;
+
+    const uint8_t trun = machine.trun, mod = machine.t23mod;
+    if (trun & 0x07) return;                           /* timers 0-2: not modelled here */
+    uint32_t room = NGP_LINE_TICKS - machine.timer_hint;
+    if (trun & 0x08) {
+        static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T16_RATE, TIMER_T256_RATE };
+        const uint32_t r = rate[(mod >> 2) & 3];
+        if (machine.timer_threshold[3] && machine.timer_tick[3] >= machine.timer_threshold[3]) return;
+        if (r) {
+            if (machine.timer_clock[3] >= r) return;
+            if (r - machine.timer_clock[3] < room) room = r - machine.timer_clock[3];
+        }
+    }
+    for (k = 0; cy[k] < room && *steps < IDLE_FRAME_STEPS;) {
+        const uint32_t c = cy[k];
+        const unsigned at = k;
+        k = k + 1 == l.n ? 0 : k + 1;
+        room -= c;
+        machine.cyc += c;
+        machine.timer_hint += c;
+        for (unsigned t = 0; t < 4; t++) machine.timer_clock[t] += c;
+        machine.psg_runtime += (int32_t)c;
+        machine.executed++;
+        ++*steps;
+        if (machine.z80_runtime + (int32_t)c <= 0) {
+            machine.z80_runtime += (int32_t)c;
+            continue;
+        }
+        machine.cpu = after[at];                       /* the Z80 may interrupt here */
+        ngp_z80_run(c);
+        ngp_check_pending();
+        if (machine.cpu.pc != after[at].pc || machine.trun != trun || machine.t23mod != mod ||
+            idle_moved(&l, seen))
+            return;
+    }
+    machine.cpu = after[k ? k - 1 : l.n - 1];
+}
+#endif
+
 /* ---- the frame ---------------------------------------------------------------- */
 
 unsigned ngp_run_frame(void) {
@@ -541,8 +664,13 @@ unsigned ngp_run_frame(void) {
             machine.executed++;
             continue;
         }
+        const uint32_t from = machine.cpu.pc;
         ngp_tick((uint32_t)ngp_step());
         machine.executed++;
+#ifndef NGP_TRACE
+        if (from - machine.cpu.pc - 1u < 16u && !machine.v_int && !machine.cpu.halted)
+            idle_loop(machine.cpu.pc, &steps);
+#endif
         /* a stuck frame: the interpreter never yields (a live lock the
          * model does not reach normally) — mark and bail so the harness
          * still reports */
