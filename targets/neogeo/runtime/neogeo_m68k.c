@@ -29,12 +29,14 @@ static int ng_native_run(MdFull *m, uint32_t pc, uint16_t op);
  * down continue here, without going back to the scheduler. */
 static int ng_native_run(MdFull *m, uint32_t pc, uint16_t op)
 {
+    const uint32_t first = m->instructions;
+    uint32_t interpreted = 0;
     if (!ng_native_main(m, pc, op)) return 0;
     while ((int32_t)(m->cycles - m->chain_end) < 0 && !m->stopped && !m->fault) {
         if (m->branch_at) {
             if (m->wait_ram && m->wait.rejected[(m->branch_at >> 1) & 15u] != m->branch_at) break;
             m->branch_at = 0;
-            m->chained = 1;
+            m->chained = 1;   /* the step must not look at that branch again */
         }
         pc = m->pc;
         /* $00-$7f is the vector window, served by the step hook under HLE. */
@@ -42,17 +44,20 @@ static int ng_native_run(MdFull *m, uint32_t pc, uint16_t op)
         op = MD_QUIET(md_rd16(m, pc));
         MD_UNQUIET();
         m->chain_at = m->cycles;
-        m->chained = 1;
-        if (ng_native_main(m, pc, op)) {
-            ++m->native_hits;
-            continue;
-        }
+        if (ng_native_main(m, pc, op)) continue;
         m->fault_pc = pc;
         m->pc = pc + 2u;
         md_trace.fetched = 0;
         ++m->fallback_hits;
+        ++interpreted;
         md_full_execute(m, op);
         if ((op & 0xf000u) == 0x6000u && m->pc <= pc && pc - m->pc < 48u) m->branch_at = pc;
+    }
+    /* The step counts the first instruction. */
+    const uint32_t ran = m->instructions - first;
+    if (ran > 1u) {
+        m->chained = 1;
+        m->native_hits += ran - 1u - interpreted;
     }
     return 1;
 }

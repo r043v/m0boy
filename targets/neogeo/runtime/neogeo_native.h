@@ -44,9 +44,7 @@ void ng_native_begin(MdFull *cpu, uint16_t op, unsigned cycles, unsigned fetched
 static inline __attribute__((always_inline)) int ng_chain(MdFull *cpu, uint32_t next)
 {
     if (cpu->pc != next || (int32_t)(cpu->cycles - cpu->chain_end) >= 0) return 0;
-    cpu->chain_at = cpu->cycles;
-    cpu->chained = 1;
-    ++cpu->native_hits;
+    cpu->chain_at = cpu->cycles;   /* the rest of a chain is counted when it ends (ng_native_run) */
     return 1;
 }
 

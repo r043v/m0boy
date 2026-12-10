@@ -830,7 +830,7 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
     unsigned pages_in_chunk = 0;
     for (const auto &[page, entries] : pages) {
         if (!pages_in_chunk)
-            chunk << header << "#define MDFLUSH() (md_spend(m, fc_ - m->frame_cycles))\n";
+            chunk << header << "#define MDFLUSH() ((void)(fc_ != m->frame_cycles && (md_spend(m, fc_ - m->frame_cycles), 1)))\n";
         out << "int ng_page_" << page << "(MdFull *, uint32_t, uint16_t);\n";
         chunk << "int ng_page_" << page << "(MdFull *m, uint32_t pc, uint16_t op) {\n"
               << "    switch (pc) {\n";
