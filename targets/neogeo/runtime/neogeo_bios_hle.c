@@ -311,6 +311,8 @@ static void hle_menu_tick(NgMachine *m)
         s->watchdog_at = s->cycle + NG_WATCHDOG_CYCLES;   /* the parked BIOS still refreshes the watchdog */
 }
 
+static void hle_warm_reset(NgMachine *m);
+
 /* Call-table and vector entry points every SNK BIOS exposes. */
 enum {
     H_RTS,       /* the entry does nothing (most of the table) */
@@ -320,10 +322,11 @@ enum {
     H_SYSIO,     /* SYSTEM_IO */
     H_CREDIT_CHECK, H_CREDIT_DOWN, H_READ_CALENDAR, H_SETUP_CALENDAR,
     H_CARD, H_CARD_ERROR, H_HOW_TO_PLAY, H_FIX_CLEAR, H_LSP_1ST, H_MESS_OUT,
-    H_CONTROLLER_SETUP, H_ENTRY
+    H_CONTROLLER_SETUP, H_ENTRY, H_RESET
 };
 typedef struct { uint32_t pc; uint8_t kind; uint32_t cycles; } Hook;
 static const Hook hooks[] = {
+    {0xc00204, H_RESET, 0},    /* reset vector target of the synthetic image */
     {0xc00402, H_ENTRY, 0},
     {0xc00438, H_INT1, 0},     /* SYSTEM_INT1 (IRQ level 1 vector target) */
     {0xc0043e, H_INT2, 0},     /* SYSTEM_INT2 */
@@ -2416,7 +2419,11 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
         return 1;                       /* launched: PC is now $122 */
     }
     const Hook *hk = hook_at(pc);
-    if (!hk || (hk->kind == H_ENTRY && h->keep_rom)) {
+    if (hk && hk->kind == H_RESET && !h->keep_rom) {
+        hle_warm_reset(m);
+        return 1;
+    }
+    if (!hk || ((hk->kind == H_ENTRY || hk->kind == H_RESET) && h->keep_rom)) {
         /* a BIOS fetch outside the hook table: report it, serve nothing */
         if (hle_trace())
             fprintf(stderr, "NGHLE f=%llu cyc=%llu pc=%06x: no hook\n",
@@ -2657,39 +2664,30 @@ static void boot_vram(uint16_t *v)
     for (unsigned i = 0x8600; i < 0x8800; ++i) v[i] = 0x0000;
 }
 
-/* Reconstruct the machine state the BIOS leaves at `jmp $122.w`. */
-static int boot_from_cart(NgMachine *m)
+/* Cartridge title record: its CPU address is the pointer in the header
+ * selected by the BIOS revision ($116 + 4*2 for the euro/MVS BIOS).  A
+ * pointer into the banked window ($200000..) carries the bank offset. */
+static uint32_t cart_title(NgMachine *m, const NgRoms *roms, uint32_t *offset)
+{
+    const uint8_t *tpp = roms->p.bytes + 0x116 + 4 * hle_of(m)->v->region;
+    uint32_t tp = r32be(tpp);
+    *offset = tp & 0xfffff;
+    if (tp >= 0x200000) *offset += ng_state(m)->p_bank;
+    return tp;
+}
+
+/* Video, work page, board and CPU state at the BIOS's `jmp $122.w`. */
+static void cart_handoff(NgMachine *m, const NgRoms *roms)
 {
     NgState *s = ng_state(m);
-    NgRoms roms;
-    ng_cart_roms(m, &roms);
-    const uint8_t *p = roms.p.bytes;
-    uint32_t psize = roms.p.size;
-    if (!p || psize < 0x122) return 0;
-
+    uint32_t title, tp = cart_title(m, roms, &title);
     memset(s->wram, 0, sizeof s->wram);
-    memset(s->sram, 0, sizeof s->sram);
-    memset(s->zram, 0, sizeof s->zram);
     memset(s->palette, 0, sizeof s->palette);
-
-    ng_bios_hle_set_timeline(m, 280, 279ull * NG_FRAME_CYCLES + 188332);
     boot_vram(s->vram);
-
-    /* cartridge title record: its CPU address is the pointer in the header
-     * selected by the BIOS revision ($116 + 4*2 for the euro/MVS BIOS).  A
-     * pointer into the banked window ($200000..) carries the bank offset. */
-    const uint8_t *tpp = p + 0x116 + 4 * hle_of(m)->v->region;
-    uint32_t tp = (uint32_t)tpp[0] << 24 | (uint32_t)tpp[1] << 16 | (uint32_t)tpp[2] << 8 | tpp[3];
-    uint32_t title = tp & 0xfffff;
-    if (tp >= 0x200000) title += s->p_bank;
     /* the BIOS reads 18 bytes past the record start (rec[6..17]), not just
      * the 16-byte record; guard the extra two bytes too */
-    const uint8_t *rec = title + 0x22 <= psize ? p + title + 0x10 : NULL;
+    const uint8_t *rec = title + 0x22 <= roms->p.size ? roms->p.bytes + title + 0x10 : NULL;
     boot_work_page(s->wram, rec, hle_of(m)->v->region);
-
-    /* battery-backed RAM: virgin battery initialised the way the BIOS does it */
-    bios_backup_init(s->sram, hle_of(m)->v->slotcfg);
-    bios_system_init(m, s->sram, p, psize, title, memcmp(p + 0x100, "NEO-GEO", 7) == 0 ? p : NULL);
 
     /* board state left by the BIOS: cart memory visible at 0, MVS sound map,
      * auto-animation running, IRQ4 armed, video ports on their boot values */
@@ -2718,7 +2716,50 @@ static int boot_from_cart(NgMachine *m)
                            0xd08000, 0x10f300, 0xc11b3e, 0x10f300};
     ng_bios_hle_set_regs(m, d, a);
     ng_set_pc(m, 0x122);
-    ng_bios_hle_set_sr(m, 0x2700);
+    /* interrupts open: some carts (Metal Slug 2, KOF97...) spin through a long
+     * delay in their start-up call and rely on the V-blank handler to feed the
+     * watchdog */
+    ng_bios_hle_set_sr(m, getenv("NG_SR") ? 0x2000 : 0x2704);
+}
+
+/* A watchdog (or software) reset once a cart is running.  Several carts end
+ * their start-up call in a delay that lets the watchdog bite (Metal Slug 2,
+ * Art of Fighting 3, Samurai Shodown IV, Pulstar...).  The real BIOS boots
+ * again, keeps the battery RAM, and calls the cart with user request 2. */
+static void hle_warm_reset(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    NgRoms roms;
+    ng_cart_roms(m, &roms);
+    cart_handoff(m, &roms);
+    s->wram[0xFD80] = 0x82;
+    s->wram[0xFDAE] = 2;
+    s->wram[0xFDAF] = 1;
+    s->watchdog_at = s->cycle + NG_WATCHDOG_CYCLES;
+    ng_bios_hle_invalidate_picture(m);
+}
+
+/* Reconstruct the machine state the BIOS leaves at `jmp $122.w`. */
+static int boot_from_cart(NgMachine *m)
+{
+    NgState *s = ng_state(m);
+    NgRoms roms;
+    ng_cart_roms(m, &roms);
+    const uint8_t *p = roms.p.bytes;
+    uint32_t psize = roms.p.size;
+    if (!p || psize < 0x122) return 0;
+
+    memset(s->sram, 0, sizeof s->sram);
+    memset(s->zram, 0, sizeof s->zram);
+    ng_bios_hle_set_timeline(m, 280, 279ull * NG_FRAME_CYCLES + 188332);
+    cart_handoff(m, &roms);
+
+    /* battery-backed RAM: virgin battery initialised the way the BIOS does it */
+    uint32_t title;
+    cart_title(m, &roms, &title);
+    bios_backup_init(s->sram, hle_of(m)->v->slotcfg);
+    bios_system_init(m, s->sram, p, psize, title, memcmp(p + 0x100, "NEO-GEO", 7) == 0 ? p : NULL);
+
     if (getenv("NG_MENU_TRACE")) fprintf(stderr, "NGMENU boot wait=%d frame=%llu\n", hle_of(m)->menu_wait, (unsigned long long)s->frame);
     /* uPD4990A serial phase the BIOS leaves behind (constant across carts):
      * the pulse/data origins are board counters, not part of the cartridge
