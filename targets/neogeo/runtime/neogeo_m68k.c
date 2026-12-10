@@ -17,11 +17,46 @@
 #define md_full_step_native ng_md_step
 #include "neogeo_native.h"
 #ifdef NG_NATIVE
-#define MD_NATIVE_BUS_STEP ng_native_main
+#define MD_NATIVE_BUS_STEP ng_native_run
+static int ng_native_run(MdFull *m, uint32_t pc, uint16_t op);
 #endif
 #include "../../megadrive/runtime/md_full_cpu.c"
 
 #ifdef NG_NATIVE
+/* A compiled entry, then the rest of its chain.  A page function only follows
+ * the successors it knows; returns, jumps, other pages, the instructions left
+ * to the interpreter (MOVEM) and loop branches the wait detector already turned
+ * down continue here, without going back to the scheduler. */
+static int ng_native_run(MdFull *m, uint32_t pc, uint16_t op)
+{
+    if (!ng_native_main(m, pc, op)) return 0;
+    while ((int32_t)(m->cycles - m->chain_end) < 0 && !m->stopped && !m->fault) {
+        if (m->branch_at) {
+            if (m->wait_ram && m->wait.rejected[(m->branch_at >> 1) & 15u] != m->branch_at) break;
+            m->branch_at = 0;
+            m->chained = 1;
+        }
+        pc = m->pc;
+        /* $00-$7f is the vector window, served by the step hook under HLE. */
+        if (pc - 0x80u >= 0x100000u - 0x80u && !ng_native_main_mapped(m, pc)) break;
+        op = MD_QUIET(md_rd16(m, pc));
+        MD_UNQUIET();
+        m->chain_at = m->cycles;
+        m->chained = 1;
+        if (ng_native_main(m, pc, op)) {
+            ++m->native_hits;
+            continue;
+        }
+        m->fault_pc = pc;
+        m->pc = pc + 2u;
+        md_trace.fetched = 0;
+        ++m->fallback_hits;
+        md_full_execute(m, op);
+        if ((op & 0xf000u) == 0x6000u && m->pc <= pc && pc - m->pc < 48u) m->branch_at = pc;
+    }
+    return 1;
+}
+
 uint8_t ng_star_time;
 unsigned ng_star_cycles(uint16_t op, unsigned cycles) { return md_star_adjust(op, cycles); }
 void ng_native_init(void) { ng_star_time = (uint8_t)md_star_time(); }
