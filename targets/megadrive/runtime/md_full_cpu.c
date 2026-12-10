@@ -176,9 +176,7 @@ void md_full_execute(MdFull *m, uint16_t op) {
             const unsigned kind = (op >> 6) & 3u;
             size = mode == 0u ? 4u : 1u;
             const Ea dst = ea(m, bits, size);
-#ifndef MD_FIXED_REGISTER_BIT_TIMING
-            if (mode == 0u && kind && (bit & 31u) >= 16u && !md_star_time()) md_spend(m, 2u);
-#endif
+            if (mode == 0u && kind) md_spend(m, md_bit_surcharge(bit));
             bit &= size == 4u ? 31u : 7u;
             const uint32_t old = ea_read(m, dst, size), b = 1u << bit;
             m->sr = (uint16_t)((m->sr & ~MD_Z) | (old & b ? 0 : MD_Z));
@@ -560,12 +558,14 @@ static void run_slice(MdFull *m, uint32_t end, int native) {
     static int latency = -1;
     if (latency < 0) latency = getenv("MD_IRQ_IMMEDIATE") == NULL;   /* default: the reference latency */
     while (m->frame_cycles < end && !m->fault) {
-        unsigned latched = 0;
-        if (latency && !native && !m->stopped) {
-            latched = irq_latched_level(m);
+        if (latency && !m->stopped) {
+            const unsigned latched = irq_latched_level(m);
             if (latched) {
-                m->slice_limit = end;
-                md_full_step_interp(m);
+                /* Unmasked: a slice that is already over makes exactly one instruction run before the
+                 * entry (a region leaves after it, no idle loop spins).  Masked: run on, the code leaves
+                 * right after any instruction that lowers the mask. */
+                m->slice_limit = latched > ((m->sr >> 8) & 7u) ? m->frame_cycles : end;
+                if (native) md_full_step_native(m); else md_full_step_interp(m);
                 if (m->fault) break;
                 if (latched > ((m->sr >> 8) & 7u)) interrupt(m);
                 continue;

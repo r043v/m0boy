@@ -270,7 +270,8 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (!kind && d.mode == 7 && d.reg == 4 && !(op & 0x0100u)) return false;
             std::string pre, a;
             const std::string v = load(d, size, pre, &a);
-            c = "{ const uint32_t b_ = 1u << (" + bit + " & " + (size == 4 ? "31u" : "7u") + "); " + pre +
+            c = "{ const uint32_t b_ = 1u << (" + bit + " & " + (size == 4 ? "31u" : "7u") + "); " +
+                (mode == 0 && kind ? "fc_ += md_bit_surcharge(" + bit + "); " : std::string()) + pre +
                 "m->sr = (uint16_t)((m->sr & ~MD_Z) | (" + v + " & b_ ? 0 : MD_Z)); ";
             if (kind) c += store(d, size, kind == 1 ? v + " ^ b_" : kind == 2 ? v + " & ~b_" : v + " | b_", a);
             c += "}";
@@ -637,12 +638,13 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
          "/* the region's own cycle shadow: fc_ adds what the interpreter would\n"
          " * spend, and the clock reaches memory only at exits and before any\n"
          " * helper that reads it (VDP status, HV counter, Z80 sync) or spends\n"
-         " * by itself (mul, div, idle, exception).  The slice budget lives in\n"
-         " * the register lim_ between helpers: only a helper can move it\n"
-         " * (md_set_sr, a VDP register write, a fault), so MDFLUSH reloads it\n"
-         " * and impure instructions reload it again after their body. */\n"
+         " * by itself (mul, div, idle, exception).  A helper can also move the\n"
+         " * clock (a DMA freezes the 68000) or the slice budget (md_set_sr, a\n"
+         " * VDP register write, a fault): MDFLUSH only adds what the region has\n"
+         " * not committed yet and reloads both, and impure instructions run it\n"
+         " * again after their body. */\n"
          "#define OVER (fc_ >= lim_)\n"
-         "#define MDFLUSH() (m->cycles += fc_ - st_, m->frame_cycles = fc_, st_ = fc_, lim_ = m->slice_limit)\n\n"
+         "#define MDFLUSH() (m->cycles += fc_ - st_, m->frame_cycles += fc_ - st_, fc_ = st_ = m->frame_cycles, lim_ = m->slice_limit)\n\n"
          "static int md_gen_next = -1;   /* the entry a region left for the dispatcher */\n";
     for (size_t r = 0; r < regions_.size(); ++r)
         o << "static void r_" << r << "(MdFull *m, unsigned entry) __attribute__((noinline));\n";
@@ -678,7 +680,7 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
             if (flushes) o << " MDFLUSH();";
             if (top == 6) {
                 const unsigned cc = (in.op >> 8) & 15u;
-                if (cc == 1) o << " MDFLUSH(); md_push32(m, " << hx(in.next) << "); lim_ = m->slice_limit;";
+                if (cc == 1) o << " MDFLUSH(); md_push32(m, " << hx(in.next) << "); MDFLUSH();";
                 if (cc <= 1) {
                     o << " if (OVER) { pc_ = " << hx(in.target) << "; goto out; } " << go(in, in.target) << "\n";
                     continue;
@@ -691,12 +693,12 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
                   << dn << ", v_, 2); if (v_ != 0xffffu) { fc_ += MD_DBCC_LOOP; if (OVER) { pc_ = "
                   << hx(in.target) << "; goto out; } " << go(in, in.target) << " } fc_ += MD_DBCC_EXPIRED; }\n";
             } else if (in.has_target) {                  /* JMP/JSR to a constant */
-                o << " " << body << (flushes ? " lim_ = m->slice_limit;" : "")
+                o << " " << body << (flushes ? " MDFLUSH();" : "")
                   << " if (OVER) { pc_ = " << hx(in.target) << "; goto out; } " << go(in, in.target) << "\n";
                 continue;
             } else {
                 o << " " << body << "\n";
-                if (flushes) o << "    lim_ = m->slice_limit;\n";
+                if (flushes) o << "    MDFLUSH();\n";
                 if (!in.falls) continue;
             }
             o << "    if (OVER) { pc_ = " << hx(in.next) << "; goto out; }\n";

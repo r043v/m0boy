@@ -271,8 +271,16 @@ static inline int md_star_div(void) { static int f = -1; if (f < 0) { const char
  * BCHG/BCLR/BSET on Dn always pay the long-bit price (+2, no bit>=16 surcharge), CLR byte/word
  * to memory is 2 faster, CLR.L Dn 2 slower, TAS memory 4 slower, DBT 8, SUBQ.W #n,An 8. */
 static inline int md_star_time(void) { static int f = -1; if (f < 0) f = getenv("DP_MD_STAR_TIME") != NULL; return f; }
+/* md_bit_surcharge: BCHG/BCLR/BSET on Dn take 2 more cycles for bits 16-31 (interpreter and generated C). */
 /* DP_MD_STAR_TIME=n (n > 1): class mask for ablation (1 BCHG/BCLR/BSET Dn, 2 CLR memory, 4 CLR.L Dn, 8 TAS memory, 16 DBT/SUBQ); 1 or any non-number keeps all. */
 static inline unsigned md_star_time_mask(void) { static int f = -1; if (f < 0) { const char *e = getenv("DP_MD_STAR_TIME"); int v = e ? atoi(e) : 0; f = v > 1 ? v : 0x1f; } return (unsigned)f; }
+static inline unsigned md_bit_surcharge(uint32_t bit) {
+#ifdef MD_FIXED_REGISTER_BIT_TIMING
+    (void)bit; return 0;
+#else
+    return (bit & 31u) >= 16u && !md_star_time() ? 2u : 0u;
+#endif
+}
 static inline int md_star_addq(void) { static int f = -1; if (f < 0) { const char *e = getenv("DP_MD_STAR_ADDQ"); f = e == NULL ? 0 : (atoi(e) > 1 ? atoi(e) : 0x1fe); } return f; }   /* bit n set: ADDQ.W #n,An costs 4 (default all) */   /* ADDQ.W An: Starscream 4 (breaks Sonic 1843S at frame 168: Gens matches the hardware 8) */
 static inline unsigned md_star_adjust(uint16_t op, unsigned c);
 static inline unsigned md_star_adjust0(uint16_t op, unsigned c);
