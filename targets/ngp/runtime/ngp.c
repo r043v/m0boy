@@ -111,6 +111,8 @@ void ngp_check_pending(void) {
         { NGP_INT_TIMER2, 0x4, 0 }, { NGP_INT_TIMER3, 0x4, 1 },
         { NGP_INT_RX0, 0x7, 0 },    { NGP_INT_TX0, 0x7, 1 },
     };
+    static M0_TL struct { uint64_t pending[3], prio; unsigned mask; } quiet;
+    _Static_assert(sizeof machine.int_prio >= sizeof quiet.prio, "int_prio");
     uint8_t mask;
     unsigned i;
     if (machine.cpu.halted) return;
@@ -119,15 +121,28 @@ void ngp_check_pending(void) {
         _Static_assert(sizeof machine.int_pending == sizeof any, "int_pending");
         memcpy(any, machine.int_pending, sizeof any);
         if (!(any[0] | any[1] | any[2])) return;
+        mask = (uint8_t)((machine.cpu.sr >> 12) & 7);
+        if (mask == 1) return; /* DI */
+        /* A source can stay pending, masked or disabled, for a whole game: when
+         * the last scan found nothing to take and its inputs are unchanged,
+         * neither will this one.  Compared by value, so any writer (a loaded
+         * state too) is seen. */
+        uint64_t prio;
+        memcpy(&prio, machine.int_prio, sizeof prio);
+        if (!((any[0] ^ quiet.pending[0]) | (any[1] ^ quiet.pending[1]) | (any[2] ^ quiet.pending[2]) |
+              (prio ^ quiet.prio) | (uint64_t)(mask ^ quiet.mask)))
+            return;
+        memcpy(quiet.pending, any, sizeof any);
+        quiet.prio = prio;
+        quiet.mask = mask;
     }
-    mask = (uint8_t)((machine.cpu.sr >> 12) & 7);
-    if (mask == 1) return; /* DI */
     for (i = 0; i < sizeof sources / sizeof *sources; i++) {
         const uint8_t raw = (uint8_t)((machine.int_prio[sources[i].reg] >> (sources[i].nibble * 4)) & 7);
         /* level 0 and 7 are disabled; the gate is the lineage's one
          * (level >= mask, the mask stored as the level+1 of the last accept) */
         if (machine.int_pending[sources[i].index] && raw && raw != 7 && mask <= raw) {
             machine.int_pending[sources[i].index] = 0;
+            quiet.mask = 0xff;   /* something was taken: scan again */
             ngp_interrupt(sources[i].index, raw);
             return;
         }

@@ -237,6 +237,12 @@ static uint8_t fetch8(void) {
 #ifdef NGP_TRACE
     dp_fetching = 1; const uint8_t v = ngp_read(machine.cpu.pc++); dp_fetching = 0; return v;
 #else
+    /* code in the first cartridge window, the usual case: straight from it */
+    const uint32_t off = machine.cpu.pc - 0x200000u;
+    if (off < 0x200000u && off < machine.rom_size && !machine.flash_status) {
+        machine.cpu.pc++;
+        return machine.rom[off];
+    }
     return ngp_read(machine.cpu.pc++);
 #endif
 }
