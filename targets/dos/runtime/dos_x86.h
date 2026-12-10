@@ -18,9 +18,11 @@ typedef struct {
     uint16_t gdtr_limit, ldtr_limit, idtr_limit;
     DosX86Segment seg[6];
     uint16_t x87_control, x87_status, x87_tags;
-    uint8_t x87_registers[8][10];
     uint32_t ticks;
     bool repeated, halted;
+    /* Last: an instruction works on a copy of everything before this member and
+     * takes the 80 register bytes along only when it is an x87 one. */
+    uint8_t x87_registers[8][10];
 } DosX86;
 
 typedef uint8_t (*DosX86Read)(void *context, uint32_t linear);
@@ -36,6 +38,11 @@ struct DosX86Bus {
     void (*audio)(void *context, const int16_t *stereo, unsigned frames);
     const char *program_path;
     void *context, *device;
+    /* Optional plain RAM: linear addresses below direct_size are read, fetched
+     * and written in place, without the callbacks.  Leave NULL when anything
+     * observes accesses. */
+    uint8_t *direct;
+    uint32_t direct_size;
 };
 
 typedef enum {

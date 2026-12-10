@@ -99,8 +99,10 @@ static void write_word(const DosX86Bus *bus, uint32_t at, uint16_t value) {
     bus->write(bus->context, at + 1, value >> 8);
 }
 
-void dos_services_clock(const DosX86Bus *bus, const DosX86 *cpu) {
-    if (cpu->ticks & (DOS_AUDIO_CHUNK_STEPS - 1)) return;
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void clock_chunk(const DosX86Bus *bus) {
     DosServices *services = bus->device;
     if (!services || !bus->write) return;
 
@@ -122,6 +124,12 @@ void dos_services_clock(const DosX86Bus *bus, const DosX86 *cpu) {
     }
     write_word(bus, 0x46c, ticks);
     write_word(bus, 0x46e, ticks >> 16);
+}
+
+/* Called after every instruction: only the test, so no frame is set up. */
+void dos_services_clock(const DosX86Bus *bus, const DosX86 *cpu) {
+    if (cpu->ticks & (DOS_AUDIO_CHUNK_STEPS - 1)) return;
+    clock_chunk(bus);
 }
 
 static bool dpmi_real_interrupt(const DosX86Bus *bus, DosX86 *cpu) {

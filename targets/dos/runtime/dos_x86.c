@@ -15,7 +15,35 @@ typedef struct {
     unsigned writes;
     unsigned length;
     bool fault;
+    bool x87; /* the working copy holds the x87 registers */
 } Decode;
+
+enum { CPU_HEAD = offsetof(DosX86, x87_registers) };
+
+/* Copied twice per instruction: 16 bytes at a time, in place.  A plain memcpy
+ * of this size becomes a libc call or a slow REP MOVS. */
+static inline void copy_head(DosX86 *to, const DosX86 *from) {
+#if defined(__GNUC__)
+    typedef uint8_t Chunk __attribute__((vector_size(16), aligned(1), may_alias));
+    uint8_t *t = (uint8_t *)to;
+    const uint8_t *f = (const uint8_t *)from;
+#pragma GCC unroll 16
+    for (unsigned i = 0; i + 16 <= CPU_HEAD; i += 16) *(Chunk *)(t + i) = *(const Chunk *)(f + i);
+    *(Chunk *)(t + CPU_HEAD - 16) = *(const Chunk *)(f + CPU_HEAD - 16);
+#else
+    memcpy(to, from, CPU_HEAD);
+#endif
+}
+
+/* addresses[] and values[] stay uninitialized: only the first `writes` count. */
+static inline void decode_begin(Decode *d, DosX86 *cpu, const DosX86Bus *bus) {
+    d->cpu = cpu;
+    d->bus = bus;
+    d->writes = 0;
+    d->length = 0;
+    d->fault = false;
+    d->x87 = false;
+}
 
 static void x87_reset(DosX86 *cpu) {
     cpu->x87_control = 0x037f;
@@ -50,7 +78,18 @@ void dos_x86_init_flat(DosX86 *cpu, uint32_t entry, uint32_t stack) {
     cpu->reg[X86_ESP] = stack;
 }
 
+static inline uint32_t little_endian(const uint8_t *p, unsigned bytes) {
+    uint32_t value = p[0];
+    if (bytes > 1) value |= (uint32_t)p[1] << 8;
+    if (bytes > 2) value |= (uint32_t)p[2] << 16;
+    if (bytes > 3) value |= (uint32_t)p[3] << 24;
+    return value;
+}
+
 static uint32_t load(Decode *d, uint32_t linear, unsigned bytes) {
+    const DosX86Bus *bus = d->bus;
+    if (bus->direct && linear < bus->direct_size && bus->direct_size - linear >= bytes)
+        return little_endian(bus->direct + linear, bytes);
     uint32_t value = 0;
     for (unsigned i = 0; i < bytes; ++i)
         value |= (uint32_t)d->bus->read(d->bus->context, linear + i) << (8 * i);
@@ -61,6 +100,15 @@ static uint32_t fetch(Decode *d, unsigned bytes) {
     DosX86 *cpu = d->cpu;
     const DosX86Segment *code = &cpu->seg[X86_CS];
     uint32_t value = 0;
+    const DosX86Bus *bus = d->bus;
+    const uint32_t at = code->base + cpu->eip;
+    /* 32-bit code wholly inside the limit and the direct RAM: one access */
+    if (bus->direct && code->default32 && d->length + bytes <= 15 && cpu->eip <= code->limit &&
+        code->limit - cpu->eip >= bytes - 1 && at < bus->direct_size && bus->direct_size - at >= bytes) {
+        d->length += bytes;
+        cpu->eip += bytes;
+        return little_endian(bus->direct + at, bytes);
+    }
     for (unsigned i = 0; i < bytes; ++i) {
         if (d->length == 15 || cpu->eip > code->limit) {
             d->fault = true;
@@ -275,7 +323,8 @@ static DosX86Result segment_load(Decode *d, unsigned reg, uint16_t selector) {
 
 DosX86Result dos_x86_load_segment(DosX86 *cpu, const DosX86Bus *bus, unsigned reg, uint16_t selector) {
     if (reg >= 6) return DOS_X86_UNSUPPORTED;
-    Decode d = { .cpu = cpu, .bus = bus };
+    Decode d;
+    decode_begin(&d, cpu, bus);
     return segment_load(&d, reg, selector);
 }
 
@@ -287,15 +336,22 @@ static DosX86Result far_jump(Decode *d, uint16_t selector, uint32_t offset) {
 }
 
 static void commit(Decode *d, DosX86 *cpu) {
-    for (unsigned i = 0; i < d->writes; ++i)
-        d->bus->write(d->bus->context, d->addresses[i], d->values[i]);
-    *cpu = *d->cpu;
+    const DosX86Bus *bus = d->bus;
+    for (unsigned i = 0; i < d->writes; ++i) {
+        const uint32_t at = d->addresses[i];
+        if (bus->direct && at < bus->direct_size) bus->direct[at] = d->values[i];
+        else bus->write(bus->context, at, d->values[i]);
+    }
+    copy_head(cpu, d->cpu);
+    if (d->x87) memcpy(cpu->x87_registers, d->cpu->x87_registers, sizeof cpu->x87_registers);
 }
 
 DosX86Result dos_x86_irq(DosX86 *cpu, const DosX86Bus *bus, uint16_t selector, uint32_t offset) {
     if (!bus->write || !(cpu->eflags & 0x200) || cpu->halted) return DOS_X86_UNSUPPORTED;
-    DosX86 next = *cpu;
-    Decode d = { .cpu = &next, .bus = bus };
+    DosX86 next;
+    copy_head(&next, cpu);
+    Decode d;
+    decode_begin(&d, &next, bus);
     unsigned width = next.seg[X86_CS].default32 ? 4 : 2;
     push(&d, width, next.eflags);
     push(&d, width, next.seg[X86_CS].selector);
@@ -867,9 +923,11 @@ static DosX86Result extended(Decode *d, bool operand32, bool address32, unsigned
 
 DosX86Result dos_x86_execute(DosX86 *cpu, const DosX86Bus *bus, unsigned *length) {
     if (cpu->halted) return DOS_X86_HALTED;
-    DosX86 next = *cpu;
+    DosX86 next;
+    copy_head(&next, cpu);
     next.repeated = false;
-    Decode d = { .cpu = &next, .bus = bus };
+    Decode d;
+    decode_begin(&d, &next, bus);
     bool operand_override = false, address_override = false;
     unsigned repeat = 0;
     unsigned segment = 6;
@@ -1088,6 +1146,8 @@ DosX86Result dos_x86_execute(DosX86 *cpu, const DosX86Bus *bus, unsigned *length
     }
     case 0xd8: case 0xd9: case 0xda: case 0xdb:
     case 0xdc: case 0xdd: case 0xde: case 0xdf:
+        memcpy(next.x87_registers, cpu->x87_registers, sizeof next.x87_registers);
+        d.x87 = true;
         result = x87(&d, op, address32, segment);
         break;
     case 0xe0: case 0xe1: case 0xe2: case 0xe3: {

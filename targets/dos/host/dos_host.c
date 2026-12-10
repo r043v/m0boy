@@ -249,6 +249,7 @@ int main(int argc, char **argv) {
     DosHost host = { .ram = ram };
     const DosX86Bus bus = {
         .read = read_ram, .write = write_ram, .interrupt = dos_services_interrupt,
+        .direct = ram, .direct_size = RAM_SIZE,
 #ifdef DOS_HOST_SDL
         .audio = video ? queue_audio : NULL,
 #endif
