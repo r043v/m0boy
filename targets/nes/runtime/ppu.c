@@ -621,8 +621,21 @@ static void pair_write(nes_ppu_t *ppu, unsigned i) {
     }
 }
 
+/* hosts with a byte permutation draw a tile's eight pixels at once */
+#if (defined(__x86_64__) || defined(__aarch64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include "m0_pal16.h"
+static M0_TL uint32_t nibbles[256]; /* bit 7-k of the byte in nibble k */
+#endif
+
 static void pair_build_all(nes_ppu_t *ppu) {
     for (unsigned c = 0; c < 64; c++) pair_build(ppu, c);
+#ifdef M0_PAL16
+    for (unsigned b = 0; b < 256; b++) {
+        uint32_t spread = 0;
+        for (unsigned k = 0; k < 8; k++) spread |= (uint32_t)(b >> (7 - k) & 1) << (4 * k);
+        nibbles[b] = spread;
+    }
+#endif
     pair_init = 1;
 }
 
@@ -630,6 +643,9 @@ static void pair_build_all(nes_ppu_t *ppu) {
  * backdrop), the sprites over them, sprite 0's hit against them.  bg_pack
  * holds the palette-space indices two to a byte for the 264 pixels the
  * fetch walk covers; the row keeps the same stream order. */
+#ifdef M0_PAL16
+M0_PAL16_FN
+#endif
 static void render_line(nes_ppu_t *ppu, unsigned line) {
     const int bg_on = (ppu->mask & MASK_BG) != 0;
     const int spr_on = (ppu->mask & MASK_SPR) != 0;
@@ -656,6 +672,11 @@ static void render_line(nes_ppu_t *ppu, unsigned line) {
         const unsigned coarse_y = (v >> 5) & 0x1F;
         const unsigned fine_y = (v >> 12) & 7;
         const unsigned page = (ppu->ctrl & CTRL_BG_PAGE) ? 0x1000 : 0;
+#ifdef M0_PAL16
+        uint16_t colors16[16]; /* the background's palette space, colour 0 is the backdrop */
+        for (unsigned i = 0; i < 16; i++) colors16[i] = (uint16_t)palette_color(ppu, (uint8_t)(i & 3 ? i : 0));
+        const m0_pal16 pal16 = m0_pal16_make(colors16);
+#endif
         for (unsigned t = 0; t < 33; t++) {
             const unsigned at = (unsigned)((0x2000 + table) | (coarse_y << 5) | coarse_x);
             const uint8_t tile = nt[vm ? at & 0x07FF : (at & 0x03FF) | ((at & 0x0800) >> 1)];
@@ -666,6 +687,13 @@ static void render_line(nes_ppu_t *ppu, unsigned line) {
             const unsigned pattern = page + tile * 16 + fine_y;
             const uint8_t lo = chr ? chr[pattern & 0x1FFF] : 0;
             const uint8_t hi = chr ? chr[(pattern + 8) & 0x1FFF] : 0;
+#ifdef M0_PAL16
+            /* eight palette-space indices, 0 where the pixel is transparent */
+            const uint32_t bits = nibbles[lo] | nibbles[hi] << 1;
+            const uint32_t fields = bits | ((bits | bits >> 1) & 0x11111111u) * (c >> 2);
+            __builtin_memcpy(pack, &fields, 4);
+            m0_pal16_put8((uint16_t *)out, fields, &pal16);
+#else
             out[0] = pair_rgb[c | (lo >> 6 & 3) | (hi >> 6 & 3) << 2];
             out[1] = pair_rgb[c | (lo >> 4 & 3) | (hi >> 4 & 3) << 2];
             out[2] = pair_rgb[c | (lo >> 2 & 3) | (hi >> 2 & 3) << 2];
@@ -674,6 +702,7 @@ static void render_line(nes_ppu_t *ppu, unsigned line) {
             pack[1] = pair_idx[c | (lo >> 4 & 3) | (hi >> 4 & 3) << 2];
             pack[2] = pair_idx[c | (lo >> 2 & 3) | (hi >> 2 & 3) << 2];
             pack[3] = pair_idx[c | (lo & 3) | (hi & 3) << 2];
+#endif
             out += 4;
             pack += 4;
             if (++coarse_x == 32) { coarse_x = 0; table ^= 0x0400; }
