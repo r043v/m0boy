@@ -464,6 +464,18 @@ static unsigned object_line(unsigned y, uint8_t color[256], uint8_t level[256]) 
                 : spread(lo) | spread(lo >> 8) << 1 | spread(hi) << 2 | spread(hi >> 8) << 3;
             const uint8_t base_color = (uint8_t)(128 + ((o[3] >> 1) & 7) * 16);
             const uint8_t rank = (uint8_t)(((o[3] >> 4) & 3) + 1);
+            if ((unsigned)left <= 248u) { /* wholly on screen: the eight dots at once */
+                const uint64_t low7 = 0x7f7f7f7f7f7f7f7fULL, ones = 0x0101010101010101ULL;
+                const uint64_t opaque = (((((pixels & low7) + low7) | pixels) >> 7) & ones) * 255u;
+                uint64_t colors, ranks;
+                memcpy(&colors, color + left, 8); /* little-endian: byte 0 is the leftmost dot */
+                memcpy(&ranks, level + left, 8);
+                colors = (colors & ~opaque) | ((pixels + base_color * ones) & opaque);
+                ranks = (ranks & ~opaque) | ((rank * ones) & opaque);
+                memcpy(color + left, &colors, 8);
+                memcpy(level + left, &ranks, 8);
+                continue;
+            }
             for (int x = left; pixels; x++, pixels >>= 8) {
                 const unsigned c = pixels & 255u;
                 if (c && (unsigned)x < 256u) {
@@ -609,6 +621,17 @@ static void bg_line(unsigned mode, unsigned bg, unsigned line, unsigned width,
         }
         /* the leftmost pixel on screen first: px runs backwards when flipped */
         pixels >>= 8u * ((px & 7) ^ (flip ? 7u : 0u));
+        if (count == 8 && !direct) { /* a whole sliver, no branch on its dots */
+            const uint64_t low7 = 0x7f7f7f7f7f7f7f7fULL;
+            const uint64_t levels = (((((pixels & low7) + low7) | pixels) >> 7) & 0x0101010101010101ULL) * priority;
+            memcpy(level + x, &levels, 8); /* little-endian: byte 0 is the leftmost dot */
+            const uint8_t *colors = machine.cgram + (bpp == 8 ? 0 : palette_start * 2);
+            /* a transparent dot gets color 0: its level hides it */
+            for (unsigned k = 0; k < 8; k++, pixels >>= 8)
+                memcpy(color + x + k, colors + (pixels & 255u) * 2, 2);
+            x += 8;
+            continue;
+        }
         for (unsigned end = x + count; x < end; x++, pixels >>= 8) {
             const unsigned index = pixels & 255u;
             level[x] = index ? priority : 0;
@@ -757,21 +780,65 @@ static unsigned in_region(unsigned choice, unsigned inside) {
     return choice == 3 || (choice == 1 && !inside) || (choice == 2 && inside);
 }
 
-/* The three 5-bit channels at once: saturating add or subtract of two BGR555
- * colors, then halved (an added half cannot overflow, so it is the mean). */
-static unsigned color_math(unsigned m, unsigned a, unsigned subtract, unsigned half) {
-    m &= 0x7fffu;
-    a &= 0x7fffu;
-    if (!subtract) {
-        if (half) return (m + a - ((m ^ a) & 0x0421u)) >> 1;
-        const unsigned sum = m + a;
-        const unsigned carry = (sum - ((m ^ a) & 0x0421u)) & 0x8420u;
-        return (sum - carry) | (carry - (carry >> 5));
+/* The color math of a line: `inside` tells the dots in the color window,
+ * `clips` and `maths` are indexed by it.  16-bit lanes and no branch on data,
+ * so the compiler runs it several dots at a time. */
+static inline __attribute__((always_inline)) void
+math_dots(uint16_t *restrict out, const screen_t *restrict main_screen,
+          const screen_t *restrict sub_screen, const uint8_t *restrict inside,
+          const uint8_t *restrict obj_color, const unsigned clips[2],
+          const unsigned maths[2], const unsigned subtract) {
+    const uint8_t *r = machine.ppu_regs;
+    const unsigned layers = r[0x31] & 0x3f;
+    const uint16_t fixed = machine.fixed_color;
+    const uint16_t halve = (r[0x31] & 0x40) ? 0xffff : 0, from_sub = (r[0x30] & 2) ? 0xffff : 0;
+    const uint16_t clip0 = clips[0] ? 0xffff : 0, clip1 = clips[1] ? 0xffff : 0;
+    const uint16_t math0 = maths[0] ? 0xffff : 0, math1 = maths[1] ? 0xffff : 0;
+    uint16_t on[6];
+    for (unsigned k = 0; k < 6; k++) on[k] = (layers >> k & 1) ? 0xffff : 0;
+    for (unsigned x = 0; x < 256; x++) {
+        const uint16_t in = (uint16_t)-(uint16_t)inside[x];
+        const uint16_t layer = main_screen->layer[x];
+        const uint16_t clipped = (uint16_t)((in & clip1) | (~in & clip0));
+        const uint16_t m = (uint16_t)(main_screen->color[x] & ~clipped & 0x7fff);
+        /* the objects take part with their palettes 4-7 only */
+        const uint16_t high_object = (uint16_t)-(uint16_t)(obj_color[x] >= 0xc0);
+        const uint16_t selected = (uint16_t)(
+            (on[0] & -(layer == 0)) | (on[1] & -(layer == 1)) | (on[2] & -(layer == 2)) |
+            (on[3] & -(layer == 3)) | (on[4] & -(layer == 4) & high_object) |
+            (on[5] & -(layer == 5)));
+        const uint16_t apply = (uint16_t)(selected & ((in & math1) | (~in & math0)));
+        const uint16_t backdrop = (uint16_t)(from_sub & -(sub_screen->layer[x] == 5));
+        const uint16_t take_sub = (uint16_t)(from_sub & ~backdrop);
+        const uint16_t a = (uint16_t)(((sub_screen->color[x] & take_sub) | (fixed & ~take_sub)) & 0x7fff);
+        const uint16_t half = (uint16_t)(halve & ~clipped & ~backdrop);
+        /* color_math() on 16 bits */
+        const uint16_t differ = (uint16_t)(m ^ a);
+        uint16_t full, halved;
+        if (!subtract) {
+            const uint16_t sum = (uint16_t)(m + a);
+            const uint16_t even = (uint16_t)(sum - (differ & 0x0421));
+            const uint16_t carry = (uint16_t)(even & 0x8420);
+            full = (uint16_t)((uint16_t)(sum - carry) | (uint16_t)(carry - (carry >> 5)));
+            halved = (uint16_t)(even >> 1);
+        } else {
+            const uint16_t diff = (uint16_t)(m - a + 0x8420);
+            const uint16_t kept = (uint16_t)((uint16_t)(diff - (differ & 0x8420)) & 0x8420);
+            full = (uint16_t)((uint16_t)(diff - kept) & (uint16_t)(kept - (kept >> 5)));
+            halved = (uint16_t)((full & 0x7bde) >> 1);
+        }
+        const uint16_t result = (uint16_t)((halved & half) | (full & ~half));
+        out[x] = (uint16_t)((result & apply) | (m & ~apply));
     }
-    const unsigned diff = m - a + 0x8420u;
-    const unsigned kept = (diff - ((m ^ a) & 0x8420u)) & 0x8420u; /* no borrow */
-    const unsigned v = (diff - kept) & (kept - (kept >> 5));
-    return half ? (v & 0x7bdeu) >> 1 : v;
+}
+
+static void math_line(uint16_t *out, const screen_t *main_screen, const screen_t *sub_screen,
+                      const uint8_t *inside, const uint8_t *obj_color,
+                      const unsigned clips[2], const unsigned maths[2]) {
+    if (machine.ppu_regs[0x31] & 0x80)
+        math_dots(out, main_screen, sub_screen, inside, obj_color, clips, maths, 1);
+    else
+        math_dots(out, main_screen, sub_screen, inside, obj_color, clips, maths, 0);
 }
 
 /* 5-bit channel to 8 bits under INIDISP's brightness, rebuilt on a change */
@@ -783,6 +850,25 @@ static const uint8_t *intensity_table(unsigned bright) {
         for (unsigned i = 0; i < 32; i++) table[i] = (uint8_t)((i * 255u * bright + 232u) / (31u * 15u));
     }
     return table;
+}
+
+/* A line of BGR555 colors to RGB bytes through one table per brightness,
+ * built on first use (a game may change INIDISP on every line). */
+static void put_line(uint8_t *row, const uint16_t *color, unsigned bright) {
+    static uint8_t table[16][32768][4];
+    static uint16_t built;
+    if (!(built & (1u << bright))) {
+        const uint8_t *intensity = intensity_table(bright);
+        for (unsigned c = 0; c < 32768; c++) {
+            table[bright][c][0] = intensity[c & 31];
+            table[bright][c][1] = intensity[(c >> 5) & 31];
+            table[bright][c][2] = intensity[(c >> 10) & 31];
+        }
+        built |= (uint16_t)(1u << bright);
+    }
+    /* four bytes a dot, the fourth overwritten by the next one */
+    for (unsigned x = 0; x < 255; x++, row += 3) memcpy(row, table[bright][color[x] & 0x7fff], 4);
+    memcpy(row, table[bright][color[255] & 0x7fff], 3);
 }
 
 void snes_render_line(unsigned y, uint8_t *row) {
@@ -823,7 +909,7 @@ void snes_render_line(unsigned y, uint8_t *row) {
      * except over a clipped pixel or the sub screen's backdrop (which
      * stands for the fixed color) */
     const unsigned clip = r[0x30] >> 6, prevent = (r[0x30] >> 4) & 3;
-    const unsigned from_sub = r[0x30] & 2, subtract = r[0x31] & 0x80;
+    const unsigned from_sub = r[0x30] & 2;
     const unsigned math = prevent != 3 && (r[0x31] & 0x3f);
     const unsigned color_window = clip == 1 || clip == 2 || (math && (prevent == 1 || prevent == 2));
     const unsigned windows = (r[0x2c] & r[0x2e]) | (r[0x2d] & r[0x2f]) | (color_window ? 0x20u : 0);
@@ -841,39 +927,21 @@ void snes_render_line(unsigned y, uint8_t *row) {
     static screen_t main_screen, sub_screen;
     compose(&main_screen, &l, 0, present, objects, hires_mode ? 2 : 1, hires_mode, cls);
     if (need_sub) compose(&sub_screen, &l, 1, present, objects, hires_mode ? 2 : 1, 0, cls);
-    const uint8_t *intensity = intensity_table(bright);
     if (!math && !clip && !hires) { /* the front colors go out as they are */
-        for (unsigned x = 0; x < 256; x++, row += 3) {
-            const unsigned m = main_screen.color[x];
-            row[0] = intensity[m & 31];
-            row[1] = intensity[(m >> 5) & 31];
-            row[2] = intensity[(m >> 10) & 31];
-        }
+        put_line(row, main_screen.color, bright);
         return;
     }
     /* by the pixel being outside or inside the color window */
     const unsigned clips[2] = { in_region(clip, 0), in_region(clip, 1) };
     const unsigned maths[2] = { math && !in_region(prevent, 0), math && !in_region(prevent, 1) };
-    const unsigned layers = r[0x31] & 0x3f, halve = r[0x31] & 0x40;
-    const unsigned fixed = machine.fixed_color;
-    for (unsigned x = 0; x < 256; x++, row += 3) {
-        const unsigned layer = main_screen.layer[x];
-        const unsigned sub_color = need_sub ? sub_screen.color[x] : 0;
-        const unsigned inside = color_window ? l.window[5][x] : 0;
-        const unsigned clipped = clips[inside];
-        unsigned m = clipped ? 0 : main_screen.color[x];
-        if (maths[inside] && (layers & (1u << layer)) &&
-            (layer != 4 || l.obj_color[x] >= 0xc0)) { /* the objects' palettes 4-7 only */
-            const unsigned backdrop = from_sub && sub_screen.layer[x] == 5;
-            const unsigned a = (from_sub && !backdrop) ? sub_color : fixed;
-            m = color_math(m, a, subtract, halve && !clipped && !backdrop);
-        }
-        if (!hires) {
-            row[0] = intensity[m & 31];
-            row[1] = intensity[(m >> 5) & 31];
-            row[2] = intensity[(m >> 10) & 31];
-            continue;
-        }
+    static const uint8_t outside[256];
+    uint16_t mixed[256];
+    math_line(mixed, &main_screen, &sub_screen, color_window ? l.window[5] : outside,
+              l.obj_color, clips, maths);
+    if (!hires) { put_line(row, mixed, bright); return; }
+    const uint8_t *intensity = intensity_table(bright);
+    for (unsigned x = 0; x < 256; x++, row += 3) { /* the two half-dots averaged */
+        const unsigned m = mixed[x], sub_color = need_sub ? sub_screen.color[x] : 0;
         for (unsigned k = 0; k < 3; k++)
             row[k] = (uint8_t)((intensity[(m >> 5 * k) & 31] + intensity[(sub_color >> 5 * k) & 31]) >> 1);
     }
