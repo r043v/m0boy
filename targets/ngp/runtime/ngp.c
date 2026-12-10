@@ -214,14 +214,7 @@ void ngp_test_int_hdma(unsigned index, uint8_t vector) {
 #define TIMER_T16_RATE (128 * 32)
 #define TIMER_T256_RATE (2048 * 32)
 
-void ngp_tick(uint32_t ticks) {
-    machine.cyc += ticks;
-    machine.timer_hint += ticks;
-    while (machine.timer_hint >= NGP_LINE_TICKS) {
-        machine.timer_hint -= NGP_LINE_TICKS;
-        machine.h_int = (uint8_t)ngp_gfx_line();
-        if (machine.v_int) return; /* the frame boundary: stop here */
-    }
+static __attribute__((noinline)) void timers_012(uint32_t ticks) {
     /* timer 0 */
     machine.timer0_tick = 0;
     machine.timer_clock[0] += ticks;
@@ -290,9 +283,11 @@ void ngp_tick(uint32_t ticks) {
             ngp_test_int_hdma(NGP_INT_TIMER2, 0x12);
         }
     }
+}
+
+static inline void timer_3(uint32_t ticks) {
     /* timer 3: the threshold also IRQs the sound Z80 */
-    machine.timer_clock[3] += ticks;
-    if (machine.trun & 0x08) {
+    {
         switch ((machine.t23mod >> 2) & 3) {
             case 0:
                 if (machine.timer2_tick) { machine.timer_tick[3]++; machine.timer_clock[3] = 0; }
@@ -313,6 +308,26 @@ void ngp_tick(uint32_t ticks) {
             ngp_test_int_hdma(NGP_INT_TIMER3, 0x13);
         }
     }
+}
+
+void ngp_tick(uint32_t ticks) {
+    machine.cyc += ticks;
+    machine.timer_hint += ticks;
+    while (machine.timer_hint >= NGP_LINE_TICKS) {
+        machine.timer_hint -= NGP_LINE_TICKS;
+        machine.h_int = (uint8_t)ngp_gfx_line();
+        if (machine.v_int) return; /* the frame boundary: stop here */
+    }
+    if (__builtin_expect(machine.trun & 0x07, 0)) {
+        timers_012(ticks);
+    } else {   /* games mostly run timer 3 alone (the sound tick) or nothing */
+        machine.timer0_tick = machine.timer2_tick = 0;
+        machine.timer_clock[0] += ticks;
+        machine.timer_clock[1] += ticks;
+        machine.timer_clock[2] += ticks;
+    }
+    machine.timer_clock[3] += ticks;
+    if (machine.trun & 0x08) timer_3(ticks);
     /* the T6W28 runs at half the CPU clock: one of its ticks per two */
     machine.psg_runtime += (int32_t)ticks;   /* run when someone looks (ngp_psg_sync) */
     ngp_z80_run(ticks);
