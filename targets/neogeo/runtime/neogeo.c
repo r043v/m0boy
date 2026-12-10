@@ -9,6 +9,7 @@
 #include <stdio.h>
 
 #define SPRITES_N 381   /* sprites of the LSPC */
+#define SPRITES_PAD 384   /* the same, rounded up to whole vectors */
 
 struct NgMachine {
     NgRoms rom;
@@ -29,7 +30,8 @@ struct NgMachine {
     uint8_t dac[4][32];
     /* Render caches (not machine state: rebuilt on demand, so they never need saving or invalidating) */
     uint16_t ycopy[SPRITES_N];            /* the vertical words the chain table below was built from */
-    uint16_t chain_y[SPRITES_N], chain_h[SPRITES_N];   /* per sprite: first line and height after the sticky chain bit is resolved */
+    /* per sprite, the sticky chain bit resolved: first line and number of lines covered (0: hidden, 512: all) */
+    uint16_t chain_y[SPRITES_PAD], chain_lines[SPRITES_PAD];
     uint8_t chain_ok;
     z80_decoded_t zdec[0x8000];   /* decoded sound-CPU instructions of the fixed ROM window, by address (read-only memory) */
     uint8_t zdec_tag[0x8000];     /* 0 not decoded, else 1 + the ROM that was mapped when it was (M1 cart or BIOS SM1) */
@@ -1390,6 +1392,29 @@ static unsigned list_base(unsigned line)
     return (line & 1) ? 0x8680 : 0x8600;
 }
 
+/* The sprites covering `line`, in order, eight tested at once: a sprite covers
+ * it when (line - y) modulo 512 is below its number of lines. */
+static unsigned match_sprites(const NgMachine *m, unsigned line, uint16_t *list)
+{
+    typedef uint16_t Lanes __attribute__((vector_size(16)));
+    unsigned active = 0;
+    for (unsigned base = 0; base < SPRITES_PAD; base += 8) {
+        Lanes y, lines;
+        memcpy(&y, m->chain_y + base, sizeof y);
+        memcpy(&lines, m->chain_lines + base, sizeof lines);
+        const Lanes hit = (Lanes)((((uint16_t)line - y) & 511) < lines);
+        uint64_t half[2];
+        memcpy(half, &hit, sizeof half);
+        if (!(half[0] | half[1])) continue;
+        for (unsigned k = 0; k < 8; ++k) {
+            if (!hit[k]) continue;
+            list[active++] = (uint16_t)(base + k);
+            if (active == LINE_SPRITES) return active;
+        }
+    }
+    return active;
+}
+
 static void select_sprites(NgMachine *m, unsigned line, uint16_t *list)
 {
     unsigned active = 0;
@@ -1405,13 +1430,12 @@ static void select_sprites(NgMachine *m, unsigned line, uint16_t *list)
                     height = vertical[i] & 63;
                 }
                 m->chain_y[i] = (uint16_t)y;
-                m->chain_h[i] = (uint16_t)height;
+                m->chain_lines[i] = (uint16_t)(height >= 32 ? 512 : height * 16);
             }
             memcpy(m->ycopy, vertical, sizeof m->ycopy);
             m->chain_ok = 1;
         }
-        for (unsigned i = 0; i < SPRITES && active < LINE_SPRITES; ++i)
-            if (m->chain_h[i] && sprite_visible(line, m->chain_y[i], m->chain_h[i])) list[active++] = (uint16_t)i;
+        active = match_sprites(m, line, list);
     } else {
         unsigned y = 0, height = 0;
         for (unsigned i = 0; i < SPRITES && active < LINE_SPRITES; ++i) {
@@ -1423,7 +1447,7 @@ static void select_sprites(NgMachine *m, unsigned line, uint16_t *list)
             if (height && sprite_visible(line, y, height)) list[active++] = (uint16_t)i;
         }
     }
-    while (active <= LINE_SPRITES) list[active++] = 0;
+    memset(list + active, 0, (LINE_SPRITES + 1 - active) * sizeof *list);
 }
 
 /* bit k of the index -> bit 4k (a constant table: no lazy initialisation, so no race between machines run in threads) */
