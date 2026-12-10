@@ -111,6 +111,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
         copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80.c", src / "z80.c");
         copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80.h", src / "z80.h");
         copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80_ops.h", src / "z80_ops.h");
+        copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80_fast.h", src / "z80_fast.h");
         /* the input scripts' reader (the harness's --input, the window's
          * --input / --record-input) */
         copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / "pc_input.h", src / "pc_input.h");

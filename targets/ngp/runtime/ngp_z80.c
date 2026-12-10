@@ -8,9 +8,9 @@
 #define M0_TL
 #endif
 #include "ngp.h"
+#include "z80.h"
 #include <stddef.h>
 #include <string.h>
-#include "z80_ops.h"
 
 static M0_TL z80_t z80_cpu;   /* one per machine instance, like `machine` */
 
@@ -31,6 +31,20 @@ static void ngp_z80_write(void *u, uint16_t addr, uint8_t v) {
         case 0xC000: ngp_test_int_hdma(NGP_INT_Z80, 0x0C); return;
     }
 }
+
+/* the shared fast path, with the shared RAM read and written in place */
+static inline uint8_t z80_load(z80_t *z, uint16_t addr) {
+    return addr <= 0x0FFF ? machine.ram[0x3000 + addr] : ngp_z80_read(z->user, addr);
+}
+static inline void z80_save(z80_t *z, uint16_t addr, uint8_t v) {
+    if (addr <= 0x0FFF) machine.ram[0x3000 + addr] = v;
+    else ngp_z80_write(z->user, addr, v);
+}
+#define Z80_NATIVE_READ z80_load
+#define Z80_NATIVE_WRITE z80_save
+#define Z80_FAST_FETCH(a) z80_load(c, (a))
+#include "z80_ops.h"
+#include "z80_fast.h"
 
 static uint8_t ngp_z80_in(void *u, uint16_t port) {
     (void)u; (void)port;
@@ -72,7 +86,7 @@ void ngp_z80_run(uint32_t ticks) {
     machine.z80_runtime += (int32_t)ticks;
     while (machine.z80_runtime > 0) {
         if (!machine.z80_enabled) { machine.z80_runtime = 0; return; }
-        const unsigned t = z80_step(&z80_cpu);
+        const unsigned t = z80_step_fast(&z80_cpu);
         if (!t) { z80_cpu.fault = 1; machine.z80_runtime = 0; return; }
         machine.z80_runtime -= (int32_t)(t << 1);
     }
