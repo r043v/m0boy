@@ -121,12 +121,32 @@ static inline int irq_possible(const Saturn *s)
     return (s->state.irq_pending & seen) || ((chip[0x10] & chip[0x11] & 0x0e) && (chip[0x60] & 15));
 }
 
+static void swap_side(Saturn *s);
+
+// The cycles owed are the master's: the slave's context steps aside while its devices are ticked.
+static __attribute__((noinline)) void flush_owed(Saturn *s)
+{
+    const unsigned c = s->owed;
+    const uint8_t slave = s->state.in_slave;
+    if (slave) { swap_side(s); s->state.in_slave = 0; }
+    s->owed = 0;
+    s->flushes++;
+    saturn_devices_tick(s, c);
+    if (slave) { s->state.in_slave = 1; swap_side(s); }
+}
+
 // An access outside the work RAM can observe or change device state: bring the devices up to date first and make the
 // instruction end with a tick of its own, exactly what a tick per instruction did.
 static inline void time_sync(Saturn *s)
 {
-    if (s->owed) { const unsigned c = s->owed; s->owed = 0; s->flushes++; saturn_devices_tick(s, c); }
+    if (s->owed) flush_owed(s);
     s->deadline = 0;
+}
+
+// The same before a bus access: the slave's own on-chip registers are always up to date.
+static inline void bus_sync(Saturn *s, uint32_t addr)
+{
+    if (!(s->state.in_slave && addr >= SATURN_ONCHIP_BASE)) time_sync(s);
 }
 
 // A misaligned data access is a CPU address error on the SH-2: the bus still performs the access with the low address
@@ -176,7 +196,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
         }
     }
     if (saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_read_cost();
-    time_sync(s);
+    bus_sync(s, addr);
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
         uint32_t disc = UINT32_MAX;
@@ -272,7 +292,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         return;
     }
     if (saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_write_cost();
-    time_sync(s);
+    bus_sync(s, addr);
     const uint32_t physical = saturn_physical(addr);
     uint32_t previous = 0;
     const uint8_t wdt_csr = saturn_onchip(&s->state)[0x80], wdt_cnt = saturn_onchip(&s->state)[0x81];   // restored after the keyed write
@@ -847,9 +867,10 @@ int step_body(Saturn *s, int alternate, const int chained)
         return 1;
     }
     if (c->stop != SATURN_RUNNING) return 0;
-    batch = !alternate && !s->state.in_slave && !s->state.slave_on && !s->observe && !s->probe;
-    if (!batch && s->owed) saturn_flush(s);
+    batch = !alternate && !s->state.in_slave && !s->observe && !s->probe;
+    if (!batch && !s->state.in_slave && s->owed) saturn_flush(s);
     if (c->addr_err_pending) {   // CPU address error (vector 9): higher priority than any interrupt, like Saturnus
+        if (s->state.slave_on) time_sync(s);   // logged at the exact bus clock
         if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = 9; e[2] = 9; e[3] = c->addr_err_pc; }
         else s->state.ev_lost++;
         push(s, c->sr);
@@ -862,7 +883,7 @@ int step_body(Saturn *s, int alternate, const int chained)
     }
     const int irq = alternate || s->state.irq_hold || !irq_possible(s) ? -1 : saturn_irq_ready(s);
     if (irq >= 0) {
-        if (s->owed) saturn_flush(s);   // the interrupt is logged and taken at the exact bus clock
+        time_sync(s);   // the interrupt is logged and taken at the exact bus clock
         saturn_irq_ack(s, (unsigned)irq);
         if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = (uint32_t)irq; e[2] = saturn_irq_vector(s, (unsigned)irq); e[3] = pc; }
         else s->state.ev_lost++;
@@ -877,7 +898,10 @@ int step_body(Saturn *s, int alternate, const int chained)
     if (s->state.irq_hold) s->state.irq_hold--;
     if (!s->bios && pc < 0x40000000u) {
         const uint32_t physical = pc & 0x1fffffffu;
-        if (physical < 0x80000u && bios_hle(s, physical)) return 1;
+        if (physical < 0x80000u) {
+            if (s->state.slave_on) time_sync(s);
+            if (bios_hle(s, physical)) return 1;
+        }
     }
     if (!fetch(s, pc, &op)) return 0;
 execute:;
@@ -977,7 +1001,7 @@ complete:
         if (s->owed >= s->deadline) { s->last_cycles = cycles; saturn_flush(s); }
     } else {
         saturn_devices_tick(s, cycles);
-        s->deadline = 0;
+        if (!s->state.in_slave) s->deadline = 0;   // the slave only ticked its own timers
     }
     return 1;
 }
@@ -1143,8 +1167,8 @@ void slave_skip_wait(Saturn *s, uint64_t target)
 
 static void slave_catch_up(Saturn *s)
 {
-    if (!s->state.slave_on || s->state.slave_cycles >= s->state.cycles) return;
-    const uint64_t target = s->state.cycles;
+    const uint64_t target = s->state.cycles + s->owed;
+    if (!s->state.slave_on || s->state.slave_cycles >= target) return;
     if (s->state.slave_wait || s->state.slave.cpu.stop != SATURN_RUNNING) saturn_slave_idle(s, target);
     else {
         swap_side(s);
@@ -1159,7 +1183,7 @@ static void slave_catch_up(Saturn *s)
         s->state.in_slave = 0;
         swap_side(s);
     }
-    if (s->state.master_ici) { s->state.master_ici = 0; saturn_ici(s, 0); }
+    if (s->state.master_ici) { s->state.master_ici = 0; time_sync(s); saturn_ici(s, 0); }
 }
 
 int saturn_step_branch(Saturn *s, int alternate)
