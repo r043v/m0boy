@@ -22,7 +22,7 @@ separate_arguments(BASE_FLAGS UNIX_COMMAND "${BASE_FLAGS}")
 # GB machine simply keeps the profile flags (PGO trains it the same) and loses only LTO
 # when the tree is built with clang (embedded in m0boy).
 execute_process(COMMAND ${CMAKE_C_COMPILER} --version OUTPUT_VARIABLE cc_ver ERROR_QUIET)
-if(cc_ver MATCHES "clang")
+if(cc_ver MATCHES "clang" OR CMAKE_C_COMPILER MATCHES "mingw")   # PE: weak hooks do not survive the partial LTO link
   foreach(flag ${BASE_FLAGS})
     if(flag MATCHES "^@")
       string(SUBSTRING "${flag}" 1 -1 rsp)
@@ -129,7 +129,7 @@ foreach(v RANGE ${nv})
   set(syms ${M0GB_OUT}/v${v}_syms.txt)
   execute_process(
     COMMAND sh -c "nm --defined-only ${vobjs_sp} | awk '\$2~/^[TDRBWVG]\$/{print \$3}'; nm -u ${vobjs_sp} | awk '{print \$2}'"
-    COMMAND grep -E "${sym_regex}"
+    COMMAND grep -E "(${sym_regex})|^[.]weak[.]"   # PE: weak definitions leave global .weak.<name>.<fallback> stubs that must be prefixed too
     COMMAND sort -u
     OUTPUT_FILE ${syms}
     RESULT_VARIABLE r)
