@@ -476,9 +476,27 @@ uint32_t nes_gen_calls, nes_gen_steps; /* the harness prints them */
 #define GEN_STAT(n) ((void)0)
 #endif
 
+#include "m0_partial_cov.h"
+#ifdef M0_COV_AVAILABLE
+/* the instruction about to be interpreted, in nes_host's --coverage format;
+ * `d`: not reached by falling from the previous one, so it needs an entry */
+static void nes_cov_report(const nes6502_t *cpu, int entry) {
+    const uint16_t pc = cpu->pc;
+    const int fixed = !cpu->banked || pc >= 0xC000u;
+    const unsigned long rom = (pc >= 0xC000u ? cpu->fixed_base : cpu->bank_base) + (pc & 0x3FFFu);
+    if (!m0_cov_fresh((uint64_t)rom << 17 | (uint64_t)pc << 1 | (unsigned)entry)) return;
+    if (fixed) m0_cov_add(rom, "%04X 1%s", pc, entry ? " d" : "");
+    else m0_cov_add(rom, "%04X:%02X 1%s", pc, (unsigned)cpu->bank, entry ? " d" : "");
+}
+#endif
+
 void nes6502_run(nes6502_t *cpu, uint32_t until) {
     if (!nes_native) { nes6502_interp(cpu, until); return; }
     int32_t budget = (int32_t)(until - cpu->cycles);
+#ifdef M0_COV_AVAILABLE
+    const int report = m0_cov_on("# m0boy NES coverage: address[bank] executions [d = entry]\n");
+    uint16_t cov_last = 0; /* the last interpreted address, 0 after native code */
+#endif
     while (budget > 0) {
         if (cpu->stall_pending) {
             budget -= (int32_t)cpu->stall_pending;
@@ -508,8 +526,17 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
         if (entry >= 0) {
             GEN_STAT(nes_gen_calls);
             budget = nes_gen_enter(entry, budget);
+#ifdef M0_COV_AVAILABLE
+            cov_last = 0;
+#endif
             continue;
         }
+#ifdef M0_COV_AVAILABLE
+        if (report && cpu->pc >= 0x8000u) {
+            nes_cov_report(cpu, !cov_last || (uint16_t)(cpu->pc - cov_last - 1u) > 2u);
+            cov_last = cpu->pc;
+        }
+#endif
         /* one instruction: a budget of one cycle is spent by any of them */
         GEN_STAT(nes_gen_steps);
         cpu->cycles = until - (uint32_t)budget;

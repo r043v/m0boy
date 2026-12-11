@@ -218,6 +218,23 @@ void huc6280_reset(huc6280_t *cpu) {
 }
 
 #ifdef PCE_NATIVE
+#include "m0_partial_cov.h"
+#ifdef M0_COV_AVAILABLE
+int pce_gen_lookup(uint16_t pc, uint64_t mpr);
+/* 0: nothing to report; 2: the dispatcher found no code here; 1: still
+ * interpreting past such a miss, until compiled code is met again */
+static int pce_cov_state;
+static void pce_cov_step(const huc6280_t *cpu, uint16_t pc) {
+    const int entry = pce_cov_state == 2;
+    if (!entry && pce_gen_lookup(pc, cpu->mpr_key) >= 0) { pce_cov_state = 0; return; }
+    pce_cov_state = 1;
+    const uint8_t *b = cpu->rbase[pc >> 13];
+    if (!b || b < cpu->rom || b >= cpu->rom + cpu->rom_bytes) return;
+    if (!m0_cov_fresh(((cpu->mpr_key * 0x9E3779B97F4A7C15ull) ^ (uint64_t)pc << 1 ^ (unsigned)entry) >> 2)) return;
+    m0_cov_add((unsigned long)(b - cpu->rom) + (pc & 0x1FFFu), "%04x %016llx 1%s", pc,
+               (unsigned long long)cpu->mpr_key, entry ? " d" : "");
+}
+#endif
 #define PCE_INTERP_FN static void huc6280_interp
 #else
 #define PCE_INTERP_FN void huc6280_run
@@ -252,6 +269,9 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
             continue;
         }
         PCE_TRACE_CLK(until - (uint32_t)budget); PCE_TRACE_HOOK(pc_); PCE_TRACE_REGS(a_, x_, y_, s_, p_, until - (uint32_t)budget);
+#if defined(PCE_NATIVE) && defined(M0_COV_AVAILABLE)
+        if (pce_cov_state) pce_cov_step(cpu, pc_);
+#endif
         {
             const uint8_t op = rd(cpu, pc_); /* pc_ stays on the opcode;
                 the cases advance it by the instruction's length */
@@ -762,7 +782,13 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
          * own loop, its own IRQ sampling — and the dispatcher comes back
          * at the next slice boundary (compiled code re-entered there) */
         cpu->cycles = until - (uint32_t)budget;
+#ifdef M0_COV_AVAILABLE
+        if (m0_cov_on("# m0boy PCE coverage: address, MPR context, executions, d = entry\n")) pce_cov_state = 2;
+#endif
         huc6280_interp(cpu, until);
+#ifdef M0_COV_AVAILABLE
+        pce_cov_state = 0;
+#endif
         budget = (int32_t)(until - cpu->cycles); /* the overshoot the
             interpreter left in cpu->cycles: the loop's exit assignment
             must not flatten it back to `until` */

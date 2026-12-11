@@ -830,10 +830,41 @@ static int ram_outx(void) {
     return 1;
 }
 
+#include "m0_partial_cov.h"
+#ifdef M0_COV_AVAILABLE
+/* the interpreter's block, each ROM instruction reported in gg_host's
+ * --coverage format; its first one is where compiled code was missing */
+static __attribute__((noinline)) void interp_reported(unsigned n) {
+    for (int entry = 1; n < 32; n++, entry = 0) {
+        const uint16_t pc = machine.cpu.pc;
+        /* in ROM: below $C000, unless cartridge RAM covers the last slot */
+        if (pc < 0xc000 && (GG_KOREAN150 || !(pc >= 0x8000 && (machine.ram_ctl & 8)))) {
+            const uint32_t loc = gg_location(pc);
+            const uint32_t rom = pc < 0x400 && GG_FIXED_KIB ? pc
+                : ((uint32_t)machine.page[pc >> GG_BANK_SHIFT] << GG_BANK_SHIFT) + (pc & GG_BANK_MASK);
+            if (m0_cov_fresh((uint64_t)loc << 1 | (unsigned)entry)) {
+                m0_cov_add(rom, "%06x 1", (unsigned)loc);
+                if (entry) m0_cov_add(rom, "# entry %06x", (unsigned)loc);
+            }
+        }
+        if (!interp_step()) break;
+    }
+}
+#endif
+
 void sg_interp_block(void) {
     unsigned n = 0;
     if (machine.cpu.pc >= 0xc000)
         for (int r; n < 32 && (r = ram_outx()) != 0; n++) if (r < 0) return;
+#ifdef M0_COV_AVAILABLE
+    if (m0_cov_on(GG_IS_SMS ? (GG_BANK_SHIFT == 13u ? "# m0boy.sms.coverage.v2\n# bank-shift 13\n"
+                                                    : "# m0boy.sms.coverage.v2\n# bank-shift 14\n")
+                            : (GG_BANK_SHIFT == 13u ? "# m0boy.gg.coverage.v2\n# bank-shift 13\n"
+                                                    : "# m0boy.gg.coverage.v2\n# bank-shift 14\n"))) {
+        interp_reported(n);
+        return;
+    }
+#endif
     if (n < 32) (void)interp_run(32 - n);
 }
 

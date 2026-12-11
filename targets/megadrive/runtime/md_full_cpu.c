@@ -459,12 +459,22 @@ void md_full_execute(MdFull *m, uint16_t op) {
     md_exception(m, top == 10u ? 10u : top == 15u ? 11u : 4u, start);
 }
 
+/* A generated binary's own report (an instrumented build records its own). */
+#if !defined(MD_TRACE) && __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h"
+#endif
+
 void md_full_step_interp(MdFull *m) {
     if (m->fault) return;
     if (m->wait.length) md_wait_step(m, m->pc);
     ++m->fallback_hits;
     const uint32_t pc = m->pc;
     m->fault_pc = pc;
+#ifdef M0_COV_AVAILABLE
+    /* the recompiler's --coverage format: one even PC per line */
+    if (pc < md_rom_size && !(pc & 1u) && m0_cov_on("# m0boy Mega Drive coverage: PC\n") && m0_cov_fresh(pc))
+        m0_cov_add(pc, "%x", (unsigned)pc);
+#endif
     if (m->coverage && pc < m->coverage_bytes * 8u) {
         const uint8_t bit = (uint8_t)(1u << (pc & 7u));
         if (!(m->coverage[pc >> 3] & bit)) {

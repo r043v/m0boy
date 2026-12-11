@@ -198,6 +198,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         /* the reference renderer's eight pixels at once, on hosts that can */
         copy_template(common_dir / "runtime" / "m0_pal16.h", src / "m0_pal16.h");
         copy_template(common_dir / "runtime" / "m0_oam.h", src / "m0_oam.h");
+        copy_template(common_dir / "runtime" / "m0_partial_cov.h", src / "m0_partial_cov.h");
         copy_template(common_dir / "runtime" / "m0_train.h", src / "m0_train.h");
         /* the input scripts' reader (the harness's --input, the PC window's
          * M0_INPUT / M0_RECORD_INPUT) */

@@ -61,6 +61,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     for (const char *n : {"md_full.h", "md_dbg.h", "md_full_cpu.c", "md_full_bus.c", "md_full_video.c", "md_full_audio.c", "md_ym2612.h", "md_ym2612.c", "md_m68k_time.h", "md_m68k_ops.h", "md_m68k_wait.h"})
         copy_template(tpl / "runtime" / n, src / n);
     copy_template(o.targets_dir / "common/runtime/m0_divide.h", src / "m0_divide.h");
+    copy_template(o.targets_dir / "common/runtime/m0_partial_cov.h", src / "m0_partial_cov.h");
     if (o.target == TargetId::aka)
         copy_template(tpl / "runtime/md_video_asm.S", src / "md_video_asm.S");
     for (const char *n : {"z80.h", "z80.c", "z80_ops.h", "z80_fast.h"})
@@ -83,7 +84,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         if (!f) throw std::runtime_error("Cannot read Mega Drive coverage: " + path.string());
         std::string line;
         while (std::getline(f, line)) {
-            if (line.empty()) continue;
+            if (line.empty() || line[0] == '#') continue;
             size_t used = 0;
             const uint32_t pc = static_cast<uint32_t>(std::stoul(line, &used, 16));
             if (used != line.size() || (pc & 1u) || pc + 1u >= rom.size())

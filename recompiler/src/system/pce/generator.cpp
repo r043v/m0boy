@@ -197,6 +197,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             copy_template(tpl / "runtime" / name, src / name);
         /* the idle loops' count (pce_gen.h, the dispatcher) */
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_idle.h", src / "m0_idle.h");
+        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_partial_cov.h", src / "m0_partial_cov.h");
         /* the input scripts' reader (the harness's --input, the window's
          * --input / --record-input) */
         copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / "pc_input.h", src / "pc_input.h");

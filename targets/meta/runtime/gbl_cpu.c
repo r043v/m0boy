@@ -428,11 +428,17 @@ uint32_t gbl_interp_op(uint32_t op, uint32_t n16) {
 #ifdef GBL_COVERAGE
 static uint16_t cov_next = 0xFFFF;
 #endif
+#include "m0_partial_cov.h"
+#define GB_COV_HEADER "# partial coverage: bank addr flags(1=exec,2=entry) executions\n"
 
 /* Execute until a control transfer or an interrupt entry, then return to
  * the dispatcher so compiled code can take over as soon as possible. */
 void gbl_interp_block(void) {
     int ei_delay = 0;
+#ifdef M0_COV_AVAILABLE
+    const int report = !gbl_interp_only && m0_cov_on(GB_COV_HEADER);
+    int entry = 1;
+#endif
     for (;;) {
         /* EI takes effect after the following instruction. */
         if (!ei_delay && (int32_t)(gbr.cyc - gbr.next_evt) >= 0) {
@@ -441,6 +447,15 @@ void gbl_interp_block(void) {
         }
         ei_delay = 0;
         uint16_t pc = gbr.pc;
+#ifdef M0_COV_AVAILABLE
+        if (report && pc < 0x8000) {
+            const unsigned bank = pc < 0x4000 ? 0 : gbr.rom_bank;
+            const unsigned long rom = bank * 0x4000ul + (pc & 0x3FFF);
+            if (m0_cov_fresh((uint64_t)rom << 1 | (unsigned)entry))
+                m0_cov_add(rom, "%02x %04x %x 1", bank, pc, entry ? 3 : 1);
+            entry = 0;
+        }
+#endif
 #ifdef GBL_COVERAGE
         if (pc < 0x8000) gbl_coverage_hit(pc < 0x4000 ? 0 : gbr.rom_bank, pc, pc != cov_next);
 #endif

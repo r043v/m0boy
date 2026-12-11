@@ -187,6 +187,33 @@ Le runtime GP32 garde son propre parcours LTO/PGO
 Saturn autonome (`targets/saturn/CMakeLists.txt`, `SATURN_LTO`,
 `SATURN_PBO`).
 
+## Remontée de couverture par les binaires générés
+
+Un binaire généré sait dire ce qui lui manque : les instructions qu'il a dû
+interpréter faute de code natif. La construction suivante les compile.
+
+```bash
+M0_COVERAGE=1 ./jeu              # écrit jeu.partial.cov à côté de l'exécutable
+M0_COVERAGE=/chemin/x.partial.cov ./jeu
+m0boy jeu.nes                    # reprend les *.partial.cov et reconstruit
+```
+
+`m0boy` cherche les `*.partial.cov` à côté de la ROM, dans le dossier deepeel,
+dans la release et le projet précédents, et les cumule dans
+`<sortie>/<nom>.partial.cov`. deepeel relancé sur la ROM les relit aussi.
+
+Désactivée (par défaut), la remontée coûte un test sur le chemin de
+l'interpréteur et rien dans le code compilé. Elle existe pour GB/GBC, NES,
+PC Engine, SNES, SG-1000, Master System, Game Gear, MSX et Mega Drive, sur les
+systèmes hébergés (PC) ; pas encore sur les consoles embarquées, ni pour
+Vectrex, Neo Geo, NGP, WonderSwan, Saturn, GP32 (qui garde son propre fichier
+`-found.code`).
+
+Chaque plateforme écrit dans le format de couverture de son recompilateur ;
+une ligne `# rom OFFSET` accompagne chaque entrée et donne la position de
+l'instruction dans la ROM. Le code commun est
+`targets/common/runtime/m0_partial_cov.h`.
+
 ## Estimation et comparaison
 
 ```bash

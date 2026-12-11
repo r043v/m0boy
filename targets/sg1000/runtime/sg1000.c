@@ -466,8 +466,45 @@ static __attribute__((noinline)) unsigned interp_run(unsigned limit) {
 }
 static void interp_one(void) { (void)interp_run(1); }
 
+#include "m0_partial_cov.h"
+#ifdef M0_COV_AVAILABLE
+/* the interpreter's block, each cartridge instruction reported in sg_host's
+ * --coverage format; its first one is where compiled code was missing */
+static __attribute__((noinline)) void interp_reported(void) {
+    for (int n = 0, entry = 1; n < 32; n++, entry = 0) {
+        const uint16_t pc = machine.cpu.pc;
+#if SG_MSX
+        const uint32_t loc = msx_location(pc);
+        const int in_rom = loc != ~0u && pc >= 0x4000 && pc < 0xc000;
+        const unsigned long rom = machine.msx_mapper ? (loc >> 16) * 0x2000ul + (pc & 0x1fff) : pc - 0x4000ul;
+        const int width = machine.msx_mapper ? 6 : 4;
+#else
+        const uint32_t loc = pc;
+        const int in_rom = pc < 0xc000;
+        const unsigned long rom = pc;
+        const int width = 4;
+#endif
+        if (in_rom && m0_cov_fresh((uint64_t)loc << 1 | (unsigned)entry)) {
+            m0_cov_add(rom, "%0*x 1", width, (unsigned)loc);
+            if (entry) m0_cov_add(rom, "# entry %0*x", width, (unsigned)loc);
+        }
+        if (!interp_step()) break;
+    }
+}
+#endif
+
 /* Interpreter: until a control transfer, or 32 instructions. */
 void sg_interp_block(void) {
+#ifdef M0_COV_AVAILABLE
+#if SG_MSX
+    if (m0_cov_on(machine.msx_mapper ? "# m0boy.msx.coverage.v2\n# bank-shift 13\n" : "# m0boy.msx.coverage.v2\n")) {
+#else
+    if (m0_cov_on("# m0boy.sg1000.coverage.v2\n")) {
+#endif
+        interp_reported();
+        return;
+    }
+#endif
     (void)interp_run(32);
 }
 

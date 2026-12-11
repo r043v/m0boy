@@ -1067,8 +1067,20 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
  * what the budget left out — is interpreted one instruction at a time.
  * snes_native = 0 is the reference (--interp). */
 #include "snes_gen.h"
+#include "m0_partial_cov.h"
 
 int snes_native = 1;
+
+#ifdef M0_COV_AVAILABLE
+/* the instruction about to be interpreted, in snes_host's --coverage format;
+ * `d`: not reached by falling from the previous one, so it needs an entry */
+static void snes_cov_report(uint32_t at, uint64_t ctx, int entry) {
+    const int32_t rom = snes_rom_index(at);
+    if (rom < 0) return;
+    if (!m0_cov_fresh(((ctx * 0x9E3779B97F4A7C15ull) ^ (uint64_t)at << 1 ^ (unsigned)entry) >> 2)) return;
+    m0_cov_add((unsigned long)rom, "%06x %010llx 1%s", (unsigned)at, (unsigned long long)ctx, entry ? " d" : "");
+}
+#endif
 
 /* BRA/JMP to themselves in a ROM window, a game waiting for its
  * interrupt: the rest of the slice in laps at once (m0_idle.h), left with
@@ -1099,6 +1111,10 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
     if (!snes_native || machine.s9x_idle_skip) { snes_interp(cpu, until); return; }
     int32_t budget = (int32_t)(until - cpu->cycles);
     cpu->until = until;
+#ifdef M0_COV_AVAILABLE
+    const int report = m0_cov_on("# m0boy SNES coverage: K:PC address, context, executions, d = entry\n");
+    uint32_t cov_last = 0; /* the last interpreted address, 0 after native code */
+#endif
     while (budget > 0) {
         const int prefetched = machine.mdma_prefetched;
         if (machine.cpu.halted) { /* STP: nothing but a reset wakes it */
@@ -1146,9 +1162,19 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
         const int entry = prefetched ? -1 : snes_gen_lookup(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e));
         if (entry >= 0) {
             budget = snes_gen_enter(entry, budget);
+#ifdef M0_COV_AVAILABLE
+            cov_last = 0;
+#endif
             if (machine.mdma_mask) break;
             continue;
         }
+#ifdef M0_COV_AVAILABLE
+        if (report && !prefetched) {
+            snes_cov_report(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e),
+                            !cov_last || at - cov_last - 1u > 3u);
+            cov_last = at;
+        }
+#endif
         /* one instruction: a budget of one cycle is spent by any of them */
         cpu->cycles = until - (uint32_t)budget;
         snes_interp(cpu, cpu->cycles + 1u);

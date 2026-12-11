@@ -177,6 +177,40 @@ std::set<uint64_t> ramp_bytes(const std::vector<uint8_t>& rom) {
     return out;
 }
 
+/* Union of the partial coverage files named by `sources` (a file, or a
+ * directory holding *.partial.cov), one line per address, written to `dst`.
+ * Returns the number of addresses. */
+size_t merge_partial(const std::vector<fs::path>& sources, const fs::path& dst) {
+    /* every platform writes its recompiler's own format: the union of the
+     * lines, in first-seen order so that a format's header stays on top */
+    std::vector<std::string> lines;
+    std::set<std::string> seen;
+    size_t found = 0;
+    auto take = [&](const fs::path& file) {
+        std::ifstream f(file);
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.empty() || !seen.insert(line).second) continue;
+            if (line.rfind("# rom ", 0) == 0) found++;
+            lines.push_back(line);
+        }
+    };
+    for (const fs::path& source : sources) {
+        std::error_code ec;
+        if (fs::is_directory(source, ec)) {
+            for (auto& entry : fs::directory_iterator(source, ec)) {
+                const std::string file = entry.path().filename().string();
+                if (file.size() > 12 && file.compare(file.size() - 12, 12, ".partial.cov") == 0)
+                    take(entry.path());
+            }
+        } else if (fs::is_regular_file(source, ec)) take(source);
+    }
+    if (!found) return 0;
+    std::ofstream out(dst);
+    for (const std::string& line : lines) out << line << "\n";
+    return found;
+}
+
 std::string bridge_profile(const std::string& sys, const fs::path& cov, const fs::path& rom, const fs::path& dst) {
     std::vector<uint8_t> image = read_file(rom);
     if (image.size() % 0x4000 == 512) image.erase(image.begin(), image.begin() + 512);
@@ -460,6 +494,14 @@ int main(int argc, char** argv) {
         if (rc == 0) have = locate(ddir, cov, png, rt);
     }
 
+    // What earlier binaries of this game had to interpret (m0_partial_cov.h),
+    // gathered before their directories are replaced.
+    const fs::path partial = out / (name + ".partial.cov");
+    const size_t discovered = merge_partial(
+        {partial, rom.parent_path() / (name + ".partial.cov"), ddir / (name + ".partial.cov"),
+         out / (name + "-" + target + "-release"), out / "project" / "build"},
+        partial);
+
     fs::path project = out / "project";
     std::error_code ec;
     fs::remove_all(project, ec);
@@ -502,6 +544,10 @@ int main(int argc, char** argv) {
         // the projects still interpret (the TLCS-900H emitter follows): deepeel's
         // coverage rides beside the ROM (cov + map PNG + rtcode) for the reports
         say(cov.string() + ": " + std::to_string(fs::file_size(cov)) + " bytes of coverage kept beside the ROM");
+    }
+    if (discovered) {
+        say(partial.string() + ": " + std::to_string(discovered) + " instructions found by earlier binaries");
+        gen.insert(gen.end(), {"--coverage", partial.string()});
     }
     gen.insert(gen.end(), extra.begin(), extra.end());
     if (int rc = m0recomp_call(gen)) die("m0recomp failed (" + std::to_string(rc) + ")");
