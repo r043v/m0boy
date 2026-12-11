@@ -737,7 +737,8 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         const bool states = o.target == TargetId::meta || o.target == TargetId::pokitto ||
                             o.target == TargetId::pc || esp32;
         if (states) {
-            const size_t state_bytes = msx ? msx_state_bytes + msx_ram : (gg ? 25536u : 18216u) + (cart_ram ? 8192u : 0u); /* sizeof(gg_t), sizeof(sg1000_t) */
+            const size_t wide = o.target == TargetId::pc ? 512u : 0u; /* the PC's pointers are 64-bit: gg_t grows */
+            const size_t state_bytes = msx ? msx_state_bytes + msx_ram : (gg ? 25552u : 18216u) + wide + (cart_ram ? 8192u : 0u); /* sizeof(gg_t), sizeof(sg1000_t) */
             config << "#define GG_STATE_NAME \"" << sd << ".ST8\"\n#define GG_STATE_NAME83 \""
                    << name83(sd, "ST8") << "\"\n#define GG_STATE_SLOTS 10\n#define GG_STATE_SLOT_SECTORS "
                    << (state_bytes + 511) / 512 + 1 << "\n";

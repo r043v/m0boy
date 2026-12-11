@@ -39,10 +39,25 @@ int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned
 
 void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
     SDL_Event ev;
+    pc->escape_quits = escape_quits;
     while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_QUIT ||
             (escape_quits && ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE))
             pc->quit = 1;
+        else if (ev.type == SDL_KEYUP &&
+                 (ev.key.keysym.sym == SDLK_F5 || ev.key.keysym.sym == SDLK_F7)) {
+            if (pc->takes_commands)
+                pc->commands |= ev.key.keysym.sym == SDLK_F5 ? PC_CMD_SAVE : PC_CMD_LOAD;
+            else fprintf(stderr, "no save states in this window yet\n");
+        }
+        else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F6) {
+            pc->slot = (pc->slot + 1u) % PC_SLOTS;
+            fprintf(stderr, "state slot: %u (F6)\n", pc->slot);
+        } else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F12)
+            pc->shot_wanted = 1;
+        else if (ev.type == SDL_KEYUP &&
+                 (ev.key.keysym.sym == SDLK_p || ev.key.keysym.sym == SDLK_PAUSE))
+            pc->paused = !pc->paused;
         else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F8) {
             pc->filter = (pc->filter + 1u) % FILTER_COUNT;
             fprintf(stderr, "filter: %s (F8)\n", filter_name[pc->filter]);
@@ -61,6 +76,36 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
             for (int i = 0; i < SDL_NumJoysticks() && !pc->joystick && !pc->pad; ++i) open_pad(pc, i);
         }
     }
+    pc->fast = SDL_GetKeyboardState(NULL)[SDL_SCANCODE_TAB];
+}
+
+unsigned pc_frontend_take_commands(PcFrontend *pc) {
+    const unsigned commands = pc->commands;
+    pc->commands = 0;
+    pc->takes_commands = 1;
+    /* while paused: run just enough to do it and show the result */
+    if (commands && pc->paused) pc->step = 2;
+    return commands;
+}
+
+/* The picture as the machine made it, before any filter. */
+static void screenshot(PcFrontend *pc, const void *pixels, PcPixelFormat format,
+                       unsigned width, unsigned height, unsigned stride) {
+    uint32_t *wide = malloc((size_t)width * height * sizeof *wide);
+    if (!wide) return;
+    pc_widen(wide, pixels, format, width, height, stride);
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom(wide, (int)width, (int)height, 32,
+                                                        (int)width * 4, SDL_PIXELFORMAT_ARGB8888);
+    char name[32];
+    FILE *taken;
+    do { /* never over an earlier one */
+        snprintf(name, sizeof name, "m0boy-%03u.bmp", pc->shots++);
+        if ((taken = fopen(name, "rb"))) fclose(taken);
+    } while (taken && pc->shots < 1000u);
+    if (s && !SDL_SaveBMP(s, name)) fprintf(stderr, "screenshot: %s (F12)\n", name);
+    else fprintf(stderr, "screenshot: %s\n", SDL_GetError());
+    SDL_FreeSurface(s);
+    free(wide);
 }
 
 uint16_t pc_frontend_buttons(const PcFrontend *pc) {
@@ -170,6 +215,10 @@ int pc_frontend_present(PcFrontend *pc, const uint32_t *pixels,
 int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat format,
                            unsigned width, unsigned height, unsigned stride) {
     if (!pc->renderer || !width || !height) return 0;
+    if (pc->shot_wanted) {
+        pc->shot_wanted = 0;
+        screenshot(pc, pixels, format, width, height, stride);
+    }
     if (pc->headless) return 1;
     if (pc->filter != RAW && format != PC_PIX_ARGB8888) { /* the filters read ARGB */
         const size_t count = (size_t)width * height;
@@ -219,6 +268,18 @@ int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat for
     SDL_RenderClear(pc->renderer);
     SDL_RenderCopy(pc->renderer, pc->texture, NULL, NULL);
     SDL_RenderPresent(pc->renderer);
+    /* paused: the machine waits here, the window stays alive */
+    if (pc->step) {
+        pc->step--;
+        return 1;
+    }
+    while (pc->paused && !pc->quit && !pc->commands) {
+        pc_frontend_poll(pc, pc->escape_quits);
+        SDL_RenderClear(pc->renderer);
+        SDL_RenderCopy(pc->renderer, pc->texture, NULL, NULL);
+        SDL_RenderPresent(pc->renderer);
+        SDL_Delay(16);
+    }
     return 1;
 }
 

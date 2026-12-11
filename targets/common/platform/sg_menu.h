@@ -72,6 +72,9 @@ static char *sg_put_uint(char *p, unsigned v);
 
 #ifdef SG_MENU_STATE_SLOTS
 #include "m0_state.h"
+#if M0_TARGET_PC
+#include "pc_hw.h"
+#endif
 /* The slots' names, the used ones without " vide". */
 static char sg_slot_text[SG_MENU_STATE_SLOTS][12];
 static const char *sg_slot_names[SG_MENU_STATE_SLOTS];
@@ -180,6 +183,20 @@ static void sg_menu_run(void) { sg_option_menu(); }
 enum { SGM_RESUME, SGM_RESTART, SGM_SLOT, SGM_SAVE, SGM_LOAD, SGM_VOLUME, SGM_SPEED, SGM_HZ, SGM_CLOCK,
        SGM_USB_SD, SGM_BOOTLOADER, SGM_QUIT };
 
+#ifdef SG_MENU_STATE_SLOTS
+static void sg_state_do(int save, unsigned slot) {
+    m0_lcd_end_frame();
+    if (save)
+        sg_state_msg = m0_state_save(slot, SG_MENU_STATE_BUF()) ? "Etat sauve" : "Echec sauvegarde";
+    else if (!m0_state_load(slot, SG_MENU_STATE_BUF()))
+        sg_state_msg = "Echec chargement";
+    else {
+        SG_MENU_STATE_LOADED();
+        sg_state_msg = "Etat charge";
+    }
+}
+#endif
+
 static void sg_option_menu(void) {
     uint8_t vol = m0_audio_volume();
     uint8_t fast = sg_menu_fast;
@@ -261,17 +278,7 @@ static void sg_option_menu(void) {
     m0_clock_set(M0_TARGET_ESPBOY ? (mhz ? 160 : 80) : M0_TARGET_ESP32 ? (mhz ? 240 : 80) : (mhz ? 72 : 48));
 #ifdef SG_MENU_STATE_SLOTS
     sg_state_slot = slot;
-    if (action == SGM_SAVE || action == SGM_LOAD) {
-        m0_lcd_end_frame();
-        if (action == SGM_SAVE)
-            sg_state_msg = m0_state_save(slot, SG_MENU_STATE_BUF()) ? "Etat sauve" : "Echec sauvegarde";
-        else if (!m0_state_load(slot, SG_MENU_STATE_BUF()))
-            sg_state_msg = "Echec chargement";
-        else {
-            SG_MENU_STATE_LOADED();
-            sg_state_msg = "Etat charge";
-        }
-    }
+    if (action == SGM_SAVE || action == SGM_LOAD) sg_state_do(action == SGM_SAVE, slot);
 #endif
     SG_MENU_RESUME();
     if (action == SGM_RESTART) SG_MENU_RESTART();
@@ -286,6 +293,18 @@ static void sg_option_menu(void) {
 
 /* Once per frame, from frame(): the menu opens here when HOME was held. */
 static void sg_menu_tick(void) {
+#if M0_TARGET_PC && defined(SG_MENU_STATE_SLOTS)
+    unsigned slot;
+    const unsigned keys = pc_state_command(&slot); /* the menu's actions, from the keyboard */
+    if (keys) {
+        slot %= SG_MENU_STATE_SLOTS;
+        sg_state_slot = slot;
+        if (keys & PC_STATE_SAVE) sg_state_do(1, slot);
+        if (keys & PC_STATE_LOAD) sg_state_do(0, slot);
+        pc_state_report(sg_state_msg, slot);
+        SG_MENU_RESUME();
+    }
+#endif
     if (!sg_menu_request) return;
     sg_menu_request = 0;
     sg_menu_run();

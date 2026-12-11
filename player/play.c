@@ -131,7 +131,9 @@ int m0boy_play(int argc, char **argv) {
     }
     if (!rom_path || !*rom_path) {
         fprintf(stderr, "usage: m0boy ROM [--frames N] [--ppm FILE] [--input FILE]\n"
-                        "       [--load-state FILE] [--save-state FILE]   (in the window: F5 saves, F7 loads)\n");
+                        "       [--load-state FILE] [--save-state FILE]\n"
+                        "in the window: F5 saves, F6 next slot, F7 loads, F8 filter, F11 full screen,\n"
+                        "F12 screenshot, P pause, Tab fast forward\n");
         return 2;
     }
     const int kind = extension_index(rom_path);
@@ -157,9 +159,6 @@ int m0boy_play(int argc, char **argv) {
         fprintf(stderr, "m0boy: %s: not a state of this %s game\n", load_state, m->name);
         return 1;
     }
-    char quick_state[4096];
-    snprintf(quick_state, sizeof quick_state, "%s.state", rom_path);
-    int saved_key = 0, loaded_key = 0;
     pc_input_t script = {0};
     if (input_path && !pc_input_load(&script, input_path, m->buttons, m->button_count)) return 2;
 
@@ -184,13 +183,15 @@ int m0boy_play(int argc, char **argv) {
     for (unsigned frame = 0; !limit || frame < limit; frame++) {
         pc_frontend_poll(&pc, 1);
         if (pc.quit) break;
-        const uint8_t *keys = SDL_GetKeyboardState(NULL);
-        if (keys[SDL_SCANCODE_F5] && !saved_key)
-            fprintf(stderr, "m0boy: %s %s\n", state_save(m, quick_state) ? "saved" : "cannot save", quick_state);
-        if (keys[SDL_SCANCODE_F7] && !loaded_key)
-            fprintf(stderr, "m0boy: %s %s\n", state_load(m, quick_state) ? "loaded" : "cannot load", quick_state);
-        saved_key = keys[SDL_SCANCODE_F5];
-        loaded_key = keys[SDL_SCANCODE_F7];
+        const unsigned commands = pc_frontend_take_commands(&pc);
+        if (commands) { /* slot 0 is ROM.state, slot N is ROM.stateN */
+            char path[4096];
+            snprintf(path, sizeof path, pc.slot ? "%s.state%u" : "%s.state", rom_path, pc.slot);
+            if (commands & PC_CMD_SAVE)
+                fprintf(stderr, "m0boy: %s %s\n", state_save(m, path) ? "saved" : "cannot save", path);
+            if (commands & PC_CMD_LOAD)
+                fprintf(stderr, "m0boy: %s %s\n", state_load(m, path) ? "loaded" : "cannot load", path);
+        }
         m->run_frame(m->map_pad(pc_frontend_buttons(&pc)) | pc_input_keys(&script, frame));
         /* the fraction of a sample carries over, so the rate is exact */
         samples_due += (uint64_t)m->audio_rate * m->frame_ns;
@@ -203,6 +204,10 @@ int m0boy_play(int argc, char **argv) {
         p = m->picture();
         if (!pc_frontend_present(&pc, p.pixels, p.width, p.height, p.stride)) break;
         if (limit) continue; /* a bounded run is a test: as fast as it goes */
+        if (pc.fast) {
+            deadline_ns = SDL_GetTicks64() * 1000000u;
+            continue;
+        }
         deadline_ns += m->frame_ns;
         const uint64_t now_ns = SDL_GetTicks64() * 1000000u;
         if (deadline_ns > now_ns) SDL_Delay((uint32_t)((deadline_ns - now_ns) / 1000000u));

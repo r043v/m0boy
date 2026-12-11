@@ -267,7 +267,13 @@ static int header_ok(const state_header *h) {
 void m0_state_init(int card_ok, uint8_t *buf) {
     have_file = 0;
     used = 0;
-    if (STATE_BYTES() > (STATE_SLOT_SECTORS - 1u) * 512u) return;
+    if (STATE_BYTES() > (STATE_SLOT_SECTORS - 1u) * 512u) {
+#if STATE_FILE_STORE
+        fprintf(stderr, "m0boy: no save states: the machine (%u bytes) does not fit a slot\n",
+                (unsigned)STATE_BYTES());
+#endif
+        return;
+    }
 #if STATE_FILE_STORE
     (void)card_ok;
     have_file = 1;

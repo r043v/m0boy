@@ -108,6 +108,15 @@ uint8_t pc_buttons(void) {
     return b;
 }
 
+unsigned pc_state_command(unsigned *slot) {
+    const unsigned commands = pc_frontend_take_commands(&frontend);
+    *slot = frontend.slot;
+    return commands;
+}
+void pc_state_report(const char *message, unsigned slot) {
+    fprintf(stderr, "m0boy: %s (slot %u)\n", message, slot);
+}
+
 /* ---- display ------------------------------------------------------------- */
 static void dump_ppm(void) {
     if (!ppm_path) return;
@@ -205,6 +214,7 @@ void m0_audio_init(void) {
 void m0_audio_frame(void) {
     uint8_t samples[192];
     if (scout) return;
+    if (frontend.fast) SDL_ClearQueuedAudio(audio); /* else it piles up */
     unsigned n = m0_audio_frame_samples(PC_AUDIO_RATE, &audio_frac);
     if (n > sizeof samples) n = sizeof samples;
     PC_AUDIO_RENDER(samples, n);
@@ -216,7 +226,7 @@ void m0_audio_frame(void) {
 /* The frame pacing calls this until the next frame is due: sleep, or the
  * wait would burn a whole core reading the clock. */
 void m0_audio_idle(void) {
-    if (turbo) {
+    if (turbo || frontend.fast) {
         clock_base -= 500; /* the clock reads 500 us later, at once */
         return;
     }

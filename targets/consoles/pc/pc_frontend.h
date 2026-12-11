@@ -18,6 +18,15 @@ typedef enum {
     PC_PIX_XRGB1555  /* uint16_t, red high, the top bit ignored */
 } PcPixelFormat;
 
+/* The keys every window answers to.  F8 (filter), F11 (full screen), F12
+ * (screenshot) and P (pause) are the front end's own business; the states are
+ * the machine's, so those two come back as commands. */
+enum {
+    PC_CMD_SAVE = 1u << 0, /* F5, into pc->slot */
+    PC_CMD_LOAD = 1u << 1  /* F7, from pc->slot; F6 picks the slot */
+};
+#define PC_SLOTS 10u
+
 typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -32,6 +41,15 @@ typedef struct {
     unsigned filter;
     int headless; /* SDL's dummy video driver: nothing is composed */
     int quit;
+    unsigned commands;  /* PC_CMD_* not taken yet */
+    unsigned slot;      /* 0 .. PC_SLOTS-1 */
+    unsigned shots;     /* screenshots taken */
+    int paused;         /* present does not return while set */
+    int takes_commands; /* the caller has save states */
+    int step;           /* pictures to let through although paused */
+    int shot_wanted;
+    int fast;           /* Tab held: the caller should not wait between frames */
+    int escape_quits;   /* as the last poll was told */
 } PcFrontend;
 
 /* SDL_Init must precede open. F8: none (default), pixel, DMG, LCD RGB,
@@ -48,6 +66,8 @@ int pc_frontend_present(PcFrontend *pc, const uint32_t *pixels,
 /* The same picture as ARGB8888, for a screenshot or a pipe. */
 void pc_widen(uint32_t *dst, const void *pixels, PcPixelFormat format,
               unsigned width, unsigned height, unsigned stride);
+/* The pending PC_CMD_* bits, once. */
+unsigned pc_frontend_take_commands(PcFrontend *pc);
 void pc_frontend_close(PcFrontend *pc);
 
 #endif

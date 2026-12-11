@@ -636,6 +636,9 @@ extern "C" void gbl_platform_safe_point(void) {
     m0_lcd_end_frame();
     if (op == STATE_SAVE) {
         state_msg = m0_state_save(state_slot, buf) ? "Etat sauve" : "Echec sauvegarde";
+#if defined(GBL_TARGET_PC) && GBL_TARGET_PC
+        pc_state_report(state_msg, state_slot);
+#endif
         return;
     }
     if (!m0_state_load(state_slot, buf)) {
@@ -643,6 +646,9 @@ extern "C" void gbl_platform_safe_point(void) {
         return;
     }
     state_msg = "Etat charge";
+#if defined(GBL_TARGET_PC) && GBL_TARGET_PC
+    pc_state_report(state_msg, state_slot);
+#endif
     gbl_display_set_mode(gbl_display_mode());
     pace_reset();
     longjmp(restart_point, 2); /* the machine as loaded: start over from gbr.pc */
@@ -733,6 +739,17 @@ extern "C" void gbl_platform_vblank(void) {
     if (m0_training()) pc_set_pad(m0_train_pad);
 #endif
     if (bus_free) poll_input(); /* else keep last frame's buttons */
+#if defined(GBL_TARGET_PC) && GBL_TARGET_PC
+    if (state_op == STATE_NONE) { /* F5/F7: the menu's actions, from the keyboard */
+        unsigned slot;
+        if (const unsigned keys = pc_state_command(&slot)) {
+            state_slot = (uint8_t)(slot % GBL_STATE_SLOTS_OR_1);
+            state_op = keys & PC_STATE_SAVE ? STATE_SAVE : STATE_LOAD;
+            gbl_safe_request = 1;
+            gbr.next_evt = gbr.cyc;
+        }
+    }
+#endif
     if (menu_request) {
         menu_request = 0;
         run_menu();
