@@ -17,6 +17,7 @@
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "m0_audio.h"
@@ -39,7 +40,7 @@
 #define PC_AUDIO_RATE 11025u
 
 static PcFrontend frontend;
-static uint32_t frame_pixels[PC_ROWS * PC_COLS];
+static uint16_t frame_pixels[PC_ROWS * PC_COLS]; /* RGB565, as the machine sends it */
 static uint32_t lcd_seq;
 static unsigned frames_left;    /* M0_FRAMES: exit after that many frames */
 static unsigned frames_limit;   /* fixed bound for the stuck-boot poll guard */
@@ -113,9 +114,10 @@ static void dump_ppm(void) {
     FILE *f = fopen(ppm_path, "wb");
     if (!f) return;
     fprintf(f, "P6\n%u %u\n255\n", (unsigned)PC_COLS, (unsigned)PC_ROWS);
+    static uint32_t wide[PC_ROWS * PC_COLS];
+    pc_widen(wide, frame_pixels, PC_PIX_RGB565, PC_COLS, PC_ROWS, PC_COLS);
     for (unsigned i = 0; i < PC_ROWS * PC_COLS; i++) {
-        uint8_t px[3] = {(uint8_t)(frame_pixels[i] >> 16), (uint8_t)(frame_pixels[i] >> 8),
-                         (uint8_t)frame_pixels[i]};
+        uint8_t px[3] = {(uint8_t)(wide[i] >> 16), (uint8_t)(wide[i] >> 8), (uint8_t)wide[i]};
         fwrite(px, 1, 3, f);
     }
     fclose(f);
@@ -130,15 +132,12 @@ void m0_lcd_init(void) {
     turbo = getenv("M0_TURBO") != NULL;
     scout = getenv("M0_SCOUT_FD") != NULL;
 }
-/* Native RGB565 rows (M0_COLOR keeps the host order) into the texture. */
+/* Native RGB565 rows (M0_COLOR keeps the host order), kept as they come. */
 uint32_t m0_lcd_send_rows(const void *buf, uint8_t row0, uint8_t rows) {
-    const uint16_t *p = (const uint16_t *)buf;
-    for (unsigned y = row0; y < (unsigned)row0 + rows && y < PC_ROWS; y++, p += PC_COLS)
-        for (unsigned x = 0; x < PC_COLS; x++) {
-            const uint16_t c = p[x];
-            frame_pixels[y * PC_COLS + x] =
-                0xFF000000u | ((c & 0xF800u) << 8) | ((c & 0x07E0u) << 5) | ((c & 0x001Fu) << 3);
-        }
+    if (row0 < PC_ROWS) {
+        const unsigned n = row0 + (unsigned)rows > PC_ROWS ? PC_ROWS - row0 : rows;
+        memcpy(frame_pixels + row0 * PC_COLS, buf, n * PC_COLS * sizeof *frame_pixels);
+    }
     return ++lcd_seq;
 }
 uint32_t m0_lcd_done_seq(void) { return lcd_seq; }
@@ -167,7 +166,9 @@ static void publish_frame(void) {
         uint32_t frame[2];
         uint32_t total;
     } head = {{PC_COLS, PC_ROWS}, {(uint32_t)count, (uint32_t)(count >> 32)}, 0};
-    m0_scout_send('F', &head, sizeof head, frame_pixels, sizeof frame_pixels);
+    static uint32_t wide[PC_ROWS * PC_COLS];
+    pc_widen(wide, frame_pixels, PC_PIX_RGB565, PC_COLS, PC_ROWS, PC_COLS);
+    m0_scout_send('F', &head, sizeof head, wide, sizeof wide);
 #endif
 #endif
 }
@@ -176,7 +177,7 @@ void m0_lcd_end_frame(void) {
     if (scout) publish_frame();
     else {
         static unsigned unshown; /* in turbo nobody watches: one picture in 32 */
-        if (!turbo || !(unshown++ & 31)) pc_frontend_present(&frontend, frame_pixels, PC_COLS, PC_ROWS, PC_COLS);
+        if (!turbo || !(unshown++ & 31)) pc_frontend_present_as(&frontend, frame_pixels, PC_PIX_RGB565, PC_COLS, PC_ROWS, PC_COLS);
     }
     if (frames_left && !--frames_left) {
         dump_ppm();

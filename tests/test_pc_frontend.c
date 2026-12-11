@@ -11,6 +11,8 @@ int main(void) {
     CHECK(pc_frontend_open(&pc, "test", 2, 2));
     const uint32_t pixels[4] = {0xffffffffu, 0xff000000u, 0xff00ff00u, 0xffff0000u};
     CHECK(pc.filter == 0); /* no filter on startup */
+    CHECK(pc.headless && pc_frontend_present(&pc, pixels, 2, 2, 2) && !pc.texture);
+    pc.headless = 0; /* compose all the same: that is what is tested */
     CHECK(pc_frontend_present(&pc, pixels, 2, 2, 2));
     CHECK(pc.texture_width == 2 && pc.texture_height == 2);
     SDL_Event event = {0};
@@ -28,6 +30,18 @@ int main(void) {
     const uint32_t *middle = (const uint32_t *)((const uint8_t *)texels + pitch);
     CHECK(top[0] != 0xffffffffu && middle[1] == 0xffffffffu);
     SDL_UnlockTexture(pc.texture);
+    /* a 16-bit picture is filtered like the 32-bit one it widens to */
+    const uint16_t narrow[4] = {0xffff, 0x0000, 0x07e0, 0xf800};
+    uint32_t wide[4];
+    pc_widen(wide, narrow, PC_PIX_RGB565, 2, 2, 2);
+    CHECK(wide[0] == 0xfff8fcf8u && wide[1] == 0xff000000u && wide[3] == 0xfff80000u);
+    pc_widen(wide, narrow, PC_PIX_XRGB1555, 2, 2, 2);
+    CHECK(wide[0] == 0xfff8f8f8u && wide[2] == 0xff00f800u);
+    CHECK(pc_frontend_present_as(&pc, narrow, PC_PIX_RGB565, 2, 2, 2));
+    CHECK(pc.texture_width == 6 && pc.texture_format == PC_PIX_ARGB8888);
+    pc.filter = 0;
+    CHECK(pc_frontend_present_as(&pc, narrow, PC_PIX_RGB565, 2, 2, 2));
+    CHECK(pc.texture_width == 2 && pc.texture_format == PC_PIX_RGB565);
     pc_frontend_close(&pc);
     SDL_Quit();
     return 0;

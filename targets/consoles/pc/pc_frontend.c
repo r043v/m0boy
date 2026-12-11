@@ -29,6 +29,8 @@ int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned
         pc_frontend_close(pc);
         return 0;
     }
+    const char *video = SDL_GetCurrentVideoDriver();
+    pc->headless = video && !SDL_strcmp(video, "dummy");
     SDL_RenderSetLogicalSize(pc->renderer, (int)width, (int)height);
     SDL_RenderSetIntegerScale(pc->renderer, SDL_TRUE);
     for (int i = 0; i < SDL_NumJoysticks(); ++i) open_pad(pc, i);
@@ -138,21 +140,69 @@ static void filter_frame(const uint32_t *src, unsigned stride, uint32_t *dst,
     }
 }
 
+void pc_widen(uint32_t *dst, const void *pixels, PcPixelFormat format,
+              unsigned width, unsigned height, unsigned stride) {
+    for (unsigned y = 0; y < height; ++y, dst += width) {
+        if (format == PC_PIX_ARGB8888) {
+            const uint32_t *p = (const uint32_t *)pixels + (size_t)y * stride;
+            for (unsigned x = 0; x < width; ++x) dst[x] = p[x] | 0xff000000u;
+            continue;
+        }
+        const uint16_t *p = (const uint16_t *)pixels + (size_t)y * stride;
+        if (format == PC_PIX_RGB565)
+            for (unsigned x = 0; x < width; ++x) {
+                const uint32_t c = p[x];
+                dst[x] = 0xff000000u | (c & 0xf800u) << 8 | (c & 0x07e0u) << 5 | (c & 0x001fu) << 3;
+            }
+        else
+            for (unsigned x = 0; x < width; ++x) {
+                const uint32_t c = p[x];
+                dst[x] = 0xff000000u | (c & 0x7c00u) << 9 | (c & 0x03e0u) << 6 | (c & 0x001fu) << 3;
+            }
+    }
+}
+
 int pc_frontend_present(PcFrontend *pc, const uint32_t *pixels,
                         unsigned width, unsigned height, unsigned stride) {
+    return pc_frontend_present_as(pc, pixels, PC_PIX_ARGB8888, width, height, stride);
+}
+
+int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat format,
+                           unsigned width, unsigned height, unsigned stride) {
     if (!pc->renderer || !width || !height) return 0;
+    if (pc->headless) return 1;
+    if (pc->filter != RAW && format != PC_PIX_ARGB8888) { /* the filters read ARGB */
+        const size_t count = (size_t)width * height;
+        if (count > pc->widened_pixels) {
+            uint32_t *buffer = realloc(pc->widened, count * sizeof *buffer);
+            if (!buffer) return 0;
+            pc->widened = buffer;
+            pc->widened_pixels = count;
+        }
+        pc_widen(pc->widened, pixels, format, width, height, stride);
+        pixels = pc->widened;
+        stride = width;
+        format = PC_PIX_ARGB8888;
+    }
     const unsigned factor = pc->filter == RAW ? 1u : 3u;
     const unsigned tw = width * factor, th = height * factor;
-    if (!pc->texture || tw != pc->texture_width || th != pc->texture_height) {
+    if (!pc->texture || tw != pc->texture_width || th != pc->texture_height ||
+        format != pc->texture_format) {
         if (pc->texture) SDL_DestroyTexture(pc->texture);
-        pc->texture = SDL_CreateTexture(pc->renderer, SDL_PIXELFORMAT_ARGB8888,
+        pc->texture = SDL_CreateTexture(pc->renderer,
+                                        format == PC_PIX_RGB565 ? SDL_PIXELFORMAT_RGB565 :
+                                        format == PC_PIX_XRGB1555 ? SDL_PIXELFORMAT_RGB555 :
+                                        SDL_PIXELFORMAT_ARGB8888,
                                         SDL_TEXTUREACCESS_STREAMING, (int)tw, (int)th);
         pc->texture_width = tw;
         pc->texture_height = th;
+        pc->texture_format = format;
         if (!pc->texture) return 0;
         SDL_SetTextureScaleMode(pc->texture, SDL_ScaleModeNearest);
     }
-    if (pc->filter == RAW) SDL_UpdateTexture(pc->texture, NULL, pixels, (int)(stride * sizeof *pixels));
+    if (pc->filter == RAW)
+        SDL_UpdateTexture(pc->texture, NULL, pixels,
+                          (int)(stride * (format == PC_PIX_ARGB8888 ? 4u : 2u)));
     else {
         const size_t bytes = (size_t)tw * th * sizeof *pc->filtered;
         if (width != pc->width || height != pc->height || !pc->filtered) {
@@ -179,6 +229,9 @@ void pc_frontend_close(PcFrontend *pc) {
     if (pc->renderer) SDL_DestroyRenderer(pc->renderer);
     if (pc->window) SDL_DestroyWindow(pc->window);
     free(pc->filtered);
+    free(pc->widened);
+    pc->widened = NULL;
+    pc->widened_pixels = 0;
     pc->joystick = NULL;
     pc->pad = NULL;
     pc->texture = NULL;
