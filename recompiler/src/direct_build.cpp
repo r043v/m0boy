@@ -535,6 +535,10 @@ std::vector<fs::path> direct_build(const fs::path& project, const DirectOptions&
         link.insert(link.end(), fl.both.begin(), fl.both.end());
         if (lto) link.insert(link.end(), {"-flto=auto", "-O3"});
         if (prog.strip) link.push_back("-s");
+#ifdef _WIN32
+        // the reduced toolchain ships no libgcc_s import library, and a game must run without any DLL next to it
+        link.push_back("-static");
+#endif
         link.insert(link.end(), prog.ldflags.begin(), prog.ldflags.end());
         link.insert(link.end(), {"-o", exe.string()});
         for (const auto& l : prog.libs) link.push_back("-l" + l);

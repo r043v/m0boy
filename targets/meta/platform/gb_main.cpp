@@ -839,7 +839,10 @@ int espboy_main(void) {
 extern "C" int m0boy_console_main(void); /* the console file's setup() calls it */
 int m0boy_console_main(void) {
 #else
-int main(void) {
+#ifdef _WIN32
+extern "C" int main(int, char **); /* -Dmain=SDL_main: libSDL2main calls SDL_main with C linkage */
+#endif
+int main(int, char **) {
 #ifdef M0_ROM_EXTERNAL
     if (!(gbl_rom = m0_romx_load(GBL_ROM_EXPECT_SIZE, GBL_ROM_EXPECT_CRC32, GBL_ROM_NAME))) return 2; /* the cartridge, from its file */
 #endif
