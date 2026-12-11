@@ -11,7 +11,8 @@
 #include <strings.h>
 
 extern const M0Machine m0_machine_nes, m0_machine_pce, m0_machine_ngp, m0_machine_gg, m0_machine_sms,
-    m0_machine_sg1000, m0_machine_msx, m0_machine_snes, m0_machine_ws, m0_machine_md;
+    m0_machine_sg1000, m0_machine_msx, m0_machine_snes, m0_machine_ws, m0_machine_md,
+    m0_machine_neogeo;
 #include "gb_shapes.h"
 
 static const struct { const char *extension; const M0Machine *machine; } machines[] = {
@@ -20,7 +21,7 @@ static const struct { const char *extension; const M0Machine *machine; } machine
     {".sg", &m0_machine_sg1000},  {".gb", NULL},                {".gbc", NULL}, /* by cartridge header */
     {".sfc", &m0_machine_snes},   {".smc", &m0_machine_snes},   {".ws", &m0_machine_ws},
     {".wsc", &m0_machine_ws},     {".md", &m0_machine_md},      {".gen", &m0_machine_md},
-    {".rom", &m0_machine_msx},    {".mx1", &m0_machine_msx},
+    {".rom", &m0_machine_msx},    {".mx1", &m0_machine_msx},    {".zip", &m0_machine_neogeo},
 };
 
 static int extension_index(const char *path) {
@@ -88,14 +89,19 @@ int m0boy_play(int argc, char **argv) {
         fprintf(stderr, "m0boy: cannot play %s yet; to recompile it: deepeel ROM\n", rom_path);
         return 2;
     }
-    size_t size;
-    uint8_t *rom = read_file(rom_path, &size);
-    if (!rom) { perror(rom_path); return 1; }
-    const M0Machine *m = machines[kind].machine ? machines[kind].machine : gb_machine_for(rom, size);
-    if (!m) { fprintf(stderr, "m0boy: %s: unsupported cartridge mapper\n", rom_path); free(rom); return 1; }
+    const M0Machine *m = machines[kind].machine;
     const char *why = "refused";
-    const int loaded = m->load(rom, size, &why);
-    free(rom);
+    int loaded;
+    if (m && m->load_path) loaded = m->load_path(rom_path, &why);
+    else {
+        size_t size;
+        uint8_t *rom = read_file(rom_path, &size);
+        if (!rom) { perror(rom_path); return 1; }
+        if (!m) m = gb_machine_for(rom, size);
+        if (!m) { fprintf(stderr, "m0boy: %s: unsupported cartridge mapper\n", rom_path); free(rom); return 1; }
+        loaded = m->load(rom, size, &why);
+        free(rom);
+    }
     if (!loaded) { fprintf(stderr, "m0boy: %s: %s\n", rom_path, why); return 1; }
     pc_input_t script = {0};
     if (input_path && !pc_input_load(&script, input_path, m->buttons, m->button_count)) return 2;

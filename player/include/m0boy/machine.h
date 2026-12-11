@@ -9,7 +9,8 @@
 /* the host's pad, the bit order of the PC frontend */
 enum {
     M0_UP = 1u << 0, M0_DOWN = 1u << 1, M0_LEFT = 1u << 2, M0_RIGHT = 1u << 3,
-    M0_A = 1u << 4, M0_B = 1u << 5, M0_C = 1u << 6, M0_START = 1u << 7, M0_SELECT = 1u << 8
+    M0_A = 1u << 4, M0_B = 1u << 5, M0_C = 1u << 6, M0_START = 1u << 7, M0_SELECT = 1u << 8,
+    M0_D = 1u << 9, M0_L = 1u << 10, M0_R = 1u << 11
 };
 
 typedef struct {
@@ -29,6 +30,8 @@ typedef struct M0Machine {
     void (*run_frame)(uint32_t buttons);
     M0Picture (*picture)(void);        /* the last completed frame */
     void (*audio)(int16_t *stereo, unsigned frames); /* the sound of the last frame */
+    /* instead of load, for a cartridge that is not one flat file */
+    int (*load_path)(const char *path, const char **why);
 } M0Machine;
 
 /* M0_* bit -> console bit, for map_pad */

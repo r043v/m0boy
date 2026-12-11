@@ -25,7 +25,8 @@ static int load(const uint8_t *rom, size_t size, const char **why) {
 static uint32_t map_pad(unsigned p) {
     return m0_map(p, M0_B, 0x8000) | m0_map(p, M0_C, 0x4000) | m0_map(p, M0_SELECT, 0x2000) |
            m0_map(p, M0_START, 0x1000) | m0_map(p, M0_UP, 0x0800) | m0_map(p, M0_DOWN, 0x0400) |
-           m0_map(p, M0_LEFT, 0x0200) | m0_map(p, M0_RIGHT, 0x0100) | m0_map(p, M0_A, 0x0080);
+           m0_map(p, M0_LEFT, 0x0200) | m0_map(p, M0_RIGHT, 0x0100) | m0_map(p, M0_A, 0x0080) | m0_map(p, M0_D, 0x0040) |
+           m0_map(p, M0_L, 0x0020) | m0_map(p, M0_R, 0x0010);
 }
 
 static void run_frame(uint32_t buttons) {

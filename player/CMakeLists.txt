@@ -41,6 +41,12 @@ m0boy_player_machine(msx DESCRIPTORS msx ADAPTER machines/sg1000.c MACHINES msx 
 m0boy_player_machine(snes DESCRIPTORS snes MACHINES snes)
 m0boy_player_machine(ws DESCRIPTORS ws MACHINES wonderswan)
 m0boy_player_machine(md DESCRIPTORS md MACHINES megadrive DEFINES MD_ROM_EXTERNAL)
+set(M0_NG ${PROJECT_SOURCE_DIR}/targets/neogeo/runtime)
+set(M0_MD ${PROJECT_SOURCE_DIR}/targets/megadrive/runtime)
+m0boy_player_machine(neogeo DESCRIPTORS neogeo MACHINES z80
+  SOURCES ${M0_NG}/neogeo.c ${M0_NG}/neogeo_audio.c ${M0_NG}/neogeo_bios_hle.c ${M0_NG}/neogeo_m68k.c
+    ${M0_NG}/neogeo_rom.c ${M0_MD}/md_ym2612.c
+  INCLUDES ${M0_NG} ${M0_MD} ${PROJECT_SOURCE_DIR}/targets/sg1000/runtime)
 
 # The Game Boy runtime is built for one cartridge shape at a time: one isolated
 # machine per shape, and a generated table to pick one from the ROM header.
@@ -70,4 +76,6 @@ ${gb_rows}};
 
 add_library(m0boy_player STATIC play.c ${M0_PC}/pc_frontend.c ${isolated})
 target_include_directories(m0boy_player PUBLIC include PRIVATE ${M0_PC} ${M0_GB} ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(m0boy_player PUBLIC SDL2::SDL2)
+find_package(LibArchive REQUIRED)
+find_package(ZLIB REQUIRED)
+target_link_libraries(m0boy_player PUBLIC SDL2::SDL2 LibArchive::LibArchive ZLIB::ZLIB)
