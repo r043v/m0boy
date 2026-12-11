@@ -30,7 +30,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/optimise.cmake")
 endif()
 
-add_subdirectory(targets/saturn/runtime)
+if(NOT TARGET m0boy_saturn_runtime)   # an embedding project may bring a patched copy
+    add_subdirectory(targets/saturn/runtime)
+endif()
 add_subdirectory(targets/neogeo/runtime)
 add_subdirectory(recompiler)
 add_library(m0boy_z80_runtime STATIC targets/sg1000/runtime/z80.c)
