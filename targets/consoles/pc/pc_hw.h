@@ -13,6 +13,9 @@ extern "C" {
 /* Pressed buttons in m0_menu.h's M0_MB_* order: arrows, X = A, Z = B,
  * Return = MENU (start), Escape or Backspace = HOME (select, held: menu). */
 uint8_t pc_buttons(void);
+/* Buttons held on top of the keyboard's (a profile training, m0_train.h):
+ * a=1 b=2 select=4 start=8 right=16 left=32 up=64 down=128. */
+void pc_set_pad(uint8_t pad);
 /* The shared frontend's console helpers (meta_hw.h and pokitto_hw.h have
  * theirs): the PC's watch has no dog and its waits do sleep. */
 uint32_t millis(void);

@@ -130,6 +130,25 @@ cmake -B build -DM0BOY_PGO=use . && cmake --build build --clean-first
 Observé sur Metal Slug natif (clang, 3000 trames, une machine) : environ
 20 % de cycles en moins, états identiques au bit près.
 
+De la ROM au binaire PC optimisé par profil, tout tient en une commande :
+
+```bash
+deepeel jeu.gb           # couverture, sources, build instrumenté, entraînement, rebuild
+deepeel jeu.gb --time 180    # la même chose avec une couverture limitée à 3 minutes
+m0boy jeu.gb pc --pgo    # depuis m0boy, sur une couverture déjà faite
+```
+
+Pour la Game Boy et la NES, l'entraînement repart des snapshots de deepeel
+(jusqu'à 600, deux secondes chacun, manette aléatoire, sans attendre entre les
+images) : il passe partout où l'exploration est allée, TAS ou pas. Les autres
+plateformes jouent leurs 3600 premières trames. La liste des snapshots est
+passée au binaire par `M0_TRAIN_STATES` (`M0_TRAIN_FRAMES` : trames par état).
+
+L'entraînement se fait sur le binaire généré, après la couverture : pendant
+l'exploration, deepeel exécute ses propres interpréteurs, pas le C produit, il
+n'y a donc rien à profiler. `--pgo` ne vaut que pour la cible `pc` : un profil
+enregistré ici ne convient pas au compilateur d'un firmware.
+
 Les projets générés par `m0recomp` reçoivent le même fichier
 (`m0boy_optimise.cmake`, dans `host/` et dans les fenêtres SDL2) : LTO actif
 par défaut (`-DM0BOY_LTO=OFF` pour le couper) et PGO sur demande. Ils

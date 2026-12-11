@@ -307,7 +307,7 @@ void make_tar(const fs::path& out, const std::vector<std::pair<fs::path, std::st
 }
 
 void usage() {
-    std::cerr << "usage: m0boy ROM [target] [--out DIR] [--jobs N] [--no-deepeel] [--system S] [--run] [-- m0recomp options]\n"
+    std::cerr << "usage: m0boy ROM [target] [--out DIR] [--jobs N] [--no-deepeel] [--deepeel-dir DIR] [--pgo] [--system S] [--run] [-- m0recomp options]\n"
                  "  target: pc (default: this machine), meta, pokitto, espboy, odroid, aka\n"
                  "  writes <ROM stem>.m0boy/<name>-<target>-release.tar.gz and -source.tar.gz\n"
                  "  --run starts the GP32 or Saturn emulator after building it\n"
@@ -317,8 +317,8 @@ void usage() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string rom_arg, target, out_arg, forced, bios;
-    unsigned jobs = 0; bool no_deepeel = false;
+    std::string rom_arg, target, out_arg, forced, bios, deepeel_dir;
+    unsigned jobs = 0; bool no_deepeel = false, pgo = false;
     std::vector<std::string> extra;
     bool passthru = false;
     bool run_after = false;
@@ -331,6 +331,8 @@ int main(int argc, char** argv) {
         else if (a == "--system" && i + 1 < argc) forced = argv[++i];
         else if (a == "--bios" && i + 1 < argc) bios = argv[++i];
         else if (a == "--no-deepeel") no_deepeel = true;
+        else if (a == "--deepeel-dir" && i + 1 < argc) deepeel_dir = argv[++i];
+        else if (a == "--pgo") pgo = true;
         else if (a == "--run") run_after = true;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else if (a.rfind("--", 0) == 0) extra.push_back(a);
@@ -436,7 +438,7 @@ int main(int argc, char** argv) {
         return true;
     };
     fs::path cov, png, rt;
-    fs::path ddir = rom.parent_path() / (name + ".deepeel");
+    fs::path ddir = deepeel_dir.empty() ? rom.parent_path() / (name + ".deepeel") : fs::absolute(deepeel_dir);
     bool have = locate(ddir, cov, png, rt) || locate(rom.parent_path(), cov, png, rt);
     static const std::set<std::string> covered = {"gameboy", "nes", "pce", "megadrive", "sg1000", "gg", "sms", "msx", "ngp"};
     if (have) say("coverage found: " + cov.string());
@@ -510,12 +512,58 @@ int main(int argc, char** argv) {
     bool shipped = false;
     if (target == "pc" && fs::is_regular_file(project / "CMakeLists.txt")) {
         fs::path b = project / "build";
-        must({"cmake", "-S", project.string(), "-B", b.string(), "-DCMAKE_BUILD_TYPE=Release"}, true);
+        must({"cmake", "-S", project.string(), "-B", b.string(), "-DCMAKE_BUILD_TYPE=Release",
+              "-DM0BOY_PGO=off"}, true);
         must({"cmake", "--build", b.string(), "-j", std::to_string(jobs)}, true);
-        for (auto& e : fs::directory_iterator(b))
-            if (e.is_regular_file() && executable(e.path()) && (e.path().extension() == "" || e.path().extension() == ".exe")) {
-                fs::copy_file(e.path(), rel / e.path().filename(), fs::copy_options::overwrite_existing); shipped = true;
-            }
+        auto programs = [&b]() {
+            std::vector<fs::path> found;
+            for (auto& e : fs::directory_iterator(b))
+                if (e.is_regular_file() && executable(e.path()) && (e.path().extension() == "" || e.path().extension() == ".exe"))
+                    found.push_back(e.path());
+            return found;
+        };
+        if (pgo) {
+            const auto built = programs();
+            const fs::path script = project / "m0boy_pgo.cmake";
+            if (built.size() == 1 && fs::is_regular_file(script)) {
+                // The game itself is the training run, headless, for 3600 frames.  The
+                // windows built on pc_hw.c are bounded by M0_FRAMES, the others by
+                // --frames; an unbounded one would never end.
+                setenv("SDL_VIDEODRIVER", "dummy", 1);
+                setenv("SDL_AUDIODRIVER", "dummy", 1);
+                bool shared_hw = false;
+                for (auto& e : fs::recursive_directory_iterator(project))
+                    if (e.path().filename() == "pc_hw.c") shared_hw = true;
+                std::string train = built[0].filename().string();
+                // With deepeel's snapshots the training starts from all over the
+                // game (m0_train.h), as deep as the exploration went.
+                std::vector<std::string> states;
+                std::error_code walk;
+                if (system == "gameboy" || system == "nes")
+                    for (fs::recursive_directory_iterator it(ddir / "data", walk), end; !walk && it != end; it.increment(walk))
+                        if (it->path().extension() == ".state" && it->path().parent_path().filename() == "snaps")
+                            states.push_back(it->path().string());
+                if (!states.empty()) {
+                    std::sort(states.begin(), states.end());
+                    const size_t most = 600, step = states.size() > most ? states.size() / most : 1;
+                    const fs::path list = out / "pgo.states";
+                    std::ofstream lf(list);
+                    size_t used = 0;
+                    for (size_t i = 0; i < states.size() && used < most; i += step, used++) lf << states[i] << '\n';
+                    say("pgo: training from " + std::to_string(used) + " of deepeel's " + std::to_string(states.size()) + " snapshots");
+                    setenv("M0_TRAIN_STATES", list.c_str(), 1);
+                }
+                if (shared_hw) {
+                    if (states.empty()) setenv("M0_FRAMES", "3600", 0);
+                    setenv("M0_TURBO", "1", 1);
+                } else train += ";--frames;3600";
+                must({"cmake", "-DTRAIN=" + train, "-DOUT=" + b.string(),
+                      "-DJOBS=" + std::to_string(jobs), "-P", script.string()});
+            } else say("warning: --pgo: this project has no single program to train; built without a profile");
+        }
+        for (const auto& program : programs()) {
+            fs::copy_file(program, rel / program.filename(), fs::copy_options::overwrite_existing); shipped = true;
+        }
     } else if (target != "pc") {
         for (auto& e : fs::recursive_directory_iterator(project)) {
             std::string fn = e.path().filename().string(), full = e.path().string();
@@ -524,6 +572,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+    if (pgo && target != "pc") say("warning: --pgo only applies to the pc target: a profile recorded here does not fit another compiler");
     if (!shipped) say("warning: no binary or firmware was produced for " + target + "; the project is in the source archive");
     if (!png.empty()) fs::copy_file(png, rel / png.filename(), fs::copy_options::overwrite_existing, ec);
     std::ofstream(rel / "README.txt") << name << " - " << system << " recompiled for " << target << " by m0boy\n"

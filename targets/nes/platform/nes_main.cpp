@@ -67,6 +67,7 @@ extern const uint8_t nes_chr[];
 }
 
 #if M0_TARGET_PC
+#include "m0_train.h"
 /* The session the way the harness replays it: M0_INPUT plays a script (the
  * --input dialect, names joined with '+'), M0_RECORD_INPUT writes one — a
  * line per frame the game receives buttons on, so the file replays with
@@ -278,6 +279,12 @@ static void frame(void *) {
 #endif
 #if M0_TARGET_PC
     keys |= (uint8_t)pc_input_keys(&nes_script, machine.frames); /* the script's frame is this one */
+    if (m0_training()) {
+        const uint8_t t = m0_train_pad;
+        keys |= ((t & 1) ? NES_A : 0) | ((t & 2) ? NES_B : 0) | ((t & 4) ? NES_SELECT : 0) |
+                ((t & 8) ? NES_START : 0) | ((t & 16) ? NES_RIGHT : 0) | ((t & 32) ? NES_LEFT : 0) |
+                ((t & 64) ? NES_UP : 0) | ((t & 128) ? NES_DOWN : 0);
+    }
 #endif
     machine.input = keys;
 #if M0_TARGET_PC
@@ -345,5 +352,12 @@ int main() {
         machine.ppu.skip = (uint8_t)skip_video;
         nes_frame();
         frame(0);
+#if M0_TARGET_PC
+        if (FILE *state = m0_train_frame()) {
+            nes_state_io(m0_train_read, state, 1);
+            fclose(state);
+            deadline = m0_micros();
+        }
+#endif
     }
 }

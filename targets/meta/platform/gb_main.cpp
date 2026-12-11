@@ -43,6 +43,7 @@
 #elif M0_TARGET_PC
 #include "pc_hw.h"
 #include <stdlib.h>
+#include "m0_train.h"
 #elif M0_TARGET_ESP32
 #if __has_include("odroid_hw.h")
 #include "odroid_hw.h"
@@ -386,8 +387,11 @@ static char *put_uint(char *p, unsigned v) {
 
 /* Save states: the menu picks the slot and the operation, which runs at
  * the next instruction boundary (gbl_platform_safe_point). */
-enum { STATE_NONE, STATE_SAVE, STATE_LOAD };
+enum { STATE_NONE, STATE_SAVE, STATE_LOAD, STATE_TRAIN };
 static uint8_t state_slot, state_op;
+#ifdef M0_TRAIN_H
+static FILE *train_state; /* the next snapshot of a profile training */
+#endif
 static const char *state_msg; /* result, shown once by the next menu */
 static char slot_text[GBL_STATE_SLOTS_OR_1][8];
 static const char *slot_names[GBL_STATE_SLOTS_OR_1];
@@ -609,6 +613,15 @@ extern "C" void gbl_platform_safe_point(void) {
     uint8_t op = state_op;
     state_op = STATE_NONE;
     if (op == STATE_NONE) return;
+#ifdef M0_TRAIN_H
+    if (op == STATE_TRAIN) {
+        gbl_state_io(m0_train_read, train_state, 1);
+        fclose(train_state);
+        gbl_display_set_mode(gbl_display_mode());
+        pace_reset();
+        longjmp(restart_point, 2);
+    }
+#endif
     unsigned rows;
     uint8_t *buf = (uint8_t *)gbl_display_scratch(&rows);
     m0_lcd_wait();
@@ -691,6 +704,15 @@ extern "C" void gbl_platform_vblank(void) {
     if (was_shown) shown++;
     frames++;
     int static_next = META_STATIC_SKIP ? gbl_frame_unchanged_next(was_shown) : 0;
+#ifdef M0_TRAIN_H
+    if (FILE *next = m0_train_frame()) {
+        train_state = next; /* the safe point may come a frame later */
+        state_op = STATE_TRAIN;
+        gbl_safe_request = 1;
+        gbr.next_evt = gbr.cyc;
+    }
+    if (m0_training()) pc_set_pad(m0_train_pad);
+#endif
     if (bus_free) poll_input(); /* else keep last frame's buttons */
     if (menu_request) {
         menu_request = 0;

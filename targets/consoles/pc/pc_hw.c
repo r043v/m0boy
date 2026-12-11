@@ -43,6 +43,10 @@ static unsigned frames_limit;   /* fixed bound for the stuck-boot poll guard */
 static unsigned polls;          /* button reads while frames_left runs */
 static const char *ppm_path;    /* M0_PPM: dump the last frame there */
 static void dump_ppm(void);
+/* Unattended runs (a profile training): pc_set_pad holds buttons, and M0_TURBO
+ * jumps over the waits between frames instead of sleeping. */
+static uint8_t pad_now;
+static int turbo;
 
 void m0_watchdog_feed(void) {}
 uint32_t millis(void) { return m0_micros() / 1000u; }
@@ -67,6 +71,8 @@ uint32_t m0_micros(void) {
 }
 
 /* ---- pad and events ------------------------------------------------------ */
+void pc_set_pad(uint8_t pad) { pad_now = pad; }
+
 uint8_t pc_buttons(void) {
     pc_frontend_poll(&frontend, 0);
     if (frontend.quit) exit(0);
@@ -86,6 +92,14 @@ uint8_t pc_buttons(void) {
     if (k & PC_B) b |= M0_MB_B;
     if (k & PC_START) b |= M0_MB_MENU;
     if (k & PC_SELECT) b |= M0_MB_HOME;
+    if (pad_now & 1) b |= M0_MB_A;
+    if (pad_now & 2) b |= M0_MB_B;
+    if (pad_now & 4) b |= M0_MB_HOME;
+    if (pad_now & 8) b |= M0_MB_MENU;
+    if (pad_now & 16) b |= M0_MB_RIGHT;
+    if (pad_now & 32) b |= M0_MB_LEFT;
+    if (pad_now & 64) b |= M0_MB_UP;
+    if (pad_now & 128) b |= M0_MB_DOWN;
     return b;
 }
 
@@ -109,6 +123,7 @@ void m0_lcd_init(void) {
     const char *frames = getenv("M0_FRAMES");
     if (frames) frames_left = frames_limit = (unsigned)strtoul(frames, NULL, 10);
     ppm_path = getenv("M0_PPM");
+    turbo = getenv("M0_TURBO") != NULL;
 }
 /* Native RGB565 rows (M0_COLOR keeps the host order) into the texture. */
 uint32_t m0_lcd_send_rows(const void *buf, uint8_t row0, uint8_t rows) {
@@ -165,7 +180,16 @@ void m0_audio_frame(void) {
         samples[i] = (uint8_t)(128 + ((int)samples[i] - 128) * volume / 8);
     SDL_QueueAudio(audio, samples, n);
 }
-void m0_audio_idle(void) {}
+/* The frame pacing calls this until the next frame is due: sleep, or the
+ * wait would burn a whole core reading the clock. */
+void m0_audio_idle(void) {
+    if (turbo) {
+        clock_base -= 500; /* the clock reads 500 us later, at once */
+        return;
+    }
+    const struct timespec slice = {0, 500000L};
+    nanosleep(&slice, NULL);
+}
 void m0_audio_set_volume(uint8_t v) { volume = v > 8 ? 8 : v; }
 uint8_t m0_audio_volume(void) { return volume; }
 void m0_audio_stop(void) {
