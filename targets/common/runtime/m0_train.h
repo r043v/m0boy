@@ -26,6 +26,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __linux__
+#include <signal.h>
+#include <unistd.h>
+#endif
 
 #include "m0_partial_cov.h"
 
@@ -97,6 +101,17 @@ static inline int m0_training(void) {
     return on;
 }
 
+#ifdef __linux__
+/* A state that stops producing frames (a crashed game, the screen off for
+ * good) would train for ever: end there, keeping the profile of what ran. */
+static void m0_train_stuck(int sig) {
+    static const char msg[] = "pgo: no frame for a minute, training ends here\n";
+    (void)sig;
+    if (write(2, msg, sizeof msg - 1) < 0) {}
+    exit(0);
+}
+#endif
+
 /* NULL while the current state plays; the next one to load when it is time. */
 static inline FILE *m0_train_frame(void) {
     static FILE *list;
@@ -115,6 +130,10 @@ static inline FILE *m0_train_frame(void) {
         list = fopen(getenv("M0_TRAIN_STATES"), "r");
         if (!list) exit(1);
         left = every; /* the boot plays first */
+#ifdef __linux__
+        signal(SIGALRM, m0_train_stuck);
+        alarm(60);
+#endif
     }
     m0_train_frames++;
     if (m0_scout_fd() >= 0 && !(m0_train_frames % 64)) {
@@ -135,6 +154,9 @@ static inline FILE *m0_train_frame(void) {
     }
     if (left--) return NULL;
     left = every;
+#ifdef __linux__
+    alarm(60); /* the next state has as long */
+#endif
     char path[4096];
     for (int pass = 0; pass < 2; pass++) {
         while (fgets(path, sizeof path, list)) {

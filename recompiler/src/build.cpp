@@ -467,6 +467,12 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         if (n) gen.insert(gen.end(), {"--coverage", profile.string()});
     } else if (system == "gameboy") {
         gen.push_back("--meta-static");
+        // the machine deepeel explores: Color whenever the header allows it
+        // (bit 7 of 0x143), so that its snapshots load as they are
+        const std::vector<uint8_t> image = read_file(rom);
+        if (target == "pc" && image.size() > 0x143 && (image[0x143] & 0x80)) gen.push_back("--cgb");
+        // deepeel's lines as they are: what was played, and what is proven data
+        if (have) gen.insert(gen.end(), {"--coverage", cov.string()});
         if (!rt.empty()) gen.insert(gen.end(), {"--rtcode", rt.string()});
     } else if (system == "nes" || system == "pce") {
         gen.push_back("--meta-static");
