@@ -4,6 +4,7 @@
 
 #include "driver.h"
 #include "m0boy/m0recomp.h"
+#include "m0_msx_layout.h"
 #ifdef M0BOY_HAVE_NEOGEO
 extern "C" {
 #include "neogeo_rom.h"
@@ -198,7 +199,20 @@ std::string bridge_profile(const std::string& sys, const fs::path& cov, const fs
     std::vector<uint8_t> image = read_file(rom);
     if (image.size() % 0x4000 == 512) image.erase(image.begin(), image.begin() + 512);
     std::set<uint64_t> ramps = ramp_bytes(image);
-    const unsigned bank_shift = sys == "msx" ? 13 : 14;
+    // deepeel names a byte by its 16 KiB bank and its offset; each generator wants its own location:
+    // page << 16 | pc under the Sega mappers, the CPU address on the flat SG-1000 and unmapped MSX
+    // boards.  A mapped MSX cartridge shows an 8 KiB unit through any of four windows, which a line
+    // cannot say: deepeel's map seeds it alone.
+    const bool flat = sys == "sg1000" || sys == "msx";
+    uint32_t base = 0;
+    unsigned bank_shift = 14;
+    bool mapped = false;
+    if (sys == "msx") {
+        const m0_msx_layout_t layout = m0_msx_layout(image.data(), image.size());
+        base = layout.base;
+        mapped = layout.mapper != M0_MSX_PLAIN;
+        if (mapped) bank_shift = 13;
+    }
     std::vector<std::string> body;
     std::vector<std::pair<uint64_t, uint32_t>> entries;
     size_t n = 0, dropped = 0;
@@ -209,9 +223,9 @@ std::string bridge_profile(const std::string& sys, const fs::path& cov, const fs
         unsigned bank = (unsigned)std::stoul(b, nullptr, 16), off = (unsigned)std::stoul(o, nullptr, 16);
         unsigned flags = (unsigned)std::stoul(fl, nullptr, 16);
         uint64_t hits = 1; in >> hits;
-        if (!(flags & 1)) continue;
+        if (!(flags & 1) || mapped) continue;
         if (ramps.count((uint64_t)bank << 14 | (off & 0x3FFF))) { dropped++; continue; }
-        uint32_t loc = bank << 16 | off;
+        uint32_t loc = flat ? base + (bank << 14 | (off & 0x3FFF)) : bank << 16 | off;
         char buf[48]; snprintf(buf, sizeof buf, "%06x %llu", loc, (unsigned long long)hits);
         body.push_back(buf);
         if (hits >= 8) entries.push_back({hits, loc});
@@ -432,7 +446,7 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         say(profile.string() + ": " + bridge_profile(system, cov, rom, profile));
         gen.insert(gen.end(), {"--coverage", profile.string()});
         std::string raw;
-        if (!png.empty() && system != "msx" && png_map(png, raw)) {
+        if (!png.empty() && png_map(png, raw)) {
             fs::path mp = out / (name + ".map");
             physical_map(raw, mp);
             gen.insert(gen.end(), {"--coverage-map", mp.string()});
@@ -457,9 +471,8 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     } else if (system == "nes" || system == "pce") {
         gen.push_back("--meta-static");
     } else if (have && system == "ngp") {
-        // the projects still interpret (the TLCS-900H emitter follows): deepeel's
-        // coverage rides beside the ROM (cov + map PNG + rtcode) for the reports
-        say(cov.string() + ": " + std::to_string(fs::file_size(cov)) + " bytes of coverage kept beside the ROM");
+        // the executed bytes seed the TLCS-900H walk: deepeel's lines as they are
+        gen.insert(gen.end(), {"--coverage", cov.string()});
     }
     if (discovered) {
         say(partial.string() + ": " + std::to_string(discovered) + " instructions found by earlier binaries");
@@ -501,7 +514,8 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
                 // game (m0_train.h), as deep as the exploration went.
                 std::vector<std::string> states;
                 std::error_code walk;
-                if (system == "gameboy" || system == "nes")
+                static const std::set<std::string> trained = {"gameboy", "nes", "sg1000", "gg", "sms", "msx", "ngp"};
+                if (trained.count(system))
                     for (fs::recursive_directory_iterator it(ddir / "data", walk), end; !walk && it != end; it.increment(walk))
                         if (it->path().extension() == ".state" && it->path().parent_path().filename() == "snaps")
                             states.push_back(it->path().string());
@@ -518,7 +532,7 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
                 if (shared_hw) {
                     if (states.empty()) setenv("M0_FRAMES", "3600", 0);
                     setenv("M0_TURBO", "1", 1);
-                } else train += ";--frames;3600";
+                } else if (states.empty()) train += ";--frames;3600"; // else the list ends it
                 must({"cmake", "-DTRAIN=" + train, "-DOUT=" + b.string(),
                       "-DJOBS=" + std::to_string(jobs), "-P", script.string()});
             } else say("warning: --pgo: this project has no single program to train; built without a profile");

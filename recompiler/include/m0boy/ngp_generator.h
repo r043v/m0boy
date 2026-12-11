@@ -25,6 +25,7 @@ struct GenerateOptions {
     std::filesystem::path meta_templates; /* targets/meta (siblings: consoles/, common/) */
     bool interpret = false;               /* --interp: no translated code, the interpreter only */
     size_t code_budget_bytes = 0;         /* --meta-code-budget: flash for ngp_gen.c (0: no cap) */
+    std::vector<std::filesystem::path> coverage; /* --coverage: deepeel's "bank offset flags hits" lines */
 };
 
 struct GenerateStats {

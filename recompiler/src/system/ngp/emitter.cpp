@@ -235,12 +235,15 @@ bool Emitter::decode(uint32_t addr, Insn& in) const {
         in.group = dst_g; /* dst, the same two modes */
     } else if (f == 0xC7 || f == 0xD7 || f == 0xE7) {
         in.group = reg_g; /* the register-code operand byte */
-    } else if (f < 0xF0) {
+    } else if (f < 0xF0 && (f & 8)) {
         in.group = reg_g; /* C8-CF/D8-DF/E8-EF: no (mem) bytes */
+    } else if (f < 0xF0) {
+        in.group = src_g; /* C0-C5/D0-D5/E0-E5, the explicit modes */
     } else {
         in.group = dst_g; /* F0-F5, the explicit modes */
     }
-    if (in.group == src_g) in.size = (f >> 4) & 3;
+    /* the operand size, as the interpreter's dispatch reads it (the dst group has none) */
+    if (in.group != dst_g) in.size = (f >> 4) & 3;
 
     /* the (mem) address: mode-dependent bytes before the second */
     const unsigned mode = f & 7;
@@ -308,7 +311,7 @@ bool Emitter::decode(uint32_t addr, Insn& in) const {
                     p = addr + 4;
                 } else {
                     snprintf(rc, sizeof rc, "0x%02Xu", data);
-                    if (data & 3) {
+                    if ((data & 3) == 1) { /* the only form with a displacement */
                         if (!byte_at(addr + 2, o[1]) || !byte_at(addr + 3, o[2])) return false;
                         in.mem_expr = std::string("(ngp_code_l(") + rc + ") + (uint32_t)(int16_t)" +
                                       hex32(o[1] | (o[2] << 8)) + ")";
@@ -403,17 +406,30 @@ std::map<uint32_t, Insn> Emitter::run(const EmitOptions& opt, size_t& reached) {
         if (off_of(entry) >= 0) queue.push_back(entry);
     }
     reached = 0;
-    while (!queue.empty()) {
-        const uint32_t at = queue.front();
-        queue.pop_front();
-        if (ins.count(at)) continue;
-        if (opt.max_instructions && ins.size() >= opt.max_instructions) break;
-        Insn in;
-        if (!decode(at, in)) continue;
-        ins[at] = in;
-        reached++;
-        if (in.fall) queue.push_back(in.fall_to);
-        if (in.has_target) queue.push_back(in.target);
+    const auto walk = [&] {
+        while (!queue.empty()) {
+            const uint32_t at = queue.front();
+            queue.pop_front();
+            if (ins.count(at)) continue;
+            if (opt.max_instructions && ins.size() >= opt.max_instructions) break;
+            Insn in;
+            if (!decode(at, in)) continue;
+            ins[at] = in;
+            reached++;
+            if (in.fall) queue.push_back(in.fall_to);
+            if (in.has_target) queue.push_back(in.target);
+        }
+    };
+    walk();
+    /* a run of executed bytes begins on an instruction and its instructions follow
+     * one another: what the walk cannot prove (jump tables, calls through registers) */
+    for (size_t off = 0; off < opt.executed.size();) {
+        if (!opt.executed[off]) { off++; continue; }
+        const uint32_t at = uint32_t(off < 0x200000u ? 0x200000u + off : 0x800000u + off - 0x200000u);
+        queue.push_back(at);
+        walk();
+        const auto it = ins.find(at);
+        off += it == ins.end() ? 1u : it->second.next - at;
     }
     return ins;
 }

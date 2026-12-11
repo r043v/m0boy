@@ -134,6 +134,17 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             /* a translated instruction is a small C function: ~40 bytes a
              * piece at -O2 keeps the budget a flash-size estimate */
             emit.max_instructions = o.code_budget_bytes ? o.code_budget_bytes / 40 : 0;
+            emit.executed.resize(rom_bytes);
+            for (const auto& path : o.coverage) {
+                std::ifstream in(path);
+                if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
+                for (std::string line; std::getline(in, line);) {
+                    unsigned bank, offset, flags;
+                    if (sscanf(line.c_str(), "%x %x %x", &bank, &offset, &flags) != 3 || !(flags & 1)) continue;
+                    const size_t at = (size_t(bank) << 14) | (offset & 0x3FFF);
+                    if (at < rom_bytes) emit.executed[at] = true;
+                }
+            }
             EmitStats es;
             const std::vector<uint8_t> image(reinterpret_cast<const uint8_t*>(data.data()),
                                              reinterpret_cast<const uint8_t*>(data.data()) + rom_bytes);
@@ -153,6 +164,8 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             copy_template(tpl / "platform" / "ngp_pc.c", src / "ngp_pc.c");
             for (const char* name : { "pc_frontend.c", "pc_frontend.h" })
                 copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / name, src / name);
+            for (const char* name : { "m0_train.h", "m0_partial_cov.h" })
+                copy_template(o.meta_templates.parent_path() / "common" / "runtime" / name, src / name);
             write(o.output / "CMakeLists.txt",
                   "cmake_minimum_required(VERSION 3.20)\nproject(" + o.name + "_ngp_pc C)\n"
                   "set(CMAKE_C_STANDARD 11)\n"
@@ -182,8 +195,6 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                   "--record-input session.input records what the game receives "
                   "(--input script.txt plays a script); the host harness replays it: "
                   "--input session.input.\n");
-            stats.regions = 0;
-            stats.entries = 0;
             return true;
         }
 

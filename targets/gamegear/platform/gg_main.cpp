@@ -25,6 +25,7 @@
 #include "pokitto_hw.h"
 #elif M0_TARGET_PC
 #include "pc_hw.h"
+#include "m0_train.h"
 #include <stdlib.h>
 #elif M0_TARGET_ESP32
 #if __has_include("odroid_hw.h")
@@ -372,6 +373,9 @@ static unsigned start_frames; /* a HOME tap (the Pokitto's C) becomes Start */
 #endif
 #include "sg_menu.h"
 
+#if M0_TARGET_PC
+static FILE *train_state; /* the next snapshot of a profile training */
+#endif
 static void frame(void *) {
     m0_audio_frame();
     m0_lcd_end_frame();
@@ -408,6 +412,12 @@ static void frame(void *) {
     sg_menu_tick();
 #if GG_CACHE_DYN
     if (stack_pool.top) m0_stack_pool_frame(&stack_pool);
+#endif
+#if M0_TARGET_PC
+    if (m0_training()) {
+        if ((train_state = m0_train_frame())) machine.stop = 1; /* loaded between two runs */
+        pc_set_pad(m0_train_pad & ~4); /* SELECT held is the menu */
+    }
 #endif
     SG_PACE_FRAME(deadline, skip_video, skipped_run, GG_MAX_SKIP);
 }
@@ -502,5 +512,15 @@ int main() {
     m0_audio_init();
     deadline = m0_micros();
     __asm__ volatile("" : : "r"(version));
-    for (;;) gg_run();
+    for (;;) {
+        gg_run();
+#if M0_TARGET_PC
+        if (train_state) {
+            gg_state_io(m0_train_read, train_state, 1); /* clears machine.stop */
+            m0_train_loaded(train_state);
+            train_state = NULL;
+            deadline = m0_micros();
+        }
+#endif
+    }
 }

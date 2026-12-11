@@ -159,7 +159,7 @@ static int z80_port_signal(unsigned port, const EmitOptions& opt) {
 }
 
 static int z80_store_signal(uint16_t a, const EmitOptions& opt) {
-    if (opt.msx) return a >= 0x10000u - opt.msx_ram ? 1 : 0;
+    if (opt.msx) return a >= 0xc000 && a >= 0x10000u - opt.msx_ram ? 1 : 0; /* below C000 a slot decides */
     if (a < 0x8000) return -1;         /* writing ROM never happens */
     if (a >= 0xc000) return 1;         /* RAM */
     return opt.cart_ram ? 1 : 0;       /* 8000-BFFF: cartridge RAM when enabled */

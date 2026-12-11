@@ -17,6 +17,7 @@
 #include "pokitto_hw.h"
 #elif M0_TARGET_PC
 #include "pc_hw.h"
+#include "m0_train.h"
 #include <stdlib.h>
 #elif M0_TARGET_ESP32
 #if __has_include("odroid_hw.h")
@@ -262,6 +263,9 @@ static void row(void *, unsigned y, uint16_t *) {
     else machine.row_out = line_buffers[rows.slot][batch_rows];
 }
 #endif
+#if M0_TARGET_PC
+static FILE *train_state; /* the next snapshot of a profile training */
+#endif
 static void frame(void *) {
 #if !M0_TARGET_POKITTO
     flush_batch();
@@ -287,6 +291,12 @@ static void frame(void *) {
     sg_menu_frame();
     sg_menu_poll(mb);
     sg_menu_tick();
+#if M0_TARGET_PC
+    if (m0_training()) {
+        if ((train_state = m0_train_frame())) machine.stop = 1; /* loaded between two runs */
+        pc_set_pad(m0_train_pad & ~4); /* SELECT held is the menu */
+    }
+#endif
     SG_PACE_FRAME(deadline, skip_video, skipped_run, SG_MAX_SKIP);
 }
 #if M0_TARGET_ESPBOY
@@ -318,5 +328,15 @@ int main() {
     deadline = m0_micros();
     /* Keep an inspectable source/target version stamp in the firmware. */
     __asm__ volatile("" : : "r"(version));
-    for (;;) sg1000_run();
+    for (;;) {
+        sg1000_run();
+#if M0_TARGET_PC
+        if (train_state) {
+            sg_state_io(m0_train_read, train_state, 1); /* clears machine.stop */
+            m0_train_loaded(train_state);
+            train_state = NULL;
+            deadline = m0_micros();
+        }
+#endif
+    }
 }

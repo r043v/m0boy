@@ -10,6 +10,7 @@ namespace m0boy::ngp {
 
 struct EmitOptions {
     size_t max_instructions = 0; /* 0: every instruction the walk reaches */
+    std::vector<bool> executed;  /* by cartridge offset: the bytes a run executed */
 };
 
 struct EmitStats {

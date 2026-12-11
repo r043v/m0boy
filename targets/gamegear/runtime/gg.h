@@ -29,8 +29,9 @@
 #endif
 #endif
 #include "m0_sega_mapper.h"
-/* Normal generated projects keep their original three-slot layout. */
-#if !defined(GG_MAPPER) || GG_MAPPER == 2
+/* Console projects keep their original three-slot layout.  A PC project
+ * (PC_COLS) has the host's one: it loads the explorer's snapshots (m0_train.h). */
+#if !defined(GG_MAPPER) || GG_MAPPER == 2 || defined(PC_COLS)
 #define GG_SLOTS 6
 #else
 #define GG_SLOTS 3

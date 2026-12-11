@@ -174,7 +174,10 @@ static void publish_frame(void) {
 
 void m0_lcd_end_frame(void) {
     if (scout) publish_frame();
-    else pc_frontend_present(&frontend, frame_pixels, PC_COLS, PC_ROWS, PC_COLS);
+    else {
+        static unsigned unshown; /* in turbo nobody watches: one picture in 32 */
+        if (!turbo || !(unshown++ & 31)) pc_frontend_present(&frontend, frame_pixels, PC_COLS, PC_ROWS, PC_COLS);
+    }
     if (frames_left && !--frames_left) {
         dump_ppm();
         exit(0);

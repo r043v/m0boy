@@ -333,8 +333,9 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         const bool cart_on_card = gg && cart_ram && o.target != TargetId::desktop && o.target != TargetId::espboy &&
                                   o.target != TargetId::pc && o.target != TargetId::odroid && o.target != TargetId::aka;
         if (!gg) cart_ram = cart_ram && rom_size <= 0x8000 && !msx; /* 40/48 KiB boards: ROM at 8000 */
-        /* MSX RAM: 16 KiB at C000 on the host; the consoles' SRAM holds the top 8 KiB */
-        const unsigned msx_ram = o.target == TargetId::desktop || o.target == TargetId::pc ? 16384 : 8192;
+        /* MSX RAM: the PC build holds the whole 64 KiB, the machine deepeel explores, so its snapshots
+         * load as they are; 16 KiB at C000 on the desktop oracle; the consoles' SRAM holds the top 8 KiB */
+        const unsigned msx_ram = o.target == TargetId::pc ? 65536 : o.target == TargetId::desktop ? 16384 : 8192;
 
         // compile.sh writes its log into the project directory before generation.
         auto foreign = [&] {
@@ -919,7 +920,7 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         /* the Z80 engine both consoles run (the memory map differs, see
          * sg_gen.h), and the PSG sample generation sg_audio.c / gg_psg.c
          * include (sg_psg.h) */
-        for (const char* name : { "sg_gen.h", "sg_psg.h", "m0_divide.h", "m0_scale.h", "m0_idle.h", "m0_pal16.h", "m0_partial_cov.h" })
+        for (const char* name : { "sg_gen.h", "sg_psg.h", "m0_divide.h", "m0_scale.h", "m0_idle.h", "m0_pal16.h", "m0_partial_cov.h", "m0_train.h" })
             copy_template(common_dir / "runtime" / name, src / name);
         if (gg) copy_template(common_dir / "runtime/m0_sega_mapper.h", src / "m0_sega_mapper.h");
         copy_template(common_dir / "runtime/m0_rom_codec.h", src / "m0_rom_codec.h");

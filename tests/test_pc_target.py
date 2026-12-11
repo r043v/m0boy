@@ -85,7 +85,7 @@ def main():
         msx.write_bytes(msx_fixture())
         msx_project = root / 'msx_pc'
         run([cli, str(msx), '--system', 'msx', '--target', 'pc', '-o', str(msx_project)])
-        assert '#define SG_MSX_RAM 16384' in (msx_project / 'src/sg_config.h').read_text()
+        assert '#define SG_MSX_RAM 65536' in (msx_project / 'src/sg_config.h').read_text()
 
         nes = root / 'synthetic.nes'
         nes.write_bytes(nes_fixture)

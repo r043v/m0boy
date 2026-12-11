@@ -3162,7 +3162,8 @@ static int m0recomp_run(int argc, char* argv[]) {
             !symbol_file_path.empty() || !annotation_file_path.empty() ||
             specific_bank > 0 || !manual_entry_points.empty() || !trace_file_path.empty() ||
             meta_precise || pce_sweep || meta_bpi_set) {
-            std::cerr << "Error: unsupported Neo Geo Pocket option; use --target, --interp and --meta-code-budget\n";
+            std::cerr << "Error: unsupported Neo Geo Pocket option; use --target, --coverage, --interp and "
+                         "--meta-code-budget\n";
             return 1;
         }
         m0boy::ngp::GenerateOptions options;
@@ -3176,6 +3177,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
         options.interpret = nes_interp;
         options.code_budget_bytes = g_meta_code_budget;
+        options.coverage = coverage_paths;
         std::string error;
         m0boy::ngp::GenerateStats stats;
         if (!m0boy::ngp::generate(rom_path, options, stats, error)) {

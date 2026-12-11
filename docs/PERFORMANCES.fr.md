@@ -24,6 +24,7 @@ de la dernière étape, avec des réglages de compilation qui ont pu changer ent
 | SNES | un jeu, 1800 trames, natif | 25,3 | 11,46 | **−55 %** | rendu par rangées et vectorisé, SPC700 par lots |
 | Mega Drive | Sonic 3, 1800 trames | 9,85 | 5,06 | **−49 %** | Z80 rapide partagé, attentes sautées, YM2612 |
 | NEOGEO Pocket | un jeu, 1800 trames | 10,24 | 6,84 | **−33 %** | attentes sautées (−19 à −36 % selon le jeu), puis −13 % au décodeur |
+| NEOGEO Pocket, avec couverture | Metal Slug 2nd Mission, reprise de 109 snapshots, PGO | 80,0 | 71,4 | **−11 %** | le code exécuté pendant la couverture est traduit (36 529 instructions au lieu d'une poignée) ; cycles −9 % |
 | WonderSwan | un jeu, 1800 trames | 4,46 | 3,38 | **−24 %** | une copie du décodeur V30MZ par opcode |
 | MSX | Aleste, 1800 trames | 4,37 | 3,33 | **−24 %** | chemin rapide Z80 élargi |
 | NES | un jeu, 3600 trames | 7,44 | 6,18 | **−17 %** | rendu 8 pixels à la fois, sprites testés par 4 |
@@ -77,9 +78,13 @@ Voir aussi [COMPILATEURS.fr.md](COMPILATEURS.fr.md).
 
 - Un profil PGO enregistré sur PC ne sert pas aux firmwares (META, Pokitto, AKA…) : autre
   compilateur, autre code. `--pgo` ne vaut que pour la cible `pc`.
-- L'entraînement de `--pgo` repart des snapshots de deepeel pour la Game Boy et la NES.
-  Ailleurs il ne couvre que 3600 trames sans entrées (démarrage et démonstration) ;
+- L'entraînement de `--pgo` repart des snapshots de deepeel pour la Game Boy, la NES, la
+  Game Gear, la Master System, la SG-1000, le MSX et la NEOGEO Pocket. Ailleurs, ou sans
+  snapshot, il ne couvre que 3600 trames sans entrées (démarrage et démonstration) ;
   `m0boy_pgo.cmake` permet de choisir une autre commande d'entraînement.
-- Les chiffres PGO de ce tableau datent de l'entraînement sans snapshots.
+- Pendant l'entraînement, une image sur 32 seulement est affichée.
+- Les chiffres PGO de ce tableau datent de l'entraînement sans snapshots. Mesurés sur un
+  jeu Game Gear et un jeu NEOGEO Pocket, les snapshots changent très peu le total par
+  rapport à un profil du démarrage seul (moins de 2 % en instructions).
 - Le coût restant le plus lourd : l'audio FM (Mega Drive, Neo Geo) et les deux SH-2 entrelacés
   instruction par instruction quand le second travaille (Saturn).

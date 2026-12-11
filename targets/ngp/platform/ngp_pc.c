@@ -7,6 +7,7 @@
  * dialect), --record-input writes one. */
 #include "ngp.h"
 #include "ngp_hash.h"
+#include "m0_train.h"
 #include "pc_frontend.h"
 #include "pc_input.h"
 #include <SDL.h>
@@ -49,6 +50,22 @@ static void pc_flash_load(const char *path) {
     uint32_t bytes = 0;
     if (fread(&bytes, 4, 1, f) == 1 && bytes == ngp_flash_bytes()) ngp_flash_io(f, NULL, pc_get);
     fclose(f);
+}
+
+/* A profile training: the next of the explorer's snapshots, and the buttons. */
+static void pc_train(void) {
+    FILE *f = m0_train_frame();
+    if (f) {
+        const uint32_t n = ngp_state_bytes();
+        void *state = malloc(n);
+        if (state && fread(state, 1, n, f) == n) ngp_state_io(state, n, 1);
+        free(state);
+        m0_train_loaded(f); /* closes it */
+    }
+    const uint8_t t = m0_train_pad;
+    machine.buttons = (uint8_t)((t & 1 ? NGP_BTN_A : 0) | (t & 2 ? NGP_BTN_B : 0) |
+        (t & 8 ? NGP_BTN_OPTION : 0) | (t & 16 ? NGP_BTN_RIGHT : 0) | (t & 32 ? NGP_BTN_LEFT : 0) |
+        (t & 64 ? NGP_BTN_UP : 0) | (t & 128 ? NGP_BTN_DOWN : 0));
 }
 
 int main(int argc, char **argv) {
@@ -138,12 +155,14 @@ int main(int argc, char **argv) {
             (b & PC_A ? NGP_BTN_B : 0) | (b & PC_START ? NGP_BTN_OPTION : 0));
         machine.buttons |= (uint8_t)pc_input_keys(&script, machine.frames);
         if (record) pc_record_buttons(record, machine.frames, machine.buttons, ngp_pad_names, 7);
+        if (m0_training()) pc_train();
         ngp_run_frame();
         if (audio) {
             unsigned count = ngp_audio(pcm, sizeof pcm / sizeof pcm[0] / 2, AUDIO_RATE);
             SDL_QueueAudio(audio, pcm, count * 2 * sizeof pcm[0]);
         }
-        {
+        /* a training shows one picture in 32: nobody watches it */
+        if (!m0_training() || !(machine.frames & 31)) {
             const uint16_t *src = ngp_frame();
             for (unsigned i = 0; i < NGP_SCREEN_W * NGP_SCREEN_H; i++) {
                 const uint16_t c = src[i];
@@ -154,6 +173,7 @@ int main(int argc, char **argv) {
                 break;
             }
         }
+        if (m0_training()) continue; /* as fast as it goes */
         deadline += 1000u / 60u; /* ~60.2 Hz: 198 lines of 515 ticks at 6.144 MHz */
         uint64_t now = SDL_GetTicks64();
         if (deadline > now) SDL_Delay((uint32_t)(deadline - now));

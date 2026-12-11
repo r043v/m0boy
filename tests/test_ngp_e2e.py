@@ -107,6 +107,22 @@ def main():
     chost = build_host(cproject, root / 'build-c')
     exercise(chost, colour, root, 'gen_c', expect_colour=True)
 
+    # a coverage file seeds the translator with what ran, past what the static
+    # walk reaches: more code translated, the same run
+    coverage = root / 'rom.cov'
+    coverage.write_text(''.join(f'0 {offset:x} 1 1\n' for offset in range(0x100, 0x600)))
+    seeded = root / 'project-cov'
+    seeded_report = run(cli, '--system', 'ngp', mono, '--target', 'desktop', '--coverage', coverage,
+                        '--output-prefix', 'synthv', '-o', seeded)
+
+    def translated(text):
+        return int(re.search(r'instructions:\s+(\d+) translated', text).group(1))
+
+    assert translated(seeded_report) > translated(report), (report, seeded_report)
+    seeded_host = build_host(seeded, root / 'build-cov')
+    seeded_hash = exercise(seeded_host, mono, root, 'cov')
+    assert seeded_hash == interp_hash, (seeded_hash, interp_hash)
+
     # the flash saves: the host writes <program>.ngpflash next to itself and
     # the file round-trips (--ram-out then --ram-in, byte for byte)
     for out in (root / 'gen_a.ngpflash',):

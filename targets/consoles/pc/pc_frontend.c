@@ -8,6 +8,8 @@ static const char *const filter_name[FILTER_COUNT] = {
 };
 
 static void open_pad(PcFrontend *pc, int index) {
+    const char *video = SDL_GetCurrentVideoDriver();
+    if (video && !SDL_strcmp(video, "dummy")) return; /* nobody plays a headless run */
     if (!pc->pad && SDL_IsGameController(index))
         pc->pad = SDL_GameControllerOpen(index);
     else if (!pc->pad && !pc->joystick && !SDL_IsGameController(index))
