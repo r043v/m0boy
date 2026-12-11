@@ -1,7 +1,8 @@
-// m0boy ROM [target]: drop a ROM, get a release and a source archive.
+// m0boy ROM plays it (libm0boy_player).
+// m0boy ROM target: drop a ROM, get a release and a source archive.
 //
-// The front end of libm0recomp (m0boy/build.h): it runs deepeel when the ROM has
-// no coverage yet, builds, and with --run starts what it built.  It writes
+// Building is the front end of libm0recomp (m0boy/build.h): it runs deepeel when
+// the ROM has no coverage yet, builds, and with --run starts what it built.  It writes
 //   <out>/<name>-<target>-release.tar.gz   executable (or firmware) + README
 //   <out>/<name>-<target>-source.tar.gz    generated C project + coverage used
 // deepeel's map PNG is kept in <out>/ (and in the source archive).
@@ -26,12 +27,14 @@ using namespace m0build;
 namespace {
 
 void usage() {
-    std::cerr << "usage: m0boy ROM [target] [--out DIR] [--jobs N] [--no-deepeel] [--deepeel-dir DIR] [--pgo] [--system S] [--run] [-- m0recomp options]\n"
-                 "  target: pc (default: this machine), meta, pokitto, espboy, odroid, aka\n"
-                 "  writes <ROM stem>.m0boy/<name>-<target>-release.tar.gz and -source.tar.gz\n"
-                 "  --run starts the GP32 or Saturn emulator after building it\n"
-                 "  m0boy --play ROM [--frames N] [--ppm FILE] [--input FILE]\n"
-                 "      plays a NES, PC Engine, Neo Geo Pocket, Game Gear, Master System or SG-1000 ROM\n"
+    std::cerr << "usage: m0boy ROM [--frames N] [--ppm FILE] [--input FILE]\n"
+                 "      plays a Game Boy (Color), NES, PC Engine, Neo Geo Pocket, Game Gear,\n"
+                 "      Master System or SG-1000 ROM\n"
+                 "  to recompile a game for this machine: deepeel ROM\n"
+                 "  m0boy ROM target [--out DIR] [--jobs N] [--no-deepeel] [--deepeel-dir DIR] [--pgo] [--system S] [--run] [-- m0recomp options]\n"
+                 "      builds for a target: pc, meta, pokitto, espboy, odroid, aka\n"
+                 "      writes <ROM stem>.m0boy/<name>-<target>-release.tar.gz and -source.tar.gz\n"
+                 "      --run starts the GP32 or Saturn emulator after building it\n"
                  "  m0boy TOPHUNTR.ZIP --run [--bios FILE] [-- --frames N --ppm FILE]\n";
 }
 
@@ -53,9 +56,23 @@ void explore(const M0BuildInfo& info, const fs::path& rom, unsigned jobs) {
     if (int rc = run(args)) die("deepeel failed (" + std::to_string(rc) + ")");
 }
 
+#ifdef M0BOY_HAVE_PLAYER
+// A ROM alone, or with the player's own options, is played.
+bool wants_play(int argc, char** argv) {
+    unsigned roms = 0;
+    for (int i = 1; i < argc; i++) {
+        const std::string a = argv[i];
+        if ((a == "--frames" || a == "--ppm" || a == "--input") && i + 1 < argc) i++;
+        else if (a.rfind("-", 0) == 0) return false;
+        else roms++;
+    }
+    return roms == 1;
+}
+#endif
+
 int front(int argc, char** argv) {
 #ifdef M0BOY_HAVE_PLAYER
-    if (argc > 1 && std::string(argv[1]) == "--play") return m0boy_play(argc - 1, argv + 1);
+    if (wants_play(argc, argv)) return m0boy_play(argc, argv);
 #endif
     std::string rom_arg, target, out_arg, forced, bios, deepeel_dir;
     unsigned jobs = 0; bool no_deepeel = false, pgo = false;

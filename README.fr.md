@@ -38,12 +38,18 @@ peut générer pour quelle console vient de la matrice de capacités
 ## Démarrage rapide
 
 ```bash
-build/bin/m0boy jeu.gg               # release PC (cette machine) + archive des sources
+build/bin/m0boy jeu.gb               # y jouer
+deepeel jeu.gb                       # le recompiler pour cette machine (exploration, construction, entraînement)
 build/bin/m0boy jeu.gb pokitto       # autre console : projet (+ firmware si la chaîne d'outils existe)
 ```
 
-Un seul exécutable, aucun script : seule la ROM est requise ; la cible vaut
-`pc` par défaut. La couverture est cherchée à côté de la ROM (`<nom>.deepeel/`
+Pour jouer, la ROM suffit : Game Boy (Color), NES (mappers 0 et 2), PC Engine,
+Neo Geo Pocket, Game Gear, Master System et SG-1000. Les touches sont celles de
+la fenêtre PC ; `--frames N --ppm image.ppm` tourne sans attendre et enregistre
+la dernière image.
+
+Pour construire, on nomme une cible (`pc`, `meta`, `pokitto`, `espboy`,
+`odroid`, `aka`). La couverture est cherchée à côté de la ROM (`<nom>.deepeel/`
 ou `<nom>.cov`) ; absente, deepeel est lancé sur la ROM et reprend seul une
 analyse existante (`DEEPEEL=/chemin`, le `PATH` ou le voisin
 `../memscan/build`). Sortie dans `<nom>.m0boy/` (archive release + archive des

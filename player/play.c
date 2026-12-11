@@ -81,7 +81,10 @@ int m0boy_play(int argc, char **argv) {
         return 2;
     }
     const int kind = extension_index(rom_path);
-    if (kind < 0) { fprintf(stderr, "m0boy: no machine for %s\n", rom_path); return 2; }
+    if (kind < 0) {
+        fprintf(stderr, "m0boy: cannot play %s yet; to recompile it: deepeel ROM\n", rom_path);
+        return 2;
+    }
     size_t size;
     uint8_t *rom = read_file(rom_path, &size);
     if (!rom) { perror(rom_path); return 1; }

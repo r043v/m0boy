@@ -37,15 +37,21 @@ may generate for which console comes from the capability matrix
 ## Quick start
 
 ```bash
-build/bin/m0boy game.gg              # PC release (this machine) + source archive
+build/bin/m0boy game.gb              # play it
+deepeel game.gb                      # recompile it for this machine (explore, build, train)
 build/bin/m0boy game.gb pokitto      # another console: project (+ firmware when the toolchain exists)
 ```
 
-One executable, no script: only the ROM is required; the target defaults to
-`pc`. Coverage is looked up beside the ROM (`<name>.deepeel/` or `<name>.cov`);
-when absent, deepeel runs on the ROM and resumes an earlier analysis by
-itself (`DEEPEEL=/path`, the `PATH` or the sibling `../memscan/build`).
-Output in `<name>.m0boy/` (release archive + generated source archive).
+Playing needs nothing but the ROM: Game Boy (Color), NES (mappers 0 and 2),
+PC Engine, Neo Geo Pocket, Game Gear, Master System and SG-1000. Keys are
+those of the PC window; `--frames N --ppm shot.ppm` runs without waiting and
+saves the last picture.
+
+Building takes a target (`pc`, `meta`, `pokitto`, `espboy`, `odroid`, `aka`).
+Coverage is looked up beside the ROM (`<name>.deepeel/` or `<name>.cov`); when
+absent, deepeel runs on the ROM and resumes an earlier analysis by itself
+(`DEEPEEL=/path`, the `PATH` or the sibling `../memscan/build`). Output in
+`<name>.m0boy/` (release archive + generated source archive).
 
 The recompiler is also a library (`m0boy/build.h`, `m0recomp_build`): deepeel
 links it, so `deepeel game.gb` alone goes from the ROM to the trained binary.
