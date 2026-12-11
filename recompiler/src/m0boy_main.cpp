@@ -29,7 +29,7 @@ namespace {
 void usage() {
     std::cerr << "usage: m0boy ROM [--frames N] [--ppm FILE] [--input FILE]\n"
                  "      plays a Game Boy (Color), NES, PC Engine, Neo Geo Pocket, Game Gear,\n"
-                 "      Master System or SG-1000 ROM\n"
+                 "      Master System, SG-1000, Super NES, WonderSwan or Mega Drive ROM\n"
                  "  to recompile a game for this machine: deepeel ROM\n"
                  "  m0boy ROM target [--out DIR] [--jobs N] [--no-deepeel] [--deepeel-dir DIR] [--pgo] [--system S] [--run] [-- m0recomp options]\n"
                  "      builds for a target: pc, meta, pokitto, espboy, odroid, aka\n"

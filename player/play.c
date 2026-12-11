@@ -11,13 +11,15 @@
 #include <strings.h>
 
 extern const M0Machine m0_machine_nes, m0_machine_pce, m0_machine_ngp, m0_machine_gg, m0_machine_sms,
-    m0_machine_sg1000;
+    m0_machine_sg1000, m0_machine_snes, m0_machine_ws, m0_machine_md;
 #include "gb_shapes.h"
 
 static const struct { const char *extension; const M0Machine *machine; } machines[] = {
     {".nes", &m0_machine_nes}, {".pce", &m0_machine_pce},  {".ngp", &m0_machine_ngp},
     {".ngc", &m0_machine_ngp}, {".gg", &m0_machine_gg},    {".sms", &m0_machine_sms},
     {".sg", &m0_machine_sg1000},  {".gb", NULL},                {".gbc", NULL}, /* by cartridge header */
+    {".sfc", &m0_machine_snes},   {".smc", &m0_machine_snes},   {".ws", &m0_machine_ws},
+    {".wsc", &m0_machine_ws},     {".md", &m0_machine_md},      {".gen", &m0_machine_md},
 };
 
 static int extension_index(const char *path) {

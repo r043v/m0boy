@@ -213,7 +213,7 @@ static uint64_t smp_stat_ticks;
 void snes_smp_frame_stats(unsigned frame) {
     static int on = -1;
     if (on == -1) on = getenv("DEEPEEL_SNES_SPC_STATS") != NULL;
-    if (on && (machine.s9x_idle_skip))
+    if (on && (machine.s9x_idle_skip)) {
         fprintf(stderr, "SPCSTAT f=%u ops=%u wakes=%u freezes=%u pc=%04x halt=%u ctrl=%02x frozen=%u tick=%llu wait=%u skip=%u\n",
                 frame, smp_stat_ops, smp_stat_wakes, smp_stat_freezes,
                 machine.smp.pc, machine.smp.halted, machine.smp.control, machine.smp_frozen,
@@ -232,6 +232,7 @@ void snes_smp_frame_stats(unsigned frame) {
             fprintf(stderr, "SPCDRY f=%u guard=%u starve=%u cost=%u mincredit=%d credit=%d\n",
                     frame, smp_stat_guard, smp_stat_starve, smp_stat_cost,
                     smp_stat_mincredit, (int)machine.smp.credit);
+    }
     smp_stat_ops = smp_stat_wakes = smp_stat_freezes = 0;
     smp_stat_guard = smp_stat_starve = smp_stat_cost = 0;
     smp_stat_mincredit = 0;

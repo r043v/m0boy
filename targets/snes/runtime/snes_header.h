@@ -35,4 +35,17 @@ static inline int snes_header_sa1(const uint8_t *rom, uint32_t bytes, int map) {
     return (type & 0xF0u) == 0x30u && (type & 0x0Fu) >= 2;
 }
 
+/* 0 LoROM, 1 HiROM, 2 ExHiROM: which of the header slots holds a header whose
+ * map mode agrees */
+static inline int snes_header_mode_at(const uint8_t *rom, uint32_t bytes, uint32_t at) {
+    if (at + 0x40 > bytes) return -1;
+    const unsigned mode = rom[at + 0x15] & 15;
+    return mode <= 3 || mode == 5 ? (int)mode : -1;
+}
+static inline int snes_header_map(const uint8_t *rom, uint32_t bytes) {
+    const int hi = snes_header_mode_at(rom, bytes, 0xFFC0), lo = snes_header_mode_at(rom, bytes, 0x7FC0);
+    if (snes_header_mode_at(rom, bytes, 0x40FFC0) == 5) return 2;
+    return hi == 1 || hi == 5 || (hi >= 0 && lo < 0);
+}
+
 #endif
