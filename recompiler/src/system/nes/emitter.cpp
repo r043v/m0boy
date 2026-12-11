@@ -797,17 +797,20 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
     unsigned bits = 4;
     while ((size_t(1) << bits) < entries.size() * 2) bits++;
     const size_t slots = size_t(1) << bits;
-    std::vector<uint32_t> slot(slots, 0xFFFFu);
+    /* 16 bits hold the entry index until a large cartridge has more of them */
+    const bool wide = entries.size() >= 0xFFFFu;
+    const uint32_t empty = wide ? 0xFFFFFFFFu : 0xFFFFu;
+    std::vector<uint32_t> slot(slots, empty);
     for (size_t i = 0; i < entries.size(); i++) {
         const uint32_t k = key(entries[i]->addr, entries[i]->bank);
         size_t h = uint32_t(k * 0x9E3779B1u) >> (32 - bits);
-        while (slot[h] != 0xFFFFu) h = (h + 1) & (slots - 1);
+        while (slot[h] != empty) h = (h + 1) & (slots - 1);
         slot[h] = uint32_t(i);
     }
     o << "\n};\nstatic const uint8_t entry_bank[" << count << "] = {";
     for (size_t i = 0; i < entries.size(); i++) o << (i % 16 ? " " : "\n    ") << hex(entries[i]->bank, 2) << ",";
     if (entries.empty()) o << "0";
-    o << "\n};\nstatic const uint16_t entry_slot[" << slots << "] = {";
+    o << "\n};\nstatic const " << (wide ? "uint32_t" : "uint16_t") << " entry_slot[" << slots << "] = {";
     for (size_t i = 0; i < slots; i++) o << (i % 12 ? " " : "\n    ") << hex(slot[i]) << ",";
     o << "\n};\n\n"
       << "int nes_gen_lookup(uint16_t pc) {\n"
@@ -820,7 +823,7 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
       << "    unsigned h = ((uint32_t)k * 0x9E3779B1u) >> " << (32 - bits) << ";\n"
       << "    for (;;) {\n"
       << "        const unsigned i = entry_slot[h];\n"
-      << "        if (i == 0xFFFFu) return -1;\n"
+      << "        if (i == " << hex(empty) << "u) return -1;\n"
       << "        if (entry_pc[i] == pc && entry_bank[i] == bank) return (int)i;\n"
       << "        h = (h + 1u) & " << (slots - 1) << "u;\n"
       << "    }\n}\n\n"

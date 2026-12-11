@@ -1396,8 +1396,12 @@ std::string Emitter::run(const std::vector<HotLoc>& hot, EmitStats& stats) {
         while (slot[h] != 0xffffffffu) h = (h + 1) & (slots - 1);
         slot[h] = static_cast<uint32_t>(i);
     }
-    o << "\n};\n#if defined(ESP8266)\ntypedef uint32_t sg_slot_t; /* flash is read by words */\n#else\ntypedef uint16_t sg_slot_t;\n#endif\n"
-      << "static const sg_slot_t entry_slot[" << slots << "] SG_ENTRY_ATTR = {";
+    /* 16 bits hold the entry index until a large cartridge has more of them */
+    if (entries.size() >= 0xffffu)
+        o << "\n};\ntypedef uint32_t sg_slot_t;\n";
+    else
+        o << "\n};\n#if defined(ESP8266)\ntypedef uint32_t sg_slot_t; /* flash is read by words */\n#else\ntypedef uint16_t sg_slot_t;\n#endif\n";
+    o << "static const sg_slot_t entry_slot[" << slots << "] SG_ENTRY_ATTR = {";
     for (size_t i = 0; i < slots; i++) o << (i % 12 ? " " : "\n    ") << (slot[i] == 0xffffffffu ? std::string("(sg_slot_t)~0u") : std::to_string(slot[i])) << ",";
     o << "\n};\n"
       << "sg_fn sg_gen_lookup(uint16_t pc) {\n";

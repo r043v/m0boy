@@ -134,7 +134,15 @@ endif()
 # m0recomp is the system-neutral entry point (formerly gbrecomp); it is also
 # compile.sh, the Node frontend and existing generated-project tests.
 # libm0recomp: the whole command line as m0recomp_main() (include/m0boy/m0recomp.h)
-add_library(m0recomp_lib STATIC src/main.cpp)
+set(_targets_cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_targets_data.cpp")
+file(GLOB_RECURSE _target_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/*")
+list(FILTER _target_files EXCLUDE REGEX "__pycache__")
+add_custom_command(OUTPUT "${_targets_cpp}"
+  COMMAND ${CMAKE_COMMAND} "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.." "-DOUT=${_targets_cpp}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_targets.cmake"
+  DEPENDS ${_target_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_targets.cmake"
+  VERBATIM)
+add_library(m0recomp_lib STATIC src/main.cpp src/embedded_targets.cpp "${_targets_cpp}")
 # cmake/optimise.cmake (LTO, PGO) and the one-command PGO build travel with every generated host project
 get_filename_component(_optimise "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/optimise.cmake" ABSOLUTE)
 get_filename_component(_pgo_project "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/pgo-project.cmake" ABSOLUTE)

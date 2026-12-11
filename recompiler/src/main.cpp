@@ -11,6 +11,7 @@ extern "C" {
 #include "m0boy/system.h"
 #include "m0boy/m0plus_generator.h"
 #include "m0boy_optimise_cmake.h"
+#include "embedded_targets.h"
 #include "m0boy/sg1000.h"
 #include "m0_msx_layout.h"
 #include "m0boy/sg1000_generator.h"
@@ -1844,7 +1845,9 @@ static fs::path resolve_meta_dir(const char* argv0, const fs::path& explicit_dir
             return fs::weakly_canonical(candidate, error);
         }
     }
-    return {};
+    // no checkout around: the copy the library carries
+    const fs::path carried = m0boy::embedded_targets_dir();
+    return carried.empty() ? fs::path() : carried / "meta";
 }
 
 /* A GP32 project recompiling the code deepeel found (`--coverage app.code`,
