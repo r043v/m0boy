@@ -143,6 +143,8 @@ typedef struct MdFull {
     uint8_t *win_ram;
 #endif
 } MdFull;
+/* The state as blocks through io (m0_state_io.h); host pointers stay. */
+void md_full_state_io(MdFull *m, void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
 #ifdef MD_EXT_BUS
 void md_full_ext_reset(MdFull *m);               /* SSP and PC from the vectors at 0 and 4, supervisor, mask 7 */
 void md_full_ext_run(MdFull *m, uint32_t cycles); /* runs about `cycles` 68000 cycles (a STOP idles the rest) */

@@ -371,3 +371,22 @@ void md_full_write32(MdFull *m, uint32_t addr, uint32_t v) {
 }
 
 int md_full_gens_dmaph(void) { static int v = -1; if (v < 0) v = getenv("DP_MD_GENS_DMAPH") ? atoi(getenv("DP_MD_GENS_DMAPH")) : 0; return v; }
+
+#include "m0_state_io.h"
+
+void md_full_state_io(MdFull *m, M0StateIo io, void *ctx, int load) {
+#define H(f) M0_HOST(MdFull, f)
+    static const M0HostField host[] = {
+        H(sound_cpu.user), H(sound_cpu.read), H(sound_cpu.write), H(sound_cpu.in), H(sound_cpu.out),
+        H(ym_log), H(ym_log_user), H(phase_hook), H(coverage), H(coverage_bytes), H(coverage_locations),
+        H(screen), H(line_hook), H(hook_user), H(wait_ram), H(wait_horizon), H(wait_user),
+#ifdef MD_EXT_BUS
+        H(ext_rd), H(ext_wr), H(ext_level), H(ext_ack), H(ext_user),
+        H(win_rom), H(win_rom_lo), H(win_rom_len), H(win_ram_tag), H(win_ram),
+#endif
+    };
+#undef H
+    memset(&m->wait, 0, sizeof m->wait); /* a followed wait loop is found again */
+    m0_state_struct(m, sizeof *m, host, sizeof host / sizeof *host, io, ctx);
+    if (load) md_full_cram_sync(m);
+}

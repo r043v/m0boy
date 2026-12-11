@@ -383,3 +383,18 @@ void pce_audio_set_rate(unsigned rate) { (void)rate; }
 void pce_audio_render(uint8_t *buffer, unsigned n) {
     psg_render(&machine.psg, buffer, n, 11025u);
 }
+
+#include "m0_state_io.h"
+
+void pce_state_io(M0StateIo io, void *ctx, int load) {
+    static const M0HostField host[] = {
+        M0_HOST(pce_t, row), M0_HOST(pce_t, host), M0_HOST(pce_t, cpu.wram), M0_HOST(pce_t, cpu.rom),
+        M0_HOST(pce_t, cpu.rbase), M0_HOST(pce_t, cpu.wbase),
+    };
+    m0_state_struct(&machine, sizeof machine, host, sizeof host / sizeof *host, io, ctx);
+    /* the frame loop's own clocks */
+    io(&master_carry, sizeof master_carry, ctx);
+    io(&cpu_target, sizeof cpu_target, ctx);
+    io(&cpu_target_init, sizeof cpu_target_init, ctx);
+    if (load) huc6280_map(&machine.cpu); /* the bus windows follow the MPRs */
+}

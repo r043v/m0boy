@@ -487,3 +487,21 @@ static void out_ports(Ws *ws, uint16_t port, uint8_t value)
         break;
     }
 }
+
+#include "m0_state_io.h"
+
+void ws_state_io(Ws *ws, M0StateIo io, void *ctx, int load) {
+#define H(f) M0_HOST(Ws, f)
+    static const M0HostField host[] = {
+        H(rom.read), H(rom.context), H(rom.data), H(instruction_sink), H(instruction_context),
+        H(memory_write_sink), H(memory_write_context), H(memory_read_sink), H(memory_read_context),
+        H(io_sink), H(io_context), H(flash.store), H(flash.context), H(boot_rom),
+        H(audio.sink), H(audio.context), H(uart_send), H(uart_context),
+        H(internal_eeprom.data), H(cart_eeprom.data),
+        H(sram), H(sram_context), H(sram_read), H(sram_write),
+    };
+#undef H
+    m0_state_struct(ws, sizeof *ws, host, sizeof host / sizeof *host, io, ctx);
+    if (ws->sram && ws->sram_size) io(ws->sram, ws->sram_size, ctx);
+    (void)load;
+}

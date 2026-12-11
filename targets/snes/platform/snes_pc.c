@@ -109,6 +109,7 @@ int main(int argc, char **argv) {
     unsigned frame_fraction = 0;
     while (running && (!limit || machine.frames < limit)) {
         pc_frontend_poll(&pc, 1);
+        pc_frontend_states(&pc, argv[0], "snes", snes_state_io);
         if (pc.quit) break;
         uint16_t report = snes_report(pc_frontend_buttons(&pc));
         const unsigned keys = pc_input_keys(&script, machine.frames);
@@ -139,6 +140,10 @@ int main(int argc, char **argv) {
                 pixels[y * 256 + x] = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
             }
         if (!pc_frontend_present(&pc, pixels, 256, 224, 256)) { running = 0; break; }
+        if (pc.fast) { /* Tab held: no waiting */
+            deadline = SDL_GetTicks64();
+            continue;
+        }
         deadline += 16u;
         frame_fraction += 2u;
         if (frame_fraction >= 3u) { ++deadline; frame_fraction -= 3u; }

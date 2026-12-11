@@ -54,6 +54,8 @@ static void audio(int16_t *out, unsigned frames) {
     m0_widen_u8(out, stereo, frames, 2);
 }
 
+static void state_io(M0StateIo io, void *ctx, int load) { pce_state_io(io, ctx, load); }
+
 static const char *const buttons[] = {"i", "ii", "select", "run", "up", "right", "down", "left"};
 const M0Machine m0_machine_pce = {"pce", "PC Engine", buttons, 8, 44100, 16651000,
-                                  load, map_pad, run_frame, picture, audio};
+                                  load, map_pad, run_frame, picture, audio, NULL, state_io};

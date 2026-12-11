@@ -210,6 +210,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             copy_template(tpl / "runtime" / name, src / name);
         /* the idle loops' count (snes_gen.h, the dispatcher) */
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_idle.h", src / "m0_idle.h");
+        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_state_io.h", src / "m0_state_io.h");
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_partial_cov.h", src / "m0_partial_cov.h");
 
         /* the recompiled 65C816 code: the reset vector, the profile, what

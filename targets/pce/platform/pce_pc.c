@@ -100,6 +100,7 @@ int main(int argc, char **argv) {
     while (running && (!limit || machine.frames < limit)) {
         pc_frontend_poll(&pc, 1);
         if (pc.quit) break;
+        pc_frontend_states(&pc, argv[0], "pce", pce_state_io);
         const uint16_t b = pc_frontend_buttons(&pc);
         machine.input = (uint8_t)((b & PC_UP ? PCE_BTN_UP : 0) |
             (b & PC_DOWN ? PCE_BTN_DOWN : 0) | (b & PC_LEFT ? PCE_BTN_LEFT : 0) |
@@ -142,6 +143,10 @@ int main(int argc, char **argv) {
                 }
             }
             if (!pc_frontend_present(&pc, pixels, w, h, 512)) { running = 0; break; }
+        }
+        if (pc.fast) { /* Tab held: no waiting */
+            deadline = SDL_GetTicks64();
+            continue;
         }
         deadline += 16u;
         frame_fraction += 2u;

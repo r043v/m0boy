@@ -75,6 +75,8 @@ typedef struct {
 #define M0_TL
 #endif
 extern M0_TL pce_t machine;
+/* The state as blocks through io (m0_state_io.h); host pointers stay. */
+void pce_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
 void pce_init(const uint8_t *rom, uint32_t rom_bytes);
 void pce_reset(void);
 /* one frame (262 lines): emulation, then the row callback has drawn the

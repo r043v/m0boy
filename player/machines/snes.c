@@ -51,7 +51,9 @@ static void audio(int16_t *out, unsigned frames) {
     }
 }
 
+static void state_io(M0StateIo io, void *ctx, int load) { snes_state_io(io, ctx, load); }
+
 static const char *const buttons[] = {"-", "-", "-", "-", "r", "l", "x", "a",
                                       "right", "left", "down", "up", "start", "select", "y", "b"};
 const M0Machine m0_machine_snes = {"snes", "Super NES", buttons, 16, RATE, 16639267,
-                                   load, map_pad, run_frame, picture, audio};
+                                   load, map_pad, run_frame, picture, audio, NULL, state_io};

@@ -327,6 +327,8 @@ typedef struct {
     uint32_t frames;
     uint32_t apu_at;       /* the video clock the S-SMP has been run to */
 } snes_t;
+/* The state as blocks through io (m0_state_io.h); host pointers stay. */
+void snes_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
 
 /* rom must live as long as the machine; map is 0 LoROM, 1 HiROM,
  * 2 ExHiROM; sram_bytes is the cartridge's declared battery size (0: the

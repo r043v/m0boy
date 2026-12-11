@@ -30,6 +30,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/optimise.cmake")
 endif()
 
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/targets/common/runtime") # m0_state_io.h, in every runtime
 if(NOT TARGET m0boy_saturn_runtime)   # an embedding project may bring a patched copy
     add_subdirectory(targets/saturn/runtime)
 endif()

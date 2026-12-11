@@ -47,6 +47,8 @@ static void audio(int16_t *out, unsigned frames) {
     if (got < frames) memset(out + 2 * got, 0, (frames - got) * 4);
 }
 
+static void state_io(M0StateIo io, void *ctx, int load) { md_full_state_io(md, io, ctx, load); }
+
 static const char *const buttons[] = {"up", "down", "left", "right", "a", "b", "c", "start"};
 const M0Machine m0_machine_md = {"md", "Mega Drive", buttons, 8, RATE, 16688155,
-                                 load, map_pad, run_frame, picture, audio};
+                                 load, map_pad, run_frame, picture, audio, NULL, state_io};

@@ -137,6 +137,7 @@ static void explore_play(unsigned count) {
     }
 }
 static int explore_again(void) { return !g_machine->fault; }
+static void quick_state(PcBlockIo io, void *ctx, int load) { md_full_state_io(g_machine, io, ctx, load); }
 int main(int argc, char **argv) {
     unsigned limit = 0;
     int interp = 0;
@@ -254,6 +255,7 @@ int main(int argc, char **argv) {
         if (!limit) {
             pc_frontend_poll(&pc, 1);
             if (pc.quit) break;
+            pc_frontend_states(&pc, argv[0], "md", quick_state);
         }
         while (event_at < event_count && events[event_at].frame == m->frames)
             scripted = events[event_at++].mask;
@@ -295,6 +297,10 @@ int main(int argc, char **argv) {
             SDL_QueueAudio(audio_device, pcm, audio_frames * 2u * sizeof *pcm);
         if (!limit && !m->fault) {
             if (!pc_frontend_present(&pc, pixels, W, H, W)) { running = 0; break; }
+            if (pc.fast) { /* Tab held: no waiting */
+                deadline = SDL_GetTicks64();
+                continue;
+            }
             deadline += 16u;
             frame_fraction += 2u;
             if (frame_fraction >= 3u) { ++deadline; frame_fraction -= 3u; }

@@ -1088,3 +1088,14 @@ void snes_step(void) { run_frame(1, 0, 1); }
 void snes_step_to_scanline(unsigned line) { snes_step_to_scanline_render(line, 1); }
 void snes_step_to_scanline_render(unsigned line, int draw) { run_frame(1, line, draw); }
 void snes_run_to_scanline(unsigned line, int draw) { run_frame(0, line, draw); }
+
+#include "m0_state_io.h"
+
+void snes_state_io(M0StateIo io, void *ctx, int load) {
+    static const M0HostField host[] = {
+        M0_HOST(snes_t, cpu.rom), M0_HOST(snes_t, cpu.wram),
+        M0_HOST(snes_t, sa1.cpu.rom), M0_HOST(snes_t, sa1.cpu.wram),
+    };
+    m0_state_struct(&machine, sizeof machine, host, sizeof host / sizeof *host, io, ctx);
+    (void)load;
+}

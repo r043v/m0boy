@@ -71,6 +71,8 @@ static void audio(int16_t *out, unsigned frames) {
     memset(out + 2 * have, 0, (frames - have) * 4);
 }
 
+static void state_io(M0StateIo io, void *ctx, int load) { ws_state_io(&ws, io, ctx, load); }
+
 static const char *const buttons[] = {"-", "start", "a", "b", "x1", "x2", "x3", "x4", "y1", "y2", "y3", "y4"};
 const M0Machine m0_machine_ws = {"ws", "WonderSwan", buttons, 12, WS_AUDIO_RATE, 13250000,
-                                 load, map_pad, run_frame, picture, audio};
+                                 load, map_pad, run_frame, picture, audio, NULL, state_io};

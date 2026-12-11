@@ -138,6 +138,9 @@ typedef struct {
     bool halted, irq_shadow, stack_shadow;
     bool nmi_enabled, nmi_pending, low_battery;
 } Ws;
+/* The state as blocks through io (m0_state_io.h); host pointers stay. The
+ * cartridge RAM follows the machine. */
+void ws_state_io(Ws *ws, void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
 
 typedef enum { WS_STEP_OK, WS_STEP_HALTED, WS_STEP_UNSUPPORTED } WsStep;
 
