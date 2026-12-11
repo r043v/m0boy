@@ -22,6 +22,7 @@ extern "C" {
 #include "m0boy/nes_generator.h"
 #include "m0boy/pce_generator.h"
 #include "m0boy/ngp_generator.h"
+#include "m0boy/ws_generator.h"
 #include "m0boy/snes_generator.h"
 #include "m0boy/megadrive_generator.h"
 #include "m0boy/vectrex_generator.h"
@@ -182,7 +183,7 @@ void print_usage(const char* program) {
     std::cout << "  --trace               Trace execution analysis (very verbose)\n";
     std::cout << "  --limit <n>           Limit analysis to n instructions\n";
     std::cout << "  -j, --jobs <n>        Parallel workers for codegen and batch generation (0=auto)\n";
-    std::cout << "  --system auto|gameboy|sg1000|gg|sms|pico8|msx|nes|pce|vectrex|megadrive|snes|ngp|gp32|saturn|meta|pokitto  Source console (default auto; raw firmware needs explicit system)\n";
+    std::cout << "  --system auto|gameboy|sg1000|gg|sms|pico8|msx|nes|pce|vectrex|megadrive|snes|ngp|ws|gp32|saturn|meta|pokitto  Source console (default auto; raw firmware needs explicit system)\n";
     std::cout << "  --cpu sm83|z80|6502|huc6280|6809|m68k|m0plus|arm920t  Check the CPU required by the source console\n";
     std::cout << "  --list-systems       List source consoles, CPUs and available pipelines\n";
     std::cout << "  --list-targets       List destination consoles and their hardware facts\n";
@@ -2616,7 +2617,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                   << "\nwork_ram_bytes=" << source.work_ram_bytes
                   << "\ncartridge_ram_bytes=" << cartridge->cartridge_ram_bytes
                   << "\nmapper=" << cartridge->mapper;
-        if (source.id == m0boy::SystemId::ngp)
+        if (source.id == m0boy::SystemId::ngp || source.id == m0boy::SystemId::wonderswan)
             std::cout << "\ncolour=" << (cartridge->colour ? "yes" : "no");
         std::cout << "\n";
         return 0;
@@ -3290,6 +3291,40 @@ static int m0recomp_run(int argc, char* argv[]) {
                         : stats.entries ? "TLCS-900H translated code + interpreter for the rest"
                                         : "interpreter (nothing translated)") << "\n"
                   << "  instructions:       " << stats.entries << " translated\n";
+        return 0;
+    }
+    if (source.id == m0boy::SystemId::wonderswan) {
+        if (!source.supports(*m0boy::parse_target(target))) {
+            return refuse_target(source, *m0boy::parse_target(target), target);
+        }
+        if (analyze_only || meta_thumb || g_meta_pack ||
+            g_meta_stream != -1 || !g_rom_profiles.empty() || g_meta_resident ||
+            emit_android_project || !native_patch_manifest_path.empty() ||
+            !symbol_file_path.empty() || !annotation_file_path.empty() ||
+            specific_bank > 0 || !manual_entry_points.empty() || !trace_file_path.empty() ||
+            meta_precise || pce_sweep || meta_bpi_set) {
+            std::cerr << "Error: unsupported WonderSwan option; use --target, --coverage and --interp\n";
+            return 1;
+        }
+        m0boy::wonderswan::GenerateOptions options;
+        options.target = *m0boy::parse_target(target);
+        options.name = output_prefix.empty() ? sanitize_prefix(fs::path(rom_path).stem().string()) : output_prefix;
+        if (options.name.empty() || sanitize_prefix(options.name) != options.name) {
+            std::cerr << "Error: invalid WonderSwan output prefix\n";
+            return 1;
+        }
+        options.output = output_dir.empty() ? fs::path(options.name + "_ws_" + target) : fs::path(output_dir);
+        options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
+        options.interpret = nes_interp;
+        options.coverage = coverage_paths;
+        std::string error;
+        m0boy::wonderswan::GenerateStats stats;
+        if (!m0boy::wonderswan::generate(rom_path, options, stats, error)) {
+            std::cerr << "Error: " << error << "\n";
+            return 1;
+        }
+        std::cout << "Generated WonderSwan project for " << target << ": " << options.output << "\n"
+                  << "  mode:               interpreter (V30MZ)\n";
         return 0;
     }
     /* SNES, phase 1: the 65C816's interpreter and recompiler on the

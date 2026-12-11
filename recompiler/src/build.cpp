@@ -623,7 +623,7 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         if (!rt.empty()) gen.insert(gen.end(), {"--rtcode", rt.string()});
     } else if (system == "nes" || system == "pce") {
         gen.push_back("--meta-static");
-    } else if (have && system == "ngp") {
+    } else if (have && (system == "ngp" || system == "ws")) {
         // the executed bytes seed the TLCS-900H walk: deepeel's lines as they are
         gen.insert(gen.end(), {"--coverage", code.string()});
     }
@@ -748,7 +748,7 @@ extern "C" int m0recomp_inspect(const M0BuildRequest* rq, M0BuildInfo* info) {
     try {
         using namespace m0build;
         const Plan p = plan_of(*rq);
-        static const std::set<std::string> covered = {"gameboy", "nes", "pce", "megadrive", "sg1000", "gg", "sms", "msx", "ngp"};
+        static const std::set<std::string> covered = {"gameboy", "nes", "pce", "megadrive", "sg1000", "gg", "sms", "msx", "ngp", "ws"};
         fs::path cov, png, rt;
         snprintf(info->system, sizeof info->system, "%s", p.system.c_str());
         snprintf(info->name, sizeof info->name, "%s", p.name.c_str());

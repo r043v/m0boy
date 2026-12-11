@@ -42,6 +42,8 @@ add_library(m0boy_frontends STATIC
     src/system/ngp/cartridge.cpp
     src/system/ngp/generator.cpp
     src/system/ngp/emitter.cpp
+    src/system/wonderswan/cartridge.cpp
+    src/system/wonderswan/generator.cpp
     src/system/m0plus/firmware.cpp
     src/system/m0plus/generator.cpp
 )
