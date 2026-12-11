@@ -185,6 +185,41 @@ Played played_offsets(const fs::path& cov) {
     return p;
 }
 
+/* deepeel's coverage as the build takes it, whatever the platform: all the
+ * proven bytes, and the suspect ones up to suspect_max(), those never read as
+ * data first.  `cov` itself when everything fits, else a trimmed copy in `dst`. */
+fs::path capped_cov(const fs::path& cov, const fs::path& dst) {
+    using namespace m0boy::deepeel;
+    size_t proven = 0, suspect = 0;
+    std::ifstream f(cov);
+    each_cov_line(f, [&](const CovLine& l) {
+        if (l.flags & kSuspect) suspect += l.run;
+        else if (l.flags & (kExecuted | kSpeculative)) proven += l.run;
+    });
+    const size_t room = proven * suspect_max() / 100;
+    if (suspect <= room) return cov;
+    size_t as_code = 0;
+    f.clear(); f.seekg(0);
+    each_cov_line(f, [&](const CovLine& l) { if ((l.flags & kSuspect) && !(l.flags & kData)) as_code += l.run; });
+    size_t left_code = std::min(room, as_code), left_data = room - left_code, kept = 0;
+    f.clear(); f.seekg(0);
+    std::ofstream out(dst);
+    std::string line;
+    while (std::getline(f, line)) {
+        CovLine l;
+        if (parse_cov_line(line, l) && (l.flags & kSuspect)) {
+            size_t& left = l.flags & kData ? left_data : left_code;
+            if (left < l.run) continue;
+            left -= l.run;
+            kept += l.run;
+        }
+        out << line << "\n";
+    }
+    say("suspect code over the " + std::to_string(suspect_max()) + " % limit (--suspect-max): " +
+        std::to_string(kept) + " of " + std::to_string(suspect) + " bytes taken");
+    return dst;
+}
+
 /* The executions of a context line ("... COUNT [d]"): where they are written. */
 std::pair<size_t, size_t> count_field(const std::string& line) {
     size_t end = line.size();
@@ -518,9 +553,11 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     std::vector<std::string> gen = {rom.string(), "--system", system, "--target", target,
                                     "--output-prefix", prefix, "-o", project.string(), "-j", std::to_string(jobs)};
     if (!png.empty()) { std::error_code e2; fs::copy_file(png, out / png.filename(), fs::copy_options::overwrite_existing, e2); }
+    // what the generators read; `cov` stays the explorer's own file
+    const fs::path code = have ? capped_cov(cov, out / (name + ".build.cov")) : cov;
     if (have && (system == "sg1000" || system == "gg" || system == "sms" || system == "msx")) {
         fs::path profile = out / (name + ".m0boy.cov");
-        say(profile.string() + ": " + bridge_profile(system, cov, rom, profile));
+        say(profile.string() + ": " + bridge_profile(system, code, rom, profile));
         gen.insert(gen.end(), {"--coverage", profile.string()});
         std::string raw;
         if (!png.empty() && png_map(png, raw)) {
@@ -534,11 +571,16 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         fs::path js = cov; js.replace_extension(".json");
         std::ifstream jf(js); std::string text((std::istreambuf_iterator<char>(jf)), std::istreambuf_iterator<char>());
         size_t at = text.find("\"instruction_starts\""), n = 0;
+        std::set<unsigned long> taken;
+        std::ifstream cf(code);
+        m0boy::deepeel::each_cov_line(cf, [&](const m0boy::deepeel::CovLine& l) {
+            for (unsigned k = 0; k < l.run; k++) taken.insert(l.at() + k);
+        });
         std::ofstream po(profile);
         for (size_t p = at; at != std::string::npos && (p = text.find("\"index\"", p)) != std::string::npos; ) {
             p += 7; while (p < text.size() && (text[p] == ' ' || text[p] == ':')) p++;
             unsigned long v = strtoul(text.c_str() + p, nullptr, 10);
-            if (!(v & 1ul) && v + 1 < fs::file_size(rom)) { po << std::hex << v << "\n"; n++; }
+            if (!(v & 1ul) && v + 1 < fs::file_size(rom) && taken.count(v)) { po << std::hex << v << "\n"; n++; }
         }
         say(profile.string() + ": " + std::to_string(n) + " instruction starts from deepeel");
         if (n) gen.insert(gen.end(), {"--coverage", profile.string()});
@@ -549,13 +591,13 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         const std::vector<uint8_t> image = read_file(rom);
         if (target == "pc" && image.size() > 0x143 && (image[0x143] & 0x80)) gen.push_back("--cgb");
         // deepeel's lines as they are: what was played, and what is proven data
-        if (have) gen.insert(gen.end(), {"--coverage", cov.string()});
+        if (have) gen.insert(gen.end(), {"--coverage", code.string()});
         if (!rt.empty()) gen.insert(gen.end(), {"--rtcode", rt.string()});
     } else if (system == "nes" || system == "pce") {
         gen.push_back("--meta-static");
     } else if (have && system == "ngp") {
         // the executed bytes seed the TLCS-900H walk: deepeel's lines as they are
-        gen.insert(gen.end(), {"--coverage", cov.string()});
+        gen.insert(gen.end(), {"--coverage", code.string()});
     }
     if (discovered.proven + discovered.suspect) {
         say(partial.string() + ": " + std::to_string(discovered.proven) + " instructions with their context, " +
