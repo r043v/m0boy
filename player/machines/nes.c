@@ -47,4 +47,4 @@ static void audio(int16_t *out, unsigned frames) {
 
 static const char *const buttons[] = {"a", "b", "select", "start", "up", "down", "left", "right"};
 const M0Machine m0_machine_nes = {"nes", "NES", buttons, 8, 44100, 16639267,
-                                  load, map_pad, run_frame, picture, audio};
+                                  load, map_pad, run_frame, picture, audio, NULL, nes_state_io};

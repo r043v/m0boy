@@ -386,8 +386,8 @@ void gg_vdp_control_write(uint8_t v);
 uint8_t gg_vdp_status_read(void);
 uint8_t gg_vcounter(void);
 void gg_vdp_frame_start(void);       /* new frame: scroll latch, line counter */
+void gg_vdp_restore(void);            /* after the machine is loaded or copied back */
 #ifdef GG_ROM_TRACE
-void gg_vdp_restore(void);            /* host explorer: after the machine is copied back */
 extern M0_TL uint32_t gg_new_locations;     /* locations executed for the first time */
 #endif
 uint32_t gg_vdp_next_event(void);    /* next line interrupt, or 0 */

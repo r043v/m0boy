@@ -49,6 +49,11 @@ Super NES, WonderSwan, Mega Drive et Neo Geo (zip MAME). Les touches sont celles
 la fenêtre PC ; `--frames N --ppm image.ppm` tourne sans attendre et enregistre
 la dernière image.
 
+F5 sauve l'état à côté de la ROM (`jeu.gb.state`), F7 le recharge ;
+`--save-state F` (écrit en quittant) et `--load-state F` font de même en ligne
+de commande. Disponible pour Game Boy, NES, Game Gear, Master System, SG-1000,
+MSX et Neo Geo Pocket.
+
 Pour construire, on nomme une cible (`pc`, `meta`, `pokitto`, `espboy`,
 `odroid`, `aka`). La couverture est cherchée à côté de la ROM (`<nom>.deepeel/`
 ou `<nom>.cov`) ; absente, deepeel est lancé sur la ROM et reprend seul une

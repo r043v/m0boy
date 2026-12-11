@@ -1065,9 +1065,8 @@ static void sms_render(unsigned y, uint16_t *out, const sprite_t *spr, unsigned 
     if (blank) for (unsigned i = 0; i < 5; i++) out[i] = bd; /* left column */
 }
 
-#ifdef GG_ROM_TRACE
-/* Host explorer: the machine was copied back from a snapshot, rebuild what
- * the VDP derives from it (sprite masks, the Master System's palette). */
+/* The machine was loaded or copied back from a snapshot: rebuild what the VDP
+ * derives from it (sprite masks, the Master System's palette). */
 void gg_vdp_restore(void) {
     machine.sprites_dirty = 1;
     for (unsigned i = 0; i < 32; i++) {
@@ -1075,4 +1074,3 @@ void gg_vdp_restore(void) {
         else cram_colour(i);
     }
 }
-#endif

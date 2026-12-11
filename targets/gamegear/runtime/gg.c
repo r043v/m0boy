@@ -902,7 +902,7 @@ void gg_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, i
     z80_read_fn read = machine.cpu.read, in = machine.cpu.in;
     z80_write_fn write = machine.cpu.write, out = machine.cpu.out;
     io(&machine, (uint32_t)sizeof(gg_t), ctx);
-    if (machine.cart_ram) io(machine.cart_ram, GG_CART_RAM_SIZE, ctx);
+    if (cart) io(cart, GG_CART_RAM_SIZE, ctx); /* machine.cart_ram is the saved run's */
     machine.rom = rom;
     machine.cart_ram = cart;
     machine.row_out = row_out;
@@ -921,6 +921,7 @@ void gg_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, i
     machine.cpu.out = out;
     machine.stop = 0; /* the saved run's end must not end this one */
     gg_remap();
+    gg_vdp_restore();
 }
 
 uint32_t gg_state_frame(void) { return machine.frames; }

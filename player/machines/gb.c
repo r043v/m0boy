@@ -78,4 +78,4 @@ static void audio(int16_t *out, unsigned frames) {
 
 static const char *const buttons[] = {"a", "b", "select", "start", "right", "left", "up", "down"};
 const M0Machine M0_GB_NAME = {"gb", "Game Boy", buttons, 8, RATE, 16742706,
-                              load, map_pad, run_frame, picture, audio};
+                              load, map_pad, run_frame, picture, audio, NULL, gbl_state_io};

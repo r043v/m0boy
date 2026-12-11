@@ -39,6 +39,17 @@ static void audio(int16_t *out, unsigned frames) {
     if (got < frames) memset(out + 2 * got, 0, (frames - got) * 4);
 }
 
+/* the runtime saves into one block: stream it as one */
+static void state_io(M0StateIo io, void *ctx, int load) {
+    const uint32_t bytes = ngp_state_bytes();
+    uint8_t *block = malloc(bytes);
+    if (!block) return;
+    if (!load) ngp_state_io(block, bytes, 0);
+    io(block, bytes, ctx);
+    if (load) ngp_state_io(block, bytes, 1);
+    free(block);
+}
+
 static const char *const buttons[] = {"up", "down", "left", "right", "a", "b", "option"};
 const M0Machine m0_machine_ngp = {"ngp", "Neo Geo Pocket", buttons, 7, 44100, 16601000,
-                                  load, map_pad, run_frame, picture, audio};
+                                  load, map_pad, run_frame, picture, audio, NULL, state_io};

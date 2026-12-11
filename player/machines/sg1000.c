@@ -70,4 +70,4 @@ const M0Machine m0_machine_msx = {"msx", "MSX", buttons, 7,
 const M0Machine m0_machine_sg1000 = {"sg1000", "SG-1000", buttons, 7,
 #endif
                                      44100, 16688000,
-                                     load, map_pad, run_frame, picture, audio};
+                                     load, map_pad, run_frame, picture, audio, NULL, sg_state_io};

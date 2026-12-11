@@ -27,7 +27,7 @@ using namespace m0build;
 namespace {
 
 void usage() {
-    std::cerr << "usage: m0boy ROM [--frames N] [--ppm FILE] [--input FILE]\n"
+    std::cerr << "usage: m0boy ROM [--frames N] [--ppm FILE] [--input FILE] [--load-state FILE] [--save-state FILE]\n"
                  "      plays a Game Boy (Color), NES, PC Engine, Neo Geo Pocket, Game Gear,\n"
                  "      Master System, SG-1000, MSX (1), Super NES, WonderSwan, Mega Drive or\n"
                  "      Neo Geo (MAME zip) ROM\n"
@@ -63,7 +63,8 @@ bool wants_play(int argc, char** argv) {
     unsigned roms = 0;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
-        if ((a == "--frames" || a == "--ppm" || a == "--input") && i + 1 < argc) i++;
+        if ((a == "--frames" || a == "--ppm" || a == "--input" || a == "--load-state" || a == "--save-state") &&
+            i + 1 < argc) i++;
         else if (a.rfind("-", 0) == 0) return false;
         else roms++;
     }

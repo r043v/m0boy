@@ -18,6 +18,8 @@ typedef struct {
     unsigned width, height, stride;    /* stride in pixels */
 } M0Picture;
 
+typedef void (*M0StateIo)(void *data, uint32_t bytes, void *ctx);
+
 typedef struct M0Machine {
     const char *id, *name;
     const char *const *buttons;        /* names of the console's buttons, bit 0 first */
@@ -32,6 +34,9 @@ typedef struct M0Machine {
     void (*audio)(int16_t *stereo, unsigned frames); /* the sound of the last frame */
     /* instead of load, for a cartridge that is not one flat file */
     int (*load_path)(const char *path, const char **why);
+    /* Streams the machine through io, between two frames: the same blocks in the
+     * same order to save (load 0) and to load.  NULL: no save states yet. */
+    void (*state_io)(M0StateIo io, void *ctx, int load);
 } M0Machine;
 
 /* M0_* bit -> console bit, for map_pad */

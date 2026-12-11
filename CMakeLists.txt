@@ -277,6 +277,11 @@ if(BUILD_TESTS)
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_sg1000_player.py"
                     "$<TARGET_FILE:sg1000_play>" "$<TARGET_FILE:sg1000_host>")
     endif()
+    if(TARGET m0boy_player)
+        add_test(NAME player_save_states
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_player_state.py"
+                    "$<TARGET_FILE:m0boy>")
+    endif()
     add_test(NAME profile_rom_cache_simulation
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_romsim.py"
                 "$<TARGET_FILE:m0romsim>" "$<TARGET_FILE:gg_host>")

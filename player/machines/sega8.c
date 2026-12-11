@@ -85,6 +85,6 @@ static void audio(int16_t *out, unsigned frames) {
 
 static const char *const buttons[] = {"up", "down", "left", "right", "1", "2", "start", "pause"};
 const M0Machine m0_machine_gg = {"gg", "Game Gear", buttons, 8, 44100, 16688000,
-                                 load_gg, map_gg, run_frame, picture, audio};
+                                 load_gg, map_gg, run_frame, picture, audio, NULL, gg_state_io};
 const M0Machine m0_machine_sms = {"sms", "Master System", buttons, 8, 44100, 16688000,
-                                  load_sms, map_sms, run_frame, picture, audio};
+                                  load_sms, map_sms, run_frame, picture, audio, NULL, gg_state_io};
