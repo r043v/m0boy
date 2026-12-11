@@ -465,10 +465,18 @@ static Plan plan_of(const M0BuildRequest& rq) {
     return p;
 }
 
-// The Saturn profile (SH-2 coverage): beside the ROM, else in the output directory.
-static fs::path saturn_profile(const fs::path& rom, const fs::path& out, const std::string& name) {
-    for (const fs::path& dir : {rom.parent_path(), out})
-        if (fs::is_regular_file(dir / (name + ".sh2"))) return dir / (name + ".sh2");
+// The Saturn profile (SH-2 coverage): the campaign's merged one, else one beside the ROM or in the output directory.
+static fs::path saturn_profile(const Plan& p) {
+    if (fs::is_regular_file(p.ddir / "coverage.sh2")) return p.ddir / "coverage.sh2";
+    for (const fs::path& dir : {p.rom.parent_path(), p.out})
+        if (fs::is_regular_file(dir / (p.name + ".sh2"))) return dir / (p.name + ".sh2");
+    return {};
+}
+
+// The GP32 code map deepeel writes beside its coverage; its image sits next to it.
+static fs::path gp32_map(const Plan& p) {
+    for (const fs::path& dir : {p.ddir, p.rom.parent_path()})
+        if (fs::is_regular_file(dir / (p.name + ".code"))) return dir / (p.name + ".code");
     return {};
 }
 
@@ -480,10 +488,54 @@ static bool locate(const fs::path& dir, const std::string& name, fs::path& cov, 
     return true;
 }
 
-static void publish(M0BuildResult* result, const fs::path& program, const fs::path& build_dir) {
-    if (!result) return;
-    snprintf(result->program, sizeof result->program, "%s", program.c_str());
-    snprintf(result->build_dir, sizeof result->build_dir, "%s", build_dir.c_str());
+// The release directory and the two archives, the same for every console.  `files`
+// is what the release holds, the program first; `command` runs it from there when
+// it needs arguments (written as run.sh).
+static void ship(const Plan& p, const fs::path& project, const std::vector<fs::path>& files, const std::string& command,
+                 const fs::path& cov, const fs::path& png, M0BuildResult* result) {
+    const std::string stem = p.name + "-" + p.target;
+    const fs::path rel = p.out / (stem + "-release");
+    std::error_code ec;
+    fs::remove_all(rel, ec);
+    fs::create_directories(rel);
+    for (const auto& file : files)
+        fs::copy_file(file, rel / file.filename(), fs::copy_options::overwrite_existing);
+    if (!command.empty()) {
+        std::ofstream(rel / "run.sh") << "#!/bin/sh\ncd \"$(dirname \"$0\")\" && exec " << command << " \"$@\"\n";
+        fs::permissions(rel / "run.sh", fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                        fs::perm_options::add);
+    }
+    if (!files.empty() && p.target == "pc" && result)
+        snprintf(result->program, sizeof result->program, "%s", (rel / files.front().filename()).c_str());
+    if (files.empty()) say("warning: no binary or firmware was produced for " + p.target + "; the project is in the source archive");
+    if (!png.empty()) {
+        fs::copy_file(png, p.out / png.filename(), fs::copy_options::overwrite_existing, ec);
+        fs::copy_file(png, rel / png.filename(), fs::copy_options::overwrite_existing, ec);
+    }
+    std::ofstream(rel / "README.txt") << p.name << " - " << p.system << " recompiled for " << p.target << " by m0boy\n"
+        << "coverage: " << (!cov.empty() ? cov.filename().string() : std::string("none (static walk)")) << "\n"
+        << (command.empty() ? "Controls and options: the in-game menu; states and saves go beside the executable.\n"
+                            : "Run: ./run.sh\n")
+        << "Counts printed by the tools are observations of this build, not hardware measurements.\n";
+    make_tar(p.out / (stem + "-release.tar.gz"), {{rel, stem + "-release"}});
+    const std::string root = stem + "-source";
+    std::vector<std::pair<fs::path, std::string>> items = {{project, root + "/project"}};
+    if (!cov.empty()) items.push_back({cov, root + "/coverage/" + cov.filename().string()});
+    if (!png.empty()) items.push_back({png, root + "/coverage/" + png.filename().string()});
+    make_tar(p.out / (stem + "-source.tar.gz"), items);
+    say("done: " + p.out.string());
+}
+
+// One word of a /bin/sh command line.
+static std::string quoted(const std::string& word) {
+    std::string out = "'";
+    for (char c : word) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return out + "'";
+}
+
+static void cmake_build(const fs::path& project, const fs::path& build_dir, unsigned jobs) {
+    must({"cmake", "-S", project.string(), "-B", build_dir.string(), "-DCMAKE_BUILD_TYPE=Release"}, true);
+    must({"cmake", "--build", build_dir.string(), "-j", std::to_string(jobs)}, true);
 }
 
 static void build(const M0BuildRequest& rq, M0BuildResult* result) {
@@ -498,36 +550,37 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     fs::create_directories(out);
     say(rom.filename().string() + ": " + system + " -> " + target);
 
-    if (system == "saturn") {
+    if (system == "saturn" || system == "gp32") {
         const fs::path project = out / "project";
+        std::error_code ec;
+        fs::remove_all(project, ec);
         std::vector<std::string> args = {rom.string(), "--system", system, "--target", target,
                                          "-o", project.string()};
-        if (std::find(extra.begin(), extra.end(), "--coverage") == extra.end()) {
-            const fs::path profile = saturn_profile(rom, out, name);
-            if (!profile.empty()) args.insert(args.end(), {"--coverage", profile.string()});
-        }
+        const fs::path profile = system == "saturn" ? saturn_profile(p) : gp32_map(p);
+        const bool given = std::find(extra.begin(), extra.end(), "--coverage") != extra.end();
+        if (!profile.empty() && !given) args.insert(args.end(), {"--coverage", profile.string()});
         args.insert(args.end(), extra.begin(), extra.end());
         if (int rc = m0recomp_call(args)) die("m0recomp failed (" + std::to_string(rc) + ")");
         const fs::path build = project / "build";
-        std::vector<std::string> configure = {"cmake", "-G", "Ninja", "-S", project.string(),
-                                              "-B", build.string(), "-DCMAKE_BUILD_TYPE=Release"};
-        must(configure, true);
-        must({"cmake", "--build", build.string(), "-j", std::to_string(jobs)}, true);
-        publish(result, build / "saturn_host", build);
-        return;
-    }
-
-    if (system == "gp32") {
-        const fs::path project = out / "project";
-        std::vector<std::string> args = {rom.string(), "--system", system, "--target", target,
-                                         "-o", project.string()};
-        args.insert(args.end(), extra.begin(), extra.end());
-        if (int rc = m0recomp_call(args)) die("m0recomp failed (" + std::to_string(rc) + ")");
-        const fs::path build = project / "build";
-        must({"cmake", "-G", "Ninja", "-S", project.string(), "-B", build.string(),
-              "-DCMAKE_BUILD_TYPE=Release"}, true);
-        must({"cmake", "--build", build.string(), "-j", std::to_string(jobs)}, true);
-        publish(result, {}, build);
+        cmake_build(project, build, jobs);
+        if (result) snprintf(result->build_dir, sizeof result->build_dir, "%s", build.c_str());
+        fs::path cov, png, rt;
+        locate(ddir, name, cov, png, rt);
+        std::vector<fs::path> files;
+        std::string command;
+        if (system == "saturn") {
+            files = {build / "saturn_host"};
+            command = "./saturn_host " + quoted(rom.string());
+        } else if (fs::is_regular_file(project / "app/settings.sh")) {
+            // the recompiled application: the player and the application it runs
+            std::string app;
+            for (const auto& e : fs::directory_iterator(project / "app"))
+                if (e.path().stem() == "app" && e.path().extension() != ".code") app = e.path().filename().string();
+            const fs::path player = build / (target == "pc" ? "m0_gp32_sdl" : "m0_gp32_boot");
+            files = {player, project / "app" / app};
+            command = "./" + player.filename().string() + " --hle " + app + " --eeprom gp32.eeprom";
+        } else say("warning: no deepeel code map: the project interprets the application");
+        ship(p, project, files, command, cov, png, result);
         return;
     }
 
@@ -552,7 +605,6 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     if (prefix.empty()) prefix = "game";
     std::vector<std::string> gen = {rom.string(), "--system", system, "--target", target,
                                     "--output-prefix", prefix, "-o", project.string(), "-j", std::to_string(jobs)};
-    if (!png.empty()) { std::error_code e2; fs::copy_file(png, out / png.filename(), fs::copy_options::overwrite_existing, e2); }
     // what the generators read; `cov` stays the explorer's own file
     const fs::path code = have ? capped_cov(cov, out / (name + ".build.cov")) : cov;
     if (have && (system == "sg1000" || system == "gg" || system == "sms" || system == "msx")) {
@@ -609,10 +661,7 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     gen.insert(gen.end(), extra.begin(), extra.end());
     if (int rc = m0recomp_call(gen)) die("m0recomp failed (" + std::to_string(rc) + ")");
 
-    fs::path rel = out / (name + "-" + target + "-release");
-    fs::remove_all(rel, ec);
-    fs::create_directories(rel);
-    bool shipped = false;
+    std::vector<fs::path> files;
     if (target == "pc" && fs::is_regular_file(project / "CMakeLists.txt")) {
         fs::path b = project / "build";
         must({"cmake", "-S", project.string(), "-B", b.string(), "-DCMAKE_BUILD_TYPE=Release",
@@ -665,34 +714,18 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
                       "-DJOBS=" + std::to_string(jobs), "-P", script.string()});
             } else say("warning: --pgo: this project has no single program to train; built without a profile");
         }
-        for (const auto& program : programs()) {
-            fs::copy_file(program, rel / program.filename(), fs::copy_options::overwrite_existing);
-            if (!shipped) publish(result, rel / program.filename(), b);
-            shipped = true;
-        }
+        files = programs();
+        if (result) snprintf(result->build_dir, sizeof result->build_dir, "%s", b.c_str());
     } else if (target != "pc") {
         for (auto& e : fs::recursive_directory_iterator(project)) {
             std::string fn = e.path().filename().string(), full = e.path().string();
             if (e.is_regular_file() && (fn == "firmware.bin" || fn == "firmware.elf") && full.find("/src/") == std::string::npos) {
-                fs::copy_file(e.path(), rel / fn, fs::copy_options::overwrite_existing); shipped = true;
+                files.push_back(e.path());
             }
         }
     }
     if (pgo && target != "pc") say("warning: --pgo only applies to the pc target: a profile recorded here does not fit another compiler");
-    if (!shipped) say("warning: no binary or firmware was produced for " + target + "; the project is in the source archive");
-    if (!png.empty()) fs::copy_file(png, rel / png.filename(), fs::copy_options::overwrite_existing, ec);
-    std::ofstream(rel / "README.txt") << name << " - " << system << " recompiled for " << target << " by m0boy\n"
-        << "coverage: " << (have ? cov.filename().string() : std::string("none (static walk)")) << "\n"
-        << "Controls and options: the in-game menu; states and saves go beside the executable.\n"
-        << "Counts printed by the tools are observations of this build, not hardware measurements.\n";
-
-    make_tar(out / (name + "-" + target + "-release.tar.gz"), {{rel, name + "-" + target + "-release"}});
-    std::string root = name + "-" + target + "-source";
-    std::vector<std::pair<fs::path, std::string>> items = {{project, root + "/project"}};
-    if (have) items.push_back({cov, root + "/coverage/" + cov.filename().string()});
-    if (!png.empty()) items.push_back({png, root + "/coverage/" + png.filename().string()});
-    make_tar(out / (name + "-" + target + "-source.tar.gz"), items);
-    say("done: " + out.string());
+    ship(p, project, files, {}, have ? cov : fs::path(), png, result);
 }
 
 }  // namespace m0build
@@ -714,8 +747,8 @@ extern "C" int m0recomp_inspect(const M0BuildRequest* rq, M0BuildInfo* info) {
         snprintf(info->name, sizeof info->name, "%s", p.name.c_str());
         snprintf(info->out, sizeof info->out, "%s", p.out.c_str());
         snprintf(info->coverage_dir, sizeof info->coverage_dir, "%s", p.ddir.c_str());
-        info->needs_coverage = p.system == "saturn"
-            ? saturn_profile(p.rom, p.out, p.name).empty()
+        info->needs_coverage = p.system == "saturn" ? saturn_profile(p).empty()
+            : p.system == "gp32" ? gp32_map(p).empty()
             : covered.count(p.system) && !locate(p.ddir, p.name, cov, png, rt) && !locate(p.rom.parent_path(), p.name, cov, png, rt);
     } catch (const std::exception& e) { std::cerr << "m0boy: " << e.what() << std::endl; return 1; }
     return 0;

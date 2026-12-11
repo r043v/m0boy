@@ -213,6 +213,10 @@ std::optional<SystemId> detect_system(const std::filesystem::path& path) {
     if (ext == ".vec") return SystemId::vectrex;
     if (ext == ".md" || ext == ".gen") return SystemId::megadrive;
     if ((ext == ".iso" || ext == ".bin" || ext == ".mdf") && saturn::has_header(path)) return SystemId::saturn;
+    if (ext == ".cue") { // a disc's sheet: the header sits in the track it names
+        std::string error;
+        if (saturn::inspect(path, error)) return SystemId::saturn;
+    }
     if (ext == ".fxe") return SystemId::gp32;
     if (ext == ".sfc" || ext == ".smc" || ext == ".swc") return SystemId::snes;
     if (ext == ".ngp" || ext == ".ngc" || ext == ".ngd") return SystemId::ngp;
