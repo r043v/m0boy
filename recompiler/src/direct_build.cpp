@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -161,6 +162,52 @@ fs::path self_dir() { return m0proc::self_dir(); }
 bool runnable(const fs::path& p) { return m0proc::runnable(p); }
 fs::path on_path(const std::string& name) { return m0proc::on_path(name); }
 
+// Windows: with no compiler on the machine, the program fetches a reduced mingw-w64 GCC (and the SDL2 files) once into
+// %LOCALAPPDATA%\\m0boy, checks its sha256, and uses it from then on.  M0BOY_NO_DOWNLOAD=1 forbids it.
+#ifdef _WIN32
+constexpr const char* kToolchainUrl = "https://github.com/r043v/deepeel/releases/download/toolchain-win64/m0boy-toolchain-win64.zip";
+constexpr const char* kToolchainSha256 = "1e8b166f7e72da41898534fe1ed9b48d385f5af7118eab605172e26f4e057de7";
+
+fs::path downloaded_root() {
+    const char* base = getenv("LOCALAPPDATA");
+    if (!base) base = getenv("USERPROFILE");
+    if (!base) return {};
+    return fs::path(base) / "m0boy" / (std::string("toolchain-") + std::string(kToolchainSha256).substr(0, 8));
+}
+
+fs::path fetch_toolchain() {
+    const fs::path root = downloaded_root();
+    if (root.empty() || getenv("M0BOY_NO_DOWNLOAD")) return {};
+    if (fs::is_regular_file(root / "toolchain" / "bin" / "gcc.exe")) return root;
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    const fs::path zip = root / "toolchain.zip", log = root / "download.log";
+    std::cerr << "m0boy: no C compiler found; downloading the build toolchain once (87 MB) into " << root.string() << std::endl;
+    if (spawn_wait({"curl.exe", "-fL", "--retry", "3", "-o", zip.string(), kToolchainUrl}, {}, log) != 0) {
+        std::cerr << "m0boy: download failed (see " << log.string() << "); fetch " << kToolchainUrl << " and unpack it beside the program" << std::endl;
+        return {};
+    }
+    std::string out;
+    m0proc::Spec spec;
+    spec.argv = {"certutil", "-hashfile", zip.string(), "SHA256"};
+    m0proc::run(spec, &out);
+    std::string hash;   // the second line, spaces removed
+    { std::istringstream in(out); std::string line; std::getline(in, line); std::getline(in, hash); }
+    hash.erase(std::remove_if(hash.begin(), hash.end(), [](unsigned char c) { return std::isspace(c); }), hash.end());
+    if (hash != kToolchainSha256) {
+        std::cerr << "m0boy: the downloaded toolchain does not match its checksum; removed" << std::endl;
+        fs::remove(zip, ec);
+        return {};
+    }
+    if (spawn_wait({"tar.exe", "-xf", zip.string(), "-C", root.string()}, {}, log) != 0) {
+        std::cerr << "m0boy: could not unpack the toolchain (see " << log.string() << ")" << std::endl;
+        return {};
+    }
+    fs::remove(zip, ec);
+    return root;
+}
+#endif
+
 struct Toolchain {
     fs::path cc, cxx;
     bool gnu = true;
@@ -179,6 +226,12 @@ const Toolchain& toolchain() {
         if (t.cc.empty())
             for (const char* n : {"gcc", "cc", "x86_64-w64-mingw32-gcc", "clang"})
                 if (!(t.cc = on_path(n)).empty()) break;
+#ifdef _WIN32
+        if (t.cc.empty()) {
+            const fs::path root = fetch_toolchain();
+            if (!root.empty()) t.cc = root / "toolchain" / "bin" / "gcc.exe";
+        }
+#endif
         if (t.cc.empty()) return t;
         if (const char* e = getenv("M0BOY_CXX")) t.cxx = e;
         else {
@@ -218,7 +271,10 @@ Sdl2 sdl2_flags() {
             if (const char* l = getenv("M0BOY_SDL2_LIBS")) f.libs = split_words(l);
             return f;
         }
-        const fs::path dir = self_dir() / "sdl2";
+        fs::path dir = self_dir() / "sdl2";
+#ifdef _WIN32
+        if (!fs::is_regular_file(dir / "flags.txt") && !downloaded_root().empty()) dir = downloaded_root() / "sdl2";
+#endif
         if (fs::is_regular_file(dir / "flags.txt")) {
             std::istringstream in(slurp(dir / "flags.txt"));
             std::string c, l;

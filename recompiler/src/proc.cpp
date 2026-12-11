@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "proc.h"
 
 #include <cstdio>
@@ -67,6 +68,8 @@ int run(const Spec& spec, std::string* capture) {
         DWORD n;
         while (ReadFile(read_end, buf, sizeof buf, &n, nullptr) && n) capture->append(buf, n);
         CloseHandle(read_end);
+        // text-mode children write CRLF; callers parse lines, so hand them LF only
+        capture->erase(std::remove(capture->begin(), capture->end(), '\r'), capture->end());
     }
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 128;
