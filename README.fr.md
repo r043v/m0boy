@@ -44,8 +44,8 @@ build/bin/m0boy jeu.gb pokitto       # autre console : projet (+ firmware si la 
 ```
 
 Pour jouer, la ROM suffit : Game Boy (Color), NES (mappers 0 et 2), PC Engine,
-Neo Geo Pocket, Game Gear, Master System, SG-1000, Super NES, WonderSwan et
-Mega Drive. Les touches sont celles de
+Neo Geo Pocket, Game Gear, Master System, SG-1000, MSX (première génération),
+Super NES, WonderSwan et Mega Drive. Les touches sont celles de
 la fenêtre PC ; `--frames N --ppm image.ppm` tourne sans attendre et enregistre
 la dernière image.
 

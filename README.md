@@ -43,8 +43,8 @@ build/bin/m0boy game.gb pokitto      # another console: project (+ firmware when
 ```
 
 Playing needs nothing but the ROM: Game Boy (Color), NES (mappers 0 and 2),
-PC Engine, Neo Geo Pocket, Game Gear, Master System, SG-1000, Super NES,
-WonderSwan and Mega Drive. Keys are
+PC Engine, Neo Geo Pocket, Game Gear, Master System, SG-1000, MSX
+(first generation), Super NES, WonderSwan and Mega Drive. Keys are
 those of the PC window; `--frames N --ppm shot.ppm` runs without waiting and
 saves the last picture.
 

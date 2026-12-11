@@ -64,5 +64,10 @@ static void audio(int16_t *out, unsigned frames) {
 }
 
 static const char *const buttons[] = {"up", "down", "left", "right", "1", "2", "pause"};
-const M0Machine m0_machine_sg1000 = {"sg1000", "SG-1000", buttons, 7, 44100, 16688000,
+#if SG_MSX /* the same board and video chip, with the MSX's own sound and cartridge */
+const M0Machine m0_machine_msx = {"msx", "MSX", buttons, 7,
+#else
+const M0Machine m0_machine_sg1000 = {"sg1000", "SG-1000", buttons, 7,
+#endif
+                                     44100, 16688000,
                                      load, map_pad, run_frame, picture, audio};

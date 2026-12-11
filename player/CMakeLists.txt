@@ -37,6 +37,7 @@ m0boy_player_machine(pce DESCRIPTORS pce MACHINES pce DEFINES M0_NO_INPUT_PROBE
 m0boy_player_machine(ngp DESCRIPTORS ngp MACHINES ngp)
 m0boy_player_machine(sega8 DESCRIPTORS gg sms MACHINES gamegear z80)
 m0boy_player_machine(sg1000 DESCRIPTORS sg1000 MACHINES sg1000 z80)
+m0boy_player_machine(msx DESCRIPTORS msx ADAPTER machines/sg1000.c MACHINES msx z80)
 m0boy_player_machine(snes DESCRIPTORS snes MACHINES snes)
 m0boy_player_machine(ws DESCRIPTORS ws MACHINES wonderswan)
 m0boy_player_machine(md DESCRIPTORS md MACHINES megadrive DEFINES MD_ROM_EXTERNAL)
