@@ -6,6 +6,9 @@
 //   <out>/<name>-<target>-source.tar.gz    generated C project + coverage used
 // deepeel's map PNG is kept in <out>/ (and in the source archive).
 #include "driver.h"
+#ifdef M0BOY_HAVE_PLAYER
+#include "m0boy/play.h"
+#endif
 #ifdef M0BOY_HAVE_NEOGEO
 extern "C" {
 #include "neogeo_rom.h"
@@ -27,6 +30,8 @@ void usage() {
                  "  target: pc (default: this machine), meta, pokitto, espboy, odroid, aka\n"
                  "  writes <ROM stem>.m0boy/<name>-<target>-release.tar.gz and -source.tar.gz\n"
                  "  --run starts the GP32 or Saturn emulator after building it\n"
+                 "  m0boy --play ROM [--frames N] [--ppm FILE] [--input FILE]\n"
+                 "      plays a NES, PC Engine, Neo Geo Pocket, Game Gear, Master System or SG-1000 ROM\n"
                  "  m0boy TOPHUNTR.ZIP --run [--bios FILE] [-- --frames N --ppm FILE]\n";
 }
 
@@ -49,6 +54,9 @@ void explore(const M0BuildInfo& info, const fs::path& rom, unsigned jobs) {
 }
 
 int front(int argc, char** argv) {
+#ifdef M0BOY_HAVE_PLAYER
+    if (argc > 1 && std::string(argv[1]) == "--play") return m0boy_play(argc - 1, argv + 1);
+#endif
     std::string rom_arg, target, out_arg, forced, bios, deepeel_dir;
     unsigned jobs = 0; bool no_deepeel = false, pgo = false;
     std::vector<std::string> extra;
