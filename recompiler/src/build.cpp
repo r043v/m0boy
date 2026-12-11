@@ -2,15 +2,11 @@
 // source archives.  It never runs the explorer: the caller provides the coverage.
 #include <zlib.h>
 
+#include "direct_build.h"
 #include "driver.h"
 #include "m0boy/deepeel_cov.h"
 #include "m0boy/m0recomp.h"
 #include "m0_msx_layout.h"
-#ifdef M0BOY_HAVE_NEOGEO
-extern "C" {
-#include "neogeo_rom.h"
-}
-#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -25,10 +21,7 @@ extern "C" {
 #include <stdexcept>
 #include <thread>
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "proc.h"
 
 namespace m0build {
 
@@ -40,59 +33,18 @@ int run(const std::vector<std::string>& args, std::string* capture, bool quiet) 
     std::string line;
     for (auto& a : args) line += (line.empty() ? "" : " ") + a;
     if (!capture) say(line);
-    int pipefd[2] = {-1, -1};
-    if (capture && pipe(pipefd) != 0) die("pipe failed");
-    pid_t pid = fork();
-    if (pid < 0) die("fork failed");
-    if (pid == 0) {
-        if (capture) { dup2(pipefd[1], 1); close(pipefd[0]); close(pipefd[1]); }
-        else if (quiet) { int n = open("/dev/null", O_WRONLY); dup2(n, 1); }
-        std::vector<char*> av;
-        for (auto& a : args) av.push_back(const_cast<char*>(a.c_str()));
-        av.push_back(nullptr);
-        execvp(av[0], av.data());
-        _exit(127);
-    }
-    if (capture) {
-        close(pipefd[1]);
-        char buf[4096]; ssize_t n;
-        while ((n = read(pipefd[0], buf, sizeof buf)) > 0) capture->append(buf, (size_t)n);
-        close(pipefd[0]);
-    }
-    int st = 0;
-    waitpid(pid, &st, 0);
-    return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+    m0proc::Spec spec;
+    spec.argv = args;
+    spec.quiet = quiet && !capture;
+    return m0proc::run(spec, capture);
 }
-// Runs a library entry point (m0recomp_main) in a forked child: the generators keep
-// process-wide state and may call exit(), so each run is isolated; no executable is involved.
+// Runs a library entry point (m0recomp_main) in a process of its own: the generators keep
+// process-wide state and may call exit(), so each run is isolated.
 static int run_fn(int (*fn)(int, char**), const std::string& label, std::vector<std::string> args, std::string* capture) {
-    args.insert(args.begin(), label);
-    std::string line;
-    for (auto& a : args) line += (line.empty() ? "" : " ") + a;
+    std::string line = label;
+    for (auto& a : args) line += " " + a;
     if (!capture) say(line);
-    int pipefd[2] = {-1, -1};
-    if (capture && pipe(pipefd) != 0) die("pipe failed");
-    fflush(nullptr);
-    pid_t pid = fork();
-    if (pid < 0) die("fork failed");
-    if (pid == 0) {
-        if (capture) { dup2(pipefd[1], 1); close(pipefd[0]); close(pipefd[1]); }
-        std::vector<char*> av;
-        for (auto& a : args) av.push_back(const_cast<char*>(a.c_str()));
-        av.push_back(nullptr);
-        int rc = fn((int)args.size(), av.data());
-        fflush(nullptr);
-        _exit(rc);
-    }
-    if (capture) {
-        close(pipefd[1]);
-        char buf[4096]; ssize_t n;
-        while ((n = read(pipefd[0], buf, sizeof buf)) > 0) capture->append(buf, (size_t)n);
-        close(pipefd[0]);
-    }
-    int st = 0;
-    waitpid(pid, &st, 0);
-    return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+    return m0proc::run_in_child(fn, label, args, capture);
 }
 static int m0recomp_call(const std::vector<std::string>& a, std::string* capture = nullptr) {
     return run_fn(m0recomp_main, "m0recomp", a, capture);
@@ -103,24 +55,17 @@ static void must(const std::vector<std::string>& args, bool quiet = false) {
     if (rc) die("failed (" + std::to_string(rc) + "): " + args[0]);
 }
 
-static fs::path self_dir() {
-    std::error_code ec;
-    fs::path p = fs::read_symlink("/proc/self/exe", ec);
-    return ec ? fs::path(".") : p.parent_path();
-}
+static fs::path self_dir() { return m0proc::self_dir(); }
 
-bool executable(const fs::path& p) { return fs::is_regular_file(p) && access(p.c_str(), X_OK) == 0; }
+bool executable(const fs::path& p) { return m0proc::runnable(p); }
 
 fs::path find_tool(const char* name, const char* env) {
     if (const char* e = getenv(env)) if (executable(e)) return e;
-    fs::path sib = self_dir() / name;
+    fs::path sib = self_dir() / m0proc::exe_name(name);
     if (executable(sib)) return sib;
-    if (const char* path = getenv("PATH")) {
-        std::stringstream ss(path); std::string d;
-        while (std::getline(ss, d, ':')) if (!d.empty() && executable(fs::path(d) / name)) return fs::path(d) / name;
-    }
+    if (fs::path p = m0proc::on_path(name); !p.empty()) return p;
     for (const char* rel : {"../memscan/build", "../deepeel/build"}) {
-        fs::path p = self_dir() / "../.." / rel / name;   // <repo>/build/bin -> <repo>/..
+        fs::path p = self_dir() / "../.." / rel / m0proc::exe_name(name);   // <repo>/build/bin -> <repo>/..
         std::error_code ec;
         p = fs::weakly_canonical(p, ec);
         if (executable(p)) return p;
@@ -132,10 +77,6 @@ std::string lower(std::string s) { for (auto& c : s) c = (char)tolower((unsigned
 
 std::string detect_system(const fs::path& rom, const std::string& forced) {
     if (!forced.empty()) return forced;
-#ifdef M0BOY_HAVE_NEOGEO
-    if (lower(rom.extension().string()) == ".zip" && ng_tophuntr_verify(rom.c_str()))
-        return "neogeo";
-#endif
     std::string out;
     m0recomp_call({rom.string(), "--info"}, &out);
     std::stringstream ss(out); std::string line;
@@ -400,7 +341,7 @@ void physical_map(const std::string& raw, const fs::path& dst) {
 
 struct Tar {
     gzFile gz;
-    explicit Tar(const fs::path& p) { gz = gzopen(p.c_str(), "wb9"); if (!gz) die("cannot write " + p.string()); }
+    explicit Tar(const fs::path& p) { gz = gzopen(p.string().c_str(), "wb9"); if (!gz) die("cannot write " + p.string()); }
     void header(const std::string& name, uint64_t size, char type, unsigned mode) {
         char h[512] = {0};
         std::string pre, nm = name;
@@ -480,6 +421,19 @@ static fs::path gp32_map(const Plan& p) {
     return {};
 }
 
+// Consoles whose project is one host program, built and shipped by the short path.
+static bool takes_own_profile(const std::string& system) {
+    return system == "saturn" || system == "gp32" || system == "neogeo";
+}
+
+static fs::path own_profile(const Plan& p) {
+    if (p.system == "saturn") return saturn_profile(p);
+    if (p.system == "gp32") return gp32_map(p);
+    for (const fs::path& dir : {p.ddir, p.rom.parent_path()})
+        if (fs::is_regular_file(dir / (p.name + ".cov"))) return dir / (p.name + ".cov");
+    return {};
+}
+
 static bool locate(const fs::path& dir, const std::string& name, fs::path& cov, fs::path& png, fs::path& rt) {
     cov = dir / (name + ".cov");
     if (!fs::is_regular_file(cov)) { cov.clear(); return false; }
@@ -506,7 +460,7 @@ static void ship(const Plan& p, const fs::path& project, const std::vector<fs::p
                         fs::perm_options::add);
     }
     if (!files.empty() && p.target == "pc" && result)
-        snprintf(result->program, sizeof result->program, "%s", (rel / files.front().filename()).c_str());
+        snprintf(result->program, sizeof result->program, "%s", (rel / files.front().filename()).string().c_str());
     if (files.empty()) say("warning: no binary or firmware was produced for " + p.target + "; the project is in the source archive");
     if (!png.empty()) {
         fs::copy_file(png, p.out / png.filename(), fs::copy_options::overwrite_existing, ec);
@@ -534,6 +488,15 @@ static std::string quoted(const std::string& word) {
 }
 
 static void cmake_build(const fs::path& project, const fs::path& build_dir, unsigned jobs) {
+    // the compiler alone when the project carries a manifest; CMake otherwise (GP32, firmwares, Vulkan Saturn)
+    if (direct_possible(project)) {
+        DirectOptions dopt;
+        dopt.jobs = jobs;
+        dopt.build_dir = build_dir;
+        dopt.pgo_dir = build_dir / "pgo";
+        direct_build(project, dopt);
+        return;
+    }
     must({"cmake", "-S", project.string(), "-B", build_dir.string(), "-DCMAKE_BUILD_TYPE=Release"}, true);
     must({"cmake", "--build", build_dir.string(), "-j", std::to_string(jobs)}, true);
 }
@@ -550,20 +513,22 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     fs::create_directories(out);
     say(rom.filename().string() + ": " + system + " -> " + target);
 
-    if (system == "saturn" || system == "gp32") {
+    if (takes_own_profile(system)) {
         const fs::path project = out / "project";
         std::error_code ec;
         fs::remove_all(project, ec);
         std::vector<std::string> args = {rom.string(), "--system", system, "--target", target,
                                          "-o", project.string()};
-        const fs::path profile = system == "saturn" ? saturn_profile(p) : gp32_map(p);
+        fs::path profile = own_profile(p);
+        // the .cov takes the same cap on suspect code as on every other console
+        if (system == "neogeo" && !profile.empty()) profile = capped_cov(profile, out / (name + ".capped.cov"));
         const bool given = std::find(extra.begin(), extra.end(), "--coverage") != extra.end();
         if (!profile.empty() && !given) args.insert(args.end(), {"--coverage", profile.string()});
         args.insert(args.end(), extra.begin(), extra.end());
         if (int rc = m0recomp_call(args)) die("m0recomp failed (" + std::to_string(rc) + ")");
         const fs::path build = project / "build";
         cmake_build(project, build, jobs);
-        if (result) snprintf(result->build_dir, sizeof result->build_dir, "%s", build.c_str());
+        if (result) snprintf(result->build_dir, sizeof result->build_dir, "%s", build.string().c_str());
         fs::path cov, png, rt;
         locate(ddir, name, cov, png, rt);
         std::vector<fs::path> files;
@@ -571,6 +536,9 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         if (system == "saturn") {
             files = {build / "saturn_host"};
             command = "./saturn_host " + quoted(rom.string());
+        } else if (system == "neogeo") {
+            files = {build / "neogeo_host", rom};
+            command = "./neogeo_host " + quoted(rom.filename().string()) + " --play";
         } else if (fs::is_regular_file(project / "app/settings.sh")) {
             // the recompiled application: the player and the application it runs
             std::string app;
@@ -664,9 +632,18 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     std::vector<fs::path> files;
     if (target == "pc" && fs::is_regular_file(project / "CMakeLists.txt")) {
         fs::path b = project / "build";
-        must({"cmake", "-S", project.string(), "-B", b.string(), "-DCMAKE_BUILD_TYPE=Release",
-              "-DM0BOY_PGO=off"}, true);
-        must({"cmake", "--build", b.string(), "-j", std::to_string(jobs)}, true);
+        // the compiler alone when the project carries a manifest; CMake otherwise (or with M0BOY_CMAKE set)
+        const bool direct = direct_possible(project);
+        DirectOptions dopt;
+        dopt.jobs = jobs;
+        dopt.build_dir = b;
+        dopt.pgo_dir = b / "pgo";
+        if (direct && !pgo) direct_build(project, dopt);
+        else if (!direct) {
+            must({"cmake", "-S", project.string(), "-B", b.string(), "-DCMAKE_BUILD_TYPE=Release",
+                  "-DM0BOY_PGO=off"}, true);
+            must({"cmake", "--build", b.string(), "-j", std::to_string(jobs)}, true);
+        }
         auto programs = [&b]() {
             std::vector<fs::path> found;
             for (auto& e : fs::directory_iterator(b))
@@ -675,14 +652,16 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
             return found;
         };
         if (pgo) {
-            const auto built = programs();
+            std::vector<fs::path> built;
+            if (direct) for (const auto& n : direct_programs(project)) built.push_back(b / n);
+            else built = programs();
             const fs::path script = project / "m0boy_pgo.cmake";
-            if (built.size() == 1 && fs::is_regular_file(script)) {
+            if (built.size() == 1 && (direct || fs::is_regular_file(script))) {
                 // The game itself is the training run, headless, for 3600 frames.  The
                 // windows built on pc_hw.c are bounded by M0_FRAMES, the others by
                 // --frames; an unbounded one would never end.
-                setenv("SDL_VIDEODRIVER", "dummy", 1);
-                setenv("SDL_AUDIODRIVER", "dummy", 1);
+                m0proc::set_env("SDL_VIDEODRIVER", "dummy");
+                m0proc::set_env("SDL_AUDIODRIVER", "dummy");
                 bool shared_hw = false;
                 for (auto& e : fs::recursive_directory_iterator(project))
                     if (e.path().filename() == "pc_hw.c") shared_hw = true;
@@ -704,18 +683,37 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
                     size_t used = 0;
                     for (size_t i = 0; i < states.size() && used < most; i += step, used++) lf << states[i] << '\n';
                     say("pgo: training from " + std::to_string(used) + " of deepeel's " + std::to_string(states.size()) + " snapshots");
-                    setenv("M0_TRAIN_STATES", list.c_str(), 1);
+                    m0proc::set_env("M0_TRAIN_STATES", list.string());
                 }
                 if (shared_hw) {
-                    if (states.empty()) setenv("M0_FRAMES", "3600", 0);
-                    setenv("M0_TURBO", "1", 1);
+                    if (states.empty()) m0proc::set_env("M0_FRAMES", "3600", false);
+                    m0proc::set_env("M0_TURBO", "1");
                 } else if (states.empty()) train += ";--frames;3600"; // else the list ends it
+                if (direct) {
+                    // instrumented build, the training run in the build directory, optimised build: the same objects
+                    std::error_code gone;
+                    fs::remove_all(dopt.pgo_dir, gone);   // a profile of older sources would only mislead
+                    dopt.pgo = "generate";
+                    const std::vector<fs::path> made = direct_build(project, dopt);
+                    std::vector<std::string> targs;
+                    for (size_t from = 0, at; from <= train.size(); from = at + 1) {
+                        at = train.find(';', from);
+                        if (at == std::string::npos) at = train.size();
+                        targs.push_back(train.substr(from, at - from));
+                    }
+                    targs.erase(targs.begin());   // the program's own name
+                    say("pgo: training run");
+                    const int rc = direct_run(made[0], targs, b, b / "pgo-train.log");
+                    if (rc != 0) die("pgo: the training run failed (" + std::to_string(rc) + "), see " + (b / "pgo-train.log").string());
+                    dopt.pgo = "use";
+                    direct_build(project, dopt);
+                } else
                 must({"cmake", "-DTRAIN=" + train, "-DOUT=" + b.string(),
                       "-DJOBS=" + std::to_string(jobs), "-P", script.string()});
             } else say("warning: --pgo: this project has no single program to train; built without a profile");
         }
         files = programs();
-        if (result) snprintf(result->build_dir, sizeof result->build_dir, "%s", b.c_str());
+        if (result) snprintf(result->build_dir, sizeof result->build_dir, "%s", b.string().c_str());
     } else if (target != "pc") {
         for (auto& e : fs::recursive_directory_iterator(project)) {
             std::string fn = e.path().filename().string(), full = e.path().string();
@@ -747,8 +745,7 @@ extern "C" int m0recomp_inspect(const M0BuildRequest* rq, M0BuildInfo* info) {
         snprintf(info->name, sizeof info->name, "%s", p.name.c_str());
         snprintf(info->out, sizeof info->out, "%s", p.out.c_str());
         snprintf(info->coverage_dir, sizeof info->coverage_dir, "%s", p.ddir.c_str());
-        info->needs_coverage = p.system == "saturn" ? saturn_profile(p).empty()
-            : p.system == "gp32" ? gp32_map(p).empty()
+        info->needs_coverage = takes_own_profile(p.system) ? own_profile(p).empty()
             : covered.count(p.system) && !locate(p.ddir, p.name, cov, png, rt) && !locate(p.rom.parent_path(), p.name, cov, png, rt);
     } catch (const std::exception& e) { std::cerr << "m0boy: " << e.what() << std::endl; return 1; }
     return 0;

@@ -3,6 +3,7 @@
  * @brief C code emitter implementation (MVP)
  */
 
+#include "m0boy/console_project.h"
 #include "recompiler/codegen/c_emitter.h"
 #include <iomanip>
 #include <iostream>
@@ -5106,6 +5107,34 @@ GeneratedOutput generate_output(const ir::Program& program,
         cmake_ss << "endif()\n";
         output.cmake_content = cmake_ss.str();
         output.cmake_file = "CMakeLists.txt";
+
+        // The same build for the direct driver (no CMake): the runtime library's sources, then the program's
+        {
+            const std::string rt = "runtime/";
+            m0boy::project::PcProgram prog;
+            prog.exe = options.output_prefix;
+            prog.cxxstd = "c++20";
+            prog.includes = {rt + "include", rt + "vendor/imgui"};
+            prog.defines = {"GB_HAS_SDL2"};
+            if (options.native_patch.enabled) prog.defines.push_back("GBRT_ENABLE_NATIVE_PATCHES");
+            prog.flags = {"-ffunction-sections", "-fdata-sections"};
+            prog.ldflags = {"-Wl,--gc-sections", "-Wl,--strip-debug"};
+            prog.lto = false;
+            for (const char* f : {"gbrt.c", "gbrt_data_mod.c", "gbrt_hash.c", "gbrt_host_configuration.c", "gbrt_port.c",
+                                  "gbrt_presentation.c", "gbrt_semantic.c", "differential.c", "ppu.c", "audio.c", "audio_stats.c",
+                                  "interpreter.c", "platform_sdl.cpp"})
+                prog.sources.push_back(rt + "src/" + f);
+            if (options.native_patch.enabled) for (const char* f : {"gbrt_gameplay_mutation.c", "gbrt_native_patch.c"}) prog.sources.push_back(rt + "src/" + f);
+            for (const char* f : {"imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp",
+                                  "backends/imgui_impl_sdl2.cpp", "backends/imgui_impl_sdlrenderer2.cpp"})
+                prog.sources.push_back(rt + "vendor/imgui/" + f);
+            prog.sources.push_back(options.output_prefix + "_main.c");
+            m0boy::project::PcProgram::Group generated{"1", {options.output_prefix + ".c"}};
+            for (const auto& extra_file : output.extra_files)
+                if (extra_file.is_source) generated.sources.push_back(extra_file.filename);
+            prog.groups = {generated, {"3", {options.output_prefix + "_rom.c"}}};
+            output.extra_files.push_back({"m0boy.build", m0boy::project::manifest_text({prog}), false});
+        }
     }
     
     return output;

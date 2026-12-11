@@ -1088,6 +1088,8 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
                     if (entry.is_directory() || entry.path().extension() != ".in") continue;
                     write(o.output / entry.path().stem(), replace(read(entry.path()), "@NAME@", o.name));
                 }
+                project::PcProgram prog; prog.exe = o.name; prog.omit = {"m0_sd.c"}; prog.globs = {"src/*.c", "src/*.cpp"};
+                project::write_manifest(o.output, {prog});
             } else if (o.target == TargetId::pokitto) {
                 /* rows pushed in Thumb-1; the Game Gear's audio interrupt too */
                 project::copy_pokitto_drivers(t, src, {"pokitto_lcd_asm.S"});

@@ -6,6 +6,7 @@
 //   <out>/<name>-<target>-release.tar.gz   executable (or firmware) + README
 //   <out>/<name>-<target>-source.tar.gz    generated C project + coverage used
 // deepeel's map PNG is kept in <out>/ (and in the source archive).
+#include "proc.h"
 #include "driver.h"
 #ifdef M0BOY_HAVE_PLAYER
 #include "m0boy/play.h"
@@ -156,6 +157,7 @@ int front(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (const int child = m0recomp_child(argc, argv); child >= 0) return child;   // started by m0proc::run_in_child
     try { return front(argc, argv); }
     catch (const std::exception& e) { std::cerr << "m0boy: " << e.what() << std::endl; return 1; }
 }

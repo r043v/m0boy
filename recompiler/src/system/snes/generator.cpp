@@ -1,6 +1,7 @@
 /* SNES project generation, after the PCE generator's plan: the cartridge
  * image as C data, the runtime with the recompiled 65C816 code (snes_gen.c,
  * or the interpreter alone with --nes-interp) and the desktop harness. */
+#include "m0boy/console_project.h"
 #include "m0boy/rom_external.h"
 #include "m0boy/snes_generator.h"
 #include "m0boy/snes_emitter.h"
@@ -284,6 +285,17 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                   "target_compile_options(" + o.name + "_pc PRIVATE -O2 -w -ffunction-sections -fdata-sections)\n"
                   "target_link_options(" + o.name + "_pc PRIVATE -Wl,--gc-sections -s)\n"
                   "target_link_libraries(" + o.name + "_pc PRIVATE PkgConfig::SDL2 m)\n");
+            {
+                project::PcProgram prog; prog.exe = o.name + "_pc";
+                prog.sources = {"src/snes_pc.c", "src/pc_frontend.c", "src/snes.c", "src/snes_cpu.c", "src/snes_ppu.c", "src/snes_smp.c",
+                                "src/snes_dsp.c", "src/snes_dsp1.c", "src/snes_fx.c", "src/snes_sa1.c", "src/snes_cart.c"};
+                if (native) prog.sources.push_back("src/snes_gen.c");
+                prog.defines = {"SNES_EMBEDDED"};
+                if (ext_rom) prog.defines.push_back("M0_ROM_EXTERNAL=1");
+                prog.flags = {"-w", "-ffunction-sections", "-fdata-sections"}; prog.olevel = "2";
+                prog.ldflags = {"-Wl,--gc-sections"}; prog.strip = true;
+                project::write_manifest(o.output, {prog});
+            }
             write(marker, "pc\n");
             write(o.output / "README.md",
                   "# SNES project: " + o.name + "\n\n" +

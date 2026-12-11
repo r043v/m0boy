@@ -1,3 +1,4 @@
+#include "m0boy/console_project.h"
 #include "m0boy/m0plus_generator.h"
 #include <algorithm>
 #include <fstream>
@@ -936,6 +937,14 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                      "  target_link_libraries(m0_firmware_pc PRIVATE m0_core SDL2::SDL2 m)\n"
                      "endif()\n";
             if (!cmake) { error = "Cannot write M0+ native build"; return false; }
+            project::PcProgram core; core.cstd = "c11";
+            core.globs = {"src/m0_native_page_*.c"};
+            core.sources = {"src/m0_native.c", "src/m0_rom.c", "src/m0_cpu.c", "src/m0_machine.c", "src/samd21.c"};
+            core.defines = {"M0_FLASH_BASE=0x4000u"}; core.olevel = "2";
+            project::PcProgram headless = core, firmware = core;
+            headless.exe = "m0_headless"; headless.sources.push_back("src/m0_pc.c"); headless.defines.push_back("M0_NO_SDL"); headless.sdl2 = false;
+            firmware.exe = "m0_firmware_pc"; firmware.sources.push_back("src/m0_pc.c");
+            project::write_manifest(output, {headless, firmware});
         } else {
             std::ofstream cmake(output / "CMakeLists.txt");
             cmake << "cmake_minimum_required(VERSION 3.20)\nproject(m0_native C)\n"
@@ -964,6 +973,15 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                      "  target_link_libraries(m0_board_test PRIVATE SDL2::SDL2 ZLIB::ZLIB m)\n"
                      "endif()\n";
             if (!cmake) { error = "Cannot write M0+ native build"; return false; }
+            project::PcProgram host; host.exe = "m0_native_pc"; host.olevel = "2";
+            host.sources = {"src/m0_native_host.c", "src/m0_native.c", "src/m0_rom.c", "src/m0_cpu.c", "src/m0_machine.c"};
+            host.globs = {"src/m0_native_page_*.c"}; host.sdl2 = false;
+            host.defines = {std::string("M0_FLASH_BASE=") + (system == SystemId::meta ? "0x4000u" : "0u"),
+                            std::string("M0_RAM_BASE=") + (system == SystemId::meta ? "0x20000000u" : "0x10000000u")};
+            project::PcProgram firmware; firmware.exe = "m0_firmware_pc"; firmware.olevel = "2";
+            firmware.sources = {"src/gm0.c", "src/aka.c", "src/m0_rom.c"};
+            firmware.defines = {"GM0_NATIVE_TRANSLATION", "GM0_EMBEDDED_GAME"}; firmware.libs = {"z", "m"};
+            project::write_manifest(output, {host, firmware});
         }
     }
     {

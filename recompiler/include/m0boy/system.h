@@ -12,7 +12,7 @@
 namespace m0boy {
 
 enum class CpuId { sm83, z80, lua, m6502, huc6280, m6809, m68k, w65c816, tlcs900h, m0plus, arm920t, sh2 };
-enum class SystemId { gameboy, sg1000, gamegear, mastersystem, pico8, msx, nes, pce, vectrex, megadrive, snes, ngp, meta, pokitto, gp32, saturn };
+enum class SystemId { gameboy, sg1000, gamegear, mastersystem, pico8, msx, nes, pce, vectrex, megadrive, snes, ngp, meta, pokitto, gp32, saturn, neogeo };
 enum class TargetId { desktop, meta, pokitto, espboy, pc, odroid, aka };
 
 struct CpuDescriptor {
@@ -121,6 +121,9 @@ std::optional<CartridgeInfo> inspect(const std::filesystem::path&, std::string&)
 }
 namespace saturn {
 bool has_header(const std::filesystem::path&);
+std::optional<CartridgeInfo> inspect(const std::filesystem::path&, std::string&);
+}
+namespace neogeo {
 std::optional<CartridgeInfo> inspect(const std::filesystem::path&, std::string&);
 }
 namespace gp32 {

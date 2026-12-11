@@ -28,6 +28,8 @@ add_library(m0boy_frontends STATIC
     src/system.cpp
     src/system/gp32/cartridge.cpp
     src/system/saturn/cartridge.cpp
+    src/system/neogeo/generator.cpp
+    src/system/megadrive/emitter.cpp
     src/system/gameboy/cartridge.cpp
     src/system/gameboy/frontend.cpp
     src/system/sg1000/cartridge.cpp
@@ -43,7 +45,7 @@ add_library(m0boy_frontends STATIC
     src/system/m0plus/firmware.cpp
     src/system/m0plus/generator.cpp
 )
-target_link_libraries(m0boy_frontends PUBLIC m0boy_common PRIVATE m0boy_saturn_runtime)
+target_link_libraries(m0boy_frontends PUBLIC m0boy_common PRIVATE m0boy_saturn_runtime m0boy_neogeo_rom)
 set_target_properties(m0boy_frontends PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Existing Game Boy analysis, IR and emitters retain their public API.
@@ -63,7 +65,6 @@ add_library(m0recomp_core STATIC
     src/system/snes/generator.cpp
     src/system/snes/emitter.cpp
     src/system/megadrive/generator.cpp
-    src/system/megadrive/emitter.cpp
     src/system/vectrex/emitter.cpp
     src/system/vectrex/generator.cpp
     src/symbol_table.cpp
@@ -142,7 +143,7 @@ add_custom_command(OUTPUT "${_targets_cpp}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_targets.cmake"
   DEPENDS ${_target_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_targets.cmake"
   VERBATIM)
-add_library(m0recomp_lib STATIC src/main.cpp src/embedded_targets.cpp "${_targets_cpp}")
+add_library(m0recomp_lib STATIC src/main.cpp src/embedded_targets.cpp src/proc.cpp "${_targets_cpp}")
 # cmake/optimise.cmake (LTO, PGO) and the one-command PGO build travel with every generated host project
 get_filename_component(_optimise "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/optimise.cmake" ABSOLUTE)
 get_filename_component(_pgo_project "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/pgo-project.cmake" ABSOLUTE)
@@ -154,7 +155,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_pgo_project}"
 target_include_directories(m0recomp_lib PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_target_properties(m0recomp_lib PROPERTIES OUTPUT_NAME m0recomp POSITION_INDEPENDENT_CODE ON)
 target_include_directories(m0recomp_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(m0recomp_lib PUBLIC m0recomp_core m0boy_cpu_z80 m0boy_cpu_6502 m0boy_cpu_huc6280 m0boy_cpu_m0plus PRIVATE m0boy_saturn_runtime)
+find_package(ZLIB REQUIRED)
+target_link_libraries(m0recomp_lib PUBLIC m0recomp_core m0boy_cpu_z80 m0boy_cpu_6502 m0boy_cpu_huc6280 m0boy_cpu_m0plus PRIVATE m0boy_saturn_runtime ZLIB::ZLIB)
 add_executable(m0recomp src/m0recomp_cli.cpp)
 target_link_libraries(m0recomp PRIVATE m0recomp_lib)
 target_compile_definitions(m0recomp_lib PRIVATE
@@ -171,7 +173,7 @@ target_compile_definitions(m0recomp_lib PRIVATE
 
 # m0boy/build.h: ROM + coverage -> project -> binary and archives
 find_package(ZLIB REQUIRED)
-add_library(m0recomp_build STATIC src/build.cpp)
+add_library(m0recomp_build STATIC src/build.cpp src/direct_build.cpp)
 set_target_properties(m0recomp_build PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(m0recomp_build PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(m0recomp_build PUBLIC m0recomp_lib PRIVATE ZLIB::ZLIB)
@@ -194,7 +196,7 @@ if(EXISTS "${FEMTO8_DIR}/src/lua/lparser.c")
         ${FEMTO8_DIR}/src/lexaloffle/p8_compress.c ${FEMTO8_DIR}/src/lexaloffle/pxa_compress_snippets.c)
     target_include_directories(m0boy_p8_femto8 PUBLIC ${FEMTO8_DIR}/src ${FEMTO8_DIR}/src/lua ${FEMTO8_DIR}/src/data
         ${FEMTO8_DIR}/src/lodepng ${FEMTO8_DIR}/src/lexaloffle)
-    target_compile_definitions(m0boy_p8_femto8 PRIVATE LUA_USE_POSIX LODEPNG_NO_COMPILE_ENCODER LODEPNG_NO_COMPILE_DISK
+    target_compile_definitions(m0boy_p8_femto8 PRIVATE $<$<NOT:$<BOOL:${WIN32}>>:LUA_USE_POSIX> LODEPNG_NO_COMPILE_ENCODER LODEPNG_NO_COMPILE_DISK
         LODEPNG_NO_COMPILE_ANCILLARY_CHUNKS LODEPNG_NO_COLOR_CONVERT _GNU_SOURCE)
     target_compile_options(m0boy_p8_femto8 PRIVATE -w)
     find_package(SDL2 REQUIRED) # p8_emu.h includes SDL.h; nothing of it is linked or run
@@ -203,7 +205,7 @@ if(EXISTS "${FEMTO8_DIR}/src/lua/lparser.c")
     # the compiler itself (p8c_main), used by the p8c tool and by m0recomp
     add_library(m0boy_p8c STATIC src/system/pico8/p8c.c)
     target_link_libraries(m0boy_p8c PUBLIC m0boy_p8_femto8 m)
-    target_compile_definitions(m0boy_p8c PRIVATE LUA_USE_POSIX LODEPNG_NO_COLOR_CONVERT)
+    target_compile_definitions(m0boy_p8c PRIVATE $<$<NOT:$<BOOL:${WIN32}>>:LUA_USE_POSIX> LODEPNG_NO_COLOR_CONVERT)
     target_include_directories(m0boy_p8c PRIVATE ${PROJECT_SOURCE_DIR}/targets/pico8/runtime ${FEMTO8_DIR}/src/data)
     set_target_properties(m0boy_p8c PROPERTIES POSITION_INDEPENDENT_CODE ON)
     add_executable(p8c src/system/pico8/p8c_main.c)

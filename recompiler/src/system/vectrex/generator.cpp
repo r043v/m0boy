@@ -228,6 +228,12 @@ bool generate(const fs::path &cartridge, const GenerateOptions &o,
             "add_executable(vectrex_pc src/vectrex_host.c src/pc_frontend.c src/vectrex.c src/m6809.c src/m6809_run.c "
             "src/via.c src/psg.c src/vx_cart.c" + std::string(o.interpret ? "" : " src/vx_gen.c") + ")\n"
             "target_link_libraries(vectrex_pc PRIVATE PkgConfig::SDL2 m)\n");
+      {
+        project::PcProgram prog; prog.exe = "vectrex_pc"; prog.cstd = "c11";
+        prog.sources = {"src/vectrex_host.c", "src/pc_frontend.c", "src/vectrex.c", "src/m6809.c", "src/m6809_run.c", "src/via.c", "src/psg.c", "src/vx_cart.c"};
+        if (!o.interpret) prog.sources.push_back("src/vx_gen.c");
+        project::write_manifest(o.output, {prog});
+      }
       write(o.output / "README.md",
             "# Vectrex PC: " + o.name +
                 "\n\n"

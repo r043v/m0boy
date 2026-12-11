@@ -156,6 +156,14 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
             + std::string(external ? "target_compile_definitions(md_pc PRIVATE MD_ROM_EXTERNAL=1)\n" : "") +
             "target_compile_options(md_pc PRIVATE -O3)\n"
             "target_link_libraries(md_pc PRIVATE PkgConfig::SDL2 m)\n");
+        {
+            project::PcProgram prog; prog.exe = "md_pc";
+            prog.sources = {"src/md_full_pc.c", "src/pc_frontend.c", "src/md_full_code.c", "src/md_full_cpu.c", "src/md_full_bus.c",
+                            "src/md_full_video.c", "src/md_full_audio.c", "src/md_ym2612.c", "src/z80.c", external ? "src/md_rom_ext.c" : "src/md_rom.c"};
+            if (external) prog.defines = {"MD_ROM_EXTERNAL=1"};
+            prog.includes = {}; prog.olevel = "3";
+            project::write_manifest(o.output, {prog});
+        }
     } else {
         /* The ESP32 console project: the family's shared core, the console's
          * own drivers, the frontend and PlatformIO's files (every *.in of
@@ -356,6 +364,11 @@ bool generate(const fs::path &rom_path, const GenerateOptions &o, std::string &e
                 cmake += "add_executable(md_host src/md.c src/md_code.c src/md_rom.c src/md_host.c)\n"
                          "target_compile_definitions(md_host PRIVATE MD_FULL_VDP=1)\n";
             write(o.output / "CMakeLists.txt", cmake);
+            if (native_supported) {
+                project::PcProgram prog; prog.exe = "md_host"; prog.sources = {"src/md.c", "src/md_code.c", "src/md_rom.c", "src/md_host.c"};
+                prog.defines = {"MD_FULL_VDP=1"}; prog.includes = {}; prog.sdl2 = false; prog.olevel = "0"; prog.lto = false;
+                project::write_manifest(o.output, {prog});
+            }
         } else {
             copy_template(tpl / "platform/md_main.cpp", src / "md_main.cpp");
             const fs::path common = o.targets_dir / "common/platform";

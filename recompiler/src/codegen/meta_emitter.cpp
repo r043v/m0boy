@@ -18,6 +18,7 @@
  */
 
 #include "recompiler/codegen/meta_emitter.h"
+#include "m0boy/console_project.h"
 #include "m0boy/deepeel_cov.h"
 #include "m0boy/rom_external.h"
 #include "m0boy/rom_storage.h"
@@ -2771,6 +2772,15 @@ bool generate_meta_project(const ROM& rom, const MetaTargetOptions& options,
         for (size_t pos = text.find(token); pos != std::string::npos; pos = text.find(token, pos))
             text.replace(pos, token.size(), options.compiler);
         if (!write_file(out / entry.path().stem(), text, error)) return false;
+        /* The PC build of a console is "every source of src/, the SD card protocol aside": the same build for the
+         * direct driver, written by the one writer every core uses (no CMake needed to compile it). */
+        if (entry.path().stem() == "CMakeLists.txt" && text.find("GLOB SOURCES") != std::string::npos) {
+            m0boy::project::PcProgram prog;
+            prog.exe = options.name;
+            prog.omit = {"m0_sd.c"};
+            prog.globs = {"src/*.c", "src/*.cpp"};
+            m0boy::project::write_manifest(out, {prog});
+        }
     }
     {
         std::string text;

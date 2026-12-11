@@ -191,6 +191,11 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
                          "    target_compile_options(" + o.name + " PRIVATE -fno-pie)\n"
                          "    target_link_options(" + o.name + " PRIVATE -no-pie)\nendif()\n";
                 write(o.output / "CMakeLists.txt", cmake);
+                project::PcProgram prog; prog.exe = o.name; prog.omit = {"m0_sd.c"}; prog.globs = {"src/*.c", "src/*.cpp"};
+#ifndef _WIN32
+                prog.ldflags = {"-no-pie"}; prog.flags = {"-fno-pie"};
+#endif
+                project::write_manifest(o.output, {prog});
             } else if (esp) {
                 /* Arduino core start-up; the hardware adapter is the Sega frontends' (it finds
                  * its audio in sg_audio.h) with the picture's 128 columns taken as they are */

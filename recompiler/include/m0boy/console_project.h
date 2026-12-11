@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <string>
+#include <vector>
 
 namespace m0boy::project {
 
@@ -18,6 +19,28 @@ std::string read(const std::filesystem::path& path);
 void write(const std::filesystem::path& path, const std::string& data);
 void copy_template(const std::filesystem::path& from, const std::filesystem::path& to);
 std::string replace(std::string s, const std::string& what, const std::string& value);
+
+/* A program of a PC project for the compiler-only build (m0boy.build, recompiler/src/direct_build.h):
+ * the one description every generator writes instead of a CMakeLists.txt. */
+struct PcProgram {
+    std::string exe;
+    std::string cstd = "c11", cxxstd = "c++11";
+    std::vector<std::string> sources;   /* files */
+    std::vector<std::string> globs;     /* dir/*.ext, after `omit` */
+    std::vector<std::string> omit;
+    std::vector<std::string> includes = {"src"};
+    std::vector<std::string> defines;
+    std::vector<std::string> flags;     /* compile flags of every source, before the optimisation level */
+    std::vector<std::string> ldflags;
+    std::vector<std::string> libs = {"m"};
+    std::string olevel;                 /* -O for the sources: empty keeps the default (3) */
+    struct Group { std::string olevel; std::vector<std::string> sources; };
+    std::vector<Group> groups;          /* more sources, each group at its own -O (after the ones above) */
+    bool sdl2 = true, strip = false, lto = true;
+};
+/* the text of <output>/m0boy.build, and its writing */
+std::string manifest_text(const std::vector<PcProgram>& programs);
+void write_manifest(const std::filesystem::path& output, const std::vector<PcProgram>& programs);
 
 /* targets/ seen from a generator: its option points at targets/meta */
 struct Templates {

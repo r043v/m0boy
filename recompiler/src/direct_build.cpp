@@ -1,0 +1,435 @@
+// Direct build of a generated project; see direct_build.h.
+#include "direct_build.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <thread>
+
+#include "proc.h"
+
+namespace fs = std::filesystem;
+
+namespace m0build {
+namespace {
+
+constexpr const char* kManifest = "m0boy.build";
+
+struct Source {
+    fs::path file;
+    std::vector<std::string> flags;
+    bool cxx = false;
+};
+
+struct Program {
+    std::string name, cstd = "c11", cxxstd = "c++17";
+    std::vector<std::string> includes, defines, libs, flags, ldflags;
+    std::vector<Source> sources;
+    bool sdl2 = false, strip = false, lto = true;
+};
+
+std::string lowered(std::string s) {
+    for (auto& c : s) c = (char)tolower((unsigned char)c);
+    return s;
+}
+
+bool is_cxx(const fs::path& p) {
+    const std::string e = lowered(p.extension().string());
+    return e == ".cpp" || e == ".cc" || e == ".cxx";
+}
+
+std::vector<std::string> words(const std::string& line, size_t from) {
+    std::vector<std::string> out;
+    std::istringstream in(line.substr(from));
+    for (std::string w; in >> w;) out.push_back(w);
+    return out;
+}
+
+// `dir/*.ext` expanded; `omit` substrings drop files.
+void expand_glob(const fs::path& project, const std::string& pattern, const std::vector<std::string>& omit,
+                 const std::vector<std::string>& opt, std::vector<Source>& out) {
+    const fs::path pat(pattern);
+    // the file name is `prefix*suffix` (one star at most)
+    const std::string name = pat.filename().string();
+    const size_t star = name.find('*');
+    const std::string prefix = name.substr(0, star), suffix = star == std::string::npos ? "" : name.substr(star + 1);
+    std::vector<fs::path> found;
+    std::error_code ec;
+    for (fs::directory_iterator it(project / pat.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string f = it->path().filename().string();
+        if (it->is_regular_file() && f.size() >= prefix.size() + suffix.size() && f.compare(0, prefix.size(), prefix) == 0 &&
+            f.compare(f.size() - suffix.size(), suffix.size(), suffix) == 0)
+            found.push_back(it->path());
+    }
+    std::sort(found.begin(), found.end());
+    for (const auto& f : found) {
+        const std::string rel = f.string();
+        bool skip = false;
+        for (const auto& o : omit) if (rel.find(o) != std::string::npos) skip = true;
+        if (!skip) out.push_back({fs::relative(f, project), opt, is_cxx(f)});
+    }
+}
+
+std::vector<Program> parse(const fs::path& project) {
+    std::ifstream in(project / kManifest);
+    if (!in) throw std::runtime_error(std::string(kManifest) + ": not found in " + project.string());
+    std::vector<Program> programs;
+    std::vector<std::string> opt;
+    std::vector<std::string> omit;
+    std::string line;
+    int lineno = 0;
+    while (std::getline(in, line)) {
+        lineno++;
+        const size_t hash = line.find('#');
+        if (hash != std::string::npos) line.erase(hash);
+        std::istringstream ls(line);
+        std::string key;
+        if (!(ls >> key)) continue;
+        const auto args = words(line, line.find(key) + key.size());
+        if (key == "exe") {
+            if (args.empty()) throw std::runtime_error(std::string(kManifest) + ": exe without a name");
+            programs.push_back({});
+            programs.back().name = args[0];
+            opt.clear();
+            omit.clear();
+            continue;
+        }
+        if (programs.empty()) throw std::runtime_error(std::string(kManifest) + ":" + std::to_string(lineno) + ": " + key + " before exe");
+        Program& p = programs.back();
+        if (key == "std" && !args.empty()) p.cstd = args[0];
+        else if (key == "cxxstd" && !args.empty()) p.cxxstd = args[0];
+        else if (key == "inc") p.includes.insert(p.includes.end(), args.begin(), args.end());
+        else if (key == "def") p.defines.insert(p.defines.end(), args.begin(), args.end());
+        else if (key == "ldflags") p.ldflags.insert(p.ldflags.end(), args.begin(), args.end());
+        else if (key == "flags") p.flags.insert(p.flags.end(), args.begin(), args.end());
+        else if (key == "opt") opt = args;
+        else if (key == "olevel" && !args.empty()) {
+            opt.erase(std::remove_if(opt.begin(), opt.end(), [](const std::string& f) { return f.size() == 3 && f.compare(0, 2, "-O") == 0; }), opt.end());
+            opt.push_back("-O" + args[0]);
+        }
+        else if (key == "omit") omit = args;
+        else if (key == "src") for (const auto& f : args) p.sources.push_back({f, opt, is_cxx(f)});
+        else if (key == "glob") for (const auto& g : args) expand_glob(project, g, omit, opt, p.sources);
+        else if (key == "lib") p.libs.insert(p.libs.end(), args.begin(), args.end());
+        else if (key == "sdl2") p.sdl2 = true;
+        else if (key == "strip") p.strip = true;
+        else if (key == "lto") p.lto = !(args.size() && args[0] == "off");
+        else throw std::runtime_error(std::string(kManifest) + ":" + std::to_string(lineno) + ": unknown directive " + key);
+    }
+    return programs;
+}
+
+// Runs argv with stdout and stderr in `log`; returns the exit status (128 if it did not exit normally).
+int spawn_wait(const std::vector<std::string>& args, const fs::path& cwd, const fs::path& log) {
+    m0proc::Spec spec;
+    spec.argv = args;
+    spec.cwd = cwd;
+    spec.log = log;
+    return m0proc::run(spec);
+}
+
+std::string slurp(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// ---- the toolchain -----------------------------------------------------------------------------------------
+
+fs::path self_dir() { return m0proc::self_dir(); }
+bool runnable(const fs::path& p) { return m0proc::runnable(p); }
+fs::path on_path(const std::string& name) { return m0proc::on_path(name); }
+
+struct Toolchain {
+    fs::path cc, cxx;
+    bool gnu = true;
+};
+
+const Toolchain& toolchain() {
+    static Toolchain tc = [] {
+        Toolchain t;
+        if (const char* e = getenv("M0BOY_CC")) t.cc = e;
+        const std::string exe = m0proc::exe_name("");
+        if (t.cc.empty()) {
+            const fs::path bundled = self_dir() / "toolchain" / "bin";
+            for (const char* n : {"gcc", "cc"})
+                if (runnable(bundled / (std::string(n) + exe))) { t.cc = bundled / (std::string(n) + exe); break; }
+        }
+        if (t.cc.empty())
+            for (const char* n : {"gcc", "cc", "x86_64-w64-mingw32-gcc", "clang"})
+                if (!(t.cc = on_path(n)).empty()) break;
+        if (t.cc.empty()) return t;
+        if (const char* e = getenv("M0BOY_CXX")) t.cxx = e;
+        else {
+            const std::string base = t.cc.filename().string();
+            const std::string dir = t.cc.parent_path().string();
+            std::string cxx = base;
+            for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{{"clang", "clang++"}, {"gcc", "g++"}, {"cc", "c++"}}) {
+                const size_t at = base.rfind(from);
+                if (at != std::string::npos) { cxx = base.substr(0, at) + to + base.substr(at + from.size()); break; }
+            }
+            t.cxx = dir.empty() ? fs::path(cxx) : fs::path(dir) / cxx;
+        }
+        t.gnu = t.cc.filename().string().find("clang") == std::string::npos;
+        // the tools beside a bundled compiler (as, ld, cc1) are found through PATH
+        if (t.cc.has_parent_path()) {
+            const std::string path = getenv("PATH") ? getenv("PATH") : "";
+            m0proc::set_env("PATH", t.cc.parent_path().string() + (std::string(1, m0proc::path_separator())) + path);
+        }
+        return t;
+    }();
+    return tc;
+}
+
+// SDL2 flags: M0BOY_SDL2_CFLAGS / M0BOY_SDL2_LIBS, or <executable dir>/sdl2/flags.txt (two lines, @DIR@ is that
+// directory), or sdl2-config, or the system default.
+struct Sdl2 {
+    std::vector<std::string> cflags, libs;
+};
+
+std::vector<std::string> split_words(const std::string& s) { return words(s, 0); }
+
+Sdl2 sdl2_flags() {
+    static const Sdl2 flags = [] {
+        Sdl2 f;
+        if (const char* c = getenv("M0BOY_SDL2_CFLAGS")) {
+            f.cflags = split_words(c);
+            if (const char* l = getenv("M0BOY_SDL2_LIBS")) f.libs = split_words(l);
+            return f;
+        }
+        const fs::path dir = self_dir() / "sdl2";
+        if (fs::is_regular_file(dir / "flags.txt")) {
+            std::istringstream in(slurp(dir / "flags.txt"));
+            std::string c, l;
+            std::getline(in, c);
+            std::getline(in, l);
+            auto expand = [&](std::string s) {
+                for (size_t at; (at = s.find("@DIR@")) != std::string::npos;) s.replace(at, 5, dir.generic_string());
+                return split_words(s);
+            };
+            f.cflags = expand(c);
+            f.libs = expand(l);
+            return f;
+        }
+#ifndef _WIN32
+        auto query = [](const char* tool, const char* arg) {
+            std::string out;
+            m0proc::Spec spec;
+            spec.argv = {tool, arg};
+            if (m0proc::run(spec, &out) != 0) out.clear();
+            return out;
+        };
+        f.cflags = split_words(query("sdl2-config", "--cflags"));
+        f.libs = split_words(query("sdl2-config", "--libs"));
+        if (!f.libs.empty()) return f;
+#endif
+        f.cflags = {"-I/usr/include/SDL2"};
+        f.libs = {"-lSDL2"};
+        return f;
+    }();
+    return flags;
+}
+
+bool host_x86_64_v3() {
+#if defined(__x86_64__) || defined(_M_X64)
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("fma");
+#else
+    return false;
+#endif
+}
+
+struct Flavour {
+    std::vector<std::string> compile;   // every compile
+    std::vector<std::string> both;      // compile and link: arch, profile
+    bool lto = false;
+};
+
+Flavour flavour(const DirectOptions& o) {
+    Flavour f;
+    std::string arch;
+    if (o.arch == "auto") {
+        // the tools beside a cross compiler would not run here: only a native compiler is asked for the host's level
+        const std::string cc = toolchain().cc.filename().string();
+        if (cc.find("mingw") == std::string::npos && host_x86_64_v3()) arch = "x86-64-v3";
+    } else if (o.arch != "off") arch = o.arch;
+    if (!arch.empty()) {
+        f.both.push_back("-march=" + arch);
+        f.compile.push_back("-ffp-contract=off");   // no fused multiply-add: floating point gives what every build gives
+    }
+    if (o.pgo == "generate") {
+        f.both.push_back("-fprofile-generate=" + o.pgo_dir.string());
+        if (toolchain().gnu) f.both.push_back("-fprofile-update=prefer-atomic");
+    } else if (o.pgo == "use") {
+        f.both.push_back("-fprofile-use=" + o.pgo_dir.string());
+        if (toolchain().gnu)
+            for (const char* w : {"-fprofile-partial-training", "-fprofile-correction", "-Wno-missing-profile", "-Wno-coverage-mismatch"})
+                f.both.push_back(w);
+    }
+    f.lto = o.lto;
+    return f;
+}
+
+std::vector<fs::path> dependencies(const fs::path& depfile) {
+    std::string text = slurp(depfile);
+    std::vector<fs::path> deps;
+    const size_t colon = text.find(": ");
+    if (colon == std::string::npos) return deps;
+    std::string cur;
+    for (size_t i = colon + 2; i < text.size(); i++) {
+        const char c = text[i];
+        if (c == '\\' && i + 1 < text.size()) {
+            if (text[i + 1] == '\n' || text[i + 1] == '\r') { i++; if (text[i] == '\r' && i + 1 < text.size()) i++; continue; }
+            if (text[i + 1] == ' ') { cur += ' '; i++; continue; }
+        }
+        if (c == ' ' || c == '\n' || c == '\r' || c == '\t') { if (!cur.empty()) deps.push_back(cur); cur.clear(); }
+        else cur += c;
+    }
+    if (!cur.empty()) deps.push_back(cur);
+    return deps;
+}
+
+bool up_to_date(const fs::path& object, const fs::path& source, const std::string& command) {
+    std::error_code ec;
+    if (!fs::is_regular_file(object, ec) || slurp(object.string() + ".cmd") != command) return false;
+    const auto stamp = fs::last_write_time(object, ec);
+    if (fs::last_write_time(source, ec) > stamp) return false;
+    for (const auto& d : dependencies(object.string() + ".d"))
+        if (fs::exists(d, ec) && fs::last_write_time(d, ec) > stamp) return false;
+    return true;
+}
+
+}  // namespace
+
+bool direct_possible(const fs::path& project) {
+    if (getenv("M0BOY_CMAKE")) return false;   // the escape hatch back to CMake
+    return fs::is_regular_file(project / kManifest) && !toolchain().cc.empty();
+}
+
+std::vector<std::string> direct_programs(const fs::path& project) {
+    std::vector<std::string> names;
+    for (const auto& p : parse(project)) names.push_back(p.name);
+    return names;
+}
+
+int direct_run(const fs::path& program, const std::vector<std::string>& args, const fs::path& cwd, const fs::path& log) {
+    std::vector<std::string> av = {program.string()};
+    av.insert(av.end(), args.begin(), args.end());
+    return spawn_wait(av, cwd, log);
+}
+
+std::vector<fs::path> direct_build(const fs::path& project, const DirectOptions& options) {
+    const Toolchain& tc = toolchain();
+    if (tc.cc.empty()) throw std::runtime_error("no C compiler found (M0BOY_CC, toolchain/ beside the program, or gcc in PATH)");
+    const std::vector<Program> programs = parse(project);
+    const Flavour fl = flavour(options);
+    fs::create_directories(options.build_dir);
+    std::vector<fs::path> built;
+
+    for (const Program& prog : programs) {
+        // programs compiled alike share their objects: a key of everything that shapes a compilation but the file
+        std::string shape = prog.cstd + prog.cxxstd + (prog.sdl2 ? "sdl2" : "") + (fl.lto && prog.lto ? "lto" : "");
+        for (const auto* v : {&prog.includes, &prog.defines, &prog.flags}) for (const auto& w : *v) shape += "\x01" + w;
+        char key[24];
+        snprintf(key, sizeof key, "%08zx", std::hash<std::string>{}(shape) & 0xffffffffu);
+        const fs::path objdir = options.build_dir / "obj" / key;
+        fs::create_directories(objdir);
+        struct Job { Source src; fs::path object, source; std::vector<std::string> command; std::string line; };
+        std::vector<Job> jobs;
+        const bool lto = fl.lto && prog.lto && tc.gnu;
+        for (const Source& s : prog.sources) {
+            Job j;
+            j.src = s;
+            j.source = project / s.file;
+            std::string id = s.file.generic_string();
+            for (const auto& f : s.flags) id += "\x01" + f;
+            char tag[24];
+            snprintf(tag, sizeof tag, "%08zx", std::hash<std::string>{}(id) & 0xffffffffu);
+            j.object = objdir / (s.file.filename().string() + "." + tag + ".o");
+            std::vector<std::string>& c = j.command;
+            c = {s.cxx ? tc.cxx.string() : tc.cc.string(), "-c", s.cxx ? "-std=" + prog.cxxstd : "-std=" + prog.cstd, "-O3", "-DNDEBUG"};
+            c.insert(c.end(), fl.compile.begin(), fl.compile.end());
+            c.insert(c.end(), fl.both.begin(), fl.both.end());
+            if (lto) c.push_back("-flto=auto");
+            for (const auto& i : prog.includes) c.push_back("-I" + (project / i).string());
+            for (const auto& d : prog.defines) c.push_back("-D" + d);
+            if (prog.sdl2) for (const auto& f : sdl2_flags().cflags) c.push_back(f);
+            c.insert(c.end(), prog.flags.begin(), prog.flags.end());
+            c.insert(c.end(), s.flags.begin(), s.flags.end());   // after the defaults: an -O of the source wins
+            c.insert(c.end(), {"-MMD", "-MF", j.object.string() + ".d", "-o", j.object.string(), j.source.string()});
+            for (const auto& a : c) j.line += a + " ";
+            jobs.push_back(std::move(j));
+        }
+
+        std::atomic<size_t> next{0};
+        std::atomic<size_t> rebuilt{0};
+        std::mutex mu;
+        std::string failure;
+        auto worker = [&] {
+            for (;;) {
+                const size_t i = next++;
+                if (i >= jobs.size()) return;
+                {
+                    std::lock_guard<std::mutex> lock(mu);
+                    if (!failure.empty()) return;
+                }
+                Job& j = jobs[i];
+                if (up_to_date(j.object, j.source, j.line)) continue;
+                const fs::path log = j.object.string() + ".log";
+                const int rc = spawn_wait(j.command, {}, log);
+                if (rc != 0) {
+                    std::lock_guard<std::mutex> lock(mu);
+                    if (failure.empty()) failure = j.source.string() + ": compile failed (" + std::to_string(rc) + ")\n" + slurp(log);
+                    return;
+                }
+                std::ofstream(j.object.string() + ".cmd", std::ios::binary) << j.line;
+                std::error_code ec;
+                fs::remove(log, ec);
+                rebuilt++;
+                if (!options.quiet) std::cerr << "m0boy: compiled " << j.source.filename().string() << std::endl;
+            }
+        };
+        std::vector<std::thread> pool;
+        const unsigned n = std::max(1u, std::min<unsigned>(options.jobs, (unsigned)jobs.size() ? (unsigned)jobs.size() : 1u));
+        for (unsigned t = 0; t < n; t++) pool.emplace_back(worker);
+        for (auto& t : pool) t.join();
+        if (!failure.empty()) throw std::runtime_error(failure);
+
+        // link: C++ sources need the C++ driver
+        bool any_cxx = false;
+        for (const auto& j : jobs) any_cxx = any_cxx || j.src.cxx;
+        const fs::path exe = options.build_dir / m0proc::exe_name(prog.name);
+        std::vector<std::string> link = {any_cxx ? tc.cxx.string() : tc.cc.string()};
+        for (const auto& j : jobs) link.push_back(j.object.string());
+        link.insert(link.end(), fl.both.begin(), fl.both.end());
+        if (lto) link.insert(link.end(), {"-flto=auto", "-O3"});
+        if (prog.strip) link.push_back("-s");
+        link.insert(link.end(), prog.ldflags.begin(), prog.ldflags.end());
+        link.insert(link.end(), {"-o", exe.string()});
+        for (const auto& l : prog.libs) link.push_back("-l" + l);
+        if (prog.sdl2) for (const auto& l : sdl2_flags().libs) link.push_back(l);
+        std::string line;
+        for (const auto& a : link) line += a + " ";
+        const fs::path cmdfile = exe.string() + ".cmd";
+        std::error_code ec;
+        const bool fresh = rebuilt == 0 && fs::is_regular_file(exe, ec) && slurp(cmdfile) == line;
+        if (!fresh) {
+            const fs::path log = exe.string() + ".log";
+            const int rc = spawn_wait(link, {}, log);
+            if (rc != 0) throw std::runtime_error(exe.string() + ": link failed (" + std::to_string(rc) + ")\n" + slurp(log));
+            std::ofstream(cmdfile, std::ios::binary) << line;
+            fs::remove(log, ec);
+        }
+        built.push_back(exe);
+    }
+    return built;
+}
+
+}  // namespace m0build

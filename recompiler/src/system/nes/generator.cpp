@@ -283,6 +283,9 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                       "#define PC_COLS 256\n#define PC_ROWS 240\n#define M0_SCREEN_ROWS 240\n"
                       "#define NES_PPU_REFERENCE 1\n");
                 write(o.output / "CMakeLists.txt", replace(read(pc / "CMakeLists.txt.in"), "@NAME@", o.name));
+                // the same build without CMake (m0recomp's direct driver): every source of src/, the SD card protocol aside
+                project::PcProgram prog; prog.exe = o.name; prog.omit = {"m0_sd.c"}; prog.globs = {"src/*.c", "src/*.cpp"};
+                project::write_manifest(o.output, {prog});
             } else if (pokitto) {
                 copy_template(t.frontend() / "m0_sd.c", src / "m0_sd.c");
                 project::copy_pokitto_drivers(t, src, {"pokitto_lcd_asm.S", "pokitto_audio_asm.S", "pokitto_sd.c"});

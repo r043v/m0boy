@@ -331,6 +331,17 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                   "target_compile_options(" + o.name + "_pc PRIVATE -O2 -w -ffunction-sections -fdata-sections)\n"
                   "target_link_options(" + o.name + "_pc PRIVATE -Wl,--gc-sections -s)\n"
                   "target_link_libraries(" + o.name + "_pc PRIVATE PkgConfig::SDL2 m)\n");
+            {
+                project::PcProgram prog; prog.exe = o.name + "_pc";
+                prog.sources = {"src/pce_pc.c", "src/pc_frontend.c", "src/pce.c", "src/huc6280.c", "src/vdc.c", "src/psg.c", "src/pce_cart.c"};
+                if (native) prog.sources.push_back("src/pce_gen.c");
+                for (const auto& part : gen_parts) prog.sources.push_back("src/" + part);
+                prog.defines = {"PCE_EMBEDDED"};
+                if (ext_rom) prog.defines.push_back("M0_ROM_EXTERNAL=1");
+                prog.flags = {"-w", "-ffunction-sections", "-fdata-sections"}; prog.olevel = "2";
+                prog.ldflags = {"-Wl,--gc-sections"}; prog.strip = true;
+                project::write_manifest(o.output, {prog});
+            }
             write(marker, "pc\n");
             write(o.output / "README.md",
                   "# PC Engine project: " + o.name + "\n\n" +

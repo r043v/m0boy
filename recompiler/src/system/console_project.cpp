@@ -98,6 +98,40 @@ void write_profile(TargetId target, const fs::path& src, PokittoSwitches pokitto
                                  "\n#define POKITTO_AUDIO_ASM " + flag(pokitto.audio_asm) + "\n" + audio);
 }
 
+std::string manifest_text(const std::vector<PcProgram>& programs) {
+    std::string text = "# written by m0recomp: the compiler-only build, see recompiler/src/direct_build.h\n";
+    auto line = [&text](const char* key, const std::vector<std::string>& v) {
+        if (v.empty()) return;
+        text += key;
+        for (const auto& w : v) text += " " + w;
+        text += "\n";
+    };
+    for (const auto& p : programs) {
+        text += "exe " + p.exe + "\nstd " + p.cstd + "\ncxxstd " + p.cxxstd + "\n";
+        line("inc", p.includes);
+        line("def", p.defines);
+        line("flags", p.flags);
+        line("ldflags", p.ldflags);
+        line("lib", p.libs);
+        if (p.sdl2) text += "sdl2\n";
+        if (p.strip) text += "strip\n";
+        if (!p.lto) text += "lto off\n";
+        if (!p.olevel.empty()) text += "olevel " + p.olevel + "\n";
+        line("omit", p.omit);
+        line("src", p.sources);
+        line("glob", p.globs);
+        for (const auto& g : p.groups) {
+            text += "olevel " + g.olevel + "\n";
+            line("src", g.sources);
+        }
+    }
+    return text;
+}
+
+void write_manifest(const fs::path& output, const std::vector<PcProgram>& programs) {
+    write(output / "m0boy.build", manifest_text(programs));
+}
+
 void copy_toolchain(const Templates& t, const fs::path& output) {
     fs::create_directories(output / "toolchain");
     for (const auto& entry : fs::directory_iterator(t.common() / "toolchain"))

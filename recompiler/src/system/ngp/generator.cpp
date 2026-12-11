@@ -3,6 +3,7 @@
  * core, the K2GE, the T6W28 and the sound Z80), the translated TLCS-900H
  * code (ngp_gen.c, unless --interp), the desktop harness and the PC's
  * SDL2 window. */
+#include "m0boy/console_project.h"
 #include "m0boy/deepeel_cov.h"
 #include "m0boy/rom_external.h"
 #include "m0boy/ngp_generator.h"
@@ -180,6 +181,18 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                   "target_compile_options(" + o.name + "_pc PRIVATE -O2 -w -ffunction-sections -fdata-sections)\n"
                   "target_link_options(" + o.name + "_pc PRIVATE -Wl,--gc-sections -s)\n"
                   "target_link_libraries(" + o.name + "_pc PRIVATE PkgConfig::SDL2 m)\n");
+            {
+                project::PcProgram prog; prog.exe = o.name + "_pc";
+                prog.sources = {"src/ngp_pc.c", "src/pc_frontend.c", "src/ngp.c", "src/ngp_cpu.c", "src/ngp_gfx.c", "src/ngp_psg.c",
+                                "src/ngp_z80.c", "src/ngp_bios.c", "src/z80.c", "src/ngp_cart.c"};
+                if (!native_define.empty()) prog.sources.push_back("src/ngp_gen.c");
+                prog.defines = {"NGP_EMBEDDED"};
+                if (ext_rom) prog.defines.push_back("M0_ROM_EXTERNAL=1");
+                { std::istringstream nd(native_define); for (std::string w; nd >> w;) prog.defines.push_back(w.rfind("-D", 0) == 0 ? w.substr(2) : w); }
+                prog.flags = {"-w", "-ffunction-sections", "-fdata-sections"}; prog.olevel = "2";
+                prog.ldflags = {"-Wl,--gc-sections"}; prog.strip = true;
+                project::write_manifest(o.output, {prog});
+            }
             write(marker, target_name + "\n");
             write(o.output / "README.md",
                   "# Neo Geo Pocket project: " + o.name + "\n\n"

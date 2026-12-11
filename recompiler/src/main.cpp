@@ -2,6 +2,7 @@ extern "C" {
 #include "saturn.h"
 }
 #include <bitset>
+#include "m0boy/console_project.h"
 /**
  * @file main.cpp
  * @brief GameBoy Recompiler CLI entry point
@@ -11,6 +12,7 @@ extern "C" {
 #include "m0boy/system.h"
 #include "m0boy/m0plus_generator.h"
 #include "m0boy_optimise_cmake.h"
+#include "system/neogeo/generator.h"
 #include "embedded_targets.h"
 #include "m0boy/sg1000.h"
 #include "m0_msx_layout.h"
@@ -2570,6 +2572,27 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::cout << "\n";
         return 0;
     }
+    if (source.id == m0boy::SystemId::neogeo) {
+        if (disasm_only || analyze_only || !coverage_map.empty() || coverage_paths.size() != 1) {
+            std::cerr << "Error: a Neo Geo project takes one deepeel .cov through --coverage\n";
+            return 1;
+        }
+        if (!source.supports(*m0boy::parse_target(target))) {
+            std::cerr << "Error: Neo Geo supports --target pc and desktop\n";
+            return 1;
+        }
+        const fs::path output = output_dir.empty()
+            ? fs::path("output") / (fs::path(rom_path).stem().string() + "_neogeo") : fs::path(output_dir);
+        std::string error;
+        if (!m0boy::neogeo::generate(resolve_meta_dir(argv[0], meta_dir).parent_path(), rom_path,
+                                     coverage_paths.front(), output, error)) {
+            std::cerr << "Error: " << error << "\n";
+            return 1;
+        }
+        std::cout << "Neo Geo project: " << output << "\n";
+        g_project_dir = output;
+        return 0;
+    }
     if (source.id == m0boy::SystemId::saturn) {
         if (disasm_only || analyze_only || !coverage_map.empty()) {
             std::cerr << "Error: Saturn project generation accepts SH-2 profiles through --coverage\n";
@@ -2664,6 +2687,29 @@ static int m0recomp_run(int argc, char* argv[]) {
                 }
             } else {
                 fs::remove(header);
+            }
+            {
+                // the compiler-only build: the host and its runtime (the Vulkan renderer stays with CMake)
+                using m0boy::project::PcProgram;
+                PcProgram host; host.exe = "saturn_host"; host.includes = {"runtime", "dependencies/megadrive/runtime", "dependencies/sg1000/runtime"};
+                host.sdl2 = true;
+                host.flags = {"-fno-semantic-interposition", "-fno-plt"};
+                host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/sh2.c", "runtime/saturn_image.c",
+                                "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c",
+                                "runtime/saturn_bios_hle.c", "runtime/saturn_nvram.c"};
+                host.defines = {"SATURN_HOST_SDL=1"};
+                if (*m0boy::parse_target(target) == m0boy::TargetId::pc) host.defines.push_back("SATURN_HOST_PLAYER=1");
+                if (native_ops.any()) host.defines.push_back("SATURN_NATIVE_HEADER=\"saturn_native_ops.inc\"");
+                // the sound 68000 is the Mega Drive core on an external bus, its global names renamed
+                std::string rename = "-DMD_EXT_BUS";
+                for (const char* n : {"md_full_execute", "md_full_ext_reset", "md_full_ext_run", "md_full_frame", "md_full_hash", "md_full_idle",
+                                      "md_full_step_interp", "md_full_read8", "md_full_read16", "md_full_write8", "md_full_write16",
+                                      "md_full_gens_dma_line", "md_full_gens_dmaph", "md_full_gens_trip", "md_full_render_line",
+                                      "md_full_sound_frame", "md_full_sound_line", "md_full_step_native", "md_rom", "md_rom_size"})
+                    rename += std::string(" -D") + n + "=sat68k_" + n;
+                m0boy::project::write_manifest(output, {host});
+                std::ofstream manifest(output / "m0boy.build", std::ios::app);
+                manifest << "opt " << rename << "\nsrc runtime/saturn_m68k.c dependencies/megadrive/runtime/md_full_cpu.c\nopt\n";
             }
         } catch (const fs::filesystem_error& e) {
             std::cerr << "Error: " << e.what() << "\n";

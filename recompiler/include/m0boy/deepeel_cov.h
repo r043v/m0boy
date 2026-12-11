@@ -10,7 +10,7 @@
 
 namespace m0boy::deepeel {
 
-enum : unsigned { kExecuted = 1, kEntered = 2, kSpeculative = 4, kData = 8, kSuspect = 16 };
+enum : unsigned { kExecuted = 1, kEntered = 2, kSpeculative = 4, kData = 8, kSuspect = 16, kStart = 32 /* an instruction starts here */ };
 
 struct CovLine {
     unsigned bank = 0, offset = 0, flags = 0;

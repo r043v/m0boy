@@ -63,6 +63,7 @@ constexpr std::array snes_targets = {TargetId::desktop, TargetId::pc};
 // fit every console; the consoles wait on the generator, not the RAM).
 constexpr std::array saturn_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array gp32_targets = {TargetId::desktop, TargetId::pc};
+constexpr std::array neogeo_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array ngp_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array<TargetId, 0> no_targets {};
 
@@ -112,6 +113,8 @@ constexpr std::array system_table = {
                      2 * 1024 * 1024, 5 * 1024 * 1024, saturn::inspect, saturn_targets},
     SystemDescriptor{SystemId::gp32, "gp32", CpuId::arm920t, 0,
                      8 * 1024 * 1024, 8 * 1024 * 1024, gp32::inspect, gp32_targets},
+    SystemDescriptor{SystemId::neogeo, "neogeo", CpuId::m68k, 0x0004,
+                     128 * 1024, 4 * 1024 * 1024, neogeo::inspect, neogeo_targets},
     SystemDescriptor{SystemId::meta, "meta", CpuId::m0plus, 0x4004,
                      32768, 32768, m0plus::inspect_meta, meta_source_targets},
     SystemDescriptor{SystemId::pokitto, "pokitto", CpuId::m0plus, 0x0004,
@@ -216,6 +219,10 @@ std::optional<SystemId> detect_system(const std::filesystem::path& path) {
     if (ext == ".cue") { // a disc's sheet: the header sits in the track it names
         std::string error;
         if (saturn::inspect(path, error)) return SystemId::saturn;
+    }
+    if (ext == ".zip" || ext == ".neo") {
+        std::string error;
+        if (neogeo::inspect(path, error)) return SystemId::neogeo;
     }
     if (ext == ".fxe") return SystemId::gp32;
     if (ext == ".sfc" || ext == ".smc" || ext == ".swc") return SystemId::snes;
