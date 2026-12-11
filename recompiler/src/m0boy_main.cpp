@@ -11,9 +11,6 @@ extern "C" {
 #include "neogeo_rom.h"
 }
 #endif
-#ifdef M0BOY_HAVE_DEEPEEL
-#include "deepeel.h"
-#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -41,19 +38,14 @@ void explore(const M0BuildInfo& info, const fs::path& rom, unsigned jobs) {
                 "--sh2-coverage", (fs::path(info.out) / (std::string(info.name) + ".sh2")).string()};
     else
         args = {rom.string(), "--out", info.coverage_dir, "--jobs", jobs_s};
-    int rc = 0;
-#ifdef M0BOY_HAVE_DEEPEEL
-    say("no coverage beside the ROM: running deepeel (built in)");
-    rc = run_fn(deepeel_main, "deepeel", args);
-#else
     const fs::path deepeel = find_tool("deepeel", "DEEPEEL");
-    if (!deepeel.empty()) {
-        say("no coverage beside the ROM: running deepeel");
-        args.insert(args.begin(), deepeel.string());
-        rc = run(args);
-    } else say("no coverage beside the ROM and no deepeel available (set DEEPEEL=/path): static walk only");
-#endif
-    if (rc) die("deepeel failed (" + std::to_string(rc) + ")");
+    if (deepeel.empty()) {
+        say("no coverage beside the ROM and no deepeel available (set DEEPEEL=/path): static walk only");
+        return;
+    }
+    say("no coverage beside the ROM: running deepeel");
+    args.insert(args.begin(), deepeel.string());
+    if (int rc = run(args)) die("deepeel failed (" + std::to_string(rc) + ")");
 }
 
 int front(int argc, char** argv) {

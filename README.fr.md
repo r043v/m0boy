@@ -45,12 +45,15 @@ build/bin/m0boy jeu.gb pokitto       # autre console : projet (+ firmware si la 
 Un seul exécutable, aucun script : seule la ROM est requise ; la cible vaut
 `pc` par défaut. La couverture est cherchée à côté de la ROM (`<nom>.deepeel/`
 ou `<nom>.cov`) ; absente, deepeel est lancé sur la ROM et reprend seul une
-analyse existante. deepeel et m0recomp sont liés dans l'exécutable `m0boy`
-comme bibliothèques ; construit sans le checkout voisin `../memscan`
-(`-DDEEPEEL_DIR=`), il retombe sur un `deepeel` du `PATH`. Sortie dans
-`<nom>.m0boy/` (archive release + archive des sources générées).
+analyse existante (`DEEPEEL=/chemin`, le `PATH` ou le voisin
+`../memscan/build`). Sortie dans `<nom>.m0boy/` (archive release + archive des
+sources générées).
 
-Les binaires hôtes (m0recomp, lecteurs, runtimes, deepeel lié) sont
+Le recompilateur est aussi une bibliothèque (`m0boy/build.h`,
+`m0recomp_build`) : deepeel la lie, donc `deepeel jeu.gb` seul va de la ROM au
+binaire entraîné.
+
+Les binaires hôtes (m0recomp, lecteurs, runtimes) sont
 construits avec LTO quand la chaîne d'outils la supporte ; les firmwares
 générés par `compile.sh` ne sont pas concernés. Une construction
 profil-guidée entraîne sur la suite CTest du dépôt :

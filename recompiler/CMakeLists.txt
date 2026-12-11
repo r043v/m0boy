@@ -171,17 +171,9 @@ target_link_libraries(m0recomp_build PUBLIC m0recomp_lib PRIVATE ZLIB::ZLIB)
 # m0boy: the one-argument front end (ROM [target] -> release + source archive)
 add_executable(m0boy src/m0boy_main.cpp)
 target_link_libraries(m0boy PRIVATE m0recomp_build)
-# libdeepeel (the sibling checkout): linked in, so `m0boy ROM` needs no deepeel executable
-set(DEEPEEL_DIR "${PROJECT_SOURCE_DIR}/../memscan" CACHE PATH "deepeel checkout (libdeepeel); empty to run an external deepeel")
+# The Saturn pc target compiles the sibling deepeel checkout into its project.
+set(DEEPEEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../memscan" CACHE PATH "deepeel checkout")
 target_compile_definitions(m0recomp_build PRIVATE M0BOY_DEEPEEL_SOURCE_DIR="${DEEPEEL_DIR}")
-if(DEEPEEL_DIR AND EXISTS "${DEEPEEL_DIR}/CMakeLists.txt" AND NOT TARGET deepeel_lib)
-    set(M0BOY_DIR "${PROJECT_SOURCE_DIR}" CACHE PATH "" FORCE)
-    add_subdirectory("${DEEPEEL_DIR}" "${CMAKE_BINARY_DIR}/deepeel" EXCLUDE_FROM_ALL)
-endif()
-if(TARGET deepeel_lib)
-    target_link_libraries(m0boy PRIVATE deepeel_lib)
-    target_compile_definitions(m0boy PRIVATE M0BOY_HAVE_DEEPEEL=1)
-endif()
 
 # PICO-8: the cartridge reader and the Lua 5.2 (PICO-8 flavour, fix32 numbers)
 # compiler of femto8 do the front end on the PC; the generated C needs none of

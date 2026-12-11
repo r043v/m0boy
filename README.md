@@ -44,10 +44,11 @@ build/bin/m0boy game.gb pokitto      # another console: project (+ firmware when
 One executable, no script: only the ROM is required; the target defaults to
 `pc`. Coverage is looked up beside the ROM (`<name>.deepeel/` or `<name>.cov`);
 when absent, deepeel runs on the ROM and resumes an earlier analysis by
-itself. deepeel and m0recomp are linked into `m0boy` as libraries; built
-without the sibling `../memscan` checkout (`-DDEEPEEL_DIR=`), it falls back
-to a `deepeel` on `PATH`. Output in `<name>.m0boy/` (release archive +
-generated source archive).
+itself (`DEEPEEL=/path`, the `PATH` or the sibling `../memscan/build`).
+Output in `<name>.m0boy/` (release archive + generated source archive).
+
+The recompiler is also a library (`m0boy/build.h`, `m0recomp_build`): deepeel
+links it, so `deepeel game.gb` alone goes from the ROM to the trained binary.
 
 ## What runs where
 

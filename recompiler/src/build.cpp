@@ -60,9 +60,9 @@ int run(const std::vector<std::string>& args, std::string* capture, bool quiet) 
     waitpid(pid, &st, 0);
     return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
 }
-// Runs a library entry point (m0recomp_main, deepeel_main) in a forked child: the engines keep
+// Runs a library entry point (m0recomp_main) in a forked child: the generators keep
 // process-wide state and may call exit(), so each run is isolated; no executable is involved.
-int run_fn(EntryFn fn, const std::string& label, std::vector<std::string> args, std::string* capture) {
+static int run_fn(int (*fn)(int, char**), const std::string& label, std::vector<std::string> args, std::string* capture) {
     args.insert(args.begin(), label);
     std::string line;
     for (auto& a : args) line += (line.empty() ? "" : " ") + a;

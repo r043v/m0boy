@@ -24,11 +24,25 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 # toolchain supports it, and optional PGO.  The firmware targets are not
 # affected: their per-game projects are generated and built separately by
 # compile.sh (arm-none-eabi-gcc / PlatformIO), outside this build.
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/optimise.cmake")
+# A project that embeds this tree (deepeel) takes the libraries only and keeps its
+# own optimisation settings.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/optimise.cmake")
+endif()
 
 add_subdirectory(targets/saturn/runtime)
 add_subdirectory(targets/neogeo/runtime)
 add_subdirectory(recompiler)
+add_library(m0boy_z80_runtime STATIC targets/sg1000/runtime/z80.c)
+target_include_directories(m0boy_z80_runtime PUBLIC targets/sg1000/runtime)
+target_link_libraries(m0boy_neogeo_runtime PUBLIC m0boy_z80_runtime)
+target_link_libraries(m0recomp_build PRIVATE m0boy_neogeo_rom)
+target_compile_definitions(m0recomp_build PRIVATE M0BOY_HAVE_NEOGEO=1)
+if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    return()
+endif()
+
+# From here on: this repository's own hosts, players, tools and tests.
 add_library(m0boy_dos_runtime STATIC
     targets/dos/runtime/dos_x86.c
     targets/dos/runtime/dos_services.c
@@ -70,9 +84,6 @@ add_library(m0boy_m0plus_runtime STATIC targets/m0plus/runtime/m0_cpu.c
     targets/m0plus/runtime/m0_machine.c)
 target_include_directories(m0boy_m0plus_runtime PUBLIC targets/m0plus/runtime)
 
-add_library(m0boy_z80_runtime STATIC targets/sg1000/runtime/z80.c)
-target_include_directories(m0boy_z80_runtime PUBLIC targets/sg1000/runtime)
-target_link_libraries(m0boy_neogeo_runtime PUBLIC m0boy_z80_runtime)
 add_library(m0boy_sg1000_runtime STATIC targets/sg1000/runtime/sg1000.c targets/sg1000/runtime/sg_audio.c targets/sg1000/runtime/tms9918.c)
 target_include_directories(m0boy_sg1000_runtime PUBLIC targets/common/runtime) # sg_psg.h
 target_link_libraries(m0boy_sg1000_runtime PUBLIC m0boy_z80_runtime)
@@ -131,8 +142,6 @@ endif()
 add_subdirectory(targets/gp32/runtime)
 add_executable(neogeo_host targets/neogeo/host/neogeo_host.c)
 target_link_libraries(neogeo_host PRIVATE m0boy_neogeo_rom)
-target_link_libraries(m0recomp_build PRIVATE m0boy_neogeo_rom)
-target_compile_definitions(m0recomp_build PRIVATE M0BOY_HAVE_NEOGEO=1)
 add_dependencies(m0boy neogeo_host)
 if(TARGET SDL2::SDL2)
     target_sources(neogeo_host PRIVATE targets/consoles/pc/pc_frontend.c)
