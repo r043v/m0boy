@@ -773,7 +773,7 @@ __attribute__((noinline)) void draw_line(uint16_t *out, uint8_t lcdc, int window
 #if GBL_CGB
 /* ---- CGB colour renderer ------------------------------------------------
  * Used when the cartridge runs in colour mode (gbl_cgb): pixels are RGB565,
- * straight from the palette RAM, one pixel at a time.  Host and ESP32
+ * straight from the palette RAM, the background a tile row at a time.  Host and ESP32
  * targets only (no packed output, no line signature). */
 uint8_t gbl_cgb_pal[2][64]; /* BG then OBJ palette RAM */
 uint8_t gbl_cgb_ps[2];      /* BCPS, OCPS */
@@ -809,30 +809,51 @@ void gbl_cgb_pal_wr(uint8_t n, uint8_t v) {
     if (ps & 0x80) gbl_cgb_ps[k] = (uint8_t)(0x80 | ((ps + 1u) & 63u));
 }
 
-static void draw_line_cgb(uint16_t *out, uint8_t lcdc, int window, uint32_t h, const uint8_t *sel, int n) {
-    uint8_t bgci[160], bgpri[160];
+/* Eight pixels of a tile row at once: byte k of the result is bit 7-k of v
+ * (the multiply drops a copy of v every 9 bits, one wanted bit per byte). */
+static inline uint64_t cgb_spread(uint32_t v) {
+    return ((v * 0x8040201008040201ull) >> 7) & 0x0101010101010101ull;
+}
+
+/* One run of background or window, whole tiles from screen column x (which may
+ * be up to 7 left of the first wanted one) until column end is covered; out and
+ * info have 8 columns of slack on both sides. */
+static void cgb_tiles(uint16_t *out, uint8_t *info, int x, int end, uint32_t px, uint32_t py,
+                      uint32_t mbase, uint8_t lcdc, const uint16_t *rgb) {
     const uint8_t *vram = gbl_vram;
     uint32_t tdata = (lcdc & 0x10) ? 0u : 0x800u, txor = (lcdc & 0x10) ? 0u : 0x80u;
-    int wx0 = (int)WX - 7;
-    uint32_t y = (uint32_t)(uint8_t)(SCY + ly), wl = win_line;
-    for (int x = 0; x < 160; x++) {
-        uint32_t px, py, mbase;
-        if (window && x >= wx0) {
-            px = (uint32_t)(x - wx0); py = wl; mbase = (lcdc & 0x40) ? 0x1C00u : 0x1800u;
-        } else {
-            px = (uint32_t)(uint8_t)(SCX + x); py = y; mbase = (lcdc & 0x08) ? 0x1C00u : 0x1800u;
-        }
-        uint32_t mo = mbase + (py >> 3) * 32u + (px >> 3);
+    uint32_t map = mbase + (py >> 3) * 32u, tx = px >> 3;
+    for (; x < end; x += 8, tx++) {
+        uint32_t mo = map + (tx & 31u);
         uint32_t idx = vram[mo], at = vram[0x2000u + mo];
-        uint32_t row = py & 7u, col = px & 7u;
-        if (at & 0x40) row = 7u - row;
-        if (at & 0x20) col = 7u - col;
-        const uint8_t *td = vram + ((at & 8u) ? 0x2000u : 0u) + tdata + ((idx ^ txor) << 4) + row * 2u;
-        uint32_t ci = ((td[0] >> (7u - col)) & 1u) | (((td[1] >> (7u - col)) & 1u) << 1);
-        bgci[x] = (uint8_t)ci;
-        bgpri[x] = (uint8_t)((at >> 7) & 1u);
-        out[x] = cgb_rgb(gbl_cgb_pal[0], at & 7u, ci);
+        uint32_t row = (at & 0x40) ? 7u - (py & 7u) : py & 7u;
+        const uint8_t *td = vram + ((at & 8u) << 10) + tdata + ((idx ^ txor) << 4) + row * 2u;
+        uint64_t ci = cgb_spread(td[0]) | cgb_spread(td[1]) << 1;
+        if (at & 0x20) ci = __builtin_bswap64(ci);
+        uint64_t in = ci | ((at >> 7) & 1u) * 0x0404040404040404ull;
+        memcpy(info + x, &in, 8);
+        const uint16_t *pal = rgb + (at & 7u) * 4u;
+        uint16_t *d = out + x;
+        for (int i = 0; i < 8; i++) d[i] = pal[(ci >> (8 * i)) & 3u];
     }
+}
+
+static void draw_line_cgb(uint16_t *out, uint8_t lcdc, int window, uint32_t h, const uint8_t *sel, int n) {
+    uint16_t rgb[32], line[8 + 160 + 8];
+    uint8_t bg[8 + 160 + 8]; /* colour index, bit 2: BG over sprites */
+    const uint8_t *vram = gbl_vram;
+    for (int i = 0; i < 32; i++) rgb[i] = cgb_rgb(gbl_cgb_pal[0], (uint32_t)i >> 2, (uint32_t)i & 3u);
+    int wx0 = (int)WX - 7;
+    int split = window && wx0 < 160 ? (wx0 > 0 ? wx0 : 0) : 160;
+    if (split > 0)
+        cgb_tiles(line + 8, bg + 8, -(int)(SCX & 7u), split, SCX, (uint8_t)(SCY + ly),
+                  (lcdc & 0x08) ? 0x1C00u : 0x1800u, lcdc, rgb);
+    if (split < 160) {
+        uint32_t px = (uint32_t)(split - wx0); /* not zero only when WX < 7 */
+        cgb_tiles(line + 8, bg + 8, split - (int)(px & 7u), 160, px, win_line,
+                  (lcdc & 0x40) ? 0x1C00u : 0x1800u, lcdc, rgb);
+    }
+    memcpy(out, line + 8, 160 * sizeof *out);
     if (window) win_line++;
     if (!n) return;
     /* OAM order is the priority (lower index wins) */
@@ -859,7 +880,7 @@ static void draw_line_cgb(uint16_t *out, uint8_t lcdc, int window, uint32_t h, c
             if (!ci) continue;
             taken[x] = 1;
             drawn++;
-            if ((lcdc & 1) && bgci[x] && ((attr & 0x80) || bgpri[x])) continue;
+            if ((lcdc & 1) && (bg[8 + x] & 3u) && ((attr & 0x80) || (bg[8 + x] & 4u))) continue;
             out[x] = cgb_rgb(gbl_cgb_pal[1], attr & 7u, ci);
         }
         {   /* GBL_SPRITE_LOG: a selected sprite that drew nothing (or lost the

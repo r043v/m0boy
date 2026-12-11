@@ -30,6 +30,7 @@ de la dernière étape, avec des réglages de compilation qui ont pu changer ent
 | NES | un jeu, 3600 trames | 7,44 | 6,18 | **−17 %** | rendu 8 pixels à la fois, sprites testés par 4 |
 | Vectrex | Gravitrex, 3000 trames | 3,16 | 2,68 | **−15 %** | rémanence traitée par 64 pixels |
 | Game Boy | un jeu, 3600 trames | 1,67 | 1,50 | **−10 %** | sprites testés par 4 |
+| Game Boy Color | Zelda DX, reprise de 402 snapshots, PGO | 77,8 | 31,0 | **−60 %** | fond et fenêtre dessinés par rangée de tuile (8 pixels) au lieu d'un pixel à la fois |
 | PC Engine | trois HuCard, 1800 trames | — | — | **−25 à −47 %**, puis −7 à −15 % | instructions enchaînées, attentes sautées ; deux autres cartes non remesurées |
 | Master System / Game Gear | 1800 trames | — | — | **−4 à −8 %** | boucles qui guettent un drapeau en RAM |
 
