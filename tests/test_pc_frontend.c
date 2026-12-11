@@ -36,7 +36,7 @@ int main(void) {
     pc_widen(wide, narrow, PC_PIX_RGB565, 2, 2, 2);
     CHECK(wide[0] == 0xfff8fcf8u && wide[1] == 0xff000000u && wide[3] == 0xfff80000u);
     pc_widen(wide, narrow, PC_PIX_XRGB1555, 2, 2, 2);
-    CHECK(wide[0] == 0xfff8f8f8u && wide[2] == 0xff00f800u);
+    CHECK(wide[0] == 0xfff8f8f8u && wide[2] == 0xff08f800u);
     CHECK(pc_frontend_present_as(&pc, narrow, PC_PIX_RGB565, 2, 2, 2));
     CHECK(pc.texture_width == 6 && pc.texture_format == PC_PIX_ARGB8888);
     pc.filter = 0;
