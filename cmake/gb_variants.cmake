@@ -13,6 +13,15 @@
 #     [HOOK_PREFIX <p>]      prefix of the host's hook names, cloned with the rest
 #     [PATCH <file>])        the host's own change, applied to a copy
 set(M0BOY_GB_CMAKE_DIR ${CMAKE_CURRENT_LIST_DIR})
+include(${CMAKE_CURRENT_LIST_DIR}/gb_config.cmake)
+
+# every cartridge shape gbl_cart_shape() (targets/meta/runtime/gbl_cart.h) can ask for
+set(M0BOY_GB_SHAPES
+  0:0
+  1:0 1:0x800 1:0x2000 1:0x8000
+  2:0x200
+  3:0 3:0x800 3:0x2000 3:0x8000 3:0x10000 3:0x20000
+  5:0 5:0x800 5:0x2000 5:0x8000 5:0x10000 5:0x20000)
 
 function(m0boy_gb_variants target)
   cmake_parse_arguments(A "" "OUT;INSTANCES;CGB;FLAGS;HOOK_PREFIX;PATCH"
@@ -42,7 +51,8 @@ function(m0boy_gb_variants target)
       -DM0GB_HOOK_PREFIX=${A_HOOK_PREFIX}
       -DM0GB_PATCH=${A_PATCH}
       -P ${script}
-    DEPENDS ${src}/gbl_core.c ${src}/gbl_cpu.c ${src}/gbl_ppu.c ${src}/gbl_apu.c
+    DEPENDS ${M0BOY_GB_CMAKE_DIR}/gb_config.cmake
+            ${src}/gbl_core.c ${src}/gbl_cpu.c ${src}/gbl_ppu.c ${src}/gbl_apu.c
             ${src}/gbl.h ${src}/gbl_internal.h ${src}/gbl_options.h
             ${common} ${script} ${A_PATCH}
     COMMENT "Building the m0boy GB machine (${count} variants x ${A_INSTANCES} instances)"

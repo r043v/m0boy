@@ -11,6 +11,7 @@
 # recording emulators, for instance: not hardware behaviour, so not part of
 # m0boy).  It is applied to a copy of the sources in the build tree.
 
+include(${CMAKE_CURRENT_LIST_DIR}/gb_config.cmake)
 set(SOURCES gbl_core.c gbl_cpu.c gbl_ppu.c gbl_apu.c)
 # the headers the runtime shares with the other consoles (before M0GB_SRC
 # is redirected to the patched copy)
@@ -77,28 +78,8 @@ foreach(v RANGE ${nv})
   string(REPLACE ":" ";" kv "${spec}")
   list(GET kv 0 mbc)
   list(GET kv 1 eram)
-  if(M0GB_CGB)
-    set(cgbdef "#define GBL_CGB 1\n")
-  else()
-    set(cgbdef "")
-  endif()
   set(cfg ${M0GB_OUT}/cfg${v})
-  file(MAKE_DIRECTORY ${cfg})
-  file(WRITE ${cfg}/gbl_config.h "\
-#ifndef GBL_CONFIG_H
-#define GBL_CONFIG_H
-#define GBL_MBC ${mbc}
-#define GBL_ROM_BANKS 512
-#define GBL_ROM_BANKS_VAR 1
-${cgbdef}#define GBL_ERAM_SIZE ${eram}
-#define GBL_ERAM_ON_SD 0
-#define GBL_BATTERY 0
-#define GBL_RTC 1
-#define GBL_ROM_STREAM 0
-#define GBL_ROM_PACKED 0
-#define GBL_TITLE \"DEEPEEL\"
-#endif
-")
+  m0boy_gb_config(${cfg}/gbl_config.h ${mbc} ${eram} ${M0GB_CGB})
   set(vobjs "")
   foreach(src ${SOURCES})
     string(REPLACE ".c" "" base "${src}")

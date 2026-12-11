@@ -3,6 +3,7 @@
 #include "m0boy/play.h"
 #include "pc_frontend.h"
 #include "pc_input.h"
+#include "gbl_cart.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,21 +12,31 @@
 
 extern const M0Machine m0_machine_nes, m0_machine_pce, m0_machine_ngp, m0_machine_gg, m0_machine_sms,
     m0_machine_sg1000;
+#include "gb_shapes.h"
 
 static const struct { const char *extension; const M0Machine *machine; } machines[] = {
     {".nes", &m0_machine_nes}, {".pce", &m0_machine_pce},  {".ngp", &m0_machine_ngp},
     {".ngc", &m0_machine_ngp}, {".gg", &m0_machine_gg},    {".sms", &m0_machine_sms},
-    {".sg", &m0_machine_sg1000},
+    {".sg", &m0_machine_sg1000},  {".gb", NULL},                {".gbc", NULL}, /* by cartridge header */
 };
 
-static const M0Machine *machine_for(const char *path) {
+static int extension_index(const char *path) {
     const char *dot = strrchr(path, '.');
     for (size_t i = 0; dot && i < sizeof machines / sizeof *machines; i++)
-        if (!strcasecmp(dot, machines[i].extension)) return machines[i].machine;
-    return NULL;
+        if (!strcasecmp(dot, machines[i].extension)) return (int)i;
+    return -1;
 }
 
-int m0boy_can_play(const char *path) { return machine_for(path) != NULL; }
+int m0boy_can_play(const char *path) { return extension_index(path) >= 0; }
+
+static const M0Machine *gb_machine_for(const uint8_t *rom, size_t size) {
+    unsigned mbc;
+    uint32_t eram;
+    if (size < 0x150 || !gbl_cart_shape(rom, &mbc, &eram)) return NULL;
+    for (size_t i = 0; i < sizeof gb_shapes / sizeof *gb_shapes; i++)
+        if (gb_shapes[i].mbc == mbc && gb_shapes[i].eram == eram) return gb_shapes[i].machine;
+    return NULL;
+}
 
 static uint8_t *read_file(const char *path, size_t *size) {
     FILE *f = fopen(path, "rb");
@@ -69,11 +80,13 @@ int m0boy_play(int argc, char **argv) {
         fprintf(stderr, "usage: m0boy ROM [--frames N] [--ppm FILE] [--input FILE]\n");
         return 2;
     }
-    const M0Machine *m = machine_for(rom_path);
-    if (!m) { fprintf(stderr, "m0boy: no machine for %s\n", rom_path); return 2; }
+    const int kind = extension_index(rom_path);
+    if (kind < 0) { fprintf(stderr, "m0boy: no machine for %s\n", rom_path); return 2; }
     size_t size;
     uint8_t *rom = read_file(rom_path, &size);
     if (!rom) { perror(rom_path); return 1; }
+    const M0Machine *m = machines[kind].machine ? machines[kind].machine : gb_machine_for(rom, size);
+    if (!m) { fprintf(stderr, "m0boy: %s: unsupported cartridge mapper\n", rom_path); free(rom); return 1; }
     const char *why = "refused";
     const int loaded = m->load(rom, size, &why);
     free(rom);
