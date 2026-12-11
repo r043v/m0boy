@@ -49,6 +49,12 @@ extern "C" {
 /* The line counter counts (and interrupts) near the end of each line, so a
  * line interrupt on line 192 comes before the frame interrupt. */
 #define GG_LINE_IRQ_AT 200
+#ifdef GG_LINE_IRQ_PHASE_HOOK   /* the host picks the cycle (replaying a movie recorded on another emulator) */
+unsigned gg_line_irq_phase(void);
+#define GG_LINE_IRQ_PHASE gg_line_irq_phase()
+#else
+#define GG_LINE_IRQ_PHASE GG_LINE_IRQ_AT
+#endif
 #define GG_WIDTH 160
 #define GG_HEIGHT 144
 /* Device line width: the Game Gear window's own 160, box-filtered from the

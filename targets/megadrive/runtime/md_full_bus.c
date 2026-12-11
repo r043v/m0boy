@@ -2,6 +2,9 @@
 #include <stdlib.h>
 #include "md_full.h"
 #include "md_dbg.h"
+#ifdef MD_TRACE
+#include "md_trace.h"
+#endif
 #include <string.h>
 
 static uint32_t rom32(uint32_t a) {
@@ -220,7 +223,11 @@ static void vdp_dma(MdFull *m) {
         }
     } else {
         for (uint32_t i = 0; i < length && !m->fault; ++i) {
-            uint16_t v = md_full_read16(m, (source++ << 1) & 0xffffffu);
+            const uint32_t from = (source++ << 1) & 0xffffffu;
+            uint16_t v = md_full_read16(m, from);
+#ifdef MD_TRACE
+            if (!m->fault) md_trace_dma(m, from);
+#endif
             vdp_store(m, v);
         }
     }

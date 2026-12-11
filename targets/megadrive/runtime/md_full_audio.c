@@ -2,6 +2,15 @@
 #include <stdlib.h>
 #include "md_full.h"
 #include "m0_divide.h"
+#ifdef MD_TRACE
+#include "md_trace.h"
+#else
+#define md_trace_z80_begin(m, z) ((void)0)
+#define md_trace_z80_end(m) ((void)0)
+#define md_trace_z80_observed(m) 0
+#define md_trace_z80_rom_read(m, a) ((void)0)
+#define md_trace_sound_store(m, addr, value) ((void)0)
+#endif
 #include <string.h>
 
 /* One clock for every sound part: the NTSC master clock. The 68000 and the
@@ -253,7 +262,7 @@ static void z80_run(MdFull *m, uint64_t until) {
     static int traced = -1;
     if (traced < 0) traced = gens_latch() || gens_z80time() || getenv("DP_MD_ZTRACE") != NULL;
 #if !defined(MD_PERF)
-    if (!traced)
+    if (!traced && !md_trace_z80_observed(m))
         while (z->cycles < target && !z->fault) {
             z->irq = at >= VINT_MASTER + irq_off && at < VINT_MASTER + VINT_LENGTH;
             const uint16_t from = z->pc;
@@ -278,7 +287,7 @@ static void z80_run(MdFull *m, uint64_t until) {
         GensStep gs; const int gens = gens_pre(z, &gs);
         { static int zt = -1; if (zt < 0) zt = getenv("DP_MD_ZTRACE") ? atoi(getenv("DP_MD_ZTRACE")) : 0;   /* diagnostic: Z80 instruction trace of one frame */
           if (zt && m->frames == (unsigned)zt) fprintf(stderr, "ZT %llu %04x hl=%04x de=%04x bc=%04x\n", (unsigned long long)(z->cycles - (uint64_t)m->frames * 59736u), (unsigned)z->pc, (unsigned)z->hl, (unsigned)z->de, (unsigned)z->bc); }
-        at += z80_step(z) * 15u;
+        md_trace_z80_begin(m, z); { const unsigned spent = z80_step(z); md_trace_z80_end(m); at += spent * 15u; }
         if (taken) m->z80_int_latch = 0;
         if (gens) { const int32_t t = (int32_t)at + gens_post(z, &gs); at = (uint32_t)(t < 0 ? t + (int32_t)FRAME_MASTER : t); }
         MD_PERF_ADD(m, p_z80);
@@ -289,6 +298,7 @@ static void z80_run(MdFull *m, uint64_t until) {
 }
 
 static void sound_store(MdFull *m, uint16_t addr, uint8_t value, uint64_t at) {
+    md_trace_sound_store(m, addr, value);
     if (addr < 0x4000u) {
         { static int lg = -1; if (lg < 0) lg = getenv("DP_MD_W2ELOG") ? atoi(getenv("DP_MD_W2ELOG")) : 0;   /* diagnostic: Z80 writes of $2E/$1FFD */
           if (lg && (addr == 0x2eu || addr == 0x1ffdu) && m->frames >= (unsigned)lg && m->frames < (unsigned)lg + 3u)
@@ -322,7 +332,7 @@ static uint8_t zread(void *user, uint16_t addr) {
     MdFull *m = (MdFull *)user;
     if (addr >= 0x8000u) {
         const uint32_t a = (m->z80_bank | (addr & 0x7fffu)) & 0xffffffu;
-        if (a < md_rom_size) return md_rom[a];
+        if (a < md_rom_size) { md_trace_z80_rom_read(m, a); return md_rom[a]; }
         if (a >= 0xff0000u) return m->ram[a & 0xffffu];
         return 0xff;
     }

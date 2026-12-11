@@ -21,6 +21,15 @@
 #ifndef M0_TL
 #define M0_TL   /* deepeel builds a thread-local flavour with -DM0_TL=__thread */
 #endif
+#ifdef SG_MSX_HOOKS
+/* The host's header: it renames the bus, VDP port and AY entry points to observers of its own,
+ * and defines the three msx_observe_* below. */
+#include "msx_hooks.h"
+#else
+#define msx_observe_rom(offset, a, value) (value)
+#define msx_observe_ram(a, value) (value)
+#define msx_observe_ram_write(a, value) ((void)0)
+#endif
 #include "sg1000.h"
 #if SG_MSX
 #include "m0_msx_layout.h"
@@ -85,7 +94,7 @@ static uint8_t cart_byte(unsigned w, uint16_t a) {
 #if SG_MSX_PACKED || defined(SG_MSX_TRACE)
     return msx_rom_byte(offset);
 #else
-    return machine.rom[offset];
+    return msx_observe_rom(offset, a, machine.rom[offset]);
 #endif
 }
 
@@ -226,12 +235,15 @@ static uint8_t slot_read(unsigned slot, uint16_t a) {
     slot &= 3;
     if (slot == 0) return a < 0x4000 ? bios_byte(a) : 0xff;
     if (slot == 1) return a >= 0x4000 && a < 0xc000 && (m->cart_mask >> (a >> 13) & 1) ? cart_byte(a >> 13, a) : 0xff;
-    if (slot == 3 && a >= 0x10000u - SG_MSX_RAM) return m->ram[a - (0x10000u - SG_MSX_RAM)];
+    if (slot == 3 && a >= 0x10000u - SG_MSX_RAM) return msx_observe_ram(a, m->ram[a - (0x10000u - SG_MSX_RAM)]);
     return 0xff;
 }
 
 static void slot_write(unsigned slot, uint16_t a, uint8_t v) {
-    if ((slot & 3) == 3 && a >= 0x10000u - SG_MSX_RAM) machine.ram[a - (0x10000u - SG_MSX_RAM)] = v;
+    if ((slot & 3) == 3 && a >= 0x10000u - SG_MSX_RAM) {
+        machine.ram[a - (0x10000u - SG_MSX_RAM)] = v;
+        msx_observe_ram_write(a, v);
+    }
 }
 
 /* ---- VDP helpers (the data path is the SG-1000 one) ----------------------- */
@@ -378,7 +390,7 @@ static void put_char(uint8_t c) {
     const unsigned mode = rd(SCRMOD) & 3;
     if (mode > 1) return; /* graphics modes print through GRPPRT, not provided */
     const mode_t_ mdv = mode_of(mode), *md = &mdv;
-    const unsigned stride = mode ? 32 : 40, columns = rd(LINLEN);
+    const unsigned stride = mode ? 32 : 40, columns = rd(LINLEN) > 40 ? 40 : rd(LINLEN);   /* a game may overwrite it; text_scroll buffers 40 */
     unsigned x = rd(CSRX), y = rd(CSRY);
     if (x < 1) x = 1;
     if (y < 1) y = 1;
@@ -551,6 +563,11 @@ static void trap(unsigned id) {
     }
 }
 
+#ifdef SG_MSX_HOOKS   /* the port decoder below drives the VDP itself, not through the host's wrappers */
+#undef msx_vdp_in
+#undef msx_vdp_out
+#undef msx_vdp_data
+#endif
 /* ---- ports ---------------------------------------------------------------- */
 
 uint8_t sg1000_in(uint8_t port) {

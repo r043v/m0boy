@@ -607,11 +607,20 @@ static void md_frame_wrap(MdFull *m) {
     m->frame_cycles = x / 7u; m->clock_off = (uint8_t)(x % 7u);
 }
 
+#ifdef MD_TRACE
+/* resume: go on from the line a snapshot or a budget cut stopped in, without doing that line's start again */
+void md_full_frame_from(MdFull *m, int native, int resume) {
+    const unsigned first = resume ? m->line : 0;
+#define MD_LINE_STARTS(line) (!(resume && (line) == first))
+#else
 void md_full_frame(MdFull *m, int native) {
-    for (unsigned line = 0; line < FRAME_LINES && !m->fault; ++line) {
+    const unsigned first = 0;
+#define MD_LINE_STARTS(line) 1
+#endif
+    for (unsigned line = first; line < FRAME_LINES && !m->fault; ++line) {
         m->line = (uint16_t)line;
-        if (line == 0) m->irq_pending = !m->no_vint0;        /* vertical blank */
-        if (m->gens_dma && m->gdma_rem) { if (!md_full_gens_dmaph()) { const uint32_t st = md_full_gens_dma_line(m); m->cycles += st; m->frame_cycles += st; } }
+        if (line == 0 && MD_LINE_STARTS(line)) m->irq_pending = !m->no_vint0;        /* vertical blank */
+        if (m->gens_dma && m->gdma_rem && MD_LINE_STARTS(line)) { if (!md_full_gens_dmaph()) { const uint32_t st = md_full_gens_dma_line(m); m->cycles += st; m->frame_cycles += st; } }
         { static int vd = -1; if (vd < 0) vd = getenv("DP_MD_VINT_DELAY") ? atoi(getenv("DP_MD_VINT_DELAY")) : 0;
           if (vd && line == 0 && m->irq_pending) { m->irq_pending = 0; run_slice(m, (uint32_t)vd, native); if (!m->fault) m->irq_pending = 1; } }   /* Gens raises the V-int 128 cycles into its line */
         { static MdFrameSel vsel2; if (line == 0 && md_frame_sel(&vsel2, "DP_MD_VDBG2", m->frames)) fprintf(stderr, "F f=%u pc=%x sr=%x r1=%x pend=%d\n", (unsigned)m->frames, (unsigned)m->pc, (unsigned)m->sr, m->vdp_reg[1], m->irq_pending); }
@@ -645,6 +654,9 @@ void md_full_frame(MdFull *m, int native) {
                 if (m->gdma_rem) { const uint32_t st = md_full_gens_dma_line(m); m->cycles += st; m->frame_cycles += st; } }
         }
         run_slice(m, md_line_end(m, line), native);
+#ifdef MD_TRACE
+        if (m->fault) break;   /* a budget cut inside the line: its end runs once, when it really finishes */
+#endif
         { static int ld = -1; if (ld < 0) ld = getenv("DP_MD_LINEDELAY") ? atoi(getenv("DP_MD_LINEDELAY")) : 0;   /* diagnostic */
           if (ld && !m->fault) run_slice(m, md_line_end(m, line) + (unsigned)ld, native); }
         md_full_sound_line(m, line);
@@ -661,11 +673,17 @@ void md_full_frame(MdFull *m, int native) {
             else --m->hint_counter;
         } else m->hint_counter = (uint8_t)m->vdp_reg[10];
     }
+#ifdef MD_TRACE
+    if (m->fault) return;
+#endif
     md_frame_wrap(m);
     m->no_vint0 = 0;
     ++m->frames;
     md_full_sound_frame(m);
 }
+#ifdef MD_TRACE
+void md_full_frame(MdFull *m, int native) { md_full_frame_from(m, native, 0); }
+#endif
 
 uint32_t md_full_hash(const MdFull *m) {
     uint32_t h = 2166136261u;

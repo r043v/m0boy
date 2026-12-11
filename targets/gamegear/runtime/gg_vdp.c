@@ -761,8 +761,8 @@ void gg_line_counter_catchup(void) {
     gg_t *m = &machine;
     if (m->lc_line >= GG_LINES) return;
     uint32_t t = m->cyc - m->frame_start;
-    if ((int32_t)(t - GG_LINE_IRQ_AT) < 0) return;
-    t -= GG_LINE_IRQ_AT;
+    if ((int32_t)(t - GG_LINE_IRQ_PHASE) < 0) return;
+    t -= GG_LINE_IRQ_PHASE;
     /* Same exact reciprocal as the V counter, with division for long gaps. */
     unsigned end = (t < 77000u ? ((t >> 2) * 18397u) >> 20 : t / GG_LINE_CYCLES) + 1;
     if (end > GG_LINES) end = GG_LINES;
@@ -787,7 +787,7 @@ uint32_t gg_vdp_next_event(void) {
     if (!(m->vdp[0] & 16) || m->line_irq || m->lc_line > GG_ACTIVE) return 0;
     const unsigned line = m->lc_line + m->lc_count;
     if (line > GG_ACTIVE) return 0;
-    return m->frame_start + (uint32_t)line * GG_LINE_CYCLES + GG_LINE_IRQ_AT;
+    return m->frame_start + (uint32_t)line * GG_LINE_CYCLES + GG_LINE_IRQ_PHASE;
 }
 
 void gg_vdp_frame_start(void) {

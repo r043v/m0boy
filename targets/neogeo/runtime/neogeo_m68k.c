@@ -5,6 +5,7 @@
 #define md_full_ext_reset ng_md_reset
 #define md_full_ext_run ng_md_run
 #define md_full_frame ng_md_unused_frame
+#define md_full_frame_from ng_md_unused_frame_from
 #define md_full_hash ng_md_unused_hash
 #define md_full_idle ng_md_idle
 #define md_full_step_interp ng_md_step

@@ -25,4 +25,14 @@ typedef struct {
 #define MD_THREAD_LOCAL
 #endif
 extern MD_THREAD_LOCAL MdTrace md_trace;
+
+/* The frame entry that can resume inside a frame. */
+void md_full_frame_from(MdFull *m, int native, int resume);
+/* Provided by the host. */
+void md_trace_dma(MdFull *m, uint32_t addr);        /* a word the VDP DMA read on the 68000 bus */
+void md_trace_z80_begin(MdFull *m, z80_t *z);       /* around each instruction of the sound Z80 */
+void md_trace_z80_end(MdFull *m);
+int md_trace_z80_observed(MdFull *m);               /* non-zero: no fast Z80 loop, it has no per-instruction hook */
+void md_trace_z80_rom_read(MdFull *m, uint32_t a);  /* the Z80 reading the cartridge through its bank window */
+void md_trace_sound_store(MdFull *m, uint16_t addr, uint8_t value);
 #endif
