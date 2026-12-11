@@ -147,9 +147,17 @@ int front(int argc, char** argv) {
         else if (target == "pc") rc = run({program, "saturn", "play", rom.string()});
         else rc = run({program, rom.string()});
     } else if (system == "gp32") {
-        const std::string run_target = target == "pc" ? "run" : "run_headless";
-        if (run_after) rc = run({"cmake", "--build", build, "--target", run_target});
-        else say("Run the GP32 emulator with ninja -C " + build + " " + run_target);
+        // the player and the application sit together in the release directory (run.sh holds the command)
+        const std::filesystem::path player = program;
+        std::string app;
+        for (const auto& e : std::filesystem::directory_iterator(player.parent_path()))
+            if (e.path().stem() == "app") app = e.path().filename().string();
+        if (run_after) {
+            m0proc::Spec spec;
+            spec.argv = {player.string(), "--hle", app, "--eeprom", "gp32.eeprom"};
+            spec.cwd = player.parent_path().string();
+            rc = m0proc::run(spec);
+        } else say("Run the GP32 emulator: " + player.string() + " --hle " + app + " --eeprom gp32.eeprom");
     }
     return rc;
 }

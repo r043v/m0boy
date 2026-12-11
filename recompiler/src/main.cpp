@@ -3,6 +3,7 @@ extern "C" {
 }
 #include <bitset>
 #include "m0boy/console_project.h"
+#include "m0boy/gp32_aot.h"
 /**
  * @file main.cpp
  * @brief GameBoy Recompiler CLI entry point
@@ -1898,6 +1899,54 @@ static bool write_gp32_native_project(const fs::path& gp32, const fs::path& appl
             error = "cannot write the project settings";
             return false;
         }
+        // The application recompiled to C here (no Python, no CMake step), and the build of the programs for the
+        // compiler-only driver: the machine's sources, the recompiled parts, then the player.
+        fs::create_directories(output / "aot");
+        m0boy::Gp32AotStats aot;
+        if (!m0boy::gp32_recompile((output / "app/app.code").string(), (output / "app/app.image.bin").string(),
+                                   (output / "aot/app_aot.c").string(), aot, error))
+            return false;
+        std::cout << "  GP32: " << aot.arm << " ARM and " << aot.thumb << " Thumb instructions recompiled in "
+                  << aot.parts << " parts\n";
+        const std::string rt = "gp32/runtime/";
+        std::vector<m0boy::project::PcProgram> programs;
+        for (const char* name : {window ? "m0_gp32_sdl" : "m0_gp32_boot", "m0_gp32_bench"}) {
+            m0boy::project::PcProgram p;
+            p.exe = name;
+            p.cstd = "c11";
+            p.includes = {"gp32/runtime"};
+            p.defines = {"M0_GP32_AOT", "M0_GP32_PC_TOOLS=1"};
+            p.flags = {"-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
+                       "-fno-ident", "-fno-stack-protector"};
+            p.ldflags = {"-Wl,--gc-sections"};
+            p.libs = {"m", "z"};
+            p.sdl2 = false;
+            p.globs = {"aot/*.c"};
+            for (const char* f : {"s3c2400_bus.c", "gp32_smc.c", "gp32_exec.c", "gp32_hle.c", "gp32_state.c", "gp32_shot.c"})
+                p.sources.push_back(rt + f);
+            // every program of this build runs one machine
+            p.groups.push_back({"", {rt + "s3c2400.c"}, {"-DM0_GP32_ONE_MACHINE"}});
+            p.groups.push_back({"", {rt + "gp32_host.c"},
+                                {"-DGP32_SYNC_CARD=\"" + (fs::absolute(output) / "gp32/sync_card.py").string() + "\""}});
+            if (std::string(name) == "m0_gp32_sdl") {
+                p.sdl2 = true;
+                p.includes.push_back("common/platform");
+                p.defines.push_back("SDL_MAIN_HANDLED");
+                p.sources.insert(p.sources.end(), {rt + "gp32_sdl.c", rt + "gp32_menu.c"});
+#ifdef _WIN32
+                p.libs.push_back("opengl32");
+#else
+                p.libs.push_back("GL");
+#endif
+            } else {
+                p.sources.push_back(rt + (std::string(name) == "m0_gp32_bench" ? "gp32_bench.c" : "gp32_boot.c"));
+            }
+#ifdef _WIN32
+            p.ldflags.insert(p.ldflags.end(), {"-static", "-Wl,--stack,8388608"});
+#endif
+            programs.push_back(p);
+        }
+        m0boy::project::write_manifest(output, programs);
     } catch (const fs::filesystem_error& e) {
         error = e.what();
         return false;

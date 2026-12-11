@@ -121,8 +121,10 @@ std::string manifest_text(const std::vector<PcProgram>& programs) {
         line("src", p.sources);
         line("glob", p.globs);
         for (const auto& g : p.groups) {
-            text += "olevel " + g.olevel + "\n";
+            if (!g.olevel.empty()) text += "olevel " + g.olevel + "\n";
+            if (!g.opt.empty()) line("opt", g.opt);
             line("src", g.sources);
+            if (!g.opt.empty()) text += "opt\n";
         }
     }
     return text;

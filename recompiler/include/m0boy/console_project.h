@@ -34,7 +34,7 @@ struct PcProgram {
     std::vector<std::string> ldflags;
     std::vector<std::string> libs = {"m"};
     std::string olevel;                 /* -O for the sources: empty keeps the default (3) */
-    struct Group { std::string olevel; std::vector<std::string> sources; };
+    struct Group { std::string olevel; std::vector<std::string> sources; std::vector<std::string> opt = {}; };   /* opt: flags of these sources alone */
     std::vector<Group> groups;          /* more sources, each group at its own -O (after the ones above) */
     bool sdl2 = true, strip = false, lto = true;
 };

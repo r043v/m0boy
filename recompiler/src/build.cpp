@@ -487,6 +487,13 @@ static std::string quoted(const std::string& word) {
     return out + "'";
 }
 
+// The reference build (M0BOY_CMAKE=1, to compare a binary with the compiler-only one): the only use of CMake left.
+static void require_driver(const fs::path& project) {
+    if (std::getenv("M0BOY_CMAKE")) return;
+    die(std::string("no C compiler found for ") + project.string() +
+        " (set M0BOY_CC, put a toolchain/ next to the executable, or a C compiler in the PATH)");
+}
+
 static void cmake_build(const fs::path& project, const fs::path& build_dir, unsigned jobs) {
     // the compiler alone when the project carries a manifest; CMake otherwise (GP32, firmwares, Vulkan Saturn)
     if (direct_possible(project)) {
@@ -497,6 +504,7 @@ static void cmake_build(const fs::path& project, const fs::path& build_dir, unsi
         direct_build(project, dopt);
         return;
     }
+    require_driver(project);
     must({"cmake", "-S", project.string(), "-B", build_dir.string(), "-DCMAKE_BUILD_TYPE=Release"}, true);
     must({"cmake", "--build", build_dir.string(), "-j", std::to_string(jobs)}, true);
 }
@@ -640,6 +648,7 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         dopt.pgo_dir = b / "pgo";
         if (direct && !pgo) direct_build(project, dopt);
         else if (!direct) {
+            require_driver(project);
             must({"cmake", "-S", project.string(), "-B", b.string(), "-DCMAKE_BUILD_TYPE=Release",
                   "-DM0BOY_PGO=off"}, true);
             must({"cmake", "--build", b.string(), "-j", std::to_string(jobs)}, true);
