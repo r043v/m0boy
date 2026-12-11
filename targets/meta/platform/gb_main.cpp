@@ -387,10 +387,11 @@ static char *put_uint(char *p, unsigned v) {
 
 /* Save states: the menu picks the slot and the operation, which runs at
  * the next instruction boundary (gbl_platform_safe_point). */
-enum { STATE_NONE, STATE_SAVE, STATE_LOAD, STATE_TRAIN };
+enum { STATE_NONE, STATE_SAVE, STATE_LOAD, STATE_TRAIN, STATE_SCOUT };
 static uint8_t state_slot, state_op;
 #ifdef M0_TRAIN_H
 static FILE *train_state; /* the next snapshot of a profile training */
+static FILE *scout_state; /* where a scout saves what it just reached */
 #endif
 static const char *state_msg; /* result, shown once by the next menu */
 static char slot_text[GBL_STATE_SLOTS_OR_1][8];
@@ -616,10 +617,17 @@ extern "C" void gbl_platform_safe_point(void) {
 #ifdef M0_TRAIN_H
     if (op == STATE_TRAIN) {
         gbl_state_io(m0_train_read, train_state, 1);
-        fclose(train_state);
+        m0_train_loaded(train_state);
         gbl_display_set_mode(gbl_display_mode());
         pace_reset();
         longjmp(restart_point, 2);
+    }
+#endif
+#ifdef M0_TRAIN_H
+    if (op == STATE_SCOUT) {
+        gbl_state_io(m0_train_write, scout_state, 0);
+        m0_scout_saved(scout_state);
+        return;
     }
 #endif
     unsigned rows;
@@ -706,10 +714,21 @@ extern "C" void gbl_platform_vblank(void) {
     int static_next = META_STATIC_SKIP ? gbl_frame_unchanged_next(was_shown) : 0;
 #ifdef M0_TRAIN_H
     if (FILE *next = m0_train_frame()) {
+        /* Still waiting since the last one: no interrupt comes any more. */
+        const bool deaf = state_op == STATE_TRAIN;
+        if (deaf) fclose(train_state);
         train_state = next; /* the safe point may come a frame later */
         state_op = STATE_TRAIN;
         gbl_safe_request = 1;
         gbr.next_evt = gbr.cyc;
+        if (deaf) longjmp(restart_point, 1);
+    } else if (state_op == STATE_NONE) {
+        if (FILE *out = m0_scout_due()) {
+            scout_state = out;
+            state_op = STATE_SCOUT;
+            gbl_safe_request = 1;
+            gbr.next_evt = gbr.cyc;
+        }
     }
     if (m0_training()) pc_set_pad(m0_train_pad);
 #endif

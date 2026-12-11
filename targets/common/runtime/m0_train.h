@@ -10,7 +10,14 @@
  * A platform calls m0_train_frame() once a frame and, when it returns a file,
  * streams it into its state with m0_train_read, then restarts from there.
  * m0_train_pad is the buttons to hold: a=1 b=2 select=4 start=8 right=16
- * left=32 up=64 down=128. */
+ * left=32 up=64 down=128.
+ *
+ * Scouting (deepeel explores with the built game): with M0_SCOUT_FD set the
+ * list is played over and over for M0_SCOUT_SECS seconds, and when new code
+ * has been found the machine state goes down the pipe (m0_partial_cov.h), for
+ * deepeel to explore from.  A platform
+ * calls m0_train_loaded after loading a state and, when m0_scout_due returns a
+ * file, streams its state out with m0_train_write, then m0_scout_saved. */
 #ifndef M0_TRAIN_H
 #define M0_TRAIN_H
 
@@ -18,12 +25,70 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#include "m0_partial_cov.h"
 
 static uint8_t m0_train_pad;
+static unsigned long m0_train_frames;
+/* The bytes deepeel keeps after the machine state: given back when saving. */
+static unsigned char *m0_train_tail;
+static size_t m0_train_tail_bytes, m0_train_tail_room;
+static char *m0_scout_state;
+static size_t m0_scout_bytes;
 
 static inline void m0_train_read(void *data, uint32_t bytes, void *ctx) {
     /* a short file leaves the rest of the machine as it was */
     if (fread(data, 1, bytes, (FILE *)ctx) != bytes) clearerr((FILE *)ctx);
+}
+
+static inline void m0_train_write(void *data, uint32_t bytes, void *ctx) {
+    fwrite(data, 1, bytes, (FILE *)ctx);
+}
+
+static inline void m0_train_loaded(FILE *f) {
+    m0_train_tail_bytes = 0;
+    if (m0_scout_fd() >= 0)
+        for (;;) {
+            if (m0_train_tail_bytes == m0_train_tail_room) {
+                const size_t room = m0_train_tail_room ? m0_train_tail_room * 2 : 65536;
+                unsigned char *grown = (unsigned char *)realloc(m0_train_tail, room);
+                if (!grown) break;
+                m0_train_tail = grown;
+                m0_train_tail_room = room;
+            }
+            const size_t n = fread(m0_train_tail + m0_train_tail_bytes, 1,
+                                   m0_train_tail_room - m0_train_tail_bytes, f);
+            if (!n) break;
+            m0_train_tail_bytes += n;
+        }
+    fclose(f);
+}
+
+/* Once a frame: somewhere to save the state when new code was just found. */
+static inline FILE *m0_scout_due(void) {
+#ifdef __linux__
+    static unsigned long seen;
+    static time_t last;
+    if (m0_scout_fd() < 0 || m0_train_frames % 64 || m0_cov_found == seen) return NULL;
+    if (!m0_train_tail_bytes || time(NULL) == last) return NULL; /* one a second */
+    seen = m0_cov_found;
+    last = time(NULL);
+    free(m0_scout_state);
+    m0_scout_state = NULL;
+    return open_memstream(&m0_scout_state, &m0_scout_bytes);
+#else
+    return NULL;
+#endif
+}
+
+static inline void m0_scout_saved(FILE *f) {
+#ifdef __linux__
+    if (!fclose(f))
+        m0_scout_send('S', m0_scout_state, m0_scout_bytes, m0_train_tail, m0_train_tail_bytes);
+#else
+    fclose(f);
+#endif
 }
 
 static inline int m0_training(void) {
@@ -36,6 +101,13 @@ static inline int m0_training(void) {
 static inline FILE *m0_train_frame(void) {
     static FILE *list;
     static unsigned left, every, hold, seed = 0x9E3779B9u;
+    static int seeded;
+    if (!seeded) {
+        const char *s = getenv("M0_TRAIN_SEED");
+        if (s) seed ^= (unsigned)strtoul(s, NULL, 10) * 2654435761u;
+        if (!seed) seed = 1;
+        seeded = 1;
+    }
     if (!m0_training()) return NULL;
     if (!list) {
         const char *n = getenv("M0_TRAIN_FRAMES");
@@ -43,6 +115,15 @@ static inline FILE *m0_train_frame(void) {
         list = fopen(getenv("M0_TRAIN_STATES"), "r");
         if (!list) exit(1);
         left = every; /* the boot plays first */
+    }
+    m0_train_frames++;
+    if (m0_scout_fd() >= 0 && !(m0_train_frames % 64)) {
+        static time_t until;
+        if (!until) {
+            const char *s = getenv("M0_SCOUT_SECS");
+            until = time(NULL) + (s ? atoi(s) : 300);
+        }
+        if (time(NULL) >= until) exit(0);
     }
     if (!hold--) {
         seed ^= seed << 13;
@@ -55,10 +136,14 @@ static inline FILE *m0_train_frame(void) {
     if (left--) return NULL;
     left = every;
     char path[4096];
-    while (fgets(path, sizeof path, list)) {
-        path[strcspn(path, "\r\n")] = 0;
-        FILE *f = fopen(path, "rb");
-        if (f) return f;
+    for (int pass = 0; pass < 2; pass++) {
+        while (fgets(path, sizeof path, list)) {
+            path[strcspn(path, "\r\n")] = 0;
+            FILE *f = fopen(path, "rb");
+            if (f) return f;
+        }
+        if (m0_scout_fd() < 0) break;
+        rewind(list); /* a scout starts over, with other buttons */
     }
     exit(0); /* every state played: the profile is written on the way out */
 }

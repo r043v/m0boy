@@ -29,6 +29,9 @@
 #include "nes_config.h"
 #endif
 #include "m0_target.h" /* PC_COLS/PC_ROWS: this project's panel geometry */
+#if __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h" /* a scout's pipe */
+#endif
 
 /* The panel geometry comes from the project's config through m0_target.h
  * (PC_COLS/PC_ROWS: 160x128 Game Boy, 256x192 SG-1000/SMS, 160x144 Game
@@ -47,6 +50,7 @@ static void dump_ppm(void);
  * jumps over the waits between frames instead of sleeping. */
 static uint8_t pad_now;
 static int turbo;
+static int scout; /* M0_SCOUT_FD: explored for deepeel, nobody watches or listens */
 
 void m0_watchdog_feed(void) {}
 uint32_t millis(void) { return m0_micros() / 1000u; }
@@ -124,6 +128,7 @@ void m0_lcd_init(void) {
     if (frames) frames_left = frames_limit = (unsigned)strtoul(frames, NULL, 10);
     ppm_path = getenv("M0_PPM");
     turbo = getenv("M0_TURBO") != NULL;
+    scout = getenv("M0_SCOUT_FD") != NULL;
 }
 /* Native RGB565 rows (M0_COLOR keeps the host order) into the texture. */
 uint32_t m0_lcd_send_rows(const void *buf, uint8_t row0, uint8_t rows) {
@@ -145,8 +150,31 @@ void m0_lcd_fill(uint16_t color) {
     for (unsigned x = 0; x < PC_COLS; x++) line[x] = color;
     for (unsigned y = 0; y < PC_ROWS; y++) m0_lcd_send_rows(line, (uint8_t)y, 1);
 }
+/* A scout is watched, not played: its screen goes down the pipe twice a
+ * second, for deepeel's live tiles, and nothing is presented. */
+static void publish_frame(void) {
+#ifdef M0_COV_AVAILABLE
+#ifdef __linux__
+    static uint64_t count;
+    static struct timespec last;
+    struct timespec now; /* the real clock: m0_micros runs ahead in turbo */
+    if (++count % 16) return;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if ((now.tv_sec - last.tv_sec) * 1000000000ll + now.tv_nsec - last.tv_nsec < 500000000ll) return;
+    last = now;
+    struct {
+        uint32_t size[2];
+        uint32_t frame[2];
+        uint32_t total;
+    } head = {{PC_COLS, PC_ROWS}, {(uint32_t)count, (uint32_t)(count >> 32)}, 0};
+    m0_scout_send('F', &head, sizeof head, frame_pixels, sizeof frame_pixels);
+#endif
+#endif
+}
+
 void m0_lcd_end_frame(void) {
-    pc_frontend_present(&frontend, frame_pixels, PC_COLS, PC_ROWS, PC_COLS);
+    if (scout) publish_frame();
+    else pc_frontend_present(&frontend, frame_pixels, PC_COLS, PC_ROWS, PC_COLS);
     if (frames_left && !--frames_left) {
         dump_ppm();
         exit(0);
@@ -172,6 +200,7 @@ void m0_audio_init(void) {
 }
 void m0_audio_frame(void) {
     uint8_t samples[192];
+    if (scout) return;
     unsigned n = m0_audio_frame_samples(PC_AUDIO_RATE, &audio_frac);
     if (n > sizeof samples) n = sizeof samples;
     PC_AUDIO_RENDER(samples, n);

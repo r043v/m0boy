@@ -355,8 +355,11 @@ int main() {
 #if M0_TARGET_PC
         if (FILE *state = m0_train_frame()) {
             nes_state_io(m0_train_read, state, 1);
-            fclose(state);
+            m0_train_loaded(state);
             deadline = m0_micros();
+        } else if (FILE *out = m0_scout_due()) {
+            nes_state_io(m0_train_write, out, 0);
+            m0_scout_saved(out);
         }
 #endif
     }
