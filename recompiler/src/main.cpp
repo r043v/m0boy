@@ -2759,6 +2759,12 @@ static int m0recomp_run(int argc, char* argv[]) {
                 m0boy::project::write_manifest(output, {host});
                 std::ofstream manifest(output / "m0boy.build", std::ios::app);
                 manifest << "opt " << rename << "\nsrc runtime/saturn_m68k.c dependencies/megadrive/runtime/md_full_cpu.c\nopt\n";
+                // the Vulkan renderer, when the Vulkan headers and glslangValidator are there (else the software one)
+                manifest << "needs vulkan glslang\ninc video\n"
+                            "spirv video/shaders/vdp1.comp saturn_vdp1_spirv saturn_vdp1_spirv.h\n"
+                            "spirv video/shaders/vdp2.comp saturn_vdp2_spirv saturn_vdp2_spirv.h\n"
+                            "spirv video/shaders/capture.comp saturn_capture_spirv saturn_capture_spirv.h\n"
+                            "def SATURN_HOST_VULKAN=1 SATURN_VULKAN_PRESENT\nlib vulkan\nsrc video/saturn_vulkan.c video/saturn_present.c\nend\n";
             }
         } catch (const fs::filesystem_error& e) {
             std::cerr << "Error: " << e.what() << "\n";

@@ -29,11 +29,21 @@ struct Source {
     bool cxx = false;
 };
 
+struct Spirv {
+    fs::path shader;
+    std::string var, header;
+};
+
+// A program; the `needs ... / end` blocks of the manifest are optional parts (a renderer that wants the Vulkan
+// headers and glslangValidator): each is a Program of its own, merged when the machine has what it needs.
 struct Program {
     std::string name, cstd = "c11", cxxstd = "c++17";
     std::vector<std::string> includes, defines, libs, flags, ldflags;
     std::vector<Source> sources;
     bool sdl2 = false, strip = false, lto = true;
+    std::vector<std::string> needs;
+    std::vector<Spirv> spirv;
+    std::vector<Program> blocks;
 };
 
 std::string lowered(std::string s) {
@@ -86,6 +96,7 @@ std::vector<Program> parse(const fs::path& project) {
     std::vector<std::string> omit;
     std::string line;
     int lineno = 0;
+    bool in_block = false;
     while (std::getline(in, line)) {
         lineno++;
         const size_t hash = line.find('#');
@@ -103,7 +114,9 @@ std::vector<Program> parse(const fs::path& project) {
             continue;
         }
         if (programs.empty()) throw std::runtime_error(std::string(kManifest) + ":" + std::to_string(lineno) + ": " + key + " before exe");
-        Program& p = programs.back();
+        if (key == "needs") { programs.back().blocks.push_back({}); programs.back().blocks.back().needs = args; in_block = true; continue; }
+        if (key == "end") { in_block = false; continue; }
+        Program& p = in_block ? programs.back().blocks.back() : programs.back();
         if (key == "std" && !args.empty()) p.cstd = args[0];
         else if (key == "cxxstd" && !args.empty()) p.cxxstd = args[0];
         else if (key == "inc") p.includes.insert(p.includes.end(), args.begin(), args.end());
@@ -119,6 +132,7 @@ std::vector<Program> parse(const fs::path& project) {
         else if (key == "src") for (const auto& f : args) p.sources.push_back({f, opt, is_cxx(f)});
         else if (key == "glob") for (const auto& g : args) expand_glob(project, g, omit, opt, p.sources);
         else if (key == "lib") p.libs.insert(p.libs.end(), args.begin(), args.end());
+        else if (key == "spirv" && args.size() == 3) p.spirv.push_back({args[0], args[1], args[2]});
         else if (key == "sdl2") p.sdl2 = true;
         else if (key == "strip") p.strip = true;
         else if (key == "lto") p.lto = !(args.size() && args[0] == "off");
@@ -306,6 +320,59 @@ bool up_to_date(const fs::path& object, const fs::path& source, const std::strin
     return true;
 }
 
+// What an optional block can need: `vulkan` (the headers compile), `glslang` (glslangValidator runs).
+fs::path glslang() {
+    static const fs::path tool = [] {
+        const std::string exe = m0proc::exe_name("");
+        for (const fs::path& dir : {self_dir() / "toolchain" / "bin", self_dir()})
+            if (runnable(dir / ("glslangValidator" + exe))) return dir / ("glslangValidator" + exe);
+        return on_path("glslangValidator");
+    }();
+    return tool;
+}
+
+bool have_vulkan_headers(const fs::path& scratch) {
+    static const bool ok = [&] {
+        std::error_code ec;
+        fs::create_directories(scratch, ec);
+        const fs::path probe = scratch / "vulkan_probe.c";
+        std::ofstream(probe) << "#include <vulkan/vulkan.h>\nint main(void){return 0;}\n";
+        return spawn_wait({toolchain().cc.string(), "-fsyntax-only", probe.string()}, {}, scratch / "vulkan_probe.log") == 0;
+    }();
+    return ok;
+}
+
+bool satisfied(const std::vector<std::string>& needs, const fs::path& scratch) {
+    for (const auto& n : needs) {
+        if (n == "vulkan" && !have_vulkan_headers(scratch)) return false;
+        if (n == "glslang" && glslang().empty()) return false;
+    }
+    return true;
+}
+
+// The optional blocks the machine can build are folded into the program; their shaders become headers.
+void fold_blocks(Program& prog, const fs::path& project, const fs::path& build_dir) {
+    const fs::path gen = build_dir / "gen";
+    for (Program& b : prog.blocks) {
+        if (!satisfied(b.needs, gen)) continue;
+        bool ok = true;
+        for (const Spirv& sp : b.spirv) {
+            const fs::path header = gen / sp.header, shader = project / sp.shader;
+            std::error_code ec;
+            if (fs::is_regular_file(header, ec) && fs::last_write_time(header, ec) >= fs::last_write_time(shader, ec)) continue;
+            if (spawn_wait({glslang().string(), "-V", "--target-env", "vulkan1.0", "--vn", sp.var, "-o", header.string(), shader.string()}, {},
+                           header.string() + ".log") != 0) { ok = false; break; }
+        }
+        if (!ok) continue;
+        auto add = [](auto& to, const auto& from) { to.insert(to.end(), from.begin(), from.end()); };
+        add(prog.includes, b.includes); add(prog.defines, b.defines); add(prog.libs, b.libs);
+        add(prog.flags, b.flags); add(prog.ldflags, b.ldflags); add(prog.sources, b.sources);
+        if (!b.spirv.empty()) prog.includes.push_back(gen.string());
+        prog.sdl2 = prog.sdl2 || b.sdl2;
+    }
+    prog.blocks.clear();
+}
+
 }  // namespace
 
 bool direct_possible(const fs::path& project) {
@@ -328,7 +395,8 @@ int direct_run(const fs::path& program, const std::vector<std::string>& args, co
 std::vector<fs::path> direct_build(const fs::path& project, const DirectOptions& options) {
     const Toolchain& tc = toolchain();
     if (tc.cc.empty()) throw std::runtime_error("no C compiler found (M0BOY_CC, toolchain/ beside the program, or gcc in PATH)");
-    const std::vector<Program> programs = parse(project);
+    std::vector<Program> programs = parse(project);
+    for (Program& prog : programs) fold_blocks(prog, project, options.build_dir);
     const Flavour fl = flavour(options);
     fs::create_directories(options.build_dir);
     std::vector<fs::path> built;
