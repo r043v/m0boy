@@ -1,6 +1,7 @@
 #include "pc_frontend.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum { RAW, PIXEL, DMG, LCD, SCAN, GRID, FILTER_COUNT };
 static const char *const filter_name[FILTER_COUNT] = {
@@ -86,6 +87,62 @@ unsigned pc_frontend_take_commands(PcFrontend *pc) {
     /* while paused: run just enough to do it and show the result */
     if (commands && pc->paused) pc->step = 2;
     return commands;
+}
+
+typedef struct { FILE *f; size_t bytes; int failed; } StateFile;
+
+static void state_count(void *data, uint32_t bytes, void *ctx) {
+    (void)data;
+    ((StateFile *)ctx)->bytes += bytes;
+}
+static void state_write(void *data, uint32_t bytes, void *ctx) {
+    StateFile *s = ctx;
+    s->failed |= fwrite(data, 1, bytes, s->f) != bytes;
+}
+static void state_read(void *data, uint32_t bytes, void *ctx) {
+    StateFile *s = ctx;
+    s->failed |= fread(data, 1, bytes, s->f) != bytes;
+}
+
+static void state_header(const char *id, char header[16]) {
+    memset(header, 0, 16);
+    snprintf(header, 16, "M0ST %s", id);
+}
+
+int pc_state_save(const char *path, const char *id, PcStateIo state_io) {
+    StateFile s = {state_io ? fopen(path, "wb") : NULL, 0, 0};
+    if (!s.f) return 0;
+    char header[16];
+    state_header(id, header);
+    state_write(header, sizeof header, &s);
+    state_io(state_write, &s, 0);
+    return !(fclose(s.f) | s.failed);
+}
+
+/* the file is checked whole before the machine is touched */
+int pc_state_load(const char *path, const char *id, PcStateIo state_io) {
+    StateFile s = {state_io ? fopen(path, "rb") : NULL, 0, 0};
+    if (!s.f) return 0;
+    char header[16], found[16];
+    state_header(id, header);
+    state_io(state_count, &s, 0);
+    const int ok = !fseek(s.f, 0, SEEK_END) && ftell(s.f) == (long)(sizeof header + s.bytes) &&
+                   !fseek(s.f, 0, SEEK_SET) && fread(found, 1, sizeof found, s.f) == sizeof found &&
+                   !memcmp(found, header, sizeof header);
+    if (ok) state_io(state_read, &s, 1);
+    fclose(s.f);
+    return ok && !s.failed;
+}
+
+void pc_frontend_states(PcFrontend *pc, const char *base, const char *id, PcStateIo state_io) {
+    const unsigned commands = pc_frontend_take_commands(pc);
+    if (!commands) return;
+    char path[4096];
+    snprintf(path, sizeof path, pc->slot ? "%s.state%u" : "%s.state", base, pc->slot);
+    if (commands & PC_CMD_SAVE)
+        fprintf(stderr, "m0boy: %s %s\n", pc_state_save(path, id, state_io) ? "saved" : "cannot save", path);
+    if (commands & PC_CMD_LOAD)
+        fprintf(stderr, "m0boy: %s %s\n", pc_state_load(path, id, state_io) ? "loaded" : "cannot load", path);
 }
 
 /* The picture as the machine made it, before any filter. */

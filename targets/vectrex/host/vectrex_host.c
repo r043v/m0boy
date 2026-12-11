@@ -275,6 +275,12 @@ static void explore(void) {
 #include "m0_rom_ext.h"
 #include "vx_rom_id.h"
 #endif
+static Vectrex *quick_v; /* F5/F7: the machine and the picture on its screen */
+static void quick_state(PcBlockIo io, void *ctx, int load) {
+  vx_machine_state_io(quick_v, io, ctx, load);
+  io(pixels, (uint32_t)sizeof pixels, ctx);
+}
+
 int main(int argc, char **argv) {
 #ifdef M0_ROM_EXTERNAL
   m0_romx_args(&argc, argv);
@@ -468,6 +474,8 @@ int main(int argc, char **argv) {
     if (!headless) {
       pc_frontend_poll(&pc, 1);
       if (pc.quit) break;
+      quick_v = v;
+      pc_frontend_states(&pc, argv[0], "vectrex", quick_state);
       const uint16_t k = pc_frontend_buttons(&pc);
       record_keys((unsigned)frame, k);
       input(v, k);
@@ -502,7 +510,7 @@ int main(int argc, char **argv) {
       }
       pc_frontend_present(&pc, rgb, VX_W, VX_H, VX_W);
       Uint32 elapsed = SDL_GetTicks() - begin;
-      if (elapsed < 20)
+      if (elapsed < 20 && !pc.fast)
         SDL_Delay(20 - elapsed);
     }
   }

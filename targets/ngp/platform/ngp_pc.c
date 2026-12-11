@@ -52,6 +52,17 @@ static void pc_flash_load(const char *path) {
     fclose(f);
 }
 
+/* The runtime saves into one block: stream it as one (the player's format). */
+static void pc_ngp_state(PcBlockIo io, void *ctx, int load) {
+    const uint32_t bytes = ngp_state_bytes();
+    uint8_t *block = malloc(bytes);
+    if (!block) return;
+    if (!load) ngp_state_io(block, bytes, 0);
+    io(block, bytes, ctx);
+    if (load) ngp_state_io(block, bytes, 1);
+    free(block);
+}
+
 /* A profile training: the next of the explorer's snapshots, and the buttons. */
 static void pc_train(void) {
     FILE *f = m0_train_frame();
@@ -148,6 +159,7 @@ int main(int argc, char **argv) {
     while (running && (!limit || machine.frames < limit)) {
         pc_frontend_poll(&pc, 1);
         if (pc.quit) break;
+        pc_frontend_states(&pc, argv[0], "ngp", pc_ngp_state);
         const uint16_t b = pc_frontend_buttons(&pc);
         machine.buttons = (uint8_t)((b & PC_UP ? NGP_BTN_UP : 0) |
             (b & PC_DOWN ? NGP_BTN_DOWN : 0) | (b & PC_LEFT ? NGP_BTN_LEFT : 0) |
@@ -173,7 +185,10 @@ int main(int argc, char **argv) {
                 break;
             }
         }
-        if (m0_training()) continue; /* as fast as it goes */
+        if (m0_training() || pc.fast) { /* as fast as it goes */
+            deadline = SDL_GetTicks64();
+            continue;
+        }
         deadline += 1000u / 60u; /* ~60.2 Hz: 198 lines of 515 ticks at 6.144 MHz */
         uint64_t now = SDL_GetTicks64();
         if (deadline > now) SDL_Delay((uint32_t)(deadline - now));

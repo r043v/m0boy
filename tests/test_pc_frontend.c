@@ -1,8 +1,15 @@
 #include "pc_frontend.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%s failed at line %d\n", #expr, __LINE__); return 1; } } while (0)
+
+static uint8_t ram[64];
+static void ram_state(PcBlockIo io, void *ctx, int load) {
+    (void)load;
+    io(ram, sizeof ram, ctx);
+}
 
 int main(void) {
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
@@ -42,6 +49,13 @@ int main(void) {
     pc.filter = 0;
     CHECK(pc_frontend_present_as(&pc, narrow, PC_PIX_RGB565, 2, 2, 2));
     CHECK(pc.texture_width == 2 && pc.texture_format == PC_PIX_RGB565);
+    /* a state file belongs to one machine */
+    memset(ram, 7, sizeof ram);
+    CHECK(pc_state_save("test_pc_frontend.state", "a", ram_state));
+    memset(ram, 0, sizeof ram);
+    CHECK(!pc_state_load("test_pc_frontend.state", "b", ram_state) && ram[63] == 0);
+    CHECK(pc_state_load("test_pc_frontend.state", "a", ram_state) && ram[63] == 7);
+    remove("test_pc_frontend.state");
     pc_frontend_close(&pc);
     SDL_Quit();
     return 0;

@@ -68,6 +68,17 @@ void pc_widen(uint32_t *dst, const void *pixels, PcPixelFormat format,
               unsigned width, unsigned height, unsigned stride);
 /* The pending PC_CMD_* bits, once. */
 unsigned pc_frontend_take_commands(PcFrontend *pc);
+/* State files.  A machine streams itself through io: the same blocks in the
+ * same order to save (load 0) and to load. */
+typedef void (*PcBlockIo)(void *data, uint32_t bytes, void *ctx);
+typedef void (*PcStateIo)(PcBlockIo io, void *ctx, int load);
+/* A 16-byte header naming the machine, then its blocks.  A file that is not
+ * a whole state of that machine leaves it untouched.  1: done. */
+int pc_state_save(const char *path, const char *id, PcStateIo state_io);
+int pc_state_load(const char *path, const char *id, PcStateIo state_io);
+/* Between two frames: what F5 and F7 asked, in <base>.state (slot 0) or
+ * <base>.stateN. */
+void pc_frontend_states(PcFrontend *pc, const char *base, const char *id, PcStateIo state_io);
 void pc_frontend_close(PcFrontend *pc);
 
 #endif

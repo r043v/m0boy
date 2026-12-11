@@ -70,52 +70,6 @@ static int write_ppm(const char *path, M0Picture p) {
     return fclose(f) == 0;
 }
 
-/* A state file: the magic, the machine's id, then what state_io streams. */
-typedef struct { FILE *f; size_t bytes; int failed; } StateFile;
-
-static void state_count(void *data, uint32_t bytes, void *ctx) {
-    (void)data;
-    ((StateFile *)ctx)->bytes += bytes;
-}
-static void state_write(void *data, uint32_t bytes, void *ctx) {
-    StateFile *s = ctx;
-    s->failed |= fwrite(data, 1, bytes, s->f) != bytes;
-}
-static void state_read(void *data, uint32_t bytes, void *ctx) {
-    StateFile *s = ctx;
-    s->failed |= fread(data, 1, bytes, s->f) != bytes;
-}
-
-static void state_header(const M0Machine *m, char header[16]) {
-    memset(header, 0, 16);
-    snprintf(header, 16, "M0ST %s", m->id);
-}
-
-static int state_save(const M0Machine *m, const char *path) {
-    StateFile s = {m->state_io ? fopen(path, "wb") : NULL, 0, 0};
-    if (!s.f) return 0;
-    char header[16];
-    state_header(m, header);
-    state_write(header, sizeof header, &s);
-    m->state_io(state_write, &s, 0);
-    return !(fclose(s.f) | s.failed);
-}
-
-/* the file is checked whole before the machine is touched */
-static int state_load(const M0Machine *m, const char *path) {
-    StateFile s = {m->state_io ? fopen(path, "rb") : NULL, 0, 0};
-    if (!s.f) return 0;
-    char header[16], found[16];
-    state_header(m, header);
-    m->state_io(state_count, &s, 0);
-    const int ok = !fseek(s.f, 0, SEEK_END) && ftell(s.f) == (long)(sizeof header + s.bytes) &&
-                   !fseek(s.f, 0, SEEK_SET) && fread(found, 1, sizeof found, s.f) == sizeof found &&
-                   !memcmp(found, header, sizeof header);
-    if (ok) m->state_io(state_read, &s, 1);
-    fclose(s.f);
-    return ok && !s.failed;
-}
-
 int m0boy_play(int argc, char **argv) {
     const char *rom_path = NULL, *ppm = NULL, *input_path = NULL;
     const char *load_state = NULL, *save_state = NULL;
@@ -155,7 +109,7 @@ int m0boy_play(int argc, char **argv) {
         free(rom);
     }
     if (!loaded) { fprintf(stderr, "m0boy: %s: %s\n", rom_path, why); return 1; }
-    if (load_state && !state_load(m, load_state)) {
+    if (load_state && !pc_state_load(load_state, m->id, m->state_io)) {
         fprintf(stderr, "m0boy: %s: not a state of this %s game\n", load_state, m->name);
         return 1;
     }
@@ -183,15 +137,7 @@ int m0boy_play(int argc, char **argv) {
     for (unsigned frame = 0; !limit || frame < limit; frame++) {
         pc_frontend_poll(&pc, 1);
         if (pc.quit) break;
-        const unsigned commands = pc_frontend_take_commands(&pc);
-        if (commands) { /* slot 0 is ROM.state, slot N is ROM.stateN */
-            char path[4096];
-            snprintf(path, sizeof path, pc.slot ? "%s.state%u" : "%s.state", rom_path, pc.slot);
-            if (commands & PC_CMD_SAVE)
-                fprintf(stderr, "m0boy: %s %s\n", state_save(m, path) ? "saved" : "cannot save", path);
-            if (commands & PC_CMD_LOAD)
-                fprintf(stderr, "m0boy: %s %s\n", state_load(m, path) ? "loaded" : "cannot load", path);
-        }
+        if (m->state_io) pc_frontend_states(&pc, rom_path, m->id, m->state_io);
         m->run_frame(m->map_pad(pc_frontend_buttons(&pc)) | pc_input_keys(&script, frame));
         /* the fraction of a sample carries over, so the rate is exact */
         samples_due += (uint64_t)m->audio_rate * m->frame_ns;
@@ -214,7 +160,7 @@ int m0boy_play(int argc, char **argv) {
         else if (now_ns - deadline_ns > 100000000u) deadline_ns = now_ns;
     }
     int ok = !ppm || write_ppm(ppm, m->picture());
-    if (save_state && !state_save(m, save_state)) {
+    if (save_state && !pc_state_save(save_state, m->id, m->state_io)) {
         fprintf(stderr, "m0boy: cannot save %s\n", save_state);
         ok = 0;
     }
