@@ -2,7 +2,7 @@ if(NOT DEFINED SATURN_NEIGHBOR_TARGETS)
   set(SATURN_NEIGHBOR_TARGETS "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 endif()
 set(md_runtime "${SATURN_NEIGHBOR_TARGETS}/megadrive/runtime")
-add_library(m0boy_saturn_runtime STATIC saturn_bus.c sh2.c saturn_image.c saturn_replay.c saturn_devices.c saturn_cd.c saturn_vdp.c saturn_m68k.c "${md_runtime}/md_full_cpu.c")
+add_library(m0boy_saturn_runtime STATIC saturn_bus.c sh2.c saturn_image.c saturn_replay.c saturn_devices.c saturn_cd.c saturn_vdp.c saturn_m68k.c saturn_bios_hle.c saturn_nvram.c "${md_runtime}/md_full_cpu.c")
 target_include_directories(m0boy_saturn_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # the sound 68000 is the Mega Drive core on an external bus; its global names are renamed so it cannot clash with another copy

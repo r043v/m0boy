@@ -2620,7 +2620,12 @@ static int m0recomp_run(int argc, char* argv[]) {
                     "runtime/saturn_replay.h", "runtime/saturn_replay.c",
                     "runtime/saturn_devices.h", "runtime/saturn_devices.c", "runtime/saturn_cd.c",
                     "runtime/saturn_vdp.h", "runtime/saturn_vdp.c", "runtime/saturn_m68k.c",
-                    "host/saturn_host.c"}) {
+                    "runtime/saturn_bios_hle.h", "runtime/saturn_bios_hle.c",
+                    "runtime/saturn_nvram.h", "runtime/saturn_nvram.c",
+                    "video/CMakeLists.txt", "video/saturn_vulkan.h", "video/saturn_vulkan.c",
+                    "video/saturn_present.h", "video/saturn_present.c", "video/shaders/vdp1.comp",
+                    "video/shaders/vdp2.comp", "video/shaders/capture.comp",
+                    "host/saturn_host.c", "host/saturn_window.h", "host/saturn_window.c"}) {
                 const auto dest = output / file;
                 fs::create_directories(dest.parent_path());
                 fs::copy_file(project / file, dest, fs::copy_options::overwrite_existing);

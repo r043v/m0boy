@@ -984,20 +984,18 @@ Le projet compile en C les opérations séquentielles SH‑2 couvertes. Le
 runtime choisit leur traduction après lecture du mot en mémoire. Le moteur
 commun conserve les branchements, interruptions et cycles ainsi que le
 traitement des mots hors profil. Le mode `saturn_host --interp` force
-l'interpréteur pour les comparaisons. La cible `pc` construit le lecteur Vulkan de deepeel avec les traductions
-générées et un thread d'émulation dédié.
+l'interpréteur pour les comparaisons. La cible `pc` construit le lecteur (`targets/saturn/host`) avec les
+traductions générées : fenêtre, rendu Vulkan quand le SDK est présent, son et manette.
 
 ```sh
 m0recomp --system saturn --target pc --coverage jeu.sh2 -o sortie-pc jeu.iso
-cmake -G Ninja -S sortie-pc -B sortie-pc/build -DDEEPEEL_SOURCE_DIR=/chemin/deepeel
+cmake -G Ninja -S sortie-pc -B sortie-pc/build
 cmake --build sortie-pc/build
-sortie-pc/build/deepeel/deepeel saturn play jeu.iso
+sortie-pc/build/saturn_host jeu.iso
 ```
 
-La commande `m0boy jeu.iso pc --run` réutilise un profil `jeu.sh2`
-ou lance une exploration bornée pour le produire. Si la source deepeel
-se trouve ailleurs que dans le chemin configuré par `DEEPEEL_DIR`, indiquer
-son dossier avec la variable d'environnement `DEEPEEL_SOURCE_DIR`.
+Sans option de BIOS, l'état que le BIOS laisserait est reconstitué ; `--bios F` démarre à travers une image réelle,
+`--bios-hle jp-1.00|us-1.00a` choisit une révision. La sauvegarde est écrite à côté du disque (`jeu.iso.nvram`, ou
+`--nvram F`) ; `--mute` coupe le son et `--cart-ram-4m` insère la cartouche mémoire.
 
 `DEEPEEL_SATURN_VIDEO=software` sélectionne le rendu logiciel.
-`DEEPEEL_SATURN_SINGLE_THREAD=1` exécute l'émulation sur le thread de la fenêtre.

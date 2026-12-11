@@ -1,0 +1,227 @@
+#include "saturn_window.h"
+#include "saturn_vdp.h"
+#ifdef SATURN_HOST_VULKAN
+#include "saturn_vulkan.h"
+#endif
+
+#include <SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    Saturn *saturn;
+#ifdef SATURN_HOST_VULKAN
+    SaturnVulkan *video;
+#endif
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    uint32_t *pixels;
+    SDL_GameController *controller;
+    SDL_AudioDeviceID audio;
+    unsigned audio_count;
+    int16_t pcm[2048];
+    int closed;
+} Player;
+
+static const SDL_Scancode keys[] = {   // pad bit order
+    SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
+    SDL_SCANCODE_Z, SDL_SCANCODE_X, SDL_SCANCODE_C, SDL_SCANCODE_RETURN,
+    SDL_SCANCODE_A, SDL_SCANCODE_S, SDL_SCANCODE_D, SDL_SCANCODE_Q, SDL_SCANCODE_W,
+};
+
+static uint16_t gamepad(Player *p)
+{
+    if (p->controller && !SDL_GameControllerGetAttached(p->controller)) {
+        SDL_GameControllerClose(p->controller);
+        p->controller = NULL;
+    }
+    for (int i = 0, n = p->controller ? 0 : SDL_NumJoysticks(); i < n; i++)
+        if (SDL_IsGameController(i) && (p->controller = SDL_GameControllerOpen(i))) break;
+    if (!p->controller) return 0;
+    static const SDL_GameControllerButton buttons[] = {
+        SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+        SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+        SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+        SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y,
+        SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+    };
+    uint16_t pad = 0;
+    for (unsigned bit = 0; bit < sizeof buttons / sizeof *buttons; bit++)
+        if (SDL_GameControllerGetButton(p->controller, buttons[bit])) pad |= (uint16_t)(1u << bit);
+    const int x = SDL_GameControllerGetAxis(p->controller, SDL_CONTROLLER_AXIS_LEFTX);
+    const int y = SDL_GameControllerGetAxis(p->controller, SDL_CONTROLLER_AXIS_LEFTY);
+    if (y < -16000) pad |= 1u;
+    if (y > 16000) pad |= 2u;
+    if (x < -16000) pad |= 4u;
+    if (x > 16000) pad |= 8u;
+    if (SDL_GameControllerGetAxis(p->controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000) pad |= 1u << 11;
+    if (SDL_GameControllerGetAxis(p->controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000) pad |= 1u << 12;
+    return pad;
+}
+
+static void audio_sample(void *user, int16_t left, int16_t right)
+{
+    Player *p = user;
+    if (p->audio_count + 2 > sizeof p->pcm / sizeof *p->pcm) return;
+    p->pcm[p->audio_count++] = left;
+    p->pcm[p->audio_count++] = right;
+}
+
+#ifdef SATURN_HOST_VULKAN
+static int draw_vdp1(void *user, const uint8_t *vram, unsigned buffer)
+{
+    Player *p = user;
+    if (p->video && saturn_vulkan_draw_vdp1(p->video, vram, buffer)) return 1;
+    p->saturn->draw_vdp1 = NULL;
+    return 0;
+}
+
+static void access_vdp1(void *user, unsigned buffer, SaturnVdp1Access access)
+{
+    Player *p = user;
+    if (p->video && !saturn_vulkan_access_vdp1(p->video, buffer, p->saturn->state.framebuffer[buffer], access))
+        fprintf(stderr, "Saturn VDP1: Vulkan framebuffer readback failed\n");
+}
+
+// Gives the screen back to the software path, the VDP1 buffers with it.
+static void drop_vulkan(Player *p)
+{
+    if (!p->video) return;
+    if (p->saturn->access_vdp1) {
+        access_vdp1(p, 0, SATURN_VDP1_READ);
+        access_vdp1(p, 1, SATURN_VDP1_READ);
+    }
+    p->saturn->draw_vdp1 = NULL;
+    p->saturn->access_vdp1 = NULL;
+    saturn_vulkan_close(p->video);
+    p->video = NULL;
+}
+#endif
+
+static int open_software(Player *p, const char *title)
+{
+    p->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 720, SDL_WINDOW_RESIZABLE);
+    p->renderer = p->window ? SDL_CreateRenderer(p->window, -1, SDL_RENDERER_ACCELERATED) : NULL;
+    if (p->window && !p->renderer) p->renderer = SDL_CreateRenderer(p->window, -1, SDL_RENDERER_SOFTWARE);
+    p->texture = p->renderer ? SDL_CreateTexture(p->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                                 SATURN_VDP_MAX_W, SATURN_VDP_MAX_H) : NULL;
+    p->pixels = malloc(SATURN_VDP_MAX_W * SATURN_VDP_MAX_H * sizeof *p->pixels);
+    if (p->texture && p->pixels) return 1;
+    fprintf(stderr, "SDL window: %s\n", SDL_GetError());
+    return 0;
+}
+
+static int present(Player *p, const char *title)
+{
+#ifdef SATURN_HOST_VULKAN
+    if (p->video) {
+        unsigned w, h;
+        if (saturn_vulkan_render(p->video, p->saturn, NULL, NULL, &w, &h)) return 1;
+        fprintf(stderr, "Saturn video: Vulkan frame failed, using software\n");
+        drop_vulkan(p);
+    }
+#endif
+    if (!p->window && !open_software(p, title)) return 0;
+    unsigned w = 320, h = 224;
+    saturn_render(p->saturn, p->pixels, &w, &h);
+    const SDL_Rect source = { 0, 0, (int)w, (int)h };
+    SDL_UpdateTexture(p->texture, &source, p->pixels, w * sizeof *p->pixels);
+    SDL_RenderClear(p->renderer);
+    SDL_RenderSetLogicalSize(p->renderer, (int)w, (int)h);
+    SDL_RenderCopy(p->renderer, p->texture, &source, NULL);
+    SDL_RenderPresent(p->renderer);
+    return 1;
+}
+
+static void pump(Player *p)
+{
+#ifdef SATURN_HOST_VULKAN
+    if (p->video) { p->closed |= saturn_vulkan_window_closed(p->video); return; }
+#endif
+    SDL_Event event;
+    while (SDL_PollEvent(&event))
+        if (event.type == SDL_QUIT) p->closed = 1;
+}
+
+int saturn_window_play(Saturn *s, const char *title, int sound)
+{
+    if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 2; }
+    Player p = { .saturn = s };
+#ifdef SATURN_HOST_VULKAN
+    const char *backend = getenv("DEEPEEL_SATURN_VIDEO");
+    // an observer already owns the runtime's user pointer: leave the GPU hooks off
+    if (!s->observe && (!backend || strcmp(backend, "software"))) p.video = saturn_vulkan_create_window(title);
+    if (p.video) {
+        s->user = &p;
+        const char *vdp1 = getenv("DEEPEEL_SATURN_VDP1_VULKAN");   // "0": software VDP1 rasterizer
+        if (!vdp1 || strcmp(vdp1, "0")) { s->draw_vdp1 = draw_vdp1; s->access_vdp1 = access_vdp1; }
+        fprintf(stderr, "Saturn video: Vulkan\n");
+    }
+#endif
+    if (sound && !s->observe && SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
+        const SDL_AudioSpec format = { .freq = 44100, .format = AUDIO_S16SYS, .channels = 2, .samples = 512 };
+        p.audio = SDL_OpenAudioDevice(NULL, 0, &format, NULL, 0);
+        if (p.audio) {
+            s->user = &p;
+            s->audio = audio_sample;
+            SDL_PauseAudioDevice(p.audio, 0);
+        }
+    }
+    SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    // SATURN_PADS=file.p1: replays a movie (tools/saturn_bkm.py output: 2 bytes per frame, little-endian libretro
+    // joypad bits) on pad 1
+    FILE *movie = getenv("SATURN_PADS") ? fopen(getenv("SATURN_PADS"), "rb") : NULL;
+    const int pace = getenv("DEEPEEL_NO_PACE") == NULL;
+    const uint64_t period = SDL_GetPerformanceFrequency() * 100 / 5982;
+    uint64_t next = SDL_GetPerformanceCounter();
+    unsigned long shown = 0;
+    int status = 0;
+    while (!p.closed) {
+        const uint64_t frame = s->state.frame;
+        if (saturn_run(s, 4000000u, frame + 1) < 4000000u && s->state.frame == frame) {
+            fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.cpu.stop), (unsigned)s->state.cpu.pc);
+            break;
+        }
+        // keep a tenth of a second queued at most
+        if (p.audio_count && SDL_GetQueuedAudioSize(p.audio) < 44100 * 4 / 10)
+            SDL_QueueAudio(p.audio, p.pcm, p.audio_count * sizeof *p.pcm);
+        p.audio_count = 0;
+        pump(&p);
+        const Uint8 *k = SDL_GetKeyboardState(NULL);
+        uint16_t pad = gamepad(&p);
+        for (unsigned bit = 0; bit < sizeof keys / sizeof *keys; bit++)
+            if (k[keys[bit]]) pad |= (uint16_t)(1u << bit);
+        if (movie) {
+            static const unsigned char lr_to_pad[14] = { 4, 8, 0xff, 7, 0, 1, 2, 3, 5, 9, 10, 6, 11, 12 };   // libretro bit -> pad bit
+            uint8_t b[2];
+            pad = 0;
+            if (fread(b, 1, 2, movie) == 2)
+                for (unsigned i = 0; i < 14; i++)
+                    if ((b[0] | b[1] << 8) & (1u << i) && lr_to_pad[i] != 0xff) pad |= (uint16_t)(1u << lr_to_pad[i]);
+            if (++shown % 600 == 0) fprintf(stderr, "movie frame %lu\n", shown);
+        }
+        s->state.pad[0] = pad;
+        if (!present(&p, title)) { status = 2; break; }
+        if (pace) {
+            next += period;
+            const uint64_t now = SDL_GetPerformanceCounter();
+            if (now < next) SDL_Delay((Uint32)((next - now) * 1000 / SDL_GetPerformanceFrequency()));
+            else next = now;   // running late: do not sprint to catch up
+        }
+    }
+    if (movie) fclose(movie);
+#ifdef SATURN_HOST_VULKAN
+    drop_vulkan(&p);
+#endif
+    s->audio = NULL;
+    if (p.audio) SDL_CloseAudioDevice(p.audio);
+    if (p.controller) SDL_GameControllerClose(p.controller);
+    free(p.pixels);
+    if (p.texture) SDL_DestroyTexture(p.texture);
+    if (p.renderer) SDL_DestroyRenderer(p.renderer);
+    if (p.window) SDL_DestroyWindow(p.window);
+    SDL_Quit();
+    return status;
+}

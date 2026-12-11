@@ -1,0 +1,275 @@
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+
+// Each invocation owns one scanline and interprets commands in list order.
+layout(local_size_x = 32) in;
+layout(std430, binding = 1) buffer SpriteFramebuffer {
+    uint pixels[];
+} sprites;
+layout(std430, binding = 3) readonly buffer SpriteMemory {
+    uint words[];
+} memory;
+
+layout(push_constant) uniform Draw { uint wordOffset; } draw;
+
+int row;
+ivec2 systemClip;
+ivec4 userClip;
+ivec2 origin;
+uint scanline[512];
+
+uint readByte(uint address)
+{
+    return (memory.words[(address & 0x7ffffu) / 4u] >> ((address & 3u) * 8u)) & 255u;
+}
+
+uint readWord(uint address)
+{
+    return (readByte(address) << 8) | readByte(address + 1u);
+}
+
+int readSigned(uint address)
+{
+    return int(readWord(address) << 16) >> 16;
+}
+
+void plot(int x, int y, uint mode, uint color)
+{
+    if (y != row || x < 0 || x >= 512 || x > systemClip.x || y > systemClip.y) return;
+    if ((mode & 0x400u) != 0u) {
+        bool inside = x >= userClip.x && y >= userClip.y && x <= userClip.z && y <= userClip.w;
+        if (inside == ((mode & 0x200u) != 0u)) return;
+    }
+    if ((mode & 0x100u) != 0u && ((x ^ y) & 1) != 0) return;
+    scanline[x] = color;
+}
+
+bool texel(uint mode, uint palette, uint source, uint width, uint x, uint y, out uint color, out bool endCode)
+{
+    uint format = (mode >> 3) & 7u;
+    uint code;
+    if (format <= 1u) {
+        code = readByte(source + y * (width >> 1) + (x >> 1));
+        code = (code >> ((x & 1u) != 0u ? 0u : 4u)) & 15u;
+        color = format == 0u ? (palette & 0xfff0u) | code : readWord((palette << 3) + code * 2u);
+    } else if (format <= 4u) {
+        code = readByte(source + y * width + x);
+        uint mask = (64u << (format - 2u)) - 1u;
+        color = (palette & ~mask) | (code & mask);
+    } else {
+        code = readWord(source + (y * width + x) * 2u);
+        color = code;
+    }
+    endCode = (mode & 128u) == 0u &&
+        (format <= 1u ? code == 15u : format <= 4u ? code == 255u : (code & 0xc000u) == 0x4000u);
+    return (format <= 4u ? code != 0u : code >= 0x4000u) || (mode & 64u) != 0u;
+}
+
+uint shadeColor(uint color, uvec4 shade, double x, double y)
+{
+    uint result = color & 0x8000u;
+    for (uint shift = 0u; shift < 15u; shift += 5u) {
+        ivec4 c = ivec4((shade >> shift) & 31u);
+        precise double left = c.x + (c.w - c.x) * y;
+        precise double right = c.y + (c.z - c.y) * y;
+        precise double sampleValue = left + (right - left) * x;
+        int channel = int((color >> shift) & 31u) + int(sampleValue) - 16;
+        result |= uint(clamp(channel, 0, 31)) << shift;
+    }
+    return result;
+}
+
+// Shader division can differ from host IEEE division near a rasterization tie.
+double divide(double numerator, double denominator)
+{
+    precise double estimate = numerator / denominator;
+    precise double remainder = fma(-estimate, denominator, numerator);
+    precise double corrected = estimate + remainder / denominator;
+    return corrected;
+}
+
+int rounded(double value)
+{
+    precise double adjusted = value + (value < 0.0LF ? -0.5LF : 0.5LF);
+    return int(adjusted);
+}
+
+void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette,
+          uint source, uvec2 size, bool textured, uint gradient)
+{
+    if (textured && (size.x == 0u || size.y == 0u)) return;
+    if (row < min(min(a.y, b.y), min(c.y, d.y)) ||
+        row > max(max(a.y, b.y), max(c.y, d.y)) || row > systemClip.y) return;
+    bool gouraud = (mode & 7u) == 4u;
+    uvec4 shade = uvec4(0);
+    if (gouraud)
+        for (uint i = 0u; i < 4u; ++i) shade[i] = readWord(gradient + i * 2u);
+
+    ivec2 distance = max(abs(d - a), abs(c - b));
+    int rows = max(distance.x, distance.y) + 1;
+    // When both edges move in the same Y direction, the bounds of the
+    // interpolated spans are monotone even for a slanted quadrilateral.
+    int direction = d.y >= a.y && c.y >= b.y ? 1 :
+                    d.y <= a.y && c.y <= b.y ? -1 : 0;
+    int first = 0;
+    if (direction != 0 && (a.y != d.y || b.y != c.y)) {
+        int high = rows;
+        while (first < high) {
+            int middle = first + (high - first) / 2;
+            precise double t = divide(double(middle), double(rows - 1));
+            precise double yLeft = a.y + (d.y - a.y) * t;
+            precise double yRight = b.y + (c.y - b.y) * t;
+            if (max((rounded(yLeft) - row) * direction, (rounded(yRight) - row) * direction) < 0)
+                first = middle + 1;
+            else high = middle;
+        }
+    }
+
+    for (int i = first; i < rows; ++i) {
+        precise double tp = rows > 1 ? divide(double(i), double(rows - 1)) : 0.0LF;
+        precise dvec2 left = dvec2(a) + dvec2(d - a) * tp;
+        precise dvec2 right = dvec2(b) + dvec2(c - b) * tp;
+        int lowY = rounded(min(left.y, right.y));
+        int highY = rounded(max(left.y, right.y));
+        if ((direction > 0 && lowY > row) || (direction < 0 && highY < row)) break;
+        if (row < lowY || row > highY) continue;
+        ivec2 delta = abs(ivec2(right - left));
+        int cols = max(delta.x, delta.y) + 1;
+        precise double t = divide(double(i), double(rows));
+        uint ty = textured ? uint(t * size.y) : 0u;
+        if (ty >= size.y && size.y != 0u) ty = size.y - 1u;
+        if (textured && (ctrl & 0x20u) != 0u) ty = size.y - 1u - ty;
+        // End codes before the visible portion of a span can still terminate it.
+        bool skipInvisible = !textured || (mode & 0x80u) != 0u;
+        int firstCol = 0;
+        int colDirection = right.y > left.y ? 1 : -1;
+        if (skipInvisible && cols >= 32 && lowY != highY) {
+            int high = cols;
+            while (firstCol < high) {
+                int middle = firstCol + (high - firstCol) / 2;
+                precise double sp = divide(double(middle), double(cols - 1));
+                precise double y = left.y + (right.y - left.y) * sp;
+                if ((rounded(y) - row) * colDirection < 0) firstCol = middle + 1;
+                else high = middle;
+            }
+        }
+        uint ends = 0u, lastX = size.x;
+        for (int j = firstCol; j < cols; ++j) {
+            precise double sp = cols > 1 ? divide(double(j), double(cols - 1)) : 0.0LF;
+            precise dvec2 point = left + (right - left) * sp;
+            int y = rounded(point.y);
+            if (skipInvisible && (y - row) * colDirection > 0) break;
+            int x = rounded(point.x);
+            bool visible = y == row && x >= 0 && x < 512;
+            if (!visible && skipInvisible) continue;
+            uint color = palette;
+            if (textured) {
+                precise double sj = divide(double(j), double(cols));
+                uint tx = uint(sj * size.x);
+                if (tx >= size.x) tx = size.x - 1u;
+                if ((ctrl & 0x10u) != 0u) tx = size.x - 1u - tx;
+                bool endCode;
+                bool opaque = texel(mode, palette, source, size.x, tx, ty, color, endCode);
+                if (endCode && tx != lastX) ++ends;
+                lastX = tx;
+                if (ends == 2u) break;
+                if (endCode || !opaque) continue;
+            }
+            if (!visible) continue;
+            if (gouraud && (color & 0x8000u) != 0u) color = shadeColor(color, shade, sp, tp);
+            plot(x, row, mode, color);
+        }
+    }
+}
+
+void line(ivec2 a, ivec2 b, uint mode, uint color)
+{
+    if (row < min(a.y, b.y) || row > max(a.y, b.y)) return;
+    ivec2 d = b - a;
+    int n = max(abs(d.x), abs(d.y));
+    for (int i = 0; i <= n; ++i) {
+        ivec2 p = n != 0 ? a + d * i / n : a;
+        plot(p.x, p.y, mode, color);
+    }
+}
+
+void main()
+{
+    row = int(gl_GlobalInvocationID.x);
+    systemClip = ivec2(511, 255);
+    userClip = ivec4(0, 0, 511, 255);
+    origin = ivec2(0);
+    for (int x = 0; x < 512; ++x) scanline[x] = 0u;
+
+    uint address = 0u;
+    uint returnAddress = 0u;
+    bool hasReturn = false;
+    for (int command = 0; command < 8192; ++command) {
+        uint ctrl = readWord(address);
+        if ((ctrl & 0x8000u) != 0u) break;
+        uint link = readWord(address + 2u) * 8u;
+        if ((ctrl & 0x4000u) == 0u) {
+            uint mode = readWord(address + 4u);
+            uint palette = readWord(address + 6u);
+            uint source = readWord(address + 8u) * 8u;
+            uint rawSize = readWord(address + 10u);
+            uvec2 size = uvec2(((rawSize >> 8) & 63u) * 8u, rawSize & 255u);
+            uint gradient = readWord(address + 28u) * 8u;
+            ivec2 p[4];
+            for (uint i = 0u; i < 4u; ++i)
+                p[i] = ivec2(readSigned(address + 12u + i * 4u), readSigned(address + 14u + i * 4u));
+
+            uint op = ctrl & 15u;
+            switch (op) {
+            case 0u: {
+                ivec2 a = p[0] + origin;
+                ivec2 c = a + ivec2(size) - 1;
+                quad(a, ivec2(c.x, a.y), c, ivec2(a.x, c.y), ctrl, mode, palette, source, size, true, gradient);
+                break;
+            }
+            case 1u: {
+                ivec2 a = p[0];
+                ivec2 c = p[2];
+                uint anchor = (ctrl >> 8) & 15u;
+                if (anchor != 0u) {
+                    uint horizontal = anchor & 3u, vertical = anchor >> 2;
+                    a -= ivec2(horizontal == 2u ? p[1].x >> 1 : horizontal == 3u ? p[1].x : 0,
+                               vertical == 2u ? p[1].y >> 1 : vertical == 3u ? p[1].y : 0);
+                    c = a + p[1];
+                }
+                a += origin;
+                c += origin;
+                quad(a, ivec2(c.x, a.y), c, ivec2(a.x, c.y), ctrl, mode, palette, source, size, true, gradient);
+                break;
+            }
+            case 2u: case 4u:
+                quad(p[0] + origin, p[1] + origin, p[2] + origin, p[3] + origin,
+                     ctrl, mode, palette, source, size, op == 2u, gradient);
+                break;
+            case 5u:
+                for (int i = 0; i < 4; ++i) line(p[i] + origin, p[(i + 1) & 3] + origin, mode, palette);
+                break;
+            case 6u: line(p[0] + origin, p[1] + origin, mode, palette); break;
+            case 8u: userClip = ivec4(p[0], p[2]); break;
+            case 9u: systemClip = p[2]; break;
+            case 10u: origin = p[0]; break;
+            }
+        }
+        switch ((ctrl >> 12) & 3u) {
+        case 0u: address += 32u; break;
+        case 1u: address = link; break;
+        case 2u: returnAddress = address + 32u; hasReturn = true; address = link; break;
+        default:
+            if (hasReturn) { address = returnAddress; hasReturn = false; }
+            else address += 32u;
+            break;
+        }
+        address &= 0x7ffffu;
+    }
+    // Store two big-endian bus pixels per storage word.
+    for (int x = 0; x < 512; x += 2) {
+        uint a = scanline[x], b = scanline[x + 1];
+        sprites.pixels[draw.wordOffset + row * 256 + x / 2] =
+            (a >> 8) | ((a & 255u) << 8) | ((b >> 8) << 16) | ((b & 255u) << 24);
+    }
+}

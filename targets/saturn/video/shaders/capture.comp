@@ -1,0 +1,32 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) buffer Framebuffer {
+    uint argb[704 * 512];
+    uint rgb[];
+} frame;
+layout(push_constant) uniform Frame {
+    uint width;
+    uint height;
+} screen;
+
+// Four ARGB pixels produce three contiguous words of RGB888.
+uint rgbBytes(uint p)
+{
+    return ((p >> 16) & 255u) | (p & 0xff00u) | ((p & 255u) << 16);
+}
+
+void main()
+{
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= 80u || p.y >= 224u) return;
+    uint i = p.y * screen.width + p.x * 4u;
+    uint a = rgbBytes(frame.argb[i]);
+    uint b = rgbBytes(frame.argb[i + 1u]);
+    uint c = rgbBytes(frame.argb[i + 2u]);
+    uint d = rgbBytes(frame.argb[i + 3u]);
+    uint dst = (p.y * 80u + p.x) * 3u;
+    frame.rgb[dst] = a | (b << 24);
+    frame.rgb[dst + 1u] = (b >> 8) | (c << 16);
+    frame.rgb[dst + 2u] = (c >> 16) | (d << 8);
+}

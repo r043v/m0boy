@@ -386,15 +386,9 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         const fs::path build = project / "build";
         std::vector<std::string> configure = {"cmake", "-G", "Ninja", "-S", project.string(),
                                               "-B", build.string(), "-DCMAKE_BUILD_TYPE=Release"};
-        const bool pc = target == "pc";
-        if (pc) {
-            const char* source_dir = getenv("DEEPEEL_SOURCE_DIR");
-            configure.push_back(std::string("-DDEEPEEL_SOURCE_DIR=") +
-                                (source_dir ? source_dir : M0BOY_DEEPEEL_SOURCE_DIR));
-        }
         must(configure, true);
         must({"cmake", "--build", build.string(), "-j", std::to_string(jobs)}, true);
-        publish(result, build / (pc ? "deepeel/deepeel" : "saturn_host"), build);
+        publish(result, build / "saturn_host", build);
         return;
     }
 

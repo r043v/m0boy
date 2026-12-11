@@ -180,8 +180,6 @@ target_link_libraries(m0recomp_build PUBLIC m0recomp_lib PRIVATE ZLIB::ZLIB)
 add_executable(m0boy src/m0boy_main.cpp)
 target_link_libraries(m0boy PRIVATE m0recomp_build)
 # The Saturn pc target compiles the sibling deepeel checkout into its project.
-set(DEEPEEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../memscan" CACHE PATH "deepeel checkout")
-target_compile_definitions(m0recomp_build PRIVATE M0BOY_DEEPEEL_SOURCE_DIR="${DEEPEEL_DIR}")
 
 # PICO-8: the cartridge reader and the Lua 5.2 (PICO-8 flavour, fix32 numbers)
 # compiler of femto8 do the front end on the PC; the generated C needs none of
