@@ -920,13 +920,13 @@ __attribute__((noinline)) void render_line(void) {
                 fprintf(stderr, "\n");
             }
         }
-        /* GBL_PAL_LOG=1: the BG palette RAM once per frame (palette-fidelity diagnosis). */
+        /* GBL_PAL_LOG=1: the BG and OBJ palette RAM once per frame (palette-fidelity diagnosis). */
         {
             static int8_t pal_log = -1;
             if (pal_log < 0) pal_log = getenv("GBL_PAL_LOG") && *getenv("GBL_PAL_LOG") == '1';
             if (pal_log && gbl_cgb && ly == 0) {
                 char hx[257]; static const char hc[] = "0123456789abcdef";
-                for (int i = 0; i < 128; i++) { hx[i*2] = hc[gbl_cgb_pal[0][i] >> 4]; hx[i*2+1] = hc[gbl_cgb_pal[0][i] & 15]; }
+                for (int i = 0; i < 128; i++) { uint8_t b = gbl_cgb_pal[i >> 6][i & 63]; hx[i*2] = hc[b >> 4]; hx[i*2+1] = hc[b & 15]; }
                 hx[256] = 0;
                 fprintf(stderr, "pal f%u %s\n", (unsigned)gbl_frame, hx);
             }
