@@ -32,7 +32,7 @@ void usage() {
                  "      Master System, SG-1000, MSX (1), Super NES, WonderSwan, Mega Drive or\n"
                  "      Neo Geo (MAME zip) ROM\n"
                  "  to recompile a game for this machine: deepeel ROM\n"
-                 "  m0boy ROM target [--out DIR] [--jobs N] [--no-deepeel] [--deepeel-dir DIR] [--pgo] [--system S] [--run] [-- m0recomp options]\n"
+                 "  m0boy ROM target [--out DIR] [--jobs N] [--no-deepeel] [--deepeel-dir DIR] [--pgo] [--suspect-max PCT] [--system S] [--run] [-- m0recomp options]\n"
                  "      builds for a target: pc, meta, pokitto, espboy, odroid, aka\n"
                  "      writes <ROM stem>.m0boy/<name>-<target>-release.tar.gz and -source.tar.gz\n"
                  "      --run starts the GP32 or Saturn emulator after building it\n"
@@ -92,6 +92,7 @@ int front(int argc, char** argv) {
         else if (a == "--no-deepeel") no_deepeel = true;
         else if (a == "--deepeel-dir" && i + 1 < argc) deepeel_dir = argv[++i];
         else if (a == "--pgo") pgo = true;
+        else if (a == "--suspect-max" && i + 1 < argc) setenv("M0_SUSPECT_MAX", argv[++i], 1);
         else if (a == "--run") run_after = true;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else if (a.rfind("--", 0) == 0) extra.push_back(a);

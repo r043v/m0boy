@@ -15,6 +15,29 @@
 #include "nes_trace.h"
 M0_TL NesTrace nes_trace;
 #endif
+#if defined(NES_NATIVE) || defined(NES_TRACE)
+#include "m0_partial_cov.h"
+#endif
+#ifdef M0_COV_AVAILABLE
+#define NES_COV_HEADER "# m0boy NES coverage: address[bank] executions [d = entry]\n"
+/* the instruction about to be interpreted, in nes_host's --coverage format;
+ * `d`: not reached by falling from the previous one, so it needs an entry */
+static void nes_cov_report(const nes6502_t *cpu, uint16_t pc, int entry) {
+    const int fixed = !cpu->banked || pc >= 0xC000u;
+    const unsigned long rom = (pc >= 0xC000u ? cpu->fixed_base : cpu->bank_base) + (pc & 0x3FFFu);
+    if (!m0_cov_fresh((uint64_t)rom << 17 | (uint64_t)pc << 1 | (unsigned)entry)) return;
+    if (fixed) m0_cov_add(rom, "%04X 1%s", pc, entry ? " d" : "");
+    else m0_cov_add(rom, "%04X:%02X 1%s", pc, (unsigned)cpu->bank, entry ? " d" : "");
+}
+#ifdef NES_TRACE
+static void nes_cov_trace(const nes6502_t *cpu, uint16_t pc) {
+    static __thread uint16_t last;
+    if (pc < 0x8000u || !m0_cov_on(NES_COV_HEADER)) return;
+    nes_cov_report(cpu, pc, (uint16_t)(pc - last - 1u) > 2u);
+    last = pc;
+}
+#endif
+#endif
 #ifdef NES_COVERAGE
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,6 +222,9 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         {
             COVER(pc_);
 #ifdef NES_TRACE
+#ifdef M0_COV_AVAILABLE
+            nes_cov_trace(cpu, (uint16_t)pc_);
+#endif
             const uint8_t op = (__extension__({ uint16_t a_ = (uint16_t)pc_; \
                 a_ < 0x2000u ? ram_[a_ & 0x7FFu] \
                 : prg_[(a_ & 0x3FFFu) + (a_ >= 0xC000u ? fixed_base_ : cpu->bank_base)]; }));
@@ -476,25 +502,11 @@ uint32_t nes_gen_calls, nes_gen_steps; /* the harness prints them */
 #define GEN_STAT(n) ((void)0)
 #endif
 
-#include "m0_partial_cov.h"
-#ifdef M0_COV_AVAILABLE
-/* the instruction about to be interpreted, in nes_host's --coverage format;
- * `d`: not reached by falling from the previous one, so it needs an entry */
-static void nes_cov_report(const nes6502_t *cpu, int entry) {
-    const uint16_t pc = cpu->pc;
-    const int fixed = !cpu->banked || pc >= 0xC000u;
-    const unsigned long rom = (pc >= 0xC000u ? cpu->fixed_base : cpu->bank_base) + (pc & 0x3FFFu);
-    if (!m0_cov_fresh((uint64_t)rom << 17 | (uint64_t)pc << 1 | (unsigned)entry)) return;
-    if (fixed) m0_cov_add(rom, "%04X 1%s", pc, entry ? " d" : "");
-    else m0_cov_add(rom, "%04X:%02X 1%s", pc, (unsigned)cpu->bank, entry ? " d" : "");
-}
-#endif
-
 void nes6502_run(nes6502_t *cpu, uint32_t until) {
     if (!nes_native) { nes6502_interp(cpu, until); return; }
     int32_t budget = (int32_t)(until - cpu->cycles);
 #ifdef M0_COV_AVAILABLE
-    const int report = m0_cov_on("# m0boy NES coverage: address[bank] executions [d = entry]\n");
+    const int report = m0_cov_on(NES_COV_HEADER);
     uint16_t cov_last = 0; /* the last interpreted address, 0 after native code */
 #endif
     while (budget > 0) {
@@ -533,7 +545,7 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
         }
 #ifdef M0_COV_AVAILABLE
         if (report && cpu->pc >= 0x8000u) {
-            nes_cov_report(cpu, !cov_last || (uint16_t)(cpu->pc - cov_last - 1u) > 2u);
+            nes_cov_report(cpu, cpu->pc, !cov_last || (uint16_t)(cpu->pc - cov_last - 1u) > 2u);
             cov_last = cpu->pc;
         }
 #endif

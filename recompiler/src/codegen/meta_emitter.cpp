@@ -18,6 +18,7 @@
  */
 
 #include "recompiler/codegen/meta_emitter.h"
+#include "m0boy/deepeel_cov.h"
 #include "m0boy/rom_external.h"
 #include "m0boy/rom_storage.h"
 #include "m0boy/sweep.h"
@@ -485,11 +486,12 @@ bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
         std::string text;
         if (!m0boy::deepeel::coverage_text(path, text, error)) return false;
         std::istringstream in(text);
-        std::string line;
-        while (std::getline(in, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            unsigned bank = 0, addr = 0, flags = 0, count = 1, run = 1;
-            if (std::sscanf(line.c_str(), "%x %x %x %x %x", &bank, &addr, &flags, &count, &run) < 3) continue;
+        std::string text_line;
+        m0boy::deepeel::CovLine line;
+        while (std::getline(in, text_line)) {
+            if (!m0boy::deepeel::parse_cov_line(text_line, line)) continue;
+            unsigned bank = line.bank;
+            const unsigned addr = line.offset, flags = line.flags, run = line.run;
             if (addr < 0x4000) bank = 0;
             if (addr >= 0x8000 || bank >= rom_.bank_count()) continue;
             const uint32_t k = key(static_cast<uint16_t>(bank), static_cast<uint16_t>(addr));
@@ -497,15 +499,15 @@ bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
                 /* proven data; deepeel's compact form gives a run length
                  * (5th column) instead of one line per byte */
                 const unsigned end = addr < 0x4000 ? 0x4000u : 0x8000u;
-                for (unsigned a = addr; a < addr + (run ? run : 1) && a < end; a++)
+                for (unsigned a = addr; a < addr + run && a < end; a++)
                     data.insert(key(static_cast<uint16_t>(bank), static_cast<uint16_t>(a)));
             }
             cov[k] |= static_cast<uint8_t>(flags & 3);
             /* a proven-data line is not played code: no hit, no streaming
              * weight, no flash-ranking preference */
-            if (!(flags & 4) && !(flags & 8)) {
+            if (line.played()) {
                 played.insert(k);
-                hits[k] += count ? count : 1;
+                hits[k] += line.hits;
             }
         }
     }

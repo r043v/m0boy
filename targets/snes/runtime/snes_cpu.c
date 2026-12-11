@@ -22,6 +22,28 @@
  * an interrupt) landed on.  Both name the processor (the SA-1 runs the same
  * interpreter), and the step hook gets the context from the live registers:
  * `cpu` holds them only between two runs. */
+#if defined(SNES_NATIVE) || defined(SNES_TRACE)
+#include "m0_partial_cov.h"
+#endif
+#ifdef M0_COV_AVAILABLE
+#define SNES_COV_HEADER "# m0boy SNES coverage: K:PC address, context, executions, d = entry\n"
+/* the instruction about to be interpreted, in snes_host's --coverage format;
+ * `d`: not reached by falling from the previous one, so it needs an entry */
+static void snes_cov_report(uint32_t at, uint64_t ctx, int entry) {
+    const int32_t rom = snes_rom_index(at);
+    if (rom < 0) return;
+    if (!m0_cov_fresh(((ctx * 0x9E3779B97F4A7C15ull) ^ (uint64_t)at << 1 ^ (unsigned)entry) >> 2)) return;
+    m0_cov_add((unsigned long)rom, "%06x %010llx 1%s", (unsigned)at, (unsigned long long)ctx, entry ? " d" : "");
+}
+#ifdef SNES_TRACE
+static void snes_cov_trace(uint32_t at, uint64_t ctx) {
+    static __thread uint32_t last;
+    if (!m0_cov_on(SNES_COV_HEADER)) return;
+    snes_cov_report(at, ctx, at - last - 1u > 3u);
+    last = at;
+}
+#endif
+#endif
 #ifdef SNES_TRACE
 #define SNES_TRACE_HOOK(pc24) snes_trace_step(cpu, pc24, snes_ctx_pack(k_, dbr_, d_, p_, e_))
 #define SNES_DYN_HOOK(pc24) snes_trace_dyn(cpu, pc24)
@@ -504,6 +526,9 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             SNES_SA1_SINK(step, (uint32_t)k_ << 16 | pc_, snes_ctx_pack(k_, dbr_, d_, p_, e_));
         } else {
             SNES_TRACE_HOOK((uint32_t)k_ << 16 | pc_);
+#if defined(SNES_TRACE) && defined(M0_COV_AVAILABLE)
+            if (cpu == &machine.cpu) snes_cov_trace((uint32_t)k_ << 16 | pc_, snes_ctx_pack(k_, dbr_, d_, p_, e_));
+#endif
         }
         /* the coprocessors' register accesses sync on cpu->cycles, so the
          * count must be current mid-slice, not committed at the exit */
@@ -1067,20 +1092,9 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
  * what the budget left out — is interpreted one instruction at a time.
  * snes_native = 0 is the reference (--interp). */
 #include "snes_gen.h"
-#include "m0_partial_cov.h"
 
 int snes_native = 1;
 
-#ifdef M0_COV_AVAILABLE
-/* the instruction about to be interpreted, in snes_host's --coverage format;
- * `d`: not reached by falling from the previous one, so it needs an entry */
-static void snes_cov_report(uint32_t at, uint64_t ctx, int entry) {
-    const int32_t rom = snes_rom_index(at);
-    if (rom < 0) return;
-    if (!m0_cov_fresh(((ctx * 0x9E3779B97F4A7C15ull) ^ (uint64_t)at << 1 ^ (unsigned)entry) >> 2)) return;
-    m0_cov_add((unsigned long)rom, "%06x %010llx 1%s", (unsigned)at, (unsigned long long)ctx, entry ? " d" : "");
-}
-#endif
 
 /* BRA/JMP to themselves in a ROM window, a game waiting for its
  * interrupt: the rest of the slice in laps at once (m0_idle.h), left with
@@ -1112,7 +1126,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
     int32_t budget = (int32_t)(until - cpu->cycles);
     cpu->until = until;
 #ifdef M0_COV_AVAILABLE
-    const int report = m0_cov_on("# m0boy SNES coverage: K:PC address, context, executions, d = entry\n");
+    const int report = m0_cov_on(SNES_COV_HEADER);
     uint32_t cov_last = 0; /* the last interpreted address, 0 after native code */
 #endif
     while (budget > 0) {

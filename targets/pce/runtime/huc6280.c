@@ -21,6 +21,37 @@
  * addresses a dynamic transfer (RTS, RTI, a jump through a pointer, an
  * interrupt) landed on — the recompiler's entries the static walk cannot
  * see */
+#if defined(PCE_NATIVE) || defined(PCE_TRACE)
+#include "m0_partial_cov.h"
+#endif
+#ifdef M0_COV_AVAILABLE
+#define PCE_COV_HEADER "# m0boy PCE coverage: address, MPR context, executions, d = entry\n"
+/* the instruction about to be interpreted, in pce_host's --coverage format;
+ * `d`: not reached by falling from the previous one, so it needs an entry */
+static void pce_cov_report(const huc6280_t *cpu, uint16_t pc, int entry) {
+#ifdef PCE_TRACE
+    /* the explorer reads the cartridge through its own bridge: the page says
+     * where the instruction is (HuCard pages are below $80) */
+    const unsigned page = cpu->mpr[pc >> 13];
+    if (page >= 0x80u) return;
+    const unsigned long rom = (unsigned long)page * 0x2000u + (pc & 0x1FFFu);
+#else
+    const uint8_t *b = cpu->rbase[pc >> 13];
+    if (!b || b < cpu->rom || b >= cpu->rom + cpu->rom_bytes) return;
+    const unsigned long rom = (unsigned long)(b - cpu->rom) + (pc & 0x1FFFu);
+#endif
+    if (!m0_cov_fresh(((cpu->mpr_key * 0x9E3779B97F4A7C15ull) ^ (uint64_t)pc << 1 ^ (unsigned)entry) >> 2)) return;
+    m0_cov_add(rom, "%04x %016llx 1%s", pc, (unsigned long long)cpu->mpr_key, entry ? " d" : "");
+}
+#ifdef PCE_TRACE
+static void pce_cov_trace(const huc6280_t *cpu, uint16_t pc) {
+    static __thread uint16_t last;
+    if (!m0_cov_on(PCE_COV_HEADER)) return;
+    pce_cov_report(cpu, pc, (uint16_t)(pc - last - 1u) > 6u); /* block transfers are 7 bytes */
+    last = pc;
+}
+#endif
+#endif
 #ifdef PCE_TRACE
 extern void pce_trace_step(uint16_t pc);
 extern void pce_trace_clk(uint32_t cyc);
@@ -218,7 +249,6 @@ void huc6280_reset(huc6280_t *cpu) {
 }
 
 #ifdef PCE_NATIVE
-#include "m0_partial_cov.h"
 #ifdef M0_COV_AVAILABLE
 int pce_gen_lookup(uint16_t pc, uint64_t mpr);
 /* 0: nothing to report; 2: the dispatcher found no code here; 1: still
@@ -228,11 +258,7 @@ static void pce_cov_step(const huc6280_t *cpu, uint16_t pc) {
     const int entry = pce_cov_state == 2;
     if (!entry && pce_gen_lookup(pc, cpu->mpr_key) >= 0) { pce_cov_state = 0; return; }
     pce_cov_state = 1;
-    const uint8_t *b = cpu->rbase[pc >> 13];
-    if (!b || b < cpu->rom || b >= cpu->rom + cpu->rom_bytes) return;
-    if (!m0_cov_fresh(((cpu->mpr_key * 0x9E3779B97F4A7C15ull) ^ (uint64_t)pc << 1 ^ (unsigned)entry) >> 2)) return;
-    m0_cov_add((unsigned long)(b - cpu->rom) + (pc & 0x1FFFu), "%04x %016llx 1%s", pc,
-               (unsigned long long)cpu->mpr_key, entry ? " d" : "");
+    pce_cov_report(cpu, pc, entry);
 }
 #endif
 #define PCE_INTERP_FN static void huc6280_interp
@@ -269,6 +295,9 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
             continue;
         }
         PCE_TRACE_CLK(until - (uint32_t)budget); PCE_TRACE_HOOK(pc_); PCE_TRACE_REGS(a_, x_, y_, s_, p_, until - (uint32_t)budget);
+#if defined(PCE_TRACE) && defined(M0_COV_AVAILABLE)
+        pce_cov_trace(cpu, pc_);
+#endif
 #if defined(PCE_NATIVE) && defined(M0_COV_AVAILABLE)
         if (pce_cov_state) pce_cov_step(cpu, pc_);
 #endif
@@ -783,7 +812,7 @@ void huc6280_run(huc6280_t *cpu, uint32_t until) {
          * at the next slice boundary (compiled code re-entered there) */
         cpu->cycles = until - (uint32_t)budget;
 #ifdef M0_COV_AVAILABLE
-        if (m0_cov_on("# m0boy PCE coverage: address, MPR context, executions, d = entry\n")) pce_cov_state = 2;
+        if (m0_cov_on(PCE_COV_HEADER)) pce_cov_state = 2;
 #endif
         huc6280_interp(cpu, until);
 #ifdef M0_COV_AVAILABLE

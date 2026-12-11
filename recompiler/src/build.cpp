@@ -3,6 +3,7 @@
 #include <zlib.h>
 
 #include "driver.h"
+#include "m0boy/deepeel_cov.h"
 #include "m0boy/m0recomp.h"
 #include "m0_msx_layout.h"
 #ifdef M0BOY_HAVE_NEOGEO
@@ -18,6 +19,7 @@ extern "C" {
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -161,23 +163,83 @@ std::set<uint64_t> ramp_bytes(const std::vector<uint8_t>& rom) {
     return out;
 }
 
+/* How much suspect code a build takes, in percent of the proven code:
+ * M0_SUSPECT_MAX (m0boy --suspect-max), 10 by default.  Suspect code comes from
+ * paths deepeel forced; most of it is code not reached yet and costs nothing
+ * but size, but an explorer that wandered into data could drown the game. */
+unsigned suspect_max() {
+    const char* s = std::getenv("M0_SUSPECT_MAX");
+    return s && *s ? (unsigned)std::strtoul(s, nullptr, 10) : 10u;
+}
+
+/* What deepeel's own coverage says of each ROM offset: how often it ran on a
+ * played path (its heat), and whether a natural path read it as data. */
+struct Played { std::map<unsigned long, unsigned long long> heat; std::set<unsigned long> data; };
+Played played_offsets(const fs::path& cov) {
+    Played p;
+    std::ifstream f(cov);
+    m0boy::deepeel::each_cov_line(f, [&](const m0boy::deepeel::CovLine& l) {
+        if (l.flags & m0boy::deepeel::kData) p.data.insert(l.at());
+        else if (l.played() && (l.flags & m0boy::deepeel::kExecuted)) p.heat[l.at()] += l.hits;
+    });
+    return p;
+}
+
+/* The executions of a context line ("... COUNT [d]"): where they are written. */
+std::pair<size_t, size_t> count_field(const std::string& line) {
+    size_t end = line.size();
+    if (end > 2 && line.compare(end - 2, 2, " d") == 0) end -= 2;
+    const size_t space = line.rfind(' ', end - 1);
+    const size_t start = space == std::string::npos ? end : space + 1;
+    return {start, end - start};
+}
+
 /* Union of the partial coverage files named by `sources` (a file, or a
- * directory holding *.partial.cov), one line per address, written to `dst`.
- * Returns the number of addresses. */
-size_t merge_partial(const std::vector<fs::path>& sources, const fs::path& dst) {
+ * directory holding *.partial.cov) written to `dst`, one record per line: the
+ * platform's own line, then its "# rom" line.  Every proven record, then the
+ * suspect ones up to suspect_max(), those never read as data first.  A line
+ * takes its heat from deepeel's coverage: the generators rank code by it. */
+struct Merged { size_t proven = 0, suspect = 0, left_out = 0; };
+Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, const fs::path& cov) {
     /* every platform writes its recompiler's own format: the union of the
      * lines, in first-seen order so that a format's header stays on top */
-    std::vector<std::string> lines;
-    std::set<std::string> seen;
-    size_t found = 0;
+    struct Record { std::string line, rom; bool proven; unsigned long long count; };
+    std::vector<std::string> headers;
+    std::vector<Record> records;
+    std::set<std::string> seen_headers;
+    std::map<std::string, size_t> known;
     auto take = [&](const fs::path& file) {
         std::ifstream f(file);
-        std::string line;
+        std::string line, pending;
+        auto add = [&](const std::string& rom, bool proven) {
+            /* the same instruction whatever its count */
+            const auto [start, size] = count_field(pending);
+            const unsigned long long count = std::strtoull(pending.c_str() + start, nullptr, 10);
+            std::string key = pending;
+            key.replace(start, size, "1");
+            const auto [at, fresh] = known.emplace(key, records.size());
+            if (fresh) records.push_back({key, rom, proven, count});
+            else {
+                Record& r = records[at->second];
+                r.proven |= proven;
+                r.count = std::max(r.count, count);
+            }
+            pending.clear();
+        };
         while (std::getline(f, line)) {
-            if (line.empty() || !seen.insert(line).second) continue;
-            if (line.rfind("# rom ", 0) == 0) found++;
-            lines.push_back(line);
+            if (line.empty()) continue;
+            if (line.rfind("# rom ", 0) == 0) {
+                if (!pending.empty()) {
+                    const size_t mark = line.find(" suspect");
+                    add(line.substr(0, mark), mark == std::string::npos);
+                }
+                continue;
+            }
+            if (!pending.empty()) add("", true);
+            if (line[0] == '#') { if (seen_headers.insert(line).second) headers.push_back(line); }
+            else pending = line;
         }
+        if (!pending.empty()) add("", true);
     };
     for (const fs::path& source : sources) {
         std::error_code ec;
@@ -189,10 +251,29 @@ size_t merge_partial(const std::vector<fs::path>& sources, const fs::path& dst) 
             }
         } else if (fs::is_regular_file(source, ec)) take(source);
     }
-    if (!found) return 0;
+    Merged m;
+    if (records.empty()) return m;
     std::ofstream out(dst);
-    for (const std::string& line : lines) out << line << "\n";
-    return found;
+    for (const std::string& line : headers) out << line << "\n";
+    const Played played = played_offsets(cov);
+    auto offset = [](const Record& r) { return r.rom.empty() ? ~0ul : std::strtoul(r.rom.c_str() + 6, nullptr, 16); };
+    auto write = [&](const Record& r) {
+        std::string line = r.line;
+        const auto [start, size] = count_field(line);
+        const auto heat = played.heat.find(offset(r));
+        line.replace(start, size, std::to_string(heat != played.heat.end() ? std::max(heat->second, r.count) : r.count));
+        out << line << "\n";
+    };
+    for (const Record& r : records)
+        if (r.proven) { write(r); if (!r.rom.empty()) out << r.rom << "\n"; m.proven++; }
+    const size_t room = m.proven * suspect_max() / 100;
+    for (const bool as_data : {false, true})
+        for (const Record& r : records) {
+            if (r.proven || (played.data.count(offset(r)) != 0) != as_data) continue;
+            if (m.suspect < room) { write(r); out << r.rom << " suspect\n"; m.suspect++; }
+            else m.left_out++;
+        }
+    return m;
 }
 
 std::string bridge_profile(const std::string& sys, const fs::path& cov, const fs::path& rom, const fs::path& dst) {
@@ -216,21 +297,16 @@ std::string bridge_profile(const std::string& sys, const fs::path& cov, const fs
     std::vector<std::string> body;
     std::vector<std::pair<uint64_t, uint32_t>> entries;
     size_t n = 0, dropped = 0;
-    std::ifstream f(cov); std::string line;
-    while (std::getline(f, line)) {
-        std::istringstream in(line); std::string b, o, fl;
-        if (!(in >> b >> o >> fl) || b[0] == '#') continue;
-        unsigned bank = (unsigned)std::stoul(b, nullptr, 16), off = (unsigned)std::stoul(o, nullptr, 16);
-        unsigned flags = (unsigned)std::stoul(fl, nullptr, 16);
-        uint64_t hits = 1; in >> hits;
-        if (!(flags & 1) || mapped) continue;
-        if (ramps.count((uint64_t)bank << 14 | (off & 0x3FFF))) { dropped++; continue; }
-        uint32_t loc = flat ? base + (bank << 14 | (off & 0x3FFF)) : bank << 16 | off;
-        char buf[48]; snprintf(buf, sizeof buf, "%06x %llu", loc, (unsigned long long)hits);
+    std::ifstream f(cov);
+    m0boy::deepeel::each_cov_line(f, [&](const m0boy::deepeel::CovLine& l) {
+        if (!(l.flags & m0boy::deepeel::kExecuted) || mapped) return;
+        if (ramps.count(l.at())) { dropped++; return; }
+        uint32_t loc = flat ? base + l.at() : l.bank << 16 | l.offset;
+        char buf[48]; snprintf(buf, sizeof buf, "%06x %llu", loc, (unsigned long long)l.hits);
         body.push_back(buf);
-        if (hits >= 8) entries.push_back({hits, loc});
+        if (l.hits >= 8) entries.push_back({l.hits, loc});
         n++;
-    }
+    });
     std::stable_sort(entries.begin(), entries.end(), [](auto& a, auto& b) { return a > b; });
     std::ofstream o(dst);
     o << "# m0boy." << sys << ".coverage.v2\n# bank-shift " << bank_shift << "\n# frames 600\n";
@@ -424,13 +500,14 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     const bool have = locate(ddir, name, cov, png, rt) || locate(rom.parent_path(), name, cov, png, rt);
     if (have) say("coverage found: " + cov.string());
 
-    // What earlier binaries of this game had to interpret (m0_partial_cov.h),
+    // What earlier binaries of this game had to interpret, and what deepeel ran
+    // with its context (<name>.ctx.cov, both written through m0_partial_cov.h),
     // gathered before their directories are replaced.
     const fs::path partial = out / (name + ".partial.cov");
-    const size_t discovered = merge_partial(
-        {partial, rom.parent_path() / (name + ".partial.cov"), ddir / (name + ".partial.cov"),
+    const Merged discovered = merge_partial(
+        {partial, rom.parent_path() / (name + ".partial.cov"), ddir / (name + ".partial.cov"), ddir / (name + ".ctx.cov"),
          out / (name + "-" + target + "-release"), out / "project" / "build"},
-        partial);
+        partial, have ? cov : fs::path());
 
     fs::path project = out / "project";
     std::error_code ec;
@@ -480,8 +557,11 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         // the executed bytes seed the TLCS-900H walk: deepeel's lines as they are
         gen.insert(gen.end(), {"--coverage", cov.string()});
     }
-    if (discovered) {
-        say(partial.string() + ": " + std::to_string(discovered) + " instructions found by earlier binaries");
+    if (discovered.proven + discovered.suspect) {
+        say(partial.string() + ": " + std::to_string(discovered.proven) + " instructions with their context, " +
+            std::to_string(discovered.suspect) + " suspect ones with them" +
+            (discovered.left_out ? ", " + std::to_string(discovered.left_out) + " left out over the " +
+                                       std::to_string(suspect_max()) + " % limit (--suspect-max)" : std::string()));
         gen.insert(gen.end(), {"--coverage", partial.string()});
     }
     gen.insert(gen.end(), extra.begin(), extra.end());

@@ -3,6 +3,7 @@
  * core, the K2GE, the T6W28 and the sound Z80), the translated TLCS-900H
  * code (ngp_gen.c, unless --interp), the desktop harness and the PC's
  * SDL2 window. */
+#include "m0boy/deepeel_cov.h"
 #include "m0boy/rom_external.h"
 #include "m0boy/ngp_generator.h"
 #include "m0boy/ngp_emitter.h"
@@ -138,12 +139,9 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             for (const auto& path : o.coverage) {
                 std::ifstream in(path);
                 if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
-                for (std::string line; std::getline(in, line);) {
-                    unsigned bank, offset, flags;
-                    if (sscanf(line.c_str(), "%x %x %x", &bank, &offset, &flags) != 3 || !(flags & 1)) continue;
-                    const size_t at = (size_t(bank) << 14) | (offset & 0x3FFF);
-                    if (at < rom_bytes) emit.executed[at] = true;
-                }
+                m0boy::deepeel::each_cov_line(in, [&](const m0boy::deepeel::CovLine& l) {
+                    if ((l.flags & m0boy::deepeel::kExecuted) && l.at() < rom_bytes) emit.executed[l.at()] = true;
+                });
             }
             EmitStats es;
             const std::vector<uint8_t> image(reinterpret_cast<const uint8_t*>(data.data()),

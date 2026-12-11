@@ -16,6 +16,11 @@
  * screen (u32 width, u32 height, u64 frame, u32 0, ARGB pixels), 'S': a
  * machine state.
  *
+ * An instrumented runtime (deepeel's explorer) reports every instruction it
+ * runs the same way, so that the first build already knows them. Its machines
+ * may run on several threads: each has its own table and its own handle on the
+ * file, and a line is appended in one write.
+ *
  * Compiled code never comes here. Switched off, it costs the interpreter one
  * test. Hosted systems only: there is nothing here on a bare console yet. */
 #ifndef M0_PARTIAL_COV_H
@@ -29,6 +34,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Raised by an explorer while it runs a path it forced, which may be running
+ * data: what is reported from there is marked "suspect" on its "# rom" line,
+ * and the build keeps only so much of it (M0_SUSPECT_MAX). */
+__attribute__((weak)) __thread int m0_cov_suspect;
+#ifdef __cplusplus
+}
+#endif
 #ifdef __linux__
 #include <errno.h>
 #include <unistd.h>
@@ -73,12 +88,14 @@ __attribute__((weak)) unsigned long m0_cov_found;
 #endif
 #endif
 
-static FILE *m0_cov_file;
-static uint64_t *m0_cov_keys; /* open addressing, 0 = empty */
-static size_t m0_cov_capacity, m0_cov_count;
+static __thread FILE *m0_cov_file;
+static __thread uint64_t *m0_cov_keys; /* open addressing, 0 = empty */
+static __thread size_t m0_cov_capacity, m0_cov_count;
 
-/* True the first time a key (below 2^63) is offered. */
+/* True the first time a key (below 2^61, or a line's) is offered, once as
+ * suspect and once as proven. */
 static int m0_cov_fresh(uint64_t key) {
+    if (m0_cov_suspect) key ^= 1ull << 61;
     if (m0_cov_count * 2 >= m0_cov_capacity) {
         const size_t capacity = m0_cov_capacity ? m0_cov_capacity * 2 : 1024;
         uint64_t *keys = (uint64_t *)calloc(capacity, sizeof *keys);
@@ -132,11 +149,19 @@ static FILE *m0_cov_open(const char *path, const char *header) {
         return NULL;
     }
     int empty = 1;
+    uint64_t pending = 0; /* a line, until its "# rom" says how it was found */
+    const int suspect = m0_cov_suspect;
     rewind(file);
     while (fgets(line, sizeof line, file)) { /* earlier runs: not written again */
         empty = 0;
-        if (line[0] != '#') (void)m0_cov_fresh(m0_cov_line_key(line));
+        if (line[0] != '#') pending = m0_cov_line_key(line);
+        else if (pending && !strncmp(line, "# rom ", 6)) {
+            m0_cov_suspect = strstr(line, " suspect") != NULL;
+            (void)m0_cov_fresh(pending);
+            pending = 0;
+        }
     }
+    m0_cov_suspect = suspect;
     fseek(file, 0, SEEK_END);
     if (empty) fputs(header, file);
     return file;
@@ -145,7 +170,7 @@ static FILE *m0_cov_open(const char *path, const char *header) {
 /* Whether a report was asked for. `header`: the first lines of a new file, as
  * the platform's recompiler expects them. */
 static inline int m0_cov_on(const char *header) {
-    static int state = -1;
+    static __thread int state = -1;
 #ifdef __linux__
     if (state < 0 && m0_scout_fd() >= 0) {
         m0_scout_send('H', header, strlen(header), "", 0);
@@ -178,7 +203,7 @@ static void m0_cov_add(unsigned long rom, const char *format, ...) {
         return;
     }
 #endif
-    fprintf(m0_cov_file, "%s\n# rom %lx\n", line, rom);
+    fprintf(m0_cov_file, "%s\n# rom %lx%s\n", line, rom, m0_cov_suspect ? " suspect" : "");
     fflush(m0_cov_file); /* a killed run keeps what it found */
 }
 
