@@ -303,7 +303,9 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
         row = ((vramLong(entry) >> 8u) & 0x7ffffu) + within * stepY;
         entry += 4u;
     }
-    if ((control & 8u) != 0u && within == 0u) stepX = (vramLong(entry) >> 8u) & 0x7ffu;
+    // The table is read once per line-scroll interval; its zoom stays in effect for every line of the
+    // group (Mednafen's CurXCoordInc persists), it is not replaced by ZMXIN on the inner lines.
+    if ((control & 8u) != 0u) stepX = (vramLong(entry) >> 8u) & 0x7ffu;
     origin.y = (origin.y << 8u) + (reg(0x76u + layer * 16u) >> 8u);
     return (origin + uvec2(p.x * stepX, row)) >> 8u;
 }

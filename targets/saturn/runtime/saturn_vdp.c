@@ -324,7 +324,9 @@ static void bg_line(const Saturn *s, const Bg *bg, unsigned y, unsigned *x, unsi
         *row = bg->scy + ((v2l(s, address) >> 8) & 0x7ffff) + within * bg->zmy;
         address += 4;
     }
-    if ((control & 8) && !within) *step = (v2l(s, address) >> 8) & 0x7ff;
+    // The line-scroll interval reads one entry per group; its zoom stays in effect for every line of the
+    // group (Mednafen's CurXCoordInc persists), it is not replaced by ZMXIN on the inner lines.
+    if (control & 8) *step = (v2l(s, address) >> 8) & 0x7ff;
 }
 
 // Returns 0 for a transparent dot, otherwise 1 and the colour.
