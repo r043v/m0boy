@@ -136,6 +136,7 @@ typedef struct {
     uint8_t smpc_reset_disabled; /* RESENAB / RESDISA, reported by INTBACK OREG0 bit 6 */
     uint8_t intback_next;     /* an INTBACK reported its status and the peripheral data follows on CONTINUE (IREG0 bit 7) */
     uint8_t smpc_dot352;      /* SMPC clock mode: 0 = 320 dots, 1 = 352 dots */
+    uint8_t pad3d_enabled, pad3d_axes[4]; /* port 1, X Y R L */
     uint16_t pad[2];   /* host controller state, port 1 and 2: bit0 Up 1 Down 2 Left 3 Right 4 A 5 B 6 C 7 Start 8 X 9 Y 10 Z 11 L 12 R (1 = pressed) */
                        /* pad[1] bit 15 indicates a connected controller. */
     uint8_t backup[0x10000], onchip[0x200];
