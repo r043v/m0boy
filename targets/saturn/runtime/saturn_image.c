@@ -165,11 +165,11 @@ static int image_open_data(SaturnImage *image, const char *path, uint32_t load,
 }
 
 // A separate 2352-byte BIN per track, or one BIN for the whole disc (tracks placed by their INDEX 01 offsets; PREGAP sectors are
-// absent from the file and shift the following tracks, POSTGAP is ignored). Only track 1 supplies sector data. Track 2 may be a MODE2 TOC entry.
+// absent from the file and shift the following tracks, POSTGAP is ignored). MODE2 track 2 may share the first BIN or use its own mapping.
 static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *error, size_t error_size)
 {
     FILE *cue = fopen(path, "r");
-    char line[4096], bin_path[4096], data_path[4096] = "";
+    char line[4096], bin_path[4096], data_path[4096] = "", mode2_path[4096] = "";
     const char *slash = strrchr(path, '/');
     const size_t dir = slash ? (size_t)(slash + 1 - path) : 0;
     uint32_t fad = 150;
@@ -192,6 +192,11 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
             bin_path[prefix + length] = 0;
             pending = 1;
             index0 = 0;
+            // The second FILE resolves the ambiguity between a shared BIN and one BIN per track.
+            if (files == 1) {
+                fad += (uint32_t)single_sectors;
+                single_sectors = 0;
+            }
             files++;
         } else if (!strncmp(word, "TRACK ", 6)) {
             unsigned track;
@@ -222,6 +227,13 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
             if (size <= 0 || size % 2352 || (unsigned long)size / 2352 <= offset ||
                 (unsigned long)size / 2352 > 0xffffffu - fad) goto fail;
             if (!toc.count) memcpy(data_path, bin_path, strlen(bin_path) + 1);
+            if (toc.count == 1 && toc.track[1] == 0x41000000u) {
+                toc.mode2_index = offset;
+                if (!single) {
+                    memcpy(mode2_path, bin_path, strlen(bin_path) + 1);
+                    toc.mode2_size = (size_t)size;
+                }
+            }
             toc.track[toc.count] |= fad + offset;
             toc.count++;
             if (single) single_sectors = (unsigned long)size / 2352;
@@ -246,6 +258,21 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
         saturn_image_close(image);
         cue = NULL;
         goto fail;
+    }
+    if (*mode2_path) {
+#ifndef _WIN32
+        FILE *bin = fopen(mode2_path, "rb");
+        if (bin) {
+            void *map = mmap(NULL, toc.mode2_size, PROT_READ, MAP_PRIVATE, fileno(bin), 0);
+            fclose(bin);
+            if (map != MAP_FAILED) toc.mode2_bin = map;
+        }
+#endif
+        if (!toc.mode2_bin) {
+            saturn_image_close(image);
+            if (error_size) snprintf(error, error_size, "%s: cannot map MODE2 track", mode2_path);
+            return 0;
+        }
     }
     strcpy(image->data_path, data_path);
     toc.lead_out = single_sectors ? fad + (uint32_t)single_sectors : fad;
@@ -272,6 +299,7 @@ int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
 void saturn_image_close(SaturnImage *image)
 {
 #ifndef _WIN32
+    if (image->toc.mode2_bin) munmap((void *)image->toc.mode2_bin, image->toc.mode2_size);
     if (image->disc) munmap((void *)image->disc, image->disc_size);
 #endif
     free(image->bytes);

@@ -76,12 +76,25 @@ static void reg_set(Saturn *s, unsigned reg, uint16_t value)
 static uint32_t disc_sectors(const Saturn *s)
 {
     if (!s->disc || !s->disc_sector) return 0;
+    const SaturnToc *toc = s->disc_toc;
+    if (toc && toc->count >= 2 && (toc->track[1] >> 24) == 0x41)
+        return (toc->count >= 3 ? toc->track[2] & 0xffffffu : toc->lead_out) - FAD_ORIGIN;
     return (uint32_t)(s->disc_size / s->disc_sector);
 }
 
 // Byte `offset` of the user data of the data track (sector = offset / 2048), or -1 past the end of the image.
 static int disc_byte(const Saturn *s, uint32_t offset)
 {
+    const SaturnToc *toc = s->disc_toc;
+    const uint32_t fad = FAD_ORIGIN + offset / SECTOR_USER;
+    if (toc && toc->count >= 2 && (toc->track[1] >> 24) == 0x41 && fad >= (toc->track[1] & 0xffffffu)) {
+        const uint8_t *bin = toc->mode2_bin ? toc->mode2_bin : s->disc;
+        const size_t size = toc->mode2_bin ? toc->mode2_size : s->disc_size;
+        const uint64_t sector = (uint64_t)toc->mode2_index + fad - (toc->track[1] & 0xffffffu);
+        // The 2048-byte transfer starts after sync, header and the duplicated XA subheader.
+        const uint64_t at = sector * 2352u + 24u + offset % SECTOR_USER;
+        return bin && at < size ? bin[at] : -1;
+    }
     const uint64_t at = (uint64_t)(offset / SECTOR_USER) * s->disc_sector + s->disc_header + offset % SECTOR_USER;
     return s->disc && at < s->disc_size ? s->disc[at] : -1;
 }

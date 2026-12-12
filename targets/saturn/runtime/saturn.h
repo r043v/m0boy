@@ -167,6 +167,10 @@ typedef struct {
     uint32_t track[99];    /* control/ADR in the high byte, FAD in the low 24 bits */
     unsigned count;
     uint32_t lead_out;
+    // Separate BIN for MODE2 track 2, or NULL for a shared BIN.
+    const uint8_t *mode2_bin;
+    size_t mode2_size;
+    uint32_t mode2_index;  // INDEX 01 in the backing file, in raw sectors
 } SaturnToc;
 
 typedef enum {
