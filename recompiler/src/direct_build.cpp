@@ -448,7 +448,7 @@ int direct_run(const fs::path& program, const std::vector<std::string>& args, co
     return spawn_wait(av, cwd, log);
 }
 
-std::vector<fs::path> direct_build(const fs::path& project, const DirectOptions& options) {
+static std::vector<fs::path> direct_build_in(const fs::path& project, const DirectOptions& options) {
     const Toolchain& tc = toolchain();
     if (tc.cc.empty()) throw std::runtime_error("no C compiler found (M0BOY_CC, toolchain/ beside the program, or gcc in PATH)");
     std::vector<Program> programs = parse(project);
@@ -558,6 +558,34 @@ std::vector<fs::path> direct_build(const fs::path& project, const DirectOptions&
         built.push_back(exe);
     }
     return built;
+}
+
+/* gcc's lto-wrapper hands its commands to /bin/sh with a quoting that an
+ * apostrophe in a path breaks ("Bonk's Big Adventure.deepeel"): such a build
+ * directory is reached through a symlink with a plain name. */
+std::vector<fs::path> direct_build(const fs::path& project, const DirectOptions& options) {
+    const std::string real = options.build_dir.string();
+    if (real.find_first_of("'\"`$\\") == std::string::npos) return direct_build_in(project, options);
+    std::error_code ec;
+    fs::create_directories(options.build_dir, ec);
+    const char* tmp = std::getenv("TMPDIR");
+    const fs::path base = tmp && *tmp ? fs::path(tmp) : fs::temp_directory_path(ec);
+    const fs::path link = base / ("m0b-" + std::to_string(std::hash<std::string>{}(real)));
+    fs::remove(link, ec);
+    fs::create_directory_symlink(fs::absolute(options.build_dir), link, ec);
+    if (ec) return direct_build_in(project, options);
+    DirectOptions o = options;
+    o.build_dir = link;
+    const std::string pgo = options.pgo_dir.string();
+    if (pgo.compare(0, real.size(), real) == 0) o.pgo_dir = link / pgo.substr(real.size() + (pgo.size() > real.size()));
+    std::vector<fs::path> out = direct_build_in(project, o);
+    const std::string from = link.string();
+    for (fs::path& f : out) {
+        const std::string t = f.string();
+        if (t.compare(0, from.size(), from) == 0) f = fs::path(real + t.substr(from.size()));
+    }
+    fs::remove(link, ec);
+    return out;
 }
 
 }  // namespace m0build
