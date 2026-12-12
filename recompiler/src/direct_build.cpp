@@ -571,9 +571,14 @@ std::vector<fs::path> direct_build(const fs::path& project, const DirectOptions&
     const char* tmp = std::getenv("TMPDIR");
     const fs::path base = tmp && *tmp ? fs::path(tmp) : fs::temp_directory_path(ec);
     const fs::path link = base / ("m0b-" + std::to_string(std::hash<std::string>{}(real)));
-    fs::remove(link, ec);
-    fs::create_directory_symlink(fs::absolute(options.build_dir), link, ec);
-    if (ec) return direct_build_in(project, options);
+    /* the link stays: a PGO training run writes its profile to the path the
+     * program was built with, and would recreate it as a plain directory */
+    const fs::path target = fs::absolute(options.build_dir);
+    if (!(fs::is_symlink(link, ec) && fs::read_symlink(link, ec) == target)) {
+        fs::remove_all(link, ec);
+        fs::create_directory_symlink(target, link, ec);
+        if (ec) return direct_build_in(project, options);
+    }
     DirectOptions o = options;
     o.build_dir = link;
     const std::string pgo = options.pgo_dir.string();
@@ -584,7 +589,6 @@ std::vector<fs::path> direct_build(const fs::path& project, const DirectOptions&
         const std::string t = f.string();
         if (t.compare(0, from.size(), from) == 0) f = fs::path(real + t.substr(from.size()));
     }
-    fs::remove(link, ec);
     return out;
 }
 
