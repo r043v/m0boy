@@ -231,7 +231,7 @@ script enchaîne les étapes a) à d) :
 
 - une **partie automatique**, sans fenêtre ni son : touches aléatoires,
   Start de temps en temps ;
-- l'**analyse statique** de la ROM (`--meta-static`) complète la couverture.
+- aucune analyse statique : m0boy compile la couverture de deepeel, rien d'autre.
   Le code est gardé du plus exécuté au moins exécuté jusqu'à remplir la
   flash ;
 - chaque partie est cumulée aux précédentes : rejouer un jeu (`PLAY=1`)

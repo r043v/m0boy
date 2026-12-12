@@ -284,7 +284,7 @@ traduction existe. Trois mécanismes le corrigent, du plus fin au plus brut :
 
 Le résidu interprété restant est du code hors ROM (pc ≥ $8000) dont les octets
 ne matchent aucune variante enregistrée : le dispatch refuse par conception
-de faire tourner une traduction périmée. `--meta-static` compile de plus le
+de faire tourner une traduction périmée. `--meta-static` (retiré : m0boy ne fait plus d'analyse statique) compilait de plus le
 code probable non observé en session ; les enregistrements de données prouvées
 de deepeel (flag 8) restent des données tant qu'aucune session réelle ne les a
 exécutées — le bit « exécuté » d'une ligne spéculative (flag 4) ne les

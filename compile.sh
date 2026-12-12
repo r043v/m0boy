@@ -134,7 +134,7 @@
 #                 lieu d'être lues sur la carte SD : plus de place pour le code
 #                 compilé, pas de .GB à copier (retombe sur la SD ou le mode
 #                 normal si la ROM compressée ne tient pas)
-#   STATIC=0      ne pas ajouter le code trouvé par analyse statique
+#   STATIC        sans effet : m0boy ne fait plus d'analyse statique (couverture deepeel seule)
 #                 (par défaut il complète les parties, dans la limite de la flash)
 #   OVERCLOCK=0   firmwares démarrant à 48 MHz ; par défaut (1) ils démarrent
 #                 overclockés : 70 MHz sur la META (mesuré stable sur une
@@ -1464,9 +1464,7 @@ build_game() { # $1 rom, $2 préfixe, $3 dossier du jeu (dernier composant), $4 
     fi
     [ -f "$store/rom.rank" ] && cov_args+=(--rom-plan "$store/rom.rank")
   fi
-  local static_args=()
-  [ "$STATIC" = "1" ] && static_args=(--meta-static)
-  if [ ${#cov_args[@]} -eq 0 ] && [ ${#static_args[@]} -eq 0 ]; then
+  if [ ${#cov_args[@]} -eq 0 ]; then
     echo "[!] Aucune couverture : firmware 100 % interpréteur (plus lent)."
   fi
 
@@ -1477,7 +1475,7 @@ build_game() { # $1 rom, $2 préfixe, $3 dossier du jeu (dernier composant), $4 
   #    (228 Kio sur la Pokitto).
   build_with() { # $1 = octets par instruction ; 0 ok, 1 flash pleine, 2 erreur
     gen_log=$("$GBRECOMP" "$rom_path" --target "$TARGET" --meta-compiler "$FIRMWARE_COMPILER" --output-prefix "$prefix" --sd-name "$sd_name" \
-      "${cov_args[@]}" "${static_args[@]}" "${pack_args[@]}" --meta-bytes-per-instruction "$1" -o "$out_dir") || return 2
+      "${cov_args[@]}" "${pack_args[@]}" --meta-bytes-per-instruction "$1" -o "$out_dir") || return 2
     # build_flags du jeu (<dossier_sortie>/<Jeu>/build_flags, une option par
     # ligne, # = commentaire ; ex. -D META_TBLEND=0 pour un jeu à la pile
     # trop juste) : platformio.ini est régénéré à chaque passe, on ajoute à
@@ -1515,7 +1513,7 @@ PY
     return 2
   }
   local lo=8 hi=64 mid best=0 rc build_log gen_log need_rebuild=1 esp_stack=""
-  if [ ${#static_args[@]} -eq 0 ] && [ ${#cov_args[@]} -eq 0 ]; then lo=64; fi
+  if [ ${#cov_args[@]} -eq 0 ]; then lo=64; fi
   # Rebuild de version (même ROM, même PACK) : le remplissage trouvé à la
   # passe précédente reste le bon ordre de grandeur — on le vérifie, on
   # tente un cran de remplissage de plus, et on ne fait la recherche

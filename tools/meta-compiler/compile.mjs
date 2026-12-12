@@ -748,8 +748,7 @@ async function buildGame(game, cfg, curVersion, log) {
   const covArgs = [];
   for (const f of glob(outDir, 'coverage-*.cov')) covArgs.push('--coverage', f);
   for (const f of glob(outDir, 'romdata-*.prof')) covArgs.push('--rom-profile', f);
-  const staticArgs = cfg.staticAnalysis ? ['--meta-static'] : [];
-  if (covArgs.length === 0 && staticArgs.length === 0) {
+  if (covArgs.length === 0) {
     log('[!] Aucune couverture : firmware 100 % interpréteur (plus lent).');
   }
 
@@ -762,7 +761,7 @@ async function buildGame(game, cfg, curVersion, log) {
   let buildLog = '';
   const buildWith = async (bytesPerInstr) => {
     const g = await runTool(GBRECOMP, [romPath, '--target', 'meta', '--meta-compiler', cfg.compiler, '--output-prefix', prefix,
-      '--sd-name', sdName, ...covArgs, ...staticArgs, ...packArgs,
+      '--sd-name', sdName, ...covArgs, ...packArgs,
       '--meta-bytes-per-instruction', String(bytesPerInstr), '-o', outDir]);
     if (g.code !== 0) {
       genLog = g.out + g.err;
@@ -787,7 +786,7 @@ async function buildGame(game, cfg, curVersion, log) {
   };
   let lo = 8;
   let hi = 64;
-  if (staticArgs.length === 0 && covArgs.length === 0) lo = 64;
+  if (covArgs.length === 0) lo = 64;
   let best = 0;
   while (lo <= hi) {
     const mid = Math.floor((lo + hi) / 2);

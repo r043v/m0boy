@@ -304,9 +304,11 @@ void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stat
     for (const auto& e : hot) played.emplace(key(e.pc, e.bank), &e);
     for (const auto& e : hot) visit(e.pc, e.bank, work, nullptr);
     const size_t covered = order.size();
-    for (uint16_t v : { uint16_t(0xFFFC), uint16_t(0xFFFA), uint16_t(0xFFFE) })
-        visit(uint16_t(rom(v, BANK_FIXED) | (rom(uint16_t(v + 1), BANK_FIXED) << 8)), BANK_FIXED, work, nullptr);
-    drain(work, nullptr);
+    if (!opt_.coverage_only) {
+        for (uint16_t v : { uint16_t(0xFFFC), uint16_t(0xFFFA), uint16_t(0xFFFE) })
+            visit(uint16_t(rom(v, BANK_FIXED) | (rom(uint16_t(v + 1), BANK_FIXED) << 8)), BANK_FIXED, work, nullptr);
+        drain(work, nullptr);
+    }
     /* the sweep: the PRG's JSR ($20) and JMP abs ($4C) whose target the
      * walk did not reach — the jump-table handlers the reachability
      * cannot prove, compiled the same way.  Nothing lands there until
@@ -317,7 +319,7 @@ void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stat
      * A banked cartridge sweeps its fixed window only: a target under
      * $C000 has no bank the static walk could name. */
     m0::Sweep swept(m0::sweep_room(covered, opt_.max_instructions));
-    if (opt_.sweep)
+    if (!opt_.coverage_only && opt_.sweep)
         for (uint32_t at = banked() ? 0xC000u : 0x8000u; at < 0x10000; at++) {
             const uint8_t op = rom(uint16_t(at), BANK_FIXED);
             if (op != 0x20 && op != 0x4C) continue;

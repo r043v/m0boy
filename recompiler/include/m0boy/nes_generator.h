@@ -25,6 +25,7 @@ struct GenerateOptions {
     unsigned frame_hz = 0;        /* --frame-hz: the build's display rate
                                    * (0: the frontend's default, 60); the
                                    * option menu switches 50/60 at run time */
+    bool coverage_only = false;
 };
 
 struct GenerateStats {

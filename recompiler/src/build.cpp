@@ -561,7 +561,12 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     }
 
     fs::path cov, png, rt;
-    const bool have = locate(ddir, name, cov, png, rt) || locate(rom.parent_path(), name, cov, png, rt);
+    // m0boy runs no static analysis of its own: GB, NES and PCE compile what deepeel's coverage holds, nothing else.
+    const bool strict = system == "gameboy" || system == "nes" || system == "pce";
+    const bool have = locate(ddir, name, cov, png, rt) ||
+                      (!strict && locate(rom.parent_path(), name, cov, png, rt));
+    if (strict && !have)
+        die("missing deepeel coverage: " + (ddir / (name + ".cov")).string());
     if (have) say("coverage found: " + cov.string());
 
     // What earlier binaries of this game had to interpret, and what deepeel ran
@@ -613,7 +618,6 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         say(profile.string() + ": " + std::to_string(n) + " instruction starts from deepeel");
         if (n) gen.insert(gen.end(), {"--coverage", profile.string()});
     } else if (system == "gameboy") {
-        gen.push_back("--meta-static");
         // the machine deepeel explores: Color whenever the header allows it
         // (bit 7 of 0x143), so that its snapshots load as they are
         const std::vector<uint8_t> image = read_file(rom);
@@ -622,7 +626,8 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         if (have) gen.insert(gen.end(), {"--coverage", code.string()});
         if (!rt.empty()) gen.insert(gen.end(), {"--rtcode", rt.string()});
     } else if (system == "nes" || system == "pce") {
-        gen.push_back("--meta-static");
+        // These targets consume contextual records, not the flat ROM bitmap.
+        gen.push_back("--coverage-only");
     } else if (have && (system == "ngp" || system == "ws")) {
         // the executed bytes seed the TLCS-900H walk: deepeel's lines as they are
         gen.insert(gen.end(), {"--coverage", code.string()});

@@ -22,6 +22,7 @@ typedef struct M0BuildRequest {
     unsigned jobs;              /* 0: all cores but one */
     int pgo;                    /* train the binary with the explorer's snapshots */
     const char *const *extra;   /* NULL-terminated m0recomp options, or NULL */
+    int coverage_only;          /* GB/NES/PCE: no extra static discovery alongside explorer profiles */
 } M0BuildRequest;
 
 typedef struct M0BuildResult {

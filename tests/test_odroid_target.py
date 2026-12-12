@@ -20,7 +20,7 @@ def main():
         rom.write_bytes(make_rom(1989))
         project = root / 'project'
         base = [cli, str(rom), '--target', 'odroid', '--output-prefix', 'e2e',
-                '--meta-static', '--meta-precise', '-o', str(project)]
+                '--meta-precise', '-o', str(project)]
         run(base)
         config = (project / 'src/gbl_config.h').read_text()
         assert '#define GBL_TARGET_ODROID 1' in config
@@ -53,7 +53,7 @@ def main():
         else:
             print('odroid: generation and host parity checked (ODROID_PIO unset: no pio build)')
         # switching the project to another console cleans the ESP32 files
-        run([cli, str(rom), '--target', 'pc', '--meta-static', '--meta-precise',
+        run([cli, str(rom), '--target', 'pc', '--meta-precise',
              '--output-prefix', 'e2e', '-o', str(project)])
         assert not (project / 'src/odroid_hw.cpp').exists()
         assert not (project / 'src/esp32_hw.cpp').exists()

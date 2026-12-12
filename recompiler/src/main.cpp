@@ -212,20 +212,14 @@ void print_usage(const char* program) {
                  "                        only); CGB-only ROMs need it, DMG ROMs ignore it\n";
     std::cout << "  --meta-sync-cycles <n>  SG-1000/GG/SMS: also poll once n T-states ran since the last poll (default 40, 0: loop heads only)\n";
     std::cout << "  --nes-interp          NES, Vectrex: no recompiled code, the interpreter only (alias --interp)\n";
-    std::cout << "  --pce-sweep           PC Engine: the card swept for JSR/JMP targets the reachability walk cannot prove (pairs with --meta-code-budget)\n";
-    std::cout << "  --snes-sweep          SNES: the cartridge swept for JSR/JMP/JSL/JML targets (pairs with --meta-code-budget)\n";
-    std::cout << "  --nes-sweep           NES: the PRG swept the same way (pairs with --meta-code-budget)\n";
+    std::cout << "  --coverage-only       NES/PCE: compile only the supplied CPU contexts\n";
     std::cout << "  --frame-hz <n>        NES: the build's display rate (60 default; the option menu switches 50/60 at run time)\n";
-    std::cout << "  --vectrex-sweep       Vectrex: the cartridge swept for JSR/JMP extended targets\n";
     std::cout << "  --rom-external        PC projects (all systems): do not embed the ROM; the executable loads it at run time (--rom FILE or next to it)\n";
-    std::cout << "  --megadrive-sweep     Mega Drive: the ROM swept for JSR/JMP absolute long targets\n";
-    std::cout << "  --meta-sweep          Game Boy: every bank's CALL/JP abs targets offered as speculative entries\n";
     std::cout << "  --meta-all-entries    Every compiled instruction becomes a dispatch entry: a covered pc\n"
                  "                        reached mid-region (interrupt unwind, mismatched return) runs\n"
                  "                        compiled instead of falling back to the interpreter\n";
     std::cout << "  --bios <file>         Vectrex: the system ROM (4 or 8 KiB) a META firmware embeds\n";
     std::cout << "  --full-boot           Vectrex: keep the BIOS intro\n";
-    std::cout << "  --meta-static         Add the code found by static analysis (no play session needed)\n";
     std::cout << "  --meta-bytes-per-instruction <n>  Flash estimate per compiled instruction (default 20)\n";
     std::cout << "  --meta-fill-bytes <n>  Game Gear/SMS: spend n more bytes of flash on ROM sectors (code unchanged)\n";
     std::cout << "  --rom-plan <file>      Game Gear/SMS: SD reads saved per ROM block, from the simulated card cache\n";
@@ -2189,6 +2183,14 @@ int m0recomp_main(int argc, char* argv[]) {
     return status;
 }
 
+/* m0boy compiles deepeel's coverage and nothing it would find on its own: the
+ * static discovery options (reachability walk, JSR/JMP sweeps) are gone. */
+[[noreturn]] static void static_analysis_removed(const std::string& arg) {
+    std::cerr << "Error: " << arg << " no longer exists: m0boy runs no static analysis, "
+                 "the code to compile comes from deepeel's coverage (--coverage)\n";
+    std::exit(1);
+}
+
 static int m0recomp_run(int argc, char* argv[]) {
     // Parse command line
     if (argc < 2) {
@@ -2269,6 +2271,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool nes_interp = false;
     unsigned nes_frame_hz = 0;
     bool pce_sweep = false;
+    bool coverage_only = true; // no static analysis of any kind: only what deepeel's coverage holds is compiled
     bool nes_sweep = false;
     bool snes_sweep = false;
     bool vectrex_sweep = false;
@@ -2471,8 +2474,10 @@ static int m0recomp_run(int argc, char* argv[]) {
             g_cgb = true;
         } else if (arg == "--nes-interp" || arg == "--interp") {
             nes_interp = true;
+        } else if (arg == "--coverage-only") {
+            coverage_only = true; // kept for old callers: it is the only mode now
         } else if (arg == "--pce-sweep") {
-            pce_sweep = true;
+            static_analysis_removed(arg);
         } else if (arg == "--frame-hz") {
             if (i + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
             nes_frame_hz = std::strtoul(argv[++i], nullptr, 10);
@@ -2481,18 +2486,18 @@ static int m0recomp_run(int argc, char* argv[]) {
                 return 1;
             }
         } else if (arg == "--snes-sweep") {
-            snes_sweep = true;
+            static_analysis_removed(arg);
         } else if (arg == "--nes-sweep") {
-            nes_sweep = true;
+            static_analysis_removed(arg);
         } else if (arg == "--vectrex-sweep") {
-            vectrex_sweep = true;
+            static_analysis_removed(arg);
         } else if (arg == "--megadrive-sweep") {
-            megadrive_sweep = true;
+            static_analysis_removed(arg);
         } else if (arg == "--rom-external") {
             megadrive_rom_external = true;
             m0boy::g_rom_external = true;
         } else if (arg == "--meta-sweep") {
-            meta_sweep = true;
+            static_analysis_removed(arg);
         } else if (arg == "--meta-all-entries") {
             meta_all_entries = true;
         } else if (arg == "--bios") {
@@ -2504,7 +2509,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         } else if (arg == "--full-boot") {
             g_vectrex_full_boot = true;
         } else if (arg == "--meta-static") {
-            meta_static = true;
+            static_analysis_removed(arg);
         } else if (arg == "--meta-bytes-per-instruction") {
             if (i + 1 < argc) {
                 meta_bpi = std::stoul(argv[++i]);
@@ -2984,7 +2989,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             meta_thumb || g_meta_pack || g_meta_stream != -1 ||
             !g_rom_profiles.empty() || g_meta_resident || emit_android_project ||
             !native_patch_manifest_path.empty() || specific_bank > 0) {
-            std::cerr << "Error: unsupported Mega Drive profile option; use --target, --coverage (PC), --megadrive-sweep and --meta-compiler\n";
+            std::cerr << "Error: unsupported Mega Drive profile option; use --target, --coverage (PC) and --meta-compiler\n";
             return 1;
         }
         m0boy::megadrive::GenerateOptions options;
@@ -3141,6 +3146,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.coverage = coverage_paths;
         options.precise = meta_precise;
         options.interpret = nes_interp;
+        options.coverage_only = coverage_only;
         options.sweep = nes_sweep;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
@@ -3216,7 +3222,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             !symbol_file_path.empty() || !annotation_file_path.empty() ||
             specific_bank > 0 || !manual_entry_points.empty() || !trace_file_path.empty()) {
             std::cerr << "Error: unsupported PC Engine option; use --target, --coverage, --meta-precise, "
-                         "--nes-interp, --pce-sweep, --meta-code-budget and --meta-bytes-per-instruction\n";
+                         "--nes-interp, --meta-code-budget and --meta-bytes-per-instruction\n";
             return 1;
         }
         m0boy::pce::GenerateOptions options;
@@ -3232,6 +3238,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.coverage = coverage_paths;
         options.precise = meta_precise;
         options.interpret = nes_interp;
+        options.coverage_only = coverage_only;
         options.sweep = pce_sweep;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
@@ -3340,7 +3347,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             !symbol_file_path.empty() || !annotation_file_path.empty() ||
             specific_bank > 0 || !manual_entry_points.empty() || !trace_file_path.empty()) {
             std::cerr << "Error: unsupported SNES option; use --target, --coverage, --meta-precise, "
-                         "--nes-interp, --snes-sweep, --meta-code-budget and --meta-bytes-per-instruction\n";
+                         "--nes-interp, --meta-code-budget and --meta-bytes-per-instruction\n";
             return 1;
         }
         m0boy::snes::GenerateOptions options;

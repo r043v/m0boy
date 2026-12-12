@@ -217,6 +217,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             EmitOptions emit;
             emit.prg_size = prg_size;
             emit.precise = o.precise;
+            emit.coverage_only = o.coverage_only;
             emit.sweep = o.sweep;
             const unsigned bpi = o.bytes_per_instruction ? o.bytes_per_instruction : 24u;
             /* the META's 256 KiB less the bootloader's 16, the Pokitto's

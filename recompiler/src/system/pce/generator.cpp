@@ -215,6 +215,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             EmitOptions emit;
             emit.rom_bytes = uint32_t(rom_bytes);
             emit.precise = o.precise;
+            emit.coverage_only = o.coverage_only;
             emit.sweep = o.sweep;
             const unsigned bpi = o.bytes_per_instruction ? o.bytes_per_instruction : 24u;
             emit.max_instructions = o.code_budget_bytes ? o.code_budget_bytes / bpi : 0;

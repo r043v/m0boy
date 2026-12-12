@@ -117,7 +117,7 @@ montrent pas l'image du jeu :
   l'application, avant l'image 30 — appel ROM `memset` à arguments
   incohérents (destination 0x6, taille ≈ 1 Gio), identique aux images
   30, 120 et 600.
-- Mario et Ristar régénérés sans profil (`--meta-static --meta-precise`,
+- Mario et Ristar régénérés sans profil (ancien `--meta-static --meta-precise`, retiré ;
   sans couverture) : pas de faute, l'écran reste uniforme (vert du fond
   DMG `e0f8d0` pour Mario, noir pour Ristar) — le frontend peint une fois
   puis la partie ne vient pas.

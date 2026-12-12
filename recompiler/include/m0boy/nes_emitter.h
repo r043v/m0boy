@@ -28,6 +28,7 @@ struct EmitOptions {
     size_t max_instructions = 0; /* 0: every reachable instruction */
     bool sweep = false;          /* --nes-sweep: the walk also seeds from the PRG's JSR/JMP targets */
     unsigned check_cycles = 48;  /* fast mode: the most cycles between two budget checks */
+    bool coverage_only = false;
 };
 
 struct EmitStats {

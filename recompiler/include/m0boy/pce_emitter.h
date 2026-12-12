@@ -30,6 +30,7 @@ struct EmitOptions {
     bool sweep = false;          /* the card swept for JSR/JMP abs targets the walk cannot reach */
     size_t regions_per_file = 0; /* >0: the regions go to EmitStats::parts, that many per C file (one file of
                                     tens of MB is more than the compiler's memory) */
+    bool coverage_only = false;
 };
 
 struct EmitStats {

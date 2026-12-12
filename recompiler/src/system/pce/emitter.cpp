@@ -427,11 +427,13 @@ void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stat
     };
     for (const auto& e : hot)
         for (uint64_t ctx : e.contexts) visit(e.pc, ctx, false, 0, work, nullptr);
-    const uint64_t reset_ctx = 0; /* every MPR at $00: the cartridge's page 0 */
-    for (uint16_t v : { uint16_t(0xFFFE), uint16_t(0xFFFC), uint16_t(0xFFFA), uint16_t(0xFFF8), uint16_t(0xFFF6) }) {
-        const auto lo = ctx_byte(reset_ctx, v);
-        const auto hi = ctx_byte(reset_ctx, uint16_t(v + 1));
-        if (lo && hi) visit(uint16_t(*lo | *hi << 8), reset_ctx, false, 0, work, nullptr);
+    if (!opt_.coverage_only) {
+        const uint64_t reset_ctx = 0; /* every MPR at $00: the cartridge's page 0 */
+        for (uint16_t v : { uint16_t(0xFFFE), uint16_t(0xFFFC), uint16_t(0xFFFA), uint16_t(0xFFF8), uint16_t(0xFFF6) }) {
+            const auto lo = ctx_byte(reset_ctx, v);
+            const auto hi = ctx_byte(reset_ctx, uint16_t(v + 1));
+            if (lo && hi) visit(uint16_t(*lo | *hi << 8), reset_ctx, false, 0, work, nullptr);
+        }
     }
     const size_t covered = order.size();
     /* the sweep's own budget: a code budget's leftovers, else its modest
@@ -439,7 +441,7 @@ void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stat
      * the whole card under every context */
     m0::Sweep swept_budget(m0::sweep_room(covered, opt_.max_instructions));
     std::deque<Seed> swept;
-    if (opt_.sweep)
+    if (!opt_.coverage_only && opt_.sweep)
         /* the sweep: every window's mapping of every page, a JSR or a JMP
          * abs whose target decodes seeds the walk — code the reachability
          * walk cannot prove (jump-table handlers, callers behind a bank
@@ -484,7 +486,7 @@ void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stat
             if (in.has_target) visit(in.target, nctx, nak, nav, queue, budget);
         }
     };
-    expand(work, nullptr);
+    if (!opt_.coverage_only) expand(work, nullptr);
     expand(swept, &swept_budget);
     const size_t keep = opt_.max_instructions ? std::min(order.size(), opt_.max_instructions) : order.size();
     for (size_t i = keep; i < order.size(); i++) ins_.erase(order[i]);
