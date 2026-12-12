@@ -165,7 +165,7 @@ static int image_open_data(SaturnImage *image, const char *path, uint32_t load,
 }
 
 // A separate 2352-byte BIN per track, or one BIN for the whole disc (tracks placed by their INDEX 01 offsets; PREGAP sectors are
-// absent from the file and shift the following tracks, POSTGAP is ignored). Only track 1 supplies sector data.
+// absent from the file and shift the following tracks, POSTGAP is ignored). Only track 1 supplies sector data. Track 2 may be a MODE2 TOC entry.
 static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *error, size_t error_size)
 {
     FILE *cue = fopen(path, "r");
@@ -198,7 +198,9 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
             char mode[32], extra;
             if (!(pending == 1 || (pending == 0 && files == 1 && toc.count)) || sscanf(word + 6, "%u %31s %c", &track, mode, &extra) != 2 ||
                 track != toc.count + 1 || track > 99 ||
-                strcmp(mode, track == 1 ? "MODE1/2352" : "AUDIO")) goto fail;
+                (strcmp(mode, track == 1 ? "MODE1/2352" : "AUDIO") &&
+                 !(track == 2 && !strcmp(mode, "MODE2/2352")))) goto fail;
+            toc.track[toc.count] = !strcmp(mode, "AUDIO") ? 0x01000000u : 0x41000000u;
             pending = 2;
         } else if (!strncmp(word, "INDEX ", 6)) {
             unsigned num, minute, second, sector;
@@ -220,7 +222,7 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
             if (size <= 0 || size % 2352 || (unsigned long)size / 2352 <= offset ||
                 (unsigned long)size / 2352 > 0xffffffu - fad) goto fail;
             if (!toc.count) memcpy(data_path, bin_path, strlen(bin_path) + 1);
-            toc.track[toc.count] = (toc.count ? 0x01000000u : 0x41000000u) | (fad + offset);
+            toc.track[toc.count] |= fad + offset;
             toc.count++;
             if (single) single_sectors = (unsigned long)size / 2352;
             else fad += (uint32_t)(size / 2352);
@@ -252,7 +254,7 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
 
 fail:
     if (cue) fclose(cue);
-    if (error_size) snprintf(error, error_size, "%s: expected one MODE1/2352 BIN followed by separate AUDIO BIN tracks", path);
+    if (error_size) snprintf(error, error_size, "%s: expected one MODE1/2352 BIN with optional MODE2/2352 track 2 and AUDIO tracks", path);
     return 0;
 }
 
