@@ -291,7 +291,7 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
     cd->status = ST_SEEK;
     cd->seek_cycles = drive_fast() ? 0 : seek_time(old_fad, fad);
-    if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd begin f%u fad=%x n=%u file=%d seek=%u\n", (unsigned)s->state.frame, fad, count, file, cd->seek_cycles);
+    if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd begin f%u fad=%x n=%u file=%d seek=%u pc=%08x pr=%08x\n", (unsigned)s->state.frame, fad, count, file, cd->seek_cycles, s->state.cpu.pc, s->state.cpu.pr);
 }
 
 static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t cr4)
