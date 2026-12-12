@@ -151,12 +151,77 @@ static uint8_t disc_auth_type(const Saturn *s)
     return 4;
 }
 
-static void drop_sectors(SaturnCd *cd, unsigned first, unsigned count)
+// Keep each partition contiguous in the shared pool. Transfer offsets stay
+// partition-relative when sectors arrive in a lower-numbered partition.
+static unsigned partition_base(const SaturnCd *cd, unsigned part)
 {
-    if (first >= cd->buf_count) return;
-    if (count > cd->buf_count - first) count = cd->buf_count - first;
-    memmove(&cd->buf_fad[first], &cd->buf_fad[first + count], (cd->buf_count - first - count) * sizeof cd->buf_fad[0]);
+    unsigned base = 0;
+    for (unsigned i = 0; i < part; ++i) base += cd->partition_size[i];
+    return base;
+}
+
+static void drop_sectors(SaturnCd *cd, unsigned part, unsigned first, unsigned count)
+{
+    if (part >= SATURN_CD_SELECTORS || first >= cd->partition_size[part]) return;
+    unsigned available = cd->partition_size[part] - first;
+    if (count > available) count = available;
+    first += partition_base(cd, part);
+    memmove(cd->buf_fad + first, cd->buf_fad + first + count,
+            (cd->buf_count - first - count) * sizeof cd->buf_fad[0]);
     cd->buf_count -= count;
+    cd->partition_size[part] -= count;
+}
+
+static void reset_selectors(SaturnCd *cd, unsigned flags)
+{
+    if (flags & 4) {
+        memset(cd->partition_size, 0, sizeof cd->partition_size);
+        cd->buf_count = 0;
+    }
+    if (flags & 0x20) cd->device_filter = 0xff;
+    for (unsigned i = 0; i < SATURN_CD_SELECTORS; ++i) {
+        SaturnCdFilter *f = &cd->filters[i];
+        if (flags & 0x10) *f = (SaturnCdFilter){ .yes = f->yes, .no = f->no };
+        if (flags & 0x40) f->yes = i;
+        if (flags & 0xa0) f->no = 0xff;
+    }
+}
+
+static const uint8_t *sector_header(const Saturn *s, uint32_t fad)
+{
+    static const uint8_t empty[4] = {0};
+    const SaturnToc *t = s->disc_toc;
+    if (!t || t->count < 2 || t->track[1] >> 24 != 0x41 || fad < (t->track[1] & 0xffffffu)) return empty;
+    const uint8_t *bin = t->mode2_bin ? t->mode2_bin : s->disc;
+    size_t size = t->mode2_bin ? t->mode2_size : s->disc_size;
+    uint64_t at = ((uint64_t)t->mode2_index + fad - (t->track[1] & 0xffffffu)) * 2352u + 16;
+    return bin && at + 4 <= size && bin[at - 1] == 2 ? bin + at : empty;
+}
+
+static void route_sector(Saturn *s, uint32_t fad)
+{
+    SaturnCd *cd = &s->state.cdb;
+    const uint8_t *h = sector_header(s, fad);
+    unsigned n = cd->device_filter;
+    for (unsigned hop = 0; hop < SATURN_CD_SELECTORS && n < SATURN_CD_SELECTORS; ++hop) {
+        const SaturnCdFilter *f = &cd->filters[n];
+        unsigned mode = f->mode;
+        int match = (!(mode & 1) || h[0] == f->file) &&
+                    (!(mode & 2) || h[1] == f->channel) &&
+                    (!(mode & 4) || (h[2] & f->submask) == f->submode) &&
+                    (!(mode & 8) || (h[3] & f->coding_mask) == f->coding);
+        if ((mode & 16) && (mode & 15)) match = !match;
+        if ((mode & 64) && fad - f->start >= f->range) match = 0;
+        if (!match) { n = f->no; continue; }
+        unsigned part = f->yes;
+        if (part >= SATURN_CD_SELECTORS) return;
+        unsigned at = partition_base(cd, part) + cd->partition_size[part];
+        memmove(cd->buf_fad + at + 1, cd->buf_fad + at, (cd->buf_count - at) * sizeof cd->buf_fad[0]);
+        cd->buf_fad[at] = fad;
+        cd->partition_size[part]++;
+        cd->buf_count++;
+        return;
+    }
 }
 
 // A play or a file read feeds the buffer as it has room: what does not fit stays pending (the drive keeps playing)
@@ -191,7 +256,7 @@ static void stream_fill(Saturn *s, int paced)
     const uint32_t before = cd->pend_fad;
     unsigned room = paced ? 1u : ~0u;
     while (room-- && cd->pend_count && cd->pend_fad - FAD_ORIGIN < disc_sectors(s) && cd->buf_count < SATURN_CD_BUFFER) {
-        cd->buf_fad[cd->buf_count++] = cd->pend_fad++;
+        route_sector(s, cd->pend_fad++);
         cd->pend_count--;
     }
     if (cd->pend_fad - FAD_ORIGIN >= disc_sectors(s)) cd->pend_count = 0;   // the disc ends
@@ -423,6 +488,8 @@ static void command(Saturn *s)
 {
     SaturnCd *cd = &s->state.cdb;
     const uint16_t cr1 = cd->cmd_words[0], cr2 = cd->cmd_words[1], cr3 = cd->cmd_words[2], cr4 = cd->cmd_words[3];
+    const unsigned part = cr3 >> 8;
+    const unsigned sectors = part < SATURN_CD_SELECTORS ? cd->partition_size[part] : 0;
     cd->commands++;
     static int cd_log = -1;
     if (cd_log < 0) cd_log = getenv("SATURN_CD_LOG") != NULL;
@@ -473,7 +540,9 @@ static void command(Saturn *s)
         break;
     }
     case 0x04:                                                              // Initialize CD System
-        cd->buf_count = 0; cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;
+        reset_selectors(cd, 0xd4);
+        cd->device_filter = 0;
+        cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;
         if (!cd->auth_seek_cycles) {
             cd->status = s->disc ? ST_PAUSE : ST_NODISC;
             cd->fad = FAD_ORIGIN;
@@ -484,7 +553,7 @@ static void command(Saturn *s)
         respond_status(s);
         break;
     case 0x06:                                                              // End Data Transfer
-        if (cd->xfer_kind == 1 && cd->xfer_delete) drop_sectors(cd, cd->xfer_first, cd->xfer_count);
+        if (cd->xfer_kind == 1 && cd->xfer_delete) drop_sectors(cd, cd->xfer_partition, cd->xfer_first, cd->xfer_count);
         {   // the response carries the number of words that were read from the data port (0xffffff when none)
             const uint32_t words = cd->xfer_kind ? cd->xfer_pos / 2 : 0;
             cd->xfer_kind = 0; cd->xfer_delete = 0;
@@ -496,8 +565,37 @@ static void command(Saturn *s)
     case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
         file_system(s, cr1 >> 8, cr1, cr2, cr3, cr4); break;
     case 0x10: play(s, cr1, cr2, cr3, cr4); respond_status(s); break;       // Play Disc
-    case 0x30: case 0x40: case 0x42: case 0x44: case 0x46:                  // device connection, filter range/subheader/mode/connection
-        cd->hirq |= HIRQ_ESEL; respond_status(s); break;                    // single buffer partition: the filters are not modelled, but the selector flag is raised
+    case 0x30: case 0x40: case 0x42: case 0x44: case 0x46: case 0x48: {
+        const unsigned flags = cr1 & 255;
+        if ((cr1 >> 8) == 0x30 && part == 255) cd->device_filter = 255;
+        else if ((cr1 >> 8) == 0x48 && flags) reset_selectors(cd, flags);
+        else if (part >= SATURN_CD_SELECTORS) { reg_set(s, REG_CR1, 0x8000); break; }
+        else {
+            SaturnCdFilter *f = &cd->filters[part];
+            switch (cr1 >> 8) {
+            case 0x30: cd->device_filter = part; break;
+            case 0x40:
+                f->start = flags << 16 | cr2;
+                f->range = (uint32_t)(cr3 & 255) << 16 | cr4;
+                break;
+            case 0x42:
+                f->file = cr3; f->channel = flags;
+                f->submask = cr2 >> 8; f->coding_mask = cr2;
+                f->submode = cr4 >> 8; f->coding = cr4;
+                break;
+            case 0x44:
+                if (flags & 128) *f = (SaturnCdFilter){ .yes = f->yes, .no = f->no };
+                else f->mode = flags;
+                break;
+            case 0x46:
+                if (flags & 1) f->yes = cr2 >> 8;
+                if (flags & 2) f->no = cr2;
+                break;
+            case 0x48: drop_sectors(cd, part, 0, sectors); break;
+            }
+        }
+        cd->hirq |= HIRQ_ESEL; respond_status(s); break;
+    }
     case 0x11: {                                                            // Seek, Stop, or Pause
         const uint32_t target = (uint32_t)(cr1 & 0xff) << 16 | cr2;
         // Stop feeding sectors from the previous Play. Buffered sectors stay
@@ -516,12 +614,13 @@ static void command(Saturn *s)
     case 0x12:                                                              // Scan
         cd->end_pause_cycles = 0; cd->end_efls = 0;
         cd->status = ST_PAUSE; cd->hirq |= HIRQ_PEND; respond_status(s); break;
-    case 0x54: {                                                            // Get Sector Info: frame address of a buffered sector, no subheader
+    case 0x54: {                                                            // Get Sector Info: frame address of a buffered sector, XA subheader
         const unsigned i = cr2 & 0xff;
-        if (i >= cd->buf_count) { cd->unhandled++; cd->last_unhandled = 0x54; reg_set(s, REG_CR1, (uint16_t)(0x80u << 8 | (cr1 & 0xff))); break; }   // rejected
-        const uint32_t fad = cd->buf_fad[i];
+        if (i >= sectors) { cd->unhandled++; cd->last_unhandled = 0x54; reg_set(s, REG_CR1, (uint16_t)(0x80u << 8 | (cr1 & 0xff))); break; }   // rejected
+        const uint32_t fad = cd->buf_fad[partition_base(cd, part) + i];
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4 | (fad >> 16 & 0xff))); reg_set(s, REG_CR2, (uint16_t)fad);
-        reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
+        const uint8_t *h = sector_header(s, fad);
+        reg_set(s, REG_CR3, h[0] << 8 | h[1]); reg_set(s, REG_CR4, h[2] << 8 | h[3]);
         cd->hirq |= HIRQ_ESEL;
         break;
     }
@@ -529,18 +628,17 @@ static void command(Saturn *s)
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, 0); reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         break;
     case 0x60: cd->hirq |= HIRQ_ESEL; respond_status(s); break;                                    // Set Sector Length: only 2048-byte user data is modelled
-    case 0x48: cd->buf_count = 0; cd->hirq |= HIRQ_ESEL; respond_status(s); break;   // Reset Selector
     case 0x50:                                                              // Get Buffer Size
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4)); reg_set(s, REG_CR2, (uint16_t)(SATURN_CD_BUFFER - cd->buf_count));   // free blocks
         reg_set(s, REG_CR3, 0x1800); reg_set(s, REG_CR4, SATURN_CD_BUFFER);   // 24 selectors, total blocks
         break;
     case 0x51:                                                              // Get Sector Number
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8)); reg_set(s, REG_CR2, 0); reg_set(s, REG_CR3, 0);
-        reg_set(s, REG_CR4, cd->buf_count);
+        reg_set(s, REG_CR4, sectors);
         break;
     case 0x52: {                                                            // Calculate Actual Size: 2048-byte sectors, counted in words
         const unsigned first = cr2, count = cr4;
-        const unsigned avail = first < cd->buf_count ? cd->buf_count - first : 0;
+        const unsigned avail = first < sectors ? sectors - first : 0;
         cd->calc_words = (uint32_t)(count < avail ? count : avail) * (SECTOR_USER / 2);
         cd->hirq |= HIRQ_ESEL; respond_status(s); break;
     }
@@ -550,10 +648,10 @@ static void command(Saturn *s)
         cd->hirq |= HIRQ_ESEL;
         break;
     case 0x61: case 0x63: {                                                 // Get Sector Data / Get then Delete
-        const unsigned first = cr2, count = cr4 == 0xffff ? cd->buf_count - (first < cd->buf_count ? first : cd->buf_count) : cr4;
-        if (first >= cd->buf_count || !count) { cd->unhandled++; cd->last_unhandled = cr1 >> 8; respond_status(s); break; }
-        cd->xfer_kind = 1; cd->xfer_pos = 0; cd->xfer_first = (uint16_t)first;
-        cd->xfer_count = (uint16_t)(count > (unsigned)(cd->buf_count - first) ? cd->buf_count - first : count);
+        const unsigned first = cr2, count = cr4 == 0xffff ? sectors - (first < sectors ? first : sectors) : cr4;
+        if (first >= sectors || !count) { cd->unhandled++; cd->last_unhandled = cr1 >> 8; respond_status(s); break; }
+        cd->xfer_partition = part; cd->xfer_kind = 1; cd->xfer_pos = 0; cd->xfer_first = (uint16_t)first;
+        cd->xfer_count = (uint16_t)(count > (unsigned)(sectors - first) ? sectors - first : count);
         cd->xfer_delete = (cr1 >> 8) == 0x63;
         cd->hirq |= HIRQ_DRDY;
         respond_status(s);
@@ -561,7 +659,7 @@ static void command(Saturn *s)
         break;
     }
     case 0x62:                                                              // Delete Sector Data
-        drop_sectors(cd, cr2, cr4 == 0xffff ? cd->buf_count : cr4);
+        drop_sectors(cd, part, cr2, cr4 == 0xffff ? sectors : cr4);
         cd->hirq |= HIRQ_EHST;
         respond_status(s);
         break;
@@ -752,6 +850,7 @@ void saturn_cd_reset(Saturn *s)
 {
     SaturnCd *cd = &s->state.cdb;
     memset(cd, 0, sizeof *cd);
+    reset_selectors(cd, 0xd4);
     cd->status = s->disc ? ST_PAUSE : ST_NODISC;
     if (s->disc && s->bios && s->bios_size >= 8) {
         // Cold spin-up takes one second before the pickup can settle at the start of track 1.
@@ -814,7 +913,8 @@ uint8_t saturn_cd_data_byte(Saturn *s, uint32_t *disc_offset)
     if (cd->xfer_kind != 1) return 0;
     const uint32_t sector = cd->xfer_pos / SECTOR_USER;
     if (sector >= cd->xfer_count) return 0;
-    const uint32_t fad = cd->buf_fad[cd->xfer_first + sector];
+    if (cd->xfer_first + sector >= cd->partition_size[cd->xfer_partition]) return 0;
+    const uint32_t fad = cd->buf_fad[partition_base(cd, cd->xfer_partition) + cd->xfer_first + sector];
     const uint32_t offset = (fad - FAD_ORIGIN) * SECTOR_USER + cd->xfer_pos % SECTOR_USER;
     cd->xfer_pos++;
     const int byte = disc_byte(s, offset);
@@ -842,7 +942,15 @@ uint32_t saturn_cd_signature(const SaturnCd *cd)
     if (cd->dir_seek_cycles) h = (h ^ cd->dir_seek_cycles ^ cd->dir_seek_fad) * 2654435761u;
     if (cd->dir_cycles) h = (h ^ (uint32_t)cd->dir_cycles ^ (uint32_t)(cd->dir_cycles >> 32) ^ cd->dir_end_fad) * 2654435761u;
     h = (h ^ cd->report_cycles ^ cd->results_read) * 2654435761u;
-    h = (h ^ cd->buf_count) * 2654435761u;
+    h = (h ^ cd->buf_count ^ cd->device_filter << 8 ^ cd->xfer_partition << 16) * 2654435761u;
+    for (unsigned i = 0; i < SATURN_CD_SELECTORS; ++i) {
+        const SaturnCdFilter *f = &cd->filters[i];
+        h = (h ^ cd->partition_size[i] ^ f->mode << 8 ^ f->yes << 16 ^ (uint32_t)f->no << 24) * 2654435761u;
+        h = (h ^ f->start) * 2654435761u;
+        h = (h ^ f->range) * 2654435761u;
+        h = (h ^ f->file ^ f->channel << 8 ^ f->submode << 16 ^ (uint32_t)f->coding << 24) * 2654435761u;
+        h = (h ^ f->submask ^ f->coding_mask << 8) * 2654435761u;
+    }
     for (unsigned i = 0; i < cd->buf_count; i++) h = (h ^ cd->buf_fad[i]) * 2654435761u;
     h = (h ^ cd->xfer_kind ^ (uint32_t)cd->xfer_first << 8 ^ (uint32_t)cd->xfer_count << 16) * 2654435761u;
     return (h ^ cd->xfer_pos) * 2654435761u;

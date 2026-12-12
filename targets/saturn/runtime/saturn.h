@@ -62,12 +62,22 @@ typedef struct {
     uint32_t wdt_acc, frt_acc;
 } SaturnSh2Side;   /* everything that is per SH-2: registers, on-chip block, pending on-chip interrupts, timer phases */
 
+#define SATURN_CD_SELECTORS 24u
+typedef struct {
+    uint32_t start, range;
+    uint8_t mode, file, channel, submode, coding, submask, coding_mask;
+    uint8_t yes, no;
+} SaturnCdFilter;
+
 typedef struct {
     uint16_t hirq;                          /* interrupt status; a write of 0 bits clears them */
     uint8_t status;                         /* CD status code (1 = PAUSE, 7 = NO DISC) */
     uint8_t xfer_kind;                      /* 0 idle, 1 sector data, 2 inline buffer (TOC) */
     uint32_t fad, play_end;                 /* current and last frame address played */
     uint32_t buf_fad[SATURN_CD_BUFFER];     /* frame address of each buffered sector */
+    SaturnCdFilter filters[SATURN_CD_SELECTORS];
+    uint8_t partition_size[SATURN_CD_SELECTORS];
+    uint8_t device_filter, xfer_partition;
     uint16_t buf_count, xfer_first, xfer_count;
     uint32_t xfer_pos;                      /* byte position inside the transfer */
     uint8_t xfer_delete;                    /* Get-then-Delete: free the sectors at End Data Transfer */
