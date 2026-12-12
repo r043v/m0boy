@@ -223,6 +223,7 @@ typedef struct {
     unsigned scx, scy;                        // 8.8 fixed
     unsigned zmx, zmy;                        // sampling step in 1/256 pixel (0x100 = 1.0)
     unsigned line_control, line_table;
+    unsigned vcs, vcs_table;                  // vertical cell scroll (SCRCTL bit 0, VCSTA)
     unsigned pattern_banks;
     unsigned prio, caos, transp_off;
     unsigned bm_w, bm_h, bm_addr, bm_pal;
@@ -273,8 +274,13 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
                                 : reg(s, 0x92 + (n - 2) * 4) << 8;
     b->scx = scx & 0x7ffff; b->scy = scy & 0x7ffff;
     if (n < 2) {
-        b->line_control = (reg(s, 0x9a) >> (n * 8)) & 0x3e;
+        const unsigned sc = (reg(s, 0x9a) >> (n * 8)) & 0x3f;
+        b->line_control = sc;
         b->line_table = ((reg(s, 0xa0 + n * 4) & 7) << 17) | ((reg(s, 0xa2 + n * 4) & 0xfffe) << 1);
+        // SCRCTL bit 0 enables vertical cell scroll: one long word per 8-dot cell, added to the line's
+        // vertical scroll in 11.8 fixed point. MZCTL bit n disables it (mosaic takes over the line).
+        b->vcs = (sc & 1) && !(reg(s, 0x22) & (1u << n));
+        b->vcs_table = ((((reg(s, 0x9c) & 7) << 16) | (reg(s, 0x9e) & 0xfffe)) & 0x3fffeu) * 2;
     }
     if (n < 2 && (b->bitmap || (b->line_control & 0x0e))) {
         // ZMXIN0/ZMYIN0 (and NBG1's ZMXIN1/ZMYIN1), read like the scroll: 21-bit window over two 16-bit registers.
@@ -303,6 +309,13 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
     if (!configured) b->pattern_banks = 15;  // Legacy register-only snapshots and test scenes.
     b->prio = pri & 7;
     b->caos = (reg(s, 0xe4) >> (n * 4)) & 7;
+}
+
+// Vertical cell scroll entry for one 8-dot cell: the reference reads a long word and keeps bits 20-8
+// as an 11.8 fixed-point offset added to the line's Y.
+static unsigned vcs_offset(const Saturn *s, const Bg *bg, unsigned cell)
+{
+    return (v2l(s, (bg->vcs_table + cell * 4) & VRAM_MASK) >> 8) & 0x7ffffu;
 }
 
 static void bg_line(const Saturn *s, const Bg *bg, unsigned y, unsigned *x, unsigned *row, unsigned *step)
@@ -476,10 +489,15 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
         }
     }
 
+    unsigned cell_y[4][SATURN_VDP_MAX_W / 8 + 2];
     for (unsigned y = 0; y < height; y++) {
         unsigned line_x[4], line_y[4], line_step[4];
-        for (unsigned n = 0; n < 4; ++n)
+        for (unsigned n = 0; n < 4; ++n) {
             bg_line(s, &bg[n], y, &line_x[n], &line_y[n], &line_step[n]);
+            if (bg[n].vcs)
+                for (unsigned c = 0; c < SATURN_VDP_MAX_W / 8 + 2; ++c)
+                    cell_y[n][c] = (line_y[n] + vcs_offset(s, &bg[n], c)) >> 8;
+        }
         uint32_t back_col = rgb555(v2w(s, (back & 0x8000) ? back_addr + y * 2 : back_addr));
         for (unsigned x = 0; x < width; x++) {
             uint32_t col = back_col;
@@ -488,7 +506,11 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                 if (!bg[n].on || !bg[n].prio) continue;
                 uint32_t c;
                 const unsigned bx = (line_x[n] + x * line_step[n]) >> 8;
-                const unsigned by = line_y[n] >> 8;
+                // Cell boundaries follow the scrolled X (Mednafen uses the layer's cell index, the
+                // shader derives it from the 8.8 X), so a horizontal scroll that is not a multiple
+                // of 8 dots moves which VCS entry applies.
+                const unsigned cell = ((line_x[n] + x * line_step[n]) >> 11) - (line_x[n] >> 11);
+                const unsigned by = bg[n].vcs ? cell_y[n][cell] : line_y[n] >> 8;
                 if (bg_pixel(s, &bg[n], bx, by, &c) && bg[n].prio >= best) {
                     best = bg[n].prio; col = c; source = 1u << n;
                 }
