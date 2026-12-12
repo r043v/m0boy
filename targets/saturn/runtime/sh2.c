@@ -257,7 +257,7 @@ static void divu_write(Saturn *s, uint32_t reg)
 static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
 
 // SH7604 DMAC (on-chip, $FFFFFF80): per channel SAR, DAR, TCR (24 bit), CHCR; DMAOR at $FFFFFFB0.  A word-wise
-// transfer starts when CHCR is written with DE=1 and DMAOR.DME=1 (auto-request, cycle-steal): TCR units of 1, 2, 4
+// transfer starts when both CHCR.DE and DMAOR.DME are set (auto-request, cycle-steal): TCR units of 1, 2, 4
 // or 16 bytes (CHCR.TS), source/destination fixed, incremented or decremented (SM/DM).  The whole block moves at
 // once; TE is set at the end and IE requests the channel interrupt.  Not modelled: external requests, DMAOR.NMIF/AE,
 // channel priority/round-robin timing, dual-address-mode bus cycles.
@@ -330,6 +330,11 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     if (physical - 0x01000000u < 0x01000000u && (width != 1 || (physical & 1)))   // MINIT / SINIT
         saturn_ici(s, !((physical >> 23) & 1));   // $01000000 (MINIT) reaches the slave's FRT, $01800000 (SINIT) the master's: the game's master wakes its slave queue with a write at $21000000
     if (width == 4 && (physical == 0xffffff8cu || physical == 0xffffff9cu)) dmac_run(s, physical == 0xffffff9cu);
+    // A channel can already be armed when software enables the controller.
+    if (width == 4 && physical == 0xffffffb0u && (value & 1)) {
+        dmac_run(s, 0);
+        dmac_run(s, 1);
+    }
     if (width == 4 && physical - 0xffffff00u < 0x20u) {   // the mirror at 20-3F is not modelled
         const uint32_t reg = physical & 0x1fu;
         if (reg == 0x04 || reg == 0x14) divu_write(s, reg);
@@ -689,6 +694,19 @@ static uint8_t bup_header_byte(unsigned i)
 static int bup_hle_storage(Saturn *s, unsigned function)
 {
     SaturnCpu *c = &s->state.cpu;
+    if (function == 10) {  // BUP_SetDate: binary calendar to minutes since 1980-01-01.
+        static const unsigned start[] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+        const uint32_t date = c->r[4];
+        if (!bup_wram(date, 5, 1)) return 0;
+        const unsigned year = read_bus(s, date, 1), month = read_bus(s, date + 1, 1);
+        const unsigned day = read_bus(s, date + 2, 1);
+        const unsigned hour = read_bus(s, date + 3, 1), minute = read_bus(s, date + 4, 1);
+        if (!month || month > 12 || !day || day > 31 || hour > 23 || minute > 59) return 0;
+        unsigned days = year * 365 + (year + 3) / 4 + start[month - 1] + day - 1;
+        if (!(year % 4) && month > 2) days++;
+        c->r[0] = (days * 24 + hour) * 60 + minute;
+        return 1;
+    }
     if (c->r[4] != 0) return 0;
 
     if (function == 2) {  // BUP_Format
