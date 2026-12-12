@@ -119,6 +119,7 @@ int main(int argc, char **argv) {
     audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (audio) { SDL_PauseAudioDevice(audio, 0); ws.audio.sink = audio_sink; }
 
+    pc.nominal_hz = 3072000.0 / 40704.0; /* 75.47 Hz */
     uint64_t deadline = SDL_GetTicks64();
     unsigned frame = 0;
     int running = 1, status = 0;

@@ -134,6 +134,7 @@ int main(int argc, char **argv) {
         goto done;
     }
     if (!pc_frontend_open(&pc, "m0boy PC Engine CD", 256, 232)) goto done;
+    pc.nominal_hz = 7159090.0 / (455.0 * 263.0); /* the HuC6270 frame */
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
         SDL_AudioSpec want = {.freq = AUDIO_RATE, .format = AUDIO_S16SYS,
                               .channels = 2, .samples = 512};

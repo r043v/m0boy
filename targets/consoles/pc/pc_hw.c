@@ -135,6 +135,7 @@ static void dump_ppm(void) {
 void m0_lcd_init(void) {
     SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS);
     if (!pc_frontend_open(&frontend, "m0boy", PC_COLS, PC_ROWS)) exit(1);
+    frontend.emu_us = m0_micros; /* the machine paces itself on it: its advance against the real clock is the speed */
     const char *frames = getenv("M0_FRAMES");
     if (frames) frames_left = frames_limit = (unsigned)strtoul(frames, NULL, 10);
     ppm_path = getenv("M0_PPM");
@@ -187,6 +188,7 @@ void m0_lcd_end_frame(void) {
     else {
         static unsigned unshown; /* in turbo nobody watches: one picture in 32 */
         if (!turbo || !(unshown++ & 31)) pc_frontend_present_as(&frontend, frame_pixels, PC_PIX_RGB565, PC_COLS, PC_ROWS, PC_COLS);
+        else pc_frontend_count(&frontend);
     }
     if (frames_left && !--frames_left) {
         dump_ppm();

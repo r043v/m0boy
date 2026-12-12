@@ -50,6 +50,16 @@ typedef struct {
     int shot_wanted;
     int fast;           /* Tab held: the caller should not wait between frames */
     int escape_quits;   /* as the last poll was told */
+    /* The window title carries the real speed: "<title> | 59.9 fps | x1.00".
+     * x is the emulation speed against the original machine (x20: twenty
+     * times faster than the console), fps the frames emulated per real
+     * second.  The caller says what the original is, one way or the other. */
+    double nominal_hz;        /* the original machine's frame rate; or ... */
+    uint32_t (*emu_us)(void); /* ... the machine's own clock, microseconds (wraps at 32 bits) */
+    char title[96];
+    uint64_t meter_start;     /* SDL performance counter at the window's start, 0: none */
+    unsigned meter_frames;
+    uint32_t meter_emu;
 } PcFrontend;
 
 /* SDL_Init must precede open. F8: none (default), pixel, DMG, LCD RGB,
@@ -79,6 +89,10 @@ int pc_state_load(const char *path, const char *id, PcStateIo state_io);
 /* Between two frames: what F5 and F7 asked, in <base>.state (slot 0) or
  * <base>.stateN. */
 void pc_frontend_states(PcFrontend *pc, const char *base, const char *id, PcStateIo state_io);
+/* One emulated frame went by (present counts its own; call this for the
+ * frames a caller emulates without showing).  Refreshes the title about once
+ * a second. */
+void pc_frontend_count(PcFrontend *pc);
 void pc_frontend_close(PcFrontend *pc);
 
 #endif

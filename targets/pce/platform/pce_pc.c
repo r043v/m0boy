@@ -95,6 +95,7 @@ int main(int argc, char **argv) {
     unsigned carry = 0;
     static int16_t pcm[4096];
     static uint32_t pixels[262 * 512];
+    pc.nominal_hz = 7159090.0 / (455.0 * 263.0); /* the HuC6270 frame */
     uint64_t deadline = SDL_GetTicks64();
     unsigned frame_fraction = 0;
     while (running && (!limit || machine.frames < limit)) {

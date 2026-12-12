@@ -630,6 +630,7 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
     else fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
     SDL_GameController *previous_pad = NULL;
     SDL_Joystick *previous_joystick = NULL;
+    pc.nominal_hz = 12000000.0 / NG_FRAME_CYCLES;
     uint64_t deadline = SDL_GetPerformanceCounter();
     uint64_t interval = SDL_GetPerformanceFrequency() * NG_FRAME_CYCLES / 12000000;
     int ok = 1;

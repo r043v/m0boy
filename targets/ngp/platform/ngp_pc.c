@@ -155,6 +155,7 @@ int main(int argc, char **argv) {
         }
         for (unsigned i = 0; i < 64; i++) lut_g[i] = (i * 255u / 63u) << 8;
     }
+    pc.nominal_hz = 6144000.0 / (515.0 * 198.0);
     uint64_t deadline = SDL_GetTicks64();
     while (running && (!limit || machine.frames < limit)) {
         pc_frontend_poll(&pc, 1);

@@ -233,6 +233,7 @@ int main(int argc, char **argv) {
             if (!record_file) { perror(record_path); return 1; }
         }
     }
+    pc.nominal_hz = 7670454.0 / (488.0 * 262.0); /* NTSC */
     uint64_t deadline = SDL_GetTicks64();
     unsigned frame_fraction = 0;
     unsigned sram_flushed = 0;

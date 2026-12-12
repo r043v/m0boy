@@ -188,6 +188,9 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
         std::ifstream f(file);
         std::string line, pending;
         auto add = [&](const std::string& rom, bool proven) {
+            /* every record owns a "# rom" line: one without it was cut by a
+             * concurrent write, and the generators cannot parse it */
+            if (rom.empty()) { pending.clear(); return; }
             /* the same instruction whatever its count */
             const auto [start, size] = count_field(pending);
             const unsigned long long count = std::strtoull(pending.c_str() + start, nullptr, 10);

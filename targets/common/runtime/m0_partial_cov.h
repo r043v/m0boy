@@ -40,7 +40,11 @@ extern "C" {
 /* Raised by an explorer while it runs a path it forced, which may be running
  * data: what is reported from there is marked "suspect" on its "# rom" line,
  * and the build keeps only so much of it (M0_SUSPECT_MAX). */
+#ifdef _WIN32   /* PE: a weak thread-local object does not survive LTO; selectany is its COMDAT equivalent */
+__declspec(selectany) __thread int m0_cov_suspect;
+#else
 __attribute__((weak)) __thread int m0_cov_suspect;
+#endif
 #ifdef __cplusplus
 }
 #endif
@@ -148,6 +152,9 @@ static FILE *m0_cov_open(const char *path, const char *header) {
         perror(path);
         return NULL;
     }
+    /* several runs append to the same file: unbuffered, so that one record is
+     * one write() on the O_APPEND descriptor and never interleaves with another's */
+    setvbuf(file, NULL, _IONBF, 0);
     int empty = 1;
     uint64_t pending = 0; /* a line, until its "# rom" says how it was found */
     const int suspect = m0_cov_suspect;
@@ -203,8 +210,9 @@ static void m0_cov_add(unsigned long rom, const char *format, ...) {
         return;
     }
 #endif
-    fprintf(m0_cov_file, "%s\n# rom %lx%s\n", line, rom, m0_cov_suspect ? " suspect" : "");
-    fflush(m0_cov_file); /* a killed run keeps what it found */
+    char record[320]; /* a killed run keeps what it found: written at once */
+    const int len = snprintf(record, sizeof record, "%s\n# rom %lx%s\n", line, rom, m0_cov_suspect ? " suspect" : "");
+    if (len > 0 && (size_t)len < sizeof record) fwrite(record, 1, (size_t)len, m0_cov_file);
 }
 
 #endif

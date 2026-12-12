@@ -105,6 +105,7 @@ int main(int argc, char **argv) {
     static uint32_t pixels[224 * 256];
     int16_t *captured = 0;
     size_t captured_n = 0, captured_cap = 0;
+    pc.nominal_hz = 60.0988; /* NTSC */
     uint64_t deadline = SDL_GetTicks64();
     unsigned frame_fraction = 0;
     while (running && (!limit || machine.frames < limit)) {

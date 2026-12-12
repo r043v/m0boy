@@ -448,6 +448,7 @@ int main(int argc, char **argv) {
   }
   if (!headless) {
     if (!pc_frontend_open(&pc, "m0boy Vectrex", VX_W, VX_H)) return 1;
+    pc.nominal_hz = 50.0; /* the 20 ms frame */
     SDL_AudioSpec requested = {0}, obtained = {0};
     requested.freq = 44100;
     requested.format = AUDIO_S16SYS;
