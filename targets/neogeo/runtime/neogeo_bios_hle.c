@@ -680,6 +680,19 @@ static const uint8_t random_permutation[256] = {
     140,   4, 107, 190, 121,  64,  57,  51, 242, 135, 235, 200, 229, 252, 188, 142,
 };
 
+/* $C03000: nearest integer distance for two six-bit coordinates.
+ * The distance rounds up from r when x*x + y*y exceeds r*r + r. */
+static void fill_distance_table(uint8_t *bytes)
+{
+    for (unsigned y = 0; y < 64; ++y) {
+        unsigned r = y;
+        for (unsigned x = 0; x < 64; ++x) {
+            while (r * (r + 1) < x * x + y * y) ++r;
+            bytes[0x3000 + 64 * y + x] = (uint8_t)r;
+        }
+    }
+}
+
 /* $C04000: unsigned sine magnitudes, with the sign supplied by the
  * cartridge. Rotate a Q30 unit vector by pi/128 per sample and round
  * to Q16. The cartridge swaps the halves of 1 to recover 0x10000. */
@@ -749,6 +762,7 @@ static void synth_rom(NgRom *rom)
     /* shared exception stub, clear of the call table ($402-$543) and of the
      * revision byte at $401 that the call table reports */
     memcpy(bytes + 0x600, rte, 2);
+    fill_distance_table(bytes);
     fill_sine_table(bytes);
     memcpy(bytes + 0x4200, random_permutation, sizeof random_permutation);
     fill_atan_table(bytes);                 /* $C02000: arctangent table */
@@ -2753,8 +2767,8 @@ static void boot_vram(uint16_t *v)
 {
     for (unsigned i = 0; i < 0x8800; ++i) v[i] = 0xFFFF;      /* power-on state */
     for (unsigned i = 0; i < 0x40; i += 2) v[i] = 0x00FF;     /* LSP marker */
-    for (unsigned i = 0x40; i < 0x4F60; i += 2) v[i] = 0x0000;/* cleared sprite area */
-    for (unsigned i = 0x4F60; i < 0x7000; ++i) v[i] = (uint16_t)i; /* walking test */
+    for (unsigned i = 0x40; i <= 0x4F60; i += 2) v[i] = 0x0000;/* cleared sprite area */
+    for (unsigned i = 0x4F61; i < 0x7000; ++i) v[i] = (uint16_t)i; /* walking test */
     for (unsigned i = 0x7000; i < 0x7020; ++i) v[i] = 0x0020;
     for (unsigned i = 0x7020; i < 0x74E0; ++i) v[i] = 0xFFFF;
     for (unsigned i = 0x74E0; i < 0x7500; ++i) v[i] = 0x0020;
