@@ -15,7 +15,8 @@ static unsigned reg(const Saturn *s, unsigned o) { return r16(s->state.vdp2_regs
 static uint32_t rgb555(unsigned w)
 {
     const unsigned r = w & 31, g = (w >> 5) & 31, b = (w >> 10) & 31;
-    return 0xff000000u | ((r << 3 | r >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (b << 3 | b >> 2);
+    // VDP2 aligns five-bit channels to bits 7:3 before color calculation.
+    return 0xff000000u | (r << 19) | (g << 11) | (b << 3);
 }
 
 // Colour RAM: the RAMCTL mode picks the entry format.

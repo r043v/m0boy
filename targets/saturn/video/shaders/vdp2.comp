@@ -51,7 +51,7 @@ uint reg(uint address)
 uint rgb555(uint word)
 {
     uvec3 c = (uvec3(word) >> uvec3(0, 5, 10)) & 31u;
-    c = (c << 3) | (c >> 2);
+    c <<= 3; // RGB555 leaves the three low bits clear before color calculation.
     return 0xff000000u | (c.r << 16) | (c.g << 8) | c.b;
 }
 
