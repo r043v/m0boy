@@ -265,6 +265,7 @@ typedef struct {
     unsigned line_control, line_table;
     unsigned vcs, vcs_table;                  // vertical cell scroll (SCRCTL bit 0, VCSTA)
     unsigned pattern_banks;
+    unsigned cp_access;                       // the cycle pattern grants enough CP slots for this background's data
     unsigned prio, caos, transp_off;
     unsigned bm_w, bm_h, bm_addr, bm_pal;
 } Bg;
@@ -334,7 +335,7 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
         b->zmx = 0x100; b->zmy = 0x100;
     }
     const unsigned pri = n < 2 ? reg(s, 0xf8) >> (n * 8) : reg(s, 0xfa) >> ((n - 2) * 8);
-    unsigned configured = 0;
+    unsigned configured = 0, cp_slots = 0;
     for (unsigned bank = 0; bank < 4; ++bank) {
         const unsigned partition = 0x100u << (bank / 2);
         const unsigned mapped = reg(s, 0x0e) & partition ? bank : bank & ~1u;
@@ -342,11 +343,20 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
         configured |= cycles;
         const unsigned slots = (reg(s, 0) & 2) ? 4 : 8;
         for (unsigned slot = 0; slot < slots; ++slot) {
-            if (((cycles >> (28 - slot * 4)) & 15u) == (unsigned)n)
-                b->pattern_banks |= 1u << bank;
+            const unsigned type = (cycles >> (28 - slot * 4)) & 15u;
+            if (type == (unsigned)n) b->pattern_banks |= 1u << bank;
+            if (type == 4u + (unsigned)n) ++cp_slots;
         }
     }
     if (!configured) b->pattern_banks = 15;  // Legacy register-only snapshots and test scenes.
+    // VRAM cycle patterns grant the character-pattern (CP) accesses that feed bitmap and cell data. A background
+    // with fewer slots than its colour format needs cannot fetch its data and reads zeroes (Ymir: charPatAccess).
+    // The 240p Test Suite turns its bars black that way for a few frames during an intensity change.
+    {
+        const unsigned expected = b->ncolors_mode == 0 ? 1u : b->ncolors_mode == 1 ? 2u : b->ncolors_mode == 2 ? 4u
+                                : b->ncolors_mode == 3 ? 4u : 8u;
+        b->cp_access = !configured || cp_slots >= expected;
+    }
     b->prio = pri & 7;
     b->caos = (reg(s, 0xe4) >> (n * 4)) & 7;
 }
@@ -394,7 +404,10 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
         cell_addr = (b->bm_addr + (y * b->bm_w + x) * bpp / 8) & VRAM_MASK;
         ix = x; iy = 0;
         pal = b->bm_pal << 8;  // BMPNA selects a 256-entry bank even at 4 bpp.
-        switch (b->ncolors_mode) {
+        if (!b->cp_access) {   // no CP slot: the bitmap reads come back as zero
+            if (b->ncolors_mode >= 3 && !b->transp_off) return 0;
+            if (b->ncolors_mode >= 3) { *out = b->ncolors_mode == 3 ? rgb555(0) : 0xff000000u; return 1; }
+        } else switch (b->ncolors_mode) {
         case 0: code = (vr[cell_addr] >> ((x & 1) ? 0 : 4)) & 15; break;
         case 1: code = vr[cell_addr]; break;
         case 2: code = r16(vr, cell_addr) & 0x7ff; break;
@@ -446,7 +459,12 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
     ix &= 7; iy &= 7;
     cell_addr = (charnum * 0x20 + (b->big_char ? sub * cell_bytes : 0)) & VRAM_MASK;
     const unsigned off = (iy * 8 + ix) * bits / 8;
-    switch (b->ncolors_mode) {
+    if (!b->cp_access && b->ncolors_mode >= 3) {
+        if (!b->transp_off) return 0;
+        *out = b->ncolors_mode == 3 ? rgb555(0) : 0xff000000u;
+        return 1;
+    }
+    if (b->cp_access) switch (b->ncolors_mode) {
     case 0: code = (vr[(cell_addr + off) & VRAM_MASK] >> ((ix & 1) ? 0 : 4)) & 15; break;
     case 1: code = vr[(cell_addr + off) & VRAM_MASK]; break;
     case 2: code = r16(vr, (cell_addr + off) & VRAM_MASK) & 0x7ff; break;

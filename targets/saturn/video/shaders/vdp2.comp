@@ -103,6 +103,15 @@ uint patternCycles(uint bank)
     return (reg(address) << 16u) | reg(address + 2u);
 }
 
+bool cyclePatternsConfigured()
+{
+    uint partitions = reg(0x0eu);
+    uint configured = patternCycles(0u) | patternCycles(2u);
+    if ((partitions & 0x100u) != 0u) configured |= patternCycles(1u);
+    if ((partitions & 0x200u) != 0u) configured |= patternCycles(3u);
+    return configured != 0u;
+}
+
 bool patternNameAccessible(uint layer, uint address)
 {
     uint bank = (address & 0x7ffffu) >> 17u;
@@ -114,10 +123,26 @@ bool patternNameAccessible(uint layer, uint address)
         if (((cycles >> (28u - slot * 4u)) & 15u) == layer) return true;
     }
     // Register-only snapshots and test scenes can omit the cycle tables.
-    uint configured = patternCycles(0u) | patternCycles(2u);
-    if ((partitions & 0x100u) != 0u) configured |= patternCycles(1u);
-    if ((partitions & 0x200u) != 0u) configured |= patternCycles(3u);
-    return configured == 0u;
+    return !cyclePatternsConfigured();
+}
+
+// VRAM cycle patterns grant the character-pattern (CP) accesses that feed bitmap and cell data. A background
+// with fewer slots than its colour format needs cannot fetch its data and reads zeroes (Ymir: charPatAccess).
+// The 240p Test Suite turns its bars black that way for a few frames during an intensity change.
+bool characterPatternAccessible(uint layer, uint expected)
+{
+    uint partitions = reg(0x0eu);
+    uint slots = (reg(0u) & 2u) == 0u ? 8u : 4u;
+    uint count = 0u;
+    for (uint bank = 0u; bank < 4u; ++bank) {
+        uint mapped = bank;
+        if ((partitions & (0x100u << (bank / 2u))) == 0u) mapped &= ~1u;
+        uint cycles = patternCycles(mapped);
+        for (uint slot = 0u; slot < slots; ++slot) {
+            if (((cycles >> (28u - slot * 4u)) & 15u) == 4u + layer) ++count;
+        }
+    }
+    return !cyclePatternsConfigured() || count >= expected;
 }
 
 
@@ -340,6 +365,9 @@ bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out boo
                               : (control >> 1) & 1u;
     bool bitmap = (n < 2u || rot) && (control & 2u) != 0u;
     bool big = (control & 1u) != 0u;
+    // Colour-format-dependent number of character-pattern accesses the plane needs each line.
+    uint expectedCp = mode == 0u ? 1u : mode == 1u ? 2u : mode == 2u ? 4u : mode == 3u ? 4u : 8u;
+    bool cpAccess = rot || characterPatternAccessible(n, expectedCp);
     bool opaqueZero = (reg(0x20u) & (0x100u << n)) != 0u;
     uint bits = mode == 0u ? 4u : mode == 1u ? 8u : mode == 4u ? 32u : 16u;
     uint mapOffset = rot ? (reg(0x3eu) >> (gRotSel * 4u)) & 7u : (reg(0x3cu) >> (n * 4u)) & 7u;
@@ -426,20 +454,22 @@ bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out boo
     uint code;
     bool msb;
     uint dot = 7u;     // colour data bits 3-1 compared with the special function code
+    uint d0 = cpAccess ? vramByte(address) : 0u, d1 = cpAccess ? vramByte(address + 1u) : 0u;
+    uint d2 = cpAccess ? vramByte(address + 2u) : 0u, d3 = cpAccess ? vramByte(address + 3u) : 0u;
+    uint dw = cpAccess ? vramWord(address) : 0u;
     switch (mode) {
-    case 0u: code = (vramByte(address) >> ((x & 1u) == 0u ? 4u : 0u)) & 15u; break;
-    case 1u: code = vramByte(address); break;
-    case 2u: code = vramWord(address) & 0x7ffu; break;
+    case 0u: code = (d0 >> ((x & 1u) == 0u ? 4u : 0u)) & 15u; break;
+    case 1u: code = d0; break;
+    case 2u: code = dw & 0x7ffu; break;
     case 3u:
-        code = vramWord(address);
+        code = dw;
         color = rgb555(code);
         if ((code & 0x8000u) == 0u && !opaqueZero) return false;
         msb = true;
         break;
     default:
-        code = vramByte(address);
-        color = 0xff000000u | (vramByte(address + 3u) << 16)
-                | (vramByte(address + 2u) << 8) | vramByte(address + 1u);
+        code = d0;
+        color = 0xff000000u | (d3 << 16) | (d2 << 8) | d1;
         if ((code & 0x80u) == 0u && !opaqueZero) return false;
         msb = true;
         break;
