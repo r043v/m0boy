@@ -80,21 +80,45 @@ static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned
     return out;
 }
 
-static unsigned v1_gouraud(unsigned color, const unsigned shade[4], double x, double y)
+// The shorter edge advances on the nearest step of the long edge.
+// Coordinate ties depend on the direction of the other axis.
+static int v1_axis(int delta, int step, int extent, int tie)
+{
+    if (!extent || !delta) return 0;
+    int amount = (int)(((long long)step * iabs(delta) * 2 + extent - 1 + tie) / (2 * extent));
+    return delta < 0 ? -amount : amount;
+}
+
+// Sample texel and shade ramps at cell centres when shrinking. When
+// expanding, keep both endpoints. Reverse ramps resolve ties in reverse.
+static int v1_ramp(int a, int b, int i, int length)
+{
+    int delta = iabs(b - a), reverse = b < a;
+    if (!delta) return a;
+    int offset = length <= delta
+        ? ((2 * i + 1) * (delta + 1) - reverse) / (2 * length)
+        : (2 * i * delta + length - 2 + reverse) / (2 * (length - 1));
+    return reverse ? a - offset : a + offset;
+}
+
+static unsigned v1_shade(unsigned a, unsigned b, int i, int length)
+{
+    unsigned shade = 0;
+    for (unsigned k = 0; k < 15; k += 5)
+        shade |= (unsigned)v1_ramp((a >> k) & 31, (b >> k) & 31, i, length) << k;
+    return shade;
+}
+
+static unsigned v1_gouraud(unsigned color, unsigned shade)
 {
     unsigned result = color & 0x8000;
-    for (unsigned shift = 0; shift < 15; shift += 5) {
-        const int a = (shade[0] >> shift) & 31, b = (shade[1] >> shift) & 31;
-        const int c = (shade[2] >> shift) & 31, d = (shade[3] >> shift) & 31;
-        const double left = a + (d - a) * y, right = b + (c - b) * y;
-        const int channel = (int)((color >> shift) & 31) + (int)(left + (right - left) * x);   // shade 0 = no change (Mednafen gouraud_lut)
-        result |= (unsigned)(channel < 0 ? 0 : channel > 31 ? 31 : channel) << shift;
+    for (unsigned k = 0; k < 15; k += 5) {
+        int value = (int)((color >> k) & 31) + (int)((shade >> k) & 31) - 16;
+        result |= (unsigned)(value < 0 ? 0 : value > 31 ? 31 : value) << k;
     }
     return result;
 }
 
-// One textured quad: A-B is the top edge, D-C the bottom edge.  It is walked along the left/right edges and each
-// span is mapped linearly onto one texture row, so a rectangle at 1:1 reproduces the texture exactly.
 static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, int textured, unsigned grda)
 {
     if (textured && (!tw || !th)) return;
@@ -102,23 +126,34 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
     unsigned shade[4];
     if (gouraud)
         for (unsigned i = 0; i < 4; i++) shade[i] = r16(s->state.vdp1, grda + i * 2);
-    const int rows = imax(imax(iabs(p[6] - p[0]), iabs(p[7] - p[1])), imax(iabs(p[4] - p[2]), iabs(p[5] - p[3]))) + 1;
-    for (int i = 0; i < rows; i++) {
-        const double t = (double)i / rows, tp = rows > 1 ? (double)i / (rows - 1) : 0;
-        const double lx = p[0] + (p[6] - p[0]) * tp, ly = p[1] + (p[7] - p[1]) * tp;
-        const double rx = p[2] + (p[4] - p[2]) * tp, ry = p[3] + (p[5] - p[3]) * tp;
-        const int cols = imax((int)(iabs((int)(rx - lx)) + 1), (int)iabs((int)(ry - ly)) + 1);
-        unsigned tv = textured ? (unsigned)(t * th) : 0;
-        if (tv >= th && th) tv = th - 1;
-        if (textured && (ctrl & 0x20)) tv = th - 1 - tv;
+    int dx[2] = {p[6] - p[0], p[4] - p[2]}, dy[2] = {p[7] - p[1], p[5] - p[3]};
+    int length[2] = {imax(iabs(dx[0]), iabs(dy[0])), imax(iabs(dx[1]), iabs(dy[1]))};
+    int extent = imax(length[0], length[1]);
+    for (int i = 0; i <= extent; i++) {
+        int x[2], y[2];
+        unsigned edge[2] = {0};
+        for (int k = 0; k < 2; k++) {
+            int step = v1_axis(length[k], i, extent, 1);
+            x[k] = p[2*k] + v1_axis(dx[k], step, length[k], dy[k] < 0);
+            y[k] = p[2*k+1] + v1_axis(dy[k], step, length[k], dx[k] < 0);
+            if (gouraud) edge[k] = v1_shade(shade[k], shade[3-k], step, length[k] + 1);
+        }
+        int sx = x[1] - x[0], sy = y[1] - y[0];
+        int span = imax(iabs(sx), iabs(sy));
+        int bottom = (int)th - 1, right = (int)tw - 1;
+        unsigned tv = textured ? v1_ramp(ctrl & 32 ? bottom : 0, ctrl & 32 ? 0 : bottom, i, extent + 1) : 0;
         unsigned ends = 0, last_u = tw;
-        for (int j = 0; j < cols; j++) {
-            const double sj = (double)j / cols, sp = cols > 1 ? (double)j / (cols - 1) : 0;
+        int extra_at_x = iabs(sx) >= iabs(sy) ? sy > 0 : (sx < 0) == (sy < 0);
+        int prev_x = x[0], prev_y = y[0];
+        for (int j = 0; j <= span; j++) {
+            int px = x[0] + v1_axis(sx, j, span, 0), py = y[0] + v1_axis(sy, j, span, 0);
+            int diagonal = px != prev_x && py != prev_y;
+            int extra_x = extra_at_x ? px : prev_x, extra_y = extra_at_x ? prev_y : py;
+            prev_x = px;
+            prev_y = py;
             unsigned col;
             if (textured) {
-                unsigned tu = (unsigned)(sj * tw);
-                if (tu >= tw) tu = tw - 1;
-                if (ctrl & 0x10) tu = tw - 1 - tu;
+                unsigned tu = v1_ramp(ctrl & 16 ? right : 0, ctrl & 16 ? 0 : right, j, span + 1);
                 int opaque, end_code;
                 col = v1_texel(s, pmod, colr, src, tw, tu, tv, &opaque, &end_code);
                 if (end_code && tu != last_u) ++ends;
@@ -129,9 +164,10 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             } else {
                 col = colr;
             }
-            if (gouraud && (col & 0x8000)) col = v1_gouraud(col, shade, sp, tp);
-            const double fx = lx + (rx - lx) * sp, fy = ly + (ry - ly) * sp;
-            v1_plot(v, (int)(fx + (fx < 0 ? -0.5 : 0.5)), (int)(fy + (fy < 0 ? -0.5 : 0.5)), pmod, (uint16_t)col);
+            if (gouraud) col = v1_gouraud(col, v1_shade(edge[0], edge[1], j, span + 1));
+            // Cover the neighbouring pixel on diagonal transitions.
+            if (diagonal) v1_plot(v, extra_x, extra_y, pmod, (uint16_t)col);
+            v1_plot(v, px, py, pmod, (uint16_t)col);
         }
     }
 }
