@@ -125,27 +125,28 @@ static void hle_menu_launch(NgMachine *m)
     uint8_t *k = s->sram;
     uint32_t d[8], a[8];
     ng_bios_hle_regs(m, d, a);
-    uint32_t d0 = (k[0x34] | k[0x35]) ? 3u : 2u;
+    int separate = h->v->slotcfg == cfg_us;
+    uint32_t d0 = !k[0x43] && (k[0x34] | k[0x35]) ? 3u : 2u;
     d[0] = d0;
     d[1] = 2;
     ng_bios_hle_set_regs(m, d, a);
     ng_bios_hle_set_a5(m, 0x10f300);   /* the hand-off code addresses BIOS RAM through a5 */
     h->menu_active = 0;
     s->wram[0xFD81] = 2;
-    s->wram[0xFDAE] = (uint8_t)d0;
+    /* handoff_11286 clears $FDB6..$FDBD and publishes D0 at $C112B2. */
     s->wram[0xFDAF] = 1;
     s->wram[0xFDB0] = 0; s->wram[0xFDB1] = 0;
     s->wram[0xFDB2] = 0; s->wram[0xFDB3] = 0;
     s->wram[0xFDB4] = 0;
     s->wram[0xFDB5] = 0;
-    s->wram[0xFDB6] = 1; s->wram[0xFDB7] = 1;
     s->wram[0xFDDA] = 0; s->wram[0xFDDB] = 0;
     s->wram[0xFD94] = 0; s->wram[0xFD9A] = 0;
     /* The BIOS timers as the relaunch leaves them: SYSTEM_IO ignores credits
      * while $10FEE1 counts down, its frame counter ($10FE88) has just been
      * restarted, and the two controller records are mid-period. */
-    s->wram[0xFEE1] = 11; s->wram[0xFEE2] = 1;
-    wram_wr32(s, 0xFE88, 3);
+    /* US hand-off enters the wait after the fourth VBlank. */
+    s->wram[0xFEE1] = separate ? 10 : 11; s->wram[0xFEE2] = 1;
+    wram_wr32(s, 0xFE88, separate ? 4 : 3);
     s->wram[0xFD99] = 6; s->wram[0xFD9F] = 6;
     hle_advance_clocks(k);
     h->menu_launched = 1;
@@ -657,6 +658,51 @@ static const uint8_t credit_12be6[] = {
     0x4e, 0x75,
 };
 
+/* $C04200: fixed random permutation shared by US v2, Euro and Japan.
+ * The cartridge supplies the index and owns the RNG state. Changing the
+ * permutation changes gameplay even when the input sequence is identical. */
+static const uint8_t random_permutation[256] = {
+    239, 212,  70, 102, 144, 160,  16, 215, 240,  75,  40, 216, 246, 248,  91,  86,
+    217,  71, 154,  95, 198,  90, 237, 152,  42, 238, 192, 245, 204, 208, 185, 161,
+    197, 113, 213, 221, 166, 196, 133, 172,  37, 104, 109, 176, 223, 122,   3, 236,
+    162,  25,  41,  59, 159,  34,  11, 179,  48,   7, 214, 100,  84,  49,  13,  69,
+     14, 227, 183,  38, 173, 169, 143,  79, 193, 230, 147, 178,  20,  33,  46, 167,
+    175, 115, 117, 157, 103, 225, 211,  54, 187, 105,  72, 128, 129, 158, 134,  31,
+    222, 251, 249, 155, 148, 254, 138,  52, 253, 146,  18, 131,   2,  47, 226,  73,
+    241,  24,   1, 168, 125, 234, 120, 132, 210,  32,  35, 177,  74,  89,  21,  88,
+     76,   0, 181, 247,  44,  50, 101,  65,  19, 114,  83,  17, 136,  63, 189,  55,
+     82, 165,   5, 118, 141,  99,  87, 124, 232, 182,  61, 108,  43, 151, 199,  56,
+     30, 243,  85, 164,  67, 231,  39, 123, 119, 205, 194,   6, 110,  93, 170, 207,
+     26, 202, 186, 224, 255,  80, 250, 106, 203, 206,  53, 244, 127,  66, 219,  22,
+     12, 233, 126,   9,  98,  10, 149, 111, 116, 145,  97,  81, 195,  23, 218, 209,
+    191,  58,  92, 180,  15, 220,   8,  77, 163, 153, 184,  94, 139,  60, 112, 150,
+    174,  45,  29, 156, 137,  78,  36, 130,  28,  27,  68, 171, 201,  62,  96, 228,
+    140,   4, 107, 190, 121,  64,  57,  51, 242, 135, 235, 200, 229, 252, 188, 142,
+};
+
+/* $C04000: unsigned sine magnitudes, with the sign supplied by the
+ * cartridge. Rotate a Q30 unit vector by pi/128 per sample and round
+ * to Q16. The cartridge swaps the halves of 1 to recover 0x10000. */
+static void fill_sine_table(uint8_t *bytes)
+{
+    const int64_t c = 1073418433, s = 26350943, half = 1LL << 29;
+    int64_t x = 1LL << 30, y = 0;
+    for (unsigned i = 0; i < 128; ++i) {
+        unsigned value = (unsigned)((y + 8192) >> 14);
+        if (i == 64) value = 1;
+        /* Two non-mathematical entries repeated in both half-turns. */
+        if (i == 94) value = 48634;
+        if (i == 110) value = 26580;
+        for (unsigned j = i; j < 256; j += 128) {
+            bytes[0x4000 + 2 * j] = (uint8_t)(value >> 8);
+            bytes[0x4001 + 2 * j] = (uint8_t)value;
+        }
+        int64_t next_x = (x * c - y * s + half) >> 30;
+        y = (x * s + y * c + half) >> 30;
+        x = next_x;
+    }
+}
+
 /* $C02000: the BIOS arctangent table, 64x64 bytes.  Entry (row, col) is
  * round(64 * atan2(row, col) / (pi/2)): the angle of the vector in units of
  * 1/64 of a quadrant, with (0,0) defined as a full quadrant.  Games use it
@@ -703,6 +749,8 @@ static void synth_rom(NgRom *rom)
     /* shared exception stub, clear of the call table ($402-$543) and of the
      * revision byte at $401 that the call table reports */
     memcpy(bytes + 0x600, rte, 2);
+    fill_sine_table(bytes);
+    memcpy(bytes + 0x4200, random_permutation, sizeof random_permutation);
     fill_atan_table(bytes);                 /* $C02000: arctangent table */
     bytes[0x401] = 2;                       /* BIOS revision the call table reports */
     /* 68000 vectors are 32-bit: the BIOS lives at $00C00000, so a vector is
@@ -1837,6 +1885,20 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
                 O(0x0200); d0reg &= 3;
                 if (!d0reg) { BR(10); goto c117bc; }
                 BR(12);
+                /* US $C11794: each Start bit needs its own paid credit. */
+                if (hle_of(m)->v->slotcfg == cfg_us) {
+                    O(0x1239); O(0x0201);
+                    if (!(s->input.dips & 0x40)) { BR(10); goto c117bc; }
+                    BR(8); O(0x7200); O(0x41F9);
+                    for (unsigned slot = 0; slot < 2; ++slot) {
+                        if (slot) O(0x5201);
+                        O(0x4EBA); O(0x4A30);
+                        if (k[0x34 + slot]) { BR(10); }
+                        else { BR(8); O(0x0380); d0reg &= ~(1u << slot); }
+                        O(0x4E75);
+                    }
+                    goto c117bc;
+                }
                 O(0x0800);
                 if (d0reg & 2) {
                     BR(8);
@@ -1874,6 +1936,7 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
             O(0x4EBA);                  /* jsr $128.w */
             if (hle_of(m)->sysio_direct && !hle_of(m)->credit_guarded) {
                 hle_of(m)->pending_credit_call = 1;
+                s->input = live;
                 *cp = cycles; *ip = instructions;
                 return;
             }
@@ -2095,6 +2158,15 @@ static void service_int2(NgMachine *m)
     ng_bios_hle_rte(m);
 }
 
+/* US $C12930: packed BCD subtraction, clamped on borrow. */
+static void debit_slot(NgState *s, unsigned slot, unsigned amount)
+{
+    uint8_t *balance = &s->sram[0x34 + slot];
+    if (!(s->input.dips & 0x40)) return;
+    if (*balance < amount) *balance = 0;
+    else *balance -= amount + ((*balance & 15) < (amount & 15) ? 6 : 0);
+}
+
 static int service(NgMachine *m, const Hook *hk)
 {
     NgState *s = ng_state(m);
@@ -2168,6 +2240,14 @@ static int service(NgMachine *m, const Hook *hk)
         ng_bios_hle_work(m, cycles, instructions);
         break;
     }
+    case H_CREDIT_DOWN:
+        if (hle_of(m)->v->slotcfg == cfg_us) {
+            s->wram[0xFEE0] = 0;
+            s->wram[0xFD81] = 3;
+            for (unsigned slot = 0; slot < 2; ++slot)
+                debit_slot(s, slot, s->wram[0xFDB0 + slot]);
+        } else TRACE_UNPORTED("shared CREDIT_DOWN\n");
+        break;
     case H_CREDIT_CHECK: {
         /* $C00450 -> $C117CE: coin/credit check against the BCD counters */
         unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;
@@ -2184,6 +2264,19 @@ static int service(NgMachine *m, const Hook *hk)
         O(0x0200);                          /* andi.b #$40,d0 */
         if (!(d0 & 0x40)) { BR(10); O(0x4E75); break; }
         BR(8);
+        if (hle_of(m)->v->slotcfg == cfg_us) {
+            O(0x43F9); O(0x41ED); O(0x4EBA);
+            for (unsigned slot = 0; slot < 2; ++slot) {
+                if (slot) { O(0x5288); O(0x5289); }
+                O(0x1210); O(0x9402); O(0x1011); O(0x8101);
+                if (k[0x34 + slot] < w[0xFDB0 + slot]) {
+                    BR(8); O(0x10BC); w[0xFDB0 + slot] = 0;
+                } else BR(10);
+                O(0x4E75);
+            }
+            ng_bios_hle_work(m, cycles, instructions);
+            break;
+        }
         O(0x1039); d0 = k[0x34];            /* move.b $D00034,d0 */
         O(0x41ED);                          /* lea $10FDB0,a0 */
         unsigned a0 = 0xFDB0, d1 = 0;
@@ -2402,10 +2495,15 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
             st->wram[0xFEE1] = 1;
             st->wram[0xFDDA] = 0;
             st->wram[0xFEE0] = 0;
-            /* the launch consumes the inserted coins (reference: $D00034=0000
-             * at frame 580, and the HUD shows CREDIT 00, not CREDITS 02) */
-            st->sram[0x34] = st->sram[0x35] = 0;
-            st->sram[0x24] = st->sram[0x25] = 0;
+            if (h->v->slotcfg == cfg_us) {
+                st->wram[0xFDDB] = 0;
+                for (unsigned slot = 0; slot < 2; ++slot) {
+                    if (st->wram[0xFDB4] & (1u << slot)) debit_slot(st, slot, 1);
+                }
+            } else {
+                st->sram[0x34] = st->sram[0x35] = 0;
+                st->sram[0x24] = st->sram[0x25] = 0;
+            }
         }
         h->credit_pending = 0;
         h->credit_guarded = 0;
@@ -2440,7 +2538,10 @@ int ng_bios_hle_step(NgMachine *m, uint32_t pc, uint16_t op)
      * measures the ports that *are* reimplemented instead of a no-op stub. */
     if (h->keep_rom) {
         switch (hk->kind) {
-        case H_CREDIT_DOWN: case H_READ_CALENDAR: case H_SETUP_CALENDAR:
+        case H_CREDIT_DOWN:
+            if (h->v->slotcfg == cfg_us) break;
+            return 0;
+        case H_READ_CALENDAR: case H_SETUP_CALENDAR:
         case H_CARD_ERROR: case H_HOW_TO_PLAY:
             return 0;
         default: break;
