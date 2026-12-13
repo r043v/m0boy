@@ -560,7 +560,9 @@ static void frame_end(Saturn *s)
         if (ps) {   // while the slave is swapped in the master's context parks in state.slave
             const unsigned mpc = s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc;
             const unsigned spc = s->state.in_slave ? s->state.cpu.pc : s->state.slave.cpu.pc;
-            fprintf(stderr, "pc m %06x s %06x%s (frame %llu)\n", mpc, spc, s->state.in_slave ? " in-slave" : "", (unsigned long long)s->state.frame);
+            const SaturnCpu *mc = s->state.in_slave ? &s->state.slave.cpu : &s->state.cpu;
+            fprintf(stderr, "pc m %06x pr %06x gbr %06x s %06x%s (frame %llu)\n", mpc, mc->pr, mc->gbr, spc,
+                    s->state.in_slave ? " in-slave" : "", (unsigned long long)s->state.frame);
         }
     }
     {   // diagnostic: DEEPEEL_SAT_RAMDUMP=ADDR:HEXLEN:FRAME[:PATH] writes a physical bus range at one frame
@@ -589,6 +591,11 @@ static void frame_end(Saturn *s)
                 }
             }
         }
+    }
+    {   // diagnostic: DEEPEEL_SAT_FORCE_DISPLAY=FRAME sets TVMD display-on at that frame (what the game would show)
+        static const char *fd_env = NULL; static long fd_frame = -1;
+        if (!fd_env) { fd_env = getenv("DEEPEEL_SAT_FORCE_DISPLAY"); if (fd_env) fd_frame = atol(fd_env); }
+        if (fd_env && (long)s->state.frame == fd_frame) s->state.vdp2_regs[0] |= 0x80u;
     }
     {   // diagnostic: DEEPEEL_SAT_TVMD=1 prints every display-enable change of TVMD (bit 15)
         static int tv = -1;

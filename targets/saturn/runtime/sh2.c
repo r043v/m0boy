@@ -267,6 +267,12 @@ static void dmac_run(Saturn *s, unsigned ch)
     uint32_t sar = chip32(s, base), dar = chip32(s, base + 4), tcr = chip32(s, base + 8) & 0xffffffu, chcr = chip32(s, base + 12);
     if (!(chcr & 1) || (chcr & 2) || !(chip32(s, 0xb0) & 1)) return;
     static const unsigned unit_bytes[4] = { 1, 2, 4, 16 };
+    {   // diagnostic: DEEPEEL_SAT_DMALOG=1 logs every started DMA transfer
+        static int dl = -1;
+        if (dl < 0) dl = getenv("DEEPEEL_SAT_DMALOG") != NULL;
+        if (dl) fprintf(stderr, "dma ch%u sar=%08x dar=%08x tcr=%06x chcr=%04x frame=%llu pc=%08x\n", ch, sar, dar, tcr, chcr,
+                        (unsigned long long)s->state.frame, s->state.cpu.pc);
+    }
     const unsigned unit = unit_bytes[(chcr >> 10) & 3], width = unit == 16 ? 4 : unit;
     const int sstep = ((chcr >> 12) & 3) == 1 ? (int)unit : ((chcr >> 12) & 3) == 2 ? -(int)unit : 0;
     const int dstep = ((chcr >> 14) & 3) == 1 ? (int)unit : ((chcr >> 14) & 3) == 2 ? -(int)unit : 0;
