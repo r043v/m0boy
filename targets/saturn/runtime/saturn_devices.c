@@ -24,7 +24,6 @@ static unsigned active_lines(const Saturn *s)
 #define DMA_INDIRECT (1u << 24)
 #define SCU_IMS (SATURN_SCU + 0xa0)
 #define SCU_IST (SATURN_SCU + 0xa4)
-#define VDP2_TVSTAT_LO (SATURN_VDP2_REGS + 5)
 
 // VDP2 register write that skips the bus when the byte already holds the value (the beam registers are refreshed every instruction).
 static void vdp2reg_set(Saturn *s, unsigned index, uint8_t value)
@@ -547,7 +546,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         static long vb_off = -999999; if (vb_off == -999999) vb_off = getenv("DEEPEEL_SAT_VBLANK_OFFSET") ? atol(getenv("DEEPEEL_SAT_VBLANK_OFFSET")) : 0;
         const int64_t active = (int64_t)active_lines(s) * LINE_CYCLES + vb_off;
         if ((int64_t)old < active && (int64_t)now >= active) {
-            saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) | 8);
+            vdp2reg_set(s, 5, s->state.vdp2_regs[5] | 8);
             raise_irq(s, 0);
             trigger(s, 0);
             saturn_cd_tick(s);
@@ -663,7 +662,7 @@ static void frame_end(Saturn *s)
             }
         }
     }
-    saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) & ~8u);
+    vdp2reg_set(s, 5, s->state.vdp2_regs[5] & ~8u);
     raise_irq(s, 1);
     trigger(s, 1);
     const uint8_t fbcr = s->state.vdp1_regs[3];

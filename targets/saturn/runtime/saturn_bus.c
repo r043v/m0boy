@@ -211,6 +211,9 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
     }
     const size_t offset = bus_offset(s, addr);
     if (!offset) return;
+    // TVSTAT, HCNT and VCNT are read-only even during a bulk SCU DMA.
+    const size_t reg = offset - offsetof(SaturnState, vdp2_regs);
+    if (reg - 4 < 2 || reg - 8 < 4) return;
     store_bus_byte(s, offset, value);
     // Both physical banks receive writes in 1024-color RGB555 mode.
     // A later RAMCTL mode change can expose the two banks independently.
