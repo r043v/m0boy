@@ -6,7 +6,12 @@
 
 // Approximate NTSC video cadence for polling and VBlank events.
 #define LINE_CYCLES 1716u
-#define ACTIVE_CYCLES (224u * LINE_CYCLES)
+// TVMD.VRES selects the active lines per field, even in double density.
+static unsigned active_lines(const Saturn *s)
+{
+    const unsigned vres = (s->state.vdp2_regs[1] >> 4) & 3u;
+    return vres == 0 ? 224u : vres == 1 ? 240u : 256u;
+}
 #define FRAME_CYCLES (263u * LINE_CYCLES)
 #define RTC_SECOND_CYCLES (60u * FRAME_CYCLES)
 // Experimental: raise SCU source 2 on every line of the frame (the hblank pin toggles on the
@@ -499,7 +504,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     const uint32_t old = s->state.video_phase;
     uint32_t now = old + cycles;
-    // HBlank-in: the end of each visible line (224 per frame; the 224th coincides with VBlank-in)
+    // HBlank-in: the end of each visible line (the last coincides with VBlank-in)
     // raises SCU source 2 and starts the DMA of start factor 2 — every line of the frame under
     // SATURN_HBLANK_EVERY_LINE (see above).  VCNT (VDP2 +$0A) follows the line counter.
     const uint32_t first_line = old / LINE_CYCLES + 1;
@@ -507,7 +512,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
 #if SATURN_HBLANK_EVERY_LINE
     for (uint32_t line = first_line; line <= last_line; line++) {
 #else
-    for (uint32_t line = first_line; line <= last_line && line <= 224u; line++) {
+    for (uint32_t line = first_line; line <= last_line && line <= active_lines(s); line++) {
 #endif
         raise_irq(s, 2);
         trigger(s, 2);
@@ -540,7 +545,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     {
         static long vb_off = -999999; if (vb_off == -999999) vb_off = getenv("DEEPEEL_SAT_VBLANK_OFFSET") ? atol(getenv("DEEPEEL_SAT_VBLANK_OFFSET")) : 0;
-        const int64_t active = (int64_t)ACTIVE_CYCLES + vb_off;
+        const int64_t active = (int64_t)active_lines(s) * LINE_CYCLES + vb_off;
         if ((int64_t)old < active && (int64_t)now >= active) {
             saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) | 8);
             raise_irq(s, 0);
@@ -761,8 +766,9 @@ static void smpc_command(Saturn *s, uint8_t command)
         saturn_snd_command(s, 0);
         // Approximate the completion edge after three VBlank entries.
         const unsigned phase = s->state.video_phase;
-        const unsigned next_vblank = phase < ACTIVE_CYCLES ? ACTIVE_CYCLES - phase :
-                                     FRAME_CYCLES - phase + ACTIVE_CYCLES;
+        const unsigned active = active_lines(s) * LINE_CYCLES;
+        const unsigned next_vblank = phase < active ? active - phase :
+                                     FRAME_CYCLES - phase + active;
         s->state.smpc_done = s->state.cycles + next_vblank + 2 * FRAME_CYCLES;
     }
     if (command == 0x02u || command == 0x03u) {   // SSHON / SSHOFF
