@@ -594,6 +594,11 @@ static void frame_end(Saturn *s)
             }
         }
     }
+    {   // diagnostic: DEEPEEL_SAT_POKE=HEX_ADDR:HEX_BYTE:DEC_FRAME writes one byte on the bus at that frame
+        static const char *pk_env = NULL; static uint32_t pk_addr, pk_value; static long pk_frame = -1; static int pk_done;
+        if (!pk_env) { pk_env = getenv("DEEPEEL_SAT_POKE"); if (pk_env && sscanf(pk_env, "%x:%x:%ld", &pk_addr, &pk_value, &pk_frame) != 3) pk_env = NULL; }
+        if (pk_env && !pk_done && (long)s->state.frame == pk_frame) { saturn_poke(s, pk_addr, (uint8_t)pk_value); pk_done = 1; }
+    }
     {   // diagnostic: DEEPEEL_SAT_FORCE_DISPLAY=FRAME sets TVMD display-on at that frame (what the game would show)
         static const char *fd_env = NULL; static long fd_frame = -1;
         if (!fd_env) { fd_env = getenv("DEEPEEL_SAT_FORCE_DISPLAY"); if (fd_env) fd_frame = atol(fd_env); }
