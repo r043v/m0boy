@@ -18,7 +18,7 @@
 int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h);
 
 // Runs the VDP1 command list now, into the framebuffer the VDP1 draws into (big-endian bytes, as the CPUs see it
-// through the $05C80020 window).  The display shows the other buffer until the next framebuffer exchange, which is
+// through the $05C80000 window).  The display shows the other buffer until the next framebuffer exchange, which is
 // what the "draw during the black frames, then flip" pacing of games is built on.
 void saturn_vdp1_execute(Saturn *s);
 

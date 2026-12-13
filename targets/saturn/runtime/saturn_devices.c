@@ -185,7 +185,8 @@ static int dma_destination(uint32_t addr, unsigned width)
     return in_wram(addr, width) ||
            range_contains(addr, width, 0x05a00000, 0x80000) ||
            range_contains(addr, width, SATURN_VDP1, 0x80000) ||          // VDP1 command/texture VRAM
-           range_contains(addr, width, 0x05c80000, 0x80000) ||           // register window + the two framebuffers
+           range_contains(addr, width, SATURN_VDP1_FB, 0x80000) ||       // mirrored draw buffer
+           range_contains(addr, width, SATURN_VDP1_REGS, 0x20) ||
            range_contains(addr, width, SATURN_VDP2, 0x80000) ||
            range_contains(addr, width, 0x05f00000, 0x1000) ||            // CRAM
            range_contains(addr, width, SATURN_VDP2_REGS, 0x200);         // the register file: games upload a whole table there
@@ -213,6 +214,8 @@ static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint
         }
         if (s->copy) s->copy(s->user, seen, dst, width);
         for (unsigned i = 0; i < width; i++) saturn_poke(s, dst + i, data[i]);
+        if (dst - SATURN_VDP1_REGS < 0x20)
+            saturn_mmio_write(s, dst, width, 0, width == 1 ? data[0] : (data[0] << 8) | data[1]);
         dst += write_add;
     }
     return 0;
@@ -659,7 +662,7 @@ static void frame_end(Saturn *s)
     raise_irq(s, 1);
     trigger(s, 1);
     const uint8_t fbcr = s->state.vdp1_regs[3];
-    if (!(fbcr & 1u) || (s->state.vdp1_manual_pending && (fbcr & 2u))) {
+    if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && (fbcr & 1u))) {
         // A buffer change moves the current draw completion flag to the previous buffer (and copies COPR to
         // LOPR), then the two framebuffers exchange: the display shows the drawing that just finished, the VDP1
         // draws into the other one from now on.  With TVMR.VBE the buffer being drawn into is erased first.
@@ -667,7 +670,7 @@ static void frame_end(Saturn *s)
         s->state.vdp1_regs[0x12] = s->state.vdp1_regs[0x14];
         s->state.vdp1_regs[0x13] = s->state.vdp1_regs[0x15];
         s->state.vdp1_draw_fb ^= 1u;
-        if (s->state.vdp1_regs[0] & 8u) {
+        if (s->state.vdp1_regs[1] & 8u) {
             if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
             uint8_t *fb = s->state.framebuffer[s->state.vdp1_draw_fb];
             for (unsigned i = 0; i + 1 < 0x40000u; i += 2) { fb[i] = s->state.vdp1_regs[6]; fb[i + 1] = s->state.vdp1_regs[7]; }   // EWDR fill word
@@ -792,12 +795,12 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
 {
     const uint32_t addr = saturn_physical(address);
     if (addr - SATURN_CD_REGS < 0x8000) { saturn_cd_write(s, address, width, value); return; }
-    if (addr - 0x05c80000u < 0x20) {   // VDP1 registers: PTMR (+$04) starts the drawing; the drawing is instantaneous here, so EDSR (+$10) reports
-        const uint32_t reg = addr - 0x05c80000u;   // the current frame end (CEF, bit 1) and the before-frame end (BEF, bit 0)
+    if (addr - SATURN_VDP1_REGS < 0x20) {   // VDP1 registers: PTMR (+$04) starts the drawing; the drawing is instantaneous here, so EDSR (+$10) reports
+        const uint32_t reg = addr - SATURN_VDP1_REGS;   // the current frame end (CEF, bit 1) and the before-frame end (BEF, bit 0)
         {   // diagnostic: DEEPEEL_SAT_VDP1TRACE=1 logs the game's register writes
             static int trace = -1;
             if (trace < 0) trace = getenv("DEEPEEL_SAT_VDP1TRACE") != NULL;
-            if (trace) fprintf(stderr, "vdp1 w %04x w%u = %0*x (frame %llu)\n", (unsigned)(0x05c80000u + reg), width, width * 2, value, (unsigned long long)s->state.frame);
+            if (trace) fprintf(stderr, "vdp1 w %04x w%u = %0*x (frame %llu)\n", (unsigned)(SATURN_VDP1_REGS + reg), width, width * 2, value, (unsigned long long)s->state.frame);
         }
         if (reg < 0x10) for (unsigned i = 0; i < width && reg + i < 0x10; i++) s->state.vdp1_regs[reg + i] = (uint8_t)(value >> (8 * (width - 1 - i)));   // TVMR, FBCR, PTMR ... as written
         if (reg <= 3 && reg + width > 3 && (s->state.vdp1_regs[3] & 2u)) s->state.vdp1_manual_pending = 1;

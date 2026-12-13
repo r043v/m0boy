@@ -32,7 +32,7 @@ static size_t bus_offset(const Saturn *s, uint32_t addr)
     REGION(0x05a00000u, sound);
     REGION(0x05b00000u, scsp);
     REGION(SATURN_VDP1, vdp1);
-    REGION(0x05c80000u, vdp1_regs);
+    REGION(SATURN_VDP1_REGS, vdp1_regs);
     REGION(SATURN_VDP2, vdp2);
     REGION(0x05f00000u, cram);
     REGION(0x05f80000u, vdp2_regs);
@@ -124,14 +124,12 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         const uint32_t a = saturn_physical(addr);
         if (a < s->bios_size) return s->bios[a];
     }
-    {   // VDP1 framebuffer window ($05C80020..): the CPUs see both 256 KB buffers — the low half is the one the VDP1
-        // draws into, the high half the displayed one; the halves swap at each frame change (the 32-byte register
-        // window sits in front of the two buffers).
+    {   // Both halves of the CPU window address the current draw buffer.
         const uint32_t a = saturn_physical(addr);
-        if (a - 0x05c80020u < 2u * 0x40000u) {
-            unsigned buffer = s->state.vdp1_draw_fb ^ (a - 0x05c80020u >= 0x40000u);
+        if (a - SATURN_VDP1_FB < 2u * 0x40000u) {
+            unsigned buffer = s->state.vdp1_draw_fb;
             if (s->access_vdp1) s->access_vdp1(s->user, buffer, SATURN_VDP1_READ);
-            return s->state.framebuffer[buffer][(a - 0x05c80020u) & 0x3ffffu];
+            return s->state.framebuffer[buffer][(a - SATURN_VDP1_FB) & 0x3ffffu];
         }
     }
     const size_t offset = bus_offset(s, addr);
@@ -200,13 +198,12 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         return;
     }
     if (s->bios && saturn_physical(addr) < s->bios_size) return;   // ROM
-    {   // VDP1 framebuffer window (see saturn_peek): writes reach the buffer they address (low half = draw side,
-        // high half = displayed side)
+    {   // Both halves of the CPU window address the current draw buffer.
         const uint32_t a = saturn_physical(addr);
-        if (a - 0x05c80020u < 2u * 0x40000u) {
-            unsigned buffer = s->state.vdp1_draw_fb ^ (a - 0x05c80020u >= 0x40000u);
+        if (a - SATURN_VDP1_FB < 2u * 0x40000u) {
+            unsigned buffer = s->state.vdp1_draw_fb;
             if (s->access_vdp1) s->access_vdp1(s->user, buffer, SATURN_VDP1_WRITE);
-            uint8_t *byte = &s->state.framebuffer[buffer][(a - 0x05c80020u) & 0x3ffffu];
+            uint8_t *byte = &s->state.framebuffer[buffer][(a - SATURN_VDP1_FB) & 0x3ffffu];
             if (*byte != value) s->state.memory_hash ^= byte_hash((size_t)(byte - (uint8_t *)&s->state), *byte) ^ byte_hash((size_t)(byte - (uint8_t *)&s->state), value);
             *byte = value;
             return;
