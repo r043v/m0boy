@@ -187,7 +187,8 @@ static int dma_destination(uint32_t addr, unsigned width)
            range_contains(addr, width, SATURN_VDP1, 0x80000) ||          // VDP1 command/texture VRAM
            range_contains(addr, width, 0x05c80000, 0x80000) ||           // register window + the two framebuffers
            range_contains(addr, width, SATURN_VDP2, 0x80000) ||
-           range_contains(addr, width, 0x05f00000, 0x1000);
+           range_contains(addr, width, 0x05f00000, 0x1000) ||            // CRAM
+           range_contains(addr, width, SATURN_VDP2_REGS, 0x200);         // the register file: games upload a whole table there
 }
 
 // One direct burst. Returns 0, or -1 when the source/destination bus is not modelled.
