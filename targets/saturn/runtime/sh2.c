@@ -202,6 +202,14 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
         uint32_t disc = UINT32_MAX;
         const uint32_t target = addr + i;
         uint8_t byte = port ? saturn_cd_data_byte(s, &disc) : saturn_peek(s, target);
+        {   // Internal backup RAM keeps one byte per 16-bit word: the data byte answers on the odd address and
+            // $FF on the even one, so a word read returns $FF00 | byte (Saturnus, ss.cpp BackupRAM).
+            const uint32_t bup = saturn_physical(target);
+            if (bup - 0x00180000u < 0x00080000u) {
+                if (getenv("DEEPEEL_SAT_BUPTRACE")) fprintf(stderr, "bup-r %08x w%u f%llu pc%08x\n", target, width, (unsigned long long)s->state.frame, s->state.cpu.pc);
+                if (!(bup & 1)) byte = 0xff;
+            }
+        }
         if (target == FRC_HIGH)
             saturn_onchip(&s->state)[FRT_TEMP] = saturn_onchip(&s->state)[0x13];
         else if (target == FRC_LOW)
@@ -308,6 +316,10 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         const uint8_t byte = value >> ((width - i - 1) * 8);
         observed(s, SATURN_WRITE, addr + i, byte);
         const uint32_t target = physical + i;
+        if (target - 0x00180000u < 0x00080000u) {
+            if (getenv("DEEPEEL_SAT_BUPTRACE")) fprintf(stderr, "bup-w %08x w%u v%02x f%llu pc%08x\n", target, width, byte, (unsigned long long)s->state.frame, s->state.cpu.pc);
+            if (!(target & 1)) continue;   // internal backup RAM: only the odd byte of a word carries data (ss.cpp BackupRAM)
+        }
         if (target == FRC_HIGH) {
             saturn_onchip(&s->state)[FRT_TEMP] = byte;
         } else if (target == FRC_LOW) {
@@ -700,6 +712,9 @@ static uint8_t bup_header_byte(unsigned i)
 static int bup_hle_storage(Saturn *s, unsigned function)
 {
     SaturnCpu *c = &s->state.cpu;
+    if (getenv("DEEPEEL_SAT_BUPLOG"))
+        fprintf(stderr, "bup f=%u r4=%08x r5=%08x r6=%08x r7=%08x sp=%08x ret=%08x\n",
+                function, c->r[4], c->r[5], c->r[6], c->r[7], c->r[15], c->r[0]);
     if (function == 10) {  // BUP_SetDate: binary calendar to minutes since 1980-01-01.
         static const unsigned start[] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
         const uint32_t date = c->r[4];
@@ -735,7 +750,9 @@ static int bup_hle_storage(Saturn *s, unsigned function)
 
     if (function != 3) return 0;  // BUP_Stat
     for (unsigned i = 0; i < BUP_BLOCK_SIZE; i++) {
-        if (read_bus(s, BUP_RAM + i * 2 + 1, 1) != bup_header_byte(i)) {
+        const uint8_t got = (uint8_t)read_bus(s, BUP_RAM + i * 2 + 1, 1);
+        if (getenv("DEEPEEL_SAT_BUPLOG")) fprintf(stderr, "stat i=%u got=%02x want=%02x\n", i, got, bup_header_byte(i));
+        if (got != bup_header_byte(i)) {
             c->r[0] = 2;  // BUP_UNFORMAT
             return 1;
         }
