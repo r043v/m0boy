@@ -106,6 +106,7 @@ typedef struct {
     uint32_t dir_end_fad;                  /* pickup position on completion */
     uint8_t root_cached;
     uint32_t commands, unhandled, last_unhandled;
+    uint8_t seek_reference;                 /* 0: Sega stroke model, 1: Saturnus cdb.cpp timing (movie replay) */
     uint32_t pend_fad, pend_count;          /* sectors a play or a file read still has to put into the buffer (it is full) */
     uint8_t pend_file;                      /* the pending read is a file read: its end raises EFLS */
     uint8_t irq_line;                       /* the CD block interrupt output (HIRQ & HIRQMASK != 0) at the last evaluation */

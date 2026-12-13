@@ -17,6 +17,9 @@ void saturn_dmac_advance(Saturn *s, unsigned cycles);
 void saturn_slave_idle(Saturn *s, uint64_t target);
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value);
 void saturn_cd_reset(Saturn *s);
+/* Drive timing of movie replays: the TAS reference is BizHawk's Saturnus, whose cdb.cpp defines the seek clock.
+ * Off by default: the normal model follows the Sega Saturn stroke specification. */
+void saturn_cd_set_reference_seek(Saturn *s, int on);
 void saturn_cd_boot_hle(Saturn *s);
 void saturn_cd_advance(Saturn *s, unsigned cycles);
 void saturn_cd_tick(Saturn *s);
