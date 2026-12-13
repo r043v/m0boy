@@ -240,12 +240,14 @@ static unsigned sector_cycles(void)
 
 static unsigned seek_time(uint32_t from, uint32_t to)
 {
-    // Saturnus drive timing in 44.1 kHz × 256 clocks: seek startup, settling, then one sector.
+    // Saturnus drive timing in 44.1 kHz × 256 clocks (cdb.cpp): StartSeek arms 256000 clocks of pickup
+    // startup and SEEK_START adds 2 * (44100 * 256) / 150 clocks of settling plus
+    // abs(delta) * (44100 * 256) / 300000 / 2 clocks of travel.  The travel term is ~0.125 clock per
+    // sector, not a whole sector: a 15000-sector seek takes about two frames, as the reference does.
     const unsigned sector_clocks = 44100u * 256u / 150u;
     const uint32_t distance = to >= from ? to - from : from - to;
-    const uint64_t clocks = 256000u + 13u * sector_clocks
-                          + (uint64_t)distance * (to >= from ? 26u : 28u)
-                          + (to < from || distance >= 150u ? sector_clocks : 0u);
+    const uint64_t clocks = 256000u + 2u * sector_clocks
+                          + (uint64_t)distance * (44100u * 256u) / 300000u / 2u;
     return (unsigned)(clocks * SECTOR_CYCLES / sector_clocks);
 }
 static void cd_end_pause(Saturn *s);
