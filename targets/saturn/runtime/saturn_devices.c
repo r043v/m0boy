@@ -535,11 +535,15 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         // interlace modes, not modelled here); the 240p test suite polls it in its vertical waits.
         vdp2reg_set(s, 5, dot >= 320u ? (tv | 6u) : ((tv & ~4u) | 2u));
     }
-    if (old < ACTIVE_CYCLES && now >= ACTIVE_CYCLES) {
-        saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) | 8);
-        raise_irq(s, 0);
-        trigger(s, 0);
-        saturn_cd_tick(s);
+    {
+        static long vb_off = -999999; if (vb_off == -999999) vb_off = getenv("DEEPEEL_SAT_VBLANK_OFFSET") ? atol(getenv("DEEPEEL_SAT_VBLANK_OFFSET")) : 0;
+        const int64_t active = (int64_t)ACTIVE_CYCLES + vb_off;
+        if ((int64_t)old < active && (int64_t)now >= active) {
+            saturn_poke(s, VDP2_TVSTAT_LO, saturn_peek(s, VDP2_TVSTAT_LO) | 8);
+            raise_irq(s, 0);
+            trigger(s, 0);
+            saturn_cd_tick(s);
+        }
     }
     if (now >= FRAME_CYCLES) {
         now -= FRAME_CYCLES;
