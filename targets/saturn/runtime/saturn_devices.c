@@ -491,6 +491,12 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         s->state.smpc_done = 0;
         s->state.smpc[SMPC_SF] = 0;
         const uint8_t command = s->state.smpc[SMPC_OREG31];
+        {   // diagnostic: DEEPEEL_SAT_SMPCDBG=1 logs the completion edge of each command
+            static int dbg = -1; if (dbg < 0) dbg = getenv("DEEPEEL_SAT_SMPCDBG") != NULL;
+            if (dbg) fprintf(stderr, "smpc ok=%02x frame=%llu phase=%u clock=%llu pad=%04x\n", command,
+                             (unsigned long long)s->state.frame, s->state.video_phase,
+                             (unsigned long long)s->state.cycles, s->state.pad[0]);
+        }
         if (command == 0x19u || command == 0x1au)
             s->state.smpc_reset_disabled = command == 0x1au;
         if (command == SMPC_INTBACK) {
@@ -715,20 +721,20 @@ static void smpc_peripherals(Saturn *s)
         if (f != lag_frame) {
             lag_frame = f;
             for (unsigned i = 7; i > 0; i--) { hist[i][0] = hist[i - 1][0]; hist[i][1] = hist[i - 1][1]; }
-            hist[0][0] = (uint16_t)s->state.pad[0]; hist[0][1] = (uint16_t)s->state.pad[1];
+            hist[0][0] = s->state.intback_latch[0]; hist[0][1] = s->state.intback_latch[1];
         }
     }
     for (unsigned port = 0; port < 2; port++) {
         if (!port_enabled(s, port)) continue;
-        const int analog = !port && s->state.pad3d_enabled;
-        const unsigned b = lag ? hist[lag][port] : s->state.pad[port];
+        const int analog = !port && s->state.intback_latch3d;
+        const unsigned b = lag ? hist[lag][port] : s->state.intback_latch[port];
         if (port == 0 || (b & 0x8000u)) {              // Digital pad: ID 0x02, two bytes, no multitap
             OREG(0xf1); OREG(analog ? 0x16 : 0x02);
             OREG(~((b & 8 ? 0x80 : 0) | (b & 4 ? 0x40 : 0) | (b & 2 ? 0x20 : 0) | (b & 1 ? 0x10 : 0) |
                    (b & 0x80 ? 8 : 0) | (b & 0x10 ? 4 : 0) | (b & 0x40 ? 2 : 0) | (b & 0x20 ? 1 : 0)));   // R L D U Start A C B, active low
             OREG(~((b & 0x1000 ? 0x80 : 0) | (b & 0x100 ? 0x40 : 0) | (b & 0x200 ? 0x20 : 0) | (b & 0x400 ? 0x10 : 0) | (b & 0x800 ? 8 : 0)));   // R X Y Z L, bits 2..0 read 1
             if (analog)
-                for (unsigned i = 0; i < 4; i++) OREG(s->state.pad3d_axes[i]);
+                for (unsigned i = 0; i < 4; i++) OREG(s->state.intback_latch_axes[i]);
         } else OREG(0xf0);                              // port 2: nothing connected
     }
 #undef OREG
@@ -763,6 +769,9 @@ static void intback_schedule(Saturn *s, int status)
 {
     unsigned clocks = 952u, wait = 0;
     if (!status) {
+        // Saturnus smpc.cpp runs JR_WAIT(!vb) before the 120-clock preamble: a command issued during VBlank waits for the
+        // end of VBlank, one issued during active display scans at once.  The ports were sampled when the INTBACK
+        // command ran (see smpc_command), so the report always carries that sample.
         const unsigned phase = s->state.video_phase;
         const unsigned active = active_lines(s) * LINE_CYCLES;
         if (phase >= active) wait = FRAME_CYCLES - phase;
@@ -784,9 +793,22 @@ static void intback_schedule(Saturn *s, int status)
 
 static void smpc_command(Saturn *s, uint8_t command)
 {
+    {   // diagnostic: DEEPEEL_SAT_SMPCDBG=1 logs every command with its frame, video phase and scheduled delay
+        static int dbg = -1; if (dbg < 0) dbg = getenv("DEEPEEL_SAT_SMPCDBG") != NULL;
+        if (dbg) fprintf(stderr, "smpc cmd=%02x frame=%llu phase=%u clock=%llu ireg0=%02x ireg1=%02x pad=%04x\n", command,
+                         (unsigned long long)s->state.frame, s->state.video_phase,
+                         (unsigned long long)s->state.cycles,
+                         s->state.smpc[0x01], s->state.smpc[0x03], s->state.pad[0]);
+    }
     s->state.smpc[SMPC_OREG31] = command;
     s->state.intback_next = 0;
     if (command == SMPC_INTBACK) {
+        // Saturnus smpc.cpp calls InputCallback when the command runs: the ports are sampled then, the report is
+        // published after the scan at the end of the following VBlank.  CONTINUE reuses the same sample.
+        s->state.intback_latch[0] = s->state.pad[0];
+        s->state.intback_latch[1] = s->state.pad[1];
+        s->state.intback_latch3d = s->state.pad3d_enabled;
+        memcpy(s->state.intback_latch_axes, s->state.pad3d_axes, sizeof s->state.intback_latch_axes);
         s->state.intback_ports = s->state.smpc[0x03];
         s->state.smpc[SMPC_SR] &= ~0x20u;
         intback_schedule(s, s->state.smpc[0x01] & 1u);
@@ -890,6 +912,11 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
 
 void saturn_irqlog_add(Saturn *s, unsigned cpu, unsigned source, unsigned vector, unsigned level, uint32_t pc)
 {
+    {   // diagnostic: DEEPEEL_SAT_IRQTRACE=1 prints every accepted interrupt with its frame and video phase
+        static int tr = -1; if (tr < 0) tr = getenv("DEEPEEL_SAT_IRQTRACE") != NULL;
+        if (tr) fprintf(stderr, "irq frame=%llu cpu=%u src=%u vec=%u lvl=%u pc=%06x phase=%u\n",
+                        (unsigned long long)s->state.frame, cpu, source, vector, level, pc, s->state.video_phase);
+    }
     const unsigned ring = cpu == 2 ? 1u : 0u;
     uint8_t *e = s->state.irqlog[ring][s->state.irqlog_total[ring]++ & 255u];
     const uint32_t clock = (uint32_t)s->state.cycles;
