@@ -810,6 +810,41 @@ static int bup_hle_init(Saturn *s)
     return 1;
 }
 
+// A memory load interlocks with the next instruction reading its destination.
+// Track issue order, including the slot of a delayed control transfer.
+static unsigned load_interlock(SaturnCpu *c, unsigned op)
+{
+    const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, lo = op & 15;
+    const unsigned prev = c->pending_load;
+    c->pending_load = 0;
+    switch (op >> 12) {
+    case 0: if (lo >= 12 && lo <= 14) c->pending_load = n + 1; break;
+    case 5: case 9: case 13: c->pending_load = n + 1; break;
+    case 6: if (lo < 7 && lo != 3) c->pending_load = n + 1; break;
+    case 8: if (n == 4 || n == 5) c->pending_load = 1; break;
+    case 12: if (n >= 4 && n <= 6) c->pending_load = 1; break;
+    }
+    if (!prev) return 0;
+    const unsigned r = prev - 1;
+    switch (op >> 12) {
+    case 0:
+        if (lo == 3) return r == n; // BRAF, BSRF
+        if (lo >= 4 && lo <= 6) return !r || r == n || r == m;
+        if (lo >= 12 && lo <= 14) return !r || r == m;
+        return (lo == 7 || lo == 15) && (r == n || r == m);
+    case 1: case 2: case 3: return r == n || r == m;
+    case 4: return r == n || (lo == 15 && r == m);
+    case 5: case 6: return r == m;
+    case 7: return r == n;
+    case 8:
+        if (n <= 1) return !r || r == m;
+        if (n == 4 || n == 5) return r == m;
+        return n == 8 && !r;
+    case 12: return !r && (n <= 2 || n >= 8);
+    default: return 0;
+    }
+}
+
 static int bios_hle(Saturn *s, uint32_t pc)
 {
     if (pc == 0x000004c8u) {   // SYS_CHGSYSCK, reached through $06000328
@@ -904,6 +939,7 @@ int step_body(Saturn *s, int alternate, const int chained)
         (c->stop == SATURN_RUNNING || c->stop == SATURN_SLEEP)) {
         if (s->owed) saturn_flush(s);
         s->state.master_nmi_pending = 0;
+        c->pending_load = 0;
         saturn_irqlog_add(s, 0, SATURN_IRQ_NMI, 11, 15, pc);
         push(s, c->sr);
         push(s, pc + (c->stop == SATURN_SLEEP ? 2 : 0));
@@ -931,6 +967,7 @@ int step_body(Saturn *s, int alternate, const int chained)
         push(s, c->sr);
         push(s, c->addr_err_pc);   // the faulting instruction: the handler either repairs or resumes past it
         c->addr_err_pending = 0;
+        c->pending_load = 0;
         c->sr |= 0xf0u;
         c->pc = read_bus(s, c->vbr + 9 * 4, 4);
         if (batch) { s->owed = 5; s->last_cycles = 5; saturn_flush(s); } else { saturn_devices_tick(s, 5); s->deadline = 0; }
@@ -940,6 +977,7 @@ int step_body(Saturn *s, int alternate, const int chained)
     if (irq >= 0) {
         time_sync(s);   // the interrupt is logged and taken at the exact bus clock
         saturn_irq_ack(s, (unsigned)irq);
+        c->pending_load = 0;
         if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = (uint32_t)irq; e[2] = saturn_irq_vector(s, (unsigned)irq); e[3] = pc; }
         else s->state.ev_lost++;
         saturn_irqlog_add(s, 0, (unsigned)irq, saturn_irq_vector(s, (unsigned)irq), saturn_irq_level(s, (unsigned)irq), pc);
@@ -955,11 +993,12 @@ int step_body(Saturn *s, int alternate, const int chained)
         const uint32_t physical = pc & 0x1fffffffu;
         if (physical < 0x80000u) {
             if (s->state.slave_on) time_sync(s);
-            if (bios_hle(s, physical)) return 1;
+            if (bios_hle(s, physical)) { c->pending_load = 0; return 1; }
         }
     }
     if (!fetch(s, pc, &op)) return 0;
 execute:;
+    s->extra_cycles += load_interlock(c, op);
     unsigned cycles = 1;
 #ifdef SATURN_NATIVE_HEADER
     if (!s->interp_only && native_sequential(s, op, pc + 4)) goto complete;
@@ -1034,6 +1073,7 @@ execute:;
         if (c->stop != SATURN_RUNNING) return 0;
         uint16_t slot;
         if (!fetch(s, pc + 2, &slot)) return 0;
+        s->extra_cycles += load_interlock(c, slot);
 #ifdef SATURN_NATIVE_HEADER
         if (!s->interp_only && native_sequential(s, slot, next + 2)) goto complete;
 #endif

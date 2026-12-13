@@ -53,6 +53,7 @@ typedef struct {
     /* Misaligned data access: the bus ignores the low address bits (the access lands on the aligned address) and the
        CPU takes an address error exception (vector 9, VBR + $24) at the instruction boundary, before any interrupt. */
     uint8_t addr_err_pending;
+    uint8_t pending_load; /* GPR index plus one, zero when the load pipeline is empty */
     uint32_t addr_err_pc;
 } SaturnCpu;
 
