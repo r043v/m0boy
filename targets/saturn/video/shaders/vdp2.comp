@@ -360,7 +360,7 @@ bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out boo
         x = p.x;
         address = mapOffset * 0x20000u + (p.y * size.x + p.x) * bits / 8u;
         uint bmp = reg(0x2cu + (n >> 2) * 2u) >> ((n & 1u) * 8u);
-        palette = bmp & 7u;
+        palette = (bmp & 7u) << (mode == 0u ? 4u : 0u);  // Bitmap banks always span 256 entries.
         charCalc = (bmp & 0x10u) != 0u;
         charPriority = (bmp & 0x20u) != 0u;
     } else {

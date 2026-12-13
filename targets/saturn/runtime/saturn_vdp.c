@@ -392,7 +392,7 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
         const unsigned bpp = b->ncolors_mode == 0 ? 4 : b->ncolors_mode == 1 ? 8 : b->ncolors_mode == 4 ? 32 : 16;
         cell_addr = (b->bm_addr + (y * b->bm_w + x) * bpp / 8) & VRAM_MASK;
         ix = x; iy = 0;
-        pal = b->bm_pal << (b->ncolors_mode == 0 ? 4 : 8);
+        pal = b->bm_pal << 8;  // BMPNA selects a 256-entry bank even at 4 bpp.
         switch (b->ncolors_mode) {
         case 0: code = (vr[cell_addr] >> ((x & 1) ? 0 : 4)) & 15; break;
         case 1: code = vr[cell_addr]; break;
