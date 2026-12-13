@@ -577,7 +577,13 @@ static void command(Saturn *s)
         break;
     case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
         file_system(s, cr1 >> 8, cr1, cr2, cr3, cr4); break;
-    case 0x10: play(s, cr1, cr2, cr3, cr4); respond_status(s); break;       // Play Disc
+    case 0x10:                                                                 // Play Disc
+        play(s, cr1, cr2, cr3, cr4); respond_status(s);
+        // A CD-DA/XA play is an audio stream: the reference drive answers status SEEK without the data-track
+        // flag (bit 7 of CR1) and with ADR=2 in CR2 (0x4102), unlike a data status (0x0180/0x4101).
+        reg_set(s, REG_CR1, (uint16_t)(reg_get(s, REG_CR1) & ~0x80u));
+        reg_set(s, REG_CR2, 0x4102);
+        break;
     case 0x30: case 0x40: case 0x42: case 0x44: case 0x46: case 0x48: {
         const unsigned flags = cr1 & 255;
         if ((cr1 >> 8) == 0x30 && part == 255) cd->device_filter = 255;
