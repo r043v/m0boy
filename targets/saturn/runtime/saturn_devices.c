@@ -713,7 +713,7 @@ static void smpc_peripherals(Saturn *s)
             OREG(0xf1); OREG(analog ? 0x16 : 0x02);
             OREG(~((b & 8 ? 0x80 : 0) | (b & 4 ? 0x40 : 0) | (b & 2 ? 0x20 : 0) | (b & 1 ? 0x10 : 0) |
                    (b & 0x80 ? 8 : 0) | (b & 0x10 ? 4 : 0) | (b & 0x40 ? 2 : 0) | (b & 0x20 ? 1 : 0)));   // R L D U Start A C B, active low
-            OREG(~((b & 0x100 ? 0x80 : 0) | (b & 0x200 ? 0x40 : 0) | (b & 0x400 ? 0x20 : 0) | (b & 0x1000 ? 0x10 : 0) | (b & 0x800 ? 8 : 0)));   // X Y Z R L, bits 2..0 read 1
+            OREG(~((b & 0x1000 ? 0x80 : 0) | (b & 0x100 ? 0x40 : 0) | (b & 0x200 ? 0x20 : 0) | (b & 0x400 ? 0x10 : 0) | (b & 0x800 ? 8 : 0)));   // R X Y Z L, bits 2..0 read 1
             if (analog)
                 for (unsigned i = 0; i < 4; i++) OREG(s->state.pad3d_axes[i]);
         } else OREG(0xf0);                              // port 2: nothing connected
