@@ -71,23 +71,36 @@ static inline void m0_train_loaded(FILE *f) {
 
 /* Once a frame: somewhere to save the state when new code was just found. */
 static inline FILE *m0_scout_due(void) {
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
     static unsigned long seen;
     static time_t last;
     if (m0_scout_fd() < 0 || m0_train_frames % 64 || m0_cov_found == seen) return NULL;
     if (!m0_train_tail_bytes || time(NULL) == last) return NULL; /* one a second */
     seen = m0_cov_found;
     last = time(NULL);
+#ifdef _WIN32
+    return tmpfile();
+#else
     free(m0_scout_state);
     m0_scout_state = NULL;
     return open_memstream(&m0_scout_state, &m0_scout_bytes);
+#endif
 #else
     return NULL;
 #endif
 }
 
 static inline void m0_scout_saved(FILE *f) {
-#ifdef __linux__
+#ifdef _WIN32
+    const long n = ftell(f);
+    if (n > 0 && n < (64L << 20) && !fseek(f, 0, SEEK_SET)) {
+        unsigned char *buf = (unsigned char *)malloc((size_t)n);
+        if (buf && fread(buf, 1, (size_t)n, f) == (size_t)n)
+            m0_scout_send('S', buf, (size_t)n, m0_train_tail, m0_train_tail_bytes);
+        free(buf);
+    }
+    fclose(f);
+#elif defined(__linux__)
     if (!fclose(f))
         m0_scout_send('S', m0_scout_state, m0_scout_bytes, m0_train_tail, m0_train_tail_bytes);
 #else

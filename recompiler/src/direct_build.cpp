@@ -16,6 +16,10 @@
 #include <thread>
 
 #include "proc.h"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -175,14 +179,63 @@ fs::path downloaded_root() {
     return fs::path(base) / "m0boy" / (std::string("toolchain-") + std::string(kToolchainSha256).substr(0, 8));
 }
 
+// GCC expands default-manifest.o from its specs without quoting its installation path.
+fs::path tool_path(const fs::path& file) {
+    if (!file.has_parent_path()) return file;
+    const DWORD size = GetShortPathNameW(file.c_str(), nullptr, 0);
+    if (!size) return file;
+    std::wstring name(size, L'\0');
+    const DWORD n = GetShortPathNameW(file.c_str(), name.data(), size);
+    if (!n || n >= size) return file;
+    name.resize(n);
+    return fs::path(name);
+}
+
+bool has_sdl(const fs::path& dir) {
+    return fs::is_regular_file(dir / "flags.txt") && fs::is_regular_file(dir / "include/SDL.h")
+        && fs::is_regular_file(dir / "lib/libSDL2.a") && fs::is_regular_file(dir / "lib/libSDL2main.a");
+}
+
+bool complete(const fs::path& dir) {
+    for (const char* tool : {"gcc.exe", "g++.exe", "as.exe", "ld.exe"})
+        if (!fs::is_regular_file(dir / "toolchain/bin" / tool)) return false;
+    return has_sdl(dir / "sdl2");
+}
+
+bool win64_compiler(const fs::path& cc) {
+    std::string target;
+    m0proc::Spec probe;
+    probe.argv = {cc.string(), "-dumpmachine"};
+    return m0proc::run(probe, &target) == 0 && target.rfind("x86_64-", 0) == 0 &&
+        (target.find("mingw") != std::string::npos || target.find("windows-gnu") != std::string::npos);
+}
+
 fs::path fetch_toolchain() {
-    const fs::path root = downloaded_root();
-    if (root.empty() || getenv("M0BOY_NO_DOWNLOAD")) return {};
-    if (fs::is_regular_file(root / "toolchain" / "bin" / "gcc.exe")) return root;
+    const fs::path cache = downloaded_root();
+    if (cache.empty()) return {};
+    if (complete(cache)) return cache;
+    if (const char* off = getenv("M0BOY_NO_DOWNLOAD"); off && *off && std::string(off) != "0") return {};
     std::error_code ec;
-    fs::create_directories(root, ec);
+    fs::create_directories(cache.parent_path(), ec);
+    // Keep the lock outside the directory being published. Windows releases it on process exit.
+    struct Lock {
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        ~Lock() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    } lock;
+    const fs::path lockfile = cache.string() + ".lock";
+    for (unsigned i = 0; ; ++i) {
+        lock.handle = CreateFileW(lockfile.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (lock.handle != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_SHARING_VIOLATION || i >= 3000)
+            throw std::runtime_error("cannot lock " + lockfile.string());
+        Sleep(100);
+    }
+    if (complete(cache)) return cache;
+    const fs::path root = cache.string() + ".partial";
+    fs::remove_all(root, ec);
+    if (!fs::create_directory(root, ec)) throw std::runtime_error("cannot create " + root.string());
     const fs::path zip = root / "toolchain.zip", log = root / "download.log";
-    std::cerr << "m0boy: no C compiler found; downloading the build toolchain once (87 MB) into " << root.string() << std::endl;
+    std::cerr << "m0boy: downloading the build toolchain once (87 MB) into " << root.string() << std::endl;
     if (spawn_wait({"curl.exe", "-fL", "--retry", "3", "-o", zip.string(), kToolchainUrl}, {}, log) != 0) {
         std::cerr << "m0boy: download failed (see " << log.string() << "); fetch " << kToolchainUrl << " and unpack it beside the program" << std::endl;
         return {};
@@ -190,7 +243,7 @@ fs::path fetch_toolchain() {
     std::string out;
     m0proc::Spec spec;
     spec.argv = {"certutil", "-hashfile", zip.string(), "SHA256"};
-    m0proc::run(spec, &out);
+    if (m0proc::run(spec, &out) != 0) throw std::runtime_error("certutil SHA256 failed");
     std::string hash;   // the second line, spaces removed
     { std::istringstream in(out); std::string line; std::getline(in, line); std::getline(in, hash); }
     hash.erase(std::remove_if(hash.begin(), hash.end(), [](unsigned char c) { return std::isspace(c); }), hash.end());
@@ -204,7 +257,11 @@ fs::path fetch_toolchain() {
         return {};
     }
     fs::remove(zip, ec);
-    return root;
+    if (!complete(root)) throw std::runtime_error("incomplete MinGW/SDL2 archive");
+    // Preserve a damaged installation for diagnosis instead of merging its files.
+    if (fs::exists(cache)) fs::rename(cache, cache.string() + ".old-" + std::to_string(m0proc::process_id()));
+    fs::rename(root, cache);
+    return cache;
 }
 #endif
 
@@ -225,7 +282,11 @@ const Toolchain& toolchain() {
         }
         if (t.cc.empty())
             for (const char* n : {"gcc", "cc", "x86_64-w64-mingw32-gcc", "clang"})
-                if (!(t.cc = on_path(n)).empty()) break;
+                if (auto candidate = on_path(n); !candidate.empty()
+#ifdef _WIN32
+                    && win64_compiler(candidate)
+#endif
+                ) { t.cc = candidate; break; }
 #ifdef _WIN32
         if (t.cc.empty()) {
             const fs::path root = fetch_toolchain();
@@ -244,6 +305,10 @@ const Toolchain& toolchain() {
             }
             t.cxx = dir.empty() ? fs::path(cxx) : fs::path(dir) / cxx;
         }
+#ifdef _WIN32
+        t.cc = tool_path(t.cc);
+        t.cxx = tool_path(t.cxx);
+#endif
         t.gnu = t.cc.filename().string().find("clang") == std::string::npos;
         // the tools beside a bundled compiler (as, ld, cc1) are found through PATH
         if (t.cc.has_parent_path()) {
@@ -273,7 +338,12 @@ Sdl2 sdl2_flags() {
         }
         fs::path dir = self_dir() / "sdl2";
 #ifdef _WIN32
-        if (!fs::is_regular_file(dir / "flags.txt") && !downloaded_root().empty()) dir = downloaded_root() / "sdl2";
+        if (!fs::is_regular_file(dir / "flags.txt")) {
+            const auto cache = fetch_toolchain();
+            if (cache.empty()) throw std::runtime_error("SDL2 missing: install sdl2/ beside the executable or set M0BOY_SDL2_CFLAGS and M0BOY_SDL2_LIBS");
+            dir = cache / "sdl2";
+        }
+        dir = tool_path(dir);
 #endif
         if (fs::is_regular_file(dir / "flags.txt")) {
             std::istringstream in(slurp(dir / "flags.txt"));
@@ -281,8 +351,16 @@ Sdl2 sdl2_flags() {
             std::getline(in, c);
             std::getline(in, l);
             auto expand = [&](std::string s) {
-                for (size_t at; (at = s.find("@DIR@")) != std::string::npos;) s.replace(at, 5, dir.generic_string());
-                return split_words(s);
+                auto args = split_words(s);
+                const auto path = dir.generic_string();
+                for (auto& arg : args) {
+                    size_t at = arg.find("@DIR@");
+                    while (at != std::string::npos) {
+                        arg.replace(at, 5, path);
+                        at = arg.find("@DIR@", at + path.size());
+                    }
+                }
+                return args;
             };
             f.cflags = expand(c);
             f.libs = expand(l);
@@ -299,9 +377,11 @@ Sdl2 sdl2_flags() {
         f.cflags = split_words(query("sdl2-config", "--cflags"));
         f.libs = split_words(query("sdl2-config", "--libs"));
         if (!f.libs.empty()) return f;
-#endif
         f.cflags = {"-I/usr/include/SDL2"};
         f.libs = {"-lSDL2"};
+#else
+        throw std::runtime_error("missing SDL2 flags in " + dir.string());
+#endif
         return f;
     }();
     return flags;
@@ -366,13 +446,13 @@ std::vector<fs::path> dependencies(const fs::path& depfile) {
     return deps;
 }
 
-bool up_to_date(const fs::path& object, const fs::path& source, const std::string& command) {
+bool up_to_date(const fs::path& object, const fs::path& source, const std::string& command, const fs::path& cwd) {
     std::error_code ec;
     if (!fs::is_regular_file(object, ec) || slurp(object.string() + ".cmd") != command) return false;
     const auto stamp = fs::last_write_time(object, ec);
     if (fs::last_write_time(source, ec) > stamp) return false;
     for (const auto& d : dependencies(object.string() + ".d"))
-        if (fs::exists(d, ec) && fs::last_write_time(d, ec) > stamp) return false;
+        if (!fs::exists(cwd / d, ec) || fs::last_write_time(cwd / d, ec) > stamp) return false;
     return true;
 }
 
@@ -453,7 +533,20 @@ static std::vector<fs::path> direct_build_in(const fs::path& project, const Dire
     if (tc.cc.empty()) throw std::runtime_error("no C compiler found (M0BOY_CC, toolchain/ beside the program, or gcc in PATH)");
     std::vector<Program> programs = parse(project);
     for (Program& prog : programs) fold_blocks(prog, project, options.build_dir);
-    const Flavour fl = flavour(options);
+    // Binutils may use the system code page even when the caller uses UTF-8.
+    // Compile and train in the same directory so object and profile paths stay relative.
+    fs::path cwd;
+    DirectOptions flags = options;
+#ifdef _WIN32
+    cwd = fs::absolute(options.build_dir);
+#endif
+    const auto argument = [&](const fs::path& file) {
+        if (cwd.empty()) return file.string();
+        const auto relative = fs::absolute(file).lexically_relative(cwd);
+        return relative.empty() ? file.string() : relative.generic_string();
+    };
+    if (!flags.pgo_dir.empty()) flags.pgo_dir = argument(flags.pgo_dir);
+    const Flavour fl = flavour(flags);
     fs::create_directories(options.build_dir);
     std::vector<fs::path> built;
 
@@ -482,12 +575,12 @@ static std::vector<fs::path> direct_build_in(const fs::path& project, const Dire
             c.insert(c.end(), fl.compile.begin(), fl.compile.end());
             c.insert(c.end(), fl.both.begin(), fl.both.end());
             if (lto) c.push_back("-flto=auto");
-            for (const auto& i : prog.includes) c.push_back("-I" + (project / i).string());
+            for (const auto& i : prog.includes) c.push_back("-I" + argument(project / i));
             for (const auto& d : prog.defines) c.push_back("-D" + d);
             if (prog.sdl2) for (const auto& f : sdl2_flags().cflags) c.push_back(f);
             c.insert(c.end(), prog.flags.begin(), prog.flags.end());
             c.insert(c.end(), s.flags.begin(), s.flags.end());   // after the defaults: an -O of the source wins
-            c.insert(c.end(), {"-MMD", "-MF", j.object.string() + ".d", "-o", j.object.string(), j.source.string()});
+            c.insert(c.end(), {"-MMD", "-MF", argument(j.object) + ".d", "-o", argument(j.object), argument(j.source)});
             for (const auto& a : c) j.line += a + " ";
             jobs.push_back(std::move(j));
         }
@@ -505,9 +598,9 @@ static std::vector<fs::path> direct_build_in(const fs::path& project, const Dire
                     if (!failure.empty()) return;
                 }
                 Job& j = jobs[i];
-                if (up_to_date(j.object, j.source, j.line)) continue;
+                if (up_to_date(j.object, j.source, j.line, cwd)) continue;
                 const fs::path log = j.object.string() + ".log";
-                const int rc = spawn_wait(j.command, {}, log);
+                const int rc = spawn_wait(j.command, cwd, log);
                 if (rc != 0) {
                     std::lock_guard<std::mutex> lock(mu);
                     if (failure.empty()) failure = j.source.string() + ": compile failed (" + std::to_string(rc) + ")\n" + slurp(log);
@@ -531,7 +624,7 @@ static std::vector<fs::path> direct_build_in(const fs::path& project, const Dire
         for (const auto& j : jobs) any_cxx = any_cxx || j.src.cxx;
         const fs::path exe = options.build_dir / m0proc::exe_name(prog.name);
         std::vector<std::string> link = {any_cxx ? tc.cxx.string() : tc.cc.string()};
-        for (const auto& j : jobs) link.push_back(j.object.string());
+        for (const auto& j : jobs) link.push_back(argument(j.object));
         link.insert(link.end(), fl.both.begin(), fl.both.end());
         if (lto) link.insert(link.end(), {"-flto=auto", "-O3"});
         if (prog.strip) link.push_back("-s");
@@ -540,7 +633,7 @@ static std::vector<fs::path> direct_build_in(const fs::path& project, const Dire
         link.push_back("-static");
 #endif
         link.insert(link.end(), prog.ldflags.begin(), prog.ldflags.end());
-        link.insert(link.end(), {"-o", exe.string()});
+        link.insert(link.end(), {"-o", argument(exe)});
         for (const auto& l : prog.libs) link.push_back("-l" + l);
         if (prog.sdl2) for (const auto& l : sdl2_flags().libs) link.push_back(l);
         std::string line;
@@ -550,7 +643,7 @@ static std::vector<fs::path> direct_build_in(const fs::path& project, const Dire
         const bool fresh = rebuilt == 0 && fs::is_regular_file(exe, ec) && slurp(cmdfile) == line;
         if (!fresh) {
             const fs::path log = exe.string() + ".log";
-            const int rc = spawn_wait(link, {}, log);
+            const int rc = spawn_wait(link, cwd, log);
             if (rc != 0) throw std::runtime_error(exe.string() + ": link failed (" + std::to_string(rc) + ")\n" + slurp(log));
             std::ofstream(cmdfile, std::ios::binary) << line;
             fs::remove(log, ec);
@@ -564,6 +657,9 @@ static std::vector<fs::path> direct_build_in(const fs::path& project, const Dire
  * apostrophe in a path breaks ("Bonk's Big Adventure.deepeel"): such a build
  * directory is reached through a symlink with a plain name. */
 std::vector<fs::path> direct_build(const fs::path& project, const DirectOptions& options) {
+#ifdef _WIN32
+    return direct_build_in(project, options);
+#else
     const std::string real = options.build_dir.string();
     if (real.find_first_of("'\"`$\\") == std::string::npos) return direct_build_in(project, options);
     std::error_code ec;
@@ -590,6 +686,7 @@ std::vector<fs::path> direct_build(const fs::path& project, const DirectOptions&
         if (t.compare(0, from.size(), from) == 0) f = fs::path(real + t.substr(from.size()));
     }
     return out;
+#endif
 }
 
 }  // namespace m0build

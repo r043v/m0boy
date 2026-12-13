@@ -48,8 +48,12 @@ __attribute__((weak)) __thread int m0_cov_suspect;
 #ifdef __cplusplus
 }
 #endif
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 #include <errno.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -59,11 +63,14 @@ static inline int m0_scout_fd(void) {
     if (fd == -2) {
         const char *s = getenv("M0_SCOUT_FD");
         fd = s ? atoi(s) : -1;
+#ifdef _WIN32
+        if (fd >= 0) _setmode(fd, _O_BINARY);
+#endif
     }
     return fd;
 }
 
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 static inline void m0_scout_write(const void *data, size_t bytes) {
     const char *p = (const char *)data;
     while (bytes) {
@@ -86,7 +93,11 @@ static inline void m0_scout_send(char tag, const void *a, size_t an, const void 
 #ifdef __cplusplus
 extern "C" {
 #endif
+#ifdef _WIN32
+__declspec(selectany) unsigned long m0_cov_found = 0;
+#else
 __attribute__((weak)) unsigned long m0_cov_found;
+#endif
 #ifdef __cplusplus
 }
 #endif
@@ -178,7 +189,7 @@ static FILE *m0_cov_open(const char *path, const char *header) {
  * the platform's recompiler expects them. */
 static inline int m0_cov_on(const char *header) {
     static __thread int state = -1;
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
     if (state < 0 && m0_scout_fd() >= 0) {
         m0_scout_send('H', header, strlen(header), "", 0);
         state = 1;
@@ -201,7 +212,7 @@ static void m0_cov_add(unsigned long rom, const char *format, ...) {
     vsnprintf(line, sizeof line, format, args);
     va_end(args);
     if (!m0_cov_fresh(m0_cov_line_key(line))) return;
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
     m0_cov_found++;
     if (m0_scout_fd() >= 0) {
         char at[40];

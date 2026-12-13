@@ -458,9 +458,13 @@ static void ship(const Plan& p, const fs::path& project, const std::vector<fs::p
     for (const auto& file : files)
         fs::copy_file(file, rel / file.filename(), fs::copy_options::overwrite_existing);
     if (!command.empty()) {
+#ifdef _WIN32
+        std::ofstream(rel / "run.cmd") << "@echo off\nsetlocal DisableDelayedExpansion\ncd /d \"%~dp0\" || exit /b 1\n" << command.substr(2) << " %*\n";
+#else
         std::ofstream(rel / "run.sh") << "#!/bin/sh\ncd \"$(dirname \"$0\")\" && exec " << command << " \"$@\"\n";
         fs::permissions(rel / "run.sh", fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
                         fs::perm_options::add);
+#endif
     }
     if (!files.empty() && p.target == "pc" && result)
         snprintf(result->program, sizeof result->program, "%s", (rel / files.front().filename()).string().c_str());
@@ -472,7 +476,11 @@ static void ship(const Plan& p, const fs::path& project, const std::vector<fs::p
     std::ofstream(rel / "README.txt") << p.name << " - " << p.system << " recompiled for " << p.target << " by m0boy\n"
         << "coverage: " << (!cov.empty() ? cov.filename().string() : std::string("none (static walk)")) << "\n"
         << (command.empty() ? "Controls and options: the in-game menu; states and saves go beside the executable.\n"
+#ifdef _WIN32
+                            : "Run: run.cmd\n")
+#else
                             : "Run: ./run.sh\n")
+#endif
         << "Counts printed by the tools are observations of this build, not hardware measurements.\n";
     make_tar(p.out / (stem + "-release.tar.gz"), {{rel, stem + "-release"}});
     const std::string root = stem + "-source";
@@ -483,11 +491,17 @@ static void ship(const Plan& p, const fs::path& project, const std::vector<fs::p
     say("done: " + p.out.string());
 }
 
-// One word of a /bin/sh command line.
-static std::string quoted(const std::string& word) {
+// One filename in the generated launcher.
+static std::string launcher_quote(const std::string& word) {
+#ifdef _WIN32
+    std::string out = "\"";
+    for (char c : word) { if (c == '%') out += '%'; out += c; }
+    return out + "\"";
+#else
     std::string out = "'";
     for (char c : word) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
     return out + "'";
+#endif
 }
 
 // The reference build (M0BOY_CMAKE=1, to compare a binary with the compiler-only one): the only use of CMake left.
@@ -545,19 +559,19 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         std::vector<fs::path> files;
         std::string command;
         if (system == "saturn") {
-            files = {build / "saturn_host"};
-            command = "./saturn_host " + quoted(rom.string());
+            files = {build / m0proc::exe_name("saturn_host")};
+            command = "./saturn_host " + launcher_quote(rom.string());
         } else if (system == "neogeo") {
-            files = {build / "neogeo_host", rom};
-            command = "./neogeo_host " + quoted(rom.filename().string()) + " --play";
+            files = {build / m0proc::exe_name("neogeo_host"), rom};
+            command = "./neogeo_host " + launcher_quote(rom.filename().string()) + " --play";
         } else if (fs::is_regular_file(project / "app/settings.sh")) {
             // the recompiled application: the player and the application it runs
             std::string app;
             for (const auto& e : fs::directory_iterator(project / "app"))
                 if (e.path().stem() == "app" && e.path().extension() != ".code") app = e.path().filename().string();
-            const fs::path player = build / (target == "pc" ? "m0_gp32_sdl" : "m0_gp32_boot");
+            const fs::path player = build / (target == "pc" ? m0proc::exe_name("m0_gp32_sdl") : "m0_gp32_boot");
             files = {player, project / "app" / app};
-            command = "./" + player.filename().string() + " --hle " + app + " --eeprom gp32.eeprom";
+            command = "./" + player.filename().string() + " --hle " + launcher_quote(app) + " --eeprom gp32.eeprom";
         } else say("warning: no deepeel code map: the project interprets the application");
         ship(p, project, files, command, cov, png, result);
         return;
@@ -696,11 +710,21 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
                     std::sort(states.begin(), states.end());
                     const size_t most = 600, step = states.size() > most ? states.size() / most : 1;
                     const fs::path list = out / "pgo.states";
+                    // The generated player runs in b and may use a different code page.
+                    const auto training_path = [&](const fs::path& path) {
+#ifdef _WIN32
+                        if (direct) {
+                            auto rel = path.lexically_relative(b);
+                            if (!rel.empty()) return rel.string();
+                        }
+#endif
+                        return path.string();
+                    };
                     std::ofstream lf(list);
                     size_t used = 0;
-                    for (size_t i = 0; i < states.size() && used < most; i += step, used++) lf << states[i] << '\n';
+                    for (size_t i = 0; i < states.size() && used < most; i += step, used++) lf << training_path(states[i]) << '\n';
                     say("pgo: training from " + std::to_string(used) + " of deepeel's " + std::to_string(states.size()) + " snapshots");
-                    m0proc::set_env("M0_TRAIN_STATES", list.string());
+                    m0proc::set_env("M0_TRAIN_STATES", training_path(list));
                 }
                 if (shared_hw) {
                     if (states.empty()) m0proc::set_env("M0_FRAMES", "3600", false);

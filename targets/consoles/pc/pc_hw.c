@@ -163,7 +163,7 @@ void m0_lcd_fill(uint16_t color) {
  * second, for deepeel's live tiles, and nothing is presented. */
 static void publish_frame(void) {
 #ifdef M0_COV_AVAILABLE
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
     static uint64_t count;
     static struct timespec last;
     struct timespec now; /* the real clock: m0_micros runs ahead in turbo */
