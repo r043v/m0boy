@@ -475,6 +475,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     frt_tick(oc, &s->state.frt_acc, cycles);
     wdt_tick(oc, &s->state.wdt_acc, &s->state.irq_pending, cycles);
     if (s->state.in_slave) { s->state.slave_cycles += cycles; return; }   // the slave only advances its own on-chip timers
+    saturn_dmac_advance(s, cycles);
     s->state.cycles += cycles;
     saturn_cd_advance(s, cycles);
     if (s->state.cycles >= s->state.smpc_rtc_next) {

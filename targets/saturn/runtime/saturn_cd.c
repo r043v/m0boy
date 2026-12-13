@@ -290,7 +290,7 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     cd->end_pause_cycles = 0; cd->end_efls = 0;   // a new stream replaces a play end that has not landed yet
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
     cd->seek_cycles = drive_fast() ? 0 : seek_time(old_fad, fad);
-    cd->status = cd->seek_cycles ? ST_BUSY : ST_SEEK;
+    cd->status = ST_SEEK;   // the drive reports SEEK while the pickup travels (Saturnus STATUS_SEEK), not BUSY
     // Before sector delivery the drive clock counts down seek startup.
     // These clocks are already included in seek_time().
     if (cd->seek_cycles)

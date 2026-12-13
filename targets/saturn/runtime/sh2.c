@@ -146,6 +146,7 @@ static inline void time_sync(Saturn *s)
 // The same before a bus access: the slave's own on-chip registers are always up to date.
 static inline void bus_sync(Saturn *s, uint32_t addr)
 {
+    if (s->in_dmac) return;   // a DMAC access is part of a transfer already priced in bus cycles
     if (!(s->state.in_slave && addr >= SATURN_ONCHIP_BASE)) time_sync(s);
 }
 
@@ -211,9 +212,9 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     }
     // Saturnus BusRW: backup RAM takes eight bus cycles per 16-bit transfer.
     // Count once per transfer, including the disconnected high byte.
-    if (saturn_physical(addr) - 0x00180000u < 0x80000u)
+    if (!s->in_dmac && saturn_physical(addr) - 0x00180000u < 0x80000u)
         s->extra_cycles += width == 4 ? 16 : 8;
-    if (saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_read_cost(addr);
+    if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_read_cost(addr);
     bus_sync(s, addr);
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
@@ -284,34 +285,124 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
 
 // SH7604 DMAC (on-chip, $FFFFFF80): per channel SAR, DAR, TCR (24 bit), CHCR; DMAOR at $FFFFFFB0.  A word-wise
 // transfer starts when both CHCR.DE and DMAOR.DME are set (auto-request, cycle-steal): TCR units of 1, 2, 4
-// or 16 bytes (CHCR.TS), source/destination fixed, incremented or decremented (SM/DM).  The whole block moves at
-// once; TE is set at the end and IE requests the channel interrupt.  Not modelled: external requests, DMAOR.NMIF/AE,
-// channel priority/round-robin timing, dual-address-mode bus cycles.
-static void dmac_run(Saturn *s, unsigned ch)
+// or 16 bytes (CHCR.TS), source/destination fixed, incremented or decremented (SM/DM).  The transfer is timed:
+// it moves one unit for every `cost` bus cycles, where `cost` is the reference drive's price for the source and
+// destination regions (Saturnus BusRW: 6 cycles to read the high work RAM, 5 to write the VDP2, ...).  The CPU
+// keeps running meanwhile; CHCR reads DE=1 TE=0 until the last unit, then TE is set and IE requests the channel
+// interrupt.  Not modelled: external requests, DMAOR.NMIF/AE handling, round-robin timing between the channels.
+static unsigned dma_access_cost(uint32_t addr, unsigned width, int write)
+{
+    const uint32_t p = saturn_physical(addr);
+    const unsigned halves = width >= 4 ? 2 : 1;   // a 32-bit transfer splits into two 16-bit accesses
+    unsigned per;
+    if (p - SATURN_WRAM_H < 0x02000000u) per = write ? 3 : 6;        // high work RAM
+    else if (p - SATURN_WRAM_L < SATURN_WRAM_SIZE) per = 7;           // low work RAM
+    else if (p < 0x00100000u) per = 8;                                // BIOS ROM
+    else if (p - 0x00100000u < 0x00080000u) per = 0;                  // SMPC: BusRW leaves the timestamp alone
+    else if (p - 0x00180000u < 0x00080000u) per = 8;                  // backup RAM
+    else if (p - 0x01000000u < 0x01000000u) per = 8;                  // FRT trigger region
+    else if (p - 0x05a00000u < 0x00200000u) per = 13;                 // SCSP
+    else if (p - SATURN_VDP1 < 0x00180000u) per = write ? 6 : 10;     // VDP1
+    else if (p - SATURN_VDP2 < 0x001c0000u) per = write ? 5 : 10;     // VDP2
+    else if (p - 0x05fe0000u < 0x00010000u) per = write ? 4 : 8;      // SCU registers
+    else per = 4;                                                     // unknown
+    return per * halves;
+}
+
+static void dmac_finish(Saturn *s, unsigned ch)
 {
     const uint32_t base = 0x80u + ch * 0x10u;
-    uint32_t sar = chip32(s, base), dar = chip32(s, base + 4), tcr = chip32(s, base + 8) & 0xffffffu, chcr = chip32(s, base + 12);
-    if (!(chcr & 1) || (chcr & 2) || !(chip32(s, 0xb0) & 1)) return;
+    SaturnDmaChannel *d = &s->state.dmac[ch];
+    chip32_set(s, base + 8, 0);
+    chip32_set(s, base + 12, d->chcr | 2u);
+    if (d->chcr & 4) s->state.irq_pending |= 1u << (SATURN_IRQ_DMAC0 + ch);
+    d->active = 0;
+    static int dl = -1;
+    if (dl < 0) dl = getenv("DEEPEEL_SAT_DMALOG") != NULL;
+    if (dl) fprintf(stderr, "dmadone ch%u frame=%llu pc=%08x\n", ch, (unsigned long long)s->state.frame, s->state.cpu.pc);
+}
+
+static void dmac_step_unit(Saturn *s, unsigned ch)
+{
+    SaturnDmaChannel *d = &s->state.dmac[ch];
+    const unsigned width = d->unit == 16 ? 4 : d->unit;
+    s->in_dmac = 1;
+    if (d->unit == 16) {   // four longwords, source increments by 16, destination follows DM
+        uint32_t buf[4];
+        for (unsigned i = 0; i < 4; i++) buf[i] = read_bus(s, d->sar + 4 * i, 4);
+        d->sar += 16;
+        for (unsigned i = 0; i < 4 && d->tcr; i++) {
+            write_bus(s, d->dar, 4, buf[i]);
+            d->dar += (uint32_t)d->dstep;
+            d->tcr--;
+        }
+    } else {
+        for (unsigned o = 0; o < d->unit; o += width) write_bus(s, d->dar + o, width, read_bus(s, d->sar + o, width));
+        d->sar += (uint32_t)d->sstep;
+        d->dar += (uint32_t)d->dstep;
+        d->tcr--;
+    }
+    s->in_dmac = 0;
+    const uint32_t base = 0x80u + ch * 0x10u;
+    chip32_set(s, base, d->sar); chip32_set(s, base + 4, d->dar);
+    chip32_set(s, base + 8, d->tcr & 0xffffffu);
+    if (!d->tcr) dmac_finish(s, ch);
+}
+
+static void dmac_start(Saturn *s, unsigned ch)
+{
+    const uint32_t base = 0x80u + ch * 0x10u;
+    const uint32_t chcr = chip32(s, base + 12) & 0xffffu;
+    if ((chcr & 3u) != 1u || (chip32(s, 0xb0) & 7u) != 1u) return;   // DE, not TE; DME up, no NMIF/AE
     static const unsigned unit_bytes[4] = { 1, 2, 4, 16 };
+    SaturnDmaChannel *d = &s->state.dmac[ch];
+    d->chcr = (uint16_t)chcr;
+    d->sar = chip32(s, base); d->dar = chip32(s, base + 4);
+    d->tcr = chip32(s, base + 8) & 0xffffffu;
+    if (!d->tcr) d->tcr = 0x1000000u;
+    d->unit = (uint8_t)unit_bytes[(chcr >> 10) & 3];
+    const unsigned unit = d->unit;
+    d->sstep = ((chcr >> 12) & 3) == 1 ? (int8_t)unit : ((chcr >> 12) & 3) == 2 ? (int8_t)-(int)unit : 0;
+    d->dstep = ((chcr >> 14) & 3) == 1 ? (int8_t)unit : ((chcr >> 14) & 3) == 2 ? (int8_t)-(int)unit : 0;
+    const unsigned width = unit == 16 ? 4 : unit;
+    d->cost = dma_access_cost(d->sar, width, 0) + dma_access_cost(d->dar, width, 1);
+    if (!d->cost) d->cost = 1;
+    d->acc = 0;
+    d->active = 1;
     {   // diagnostic: DEEPEEL_SAT_DMALOG=1 logs every started DMA transfer
         static int dl = -1;
         if (dl < 0) dl = getenv("DEEPEEL_SAT_DMALOG") != NULL;
-        if (dl) fprintf(stderr, "dma ch%u sar=%08x dar=%08x tcr=%06x chcr=%04x frame=%llu pc=%08x\n", ch, sar, dar, tcr, chcr,
-                        (unsigned long long)s->state.frame, s->state.cpu.pc);
+        if (dl) fprintf(stderr, "dma ch%u sar=%08x dar=%08x tcr=%06x chcr=%04x frame=%llu pc=%08x cost=%u\n", ch, d->sar, d->dar, d->tcr,
+                        chcr, (unsigned long long)s->state.frame, s->state.cpu.pc, d->cost);
     }
-    const unsigned unit = unit_bytes[(chcr >> 10) & 3], width = unit == 16 ? 4 : unit;
-    const int sstep = ((chcr >> 12) & 3) == 1 ? (int)unit : ((chcr >> 12) & 3) == 2 ? -(int)unit : 0;
-    const int dstep = ((chcr >> 14) & 3) == 1 ? (int)unit : ((chcr >> 14) & 3) == 2 ? -(int)unit : 0;
-    if (!tcr) tcr = 0x1000000u;
-    s->in_dmac = 1;
-    for (; tcr; tcr--) {
-        for (unsigned o = 0; o < unit; o += width) write_bus(s, dar + o, width, read_bus(s, sar + o, width));
-        sar += (uint32_t)sstep; dar += (uint32_t)dstep;
+}
+
+/* Advance the running channels by `cycles` of bus clock, moving one unit per `cost` cycles.  Called by the
+ * device tick, so the transfer length follows the same clock as the VBlank and the CD block. */
+void saturn_dmac_advance(Saturn *s, unsigned cycles)
+{
+    for (unsigned ch = 0; ch < 2; ch++) {
+        SaturnDmaChannel *d = &s->state.dmac[ch];
+        if (!d->active) continue;
+        d->acc += cycles;
+        while (d->active && d->acc >= d->cost) { d->acc -= d->cost; dmac_step_unit(s, ch); }
     }
-    s->in_dmac = 0;
-    chip32_set(s, base, sar); chip32_set(s, base + 4, dar); chip32_set(s, base + 8, 0);
-    chip32_set(s, base + 12, chcr | 2u);
-    if (chcr & 4) s->state.irq_pending |= 1u << (SATURN_IRQ_DMAC0 + ch);
+}
+
+/* A write to CHCR (channel start/stop) or DMAOR (controller enable) re-evaluates the channels. */
+static void dmac_write(Saturn *s, uint32_t physical, uint32_t value)
+{
+    if (physical == 0xffffff8cu || physical == 0xffffff9cu) {
+        const unsigned ch = physical == 0xffffff9cu;
+        const uint32_t chcr = value & 0xffffu;
+        if ((chcr & 3u) != 1u) s->state.dmac[ch].active = 0;   // DE cleared or TE written: stop
+        else dmac_start(s, ch);
+    } else if (physical == 0xffffffb0u) {
+        for (unsigned ch = 0; ch < 2; ch++) {
+            if (!(value & 1u) || ((chip32(s, 0x80u + ch * 0x10u + 12) & 3u) != 1u)) s->state.dmac[ch].active = 0;
+            else dmac_start(s, ch);
+        }
+    }
 }
 
 static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
@@ -367,12 +458,9 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     }
     if (physical - 0x01000000u < 0x01000000u && (width != 1 || (physical & 1)))   // MINIT / SINIT
         saturn_ici(s, !((physical >> 23) & 1));   // $01000000 (MINIT) reaches the slave's FRT, $01800000 (SINIT) the master's: the game's master wakes its slave queue with a write at $21000000
-    if (width == 4 && (physical == 0xffffff8cu || physical == 0xffffff9cu)) dmac_run(s, physical == 0xffffff9cu);
-    // A channel can already be armed when software enables the controller.
-    if (width == 4 && physical == 0xffffffb0u && (value & 1)) {
-        dmac_run(s, 0);
-        dmac_run(s, 1);
-    }
+    // A channel starts when its CHCR.DE goes up, or when DMAOR.DME enables an already armed one.
+    if (width == 4 && (physical == 0xffffff8cu || physical == 0xffffff9cu || physical == 0xffffffb0u))
+        dmac_write(s, physical, value);
     if (width == 4 && physical - 0xffffff00u < 0x20u) {   // the mirror at 20-3F is not modelled
         const uint32_t reg = physical & 0x1fu;
         if (reg == 0x04 || reg == 0x14) divu_write(s, reg);

@@ -65,6 +65,19 @@ typedef struct {
     uint32_t wdt_acc, frt_acc;
 } SaturnSh2Side;   /* everything that is per SH-2: registers, on-chip block, pending on-chip interrupts, timer phases */
 
+/* One SH7604 DMAC channel while a transfer is running.  The transfer is cycle-steal: the CPU keeps
+ * executing and the block moves as the bus clock advances, at the cost of the accesses it performs
+ * (Saturnus BusRW: six cycles to read the high work RAM, five to write the VDP2, and so on). */
+typedef struct {
+    uint32_t sar, dar, tcr;   /* transfer address and count, mirrored to the on-chip registers */
+    uint32_t acc;             /* bus cycles accumulated toward the next unit */
+    unsigned cost;            /* bus cycles per unit, from the source and destination regions */
+    uint16_t chcr;            /* control register, for TE, IE and the address steps */
+    uint8_t unit;             /* bytes per unit: 1, 2, 4 or 16 */
+    int8_t sstep, dstep;      /* address step per unit, in bytes */
+    uint8_t active;
+} SaturnDmaChannel;
+
 #define SATURN_CD_SELECTORS 24u
 typedef struct {
     uint32_t start, range;
@@ -145,6 +158,7 @@ typedef struct {
     uint8_t vdp1_manual_pending;
     uint64_t sprite_end_at;   /* master clock at which the running VDP1 drawing ends (0 = idle) */
     uint64_t smpc_done;       /* master clock at which the running SMPC command clears SF */
+    SaturnDmaChannel dmac[2];  /* on-chip DMAC channels in flight (the transfer advances with the bus clock) */
     uint8_t master_nmi_pending;   /* SMPC completion raises an edge on the master NMI pin */
     uint8_t smpc_reset_disabled; /* RESENAB / RESDISA, reported by INTBACK OREG0 bit 6 */
     uint8_t intback_status, intback_ports; /* latched request and port modes */
