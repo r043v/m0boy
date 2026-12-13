@@ -87,7 +87,7 @@ static unsigned v1_gouraud(unsigned color, const unsigned shade[4], double x, do
         const int a = (shade[0] >> shift) & 31, b = (shade[1] >> shift) & 31;
         const int c = (shade[2] >> shift) & 31, d = (shade[3] >> shift) & 31;
         const double left = a + (d - a) * y, right = b + (c - b) * y;
-        const int channel = (int)((color >> shift) & 31) + (int)(left + (right - left) * x) - 16;
+        const int channel = (int)((color >> shift) & 31) + (int)(left + (right - left) * x);   // shade 0 = no change (Mednafen gouraud_lut)
         result |= (unsigned)(channel < 0 ? 0 : channel > 31 ? 31 : channel) << shift;
     }
     return result;
@@ -153,6 +153,9 @@ static void vdp1_draw(const Saturn *s, V1 *v)
         const unsigned ctrl = r16(m, addr), link = r16(m, addr + 2) * 8u;
         if (ctrl & 0x8000) break;                                     // END
         const unsigned pmod = r16(m, addr + 4), colr = r16(m, addr + 6), src = r16(m, addr + 8) * 8u, size = r16(m, addr + 10);
+        { static int cmdt = -1; if (cmdt < 0) cmdt = getenv("DEEPEEL_SAT_VDP1CMD") ? 1 : 0;
+          if (cmdt && ((pmod & 7) == 4 || (pmod & 0x100)) && (unsigned)s->state.frame >= 1380 && (unsigned)s->state.frame <= 1400)
+              fprintf(stderr, "v1cmd frame=%u addr=%u ctrl=%04x pmod=%04x colr=%04x src=%05x size=%04x grda=%04x shades=%04x %04x %04x %04x\n", (unsigned)s->state.frame, addr, ctrl, pmod, colr, src, size, r16(m, addr + 28), r16(m, (r16(m, addr + 28) * 8u)), r16(m, (r16(m, addr + 28) * 8u) + 2), r16(m, (r16(m, addr + 28) * 8u) + 4), r16(m, (r16(m, addr + 28) * 8u) + 6)); }
         int p[8];
         for (int i = 0; i < 8; i++) p[i] = s16(m, addr + 12 + i * 2);
         if (!(ctrl & 0x4000)) {                                       // SKIP bit clear: execute the command
