@@ -683,9 +683,21 @@ static void smpc_peripherals(Saturn *s)
     uint8_t *o = &s->state.smpc[0x21];                  // OREG0.., one per odd byte
     unsigned n = 0;
 #define OREG(v) (o[2 * n++] = (uint8_t)(v))
+    static int padlag = -2; if (padlag == -2) padlag = getenv("DEEPEEL_SAT_PADLAG") ? atoi(getenv("DEEPEEL_SAT_PADLAG")) : 0;
+    static long padlag_from = -1; if (padlag_from < 0) padlag_from = getenv("DEEPEEL_SAT_PADLAG_FROM") ? atol(getenv("DEEPEEL_SAT_PADLAG_FROM")) : 0;
+    static unsigned lag_frame = ~0u; static uint16_t hist[8][2];
+    const unsigned lag = padlag > 0 && (long)s->state.frame >= padlag_from ? (unsigned)(padlag > 7 ? 7 : padlag) : 0;
+    if (lag) {   // N frames of SMPC response latency, as on the reference hardware
+        const unsigned f = (unsigned)s->state.frame;
+        if (f != lag_frame) {
+            lag_frame = f;
+            for (unsigned i = 7; i > 0; i--) { hist[i][0] = hist[i - 1][0]; hist[i][1] = hist[i - 1][1]; }
+            hist[0][0] = (uint16_t)s->state.pad[0]; hist[0][1] = (uint16_t)s->state.pad[1];
+        }
+    }
     for (unsigned port = 0; port < 2; port++) {
         const int analog = !port && s->state.pad3d_enabled;
-        const unsigned b = s->state.pad[port];
+        const unsigned b = lag ? hist[lag][port] : s->state.pad[port];
         if (port == 0 || (b & 0x8000u)) {              // Digital pad: ID 0x02, two bytes, no multitap
             OREG(0xf1); OREG(analog ? 0x16 : 0x02);
             OREG(~((b & 8 ? 0x80 : 0) | (b & 4 ? 0x40 : 0) | (b & 2 ? 0x20 : 0) | (b & 1 ? 0x10 : 0) |

@@ -294,18 +294,31 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd begin f%u fad=%x n=%u file=%d seek=%u pc=%08x pr=%08x\n", (unsigned)s->state.frame, fad, count, file, cd->seek_cycles, s->state.cpu.pc, s->state.cpu.pr);
 }
 
+// Play takes a frame address when bit 23 is set, otherwise a track in bits 8-15 and an index in bits 0-7
+// (the same encoding the TOC uses).  All ones mean "no change".
+static uint32_t play_track_fad(const Saturn *s, uint32_t value, int end)
+{
+    const SaturnToc *t = s->disc_toc;
+    const unsigned track = (value >> 8) & 0xff;
+    if (!end) {
+        if (track >= 1 && t && track <= t->count) return t->track[track - 1] & 0xffffffu;
+        return FAD_ORIGIN;   // a missing or zero track: the data track, as before
+    }
+    // The end is the start of the next track: track 17 plays through the whole of track 17.
+    if (t && track < t->count) return t->track[track] & 0xffffffu;
+    return lead_out_fad(s);
+}
+
 static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t cr4)
 {
     s->state.cdb.options = 0;
     SaturnCd *cd = &s->state.cdb;
     const uint32_t first = (uint32_t)(cr1 & 0xff) << 16 | cr2, last = (uint32_t)(cr3 & 0xff) << 16 | cr4;
-    // Start: bit 23 flags a frame address, otherwise a track (track 1, the one data track, starts at FAD 150).
-    // End: with bit 23, a number of frames counted from the start; otherwise a track, i.e. the end of that track,
-    // which on this one-track image is the end of the disc.  All ones mean "no change" (the current end).
-    uint32_t fad = first == 0xffffffu ? cd->fad : first & 0x800000u ? first & 0xfffffu : FAD_ORIGIN;
-    const uint32_t disc_end = disc_sectors(s) + FAD_ORIGIN;
+    uint32_t fad = first == 0xffffffu ? cd->fad
+                 : first & 0x800000u ? first & 0xfffffu : play_track_fad(s, first, 0);
     uint32_t count = last == 0xffffffu ? (cd->play_end > fad ? cd->play_end - fad : 0)
-                   : last & 0x800000u ? last & 0xfffffu : (disc_end > fad ? disc_end - fad : 0);
+                   : last & 0x800000u ? last & 0xfffffu
+                   : (play_track_fad(s, last, 1) > fad ? play_track_fad(s, last, 1) - fad : 0);
     stream_begin(s, fad, count, 0);
     cd->play_end = fad + count;
 }
