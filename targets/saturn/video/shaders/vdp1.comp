@@ -1,5 +1,4 @@
 #version 450
-#extension GL_ARB_gpu_shader_fp64 : require
 
 // Each invocation owns one scanline and interprets commands in list order.
 layout(local_size_x = 32) in;
@@ -65,33 +64,49 @@ bool texel(uint mode, uint palette, uint source, uint width, uint x, uint y, out
     return (format <= 4u ? code != 0u : code >= 0x4000u) || (mode & 64u) != 0u;
 }
 
-uint shadeColor(uint color, uvec4 shade, double x, double y)
+// Match v1_axis without doubling the product of two 16-bit distances.
+int axis(int delta, int step, int extent, bool tie)
+{
+    if (extent == 0) return 0;
+    uint bias = uint(extent - 1 + int(tie)) / 2u;
+    int amount = int((uint(step) * uint(abs(delta)) + bias) / uint(extent));
+    return delta < 0 ? -amount : amount;
+}
+
+ivec2 edgePoint(ivec2 start, ivec2 delta, int step, int extent)
+{
+    return start + ivec2(axis(delta.x, step, extent, delta.y < 0),
+                         axis(delta.y, step, extent, delta.x < 0));
+}
+
+// Sample texel and shade ramps at cell centres when shrinking. When
+// expanding, keep both endpoints. Reverse ramps resolve ties in reverse.
+int ramp(int a, int b, int i, int length)
+{
+    int delta = abs(b - a), reverse = int(b < a);
+    if (delta == 0) return a;
+    int offset = length <= delta
+        ? ((2 * i + 1) * (delta + 1) - reverse) / (2 * length)
+        : (2 * i * delta + length - 2 + reverse) / (2 * (length - 1));
+    return reverse != 0 ? a - offset : a + offset;
+}
+
+uint shadeRamp(uint a, uint b, int i, int length)
+{
+    uint shade = 0u;
+    for (uint k = 0u; k < 15u; k += 5u)
+        shade |= uint(ramp(int(a >> k) & 31, int(b >> k) & 31, i, length)) << k;
+    return shade;
+}
+
+uint shadeColor(uint color, uint shade)
 {
     uint result = color & 0x8000u;
-    for (uint shift = 0u; shift < 15u; shift += 5u) {
-        ivec4 c = ivec4((shade >> shift) & 31u);
-        precise double left = c.x + (c.w - c.x) * y;
-        precise double right = c.y + (c.z - c.y) * y;
-        precise double sampleValue = left + (right - left) * x;
-        int channel = int((color >> shift) & 31u) + int(sampleValue) - 16;
-        result |= uint(clamp(channel, 0, 31)) << shift;
+    for (uint k = 0u; k < 15u; k += 5u) {
+        int value = int((color >> k) & 31u) + int((shade >> k) & 31u) - 16;
+        result |= uint(value < 0 ? 0 : value > 31 ? 31 : value) << k;
     }
     return result;
-}
-
-// Shader division can differ from host IEEE division near a rasterization tie.
-double divide(double numerator, double denominator)
-{
-    precise double estimate = numerator / denominator;
-    precise double remainder = fma(-estimate, denominator, numerator);
-    precise double corrected = estimate + remainder / denominator;
-    return corrected;
-}
-
-int rounded(double value)
-{
-    precise double adjusted = value + (value < 0.0LF ? -0.5LF : 0.5LF);
-    return int(adjusted);
 }
 
 void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette,
@@ -105,6 +120,8 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
     if (gouraud)
         for (uint i = 0u; i < 4u; ++i) shade[i] = readWord(gradient + i * 2u);
 
+    int lenL = max(abs(d.x - a.x), abs(d.y - a.y));
+    int lenR = max(abs(c.x - b.x), abs(c.y - b.y));
     ivec2 distance = max(abs(d - a), abs(c - b));
     int rows = max(distance.x, distance.y) + 1;
     // When both edges move in the same Y direction, the bounds of the
@@ -116,29 +133,29 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
         int high = rows;
         while (first < high) {
             int middle = first + (high - first) / 2;
-            precise double t = divide(double(middle), double(rows - 1));
-            precise double yLeft = a.y + (d.y - a.y) * t;
-            precise double yRight = b.y + (c.y - b.y) * t;
-            if (max((rounded(yLeft) - row) * direction, (rounded(yRight) - row) * direction) < 0)
+            int yl = edgePoint(a, d-a, axis(lenL, middle, rows-1, true), lenL).y;
+            int yr = edgePoint(b, c-b, axis(lenR, middle, rows-1, true), lenR).y;
+            if (max((yl - row) * direction, (yr - row) * direction) < 0)
                 first = middle + 1;
             else high = middle;
         }
     }
 
     for (int i = first; i < rows; ++i) {
-        precise double tp = rows > 1 ? divide(double(i), double(rows - 1)) : 0.0LF;
-        precise dvec2 left = dvec2(a) + dvec2(d - a) * tp;
-        precise dvec2 right = dvec2(b) + dvec2(c - b) * tp;
-        int lowY = rounded(min(left.y, right.y));
-        int highY = rounded(max(left.y, right.y));
+        int sl = axis(lenL, i, rows-1, true), sr = axis(lenR, i, rows-1, true);
+        ivec2 left = edgePoint(a, d-a, sl, lenL);
+        ivec2 right = edgePoint(b, c-b, sr, lenR);
+        int lowY = min(left.y, right.y), highY = max(left.y, right.y);
         if ((direction > 0 && lowY > row) || (direction < 0 && highY < row)) break;
         if (row < lowY || row > highY) continue;
-        ivec2 delta = abs(ivec2(right - left));
-        int cols = max(delta.x, delta.y) + 1;
-        precise double t = divide(double(i), double(rows));
-        uint ty = textured ? uint(t * size.y) : 0u;
-        if (ty >= size.y && size.y != 0u) ty = size.y - 1u;
-        if (textured && (ctrl & 0x20u) != 0u) ty = size.y - 1u - ty;
+        ivec2 delta = right - left;
+        int cols = max(abs(delta.x), abs(delta.y)) + 1;
+        bool extraX = abs(delta.x) >= abs(delta.y) ? delta.y > 0 : (delta.x < 0) == (delta.y < 0);
+        uint gl = shadeRamp(shade.x, shade.w, sl, lenL + 1);
+        uint gr = shadeRamp(shade.y, shade.z, sr, lenR + 1);
+        int bottom = int(size.y) - 1, last = int(size.x) - 1;
+        bool flipY = (ctrl & 32u) != 0u, flipX = (ctrl & 16u) != 0u;
+        uint ty = textured ? uint(ramp(flipY ? bottom : 0, flipY ? 0 : bottom, i, rows)) : 0u;
         // End codes before the visible portion of a span can still terminate it.
         bool skipInvisible = !textured || (mode & 0x80u) != 0u;
         int firstCol = 0;
@@ -147,27 +164,26 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
             int high = cols;
             while (firstCol < high) {
                 int middle = firstCol + (high - firstCol) / 2;
-                precise double sp = divide(double(middle), double(cols - 1));
-                precise double y = left.y + (right.y - left.y) * sp;
-                if ((rounded(y) - row) * colDirection < 0) firstCol = middle + 1;
+                int y = left.y + axis(delta.y, middle, cols-1, false);
+                if ((y - row) * colDirection < 0) firstCol = middle + 1;
                 else high = middle;
             }
         }
         uint ends = 0u, lastX = size.x;
+        int prev = max(0, firstCol - 1);
+        ivec2 old = left + ivec2(axis(delta.x, prev, cols-1, false), axis(delta.y, prev, cols-1, false));
         for (int j = firstCol; j < cols; ++j) {
-            precise double sp = cols > 1 ? divide(double(j), double(cols - 1)) : 0.0LF;
-            precise dvec2 point = left + (right - left) * sp;
-            int y = rounded(point.y);
-            if (skipInvisible && (y - row) * colDirection > 0) break;
-            int x = rounded(point.x);
-            bool visible = y == row && x >= 0 && x < 512;
+            ivec2 point = left + ivec2(axis(delta.x, j, cols-1, false), axis(delta.y, j, cols-1, false));
+            bool diagonal = all(notEqual(point, old));
+            ivec2 extra = extraX ? ivec2(point.x, old.y) : ivec2(old.x, point.y);
+            // The first point past this row may still cover it via its neighbour.
+            if ((old.y - row) * colDirection > 0) break;
+            old = point;
+            bool visible = point.y == row || (diagonal && extra.y == row);
             if (!visible && skipInvisible) continue;
             uint color = palette;
             if (textured) {
-                precise double sj = divide(double(j), double(cols));
-                uint tx = uint(sj * size.x);
-                if (tx >= size.x) tx = size.x - 1u;
-                if ((ctrl & 0x10u) != 0u) tx = size.x - 1u - tx;
+                uint tx = uint(ramp(flipX ? last : 0, flipX ? 0 : last, j, cols));
                 bool endCode;
                 bool opaque = texel(mode, palette, source, size.x, tx, ty, color, endCode);
                 if (endCode && tx != lastX) ++ends;
@@ -176,8 +192,9 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
                 if (endCode || !opaque) continue;
             }
             if (!visible) continue;
-            if (gouraud && (color & 0x8000u) != 0u) color = shadeColor(color, shade, sp, tp);
-            plot(x, row, mode, color);
+            if (gouraud) color = shadeColor(color, shadeRamp(gl, gr, j, cols));
+            if (diagonal) plot(extra.x, extra.y, mode, color);
+            plot(point.x, point.y, mode, color);
         }
     }
 }
