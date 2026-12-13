@@ -563,6 +563,33 @@ static void frame_end(Saturn *s)
             fprintf(stderr, "pc m %06x s %06x%s (frame %llu)\n", mpc, spc, s->state.in_slave ? " in-slave" : "", (unsigned long long)s->state.frame);
         }
     }
+    {   // diagnostic: DEEPEEL_SAT_RAMDUMP=ADDR:HEXLEN:FRAME[:PATH] writes a physical bus range at one frame
+        static const char *rd_env = NULL; static int rd_done = 0;
+        if (!rd_env) rd_env = getenv("DEEPEEL_SAT_RAMDUMP");
+        if (rd_env && !rd_done) {
+            char spec[512]; snprintf(spec, sizeof spec, "%s", rd_env);
+            char *a = spec, *colon = strchr(a, ':');
+            if (colon) {
+                *colon = 0; char *len_s = colon + 1; char *colon2 = strchr(len_s, ':');
+                if (colon2) {
+                    *colon2 = 0; char *fr_s = colon2 + 1; char *path = strchr(fr_s, ':');
+                    if (path) *path++ = 0;
+                    const unsigned long addr = strtoul(a, NULL, 16);
+                    const unsigned long len = strtoul(len_s, NULL, 16);
+                    const unsigned long long fr = strtoull(fr_s, NULL, 10);
+                    if ((unsigned long long)s->state.frame == fr && len && len <= 0x100000u) {
+                        FILE *f = fopen(path && *path ? path : "ramdump.bin", "wb");
+                        if (f) {
+                            for (unsigned long i = 0; i < len; ++i) fputc((int)saturn_peek(s, (uint32_t)(addr + i)), f);
+                            fclose(f);
+                            fprintf(stderr, "ramdump %06lx+%lx frame=%llu -> %s\n", addr, len, fr, path && *path ? path : "ramdump.bin");
+                        }
+                        rd_done = 1;
+                    }
+                }
+            }
+        }
+    }
     {   // diagnostic: DEEPEEL_SAT_TVMD=1 prints every display-enable change of TVMD (bit 15)
         static int tv = -1;
         if (tv < 0) tv = getenv("DEEPEEL_SAT_TVMD") != NULL;
