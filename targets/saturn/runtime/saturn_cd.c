@@ -290,7 +290,8 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     cd->end_pause_cycles = 0; cd->end_efls = 0;   // a new stream replaces a play end that has not landed yet
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
     cd->seek_cycles = drive_fast() ? 0 : seek_time(old_fad, fad);
-    cd->status = ST_SEEK;   // the drive reports SEEK while the pickup travels (Saturnus STATUS_SEEK), not BUSY
+    // StartSeek: BUSY while the pickup starts moving, then SEEK during the travel (Saturnus cdb.cpp).
+    cd->status = cd->seek_cycles ? ST_BUSY : ST_SEEK;
     // Before sector delivery the drive clock counts down seek startup.
     // These clocks are already included in seek_time().
     if (cd->seek_cycles)
@@ -881,6 +882,12 @@ void saturn_cd_read(Saturn *s, uint32_t address, unsigned width)
 {
     const unsigned reg = (saturn_physical(address) - SATURN_CD_REGS) & 0x3f;
     if (reg == REG_CR4 && width >= 2 && !s->state.cdb.cmd_cycles) s->state.cdb.results_read = 1;
+    {   // diagnostic: DEEPEEL_SAT_CDRR=1 logs every register read like the reference REF_CDRR probe
+        static int rl = -1;
+        if (rl < 0) rl = getenv("DEEPEEL_SAT_CDRR") != NULL;
+        if (rl) fprintf(stderr, "cdrr f=%llu o=%x v=%04x pc=%08x\n", (unsigned long long)s->state.frame, reg >> 2,
+                        reg == REG_HIRQ ? s->state.cdb.hirq : reg_get(s, reg), s->state.cpu.pc);
+    }
 }
 
 void saturn_cd_reset(Saturn *s)
