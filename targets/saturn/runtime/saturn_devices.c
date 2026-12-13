@@ -561,7 +561,8 @@ static void frame_end(Saturn *s)
             const unsigned mpc = s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc;
             const unsigned spc = s->state.in_slave ? s->state.cpu.pc : s->state.slave.cpu.pc;
             const SaturnCpu *mc = s->state.in_slave ? &s->state.slave.cpu : &s->state.cpu;
-            fprintf(stderr, "pc m %06x pr %06x gbr %06x s %06x%s (frame %llu)\n", mpc, mc->pr, mc->gbr, spc,
+            const SaturnCpu *sc = s->state.in_slave ? &s->state.cpu : &s->state.slave.cpu;
+            fprintf(stderr, "pc m %06x pr %06x gbr %06x s %06x spr %06x%s (frame %llu)\n", mpc, mc->pr, mc->gbr, spc, sc->pr,
                     s->state.in_slave ? " in-slave" : "", (unsigned long long)s->state.frame);
         }
     }
