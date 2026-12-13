@@ -431,10 +431,14 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
     const unsigned pn_bytes = b->one_word ? 2 : 4;
     const unsigned page_bytes = pagechars * pagechars * pn_bytes;
     const unsigned pn_addr = (b->plane_addr[plane] + page * page_bytes + entry * pn_bytes) & VRAM_MASK;
-    if (!(b->pattern_banks & (1u << (pn_addr >> 17)))) return 0;
+    // Ymir skips a background's access permissions entirely when it lacks enough CP slots, so both its name and
+    // cell data read as zero (the 240p Test Suite's intensity blank). Otherwise an inaccessible name bank hides
+    // the cell, as before.
+    int pn_ok = b->cp_access;
+    if (pn_ok && !(b->pattern_banks & (1u << (pn_addr >> 17)))) return 0;
     unsigned charnum, vflip, hflip;
     if (b->one_word) {
-        const unsigned w = r16(vr, pn_addr), sup_char = b->supp & 31, sup_pal = (b->supp >> 5) & 7;
+        const unsigned w = pn_ok ? r16(vr, pn_addr) : 0, sup_char = b->supp & 31, sup_pal = (b->supp >> 5) & 7;
         const unsigned base = b->no_flip ? w & 0xfff : w & 0x3ff;
         hflip = b->no_flip ? 0 : (w >> 10) & 1; vflip = b->no_flip ? 0 : (w >> 11) & 1;
         const unsigned upper = sup_char & (b->big_char
@@ -444,7 +448,7 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
         charnum &= 0x7fff;
         pal = b->ncolors_mode == 0 ? (sup_pal << 4 | (w >> 12)) : (w >> 12) & 7;
     } else {
-        const unsigned w0 = r16(vr, pn_addr), w1 = r16(vr, pn_addr + 2);
+        const unsigned w0 = pn_ok ? r16(vr, pn_addr) : 0, w1 = pn_ok ? r16(vr, pn_addr + 2) : 0;
         vflip = (w0 >> 15) & 1; hflip = (w0 >> 14) & 1;
         pal = b->ncolors_mode == 1 ? (w0 >> 4) & 7 : w0 & 0x7f;
         charnum = w1 & 0x7fff;

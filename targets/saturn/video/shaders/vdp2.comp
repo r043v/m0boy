@@ -415,8 +415,11 @@ bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out boo
         uint planeNumber = (mapOffset << 6) | ((map >> ((plane & 1u) * 8u)) & 63u);
         uint name = ((planeNumber / pages) * pages + page) * pageBytes
                     + ((p.y / cellSize) * cells + p.x / cellSize) * nameBytes;
-        if (!rot && !patternNameAccessible(n, name)) return false;
-        uint first = vramWord(name);
+        // Ymir skips a background's access permissions entirely when it lacks enough CP slots, so its name reads
+        // as zero; otherwise an inaccessible name bank hides the cell, as before.
+        bool nameOk = rot || cpAccess;
+        if (!rot && cpAccess && !patternNameAccessible(n, name)) return false;
+        uint first = nameOk ? vramWord(name) : 0u;
         if (gRotRepeatChar) { first = reg(gRotSel == 0u ? 0xb8u : 0xbau); oneWord = true; }
         uint character;
         uvec2 flip;
@@ -434,7 +437,7 @@ bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out boo
             charCalc = (pattern & 0x100u) != 0u;
             charPriority = (pattern & 0x200u) != 0u;
         } else {
-            character = vramWord(name + 2u);
+            character = nameOk ? vramWord(name + 2u) : 0u;
             flip = (uvec2(first) >> uvec2(14, 15)) & 1u;
             palette = mode == 1u ? (first >> 4) & 7u : first & 0x7fu;
             charCalc = (first & 0x1000u) != 0u;
