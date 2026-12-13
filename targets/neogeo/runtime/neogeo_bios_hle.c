@@ -147,7 +147,8 @@ static void hle_menu_launch(NgMachine *m)
     /* US hand-off enters the wait after the fourth VBlank. */
     s->wram[0xFEE1] = separate ? 10 : 11; s->wram[0xFEE2] = 1;
     wram_wr32(s, 0xFE88, separate ? 4 : 3);
-    s->wram[0xFD99] = 6; s->wram[0xFD9F] = 6;
+    /* US v2 has polled both controllers four times at hand-off. */
+    s->wram[0xFD99] = s->wram[0xFD9F] = !strcmp(h->v->name, "us-v2") ? 5 : 6;
     hle_advance_clocks(k);
     h->menu_launched = 1;
     h->launch_trim = 2;           /* the hand-off waits for two VBlanks */
@@ -160,6 +161,9 @@ static int hle_coin_tick(NgMachine *m)
 {
     NgState *s = ng_state(m);
     struct NgBiosHle *h = hle_of(m);
+    /* The parked menu needs its own poll. Once the US v2 game runs,
+     * SYSTEM_IO debounces pulses and credits each balance itself. */
+    if ((!h->menu_wait || h->menu_launched) && !strcmp(h->v->name, "us-v2")) return 0;
     if (s->frame == h->credit_last_frame) return 0;
     h->credit_last_frame = s->frame;
     uint8_t *k = s->sram;
@@ -1272,30 +1276,42 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
     O(0x1941); k[0x22] = (uint8_t)d1;   /* move.b d1,$D00022 */
     O(0xC400); d2 = (uint8_t)(coin & d2);   /* and.b d0,d2 */
     O(0x7E00);                          /* moveq #0,d7 */
-    /* two $C128A6 counter passes */
+    /* US v2 walks the two status and balance bytes independently. */
+    int us_v2 = !strcmp(hle_of(m)->v->name, "us-v2");
     unsigned any_button = 0;
     for (unsigned pass = 0; pass < 2; ++pass) {
         if (!pass) {
             O(0x7601);                  /* moveq #1,d3 */
             O(0x7800);                  /* moveq #0,d4 */
-            O(0x3A3C);                  /* move.w #4,d5 */
-            O(0x246C);                  /* movea.l $D00112,a2 */
-            O(0x226C);                  /* movea.l $D00116,a1 */
-            O(0x4DEC);                  /* lea $D00024,a6 */
-            O(0x47EC);                  /* lea $D00038,a3 */
+            if (us_v2) O(0x7C00);
+            O(0x3A3C);
+            if (us_v2) {
+                O(0x41ED);              /* lea $10FDBA,a0 */
+                O(0x43EC);              /* lea $D00034,a1 */
+            } else {
+                O(0x246C);
+                O(0x226C);
+            }
+            O(0x4DEC);
+            O(0x47EC);
         } else {
-            /* $C127AC: the second pass reuses a2/a1/a6 and only bumps a3 by 2
-             * and sets d4=1, d5=8, d3=2 (the real code does not reload the
-             * address registers) */
-            O(0x7801);                  /* moveq #1,d4 */
-            O(0x7A08);                  /* move.w #8,d5 */
-            O(0x7602);                  /* moveq #2,d3 */
-            O(0x548B);                  /* addq.l #2,a3 */
+            if (us_v2) { O(0x5289); O(0x5288); }
+            O(0x7801);
+            if (us_v2) O(0x7C01);
+            O(0x7A08);
+            O(0x7602);
+            if (us_v2) O(0x47EC);
+            else O(0x548B);
         }
         O(0x4EBA);                      /* jsr $128A6 */
         unsigned mask = d2 & (pass ? 2u : 1u);
         O(0xC602);                      /* and.b d2,d3 */
-        if (!mask) { BR(10); O(0x4E75); continue; }
+        if (!mask) {
+            BR(10);
+            if (us_v2) goto check_balance;
+            O(0x4E75);
+            continue;
+        }
         BR(8); /* beq.s not taken */
         any_button = 1;
         O(0x7E01);                      /* moveq #1,d7 */
@@ -1307,12 +1323,42 @@ static void bios_input_read(NgMachine *m, unsigned *cp, unsigned *ip)
         if (!w[0xFEBC]) {
             BR(8);
             unsigned off = pass ? 8u : 4u;
-            uint32_t a2 = (uint32_t)k[0x12] << 24 | k[0x13] << 16 | k[0x14] << 8 | k[0x15];
-            uint32_t a1 = (uint32_t)k[0x16] << 24 | k[0x17] << 16 | k[0x18] << 8 | k[0x19];
-            if (a2) { ng_poke(m, (a2 + off) & 0xffffff, 1); ng_poke(m, (a2 + off) & 0xffffff, 0); }
-            if (a1) { ng_poke(m, (a1 + off) & 0xffffff, 1); ng_poke(m, (a1 + off) & 0xffffff, 0); }
-            O(0xDFB2); O(0xDFB1);       /* add.l d7,0(a2,d5) / 0(a1,d5) */
+            for (unsigned index = 0; index < 2; ++index) {
+                unsigned base = (us_v2 ? 0x112 : 0x12) + 4 * index;
+                if (us_v2) O(0x246C);
+                uint32_t addr = (uint32_t)k[base] << 24 | (uint32_t)k[base + 1] << 16 |
+                                (uint32_t)k[base + 2] << 8 | k[base + 3];
+                if (addr) {
+                    ng_poke(m, (addr + off) & 0xffffff, 1);
+                    ng_poke(m, (addr + off) & 0xffffff, 0);
+                }
+                O(us_v2 || !index ? 0xDFB2 : 0xDFB1);
+            }
         } else BR(10);
+    check_balance:
+        if (us_v2) {
+            /* $C1289C also runs without a pulse. Status 2 selects the
+             * alternate tariff, and BRA at $C128C2 retries the remainder. */
+            unsigned rate = 0x3A;
+            O(0x0C10);
+            if (w[0xFDBA + pass] == 2) { BR(8); O(0x588B); rate += 4; }
+            else BR(10);
+            uint8_t *count = k + 0x24 + pass, *balance = k + 0x34 + pass;
+            for (;;) {
+                O(0x1036); O(0x9013);
+                if (!k[rate] || *count < k[rate]) { BR(10); break; }
+                BR(8);
+                O(0x1D80); *count -= k[rate];
+                O(0x9000); O(0x102B); O(0x1211); O(0xC101);
+                unsigned credits = bcd_add(k[rate + 1], *balance);
+                if (credits & 0x100) { BR(8); O(0x103C); credits = 0x99; }
+                else BR(10);
+                O(0x1280); *balance = (uint8_t)credits;
+                O(0x60E0);
+            }
+            O(0x4E75);
+            continue;
+        }
         unsigned counter = k[0x24 + pass];
         O(0x1036);                      /* move.b 0(a6,d4.w),d0 */
         /* a3 walks $D0003A: (a3)=pulses per coin, 1(a3)=credits per
@@ -2047,7 +2093,7 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
             else {
                 BR(8);
                 O(0x0C2D);              /* cmpi.b #1,$10FDBB */
-                if (w[0xFDBB] == 1) { BR(10); dec = 1; }
+                if (w[0xFDBB] == 1) { BR(8); dec = 1; }
                 else BR(10);
             }
             if (dec) {
@@ -2066,6 +2112,11 @@ static void bios_system_io(NgMachine *m, unsigned *cp, unsigned *ip)
                         k[0x4A] = (uint8_t)(v >> 8); k[0x4B] = (uint8_t)v;
                     }
                 }
+            }
+            if (!strcmp(hle_of(m)->v->name, "us-v2")) {
+                O(0x0C78);              /* $C12C0C: cmpi.w #2,$108.w */
+                if (ng_peek16(m, 0x108) != 2) BR(10);
+                else { BR(8); TRACE_UNPORTED("US v2 $C12C24 cartridge hook\n"); }
             }
             O(0x2B6D);                  /* move.l $10FDB6,$10FDBA */
             wram_wr32(s, 0xFDBA, wram_rd32(s, 0xFDB6));
