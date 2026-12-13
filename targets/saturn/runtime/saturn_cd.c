@@ -111,14 +111,6 @@ static void sync(Saturn *s)
 static uint32_t lead_out_fad(const Saturn *s);
 
 // CR1 bit 7 (Saturnus CurPosInfo.is_cdrom): the pickup sits on a CD-ROM (data) sector — true whenever the current
-// FAD is inside the data track, false over the audio tracks and the lead-out.  A CD-DA play, a parked pickup on
-// an audio track and a no-disc state all report 0.
-static unsigned on_data_track(const Saturn *s)
-{
-    const SaturnCd *cd = &s->state.cdb;
-    return s->disc && cd->fad >= FAD_ORIGIN && cd->fad < lead_out_fad(s);
-}
-
 static void respond_status(Saturn *s)
 {
     const SaturnCd *cd = &s->state.cdb;
@@ -129,9 +121,17 @@ static void respond_status(Saturn *s)
         reg_set(s, REG_CR4, 0xffff);
         return;
     }
-    const unsigned data_track = on_data_track(s);
+    // CR2 is CONTROL/ADR followed by the binary track number.
+    const SaturnToc *toc = s->disc_toc;
+    unsigned track = 1;
+    if (toc)
+        while (track < toc->count && cd->fad >= (toc->track[track] & 0xffffffu)) ++track;
+    const unsigned control = toc && toc->count ? toc->track[track - 1] >> 24 : 0x41;
+    const unsigned lead_out = s->disc && cd->fad >= lead_out_fad(s);
+    const unsigned data_track = s->disc && !lead_out && cd->fad >= FAD_ORIGIN &&
+                                !cd->seek_cycles && cd->status != ST_SEEK && (control & 0x40);
     reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | data_track << 7));
-    reg_set(s, REG_CR2, 0x4101);
+    reg_set(s, REG_CR2, (uint16_t)(control << 8 | (lead_out ? 0xaa : track)));
     reg_set(s, REG_CR3, (uint16_t)(0x0100 | (cd->fad >> 16 & 0xff)));
     reg_set(s, REG_CR4, (uint16_t)cd->fad);
 }
@@ -289,8 +289,12 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     cd->seek_cycles = 0;
     cd->end_pause_cycles = 0; cd->end_efls = 0;   // a new stream replaces a play end that has not landed yet
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
-    cd->status = ST_SEEK;
     cd->seek_cycles = drive_fast() ? 0 : seek_time(old_fad, fad);
+    cd->status = cd->seek_cycles ? ST_BUSY : ST_SEEK;
+    // Before sector delivery the drive clock counts down seek startup.
+    // These clocks are already included in seek_time().
+    if (cd->seek_cycles)
+        cd->pace_acc = (unsigned)(256000ull * SECTOR_CYCLES / (44100u * 256u / 150u));
     if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd begin f%u fad=%x n=%u file=%d seek=%u pc=%08x pr=%08x\n", (unsigned)s->state.frame, fad, count, file, cd->seek_cycles, s->state.cpu.pc, s->state.cpu.pr);
 }
 
@@ -319,6 +323,14 @@ static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t c
     uint32_t count = last == 0xffffffu ? (cd->play_end > fad ? cd->play_end - fad : 0)
                    : last & 0x800000u ? last & 0xfffffu
                    : (play_track_fad(s, last, 1) > fad ? play_track_fad(s, last, 1) - fad : 0);
+    // Play mode bit 7 changes the endpoint without moving an active pickup.
+    // Keep the sector clock, buffered sectors and any seek already in progress.
+    if ((cr3 & 0x8000) && cd->pend_count && fad + count > cd->pend_fad) {
+        cd->play_end = fad + count;
+        cd->pend_count = cd->play_end - cd->pend_fad;
+        cd->pend_file = 0;
+        return;
+    }
     stream_begin(s, fad, count, 0);
     cd->play_end = fad + count;
 }
@@ -487,10 +499,10 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         break;
     }
     default:                                                                // 75: Abort File
+        if (cd->seek_cycles || cd->status == ST_PLAY || cd->status == ST_SEEK)
+            cd->status = cd->auth_seek_cycles ? ST_BUSY : ST_PAUSE;
         cd->pend_count = 0; cd->pend_file = 0; cd->seek_cycles = 0;
         cd->dir_cycles = 0;
-        if (cd->status == ST_PLAY || cd->status == ST_SEEK)
-            cd->status = cd->auth_seek_cycles ? ST_BUSY : ST_PAUSE;
         cd->hirq |= HIRQ_EFLS;
         respond_status(s);
         break;
@@ -578,11 +590,13 @@ static void command(Saturn *s)
     case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
         file_system(s, cr1 >> 8, cr1, cr2, cr3, cr4); break;
     case 0x10:                                                                 // Play Disc
-        play(s, cr1, cr2, cr3, cr4); respond_status(s);
-        // A CD-DA/XA play is an audio stream: the reference drive answers status SEEK without the data-track
-        // flag (bit 7 of CR1) and with ADR=2 in CR2 (0x4102), unlike a data status (0x0180/0x4101).
-        reg_set(s, REG_CR1, (uint16_t)(reg_get(s, REG_CR1) & ~0x80u));
-        reg_set(s, REG_CR2, 0x4102);
+        // The command acknowledges BUSY at the old position. Only subsequent
+        // reports expose the target and the transition from BUSY to SEEK.
+        respond_status(s);
+        if (s->disc) {
+            reg_set(s, REG_CR1, (uint16_t)(reg_get(s, REG_CR1) & 0xff));
+            play(s, cr1, cr2, cr3, cr4);
+        }
         break;
     case 0x30: case 0x40: case 0x42: case 0x44: case 0x46: case 0x48: {
         const unsigned flags = cr1 & 255;
@@ -727,7 +741,7 @@ unsigned saturn_cd_deadline(const Saturn *s)
 {
     const SaturnCd *cd = &s->state.cdb;
     unsigned d = UINT32_MAX;
-    if (cd->seek_cycles) d = cd->seek_cycles;
+    if (cd->seek_cycles) d = cd->pace_acc && cd->pace_acc < cd->seek_cycles ? cd->pace_acc : cd->seek_cycles;
     else if (cd->pend_count) { const unsigned sc = sector_cycles(); d = cd->pace_acc < sc ? sc - cd->pace_acc : 1; }
     if (cd->report_cycles && cd->report_cycles < d) d = cd->report_cycles;
     if (cd->dir_seek_cycles && cd->dir_seek_cycles < d) d = cd->dir_seek_cycles;
@@ -768,6 +782,10 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
         sync(s);
     } else if (cd->startup_cycles) {
         cd->startup_cycles -= cycles;
+    }
+    if (cd->seek_cycles && cd->pace_acc) {
+        cd->pace_acc = cycles >= cd->pace_acc ? 0 : cd->pace_acc - cycles;
+        if (!cd->pace_acc) cd->status = ST_SEEK;
     }
     if (cd->report_cycles && cycles >= cd->report_cycles) {
         cd->report_cycles = REPORT_IDLE_CYCLES;

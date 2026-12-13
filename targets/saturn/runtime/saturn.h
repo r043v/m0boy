@@ -147,6 +147,7 @@ typedef struct {
     uint64_t smpc_done;       /* master clock at which the running SMPC command clears SF */
     uint8_t master_nmi_pending;   /* SMPC completion raises an edge on the master NMI pin */
     uint8_t smpc_reset_disabled; /* RESENAB / RESDISA, reported by INTBACK OREG0 bit 6 */
+    uint8_t intback_status, intback_ports; /* latched request and port modes */
     uint8_t intback_next;     /* an INTBACK reported its status and the peripheral data follows on CONTINUE (IREG0 bit 7) */
     uint8_t smpc_dot352;      /* SMPC clock mode: 0 = 320 dots, 1 = 352 dots */
     uint8_t pad3d_enabled, pad3d_axes[4]; /* port 1, X Y R L */

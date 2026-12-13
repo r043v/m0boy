@@ -351,6 +351,8 @@ void saturn_wdt_write(Saturn *s, uint32_t value)
 #define SMPC_SF 0x63u
 #define SMPC_OREG31 0x5fu
 #define SMPC_INTBACK 0x10u
+static void smpc_peripherals(Saturn *s);
+static void smpc_status(Saturn *s, int peripherals_follow);
 
 static unsigned from_bcd(uint8_t value) { return 10u * (value >> 4) + (value & 15u); }
 static uint8_t to_bcd(unsigned value) { return (uint8_t)((value / 10u << 4) | (value % 10u)); }
@@ -488,9 +490,16 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     if (s->state.smpc_done && s->state.cycles >= s->state.smpc_done) {
         s->state.smpc_done = 0;
         s->state.smpc[SMPC_SF] = 0;
-        if (s->state.smpc[SMPC_OREG31] == SMPC_INTBACK) raise_irq(s, 7);
-        if (saturn_smpc_clock_change(s->state.smpc[SMPC_OREG31])) {
-            s->state.smpc_dot352 = s->state.smpc[SMPC_OREG31] == SATURN_SMPC_CKCHG352;
+        const uint8_t command = s->state.smpc[SMPC_OREG31];
+        if (command == 0x19u || command == 0x1au)
+            s->state.smpc_reset_disabled = command == 0x1au;
+        if (command == SMPC_INTBACK) {
+            if (s->state.intback_status) smpc_status(s, s->state.intback_ports & 8u);
+            else if (s->state.intback_ports & 8u) smpc_peripherals(s);
+            raise_irq(s, 7);
+        }
+        if (saturn_smpc_clock_change(command)) {
+            s->state.smpc_dot352 = command == SATURN_SMPC_CKCHG352;
             s->state.master_nmi_pending = 1;
         }
     }
@@ -686,9 +695,12 @@ static void frame_end(Saturn *s)
     saturn_cd_tick(s);
 }
 
-// SMPC (system manager): registers sit on odd bytes.  HLE at command level: a write to COMREG ($1F) runs the
-// command immediately. SF ($63) clears after a delay, when INTBACK alone raises the System Manager interrupt. INTBACK answers with
-// the status-returned flag in SR; every other command only echoes its code in OREG31 ($5F).
+// Publish each INTBACK report when the corresponding SMPC phase completes.
+static int port_enabled(const Saturn *s, unsigned port)
+{
+    return !(s->state.intback_ports & (0x20u << (port * 2)));
+}
+
 static void smpc_peripherals(Saturn *s)
 {
     uint8_t *o = &s->state.smpc[0x21];                  // OREG0.., one per odd byte
@@ -707,6 +719,7 @@ static void smpc_peripherals(Saturn *s)
         }
     }
     for (unsigned port = 0; port < 2; port++) {
+        if (!port_enabled(s, port)) continue;
         const int analog = !port && s->state.pad3d_enabled;
         const unsigned b = lag ? hist[lag][port] : s->state.pad[port];
         if (port == 0 || (b & 0x8000u)) {              // Digital pad: ID 0x02, two bytes, no multitap
@@ -720,7 +733,7 @@ static void smpc_peripherals(Saturn *s)
     }
 #undef OREG
     s->state.intback_next = 0;
-    s->state.smpc[SMPC_SR] = 0x80u | 0x40u;             // PDE: peripheral data exists
+    s->state.smpc[SMPC_SR] = 0xc0u | (s->state.intback_ports >> 4);
 }
 
 // INTBACK status report in OREG0-15: settings valid, the real-time clock (BCD), cartridge and area codes, system status, SMEM1-4.
@@ -739,18 +752,48 @@ static void smpc_status(Saturn *s, int peripherals_follow)
     s->state.smpc[SMPC_SR] = 0x40u | (peripherals_follow ? 0x20u : 0u);   // NPE: the peripheral data is next
 }
 
+static unsigned smpc_cycles(unsigned clocks)
+{
+    return (unsigned)(((uint64_t)clocks * RTC_SECOND_CYCLES + 3999999u) / 4000000u);
+}
+
+// Saturnus smpc.cpp, 4 MHz. Digital pads need four TH/TR samples
+// and eight output nibbles. Assume TL is ready at each serial sample.
+static void intback_schedule(Saturn *s, int status)
+{
+    unsigned clocks = 952u, wait = 0;
+    if (!status) {
+        const unsigned phase = s->state.video_phase;
+        const unsigned active = active_lines(s) * LINE_CYCLES;
+        if (phase >= active) wait = FRAME_CYCLES - phase;
+        clocks = 120u + 2 * 380u;
+        for (unsigned port = 0; port < 2; ++port) {
+            if (!port_enabled(s, port)) continue;
+            clocks += 2 * 50 + 26;
+            if (!port && s->state.pad3d_enabled)
+                clocks += 14 * 50 + 16 * 21;  // ID + six data bytes in, plus port header out
+            else if (!port || (s->state.pad[port] & 0x8000u))
+                clocks += 2 * 50 + 30 + 8 * 21;
+        }
+    }
+    s->state.intback_status = (uint8_t)status;
+    s->state.intback_next = 0;
+    s->state.smpc[SMPC_SF] = 1;
+    s->state.smpc_done = s->state.cycles + wait + smpc_cycles(clocks);
+}
+
 static void smpc_command(Saturn *s, uint8_t command)
 {
     s->state.smpc[SMPC_OREG31] = command;
-    s->state.smpc[SMPC_SR] = command == SMPC_INTBACK ? 0x40u : 0u;
+    s->state.intback_next = 0;
     if (command == SMPC_INTBACK) {
-        const uint8_t ireg0 = s->state.smpc[0x01], ireg1 = s->state.smpc[0x03];
-        if (ireg0 & 1u) smpc_status(s, (ireg1 & 8u) != 0);   // status acquisition, the peripheral data follows on CONTINUE
-        else if (ireg1 & 8u) smpc_peripherals(s);
+        s->state.intback_ports = s->state.smpc[0x03];
+        s->state.smpc[SMPC_SR] &= ~0x20u;
+        intback_schedule(s, s->state.smpc[0x01] & 1u);
+        return;
     }
+    s->state.smpc[SMPC_SR] = 0;
     if (command == 0x06u || command == 0x07u) saturn_snd_command(s, command == 0x06u);   // SNDON / SNDOFF
-    if (command == 0x19u || command == 0x1au)
-        s->state.smpc_reset_disabled = command == 0x1au;   // RESENAB / RESDISA
     if (command == 0x16u) {   // SETTIME: the RTC epoch is independent of host time.
         for (unsigned i = 0; i < sizeof s->state.smpc_rtc; i++)
             s->state.smpc_rtc[i] = s->state.smpc[1 + 2 * i];
@@ -759,7 +802,9 @@ static void smpc_command(Saturn *s, uint8_t command)
     }
     if (command == 0x17u) memcpy(s->state.smem, &(uint8_t[4]){ s->state.smpc[0x01], s->state.smpc[0x03], s->state.smpc[0x05], s->state.smpc[0x07] }, 4);   // SETSMEM
     s->state.smpc[SMPC_SF] = 1;                         // busy: cleared by the tick after a short delay
-    s->state.smpc_done = s->state.cycles + 300u;
+    // Saturnus smpc.cpp: RESENAB and RESDISA only pay the 92-clock dispatch.
+    const unsigned delay = command == 0x19u || command == 0x1au ? smpc_cycles(92) : 300u;
+    s->state.smpc_done = s->state.cycles + delay;
     if (saturn_smpc_clock_change(command)) {
         s->state.slave_on = 0;
         saturn_snd_command(s, 0);
@@ -820,8 +865,7 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
     if (addr - SATURN_SMPC < 0x80) {
         if (width == 1 && addr == SATURN_SMPC + SMPC_COMREG) smpc_command(s, (uint8_t)value);
         else if (width == 1 && addr == SATURN_SMPC + 0x01 && (value & 0x80u) && s->state.intback_next) {   // CONTINUE: the peripheral data
-            smpc_peripherals(s);
-            raise_irq(s, 7);
+            intback_schedule(s, 0);
         }
         return;
     }
