@@ -179,7 +179,21 @@ static unsigned bbus_env(const char *name)
     const char *v = getenv(name);
     return v ? (unsigned)atoi(v) : 0;
 }
-static unsigned bbus_read_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_BBUS_READ"); return v; }
+static unsigned bbus_read_cost(uint32_t addr)
+{
+    static int initialized;
+    static unsigned override;
+    static bool forced;
+    if (!initialized) {
+        forced = getenv("DEEPEEL_SAT_BBUS_READ") != NULL;
+        override = bbus_env("DEEPEEL_SAT_BBUS_READ");
+        initialized = 1;
+    }
+    if (forced) return override;
+    // Ymir's simplified bus model charges 20 cycles for cache-through
+    // VDP2 reads. The instruction already accounts for one cycle.
+    return addr - 0x25e00000u < 0x1c0000u ? 19 : 0;
+}
 static unsigned bbus_write_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_BBUS_WRITE"); return v; }
 
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
@@ -195,7 +209,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
             return high << 16 | (uint32_t)ram[2] << 8 | ram[3];
         }
     }
-    if (saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_read_cost();
+    if (saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_read_cost(addr);
     bus_sync(s, addr);
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
@@ -951,7 +965,8 @@ execute:;
     if (!s->interp_only && native_sequential(s, op, pc + 4)) goto complete;
 #endif
     const SaturnInsn i = saturn_decode(op);
-    cycles = i.delay ? 2 : 1;
+    // Unconditional delayed branches take two states before the slot.
+    cycles = i.delay ? (i.kind == SATURN_CONDITIONAL ? 2 : 3) : 1;
     switch (i.kind) {
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
     case SATURN_HALT:
