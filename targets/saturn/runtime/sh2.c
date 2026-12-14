@@ -1421,16 +1421,17 @@ int step_body(Saturn *s, int alternate, const int chained)
 {
     SaturnCpu *c = &s->state.cpu;
     {   // diagnostic: DEEPEEL_SAT_HISTF=FROM:TO prints the eight hottest 16-byte PC buckets per CPU and frame
-        static int hf_env = -1; static unsigned long hfrom, hto; static unsigned *hc;
+        static int hf_env = -1; static unsigned long hfrom, hto; static unsigned *hc, *hsum;
         static unsigned long long hframe = ~0ull;
         if (hf_env < 0) {
             hf_env = 0;
             const char *e = getenv("DEEPEEL_SAT_HISTF");
-            if (e) { char *q; hfrom = strtoul(e, &q, 10); if (*q == ':') hto = strtoul(q + 1, NULL, 10); else hto = hfrom; hc = calloc(2u * 65536u, sizeof *hc); if (hc) hf_env = 1; }
+            if (e) { char *q; hfrom = strtoul(e, &q, 10); if (*q == ':') hto = strtoul(q + 1, NULL, 10); else hto = hfrom; hc = calloc(2u * 65536u, sizeof *hc); hsum = calloc(2u * 65536u, sizeof *hsum); if (hc && hsum) hf_env = 1; }
         }
         if (hf_env > 0) {
             if (s->state.frame != hframe) {
                 if (hframe >= hfrom && hframe <= hto) {
+                    for (unsigned i = 0; i < 2u * 65536u; i++) if (hc[i]) hsum[i] += hc[i];
                     for (unsigned cpu = 0; cpu < 2; cpu++) {
                         fprintf(stderr, "dhist f=%llu cpu=%u", (unsigned long long)hframe, cpu);
                         for (unsigned k = 0; k < 8; k++) {
@@ -1441,6 +1442,14 @@ int step_body(Saturn *s, int alternate, const int chained)
                             hc[cpu * 65536u + bi] = 0;
                         }
                         fputc('\n', stderr);
+                    }
+                    if (hframe == hto && getenv("DEEPEEL_SAT_HISTDUMP")) {
+                        FILE *o = fopen(getenv("DEEPEEL_SAT_HISTDUMP"), "w");
+                        if (o) {
+                            for (unsigned i = 0; i < 2u * 65536u; i++)
+                                if (hsum[i]) fprintf(o, "%08x %u %u\n", 0x06000000u | ((i & 0xffffu) << 4), i >> 16, hsum[i]);
+                            fclose(o);
+                        }
                     }
                 }
                 memset(hc, 0, 2u * 65536u * sizeof *hc); hframe = s->state.frame;
