@@ -87,6 +87,67 @@ SaturnInsn saturn_decode(uint16_t op)
     return decode_table[op];
 }
 
+// SH-2 timing profile, selected at build time for movie compatibility (docs/cpu/SH2.md).
+// 0 (default): hardware -- the SH7604 pipeline costs plus the shared bus and the cache.
+// 1 Saturnus, 2 Ymir, 3 Yabause: reproduce the per-operation costs of the emulator a
+// movie was recorded on.  Nothing selects a profile by itself; the host build does.
+#ifndef SAT_COMPAT_PROFILE
+#define SAT_COMPAT_PROFILE 0
+#endif
+
+// Extra states beyond the base one for the non-branch operations an oracle charges more for.
+static inline unsigned sh2_profile_extra(uint16_t op)
+{
+#if SAT_COMPAT_PROFILE == 1
+    (void)op;
+    return 0;                                   // Saturnus: one state per instruction, bus cycles only
+#elif SAT_COMPAT_PROFILE == 2
+    switch (op & 0xF00F) {
+    case 0x0007: return 2;                      // MUL.L 3
+    case 0x300D: case 0x3005: return 1;         // DMULS.L / DMULU.L 2
+    default: break;
+    }
+    if ((op & 0xF0FF) == 0x401B) return 3;      // TAS.B 4 (+ access)
+    return 0;
+#elif SAT_COMPAT_PROFILE == 3
+    switch (op & 0xF00F) {
+    case 0x0007: return 1;                      // MUL.L 2
+    case 0x300D: case 0x3005: return 1;         // DMULS.L / DMULU.L 2
+    default: break;
+    }
+    if ((op & 0xF0FF) == 0x401B) return 3;      // TAS.B 4
+    if ((op & 0xFF00) == 0xC300) return 7;      // TRAPA 8
+    if (op == 0x002B) return 1;                 // RTE 4 (the delay slot is charged by the step)
+    return 0;
+#else
+    switch (op & 0xF00F) {
+    case 0x0007: return 2;                      // MUL.L 3 (Ymir; the manual gives 2-4)
+    case 0x300D: case 0x3005: return 1;         // DMULS.L / DMULU.L 2
+    default: break;
+    }
+    if ((op & 0xF0FF) == 0x401B) return 3;      // TAS.B 4 (+ access)
+    return 0;
+#endif
+}
+
+// States a branch step owes, delay-slot instruction included.
+#if SAT_COMPAT_PROFILE == 1
+#define SH2_COND_DELAY_TAKE 2
+#define SH2_COND_DELAY_NOT  1
+#define SH2_COND_TAKE       1
+#define SH2_BRANCH_DELAY    2
+#elif SAT_COMPAT_PROFILE == 3
+#define SH2_COND_DELAY_TAKE 4
+#define SH2_COND_DELAY_NOT  2
+#define SH2_COND_TAKE       4
+#define SH2_BRANCH_DELAY    3
+#else
+#define SH2_COND_DELAY_TAKE 3
+#define SH2_COND_DELAY_NOT  2
+#define SH2_COND_TAKE       3
+#define SH2_BRANCH_DELAY    3
+#endif
+
 static void set_t(SaturnCpu *c, bool t)
 {
     c->sr = (c->sr & ~T_BIT) | (uint32_t)t;
@@ -1552,18 +1613,12 @@ execute:;
     if (!s->interp_only && native_sequential(s, op, pc + 4)) goto complete;
 #endif
     const SaturnInsn i = saturn_decode(op);
-    // Unconditional delayed branches take two states before the slot.
-    cycles = i.delay ? (i.kind == SATURN_CONDITIONAL ? 2 : 3) : 1;
-    // Multi-cycle instructions: the base one state plus what the SH-1/SH-2 manual (REJ09B0171-0500O)
-    // and the three oracles charge.  Saturnus keeps one state plus bus cycles, Ymir and Yabause add
-    // the pipeline costs below for the same encodings.
-    switch (op & 0xF00F) {
-    case 0x0007: cycles += 2; break;   // MUL.L ($0nm7): two to four (Ymir 3, Yabause 2, manual 2-4)
-    case 0x300D: case 0x3005: cycles += 1; break;   // DMULS.L / DMULU.L ($3nmD/$3nm5): two states
-    default: break;
-    }
-    if ((op & 0xF0FF) == 0x401B) cycles += 3;   // TAS.B @Rn ($4n1B): four states (Ymir +4 incl. access, Yabause 4)
-    // MAC.L ($0nmF) and MAC.W ($4nmF) cost one state plus their two reads: every oracle agrees on that total.
+    // Branch steps include their delay-slot instruction; the profiles differ in what the
+    // branch itself owes (see docs/cpu/SH2.md).
+    cycles = i.delay ? (i.kind == SATURN_CONDITIONAL ? 2 : SH2_BRANCH_DELAY) : 1;
+    // Multi-cycle operations: the base state plus the selected profile's extra states.
+    // MAC.L ($0nmF) and MAC.W ($4nmF) cost one state plus their two reads in every profile.
+    cycles += sh2_profile_extra(op);
     switch (i.kind) {
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
     case SATURN_HALT:
@@ -1603,11 +1658,10 @@ execute:;
         const bool condition = ((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0);
         const bool take = condition != (alternate != 0);
         next = take ? pc + 4 + (uint32_t)i.displacement : pc + 2 + i.delay * 2;
-        // Taken BT/BF take three states.  Taken BT/S and BF/S take two states plus the delay-slot
-        // instruction; the slot runs inside this step, so the step owes three states (two when the
-        // branch is not taken), as in Ymir (2/1 + slot) and Yabause (2/1 + slot).
-        if (i.delay) cycles = take ? 3 : 2;
-        else if (take) cycles = 3;
+        // BT/BF take three states when taken in the hardware, Ymir and Yabause profiles (four in
+        // Yabause).  BT/S and BF/S add their delay slot, which this step executes.
+        if (i.delay) cycles = take ? SH2_COND_DELAY_TAKE : SH2_COND_DELAY_NOT;
+        else if (take) cycles = SH2_COND_TAKE;
         break;
     }
     case SATURN_CALL:
