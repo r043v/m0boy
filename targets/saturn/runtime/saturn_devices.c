@@ -209,6 +209,7 @@ static int dma_destination(uint32_t addr, unsigned width)
 // One direct burst. Returns 0, or -1 when the source/destination bus is not modelled.
 static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint32_t add)
 {
+    const uint32_t dst0 = dst;
     const unsigned burst_width = dst >= 0x05a00000u && dst < 0x05ff0000u ? 2 : 4;
     const unsigned write_add = (add & 7) ? 1u << (add & 7) : 0;
     const int port = saturn_cd_is_data_port(src);
@@ -228,10 +229,12 @@ static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint
         }
         if (s->copy) s->copy(s->user, seen, dst, width);
         for (unsigned i = 0; i < width; i++) saturn_poke(s, dst + i, data[i]);
+        if (write_add != burst_width) saturn_cache_invalidate(s, dst, width);
         if (dst - SATURN_VDP1_REGS < 0x20)
             saturn_mmio_write(s, dst, width, 0, width == 1 ? data[0] : (data[0] << 8) | data[1]);
         dst += write_add;
     }
+    if (write_add == burst_width) saturn_cache_invalidate(s, dst0, count);   // sequential destination
     return 0;
 }
 

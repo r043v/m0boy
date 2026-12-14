@@ -65,6 +65,16 @@ typedef struct {
     uint32_t wdt_acc, frt_acc;
 } SaturnSh2Side;   /* everything that is per SH-2: registers, on-chip block, pending on-chip interrupts, timer phases */
 
+/* SH7604 cache tags for the timing model: 4 ways x 64 sets x 16-byte lines, 4 KiB per CPU.  The data itself stays
+ * in work RAM (writes are write-through); only the tag array decides whether an access pays the shared bus. */
+typedef struct {
+    uint32_t tag[4];     /* (address & (0x7FFFF << 10)) | 1; 0 = invalid */
+    uint8_t next;        /* round-robin replacement inside the set */
+} SaturnCacheSet;
+typedef struct {
+    SaturnCacheSet set[64];
+} SaturnCache;
+
 /* One SH7604 DMAC channel while a transfer is running.  The transfer is cycle-steal: the CPU keeps
  * executing and the block moves as the bus clock advances, at the cost of the accesses it performs
  * (Saturnus BusRW: six cycles to read the high work RAM, five to write the VDP2, and so on). */
@@ -137,6 +147,9 @@ typedef struct {
     uint8_t master_ici;        /* the slave wrote $01800000: delivered to the master after the slave's step */
     uint64_t sound_write_until;   /* master SH-2 posted write, in master cycles */
     uint64_t cycles, slave_cycles;   /* master bus clock and the clock the slave has caught up to */
+    uint64_t bus_until;              /* shared SH-2 bus: master cycle at which the last access ends */
+    uint64_t ma_until[2];            /* per CPU: outstanding data-read completion seen by the next instruction fetch */
+    SaturnCache cache[2];            /* master and slave cache tags (indexed by in_slave) */
     uint64_t memory_hash, frame;
     uint32_t ev_n, ev_lost;     /* events (interrupts taken) since the host last drained them: {clock, source, vector, pc} */
     uint32_t ev[64][4];
@@ -231,7 +244,7 @@ typedef struct {
     void (*audio)(void *user, int16_t left, int16_t right); // optional stereo PCM sink at the SCSP sample clock
     void (*observe_opcode)(void *user, uint16_t opcode);
     int interp_only;
-    uint8_t reference_sound_write, slot_offset;
+    uint8_t reference_sound_write, bus_cache, slot_offset;
     unsigned extra_cycles;            // accumulated by the current instruction, added to its cost
     uint64_t native_steps;
     uint8_t in_dmac;   // the on-chip DMAC loop is running: a misaligned transfer halts (DMA address error) instead of raising a CPU exception
@@ -260,6 +273,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr);
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
 void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value);   /* aligned big-endian store into the work RAM */
 void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value);   /* the same into the current SH-2's on-chip block */
+void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len);   /* a DMA write reached work RAM */
 /* A byte of the state given by its offset: for device registers whose address needs no decoding. */
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value);
 SaturnInsn saturn_decode(uint16_t op);

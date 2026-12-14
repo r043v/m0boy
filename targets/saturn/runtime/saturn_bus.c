@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdlib.h>
 
 uint32_t saturn_physical(uint32_t addr)
 {
@@ -89,6 +90,10 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     if (bios && bios_size >= 8) {   // power-on reset: PC and SP come from the BIOS vector table
         pc = ((uint32_t)bios[0] << 24) | (uint32_t)bios[1] << 16 | (uint32_t)bios[2] << 8 | bios[3];
         sp = ((uint32_t)bios[4] << 24) | (uint32_t)bios[5] << 16 | (uint32_t)bios[6] << 8 | bios[7];
+    }
+    {   // Shared SH-2 bus and cache are the default model; DEEPEEL_SAT_BUS_CACHE=0 keeps the old free-access timing.
+        const char *e = getenv("DEEPEEL_SAT_BUS_CACHE");
+        s->bus_cache = !e || atoi(e) != 0;
     }
     s->state.cpu.pc = pc;
     s->state.cpu.r[15] = sp;
