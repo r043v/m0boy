@@ -215,6 +215,9 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     if (!s->in_dmac && saturn_physical(addr) - 0x00180000u < 0x80000u)
         s->extra_cycles += width == 4 ? 16 : 8;
     if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_read_cost(addr);
+    // A-bus CS2 ($05800000-$058FFFFF, CD block registers and data FIFO): 8 bus cycles per 16-bit access.
+    // The reference fetches a read as two 16-bit accesses, hence 16 for any CPU read width.
+    if (!s->in_dmac && saturn_physical(addr) - 0x05800000u < 0x00100000u) s->extra_cycles += 16;
     bus_sync(s, addr);
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
@@ -417,6 +420,9 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     if (saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_write_cost();
     bus_sync(s, addr);
     const uint32_t physical = saturn_physical(addr);
+    // A-bus CS2 writes: one 8-cycle 16-bit access, or two for a longword.
+    if (!s->in_dmac && physical - 0x05800000u < 0x00100000u)
+        s->extra_cycles += width == 4 ? 16 : 8;
     if (physical - 0x00180000u < 0x80000u)
         s->extra_cycles += width == 4 ? 16 : 8;
     uint32_t previous = 0;
