@@ -1554,6 +1554,16 @@ execute:;
     const SaturnInsn i = saturn_decode(op);
     // Unconditional delayed branches take two states before the slot.
     cycles = i.delay ? (i.kind == SATURN_CONDITIONAL ? 2 : 3) : 1;
+    // Multi-cycle instructions: the base one state plus what the SH-1/SH-2 manual (REJ09B0171-0500O)
+    // and the three oracles charge.  Saturnus keeps one state plus bus cycles, Ymir and Yabause add
+    // the pipeline costs below for the same encodings.
+    switch (op & 0xF00F) {
+    case 0x0007: cycles += 2; break;   // MUL.L ($0nm7): two to four (Ymir 3, Yabause 2, manual 2-4)
+    case 0x300D: case 0x3005: cycles += 1; break;   // DMULS.L / DMULU.L ($3nmD/$3nm5): two states
+    default: break;
+    }
+    if ((op & 0xF0FF) == 0x401B) cycles += 3;   // TAS.B @Rn ($4n1B): four states (Ymir +4 incl. access, Yabause 4)
+    // MAC.L ($0nmF) and MAC.W ($4nmF) cost one state plus their two reads: every oracle agrees on that total.
     switch (i.kind) {
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
     case SATURN_HALT:
@@ -1593,9 +1603,11 @@ execute:;
         const bool condition = ((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0);
         const bool take = condition != (alternate != 0);
         next = take ? pc + 4 + (uint32_t)i.displacement : pc + 2 + i.delay * 2;
-        // Taken BT/BF take three states. Taken BT/S and BF/S take two
-        // states plus the delay-slot instruction, which this step also executes.
-        if (take) cycles = 3;
+        // Taken BT/BF take three states.  Taken BT/S and BF/S take two states plus the delay-slot
+        // instruction; the slot runs inside this step, so the step owes three states (two when the
+        // branch is not taken), as in Ymir (2/1 + slot) and Yabause (2/1 + slot).
+        if (i.delay) cycles = take ? 3 : 2;
+        else if (take) cycles = 3;
         break;
     }
     case SATURN_CALL:
