@@ -18,6 +18,16 @@ static unsigned active_lines(const Saturn *s)
     const unsigned vres = (s->state.vdp2_regs[1] >> 4) & 3u;
     return vres == 0 ? 224u : vres == 1 ? 240u : 256u;
 }
+// The SCU VBlank-IN source and the SMPC VB input are asserted at the end of the bottom border, not
+// at the end of the active display: Saturnus VTimings ends the bottom border at line 232 for the
+// 224-line modes and 240 for the 240-line ones, and the measured VB edge is the next line.  On the
+// NiGHTS replay that is phase 397964 in 320-dot mode and 424069 in 352-dot mode (233 * 1820),
+// against 407680 here before; the interrupt fires there (src=0, vector 64).
+static unsigned vblank_line(const Saturn *s)
+{
+    const unsigned vres = (s->state.vdp2_regs[1] >> 4) & 3u;
+    return (vres & 1u) ? 241u : 233u;
+}
 // Experimental: raise SCU source 2 on every line of the frame (the hblank pin toggles on the
 // 263 lines, borders and VBlank included — the Mednafen oracle keeps the HPhase machine running
 // through VBlank) instead of the end of the 224 visible lines only.  Tried for a TAS sync, it
@@ -581,7 +591,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     {
         static long vb_off = -999999; if (vb_off == -999999) vb_off = getenv("DEEPEEL_SAT_VBLANK_OFFSET") ? atol(getenv("DEEPEEL_SAT_VBLANK_OFFSET")) : 0;
-        const int64_t active = (int64_t)active_lines(s) * saturn_line_cycles(s) + vb_off;
+        const int64_t active = (int64_t)vblank_line(s) * saturn_line_cycles(s) + vb_off;
         if ((int64_t)old < active && (int64_t)now >= active) {
             vdp2reg_set(s, 5, s->state.vdp2_regs[5] | 8);
             raise_irq(s, 0);
@@ -798,7 +808,7 @@ static void intback_schedule(Saturn *s, int status)
         // end of VBlank, one issued during active display scans at once.  The ports were sampled when the INTBACK
         // command ran (see smpc_command), so the report always carries that sample.
         const unsigned phase = s->state.video_phase;
-        const unsigned active = active_lines(s) * saturn_line_cycles(s);
+        const unsigned active = vblank_line(s) * saturn_line_cycles(s);
         if (phase >= active) wait = saturn_frame_cycles(s) - phase;
         clocks = 120u + 2 * 380u;
         for (unsigned port = 0; port < 2; ++port) {
