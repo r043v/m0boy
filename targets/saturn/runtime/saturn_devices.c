@@ -912,6 +912,7 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
     }
     if (addr - SATURN_SMPC < 0x80) {
         if (width == 1 && addr == SATURN_SMPC + SMPC_COMREG) smpc_command(s, (uint8_t)value);
+        else if (width == 1 && addr == SATURN_SMPC + SMPC_SF) s->state.smpc[SMPC_SF] = 1;   // the SF port asserts busy (Saturnus sets SF on any write)
         else if (width == 1 && addr == SATURN_SMPC + 0x01 && (value & 0x80u) && s->state.intback_next) {   // CONTINUE: the peripheral data
             intback_schedule(s, 0);
         }
