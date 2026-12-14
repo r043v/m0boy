@@ -1543,7 +1543,23 @@ static void slave_catch_up(Saturn *s)
 
 int saturn_step_branch(Saturn *s, int alternate)
 {
+    const uint32_t dbg_pc = s->state.cpu.pc;
+    const uint64_t dbg_cycles = s->state.cycles + s->owed;
+    const uint64_t dbg_frame = s->state.frame;
+    const int dbg_master = !s->state.in_slave;
     const int ok = step_inner(s, alternate);
+    {
+        static long it_frame = -2;
+        static uint32_t it_lo, it_hi;
+        if (it_frame == -2) {
+            const char *e = getenv("DEEPEEL_SAT_INSTR");
+            it_frame = -1;
+            if (e) { long f; unsigned lo, hi; if (sscanf(e, "%ld:%x:%x", &f, &lo, &hi) == 3) { it_frame = f; it_lo = lo; it_hi = hi; } }
+        }
+        if (it_frame >= 0 && dbg_master && dbg_frame == (uint64_t)it_frame && dbg_pc >= it_lo && dbg_pc <= it_hi)
+            fprintf(stderr, "instr pc0=%08x pc1=%08x d=%llu\n", dbg_pc, s->state.cpu.pc,
+                    (unsigned long long)(s->state.cycles + s->owed - dbg_cycles));
+    }
     if (!s->state.in_slave) slave_catch_up(s);
     return ok;
 }
