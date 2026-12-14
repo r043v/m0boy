@@ -624,6 +624,170 @@ static int boot_agb(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     return 0;
 }
 
+/* ---- DMG, BizHawk's no-animation image (256 bytes, one frame) ---------------
+ * The same entry as the AGB boot (init, two device waits, the sound left off,
+ * the boot ROM left) with the logo drawing, the scroll and the logo/checksum
+ * verification taken out: the machine runs straight from LCDC=$91 to the
+ * waits, and the hand-off registers are what the shortened program leaves
+ * (A=1, ZHC set, BC=$0013, DE=$00D8, HL=$014D).  Measured on Super Mario
+ * Land: waits at $0075 for line $98 of frame 0 (winner 69324), at $007B for
+ * the wrap into frame 1 (winner 69800), then NR25/NR12=$F3 (accesses 70324,
+ * 70344) and $FF50=$01 (access 70700); hand-off 70704. */
+static int boot_dmg_noanim(Boot *b, const GblBootInput *in, GblBootInfo *out) {
+    static const uint16_t poll_pcs[3] = {0x0075, 0x0077, 0x0079};
+    static const uint16_t poll2_pcs[3] = {0x007b, 0x007d, 0x007f};
+    (void)in;
+    gbr.sp = 0xfffe;
+
+    /* $0000-$0073: the four HRAM bytes ($FFFA-$FFFD = 39 01 2E 00), SCY=SCX=0,
+     * the audio channels, LCDC=$91.  Same cycles as the AGB boot's entry. */
+    ins(b, 0x0000, LD_SP_N);
+    ins(b, 0x0003, 40);
+    st(b, 0x000f, 0xfffa, 0x39, LD_NN_A);
+    ins(b, 0x0013, 4);
+    st(b, 0x0014, 0xfffb, 0x01, LD_NN_A);
+    ins(b, 0x0018, 4);
+    st(b, 0x0019, 0xfffc, 0x2e, LD_NN_A);
+    ins(b, 0x001d, 4);
+    st(b, 0x001e, 0xfffd, 0x00, LD_NN_A);
+    ins(b, 0x0022, 8);
+    st(b, 0x0023, 0xff42, 0x00, LDH_N_A);
+    st(b, 0x0027, 0xff43, 0x00, LDH_N_A);
+    ins(b, 0x0028, 108);
+    st(b, 0x003e, 0xff26, 0x80, LDH_N_A);
+    ins(b, 0x0042, 8);
+    st(b, 0x0043, 0xff25, 0x00, LDH_N_A);
+    ins(b, 0x0047, 8);
+    st(b, 0x0048, 0xff24, 0x77, LDH_N_A);
+    ins(b, 0x004c, 8);
+    st(b, 0x004d, 0xff11, 0x80, LDH_N_A);
+    ins(b, 0x0051, 8);
+    st(b, 0x0052, 0xff12, 0x13, LDH_N_A);
+    ins(b, 0x0056, 8);
+    st(b, 0x0057, 0xff14, 0x80, LDH_N_A);
+    ins(b, 0x005b, 124);
+    st(b, 0x0073, 0xff40, 0x91, LDH_N_A);
+
+    /* $0075: wait for line $98 of frame 0 (the animation would start there). */
+    b->cyc = poll(b, 0x44, 0xff, 0x98, LDH_A_N + CP_N + JR_T, LDH_A_N - 4u, poll_pcs, LDH_A_N, CP_N);
+    ins(b, 0x0075, LDH_A_N);
+    ins(b, 0x0077, CP_N);
+    ins(b, 0x0079, JR_NT);
+
+    /* $007B: wait for the wrap into frame 1 (LY=0). */
+    b->cyc = poll(b, 0x44, 0xff, 0x00, LDH_A_N + CP_N + JR_T, LDH_A_N - 4u, poll2_pcs, LDH_A_N, CP_N);
+    ins(b, 0x007b, LDH_A_N);
+    ins(b, 0x007d, CP_N);
+    ins(b, 0x007f, JR_NT);
+
+    /* The pending line events are dispatched at their own cycle (the real
+     * interpreter dispatches with sub-instruction precision here), then the
+     * tail writes bring no sync along. */
+    for (;;) {
+        uint32_t e = gbr.next_evt;
+        if ((int32_t)(e - (b->cyc + 884u)) >= 0) break; /* past the hand-off */
+        at(b, e);
+    }
+    b->frozen = 1;
+
+    /* Then the sound is left off (NR25=$F3, NR12=$F3) and the boot ROM leaves
+     * ($FF50=$01). */
+    ins(b, 0x0085, 496);
+    st(b, 0x00a3, 0xff25, 0xf3, LD_C_A);
+    ins(b, 0x00a4, 8);
+    st(b, 0x00a7, 0xff12, 0xf3, LD_C_A);
+    ins(b, 0x00ab, 344);
+    st(b, 0x00ff, 0xff50, 1, LDH_N_A);
+    gbr.a = 1; gbr.zr = 0; gbr.nf = 0; gbr.hf = 1; gbr.cf = 1;
+    gbr.bc = 0x0013; gbr.de = 0x00d8; gbr.hl = 0x014d; gbr.sp = 0xfffe; gbr.pc = 0x0100; gbr.ime = 0;
+    gbr.cyc = b->cyc;
+    gbl_insn_cyc = gbr.cyc;
+    handoff_timer_view(0);
+    if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
+    return 0;
+}
+
+/* ---- CGB, BizHawk's no-animation image (2304 bytes, one frame) --------------
+ * The same program as the AGB boot's CGB mode (same init, same cart-flag
+ * branch, same tail) with the two device waits replaced by pure delay loops:
+ * no bus access, so the waits collapse into single instructions spanning the
+ * same windows.  Measured on Crystal: the cart flag is read at 66244 (the
+ * same cycle as the AGB boot), KEY0 at 66296, the pop at 66316, then the
+ * tail: NR25/NR12=$F3 (70804, 70824), $FF70=0 (71068), $FF50=$11 (71184);
+ * hand-off 71188, A=$11, BC=$0000 (the AGB boot leaves $0100). */
+static int boot_cgb_noanim(Boot *b, const GblBootInput *in, GblBootInfo *out) {
+    (void)in;
+    gbr.sp = 0xfffe;
+
+    /* $0000-$0073: the same entry as the AGB boot, same cycles. */
+    ins(b, 0x0000, LD_SP_N);
+    ins(b, 0x0003, 40);
+    st(b, 0x000f, 0xfffa, 0x39, LD_NN_A);
+    ins(b, 0x0013, 4);
+    st(b, 0x0014, 0xfffb, 0x01, LD_NN_A);
+    ins(b, 0x0018, 4);
+    st(b, 0x0019, 0xfffc, 0x2e, LD_NN_A);
+    ins(b, 0x001d, 4);
+    st(b, 0x001e, 0xfffd, 0x00, LD_NN_A);
+    ins(b, 0x0022, 8);
+    st(b, 0x0023, 0xff42, 0x00, LDH_N_A);
+    st(b, 0x0027, 0xff43, 0x00, LDH_N_A);
+    ins(b, 0x0028, 108);
+    st(b, 0x003e, 0xff26, 0x80, LDH_N_A);
+    ins(b, 0x0042, 8);
+    st(b, 0x0043, 0xff25, 0x00, LDH_N_A);
+    ins(b, 0x0047, 8);
+    st(b, 0x0048, 0xff24, 0x77, LDH_N_A);
+    ins(b, 0x004c, 8);
+    st(b, 0x004d, 0xff11, 0x80, LDH_N_A);
+    ins(b, 0x0051, 8);
+    st(b, 0x0052, 0xff12, 0x13, LDH_N_A);
+    ins(b, 0x0056, 8);
+    st(b, 0x0057, 0xff14, 0x80, LDH_N_A);
+    ins(b, 0x005b, 124);
+    st(b, 0x0073, 0xff40, 0x91, LDH_N_A);
+
+    /* The delay loop to the cart flag: no device access on the way; it ends
+     * where the AGB boot's line-$90 wait ends (the push at 66216). */
+    ins(b, 0x0075, 65700u);
+    push(b, 0x007d, 0x007d, PUSH);
+    ins(b, 0x01ff, 8);
+    {   uint8_t flag = cart(b, 0x0201, 0x0143, LD_A_RP);
+        /* The image ships for CGB consoles; its DMG-cart branch is not
+         * measured — refuse it rather than guess. */
+        if (!(flag & 0x80u)) return -1;
+        ins(b, 0x0205, 40);
+        st(b, 0x020e, 0xff4c, (uint8_t)(flag & 0xc0u), LDH_N_A);
+    }
+    ins(b, 0x0289, 4);
+    pop(b, 0x0210);
+
+    /* The pending line events of the wait window are dispatched at their own
+     * cycle, then the tail writes bring no sync along. */
+    for (;;) {
+        uint32_t e = gbr.next_evt + 2u;
+        if ((int32_t)(e - (b->cyc + 4872u)) >= 0) break; /* past the hand-off */
+        at(b, e);
+    }
+    b->frozen = 1;
+
+    ins(b, 0x0085, 4480);
+    st(b, 0x00a3, 0xff25, 0xf3, LD_C_A);
+    ins(b, 0x00a4, 8);
+    st(b, 0x00a7, 0xff12, 0xf3, LD_C_A);
+    ins(b, 0x00ab, 232);
+    st(b, 0x00e3, 0xff70, 0x00, LDH_N_A);
+    ins(b, 0x00e7, 104);
+    st(b, 0x00ff, 0xff50, 0x11, LDH_N_A);
+    gbr.a = 0x11; gbr.zr = 0; gbr.cf = gbr.hf = gbr.nf = 0;
+    gbr.bc = 0x0000; gbr.de = 0x0008; gbr.hl = 0x007c; gbr.sp = 0xfffe; gbr.pc = 0x0100; gbr.ime = 0;
+    gbr.cyc = b->cyc;
+    gbl_insn_cyc = gbr.cyc;
+    handoff_timer_view(2);
+    if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
+    return 0;
+}
+
 int gbl_boot_hle(int variant, const GblBootInput *in, GblBootInfo *out) {
     Boot b;
     memset(&b, 0, sizeof b);
@@ -635,6 +799,7 @@ int gbl_boot_hle(int variant, const GblBootInput *in, GblBootInfo *out) {
     switch (variant) {
     case GBL_BOOT_CGB0:
     case GBL_BOOT_CGB1:
+    case GBL_BOOT_CGB_NOANIM:
     case GBL_BOOT_AGB:
         /* The power-on state the console gives a 2304-byte boot ROM (the same
          * pokes the machine's start does): the divider reset, the LCD off
@@ -651,6 +816,8 @@ int gbl_boot_hle(int variant, const GblBootInput *in, GblBootInfo *out) {
     switch (variant) {
     case GBL_BOOT_DMG1: rc = boot_dmg(&b, in, out); break;
     case GBL_BOOT_AGB: rc = boot_agb(&b, in, out); break;
+    case GBL_BOOT_DMG_NOANIM: rc = boot_dmg_noanim(&b, in, out); break;
+    case GBL_BOOT_CGB_NOANIM: rc = boot_cgb_noanim(&b, in, out); break;
     default: (void)in; (void)out; break;   /* not run by this build yet */
     }
 #if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF

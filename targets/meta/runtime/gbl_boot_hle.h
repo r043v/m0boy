@@ -16,6 +16,9 @@
 typedef enum {
     GBL_BOOT_DMG0, GBL_BOOT_DMG1, GBL_BOOT_MGB,
     GBL_BOOT_CGB0, GBL_BOOT_CGB1, GBL_BOOT_AGB,
+    GBL_BOOT_DMG_NOANIM,   /* BizHawk dmg_boot.bin: no scroll, no ding, one frame */
+    GBL_BOOT_CGB_NOANIM,   /* BizHawk cgb_boot.bin: no animation */
+    GBL_BOOT_SAMEBOY_DMG, GBL_BOOT_SAMEBOY_CGB, GBL_BOOT_SAMEBOY_AGB,
     GBL_BOOT_COUNT
 } GblBootVariant;
 
