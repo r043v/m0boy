@@ -170,7 +170,6 @@ typedef struct {
     uint8_t slave_wait;        /* HLE BIOS: no guest entry installed when SSHON released reset */
     uint8_t in_slave;          /* the slave's context is currently swapped in */
     uint8_t master_ici;        /* the slave wrote $01800000: delivered to the master after the slave's step */
-    uint64_t sound_write_until;   /* master SH-2 posted write, in master cycles */
     uint64_t cycles, slave_cycles;   /* master bus clock and the clock the slave has caught up to */
     uint64_t bus_until;              /* shared SH-2 bus: master cycle at which the last access ends */
     uint64_t ma_until[2];            /* per CPU: outstanding data-read completion seen by the next instruction fetch */
@@ -281,7 +280,7 @@ typedef struct {
     void (*audio)(void *user, int16_t left, int16_t right); // optional stereo PCM sink at the SCSP sample clock
     void (*observe_opcode)(void *user, uint16_t opcode);
     int interp_only;
-    uint8_t reference_sound_write, bus_cache, slot_offset;
+    uint8_t bus_cache;
     unsigned extra_cycles;            // accumulated by the current instruction, added to its cost
     uint64_t native_steps;
     uint8_t in_dmac;   // the on-chip DMAC loop is running: a misaligned transfer halts (DMA address error) instead of raising a CPU exception

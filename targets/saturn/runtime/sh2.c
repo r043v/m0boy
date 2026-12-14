@@ -311,6 +311,23 @@ static unsigned bbus_read_cost(uint32_t addr, unsigned width)
     return per;
 }
 static unsigned bbus_write_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_BBUS_WRITE"); return v; }
+
+// The hardware model charges a CPU B-bus write for the bus time it occupies (Sega VDP1 manual p.19:
+// an arbitrated access can wait more than ten cycles; VDP2 manual 3.3: writes use a buffer and wait
+// for their slot; SCU manual: the B-bus is 16 bits wide, so a 32-bit store is two beats).  The
+// per-region costs are the Saturnus oracle's BBusRW_DB values (VDP1 11, VDP2 5, SCSP 19/13); movie
+// compatibility for Saturnus (SAT_COMPAT_PROFILE 1) keeps its own calibrated patch instead.
+#ifndef SAT_BBUS_WRITE_TICKS
+#define SAT_BBUS_WRITE_TICKS (SAT_COMPAT_PROFILE == 0)
+#endif
+static unsigned bbus_write_wait(uint32_t addr, unsigned width)
+{
+    const uint32_t p = saturn_physical(addr);
+    if (p - 0x05a00000u < 0x00200000u) return width == 4 ? 32u : 19u;
+    if (p - 0x05c00000u < 0x00180000u) return 11u;
+    if (p - 0x05e00000u < 0x001c0000u) return 5u;
+    return 0;
+}
 // Shared SH-2 bus and SH7604 cache (Saturnus ss.cpp BusRW, sh7095.inc): a work RAM read costs 7 bus clocks, a
 // write 4 (rounded up to a four-clock boundary), one 16-byte line fill costs 7.  A cache hit costs nothing.  The
 // bus clock is global, so a slave access delays the master and vice versa.
@@ -710,23 +727,6 @@ static void dmac_write(Saturn *s, uint32_t physical, uint32_t value)
 static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
     if (bus_misaligned(s, &addr, width)) return;
-    // Saturnus allows execution to overlap a sound RAM write. The next store
-    // waits for the remaining bus time, even on the work RAM fast path.
-    if (s->reference_sound_write && !s->state.in_slave && !s->in_dmac) {
-        uint64_t issue = s->state.cycles + s->owed + s->extra_cycles + s->slot_offset;
-        if (issue < s->state.sound_write_until) {
-            s->extra_cycles += (unsigned)(s->state.sound_write_until - issue);
-            issue = s->state.sound_write_until;
-        }
-        if (saturn_physical(addr) - 0x05a00000u < 0x100000u)
-            s->state.sound_write_until = issue + 19;
-        else if (width == 2 && saturn_physical(addr) - 0x05e00000u < 0x100000u) {
-            // Share the posted B-bus deadline for VDP2 VRAM word stores.
-            static unsigned posted_vram = ~0u;
-            if (posted_vram == ~0u) posted_vram = bbus_env("DEEPEEL_SAT_VDP2_WORD") == 1;
-            if (posted_vram) s->state.sound_write_until = issue + 5;
-        }
-    }
     if (s->probe) s->probe(s->user, 1, addr, width, value, s->state.cpu.pc, s->state.in_slave);
     const uint8_t *ram = !s->observe && !s->probe ? work_ram(s, addr) : NULL;
     if (work_ram(s, addr)) {
@@ -739,8 +739,14 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     }
     if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) {
         bbus_count(s, addr, 1, width);
+#if SAT_BBUS_WRITE_TICKS
+        bus_sync(s, addr);
+        const unsigned wait = bbus_write_wait(addr, width);
+        if (wait) saturn_devices_tick(s, wait);
+#else
         const unsigned cost = bbus_write_cost();
         if (cost) { if (s->bus_cache) bus_occupy(s, cost, 0); else s->extra_cycles += cost; }
+#endif
     }
     bus_sync(s, addr);
     const uint32_t physical = saturn_physical(addr);
@@ -1706,7 +1712,6 @@ execute:;
         if (c->stop != SATURN_RUNNING) return 0;
         uint16_t slot;
         if (!fetch(s, pc + 2, &slot)) return 0;
-        s->slot_offset = cycles - 1;
         s->extra_cycles += load_interlock(c, slot);
 #ifdef SATURN_NATIVE_HEADER
         if (!s->interp_only && native_sequential(s, slot, next + 2)) goto complete;
@@ -1721,7 +1726,6 @@ execute:;
 complete:
 #endif
     if (c->stop != SATURN_RUNNING) return 0;
-    s->slot_offset = 0;
     cycles += s->extra_cycles; s->extra_cycles = 0;
     c->pc = next;
     c->fault_pc = 0;
