@@ -180,7 +180,7 @@ static unsigned bbus_env(const char *name)
     const char *v = getenv(name);
     return v ? (unsigned)atoi(v) : 0;
 }
-static unsigned bbus_read_cost(uint32_t addr)
+static unsigned bbus_read_cost(uint32_t addr, unsigned width)
 {
     static int initialized;
     static unsigned override;
@@ -190,10 +190,18 @@ static unsigned bbus_read_cost(uint32_t addr)
         override = bbus_env("DEEPEEL_SAT_BBUS_READ");
         initialized = 1;
     }
-    if (forced) return override;
-    // Ymir's simplified bus model charges 20 cycles for cache-through
-    // VDP2 reads. The instruction already accounts for one cycle.
-    return addr - 0x25e00000u < 0x1c0000u ? 19 : 0;
+    unsigned per;
+    if (forced) per = override;
+    else {
+        const uint32_t p = saturn_physical(addr);
+        // SCSP registers and sound RAM are slow A/B-bus targets: Saturnus charges 24 cycles per 16-bit read.
+        if (p - 0x05a00000u < 0x00200000u) per = 24;
+        // Ymir's simplified bus model charges 20 cycles for cache-through VDP2 reads; the instruction
+        // already accounts for one cycle.
+        else per = addr - 0x25e00000u < 0x1c0000u ? 19 : 0;
+    }
+    (void)width;
+    return per;
 }
 static unsigned bbus_write_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_BBUS_WRITE"); return v; }
 
@@ -214,7 +222,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     // Count once per transfer, including the disconnected high byte.
     if (!s->in_dmac && saturn_physical(addr) - 0x00180000u < 0x80000u)
         s->extra_cycles += width == 4 ? 16 : 8;
-    if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_read_cost(addr);
+    if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_read_cost(addr, width);
     // A-bus CS2 ($05800000-$058FFFFF, CD block registers and data FIFO): 8 bus cycles per 16-bit access.
     // The reference fetches a read as two 16-bit accesses, hence 16 for any CPU read width.
     if (!s->in_dmac && saturn_physical(addr) - 0x05800000u < 0x00100000u) s->extra_cycles += 16;
@@ -417,7 +425,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         saturn_poke_ram(s, (uint8_t *)ram, width, value);
         return;
     }
-    if (saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_write_cost();
+    if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_write_cost();
     bus_sync(s, addr);
     const uint32_t physical = saturn_physical(addr);
     // A-bus CS2 writes: one 8-cycle 16-bit access, or two for a longword.
