@@ -230,12 +230,12 @@ static void route_sector(Saturn *s, uint32_t fad)
 // Play and file reads run at the drive's pace (150 sectors/s at double speed).
 #define REPORT_IDLE_CYCLES 448694u
 #define REPORT_SECTOR_DELAY 42480u
-#define SECTOR_CYCLES 180523u   // one video frame (263 x 1716) / 2.5 = 150 sectors/s
+// One video frame / 2.5: the drive hands over 150 sectors per second at double speed.
 
 // The emulated time the drive needs to hand over one sector of the stream at the configured speed.
-static unsigned sector_cycles(void)
+static unsigned sector_cycles(const Saturn *s)
 {
-    return SECTOR_CYCLES / cd_speed();
+    return saturn_frame_cycles(s) * 2u / 5u / cd_speed();
 }
 
 // Hardware model (default): the Sega Saturn Overview Manual (3.6, table 3.10) specifies the average access
@@ -249,7 +249,6 @@ static unsigned sector_cycles(void)
 // of travel.  That is the clock a TAS recorded on that emulator was timed against, not a measured drive, so it
 // is selected for movie replay only.
 #define SEEK_STROKE_SECTORS 90000u
-#define FRAME_CYCLES 451308u
 static int seek_reference_env(void)
 {
     static int v = -2;
@@ -272,11 +271,11 @@ static unsigned seek_time(Saturn *s, uint32_t from, uint32_t to)
         const unsigned sector_clocks = 44100u * 256u / 150u;
         const uint64_t clocks = 256000u + 2u * sector_clocks
                               + (uint64_t)distance * (44100u * 256u) / 300000u / 2u;
-        return (unsigned)(clocks * SECTOR_CYCLES / sector_clocks);
+        return (unsigned)(clocks * (uint64_t)sector_cycles(s) / sector_clocks);
     }
-    const uint64_t bound = 30u * FRAME_CYCLES;   // 500 ms at the frame clock used by the sector pacing
+    const uint64_t bound = 30ull * saturn_frame_cycles(s);   // 500 ms at the frame clock used by the sector pacing
     uint64_t cycles = (uint64_t)distance * bound / SEEK_STROKE_SECTORS;
-    if (cycles < FRAME_CYCLES) cycles = FRAME_CYCLES;   // a same-position Play still waits for servo settle
+    if (cycles < saturn_frame_cycles(s)) cycles = saturn_frame_cycles(s);   // a same-position Play still waits for servo settle
     return (unsigned)(cycles < bound ? cycles : bound);
 }
 static void cd_end_pause(Saturn *s);
@@ -305,7 +304,7 @@ static void stream_fill(Saturn *s, int paced)
     cd->status = ST_BUSY;
     cd->end_efls = cd->pend_file;
     cd->pend_file = 0;
-    cd->end_pause_cycles = drive_fast() ? 0u : 2u * (263u * 1716u);
+    cd->end_pause_cycles = drive_fast() ? 0u : 2u * saturn_frame_cycles(s);
     if (!cd->end_pause_cycles) cd_end_pause(s);
 }
 
@@ -328,7 +327,7 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     // stroke model has only a total access time, split here as its first third.
     if (cd->seek_cycles)
         cd->pace_acc = seek_is_reference(s)
-            ? (unsigned)(256000ull * SECTOR_CYCLES / (44100u * 256u / 150u))
+            ? (unsigned)(256000ull * sector_cycles(s) / (44100u * 256u / 150u))
             : cd->seek_cycles / 3u;
     if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd begin f%u fad=%x n=%u file=%d seek=%u pc=%08x pr=%08x\n", (unsigned)s->state.frame, fad, count, file, cd->seek_cycles, s->state.cpu.pc, s->state.cpu.pr);
 }
@@ -484,12 +483,12 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         }
         const uint32_t sectors = size / SECTOR_USER + (size % SECTOR_USER != 0);
         cd->dir_cycles += seek_time(s, pickup, lba + FAD_ORIGIN);
-        if (sectors > 1) cd->dir_cycles += (uint64_t)(sectors - 1) * sector_cycles();
+        if (sectors > 1) cd->dir_cycles += (uint64_t)(sectors - 1) * sector_cycles(s);
         cd->dir_lba = lba; cd->dir_size = size;
         cd->dir_end_fad = lba + FAD_ORIGIN + sectors;
         cd->dir_seek_fad = cd->root_cached ? lba + FAD_ORIGIN : FAD_ORIGIN + 16;
         // The drive reports the target shortly after starting its mechanical seek.
-        cd->dir_seek_cycles = 500u * SECTOR_CYCLES / (44100u * 256u / 150u);
+        cd->dir_seek_cycles = 500u * (uint64_t)sector_cycles(s) / (44100u * 256u / 150u);
         cd->pend_count = 0; cd->pend_file = 0; cd->seek_cycles = 0;
         cd->status = ST_SEEK;
         cd->hirq &= (uint16_t)~HIRQ_EFLS;
@@ -738,7 +737,7 @@ static void command(Saturn *s)
             break;
         }
         cd->auth_type = 0;
-        cd->auth_cycles = seek_time(s, cd->fad, FAD_ORIGIN) + SECTOR_CYCLES;
+        cd->auth_cycles = seek_time(s, cd->fad, FAD_ORIGIN) + sector_cycles(s);
         cd->auth_seek_cycles = 0;
         cd->dir_seek_cycles = 0;
         cd->pend_count = 0;
@@ -777,7 +776,7 @@ unsigned saturn_cd_deadline(const Saturn *s)
     const SaturnCd *cd = &s->state.cdb;
     unsigned d = UINT32_MAX;
     if (cd->seek_cycles) d = cd->pace_acc && cd->pace_acc < cd->seek_cycles ? cd->pace_acc : cd->seek_cycles;
-    else if (cd->pend_count) { const unsigned sc = sector_cycles(); d = cd->pace_acc < sc ? sc - cd->pace_acc : 1; }
+    else if (cd->pend_count) { const unsigned sc = sector_cycles(s); d = cd->pace_acc < sc ? sc - cd->pace_acc : 1; }
     if (cd->report_cycles && cd->report_cycles < d) d = cd->report_cycles;
     if (cd->dir_seek_cycles && cd->dir_seek_cycles < d) d = cd->dir_seek_cycles;
     if (cd->dir_cycles && cd->dir_cycles < d) d = (unsigned)cd->dir_cycles;
@@ -864,7 +863,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
     if (drive_fast() && cd->pend_count && !cd->seek_cycles) stream_fill(s, 0);
     else if (cd->pend_count && !cd->seek_cycles) {   // the drive delivers one sector every 1/150 s of emulated time
         cd->pace_acc += credit;
-        while (cd->pend_count && cd->pace_acc >= sector_cycles()) { cd->pace_acc -= sector_cycles(); stream_fill(s, !drive_fast()); sync(s); }
+        while (cd->pend_count && cd->pace_acc >= sector_cycles(s)) { cd->pace_acc -= sector_cycles(s); stream_fill(s, !drive_fast()); sync(s); }
     }
     if (!cd->cmd_cycles) return;
     if (cycles < cd->cmd_cycles) {
@@ -939,7 +938,7 @@ void saturn_cd_reset(Saturn *s)
     cd->status = s->disc ? ST_PAUSE : ST_NODISC;
     if (s->disc && s->bios && s->bios_size >= 8) {
         // Cold spin-up takes one second before the pickup can settle at the start of track 1.
-        cd->startup_cycles = SECTOR_CYCLES * 150u + seek_time(s, FAD_ORIGIN, FAD_ORIGIN);
+        cd->startup_cycles = (unsigned)((uint64_t)sector_cycles(s) * 150u) + seek_time(s, FAD_ORIGIN, FAD_ORIGIN);
         cd->status = ST_BUSY;
     }
     cd->fad = FAD_ORIGIN;

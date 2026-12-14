@@ -1302,7 +1302,7 @@ execute:;
                 const uint32_t gap = saturn_next_event(s);
                 saturn_devices_tick(s, gap);
                 waited += gap;
-                if (waited > 4ull * 263u * 1716u) break;   // nothing wakes it: report the stall as before
+                if (waited > 4ull * saturn_frame_cycles(s)) break;   // nothing wakes it: report the stall as before
             }
             if (c->stop == SATURN_SLEEP && !s->state.master_nmi_pending &&
                 !(s->state.smpc_done && saturn_smpc_clock_change(s->state.smpc[0x5f]))) {

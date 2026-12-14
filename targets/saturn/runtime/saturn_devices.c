@@ -4,16 +4,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Approximate NTSC video cadence for polling and VBlank events.
-#define LINE_CYCLES 1716u
+// NTSC video cadence for polling and VBlank events.  The VDP2 H counter divides the line into four-clock
+// dots: 427 in 320/352-dot mode and 455 in 640/704-dot mode (Saturnus vdp2.cpp HTimings).  One frame is 263
+// lines, so the CPU budget of a movie frame depends on TVMD.HRESO just like the hardware counter.
+unsigned saturn_line_cycles(const Saturn *s)
+{
+    return ((s->state.vdp2_regs[1] & 1u) ? 455u : 427u) * 4u;
+}
+unsigned saturn_frame_cycles(const Saturn *s) { return 263u * saturn_line_cycles(s); }
 // TVMD.VRES selects the active lines per field, even in double density.
 static unsigned active_lines(const Saturn *s)
 {
     const unsigned vres = (s->state.vdp2_regs[1] >> 4) & 3u;
     return vres == 0 ? 224u : vres == 1 ? 240u : 256u;
 }
-#define FRAME_CYCLES (263u * LINE_CYCLES)
-#define RTC_SECOND_CYCLES (60u * FRAME_CYCLES)
 // Experimental: raise SCU source 2 on every line of the frame (the hblank pin toggles on the
 // 263 lines, borders and VBlank included — the Mednafen oracle keeps the HPhase machine running
 // through VBlank) instead of the end of the 224 visible lines only.  Tried for a TAS sync, it
@@ -271,7 +275,7 @@ void saturn_devices_reset(Saturn *s)
 {
     static const uint8_t cold_clock[7] = { 0x19, 0x93, 0x5c, 0x31, 0x23, 0x59, 0x59 };
     memcpy(s->state.smpc_rtc, cold_clock, sizeof cold_clock);
-    s->state.smpc_rtc_next = RTC_SECOND_CYCLES;
+    s->state.smpc_rtc_next = 60u * (uint64_t)saturn_frame_cycles(s);
     s->state.smpc_reset_disabled = 1;
     poke32(s, SCU_IMS, 0xbfff);
     // SH7604 on-chip register reset values (hardware manual): SCI SMR/BRR/SCR/TDR/SSR, FRT TIER/OCR/TOCR, bus state controller BCR1/BCR2/WCR.
@@ -410,7 +414,7 @@ static void sound_driver_load_directory(Saturn *s, unsigned bank)
 static uint32_t cycles_to_event(const Saturn *s)
 {
     const SaturnState *st = &s->state;
-    uint32_t d = LINE_CYCLES - st->video_phase % LINE_CYCLES;   // HBlank, VBlank, ACTIVE and FRAME edges sit on line edges
+    uint32_t d = saturn_line_cycles(s) - st->video_phase % saturn_line_cycles(s);   // HBlank, VBlank, ACTIVE and FRAME edges sit on line edges
     const uint8_t *oc = saturn_onchip(st);
     const unsigned cks = oc[0x16] & 3;
     if (cks != 3) {   // free-running timer: compare matches and overflow
@@ -480,7 +484,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     saturn_cd_advance(s, cycles);
     if (s->state.cycles >= s->state.smpc_rtc_next) {
         smpc_rtc_second(s);
-        s->state.smpc_rtc_next += RTC_SECOND_CYCLES;
+        s->state.smpc_rtc_next += 60u * (uint64_t)saturn_frame_cycles(s);
     }
     if (s->state.sprite_end_at && s->state.cycles >= s->state.sprite_end_at) {   // VDP1 finished: SCU 'sprite draw end'
         s->state.sprite_end_at = 0;
@@ -522,8 +526,8 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     // HBlank-in: the end of each visible line (the last coincides with VBlank-in)
     // raises SCU source 2 and starts the DMA of start factor 2 — every line of the frame under
     // SATURN_HBLANK_EVERY_LINE (see above).  VCNT (VDP2 +$0A) follows the line counter.
-    const uint32_t first_line = old / LINE_CYCLES + 1;
-    const uint32_t last_line = now / LINE_CYCLES;
+    const uint32_t first_line = old / saturn_line_cycles(s) + 1;
+    const uint32_t last_line = now / saturn_line_cycles(s);
 #if SATURN_HBLANK_EVERY_LINE
     for (uint32_t line = first_line; line <= last_line; line++) {
 #else
@@ -545,22 +549,24 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
             if ((t1md & 1u) && (!(t1md & 0x100u) || t0)) raise_irq(s, 4);
         }
     }
-    const uint32_t vcnt = now >= FRAME_CYCLES ? (now - FRAME_CYCLES) / LINE_CYCLES : last_line;
+    const uint32_t frame = saturn_frame_cycles(s);
+    const uint32_t vcnt = now >= frame ? (now - frame) / saturn_line_cycles(s) : last_line;
     vdp2reg_set(s, 0x0a, (uint8_t)(vcnt >> 8));
     vdp2reg_set(s, 0x0b, (uint8_t)vcnt);
-    {   // HCNT (+$08): dot position in the line (427 dots per 1716 cycles, 320-dot mode); TVSTAT bit 2 = HBLANK, set
-        // once the 320 visible dots of the line have been drawn.
-        const uint32_t pos = (now >= FRAME_CYCLES ? now - FRAME_CYCLES : now) % LINE_CYCLES, dot = pos * 427u / LINE_CYCLES;
+    {   // HCNT (+$08): dot position in the line, one dot every four cycles (427/455 dots per line); TVSTAT bit 2 =
+        // HBLANK, set once the visible dots of the line have been drawn (320 in 320-dot mode, 352 in 352-dot mode).
+        const uint32_t pos = (now >= frame ? now - frame : now) % saturn_line_cycles(s), dot = pos / 4u;
         vdp2reg_set(s, 0x08, (uint8_t)(dot >> 8));
         vdp2reg_set(s, 0x09, (uint8_t)dot);
         const uint8_t tv = s->state.vdp2_regs[5];
         // bit 1 = odd field: the Mednafen oracle keeps it true outside interlace (reset value, toggled only by the
         // interlace modes, not modelled here); the 240p test suite polls it in its vertical waits.
-        vdp2reg_set(s, 5, dot >= 320u ? (tv | 6u) : ((tv & ~4u) | 2u));
+        const uint32_t active_dots = (s->state.vdp2_regs[1] & 1u) ? 352u : 320u;
+        vdp2reg_set(s, 5, dot >= active_dots ? (tv | 6u) : ((tv & ~4u) | 2u));
     }
     {
         static long vb_off = -999999; if (vb_off == -999999) vb_off = getenv("DEEPEEL_SAT_VBLANK_OFFSET") ? atol(getenv("DEEPEEL_SAT_VBLANK_OFFSET")) : 0;
-        const int64_t active = (int64_t)active_lines(s) * LINE_CYCLES + vb_off;
+        const int64_t active = (int64_t)active_lines(s) * saturn_line_cycles(s) + vb_off;
         if ((int64_t)old < active && (int64_t)now >= active) {
             vdp2reg_set(s, 5, s->state.vdp2_regs[5] | 8);
             raise_irq(s, 0);
@@ -568,8 +574,8 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
             saturn_cd_tick(s);
         }
     }
-    if (now >= FRAME_CYCLES) {
-        now -= FRAME_CYCLES;
+    if (now >= frame) {
+        now -= frame;
         frame_end(s);
     }
     s->state.video_phase = now;
@@ -636,9 +642,12 @@ static void frame_end(Saturn *s)
         if (tv < 0) tv = getenv("DEEPEEL_SAT_TVMD") != NULL;
         if (tv) {
             const unsigned disp = s->state.vdp2_regs[0] >> 7;   // TVMD bit 15 lives in the high byte (offset 0)
-            static unsigned prev = ~0u;
-            if (prev != ~0u && disp != prev) fprintf(stderr, "tvmd disp %u->%u (frame %llu)\n", prev, disp, (unsigned long long)s->state.frame);
-            prev = disp;
+            const unsigned hres = s->state.vdp2_regs[1] & 1u;    // HRESO bit 0 selects 427 or 455 dots per line
+            static unsigned prev = ~0u, prev_hres = ~0u;
+            if (prev != ~0u && (disp != prev || hres != prev_hres))
+                fprintf(stderr, "tvmd disp %u->%u hres %u->%u line=%u (frame %llu)\n",
+                        prev, disp, prev_hres, hres, saturn_line_cycles(s), (unsigned long long)s->state.frame);
+            prev = disp; prev_hres = hres;
         }
     }
     {   // diagnostic: DEEPEEL_SAT_V1DUMP=frame prints TVMD and the first VDP1 commands at that frame
@@ -759,9 +768,9 @@ static void smpc_status(Saturn *s, int peripherals_follow)
     s->state.smpc[SMPC_SR] = 0x40u | (peripherals_follow ? 0x20u : 0u);   // NPE: the peripheral data is next
 }
 
-static unsigned smpc_cycles(unsigned clocks)
+static unsigned smpc_cycles(const Saturn *s, unsigned clocks)
 {
-    return (unsigned)(((uint64_t)clocks * RTC_SECOND_CYCLES + 3999999u) / 4000000u);
+    return (unsigned)(((uint64_t)clocks * 60u * saturn_frame_cycles(s) + 3999999u) / 4000000u);
 }
 
 // Saturnus smpc.cpp, 4 MHz. Digital pads need four TH/TR samples
@@ -774,8 +783,8 @@ static void intback_schedule(Saturn *s, int status)
         // end of VBlank, one issued during active display scans at once.  The ports were sampled when the INTBACK
         // command ran (see smpc_command), so the report always carries that sample.
         const unsigned phase = s->state.video_phase;
-        const unsigned active = active_lines(s) * LINE_CYCLES;
-        if (phase >= active) wait = FRAME_CYCLES - phase;
+        const unsigned active = active_lines(s) * saturn_line_cycles(s);
+        if (phase >= active) wait = saturn_frame_cycles(s) - phase;
         clocks = 120u + 2 * 380u;
         for (unsigned port = 0; port < 2; ++port) {
             if (!port_enabled(s, port)) continue;
@@ -789,7 +798,7 @@ static void intback_schedule(Saturn *s, int status)
     s->state.intback_status = (uint8_t)status;
     s->state.intback_next = 0;
     s->state.smpc[SMPC_SF] = 1;
-    s->state.smpc_done = s->state.cycles + wait + smpc_cycles(clocks);
+    s->state.smpc_done = s->state.cycles + wait + smpc_cycles(s, clocks);
 }
 
 static void smpc_command(Saturn *s, uint8_t command)
@@ -821,22 +830,23 @@ static void smpc_command(Saturn *s, uint8_t command)
         for (unsigned i = 0; i < sizeof s->state.smpc_rtc; i++)
             s->state.smpc_rtc[i] = s->state.smpc[1 + 2 * i];
         s->state.smpc_time_set = 1;
-        s->state.smpc_rtc_next = s->state.cycles + RTC_SECOND_CYCLES;
+        s->state.smpc_rtc_next = s->state.cycles + 60u * (uint64_t)saturn_frame_cycles(s);
     }
     if (command == 0x17u) memcpy(s->state.smem, &(uint8_t[4]){ s->state.smpc[0x01], s->state.smpc[0x03], s->state.smpc[0x05], s->state.smpc[0x07] }, 4);   // SETSMEM
     s->state.smpc[SMPC_SF] = 1;                         // busy: cleared by the tick after a short delay
     // Saturnus smpc.cpp: RESENAB and RESDISA only pay the 92-clock dispatch.
-    const unsigned delay = command == 0x19u || command == 0x1au ? smpc_cycles(92) : 300u;
+    const unsigned delay = command == 0x19u || command == 0x1au ? smpc_cycles(s, 92) : 300u;
     s->state.smpc_done = s->state.cycles + delay;
     if (saturn_smpc_clock_change(command)) {
         s->state.slave_on = 0;
         saturn_snd_command(s, 0);
         // Approximate the completion edge after three VBlank entries.
         const unsigned phase = s->state.video_phase;
-        const unsigned active = active_lines(s) * LINE_CYCLES;
+        const unsigned active = active_lines(s) * saturn_line_cycles(s);
+        const unsigned frame = saturn_frame_cycles(s);
         const unsigned next_vblank = phase < active ? active - phase :
-                                     FRAME_CYCLES - phase + active;
-        s->state.smpc_done = s->state.cycles + next_vblank + 2 * FRAME_CYCLES;
+                                     frame - phase + active;
+        s->state.smpc_done = s->state.cycles + next_vblank + 2 * frame;
     }
     if (command == 0x02u || command == 0x03u) {   // SSHON / SSHOFF
         if (command == 0x02u && !s->state.slave_on) {   // power-on reset of the slave SH-2
