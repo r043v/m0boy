@@ -389,6 +389,25 @@ void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len)
     }
 }
 
+// On-chip registers cost bus cycles like any other access (Saturnus OnChipRegRead): its low
+// register area needs 11-12 cycles for $FE00-$FE1F (the FRT/WDT registers a driver polls every
+// loop), 3 for $FE60-$FE9F and $FEE0-$FEFF, and 1 elsewhere; the high area adds one.  Our
+// instruction base already carries about two of those cycles, so 9 makes an FRT poll loop match
+// the oracle: the slave idle loop runs 29,916 times per frame here against 29,780 in Saturnus
+// (16.0 cycles per iteration).  Instruction fetch and DMA are not CPU reads and are not charged.
+static unsigned onchip_read_cost(uint32_t addr)
+{
+    const uint32_t a = saturn_physical(addr);
+    if (a - 0xfffffe00u < 0x100u) {
+        const unsigned m = a & 0xffu;
+        if (m < 0x20u) return 9;
+        if ((m >= 0x60u && m < 0xa0u) || m >= 0xe0u) return 3;
+        return 1;
+    }
+    if (a - 0xffffff00u < 0x100u) return 1;
+    return 0;
+}
+
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
 {
     uint32_t value = 0;
@@ -415,6 +434,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     // A-bus CS2 ($05800000-$058FFFFF, CD block registers and data FIFO): 8 bus cycles per 16-bit access.
     // The reference fetches a read as two 16-bit accesses, hence 16 for any CPU read width.
     if (!s->in_dmac && saturn_physical(addr) - 0x05800000u < 0x00100000u) s->extra_cycles += 16;
+    if (!s->in_dmac) { const unsigned oc = onchip_read_cost(addr); if (oc) s->extra_cycles += oc; }
     bus_sync(s, addr);
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
@@ -1399,6 +1419,49 @@ __attribute__((always_inline))
 int step_body(Saturn *s, int alternate, const int chained)
 {
     SaturnCpu *c = &s->state.cpu;
+    {   // diagnostic: DEEPEEL_SAT_HISTF=FROM:TO prints the eight hottest 16-byte PC buckets per CPU and frame
+        static int hf_env = -1; static unsigned long hfrom, hto; static unsigned *hc;
+        static unsigned long long hframe = ~0ull;
+        if (hf_env < 0) {
+            hf_env = 0;
+            const char *e = getenv("DEEPEEL_SAT_HISTF");
+            if (e) { char *q; hfrom = strtoul(e, &q, 10); if (*q == ':') hto = strtoul(q + 1, NULL, 10); else hto = hfrom; hc = calloc(2u * 65536u, sizeof *hc); if (hc) hf_env = 1; }
+        }
+        if (hf_env > 0) {
+            if (s->state.frame != hframe) {
+                if (hframe >= hfrom && hframe <= hto) {
+                    for (unsigned cpu = 0; cpu < 2; cpu++) {
+                        fprintf(stderr, "dhist f=%llu cpu=%u", (unsigned long long)hframe, cpu);
+                        for (unsigned k = 0; k < 8; k++) {
+                            unsigned bi = 0;
+                            for (unsigned i = 1; i < 65536; i++) if (hc[cpu * 65536u + i] > hc[cpu * 65536u + bi]) bi = i;
+                            if (!hc[cpu * 65536u + bi]) break;
+                            fprintf(stderr, " %08x:%u", 0x06000000u | (bi << 4), hc[cpu * 65536u + bi]);
+                            hc[cpu * 65536u + bi] = 0;
+                        }
+                        fputc('\n', stderr);
+                    }
+                }
+                memset(hc, 0, 2u * 65536u * sizeof *hc); hframe = s->state.frame;
+            }
+            const uint32_t pc = c->pc;
+            if (pc >= 0x06000000u && pc < 0x06100000u) hc[(s->state.in_slave ? 65536u : 0u) + ((pc >> 4) & 0xffffu)]++;
+        }
+    }
+    {   // diagnostic: DEEPEEL_SAT_ICOUNT=1 prints instructions per frame for each CPU
+        static int ic_env = -1; static unsigned long long cnt[2], last_frame = ~0ull;
+        if (ic_env < 0) ic_env = getenv("DEEPEEL_SAT_ICOUNT") != NULL;
+        if (ic_env) {
+            const unsigned cpu = s->state.in_slave ? 1u : 0u;
+            if (s->state.frame != last_frame) {
+                if (last_frame != ~0ull) fprintf(stderr, "icount f=%llu m=%llu s=%llu clock=%llu snd=%u\n",
+                        (unsigned long long)last_frame, cnt[0], cnt[1], (unsigned long long)s->state.cycles,
+                        (unsigned)s->state.snd.on);
+                last_frame = s->state.frame; cnt[0] = cnt[1] = 0;
+            }
+            cnt[cpu]++;
+        }
+    }
     const uint32_t pc = c->pc;
     uint32_t next = pc + 2;
     uint16_t op;
