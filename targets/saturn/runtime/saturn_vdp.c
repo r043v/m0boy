@@ -37,24 +37,32 @@ static uint32_t cram_color(const Saturn *s, unsigned idx)
 // ---------------------------------------------------------------- VDP1 ----------------------------------------
 
 typedef struct {
-    uint16_t *fb;                 // 512 x 256 sprite frame buffer (16 bpp), 0 = nothing drawn
+    uint8_t *fb;                  // 512 x 256 sprite frame buffer, big-endian bytes as on the bus; NULL = timing only
     int sys_x, sys_y;             // system clipping (inclusive)
     int usr_x0, usr_y0, usr_x1, usr_y1;
     int loc_x, loc_y;
+    unsigned cost;                // cycles the command being executed has spent
     unsigned cur_cmd;             // diagnostic: command address the current draw belongs to
-    unsigned long drawn;          // diagnostic: pixels plotted since the last reset
-    int stat;                     // diagnostic: log per-command pixel counts
+    unsigned long drawn;          // diagnostic: pixels plotted for the current command
+    int stat;                     // diagnostic: log per-command pixel counts and cost
 } V1;
+
+// Saturnus charges one cycle for every pixel the rasteriser steps over, plus five when the
+// color mode has to read the destination word first (MSBOn: see vdp1_common.h PlotPixel).
+static unsigned v1_pixel_cost(unsigned pmod) { return 1u + ((pmod & 0x8000) ? 5u : 0u); }
 
 static void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
 {
+    if (!v->fb) return;
     if (x < 0 || y < 0 || x > v->sys_x || y > v->sys_y || x >= 512 || y >= 256) return;
     if (pmod & 0x400) {           // user clipping enabled; bit 9 selects "draw outside"
         const int in = x >= v->usr_x0 && x <= v->usr_x1 && y >= v->usr_y0 && y <= v->usr_y1;
         if (((pmod >> 9) & 1) ? in : !in) return;
     }
     if ((pmod & 0x100) && ((x ^ y) & 1)) return;   // mesh: checkerboard
-    v->fb[y * 512 + x] = col;
+    v->fb[(y * 512 + x) * 2] = (uint8_t)(col >> 8);
+    v->fb[(y * 512 + x) * 2 + 1] = (uint8_t)col;
+    v->drawn++;
 }
 
 static int iabs(int a) { return a < 0 ? -a : a; }
@@ -129,8 +137,13 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
     if (textured && (!tw || !th)) return;
     const int gouraud = (pmod & 7) == 4;
     unsigned shade[4];
-    if (gouraud)
+    if (gouraud) {
+        v->cost += 4;                                     // gouraud table read (vdp1_sprite.cpp)
         for (unsigned i = 0; i < 4; i++) shade[i] = r16(s->state.vdp1, grda + i * 2);
+    }
+    if (((pmod >> 3) & 7) == 1) v->cost += 16;            // CLUT load
+    const unsigned per_row = (pmod & 0x800) ? 4u : 12u;   // DrawLine: 4, plus 8 unless PCD is set
+    const unsigned per_pixel = v1_pixel_cost(pmod);
     int dx[2] = {p[6] - p[0], p[4] - p[2]}, dy[2] = {p[7] - p[1], p[5] - p[3]};
     int length[2] = {imax(iabs(dx[0]), iabs(dy[0])), imax(iabs(dx[1]), iabs(dy[1]))};
     int extent = imax(length[0], length[1]);
@@ -143,11 +156,12 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             y[k] = p[2*k+1] + v1_axis(dy[k], step, length[k], dx[k] < 0);
             if (gouraud) edge[k] = v1_shade(shade[k], shade[3-k], step, length[k] + 1);
         }
+        int sx = x[1] - x[0], sy = y[1] - y[0];
+        int span = imax(iabs(sx), iabs(sy));
+        v->cost += per_row + (unsigned)(span + 1) * per_pixel;   // the row is stepped, clipped or not
         // Both diagonal neighbours also lie inside the endpoint bounds.
         if ((x[0] < 0 && x[1] < 0) || (y[0] < 0 && y[1] < 0) ||
             (x[0] > v->sys_x && x[1] > v->sys_x) || (y[0] > v->sys_y && y[1] > v->sys_y)) continue;
-        int sx = x[1] - x[0], sy = y[1] - y[0];
-        int span = imax(iabs(sx), iabs(sy));
         int bottom = (int)th - 1, right = (int)tw - 1;
         unsigned tv = textured ? v1_ramp(ctrl & 32 ? bottom : 0, ctrl & 32 ? 0 : bottom, i, extent + 1) : 0;
         unsigned ends = 0, last_u = tw;
@@ -191,7 +205,7 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             }
             if (gouraud) col = v1_gouraud(col, v1_shade(edge[0], edge[1], j, span + 1));
             // Cover the neighbouring pixel on diagonal transitions.
-            if (diagonal) v1_plot(v, extra_x, extra_y, pmod, (uint16_t)col);
+            if (diagonal) { v->cost += per_pixel; v1_plot(v, extra_x, extra_y, pmod, (uint16_t)col); }
             v1_plot(v, px, py, pmod, (uint16_t)col);
         }
     }
@@ -200,92 +214,161 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
 static void v1_line(V1 *v, int x0, int y0, int x1, int y1, unsigned pmod, unsigned col)
 {
     const int n = imax(iabs(x1 - x0), iabs(y1 - y0));
+    v->cost += 2 + 12 + (unsigned)(n + 1) * v1_pixel_cost(pmod);   // CMD_Line setup + DrawLine + stepped pixels
     for (int i = 0; i <= n; i++)
         v1_plot(v, n ? x0 + (x1 - x0) * i / n : x0, n ? y0 + (y1 - y0) * i / n : y0, pmod, (uint16_t)col);
 }
 
-static void vdp1_draw(const Saturn *s, V1 *v)
+// One command, the way Saturnus' Update executes it.  Returns 0 to continue, 1 for END, -1 for an
+// invalid command (which stops the list without a Draw End interrupt).
+static int v1_command(Saturn *s, V1 *v)
 {
-    const uint8_t *m = s->state.vdp1;
-    unsigned addr = 0, ret = 0;
-    int has_ret = 0;
-    v->sys_x = 511; v->sys_y = 255; v->usr_x0 = v->usr_y0 = 0; v->usr_x1 = 511; v->usr_y1 = 255; v->loc_x = v->loc_y = 0;
-    // A snapshot cannot change its own links. Detect cycles by command and
-    // pending return, so two calls to the same sublist remain independent.
-    unsigned checkpoint = 0;
-    for (unsigned n = 0; n < 8192; n++) {
-        const unsigned key = (addr >> 5) | (has_ret ? ((ret >> 5) + 1u) << 14 : 0u);
-        if (n && (!key || key == checkpoint)) break;
-        if (!(n & (n - 1))) checkpoint = key;
-        const unsigned ctrl = r16(m, addr), link = (r16(m, addr + 2) & ~3u) * 8u;
-        if (ctrl & 0x8000) break;                                     // END
+    uint8_t *m = s->state.vdp1;
+    const unsigned addr = s->state.vdp1_cur;
+    const unsigned ctrl = r16(m, addr);
+    if (ctrl & 0x8000) return 1;                          // END
+    if (!(ctrl & 0x4000)) {                               // SKIP bit clear: execute the command
         const unsigned pmod = r16(m, addr + 4), colr = r16(m, addr + 6), src = r16(m, addr + 8) * 8u, size = r16(m, addr + 10);
-        { static int cmdt = -1; if (cmdt < 0) cmdt = getenv("DEEPEEL_SAT_VDP1CMD") ? 1 : 0;
-          if (cmdt && ((pmod & 7) == 4 || (pmod & 0x100)) && (unsigned)s->state.frame >= 1380 && (unsigned)s->state.frame <= 1400)
-              fprintf(stderr, "v1cmd frame=%u addr=%u ctrl=%04x pmod=%04x colr=%04x src=%05x size=%04x grda=%04x shades=%04x %04x %04x %04x\n", (unsigned)s->state.frame, addr, ctrl, pmod, colr, src, size, r16(m, addr + 28), r16(m, (r16(m, addr + 28) * 8u)), r16(m, (r16(m, addr + 28) * 8u) + 2), r16(m, (r16(m, addr + 28) * 8u) + 4), r16(m, (r16(m, addr + 28) * 8u) + 6)); }
+        const unsigned grda = r16(m, addr + 28) * 8u;
         int p[8];
         for (int i = 0; i < 8; i++) p[i] = signed_field(r16(m, addr + 12 + i * 2), 0x1000);
-        if (!(ctrl & 0x4000)) {                                       // SKIP bit clear: execute the command
-            v->cur_cmd = addr; v->drawn = 0;
-            const unsigned tw = ((size >> 8) & 0x3f) * 8, th = size & 0xff;
-            const unsigned grda = r16(m, addr + 28) * 8u;
-            int q[8];
-            switch (ctrl & 0xf) {
-            case 0:               // normal sprite
-                q[0] = p[0] + v->loc_x; q[1] = p[1] + v->loc_y;
-                q[2] = q[0] + (int)tw - 1; q[3] = q[1];
-                q[4] = q[2]; q[5] = q[1] + (int)th - 1;
-                q[6] = q[0]; q[7] = q[5];
-                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1, grda);
-                break;
-            case 1: {             // scaled sprite: two corners, or an anchor plus a width/height
-                int x0, y0, x1, y1;
-                const unsigned zp = (ctrl >> 8) & 15;
-                if (!zp) { x0 = p[0]; y0 = p[1]; x1 = p[4]; y1 = p[5]; }
-                else {
-                    const int W = p[2], H = p[3];
-                    const unsigned hz = zp & 3, vz = zp >> 2;
-                    x0 = p[0] - (hz == 2 ? W >> 1 : hz == 3 ? W : 0); x1 = x0 + W;
-                    y0 = p[1] - (vz == 2 ? H >> 1 : vz == 3 ? H : 0); y1 = y0 + H;
-                }
-                q[0] = x0 + v->loc_x; q[1] = y0 + v->loc_y; q[2] = x1 + v->loc_x; q[3] = q[1];
-                q[4] = q[2]; q[5] = y1 + v->loc_y; q[6] = q[0]; q[7] = q[5];
-                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1, grda);
-                break;
-            }
-            case 2: case 3: case 4:       // distorted sprite / polygon
-                for (int i = 0; i < 4; i++) { q[i * 2] = p[i * 2] + v->loc_x; q[i * 2 + 1] = p[i * 2 + 1] + v->loc_y; }
-                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, (ctrl & 0xf) != 4, grda);
-                break;
-            case 5: case 7:       // polyline
-                for (int i = 0; i < 4; i++)
-                    v1_line(v, p[i * 2] + v->loc_x, p[i * 2 + 1] + v->loc_y, p[((i + 1) & 3) * 2] + v->loc_x,
-                            p[((i + 1) & 3) * 2 + 1] + v->loc_y, pmod, colr);
-                break;
-            case 6:
-                v1_line(v, p[0] + v->loc_x, p[1] + v->loc_y, p[2] + v->loc_x, p[3] + v->loc_y, pmod, colr);
-                break;
-            case 8: case 11:
-                v->usr_x0 = p[0] & 1023; v->usr_y0 = p[1] & 511;
-                v->usr_x1 = p[4] & 1023; v->usr_y1 = p[5] & 511;
-                break;
-            case 9: v->sys_x = p[4] & 1023; v->sys_y = p[5] & 511; break;
-            case 10: v->loc_x = signed_field(p[0], 1024); v->loc_y = signed_field(p[1], 1024); break;
-            default: return;  // Invalid drawing commands stop the list.
-            }
-        }
-        if (v->stat) fprintf(stderr, "v1 cmd %03x ctrl %04x drawn %lu\n", addr, ctrl, v->drawn);
-        switch ((ctrl >> 12) & 3) {                                   // jump mode
-        case 0: addr += 0x20; break;
-        case 1: addr = link; break;
-        case 2:
-            if (!has_ret) { ret = addr + 0x20; has_ret = 1; }
-            addr = link;
+        v->cur_cmd = addr; v->drawn = 0; v->cost = 0;
+        const unsigned tw = ((size >> 8) & 0x3f) * 8, th = size & 0xff;
+        int q[8];
+        switch (ctrl & 0xf) {
+        case 0:               // normal sprite
+            q[0] = p[0] + v->loc_x; q[1] = p[1] + v->loc_y;
+            q[2] = q[0] + (int)tw - 1; q[3] = q[1];
+            q[4] = q[2]; q[5] = q[1] + (int)th - 1;
+            q[6] = q[0]; q[7] = q[5];
+            v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1, grda);
             break;
-        default: if (has_ret) { addr = ret; has_ret = 0; } else addr += 0x20; break;
+        case 1: {             // scaled sprite: two corners, or an anchor plus a width/height
+            int x0, y0, x1, y1;
+            const unsigned zp = (ctrl >> 8) & 15;
+            if (!zp) { x0 = p[0]; y0 = p[1]; x1 = p[4]; y1 = p[5]; }
+            else {
+                const int W = p[2], H = p[3];
+                const unsigned hz = zp & 3, vz = zp >> 2;
+                x0 = p[0] - (hz == 2 ? W >> 1 : hz == 3 ? W : 0); x1 = x0 + W;
+                y0 = p[1] - (vz == 2 ? H >> 1 : vz == 3 ? H : 0); y1 = y0 + H;
+            }
+            q[0] = x0 + v->loc_x; q[1] = y0 + v->loc_y; q[2] = x1 + v->loc_x; q[3] = q[1];
+            q[4] = q[2]; q[5] = y1 + v->loc_y; q[6] = q[0]; q[7] = q[5];
+            v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1, grda);
+            break;
         }
-        addr &= VRAM_MASK;
+        case 2: case 3: case 4:       // distorted sprite / polygon
+            for (int i = 0; i < 4; i++) { q[i * 2] = p[i * 2] + v->loc_x; q[i * 2 + 1] = p[i * 2 + 1] + v->loc_y; }
+            v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, (ctrl & 0xf) != 4, grda);
+            break;
+        case 5: case 7:       // polyline
+            for (int i = 0; i < 4; i++)
+                v1_line(v, p[i * 2] + v->loc_x, p[i * 2 + 1] + v->loc_y, p[((i + 1) & 3) * 2] + v->loc_x,
+                        p[((i + 1) & 3) * 2 + 1] + v->loc_y, pmod, colr);
+            break;
+        case 6:
+            v1_line(v, p[0] + v->loc_x, p[1] + v->loc_y, p[2] + v->loc_x, p[3] + v->loc_y, pmod, colr);
+            break;
+        case 8: case 11:
+            v->usr_x0 = p[0] & 1023; v->usr_y0 = p[1] & 511;
+            v->usr_x1 = p[4] & 1023; v->usr_y1 = p[5] & 511;
+            break;
+        case 9: v->sys_x = p[4] & 1023; v->sys_y = p[5] & 511; break;
+        case 10: v->loc_x = signed_field(p[0], 1024); v->loc_y = signed_field(p[1], 1024); break;
+        default: return -1;   // Invalid drawing commands stop the list.
+        }
+        if (v->stat) fprintf(stderr, "v1 cmd %03x ctrl %04x drawn %lu cost %u\n", addr, ctrl, v->drawn, v->cost);
     }
+    return 0;
+}
+
+static void v1_load(const Saturn *s, V1 *v)
+{
+    const SaturnState *st = &s->state;
+    memset(v, 0, sizeof *v);
+    v->fb = st->vdp1_gpu ? NULL : (uint8_t *)st->framebuffer[st->vdp1_draw_fb];
+    v->sys_x = st->vdp1_sys_x; v->sys_y = st->vdp1_sys_y;
+    v->usr_x0 = st->vdp1_usr_x0; v->usr_y0 = st->vdp1_usr_y0;
+    v->usr_x1 = st->vdp1_usr_x1; v->usr_y1 = st->vdp1_usr_y1;
+    v->loc_x = st->vdp1_loc_x; v->loc_y = st->vdp1_loc_y;
+    {   // diagnostic: DEEPEEL_SAT_V1STAT=1 prints one line per command with its pixel count and cost
+        static int vs = -1;
+        if (vs < 0) vs = getenv("DEEPEEL_SAT_V1STAT") != NULL;
+        v->stat = vs;
+    }
+}
+
+static void v1_save(Saturn *s, const V1 *v)
+{
+    SaturnState *st = &s->state;
+    st->vdp1_sys_x = v->sys_x; st->vdp1_sys_y = v->sys_y;
+    st->vdp1_usr_x0 = v->usr_x0; st->vdp1_usr_y0 = v->usr_y0;
+    st->vdp1_usr_x1 = v->usr_x1; st->vdp1_usr_y1 = v->usr_y1;
+    st->vdp1_loc_x = v->loc_x; st->vdp1_loc_y = v->loc_y;
+}
+
+void saturn_vdp1_start(Saturn *s)
+{
+    SaturnState *st = &s->state;
+    st->vdp1_drawing = 1;
+    st->vdp1_gpu = 0;
+    st->vdp1_cur = 0;
+    st->vdp1_ret = 0xffffffffu;
+    st->vdp1_credit = 263;                                // Saturnus StartDrawing(): CycleCounter = 263
+    st->vdp1_sys_x = 511; st->vdp1_sys_y = 255;
+    st->vdp1_usr_x0 = st->vdp1_usr_y0 = 0;
+    st->vdp1_usr_x1 = 511; st->vdp1_usr_y1 = 255;
+    st->vdp1_loc_x = st->vdp1_loc_y = 0;
+    st->vdp1_regs[0x11] &= ~2u;                           // StartDrawing clears CEF
+    if (s->draw_vdp1 && s->draw_vdp1(s->user, st->vdp1, st->vdp1_draw_fb)) {
+        st->vdp1_gpu = 1;                                 // the video device rasterises the list itself
+    } else {
+        if (s->access_vdp1) s->access_vdp1(s->user, st->vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
+        memset(st->framebuffer[st->vdp1_draw_fb], 0, sizeof st->framebuffer[0]);
+    }
+}
+
+int saturn_vdp1_walk(Saturn *s, unsigned cycles)
+{
+    SaturnState *st = &s->state;
+    if (!st->vdp1_drawing) return 0;
+    st->vdp1_credit += (int32_t)cycles;
+    if (st->vdp1_credit > 263) st->vdp1_credit = 263;     // the reference clamps idle cycles the same way
+    V1 v;
+    v1_load(s, &v);
+    int result = 0;
+    while (st->vdp1_credit > 0) {
+        const uint8_t *m = st->vdp1;
+        const uint32_t addr = st->vdp1_cur;
+        const unsigned ctrl = r16(m, addr), link = (r16(m, addr + 2) & ~3u) * 8u;
+        st->vdp1_credit -= 16;                            // command fetch
+        result = v1_command(s, &v);
+        if (result) break;
+        st->vdp1_credit -= (int32_t)v.cost;
+        uint32_t next = (addr + 0x20) & VRAM_MASK;
+        switch ((ctrl >> 12) & 3) {                       // jump mode
+        case 0: break;
+        case 1: next = link; break;
+        case 2:
+            if (st->vdp1_ret == 0xffffffffu) st->vdp1_ret = next;
+            next = link;
+            break;
+        default:
+            if (st->vdp1_ret != 0xffffffffu) { next = st->vdp1_ret; st->vdp1_ret = 0xffffffffu; }
+            break;
+        }
+        st->vdp1_cur = next & VRAM_MASK;
+    }
+    if (result) st->vdp1_drawing = 0;
+    v1_save(s, &v);
+    return result;
+}
+
+void saturn_vdp1_execute(Saturn *s)
+{
+    saturn_vdp1_start(s);
+    for (unsigned i = 0; i < 8192u && s->state.vdp1_drawing; i++) saturn_vdp1_walk(s, 263);
 }
 
 // ---------------------------------------------------------------- VDP2 normal backgrounds -----------------------
@@ -613,27 +696,6 @@ static uint32_t apply_color_offset(uint32_t color, const int offset[3])
     const unsigned g = clamp_channel((int)((color >> 8) & 255) + offset[1]);
     const unsigned b = clamp_channel((int)(color & 255) + offset[2]);
     return 0xff000000u | r << 16 | g << 8 | b;
-}
-
-void saturn_vdp1_execute(Saturn *s)
-{
-    uint8_t *dst = s->state.framebuffer[s->state.vdp1_draw_fb];
-    if (s->draw_vdp1 && s->draw_vdp1(s->user, s->state.vdp1, s->state.vdp1_draw_fb)) return;
-    if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
-    uint16_t *tmp = calloc(512 * 256, sizeof *tmp);
-    if (!tmp) return;
-    V1 v1 = { .fb = tmp };
-    {   // diagnostic: DEEPEEL_SAT_V1STAT=1 prints one line per command with its plotted pixel count
-        static int vs = -1;
-        if (vs < 0) vs = getenv("DEEPEEL_SAT_V1STAT") != NULL;
-        v1.stat = vs;
-    }
-    vdp1_draw(s, &v1);
-    for (unsigned i = 0; i < 512 * 256; i++) {   // the buffer is big-endian bytes on the bus
-        dst[i * 2] = (uint8_t)(tmp[i] >> 8);
-        dst[i * 2 + 1] = (uint8_t)tmp[i];
-    }
-    free(tmp);
 }
 
 typedef struct { unsigned left, right; } WindowSpan;

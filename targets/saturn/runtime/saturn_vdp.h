@@ -17,9 +17,12 @@
 // colour calculation, shadows, mosaic, interlace, 640/704-wide modes (drawn at half width), VDP1 8 bpp frame buffer.
 int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h);
 
-// Runs the VDP1 command list now, into the framebuffer the VDP1 draws into (big-endian bytes, as the CPUs see it
-// through the $05C80000 window).  The display shows the other buffer until the next framebuffer exchange, which is
-// what the "draw during the black frames, then flip" pacing of games is built on.
-void saturn_vdp1_execute(Saturn *s);
+// The VDP1 walks its command list over the bus clock, like Saturnus: each command costs its 16-cycle fetch plus
+// the time its rasteriser spends, and the Draw End interrupt follows the END command.  The drawing lands in the
+// framebuffer the VDP1 draws into (big-endian bytes, as the CPUs see them through the $05C80000 window); the
+// display shows the other buffer until the next framebuffer exchange.
+void saturn_vdp1_start(Saturn *s);                  /* begin a command-list walk (PTMR or VBlank exchange) */
+int saturn_vdp1_walk(Saturn *s, unsigned cycles);   /* advance the walk: 1 = END reached, -1 = invalid command, 0 = still drawing */
+void saturn_vdp1_execute(Saturn *s);                /* synchronously run a walk to its end (tests, one-shot callers) */
 
 #endif

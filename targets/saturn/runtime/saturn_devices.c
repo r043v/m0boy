@@ -98,14 +98,6 @@ void saturn_ici(Saturn *s, int to_slave)
     if (s->state.slave_on && s->state.slave_wait) slave_hle_start(s);
 }
 
-// The drawing itself is instantaneous here; its end is signalled this long after PTMR starts it (about 0.3 ms of VDP1 time), so a
-// game that clears its completion flag right after starting the drawing does not lose the interrupt.
-// The VDP1 draw is performed atomically here, but the game sees the Draw End interrupt a fixed time
-// after the auto-draw start.  Saturnus computes it from the command list (16 cycles per command fetch
-// plus the plotted pixels) and raises it at phase ~16 250 on the NiGHTS 3810M replay, against 8 000
-// before.
-#define SPRITE_DRAW_CYCLES 16250u
-
 static uint32_t scu_status_bit(unsigned source)
 {
     if (source == SATURN_IRQ_EXT0) return 1u << 16;
@@ -477,12 +469,14 @@ static uint32_t cycles_to_event(const Saturn *s)
     uint32_t x = saturn_cd_deadline(s); if (x < d) d = x;
     x = saturn_snd_deadline(s); if (x < d) d = x;
     const uint64_t now = st->cycles;
-    const uint64_t at[3] = { st->smpc_rtc_next, st->sprite_end_at, st->smpc_done };
-    for (unsigned i = 0; i < 3; i++) {
+    const uint64_t at[2] = { st->smpc_rtc_next, st->smpc_done };
+    for (unsigned i = 0; i < 2; i++) {
         if (!at[i] && i) continue;
         const uint64_t c = at[i] > now ? at[i] - now : 1;
         if (c < d) d = (uint32_t)c;
     }
+    // The VDP1 walk must be advanced every ~263 cycles, like the reference's VDP1 event.
+    if (st->vdp1_drawing && d > 263u) d = 263u;
     return d ? d : 1;
 }
 
@@ -511,6 +505,7 @@ void saturn_slave_idle(Saturn *s, uint64_t target)
 }
 
 static void frame_end(Saturn *s);
+static void vdp1_exchange(Saturn *s);
 
 int saturn_smpc_event(void)
 {
@@ -561,8 +556,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         smpc_rtc_second(s);
         s->state.smpc_rtc_next += 60u * (uint64_t)saturn_frame_cycles(s);
     }
-    if (s->state.sprite_end_at && s->state.cycles >= s->state.sprite_end_at) {   // VDP1 finished: SCU 'sprite draw end'
-        s->state.sprite_end_at = 0;
+    if (saturn_vdp1_walk(s, cycles) > 0) {   // VDP1 reached END: SCU 'sprite draw end'
         s->state.vdp1_regs[0x11] |= 2u;
         raise_irq(s, SATURN_IRQ_SPRITE);
         trigger(s, 6);
@@ -639,10 +633,13 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     {   // VBlank OUT: the SCU output signal clears at the top of the active area, eight lines into the
         // frame (Saturnus VTimings: the active display starts after the top border; the reference raises
-        // vector 65 at phase ~14 525 in 352-dot mode).
-        const int64_t out = 8 * (int64_t)saturn_line_cycles(s);
+        // vector 65 at phase ~14 525 in 352-dot mode).  The framebuffer exchange and the automatic VDP1
+        // start follow on the next horizontal sync (~16 285), not at the frame wrap.
+        const int64_t line = saturn_line_cycles(s);
+        const int64_t out = 8 * line;
         const int64_t prev = (int64_t)old >= (int64_t)frame ? (int64_t)old - (int64_t)frame : (int64_t)old;
         if (prev < out && (int64_t)now >= out) { raise_irq(s, 1); trigger(s, 1); }
+        if (prev < 9 * line && (int64_t)now >= 9 * line) vdp1_exchange(s);
     }
     s->state.video_phase = now;
 }
@@ -651,6 +648,30 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
+// The framebuffer exchange, on the first horizontal sync after leaving VBlank (Saturnus applies its
+// vbcdpending block on the first HB edge after vb_status falls).  The oracle swaps at t ~= 16 285 in a
+// 352-dot frame, one line after the VBlank OUT edge at 14 560.
+static void vdp1_exchange(Saturn *s)
+{
+    const uint8_t fbcr = s->state.vdp1_regs[3];
+    if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && (fbcr & 1u))) {
+        // A buffer change moves the current draw completion flag to the previous buffer (and copies COPR to
+        // LOPR), then the two framebuffers exchange: the display shows the drawing that just finished, the VDP1
+        // draws into the other one from now on.  With TVMR.VBE the buffer being drawn into is erased first.
+        s->state.vdp1_regs[0x11] >>= 1;
+        s->state.vdp1_regs[0x12] = s->state.vdp1_regs[0x14];
+        s->state.vdp1_regs[0x13] = s->state.vdp1_regs[0x15];
+        s->state.vdp1_draw_fb ^= 1u;
+        if (s->state.vdp1_regs[1] & 8u) {
+            if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
+            uint8_t *fb = s->state.framebuffer[s->state.vdp1_draw_fb];
+            for (unsigned i = 0; i + 1 < 0x40000u; i += 2) { fb[i] = s->state.vdp1_regs[6]; fb[i + 1] = s->state.vdp1_regs[7]; }   // EWDR fill word
+        }
+        if (s->state.vdp1_regs[5] & 2u) saturn_vdp1_start(s);
+    }
+    s->state.vdp1_manual_pending = 0;
+}
+
 static void frame_end(Saturn *s)
 {
     s->state.frame++;
@@ -754,24 +775,6 @@ static void frame_end(Saturn *s)
         }
     }
     vdp2reg_set(s, 5, s->state.vdp2_regs[5] & ~8u);
-    const uint8_t fbcr = s->state.vdp1_regs[3];
-    if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && (fbcr & 1u))) {
-        // A buffer change moves the current draw completion flag to the previous buffer (and copies COPR to
-        // LOPR), then the two framebuffers exchange: the display shows the drawing that just finished, the VDP1
-        // draws into the other one from now on.  With TVMR.VBE the buffer being drawn into is erased first.
-        s->state.vdp1_regs[0x11] >>= 1;
-        s->state.vdp1_regs[0x12] = s->state.vdp1_regs[0x14];
-        s->state.vdp1_regs[0x13] = s->state.vdp1_regs[0x15];
-        s->state.vdp1_draw_fb ^= 1u;
-        if (s->state.vdp1_regs[1] & 8u) {
-            if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
-            uint8_t *fb = s->state.framebuffer[s->state.vdp1_draw_fb];
-            for (unsigned i = 0; i + 1 < 0x40000u; i += 2) { fb[i] = s->state.vdp1_regs[6]; fb[i + 1] = s->state.vdp1_regs[7]; }   // EWDR fill word
-        }
-        s->state.sprite_end_at = (s->state.vdp1_regs[5] & 2u) ? s->state.cycles + SPRITE_DRAW_CYCLES : 0;
-        if (s->state.vdp1_regs[5] & 2u) saturn_vdp1_execute(s);
-    }
-    s->state.vdp1_manual_pending = 0;
     saturn_cd_tick(s);
 }
 
@@ -967,12 +970,9 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         }
         if (reg < 0x10) for (unsigned i = 0; i < width && reg + i < 0x10; i++) s->state.vdp1_regs[reg + i] = (uint8_t)(value >> (8 * (width - 1 - i)));   // TVMR, FBCR, PTMR ... as written
         if (reg <= 3 && reg + width > 3 && (s->state.vdp1_regs[3] & 2u)) s->state.vdp1_manual_pending = 1;
-        if (reg <= 5 && reg + width > 5 && (s->state.vdp1_regs[5] & 1u)) {
-            s->state.vdp1_regs[0x11] &= ~2u;
-            s->state.sprite_end_at = s->state.cycles + SPRITE_DRAW_CYCLES;
-            saturn_vdp1_execute(s);   // the drawing lands in the draw-side framebuffer; the display sees it at the next exchange
-        }
-        if (reg <= 0x0d && reg + width > 0x0d) s->state.sprite_end_at = 0;   // ENDR aborts drawing without a Draw End interrupt.
+        if (reg <= 5 && reg + width > 5 && (s->state.vdp1_regs[5] & 1u))
+            saturn_vdp1_start(s);   // a manual start walks the list over the bus clock, like the auto start
+        if (reg <= 0x0d && reg + width > 0x0d) s->state.vdp1_drawing = 0;   // ENDR aborts drawing without a Draw End interrupt.
         return;
     }
     if (addr - SATURN_SMPC < 0x80) {

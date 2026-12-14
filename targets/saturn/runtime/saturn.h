@@ -197,7 +197,17 @@ typedef struct {
     uint8_t smpc_time_set;    /* INTBACK OREG0 bit 7 (STE) */
     uint64_t smpc_rtc_next;   /* master cycle of the next virtual second */
     uint8_t vdp1_manual_pending;
-    uint64_t sprite_end_at;   /* master clock at which the running VDP1 drawing ends (0 = idle) */
+    /* VDP1 command-list walk (Saturnus DrawingActive/CycleCounter/CurCommandAddr).  Each command costs
+     * its 16-cycle fetch plus what its rasteriser spends; the walk advances with the bus clock and
+     * raises the Draw End interrupt when it reaches an END command. */
+    uint8_t vdp1_drawing;      /* the command list is being walked */
+    uint8_t vdp1_gpu;          /* the video device rasterised the list itself: walk for timing only */
+    int32_t vdp1_credit;       /* master cycles the walk may still spend (Saturnus CycleCounter) */
+    uint32_t vdp1_cur;         /* current command address, in bytes */
+    uint32_t vdp1_ret;         /* return address for a sublist, or 0xffffffff */
+    int32_t vdp1_sys_x, vdp1_sys_y;                                  /* system clipping (inclusive) */
+    int32_t vdp1_usr_x0, vdp1_usr_y0, vdp1_usr_x1, vdp1_usr_y1;      /* user clipping window */
+    int32_t vdp1_loc_x, vdp1_loc_y;                                  /* local coordinate offset */
     uint64_t smpc_done;       /* master clock at which the running SMPC command publishes its report */
     uint64_t smpc_sf_until;   /* master clock at which the SMPC releases SF */
     SaturnDmaChannel dmac[2];  /* on-chip DMAC channels in flight (the transfer advances with the bus clock) */
