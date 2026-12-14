@@ -44,6 +44,8 @@ void saturn_irq_ack(Saturn *s, unsigned source);
 /* Sound CPU (saturn_m68k.c): SNDON/SNDOFF; the tick returns 1 when the SCSP raises its SCU interrupt (source 6). */
 void saturn_snd_command(Saturn *s, int on);
 int saturn_snd_tick(Saturn *s, unsigned cycles);
+int saturn_smpc_event(void);
+void saturn_smpc_service(Saturn *s);
 
 /* Interrupt journal (all CPUs): append an entry; export 4112 bytes in the DSY log convention (16-byte header with the total, then the ring oldest first). */
 void saturn_irqlog_add(Saturn *s, unsigned cpu, unsigned source, unsigned vector, unsigned level, uint32_t pc);

@@ -498,6 +498,40 @@ void saturn_slave_idle(Saturn *s, uint64_t target)
 
 static void frame_end(Saturn *s);
 
+int saturn_smpc_event(void)
+{
+    static int ev = -1; if (ev < 0) ev = getenv("DEEPEEL_SAT_SMPCEVENT") != NULL;
+    return ev;
+}
+
+// Publish the pending SMPC command when its scheduled time has passed.  In event mode the completion
+// is only serviced on an SMPC register access or a VBlank edge, like Saturnus SMPC_Update, instead of
+// on the per-instruction deadline.
+void saturn_smpc_service(Saturn *s)
+{
+    if (!s->state.smpc_done || s->state.cycles < s->state.smpc_done) return;
+    s->state.smpc_done = 0;
+    if (!s->state.smpc_sf_until || s->state.cycles >= s->state.smpc_sf_until) s->state.smpc[SMPC_SF] = 0;
+    const uint8_t command = s->state.smpc[SMPC_OREG31];
+    {   // diagnostic: DEEPEEL_SAT_SMPCDBG=1 logs the completion edge of each command
+        static int dbg = -1; if (dbg < 0) dbg = getenv("DEEPEEL_SAT_SMPCDBG") != NULL;
+        if (dbg) fprintf(stderr, "smpc ok=%02x frame=%llu phase=%u clock=%llu pad=%04x\n", command,
+                         (unsigned long long)s->state.frame, s->state.video_phase,
+                         (unsigned long long)s->state.cycles, s->state.pad[0]);
+    }
+    if (command == 0x19u || command == 0x1au)
+        s->state.smpc_reset_disabled = command == 0x1au;
+    if (command == SMPC_INTBACK) {
+        if (s->state.intback_status) smpc_status(s, s->state.intback_ports & 8u);
+        else if (s->state.intback_ports & 8u) smpc_peripherals(s);
+        raise_irq(s, 7);
+    }
+    if (saturn_smpc_clock_change(command)) {
+        s->state.smpc_dot352 = command == SATURN_SMPC_CKCHG352;
+        s->state.master_nmi_pending = 1;
+    }
+}
+
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
     uint8_t *oc = saturn_onchip(&s->state);
@@ -517,28 +551,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         raise_irq(s, SATURN_IRQ_SPRITE);
         trigger(s, 6);
     }
-    if (s->state.smpc_done && s->state.cycles >= s->state.smpc_done) {
-        s->state.smpc_done = 0;
-        if (!s->state.smpc_sf_until || s->state.cycles >= s->state.smpc_sf_until) s->state.smpc[SMPC_SF] = 0;
-        const uint8_t command = s->state.smpc[SMPC_OREG31];
-        {   // diagnostic: DEEPEEL_SAT_SMPCDBG=1 logs the completion edge of each command
-            static int dbg = -1; if (dbg < 0) dbg = getenv("DEEPEEL_SAT_SMPCDBG") != NULL;
-            if (dbg) fprintf(stderr, "smpc ok=%02x frame=%llu phase=%u clock=%llu pad=%04x\n", command,
-                             (unsigned long long)s->state.frame, s->state.video_phase,
-                             (unsigned long long)s->state.cycles, s->state.pad[0]);
-        }
-        if (command == 0x19u || command == 0x1au)
-            s->state.smpc_reset_disabled = command == 0x1au;
-        if (command == SMPC_INTBACK) {
-            if (s->state.intback_status) smpc_status(s, s->state.intback_ports & 8u);
-            else if (s->state.intback_ports & 8u) smpc_peripherals(s);
-            raise_irq(s, 7);
-        }
-        if (saturn_smpc_clock_change(command)) {
-            s->state.smpc_dot352 = command == SATURN_SMPC_CKCHG352;
-            s->state.master_nmi_pending = 1;
-        }
-    }
+    if (!saturn_smpc_event()) saturn_smpc_service(s);
     if (s->state.smpc_sf_until && s->state.cycles >= s->state.smpc_sf_until) {
         s->state.smpc_sf_until = 0;
         if (!s->state.smpc_done) s->state.smpc[SMPC_SF] = 0;
@@ -597,6 +610,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         static long vb_off = -999999; if (vb_off == -999999) vb_off = getenv("DEEPEEL_SAT_VBLANK_OFFSET") ? atol(getenv("DEEPEEL_SAT_VBLANK_OFFSET")) : 0;
         const int64_t active = (int64_t)vblank_line(s) * saturn_line_cycles(s) + vb_off;
         if ((int64_t)old < active && (int64_t)now >= active) {
+            if (saturn_smpc_event()) saturn_smpc_service(s);
             vdp2reg_set(s, 5, s->state.vdp2_regs[5] | 8);
             raise_irq(s, 0);
             trigger(s, 0);
@@ -913,6 +927,7 @@ static void smpc_command(Saturn *s, uint8_t command)
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value)
 {
     const uint32_t addr = saturn_physical(address);
+    if (saturn_smpc_event() && addr - SATURN_SMPC < 0x80) saturn_smpc_service(s);
     if (addr - SATURN_CD_REGS < 0x8000) { saturn_cd_write(s, address, width, value); return; }
     if (addr - SATURN_VDP1_REGS < 0x20) {   // VDP1 registers: PTMR (+$04) starts the drawing; the drawing is instantaneous here, so EDSR (+$10) reports
         const uint32_t reg = addr - SATURN_VDP1_REGS;   // the current frame end (CEF, bit 1) and the before-frame end (BEF, bit 0)

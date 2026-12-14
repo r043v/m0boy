@@ -435,6 +435,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     // The reference fetches a read as two 16-bit accesses, hence 16 for any CPU read width.
     if (!s->in_dmac && saturn_physical(addr) - 0x05800000u < 0x00100000u) s->extra_cycles += 16;
     if (!s->in_dmac) { const unsigned oc = onchip_read_cost(addr); if (oc) s->extra_cycles += oc; }
+    if (saturn_smpc_event() && saturn_physical(addr) - 0x00100000u < 0x80u) saturn_smpc_service(s);
     bus_sync(s, addr);
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
