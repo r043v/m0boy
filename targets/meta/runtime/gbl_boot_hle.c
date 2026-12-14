@@ -40,6 +40,7 @@
 #include "gbl_cycles.h"
 #include "gbl_boot_hle.h"
 #include "gbl_internal.h"
+#include "gbl_timing_layout.h"
 
 /* Instruction costs (T-cycles), straight from the runtime's table. */
 #define C(op) gbl_cyc_main[op]
@@ -82,6 +83,14 @@
 typedef struct {
     uint32_t cyc;   /* start of the next instruction */
     uint32_t polls;
+    uint8_t frozen;
+    uint8_t dmg;            /* AGB boot only: the cartridge is DMG-only */ /* 1: the bus effects no longer bring the devices along
+                     * (gbl_sync): the real boot's remaining instructions (logo
+                     * check, checksum, the $FF50 write) touch nothing the
+                     * devices materialize on, and the next scheduled device
+                     * event is past the hand-off, so the real machine's view
+                     * of the PPU and the timer stays where the last read left
+                     * it.  The HLE must freeze the same way. */
 #if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF
     FILE *trace;    /* GBL_BOOT_HLE_TRACE=<file>: "<cycle> <pc>" per instruction */
 #endif
@@ -104,18 +113,21 @@ static void ins(Boot *b, uint16_t pc, uint32_t cost) {
 
 /* The bus access of the instruction at `pc` (one access, its last M-cycle). */
 static void st(Boot *b, uint16_t pc, uint16_t a, uint8_t v, uint32_t cost) {
-    at(b, b->cyc + cost - 4u);
+    gbl_insn_cyc = b->cyc;   /* quirks anchor on the writing instruction's start */
+    if (!b->frozen) at(b, b->cyc + cost - 4u);
     gbl_wr(a, v);
     ins(b, pc, cost);
 }
 static uint8_t ld(Boot *b, uint16_t pc, uint16_t a, uint32_t cost) {
-    at(b, b->cyc + cost - 4u);
+    gbl_insn_cyc = b->cyc;
+    if (!b->frozen) at(b, b->cyc + cost - 4u);
     uint8_t v = gbl_rd(a);
     ins(b, pc, cost);
     return v;
 }
 /* push: both bytes at the end of the instruction, the high byte first */
 static void push(Boot *b, uint16_t pc, uint16_t v, uint32_t cost) {
+    gbl_insn_cyc = b->cyc;
     at(b, b->cyc + cost);
     gbl_wr((uint16_t)(gbr.sp - 1u), (uint8_t)(v >> 8));
     gbl_wr((uint16_t)(gbr.sp - 2u), (uint8_t)v);
@@ -125,12 +137,14 @@ static void push(Boot *b, uint16_t pc, uint16_t v, uint32_t cost) {
 /* A read of the cartridge (its header: the logo, the checksum): on the bus at
  * the same cycle, the byte from the machine's cartridge. */
 static uint8_t cart(Boot *b, uint16_t pc, uint16_t a, uint32_t cost) {
-    at(b, b->cyc + cost - 4u);
+    gbl_insn_cyc = b->cyc;
+    if (!b->frozen) at(b, b->cyc + cost - 4u);
     uint8_t v = gbl_load_u8(gbl_rom + a);
     ins(b, pc, cost);
     return v;
 }
 static uint16_t pop(Boot *b, uint16_t pc) {
+    gbl_insn_cyc = b->cyc;
     at(b, b->cyc + POP);
     uint16_t v = (uint16_t)(gbl_rd(gbr.sp) | (uint16_t)(gbl_rd((uint16_t)(gbr.sp + 1u)) << 8));
     gbr.sp = (uint16_t)(gbr.sp + 2u);
@@ -146,6 +160,7 @@ static uint32_t poll(Boot *b, uint8_t n, uint8_t mask, uint8_t want, uint32_t pe
     uint32_t t = b->cyc, polls = 0;
     for (;;) {
         at(b, t + off);
+        gbl_insn_cyc = t;
         if ((gbl_rd((uint16_t)(0xff00u + n)) & mask) == want) break;
         /* the register cannot change before the PPU's next transition: every
          * poll that reads before it sees the same value */
@@ -156,6 +171,7 @@ static uint32_t poll(Boot *b, uint8_t n, uint8_t mask, uint8_t want, uint32_t pe
             uint32_t u = t;
             for (uint32_t k = skip + 1u; k; k--, u += period) {
                 at(b, u + off);
+                gbl_insn_cyc = u;
                 (void)gbl_rd((uint16_t)(0xff00u + n));
 #if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF
                 if (b->trace)
@@ -206,6 +222,22 @@ static int lock(Boot *b, const GblBootInput *in, GblBootInfo *out, uint16_t pc) 
     return 1;
 }
 
+/* The boot's last full sync of the real machine is a LY=144 flip: the line
+ * start brings the frame housekeeping along, the timer with it, and whatever
+ * runs after it (the polls that fall through, the frozen tail) advances
+ * nothing.  The timer's view therefore lands on that flip's cycle: the
+ * line_start the last sync crossed, plus `at_flip` when the boot turned the
+ * LCD on itself (the native line starts two dots before the enable the
+ * housekeeping runs on).  The two state structs are not exported (gbl_ppu.c,
+ * gbl_core.c); the layout header gives the offsets the assembly uses. */
+static void handoff_timer_view(unsigned at_flip) {
+    extern uint8_t gbl_ppu_state[], gbl_timer_state[];
+    uint32_t flip;
+    memcpy(&flip, gbl_ppu_state + GBL_P_LINE_START, 4);
+    flip += at_flip;
+    memcpy(gbl_timer_state + GBL_T_TIMA_SYNC, &flip, 4);
+}
+
 /* ---- DMG (the 256-byte boot ROM, Rev 1) ------------------------------------- */
 
 /* $0096: two tile rows of the byte in C through A: four times the top bit of C
@@ -248,7 +280,7 @@ static void logo_call(Boot *b, uint16_t pc_call, uint8_t *a, uint8_t *c, uint8_t
 /* One step of the scroll ($0060-$008D): two waits of twelve polls for line $90,
  * the note at steps $62 and $64, then SCY -= B.  `h` is the step counter before
  * the step; H goes on counting over both passes. */
-static void dmg_scroll_step(Boot *b, uint8_t h, uint8_t bb) {
+static void dmg_scroll_step(Boot *b, uint8_t h, uint8_t bb, int last) {
     uint8_t e = 2, c, a;
     static const uint16_t pc3[3] = { 0x0064, 0x0066, 0x0068 };
     ins(b, 0x0060, LD_R_N);
@@ -264,6 +296,10 @@ static void dmg_scroll_step(Boot *b, uint8_t h, uint8_t bb) {
         } while (c);
         e--; ins(b, 0x006d, DEC_R); ins(b, 0x006e, e ? JR_T : JR_NT);
     } while (e);
+    /* The last step is the boot's last device access: after its final wait
+     * the real machine syncs nothing (the SCY read and write bring no timer
+     * along; only the LY=144 flip did).  Freeze here, not after the step. */
+    if (last) b->frozen = 1;
     /* $0070: ld c,$13 ; inc h ; ld a,h ; ld e,$83 ; cp $62 ; jr z */
     ins(b, 0x0070, LD_R_N); gbr.c = 0x13;
     h++;                                  /* inc h: H counts the steps from 1 */
@@ -388,7 +424,7 @@ static int boot_dmg(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     for (unsigned pass = 0; pass < 2; pass++) {
         uint8_t d = pass ? 0x20u : 0x64u;
         for (;;) {
-            dmg_scroll_step(b, h, gbr.b);
+            dmg_scroll_step(b, h, gbr.b, pass && d == 1);
             h++;
             ins(b, 0x008b, DEC_R); d--;
             if (!d) { ins(b, 0x008c, JR_NT); break; }
@@ -403,8 +439,6 @@ static int boot_dmg(Boot *b, const GblBootInput *in, GblBootInfo *out) {
             ins(b, 0x0093, JR);
         } else ins(b, 0x008f, JR_T);
     }
-    gbr.c = 0x13;
-
     /* $00E0: the logo of the header against the boot ROM's copy, byte by byte
      * up to $0133 (ld hl,$0104 ; ld de,$00a8), then the header checksum
      * ($0134-$014C), which ends in A=0. */
@@ -443,7 +477,135 @@ static int boot_dmg(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     ins(b, 0x00fc, LD_R_N); gbr.a = 1;
     st(b, 0x00fe, 0xff50, 1, LDH_N_A);
     gbr.bc = 0x0013; gbr.de = 0x00d8; gbr.hl = 0x014d; gbr.sp = 0xfffe; gbr.pc = 0x0100; gbr.ime = 0;
-    at(b, b->cyc);
+    /* The hand-off itself is not a device access: the devices keep the frozen
+     * view, only the clock lands on the hand-off cycle.  gbl_insn_cyc is the
+     * interpreter's "cycle the running instruction began at": at the hand-off
+     * it is the hand-off cycle itself (the machine is cut at the instruction
+     * boundary), and the HLE leaves it so too. */
+    gbr.cyc = b->cyc;
+    gbl_insn_cyc = gbr.cyc;
+    handoff_timer_view(0);
+    if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
+    return 0;
+}
+
+/* ---- AGB (the GB mode of the GBA: 2304 bytes, one frame) --------------------
+ *
+ * No VRAM clear, no animation: the boot waits for line 144 of frame 0, reads
+ * the cartridge's CGB flag ($0143) to pick its mode, and waits for the wrap
+ * into frame 1 (LY=0).  Everything is on the frame clock: the same deltas
+ * from the poll hits reproduce the hand-off on every cartridge (measured
+ * against the --log traces, Crystal in CGB mode and Super Mario Land in DMG
+ * mode: hand-off at 71 188 / 71 200 cycles, frame 1).
+ *
+ * The mode writes: CGB keeps the console in CGB mode (KEY0=$C0); a DMG
+ * cartridge gets the AGB's DMG-compatibility palettes and KEY0=$04. */
+static const uint8_t agb_dmg_obj_pal[8] = {0xff, 0x7f, 0x1f, 0x42, 0xf2, 0x1c, 0x00, 0x00};
+static const uint8_t agb_dmg_bg_pal[8]  = {0xff, 0x7f, 0xef, 0x1b, 0x80, 0x61, 0x00, 0x00};
+
+static void agb_pal8(Boot *b, uint16_t idx, uint16_t data, const uint8_t *pal) {
+    /* idx write, then eight data writes 20 cycles apart (access at start+8). */
+    ins(b, 0x025f, 8);
+    st(b, 0x0263, idx, 0x80, LDH_N_A);
+    for (unsigned i = 0; i < 8; i++) {
+        ins(b, 0x0267, 8);
+        st(b, 0x026b, data, pal[i], LDH_N_A);
+    }
+}
+
+static int boot_agb(Boot *b, const GblBootInput *in, GblBootInfo *out) {
+    static const uint16_t poll_pcs[3] = {0x0075, 0x0077, 0x0079};
+    static const uint16_t poll2_pcs[3] = {0x007e, 0x0080, 0x0082};
+    uint32_t t;
+    (void)in;
+    gbr.sp = 0xfffe;
+
+    /* $0000-$0052: four HRAM bytes ($FFFA-$FFFD = 39 01 2E 00, ld (nn),a),
+     * SCY=SCX=0, the audio channels (silent: NR25=0, NR12=$13), LCDC=$91.
+     * Every access cycle below is the measured one (access at start+cost-4). */
+    ins(b, 0x0000, LD_SP_N);
+    ins(b, 0x0003, 40);
+    st(b, 0x000f, 0xfffa, 0x39, LD_NN_A);
+    ins(b, 0x0013, 4);
+    st(b, 0x0014, 0xfffb, 0x01, LD_NN_A);
+    ins(b, 0x0018, 4);
+    st(b, 0x0019, 0xfffc, 0x2e, LD_NN_A);
+    ins(b, 0x001d, 4);
+    st(b, 0x001e, 0xfffd, 0x00, LD_NN_A);
+    ins(b, 0x0022, 8);
+    st(b, 0x0023, 0xff42, 0x00, LDH_N_A);
+    st(b, 0x0027, 0xff43, 0x00, LDH_N_A);
+    ins(b, 0x0028, 108);
+    st(b, 0x003e, 0xff26, 0x80, LDH_N_A);
+    ins(b, 0x0042, 8);
+    st(b, 0x0043, 0xff25, 0x00, LDH_N_A);
+    ins(b, 0x0047, 8);
+    st(b, 0x0048, 0xff24, 0x77, LDH_N_A);
+    ins(b, 0x004c, 8);
+    st(b, 0x004d, 0xff11, 0x80, LDH_N_A);
+    ins(b, 0x0051, 8);
+    st(b, 0x0052, 0xff12, 0x13, LDH_N_A);
+    ins(b, 0x0056, 8);
+    st(b, 0x0057, 0xff14, 0x80, LDH_N_A);
+    ins(b, 0x005b, 124);
+    st(b, 0x0073, 0xff40, 0x91, LDH_N_A);
+
+    /* $0075: wait for line $90 of frame 0. */
+    b->cyc = poll(b, 0x44, 0xff, 0x90, LDH_A_N + CP_N + JR_T, LDH_A_N - 4u, poll_pcs, LDH_A_N, CP_N);
+    /* the winning iteration's ldh (its read is the one poll() just made), cp and jr */
+    ins(b, 0x0075, LDH_A_N);
+    ins(b, 0x0077, CP_N);
+    ins(b, 0x0079, JR_NT);   /* the match falls through */
+    ins(b, 0x007b, 8);
+
+    /* The CGB flag of the cartridge ($0143, bit 7) picks the mode; $007D is
+     * pushed around the branch. */
+    push(b, 0x007d, 0x007d, PUSH);
+    ins(b, 0x01ff, 8);
+    {   uint8_t flag = cart(b, 0x0201, 0x0143, LD_A_RP);
+        if (!(flag & 0x80u)) b->dmg = 1;
+        if (flag & 0x80u) {
+            /* CGB cartridge: KEY0=$C0. */
+            ins(b, 0x0205, 40);
+            st(b, 0x020e, 0xff4c, 0xc0, LDH_N_A);
+        } else {
+            /* DMG cartridge: the AGB's compatibility palettes, KEY0=$04. */
+            ins(b, 0x0213, 64);
+            agb_pal8(b, 0xff6a, 0xff6b, agb_dmg_obj_pal);
+            ins(b, 0x025b, 172);
+            agb_pal8(b, 0xff68, 0xff69, agb_dmg_bg_pal);
+            ins(b, 0x0287, 8);
+            st(b, 0x0283, 0xff4c, 0x04, LDH_N_A);
+        }
+    }
+    ins(b, 0x0289, 4);
+    pop(b, 0x0210);
+
+    /* $007E: wait for the wrap into frame 1 (LY=0). */
+    b->cyc = poll(b, 0x44, 0xff, 0x00, LDH_A_N + CP_N + JR_T, LDH_A_N - 4u, poll2_pcs, LDH_A_N, CP_N);
+    ins(b, 0x007e, LDH_A_N);
+    ins(b, 0x0080, CP_N);
+    ins(b, 0x0082, JR_NT);
+
+    /* Then the sound is left off (NR25=$F3, NR12=$F3), WRAM bank 0 back
+     * ($FF70=0) and the boot ROM leaves ($FF50=$11). */
+    ins(b, 0x0085, 480);
+    st(b, 0x00a3, 0xff25, 0xf3, LD_C_A);
+    ins(b, 0x00a4, 12);
+    st(b, 0x00a5, 0xff12, 0xf3, LD_C_A);
+    ins(b, 0x00a6, 232);
+    st(b, 0x00e3, 0xff70, 0x00, LDH_N_A);
+    ins(b, 0x00e7, 104);
+    st(b, 0x00ff, 0xff50, 0x11, LDH_N_A);
+    gbr.a = 0x11; gbr.zr = 0; gbr.cf = gbr.hf = gbr.nf = 0;
+    gbr.bc = 0x0100; gbr.de = 0x0008; gbr.hl = 0x007c; gbr.sp = 0xfffe; gbr.pc = 0x0100; gbr.ime = 0;
+    gbr.cyc = b->cyc;
+    gbl_insn_cyc = gbr.cyc;
+    /* The boot's last full sync is the LY=144 flip of frame 0 (the first
+     * poll's wait crossed it; the wrap poll and the tail advance nothing).
+     * The boot turned the LCD on itself: the flip's housekeeping runs on the
+     * enable cycle, two dots after the line_start (handoff_timer_view). */
+    handoff_timer_view(2);
     if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
     return 0;
 }
@@ -457,7 +619,24 @@ int gbl_boot_hle(int variant, const GblBootInput *in, GblBootInfo *out) {
 #endif
     int rc = -1;
     switch (variant) {
+    case GBL_BOOT_CGB0:
+    case GBL_BOOT_CGB1:
+    case GBL_BOOT_AGB:
+        /* The power-on state the console gives a 2304-byte boot ROM (the same
+         * pokes the machine's start does): the divider reset, the LCD off
+         * until the boot's own LCDC write, and a clear IF.  The 256-byte DMG
+         * boot starts with the LCD on (the power-on LCDC=$91) and gets none
+         * of this. */
+        gbl_wr(0xff04, 0);
+        gbl_wr(0xff40, 0);
+        gbl_io[0x0f] = 0;
+        b.cyc = gbr.cyc;
+        break;
+    default: break;
+    }
+    switch (variant) {
     case GBL_BOOT_DMG1: rc = boot_dmg(&b, in, out); break;
+    case GBL_BOOT_AGB: rc = boot_agb(&b, in, out); break;
     default: (void)in; (void)out; break;   /* not run by this build yet */
     }
 #if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF
