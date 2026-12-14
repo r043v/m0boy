@@ -63,6 +63,12 @@ static void slave_hle_start(Saturn *s)
     const uint32_t entry = peek_long(s, 0x06000250u);
     // The seeded BIOS points here at its default idle loop.
     s->state.slave_wait = !entry || entry == 0x06000646u;
+    {   // diagnostic: DEEPEEL_SAT_SLAVEDBG=1 logs the slave entry chosen at power-on
+        static int sd = -1;
+        if (sd < 0) sd = getenv("DEEPEEL_SAT_SLAVEDBG") != NULL;
+        if (sd) fprintf(stderr, "slave start frame=%llu entry=%08x wait=%u\n",
+                        (unsigned long long)s->state.frame, entry, s->state.slave_wait);
+    }
     if (s->state.slave_wait) return;
     SaturnCpu *cpu = &s->state.slave.cpu;
     cpu->pc = entry;
@@ -239,6 +245,12 @@ static void dma(Saturn *s, unsigned channel)
     if (!count) count = size_mask + 1;
     const uint32_t mode = peek32(s, base + 0x14);
     const uint32_t add = peek32(s, base + 0x0c);
+    {   // diagnostic: DEEPEEL_SAT_DMADBG=1 logs every SCU DMA start with its size and direction
+        static int dd = -1;
+        if (dd < 0) dd = getenv("DEEPEEL_SAT_DMADBG") != NULL;
+        if (dd) fprintf(stderr, "dma ch=%u frame=%llu src=%08x dst=%08x count=%u mode=%08x pc=%08x\n",
+                        channel, (unsigned long long)s->state.frame, src, dst, count, mode, s->state.cpu.pc);
+    }
     if (mode & DMA_INDIRECT) {
         // Indirect: the write-address register points at a table of {byte count, destination, source|end<<31}.
         uint32_t table = dst;
@@ -913,7 +925,15 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
                                  ((retained & scu_status_bit(SATURN_IRQ_EXT0)) ? 1u << SATURN_IRQ_EXT0 : 0);
         s->state.irq_pending &= ~scu_sources | pending;
     }
-    if (addr == SATURN_SCU + 0x80 && (value & 0x10000)) poke32(s, addr, value & ~0x10000u);   // DSP program control: the DSP is not modelled, a started program ends at once
+    if (addr == SATURN_SCU + 0x80 && (value & 0x10000)) {   // DSP program control: the DSP is not modelled, a started program ends at once
+        {   // diagnostic: DEEPEEL_SAT_SCUDBG=1 logs every SCU DSP program start
+            static int sd = -1;
+            if (sd < 0) sd = getenv("DEEPEEL_SAT_SCUDBG") != NULL;
+            if (sd) fprintf(stderr, "scudsp start frame=%llu pc=%08x pr=%08x p=%04x\n",
+                            (unsigned long long)s->state.frame, s->state.cpu.pc, s->state.cpu.pr, (unsigned)value);
+        }
+        poke32(s, addr, value & ~0x10000u);
+    }
     if (addr - SATURN_SCU < 0x60 && ((addr - SATURN_SCU) & 0x1f) == 0x10 &&
         (value & 1) && (peek32(s, addr + 4) & 7) == 7) {
         dma(s, (addr - SATURN_SCU) >> 5);

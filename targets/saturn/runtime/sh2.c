@@ -205,11 +205,16 @@ static unsigned bbus_read_cost(uint32_t addr, unsigned width)
     return per;
 }
 static unsigned bbus_write_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_BBUS_WRITE"); return v; }
+// Experimental work-RAM bus cost (DEEPEEL_SAT_WRAM_READ / _WRITE, extra cycles per SH-2 data access); 0 = free.
+// Saturnus charges 7 bus clocks for a work RAM read and 4 for a write (ss.cpp BusRW); data cached on-chip does not pay.
+static unsigned wram_read_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_WRAM_READ"); return v; }
+static unsigned wram_write_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_WRAM_WRITE"); return v; }
 
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
 {
     uint32_t value = 0;
     if (bus_misaligned(s, &addr, width)) return 0;
+    { const unsigned c = wram_read_cost(); if (c && !s->in_dmac && work_ram(s, addr)) s->extra_cycles += c; }
     if (!s->observe && !s->probe) {
         const uint8_t *ram = work_ram(s, addr);
         if (ram) {
@@ -439,6 +444,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     }
     if (s->probe) s->probe(s->user, 1, addr, width, value, s->state.cpu.pc, s->state.in_slave);
     const uint8_t *ram = !s->observe && !s->probe ? work_ram(s, addr) : NULL;
+    { const unsigned c = wram_write_cost(); if (c && !s->in_dmac && work_ram(s, addr)) s->extra_cycles += c; }
     if (ram) {   // work RAM: no device can see the write
         saturn_poke_ram(s, (uint8_t *)ram, width, value);
         return;
@@ -1540,10 +1546,19 @@ void slave_skip_wait(Saturn *s, uint64_t target)
     if (laps * lap <= 0x10000u) saturn_devices_tick(s, (unsigned)(laps * lap));
 }
 
+static unsigned long long slave_steps;   // diagnostic: instructions run by the slave (DEEPEEL_SAT_SLAVEDBG)
+static int slave_debug(void)
+{
+    static int v = -1;
+    if (v < 0) v = getenv("DEEPEEL_SAT_SLAVEDBG") != NULL;
+    return v;
+}
+
 static void slave_catch_up(Saturn *s)
 {
     const uint64_t target = s->state.cycles + s->owed;
     if (!s->state.slave_on || s->state.slave_cycles >= target) return;
+    const unsigned long long steps_before = slave_steps;
     if (s->state.slave_wait || s->state.slave.cpu.stop != SATURN_RUNNING) saturn_slave_idle(s, target);
     else {
         swap_side(s);
@@ -1553,10 +1568,16 @@ static void slave_catch_up(Saturn *s)
             if (s->state.slave_wait || s->state.cpu.stop != SATURN_RUNNING) {   // idle: only the on-chip timers advance
                 const uint64_t gap = target - s->state.slave_cycles;
                 saturn_devices_tick(s, gap > 0x10000 ? 0x10000u : (unsigned)gap);
-            } else step_inner(s, 0);
+            } else { step_inner(s, 0); slave_steps++; }
         }
         s->state.in_slave = 0;
         swap_side(s);
+    }
+    {   // Experimental bus arbitration: DEEPEEL_SAT_BUS_CONTENTION=K adds K/100 master cycles for every slave
+        // instruction run while the master waits, modelling the shared SH-2 bus.
+        static long k = -2;
+        if (k == -2) { const char *e = getenv("DEEPEEL_SAT_BUS_CONTENTION"); k = e ? atol(e) : 0; if (k < 0) k = 0; }
+        if (k) s->owed += (unsigned)((slave_steps - steps_before) * (unsigned long long)k / 100u);
     }
     if (s->state.master_ici) { s->state.master_ici = 0; time_sync(s); saturn_ici(s, 0); }
 }
@@ -1581,6 +1602,15 @@ int saturn_step_branch(Saturn *s, int alternate)
                     (unsigned long long)(s->state.cycles + s->owed - dbg_cycles));
     }
     if (!s->state.in_slave) slave_catch_up(s);
+    {   // diagnostic: DEEPEEL_SAT_SLAVEDBG=1 prints the slave instructions run per frame
+        static uint64_t sf = ~0ull; static unsigned long long at = 0;
+        if (slave_debug()) {
+            if (dbg_frame != sf) {
+                if (sf != ~0ull && slave_steps - at) fprintf(stderr, "slave steps frame=%llu n=%llu\n", (unsigned long long)sf, slave_steps - at);
+                sf = dbg_frame; at = slave_steps;
+            }
+        }
+    }
     return ok;
 }
 

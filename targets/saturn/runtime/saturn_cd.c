@@ -220,6 +220,11 @@ static void route_sector(Saturn *s, uint32_t fad)
         cd->buf_fad[at] = fad;
         cd->partition_size[part]++;
         cd->buf_count++;
+        {   // diagnostic: DEEPEEL_SAT_SECDELIV=1 logs every sector handed to the host buffer
+            static int sd = -1;
+            if (sd < 0) sd = getenv("DEEPEEL_SAT_SECDELIV") != NULL;
+            if (sd) fprintf(stderr, "secdeliv f=%llu fad=%x\n", (unsigned long long)s->state.frame, fad);
+        }
         return;
     }
 }
