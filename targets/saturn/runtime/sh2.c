@@ -1,4 +1,5 @@
 #include "saturn_devices.h"
+#include "saturn_scudsp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -534,6 +535,10 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
         value = (value << 8) | byte;
     }
     if (saturn_physical(addr) - SATURN_CD_REGS < 0x8000) saturn_cd_read(s, addr, width);
+    if (saturn_physical(addr) - (SATURN_SCU + 0x80) < 0x10) {
+        uint32_t v;
+        if (saturn_scudsp_read(s, addr, width, &v)) value = v;   // status clears V/END, data port pops the data RAM
+    }
     if (s->probe) s->probe(s->user, 0, addr, width, value, s->state.cpu.pc, s->state.in_slave);
     return value;
 }

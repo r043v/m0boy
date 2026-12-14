@@ -138,6 +138,31 @@ typedef struct {
     uint8_t end_efls;                      /* the ending stream is a file read: its play-end raises EFLS with PEND */
 } SaturnCd;
 
+// The SCU's 32-bit DSP: 256 instruction words, four 64-word data RAM banks, the 48-bit accumulator
+// (AC) and product (P) registers, the four ring counters, and the external address registers.  The
+// executor lives in saturn_scudsp.c; the model follows Saturnus' scu.inc/scu_dsp_*.cpp.
+typedef struct {
+    uint32_t prog[256];        /* program RAM (one raw instruction per byte address) */
+    uint32_t data[4][64];      /* data RAM: four banks of 64 words */
+    uint64_t ac;               /* 48-bit accumulator */
+    int64_t p;                 /* 48-bit P (product) register */
+    uint32_t rx, ry;           /* X and Y bus registers */
+    uint32_t rao, wao;         /* external read/write address, in 32-bit words */
+    uint8_t ct[4];             /* 6-bit ring counters, one per data bank */
+    uint32_t lop;              /* loop count */
+    uint8_t top;               /* loop top (program address) */
+    uint8_t pc, ra;            /* program counter and data RAM address port */
+    uint8_t execute;           /* the execute bit of the program control port */
+    uint8_t paused;            /* pause bit (control port) */
+    uint8_t looped;            /* the next instruction repeats through LPS */
+    uint32_t next;             /* the prefetched instruction */
+    uint8_t jump_pending;      /* a delayed branch is waiting for its slot */
+    uint8_t jump_target;       /* the branch destination */
+    uint8_t flag_z, flag_s, flag_v, flag_c, flag_end;
+    int32_t cycle_acc;         /* clock cycles owed to the DSP (one instruction every two) */
+    int32_t t0_until;          /* Saturnus' timer-0 shadow, moved by data transfers */
+} SaturnScuDsp;
+
 typedef struct {
     SaturnCpu cpu;
     SaturnSh2Side slave;       /* the slave SH-2's context, parked here while the master runs (swapped in to run the slave) */
@@ -166,6 +191,7 @@ typedef struct {
     uint8_t vdp1_draw_fb;   /* the framebuffer the VDP1 draws into; the display shows the other one until the next exchange */
     uint8_t vdp2[0x80000], cram[0x1000], vdp2_regs[0x200];
     uint8_t smpc[0x80], scu[0x100], cd[0x40];
+    SaturnScuDsp scu_dsp;
     uint8_t smem[4];          /* SMPC battery-backed settings (SETSMEM): the BIOS keeps its language there */
     uint8_t smpc_rtc[7];      /* SETTIME/INTBACK fields, year through seconds */
     uint8_t smpc_time_set;    /* INTBACK OREG0 bit 7 (STE) */

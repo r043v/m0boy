@@ -1,4 +1,5 @@
 #include "saturn_devices.h"
+#include "saturn_scudsp.h"
 #include "saturn_vdp.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -116,6 +117,14 @@ static void raise_irq(Saturn *s, unsigned source)
 {
     s->state.irq_pending |= 1u << source;
     poke32(s, SCU_IST, peek32(s, SCU_IST) | scu_status_bit(source));
+}
+
+// SCU source 5: the DSP finished with ENDI.  A status read drops the line again.
+void saturn_scu_dsp_irq(Saturn *s) { raise_irq(s, 5); }
+void saturn_scu_dsp_clear_irq(Saturn *s)
+{
+    s->state.irq_pending &= ~(1u << 5);
+    poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << 5));
 }
 
 void saturn_raise_ext0(Saturn *s)
@@ -322,6 +331,7 @@ void saturn_devices_reset(Saturn *s)
     memcpy(s->state.vdp1_regs, vdp1_init, sizeof vdp1_init);
     s->state.vdp1_regs[0x10] = 0x01;   // EDSR: before-frame end
     saturn_cd_reset(s);
+    saturn_scudsp_reset(s);
 }
 
 // SH7604 free-running timer: FRC ($FFFFFE12) counts at clock/8, /32 or /128 (TCR.CKS; external clock does not count).
@@ -541,6 +551,8 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     uint8_t *oc = saturn_onchip(&s->state);
     frt_tick(oc, &s->state.frt_acc, cycles);
     wdt_tick(oc, &s->state.wdt_acc, &s->state.irq_pending, cycles);
+    // The SCU DSP runs on the shared bus clock, whichever SH-2 is executing.
+    saturn_scudsp_tick(s, cycles);
     if (s->state.in_slave) { s->state.slave_cycles += cycles; return; }   // the slave only advances its own on-chip timers
     saturn_dmac_advance(s, cycles);
     s->state.cycles += cycles;
@@ -972,6 +984,17 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         }
         return;
     }
+    if (addr - (SATURN_SCU + 0x80) < 0x10) {   // DSP ports $180080-$18008F (the register image is already stored)
+        {   // diagnostic: DEEPEEL_SAT_SCUDBG=1 logs control writes that start a program
+            static int sd = -1;
+            if (sd < 0) sd = getenv("DEEPEEL_SAT_SCUDBG") != NULL;
+            if (sd && addr - SATURN_SCU == 0x80 && width == 4 && (value & 0x10000))
+                fprintf(stderr, "scudsp start frame=%llu pc=%08x pr=%08x p=%08x\n",
+                        (unsigned long long)s->state.frame, s->state.cpu.pc, s->state.cpu.pr, (unsigned)value);
+        }
+        saturn_scudsp_write(s, addr, width, value);
+        return;
+    }
     if (width != 4) return;
     if (addr == SCU_IST) {
         const uint32_t retained = previous & value;
@@ -982,15 +1005,6 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
                                  ((retained & scu_status_bit(SATURN_IRQ_SPRITE)) ? 1u << SATURN_IRQ_SPRITE : 0) |
                                  ((retained & scu_status_bit(SATURN_IRQ_EXT0)) ? 1u << SATURN_IRQ_EXT0 : 0);
         s->state.irq_pending &= ~scu_sources | pending;
-    }
-    if (addr == SATURN_SCU + 0x80 && (value & 0x10000)) {   // DSP program control: the DSP is not modelled, a started program ends at once
-        {   // diagnostic: DEEPEEL_SAT_SCUDBG=1 logs every SCU DSP program start
-            static int sd = -1;
-            if (sd < 0) sd = getenv("DEEPEEL_SAT_SCUDBG") != NULL;
-            if (sd) fprintf(stderr, "scudsp start frame=%llu pc=%08x pr=%08x p=%04x\n",
-                            (unsigned long long)s->state.frame, s->state.cpu.pc, s->state.cpu.pr, (unsigned)value);
-        }
-        poke32(s, addr, value & ~0x10000u);
     }
     if (addr - SATURN_SCU < 0x60 && ((addr - SATURN_SCU) & 0x1f) == 0x10 &&
         (value & 1) && (peek32(s, addr + 4) & 7) == 7) {
