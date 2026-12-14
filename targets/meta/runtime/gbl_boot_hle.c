@@ -762,16 +762,31 @@ static int boot_cgb_noanim(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     ins(b, 0x0289, 4);
     pop(b, 0x0210);
 
-    /* The pending line events of the wait window are dispatched at their own
+    /* The wrap wait is a poll, not a delay: $007d reads LY ($FF44) every 32
+     * cycles until it reads $00.  The winning read is a device access: it
+     * brings the PPU to line 152's crossing at its own cycle, where the
+     * LY=153 stamp (q153) is taken — a plain delay left it at the next
+     * dispatched event, 444 cycles late. */
+    {   static const uint16_t pcs[3] = { 0x007d, 0x007f, 0x0081 };
+        b->cyc = poll(b, 0x44, 0xff, 0x00, LDH_A_N + CP_N + JR_T, LDH_A_N - 4u, pcs, LDH_A_N, CP_N);
+        /* the winning poll's tail and the $0083 loop (a counts $00 up to
+         * $10: sixteen turns, no access) */
+        gbr.a = 0x00; flags_sub(0x00, 0x00); ins(b, 0x007d, LDH_A_N);
+        ins(b, 0x007f, CP_N); ins(b, 0x0081, JR_NT);
+        for (uint8_t n = 0x10; n > (uint8_t)(gbr.a + 1u); n--) ins(b, 0x0083, INC_R + CP_N + JR_T);
+        ins(b, 0x0083, INC_R + CP_N + JR_NT);
+        ins(b, 0x0088, 104); /* the 26 nops up to the `ld a,$f3` at $00A2 */
+    }
+
+    /* The pending line events past the poll are dispatched at their own
      * cycle, then the tail writes bring no sync along. */
     for (;;) {
         uint32_t e = gbr.next_evt + 2u;
-        if ((int32_t)(e - (b->cyc + 4872u)) >= 0) break; /* past the hand-off */
+        if ((int32_t)(e - (b->cyc + 388u)) >= 0) break; /* past the hand-off */
         at(b, e);
     }
     b->frozen = 1;
 
-    ins(b, 0x0085, 4480);
     st(b, 0x00a3, 0xff25, 0xf3, LD_C_A);
     ins(b, 0x00a4, 8);
     st(b, 0x00a7, 0xff12, 0xf3, LD_C_A);
