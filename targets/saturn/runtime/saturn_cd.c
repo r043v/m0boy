@@ -929,8 +929,9 @@ void saturn_cd_read(Saturn *s, uint32_t address, unsigned width)
     {   // diagnostic: DEEPEEL_SAT_CDRR=1 logs every register read like the reference REF_CDRR probe
         static int rl = -1;
         if (rl < 0) rl = getenv("DEEPEEL_SAT_CDRR") != NULL;
-        if (rl) fprintf(stderr, "cdrr f=%llu o=%x v=%04x pc=%08x\n", (unsigned long long)s->state.frame, reg >> 2,
-                        reg == REG_HIRQ ? s->state.cdb.hirq : reg_get(s, reg), s->state.cpu.pc);
+        if (rl) fprintf(stderr, "cdrr f=%llu o=%x v=%04x pc=%08x phase=%u\n", (unsigned long long)s->state.frame, reg >> 2,
+                        reg == REG_HIRQ ? s->state.cdb.hirq : reg_get(s, reg), s->state.cpu.pc,
+                        s->state.video_phase);
     }
 }
 
