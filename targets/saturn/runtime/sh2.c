@@ -184,8 +184,9 @@ static unsigned bbus_read_cost(uint32_t addr, unsigned width)
 {
     static int initialized;
     static unsigned override;
-    static bool forced;
+    static bool forced, sound_byte;
     if (!initialized) {
+        sound_byte = bbus_env("DEEPEEL_SAT_SOUND_BYTE") == 1;
         forced = getenv("DEEPEEL_SAT_BBUS_READ") != NULL;
         override = bbus_env("DEEPEEL_SAT_BBUS_READ");
         initialized = 1;
@@ -194,13 +195,13 @@ static unsigned bbus_read_cost(uint32_t addr, unsigned width)
     if (forced) per = override;
     else {
         const uint32_t p = saturn_physical(addr);
-        // SCSP registers and sound RAM are slow A/B-bus targets: Saturnus charges 24 cycles per 16-bit read.
-        if (p - 0x05a00000u < 0x00200000u) per = 24;
+        // Saturnus fetches two 16-bit halves even for a byte load. Limit
+        // the experiment to byte loads: wider loads affect BIOS timing.
+        if (p - 0x05a00000u < 0x00200000u) per = sound_byte && width == 1 ? 48 : 24;
         // Ymir's simplified bus model charges 20 cycles for cache-through VDP2 reads; the instruction
         // already accounts for one cycle.
         else per = addr - 0x25e00000u < 0x1c0000u ? 19 : 0;
     }
-    (void)width;
     return per;
 }
 static unsigned bbus_write_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_BBUS_WRITE"); return v; }
@@ -429,6 +430,12 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         }
         if (saturn_physical(addr) - 0x05a00000u < 0x100000u)
             s->state.sound_write_until = issue + 19;
+        else if (width == 2 && saturn_physical(addr) - 0x05e00000u < 0x100000u) {
+            // Share the posted B-bus deadline for VDP2 VRAM word stores.
+            static unsigned posted_vram = ~0u;
+            if (posted_vram == ~0u) posted_vram = bbus_env("DEEPEEL_SAT_VDP2_WORD") == 1;
+            if (posted_vram) s->state.sound_write_until = issue + 5;
+        }
     }
     if (s->probe) s->probe(s->user, 1, addr, width, value, s->state.cpu.pc, s->state.in_slave);
     const uint8_t *ram = !s->observe && !s->probe ? work_ram(s, addr) : NULL;
