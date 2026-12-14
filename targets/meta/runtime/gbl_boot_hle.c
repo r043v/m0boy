@@ -752,15 +752,42 @@ static int boot_cgb_noanim(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     ins(b, 0x0075, 65700u);
     push(b, 0x007d, 0x007d, PUSH);
     ins(b, 0x01ff, 8);
-    {   uint8_t flag = cart(b, 0x0201, 0x0143, LD_A_RP);
-        /* The image ships for CGB consoles; its DMG-cart branch is not
-         * measured — refuse it rather than guess. */
-        if (!(flag & 0x80u)) return -1;
-        ins(b, 0x0205, 40);
-        st(b, 0x020e, 0xff4c, (uint8_t)(flag & 0xc0u), LDH_N_A);
+    {   static const uint8_t attr[8] = {0xff, 0x7f, 0x1f, 0x42, 0xf2, 0x1c, 0x00, 0x00};
+        static const uint8_t bgpal[8] = {0xff, 0x7f, 0xef, 0x1b, 0x80, 0x61, 0x00, 0x00};
+        uint8_t flag = cart(b, 0x0201, 0x0143, LD_A_RP);
+        /* the routine's own arithmetic ($0203-$020B): xor $3f, and $c4, then
+         * `sub $04` on the CGB path — the branch is on that value's bit 7,
+         * and the KEY0 latch is it minus four (a degenerate $FF header is
+         * not `flag & $c0`). */
+        flag = (uint8_t)((flag ^ 0x3fu) & 0xc4u);
+        if (flag & 0x80u) {   /* $020B: CGB cart — the KEY0 latch */
+            ins(b, 0x0205, 40);
+            st(b, 0x020e, 0xff4c, (uint8_t)(flag - 4u), LDH_N_A);
+            ins(b, 0x0289, 4);
+            pop(b, 0x0210);
+        } else {              /* $0210: DMG cart — palettes then the $04 latch */
+            /* xor $3f ; and $c4 ; bit 7,a ; jr — the block measures 40
+             * cycles from the flag read to the first `ld a,$80` (four past
+             * the opcode table, measured on the oracle) — then $FF6A and
+             * both attr banks ($FF6B, sixteen bytes, twenty cycles each). */
+            ins(b, 0x0203, 40);
+            ins(b, 0x0210, 8); /* ld a,$80 */
+            st(b, 0x0213, 0xff6a, 0x80, 12);
+            for (unsigned k = 0; k < 16u; k++) {
+                ins(b, (uint16_t)(0x0214u + 4u * k), 8);
+                st(b, (uint16_t)(0x0216u + 4u * k), 0xff6b, attr[k & 7u], 12);
+            }
+            ins(b, 0x0254, 40); /* the eight nops and `ld a,$80` */
+            st(b, 0x025e, 0xff68, 0x80, 12);
+            for (unsigned k = 0; k < 8u; k++) {   /* the bg palette ($FF69) */
+                ins(b, (uint16_t)(0x0260u + 4u * k), 8);
+                st(b, (uint16_t)(0x0262u + 4u * k), 0xff69, bgpal[k], 12);
+            }
+            ins(b, 0x0280, 8);  /* add a,$04 */
+            st(b, 0x0283, 0xff4c, 0x04, LDH_N_A);
+            pop(b, 0x0284);
+        }
     }
-    ins(b, 0x0289, 4);
-    pop(b, 0x0210);
 
     /* The wrap wait is a poll, not a delay: $007d reads LY ($FF44) every 32
      * cycles until it reads $00.  The winning read is a device access: it
