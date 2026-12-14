@@ -99,7 +99,11 @@ void saturn_ici(Saturn *s, int to_slave)
 
 // The drawing itself is instantaneous here; its end is signalled this long after PTMR starts it (about 0.3 ms of VDP1 time), so a
 // game that clears its completion flag right after starting the drawing does not lose the interrupt.
-#define SPRITE_DRAW_CYCLES 8000u
+// The VDP1 draw is performed atomically here, but the game sees the Draw End interrupt a fixed time
+// after the auto-draw start.  Saturnus computes it from the command list (16 cycles per command fetch
+// plus the plotted pixels) and raises it at phase ~16 250 on the NiGHTS 3810M replay, against 8 000
+// before.
+#define SPRITE_DRAW_CYCLES 16250u
 
 static uint32_t scu_status_bit(unsigned source)
 {
@@ -621,6 +625,13 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         now -= frame;
         frame_end(s);
     }
+    {   // VBlank OUT: the SCU output signal clears at the top of the active area, eight lines into the
+        // frame (Saturnus VTimings: the active display starts after the top border; the reference raises
+        // vector 65 at phase ~14 525 in 352-dot mode).
+        const int64_t out = 8 * (int64_t)saturn_line_cycles(s);
+        const int64_t prev = (int64_t)old >= (int64_t)frame ? (int64_t)old - (int64_t)frame : (int64_t)old;
+        if (prev < out && (int64_t)now >= out) { raise_irq(s, 1); trigger(s, 1); }
+    }
     s->state.video_phase = now;
 }
 
@@ -731,8 +742,6 @@ static void frame_end(Saturn *s)
         }
     }
     vdp2reg_set(s, 5, s->state.vdp2_regs[5] & ~8u);
-    raise_irq(s, 1);
-    trigger(s, 1);
     const uint8_t fbcr = s->state.vdp1_regs[3];
     if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && (fbcr & 1u))) {
         // A buffer change moves the current draw completion flag to the previous buffer (and copies COPR to
