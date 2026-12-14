@@ -419,6 +419,17 @@ static void dmac_write(Saturn *s, uint32_t physical, uint32_t value)
 static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
     if (bus_misaligned(s, &addr, width)) return;
+    // Saturnus allows execution to overlap a sound RAM write. The next store
+    // waits for the remaining bus time, even on the work RAM fast path.
+    if (s->reference_sound_write && !s->state.in_slave && !s->in_dmac) {
+        uint64_t issue = s->state.cycles + s->owed + s->extra_cycles + s->slot_offset;
+        if (issue < s->state.sound_write_until) {
+            s->extra_cycles += (unsigned)(s->state.sound_write_until - issue);
+            issue = s->state.sound_write_until;
+        }
+        if (saturn_physical(addr) - 0x05a00000u < 0x100000u)
+            s->state.sound_write_until = issue + 19;
+    }
     if (s->probe) s->probe(s->user, 1, addr, width, value, s->state.cpu.pc, s->state.in_slave);
     const uint8_t *ram = !s->observe && !s->probe ? work_ram(s, addr) : NULL;
     if (ram) {   // work RAM: no device can see the write
@@ -1332,6 +1343,7 @@ execute:;
         if (c->stop != SATURN_RUNNING) return 0;
         uint16_t slot;
         if (!fetch(s, pc + 2, &slot)) return 0;
+        s->slot_offset = cycles - 1;
         s->extra_cycles += load_interlock(c, slot);
 #ifdef SATURN_NATIVE_HEADER
         if (!s->interp_only && native_sequential(s, slot, next + 2)) goto complete;
@@ -1346,6 +1358,7 @@ execute:;
 complete:
 #endif
     if (c->stop != SATURN_RUNNING) return 0;
+    s->slot_offset = 0;
     cycles += s->extra_cycles; s->extra_cycles = 0;
     c->pc = next;
     c->fault_pc = 0;
