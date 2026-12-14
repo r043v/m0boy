@@ -209,7 +209,7 @@ static unsigned bbus_write_cost(void) { static unsigned v = ~0u; if (v == ~0u) v
 // write 4 (rounded up to a four-clock boundary), one 16-byte line fill costs 7.  A cache hit costs nothing.  The
 // bus clock is global, so a slave access delays the master and vice versa.
 #define CACHE_TAG_MASK (0x7FFFFu << 10)
-static SaturnCache *cache_side(Saturn *s) { return &s->state.cache[s->state.in_slave ? 1 : 0]; }
+static inline SaturnCache *cache_side(Saturn *s) { return &s->state.cache[s->state.in_slave ? 1 : 0]; }
 
 // SH7604 replacement state (Saturnus sh7095.inc LRU_Update_Tab / LRU_Replace_Tab).
 static const struct { uint8_t and_mask, or_mask; } lru_update[4] = {
@@ -229,9 +229,9 @@ static void cache_lru_hit(SaturnCacheSet *line, unsigned way)
     line->lru = (uint8_t)((line->lru & lru_update[way].and_mask) | lru_update[way].or_mask);
 }
 
-static int cache_enabled(const Saturn *s) { return (saturn_onchip(&s->state)[0x92] & 1u) != 0; }
+static inline int cache_enabled(const Saturn *s) { return (saturn_onchip(&s->state)[0x92] & 1u) != 0; }
 
-static void cache_invalidate(SaturnCache *c, uint32_t addr)
+static inline void cache_invalidate(SaturnCache *c, uint32_t addr)
 {
     const uint32_t tag = (addr & CACHE_TAG_MASK) | 1u;
     SaturnCacheSet *line = &c->set[(addr >> 4) & 63u];
@@ -239,15 +239,18 @@ static void cache_invalidate(SaturnCache *c, uint32_t addr)
 }
 
 // A cache purge request (CCR bit 4) clears the current CPU's tags; the bit self-clears like Saturnus SetCCR.
-static void cache_sync_ccr(Saturn *s)
+static inline void cache_sync_ccr(Saturn *s)
 {
     uint8_t *oc = saturn_onchip(&s->state);
     {   // diagnostic: DEEPEEL_SAT_CACHEDBG=1 logs CCR changes (cache enable, purge requests)
-        static int cd = -1; static unsigned prev = ~0u;
+        static int cd = -1; static unsigned prev[2] = { ~0u, ~0u };
         if (cd < 0) cd = getenv("DEEPEEL_SAT_CACHEDBG") != NULL;
         if (cd) {
-            const unsigned now = oc[0x92] | ((unsigned)s->state.in_slave << 8);
-            if (now != prev) { fprintf(stderr, "ccr f=%llu cpu=%u v=%02x\n", (unsigned long long)s->state.frame, (unsigned)s->state.in_slave, oc[0x92]); prev = now; }
+            const unsigned cpu = s->state.in_slave;
+            if (oc[0x92] != prev[cpu]) {
+                fprintf(stderr, "ccr f=%llu cpu=%u v=%02x\n", (unsigned long long)s->state.frame, cpu, oc[0x92]);
+                prev[cpu] = oc[0x92];
+            }
         }
     }
     if (!(oc[0x92] & 0x10u)) return;
@@ -255,12 +258,12 @@ static void cache_sync_ccr(Saturn *s)
     memset(cache_side(s), 0, sizeof(SaturnCache));
 }
 
-static uint64_t cpu_now(const Saturn *s)
+static inline uint64_t cpu_now(const Saturn *s)
 {
     return (s->state.in_slave ? s->state.slave_cycles : s->state.cycles + s->owed) + s->extra_cycles;
 }
 
-static void bus_charge(Saturn *s, int write)
+static inline void bus_charge(Saturn *s, int write)
 {
     const uint64_t now = cpu_now(s);
     const uint64_t issue = now > s->state.bus_until ? now : s->state.bus_until;
@@ -271,7 +274,7 @@ static void bus_charge(Saturn *s, int write)
 
 // An instruction fetch waits for this CPU's outstanding data read (Saturnus MA_until), even when the line is
 // cached.  Writes and the other CPU's traffic do not block an instruction cache hit.
-static void bus_fetch_wait(Saturn *s)
+static inline void bus_fetch_wait(Saturn *s)
 {
     const uint64_t now = cpu_now(s);
     const uint64_t until = s->state.ma_until[s->state.in_slave ? 1 : 0];
@@ -282,7 +285,7 @@ static void bus_fetch_wait(Saturn *s)
 }
 
 // Instruction fetch or data read: a cacheable address hits the tags, otherwise it pays one line fill.
-static void cache_read(Saturn *s, uint32_t addr, int instr)
+static inline void cache_read(Saturn *s, uint32_t addr, int instr)
 {
     if (!s->bus_cache) return;
     cache_sync_ccr(s);
@@ -321,7 +324,7 @@ static void cache_read(Saturn *s, uint32_t addr, int instr)
 
 // A write always reaches the bus (write-through; the line is updated in the writer's cache and invalidated in the
 // other CPU's cache so the next read refills, as the hardware requires a purge to see the new data).
-static void cache_write(Saturn *s, uint32_t addr)
+static inline void cache_write(Saturn *s, uint32_t addr)
 {
     if (!s->bus_cache) return;
     cache_sync_ccr(s);
