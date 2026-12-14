@@ -937,7 +937,15 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
 {
     const uint32_t addr = saturn_physical(address);
     if (saturn_smpc_event() && addr - SATURN_SMPC < 0x80) saturn_smpc_service(s);
-    if (addr - SATURN_CD_REGS < 0x8000) { saturn_cd_write(s, address, width, value); return; }
+    if (addr - SATURN_CD_REGS < 0x8000) {
+        {   // diagnostic: DEEPEEL_SAT_CDCMD=1 logs CD register writes (commands) with phase and value
+            static int cc = -1; if (cc < 0) cc = getenv("DEEPEEL_SAT_CDCMD") != NULL;
+            if (cc) fprintf(stderr, "cdcmd f=%llu phase=%u reg=%x v=%04x pc=%08x\n",
+                            (unsigned long long)s->state.frame, s->state.video_phase,
+                            (unsigned)((addr - SATURN_CD_REGS) & 0x3f), (unsigned)value, (unsigned)s->state.cpu.pc);
+        }
+        saturn_cd_write(s, address, width, value); return;
+    }
     if (addr - SATURN_VDP1_REGS < 0x20) {   // VDP1 registers: PTMR (+$04) starts the drawing; the drawing is instantaneous here, so EDSR (+$10) reports
         const uint32_t reg = addr - SATURN_VDP1_REGS;   // the current frame end (CEF, bit 1) and the before-frame end (BEF, bit 0)
         {   // diagnostic: DEEPEEL_SAT_VDP1TRACE=1 logs the game's register writes
