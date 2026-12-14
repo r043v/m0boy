@@ -174,6 +174,35 @@ enum {
     FRT_TEMP = 0x3c, // private scratch in the on-chip state, outside the FRT register range
 };
 
+// Diagnostic: DEEPEEL_SAT_BBUSDBG=1 counts CPU B-bus accesses per frame by region and width.
+static unsigned long long bbus_c[3][2][3], bbus_slave_w[3][3];
+static int bbus_f = -1, bbus_dbg = -1;
+static void bbus_count(const Saturn *s, uint32_t addr, int write, unsigned width)
+{
+    if (bbus_dbg < 0) bbus_dbg = getenv("DEEPEEL_SAT_BBUSDBG") != NULL;
+    if (!bbus_dbg) return;
+    const uint32_t p = saturn_physical(addr);
+    const int r = p - 0x05a00000u < 0x00200000u ? 0 : p - 0x05c00000u < 0x00180000u ? 1 : p - 0x05e00000u < 0x001c0000u ? 2 : -1;
+    const unsigned w = width == 1 ? 0 : width == 2 ? 1 : width == 4 ? 2 : 3;
+    if (r < 0 || w > 2) return;
+    const int f = (int)s->state.frame;
+    if (f != bbus_f) {
+        if (bbus_f >= 0) {
+            fprintf(stderr, "dpbbus f=%d vdp1 r=%llu/%llu/%llu w=%llu/%llu/%llu vdp2 r=%llu/%llu/%llu w=%llu/%llu/%llu scsp r=%llu/%llu/%llu w=%llu/%llu/%llu\n", bbus_f,
+                bbus_c[1][0][0],bbus_c[1][0][1],bbus_c[1][0][2], bbus_c[1][1][0],bbus_c[1][1][1],bbus_c[1][1][2],
+                bbus_c[2][0][0],bbus_c[2][0][1],bbus_c[2][0][2], bbus_c[2][1][0],bbus_c[2][1][1],bbus_c[2][1][2],
+                bbus_c[0][0][0],bbus_c[0][0][1],bbus_c[0][0][2], bbus_c[0][1][0],bbus_c[0][1][1],bbus_c[0][1][2]);
+            if (bbus_slave_w[0][0] || bbus_slave_w[0][1] || bbus_slave_w[0][2] || bbus_slave_w[1][0] || bbus_slave_w[1][1] || bbus_slave_w[1][2] || bbus_slave_w[2][0] || bbus_slave_w[2][1] || bbus_slave_w[2][2])
+                fprintf(stderr, "dpbbus-slave f=%d vdp1=%llu/%llu/%llu vdp2=%llu/%llu/%llu scsp=%llu/%llu/%llu\n", bbus_f,
+                    bbus_slave_w[1][0],bbus_slave_w[1][1],bbus_slave_w[1][2], bbus_slave_w[2][0],bbus_slave_w[2][1],bbus_slave_w[2][2],
+                    bbus_slave_w[0][0],bbus_slave_w[0][1],bbus_slave_w[0][2]);
+        }
+        memset(bbus_c, 0, sizeof bbus_c); memset(bbus_slave_w, 0, sizeof bbus_slave_w); bbus_f = f;
+    }
+    bbus_c[r][write ? 1 : 0][w]++;
+    if (write && s->state.in_slave) bbus_slave_w[r][w]++;
+}
+
 // Experimental B-bus cost (DEEPEEL_SAT_BBUS_READ / _WRITE, extra cycles per SH-2 access to $05A00000..$05FDFFFF); 0 = free.
 static unsigned bbus_env(const char *name)
 {
@@ -263,19 +292,37 @@ static inline uint64_t cpu_now(const Saturn *s)
     return (s->state.in_slave ? s->state.slave_cycles : s->state.cycles + s->owed) + s->extra_cycles;
 }
 
-static inline void bus_charge(Saturn *s, int write)
+// Occupy the shared bus for `cost` clocks.  A data read also records MA_until, which the next instruction
+// fetch waits for; the access itself only costs the wait that the bus imposes on this CPU.
+static inline void bus_occupy(Saturn *s, unsigned cost, int data_read)
 {
     const uint64_t now = cpu_now(s);
     const uint64_t issue = now > s->state.bus_until ? now : s->state.bus_until;
     if (issue - now > 0xffffffffu) return;
     s->extra_cycles += (unsigned)(issue - now);
-    s->state.bus_until = write ? ((issue + 4u) & ~3ull) : issue + 7u;
+    s->state.bus_until = issue + cost;
+    if (data_read) {
+        const unsigned cpu = s->state.in_slave ? 1 : 0;
+        const uint64_t at = s->state.bus_until + 1u;
+        if (s->state.ma_until[cpu] < at) s->state.ma_until[cpu] = at;
+    }
+}
+
+// A work RAM write is one four-clock access rounded up to the next four-clock boundary.
+static inline void bus_write_charge(Saturn *s)
+{
+    const uint64_t now = cpu_now(s);
+    const uint64_t issue = now > s->state.bus_until ? now : s->state.bus_until;
+    if (issue - now > 0xffffffffu) return;
+    s->extra_cycles += (unsigned)(issue - now);
+    s->state.bus_until = (issue + 4u) & ~3ull;
 }
 
 // An instruction fetch waits for this CPU's outstanding data read (Saturnus MA_until), even when the line is
 // cached.  Writes and the other CPU's traffic do not block an instruction cache hit.
 static inline void bus_fetch_wait(Saturn *s)
 {
+    if (!s->bus_cache) return;
     const uint64_t now = cpu_now(s);
     const uint64_t until = s->state.ma_until[s->state.in_slave ? 1 : 0];
     unsigned wait = 0;
@@ -301,16 +348,11 @@ static inline void cache_read(Saturn *s, uint32_t addr, int instr)
             return;
         }
     }
-    bus_charge(s, 0);
+    bus_occupy(s, 7u, !instr);
     if (instr) {
         // Saturnus MemReadRT for instructions: the CPU timestamp catches up with the bus immediately
         // (`timestamp = SH7095_mem_timestamp`), so a fetch line fill costs its seven clocks here.
         s->extra_cycles += 7u;
-    } else {
-        // A data read only records MA_until; the next instruction fetch pays the outstanding bus time.
-        const unsigned cpu = s->state.in_slave ? 1 : 0;
-        const uint64_t at = s->state.bus_until + 1u;
-        if (s->state.ma_until[cpu] < at) s->state.ma_until[cpu] = at;
     }
     if (cacheable && cache_enabled(s)) {
         SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
@@ -329,7 +371,7 @@ static inline void cache_write(Saturn *s, uint32_t addr)
     if (!s->bus_cache) return;
     cache_sync_ccr(s);
     cache_invalidate(&s->state.cache[s->state.in_slave ? 0 : 1], addr);
-    bus_charge(s, 1);
+    bus_write_charge(s);
     if (addr < 0x20000000u && cache_enabled(s)) {
         SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
         const uint32_t tag = (addr & CACHE_TAG_MASK) | 1u;
@@ -365,7 +407,11 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     // Count once per transfer, including the disconnected high byte.
     if (!s->in_dmac && saturn_physical(addr) - 0x00180000u < 0x80000u)
         s->extra_cycles += width == 4 ? 16 : 8;
-    if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_read_cost(addr, width);
+    if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) {
+        bbus_count(s, addr, 0, width);
+        const unsigned cost = bbus_read_cost(addr, width);
+        if (cost) { if (s->bus_cache) bus_occupy(s, cost, 1); else s->extra_cycles += cost; }
+    }
     // A-bus CS2 ($05800000-$058FFFFF, CD block registers and data FIFO): 8 bus cycles per 16-bit access.
     // The reference fetches a read as two 16-bit accesses, hence 16 for any CPU read width.
     if (!s->in_dmac && saturn_physical(addr) - 0x05800000u < 0x00100000u) s->extra_cycles += 16;
@@ -589,7 +635,11 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         saturn_poke_ram(s, (uint8_t *)ram, width, value);
         return;
     }
-    if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) s->extra_cycles += bbus_write_cost();
+    if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) {
+        bbus_count(s, addr, 1, width);
+        const unsigned cost = bbus_write_cost();
+        if (cost) { if (s->bus_cache) bus_occupy(s, cost, 0); else s->extra_cycles += cost; }
+    }
     bus_sync(s, addr);
     const uint32_t physical = saturn_physical(addr);
     // A-bus CS2 writes: one 8-cycle 16-bit access, or two for a longword.
