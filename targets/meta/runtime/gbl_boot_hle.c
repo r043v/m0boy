@@ -2,24 +2,40 @@
  * gbl_boot_hle - the console's boot ROM, rewritten as native code (gbl_boot_hle.h).
  *
  * The boot is a program; here it is the same program without the CPU: every
- * effect the real one has on the machine (a register write, a tile row, a stack
- * push, a note) is played at the cycle the real one reaches it, and between two
- * effects nothing is interpreted.  A stamp is the sum of the costs of the
- * instructions skipped, taken from the runtime's own cycle table (gbl_cycles.h):
- * the HLE follows the machine it runs on, whatever its timing, and a phase keeps
- * its duration when the cartridge changes it (the logo, the checksum).  Devices
- * (PPU, APU, timer) are brought to each stamp with gbl_sync(): the state is the
- * one the timed accesses produce, not a picture of the real boot's end.
+ * instruction of the real one is a step of cost taken from the runtime's own
+ * cycle table (gbl_cycles.h), and each of its bus accesses is played when the
+ * CPU would have made it, on the machine's bus (gbl_rd / gbl_wr): a store lands
+ * in VRAM unless the PPU blocks it, a register write reaches the device at the
+ * cycle the device will see.  The HLE follows the machine it runs on, whatever
+ * its timing, and a phase keeps its duration when the cartridge changes it (the
+ * logo, the checksum).  Devices (PPU, APU, timer) are brought to each access
+ * with gbl_sync(): the state is the one the timed accesses produce, not a
+ * picture of the real boot's end.
+ *
+ * When does an instruction access the bus, in this machine (measured against
+ * the instruction trace, docs/platform/gbc/HLE.fr.md):
+ *   - an instruction with one access (ld (rp),a, ldh a,(n), ld (nn),a, cp (hl)
+ *     ...) accesses at start + cost - 4: its last M-cycle;
+ *   - push, pop, call, ret access at start + cost, every byte at once, the high
+ *     byte of a push first.
  *
  * A wait is the only thing that depends on the machine's clock: the boot polls
- * a register in a loop of `period` cycles, and the read of the poll that starts
- * at cycle t sees the register 4 cycles before the instruction ends (its last
- * M-cycle).  The first poll that sees the wanted value is found by skipping
- * whole lines of polls (gbl_ppu_stable_until) instead of polling them all.
+ * a register in a loop of `period` cycles.  The first poll that sees the wanted
+ * value is found by skipping whole lines of polls (gbl_ppu_stable_until) instead
+ * of polling them all.
  */
 /* the cycle table as a declaration only (gbl_cycles.h) */
 #define GBL_CYCLES_EXTERN
+/* GBL_BOOT_HLE_TRACE_HOST: host builds may trace (GBL_BOOT_HLE_TRACE=<file>); never a device build */
+#ifndef GBL_BOOT_HLE_TRACE_HOST
+#define GBL_BOOT_HLE_TRACE_HOST 0
+#endif
 #include <string.h>
+#include <inttypes.h>
+#if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF
+#include <stdio.h>
+#include <stdlib.h>
+#endif
 
 #include "gbl_cycles.h"
 #include "gbl_boot_hle.h"
@@ -32,10 +48,12 @@
 #define LD_R_N    C(0x06)   /* ld r,n     */
 #define LD_H_N    C(0x26)   /* ld h,n     */
 #define LD_H_A    C(0x67)   /* ld h,a     */
-#define LD_A_R    C(0x7f)   /* ld a,r     */
+#define LD_D_A    C(0x57)   /* ld d,a     */
 #define LD_R_A    C(0x4f)   /* ld r,a     */
+#define LD_A_R    C(0x7f)   /* ld a,r     */
 #define LD_A_RP   C(0x0a)   /* ld a,(rp)  */
 #define LD_RP_A   C(0x02)   /* ld (rp),a  */
+#define LD_C_A    C(0xe2)   /* ld (ff00+c),a */
 #define LD_HL_A   C(0x77)   /* ld (hl),a  */
 #define LD_HLI_A  C(0x22)   /* ld (hl+),a */
 #define LD_HLD_A  C(0x32)   /* ld (hl-),a */
@@ -43,13 +61,17 @@
 #define LDH_N_A   C(0xe0)   /* ldh (n),a  */
 #define LD_NN_A   C(0xea)   /* ld (nn),a  */
 #define INC_RP    C(0x03)   /* inc rp     */
+#define DEC_RP    C(0x0b)   /* dec rp     */
+#define INC_R     C(0x04)   /* inc r      */
 #define DEC_R     C(0x05)   /* dec r      */
+#define BIT7_H    8u        /* bit 7,h   */
 #define RL_R      8u        /* rl r       */
 #define RLA       C(0x17)   /* rla        */
 #define PUSH      C(0xc5)   /* push       */
 #define POP       C(0xc1)   /* pop        */
 #define CALL      C(0xcd)   /* call       */
 #define RET       C(0xc9)   /* ret        */
+#define JR        C(0x18)   /* jr         */
 #define JR_NT     C(0x20)   /* jr cc (not taken) */
 #define JR_T      (JR_NT + 4u)
 #define CP_N      C(0xfe)   /* cp n       */
@@ -60,7 +82,9 @@
 typedef struct {
     uint32_t cyc;   /* start of the next instruction */
     uint32_t polls;
-    uint16_t sp;
+#if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF
+    FILE *trace;    /* GBL_BOOT_HLE_TRACE=<file>: "<cycle> <pc>" per instruction */
+#endif
 } Boot;
 
 /* Bring the devices to `cyc`. */
@@ -69,49 +93,81 @@ static void at(Boot *b, uint32_t cyc) {
     gbl_sync();
 }
 
-/* The access of an instruction starting now whose only access is its last
- * M-cycle (a store, a load of one byte): 4 cycles before it ends. */
-static void wr(Boot *b, uint16_t a, uint8_t v, uint32_t cost) {
+/* The instruction at `pc`, of `cost` cycles, register effects only. */
+static void ins(Boot *b, uint16_t pc, uint32_t cost) {
+#if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF
+    if (b->trace) fprintf(b->trace, "%" PRIu32 " %04x\n", b->cyc, pc);
+#endif
+    (void)pc;
+    b->cyc += cost;
+}
+
+/* The bus access of the instruction at `pc` (one access, its last M-cycle). */
+static void st(Boot *b, uint16_t pc, uint16_t a, uint8_t v, uint32_t cost) {
     at(b, b->cyc + cost - 4u);
     gbl_wr(a, v);
-    b->cyc += cost;
+    ins(b, pc, cost);
 }
-static uint8_t rd(Boot *b, uint16_t a, uint32_t cost) {
+static uint8_t ld(Boot *b, uint16_t pc, uint16_t a, uint32_t cost) {
     at(b, b->cyc + cost - 4u);
     uint8_t v = gbl_rd(a);
-    b->cyc += cost;
+    ins(b, pc, cost);
     return v;
 }
-/* push bc: the high byte first, as the CPU writes it */
-static void push(Boot *b, uint16_t v) {
-    b->sp = (uint16_t)(b->sp - 2);
-    gbl_wr((uint16_t)(b->sp + 1), (uint8_t)(v >> 8));
-    gbl_wr(b->sp, (uint8_t)v);
+/* push: both bytes at the end of the instruction, the high byte first */
+static void push(Boot *b, uint16_t pc, uint16_t v, uint32_t cost) {
+    at(b, b->cyc + cost);
+    gbl_wr((uint16_t)(gbr.sp - 1u), (uint8_t)(v >> 8));
+    gbl_wr((uint16_t)(gbr.sp - 2u), (uint8_t)v);
+    gbr.sp = (uint16_t)(gbr.sp - 2u);
+    ins(b, pc, cost);
+}
+/* A read of the cartridge (its header: the logo, the checksum): on the bus at
+ * the same cycle, the byte from the machine's cartridge. */
+static uint8_t cart(Boot *b, uint16_t pc, uint16_t a, uint32_t cost) {
+    at(b, b->cyc + cost - 4u);
+    uint8_t v = gbl_load_u8(gbl_rom + a);
+    ins(b, pc, cost);
+    return v;
+}
+static uint16_t pop(Boot *b, uint16_t pc) {
+    at(b, b->cyc + POP);
+    uint16_t v = (uint16_t)(gbl_rd(gbr.sp) | (uint16_t)(gbl_rd((uint16_t)(gbr.sp + 1u)) << 8));
+    gbr.sp = (uint16_t)(gbr.sp + 2u);
+    ins(b, pc, POP);
+    return v;
 }
 
 /* First poll (start cycle) of a loop of `period` cycles whose read of register
- * $FF00+n sees (value & mask) == want.  The caller resumes at that poll. */
-static uint32_t poll(Boot *b, uint8_t n, uint8_t mask, uint8_t want, uint32_t period) {
-    uint32_t t = b->cyc;
+ * $FF00+n, `off` cycles into the poll, sees (value & mask) == want.  The trace
+ * gets the three instructions of every poll skipped (pc3 at 0, c0 and c0+c1). */
+static uint32_t poll(Boot *b, uint8_t n, uint8_t mask, uint8_t want, uint32_t period, uint32_t off,
+                     const uint16_t *pc3, uint32_t c0, uint32_t c1) {
+    uint32_t t = b->cyc, polls = 0;
     for (;;) {
-        at(b, t + LDH_A_N - 4u);
-        b->polls++;
-        if ((gbl_rd((uint16_t)(0xff00u + n)) & mask) == want) return t;
+        at(b, t + off);
+        if ((gbl_rd((uint16_t)(0xff00u + n)) & mask) == want) break;
         /* the register cannot change before the PPU's next transition: every
          * poll that reads before it sees the same value */
-        uint32_t limit = gbl_ppu_stable_until(), now = t + LDH_A_N - 4u;
-        uint32_t skip = limit > now ? (limit - 1u - now) / period : 0;
+        uint32_t limit = gbl_ppu_stable_until(), now = t + off;
+        uint32_t skip = limit > now ? (limit - 1u - now) / period : 0u;
+        {   /* the read itself is made: the register's device latches it, as many
+             * times as the real polls */
+            uint32_t u = t;
+            for (uint32_t k = skip + 1u; k; k--, u += period) {
+                at(b, u + off);
+                (void)gbl_rd((uint16_t)(0xff00u + n));
+#if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF
+                if (b->trace)
+                    fprintf(b->trace, "%" PRIu32 " %04x\n%" PRIu32 " %04x\n%" PRIu32 " %04x\n", u, pc3[0], u + c0, pc3[1], u + c0 + c1, pc3[2]);
+#endif
+            }
+        }
         t += (skip + 1u) * period;
+        polls += skip + 1u;
     }
-}
-
-/* A boot that locks spins forever (`jr` to itself: no access, nothing changes
- * any more): the machine is left where the real one locks. */
-static int lock(Boot *b, const GblBootInput *in, GblBootInfo *out) {
-    (void)in;
-    at(b, b->cyc);
-    if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
-    return 1;
+    b->polls += polls;
+    return t;
 }
 
 /* The Nintendo logo of the cartridge header ($0104-$0133): hardware-mandated
@@ -125,199 +181,287 @@ static const uint8_t logo_bytes[48] = {
 /* The (R) tile of the boot ROM ($00D8-$00DF): its own glyph, 8 bytes. */
 static const uint8_t mark[8] = { 0x3c, 0x42, 0xb9, 0xa5, 0xb9, 0xa5, 0x42, 0x3c };
 
+static void flags_sub(uint8_t a, uint8_t v) {
+    uint16_t r = (uint16_t)(a - v);
+    gbr.zr = (uint8_t)r; gbr.nf = 1; gbr.hf = (uint8_t)(((a ^ v ^ r) & 0x10u) != 0u); gbr.cf = (uint8_t)(a < v);
+}
+static uint8_t add(uint8_t a, uint8_t v) {
+    uint16_t r = (uint16_t)(a + v);
+    gbr.zr = (uint8_t)r; gbr.nf = 0; gbr.hf = (uint8_t)(((a ^ v ^ r) & 0x10u) != 0u); gbr.cf = (uint8_t)(r > 0xffu);
+    return (uint8_t)r;
+}
+
+/* A boot that locks spins on a `jr` to itself: no access, nothing changes any
+ * more but the clock and the devices.  It spins up to frame `in->lock_frame`
+ * (0: it is left where it locks), instruction by instruction, so a comparison
+ * at a frame budget sees the machine the real one leaves there. */
+static int lock(Boot *b, const GblBootInput *in, GblBootInfo *out, uint16_t pc) {
+    gbr.pc = pc;
+    at(b, b->cyc);
+    if (in) while (gbl_frame <= in->lock_frame) {
+        ins(b, pc, JR_T);
+        at(b, b->cyc);
+    }
+    if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
+    return 1;
+}
+
 /* ---- DMG (the 256-byte boot ROM, Rev 1) ------------------------------------- */
 
-/* $0095/$0096: two tile rows of the logo from the byte in C, through A.  Four
- * times the top bit of C goes into A (twice: a pixel is two bits) and the top
- * bit of A into C, with BC pushed around the first pair: the pop brings C back
- * before the second RL C, so both halves of the row see the same C bit.  The
- * carry is part of the way through: it comes in from the caller (the CP that
- * ends the byte loop), and the second call ($0096) starts from the carry, C
- * and A as the first one left them. */
+/* $0096: two tile rows of the byte in C through A: four times the top bit of C
+ * goes into A (twice: a pixel is two bits) and the top bit of A into C, with
+ * BC pushed around the first pair (the pop brings C back before the second RL
+ * C).  The carry is part of the way through: it comes in from the caller and
+ * goes out to the next call. */
 static uint8_t logo_rows(Boot *b, uint8_t a, uint8_t *cp, uint8_t *fp) {
-    uint8_t c = *cp, f = *fp;
+    gbr.a = a; gbr.c = *cp; gbr.b = 4; gbr.cf = *fp;
+    ins(b, 0x0096, LD_R_N);                       /* ld b,4 */
     for (uint8_t n = 4; n; n--) {
-        uint8_t c0 = c, k;
-        push(b, (uint16_t)((n << 8) | c0));      /* push bc */
-        k = (uint8_t)((c << 1) | f); f = c >> 7; c = k;   /* rl c */
-        k = (uint8_t)((a << 1) | f); f = a >> 7; a = k;   /* rla */
-        b->sp = (uint16_t)(b->sp + 2);           /* pop bc */
-        c = c0;
-        k = (uint8_t)((c << 1) | f); f = c >> 7; c = k;
-        k = (uint8_t)((a << 1) | f); f = a >> 7; a = k;
+        push(b, 0x0098, gbr.bc, PUSH);
+        uint8_t k;
+        k = gbr.c; gbr.c = (uint8_t)((k << 1) | gbr.cf); gbr.cf = k >> 7; ins(b, 0x0099, RL_R);    /* rl c */
+        k = a; a = (uint8_t)((k << 1) | gbr.cf); gbr.cf = k >> 7; gbr.a = a; ins(b, 0x009b, RLA);  /* rla */
+        gbr.bc = pop(b, 0x009c);
+        k = gbr.c; gbr.c = (uint8_t)((k << 1) | gbr.cf); gbr.cf = k >> 7; ins(b, 0x009d, RL_R);
+        k = a; a = (uint8_t)((k << 1) | gbr.cf); gbr.cf = k >> 7; gbr.a = a; ins(b, 0x009f, RLA);
+        gbr.b--; ins(b, 0x00a0, DEC_R);
+        ins(b, 0x00a1, n > 1u ? JR_T : JR_NT);
     }
-    *cp = c;
-    *fp = f;
+    *cp = gbr.c; *fp = gbr.cf;
     return a;
 }
-/* $0096: ld b,4 ; 4 x (push bc, rl c, rla, pop bc, rl c, rla, dec b, jr nz) ;
- * ld (hl+),a, inc hl, ld (hl+),a, inc hl ; ret.  The rows are written here. */
-#define ROWS_LOOP (PUSH + RL_R + RLA + POP + RL_R + RLA + DEC_R)
-static uint32_t logo_tile(Boot *b, uint8_t *a, uint8_t *c, uint8_t *f, uint16_t hl) {
-    uint8_t r;
-    r = logo_rows(b, *a, c, f);
-    b->sp = (uint16_t)(b->sp + 2);     /* ret */
-    gbl_vram_wr((uint16_t)(hl - 0x8000u), r); gbl_vram_wr((uint16_t)(hl + 2u - 0x8000u), r);
-    r = logo_rows(b, r, c, f);
-    b->sp = (uint16_t)(b->sp + 2);     /* ret */
-    gbl_vram_wr((uint16_t)(hl + 4u - 0x8000u), r); gbl_vram_wr((uint16_t)(hl + 6u - 0x8000u), r);
-    /* $0095: call, ld c,a ; $0096 x2: call, ld b,4, loop, two stores, ret */
-    return CALL + LD_R_A + 2u * (CALL + LD_R_N + 4u * ROWS_LOOP + 3u * JR_T + JR_NT
-                                 + 2u * (LD_HLI_A + INC_RP) + RET);
+/* `call $0095` (ld c,a first) or `call $0096` at `pc_call`: the rows of the
+ * byte, then $00A3-$00A7: two stores at HL and HL+2 (`ld (hl+),a ; inc hl`
+ * twice), HL moves on by 4, ret. */
+static void logo_call(Boot *b, uint16_t pc_call, uint8_t *a, uint8_t *c, uint8_t *f) {
+    push(b, pc_call, (uint16_t)(pc_call + 3u), CALL);
+    if (pc_call == 0x0028) { gbr.c = *a; ins(b, 0x0095, LD_R_A); }
+    *a = logo_rows(b, *a, c, f);
+    gbr.a = *a;
+    st(b, 0x00a3, gbr.hl, *a, LD_HLI_A); gbr.hl++; ins(b, 0x00a4, INC_RP); gbr.hl++;
+    st(b, 0x00a5, gbr.hl, *a, LD_HLI_A); gbr.hl++; ins(b, 0x00a6, INC_RP); gbr.hl++;
+    gbr.pc = (uint16_t)(pc_call + 3u); gbr.sp = (uint16_t)(gbr.sp + 2u);
+    at(b, b->cyc + RET); ins(b, 0x00a7, RET);
+    *c = gbr.c; *f = gbr.cf;
+}
+
+/* One step of the scroll ($0060-$008D): two waits of twelve polls for line $90,
+ * the note at steps $62 and $64, then SCY -= B.  `h` is the step counter before
+ * the step; H goes on counting over both passes. */
+static void dmg_scroll_step(Boot *b, uint8_t h, uint8_t bb) {
+    uint8_t e = 2, c, a;
+    static const uint16_t pc3[3] = { 0x0064, 0x0066, 0x0068 };
+    ins(b, 0x0060, LD_R_N);
+    do {   /* $0062: ld c,$0c at each pass of E */
+        ins(b, 0x0062, LD_R_N); c = 0x0c;
+        do {
+            b->cyc = poll(b, 0x44, 0xff, 0x90, LDH_A_N + CP_N + JR_T, LDH_A_N - 4u, pc3, LDH_A_N, CP_N);
+            a = ld(b, 0x0064, 0xff44, LDH_A_N);
+            gbr.zr = (uint8_t)(a == 0x90u); gbr.nf = 0; gbr.hf = 0; gbr.cf = 0;
+            ins(b, 0x0066, CP_N);
+            ins(b, 0x0068, JR_NT);
+            c--; ins(b, 0x006a, DEC_R); ins(b, 0x006b, c ? JR_T : JR_NT);
+        } while (c);
+        e--; ins(b, 0x006d, DEC_R); ins(b, 0x006e, e ? JR_T : JR_NT);
+    } while (e);
+    /* $0070: ld c,$13 ; inc h ; ld a,h ; ld e,$83 ; cp $62 ; jr z */
+    ins(b, 0x0070, LD_R_N); gbr.c = 0x13;
+    h++;                                  /* inc h: H counts the steps from 1 */
+    ins(b, 0x0072, INC_RP); gbr.h = h;
+    ins(b, 0x0073, LD_A_R); gbr.a = h;
+    ins(b, 0x0074, LD_R_N); uint8_t note = 0x83;
+    flags_sub(h, 0x62); ins(b, 0x0076, CP_N);
+    if (h == 0x62u) ins(b, 0x0078, JR_T);
+    else {
+        ins(b, 0x0078, JR_NT);
+        /* ld e,$c1 ; cp $64 ; jr nz */
+        note = 0xc1; ins(b, 0x007a, LD_R_N);
+        flags_sub(h, 0x64); ins(b, 0x007c, CP_N);
+        ins(b, 0x007e, h == 0x64u ? JR_NT : JR_T);
+        if (h != 0x64u) note = 0;
+    }
+    if (note) {
+        /* ld a,e ; ld (ff00+c),a ; inc c ; ld a,$87 ; ld (ff00+c),a */
+        gbr.a = note; ins(b, 0x0080, LD_A_R);
+        st(b, 0x0081, (uint16_t)(0xff00u | gbr.c), note, LD_C_A);
+        ins(b, 0x0082, INC_R); gbr.c++;
+        ins(b, 0x0083, LD_R_N); gbr.a = 0x87;
+        st(b, 0x0085, (uint16_t)(0xff00u | gbr.c), 0x87, LD_C_A);
+    }
+    /* $0086: ldh a,(ff42) ; sub b ; ldh (ff42),a ; dec d ; jr nz */
+    a = ld(b, 0x0086, 0xff42, LDH_A_N);
+    flags_sub(a, bb); a = (uint8_t)(a - bb);
+    ins(b, 0x0088, SUB_R);
+    st(b, 0x0089, 0xff42, a, LDH_N_A);
 }
 
 static int boot_dmg(Boot *b, const GblBootInput *in, GblBootInfo *out) {
-    const uint8_t *rom = gbl_rom;
-    uint32_t c = b->cyc;
-    uint8_t a;
-    b->sp = 0xfffe;
+    uint8_t a = 0, f = 0;
+    gbr.sp = 0xfffe;
 
-    /* $0000: SP=$FFFE, A=0, VRAM cleared from $9FFF down.  LCD off: no device
-     * looks at these cycles, the fill is a memset and the clock jumps. */
-    memset(gbl_vram, 0, 0x2000);
-    c += LD_SP_N + 4u + LD_RP_N + 8192u * (LD_HLD_A + 8u + JR_T);
+    /* $0000: SP=$FFFE, A=0, VRAM cleared from $9FFF down (the LCD is on since
+     * power-on: LCDC=$91): every store goes through the bus, at its cycle. */
+    ins(b, 0x0000, LD_SP_N);
+    ins(b, 0x0003, 4u);                                   /* xor a */
+    ins(b, 0x0004, LD_RP_N); gbr.hl = 0x9fff;
+    for (unsigned i = 0; i < 0x2000u; i++) {
+        st(b, 0x0007, gbr.hl, 0, LD_HLD_A); gbr.hl--;
+        ins(b, 0x0008, BIT7_H);
+        ins(b, 0x000a, i < 0x1fffu ? JR_T : JR_NT);
+    }
 
     /* $000C: the audio channels set up, BGP=$FC. */
-    c += LD_RP_N + LD_R_N + LD_R_N;
-    b->cyc = c; wr(b, 0xff26, 0x80, LD_HLD_A);
-    wr(b, 0xff11, 0x80, LD_RP_A);
-    c = b->cyc + 4u + LD_R_N;              /* inc c ; ld a,$f3 */
-    b->cyc = c; wr(b, 0xff12, 0xf3, LD_RP_A);
-    wr(b, 0xff25, 0xf3, LD_HLD_A);
-    c = b->cyc + LD_R_N;
-    b->cyc = c; wr(b, 0xff24, 0x77, LD_HL_A);
-    c = b->cyc + LD_R_N;
-    b->cyc = c; wr(b, 0xff47, 0xfc, LDH_N_A);
+    ins(b, 0x000c, LD_RP_N); gbr.hl = 0xff26;
+    ins(b, 0x000f, LD_R_N); gbr.c = 0x11;
+    ins(b, 0x0011, LD_R_N); a = 0x80; gbr.a = a;
+    st(b, 0x0013, gbr.hl, a, LD_HLD_A); gbr.hl--;
+    st(b, 0x0014, (uint16_t)(0xff00u | gbr.c), a, LD_C_A);
+    ins(b, 0x0015, INC_R); gbr.c++;
+    ins(b, 0x0016, LD_R_N); a = 0xf3; gbr.a = a;
+    st(b, 0x0018, (uint16_t)(0xff00u | gbr.c), a, LD_C_A);
+    st(b, 0x0019, gbr.hl, a, LD_HLD_A); gbr.hl--;
+    ins(b, 0x001a, LD_R_N); a = 0x77; gbr.a = a;
+    st(b, 0x001c, gbr.hl, a, LD_HL_A);
+    ins(b, 0x001d, LD_R_N); a = 0xfc; gbr.a = a;
+    st(b, 0x001f, 0xff47, a, LDH_N_A);
 
     /* $0021: the logo ($0104-$0133), one tile per byte: four low-plane rows at
-     * $8010+8n (the high plane stays clear). */
-    c = b->cyc + LD_RP_N + LD_RP_N;
-    uint8_t f = 0;   /* the carry the first byte's rows start from: the `xor a` of the clear loop */
+     * $8010+8n, two per call (the high plane stays clear).  The carry goes from
+     * one byte to the next: the `cp $34` that ends the byte loop. */
+    ins(b, 0x0021, LD_RP_N); gbr.de = 0x0104;
+    ins(b, 0x0024, LD_RP_N); gbr.hl = 0x8010;
     for (unsigned i = 0; i < 48; i++) {
-        uint8_t cc = gbl_load_u8(rom + 0x104u + i);
-        a = cc;
-        c += LD_A_RP + CALL; push(b, 0x002b);
-        c += logo_tile(b, &a, &cc, &f, (uint16_t)(0x8010u + 8u * i));
-        /* inc de ; ld a,e ; cp $34: carry while E < $34, clear on the last byte */
-        c += INC_RP + LD_R_A + CP_N + JR_T;
-        f = (uint8_t)(((i + 0x04u) & 0xffu) < 0x34u);
+        a = cart(b, 0x0027, gbr.de, LD_A_RP);
+        uint8_t c = a;
+        logo_call(b, 0x0028, &a, &c, &f);             /* call $0095: ld c,a, the rows */
+        logo_call(b, 0x002b, &a, &c, &f);             /* call $0096: the rows */
+        ins(b, 0x002e, INC_RP); gbr.de++;
+        ins(b, 0x002f, LD_R_A); a = gbr.e; gbr.a = a;
+        flags_sub(a, 0x34); ins(b, 0x0030, CP_N);
+        ins(b, 0x0032, i < 47u ? JR_T : JR_NT);
+        f = gbr.cf;
     }
+    gbr.b = 0;
+
     /* $0034: the (R) tile in the high plane at $8190-$819E. */
-    c += LD_RP_N + LD_R_N;
+    ins(b, 0x0034, LD_RP_N); gbr.de = 0x00d8;
+    ins(b, 0x0037, LD_R_N); gbr.b = 8;
     for (unsigned i = 0; i < 8; i++) {
-        gbl_vram_wr((uint16_t)(0x190u + 2u * i), mark[i]);
-        c += LD_A_RP + INC_RP + LD_HLI_A + INC_RP + DEC_R + (i < 7 ? JR_T : JR_NT);
+        a = mark[i]; gbr.a = a; ins(b, 0x0039, LD_A_RP);
+        ins(b, 0x003a, INC_RP); gbr.de++;
+        st(b, 0x003b, gbr.hl, a, LD_HLI_A); gbr.hl++;
+        ins(b, 0x003c, INC_RP); gbr.hl++;
+        gbr.b--; ins(b, 0x003d, DEC_R);
+        ins(b, 0x003e, i < 7u ? JR_T : JR_NT);
     }
+    gbr.de = 0x0104;
 
-    /* $0040: the tile map: $19 at $9910, $18..$01 up to $992F, $0C..$01 up to $990F. */
-    gbl_vram_wr(0x1910, 0x19);
-    c += LD_R_N + LD_NN_A + LD_RP_N + LD_R_N;
-    a = 0x19;
-    for (uint8_t cc = 0x0c, l = 0x2f;;) {
-        a--; c += DEC_R;
-        if (!a) { c += JR_NT; break; }
-        c += JR_NT;
-        gbl_vram_wr((uint16_t)(0x1900u + l), a);
-        c += LD_HLD_A + DEC_R;
-        if (!--cc) { c += JR_NT + LD_H_N + JR_T; cc = 0x0c; l = 0x0f; }   /* ld l,$0f */
-        else { c += JR_T; l--; }
+    /* $0040: the tile map: $19 at $9910, $18..$01 down to $9904. */
+    ins(b, 0x0040, LD_R_N); a = 0x19; gbr.a = a;
+    st(b, 0x0042, 0x9910, a, LD_NN_A);
+    ins(b, 0x0045, LD_RP_N); gbr.hl = 0x992f;
+    ins(b, 0x0048, LD_R_N); gbr.c = 0x0c;
+    for (;;) {
+        a--; gbr.a = a; ins(b, 0x004a, DEC_R);
+        if (!a) { ins(b, 0x004b, JR_T); break; }
+        ins(b, 0x004b, JR_NT);
+        st(b, 0x004d, gbr.hl, a, LD_HLD_A); gbr.hl--;
+        gbr.c--; ins(b, 0x004e, DEC_R);
+        if (!gbr.c) {
+            ins(b, 0x004f, JR_NT);
+            ins(b, 0x0051, LD_H_N); gbr.l = 0x0f;
+            ins(b, 0x0053, JR);
+            ins(b, 0x0048, LD_R_N); gbr.c = 0x0c;
+        } else ins(b, 0x004f, JR_T);
     }
-    /* $0055: SCY=$64, LCD on. */
-    c += LD_H_A + LD_R_N + LD_R_A;
-    b->cyc = c; wr(b, 0xff42, 0x64, LDH_N_A);
-    c = b->cyc + LD_R_N;
-    b->cyc = c; wr(b, 0xff40, 0x91, LDH_N_A);
+    /* $0055: SCY=$64, LCDC=$91 (the LCD is already on: power-on LCDC=$91). */
+    ins(b, 0x0055, LD_H_A); gbr.h = 0;
+    ins(b, 0x0056, LD_R_N); a = 0x64; gbr.a = a;
+    ins(b, 0x0058, LD_D_A); gbr.d = a;
+    st(b, 0x0059, 0xff42, a, LDH_N_A);
+    ins(b, 0x005b, LD_R_N); a = 0x91; gbr.a = a;
+    st(b, 0x005d, 0xff40, a, LDH_N_A);
 
-    /* $005F: the scroll.  Two passes over the wait: 100 steps of SCY-1 (B=1),
-     * then 32 steps at SCY=0 (B=0).  A step waits for line $90 twice (E=2),
-     * each wait being 12 polls of the line (C): the first poll of the 12
-     * catches the line, the others fall inside it (the line lasts 456 cycles,
-     * an iteration 44).  At steps $62 and $64 of the first pass a note is
-     * played (frequencies $083 and $0C1). */
-    c += INC_RP;   /* inc b: B=1 */
-    uint8_t bb = 1, h = 0, d = 0x64;
-    for (int pass = 0; pass < 2; pass++) {
+    /* $005F: the scroll.  B=1: 100 steps of SCY-1 ; then B=0: 32 steps. */
+    ins(b, 0x005f, INC_R); gbr.b = 1;
+    uint8_t h = 0;   /* steps done before the current one */
+    for (unsigned pass = 0; pass < 2; pass++) {
+        uint8_t d = pass ? 0x20u : 0x64u;
         for (;;) {
-            c += LD_R_N + LD_R_N;                       /* ld e,2 ; ld c,$0c */
-            for (unsigned e = 0; e < 2; e++) {
-                for (unsigned k = 0; k < 12; k++) {
-                    b->cyc = c;
-                    /* ldh a,(ff44) ; cp $90 ; jr nz */
-                    c = poll(b, 0x44, 0xff, 0x90, LDH_A_N + CP_N + JR_T) + LDH_A_N + CP_N + JR_NT;
-                    c += DEC_R + (k < 11 ? JR_T : JR_NT);    /* dec c ; jr nz */
-                }
-                c += DEC_R + (e < 1 ? JR_T : JR_NT);        /* dec e ; jr nz */
-            }
-            /* $0070: ld c,$13 ; inc h ; ld a,h ; ld e,$83 ; cp $62 ; jr z */
-            c += LD_R_N + INC_RP + LD_R_A + LD_R_N + CP_N;
-            h = (uint8_t)(h + 1);
-            uint8_t note = 0;
-            if (h == 0x62) { c += JR_T; note = 0x83; }
-            else {
-                c += JR_NT;
-                /* ld e,$c1 ; cp $64 ; jr nz */
-                if (h == 0x64) { c += LD_R_N + CP_N + JR_NT; note = 0xc1; }
-                else c += LD_R_N + CP_N + JR_T;
-            }
-            if (note) {
-                /* ld a,e ; ld (ff00+c),a ; inc c ; ld a,$87 ; ld (ff00+c),a */
-                c += LD_R_A;
-                b->cyc = c; wr(b, 0xff13, note, LD_RP_A);
-                c = b->cyc + INC_RP + LD_R_N;
-                b->cyc = c; wr(b, 0xff14, 0x87, LD_RP_A);
-                c = b->cyc;
-            }
-            /* $0086: SCY -= B ; dec d ; jr nz */
-            a = rd(b, 0xff42, LDH_A_N);
-            c += SUB_R;
-            b->cyc = c; wr(b, 0xff42, (uint8_t)(a - bb), LDH_N_A);
-            c = b->cyc + DEC_R;
-            if (!--d) { c += JR_NT; break; }
-            c += JR_T;
+            dmg_scroll_step(b, h, gbr.b);
+            h++;
+            ins(b, 0x008b, DEC_R); d--;
+            if (!d) { ins(b, 0x008c, JR_NT); break; }
+            ins(b, 0x008c, JR_T);
         }
         /* $008E: dec b ; jr nz,$00e0.  Not taken after the first pass: ld d,$20,
-         * jr $0060 (32 steps, B=0).  Taken after the second: $00e0-$00e2 is
-         * header data read as code (`inc b`: B back to 0). */
-        bb--; c += DEC_R;
-        if (pass == 0) { c += JR_NT + LD_R_N + JR_T; d = 0x20; }
-        else c += JR_T + INC_RP;
+         * jr $0060 (32 steps, B=0).  Taken after the second. */
+        gbr.b--; ins(b, 0x008e, DEC_R);
+        if (!pass) {
+            ins(b, 0x008f, JR_NT);
+            ins(b, 0x0091, LD_R_N);
+            ins(b, 0x0093, JR);
+        } else ins(b, 0x008f, JR_T);
     }
+    gbr.c = 0x13;
 
     /* $00E0: the logo of the header against the boot ROM's copy, byte by byte
      * up to $0133 (ld hl,$0104 ; ld de,$00a8), then the header checksum
      * ($0134-$014C), which ends in A=0. */
-    c += LD_RP_N + LD_RP_N;
+    ins(b, 0x00e0, LD_RP_N); gbr.hl = 0x0104;
+    ins(b, 0x00e3, LD_RP_N); gbr.de = 0x00a8;
     for (unsigned i = 0; i < 48; i++) {
-        /* ld a,(de) ; inc de ; cp (hl) ; jr nz,$00e9 ; inc hl ; ld a,l ; cp $34 ; jr nz */
-        c += LD_A_RP + INC_RP + CP_HL;
-        if (gbl_load_u8(rom + 0x104u + i) != logo_bytes[i]) return lock(b, in, out);
-        c += JR_NT + INC_RP + LD_R_A + CP_N + (i < 47 ? JR_T : JR_NT);
+        a = logo_bytes[i]; gbr.a = a; ins(b, 0x00e6, LD_A_RP);   /* the boot ROM's own copy */
+        ins(b, 0x00e7, INC_RP); gbr.de++;
+        uint8_t v = cart(b, 0x00e8, gbr.hl, CP_HL);
+        flags_sub(a, v);
+        if (a != v) return lock(b, in, out, 0x00e9);
+        ins(b, 0x00e9, JR_NT);
+        ins(b, 0x00eb, INC_RP); gbr.hl++;
+        ins(b, 0x00ec, LD_A_R); a = gbr.l; gbr.a = a;
+        flags_sub(a, 0x34); ins(b, 0x00ed, CP_N);
+        ins(b, 0x00ef, i < 47u ? JR_T : JR_NT);
     }
-    c += LD_R_N;   /* ld b,$19 */
-    a = 0;
+    ins(b, 0x00f1, LD_R_N); gbr.b = 0x19;
     for (unsigned i = 0; i < 25; i++) {
-        /* ld a,b ; add a,(hl) ; inc hl ; dec b ; jr nz */
-        a = (uint8_t)(a + gbl_load_u8(rom + 0x134u + i));
-        c += LD_R_A + ADD_A_HL + INC_RP + DEC_R + (i < 24 ? JR_T : JR_NT);
+        /* ld a,b (the first pass only) ; add a,(hl) ; inc hl ; dec b ; jr nz,$00f4 */
+        if (!i) { a = gbr.b; gbr.a = a; ins(b, 0x00f3, LD_A_R); }
+        uint8_t v = cart(b, 0x00f4, gbr.hl, ADD_A_HL);
+        a = add(a, v); gbr.a = a;
+        ins(b, 0x00f5, INC_RP); gbr.hl++;
+        gbr.b--; ins(b, 0x00f6, DEC_R);
+        ins(b, 0x00f7, i < 24u ? JR_T : JR_NT);
     }
-    a = (uint8_t)(a + gbl_load_u8(rom + 0x14du));   /* add a,(hl) */
-    c += ADD_A_HL;
-    if (a) return lock(b, in, out);                    /* jr nz,$00fa: spins on itself */
+    {   /* add a,(hl) at $014D ; jr nz,$00fa: spins on itself */
+        uint8_t v = cart(b, 0x00f9, gbr.hl, ADD_A_HL);
+        a = add(a, v); gbr.a = a;
+        if (a) return lock(b, in, out, 0x00fa);
+        ins(b, 0x00fa, JR_NT);
+    }
     /* $00FC: ld a,1 ; ldh ($ff50),a: the boot ROM leaves, the PC runs on into
-     * $0100 with A=1 and Z. */
-    c += JR_NT + LD_R_N;
-    b->cyc = c; wr(b, 0xff50, 0x01, LDH_N_A);
+     * $0100 with A=1 and the flags of the last ADD. */
+    ins(b, 0x00fc, LD_R_N); gbr.a = 1;
+    st(b, 0x00fe, 0xff50, 1, LDH_N_A);
+    gbr.bc = 0x0013; gbr.de = 0x00d8; gbr.hl = 0x014d; gbr.sp = 0xfffe; gbr.pc = 0x0100; gbr.ime = 0;
     at(b, b->cyc);
-    gbr.a = 0x01; gbr.zr = gbr.nf = gbr.hf = gbr.cf = 0;
-    gbr.bc = 0x0013; gbr.de = 0x00d8; gbr.hl = 0x014d; gbr.sp = 0xfffe; gbr.pc = 0x0100;
     if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
     return 0;
 }
 
 int gbl_boot_hle(int variant, const GblBootInput *in, GblBootInfo *out) {
-    Boot b = { gbr.cyc, 0, 0xfffe };
+    Boot b;
+    memset(&b, 0, sizeof b);
+    b.cyc = gbr.cyc;
+#if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF
+    { const char *t = getenv("GBL_BOOT_HLE_TRACE"); if (t) b.trace = fopen(t, "w"); }
+#endif
+    int rc = -1;
     switch (variant) {
-    case GBL_BOOT_DMG1: return boot_dmg(&b, in, out);
-    default: (void)in; (void)out; return -1;   /* not run by this build yet */
+    case GBL_BOOT_DMG1: rc = boot_dmg(&b, in, out); break;
+    default: (void)in; (void)out; break;   /* not run by this build yet */
     }
+#if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF
+    if (b.trace) fclose(b.trace);
+#endif
+    return rc;
 }
