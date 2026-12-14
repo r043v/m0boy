@@ -211,6 +211,24 @@ static unsigned bbus_write_cost(void) { static unsigned v = ~0u; if (v == ~0u) v
 #define CACHE_TAG_MASK (0x7FFFFu << 10)
 static SaturnCache *cache_side(Saturn *s) { return &s->state.cache[s->state.in_slave ? 1 : 0]; }
 
+// SH7604 replacement state (Saturnus sh7095.inc LRU_Update_Tab / LRU_Replace_Tab).
+static const struct { uint8_t and_mask, or_mask; } lru_update[4] = {
+    { (1u << 2) | (1u << 1) | (1u << 0), (0u << 5) | (0u << 4) | (0u << 3) },
+    { (1u << 4) | (1u << 3) | (1u << 0), (1u << 5) | (0u << 2) | (0u << 1) },
+    { (1u << 5) | (1u << 3) | (1u << 1), (1u << 4) | (1u << 2) | (0u << 0) },
+    { (1u << 5) | (1u << 4) | (1u << 2), (1u << 3) | (1u << 1) | (1u << 0) },
+};
+static const int8_t lru_replace[64] = {
+    0x03, 0x02, -1, 0x02, 0x03, -1, 0x01, 0x01, -1, 0x02, -1, 0x02, -1, -1, 0x01, 0x01,
+    0x03, -1, -1, -1, 0x03, -1, 0x01, 0x01, -1, -1, -1, -1, -1, -1, 0x01, 0x01,
+    0x03, 0x02, -1, 0x02, 0x03, -1, -1, -1, -1, 0x02, -1, 0x02, -1, -1, -1, -1,
+    0x03, -1, -1, -1, 0x03, -1, -1, -1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+static void cache_lru_hit(SaturnCacheSet *line, unsigned way)
+{
+    line->lru = (uint8_t)((line->lru & lru_update[way].and_mask) | lru_update[way].or_mask);
+}
+
 static int cache_enabled(const Saturn *s) { return (saturn_onchip(&s->state)[0x92] & 1u) != 0; }
 
 static void cache_invalidate(SaturnCache *c, uint32_t addr)
@@ -276,6 +294,7 @@ static void cache_read(Saturn *s, uint32_t addr, int instr)
             const unsigned cpu = s->state.in_slave ? 1 : 0;
             const uint64_t at = cpu_now(s) + 1u;
             if (s->state.ma_until[cpu] < at) s->state.ma_until[cpu] = at;
+            cache_lru_hit(line, way);
             return;
         }
     }
@@ -292,9 +311,11 @@ static void cache_read(Saturn *s, uint32_t addr, int instr)
     }
     if (cacheable && cache_enabled(s)) {
         SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
-        const unsigned way = line->next;
-        line->next = (uint8_t)((way + 1u) & 3u);
-        line->tag[way] = (addr & CACHE_TAG_MASK) | 1u;
+        const int way = lru_replace[line->lru & 63u];
+        if (way >= 0) {
+            line->tag[way] = (addr & CACHE_TAG_MASK) | 1u;
+            cache_lru_hit(line, (unsigned)way);
+        }
     }
 }
 

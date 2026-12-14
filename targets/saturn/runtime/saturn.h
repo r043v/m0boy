@@ -69,7 +69,7 @@ typedef struct {
  * in work RAM (writes are write-through); only the tag array decides whether an access pays the shared bus. */
 typedef struct {
     uint32_t tag[4];     /* (address & (0x7FFFF << 10)) | 1; 0 = invalid */
-    uint8_t next;        /* round-robin replacement inside the set */
+    uint8_t lru;         /* six-bit replacement state, as Saturnus sh7095.inc */
 } SaturnCacheSet;
 typedef struct {
     SaturnCacheSet set[64];
