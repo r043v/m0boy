@@ -223,7 +223,7 @@ static void route_sector(Saturn *s, uint32_t fad)
         {   // diagnostic: DEEPEEL_SAT_SECDELIV=1 logs every sector handed to the host buffer
             static int sd = -1;
             if (sd < 0) sd = getenv("DEEPEEL_SAT_SECDELIV") != NULL;
-            if (sd) fprintf(stderr, "secdeliv f=%llu fad=%x\n", (unsigned long long)s->state.frame, fad);
+            if (sd) fprintf(stderr, "secdeliv f=%llu fad=%x clock=%llu\n", (unsigned long long)s->state.frame, fad, (unsigned long long)s->state.cycles);
         }
         return;
     }
@@ -238,9 +238,15 @@ static void route_sector(Saturn *s, uint32_t fad)
 // One video frame / 2.5: the drive hands over 150 sectors per second at double speed.
 
 // The emulated time the drive needs to hand over one sector of the stream at the configured speed.
+// Saturnus paces the drive on the CD master clock (DriveCounter += (44100*256)/150), which is
+// 28,636,360/150 = 190,909 SH-2 cycles at double speed.  The video frame here is 478,660 cycles at a
+// nominal 60 Hz (28,719,600 Hz), so deriving the pace from the frame (478,660*2/5 = 191,464) adds
+// 0.29 % per sector; use the CD clock instead.
+#define CD_SECTOR_CYCLES 190909u
 static unsigned sector_cycles(const Saturn *s)
 {
-    return saturn_frame_cycles(s) * 2u / 5u / cd_speed();
+    (void)s;
+    return CD_SECTOR_CYCLES / cd_speed();
 }
 
 // Hardware model (default): the Sega Saturn Overview Manual (3.6, table 3.10) specifies the average access
