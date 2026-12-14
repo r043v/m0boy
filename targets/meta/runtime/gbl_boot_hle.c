@@ -565,14 +565,15 @@ static int boot_agb(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     {   uint8_t flag = cart(b, 0x0201, 0x0143, LD_A_RP);
         if (!(flag & 0x80u)) b->dmg = 1;
         if (flag & 0x80u) {
-            /* CGB cartridge: KEY0=$C0. */
+            /* CGB cartridge: KEY0 = the two top bits of $0143 ($C0 on
+             * Crystal, $80 on a CGB-compatible cart whose bit 6 is 0). */
             ins(b, 0x0205, 40);
-            st(b, 0x020e, 0xff4c, 0xc0, LDH_N_A);
+            st(b, 0x020e, 0xff4c, (uint8_t)(flag & 0xc0u), LDH_N_A);
         } else {
             /* DMG cartridge: the AGB's compatibility palettes, KEY0=$04. */
-            ins(b, 0x0213, 64);
+            ins(b, 0x0213, 36);
             agb_pal8(b, 0xff6a, 0xff6b, agb_dmg_obj_pal);
-            ins(b, 0x025b, 172);
+            ins(b, 0x025b, 192);
             agb_pal8(b, 0xff68, 0xff69, agb_dmg_bg_pal);
             ins(b, 0x0287, 8);
             st(b, 0x0283, 0xff4c, 0x04, LDH_N_A);
@@ -586,6 +587,19 @@ static int boot_agb(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     ins(b, 0x007e, LDH_A_N);
     ins(b, 0x0080, CP_N);
     ins(b, 0x0082, JR_NT);
+
+    /* The wrap wait leaves pending device events (the frame-1 flip among
+     * them).  The real interpreter dispatches each at its own cycle — the
+     * first instruction boundary two dots past the event — and these are
+     * the boot's last full syncs; its later writes (the sound off, $FF70,
+     * $FF50) bring no sync along.  Dispatch every event that falls before
+     * the hand-off, then freeze the tail the same way. */
+    for (;;) {
+        uint32_t e = gbr.next_evt + 2u;
+        if ((int32_t)(e - (b->cyc + 880u)) >= 0) break; /* past the hand-off */
+        at(b, e);
+    }
+    b->frozen = 1;
 
     /* Then the sound is left off (NR25=$F3, NR12=$F3), WRAM bank 0 back
      * ($FF70=0) and the boot ROM leaves ($FF50=$11). */
