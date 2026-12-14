@@ -107,6 +107,8 @@ int main(int argc, char **argv)
         return 2;
     }
     s->interp_only = interp_only;
+    const char *posted = getenv("DEEPEEL_SAT_SOUND_WRITE");
+    s->reference_sound_write = posted && !strcmp(posted, "1");
     // the mapped disc stays open for the whole run: the CD block reads its sectors from it
     uint32_t done = 0;
     // Formatted by default (the BIOS formats an empty backup RAM at power-on; the HLE answers the game's BUP calls on it);

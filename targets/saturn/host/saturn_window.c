@@ -129,7 +129,7 @@ static int present(Player *p, const char *title)
     const SDL_Rect source = { 0, 0, (int)w, (int)h };
     SDL_UpdateTexture(p->texture, &source, p->pixels, w * sizeof *p->pixels);
     SDL_RenderClear(p->renderer);
-    SDL_RenderSetLogicalSize(p->renderer, (int)w, (int)h);
+    SDL_RenderSetLogicalSize(p->renderer, 960, 720);
     SDL_RenderCopy(p->renderer, p->texture, &source, NULL);
     SDL_RenderPresent(p->renderer);
     return 1;

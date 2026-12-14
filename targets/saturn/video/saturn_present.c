@@ -6,7 +6,7 @@
 int saturn_present_window(SaturnPresent *p, const char *title)
 {
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return 0;
-    p->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 640, 448,
+    p->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 640, 480,
                                  SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!p->window) SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return p->window != NULL;
@@ -196,10 +196,11 @@ void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, VkBuffer frame
 {
     const VkImage destination = p->images[p->index];
     uint32_t dw = p->extent.width, dh = p->extent.height;
-    if ((uint64_t)dw * h > (uint64_t)dh * w)
-        dw = SDL_max(1u, (uint64_t)dh * w / h);
+    // Pixel aspect varies with TVMD. Keep the display aspect stable.
+    if ((uint64_t)dw * 3 > (uint64_t)dh * 4)
+        dw = SDL_max(1u, (uint64_t)dh * 4 / 3);
     else
-        dh = SDL_max(1u, (uint64_t)dw * h / w);
+        dh = SDL_max(1u, (uint64_t)dw * 3 / 4);
     const int bars = dw != p->extent.width || dh != p->extent.height;
 
     if (display_on && !p->source_valid) {

@@ -29,7 +29,7 @@ uint readWord(uint address)
 
 int readSigned(uint address)
 {
-    return int(readWord(address) << 16) >> 16;
+    return bitfieldExtract(int(readWord(address)), 0, 13);
 }
 
 void plot(int x, int y, uint mode, uint color)
@@ -221,10 +221,15 @@ void main()
     uint address = 0u;
     uint returnAddress = 0u;
     bool hasReturn = false;
+    // Match the CPU cycle check, including the single pending return.
+    uint checkpoint = 0u;
     for (int command = 0; command < 8192; ++command) {
+        uint key = (address >> 5) | (hasReturn ? ((returnAddress >> 5) + 1u) << 14 : 0u);
+        if (command != 0 && (key == 0u || key == checkpoint)) break;
+        if ((command & (command - 1)) == 0) checkpoint = key;
         uint ctrl = readWord(address);
         if ((ctrl & 0x8000u) != 0u) break;
-        uint link = readWord(address + 2u) * 8u;
+        uint link = (readWord(address + 2u) & ~3u) * 8u;
         if ((ctrl & 0x4000u) == 0u) {
             uint mode = readWord(address + 4u);
             uint palette = readWord(address + 6u);
@@ -237,6 +242,7 @@ void main()
                 p[i] = ivec2(readSigned(address + 12u + i * 4u), readSigned(address + 14u + i * 4u));
 
             uint op = ctrl & 15u;
+            if (op >= 12u) break;
             switch (op) {
             case 0u: {
                 ivec2 a = p[0] + origin;
@@ -259,23 +265,26 @@ void main()
                 quad(a, ivec2(c.x, a.y), c, ivec2(a.x, c.y), ctrl, mode, palette, source, size, true, gradient);
                 break;
             }
-            case 2u: case 4u:
+            case 2u: case 3u: case 4u:
                 quad(p[0] + origin, p[1] + origin, p[2] + origin, p[3] + origin,
-                     ctrl, mode, palette, source, size, op == 2u, gradient);
+                     ctrl, mode, palette, source, size, op != 4u, gradient);
                 break;
-            case 5u:
+            case 5u: case 7u:
                 for (int i = 0; i < 4; ++i) line(p[i] + origin, p[(i + 1) & 3] + origin, mode, palette);
                 break;
             case 6u: line(p[0] + origin, p[1] + origin, mode, palette); break;
-            case 8u: userClip = ivec4(p[0], p[2]); break;
-            case 9u: systemClip = p[2]; break;
-            case 10u: origin = p[0]; break;
+            case 8u: case 11u: userClip = ivec4(p[0], p[2]) & ivec4(1023, 511, 1023, 511); break;
+            case 9u: systemClip = p[2] & ivec2(1023, 511); break;
+            case 10u: origin = bitfieldExtract(p[0], 0, 11); break;
             }
         }
         switch ((ctrl >> 12) & 3u) {
         case 0u: address += 32u; break;
         case 1u: address = link; break;
-        case 2u: returnAddress = address + 32u; hasReturn = true; address = link; break;
+        case 2u:
+            if (!hasReturn) { returnAddress = address + 32u; hasReturn = true; }
+            address = link;
+            break;
         default:
             if (hasReturn) { address = returnAddress; hasReturn = false; }
             else address += 32u;

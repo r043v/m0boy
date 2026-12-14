@@ -7,7 +7,11 @@
 #define VRAM_MASK 0x7ffffu
 
 static unsigned r16(const uint8_t *p, unsigned o) { return (unsigned)p[o] << 8 | p[o + 1]; }
-static int s16(const uint8_t *p, unsigned o) { return (int16_t)r16(p, o); }
+// VDP1 vertices are signed 13-bit values, local origins use 11 bits.
+static int signed_field(unsigned value, unsigned sign)
+{
+    return (int)(value & (sign - 1)) - (int)(value & sign);
+}
 static unsigned v2w(const Saturn *s, unsigned o) { return r16(s->state.vdp2, o & VRAM_MASK & ~1u); }
 static unsigned v2l(const Saturn *s, unsigned o) { return v2w(s, o) << 16 | v2w(s, o + 2); }
 static unsigned reg(const Saturn *s, unsigned o) { return r16(s->state.vdp2_regs, o); }
@@ -139,14 +143,34 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             y[k] = p[2*k+1] + v1_axis(dy[k], step, length[k], dx[k] < 0);
             if (gouraud) edge[k] = v1_shade(shade[k], shade[3-k], step, length[k] + 1);
         }
+        // Both diagonal neighbours also lie inside the endpoint bounds.
+        if ((x[0] < 0 && x[1] < 0) || (y[0] < 0 && y[1] < 0) ||
+            (x[0] > v->sys_x && x[1] > v->sys_x) || (y[0] > v->sys_y && y[1] > v->sys_y)) continue;
         int sx = x[1] - x[0], sy = y[1] - y[0];
         int span = imax(iabs(sx), iabs(sy));
         int bottom = (int)th - 1, right = (int)tw - 1;
         unsigned tv = textured ? v1_ramp(ctrl & 32 ? bottom : 0, ctrl & 32 ? 0 : bottom, i, extent + 1) : 0;
         unsigned ends = 0, last_u = tw;
         int extra_at_x = iabs(sx) >= iabs(sy) ? sy > 0 : (sx < 0) == (sy < 0);
+        // The major axis advances exactly one dot per step. Keep a step
+        // beyond the clip for diagonal coverage and preserve texture end codes.
+        int first = 0, last = span;
+        if (span >= 32) {
+            const int horizontal = iabs(sx) >= iabs(sy);
+            const int start = horizontal ? x[0] : y[0];
+            const int forward = (horizontal ? sx : sy) > 0;
+            const int limit = horizontal ? v->sys_x : v->sys_y;
+            if (!textured || (pmod & 0x80))
+                first = imax(0, forward ? -start : start - limit);
+            const int end = (forward ? limit - start : start) + 1;
+            if (end < last) last = end;
+        }
         int prev_x = x[0], prev_y = y[0];
-        for (int j = 0; j <= span; j++) {
+        if (first) {
+            prev_x += v1_axis(sx, first - 1, span, 0);
+            prev_y += v1_axis(sy, first - 1, span, 0);
+        }
+        for (int j = first; j <= last; j++) {
             int px = x[0] + v1_axis(sx, j, span, 0), py = y[0] + v1_axis(sy, j, span, 0);
             int diagonal = px != prev_x && py != prev_y;
             int extra_x = extra_at_x ? px : prev_x, extra_y = extra_at_x ? prev_y : py;
@@ -186,15 +210,21 @@ static void vdp1_draw(const Saturn *s, V1 *v)
     unsigned addr = 0, ret = 0;
     int has_ret = 0;
     v->sys_x = 511; v->sys_y = 255; v->usr_x0 = v->usr_y0 = 0; v->usr_x1 = 511; v->usr_y1 = 255; v->loc_x = v->loc_y = 0;
+    // A snapshot cannot change its own links. Detect cycles by command and
+    // pending return, so two calls to the same sublist remain independent.
+    unsigned checkpoint = 0;
     for (unsigned n = 0; n < 8192; n++) {
-        const unsigned ctrl = r16(m, addr), link = r16(m, addr + 2) * 8u;
+        const unsigned key = (addr >> 5) | (has_ret ? ((ret >> 5) + 1u) << 14 : 0u);
+        if (n && (!key || key == checkpoint)) break;
+        if (!(n & (n - 1))) checkpoint = key;
+        const unsigned ctrl = r16(m, addr), link = (r16(m, addr + 2) & ~3u) * 8u;
         if (ctrl & 0x8000) break;                                     // END
         const unsigned pmod = r16(m, addr + 4), colr = r16(m, addr + 6), src = r16(m, addr + 8) * 8u, size = r16(m, addr + 10);
         { static int cmdt = -1; if (cmdt < 0) cmdt = getenv("DEEPEEL_SAT_VDP1CMD") ? 1 : 0;
           if (cmdt && ((pmod & 7) == 4 || (pmod & 0x100)) && (unsigned)s->state.frame >= 1380 && (unsigned)s->state.frame <= 1400)
               fprintf(stderr, "v1cmd frame=%u addr=%u ctrl=%04x pmod=%04x colr=%04x src=%05x size=%04x grda=%04x shades=%04x %04x %04x %04x\n", (unsigned)s->state.frame, addr, ctrl, pmod, colr, src, size, r16(m, addr + 28), r16(m, (r16(m, addr + 28) * 8u)), r16(m, (r16(m, addr + 28) * 8u) + 2), r16(m, (r16(m, addr + 28) * 8u) + 4), r16(m, (r16(m, addr + 28) * 8u) + 6)); }
         int p[8];
-        for (int i = 0; i < 8; i++) p[i] = s16(m, addr + 12 + i * 2);
+        for (int i = 0; i < 8; i++) p[i] = signed_field(r16(m, addr + 12 + i * 2), 0x1000);
         if (!(ctrl & 0x4000)) {                                       // SKIP bit clear: execute the command
             v->cur_cmd = addr; v->drawn = 0;
             const unsigned tw = ((size >> 8) & 0x3f) * 8, th = size & 0xff;
@@ -223,11 +253,11 @@ static void vdp1_draw(const Saturn *s, V1 *v)
                 v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1, grda);
                 break;
             }
-            case 2: case 4:       // distorted sprite / polygon
+            case 2: case 3: case 4:       // distorted sprite / polygon
                 for (int i = 0; i < 4; i++) { q[i * 2] = p[i * 2] + v->loc_x; q[i * 2 + 1] = p[i * 2 + 1] + v->loc_y; }
-                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, (ctrl & 0xf) == 2, grda);
+                v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, (ctrl & 0xf) != 4, grda);
                 break;
-            case 5:               // polyline
+            case 5: case 7:       // polyline
                 for (int i = 0; i < 4; i++)
                     v1_line(v, p[i * 2] + v->loc_x, p[i * 2 + 1] + v->loc_y, p[((i + 1) & 3) * 2] + v->loc_x,
                             p[((i + 1) & 3) * 2 + 1] + v->loc_y, pmod, colr);
@@ -235,17 +265,23 @@ static void vdp1_draw(const Saturn *s, V1 *v)
             case 6:
                 v1_line(v, p[0] + v->loc_x, p[1] + v->loc_y, p[2] + v->loc_x, p[3] + v->loc_y, pmod, colr);
                 break;
-            case 8: v->usr_x0 = p[0]; v->usr_y0 = p[1]; v->usr_x1 = p[4]; v->usr_y1 = p[5]; break;
-            case 9: v->sys_x = p[4]; v->sys_y = p[5]; break;
-            case 10: v->loc_x = p[0]; v->loc_y = p[1]; break;
-            default: break;
+            case 8: case 11:
+                v->usr_x0 = p[0] & 1023; v->usr_y0 = p[1] & 511;
+                v->usr_x1 = p[4] & 1023; v->usr_y1 = p[5] & 511;
+                break;
+            case 9: v->sys_x = p[4] & 1023; v->sys_y = p[5] & 511; break;
+            case 10: v->loc_x = signed_field(p[0], 1024); v->loc_y = signed_field(p[1], 1024); break;
+            default: return;  // Invalid drawing commands stop the list.
             }
         }
         if (v->stat) fprintf(stderr, "v1 cmd %03x ctrl %04x drawn %lu\n", addr, ctrl, v->drawn);
         switch ((ctrl >> 12) & 3) {                                   // jump mode
         case 0: addr += 0x20; break;
         case 1: addr = link; break;
-        case 2: ret = addr + 0x20; has_ret = 1; addr = link; break;
+        case 2:
+            if (!has_ret) { ret = addr + 0x20; has_ret = 1; }
+            addr = link;
+            break;
         default: if (has_ret) { addr = ret; has_ret = 0; } else addr += 0x20; break;
         }
         addr &= VRAM_MASK;
@@ -259,7 +295,7 @@ typedef struct {
     int one_word, no_flip;
     unsigned supp;                            // PNCNn supplement bits
     unsigned plane_w, plane_h;                // in pages (1 or 2)
-    unsigned plane_addr[4];
+    unsigned plane_cols, plane_addr[16];
     unsigned scx, scy;                        // 8.8 fixed
     unsigned zmx, zmy;                        // sampling step in 1/256 pixel (0x100 = 1.0)
     unsigned line_control, line_table;
@@ -274,6 +310,7 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
 {
     memset(b, 0, sizeof *b);
     const unsigned bgon = reg(s, 0x20), cha = reg(s, 0x28), chb = reg(s, 0x2a);
+    b->plane_cols = 2;
     b->on = (bgon >> n) & 1;
     b->transp_off = (bgon >> (8 + n)) & 1;
     if (n < 2) {
@@ -422,8 +459,8 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
     const unsigned charpx = b->big_char ? 16 : 8;
     const unsigned pagechars = b->big_char ? 32 : 64;
     const unsigned plane_px_w = 512 * b->plane_w, plane_px_h = 512 * b->plane_h;
-    x &= plane_px_w * 2 - 1; y &= plane_px_h * 2 - 1;
-    const unsigned plane = (y / plane_px_h) * 2 + x / plane_px_w;
+    x &= plane_px_w * b->plane_cols - 1; y &= plane_px_h * b->plane_cols - 1;
+    const unsigned plane = (y / plane_px_h) * b->plane_cols + x / plane_px_w;
     const unsigned px = x % plane_px_w, py = y % plane_px_h;
     const unsigned page = (py / 512) * b->plane_w + px / 512;
     const unsigned qx = px % 512, qy = py % 512;
@@ -482,6 +519,85 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
     return 1;
 }
 
+// Fixed-point affine part of an RBG0 parameter set. Keep the 10 fractional
+// bits through the matrix product and the 16-bit scale until the final dot.
+typedef struct {
+    Bg bg;
+    int64_t start[2], line[2], dot[2], pivot[2], scale[2];
+    unsigned over;
+} Rotation;
+
+static void rotation_setup(const Saturn *s, Rotation *r, unsigned sel)
+{
+    Bg *b = &r->bg;
+    memset(r, 0, sizeof *r);
+    const unsigned ch = reg(s, 0x2a) >> 8, pnc = reg(s, 0x38);
+    const unsigned size = reg(s, 0x3a) >> (8 + 4 * sel);
+    const unsigned offset = (reg(s, 0x3e) >> (4 * sel)) & 7;
+    r->over = (size >> 2) & 3;
+    b->prio = reg(s, 0xfc) & 7;
+    b->caos = reg(s, 0xe6) & 7;
+    b->transp_off = (reg(s, 0x20) >> 12) & 1;
+    b->cp_access = 1;
+    b->pattern_banks = 15;
+    b->big_char = ch & 1;
+    b->ncolors_mode = (ch >> 4) & 7;
+    if (b->ncolors_mode > 4) b->ncolors_mode = 4;
+    b->bitmap = (ch >> 1) & 1;
+    b->bm_w = 512;
+    b->bm_h = ch & 4 ? 512 : 256;
+    b->bm_addr = offset * 0x20000;
+    b->bm_pal = reg(s, 0x2e) & 7;
+    b->one_word = pnc >> 15;
+    b->no_flip = (pnc >> 14) & 1;
+    b->supp = pnc & 0x3ff;
+    b->plane_w = 1 + (size & 1);
+    b->plane_h = 1 + ((size >> 1) & 1);
+    b->plane_cols = 4;
+    const unsigned pages = b->plane_w * b->plane_h;
+    const unsigned bytes = (b->big_char ? 1024 : 4096) * (b->one_word ? 2 : 4);
+    for (unsigned i = 0; i < 16; ++i) {
+        const unsigned map = reg(s, 0x50 + sel * 16 + (i & ~1u));
+        const unsigned number = offset * 64 + ((map >> ((i & 1) * 8)) & 63);
+        b->plane_addr[i] = (number / pages * pages * bytes) & VRAM_MASK;
+    }
+
+    const unsigned a = (((reg(s, 0xbc) << 17) | (reg(s, 0xbe) << 1)) & 0xfff7c) + sel * 128;
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        int64_t pivot = signed_field(v2l(s, a + 68 + 4 * axis) >> 6, 1u << 23);
+        r->scale[axis] = signed_field(v2l(s, a + 76 + 4 * axis), 1u << 23);
+        for (unsigned j = 0; j < 3; ++j) {
+            const int64_t m = signed_field(v2l(s, a + 28 + 12 * axis + 4 * j) >> 6, 8192);
+            const int p = signed_field(v2w(s, a + 52 + 2 * j), 8192);
+            const int c = signed_field(v2w(s, a + 60 + 2 * j), 8192);
+            pivot += m * (p - c);
+            if (j == axis) pivot += c * 1024;
+            r->start[axis] += m * (signed_field(v2l(s, a + 4 * j) >> 6, 1u << 22) - p * 1024);
+            if (j == 2) continue;
+            r->line[axis] += m * signed_field(v2l(s, a + 12 + 4 * j) >> 6, 4096);
+            r->dot[axis] += m * signed_field(v2l(s, a + 20 + 4 * j) >> 6, 4096);
+        }
+        r->pivot[axis] = pivot;
+        r->dot[axis] >>= 10;
+    }
+}
+
+static int rotation_pixel(const Saturn *s, const Rotation *r, unsigned x, unsigned y, uint32_t *color)
+{
+    unsigned point[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        const int64_t base = ((r->start[i] + y * r->line[i]) >> 10) + x * r->dot[i];
+        point[i] = (unsigned)((((base * r->scale[i]) >> 16) + r->pivot[i]) >> 10);
+    }
+    const Bg *b = &r->bg;
+    if (r->over) {
+        const unsigned w = r->over == 3 ? 512 : b->bitmap ? b->bm_w : 2048 * b->plane_w;
+        const unsigned h = r->over == 3 ? 512 : b->bitmap ? b->bm_h : 2048 * b->plane_h;
+        if (point[0] >= w || point[1] >= h) return 0;
+    }
+    return bg_pixel(s, b, point[0], point[1], color);
+}
+
 // ---------------------------------------------------------------- composition ------------------------------------
 
 static unsigned clamp_channel(int value)
@@ -520,6 +636,61 @@ void saturn_vdp1_execute(Saturn *s)
     free(tmp);
 }
 
+typedef struct { unsigned left, right; } WindowSpan;
+
+// Line tables replace the horizontal range only. A negative end is an empty span.
+static WindowSpan window_span(const Saturn *s, unsigned id, unsigned y, unsigned xs, unsigned ys)
+{
+    const unsigned base = 0xc0 + id * 8, table = 0xd8 + id * 4;
+    const WindowSpan empty = {1, 0};
+    if (y < (reg(s, base + 2) & 1023) * ys || y > (reg(s, base + 6) & 1023) * ys) return empty;
+    unsigned left = reg(s, base) & 1023, right = reg(s, base + 4) & 1023;
+    if (reg(s, table) & 0x8000) {
+        const unsigned addr = ((reg(s, table) & 7) << 17) + reg(s, table + 2) * 2 + (y / ys) * 4;
+        left = v2w(s, addr);
+        right = v2w(s, addr + 2);
+        if (right & 0x8000) return empty;
+        if (left & 0x8000) left = 0;
+    }
+    return (WindowSpan){left * xs / 2, right * xs / 2};
+}
+
+// WCTL pairs an area bit with each enable bit. Combine the enabled cutouts only.
+static int window_cut(unsigned ctl, unsigned inside)
+{
+    const unsigned enabled = (ctl >> 1) & 0x15;
+    const unsigned hits = (inside ^ ctl) & enabled;
+    return (ctl & 0x80) ? enabled && hits == enabled : hits != 0;
+}
+
+typedef struct {
+    uint32_t color;
+    unsigned priority, source;
+} Screen;
+
+// Lowest tie priority is inserted first, so later layers win ties.
+static void insert_screen(Screen stack[3], Screen next)
+{
+    for (unsigned i = 0; i < 3; ++i) {
+        if (next.priority < stack[i].priority) continue;
+        const Screen prev = stack[i];
+        stack[i] = next;
+        next = prev;
+    }
+}
+
+static uint32_t add_screens(const Screen stack[3], unsigned control, int normal)
+{
+    const int extended = normal && (control & 0x400) && (control & stack[1].source);
+    uint32_t color = 0xff000000u;
+    for (unsigned shift = 0; shift < 24; shift += 8) {
+        unsigned under = (stack[1].color >> shift) & 255;
+        if (extended) under = (under + ((stack[2].color >> shift) & 255)) / 2;
+        color |= clamp_channel(under + ((stack[0].color >> shift) & 255)) << shift;
+    }
+    return color;
+}
+
 int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
 {
     const unsigned tvmd = reg(s, 0x00);
@@ -542,6 +713,7 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
     const unsigned sp_caos = (reg(s, 0xe6) >> 4) & 7;
     const unsigned back = reg(s, 0xac), back_addr = (((back & 7) << 16) | reg(s, 0xae)) * 2;
 
+    const unsigned ccctl = reg(s, 0xec), calc_window = reg(s, 0xd6) >> 8;
     const unsigned offset_enable = reg(s, 0x110), offset_select = reg(s, 0x112);
     int offsets[2][3];
     for (unsigned bank = 0; bank < 2; ++bank) {
@@ -551,8 +723,18 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
         }
     }
 
+    Rotation rot[2];
+    const unsigned rbg = reg(s, 0x20) & 0x10, mode = reg(s, 0xb0) & 3;
+    const unsigned rot_window = reg(s, 0xd4) & 255, select_window = reg(s, 0xd6) & 255;
+    if (rbg) {
+        rotation_setup(s, &rot[0], 0);
+        rotation_setup(s, &rot[1], 1);
+    }
+    const unsigned windows[] = {reg(s, 0xd0) & 255, reg(s, 0xd0) >> 8,
+                                reg(s, 0xd2) & 255, reg(s, 0xd2) >> 8, reg(s, 0xd4) >> 8};
     unsigned cell_y[4][SATURN_VDP_MAX_W / 8 + 2];
     for (unsigned y = 0; y < height; y++) {
+        const WindowSpan win0 = window_span(s, 0, y, xs, ys), win1 = window_span(s, 1, y, xs, ys);
         unsigned line_x[4], line_y[4], line_step[4];
         for (unsigned n = 0; n < 4; ++n) {
             bg_line(s, &bg[n], y, &line_x[n], &line_y[n], &line_step[n]);
@@ -562,10 +744,15 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
         }
         uint32_t back_col = rgb555(v2w(s, (back & 0x8000) ? back_addr + y * 2 : back_addr));
         for (unsigned x = 0; x < width; x++) {
-            uint32_t col = back_col;
-            unsigned best = 0, source = 1u << 5;  // Back screen.
+            const unsigned fo = ((y / ys) * 512u + x / xs) * 2u;
+            const unsigned px = ((unsigned)vis[fo] << 8) | vis[fo + 1];
+            const unsigned inside = (x >= win0.left && x <= win0.right) |
+                ((x >= win1.left && x <= win1.right) << 2) |
+                ((!sp_rgb_mode && sptype >= 2 && sptype < 8 && (px & 0x8000)) << 4);
+            const Screen back_screen = {back_col, 0, 1u << 5};
+            Screen stack[3] = {back_screen, back_screen, back_screen};
             for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
-                if (!bg[n].on || !bg[n].prio) continue;
+                if (!bg[n].on || !bg[n].prio || window_cut(windows[n], inside)) continue;
                 uint32_t c;
                 const unsigned bx = (line_x[n] + x * line_step[n]) >> 8;
                 // Cell boundaries follow the scrolled X (Mednafen uses the layer's cell index, the
@@ -573,13 +760,19 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                 // of 8 dots moves which VCS entry applies.
                 const unsigned cell = ((line_x[n] + x * line_step[n]) >> 11) - (line_x[n] >> 11);
                 const unsigned by = bg[n].vcs ? cell_y[n][cell] : line_y[n] >> 8;
-                if (bg_pixel(s, &bg[n], bx, by, &c) && bg[n].prio >= best) {
-                    best = bg[n].prio; col = c; source = 1u << n;
+                if (bg_pixel(s, &bg[n], bx, by, &c)) {
+                    insert_screen(stack, (Screen){c, bg[n].prio, 1u << n});
                 }
             }
-            const unsigned fo = ((y / ys) * 512u + x / xs) * 2u;
-            const unsigned px = ((unsigned)vis[fo] << 8) | vis[fo + 1];
-            if (px) {                 // sprite: wins ties against every background
+            if (rbg && !window_cut(rot_window, inside)) {
+                const unsigned sel = mode == 1 || (mode == 3 && window_cut(select_window & ~0x20u, inside));
+                const unsigned priority = rot[sel].bg.prio;
+                uint32_t c;
+                if (priority && rotation_pixel(s, &rot[sel], x / xs, y, &c)) {
+                    insert_screen(stack, (Screen){c, priority, 1u << 4});
+                }
+            }
+            if (px && !window_cut(windows[4], inside)) {                 // sprite: wins ties against every background
                 unsigned prio = 0, data = px;
                 uint32_t c = 0;
                 int opaque = 1;
@@ -603,11 +796,12 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                     prio = (reg(s, 0xf0 + (pi >> 1) * 2) >> ((pi & 1) * 8)) & 7;
                     c = cram_color(s, data + (sp_caos << 8));
                 }
-                if (opaque && prio && prio >= best) {
-                    col = c;
-                    source = 1u << 6;
-                }
+                if (opaque && prio) insert_screen(stack, (Screen){c, prio, 1u << 6});
             }
+            const unsigned source = stack[0].source;
+            uint32_t col = stack[0].color;
+            if ((ccctl & 0x100) && (ccctl & source & 0x1f) && !window_cut(calc_window, inside))
+                col = add_screens(stack, ccctl, !(tvmd & 6));
             if (offset_enable & source)
                 col = apply_color_offset(col, offsets[(offset_select & source) != 0]);
             argb[y * width + x] = col;
