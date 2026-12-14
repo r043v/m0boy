@@ -12,7 +12,7 @@
 # m0boy).  It is applied to a copy of the sources in the build tree.
 
 include(${CMAKE_CURRENT_LIST_DIR}/gb_config.cmake)
-set(SOURCES gbl_core.c gbl_cpu.c gbl_ppu.c gbl_apu.c)
+set(SOURCES gbl_core.c gbl_cpu.c gbl_ppu.c gbl_apu.c gbl_boot_hle.c)
 # the headers the runtime shares with the other consoles (before M0GB_SRC
 # is redirected to the patched copy)
 get_filename_component(M0GB_COMMON "${M0GB_SRC}/../../common/runtime" ABSOLUTE)

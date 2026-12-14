@@ -52,7 +52,7 @@ function(m0boy_gb_variants target)
       -DM0GB_PATCH=${A_PATCH}
       -P ${script}
     DEPENDS ${M0BOY_GB_CMAKE_DIR}/gb_config.cmake
-            ${src}/gbl_core.c ${src}/gbl_cpu.c ${src}/gbl_ppu.c ${src}/gbl_apu.c
+            ${src}/gbl_core.c ${src}/gbl_cpu.c ${src}/gbl_ppu.c ${src}/gbl_apu.c ${src}/gbl_boot_hle.c ${src}/gbl_boot_hle.h
             ${src}/gbl.h ${src}/gbl_internal.h ${src}/gbl_options.h
             ${common} ${script} ${A_PATCH}
     COMMENT "Building the m0boy GB machine (${count} variants x ${A_INSTANCES} instances)"
