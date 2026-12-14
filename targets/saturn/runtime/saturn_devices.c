@@ -519,7 +519,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     if (s->state.smpc_done && s->state.cycles >= s->state.smpc_done) {
         s->state.smpc_done = 0;
-        s->state.smpc[SMPC_SF] = 0;
+        if (!s->state.smpc_sf_until || s->state.cycles >= s->state.smpc_sf_until) s->state.smpc[SMPC_SF] = 0;
         const uint8_t command = s->state.smpc[SMPC_OREG31];
         {   // diagnostic: DEEPEEL_SAT_SMPCDBG=1 logs the completion edge of each command
             static int dbg = -1; if (dbg < 0) dbg = getenv("DEEPEEL_SAT_SMPCDBG") != NULL;
@@ -538,6 +538,10 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
             s->state.smpc_dot352 = command == SATURN_SMPC_CKCHG352;
             s->state.master_nmi_pending = 1;
         }
+    }
+    if (s->state.smpc_sf_until && s->state.cycles >= s->state.smpc_sf_until) {
+        s->state.smpc_sf_until = 0;
+        if (!s->state.smpc_done) s->state.smpc[SMPC_SF] = 0;
     }
     // The sound CPU: with the 68000 running (SNDON) it executes the driver; without it, the driver's command byte at sound RAM
     // +$700 is acknowledged here (HLE of the BIOS driver).
@@ -800,7 +804,7 @@ static unsigned smpc_cycles(const Saturn *s, unsigned clocks)
 
 // Saturnus smpc.cpp, 4 MHz. Digital pads need four TH/TR samples
 // and eight output nibbles. Assume TL is ready at each serial sample.
-static void intback_schedule(Saturn *s, int status)
+static void intback_schedule(Saturn *s, int status, int command)
 {
     unsigned clocks = 952u, wait = 0;
     if (!status) {
@@ -824,16 +828,23 @@ static void intback_schedule(Saturn *s, int status)
     s->state.intback_next = 0;
     s->state.smpc[SMPC_SF] = 1;
     s->state.smpc_done = s->state.cycles + wait + smpc_cycles(s, clocks);
+    static int sfext = -1; if (sfext < 0) sfext = getenv("DEEPEEL_SAT_SFEXT") != NULL;
+    if (command && sfext) {   // keep SF busy until Saturnus's release phase; the report itself stays on time
+        const unsigned phase = s->state.video_phase;
+        const unsigned sf_phase = vblank_line(s) * saturn_line_cycles(s) - 19412u;
+        s->state.smpc_sf_until = s->state.cycles +
+            (phase >= sf_phase ? saturn_frame_cycles(s) - phase + sf_phase : sf_phase - phase);
+    }
 }
 
 static void smpc_command(Saturn *s, uint8_t command)
 {
     {   // diagnostic: DEEPEEL_SAT_SMPCDBG=1 logs every command with its frame, video phase and scheduled delay
         static int dbg = -1; if (dbg < 0) dbg = getenv("DEEPEEL_SAT_SMPCDBG") != NULL;
-        if (dbg) fprintf(stderr, "smpc cmd=%02x frame=%llu phase=%u clock=%llu ireg0=%02x ireg1=%02x pad=%04x\n", command,
+        if (dbg) fprintf(stderr, "smpc cmd=%02x frame=%llu phase=%u clock=%llu ireg0=%02x ireg1=%02x pad=%04x pc=%08x\n", command,
                          (unsigned long long)s->state.frame, s->state.video_phase,
                          (unsigned long long)s->state.cycles,
-                         s->state.smpc[0x01], s->state.smpc[0x03], s->state.pad[0]);
+                         s->state.smpc[0x01], s->state.smpc[0x03], s->state.pad[0], (unsigned)s->state.cpu.pc);
     }
     s->state.smpc[SMPC_OREG31] = command;
     s->state.intback_next = 0;
@@ -846,7 +857,7 @@ static void smpc_command(Saturn *s, uint8_t command)
         memcpy(s->state.intback_latch_axes, s->state.pad3d_axes, sizeof s->state.intback_latch_axes);
         s->state.intback_ports = s->state.smpc[0x03];
         s->state.smpc[SMPC_SR] &= ~0x20u;
-        intback_schedule(s, s->state.smpc[0x01] & 1u);
+        intback_schedule(s, s->state.smpc[0x01] & 1u, 1);
         return;
     }
     s->state.smpc[SMPC_SR] = 0;
@@ -924,7 +935,7 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         if (width == 1 && addr == SATURN_SMPC + SMPC_COMREG) smpc_command(s, (uint8_t)value);
         else if (width == 1 && addr == SATURN_SMPC + SMPC_SF) s->state.smpc[SMPC_SF] = 1;   // the SF port asserts busy (Saturnus sets SF on any write)
         else if (width == 1 && addr == SATURN_SMPC + 0x01 && (value & 0x80u) && s->state.intback_next) {   // CONTINUE: the peripheral data
-            intback_schedule(s, 0);
+            intback_schedule(s, 0, 0);
         }
         return;
     }

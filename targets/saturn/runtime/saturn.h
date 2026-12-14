@@ -172,7 +172,8 @@ typedef struct {
     uint64_t smpc_rtc_next;   /* master cycle of the next virtual second */
     uint8_t vdp1_manual_pending;
     uint64_t sprite_end_at;   /* master clock at which the running VDP1 drawing ends (0 = idle) */
-    uint64_t smpc_done;       /* master clock at which the running SMPC command clears SF */
+    uint64_t smpc_done;       /* master clock at which the running SMPC command publishes its report */
+    uint64_t smpc_sf_until;   /* master clock at which the SMPC releases SF */
     SaturnDmaChannel dmac[2];  /* on-chip DMAC channels in flight (the transfer advances with the bus clock) */
     uint8_t master_nmi_pending;   /* SMPC completion raises an edge on the master NMI pin */
     uint8_t smpc_reset_disabled; /* RESENAB / RESDISA, reported by INTBACK OREG0 bit 6 */
