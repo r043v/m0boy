@@ -95,8 +95,11 @@ SaturnInsn saturn_decode(uint16_t op)
 #define SAT_COMPAT_PROFILE 0
 #endif
 
+// The compiled timing profile (0 hardware, 1 Saturnus, 2 Ymir, 3 Yabause).
+unsigned saturn_sh2_profile(void) { return SAT_COMPAT_PROFILE; }
+
 // Extra states beyond the base one for the non-branch operations an oracle charges more for.
-static inline unsigned sh2_profile_extra(uint16_t op)
+unsigned saturn_sh2_extra_cycles(uint16_t op)
 {
 #if SAT_COMPAT_PROFILE == 1
     (void)op;
@@ -108,6 +111,7 @@ static inline unsigned sh2_profile_extra(uint16_t op)
     default: break;
     }
     if ((op & 0xF0FF) == 0x401B) return 3;      // TAS.B 4 (+ access)
+    if ((op & 0xFF00) == 0xC300) return 4;      // TRAPA 5 (+ 3 accesses, as Ymir)
     return 0;
 #elif SAT_COMPAT_PROFILE == 3
     switch (op & 0xF00F) {
@@ -126,6 +130,7 @@ static inline unsigned sh2_profile_extra(uint16_t op)
     default: break;
     }
     if ((op & 0xF0FF) == 0x401B) return 3;      // TAS.B 4 (+ access)
+    if ((op & 0xFF00) == 0xC300) return 4;      // TRAPA 5 (+ 3 accesses, as Ymir)
     return 0;
 #endif
 }
@@ -147,6 +152,16 @@ static inline unsigned sh2_profile_extra(uint16_t op)
 #define SH2_COND_TAKE       3
 #define SH2_BRANCH_DELAY    3
 #endif
+
+// States a branch step owes for `op`, delay-slot instruction included.  `taken`
+// only matters for the conditional branches; the caller has decoded the opcode.
+unsigned saturn_sh2_branch_states(uint16_t op, int taken)
+{
+    const SaturnInsn i = saturn_decode(op);
+    if (i.kind != SATURN_CONDITIONAL) return i.delay ? SH2_BRANCH_DELAY : 1;
+    if (i.delay) return taken ? SH2_COND_DELAY_TAKE : SH2_COND_DELAY_NOT;
+    return taken ? SH2_COND_TAKE : 1;
+}
 
 static void set_t(SaturnCpu *c, bool t)
 {
@@ -1618,7 +1633,7 @@ execute:;
     cycles = i.delay ? (i.kind == SATURN_CONDITIONAL ? 2 : SH2_BRANCH_DELAY) : 1;
     // Multi-cycle operations: the base state plus the selected profile's extra states.
     // MAC.L ($0nmF) and MAC.W ($4nmF) cost one state plus their two reads in every profile.
-    cycles += sh2_profile_extra(op);
+    cycles += saturn_sh2_extra_cycles(op);
     switch (i.kind) {
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
     case SATURN_HALT:
@@ -1660,8 +1675,7 @@ execute:;
         next = take ? pc + 4 + (uint32_t)i.displacement : pc + 2 + i.delay * 2;
         // BT/BF take three states when taken in the hardware, Ymir and Yabause profiles (four in
         // Yabause).  BT/S and BF/S add their delay slot, which this step executes.
-        if (i.delay) cycles = take ? SH2_COND_DELAY_TAKE : SH2_COND_DELAY_NOT;
-        else if (take) cycles = SH2_COND_TAKE;
+        cycles = saturn_sh2_branch_states(op, take ? 1 : 0);
         break;
     }
     case SATURN_CALL:

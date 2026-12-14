@@ -278,6 +278,11 @@ void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len);   /* a DMA
 /* A byte of the state given by its offset: for device registers whose address needs no decoding. */
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value);
 SaturnInsn saturn_decode(uint16_t op);
+// Per-operation timing profile (docs/cpu/SH2.md): extra states beyond the base one, and the
+// states a branch step owes including its delay slot.
+unsigned saturn_sh2_profile(void);
+unsigned saturn_sh2_extra_cycles(uint16_t op);
+unsigned saturn_sh2_branch_states(uint16_t op, int taken);
 enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19, SATURN_IRQ_SPRITE = 20, SATURN_IRQ_NMI = 21 };   /* 20: SCU sprite draw end (IST bit 13, vector $4D, level 2) */   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
