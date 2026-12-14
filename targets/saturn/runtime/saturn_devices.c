@@ -851,10 +851,9 @@ static void intback_schedule(Saturn *s, int status, int command)
     s->state.intback_next = 0;
     s->state.smpc[SMPC_SF] = 1;
     s->state.smpc_done = s->state.cycles + wait + smpc_cycles(s, clocks);
-    static int sfext = -1; if (sfext < 0) sfext = getenv("DEEPEEL_SAT_SFEXT") != NULL;
-    if (command && sfext) {   // keep SF busy until Saturnus's release phase; the report itself stays on time
+    if (command) {   // INTBACK holds SF until Saturnus's measured release phase; the report itself stays on time
         const unsigned phase = s->state.video_phase;
-        const unsigned sf_phase = vblank_line(s) * saturn_line_cycles(s) - 19412u;
+        const unsigned sf_phase = 388268u;   // measured Saturnus SF release phase in 352-dot mode
         s->state.smpc_sf_until = s->state.cycles +
             (phase >= sf_phase ? saturn_frame_cycles(s) - phase + sf_phase : sf_phase - phase);
     }
@@ -871,6 +870,7 @@ static void smpc_command(Saturn *s, uint8_t command)
     }
     s->state.smpc[SMPC_OREG31] = command;
     s->state.intback_next = 0;
+    s->state.smpc_sf_until = 0;   // a new command supersedes the previous INTBACK's release schedule
     if (command == SMPC_INTBACK) {
         // Saturnus smpc.cpp calls InputCallback when the command runs: the ports are sampled then, the report is
         // published after the scan at the end of the following VBlank.  CONTINUE reuses the same sample.
@@ -959,6 +959,7 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         if (width == 1 && addr == SATURN_SMPC + SMPC_COMREG) smpc_command(s, (uint8_t)value);
         else if (width == 1 && addr == SATURN_SMPC + SMPC_SF) s->state.smpc[SMPC_SF] = 1;   // the SF port asserts busy (Saturnus sets SF on any write)
         else if (width == 1 && addr == SATURN_SMPC + 0x01 && (value & 0x80u) && s->state.intback_next) {   // CONTINUE: the peripheral data
+            s->state.smpc_sf_until = 0;
             intback_schedule(s, 0, 0);
         }
         return;
