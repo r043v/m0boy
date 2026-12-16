@@ -148,3 +148,14 @@ chaque instruction ne retire que ce saut et le décodage : le profil situe
 Gain attendu : proche de zéro (estimation, non mesurée). Le gain possible est à
 l'étape 3 (temps replié par bloc, esclave retardé jusqu'au prochain accès
 partagé), qui demande d'abord une preuve sur le temps de bus.
+
+## 16 décembre 2026 : PGO du rejeu deepeel (NiGHTS)
+
+Le chaînage ne profite pas à deepeel (il observe chaque pas), la PGO si :
+
+    cmake "-DROM=<image.cue>" -DSATURN_TAS=<film.bk2> -DOUT=<dossier> -P cmake/pgo.cmake
+
+(depuis le dépôt deepeel). Rejeu de 3 000 trames avec écriture DSY : 61,5 s avec
+la construction ordinaire, 52,5 s avec la PGO (−15 %, une mesure par binaire),
+WRAM échantillonnée identique. L'entraînement porte sur les 2 500 premières
+trames.
