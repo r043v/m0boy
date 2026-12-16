@@ -576,8 +576,22 @@ static uint8_t *cache_read(Saturn *s, uint32_t addr, unsigned width, int instr)
     return NULL;
 }
 
-// A write always reaches the bus (write-through; the writer keeps its own cached line, like Saturnus
-// Write_UpdateCache, and the other CPU's cache is not snooped: software must purge to see shared data).
+// The writer's cached line takes the new value, whatever the target of the cacheable address (work RAM,
+// VDP RAM, registers): the SH7604 does not know what is behind the line (Saturnus Write_UpdateCache).
+static inline void cache_update(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
+{
+    if (addr >= 0x20000000u || !cache_enabled(s)) return;
+    SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
+    for (unsigned way = 0; way < 4; way++) if (cache_tag_matches(line->tag[way], addr)) {
+        uint8_t *p = &line->data[way][addr & 0xFu];
+        for (unsigned i = 0; i < width; i++) p[i] = (uint8_t)(value >> (8 * (width - 1 - i)));
+        cache_lru_hit(line, way);
+        return;
+    }
+}
+
+// A write always reaches the bus (write-through), and the other CPU's cache is not snooped: software
+// must purge to see shared data.
 static inline void cache_write(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
     if (!s->bus_cache) return;
@@ -588,15 +602,7 @@ static inline void cache_write(Saturn *s, uint32_t addr, unsigned width, uint32_
     } else {
         bus_write_charge(s);
     }
-    if (addr < 0x20000000u && cache_enabled(s)) {
-        SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
-        for (unsigned way = 0; way < 4; way++) if (cache_tag_matches(line->tag[way], addr)) {
-            uint8_t *p = &line->data[way][addr & 0xFu];
-            for (unsigned i = 0; i < width; i++) p[i] = (uint8_t)(value >> (8 * (width - 1 - i)));
-            cache_lru_hit(line, way);
-            return;
-        }
-    }
+    cache_update(s, addr, width, value);
 }
 
 // DMA and on-chip DMAC writes land in memory without going through the CPU cache: drop both tag copies.
@@ -976,6 +982,9 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     if (work_ram(s, addr)) {
         if (!s->in_dmac) cache_write(s, addr, width, value);   // Saturnus does not snoop/invalidate caches on DMA; software purges
         bus_write_finish(s);
+    } else if (!s->in_dmac && s->bus_cache) {   // the bus cost of these targets is charged below
+        cache_sync_ccr(s);
+        cache_update(s, addr, width, value);
     }
     if (ram) {   // work RAM: no device can see the write
         saturn_poke_ram(s, (uint8_t *)ram, width, value);
