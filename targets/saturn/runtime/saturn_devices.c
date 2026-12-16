@@ -622,6 +622,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         if ((int64_t)old < active && (int64_t)now >= active) {
             if (saturn_smpc_event()) saturn_smpc_service(s);
             vdp2reg_set(s, 5, s->state.vdp2_regs[5] | 8);
+            s->state.vdp_vblank_seen = 1;
             raise_irq(s, 0);
             trigger(s, 0);
             saturn_cd_tick(s);
@@ -639,7 +640,10 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         const int64_t out = 8 * line;
         const int64_t prev = (int64_t)old >= (int64_t)frame ? (int64_t)old - (int64_t)frame : (int64_t)old;
         if (prev < out && (int64_t)now >= out) { raise_irq(s, 1); trigger(s, 1); }
-        if (prev < 9 * line && (int64_t)now >= 9 * line) vdp1_exchange(s);
+        if (prev < 9 * line && (int64_t)now >= 9 * line && s->state.vdp_vblank_seen) {
+            s->state.vdp_vblank_seen = 0;
+            vdp1_exchange(s);
+        }
     }
     s->state.video_phase = now;
 }

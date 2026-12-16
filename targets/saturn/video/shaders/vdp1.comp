@@ -40,7 +40,23 @@ void plot(int x, int y, uint mode, uint color)
         if (inside == ((mode & 0x200u) != 0u)) return;
     }
     if ((mode & 0x100u) != 0u && ((x ^ y) & 1) != 0) return;
-    scanline[x] = color;
+    uint pix = color & 0xffffu;
+    // PMOD bit 0 = half-background (read the destination), bit 1 = half-foreground.
+    // Same 16-bit blend as Saturnus vdp1_common.h PlotPixel.
+    if ((mode & 0x0001u) != 0u) {
+        uint bg = scanline[x];
+        if ((bg & 0x8000u) != 0u) {
+            if ((mode & 0x0002u) != 0u)
+                pix = ((pix + bg) - ((pix ^ bg) & 0x8421u)) >> 1u;
+            else
+                pix = ((bg & 0x7bdeu) >> 1u) | (bg & 0x8000u);
+        } else if ((mode & 0x0002u) == 0u) {
+            pix = bg;
+        }
+    } else if ((mode & 0x0002u) != 0u) {
+        pix = ((pix & 0x7bdeu) >> 1u) | (pix & 0x8000u);
+    }
+    scanline[x] = pix;
 }
 
 bool texel(uint mode, uint palette, uint source, uint width, uint x, uint y, out uint color, out bool endCode)

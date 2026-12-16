@@ -1,4 +1,5 @@
 #include "saturn_vulkan.h"
+#include "saturn_vdp.h"
 #include "saturn_capture_spirv.h"
 #include "saturn_vdp1_spirv.h"
 #include "saturn_vdp2_spirv.h"
@@ -10,6 +11,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <vulkan/vulkan.h>
 
 enum {
@@ -424,9 +426,17 @@ static uint32_t upload_changed(SaturnVulkan *v, const uint8_t *bytes, size_t siz
     return count;
 }
 
+static uint64_t render_mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
                   uint32_t *argb, uint8_t *rgb, unsigned *width, unsigned *height)
 {
+    const uint64_t render_ns = render_mono_ns();
     const SaturnState *state = &s->state;
     const unsigned tvmd = (state->vdp2_regs[0] << 8) | state->vdp2_regs[1];
     const unsigned vres = (tvmd >> 4) & 3;
@@ -622,6 +632,8 @@ finish:
     }
     *width = dimensions[0];
     *height = dimensions[1];
+    saturn_vdp2_report((Saturn *)s, dimensions[0], dimensions[1],
+                       (double)(render_mono_ns() - render_ns) / 1000.0);
     return 1;
 }
 

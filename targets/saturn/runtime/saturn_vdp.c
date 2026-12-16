@@ -3,8 +3,127 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define VRAM_MASK 0x7ffffu
+
+// Diagnostic: DEEPEEL_SAT_VDPDBG=1 logs one summary per VDP1 command-list walk (start, progress across
+// frames, END or restart) with its emulated cost and host processing time; =2 also logs every command
+// and its link.  DEEPEEL_SAT_VDP2DBG=1 logs the wall time of each composed frame.
+static int vdp_dbg_level(void)
+{
+    static int level = -1;
+    if (level < 0) { const char *e = getenv("DEEPEEL_SAT_VDPDBG"); level = e ? atoi(e) : 0; }
+    return level;
+}
+
+static int vdp2_dbg(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("DEEPEEL_SAT_VDP2DBG") != NULL;
+    return on;
+}
+
+// Host time above which a single VDP1/VDP2 processing step is reported as an abnormal blit in debug mode.
+static double vdp_slow_us(void)
+{
+    static double limit = -1.0;
+    if (limit < 0.0) {
+        const char *e = getenv("DEEPEEL_SAT_VDP_SLOW_US");
+        limit = e && *e ? atof(e) : 100000.0;
+    }
+    return limit;
+}
+
+static uint64_t vdp_mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+typedef struct {
+    int active;
+    uint64_t start_frame, start_phase;
+    uint64_t start_ns;
+    uint64_t cpu_ns;
+    uint64_t last_frame;
+    uint64_t commands;
+    uint64_t drawn;
+    uint64_t charged;
+    unsigned last_cmd;
+} V1Diag;
+
+static V1Diag v1d;
+
+static unsigned reg(const Saturn *s, unsigned o);
+
+static void vdp_proc(Saturn *s, SaturnProcUnit unit, SaturnProcPhase phase, int stall,
+                     uint32_t command, uint64_t start_frame, uint64_t commands, uint64_t cost,
+                     uint64_t pixels, double host_us, double span_us)
+{
+    const int slow = host_us > vdp_slow_us();
+    if (slow && vdp_dbg_level())
+        fprintf(stderr, "%s abnormal blit f=%llu phase=%s us=%.1f span_us=%.1f commands=%llu cost=%llu pixels=%llu cmd=%03x\n",
+                unit == SATURN_PROC_VDP1 ? "vdp1" : "vdp2", (unsigned long long)s->state.frame,
+                phase == SATURN_PROC_BUSY ? "busy" : phase == SATURN_PROC_RESTART ? "restart" :
+                phase == SATURN_PROC_INVALID ? "invalid" : phase == SATURN_PROC_DONE ? "done" : "start",
+                host_us, span_us, (unsigned long long)commands, (unsigned long long)cost,
+                (unsigned long long)pixels, command);
+    if (s->processing) {
+        const SaturnProcEvent ev = {
+            .unit = unit, .phase = phase, .stall = (uint8_t)(stall != 0 || slow), .command = command,
+            .frame = s->state.frame, .start_frame = start_frame, .commands = commands,
+            .cost = cost, .pixels = pixels, .host_us = host_us, .span_us = span_us,
+        };
+        s->processing(s->processing_user, &ev);
+        return;
+    }
+    if (!vdp_dbg_level()) return;
+    const char *name = unit == SATURN_PROC_VDP1 ? "vdp1" : "vdp2";
+    if (unit == SATURN_PROC_VDP1) {
+        if (phase == SATURN_PROC_START) {
+            if (vdp_dbg_level() >= 2)
+                fprintf(stderr, "vdp1 start f=%llu phase=%u cyc=%llu fb=%u\n",
+                        (unsigned long long)s->state.frame, (unsigned)s->state.video_phase,
+                        (unsigned long long)s->state.cycles, (unsigned)s->state.vdp1_draw_fb);
+            return;
+        }
+        if (phase == SATURN_PROC_BUSY)
+            fprintf(stderr, "vdp1 busy f=%llu start=%llu cur=%03x credit=%d cmds=%llu cost=%llu drawn=%llu span_us=%.1f cpu_us=%.1f\n",
+                    (unsigned long long)s->state.frame, (unsigned long long)start_frame,
+                    (unsigned)command, (int)s->state.vdp1_credit, (unsigned long long)commands,
+                    (unsigned long long)cost, (unsigned long long)pixels, span_us, host_us);
+        else if (phase == SATURN_PROC_RESTART)
+            fprintf(stderr, "vdp1 restart f=%llu prev_start=%llu cmds=%llu cost=%llu drawn=%llu last=%03x span_us=%.1f cpu_us=%.1f\n",
+                    (unsigned long long)s->state.frame, (unsigned long long)start_frame,
+                    (unsigned long long)commands, (unsigned long long)cost,
+                    (unsigned long long)pixels, command, span_us, host_us);
+        else if (phase == SATURN_PROC_INVALID)
+            fprintf(stderr, "vdp1 invalid f=%llu start=%llu cmds=%llu cost=%llu drawn=%llu last=%03x span_us=%.1f cpu_us=%.1f\n",
+                    (unsigned long long)s->state.frame, (unsigned long long)start_frame,
+                    (unsigned long long)commands, (unsigned long long)cost,
+                    (unsigned long long)pixels, command, span_us, host_us);
+        else if (phase == SATURN_PROC_DONE)
+            fprintf(stderr, "vdp1 end f=%llu start=%llu cmds=%llu cost=%llu drawn=%llu last=%03x span_us=%.1f cpu_us=%.1f\n",
+                    (unsigned long long)s->state.frame, (unsigned long long)start_frame,
+                    (unsigned long long)commands, (unsigned long long)cost,
+                    (unsigned long long)pixels, command, span_us, host_us);
+    } else if (phase == SATURN_PROC_DONE && (vdp_dbg_level() || vdp2_dbg()))
+        fprintf(stderr, "vdp2 f=%llu mode=%ux%u us=%.1f tvm=%04x bgon=%04x chctla=%04x chctlb=%04x pnc=%04x,%04x,%04x,%04x plsz=%04x prina=%04x prinb=%04x prinr=%04x ccctl=%04x wctl=%04x,%04x,%04x,%04x,%04x rpmd=%04x\n",
+                (unsigned long long)s->state.frame, (unsigned)(command >> 16), (unsigned)(command & 0xffff), span_us,
+                reg(s, 0x00), reg(s, 0x20), reg(s, 0x28), reg(s, 0x2a),
+                reg(s, 0x30), reg(s, 0x32), reg(s, 0x34), reg(s, 0x36), reg(s, 0x3a),
+                reg(s, 0xf8), reg(s, 0xfa), reg(s, 0xfc), reg(s, 0xec),
+                reg(s, 0xd0), reg(s, 0xd2), reg(s, 0xd4), reg(s, 0xd6), reg(s, 0xd8), reg(s, 0xb0));
+    (void)name;
+}
+
+void saturn_vdp2_report(Saturn *s, unsigned width, unsigned height, double host_us)
+{
+    vdp_proc(s, SATURN_PROC_VDP2, SATURN_PROC_DONE, 0, width << 16 | height,
+             s->state.frame, 1, 0, (uint64_t)width * height, 0.0, host_us);
+}
 
 static unsigned r16(const uint8_t *p, unsigned o) { return (unsigned)p[o] << 8 | p[o + 1]; }
 // VDP1 vertices are signed 13-bit values, local origins use 11 bits.
@@ -49,7 +168,7 @@ typedef struct {
 
 // Saturnus charges one cycle for every pixel the rasteriser steps over, plus five when the
 // color mode has to read the destination word first (MSBOn: see vdp1_common.h PlotPixel).
-static unsigned v1_pixel_cost(unsigned pmod) { return 1u + ((pmod & 0x8000) ? 5u : 0u); }
+static unsigned v1_pixel_cost(unsigned pmod) { return 1u + (((pmod & 0x8000) || (pmod & 1)) ? 5u : 0u); }
 
 static void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
 {
@@ -60,8 +179,25 @@ static void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
         if (((pmod >> 9) & 1) ? in : !in) return;
     }
     if ((pmod & 0x100) && ((x ^ y) & 1)) return;   // mesh: checkerboard
-    v->fb[(y * 512 + x) * 2] = (uint8_t)(col >> 8);
-    v->fb[(y * 512 + x) * 2 + 1] = (uint8_t)col;
+    uint8_t *p = &v->fb[(y * 512 + x) * 2];
+    uint16_t pix = col;
+    // PMOD bit 0 = half-background (read the destination), bit 1 = half-foreground.
+    // Same 16-bit blend as Saturnus vdp1_common.h PlotPixel.
+    if (pmod & 1u) {
+        const uint16_t bg = (uint16_t)((unsigned)p[0] << 8 | p[1]);
+        if (bg & 0x8000u) {
+            if (pmod & 2u)
+                pix = (uint16_t)((((unsigned)pix + bg) - ((pix ^ bg) & 0x8421u)) >> 1);
+            else
+                pix = (uint16_t)(((bg & 0x7bdeu) >> 1) | (bg & 0x8000u));
+        } else if (!(pmod & 2u)) {
+            pix = bg;
+        }
+    } else if (pmod & 2u) {
+        pix = (uint16_t)(((pix & 0x7bdeu) >> 1) | (pix & 0x8000u));
+    }
+    p[0] = (uint8_t)(pix >> 8);
+    p[1] = (uint8_t)pix;
     v->drawn++;
 }
 
@@ -311,6 +447,19 @@ static void v1_save(Saturn *s, const V1 *v)
 void saturn_vdp1_start(Saturn *s)
 {
     SaturnState *st = &s->state;
+    const int diag = s->processing != NULL || vdp_dbg_level() != 0;
+    if (diag && v1d.active) {
+        const int timed = vdp_dbg_level() != 0;
+        const double cpu_us = timed ? (double)v1d.cpu_ns / 1000.0 : 0.0;
+        const double span_us = timed ? (double)(vdp_mono_ns() - v1d.start_ns) / 1000.0 : 0.0;
+        vdp_proc(s, SATURN_PROC_VDP1, SATURN_PROC_RESTART, 1, v1d.last_cmd,
+                 v1d.start_frame, v1d.commands, v1d.charged, v1d.drawn, cpu_us, span_us);
+    }
+    if (diag) {
+        v1d = (V1Diag){ .active = 1, .start_frame = st->frame, .start_phase = st->video_phase,
+                        .start_ns = vdp_dbg_level() ? vdp_mono_ns() : 0, .last_frame = st->frame };
+    }
+    vdp_proc(s, SATURN_PROC_VDP1, SATURN_PROC_START, 0, 0, st->frame, 0, 0, 0, 0.0, 0.0);
     st->vdp1_drawing = 1;
     st->vdp1_gpu = 0;
     st->vdp1_cur = 0;
@@ -335,6 +484,18 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
     if (!st->vdp1_drawing) return 0;
     st->vdp1_credit += (int32_t)cycles;
     if (st->vdp1_credit > 263) st->vdp1_credit = 263;     // the reference clamps idle cycles the same way
+    const int dbg = vdp_dbg_level();
+    const int step_log = dbg >= 2;
+    const int diag = s->processing != NULL || dbg != 0;
+    const uint64_t call_ns = dbg ? vdp_mono_ns() : 0;
+    if (diag && v1d.active && v1d.last_frame != st->frame) {
+        const int timed = dbg != 0;
+        const double cpu_us = timed ? (double)v1d.cpu_ns / 1000.0 : 0.0;
+        const double span_us = timed ? (double)(vdp_mono_ns() - v1d.start_ns) / 1000.0 : 0.0;
+        vdp_proc(s, SATURN_PROC_VDP1, SATURN_PROC_BUSY, st->frame > v1d.start_frame,
+                 st->vdp1_cur, v1d.start_frame, v1d.commands, v1d.charged, v1d.drawn, cpu_us, span_us);
+        v1d.last_frame = st->frame;
+    }
     V1 v;
     v1_load(s, &v);
     int result = 0;
@@ -342,10 +503,24 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
         const uint8_t *m = st->vdp1;
         const uint32_t addr = st->vdp1_cur;
         const unsigned ctrl = r16(m, addr), link = (r16(m, addr + 2) & ~3u) * 8u;
+        const uint64_t cmd_ns = step_log ? vdp_mono_ns() : 0;
         st->vdp1_credit -= 16;                            // command fetch
         result = v1_command(s, &v);
+        if (!result) st->vdp1_credit -= (int32_t)v.cost;
+        if (diag) {
+            v1d.commands++;
+            v1d.charged += 16u + (result ? 0u : v.cost);
+            v1d.drawn += v.drawn;
+            v1d.last_cmd = addr;
+            if (step_log) {
+                const unsigned pmod = r16(m, addr + 4), size = r16(m, addr + 10);
+                fprintf(stderr, "vdp1 f=%llu cmd=%03x ctrl=%04x link=%05x type=%x pmod=%04x size=%04x cost=%u drawn=%lu credit=%d us=%.1f\n",
+                        (unsigned long long)st->frame, addr, ctrl, link, ctrl & 0xf, pmod, size,
+                        result ? 0u : v.cost, result ? 0ul : v.drawn, (int)st->vdp1_credit,
+                        (double)(vdp_mono_ns() - cmd_ns) / 1000.0);
+            }
+        }
         if (result) break;
-        st->vdp1_credit -= (int32_t)v.cost;
         uint32_t next = (addr + 0x20) & VRAM_MASK;
         switch ((ctrl >> 12) & 3) {                       // jump mode
         case 0: break;
@@ -361,6 +536,18 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
         st->vdp1_cur = next & VRAM_MASK;
     }
     if (result) st->vdp1_drawing = 0;
+    if (diag) {
+        if (dbg) v1d.cpu_ns += vdp_mono_ns() - call_ns;
+        if (result) {
+            const int timed = dbg != 0;
+            const double cpu_us = timed ? (double)v1d.cpu_ns / 1000.0 : 0.0;
+            const double span_us = timed ? (double)(vdp_mono_ns() - v1d.start_ns) / 1000.0 : 0.0;
+            vdp_proc(s, SATURN_PROC_VDP1, result > 0 ? SATURN_PROC_DONE : SATURN_PROC_INVALID,
+                     result < 0, v1d.last_cmd, v1d.start_frame, v1d.commands, v1d.charged,
+                     v1d.drawn, cpu_us, span_us);
+            v1d.active = 0;
+        }
+    }
     v1_save(s, &v);
     return result;
 }
@@ -755,6 +942,8 @@ static uint32_t add_screens(const Screen stack[3], unsigned control, int normal)
 
 int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
 {
+    const int render_timed = s->processing != NULL || vdp2_dbg();
+    const uint64_t render_ns = render_timed ? vdp_mono_ns() : 0;
     const unsigned tvmd = reg(s, 0x00);
     const unsigned xs = (tvmd & 2) ? 2 : 1;              // HRESO bit 1: hi-res (640/704); the VDP1 layer stays 320 wide
     const unsigned ys = ((tvmd >> 6) & 3) == 3 ? 2 : 1;  // LSMD double density: 480 lines; the VDP1 layer keeps 240
@@ -792,6 +981,24 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
         rotation_setup(s, &rot[0], 0);
         rotation_setup(s, &rot[1], 1);
     }
+    int layer_dbg = 0;
+    { const char *e = getenv("DEEPEEL_SAT_VDP2_LAYERDBG"); if (e && (int)s->state.frame == atoi(e)) layer_dbg = 1; }
+    uint64_t src_count[7] = {0}, hit_count[5] = {0};
+    if (layer_dbg) {
+        fprintf(stderr, "layerdbg f=%llu rbg=%x mode=%u rotwin=%04x selwin=%04x\n",
+                (unsigned long long)s->state.frame, rbg, mode, rot_window, select_window);
+        for (unsigned n = 0; n < 4; ++n)
+            fprintf(stderr, "  nbg%u on=%d prio=%u bitmap=%d nc=%d bm=%dx%d addr=%x scx=%x scy=%x caos=%u cp=%u\n",
+                    n, bg[n].on, bg[n].prio, bg[n].bitmap, bg[n].ncolors_mode, bg[n].bm_w, bg[n].bm_h,
+                    bg[n].bm_addr, bg[n].scx, bg[n].scy, bg[n].caos, bg[n].cp_access);
+        if (rbg) for (unsigned i = 0; i < 2; ++i)
+            fprintf(stderr, "  rot%u prio=%u over=%u start=%lld,%lld line=%lld,%lld dot=%lld,%lld pivot=%lld,%lld scale=%lld,%lld\n",
+                    i, rot[i].bg.prio, rot[i].over, (long long)rot[i].start[0], (long long)rot[i].start[1],
+                    (long long)rot[i].line[0], (long long)rot[i].line[1], (long long)rot[i].dot[0], (long long)rot[i].dot[1],
+                    (long long)rot[i].pivot[0], (long long)rot[i].pivot[1], (long long)rot[i].scale[0], (long long)rot[i].scale[1]);
+        fprintf(stderr, "  rpt=%04x,%04x rpmd=%04x ktctl=%04x ktaof=%04x ovpnr=%04x,%04x plsz=%04x chctlb=%04x pncr=%04x\n",
+                reg(s,0xbc),reg(s,0xbe),reg(s,0xb0),reg(s,0xb4),reg(s,0xb6),reg(s,0xb8),reg(s,0xba),reg(s,0x3a),reg(s,0x2a),reg(s,0x38));
+    }
     const unsigned windows[] = {reg(s, 0xd0) & 255, reg(s, 0xd0) >> 8,
                                 reg(s, 0xd2) & 255, reg(s, 0xd2) >> 8, reg(s, 0xd4) >> 8};
     unsigned cell_y[4][SATURN_VDP_MAX_W / 8 + 2];
@@ -823,6 +1030,7 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                 const unsigned cell = ((line_x[n] + x * line_step[n]) >> 11) - (line_x[n] >> 11);
                 const unsigned by = bg[n].vcs ? cell_y[n][cell] : line_y[n] >> 8;
                 if (bg_pixel(s, &bg[n], bx, by, &c)) {
+                    if (layer_dbg) hit_count[n]++;
                     insert_screen(stack, (Screen){c, bg[n].prio, 1u << n});
                 }
             }
@@ -831,6 +1039,7 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                 const unsigned priority = rot[sel].bg.prio;
                 uint32_t c;
                 if (priority && rotation_pixel(s, &rot[sel], x / xs, y, &c)) {
+                    if (layer_dbg) hit_count[4]++;
                     insert_screen(stack, (Screen){c, priority, 1u << 4});
                 }
             }
@@ -861,6 +1070,7 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                 if (opaque && prio) insert_screen(stack, (Screen){c, prio, 1u << 6});
             }
             const unsigned source = stack[0].source;
+            if (layer_dbg) { for (unsigned b = 0; b < 7; ++b) if (source == (1u << b)) src_count[b]++; }
             uint32_t col = stack[0].color;
             if ((ccctl & 0x100) && (ccctl & source & 0x1f) && !window_cut(calc_window, inside))
                 col = add_screens(stack, ccctl, !(tvmd & 6));
@@ -869,5 +1079,13 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
             argb[y * width + x] = col;
         }
     }
+    if (layer_dbg)
+        fprintf(stderr, "  hits nbg=%llu,%llu,%llu,%llu rbg=%llu src back=%llu n0=%llu n1=%llu n2=%llu n3=%llu rbg=%llu spr=%llu\n",
+                (unsigned long long)hit_count[0], (unsigned long long)hit_count[1], (unsigned long long)hit_count[2], (unsigned long long)hit_count[3],
+                (unsigned long long)hit_count[4], (unsigned long long)src_count[5],
+                (unsigned long long)src_count[0], (unsigned long long)src_count[1], (unsigned long long)src_count[2],
+                (unsigned long long)src_count[3], (unsigned long long)src_count[4], (unsigned long long)src_count[6]);
+    if (render_timed)
+        saturn_vdp2_report((Saturn *)s, width, height, (double)(vdp_mono_ns() - render_ns) / 1000.0);
     return 0;
 }

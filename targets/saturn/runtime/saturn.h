@@ -65,11 +65,13 @@ typedef struct {
     uint32_t wdt_acc, frt_acc;
 } SaturnSh2Side;   /* everything that is per SH-2: registers, on-chip block, pending on-chip interrupts, timer phases */
 
-/* SH7604 cache tags for the timing model: 4 ways x 64 sets x 16-byte lines, 4 KiB per CPU.  The data itself stays
- * in work RAM (writes are write-through); only the tag array decides whether an access pays the shared bus. */
+/* SH7604 cache: 4 ways x 64 sets x 16-byte lines, 4 KiB per CPU.  The data array is real storage: the SH-2
+ * direct cache windows ($60000000 tag, $80000000/$C0000000 data, $40000000/$A0000000 purge) reach it and
+ * NiGHTS uses it as scratch RAM.  tag holds the address bits plus bit 0 as the valid flag. */
 typedef struct {
-    uint32_t tag[4];     /* (address & (0x7FFFF << 10)) | 1; 0 = invalid */
+    uint32_t tag[4];     /* (address & (0x7FFFF << 10)) | 1 when valid */
     uint8_t lru;         /* six-bit replacement state, as Saturnus sh7095.inc */
+    uint8_t data[4][16]; /* big-endian bus bytes of each 16-byte line */
 } SaturnCacheSet;
 typedef struct {
     SaturnCacheSet set[64];
@@ -134,8 +136,11 @@ typedef struct {
     uint8_t cmd_partial;                    /* the host has started writing a command (CR1-CR3) and not yet triggered it with CR4 */
     uint8_t results_read;                  /* CR4 was consumed by the host */
     unsigned report_cycles;                /* countdown to the next drive status report */
+    unsigned end_detect_cycles;            /* remaining master cycles while a finished stream still reports PLAY before the end is detected */
     unsigned end_pause_cycles;             /* remaining master cycles of the busy pause a play end enters before the pause status and PEND */
     uint8_t end_efls;                      /* the ending stream is a file read: its play-end raises EFLS with PEND */
+    uint16_t delayed_hirq;                 /* secondary HIRQ flags scheduled after the base command response */
+    unsigned delayed_hirq_cycles;          /* master cycles until delayed_hirq is raised */
 } SaturnCd;
 
 // The SCU's 32-bit DSP: 256 instruction words, four 64-word data RAM banks, the 48-bit accumulator
@@ -173,12 +178,17 @@ typedef struct {
     uint64_t cycles, slave_cycles;   /* master bus clock and the clock the slave has caught up to */
     uint64_t bus_until;              /* shared SH-2 bus: master cycle at which the last access ends */
     uint64_t ma_until[2];            /* per CPU: outstanding data-read completion seen by the next instruction fetch */
+    uint64_t mm_until[2];            /* per CPU: Saturnus multiplier pipeline completion (MULS/MULU/MUL/DMUL) */
+    uint64_t write_finish[2];        /* per CPU: completion time of its last bus write (Saturnus write_finish_timestamp) */
     SaturnCache cache[2];            /* master and slave cache tags (indexed by in_slave) */
     uint64_t memory_hash, frame;
     uint32_t ev_n, ev_lost;     /* events (interrupts taken) since the host last drained them: {clock, source, vector, pc} */
     uint32_t ev[64][4];
     uint32_t video_phase;
     uint32_t irq_pending;
+    uint32_t scu_pending;   /* Saturnus SCU IPending (bit layout: sources 0-13, external 16+) */
+    uint8_t scu_ilevel;     /* Saturnus SCU ILevel/IVec latched by RecalcMasterIntOut */
+    uint8_t scu_isource;    /* deepeel source id behind the latched vector, 0xff when none */
     uint8_t irq_hold;
     uint32_t dma_unsupported;
     uint32_t wdt_acc;   /* cycles toward the next watchdog count */
@@ -196,6 +206,7 @@ typedef struct {
     uint8_t smpc_time_set;    /* INTBACK OREG0 bit 7 (STE) */
     uint64_t smpc_rtc_next;   /* master cycle of the next virtual second */
     uint8_t vdp1_manual_pending;
+    uint8_t vdp_vblank_seen;         /* a VBlank-in edge happened since the last framebuffer exchange */
     /* VDP1 command-list walk (Saturnus DrawingActive/CycleCounter/CurCommandAddr).  Each command costs
      * its 16-cycle fetch plus what its rasteriser spends; the walk advances with the bus clock and
      * raises the Draw End interrupt when it reaches an END command. */
@@ -209,11 +220,15 @@ typedef struct {
     int32_t vdp1_loc_x, vdp1_loc_y;                                  /* local coordinate offset */
     uint64_t smpc_done;       /* master clock at which the running SMPC command publishes its report */
     uint64_t smpc_sf_until;   /* master clock at which the SMPC releases SF */
+    uint64_t smpc_last_vb;    /* master clock of the last VBlank edge seen by the SMPC */
+    uint64_t smpc_opt_wait;   /* Saturnus JRS.OptWaitUntilTime converted to master cycles */
+    uint64_t smpc_opt_read;   /* Saturnus JRS.OptReadTime converted to master cycles */
     SaturnDmaChannel dmac[2];  /* on-chip DMAC channels in flight (the transfer advances with the bus clock) */
     uint8_t master_nmi_pending;   /* SMPC completion raises an edge on the master NMI pin */
     uint8_t smpc_reset_disabled; /* RESENAB / RESDISA, reported by INTBACK OREG0 bit 6 */
     uint8_t intback_status, intback_ports; /* latched request and port modes */
     uint8_t intback_next;     /* an INTBACK reported its status and the peripheral data follows on CONTINUE (IREG0 bit 7) */
+    uint8_t intback_no_scan;  /* INTBACK aborted the peripheral scan (SR_NPE wait hit PendingVB or bit 6) */
     uint8_t smpc_dot352;      /* SMPC clock mode: 0 = 320 dots, 1 = 352 dots */
     uint8_t pad3d_enabled, pad3d_axes[4]; /* port 1, X Y R L */
     uint16_t pad[2];   /* host controller state, port 1 and 2: bit0 Up 1 Down 2 Left 3 Right 4 A 5 B 6 C 7 Start 8 X 9 Y 10 Z 11 L 12 R (1 = pressed) */
@@ -261,6 +276,30 @@ typedef enum {
     SATURN_VDP1_OVERWRITE,
 } SaturnVdp1Access;
 
+// Optional processing report declared by the core: VDP command-list walks and frame composition announce
+// their progress and host time so a front end can report stalls without knowing the Saturn VDPs.
+typedef enum {
+    SATURN_PROC_VDP1 = 1,
+    SATURN_PROC_VDP2,
+} SaturnProcUnit;
+typedef enum {
+    SATURN_PROC_START = 1,
+    SATURN_PROC_BUSY,     // still running at the start of a later frame
+    SATURN_PROC_DONE,
+    SATURN_PROC_INVALID,
+    SATURN_PROC_RESTART,  // a new walk replaced an unfinished one
+} SaturnProcPhase;
+typedef struct {
+    SaturnProcUnit unit;
+    SaturnProcPhase phase;
+    uint8_t stall;        // the unit blocked across a frame boundary or was restarted/invalidated
+    uint32_t command;     // last command address for VDP1
+    uint64_t frame, start_frame;
+    uint64_t commands, cost, pixels;
+    double host_us;       // host time spent inside the unit's processing
+    double span_us;       // host time since the walk/start began
+} SaturnProcEvent;
+
 typedef struct {
     SaturnState state;
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
@@ -277,11 +316,14 @@ typedef struct {
     uint8_t cart_ram_enabled;
     int (*draw_vdp1)(void *user, const uint8_t *vram, unsigned buffer);
     void (*access_vdp1)(void *user, unsigned buffer, SaturnVdp1Access access);
+    void (*processing)(void *user, const SaturnProcEvent *event);
+    void *processing_user;
     void (*audio)(void *user, int16_t left, int16_t right); // optional stereo PCM sink at the SCSP sample clock
     void (*observe_opcode)(void *user, uint16_t opcode);
     int interp_only;
     uint8_t bus_cache;
     unsigned extra_cycles;            // accumulated by the current instruction, added to its cost
+    uint8_t dly_adjust;               // DLYIDIF body runs at the pre-FetchIF timestamp
     uint64_t native_steps;
     uint8_t in_dmac;   // the on-chip DMAC loop is running: a misaligned transfer halts (DMA address error) instead of raising a CPU exception
     // Deferred device time (play path: no observe/probe, slave off).  `owed` cycles have run on the master but the devices
