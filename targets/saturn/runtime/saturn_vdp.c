@@ -990,7 +990,11 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
         rotation_setup(s, &rot[1], 1);
     }
     int layer_dbg = 0;
-    { const char *e = getenv("DEEPEEL_SAT_VDP2_LAYERDBG"); if (e && (int)s->state.frame == atoi(e)) layer_dbg = 1; }
+    {
+        static int frame_dbg = -2;
+        if (frame_dbg == -2) { const char *e = getenv("DEEPEEL_SAT_VDP2_LAYERDBG"); frame_dbg = e ? atoi(e) : -1; }
+        if (frame_dbg >= 0 && (int)s->state.frame == frame_dbg) layer_dbg = 1;
+    }
     uint64_t src_count[7] = {0}, hit_count[5] = {0};
     if (layer_dbg) {
         fprintf(stderr, "layerdbg f=%llu rbg=%x mode=%u rotwin=%04x selwin=%04x\n",

@@ -717,8 +717,8 @@ static void frame_end(Saturn *s)
         }
     }
     {   // diagnostic: DEEPEEL_SAT_RAMDUMP=ADDR:HEXLEN:FRAME[:PATH] writes a physical bus range at one frame
-        static const char *rd_env = NULL; static int rd_done = 0;
-        if (!rd_env) rd_env = getenv("DEEPEEL_SAT_RAMDUMP");
+        static const char *rd_env = NULL; static int rd_done = 0, rd_read;
+        if (!rd_read) rd_env = getenv("DEEPEEL_SAT_RAMDUMP"), rd_read = 1;
         if (rd_env && !rd_done) {
             char spec[512]; snprintf(spec, sizeof spec, "%s", rd_env);
             char *a = spec, *colon = strchr(a, ':');
@@ -745,12 +745,14 @@ static void frame_end(Saturn *s)
     }
     {   // diagnostic: DEEPEEL_SAT_POKE=HEX_ADDR:HEX_BYTE:DEC_FRAME writes one byte on the bus at that frame
         static const char *pk_env = NULL; static uint32_t pk_addr, pk_value; static long pk_frame = -1; static int pk_done;
-        if (!pk_env) { pk_env = getenv("DEEPEEL_SAT_POKE"); if (pk_env && sscanf(pk_env, "%x:%x:%ld", &pk_addr, &pk_value, &pk_frame) != 3) pk_env = NULL; }
+        static int pk_read;
+        if (!pk_read) { pk_read = 1; pk_env = getenv("DEEPEEL_SAT_POKE"); if (pk_env && sscanf(pk_env, "%x:%x:%ld", &pk_addr, &pk_value, &pk_frame) != 3) pk_env = NULL; }
         if (pk_env && !pk_done && (long)s->state.frame == pk_frame) { saturn_poke(s, pk_addr, (uint8_t)pk_value); pk_done = 1; }
     }
     {   // diagnostic: DEEPEEL_SAT_FORCE_DISPLAY=FRAME sets TVMD display-on at that frame (what the game would show)
         static const char *fd_env = NULL; static long fd_frame = -1;
-        if (!fd_env) { fd_env = getenv("DEEPEEL_SAT_FORCE_DISPLAY"); if (fd_env) fd_frame = atol(fd_env); }
+        static int fd_read;
+        if (!fd_read) { fd_read = 1; fd_env = getenv("DEEPEEL_SAT_FORCE_DISPLAY"); if (fd_env) fd_frame = atol(fd_env); }
         if (fd_env && (long)s->state.frame == fd_frame) s->state.vdp2_regs[0] |= 0x80u;
     }
     {   // diagnostic: DEEPEEL_SAT_TVMD=1 prints every display-enable change of TVMD (bit 15)

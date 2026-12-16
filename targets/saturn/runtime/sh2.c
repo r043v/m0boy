@@ -2287,15 +2287,16 @@ int saturn_step_branch(Saturn *s, int alternate)
     }
     const int ok = step_inner(s, alternate);
     {
-        static long it_frame = -2;
+        static long it_frame = -2, it_end = -1;
         static uint32_t it_lo, it_hi;
         if (it_frame == -2) {
             const char *e = getenv("DEEPEEL_SAT_INSTR");
             it_frame = -1;
-            if (e) { long f; unsigned lo, hi; if (sscanf(e, "%ld:%x:%x", &f, &lo, &hi) == 3) { it_frame = f; it_lo = lo; it_hi = hi; } }
+            if (e) { long f, last; unsigned lo, hi; const int n = sscanf(e, "%ld:%x:%x:%ld", &f, &lo, &hi, &last);   // optional last frame
+                if (n >= 3) { it_frame = f; it_end = n == 4 ? last : f; it_lo = lo; it_hi = hi; } }
         }
-        if (it_frame >= 0 && dbg_master && dbg_frame == (uint64_t)it_frame && dbg_pc >= it_lo && dbg_pc <= it_hi)
-            fprintf(stderr, "instr pc0=%08x pc1=%08x d=%llu\n", dbg_pc, s->state.cpu.pc,
+        if (it_frame >= 0 && dbg_master && dbg_frame >= (uint64_t)it_frame && dbg_frame <= (uint64_t)it_end && dbg_pc >= it_lo && dbg_pc <= it_hi)
+            fprintf(stderr, "instr f=%llu t=%u pc0=%08x pc1=%08x d=%llu\n", (unsigned long long)dbg_frame, s->state.video_phase, dbg_pc, s->state.cpu.pc,
                     (unsigned long long)(s->state.cycles + s->owed - dbg_cycles));
     }
     if (!s->state.in_slave) slave_catch_up(s);
@@ -2400,7 +2401,9 @@ static inline int closes_wait(uint32_t from, uint32_t to)
  * the batch, which ends the chain. */
 static int chainable(const Saturn *s)
 {
-    if (getenv("DEEPEEL_SAT_NOCHAIN")) return 0;
+    static int no_chain = -1;   // chainable() runs at every batch: read the environment once
+    if (no_chain < 0) no_chain = getenv("DEEPEEL_SAT_NOCHAIN") != NULL;
+    if (no_chain) return 0;
     return s->deadline && !s->observe && !s->probe && !s->observe_opcode && !s->state.slave_on && !s->state.in_slave &&
            s->state.cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !irq_possible(s);
 }

@@ -21,8 +21,8 @@ Audit rapide à chaque lecture de code ; les gains non chiffrés ne sont pas mes
   pas mesuré : un DSP en marche force un lot d'un cycle.
 - À faire : exécuter le DSP par tranches jusqu'à son prochain accès à la work RAM
   au lieu de couper le lot à chaque instruction.
-- À faire : `chainable()` appelle `getenv("DEEPEEL_SAT_NOCHAIN")` à chaque fois ;
-  `read_bus` appelle aussi `getenv`. Mettre en cache.
+- **Fait** : `chainable()`, les réponses de commande CD et les diagnostics de fin
+  de trame lisent leur variable d'environnement une seule fois. Gain non mesuré.
 
 ## 16 décembre 2026 : profil du rejeu NiGHTS (2000 trames, `perf`, capture WRAM)
 

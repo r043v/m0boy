@@ -994,7 +994,9 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
             cd->log_total++;
         }
     }
-    if (getenv("SATURN_CD_LOG")) fprintf(stderr, "  -> f=%llu phase=%u cmd=%04x %04x %04x %04x hirq=%04x\n", (unsigned long long)s->state.frame, s->state.video_phase, cd->cmd_words[0], cd->cmd_words[1], cd->cmd_words[2], cd->cmd_words[3], (unsigned)cd->hirq);
+    static int reply_log = -1;
+    if (reply_log < 0) reply_log = getenv("SATURN_CD_LOG") != NULL;
+    if (reply_log) fprintf(stderr, "  -> f=%llu phase=%u cmd=%04x %04x %04x %04x hirq=%04x\n", (unsigned long long)s->state.frame, s->state.video_phase, cd->cmd_words[0], cd->cmd_words[1], cd->cmd_words[2], cd->cmd_words[3], (unsigned)cd->hirq);
 }
 
 // Most ticks reach no drive event: every running countdown stays above zero and they only move down.
@@ -1020,7 +1022,9 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
 void saturn_cd_tick(Saturn *s)
 {
     const SaturnCd *cd = &s->state.cdb;
-    if (s->disc && getenv("DEEPEEL_SAT_CDTRACE"))
+    static int trace = -1;
+    if (trace < 0) trace = getenv("DEEPEEL_SAT_CDTRACE") != NULL;
+    if (s->disc && trace)
         fprintf(stderr, "cdt f%u buf=%u pend=%u fad=%x xfer=%u seek=%u\n", (unsigned)s->state.frame, (unsigned)cd->buf_count, (unsigned)cd->pend_count, (unsigned)cd->fad, (unsigned)cd->xfer_kind, cd->seek_cycles);
 }
 
