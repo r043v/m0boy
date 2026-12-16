@@ -68,3 +68,17 @@ Chaîne : `deepeel saturn explore --sh2-coverage F` puis
   ces cycles quand il ne fait que lire le code.
 - À faire : `md_wait_branch` redécode à chaque branchement arrière d'une boucle
   non reconnue ; mémoriser les échecs par adresse.
+
+## 16 décembre 2026 : PGO sur le projet recompilé (NiGHTS)
+
+- Le projet généré par `m0recomp` se compile avec profil d'exécution par son
+  script `m0boy_pgo.cmake`. Commande (depuis n'importe où, `<projet>` étant le
+  dossier généré) :
+  `cmake "-DTRAIN=saturn_host;<image.cue>;--bios;<bios>;--mute;--steps;150000000" -DTARGET=saturn_host -P <projet>/m0boy_pgo.cmake`
+- Mesure (600 millions d'instructions, sans film, deux passes) : 37,0 s sans PGO,
+  29,3 s avec (−21 %), capture WRAM identique bit à bit. L'entraînement porte sur
+  le début de l'exécution : le gain sur le reste du jeu n'est pas mesuré.
+- Profil du pas SH-2 (`perf`, 2 000 trames interprétées) : `step_inner` 29 %,
+  `sequential` 9 %, `slave_catch_up` 7 %, `saturn_step` 5 %, `fetch` 5 %. Le
+  décodage est déjà une table ; une recompilation par blocs devra donc replier le
+  modèle de temps (FetchIF, `MA_until`, échéances) par bloc pour rapporter.
