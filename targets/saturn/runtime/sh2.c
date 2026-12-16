@@ -1809,15 +1809,25 @@ void bus_halt_drain(Saturn *s)
     }
 }
 
-/* One instruction.  `chained`: chain() already knows that nothing can happen
- * before it (no event, interrupt or hook), so only the instruction runs. */
-static inline
+/* The per-instruction diagnostics stay out of line: the hot path tests one flag,
+ * -1 until the environment has been read, then whether any of them is asked. */
+static int step_diag = -1;
 #if defined(__GNUC__)
-__attribute__((always_inline))
+#define UNLIKELY_DIAG() __builtin_expect(step_diag != 0, 0)
+__attribute__((noinline, cold))
+#else
+#define UNLIKELY_DIAG() (step_diag != 0)
 #endif
-int step_body(Saturn *s, int alternate, const int chained)
+static void step_body_diag(Saturn *s)
 {
     SaturnCpu *c = &s->state.cpu;
+    if (step_diag < 0) {
+        static const char *const names[] = {"DEEPEEL_SAT_HISTF", "DEEPEEL_SAT_ICOUNT", "DEEPEEL_SAT_PCSPAN",
+                                            "DEEPEEL_SAT_INSTR", "DEEPEEL_SAT_SLAVEDBG"};
+        step_diag = 0;
+        for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (getenv(names[i])) step_diag = 1;
+        if (!step_diag) return;
+    }
     {   // diagnostic: DEEPEEL_SAT_HISTF=FROM:TO prints the eight hottest 16-byte PC buckets per CPU and frame
         static int hf_env = -1; static unsigned long hfrom, hto; static unsigned *hc, *hsum;
         static unsigned long long hframe = ~0ull;
@@ -1870,6 +1880,18 @@ int step_body(Saturn *s, int alternate, const int chained)
             cnt[cpu]++;
         }
     }
+}
+
+/* One instruction.  `chained`: chain() already knows that nothing can happen
+ * before it (no event, interrupt or hook), so only the instruction runs. */
+static inline
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+int step_body(Saturn *s, int alternate, const int chained)
+{
+    SaturnCpu *c = &s->state.cpu;
+    if (UNLIKELY_DIAG()) step_body_diag(s);
     const uint32_t pc = c->pc;
     uint32_t next = pc + 2;
     uint16_t op;
@@ -2320,7 +2342,7 @@ static void slave_catch_up(Saturn *s)
     if (s->state.master_ici) { s->state.master_ici = 0; time_sync(s); saturn_ici(s, 0); }
 }
 
-int saturn_step_branch(Saturn *s, int alternate)
+static int step_branch_diag(Saturn *s, int alternate)
 {
     const uint32_t dbg_pc = s->state.cpu.pc;
     const uint64_t dbg_cycles = s->state.cycles + s->owed;
@@ -2358,6 +2380,14 @@ int saturn_step_branch(Saturn *s, int alternate)
             }
         }
     }
+    return ok;
+}
+
+int saturn_step_branch(Saturn *s, int alternate)
+{
+    if (UNLIKELY_DIAG()) return step_branch_diag(s, alternate);
+    const int ok = step_inner(s, alternate);
+    if (!s->state.in_slave) slave_catch_up(s);
     return ok;
 }
 

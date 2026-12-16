@@ -159,3 +159,16 @@ Le chaînage ne profite pas à deepeel (il observe chaque pas), la PGO si :
 la construction ordinaire, 52,5 s avec la PGO (−15 %, une mesure par binaire),
 WRAM échantillonnée identique. L'entraînement porte sur les 2 500 premières
 trames.
+
+## Audit du chemin par instruction (16 décembre 2026)
+
+Mesures sur le rejeu deepeel de NiGHTS, 3 000 trames, sans LTO, temps utilisateur, deux passes, flux WRAM
+identique dans tous les cas (référence : 66,16 et 66,37 s).
+
+- Les diagnostics par instruction (`DEEPEEL_SAT_HISTF`, `ICOUNT`, `PCSPAN`, `INSTR`, `SLAVEDBG`) sont sortis
+  du chemin chaud derrière un seul drapeau : 65,92 et 66,02 s. Le gain (−0,4 %) est de l'ordre du bruit ;
+  gardé parce qu'il ne coûte rien.
+- Table de décodage compactée de 12 à 4 octets par mot (768 Ko à 256 Ko) : 66,90 et 67,60 s. Aucun gain,
+  **rejetée**.
+- `perf annotate` de `step_inner` : le temps est réparti ; le reste du gain disponible sur ce rejeu vient de
+  la PGO (−15 %), pas d'une ligne isolée.
