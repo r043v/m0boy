@@ -137,3 +137,14 @@ dès qu'une IRQ ou une NMI devient possible.
   (`runtime/saturn_scudsp.c`) passent octet par octet par
   `saturn_peek`/`saturn_poke` (4 à 8 appels par mot). Les remplacer demande de
   vérifier les effets de bord des registres écrits ; pas trivial.
+
+## 16 décembre 2026 : ce que vaudrait l'étape 2 (blocs générés)
+
+Relecture du plan après l'étape 1. Le générateur spécialise déjà chaque opcode
+couvert (`native_sequential`, saut calculé) et la mesure donne 37,0 s contre
+37,3 s interprété. Un bloc qui revérifie l'opcode lu et rattrape l'esclave après
+chaque instruction ne retire que ce saut et le décodage : le profil situe
+`fetch` à 5 %, qui reste nécessaire pour la vérification et le modèle de temps.
+Gain attendu : proche de zéro (estimation, non mesurée). Le gain possible est à
+l'étape 3 (temps replié par bloc, esclave retardé jusqu'au prochain accès
+partagé), qui demande d'abord une preuve sur le temps de bus.
