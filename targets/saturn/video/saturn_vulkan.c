@@ -679,7 +679,7 @@ static int submit_commands(SaturnVulkan *v)
     return 1;
 }
 
-int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffer)
+int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffer, unsigned eos)
 {
     if (!wait_commands(v) || !begin_commands(v)) return 0;
     VkBufferCopy input[VDP1_BYTES / UPLOAD_PAGE];
@@ -695,10 +695,10 @@ int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffe
                              0, 1, &upload, 0, NULL, 0, NULL);
     }
 
-    const uint32_t word_offset = (1u + buffer) * SPRITE_BYTES / sizeof(uint32_t);
+    const uint32_t draw[2] = { (1u + buffer) * SPRITE_BYTES / sizeof(uint32_t), eos != 0 };   // shader Draw block
     vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
     vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1);
-    vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof word_offset, &word_offset);
+    vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof draw, draw);
     vkCmdDispatch(v->command, 8, 1, 1);
     const VkMemoryBarrier output = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,

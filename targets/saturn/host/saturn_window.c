@@ -73,7 +73,7 @@ static void audio_sample(void *user, int16_t left, int16_t right)
 static int draw_vdp1(void *user, const uint8_t *vram, unsigned buffer)
 {
     Player *p = user;
-    if (p->video && saturn_vulkan_draw_vdp1(p->video, vram, buffer)) return 1;
+    if (p->video && saturn_vulkan_draw_vdp1(p->video, vram, buffer, p->saturn->state.vdp1_regs[3] & 0x10)) return 1;
     p->saturn->draw_vdp1 = NULL;
     return 0;
 }

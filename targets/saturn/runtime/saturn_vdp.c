@@ -234,7 +234,8 @@ static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned
 static int v1_axis(int delta, int step, int extent, int tie)
 {
     if (!extent || !delta) return 0;
-    int amount = (int)(((long long)step * iabs(delta) * 2 + extent - 1 + tie) / (2 * extent));
+    // 13-bit coordinates: step and delta stay under 2^14, the product under 2^30; a 32-bit division is enough.
+    int amount = (step * iabs(delta) * 2 + extent - 1 + tie) / (2 * extent);
     return delta < 0 ? -amount : amount;
 }
 
@@ -301,6 +302,10 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
         int bottom = (int)th - 1, right = (int)tw - 1;
         unsigned tv = textured ? v1_ramp(ctrl & 32 ? bottom : 0, ctrl & 32 ? 0 : bottom, i, extent + 1) : 0;
         unsigned ends = 0, last_u = tw;
+        // High speed shrink (PMOD bit 12): a row shorter than its texture reads only the even or the odd columns
+        // (FBCR EOS) and end codes no longer stop it (VDP1 manual; Saturnus vdp1_common.h DrawLine).
+        const int hss = textured && (pmod & 0x1000) && span < right;
+        const unsigned eos = hss && (s->state.vdp1_regs[3] & 0x10);
         int extra_at_x = iabs(sx) >= iabs(sy) ? sy > 0 : (sx < 0) == (sy < 0);
         // The major axis advances exactly one dot per step. Keep a step
         // beyond the clip for diagonal coverage and preserve texture end codes.
@@ -328,10 +333,12 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             prev_y = py;
             unsigned col;
             if (textured) {
-                unsigned tu = v1_ramp(ctrl & 16 ? right : 0, ctrl & 16 ? 0 : right, j, span + 1);
+                const int from = ctrl & 16 ? right : 0, to = ctrl & 16 ? 0 : right;
+                unsigned tu = hss ? (unsigned)v1_ramp(from >> 1, to >> 1, j, span + 1) * 2u + eos
+                                  : (unsigned)v1_ramp(from, to, j, span + 1);
                 int opaque, end_code;
                 col = v1_texel(s, pmod, colr, src, tw, tu, tv, &opaque, &end_code);
-                if (end_code && tu != last_u) ++ends;
+                if (!hss && end_code && tu != last_u) ++ends;
                 last_u = tu;
                 if (ends == 2) break;
                 if (end_code) continue;

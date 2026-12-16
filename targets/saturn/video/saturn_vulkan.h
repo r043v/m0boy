@@ -14,7 +14,7 @@ void saturn_vulkan_window_title(SaturnVulkan *video, const char *title);
 void saturn_vulkan_close(SaturnVulkan *video);
 
 // Pass a sprite buffer to read back the raw 512 x 256 VDP1 framebuffer.
-int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffer);
+int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffer, unsigned eos);
 int saturn_vulkan_access_vdp1(SaturnVulkan *v, unsigned buffer,
                                uint8_t *framebuffer, SaturnVdp1Access access);
 int saturn_vulkan_render(SaturnVulkan *video, const Saturn *saturn,
