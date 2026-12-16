@@ -2422,8 +2422,8 @@ static inline int closes_wait(uint32_t from, uint32_t to)
     return from - to - 2u <= 2u * (WAIT_MAX - 2u);
 }
 
-/* Straight-line execution: while the master runs alone, from work RAM, with
- * nothing observing it, only a bus access outside the work RAM or the device
+/* Straight-line execution: while the master runs from work RAM (the slave
+ * catching up after every step), with nothing observing it, only a bus access outside the work RAM or the device
  * deadline can make the next instruction different from the last; both empty
  * the batch, which ends the chain. */
 static int chainable(const Saturn *s)
@@ -2431,7 +2431,7 @@ static int chainable(const Saturn *s)
     static int no_chain = -1;   // chainable() runs at every batch: read the environment once
     if (no_chain < 0) no_chain = getenv("DEEPEEL_SAT_NOCHAIN") != NULL;
     if (no_chain) return 0;
-    return s->deadline && !s->observe && !s->probe && !s->observe_opcode && !s->state.slave_on && !s->state.in_slave &&
+    return s->deadline && !s->observe && !s->probe && !s->observe_opcode && !s->state.in_slave &&
            s->state.cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !irq_possible(s);
 }
 
@@ -2452,10 +2452,11 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
         *from = pc;
         if (!step_body(s, 0, 1)) { ok = 0; break; }
         n++;
-        if (s->flushes != flushes || !s->deadline || closes_wait(pc, s->state.cpu.pc)) break;
+        slave_catch_up(s);   /* after every step, as saturn_step: the bus order depends on it */
+        if (s->flushes != flushes || !s->deadline || closes_wait(pc, s->state.cpu.pc) ||
+            s->state.master_nmi_pending || irq_possible(s)) break;
     }
     *done += n;
-    slave_catch_up(s);   /* the last instruction may have started the slave */
     return ok;
 }
 

@@ -82,3 +82,46 @@ Chaîne : `deepeel saturn explore --sh2-coverage F` puis
   `sequential` 9 %, `slave_catch_up` 7 %, `saturn_step` 5 %, `fetch` 5 %. Le
   décodage est déjà une table ; une recompilation par blocs devra donc replier le
   modèle de temps (FetchIF, `MA_until`, échéances) par bloc pour rapporter.
+
+## 16 décembre 2026 : recompilation par blocs, étude préalable
+
+Mesure (compteurs temporaires sur le projet recompilé, NiGHTS, 600 millions de
+pas, retirés ensuite) : 434,9 millions de pas du maître, dont 6 % avec l'esclave
+éteint et 94 % avec l'esclave actif (état échantillonné un pas sur 64 ; aucune
+boucle d'attente de l'esclave reconnue par `wait_loop`). Suites d'adresses
+consécutives du maître : l'essentiel des pas est dans des suites de 2 à 15
+instructions, avec un second mode de 64 à 127.
+
+Conséquences :
+
+- `chain()` s'arrête dès que l'esclave tourne : il ne sert presque pas ici.
+- Un bloc recompilé doit rattraper l'esclave après chaque instruction du maître
+  (`slave_catch_up`) pour garder l'ordre des accès au bus. Il ne supprime alors
+  que le prologue du pas (arrêt, IRQ, BIOS, lecture et décodage de l'opcode).
+- Replier `sequential()` par opcode a déjà été mesuré sans gain.
+
+Plan, chaque étape devant donner une WRAM identique à l'interpréteur :
+
+1. Chaînage avec esclave actif : `chain()` accepte l'esclave et appelle
+   `slave_catch_up` après chaque pas. Mesure le gain maximal du prologue sans
+   générateur ; si le gain est nul, les blocs générés n'en donneront pas.
+2. Blocs depuis la couverture : une fonction par bloc, qui vérifie l'opcode lu
+   (code recopié ou modifié en WRAM) et rend la main à la moindre différence.
+3. Gain au-delà : retarder l'esclave jusqu'au prochain accès partagé. Cela
+   change l'ordre interne et demande une preuve sur le temps de bus avant tout
+   code.
+
+### Étape 1 faite : chaînage avec l'esclave actif
+
+`chain()` accepte l'esclave, le rattrape après chaque pas du maître et s'arrête
+dès qu'une IRQ ou une NMI devient possible.
+
+- 600 millions de pas (NiGHTS, sans film) : 37,0 s avant, 33,1 s après (−11 %) ;
+  avec la PGO, 25,9 s (−30 % au total).
+- Identité : WRAM et sortie de l'hôte identiques avec et sans
+  `DEEPEEL_SAT_NOCHAIN=1` à 50, 150, 300, 450 et 900 millions de pas.
+- Portée : seuls les appelants de `saturn_run` (hôte recompilé) en profitent ;
+  deepeel avance par `saturn_step` et n'est pas concerné.
+- `ctest -R "saturn|sh2"` : les neuf mêmes échecs qu'avant.
+- Le prologue valait donc environ 11 % : les blocs générés (étape 2) ne peuvent
+  plus gagner sur lui que ce qui reste (lecture de l'opcode et décodage).
