@@ -14,7 +14,6 @@
 #define REG_CR4 0x24u
 
 // Approximate host handshake latency, separate from mechanical and sector timing.
-#define COMMAND_CYCLES 64u
 
 #define HIRQ_CMOK 0x0001u
 #define HIRQ_DRDY 0x0002u
@@ -24,6 +23,8 @@
 #define HIRQ_DCHG 0x0020u
 #define HIRQ_SCDQ 0x0400u
 #define HIRQ_EHST 0x0080u
+#define HIRQ_ECPY 0x0100u
+#define HIRQ_MPED 0x0800u
 #define HIRQ_ESEL 0x0040u
 #define HIRQ_EFLS 0x0200u
 
@@ -73,6 +74,30 @@ static void reg_set(Saturn *s, unsigned reg, uint16_t value)
     s->state.cd[reg + 1] = (uint8_t)value;
 }
 
+// Convert Saturnus CDB clocks (11.2896 MHz, scaled by the SMPC clock divisor) to SH-2 master cycles.
+// The NTSC MasterClock constant is the one Saturnus passes to CDB_SetClockRatio.
+static unsigned cd_clocks(const Saturn *s, unsigned clocks)
+{
+    const unsigned div = s->state.smpc_dot352 ? 61u : 65u;
+    const uint64_t num = (uint64_t)clocks * 1746818182ull;
+    const uint64_t den = 11289600ull * div;
+    return (unsigned)((num + den - 1) / den);
+}
+
+// Saturnus raises the command's base HIRQ (usually CMOK) after 84 CDB clocks, then some
+// commands wait further CMD_EAT_CLOCKS before raising a secondary flag (ESEL, DRDY, EHST...).
+static void delayed_hirq(Saturn *s, unsigned clocks, uint16_t bits)
+{
+    SaturnCd *cd = &s->state.cdb;
+    const unsigned cycles = cd_clocks(s, clocks);
+    if (!cd->delayed_hirq_cycles || cycles <= cd->delayed_hirq_cycles) {
+        cd->delayed_hirq = bits;
+        cd->delayed_hirq_cycles = cycles;
+    } else {
+        cd->delayed_hirq |= bits;
+    }
+}
+
 static uint32_t disc_sectors(const Saturn *s)
 {
     if (!s->disc || !s->disc_sector) return 0;
@@ -81,6 +106,19 @@ static uint32_t disc_sectors(const Saturn *s)
         return (toc->count >= 3 ? toc->track[2] & 0xffffffu : toc->lead_out) - FAD_ORIGIN;
     return (uint32_t)(s->disc_size / s->disc_sector);
 }
+
+// Whether `fad` belongs to a CD-DA (audio) track.  Audio tracks are not loaded into host buffers:
+// the pickup still advances through them at the real-time sector pace and raises play-end at the end.
+static int fad_is_audio(const Saturn *s, uint32_t fad)
+{
+    const SaturnToc *toc = s->disc_toc;
+    if (!toc || !toc->count) return 0;
+    unsigned i = 0;
+    while (i + 1 < toc->count && fad >= (toc->track[i + 1] & 0xffffffu)) i++;
+    if (fad < (toc->track[i] & 0xffffffu)) return 0;
+    return ((toc->track[i] >> 24) & 0x40u) == 0;
+}
+
 
 // Byte `offset` of the user data of the data track (sector = offset / 2048), or -1 past the end of the image.
 static int disc_byte(const Saturn *s, uint32_t offset)
@@ -233,8 +271,13 @@ static void route_sector(Saturn *s, uint32_t fad)
 // and moves in when the host frees sectors.  The end of the stream goes busy for two report frames, then shows the
 // pause state and raises PEND (and EFLS for a file read) — cd_end_pause below.
 // Play and file reads run at the drive's pace (150 sectors/s at double speed).
-#define REPORT_IDLE_CYCLES 448694u
 #define REPORT_SECTOR_DELAY 42480u
+// Saturnus cdb.cpp clocks the drive on the 11,289,600 Hz CD master clock against the 28,636,360 Hz SH-2:
+// after the last sector is buffered the drive still reports PLAY until the next short periodic report
+// (17712 CD clocks), then BUSY for two periodic reports (187065 clocks each) before PEND/PAUSE.
+#define CD_CLOCK_TO_SH2(clocks) ((unsigned)((uint64_t)(clocks) * 28636360u / 11289600u))
+#define PLAY_END_DETECT_CYCLES CD_CLOCK_TO_SH2(17712u)
+#define PERIODIC_REPORT_CYCLES CD_CLOCK_TO_SH2(187065u)
 // One video frame / 2.5: the drive hands over 150 sectors per second at double speed.
 
 // The emulated time the drive needs to hand over one sector of the stream at the configured speed.
@@ -280,8 +323,13 @@ static unsigned seek_time(Saturn *s, uint32_t from, uint32_t to)
     const uint32_t distance = to >= from ? to - from : from - to;
     if (seek_is_reference(s)) {
         const unsigned sector_clocks = 44100u * 256u / 150u;
-        const uint64_t clocks = 256000u + 2u * sector_clocks
-                              + (uint64_t)distance * (44100u * 256u) / 300000u / 2u;
+        // Saturnus cdb.cpp evaluates the stroke term in 32 bits (the product wraps for large
+        // deltas, and the compiler divides it as unsigned): reproduce that movie clock exactly.
+        const uint32_t stroke = (uint32_t)distance * (44100u * 256u);
+        const uint32_t stroke_clocks = stroke / 300000u / 2u;
+        // StartSeek (256000) + SEEK_START (2 sector clocks) + SEEK->PLAY and the first
+        // PLAY read (two more sector clocks before the first sector is delivered).
+        const uint64_t clocks = 256000u + 4u * sector_clocks + stroke_clocks;
         return (unsigned)(clocks * (uint64_t)sector_cycles(s) / sector_clocks);
     }
     const uint64_t bound = 30ull * saturn_frame_cycles(s);   // 500 ms at the frame clock used by the sector pacing
@@ -295,15 +343,30 @@ static void stream_fill(Saturn *s, int paced)
     SaturnCd *cd = &s->state.cdb;
     if (!cd->pend_count) return;
     const uint32_t before = cd->pend_fad;
+    const uint32_t end_fad = lead_out_fad(s);
     unsigned room = paced ? 1u : ~0u;
-    while (room-- && cd->pend_count && cd->pend_fad - FAD_ORIGIN < disc_sectors(s) && cd->buf_count < SATURN_CD_BUFFER) {
+    int routed = 0;
+    while (room-- && cd->pend_count && cd->pend_fad < end_fad) {
+        const uint32_t fad = cd->pend_fad;
+        if (fad_is_audio(s, fad)) {
+            cd->pend_fad++;
+            cd->pend_count--;
+            continue;
+        }
+        if (cd->buf_count >= SATURN_CD_BUFFER) break;
         route_sector(s, cd->pend_fad++);
         cd->pend_count--;
+        routed = 1;
     }
-    if (cd->pend_fad - FAD_ORIGIN >= disc_sectors(s)) cd->pend_count = 0;   // the disc ends
+    if (cd->pend_fad >= end_fad) cd->pend_count = 0;   // the disc ends
     if (cd->pend_fad != before) {
-        cd->hirq |= HIRQ_CSCT;
-        cd->report_cycles = REPORT_SECTOR_DELAY;
+        if (routed) {
+            cd->hirq |= HIRQ_CSCT;
+            cd->report_cycles = REPORT_SECTOR_DELAY;
+            if (getenv("SATURN_CD_SECTORS"))
+                fprintf(stderr, "sect f=%llu phase=%u fad=%x buf=%u\n",
+                        (unsigned long long)s->state.frame, s->state.video_phase, cd->pend_fad - 1, cd->buf_count);
+        }
     }
     cd->fad = cd->pend_fad;
     if (cd->buf_count == SATURN_CD_BUFFER) cd->hirq |= HIRQ_BFUL;
@@ -312,11 +375,17 @@ static void stream_fill(Saturn *s, int paced)
     // busy for about two periodic-report frames before the pause state is shown and the play-end IRQ is raised.
     cd->play_end = cd->fad;
     if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd end f%u fad=%x buf=%u\n", (unsigned)s->state.frame, cd->fad, cd->buf_count);
-    cd->status = ST_BUSY;
+    // The pickup is still on the last sector: the drive keeps reporting PLAY until the end is
+    // detected at the next short periodic report, then enters the BUSY pause before PEND.
+    cd->status = ST_PLAY;
     cd->end_efls = cd->pend_file;
     cd->pend_file = 0;
-    cd->end_pause_cycles = drive_fast() ? 0u : 2u * saturn_frame_cycles(s);
-    if (!cd->end_pause_cycles) cd_end_pause(s);
+    cd->end_detect_cycles = drive_fast() ? 0u : cd_clocks(s, 17712u);
+    cd->end_pause_cycles = drive_fast() ? 0u : 2u * cd_clocks(s, 187065u);
+    if (!cd->end_detect_cycles) {
+        cd->status = ST_BUSY;
+        if (!cd->end_pause_cycles) cd_end_pause(s);
+    }
 }
 
 static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
@@ -328,7 +397,7 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     cd->fad = fad;
     cd->pace_acc = 0;
     cd->seek_cycles = 0;
-    cd->end_pause_cycles = 0; cd->end_efls = 0;   // a new stream replaces a play end that has not landed yet
+    cd->end_detect_cycles = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;   // a new stream replaces a play end that has not landed yet
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
     cd->seek_cycles = drive_fast() ? 0 : seek_time(s, old_fad, fad);
     // StartSeek: BUSY while the pickup starts moving, then SEEK during the travel (Saturnus cdb.cpp).
@@ -568,7 +637,7 @@ static void command(Saturn *s)
                 cd->commands, cr1, cr2, cr3, cr4, s->state.cpu.pc, s->state.cpu.pr,
                 (unsigned long long)s->state.frame, (unsigned long long)s->state.cycles);
     cd->cmd_partial = 0; cd->results_read = 0;
-    if (!cd->report_cycles && s->disc) cd->report_cycles = REPORT_IDLE_CYCLES;
+    if (!cd->report_cycles && s->disc) cd->report_cycles = cd_clocks(s, 187065u);
     if (!s->disc) cd->status = ST_NODISC;
     cd->hirq |= HIRQ_CMOK;
     if (cd->auth_cycles) {
@@ -592,7 +661,7 @@ static void command(Saturn *s)
             break;
         }
         toc(s);
-        cd->hirq |= HIRQ_DRDY;
+        delayed_hirq(s, 128, HIRQ_DRDY);
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | 0x4000));           // DTREQ
         reg_set(s, REG_CR2, 0xcc);                                          // 204 words
         reg_set(s, REG_CR3, 0);
@@ -612,22 +681,23 @@ static void command(Saturn *s)
     case 0x04:                                                              // Initialize CD System
         reset_selectors(cd, 0xd4);
         cd->device_filter = 0;
-        cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;
+        cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0; cd->end_detect_cycles = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;
         if (!cd->auth_seek_cycles) {
             cd->status = s->disc ? ST_PAUSE : ST_NODISC;
             cd->fad = FAD_ORIGIN;
         }
         cd->seek_cycles = 0; cd->dir_cycles = 0; cd->root_cached = 0;
         cd->dir_lba = 0; cd->dir_size = 0;
-        cd->hirq |= HIRQ_ESEL;   // the selectors are reset: a game waits for this flag after the initialisation
         respond_status(s);
+        if (cr1 & 1u) delayed_hirq(s, 8192, HIRQ_MPED | HIRQ_EFLS | HIRQ_ECPY | HIRQ_EHST | HIRQ_ESEL | HIRQ_CMOK);
         break;
     case 0x06:                                                              // End Data Transfer
         if (cd->xfer_kind == 1 && cd->xfer_delete) drop_sectors(cd, cd->xfer_partition, cd->xfer_first, cd->xfer_count);
         {   // the response carries the number of words that were read from the data port (0xffffff when none)
+            const int active = cd->xfer_kind != 0;
             const uint32_t words = cd->xfer_kind ? cd->xfer_pos / 2 : 0;
             cd->xfer_kind = 0; cd->xfer_delete = 0;
-            cd->hirq |= HIRQ_EHST;
+            if (active) delayed_hirq(s, 130, HIRQ_EHST);
             reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | (words ? words >> 16 & 0xff : 0xff)));
             reg_set(s, REG_CR2, words ? (uint16_t)words : 0xffff); reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         }
@@ -672,7 +742,12 @@ static void command(Saturn *s)
             case 0x48: drop_sectors(cd, part, 0, sectors); break;
             }
         }
-        cd->hirq |= HIRQ_ESEL; respond_status(s); break;
+        respond_status(s);
+        if ((cr1 >> 8) == 0x48u)
+            delayed_hirq(s, flags ? 300 : 150, HIRQ_ESEL);
+        else
+            delayed_hirq(s, 96, HIRQ_ESEL);
+        break;
     }
     case 0x11: {                                                            // Seek, Stop, or Pause
         const uint32_t target = (uint32_t)(cr1 & 0xff) << 16 | cr2;
@@ -682,6 +757,7 @@ static void command(Saturn *s)
         cd->pend_file = 0;
         cd->seek_cycles = 0;
         cd->pace_acc = 0;
+        cd->end_detect_cycles = 0;
         cd->end_pause_cycles = 0;
         cd->end_efls = 0;
         cd->status = !target && s->disc ? ST_STANDBY : ST_PAUSE;
@@ -690,7 +766,7 @@ static void command(Saturn *s)
         break;
     }
     case 0x12:                                                              // Scan
-        cd->end_pause_cycles = 0; cd->end_efls = 0;
+        cd->end_detect_cycles = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;
         cd->status = ST_PAUSE; cd->hirq |= HIRQ_PEND; respond_status(s); break;
     case 0x54: {                                                            // Get Sector Info: frame address of a buffered sector, XA subheader
         const unsigned i = cr2 & 0xff;
@@ -718,7 +794,7 @@ static void command(Saturn *s)
         const unsigned first = cr2, count = cr4;
         const unsigned avail = first < sectors ? sectors - first : 0;
         cd->calc_words = (uint32_t)(count < avail ? count : avail) * (SECTOR_USER / 2);
-        cd->hirq |= HIRQ_ESEL; respond_status(s); break;
+        respond_status(s); delayed_hirq(s, 240, HIRQ_ESEL); break;
     }
     case 0x53:                                                              // Get Actual Size
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | cd->options << 4 | (cd->calc_words >> 16 & 0xff))); reg_set(s, REG_CR2, (uint16_t)cd->calc_words);
@@ -731,15 +807,15 @@ static void command(Saturn *s)
         cd->xfer_partition = part; cd->xfer_kind = 1; cd->xfer_pos = 0; cd->xfer_first = (uint16_t)first;
         cd->xfer_count = (uint16_t)(count > (unsigned)(sectors - first) ? sectors - first : count);
         cd->xfer_delete = (cr1 >> 8) == 0x63;
-        cd->hirq |= HIRQ_DRDY;
         respond_status(s);
+        delayed_hirq(s, 460, HIRQ_DRDY);
         reg_set(s, REG_CR1, (uint16_t)(reg_get(s, REG_CR1) | 0x4000)); // DTREQ
         break;
     }
     case 0x62:                                                              // Delete Sector Data
         drop_sectors(cd, part, cr2, cr4 == 0xffff ? sectors : cr4);
-        cd->hirq |= HIRQ_EHST;
         respond_status(s);
+        delayed_hirq(s, 485, HIRQ_EHST);
         break;
     case 0xe0:                                                              // Authenticate Device
         respond_status(s);
@@ -795,13 +871,23 @@ unsigned saturn_cd_deadline(const Saturn *s)
     if (cd->auth_seek_cycles && cd->auth_seek_cycles < d) d = cd->auth_seek_cycles;
     if (cd->startup_cycles && cd->startup_cycles < d) d = cd->startup_cycles;
     if (cd->cmd_cycles && cd->cmd_cycles < d) d = cd->cmd_cycles;
+    if (cd->end_detect_cycles && cd->end_detect_cycles < d) d = cd->end_detect_cycles;
     if (cd->end_pause_cycles && cd->end_pause_cycles < d) d = cd->end_pause_cycles;
+    if (cd->delayed_hirq_cycles && cd->delayed_hirq_cycles < d) d = (unsigned)cd->delayed_hirq_cycles;
     return d ? d : 1;
 }
 
 static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycles)
 {
     SaturnCd *cd = &s->state.cdb;
+    if (cd->delayed_hirq_cycles) {
+        if (cycles >= cd->delayed_hirq_cycles) {
+            cd->delayed_hirq_cycles = 0;
+            cd->hirq |= cd->delayed_hirq;
+            cd->delayed_hirq = 0;
+            sync(s);
+        } else cd->delayed_hirq_cycles -= cycles;
+    }
     if (cd->auth_seek_cycles && cycles >= cd->auth_seek_cycles) {
         cd->auth_seek_cycles = 0;
         if (cd->status == ST_BUSY) cd->status = ST_PAUSE;
@@ -833,14 +919,23 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
         if (!cd->pace_acc) cd->status = ST_SEEK;
     }
     if (cd->report_cycles && cycles >= cd->report_cycles) {
-        cd->report_cycles = REPORT_IDLE_CYCLES;
+        cd->report_cycles = cd_clocks(s, 187065u);
         cd->hirq |= HIRQ_SCDQ;
         if (cd->results_read && !cd->cmd_partial && !cd->cmd_cycles) respond_periodic_status(s);
         sync(s);
     } else if (cd->report_cycles) {
         cd->report_cycles -= cycles;
     }
-    if (cd->end_pause_cycles) {
+    int end_detected = 0;
+    if (cd->end_detect_cycles) {
+        if (cycles >= cd->end_detect_cycles) {
+            cd->end_detect_cycles = 0;
+            cd->status = ST_BUSY;
+            end_detected = 1;
+            if (!cd->end_pause_cycles) cd_end_pause(s);
+        } else cd->end_detect_cycles -= cycles;
+    }
+    if (!end_detected && cd->end_pause_cycles) {
         if (cycles >= cd->end_pause_cycles) cd_end_pause(s);
         else cd->end_pause_cycles -= cycles;
     }
@@ -872,9 +967,15 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
         }
     }
     if (drive_fast() && cd->pend_count && !cd->seek_cycles) stream_fill(s, 0);
-    else if (cd->pend_count && !cd->seek_cycles) {   // the drive delivers one sector every 1/150 s of emulated time
+    else if (cd->pend_count && !cd->seek_cycles) {   // 150 data sectors/s, 75 CD-DA audio sectors/s
         cd->pace_acc += credit;
-        while (cd->pend_count && cd->pace_acc >= sector_cycles(s)) { cd->pace_acc -= sector_cycles(s); stream_fill(s, !drive_fast()); sync(s); }
+        for (;;) {
+            const unsigned period = sector_cycles(s) * (fad_is_audio(s, cd->pend_fad) ? 2u : 1u);
+            if (!cd->pend_count || cd->pace_acc < period) break;
+            cd->pace_acc -= period;
+            stream_fill(s, !drive_fast());
+            sync(s);
+        }
     }
     if (!cd->cmd_cycles) return;
     if (cycles < cd->cmd_cycles) {
@@ -893,21 +994,22 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
             cd->log_total++;
         }
     }
-    if (getenv("SATURN_CD_LOG")) fprintf(stderr, "  -> %04x %04x %04x %04x hirq=%04x\n", reg_get(s, REG_CR1), reg_get(s, REG_CR2), reg_get(s, REG_CR3), reg_get(s, REG_CR4), (unsigned)cd->hirq);
+    if (getenv("SATURN_CD_LOG")) fprintf(stderr, "  -> f=%llu phase=%u cmd=%04x %04x %04x %04x hirq=%04x\n", (unsigned long long)s->state.frame, s->state.video_phase, cd->cmd_words[0], cd->cmd_words[1], cd->cmd_words[2], cd->cmd_words[3], (unsigned)cd->hirq);
 }
 
 // Most ticks reach no drive event: every running countdown stays above zero and they only move down.
 void saturn_cd_advance(Saturn *s, unsigned cycles)
 {
     SaturnCd *cd = &s->state.cdb;
+
 #define LATER(x) ((x) - 1u >= cycles)   /* idle (0 wraps) or expiring after this tick */
     if (!cd->pend_count && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
-        LATER(cd->report_cycles) && LATER(cd->end_pause_cycles) && LATER(cd->dir_seek_cycles) &&
-        LATER(cd->dir_cycles) && LATER(cd->seek_cycles) && LATER(cd->cmd_cycles)) {
+        LATER(cd->report_cycles) && LATER(cd->end_detect_cycles) && LATER(cd->end_pause_cycles) && LATER(cd->dir_seek_cycles) &&
+        LATER(cd->dir_cycles) && LATER(cd->seek_cycles) && LATER(cd->cmd_cycles) && LATER(cd->delayed_hirq_cycles)) {
 #define PASS(x) if (x) (x) -= cycles
         PASS(cd->auth_seek_cycles); PASS(cd->auth_cycles); PASS(cd->startup_cycles); PASS(cd->report_cycles);
-        PASS(cd->end_pause_cycles); PASS(cd->dir_seek_cycles); PASS(cd->dir_cycles); PASS(cd->seek_cycles);
-        PASS(cd->cmd_cycles);
+        PASS(cd->end_detect_cycles); PASS(cd->end_pause_cycles); PASS(cd->dir_seek_cycles); PASS(cd->dir_cycles); PASS(cd->seek_cycles);
+        PASS(cd->cmd_cycles); PASS(cd->delayed_hirq_cycles);
 #undef PASS
 #undef LATER
         return;
@@ -969,7 +1071,7 @@ void saturn_cd_boot_hle(Saturn *s)
     cd->hirq = (cd->hirq & (uint16_t)~HIRQ_DCHG) | HIRQ_SCDQ;
     cd->results_read = 1;
     cd->auth_type = disc_auth_type(s);
-    cd->report_cycles = REPORT_IDLE_CYCLES;
+    cd->report_cycles = cd_clocks(s, 187065u);
     respond_periodic_status(s);
     sync(s);
 }
@@ -985,7 +1087,12 @@ void saturn_cd_write(Saturn *s, uint32_t address, unsigned width, uint32_t value
         cd->cmd_words[1] = reg_get(s, REG_CR2);
         cd->cmd_words[2] = reg_get(s, REG_CR3);
         cd->cmd_words[3] = (uint16_t)value;
-        cd->cmd_cycles = COMMAND_CYCLES;
+        {
+            const unsigned base = cd_clocks(s, 84);
+            const uint64_t now = s->state.cycles + s->owed, bus = s->state.bus_until;
+            const unsigned lead = bus > now && bus - now < 0x10000u ? (unsigned)(bus - now) : 0u;
+            cd->cmd_cycles = base + lead;
+        }
         cd->hirq &= (uint16_t)~HIRQ_CMOK;
     }
     sync(s);   // the generic store may have overwritten HIRQ; its value lives in the block state
