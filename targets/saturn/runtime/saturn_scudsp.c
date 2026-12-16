@@ -454,6 +454,13 @@ void saturn_scudsp_reset(Saturn *s)
     d->next = d->prog[0];
 }
 
+uint32_t saturn_scudsp_deadline(const Saturn *s)
+{
+    const SaturnScuDsp *d = &s->state.scu_dsp;
+    if (!dsp_running(d)) return UINT32_MAX;
+    return d->cycle_acc < 0 ? (uint32_t)(1 - d->cycle_acc) : 1u;
+}
+
 void saturn_scudsp_tick(Saturn *s, unsigned cycles)
 {
     SaturnScuDsp *d = &s->state.scu_dsp;

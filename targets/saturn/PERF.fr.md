@@ -14,3 +14,12 @@ Audit rapide à chaque lecture de code ; les gains non chiffrés ne sont pas mes
 - À faire : `v1_plot` reteste le clipping, le maillage et le mélange à chaque
   pixel, même quand PMOD les désactive.
 - Le shader `video/shaders/vdp1.comp` n'a pas été audité.
+
+## 16 décembre 2026 : échéances du lot de ticks (`runtime/saturn_devices.c`)
+
+- **Fait** (fidélité) : DMAC SH-2, DSP SCU et VDP1 bornent le lot. Le coût n'est
+  pas mesuré : un DSP en marche force un lot d'un cycle.
+- À faire : exécuter le DSP par tranches jusqu'à son prochain accès à la work RAM
+  au lieu de couper le lot à chaque instruction.
+- À faire : `chainable()` appelle `getenv("DEEPEEL_SAT_NOCHAIN")` à chaque fois ;
+  `read_bus` appelle aussi `getenv`. Mettre en cache.

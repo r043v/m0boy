@@ -213,6 +213,7 @@ typedef struct {
     uint8_t vdp1_drawing;      /* the command list is being walked */
     uint8_t vdp1_gpu;          /* the video device rasterised the list itself: walk for timing only */
     int32_t vdp1_credit;       /* master cycles the walk may still spend (Saturnus CycleCounter) */
+    uint32_t vdp1_since, vdp1_wait;   /* VDP1 event: cycles since the last walk, cycles from it to the next one */
     uint32_t vdp1_cur;         /* current command address, in bytes */
     uint32_t vdp1_ret;         /* return address for a sublist, or 0xffffffff */
     int32_t vdp1_sys_x, vdp1_sys_y;                                  /* system clipping (inclusive) */

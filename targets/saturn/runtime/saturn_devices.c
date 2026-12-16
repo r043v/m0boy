@@ -466,7 +466,16 @@ static uint32_t cycles_to_event(const Saturn *s)
         const uint64_t c = ((uint64_t)(0x100u - oc[0x81]) << k) - st->wdt_acc;
         if (c < d) d = (uint32_t)(c ? c : 1);
     }
-    uint32_t x = saturn_cd_deadline(s); if (x < d) d = x;
+    // The SH-2 DMAC and the SCU DSP write the work RAM as time passes, and the DSP keeps at most 64 cycles of
+    // credit: a batch must not straddle their next unit.
+    for (unsigned ch = 0; ch < 2; ch++) {
+        const SaturnDmaChannel *dma = &st->dmac[ch];
+        if (!dma->active) continue;
+        const uint32_t c = dma->cost > dma->acc ? (uint32_t)(dma->cost - dma->acc) : 1u;
+        if (c < d) d = c;
+    }
+    uint32_t x = saturn_scudsp_deadline(s); if (x < d) d = x;
+    x = saturn_cd_deadline(s); if (x < d) d = x;
     x = saturn_snd_deadline(s); if (x < d) d = x;
     const uint64_t now = st->cycles;
     const uint64_t at[2] = { st->smpc_rtc_next, st->smpc_done };
@@ -475,8 +484,10 @@ static uint32_t cycles_to_event(const Saturn *s)
         const uint64_t c = at[i] > now ? at[i] - now : 1;
         if (c < d) d = (uint32_t)c;
     }
-    // The VDP1 walk must be advanced every ~263 cycles, like the reference's VDP1 event.
-    if (st->vdp1_drawing && d > 263u) d = 263u;
+    if (st->vdp1_drawing) {   // the next VDP1 walk (it may reach END and raise an interrupt)
+        const uint32_t c = st->vdp1_wait > st->vdp1_since ? st->vdp1_wait - st->vdp1_since : 1u;
+        if (c < d) d = c;
+    }
     return d ? d : 1;
 }
 
@@ -541,6 +552,20 @@ void saturn_smpc_service(Saturn *s)
     }
 }
 
+// The VDP1 is an event, not a per-tick consumer (Saturnus VDP1::Update): the next walk comes max(263, -credit)
+// cycles after the previous one, so the result does not depend on how the ticks are cut.
+static int vdp1_event(Saturn *s, unsigned cycles)
+{
+    SaturnState *st = &s->state;
+    if (!st->vdp1_drawing) return 0;
+    st->vdp1_since += cycles;
+    if (st->vdp1_since < st->vdp1_wait) return 0;
+    const int end = saturn_vdp1_walk(s, st->vdp1_since);
+    st->vdp1_since = 0;
+    st->vdp1_wait = st->vdp1_credit < -263 ? (uint32_t)-st->vdp1_credit : 263u;
+    return end;
+}
+
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
     uint8_t *oc = saturn_onchip(&s->state);
@@ -556,7 +581,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         smpc_rtc_second(s);
         s->state.smpc_rtc_next += 60u * (uint64_t)saturn_frame_cycles(s);
     }
-    if (saturn_vdp1_walk(s, cycles) > 0) {   // VDP1 reached END: SCU 'sprite draw end'
+    if (vdp1_event(s, cycles) > 0) {   // VDP1 reached END: SCU 'sprite draw end'
         s->state.vdp1_regs[0x11] |= 2u;
         raise_irq(s, SATURN_IRQ_SPRITE);
         trigger(s, 6);

@@ -472,6 +472,7 @@ void saturn_vdp1_start(Saturn *s)
     st->vdp1_cur = 0;
     st->vdp1_ret = 0xffffffffu;
     st->vdp1_credit = 263;                                // Saturnus StartDrawing(): CycleCounter = 263
+    st->vdp1_since = st->vdp1_wait = 0;                   // and the first walk comes at once
     st->vdp1_sys_x = 511; st->vdp1_sys_y = 255;
     st->vdp1_usr_x0 = st->vdp1_usr_y0 = 0;
     st->vdp1_usr_x1 = 511; st->vdp1_usr_y1 = 255;
