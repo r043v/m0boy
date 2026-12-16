@@ -32,6 +32,13 @@ Audit rapide à chaque lecture de code ; les gains non chiffrés ne sont pas mes
 recompilation. `getenv` n'apparaît pas (moins de 0,5 %) : sa mise en cache,
 notée plus haut, n'est pas prioritaire.
 
+## 16 décembre 2026 : interlock de chargement (`runtime/sh2.c`)
+
+- **Fait** : `load_interlock` faisait deux `switch` par instruction ; une table de
+  64 Kio d'entrées (registres lus et registre chargé par opcode), construite au
+  démarrage à partir des mêmes règles, les remplace. Sur 2 000 trames de NiGHTS :
+  41,4–43,6 s avant, 39,2–40,7 s après, capture WRAM identique bit à bit.
+
 ## 16 décembre 2026 : 68000 son (`runtime/saturn_m68k.c`)
 
 - **Fait** (fidélité) : le dépassement d'une tranche est reporté sur la suivante ;

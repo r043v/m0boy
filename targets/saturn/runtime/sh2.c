@@ -1650,20 +1650,24 @@ static int bup_hle_init(Saturn *s)
 
 // A memory load interlocks with the next instruction reading its destination.
 // Track issue order, including the slot of a delayed control transfer.
-static unsigned load_interlock(SaturnCpu *c, unsigned op)
+// Destination loaded by op, as the value of pending_load.
+static unsigned load_destination(unsigned op)
+{
+    const unsigned n = (op >> 8) & 15, lo = op & 15;
+    switch (op >> 12) {
+    case 0: return lo >= 12 && lo <= 14 ? n + 1 : 0;
+    case 5: case 9: case 13: return n + 1;
+    case 6: return lo < 7 && lo != 3 ? n + 1 : 0;
+    case 8: return n == 4 || n == 5;
+    case 12: return n >= 4 && n <= 6;
+    }
+    return 0;
+}
+
+// Whether op reads register r.
+static int load_use(unsigned op, unsigned r)
 {
     const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, lo = op & 15;
-    const unsigned prev = c->pending_load;
-    c->pending_load = 0;
-    switch (op >> 12) {
-    case 0: if (lo >= 12 && lo <= 14) c->pending_load = n + 1; break;
-    case 5: case 9: case 13: c->pending_load = n + 1; break;
-    case 6: if (lo < 7 && lo != 3) c->pending_load = n + 1; break;
-    case 8: if (n == 4 || n == 5) c->pending_load = 1; break;
-    case 12: if (n >= 4 && n <= 6) c->pending_load = 1; break;
-    }
-    if (!prev) return 0;
-    const unsigned r = prev - 1;
     switch (op >> 12) {
     case 0:
         if (lo == 3) return r == n; // BRAF, BSRF
@@ -1681,6 +1685,26 @@ static unsigned load_interlock(SaturnCpu *c, unsigned op)
     case 12: return !r && (n <= 2 || n >= 8);
     default: return 0;
     }
+}
+
+// Both answers depend on the opcode alone: registers read in the low half, pending_load above.
+static uint32_t interlock_table[0x10000];
+__attribute__((constructor)) static void build_interlock_table(void)
+{
+    for (unsigned op = 0; op < 0x10000u; op++) {
+        uint32_t entry = load_destination(op) << 16;
+        for (unsigned r = 0; r < 16; r++)
+            if (load_use(op, r)) entry |= 1u << r;
+        interlock_table[op] = entry;
+    }
+}
+
+static inline unsigned load_interlock(SaturnCpu *c, unsigned op)
+{
+    const uint32_t entry = interlock_table[op];
+    const unsigned prev = c->pending_load;
+    c->pending_load = entry >> 16;
+    return prev ? (entry >> (prev - 1)) & 1u : 0;
 }
 
 static int bios_hle(Saturn *s, uint32_t pc)
