@@ -23,3 +23,11 @@ Audit rapide à chaque lecture de code ; les gains non chiffrés ne sont pas mes
   au lieu de couper le lot à chaque instruction.
 - À faire : `chainable()` appelle `getenv("DEEPEEL_SAT_NOCHAIN")` à chaque fois ;
   `read_bus` appelle aussi `getenv`. Mettre en cache.
+
+## 16 décembre 2026 : profil du rejeu NiGHTS (2000 trames, `perf`, capture WRAM)
+
+`step_inner` 31 %, `sequential` 9 %, `slave_catch_up` 7 %, `saturn_step` 5 %,
+`saturn_devices_tick` 5 %, `cache_read` 5 %, `fetch` 4 %, `write_bus` 4 %,
+`read_bus` 4 %, `load_interlock` 4 %. Le SH-2 domine : c'est la cible de la
+recompilation. `getenv` n'apparaît pas (moins de 0,5 %) : sa mise en cache,
+notée plus haut, n'est pas prioritaire.
