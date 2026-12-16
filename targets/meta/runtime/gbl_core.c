@@ -2713,3 +2713,43 @@ uint32_t gbl_state_bytes(void) {
     io_counting = 0;
     return n;
 }
+
+/* ---- BizHawk savestate import hooks (gbl_bizstate.c) ---------------------- */
+void gbl_bizstate_core_apply(uint8_t ram_enable, uint8_t lo, uint8_t hi,
+        uint8_t mode, uint32_t div_base_, uint32_t tima_sync_,
+        uint16_t hdma_src_, uint16_t hdma_dst_, uint8_t hdma_len_,
+        uint8_t hdma_active_) {
+    mbc.ram_enable = ram_enable; mbc.lo = lo; mbc.hi = hi; mbc.mode = mode;
+    map_rom_bank(); map_eram();
+    div_base = div_base_; tima_sync = tima_sync_;
+    serial_done = tima_sync_; serial_busy = 0;   /* a mid-transfer serial byte is dropped */
+    core_has_next = 0; core_dirty = 1; core_next = 0;
+    gbl_timer_state.tima_irq_at = 0; gbl_timer_state.tima_irq_pending = 0;
+#if GBL_CGB
+    hdma_src = hdma_src_; hdma_dst = hdma_dst_; hdma_len = hdma_len_;
+    gbl_hdma_active = hdma_active_;
+    cgb_dma_running = cgb_dma_pos = cgb_dma_restart = cgb_dma_inside = 0;
+#else
+    (void)hdma_src_; (void)hdma_dst_; (void)hdma_len_; (void)hdma_active_;
+#endif
+}
+void gbl_bizstate_post(uint8_t btns) {
+    buttons = btns;
+    joypad_update();
+#if GBL_ERAM_SIZE > 0 && GBL_ERAM_ON_SD
+    eram_reset();
+#endif
+    map_pages();
+    core_invalidate();
+}
+#if GBL_RTC && GBL_MBC == 3
+void gbl_bizstate_rtc_apply(uint8_t s, uint8_t m, uint8_t h, uint16_t days,
+        uint8_t halted, uint8_t carry, const uint8_t latched[5]) {
+    rtc.S = s; rtc.M = m; rtc.H = h;
+    rtc.days = days; rtc.halted = halted; rtc.carry = carry;
+    memcpy(rtc.latched, latched, 5);
+    rtc.frame_anchor = gbl_frame; rtc.wall_anchor = gbl_platform_rtc();
+    rtc.carry_ref = rtc.days;    /* closest anchor: no carry pending yet */
+    rtc.armed = rtc.dirty = rtc.pending = 0;
+}
+#endif

@@ -71,3 +71,22 @@ extern uint8_t gbl_eram[GBL_ERAM_SIZE];
 #endif
 
 #endif
+
+/* Save-state import (gbl_bizstate.c): apply hooks for the internals that
+ * stay private to each module. */
+void gbl_bizstate_core_apply(uint8_t ram_enable, uint8_t lo, uint8_t hi,
+        uint8_t mode, uint32_t div_base, uint32_t tima_sync,
+        uint16_t hdma_src, uint16_t hdma_dst, uint8_t hdma_len,
+        uint8_t hdma_active);
+void gbl_bizstate_post(uint8_t buttons);
+void gbl_ppu_state_load(uint32_t line_start, uint32_t next_stage_off,
+        uint8_t ly, uint8_t stage, uint8_t mode, uint8_t win_line,
+        uint8_t lcd_on, uint8_t stat_modes, uint8_t lyc_line);
+void gbl_apu_state_load(const uint8_t on[4], const uint8_t dac[4],
+        const uint16_t length[4], const uint8_t vol[4], const uint8_t env[4],
+        uint16_t sweep_shadow, uint8_t sweep_timer, uint8_t sweep_on,
+        uint16_t lfsr);
+#if GBL_RTC && GBL_MBC == 3
+void gbl_bizstate_rtc_apply(uint8_t s, uint8_t m, uint8_t h, uint16_t days,
+        uint8_t halted, uint8_t carry, const uint8_t latched[5]);
+#endif

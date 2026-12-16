@@ -289,3 +289,25 @@ void gbl_apu_state_io(gbl_state_fn io, void *ctx, int load) {
     io(&seq_acc, sizeof(seq_acc), ctx);
     io(&seq_step, sizeof(seq_step), ctx);
 }
+
+/* BizHawk import (gbl_bizstate.c): audible state exact, phases and the
+ * frame sequencer restart (gambatte has no explicit step counter). */
+void gbl_apu_state_load(const uint8_t on[4], const uint8_t dac[4],
+        const uint16_t length[4], const uint8_t vol[4], const uint8_t env[4],
+        uint16_t sweep_shadow_, uint8_t sweep_timer_, uint8_t sweep_on_,
+        uint16_t lfsr_) {
+    for (int c = 0; c < 4; c++) {
+        ch[c].on = on[c]; ch[c].dac = dac[c]; ch[c].length = length[c];
+        ch[c].vol = vol[c]; ch[c].env_timer = env[c];
+        ch[c].phase = 0;
+    }
+    ch[0].freq = NR(0x13) | (NR(0x14) & 7) << 8;
+    ch[1].freq = NR(0x18) | (NR(0x19) & 7) << 8;
+    ch[2].freq = NR(0x1D) | (NR(0x1E) & 7) << 8;
+    update_freq(0); update_freq(1); update_freq(2);
+    ch[3].inc = noise_inc(NR(0x22));
+    sweep_shadow = sweep_shadow_; sweep_timer = sweep_timer_;
+    sweep_on = sweep_on_;
+    lfsr = lfsr_;
+    seq_acc = 0; seq_step = 0;
+}

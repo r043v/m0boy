@@ -1458,3 +1458,37 @@ void gbl_ppu_state_io(gbl_state_fn io, void *ctx, int load) {
 #endif
     update_due();
 }
+
+/* BizHawk import (gbl_bizstate.c): the line state machine from the
+ * recording, then the same voiding gbl_ppu_state_io does on load. */
+void gbl_ppu_state_load(uint32_t line_start_, uint32_t next_stage_off_,
+        uint8_t ly_, uint8_t stage_, uint8_t mode_, uint8_t win_line_,
+        uint8_t lcd_on_, uint8_t stat_modes_, uint8_t lyc_line__) {
+    uint8_t lyc_line_ = lyc_line__; (void)lyc_line_;
+    {   /* line_start/off_start/ly/stage/mode/win_line/lcd_on are member
+         * macros (P.x): assign through them, with _-suffixed parameters */
+        uint32_t ls = line_start_;
+        line_start = ls; off_start = ls;
+        next_stage_off = next_stage_off_; ly = ly_; stage = stage_;
+        mode = mode_; win_line = win_line_; lcd_on = lcd_on_;
+        P.stat_modes = stat_modes_; P.lyc_line = lyc_line_;
+    }
+    stat_line = 0;
+    P.m0_start = (uint16_t)((252u << gbl_dshift) + (GBL_PPU_REF + 0u));
+    P.evt_dirty = 1; ppu_moved = 1; P.spr_ly = 0xFF;
+    gbl_oam_dirty = 1;
+    gbl_ppu_palette_changed();
+    bgp_byte_bgp = -1;
+#if GBL_PPU_PAL32
+    pal32_bgp = -1;
+#endif
+#if GBL_LINE_SIGNATURE
+    for (unsigned i = 0; i < 384; i++) tile_ver[i]++;
+    for (unsigned i = 0; i < 64; i++) gbl_ppu_map_ver[i]++;
+    tile_epoch++;
+#endif
+#if GBL_FRAME_SIGNATURE
+    content_epoch++;
+#endif
+    update_due();
+}

@@ -419,6 +419,14 @@ void gbl_setf(uint8_t f);
 typedef void (*gbl_state_fn)(void *data, uint32_t bytes, void *ctx);
 void gbl_state_io(gbl_state_fn io, void *ctx, int load);
 uint32_t gbl_state_bytes(void);
+/* Load a gambatte "newstate" serialization (BizHawk's Core.bin member of a
+ * savestate-anchored BK2, after zstd and the int32 length prefix): parses the
+ * unframed SyncState stream of the recording library's layout and applies it
+ * through gbl_state_io.  Call after gbl_reset with the ROM and BIOS in place,
+ * at an instruction boundary; returns 0 on success, nonzero otherwise (the
+ * machine state is then untouched).  The layout is the one the state was
+ * written with — a revision mismatch is a clean refusal, not corruption. */
+uint32_t gbl_bizstate_load(const uint8_t *st, uint32_t n);
 /* Set by the frontend: gbl_platform_safe_point() is called at the next
  * interrupt check, between two instructions with gbr.pc exact. */
 extern uint8_t gbl_safe_request;
