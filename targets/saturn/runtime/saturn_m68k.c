@@ -123,6 +123,7 @@ static void load_core(Saturn *s)
     core->pc = s->state.snd.pc; core->usp = s->state.snd.usp; core->sr = s->state.snd.sr;
     core->stopped = s->state.snd.stopped; core->fault = 0;
     core->ext_rd = bus_read; core->ext_wr = bus_write; core->ext_level = bus_level; core->ext_ack = bus_ack; core->ext_user = s;
+    core->ext_rd_wait = 2;   // sound RAM: 6-cycle reads, 4-cycle writes (Saturnus SoundCPU_BusRead/ReadInstr)
     core->wait_ram = wait_ram; core->wait_user = s;
     core->wait.length = 0;   // the scratch core serves every machine of the thread
 }
@@ -196,9 +197,9 @@ unsigned saturn_snd_deadline(const Saturn *s)
 {
     if (!s->state.snd.on) return UINT32_MAX;
     if (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) return 1;   // the interrupt line is asserted: raised again after every instruction
-    const uint32_t budget = s->state.snd.budget;
+    const int32_t budget = (int32_t)s->state.snd.budget;   // negative: cycles the last slice ran over
     const unsigned ratio = sound_clock_ratio(s);
-    return budget >= 64000u ? 1u : (64000u - budget + ratio - 1) / ratio;
+    return budget >= 64000 ? 1u : ((unsigned)(64000 - budget) + ratio - 1) / ratio;
 }
 
 int saturn_snd_tick(Saturn *s, unsigned cycles)
@@ -207,11 +208,12 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
       if (at >= 0 && !done && (long)s->state.frame >= at) { done = 1; FILE *f = fopen(getenv("DEEPEEL_SAT_SNDDUMP_FILE") ? getenv("DEEPEEL_SAT_SNDDUMP_FILE") : "snd.bin", "wb"); if (f) { fwrite(s->state.sound, 1, sizeof s->state.sound, f); fclose(f); } } }
     if (!s->state.snd.on) return 0;
     s->state.snd.budget += cycles * sound_clock_ratio(s);
-    if (s->state.snd.budget < 64000u) return (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) != 0;
-    const uint32_t run = s->state.snd.budget / 1000u;
-    s->state.snd.budget -= run * 1000u;
+    if ((int32_t)s->state.snd.budget < 64000) return (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) != 0;
     load_core(s);
-    md_full_ext_run(core, run);
+    const uint32_t before = core->cycles;
+    md_full_ext_run(core, s->state.snd.budget / 1000u);
+    const uint32_t run = core->cycles - before;   // whole instructions: the excess is owed by the next slice
+    s->state.snd.budget -= run * 1000u;
     store_core(s);
     if (dbg() && (s->state.frame & 63) == 0 && !(s->state.snd.budget & 1023)) fprintf(stderr, "snd: f%llu pc=%06x sr=%04x stopped=%d\n", (unsigned long long)s->state.frame, core->pc, core->sr, core->stopped);
     // one SCSP sample every 256 cycles: timers count samples through their 2^TxCTL prescalers and overflow into SCIPD/MCIPD

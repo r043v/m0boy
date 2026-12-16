@@ -40,6 +40,7 @@ static inline uint8_t md_rd8(MdFull *m, uint32_t a) {
     a &= 0xffffffu;
 #ifdef MD_EXT_BUS
     if (m->ext_rd) {
+        m->cycles += m->ext_rd_wait; m->frame_cycles += m->ext_rd_wait;
         if ((a >> 20) + 1u == m->win_ram_tag) return m->win_ram[a & 0xffffu];
         if (a - m->win_rom_lo < m->win_rom_len) return m->win_rom[a];
         return (uint8_t)m->ext_rd(m->ext_user, a, 1u);
@@ -55,6 +56,7 @@ static inline uint16_t md_rd16(MdFull *m, uint32_t a) {
     a &= 0xffffffu;
 #ifdef MD_EXT_BUS
     if (m->ext_rd) {
+        m->cycles += m->ext_rd_wait; m->frame_cycles += m->ext_rd_wait;
         if ((a >> 20) + 1u == m->win_ram_tag)
             return (uint16_t)(m->win_ram[a & 0xffffu] << 8 | m->win_ram[(a + 1u) & 0xffffu]);
         if (a - m->win_rom_lo < m->win_rom_len) return (uint16_t)(m->win_rom[a] << 8 | m->win_rom[a + 1u]);

@@ -895,7 +895,9 @@ static void intback_schedule(Saturn *s, int status, int command)
     s->state.intback_next = 0;
     s->state.smpc[SMPC_SF] = 1;
     s->state.smpc_done = s->state.cycles + wait + smpc_cycles(s, clocks);
-    if (command) {   // INTBACK holds SF until Saturnus's measured release phase; the report itself stays on time
+    // Only the time-optimised peripheral read (IREG1 bit 1 clear) delays the scan to the end of the frame; a status
+    // request releases SF when the command completes (Saturnus smpc.cpp).
+    if (command && !status && !(s->state.smpc[0x03] & 2u)) {   // hold SF until Saturnus's measured release phase
         const unsigned phase = s->state.video_phase;
         const unsigned sf_phase = 388268u;   // measured Saturnus SF release phase in 352-dot mode
         s->state.smpc_sf_until = s->state.cycles +

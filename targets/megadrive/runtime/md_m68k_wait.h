@@ -10,7 +10,7 @@
  * Interpreted and recompiled instructions are followed alike. */
 #include "md_m68k_ops.h"
 
-static inline uint16_t md_wait_word(MdFull *m, uint32_t a) {
+static inline uint16_t md_wait_peek(MdFull *m, uint32_t a) {
 #ifdef MD_TRACE
     ++md_trace.quiet;
     const uint16_t v = md_rd16(m, a);
@@ -19,6 +19,13 @@ static inline uint16_t md_wait_word(MdFull *m, uint32_t a) {
 #else
     return md_rd16(m, a);
 #endif
+}
+/* The decoder only looks: it must not charge the wait states of a real bus read. */
+static inline uint16_t md_wait_word(MdFull *m, uint32_t a) {
+    const uint32_t cycles = m->cycles, frame = m->frame_cycles;
+    const uint16_t v = md_wait_peek(m, a);
+    m->cycles = cycles; m->frame_cycles = frame;
+    return v;
 }
 
 /* Does the branch at `tail`, just taken to `head`, close a wait loop? */

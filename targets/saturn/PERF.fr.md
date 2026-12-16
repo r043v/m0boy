@@ -31,3 +31,12 @@ Audit rapide à chaque lecture de code ; les gains non chiffrés ne sont pas mes
 `read_bus` 4 %, `load_interlock` 4 %. Le SH-2 domine : c'est la cible de la
 recompilation. `getenv` n'apparaît pas (moins de 0,5 %) : sa mise en cache,
 notée plus haut, n'est pas prioritaire.
+
+## 16 décembre 2026 : 68000 son (`runtime/saturn_m68k.c`)
+
+- **Fait** (fidélité) : le dépassement d'une tranche est reporté sur la suivante ;
+  chaque lecture du bus son coûte 2 cycles de plus (6 au lieu de 4, comme
+  Saturnus) ; le décodeur de boucles d'attente (`md_m68k_wait.h`) ne facture plus
+  ces cycles quand il ne fait que lire le code.
+- À faire : `md_wait_branch` redécode à chaque branchement arrière d'une boucle
+  non reconnue ; mémoriser les échecs par adresse.

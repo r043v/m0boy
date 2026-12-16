@@ -133,6 +133,7 @@ typedef struct MdFull {
     unsigned (*ext_level)(void *user);
     void (*ext_ack)(void *user, unsigned level);
     void *ext_user;
+    uint32_t ext_rd_wait;   /* wait cycles of every read bus cycle (instruction words included) */
     /* Direct windows around ext_rd/ext_wr, for accesses with nothing to do but
      * move bytes.  A platform opens them only while no observer wants those
      * accesses; all zero means closed.  Reads at win_rom_lo .. +win_rom_len-1
