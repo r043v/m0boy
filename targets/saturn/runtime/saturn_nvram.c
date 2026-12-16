@@ -1,3 +1,6 @@
+#ifdef _WIN32
+#include <io.h>
+#endif
 #include "saturn_nvram.h"
 
 #include <errno.h>
@@ -47,12 +50,22 @@ int saturn_save_file(const char *path, int (*write_data)(FILE *, const void *),
     char *temp = malloc(strlen(path) + sizeof ".XXXXXX");
     if (!temp) return 0;
     sprintf(temp, "%s.XXXXXX", path);
+#ifdef _WIN32
+    sprintf(temp, "%s.tmp", path);
+    int fd = -1;
+    FILE *f = fopen(temp, "wb");
+    int ok = f && write_data(f, data) && fflush(f) == 0 && _commit(_fileno(f)) == 0;
+    if (f ? fclose(f) : 0) ok = 0;
+    if (ok) { remove(path); ok = rename(temp, path) == 0; }   // Windows rename does not replace
+    (void)fd;
+#else
     int fd = mkstemp(temp);
     if (fd < 0) { free(temp); return 0; }
     FILE *f = fdopen(fd, "wb");
     int ok = f && write_data(f, data) && fflush(f) == 0 && fsync(fd) == 0;
     if (f ? fclose(f) : close(fd)) ok = 0;
     if (ok) ok = rename(temp, path) == 0;
+#endif
     if (!ok) {
         const int error = errno;
         unlink(temp);
