@@ -2697,6 +2697,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                     "runtime/saturn_image.h", "runtime/saturn_image.c",
                     "runtime/saturn_replay.h", "runtime/saturn_replay.c",
                     "runtime/saturn_devices.h", "runtime/saturn_devices.c", "runtime/saturn_cd.c",
+                    "runtime/saturn_scudsp.h", "runtime/saturn_scudsp.c",
                     "runtime/saturn_vdp.h", "runtime/saturn_vdp.c", "runtime/saturn_m68k.c",
                     "runtime/saturn_bios_hle.h", "runtime/saturn_bios_hle.c",
                     "runtime/saturn_nvram.h", "runtime/saturn_nvram.c",
@@ -2750,7 +2751,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 host.sdl2 = true;
                 host.flags = {"-fno-semantic-interposition", "-fno-plt"};
                 host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/sh2.c", "runtime/saturn_image.c",
-                                "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c",
+                                "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_scudsp.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c",
                                 "runtime/saturn_bios_hle.c", "runtime/saturn_nvram.c"};
                 host.defines = {"SATURN_HOST_SDL=1"};
                 if (*m0boy::parse_target(target) == m0boy::TargetId::pc) host.defines.push_back("SATURN_HOST_PLAYER=1");

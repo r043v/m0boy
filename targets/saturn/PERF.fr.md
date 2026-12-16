@@ -38,6 +38,27 @@ notée plus haut, n'est pas prioritaire.
   64 Kio d'entrées (registres lus et registre chargé par opcode), construite au
   démarrage à partir des mêmes règles, les remplace. Sur 2 000 trames de NiGHTS :
   41,4–43,6 s avant, 39,2–40,7 s après, capture WRAM identique bit à bit.
+- Réserve : les deux appelants jettent le résultat (`(void)load_interlock`,
+  interlock non facturé depuis `fa33d58`, voir la réserve dans
+  `docs/platform/saturn/SYNC.fr.md` de deepeel). La table n'allège donc qu'un
+  calcul aujourd'hui sans effet ; il sert si la pénalité est rétablie.
+
+## 16 décembre 2026 : recompilation depuis la couverture (NiGHTS)
+
+Chaîne : `deepeel saturn explore --sh2-coverage F` puis
+`m0recomp --system saturn --coverage F`. Couverture de 9 000 trames de film :
+10 587 opcodes distincts, 9 037 spécialisés.
+
+- **Fait** (fidélité) : le chemin natif oubliait `saturn_sh2_extra_cycles`, donc
+  toute instruction multi-cycle spécialisée coûtait un cycle. Natif et `--interp`
+  divergeaient (trame 2300 contre 2303) ; ils sont identiques après correction,
+  sur 600 millions d'instructions.
+- **Fait** : le projet généré ne se construisait plus (`saturn_scudsp.c` absent de
+  la liste, champ `reference_sound_write` disparu encore écrit par l'hôte).
+- Mesure (même charge, sans film, une machine) : natif 37,0 s, interprété 37,3 s.
+  La spécialisation par opcode n'apporte pratiquement rien : le temps est dans le
+  pas SH-2 (bus, échéances, pipeline), pas dans le décodage. La suite utile est la
+  recompilation par blocs de base, avec les échéances comptées par bloc.
 
 ## 16 décembre 2026 : 68000 son (`runtime/saturn_m68k.c`)
 

@@ -1974,7 +1974,10 @@ execute:;
     (void)load_interlock(c, op);
     unsigned cycles = 1;
 #ifdef SATURN_NATIVE_HEADER
-    if (!s->interp_only && native_sequential(s, op, pc + 4)) goto complete;
+    if (!s->interp_only && native_sequential(s, op, pc + 4)) {
+        cycles += saturn_sh2_extra_cycles(op);   // as the interpreter path below
+        goto complete;
+    }
 #endif
     const SaturnInsn i = saturn_decode(op);
     // Branch steps include their delay-slot instruction; the profiles differ in what the
