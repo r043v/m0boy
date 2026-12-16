@@ -1788,6 +1788,27 @@ static int bios_hle(Saturn *s, uint32_t pc)
     return 1;
 }
 
+// An SCU DMA holds the bus: time passes for the devices while neither SH-2 runs.
+static
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void bus_halt_drain(Saturn *s)
+{
+    if (s->owed) saturn_flush(s);
+    const uint32_t halt = s->bus_halt;
+    s->bus_halt = 0;
+    for (uint32_t left = halt; left;) {   // events keep their place inside a long transfer
+        const uint32_t next = saturn_next_event(s), step = next && next < left ? next : left;
+        saturn_devices_tick(s, step);
+        left -= step;
+    }
+    if (!s->state.in_slave) {
+        if (s->state.slave_on) s->state.slave_cycles += halt;   // the other SH-2 does not run through it either
+        s->deadline = 0;
+    }
+}
+
 /* One instruction.  `chained`: chain() already knows that nothing can happen
  * before it (no event, interrupt or hook), so only the instruction runs. */
 static inline
@@ -2107,6 +2128,7 @@ complete:
         saturn_devices_tick(s, cycles);
         if (!s->state.in_slave) s->deadline = 0;   // the slave only ticked its own timers
     }
+    if (s->bus_halt) bus_halt_drain(s);
     return 1;
 }
 

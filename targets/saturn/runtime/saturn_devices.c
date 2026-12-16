@@ -221,6 +221,23 @@ static int dma_destination(uint32_t addr, unsigned width)
            range_contains(addr, width, SATURN_VDP2_REGS, 0x200);         // the register file: games upload a whole table there
 }
 
+// SCU DMA bus time, in SH-2 clocks per 16-bit access (the figures of the reference's SCU model; VDP2 access-slot
+// contention is not included).  High work RAM (the C bus) itself is free.
+static unsigned dma_word_cost(uint32_t addr, int write)
+{
+    if (addr - 0x05a00000u < 0x200000u) return 13;                       // SCSP
+    if (addr - 0x05c00000u < 0x3c0000u) return write ? 1 : 10;           // VDP1, VDP2
+    if (addr - 0x05800000u < 0x100000u) return 8;                        // A-bus CS2: the CD block
+    return addr - 0x02000000u < 0x03000000u ? 1 : 0;                     // A-bus CS0 / CS1
+}
+
+// A transfer from or to high work RAM stops both SH-2s until it ends (A-bus <-> B-bus transfers do not).
+static void dma_halt(Saturn *s, uint32_t src, uint32_t dst, uint32_t count)
+{
+    if (src - SATURN_WRAM_H >= SATURN_WRAM_SIZE && dst - SATURN_WRAM_H >= SATURN_WRAM_SIZE) return;
+    s->bus_halt += (count + 1u) / 2u * (dma_word_cost(src, 0) + dma_word_cost(dst, 1));
+}
+
 // One direct burst. Returns 0, or -1 when the source/destination bus is not modelled.
 static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint32_t add)
 {
@@ -229,6 +246,7 @@ static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint
     const unsigned write_add = (add & 7) ? 1u << (add & 7) : 0;
     const int port = saturn_cd_is_data_port(src);
     if ((src | dst) & (burst_width - 1)) return -1;
+    dma_halt(s, src, dst, count);
     for (uint32_t off = 0; off < count; off += burst_width) {
         // The transfer count is in bytes. The last bus access can write a partial word.
         const unsigned remaining = count - off;
@@ -902,8 +920,12 @@ static void intback_schedule(Saturn *s, int status, int command)
     if (command && !status && !(s->state.smpc[0x03] & 2u)) {   // hold SF until Saturnus's measured release phase
         const unsigned phase = s->state.video_phase;
         const unsigned sf_phase = 388268u;   // measured Saturnus SF release phase in 352-dot mode
-        s->state.smpc_sf_until = s->state.cycles +
-            (phase >= sf_phase ? saturn_frame_cycles(s) - phase + sf_phase : sf_phase - phase);
+        const unsigned vb_in = vblank_line(s) * saturn_line_cycles(s);
+        // The scan is timed from VBlank-in to end just before the next one: a command issued after that point (and
+        // before VBlank-in) does not wait for another frame (Saturnus: OptEatTime = max(0, target - elapsed)).
+        if (phase < sf_phase || phase >= vb_in)
+            s->state.smpc_sf_until = s->state.cycles +
+                (phase >= sf_phase ? saturn_frame_cycles(s) - phase + sf_phase : sf_phase - phase);
     }
 }
 

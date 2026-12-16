@@ -125,3 +125,15 @@ dès qu'une IRQ ou une NMI devient possible.
 - `ctest -R "saturn|sh2"` : les neuf mêmes échecs qu'avant.
 - Le prologue valait donc environ 11 % : les blocs générés (étape 2) ne peuvent
   plus gagner sur lui que ce qui reste (lecture de l'opcode et décodage).
+
+## 16 décembre 2026 : arrêt du bus par DMA SCU et coût des DMA du DSP
+
+- `bus_halt` : un test prévisible par instruction dans `step_body` (`sh2.c`) ; le
+  vidage est hors ligne (`noinline`) et avance les périphériques d'évènement en
+  évènement. Coût non mesurable.
+- `dsp_dma` : les coûts s'ajoutent à `t0_until`, sans travail supplémentaire par
+  cycle.
+- Relevé, non traité : `bus_read32`/`bus_write32` du DSP
+  (`runtime/saturn_scudsp.c`) passent octet par octet par
+  `saturn_peek`/`saturn_poke` (4 à 8 appels par mot). Les remplacer demande de
+  vérifier les effets de bord des registres écrits ; pas trivial.

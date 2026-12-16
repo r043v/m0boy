@@ -276,6 +276,15 @@ static void dsp_mvi(SaturnScuDsp *d, uint32_t instr)
     }
 }
 
+// Cycles one 16-bit access of a DSP DMA keeps the external bus busy (Saturnus BBusRW_DB and ABusRW_DB, dma_time_thing). Work RAM is counted per longword in dsp_dma.
+static int dsp_word_cost(uint32_t addr)
+{
+    if (addr >= 0x05A00000u && addr < 0x05C00000u) return 13;   // SCSP: sound RAM and registers
+    if (addr >= 0x05800000u && addr < 0x05900000u) return 8;    // CD block
+    if (addr >= 0x05000000u && addr < 0x05800000u) return 16;   // A-bus dummy area
+    return 1;
+}
+
 // External bus class of a DSP DMA address (Saturnus AddressToBus): 0 A-bus, 1 B-bus, 2 work RAM.
 static int dsp_bus(uint32_t addr)
 {
@@ -348,11 +357,13 @@ static void dsp_dma(Saturn *s, uint32_t instr)
                 addr += step;
                 d->t0_until -= 2;
             } else if (bus == 1) {
+                d->t0_until -= 2 * dsp_word_cost(addr);
                 bus_write16(s, addr, (uint16_t)(db >> 16));
                 addr += step;
                 bus_write16(s, addr, (uint16_t)db);
                 addr += step;
             } else {
+                d->t0_until -= 2 * dsp_word_cost(addr);
                 bus_write32(s, addr, db);
                 addr += step;
             }
@@ -370,11 +381,13 @@ static void dsp_dma(Saturn *s, uint32_t instr)
                 addr += step;
                 d->t0_until -= 2;
             } else if (bus == 1) {
+                d->t0_until -= 2 * dsp_word_cost(addr);
                 db = (uint32_t)bus_read16(s, addr) << 16;
                 addr += step;
                 db |= bus_read16(s, addr);
                 addr += step;
             } else {
+                d->t0_until -= 2 * dsp_word_cost(addr);
                 db = bus_read32(s, addr);
                 addr += step;
             }

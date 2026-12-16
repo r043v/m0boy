@@ -325,6 +325,7 @@ typedef struct {
     uint8_t bus_cache;
     unsigned extra_cycles;            // accumulated by the current instruction, added to its cost
     uint8_t dly_adjust;               // DLYIDIF body runs at the pre-FetchIF timestamp
+    uint32_t bus_halt;                // SCU DMA holds the CPU bus: clocks still to pass before the SH-2s resume
     uint64_t native_steps;
     uint8_t in_dmac;   // the on-chip DMAC loop is running: a misaligned transfer halts (DMA address error) instead of raising a CPU exception
     // Deferred device time (play path: no observe/probe, slave off).  `owed` cycles have run on the master but the devices
