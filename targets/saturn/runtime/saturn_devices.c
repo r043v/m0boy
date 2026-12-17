@@ -838,22 +838,10 @@ static void smpc_peripherals(Saturn *s)
     uint8_t *o = &s->state.smpc[0x21];                  // OREG0.., one per odd byte
     unsigned n = 0;
 #define OREG(v) (o[2 * n++] = (uint8_t)(v))
-    static int padlag = -2; if (padlag == -2) padlag = getenv("DEEPEEL_SAT_PADLAG") ? atoi(getenv("DEEPEEL_SAT_PADLAG")) : 0;
-    static long padlag_from = -1; if (padlag_from < 0) padlag_from = getenv("DEEPEEL_SAT_PADLAG_FROM") ? atol(getenv("DEEPEEL_SAT_PADLAG_FROM")) : 0;
-    static unsigned lag_frame = ~0u; static uint16_t hist[8][2];
-    const unsigned lag = padlag > 0 && (long)s->state.frame >= padlag_from ? (unsigned)(padlag > 7 ? 7 : padlag) : 0;
-    if (lag) {   // N frames of SMPC response latency, as on the reference hardware
-        const unsigned f = (unsigned)s->state.frame;
-        if (f != lag_frame) {
-            lag_frame = f;
-            for (unsigned i = 7; i > 0; i--) { hist[i][0] = hist[i - 1][0]; hist[i][1] = hist[i - 1][1]; }
-            hist[0][0] = s->state.intback_latch[0]; hist[0][1] = s->state.intback_latch[1];
-        }
-    }
     for (unsigned port = 0; port < 2; port++) {
         if (!port_enabled(s, port)) continue;
         const int analog = !port && s->state.intback_latch3d;
-        const unsigned b = lag ? hist[lag][port] : s->state.intback_latch[port];
+        const unsigned b = s->state.intback_latch[port];
         if (port == 0 || (b & 0x8000u)) {              // Digital pad: ID 0x02, two bytes, no multitap
             OREG(0xf1); OREG(analog ? 0x16 : 0x02);
             OREG(~((b & 8 ? 0x80 : 0) | (b & 4 ? 0x40 : 0) | (b & 2 ? 0x20 : 0) | (b & 1 ? 0x10 : 0) |
@@ -896,8 +884,7 @@ static void intback_schedule(Saturn *s, int status, int command)
     unsigned clocks = 952u, wait = 0;
     if (!status) {
         // Saturnus smpc.cpp runs JR_WAIT(!vb) before the 120-clock preamble: a command issued during VBlank waits for the
-        // end of VBlank, one issued during active display scans at once.  The ports were sampled when the INTBACK
-        // command ran (see smpc_command), so the report always carries that sample.
+        // end of VBlank, one issued during active display scans at once.
         const unsigned phase = s->state.video_phase;
         const unsigned active = vblank_line(s) * saturn_line_cycles(s);
         if (phase >= active) wait = saturn_frame_cycles(s) - phase;
@@ -917,10 +904,13 @@ static void intback_schedule(Saturn *s, int status, int command)
     s->state.smpc_done = s->state.cycles + wait + smpc_cycles(s, clocks);
     // Only the time-optimised peripheral read (IREG1 bit 1 clear) delays the scan to the end of the frame; a status
     // request releases SF when the command completes (Saturnus smpc.cpp).
-    if (command && !status && !(s->state.smpc[0x03] & 2u)) {   // hold SF until Saturnus's measured release phase
+    if (command && !status && !(s->state.smpc[0x03] & 2u)) {   // hold SF until the scan ends
         const unsigned phase = s->state.video_phase;
-        const unsigned sf_phase = 388268u;   // measured Saturnus SF release phase in 352-dot mode
         const unsigned vb_in = vblank_line(s) * saturn_line_cycles(s);
+        // Saturnus ends the scan 5000 SMPC clocks (4 MHz) before the next VBlank-in; the master clock is the frame
+        // length times the 59.826 Hz field rate in both dot modes.
+        const unsigned margin = (unsigned)((uint64_t)5000u * saturn_frame_cycles(s) * 59826u / 4000000000u);
+        const unsigned sf_phase = vb_in - margin;
         // The scan is timed from VBlank-in to end just before the next one: a command issued after that point (and
         // before VBlank-in) does not wait for another frame (Saturnus: OptEatTime = max(0, target - elapsed)).
         if (phase < sf_phase || phase >= vb_in)
@@ -942,8 +932,8 @@ static void smpc_command(Saturn *s, uint8_t command)
     s->state.intback_next = 0;
     s->state.smpc_sf_until = 0;   // a new command supersedes the previous INTBACK's release schedule
     if (command == SMPC_INTBACK) {
-        // Saturnus smpc.cpp calls InputCallback when the command runs: the ports are sampled then, the report is
-        // published after the scan at the end of the following VBlank.  CONTINUE reuses the same sample.
+        // Known deviation: the ports are latched when the command runs, while Saturnus reads them during the scan.
+        // It makes up for a frame of drift elsewhere in the NiGHTS boot; sampling at the scan waits for that fix.
         s->state.intback_latch[0] = s->state.pad[0];
         s->state.intback_latch[1] = s->state.pad[1];
         s->state.intback_latch3d = s->state.pad3d_enabled;
