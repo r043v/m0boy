@@ -536,6 +536,20 @@ void saturn_slave_idle(Saturn *s, uint64_t target)
 static void frame_end(Saturn *s);
 static void vdp1_exchange(Saturn *s);
 
+static void intback_sample(Saturn *s)
+{
+    s->state.intback_latch[0] = s->state.pad[0];
+    s->state.intback_latch[1] = s->state.pad[1];
+    s->state.intback_latch3d = s->state.pad3d_enabled;
+    memcpy(s->state.intback_latch_axes, s->state.pad3d_axes, sizeof s->state.intback_latch_axes);
+}
+
+// The time-optimised read (IREG1 bit 1 clear) scans the ports late in the frame, just before VBlank-IN.
+static int intback_time_optimised(const Saturn *s)
+{
+    return !s->state.intback_status && (s->state.intback_ports & 8u) && !(s->state.intback_ports & 2u);
+}
+
 // Publish the pending SMPC command when its scheduled time has passed.
 void saturn_smpc_service(Saturn *s)
 {
@@ -553,7 +567,10 @@ void saturn_smpc_service(Saturn *s)
         s->state.smpc_reset_disabled = command == 0x1au;
     if (command == SMPC_INTBACK) {
         if (s->state.intback_status) smpc_status(s, s->state.intback_ports & 8u);
-        else if (s->state.intback_ports & 8u) smpc_peripherals(s);
+        else if (s->state.intback_ports & 8u) {
+            if (intback_time_optimised(s)) intback_sample(s);
+            smpc_peripherals(s);
+        }
         raise_irq(s, 7);
     }
     if (saturn_smpc_clock_change(command)) {
@@ -892,9 +909,10 @@ static void intback_schedule(Saturn *s, int status, int command)
     s->state.intback_next = 0;
     s->state.smpc[SMPC_SF] = 1;
     s->state.smpc_done = s->state.cycles + wait + smpc_cycles(s, clocks);
-    // Only the time-optimised peripheral read (IREG1 bit 1 clear) delays the scan to the end of the frame; a status
-    // request releases SF when the command completes (Saturnus smpc.cpp).
-    if (command && !status && !(s->state.smpc[0x03] & 2u)) {   // hold SF until the scan ends
+    // Saturnus smpc.cpp: the time-optimised read waits for the end of the frame before scanning, so the report,
+    // its interrupt and the SF release all come at that point, with that frame's input.  A status request
+    // releases SF when the command completes.
+    if (command && intback_time_optimised(s)) {
         const unsigned phase = s->state.video_phase;
         const unsigned vb_in = vblank_line(s) * saturn_line_cycles(s);
         // Saturnus ends the scan 5000 SMPC clocks (4 MHz) before the next VBlank-in; the master clock is the frame
@@ -903,9 +921,12 @@ static void intback_schedule(Saturn *s, int status, int command)
         const unsigned sf_phase = vb_in - margin;
         // The scan is timed from VBlank-in to end just before the next one: a command issued after that point (and
         // before VBlank-in) does not wait for another frame (Saturnus: OptEatTime = max(0, target - elapsed)).
-        if (phase < sf_phase || phase >= vb_in)
-            s->state.smpc_sf_until = s->state.cycles +
+        if (phase < sf_phase || phase >= vb_in) {
+            const uint64_t at = s->state.cycles +
                 (phase >= sf_phase ? saturn_frame_cycles(s) - phase + sf_phase : sf_phase - phase);
+            s->state.smpc_sf_until = at;
+            if (at > s->state.smpc_done) s->state.smpc_done = at;
+        }
     }
 }
 
@@ -922,12 +943,9 @@ static void smpc_command(Saturn *s, uint8_t command)
     s->state.intback_next = 0;
     s->state.smpc_sf_until = 0;   // a new command supersedes the previous INTBACK's release schedule
     if (command == SMPC_INTBACK) {
-        // Known deviation: the ports are latched when the command runs, while Saturnus reads them during the scan.
-        // It makes up for a frame of drift elsewhere in the NiGHTS boot; sampling at the scan waits for that fix.
-        s->state.intback_latch[0] = s->state.pad[0];
-        s->state.intback_latch[1] = s->state.pad[1];
-        s->state.intback_latch3d = s->state.pad3d_enabled;
-        memcpy(s->state.intback_latch_axes, s->state.pad3d_axes, sizeof s->state.intback_latch_axes);
+        // A plain read samples the ports now and CONTINUE reuses that sample; the time-optimised read samples
+        // again when it scans.
+        intback_sample(s);
         s->state.intback_ports = s->state.smpc[0x03];
         s->state.smpc[SMPC_SR] &= ~0x20u;
         intback_schedule(s, s->state.smpc[0x01] & 1u, 1);

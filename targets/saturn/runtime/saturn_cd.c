@@ -322,6 +322,7 @@ static unsigned seek_time(Saturn *s, uint32_t from, uint32_t to)
     return (unsigned)(cycles < bound ? cycles : bound);
 }
 static void cd_end_pause(Saturn *s);
+#define END_ABORTED 2u   // end_efls: the play end was cancelled, pause without raising anything
 static void stream_fill(Saturn *s, int paced)
 {
     SaturnCd *cd = &s->state.cdb;
@@ -370,6 +371,24 @@ static void stream_fill(Saturn *s, int paced)
         cd->status = ST_BUSY;
         if (!cd->end_pause_cycles) cd_end_pause(s);
     }
+}
+
+// Abort File also cancels a play end that has not landed: Saturnus clears PlayEndIRQType and moves the play range
+// behind the pickup, so the drive pauses at its next sector, with neither PEND nor the two BUSY reports.
+static void abort_play_end(Saturn *s)
+{
+    SaturnCd *cd = &s->state.cdb;
+    const unsigned detect = cd_clocks(s, 17712u), busy = 2u * cd_clocks(s, 187065u);
+    unsigned elapsed;                                          // since the last sector was delivered
+    if (cd->end_detect_cycles) elapsed = detect - cd->end_detect_cycles;
+    else if (cd->end_pause_cycles) elapsed = detect + busy - cd->end_pause_cycles;
+    else return;
+    const unsigned period = sector_cycles(s);
+    while (elapsed >= period) elapsed -= period;
+    cd->end_detect_cycles = 0;
+    cd->end_pause_cycles = period - elapsed + detect;
+    cd->end_efls = END_ABORTED;
+    cd->status = ST_BUSY;
 }
 
 static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
@@ -600,6 +619,7 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         if (cd->seek_cycles || cd->status == ST_PLAY || cd->status == ST_SEEK)
             cd->status = cd->auth_seek_cycles ? ST_BUSY : ST_PAUSE;
         cd->pend_count = 0; cd->pend_file = 0; cd->seek_cycles = 0;
+        abort_play_end(s);
         cd->dir_cycles = 0;
         cd->hirq |= HIRQ_EFLS;
         respond_status(s);
@@ -836,9 +856,14 @@ static void cd_end_pause(Saturn *s)
     SaturnCd *cd = &s->state.cdb;
     cd->end_pause_cycles = 0;
     cd->status = ST_PAUSE;
-    cd->hirq |= HIRQ_PEND | (cd->end_efls ? HIRQ_EFLS : 0u);
+    if (cd->end_efls != END_ABORTED) cd->hirq |= HIRQ_PEND | (cd->end_efls ? HIRQ_EFLS : 0u);
     cd->end_efls = 0;
-    if (!cd->cmd_partial && !cd->cmd_cycles) respond_status(s);
+    // Saturnus enters PAUSE inside a periodic report: the report carries it and restarts the period.
+    if (!cd->cmd_partial && !cd->cmd_cycles) {
+        if (cd->results_read) respond_periodic_status(s);
+        else respond_status(s);
+    }
+    cd->report_cycles = cd_clocks(s, 187065u);
     sync(s);
 }
 
