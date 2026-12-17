@@ -536,15 +536,7 @@ void saturn_slave_idle(Saturn *s, uint64_t target)
 static void frame_end(Saturn *s);
 static void vdp1_exchange(Saturn *s);
 
-int saturn_smpc_event(void)
-{
-    static int ev = -1; if (ev < 0) ev = getenv("DEEPEEL_SAT_SMPCEVENT") != NULL;
-    return ev;
-}
-
-// Publish the pending SMPC command when its scheduled time has passed.  In event mode the completion
-// is only serviced on an SMPC register access or a VBlank edge, like Saturnus SMPC_Update, instead of
-// on the per-instruction deadline.
+// Publish the pending SMPC command when its scheduled time has passed.
 void saturn_smpc_service(Saturn *s)
 {
     if (!s->state.smpc_done || s->state.cycles < s->state.smpc_done) return;
@@ -604,7 +596,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         raise_irq(s, SATURN_IRQ_SPRITE);
         trigger(s, 6);
     }
-    if (!saturn_smpc_event()) saturn_smpc_service(s);
+    saturn_smpc_service(s);
     if (s->state.smpc_sf_until && s->state.cycles >= s->state.smpc_sf_until) {
         s->state.smpc_sf_until = 0;
         if (!s->state.smpc_done) s->state.smpc[SMPC_SF] = 0;
@@ -660,10 +652,8 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         vdp2reg_set(s, 5, dot >= active_dots ? (tv | 6u) : ((tv & ~4u) | 2u));
     }
     {
-        static long vb_off = -999999; if (vb_off == -999999) vb_off = getenv("DEEPEEL_SAT_VBLANK_OFFSET") ? atol(getenv("DEEPEEL_SAT_VBLANK_OFFSET")) : 0;
-        const int64_t active = (int64_t)vblank_line(s) * saturn_line_cycles(s) + vb_off;
+        const int64_t active = (int64_t)vblank_line(s) * saturn_line_cycles(s);
         if ((int64_t)old < active && (int64_t)now >= active) {
-            if (saturn_smpc_event()) saturn_smpc_service(s);
             vdp2reg_set(s, 5, s->state.vdp2_regs[5] | 8);
             s->state.vdp_vblank_seen = 1;
             raise_irq(s, 0);
@@ -996,7 +986,6 @@ static void smpc_command(Saturn *s, uint8_t command)
 void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t previous, uint32_t value)
 {
     const uint32_t addr = saturn_physical(address);
-    if (saturn_smpc_event() && addr - SATURN_SMPC < 0x80) saturn_smpc_service(s);
     if (addr - SATURN_CD_REGS < 0x8000) {
         {   // diagnostic: DEEPEEL_SAT_CDCMD=1 logs CD register writes (commands) with phase and value
             static int cc = -1; if (cc < 0) cc = getenv("DEEPEEL_SAT_CDCMD") != NULL;

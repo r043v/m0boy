@@ -309,24 +309,8 @@ static void bbus_count(const Saturn *s, uint32_t addr, int write, unsigned width
     if (write && s->state.in_slave) bbus_slave_w[r][w]++;
 }
 
-// Experimental B-bus cost (DEEPEEL_SAT_BBUS_READ / _WRITE, extra cycles per SH-2 access to $05A00000..$05FDFFFF); 0 = free.
-static unsigned bbus_env(const char *name)
+static unsigned bbus_read_cost(uint32_t addr)
 {
-    const char *v = getenv(name);
-    return v ? (unsigned)atoi(v) : 0;
-}
-static unsigned bbus_read_cost(uint32_t addr, unsigned width)
-{
-    (void)width;
-    static int initialized;
-    static unsigned override;
-    static bool forced;
-    if (!initialized) {
-        forced = getenv("DEEPEEL_SAT_BBUS_READ") != NULL;
-        override = bbus_env("DEEPEEL_SAT_BBUS_READ");
-        initialized = 1;
-    }
-    if (forced) return override;
     // Saturnus SCU_FromSH2_BusRW_DB performs two 16-bit B-bus cycles for every SH-2 read, whatever
     // the CPU access width: SCSP 2 x 24, VDP1 2 x 14, VDP2 2 x 20 (scu.inc BBusRW_DB).
     const uint32_t p = saturn_physical(addr);
@@ -335,7 +319,6 @@ static unsigned bbus_read_cost(uint32_t addr, unsigned width)
     if (p - 0x05e00000u < 0x001c0000u) return 40;
     return 0;
 }
-static unsigned bbus_write_cost(void) { static unsigned v = ~0u; if (v == ~0u) v = bbus_env("DEEPEEL_SAT_BBUS_WRITE"); return v; }
 
 // The hardware model charges a CPU B-bus write for the bus time it occupies (Sega VDP1 manual p.19:
 // an arbitrated access can wait more than ten cycles; VDP2 manual 3.3: writes use a buffer and wait
@@ -764,7 +747,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
         s->extra_cycles += width == 4 ? 16 : 8;
     if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) {
         bbus_count(s, addr, 0, width);
-        const unsigned cost = bbus_read_cost(addr, width);
+        const unsigned cost = bbus_read_cost(addr);
         if (cost) { if (s->bus_cache) bus_occupy(s, cost, 1); else s->extra_cycles += cost; }
     }
     // A-bus CS2 ($05800000-$058FFFFF, CD block registers and data FIFO): 8 bus cycles per 16-bit access.
@@ -775,7 +758,6 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
         else s->extra_cycles += 16u;
     }
     if (!s->in_dmac) onchip_read_charge(s, addr);
-    if (saturn_smpc_event() && saturn_physical(addr) - 0x00100000u < 0x80u) saturn_smpc_service(s);
     bus_sync(s, addr);
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
     for (unsigned i = 0; i < width; i++) {
@@ -998,8 +980,6 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         if (wait) { if (s->bus_cache) bus_occupy(s, wait, 0); else saturn_devices_tick(s, wait); }
         bus_write_finish(s);
 #else
-        const unsigned cost = bbus_write_cost();
-        if (cost) { if (s->bus_cache) bus_occupy(s, cost, 0); else s->extra_cycles += cost; }
         bus_write_finish(s);
 #endif
     }

@@ -47,22 +47,6 @@ static int drive_fast(void)
     return v;
 }
 
-// Read-speed multiplier (DEEPEEL_SAT_CD_SPEED, 1 = real drive, 150 sectors/s at double speed): Saturnus delivers its
-// stream in bursts rather than one sector every sector period, so the effective consumption rate the host sees can
-// differ; the multiplier scales only the sector delivery pacing (the seek and spin-up stay mechanical/real).
-static unsigned cd_speed(void)
-{
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("DEEPEEL_SAT_CD_SPEED");
-        long n = e ? atol(e) : 1;
-        if (n < 1) n = 1;
-        if (n > 16) n = 16;
-        v = (int)n;
-    }
-    return (unsigned)v;
-}
-
 static uint16_t reg_get(const Saturn *s, unsigned reg)
 {
     return (uint16_t)(s->state.cd[reg] << 8 | s->state.cd[reg + 1]);
@@ -289,7 +273,7 @@ static void route_sector(Saturn *s, uint32_t fad)
 static unsigned sector_cycles(const Saturn *s)
 {
     (void)s;
-    return CD_SECTOR_CYCLES / cd_speed();
+    return CD_SECTOR_CYCLES;
 }
 
 // Hardware model (default): the Sega Saturn Overview Manual (3.6, table 3.10) specifies the average access
