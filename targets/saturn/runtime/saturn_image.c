@@ -1,4 +1,5 @@
 #include "saturn_image.h"
+#include "saturn_chd.h"
 #include "saturn_devices.h"
 
 #include <stdio.h>
@@ -289,6 +290,12 @@ int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
                       uint32_t entry, char *error, size_t error_size)
 {
     const size_t n = strlen(path);
+    if (!load && n >= 4 && (!strcmp(path + n - 4, ".chd") || !strcmp(path + n - 4, ".CHD"))) {
+        char cue[4096];
+        memset(image, 0, sizeof *image);
+        if (!saturn_chd_to_cue(path, cue, sizeof cue, error, error_size)) return 0;
+        return cue_open(image, cue, entry, error, error_size);
+    }
     if (!load && n >= 4 && (!strcmp(path + n - 4, ".cue") || !strcmp(path + n - 4, ".CUE"))) {
         memset(image, 0, sizeof *image);
         return cue_open(image, path, entry, error, error_size);
