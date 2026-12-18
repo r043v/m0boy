@@ -2402,9 +2402,9 @@ static int step_branch_diag(Saturn *s, int alternate)
                 if (n >= 3) { it_frame = f; it_end = n == 4 ? last : f; it_lo = lo; it_hi = hi; } }
         }
         if (it_frame >= 0 && dbg_master && dbg_frame >= (uint64_t)it_frame && dbg_frame <= (uint64_t)it_end && dbg_pc >= it_lo && dbg_pc <= it_hi)
-            fprintf(stderr, "instr f=%llu t=%u pc0=%08x pc1=%08x d=%llu r4=%08x r5=%08x bu=%llu ma=%llu\n", (unsigned long long)dbg_frame, s->state.video_phase, dbg_pc, s->state.cpu.pc,
+            fprintf(stderr, "instr f=%llu t=%u pc0=%08x pc1=%08x d=%llu r4=%08x r5=%08x bu=%llu ma=%llu\n", (unsigned long long)dbg_frame, (unsigned)(s->state.video_phase + s->owed + s->extra_cycles), dbg_pc, s->state.cpu.pc,
                     (unsigned long long)(s->state.cycles + s->owed - dbg_cycles), s->state.cpu.r[4], s->state.cpu.r[5],
-                    (unsigned long long)s->state.bus_until, (unsigned long long)s->state.ma_until[0]);
+                    (unsigned long long)(s->state.bus_until - (s->state.cycles - s->state.video_phase)), (unsigned long long)(s->state.ma_until[0] - (s->state.cycles - s->state.video_phase)));
     }
     if (!s->state.in_slave) slave_catch_up(s);
     {   // diagnostic: DEEPEEL_SAT_SLAVEDBG=1 prints the slave instructions run per frame
