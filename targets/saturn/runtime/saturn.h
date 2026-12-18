@@ -129,6 +129,8 @@ typedef struct {
     unsigned startup_cycles;               /* drive spin-up before the TOC becomes available */
     unsigned cmd_cycles;                   /* remaining master cycles before the response */
     unsigned char options;                 /* status low byte high nibble: 8 after Read File, 0 after Play (the oracle keeps it between commands) */
+    unsigned spin_wait;                    /* master cycles before the startup seek ends in the PLAY phase and the sector clock starts */
+    uint8_t spin;                          /* the pickup is in Saturnus' PLAY phase (also while paused): sector clock keeps ticking, each tick restarts the short periodic report */
     unsigned pace_acc;                     /* master cycles accumulated toward the next paced sector (150 sectors/s at 2x) */
     unsigned seek_cycles;                  /* remaining master cycles before a play delivers its first sector */
     uint32_t log_total;                    /* deepeel DSY "cdlog": executed commands (polls $00/$50/$51 left out) */
