@@ -456,9 +456,10 @@ static void play(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3, uint16_t c
     uint32_t count = last == 0xffffffu ? (cd->play_end > fad ? cd->play_end - fad : 0)
                    : last & 0x800000u ? last & 0xfffffu
                    : (play_track_fad(s, last, 1) > fad ? play_track_fad(s, last, 1) - fad : 0);
-    // Play mode bit 7 changes the endpoint without moving an active pickup.
-    // Keep the sector clock, buffered sectors and any seek already in progress.
-    if ((cr3 & 0x8000) && cd->pend_count && fad + count > cd->pend_fad) {
+    // Play mode bit 7 changes the endpoint without moving a pickup that is already playing (Saturnus StartSeek:
+    // no_pickup_change returns only in the PLAY drive phase).  During the seek the Play restarts it: the drive
+    // pays startup + settle again (NiGHTS issues its second Play mid-seek and waits for that restart).
+    if ((cr3 & 0x8000) && cd->pend_count && !cd->seek_cycles && fad + count > cd->pend_fad) {
         cd->play_end = fad + count;
         cd->pend_count = cd->play_end - cd->pend_fad;
         cd->pend_file = 0;

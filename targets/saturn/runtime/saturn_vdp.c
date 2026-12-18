@@ -532,6 +532,16 @@ void saturn_vdp1_start(Saturn *s)
         if (vs < 0) vs = getenv("DEEPEEL_SAT_V1START") != NULL;
         if (vs) fprintf(stderr, "v1start f=%llu phase=%llu fb=%u\n", (unsigned long long)st->frame, (unsigned long long)st->video_phase, (unsigned)st->vdp1_draw_fb);
     }
+    {   // diagnostic: DEEPEEL_SAT_PEEK=FRAME:ADDR:LEN dumps bytes of the bus view at the first VDP1 start at or after FRAME
+        static long pf = -2; static unsigned pa, pl; static int done;
+        if (pf == -2) { pf = -1; const char *e = getenv("DEEPEEL_SAT_PEEK"); if (e) { long f; unsigned a1, l1; if (sscanf(e, "%ld:%x:%x", &f, &a1, &l1) == 3) { pf = f; pa = a1; pl = l1; } } }
+        if (pf >= 0 && !done && st->frame >= (uint64_t)pf) {
+            done = 1;
+            fprintf(stderr, "peek f=%llu %08x:", (unsigned long long)st->frame, pa);
+            for (unsigned i = 0; i < pl; i++) fprintf(stderr, " %02x", saturn_peek(s, pa + i));
+            fprintf(stderr, "\n");
+        }
+    }
     v1_probe_frame = st->frame; v1_probe_fb = st->vdp1_draw_fb;
     vdp_proc(s, SATURN_PROC_VDP1, SATURN_PROC_START, 0, 0, st->frame, 0, 0, 0, 0.0, 0.0);
     st->vdp1_drawing = 1;
