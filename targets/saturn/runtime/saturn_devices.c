@@ -640,7 +640,9 @@ void saturn_smpc_service(Saturn *s)
         raise_irq(s, 7);
     }
     if (saturn_smpc_clock_change(command)) {
+        const int old_dot352 = s->state.smpc_dot352;
         s->state.smpc_dot352 = command == SATURN_SMPC_CKCHG352;
+        saturn_cd_clock_changed(s, old_dot352);
         s->state.master_nmi_pending = 1;
     }
 }
@@ -1062,13 +1064,22 @@ static void smpc_command(Saturn *s, uint8_t command)
     if (saturn_smpc_clock_change(command)) {
         s->state.slave_on = 0;
         saturn_snd_command(s, 0);
-        // Approximate the completion edge after three VBlank entries.
+        // Saturnus smpc.cpp resets the video devices and the SCU at command time (VDP2::Reset, VDP1::Reset, SCU_Reset): display off,
+        // resolution and layer enables cleared, interrupt mask back to $BFFF with nothing pending.
+        memset(s->state.vdp2_regs + 0x00, 0, 2);    // TVMD
+        memset(s->state.vdp2_regs + 0x0e, 0, 2);    // RAMCTL
+        memset(s->state.vdp2_regs + 0x20, 0, 2);    // BGON
+        s->state.irq_pending = 0;
+        s->state.scu_isource = 0;
+        poke32(s, SCU_IMS, 0xbfff);
+        // Saturnus smpc.cpp: the command waits for three VBlank-in edges (!vb, vb, !vb, vb, !vb, vb), then the new clock divisor and the
+        // NMI to the master SH-2 both land at the next SMPC_StartFrame, i.e. the first frame start after the third VBlank-in.
+        // Issued during the active area: VBlank-in 1/2/3 fall in this frame and the two after it; the frame start follows the third.
+        // Issued during VBlank: the wait first leaves it, so the edges fall one frame later.
         const unsigned phase = s->state.video_phase;
         const unsigned active = active_lines(s) * saturn_line_cycles(s);
         const unsigned frame = saturn_frame_cycles(s);
-        const unsigned next_vblank = phase < active ? active - phase :
-                                     frame - phase + active;
-        s->state.smpc_done = s->state.cycles + next_vblank + 2 * frame;
+        s->state.smpc_done = s->state.cycles + (frame - phase) + (phase < active ? 2u : 3u) * frame;
     }
     if (command == 0x02u || command == 0x03u) {   // SSHON / SSHOFF
         if (command == 0x02u && !s->state.slave_on) {   // power-on reset of the slave SH-2

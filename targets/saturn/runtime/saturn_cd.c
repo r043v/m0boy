@@ -1095,6 +1095,20 @@ void saturn_cd_read(Saturn *s, uint32_t address, unsigned width)
     }
 }
 
+// The CD block runs on its own 11.2896 MHz clock, so what is left of every pending delay is a fixed time: when the SH-2 clock
+// changes (CKCHG 320 <-> 352 dots) the remaining master cycles are rescaled, as Saturnus keeps its drive counters in CD clocks.
+void saturn_cd_clock_changed(Saturn *s, int old_dot352)
+{
+    SaturnCd *cd = &s->state.cdb;
+    const unsigned old_div = old_dot352 ? 61u : 65u, new_div = s->state.smpc_dot352 ? 61u : 65u;
+    if (old_div == new_div) return;
+#define SCALE(x) (x) = (__typeof__(x))(((uint64_t)(x) * old_div + new_div / 2u) / new_div)
+    SCALE(cd->dir_cycles); SCALE(cd->dir_seek_cycles); SCALE(cd->auth_cycles); SCALE(cd->auth_seek_cycles); SCALE(cd->startup_cycles);
+    SCALE(cd->cmd_cycles); SCALE(cd->spin_wait); SCALE(cd->pace_acc); SCALE(cd->seek_cycles); SCALE(cd->report_cycles);
+    SCALE(cd->end_detect_cycles); SCALE(cd->end_pause_cycles); SCALE(cd->delayed_hirq_cycles);
+#undef SCALE
+}
+
 void saturn_cd_set_reference_seek(Saturn *s, int on)
 {
     s->state.cdb.seek_reference = on ? 1 : 0;
