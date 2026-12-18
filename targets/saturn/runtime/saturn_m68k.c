@@ -43,6 +43,7 @@ static uint32_t bus_read(void *user, uint32_t a, unsigned size)
             v = v << 8 | (x & 1u ? w & 0xffu : w >> 8);
             continue;
         }
+        if (dbg() && x >= 0x700u && x < 0x7b0u && core && (x & 1u) == 0 && s->state.frame == 330) fprintf(stderr, "snd68kr: f330 R %05x cyc=%u pc=%06x\n", x, (unsigned)core->cycles, (unsigned)core->pc);
         if (dbg() && x >= 0x700u && x < 0x7b0u && core && core->pc >= 0x1000u) { static unsigned n; if (n++ < 40) fprintf(stderr, "snd68k: f%llu R %05x pc=%06x\n", (unsigned long long)s->state.frame, x, core->pc); }
         const uint8_t b = x < 0x100000u ? s->state.sound[x & 0x7ffffu] : x < 0x101000u ? s->state.scsp[x & 0xfffu] : 0;
         v = v << 8 | b;
@@ -56,7 +57,8 @@ static void bus_write(void *user, uint32_t a, unsigned size, uint32_t v)
     for (unsigned i = 0; i < size; i++) {
         const uint32_t x = (a + i) & 0xffffffu;
         const uint8_t b = (uint8_t)(v >> (8 * (size - 1 - i)));
-        if (dbg() && x >= 0x700u && x < 0x7b0u) fprintf(stderr, "snd68k: f%llu W %05x <- %02x pc=%06x\n", (unsigned long long)s->state.frame, x, b, core ? core->pc : 0);
+        if (dbg() && x >= 0x100000u && x < 0x101000u && core) fprintf(stderr, "snd68kr: f%llu W %05x <- %02x cyc=%u\n", (unsigned long long)s->state.frame, x, b, (unsigned)core->cycles);
+        if (dbg() && x >= 0x700u && x < 0x7b0u) fprintf(stderr, "snd68k: f%llu W %05x <- %02x pc=%06x phase=%u budget=%d\n", (unsigned long long)s->state.frame, x, b, core ? core->pc : 0, (unsigned)s->state.video_phase, (int)s->state.snd.budget);
         if (x < 0x100000u) s->state.sound[x & 0x7ffffu] = b;
         else if (x < 0x101000u) {
             const unsigned r = x & 0xfffu;
@@ -90,13 +92,16 @@ static void bus_write(void *user, uint32_t a, unsigned size, uint32_t v)
 static unsigned bus_level(void *user)
 {
     Saturn *s = user;
-    const uint32_t pend = reg16(s, 0x420) & reg16(s, 0x41e) & 0x7ff;
+    // Saturnus scsp.inc RecalcSoundInt: SCILV0-2 are 8-bit; the pending sources 8-10 (timer C, MIDI, sample) share bit 7's level;
+    // the line carries the highest level among the pending enabled sources.
+    uint32_t pend = reg16(s, 0x420) & reg16(s, 0x41e) & 0x7ffu;
     if (!pend) return 0;
+    if (pend & ~0xffu) pend = (pend & 0xffu) | 0x80u;
     unsigned level = 0;
-    for (int src = 10; src >= 0; src--) {
+    for (unsigned src = 0; src < 8; src++) {
         if (!(pend >> src & 1u)) continue;
-        level = (reg16(s, 0x424) >> src & 1u) | (reg16(s, 0x426) >> src & 1u) << 1 | (reg16(s, 0x428) >> src & 1u) << 2;
-        break;
+        const unsigned l = (reg16(s, 0x424) >> src & 1u) | (reg16(s, 0x426) >> src & 1u) << 1 | (reg16(s, 0x428) >> src & 1u) << 2;
+        if (l > level) level = l;
     }
     return level;
 }
@@ -234,11 +239,14 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
                 else { s->state.snd.slot_on &= ~(1u << n); if (dbg()) fprintf(stderr, "snd: f%llu slot %u stops: %02x%02x sa=%02x%02x lsa=%04x lea=%04x oct/fns=%02x%02x\n", (unsigned long long)s->state.frame, n, sl[0], sl[1], sl[2], sl[3], sl[4] << 8 | sl[5], lea, sl[0x10], sl[0x11]); }
             }
         }
+        set16(s, 0x420, reg16(s, 0x420) | 0x400u);   // the sample interval interrupt (SCIPD/MCIPD bit 10) is raised every sample
+        set16(s, 0x42c, reg16(s, 0x42c) | 0x400u);
         for (unsigned t = 0; t < 3; t++) {
             const unsigned r = 0x418u + 2 * t, ctl = s->state.scsp[r] & 7u;
             if (++s->state.snd.timer_div[t] < (1u << ctl)) continue;
             s->state.snd.timer_div[t] = 0;
             if (++s->state.scsp[r + 1] == 0) {
+                if (dbg()) fprintf(stderr, "snd68kr: f%llu T%u hit cyc=%u pc=%06x\n", (unsigned long long)s->state.frame, t, (unsigned)core->cycles, (unsigned)core->pc);
                 set16(s, 0x420, reg16(s, 0x420) | 1u << (6 + t));
                 set16(s, 0x42c, reg16(s, 0x42c) | 1u << (6 + t));
             }

@@ -96,6 +96,12 @@ static void md_cycle_build(void) {
     __atomic_store_n(&md_cycle_ready, 1, __ATOMIC_RELEASE);
 }
 
+#ifdef MD_EXT_BUS
+#define MD_BRANCH_FLUSH_WAIT(m) ((m)->ext_rd_wait)
+#else
+#define MD_BRANCH_FLUSH_WAIT(m) 0u
+#endif
+
 void md_full_execute(MdFull *m, uint16_t op) {
     const unsigned top = op >> 12, reg = (op >> 9) & 7u, bits = op & 63u, mode = (op >> 3) & 7u;
     const uint32_t start = m->fault_pc;
@@ -128,9 +134,12 @@ void md_full_execute(MdFull *m, uint16_t op) {
         int32_t disp = (int8_t)op;
         if (!(op & 255u)) disp = (int16_t)fetch16(m);
         const uint32_t target = start + 2u + (uint32_t)disp;
-        if (cc == 1u) { md_push32(m, m->pc); m->pc = target; return; }
-        if (cc == 0u) { m->pc = target; return; }
-        if (md_cc(m, cc)) { md_spend(m, (unsigned)(int)md_m68k_branch_taken(op)); m->pc = target; }
+        // a flow change with no extension word consumed (Bcc.b, BRA.b, BSR.b) discards the already prefetched next word:
+        // one more bus read than the instruction's own words (its wait states; the 68000 manual's read counts)
+        const unsigned flush = (op & 255u) ? MD_BRANCH_FLUSH_WAIT(m) : 0u;
+        if (cc == 1u) { md_push32(m, m->pc); md_spend(m, flush); m->pc = target; return; }
+        if (cc == 0u) { md_spend(m, flush); m->pc = target; return; }
+        if (md_cc(m, cc)) { md_spend(m, (unsigned)(int)md_m68k_branch_taken(op) + flush); m->pc = target; }
         return;
     }
     case 5:
@@ -219,15 +228,17 @@ void md_full_execute(MdFull *m, uint16_t op) {
         case 0x4e73: {
             const uint16_t sr = md_pop16(m);
             m->pc = md_pop32(m);
+            md_spend(m, MD_BRANCH_FLUSH_WAIT(m));
             md_set_sr(m, sr);
             return;
         }
-        case 0x4e75: m->pc = md_pop32(m); return;
+        case 0x4e75: m->pc = md_pop32(m); md_spend(m, MD_BRANCH_FLUSH_WAIT(m)); return;
         case 0x4e76: if (m->sr & MD_V) { md_spend(m, 30); md_exception(m, 7, m->pc); } return;
         case 0x4e77: {
             const uint16_t ccr = md_pop16(m);
             m->sr = (uint16_t)((m->sr & 0xff00u) | (ccr & 0x1fu));
             m->pc = md_pop32(m);
+            md_spend(m, MD_BRANCH_FLUSH_WAIT(m));
             return;
         }
         default: break;
@@ -248,6 +259,7 @@ void md_full_execute(MdFull *m, uint16_t op) {
         if ((op & 0xffc0u) == 0x4e80u || (op & 0xffc0u) == 0x4ec0u) {
             const uint32_t target = ea_address(m, bits);
             if (!(op & 0x0040u)) md_push32(m, m->pc);
+            if (mode == 2u) md_spend(m, MD_BRANCH_FLUSH_WAIT(m));   // (An): no extension word, the prefetched one is discarded
             m->pc = target;
             return;
         }
@@ -714,6 +726,7 @@ void md_full_ext_run(MdFull *m, uint32_t cycles) {
             md_push32(m, m->pc);
             md_push16(m, old);
             m->pc = md_rd32(m, (24u + level) * 4u);
+            md_spend(m, 3u * MD_BRANCH_FLUSH_WAIT(m));   // the manual's 5 reads for an interrupt: the vector's 2, the pipeline refill's 2 and a discarded one
             m->stopped = 0;
             if (m->ext_ack) m->ext_ack(m->ext_user, level);
             continue;
