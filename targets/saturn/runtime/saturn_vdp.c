@@ -527,6 +527,11 @@ void saturn_vdp1_start(Saturn *s)
         v1d = (V1Diag){ .active = 1, .start_frame = st->frame, .start_phase = st->video_phase,
                         .start_ns = vdp_dbg_level() ? vdp_mono_ns() : 0, .last_frame = st->frame };
     }
+    {   // diagnostic: DEEPEEL_SAT_V1START=1 prints the frame and phase of every VDP1 drawing start (reference: REF_V1START)
+        static int vs = -1;
+        if (vs < 0) vs = getenv("DEEPEEL_SAT_V1START") != NULL;
+        if (vs) fprintf(stderr, "v1start f=%llu phase=%llu fb=%u\n", (unsigned long long)st->frame, (unsigned long long)st->video_phase, (unsigned)st->vdp1_draw_fb);
+    }
     v1_probe_frame = st->frame; v1_probe_fb = st->vdp1_draw_fb;
     vdp_proc(s, SATURN_PROC_VDP1, SATURN_PROC_START, 0, 0, st->frame, 0, 0, 0, 0.0, 0.0);
     st->vdp1_drawing = 1;
