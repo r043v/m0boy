@@ -243,6 +243,13 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
     // TVSTAT, HCNT and VCNT are read-only even during a bulk SCU DMA.
     const size_t reg = offset - offsetof(SaturnState, vdp2_regs);
     if (reg - 4 < 2 || reg - 8 < 4) return;
+    {   // diagnostic: DEEPEEL_SAT_V2W=LO:HI logs VDP2 register byte writes in [LO,HI] with the beam position
+        static int lo = -2, hi;
+        if (lo == -2) { const char *e = getenv("DEEPEEL_SAT_V2W"); lo = -1; if (e) { char *x; lo = (int)strtol(e, &x, 0); hi = *x == ':' ? (int)strtol(x + 1, NULL, 0) : lo; } }
+        if (lo >= 0 && reg < 0x200 && (int)reg >= lo && (int)reg <= hi)
+            fprintf(stderr, "v2w f=%llu reg=%03zx val=%02x vcnt=%u\n", (unsigned long long)s->state.frame, reg, value,
+                    ((unsigned)s->state.vdp2_regs[8] << 8) | s->state.vdp2_regs[9]);
+    }
     store_bus_byte(s, offset, value);
     // Both physical banks receive writes in 1024-color RGB555 mode.
     // A later RAMCTL mode change can expose the two banks independently.
