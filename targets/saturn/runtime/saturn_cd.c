@@ -255,7 +255,7 @@ static void route_sector(Saturn *s, uint32_t fad)
 // and moves in when the host frees sectors.  The end of the stream goes busy for two report frames, then shows the
 // pause state and raises PEND (and EFLS for a file read) — cd_end_pause below.
 // Play and file reads run at the drive's pace (150 sectors/s at double speed).
-#define REPORT_SECTOR_DELAY 42480u
+#define REPORT_SECTOR_DELAY(s) cd_clocks((s), 17712u)
 // Saturnus cdb.cpp clocks the drive on the 11,289,600 Hz CD master clock against the 28,636,360 Hz SH-2:
 // after the last sector is buffered the drive still reports PLAY until the next short periodic report
 // (17712 CD clocks), then BUSY for two periodic reports (187065 clocks each) before PEND/PAUSE.
@@ -269,7 +269,6 @@ static void route_sector(Saturn *s, uint32_t fad)
 // 28,636,360/150 = 190,909 SH-2 cycles at double speed.  The video frame here is 478,660 cycles at a
 // nominal 60 Hz (28,719,600 Hz), so deriving the pace from the frame (478,660*2/5 = 191,464) adds
 // 0.29 % per sector; use the CD clock instead.
-#define CD_SECTOR_CYCLES 190909u
 // Saturnus starts its drive (ejected -> startup -> StartSeek) about 0.39 s after reset, so its startup seek ends in
 // the PLAY phase -- where the sector clock starts -- this many master cycles after the end of startup_cycles
 // (measured on the cdb.cpp reference: first PLAY sector tick at frame 89, 141k cycles into the frame).
@@ -287,8 +286,7 @@ static int spin_model(void)
 }
 static unsigned sector_cycles(const Saturn *s)
 {
-    (void)s;
-    return CD_SECTOR_CYCLES;
+    return cd_clocks(s, 75264u);   // 44100*256/150 CD clocks: a fixed time, so fewer SH-2 cycles on the 26.87 MHz 320-dot clock
 }
 
 // Hardware model (default): the Sega Saturn Overview Manual (3.6, table 3.10) specifies the average access
@@ -362,7 +360,7 @@ static void stream_fill(Saturn *s, int paced)
     if (cd->pend_fad != before) {
         if (routed) {
             cd->hirq |= HIRQ_CSCT;
-            cd->report_cycles = REPORT_SECTOR_DELAY;
+            cd->report_cycles = REPORT_SECTOR_DELAY(s);
             if (getenv("SATURN_CD_SECTORS"))
                 fprintf(stderr, "sect f=%llu phase=%u fad=%x buf=%u\n",
                         (unsigned long long)s->state.frame, s->state.video_phase, cd->pend_fad - 1, cd->buf_count);
@@ -705,11 +703,16 @@ static void command(Saturn *s)
         cd->xfer_kind = 0; cd->pend_count = 0; cd->pend_file = 0; cd->end_detect_cycles = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;
         if (!cd->auth_seek_cycles) {
             cd->status = s->disc ? ST_PAUSE : ST_NODISC;
-            cd->fad = FAD_ORIGIN;
+            // Saturnus' Initialize leaves the pickup where it is (only the buffers/filters reset); Ymir parks it at 150
+            if (!seek_is_reference(s)) cd->fad = FAD_ORIGIN;
         }
-        cd->seek_cycles = 0; cd->dir_cycles = 0; cd->root_cached = 0;
-        cd->dir_lba = 0; cd->dir_size = 0;
+        cd->seek_cycles = 0; cd->dir_cycles = 0;
+        // Saturnus keeps the root directory info across Initialize (RootDirInfoValid is cleared only by the disc authentication and
+        // an eject), so the next Change Directory skips the volume descriptor read
+        if (!seek_is_reference(s)) { cd->root_cached = 0; cd->dir_lba = 0; cd->dir_size = 0; }
         respond_status(s);
+        // Saturnus answers Initialize without a status code (high byte 0 = BUSY); Ymir also reports BUSY for a few cycles
+        if (seek_is_reference(s)) reg_set(s, REG_CR1, (uint16_t)(reg_get(s, REG_CR1) & 0x00ff));
         if (cr1 & 1u) delayed_hirq(s, 8192, HIRQ_MPED | HIRQ_EFLS | HIRQ_ECPY | HIRQ_EHST | HIRQ_ESEL | HIRQ_CMOK);
         break;
     case 0x06:                                                              // End Data Transfer
@@ -936,7 +939,9 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
     if (cd->auth_cycles && cycles >= cd->auth_cycles) {
         cd->auth_cycles = 0;
         cd->auth_type = disc_auth_type(s);
-        cd->fad = FAD_ORIGIN;
+        // Saturnus' authentication reads the volume descriptor (FAD 150+16) and keeps the root directory info from it
+        cd->fad = seek_is_reference(s) ? FAD_ORIGIN + 16 : FAD_ORIGIN;
+        if (seek_is_reference(s)) cd->root_cached = 1;
         cd->auth_seek_cycles = seek_time(s, FAD_ORIGIN, FAD_ORIGIN);
         cd->hirq |= HIRQ_EFLS;
         sync(s);
@@ -1022,7 +1027,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
         const unsigned period = sector_cycles(s);
         if (cd->pace_acc >= period) {
             cd->pace_acc %= period;
-            cd->report_cycles = REPORT_SECTOR_DELAY;
+            cd->report_cycles = REPORT_SECTOR_DELAY(s);
         }
     }
     if (!cd->cmd_cycles) return;
@@ -1053,7 +1058,7 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
     SaturnCd *cd = &s->state.cdb;
 
 #define LATER(x) ((x) - 1u >= cycles)   /* idle (0 wraps) or expiring after this tick */
-    if (!cd->pend_count && (!cd->spin || cd->seek_cycles || cd->pace_acc + cycles < CD_SECTOR_CYCLES) && LATER(cd->spin_wait) && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
+    if (!cd->pend_count && (!cd->spin || cd->seek_cycles || cd->pace_acc + cycles < sector_cycles(s)) && LATER(cd->spin_wait) && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
         LATER(cd->report_cycles) && LATER(cd->end_detect_cycles) && LATER(cd->end_pause_cycles) && LATER(cd->dir_seek_cycles) &&
         LATER(cd->dir_cycles) && LATER(cd->seek_cycles) && LATER(cd->cmd_cycles) && LATER(cd->delayed_hirq_cycles)) {
 #define PASS(x) if (x) (x) -= cycles
