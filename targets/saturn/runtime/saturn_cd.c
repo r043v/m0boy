@@ -847,7 +847,11 @@ static void command(Saturn *s)
             break;
         }
         cd->auth_type = 0;
-        cd->auth_cycles = seek_time(s, cd->fad, FAD_ORIGIN) + sector_cycles(s);
+        // Reference drive: StartSeek 256000 clocks, SEEK_START two sector clocks (+ travel), then the PLAY phase one
+        // sector clock before the PVD sector is grabbed -- three sector clocks, one fewer than the four seek_time
+        // charges for a Play.  Measured on NiGHTS: the next command (e100) lands on the same cycle as Saturnus.
+        cd->auth_cycles = seek_is_reference(s) ? seek_time(s, cd->fad, FAD_ORIGIN) - sector_cycles(s)
+                                               : seek_time(s, cd->fad, FAD_ORIGIN) + sector_cycles(s);
         cd->auth_seek_cycles = 0;
         cd->dir_seek_cycles = 0;
         cd->pend_count = 0;
