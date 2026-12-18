@@ -333,6 +333,15 @@ typedef struct {
     // straddles one.  Any access outside the work RAM synchronizes first, so the result equals a tick per instruction.
     uint32_t owed, deadline, last_cycles;   /* last_cycles: cost of the instruction that closes a batch (0 = unknown) */
     uint64_t batched_steps, flushes;
+    // Displayed picture = the machine as it stood when the beam entered VBlank (the oracle presents there); the host reads
+    // the state after the frame's end, so writes made in VBlank (game preparing the next frame) are undone for the render.
+    struct SaturnDisplayView {
+        uint8_t collecting, valid;                 // collecting: between VBlank-in and frame end; valid: log complete
+        uint8_t regs[0x200];                       // VDP2 registers at VBlank-in
+        uint32_t count;
+        uint32_t offset[1u << 16];                 // vdp2 VRAM offset, or 0x80000 + CRAM offset
+        uint8_t old[1u << 16];
+    } view;
 } Saturn;
 
 typedef enum {
@@ -356,6 +365,9 @@ void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value);   /* the same 
 void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len);   /* a DMA write reached work RAM */
 /* A byte of the state given by its offset: for device registers whose address needs no decoding. */
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value);
+// Show the picture as it stood at VBlank-in: undo the VBlank VRAM/CRAM writes in place, render, then put them back.
+void saturn_display_begin(Saturn *s);
+void saturn_display_end(Saturn *s);
 SaturnInsn saturn_decode(uint16_t op);
 // Per-operation timing profile (docs/cpu/SH2.md): extra states beyond the base one, and the
 // states a branch step owes including its delay slot.

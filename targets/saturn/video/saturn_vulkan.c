@@ -471,13 +471,15 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         const size_t vram_size = sizeof state->vdp2;
         const size_t cram_size = sizeof state->cram;
         uint8_t regs[sizeof state->vdp2_regs];
-        memcpy(regs, state->vdp2_regs, sizeof regs);
+        memcpy(regs, s->view.valid ? s->view.regs : state->vdp2_regs, sizeof regs);
+        saturn_display_begin((Saturn *)s);
         // The shader does not use TVSTAT or the latched beam counters.
         memset(regs + 0x04, 0, 0x08);
         uploads += upload_changed(v, state->vdp2, vram_size, v->uploaded_vdp2, v->shadow, 0, upload + uploads);
         uploads += upload_changed(v, state->cram, cram_size, v->uploaded_vdp2, v->shadow + vram_size, vram_size, upload + uploads);
         uploads += upload_changed(v, regs, sizeof regs, v->uploaded_vdp2,
                                   v->shadow + vram_size + cram_size, vram_size + cram_size, upload + uploads);
+        saturn_display_end((Saturn *)s);
         v->uploaded_vdp2 = 1;
     }
     const int vdp2_changed = uploads != 0;

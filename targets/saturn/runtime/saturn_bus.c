@@ -174,6 +174,14 @@ static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
     if (s->state.in_slave && offset - offsetof(SaturnState, onchip) < sizeof s->state.onchip)
         byte = &s->state.slave.onchip[offset - offsetof(SaturnState, onchip)];
     if (*byte == value) return;   // the two hash terms cancel
+    if (s->view.collecting) {   // VBlank writes to VRAM/CRAM: keep the shown byte
+        size_t o = offset - offsetof(SaturnState, vdp2);
+        if (o >= sizeof s->state.vdp2) { o = offset - offsetof(SaturnState, cram); if (o < sizeof s->state.cram) o += sizeof s->state.vdp2; else o = ~(size_t)0; }
+        if (o != ~(size_t)0) {
+            if (s->view.count < (1u << 16)) { s->view.offset[s->view.count] = (uint32_t)o; s->view.old[s->view.count++] = *byte; }
+            else s->view.valid = 0;
+        }
+    }
     s->state.memory_hash ^= byte_hash(offset, *byte) ^ byte_hash(offset, value);
     *byte = value;
 }

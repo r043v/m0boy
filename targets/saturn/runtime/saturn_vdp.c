@@ -1013,6 +1013,30 @@ static uint32_t add_screens(const Screen stack[3], unsigned control, int normal)
     return color;
 }
 
+static uint8_t view_new[1u << 16];
+void saturn_display_begin(Saturn *s)
+{
+    struct SaturnDisplayView *v = &s->view;
+    if (!v->valid || !v->count) return;
+    for (uint32_t i = 0; i < v->count; ++i) {
+        uint8_t *b = v->offset[i] < sizeof s->state.vdp2 ? &s->state.vdp2[v->offset[i]] : &s->state.cram[v->offset[i] - sizeof s->state.vdp2];
+        view_new[i] = *b;
+    }
+    for (uint32_t i = v->count; i-- > 0;) {
+        uint8_t *b = v->offset[i] < sizeof s->state.vdp2 ? &s->state.vdp2[v->offset[i]] : &s->state.cram[v->offset[i] - sizeof s->state.vdp2];
+        *b = v->old[i];
+    }
+}
+void saturn_display_end(Saturn *s)
+{
+    struct SaturnDisplayView *v = &s->view;
+    if (!v->valid || !v->count) return;
+    for (uint32_t i = 0; i < v->count; ++i) {
+        uint8_t *b = v->offset[i] < sizeof s->state.vdp2 ? &s->state.vdp2[v->offset[i]] : &s->state.cram[v->offset[i] - sizeof s->state.vdp2];
+        *b = view_new[i];
+    }
+}
+
 int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
 {
     const int render_timed = s->processing != NULL || vdp2_dbg();

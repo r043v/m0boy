@@ -741,6 +741,10 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         if ((int64_t)old < active && (int64_t)now >= active) {
             vdp2reg_set(s, 5, s->state.vdp2_regs[5] | 8);
             s->state.vdp_vblank_seen = 1;
+            memcpy(s->view.regs, s->state.vdp2_regs, sizeof s->view.regs);
+            {   static int off = -1;   // DEEPEEL_SAT_NOVIEW=1: show the end-of-frame state (pre-fix behaviour), for comparison
+                if (off < 0) off = getenv("DEEPEEL_SAT_NOVIEW") != NULL;
+                s->view.count = 0; s->view.valid = !off; s->view.collecting = !off; }
             raise_irq(s, 0);
             trigger(s, 0);
             saturn_cd_tick(s);
@@ -800,6 +804,7 @@ static void vdp1_exchange(Saturn *s)
 static void frame_end(Saturn *s)
 {
     s->state.frame++;
+    s->view.collecting = 0;
     {   // diagnostic: DEEPEEL_SAT_PCSAMPLE=1 prints one master PC sample per frame
         static int ps = -1;
         if (ps < 0) ps = getenv("DEEPEEL_SAT_PCSAMPLE") != NULL;
