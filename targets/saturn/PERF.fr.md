@@ -172,3 +172,14 @@ identique dans tous les cas (référence : 66,16 et 66,37 s).
   **rejetée**.
 - `perf annotate` de `step_inner` : le temps est réparti ; le reste du gain disponible sur ce rejeu vient de
   la PGO (−15 %), pas d'une ligne isolée.
+
+## 18 décembre 2026 : profil du rejeu NiGHTS (1500 trames, `perf`, build-nolto)
+
+`step_inner` 33,3 %, `sequential` 8,3 %, `slave_catch_up` 6,3 %, `saturn_devices_tick` 5,8 %,
+`cache_read` 4,2 %, `fetch` 4,1 %, `read_bus` 3,7 %, `saturn_step_branch` 3,6 %, `write_bus` 3,4 %,
+`cd_advance_events` 2,9 %, `block` 2,1 %, `cycles_to_event` 2,0 %, `saturn_cd_deadline` 1,6 %.
+Profil plat : aucun point chaud isolé. Audit rapide de `saturn_devices_tick`, `cycles_to_event` et
+`saturn_cd_deadline` (`runtime/saturn_devices.c`, `runtime/saturn_cd.c`) : `saturn_line_cycles` ne prend que deux
+valeurs et est dans la même unité de compilation (les divisions par la ligne sont déjà factorisées par le
+compilateur) ; `cycles_to_event` est un minimum de seuils sans boucle coûteuse. Rien de trivial à optimiser ;
+le gain restant demande l'étape 3 (temps replié par bloc), voir plus haut.
