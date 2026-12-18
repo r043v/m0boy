@@ -913,6 +913,21 @@ static void smpc_peripherals(Saturn *s)
     s->state.smpc[SMPC_SR] = 0xc0u | (s->state.intback_ports >> 4);
 }
 
+// SMPC area code. The BIOS refuses a disc whose area symbols (header +0x40: J T U B K A E L) do not include the console's code; a real console
+// has a fixed one, the emulator follows the disc like Mednafen's "auto" region: the first symbol of the disc, North America with no disc.
+// DEEPEEL_SAT_AREA (hex) forces a code.
+static uint8_t smpc_area_code(const Saturn *s)
+{
+    static int forced = -2;
+    if (forced == -2) forced = getenv("DEEPEEL_SAT_AREA") ? (int)strtoul(getenv("DEEPEEL_SAT_AREA"), NULL, 16) : -1;
+    if (forced >= 0) return (uint8_t)forced;
+    if (!s->disc || s->disc_size < (size_t)s->disc_header + 0x50) return 0x04;
+    const char *code = "JT?UBK???A?EL";   // area code = index in this string: 1 J, 2 T, 4 U, 5 B, 6 K, 0xA A, 0xC E, 0xD L
+    for (const uint8_t *p = s->disc + s->disc_header + 0x40; *p > ' ' && p < s->disc + s->disc_header + 0x4a; p++)
+        for (unsigned i = 1; i <= 13; i++) if (code[i - 1] != '?' && code[i - 1] == *p) return (uint8_t)i;
+    return 0x04;
+}
+
 // INTBACK status report in OREG0-15: settings valid, the real-time clock (BCD), cartridge and area codes, system status, SMEM1-4.
 static void smpc_status(Saturn *s, int peripherals_follow)
 {
@@ -921,7 +936,7 @@ static void smpc_status(Saturn *s, int peripherals_follow)
     o[2 * n++] = (s->state.smpc_time_set ? 0x80u : 0u) | (s->state.smpc_reset_disabled ? 0x40u : 0u);
     for (unsigned i = 0; i < sizeof s->state.smpc_rtc; i++) o[2 * n++] = s->state.smpc_rtc[i];
     o[2 * n++] = 0xff;                                  // no cartridge
-    o[2 * n++] = 0x04;                                  // area code: North America
+    o[2 * n++] = smpc_area_code(s);                     // area code
     o[2 * n++] = 0x34 | (s->state.smpc_dot352 ? 0x40 : 0); o[2 * n++] = 0x00; // system status: DOTSEL, SYSRES/NMI
     for (unsigned i = 0; i < 4; i++) o[2 * n++] = s->state.smem[i];
     o[2 * n++] = 0x00;                                  // SMPC status

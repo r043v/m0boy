@@ -782,6 +782,8 @@ static void command(Saturn *s)
         cd->end_efls = 0;
         cd->status = !target && s->disc ? ST_STANDBY : ST_PAUSE;
         if (!target) cd->spin = 0;
+        // A seek moves the pickup: the status report then shows the target (a FAD, or track/index start).
+        else if (target != 0xffffffu && s->disc) cd->fad = target & 0x800000u ? target & 0xfffffu : play_track_fad(s, target, 0);
         if (target != 0xffffffu) cd->hirq |= HIRQ_PEND;
         respond_status(s);
         break;
