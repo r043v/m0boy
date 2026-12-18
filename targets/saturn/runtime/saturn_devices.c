@@ -619,6 +619,7 @@ void saturn_smpc_service(Saturn *s)
     }
     if (command == 0x19u || command == 0x1au)
         s->state.smpc_reset_disabled = command == 0x1au;
+    if (command == 0x06u || command == 0x07u) saturn_snd_command(s, command == 0x06u);   // SNDON / SNDOFF: Saturnus applies them after the 92-clock dispatch
     if (command == SMPC_INTBACK) {
         if (s->state.intback_status) {
             smpc_status(s, s->state.intback_ports & 8u);
@@ -1043,7 +1044,6 @@ static void smpc_command(Saturn *s, uint8_t command)
         return;
     }
     s->state.smpc[SMPC_SR] = 0;
-    if (command == 0x06u || command == 0x07u) saturn_snd_command(s, command == 0x06u);   // SNDON / SNDOFF
     if (command == 0x16u) {   // SETTIME: the RTC epoch is independent of host time.
         for (unsigned i = 0; i < sizeof s->state.smpc_rtc; i++)
             s->state.smpc_rtc[i] = s->state.smpc[1 + 2 * i];
@@ -1053,7 +1053,7 @@ static void smpc_command(Saturn *s, uint8_t command)
     if (command == 0x17u) memcpy(s->state.smem, &(uint8_t[4]){ s->state.smpc[0x01], s->state.smpc[0x03], s->state.smpc[0x05], s->state.smpc[0x07] }, 4);   // SETSMEM
     s->state.smpc[SMPC_SF] = 1;                         // busy: cleared by the tick after a short delay
     // Saturnus smpc.cpp: RESENAB and RESDISA only pay the 92-clock dispatch.
-    const unsigned delay = command == 0x19u || command == 0x1au ? smpc_cycles(s, 92) : 300u;
+    const unsigned delay = command == 0x19u || command == 0x1au || command == 0x06u || command == 0x07u ? smpc_cycles(s, 92) : 300u;
     s->state.smpc_done = s->state.cycles + delay;
     if (saturn_smpc_clock_change(command)) {
         s->state.slave_on = 0;
