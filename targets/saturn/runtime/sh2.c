@@ -507,17 +507,27 @@ static inline void bus_fetch_wait(Saturn *s, uint32_t pc)
 }
 
 // Instruction fetch or data read: a cacheable address hits the tags, otherwise it pays one line fill.
+static int cache_debug_on(void)
+{
+    static int cd = -1;
+    if (cd < 0) cd = getenv("DEEPEEL_SAT_CACHEDBG") != NULL;
+    return cd;
+}
+
 static uint8_t *cache_read(Saturn *s, uint32_t addr, unsigned width, int instr)
 {
     if (!s->bus_cache) return NULL;
-    cache_sync_ccr(s);
+    uint8_t ccr = saturn_onchip(&s->state)[0x92];
+    if ((ccr & 0x10u) || cache_debug_on()) {   // purge request or CCR trace: the slow path owns both
+        cache_sync_ccr(s);
+        ccr = saturn_onchip(&s->state)[0x92];
+    }
     const int cacheable = addr < 0x20000000u;
-    const int cached = cacheable && cache_enabled(s);
+    const int cached = cacheable && (ccr & 1u) && cache_enabled(s);
     if (cached) {
         SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
-        const uint32_t tag = addr & CACHE_TAG_MASK;
-        for (unsigned way = 0; way < 4; way++) if (cache_tag_matches(line->tag[way], addr) &&
-                                                      (line->tag[way] & CACHE_TAG_MASK) == tag) {
+        const uint32_t want = (addr & CACHE_TAG_MASK) | 1u;   // valid bit and tag in one compare
+        for (unsigned way = 0; way < 4; way++) if ((line->tag[way] & (CACHE_TAG_MASK | 1u)) == want) {
             const unsigned cpu = s->state.in_slave ? 1 : 0;
             const uint64_t at = cpu_now(s) + 2u;   // MemReadRT after FetchIF advances the timestamp
             if (s->state.ma_until[cpu] < at) s->state.ma_until[cpu] = at;
@@ -528,7 +538,6 @@ static uint8_t *cache_read(Saturn *s, uint32_t addr, unsigned width, int instr)
     // CCR.OD (bit 2) keeps a data cache miss from replacing a line: the access goes straight to the
     // bus, preserving the data array as scratch RAM.  CCR.TW (bit 3) is the two-way mode: only ways
     // 2 and 3 are replaced (Saturnus MemReadRT), leaving ways 0 and 1 for direct cache accesses.
-    const uint8_t ccr = saturn_onchip(&s->state)[0x92];
     const int od = (ccr & 0x04u) != 0;
     const int cached_fill = cached && !od;
     // A 16-byte line fill reads four 32-bit words: 7 clocks in high work RAM (the three burst words
