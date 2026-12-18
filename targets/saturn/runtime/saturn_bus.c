@@ -116,6 +116,26 @@ int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size)
     return 1;
 }
 
+// The 4 Mbit backup memory cartridge Saturnus plugs in by default (compat with its TAS): A-bus CS1 $04000000-$04FFFFFF, 512 KiB seen on the odd
+// bytes (the even ones read $FF), cartridge ID $21 in the last word.  The games test the ID at $04FFFFFF to learn what
+// is in the slot (0x20..0x3F: backup RAM).  Opt-in (DEEPEEL_SAT_CART=backup): a real console has an empty slot (open bus, $FF).
+static uint8_t backup_ram[0x80000];
+static int backup_cart(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("DEEPEEL_SAT_CART");
+        on = e && !strcmp(e, "backup");
+        if (on) for (unsigned i = 0; i < 0x200; i += 0x10) memcpy(backup_ram + i, "BackUpRam Format", 16);
+    }
+    return on;
+}
+static uint8_t backup_read(uint32_t a)
+{
+    if (!(a & 1u)) return (a & ~1u) == 0x04fffffeu ? 0x00 : 0xff;
+    return (a & ~1u) == 0x04fffffeu ? 0x21 : backup_ram[(a >> 1) & 0x7ffffu];
+}
+
 uint8_t saturn_peek(const Saturn *s, uint32_t addr)
 {
     {   // fast path: work RAM (HWRAM / LWRAM, cached or not) is by far the most frequent target
@@ -141,7 +161,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
     if (s->cart_ram_enabled && saturn_physical(addr) == 0x04ffffffu) return 0x5c;
     // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
     // a game that reads 0 there believes a NetLink modem is plugged in and waits for it.
-    if (!offset) { const uint32_t a = saturn_physical(addr); return a - 0x02000000u < 0x03000000u || a - 0x05800000u < 0x00100000u ? 0xff : 0; }
+    if (!offset) { const uint32_t a = saturn_physical(addr); if (backup_cart() && a - 0x04000000u < 0x01000000u) return backup_read(a); return a - 0x02000000u < 0x03000000u || a - 0x05800000u < 0x00100000u ? 0xff : 0; }
     if (s->state.in_slave && offset - offsetof(SaturnState, onchip) < sizeof s->state.onchip)
         return s->state.slave.onchip[offset - offsetof(SaturnState, onchip)];
     return ((const uint8_t *)&s->state)[offset];
@@ -215,7 +235,11 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         }
     }
     const size_t offset = bus_offset(s, addr);
-    if (!offset) return;
+    if (!offset) {
+        const uint32_t a = saturn_physical(addr);
+        if (backup_cart() && (a & 1u) && a - 0x04000000u < 0x01000000u) backup_ram[(a >> 1) & 0x7ffffu] = value;
+        return;
+    }
     // TVSTAT, HCNT and VCNT are read-only even during a bulk SCU DMA.
     const size_t reg = offset - offsetof(SaturnState, vdp2_regs);
     if (reg - 4 < 2 || reg - 8 < 4) return;
