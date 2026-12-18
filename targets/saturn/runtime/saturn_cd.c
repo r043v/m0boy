@@ -965,6 +965,8 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
     }
     if (cd->report_cycles && cycles >= cd->report_cycles) {
         cd->report_cycles = cd_clocks(s, 187065u);
+        { static int pl = -1; if (pl < 0) pl = getenv("DEEPEEL_SAT_PERLOG") != NULL;   // diagnostic twin of the reference REF_PERLOG
+          if (pl) fprintf(stderr, "refper report f=%llu t=%u rr=%d\n", (unsigned long long)s->state.frame, s->state.video_phase, cd->results_read); }
         cd->hirq |= HIRQ_SCDQ;
         if (cd->results_read && !cd->cmd_partial && !cd->cmd_cycles) respond_periodic_status(s);
         sync(s);
