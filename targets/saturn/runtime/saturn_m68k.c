@@ -58,7 +58,7 @@ static void bus_write(void *user, uint32_t a, unsigned size, uint32_t v)
         const uint32_t x = (a + i) & 0xffffffu;
         const uint8_t b = (uint8_t)(v >> (8 * (size - 1 - i)));
         if (dbg() && x >= 0x100000u && x < 0x101000u && core) fprintf(stderr, "snd68kr: f%llu W %05x <- %02x cyc=%u\n", (unsigned long long)s->state.frame, x, b, (unsigned)core->cycles);
-        if (dbg() && x >= 0x700u && x < 0x7b0u) fprintf(stderr, "snd68k: f%llu W %05x <- %02x pc=%06x phase=%u budget=%d\n", (unsigned long long)s->state.frame, x, b, core ? core->pc : 0, (unsigned)s->state.video_phase, (int)s->state.snd.budget);
+        if (dbg() && x >= 0x700u && x < 0x7b0u) fprintf(stderr, "snd68k: f%llu W %05x <- %02x cyc=%u pc=%06x phase=%u budget=%d\n", (unsigned long long)s->state.frame, x, b, core ? (unsigned)core->cycles : 0u, core ? core->pc : 0, (unsigned)s->state.video_phase, (int)s->state.snd.budget);
         if (x < 0x100000u) s->state.sound[x & 0x7ffffu] = b;
         else if (x < 0x101000u) {
             const unsigned r = x & 0xfffu;
@@ -216,6 +216,7 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     if ((int32_t)s->state.snd.budget < 64000) return (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) != 0;
     load_core(s);
     const uint32_t before = core->cycles;
+    if (dbg()) { static uint8_t prev; if (s->state.sound[0x700] != prev) { fprintf(stderr, "snd68kr: f%llu cmd700=%02x seen cyc=%u\n", (unsigned long long)s->state.frame, s->state.sound[0x700], before); prev = s->state.sound[0x700]; } }
     md_full_ext_run(core, s->state.snd.budget / 1000u);
     const uint32_t run = core->cycles - before;   // whole instructions: the excess is owed by the next slice
     s->state.snd.budget -= run * 1000u;
