@@ -101,6 +101,11 @@ static void md_cycle_build(void) {
 #else
 #define MD_BRANCH_FLUSH_WAIT(m) 0u
 #endif
+#ifdef MD_EXT_BUS
+#define MD_RTS_ADJUST(m) ((m)->ext_rd_wait ? (unsigned)-4 : 0u)
+#else
+#define MD_RTS_ADJUST(m) 0u
+#endif
 
 void md_full_execute(MdFull *m, uint16_t op) {
     const unsigned top = op >> 12, reg = (op >> 9) & 7u, bits = op & 63u, mode = (op >> 3) & 7u;
@@ -232,7 +237,7 @@ void md_full_execute(MdFull *m, uint16_t op) {
             md_set_sr(m, sr);
             return;
         }
-        case 0x4e75: m->pc = md_pop32(m); md_spend(m, MD_BRANCH_FLUSH_WAIT(m)); return;
+        case 0x4e75: m->pc = md_pop32(m); md_spend(m, MD_RTS_ADJUST(m)); return;
         case 0x4e76: if (m->sr & MD_V) { md_spend(m, 30); md_exception(m, 7, m->pc); } return;
         case 0x4e77: {
             const uint16_t ccr = md_pop16(m);
@@ -259,7 +264,8 @@ void md_full_execute(MdFull *m, uint16_t op) {
         if ((op & 0xffc0u) == 0x4e80u || (op & 0xffc0u) == 0x4ec0u) {
             const uint32_t target = ea_address(m, bits);
             if (!(op & 0x0040u)) md_push32(m, m->pc);
-            if (mode == 2u) md_spend(m, MD_BRANCH_FLUSH_WAIT(m));   // (An): no extension word, the prefetched one is discarded
+            if (mode == 2u) md_spend(m, MD_BRANCH_FLUSH_WAIT(m));
+            else if (!(op & 0x0040u)) md_spend(m, MD_RTS_ADJUST(m) ? (unsigned)-2 : 0u);   // JSR with an extension word: Saturnus 20 cycles for (d16,PC)   // (An): no extension word, the prefetched one is discarded
             m->pc = target;
             return;
         }
