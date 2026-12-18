@@ -255,8 +255,8 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         static int lo = -2, hi;
         if (lo == -2) { const char *e = getenv("DEEPEEL_SAT_V2W"); lo = -1; if (e) { char *x; lo = (int)strtol(e, &x, 0); hi = *x == ':' ? (int)strtol(x + 1, NULL, 0) : lo; } }
         if (lo >= 0 && reg < 0x200 && (int)reg >= lo && (int)reg <= hi)
-            fprintf(stderr, "v2w f=%llu reg=%03zx val=%02x vcnt=%u\n", (unsigned long long)s->state.frame, reg, value,
-                    ((unsigned)s->state.vdp2_regs[8] << 8) | s->state.vdp2_regs[9]);
+            fprintf(stderr, "v2w f=%llu reg=%03zx val=%02x vcnt=%u hcnt=%u pc=%08x\n", (unsigned long long)s->state.frame, reg, value,
+                    ((unsigned)s->state.vdp2_regs[10] << 8) | s->state.vdp2_regs[11], ((unsigned)s->state.vdp2_regs[8] << 8) | s->state.vdp2_regs[9], s->state.cpu.pc);
     }
     store_bus_byte(s, offset, value);
     // Both physical banks receive writes in 1024-color RGB555 mode.
