@@ -1396,6 +1396,11 @@ static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
     }
     const uint8_t *ram = work_ram(s, p);
     uint8_t hi, lo;
+    if (ram && !s->observe && !s->observe_opcode) {   // hot path: plain WRAM fetch with nobody watching
+        *op = (uint16_t)((ram[0] << 8) | ram[1]);
+        c->fault_opcode = *op;
+        return 1;
+    }
     // Instruction fetches bypass the cache model, as Saturnus does without
     // SH7095_EMULATE_ICACHE; the cache data array stays available as game RAM.
     if (ram) {
