@@ -170,10 +170,30 @@ typedef struct {
 // color mode has to read the destination word first (MSBOn: see vdp1_common.h PlotPixel).
 static unsigned v1_pixel_cost(unsigned pmod) { return 1u + (((pmod & 0x8000) || (pmod & 1)) ? 5u : 0u); }
 
+// Diagnostic: DEEPEEL_SAT_V1PX="x,y[;x,y...]" (frame-buffer pixels) reports every command that plots one of them,
+// and the value the compositor reads for it each frame (see the VDP2 sprite layer).
+static int v1_probe_n = -1, v1_probe_x[8], v1_probe_y[8];
+static unsigned long long v1_probe_frame; static unsigned v1_probe_fb;
+static void v1_probe_init(void)
+{
+    v1_probe_n = 0;
+    const char *e = getenv("DEEPEEL_SAT_V1PX");
+    while (e && *e && v1_probe_n < 8) {
+        int a, b, n = 0;
+        if (sscanf(e, "%d,%d%n", &a, &b, &n) < 2) break;
+        v1_probe_x[v1_probe_n] = a; v1_probe_y[v1_probe_n++] = b; e += n;
+        if (*e == ';') e++;
+    }
+}
+
 static void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
 {
     if (!v->fb) return;
     if (x < 0 || y < 0 || x > v->sys_x || y > v->sys_y || x >= 512 || y >= 256) return;
+    if (v1_probe_n < 0) v1_probe_init();
+    for (int i = 0; i < v1_probe_n; i++)   // diagnostic: DEEPEEL_SAT_V1PX (see v1_probe_init)
+        if (v1_probe_x[i] == x && v1_probe_y[i] == y)
+            fprintf(stderr, "v1px f=%llu fb=%u (%d,%d) cmd=%03x pmod=%04x col=%04x\n", v1_probe_frame, v1_probe_fb, x, y, v->cur_cmd >> 2, pmod, col);
     if (pmod & 0x400) {           // user clipping enabled; bit 9 selects "draw outside"
         const int in = x >= v->usr_x0 && x <= v->usr_x1 && y >= v->usr_y0 && y <= v->usr_y1;
         if (((pmod >> 9) & 1) ? in : !in) return;
@@ -229,14 +249,29 @@ static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned
     return out;
 }
 
-// The shorter edge advances on the nearest step of the long edge.
-// Coordinate ties depend on the direction of the other axis.
-static int v1_axis(int delta, int step, int extent, int tie)
+// One side of a polygon or distorted sprite, walked the way the VDP1 does it: a Bresenham stepper per axis, both
+// paced by the longer side of the quad (Saturnus EdgeStepper).  `steps` counts the paces actually taken, which is
+// the position along the edge that the Gouraud ramp follows.
+typedef struct { int x, y, xi, yi, xe, xei, xea, ye, yei, yea, d, di, da, steps; } V1Edge;
+
+static void v1_edge_init(V1Edge *e, int x0, int y0, int x1, int y1, int dmax)
 {
-    if (!extent || !delta) return 0;
-    // 13-bit coordinates: step and delta stay under 2^14, the product under 2^30; a 32-bit division is enough.
-    int amount = (step * iabs(delta) * 2 + extent - 1 + tie) / (2 * extent);
-    return delta < 0 ? -amount : amount;
+    const int dx = x1 - x0, dy = y1 - y0, ax = iabs(dx), ay = iabs(dy), m = imax(ax, ay);
+    e->x = x0; e->xi = dx >= 0 ? 1 : -1; e->xe = m + (dy >= 0) - 1; e->xei = 2 * ax; e->xea = 2 * m;
+    e->y = y0; e->yi = dy >= 0 ? 1 : -1; e->ye = m + (dx >= 0) - 1; e->yei = 2 * ay; e->yea = 2 * m;
+    e->d = -dmax; e->di = 2 * m; e->da = 2 * dmax; e->steps = 0;
+}
+
+static void v1_edge_step(V1Edge *e)
+{
+    e->d += e->di;
+    if (e->d < 0) return;
+    e->d -= e->da;
+    e->xe -= e->xei;
+    if (e->xe < 0) { e->x += e->xi; e->xe += e->xea; }
+    e->ye -= e->yei;
+    if (e->ye < 0) { e->y += e->yi; e->ye += e->yea; }
+    e->steps++;
 }
 
 // Sample texel and shade ramps at cell centres when shrinking. When
@@ -281,17 +316,20 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
     if (((pmod >> 3) & 7) == 1) v->cost += 16;            // CLUT load
     const unsigned per_row = (pmod & 0x800) ? 4u : 12u;   // DrawLine: 4, plus 8 unless PCD is set
     const unsigned per_pixel = v1_pixel_cost(pmod);
-    int dx[2] = {p[6] - p[0], p[4] - p[2]}, dy[2] = {p[7] - p[1], p[5] - p[3]};
-    int length[2] = {imax(iabs(dx[0]), iabs(dy[0])), imax(iabs(dx[1]), iabs(dy[1]))};
-    int extent = imax(length[0], length[1]);
+    const int len0 = imax(iabs(p[6] - p[0]), iabs(p[7] - p[1])), len1 = imax(iabs(p[4] - p[2]), iabs(p[5] - p[3]));
+    const int extent = imax(len0, len1);
+    V1Edge edge_walk[2];
+    v1_edge_init(&edge_walk[0], p[0], p[1], p[6], p[7], extent);
+    v1_edge_init(&edge_walk[1], p[2], p[3], p[4], p[5], extent);
+    const int length[2] = {len0, len1};
     for (int i = 0; i <= extent; i++) {
+        if (i) { v1_edge_step(&edge_walk[0]); v1_edge_step(&edge_walk[1]); }
         int x[2], y[2];
         unsigned edge[2] = {0};
         for (int k = 0; k < 2; k++) {
-            int step = v1_axis(length[k], i, extent, 1);
-            x[k] = p[2*k] + v1_axis(dx[k], step, length[k], dy[k] < 0);
-            y[k] = p[2*k+1] + v1_axis(dy[k], step, length[k], dx[k] < 0);
-            if (gouraud) edge[k] = v1_shade(shade[k], shade[3-k], step, length[k] + 1);
+            x[k] = edge_walk[k].x;
+            y[k] = edge_walk[k].y;
+            if (gouraud) edge[k] = v1_shade(shade[k], shade[3-k], edge_walk[k].steps, length[k] + 1);
         }
         int sx = x[1] - x[0], sy = y[1] - y[0];
         int span = imax(iabs(sx), iabs(sy));
@@ -306,12 +344,18 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
         // (FBCR EOS) and end codes no longer stop it (VDP1 manual; Saturnus vdp1_common.h DrawLine).
         const int hss = textured && (pmod & 0x1000) && span < right;
         const unsigned eos = hss && (s->state.vdp1_regs[3] & 0x10);
-        int extra_at_x = iabs(sx) >= iabs(sy) ? sy > 0 : (sx < 0) == (sy < 0);
+        // The row is a Bresenham line with the VDP1's anti-gap rule: a diagonal step also plots the pixel it
+        // squeezed past (Saturnus DrawLine with AA), so adjacent rows and polygons leave no hairline cracks.
+        const int major_y = iabs(sy) > iabs(sx);
+        const int xi = sx >= 0 ? 1 : -1, yi = sy >= 0 ? 1 : -1;
+        const int einc = 2 * (major_y ? iabs(sx) : iabs(sy)), eadj = -2 * span;
+        int err = -span - 1, cx = x[0], cy = y[0];
+        if (major_y) cy -= yi; else cx -= xi;
         // The major axis advances exactly one dot per step. Keep a step
         // beyond the clip for diagonal coverage and preserve texture end codes.
         int first = 0, last = span;
         if (span >= 32) {
-            const int horizontal = iabs(sx) >= iabs(sy);
+            const int horizontal = !major_y;
             const int start = horizontal ? x[0] : y[0];
             const int forward = (horizontal ? sx : sy) > 0;
             const int limit = horizontal ? v->sys_x : v->sys_y;
@@ -320,17 +364,28 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             const int end = (forward ? limit - start : start) + 1;
             if (end < last) last = end;
         }
-        int prev_x = x[0], prev_y = y[0];
-        if (first) {
-            prev_x += v1_axis(sx, first - 1, span, 0);
-            prev_y += v1_axis(sy, first - 1, span, 0);
-        }
-        for (int j = first; j <= last; j++) {
-            int px = x[0] + v1_axis(sx, j, span, 0), py = y[0] + v1_axis(sy, j, span, 0);
-            int diagonal = px != prev_x && py != prev_y;
-            int extra_x = extra_at_x ? px : prev_x, extra_y = extra_at_x ? prev_y : py;
-            prev_x = px;
-            prev_y = py;
+        for (int j = 0; j <= last; j++) {
+            int has_extra = 0, extra_x = 0, extra_y = 0;
+            if (major_y) {
+                cy += yi;
+                if (err >= 0) {
+                    has_extra = 1;
+                    if (yi < 0) { extra_x = cx - (xi < 0); extra_y = cy + (xi < 0); }
+                    else { extra_x = cx + (xi > 0); extra_y = cy - (xi > 0); }
+                    err += eadj; cx += xi;
+                }
+            } else {
+                cx += xi;
+                if (err >= 0) {
+                    has_extra = 1;
+                    if (xi < 0) { extra_x = cx + (yi > 0); extra_y = cy + (yi > 0); }
+                    else { extra_x = cx - (yi < 0); extra_y = cy - (yi < 0); }
+                    err += eadj; cy += yi;
+                }
+            }
+            err += einc;
+            if (j < first) continue;
+            const int px = cx, py = cy;
             unsigned col;
             if (textured) {
                 const int from = ctrl & 16 ? right : 0, to = ctrl & 16 ? 0 : right;
@@ -347,8 +402,7 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
                 col = colr;
             }
             if (gouraud) col = v1_gouraud(col, v1_shade(edge[0], edge[1], j, span + 1));
-            // Cover the neighbouring pixel on diagonal transitions.
-            if (diagonal) { v->cost += per_pixel; v1_plot(v, extra_x, extra_y, pmod, (uint16_t)col); }
+            if (has_extra) { v->cost += per_pixel; v1_plot(v, extra_x, extra_y, pmod, (uint16_t)col); }
             v1_plot(v, px, py, pmod, (uint16_t)col);
         }
     }
@@ -466,6 +520,7 @@ void saturn_vdp1_start(Saturn *s)
         v1d = (V1Diag){ .active = 1, .start_frame = st->frame, .start_phase = st->video_phase,
                         .start_ns = vdp_dbg_level() ? vdp_mono_ns() : 0, .last_frame = st->frame };
     }
+    v1_probe_frame = st->frame; v1_probe_fb = st->vdp1_draw_fb;
     vdp_proc(s, SATURN_PROC_VDP1, SATURN_PROC_START, 0, 0, st->frame, 0, 0, 0, 0.0, 0.0);
     st->vdp1_drawing = 1;
     st->vdp1_gpu = 0;
@@ -971,6 +1026,10 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
     // drawing); 0x0000 words are transparent.
     if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb ^ 1, SATURN_VDP1_READ);
     const uint8_t *vis = s->state.framebuffer[s->state.vdp1_draw_fb ^ 1];
+    if (v1_probe_n < 0) v1_probe_init();
+    for (int i = 0; i < v1_probe_n; i++)
+        fprintf(stderr, "v1vis f=%llu (%d,%d) = %04x\n", (unsigned long long)s->state.frame, v1_probe_x[i], v1_probe_y[i],
+                r16(vis, (unsigned)(v1_probe_y[i] * 512 + v1_probe_x[i]) * 2u));
     const unsigned spctl = reg(s, 0xe0), sptype = spctl & 15, sp_rgb_mode = (spctl >> 5) & 1;
     const unsigned sp_caos = (reg(s, 0xe6) >> 4) & 7;
     const unsigned back = reg(s, 0xac), back_addr = (((back & 7) << 16) | reg(s, 0xae)) * 2;
