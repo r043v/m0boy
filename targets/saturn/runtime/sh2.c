@@ -1070,6 +1070,10 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         saturn_onchip(&s->state)[0x80] = wdt_csr; saturn_onchip(&s->state)[0x81] = wdt_cnt;
         saturn_wdt_write(s, value);
     }
+    if (physical - 0xffffffe0u < 4u) {   // BCR1: bit 15 (MASTER) is the CPU's own pin, read-only; the BIOS writes the register on both CPUs and the slave must keep reading 1 (the game picks its per-CPU context from it)
+        uint8_t *oc = saturn_onchip(&s->state);
+        oc[0x1e2] = (uint8_t)((oc[0x1e2] & 0x7fu) | (s->state.in_slave ? 0x80u : 0u));
+    }
     if (physical - 0xfffffe14u < 2u + (width == 2)) {   // OCRA / OCRB share $FE14: TOCR.OCRS picks the one the access reaches
         uint8_t *oc = saturn_onchip(&s->state);
         const unsigned at = (oc[0x17] & 0x10) ? 0x3a : 0x38;
@@ -2392,7 +2396,7 @@ static int step_branch_diag(Saturn *s, int alternate)
         static uint64_t sf = ~0ull; static unsigned long long at = 0;
         if (slave_debug()) {
             if (dbg_frame != sf) {
-                if (sf != ~0ull && slave_steps - at) fprintf(stderr, "slave steps frame=%llu n=%llu\n", (unsigned long long)sf, slave_steps - at);
+                if (sf != ~0ull && slave_steps - at) fprintf(stderr, "slave steps frame=%llu n=%llu sp=%08x pc=%08x gbr=%08x bcr1=%02x%02x/%02x%02x\n", (unsigned long long)sf, slave_steps - at, s->state.slave.cpu.r[15], s->state.slave.cpu.pc, s->state.slave.cpu.gbr, s->state.slave.onchip[0x1e2], s->state.slave.onchip[0x1e3], s->state.onchip[0x1e2], s->state.onchip[0x1e3]);
                 sf = dbg_frame; at = slave_steps;
             }
         }
