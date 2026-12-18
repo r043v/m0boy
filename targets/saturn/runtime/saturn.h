@@ -186,9 +186,7 @@ typedef struct {
     uint32_t ev[64][4];
     uint32_t video_phase;
     uint32_t irq_pending;
-    uint32_t scu_pending;   /* Saturnus SCU IPending (bit layout: sources 0-13, external 16+) */
-    uint8_t scu_ilevel;     /* Saturnus SCU ILevel/IVec latched by RecalcMasterIntOut */
-    uint8_t scu_isource;    /* deepeel source id behind the latched vector, 0xff when none */
+    uint8_t scu_isource;    /* Saturnus-compat SCU interrupt latch: 1 + the source presented to the master, 0 when none */
     uint8_t irq_hold;
     uint32_t dma_unsupported;
     uint32_t wdt_acc;   /* cycles toward the next watchdog count */

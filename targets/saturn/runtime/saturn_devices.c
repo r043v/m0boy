@@ -105,10 +105,39 @@ static uint32_t scu_status_bit(unsigned source)
     return source < SATURN_IRQ_COUNT ? 1u << source : 0;
 }
 
+#ifndef SAT_SCU_LATCH
+#define SAT_SCU_LATCH 1   // Saturnus behaviour; 0 gives the plain status bit of Ymir
+#endif
+#if SAT_SCU_LATCH
+// Saturnus SCU (RecalcMasterIntOut): the highest-priority unmasked pending source is moved out of IPending into a
+// latch (ILevel/IVec) the master takes when its SR mask allows; while the latch is held no other SCU source is
+// presented, and the source can assert again into IPending behind it.  A game that keeps interrupts masked over two
+// VBlanks therefore gets two VBlank-IN interrupts, where a plain status bit would give one.
+#define SCU_SOURCES (((1u << SATURN_IRQ_COUNT) - 1) | 1u << SATURN_IRQ_SPRITE | 1u << SATURN_IRQ_EXT0)
+static void scu_latch_update(Saturn *s)
+{
+    if (s->state.scu_isource || s->state.in_slave) return;
+    const uint8_t *scu = s->state.scu + 0xa0;
+    const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
+    uint32_t internal = s->state.irq_pending & ~ims & ((1u << SATURN_IRQ_COUNT) - 1);
+    if (!internal && !(ims & 0x2000u)) internal = s->state.irq_pending & (1u << SATURN_IRQ_SPRITE);
+    const uint32_t ext = (ims & 0x8000u) ? 0 : s->state.irq_pending & (1u << SATURN_IRQ_EXT0);
+    unsigned src = internal ? (unsigned)__builtin_ctz(internal) : 99u;
+    if (ext && (src == 99u || saturn_irq_level(s, SATURN_IRQ_EXT0) > saturn_irq_level(s, src))) src = SATURN_IRQ_EXT0;
+    if (src == 99u) return;
+    s->state.scu_isource = (uint8_t)(src + 1);
+    s->state.irq_pending &= ~(1u << src);
+    poke32(s, SCU_IST, peek32(s, SCU_IST) & ~scu_status_bit(src));
+}
+#else
+#define scu_latch_update(s) ((void)0)
+#endif
+
 static void raise_irq(Saturn *s, unsigned source)
 {
     s->state.irq_pending |= 1u << source;
     poke32(s, SCU_IST, peek32(s, SCU_IST) | scu_status_bit(source));
+    scu_latch_update(s);
 }
 
 // SCU source 5: the DSP finished with ENDI.  A status read drops the line again.
@@ -126,6 +155,9 @@ void saturn_raise_ext0(Saturn *s)
 
 void saturn_irq_ack(Saturn *s, unsigned source)
 {
+#if SAT_SCU_LATCH
+    if (!s->state.in_slave && s->state.scu_isource == source + 1u) { s->state.scu_isource = 0; scu_latch_update(s); return; }
+#endif
     s->state.irq_pending &= ~(1u << source);
     const uint32_t mask = scu_status_bit(source);
     if (mask) poke32(s, SCU_IST, peek32(s, SCU_IST) & ~mask);
@@ -158,7 +190,7 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 
 int saturn_irq_ready(const Saturn *s)
 {
-    if (s->state.irq_hold || (!s->state.irq_pending && !(saturn_onchip(&s->state)[0x10] & saturn_onchip(&s->state)[0x11] & 0x0e))) return -1;
+    if (s->state.irq_hold || (!s->state.irq_pending && !s->state.scu_isource && !(saturn_onchip(&s->state)[0x10] & saturn_onchip(&s->state)[0x11] & 0x0e))) return -1;
     const uint8_t *scu = s->state.scu + 0xa0;   // IMS, read straight from the register image (called for every instruction)
     const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
     uint32_t pending = s->state.irq_pending & (~ims | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
@@ -169,6 +201,10 @@ int saturn_irq_ready(const Saturn *s)
     const uint8_t frt = saturn_onchip(&s->state)[0x10] & saturn_onchip(&s->state)[0x11];   // TIER & FTCSR: the compare / overflow requests stay while the flag is set
     if (frt & 0x0c) pending |= 1u << SATURN_IRQ_FRT_OCI;
     if (frt & 0x02) pending |= 1u << SATURN_IRQ_FRT_OVI;
+#if SAT_SCU_LATCH
+    if (!s->state.in_slave && s->state.scu_isource)   // the latched SCU source is the only one on offer, whatever IMS says now
+        pending = (pending & ~SCU_SOURCES) | 1u << (s->state.scu_isource - 1u);
+#endif
     const unsigned mask = (s->state.cpu.sr >> 4) & 15;
     pending &= (2u << SATURN_IRQ_SPRITE) - 1u;
     while (pending) {   // lowest source first, as the plain loop did; only the set bits are visited
@@ -566,7 +602,18 @@ void saturn_smpc_service(Saturn *s)
     if (command == 0x19u || command == 0x1au)
         s->state.smpc_reset_disabled = command == 0x1au;
     if (command == SMPC_INTBACK) {
-        if (s->state.intback_status) smpc_status(s, s->state.intback_ports & 8u);
+        if (s->state.intback_status) {
+            smpc_status(s, s->state.intback_ports & 8u);
+            // Saturnus smpc.cpp: with the peripheral phase still to come the command is not over, so SF stays
+            // busy until CONTINUE, BREAK, or the next VBlank-in that aborts it.
+            if (s->state.intback_next) {
+                const unsigned phase = s->state.video_phase;
+                const unsigned vb_in = vblank_line(s) * saturn_line_cycles(s);
+                s->state.smpc[SMPC_SF] = 1;
+                s->state.smpc_sf_until = s->state.cycles +
+                    (phase < vb_in ? vb_in - phase : saturn_frame_cycles(s) - phase + vb_in);
+            }
+        }
         else if (s->state.intback_ports & 8u) {
             if (intback_time_optimised(s)) intback_sample(s);
             smpc_peripherals(s);
@@ -616,7 +663,10 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     saturn_smpc_service(s);
     if (s->state.smpc_sf_until && s->state.cycles >= s->state.smpc_sf_until) {
         s->state.smpc_sf_until = 0;
-        if (!s->state.smpc_done) s->state.smpc[SMPC_SF] = 0;
+        if (!s->state.smpc_done) {
+            s->state.smpc[SMPC_SF] = 0;
+            s->state.intback_next = 0;   // a CONTINUE that never came: the command is aborted
+        }
     }
     // The sound CPU: with the 68000 running (SNDON) it executes the driver; without it, the driver's command byte at sound RAM
     // +$700 is acknowledged here (HLE of the BIOS driver).
@@ -1034,6 +1084,11 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
             s->state.smpc_sf_until = 0;
             intback_schedule(s, 0, 0);
         }
+        else if (width == 1 && addr == SATURN_SMPC + 0x01 && (value & 0x40u) && s->state.intback_next) {   // BREAK
+            s->state.intback_next = 0;
+            s->state.smpc_sf_until = 0;
+            s->state.smpc[SMPC_SF] = 0;
+        }
         return;
     }
     if (addr - (SATURN_SCU + 0x80) < 0x10) {   // DSP ports $180080-$18008F (the register image is already stored)
@@ -1048,6 +1103,7 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         return;
     }
     if (width != 4) return;
+    if (addr == SCU_IMS) scu_latch_update(s);
     if (addr == SCU_IST) {
         const uint32_t retained = previous & value;
         poke32(s, SCU_IST, retained);

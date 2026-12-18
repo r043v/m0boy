@@ -217,7 +217,7 @@ static inline int irq_possible(const Saturn *s)
     // EXT0 and the sprite draw end are masked by IMS bits 15 and 13, not by their own number
     const uint32_t seen = ((~ims | internal) & ~(1u << SATURN_IRQ_EXT0 | 1u << SATURN_IRQ_SPRITE)) |
                           (~ims & 0x8000u) << (SATURN_IRQ_EXT0 - 15) | (~ims & 0x2000u) << (SATURN_IRQ_SPRITE - 13);
-    return (s->state.irq_pending & seen) || ((chip[0x10] & chip[0x11] & 0x0e) && (chip[0x60] & 15));
+    return (s->state.irq_pending & seen) || s->state.scu_isource || ((chip[0x10] & chip[0x11] & 0x0e) && (chip[0x60] & 15));
 }
 
 static void swap_side(Saturn *s);
