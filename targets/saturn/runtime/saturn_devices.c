@@ -941,7 +941,7 @@ static void smpc_peripherals(Saturn *s)
 }
 
 // SMPC area code. The BIOS refuses a disc whose area symbols (header +0x40: J T U B K A E L) do not include the console's code; a real console
-// has a fixed one, the emulator follows the disc like Mednafen's "auto" region: the first symbol of the disc, North America with no disc.
+// has a fixed one, the emulator follows the disc like Mednafen's "auto" region: the preferred symbol of the disc (U, J, K, E, ...), North America with no disc.
 // DEEPEEL_SAT_AREA (hex) forces a code.
 static uint8_t smpc_area_code(const Saturn *s)
 {
@@ -950,8 +950,12 @@ static uint8_t smpc_area_code(const Saturn *s)
     if (forced >= 0) return (uint8_t)forced;
     if (!s->disc || s->disc_size < (size_t)s->disc_header + 0x50) return 0x04;
     const char *code = "JT?UBK???A?EL";   // area code = index in this string: 1 J, 2 T, 4 U, 5 B, 6 K, 0xA A, 0xC E, 0xD L
-    for (const uint8_t *p = s->disc + s->disc_header + 0x40; *p > ' ' && p < s->disc + s->disc_header + 0x4a; p++)
-        for (unsigned i = 1; i <= 13; i++) if (code[i - 1] != '?' && code[i - 1] == *p) return (uint8_t)i;
+    // Multi-region discs ("JTUE"): Saturnus' DetectRegion keeps the first available of U, J, K, E, B, T, A, L (not the first symbol)
+    static const char priority[] = "UJKEBTAL";
+    for (const char *w = priority; *w; w++)
+        for (const uint8_t *p = s->disc + s->disc_header + 0x40; p < s->disc + s->disc_header + 0x50; p++)
+            if (*p == (uint8_t)*w)
+                for (unsigned i = 1; i <= 13; i++) if (code[i - 1] == *w) return (uint8_t)i;
     return 0x04;
 }
 
