@@ -243,7 +243,7 @@ typedef struct {
         uint32_t d[8], a[8], pc, usp;
         uint16_t sr;
         uint8_t on, stopped;       /* on: SNDON given and the CPU runs; stopped: after STOP, waits for an interrupt */
-        uint32_t budget;           /* 68000 cycles owed (fixed point, 1/1000) */
+        int64_t budget;            /* 68000 cycles owed (fixed point, 1/1000000) */
         uint32_t sample_acc;       /* 68000 cycles toward the next 44.1 kHz SCSP sample (256) */
         uint32_t timer_div[3];     /* samples toward the next count of timer A, B, C */
         uint32_t slot_pos[32];     /* SCSP slot read position, 1/1024 sample (the CA monitor register) */

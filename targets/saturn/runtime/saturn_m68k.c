@@ -195,16 +195,16 @@ static void mix_pcm(Saturn *s)
 // (26.84659 MHz or 28.63636 MHz) to thousandths of a sound CPU cycle.
 static unsigned sound_clock_ratio(const Saturn *s)
 {
-    return s->state.smpc_dot352 ? 394u : 420u;
+    return s->state.smpc_dot352 ? 394240u : 420092u;   // 11289600 * divisor (61, 65) / 1746818182 in millionths, as Saturnus smpc.cpp
 }
 
 unsigned saturn_snd_deadline(const Saturn *s)
 {
     if (!s->state.snd.on) return UINT32_MAX;
     if (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) return 1;   // the interrupt line is asserted: raised again after every instruction
-    const int32_t budget = (int32_t)s->state.snd.budget;   // negative: cycles the last slice ran over
+    const int64_t budget = (int64_t)s->state.snd.budget;   // negative: cycles the last slice ran over
     const unsigned ratio = sound_clock_ratio(s);
-    return budget >= 64000 ? 1u : ((unsigned)(64000 - budget) + ratio - 1) / ratio;
+    return budget >= 64000000 ? 1u : (unsigned)((uint64_t)(64000000 - budget) + ratio - 1) / ratio;
 }
 
 int saturn_snd_tick(Saturn *s, unsigned cycles)
@@ -212,14 +212,14 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     { static long at = -2; static int done; if (at == -2) at = getenv("DEEPEEL_SAT_SNDDUMP") ? atol(getenv("DEEPEEL_SAT_SNDDUMP")) : -1;
       if (at >= 0 && !done && (long)s->state.frame >= at) { done = 1; FILE *f = fopen(getenv("DEEPEEL_SAT_SNDDUMP_FILE") ? getenv("DEEPEEL_SAT_SNDDUMP_FILE") : "snd.bin", "wb"); if (f) { fwrite(s->state.sound, 1, sizeof s->state.sound, f); fclose(f); } } }
     if (!s->state.snd.on) return 0;
-    s->state.snd.budget += cycles * sound_clock_ratio(s);
-    if ((int32_t)s->state.snd.budget < 64000) return (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) != 0;
+    s->state.snd.budget += (int64_t)cycles * sound_clock_ratio(s);
+    if (s->state.snd.budget < 64000000) return (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) != 0;
     load_core(s);
     const uint32_t before = core->cycles;
     if (dbg()) { static uint8_t prev; if (s->state.sound[0x700] != prev) { fprintf(stderr, "snd68kr: f%llu cmd700=%02x seen cyc=%u\n", (unsigned long long)s->state.frame, s->state.sound[0x700], before); prev = s->state.sound[0x700]; } }
-    md_full_ext_run(core, s->state.snd.budget / 1000u);
+    md_full_ext_run(core, (uint32_t)(s->state.snd.budget / 1000000));
     const uint32_t run = core->cycles - before;   // whole instructions: the excess is owed by the next slice
-    s->state.snd.budget -= run * 1000u;
+    s->state.snd.budget -= (int64_t)run * 1000000;
     store_core(s);
     if (dbg() && (s->state.frame & 63) == 0 && !(s->state.snd.budget & 1023)) fprintf(stderr, "snd: f%llu pc=%06x sr=%04x stopped=%d\n", (unsigned long long)s->state.frame, core->pc, core->sr, core->stopped);
     // one SCSP sample every 256 cycles: timers count samples through their 2^TxCTL prescalers and overflow into SCIPD/MCIPD
