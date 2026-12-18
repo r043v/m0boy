@@ -273,7 +273,7 @@ static void route_sector(Saturn *s, uint32_t fad)
 // Saturnus starts its drive (ejected -> startup -> StartSeek) about 0.39 s after reset, so its startup seek ends in
 // the PLAY phase -- where the sector clock starts -- this many master cycles after the end of startup_cycles
 // (measured on the cdb.cpp reference: first PLAY sector tick at frame 89, 141k cycles into the frame).
-#define SPIN_START_DELAY 11161262u
+#define SPIN_START_DELAY 11158547u
 
 // Opt-in (DEEPEEL_SAT_SPIN=1): keep the pickup "spinning" in Saturnus' PLAY phase so the short periodic report follows the
 // sector clock while paused.  It aligns the BIOS boot command timeline (cmd 0x02 at frame 224 within 1 %) but the first
