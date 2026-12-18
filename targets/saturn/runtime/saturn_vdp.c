@@ -314,7 +314,7 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
         for (unsigned i = 0; i < 4; i++) shade[i] = r16(s->state.vdp1, grda + i * 2);
     }
     if (((pmod >> 3) & 7) == 1) v->cost += 16;            // CLUT load
-    const unsigned per_row = (pmod & 0x800) ? 4u : 12u;   // DrawLine: 4, plus 8 unless PCD is set
+    const unsigned per_row = (pmod & 0x800) ? 8u : 12u;   // DrawLine: 4 for the pre-clip (not with PCD) + 8 setup
     const unsigned per_pixel = v1_pixel_cost(pmod);
     const int len0 = imax(iabs(p[6] - p[0]), iabs(p[7] - p[1])), len1 = imax(iabs(p[4] - p[2]), iabs(p[5] - p[3]));
     const int extent = imax(len0, len1);
@@ -333,10 +333,15 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
         }
         int sx = x[1] - x[0], sy = y[1] - y[0];
         int span = imax(iabs(sx), iabs(sy));
-        v->cost += per_row + (unsigned)(span + 1) * per_pixel;   // the row is stepped, clipped or not
         // Both diagonal neighbours also lie inside the endpoint bounds.
-        if ((x[0] < 0 && x[1] < 0) || (y[0] < 0 && y[1] < 0) ||
-            (x[0] > v->sys_x && x[1] > v->sys_x) || (y[0] > v->sys_y && y[1] > v->sys_y)) continue;
+        const int pre_clipped = (x[0] < 0 && x[1] < 0) || (y[0] < 0 && y[1] < 0) ||
+                                (x[0] > v->sys_x && x[1] > v->sys_x) || (y[0] > v->sys_y && y[1] > v->sys_y);
+        // Saturnus DrawLine: 4 cycles for the pre-clip test, and a row outside the clip stops there; otherwise +8 for
+        // the line setup (the pre-clip is skipped, so 8 only, with PCD) and one cycle per stepped pixel.
+        if (pre_clipped && !(pmod & 0x800)) { v->cost += 4; continue; }
+        v->cost += per_row;
+        unsigned walked = (unsigned)span + 1;   // pixels stepped: a line stops at the first clipped pixel after it drew (drawn_ac)
+        if (pre_clipped) { v->cost += walked * per_pixel; continue; }
         int bottom = (int)th - 1, right = (int)tw - 1;
         unsigned tv = textured ? v1_ramp(ctrl & 32 ? bottom : 0, ctrl & 32 ? 0 : bottom, i, extent + 1) : 0;
         unsigned ends = 0, last_u = tw;
@@ -363,7 +368,9 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
                 first = imax(0, forward ? -start : start - limit);
             const int end = (forward ? limit - start : start) + 1;
             if (end < last) last = end;
+            if (end > first && (unsigned)end < walked) walked = (unsigned)end;
         }
+        v->cost += walked * per_pixel;
         for (int j = 0; j <= last; j++) {
             int has_extra = 0, extra_x = 0, extra_y = 0;
             if (major_y) {
