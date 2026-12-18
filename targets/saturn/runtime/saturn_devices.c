@@ -12,7 +12,24 @@ unsigned saturn_line_cycles(const Saturn *s)
 {
     return ((s->state.vdp2_regs[1] & 1u) ? 455u : 427u) * 4u;
 }
-unsigned saturn_frame_cycles(const Saturn *s) { return 263u * saturn_line_cycles(s); }
+static uint8_t smpc_area_code(const Saturn *s);
+// PAL follows the SMPC area code like Saturnus ss.cpp (SMPC_AREA__PAL_MASK: Asia A, Europe C, Latin America D): 313 lines at 50 Hz.
+// The area code is a pure function of the disc, so the answer is cached per disc image.
+int saturn_is_pal(const Saturn *s)
+{
+    static const uint8_t *disc;
+    static int pal = -1;
+    if (pal < 0 || disc != s->disc) {
+        const unsigned a = smpc_area_code(s);
+        pal = a == 0xau || a == 0xcu || a == 0xdu;
+        disc = s->disc;
+    }
+    return pal;
+}
+unsigned saturn_frame_lines(const Saturn *s) { return saturn_is_pal(s) ? 313u : 263u; }
+unsigned saturn_frame_cycles(const Saturn *s) { return saturn_frame_lines(s) * saturn_line_cycles(s); }
+// CPU cycles in one second of console time: 60 frames NTSC, 50 PAL.
+static uint64_t second_cycles(const Saturn *s) { return (saturn_is_pal(s) ? 50u : 60u) * (uint64_t)saturn_frame_cycles(s); }
 // TVMD.VRES selects the active lines per field, even in double density.
 static unsigned active_lines(const Saturn *s)
 {
@@ -27,6 +44,7 @@ static unsigned active_lines(const Saturn *s)
 static unsigned vblank_line(const Saturn *s)
 {
     const unsigned vres = (s->state.vdp2_regs[1] >> 4) & 3u;
+    if (saturn_is_pal(s)) return vres == 0 ? 257u : vres == 1 ? 265u : 273u;   // Saturnus PAL VTimings: bottom blanking begin + 1
     return (vres & 1u) ? 241u : 233u;
 }
 // Experimental: raise SCU source 2 on every line of the frame (the hblank pin toggles on the
@@ -359,7 +377,7 @@ void saturn_devices_reset(Saturn *s)
 {
     static const uint8_t cold_clock[7] = { 0x19, 0x93, 0x5c, 0x31, 0x23, 0x59, 0x59 };
     memcpy(s->state.smpc_rtc, cold_clock, sizeof cold_clock);
-    s->state.smpc_rtc_next = 60u * (uint64_t)saturn_frame_cycles(s);
+    s->state.smpc_rtc_next = second_cycles(s);
     s->state.smpc_reset_disabled = 1;
     poke32(s, SCU_IMS, 0xbfff);
     // SH7604 on-chip register reset values (hardware manual): SCI SMR/BRR/SCR/TDR/SSR, FRT TIER/OCR/TOCR, bus state controller BCR1/BCR2/WCR.
@@ -653,7 +671,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     saturn_cd_advance(s, cycles);
     if (s->state.cycles >= s->state.smpc_rtc_next) {
         smpc_rtc_second(s);
-        s->state.smpc_rtc_next += 60u * (uint64_t)saturn_frame_cycles(s);
+        s->state.smpc_rtc_next += second_cycles(s);
     }
     if (vdp1_event(s, cycles) > 0) {   // VDP1 reached END: SCU 'sprite draw end'
         s->state.vdp1_regs[0x11] |= 2u;
@@ -698,7 +716,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         const uint32_t t1md = (uint32_t)scu[0x98] << 24 | (uint32_t)scu[0x99] << 16 |
                               (uint32_t)scu[0x9a] << 8 | scu[0x9b];
         for (uint32_t k = first_line; k <= last_line; k++) {
-            const int t0 = k % 263u == t0c;
+            const int t0 = k % saturn_frame_lines(s) == t0c;
             if (t0) raise_irq(s, 3);
             if ((t1md & 1u) && (!(t1md & 0x100u) || t0)) raise_irq(s, 4);
         }
@@ -712,7 +730,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         const uint32_t pos = (now >= frame ? now - frame : now) % saturn_line_cycles(s), dot = pos / 4u;
         vdp2reg_set(s, 0x08, (uint8_t)(dot >> 8));
         vdp2reg_set(s, 0x09, (uint8_t)dot);
-        const uint8_t tv = s->state.vdp2_regs[5];
+        const uint8_t tv = (uint8_t)((s->state.vdp2_regs[5] & ~1u) | (unsigned)saturn_is_pal(s));   // bit 0 = PAL
         // bit 1 = odd field: the Mednafen oracle keeps it true outside interlace (reset value, toggled only by the
         // interlace modes, not modelled here); the 240p test suite polls it in its vertical waits.
         const uint32_t active_dots = (s->state.vdp2_regs[1] & 1u) ? 352u : 320u;
@@ -737,10 +755,13 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         // vector 65 at phase ~14 525 in 352-dot mode).  The framebuffer exchange and the automatic VDP1
         // start follow on the next horizontal sync (~16 285), not at the frame wrap.
         const int64_t line = saturn_line_cycles(s);
-        const int64_t out = 8 * line;
+        // VBlank OUT: the top border length (NTSC 8 lines; PAL 32/24/16 by vertical resolution, Saturnus VTimings).
+        const unsigned vres_out = (s->state.vdp2_regs[1] >> 4) & 3u;
+        const unsigned out_lines = !saturn_is_pal(s) ? 8u : vres_out == 0 ? 32u : vres_out == 1 ? 24u : 16u;
+        const int64_t out = out_lines * line;
         const int64_t prev = (int64_t)old >= (int64_t)frame ? (int64_t)old - (int64_t)frame : (int64_t)old;
         if (prev < out && (int64_t)now >= out) { raise_irq(s, 1); trigger(s, 1); }
-        if (prev < 9 * line && (int64_t)now >= 9 * line && s->state.vdp_vblank_seen) {
+        if (prev < (out_lines + 1) * line && (int64_t)now >= (out_lines + 1) * line && s->state.vdp_vblank_seen) {
             s->state.vdp_vblank_seen = 0;
             vdp1_exchange(s);
         }
@@ -946,7 +967,7 @@ static void smpc_status(Saturn *s, int peripherals_follow)
 
 static unsigned smpc_cycles(const Saturn *s, unsigned clocks)
 {
-    return (unsigned)(((uint64_t)clocks * 60u * saturn_frame_cycles(s) + 3999999u) / 4000000u);
+    return (unsigned)(((uint64_t)clocks * second_cycles(s) + 3999999u) / 4000000u);
 }
 
 // Saturnus smpc.cpp, 4 MHz. Digital pads need four TH/TR samples
@@ -982,7 +1003,7 @@ static void intback_schedule(Saturn *s, int status, int command)
         const unsigned vb_in = vblank_line(s) * saturn_line_cycles(s);
         // Saturnus ends the scan 5000 SMPC clocks (4 MHz) before the next VBlank-in; the master clock is the frame
         // length times the 59.826 Hz field rate in both dot modes.
-        const unsigned margin = (unsigned)((uint64_t)5000u * saturn_frame_cycles(s) * 59826u / 4000000000u);
+        const unsigned margin = (unsigned)((uint64_t)5000u * saturn_frame_cycles(s) * (saturn_is_pal(s) ? 49880u : 59826u) / 4000000000u);
         const unsigned sf_phase = vb_in - margin;
         // The scan is timed from VBlank-in to end just before the next one: a command issued after that point (and
         // before VBlank-in) does not wait for another frame (Saturnus: OptEatTime = max(0, target - elapsed)).
@@ -1022,7 +1043,7 @@ static void smpc_command(Saturn *s, uint8_t command)
         for (unsigned i = 0; i < sizeof s->state.smpc_rtc; i++)
             s->state.smpc_rtc[i] = s->state.smpc[1 + 2 * i];
         s->state.smpc_time_set = 1;
-        s->state.smpc_rtc_next = s->state.cycles + 60u * (uint64_t)saturn_frame_cycles(s);
+        s->state.smpc_rtc_next = s->state.cycles + second_cycles(s);
     }
     if (command == 0x17u) memcpy(s->state.smem, &(uint8_t[4]){ s->state.smpc[0x01], s->state.smpc[0x03], s->state.smpc[0x05], s->state.smpc[0x07] }, 4);   // SETSMEM
     s->state.smpc[SMPC_SF] = 1;                         // busy: cleared by the tick after a short delay

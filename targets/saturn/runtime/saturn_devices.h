@@ -13,7 +13,9 @@ static inline int saturn_smpc_clock_change(unsigned command)
 void saturn_devices_reset(Saturn *s);
 /* Video clock of the current TVMD mode: 1708 cycles per line in 320/352-dot mode, 1820 in 640/704-dot mode. */
 unsigned saturn_line_cycles(const Saturn *s);
-unsigned saturn_frame_cycles(const Saturn *s);   /* 263 lines */
+unsigned saturn_frame_cycles(const Saturn *s);   /* 263 lines NTSC, 313 PAL */
+int saturn_is_pal(const Saturn *s);
+unsigned saturn_frame_lines(const Saturn *s);
 void saturn_devices_tick(Saturn *s, unsigned cycles);
 /* On-chip DMAC (sh2.c): move the running channels by `cycles` of bus clock.  Called from the device tick. */
 void saturn_dmac_advance(Saturn *s, unsigned cycles);
