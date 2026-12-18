@@ -722,15 +722,19 @@ static int direct_cache_write(Saturn *s, uint32_t addr, unsigned width, uint32_t
     return 0;
 }
 
+// TAS.B reads the external bus directly (never the cache, nor the cache used as RAM); only its write goes through
+// the cache.  Mednafen ExtBusRead: a stale hit would let both CPUs take the same lock.
+static int bus_uncached_read;
+
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
 {
     uint32_t value = 0;
     if (bus_misaligned(s, &addr, width)) return 0;
-    if (direct_cache_read(s, addr, width, &value)) return value;
+    if (!bus_uncached_read && direct_cache_read(s, addr, width, &value)) return value;
     uint8_t *cline = NULL;
     // The SH7604 caches region 0 (BIOS ROM, work RAM and B-bus windows alike); data reads fill/hit the
     // tag/data arrays whether or not the address is work RAM (Saturnus MemReadRT, region 0).
-    if (!s->in_dmac && addr < 0x20000000u) cline = cache_read(s, addr, width, 0);
+    if (!s->in_dmac && !bus_uncached_read && addr < 0x20000000u) cline = cache_read(s, addr, width, 0);
     if (!s->observe && !s->probe) {
         const uint8_t *ram = work_ram(s, addr);
         if (ram) {
@@ -809,24 +813,57 @@ static void chip32_set(Saturn *s, uint32_t reg, uint32_t v)
 // SH7604 hardware divider (DIVU, $FFFFFF00): DVSR 00, DVDNT 04 (32/32), DVCR 08, DVDNTH 10, DVDNTL 14 (64/32);
 // 18/1C mirror 10/14.  The quotient lands in DVDNT/DVDNTL, the remainder in DVDNTH.  Overflow and division by
 // zero set DVCR.OVF and saturate the quotient; the remainder in those cases is an approximation (the dividend).
+// Mednafen DIVU64_Partial: the three division steps the divider performs before it flags an overflow
+static uint64_t divu64_partial(uint64_t dividend, uint32_t divisor)
+{
+    unsigned q = (unsigned)(dividend >> 63), m = divisor >> 31;
+    for (unsigned x = 0; x < 3; x++) {
+        if (!(q ^ m)) dividend -= (uint64_t)divisor << 32; else dividend += (uint64_t)divisor << 32;
+        q = (unsigned)(dividend >> 63);
+        dividend = (dividend << 1) | (q ^ 1u ^ m);
+    }
+    return dividend;
+}
+
 static void divu_write(Saturn *s, uint32_t reg)
 {
-    int64_t dividend;
-    if (reg == 0x04) dividend = (int32_t)chip32(s, 0x04);
-    else dividend = (int64_t)((uint64_t)chip32(s, 0x10) << 32 | chip32(s, 0x14));
     const int32_t divisor = (int32_t)chip32(s, 0x00);
-    int64_t q, r;
+    const int ovie = (chip32(s, 0x08) & 2) != 0;   // DVCR.OVFIE: the overflow result is the partial division
+    uint32_t h, l;
     int overflow = 0;
-    if (!divisor) { overflow = 1; q = 0; r = dividend; }
-    else if (dividend == INT64_MIN && divisor == -1) { overflow = 1; q = 0; r = 0; }
-    else { q = dividend / divisor; r = dividend % divisor; if (q != (int32_t)q) overflow = 1; }
+    if (reg == 0x04) {   // 32/32: DVDNTH takes the sign extension first
+        const int32_t n = (int32_t)chip32(s, 0x04);
+        if (!divisor) {
+            overflow = 1;
+            h = (uint32_t)(n >> 29);
+            l = ovie ? ((uint32_t)n << 3) | (((uint32_t)~n >> 31) & 7u) : 0x7fffffffu + (n < 0);
+        } else if (divisor == -1 && (uint32_t)n == 0x80000000u) { h = 0; l = 0x80000000u; }
+        else { h = (uint32_t)(n % divisor); l = (uint32_t)(n / divisor); }
+    } else {             // 64/32
+        const int64_t dividend = (int64_t)((uint64_t)chip32(s, 0x10) << 32 | chip32(s, 0x14));
+        int64_t quotient = 0;
+        int skip = 0;
+        if (!divisor || ((uint64_t)dividend == (1ull << 63) && divisor == -1)) overflow = 1;
+        else {
+            quotient = dividend / divisor;
+            if (quotient == 2147483648ll && divisor < 0 && dividend % divisor == 0) skip = 1;   // exactly -(-2^31)
+            else if (quotient < -2147483647ll || quotient > 2147483647ll) overflow = 1;
+        }
+        if (overflow && !skip) {
+            const uint64_t t = divu64_partial((uint64_t)dividend, (uint32_t)divisor);
+            h = (uint32_t)(t >> 32);
+            l = ovie ? (uint32_t)t : 0x7fffffffu + ((int32_t)((uint32_t)((uint64_t)dividend >> 32) ^ (uint32_t)divisor) < 0);
+        } else { h = (uint32_t)(dividend % divisor); l = (uint32_t)quotient; }
+    }
     if (overflow) {
-        q = dividend < 0 ? (int64_t)INT32_MIN : (int64_t)INT32_MAX;
-        if (!divisor) r = (int32_t)(uint32_t)dividend;
+        static int dbg = -1; static unsigned long long total;
+        if (dbg < 0) dbg = getenv("DEEPEEL_SAT_DIVDBG") != NULL;
+        if (dbg && (++total & 15) == 1) fprintf(stderr, "  regs r1=%08x r3=%08x r4=%08x r12=%08x r13=%08x r14=%08x\n", s->state.cpu.r[1], s->state.cpu.r[3], s->state.cpu.r[4], s->state.cpu.r[12], s->state.cpu.r[13], s->state.cpu.r[14]);
+        if (dbg && (total & 15) == 1) fprintf(stderr, "divu overflow pc=%08x #%llu frame=%llu dvnt=%08x:%08x dvsr=%08x\n", s->state.cpu.pc, total, (unsigned long long)s->state.frame, chip32(s, 0x10), chip32(s, 0x14), (uint32_t)divisor);
         chip32_set(s, 0x08, chip32(s, 0x08) | 1u);
     }
-    chip32_set(s, 0x04, (uint32_t)q); chip32_set(s, 0x14, (uint32_t)q); chip32_set(s, 0x1c, (uint32_t)q);
-    chip32_set(s, 0x10, (uint32_t)r); chip32_set(s, 0x18, (uint32_t)r);
+    chip32_set(s, 0x04, l); chip32_set(s, 0x14, l); chip32_set(s, 0x1c, l);
+    chip32_set(s, 0x10, h); chip32_set(s, 0x18, h);
 }
 
 static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
@@ -1043,8 +1080,9 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     // A channel starts when its CHCR.DE goes up, or when DMAOR.DME enables an already armed one.
     if (width == 4 && (physical == 0xffffff8cu || physical == 0xffffff9cu || physical == 0xffffffb0u))
         dmac_write(s, physical, value);
-    if (width == 4 && physical - 0xffffff00u < 0x20u) {   // the mirror at 20-3F is not modelled
+    if (width == 4 && physical - 0xffffff00u < 0x40u) {   // DIVU: registers 00-1F, mirrored at 20-3F
         const uint32_t reg = physical & 0x1fu;
+        if (physical & 0x20u) chip32_set(s, reg, value);
         if (reg == 0x04 || reg == 0x14) divu_write(s, reg);
     }
     if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80 || physical - SATURN_CD_REGS < 0x8000 || physical - SATURN_VDP1_REGS < 0x20) saturn_mmio_write(s, addr, width, previous, value);
@@ -1115,25 +1153,22 @@ static void multiply_accumulate(Saturn *s, unsigned n, unsigned m, unsigned widt
     const int32_t b = (int32_t)read_signed(s, c->r[n], width);
     c->r[n] += width;
     const int64_t product = (int64_t)a * b;
-    if (c->sr & S_BIT) {
-        if (width == 2) {
-            int64_t result = (int32_t)c->macl + product;
-            if (result > INT32_MAX) result = INT32_MAX;
-            if (result < INT32_MIN) result = INT32_MIN;
-            c->macl = (uint32_t)result;
+    if (width == 2) {
+        if (c->sr & S_BIT) {   // MAC.W saturates MACL to 32 bits and flags the overflow in MACH bit 0
+            const int64_t result = (int64_t)(int32_t)c->macl + (int32_t)product;
+            if (result > INT32_MAX || result < INT32_MIN) {
+                c->mach |= 1u;
+                c->macl = (int32_t)product < 0 ? 0x80000000u : 0x7fffffffu;
+            } else c->macl = (uint32_t)result;
             return;
         }
-        int64_t result = (int64_t)sign_extend(c->mach & 0xffff, 16) * INT64_C(0x100000000) + c->macl + product;
-        const int64_t max = (INT64_C(1) << 47) - 1;
-        if (result > max) result = max;
-        if (result < -max - 1) result = -max - 1;
-        c->mach = (uint32_t)((uint64_t)result >> 32) & 0xffff;
-        c->macl = (uint32_t)result;
-    } else {
-        const uint64_t result = (((uint64_t)c->mach << 32) | c->macl) + (uint64_t)product;
-        c->mach = (uint32_t)(result >> 32);
-        c->macl = (uint32_t)result;
     }
+    uint64_t sum = (((uint64_t)c->mach << 32) | c->macl) + (uint64_t)product;
+    // MAC.L with S saturates the 64-bit accumulator to 48 bits (Mednafen: by the operands' sign); MACH keeps all 32 bits
+    if (width == 4 && (c->sr & S_BIT) && sum > UINT64_C(0x00007fffffffffff) && sum < UINT64_C(0xffff800000000000))
+        sum = ((a ^ b) < 0) ? UINT64_C(0xffff800000000000) : UINT64_C(0x00007fffffffffff);
+    c->mach = (uint32_t)(sum >> 32);
+    c->macl = (uint32_t)sum;
 }
 
 static void group4(Saturn *s, uint16_t op, unsigned n, unsigned m)
@@ -1160,7 +1195,9 @@ static void group4(Saturn *s, uint16_t op, unsigned n, unsigned m)
     case 0x11: set_t(c, (int32_t)x >= 0); break;
     case 0x15: set_t(c, (int32_t)x > 0); break;
     case 0x1b: {
+        bus_uncached_read = 1;
         const uint32_t value = read_bus(s, x, 1);
+        bus_uncached_read = 0;
         set_t(c, !value);
         write_bus(s, x, 1, value | 0x80);
         break;

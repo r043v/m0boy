@@ -522,10 +522,13 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
             v1d.last_cmd = addr;
             if (step_log) {
                 const unsigned pmod = r16(m, addr + 4), size = r16(m, addr + 10);
-                fprintf(stderr, "vdp1 f=%llu cmd=%03x ctrl=%04x link=%05x type=%x pmod=%04x size=%04x cost=%u drawn=%lu credit=%d us=%.1f\n",
+                fprintf(stderr, "vdp1 f=%llu cmd=%03x ctrl=%04x link=%05x type=%x pmod=%04x size=%04x cost=%u drawn=%lu credit=%d us=%.1f colr=%04x srca=%04x xy=%d,%d %d,%d %d,%d %d,%d grd=%04x\n",
                         (unsigned long long)st->frame, addr, ctrl, link, ctrl & 0xf, pmod, size,
                         result ? 0u : v.cost, result ? 0ul : v.drawn, (int)st->vdp1_credit,
-                        (double)(vdp_mono_ns() - cmd_ns) / 1000.0);
+                        (double)(vdp_mono_ns() - cmd_ns) / 1000.0, r16(m, addr + 6), r16(m, addr + 8),
+                        (int16_t)r16(m, addr + 12), (int16_t)r16(m, addr + 14), (int16_t)r16(m, addr + 16),
+                        (int16_t)r16(m, addr + 18), (int16_t)r16(m, addr + 20), (int16_t)r16(m, addr + 22),
+                        (int16_t)r16(m, addr + 24), (int16_t)r16(m, addr + 26), r16(m, addr + 28));
             }
         }
         if (result) break;
