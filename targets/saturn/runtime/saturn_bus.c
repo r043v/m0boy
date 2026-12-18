@@ -167,6 +167,20 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
     return ((const uint8_t *)&s->state)[offset];
 }
 
+// Every changing store (byte or wider) passes here: the VBlank display view keeps the shown VRAM/CRAM byte
+// (writes to VDP2 VRAM/CRAM reach it from both the byte and the wide store paths).
+static inline void note_write(Saturn *s, size_t offset, uint8_t old, uint8_t value)
+{
+    if (s->view.collecting) {   // VBlank writes to VRAM/CRAM: keep the shown byte
+        size_t o = offset - offsetof(SaturnState, vdp2);
+        if (o >= sizeof s->state.vdp2) { o = offset - offsetof(SaturnState, cram); if (o < sizeof s->state.cram) o += sizeof s->state.vdp2; else o = ~(size_t)0; }
+        if (o != ~(size_t)0) {
+            if (s->view.count < (1u << 16)) { s->view.offset[s->view.count] = (uint32_t)o; s->view.old[s->view.count++] = old; }
+            else s->view.valid = 0;
+        }
+    }
+}
+
 static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
 {
     uint8_t *byte = (uint8_t *)&s->state + offset;
@@ -174,14 +188,7 @@ static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
     if (s->state.in_slave && offset - offsetof(SaturnState, onchip) < sizeof s->state.onchip)
         byte = &s->state.slave.onchip[offset - offsetof(SaturnState, onchip)];
     if (*byte == value) return;   // the two hash terms cancel
-    if (s->view.collecting) {   // VBlank writes to VRAM/CRAM: keep the shown byte
-        size_t o = offset - offsetof(SaturnState, vdp2);
-        if (o >= sizeof s->state.vdp2) { o = offset - offsetof(SaturnState, cram); if (o < sizeof s->state.cram) o += sizeof s->state.vdp2; else o = ~(size_t)0; }
-        if (o != ~(size_t)0) {
-            if (s->view.count < (1u << 16)) { s->view.offset[s->view.count] = (uint32_t)o; s->view.old[s->view.count++] = *byte; }
-            else s->view.valid = 0;
-        }
-    }
+    note_write(s, offset, *byte, value);
     s->state.memory_hash ^= byte_hash(offset, *byte) ^ byte_hash(offset, value);
     *byte = value;
 }
@@ -195,6 +202,7 @@ static inline void store_bytes(Saturn *s, uint8_t *at, size_t offset, unsigned w
     for (unsigned i = 0; i < width; i++) {
         const uint8_t byte = (uint8_t)(value >> ((width - i - 1) * 8));
         if (at[i] == byte) continue;   // the two hash terms cancel
+        note_write(s, offset + i, at[i], byte);
         hash ^= byte_hash(offset + i, at[i]) ^ byte_hash(offset + i, byte);
         at[i] = byte;
     }
