@@ -615,7 +615,7 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
             put += 12;
         }
         cd->xfer_kind = 2; cd->xfer_pos = 0; cd->xfer_count = 1;
-        cd->hirq |= HIRQ_DRDY;
+        delayed_hirq(s, 128, HIRQ_DRDY);   // reference: results first, then 128 block clocks before DRDY
         reg_set(s, REG_CR1, (uint16_t)(cd->status << 8 | 0x4000u)); reg_set(s, REG_CR2, (uint16_t)(put / 2));
         reg_set(s, REG_CR3, 0); reg_set(s, REG_CR4, 0);
         break;
