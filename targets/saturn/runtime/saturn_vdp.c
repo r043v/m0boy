@@ -333,15 +333,24 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
         }
         int sx = x[1] - x[0], sy = y[1] - y[0];
         int span = imax(iabs(sx), iabs(sy));
-        // Both diagonal neighbours also lie inside the endpoint bounds.
-        const int pre_clipped = (x[0] < 0 && x[1] < 0) || (y[0] < 0 && y[1] < 0) ||
-                                (x[0] > v->sys_x && x[1] > v->sys_x) || (y[0] > v->sys_y && y[1] > v->sys_y);
+        // Saturnus DrawLine clips on the user rectangle when only that is enabled (inside mode), else on the system clip.
+        const int user_in = (pmod & 0x400) && !((pmod >> 9) & 1);
+        const int cx0 = user_in ? v->usr_x0 : 0, cx1 = user_in ? v->usr_x1 : v->sys_x;
+        const int cy0 = user_in ? v->usr_y0 : 0, cy1 = user_in ? v->usr_y1 : v->sys_y;
+        const int pre_clipped = (x[0] < cx0 && x[1] < cx0) || (x[0] > cx1 && x[1] > cx1) ||
+                                (y[0] < cy0 && y[1] < cy0) || (y[0] > cy1 && y[1] > cy1);
         // Saturnus DrawLine: 4 cycles for the pre-clip test, and a row outside the clip stops there; otherwise +8 for
         // the line setup (the pre-clip is skipped, so 8 only, with PCD) and one cycle per stepped pixel.
         if (pre_clipped && !(pmod & 0x800)) { v->cost += 4; continue; }
         v->cost += per_row;
-        unsigned walked = (unsigned)span + 1;   // pixels stepped: a line stops at the first clipped pixel after it drew (drawn_ac)
-        if (pre_clipped) { v->cost += walked * per_pixel; continue; }
+        if (pre_clipped) { v->cost += ((unsigned)span + 1) * per_pixel; continue; }
+        // A horizontal row that starts outside the clip is walked from its other end (Saturnus DrawLine `swapped`).
+        int swapped = 0;
+        if (!(pmod & 0x800) && y[0] == y[1] && (x[0] < cx0 || x[0] > cx1)) {
+            const int tx = x[0]; x[0] = x[1]; x[1] = tx;
+            const unsigned te = edge[0]; edge[0] = edge[1]; edge[1] = te;
+            swapped = 1; sx = -sx;
+        }
         int bottom = (int)th - 1, right = (int)tw - 1;
         unsigned tv = textured ? v1_ramp(ctrl & 32 ? bottom : 0, ctrl & 32 ? 0 : bottom, i, extent + 1) : 0;
         unsigned ends = 0, last_u = tw;
@@ -356,22 +365,10 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
         const int einc = 2 * (major_y ? iabs(sx) : iabs(sy)), eadj = -2 * span;
         int err = -span - 1, cx = x[0], cy = y[0];
         if (major_y) cy -= yi; else cx -= xi;
-        // The major axis advances exactly one dot per step. Keep a step
-        // beyond the clip for diagonal coverage and preserve texture end codes.
-        int first = 0, last = span;
-        if (span >= 32) {
-            const int horizontal = !major_y;
-            const int start = horizontal ? x[0] : y[0];
-            const int forward = (horizontal ? sx : sy) > 0;
-            const int limit = horizontal ? v->sys_x : v->sys_y;
-            if (!textured || (pmod & 0x80))
-                first = imax(0, forward ? -start : start - limit);
-            const int end = (forward ? limit - start : start) + 1;
-            if (end < last) last = end;
-            if (end > first && (unsigned)end < walked) walked = (unsigned)end;
-        }
-        v->cost += walked * per_pixel;
-        for (int j = 0; j <= last; j++) {
+        // Saturnus drawn_ac ("drawn all-clipped"): a row keeps stepping while every pixel so far was clipped, and
+        // stops at the first clipped pixel after it drew; each stepped pixel costs one cycle (more with MSBOn).
+        int drawn_ac = 1, stop = 0;
+        for (int j = 0; j <= span && !stop; j++) {
             int has_extra = 0, extra_x = 0, extra_y = 0;
             if (major_y) {
                 cy += yi;
@@ -391,11 +388,12 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
                 }
             }
             err += einc;
-            if (j < first) continue;
             const int px = cx, py = cy;
             unsigned col;
+            int plot = 1;
             if (textured) {
-                const int from = ctrl & 16 ? right : 0, to = ctrl & 16 ? 0 : right;
+                const int flip = ((ctrl & 16) != 0) ^ swapped;
+                const int from = flip ? right : 0, to = flip ? 0 : right;
                 unsigned tu = hss ? (unsigned)v1_ramp(from >> 1, to >> 1, j, span + 1) * 2u + eos
                                   : (unsigned)v1_ramp(from, to, j, span + 1);
                 int opaque, end_code;
@@ -403,14 +401,20 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
                 if (!hss && end_code && tu != last_u) ++ends;
                 last_u = tu;
                 if (ends == 2) break;
-                if (end_code) continue;
-                if (!opaque) continue;
+                plot = opaque && !end_code;
             } else {
                 col = colr;
             }
             if (gouraud) col = v1_gouraud(col, v1_shade(edge[0], edge[1], j, span + 1));
-            if (has_extra) { v->cost += per_pixel; v1_plot(v, extra_x, extra_y, pmod, (uint16_t)col); }
-            v1_plot(v, px, py, pmod, (uint16_t)col);
+            for (int k = has_extra ? 0 : 1; k < 2; k++) {
+                const int qx = k ? px : extra_x, qy = k ? py : extra_y;
+                const int clip = (unsigned)qx > (unsigned)v->sys_x || (unsigned)qy > (unsigned)v->sys_y ||
+                                 (user_in && (qx < v->usr_x0 || qx > v->usr_x1 || qy < v->usr_y0 || qy > v->usr_y1));
+                if (clip && !drawn_ac) { stop = 1; break; }
+                drawn_ac &= clip;
+                v->cost += per_pixel;
+                if (plot) v1_plot(v, qx, qy, pmod, (uint16_t)col);
+            }
         }
     }
 }
