@@ -328,9 +328,10 @@ static unsigned seek_time(Saturn *s, uint32_t from, uint32_t to)
         // deltas, and the compiler divides it as unsigned): reproduce that movie clock exactly.
         const uint32_t stroke = (uint32_t)distance * (44100u * 256u);
         const uint32_t stroke_clocks = stroke / 300000u / 2u;
-        // StartSeek (256000) + SEEK_START (2 sector clocks) + SEEK->PLAY and the first
-        // PLAY read (two more sector clocks before the first sector is delivered).
+        // StartSeek (256000) + SEEK_START (2 sector clocks) + SEEK->PLAY and the first PLAY tick, then one more tick (data: 1 sector
+        // clock, 150/s; audio: 2, 75/s) before the sector it read reaches the buffers (data: delivered at 4, audio: first read at 4).
         const uint64_t clocks = 256000u + 4u * sector_clocks + stroke_clocks;
+        if (getenv("DEEPEEL_SAT_PERLOG")) fprintf(stderr, "ourseek f=%llu from=%06x to=%06x delta=%d base=%u\n", (unsigned long long)s->state.frame, (unsigned)from, (unsigned)to, (int)(to - from), (unsigned)(clocks - 2u * sector_clocks));
         return (unsigned)(clocks * (uint64_t)sector_cycles(s) / sector_clocks);
     }
     const uint64_t bound = 30ull * saturn_frame_cycles(s);   // 500 ms at the frame clock used by the sector pacing
@@ -986,6 +987,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
         if (cycles >= cd->end_detect_cycles) {
             cd->end_detect_cycles = 0;
             cd->status = ST_BUSY;
+            if (getenv("DEEPEEL_SAT_PERLOG")) fprintf(stderr, "refper busy f=%llu t=%u cy=%llu\n", (unsigned long long)s->state.frame, s->state.video_phase, (unsigned long long)s->state.cycles);
             end_detected = 1;
             if (!cd->end_pause_cycles) cd_end_pause(s);
         } else cd->end_detect_cycles -= cycles;
@@ -1016,6 +1018,9 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
             credit -= cd->seek_cycles;
             cd->seek_cycles = 0;
             stream_fill(s, !drive_fast());   // The next sector starts accruing time after this delivery.
+            {   static int pl = -1; if (pl < 0) pl = getenv("DEEPEEL_SAT_PERLOG") != NULL;   // first delivery after the seek (reference: refper sector)
+                if (pl) fprintf(stderr, "refper sector f=%llu t=%u cy=%llu fad=%06x free=%d held=0 seekend\n", (unsigned long long)s->state.frame, s->state.video_phase, (unsigned long long)s->state.cycles,
+                                (unsigned)cd->pend_fad, SATURN_CD_BUFFER - (int)cd->buf_count); }
             sync(s);
         } else {
             cd->seek_cycles -= cycles;
