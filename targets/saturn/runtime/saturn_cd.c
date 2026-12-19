@@ -653,6 +653,7 @@ static void command(Saturn *s)
 {
     SaturnCd *cd = &s->state.cdb;
     const uint16_t cr1 = cd->cmd_words[0], cr2 = cd->cmd_words[1], cr3 = cd->cmd_words[2], cr4 = cd->cmd_words[3];
+    SAT_EV(s, SAT_EV_CDCMD, 0, s->state.cpu.pc, (uint32_t)cr1 << 16 | cr2, (uint32_t)cr3 << 16 | cr4, 0);
     const unsigned part = cr3 >> 8;
     const unsigned sectors = part < SATURN_CD_SELECTORS ? cd->partition_size[part] : 0;
     cd->commands++;

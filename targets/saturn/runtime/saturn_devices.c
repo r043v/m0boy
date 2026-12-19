@@ -242,6 +242,7 @@ static void dmalog_add(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, ui
 {
     uint32_t *e = s->state.dmalog[s->state.dmalog_total++ & 255u];
     e[0] = src; e[1] = dst; e[2] = count; e[3] = add;
+    SAT_EV(s, SAT_EV_DMA, 0, s->state.cpu.pc, src, dst, count);
 }
 
 void saturn_dmalog_export(const Saturn *s, uint8_t *out)
@@ -1236,6 +1237,7 @@ void saturn_irqlog_add(Saturn *s, unsigned cpu, unsigned source, unsigned vector
         if (tr) fprintf(stderr, "irq frame=%llu cpu=%u src=%u vec=%u lvl=%u pc=%06x phase=%u\n",
                         (unsigned long long)s->state.frame, cpu, source, vector, level, pc, s->state.video_phase);
     }
+    SAT_EV(s, SAT_EV_IRQ, cpu, pc, vector, level, source);
     const unsigned ring = cpu == 2 ? 1u : 0u;
     uint8_t *e = s->state.irqlog[ring][s->state.irqlog_total[ring]++ & 255u];
     const uint32_t clock = (uint32_t)s->state.cycles;

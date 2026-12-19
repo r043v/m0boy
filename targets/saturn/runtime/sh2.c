@@ -2155,6 +2155,7 @@ execute:;
     case SATURN_TRAP:
         push(s, c->sr);
         push(s, pc + 2);
+        SAT_EV(s, SAT_EV_EXC, s->state.in_slave ? 1u : 0u, c->pc, op & 255u, 0, 0xc300u);   // TRAPA
         next = read_bus(s, c->vbr + (op & 255) * 4, 4);
         break;
     }

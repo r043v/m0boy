@@ -345,8 +345,15 @@ typedef struct {
         uint32_t offset[1u << 16];                 // vdp2 VRAM offset, or 0x80000 + CRAM offset
         uint8_t old[1u << 16];
     } view;
+    // Optional event sink (deepeel's cycle-stamped event log, `desync evdiff`): NULL = off, one test at the rare device events below.
+    void (*ev)(void *user, unsigned kind, unsigned cpu, uint32_t pc, uint32_t a, uint32_t b, uint32_t v);
+    void *ev_user;
     struct { uint32_t lc, start, idx; } linec;   // video line containing the last tick's phase (a cache, rebuilt by division after a state load)
 } Saturn;
+
+// event kinds reported through Saturn.ev (the declaration with the meaning of a/b/v is in deepeel's saturn_machine.c)
+enum { SAT_EV_IRQ = 0, SAT_EV_DMA, SAT_EV_CDCMD, SAT_EV_EXC };
+#define SAT_EV(s, kind, cpu, pc, a, b, v) do { if ((s)->ev) (s)->ev((s)->ev_user, (kind), (cpu), (pc), (a), (b), (v)); } while (0)
 
 typedef enum {
     SATURN_SEQ, SATURN_BRANCH, SATURN_CONDITIONAL, SATURN_CALL,
