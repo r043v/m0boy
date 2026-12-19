@@ -558,8 +558,7 @@ void saturn_vdp1_start(Saturn *s)
     if (s->draw_vdp1 && s->draw_vdp1(s->user, st->vdp1, st->vdp1_draw_fb)) {
         st->vdp1_gpu = 1;                                 // the video device rasterises the list itself
     } else {
-        if (s->access_vdp1) s->access_vdp1(s->user, st->vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
-        memset(st->framebuffer[st->vdp1_draw_fb], 0, sizeof st->framebuffer[0]);
+        if (s->access_vdp1) s->access_vdp1(s->user, st->vdp1_draw_fb, SATURN_VDP1_WRITE);   // draws over what the erase left (Saturnus: no clear at StartDrawing)
     }
 }
 

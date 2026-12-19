@@ -99,6 +99,15 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     s->state.cpu.r[15] = sp;
     s->state.cpu.sr = 0xf0;
     s->state.cpu.vbr = 0x06000000u;   // the BIOS leaves VBR on the work RAM vector table that the disc fills
+    {   // VDP1 power-on contents as Saturnus (vdp1.cpp Reset, which the TAS reference runs): VRAM words 0x8000 every 16th, else
+        // 0x5555 (odd) / 0xAAAA (even); both framebuffers 0xFFFF.  The erase window only clears part of the framebuffer, so
+        // the columns beyond it (x >= 320 in a 320-dot mode) keep this pattern and show once the game widens the mode.
+        for (unsigned i = 0; i < 0x40000u; i++) {
+            const unsigned v = (i & 0xfu) == 0 ? 0x8000u : (i & 1u) ? 0x5555u : 0xaaaau;
+            s->state.vdp1[i * 2] = (uint8_t)(v >> 8); s->state.vdp1[i * 2 + 1] = (uint8_t)v;
+        }
+        memset(s->state.framebuffer, 0xff, sizeof s->state.framebuffer);
+    }
     saturn_devices_reset(s);
     // Power-on backup RAM: BizHawk 2.2.1 (the TAS reference) fills the first bytes with four
     // repetitions of "BackUpRam Format" over 0xFF, and the real BIOS then reports it formatted.

@@ -786,21 +786,49 @@ __attribute__((noinline))
 static void vdp1_exchange(Saturn *s)
 {
     const uint8_t fbcr = s->state.vdp1_regs[3];
+    // Saturnus vdp1.cpp erases the displayed framebuffer with the window latched at the previous exchange (EWLR upper left,
+    // EWRR lower right, X in 8-pixel units, at least 8 words a row), after the picture was read (automatic erase of the
+    // frame-change modes) or at the VBlank end (TVMR.VBE); the words outside the window keep their old contents.  Both
+    // framebuffers power on as 0xFFFF, so the columns beyond a 320-dot window stay white until a wider mode erases them.
+    if (s->state.vdp1_erase_pending || (s->state.vdp1_regs[1] & 8u)) {
+        const unsigned shown = s->state.vdp1_draw_fb ^ 1u;
+        if (s->access_vdp1) s->access_vdp1(s->user, shown, SATURN_VDP1_WRITE);
+        uint8_t *fb = s->state.framebuffer[shown];
+        const unsigned rot8 = s->state.vdp1_erase_rot8, xmask = rot8 ? 0xffu : 0x1ffu;
+        const unsigned ewlr = s->state.vdp1_erase_ewlr, ewrr = s->state.vdp1_erase_ewrr;
+        const unsigned x_start = ((ewlr >> 9) & 0x3fu) << 3, x_bound = ((ewrr >> 9) & 0x7fu) << 3, y_end = ewrr & 0x1ffu;
+        for (unsigned y = ewlr & 0x1ffu; y <= y_end; y++) {
+            uint8_t *row = fb + ((y & 0xffu) << 10) + (rot8 ? (y & 0x100u) << 1 : 0);
+            unsigned x = x_start;
+            do {
+                for (unsigned sub = 0; sub < 8; sub++, x++) {
+                    row[(x & xmask) << 1] = s->state.vdp1_regs[6]; row[((x & xmask) << 1) + 1] = s->state.vdp1_regs[7];   // EWDR fill word
+                }
+            } while (x < x_bound);
+        }
+        s->state.vdp1_erase_pending = 0;
+    }
     if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && (fbcr & 1u))) {
         // A buffer change moves the current draw completion flag to the previous buffer (and copies COPR to
         // LOPR), then the two framebuffers exchange: the display shows the drawing that just finished, the VDP1
         // draws into the other one from now on.  With TVMR.VBE the buffer being drawn into is erased first.
+        {   // diagnostic: DEEPEEL_SAT_V1ERASE=1 prints the erase parameters at every framebuffer exchange (Saturnus referase)
+            static int ee = -1; if (ee < 0) ee = getenv("DEEPEEL_SAT_V1ERASE") != NULL;
+            if (ee) fprintf(stderr, "v1erase f=%llu swap tvmr=%x fbcr=%x ewdr=%02x%02x ewlr=%02x%02x ewrr=%02x%02x draw=%d\n", (unsigned long long)s->state.frame,
+                            s->state.vdp1_regs[1], fbcr, s->state.vdp1_regs[6], s->state.vdp1_regs[7], s->state.vdp1_regs[8], s->state.vdp1_regs[9],
+                            s->state.vdp1_regs[10], s->state.vdp1_regs[11], s->state.vdp1_draw_fb ^ 1);
+        }
         s->state.vdp1_regs[0x11] >>= 1;
         s->state.vdp1_regs[0x12] = s->state.vdp1_regs[0x14];
         s->state.vdp1_regs[0x13] = s->state.vdp1_regs[0x15];
         s->state.vdp1_draw_fb ^= 1u;
-        if (s->state.vdp1_regs[1] & 8u) {
-            if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb, SATURN_VDP1_OVERWRITE);
-            uint8_t *fb = s->state.framebuffer[s->state.vdp1_draw_fb];
-            for (unsigned i = 0; i + 1 < 0x40000u; i += 2) { fb[i] = s->state.vdp1_regs[6]; fb[i + 1] = s->state.vdp1_regs[7]; }   // EWDR fill word
-        }
+        s->state.vdp1_erase_rot8 = (s->state.vdp1_regs[1] & 3u) == 3u;
+        s->state.vdp1_erase_ewlr = (uint16_t)((s->state.vdp1_regs[8] << 8) | s->state.vdp1_regs[9]);
+        s->state.vdp1_erase_ewrr = (uint16_t)((s->state.vdp1_regs[10] << 8) | s->state.vdp1_regs[11]);
         if (s->state.vdp1_regs[5] & 2u) saturn_vdp1_start(s);
     }
+    // the frame-change modes erase the picture just displayed once it was read: 1-cycle (FCM=0) every frame, manual with FCT=0
+    if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && !(fbcr & 1u))) s->state.vdp1_erase_pending = 1;
     s->state.vdp1_manual_pending = 0;
 }
 

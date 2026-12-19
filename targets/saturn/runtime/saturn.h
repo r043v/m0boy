@@ -206,6 +206,9 @@ typedef struct {
     uint8_t smpc_time_set;    /* INTBACK OREG0 bit 7 (STE) */
     uint64_t smpc_rtc_next;   /* master cycle of the next virtual second */
     uint8_t vdp1_manual_pending;
+    uint8_t vdp1_erase_pending;      /* an automatic erase of the displayed framebuffer is due at the next exchange */
+    uint8_t vdp1_erase_rot8;         /* erase window latched at the last framebuffer exchange (Saturnus EraseParams): TVMR 8bpp+rotate, */
+    uint16_t vdp1_erase_ewlr, vdp1_erase_ewrr;   /* EWLR/EWRR; the fill word is read from EWDR when the erase runs */
     uint8_t vdp_vblank_seen;         /* a VBlank-in edge happened since the last framebuffer exchange */
     /* VDP1 command-list walk (Saturnus DrawingActive/CycleCounter/CurCommandAddr).  Each command costs
      * its 16-cycle fetch plus what its rasteriser spends; the walk advances with the bus clock and
