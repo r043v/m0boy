@@ -1889,7 +1889,7 @@ static void step_body_diag(Saturn *s)
     SaturnCpu *c = &s->state.cpu;
     if (step_diag < 0) {
         static const char *const names[] = {"DEEPEEL_SAT_HISTF", "DEEPEEL_SAT_ICOUNT", "DEEPEEL_SAT_PCSPAN",
-                                            "DEEPEEL_SAT_INSTR", "DEEPEEL_SAT_SLAVEDBG"};
+                                            "DEEPEEL_SAT_INSTR", "DEEPEEL_SAT_SLAVEDBG", "DEEPEEL_SAT_CYCLETRACE"};
         step_diag = 0;
         for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (getenv(names[i])) step_diag = 1;
         if (!step_diag) return;
@@ -2431,6 +2431,14 @@ static int step_branch_diag(Saturn *s, int alternate)
     const uint64_t dbg_cycles = s->state.cycles + s->owed;
     const uint64_t dbg_frame = s->state.frame;
     const int dbg_master = !s->state.in_slave;
+    // diagnostic: DEEPEEL_SAT_CYCLETRACE=FROM:TO logs every master instruction of those frames (twin of REF_CYCLETRACE; `deepeel desync cyclediff`)
+    static int ct_on = -1; static long ct_from, ct_to; static FILE *ct_f; SaturnCpu ct_pre;
+    if (ct_on < 0) {   // DEEPEEL_SAT_CYCLETRACE_OUT=path sends the trace to a file or a FIFO (`desync cyclediff` reads two live) instead of stderr
+        ct_on = 0; const char *e = getenv("DEEPEEL_SAT_CYCLETRACE"), *o = getenv("DEEPEEL_SAT_CYCLETRACE_OUT");
+        if (e && sscanf(e, "%ld:%ld", &ct_from, &ct_to) == 2) { ct_on = 1; ct_f = o && *o ? fopen(o, "w") : stderr; if (!ct_f) ct_f = stderr; if (ct_f != stderr) setvbuf(ct_f, NULL, _IOFBF, 1 << 20); }
+    }
+    const int ct_act = ct_on > 0 && dbg_master && (long)dbg_frame >= ct_from && (long)dbg_frame <= ct_to;
+    if (ct_act) ct_pre = s->state.cpu;
     { static int ps = -1; static unsigned pf, pstart, pend, pstep, pnext;
       if (ps < 0) { ps = 0; const char *e = getenv("DEEPEEL_SAT_PCSPAN");
         if (e) { char *q; pf = (unsigned)strtoul(e, &q, 10); if (*q==':') { pstart = (unsigned)strtoul(q+1, &q, 10); if (*q==':') { pend = (unsigned)strtoul(q+1, &q, 10); if (*q==':') { pstep = (unsigned)strtoul(q+1, NULL, 10); ps = 1; pnext = pstart; } } } } }
@@ -2440,6 +2448,11 @@ static int step_branch_diag(Saturn *s, int alternate)
       }
     }
     const int ok = step_inner(s, alternate);
+    if (ct_act) {
+        fprintf(ct_f, "ct f=%llu pc=%08x npc=%08x d=%d r=%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x sr=%x pr=%x gbr=%x vbr=%x mac=%x,%x\n", (unsigned long long)dbg_frame, dbg_pc, s->state.cpu.pc,
+                (int)(s->state.cycles + s->owed - dbg_cycles), ct_pre.r[0], ct_pre.r[1], ct_pre.r[2], ct_pre.r[3], ct_pre.r[4], ct_pre.r[5], ct_pre.r[6], ct_pre.r[7], ct_pre.r[8], ct_pre.r[9], ct_pre.r[10], ct_pre.r[11],
+                ct_pre.r[12], ct_pre.r[13], ct_pre.r[14], ct_pre.r[15], ct_pre.sr, ct_pre.pr, ct_pre.gbr, ct_pre.vbr, ct_pre.mach, ct_pre.macl);
+    }
     {
         static long it_frame = -2, it_end = -1;
         static uint32_t it_lo, it_hi;
