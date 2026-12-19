@@ -661,6 +661,20 @@ static int vdp1_event(Saturn *s, unsigned cycles)
     return end;
 }
 
+// The video line holding `phase`: the tick advances by a few cycles, so the answer is the cached line or the next one; a division
+// only runs after a state load, a mode change or a frame wrap.
+static inline uint32_t line_of(Saturn *s, uint32_t phase, uint32_t lc, uint32_t *start)
+{
+    uint32_t idx = s->linec.idx, st = s->linec.start;
+    if (s->linec.lc != lc || phase - st >= lc) {
+        if (s->linec.lc == lc && phase - st - lc < lc) { idx++; st += lc; }
+        else { idx = phase / lc; st = idx * lc; }
+        s->linec.lc = lc; s->linec.idx = idx; s->linec.start = st;
+    }
+    *start = st;
+    return idx;
+}
+
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
     uint8_t *oc = saturn_onchip(&s->state);
@@ -701,8 +715,10 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     // HBlank-in: the end of each visible line (the last coincides with VBlank-in)
     // raises SCU source 2 and starts the DMA of start factor 2 — every line of the frame under
     // SATURN_HBLANK_EVERY_LINE (see above).  VCNT (VDP2 +$0A) follows the line counter.
-    const uint32_t first_line = old / saturn_line_cycles(s) + 1;
-    const uint32_t last_line = now / saturn_line_cycles(s);
+    const uint32_t lcyc = saturn_line_cycles(s);
+    uint32_t line_start;
+    const uint32_t first_line = line_of(s, old, lcyc, &line_start) + 1;
+    const uint32_t last_line = line_of(s, now, lcyc, &line_start);
 #if SATURN_HBLANK_EVERY_LINE
     for (uint32_t line = first_line; line <= last_line; line++) {
 #else
@@ -725,12 +741,12 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         }
     }
     const uint32_t frame = saturn_frame_cycles(s);
-    const uint32_t vcnt = now >= frame ? (now - frame) / saturn_line_cycles(s) : last_line;
+    const uint32_t vcnt = now >= frame ? last_line - saturn_frame_lines(s) : last_line;   // the frame is a whole number of lines
     vdp2reg_set(s, 0x0a, (uint8_t)(vcnt >> 8));
     vdp2reg_set(s, 0x0b, (uint8_t)vcnt);
     {   // HCNT (+$08): dot position in the line, one dot every four cycles (427/455 dots per line); TVSTAT bit 2 =
         // HBLANK, set once the visible dots of the line have been drawn (320 in 320-dot mode, 352 in 352-dot mode).
-        const uint32_t pos = (now >= frame ? now - frame : now) % saturn_line_cycles(s), dot = pos / 4u;
+        const uint32_t pos = now - line_start, dot = pos >> 2;
         vdp2reg_set(s, 0x08, (uint8_t)(dot >> 8));
         vdp2reg_set(s, 0x09, (uint8_t)dot);
         const uint8_t tv = (uint8_t)((s->state.vdp2_regs[5] & ~1u) | (unsigned)saturn_is_pal(s));   // bit 0 = PAL

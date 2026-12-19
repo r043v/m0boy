@@ -1024,7 +1024,11 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
             const unsigned period = sector_cycles(s) * (fad_is_audio(s, cd->pend_fad) ? 2u : 1u);
             if (!cd->pend_count || cd->pace_acc < period) break;
             cd->pace_acc -= period;
+            const uint32_t held = cd->pend_fad;
             stream_fill(s, !drive_fast());
+            // Saturnus cdb.cpp restarts the short periodic report at every sector tick, also when the sector stays in the pre-buffer
+            // because every buffer is full (the sector is held and re-read): the report then still follows the tick.
+            if (cd->pend_fad == held && cd->pend_count) cd->report_cycles = REPORT_SECTOR_DELAY(s);
             sync(s);
         }
     }

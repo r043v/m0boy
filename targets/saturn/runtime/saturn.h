@@ -345,6 +345,7 @@ typedef struct {
         uint32_t offset[1u << 16];                 // vdp2 VRAM offset, or 0x80000 + CRAM offset
         uint8_t old[1u << 16];
     } view;
+    struct { uint32_t lc, start, idx; } linec;   // video line containing the last tick's phase (a cache, rebuilt by division after a state load)
 } Saturn;
 
 typedef enum {
