@@ -2229,16 +2229,23 @@ static int step_inner(Saturn *s, int alternate)
 // The slave SH-2 runs concurrently with the master: after each master step it executes instructions until its clock
 // has caught up with the master's bus clock.  Its context is swapped into the master's slots for the duration (the
 // bus code addresses `state.cpu`); while swapped in, device ticks only advance its own on-chip timers.
+typedef uint32_t __attribute__((may_alias)) swap_word;
+static inline void swap_words(void *x, void *y, size_t bytes)
+{
+    swap_word *p = x, *q = y;
+    for (size_t i = 0; i < bytes / sizeof *p; i++) { const swap_word t = p[i]; p[i] = q[i]; q[i] = t; }
+}
+
 static void swap_side(Saturn *s)
 {
     SaturnState *st = &s->state;
-    const SaturnCpu cpu = st->cpu;
-    const uint32_t irq_pending = st->irq_pending, wdt_acc = st->wdt_acc, frt_acc = st->frt_acc;
-    const uint8_t irq_hold = st->irq_hold;
-    st->cpu = st->slave.cpu; st->irq_pending = st->slave.irq_pending; st->irq_hold = st->slave.irq_hold;
-    st->wdt_acc = st->slave.wdt_acc; st->frt_acc = st->slave.frt_acc;
-    st->slave.cpu = cpu; st->slave.irq_pending = irq_pending; st->slave.irq_hold = irq_hold;
-    st->slave.wdt_acc = wdt_acc; st->slave.frt_acc = frt_acc;
+    // In place, word by word: no temporary copy of the context (the old form moved every byte three times).
+    _Static_assert(sizeof(SaturnCpu) % sizeof(swap_word) == 0, "context swap works in words");
+    swap_words(&st->cpu, &st->slave.cpu, sizeof st->cpu);
+    uint32_t t32 = st->irq_pending; st->irq_pending = st->slave.irq_pending; st->slave.irq_pending = t32;
+    t32 = st->wdt_acc; st->wdt_acc = st->slave.wdt_acc; st->slave.wdt_acc = t32;
+    t32 = st->frt_acc; st->frt_acc = st->slave.frt_acc; st->slave.frt_acc = t32;
+    const uint8_t hold = st->irq_hold; st->irq_hold = st->slave.irq_hold; st->slave.irq_hold = hold;
 }
 
 /* Wait loops: a few instructions that only load from places which stay put
@@ -2387,10 +2394,13 @@ static int slave_debug(void)
     return v;
 }
 
-static void slave_catch_up(Saturn *s)
+static
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void slave_catch_up_run(Saturn *s)
 {
     const uint64_t target = s->state.cycles + s->owed;
-    if (!s->state.slave_on || s->state.slave_cycles >= target) return;
     if (s->state.slave_wait || s->state.slave.cpu.stop != SATURN_RUNNING) saturn_slave_idle(s, target);
     else {
         swap_side(s);
@@ -2406,6 +2416,13 @@ static void slave_catch_up(Saturn *s)
         swap_side(s);
     }
     if (s->state.master_ici) { s->state.master_ici = 0; time_sync(s); saturn_ici(s, 0); }
+}
+
+// Called after every master step: the common case (slave off, or already ahead of the master) stays inline and costs two compares.
+static inline void slave_catch_up(Saturn *s)
+{
+    if (!s->state.slave_on || s->state.slave_cycles >= s->state.cycles + s->owed) return;
+    slave_catch_up_run(s);
 }
 
 static int step_branch_diag(Saturn *s, int alternate)
