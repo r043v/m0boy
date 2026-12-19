@@ -1080,14 +1080,16 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
     SaturnCd *cd = &s->state.cdb;
 
 #define LATER(x) ((x) - 1u >= cycles)   /* idle (0 wraps) or expiring after this tick */
-    if (!cd->pend_count && (!cd->spin || cd->seek_cycles || cd->pace_acc + cycles < sector_cycles(s)) && LATER(cd->spin_wait) && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
+    // Streaming (sectors pending, no seek): until the pace accumulator reaches the sector period a tick only adds to it.
+    const unsigned stream = cd->pend_count && !cd->seek_cycles && !drive_fast();
+    if ((cd->pend_count ? stream && cd->pace_acc + cycles < sector_cycles(s) : (!cd->spin || cd->seek_cycles || cd->pace_acc + cycles < sector_cycles(s))) && LATER(cd->spin_wait) && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
         LATER(cd->report_cycles) && LATER(cd->end_detect_cycles) && LATER(cd->end_pause_cycles) && LATER(cd->dir_seek_cycles) &&
         LATER(cd->dir_cycles) && LATER(cd->seek_cycles) && LATER(cd->cmd_cycles) && LATER(cd->delayed_hirq_cycles)) {
 #define PASS(x) if (x) (x) -= cycles
         PASS(cd->auth_seek_cycles); PASS(cd->auth_cycles); PASS(cd->startup_cycles); PASS(cd->report_cycles);
         PASS(cd->end_detect_cycles); PASS(cd->end_pause_cycles); PASS(cd->dir_seek_cycles); PASS(cd->dir_cycles); PASS(cd->seek_cycles);
         PASS(cd->cmd_cycles); PASS(cd->delayed_hirq_cycles); PASS(cd->spin_wait);
-        if (cd->spin && !cd->seek_cycles) cd->pace_acc += cycles;
+        if (stream || (cd->spin && !cd->seek_cycles)) cd->pace_acc += cycles;
 #undef PASS
 #undef LATER
         return;
