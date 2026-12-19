@@ -2701,6 +2701,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                     "runtime/saturn_vdp.h", "runtime/saturn_vdp.c", "runtime/saturn_m68k.c",
                     "runtime/saturn_bios_hle.h", "runtime/saturn_bios_hle.c",
                     "runtime/saturn_nvram.h", "runtime/saturn_nvram.c",
+                    "runtime/saturn_chd.h", "runtime/saturn_chd.c",
                     "video/CMakeLists.txt", "video/saturn_vulkan.h", "video/saturn_vulkan.c",
                     "video/saturn_present.h", "video/saturn_present.c", "video/shaders/vdp1.comp",
                     "video/shaders/vdp2.comp", "video/shaders/capture.comp",
@@ -2708,6 +2709,12 @@ static int m0recomp_run(int argc, char* argv[]) {
                 const auto dest = output / file;
                 fs::create_directories(dest.parent_path());
                 fs::copy_file(project / file, dest, fs::copy_options::overwrite_existing);
+            }
+            {   // CHD discs: the runtime CMake builds the vendored libchdr from <dependencies>/saturn/runtime/libchdr
+                const auto chd_src = project / "runtime/libchdr", chd_dst = output / "dependencies/saturn/runtime/libchdr";
+                fs::remove_all(chd_dst);
+                fs::create_directories(chd_dst.parent_path());
+                fs::copy(chd_src, chd_dst, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
             }
             for (const char* file : {"megadrive/runtime/md_full_cpu.c", "megadrive/runtime/md_full.h",
                     "megadrive/runtime/md_dbg.h", "megadrive/runtime/md_m68k_ops.h",
@@ -2752,7 +2759,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 host.flags = {"-fno-semantic-interposition", "-fno-plt"};
                 host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/sh2.c", "runtime/saturn_image.c",
                                 "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_scudsp.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c",
-                                "runtime/saturn_bios_hle.c", "runtime/saturn_nvram.c"};
+                                "runtime/saturn_bios_hle.c", "runtime/saturn_nvram.c", "runtime/saturn_chd.c"};
                 host.defines = {"SATURN_HOST_SDL=1"};
                 if (*m0boy::parse_target(target) == m0boy::TargetId::pc) host.defines.push_back("SATURN_HOST_PLAYER=1");
                 if (native_ops.any()) host.defines.push_back("SATURN_NATIVE_HEADER=\"saturn_native_ops.inc\"");
