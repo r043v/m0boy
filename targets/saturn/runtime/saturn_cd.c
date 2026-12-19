@@ -640,7 +640,9 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         cd->pend_count = 0; cd->pend_file = 0; cd->seek_cycles = 0;
         abort_play_end(s);
         cd->dir_cycles = 0;
-        cd->hirq |= HIRQ_EFLS;
+        // Saturnus: the abort is carried out by the next FLS_Run pass of the CD thread, which raises EFLS ~860 SH-2 cycles after the
+        // command write (CMOK lands ~270 after it)
+        if (getenv("DEEPEEL_SAT_EFLSNOW")) cd->hirq |= HIRQ_EFLS; else delayed_hirq(s, 205, HIRQ_EFLS);
         respond_status(s);
         break;
     }
@@ -1104,9 +1106,9 @@ void saturn_cd_read(Saturn *s, uint32_t address, unsigned width)
     {   // diagnostic: DEEPEEL_SAT_CDRR=1 logs every register read like the reference REF_CDRR probe
         static int rl = -1;
         if (rl < 0) rl = getenv("DEEPEEL_SAT_CDRR") != NULL;
-        if (rl) fprintf(stderr, "cdrr f=%llu o=%x v=%04x pc=%08x phase=%u\n", (unsigned long long)s->state.frame, reg >> 2,
+        if (rl) fprintf(stderr, "cdrr f=%llu o=%x v=%04x pc=%08x phase=%u cy=%llu\n", (unsigned long long)s->state.frame, reg >> 2,
                         reg == REG_HIRQ ? s->state.cdb.hirq : reg_get(s, reg), s->state.cpu.pc,
-                        s->state.video_phase);
+                        s->state.video_phase, (unsigned long long)s->state.cycles);
     }
 }
 
