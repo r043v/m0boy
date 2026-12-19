@@ -888,7 +888,7 @@ static void cd_end_pause(Saturn *s)
     cd->end_pause_cycles = 0;
     cd->status = ST_PAUSE;
     {   static int pl = -1; if (pl < 0) pl = getenv("DEEPEEL_SAT_PERLOG") != NULL;   // twin of the reference refper pend line
-        if (pl && cd->end_efls != END_ABORTED) fprintf(stderr, "refper pend f=%llu t=%u\n", (unsigned long long)s->state.frame, s->state.video_phase); }
+        if (pl && cd->end_efls != END_ABORTED) fprintf(stderr, "refper pend f=%llu t=%u cy=%llu\n", (unsigned long long)s->state.frame, s->state.video_phase, (unsigned long long)s->state.cycles); }
     if (cd->end_efls != END_ABORTED) cd->hirq |= HIRQ_PEND | (cd->end_efls ? HIRQ_EFLS : 0u);
     cd->end_efls = 0;
     // Saturnus enters PAUSE inside a periodic report: the report carries it and restarts the period.
@@ -1032,7 +1032,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
             // because every buffer is full (the sector is held and re-read): the report then still follows the tick.
             if (cd->pend_fad == held && cd->pend_count) cd->report_cycles = REPORT_SECTOR_DELAY(s);
             {   static int pl = -1; if (pl < 0) pl = getenv("DEEPEEL_SAT_PERLOG") != NULL;   // twin of the reference refper sector line
-                if (pl) fprintf(stderr, "refper sector f=%llu t=%u fad=%06x free=%d held=%d\n", (unsigned long long)s->state.frame, s->state.video_phase,
+                if (pl) fprintf(stderr, "refper sector f=%llu t=%u cy=%llu fad=%06x free=%d held=%d\n", (unsigned long long)s->state.frame, s->state.video_phase, (unsigned long long)s->state.cycles,
                                 (unsigned)cd->pend_fad, SATURN_CD_BUFFER - (int)cd->buf_count, cd->pend_fad == held); }
             sync(s);
         }

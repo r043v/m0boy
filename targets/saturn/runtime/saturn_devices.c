@@ -1157,9 +1157,9 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
     if (addr - SATURN_CD_REGS < 0x8000) {
         {   // diagnostic: DEEPEEL_SAT_CDCMD=1 logs CD register writes (commands) with phase and value
             static int cc = -1; if (cc < 0) cc = getenv("DEEPEEL_SAT_CDCMD") != NULL;
-            if (cc) fprintf(stderr, "cdcmd f=%llu phase=%u reg=%x v=%04x pc=%08x\n",
+            if (cc) fprintf(stderr, "cdcmd f=%llu phase=%u reg=%x v=%04x pc=%08x cy=%llu\n",
                             (unsigned long long)s->state.frame, s->state.video_phase,
-                            (unsigned)((addr - SATURN_CD_REGS) & 0x3f), (unsigned)value, (unsigned)s->state.cpu.pc);
+                            (unsigned)((addr - SATURN_CD_REGS) & 0x3f), (unsigned)value, (unsigned)s->state.cpu.pc, (unsigned long long)s->state.cycles);
         }
         saturn_cd_write(s, address, width, value); return;
     }
