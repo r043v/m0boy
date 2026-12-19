@@ -852,6 +852,11 @@ static void frame_end(Saturn *s)
 {
     s->state.frame++;
     s->view.collecting = 0;
+    {   // diagnostic: DEEPEEL_SAT_FRLOG=1 prints the master clock at every frame end
+        static int fl = -1;
+        if (fl < 0) fl = getenv("DEEPEEL_SAT_FRLOG") != NULL;
+        if (fl) fprintf(stderr, "ourfr f=%llu cy=%llu\n", (unsigned long long)s->state.frame, (unsigned long long)s->state.cycles);
+    }
     {   // diagnostic: DEEPEEL_SAT_PCSAMPLE=1 prints one master PC sample per frame
         static int ps = -1;
         if (ps < 0) ps = getenv("DEEPEEL_SAT_PCSAMPLE") != NULL;
@@ -1120,6 +1125,9 @@ static void smpc_command(Saturn *s, uint8_t command)
         // NMI to the master SH-2 both land at the next SMPC_StartFrame, i.e. the first frame start after the third VBlank-in.
         // Issued during the active area: VBlank-in 1/2/3 fall in this frame and the two after it; the frame start follows the third.
         // Issued during VBlank: the wait first leaves it, so the edges fall one frame later.
+        // VDP2::Reset also restarts the vertical counter (VCounter = 0, VPhase = active) while the horizontal phase runs on: the
+        // frame in progress is stretched by the lines already elapsed (the reference frame of the 320 -> 352 switch is 405 lines).
+        if (getenv("DEEPEEL_SAT_NOVRESET") == NULL) s->state.video_phase %= saturn_line_cycles(s);
         const unsigned phase = s->state.video_phase;
         const unsigned active = active_lines(s) * saturn_line_cycles(s);
         const unsigned frame = saturn_frame_cycles(s);
