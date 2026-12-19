@@ -2,6 +2,15 @@
 #include "saturn_scudsp.h"
 #include <stdio.h>
 #include <stdlib.h>
+
+// Cached diagnostic switch: the backup RAM window is read on the hot bus path, so getenv() must not run per access.
+static int bup_trace(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("DEEPEEL_SAT_BUPTRACE") != NULL;
+    return on;
+}
+#include <stdlib.h>
 #include <string.h>
 
 #include <stdbool.h>
@@ -78,7 +87,7 @@ static SaturnInsn decode_slow(uint16_t op)
 
 // decode is a pure function of the opcode: a 64K-entry table, filled once before main, replaces it on the hot path.
 static SaturnInsn decode_table[65536];
-__attribute__((constructor)) static void decode_table_init(void)
+__attribute__((constructor(101))) static void decode_table_init(void)
 {
     for (unsigned op = 0; op < 65536; op++) decode_table[op] = decode_slow((uint16_t)op);
 }
@@ -87,6 +96,13 @@ SaturnInsn saturn_decode(uint16_t op)
 {
     return decode_table[op];
 }
+
+// The per-step opcode predicates folded into one byte per opcode (64 KB instead of the 12-byte decode entries and a chain of
+// mask compares): fetch-skip class, the DLYIDIF classes, the multiplier-pipeline class and the extra states.  Filled once.
+enum { OPF_DLY_SPECIAL = 1, OPF_DLY_MUL = 2, OPF_UNCOND_DELAY = 4, OPF_MUL16 = 8, OPF_EXTRA_SHIFT = 4 };
+static uint8_t op_flags[65536];
+static inline int sh2_is_dly_mul(uint16_t op);
+static inline int sh2_is_dly_special(uint16_t op);
 
 // SH-2 timing profile, selected at build time for movie compatibility (docs/cpu/SH2.md).
 // 0 (default): hardware -- the SH7604 pipeline costs plus the shared bus and the cache.
@@ -156,6 +172,21 @@ static inline int sh2_is_dly_special(uint16_t op)
         if (l == 0x2u || l == 0xau) return 1;
     }
     return 0;
+}
+
+__attribute__((constructor(102))) static void op_flags_init(void)
+{
+    for (unsigned op = 0; op < 65536; op++) {
+        const SaturnInsn i = decode_table[op];
+        const uint16_t mop = (uint16_t)(op & 0xf00fu);
+        unsigned f = 0;
+        if (sh2_is_dly_special((uint16_t)op)) f |= OPF_DLY_SPECIAL;
+        if (sh2_is_dly_mul((uint16_t)op)) f |= OPF_DLY_MUL;
+        if (i.delay && i.kind != SATURN_CONDITIONAL) f |= OPF_UNCOND_DELAY;
+        if (mop == 0x200fu || mop == 0x200eu) f |= OPF_MUL16;
+        f |= saturn_sh2_extra_cycles((uint16_t)op) << OPF_EXTRA_SHIFT;   // at most 7 in every profile
+        op_flags[op] = (uint8_t)f;
+    }
 }
 
 // States a branch step owes, delay-slot instruction included.
@@ -659,7 +690,7 @@ static int direct_cache_read(Saturn *s, uint32_t addr, unsigned width, uint32_t 
         const uint8_t *p = &c->set[ena].data[way][off];
         uint32_t v = 0;
         for (unsigned i = 0; i < width; i++) v = (v << 8) | p[i];
-        if (getenv("DEEPEEL_SAT_CACHEDIRECTDBG") && (addr & 0xfffu) == 0x50u && width == 4 && v == 0x9cecfeefu)
+        if ((addr & 0xfffu) == 0x50u && width == 4 && v == 0x9cecfeefu && getenv("DEEPEEL_SAT_CACHEDIRECTDBG"))
             fprintf(stderr, "dcr f=%llu cpu=%u pc=%08x A=%08x v=%08x\n", (unsigned long long)s->state.frame,
                     s->state.in_slave ? 1u : 0u, (unsigned)s->state.cpu.pc, (unsigned)addr, (unsigned)v);
         *out = v;
@@ -703,7 +734,7 @@ static int direct_cache_write(Saturn *s, uint32_t addr, unsigned width, uint32_t
         SaturnCache *c = cache_side(s);
         const unsigned way = (addr >> 10) & 3u, ena = (addr >> 4) & 63u, off = addr & 0xFu;
         uint8_t *p = &c->set[ena].data[way][off];
-        if (getenv("DEEPEEL_SAT_CACHEDIRECTDBG") && (addr & 0xfffu) < 0x60u && width == 4)
+        if ((addr & 0xfffu) < 0x60u && width == 4 && getenv("DEEPEEL_SAT_CACHEDIRECTDBG"))
             fprintf(stderr, "dcw f=%llu cpu=%u pc=%08x A=%08x v=%08x old=%02x%02x%02x%02x\n",
                     (unsigned long long)s->state.frame, s->state.in_slave ? 1u : 0u,
                     (unsigned)s->state.cpu.pc, (unsigned)addr, (unsigned)value, p[0],p[1],p[2],p[3]);
@@ -782,7 +813,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
             // $FF on the even one, so a word read returns $FF00 | byte (Saturnus, ss.cpp BackupRAM).
             const uint32_t bup = saturn_physical(target);
             if (bup - 0x00180000u < 0x00080000u) {
-                if (getenv("DEEPEEL_SAT_BUPTRACE")) fprintf(stderr, "bup-r %08x w%u f%llu pc%08x\n", target, width, (unsigned long long)s->state.frame, s->state.cpu.pc);
+                if (bup_trace()) fprintf(stderr, "bup-r %08x w%u f%llu pc%08x\n", target, width, (unsigned long long)s->state.frame, s->state.cpu.pc);
                 if (!(bup & 1)) byte = 0xff;
             }
         }
@@ -1056,7 +1087,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
           if (tr && (long)s->state.frame >= 690 && target >= 0x05a00700u && target < 0x05a00780u)
             fprintf(stderr, "sh2 w f=%llu A=%06x v=%02x pc=%06x cyc=%llu ph=%u\n", (unsigned long long)s->state.frame, target, byte, s->state.cpu.pc, (unsigned long long)s->state.cycles, s->state.video_phase); }
         if (target - 0x00180000u < 0x00080000u) {
-            if (getenv("DEEPEEL_SAT_BUPTRACE")) fprintf(stderr, "bup-w %08x w%u v%02x f%llu pc%08x\n", target, width, byte, (unsigned long long)s->state.frame, s->state.cpu.pc);
+            if (bup_trace()) fprintf(stderr, "bup-w %08x w%u v%02x f%llu pc%08x\n", target, width, byte, (unsigned long long)s->state.frame, s->state.cpu.pc);
             if (!(target & 1)) continue;   // internal backup RAM: only the odd byte of a word carries data (ss.cpp BackupRAM)
         }
         if (target == FRC_HIGH) {
@@ -1932,17 +1963,18 @@ int step_body(Saturn *s, int alternate, const int chained)
     uint16_t op;
     int batch = 1;
     int dly_special = 0;
+    unsigned opf;
     if (chained) {
         const uint8_t *code = work_ram(s, pc);
         op = (uint16_t)((code[0] << 8) | code[1]);
         c->fault_pc = pc;
         c->fault_opcode = op;
-        dly_special = s->bus_cache && sh2_is_dly_special(op);
+        opf = op_flags[op];
+        dly_special = s->bus_cache && (opf & OPF_DLY_SPECIAL);
         if (!s->in_dmac && !dly_special) {
-            const SaturnInsn fi = saturn_decode(op);
             // Unconditional delayed branches and the DLYIDIF multiplies do not fetch here:
             // Saturnus orders their timestamp++ / MA_until / FetchIF differently.
-            if (!(fi.delay && fi.kind != SATURN_CONDITIONAL) && !(s->bus_cache && sh2_is_dly_mul(op)))
+            if (!(opf & OPF_UNCOND_DELAY) && !(s->bus_cache && (opf & OPF_DLY_MUL)))
                 bus_fetch_wait(s, pc);
         }
         goto execute;
@@ -2009,10 +2041,10 @@ int step_body(Saturn *s, int alternate, const int chained)
         }
     }
     if (!fetch(s, pc, &op)) return 0;
-    dly_special = s->bus_cache && sh2_is_dly_special(op);
+    opf = op_flags[op];
+    dly_special = s->bus_cache && (opf & OPF_DLY_SPECIAL);
     if (!s->in_dmac && !dly_special) {
-        const SaturnInsn fi = saturn_decode(op);
-        if (!(fi.delay && fi.kind != SATURN_CONDITIONAL) && !(s->bus_cache && sh2_is_dly_mul(op)))
+        if (!(opf & OPF_UNCOND_DELAY) && !(s->bus_cache && (opf & OPF_DLY_MUL)))
             bus_fetch_wait(s, pc);
     }
 execute:;
@@ -2021,11 +2053,10 @@ execute:;
     // reserve two clocks, MUL.L/DMULS.L/DMULU.L four.  The body runs after
     // FetchIF (entry+1) and sets MA_until from timestamp+1 (entry+2), so a
     // later multiply / fetch sees the stall exactly like the reference loop.
-    if (s->bus_cache) {
-        const uint16_t mop = (uint16_t)(op & 0xf00fu);
+    if (s->bus_cache && (opf & (OPF_DLY_MUL | OPF_MUL16))) {
         const unsigned cpu = s->state.in_slave ? 1 : 0;
 #if SAT_COMPAT_PROFILE == 0 || SAT_COMPAT_PROFILE == 1
-        if (mop == 0x0007u || mop == 0x300du || mop == 0x3005u) {
+        if (opf & OPF_DLY_MUL) {
             // Saturnus BEGIN_OP_DLYIDIF: timestamp++ then MA/MM update (entry+2 floor),
             // then FetchIF, which waits on MA_until unless the instruction parity skips it.
             const uint64_t t = cpu_now(s);
@@ -2040,7 +2071,7 @@ execute:;
             s->state.mm_until[cpu] = ma + 4u;
         } else
 #endif
-        if (mop == 0x200fu || mop == 0x200eu) {
+        if (opf & OPF_MUL16) {
             uint64_t ma = s->state.ma_until[cpu];
             if (s->state.mm_until[cpu] > ma) ma = s->state.mm_until[cpu];
             const uint64_t floor = cpu_now(s) + 2u;
@@ -2053,7 +2084,7 @@ execute:;
     unsigned cycles = 1;
 #ifdef SATURN_NATIVE_HEADER
     if (!s->interp_only && native_sequential(s, op, pc + 4)) {
-        cycles += saturn_sh2_extra_cycles(op);   // as the interpreter path below
+        cycles += opf >> OPF_EXTRA_SHIFT;   // as the interpreter path below
         goto complete;
     }
 #endif
@@ -2063,7 +2094,7 @@ execute:;
     cycles = i.delay ? (i.kind == SATURN_CONDITIONAL ? 2 : SH2_BRANCH_DELAY) : 1;
     // Multi-cycle operations: the base state plus the selected profile's extra states.
     // MAC.L ($0nmF) and MAC.W ($4nmF) cost one state plus their two reads in every profile.
-    cycles += saturn_sh2_extra_cycles(op);
+    cycles += opf >> OPF_EXTRA_SHIFT;
     switch (i.kind) {
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
     case SATURN_HALT:

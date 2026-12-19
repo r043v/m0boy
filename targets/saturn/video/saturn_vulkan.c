@@ -184,10 +184,15 @@ static int open_buffer(SaturnVulkan *v)
     VkDeviceSize size = v->vdp1_offset + VDP1_BYTES;
     const VkBufferUsageFlags transfer = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     const VkMemoryPropertyFlags coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkMemoryPropertyFlags cached = coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     void *mapped;
     if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
-        if (allocate_buffer(v, size, transfer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                            coherent | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->buffer, &v->memory) &&
+        // Prefer CPU-cached memory: the readback memcpy of the frame/capture reads this mapping every frame and uncached
+        // (write-combined) reads are an order of magnitude slower.
+        if ((allocate_buffer(v, size, transfer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                             cached | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->buffer, &v->memory) ||
+             allocate_buffer(v, size, transfer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                             coherent | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->buffer, &v->memory)) &&
             vkMapMemory(v->device, v->memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS) {
             v->mapped = mapped;
             return 1;
@@ -199,7 +204,8 @@ static int open_buffer(SaturnVulkan *v)
     }
     if (!allocate_buffer(v, size, transfer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->buffer, &v->memory) ||
-        !allocate_buffer(v, size, transfer, coherent, &v->staging, &v->staging_memory)) return 0;
+        !(allocate_buffer(v, size, transfer, cached, &v->staging, &v->staging_memory) ||
+          allocate_buffer(v, size, transfer, coherent, &v->staging, &v->staging_memory))) return 0;
     if (vkMapMemory(v->device, v->staging_memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) return 0;
     v->mapped = mapped;
     return 1;

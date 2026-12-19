@@ -60,12 +60,14 @@ static void reg_set(Saturn *s, unsigned reg, uint16_t value)
 
 // Convert Saturnus CDB clocks (11.2896 MHz, scaled by the SMPC clock divisor) to SH-2 master cycles.
 // The NTSC MasterClock constant is the one Saturnus passes to CDB_SetClockRatio.
+// Constant denominators on both clocks so the division compiles to a multiplication (this runs at every device deadline).
+static inline unsigned cd_clocks_div(unsigned clocks, const unsigned long long den)
+{
+    return (unsigned)(((uint64_t)clocks * 1746818182ull + den - 1) / den);
+}
 static unsigned cd_clocks(const Saturn *s, unsigned clocks)
 {
-    const unsigned div = s->state.smpc_dot352 ? 61u : 65u;
-    const uint64_t num = (uint64_t)clocks * 1746818182ull;
-    const uint64_t den = 11289600ull * div;
-    return (unsigned)((num + den - 1) / den);
+    return s->state.smpc_dot352 ? cd_clocks_div(clocks, 11289600ull * 61u) : cd_clocks_div(clocks, 11289600ull * 65u);
 }
 
 // Saturnus raises the command's base HIRQ (usually CMOK) after 84 CDB clocks, then some
