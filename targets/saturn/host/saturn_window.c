@@ -355,9 +355,9 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
                 window_audit.frames ? (double)window_audit.emu_ns / (double)window_audit.frames / 1e6 : 0.0,
                 window_audit.frames ? (double)window_audit.present_ns / (double)window_audit.frames / 1e6 : 0.0);
     }
-    if (getenv("SATURN_STATE_DUMP")) {   // windowed state dump: the same image the headless run writes
+    if (getenv("SATURN_STATE_DUMP")) {   // windowed state dump: the same image the headless run writes (the exchange layout)
         FILE *o = fopen(getenv("SATURN_STATE_DUMP"), "wb");
-        if (o) { fwrite(&s->state, 1, sizeof s->state, o); fclose(o); }
+        if (o) { SaturnStateDump *dump = malloc(sizeof *dump); if (dump) { saturn_state_dump(s, dump); fwrite(dump, 1, sizeof *dump, o); free(dump); } fclose(o); }
         else fprintf(stderr, "cannot write %s\n", getenv("SATURN_STATE_DUMP"));
     }
     s->audio = NULL;
