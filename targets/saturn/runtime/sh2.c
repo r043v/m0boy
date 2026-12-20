@@ -774,7 +774,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     uint8_t *cline = NULL;
     // The SH7604 caches region 0 (BIOS ROM, work RAM and B-bus windows alike); data reads fill/hit the
     // tag/data arrays whether or not the address is work RAM (Saturnus MemReadRT, region 0).
-    if (!s->in_dmac && !bus_uncached_read && addr < 0x20000000u) cline = cache_read(s, addr, width, 0);
+    if (!s->in_dmac && !bus_uncached_read && (addr < 0x20000000u || work_ram(s, addr))) cline = cache_read(s, addr, width, 0);   // cache-through work RAM still pays its bus time (Saturnus MemReadRT)
     if (!s->observe && !s->probe) {
         const uint8_t *ram = work_ram(s, addr);
         if (ram) {
