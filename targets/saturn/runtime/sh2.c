@@ -99,7 +99,7 @@ SaturnInsn saturn_decode(uint16_t op)
 
 // The per-step opcode predicates folded into one byte per opcode (64 KB instead of the 12-byte decode entries and a chain of
 // mask compares): fetch-skip class, the DLYIDIF classes, the multiplier-pipeline class and the extra states.  Filled once.
-enum { OPF_DLY_SPECIAL = 1, OPF_DLY_MUL = 2, OPF_UNCOND_DELAY = 4, OPF_MUL16 = 8, OPF_EXTRA_SHIFT = 4 };
+enum { OPF_DLY_SPECIAL = 1, OPF_DLY_MUL = 2, OPF_UNCOND_DELAY = 4, OPF_MUL16 = 8, OPF_EXTRA_SHIFT = 4, OPF_INTDIS = 0x80 };
 static uint8_t op_flags[65536];
 static inline int sh2_is_dly_mul(uint16_t op);
 static inline int sh2_is_dly_special(uint16_t op);
@@ -157,9 +157,9 @@ static inline int sh2_is_dly_mul(uint16_t op)
     return m == 0x0007u || m == 0x300du || m == 0x3005u;
 }
 
-// Saturnus BEGIN_OP_DLYIDIF register transfers (STC/STS/LDC/LDS and .L forms): the body runs
-// before the next FetchIF, so a store's own MA_until deadline stalls that fetch.
-static inline int sh2_is_dly_special(uint16_t op)
+// Saturnus PART_OP_INTDIS instructions (STC/STS/LDC/LDS and .L forms): the next instruction
+// must not accept an interrupt, like the hardware delay slot of these register transfers.
+static inline int sh2_is_intdis(uint16_t op)
 {
     const unsigned hi = op >> 8, lo = op & 0xffu;
     if ((hi & 0xf0u) == 0x40u)
@@ -174,12 +174,22 @@ static inline int sh2_is_dly_special(uint16_t op)
     return 0;
 }
 
+// Saturnus BEGIN_OP_DLYIDIF register transfers (STC/STS/LDC/LDS and .L forms): the body runs
+// before the next FetchIF, so a store's own MA_until deadline stalls that fetch.  LDS.L is the
+// exception: its MemRead follows PART_OP_INTDIS, so its data read sees the post-FetchIF time
+// and does not need the delayed body ordering here.
+static inline int sh2_is_dly_special(uint16_t op)
+{
+    return sh2_is_intdis(op) && (op & 0xf00fu) != 0x4006u;
+}
+
 __attribute__((constructor(102))) static void op_flags_init(void)
 {
     for (unsigned op = 0; op < 65536; op++) {
         const SaturnInsn i = decode_table[op];
         const uint16_t mop = (uint16_t)(op & 0xf00fu);
         unsigned f = 0;
+        if (sh2_is_intdis((uint16_t)op)) f |= OPF_INTDIS;
         if (sh2_is_dly_special((uint16_t)op)) f |= OPF_DLY_SPECIAL;
         if (sh2_is_dly_mul((uint16_t)op)) f |= OPF_DLY_MUL;
         if (i.delay && i.kind != SATURN_CONDITIONAL) f |= OPF_UNCOND_DELAY;
@@ -726,7 +736,10 @@ static int direct_cache_write(Saturn *s, uint32_t addr, unsigned width, uint32_t
     if (s->bus_cache && !s->in_dmac && region >= 2 && region <= 6) {
         const unsigned cpu = s->state.in_slave ? 1 : 0;
         uint64_t at = cpu_now(s) + 2u;   // MemWriteRT: timestamp + 1, after its DoIDIF
-        if (region == 3) at += 1u;        // case 3 does timestamp++ before MA_until = timestamp + 1
+        if (region == 3) {
+            at += 1u;                     // case 3 does timestamp++ before MA_until = timestamp + 1
+            s->extra_cycles += 1u;        // and the timestamp advance itself is part of this step
+        }
         if (s->state.ma_until[cpu] < at) s->state.ma_until[cpu] = at;
         if (region == 3) s->state.write_finish[cpu] = s->state.bus_until;
     }
@@ -774,7 +787,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     uint8_t *cline = NULL;
     // The SH7604 caches region 0 (BIOS ROM, work RAM and B-bus windows alike); data reads fill/hit the
     // tag/data arrays whether or not the address is work RAM (Saturnus MemReadRT, region 0).
-    if (!s->in_dmac && !bus_uncached_read && (addr < 0x20000000u || work_ram(s, addr))) cline = cache_read(s, addr, width, 0);   // cache-through work RAM still pays its bus time (Saturnus MemReadRT)
+    if (!s->in_dmac && !bus_uncached_read && (addr < 0x20000000u || work_ram(s, addr) || rom_or_backup(addr))) cline = cache_read(s, addr, width, 0);   // cache-through work RAM and ROM/backup still pay their bus time (Saturnus MemReadRT)
     if (!s->observe && !s->probe) {
         const uint8_t *ram = work_ram(s, addr);
         if (ram) {
@@ -787,7 +800,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     }
     // Saturnus BusRW: backup RAM takes eight bus cycles per 16-bit transfer.
     // Count once per transfer, including the disconnected high byte.
-    if (!s->in_dmac && saturn_physical(addr) - 0x00180000u < 0x80000u)
+    if (!s->in_dmac && !s->bus_cache && saturn_physical(addr) - 0x00180000u < 0x80000u)
         s->extra_cycles += width == 4 ? 16 : 8;
     if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) {
         bbus_count(s, addr, 0, width);
@@ -1950,6 +1963,36 @@ static void step_body_diag(Saturn *s)
 
 /* One instruction.  `chained`: chain() already knows that nothing can happen
  * before it (no event, interrupt or hook), so only the instruction runs. */
+// Saturnus PSEUDO_EPENDING exception entry: Exception() consumes two clocks, pushes SR and the
+// saved PC with the shared bus timing, reads the vector, then Branch<false> prefetches two
+// instructions.  Map the intermediate timestamps onto the CPU/bus helpers and return the total
+// clocks this exception step owes (including the fetch wait on MA_until), so the following
+// instruction starts at the same pipeline point as in the reference.
+static unsigned sh2_exception_entry(Saturn *s, SaturnCpu *c, uint32_t save_sr, uint32_t save_pc,
+                                    uint32_t vector_addr, uint32_t *target_out)
+{
+    const unsigned cpu = s->state.in_slave ? 1 : 0;
+    const uint64_t base = s->state.in_slave ? s->state.slave_cycles : s->state.cycles + s->owed;
+    s->extra_cycles = 1u;                 // reference timestamp = base + 2 before pushing SR
+    push(s, save_sr);
+    s->extra_cycles = 2u;                 // base + 3 before pushing PC
+    push(s, save_pc);
+    s->extra_cycles = 4u;                 // base + 5 before reading the vector
+    const uint32_t target = read_bus(s, vector_addr, 4u);
+    s->extra_cycles = 0u;
+    uint64_t ts = base + 6u;               // base + 6 after the four explicit increments / vector read
+    const uint64_t ma = s->state.ma_until[cpu];
+    for (unsigned k = 0; k < 2u; k++) {
+        const uint32_t fetch_pc = target + 2u * k;
+        if (!(fetch_pc & 2u) && ts < ma) ts = ma;
+        ts++;
+    }
+    if (target_out) *target_out = target;
+    uint64_t waited = ts - base;
+    if (waited > 0xffffffffu) waited = 0xffffffffu;
+    return (unsigned)waited;
+}
+
 static inline
 #if defined(__GNUC__)
 __attribute__((always_inline))
@@ -1963,6 +2006,7 @@ int step_body(Saturn *s, int alternate, const int chained)
     uint16_t op;
     int batch = 1;
     int dly_special = 0;
+    int next_pipe = 0;
     unsigned opf;
     if (chained) {
         const uint8_t *code = work_ram(s, pc);
@@ -1977,6 +2021,7 @@ int step_body(Saturn *s, int alternate, const int chained)
             if (!(opf & OPF_UNCOND_DELAY) && !(s->bus_cache && (opf & OPF_DLY_MUL)))
                 bus_fetch_wait(s, pc);
         }
+        s->state.irq_pipe = 0;
         goto execute;
     }
     if (!s->state.in_slave && !alternate && s->state.master_nmi_pending &&
@@ -1985,12 +2030,12 @@ int step_body(Saturn *s, int alternate, const int chained)
         s->state.master_nmi_pending = 0;
         c->pending_load = 0;
         saturn_irqlog_add(s, 0, SATURN_IRQ_NMI, 11, 15, pc);
-        push(s, c->sr);
-        push(s, pc + (c->stop == SATURN_SLEEP ? 2 : 0));
+        uint32_t target = 0;
+        const unsigned ex_cycles = sh2_exception_entry(s, c, c->sr, pc + (c->stop == SATURN_SLEEP ? 2 : 0), c->vbr + 11 * 4, &target);
         c->sr |= 0xf0u;
-        c->pc = read_bus(s, c->vbr + 11 * 4, 4);
+        c->pc = target;
         c->stop = SATURN_RUNNING;
-        saturn_devices_tick(s, 5);
+        saturn_devices_tick(s, ex_cycles);
         s->deadline = 0;
         return 1;
     }
@@ -2017,7 +2062,15 @@ int step_body(Saturn *s, int alternate, const int chained)
         if (batch) { s->owed = 5; s->last_cycles = 5; saturn_flush(s); } else { saturn_devices_tick(s, 5); s->deadline = 0; }
         return c->stop == SATURN_RUNNING;
     }
-    const int irq = alternate || s->state.irq_hold || !irq_possible(s) ? -1 : saturn_irq_ready(s);
+    // Saturnus's pipeline captures EPending for an instruction when the previous instruction's
+    // DoIDIF runs, so an interrupt that becomes ready after that capture lets the current
+    // instruction execute and is taken before the next one.  Snapshot the ready state at the
+    // normal capture point (start of a normal instruction) here; DLYIDIF/INTDIS ops override
+    // next_pipe below at their own pipeline point.
+    int ready_start = -1;
+    if (!alternate && irq_possible(s)) ready_start = saturn_irq_ready(s);
+    next_pipe = ready_start >= 0;
+    const int irq = alternate || !s->state.irq_pipe ? -1 : saturn_irq_ready(s);
     if (irq >= 0) {
         time_sync(s);   // the interrupt is logged and taken at the exact bus clock
         saturn_irq_ack(s, (unsigned)irq);
@@ -2025,14 +2078,14 @@ int step_body(Saturn *s, int alternate, const int chained)
         if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = (uint32_t)irq; e[2] = saturn_irq_vector(s, (unsigned)irq); e[3] = pc; }
         else s->state.ev_lost++;
         saturn_irqlog_add(s, 0, (unsigned)irq, saturn_irq_vector(s, (unsigned)irq), saturn_irq_level(s, (unsigned)irq), pc);
-        push(s, c->sr);
-        push(s, pc);
+        uint32_t target = 0;
+        const unsigned ex_cycles = sh2_exception_entry(s, c, c->sr, pc, c->vbr + saturn_irq_vector(s, (unsigned)irq) * 4, &target);
         c->sr = (c->sr & ~0xf0u) | (saturn_irq_level(s, (unsigned)irq) << 4);
-        c->pc = read_bus(s, c->vbr + saturn_irq_vector(s, (unsigned)irq) * 4, 4);
-        if (batch) { s->owed = 5; s->last_cycles = 5; saturn_flush(s); } else { saturn_devices_tick(s, 5); s->deadline = 0; }
+        c->pc = target;
+        s->state.irq_pipe = (uint8_t)(saturn_irq_ready(s) >= 0);
+        if (batch) { s->owed = ex_cycles; s->last_cycles = ex_cycles; saturn_flush(s); } else { saturn_devices_tick(s, ex_cycles); s->deadline = 0; }
         return c->stop == SATURN_RUNNING;
     }
-    if (s->state.irq_hold) s->state.irq_hold--;
     if (!s->bios && pc < 0x40000000u) {
         const uint32_t physical = pc & 0x1fffffffu;
         if (physical < 0x80000u) {
@@ -2049,7 +2102,12 @@ int step_body(Saturn *s, int alternate, const int chained)
     }
 execute:;
     if (s->code_seen) s->code_seen[op] = 1;
-    s->dly_adjust = (uint8_t)dly_special;
+    if (opf & OPF_INTDIS) next_pipe = 0;
+    // LDC.L advances timestamp before its MemRead and again after it; during the read the
+    // body timestamp is already +1, which is the no-adjust case for the cache/bus helpers.
+    const int is_ldcl = (op & 0xf00fu) == 0x4007u;   // LDC.L @Rm+, control reg
+    const int is_stcl = (op & 0xf00fu) == 0x4003u;   // STC.L control reg, @-Rn
+    s->dly_adjust = (uint8_t)(dly_special && !is_ldcl);
     // Saturnus models the multiplier pipeline with MM_until: MULS.W/MULU.W
     // reserve two clocks, MUL.L/DMULS.L/DMULU.L four.  The body runs after
     // FetchIF (entry+1) and sets MA_until from timestamp+1 (entry+2), so a
@@ -2085,7 +2143,7 @@ execute:;
     unsigned cycles = 1;
 #ifdef SATURN_NATIVE_HEADER
     if (!s->interp_only && native_sequential(s, op, pc + 4)) {
-        cycles += opf >> OPF_EXTRA_SHIFT;   // as the interpreter path below
+        cycles += (opf >> OPF_EXTRA_SHIFT) & 7u;   // as the interpreter path below
         goto complete;
     }
 #endif
@@ -2095,7 +2153,7 @@ execute:;
     cycles = i.delay ? (i.kind == SATURN_CONDITIONAL ? 2 : SH2_BRANCH_DELAY) : 1;
     // Multi-cycle operations: the base state plus the selected profile's extra states.
     // MAC.L ($0nmF) and MAC.W ($4nmF) cost one state plus their two reads in every profile.
-    cycles += opf >> OPF_EXTRA_SHIFT;
+    cycles += (opf >> OPF_EXTRA_SHIFT) & 7u;
     switch (i.kind) {
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
     case SATURN_HALT:
@@ -2151,6 +2209,8 @@ execute:;
         if (op == 0x002b) {
             next = pop(s);
             c->sr = pop(s) & SR_MASK;
+            // RTE's Branch<delayed> captures the restored-SR state in the delay-slot pipeline.
+            next_pipe = saturn_irq_ready(s) >= 0;
         } else next = c->pr;
         break;
     case SATURN_TRAP:
@@ -2185,6 +2245,7 @@ execute:;
         uint16_t slot;
         if (!fetch(s, pc + 2, &slot)) return 0;
         if (s->code_seen) s->code_seen[slot] = 1;
+        if (op_flags[slot] & OPF_INTDIS) next_pipe = 0;
         (void)load_interlock(c, slot);
 #ifdef SATURN_NATIVE_HEADER
         if (!s->interp_only && native_sequential(s, slot, next + 2)) goto complete;
@@ -2201,6 +2262,8 @@ complete:
     if (c->stop != SATURN_RUNNING) { s->dly_adjust = 0; return 0; }
     if (dly_special) {
         s->dly_adjust = 0;
+        if (is_ldcl) s->extra_cycles += 2u;        // timestamp++ before and after MemRead
+        else if (is_stcl) s->extra_cycles += 1u;   // timestamp++ after MemWrite, before FetchIF
         const unsigned cpu = s->state.in_slave ? 1 : 0;
         const uint64_t t = cpu_now(s);
         const uint64_t mu = s->state.ma_until[cpu];
@@ -2209,6 +2272,7 @@ complete:
     }
     cycles += s->extra_cycles; s->extra_cycles = 0;
     c->pc = next;
+    s->state.irq_pipe = (uint8_t)(next_pipe != 0);
     c->fault_pc = 0;
     c->fault_opcode = 0;
     if (batch) {
@@ -2249,6 +2313,7 @@ static void swap_side(Saturn *s)
     t32 = st->wdt_acc; st->wdt_acc = st->slave.wdt_acc; st->slave.wdt_acc = t32;
     t32 = st->frt_acc; st->frt_acc = st->slave.frt_acc; st->slave.frt_acc = t32;
     const uint8_t hold = st->irq_hold; st->irq_hold = st->slave.irq_hold; st->slave.irq_hold = hold;
+    const uint8_t pipe = st->irq_pipe; st->irq_pipe = st->slave.irq_pipe; st->slave.irq_pipe = pipe;
 }
 
 /* Wait loops: a few instructions that only load from places which stay put
@@ -2584,7 +2649,7 @@ static int chainable(const Saturn *s)
     if (no_chain < 0) no_chain = getenv("DEEPEEL_SAT_NOCHAIN") != NULL;
     if (no_chain) return 0;
     return s->deadline && !s->observe && !s->probe && !s->observe_opcode && !s->state.in_slave &&
-           s->state.cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !irq_possible(s);
+           s->state.cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !irq_possible(s) && !s->state.irq_pipe;
 }
 
 /* Runs up to `max_steps` chained instructions, adding them to `*done`; `*from`
@@ -2600,13 +2665,13 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
     int ok = 1;
     while (n < max_steps) {
         const uint32_t pc = s->state.cpu.pc;
-        if ((pc & 1u) || !work_ram(s, pc) || s->state.cpu.addr_err_pending || s->state.irq_hold) break;
+        if ((pc & 1u) || !work_ram(s, pc) || s->state.cpu.addr_err_pending || s->state.irq_pipe) break;
         *from = pc;
         if (!step_body(s, 0, 1)) { ok = 0; break; }
         n++;
         slave_catch_up(s);   /* after every step, as saturn_step: the bus order depends on it */
         if (s->flushes != flushes || !s->deadline || closes_wait(pc, s->state.cpu.pc) ||
-            s->state.master_nmi_pending || irq_possible(s)) break;
+            s->state.master_nmi_pending || irq_possible(s) || s->state.irq_pipe) break;
     }
     *done += n;
     return ok;

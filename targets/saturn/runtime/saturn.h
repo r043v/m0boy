@@ -65,6 +65,7 @@ typedef struct {
     uint8_t onchip[0x200];
     uint32_t irq_pending;
     uint8_t irq_hold;
+    uint8_t irq_pipe;   /* an interrupt was captured by the previous instruction's pipeline for this one */
     uint32_t wdt_acc, frt_acc;
 } SaturnSh2Side;   /* everything that is per SH-2: registers, on-chip block, pending on-chip interrupts, timer phases */
 
@@ -193,6 +194,7 @@ typedef struct {
     uint32_t irq_pending;
     uint8_t scu_isource;    /* Saturnus-compat SCU interrupt latch: 1 + the source presented to the master, 0 when none */
     uint8_t irq_hold;
+    uint8_t irq_pipe;       /* an interrupt was captured by the previous instruction's pipeline for this one */
     uint32_t dma_unsupported;
     uint32_t wdt_acc;   /* cycles toward the next watchdog count */
     uint32_t frt_acc;   /* cycles toward the next free-running-timer tick (clock/8) */
