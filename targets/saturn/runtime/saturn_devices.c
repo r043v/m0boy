@@ -655,10 +655,16 @@ static int vdp1_event(Saturn *s, unsigned cycles)
     SaturnState *st = &s->state;
     if (!st->vdp1_drawing) return 0;
     st->vdp1_since += cycles;
-    if (st->vdp1_since < st->vdp1_wait) return 0;
-    const int end = saturn_vdp1_walk(s, st->vdp1_since);
-    st->vdp1_since = 0;
-    st->vdp1_wait = st->vdp1_credit < -263 ? (uint32_t)-st->vdp1_credit : 263u;
+    int end = 0;
+    // The reference runs the handler at the exact event time (cycles == the wait, never the CPU's overshoot): hand the walk exactly
+    // `wait` cycles and keep the remainder, or a credit that lands on 1..8 instead of 0 fetches a command early and the draw ends sooner.
+    while (st->vdp1_since >= st->vdp1_wait) {
+        const uint32_t w = st->vdp1_wait;
+        st->vdp1_since -= w;
+        end |= saturn_vdp1_walk(s, w);
+        st->vdp1_wait = st->vdp1_credit < -263 ? (uint32_t)-st->vdp1_credit : 263u;
+        if (!st->vdp1_drawing) { st->vdp1_since = 0; break; }
+    }
     return end;
 }
 

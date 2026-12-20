@@ -570,6 +570,11 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
 {
     SaturnState *st = &s->state;
     if (!st->vdp1_drawing) return 0;
+    {   // diagnostic: DEEPEEL_SAT_V1UPD=1 prints every VDP1 walk (cycles since the last one, credit before the clamp); reference: REF_V1UPD
+        static int vu = -1;
+        if (vu < 0) vu = getenv("DEEPEEL_SAT_V1UPD") != NULL;
+        if (vu) fprintf(stderr, "v1upd f=%llu cyc=%d cc=%d\n", (unsigned long long)st->frame, (int)cycles, (int)st->vdp1_credit);
+    }
     st->vdp1_credit += (int32_t)cycles;
     if (st->vdp1_credit > 263) st->vdp1_credit = 263;     // the reference clamps idle cycles the same way
     const int dbg = vdp_dbg_level();
