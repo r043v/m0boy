@@ -189,7 +189,7 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     while (!p.closed) {
         const uint64_t frame = s->state.frame;
         if (saturn_run(s, 4000000u, frame + 1) < 4000000u && s->state.frame == frame) {
-            fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.cpu.stop), (unsigned)s->state.cpu.pc);
+            fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.sh2[0].cpu.stop), (unsigned)s->state.sh2[0].cpu.pc);
             break;
         }
         // keep a tenth of a second queued at most

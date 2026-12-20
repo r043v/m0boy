@@ -242,27 +242,25 @@ static inline const uint8_t *work_ram(const Saturn *s, uint32_t addr)
 // answer, so it filters saturn_irq_ready and lets chain() run without looking again.
 static inline int irq_possible(const Saturn *s)
 {
-    const uint8_t *chip = saturn_onchip(&s->state), *scu = s->state.scu + 0xa0;
+    const uint8_t *chip = s->sh->onchip, *scu = s->state.scu + 0xa0;
     const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
     const uint32_t internal = 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI;
     // EXT0 and the sprite draw end are masked by IMS bits 15 and 13, not by their own number
     const uint32_t seen = ((~ims | internal) & ~(1u << SATURN_IRQ_EXT0 | 1u << SATURN_IRQ_SPRITE)) |
                           (~ims & 0x8000u) << (SATURN_IRQ_EXT0 - 15) | (~ims & 0x2000u) << (SATURN_IRQ_SPRITE - 13);
-    return (s->state.irq_pending & seen) || s->state.scu_isource || ((chip[0x10] & chip[0x11] & 0x0e) && (chip[0x60] & 15));
+    return (s->sh->irq_pending & seen) || s->state.scu_isource || ((chip[0x10] & chip[0x11] & 0x0e) && (chip[0x60] & 15));
 }
 
-static void swap_side(Saturn *s);
-
-// The cycles owed are the master's: the slave's context steps aside while its devices are ticked.
+// The cycles owed are the master's: the slave steps aside (the master is selected) while its devices are ticked.
 static __attribute__((noinline)) void flush_owed(Saturn *s)
 {
     const unsigned c = s->owed;
     const uint8_t slave = s->state.in_slave;
-    if (slave) { swap_side(s); s->state.in_slave = 0; }
+    if (slave) saturn_select(s, 0);
     s->owed = 0;
     s->flushes++;
     saturn_devices_tick(s, c);
-    if (slave) { s->state.in_slave = 1; swap_side(s); }
+    if (slave) saturn_select(s, 1);
 }
 
 // An access outside the work RAM can observe or change device state: bring the devices up to date first and make the
@@ -287,20 +285,20 @@ static int bus_misaligned(Saturn *s, uint32_t *addr, unsigned width)
 {
     if (!(*addr & (width - 1))) return 0;
     if (s->in_dmac) {
-        s->state.cpu.stop = SATURN_ADDRESS_ERROR;
+        s->sh->cpu.stop = SATURN_ADDRESS_ERROR;
         return 1;
     }
     if (getenv("DEEPEEL_SAT_ADDRERRDBG"))
-        { const SaturnCpu *dc = &s->state.cpu;
+        { const SaturnCpu *dc = &s->sh->cpu;
           fprintf(stderr, "addrerr f=%llu cpu=%u pc=%08x addr=%08x w=%u op=%04x r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x r13=%08x r14=%08x r15=%08x\n",
                 (unsigned long long)s->state.frame, s->state.in_slave ? 1u : 0u,
                 (unsigned)dc->pc, (unsigned)*addr, width, (unsigned)dc->fault_opcode,
                 dc->r[0], dc->r[1], dc->r[2], dc->r[3], dc->r[4], dc->r[5], dc->r[6], dc->r[7],
                 dc->r[8], dc->r[9], dc->r[10], dc->r[11], dc->r[12], dc->r[13], dc->r[14], dc->r[15]); }
     *addr &= ~(uint32_t)(width - 1);
-    if (!s->state.cpu.addr_err_pending) {
-        s->state.cpu.addr_err_pending = 1;
-        s->state.cpu.addr_err_pc = s->state.cpu.pc;
+    if (!s->sh->cpu.addr_err_pending) {
+        s->sh->cpu.addr_err_pending = 1;
+        s->sh->cpu.addr_err_pc = s->sh->cpu.pc;
     }
     return 0;
 }
@@ -371,7 +369,6 @@ static unsigned bbus_write_wait(uint32_t addr, unsigned width)
 // write 4 (rounded up to a four-clock boundary), one 16-byte line fill costs 7.  A cache hit costs nothing.  The
 // bus clock is global, so a slave access delays the master and vice versa.
 #define CACHE_TAG_MASK (0x7FFFFu << 10)
-static inline SaturnCache *cache_side(Saturn *s) { return &s->state.cache[s->state.in_slave ? 1 : 0]; }
 
 // SH7604 replacement state (Saturnus sh7095.inc LRU_Update_Tab / LRU_Replace_Tab).
 static const struct { uint8_t and_mask, or_mask; } lru_update[4] = {
@@ -395,7 +392,7 @@ static inline int cache_enabled(const Saturn *s) {
     static int nocache = -1;
     if (nocache < 0) { const char *e = getenv("DEEPEEL_SAT_NOCACHE"); nocache = e && atoi(e); }
     if (nocache) return 0;
-    return (saturn_onchip(&s->state)[0x92] & 1u) != 0;
+    return (s->sh->onchip[0x92] & 1u) != 0;
 }
 
 static inline int cache_tag_matches(uint32_t tag, uint32_t addr)
@@ -413,7 +410,7 @@ static inline void cache_invalidate(SaturnCache *c, uint32_t addr)
 // A cache purge request (CCR bit 4) clears the current CPU's tags; the bit self-clears like Saturnus SetCCR.
 static inline void cache_sync_ccr(Saturn *s)
 {
-    uint8_t *oc = saturn_onchip(&s->state);
+    uint8_t *oc = s->sh->onchip;
     {   // diagnostic: DEEPEEL_SAT_CACHEDBG=1 logs CCR changes (cache enable, purge requests)
         static int cd = -1; static unsigned prev[2] = { ~0u, ~0u };
         if (cd < 0) cd = getenv("DEEPEEL_SAT_CACHEDBG") != NULL;
@@ -427,7 +424,7 @@ static inline void cache_sync_ccr(Saturn *s)
     }
     if (!(oc[0x92] & 0x10u)) return;
     oc[0x92] &= (uint8_t)~0x10u;
-    SaturnCache *c = cache_side(s);
+    SaturnCache *c = &s->sh->cache;
     for (unsigned set = 0; set < 64; set++) {
         c->set[set].lru = 0;
         for (unsigned way = 0; way < 4; way++) c->set[set].tag[way] &= ~1u;
@@ -452,9 +449,8 @@ static inline void bus_occupy(Saturn *s, unsigned cost, int data_read)
     if (start - now > 0xffffffffu) return;
     s->state.bus_until = start + cost;
     if (data_read) {
-        const unsigned cpu = s->state.in_slave ? 1 : 0;
         const uint64_t at = s->state.bus_until + 1u;
-        if (s->state.ma_until[cpu] < at) s->state.ma_until[cpu] = at;
+        if (s->sh->ma_until < at) s->sh->ma_until = at;
     }
 }
 
@@ -475,27 +471,24 @@ static inline void bus_write_charge(Saturn *s)
 static inline void bus_write_begin(Saturn *s)
 {
     if (!s->bus_cache || s->in_dmac) return;
-    const unsigned cpu = s->state.in_slave ? 1 : 0;
-    uint64_t at = s->state.write_finish[cpu] + 1u;
-    if (s->state.ma_until[cpu] > at) at = s->state.ma_until[cpu];
+    uint64_t at = s->sh->write_finish + 1u;
+    if (s->sh->ma_until > at) at = s->sh->ma_until;
     const uint64_t topic = cpu_now(s) + 2u;   // Saturnus MemWriteRT: timestamp + 1 after FetchIF
     if (at < topic) at = topic;
-    s->state.ma_until[cpu] = at;
+    s->sh->ma_until = at;
 }
 
 static inline void bus_write_wram_topic(Saturn *s)
 {
     if (!s->bus_cache || s->in_dmac) return;
-    const unsigned cpu = s->state.in_slave ? 1 : 0;
     const uint64_t at = cpu_now(s) + 2u;   // MemWriteRT: timestamp + 1 after the base state
-    if (s->state.ma_until[cpu] < at) s->state.ma_until[cpu] = at;
+    if (s->sh->ma_until < at) s->sh->ma_until = at;
 }
 
 static inline void bus_write_finish(Saturn *s)
 {
     if (!s->bus_cache || s->in_dmac) return;
-    const unsigned cpu = s->state.in_slave ? 1 : 0;
-    s->state.write_finish[cpu] = s->state.bus_until;
+    s->sh->write_finish = s->state.bus_until;
 }
 
 // Low work RAM is the slow 16-bit memory on the SH-2 side: Saturnus BusRW splits a 32-bit access
@@ -530,7 +523,7 @@ static inline void bus_fetch_wait(Saturn *s, uint32_t pc)
     if (!s->bus_cache) return;
     if (pc & 2u) return;
     const uint64_t now = cpu_now(s);
-    const uint64_t until = s->state.ma_until[s->state.in_slave ? 1 : 0];
+    const uint64_t until = s->sh->ma_until;
     unsigned wait = 0;
     if (now < until && until - now <= 0xffffffffu)
         wait = (unsigned)(until - now);
@@ -548,20 +541,19 @@ static int cache_debug_on(void)
 static uint8_t *cache_read(Saturn *s, uint32_t addr, unsigned width, int instr)
 {
     if (!s->bus_cache) return NULL;
-    uint8_t ccr = saturn_onchip(&s->state)[0x92];
+    uint8_t ccr = s->sh->onchip[0x92];
     if ((ccr & 0x10u) || cache_debug_on()) {   // purge request or CCR trace: the slow path owns both
         cache_sync_ccr(s);
-        ccr = saturn_onchip(&s->state)[0x92];
+        ccr = s->sh->onchip[0x92];
     }
     const int cacheable = addr < 0x20000000u;
     const int cached = cacheable && (ccr & 1u) && cache_enabled(s);
     if (cached) {
-        SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
+        SaturnCacheSet *line = &s->sh->cache.set[(addr >> 4) & 63u];
         const uint32_t want = (addr & CACHE_TAG_MASK) | 1u;   // valid bit and tag in one compare
         for (unsigned way = 0; way < 4; way++) if ((line->tag[way] & (CACHE_TAG_MASK | 1u)) == want) {
-            const unsigned cpu = s->state.in_slave ? 1 : 0;
             const uint64_t at = cpu_now(s) + 2u;   // MemReadRT after FetchIF advances the timestamp
-            if (s->state.ma_until[cpu] < at) s->state.ma_until[cpu] = at;
+            if (s->sh->ma_until < at) s->sh->ma_until = at;
             cache_lru_hit(line, way);
             return line->data[way];
         }
@@ -583,7 +575,7 @@ static uint8_t *cache_read(Saturn *s, uint32_t addr, unsigned width, int instr)
         s->extra_cycles += 7u;
     }
     if (cached_fill) {
-        SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
+        SaturnCacheSet *line = &s->sh->cache.set[(addr >> 4) & 63u];
         const int way = (ccr & 0x08u) ? (int)(3u ^ (line->lru & 1u)) : (int)lru_replace[line->lru & 63u];
         if (way >= 0) {
             const uint32_t base = addr & ~0xfu;
@@ -604,7 +596,7 @@ static uint8_t *cache_read(Saturn *s, uint32_t addr, unsigned width, int instr)
 static inline void cache_update(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
     if (addr >= 0x20000000u || !cache_enabled(s)) return;
-    SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
+    SaturnCacheSet *line = &s->sh->cache.set[(addr >> 4) & 63u];
     for (unsigned way = 0; way < 4; way++) if (cache_tag_matches(line->tag[way], addr)) {
         uint8_t *p = &line->data[way][addr & 0xFu];
         for (unsigned i = 0; i < width; i++) p[i] = (uint8_t)(value >> (8 * (width - 1 - i)));
@@ -633,8 +625,8 @@ void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len)
 {
     if (!s->bus_cache) return;
     for (uint32_t a = addr; a - addr < len; a += 16u) {
-        cache_invalidate(&s->state.cache[0], a);
-        cache_invalidate(&s->state.cache[1], a);
+        cache_invalidate(&s->state.sh2[0].cache, a);
+        cache_invalidate(&s->state.sh2[1].cache, a);
     }
 }
 
@@ -647,17 +639,16 @@ void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len)
 static void onchip_read_charge(Saturn *s, uint32_t addr)
 {
     const uint32_t a = saturn_physical(addr);
-    const uint32_t cpu = s->state.in_slave ? 1 : 0;
     if (a - 0xfffffe00u < 0x100u) {
         const unsigned m = a & 0xffu;
         if (s->bus_cache) {
-            uint64_t ma = s->state.ma_until[cpu];
+            uint64_t ma = s->sh->ma_until;
             const uint64_t floor = cpu_now(s) + 2u;   // MemReadRT: timestamp + 1 after FetchIF
             if (ma < floor) ma = floor;
             if (m < 0x20u) ma = (ma + 11u) & ~1ull;
             else if ((m >= 0x60u && m < 0xa0u) || m >= 0xe0u) ma += 3u;
             else ma += 1u;
-            s->state.ma_until[cpu] = ma;
+            s->sh->ma_until = ma;
         } else if (m < 0x20u) s->extra_cycles += 9u;
         else if ((m >= 0x60u && m < 0xa0u) || m >= 0xe0u) s->extra_cycles += 3u;
         else s->extra_cycles += 1u;
@@ -665,10 +656,10 @@ static void onchip_read_charge(Saturn *s, uint32_t addr)
     }
     if (a - 0xffffff00u < 0x100u) {
         if (s->bus_cache) {
-            uint64_t ma = s->state.ma_until[cpu];
+            uint64_t ma = s->sh->ma_until;
             const uint64_t floor = cpu_now(s) + 2u;
             if (ma < floor) ma = floor;
-            s->state.ma_until[cpu] = ma + 1u;
+            s->sh->ma_until = ma + 1u;
         } else s->extra_cycles += 1u;
     }
 }
@@ -680,27 +671,26 @@ static int direct_cache_read(Saturn *s, uint32_t addr, unsigned width, uint32_t 
 {
     const unsigned region = addr >> 29;
     if (s->bus_cache && !s->in_dmac && region >= 2 && region <= 6) {
-        const unsigned cpu = s->state.in_slave ? 1 : 0;
         const uint64_t at = cpu_now(s) + 2u;   // MemReadRT after FetchIF advances the timestamp
-        if (s->state.ma_until[cpu] < at) s->state.ma_until[cpu] = at;
+        if (s->sh->ma_until < at) s->sh->ma_until = at;
     }
     if (region == 4 || region == 6) {
-        SaturnCache *c = cache_side(s);
+        SaturnCache *c = &s->sh->cache;
         const unsigned way = (addr >> 10) & 3u, ena = (addr >> 4) & 63u, off = addr & 0xFu;
         const uint8_t *p = &c->set[ena].data[way][off];
         uint32_t v = 0;
         for (unsigned i = 0; i < width; i++) v = (v << 8) | p[i];
         if ((addr & 0xfffu) == 0x50u && width == 4 && v == 0x9cecfeefu && getenv("DEEPEEL_SAT_CACHEDIRECTDBG"))
             fprintf(stderr, "dcr f=%llu cpu=%u pc=%08x A=%08x v=%08x\n", (unsigned long long)s->state.frame,
-                    s->state.in_slave ? 1u : 0u, (unsigned)s->state.cpu.pc, (unsigned)addr, (unsigned)v);
+                    s->state.in_slave ? 1u : 0u, (unsigned)s->sh->cpu.pc, (unsigned)addr, (unsigned)v);
         *out = v;
         return 1;
     }
     if (region == 3) {
         cache_sync_ccr(s);
-        const uint8_t ccr = saturn_onchip(&s->state)[0x92];
+        const uint8_t ccr = s->sh->onchip[0x92];
         const unsigned way = (ccr >> 6) & 3u, ena = (addr >> 4) & 63u;
-        const SaturnCacheSet *line = &cache_side(s)->set[ena];
+        const SaturnCacheSet *line = &s->sh->cache.set[ena];
         const uint32_t tag = line->tag[way];
         uint32_t v = (tag & CACHE_TAG_MASK) | ((tag & 1u) ? 4u : 0u) | ((uint32_t)(line->lru & 63u) << 4);
         if (width == 1) v &= 0xffu; else if (width == 2) v &= 0xffffu;
@@ -710,7 +700,7 @@ static int direct_cache_read(Saturn *s, uint32_t addr, unsigned width, uint32_t 
     if (region == 2 || region == 5) {
         // Saturnus AssocPurge: only the cache set named by the address is checked.
         const uint32_t atm = addr & CACHE_TAG_MASK;
-        SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
+        SaturnCacheSet *line = &s->sh->cache.set[(addr >> 4) & 63u];
         for (unsigned way = 0; way < 4; way++)
             if ((line->tag[way] & 1u) && (line->tag[way] & CACHE_TAG_MASK) == atm)
                 line->tag[way] &= ~1u;
@@ -724,28 +714,27 @@ static int direct_cache_write(Saturn *s, uint32_t addr, unsigned width, uint32_t
 {
     const unsigned region = addr >> 29;
     if (s->bus_cache && !s->in_dmac && region >= 2 && region <= 6) {
-        const unsigned cpu = s->state.in_slave ? 1 : 0;
         uint64_t at = cpu_now(s) + 2u;   // MemWriteRT: timestamp + 1, after its DoIDIF
         if (region == 3) at += 1u;        // case 3 does timestamp++ before MA_until = timestamp + 1
-        if (s->state.ma_until[cpu] < at) s->state.ma_until[cpu] = at;
-        if (region == 3) s->state.write_finish[cpu] = s->state.bus_until;
+        if (s->sh->ma_until < at) s->sh->ma_until = at;
+        if (region == 3) s->sh->write_finish = s->state.bus_until;
     }
     if (region == 4 || region == 6) {
-        SaturnCache *c = cache_side(s);
+        SaturnCache *c = &s->sh->cache;
         const unsigned way = (addr >> 10) & 3u, ena = (addr >> 4) & 63u, off = addr & 0xFu;
         uint8_t *p = &c->set[ena].data[way][off];
         if ((addr & 0xfffu) < 0x60u && width == 4 && getenv("DEEPEEL_SAT_CACHEDIRECTDBG"))
             fprintf(stderr, "dcw f=%llu cpu=%u pc=%08x A=%08x v=%08x old=%02x%02x%02x%02x\n",
                     (unsigned long long)s->state.frame, s->state.in_slave ? 1u : 0u,
-                    (unsigned)s->state.cpu.pc, (unsigned)addr, (unsigned)value, p[0],p[1],p[2],p[3]);
+                    (unsigned)s->sh->cpu.pc, (unsigned)addr, (unsigned)value, p[0],p[1],p[2],p[3]);
         for (unsigned i = 0; i < width; i++) p[i] = (uint8_t)(value >> (8 * (width - 1 - i)));
         return 1;
     }
     if (region == 3) {
         cache_sync_ccr(s);
-        const uint8_t ccr = saturn_onchip(&s->state)[0x92];
+        const uint8_t ccr = s->sh->onchip[0x92];
         const unsigned way = (ccr >> 6) & 3u, ena = (addr >> 4) & 63u;
-        SaturnCacheSet *line = &cache_side(s)->set[ena];
+        SaturnCacheSet *line = &s->sh->cache.set[ena];
         const int valid = (addr & 4u) != 0;
         line->tag[way] = (addr & CACHE_TAG_MASK) | (valid ? 1u : 0u);
         line->lru = (uint8_t)((value >> 4) & 0x3F);
@@ -753,7 +742,7 @@ static int direct_cache_write(Saturn *s, uint32_t addr, unsigned width, uint32_t
     }
     if (region == 2 || region == 5) {
         const uint32_t atm = addr & CACHE_TAG_MASK;
-        SaturnCacheSet *line = &cache_side(s)->set[(addr >> 4) & 63u];
+        SaturnCacheSet *line = &s->sh->cache.set[(addr >> 4) & 63u];
         for (unsigned way = 0; way < 4; way++)
             if ((line->tag[way] & 1u) && (line->tag[way] & CACHE_TAG_MASK) == atm)
                 line->tag[way] &= ~1u;
@@ -813,14 +802,14 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
             // $FF on the even one, so a word read returns $FF00 | byte (Saturnus, ss.cpp BackupRAM).
             const uint32_t bup = saturn_physical(target);
             if (bup - 0x00180000u < 0x00080000u) {
-                if (bup_trace()) fprintf(stderr, "bup-r %08x w%u f%llu pc%08x\n", target, width, (unsigned long long)s->state.frame, s->state.cpu.pc);
+                if (bup_trace()) fprintf(stderr, "bup-r %08x w%u f%llu pc%08x\n", target, width, (unsigned long long)s->state.frame, s->sh->cpu.pc);
                 if (!(bup & 1)) byte = 0xff;
             }
         }
         if (target == FRC_HIGH)
-            saturn_onchip(&s->state)[FRT_TEMP] = saturn_onchip(&s->state)[0x13];
+            s->sh->onchip[FRT_TEMP] = s->sh->onchip[0x13];
         else if (target == FRC_LOW)
-            byte = saturn_onchip(&s->state)[FRT_TEMP];
+            byte = s->sh->onchip[FRT_TEMP];
         observed(s, SATURN_READ, disc == UINT32_MAX ? addr + i : SATURN_DISC_WINDOW + disc, byte);
         value = (value << 8) | byte;
     }
@@ -829,7 +818,7 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
         uint32_t v;
         if (saturn_scudsp_read(s, addr, width, &v)) value = v;   // status clears V/END, data port pops the data RAM
     }
-    if (s->probe) s->probe(s->user, 0, addr, width, value, s->state.cpu.pc, s->state.in_slave);
+    if (s->probe) s->probe(s->user, 0, addr, width, value, s->sh->cpu.pc, s->state.in_slave);
     return value;
 }
 
@@ -841,7 +830,7 @@ static uint32_t read_signed(Saturn *s, uint32_t addr, unsigned width)
 
 static uint32_t chip32(Saturn *s, uint32_t reg)
 {
-    const uint8_t *at = saturn_onchip(&s->state) + 0x100u + reg;
+    const uint8_t *at = s->sh->onchip + 0x100u + reg;
     return (uint32_t)at[0] << 24 | (uint32_t)at[1] << 16 | (uint32_t)at[2] << 8 | at[3];
 }
 
@@ -898,8 +887,8 @@ static void divu_write(Saturn *s, uint32_t reg)
     if (overflow) {
         static int dbg = -1; static unsigned long long total;
         if (dbg < 0) dbg = getenv("DEEPEEL_SAT_DIVDBG") != NULL;
-        if (dbg && (++total & 15) == 1) fprintf(stderr, "  regs r1=%08x r3=%08x r4=%08x r12=%08x r13=%08x r14=%08x\n", s->state.cpu.r[1], s->state.cpu.r[3], s->state.cpu.r[4], s->state.cpu.r[12], s->state.cpu.r[13], s->state.cpu.r[14]);
-        if (dbg && (total & 15) == 1) fprintf(stderr, "divu overflow pc=%08x #%llu frame=%llu dvnt=%08x:%08x dvsr=%08x\n", s->state.cpu.pc, total, (unsigned long long)s->state.frame, chip32(s, 0x10), chip32(s, 0x14), (uint32_t)divisor);
+        if (dbg && (++total & 15) == 1) fprintf(stderr, "  regs r1=%08x r3=%08x r4=%08x r12=%08x r13=%08x r14=%08x\n", s->sh->cpu.r[1], s->sh->cpu.r[3], s->sh->cpu.r[4], s->sh->cpu.r[12], s->sh->cpu.r[13], s->sh->cpu.r[14]);
+        if (dbg && (total & 15) == 1) fprintf(stderr, "divu overflow pc=%08x #%llu frame=%llu dvnt=%08x:%08x dvsr=%08x\n", s->sh->cpu.pc, total, (unsigned long long)s->state.frame, chip32(s, 0x10), chip32(s, 0x14), (uint32_t)divisor);
         chip32_set(s, 0x08, chip32(s, 0x08) | 1u);
     }
     chip32_set(s, 0x04, l); chip32_set(s, 0x14, l); chip32_set(s, 0x1c, l);
@@ -940,11 +929,11 @@ static void dmac_finish(Saturn *s, unsigned ch)
     SaturnDmaChannel *d = &s->state.dmac[ch];
     chip32_set(s, base + 8, 0);
     chip32_set(s, base + 12, d->chcr | 2u);
-    if (d->chcr & 4) s->state.irq_pending |= 1u << (SATURN_IRQ_DMAC0 + ch);
+    if (d->chcr & 4) s->sh->irq_pending |= 1u << (SATURN_IRQ_DMAC0 + ch);
     d->active = 0;
     static int dl = -1;
     if (dl < 0) dl = getenv("DEEPEEL_SAT_DMALOG") != NULL;
-    if (dl) fprintf(stderr, "dmadone ch%u frame=%llu pc=%08x\n", ch, (unsigned long long)s->state.frame, s->state.cpu.pc);
+    if (dl) fprintf(stderr, "dmadone ch%u frame=%llu pc=%08x\n", ch, (unsigned long long)s->state.frame, s->sh->cpu.pc);
 }
 
 static void dmac_step_unit(Saturn *s, unsigned ch)
@@ -998,7 +987,7 @@ static void dmac_start(Saturn *s, unsigned ch)
         static int dl = -1;
         if (dl < 0) dl = getenv("DEEPEEL_SAT_DMALOG") != NULL;
         if (dl) fprintf(stderr, "dma ch%u sar=%08x dar=%08x tcr=%06x chcr=%04x frame=%llu pc=%08x cost=%u\n", ch, d->sar, d->dar, d->tcr,
-                        chcr, (unsigned long long)s->state.frame, s->state.cpu.pc, d->cost);
+                        chcr, (unsigned long long)s->state.frame, s->sh->cpu.pc, d->cost);
     }
 }
 
@@ -1036,7 +1025,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     if (direct_cache_write(s, addr, width, value)) return;
     bus_write_begin(s);
     if (work_ram(s, addr) || saturn_physical(addr) - 0x05c00000u < 0x00180000u) bus_write_wram_topic(s);
-    if (s->probe) s->probe(s->user, 1, addr, width, value, s->state.cpu.pc, s->state.in_slave);
+    if (s->probe) s->probe(s->user, 1, addr, width, value, s->sh->cpu.pc, s->state.in_slave);
     const uint8_t *ram = !s->observe && !s->probe ? work_ram(s, addr) : NULL;
     if (work_ram(s, addr)) {
         if (!s->in_dmac) cache_write(s, addr, width, value);   // Saturnus does not snoop/invalidate caches on DMA; software purges
@@ -1076,7 +1065,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     if (physical - 0x00180000u < 0x80000u)
         s->extra_cycles += width == 4 ? 16 : 8;
     uint32_t previous = 0;
-    const uint8_t wdt_csr = saturn_onchip(&s->state)[0x80], wdt_cnt = saturn_onchip(&s->state)[0x81];   // restored after the keyed write
+    const uint8_t wdt_csr = s->sh->onchip[0x80], wdt_cnt = s->sh->onchip[0x81];   // restored after the keyed write
     if (width == 4 && physical == SATURN_SCU + 0xa4)
         for (unsigned i = 0; i < 4; i++) previous = (previous << 8) | saturn_peek(s, addr + i);
     for (unsigned i = 0; i < width; i++) {
@@ -1085,15 +1074,15 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         const uint32_t target = physical + i;
         { static int tr = -1; if (tr < 0) tr = getenv("DEEPEEL_SAT_SNDTRACE") != NULL;
           if (tr && (long)s->state.frame >= 690 && target >= 0x05a00700u && target < 0x05a00780u)
-            fprintf(stderr, "sh2 w f=%llu A=%06x v=%02x pc=%06x cyc=%llu ph=%u\n", (unsigned long long)s->state.frame, target, byte, s->state.cpu.pc, (unsigned long long)s->state.cycles, s->state.video_phase); }
+            fprintf(stderr, "sh2 w f=%llu A=%06x v=%02x pc=%06x cyc=%llu ph=%u\n", (unsigned long long)s->state.frame, target, byte, s->sh->cpu.pc, (unsigned long long)s->state.cycles, s->state.video_phase); }
         if (target - 0x00180000u < 0x00080000u) {
-            if (bup_trace()) fprintf(stderr, "bup-w %08x w%u v%02x f%llu pc%08x\n", target, width, byte, (unsigned long long)s->state.frame, s->state.cpu.pc);
+            if (bup_trace()) fprintf(stderr, "bup-w %08x w%u v%02x f%llu pc%08x\n", target, width, byte, (unsigned long long)s->state.frame, s->sh->cpu.pc);
             if (!(target & 1)) continue;   // internal backup RAM: only the odd byte of a word carries data (ss.cpp BackupRAM)
         }
         if (target == FRC_HIGH) {
-            saturn_onchip(&s->state)[FRT_TEMP] = byte;
+            s->sh->onchip[FRT_TEMP] = byte;
         } else if (target == FRC_LOW) {
-            saturn_poke(s, FRC_HIGH, saturn_onchip(&s->state)[FRT_TEMP]);
+            saturn_poke(s, FRC_HIGH, s->sh->onchip[FRT_TEMP]);
             saturn_poke(s, FRC_LOW, byte);
         } else if (target - 0x05b0042eu < 2) {   // MCIRE: clear the corresponding MCIPD bits
             const uint32_t pending = target - 2;
@@ -1107,15 +1096,15 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         }
     }
     if (width == 2 && physical == 0xfffffe80u) {   // WTCSR/WTCNT keyed word write: the raw poke above stored the key
-        saturn_onchip(&s->state)[0x80] = wdt_csr; saturn_onchip(&s->state)[0x81] = wdt_cnt;
+        s->sh->onchip[0x80] = wdt_csr; s->sh->onchip[0x81] = wdt_cnt;
         saturn_wdt_write(s, value);
     }
     if (physical - 0xffffffe0u < 4u) {   // BCR1: bit 15 (MASTER) is the CPU's own pin, read-only; the BIOS writes the register on both CPUs and the slave must keep reading 1 (the game picks its per-CPU context from it)
-        uint8_t *oc = saturn_onchip(&s->state);
+        uint8_t *oc = s->sh->onchip;
         oc[0x1e2] = (uint8_t)((oc[0x1e2] & 0x7fu) | (s->state.in_slave ? 0x80u : 0u));
     }
     if (physical - 0xfffffe14u < 2u + (width == 2)) {   // OCRA / OCRB share $FE14: TOCR.OCRS picks the one the access reaches
-        uint8_t *oc = saturn_onchip(&s->state);
+        uint8_t *oc = s->sh->onchip;
         const unsigned at = (oc[0x17] & 0x10) ? 0x3a : 0x38;
         oc[at] = oc[0x14] ^ 0xff; oc[at + 1] = oc[0x15] ^ 0xff;
     }
@@ -1134,14 +1123,14 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 
 static void push(Saturn *s, uint32_t value)
 {
-    s->state.cpu.r[15] -= 4;
-    write_bus(s, s->state.cpu.r[15], 4, value);
+    s->sh->cpu.r[15] -= 4;
+    write_bus(s, s->sh->cpu.r[15], 4, value);
 }
 
 static uint32_t pop(Saturn *s)
 {
-    uint32_t value = read_bus(s, s->state.cpu.r[15], 4);
-    s->state.cpu.r[15] += 4;
+    uint32_t value = read_bus(s, s->sh->cpu.r[15], 4);
+    s->sh->cpu.r[15] += 4;
     return value;
 }
 
@@ -1191,7 +1180,7 @@ static void div1(SaturnCpu *c, unsigned n, uint32_t divisor)
 
 static void multiply_accumulate(Saturn *s, unsigned n, unsigned m, unsigned width)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const int32_t a = (int32_t)read_signed(s, c->r[m], width);
     c->r[m] += width;
     const int32_t b = (int32_t)read_signed(s, c->r[n], width);
@@ -1217,7 +1206,7 @@ static void multiply_accumulate(Saturn *s, unsigned n, unsigned m, unsigned widt
 
 static void group4(Saturn *s, uint16_t op, unsigned n, unsigned m)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     uint32_t *r = &c->r[n];
     const unsigned byte = op & 255;
     const uint32_t x = *r;
@@ -1268,7 +1257,7 @@ __attribute__((always_inline))
 #endif
 static inline void sequential(Saturn *s, uint16_t op, uint32_t pc_operand)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     uint32_t *r = c->r;
     const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15, imm = op & 255;
     const uint32_t a = r[n], b = r[m], t = c->sr & T_BIT;
@@ -1426,7 +1415,7 @@ hit:
 
 static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t p = pc < 0x40000000u ? pc & 0x1fffffffu : pc;
     c->fault_pc = pc;
     if (pc & 1) {
@@ -1539,7 +1528,7 @@ static unsigned bup_field(unsigned i)
 
 static int bup_files(Saturn *s, unsigned function)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     uint32_t name = c->r[5], data = c->r[6], dest = c->r[7];
     uint8_t used[BUP_BLOCKS] = {1, 1};
     BupFile file, match = {0};
@@ -1630,7 +1619,7 @@ static int bup_files(Saturn *s, unsigned function)
 
 static int bup_hle_storage(Saturn *s, unsigned function)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     if (getenv("DEEPEEL_SAT_BUPLOG"))
         fprintf(stderr, "bup f=%u r4=%08x r5=%08x r6=%08x r7=%08x sp=%08x ret=%08x\n",
                 function, c->r[4], c->r[5], c->r[6], c->r[7], c->r[15], c->r[0]);
@@ -1694,7 +1683,7 @@ static int bup_hle_storage(Saturn *s, unsigned function)
 
 static int bup_hle_init(Saturn *s)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t library = c->r[4], work = c->r[5], config = c->r[6];
     if (!bup_wram(library, 0x4000, 4) || !bup_wram(work, 0x2000, 4) || !bup_wram(config, 12, 2))
         return 0;
@@ -1776,7 +1765,7 @@ static inline unsigned load_interlock(SaturnCpu *c, unsigned op)
 static int bios_hle(Saturn *s, uint32_t pc)
 {
     if (pc == 0x000004c8u) {   // SYS_CHGSYSCK, reached through $06000328
-        SaturnCpu *c = &s->state.cpu;
+        SaturnCpu *c = &s->sh->cpu;
         const unsigned mode = c->r[4] & 1u;
         if (s->owed) saturn_flush(s);
 
@@ -1803,7 +1792,7 @@ static int bios_hle(Saturn *s, uint32_t pc)
         c->r[5] = 0x2010001fu;
         c->r[6] = c->sr;
     } else if (pc == 0x00001800u) {   // SYS_INITSCU, reached through $0600032c
-        SaturnCpu *c = &s->state.cpu;
+        SaturnCpu *c = &s->sh->cpu;
         if (s->owed) saturn_flush(s);
         for (unsigned base = 0; base < 0x60; base += 0x20) {
             for (unsigned reg = 0; reg <= 0x10; reg += 4)
@@ -1836,7 +1825,7 @@ static int bios_hle(Saturn *s, uint32_t pc)
         const uint32_t entry = pc - BUP_HLE_ENTRIES;
         if ((entry & 1) || entry >= 24 || !bup_hle_storage(s, entry / 2)) return 0;
     }
-    s->state.cpu.pc = s->state.cpu.pr;
+    s->sh->cpu.pc = s->sh->cpu.pr;
     if (s->owed) saturn_flush(s);
     // HLE returns before the normal instruction epilogue. Charge its bus
     // transfers here, never to the first instruction of the caller.
@@ -1886,7 +1875,7 @@ __attribute__((noinline, cold))
 #endif
 static void step_body_diag(Saturn *s)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     if (step_diag < 0) {
         static const char *const names[] = {"DEEPEEL_SAT_HISTF", "DEEPEEL_SAT_ICOUNT", "DEEPEEL_SAT_PCSPAN",
                                             "DEEPEEL_SAT_INSTR", "DEEPEEL_SAT_SLAVEDBG", "DEEPEEL_SAT_CYCLETRACE"};
@@ -1956,7 +1945,7 @@ __attribute__((always_inline))
 #endif
 int step_body(Saturn *s, int alternate, const int chained)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     if (UNLIKELY_DIAG()) step_body_diag(s);
     const uint32_t pc = c->pc;
     uint32_t next = pc + 2;
@@ -2017,7 +2006,7 @@ int step_body(Saturn *s, int alternate, const int chained)
         if (batch) { s->owed = 5; s->last_cycles = 5; saturn_flush(s); } else { saturn_devices_tick(s, 5); s->deadline = 0; }
         return c->stop == SATURN_RUNNING;
     }
-    const int irq = alternate || s->state.irq_hold || !irq_possible(s) ? -1 : saturn_irq_ready(s);
+    const int irq = alternate || s->sh->irq_hold || !irq_possible(s) ? -1 : saturn_irq_ready(s);
     if (irq >= 0) {
         time_sync(s);   // the interrupt is logged and taken at the exact bus clock
         saturn_irq_ack(s, (unsigned)irq);
@@ -2032,7 +2021,7 @@ int step_body(Saturn *s, int alternate, const int chained)
         if (batch) { s->owed = 5; s->last_cycles = 5; saturn_flush(s); } else { saturn_devices_tick(s, 5); s->deadline = 0; }
         return c->stop == SATURN_RUNNING;
     }
-    if (s->state.irq_hold) s->state.irq_hold--;
+    if (s->sh->irq_hold) s->sh->irq_hold--;
     if (!s->bios && pc < 0x40000000u) {
         const uint32_t physical = pc & 0x1fffffffu;
         if (physical < 0x80000u) {
@@ -2055,30 +2044,29 @@ execute:;
     // FetchIF (entry+1) and sets MA_until from timestamp+1 (entry+2), so a
     // later multiply / fetch sees the stall exactly like the reference loop.
     if (s->bus_cache && (opf & (OPF_DLY_MUL | OPF_MUL16))) {
-        const unsigned cpu = s->state.in_slave ? 1 : 0;
 #if SAT_COMPAT_PROFILE == 0 || SAT_COMPAT_PROFILE == 1
         if (opf & OPF_DLY_MUL) {
             // Saturnus BEGIN_OP_DLYIDIF: timestamp++ then MA/MM update (entry+2 floor),
             // then FetchIF, which waits on MA_until unless the instruction parity skips it.
             const uint64_t t = cpu_now(s);
-            uint64_t ma = s->state.ma_until[cpu];
-            if (s->state.mm_until[cpu] > ma) ma = s->state.mm_until[cpu];
+            uint64_t ma = s->sh->ma_until;
+            if (s->sh->mm_until > ma) ma = s->sh->mm_until;
             if (ma < t + 2u) ma = t + 2u;
             uint64_t wait = 0;
             if (!(pc & 2u) && ma > t + 1u) wait = ma - (t + 1u);
             if (wait > 0xffffffffu) wait = 0;
             s->extra_cycles += 1u + (unsigned)wait;
-            s->state.ma_until[cpu] = ma;
-            s->state.mm_until[cpu] = ma + 4u;
+            s->sh->ma_until = ma;
+            s->sh->mm_until = ma + 4u;
         } else
 #endif
         if (opf & OPF_MUL16) {
-            uint64_t ma = s->state.ma_until[cpu];
-            if (s->state.mm_until[cpu] > ma) ma = s->state.mm_until[cpu];
+            uint64_t ma = s->sh->ma_until;
+            if (s->sh->mm_until > ma) ma = s->sh->mm_until;
             const uint64_t floor = cpu_now(s) + 2u;
             if (ma < floor) ma = floor;
-            s->state.ma_until[cpu] = ma;
-            s->state.mm_until[cpu] = ma + 2u;
+            s->sh->ma_until = ma;
+            s->sh->mm_until = ma + 2u;
         }
     }
     (void)load_interlock(c, op);
@@ -2122,7 +2110,7 @@ execute:;
                 if (getenv("DP_SATURN_SLEEP_DEBUG"))
                     fprintf(stderr, "sleep unwoken f%llu waited=%llu pending=%08x ims=%08x sr=%04x\n",
                             (unsigned long long)s->state.frame, (unsigned long long)waited,
-                            s->state.irq_pending, (s->state.scu[0xa0] << 24) | (s->state.scu[0xa1] << 16) | (s->state.scu[0xa2] << 8) | s->state.scu[0xa3], c->sr);
+                            s->sh->irq_pending, (s->state.scu[0xa0] << 24) | (s->state.scu[0xa1] << 16) | (s->state.scu[0xa2] << 8) | s->state.scu[0xa3], c->sr);
                 c->stop = saturn_irq_ready(s) >= 0 ? SATURN_RUNNING : SATURN_SLEEP;
             }
         }
@@ -2171,9 +2159,8 @@ execute:;
                 // Saturnus UCDelayBranch: timestamp++ then FetchIF(true)(target), which always waits on
                 // MA_until.  A taken conditional reaches Branch<delayed>, whose FetchIF(false)(target)
                 // keeps the bit-1 parity exemption; in both cases the wait precedes the delay slot.
-                const unsigned cpu = s->state.in_slave ? 1 : 0;
                 const uint64_t t = cpu_now(s) + 1u;
-                const uint64_t mu = s->state.ma_until[cpu];
+                const uint64_t mu = s->sh->ma_until;
                 const bool cond_taken = (((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0)) != (alternate != 0);
                 const int waits = i.kind != SATURN_CONDITIONAL || (cond_taken && !(next & 2u));
                 if (waits && mu > t && mu - t <= 0xffffffffu)
@@ -2201,9 +2188,8 @@ complete:
     if (c->stop != SATURN_RUNNING) { s->dly_adjust = 0; return 0; }
     if (dly_special) {
         s->dly_adjust = 0;
-        const unsigned cpu = s->state.in_slave ? 1 : 0;
         const uint64_t t = cpu_now(s);
-        const uint64_t mu = s->state.ma_until[cpu];
+        const uint64_t mu = s->sh->ma_until;
         if (!(pc & 2u) && mu > t && mu - t <= 0xffffffffu)
             s->extra_cycles += (unsigned)(mu - t);
     }
@@ -2230,26 +2216,8 @@ static int step_inner(Saturn *s, int alternate)
 
 
 // The slave SH-2 runs concurrently with the master: after each master step it executes instructions until its clock
-// has caught up with the master's bus clock.  Its context is swapped into the master's slots for the duration (the
-// bus code addresses `state.cpu`); while swapped in, device ticks only advance its own on-chip timers.
-typedef uint32_t __attribute__((may_alias)) swap_word;
-static inline void swap_words(void *x, void *y, size_t bytes)
-{
-    swap_word *p = x, *q = y;
-    for (size_t i = 0; i < bytes / sizeof *p; i++) { const swap_word t = p[i]; p[i] = q[i]; q[i] = t; }
-}
-
-static void swap_side(Saturn *s)
-{
-    SaturnState *st = &s->state;
-    // In place, word by word: no temporary copy of the context (the old form moved every byte three times).
-    _Static_assert(sizeof(SaturnCpu) % sizeof(swap_word) == 0, "context swap works in words");
-    swap_words(&st->cpu, &st->slave.cpu, sizeof st->cpu);
-    uint32_t t32 = st->irq_pending; st->irq_pending = st->slave.irq_pending; st->slave.irq_pending = t32;
-    t32 = st->wdt_acc; st->wdt_acc = st->slave.wdt_acc; st->slave.wdt_acc = t32;
-    t32 = st->frt_acc; st->frt_acc = st->slave.frt_acc; st->slave.frt_acc = t32;
-    const uint8_t hold = st->irq_hold; st->irq_hold = st->slave.irq_hold; st->slave.irq_hold = hold;
-}
+// has caught up with the master's bus clock.  Its context is selected for the duration (s->sh is its SaturnSh2; the
+// bus code addresses s->sh); while it is selected, device ticks only advance its own on-chip timers.
 
 /* Wait loops: a few instructions that only load from places which stay put
  * until a device event, test, and branch back.  Both SH-2s spend most of their
@@ -2366,7 +2334,7 @@ static unsigned slave_waits(const Saturn *s, const SaturnCpu *c, const uint8_t *
 
 enum { SLAVE_SKIP_GAP = 128 };
 
-/* With the slave swapped in and far behind: skips whole laps of its wait loop,
+/* With the slave selected and far behind: skips whole laps of its wait loop,
  * keeping at least one to run, same state as stepping. */
 static
 #if defined(__GNUC__)
@@ -2374,16 +2342,16 @@ __attribute__((noinline))
 #endif
 void slave_skip_wait(Saturn *s, uint64_t target)
 {
-    if (s->observe || s->probe || s->state.slave_wait || s->state.cpu.stop != SATURN_RUNNING) return;
-    const unsigned n = slave_waits(s, &s->state.cpu, saturn_onchip(&s->state));
+    if (s->observe || s->probe || s->state.slave_wait || s->sh->cpu.stop != SATURN_RUNNING) return;
+    const unsigned n = slave_waits(s, &s->sh->cpu, s->sh->onchip);
     if (!n) return;
     for (unsigned i = 0; i < n; i++) step_inner(s, 0);   /* settles the registers */
-    const SaturnCpu was = s->state.cpu;
+    const SaturnCpu was = s->sh->cpu;
     const uint64_t from = s->state.slave_cycles;
     for (unsigned i = 0; i < n; i++) step_inner(s, 0);
     const uint64_t lap = s->state.slave_cycles - from;
-    if (!lap || s->state.cpu.pc != was.pc || s->state.cpu.sr != was.sr ||
-        memcmp(s->state.cpu.r, was.r, sizeof was.r) || target <= s->state.slave_cycles + 2 * lap)
+    if (!lap || s->sh->cpu.pc != was.pc || s->sh->cpu.sr != was.sr ||
+        memcmp(s->sh->cpu.r, was.r, sizeof was.r) || target <= s->state.slave_cycles + 2 * lap)
         return;
     const uint64_t laps = (target - s->state.slave_cycles - 1u) / lap - 1u;
     if (laps * lap <= 0x10000u) saturn_devices_tick(s, (unsigned)(laps * lap));
@@ -2404,19 +2372,17 @@ __attribute__((noinline))
 void slave_catch_up_run(Saturn *s)
 {
     const uint64_t target = s->state.cycles + s->owed;
-    if (s->state.slave_wait || s->state.slave.cpu.stop != SATURN_RUNNING) saturn_slave_idle(s, target);
+    if (s->state.slave_wait || s->state.sh2[1].cpu.stop != SATURN_RUNNING) saturn_slave_idle(s, target);
     else {
-        swap_side(s);
-        s->state.in_slave = 1;
+        saturn_select(s, 1);
         if (target - s->state.slave_cycles > SLAVE_SKIP_GAP) slave_skip_wait(s, target);
         while (s->state.slave_cycles < target) {
-            if (s->state.slave_wait || s->state.cpu.stop != SATURN_RUNNING) {   // idle: only the on-chip timers advance
+            if (s->state.slave_wait || s->sh->cpu.stop != SATURN_RUNNING) {   // idle: only the on-chip timers advance
                 const uint64_t gap = target - s->state.slave_cycles;
                 saturn_devices_tick(s, gap > 0x10000 ? 0x10000u : (unsigned)gap);
             } else { step_inner(s, 0); if (slave_debug()) slave_steps++; }
         }
-        s->state.in_slave = 0;
-        swap_side(s);
+        saturn_select(s, 0);
     }
     if (s->state.master_ici) { s->state.master_ici = 0; time_sync(s); saturn_ici(s, 0); }
 }
@@ -2430,7 +2396,7 @@ static inline void slave_catch_up(Saturn *s)
 
 static int step_branch_diag(Saturn *s, int alternate)
 {
-    const uint32_t dbg_pc = s->state.cpu.pc;
+    const uint32_t dbg_pc = s->sh->cpu.pc;
     const uint64_t dbg_cycles = s->state.cycles + s->owed;
     const uint64_t dbg_frame = s->state.frame;
     const int dbg_master = !s->state.in_slave;
@@ -2441,7 +2407,7 @@ static int step_branch_diag(Saturn *s, int alternate)
         if (e && sscanf(e, "%ld:%ld", &ct_from, &ct_to) == 2) { ct_on = 1; ct_f = o && *o ? fopen(o, "w") : stderr; if (!ct_f) ct_f = stderr; if (ct_f != stderr) setvbuf(ct_f, NULL, _IOFBF, 1 << 20); }
     }
     const int ct_act = ct_on > 0 && dbg_master && (long)dbg_frame >= ct_from && (long)dbg_frame <= ct_to;
-    if (ct_act) ct_pre = s->state.cpu;
+    if (ct_act) ct_pre = s->sh->cpu;
     { static int ps = -1; static unsigned pf, pstart, pend, pstep, pnext;
       if (ps < 0) { ps = 0; const char *e = getenv("DEEPEEL_SAT_PCSPAN");
         if (e) { char *q; pf = (unsigned)strtoul(e, &q, 10); if (*q==':') { pstart = (unsigned)strtoul(q+1, &q, 10); if (*q==':') { pend = (unsigned)strtoul(q+1, &q, 10); if (*q==':') { pstep = (unsigned)strtoul(q+1, NULL, 10); ps = 1; pnext = pstart; } } } } }
@@ -2452,7 +2418,7 @@ static int step_branch_diag(Saturn *s, int alternate)
     }
     const int ok = step_inner(s, alternate);
     if (ct_act) {
-        fprintf(ct_f, "ct f=%llu pc=%08x npc=%08x d=%d r=%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x sr=%x pr=%x gbr=%x vbr=%x mac=%x,%x\n", (unsigned long long)dbg_frame, dbg_pc, s->state.cpu.pc,
+        fprintf(ct_f, "ct f=%llu pc=%08x npc=%08x d=%d r=%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x sr=%x pr=%x gbr=%x vbr=%x mac=%x,%x\n", (unsigned long long)dbg_frame, dbg_pc, s->sh->cpu.pc,
                 (int)(s->state.cycles + s->owed - dbg_cycles), ct_pre.r[0], ct_pre.r[1], ct_pre.r[2], ct_pre.r[3], ct_pre.r[4], ct_pre.r[5], ct_pre.r[6], ct_pre.r[7], ct_pre.r[8], ct_pre.r[9], ct_pre.r[10], ct_pre.r[11],
                 ct_pre.r[12], ct_pre.r[13], ct_pre.r[14], ct_pre.r[15], ct_pre.sr, ct_pre.pr, ct_pre.gbr, ct_pre.vbr, ct_pre.mach, ct_pre.macl);
     }
@@ -2466,16 +2432,16 @@ static int step_branch_diag(Saturn *s, int alternate)
                 if (n >= 3) { it_frame = f; it_end = n == 4 ? last : f; it_lo = lo; it_hi = hi; } }
         }
         if (it_frame >= 0 && dbg_master && dbg_frame >= (uint64_t)it_frame && dbg_frame <= (uint64_t)it_end && dbg_pc >= it_lo && dbg_pc <= it_hi)
-            fprintf(stderr, "instr f=%llu t=%u pc0=%08x pc1=%08x d=%llu r4=%08x r5=%08x bu=%llu ma=%llu\n", (unsigned long long)dbg_frame, (unsigned)(s->state.video_phase + s->owed + s->extra_cycles), dbg_pc, s->state.cpu.pc,
-                    (unsigned long long)(s->state.cycles + s->owed - dbg_cycles), s->state.cpu.r[4], s->state.cpu.r[5],
-                    (unsigned long long)(s->state.bus_until - (s->state.cycles - s->state.video_phase)), (unsigned long long)(s->state.ma_until[0] - (s->state.cycles - s->state.video_phase)));
+            fprintf(stderr, "instr f=%llu t=%u pc0=%08x pc1=%08x d=%llu r4=%08x r5=%08x bu=%llu ma=%llu\n", (unsigned long long)dbg_frame, (unsigned)(s->state.video_phase + s->owed + s->extra_cycles), dbg_pc, s->sh->cpu.pc,
+                    (unsigned long long)(s->state.cycles + s->owed - dbg_cycles), s->sh->cpu.r[4], s->sh->cpu.r[5],
+                    (unsigned long long)(s->state.bus_until - (s->state.cycles - s->state.video_phase)), (unsigned long long)(s->state.sh2[0].ma_until - (s->state.cycles - s->state.video_phase)));
     }
     if (!s->state.in_slave) slave_catch_up(s);
     {   // diagnostic: DEEPEEL_SAT_SLAVEDBG=1 prints the slave instructions run per frame
         static uint64_t sf = ~0ull; static unsigned long long at = 0;
         if (slave_debug()) {
             if (dbg_frame != sf) {
-                if (sf != ~0ull && slave_steps - at) fprintf(stderr, "slave steps frame=%llu n=%llu sp=%08x pc=%08x gbr=%08x bcr1=%02x%02x/%02x%02x\n", (unsigned long long)sf, slave_steps - at, s->state.slave.cpu.r[15], s->state.slave.cpu.pc, s->state.slave.cpu.gbr, s->state.slave.onchip[0x1e2], s->state.slave.onchip[0x1e3], s->state.onchip[0x1e2], s->state.onchip[0x1e3]);
+                if (sf != ~0ull && slave_steps - at) fprintf(stderr, "slave steps frame=%llu n=%llu sp=%08x pc=%08x gbr=%08x bcr1=%02x%02x/%02x%02x\n", (unsigned long long)sf, slave_steps - at, s->state.sh2[1].cpu.r[15], s->state.sh2[1].cpu.pc, s->state.sh2[1].cpu.gbr, s->state.sh2[1].onchip[0x1e2], s->state.sh2[1].onchip[0x1e3], s->state.sh2[0].onchip[0x1e2], s->state.sh2[0].onchip[0x1e3]);
                 sf = dbg_frame; at = slave_steps;
             }
         }
@@ -2506,9 +2472,9 @@ enum { IDLE_ROOM = 48 };
  * last real lap. */
 static uint32_t idle_ticked(Saturn *s, uint32_t max_steps, unsigned n)
 {
-    const uint32_t head = s->state.cpu.pc;
-    if (s->state.slave_on && !s->state.slave_wait && s->state.slave.cpu.stop == SATURN_RUNNING &&
-        (s->state.slave.irq_pending || !slave_waits(s, &s->state.slave.cpu, s->state.slave.onchip)))
+    const uint32_t head = s->sh->cpu.pc;
+    if (s->state.slave_on && !s->state.slave_wait && s->state.sh2[1].cpu.stop == SATURN_RUNNING &&
+        (s->state.sh2[1].irq_pending || !slave_waits(s, &s->state.sh2[1].cpu, s->state.sh2[1].onchip)))
         return 0;
     if (max_steps < 4u * n || saturn_next_event(s) - s->owed < IDLE_ROOM) return 0;
     uint32_t used = 0, room = 0;
@@ -2518,7 +2484,7 @@ static uint32_t idle_ticked(Saturn *s, uint32_t max_steps, unsigned n)
         room = saturn_next_event(s) - s->owed;
         for (unsigned i = 0; i < n; i++, used++)
             if (!saturn_step(s)) return used;
-        if (s->state.cpu.pc != head) return used;
+        if (s->sh->cpu.pc != head) return used;
     }
     const uint32_t cost = (uint32_t)(s->state.cycles + s->owed - before);
     if (!cost || cost >= room) return used;   /* an event fell inside the lap: its read may predate it */
@@ -2542,9 +2508,9 @@ static uint32_t idle_ticked(Saturn *s, uint32_t max_steps, unsigned n)
  * such loop. */
 static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
 {
-    const uint32_t head = s->state.cpu.pc;
-    if (s->observe || s->probe || s->state.cpu.stop != SATURN_RUNNING) return 0;
-    const unsigned found = wait_loop(s, &s->state.cpu, saturn_onchip(&s->state)), n = found & (WAIT_PURE - 1u);
+    const uint32_t head = s->sh->cpu.pc;
+    if (s->observe || s->probe || s->sh->cpu.stop != SATURN_RUNNING) return 0;
+    const unsigned found = wait_loop(s, &s->sh->cpu, s->sh->onchip), n = found & (WAIT_PURE - 1u);
     if (!found) return 0;
     if ((found & WAIT_PURE) || s->state.slave_on) return idle_ticked(s, max_steps, n);
     /* under three laps to the next event there is nothing to win */
@@ -2557,7 +2523,7 @@ static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
         before = s->owed;
         for (unsigned i = 0; i < n; i++, used++)
             if (!saturn_step(s)) return used;
-        if (s->state.cpu.pc != head || s->flushes != flushes || !s->deadline) return used;
+        if (s->sh->cpu.pc != head || s->flushes != flushes || !s->deadline) return used;
     }
     const uint32_t cost = s->owed - before;
     if (!cost || s->deadline <= s->owed) return used;
@@ -2584,7 +2550,7 @@ static int chainable(const Saturn *s)
     if (no_chain < 0) no_chain = getenv("DEEPEEL_SAT_NOCHAIN") != NULL;
     if (no_chain) return 0;
     return s->deadline && !s->observe && !s->probe && !s->observe_opcode && !s->state.in_slave &&
-           s->state.cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !irq_possible(s);
+           s->sh->cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !irq_possible(s);
 }
 
 /* Runs up to `max_steps` chained instructions, adding them to `*done`; `*from`
@@ -2599,13 +2565,13 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
     uint32_t n = 0;
     int ok = 1;
     while (n < max_steps) {
-        const uint32_t pc = s->state.cpu.pc;
-        if ((pc & 1u) || !work_ram(s, pc) || s->state.cpu.addr_err_pending || s->state.irq_hold) break;
+        const uint32_t pc = s->sh->cpu.pc;
+        if ((pc & 1u) || !work_ram(s, pc) || s->sh->cpu.addr_err_pending || s->sh->irq_hold) break;
         *from = pc;
         if (!step_body(s, 0, 1)) { ok = 0; break; }
         n++;
         slave_catch_up(s);   /* after every step, as saturn_step: the bus order depends on it */
-        if (s->flushes != flushes || !s->deadline || closes_wait(pc, s->state.cpu.pc) ||
+        if (s->flushes != flushes || !s->deadline || closes_wait(pc, s->sh->cpu.pc) ||
             s->state.master_nmi_pending || irq_possible(s)) break;
     }
     *done += n;
@@ -2616,13 +2582,13 @@ uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame)
 {
     uint32_t n = 0;
     while (n < max_steps && s->state.frame < until_frame) {
-        uint32_t from = s->state.cpu.pc, before = n;
+        uint32_t from = s->sh->cpu.pc, before = n;
         if (chainable(s) && !chain(s, max_steps - n, &n, &from)) break;
         if (n == before) {   /* something to look at first: one full step */
             if (!saturn_step(s)) break;
             n++;
         }
-        if (closes_wait(from, s->state.cpu.pc)) n += idle(s, max_steps - n);
+        if (closes_wait(from, s->sh->cpu.pc)) n += idle(s, max_steps - n);
     }
     return n;
 }

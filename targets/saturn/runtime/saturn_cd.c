@@ -431,7 +431,7 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
         cd->pace_acc = seek_is_reference(s)
             ? (unsigned)(256000ull * sector_cycles(s) / (44100u * 256u / 150u))
             : cd->seek_cycles / 3u;
-    if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd begin f%u fad=%x n=%u file=%d seek=%u pc=%08x pr=%08x\n", (unsigned)s->state.frame, fad, count, file, cd->seek_cycles, s->state.cpu.pc, s->state.cpu.pr);
+    if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd begin f%u fad=%x n=%u file=%d seek=%u pc=%08x pr=%08x\n", (unsigned)s->state.frame, fad, count, file, cd->seek_cycles, s->sh->cpu.pc, s->sh->cpu.pr);
 }
 
 // Play takes a frame address when bit 23 is set, otherwise a track in bits 8-15 and an index in bits 0-7
@@ -653,7 +653,7 @@ static void command(Saturn *s)
 {
     SaturnCd *cd = &s->state.cdb;
     const uint16_t cr1 = cd->cmd_words[0], cr2 = cd->cmd_words[1], cr3 = cd->cmd_words[2], cr4 = cd->cmd_words[3];
-    SAT_EV(s, SAT_EV_CDCMD, 0, s->state.cpu.pc, (uint32_t)cr1 << 16 | cr2, (uint32_t)cr3 << 16 | cr4, 0);
+    SAT_EV(s, SAT_EV_CDCMD, 0, s->sh->cpu.pc, (uint32_t)cr1 << 16 | cr2, (uint32_t)cr3 << 16 | cr4, 0);
     const unsigned part = cr3 >> 8;
     const unsigned sectors = part < SATURN_CD_SELECTORS ? cd->partition_size[part] : 0;
     cd->commands++;
@@ -661,7 +661,7 @@ static void command(Saturn *s)
     if (cd_log < 0) cd_log = getenv("SATURN_CD_LOG") != NULL;
     if (cd_log)
         fprintf(stderr, "cd#%u %04x %04x %04x %04x pc=%08x pr=%08x frame=%llu clock=%llu\n",
-                cd->commands, cr1, cr2, cr3, cr4, s->state.cpu.pc, s->state.cpu.pr,
+                cd->commands, cr1, cr2, cr3, cr4, s->sh->cpu.pc, s->sh->cpu.pr,
                 (unsigned long long)s->state.frame, (unsigned long long)s->state.cycles);
     cd->cmd_partial = 0; cd->results_read = 0;
     if (!cd->report_cycles && s->disc) cd->report_cycles = cd_clocks(s, 187065u);
@@ -1115,7 +1115,7 @@ void saturn_cd_read(Saturn *s, uint32_t address, unsigned width)
         static int rl = -1;
         if (rl < 0) rl = getenv("DEEPEEL_SAT_CDRR") != NULL;
         if (rl) fprintf(stderr, "cdrr f=%llu o=%x v=%04x pc=%08x phase=%u cy=%llu\n", (unsigned long long)s->state.frame, reg >> 2,
-                        reg == REG_HIRQ ? s->state.cdb.hirq : reg_get(s, reg), s->state.cpu.pc,
+                        reg == REG_HIRQ ? s->state.cdb.hirq : reg_get(s, reg), s->sh->cpu.pc,
                         s->state.video_phase, (unsigned long long)s->state.cycles);
     }
 }

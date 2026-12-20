@@ -796,9 +796,9 @@ int saturn_hle_seed_profile(Saturn *runtime, const SaturnImage *image,
     }
     seed_boot_devices(runtime, profile);
 
-    runtime->state.cpu.r[15] = 0x06002000;
-    runtime->state.cpu.sr = 0;
-    runtime->state.cpu.vbr = SATURN_WRAM_H;
+    runtime->state.sh2[0].cpu.r[15] = 0x06002000;
+    runtime->state.sh2[0].cpu.sr = 0;
+    runtime->state.sh2[0].cpu.vbr = SATURN_WRAM_H;
     runtime->state.smpc_time_set = 1;
     return 1;
 }

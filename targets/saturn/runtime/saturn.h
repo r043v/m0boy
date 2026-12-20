@@ -60,14 +60,6 @@ typedef struct {
     uint32_t addr_err_pc;
 } SaturnCpu;
 
-typedef struct {
-    SaturnCpu cpu;
-    uint8_t onchip[0x200];
-    uint32_t irq_pending;
-    uint8_t irq_hold;
-    uint32_t wdt_acc, frt_acc;
-} SaturnSh2Side;   /* everything that is per SH-2: registers, on-chip block, pending on-chip interrupts, timer phases */
-
 /* SH7604 cache: 4 ways x 64 sets x 16-byte lines, 4 KiB per CPU.  The data array is real storage: the SH-2
  * direct cache windows ($60000000 tag, $80000000/$C0000000 data, $40000000/$A0000000 purge) reach it and
  * NiGHTS uses it as scratch RAM.  tag holds the address bits plus bit 0 as the valid flag. */
@@ -79,6 +71,19 @@ typedef struct {
 typedef struct {
     SaturnCacheSet set[64];
 } SaturnCache;
+
+/* The state carries one dedicated context per real SH-2 (`SaturnState.sh2`) and `Saturn.sh` points at the one
+ * that executes: nothing is swapped to run the slave. */
+#define SATURN_HAS_SH2_CORES 1
+typedef struct {
+    SaturnCpu cpu;
+    uint8_t onchip[0x200];
+    uint32_t irq_pending;
+    uint8_t irq_hold;
+    uint32_t wdt_acc, frt_acc;
+    uint64_t ma_until, mm_until, write_finish;
+    SaturnCache cache;
+} SaturnSh2;   /* one real SH-2: context, on-chip block, pending on-chip interrupts, timer phases, bus deadlines, cache */
 
 /* One SH7604 DMAC channel while a transfer is running.  The transfer is cycle-steal: the CPU keeps
  * executing and the block moves as the bus clock advances, at the cost of the accesses it performs
@@ -174,8 +179,100 @@ typedef struct {
 } SaturnScuDsp;
 
 typedef struct {
+    SaturnSh2 sh2[2];           /* 0: the master, 1: the slave: each its registers, on-chip block, pending on-chip interrupts,
+                                 * timer phases (wdt_acc, frt_acc), bus deadlines (ma_until, mm_until, write_finish) and cache */
+    uint8_t slave_on;          /* SMPC SSHON/SSHOFF */
+    uint8_t slave_wait;        /* HLE BIOS: no guest entry installed when SSHON released reset */
+    uint8_t in_slave;          /* the slave is the SH-2 that executes (`Saturn.sh` is &sh2[1]) */
+    uint8_t master_ici;        /* the slave wrote $01800000: delivered to the master after the slave's step */
+    uint64_t cycles, slave_cycles;   /* master bus clock and the clock the slave has caught up to */
+    uint64_t bus_until;              /* shared SH-2 bus: master cycle at which the last access ends */
+    uint64_t memory_hash, frame;
+    uint32_t ev_n, ev_lost;     /* events (interrupts taken) since the host last drained them: {clock, source, vector, pc} */
+    uint32_t ev[64][4];
+    uint32_t video_phase;
+    uint8_t scu_isource;    /* Saturnus-compat SCU interrupt latch: 1 + the source presented to the master, 0 when none */
+    uint32_t dma_unsupported;
+    SaturnCd cdb;
+    uint8_t wram[2 * SATURN_WRAM_SIZE];
+    uint8_t sound[0x80000], scsp[0x1000];
+    uint8_t vdp1[0x80000], framebuffer[2][0x40000], vdp1_regs[0x20];
+    uint8_t vdp1_draw_fb;   /* the framebuffer the VDP1 draws into; the display shows the other one until the next exchange */
+    uint8_t vdp2[0x80000], cram[0x1000], vdp2_regs[0x200];
+    uint8_t smpc[0x80], scu[0x100], cd[0x40];
+    SaturnScuDsp scu_dsp;
+    uint8_t smem[4];          /* SMPC battery-backed settings (SETSMEM): the BIOS keeps its language there */
+    uint8_t smpc_rtc[7];      /* SETTIME/INTBACK fields, year through seconds */
+    uint8_t smpc_time_set;    /* INTBACK OREG0 bit 7 (STE) */
+    uint64_t smpc_rtc_next;   /* master cycle of the next virtual second */
+    uint8_t vdp1_manual_pending;
+    uint8_t vdp1_erase_pending;      /* an automatic erase of the displayed framebuffer is due at the next exchange */
+    uint8_t vdp1_erase_rot8;         /* erase window latched at the last framebuffer exchange (Saturnus EraseParams): TVMR 8bpp+rotate, */
+    uint16_t vdp1_erase_ewlr, vdp1_erase_ewrr;   /* EWLR/EWRR; the fill word is read from EWDR when the erase runs */
+    uint8_t vdp_vblank_seen;         /* a VBlank-in edge happened since the last framebuffer exchange */
+    /* VDP1 command-list walk (Saturnus DrawingActive/CycleCounter/CurCommandAddr).  Each command costs
+     * its 16-cycle fetch plus what its rasteriser spends; the walk advances with the bus clock and
+     * raises the Draw End interrupt when it reaches an END command. */
+    uint8_t vdp1_drawing;      /* the command list is being walked */
+    uint8_t vdp1_gpu;          /* the video device rasterised the list itself: walk for timing only */
+    int32_t vdp1_credit;       /* master cycles the walk may still spend (Saturnus CycleCounter) */
+    uint32_t vdp1_since, vdp1_wait;   /* VDP1 event: cycles since the last walk, cycles from it to the next one */
+    uint32_t vdp1_cur;         /* current command address, in bytes */
+    uint32_t vdp1_ret;         /* return address for a sublist, or 0xffffffff */
+    int32_t vdp1_sys_x, vdp1_sys_y;                                  /* system clipping (inclusive) */
+    int32_t vdp1_usr_x0, vdp1_usr_y0, vdp1_usr_x1, vdp1_usr_y1;      /* user clipping window */
+    int32_t vdp1_loc_x, vdp1_loc_y;                                  /* local coordinate offset */
+    uint64_t smpc_done;       /* master clock at which the running SMPC command publishes its report */
+    uint64_t smpc_sf_until;   /* master clock at which the SMPC releases SF */
+    uint64_t smpc_last_vb;    /* master clock of the last VBlank edge seen by the SMPC */
+    uint64_t smpc_opt_wait;   /* Saturnus JRS.OptWaitUntilTime converted to master cycles */
+    uint64_t smpc_opt_read;   /* Saturnus JRS.OptReadTime converted to master cycles */
+    SaturnDmaChannel dmac[2];  /* on-chip DMAC channels in flight (the transfer advances with the bus clock) */
+    uint8_t master_nmi_pending;   /* SMPC completion raises an edge on the master NMI pin */
+    uint8_t smpc_reset_disabled; /* RESENAB / RESDISA, reported by INTBACK OREG0 bit 6 */
+    uint8_t intback_status, intback_ports; /* latched request and port modes */
+    uint8_t intback_next;     /* an INTBACK reported its status and the peripheral data follows on CONTINUE (IREG0 bit 7) */
+    uint8_t intback_no_scan;  /* INTBACK aborted the peripheral scan (SR_NPE wait hit PendingVB or bit 6) */
+    uint8_t smpc_dot352;      /* SMPC clock mode: 0 = 320 dots, 1 = 352 dots */
+    uint8_t pad3d_enabled, pad3d_axes[4]; /* port 1, X Y R L */
+    uint16_t pad[2];   /* host controller state, port 1 and 2: bit0 Up 1 Down 2 Left 3 Right 4 A 5 B 6 C 7 Start 8 X 9 Y 10 Z 11 L 12 R (1 = pressed) */
+                       /* pad[1] bit 15 indicates a connected controller. */
+    uint16_t intback_latch[2];  /* pad[2] as it stood when the INTBACK command ran: Saturnus samples the ports there
+                                   (InputCallback/InputLagged) and publishes the report at the end of the scan */
+    uint8_t intback_latch3d, intback_latch_axes[4];
+    uint8_t backup[0x10000];
+    uint8_t bios_default_vectors[SATURN_BIOS_VECTOR_BYTES];
+    struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) driven by the megadrive core; see saturn_m68k.c */
+        uint32_t d[8], a[8], pc, usp;
+        uint16_t sr;
+        uint8_t on, stopped;       /* on: SNDON given and the CPU runs; stopped: after STOP, waits for an interrupt */
+        int64_t budget;            /* 68000 cycles owed (fixed point, 1/1000000) */
+        uint32_t sample_acc;       /* 68000 cycles toward the next 44.1 kHz SCSP sample (256) */
+        uint32_t timer_div[3];     /* samples toward the next count of timer A, B, C */
+        uint32_t slot_pos[32];     /* SCSP slot read position, 1/1024 sample (the CA monitor register) */
+        uint32_t slot_on;          /* bit n: slot n is playing (key on) */
+    } snd;
+    uint32_t irqlog_total[2];     /* interrupts taken since the start, every CPU (deepeel DSY "irqlog" = master, "irqlog68" = sound 68000) */
+    uint8_t irqlog[2][256][16];   /* ring: clock u32, interrupted pc u32, vector u16, source u8, cpu u8 (0 master, 2 sound 68000), level u8 */
+    uint32_t dmalog_total;       /* SCU DMA transfers started since the start (deepeel DSY "dmalog") */
+    uint32_t dmalog[256][4];     /* ring, words LE: source u32, destination u32, byte count u32, address-increment register u32 */
+    uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
+    alignas(uint64_t) uint8_t cart_ram[SATURN_CART_RAM_SIZE];
+} SaturnState;
+
+/* The exchange layout of the state: the SaturnState of m0boy 8abee05, field for field.  State dumps on disk
+ * (the host under SATURN_STATE_DUMP) are written in this layout by saturn_state_dump(), so they stay comparable
+ * whatever the live arrangement of the state, and the memory hash addresses its bytes by it.  Never change it. */
+typedef struct {
     SaturnCpu cpu;
-    SaturnSh2Side slave;       /* the slave SH-2's context, parked here while the master runs (swapped in to run the slave) */
+    uint8_t onchip[0x200];
+    uint32_t irq_pending;
+    uint8_t irq_hold;
+    uint32_t wdt_acc, frt_acc;
+} SaturnSh2SideDump;   /* what was per SH-2 in that layout */
+typedef struct {
+    SaturnCpu cpu;
+    SaturnSh2SideDump slave;       /* the slave SH-2's context, parked here while the master runs (swapped in to run the slave) */
     uint8_t slave_on;          /* SMPC SSHON/SSHOFF */
     uint8_t slave_wait;        /* HLE BIOS: no guest entry installed when SSHON released reset */
     uint8_t in_slave;          /* the slave's context is currently swapped in */
@@ -261,11 +358,12 @@ typedef struct {
     uint32_t dmalog[256][4];     /* ring, words LE: source u32, destination u32, byte count u32, address-increment register u32 */
     uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
     alignas(uint64_t) uint8_t cart_ram[SATURN_CART_RAM_SIZE];
-} SaturnState;
-
-/* The on-chip block of the SH-2 that is running.  Each side keeps its own array in place: the master's in
- * `onchip`, the slave's in `slave.onchip`; only the registers are swapped to run the slave. */
-#define saturn_onchip(st) ((st)->in_slave ? (st)->slave.onchip : (st)->onchip)
+} SaturnStateDump;
+#ifdef __cplusplus   // the recompiler includes this header from C++, where the keyword is spelled without the underscore
+static_assert(sizeof(SaturnStateDump) == 8497928, "the exchange layout is the 8abee05 SaturnState: 8 497 928 bytes");
+#else
+_Static_assert(sizeof(SaturnStateDump) == 8497928, "the exchange layout is the 8abee05 SaturnState: 8 497 928 bytes");
+#endif
 
 typedef struct {
     uint32_t track[99];    /* control/ADR in the high byte, FAD in the low 24 bits */
@@ -309,6 +407,8 @@ typedef struct {
 
 typedef struct {
     SaturnState state;
+    SaturnSh2 *sh;   /* the SH-2 that executes: &state.sh2[0] (master) or &state.sh2[1] (slave); state.in_slave says which.
+                      Not part of a copy of the machine: saturn_select() again after one, as after a state load. */
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
     // Optional whole-access probe (one call per CPU/DMA bus access, with the value read or written, the pc and the CPU): hardware tracing.
     void (*probe)(void *user, int write, uint32_t addr, unsigned width, uint32_t value, uint32_t pc, int slave);
@@ -370,6 +470,14 @@ typedef struct {
     int32_t displacement;
 } SaturnInsn;
 
+/* Select the SH-2 that executes: 0 the master, 1 the slave.  Every entry point from the host runs with the master
+ * selected; the slave is selected for its catch-up only (slave_catch_up_run, sh2.c). */
+static inline void saturn_select(Saturn *s, int side)
+{
+    s->sh = &s->state.sh2[side ? 1 : 0];
+    s->state.in_slave = (uint8_t)(side ? 1 : 0);
+}
+
 uint32_t saturn_physical(uint32_t addr);
 void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp);
 int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size);
@@ -378,8 +486,11 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
 void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value);   /* aligned big-endian store into the work RAM */
 void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value);   /* the same into the current SH-2's on-chip block */
 void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len);   /* a DMA write reached work RAM */
-/* A byte of the state given by its offset: for device registers whose address needs no decoding. */
+/* A byte of the state given by its hash address (its offset in the exchange layout, SaturnStateDump): for device
+ * registers whose address needs no decoding. */
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value);
+/* `out` receives the state in the exchange layout (every field copied; the padding is zero).  Only for dumps. */
+void saturn_state_dump(const Saturn *s, SaturnStateDump *out);
 // Show the picture as it stood at VBlank-in: undo the VBlank VRAM/CRAM writes in place, render, then put them back.
 void saturn_display_begin(Saturn *s);
 void saturn_display_end(Saturn *s);
