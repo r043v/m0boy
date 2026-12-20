@@ -324,10 +324,10 @@ int saturn_boot(Saturn *s, const SaturnImage *image)
     if (s->bios && s->bios_size >= 8) return 1;   // a real BIOS boots from its own reset vector and loads the disc itself
     if (image->sector_size) {
         // The IP enters with interrupts unmasked and the BIOS's master FRT/DMAC vectors configured.
-        s->state.cpu.sr = 0;
-        s->state.onchip[0x10] = 0x81;    // TIER: enable input capture interrupts
-        s->state.onchip[0x1a3] = 0x6d;   // VCRDMA0
-        s->state.onchip[0x1ab] = 0x6c;   // VCRDMA1
+        s->state.sh2[0].cpu.sr = 0;
+        s->state.sh2[0].onchip[0x10] = 0x81;    // TIER: enable input capture interrupts
+        s->state.sh2[0].onchip[0x1a3] = 0x6d;   // VCRDMA0
+        s->state.sh2[0].onchip[0x1ab] = 0x6c;   // VCRDMA1
     }
     saturn_cd_boot_hle(s);
     // The BIOS copies the first 256 bytes of the disc's system area (sector 0 user data: "SEGA SEGASATURN ", maker, product, area codes,

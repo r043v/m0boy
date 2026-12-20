@@ -75,7 +75,7 @@ static unsigned bup_field(unsigned i)
 
 static int bup_files(Saturn *s, unsigned function)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t name = c->r[5], data = c->r[6];
     uint32_t dest = c->r[7];
     uint8_t used[BUP_BLOCKS] = {1, 1};
@@ -168,7 +168,7 @@ static int bup_files(Saturn *s, unsigned function)
 
 static int bup_date_get(Saturn *s)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     static const unsigned lengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     const uint32_t minutes = c->r[4], date = c->r[5];
     if (!bup_wram(date, 6, 1)) return 0;
@@ -196,7 +196,7 @@ static int bup_date_get(Saturn *s)
 
 static int bup_date_set(Saturn *s)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     static const unsigned start[] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
     const uint32_t date = c->r[4];
     if (!bup_wram(date, 5, 1)) return 0;
@@ -214,7 +214,7 @@ static int bup_date_set(Saturn *s)
 
 static int bup_storage(Saturn *s, unsigned function)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     if (getenv("DEEPEEL_SAT_BUPLOG"))
         fprintf(stderr, "bup f=%u r4=%08x r5=%08x r6=%08x r7=%08x sp=%08x ret=%08x\n",
                 function, c->r[4], c->r[5], c->r[6], c->r[7], c->r[15], c->r[0]);
@@ -237,7 +237,7 @@ static int bup_storage(Saturn *s, unsigned function)
 
 static int bup_hle_init(Saturn *s)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t library = c->r[4], work = c->r[5], config = c->r[6];
     if (!bup_wram(library, 0x4000, 4) || !bup_wram(work, 0x2000, 4) || !bup_wram(config, 12, 2))
         return 0;
@@ -260,7 +260,7 @@ int saturn_hle_per_init(Saturn *s, SaturnHle *h)
 {
     (void)h;
     if (!bup_hle_init(s)) {
-        s->state.cpu.r[0] = 8; /* invalid buffer, reported rather than left as an unmapped fetch */
+        s->sh->cpu.r[0] = 8; /* invalid buffer, reported rather than left as an unmapped fetch */
     }
     return HLE_RETURN_NORMAL;
 }
@@ -268,7 +268,7 @@ int saturn_hle_per_init(Saturn *s, SaturnHle *h)
 int saturn_hle_per_entry(Saturn *s, SaturnHle *h)
 {
     (void)h;
-    s->state.cpu.r[0] = 0;
+    s->sh->cpu.r[0] = 0;
     return HLE_RETURN_NORMAL;
 }
 
@@ -276,19 +276,19 @@ int saturn_hle_bup_entry(Saturn *s, SaturnHle *h)
 {
     const uint32_t pc = h->current_pc;
     if (pc < 0x0007d700u || pc >= 0x0007d730u) {
-        s->state.cpu.r[0] = 8;
+        s->sh->cpu.r[0] = 8;
         return HLE_RETURN_NORMAL;
     }
     const uint32_t entry = pc - 0x0007d700u;
     if ((entry & 1u) || entry >= 24u) {
-        s->state.cpu.r[0] = 8;
+        s->sh->cpu.r[0] = 8;
         return HLE_RETURN_NORMAL;
     }
     const unsigned function = entry / 2u;
     if (!bup_storage(s, function)) {
         /* Invalid arguments or unsupported partition: return the public error code. */
-        if (function == 9 || function == 10) s->state.cpu.r[0] = 0;
-        else s->state.cpu.r[0] = 8;
+        if (function == 9 || function == 10) s->sh->cpu.r[0] = 0;
+        else s->sh->cpu.r[0] = 8;
     }
     return HLE_RETURN_NORMAL;
 }

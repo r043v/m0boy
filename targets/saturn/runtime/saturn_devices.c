@@ -62,7 +62,7 @@ static unsigned vblank_line(const Saturn *s)
 // VDP2 register write that skips the bus when the byte already holds the value (the beam registers are refreshed every instruction).
 static void vdp2reg_set(Saturn *s, unsigned index, uint8_t value)
 {
-    if (s->state.vdp2_regs[index] != value) saturn_poke_state(s, offsetof(SaturnState, vdp2_regs) + index, value);
+    if (s->state.vdp2_regs[index] != value) saturn_poke_state(s, offsetof(SaturnStateDump, vdp2_regs) + index, value);
 }
 
 static uint32_t peek32(const Saturn *s, uint32_t addr)
@@ -100,7 +100,7 @@ static void slave_hle_start(Saturn *s)
                         (unsigned long long)s->state.frame, entry, s->state.slave_wait);
     }
     if (s->state.slave_wait) return;
-    SaturnCpu *cpu = &s->state.slave.cpu;
+    SaturnCpu *cpu = &s->state.sh2[1].cpu;
     cpu->pc = entry;
     cpu->vbr = 0x06000400u;
     const uint32_t sp = peek_long(s, 0x060002acu);
@@ -110,9 +110,9 @@ static void slave_hle_start(Saturn *s)
 // A write at $01000000.. (MINIT) triggers the FRT input capture of the slave, one at $01800000.. (SINIT) the master's.
 void saturn_ici(Saturn *s, int to_slave)
 {
-    if (!!s->state.in_slave == !!to_slave) { ici_apply(saturn_onchip(&s->state), &s->state.irq_pending); return; }   // the running CPU's own FRT
+    if (!!s->state.in_slave == !!to_slave) { ici_apply(s->sh->onchip, &s->sh->irq_pending); return; }   // the running CPU's own FRT
     if (!to_slave) { s->state.master_ici = 1; return; }   // the master is parked: delivered when the slave's step ends
-    SaturnSh2Side *p = &s->state.slave;
+    SaturnSh2 *p = &s->state.sh2[1];
     ici_apply(p->onchip, &p->irq_pending);
     if (s->state.slave_on && s->state.slave_wait) slave_hle_start(s);
 }
@@ -138,14 +138,14 @@ static void scu_latch_update(Saturn *s)
     if (s->state.scu_isource || s->state.in_slave) return;
     const uint8_t *scu = s->state.scu + 0xa0;
     const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
-    uint32_t internal = s->state.irq_pending & ~ims & ((1u << SATURN_IRQ_COUNT) - 1);
-    if (!internal && !(ims & 0x2000u)) internal = s->state.irq_pending & (1u << SATURN_IRQ_SPRITE);
-    const uint32_t ext = (ims & 0x8000u) ? 0 : s->state.irq_pending & (1u << SATURN_IRQ_EXT0);
+    uint32_t internal = s->sh->irq_pending & ~ims & ((1u << SATURN_IRQ_COUNT) - 1);
+    if (!internal && !(ims & 0x2000u)) internal = s->sh->irq_pending & (1u << SATURN_IRQ_SPRITE);
+    const uint32_t ext = (ims & 0x8000u) ? 0 : s->sh->irq_pending & (1u << SATURN_IRQ_EXT0);
     unsigned src = internal ? (unsigned)__builtin_ctz(internal) : 99u;
     if (ext && (src == 99u || saturn_irq_level(s, SATURN_IRQ_EXT0) > saturn_irq_level(s, src))) src = SATURN_IRQ_EXT0;
     if (src == 99u) return;
     s->state.scu_isource = (uint8_t)(src + 1);
-    s->state.irq_pending &= ~(1u << src);
+    s->sh->irq_pending &= ~(1u << src);
     poke32(s, SCU_IST, peek32(s, SCU_IST) & ~scu_status_bit(src));
 }
 #else
@@ -154,7 +154,7 @@ static void scu_latch_update(Saturn *s)
 
 static void raise_irq(Saturn *s, unsigned source)
 {
-    s->state.irq_pending |= 1u << source;
+    s->sh->irq_pending |= 1u << source;
     poke32(s, SCU_IST, peek32(s, SCU_IST) | scu_status_bit(source));
     scu_latch_update(s);
 }
@@ -163,7 +163,7 @@ static void raise_irq(Saturn *s, unsigned source)
 void saturn_scu_dsp_irq(Saturn *s) { raise_irq(s, 5); }
 void saturn_scu_dsp_clear_irq(Saturn *s)
 {
-    s->state.irq_pending &= ~(1u << 5);
+    s->sh->irq_pending &= ~(1u << 5);
     poke32(s, SCU_IST, peek32(s, SCU_IST) & ~(1u << 5));
 }
 
@@ -177,7 +177,7 @@ void saturn_irq_ack(Saturn *s, unsigned source)
 #if SAT_SCU_LATCH
     if (!s->state.in_slave && s->state.scu_isource == source + 1u) { s->state.scu_isource = 0; scu_latch_update(s); return; }
 #endif
-    s->state.irq_pending &= ~(1u << source);
+    s->sh->irq_pending &= ~(1u << source);
     const uint32_t mask = scu_status_bit(source);
     if (mask) poke32(s, SCU_IST, peek32(s, SCU_IST) & ~mask);
 }
@@ -187,9 +187,9 @@ unsigned saturn_irq_level(const Saturn *s, unsigned source)
 {
     if (source == SATURN_IRQ_EXT0) return 7;   // SCU A-bus external interrupt 0
     if (source == SATURN_IRQ_SPRITE) return 2;   // SCU draw end
-    if (source >= SATURN_IRQ_FRT_ICI) return saturn_onchip(&s->state)[0x60] & 15;   // IPRB high byte: FRT 11-8
-    if (source == SATURN_IRQ_WDT) return (saturn_onchip(&s->state)[0xe3] >> 4) & 15;   // IPRA low byte: WDT 7-4
-    if (source > SATURN_IRQ_WDT) return saturn_onchip(&s->state)[0xe2] & 15;   // IPRA high byte: DMAC 11-8
+    if (source >= SATURN_IRQ_FRT_ICI) return s->sh->onchip[0x60] & 15;   // IPRB high byte: FRT 11-8
+    if (source == SATURN_IRQ_WDT) return (s->sh->onchip[0xe3] >> 4) & 15;   // IPRA low byte: WDT 7-4
+    if (source > SATURN_IRQ_WDT) return s->sh->onchip[0xe2] & 15;   // IPRA high byte: DMAC 11-8
     static const uint8_t levels[SATURN_IRQ_COUNT] = { 15, 14, 13, 12, 11, 10, 9, 8, 8, 6, 6, 5, 3 };
     return levels[source];
 }
@@ -198,33 +198,33 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 {
     if (source == SATURN_IRQ_EXT0) return 0x50u;
     if (source == SATURN_IRQ_SPRITE) return 0x4du;
-    if (source == SATURN_IRQ_FRT_ICI) return saturn_onchip(&s->state)[0x66] & 0x7f;   // VCRC: FICV
-    if (source == SATURN_IRQ_FRT_OCI) return saturn_onchip(&s->state)[0x67] & 0x7f;   // VCRC: FOCV
-    if (source == SATURN_IRQ_FRT_OVI) return saturn_onchip(&s->state)[0x68] & 0x7f;   // VCRD: FOVV
-    if (source == SATURN_IRQ_WDT) return saturn_onchip(&s->state)[0xe4] & 0x7f;
-    if (source == SATURN_IRQ_DMAC0) return saturn_onchip(&s->state)[0x1a3] & 0x7f;   // VCRDMA0 $FFFFFFA0
-    if (source == SATURN_IRQ_DMAC1) return saturn_onchip(&s->state)[0x1ab] & 0x7f;   // VCRDMA1 $FFFFFFA8
+    if (source == SATURN_IRQ_FRT_ICI) return s->sh->onchip[0x66] & 0x7f;   // VCRC: FICV
+    if (source == SATURN_IRQ_FRT_OCI) return s->sh->onchip[0x67] & 0x7f;   // VCRC: FOCV
+    if (source == SATURN_IRQ_FRT_OVI) return s->sh->onchip[0x68] & 0x7f;   // VCRD: FOVV
+    if (source == SATURN_IRQ_WDT) return s->sh->onchip[0xe4] & 0x7f;
+    if (source == SATURN_IRQ_DMAC0) return s->sh->onchip[0x1a3] & 0x7f;   // VCRDMA0 $FFFFFFA0
+    if (source == SATURN_IRQ_DMAC1) return s->sh->onchip[0x1ab] & 0x7f;   // VCRDMA1 $FFFFFFA8
     return 0x40u + source;
 }
 
 int saturn_irq_ready(const Saturn *s)
 {
-    if (s->state.irq_hold || (!s->state.irq_pending && !s->state.scu_isource && !(saturn_onchip(&s->state)[0x10] & saturn_onchip(&s->state)[0x11] & 0x0e))) return -1;
+    if (s->sh->irq_hold || (!s->sh->irq_pending && !s->state.scu_isource && !(s->sh->onchip[0x10] & s->sh->onchip[0x11] & 0x0e))) return -1;
     const uint8_t *scu = s->state.scu + 0xa0;   // IMS, read straight from the register image (called for every instruction)
     const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
-    uint32_t pending = s->state.irq_pending & (~ims | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
+    uint32_t pending = s->sh->irq_pending & (~ims | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
     if (ims & 0x8000u) pending &= ~(1u << SATURN_IRQ_EXT0);   // IMS bit 15 masks the A-bus (external) interrupts
-    else pending |= s->state.irq_pending & (1u << SATURN_IRQ_EXT0);
+    else pending |= s->sh->irq_pending & (1u << SATURN_IRQ_EXT0);
     if (ims & 0x2000u) pending &= ~(1u << SATURN_IRQ_SPRITE);   // IMS bit 13 masks the sprite draw end
-    else pending |= s->state.irq_pending & (1u << SATURN_IRQ_SPRITE);
-    const uint8_t frt = saturn_onchip(&s->state)[0x10] & saturn_onchip(&s->state)[0x11];   // TIER & FTCSR: the compare / overflow requests stay while the flag is set
+    else pending |= s->sh->irq_pending & (1u << SATURN_IRQ_SPRITE);
+    const uint8_t frt = s->sh->onchip[0x10] & s->sh->onchip[0x11];   // TIER & FTCSR: the compare / overflow requests stay while the flag is set
     if (frt & 0x0c) pending |= 1u << SATURN_IRQ_FRT_OCI;
     if (frt & 0x02) pending |= 1u << SATURN_IRQ_FRT_OVI;
 #if SAT_SCU_LATCH
     if (!s->state.in_slave && s->state.scu_isource)   // the latched SCU source is the only one on offer, whatever IMS says now
         pending = (pending & ~SCU_SOURCES) | 1u << (s->state.scu_isource - 1u);
 #endif
-    const unsigned mask = (s->state.cpu.sr >> 4) & 15;
+    const unsigned mask = (s->sh->cpu.sr >> 4) & 15;
     pending &= (2u << SATURN_IRQ_SPRITE) - 1u;
     while (pending) {   // lowest source first, as the plain loop did; only the set bits are visited
         const unsigned i = (unsigned)__builtin_ctz(pending);
@@ -243,7 +243,7 @@ static void dmalog_add(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, ui
 {
     uint32_t *e = s->state.dmalog[s->state.dmalog_total++ & 255u];
     e[0] = src; e[1] = dst; e[2] = count; e[3] = add;
-    SAT_EV(s, SAT_EV_DMA, 0, s->state.cpu.pc, src, dst, count);
+    SAT_EV(s, SAT_EV_DMA, 0, s->sh->cpu.pc, src, dst, count);
 }
 
 void saturn_dmalog_export(const Saturn *s, uint8_t *out)
@@ -341,7 +341,7 @@ static void dma(Saturn *s, unsigned channel)
         static int dd = -1;
         if (dd < 0) dd = getenv("DEEPEEL_SAT_DMADBG") != NULL;
         if (dd) fprintf(stderr, "dma ch=%u frame=%llu src=%08x dst=%08x count=%u mode=%08x pc=%08x\n",
-                        channel, (unsigned long long)s->state.frame, src, dst, count, mode, s->state.cpu.pc);
+                        channel, (unsigned long long)s->state.frame, src, dst, count, mode, s->sh->cpu.pc);
     }
     if (mode & DMA_INDIRECT) {
         // Indirect: the write-address register points at a table of {byte count, destination, source|end<<31}.
@@ -386,7 +386,7 @@ void saturn_devices_reset(Saturn *s)
     s->state.smpc_reset_disabled = 1;
     poke32(s, SCU_IMS, 0xbfff);
     // SH7604 on-chip register reset values (hardware manual): SCI SMR/BRR/SCR/TDR/SSR, FRT TIER/OCR/TOCR, bus state controller BCR1/BCR2/WCR.
-    uint8_t *oc = saturn_onchip(&s->state);
+    uint8_t *oc = s->sh->onchip;
     oc[0x01] = 0xff; oc[0x03] = 0xff; oc[0x04] = 0x84;
     oc[0x10] = 0x01; oc[0x14] = 0xff; oc[0x15] = 0xff; oc[0x17] = 0xe0;
     oc[0x1e2] = 0x03; oc[0x1e3] = 0xf0;   // BCR1 $FFFFFFE0
@@ -451,10 +451,10 @@ static inline void wdt_tick(uint8_t *oc, uint32_t *acc, uint32_t *irq_pending, u
 // WTCSR/WTCNT are written as words: $A5xx sets WTCSR (OVF only clears), $5Axx sets WTCNT.
 void saturn_wdt_write(Saturn *s, uint32_t value)
 {
-    uint8_t *csr = &saturn_onchip(&s->state)[0x80], *cnt = &saturn_onchip(&s->state)[0x81];
+    uint8_t *csr = &s->sh->onchip[0x80], *cnt = &s->sh->onchip[0x81];
     const uint8_t lo = (uint8_t)value;
     value &= 0xffffu;   // a word store arrives sign-extended
-    if ((value >> 8) == 0xa5) { *csr = (uint8_t)((*csr & lo & 0x80) | (lo & 0x67)); if (!(*csr & 0x80)) s->state.irq_pending &= ~(1u << SATURN_IRQ_WDT); }
+    if ((value >> 8) == 0xa5) { *csr = (uint8_t)((*csr & lo & 0x80) | (lo & 0x67)); if (!(*csr & 0x80)) s->sh->irq_pending &= ~(1u << SATURN_IRQ_WDT); }
     else if ((value >> 8) == 0x5a) *cnt = lo;
 }
 
@@ -523,7 +523,7 @@ static uint32_t cycles_to_event(const Saturn *s)
 {
     const SaturnState *st = &s->state;
     uint32_t d = saturn_line_cycles(s) - st->video_phase % saturn_line_cycles(s);   // HBlank, VBlank, ACTIVE and FRAME edges sit on line edges
-    const uint8_t *oc = saturn_onchip(st);
+    const uint8_t *oc = s->sh->onchip;
     const unsigned cks = oc[0x16] & 3;
     if (cks != 3) {   // free-running timer: compare matches and overflow
         const unsigned shift = 3 + 2 * cks;
@@ -534,13 +534,13 @@ static uint32_t cycles_to_event(const Saturn *s)
         if (!db) db = 0x10000u;
         uint32_t m = da < db ? da : db;
         if (dov < m) m = dov;
-        const uint64_t c = ((uint64_t)m << shift) - st->frt_acc;
+        const uint64_t c = ((uint64_t)m << shift) - s->sh->frt_acc;
         if (c < d) d = (uint32_t)(c ? c : 1);
     }
     if (oc[0x80] & 0x20) {   // watchdog interval timer
         static const uint8_t shift[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
         const unsigned k = shift[oc[0x80] & 7];
-        const uint64_t c = ((uint64_t)(0x100u - oc[0x81]) << k) - st->wdt_acc;
+        const uint64_t c = ((uint64_t)(0x100u - oc[0x81]) << k) - s->sh->wdt_acc;
         if (c < d) d = (uint32_t)(c ? c : 1);
     }
     // The SH-2 DMAC and the SCU DSP write the work RAM as time passes, and the DSP keeps at most 64 cycles of
@@ -579,17 +579,21 @@ void saturn_flush(Saturn *s)
     s->deadline = cycles_to_event(s);
 }
 
-// A waiting slave only advances its on-chip timers: they run on its parked context, without swapping it in.
+// A waiting slave only advances its on-chip timers: they run on its own context.  It is selected for the call
+// and the SH-2 that was executing is selected again afterwards.
 void saturn_slave_idle(Saturn *s, uint64_t target)
 {
+    const int was = s->state.in_slave;
+    saturn_select(s, 1);
     SaturnState *st = &s->state;
     while (st->slave_cycles < target) {
         const uint64_t gap = target - st->slave_cycles;
         const unsigned cycles = gap > 0x10000 ? 0x10000u : (unsigned)gap;
-        frt_tick(st->slave.onchip, &st->slave.frt_acc, cycles);
-        wdt_tick(st->slave.onchip, &st->slave.wdt_acc, &st->slave.irq_pending, cycles);
+        frt_tick(s->sh->onchip, &s->sh->frt_acc, cycles);
+        wdt_tick(s->sh->onchip, &s->sh->wdt_acc, &s->sh->irq_pending, cycles);
         st->slave_cycles += cycles;
     }
+    saturn_select(s, was);
 }
 
 static void frame_end(Saturn *s);
@@ -688,9 +692,9 @@ static inline uint32_t line_of(Saturn *s, uint32_t phase, uint32_t lc, uint32_t 
 
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
-    uint8_t *oc = saturn_onchip(&s->state);
-    frt_tick(oc, &s->state.frt_acc, cycles);
-    wdt_tick(oc, &s->state.wdt_acc, &s->state.irq_pending, cycles);
+    uint8_t *oc = s->sh->onchip;
+    frt_tick(oc, &s->sh->frt_acc, cycles);
+    wdt_tick(oc, &s->sh->wdt_acc, &s->sh->irq_pending, cycles);
     // The SCU DSP runs on the shared bus clock, whichever SH-2 is executing.
     saturn_scudsp_tick(s, cycles);
     if (s->state.in_slave) { s->state.slave_cycles += cycles; return; }   // the slave only advances its own on-chip timers
@@ -881,11 +885,9 @@ static void frame_end(Saturn *s)
     {   // diagnostic: DEEPEEL_SAT_PCSAMPLE=1 prints one master PC sample per frame
         static int ps = -1;
         if (ps < 0) ps = getenv("DEEPEEL_SAT_PCSAMPLE") != NULL;
-        if (ps) {   // while the slave is swapped in the master's context parks in state.slave
-            const unsigned mpc = s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc;
-            const unsigned spc = s->state.in_slave ? s->state.cpu.pc : s->state.slave.cpu.pc;
-            const SaturnCpu *mc = s->state.in_slave ? &s->state.slave.cpu : &s->state.cpu;
-            const SaturnCpu *sc = s->state.in_slave ? &s->state.cpu : &s->state.slave.cpu;
+        if (ps) {   // the two contexts never move: whichever SH-2 executes, both are read in place
+            const unsigned mpc = s->state.sh2[0].cpu.pc, spc = s->state.sh2[1].cpu.pc;
+            const SaturnCpu *mc = &s->state.sh2[0].cpu, *sc = &s->state.sh2[1].cpu;
             fprintf(stderr, "pc m %06x pr %06x gbr %06x s %06x spr %06x%s (frame %llu)\n", mpc, mc->pr, mc->gbr, spc, sc->pr,
                     s->state.in_slave ? " in-slave" : "", (unsigned long long)s->state.frame);
         }
@@ -966,11 +968,9 @@ static void frame_end(Saturn *s)
         static int pd = -1;
         if (pd < 0) pd = getenv("DEEPEEL_SAT_PCDUMP") != NULL;
         if (pd && s->state.frame == 2200) {
-            const unsigned *r = s->state.in_slave ? s->state.slave.cpu.r : s->state.cpu.r;
+            const SaturnCpu *c = &s->state.sh2[0].cpu;   // the master's registers, whichever SH-2 executes
             fprintf(stderr, "regs r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x r14=%08x pc=%06x pr=%08x\n",
-                    r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[14],
-                    s->state.in_slave ? s->state.slave.cpu.pc : s->state.cpu.pc,
-                    s->state.in_slave ? s->state.slave.cpu.pr : s->state.cpu.pr);
+                    c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], c->r[14], c->pc, c->pr);
             for (unsigned i = 0; i < 0x200; i += 16) {
                 fprintf(stderr, "%06x:", 0x06003000 + i);
                 for (unsigned j = 0; j < 16; j += 2)
@@ -1106,7 +1106,7 @@ static void smpc_command(Saturn *s, uint8_t command)
         if (dbg) fprintf(stderr, "smpc cmd=%02x frame=%llu phase=%u clock=%llu ireg0=%02x ireg1=%02x pad=%04x pc=%08x\n", command,
                          (unsigned long long)s->state.frame, s->state.video_phase,
                          (unsigned long long)s->state.cycles,
-                         s->state.smpc[0x01], s->state.smpc[0x03], s->state.pad[0], (unsigned)s->state.cpu.pc);
+                         s->state.smpc[0x01], s->state.smpc[0x03], s->state.pad[0], (unsigned)s->sh->cpu.pc);
     }
     s->state.smpc[SMPC_OREG31] = command;
     s->state.intback_next = 0;
@@ -1140,7 +1140,7 @@ static void smpc_command(Saturn *s, uint8_t command)
         memset(s->state.vdp2_regs + 0x00, 0, 2);    // TVMD
         memset(s->state.vdp2_regs + 0x0e, 0, 2);    // RAMCTL
         memset(s->state.vdp2_regs + 0x20, 0, 2);    // BGON
-        s->state.irq_pending = 0;
+        s->sh->irq_pending = 0;
         s->state.scu_isource = 0;
         poke32(s, SCU_IMS, 0xbfff);
         // Saturnus smpc.cpp: the command waits for three VBlank-in edges (!vb, vb, !vb, vb, !vb, vb), then the new clock divisor and the
@@ -1157,8 +1157,11 @@ static void smpc_command(Saturn *s, uint8_t command)
     }
     if (command == 0x02u || command == 0x03u) {   // SSHON / SSHOFF
         if (command == 0x02u && !s->state.slave_on) {   // power-on reset of the slave SH-2
-            SaturnSh2Side *p = &s->state.slave;
-            memset(p, 0, sizeof *p);
+            SaturnSh2 *p = &s->state.sh2[1];
+            // As before the dedicated contexts: the reset clears the parked context, its on-chip block, the pending
+            // on-chip interrupts and the timer phases (everything up to the bus deadlines); the cache and the deadlines
+            // keep their contents.
+            memset(p, 0, offsetof(SaturnSh2, ma_until));
             p->cpu.sr = 0xf0;
             // SH7604 reset values as for the master, except BCR1.MASTER (bit 15) which is set on the slave: the BIOS reset code reads it
             // to tell the two CPUs apart (the master runs the cold start that clears work RAM, the slave waits for its entry)
@@ -1189,7 +1192,7 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
             static int cc = -1; if (cc < 0) cc = getenv("DEEPEEL_SAT_CDCMD") != NULL;
             if (cc) fprintf(stderr, "cdcmd f=%llu phase=%u reg=%x v=%04x pc=%08x cy=%llu\n",
                             (unsigned long long)s->state.frame, s->state.video_phase,
-                            (unsigned)((addr - SATURN_CD_REGS) & 0x3f), (unsigned)value, (unsigned)s->state.cpu.pc, (unsigned long long)s->state.cycles);
+                            (unsigned)((addr - SATURN_CD_REGS) & 0x3f), (unsigned)value, (unsigned)s->sh->cpu.pc, (unsigned long long)s->state.cycles);
         }
         saturn_cd_write(s, address, width, value); return;
     }
@@ -1227,7 +1230,7 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
             if (sd < 0) sd = getenv("DEEPEEL_SAT_SCUDBG") != NULL;
             if (sd && addr - SATURN_SCU == 0x80 && width == 4 && (value & 0x10000))
                 fprintf(stderr, "scudsp start frame=%llu pc=%08x pr=%08x p=%08x\n",
-                        (unsigned long long)s->state.frame, s->state.cpu.pc, s->state.cpu.pr, (unsigned)value);
+                        (unsigned long long)s->state.frame, s->sh->cpu.pc, s->sh->cpu.pr, (unsigned)value);
         }
         saturn_scudsp_write(s, addr, width, value);
         return;
@@ -1242,7 +1245,8 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         const uint32_t pending = (retained & ((1u << SATURN_IRQ_COUNT) - 1)) |
                                  ((retained & scu_status_bit(SATURN_IRQ_SPRITE)) ? 1u << SATURN_IRQ_SPRITE : 0) |
                                  ((retained & scu_status_bit(SATURN_IRQ_EXT0)) ? 1u << SATURN_IRQ_EXT0 : 0);
-        s->state.irq_pending = (s->state.irq_pending & ~scu_sources) | pending;
+        s->sh->irq_pending &= ~scu_sources | pending;
+
     }
     if (addr - SATURN_SCU < 0x60 && ((addr - SATURN_SCU) & 0x1f) == 0x10 &&
         (value & 1) && (peek32(s, addr + 4) & 7) == 7) {

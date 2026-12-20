@@ -92,21 +92,21 @@ int saturn_hle_load_game(Saturn *s, const SaturnImage *image)
     const uint8_t *header = disc_header(image);
     uint32_t dest = saturn_physical(saturn_hle_read32(s, 0x060002b0u));
     if (!header || memcmp(header, "SEGA SEGASATURN ", 16)) {
-        s->state.cpu.r[0] = 1;
+        s->sh->cpu.r[0] = 1;
         return HLE_RETURN_NORMAL;
     }
     if (!dest) dest = saturn_physical(be32(header + 0xf0));
     if (!dest) dest = 0x060002b0u;
     uint32_t lba = 0, size = 0;
     if (!first_root_extent(image, &lba, &size)) {
-        s->state.cpu.r[0] = 0; /* no first root file: an IP-only disc is valid */
+        s->sh->cpu.r[0] = 0; /* no first root file: an IP-only disc is valid */
         return HLE_RETURN_NORMAL;
     }
     if (size > SATURN_WRAM_SIZE || (dest & 1u) || !load_range(s, image, lba, size, dest)) {
-        s->state.cpu.r[0] = 2;
+        s->sh->cpu.r[0] = 2;
         return HLE_RETURN_NORMAL;
     }
-    s->state.cpu.r[0] = 0;
+    s->sh->cpu.r[0] = 0;
     return HLE_RETURN_NORMAL;
 }
 
@@ -129,12 +129,12 @@ static int issue_cd_command(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3,
 int saturn_hle_cd_chkmpeg(Saturn *s, SaturnHle *h)
 {
     if (!h || !h->mpeg_present) {
-        s->state.cpu.r[0] = 0;
+        s->sh->cpu.r[0] = 0;
         return HLE_RETURN_NORMAL;
     }
     issue_cd_command(s, 0xe000, 0, 0, 0); /* Authenticate Device */
     issue_cd_command(s, 0xe100, 0, 0, 0); /* Get Device Authentication Status */
-    s->state.cpu.r[0] = 1;
+    s->sh->cpu.r[0] = 1;
     return HLE_RETURN_NORMAL;
 }
 
@@ -145,7 +145,7 @@ int saturn_hle_cd_load_game(Saturn *s, SaturnHle *h)
 
 int saturn_hle_cd_status_query(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     /* Oracle BIOS US 1.00a (fixture, 207 steps): r0=-2, r1..r3 observed. */
     c->r[0] = 0xfffffffeu;
@@ -157,7 +157,7 @@ int saturn_hle_cd_status_query(Saturn *s, SaturnHle *h)
 
 int saturn_hle_cd_status_3126(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     /* Oracle BIOS US 1.00a (fixture, 558904 steps). */
     c->r[0] = 0;
@@ -169,7 +169,7 @@ int saturn_hle_cd_status_3126(Saturn *s, SaturnHle *h)
 
 int saturn_hle_cd_disc_info(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     /* Oracle BIOS US 1.00a (fixture, 152435 steps). */
     c->r[0] = 0;
@@ -181,7 +181,7 @@ int saturn_hle_cd_disc_info(Saturn *s, SaturnHle *h)
 
 int saturn_hle_cd_buffer_state(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const SaturnCd *cd = &s->state.cdb;
     (void)h;
     c->r[0] = cd->buf_count;
@@ -193,7 +193,7 @@ int saturn_hle_cd_buffer_state(Saturn *s, SaturnHle *h)
 
 int saturn_hle_cd_transfer_state(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const SaturnCd *cd = &s->state.cdb;
     (void)h;
     c->r[0] = cd->buf_count ? cd->buf_fad[0] : 0u;

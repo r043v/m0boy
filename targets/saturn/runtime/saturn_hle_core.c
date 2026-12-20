@@ -227,7 +227,7 @@ int saturn_hle_dispatch(Saturn *s, uint32_t pc)
     if (!h || !h->active || s->bios) return 0;
     const HleService *svc = find_service(s, pc);
     if (!svc || !svc->handler) return 0;
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     h->current = svc;
     h->current_pc = canonical_pc(s, pc);
     h->service_calls++;

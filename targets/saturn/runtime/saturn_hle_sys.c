@@ -77,7 +77,7 @@ static void hle_init_scu_registers(Saturn *s)
 
 int saturn_hle_sys_chgsysck(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const unsigned mode = c->r[4] & 1u;
     (void)h;
     if (s->owed) saturn_flush(s);
@@ -106,7 +106,7 @@ int saturn_hle_sys_chgsysck(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_initscu(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     if (s->owed) saturn_flush(s);
     hle_init_scu_registers(s);
@@ -125,7 +125,7 @@ int saturn_hle_sys_initscu(Saturn *s, SaturnHle *h)
 
 static void hle_scu_write_masks(Saturn *s, uint32_t ims, uint32_t ist_source)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t old_sr = c->sr;
     c->sr = (c->sr & 0xffffff0fu) | 0x00f0u;
     saturn_bus_write(s, 0x06000348u, 4, ims);
@@ -139,7 +139,7 @@ static void hle_scu_write_masks(Saturn *s, uint32_t ims, uint32_t ist_source)
 
 int saturn_hle_sys_setscuim(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t mask = c->r[4];
     hle_scu_write_masks(s, mask, mask);
     c->r[0] = sign16(mask);
@@ -149,7 +149,7 @@ int saturn_hle_sys_setscuim(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_chgscuim(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t and_mask = c->r[4], or_mask = c->r[5];
     const uint32_t shadow = saturn_hle_read32(s, 0x06000348u);
     const uint32_t ims = (shadow & and_mask) | or_mask;
@@ -162,20 +162,20 @@ int saturn_hle_sys_chgscuim(Saturn *s, SaturnHle *h)
 int saturn_hle_sys_getscuim(Saturn *s, SaturnHle *h)
 {
     (void)h;
-    s->state.cpu.r[0] = saturn_hle_read32(s, 0x06000348u);
+    s->sh->cpu.r[0] = saturn_hle_read32(s, 0x06000348u);
     return HLE_RETURN_NORMAL;
 }
 
 int saturn_hle_sys_chk_mpeg(Saturn *s, SaturnHle *h)
 {
     (void)s;
-    s->state.cpu.r[0] = h && h->mpeg_present ? 1u : 0u;
+    s->sh->cpu.r[0] = h && h->mpeg_present ? 1u : 0u;
     return HLE_RETURN_NORMAL;
 }
 
 int saturn_hle_sys_fill(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t dst = c->r[4], count = c->r[5], value = c->r[6];
     (void)h;
     if (count && !in_wram(dst, count)) { c->r[0] = 0; return HLE_RETURN_NORMAL; }
@@ -186,7 +186,7 @@ int saturn_hle_sys_fill(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_copy(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t dst = c->r[4], src = c->r[5], count = c->r[6];
     (void)h;
     if (count && (!in_wram(dst, count) || !in_wram(src, count))) { c->r[0] = 0; return HLE_RETURN_NORMAL; }
@@ -202,15 +202,15 @@ int saturn_hle_sys_clear_ist(Saturn *s, SaturnHle *h)
 {
     saturn_hle_write32(s, HLE_IST_CLEAR, 0);
     saturn_bus_write(s, SATURN_SCU + 0xa4, 4, 0);
-    s->state.irq_pending &= ~((1u << SATURN_IRQ_COUNT) - 1u | 1u << SATURN_IRQ_SPRITE | 1u << SATURN_IRQ_EXT0);
-    s->state.cpu.r[0] = 0;
+    s->sh->irq_pending &= ~((1u << SATURN_IRQ_COUNT) - 1u | 1u << SATURN_IRQ_SPRITE | 1u << SATURN_IRQ_EXT0);
+    s->sh->cpu.r[0] = 0;
     (void)h;
     return HLE_RETURN_NORMAL;
 }
 
 int saturn_hle_sys_chguipr(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t src = c->r[4], dst = HLE_MASK_TABLE;
     (void)h;
     for (unsigned i = 0; i < 32; i++) {
@@ -241,7 +241,7 @@ static int vector_target(Saturn *s, const SaturnCpu *c, uint32_t num,
 /* SYS_GETSINT: vector registered in the ordinary VBR table (master or slave with Num+$100). */
 int saturn_hle_sys_getuint(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     uint32_t slot = 0; unsigned idx = 0;
     (void)h;
     c->r[0] = vector_target(s, c, c->r[4], &slot, &idx) ? saturn_bus_read(s, slot, 4) : 0;
@@ -251,7 +251,7 @@ int saturn_hle_sys_getuint(Saturn *s, SaturnHle *h)
 /* SYS_GETUINT: SCU interrupt routine table at $06000900 + vector*4. */
 int saturn_hle_sys_getuint_default(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t idx = c->r[4];
     (void)h;
     c->r[0] = idx >= 0x40u && idx <= 0x5fu ? saturn_bus_read(s, 0x06000900u + idx * 4u, 4) : 0;
@@ -261,7 +261,7 @@ int saturn_hle_sys_getuint_default(Saturn *s, SaturnHle *h)
 /* SYS_SETSINT: handler 0 restores the default (SCU default routine or dummy RTE). */
 int saturn_hle_sys_setuint(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t num = c->r[4];
     uint32_t handler = c->r[5], slot = 0;
     unsigned idx = 0;
@@ -275,7 +275,7 @@ int saturn_hle_sys_setuint(Saturn *s, SaturnHle *h)
 /* SYS_SETUINT: handler 0 installs the default dummy SCU handler. */
 int saturn_hle_sys_setuint_default(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t idx = c->r[4];
     uint32_t handler = c->r[5];
     (void)h;
@@ -288,7 +288,7 @@ int saturn_hle_sys_setuint_default(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_tassem(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t addr = 0x06000b00u + c->r[4];
     const uint8_t old = (uint8_t)saturn_bus_read(s, addr, 1);
     saturn_bus_write(s, addr, 1, old | 0x80u);
@@ -299,7 +299,7 @@ int saturn_hle_sys_tassem(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_clrsem(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t addr = 0x06000b00u + c->r[4];
     saturn_bus_write(s, addr, 1, 0);
     c->r[0] = 0x06000b00u;
@@ -310,21 +310,21 @@ int saturn_hle_sys_clrsem(Saturn *s, SaturnHle *h)
 int saturn_hle_sys_trivial(Saturn *s, SaturnHle *h)
 {
     (void)h;
-    s->state.cpu.r[0] = 0;
+    s->sh->cpu.r[0] = 0;
     return HLE_RETURN_NORMAL;
 }
 
 /* Region/language/clock helpers exposed by the work-area table. */
 int saturn_hle_sys_region(Saturn *s, SaturnHle *h)
 {
-    s->state.cpu.r[0] = hle_region_code(s, h);
-    s->state.cpu.r[1] = hle_area_char(h);
+    s->sh->cpu.r[0] = hle_region_code(s, h);
+    s->sh->cpu.r[1] = hle_area_char(h);
     return HLE_RETURN_NORMAL;
 }
 
 int saturn_hle_sys_language(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     c->r[0] = s->state.smem[3] & 0x0fu;
     c->r[1] = hle_area_char(h);
     return HLE_RETURN_NORMAL;
@@ -332,7 +332,7 @@ int saturn_hle_sys_language(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_region_query(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     /* Oracle BIOS US 1.00a (fixture, frame 73): returns -1, r1=0. */
     c->r[0] = 0xffffffffu;
@@ -342,7 +342,7 @@ int saturn_hle_sys_region_query(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_clock_query(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     /* Oracle BIOS US 1.00a (fixture, frame 73): returns -1, r1=0. */
     c->r[0] = 0xffffffffu;
@@ -352,7 +352,7 @@ int saturn_hle_sys_clock_query(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_video_query(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     /* Oracle BIOS US 1.00a: 5-step routine, returns -1 and leaves r1-r3. */
     c->r[0] = 0xffffffffu;
@@ -362,7 +362,7 @@ int saturn_hle_sys_video_query(Saturn *s, SaturnHle *h)
 int saturn_hle_sys_getsysck(Saturn *s, SaturnHle *h)
 {
     (void)h;
-    s->state.cpu.r[0] = saturn_hle_read32(s, 0x06000324u) & 1u;
+    s->sh->cpu.r[0] = saturn_hle_read32(s, 0x06000324u) & 1u;
     return HLE_RETURN_NORMAL;
 }
 
@@ -371,13 +371,13 @@ int saturn_hle_sys_reset_priority(Saturn *s, SaturnHle *h)
     (void)h;
     for (unsigned i = 0; i < 32; i++)
         saturn_bus_write(s, 0x06000a00u + i * 4u, 4, HLE_DEFAULT_HANDLER);
-    s->state.cpu.r[0] = HLE_DEFAULT_HANDLER;
+    s->sh->cpu.r[0] = HLE_DEFAULT_HANDLER;
     return HLE_RETURN_NORMAL;
 }
 
 int saturn_hle_sys_init_helper(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t old_sr = c->sr;
     const uint32_t mode = c->r[4] & 1u;
     saturn_hle_sys_chgsysck(s, h);
@@ -394,7 +394,7 @@ int saturn_hle_sys_init_helper(Saturn *s, SaturnHle *h)
    sound contract in saturn_hle_sound.c. */
 int saturn_hle_sys_sound_command(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     c->r[0] = 0;
     c->r[1] = 0x000001a4u;
@@ -405,7 +405,7 @@ int saturn_hle_sys_sound_command(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_sound_directory(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     /* Oracle BIOS US 1.00a (fixture, 372 steps): returns -1, r1=0. */
     c->r[0] = 0xffffffffu;
@@ -415,7 +415,7 @@ int saturn_hle_sys_sound_directory(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_sound_status(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     /* Oracle BIOS US 1.00a (fixture, 216 steps): error -2, r1 preserved. */
     c->r[0] = 0xfffffffeu;
@@ -430,7 +430,7 @@ int saturn_hle_sys_execdmp(Saturn *s, SaturnHle *h)
        Match that contract by parking on the generated idle loop and flagging
        the shell transition instead of returning a fabricated success. */
     if (h) { h->shell_entered = 1; h->events++; }
-    s->state.cpu.pc = HLE_SLAVE_IDLE;
+    s->sh->cpu.pc = HLE_SLAVE_IDLE;
     return HLE_RETURN_PC_SET;
 }
 
@@ -443,7 +443,7 @@ int saturn_hle_sys_public_init(Saturn *s, SaturnHle *h)
     saturn_bus_write(s, SATURN_VDP1_REGS + 0, 2, 0);
     saturn_bus_write(s, SATURN_VDP1_REGS + 2, 2, 0);
     saturn_bus_write(s, SATURN_VDP1_REGS + 4, 2, 0);
-    s->state.cpu.r[0] = 0;
+    s->sh->cpu.r[0] = 0;
     return HLE_RETURN_NORMAL;
 }
 
@@ -451,7 +451,7 @@ int saturn_hle_sys_public_init(Saturn *s, SaturnHle *h)
    VDP2 VRAM at $05E00E20, or copy R6 bytes from R4 to VDP2 VRAM at R5. */
 int saturn_hle_sys_public_font(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     (void)h;
     if (c->r[4] && c->r[5] && c->r[6]) {
         const uint32_t src = c->r[4], dst = c->r[5], count = c->r[6];
@@ -474,7 +474,7 @@ int saturn_hle_sys_public_font(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_public_text(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t src = c->r[4], dst = c->r[5];
     const uint32_t count = c->r[6];
     (void)h;
@@ -496,14 +496,14 @@ int saturn_hle_sys_public_reset(Saturn *s, SaturnHle *h)
     (void)h;
     if (s->owed) saturn_flush(s);
     saturn_devices_reset(s);
-    s->state.cpu.r[0] = 0;
+    s->sh->cpu.r[0] = 0;
     s->deadline = 0;
     return HLE_RETURN_NORMAL;
 }
 
 int saturn_hle_sys_lzss(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->state.cpu;
+    SaturnCpu *c = &s->sh->cpu;
     const uint32_t src = c->r[4], dest_slot = c->r[5];
     uint32_t dst = saturn_hle_read32(s, dest_slot);
     uint32_t cap = c->r[6];
@@ -558,7 +558,7 @@ int saturn_hle_sys_lzss(Saturn *s, SaturnHle *h)
 int saturn_hle_svc_legacy_420(Saturn *s, SaturnHle *h)
 {
     s->state.master_nmi_pending = 0;
-    s->state.cpu.r[0] = 0;
+    s->sh->cpu.r[0] = 0;
     if (h) h->events++;
     return HLE_RETURN_NORMAL;
 }
@@ -566,10 +566,10 @@ int saturn_hle_svc_legacy_420(Saturn *s, SaturnHle *h)
 int saturn_hle_svc_legacy_1cf4(Saturn *s, SaturnHle *h)
 {
     /* Default SCU VBlank handler: acknowledge source 0 in IST and the latch. */
-    s->state.irq_pending &= ~(1u << 0);
+    s->sh->irq_pending &= ~(1u << 0);
     const uint32_t ist = saturn_hle_read32(s, SATURN_SCU + 0xa4) & ~1u;
     saturn_bus_write(s, SATURN_SCU + 0xa4, 4, ist);
-    s->state.cpu.r[0] = 0;
+    s->sh->cpu.r[0] = 0;
     if (h) h->events++;
     return HLE_RETURN_NORMAL;
 }
@@ -582,6 +582,6 @@ int saturn_hle_svc_vblank(Saturn *s, SaturnHle *h)
 int saturn_hle_svc_legacy_wram_646(Saturn *s, SaturnHle *h)
 {
     (void)h;
-    s->state.cpu.r[0] = 0;
+    s->sh->cpu.r[0] = 0;
     return HLE_RETURN_NORMAL;
 }

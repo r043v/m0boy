@@ -171,7 +171,7 @@ static void boot_security_progress(Saturn *s, unsigned frame, unsigned total)
 
 static void boot_full_start(Saturn *s, SaturnHle *h)
 {
-    h->boot_entry_cpu = s->state.cpu;
+    h->boot_entry_cpu = s->state.sh2[0].cpu;
     memcpy(h->boot_saved_vdp2_regs, s->state.vdp2_regs, sizeof h->boot_saved_vdp2_regs);
     /* Calibrated on the US 1.00a DSY timeline (RTC set): TVMD stays off
        during the initial dark phase. */
@@ -179,7 +179,7 @@ static void boot_full_start(Saturn *s, SaturnHle *h)
     h->boot_full = 1;
     h->boot_phase = SATURN_HLE_BOOT_PHASE_DARK;
     h->boot_frame = 0;
-    s->state.cpu.pc = HLE_SLAVE_IDLE;
+    s->state.sh2[0].cpu.pc = HLE_SLAVE_IDLE;
 }
 
 static void boot_full_finish(Saturn *s, SaturnHle *h)
@@ -192,7 +192,7 @@ static void boot_full_finish(Saturn *s, SaturnHle *h)
     h->boot_phase = SATURN_HLE_BOOT_PHASE_NONE;
     h->boot_full = 0;
     h->boot_frame = 0;
-    s->state.cpu = h->boot_entry_cpu;
+    s->state.sh2[0].cpu = h->boot_entry_cpu;
     h->events++;
 }
 
@@ -262,9 +262,9 @@ static int seed_common(Saturn *s, const SaturnImage *image, SaturnBiosProfile pr
     saturn_hle_smpc_boot(s, h);
     saturn_hle_devices_boot(s, h);
     saturn_hle_sound_boot_state(s, h);
-    s->state.cpu.r[15] = 0x06002000u;
-    s->state.cpu.sr = 0;
-    s->state.cpu.vbr = SATURN_WRAM_H;
+    s->state.sh2[0].cpu.r[15] = 0x06002000u;
+    s->state.sh2[0].cpu.sr = 0;
+    s->state.sh2[0].cpu.vbr = SATURN_WRAM_H;
     s->state.smpc_time_set = 1;
     h->boot_full = 0;
     h->boot_phase = SATURN_HLE_BOOT_PHASE_NONE;
@@ -311,8 +311,8 @@ int saturn_hle_boot_mode(Saturn *s, const SaturnImage *image, SaturnBiosProfile 
         !memcmp(image->disc + image->sector_header, "SEGA SEGASATURN ", 16)) {
         uint32_t entry = 0, stack = 0;
         if (!saturn_hle_boot_load_disc(s, image, &entry, &stack)) return 0;
-        s->state.cpu.pc = image->entry ? image->entry : SATURN_IP_ENTRY;
-        if (!s->state.cpu.r[15] && stack) s->state.cpu.r[15] = stack;
+        s->state.sh2[0].cpu.pc = image->entry ? image->entry : SATURN_IP_ENTRY;
+        if (!s->state.sh2[0].cpu.r[15] && stack) s->state.sh2[0].cpu.r[15] = stack;
     }
     if (!seed_common(s, image, profile)) return 0;
     if (mode == SATURN_HLE_BOOT_FULL) boot_full_start(s, h);

@@ -13,16 +13,30 @@ uint32_t saturn_physical(uint32_t addr)
     return saturn_bus_address(addr);
 }
 
+/* The memory hash addresses a state byte by the exchange layout (SaturnStateDump, saturn.h): the hash of a machine
+ * does not depend on where the live state keeps a region.  The two layouts differ only around the SH-2 cores: the
+ * head (up to `cdb`) has another size, and the master's on-chip block, which followed `backup`, lives in its
+ * SaturnSh2.  A hash address is turned into the live byte by hash_to_live(); it is 0 for an address no region answers. */
+#define HASH_ONCHIP offsetof(SaturnStateDump, onchip)   /* the master's on-chip block; the slave's hashes at the same addresses */
+#define HASH_TO_LIVE (offsetof(SaturnState, cdb) - offsetof(SaturnStateDump, cdb))   /* from `cdb` to the end of `backup` */
+#define HASH_TO_LIVE_AFTER (offsetof(SaturnState, bios_default_vectors) - offsetof(SaturnStateDump, bios_default_vectors))   /* from `bios_default_vectors` on */
+
+static inline const uint8_t *hash_to_live(const Saturn *s, size_t hash)
+{
+    if (hash - HASH_ONCHIP < 0x200u) return s->state.sh2[0].onchip + (hash - HASH_ONCHIP);
+    return (const uint8_t *)&s->state + hash + (hash < HASH_ONCHIP ? HASH_TO_LIVE : HASH_TO_LIVE_AFTER);
+}
+
 static size_t bus_offset(const Saturn *s, uint32_t addr)
 {
     const uint32_t a = saturn_physical(addr);
 #define REGION(base, member) \
-    if (a - (base) < sizeof(((SaturnState *)0)->member)) \
-        return offsetof(SaturnState, member) + (a - (base))
+    if (a - (base) < sizeof(((SaturnStateDump *)0)->member)) \
+        return offsetof(SaturnStateDump, member) + (a - (base))
     if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE)
-        return offsetof(SaturnState, wram) + (a - SATURN_WRAM_L);
+        return offsetof(SaturnStateDump, wram) + (a - SATURN_WRAM_L);
     if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE)
-        return offsetof(SaturnState, wram) + SATURN_WRAM_SIZE + (a - SATURN_WRAM_H);
+        return offsetof(SaturnStateDump, wram) + SATURN_WRAM_SIZE + (a - SATURN_WRAM_H);
     if (s->cart_ram_enabled) { REGION(SATURN_CART_RAM_BASE, cart_ram); }
     REGION(0x00000000u, bios);
     REGION(SATURN_BIOS_VECTOR_DEFAULTS, bios_default_vectors);
@@ -30,7 +44,7 @@ static size_t bus_offset(const Saturn *s, uint32_t addr)
     REGION(0x00180000u, backup);
     // The block's registers sit once at $25890000-$2589003F: elsewhere in CS2 nothing answers (the Yabause oracle reads $FF there
     // and ignores writes), which is how the NetLink kernel finds no modem when it echo-tests the UART scratch register at $25895001.
-    if (a - 0x05890000u < sizeof(((SaturnState *)0)->cd)) return offsetof(SaturnState, cd) + (a - 0x05890000u);
+    if (a - 0x05890000u < sizeof(((SaturnStateDump *)0)->cd)) return offsetof(SaturnStateDump, cd) + (a - 0x05890000u);
     REGION(0x05a00000u, sound);
     REGION(0x05b00000u, scsp);
     REGION(SATURN_VDP1, vdp1);
@@ -74,6 +88,7 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     s->bios = bios; s->bios_size = bios_size;
     s->disc_toc = disc_toc;
     s->disc = disc; s->disc_size = disc_size; s->disc_sector = disc_sector; s->disc_header = disc_header;
+    saturn_select(s, 0);   // the master executes: the reset below sets its registers and its on-chip block
     if (bios && bios_size >= 8) {   // power-on reset: PC and SP come from the BIOS vector table
         pc = ((uint32_t)bios[0] << 24) | (uint32_t)bios[1] << 16 | (uint32_t)bios[2] << 8 | bios[3];
         sp = ((uint32_t)bios[4] << 24) | (uint32_t)bios[5] << 16 | (uint32_t)bios[6] << 8 | bios[7];
@@ -82,10 +97,10 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
         const char *e = getenv("DEEPEEL_SAT_BUS_CACHE");
         s->bus_cache = !e || atoi(e) != 0;
     }
-    s->state.cpu.pc = pc;
-    s->state.cpu.r[15] = sp;
-    s->state.cpu.sr = 0xf0;
-    s->state.cpu.vbr = 0x06000000u;   // the BIOS leaves VBR on the work RAM vector table that the disc fills
+    s->sh->cpu.pc = pc;
+    s->sh->cpu.r[15] = sp;
+    s->sh->cpu.sr = 0xf0;
+    s->sh->cpu.vbr = 0x06000000u;   // the BIOS leaves VBR on the work RAM vector table that the disc fills
     {   // VDP1 power-on contents as Saturnus (vdp1.cpp Reset, which the TAS reference runs): VRAM words 0x8000 every 16th, else
         // 0x5555 (odd) / 0xAAAA (even); both framebuffers 0xFFFF.  The erase window only clears part of the framebuffer, so
         // the columns beyond it (x >= 320 in a 320-dot mode) keep this pattern and show once the game widens the mode.
@@ -150,12 +165,13 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) return s->state.wram[a - SATURN_WRAM_L];
     }
     // the SH-2's own registers: the divider and the timers are polled in tight loops
-    if (addr >= SATURN_ONCHIP_BASE) return saturn_onchip(&s->state)[onchip_offset(addr)];
+    if (addr >= SATURN_ONCHIP_BASE) return s->sh->onchip[addr - SATURN_ONCHIP_BASE];
     if (s->hle && !s->bios) {
         uint8_t hle_byte = 0;
         const uint32_t physical = saturn_physical(addr);
         if (physical < 0x80000u && saturn_hle_rom_read_byte(s, physical, &hle_byte)) return hle_byte;
     }
+
     if (s->bios) {
         const uint32_t a = saturn_physical(addr);
         if (a < s->bios_size) return s->bios[a];
@@ -173,9 +189,8 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
     // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
     // a game that reads 0 there believes a NetLink modem is plugged in and waits for it.
     if (!offset) { const uint32_t a = saturn_physical(addr); if (backup_cart() && a - 0x04000000u < 0x01000000u) return backup_read(a); return a - 0x02000000u < 0x03000000u || a - 0x05800000u < 0x00100000u ? 0xff : 0; }
-    if (s->state.in_slave && offset - offsetof(SaturnState, onchip) < sizeof s->state.onchip)
-        return s->state.slave.onchip[offset - offsetof(SaturnState, onchip)];
-    return ((const uint8_t *)&s->state)[offset];
+    if (s->state.in_slave && offset - HASH_ONCHIP < 0x200u) return s->sh->onchip[offset - HASH_ONCHIP];
+    return *hash_to_live(s, offset);
 }
 
 // Every changing store (byte or wider) passes here: the VBlank display view keeps the shown VRAM/CRAM byte
@@ -183,8 +198,8 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
 static inline void note_write(Saturn *s, size_t offset, uint8_t old, uint8_t value)
 {
     if (s->view.collecting) {   // VBlank writes to VRAM/CRAM: keep the shown byte
-        size_t o = offset - offsetof(SaturnState, vdp2);
-        if (o >= sizeof s->state.vdp2) { o = offset - offsetof(SaturnState, cram); if (o < sizeof s->state.cram) o += sizeof s->state.vdp2; else o = ~(size_t)0; }
+        size_t o = offset - offsetof(SaturnStateDump, vdp2);
+        if (o >= sizeof s->state.vdp2) { o = offset - offsetof(SaturnStateDump, cram); if (o < sizeof s->state.cram) o += sizeof s->state.vdp2; else o = ~(size_t)0; }
         if (o != ~(size_t)0) {
             if (s->view.count < (1u << 16)) { s->view.offset[s->view.count] = (uint32_t)o; s->view.old[s->view.count++] = old; }
             else s->view.valid = 0;
@@ -194,10 +209,9 @@ static inline void note_write(Saturn *s, size_t offset, uint8_t old, uint8_t val
 
 static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
 {
-    uint8_t *byte = (uint8_t *)&s->state + offset;
     // The slave's on-chip block sits elsewhere but hashes at the same address as the master's.
-    if (s->state.in_slave && offset - offsetof(SaturnState, onchip) < sizeof s->state.onchip)
-        byte = &s->state.slave.onchip[offset - offsetof(SaturnState, onchip)];
+    uint8_t *byte = s->state.in_slave && offset - HASH_ONCHIP < 0x200u ? s->sh->onchip + (offset - HASH_ONCHIP)
+                                                                       : (uint8_t *)hash_to_live(s, offset);
     if (*byte == value) return;   // the two hash terms cancel
     note_write(s, offset, *byte, value);
     s->state.memory_hash ^= byte_hash(offset, *byte) ^ byte_hash(offset, value);
@@ -206,7 +220,7 @@ static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
 
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value) { store_bus_byte(s, offset, value); }
 
-// A big-endian store of `width` bytes at `at`, hashed as the state bytes from `offset`.
+// A big-endian store of `width` bytes at `at`, hashed as the state bytes of the hash addresses `offset`..
 static inline void store_bytes(Saturn *s, uint8_t *at, size_t offset, unsigned width, uint32_t value)
 {
     uint64_t hash = 0;
@@ -222,13 +236,13 @@ static inline void store_bytes(Saturn *s, uint8_t *at, size_t offset, unsigned w
 
 void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value)
 {
-    store_bytes(s, at, (size_t)(at - (uint8_t *)&s->state), width, value);
+    store_bytes(s, at, offsetof(SaturnStateDump, wram) + (size_t)(at - s->state.wram), width, value);
 }
 
 void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value)
 {
     // the slave's on-chip block hashes at the same address as the master's
-    store_bytes(s, saturn_onchip(&s->state) + reg, offsetof(SaturnState, onchip) + reg, 4, value);
+    store_bytes(s, s->sh->onchip + reg, HASH_ONCHIP + reg, 4, value);
 }
 
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
@@ -240,13 +254,14 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         else if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) offset = a - SATURN_WRAM_L;
         if (offset != SIZE_MAX) {   // same bookkeeping as the general path
             uint8_t *byte = s->state.wram + offset;
-            if (*byte != value) s->state.memory_hash ^= byte_hash(offsetof(SaturnState, wram) + offset, *byte) ^ byte_hash(offsetof(SaturnState, wram) + offset, value);
+            if (*byte != value) s->state.memory_hash ^= byte_hash(offsetof(SaturnStateDump, wram) + offset, *byte) ^ byte_hash(offsetof(SaturnStateDump, wram) + offset, value);
             *byte = value;
             return;
         }
     }
     if (addr >= SATURN_ONCHIP_BASE) {
-        store_bus_byte(s, offsetof(SaturnState, onchip) + onchip_offset(addr), value);
+        store_bus_byte(s, HASH_ONCHIP + (addr - SATURN_ONCHIP_BASE), value);
+
         return;
     }
     if (s->bios && saturn_physical(addr) < s->bios_size) return;   // ROM
@@ -256,7 +271,8 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
             unsigned buffer = s->state.vdp1_draw_fb;
             if (s->access_vdp1) s->access_vdp1(s->user, buffer, SATURN_VDP1_WRITE);
             uint8_t *byte = &s->state.framebuffer[buffer][(a - SATURN_VDP1_FB) & 0x3ffffu];
-            if (*byte != value) s->state.memory_hash ^= byte_hash((size_t)(byte - (uint8_t *)&s->state), *byte) ^ byte_hash((size_t)(byte - (uint8_t *)&s->state), value);
+            const size_t hash = offsetof(SaturnStateDump, framebuffer) + (size_t)(byte - s->state.framebuffer[0]);
+            if (*byte != value) s->state.memory_hash ^= byte_hash(hash, *byte) ^ byte_hash(hash, value);
             *byte = value;
             return;
         }
@@ -268,21 +284,134 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         return;
     }
     // TVSTAT, HCNT and VCNT are read-only even during a bulk SCU DMA.
-    const size_t reg = offset - offsetof(SaturnState, vdp2_regs);
+    const size_t reg = offset - offsetof(SaturnStateDump, vdp2_regs);
     if (reg - 4 < 2 || reg - 8 < 4) return;
     {   // diagnostic: DEEPEEL_SAT_V2W=LO:HI logs VDP2 register byte writes in [LO,HI] with the beam position
         static int lo = -2, hi;
         if (lo == -2) { const char *e = getenv("DEEPEEL_SAT_V2W"); lo = -1; if (e) { char *x; lo = (int)strtol(e, &x, 0); hi = *x == ':' ? (int)strtol(x + 1, NULL, 0) : lo; } }
         if (lo >= 0 && reg < 0x200 && (int)reg >= lo && (int)reg <= hi)
             fprintf(stderr, "v2w f=%llu reg=%03zx val=%02x vcnt=%u hcnt=%u pc=%08x\n", (unsigned long long)s->state.frame, reg, value,
-                    ((unsigned)s->state.vdp2_regs[10] << 8) | s->state.vdp2_regs[11], ((unsigned)s->state.vdp2_regs[8] << 8) | s->state.vdp2_regs[9], s->state.cpu.pc);
+                    ((unsigned)s->state.vdp2_regs[10] << 8) | s->state.vdp2_regs[11], ((unsigned)s->state.vdp2_regs[8] << 8) | s->state.vdp2_regs[9], s->sh->cpu.pc);
     }
     store_bus_byte(s, offset, value);
     // Both physical banks receive writes in 1024-color RGB555 mode.
     // A later RAMCTL mode change can expose the two banks independently.
-    const size_t cram = offset - offsetof(SaturnState, cram);
+    const size_t cram = offset - offsetof(SaturnStateDump, cram);
     if (cram < sizeof s->state.cram && !(s->state.vdp2_regs[0x0e] & 0x30))
-        store_bus_byte(s, offsetof(SaturnState, cram) + (cram ^ 0x800), value);
+        store_bus_byte(s, offsetof(SaturnStateDump, cram) + (cram ^ 0x800), value);
+}
+
+/* The state in the exchange layout.  Only for dumps: out of line, and every field is copied by name, so a field
+ * added to the live state without its line here is missing from the dumps, not silently shifted.  The padding
+ * of the layout is zero. */
+void saturn_state_dump(const Saturn *s, SaturnStateDump *out)
+{
+    const SaturnState *st = &s->state;
+    memset(out, 0, sizeof *out);
+    // the two SH-2s: the 8abee05 layout kept the master's context, on-chip block, interrupts and timer phases
+    // at the top of the state, the slave's in `slave`, and the bus deadlines and the caches in per-CPU arrays
+    for (unsigned cpu = 0; cpu < 2; cpu++) {
+        const SaturnSh2 *sh = &st->sh2[cpu];
+        SaturnCpu *c = cpu ? &out->slave.cpu : &out->cpu;
+        uint8_t *onchip = cpu ? out->slave.onchip : out->onchip;
+        memcpy(c->r, sh->cpu.r, sizeof c->r);
+        c->pc = sh->cpu.pc; c->pr = sh->cpu.pr; c->sr = sh->cpu.sr; c->gbr = sh->cpu.gbr; c->vbr = sh->cpu.vbr;
+        c->mach = sh->cpu.mach; c->macl = sh->cpu.macl; c->stop = sh->cpu.stop;
+        c->fault_pc = sh->cpu.fault_pc; c->fault_opcode = sh->cpu.fault_opcode;
+        c->addr_err_pending = sh->cpu.addr_err_pending; c->pending_load = sh->cpu.pending_load; c->addr_err_pc = sh->cpu.addr_err_pc;
+        memcpy(onchip, sh->onchip, 0x200);
+        if (cpu) { out->slave.irq_pending = sh->irq_pending; out->slave.irq_hold = sh->irq_hold; out->slave.wdt_acc = sh->wdt_acc; out->slave.frt_acc = sh->frt_acc; }
+        else { out->irq_pending = sh->irq_pending; out->irq_hold = sh->irq_hold; out->wdt_acc = sh->wdt_acc; out->frt_acc = sh->frt_acc; }
+        if (cpu) out->slave.irq_pipe = sh->irq_pipe; else out->irq_pipe = sh->irq_pipe;
+        out->ma_until[cpu] = sh->ma_until; out->mm_until[cpu] = sh->mm_until; out->write_finish[cpu] = sh->write_finish;
+        memcpy(&out->cache[cpu], &sh->cache, sizeof out->cache[cpu]);
+    }
+    out->slave_on = st->slave_on; out->slave_wait = st->slave_wait; out->in_slave = st->in_slave; out->master_ici = st->master_ici;
+    out->cycles = st->cycles; out->slave_cycles = st->slave_cycles; out->bus_until = st->bus_until;
+    out->memory_hash = st->memory_hash; out->frame = st->frame;
+    out->ev_n = st->ev_n; out->ev_lost = st->ev_lost;
+    memcpy(out->ev, st->ev, sizeof out->ev);
+    out->video_phase = st->video_phase;
+    out->scu_isource = st->scu_isource;
+    out->dma_unsupported = st->dma_unsupported;
+    out->divide_until[0] = st->divide_until[0]; out->divide_until[1] = st->divide_until[1];
+    memcpy(&out->scsp_dsp, &st->scsp_dsp, sizeof out->scsp_dsp);
+    memcpy(&out->scsp_snd, &st->scsp_snd, sizeof out->scsp_snd);
+    // from `cdb` on, the two layouts carry the same fields in the same order (but for the on-chip block): copied per field
+    {
+        const SaturnCd *a = &st->cdb; SaturnCd *b = &out->cdb;
+        b->hirq = a->hirq; b->status = a->status; b->xfer_kind = a->xfer_kind; b->fad = a->fad; b->play_end = a->play_end;
+        memcpy(b->buf_fad, a->buf_fad, sizeof b->buf_fad);
+        memcpy(b->filters, a->filters, sizeof b->filters);
+        memcpy(b->partition_size, a->partition_size, sizeof b->partition_size);
+        b->device_filter = a->device_filter; b->xfer_partition = a->xfer_partition;
+        b->buf_count = a->buf_count; b->xfer_first = a->xfer_first; b->xfer_count = a->xfer_count;
+        b->xfer_pos = a->xfer_pos; b->xfer_delete = a->xfer_delete; b->calc_words = a->calc_words;
+        memcpy(b->inline_buf, a->inline_buf, sizeof b->inline_buf);
+        b->dir_lba = a->dir_lba; b->dir_size = a->dir_size; b->dir_cycles = a->dir_cycles; b->dir_seek_cycles = a->dir_seek_cycles;
+        b->dir_seek_fad = a->dir_seek_fad; b->dir_end_fad = a->dir_end_fad; b->root_cached = a->root_cached;
+        b->commands = a->commands; b->unhandled = a->unhandled; b->last_unhandled = a->last_unhandled;
+        b->seek_reference = a->seek_reference; b->pend_fad = a->pend_fad; b->pend_count = a->pend_count; b->pend_file = a->pend_file;
+        b->irq_line = a->irq_line;
+        memcpy(b->cmd_words, a->cmd_words, sizeof b->cmd_words);
+        b->auth_cycles = a->auth_cycles; b->auth_seek_cycles = a->auth_seek_cycles; b->auth_type = a->auth_type;
+        b->startup_cycles = a->startup_cycles; b->cmd_cycles = a->cmd_cycles; b->options = a->options; b->spin_wait = a->spin_wait;
+        b->spin = a->spin; b->pace_acc = a->pace_acc; b->seek_cycles = a->seek_cycles; b->log_total = a->log_total;
+        memcpy(b->log, a->log, sizeof b->log);
+        b->cmd_partial = a->cmd_partial; b->results_read = a->results_read; b->report_cycles = a->report_cycles;
+        b->end_detect_cycles = a->end_detect_cycles; b->end_pause_cycles = a->end_pause_cycles; b->end_efls = a->end_efls;
+        b->delayed_hirq = a->delayed_hirq; b->delayed_hirq_cycles = a->delayed_hirq_cycles;
+    }
+    memcpy(out->wram, st->wram, sizeof out->wram);
+    memcpy(out->sound, st->sound, sizeof out->sound); memcpy(out->scsp, st->scsp, sizeof out->scsp);
+    memcpy(out->vdp1, st->vdp1, sizeof out->vdp1); memcpy(out->framebuffer, st->framebuffer, sizeof out->framebuffer);
+    memcpy(out->vdp1_regs, st->vdp1_regs, sizeof out->vdp1_regs);
+    out->vdp1_draw_fb = st->vdp1_draw_fb;
+    memcpy(out->vdp2, st->vdp2, sizeof out->vdp2); memcpy(out->cram, st->cram, sizeof out->cram); memcpy(out->vdp2_regs, st->vdp2_regs, sizeof out->vdp2_regs);
+    memcpy(out->smpc, st->smpc, sizeof out->smpc); memcpy(out->scu, st->scu, sizeof out->scu); memcpy(out->cd, st->cd, sizeof out->cd);
+    {
+        const SaturnScuDsp *a = &st->scu_dsp; SaturnScuDsp *b = &out->scu_dsp;
+        memcpy(b->prog, a->prog, sizeof b->prog); memcpy(b->data, a->data, sizeof b->data);
+        b->ac = a->ac; b->p = a->p; b->rx = a->rx; b->ry = a->ry; b->rao = a->rao; b->wao = a->wao;
+        memcpy(b->ct, a->ct, sizeof b->ct);
+        b->lop = a->lop; b->top = a->top; b->pc = a->pc; b->ra = a->ra; b->execute = a->execute; b->paused = a->paused; b->looped = a->looped;
+        b->next = a->next; b->jump_pending = a->jump_pending; b->jump_target = a->jump_target;
+        b->flag_z = a->flag_z; b->flag_s = a->flag_s; b->flag_v = a->flag_v; b->flag_c = a->flag_c; b->flag_end = a->flag_end;
+        b->cycle_acc = a->cycle_acc; b->t0_until = a->t0_until;
+    }
+    memcpy(out->smem, st->smem, sizeof out->smem); memcpy(out->smpc_rtc, st->smpc_rtc, sizeof out->smpc_rtc);
+    out->smpc_time_set = st->smpc_time_set; out->smpc_rtc_next = st->smpc_rtc_next;
+    out->vdp1_manual_pending = st->vdp1_manual_pending; out->vdp1_erase_pending = st->vdp1_erase_pending; out->vdp1_erase_rot8 = st->vdp1_erase_rot8;
+    out->vdp1_erase_ewlr = st->vdp1_erase_ewlr; out->vdp1_erase_ewrr = st->vdp1_erase_ewrr; out->vdp_vblank_seen = st->vdp_vblank_seen;
+    out->vdp1_drawing = st->vdp1_drawing; out->vdp1_gpu = st->vdp1_gpu; out->vdp1_credit = st->vdp1_credit;
+    out->vdp1_since = st->vdp1_since; out->vdp1_wait = st->vdp1_wait; out->vdp1_cur = st->vdp1_cur; out->vdp1_ret = st->vdp1_ret;
+    out->vdp1_sys_x = st->vdp1_sys_x; out->vdp1_sys_y = st->vdp1_sys_y;
+    out->vdp1_usr_x0 = st->vdp1_usr_x0; out->vdp1_usr_y0 = st->vdp1_usr_y0; out->vdp1_usr_x1 = st->vdp1_usr_x1; out->vdp1_usr_y1 = st->vdp1_usr_y1;
+    out->vdp1_loc_x = st->vdp1_loc_x; out->vdp1_loc_y = st->vdp1_loc_y;
+    out->smpc_done = st->smpc_done; out->smpc_sf_until = st->smpc_sf_until; out->smpc_last_vb = st->smpc_last_vb;
+    out->smpc_opt_wait = st->smpc_opt_wait; out->smpc_opt_read = st->smpc_opt_read;
+    for (unsigned ch = 0; ch < 2; ch++) {
+        const SaturnDmaChannel *a = &st->dmac[ch]; SaturnDmaChannel *b = &out->dmac[ch];
+        b->sar = a->sar; b->dar = a->dar; b->tcr = a->tcr; b->acc = a->acc; b->cost = a->cost; b->chcr = a->chcr; b->unit = a->unit;
+        b->sstep = a->sstep; b->dstep = a->dstep; b->active = a->active;
+    }
+    out->master_nmi_pending = st->master_nmi_pending; out->smpc_reset_disabled = st->smpc_reset_disabled;
+    out->intback_status = st->intback_status; out->intback_ports = st->intback_ports; out->intback_next = st->intback_next; out->intback_no_scan = st->intback_no_scan;
+    out->smpc_dot352 = st->smpc_dot352; out->pad3d_enabled = st->pad3d_enabled;
+    memcpy(out->pad3d_axes, st->pad3d_axes, sizeof out->pad3d_axes); memcpy(out->pad, st->pad, sizeof out->pad);
+    memcpy(out->intback_latch, st->intback_latch, sizeof out->intback_latch);
+    out->intback_latch3d = st->intback_latch3d; memcpy(out->intback_latch_axes, st->intback_latch_axes, sizeof out->intback_latch_axes);
+    memcpy(out->backup, st->backup, sizeof out->backup);
+    memcpy(out->bios_default_vectors, st->bios_default_vectors, sizeof out->bios_default_vectors);
+    memcpy(&out->snd.d, &st->snd.d, sizeof out->snd.d); memcpy(&out->snd.a, &st->snd.a, sizeof out->snd.a);
+    out->snd.pc = st->snd.pc; out->snd.usp = st->snd.usp; out->snd.sr = st->snd.sr; out->snd.on = st->snd.on; out->snd.stopped = st->snd.stopped;
+    out->snd.budget = st->snd.budget; out->snd.sample_acc = st->snd.sample_acc;
+    memcpy(&out->snd.timer_div, &st->snd.timer_div, sizeof out->snd.timer_div); memcpy(&out->snd.slot_pos, &st->snd.slot_pos, sizeof out->snd.slot_pos);
+    out->snd.slot_on = st->snd.slot_on;
+    memcpy(out->irqlog_total, st->irqlog_total, sizeof out->irqlog_total); memcpy(out->irqlog, st->irqlog, sizeof out->irqlog);
+    out->dmalog_total = st->dmalog_total; memcpy(out->dmalog, st->dmalog, sizeof out->dmalog);
+    memcpy(out->bios, st->bios, sizeof out->bios);
+    memcpy(out->cart_ram, st->cart_ram, sizeof out->cart_ram);
 }
 
 const char *saturn_stop_name(SaturnStop stop)

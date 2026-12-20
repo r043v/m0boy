@@ -46,20 +46,20 @@ static void watch_access(void *user, SaturnAccess access, uint32_t addr, uint8_t
     if (getenv("SATURN_WATCH_SND")) {   // sound RAM / SCSP accesses after the first N: the handshake the game polls
         const uint32_t p = saturn_physical(addr);
         if (p >= 0x05a00000u && p < 0x05c00000u && snd_seen++ > (unsigned)strtoul(getenv("SATURN_WATCH_SND"), NULL, 0) && snd_shown++ < 40)
-            printf("snd %s %08x = %02x at pc=%08x\n", access == SATURN_READ ? "R" : "W", (unsigned)p, value, (unsigned)s->state.cpu.pc);
+            printf("snd %s %08x = %02x at pc=%08x\n", access == SATURN_READ ? "R" : "W", (unsigned)p, value, (unsigned)s->sh->cpu.pc);
     }
     static unsigned abus_seen;
     if (access == SATURN_READ && getenv("SATURN_WATCH_ABUS")) {   // A-bus (cartridge / NetLink modem) reads: first 40
         const uint32_t p = saturn_physical(addr);
-        if (p >= 0x02000000u && p < 0x05000000u && abus_seen++ < 40) printf("A-bus read %08x at pc=%08x\n", (unsigned)addr, (unsigned)s->state.cpu.pc);
+        if (p >= 0x02000000u && p < 0x05000000u && abus_seen++ < 40) printf("A-bus read %08x at pc=%08x\n", (unsigned)addr, (unsigned)s->sh->cpu.pc);
     }
     if (getenv("SATURN_WATCH_UART")) {   // CS2 reads above the CD registers (the NetLink UART window): count and PCs
         const uint32_t p = saturn_physical(addr);
         static unsigned uart_n;
-        if (p - 0x05895000u < 0x100u && (uart_n++ & 0x3f) == 0) printf("uart #%u %s %08x=%02x pc=%08x\n", uart_n, access == SATURN_READ ? "R" : "W", (unsigned)p, value, (unsigned)s->state.cpu.pc);
+        if (p - 0x05895000u < 0x100u && (uart_n++ & 0x3f) == 0) printf("uart #%u %s %08x=%02x pc=%08x\n", uart_n, access == SATURN_READ ? "R" : "W", (unsigned)p, value, (unsigned)s->sh->cpu.pc);
     }
     if (access == SATURN_WRITE && g_watch_addr && saturn_physical(addr) - g_watch_addr < 2)
-        printf("write %08x <- %02x at pc=%08x\n", (unsigned)addr, value, (unsigned)s->state.cpu.pc);
+        printf("write %08x <- %02x at pc=%08x\n", (unsigned)addr, value, (unsigned)s->sh->cpu.pc);
 }
 
 int main(int argc, char **argv)
@@ -157,9 +157,10 @@ int main(int argc, char **argv)
             if (!saturn_hle_boot(s, &image, profile)) { fprintf(stderr, "saturn_hle: boot failed\n"); return 2; }
         } else {
             saturn_hle_seed(s, NULL);
-            s->state.cpu.vbr = 0x06000000u;
-            s->state.cpu.sr = 0;
+            s->sh->cpu.vbr = 0x06000000u;
+            s->sh->cpu.sr = 0;
         }
+
     } else {
         s->state.smpc_time_set = 1;   // a set clock: no language or date dialog
     }
@@ -196,7 +197,7 @@ int main(int argc, char **argv)
     if (window) { fprintf(stderr, "saturn_host: built without SDL2\n"); return 2; }
 #endif
     if (getenv("SATURN_WATCH_ADDR") || getenv("SATURN_WATCH_SND") || getenv("SATURN_WATCH_UART")) { g_watch_addr = getenv("SATURN_WATCH_ADDR") ? (unsigned)strtoul(getenv("SATURN_WATCH_ADDR"), NULL, 16) : 0; s->observe = watch_access; s->user = s; }
-    if (getenv("SATURN_BOOT_SR")) s->state.cpu.sr = (uint32_t)strtoul(getenv("SATURN_BOOT_SR"), NULL, 16);
+    if (getenv("SATURN_BOOT_SR")) s->state.sh2[0].cpu.sr = (uint32_t)strtoul(getenv("SATURN_BOOT_SR"), NULL, 16);
     if (getenv("SATURN_BOOT_IMS")) { const uint32_t v = (uint32_t)strtoul(getenv("SATURN_BOOT_IMS"), NULL, 16); for (int i = 0; i < 4; i++) saturn_poke(s, 0x25fe00a0u + i, v >> (24 - 8 * i)); }
     const int watch_sr = getenv("SATURN_WATCH_SR") != NULL;
     uint32_t last_sr = 0, shown = 0;
@@ -210,43 +211,46 @@ int main(int argc, char **argv)
         done = saturn_run(s, steps, UINT64_MAX);
     else
     while (done < steps) {
-        if (watch_sr && shown < 40 && s->state.cpu.sr != last_sr) {
-            printf("step %u pc=%08x sr %08x -> %08x\n", done, (unsigned)s->state.cpu.pc, (unsigned)last_sr, (unsigned)s->state.cpu.sr);
-            last_sr = s->state.cpu.sr; shown++;
+        if (watch_sr && shown < 40 && s->state.sh2[0].cpu.sr != last_sr) {
+            printf("step %u pc=%08x sr %08x -> %08x\n", done, (unsigned)s->state.sh2[0].cpu.pc, (unsigned)last_sr, (unsigned)s->state.sh2[0].cpu.sr);
+            last_sr = s->state.sh2[0].cpu.sr; shown++;
         }
-        if (pc_hist && done + 3000000u > steps && !(done % 97)) { const uint32_t k = s->state.cpu.pc; unsigned j = 0; while (j < nh && hist_pc[j] != k) j++; if (j == nh && nh < 4096) hist_pc[nh++] = k; if (j < nh) hist_n[j]++; }
-        if (pc_break && s->state.cpu.pc == pc_break && pb_shown++ < 6) {   // SATURN_PC_BREAK=hex: registers and stack at each hit
-            printf("hit step %u pc=%08x pr=%08x", done, (unsigned)s->state.cpu.pc, (unsigned)s->state.cpu.pr);
-            for (unsigned k = 0; k < 16; k++) printf(" r%u=%08x", k, (unsigned)s->state.cpu.r[k]);
-            printf("\n stack"); for (unsigned k = 0; k < 8; k++) { const uint32_t a = s->state.cpu.r[15] + 4 * k; printf(" %08x", (unsigned)((saturn_peek(s, a) << 24) | (saturn_peek(s, a + 1) << 16) | (saturn_peek(s, a + 2) << 8) | saturn_peek(s, a + 3))); } printf("\n");
+        if (pc_hist && done + 3000000u > steps && !(done % 97)) { const uint32_t k = s->state.sh2[0].cpu.pc; unsigned j = 0; while (j < nh && hist_pc[j] != k) j++; if (j == nh && nh < 4096) hist_pc[nh++] = k; if (j < nh) hist_n[j]++; }
+        if (pc_break && s->state.sh2[0].cpu.pc == pc_break && pb_shown++ < 6) {   // SATURN_PC_BREAK=hex: registers and stack at each hit
+            printf("hit step %u pc=%08x pr=%08x", done, (unsigned)s->state.sh2[0].cpu.pc, (unsigned)s->state.sh2[0].cpu.pr);
+            for (unsigned k = 0; k < 16; k++) printf(" r%u=%08x", k, (unsigned)s->state.sh2[0].cpu.r[k]);
+            printf("\n stack"); for (unsigned k = 0; k < 8; k++) { const uint32_t a = s->state.sh2[0].cpu.r[15] + 4 * k; printf(" %08x", (unsigned)((saturn_peek(s, a) << 24) | (saturn_peek(s, a + 1) << 16) | (saturn_peek(s, a + 2) << 8) | saturn_peek(s, a + 3))); } printf("\n");
         }
-        if (pc_pages) { const uint32_t pg = s->state.cpu.pc >> 8; if (pg != last_pg) { last_pg = pg; if (done >= pc_from && (s->state.cpu.pc >= getenv_pc_from() && pages_shown++ < pc_pages)) printf("page step %u pc=%08x\n", done, (unsigned)s->state.cpu.pc); } }   // SATURN_PC_PAGES=N: first N page changes
-        if (trace_ring) { ring_pc[ring_i & 63] = s->state.cpu.pc; ring_pr[ring_i & 63] = s->state.cpu.pr; ring_i++; }
+        if (pc_pages) { const uint32_t pg = s->state.sh2[0].cpu.pc >> 8; if (pg != last_pg) { last_pg = pg; if (done >= pc_from && (s->state.sh2[0].cpu.pc >= getenv_pc_from() && pages_shown++ < pc_pages)) printf("page step %u pc=%08x\n", done, (unsigned)s->state.sh2[0].cpu.pc); } }   // SATURN_PC_PAGES=N: first N page changes
+        if (trace_ring) { ring_pc[ring_i & 63] = s->state.sh2[0].cpu.pc; ring_pr[ring_i & 63] = s->state.sh2[0].cpu.pr; ring_i++; }
         if (!saturn_step(s)) break;
         done++;
     }
     for (unsigned a = 0; pc_hist && a < nh; a++) for (unsigned b = a + 1; b < nh; b++) if (hist_n[b] > hist_n[a]) { uint32_t t = hist_n[a]; hist_n[a] = hist_n[b]; hist_n[b] = t; t = hist_pc[a]; hist_pc[a] = hist_pc[b]; hist_pc[b] = t; }
     for (unsigned k = 0; trace_ring && k < s->state.ev_n && k < 64; k++) printf("irq cycle=%u src=%u vec=%02x from=%08x\n", (unsigned)s->state.ev[k][0], (unsigned)s->state.ev[k][1], (unsigned)s->state.ev[k][2], (unsigned)s->state.ev[k][3]);
     for (unsigned k = 0; trace_ring && k < 64; k++) { const unsigned j = (ring_i + k) & 63; printf("trace pc=%08x pr=%08x\n", (unsigned)ring_pc[j], (unsigned)ring_pr[j]); }
-    if (pc_hist) { printf("regs"); for (unsigned k = 0; k < 16; k++) printf(" r%u=%08x", k, (unsigned)s->state.cpu.r[k]); printf("\n");
-        const uint32_t b = s->state.cpu.r[9]; for (uint32_t o = 0; o < 0x200; o++) printf("%s%02x", (o & 15) == 0 ? "\ntab " : " ", saturn_peek(s, b + o)); printf("\n"); }
-    if (pc_hist) { printf("stack"); for (unsigned k = 0; k < 16; k++) { const uint32_t a = s->state.cpu.r[15] + 4 * k; printf(" %08x", (unsigned)((saturn_peek(s, a) << 24) | (saturn_peek(s, a + 1) << 16) | (saturn_peek(s, a + 2) << 8) | saturn_peek(s, a + 3))); } printf("\n"); }
+    if (pc_hist) { printf("regs"); for (unsigned k = 0; k < 16; k++) printf(" r%u=%08x", k, (unsigned)s->state.sh2[0].cpu.r[k]); printf("\n");
+        const uint32_t b = s->state.sh2[0].cpu.r[9]; for (uint32_t o = 0; o < 0x200; o++) printf("%s%02x", (o & 15) == 0 ? "\ntab " : " ", saturn_peek(s, b + o)); printf("\n"); }
+    if (pc_hist) { printf("stack"); for (unsigned k = 0; k < 16; k++) { const uint32_t a = s->state.sh2[0].cpu.r[15] + 4 * k; printf(" %08x", (unsigned)((saturn_peek(s, a) << 24) | (saturn_peek(s, a + 1) << 16) | (saturn_peek(s, a + 2) << 8) | saturn_peek(s, a + 3))); } printf("\n"); }
     if (pc_hist && nh) { for (uint32_t a = 0x06054970u; a < 0x060549c0u; a += 2) printf("%s%04x", (a & 15) == 0 ? "\ncode " : " ", (unsigned)((saturn_peek(s, a) << 8) | saturn_peek(s, a + 1))); printf("\n"); }
     for (unsigned a = 0; pc_hist && a < nh && a < 12; a++) printf("hot pc %08x x%u\n", (unsigned)hist_pc[a], (unsigned)hist_n[a]);
     saturn_flush(s);
     printf("clock cycles=%" PRIu64 " frame=%" PRIu64 " hash=%016" PRIx64 " vphase=%u irqs=%u cd=%u slave_cycles=%" PRIu64 "\n", s->state.cycles, s->state.frame,
            s->state.memory_hash, (unsigned)s->state.video_phase, (unsigned)s->state.irqlog_total[0], (unsigned)s->state.cdb.commands, s->state.slave_cycles);
-    if (getenv("SATURN_STATE_DUMP")) { FILE *o = fopen(getenv("SATURN_STATE_DUMP"), "wb"); if (o) { fwrite(&s->state, 1, sizeof s->state, o); fclose(o); } }
+    if (getenv("SATURN_STATE_DUMP")) {   // the exchange layout (SaturnStateDump), not the live arrangement of the state
+        FILE *o = fopen(getenv("SATURN_STATE_DUMP"), "wb");
+        if (o) { SaturnStateDump *dump = malloc(sizeof *dump); if (dump) { saturn_state_dump(s, dump); fwrite(dump, 1, sizeof *dump, o); free(dump); } fclose(o); }
+    }
     if (getenv("SATURN_BATCH_STATS")) fprintf(stderr, "batched steps=%" PRIu64 " flushes=%" PRIu64 "\n", s->batched_steps, s->flushes);
-    const SaturnCpu *c = &s->state.cpu;
+    const SaturnCpu *c = &s->state.sh2[0].cpu;
     printf("steps=%" PRIu32 " pc=%08" PRIx32 " r0=%08" PRIx32
            " stop=%s fault_pc=%08" PRIx32 " opcode=%04x\n",
            done, c->pc, c->r[0], saturn_stop_name(c->stop), c->fault_pc, c->fault_opcode);
-    printf("sr=%08x vbr=%08x irq_pending=%x hold=%d scu_ims=%08x scu_ist=%08x\n", (unsigned)c->sr, (unsigned)c->vbr, (unsigned)s->state.irq_pending, s->state.irq_hold,
+    printf("sr=%08x vbr=%08x irq_pending=%x hold=%d scu_ims=%08x scu_ist=%08x\n", (unsigned)c->sr, (unsigned)c->vbr, (unsigned)s->state.sh2[0].irq_pending, s->state.sh2[0].irq_hold,
            (unsigned)((saturn_peek(s, 0x25fe00a0) << 24) | (saturn_peek(s, 0x25fe00a1) << 16) | (saturn_peek(s, 0x25fe00a2) << 8) | saturn_peek(s, 0x25fe00a3)),
            (unsigned)((saturn_peek(s, 0x25fe00a4) << 24) | (saturn_peek(s, 0x25fe00a5) << 16) | (saturn_peek(s, 0x25fe00a6) << 8) | saturn_peek(s, 0x25fe00a7)));
     printf("r1=%08x r5=%08x\n", (unsigned)c->r[1], (unsigned)c->r[5]);
-    printf("slave_on=%d slave_wait=%d slave_pc=%08x slave_sr=%08x\n", s->state.slave_on, s->state.slave_wait, (unsigned)s->state.slave.cpu.pc, (unsigned)s->state.slave.cpu.sr);
+    printf("slave_on=%d slave_wait=%d slave_pc=%08x slave_sr=%08x\n", s->state.slave_on, s->state.slave_wait, (unsigned)s->state.sh2[1].cpu.pc, (unsigned)s->state.sh2[1].cpu.sr);
     if (getenv("SATURN_VDP2_VRAM")) {
         for (unsigned blk = 0; blk < 0x80000; blk += 0x8000) { unsigned nz = 0; for (unsigned i = 0; i < 0x8000; i++) nz += saturn_peek(s, 0x25e00000u + blk + i) != 0; if (nz) printf("vram %05x: %u nonzero\n", blk, nz); }
         printf("cram:"); for (unsigned i = 0; i < 32; i += 2) printf(" %04x", (saturn_peek(s, 0x25f00000u + i) << 8) | saturn_peek(s, 0x25f00000u + i + 1)); printf("\n");
