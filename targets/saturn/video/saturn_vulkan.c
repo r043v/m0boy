@@ -62,7 +62,7 @@ struct SaturnVulkan {
         uint64_t compose, compose_skip;
         uint64_t undo_ns;                             // display-view undo around the VDP2 upload
         uint64_t draw_vdp1, erase;                    // rasterised command lists, GPU erase replays
-        uint64_t access_read, access_write, access_over, readback_ns;   // framebuffer syncs
+        uint64_t access_read, access_write, access_over, access_erase, readback_ns;   // framebuffer syncs
         uint64_t frames, view_max, view_sum;
     } audit;
 #ifdef SATURN_VULKAN_PRESENT
@@ -83,7 +83,7 @@ static void v_audit_report(const SaturnVulkan *v)
     fprintf(stderr, "audit vulkan: frames=%llu render=%.1fms waits=%.1fms/%llu"
             " scan=%.1f/%.1f/%.1fms pages=%llu/%llu/%llu regions=%llu/%llu/%llu"
             " compose=%llu skip=%llu undo=%.1fms draw1=%llu erase=%llu"
-            " access r/w/o=%llu/%llu/%llu readback=%.1fms"
+            " access r/w/o/e=%llu/%llu/%llu/%llu readback=%.1fms"
             " view avg=%.0f max=%llu\n",
             (unsigned long long)v->audit.frames, (double)v->audit.render_ns / 1e6,
             (double)v->audit.wait_ns / 1e6, (unsigned long long)v->audit.wait_n,
@@ -97,7 +97,8 @@ static void v_audit_report(const SaturnVulkan *v)
             (double)v->audit.undo_ns / 1e6, (unsigned long long)v->audit.draw_vdp1,
             (unsigned long long)v->audit.erase,
             (unsigned long long)v->audit.access_read, (unsigned long long)v->audit.access_write,
-            (unsigned long long)v->audit.access_over, (double)v->audit.readback_ns / 1e6,
+            (unsigned long long)v->audit.access_over, (unsigned long long)v->audit.access_erase,
+            (double)v->audit.readback_ns / 1e6,
             v->audit.frames ? (double)v->audit.view_sum / (double)v->audit.frames : 0.0,
             (unsigned long long)v->audit.view_max);
 }
@@ -893,12 +894,14 @@ int saturn_vulkan_access_vdp1(SaturnVulkan *v, unsigned buffer,
 {
     const unsigned bit = 1u << buffer;
     if (access == SATURN_VDP1_READ) v->audit.access_read++;
+    else if (access == SATURN_VDP1_ERASE) v->audit.access_erase++;
     else if (access == SATURN_VDP1_WRITE) v->audit.access_write++;
     else v->audit.access_over++;
     if (!(v->resident_vdp1 & bit)) return 1;
-    if ((v->erase_pending_mask & bit) && access != SATURN_VDP1_WRITE) {
+    if (access != SATURN_VDP1_ERASE && (v->erase_pending_mask & bit)) {
         // A recorded erase has not landed yet, so the slot still shows the pre-erase picture: replay it
-        // synchronously before pulling bytes back or letting the bus writes supersede them.
+        // synchronously before pulling bytes back or letting the bus writes supersede them.  The erase
+        // hook itself needs no replay (its fill was recorded right before this call).
         if (!wait_commands(v) || !begin_commands(v)) return 0;
         record_erase(v, v->erase_pending[buffer].push,
                      (v->erase_pending[buffer].push[1] >> 9 & 0x1ffu)
@@ -907,10 +910,10 @@ int saturn_vulkan_access_vdp1(SaturnVulkan *v, unsigned buffer,
         if (!submit_commands(v) || !wait_commands(v)) return 0;
     }
     // The GPU slot holds the machine's rasterised list, the CPU framebuffer only what the last sync pulled
-    // back: a CPU read pulls the slot (the machine's truth) and a bus OVERWRITE syncs first so it does not
-    // supersede draws the state never saw.  The automatic erase (WRITE) needs no sync: the CPU fill that
-    // follows rewrites the same window the GPU fill covers.
-    if (access != SATURN_VDP1_WRITE && !(v->synced_vdp1 & bit)) {
+    // back: READ and WRITE pull the slot (the machine's truth) so the CPU array carries it before the bus
+    // stores land, and a bus OVERWRITE syncs first so it does not supersede draws the state never saw.  The
+    // automatic erase needs no sync: the CPU fill that follows rewrites the same window the GPU fill covers.
+    if (access != SATURN_VDP1_ERASE && !(v->synced_vdp1 & bit)) {
         const uint64_t started = v_audit_on() ? render_mono_ns() : 0;
         if (!wait_commands(v)) return 0;
         const VkDeviceSize offset = v->sprite_offset + (1u + buffer) * SPRITE_BYTES;
@@ -930,8 +933,9 @@ int saturn_vulkan_access_vdp1(SaturnVulkan *v, unsigned buffer,
         if (started) v->audit.readback_ns += render_mono_ns() - started;
         v->synced_vdp1 |= bit;
     }
-    // The automatic erase (WRITE) is only recorded here: the slot stays the authority for its buffer.  A
-    // bus OVERWRITE hands the buffer back to the CPU copy, which carries the state from now on.
-    if (access == SATURN_VDP1_OVERWRITE) v->resident_vdp1 &= ~bit;
+    // WRITE and OVERWRITE hand the buffer back to the CPU array, which carries the state from now on: the
+    // next GPU draw uploads it (saturn_vulkan_draw_vdp1) and the erase is no longer replayed on the GPU.
+    // READ and the automatic erase keep the slot resident and authoritative.
+    if (access == SATURN_VDP1_WRITE || access == SATURN_VDP1_OVERWRITE) v->resident_vdp1 &= ~bit;
     return 1;
 }

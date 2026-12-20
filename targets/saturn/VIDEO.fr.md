@@ -168,6 +168,29 @@ RBG0 par point ; une pré-passe qui calcule les constantes de trame
 temps GPU — mais restructurer le shader remet en cause la preuve
 octet-octé, donc c’est documenté plutôt que fait.
 
+### Complément du 20 décembre (relecture) : `SATURN_VDP1_ERASE`
+
+La relecture du commit a relevé que `SATURN_VDP1_WRITE` servait à trois
+choses : l’effacement automatique (`saturn_devices.c`), chaque octet que le
+bus range dans la fenêtre tampon ($05C80000, `saturn_bus.c`) et l’annonce
+« le rasteriseur logiciel va dessiner ici » d’une liste refusée par le
+périphérique vidéo (`saturn_vdp.c`). Le chemin Vulkan ne rejouait l’effacement
+que sur WRITE et conservait la résidence du slot : après un octet écrit par le
+bus, l’octet restait dans le tableau CPU sans jamais rejoindre le slot (le
+dessin GPU suivant repeignait par-dessus et la reprise READ écrasait l’octet) ;
+après une liste refusée, le slot restait résident avec son ancien contenu.
+NiGHTS ne traverse aucun de ces chemins en 1 500 trames, d’où des dumps justes.
+
+Correction : `SaturnVdp1Access` gagne `SATURN_VDP1_ERASE`, émis par le seul
+site d’effacement automatique. Le backend Vulkan fait alors : ERASE = enregistre
+le remplissage GPU et garde le slot résident (comportement précédent) ; READ,
+WRITE et OVERWRITE rejouent d’abord un effacement en attente puis tirent le slot
+dans le tableau CPU s’il n’est pas synchronisé ; WRITE et OVERWRITE rendent
+ensuite la résidence au tableau CPU (le prochain départ GPU le téléverse), comme
+avant le commit. Le wrapper de la fenêtre ne rejoue l’effacement que sur ERASE.
+Les dumps A/B/C de la section précédente ont été refaits après correction :
+B == C, A == B hors le marqueur `vdp1_gpu`.
+
 ## Listes de dessin et composition
 
 Le VDP1 aligne les cibles de saut sur 32 octets. Un appel imbriqué conserve

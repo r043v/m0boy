@@ -169,7 +169,7 @@ static int draw_vdp1(void *user, const uint8_t *vram, unsigned buffer)
 static void access_vdp1(void *user, unsigned buffer, SaturnVdp1Access access)
 {
     Player *p = user;
-    if (p->video && access == SATURN_VDP1_WRITE) {
+    if (p->video && access == SATURN_VDP1_ERASE) {
         // The runtime is about to run the automatic erase on this buffer (saturn_devices.c): replay the same
         // window on the GPU slot.  Same latched parameters, same EWDR fill word, same do-while row quirk.
         const unsigned rot8 = p->saturn->state.vdp1_erase_rot8;

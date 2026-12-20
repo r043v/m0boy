@@ -263,8 +263,9 @@ void eraseRow(uint y, uint x0, uint x1, bool rotate, uint fill)
 {
     uint base = (y & 0xffu) * 256u + (rotate && y >= 256u ? 128u : 0u);   // row base, in words
     uint mask = rotate ? 0xffu : 0x1ffu;
-    uint word = fill | fill << 16;   // both pixels of a storage word take the fill colour
-    for (uint x = x0; x < x1; ++x) sprites.pixels[draw.wordOffset + base + (x & mask) / 2u] = word;
+    // Pixels are big-endian bus bytes packed into little-endian words (as the Draw block writes them).
+    uint word = ((fill & 0xffu) << 8) | ((fill >> 8) & 0xffu);
+    for (uint x = x0; x < x1; ++x) sprites.pixels[draw.wordOffset + base + (x & mask) / 2u] = word | word << 16;
 }
 
 void main()

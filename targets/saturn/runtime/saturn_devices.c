@@ -833,7 +833,7 @@ static void vdp1_exchange(Saturn *s)
     // framebuffers power on as 0xFFFF, so the columns beyond a 320-dot window stay white until a wider mode erases them.
     if (s->state.vdp1_erase_pending || (s->state.vdp1_regs[1] & 8u)) {
         const unsigned shown = s->state.vdp1_draw_fb ^ 1u;
-        if (s->access_vdp1) s->access_vdp1(s->user, shown, SATURN_VDP1_WRITE);
+        if (s->access_vdp1) s->access_vdp1(s->user, shown, SATURN_VDP1_ERASE);
         uint8_t *fb = s->state.framebuffer[shown];
         const unsigned rot8 = s->state.vdp1_erase_rot8, xmask = rot8 ? 0xffu : 0x1ffu;
         const unsigned ewlr = s->state.vdp1_erase_ewlr, ewrr = s->state.vdp1_erase_ewrr;

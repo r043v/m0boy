@@ -392,8 +392,9 @@ typedef struct {
 
 typedef enum {
     SATURN_VDP1_READ,
-    SATURN_VDP1_WRITE,
-    SATURN_VDP1_OVERWRITE,
+    SATURN_VDP1_WRITE,      /* the CPU array is (about to be) written and takes over */
+    SATURN_VDP1_OVERWRITE,  /* bus stores reach the CPU array; the GPU slot is no longer the authority */
+    SATURN_VDP1_ERASE,      /* the automatic erase window is about to be filled on the CPU array */
 } SaturnVdp1Access;
 
 // Optional processing report declared by the core: VDP command-list walks and frame composition announce
