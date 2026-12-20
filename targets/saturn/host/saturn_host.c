@@ -1,4 +1,19 @@
 #include "saturn_image.h"
+#if __has_include("m0_native_code.h")
+#include "m0_native_code.h"
+#else
+#include "../../common/host/m0_native_code.h"
+#endif
+
+static uint8_t seen[65536], saved[65536];
+static M0NativeCode code_profile = { NULL, "deepeel-saturn-sh2-v1", seen, 65536, 4 };
+
+void saturn_code_flush(void)
+{
+    if (!code_profile.path || !memcmp(saved, seen, sizeof seen)) return;
+    if (m0_code_save(&code_profile)) memcpy(saved, seen, sizeof seen);
+    else fprintf(stderr, "Cannot merge code profile: %s\n", code_profile.path);
+}
 #include "saturn_vdp.h"
 
 #include <errno.h>
@@ -145,6 +160,18 @@ int main(int argc, char **argv)
 #else
     (void)headless;
 #endif
+    static char code_path[4096];
+    code_profile.path = getenv("M0_CODE");
+    if (!code_profile.path && window) {
+        int n = snprintf(code_path, sizeof code_path, "%s-found.code", argv[1]);
+        if (n < 0 || (size_t)n >= sizeof code_path) return 2;
+        code_profile.path = code_path;
+    }
+    if (code_profile.path && *code_profile.path) {
+        s->code_seen = seen;
+        atexit(saturn_code_flush);
+        fprintf(stderr, "Code profile: %s\n", code_profile.path);
+    } else code_profile.path = NULL;
     if (nvram && !saturn_nvram_load(s, nvram, !bios_path && !profile)) { perror(nvram); return 2; }
 #ifdef SATURN_HOST_SDL
     if (window) {   // the image stays mapped: the CD block reads from it

@@ -294,27 +294,40 @@ static int dsp_bus(uint32_t addr)
     return -1;
 }
 
+static uint8_t device_read(Saturn *s, uint32_t addr)
+{
+    const uint8_t value = saturn_peek(s, addr);
+    if (s->observe) s->observe(s->user, SATURN_DEVICE_READ, addr, value);
+    return value;
+}
+
 static uint32_t bus_read32(Saturn *s, uint32_t addr)
 {
     uint32_t v = 0;
-    for (unsigned i = 0; i < 4; i++) v = (v << 8) | saturn_peek(s, addr + i);
+    for (unsigned i = 0; i < 4; i++) v = (v << 8) | device_read(s, addr + i);
     return v;
+}
+
+static void device_write(Saturn *s, uint32_t addr, uint8_t value)
+{
+    if (s->observe) s->observe(s->user, SATURN_DEVICE_WRITE, addr, value);
+    saturn_poke(s, addr, value);
 }
 
 static void bus_write32(Saturn *s, uint32_t addr, uint32_t v)
 {
-    for (unsigned i = 0; i < 4; i++) saturn_poke(s, addr + i, (uint8_t)(v >> (24 - 8 * i)));
+    for (unsigned i = 0; i < 4; i++) device_write(s, addr + i, (uint8_t)(v >> (24 - 8 * i)));
 }
 
 static uint16_t bus_read16(Saturn *s, uint32_t addr)
 {
-    return (uint16_t)((uint32_t)saturn_peek(s, addr) << 8 | saturn_peek(s, addr + 1));
+    return (uint16_t)((uint32_t)device_read(s, addr) << 8 | device_read(s, addr + 1));
 }
 
 static void bus_write16(Saturn *s, uint32_t addr, uint16_t v)
 {
-    saturn_poke(s, addr, (uint8_t)(v >> 8));
-    saturn_poke(s, addr + 1, (uint8_t)v);
+    device_write(s, addr, (uint8_t)(v >> 8));
+    device_write(s, addr + 1, (uint8_t)v);
 }
 
 // Data transfer instruction, scu.inc DMAInstr.  A count of zero means 256 words.

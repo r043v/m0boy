@@ -3,6 +3,18 @@
 
 #include <SDL.h>
 #include <stdint.h>
+#include <stdio.h>
+
+static inline SDL_Window *pc_window_open(const char *title, int w, int h, Uint32 flags)
+{
+    return SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
+}
+
+static inline void pc_speed_title(char *out, size_t size, const char *title, double fps, double ratio)
+{
+    if (ratio > 0) snprintf(out, size, "%s | %.1f fps | %.1f%% (x%.2f)", title, fps, ratio * 100, ratio);
+    else snprintf(out, size, "%s | %.1f fps", title, fps);
+}
 
 enum {
     PC_UP = 1u << 0, PC_DOWN = 1u << 1, PC_LEFT = 1u << 2,

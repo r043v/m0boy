@@ -17,6 +17,7 @@
 #define GL_GLEXT_PROTOTYPES 1
 #endif
 #include <SDL.h>
+#include "../../consoles/pc/pc_frontend.h"
 #include <SDL_opengl.h>
 #include <ctype.h>
 #if M0_GP32_PC_TOOLS
@@ -1277,7 +1278,7 @@ int main(int argc, char **argv)
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-        window = SDL_CreateWindow("m0boy GP32", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        window = pc_window_open("m0boy GP32",
                                   960, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL |
                                   (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
         if (window && gpu_display_open(&display, window) &&

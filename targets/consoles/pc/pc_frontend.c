@@ -22,7 +22,7 @@ int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned
         fprintf(stderr, "SDL gamepad: %s\n", SDL_GetError());
         return 0;
     }
-    pc->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    pc->window = pc_window_open(title,
                                   (int)width * 3, (int)height * 3, SDL_WINDOW_RESIZABLE);
     snprintf(pc->title, sizeof pc->title, "%s", title);
     pc->renderer = pc->window ? SDL_CreateRenderer(pc->window, -1, 0) : NULL;
@@ -287,9 +287,7 @@ void pc_frontend_count(PcFrontend *pc) {
     if (pc->nominal_hz > 0.0) x = fps / pc->nominal_hz;
     else if (pc->emu_us) x = (double)(uint32_t)(pc->emu_us() - pc->meter_emu) / 1e6 / seconds;
     char title[160];
-    if (x >= 10.0) snprintf(title, sizeof title, "%s | %.0f fps | x%.1f", pc->title, fps, x);
-    else if (x > 0.0) snprintf(title, sizeof title, "%s | %.1f fps | x%.2f", pc->title, fps, x);
-    else snprintf(title, sizeof title, "%s | %.1f fps", pc->title, fps);
+    pc_speed_title(title, sizeof title, pc->title, fps, x);
     SDL_SetWindowTitle(pc->window, title);
     pc->meter_start = now;
     pc->meter_frames = 0;

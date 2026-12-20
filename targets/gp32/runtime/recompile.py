@@ -280,6 +280,7 @@ MISSES = """
 #if M0_GP32_PC_TOOLS
 #include <stdio.h>
 #include <stdlib.h>
+#include "../../common/host/m0_native_code.h"
 #define MISS_SLOTS (1u << 18)
 static uint64_t miss_keys[MISS_SLOTS];
 static char found_path[1100];
@@ -367,10 +368,7 @@ void arm920t_aot_flush(void)
         else
             fprintf(file, "# outside %08x %s\\n", (unsigned)pc, mode);
     }
-    bool written = !ferror(file);
-    if (fclose(file) || !written) return;
-    remove(found_path);
-    if (!rename(next, found_path)) found_new = false;
+    if (m0_code_publish(file, next, found_path)) found_new = false;
 }
 
 void arm920t_aot_found(const char *path)

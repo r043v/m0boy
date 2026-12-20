@@ -30,10 +30,13 @@
 #define SATURN_IP 0x06002000u
 #define SATURN_IP_ENTRY 0x06002e00u
 
+#define SATURN_HAS_DEVICE_READ 1
 typedef enum {
     SATURN_FETCH,
     SATURN_READ,
-    SATURN_WRITE
+    SATURN_WRITE,
+    SATURN_DEVICE_READ,
+    SATURN_DEVICE_WRITE
 } SaturnAccess;
 
 typedef enum {
@@ -330,6 +333,7 @@ typedef struct {
     uint8_t dly_adjust;               // DLYIDIF body runs at the pre-FetchIF timestamp
     uint32_t bus_halt;                // SCU DMA holds the CPU bus: clocks still to pass before the SH-2s resume
     uint64_t native_steps;
+    uint8_t *code_seen;   // optional host-owned table, indexed by SH-2 word
     uint8_t in_dmac;   // the on-chip DMAC loop is running: a misaligned transfer halts (DMA address error) instead of raising a CPU exception
     // Deferred device time (play path: no observe/probe, slave off).  `owed` cycles have run on the master but the devices
     // have not been ticked for them; the first device event is `deadline` cycles after the last flush, so a batch never

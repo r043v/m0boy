@@ -347,6 +347,9 @@ static void dma(Saturn *s, unsigned channel)
         uint32_t table = dst;
         for (unsigned entry = 0; entry < 256; entry++, table += 12) {
             if (!in_wram(table, 12)) goto unsupported;
+            if (s->observe)
+                for (unsigned i = 0; i < 12; ++i)
+                    s->observe(s->user, SATURN_DEVICE_READ, table + i, saturn_peek(s, table + i));
             const uint32_t n = peek32(s, table) & 0xfffffu, d = saturn_physical(peek32(s, table + 4));
             const uint32_t r = peek32(s, table + 8);
             dmalog_add(s, r & 0x7fffffffu, d, n ? n : 0x100000u, add);

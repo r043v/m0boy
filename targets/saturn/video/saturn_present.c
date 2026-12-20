@@ -1,4 +1,9 @@
 #include "saturn_present.h"
+#if __has_include("../host/pc_frontend.h")
+#include "../host/pc_frontend.h"
+#else
+#include "../../consoles/pc/pc_frontend.h"
+#endif
 
 #include <SDL_vulkan.h>
 #include <stdlib.h>
@@ -6,7 +11,7 @@
 int saturn_present_window(SaturnPresent *p, const char *title)
 {
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return 0;
-    p->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 640, 480,
+    p->window = pc_window_open(title, 640, 480,
                                  SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!p->window) SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return p->window != NULL;

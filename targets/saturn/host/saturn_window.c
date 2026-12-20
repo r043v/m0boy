@@ -1,5 +1,11 @@
 #include "saturn_window.h"
+#if __has_include("../host/pc_frontend.h")
+#include "../host/pc_frontend.h"
+#else
+#include "../../consoles/pc/pc_frontend.h"
+#endif
 #include "saturn_vdp.h"
+#include "saturn_devices.h"
 #ifdef SATURN_HOST_VULKAN
 #include "saturn_vulkan.h"
 #endif
@@ -102,7 +108,7 @@ static void drop_vulkan(Player *p)
 
 static int open_software(Player *p, const char *title)
 {
-    p->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 720, SDL_WINDOW_RESIZABLE);
+    p->window = pc_window_open(title, 960, 720, SDL_WINDOW_RESIZABLE);
     p->renderer = p->window ? SDL_CreateRenderer(p->window, -1, SDL_RENDERER_ACCELERATED) : NULL;
     if (p->window && !p->renderer) p->renderer = SDL_CreateRenderer(p->window, -1, SDL_RENDERER_SOFTWARE);
     p->texture = p->renderer ? SDL_CreateTexture(p->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
@@ -174,7 +180,9 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     // joypad bits) on pad 1
     FILE *movie = getenv("SATURN_PADS") ? fopen(getenv("SATURN_PADS"), "rb") : NULL;
     const int pace = getenv("DEEPEEL_NO_PACE") == NULL;
-    const uint64_t period = SDL_GetPerformanceFrequency() * 100 / 5982;
+    const double hz = saturn_is_pal(s) ? 50.0 : 59.82;
+    const uint64_t period = (uint64_t)(SDL_GetPerformanceFrequency() / hz);
+    uint64_t since = SDL_GetPerformanceCounter(), start_frame = s->state.frame;
     uint64_t next = SDL_GetPerformanceCounter();
     unsigned long shown = 0;
     int status = 0;
@@ -204,6 +212,20 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         }
         s->state.pad[0] = pad;
         if (!present(&p, title)) { status = 2; break; }
+        const uint64_t tick = SDL_GetPerformanceCounter();
+        const double elapsed = (double)(tick - since) / SDL_GetPerformanceFrequency();
+        if (elapsed >= 1.0) {
+            char caption[512];
+            const double fps = (s->state.frame - start_frame) / elapsed;
+            pc_speed_title(caption, sizeof caption, title, fps, fps / hz);
+#ifdef SATURN_HOST_VULKAN
+            if (p.video) saturn_vulkan_window_title(p.video, caption);
+#endif
+            if (p.window) SDL_SetWindowTitle(p.window, caption);
+            saturn_code_flush();
+            since = tick;
+            start_frame = s->state.frame;
+        }
         if (pace) {
             next += period;
             const uint64_t now = SDL_GetPerformanceCounter();

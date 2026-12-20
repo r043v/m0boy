@@ -2048,6 +2048,7 @@ int step_body(Saturn *s, int alternate, const int chained)
             bus_fetch_wait(s, pc);
     }
 execute:;
+    if (s->code_seen) s->code_seen[op] = 1;
     s->dly_adjust = (uint8_t)dly_special;
     // Saturnus models the multiplier pipeline with MM_until: MULS.W/MULU.W
     // reserve two clocks, MUL.L/DMULS.L/DMULU.L four.  The body runs after
@@ -2183,6 +2184,7 @@ execute:;
         }
         uint16_t slot;
         if (!fetch(s, pc + 2, &slot)) return 0;
+        if (s->code_seen) s->code_seen[slot] = 1;
         (void)load_interlock(c, slot);
 #ifdef SATURN_NATIVE_HEADER
         if (!s->interp_only && native_sequential(s, slot, next + 2)) goto complete;

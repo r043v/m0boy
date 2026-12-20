@@ -595,6 +595,10 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
     while (st->vdp1_credit > 0) {
         const uint8_t *m = st->vdp1;
         const uint32_t addr = st->vdp1_cur;
+        // Only the two words fetched here, never a speculative scan of the list.
+        if (s->observe)
+            for (unsigned i = 0; i < 4; ++i)
+                s->observe(s->user, SATURN_DEVICE_READ, SATURN_VDP1 + addr + i, m[addr + i]);
         const unsigned ctrl = r16(m, addr), link = (r16(m, addr + 2) & ~3u) * 8u;
         const uint64_t cmd_ns = step_log ? vdp_mono_ns() : 0;
         st->vdp1_credit -= 16;                            // command fetch
