@@ -14,6 +14,37 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+static uint64_t window_mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+// Diagnostic: DEEPEEL_SAT_VAUDIT=1 reports the host split of the play loop (emulation, presentation,
+// per-frame averages) at exit, so the video front end can be audited against the emulator itself.
+typedef struct {
+    uint64_t emu_ns, present_ns, pump_ns, frames;
+} WindowAudit;
+static WindowAudit window_audit;
+
+// DEEPEEL_SATURN_CAPTURE_FRAMES="300,600" with DEEPEEL_SATURN_CAPTURE_PREFIX=dir/name: at each listed
+// frame write two PPMs, prefix-gpuNNN.ppm (the Vulkan composition, saturn_vulkan_capture) and
+// prefix-swNNN.ppm (the software renderer over the same VBlank-in view), for pixel comparisons.
+static unsigned capture_list[64], capture_n, capture_i;
+static void capture_frames_init(void)
+{
+    const char *e = getenv("DEEPEEL_SATURN_CAPTURE_FRAMES");
+    while (e && *e && capture_n < sizeof capture_list / sizeof *capture_list) {
+        char *end;
+        const unsigned long v = strtoul(e, &end, 0);
+        if (end == e) break;
+        capture_list[capture_n++] = (unsigned)v;
+        e = *end == ',' ? end + 1 : end;
+    }
+}
 
 typedef struct {
     Saturn *saturn;
@@ -75,11 +106,62 @@ static void audio_sample(void *user, int16_t left, int16_t right)
     p->pcm[p->audio_count++] = right;
 }
 
+static void capture_write_ppm(const char *path, const uint8_t *rgb, unsigned w, unsigned h)
+{
+    FILE *o = fopen(path, "wb");
+    if (!o) {
+        fprintf(stderr, "capture: cannot write %s\n", path);
+        return;
+    }
+    fprintf(o, "P6\n%u %u\n255\n", w, h);
+    fwrite(rgb, 1, (size_t)w * h * 3, o);
+    fclose(o);
+}
+
+static void capture_frames(Player *p, uint64_t frame)
+{
+    if (capture_i >= capture_n || (uint64_t)capture_list[capture_i] != frame) return;
+    capture_i++;
+    const char *prefix = getenv("DEEPEEL_SATURN_CAPTURE_PREFIX");
+    if (!prefix) return;
+#ifdef SATURN_HOST_VULKAN
+    if (p->video) {
+        static uint8_t rgb[SATURN_VULKAN_CAPTURE_BYTES];
+        if (saturn_vulkan_capture(p->video, p->saturn, rgb)) {
+            char path[1024];
+            snprintf(path, sizeof path, "%s-gpu%u.ppm", prefix, (unsigned)frame);
+            capture_write_ppm(path, rgb, 320, 224);
+        } else fprintf(stderr, "capture: vulkan frame %u failed\n", (unsigned)frame);
+    }
+#endif
+    uint32_t *pixels = malloc(SATURN_VDP_MAX_W * SATURN_VDP_MAX_H * sizeof *pixels);
+    if (pixels) {
+        unsigned w = 320, h = 224;
+        saturn_display_begin((Saturn *)p->saturn);   // the same VBlank-in view the Vulkan composition sees
+        saturn_render(p->saturn, pixels, &w, &h);
+        saturn_display_end((Saturn *)p->saturn);
+        uint8_t *rgb = malloc((size_t)w * h * 3);
+        if (rgb) {
+            for (unsigned i = 0; i < w * h; i++) {
+                rgb[i * 3] = (uint8_t)(pixels[i] >> 16);
+                rgb[i * 3 + 1] = (uint8_t)(pixels[i] >> 8);
+                rgb[i * 3 + 2] = (uint8_t)pixels[i];
+            }
+            char path[1024];
+            snprintf(path, sizeof path, "%s-sw%u.ppm", prefix, (unsigned)frame);
+            capture_write_ppm(path, rgb, w, h);
+            free(rgb);
+        }
+        free(pixels);
+    }
+}
+
 #ifdef SATURN_HOST_VULKAN
 static int draw_vdp1(void *user, const uint8_t *vram, unsigned buffer)
 {
     Player *p = user;
-    if (p->video && saturn_vulkan_draw_vdp1(p->video, vram, buffer, p->saturn->state.vdp1_regs[3] & 0x10)) return 1;
+    if (p->video && saturn_vulkan_draw_vdp1(p->video, vram, buffer, p->saturn->state.vdp1_regs[3] & 0x10,
+                                            p->saturn->state.framebuffer[buffer])) return 1;
     p->saturn->draw_vdp1 = NULL;
     return 0;
 }
@@ -87,6 +169,16 @@ static int draw_vdp1(void *user, const uint8_t *vram, unsigned buffer)
 static void access_vdp1(void *user, unsigned buffer, SaturnVdp1Access access)
 {
     Player *p = user;
+    if (p->video && access == SATURN_VDP1_WRITE) {
+        // The runtime is about to run the automatic erase on this buffer (saturn_devices.c): replay the same
+        // window on the GPU slot.  Same latched parameters, same EWDR fill word, same do-while row quirk.
+        const unsigned rot8 = p->saturn->state.vdp1_erase_rot8;
+        const unsigned ewlr = p->saturn->state.vdp1_erase_ewlr, ewrr = p->saturn->state.vdp1_erase_ewrr;
+        const unsigned x_start = ((ewlr >> 9) & 0x3fu) << 3, x_bound = ((ewrr >> 9) & 0x7fu) << 3;
+        saturn_vulkan_erase_vdp1(p->video, buffer, ewlr & 0x1ffu, ewrr & 0x1ffu,
+                                 x_start, x_start >= x_bound ? x_start + 8 : x_bound, rot8,
+                                 (unsigned)p->saturn->state.vdp1_regs[6] << 8 | p->saturn->state.vdp1_regs[7]);
+    }
     if (p->video && !saturn_vulkan_access_vdp1(p->video, buffer, p->saturn->state.framebuffer[buffer], access))
         fprintf(stderr, "Saturn VDP1: Vulkan framebuffer readback failed\n");
 }
@@ -180,6 +272,11 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     // joypad bits) on pad 1
     FILE *movie = getenv("SATURN_PADS") ? fopen(getenv("SATURN_PADS"), "rb") : NULL;
     const int pace = getenv("DEEPEEL_NO_PACE") == NULL;
+    // DEEPEEL_SATURN_MAX_FRAMES=N: leave the play loop after N frames (measured runs, state dumps).
+    const uint64_t max_frames = getenv("DEEPEEL_SATURN_MAX_FRAMES") ? strtoull(getenv("DEEPEEL_SATURN_MAX_FRAMES"), NULL, 0) : 0;
+    const int audit = getenv("DEEPEEL_SAT_VAUDIT") != NULL;
+    capture_frames_init();
+    const uint64_t loop_started = window_mono_ns();
     const double hz = saturn_is_pal(s) ? 50.0 : 59.82;
     const uint64_t period = (uint64_t)(SDL_GetPerformanceFrequency() / hz);
     uint64_t since = SDL_GetPerformanceCounter(), start_frame = s->state.frame;
@@ -188,15 +285,20 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     int status = 0;
     while (!p.closed) {
         const uint64_t frame = s->state.frame;
+        if (max_frames && s->state.frame >= max_frames) break;
+        const uint64_t step_started = window_mono_ns();
         if (saturn_run(s, 4000000u, frame + 1) < 4000000u && s->state.frame == frame) {
             fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.sh2[0].cpu.stop), (unsigned)s->state.sh2[0].cpu.pc);
             break;
         }
+        if (audit) window_audit.emu_ns += window_mono_ns() - step_started;
         // keep a tenth of a second queued at most
         if (p.audio_count && SDL_GetQueuedAudioSize(p.audio) < 44100 * 4 / 10)
             SDL_QueueAudio(p.audio, p.pcm, p.audio_count * sizeof *p.pcm);
         p.audio_count = 0;
+        const uint64_t pump_started = window_mono_ns();
         pump(&p);
+        if (audit) window_audit.pump_ns += window_mono_ns() - pump_started;
         const Uint8 *k = SDL_GetKeyboardState(NULL);
         uint16_t pad = gamepad(&p);
         for (unsigned bit = 0; bit < sizeof keys / sizeof *keys; bit++)
@@ -211,7 +313,13 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
             if (++shown % 600 == 0) fprintf(stderr, "movie frame %lu\n", shown);
         }
         s->state.pad[0] = pad;
+        capture_frames(&p, s->state.frame);
+        const uint64_t present_started = window_mono_ns();
         if (!present(&p, title)) { status = 2; break; }
+        if (audit) {
+            window_audit.present_ns += window_mono_ns() - present_started;
+            window_audit.frames++;
+        }
         const uint64_t tick = SDL_GetPerformanceCounter();
         const double elapsed = (double)(tick - since) / SDL_GetPerformanceFrequency();
         if (elapsed >= 1.0) {
@@ -237,6 +345,21 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
 #ifdef SATURN_HOST_VULKAN
     drop_vulkan(&p);
 #endif
+    if (audit) {
+        const double total_ms = (double)(window_mono_ns() - loop_started) / 1e6;
+        fprintf(stderr, "audit window: total=%.1fms frames=%llu emu=%.1fms present=%.1fms pump=%.1fms"
+                        " emu/frame=%.3fms present/frame=%.3fms\n",
+                total_ms, (unsigned long long)window_audit.frames,
+                (double)window_audit.emu_ns / 1e6, (double)window_audit.present_ns / 1e6,
+                (double)window_audit.pump_ns / 1e6,
+                window_audit.frames ? (double)window_audit.emu_ns / (double)window_audit.frames / 1e6 : 0.0,
+                window_audit.frames ? (double)window_audit.present_ns / (double)window_audit.frames / 1e6 : 0.0);
+    }
+    if (getenv("SATURN_STATE_DUMP")) {   // windowed state dump: the same image the headless run writes
+        FILE *o = fopen(getenv("SATURN_STATE_DUMP"), "wb");
+        if (o) { fwrite(&s->state, 1, sizeof s->state, o); fclose(o); }
+        else fprintf(stderr, "cannot write %s\n", getenv("SATURN_STATE_DUMP"));
+    }
     s->audio = NULL;
     if (p.audio) SDL_CloseAudioDevice(p.audio);
     if (p.controller) SDL_GameControllerClose(p.controller);

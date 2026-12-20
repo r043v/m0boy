@@ -20,6 +20,153 @@ sans élargir la scène. Les captures conservent leurs dimensions natives.
 - `DEEPEEL_SATURN_VIDEO=software` confie aussi la composition au CPU.
 - `DEEPEEL_SAT_SOUND_WRITE=1` active les écritures différées en RAM son
   comme dans deepeel. Garder la même valeur pour comparer deux rejeux.
+- `DEEPEEL_SATURN_MAX_FRAMES=N` quitte la boucle de jeu après N trames
+  (mesures, dumps d’état en fenêtré via `SATURN_STATE_DUMP`).
+- `DEEPEEL_SAT_VAUDIT=1` cumule, côté hôte, le temps passé dans
+  l’émulation, la présentation, les scans de transfert, les attentes de
+  fence et les reprises du tampon image, et imprime les totaux à la
+  fermeture (section suivante).
+- `DEEPEEL_SATURN_CAPTURE_FRAMES="300,600"` avec
+  `DEEPEEL_SATURN_CAPTURE_PREFIX=dir/prefix` écrit à chaque trame listée
+  deux PPM : `prefix-gpuNNN.ppm` (composition Vulkan,
+  `saturn_vulkan_capture`, fenêtre 320 × 224) et `prefix-swNNN.ppm`
+  (rendu logiciel sur la même vue VBlank-in), pour comparer les pixels.
+
+## Audit de la voie Vulkan (20 décembre 2026)
+
+Relevés sur NiGHTS (BIOS réel, attract puis jeu, 1 500 trames en fenêtre,
+`DEEPEEL_NO_PACE=1`, RADV Rembrandt — iGPU UMA, gouverneur powersave : les
+temps mural varient, les compteurs internes `DEEPEEL_SAT_VAUDIT` sont la
+référence). Ce qui suit décrit l’état **avant** le travail du jour, puis ce
+qui a bougé.
+
+Ce que la voie Vulkan gardait sur le CPU par trame, avant :
+
+1. **Scan de transfert VDP2** (`upload_changed` sur 512 KiB de VRAM + 4 KiB
+   de CRAM + 512 o de registres) : 45–58 µs par trame mesurés, dont la
+   quasi-totalité est le `memcmp` des pages non modifiées (1 à 3 pages de
+   4 KiB changent par trame). Les pages sales partent par régions
+   concaténées ; pas de re-téléversement complet.
+2. **Journal de vue VBlank** (`saturn_display_begin`/`end` autour du
+   transfert) : 14 à 26 octets annulés/restaurés par trame en moyenne
+   (maximum observé 10 841 sur une trame de chargement), soit ~0,1 µs par
+   entrée : coût moyen négligeable.
+3. **Scan VDP1 à chaque départ de liste** : 512 KiB comparés (~15–45 µs)
+   pour ne téléverser que les pages sales de la VRAM commande (973 pages
+   sur 538 listes ici).
+4. **Marche de chronométrage VDP1** : reste volontairement sur CPU — elle
+   porte les coûts cycles exacts (16 par fetch + coût pixel du
+   rasteriseur) et l’interruption Draw End ; en mode GPU elle ne trace
+   plus les pixels mais parcourt exactement les mêmes pas.
+5. **Reprises du tampon image** : quand le SH-2 relit $05C80000, une
+   copie GPU→CPU de 256 KiB. Avant correction, le mapping iGPU choisi
+   était `DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT` sans `HOST_CACHED` :
+   la lecture CPU du mapping non caché tombait à ~0,25 Mo/s — **deux
+   reprises valaient 0,8 à 2,0 s par run** (mesuré). C’était le plus gros
+   coût CPU caché de la voie.
+6. **Fenêtres, sprite window, composition** : tout est déjà dans
+   `vdp2.comp` côté GPU ; le CPU ne fait que téléverser.
+7. **Présentation** : 0,15–0,33 ms hôte par trame (acquire + submit +
+   present), attentes de fence cumulées 5–108 ms par run : la composition
+   GPU chevauche déjà l’émulation de la trame suivante, le CPU ne bloque
+   que sur la fin de compose (~0,1–0,4 ms) aux points d’échange.
+
+Ce qui a été déplacé vers le GPU ou corrigé :
+
+- **Mapping hôte caché sur iGPU** : l’ordre d’essai de `open_buffer`
+  préfère désormais `HOST_CACHED` (avec puis sans `DEVICE_LOCAL`) avant le
+  variant non caché. Sur UMA la mémoire hôte cachée est pleine vitesse
+  côté GPU ; les reprises passent de ~1 s à ~0,03 ms les 256 KiB.
+- **Effacement VDP1 rejoué sur GPU** : l’effacement automatique (EWLR/EWRR
+  + EWDR, quirk de la rangée en do-while, wrap 256 du mode 8bpp+rotation)
+  est enregistré au hook d’échange puis rejoué dans `vdp1.comp` (mode
+  Erase, un appel par rangée) **dans la soumission suivante qui touche le
+  slot** — départ de liste ou composition de la trame —, toutes deux déjà
+  derrière la fence : l’échange ne paie plus aucune attente. Le remplissage
+  CPU reste l’autorité (l’état doit rester exact) ; le slot GPU suit sans
+  recopier 256 KiB par trame.
+- **Initialisation du slot depuis son contenu** : `vdp1.comp` initialise
+  ses lignes depuis le tampon image GPU existant au lieu de zéro — les
+  pixels non dessinés et les mélanges « demi-fond » lisent le contenu
+  réellement effacé, et un slot non résident démarre d’une copie du tampon
+  CPU. Avant, le shader écrasait tout à 0x0000 : les dumps d’état différaient
+  de 207 488 octets (zones jamais affichées à 0xFFFF chez le CPU).
+- **Règles de résidence/synchronisation** : l’effacement garde le slot
+  résident (le GPU est l’autorité du contenu dessiné) ; un OVERWRITE du bus
+  synchronise d’abord le slot puis rend le tampon au CPU ; une reprise sur
+  un slot avec effacement en attente rejoue le remplissage avant la copie.
+- **Géométrie de compose sur les registres VBlank-in** : la taille du
+  cadre et le bit d’affichage venaient des registres de fin de trame alors
+  que le shader lit l’instantané de la vue ; un jeu qui change le dot-clock
+  en VBlank (NiGHTS passe en 352 points) produisait une compose
+  désalignée. Les deux lisent désormais la même source.
+- **Fuite d’objet** : `allocate_buffer` détruit désormais son `VkBuffer`
+  quand aucun type de mémoire ne convient (un `VkBuffer` fuyait à
+  l’initialisation ; la validation Khronos le signalait).
+
+Preuves (commandes exactes dans l’historique de session) :
+
+- **État machine identique** : dumps `SATURN_STATE_DUMP` après 1 500
+  trames en fenêtre — Vulkan complet (A) vs `DEEPEEL_SATURN_VDP1_VULKAN=0`
+  (B) vs `DEEPEEL_SATURN_VIDEO=software` (C) : B == C octet pour octet,
+  A == B à un octet près, `vdp1_gpu` (offset 4 224 274), marqueur hôte du
+  chemin GPU, invisible de la machine. Avant correction : 207 488 octets
+  de framebuffer différaient entre A et B.
+- **Pixels** : captures `n-gpuNNN.ppm` vs `n-swNNN.ppm` aux trames 600,
+  900, 1000, 1100, 1200, 1300, 1400 — identiques en 600, et (fenêtre
+  commune 320 × 224) en 900, 1000, 1100, 1400 ; différences en 1200
+  (6 337 px) et 1300 (2 177 px) confinées aux rangées 59–168, la bande
+  RBG0 du jeu (tables de coefficients par point, que seul Vulkan
+  applique). Le rendu logiciel suit les registres de fin de trame : en
+  jeu il sort 352 × 224 quand la compose Vulkan sort les 320 × 224 de la
+  vue VBlank-in. (Une mesure intermédiaire montrait 24 % de différence en
+  trame 300 ; elle venait de la géométrie de compose encore prise sur les
+  registres de fin de trame — corrigée depuis, la trame 300 est
+  identique.)
+- **Validation Khronos** : 400 trames avec `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`
+  : zéro VUID après la correction de fuite (une fuite signalée avant).
+- **Mur, médianes de 5 runs de 1 500 trames** (même session, charge de
+  fond variable) : Vulkan complet 21,5 s → 19,9 s ; `task-clock` sous
+  perf 22,3 s → 19,5 s ; `instructions:u` quasi identiques (~179 G, le
+  travail CPU d’émulation ne change pas — le gain est du temps rendu, pas
+  des instructions). `DEEPEEL_SATURN_VDP1_VULKAN=0` (20,2 s) et
+  `software` (23,7 s) ne bougent pas hors du bruit : leurs chemins ne
+  changent pas.
+- **Construction du projet généré** : `m0recomp --system saturn
+  --target desktop` avec le profil de la campagne (9 448 mots) génère un
+  projet qui construit avec `SATURN_LTO=ON` + `M0BOY_LTO=ON`
+  (`-flto`/`-flto=auto` au lien) et `M0BOY_ARCH=auto` → `-march=x86-64-v3`
+  (vérifié : `-flto -O3 -march=x86-64-v3 -ffp-contract=off` dans les
+  commandes, code AVX2 dans le binaire). `SATURN_PBO` (GENERATE|USE) est
+  câblé de la même façon ; non exercé ici.
+
+Ce qui reste délibérément sur le CPU :
+
+- La marche de chronométrage VDP1 (coûts cycles exacts, contractuel).
+- Le scan `memcmp` des 516 KiB VDP2 par trame (~50 µs) : sans crochet
+  d’écriture sur le bus (hors périmètre autorisé), c’est le détecteur de
+  pages sales ; il ne téléverse que le nécessaire.
+- Le journal de vue VBlank (annulation/restauration CPU) : 14–26 entrées
+  par trame en moyenne sur NiGHTS, ~0,1 ms sur la pire trame observée —
+  le reporter dans le transfert coûterait plus que ça ne gagne.
+- Un fil de présentation (double tampon d’instantanés VRAM/CRAM/registres
+  + framebuffer) a été écarté : la présentation ne coûte que 0,15–0,33 ms
+  hôte par trame et la compose chevauche déjà l’émulation ; le fil
+  ajouterait une copie d’instantané de ~770 Ko par trame pour gagner
+  moins que l’attente résiduelle (~0,1–0,4 ms). Si la compose GPU devient
+  un jour bloquante (voir ci-dessous), c’est là qu’il faut revenir.
+- La capture (`capture.comp`) garde sa fenêtre fixe 320 × 224 (contrat de
+  `SATURN_VULKAN_CAPTURE_BYTES`) : au-delà, elle emballe la sous-fenêtre
+  gauche de la compose.
+
+Piste suivante identifiée, non engagée : la compose `vdp2.comp` coûte
+~10–11 ms GPU par cadre composé sur cet iGPU (mesuré par l’attente que
+paierait un travail soumis à l’échange de trame, ~11,3 ms après la
+présentation). Le shader relit ~40 mots de registres par pixel et évalue
+RBG0 par point ; une pré-passe qui calcule les constantes de trame
+(actifs, priorités, fenêtres, motifs de cycles) dégagerait la majorité du
+temps GPU — mais restructurer le shader remet en cause la preuve
+octet-octé, donc c’est documenté plutôt que fait.
 
 ## Listes de dessin et composition
 

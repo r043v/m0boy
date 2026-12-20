@@ -37,6 +37,11 @@ struct SaturnVulkan {
     uint8_t shadow[VIDEO_BYTES + VDP1_BYTES + SPRITE_BYTES];
     int uploaded_vdp1, uploaded_vdp1_vram, uploaded_register_bytes, frame_valid, rgb_valid, in_flight;
     unsigned host_valid, resident_vdp1, synced_vdp1;
+    // Deferred GPU erases (1u << buffer set in erase_pending_mask): the automatic erase was recorded for
+    // these buffers and lands in the next submission that touches the slot (a draw dispatch or the frame
+    // composition), so the exchange never stalls on the compose that is still finishing.
+    unsigned erase_pending_mask;
+    struct { uint32_t push[4]; } erase_pending[2];
     unsigned sprite_bank;
     VkDeviceSize sprite_offset, frame_offset, vdp1_offset;
     VkDescriptorSetLayout bindings;
@@ -47,11 +52,55 @@ struct SaturnVulkan {
     VkCommandPool commands;
     VkCommandBuffer command;
     VkFence fence;
+    // Diagnostic: DEEPEEL_SAT_VAUDIT=1 aggregates where the host time of this path goes (upload scans,
+    // fence waits, compositions, framebuffer syncs) and prints the totals at close.  It backs the audit
+    // in targets/saturn/VIDEO.fr.md: those numbers are the per-frame CPU share of the GPU path.
+    struct {
+        uint64_t render_ns, wait_ns, wait_n;          // render() wall time, fence waits on unfinished work
+        uint64_t scan_ns[3], scan_bytes[3];           // upload scans: 0 VDP2 VRAM+CRAM+regs, 1 sprite bank, 2 VDP1 VRAM
+        uint64_t pages[3], runs[3];                   // staged pages and coalesced copy regions per scan
+        uint64_t compose, compose_skip;
+        uint64_t undo_ns;                             // display-view undo around the VDP2 upload
+        uint64_t draw_vdp1, erase;                    // rasterised command lists, GPU erase replays
+        uint64_t access_read, access_write, access_over, readback_ns;   // framebuffer syncs
+        uint64_t frames, view_max, view_sum;
+    } audit;
 #ifdef SATURN_VULKAN_PRESENT
     SaturnPresent present;
     uint32_t family;
 #endif
 };
+
+static int v_audit_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("DEEPEEL_SAT_VAUDIT") != NULL;
+    return on;
+}
+
+static void v_audit_report(const SaturnVulkan *v)
+{
+    fprintf(stderr, "audit vulkan: frames=%llu render=%.1fms waits=%.1fms/%llu"
+            " scan=%.1f/%.1f/%.1fms pages=%llu/%llu/%llu regions=%llu/%llu/%llu"
+            " compose=%llu skip=%llu undo=%.1fms draw1=%llu erase=%llu"
+            " access r/w/o=%llu/%llu/%llu readback=%.1fms"
+            " view avg=%.0f max=%llu\n",
+            (unsigned long long)v->audit.frames, (double)v->audit.render_ns / 1e6,
+            (double)v->audit.wait_ns / 1e6, (unsigned long long)v->audit.wait_n,
+            (double)v->audit.scan_ns[0] / 1e6, (double)v->audit.scan_ns[1] / 1e6,
+            (double)v->audit.scan_ns[2] / 1e6,
+            (unsigned long long)v->audit.pages[0], (unsigned long long)v->audit.pages[1],
+            (unsigned long long)v->audit.pages[2],
+            (unsigned long long)v->audit.runs[0], (unsigned long long)v->audit.runs[1],
+            (unsigned long long)v->audit.runs[2],
+            (unsigned long long)v->audit.compose, (unsigned long long)v->audit.compose_skip,
+            (double)v->audit.undo_ns / 1e6, (unsigned long long)v->audit.draw_vdp1,
+            (unsigned long long)v->audit.erase,
+            (unsigned long long)v->audit.access_read, (unsigned long long)v->audit.access_write,
+            (unsigned long long)v->audit.access_over, (double)v->audit.readback_ns / 1e6,
+            v->audit.frames ? (double)v->audit.view_sum / (double)v->audit.frames : 0.0,
+            (unsigned long long)v->audit.view_max);
+}
 
 static int open_device(SaturnVulkan *v, uint32_t *family)
 {
@@ -168,8 +217,13 @@ static int allocate_buffer(SaturnVulkan *v, VkDeviceSize size, VkBufferUsageFlag
             .allocationSize = requirements.size, .memoryTypeIndex = i,
         };
         if (vkAllocateMemory(v->device, &allocation, NULL, memory) != VK_SUCCESS) continue;
-        return vkBindBufferMemory(v->device, *buffer, *memory, 0) == VK_SUCCESS;
+        if (vkBindBufferMemory(v->device, *buffer, *memory, 0) == VK_SUCCESS) return 1;
+        vkFreeMemory(v->device, *memory, NULL);
+        *memory = VK_NULL_HANDLE;
     }
+    // No usable memory type: release the buffer the caller would never see again.
+    vkDestroyBuffer(v->device, *buffer, NULL);
+    *buffer = VK_NULL_HANDLE;
     return 0;
 }
 
@@ -187,10 +241,14 @@ static int open_buffer(SaturnVulkan *v)
     const VkMemoryPropertyFlags cached = coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     void *mapped;
     if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
-        // Prefer CPU-cached memory: the readback memcpy of the frame/capture reads this mapping every frame and uncached
-        // (write-combined) reads are an order of magnitude slower.
+        // The host reads this mapping back every time the SH-2 touches the VDP1 framebuffer (and for captures), so
+        // it must be CPU-cached: write-combined device-local memory reads one to two orders of magnitude slower
+        // (measured 256 KiB in ~1 s on RADV Rembrandt).  On an integrated GPU the whole DRAM is device-visible
+        // anyway, so plain cached host memory costs the shaders nothing.
         if ((allocate_buffer(v, size, transfer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                              cached | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->buffer, &v->memory) ||
+             allocate_buffer(v, size, transfer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                             cached, &v->buffer, &v->memory) ||
              allocate_buffer(v, size, transfer | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                              coherent | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->buffer, &v->memory)) &&
             vkMapMemory(v->device, v->memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS) {
@@ -278,6 +336,8 @@ static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, V
 
 static int open_pipeline(SaturnVulkan *v, uint32_t family)
 {
+    // vdp2.comp reads three words (width, height, sprite bank); vdp1.comp uses the fourth for its
+    // command/erase mode.
     const VkPushConstantRange push = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(uint32_t) };
     const VkPipelineLayoutCreateInfo layout = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
@@ -378,6 +438,7 @@ void saturn_vulkan_window_title(SaturnVulkan *v, const char *title)
 void saturn_vulkan_close(SaturnVulkan *v)
 {
     if (!v) return;
+    if (v_audit_on()) v_audit_report(v);
     if (v->device) vkDeviceWaitIdle(v->device);
 #ifdef SATURN_VULKAN_PRESENT
     saturn_present_close(&v->present, v->instance, v->device);
@@ -402,6 +463,13 @@ void saturn_vulkan_close(SaturnVulkan *v)
     free(v);
 }
 
+static uint64_t render_mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 static void upload_bytes(uint8_t *dst, const uint8_t *src, size_t size)
 {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
@@ -416,12 +484,15 @@ static void upload_bytes(uint8_t *dst, const uint8_t *src, size_t size)
 }
 
 static uint32_t upload_changed(SaturnVulkan *v, const uint8_t *bytes, size_t size, int uploaded,
-                               uint8_t *shadow, VkDeviceSize offset, VkBufferCopy *regions)
+                               uint8_t *shadow, VkDeviceSize offset, VkBufferCopy *regions, unsigned region)
 {
+    const uint64_t started = v_audit_on() ? render_mono_ns() : 0;
     uint32_t count = 0;
+    uint64_t pages = 0;
     for (size_t page = 0; page < size; page += UPLOAD_PAGE) {
         size_t length = size - page < UPLOAD_PAGE ? size - page : UPLOAD_PAGE;
         if (uploaded && !memcmp(shadow + page, bytes + page, length)) continue;
+        pages++;
         memcpy(shadow + page, bytes + page, length);
         upload_bytes(v->mapped + offset + page, bytes + page, length);
         if (count && regions[count - 1].srcOffset + regions[count - 1].size == offset + page)
@@ -429,22 +500,27 @@ static uint32_t upload_changed(SaturnVulkan *v, const uint8_t *bytes, size_t siz
         else
             regions[count++] = (VkBufferCopy){ offset + page, offset + page, length };
     }
+    if (started) {
+        v->audit.scan_ns[region] += render_mono_ns() - started;
+        v->audit.scan_bytes[region] += size;
+        v->audit.pages[region] += pages;
+        v->audit.runs[region] += count;
+    }
     return count;
 }
 
-static uint64_t render_mono_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
+static void record_erase(SaturnVulkan *v, const uint32_t *push, unsigned rows);
 
 static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
                   uint32_t *argb, uint8_t *rgb, unsigned *width, unsigned *height)
 {
     const uint64_t render_ns = render_mono_ns();
     const SaturnState *state = &s->state;
-    const unsigned tvmd = (state->vdp2_regs[0] << 8) | state->vdp2_regs[1];
+    // The composition shows the machine as it stood at VBlank-in (the display view): the shader reads the
+    // snapshot registers, so the frame geometry and the display switch must come from the same snapshot,
+    // not from the registers the game has already changed for its next frame.
+    const uint8_t *view_regs = s->view.valid ? s->view.regs : state->vdp2_regs;
+    const unsigned tvmd = (view_regs[0] << 8) | view_regs[1];
     const unsigned vres = (tvmd >> 4) & 3;
     const unsigned visible = state->vdp1_draw_fb ^ 1u;
     const unsigned bank = v->resident_vdp1 & (1u << visible) ? 1u + visible : 0u;
@@ -457,7 +533,9 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     };
     const size_t frame_size = (size_t)dimensions[0] * dimensions[1] * sizeof *argb;
     if (v->in_flight) {
+        const uint64_t wait_started = v_audit_on() ? render_mono_ns() : 0;
         if (vkWaitForFences(v->device, 1, &v->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return 0;
+        if (wait_started) { v->audit.wait_ns += render_mono_ns() - wait_started; v->audit.wait_n++; }
         v->in_flight = 0;
     }
     int presenting = 0, window = 0;
@@ -478,13 +556,13 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         const size_t vram_size = sizeof state->vdp2;
         const size_t cram_size = sizeof state->cram;
         saturn_display_begin((Saturn *)s);
-        uploads += upload_changed(v, state->vdp2, vram_size, v->uploaded_register_bytes, v->shadow, 0, upload + uploads);
-        uploads += upload_changed(v, state->cram, cram_size, v->uploaded_register_bytes, v->shadow + vram_size, vram_size, upload + uploads);
+        uploads += upload_changed(v, state->vdp2, vram_size, v->uploaded_register_bytes, v->shadow, 0, upload + uploads, 0);
+        uploads += upload_changed(v, state->cram, cram_size, v->uploaded_register_bytes, v->shadow + vram_size, vram_size, upload + uploads, 0);
         // A restored state without display history uses the same registers on every line.
         const size_t reg_size = s->view.valid ? sizeof s->view.lines : sizeof s->view.lines[0];
         const uint8_t *regs = s->view.valid ? (const uint8_t *)s->view.lines : state->vdp2_regs;
         uploads += upload_changed(v, regs, reg_size, v->uploaded_register_bytes == (int)reg_size,
-                                  v->shadow + vram_size + cram_size, vram_size + cram_size, upload + uploads);
+                                  v->shadow + vram_size + cram_size, vram_size + cram_size, upload + uploads, 0);
         saturn_display_end((Saturn *)s);
         v->uploaded_register_bytes = (int)reg_size;
     }
@@ -492,18 +570,20 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     uint32_t sprite_uploads = 0;
     if ((display_on || sprites) && !bank) {
         sprite_uploads = upload_changed(v, state->framebuffer[visible], SPRITE_BYTES, v->uploaded_vdp1,
-                                        v->shadow + VIDEO_BYTES + VDP1_BYTES, sprite_offset, upload + uploads);
+                                        v->shadow + VIDEO_BYTES + VDP1_BYTES, sprite_offset, upload + uploads, 1);
         v->uploaded_vdp1 = 1;
     }
     uploads += sprite_uploads;
     const int sprite_changed = sprite_uploads || v->sprite_bank != bank;
     v->sprite_bank = bank;
+    if (v->erase_pending_mask & (1u << visible)) v->frame_valid = 0;   // the erase lands in this frame
     const int compose = display_on && (!v->frame_valid || vdp2_changed || sprite_changed);
     if (sprite_changed) {
         v->frame_valid = 0;
         v->host_valid &= ~HOST_SPRITES;
     }
     if (compose) {
+        v->audit.compose++;
         v->rgb_valid = 0;
         v->host_valid &= ~(HOST_ARGB | HOST_RGB);
 #ifdef SATURN_VULKAN_PRESENT
@@ -520,6 +600,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
 #endif
     const unsigned readback = host_requested & ~v->host_valid;
     const int pack = (host_requested & HOST_RGB) && !v->rgb_valid;
+    if (!compose && v->frame_valid && display_on) v->audit.compose_skip++;
     if (!uploads && !compose && !readback && !presenting) goto finish;
 
     if (vkResetCommandPool(v->device, v->commands, 0) != VK_SUCCESS ||
@@ -541,6 +622,17 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     }
     if (sprite_uploads || compose || pack)
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
+    if (v->erase_pending_mask) {   // recorded erases land here or in the next draw dispatch (both wait)
+        for (unsigned buffer = 0; buffer < 2; ++buffer) {
+            const unsigned bit = 1u << buffer;
+            if (!(v->erase_pending_mask & bit)) continue;
+            v->erase_pending_mask &= ~bit;
+            if (v->resident_vdp1 & bit)
+                record_erase(v, v->erase_pending[buffer].push,
+                             (v->erase_pending[buffer].push[1] >> 9 & 0x1ffu)
+                             - (v->erase_pending[buffer].push[1] & 0x1ffu) + 1u);
+        }
+    }
     if (compose) {
         vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp2);
         vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof dimensions, dimensions);
@@ -660,7 +752,9 @@ int saturn_vulkan_capture(SaturnVulkan *v, const Saturn *s, uint8_t rgb[SATURN_V
 static int wait_commands(SaturnVulkan *v)
 {
     if (!v->in_flight) return 1;
+    const uint64_t started = v_audit_on() ? render_mono_ns() : 0;
     if (vkWaitForFences(v->device, 1, &v->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return 0;
+    if (started) { v->audit.wait_ns += render_mono_ns() - started; v->audit.wait_n++; }
     v->in_flight = 0;
     return 1;
 }
@@ -687,12 +781,48 @@ static int submit_commands(SaturnVulkan *v)
     return 1;
 }
 
-int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffer, unsigned eos)
+// Records the erase-window fill (vdp1.comp Erase mode) into the command buffer that is currently
+// recording, with the barrier its readers need.  The slot word offset sits in the recorded push block.
+static void record_erase(SaturnVulkan *v, const uint32_t *push, unsigned rows)
+{
+    vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
+    vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1);
+    vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(uint32_t), push);
+    vkCmdDispatch(v->command, (rows + 31u) / 32u, 1, 1);
+    const VkMemoryBarrier output = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_HOST_READ_BIT,
+    };
+    vkCmdPipelineBarrier(v->command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
+                         VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &output, 0, NULL, 0, NULL);
+    v->audit.erase++;
+}
+
+int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffer, unsigned eos,
+                            const uint8_t *framebuffer)
 {
     if (!wait_commands(v) || !begin_commands(v)) return 0;
-    VkBufferCopy input[VDP1_BYTES / UPLOAD_PAGE];
-    const uint32_t count = upload_changed(v, vram, VDP1_BYTES, v->uploaded_vdp1_vram,
-                                          v->shadow + VIDEO_BYTES, v->vdp1_offset, input);
+    v->audit.draw_vdp1++;
+    const unsigned bit = 1u << buffer;
+    const VkDeviceSize offset = v->sprite_offset + (1u + buffer) * SPRITE_BYTES;
+    VkBufferCopy input[VDP1_BYTES / UPLOAD_PAGE + 1];
+    uint32_t count = 0;
+    if (v->erase_pending_mask & bit) {
+        v->erase_pending_mask &= ~bit;
+        if (v->resident_vdp1 & bit)   // the slot is current: land the erase on the GPU, then draw over it
+            record_erase(v, v->erase_pending[buffer].push, (v->erase_pending[buffer].push[1] >> 9 & 0x1ffu)
+                                                           - (v->erase_pending[buffer].push[1] & 0x1ffu) + 1u);
+    }
+    if (!(v->resident_vdp1 & bit) && framebuffer) {
+        // The GPU slot has no current content of its own (first list, or the buffer was overwritten through
+        // the bus): start from the machine's framebuffer, exactly what the software rasteriser would draw over.
+        memcpy(v->mapped + offset, framebuffer, SPRITE_BYTES);
+        input[count++] = (VkBufferCopy){ offset, offset, SPRITE_BYTES };
+    }
+    count += upload_changed(v, vram, VDP1_BYTES, v->uploaded_vdp1_vram,
+                            v->shadow + VIDEO_BYTES, v->vdp1_offset, input + count, 2);
     if (v->staging && count) {
         vkCmdCopyBuffer(v->command, v->staging, v->buffer, count, input);
         const VkMemoryBarrier upload = {
@@ -703,7 +833,8 @@ int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffe
                              0, 1, &upload, 0, NULL, 0, NULL);
     }
 
-    const uint32_t draw[2] = { (1u + buffer) * SPRITE_BYTES / sizeof(uint32_t), eos != 0 };   // shader Draw block
+    // Shader Draw block: { slot word offset, EOS, mode = draw, unused }.
+    const uint32_t draw[4] = { (1u + buffer) * SPRITE_BYTES / sizeof(uint32_t), eos != 0, 0u, 0u };
     vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
     vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1);
     vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof draw, draw);
@@ -718,9 +849,39 @@ int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffe
                          VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &output, 0, NULL, 0, NULL);
     if (!submit_commands(v)) return 0;
     v->uploaded_vdp1_vram = 1;
-    v->resident_vdp1 |= 1u << buffer;
-    v->synced_vdp1 &= ~(1u << buffer);
+    v->resident_vdp1 |= bit;
+    v->synced_vdp1 &= ~bit;
     if (v->sprite_bank == 1u + buffer) {
+        v->frame_valid = 0;
+        v->host_valid &= ~HOST_SPRITES;
+    }
+    return 1;
+}
+
+// Records the automatic VDP1 erase (Saturnus EraseParams: EWLR upper left, EWRR lower right, X in 8-dot
+// units, the EWDR fill word) for replay on the GPU slot the CPU is filling, so the slot keeps tracking the
+// machine's framebuffer without copying the whole 256 KiB back and forth per frame.  The CPU fill still
+// runs (the state must stay exact); the GPU fill is deferred to the next draw or composition, both of
+// which already wait for the queue, so the exchange never blocks on the compose still finishing.  Rows
+// wrap at 256 with the TVMR 8bpp+rotate bit, columns at 256 there too, as in saturn_devices.c.
+int saturn_vulkan_erase_vdp1(SaturnVulkan *v, unsigned buffer, unsigned y0, unsigned y1,
+                             unsigned x0, unsigned x1, unsigned rot8, unsigned fill)
+{
+    const unsigned bit = 1u << buffer;
+    if (y0 > y1 || x0 >= x1) return 1;   // empty window: the CPU fill writes nothing either
+    if (v->erase_pending_mask & bit) {   // a second erase before anything replayed the first: the slot is
+        v->erase_pending_mask &= ~bit;   // cheaper to re-upload than to chain windows
+        v->resident_vdp1 &= ~bit;
+        return 1;
+    }
+    if (!(v->resident_vdp1 & bit)) return 1;   // CPU bytes are authoritative, the next draw uploads them
+    v->erase_pending[buffer].push[0] = (1u + buffer) * SPRITE_BYTES / sizeof(uint32_t);
+    v->erase_pending[buffer].push[1] = (y0 & 0x1ffu) | (y1 & 0x1ffu) << 9 | (rot8 ? 1u : 0u) << 18;
+    v->erase_pending[buffer].push[2] = 0x80000000u | (x0 & 0x3ffu) | (x1 & 0x3ffu) << 10;
+    v->erase_pending[buffer].push[3] = fill & 0xffffu;
+    v->erase_pending_mask |= bit;
+    v->synced_vdp1 &= ~bit;              // the slot lags the machine until the fill lands
+    if (v->sprite_bank == 1u + buffer) { // manual-exchange modes erase the displayed buffer in place
         v->frame_valid = 0;
         v->host_valid &= ~HOST_SPRITES;
     }
@@ -731,8 +892,26 @@ int saturn_vulkan_access_vdp1(SaturnVulkan *v, unsigned buffer,
                                uint8_t *framebuffer, SaturnVdp1Access access)
 {
     const unsigned bit = 1u << buffer;
+    if (access == SATURN_VDP1_READ) v->audit.access_read++;
+    else if (access == SATURN_VDP1_WRITE) v->audit.access_write++;
+    else v->audit.access_over++;
     if (!(v->resident_vdp1 & bit)) return 1;
-    if (access != SATURN_VDP1_OVERWRITE && !(v->synced_vdp1 & bit)) {
+    if ((v->erase_pending_mask & bit) && access != SATURN_VDP1_WRITE) {
+        // A recorded erase has not landed yet, so the slot still shows the pre-erase picture: replay it
+        // synchronously before pulling bytes back or letting the bus writes supersede them.
+        if (!wait_commands(v) || !begin_commands(v)) return 0;
+        record_erase(v, v->erase_pending[buffer].push,
+                     (v->erase_pending[buffer].push[1] >> 9 & 0x1ffu)
+                     - (v->erase_pending[buffer].push[1] & 0x1ffu) + 1u);
+        v->erase_pending_mask &= ~bit;
+        if (!submit_commands(v) || !wait_commands(v)) return 0;
+    }
+    // The GPU slot holds the machine's rasterised list, the CPU framebuffer only what the last sync pulled
+    // back: a CPU read pulls the slot (the machine's truth) and a bus OVERWRITE syncs first so it does not
+    // supersede draws the state never saw.  The automatic erase (WRITE) needs no sync: the CPU fill that
+    // follows rewrites the same window the GPU fill covers.
+    if (access != SATURN_VDP1_WRITE && !(v->synced_vdp1 & bit)) {
+        const uint64_t started = v_audit_on() ? render_mono_ns() : 0;
         if (!wait_commands(v)) return 0;
         const VkDeviceSize offset = v->sprite_offset + (1u + buffer) * SPRITE_BYTES;
         if (v->staging) {
@@ -748,8 +927,11 @@ int saturn_vulkan_access_vdp1(SaturnVulkan *v, unsigned buffer,
             if (!submit_commands(v) || !wait_commands(v)) return 0;
         }
         memcpy(framebuffer, v->mapped + offset, SPRITE_BYTES);
+        if (started) v->audit.readback_ns += render_mono_ns() - started;
         v->synced_vdp1 |= bit;
     }
-    if (access != SATURN_VDP1_READ) v->resident_vdp1 &= ~bit;
+    // The automatic erase (WRITE) is only recorded here: the slot stays the authority for its buffer.  A
+    // bus OVERWRITE hands the buffer back to the CPU copy, which carries the state from now on.
+    if (access == SATURN_VDP1_OVERWRITE) v->resident_vdp1 &= ~bit;
     return 1;
 }

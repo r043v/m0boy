@@ -13,8 +13,14 @@ int saturn_vulkan_window_closed(SaturnVulkan *video);
 void saturn_vulkan_window_title(SaturnVulkan *video, const char *title);
 void saturn_vulkan_close(SaturnVulkan *video);
 
-// Pass a sprite buffer to read back the raw 512 x 256 VDP1 framebuffer.
-int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffer, unsigned eos);
+// Pass a sprite buffer to read back the raw 512 x 256 VDP1 framebuffer.  `framebuffer` is the machine's
+// 512 x 256 big-endian buffer a non-resident slot starts from (saturn_vulkan_draw_vdp1).
+int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffer, unsigned eos,
+                            const uint8_t *framebuffer);
+// Replays one automatic erase window (rows y0..y1, columns x0 until x1, TVMR 8bpp+rotate, EWDR `fill`)
+// on the GPU's copy of `buffer`; the CPU fill in the runtime stays the authoritative one.
+int saturn_vulkan_erase_vdp1(SaturnVulkan *v, unsigned buffer, unsigned y0, unsigned y1,
+                             unsigned x0, unsigned x1, unsigned rot8, unsigned fill);
 int saturn_vulkan_access_vdp1(SaturnVulkan *v, unsigned buffer,
                                uint8_t *framebuffer, SaturnVdp1Access access);
 int saturn_vulkan_render(SaturnVulkan *video, const Saturn *saturn,

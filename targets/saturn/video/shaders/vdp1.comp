@@ -9,7 +9,10 @@ layout(std430, binding = 3) readonly buffer SpriteMemory {
     uint words[];
 } memory;
 
-layout(push_constant) uniform Draw { uint wordOffset; uint eos; } draw;
+// Draw mode: { slot word offset, EOS (FBCR high-speed shrink pixel bit), mode = 0, unused }.
+// Erase mode (mode bit 31 of b): replay of the automatic erase window, { slot word offset,
+// rows y0 | y1 << 9 | rotate << 18, columns x0 | x1 << 10 | mode << 31, EWDR fill word }.
+layout(push_constant) uniform Draw { uint wordOffset; uint a; uint b; uint fill; } draw;
 
 int row;
 ivec2 systemClip;
@@ -226,7 +229,7 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
             uint color = palette;
             if (textured) {
                 int from = flipX ? last : 0, to = flipX ? 0 : last;
-                uint tx = hss ? uint(ramp(from >> 1, to >> 1, j, cols)) * 2u + draw.eos
+                uint tx = hss ? uint(ramp(from >> 1, to >> 1, j, cols)) * 2u + draw.a
                               : uint(ramp(from, to, j, cols));
                 bool endCode;
                 bool opaque = texel(mode, palette, source, size.x, tx, ty, color, endCode);
@@ -254,13 +257,35 @@ void line(ivec2 a, ivec2 b, uint mode, uint color)
     }
 }
 
+// One automatic-erase window row (Saturnus EraseParams, as saturn_devices.c): fill pixels x0 until x1
+// with the EWDR word.  TVMR 8bpp+rotate wraps rows at 256 (offset by half the buffer) and columns at 256.
+void eraseRow(uint y, uint x0, uint x1, bool rotate, uint fill)
+{
+    uint base = (y & 0xffu) * 256u + (rotate && y >= 256u ? 128u : 0u);   // row base, in words
+    uint mask = rotate ? 0xffu : 0x1ffu;
+    uint word = fill | fill << 16;   // both pixels of a storage word take the fill colour
+    for (uint x = x0; x < x1; ++x) sprites.pixels[draw.wordOffset + base + (x & mask) / 2u] = word;
+}
+
 void main()
 {
     row = int(gl_GlobalInvocationID.x);
+    if ((draw.b & 0x80000000u) != 0u) {   // erase window: one invocation per row of the window
+        const uint y = uint(row) + (draw.a & 0x1ffu);
+        if (y <= ((draw.a >> 9) & 0x1ffu))
+            eraseRow(y, draw.b & 0x3ffu, (draw.b >> 10) & 0x3ffu, (draw.a & 0x40000u) != 0u, draw.fill);
+        return;
+    }
     systemClip = ivec2(511, 255);
     userClip = ivec4(0, 0, 511, 255);
     origin = ivec2(0);
-    for (int x = 0; x < 512; ++x) scanline[x] = 0u;
+    // The list draws over the framebuffer as it stands (erase window, leftovers): blend modes read those
+    // bytes and untouched pixels keep them, exactly like the software rasteriser.
+    for (int x = 0; x < 512; x += 2) {
+        uint w = sprites.pixels[draw.wordOffset + row * 256 + x / 2];
+        scanline[x] = ((w & 255u) << 8) | ((w >> 8) & 255u);
+        scanline[x + 1] = (((w >> 16) & 255u) << 8) | ((w >> 24) & 255u);
+    }
 
     uint address = 0u;
     uint returnAddress = 0u;
