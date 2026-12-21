@@ -73,6 +73,10 @@ struct SaturnHle {
     uint8_t tone_peg_present[8], tone_peg[8][10];
     uint8_t tone_plfo_present[8], tone_plfo[8][4];
     uint32_t boot_frame;
+    /* saturn_hle_sound_mix: the sound RAM bytes it reads ($B120..$B153, $780..$78F) as last seen, and
+       whether they hold: the same bytes and no voice on a timed change leave every slot as it was. */
+    uint8_t mix_box_valid;
+    uint8_t mix_box[0x34], mix_status[16];
     SaturnCpu boot_entry_cpu;
     uint8_t boot_saved_vdp2_regs[0x200];
 };

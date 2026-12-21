@@ -16,6 +16,68 @@ unsigned saturn_line_cycles(const Saturn *s);
 unsigned saturn_frame_cycles(const Saturn *s);   /* 263 lines NTSC, 313 PAL */
 int saturn_is_pal(const Saturn *s);
 unsigned saturn_frame_lines(const Saturn *s);
+// SH7604 free-running timer: FRC ($FFFFFE12) counts at clock/8, /32 or /128 (TCR.CKS; external clock does not count).
+// A wrap sets FTCSR.OVF (bit 1), a match with OCRA / OCRB sets OCFA / OCFB (bits 3 / 2) and FTCSR.CCLRA (bit 0) clears
+// FRC on an OCRA match.  The compare values live in hidden on-chip bytes $38-$3B (stored inverted so that zero is the
+// reset value $FFFF); the input capture is requested by MINIT / SINIT only.
+static inline void frt_tick(uint8_t *oc, uint32_t *acc, unsigned cycles)
+{
+    const unsigned cks = oc[0x16] & 3;
+    if (cks == 3) return;
+    const unsigned shift = 3 + 2 * cks;
+    *acc += cycles;
+    const uint32_t n = *acc >> shift;
+    if (!n) return;
+    *acc &= (1u << shift) - 1;
+    const uint32_t old = (uint32_t)(oc[0x12] << 8 | oc[0x13]);
+    const uint32_t ocra = (uint32_t)((oc[0x38] << 8 | oc[0x39]) ^ 0xffffu), ocrb = (uint32_t)((oc[0x3a] << 8 | oc[0x3b]) ^ 0xffffu);
+    uint32_t v = old + n;
+    const uint32_t da = ((ocra - old) & 0xffffu) ? ((ocra - old) & 0xffffu) : 0x10000u;
+    const uint32_t db = ((ocrb - old) & 0xffffu) ? ((ocrb - old) & 0xffffu) : 0x10000u;
+    if (n >= da) { oc[0x11] |= 8; if (oc[0x11] & 1) v = (n - da) % (ocra + 1u); }
+    if (n >= db) oc[0x11] |= 4;
+    if (v > 0xffff) { oc[0x11] |= 2; v &= 0xffff; }
+    oc[0x12] = (uint8_t)(v >> 8); oc[0x13] = (uint8_t)v;
+}
+
+// SH7604 watchdog (interval-timer mode): WTCSR $FFFFFE80 (OVF 7, WT/IT 6, TME 5, CKS 2-0), WTCNT $FFFFFE81.
+// WTCNT counts every 2^k cycles (k = 1, 6, 7, 8, 9, 10, 12, 13 for CKS 0-7); an overflow sets OVF and requests the
+// interval interrupt.  Watchdog-timer (reset) mode is not modelled: it only sets OVF.
+static inline void wdt_tick(uint8_t *oc, uint32_t *acc, uint32_t *irq_pending, unsigned cycles)
+{
+    uint8_t *csr = &oc[0x80], *cnt = &oc[0x81];
+    if (!(*csr & 0x20)) { *acc = 0; return; }
+    static const uint8_t shift[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
+    const unsigned k = shift[*csr & 7];
+    *acc += cycles;
+    const uint32_t n = *acc >> k;
+    if (!n) return;
+    *acc &= (1u << k) - 1;
+    const uint32_t v = *cnt + n;
+    *cnt = (uint8_t)v;
+    if (v > 0xff) {
+        *csr |= 0x80;
+        if (!(*csr & 0x40)) *irq_pending |= 1u << SATURN_IRQ_WDT;
+    }
+}
+
+// The same without selecting the slave (it runs nothing, so its context is only read): the common case of
+// every master step, true when the slave is parked or stopped and less than 64K cycles behind.  0: use the
+// selection path.
+static inline int saturn_slave_wait_step(Saturn *s, uint64_t target)
+{
+    if (s->state.in_slave || s->state.master_ici ||
+        !(s->state.slave_wait || s->state.sh2[1].cpu.stop != SATURN_RUNNING))
+        return 0;
+    const uint64_t gap = target - s->state.slave_cycles;
+    if (gap >= 0x10000u) return 0;
+    SaturnSh2 *p = &s->state.sh2[1];
+    frt_tick(p->onchip, &p->frt_acc, (unsigned)gap);
+    wdt_tick(p->onchip, &p->wdt_acc, &p->irq_pending, (unsigned)gap);
+    s->state.slave_cycles = target;
+    return 1;
+}
+
 void saturn_devices_tick(Saturn *s, unsigned cycles);
 /* On-chip DMAC (sh2.c): move the running channels by `cycles` of bus clock.  Called from the device tick. */
 void saturn_dmac_advance(Saturn *s, unsigned cycles);

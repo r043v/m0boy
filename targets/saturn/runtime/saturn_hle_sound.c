@@ -366,7 +366,7 @@ int saturn_hle_sound_boot_state(Saturn *s, SaturnHle *h)
         memset(h->tone_plfo_present, 0, sizeof h->tone_plfo_present);
         memset(h->tone_plfo, 0, sizeof h->tone_plfo);
     }
-    if (h) h->synth_mask = 0;
+    if (h) { h->synth_mask = 0; h->mix_box_valid = 0; }
 
     /* The real BIOS leaves the sound CPU running at hand-off. */
     saturn_snd_command(s, 1);
@@ -813,6 +813,19 @@ void saturn_hle_sound_mix(Saturn *s)
     SaturnHle *h = s->hle;
     uint8_t *ram = s->state.sound;
     uint8_t *scsp = s->state.scsp;
+    /* Called by every device tick: with the bytes it reads unchanged and no voice whose note is due or whose
+       pitch follows the age of its note (PEG, PLFO), it writes what is already in the slots. */
+    {
+        int again = !h->mix_box_valid || memcmp(h->mix_box, ram + 0xb120u, sizeof h->mix_box) ||
+                    memcmp(h->mix_status, ram + SND_HOST_STATUS, sizeof h->mix_status);
+        for (unsigned voice = 0; voice < 8u && !again; voice++)
+            if (ram[SND_HOST_STATUS + voice * 2u] == 1u && (s->state.cycles >= h->synth_note_at[voice] ||
+                h->tone_peg_present[voice] || h->tone_plfo_present[voice])) again = 1;
+        if (!again) return;
+        memcpy(h->mix_box, ram + 0xb120u, sizeof h->mix_box);
+        memcpy(h->mix_status, ram + SND_HOST_STATUS, sizeof h->mix_status);
+        h->mix_box_valid = 1;
+    }
     if (h->synth_map != (int16_t)(ram[0xb153u] & 0xffu)) {
         h->synth_map = (int16_t)(ram[0xb153u] & 0xffu);
         sound_area_map_select(s, ram[0xb153u] & 0xffu);

@@ -146,7 +146,7 @@ void saturn_hle_reset_state(Saturn *s)
     h->boot_full = 0;
     h->boot_phase = 0;
     h->boot_frame = 0;
-    h->synth_mask = 0;
+    h->synth_mask = 0; h->mix_box_valid = 0;
     memset(h->synth_step, 0, sizeof h->synth_step);
     memset(h->synth_bank, 0, sizeof h->synth_bank);
     memset(h->synth_song, 0, sizeof h->synth_song);
