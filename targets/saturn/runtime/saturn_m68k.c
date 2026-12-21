@@ -36,6 +36,17 @@ static void set16(Saturn *s, unsigned r, uint32_t v) { s->state.scsp[r] = (uint8
 static uint32_t bus_read(void *user, uint32_t a, unsigned size)
 {
     Saturn *s = user;
+    // Fetch live 68000 code and data directly inside either sound RAM mirror.
+    // Keep byte dispatch for wraparound, MMIO and diagnostic reads.
+    const uint32_t x24 = a & 0xffffffu;
+    const unsigned off = x24 & 0x7ffffu;
+    if (x24 < 0x100000u && off <= 0x80000u - size && !dbg()) {
+        const uint8_t *p = s->state.sound + off;
+        if (size == 2) return (uint32_t)p[0] << 8 | p[1];
+        if (size == 1) return p[0];
+        if (size == 4) return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
+                              (uint32_t)p[2] << 8 | p[3];
+    }
     uint32_t v = 0;
     for (unsigned i = 0; i < size; i++) {
         const uint32_t x = (a + i) & 0xffffffu;
@@ -181,14 +192,14 @@ static void mix_pan(int *left, int *right, int value, unsigned pan_byte)
 static void mix_pcm(Saturn *s)
 {
     int left = 0, right = 0;
-    for (unsigned n = 0; n < 32u; n++) {
-        if (!(s->state.snd.slot_on & (1u << n))) continue;
+    for (uint32_t active = s->state.snd.slot_on; active; active &= active - 1u) {
+        const unsigned n = (unsigned)__builtin_ctz(active);
         const uint8_t *sl = s->state.scsp + n * 0x20u;
         const int value = s->state.scsp_snd.slot[n].sample;
 
         /* Direct/DAC path: slot register $16 DISDL[7:5] / DIPAN[4:0]. */
         const unsigned send = sl[0x16] >> 5;
-        if (send) {
+        if (send && s->audio) {
             const int dv = value / (1 << (7 - send));
             mix_pan(&left, &right, dv, sl[0x16]);
         }
