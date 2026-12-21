@@ -17,7 +17,7 @@ target_link_libraries(m0boy_saturn_runtime PUBLIC chdr-static)
 set(SAT_MD_NAMES md_full_execute md_full_ext_reset md_full_ext_run md_full_frame md_full_hash md_full_idle md_full_step_interp
     md_full_read8 md_full_read16 md_full_write8 md_full_write16 md_full_gens_dma_line md_full_gens_dmaph md_full_gens_trip
     md_full_render_line md_full_sound_frame md_full_sound_line md_full_step_native md_rom md_rom_size)
-set(SAT_MD_DEFS MD_EXT_BUS)
+set(SAT_MD_DEFS MD_EXT_BUS MD_SOUND_NATIVE)
 foreach(n ${SAT_MD_NAMES})
   list(APPEND SAT_MD_DEFS "${n}=sat68k_${n}")
 endforeach()

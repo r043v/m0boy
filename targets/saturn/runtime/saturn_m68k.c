@@ -142,6 +142,9 @@ static void load_core(Saturn *s)
     core->pc = s->state.snd.pc; core->usp = s->state.snd.usp; core->sr = s->state.snd.sr;
     core->stopped = s->state.snd.stopped; core->fault = 0;
     core->ext_rd = bus_read; core->ext_wr = bus_write; core->ext_level = bus_level; core->ext_ack = bus_ack; core->ext_user = s;
+    // A read window into live RAM. Leave the last byte to the mirror-aware bus.
+    core->win_rom = s->state.sound;
+    core->win_rom_len = dbg() ? 0 : sizeof s->state.sound - 1u;
     core->ext_rd_wait = 2;   // sound RAM: 6-cycle reads, 4-cycle writes (Saturnus SoundCPU_BusRead/ReadInstr)
     core->wait_ram = wait_ram; core->wait_user = s;
     core->wait.length = 0;   // the scratch core serves every machine of the thread
