@@ -519,9 +519,31 @@ void saturn_sound_load_directory(Saturn *s, unsigned bank)
 
 // Cycles after which the next device event can fire if nothing but time passes (each source is a threshold on an
 // accumulator, so the sum of the cycles in between is what a per-instruction tick would have added up).
+static uint64_t deadline_n[7], deadline_hist[12];   // SATURN_DEADLINE_STATS: sources 0 line, 1 FRT, 2 WDT, 3 DMA, 4 CD, 5 sound, 6 SMPC, 7 VDP1; cycles 1, 2..8, 9..64, .., >2^20
+static void deadline_print(void)
+{
+    static const char *const name[8] = { "line", "FRT", "WDT", "DMA", "SCU DSP/CD", "sound", "SMPC", "VDP1" };
+    for (unsigned i = 0; i < 7; i++) fprintf(stderr, "deadline source %-10s %llu\n", name[i], (unsigned long long)deadline_n[i]);
+    fprintf(stderr, "deadline cycles: 1 %llu, 2..8 %llu, 9..64 %llu, 65..512 %llu, 513..4096 %llu, 4097..65536 %llu, more %llu\n",
+            (unsigned long long)deadline_hist[0], (unsigned long long)deadline_hist[1], (unsigned long long)deadline_hist[2], (unsigned long long)deadline_hist[3],
+            (unsigned long long)deadline_hist[4], (unsigned long long)deadline_hist[5], (unsigned long long)deadline_hist[6]);
+}
+
+static void deadline_stats(uint32_t d, unsigned src)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("SATURN_DEADLINE_STATS") != NULL;
+    if (on) { static int once; if (!once++) atexit(deadline_print); }
+    if (!on) return;
+    deadline_n[src]++;
+    unsigned b = d == 1 ? 0 : d <= 8 ? 1 : d <= 64 ? 2 : d <= 512 ? 3 : d <= 4096 ? 4 : d <= 65536 ? 5 : 6;
+    deadline_hist[b]++;
+}
+
 static uint32_t cycles_to_event(const Saturn *s)
 {
     const SaturnState *st = &s->state;
+    unsigned src = 0;   // SATURN_DEADLINE_STATS: which source set the shortest deadline
     uint32_t d = saturn_line_cycles(s) - st->video_phase % saturn_line_cycles(s);   // HBlank, VBlank, ACTIVE and FRAME edges sit on line edges
     const uint8_t *oc = s->sh->onchip;
     const unsigned cks = oc[0x16] & 3;
@@ -535,7 +557,7 @@ static uint32_t cycles_to_event(const Saturn *s)
         uint32_t m = da < db ? da : db;
         if (dov < m) m = dov;
         const uint64_t c = ((uint64_t)m << shift) - s->sh->frt_acc;
-        if (c < d) d = (uint32_t)(c ? c : 1);
+        if (c < d) { d = (uint32_t)(c ? c : 1); src = 1; }
     }
     if (oc[0x80] & 0x20) {   // watchdog interval timer
         static const uint8_t shift[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
@@ -549,22 +571,23 @@ static uint32_t cycles_to_event(const Saturn *s)
         const SaturnDmaChannel *dma = &st->dmac[ch];
         if (!dma->active) continue;
         const uint32_t c = dma->cost > dma->acc ? (uint32_t)(dma->cost - dma->acc) : 1u;
-        if (c < d) d = c;
+        if (c < d) { d = c; src = 2; }
     }
     uint32_t x = saturn_scudsp_deadline(s); if (x < d) d = x;
-    x = saturn_cd_deadline(s); if (x < d) d = x;
-    x = saturn_snd_deadline(s); if (x < d) d = x;
+    x = saturn_cd_deadline(s); if (x < d) { d = x; src = 3; }
+    x = saturn_snd_deadline(s); if (x < d) { d = x; src = 4; }
     const uint64_t now = st->cycles;
     const uint64_t at[2] = { st->smpc_rtc_next, st->smpc_done };
     for (unsigned i = 0; i < 2; i++) {
         if (!at[i] && i) continue;
         const uint64_t c = at[i] > now ? at[i] - now : 1;
-        if (c < d) d = (uint32_t)c;
+        if (c < d) { d = (uint32_t)c; src = 5; }
     }
     if (st->vdp1_drawing) {   // the next VDP1 walk (it may reach END and raise an interrupt)
         const uint32_t c = st->vdp1_wait > st->vdp1_since ? st->vdp1_wait - st->vdp1_since : 1u;
-        if (c < d) d = c;
+        if (c < d) { d = c; src = 6; }
     }
+    deadline_stats(d, src);
     return d ? d : 1;
 }
 

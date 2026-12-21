@@ -233,13 +233,25 @@ static unsigned sound_clock_ratio(const Saturn *s)
     return s->state.smpc_dot352 ? 394240u : 420092u;   // 11289600 * divisor (61, 65) / 1746818182 in millionths, as Saturnus smpc.cpp
 }
 
+// The 68K slice, in thousandths of a sound cycle (SATURN_SND_SLICE, in sound cycles, 64 by default): the master runs
+// up to one slice between two sound ticks, so a short slice ends most instruction batches on the sound.
+static int64_t snd_slice(void)
+{
+    static int64_t slice;
+    if (!slice) {
+        const long asked = getenv("SATURN_SND_SLICE") ? atol(getenv("SATURN_SND_SLICE")) : 64;
+        slice = (asked > 0 && asked <= 65536 ? asked : 64) * 1000000;
+    }
+    return slice;
+}
+
 unsigned saturn_snd_deadline(const Saturn *s)
 {
     if (!s->state.snd.on) return UINT32_MAX;
     if (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) return 1;   // the interrupt line is asserted: raised again after every instruction
     const int64_t budget = (int64_t)s->state.snd.budget;   // negative: cycles the last slice ran over
     const unsigned ratio = sound_clock_ratio(s);
-    return budget >= 64000000 ? 1u : (unsigned)((uint64_t)(64000000 - budget) + ratio - 1) / ratio;
+    return budget >= snd_slice() ? 1u : (unsigned)((uint64_t)(snd_slice() - budget) + ratio - 1) / ratio;
 }
 
 int saturn_snd_tick(Saturn *s, unsigned cycles)
@@ -248,7 +260,7 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
       if (at >= 0 && !done && (long)s->state.frame >= at) { done = 1; FILE *f = fopen(getenv("DEEPEEL_SAT_SNDDUMP_FILE") ? getenv("DEEPEEL_SAT_SNDDUMP_FILE") : "snd.bin", "wb"); if (f) { fwrite(s->state.sound, 1, sizeof s->state.sound, f); fclose(f); } } }
     if (!s->state.snd.on) return 0;
     s->state.snd.budget += (int64_t)cycles * sound_clock_ratio(s);
-    if (s->state.snd.budget < 64000000) return (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) != 0;
+    if (s->state.snd.budget < snd_slice()) return (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) != 0;
     load_core(s);
     const uint32_t before = core->cycles;
     if (dbg()) { static uint8_t prev; if (s->state.sound[0x700] != prev) { fprintf(stderr, "snd68kr: f%llu cmd700=%02x seen cyc=%u\n", (unsigned long long)s->state.frame, s->state.sound[0x700], before); prev = s->state.sound[0x700]; } }

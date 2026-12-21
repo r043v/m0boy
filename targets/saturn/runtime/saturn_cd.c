@@ -959,7 +959,12 @@ unsigned saturn_cd_deadline(const Saturn *s)
     const SaturnCd *cd = &s->state.cdb;
     unsigned d = UINT32_MAX;
     if (cd->seek_cycles) d = cd->pace_acc && cd->pace_acc < cd->seek_cycles ? cd->pace_acc : cd->seek_cycles;
-    else if (cd->pend_count || cd->spin) { const unsigned sc = sector_cycles(s); d = cd->pace_acc < sc ? sc - cd->pace_acc : 1; }
+    // The streamed sector's period, the one the advance loop delivers on (a CD-DA sector lasts two data sectors): a
+    // deadline shorter than the time left would end every batch until the sector is due.
+    else if (cd->pend_count || cd->spin) {
+        const unsigned period = sector_cycles(s) * (cd->pend_count && fad_is_audio(s, cd->pend_fad) ? 2u : 1u);
+        d = cd->pace_acc < period ? period - cd->pace_acc : 1;
+    }
     if (cd->report_cycles && cd->report_cycles < d) d = cd->report_cycles;
     if (cd->spin_wait && cd->spin_wait < d) d = cd->spin_wait;
     if (cd->dir_seek_cycles && cd->dir_seek_cycles < d) d = cd->dir_seek_cycles;
@@ -1150,8 +1155,10 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
     }
 #define LATER(x) ((x) - 1u >= cycles)   /* idle (0 wraps) or expiring after this tick */
     // Streaming (sectors pending, no seek): until the pace accumulator reaches the sector period a tick only adds to it.
-    const unsigned stream = cd->pend_count && !cd->seek_cycles && !drive_fast();
-    if ((cd->pend_count ? stream && cd->pace_acc + cycles < sector_cycles(s) : (!cd->seek_cycles && (!cd->spin || cd->pace_acc + cycles < sector_cycles(s)))) && LATER(cd->spin_wait) && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
+    // the streamed period, as the delivery loop and the deadline count it (a CD-DA sector lasts two data sectors)
+    const unsigned stream_period = sector_cycles(s) * (cd->pend_count && fad_is_audio(s, cd->pend_fad) ? 2u : 1u);
+const unsigned stream = cd->pend_count && !cd->seek_cycles && !drive_fast();
+    if ((cd->pend_count ? stream && cd->pace_acc + cycles < stream_period : (!cd->seek_cycles && (!cd->spin || cd->pace_acc + cycles < sector_cycles(s)))) && LATER(cd->spin_wait) && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
         LATER(cd->report_cycles) && LATER(cd->end_detect_cycles) && LATER(cd->end_pause_cycles) && LATER(cd->dir_seek_cycles) &&
         LATER(cd->dir_cycles) && LATER(cd->seek_cycles) && LATER(cd->cmd_cycles) && LATER(cd->delayed_hirq_cycles)) {
 #define PASS(x) if (x) (x) -= cycles
