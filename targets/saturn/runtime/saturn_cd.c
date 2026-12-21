@@ -340,9 +340,9 @@ static unsigned seek_time(Saturn *s, uint32_t from, uint32_t to)
     return (unsigned)(cycles < bound ? cycles : bound);
 }
 static void cd_end_pause(Saturn *s);
-#define END_AT_SEEK 4u  // end_efls flag: the first delivery also completed the data read
+#define END_SECTOR_REPORTS 4u  // end_efls flag: end detection and PAUSE both count from delivery
 #define END_ABORTED 2u   // end_efls: the play end was cancelled, pause without raising anything
-static void stream_fill(Saturn *s, int paced, int first)
+static void stream_fill(Saturn *s, int paced)
 {
     SaturnCd *cd = &s->state.cdb;
     if (!cd->pend_count) return;
@@ -386,12 +386,10 @@ static void stream_fill(Saturn *s, int paced, int first)
     cd->pend_file = 0;
     cd->end_detect_cycles = drive_fast() ? 0u : cd_clocks(s, 17712u);
     cd->end_pause_cycles = drive_fast() ? 0u : 2u * cd_clocks(s, 187065u);
-    // A data read completed directly by the seek never enters the
-    // streaming loop. Saturnus keeps rereading the end sector: the
-    // first short report detects the end, the third raises PEND.
-    // Keep the existing timing for buffered multi-sector streams.
-    if (first && paced && routed && seek_is_reference(s) && cd->spin) {
-        cd->end_efls |= END_AT_SEEK;
+    // Saturnus rereads the end sector on every pickup tick, even
+    // after a buffered transfer. The third short report raises PEND.
+    if (paced && routed && seek_is_reference(s) && cd->spin) {
+        cd->end_efls |= END_SECTOR_REPORTS;
         cd->end_pause_cycles = cd->end_detect_cycles + 2u * sector_cycles(s);
     }
     if (!cd->end_detect_cycles) {
@@ -408,7 +406,7 @@ static void abort_play_end(Saturn *s)
     const unsigned detect = cd_clocks(s, 17712u), busy = 2u * cd_clocks(s, 187065u);
     unsigned elapsed;                                          // since the last sector was delivered
     if (cd->end_detect_cycles) elapsed = detect - cd->end_detect_cycles;
-    else if (cd->end_efls & END_AT_SEEK) elapsed = detect + 2u * sector_cycles(s) - cd->end_pause_cycles;
+    else if (cd->end_efls & END_SECTOR_REPORTS) elapsed = detect + 2u * sector_cycles(s) - cd->end_pause_cycles;
     else if (cd->end_pause_cycles) elapsed = detect + busy - cd->end_pause_cycles;
     else return;
     const unsigned period = sector_cycles(s);
@@ -431,6 +429,8 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     cd->end_detect_cycles = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;   // a new stream replaces a play end that has not landed yet
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
     cd->seek_cycles = drive_fast() ? 0 : seek_time(s, old_fad, fad);
+    if (cd->seek_cycles && seek_is_reference(s) && fad_is_audio(s, fad))
+        cd->report_cycles = cd_clocks(s, 187065u);
     if (spin_model()) cd->spin = 1;
     // StartSeek: BUSY while the pickup starts moving, then SEEK during the travel (Saturnus cdb.cpp).
     cd->status = cd->seek_cycles ? ST_BUSY : ST_SEEK;
@@ -793,6 +793,43 @@ static void command(Saturn *s)
     }
     case 0x11: {                                                            // Seek, Stop, or Pause
         const uint32_t target = (uint32_t)(cr1 & 0xff) << 16 | cr2;
+        // Saturnus Pause clears PlayEndIRQType without stopping the pickup.
+        // The short report after prefetch enters PAUSE without raising PEND.
+        if (target == 0xffffffu && seek_is_reference(s)) {
+            if (cd->seek_cycles) {
+                // For data, the seek deadline includes one sector between
+                // prefetch and delivery. For audio it already ends at prefetch.
+                if (cd->end_efls != END_ABORTED && !fad_is_audio(s, cd->pend_fad)) {
+                    const unsigned period = sector_cycles(s);
+                    if (cd->seek_cycles > period) cd->seek_cycles -= period;
+                    else if (cd->seek_cycles > period - REPORT_SECTOR_DELAY(s)) {
+                        // The sector is already prefetched, awaiting its report.
+                        cd->pace_acc = period - cd->seek_cycles;
+                        cd->seek_cycles = 0;
+                        cd->end_pause_cycles = REPORT_SECTOR_DELAY(s) - cd->pace_acc;
+                        cd->report_cycles = cd->end_pause_cycles;
+                    }
+                }
+                cd->pend_count = 0;
+                cd->pend_file = 0;
+                cd->end_efls = END_ABORTED;
+                cd->status = ST_BUSY;
+                respond_status(s);
+                break;
+            }
+            if (cd->spin && cd->status == ST_PAUSE && !fad_is_audio(s, cd->fad)) {
+                // Even in PAUSE the drive rereads the sector. Keep the
+                // current rotation phase when the host requests Pause again.
+                const unsigned delay = REPORT_SECTOR_DELAY(s);
+                const unsigned period = sector_cycles(s);
+                const unsigned phase = cd->pace_acc % period;
+                cd->end_efls = END_ABORTED;
+                cd->end_pause_cycles = (phase < delay ? delay : period + delay) - phase;
+                cd->status = ST_BUSY;
+                respond_status(s);
+                break;
+            }
+        }
         // Stop feeding sectors from the previous Play. Buffered sectors stay
         // available until the host deletes them or resets the selector.
         cd->pend_count = 0;
@@ -984,7 +1021,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
         if (!cd->pace_acc) cd->status = ST_SEEK;
     }
     // The short report must already contain BUSY.
-    if (cd->end_detect_cycles && cycles >= cd->end_detect_cycles && (cd->end_efls & END_AT_SEEK))
+    if (cd->end_detect_cycles && cycles >= cd->end_detect_cycles && (cd->end_efls & END_SECTOR_REPORTS))
         cd->status = ST_BUSY;
     if (cd->report_cycles && cycles >= cd->report_cycles) {
         cd->report_cycles = cd_clocks(s, 187065u);
@@ -1006,9 +1043,9 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
             if (!cd->end_pause_cycles) cd_end_pause(s);
         } else cd->end_detect_cycles -= cycles;
     }
-    // Both seek-end deadlines run from delivery, including a tick
+    // Both sector-report deadlines run from delivery, including a tick
     // crossing the first report (as in saturn_cd_advance's fast path).
-    if ((!end_detected || (cd->end_efls & END_AT_SEEK)) && cd->end_pause_cycles) {
+    if ((!end_detected || (cd->end_efls & END_SECTOR_REPORTS)) && cd->end_pause_cycles) {
         if (cycles >= cd->end_pause_cycles) cd_end_pause(s);
         else cd->end_pause_cycles -= cycles;
     }
@@ -1033,8 +1070,13 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
         if (cycles >= cd->seek_cycles) {
             credit -= cd->seek_cycles;
             cd->seek_cycles = 0;
-            stream_fill(s, !drive_fast(), 1);
-            if (cd->end_efls & END_AT_SEEK) spin_credit = 0;
+            stream_fill(s, !drive_fast());
+            if (cd->end_efls == END_ABORTED) {
+                cd->pace_acc = 0;
+                cd->report_cycles = cd->end_pause_cycles = REPORT_SECTOR_DELAY(s);
+                spin_credit = credit;
+            }
+            if (cd->end_efls & END_SECTOR_REPORTS) spin_credit = 0;
             {   static int pl = -1; if (pl < 0) pl = getenv("DEEPEEL_SAT_PERLOG") != NULL;   // first delivery after the seek (reference: refper sector)
                 if (pl) fprintf(stderr, "refper sector f=%llu t=%u cy=%llu fad=%06x free=%d held=0 seekend\n", (unsigned long long)s->state.frame, s->state.video_phase, (unsigned long long)s->state.cycles,
                                 (unsigned)cd->pend_fad, SATURN_CD_BUFFER - (int)cd->buf_count); }
@@ -1043,7 +1085,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
             cd->seek_cycles -= cycles;
         }
     }
-    if (drive_fast() && cd->pend_count && !cd->seek_cycles) stream_fill(s, 0, 0);
+    if (drive_fast() && cd->pend_count && !cd->seek_cycles) stream_fill(s, 0);
     else if (cd->pend_count && !cd->seek_cycles) {   // 150 data sectors/s, 75 CD-DA audio sectors/s
         cd->pace_acc += credit;
         for (;;) {
@@ -1051,7 +1093,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
             if (!cd->pend_count || cd->pace_acc < period) break;
             cd->pace_acc -= period;
             const uint32_t held = cd->pend_fad;
-            stream_fill(s, !drive_fast(), 0);
+            stream_fill(s, !drive_fast());
             // Saturnus cdb.cpp restarts the short periodic report at every sector tick, also when the sector stays in the pre-buffer
             // because every buffer is full (the sector is held and re-read): the report then still follows the tick.
             if (cd->pend_fad == held && cd->pend_count) cd->report_cycles = REPORT_SECTOR_DELAY(s);
@@ -1096,10 +1138,9 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
 {
     SaturnCd *cd = &s->state.cdb;
 
-    // A single-sector seek can deliver data and start both reports
-    // inside one advance. Charge only the part after delivery to them.
-    if (cd->seek_cycles && cycles > cd->seek_cycles && cd->pend_count == 1 &&
-        cd->spin && seek_is_reference(s)) {
+    // Charge only the part after pickup arrival to newly armed reports.
+    if (cd->seek_cycles && cycles > cd->seek_cycles &&
+        (cd->end_efls == END_ABORTED || (cd->pend_count == 1 && cd->spin && seek_is_reference(s)))) {
         const unsigned seek = cd->seek_cycles;
         cd_advance_events(s, seek);
         cycles -= seek;
@@ -1107,7 +1148,7 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
 #define LATER(x) ((x) - 1u >= cycles)   /* idle (0 wraps) or expiring after this tick */
     // Streaming (sectors pending, no seek): until the pace accumulator reaches the sector period a tick only adds to it.
     const unsigned stream = cd->pend_count && !cd->seek_cycles && !drive_fast();
-    if ((cd->pend_count ? stream && cd->pace_acc + cycles < sector_cycles(s) : (!cd->spin || cd->seek_cycles || cd->pace_acc + cycles < sector_cycles(s))) && LATER(cd->spin_wait) && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
+    if ((cd->pend_count ? stream && cd->pace_acc + cycles < sector_cycles(s) : (!cd->seek_cycles && (!cd->spin || cd->pace_acc + cycles < sector_cycles(s)))) && LATER(cd->spin_wait) && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
         LATER(cd->report_cycles) && LATER(cd->end_detect_cycles) && LATER(cd->end_pause_cycles) && LATER(cd->dir_seek_cycles) &&
         LATER(cd->dir_cycles) && LATER(cd->seek_cycles) && LATER(cd->cmd_cycles) && LATER(cd->delayed_hirq_cycles)) {
 #define PASS(x) if (x) (x) -= cycles
