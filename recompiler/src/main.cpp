@@ -2158,7 +2158,7 @@ static void add_optimise(const fs::path& dir, bool host) {
     in.close();
     if ((!host && text.find("SDL2") == std::string::npos) ||
         text.find("idf_component_register") != std::string::npos ||
-        text.find("m0boy_optimise.cmake") != std::string::npos)
+        text.find("include(\"${CMAKE_CURRENT_SOURCE_DIR}/m0boy_optimise.cmake\")") != std::string::npos)   // the include, not a comment naming the file
         return;
     const size_t project = text.find("\nproject(");
     if (project == std::string::npos) return;

@@ -12,6 +12,16 @@ endif()
 option(SATURN_LTO "Link-time optimisation of the Saturn runtime" ON)
 set(SATURN_PBO "" CACHE STRING "Profile-based optimisation: GENERATE or USE")
 set(SATURN_PBO_DIR "${CMAKE_BINARY_DIR}/pbo" CACHE PATH "Profile directory for SATURN_PBO")
+# In a project m0recomp generated, the M0BOY_LTO / M0BOY_PGO options of the shared optimisation include lead: LTO off there
+# is LTO off here too (this file would otherwise add its own -flto), and their profile stage replaces SATURN_PBO,
+# so one set of counters lands in one directory.
+if(DEFINED M0BOY_LTO AND NOT M0BOY_LTO)
+    set(SATURN_LTO OFF)
+endif()
+string(TOLOWER "${M0BOY_PGO}" _saturn_m0boy_pgo)
+if(_saturn_m0boy_pgo MATCHES "^(generate|use)$")
+    set(SATURN_PBO "")
+endif()
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set(_saturn_opt -fno-semantic-interposition -fno-plt)
     if(SATURN_LTO)
