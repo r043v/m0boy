@@ -1,6 +1,7 @@
 extern "C" {
 #include "saturn.h"
 }
+#include "saturn_blocks.h"
 #include <bitset>
 #include "m0boy/console_project.h"
 #include "m0boy/gp32_aot.h"
@@ -2670,12 +2671,14 @@ static int m0recomp_run(int argc, char* argv[]) {
             ? fs::path("output") / (fs::path(rom_path).stem().string() + "_saturn") : fs::path(output_dir);
         const fs::path project = resolve_meta_dir(argv[0], meta_dir).parent_path() / "saturn";
         std::bitset<65536> native_ops;
+        std::vector<std::string> block_rows;
         for (const auto& profile : coverage_paths) {
             std::ifstream input(profile);
             std::string line;
             std::getline(input, line);
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line != "deepeel-saturn-sh2-v1") {
+            const bool blocks = line == "saturn-blocks-v1";
+            if (!blocks && line != "deepeel-saturn-sh2-v1") {
                 std::cerr << "Error: invalid Saturn coverage header in " << profile << "\n";
                 return 1;
             }
@@ -2683,6 +2686,14 @@ static int m0recomp_run(int argc, char* argv[]) {
             while (std::getline(input, line)) {
                 ++line_number;
                 if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (blocks) {
+                    if (line.size() != 48 || line.find_first_not_of("0123456789abcdef") != std::string::npos) {
+                        std::cerr << "Invalid Saturn block at " << profile << ":" << line_number << "\n";
+                        return 1;
+                    }
+                    block_rows.push_back(line);
+                    continue;
+                }
                 if (line.size() != 4 || line.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
                     std::cerr << "Error: invalid SH-2 word at " << profile << ':' << line_number << "\n";
                     return 1;
@@ -2752,6 +2763,14 @@ static int m0recomp_run(int argc, char* argv[]) {
                 }
             } else {
                 fs::remove(pc_config);
+            }
+            const auto blocks_file = output / "runtime/saturn_blocks.inc";
+            if (block_rows.empty()) fs::remove(blocks_file);
+            else {
+                std::ofstream out(blocks_file);
+                saturn_blocks::emit(out, block_rows);
+                out.close();
+                if (!out) throw std::runtime_error("Cannot write Saturn blocks");
             }
             const auto header = output / "runtime/saturn_native_ops.inc";
             if (native_ops.any()) {

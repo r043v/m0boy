@@ -169,6 +169,18 @@ if(BUILD_TESTS)
     add_executable(saturn_block_test tests/saturn_block_test.c)
     target_link_libraries(saturn_block_test PRIVATE m0boy_saturn_runtime)
     add_test(NAME saturn_blocks COMMAND saturn_block_test)
+    if(NOT CMAKE_CROSSCOMPILING)
+        add_executable(saturn_emit_blocks tests/saturn_emit_blocks.cpp)
+        add_custom_command(OUTPUT traces/saturn_blocks.inc
+            COMMAND ${CMAKE_COMMAND} -E make_directory traces
+            COMMAND saturn_emit_blocks traces/saturn_blocks.inc
+            DEPENDS saturn_emit_blocks)
+        add_executable(saturn_trace_test tests/saturn_trace_test.c targets/saturn/runtime/sh2.c
+            traces/saturn_blocks.inc)
+        target_include_directories(saturn_trace_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/traces")
+        target_link_libraries(saturn_trace_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_traces COMMAND saturn_trace_test)
+    endif()
     add_executable(saturn_mix_test tests/saturn_mix_test.c)
     target_link_libraries(saturn_mix_test PRIVATE m0boy_saturn_runtime)
     add_test(NAME saturn_mix COMMAND saturn_mix_test)

@@ -4,6 +4,40 @@
 #else
 #include "../../common/host/m0_native_code.h"
 #endif
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { uint32_t pc, hits; uint8_t code[16]; } BlockSample;
+static BlockSample *samples;
+static FILE *block_file;
+
+static void sample_block(uint32_t pc, const uint8_t *code)
+{
+    unsigned i = ((pc >> 1) ^ (pc >> 17)) & 65535;
+    for (unsigned j = 0; j < 8; ++j) {
+        BlockSample *b = &samples[(i + j) & 65535];
+        if (!b->hits) { b->pc = pc; memcpy(b->code, code, 16); }
+        if (b->pc == pc && !memcmp(b->code, code, 16)) {
+            if (b->hits != UINT32_MAX) ++b->hits;
+            return;
+        }
+    }
+}
+
+static void save_blocks(void)
+{
+    fprintf(block_file, "saturn-blocks-v1\n");
+    for (unsigned i = 0; i < 65536; ++i) {
+        BlockSample *b = &samples[i];
+        if (!b->hits) continue;
+        fprintf(block_file, "%08x%08x", b->hits, b->pc);
+        for (unsigned j = 0; j < 16; ++j) fprintf(block_file, "%02x", b->code[j]);
+        fputc('\n', block_file);
+    }
+    fclose(block_file);
+    free(samples);
+}
 
 static uint8_t seen[65536], saved[65536];
 static M0NativeCode code_profile = { NULL, "deepeel-saturn-sh2-v1", seen, 65536, 4 };
@@ -177,6 +211,13 @@ int main(int argc, char **argv)
 #else
     (void)headless;
 #endif
+    const char *blocks = getenv("SATURN_BLOCK_PROFILE");
+    if (blocks && *blocks) {
+        samples = calloc(65536, sizeof *samples);
+        block_file = fopen(blocks, "w");
+        if (!samples || !block_file || atexit(save_blocks)) return 2;
+        s->block_sample = sample_block;
+    }
     static char code_path[4096];
     code_profile.path = getenv("M0_CODE");
     if (!code_profile.path && window) {

@@ -2484,6 +2484,24 @@ static uint32_t blk_add_laps(Saturn *s, uint32_t head, uint32_t budget)
     return 3u * laps;
 }
 
+#if __has_include("saturn_blocks.inc")
+static inline int trace_ready(const Saturn *s, int defer, unsigned cost, unsigned *wait)
+{
+    if (!defer || s->extra_cycles || s->dly_adjust || s->owed >= s->deadline) return 0;
+    // Both trace shapes fetch two consecutive words first. Only the
+    // aligned fetch can stall, one cycle later when starting at PC & 2.
+    uint64_t delay = 0;
+    if (s->bus_cache) {
+        const uint64_t fetch = cpu_now(s) + ((s->sh->cpu.pc >> 1) & 1u);
+        if (s->sh->ma_until > fetch) delay = s->sh->ma_until - fetch;
+    }
+    const unsigned budget = s->deadline - s->owed;
+    if (cost >= budget || delay >= budget - cost) return 0;
+    *wait = (unsigned)delay;
+    return 1;
+}
+#endif
+
 /* Runs the block at the program counter; `*done` counts the instructions and
  * `*from` is the address of the last one. */
 static
@@ -2495,7 +2513,30 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
     SaturnCpu *c = &s->sh->cpu;
     uint32_t *r = c->r;
     const int defer = !s->bus_halt && blk_defer_slave(s);
+    if (s->block_sample && defer && (c->pc & (SATURN_WRAM_SIZE - 1u)) <= SATURN_WRAM_SIZE - 16u)
+        s->block_sample(c->pc, work_ram(s, c->pc));
     uint32_t n = 0;
+#if __has_include("saturn_blocks.inc")
+    // chain() already validated the PC, IRQ state and observers. A trace
+    // must finish strictly before the first event, including DMA writes.
+    {
+        const uint32_t pc = c->pc;
+        unsigned cost = 0, wait = 0;
+        uint32_t next_pc = pc;
+        switch (pc) {
+#include "saturn_blocks.inc"
+        }
+        if (n) {
+            *from = next_pc - 2;
+            c->pc = next_pc;
+            c->pending_load = 0;
+            c->fault_pc = c->fault_opcode = 0;
+            s->batched_steps += n;
+            s->native_steps += n;
+            s->owed += cost + wait;
+        }
+    }
+#endif
     while (n < max_steps) {
         const uint32_t pc = c->pc;
         if (pc - 0x060006b0u <= 0x17cu || (pc & 1u)) break;   /* the HLE services and an odd PC: the chained step */
