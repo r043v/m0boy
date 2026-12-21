@@ -1,4 +1,5 @@
 #include "saturn.h"
+#include "saturn_devices.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -42,8 +43,33 @@ static int check(unsigned first, unsigned second, unsigned third, unsigned count
     return 1;
 }
 
+static int timer_edges(void)
+{
+    saturn_reset(&block, SATURN_WRAM_H, SATURN_WRAM_H + 0x1000);
+    uint8_t *oc = block.sh->onchip;
+    uint32_t *acc = &block.sh->frt_acc;
+    oc[0x12] = 0xff;
+    oc[0x13] = 0xfd;
+    *acc = 3;
+    if (saturn_next_event(&block) != 13) return 0;
+    frt_tick(oc, acc, 12);
+    if (oc[0x13] != 0xfe || oc[0x11] || saturn_next_event(&block) != 1) return 0;
+    frt_tick(oc, acc, 1);
+    if (oc[0x11] != 12 || saturn_next_event(&block) != 8) return 0;
+    frt_tick(oc, acc, 8);
+    if (oc[0x11] != 14 || oc[0x12] || oc[0x13]) return 0;
+    // A matches the current count, B will match on the next tick.
+    oc[0x38] = oc[0x39] = oc[0x3a] = 0xff;
+    oc[0x3b] = 0xfe;
+    oc[0x11] = 0;
+    if (saturn_next_event(&block) != 8) return 0;
+    frt_tick(oc, acc, 8);
+    return oc[0x11] == 4 && oc[0x13] == 1;
+}
+
 int main(void)
 {
+    if (!timer_edges()) return 1;
     for (unsigned f = 0; f < 8; ++f)
         if (!check(0x4310, 0x8902, 0x6020, 0xfffffe11u, 3, 100, f) ||
             !check(0x6220, 9, 9, 0xfffffe11u, 1, 100, f)) return 1;

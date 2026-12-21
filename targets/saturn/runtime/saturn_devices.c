@@ -505,12 +505,22 @@ static uint32_t cycles_to_event(const Saturn *s)
     if (cks != 3) {   // free-running timer: compare matches and overflow
         const unsigned shift = 3 + 2 * cks;
         const uint32_t old = (uint32_t)(oc[0x12] << 8 | oc[0x13]);
-        const uint32_t ocra = (uint32_t)((oc[0x38] << 8 | oc[0x39]) ^ 0xffffu), ocrb = (uint32_t)((oc[0x3a] << 8 | oc[0x3b]) ^ 0xffffu);
-        uint32_t da = (ocra - old) & 0xffffu, db = (ocrb - old) & 0xffffu, dov = 0x10000u - old;
-        if (!da) da = 0x10000u;
-        if (!db) db = 0x10000u;
-        uint32_t m = da < db ? da : db;
-        if (dov < m) m = dov;
+        // The inverted compare words are normally both zero. Then the next
+        // event is FFFF, or the wrap one tick later if already at FFFF.
+        uint32_t compares;
+        memcpy(&compares, oc + 0x38, sizeof compares);
+        uint32_t m = 0x10000u - old;
+        if (!compares) {
+            if (old != 0xffffu) --m;
+        } else {
+            const uint32_t a = (oc[0x38] << 8 | oc[0x39]) ^ 0xffffu;
+            const uint32_t b = (oc[0x3a] << 8 | oc[0x3b]) ^ 0xffffu;
+            // Modular distances in [1,65536], including a match at old.
+            const uint32_t da = ((a - old - 1u) & 0xffffu) + 1u;
+            const uint32_t db = ((b - old - 1u) & 0xffffu) + 1u;
+            if (da < m) m = da;
+            if (db < m) m = db;
+        }
         const uint64_t c = ((uint64_t)m << shift) - s->sh->frt_acc;
         if (c < d) { d = (uint32_t)(c ? c : 1); src = 1; }
     }

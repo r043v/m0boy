@@ -2,6 +2,7 @@
 #define M0_SATURN_DEVICES_H
 
 #include "saturn.h"
+#include <string.h>
 
 #define SATURN_SMPC_CKCHG352 0x0eu
 #define SATURN_SMPC_CKCHG320 0x0fu
@@ -30,8 +31,16 @@ static inline void frt_tick(uint8_t *oc, uint32_t *acc, unsigned cycles)
     if (!n) return;
     *acc &= (1u << shift) - 1;
     const uint32_t old = (uint32_t)(oc[0x12] << 8 | oc[0x13]);
-    const uint32_t ocra = (uint32_t)((oc[0x38] << 8 | oc[0x39]) ^ 0xffffu), ocrb = (uint32_t)((oc[0x3a] << 8 | oc[0x3b]) ^ 0xffffu);
+    // With both compares at reset no flag or clear can occur below FFFF.
+    uint32_t compares;
+    memcpy(&compares, oc + 0x38, sizeof compares);
     uint32_t v = old + n;
+    if (!compares && v < 0xffffu) {
+        oc[0x12] = (uint8_t)(v >> 8);
+        oc[0x13] = (uint8_t)v;
+        return;
+    }
+    const uint32_t ocra = (uint32_t)((oc[0x38] << 8 | oc[0x39]) ^ 0xffffu), ocrb = (uint32_t)((oc[0x3a] << 8 | oc[0x3b]) ^ 0xffffu);
     const uint32_t da = ((ocra - old) & 0xffffu) ? ((ocra - old) & 0xffffu) : 0x10000u;
     const uint32_t db = ((ocrb - old) & 0xffffu) ? ((ocrb - old) & 0xffffu) : 0x10000u;
     if (n >= da) { oc[0x11] |= 8; if (oc[0x11] & 1) v = (n - da) % (ocra + 1u); }
