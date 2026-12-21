@@ -2344,7 +2344,7 @@ static inline void slave_catch_up(Saturn *s);
 /* The block runs consecutive register and work RAM instructions of the master
  * with the accounting of one chained step each: the fetch wait, the Saturnus
  * cache model on the accesses, the states owed to the devices and the flush at
- * the device deadline. A delayed branch and its register slot form one
+ * the device deadline. A delayed branch and its supported slot form one
  * step. Unsupported slots and accesses fall back before any state changes.
  * An active slave still catches up after each step. */
 
@@ -2501,33 +2501,15 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
         if (!kind) break;
         uint32_t next = pc + 2;
         const int delayed = kind == BLK_DELAY;
+        const unsigned branch = op;
         if (delayed) {
             const uint8_t *slot = work_ram(s, pc + 2);
             if (!slot) break;
             const unsigned word = (slot[0] << 8) | slot[1];
             kind = blk_kind[word];
-            if (kind != BLK_REG && kind != BLK_SHIFT) break;
-            // Capture the branch inputs before the slot can overwrite them.
-            const int conditional = op >> 12 == 8;
-            unsigned states = SH2_BRANCH_DELAY;
-            int waits = 1;
-            if (conditional) {
-                bus_fetch_wait(s, pc);
-                const int take = ((c->sr & T_BIT) != 0) == ((op & 0x0200u) == 0);
-                next = pc + 4u;
-                if (take) next += (uint32_t)sign_extend(op & 255u, 8) * 2u;
-                states = take ? SH2_COND_DELAY_TAKE : SH2_COND_DELAY_NOT;
-                waits = take && !(next & 2u);
-            } else if (op == 0x000b) next = c->pr;
-            else if (op >> 13 == 5) {
-                next = pc + 4u + (uint32_t)sign_extend(op & 4095u, 12) * 2u;
-                if (op & 0x1000u) c->pr = pc + 4u;
-            } else {
-                next = r[(op >> 8) & 15u];
-                if (!(op & 0x20u)) c->pr = pc + 4u;
-            }
-            if (states > 1u) charge_branch(s, states, waits);
-            if (s->code_seen) s->code_seen[op] = 1;
+            if (kind != BLK_REG && kind != BLK_SHIFT && kind != BLK_MEM) break;
+            // PC-relative loads need the resolved branch target.
+            if (word >> 12 == 9 || word >> 12 == 13) break;
             op = word;
         }
         const unsigned ni = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15, imm = op & 255;
@@ -2557,6 +2539,30 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
             }
             ram = blk_ram(s, addr, width);
             if (!ram) break;
+        }
+        // A failed memory preflight must leave PR and bus timing untouched.
+        if (delayed) {
+            // Capture the branch inputs before the slot can overwrite them.
+            const int conditional = branch >> 12 == 8;
+            unsigned states = SH2_BRANCH_DELAY;
+            int waits = 1;
+            if (conditional) {
+                bus_fetch_wait(s, pc);
+                const int take = ((c->sr & T_BIT) != 0) == ((branch & 0x0200u) == 0);
+                next = pc + 4u;
+                if (take) next += (uint32_t)sign_extend(branch & 255u, 8) * 2u;
+                states = take ? SH2_COND_DELAY_TAKE : SH2_COND_DELAY_NOT;
+                waits = take && !(next & 2u);
+            } else if (branch == 0x000b) next = c->pr;
+            else if (branch >> 13 == 5) {
+                next = pc + 4u + (uint32_t)sign_extend(branch & 4095u, 12) * 2u;
+                if (branch & 0x1000u) c->pr = pc + 4u;
+            } else {
+                next = r[(branch >> 8) & 15u];
+                if (!(branch & 0x20u)) c->pr = pc + 4u;
+            }
+            if (states > 1u) charge_branch(s, states, waits);
+            if (s->code_seen) s->code_seen[branch] = 1;
         }
         const uint32_t a = r[ni], b = r[m], t = c->sr & T_BIT;
         const uint8_t *ram_ = ram;

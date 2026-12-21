@@ -40,7 +40,10 @@ int main(void)
     const unsigned branches[] = {0x8902, 0x8b02, 0x8d02, 0x8f02, 0xa002, 0xb002, 0x000b, 0x410b, 0x412b};
     for (unsigned i = 0; i < sizeof branches / sizeof *branches; i++)
         for (unsigned f = 0; f < 4; f++)
-            if (!check(branches[i], 0x7101, 9, 0, 1, 50, f) ||
+            if (!check(branches[i], 0x6316, 9, 0, 1, 50, f) ||
+                !check(branches[i], 0x2136, 9, 0, 1, 50, f) ||
+                !check(branches[i], 0x6322, 9, 0, 1, 50, f) ||
+                !check(branches[i], 0x7101, 9, 0, 1, 50, f) ||
                 !check(branches[i], 0xc703, 9, 0, 1, 50, f)) return 1;
     for (unsigned n = 3; n <= 31; n++)
         if (!check(0x71fd, 0x4210, 0x8bfc, 11, n, 100, 0) ||
