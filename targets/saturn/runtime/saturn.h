@@ -455,6 +455,7 @@ typedef struct {
     uint32_t bus_halt;                // SCU DMA holds the CPU bus: clocks still to pass before the SH-2s resume
     uint64_t native_steps;
     uint8_t *code_seen;   // optional host-owned table, indexed by SH-2 word
+    uint8_t trace_valid;   // local to one linked WRAM loop, cleared on stores
     void (*block_sample)(uint32_t pc, const uint8_t *code);
     uint8_t in_dmac;   // the on-chip DMAC loop is running: a misaligned transfer halts (DMA address error) instead of raising a CPU exception
     // Deferred device time (play path: no observe/probe, slave off).  `owed` cycles have run on the master but the devices

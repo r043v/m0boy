@@ -211,3 +211,15 @@ conditionnelle traite aussi la reprise de boucle TST / BT / DT / BT.
 Le contrôle des octets en RAM, du budget de pas, de l'attente de bus et
 de la prochaine échéance précède toute mutation. Le chemin habituel
 reste responsable des accès matériels et de la remise des interruptions.
+
+Pour la boucle TST / BT / DT / BT / MOV.B @R2,R0 sur FTCSR, le C émis
+revient directement au TST après la lecture. Les dix octets sont vérifiés
+à l'entrée. Toute écriture en WRAM par le bus invalide le lien, même sur
+une autre page. La validité expire à la sortie de boucle, avant tout
+retour à l'hôte ou au HLE. Aucun pointeur de code ne survit à une
+restauration d'état. Le profilage des entrées désactive ce raccourci.
+
+Chaque lecture conserve la synchronisation des périphériques avant et
+après l'accès. La boucle vérifie les interruptions, la trame, le budget
+et l'échéance avant de repartir. Le test saturn_traces fait notamment
+remplacer DT R3 par DT R4 via DMA pendant la première lecture.

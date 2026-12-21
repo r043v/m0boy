@@ -50,7 +50,7 @@ inline void emit(std::ostream& out, std::vector<std::string>& rows) {
         const auto bytes = row.substr(16);
         // A timer poll resumes after MOV.B. Trace TST / BT back / DT /
         // BT forward (untaken). The forward BT makes wait_loop reject
-        // the head. Leave the observable read itself to the bus path.
+        // the head. Link the exact FTCSR read when its operands are stable.
         if ((std::stoul(bytes.substr(0, 4), nullptr, 16) & 0xf0ff) == 0x4010 &&
             bytes.substr(4, 4) == "8902" && bytes.substr(12, 4) == "2018" &&
             bytes.substr(16, 4) == "89fa" && emitted.insert(pc + 6).second) {
@@ -59,8 +59,11 @@ inline void emit(std::ostream& out, std::vector<std::string>& rows) {
                 << "    if (max_steps < 4 || !trace_ready(s, defer, 3 + SH2_COND_TAKE, &wait) || (r[0] & r[1]) || r["
                 << counter << "] == 1 || memcmp(work_ram(s, pc) - 6, \"";
             for (unsigned j = 0; j < 10; ++j) out << "\\x" << bytes.substr(2*j, 2);
-            out << "\", 10)) break;\n"
-                << "    if (s->code_seen) s->code_seen[0x2018] = s->code_seen[0x89fa] = "
+            out << "\", 10)) break;\n";
+            if (bytes.substr(8, 4) == "6020" && counter > 2)
+                out << "    if (max_steps >= 5 && r[2] == 0xfffffe11u && !s->in_dmac && !bus_uncached_read && !s->block_sample) {\n"
+                    << "        *done += trace_poll(s, max_steps, from, " << counter << ", wait); return;\n    }\n";
+            out << "    if (s->code_seen) s->code_seen[0x2018] = s->code_seen[0x89fa] = "
                 << "s->code_seen[0x" << bytes.substr(0, 4) << "] = s->code_seen[0x8902] = 1;\n"
                 << "    --r[" << counter << "]; set_t(c, 0);\n"
                 << "    n = 4; cost = 3 + SH2_COND_TAKE; next_pc = pc - 2;\n    break;\n";

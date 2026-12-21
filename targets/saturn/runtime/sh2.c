@@ -2484,6 +2484,28 @@ static uint32_t blk_add_laps(Saturn *s, uint32_t head, uint32_t budget)
     return 3u * laps;
 }
 
+static inline void blk_ftcsr(Saturn *s, SaturnCpu *c, uint32_t pc, unsigned op, uint32_t *from)
+{
+    c->fault_pc = pc;
+    c->fault_opcode = (uint16_t)op;
+    if (s->code_seen) s->code_seen[op] = 1;
+    bus_fetch_wait(s, pc);
+    s->sh->irq_pipe = 0;
+    (void)load_interlock(c, op);
+    onchip_read_charge(s, 0xfffffe11u);
+    time_sync(s);
+    c->r[(op >> 8) & 15] = (uint32_t)(int8_t)s->sh->onchip[0x11];
+    c->pc = pc + 2;
+    c->fault_pc = c->fault_opcode = 0;
+    *from = pc;
+    s->batched_steps++;
+    s->last_cycles = 1u + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7u) + s->extra_cycles;
+    s->extra_cycles = 0;
+    s->owed = s->last_cycles;
+    saturn_flush(s);
+    if (s->bus_halt) bus_halt_drain(s);
+}
+
 #if __has_include("saturn_blocks.inc")
 static inline int trace_ready(const Saturn *s, int defer, unsigned cost, unsigned *wait)
 {
@@ -2499,6 +2521,44 @@ static inline int trace_ready(const Saturn *s, int defer, unsigned cost, unsigne
     if (cost >= budget || delay >= budget - cost) return 0;
     *wait = (unsigned)delay;
     return 1;
+}
+
+static int chainable(const Saturn *s);
+
+// The caller checked the ten live bytes once. No HLE dispatch or state
+// restore inside this loop. Bus stores, including DMA, break the link.
+static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
+                                  unsigned counter, unsigned wait)
+{
+    SaturnCpu *c = &s->sh->cpu;
+    const uint32_t pc = c->pc;
+    const uint64_t frame = s->state.frame;
+    unsigned ran = 0;
+    s->trace_valid = 1;
+    if (s->code_seen) {
+        s->code_seen[0x2018] = s->code_seen[0x89fa] = 1;
+        s->code_seen[0x4010 | (counter << 8)] = s->code_seen[0x8902] = 1;
+    }
+    do {
+        --c->r[counter];
+        set_t(c, 0);
+        c->pc = pc - 2;
+        c->pending_load = 0;
+        c->fault_pc = c->fault_opcode = 0;
+        s->owed += wait + 3 + SH2_COND_TAKE;
+        s->batched_steps += 4;
+        s->native_steps += 5;
+        slave_catch_up(s);
+        blk_ftcsr(s, c, pc - 2, 0x6020, from);
+        ran += 5;
+        if (limit - ran < 5 || s->state.frame != frame || s->bus_halt ||
+            !s->trace_valid || c->addr_err_pending || (s->state.slave_on && !s->state.slave_wait)) break;
+        slave_catch_up(s);
+    } while (s->trace_valid && c->pc == pc && !(c->r[0] & c->r[1]) &&
+             c->r[counter] != 1 && chainable(s) &&
+             trace_ready(s, blk_defer_slave(s), 3 + SH2_COND_TAKE, &wait));
+    s->trace_valid = 0;
+    return ran;
 }
 #endif
 
@@ -2589,25 +2649,8 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
                 if (addr != 0xfffffe11u || (op & 0xf00fu) != 0x6000u ||
                     delayed || !defer || s->in_dmac || bus_uncached_read) break;
                 if (n) slave_catch_up(s);
-                c->fault_pc = pc;
-                c->fault_opcode = (uint16_t)op;
-                if (s->code_seen) s->code_seen[op] = 1;
-                bus_fetch_wait(s, pc);
-                s->sh->irq_pipe = 0;
-                (void)load_interlock(c, op);
-                onchip_read_charge(s, addr);
-                time_sync(s);
-                r[ni] = (uint32_t)(int8_t)s->sh->onchip[0x11];
-                c->pc = next;
-                c->fault_pc = c->fault_opcode = 0;
-                *from = pc;
+                blk_ftcsr(s, c, pc, op, from);
                 n++;
-                s->batched_steps++;
-                s->last_cycles = 1u + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7u) + s->extra_cycles;
-                s->extra_cycles = 0;
-                s->owed = s->last_cycles;
-                saturn_flush(s);
-                if (s->bus_halt) bus_halt_drain(s);
                 break;
             }
         }

@@ -16,6 +16,7 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
     if (poll) c->pc += 6;
     c->r[0] = flags & 2 ? 128 : 0;
     c->r[1] = poll ? 128 : 0x80000000u;
+    c->r[2] = 0xfffffe11u;
     c->r[3] = flags & 4 ? 1 : 7;
     c->pending_load = 1;
     fast.deadline = deadline;
@@ -24,6 +25,14 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
     fast.state.slave_on = fast.state.slave_wait = 1;
     fast.bus_cache = 1;
     fast.sh->ma_until = flags & 8 ? 2 : 0;
+    if (steps > 4) fast.code_seen = seen;
+    if (flags & 16) {
+        // Replace DT R3 with DT R4 exactly at the end of the first MOV.B.
+        saturn_poke(&fast, pc + 128, 0x44);
+        fast.state.dmac[0] = (SaturnDmaChannel){
+            .sar = pc + 128, .dar = pc, .tcr = 1, .cost = deadline, .unit = 1, .active = 1
+        };
+    }
     reference = fast;
     reference.code_seen = NULL;
     saturn_select(&reference, 0);
@@ -32,6 +41,8 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
     if (!(flags & 7) && deadline == 9 && steps == 4 && fast.native_steps != 4) return 0;
     if (!flags && steps == 4 && (poll ? (!seen[0x4310] || !seen[0x8902] || !seen[0x2018] || !seen[0x89fa] || seen[0x6020]) :
         (!seen[0xe00a] || !seen[0x301c] || !seen[0x4000] || !seen[0x6203]))) return 0;
+    if (steps >= 5 && (!seen[0x6020] || fast.trace_valid || fast.native_steps < 5)) return 0;
+    if ((flags & 16) && (!seen[0x4410] || fast.native_steps != 5)) return 0;
     if ((flags & 1) && fast.native_steps) return 0;
     for (unsigned i = 0; i < steps; i++) if (!saturn_step(&reference)) return 0;
     return fast.owed == reference.owed && fast.deadline == reference.deadline &&
@@ -40,6 +51,22 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
 
 int main(void)
 {
+    fast.trace_valid = 1;
+    saturn_poke(&fast, SATURN_WRAM_H, 1);
+    if (fast.trace_valid) return 1;
+    fast.trace_valid = 1;
+    saturn_poke_ram(&fast, fast.state.wram, 4, 42);
+    if (fast.trace_valid) return 1;
+    unsigned profile = saturn_sh2_profile();
+    if (!check(1, 16, profile == 1 ? 5 : profile == 3 ? 8 : 7, 10)) {
+        fprintf(stderr, "DMA failed to invalidate linked loop\n");
+        return 1;
+    }
+    for (unsigned n = 5; n <= 30; ++n)
+        if (!check(1, 0, 100, n)) {
+            fprintf(stderr, "linked poll mismatch n=%u\n", n);
+            return 1;
+        }
     for (unsigned p = 0; p < 2; ++p)
         for (unsigned f = 0; f < 16; ++f)
             for (unsigned d = 3; d <= 9; d += 3)
