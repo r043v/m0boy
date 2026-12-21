@@ -19,6 +19,7 @@ void saturn_code_flush(void)
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include "saturn_hle.h"
@@ -65,7 +66,7 @@ static void watch_access(void *user, SaturnAccess access, uint32_t addr, uint8_t
 int main(int argc, char **argv)
 {
     uint32_t addr = 0, entry = 0, steps = 100000;
-    const char *ppm = NULL, *dump = NULL, *bios_path = NULL, *nvram = NULL;
+    const char *ppm = NULL, *dump = NULL, *bios_path = NULL, *nvram = NULL, *pads_path = NULL;
     int window = 0, interp_only = 0, sound = 1, headless = 0, cart_ram = 0, hle_auto = 0;
     SaturnBiosProfile profile = SATURN_BIOS_DEFAULT;
     if (argc < 2) goto usage;
@@ -92,6 +93,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--dump")) { dump = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--bios")) { bios_path = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--ppm")) { ppm = argv[i + 1]; continue; }
+        if (!strcmp(argv[i], "--pads")) { pads_path = argv[i + 1]; headless = 1; continue; }   // --pads FILE: replay a recorded pad timeline, frame by frame
         uint32_t *value = NULL;
         if (!strcmp(argv[i], "--load")) value = &addr;
         else if (!strcmp(argv[i], "--entry")) value = &entry;
@@ -125,6 +127,8 @@ int main(int argc, char **argv)
     s->interp_only = interp_only;
     // the mapped disc stays open for the whole run: the CD block reads its sectors from it
     uint32_t done = 0;
+    // M0_PADS=file.pads: the pad timeline of a recorded run even without --pads (a window play, a measured run)
+    if (!pads_path && getenv("M0_PADS")) pads_path = getenv("M0_PADS");
     // Formatted by default (the BIOS formats an empty backup RAM at power-on; the HLE answers the game's BUP calls on it);
     // SATURN_BACKUP_FORMAT=0 keeps it blank.
     const char *bfmt = getenv("SATURN_BACKUP_FORMAT");
@@ -207,7 +211,32 @@ int main(int argc, char **argv)
     const unsigned pc_pages = getenv("SATURN_PC_PAGES") ? (unsigned)strtoul(getenv("SATURN_PC_PAGES"), NULL, 0) : 0; uint32_t last_pg = 0; unsigned pages_shown = 0;
     uint32_t ring_pc[64] = {0}, ring_pr[64] = {0}, ring_i = 0;
     static uint32_t hist_pc[4096], hist_n[4096]; unsigned nh = 0;
-    if (!watch_sr && !pc_hist && !trace_ring && !pc_break && !pc_pages)   // nothing looks at each step
+    if (pads_path) {   // a recorded pad timeline: one record per video frame
+        FILE *f = fopen(pads_path, "rb");
+        if (!f) { perror(pads_path); return 2; }
+        if (fseek(f, 0, SEEK_END)) return 2;
+        const long bytes = ftell(f);
+        rewind(f);
+        if (bytes < 0 || bytes % 8) { fprintf(stderr, "saturn_host: %s is not a pad timeline (8 bytes per frame: mask, X, Y, R, L)\n", pads_path); return 2; }
+        const uint64_t count = (uint64_t)bytes / 8, first = s->state.frame, started = time(NULL);
+        fprintf(stderr, "pad timeline: %s, %" PRIu64 " frames\n", pads_path, count);
+        for (uint64_t frame = 0; frame < count && s->state.frame == first + frame; frame++) {
+            uint8_t record[8];
+            if (fread(record, 1, 8, f) != 8) break;
+            // what deepeel's set_input writes for a 3D control pad: the mask on port 1, the four axes in the order the
+            // INTBACK report carries them (X, Y, R, L)
+            s->state.pad[0] = (uint16_t)(record[0] | record[1] << 8);
+            s->state.pad[1] = 0;
+            s->state.pad3d_enabled = 1;
+            memcpy(s->state.pad3d_axes, record + 2, 4);
+            done += saturn_run(s, UINT32_MAX, first + frame + 1);
+            if (s->state.frame != first + frame + 1) break;
+            if ((frame + 1) % 3000 == 0)
+                fprintf(stderr, "pads frame %" PRIu64 "/%" PRIu64 " steps=%" PRIu32 " %lds\n", frame + 1, count, done, (long)(time(NULL) - started));
+        }
+        fclose(f);
+        steps = done;
+    } else     if (!watch_sr && !pc_hist && !trace_ring && !pc_break && !pc_pages)   // nothing looks at each step
         done = saturn_run(s, steps, UINT64_MAX);
     else
     while (done < steps) {
@@ -323,6 +352,6 @@ int main(int argc, char **argv)
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host IMAGE [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--load ADDR] [--entry ADDR] [--steps N]\n");
+    fprintf(stderr, "usage: saturn_host IMAGE [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--load ADDR] [--entry ADDR] [--steps N] [--pads F]\n");
     return 2;
 }
