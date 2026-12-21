@@ -2037,6 +2037,8 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
     for (unsigned k = 0;; k++, end += 2) {
         const uint8_t *b = wait_ram(s, saturn_bus_address(end), 2);
         if (!b || k == WAIT_MAX) return 0;
+        /* A delayed branch cannot be part of the straight-line body. */
+        if ((b[0] & 0xfd) == 0x8d) return 0;
         if ((b[0] & 0xfd) == 0x89) { branch = (uint16_t)((b[0] << 8) | b[1]); break; }   /* BT, BF */
     }
     const uint32_t head = end + 4u + 2u * (uint32_t)(int8_t)branch;
@@ -2150,6 +2152,47 @@ void slave_skip_wait(Saturn *s, uint64_t target)
     if (laps * lap <= 0x10000u) saturn_devices_tick(s, (unsigned)(laps * lap));
 }
 
+/* Input capture poll on the slave: MOV.B @Rm,R0, TST Rn,R0,
+ * BT/S back with ADD #imm,Rk. The master may write between any two
+ * steps, so read the live word at each entry and stop at its clock. */
+static inline int slave_poll_step(Saturn *s)
+{
+    SaturnCpu *c = &s->sh->cpu;
+    const uint32_t pc = c->pc;
+    if (pc - SATURN_WRAM_H >= SATURN_WRAM_SIZE - 3u || (pc & 1u) ||
+        (c->sr & 0xf0u) != 0xf0u || s->sh->irq_pipe || c->addr_err_pending ||
+        s->interp_only || s->observe || s->observe_opcode || s->probe ||
+        s->bus_halt || s->in_dmac || bus_uncached_read || UNLIKELY_DIAG()) return 0;
+    const uint8_t *b = work_ram(s, pc);
+    const unsigned op = b[0] * 256u + b[1], m = (op >> 4) & 15u;
+    uint32_t next = pc + 2;
+    if ((op & 0xff0f) == 0x6000 && c->r[m] == 0xfffffe11u) {
+        bus_fetch_wait(s, pc);
+        onchip_read_charge(s, 0xfffffe11u);
+        c->r[0] = (uint32_t)(int8_t)s->sh->onchip[0x11];
+        (void)load_interlock(c, op);
+    } else if ((op & 0xff0f) == 0x2008) {
+        bus_fetch_wait(s, pc);
+        set_t(c, !(c->r[0] & c->r[m]));
+        c->pending_load = 0;
+    } else if (op == 0x8dfc && (b[2] >> 4) == 7) {
+        const int taken = c->sr & T_BIT;
+        next = taken ? pc - 4 : pc + 4;
+        bus_fetch_wait(s, pc);
+        charge_branch(s, taken ? SH2_COND_DELAY_TAKE : SH2_COND_DELAY_NOT, taken && !(next & 2u));
+        c->r[b[2] & 15] += (uint32_t)(int8_t)b[3];
+        c->pending_load = 0;
+        if (s->code_seen) s->code_seen[b[2] * 256u + b[3]] = 1;
+    } else return 0;
+    if (s->code_seen) s->code_seen[op] = 1;
+    c->pc = next;
+    c->fault_pc = c->fault_opcode = 0;
+    const unsigned cycles = 1u + s->extra_cycles;
+    s->extra_cycles = 0;
+    saturn_devices_tick(s, cycles);
+    return 1;
+}
+
 static unsigned long long slave_steps;   // diagnostic: instructions run by the slave (DEEPEEL_SAT_SLAVEDBG)
 static int slave_debug(void)
 {
@@ -2173,7 +2216,10 @@ void slave_catch_up_run(Saturn *s)
             if (s->state.slave_wait || s->sh->cpu.stop != SATURN_RUNNING) {   // idle: only the on-chip timers advance
                 const uint64_t gap = target - s->state.slave_cycles;
                 saturn_devices_tick(s, gap > 0x10000 ? 0x10000u : (unsigned)gap);
-            } else { step_inner(s, 0); if (slave_debug()) slave_steps++; }
+            } else {
+                if (!slave_poll_step(s)) step_inner(s, 0);
+                if (slave_debug()) slave_steps++;
+            }
         }
         saturn_select(s, 0);
     }

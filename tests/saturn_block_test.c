@@ -67,8 +67,41 @@ static int timer_edges(void)
     return oc[0x11] == 4 && oc[0x13] == 1;
 }
 
+static int slave_poll(unsigned flags)
+{
+    const uint32_t pc = SATURN_WRAM_H + 0x2000 + (flags & 2);
+    const uint8_t code[] = {0x60,0x20, 0x20,0x18, 0x8d,0xfc, 0x74,1, 0,9};
+    saturn_reset(&block, pc + 8, pc + 0x1000);
+    if (!saturn_load(&block, pc, code, sizeof code)) return 0;
+    block.bus_cache = flags & 1;
+    block.state.slave_on = 1;
+    block.state.slave_wait = 0;
+    SaturnSh2 *sh = &block.state.sh2[1];
+    sh->cpu.pc = pc;
+    sh->cpu.stop = SATURN_RUNNING;
+    sh->cpu.sr = 0xf0;
+    sh->cpu.r[1] = 128;
+    sh->cpu.r[2] = 0xfffffe11u;
+    sh->cpu.r[4] = UINT32_MAX;
+    sh->ma_until = 7;
+    single = block;
+    saturn_select(&single, 0);
+    single.interp_only = 1;
+    for (unsigned i = 0; i < 12; ++i) {
+        if (i == 9) sh->onchip[0x11] = single.state.sh2[1].onchip[0x11] = 128;
+        block.state.cycles = single.state.cycles = block.state.slave_cycles;
+        block.owed = single.owed = 0;
+        block.sh->cpu.pc = single.sh->cpu.pc = pc + 8;
+        if (!saturn_step(&block) || !saturn_step(&single) ||
+            memcmp(&block.state, &single.state, sizeof block.state)) return 0;
+    }
+    return sh->cpu.pc == pc + 8 && sh->cpu.r[4] == 3;
+}
+
 int main(void)
 {
+    for (unsigned f = 0; f < 4; ++f)
+        if (!slave_poll(f)) { fprintf(stderr, "slave poll mismatch %u\n", f); return 1; }
     if (!timer_edges()) return 1;
     for (unsigned f = 0; f < 8; ++f)
         if (!check(0x4310, 0x8902, 0x6020, 0xfffffe11u, 3, 100, f) ||
