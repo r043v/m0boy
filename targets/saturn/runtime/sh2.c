@@ -123,6 +123,7 @@ unsigned saturn_sh2_extra_cycles(uint16_t op)
     if ((op & 0xf00fu) == 0x000fu || (op & 0xf00fu) == 0x400fu) return 1;   // MAC.L/MAC.W: Saturnus adds timestamp++
     if ((op & 0xff00u) == 0xcc00u || (op & 0xff00u) == 0xcd00u ||
         (op & 0xff00u) == 0xce00u || (op & 0xff00u) == 0xcf00u) return 2;  // GBR RMW/TST: read++ write++
+    return 0;
 #elif SAT_COMPAT_PROFILE == 2
     switch (op & 0xF00F) {
     case 0x0007: return 2;                      // MUL.L 3
@@ -1690,6 +1691,18 @@ static unsigned sh2_exception_entry(Saturn *s, SaturnCpu *c, uint32_t save_sr, u
     return (unsigned)waited;
 }
 
+// Charge the branch before the slot. Unconditional target fetches always
+// wait for MA, taken conditionals only on the first half of a longword.
+static inline void charge_branch(Saturn *s, unsigned states, int waits)
+{
+    unsigned cycles = states - 1u;
+    if (s->bus_cache && waits) {
+        const uint64_t t = cpu_now(s) + 1u, mu = s->sh->ma_until;
+        if (mu > t && mu - t <= 0xffffffffu) cycles += (unsigned)(mu - t);
+    }
+    s->extra_cycles += cycles;
+}
+
 static inline
 #if defined(__GNUC__)
 __attribute__((always_inline))
@@ -1928,19 +1941,8 @@ execute:;
         // come before the slot base state and its memory accesses.  Our step groups them, so charge
         // the branch share before the slot so slot accesses see the right timestamp.
         if (cycles > 1u) {
-            unsigned branch_cycles = cycles - 1u;
-            if (s->bus_cache) {
-                // Saturnus UCDelayBranch: timestamp++ then FetchIF(true)(target), which always waits on
-                // MA_until.  A taken conditional reaches Branch<delayed>, whose FetchIF(false)(target)
-                // keeps the bit-1 parity exemption; in both cases the wait precedes the delay slot.
-                const uint64_t t = cpu_now(s) + 1u;
-                const uint64_t mu = s->sh->ma_until;
-                const bool cond_taken = (((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0)) != (alternate != 0);
-                const int waits = i.kind != SATURN_CONDITIONAL || (cond_taken && !(next & 2u));
-                if (waits && mu > t && mu - t <= 0xffffffffu)
-                    branch_cycles += (unsigned)(mu - t);
-            }
-            s->extra_cycles += branch_cycles;
+            const bool taken = (((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0)) != (alternate != 0);
+            charge_branch(s, cycles, i.kind != SATURN_CONDITIONAL || (taken && !(next & 2u)));
             cycles = 1u;
         }
         uint16_t slot;
@@ -2342,12 +2344,11 @@ static inline void slave_catch_up(Saturn *s);
 /* The block runs consecutive register and work RAM instructions of the master
  * with the accounting of one chained step each: the fetch wait, the Saturnus
  * cache model on the accesses, the states owed to the devices and the flush at
- * the device deadline.  Everything else (a branch, an access outside the work
- * RAM, a misaligned access, the HLE services) stops the block before that
- * instruction, and chain() runs it as before.  No device, interrupt or the
- * other CPU can change inside a block: they only move at a flush, which ends it. */
+ * the device deadline. A delayed branch and its register slot form one
+ * step. Unsupported slots and accesses fall back before any state changes.
+ * An active slave still catches up after each step. */
 
-enum { BLK_NONE = 0, BLK_REG = 1, BLK_MEM = 2, BLK_SHIFT = 3, BLK_BRANCH = 4 };
+enum { BLK_NONE = 0, BLK_REG = 1, BLK_MEM = 2, BLK_SHIFT = 3, BLK_BRANCH = 4, BLK_DELAY = 5 };
 static uint8_t blk_kind[65536];
 static int blk_on = 1;   // DEEPEEL_SAT_NOBLOCK: the chained step only
 
@@ -2355,8 +2356,12 @@ static void blk_table_init(void)
 {
     for (unsigned op = 0; op < 65536; op++) {
         const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15, key = op >> 8;
-        // BT, the conditional without a delay slot here: a branch ends the block, which chain() then treats as its own step
-        if (key == 0x89) { blk_kind[op] = BLK_BRANCH; continue; }   // BF (0x8d) decodes with a delay slot here
+        // BT and BF have no delay slot. Both use the same test with opposite polarity.
+        if (key == 0x89 || key == 0x8b) { blk_kind[op] = BLK_BRANCH; continue; }
+        // Direct BRA/BSR, RTS, JMP/JSR and delayed conditionals. The slot
+        // is checked against live WRAM before committing either instruction.
+        if (key == 0x8d || key == 0x8f || op >> 13 == 5 || op == 0x000b ||
+            (op & 0xf0dfu) == 0x400bu) { blk_kind[op] = BLK_DELAY; continue; }
         if (saturn_decode((uint16_t)op).kind != SATURN_SEQ) continue;
         if (op_flags[op] & (OPF_DLY_SPECIAL | OPF_DLY_MUL | OPF_UNCOND_DELAY | OPF_MUL16)) continue;
         unsigned kind = BLK_NONE;
@@ -2398,9 +2403,10 @@ static inline uint32_t blk_load(Saturn *s, uint32_t addr, unsigned width, const 
 {
     const uint8_t *line = cache_read(s, addr, width, 0);
     const uint8_t *src = line ? line + (addr & 0xFu) : ram;
-    uint32_t v = src[0];
-    for (unsigned i = 1; i < width; i++) v = v << 8 | src[i];
-    return v;
+    // Fixed widths let the host combine the load and byte swap.
+    if (width == 1) return src[0];
+    if (width == 2) return (uint32_t)src[0] << 8 | src[1];
+    return (uint32_t)src[0] << 24 | (uint32_t)src[1] << 16 | (uint32_t)src[2] << 8 | src[3];
 }
 
 /* A work RAM store as write_bus performs it (write-through: the bus time, the cached line, the RAM). */
@@ -2416,6 +2422,64 @@ static inline void blk_store(Saturn *s, uint32_t addr, unsigned width, uint32_t 
 /* Loads sign-extended like read_signed unless the access is 32-bit. */
 #define BLK_LOAD(dst, a, w) do { const uint32_t v_ = blk_load(s, (a), (w), ram_); (dst) = (w) == 4 ? v_ : (uint32_t)sign_extend(v_, (w) * 8); } while (0)
 
+/* a wait loop closes on a short backward branch */
+static inline int closes_wait(uint32_t from, uint32_t to)
+{
+    return from - to - 2u <= 2u * (WAIT_MAX - 2u);
+}
+
+/* With the slave parked, its timers are invisible to register and WRAM
+ * operations. Accumulate their clocks until the block exits. Clear-on-match
+ * needs intermediate comparisons, and the timer fast path takes a 16-bit gap. */
+static inline int blk_defer_slave(const Saturn *s)
+{
+    return !s->state.slave_on ||
+        (s->state.slave_wait && !s->state.master_ici && !(s->state.sh2[1].onchip[0x11] & 1u) &&
+         s->deadline < 65536u && s->state.slave_cycles == s->state.cycles + s->owed);
+}
+
+// A taken BF -4 has already cleared pending_load, and T is zero. Collapse
+// ADD / DT / BF or ADD #1 / CMP/EQ / BF into unsigned host arithmetic.
+// Only taken laps fit here: leave the final comparison and any step that
+// reaches a device deadline to the normal path. Re-read both live words.
+static uint32_t blk_add_laps(Saturn *s, uint32_t head, uint32_t budget)
+{
+    const unsigned cost = 2u + SH2_COND_TAKE;
+    if (budget < 3 || s->deadline - s->owed <= cost ||
+        (s->bus_cache && s->sh->ma_until > s->state.cycles + s->owed) ||
+        head - 0x060006acu <= 0x180u || (head & (SATURN_WRAM_SIZE - 1u)) > SATURN_WRAM_SIZE - 6u)
+        return 0;
+    const uint8_t *p = work_ram(s, head);
+    if (!p) return 0;
+    const unsigned add = (p[0] << 8) | p[1], test = (p[2] << 8) | p[3];
+    uint32_t *r = s->sh->cpu.r;
+    const unsigned dst = p[0] & 15u, counter = p[2] & 15u;
+    uint32_t laps = (s->deadline - s->owed - 1u) / cost;
+    if (laps > budget / 3u) laps = budget / 3u;
+    if ((test & 0xf0ffu) == 0x4010u && counter != dst) {
+        uint32_t delta;
+        if (add >> 12 == 7) delta = (uint32_t)(int8_t)add;
+        else if ((add & 0xf00fu) == 0x300cu) {
+            const unsigned src = (add >> 4) & 15u;
+            if (src == dst || src == counter) return 0;
+            delta = r[src];
+        } else return 0;
+        if (laps > r[counter] - 1u) laps = r[counter] - 1u;
+        r[counter] -= laps;
+        r[dst] += delta * laps;
+    } else if ((add & 0xf0ffu) == 0x7001u && (test & 0xf00fu) == 0x3000u) {
+        const unsigned other = (test >> 4) & 15u;
+        if ((counter == dst) == (other == dst)) return 0;
+        const uint32_t left = r[counter == dst ? other : counter] - r[dst] - 1u;
+        if (laps > left) laps = left;
+        r[dst] += laps;
+    } else return 0;
+    if (laps && s->code_seen) s->code_seen[add] = s->code_seen[test] = 1;
+    s->owed += laps * cost;
+    s->batched_steps += 3u * laps;
+    return 3u * laps;
+}
+
 /* Runs the block at the program counter; `*done` counts the instructions and
  * `*from` is the address of the last one. */
 static
@@ -2426,16 +2490,46 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
 {
     SaturnCpu *c = &s->sh->cpu;
     uint32_t *r = c->r;
+    const int defer = !s->bus_halt && blk_defer_slave(s);
     uint32_t n = 0;
-    unsigned last = 0;   // the instruction just executed, which the loop will not count when it ends the block
-    for (; n < max_steps; n++) {
-        last = 0;
+    while (n < max_steps) {
         const uint32_t pc = c->pc;
         if (pc - 0x060006b0u <= 0x17cu || (pc & 1u)) break;   /* the HLE services and an odd PC: the chained step */
         const uint8_t *code = work_ram(s, pc);
         if (!code) break;
-        const unsigned op = (code[0] << 8) | code[1], kind = blk_kind[op];
+        unsigned op = (code[0] << 8) | code[1], kind = blk_kind[op];
         if (!kind) break;
+        uint32_t next = pc + 2;
+        const int delayed = kind == BLK_DELAY;
+        if (delayed) {
+            const uint8_t *slot = work_ram(s, pc + 2);
+            if (!slot) break;
+            const unsigned word = (slot[0] << 8) | slot[1];
+            kind = blk_kind[word];
+            if (kind != BLK_REG && kind != BLK_SHIFT) break;
+            // Capture the branch inputs before the slot can overwrite them.
+            const int conditional = op >> 12 == 8;
+            unsigned states = SH2_BRANCH_DELAY;
+            int waits = 1;
+            if (conditional) {
+                bus_fetch_wait(s, pc);
+                const int take = ((c->sr & T_BIT) != 0) == ((op & 0x0200u) == 0);
+                next = pc + 4u;
+                if (take) next += (uint32_t)sign_extend(op & 255u, 8) * 2u;
+                states = take ? SH2_COND_DELAY_TAKE : SH2_COND_DELAY_NOT;
+                waits = take && !(next & 2u);
+            } else if (op == 0x000b) next = c->pr;
+            else if (op >> 13 == 5) {
+                next = pc + 4u + (uint32_t)sign_extend(op & 4095u, 12) * 2u;
+                if (op & 0x1000u) c->pr = pc + 4u;
+            } else {
+                next = r[(op >> 8) & 15u];
+                if (!(op & 0x20u)) c->pr = pc + 4u;
+            }
+            if (states > 1u) charge_branch(s, states, waits);
+            if (s->code_seen) s->code_seen[op] = 1;
+            op = word;
+        }
         const unsigned ni = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15, imm = op & 255;
         uint32_t addr = 0;
         unsigned width = 0;
@@ -2469,15 +2563,14 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
         c->fault_pc = pc;
         c->fault_opcode = (uint16_t)op;
         if (s->code_seen) s->code_seen[op] = 1;
-        bus_fetch_wait(s, pc);
+        if (!delayed) bus_fetch_wait(s, pc);
         s->sh->irq_pipe = 0;
-        uint32_t next = pc + 2;
         unsigned cycles = 0;
         switch (kind) {
         case BLK_BRANCH: {   // as step_body: the condition, the target, the states of the taken or untaken branch
             const int take = ((c->sr & T_BIT) != 0) == ((op & 0x0200u) == 0);
             if (take) next = pc + 4u + (uint32_t)(int32_t)sign_extend(op & 255u, 8) * 2u;
-            cycles = saturn_sh2_branch_states(op, take ? 1 : 0);
+            cycles = take ? SH2_COND_TAKE : 1u;
             break;
         }
         case BLK_REG:
@@ -2534,7 +2627,7 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
             case 7: r[ni] = a + (uint32_t)sign_extend(imm, 8); break;
             case 8: set_t(c, r[0] == (uint32_t)sign_extend(imm, 8)); break;
             case 12:
-                if (ni == 7) r[0] = ((pc + 4u) & ~3u) + imm * 4u;
+                if (ni == 7) r[0] = ((next + 2u) & ~3u) + imm * 4u;
                 else if (ni == 8) set_t(c, !(r[0] & imm));
                 else if (ni == 9) r[0] &= imm;
                 else if (ni == 10) r[0] ^= imm;
@@ -2589,36 +2682,41 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
             }
             break;
         }
-        if (kind != BLK_BRANCH) { (void)load_interlock(c, op); cycles = 1u + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7u); }
+        (void)load_interlock(c, op);
+        if (delayed) cycles = 1u;
+        else if (kind != BLK_BRANCH) cycles = 1u + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7u);
         cycles += s->extra_cycles; s->extra_cycles = 0;
         c->pc = next;
         c->fault_pc = 0;
         c->fault_opcode = 0;
         *from = pc;
-        last = 1;
+        n++;
         s->batched_steps++;
         s->owed += cycles;
         if (s->owed >= s->deadline) {   // the devices first, then the slave: the bus order of the chained step
+            // Restore the slave timestamp just before the deadline-crossing step.
+            if (defer && n > 1 && s->state.slave_on)
+                saturn_slave_wait_step(s, s->state.cycles + s->owed - cycles);
             s->last_cycles = cycles;
             saturn_flush(s);
             slave_catch_up(s);
             if (s->bus_halt) bus_halt_drain(s);
             break;
         }
-        slave_catch_up(s);
-        if (s->bus_halt) { bus_halt_drain(s); break; }
-        if (kind == BLK_BRANCH) break;
+        if (!defer) {
+            slave_catch_up(s);
+            if (s->bus_halt) { bus_halt_drain(s); break; }
+            if (delayed || kind == BLK_BRANCH) break;
+        } else if ((delayed || kind == BLK_BRANCH) && closes_wait(pc, next)) {
+            if (!delayed && op == 0x8bfcu)
+                n += blk_add_laps(s, next, max_steps - n);
+            break;
+        }
     }
-    *done += n + last;
+    *done += n;
 }
 
-/* a wait loop closes on a short backward branch */
-static inline int closes_wait(uint32_t from, uint32_t to)
-{
-    return from - to - 2u <= 2u * (WAIT_MAX - 2u);
-}
-
-/* Straight-line execution: while the master runs from work RAM (the slave
+/* While the master runs from work RAM (the slave
  * catching up after every step), with nothing observing it, only a bus access outside the work RAM or the device
  * deadline can make the next instruction different from the last; both empty
  * the batch, which ends the chain. */
@@ -2627,8 +2725,11 @@ static int chainable(const Saturn *s)
     static int no_chain = -1;   // chainable() runs at every batch: read the environment once
     if (no_chain < 0) no_chain = getenv("DEEPEEL_SAT_NOCHAIN") != NULL;
     if (no_chain) return 0;
+    // A masked request can stay pending across the block: no block operation
+    // changes the SR interrupt mask. Recheck after the full chained step.
     return s->deadline && !s->observe && !s->probe && !s->observe_opcode && !s->state.in_slave &&
-           s->sh->cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !irq_possible(s) && !s->sh->irq_pipe;
+           s->sh->cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !s->sh->irq_pipe &&
+           (!irq_possible(s) || saturn_irq_ready(s) < 0);
 
 }
 

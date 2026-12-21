@@ -1,0 +1,51 @@
+#include "saturn.h"
+#include <stdio.h>
+#include <string.h>
+
+// The reference takes one instruction at a time, including the delay slot.
+static Saturn block, single;
+static int check(unsigned first, unsigned second, unsigned third, unsigned count,
+                 unsigned steps, unsigned deadline, unsigned flags)
+{
+    const uint32_t pc = SATURN_WRAM_H + 0x2000;
+    const uint8_t code[] = { first >> 8, first, second >> 8, second, third >> 8, third, 0, 9 };
+    saturn_reset(&block, pc, pc + 0x1000);
+    if (!saturn_load(&block, pc, code, sizeof code)) return 0;
+    block.deadline = deadline;
+    block.sh->cpu.r[1] = pc + 8;
+    block.sh->cpu.r[2] = count;
+    block.sh->cpu.r[3] = 9;
+    block.sh->cpu.pr = pc + 16;
+    block.sh->cpu.sr |= flags & 1;
+    block.sh->ma_until = flags & 2 ? 7 : 0;
+    block.sh->cpu.pending_load = 2;
+    block.state.slave_on = block.state.slave_wait = 1;
+    block.state.sh2[1].onchip[0x11] = flags & 4 ? 1 : 0;
+    single = block;
+    saturn_select(&single, 0);
+    single.interp_only = 1;
+    if (saturn_run(&block, steps, UINT64_MAX) != steps) return 0;
+    for (unsigned i = 0; i < steps; i++) if (!saturn_step(&single)) return 0;
+    if (block.owed != single.owed || block.deadline != single.deadline ||
+        memcmp(&block.state, &single.state, sizeof block.state)) {
+        fprintf(stderr, "block mismatch %04x %04x %04x steps=%u flags=%u\n",
+                first, second, third, steps, flags);
+        return 0;
+    }
+    return 1;
+}
+
+int main(void)
+{
+    const unsigned branches[] = {0x8902, 0x8b02, 0x8d02, 0x8f02, 0xa002, 0xb002, 0x000b, 0x410b, 0x412b};
+    for (unsigned i = 0; i < sizeof branches / sizeof *branches; i++)
+        for (unsigned f = 0; f < 4; f++)
+            if (!check(branches[i], 0x7101, 9, 0, 1, 50, f) ||
+                !check(branches[i], 0xc703, 9, 0, 1, 50, f)) return 1;
+    for (unsigned n = 3; n <= 31; n++)
+        if (!check(0x71fd, 0x4210, 0x8bfc, 11, n, 100, 0) ||
+            !check(0x313c, 0x4210, 0x8bfc, 0, n, 17, 0) ||
+            !check(0x7101, 0x3210, 0x8bfc, SATURN_WRAM_H + 0x2013, n, 100, 0) ||
+            !check(0x312c, 0x4210, 0x8bfc, 11, n, 100, 4)) return 1;
+    return 0;
+}
