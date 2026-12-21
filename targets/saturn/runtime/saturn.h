@@ -31,6 +31,7 @@
 #define SATURN_IP_ENTRY 0x06002e00u
 
 #define SATURN_HAS_DEVICE_READ 1
+#define SATURN_HAS_DIVU_TIMING 1
 typedef enum {
     SATURN_FETCH,
     SATURN_READ,
@@ -262,6 +263,7 @@ typedef struct {
     uint32_t dmalog_total;       /* SCU DMA transfers started since the start (deepeel DSY "dmalog") */
     uint32_t dmalog[256][4];     /* ring, words LE: source u32, destination u32, byte count u32, address-increment register u32 */
     uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
+    uint64_t divide_until[2];    /* SH-2 DIVU result availability, in each CPU's clock domain */
     alignas(uint64_t) uint8_t cart_ram[SATURN_CART_RAM_SIZE];
 } SaturnState;
 

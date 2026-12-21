@@ -584,7 +584,10 @@ static uint8_t *cache_read(Saturn *s, uint32_t addr, unsigned width, int instr)
     // A 16-byte line fill reads four 32-bit words: 7 clocks in high work RAM (the three burst words
     // are free) and 4 x 14 = 56 clocks in low work RAM, whose 32-bit access splits into two 16-bit
     // transfers that ignore the burst flag in Saturnus BusRW.  An uncached data access is one transfer.
-    const unsigned cost = instr ? 7u : cached_fill ?
+    // Saturnus MemReadRT fills a B-bus line with four longword reads.
+    // SCU_FromSH2_BusRW_DB charges both beats even for the burst words.
+    const unsigned bb = instr ? 0u : bbus_read_cost(addr);
+    const unsigned cost = bb ? (cached_fill ? 4u * bb : bb) : instr ? 7u : cached_fill ?
         (wram_is_low(addr) ? 56u : rom_or_backup(addr) ? 64u : 7u) : wram_access_cost(addr, width);
     bus_occupy(s, cost, !instr);
     if (instr) {
@@ -678,7 +681,12 @@ static void onchip_read_charge(Saturn *s, uint32_t addr)
             uint64_t ma = s->state.ma_until[cpu];
             const uint64_t floor = cpu_now(s) + 2u;
             if (ma < floor) ma = floor;
-            s->state.ma_until[cpu] = ma + 1u;
+            // Saturnus OnChipRegRead: all DIVU registers, including the mirror,
+            // wait for the pending division after the normal high-area cycle.
+            ma++;
+            if (a - 0xffffff00u < 0x40u && ma < s->state.divide_until[cpu])
+                ma = s->state.divide_until[cpu];
+            s->state.ma_until[cpu] = ma;
         } else s->extra_cycles += 1u;
     }
 }
@@ -805,7 +813,10 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     if (!s->in_dmac && saturn_physical(addr) - 0x05a00000u < 0x005e0000u) {
         bbus_count(s, addr, 0, width);
         const unsigned cost = bbus_read_cost(addr);
-        if (cost) { if (s->bus_cache) bus_occupy(s, cost, 1); else s->extra_cycles += cost; }
+        // Region 0 went through cache_read, including misses with caching
+        // disabled by CCR. A hit never reaches the external bus.
+        if (!s->bus_cache) s->extra_cycles += cost;
+        else if (cost && (bus_uncached_read || addr >= 0x20000000u)) bus_occupy(s, cost, 1);
     }
     // A-bus CS2 ($05800000-$058FFFFF, CD block registers and data FIFO): 8 bus cycles per 16-bit access.
     // The reference fetches a read as two 16-bit accesses, hence 16 bus cycles for any CPU read width;
@@ -914,6 +925,14 @@ static void divu_write(Saturn *s, uint32_t reg)
         if (dbg && (++total & 15) == 1) fprintf(stderr, "  regs r1=%08x r3=%08x r4=%08x r12=%08x r13=%08x r14=%08x\n", s->state.cpu.r[1], s->state.cpu.r[3], s->state.cpu.r[4], s->state.cpu.r[12], s->state.cpu.r[13], s->state.cpu.r[14]);
         if (dbg && (total & 15) == 1) fprintf(stderr, "divu overflow pc=%08x #%llu frame=%llu dvnt=%08x:%08x dvsr=%08x\n", s->state.cpu.pc, total, (unsigned long long)s->state.frame, chip32(s, 0x10), chip32(s, 0x14), (uint32_t)divisor);
         chip32_set(s, 0x08, chip32(s, 0x08) | 1u);
+    }
+    // The divider runs alongside the CPU. Saturnus DIVU_S32_S32 starts from
+    // MA_until, DIVU_S64_S32 from the post-fetch timestamp. Only a read waits.
+    if (s->bus_cache) {
+        const unsigned cpu = s->state.in_slave ? 1 : 0;
+        s->state.divide_until[cpu] = reg == 0x04
+            ? s->state.ma_until[cpu] + (overflow ? 8u : 40u)
+            : cpu_now(s) + 1u + (overflow ? 6u : 39u);
     }
     chip32_set(s, 0x04, l); chip32_set(s, 0x14, l); chip32_set(s, 0x1c, l);
     chip32_set(s, 0x10, h); chip32_set(s, 0x18, h);
@@ -1139,7 +1158,6 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         dmac_write(s, physical, value);
     if (width == 4 && physical - 0xffffff00u < 0x40u) {   // DIVU: registers 00-1F, mirrored at 20-3F
         const uint32_t reg = physical & 0x1fu;
-        if (physical & 0x20u) chip32_set(s, reg, value);
         if (reg == 0x04 || reg == 0x14) divu_write(s, reg);
     }
     if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80 || physical - SATURN_CD_REGS < 0x8000 || physical - SATURN_VDP1_REGS < 0x20) saturn_mmio_write(s, addr, width, previous, value);

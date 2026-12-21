@@ -145,6 +145,13 @@ static uint8_t backup_read(uint32_t a)
     return (a & ~1u) == 0x04fffffeu ? 0x21 : backup_ram[(a >> 1) & 0x7ffffu];
 }
 
+// SH7604 DIVU: $FFFFFF20-$FFFFFF3F aliases the whole register bank.
+static inline uint32_t onchip_offset(uint32_t addr)
+{
+    if (addr - 0xffffff20u < 0x20u) addr -= 0x20u;
+    return addr - SATURN_ONCHIP_BASE;
+}
+
 uint8_t saturn_peek(const Saturn *s, uint32_t addr)
 {
     {   // fast path: work RAM (HWRAM / LWRAM, cached or not) is by far the most frequent target
@@ -153,7 +160,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) return s->state.wram[a - SATURN_WRAM_L];
     }
     // the SH-2's own registers: the divider and the timers are polled in tight loops
-    if (addr >= SATURN_ONCHIP_BASE) return saturn_onchip(&s->state)[addr - SATURN_ONCHIP_BASE];
+    if (addr >= SATURN_ONCHIP_BASE) return saturn_onchip(&s->state)[onchip_offset(addr)];
     if (s->bios) {
         const uint32_t a = saturn_physical(addr);
         if (a < s->bios_size) return s->bios[a];
@@ -244,7 +251,7 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         }
     }
     if (addr >= SATURN_ONCHIP_BASE) {
-        store_bus_byte(s, offsetof(SaturnState, onchip) + (addr - SATURN_ONCHIP_BASE), value);
+        store_bus_byte(s, offsetof(SaturnState, onchip) + onchip_offset(addr), value);
         return;
     }
     if (s->bios && saturn_physical(addr) < s->bios_size) return;   // ROM
