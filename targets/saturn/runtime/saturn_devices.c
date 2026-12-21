@@ -1,6 +1,7 @@
 #include "saturn_devices.h"
 #include "saturn_scudsp.h"
 #include "saturn_vdp.h"
+#include "saturn_hle.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -503,7 +504,7 @@ static void smpc_rtc_second(Saturn *s)
 // 256-byte entry table at +$500 (32 entries of 8 bytes: {type/index/address, size|loaded flag}) is cleared and refilled from
 // the directory the game uploaded at +$A000 (the driver stops at +$B000).  Bank 0 is the directory head; bank n skips n
 // sentinel entries (first byte bit 7).  The driver's own work state (+$7000, SCSP registers) is not modelled.
-static void sound_driver_load_directory(Saturn *s, unsigned bank)
+void saturn_sound_load_directory(Saturn *s, unsigned bank)
 {
     uint8_t *ram = s->state.sound;
     memset(ram + 0x500, 0, 0x100);
@@ -715,9 +716,12 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     // The sound CPU: with the 68000 running (SNDON) it executes the driver; without it, the driver's command byte at sound RAM
     // +$700 is acknowledged here (HLE of the BIOS driver).
-    if (s->state.snd.on) { if (saturn_snd_tick(s, cycles)) raise_irq(s, 6); }
-    else {
-        if (s->state.sound[0x700] == 0x08) sound_driver_load_directory(s, s->state.sound[0x702]);
+    if (s->state.snd.on) {
+        if (saturn_snd_tick(s, cycles)) raise_irq(s, 6);
+        if (s->hle && saturn_hle_active(s)) saturn_hle_sound_mix(s);
+    }
+    else if (!(s->hle && saturn_hle_active(s))) {
+        if (s->state.sound[0x700] == 0x08) saturn_sound_load_directory(s, s->state.sound[0x702]);
         if (s->state.sound[0x700]) s->state.sound[0x700] = 0;
     }
     const uint32_t old = s->state.video_phase;
@@ -977,6 +981,7 @@ static void frame_end(Saturn *s)
     }
     vdp2reg_set(s, 5, s->state.vdp2_regs[5] & ~8u);
     saturn_cd_tick(s);
+    if (s->hle && saturn_hle_active(s)) saturn_hle_boot_tick(s);
 }
 
 // Publish each INTBACK report when the corresponding SMPC phase completes.
@@ -1237,7 +1242,7 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         const uint32_t pending = (retained & ((1u << SATURN_IRQ_COUNT) - 1)) |
                                  ((retained & scu_status_bit(SATURN_IRQ_SPRITE)) ? 1u << SATURN_IRQ_SPRITE : 0) |
                                  ((retained & scu_status_bit(SATURN_IRQ_EXT0)) ? 1u << SATURN_IRQ_EXT0 : 0);
-        s->state.irq_pending &= ~scu_sources | pending;
+        s->state.irq_pending = (s->state.irq_pending & ~scu_sources) | pending;
     }
     if (addr - SATURN_SCU < 0x60 && ((addr - SATURN_SCU) & 0x1f) == 0x10 &&
         (value & 1) && (peek32(s, addr + 4) & 7) == 7) {

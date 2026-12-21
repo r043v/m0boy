@@ -4,6 +4,8 @@
 #include <stdalign.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "saturn_scsp_dsp.h"
+#include "saturn_scsp_sound.h"
 
 #define SATURN_WRAM_L 0x00200000u
 #define SATURN_WRAM_H 0x06000000u
@@ -258,6 +260,8 @@ typedef struct {
         uint32_t slot_pos[32];     /* SCSP slot read position, 1/1024 sample (the CA monitor register) */
         uint32_t slot_on;          /* bit n: slot n is playing (key on) */
     } snd;
+    SaturnScspDsp scsp_dsp;       /* SCSP 128-step DSP state and ring buffers */
+    SaturnScspSound scsp_snd;     /* SCSP slot EG/FM/noise sound-source state */
     uint32_t irqlog_total[2];     /* interrupts taken since the start, every CPU (deepeel DSY "irqlog" = master, "irqlog68" = sound 68000) */
     uint8_t irqlog[2][256][16];   /* ring: clock u32, interrupted pc u32, vector u16, source u8, cpu u8 (0 master, 2 sound 68000), level u8 */
     uint32_t dmalog_total;       /* SCU DMA transfers started since the start (deepeel DSY "dmalog") */
@@ -311,8 +315,12 @@ typedef struct {
     double span_us;       // host time since the walk/start began
 } SaturnProcEvent;
 
+typedef struct SaturnHle SaturnHle;
+
 typedef struct {
     SaturnState state;
+    /* Internal service-level BIOS HLE, owned by the runtime (not part of the saved machine state). */
+    SaturnHle *hle;
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
     // Optional whole-access probe (one call per CPU/DMA bus access, with the value read or written, the pc and the CPU): hardware tracing.
     void (*probe)(void *user, int write, uint32_t addr, unsigned width, uint32_t value, uint32_t pc, int slave);
@@ -383,6 +391,9 @@ static inline uint32_t saturn_bus_address(uint32_t addr)
 }
 
 uint32_t saturn_physical(uint32_t addr);
+/* Bus accesses with the runtime's cycle accounting and device side effects (used by HLE services). */
+uint32_t saturn_bus_read(Saturn *s, uint32_t addr, unsigned width);
+void saturn_bus_write(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
 void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp);
 int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size);
 uint8_t saturn_peek(const Saturn *s, uint32_t addr);

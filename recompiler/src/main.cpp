@@ -2703,7 +2703,15 @@ static int m0recomp_run(int argc, char* argv[]) {
                     "runtime/saturn_devices.h", "runtime/saturn_devices.c", "runtime/saturn_cd.c",
                     "runtime/saturn_scudsp.h", "runtime/saturn_scudsp.c",
                     "runtime/saturn_vdp.h", "runtime/saturn_vdp.c", "runtime/saturn_m68k.c",
-                    "runtime/saturn_bios_hle.h", "runtime/saturn_bios_hle.c",
+                    "runtime/saturn_hle.h", "runtime/saturn_hle_internal.h",
+                    "runtime/saturn_hle_core.c", "runtime/saturn_hle_profile.c",
+                    "runtime/saturn_hle_mem.c", "runtime/saturn_hle_rom.c",
+                    "runtime/saturn_hle_sys.c", "runtime/saturn_hle_bup.c",
+                    "runtime/saturn_hle_cd.c", "runtime/saturn_hle_boot.c",
+                    "runtime/saturn_hle_devices.c", "runtime/saturn_hle_smpc.c",
+                    "runtime/saturn_hle_sound.c",
+                    "runtime/saturn_scsp_dsp.h", "runtime/saturn_scsp_dsp.c",
+                    "runtime/saturn_scsp_sound.h", "runtime/saturn_scsp_sound.c",
                     "runtime/saturn_nvram.h", "runtime/saturn_nvram.c",
                     "runtime/saturn_chd.h", "runtime/saturn_chd.c",
                     "video/CMakeLists.txt", "video/saturn_vulkan.h", "video/saturn_vulkan.c",
@@ -2766,7 +2774,12 @@ static int m0recomp_run(int argc, char* argv[]) {
                 host.flags = {"-fno-semantic-interposition", "-fno-plt"};
                 host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/sh2.c", "runtime/saturn_image.c",
                                 "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_scudsp.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c",
-                                "runtime/saturn_bios_hle.c", "runtime/saturn_nvram.c", "runtime/saturn_chd.c"};
+                                "runtime/saturn_hle_core.c", "runtime/saturn_hle_profile.c", "runtime/saturn_hle_mem.c",
+                                "runtime/saturn_hle_rom.c", "runtime/saturn_hle_sys.c", "runtime/saturn_hle_bup.c",
+                                "runtime/saturn_hle_cd.c", "runtime/saturn_hle_boot.c", "runtime/saturn_hle_devices.c",
+                                "runtime/saturn_hle_smpc.c", "runtime/saturn_hle_sound.c",
+                                "runtime/saturn_scsp_dsp.c", "runtime/saturn_scsp_sound.c",
+                                "runtime/saturn_nvram.c", "runtime/saturn_chd.c"};
                 host.defines = {"SATURN_HOST_SDL=1"};
                 if (*m0boy::parse_target(target) == m0boy::TargetId::pc) host.defines.push_back("SATURN_HOST_PLAYER=1");
                 if (native_ops.any()) host.defines.push_back("SATURN_NATIVE_HEADER=\"saturn_native_ops.inc\"");

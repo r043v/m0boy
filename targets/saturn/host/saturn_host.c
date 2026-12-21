@@ -21,7 +21,7 @@ void saturn_code_flush(void)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "saturn_bios_hle.h"
+#include "saturn_hle.h"
 #include "saturn_nvram.h"
 #ifdef SATURN_HOST_SDL
 #include "saturn_window.h"
@@ -35,11 +35,6 @@ static int read_number(const char *arg, uint32_t *value)
     if (errno || *end || end == arg || v > UINT32_MAX) return 0;
     *value = (uint32_t)v;
     return 1;
-}
-
-static void hle_write32(void *context, uint32_t address, uint32_t value)
-{
-    for (unsigned i = 0; i < 4; i++) saturn_poke(context, address + i, (uint8_t)(value >> (24 - i * 8)));
 }
 
 static uint32_t getenv_pc_from(void) { return 0; }
@@ -71,7 +66,7 @@ int main(int argc, char **argv)
 {
     uint32_t addr = 0, entry = 0, steps = 100000;
     const char *ppm = NULL, *dump = NULL, *bios_path = NULL, *nvram = NULL;
-    int window = 0, interp_only = 0, sound = 1, headless = 0, cart_ram = 0;
+    int window = 0, interp_only = 0, sound = 1, headless = 0, cart_ram = 0, hle_auto = 0;
     SaturnBiosProfile profile = SATURN_BIOS_DEFAULT;
     if (argc < 2) goto usage;
     for (int i = 2; i < argc; i += 2) {
@@ -82,9 +77,15 @@ int main(int argc, char **argv)
         if (i + 1 == argc) goto usage;
         if (!strcmp(argv[i], "--nvram")) { nvram = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--bios-hle")) {
-            if (!strcmp(argv[i + 1], "jp-1.00")) profile = SATURN_BIOS_JP_100;
-            else if (!strcmp(argv[i + 1], "us-1.00a")) profile = SATURN_BIOS_US_100A;
-            else goto usage;
+            if (!strcmp(argv[i + 1], "auto") || !strcmp(argv[i + 1], "default")) hle_auto = 1;
+            else if (saturn_hle_profile_exists(argv[i + 1])) profile = saturn_hle_profile_parse(argv[i + 1]);
+            else {
+                fprintf(stderr, "saturn_host: unknown HLE revision %s (", argv[i + 1]);
+                for (unsigned k = 0; k < saturn_hle_profile_count(); k++)
+                    fprintf(stderr, "%s%s", k ? ", " : "", saturn_hle_profile_desc_name(saturn_hle_profile_at(k)));
+                fprintf(stderr, ", auto)\n");
+                return 2;
+            }
             continue;
         }
         if (!strcmp(argv[i], "--steps") || !strcmp(argv[i], "--ppm") || !strcmp(argv[i], "--dump")) headless = 1;
@@ -142,12 +143,23 @@ int main(int argc, char **argv)
         if (bf) fclose(bf);
         if (n) { s->bios = rom; s->bios_size = n; } else fprintf(stderr, "cannot read SATURN_BIOS_ROM\n");
     }
-    if (profile) {
-        if (!saturn_hle_seed_profile(s, &image, profile)) { fprintf(stderr, "--bios-hle needs a disc image\n"); return 2; }
+    if (profile || hle_auto) {
+        if (hle_auto) {
+            const char *chosen = NULL; int warning = 0;
+            profile = saturn_hle_select_profile(&image, NULL, &chosen, &warning);
+        }
+        if (!image.sector_size || !image.disc) { fprintf(stderr, "--bios-hle needs a disc image\n"); return 2; }
+        if (!saturn_hle_boot(s, &image, profile)) { fprintf(stderr, "--bios-hle boot failed\n"); return 2; }
     } else if (!bios_path) {   // no BIOS: the state it would have left
-        saturn_hle_seed(s, hle_write32);
-        s->state.cpu.vbr = 0x06000000u;
-        s->state.cpu.sr = 0;
+        if (image.sector_size && image.disc) {
+            const char *chosen = NULL; int warning = 0;
+            profile = saturn_hle_select_profile(&image, NULL, &chosen, &warning);
+            if (!saturn_hle_boot(s, &image, profile)) { fprintf(stderr, "saturn_hle: boot failed\n"); return 2; }
+        } else {
+            saturn_hle_seed(s, NULL);
+            s->state.cpu.vbr = 0x06000000u;
+            s->state.cpu.sr = 0;
+        }
     } else {
         s->state.smpc_time_set = 1;   // a set clock: no language or date dialog
     }
@@ -307,6 +319,6 @@ int main(int argc, char **argv)
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host IMAGE [--bios F | --bios-hle jp-1.00|us-1.00a] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--load ADDR] [--entry ADDR] [--steps N]\n");
+    fprintf(stderr, "usage: saturn_host IMAGE [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--load ADDR] [--entry ADDR] [--steps N]\n");
     return 2;
 }

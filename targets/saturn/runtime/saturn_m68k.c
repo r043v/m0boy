@@ -5,6 +5,8 @@
 // MCIEB/MCIPD/MCIRE for the SH-2, source 5 = the other CPU, 6-8 = timers).  The optional audio sink receives a direct PCM mix.
 #include "saturn.h"
 #include "saturn_devices.h"
+#include "saturn_hle.h"
+#include "saturn_scsp_sound.h"
 #include "md_full.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,9 +80,10 @@ static void bus_write(void *user, uint32_t a, unsigned size, uint32_t v)
                 s->state.scsp[r] = b;
                 if (r < 0x400u && (r & 0x1fu) == 0 && (b & 0x10u)) {   // KYONEX: every slot takes its KYONB
                     for (unsigned n = 0; n < 32; n++) {
-                        const int key = (s->state.scsp[n * 0x20u] & 8u) != 0, on = (s->state.snd.slot_on >> n & 1u) != 0;
-                        if (key && !on) { s->state.snd.slot_on |= 1u << n; s->state.snd.slot_pos[n] = 0; }
-                        else if (!key) s->state.snd.slot_on &= ~(1u << n);
+                        if ((s->state.scsp[n * 0x20u] & 8u) != 0)
+                            saturn_scsp_sound_key_on(s, n);
+                        else
+                            saturn_scsp_sound_key_off(s, n);
                     }
                     s->state.scsp[0] &= (uint8_t)~0x10u;
                 }
@@ -162,33 +165,65 @@ static int16_t clip_pcm(int x)
     return x < -32768 ? -32768 : x > 32767 ? 32767 : (int16_t)x;
 }
 
+static void mix_pan(int *left, int *right, int value, unsigned pan_byte)
+{
+    const unsigned pan = pan_byte & 0x1fu;
+    const int far = value * pan_gain(pan & 15u) / 256;
+    if (pan & 0x10u) {
+        *left += value;
+        *right += far;
+    } else {
+        *left += far;
+        *right += value;
+    }
+}
+
 static void mix_pcm(Saturn *s)
 {
     int left = 0, right = 0;
-    for (unsigned n = 0; n < 32; n++) {
+    for (unsigned n = 0; n < 32u; n++) {
         if (!(s->state.snd.slot_on & (1u << n))) continue;
         const uint8_t *sl = s->state.scsp + n * 0x20u;
+        const int value = s->state.scsp_snd.slot[n].sample;
+
+        /* Direct/DAC path: slot register $16 DISDL[7:5] / DIPAN[4:0]. */
         const unsigned send = sl[0x16] >> 5;
-        if (!send || (sl[0] & 1u) || (sl[1] & 0x80u)) continue; // PCM only
-        const unsigned pcm8 = (sl[1] >> 4) & 1u;
-        const unsigned start = ((unsigned)(sl[1] & 15u) << 16) | ((unsigned)sl[2] << 8) | sl[3];
-        const unsigned pos = s->state.snd.slot_pos[n] >> 10;
-        const unsigned address = ((pcm8 ? start + pos : (start & ~1u) + pos * 2u) & 0x7ffffu);
-        int value = pcm8 ? (int8_t)s->state.sound[address] * 256 :
-                          (int16_t)((unsigned)s->state.sound[address] << 8 | s->state.sound[address + 1]);
-        if (!(sl[0xc] & 1u)) {
-            static const int fine[] = {256, 245, 235, 225, 215, 206, 197, 189,
-                                       181, 173, 166, 159, 152, 146, 140, 134};
-            const unsigned total = sl[0xd];
-            value = value * fine[total & 15u] / (256 << (total >> 4));
+        if (send) {
+            const int dv = value / (1 << (7 - send));
+            mix_pan(&left, &right, dv, sl[0x16]);
         }
-        value /= 1 << (7 - send);
-        const int far = value * pan_gain(sl[0x16] & 15u) / 256;
-        left += sl[0x16] & 16u ? value : far;
-        right += sl[0x16] & 16u ? far : value;
+
+        /* DSP input mixer: slot register $15 ISEL[3:0] / IMXL[6:4]. */
+        const unsigned isel = sl[0x15] & 0x0fu;
+        const unsigned imxl = (sl[0x15] >> 4) & 7u;
+        if (imxl)
+            saturn_scsp_dsp_add_mix(&s->state.scsp_dsp, isel, value, imxl);
     }
+
+    saturn_scsp_dsp_step(s);
+    if (!s->audio) return;
+
+    /* DSP output mixer: EFREG0..15 are routed by slot 0..15 register $17;
+       EXTS0/1 by slots 16/17. */
+    for (unsigned k = 0; k < 16u; k++) {
+        const uint8_t route = s->state.scsp[k * 0x20u + 0x17u];
+        const unsigned esdl = route >> 5;
+        if (!esdl) continue;
+        const int value = s->state.scsp_dsp.efreg[k] / (1 << (7 - esdl));
+        mix_pan(&left, &right, value, route);
+    }
+    for (unsigned k = 0; k < 2u; k++) {
+        const uint8_t route = s->state.scsp[(16u + k) * 0x20u + 0x17u];
+        const unsigned esdl = route >> 5;
+        if (!esdl) continue;
+        const int value = s->state.scsp_dsp.exts[k] / (1 << (7 - esdl));
+        mix_pan(&left, &right, value, route);
+    }
+
     const unsigned volume = s->state.scsp[0x401] & 15u;
-    s->audio(s->user, clip_pcm(left * (int)volume / 15), clip_pcm(right * (int)volume / 15));
+    int l = clip_pcm(left * (int)volume / 15), r = clip_pcm(right * (int)volume / 15);
+    if (s->hle && saturn_hle_active(s)) saturn_hle_sound_dsp(s, &l, &r);
+    s->audio(s->user, (int16_t)l, (int16_t)r);
 }
 
 // The 68K runs at 11.2896 MHz in both NTSC modes. Convert master cycles
@@ -226,20 +261,8 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     s->state.snd.sample_acc += run;
     while (s->state.snd.sample_acc >= 256u) {
         s->state.snd.sample_acc -= 256u;
-        if (s->audio) mix_pcm(s);
-        for (unsigned n = 0; n < 32; n++) {   // slot positions: the pitch gives the step, the end address stops or loops the slot
-            if (!(s->state.snd.slot_on >> n & 1u)) continue;
-            const uint8_t *sl = s->state.scsp + n * 0x20u;
-            int oct = (sl[0x10] >> 3) & 15; if (oct >= 8) oct -= 16;
-            const uint32_t base = 1024u + ((uint32_t)(sl[0x10] & 3u) << 8 | sl[0x11]);
-            const uint32_t inc = oct >= 0 ? base << oct : base >> -oct;
-            s->state.snd.slot_pos[n] += inc;
-            const uint32_t lea = (uint32_t)sl[6] << 8 | sl[7];
-            if ((s->state.snd.slot_pos[n] >> 10) >= lea) {
-                if (sl[1] >> 5 & 3u) s->state.snd.slot_pos[n] = ((uint32_t)sl[4] << 8 | sl[5]) << 10;
-                else { s->state.snd.slot_on &= ~(1u << n); if (dbg()) fprintf(stderr, "snd: f%llu slot %u stops: %02x%02x sa=%02x%02x lsa=%04x lea=%04x oct/fns=%02x%02x\n", (unsigned long long)s->state.frame, n, sl[0], sl[1], sl[2], sl[3], sl[4] << 8 | sl[5], lea, sl[0x10], sl[0x11]); }
-            }
-        }
+        saturn_scsp_sound_sample(s);
+        mix_pcm(s);
         set16(s, 0x420, reg16(s, 0x420) | 0x400u);   // the sample interval interrupt (SCIPD/MCIPD bit 10) is raised every sample
         set16(s, 0x42c, reg16(s, 0x42c) | 0x400u);
         for (unsigned t = 0; t < 3; t++) {

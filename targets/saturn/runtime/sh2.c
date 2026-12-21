@@ -1,5 +1,6 @@
 #include "saturn_devices.h"
 #include "saturn_scudsp.h"
+#include "saturn_hle.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -1478,270 +1479,23 @@ static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
         hi = ram[0];
         lo = ram[1];
     } else {
-        if (p - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE && !(s->bios && p < s->bios_size) &&
+        uint8_t vh = 0, vl = 0;
+        const int hle_rom = saturn_hle_active(s) && p < 0x80000u &&
+            saturn_hle_rom_read_byte(s, p, &vh) && saturn_hle_rom_read_byte(s, p + 1u, &vl);
+        if (!hle_rom && p - SATURN_BIOS_STUB >= SATURN_BIOS_STUB_SIZE && !(s->bios && p < s->bios_size) &&
             !(s->cart_ram_enabled && p - SATURN_CART_RAM_BASE < SATURN_CART_RAM_SIZE)) {
             c->fault_opcode = 0;
             c->stop = SATURN_BAD_FETCH;
             return 0;
         }
-        hi = saturn_peek(s, pc);
-        lo = saturn_peek(s, pc + 1);
+        if (hle_rom) { hi = vh; lo = vl; }
+        else { hi = saturn_peek(s, pc); lo = saturn_peek(s, pc + 1); }
     }
     *op = ((uint16_t)hi << 8) | lo;
     c->fault_opcode = *op;
     if (s->observe_opcode) s->observe_opcode(s->user, *op);
     observed(s, SATURN_FETCH, pc, hi);
     observed(s, SATURN_FETCH, pc + 1, lo);
-    return 1;
-}
-
-// JP v1.00 BUP entry point and the work-area pointer to its dispatch table.
-#define BUP_INIT_PC 0x0007d600u
-#define BUP_TABLE_PTR 0x06000354u
-#define BUP_HLE_ENTRIES 0x0007d700u
-
-static int bup_wram(uint32_t address, unsigned size, unsigned alignment)
-{
-    const uint32_t a = saturn_physical(address);
-    return !(a & (alignment - 1)) && (a - SATURN_WRAM_H <= SATURN_WRAM_SIZE - size ||
-                        a - SATURN_WRAM_L <= SATURN_WRAM_SIZE - size);
-}
-
-#define BUP_RAM 0x00180000u
-#define BUP_BLOCK_SIZE 64u
-#define BUP_BLOCKS 512u
-
-static const char bup_signature[] = "BackUpRam Format";
-
-static uint8_t bup_header_byte(unsigned i)
-{
-    return (uint8_t)bup_signature[i % (sizeof bup_signature - 1)];
-}
-
-// Each block has four reserved bytes. The remaining bytes form a stream:
-// 30 bytes of metadata, big-endian continuation numbers terminated by zero,
-// then the payload. The table itself can span several blocks.
-typedef struct {
-    uint16_t block[BUP_BLOCKS];
-    unsigned count, size;
-} BupFile;
-
-static uint32_t bup_address(const BupFile *file, unsigned offset)
-{
-    unsigned index = file->block[offset / 60] * BUP_BLOCK_SIZE + 4 + offset % 60;
-    return BUP_RAM + 2 * index + 1;
-}
-
-static uint32_t bup_marker(unsigned block)
-{
-    return BUP_RAM + 2 * block * BUP_BLOCK_SIZE + 1;
-}
-
-static unsigned bup_get(Saturn *s, const BupFile *file, unsigned offset)
-{
-    return read_bus(s, bup_address(file, offset), 1);
-}
-
-static int bup_chain(Saturn *s, BupFile *file, unsigned first, uint8_t *used)
-{
-    file->size = 0;
-    file->count = 0;
-    unsigned next = first;
-    while (next) {
-        if (next < 2 || next >= BUP_BLOCKS || used[next]) return 0;
-        used[next] = 1;
-        file->block[file->count++] = next;
-        unsigned pos = 30 + 2 * (file->count - 1);
-        next = bup_get(s, file, pos) << 8;
-        next |= bup_get(s, file, pos + 1);
-    }
-    for (unsigned i = 26; i < 30; i++)
-        file->size = file->size * 256u + bup_get(s, file, i);
-    return file->size <= 58 * file->count - 30;
-}
-
-// Map the packed on-media header to the BIOS directory structure.
-static unsigned bup_field(unsigned i)
-{
-    if (i < 11) return i;
-    if (i == 11) return 23;  // Language follows the NUL-terminated comment.
-    return i < 22 ? i : i + 2;
-}
-
-static int bup_files(Saturn *s, unsigned function)
-{
-    SaturnCpu *c = &s->state.cpu;
-    uint32_t name = c->r[5], data = c->r[6], dest = c->r[7];
-    uint8_t used[BUP_BLOCKS] = {1, 1};
-    BupFile file, match = {0};
-    unsigned free_blocks = BUP_BLOCKS - 2, entries = 0;
-    if (function != 3 && !bup_wram(name, function == 4 ? 32 : 11, 1)) return 0;
-    c->r[0] = 8; // Broken chain, including overlaps with another file.
-    for (unsigned b = 2; b < BUP_BLOCKS; b++) {
-        if (!(read_bus(s, bup_marker(b), 1) & 0x80)) continue;
-        if (!bup_chain(s, &file, b, used)) return 1;
-        free_blocks -= file.count;
-        if (function == 3) continue;
-        unsigned i;
-        for (i = 0; i < 11; i++) {
-            unsigned ch = read_bus(s, name + i, 1);
-            if (!ch && function == 7) { i = 11; break; }
-            if (ch != bup_get(s, &file, i)) break;
-            if (!ch) { i = 11; break; }
-        }
-        if (i != 11) continue;
-        if (function != 7) { match = file; continue; }
-        if (entries < data) {
-            if (!bup_wram(dest, 36, 4)) return 0;
-            for (i = 0; i < 30; i++)
-                write_bus(s, dest + bup_field(i), 1, bup_get(s, &file, i));
-            write_bus(s, dest + 11, 1, 0);
-            write_bus(s, dest + 22, 1, 0);
-            write_bus(s, dest + 32, 2, file.count);
-            dest += 36;
-        }
-        entries++;
-    }
-    if (function == 7) { c->r[0] = entries > data ? 0u - entries : entries; return 1; }
-    if (function == 3) {
-        if (!bup_wram(data, 24, 4)) return 0;
-        unsigned bytes = free_blocks ? 58 * free_blocks - 30 : 0;
-        uint64_t blocks = ((uint64_t)name + 30 + 57) / 58;
-        const uint32_t values[] = { BUP_BLOCKS * BUP_BLOCK_SIZE, BUP_BLOCKS, BUP_BLOCK_SIZE,
-                                    bytes, free_blocks, free_blocks / blocks };
-        for (unsigned i = 0; i < 6; i++) write_bus(s, data + i * 4, 4, values[i]);
-    } else if (function == 4) {
-        if (match.count && dest) { c->r[0] = 6; return 1; }
-        unsigned size = read_bus(s, name + 28, 4);
-        free_blocks += match.count;
-        if (size > 29550 || (size + 87) / 58 > free_blocks) { c->r[0] = 4; return 1; }
-        if (size && !bup_wram(data, size, 1)) return 0;
-        for (unsigned i = 0; i < match.count; i++) used[match.block[i]] = 0;
-        if (match.count) write_bus(s, bup_marker(match.block[0]), 1, 0);
-        file.count = 0;
-        for (unsigned b = 2; file.count < (size + 87) / 58; b++) {
-            if (used[b]) continue;
-            file.block[file.count++] = b;
-            for (unsigned j = 0; j < 4; j++) write_bus(s, bup_marker(b) + 2 * j, 1, 0);
-        }
-        for (unsigned i = 0; i < 30; i++)
-            write_bus(s, bup_address(&file, i), 1, read_bus(s, name + bup_field(i), 1));
-        for (unsigned i = 1; i <= file.count; i++) {
-            unsigned next = i < file.count ? file.block[i] : 0;
-            write_bus(s, bup_address(&file, 28 + i * 2), 1, next >> 8);
-            write_bus(s, bup_address(&file, 29 + i * 2), 1, next & 255);
-        }
-        for (unsigned i = 0; i < size; i++)
-            write_bus(s, bup_address(&file, 30 + 2 * file.count + i), 1, read_bus(s, data + i, 1));
-        write_bus(s, bup_marker(file.block[0]), 1, 0x80);
-    } else if (!match.count) {
-        c->r[0] = 5;
-        return 1;
-    } else if (function == 6) {
-        write_bus(s, bup_marker(match.block[0]), 1, 0);
-    } else {
-        if (match.size && !bup_wram(data, match.size, 1)) return 0;
-        const unsigned payload = 30 + 2 * match.count;
-        if (function == 5 && match.size) {
-            // US 1.00a BUP_Read (0607d674 in the NiGHTS capture): 30 cycles
-            // per byte including the 8 already billed by read_bus. Moving
-            // to the next block takes another 78, even for adjacent blocks.
-            const unsigned transitions = (payload + match.size - 1) / 60 - payload / 60;
-            s->extra_cycles += 22 * match.size + 78 * transitions;
-        }
-        for (unsigned i = 0; i < match.size; i++) {
-            unsigned byte = bup_get(s, &match, payload + i);
-            if (function == 5) write_bus(s, data + i, 1, byte);
-            else if (read_bus(s, data + i, 1) != byte) { c->r[0] = 7; return 1; }
-        }
-    }
-    c->r[0] = 0;
-    return 1;
-}
-
-static int bup_hle_storage(Saturn *s, unsigned function)
-{
-    SaturnCpu *c = &s->state.cpu;
-    if (getenv("DEEPEEL_SAT_BUPLOG"))
-        fprintf(stderr, "bup f=%u r4=%08x r5=%08x r6=%08x r7=%08x sp=%08x ret=%08x\n",
-                function, c->r[4], c->r[5], c->r[6], c->r[7], c->r[15], c->r[0]);
-    if (function == 9) {  // BUP_GetDate: minutes since 1980-01-01 to six binary fields.
-        static const unsigned lengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-        const uint32_t minutes = c->r[4], date = c->r[5];
-        if (!bup_wram(date, 6, 1)) return 0;
-        const unsigned days = minutes / 1440;
-        unsigned year = days / 1461 * 4, day = days % 1461, month = 0;
-        // US 1.00a keeps day 366 in the leap year (December 32).
-        if (day > 366) {
-            year += (day - 1) / 365;
-            day = (day - 1) % 365;
-        }
-        while (month < 11) {
-            unsigned length = lengths[month] + (month == 1 && !(year % 4));
-            if (day < length) break;
-            day -= length;
-            month++;
-        }
-        write_bus(s, date + 3, 1, minutes / 60 % 24);
-        write_bus(s, date + 4, 1, minutes % 60);
-        // The BIOS adjusts only the weekday after day 0xab71.
-        write_bus(s, date + 5, 1, (days + (days > 0xab71 ? 1 : 2)) % 7);
-        write_bus(s, date + 1, 1, month + 1);
-        write_bus(s, date + 2, 1, day + 1);
-        c->r[0] = year & 255;
-        write_bus(s, date, 1, c->r[0]);
-        return 1;
-    }
-    if (function == 10) {  // BUP_SetDate: binary calendar to minutes since 1980-01-01.
-        static const unsigned start[] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
-        const uint32_t date = c->r[4];
-        if (!bup_wram(date, 5, 1)) return 0;
-        const unsigned year = read_bus(s, date, 1), month = read_bus(s, date + 1, 1);
-        const unsigned day = read_bus(s, date + 2, 1);
-        const unsigned hour = read_bus(s, date + 3, 1), minute = read_bus(s, date + 4, 1);
-        // US 1.00a accumulates the raw fields, including GetDate's December 32.
-        // Only the month indexes a table. Day zero wraps in unsigned arithmetic.
-        if (!month || month > 12) return 0;
-        unsigned days = year * 365 + (year + 3) / 4 + start[month - 1] + day - 1;
-        if (!(year % 4) && month > 2) days++;
-        c->r[0] = (days * 24 + hour) * 60 + minute;
-        return 1;
-    }
-    if (c->r[4] != 0) return 0;
-
-    if (function == 2) {  // BUP_Format
-        for (unsigned i = 0; i < BUP_BLOCKS * BUP_BLOCK_SIZE; i++)
-            write_bus(s, BUP_RAM + i * 2 + 1, 1, i < BUP_BLOCK_SIZE ? bup_header_byte(i) : 0);
-        c->r[0] = 0;
-        return 1;
-    }
-
-    if (function == 1) { c->r[0] = 0; return 1; }
-    if (function < 3 || function > 8) return 0;
-    for (unsigned i = 0; i < BUP_BLOCK_SIZE; i++)
-        if (read_bus(s, BUP_RAM + i * 2 + 1, 1) != bup_header_byte(i)) { c->r[0] = 2; return 1; }
-    return bup_files(s, function);
-}
-
-static int bup_hle_init(Saturn *s)
-{
-    SaturnCpu *c = &s->state.cpu;
-    const uint32_t library = c->r[4], work = c->r[5], config = c->r[6];
-    if (!bup_wram(library, 0x4000, 4) || !bup_wram(work, 0x2000, 4) || !bup_wram(config, 12, 2))
-        return 0;
-
-    write_bus(s, BUP_TABLE_PTR, 4, work);
-    write_bus(s, work, 4, library);
-    for (unsigned i = 1; i < 12; i++)
-        write_bus(s, work + i * 4, 4, BUP_HLE_ENTRIES + i * 2);
-    // BupConfig: unit ID and partition count as two 16-bit fields.
-    write_bus(s, config, 2, 1);
-    write_bus(s, config + 2, 2, 1);
-    write_bus(s, config + 4, 2, 0);
-    write_bus(s, config + 6, 2, 1);
-    write_bus(s, config + 8, 2, 0);
-    write_bus(s, config + 10, 2, 0);
-    c->r[0] = 0;
     return 1;
 }
 
@@ -1804,85 +1558,15 @@ static inline unsigned load_interlock(SaturnCpu *c, unsigned op)
     return prev ? (entry >> (prev - 1)) & 1u : 0;
 }
 
-static int bios_hle(Saturn *s, uint32_t pc)
+/* Public bus wrappers for the service-level HLE modules. */
+uint32_t saturn_bus_read(Saturn *s, uint32_t addr, unsigned width)
 {
-    if (pc == 0x000004c8u) {   // SYS_CHGSYSCK, reached through $06000328
-        SaturnCpu *c = &s->state.cpu;
-        const unsigned mode = c->r[4] & 1u;
-        if (s->owed) saturn_flush(s);
+    return read_bus(s, addr, width);
+}
 
-        // Model the completed command at the BIOS API boundary.
-        // Leave the HLE's high-WRAM vector table installed for subsequent interrupts.
-        write_bus(s, SATURN_SMPC + 0x1f, 1, 0x1a);   // RESDISA
-        write_bus(s, SATURN_SMPC + 0x1f, 1, 0x03);   // SSHOFF
-        write_bus(s, SATURN_SMPC + 0x1f, 1, 0x07);   // SNDOFF
-        write_bus(s, SATURN_SMPC + 0x1f, 1, mode ? SATURN_SMPC_CKCHG352 : SATURN_SMPC_CKCHG320);
-        write_bus(s, SATURN_SCU + 0xa8, 4, 0);
-        write_bus(s, SATURN_SCU + 0xb8, 4, 0);
-        write_bus(s, SATURN_SCU + 0xc4, 4, 1);
-        write_bus(s, 0x06000324u, 4, mode);
-        write_bus(s, SATURN_VDP2_REGS, 2, mode);
-        saturn_devices_tick(s, 300);
-        write_bus(s, SATURN_SMPC + 0x1f, 1, 0);
-        saturn_devices_tick(s, 300);
-
-        c->r[0] = 0xffffff81u;
-        c->r[1] = 0xfffffe10u;
-        c->r[2] = 0;
-        c->r[3] = 0x25f80000u;
-        c->r[4] = mode;
-        c->r[5] = 0x2010001fu;
-        c->r[6] = c->sr;
-    } else if (pc == 0x00001800u) {   // SYS_INITSCU, reached through $0600032c
-        SaturnCpu *c = &s->state.cpu;
-        if (s->owed) saturn_flush(s);
-        for (unsigned base = 0; base < 0x60; base += 0x20) {
-            for (unsigned reg = 0; reg <= 0x10; reg += 4)
-                write_bus(s, SATURN_SCU + base + reg, 4, 0);
-            write_bus(s, SATURN_SCU + base + 0x14, 4, 7);
-        }
-        write_bus(s, SATURN_SCU + 0x60, 4, 0);
-        write_bus(s, SATURN_SCU + 0x80, 4, 0);
-        write_bus(s, SATURN_SCU + 0xb0, 4, 0x1ff01ff0u);
-        write_bus(s, SATURN_SCU + 0xb4, 4, 0x1ff01ff0u);
-        write_bus(s, SATURN_SCU + 0xb8, 4, 0x1fu);
-        write_bus(s, SATURN_SCU + 0xa8, 4, 1);
-        write_bus(s, SATURN_SCU + 0x90, 4, 0x3ff);
-        write_bus(s, SATURN_SCU + 0x94, 4, 0x1ff);
-        write_bus(s, SATURN_SCU + 0x98, 4, 0);
-        c->r[0] = 0;
-        c->r[1] = c->vbr = 0x06000000u;
-        c->r[3] = 0x25fe0060u;
-        c->r[4] = read_bus(s, 0x06000348u, 4);
-        c->r[5] = read_bus(s, 0x06000340u, 4);
-        c->r[6] = 7;
-        c->r[7] = c->gbr;
-        c->pc = c->r[5];   // Tail-call the installed SYS_CHGSCUIM handler with the original PR.
-        saturn_devices_tick(s, 1);
-        s->deadline = 0;
-        return 1;
-    } else if (pc == BUP_INIT_PC) {
-        if (!bup_hle_init(s)) return 0;
-    } else {
-        const uint32_t entry = pc - BUP_HLE_ENTRIES;
-        if ((entry & 1) || entry >= 24 || !bup_hle_storage(s, entry / 2)) return 0;
-    }
-    s->state.cpu.pc = s->state.cpu.pr;
-    if (s->owed) saturn_flush(s);
-    // HLE returns before the normal instruction epilogue. Charge its bus
-    // transfers here, never to the first instruction of the caller.
-    unsigned elapsed = 1 + s->extra_cycles;
-    s->extra_cycles = 0;
-    // A large backup transfer can span multiple fields. Preserve device
-    // events even though the HLE call is atomic from the CPU's perspective.
-    while (elapsed) {
-        const unsigned next = saturn_next_event(s);
-        const unsigned step = elapsed < next ? elapsed : next;
-        saturn_devices_tick(s, step);
-        elapsed -= step;
-    }
-    s->deadline = 0;
-    return 1;
+void saturn_bus_write(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
+{
+    write_bus(s, addr, width, value);
 }
 
 // An SCU DMA holds the bus: time passes for the devices while neither SH-2 runs.
@@ -2104,11 +1788,12 @@ int step_body(Saturn *s, int alternate, const int chained)
         if (batch) { s->owed = ex_cycles; s->last_cycles = ex_cycles; saturn_flush(s); } else { saturn_devices_tick(s, ex_cycles); s->deadline = 0; }
         return c->stop == SATURN_RUNNING;
     }
-    if (!s->bios && pc < 0x40000000u) {
-        const uint32_t physical = saturn_bus_address(pc);
-        if (physical < 0x80000u) {
+    if (s->hle && !s->bios) {
+        const uint32_t key = saturn_bus_address(pc);
+        if ((key < 0x80000u || (key >= 0x060006b0u && key <= 0x0600082cu)) && saturn_hle_service_at(s, pc)) {
             if (s->state.slave_on) time_sync(s);
-            if (bios_hle(s, physical)) { c->pending_load = 0; return 1; }
+            c->pending_load = 0;
+            if (saturn_hle_dispatch(s, pc)) return 1;
         }
     }
     if (!fetch(s, pc, &op)) return 0;
@@ -2683,7 +2368,9 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
     int ok = 1;
     while (n < max_steps) {
         const uint32_t pc = s->state.cpu.pc;
-        if ((pc & 1u) || !work_ram(s, pc) || s->state.cpu.addr_err_pending || s->state.irq_pipe) break;
+        if ((pc & 1u) || !work_ram(s, pc) ||
+            (s->hle && !s->bios && pc >= 0x060006b0u && pc <= 0x0600082cu && saturn_hle_service_at(s, pc)) ||
+            s->state.cpu.addr_err_pending || s->state.irq_pipe) break;
         *from = pc;
         if (!step_body(s, 0, 1)) { ok = 0; break; }
         n++;

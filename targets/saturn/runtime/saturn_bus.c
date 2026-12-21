@@ -1,5 +1,6 @@
 #include "saturn_devices.h"
 #include "saturn_nvram.h"
+#include "saturn_hle_internal.h"
 
 #include <stdint.h>
 #include <stddef.h>
@@ -57,20 +58,6 @@ static uint64_t byte_hash(size_t offset, uint8_t value)
 // guessed.  The stand-in leaves them zero and makes address 0 (the BIOS ROM window) answer `rts; nop`: a call to
 // an unset service returns (r0 and every other register untouched) instead of stopping the machine.  This is
 // an HLE approximation of the BIOS surface, not its behaviour: what a real BIOS service computes is not modelled.
-static void bios_stand_in(Saturn *s)
-{
-    static const uint8_t stub[4] = { 0x00, 0x0b, 0x00, 0x09 };   // rts ; nop
-    for (unsigned i = 0; i < sizeof stub; i++) saturn_poke(s, SATURN_BIOS_STUB + i, stub[i]);
-    // The BIOS sound driver leaves pointers to its memory manager at +$400 (the game's own driver image, uploaded to sound RAM
-    // later, overwrites them with the same layout).  Words big endian, as Yabause and the real driver image hold them.
-    static const struct { uint16_t at; uint32_t v; } bios_sound[] = {
-        { 0x400, 0x00000440 }, { 0x404, 0x00000700 }, { 0x408, 0x00000500 }, { 0x40c, 0x00000600 }, { 0x414, 0x04800000 },
-        { 0x440, 0x00001000 }, { 0x444, 0x00006000 }, { 0x448, 0x0000a000 }, { 0x44c, 0x00001000 }, { 0x450, 0x00007000 }, { 0x454, 0x00003000 },
-    };
-    for (unsigned i = 0; i < sizeof bios_sound / sizeof *bios_sound; i++)
-        for (unsigned k = 0; k < 4; k++) s->state.sound[bios_sound[i].at + k] = (uint8_t)(bios_sound[i].v >> (24 - 8 * k));
-}
-
 void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
 {
     const uint8_t *bios = s->bios; const size_t bios_size = s->bios_size;   // the images outlive a reset
@@ -112,7 +99,10 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     // Power-on backup RAM: BizHawk 2.2.1 (the TAS reference) fills the first bytes with four
     // repetitions of "BackUpRam Format" over 0xFF, and the real BIOS then reports it formatted.
     saturn_format_backup(s);
-    if (!bios) bios_stand_in(s);
+    if (s->hle || !bios) {
+        saturn_hle_reset_state(s);
+        if (!bios && s->hle) saturn_hle_sound_boot_state(s, s->hle);
+    }
 }
 
 int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size)
@@ -161,6 +151,11 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
     }
     // the SH-2's own registers: the divider and the timers are polled in tight loops
     if (addr >= SATURN_ONCHIP_BASE) return saturn_onchip(&s->state)[onchip_offset(addr)];
+    if (s->hle && !s->bios) {
+        uint8_t hle_byte = 0;
+        const uint32_t physical = saturn_physical(addr);
+        if (physical < 0x80000u && saturn_hle_rom_read_byte(s, physical, &hle_byte)) return hle_byte;
+    }
     if (s->bios) {
         const uint32_t a = saturn_physical(addr);
         if (a < s->bios_size) return s->bios[a];

@@ -334,5 +334,11 @@ int saturn_boot(Saturn *s, const SaturnImage *image)
     // IP size and entry) to $06000C00 before running the IP; Yabause's BIOS leaves the same bytes there.
     if (image->disc && image->sector_size && image->disc_size >= (size_t)image->sector_header + 256)
         saturn_load(s, 0x06000c00u, image->disc + image->sector_header, 256);
+    /* A real Saturn disc is loaded by the HLE BIOS services from the raw disc
+       (IP at $06002000, first root file, System ID).  The preloaded bytes stay
+       only for flat binaries and synthetic header-less test fixtures. */
+    if (image->disc && image->sector_size && image->disc_size > (size_t)image->sector_header + 0x100 &&
+        !memcmp(image->disc + image->sector_header, "SEGA SEGASATURN ", 16))
+        return 1;
     return saturn_load(s, image->base, image->bytes, image->size);
 }

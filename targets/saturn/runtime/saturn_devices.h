@@ -49,6 +49,7 @@ void saturn_scu_dsp_clear_irq(Saturn *s);
 
 /* Sound CPU (saturn_m68k.c): SNDON/SNDOFF; the tick returns 1 when the SCSP raises its SCU interrupt (source 6). */
 void saturn_snd_command(Saturn *s, int on);
+void saturn_sound_load_directory(Saturn *s, unsigned bank);
 int saturn_snd_tick(Saturn *s, unsigned cycles);
 void saturn_smpc_service(Saturn *s);
 

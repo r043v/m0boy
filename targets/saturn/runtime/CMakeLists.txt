@@ -2,7 +2,7 @@ if(NOT DEFINED SATURN_NEIGHBOR_TARGETS)
   set(SATURN_NEIGHBOR_TARGETS "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 endif()
 set(md_runtime "${SATURN_NEIGHBOR_TARGETS}/megadrive/runtime")
-add_library(m0boy_saturn_runtime STATIC saturn_bus.c sh2.c saturn_image.c saturn_chd.c saturn_replay.c saturn_devices.c saturn_scudsp.c saturn_cd.c saturn_vdp.c saturn_m68k.c saturn_bios_hle.c saturn_nvram.c "${md_runtime}/md_full_cpu.c")
+add_library(m0boy_saturn_runtime STATIC saturn_bus.c sh2.c saturn_image.c saturn_chd.c saturn_replay.c saturn_devices.c saturn_scudsp.c saturn_cd.c saturn_vdp.c saturn_m68k.c saturn_scsp_dsp.c saturn_scsp_sound.c saturn_nvram.c saturn_hle_core.c saturn_hle_profile.c saturn_hle_mem.c saturn_hle_rom.c saturn_hle_sys.c saturn_hle_bup.c saturn_hle_cd.c saturn_hle_boot.c saturn_hle_devices.c saturn_hle_smpc.c saturn_hle_sound.c "${md_runtime}/md_full_cpu.c")
 target_include_directories(m0boy_saturn_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # CHD discs: libchdr (BSD-3, vendored with its lzma/miniz/zstd), static and without its tests
