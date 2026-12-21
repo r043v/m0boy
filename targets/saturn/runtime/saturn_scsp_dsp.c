@@ -116,6 +116,13 @@ static int dsp_program_present(const Saturn *s)
     return 0;
 }
 
+static inline int dsp_empty_step(const uint8_t *p)
+{
+    uint64_t word;
+    memcpy(&word, p, sizeof word);
+    return word == 0;
+}
+
 static void dsp_run_sample(Saturn *s, SaturnScspDsp *d)
 {
     uint8_t *regs = s->state.scsp;
@@ -127,6 +134,17 @@ static void dsp_run_sample(Saturn *s, SaturnScspDsp *d)
 
     for (unsigned step = 0; step < 128u; step++) {
         const uint32_t base = 0x800u + step * 8u;
+        // A zero instruction overwrites SFT from TEMP and FRC alone.
+        // Repeating it is idempotent once all queued transfers have drained.
+        if (dsp_empty_step(regs + base) && !d->write_pending &&
+            !(d->reads[0].valid | d->reads[1].valid | d->reads[2].valid | d->reads[3].valid)) {
+            const int32_t x = sext_n((uint32_t)d->temp[(unsigned)d->mdec_ct & 127u], 24u);
+            const int32_t y = sext_n((uint32_t)d->frc_reg, 13u);
+            d->sft_reg = clip26((((int64_t)x * y) >> 12) + x);
+            while (step + 1u < 128u && dsp_empty_step(regs + 0x800u + (step + 1u) * 8u))
+                step++;
+            continue;
+        }
         const uint32_t w0 = scsp_word(s, base);
         const uint32_t w1 = scsp_word(s, base + 2u);
         const uint32_t w2 = scsp_word(s, base + 4u);
