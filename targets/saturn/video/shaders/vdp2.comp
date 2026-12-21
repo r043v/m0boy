@@ -299,17 +299,13 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
     uint control = layer < 2u ? (reg(0x9au) >> (layer * 8u)) & 0x3eu : 0u;
     uvec2 origin = uvec2(scroll(layer, 0u), scroll(layer, 1u));
     bool vcsOn = layer < 2u && ((reg(0x9au) >> (layer * 8u)) & 1u) != 0u;
-    uint vcsY = 0u;
+    if (layer >= 2u) return origin + p;
+    // Keep SCX/Y in 11.8 until after zoom, even without a line table.
     if ((control & 0xeu) == 0u) {
-        if (vcsOn) vcsY = verticalCellScroll(layer, origin.x << 8u, bitmap ? zoomStep(layer, 0u) : 256u, p.x);
-        if (vcsY != 0u) {
-            uvec2 step = layer < 2u ? uvec2(zoomStep(layer, 0u), zoomStep(layer, 1u)) : uvec2(256u);
-            origin.y = (origin.y << 8u) + (reg(0x76u + layer * 16u) >> 8u) + vcsY;
-            return uvec2(origin.x + ((p.x * step.x) >> 8u), (origin.y + p.y * step.y) >> 8u);
-        }
-        if (layer >= 2u) return origin + p;
-        // Reduction / enlargement: the increment registers apply to tiles as well as bitmaps (Ymir scrollIncH/V).
-        return origin + ((p * uvec2(zoomStep(layer, 0u), zoomStep(layer, 1u))) >> 8u);
+        uvec2 step = uvec2(zoomStep(layer, 0u), zoomStep(layer, 1u));
+        origin = (origin << 8u) + (uvec2(reg(0x72u + layer * 16u), reg(0x76u + layer * 16u)) >> 8u);
+        if (vcsOn) origin.y += verticalCellScroll(layer, origin.x, bitmap ? step.x : 256u, p.x);
+        return (origin + p * step) >> 8u;
     }
 
     uint scrollAddress = 0xa0u + layer * 4u;

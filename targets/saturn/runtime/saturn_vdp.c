@@ -778,8 +778,8 @@ static unsigned vcs_offset(const Saturn *s, const Bg *bg, unsigned cell)
 static void bg_line(const Saturn *s, const Bg *bg, unsigned y, unsigned *x, unsigned *row, unsigned *step)
 {
     const unsigned control = bg->line_control;
-    *x = control & 0x0e ? bg->scx : bg->scx & ~255u;
-    *row = (control & 0x0e ? bg->scy : bg->scy & ~255u) + y * bg->zmy;
+    *x = bg->scx;
+    *row = bg->scy + y * bg->zmy;
     *step = bg->zmx;
     if (!(control & 0x0e)) return;
     const unsigned shift = control >> 4;
