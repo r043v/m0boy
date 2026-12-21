@@ -2312,6 +2312,282 @@ static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
     return used + n * laps;
 }
 
+static inline void slave_catch_up(Saturn *s);
+/* ---- block execution ------------------------------------------------------- */
+
+/* The block runs consecutive register and work RAM instructions of the master
+ * with the accounting of one chained step each: the fetch wait, the Saturnus
+ * cache model on the accesses, the states owed to the devices and the flush at
+ * the device deadline.  Everything else (a branch, an access outside the work
+ * RAM, a misaligned access, the HLE services) stops the block before that
+ * instruction, and chain() runs it as before.  No device, interrupt or the
+ * other CPU can change inside a block: they only move at a flush, which ends it. */
+
+enum { BLK_NONE = 0, BLK_REG = 1, BLK_MEM = 2, BLK_SHIFT = 3, BLK_BRANCH = 4 };
+static uint8_t blk_kind[65536];
+static int blk_on = 1;   // DEEPEEL_SAT_NOBLOCK: the chained step only
+
+static void blk_table_init(void)
+{
+    for (unsigned op = 0; op < 65536; op++) {
+        const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15, key = op >> 8;
+        // BT, the conditional without a delay slot here: a branch ends the block, which chain() then treats as its own step
+        if (key == 0x89) { blk_kind[op] = BLK_BRANCH; continue; }   // BF (0x8d) decodes with a delay slot here
+        if (saturn_decode((uint16_t)op).kind != SATURN_SEQ) continue;
+        if (op_flags[op] & (OPF_DLY_SPECIAL | OPF_DLY_MUL | OPF_UNCOND_DELAY | OPF_MUL16)) continue;
+        unsigned kind = BLK_NONE;
+        switch (op >> 12) {
+        case 0:
+            if (low >= 7 && low <= 9) kind = BLK_REG;
+            else if (low >= 4 && low <= 6) kind = BLK_MEM;
+            break;
+        case 1: case 5: case 9: case 13: kind = BLK_MEM; break;
+        case 2: kind = low <= 6 ? BLK_MEM : BLK_REG; break;
+        case 3:
+            if (low != 1 && low != 4 && low != 9 && low != 13) kind = BLK_REG;
+            break;
+        case 4:
+            switch (low | m << 4) {
+            case 0x00: case 0x20: case 0x01: case 0x21: case 0x04: case 0x05: case 0x24: case 0x25:
+            case 0x08: case 0x09: case 0x18: case 0x19: case 0x28: case 0x29:
+            case 0x10: case 0x11: case 0x15: kind = BLK_SHIFT; break;
+            }
+            break;
+        case 6: kind = low <= 2 || (low >= 4 && low <= 6) ? BLK_MEM : BLK_REG; break;
+        case 7: case 14: kind = BLK_REG; break;
+        case 8: kind = (n >= 4 && n <= 6) ? BLK_MEM : n == 8 ? BLK_REG : n <= 1 ? BLK_MEM : BLK_NONE; break;
+        case 12: kind = n <= 6 ? BLK_MEM : n <= 11 ? BLK_REG : BLK_NONE; break;
+        }
+        blk_kind[op] = (uint8_t)kind;
+    }
+}
+
+/* The target of a block access: work RAM, aligned, through the cached read path. */
+static inline const uint8_t *blk_ram(const Saturn *s, uint32_t addr, unsigned width)
+{
+    if (addr & (width - 1u) || bus_uncached_read) return NULL;
+    return work_ram(s, addr);
+}
+
+/* A work RAM load as read_bus performs it (cache tags first, the line's data when it hits). */
+static inline uint32_t blk_load(Saturn *s, uint32_t addr, unsigned width, const uint8_t *ram)
+{
+    const uint8_t *line = cache_read(s, addr, width, 0);
+    const uint8_t *src = line ? line + (addr & 0xFu) : ram;
+    uint32_t v = src[0];
+    for (unsigned i = 1; i < width; i++) v = v << 8 | src[i];
+    return v;
+}
+
+/* A work RAM store as write_bus performs it (write-through: the bus time, the cached line, the RAM). */
+static inline void blk_store(Saturn *s, uint32_t addr, unsigned width, uint32_t value, const uint8_t *ram)
+{
+    bus_write_begin(s);
+    bus_write_wram_topic(s);
+    cache_write(s, addr, width, value);
+    bus_write_finish(s);
+    saturn_poke_ram(s, (uint8_t *)ram, width, value);
+}
+
+/* Loads sign-extended like read_signed unless the access is 32-bit. */
+#define BLK_LOAD(dst, a, w) do { const uint32_t v_ = blk_load(s, (a), (w), ram_); (dst) = (w) == 4 ? v_ : (uint32_t)sign_extend(v_, (w) * 8); } while (0)
+
+/* Runs the block at the program counter; `*done` counts the instructions and
+ * `*from` is the address of the last one. */
+static
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
+{
+    SaturnCpu *c = &s->sh->cpu;
+    uint32_t *r = c->r;
+    uint32_t n = 0;
+    unsigned last = 0;   // the instruction just executed, which the loop will not count when it ends the block
+    for (; n < max_steps; n++) {
+        last = 0;
+        const uint32_t pc = c->pc;
+        if (pc - 0x060006b0u <= 0x17cu || (pc & 1u)) break;   /* the HLE services and an odd PC: the chained step */
+        const uint8_t *code = work_ram(s, pc);
+        if (!code) break;
+        const unsigned op = (code[0] << 8) | code[1], kind = blk_kind[op];
+        if (!kind) break;
+        const unsigned ni = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15, imm = op & 255;
+        uint32_t addr = 0;
+        unsigned width = 0;
+        const uint8_t *ram = NULL;
+        if (kind == BLK_MEM) {   // the target first: nothing has changed when it is not work RAM
+            switch (op >> 12) {
+            case 0: addr = r[ni] + r[0]; width = 1u << (low - 4); break;
+            case 1: addr = r[ni] + low * 4u; width = 4; break;
+            case 2:
+                if (low <= 2) { addr = r[ni]; width = 1u << low; }
+                else { width = 1u << (low - 4); addr = r[ni] - width; }
+                break;
+            case 5: addr = r[m] + low * 4u; width = 4; break;
+            case 6: width = 1u << (low & 3u); addr = r[m]; break;
+            case 8:
+                width = 1u << (ni & 3u);
+                addr = r[m] + ((ni & 4u) ? (low << (ni - 4)) : (low << ni));
+                break;
+            case 9: addr = pc + 4u + imm * 2u; width = 2; break;
+            case 12:
+                width = 1u << (ni & 3u);
+                addr = c->gbr + ((ni & 4u) ? (imm << (ni - 4)) : (imm << ni));
+                break;
+            default: addr = ((pc + 4u) & ~3u) + imm * 4u; width = 4; break;   /* MOV.L @(d,PC) */
+            }
+            ram = blk_ram(s, addr, width);
+            if (!ram) break;
+        }
+        const uint32_t a = r[ni], b = r[m], t = c->sr & T_BIT;
+        const uint8_t *ram_ = ram;
+        c->fault_pc = pc;
+        c->fault_opcode = (uint16_t)op;
+        if (s->code_seen) s->code_seen[op] = 1;
+        bus_fetch_wait(s, pc);
+        s->sh->irq_pipe = 0;
+        uint32_t next = pc + 2;
+        unsigned cycles = 0;
+        switch (kind) {
+        case BLK_BRANCH: {   // as step_body: the condition, the target, the states of the taken or untaken branch
+            const int take = ((c->sr & T_BIT) != 0) == ((op & 0x0200u) == 0);
+            if (take) next = pc + 4u + (uint32_t)(int32_t)sign_extend(op & 255u, 8) * 2u;
+            cycles = saturn_sh2_branch_states(op, take ? 1 : 0);
+            break;
+        }
+        case BLK_REG:
+            switch (op >> 12) {
+            case 0:
+                if (low == 7) c->macl = a * b;
+                else if (low == 8) { if (op == 0x0028) c->mach = c->macl = 0; else set_t(c, op == 0x0018); }
+                else if (op == 0x0019) c->sr &= ~(Q_BIT | M_BIT | T_BIT);
+                else if (m == 2) r[ni] = t;
+                break;
+            case 2:
+                switch (low) {
+                case 7: c->sr = (c->sr & ~(Q_BIT | M_BIT | T_BIT)) | ((a >> 31) ? Q_BIT : 0) | ((b >> 31) ? M_BIT : 0) | ((a ^ b) >> 31); break;
+                case 8: set_t(c, !(a & b)); break;
+                case 9: r[ni] = a & b; break;
+                case 10: r[ni] = a ^ b; break;
+                case 11: r[ni] = a | b; break;
+                case 12: { const uint32_t v = a ^ b; set_t(c, !(v & 0xffu) || !(v & 0xff00u) || !(v & 0xff0000u) || !(v & 0xff000000u)); break; }
+                case 13: r[ni] = (a >> 16) | (b << 16); break;
+                case 14: c->macl = (a & 0xffffu) * (b & 0xffffu); break;
+                default: c->macl = (uint32_t)(sign_extend(a & 0xffffu, 16) * sign_extend(b & 0xffffu, 16)); break;
+                }
+                break;
+            case 3:
+                switch (low) {
+                case 0: set_t(c, a == b); break;
+                case 2: set_t(c, a >= b); break;
+                case 3: set_t(c, (int32_t)a >= (int32_t)b); break;
+                case 5: { const uint64_t p = (uint64_t)a * b; c->mach = p >> 32; c->macl = (uint32_t)p; break; }
+                case 6: set_t(c, a > b); break;
+                case 7: set_t(c, (int32_t)a > (int32_t)b); break;
+                case 8: r[ni] = a - b; break;
+                case 10: r[ni] = a - b - t; set_t(c, (uint64_t)a < (uint64_t)b + t); break;
+                case 11: r[ni] = a - b; set_t(c, ((a ^ b) & (a ^ r[ni])) >> 31); break;
+                case 12: r[ni] = a + b; break;
+                case 14: { const uint64_t sum = (uint64_t)a + b + t; r[ni] = (uint32_t)sum; set_t(c, sum >> 32); break; }
+                default: r[ni] = a + b; set_t(c, ((a ^ r[ni]) & (b ^ r[ni])) >> 31); break;
+                }
+                break;
+            case 6:
+                switch (low) {
+                case 3: r[ni] = b; break;
+                case 7: r[ni] = ~b; break;
+                case 8: r[ni] = (b & 0xffff0000u) | ((b & 255u) << 8) | ((b >> 8) & 255u); break;
+                case 9: r[ni] = (b << 16) | (b >> 16); break;
+                case 10: r[ni] = 0u - b - t; set_t(c, b != 0 || t); break;
+                case 11: r[ni] = 0u - b; break;
+                case 12: r[ni] = b & 255u; break;
+                case 13: r[ni] = b & 65535u; break;
+                case 14: r[ni] = (uint32_t)sign_extend(b & 255u, 8); break;
+                default: r[ni] = (uint32_t)sign_extend(b & 65535u, 16); break;
+                }
+                break;
+            case 7: r[ni] = a + (uint32_t)sign_extend(imm, 8); break;
+            case 8: set_t(c, r[0] == (uint32_t)sign_extend(imm, 8)); break;
+            case 12:
+                if (ni == 7) r[0] = ((pc + 4u) & ~3u) + imm * 4u;
+                else if (ni == 8) set_t(c, !(r[0] & imm));
+                else if (ni == 9) r[0] &= imm;
+                else if (ni == 10) r[0] ^= imm;
+                else r[0] |= imm;
+                break;
+            default: r[ni] = (uint32_t)sign_extend(imm, 8); break;
+            }
+            break;
+        case BLK_SHIFT:   // as group4, register operations only
+            switch (low | m << 4) {
+            case 0x00: case 0x20: set_t(c, a >> 31); r[ni] = a << 1; break;
+            case 0x01: set_t(c, a & 1u); r[ni] = a >> 1; break;
+            case 0x21: set_t(c, a & 1u); r[ni] = (a >> 1) | (a & 0x80000000u); break;
+            case 0x04: set_t(c, a >> 31); r[ni] = (a << 1) | (a >> 31); break;
+            case 0x05: set_t(c, a & 1u); r[ni] = (a >> 1) | (a << 31); break;
+            case 0x24: r[ni] = (a << 1) | t; set_t(c, a >> 31); break;
+            case 0x25: r[ni] = (a >> 1) | (t << 31); set_t(c, a & 1u); break;
+            case 0x08: r[ni] = a << 2; break;
+            case 0x09: r[ni] = a >> 2; break;
+            case 0x18: r[ni] = a << 8; break;
+            case 0x19: r[ni] = a >> 8; break;
+            case 0x28: r[ni] = a << 16; break;
+            case 0x29: r[ni] = a >> 16; break;
+            case 0x10: r[ni] = a - 1u; set_t(c, r[ni] == 0); break;
+            case 0x11: set_t(c, (int32_t)a >= 0); break;
+            default: set_t(c, (int32_t)a > 0); break;
+            }
+            break;
+        default:
+            switch (op >> 12) {
+            case 0: blk_store(s, addr, width, b, ram_); break;
+            case 1: blk_store(s, addr, width, b, ram_); break;
+            case 2:
+                if (low <= 2) blk_store(s, addr, width, b, ram_);
+                else { r[ni] = addr; blk_store(s, addr, width, b, ram_); }
+                break;
+            case 5: r[ni] = blk_load(s, addr, width, ram_); break;   // as sequential: @(4*d,Rm), longword, for the whole group
+            case 6:
+                if (low <= 2) BLK_LOAD(r[ni], addr, width);
+                else { BLK_LOAD(r[ni], addr, width); if (ni != m) r[m] = b + width; }
+                break;
+            case 8:
+                if (ni <= 1) blk_store(s, addr, width, r[0], ram_);
+                else BLK_LOAD(r[0], addr, width);
+                break;
+            case 9: BLK_LOAD(r[ni], addr, width); break;
+            case 12:
+                if (ni <= 2) blk_store(s, addr, width, r[0], ram_);
+                else BLK_LOAD(r[0], addr, width);
+                break;
+            default: r[ni] = blk_load(s, addr, width, ram_); break;
+            }
+            break;
+        }
+        if (kind != BLK_BRANCH) { (void)load_interlock(c, op); cycles = 1u + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7u); }
+        cycles += s->extra_cycles; s->extra_cycles = 0;
+        c->pc = next;
+        c->fault_pc = 0;
+        c->fault_opcode = 0;
+        *from = pc;
+        last = 1;
+        s->batched_steps++;
+        s->owed += cycles;
+        if (s->owed >= s->deadline) {   // the devices first, then the slave: the bus order of the chained step
+            s->last_cycles = cycles;
+            saturn_flush(s);
+            slave_catch_up(s);
+            if (s->bus_halt) bus_halt_drain(s);
+            break;
+        }
+        slave_catch_up(s);
+        if (s->bus_halt) { bus_halt_drain(s); break; }
+        if (kind == BLK_BRANCH) break;
+    }
+    *done += n + last;
+}
+
 /* a wait loop closes on a short backward branch */
 static inline int closes_wait(uint32_t from, uint32_t to)
 {
@@ -2343,17 +2619,25 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
     const uint64_t flushes = s->flushes;
     uint32_t n = 0;
     int ok = 1;
+    static int blk_ready = 0;
     while (n < max_steps) {
         const uint32_t pc = s->sh->cpu.pc;
         if ((pc & 1u) || !work_ram(s, pc) ||
             (s->hle && !s->bios && pc >= 0x060006b0u && pc <= 0x0600082cu && saturn_hle_service_at(s, pc)) ||
             s->sh->cpu.addr_err_pending || s->sh->irq_pipe) break;
 
+        if (!blk_ready) { blk_ready = 1; blk_table_init(); blk_on = getenv("DEEPEEL_SAT_NOBLOCK") == NULL; }
+        if (blk_on) {   // the block first: whatever stops it runs as the chained step
+            const uint32_t ran = n;
+            blk_run(s, max_steps - n, &n, from);
+            if (n != ran) goto stepped;
+        }
         *from = pc;
         if (!step_body(s, 0, 1)) { ok = 0; break; }
         n++;
+stepped:
         slave_catch_up(s);   /* after every step, as saturn_step: the bus order depends on it */
-        if (s->flushes != flushes || !s->deadline || closes_wait(pc, s->sh->cpu.pc) ||
+        if (s->flushes != flushes || !s->deadline || closes_wait(*from, s->sh->cpu.pc) ||
             s->state.master_nmi_pending || irq_possible(s) || s->sh->irq_pipe) break;
 
     }
