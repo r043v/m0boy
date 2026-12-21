@@ -75,6 +75,7 @@ struct SaturnHle {
     uint32_t boot_frame;
     /* saturn_hle_sound_mix: the sound RAM bytes it reads ($B120..$B153, $780..$78F) as last seen, and
        whether they hold: the same bytes and no voice on a timed change leave every slot as it was. */
+    uint64_t mix_next_note;
     uint8_t mix_box_valid;
     uint8_t mix_box[0x34], mix_status[16];
     SaturnCpu boot_entry_cpu;
