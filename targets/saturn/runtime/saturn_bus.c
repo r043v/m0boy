@@ -165,7 +165,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) return s->state.wram[a - SATURN_WRAM_L];
     }
     // the SH-2's own registers: the divider and the timers are polled in tight loops
-    if (addr >= SATURN_ONCHIP_BASE) return s->sh->onchip[addr - SATURN_ONCHIP_BASE];
+    if (addr >= SATURN_ONCHIP_BASE) return s->sh->onchip[onchip_offset(addr)];
     if (s->hle && !s->bios) {
         uint8_t hle_byte = 0;
         const uint32_t physical = saturn_physical(addr);
@@ -260,7 +260,7 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         }
     }
     if (addr >= SATURN_ONCHIP_BASE) {
-        store_bus_byte(s, HASH_ONCHIP + (addr - SATURN_ONCHIP_BASE), value);
+        store_bus_byte(s, HASH_ONCHIP + onchip_offset(addr), value);
 
         return;
     }
