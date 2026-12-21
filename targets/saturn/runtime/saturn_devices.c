@@ -734,6 +734,13 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
 #else
     for (uint32_t line = first_line; line <= last_line && line <= active_lines(s); line++) {
 #endif
+        // Preserve raster effects before HBlank DMA or the timer handler
+        // changes the rotation map and parameter table for later lines.
+        if (line <= 256) {
+            uint8_t *row = s->view.lines[line - 1];
+            memcpy(row, s->state.vdp2_regs, sizeof s->view.lines[0]);
+            memset(row + 4, 0, 8);  // live status and counters are not display inputs
+        }
         raise_irq(s, 2);
         trigger(s, 2);
     }

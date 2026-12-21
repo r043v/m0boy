@@ -239,7 +239,7 @@ static void observed(Saturn *s, SaturnAccess access, uint32_t addr, uint8_t valu
 
 static inline const uint8_t *work_ram(const Saturn *s, uint32_t addr)
 {
-    const uint32_t p = addr < 0x40000000u ? addr & 0x1fffffffu : addr;
+    const uint32_t p = saturn_bus_address(addr);
     if (p - SATURN_WRAM_H < SATURN_WRAM_SIZE)
         return s->state.wram + SATURN_WRAM_SIZE + (p - SATURN_WRAM_H);
     if (p - SATURN_WRAM_L < SATURN_WRAM_SIZE)
@@ -513,7 +513,7 @@ static inline void bus_write_finish(Saturn *s)
 // accesses are one transfer.  Low work RAM writes have no rounding to four clocks.
 static inline int wram_is_low(uint32_t addr)
 {
-    const uint32_t p = addr < 0x40000000u ? addr & 0x1fffffffu : addr;
+    const uint32_t p = saturn_bus_address(addr);
     return p - SATURN_WRAM_L < SATURN_WRAM_SIZE;
 }
 
@@ -1458,7 +1458,7 @@ hit:
 static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
 {
     SaturnCpu *c = &s->state.cpu;
-    const uint32_t p = pc < 0x40000000u ? pc & 0x1fffffffu : pc;
+    const uint32_t p = saturn_bus_address(pc);
     c->fault_pc = pc;
     if (pc & 1) {
         c->fault_opcode = 0;
@@ -2105,7 +2105,7 @@ int step_body(Saturn *s, int alternate, const int chained)
         return c->stop == SATURN_RUNNING;
     }
     if (!s->bios && pc < 0x40000000u) {
-        const uint32_t physical = pc & 0x1fffffffu;
+        const uint32_t physical = saturn_bus_address(pc);
         if (physical < 0x80000u) {
             if (s->state.slave_on) time_sync(s);
             if (bios_hle(s, physical)) { c->pending_load = 0; return 1; }
@@ -2363,7 +2363,7 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
     uint32_t end = pc;
     uint16_t branch = 0;
     for (unsigned k = 0;; k++, end += 2) {
-        const uint8_t *b = wait_ram(s, end & 0x1fffffffu, 2);
+        const uint8_t *b = wait_ram(s, saturn_bus_address(end), 2);
         if (!b || k == WAIT_MAX) return 0;
         if ((b[0] & 0xfd) == 0x89) { branch = (uint16_t)((b[0] << 8) | b[1]); break; }   /* BT, BF */
     }
@@ -2374,7 +2374,7 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
     unsigned t = c->sr & 1u, unknown = 0;
     for (unsigned pass = 0; pass < 2; pass++) {
         for (uint32_t at = pass ? head : pc; at < end; at += 2) {
-            const uint8_t *code = wait_ram(s, at & 0x1fffffffu, 2);
+            const uint8_t *code = wait_ram(s, saturn_bus_address(at), 2);
             if (!code) return 0;
             const unsigned op = (code[0] << 8) | code[1];
             const unsigned n = (op >> 8) & 15u, m = (op >> 4) & 15u, d = op & 15u, imm = op & 0xffu;
@@ -2423,11 +2423,11 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
             default: return 0;
             }
             if (!size) continue;
-            const uint8_t *b = wait_ram(s, addr & 0x1fffffffu, size);
+            const uint8_t *b = wait_ram(s, saturn_bus_address(addr), size);
             if (b) { r[to] = wait_extend(b, size); continue; }
             if (addr == 0xfffffe11u && size == 1) { r[to] = (uint32_t)(int8_t)onchip[0x11]; continue; }   /* FTCSR */
             /* TVSTAT, read then tested on bits that only move between lines */
-            const uint8_t *next = wait_ram(s, (at + 2u) & 0x1fffffffu, 2);
+            const uint8_t *next = wait_ram(s, saturn_bus_address(at + 2u), 2);
             if (size != 2 || to != 0 || at + 2u >= end || !next || next[0] != 0xc8 || (next[1] & 0x06) ||
                 saturn_physical(addr) != SATURN_VDP2_REGS + 4u)
                 return 0;

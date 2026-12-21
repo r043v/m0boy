@@ -15,7 +15,7 @@
 #include <vulkan/vulkan.h>
 
 enum {
-    VIDEO_BYTES = 0x80000 + 0x1000 + 0x200,
+    VIDEO_BYTES = 0x80000 + 0x1000 + sizeof(((Saturn *)0)->view.lines),
     VDP1_BYTES = 0x80000,
     SPRITE_BYTES = 512 * 256 * 2,   // one VDP1 framebuffer, the big-endian bus bytes the composition shader reads
     UPLOAD_PAGE = 4096,
@@ -35,7 +35,7 @@ struct SaturnVulkan {
     VkDeviceMemory memory, staging_memory;
     uint8_t *mapped;
     uint8_t shadow[VIDEO_BYTES + VDP1_BYTES + SPRITE_BYTES];
-    int uploaded_vdp1, uploaded_vdp1_vram, uploaded_vdp2, frame_valid, rgb_valid, in_flight;
+    int uploaded_vdp1, uploaded_vdp1_vram, uploaded_register_bytes, frame_valid, rgb_valid, in_flight;
     unsigned host_valid, resident_vdp1, synced_vdp1;
     unsigned sprite_bank;
     VkDeviceSize sprite_offset, frame_offset, vdp1_offset;
@@ -278,7 +278,7 @@ static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, V
 
 static int open_pipeline(SaturnVulkan *v, uint32_t family)
 {
-    const VkPushConstantRange push = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 3 * sizeof(uint32_t) };
+    const VkPushConstantRange push = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(uint32_t) };
     const VkPipelineLayoutCreateInfo layout = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
         .pSetLayouts = &v->bindings, .pushConstantRangeCount = 1, .pPushConstantRanges = &push,
@@ -453,6 +453,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         ((tvmd & 1) ? 352u : 320u) * ((tvmd & 2) ? 2u : 1u),
         (vres == 0 ? 224u : vres == 1 ? 240u : 256u) * ((tvmd & 0xc0) == 0xc0 ? 2u : 1u),
         bank * SPRITE_BYTES / sizeof(uint32_t),
+        s->view.valid ? sizeof s->view.lines[0] / sizeof(uint32_t) : 0,
     };
     const size_t frame_size = (size_t)dimensions[0] * dimensions[1] * sizeof *argb;
     if (v->in_flight) {
@@ -476,17 +477,16 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     if (display_on) {
         const size_t vram_size = sizeof state->vdp2;
         const size_t cram_size = sizeof state->cram;
-        uint8_t regs[sizeof state->vdp2_regs];
-        memcpy(regs, s->view.valid ? s->view.regs : state->vdp2_regs, sizeof regs);
         saturn_display_begin((Saturn *)s);
-        // The shader does not use TVSTAT or the latched beam counters.
-        memset(regs + 0x04, 0, 0x08);
-        uploads += upload_changed(v, state->vdp2, vram_size, v->uploaded_vdp2, v->shadow, 0, upload + uploads);
-        uploads += upload_changed(v, state->cram, cram_size, v->uploaded_vdp2, v->shadow + vram_size, vram_size, upload + uploads);
-        uploads += upload_changed(v, regs, sizeof regs, v->uploaded_vdp2,
+        uploads += upload_changed(v, state->vdp2, vram_size, v->uploaded_register_bytes, v->shadow, 0, upload + uploads);
+        uploads += upload_changed(v, state->cram, cram_size, v->uploaded_register_bytes, v->shadow + vram_size, vram_size, upload + uploads);
+        // A restored state without display history uses the same registers on every line.
+        const size_t reg_size = s->view.valid ? sizeof s->view.lines : sizeof s->view.lines[0];
+        const uint8_t *regs = s->view.valid ? (const uint8_t *)s->view.lines : state->vdp2_regs;
+        uploads += upload_changed(v, regs, reg_size, v->uploaded_register_bytes == (int)reg_size,
                                   v->shadow + vram_size + cram_size, vram_size + cram_size, upload + uploads);
         saturn_display_end((Saturn *)s);
-        v->uploaded_vdp2 = 1;
+        v->uploaded_register_bytes = (int)reg_size;
     }
     const int vdp2_changed = uploads != 0;
     uint32_t sprite_uploads = 0;

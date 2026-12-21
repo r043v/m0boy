@@ -9,7 +9,7 @@
 uint32_t saturn_physical(uint32_t addr)
 {
     // P0 and P1 alias the same external bus. On-chip registers are separate.
-    return addr < 0x40000000u ? addr & 0x1fffffffu : addr;
+    return saturn_bus_address(addr);
 }
 
 static size_t bus_offset(const Saturn *s, uint32_t addr)
@@ -155,7 +155,7 @@ static inline uint32_t onchip_offset(uint32_t addr)
 uint8_t saturn_peek(const Saturn *s, uint32_t addr)
 {
     {   // fast path: work RAM (HWRAM / LWRAM, cached or not) is by far the most frequent target
-        const uint32_t a = addr < 0x40000000u ? addr & 0x1fffffffu : addr;
+        const uint32_t a = saturn_bus_address(addr);
         if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE) return s->state.wram[SATURN_WRAM_SIZE + (a - SATURN_WRAM_H)];
         if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) return s->state.wram[a - SATURN_WRAM_L];
     }
@@ -239,7 +239,7 @@ void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value)
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
 {
     {
-        const uint32_t a = addr < 0x40000000u ? addr & 0x1fffffffu : addr;
+        const uint32_t a = saturn_bus_address(addr);
         size_t offset = SIZE_MAX;
         if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE) offset = SATURN_WRAM_SIZE + (a - SATURN_WRAM_H);
         else if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) offset = a - SATURN_WRAM_L;

@@ -7,7 +7,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, binding = 0) readonly buffer VideoMemory {
     uint vram[0x20000];
     uint cram[0x400];
-    uint regs[0x80];
+    uint regs[256 * 0x48];
 } memory;
 layout(std430, binding = 1) readonly buffer SpriteFramebuffer {
     uint words[];   // the displayed VDP1 framebuffer, big-endian bus bytes packed little-endian into words
@@ -19,6 +19,7 @@ layout(push_constant) uniform Frame {
     uint width;
     uint height;
     uint spriteWordOffset;
+    uint registerStride;
 } screen;
 uint spriteByte(uint address)
 {
@@ -42,9 +43,10 @@ uint vramWord(uint address)
     return (vramByte(address) << 8) | vramByte(address + 1u);
 }
 
+uint registerBase;
 uint reg(uint address)
 {
-    uint word = memory.regs[address / 4u];
+    uint word = memory.regs[registerBase + address / 4u];
     return (byteAt(word, address) << 8) | byteAt(word, address + 1u);
 }
 
@@ -750,7 +752,11 @@ void main()
     uvec2 p = gl_GlobalInvocationID.xy;
     if (p.x >= screen.width || p.y >= screen.height) return;
     uint outputIndex = p.y * screen.width + p.x;
+    registerBase = 0u;
     uint tvmd = reg(0u);
+    uint fieldLine = ((tvmd >> 6) & 3u) == 3u ? p.y >> 1 : p.y;
+    registerBase = min(fieldLine, 255u) * screen.registerStride;
+    tvmd = reg(0u);
     if ((tvmd & 0x8000u) == 0u) {
         frame.pixels[outputIndex] = 0u;
         return;

@@ -349,6 +349,7 @@ typedef struct {
     struct SaturnDisplayView {
         uint8_t collecting, valid;                 // collecting: between VBlank-in and frame end; valid: log complete
         uint8_t regs[0x200];                       // VDP2 registers at VBlank-in
+        uint8_t lines[256][0x120];             // active display registers before each HBlank IRQ
         uint32_t count;
         uint32_t offset[1u << 16];                 // vdp2 VRAM offset, or 0x80000 + CRAM offset
         uint8_t old[1u << 16];
@@ -373,6 +374,13 @@ typedef struct {
     uint8_t delay, reg, relative;
     int32_t displacement;
 } SaturnInsn;
+
+// The SH-2 keeps the original address for cache tags. Only 27 address
+// lines reach the external bus (Saturnus ExtBusRead/ExtBusWrite).
+static inline uint32_t saturn_bus_address(uint32_t addr)
+{
+    return addr < 0x40000000u ? addr & 0x07ffffffu : addr;
+}
 
 uint32_t saturn_physical(uint32_t addr);
 void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp);

@@ -817,9 +817,12 @@ static void command(Saturn *s)
                 respond_status(s);
                 break;
             }
-            if (cd->spin && cd->status == ST_PAUSE && !fad_is_audio(s, cd->fad)) {
-                // Even in PAUSE the drive rereads the sector. Keep the
-                // current rotation phase when the host requests Pause again.
+            if (cd->spin && (cd->status == ST_PAUSE || (cd->end_efls & END_SECTOR_REPORTS)) &&
+                !fad_is_audio(s, cd->fad)) {
+                // Pause cancels PlayEndIRQType even between the last sector
+                // and PEND. The pickup keeps rotating and the next short
+                // report exposes PAUSE, just as on an already paused drive.
+                cd->end_detect_cycles = 0;
                 const unsigned delay = REPORT_SECTOR_DELAY(s);
                 const unsigned period = sector_cycles(s);
                 const unsigned phase = cd->pace_acc % period;
