@@ -9,8 +9,9 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
     uint8_t arithmetic[] = {0xe0,10, 0x30,0x1c, 0x40,0, 0x62,3};
     uint8_t loop[] = {0x43,0x10, 0x89,2, 0x60,0x20, 0x20,0x18, 0x89,0xfa, 0,9, 0,9};
     uint32_t pc = SATURN_WRAM_H + (poll ? 0x3000 : 0x2000);
+    if (flags & 64) pc += 0x102;  // opposite fetch alignment
     if (flags & 1) { arithmetic[1]++; loop[0] = 0x44; }
-    saturn_reset(&fast, pc, pc + 0x800);
+    saturn_reset(&fast, pc, SATURN_WRAM_H + 0x4000);
     if (!saturn_load(&fast, pc, poll ? loop : arithmetic, poll ? sizeof loop : sizeof arithmetic)) return 0;
     SaturnCpu *c = &fast.sh->cpu;
     if (poll) c->pc += 6;
@@ -21,11 +22,28 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
     c->pending_load = 1;
     fast.deadline = deadline;
     uint8_t seen[65536] = {0};
-    if (!flags) fast.code_seen = seen;
+    if (!flags || steps > 4) fast.code_seen = seen;
     fast.state.slave_on = fast.state.slave_wait = 1;
     fast.bus_cache = 1;
     fast.sh->ma_until = flags & 8 ? 2 : 0;
-    if (steps > 4) fast.code_seen = seen;
+    if (steps > 4) fast.state.snd.on = 0;
+    if (flags & 32) {
+        // Overflow can occur just after MOV.B while R0 still holds the old byte.
+        c->r[1] = 2;
+        fast.sh->onchip[0x12] = 0xff;
+        fast.sh->onchip[0x13] = (uint8_t)(256 - (deadline + 7) / 8);
+        fast.sh->frt_acc = (8 - deadline) & 7;
+        for (unsigned i = 14; i < 48; i += 2) saturn_poke(&fast, pc + i + 1, 9);
+    }
+    if (flags & 128) {
+        // Enabled overflow IRQ, vector 64, handler filled with NOPs.
+        c->sr = 0;
+        c->vbr = SATURN_WRAM_H + 0x3400;
+        fast.sh->onchip[0x10] = 2;
+        fast.sh->onchip[0x60] = 12;
+        fast.sh->onchip[0x68] = 64;
+        saturn_poke_ram(&fast, fast.state.wram + SATURN_WRAM_SIZE + 0x3500, 4, pc + 14);
+    }
     if (flags & 16) {
         // Replace DT R3 with DT R4 exactly at the end of the first MOV.B.
         saturn_poke(&fast, pc + 128, 0x44);
@@ -41,6 +59,8 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
     if (!(flags & 7) && deadline == 9 && steps == 4 && fast.native_steps != 4) return 0;
     if (!flags && steps == 4 && (poll ? (!seen[0x4310] || !seen[0x8902] || !seen[0x2018] || !seen[0x89fa] || seen[0x6020]) :
         (!seen[0xe00a] || !seen[0x301c] || !seen[0x4000] || !seen[0x6203]))) return 0;
+    if ((flags & 128) && (c->sr & 0xf0) != 0xc0) return 0;
+    if (steps == 30 && fast.flushes != 4) return 0;
     if (steps >= 5 && (!seen[0x6020] || fast.trace_valid || fast.native_steps < 5)) return 0;
     if ((flags & 16) && (!seen[0x4410] || fast.native_steps != 5)) return 0;
     if ((flags & 1) && fast.native_steps) return 0;
@@ -62,11 +82,26 @@ int main(void)
         fprintf(stderr, "DMA failed to invalidate linked loop\n");
         return 1;
     }
-    for (unsigned n = 5; n <= 30; ++n)
-        if (!check(1, 0, 100, n)) {
-            fprintf(stderr, "linked poll mismatch n=%u\n", n);
+    if (!check(1, 32, profile == 1 ? 5 : profile == 3 ? 8 : 7, 15)) {
+        fprintf(stderr, "stale FTCSR after overflow\n");
+        return 1;
+    }
+    for (unsigned align = 0; align <= 64; align += 64) {
+        for (unsigned n = 5; n <= 30; ++n)
+            if (!check(1, align, 100, n)) {
+                fprintf(stderr, "linked poll mismatch align=%u n=%u\n", align, n);
+                return 1;
+            }
+        if (!check(1, align | 32 | 128, 40, 25)) {
+            fprintf(stderr, "timer IRQ mismatch align=%u\n", align);
             return 1;
         }
+        for (unsigned d = 35; d <= 55; d++)
+            if (!check(1, align | 32, d, 25)) {
+                fprintf(stderr, "timer event mismatch align=%u deadline=%u\n", align, d);
+                return 1;
+            }
+    }
     for (unsigned p = 0; p < 2; ++p)
         for (unsigned f = 0; f < 16; ++f)
             for (unsigned d = 3; d <= 9; d += 3)

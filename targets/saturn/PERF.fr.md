@@ -219,7 +219,11 @@ une autre page. La validité expire à la sortie de boucle, avant tout
 retour à l'hôte ou au HLE. Aucun pointeur de code ne survit à une
 restauration d'état. Le profilage des entrées désactive ce raccourci.
 
-Chaque lecture conserve la synchronisation des périphériques avant et
-après l'accès. La boucle vérifie les interruptions, la trame, le budget
-et l'échéance avant de repartir. Le test saturn_traces fait notamment
-remplacer DT R3 par DT R4 via DMA pendant la première lecture.
+Après une première lecture synchronisée, la boucle calcule en C le
+nombre de tours complets qui précèdent la prochaine échéance. Le calcul
+tient compte de l'alignement du fetch, de la parité du cycle, du compteur
+DT, du budget de pas et du mixeur HLE. Le dernier MOV.B reste synchronisé.
+Le statut courant est retesté car le timer peut déborder pendant le cycle
+qui suit la lecture. Une IRQ masquée ne dispense pas de respecter cette
+échéance. Le test saturn_traces couvre les deux alignements, le débordement
+avec et sans IRQ et le remplacement de DT R3 par DT R4 via DMA.

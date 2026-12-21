@@ -1,6 +1,9 @@
 #include "saturn_devices.h"
 #include "saturn_scudsp.h"
 #include "saturn_hle.h"
+#if __has_include("saturn_blocks.inc")
+#include "saturn_hle_internal.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -2540,17 +2543,40 @@ static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
         s->code_seen[0x4010 | (counter << 8)] = s->code_seen[0x8902] = 1;
     }
     do {
-        --c->r[counter];
+        unsigned laps = 1;
+        unsigned elapsed = wait + 3 + SH2_COND_TAKE;
+        // After the first real read, FTCSR and the mixer snapshot are
+        // current. No status change is possible before the next event.
+        // At read time t, MA becomes (t+13)&~1. The next aligned fetch
+        // waits for MA, then the remaining register instructions execute.
+        if (ran && s->bus_cache && limit - ran >= 10 && c->r[counter] != 2 &&
+            !((uint32_t)(int8_t)s->sh->onchip[0x11] & c->r[1]) &&
+            s->deadline > elapsed + 12 && s->deadline < 65536u &&
+            (!s->hle || !s->state.snd.on ||
+             (s->hle->mix_box_valid && s->hle->mix_next_note > s->state.cycles + s->deadline))) {
+            const unsigned tail = 3 + SH2_COND_TAKE - ((pc >> 1) & 1u);
+            const unsigned first = 12 + tail + ((s->state.cycles + elapsed) & 1u);
+            const unsigned stride = 12 + tail + (tail & 1u);
+            if (elapsed + first < s->deadline) {
+                unsigned extra = 1 + (s->deadline - 1 - elapsed - first) / stride;
+                const unsigned budget = (limit - ran) / 5 - 1;
+                if (extra > budget) extra = budget;
+                if (extra > c->r[counter] - 2u) extra = c->r[counter] - 2u;
+                elapsed += first + (extra - 1) * stride;
+                laps += extra;
+            }
+        }
+        c->r[counter] -= laps;
         set_t(c, 0);
         c->pc = pc - 2;
         c->pending_load = 0;
         c->fault_pc = c->fault_opcode = 0;
-        s->owed += wait + 3 + SH2_COND_TAKE;
-        s->batched_steps += 4;
-        s->native_steps += 5;
+        s->owed += elapsed;
+        s->batched_steps += 5 * laps - 1;
+        s->native_steps += 5 * laps;
         slave_catch_up(s);
         blk_ftcsr(s, c, pc - 2, 0x6020, from);
-        ran += 5;
+        ran += 5 * laps;
         if (limit - ran < 5 || s->state.frame != frame || s->bus_halt ||
             !s->trace_valid || c->addr_err_pending || (s->state.slave_on && !s->state.slave_wait)) break;
         slave_catch_up(s);
