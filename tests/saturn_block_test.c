@@ -21,6 +21,13 @@ static int check(unsigned first, unsigned second, unsigned third, unsigned count
     block.sh->cpu.pending_load = 2;
     block.state.slave_on = block.state.slave_wait = 1;
     block.state.sh2[1].onchip[0x11] = flags & 4 ? 1 : 0;
+    if (count == 0xfffffe11u) {
+        block.bus_cache = flags & 1;
+        block.sh->onchip[0x11] = 0x80;
+        // An overflow before the read must appear in the signed result.
+        block.sh->onchip[0x12] = block.sh->onchip[0x13] = 0xff;
+        block.sh->frt_acc = 7;
+    }
     single = block;
     saturn_select(&single, 0);
     single.interp_only = 1;
@@ -37,6 +44,9 @@ static int check(unsigned first, unsigned second, unsigned third, unsigned count
 
 int main(void)
 {
+    for (unsigned f = 0; f < 8; ++f)
+        if (!check(0x4310, 0x8902, 0x6020, 0xfffffe11u, 3, 100, f) ||
+            !check(0x6220, 9, 9, 0xfffffe11u, 1, 100, f)) return 1;
     const unsigned branches[] = {0x8902, 0x8b02, 0x8d02, 0x8f02, 0xa002, 0xb002, 0x000b, 0x410b, 0x412b};
     for (unsigned i = 0; i < sizeof branches / sizeof *branches; i++)
         for (unsigned f = 0; f < 4; f++)

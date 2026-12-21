@@ -2542,7 +2542,33 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
             default: addr = ((pc + 4u) & ~3u) + imm * 4u; width = 4; break;   /* MOV.L @(d,PC) */
             }
             ram = blk_ram(s, addr, width);
-            if (!ram) break;
+            if (!ram) {
+                // MOV.B @Rm,Rn polling FTCSR. Unlike FRC, the status byte
+                // has no read latch. Keep both ticks around the actual read.
+                if (addr != 0xfffffe11u || (op & 0xf00fu) != 0x6000u ||
+                    delayed || !defer || s->in_dmac || bus_uncached_read) break;
+                if (n) slave_catch_up(s);
+                c->fault_pc = pc;
+                c->fault_opcode = (uint16_t)op;
+                if (s->code_seen) s->code_seen[op] = 1;
+                bus_fetch_wait(s, pc);
+                s->sh->irq_pipe = 0;
+                (void)load_interlock(c, op);
+                onchip_read_charge(s, addr);
+                time_sync(s);
+                r[ni] = (uint32_t)(int8_t)s->sh->onchip[0x11];
+                c->pc = next;
+                c->fault_pc = c->fault_opcode = 0;
+                *from = pc;
+                n++;
+                s->batched_steps++;
+                s->last_cycles = 1u + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7u) + s->extra_cycles;
+                s->extra_cycles = 0;
+                s->owed = s->last_cycles;
+                saturn_flush(s);
+                if (s->bus_halt) bus_halt_drain(s);
+                break;
+            }
         }
         // A failed memory preflight must leave PR and bus timing untouched.
         if (delayed) {
