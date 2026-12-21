@@ -50,5 +50,9 @@ int main(void)
             !check(0x313c, 0x4210, 0x8bfc, 0, n, 17, 0) ||
             !check(0x7101, 0x3210, 0x8bfc, SATURN_WRAM_H + 0x2013, n, 100, 0) ||
             !check(0x312c, 0x4210, 0x8bfc, 11, n, 100, 4)) return 1;
+    const unsigned budgets[] = { 6, 9, 96, 99, 102, 120 };
+    for (unsigned i = 0; i < sizeof budgets / sizeof *budgets; i++)
+        if (!check(0x312c, 0x4210, 0x8bfc, 0, budgets[i], 1000, 0) ||
+            !check(0x311c, 0x4210, 0x8bfc, 100, budgets[i], 1000, 0)) return 1;
     return 0;
 }

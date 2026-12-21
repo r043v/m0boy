@@ -2457,16 +2457,20 @@ static uint32_t blk_add_laps(Saturn *s, uint32_t head, uint32_t budget)
     uint32_t laps = (s->deadline - s->owed - 1u) / cost;
     if (laps > budget / 3u) laps = budget / 3u;
     if ((test & 0xf0ffu) == 0x4010u && counter != dst) {
-        uint32_t delta;
-        if (add >> 12 == 7) delta = (uint32_t)(int8_t)add;
+        if (laps > r[counter] - 1u) laps = r[counter] - 1u;
+        if (add >> 12 == 7) r[dst] += (uint32_t)(int8_t)add * laps;
         else if ((add & 0xf00fu) == 0x300cu) {
             const unsigned src = (add >> 4) & 15u;
-            if (src == dst || src == counter) return 0;
-            delta = r[src];
+            if (src == dst) {
+                // Repeated doubling modulo 2^32, without an oversized shift.
+                r[dst] = laps < 32u ? r[dst] << laps : 0;
+            } else if (src == counter) {
+                // ADD reads the counter before DT. Divide before truncating.
+                const uint64_t triangle = (uint64_t)laps * (laps - 1u) / 2u;
+                r[dst] += r[counter] * laps - (uint32_t)triangle;
+            } else r[dst] += r[src] * laps;
         } else return 0;
-        if (laps > r[counter] - 1u) laps = r[counter] - 1u;
         r[counter] -= laps;
-        r[dst] += delta * laps;
     } else if ((add & 0xf0ffu) == 0x7001u && (test & 0xf00fu) == 0x3000u) {
         const unsigned other = (test >> 4) & 15u;
         if ((counter == dst) == (other == dst)) return 0;
