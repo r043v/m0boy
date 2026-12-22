@@ -2365,9 +2365,6 @@ enum { IDLE_ROOM = 48 };
 static uint32_t idle_ticked(Saturn *s, uint32_t max_steps, unsigned n, uint32_t counted)
 {
     const uint32_t head = s->sh->cpu.pc;
-    if (s->state.slave_on && !s->state.slave_wait && s->state.sh2[1].cpu.stop == SATURN_RUNNING &&
-        (s->state.sh2[1].irq_pending || !slave_waits(s, &s->state.sh2[1].cpu, s->state.sh2[1].onchip)))
-        return 0;
     if (max_steps < 4u * n || saturn_next_event(s) - s->owed < IDLE_ROOM) return 0;
     uint32_t used = 0, room = 0;
     uint64_t before = 0;
@@ -2410,6 +2407,11 @@ static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
 {
     const uint32_t head = s->sh->cpu.pc;
     if (s->observe || s->probe || s->sh->cpu.stop != SATURN_RUNNING) return 0;
+    /* Both detectors only inspect live state. Reject a running slave
+     * first, before decoding a master loop that cannot be batched. */
+    if (s->state.slave_on && !s->state.slave_wait && s->state.sh2[1].cpu.stop == SATURN_RUNNING &&
+        (s->state.sh2[1].irq_pending || !slave_waits(s, &s->state.sh2[1].cpu, s->state.sh2[1].onchip)))
+        return 0;
     const unsigned found = wait_loop(s, &s->sh->cpu, s->sh->onchip), n = found & (WAIT_PURE - 1u);
     if (!found) return 0;
     if ((found & WAIT_PURE) || s->state.slave_on) return idle_ticked(s, max_steps, n, found & (WAIT_COUNT | 15u << 12));
