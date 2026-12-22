@@ -177,7 +177,7 @@ if(BUILD_TESTS)
             DEPENDS saturn_emit_blocks)
         add_executable(saturn_trace_test tests/saturn_trace_test.c targets/saturn/runtime/sh2.c
             traces/saturn_blocks.inc)
-        target_compile_definitions(saturn_trace_test PRIVATE SATURN_TRACE_PROFILE)
+        target_compile_definitions(saturn_trace_test PRIVATE SATURN_TRACE_PROFILE SATURN_WAIT_CACHE SATURN_WAIT_CACHE_TEST)
         target_include_directories(saturn_trace_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/traces")
         target_link_libraries(saturn_trace_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_traces COMMAND saturn_trace_test)

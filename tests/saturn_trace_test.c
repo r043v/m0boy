@@ -1,4 +1,5 @@
 #include "saturn.h"
+#include "saturn_devices.h"
 #include "saturn_hle_internal.h"
 #include <stdio.h>
 #include <string.h>
@@ -111,8 +112,40 @@ static int check_slave_vector(void)
     return saturn_bus_read(&fast, c->vbr + 0x250, 4) == HLE_SLAVE_IDLE;
 }
 
+unsigned saturn_test_wait(const Saturn *s);
+
+static int check_wait_cache(void)
+{
+    const uint32_t pc = SATURN_WRAM_H + 0x4200;
+    const uint8_t loop[] = {0x60,0x10, 0x20,0x08, 0x89,0xfc};
+    saturn_reset(&fast, pc, pc + 256);
+    if (!saturn_load(&fast, pc, loop, sizeof loop)) return 0;
+    fast.sh->cpu.r[1] = pc + 64;
+    saturn_poke(&fast, pc + 64, 0);
+    if (saturn_test_wait(&fast) != 3) return 0;
+    saturn_poke(&fast, pc + 64, 1);
+    if (saturn_test_wait(&fast)) return 0;
+    saturn_poke(&fast, pc + 64, 0);
+    reference.state = fast.state;
+    saturn_poke(&fast, (pc + 4) | 0x20000000u, 0x8d);
+    if (saturn_test_wait(&fast)) return 0;
+    fast.state = reference.state;
+    if (saturn_test_wait(&fast) != 3) return 0;
+    saturn_select(&fast, 1);
+    saturn_poke(&fast, pc + 4, 0x8d);
+    saturn_select(&fast, 0);
+    if (saturn_test_wait(&fast)) return 0;
+    saturn_poke(&fast, pc + 128, 0x89);
+    fast.state.dmac[0] = (SaturnDmaChannel){
+        .sar = pc + 128, .dar = pc + 4, .tcr = 1, .cost = 1, .unit = 1, .active = 1
+    };
+    saturn_devices_tick(&fast, 1);
+    return saturn_test_wait(&fast) == 3;
+}
+
 int main(void)
 {
+    if (!check_wait_cache()) { fprintf(stderr, "wait cache mismatch\n"); return 1; }
     if (!check_slave_vector()) return 1;
     fast.trace_valid = 1;
     saturn_poke(&fast, SATURN_WRAM_H, 1);

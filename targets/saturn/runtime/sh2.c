@@ -2080,6 +2080,38 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
 #endif
     uint32_t end = pc;
     uint16_t branch = 0;
+#ifdef SATURN_WAIT_CACHE
+    /* Validate the scan itself, including negative results. No pointers or
+     * simulated values survive a call. A bank edge takes the original path. */
+    typedef struct {
+        uint32_t pc;
+        uint16_t branch;
+        uint8_t bytes[2 * WAIT_MAX], offset, reject;
+    } Scan;
+    static _Thread_local Scan scans[64];
+    Scan *scan = &scans[(pc >> 1) & 63];
+    const uint8_t *live = wait_ram(s, saturn_bus_address(pc), 2);
+    if (live && (pc & (SATURN_WRAM_SIZE - 1u)) < SATURN_WRAM_SIZE - sizeof scan->bytes) {
+        if (scan->pc != pc || memcmp(scan->bytes, live, sizeof scan->bytes)) {
+            scan->pc = pc;
+            memcpy(scan->bytes, live, sizeof scan->bytes);
+            scan->reject = 1;
+            for (unsigned i = 0; i < sizeof scan->bytes; i += 2) {
+                unsigned top = live[i] & 0xfd;
+                if (top == 0x8d) { scan->reject = 2; break; }
+                if (top == 0x89) {
+                    scan->offset = i;
+                    scan->branch = (uint16_t)((live[i] << 8) | live[i+1]);
+                    scan->reject = 0;
+                    break;
+                }
+            }
+        }
+        if (scan->reject) WAIT_REJECT(scan->reject);
+        end += scan->offset;
+        branch = scan->branch;
+    } else
+#endif
     for (unsigned k = 0;; k++, end += 2) {
         const uint8_t *b = wait_ram(s, saturn_bus_address(end), 2);
         if (!b || k == WAIT_MAX) WAIT_REJECT(b ? 1 : 0);
@@ -2166,6 +2198,13 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
 #endif
     return ((end - head) / 2u + 1u) | unknown | (counted < 0 ? 0u : WAIT_COUNT | (unsigned)counted << 12);
 }
+
+#ifdef SATURN_WAIT_CACHE_TEST
+unsigned saturn_test_wait(const Saturn *s)
+{
+    return wait_loop(s, &s->sh->cpu, s->sh->onchip);
+}
+#endif
 
 /* The slave only waits: nothing it does can be seen.  With its timer
  * interrupts and watchdog off, only the master or a device event ends that. */
