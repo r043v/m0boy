@@ -2842,6 +2842,11 @@ static int m0recomp_run(int argc, char* argv[]) {
                 m0boy::project::write_manifest(output, {host});
                 std::ofstream manifest(output / "m0boy.build", std::ios::app);
                 manifest << "opt " << rename << "\nsrc runtime/saturn_m68k.c dependencies/megadrive/runtime/md_full_cpu.c\nopt\n";
+                // the recompiled runs beyond what one translation unit holds: sh2.c again per part (saturn_code.h)
+                if (const size_t parts = saturn_code::parts(code_rows); parts > 1) {
+                    manifest << "ldflags -Wl,--allow-multiple-definition\n";
+                    for (size_t part = 1; part <= parts; part++) manifest << "opt -DSATURN_CODE_PART=" << part << "\nsrc runtime/sh2.c\nopt\n";
+                }
                 // the Vulkan renderer, when the Vulkan headers and glslangValidator are there (else the software one)
                 manifest << "needs vulkan glslang\ninc video\n"
                             "spirv video/shaders/vdp1.comp saturn_vdp1_spirv saturn_vdp1_spirv.h\n"

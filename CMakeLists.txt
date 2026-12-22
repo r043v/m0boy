@@ -204,10 +204,16 @@ if(BUILD_TESTS)
             COMMAND saturn_emit_code code/rows.txt code/saturn_code.inc
             DEPENDS saturn_emit_code code/rows.txt
             COMMENT "Emitting the recompiled runs of the code test" VERBATIM)
-        add_executable(saturn_code_test tests/saturn_code_test.c targets/saturn/runtime/sh2.c
+        # sh2.c twice: the translation unit with the tables, and SATURN_CODE_PART 0 (every part): the
+        # runs are external functions and the interpreter duplicated, as in a profile too large for one unit
+        add_library(saturn_code_part OBJECT targets/saturn/runtime/sh2.c)
+        target_include_directories(saturn_code_part PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/code")
+        target_compile_definitions(saturn_code_part PRIVATE SATURN_CODE_HEADER="saturn_code.inc" SATURN_CODE_PART=0)
+        add_executable(saturn_code_test tests/saturn_code_test.c targets/saturn/runtime/sh2.c $<TARGET_OBJECTS:saturn_code_part>
             code/saturn_code_fixture.h code/saturn_code.inc)
         target_include_directories(saturn_code_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/code")
         target_compile_definitions(saturn_code_test PRIVATE SATURN_CODE_HEADER="saturn_code.inc")
+        target_link_options(saturn_code_test PRIVATE "-Wl,--allow-multiple-definition")
         target_link_libraries(saturn_code_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_code COMMAND saturn_code_test)
     endif()

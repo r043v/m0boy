@@ -38,6 +38,23 @@ endif()
 if(SATURN_CODE_HEADER)
   get_filename_component(SATURN_CODE_HEADER "${SATURN_CODE_HEADER}" ABSOLUTE)
   target_compile_definitions(m0boy_saturn_runtime PRIVATE SATURN_CODE_HEADER="${SATURN_CODE_HEADER}")
+
+  # sh2.c with every recompiled run needs more memory than the compiler is given: past SATURN_CODE_SPLIT 1 the
+  # runs are compiled per part, sh2.c again with SATURN_CODE_PART (recompiler/src/saturn_code.h).  Each part holds
+  # the interpreter the runs call too: its duplicate definitions yield to the first object's, the one with the tables.
+  set(saturn_code_split "")
+  file(STRINGS "${SATURN_CODE_HEADER}" saturn_code_split REGEX "^#define SATURN_CODE_SPLIT ")
+  string(REGEX MATCH "[0-9]+" saturn_code_split "${saturn_code_split}")
+  if(saturn_code_split GREATER 1)
+    foreach(part RANGE 1 ${saturn_code_split})
+      add_library(m0boy_saturn_code_${part} OBJECT sh2.c)
+      target_include_directories(m0boy_saturn_code_${part} PRIVATE "${md_runtime}" "${SATURN_NEIGHBOR_TARGETS}/sg1000/runtime")
+      target_compile_definitions(m0boy_saturn_code_${part} PRIVATE
+        $<TARGET_PROPERTY:m0boy_saturn_runtime,COMPILE_DEFINITIONS> SATURN_CODE_PART=${part})
+      target_sources(m0boy_saturn_runtime PRIVATE $<TARGET_OBJECTS:m0boy_saturn_code_${part}>)
+    endforeach()
+    target_link_options(m0boy_saturn_runtime PUBLIC "-Wl,--allow-multiple-definition")
+  endif()
 endif()
 
 # Movie compatibility: 0 (default) keeps the hardware SH-2 timing; 1 Saturnus,

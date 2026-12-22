@@ -253,8 +253,23 @@ inline Stats stats(const std::vector<Row>& rows) {
     return out;
 }
 
-// Writes the recompiled code of sh2.c (SATURN_CODE_HEADER): one static function per run, then the
-// block table and the entry table blk_run dispatches through.  Nothing when the profile holds no run.
+namespace detail {
+
+// A translation unit holds at most this many runs: sh2.c with all of them (13 MB of C) needs more memory than the
+// compiler is given on the build machines.  Each part past the first compiles sh2.c again with SATURN_CODE_PART.
+constexpr size_t runs_per_part = 150;
+
+}  // namespace detail
+
+// The translation units the recompiled code takes: 1 when the profile fits in one.
+inline size_t parts(const std::vector<Row>& rows) { return (detail::build(rows).size() + detail::runs_per_part - 1) / detail::runs_per_part; }
+
+// Writes the recompiled code of sh2.c (SATURN_CODE_HEADER): `#define SATURN_CODE_SPLIT n`, then one function per
+// run (hot ones first), then the block table and the entry table blk_run dispatches through.  Nothing when the
+// profile holds no run.  sh2.c is compiled once without SATURN_CODE_PART (every run when n is 1) and, when n > 1,
+// once more per SATURN_CODE_PART = 1..n holding the runs of one part: every part brings the interpreter the runs
+// call, so the program is linked with its duplicate definitions allowed, the first object's prevailing.
+// The functions of a part are external, declared before their guard: the table names them all.
 inline void emit(std::ostream& out, const std::vector<Row>& rows) {
     std::vector<detail::Run> runs = detail::build(rows);
     if (runs.empty()) return;
@@ -267,24 +282,36 @@ inline void emit(std::ostream& out, const std::vector<Row>& rows) {
     std::vector<size_t> number(runs.size());   // the function of each run
     for (size_t i = 0; i < order.size(); i++) number[order[i]] = i;
 
-    out << "/* Written by m0recomp from a saturn-code-v1 profile. */\n";
-    for (size_t i : order) {
-        const detail::Run& run = runs[i];
-        out << "static unsigned code_" << number[i] << "(Saturn *s, uint32_t max_steps, uint32_t *np, uint32_t *from, int defer, unsigned entry)\n{\n"
-            << "    if (memcmp(work_ram(s, " << detail::hex(run.pc, 8) << ") + 2u * entry, (const unsigned char *)\"";
-        for (const auto& ins : run.ins)
-            out << detail::escaped(ins.op >> 8) << detail::escaped(ins.op & 255);
-        out << "\" + 2u * entry, 2u * (" << run.ins.size() << "u - entry))) return 1;\n"
-            << "    GEN_LOCALS;\n    switch (entry) {\n";
-        for (size_t at = 0; at < run.ins.size(); at++) {
-            if (run.ins[at].slot) continue;
-            out << "    case " << at << ": { /* " << detail::hex(run.ins[at].pc, 8) << " "
-                << detail::hex(run.ins[at].op, 4) << " */ ";
-            detail::instruction(out, run, at);
-            out << "}\n";
+    const size_t split = (runs.size() + detail::runs_per_part - 1) / detail::runs_per_part;
+    const char* signature = "(Saturn *s, uint32_t max_steps, uint32_t *np, uint32_t *from, int defer, unsigned entry)";
+    out << "/* Written by m0recomp from a saturn-code-v1 profile. */\n"
+        << "#define SATURN_CODE_SPLIT " << split << "\n";
+    for (size_t i = 0; i < runs.size(); i++) out << "extern unsigned code_" << i << signature << ";\n";
+    for (size_t part = 0; part < split; part++) {
+        const size_t end = std::min(runs.size(), (part + 1) * detail::runs_per_part);
+        // SATURN_CODE_PART 0 holds every part: the differential bench's duplicated translation unit
+        out << "#if defined(SATURN_CODE_PART) && (!SATURN_CODE_PART || SATURN_CODE_PART == " << part + 1 << ")\n";
+        if (split == 1) out << "#elif !defined(SATURN_CODE_PART)\n";
+        for (size_t i = part * detail::runs_per_part; i < end; i++) {
+            const detail::Run& run = runs[order[i]];
+            out << "unsigned code_" << i << signature << "\n{\n"
+                << "    if (memcmp(work_ram(s, " << detail::hex(run.pc, 8) << ") + 2u * entry, (const unsigned char *)\"";
+            for (const auto& ins : run.ins)
+                out << detail::escaped(ins.op >> 8) << detail::escaped(ins.op & 255);
+            out << "\" + 2u * entry, 2u * (" << run.ins.size() << "u - entry))) return 1;\n"
+                << "    GEN_LOCALS;\n    switch (entry) {\n";
+            for (size_t at = 0; at < run.ins.size(); at++) {
+                if (run.ins[at].slot) continue;
+                out << "    case " << at << ": { /* " << detail::hex(run.ins[at].pc, 8) << " "
+                    << detail::hex(run.ins[at].op, 4) << " */ ";
+                detail::instruction(out, run, at);
+                out << "}\n";
+            }
+            out << "    }\n    GEN_END;\n}\n";
         }
-        out << "    }\n    GEN_END;\n}\n";
+        out << "#endif\n";
     }
+    // the tables too: blk_run of every part reads them, an unreferenced static one is dropped
     out << "static const struct CodeBlock code_blocks[] = {\n";
     for (size_t i : order)
         out << "    { " << detail::hex(runs[i].pc, 8) << ", code_" << number[i] << " },\n";
