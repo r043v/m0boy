@@ -275,6 +275,9 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     // DEEPEEL_SATURN_MAX_FRAMES=N: leave the play loop after N frames (measured runs, state dumps).
     const uint64_t max_frames = getenv("DEEPEEL_SATURN_MAX_FRAMES") ? strtoull(getenv("DEEPEEL_SATURN_MAX_FRAMES"), NULL, 0) : 0;
     const int audit = getenv("DEEPEEL_SAT_VAUDIT") != NULL;
+    const int trace = getenv("DEEPEEL_SAT_FRAME_AUDIT") != NULL;
+    const int recover = getenv("DEEPEEL_SAT_RECOVER") != NULL;
+    SDL_Window *focus = SDL_GetKeyboardFocus();
     capture_frames_init();
     const uint64_t loop_started = window_mono_ns();
     const double hz = saturn_is_pal(s) ? 50.0 : 59.82;
@@ -286,19 +289,23 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     while (!p.closed) {
         const uint64_t frame = s->state.frame;
         if (max_frames && s->state.frame >= max_frames) break;
-        const uint64_t step_started = window_mono_ns();
+        const unsigned draw_fb = s->state.vdp1_draw_fb;
+        const uint64_t step_started = audit || trace ? window_mono_ns() : 0;
         if (saturn_run(s, 4000000u, frame + 1) < 4000000u && s->state.frame == frame) {
             fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.sh2[0].cpu.stop), (unsigned)s->state.sh2[0].cpu.pc);
             break;
         }
-        if (audit) window_audit.emu_ns += window_mono_ns() - step_started;
+        const uint64_t ran = audit || trace ? window_mono_ns() : 0;
+        if (audit) window_audit.emu_ns += ran - step_started;
+        const unsigned queued = p.audio && (trace || p.audio_count) ? SDL_GetQueuedAudioSize(p.audio) : 0;
         // keep a tenth of a second queued at most
-        if (p.audio_count && SDL_GetQueuedAudioSize(p.audio) < 44100 * 4 / 10)
+        if (p.audio_count && queued < 44100 * 4 / 10)
             SDL_QueueAudio(p.audio, p.pcm, p.audio_count * sizeof *p.pcm);
         p.audio_count = 0;
-        const uint64_t pump_started = window_mono_ns();
+        const uint64_t pump_started = audit ? window_mono_ns() : 0;
         pump(&p);
         if (audit) window_audit.pump_ns += window_mono_ns() - pump_started;
+        const uint64_t sampled = trace ? window_mono_ns() : 0;
         const Uint8 *k = SDL_GetKeyboardState(NULL);
         uint16_t pad = gamepad(&p);
         for (unsigned bit = 0; bit < sizeof keys / sizeof *keys; bit++)
@@ -314,10 +321,11 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         }
         s->state.pad[0] = pad;
         capture_frames(&p, s->state.frame);
-        const uint64_t present_started = window_mono_ns();
+        const uint64_t present_started = audit || trace ? window_mono_ns() : 0;
         if (!present(&p, title)) { status = 2; break; }
+        const uint64_t presented = audit || trace ? window_mono_ns() : 0;
         if (audit) {
-            window_audit.present_ns += window_mono_ns() - present_started;
+            window_audit.present_ns += presented - present_started;
             window_audit.frames++;
         }
         const uint64_t tick = SDL_GetPerformanceCounter();
@@ -334,11 +342,30 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
             since = tick;
             start_frame = s->state.frame;
         }
+        const uint64_t wait = trace ? window_mono_ns() : 0;
         if (pace) {
             next += period;
             const uint64_t now = SDL_GetPerformanceCounter();
             if (now < next) SDL_Delay((Uint32)((next - now) * 1000 / SDL_GetPerformanceFrequency()));
-            else next = now;   // running late: do not sprint to catch up
+            else if (!recover) next = now;
+            else {
+                // Keep at most one frame of debt. Discard it after a long stall.
+                if (now - next >= 4 * period) next = now;
+                else if (now - next > period) next = now - period;
+            }
+            if (recover && focus != SDL_GetKeyboardFocus()) {
+                focus = SDL_GetKeyboardFocus();
+                next = SDL_GetPerformanceCounter();
+            }
+        }
+        if (trace) {
+            // Monotonic ns, queue bytes before enqueue, VDP1 buffer exchange.
+            fprintf(stderr, "frame_audit %llu %llu %llu %llu %llu %llu %llu %llu %u %u %u\n",
+                    (unsigned long long)s->state.frame, (unsigned long long)step_started,
+                    (unsigned long long)ran, (unsigned long long)sampled,
+                    (unsigned long long)present_started, (unsigned long long)presented,
+                    (unsigned long long)wait, (unsigned long long)window_mono_ns(),
+                    queued, draw_fb != s->state.vdp1_draw_fb, pad);
         }
     }
     if (movie) fclose(movie);
