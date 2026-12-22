@@ -2671,6 +2671,31 @@ static inline void blk_ftcsr(Saturn *s, SaturnCpu *c, uint32_t pc, unsigned op, 
 #define TRACE_ADD(field, amount) ((void)0)
 #endif
 #define TRACE_FAIL(field) do { TRACE_ADD(field, 1); return 0; } while (0)
+// Only register operations run on the master. The slave can therefore
+// catch up once at trace exit if every step up to that clock is private.
+// An aligned FTCSR load blocks the aligned BT/S fetch for at least 12
+// cycles. Never assume which way it branches or execute past its slot.
+static int trace_slave_poll(const Saturn *s, uint64_t end)
+{
+    const SaturnSh2 *sh = &s->state.sh2[1];
+    const SaturnCpu *c = &sh->cpu;
+    const uint64_t start = s->state.slave_cycles;
+    if (!s->bus_cache || end - start > 12 || s->state.scu_dsp.execute ||
+        sh->irq_pending || sh->irq_pipe || c->addr_err_pending || (c->sr & 0xf0u) != 0xf0u ||
+        s->interp_only || s->observe || s->observe_opcode || s->probe || s->block_sample ||
+        s->in_dmac || bus_uncached_read || UNLIKELY_DIAG()) return 0;
+    const uint32_t base = c->pc & ~3u;
+    if ((c->pc & 1u) || base - SATURN_WRAM_H > SATURN_WRAM_SIZE - 8u) return 0;
+    const uint8_t *b = work_ram(s, base);
+    if (b[0] == 0x8d && b[1] == 0xfc && !(c->pc & 2u))
+        return (b[2] >> 4) == 7 && sh->ma_until >= end && sh->ma_until - start < 65536;
+    if (b[0] != 0x60 || (b[1] & 15) || c->r[b[1] >> 4] != 0xfffffe11u ||
+        b[2] != 0x20 || (b[3] & 15) != 8 || b[4] != 0x8d || b[5] != 0xfc ||
+        (b[6] >> 4) != 7) return 0;
+    return (c->pc & 2u) ? sh->ma_until >= end && sh->ma_until - start < 65536 :
+           sh->ma_until <= start;
+}
+
 static inline int trace_ready(Saturn *s, int defer, unsigned cost, unsigned *wait)
 {
     if (s->bus_halt || s->extra_cycles || s->dly_adjust || s->owed >= s->deadline) TRACE_FAIL(timing);
@@ -2684,12 +2709,13 @@ static inline int trace_ready(Saturn *s, int defer, unsigned cost, unsigned *wai
     const unsigned budget = s->deadline - s->owed;
     if (cost >= budget || delay >= budget - cost) TRACE_FAIL(deadline);
     if (!defer) {
-        // A running slave may already have completed a long step. Every
-        // intermediate catch-up must be a no-op, including fetch stalls.
+        // A running slave may already have completed a long step. Include
+        // fetch stalls when checking any remaining private poll steps.
         const uint64_t now = cpu_now(s);
         if (!s->state.slave_on || s->state.slave_wait || s->state.master_ici ||
-            s->state.sh2[1].cpu.stop != SATURN_RUNNING || s->state.slave_cycles <= now ||
-            s->state.slave_cycles - now < cost + delay) TRACE_FAIL(slave);
+            s->state.sh2[1].cpu.stop != SATURN_RUNNING || s->state.slave_cycles < now ||
+            (s->state.slave_cycles - now < cost + delay &&
+             !trace_slave_poll(s, now + cost + delay))) TRACE_FAIL(slave);
     }
     *wait = (unsigned)delay;
     return 1;
@@ -2793,6 +2819,7 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
             s->batched_steps += n;
             s->native_steps += n;
             s->owed += cost + wait;
+            if (!defer) slave_catch_up(s);
         }
     }
 #endif

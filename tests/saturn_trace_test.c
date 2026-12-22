@@ -33,13 +33,17 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
         const uint8_t code[] = {0x60,0x20, 0x20,0x18, 0x8d,0xfc, 0x74,1};
         if (!saturn_load(&fast, slave_pc, code, sizeof code)) return 0;
         fast.state.slave_wait = 0;
-        fast.state.slave_cycles = flags >> 9;
+        fast.state.slave_cycles = (flags >> 9) & 15u;
         SaturnCpu *slave = &fast.state.sh2[1].cpu;
         slave->pc = slave_pc;
+        if (flags & 16384) {
+            slave->pc += flags & 32768 ? 4 : 2;
+            fast.state.sh2[1].ma_until = 12;
+        }
         slave->stop = SATURN_RUNNING;
         slave->sr = 0xf0;
         slave->r[1] = 128;
-        slave->r[2] = 0xfffffe11u;
+        slave->r[2] = flags & 8192 ? 0xfffffe12u : 0xfffffe11u;
     }
     fast.bus_cache = 1;
     fast.sh->ma_until = flags & 8 ? 2 : 0;
@@ -79,7 +83,7 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
     if (!flags && deadline == 9 && steps == 4 &&
         (fast.trace_stats.potential != 4 || fast.trace_stats.executed != 4)) return 0;
     if ((flags & 256) && !poll && deadline == 9 && steps == 4 &&
-        !!fast.native_steps != ((flags >> 9) >= (flags & 8 ? 6u : 4u))) return 0;
+        !!fast.native_steps != (!(flags & 8192) || ((flags >> 9) & 15u) >= (flags & 8 ? 6u : 4u))) return 0;
     if (!(flags & 263) && deadline == 9 && steps == 4 && fast.native_steps != 4) return 0;
     if (!flags && steps == 4 && (poll ? (!seen[0x4310] || !seen[0x8902] || !seen[0x2018] || !seen[0x89fa] || seen[0x6020]) :
         (!seen[0xe00a] || !seen[0x301c] || !seen[0x4000] || !seen[0x6203]))) return 0;
@@ -178,15 +182,18 @@ int main(void)
                 return 1;
             }
     }
-    for (unsigned lead = 0; lead <= 9; ++lead)
-        for (unsigned stall = 0; stall <= 8; stall += 8)
-            for (unsigned d = 3; d <= 9; ++d)
-                for (unsigned poll = 0; poll < 2; ++poll)
-                    if (!check(poll, 256 | (lead << 9) | stall, d, 4)) {
-                        fprintf(stderr, "slave lead mismatch lead=%u stall=%u deadline=%u poll=%u\n",
-                                lead, stall, d, poll);
-                        return 1;
-                    }
+    const unsigned phases[] = {0, 8192, 16384, 49152}; // load, wrong address, test, branch
+    for (unsigned phase = 0; phase < 4; ++phase) {
+        for (unsigned lead = 0; lead <= 9; ++lead)
+            for (unsigned stall = 0; stall <= 8; stall += 8)
+                for (unsigned d = 3; d <= 9; ++d)
+                    for (unsigned poll = 0; poll < 2; ++poll)
+                        if (!check(poll, 256 | phases[phase] | (lead << 9) | stall, d, 4)) {
+                            fprintf(stderr, "slave lead mismatch phase=%u lead=%u stall=%u deadline=%u poll=%u\n",
+                                    phase, lead, stall, d, poll);
+                            return 1;
+                        }
+    }
     for (unsigned p = 0; p < 2; ++p)
         for (unsigned f = 0; f < 16; ++f)
             for (unsigned d = 3; d <= 9; d += 3)
