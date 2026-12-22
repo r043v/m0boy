@@ -17,7 +17,7 @@ static int load(const uint8_t *rom, size_t size, const char **why) {
     const int map = snes_header_map(image, (uint32_t)size);
     snes_init(image, (uint32_t)size, map, snes_header_sram_size(snes_header_byte(image, (uint32_t)size, map, 0x18)),
               snes_header_dsp1(image, (uint32_t)size, map), snes_header_sa1(image, (uint32_t)size, map),
-              snes_header_fx(image, (uint32_t)size, map));
+              snes_header_fx(image, (uint32_t)size, map), snes_header_sdd1(image, (uint32_t)size, map));
     return 1;
 }
 

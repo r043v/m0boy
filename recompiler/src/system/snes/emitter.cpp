@@ -873,6 +873,9 @@ std::string Emitter::operand(const Ins& in, std::string& pre) const {
     const bool wide = in.info.op == Op::ldx || in.info.op == Op::ldy || in.info.op == Op::cpx ||
                       in.info.op == Op::cpy ? !ctx_x(in.ctx) : !ctx_m(in.ctx);
     const auto fold = [&](uint32_t at) -> std::string {
+        /* the S-DD1's MMC changes which bytes answer under a fixed address,
+         * and a DMA read is decompressed on the fly: go through the bus */
+        if (opt_.sdd1) return std::string();
         if (wide) {
             const auto w = rom_word(at);
             if (!w) return std::string();
@@ -1308,11 +1311,10 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             return;
         }
         if (op == Op::jmp && m == Mode::ind) {
-            /* the pointer table sits in the program bank, not DBR */
+            /* the pointer sits in bank 0, not the program bank; 6502 page-wrap */
             o << "    { const uint16_t ptr_ = " << hex(in.o[0] | in.o[1] << 8) << ";"
-              << " pc_ = (uint16_t)(SNES_RD((uint32_t)" << hex((uint32_t)ctx_k(in.ctx) << 16) << "u | ptr_) |"
-              << " SNES_RD((uint32_t)" << hex((uint32_t)ctx_k(in.ctx) << 16)
-              << "u | (uint16_t)((ptr_ & 0xFF00u) | ((ptr_ + 1u) & 0xFFu))) << 8); } budget -= 5;\n"
+              << " pc_ = (uint16_t)(SNES_RD(ptr_) |"
+              << " SNES_RD((uint16_t)((ptr_ & 0xFF00u) | ((ptr_ + 1u) & 0xFFu))) << 8); } budget -= 5;\n"
               << "    goto dyn;\n";
             return;
         }
@@ -1326,10 +1328,10 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             return;
         }
         if (op == Op::jmp && m == Mode::indlp) {
-            o << "    { const uint32_t q_ = (uint32_t)" << hex((uint32_t)ctx_k(in.ctx) << 16)
-              << "u | (uint16_t)(" << hex(in.o[0] | in.o[1] << 8) << "u);"
-              << " const unsigned lo_ = SNES_RD(q_), hi_ = SNES_RD(q_ + 1);"
-              << " k_ = SNES_RD(q_ + 2); pc_ = (uint16_t)(lo_ | hi_ << 8); } budget -= 6;\n"
+            /* the 24-bit pointer also sits in bank 0 */
+            o << "    { const uint16_t ptr_ = " << hex(in.o[0] | in.o[1] << 8) << ";"
+              << " const unsigned lo_ = SNES_RD(ptr_), hi_ = SNES_RD((uint16_t)(ptr_ + 1));"
+              << " k_ = SNES_RD((uint16_t)(ptr_ + 2)); pc_ = (uint16_t)(lo_ | hi_ << 8); } budget -= 6;\n"
               << "    goto dyn;\n";
             return;
         }

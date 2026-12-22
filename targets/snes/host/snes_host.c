@@ -291,7 +291,8 @@ int main(int argc, char **argv) {
     }
 
     snes_init(rom, rom_bytes, hirom, sram_bytes, snes_header_dsp1(rom, rom_bytes, hirom),
-              snes_header_sa1(rom, rom_bytes, hirom), snes_header_fx(rom, rom_bytes, hirom));
+              snes_header_sa1(rom, rom_bytes, hirom), snes_header_fx(rom, rom_bytes, hirom),
+              snes_header_sdd1(rom, rom_bytes, hirom));
     if (rom_trace_path) {
         /* after the reset: the vectors' read is not a frame's */
         const uint32_t cart_bytes = machine.sa1_attached ? 0x40000u : machine.fx_attached ? 0x10000u : sram_bytes;

@@ -115,7 +115,7 @@ add_executable(ngp_host targets/ngp/host/ngp_host.c targets/ngp/runtime/ngp.c
 target_include_directories(ngp_host PRIVATE targets/ngp/runtime targets/sg1000/runtime targets/common/host)
 
 add_executable(snes_host targets/snes/host/snes_host.c targets/snes/runtime/snes.c
-    targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c)
+    targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c targets/snes/runtime/snes_sdd1.c)
 target_compile_definitions(snes_host PRIVATE SNES_TRACE=1)
 target_include_directories(snes_host PRIVATE targets/consoles/pc targets/common/host)
 # Card cache and flash residency simulated on host ROM traces (tools/profile).
@@ -182,7 +182,7 @@ if(BUILD_TESTS)
     target_link_libraries(ws_color_test PRIVATE m0boy_ws_runtime)
     add_test(NAME wonderswan_color COMMAND ws_color_test)
     add_executable(test_snes_runtime tests/test_snes_runtime.c
-        targets/snes/runtime/snes.c targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c)
+        targets/snes/runtime/snes.c targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c targets/snes/runtime/snes_sdd1.c)
     target_compile_definitions(test_snes_runtime PRIVATE SNES_TRACE=1)
     add_test(NAME snes_runtime_bus_interrupt COMMAND test_snes_runtime)
     add_executable(test_m0plus_cpu tests/test_m0plus_cpu.c)

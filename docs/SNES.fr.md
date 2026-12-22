@@ -30,9 +30,12 @@ recompilateur.
   recompilés — l'émetteur pose le MDR du fetch à chaque instruction, si bien
   que les lectures en bus ouvert donnent la même valeur des deux chemins.
   Les vecteurs suivent le mode du processeur (BRK/COP/NMI/IRQ prennent la
-  table native $FFE4-$FFEE ou celle d'émulation $FFF4-$FFFE), et les JMP
-  indirects (abs), (abs,X) et [abs] lisent leur pointeur dans le banc
-  programme K, jamais DBR.
+  table native $FFE4-$FFEE ou celle d'émulation $FFF4-$FFFE). Les JMP
+  indirects (abs) ($6C) et [abs] ($DC) lisent leur pointeur dans le banc 0
+  (avec le repli de page $xxFF pour (abs)), tandis que (abs,X) ($7C) le lit
+  dans le banc programme K ; aucun ne passe par DBR. Ce point est couvert
+  par `cpu_indirect_bank_test` (Star Ocean utilise `JMP ($001E)` pour
+  aiguiller vers une table en WRAM).
 - Les lectures, écritures et opérations ALU à adressage direct (sans index)
   prennent trois cycles S-CPU de base. Les modes indexés, les accès à
   16 bits et une page directe désalignée gardent leurs cycles supplémentaires.
@@ -175,6 +178,17 @@ recompilateur.
   Avec `--explore`, les nouveaux couples PC et contexte, les premiers accès
   physiques par type et les types de transfert comptent dans le score de
   recherche. Le profil de recompilation reste celui du S-CPU.
+- **S-DD1** : le type d'en-tête $4x attache le décompresseur de Star Ocean et
+  de Street Fighter Alpha 2 (`snes_sdd1.c`). Ses registres $4800-$4807
+  (banques $00-$3F/$80-$BF) activent les canaux DMA et choisissent les quatre
+  banques de 1 Mio des fenêtres $C0-$FF (les banques LoROM gardent leur
+  miroir, avec le bit 7 de $4805/$4807 qui redirige $20-$3F/$A0-$BF) ; les
+  lectures du DMA à source fixe en $C0-$FF reçoivent le flux décompressé à la
+  volée (algorithme Golomb/PEM, état dans `machine.sdd1`, donc dans les
+  instantanés). Les lectures ROM ordinaires passent par le MMC, et le
+  recompilateur ne replie plus les constantes ROM d'une cartouche S-DD1.
+  Vérifié sur Star Ocean : la VRAM à la trame 1800 diffère de la référence
+  bsnes de 53 octets sur 65 536, et l'écran n'est plus noir.
 - **Timing du bus** : le DMA général et le HDMA volent leur temps de bus au
   CPU, compté en cycles maîtres (DMA : 18 de démarrage, 8 par canal, 8 par
   octet ; HDMA : 18 par ligne, 8 par canal, 8 par octet, 16 par pointeur

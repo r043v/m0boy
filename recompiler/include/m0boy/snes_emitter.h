@@ -28,6 +28,7 @@ struct EmitOptions {
     bool superfx = false;        /* a SuperFX attached: $6000-$7FFF is its register window */
     bool sa1 = false;            /* an SA-1 attached: $2200-$23FF and the I-RAM window */
     bool dsp1 = false;           /* a DSP-1 attached: its window overlaps the ROM banks */
+    bool sdd1 = false;           /* an S-DD1 attached: the MMC remaps its ROM banks dynamically */
     bool precise = false;        /* the slice ends after the same instruction as the interpreter's */
     size_t max_instructions = 0; /* 0: every reachable instruction */
     bool sweep = false;          /* --snes-sweep: the cartridge's call targets too */

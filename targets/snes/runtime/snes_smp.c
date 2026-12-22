@@ -126,17 +126,29 @@ static void smp_control(uint8_t v) {
              * (apu.cpp S9xSetAPUControl) */
             if (machine.s9x_idle_skip) s->ram[0xFD + t] = 0;
         }
-    if (v & 0x10) s->ports_in[0] = s->ports_in[1] = 0;
-    if (v & 0x20) s->ports_in[2] = s->ports_in[3] = 0;
+    if (v & 0x10) {
+        s->ports_in[0] = s->ports_in[1] = 0;
+        /* snes9x clears the A-RAM latches too (apu.cpp S9xSetAPUControl);
+         * the SPC700's own port reads see them through the RAM there. */
+        if (machine.s9x_idle_skip) s->ram[0xF4] = s->ram[0xF5] = 0;
+    }
+    if (v & 0x20) {
+        s->ports_in[2] = s->ports_in[3] = 0;
+        if (machine.s9x_idle_skip) s->ram[0xF6] = s->ram[0xF7] = 0;
+    }
     s->control = v;
 }
 
 static void smp_write(uint16_t at, uint8_t v) {
     /* The DSP sees the underlying RAM even where the SPC700 sees I/O —
-     * $F4-$F7 excepted when the profile routes the SPC700's port writes to
-     * the output ports only (snes9x, apumem.h S9xAPUSetByte): the A-RAM
-     * keeps its bytes there. */
-    if ((at & 0xFFFCu) != 0xF4u || machine.spc_ports_in_ram) machine.smp.ram[at] = v;
+     * except under the snes9x profile, whose S9xAPUSetByte (apumem.h)
+     * routes $F3 (DSP data), $F4-$F7 (output ports) and $FD-$FF (timer
+     * counters) to their registers without touching the A-RAM; $F1
+     * (control), $F2 (DSP address) and $F8-$FC are stored. */
+    const int skip_ports = !machine.spc_ports_in_ram && at >= 0xF4 && at <= 0xF7;
+    const int skip_s9x = machine.s9x_idle_skip &&
+        (at == 0xF3 || (at >= 0xFD && at <= 0xFF));
+    if (!skip_ports && !skip_s9x) machine.smp.ram[at] = v;
     switch (at & 0xFFF0u) {
     case 0x00F0:
         if ((at & 0xF) >= 0xA && (at & 0xF) <= 0xC && spc_stats())
@@ -742,7 +754,7 @@ static void smp_compat_set_next(int32_t clock) {
     machine.smp.compat_clock = (uint32_t)(clock + S9X_APU_CLOCK_BIAS);
 }
 
-void snes_smp_wip_line(unsigned master_clocks) {
+void snes_smp_wip_line(unsigned master_clocks, unsigned vc) {
     if (!machine.s9x_idle_skip) return;
     /* i386/cpuexec.S:372-378: at hblank_end, if APUExecuting is clear,
      * snes9x resets APU.Cycles = 0 before the WIP timer block runs. */
@@ -753,7 +765,6 @@ void snes_smp_wip_line(unsigned master_clocks) {
      * T0/T1 gain 1 on the odd post-increment V_Counter.  A target hit
      * (0 = 256) bumps the 4-bit output and restarts the stage; the C++
      * twin is cpuexec.cpp:395 but the asm block is what links. */
-    const unsigned vc = machine.scanline + 1u;
     if (machine.smp.control & 4u) {
         machine.smp.wip_phase[2] = (uint16_t)(machine.smp.wip_phase[2] + 4);
         while (machine.smp.wip_phase[2] >= smp_wip_target(2)) {
@@ -846,9 +857,9 @@ static unsigned smp_ipl_step(snes_smp_t *s, int credit, int32_t trace_clock) {
     case 0xFFE9: next = (s->psw & PSW_N) ? 0xFFEB : 0xFFDA; cycles = next == 0xFFDA ? 4 : 2; break;
     case 0xFFEB: cycles = 3; next = 0xFFED; break;
     case 0xFFED: next = (s->psw & PSW_N) ? 0xFFEF : 0xFFDA; cycles = next == 0xFFDA ? 4 : 2; break;
-    case 0xFFEF: cycles = 4; next = 0xFFF1; break;
-    case 0xFFF1: cycles = 3; next = 0xFFF3; break;
-    case 0xFFF3: cycles = 4; next = 0xFFF5; break;
+    case 0xFFEF: cycles = 5; next = 0xFFF1; break;
+    case 0xFFF1: cycles = 4; next = 0xFFF3; break;
+    case 0xFFF3: cycles = 5; next = 0xFFF5; break;
     case 0xFFF5: cycles = 4; next = 0xFFF7; break;
     case 0xFFF7: cycles = 2; next = 0xFFF8; break;
     case 0xFFF8: cycles = 2; next = 0xFFF9; break;

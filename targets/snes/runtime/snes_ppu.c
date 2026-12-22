@@ -663,8 +663,16 @@ static void mode7_line(unsigned bg, unsigned line, uint16_t *color, uint8_t *lev
     const int h = m7_clip(sext13(machine.m7_hofs) - cx);
     const int v = m7_clip(sext13(machine.m7_vofs) - cy);
     const int y = (sel & 2) ? 255 - (int)line : (int)line;
-    const int ox = ((a * h) & ~63) + ((b * v) & ~63) + ((b * y) & ~63) + cx * 256;
-    const int oy = ((c * h) & ~63) + ((d * v) & ~63) + ((d * y) & ~63) + cy * 256;
+    /* The hardware truncates each product to 1/4 pixel; Snes9x 1.43 keeps
+     * the full 32-bit sum (gfx.cpp RENDER_BACKGROUND_MODE7), so the
+     * compatibility profile must not truncate or rotated Mode 7 edges
+     * shift by a pixel sliver (Star Ocean's intro ship). */
+    const int ox = machine.s9x_idle_skip
+        ? a * h + b * v + b * y + cx * 256
+        : ((a * h) & ~63) + ((b * v) & ~63) + ((b * y) & ~63) + cx * 256;
+    const int oy = machine.s9x_idle_skip
+        ? c * h + d * v + d * y + cy * 256
+        : ((c * h) & ~63) + ((d * v) & ~63) + ((d * y) & ~63) + cy * 256;
     const unsigned msize = (r[6] & (1u << bg)) ? (r[6] >> 4) + 1u : 1u;
     const unsigned over = sel >> 6;
     unsigned block = 0, in_block = 0;
@@ -811,7 +819,13 @@ math_dots(uint16_t *restrict out, const screen_t *restrict main_screen,
         const uint16_t backdrop = (uint16_t)(from_sub & -(sub_screen->layer[x] == 5));
         const uint16_t take_sub = (uint16_t)(from_sub & ~backdrop);
         const uint16_t a = (uint16_t)(((sub_screen->color[x] & take_sub) | (fixed & ~take_sub)) & 0x7fff);
-        const uint16_t half = (uint16_t)(halve & ~clipped & ~backdrop);
+        /* Snes9x ignores the half bit when the sub screen is in use and
+         * its backdrop stands for the fixed colour, and also on the main
+         * backdrop in fixed-colour mode (where S9xUpdateScreen's backdrop
+         * pass computes COLOR_ADD/SUB(back, FixedColour), not /2) */
+        const uint16_t full_backdrop = (uint16_t)(
+            backdrop | ((uint16_t)~from_sub & (uint16_t)-(layer == 5)));
+        const uint16_t half = (uint16_t)(halve & ~clipped & ~full_backdrop);
         /* color_math() on 16 bits */
         const uint16_t differ = (uint16_t)(m ^ a);
         uint16_t full, halved;
@@ -906,8 +920,7 @@ void snes_render_line(unsigned y, uint8_t *row) {
     /* the color math ($2130 ccpp--sd): the main pixel clips to black in one
      * region, the math is prevented in another; the layers $2131 selects add
      * or subtract the sub screen or the fixed color, halved by $2131 bit 6
-     * except over a clipped pixel or the sub screen's backdrop (which
-     * stands for the fixed color) */
+     * except over a clipped pixel or when the operand is the fixed color */
     const unsigned clip = r[0x30] >> 6, prevent = (r[0x30] >> 4) & 3;
     const unsigned from_sub = r[0x30] & 2;
     const unsigned math = prevent != 3 && (r[0x31] & 0x3f);

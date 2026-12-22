@@ -70,6 +70,10 @@ typedef struct {
     /* the frame's first $4210 read that saw the flag re-anchored the count */
     int reserved_nmi_anchor; /* saved-state slot from the old Snes9x NMI heuristic */
     int irq_line;    /* the level of $4211's TIMEUP: set by the H/V timers */
+    uint8_t s9x_cur_op; /* compat: opcode being executed (read clock) */
+    int32_t s9x_rest_clock; /* compat: cycles the current instruction still bills after its bus access */
+    int irq_pending; /* compat: Snes9x IRQ_PENDING_FLAG */
+    int irq_count;   /* compat: Snes9x IRQCycleCount (3 instructions before dispatch) */
     int halted;      /* STP: the CPU stopped until the next reset */
     int waiting;     /* WAI: waits for an interrupt request */
     uint32_t wram_addr; /* the $2181-$2183 port */
@@ -226,6 +230,30 @@ typedef struct {
     uint8_t irq;         /* the GSU stopped itself: the CPU's IRQ line */
 } snes_fx_t;
 
+/* The S-DD1's register block ($4800-$4807), the MMC's four 1 MiB banks
+ * for $C0-$FF and the streaming decompressor state (snes_sdd1.c). */
+typedef struct {
+    uint8_t status, mps;
+} snes_sdd1_ctx_t;
+
+typedef struct {
+    uint8_t r4800, r4801;
+    uint8_t bank[4];            /* $4804-$4807: low 3 bits select a 1 MiB bank */
+    uint32_t im_offset;         /* the compressed stream's cursor */
+    uint8_t im_bit_count;
+    uint8_t bg_mps_count[8];
+    uint8_t bg_lps_index[8];
+    snes_sdd1_ctx_t ctx[32];
+    uint8_t cm_bitplanes_info, cm_context_bits_info;
+    uint8_t cm_current_bitplane, cm_bit_number;
+    uint16_t cm_previous_bits[8];
+    uint8_t ol_bitplanes_info;
+    uint8_t ol_r0, ol_r1, ol_r2;
+    uint8_t decomp_active;      /* a DMA channel is being served */
+    uint8_t decomp_channel;
+    uint32_t decomp_remaining;
+} snes_sdd1_t;
+
 enum { SNES_VIDEO_STARTED = 1, SNES_VIDEO_ODD = 2, SNES_VIDEO_INTERLACE = 4,
        SNES_VIDEO_RDNMI_ACK = 8 };
 
@@ -235,6 +263,8 @@ typedef struct {
     uint32_t frame_start, slice_end;
     uint16_t scanline, vblank_line;
     uint8_t frame_phase, h_match;
+    uint32_t wip_pending; /* compat: hblank-end WIP tick deferred past a movie boundary capture */
+    uint16_t wip_pending_vc;
     uint8_t video_fraction; /* master clocks beyond frame_start */
     uint8_t video_flags;
     snes_cpu_t cpu;
@@ -324,6 +354,8 @@ typedef struct {
     snes_sa1_t sa1;
     uint8_t sa1_attached;  /* the header declared an SA-1 */
     uint8_t sa1_cpu_irq;   /* the SA-1's request on the S-CPU's IRQ line */
+    snes_sdd1_t sdd1;
+    uint8_t sdd1_attached; /* the header declared an S-DD1 */
     uint32_t frames;
     uint32_t apu_at;       /* the video clock the S-SMP has been run to */
 } snes_t;
@@ -374,7 +406,12 @@ static inline int32_t snes_spin(snes_cpu_t *cpu, int32_t budget, uint32_t extra)
     return budget - (int32_t)(3u * laps) - owed;
 }
 void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_bytes, int dsp1, int sa1,
-               int fx);
+               int fx, int sdd1);
+/* the S-DD1 (snes_sdd1.c) */
+void snes_sdd1_reset(void);
+uint8_t snes_sdd1_io_read(uint16_t off);
+void snes_sdd1_io_write(uint16_t off, uint8_t v);
+int snes_sdd1_dma_read(uint32_t at, uint8_t *out);
 /* the DSP-1's registers on the bus (snes_dsp1.c) */
 void snes_dsp1_reset(void);
 uint8_t snes_dsp1_dr_read(void);
@@ -525,6 +562,7 @@ extern unsigned long long snes_billed_total;
  * writes through snes_smp_port_write. */
 void snes_apu_run(uint32_t cpu_cycles);
 void snes_apu_compat_run(int32_t clock, int cpu_idle);
+unsigned snes_s9x_c6_cycles(uint8_t op);
 void snes_s9x_mark_data_read(uint32_t address);
 unsigned snes_s9x_slice_fraction(void);
 /* run the S-SMP up to the CPU's present cycle: before every port access and
@@ -535,7 +573,7 @@ void snes_smp_ipl_start(void);
 void snes_smp_port_write(unsigned n, uint8_t v);
 /* compat: the WIP scanline timers (call at each line's end event, with the
  * post-increment V_Counter as snes9x's .hblank_end sees it) */
-void snes_smp_wip_line(unsigned master_clocks);
+void snes_smp_wip_line(unsigned master_clocks, unsigned vc);
 /* diagnosis only: per-frame S-SMP throttle counters to stderr when
  * DEEPEEL_SNES_SPC_STATS is set (call at the frame's start) */
 void snes_smp_frame_stats(unsigned frame);

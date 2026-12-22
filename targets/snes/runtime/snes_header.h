@@ -34,6 +34,11 @@ static inline int snes_header_sa1(const uint8_t *rom, uint32_t bytes, int map) {
     const unsigned type = snes_header_byte(rom, bytes, map, 0x16);
     return (type & 0xF0u) == 0x30u && (type & 0x0Fu) >= 2;
 }
+/* chipset $4x: S-DD1 (Star Ocean, Street Fighter Alpha 2) */
+static inline int snes_header_sdd1(const uint8_t *rom, uint32_t bytes, int map) {
+    const unsigned type = snes_header_byte(rom, bytes, map, 0x16);
+    return (type & 0xF0u) == 0x40u;
+}
 
 /* 0 LoROM, 1 HiROM, 2 ExHiROM: which of the header slots holds a header whose
  * map mode agrees */

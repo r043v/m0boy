@@ -334,9 +334,13 @@ void snes_dsp_sample(void) {
     for (unsigned c = 0; c < 2; c++) {
         const int fb = (int16_t)(d->echo_feed[c] + ((echo_in[c] * (int8_t)GREG(0x0D)) >> 7)) & ~1;
         if (!(flg & 0x20)) { /* ECEN: the buffer takes the feedback */
-            const uint16_t at = (uint16_t)((GREG(0x6D) << 8) + d->echo_offset - 4 + c * 2);
-            machine.smp.ram[at] = (uint8_t)fb;
-            machine.smp.ram[(uint16_t)(at + 1)] = (uint8_t)(fb >> 8);
+            /* Snes9x 1.43 keeps the echo in its own Echo[] buffer and never
+             * writes it back into the A-RAM (soundux.cpp S9xMixSamples). */
+            if (!machine.s9x_idle_skip) {
+                const uint16_t at = (uint16_t)((GREG(0x6D) << 8) + d->echo_offset - 4 + c * 2);
+                machine.smp.ram[at] = (uint8_t)fb;
+                machine.smp.ram[(uint16_t)(at + 1)] = (uint8_t)(fb >> 8);
+            }
         }
         d->echo_feed[c] = 0;
     }

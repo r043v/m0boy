@@ -120,6 +120,8 @@ static const uint8_t s9x_c6[256] = {
  0,  1,  1,  1,  0,  0,  1,  0,  1,  0,  1,  2,  0,  0,  1,  0,
  1,  0,  0,  2,  0,  1,  2,  0,  1,  0,  2,  1,  1,  0,  1,  0,
  };
+unsigned snes_s9x_c6_cycles(uint8_t op) { return (unsigned)s9x_c6[op] * 6u; }
+
 
 /* snes9x 1.43's MemorySpeed (memmap.cpp ResetSpeedMap/FixROMSpeed): the
  * master-clock cost of one byte in the four-kilobyte blocks of the map.
@@ -514,12 +516,27 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
                 if (!machine.s9x_idle_skip || cpu != &machine.cpu) continue;
             }
         }
-        if (!prefetched && cpu->irq_line && !(p_ & SNES_P_I)) {
-            INTERRUPT(cpu->vec_custom ? cpu->vec_irq : (e_ ? 0xFFFE : 0xFFEE));
-            if (machine.s9x_idle_skip) { cpu->slow += e_ ? 6u : 12u; budget -= snes_settle(cpu); }
-            else budget -= e_ ? 7 : 8;
-            SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
-            if (!machine.s9x_idle_skip || cpu != &machine.cpu) continue;
+        {
+            int take_irq = 0;
+            if (!prefetched) {
+                if (machine.s9x_idle_skip && cpu == &machine.cpu) {
+                    if (cpu->irq_pending) {
+                        if (cpu->irq_count > 0) {
+                            cpu->irq_count--;
+                            if (cpu->irq_count == 0 && (p_ & SNES_P_I)) cpu->irq_count = 1;
+                        } else if (cpu->irq_line && !(p_ & SNES_P_I)) {
+                            take_irq = 1;
+                        }
+                    }
+                } else if (cpu->irq_line && !(p_ & SNES_P_I)) take_irq = 1;
+            }
+            if (take_irq) {
+                INTERRUPT(cpu->vec_custom ? cpu->vec_irq : (e_ ? 0xFFFE : 0xFFEE));
+                if (machine.s9x_idle_skip) { cpu->slow += e_ ? 6u : 12u; budget -= snes_settle(cpu); }
+                else budget -= e_ ? 7 : 8;
+                SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_);
+                if (!machine.s9x_idle_skip || cpu != &machine.cpu) continue;
+            }
         }
         const uint16_t pc0 = pc_;
         if (machine.sa1.active) {
@@ -533,6 +550,7 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         /* the coprocessors' register accesses sync on cpu->cycles, so the
          * count must be current mid-slice, not committed at the exit */
         const unsigned op_ = prefetched ? machine.mdma_prefetch : OP8(0);
+        if (machine.s9x_idle_skip && cpu == &machine.cpu) cpu->s9x_cur_op = (uint8_t)op_;
         if (machine.s9x_idle_skip && cpu == &machine.cpu)
             cpu->s9x_op_pc = (uint32_t)k_ << 16 | pc0;
 #ifdef SNES_TRACE
@@ -556,6 +574,17 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
             budget -= fetch_cost_;
         }
         cpu->cycles = (uint32_t)(until - budget);
+        if (machine.s9x_idle_skip && cpu == &machine.cpu) {
+            unsigned units = s9x_ms[op_];
+            if (op_ == 0x09 || op_ == 0x29 || op_ == 0x49 || op_ == 0x69 ||
+                op_ == 0x89 || op_ == 0xA9 || op_ == 0xC9 || op_ == 0xE9)
+                units += MF ? 0u : 1u;
+            if (op_ == 0xA0 || op_ == 0xA2 || op_ == 0xC0 || op_ == 0xE0)
+                units += XF ? 0u : 1u;
+            int32_t rest = (int32_t)(units * ms_);
+            if (!((op_ & 0x1F) == 0x10 || op_ == 0x80)) rest += (int32_t)s9x_c6[op_] * 6;
+            cpu->s9x_rest_clock = rest;
+        }
         left = 2;
         switch (op_) {
         /* ---- ORA/AND/EOR/ADC/SBC/LDA/CMP, the A operand ---- */
@@ -942,19 +971,19 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
         case 0x62: left = 6; { const unsigned t_ = OP16(1); PUSH16((uint16_t)(pc_ + 3 + (int16_t)t_)); } pc_ += 3; break; /* PER */
         /* ---- jumps, calls, returns ---- */
         case 0x4C: pc_ = (uint16_t)OP16(1); left = 3; pc_set = 1; break;
-        case 0x6C: { const uint16_t ptr_ = (uint16_t)OP16(1); /* the pointer in the program bank, the 6502's page-wrap bug kept */
-            pc_ = (uint16_t)(rd((uint32_t)k_ << 16 | ptr_) |
-                             rd((uint32_t)k_ << 16 | (uint16_t)((ptr_ & 0xFF00u) | ((ptr_ + 1) & 0xFFu))) << 8);
+        case 0x6C: { const uint16_t ptr_ = (uint16_t)OP16(1); /* the pointer in bank 0, the 6502's page-wrap bug kept */
+            pc_ = (uint16_t)(rd(ptr_) |
+                             rd((uint16_t)((ptr_ & 0xFF00u) | ((ptr_ + 1) & 0xFFu))) << 8);
             left = 5; pc_set = 1; SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_); break; }
         case 0x7C: { const uint16_t ptr_ = (uint16_t)(OP16(1) + (XF ? (x_ & 0xFF) : x_));
             pc_ = (uint16_t)(rd((uint32_t)k_ << 16 | ptr_) |
                              rd((uint32_t)k_ << 16 | (uint16_t)(ptr_ + 1)) << 8);
             left = 6; pc_set = 1; SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_); break; }
         case 0xDC: { const uint16_t ptr_ = (uint16_t)OP16(1);
-            const unsigned lo_ = rd((uint32_t)k_ << 16 | ptr_),
-                           hi_ = rd((uint32_t)k_ << 16 | (uint16_t)(ptr_ + 1));
-            k_ = rd((uint32_t)k_ << 16 | (uint16_t)(ptr_ + 2));
-            pc_ = (uint16_t)(lo_ | hi_ << 8); /* JMP [abs], the pointer in the program bank */
+            const unsigned lo_ = rd(ptr_),
+                           hi_ = rd((uint16_t)(ptr_ + 1));
+            k_ = rd((uint16_t)(ptr_ + 2));
+            pc_ = (uint16_t)(lo_ | hi_ << 8); /* JMP [abs], the pointer in bank 0 */
             left = 6; pc_set = 1; SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_); break; }
         case 0x5C: { const uint32_t dest_ = OP24(1); k_ = (uint8_t)(dest_ >> 16); pc_ = (uint16_t)dest_; /* JML */
             left = 4; pc_set = 1; SNES_DYN_HOOK((uint32_t)k_ << 16 | pc_); break; }
