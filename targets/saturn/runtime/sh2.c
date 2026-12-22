@@ -1384,8 +1384,8 @@ static void group4(Saturn *s, uint16_t op, unsigned n, unsigned m)
     }
 }
 
-#ifdef SATURN_NATIVE_HEADER
-__attribute__((always_inline))
+#if defined(SATURN_NATIVE_HEADER) || defined(SATURN_CODE_HEADER)
+__attribute__((always_inline))   // at the constant opcodes of the specialised and recompiled entries, the switch folds away
 #endif
 static inline void sequential(Saturn *s, uint16_t op, uint32_t pc_operand)
 {
