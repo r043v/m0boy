@@ -25,6 +25,21 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
     uint8_t seen[65536] = {0};
     if (!flags || steps > 4) fast.code_seen = seen;
     fast.state.slave_on = fast.state.slave_wait = 1;
+    if (flags & 256) {
+        // The slave is polling FTCSR. Vary its lead across both sides
+        // of the trace boundary, including the aligned fetch stall.
+        const uint32_t slave_pc = SATURN_WRAM_H + 0x5000;
+        const uint8_t code[] = {0x60,0x20, 0x20,0x18, 0x8d,0xfc, 0x74,1};
+        if (!saturn_load(&fast, slave_pc, code, sizeof code)) return 0;
+        fast.state.slave_wait = 0;
+        fast.state.slave_cycles = flags >> 9;
+        SaturnCpu *slave = &fast.state.sh2[1].cpu;
+        slave->pc = slave_pc;
+        slave->stop = SATURN_RUNNING;
+        slave->sr = 0xf0;
+        slave->r[1] = 128;
+        slave->r[2] = 0xfffffe11u;
+    }
     fast.bus_cache = 1;
     fast.sh->ma_until = flags & 8 ? 2 : 0;
     if (steps > 4) fast.state.snd.on = 0;
@@ -57,7 +72,9 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
     saturn_select(&reference, 0);
     reference.interp_only = 1;
     if (saturn_run(&fast, steps, UINT64_MAX) != steps) return 0;
-    if (!(flags & 7) && deadline == 9 && steps == 4 && fast.native_steps != 4) return 0;
+    if ((flags & 256) && !poll && deadline == 9 && steps == 4 &&
+        !!fast.native_steps != ((flags >> 9) >= (flags & 8 ? 6u : 4u))) return 0;
+    if (!(flags & 263) && deadline == 9 && steps == 4 && fast.native_steps != 4) return 0;
     if (!flags && steps == 4 && (poll ? (!seen[0x4310] || !seen[0x8902] || !seen[0x2018] || !seen[0x89fa] || seen[0x6020]) :
         (!seen[0xe00a] || !seen[0x301c] || !seen[0x4000] || !seen[0x6203]))) return 0;
     if ((flags & 128) && (c->sr & 0xf0) != 0xc0) return 0;
@@ -123,6 +140,15 @@ int main(void)
                 return 1;
             }
     }
+    for (unsigned lead = 0; lead <= 9; ++lead)
+        for (unsigned stall = 0; stall <= 8; stall += 8)
+            for (unsigned d = 3; d <= 9; ++d)
+                for (unsigned poll = 0; poll < 2; ++poll)
+                    if (!check(poll, 256 | (lead << 9) | stall, d, 4)) {
+                        fprintf(stderr, "slave lead mismatch lead=%u stall=%u deadline=%u poll=%u\n",
+                                lead, stall, d, poll);
+                        return 1;
+                    }
     for (unsigned p = 0; p < 2; ++p)
         for (unsigned f = 0; f < 16; ++f)
             for (unsigned d = 3; d <= 9; d += 3)

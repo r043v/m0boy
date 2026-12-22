@@ -2625,7 +2625,7 @@ static inline void blk_ftcsr(Saturn *s, SaturnCpu *c, uint32_t pc, unsigned op, 
 #if __has_include("saturn_blocks.inc")
 static inline int trace_ready(const Saturn *s, int defer, unsigned cost, unsigned *wait)
 {
-    if (!defer || s->extra_cycles || s->dly_adjust || s->owed >= s->deadline) return 0;
+    if (s->bus_halt || s->extra_cycles || s->dly_adjust || s->owed >= s->deadline) return 0;
     // Both trace shapes fetch two consecutive words first. Only the
     // aligned fetch can stall, one cycle later when starting at PC & 2.
     uint64_t delay = 0;
@@ -2635,6 +2635,14 @@ static inline int trace_ready(const Saturn *s, int defer, unsigned cost, unsigne
     }
     const unsigned budget = s->deadline - s->owed;
     if (cost >= budget || delay >= budget - cost) return 0;
+    if (!defer) {
+        // A running slave may already have completed a long step. Every
+        // intermediate catch-up must be a no-op, including fetch stalls.
+        const uint64_t now = cpu_now(s);
+        if (!s->state.slave_on || s->state.slave_wait || s->state.master_ici ||
+            s->state.sh2[1].cpu.stop != SATURN_RUNNING || s->state.slave_cycles <= now ||
+            s->state.slave_cycles - now < cost + delay) return 0;
+    }
     *wait = (unsigned)delay;
     return 1;
 }
