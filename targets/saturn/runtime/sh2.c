@@ -2671,10 +2671,17 @@ static inline void blk_ftcsr(Saturn *s, SaturnCpu *c, uint32_t pc, unsigned op, 
 #define TRACE_ADD(field, amount) ((void)0)
 #endif
 #define TRACE_FAIL(field) do { TRACE_ADD(field, 1); return 0; } while (0)
+// MOV.B @Rm,R0 with Rm = FTCSR, TST Rn,R0, BT/S back to the load, ADD #imm in the slot.
+static inline int poll_loop(const uint8_t *b, const SaturnCpu *c)
+{
+    return b[0] == 0x60 && !(b[1] & 15) && c->r[b[1] >> 4] == 0xfffffe11u &&
+           b[2] == 0x20 && (b[3] & 15) == 8 && b[4] == 0x8d && b[5] == 0xfc && (b[6] >> 4) == 7;
+}
+
 // Only register operations run on the master. The slave can therefore
 // catch up once at trace exit if every step up to that clock is private.
-// An aligned FTCSR load blocks the aligned BT/S fetch for at least 12
-// cycles. Never assume which way it branches or execute past its slot.
+// An FTCSR load blocks the next aligned fetch for at least 12 cycles.
+// Never assume which way it branches or execute past its slot.
 static int trace_slave_poll(const Saturn *s, uint64_t end)
 {
     const SaturnSh2 *sh = &s->state.sh2[1];
@@ -2684,16 +2691,20 @@ static int trace_slave_poll(const Saturn *s, uint64_t end)
         sh->irq_pending || sh->irq_pipe || c->addr_err_pending || (c->sr & 0xf0u) != 0xf0u ||
         s->interp_only || s->observe || s->observe_opcode || s->probe || s->block_sample ||
         s->in_dmac || bus_uncached_read || UNLIKELY_DIAG()) return 0;
-    const uint32_t base = c->pc & ~3u;
-    if ((c->pc & 1u) || base - SATURN_WRAM_H > SATURN_WRAM_SIZE - 8u) return 0;
-    const uint8_t *b = work_ram(s, base);
-    if (b[0] == 0x8d && b[1] == 0xfc && !(c->pc & 2u))
-        return (b[2] >> 4) == 7 && sh->ma_until >= end && sh->ma_until - start < 65536;
-    if (b[0] != 0x60 || (b[1] & 15) || c->r[b[1] >> 4] != 0xfffffe11u ||
-        b[2] != 0x20 || (b[3] & 15) != 8 || b[4] != 0x8d || b[5] != 0xfc ||
-        (b[6] >> 4) != 7) return 0;
-    return (c->pc & 2u) ? sh->ma_until >= end && sh->ma_until - start < 65536 :
-           sh->ma_until <= start;
+    const uint32_t pc = c->pc;
+    const int stalled = sh->ma_until >= end && sh->ma_until - start < 65536;
+    if ((pc & 1u) || pc - SATURN_WRAM_H > SATURN_WRAM_SIZE - 8u) return 0;
+    if (!(pc & 2u)) {
+        const uint8_t *b = work_ram(s, pc);
+        if (b[0] == 0x8d && b[1] == 0xfc) return (b[2] >> 4) == 7 && stalled;
+    }
+    // The loop starts at either half of a longword. Its load is at the
+    // slave PC, or two bytes before it at the test. The test is stalled
+    // by the load, an unaligned branch (PC & 2) never is.
+    const uint8_t *b = work_ram(s, pc - 2u);
+    if (pc >= SATURN_WRAM_H + 2u && poll_loop(b, c) && stalled) return 1;
+    b += 2;
+    return poll_loop(b, c) && sh->ma_until <= start;
 }
 
 static inline int trace_ready(Saturn *s, int defer, unsigned cost, unsigned *wait)
