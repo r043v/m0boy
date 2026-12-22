@@ -72,6 +72,11 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
     saturn_select(&reference, 0);
     reference.interp_only = 1;
     if (saturn_run(&fast, steps, UINT64_MAX) != steps) return 0;
+    if (fast.trace_stats.candidates != fast.trace_stats.accepted + fast.trace_stats.budget +
+        fast.trace_stats.timing + fast.trace_stats.deadline + fast.trace_stats.slave +
+        fast.trace_stats.operands + fast.trace_stats.changed) return 0;
+    if (!flags && deadline == 9 && steps == 4 &&
+        (fast.trace_stats.potential != 4 || fast.trace_stats.executed != 4)) return 0;
     if ((flags & 256) && !poll && deadline == 9 && steps == 4 &&
         !!fast.native_steps != ((flags >> 9) >= (flags & 8 ? 6u : 4u))) return 0;
     if (!(flags & 263) && deadline == 9 && steps == 4 && fast.native_steps != 4) return 0;

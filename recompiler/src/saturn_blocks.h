@@ -68,10 +68,14 @@ inline void emit(std::ostream& out, std::vector<std::string>& rows, unsigned lim
             bytes.substr(16, 4) == "89fa") {
             unsigned counter = std::stoul(bytes.substr(1, 1), nullptr, 16);
             code << "case " << pc + 6 << "u:\n"
-                << "    if (max_steps < 4 || !trace_ready(s, defer, 3 + SH2_COND_TAKE, &wait) || (r[0] & r[1]) || r["
-                << counter << "] == 1 || memcmp(work_ram(s, pc) - 6, \"";
+                << "    TRACE_ADD(candidates, 1); TRACE_ADD(potential, 4);\n"
+                << "    if (max_steps < 4) { TRACE_ADD(budget, 1); break; }\n"
+                << "    if (!trace_ready(s, defer, 3 + SH2_COND_TAKE, &wait)) break;\n"
+                << "    if ((r[0] & r[1]) || r["
+                << counter << "] == 1) { TRACE_ADD(operands, 1); break; }\n"
+                << "    if (memcmp(work_ram(s, pc) - 6, \"";
             for (unsigned j = 0; j < 10; ++j) code << "\\x" << bytes.substr(2*j, 2);
-            code << "\", 10)) break;\n";
+            code << "\", 10)) { TRACE_ADD(changed, 1); break; }\n";
             if (bytes.substr(8, 4) == "6020" && counter > 2)
                 code << "    if (max_steps >= 5 && r[2] == 0xfffffe11u && !s->in_dmac && !bus_uncached_read && !s->block_sample) {\n"
                     << "        *done += trace_poll(s, max_steps, from, " << counter << ", wait); return;\n    }\n";
@@ -91,9 +95,12 @@ inline void emit(std::ostream& out, std::vector<std::string>& rows, unsigned lim
         }
         if (n < 3) continue;
         code << "case 0x" << row.substr(8, 8) << "u:\n"
-            << "    if (max_steps < " << n << " || !trace_ready(s, defer, " << n << ", &wait) || memcmp(work_ram(s, pc), \"";
+            << "    TRACE_ADD(candidates, 1); TRACE_ADD(potential, " << n << ");\n"
+            << "    if (max_steps < " << n << ") { TRACE_ADD(budget, 1); break; }\n"
+            << "    if (!trace_ready(s, defer, " << n << ", &wait)) break;\n"
+            << "    if (memcmp(work_ram(s, pc), \"";
         for (unsigned j = 0; j < 2*n; ++j) code << "\\x" << bytes.substr(2*j, 2);
-        code << "\", " << 2*n << ")) break;\n    if (s->code_seen) ";
+        code << "\", " << 2*n << ")) { TRACE_ADD(changed, 1); break; }\n    if (s->code_seen) ";
         std::set<std::string> seen;
         for (unsigned j = 0; j < n; ++j) {
             const auto word = bytes.substr(4*j, 4);

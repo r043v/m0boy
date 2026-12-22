@@ -103,6 +103,20 @@ static void watch_access(void *user, SaturnAccess access, uint32_t addr, uint8_t
         printf("write %08x <- %02x at pc=%08x\n", (unsigned)addr, value, (unsigned)s->sh->cpu.pc);
 }
 
+static void report_traces(const Saturn *s)
+{
+#ifdef SATURN_TRACE_PROFILE
+#define STAT(field) fprintf(stderr, " " #field "=%" PRIu64, s->trace_stats.field)
+    fputs("master_traces", stderr);
+    STAT(entries); STAT(candidates); STAT(potential); STAT(accepted); STAT(executed);
+    STAT(budget); STAT(timing); STAT(deadline); STAT(slave); STAT(operands); STAT(changed);
+    fputc('\n', stderr);
+#undef STAT
+#else
+    (void)s;
+#endif
+}
+
 int main(int argc, char **argv)
 {
     uint32_t addr = 0, entry = 0, steps = 100000;
@@ -218,7 +232,11 @@ int main(int argc, char **argv)
     (void)headless;
 #endif
     const char *blocks = getenv("SATURN_BLOCK_PROFILE");
-    if (blocks && *blocks) {
+    int profile_blocks = blocks && *blocks;
+#ifdef SATURN_TRACE_PROFILE
+    profile_blocks = 1;
+#endif
+    if (profile_blocks) {
         const char *cpu = getenv("SATURN_BLOCK_CPU");
         const char *first = getenv("SATURN_BLOCK_FIRST"), *end = getenv("SATURN_BLOCK_END");
         uint32_t lo = 0, hi = 0;
@@ -230,6 +248,8 @@ int main(int argc, char **argv)
         s->block_cpu = cpu && !strcmp(cpu, "slave");
         s->block_first = lo;
         s->block_end = hi;
+    }
+    if (blocks && *blocks) {
         samples = calloc(65536, sizeof *samples);
         block_file = fopen(blocks, "w");
         if (!samples || !block_file || atexit(save_blocks)) return 2;
@@ -253,6 +273,7 @@ int main(int argc, char **argv)
         const char *base = strrchr(argv[1], '/');
         const int status = saturn_window_play(s, base ? base + 1 : argv[1], sound);
         if (nvram && !saturn_nvram_save(s, nvram)) { perror(nvram); return 2; }
+        report_traces(s);
         return status;
     }
 #else
@@ -405,6 +426,7 @@ int main(int argc, char **argv)
         printf("frame %llu display %s\n", (unsigned long long)s->state.frame, off < 0 ? "off" : "on");
         free(px);
     }
+    report_traces(s);
     if (getenv("SATURN_NATIVE_STATS")) fprintf(stderr, "native SH-2 words=%" PRIu64 "\n", s->native_steps);
     const int ok = c->stop == SATURN_RUNNING || c->stop == SATURN_SLEEP;
     free(s);

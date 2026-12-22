@@ -2623,9 +2623,18 @@ static inline void blk_ftcsr(Saturn *s, SaturnCpu *c, uint32_t pc, unsigned op, 
 }
 
 #if __has_include("saturn_blocks.inc")
-static inline int trace_ready(const Saturn *s, int defer, unsigned cost, unsigned *wait)
+#ifdef SATURN_TRACE_PROFILE
+#define TRACE_ADD(field, amount) do { \
+    if (!s->trace_valid && s->state.frame >= s->block_first && (!s->block_end || s->state.frame < s->block_end)) \
+        s->trace_stats.field += (amount); \
+} while (0)
+#else
+#define TRACE_ADD(field, amount) ((void)0)
+#endif
+#define TRACE_FAIL(field) do { TRACE_ADD(field, 1); return 0; } while (0)
+static inline int trace_ready(Saturn *s, int defer, unsigned cost, unsigned *wait)
 {
-    if (s->bus_halt || s->extra_cycles || s->dly_adjust || s->owed >= s->deadline) return 0;
+    if (s->bus_halt || s->extra_cycles || s->dly_adjust || s->owed >= s->deadline) TRACE_FAIL(timing);
     // Both trace shapes fetch two consecutive words first. Only the
     // aligned fetch can stall, one cycle later when starting at PC & 2.
     uint64_t delay = 0;
@@ -2634,14 +2643,14 @@ static inline int trace_ready(const Saturn *s, int defer, unsigned cost, unsigne
         if (s->sh->ma_until > fetch) delay = s->sh->ma_until - fetch;
     }
     const unsigned budget = s->deadline - s->owed;
-    if (cost >= budget || delay >= budget - cost) return 0;
+    if (cost >= budget || delay >= budget - cost) TRACE_FAIL(deadline);
     if (!defer) {
         // A running slave may already have completed a long step. Every
         // intermediate catch-up must be a no-op, including fetch stalls.
         const uint64_t now = cpu_now(s);
         if (!s->state.slave_on || s->state.slave_wait || s->state.master_ici ||
             s->state.sh2[1].cpu.stop != SATURN_RUNNING || s->state.slave_cycles <= now ||
-            s->state.slave_cycles - now < cost + delay) return 0;
+            s->state.slave_cycles - now < cost + delay) TRACE_FAIL(slave);
     }
     *wait = (unsigned)delay;
     return 1;
@@ -2658,6 +2667,7 @@ static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
     const uint32_t pc = c->pc;
     const uint64_t frame = s->state.frame;
     unsigned ran = 0;
+    TRACE_ADD(accepted, 1);
     s->trace_valid = 1;
     if (s->code_seen) {
         s->code_seen[0x2018] = s->code_seen[0x89fa] = 1;
@@ -2705,6 +2715,7 @@ static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
              c->r[counter] != 1 && chainable(s) &&
              trace_ready(s, blk_defer_slave(s), 3 + SH2_COND_TAKE, &wait));
     s->trace_valid = 0;
+    TRACE_ADD(executed, ran);
     return ran;
 }
 #endif
@@ -2729,10 +2740,13 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
         const uint32_t pc = c->pc;
         unsigned cost = 0, wait = 0;
         uint32_t next_pc = pc;
+        TRACE_ADD(entries, 1);
         switch (pc) {
 #include "saturn_blocks.inc"
         }
         if (n) {
+            TRACE_ADD(accepted, 1);
+            TRACE_ADD(executed, n);
             *from = next_pc - 2;
             c->pc = next_pc;
             c->pending_load = 0;
