@@ -2713,7 +2713,8 @@ static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
     /* Both detectors only inspect live state. Reject a running slave
      * first, before decoding a master loop that cannot be batched. */
     if (s->state.slave_on && !s->state.slave_wait && s->state.sh2[1].cpu.stop == SATURN_RUNNING &&
-        (s->state.sh2[1].irq_pending || !slave_waits(s, &s->state.sh2[1].cpu, s->state.sh2[1].onchip)))
+        (s->state.sh2[1].irq_pending || !slave_waits(s, &s->state.sh2[1].cpu, s->state.sh2[1].onchip)) &&
+        !slave_park(s, s->state.slave_cycles))   /* the FTCSR park: nothing the slave does can be seen either */
         return 0;
     const unsigned found = wait_loop(s, &s->sh->cpu, s->sh->onchip), n = found & (WAIT_PURE - 1u);
     if (!found) return 0;
