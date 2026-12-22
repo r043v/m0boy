@@ -7,7 +7,26 @@
 #include <string.h>
 #ifndef _WIN32
 #include <sys/mman.h>
+#else
+#include <io.h>
+#include <windows.h>
 #endif
+
+static void *map_track(FILE *file, size_t length)
+{
+    if (!length) return NULL;
+#ifdef _WIN32
+    HANDLE fd = (HANDLE)_get_osfhandle(_fileno(file));
+    HANDLE mapping = CreateFileMappingW(fd, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!mapping) return NULL;
+    void *view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, length);
+    CloseHandle(mapping);
+    return view;
+#else
+    void *view = mmap(NULL, length, PROT_READ, MAP_PRIVATE, fileno(file), 0);
+    return view == MAP_FAILED ? NULL : view;
+#endif
+}
 
 #define SECTOR 2048u
 
@@ -149,14 +168,11 @@ static int image_open_data(SaturnImage *image, const char *path, uint32_t load,
             }
         }
     }
-#ifndef _WIN32
-    if (ok && f && image->sector_size) {   // a disc: map it for the CD block (failure leaves the drive empty)
-        fseek(f, 0, SEEK_END);
-        const size_t length = (size_t)ftell(f);   // the reads above moved the position
-        void *map = length ? mmap(NULL, length, PROT_READ, MAP_PRIVATE, fileno(f), 0) : MAP_FAILED;
-        if (map != MAP_FAILED) { image->disc = map; image->disc_size = length; }
+    if (ok && f && image->sector_size && !fseek(f, 0, SEEK_END)) {
+        long length = ftell(f);
+        if (length > 0) image->disc = map_track(f, (size_t)length);
+        if (image->disc) image->disc_size = (size_t)length;
     }
-#endif
     if (f) fclose(f);
     if (!ok) {
         if (error_size) snprintf(error, error_size, "%s: %s", path, reason);
@@ -261,14 +277,11 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
         goto fail;
     }
     if (*mode2_path) {
-#ifndef _WIN32
         FILE *bin = fopen(mode2_path, "rb");
         if (bin) {
-            void *map = mmap(NULL, toc.mode2_size, PROT_READ, MAP_PRIVATE, fileno(bin), 0);
+            toc.mode2_bin = map_track(bin, toc.mode2_size);
             fclose(bin);
-            if (map != MAP_FAILED) toc.mode2_bin = map;
         }
-#endif
         if (!toc.mode2_bin) {
             saturn_image_close(image);
             if (error_size) snprintf(error, error_size, "%s: cannot map MODE2 track", mode2_path);
@@ -308,6 +321,9 @@ void saturn_image_close(SaturnImage *image)
 #ifndef _WIN32
     if (image->toc.mode2_bin) munmap((void *)image->toc.mode2_bin, image->toc.mode2_size);
     if (image->disc) munmap((void *)image->disc, image->disc_size);
+#else
+    if (image->toc.mode2_bin) UnmapViewOfFile(image->toc.mode2_bin);
+    if (image->disc) UnmapViewOfFile(image->disc);
 #endif
     free(image->bytes);
     free(image->data_path);
