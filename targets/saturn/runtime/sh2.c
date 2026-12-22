@@ -2204,6 +2204,16 @@ void slave_skip_wait(Saturn *s, uint64_t target)
     }
 }
 
+/* Sample instruction candidates independently of permission to defer
+ * the slave. Never cross a WRAM bank boundary for the 16-byte snapshot. */
+static void sample_candidate(const Saturn *s, uint32_t pc)
+{
+    if (s->state.frame < s->block_first || (s->block_end && s->state.frame >= s->block_end) ||
+        (pc & 1u) || (pc & (SATURN_WRAM_SIZE - 1u)) > SATURN_WRAM_SIZE - 16u) return;
+    const uint8_t *code = work_ram(s, pc);
+    if (code) s->block_sample(pc, code);
+}
+
 /* Input capture poll on the slave: MOV.B @Rm,R0, TST Rn,R0,
  * BT/S back with ADD #imm,Rk. The master may write between any two
  * steps, so read the live word at each entry and stop at its clock. */
@@ -2269,6 +2279,7 @@ void slave_catch_up_run(Saturn *s)
                 const uint64_t gap = target - s->state.slave_cycles;
                 saturn_devices_tick(s, gap > 0x10000 ? 0x10000u : (unsigned)gap);
             } else {
+                if (s->block_sample && s->block_cpu == 1) sample_candidate(s, s->sh->cpu.pc);
                 if (!slave_poll_step(s)) step_inner(s, 0);
                 if (slave_debug()) slave_steps++;
             }
@@ -2701,8 +2712,7 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
     SaturnCpu *c = &s->sh->cpu;
     uint32_t *r = c->r;
     const int defer = !s->bus_halt && blk_defer_slave(s);
-    if (s->block_sample && defer && (c->pc & (SATURN_WRAM_SIZE - 1u)) <= SATURN_WRAM_SIZE - 16u)
-        s->block_sample(c->pc, work_ram(s, c->pc));
+    if (s->block_sample && !s->block_cpu) sample_candidate(s, c->pc);
     uint32_t n = 0;
 #if __has_include("saturn_blocks.inc")
     // chain() already validated the PC, IRQ state and observers. A trace

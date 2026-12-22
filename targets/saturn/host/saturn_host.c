@@ -11,11 +11,15 @@
 typedef struct { uint32_t pc, hits; uint8_t code[16]; } BlockSample;
 static BlockSample *samples;
 static FILE *block_file;
+static unsigned long long dropped_samples;
 
 static void sample_block(uint32_t pc, const uint8_t *code)
 {
-    unsigned i = ((pc >> 1) ^ (pc >> 17)) & 65535;
-    for (unsigned j = 0; j < 8; ++j) {
+    // Mix the first words too: overlays can share a logical PC.
+    uint32_t word;
+    memcpy(&word, code, sizeof word);
+    unsigned i = ((pc ^ word) * 2654435761u) >> 16;
+    for (unsigned j = 0; j < 32; ++j) {
         BlockSample *b = &samples[(i + j) & 65535];
         if (!b->hits) { b->pc = pc; memcpy(b->code, code, 16); }
         if (b->pc == pc && !memcmp(b->code, code, 16)) {
@@ -23,6 +27,7 @@ static void sample_block(uint32_t pc, const uint8_t *code)
             return;
         }
     }
+    ++dropped_samples;
 }
 
 static void save_blocks(void)
@@ -35,6 +40,7 @@ static void save_blocks(void)
         for (unsigned j = 0; j < 16; ++j) fprintf(block_file, "%02x", b->code[j]);
         fputc('\n', block_file);
     }
+    if (dropped_samples) fprintf(stderr, "block profile: %llu samples dropped (collisions)\n", dropped_samples);
     fclose(block_file);
     free(samples);
 }
@@ -213,6 +219,17 @@ int main(int argc, char **argv)
 #endif
     const char *blocks = getenv("SATURN_BLOCK_PROFILE");
     if (blocks && *blocks) {
+        const char *cpu = getenv("SATURN_BLOCK_CPU");
+        const char *first = getenv("SATURN_BLOCK_FIRST"), *end = getenv("SATURN_BLOCK_END");
+        uint32_t lo = 0, hi = 0;
+        if ((cpu && strcmp(cpu, "master") && strcmp(cpu, "slave")) ||
+            (first && (!*first || !read_number(first, &lo))) || (end && (!read_number(end, &hi) || hi <= lo))) {
+            fprintf(stderr, "block profile: expected master or slave and a nonempty frame interval\n");
+            return 2;
+        }
+        s->block_cpu = cpu && !strcmp(cpu, "slave");
+        s->block_first = lo;
+        s->block_end = hi;
         samples = calloc(65536, sizeof *samples);
         block_file = fopen(blocks, "w");
         if (!samples || !block_file || atexit(save_blocks)) return 2;
