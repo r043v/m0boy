@@ -2027,22 +2027,68 @@ static uint32_t wait_extend(const uint8_t *b, unsigned size)
     return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
 }
 
+#ifdef SATURN_WAIT_PROFILE
+/* Diagnostic build only. Count per logical PC and CPU, including the
+ * slave checks made while the master is still selected. */
+typedef struct {
+    uint32_t pc;
+    unsigned side;
+    uint64_t calls, accepted, skipped, reject[6];
+} WaitStats;
+static WaitStats wait_stats[8192], overflow;
+
+static void wait_report(void)
+{
+    fprintf(stderr, "wait cpu pc calls accepted skipped unmapped limit delayed range syntax live\n");
+    for (unsigned i = 0; i <= 8192; ++i) {
+        const WaitStats *w = i == 8192 ? &overflow : &wait_stats[i];
+        if (!w->calls && !w->skipped) continue;
+        fprintf(stderr, "wait %u %08x %llu %llu %llu", i == 8192 ? 2 : w->side, w->pc,
+                (unsigned long long)w->calls, (unsigned long long)w->accepted, (unsigned long long)w->skipped);
+        for (unsigned k = 0; k < 6; ++k) fprintf(stderr, " %llu", (unsigned long long)w->reject[k]);
+        fputc('\n', stderr);
+    }
+}
+
+static WaitStats *wait_site(unsigned side, uint32_t pc)
+{
+    static int started;
+    if (!started) { atexit(wait_report); started = 1; }
+    unsigned index = ((pc >> 1) ^ (pc >> 13) ^ (side << 12)) & 8191;
+    for (unsigned k = 0; k < 32; ++k) {
+        WaitStats *w = &wait_stats[(index + k) & 8191];
+        if (!w->calls && !w->skipped) { w->pc = pc; w->side = side; }
+        if (w->pc == pc && w->side == side) return w;
+    }
+    return &overflow;
+}
+#define WAIT_REJECT(reason) do { stats->reject[reason]++; return 0; } while (0)
+#define WAIT_SKIPPED(side, pc, laps) (wait_site(side, pc)->skipped += (laps))
+#else
+#define WAIT_REJECT(reason) return 0
+#define WAIT_SKIPPED(side, pc, laps) ((void)0)
+#endif
+
 /* The length of the wait loop `c` is in (0: it is in none, or about to leave),
  * evaluated without running anything: the rest of this lap, then a whole one. */
 static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *onchip)
 {
     const uint32_t pc = c->pc;
+#ifdef SATURN_WAIT_PROFILE
+    WaitStats *stats = wait_site(c == &s->state.sh2[1].cpu, pc);
+    stats->calls++;
+#endif
     uint32_t end = pc;
     uint16_t branch = 0;
     for (unsigned k = 0;; k++, end += 2) {
         const uint8_t *b = wait_ram(s, saturn_bus_address(end), 2);
-        if (!b || k == WAIT_MAX) return 0;
+        if (!b || k == WAIT_MAX) WAIT_REJECT(b ? 1 : 0);
         /* A delayed branch cannot be part of the straight-line body. */
-        if ((b[0] & 0xfd) == 0x8d) return 0;
+        if ((b[0] & 0xfd) == 0x8d) WAIT_REJECT(2);
         if ((b[0] & 0xfd) == 0x89) { branch = (uint16_t)((b[0] << 8) | b[1]); break; }   /* BT, BF */
     }
     const uint32_t head = end + 4u + 2u * (uint32_t)(int8_t)branch;
-    if (head > pc || end - head >= 2u * WAIT_MAX) return 0;
+    if (head > pc || end - head >= 2u * WAIT_MAX) WAIT_REJECT(3);
     uint32_t r[16];
     memcpy(r, c->r, sizeof r);
     unsigned t = c->sr & 1u, unknown = 0;
@@ -2051,28 +2097,28 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
     for (unsigned pass = 0; pass < 2; pass++) {
         for (uint32_t at = pass ? head : pc; at < end; at += 2) {
             const uint8_t *code = wait_ram(s, saturn_bus_address(at), 2);
-            if (!code) return 0;
+            if (!code) WAIT_REJECT(0);
             const unsigned op = (code[0] << 8) | code[1];
             const unsigned n = (op >> 8) & 15u, m = (op >> 4) & 15u, d = op & 15u, imm = op & 0xffu;
             uint32_t addr = 0;
             unsigned size = 0, to = n;
             switch (op >> 12) {
-            case 0x0: if (op != 0x0009) return 0; break;                                      /* NOP */
-            case 0x2: if (d != 8) return 0; t = !(r[n] & r[m]); break;                        /* TST */
+            case 0x0: if (op != 0x0009) WAIT_REJECT(4); break;                                      /* NOP */
+            case 0x2: if (d != 8) WAIT_REJECT(4); t = !(r[n] & r[m]); break;                        /* TST */
             case 0x3:
                 if (d == 0) t = r[n] == r[m];
                 else if (d == 2) t = r[n] >= r[m];
                 else if (d == 3) t = (int32_t)r[n] >= (int32_t)r[m];
                 else if (d == 6) t = r[n] > r[m];
                 else if (d == 7) t = (int32_t)r[n] > (int32_t)r[m];
-                else return 0;
+                else WAIT_REJECT(4);
                 break;
             case 0x4:
                 if (imm == 0x11) t = (int32_t)r[n] >= 0;
                 else if (imm == 0x15) t = (int32_t)r[n] > 0;
                 /* DT Rn: the loop is counted, it ends by itself once Rn reaches 0 (no device event needed) */
                 else if (imm == 0x10) { counted = n; r[n]--; t = r[n] == 0; }
-                else return 0;
+                else WAIT_REJECT(4);
                 break;
             case 0x5: size = 4; addr = r[m] + 4u * d; break;
             case 0x6:
@@ -2082,23 +2128,23 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
                 else if (d == 13) { r[n] = r[m] & 0xffffu; written |= 1u << n; }
                 else if (d == 14) { r[n] = (uint32_t)(int8_t)r[m]; written |= 1u << n; }
                 else if (d == 15) { r[n] = (uint32_t)(int16_t)r[m]; written |= 1u << n; }
-                else return 0;
+                else WAIT_REJECT(4);
                 break;
             case 0x8:
                 if (n == 4 || n == 5) { size = n - 3u; addr = r[m] + size * d; to = 0; }
                 else if (n == 8) t = r[0] == (uint32_t)(int8_t)imm;
-                else return 0;
+                else WAIT_REJECT(4);
                 break;
             case 0x9: size = 2; addr = at + 4u + 2u * imm; break;
             case 0xc:
                 if (n >= 4 && n <= 6) { size = 1u << (n - 4u); addr = c->gbr + size * imm; to = 0; }
                 else if (n == 8) t = !(r[0] & imm);
                 else if (n == 9) { r[0] &= imm; written |= 1u; }
-                else return 0;
+                else WAIT_REJECT(4);
                 break;
             case 0xd: size = 4; addr = (at & ~3u) + 4u + 4u * imm; break;
             case 0xe: r[n] = (uint32_t)(int8_t)imm; written |= 1u << n; break;
-            default: return 0;
+            default: WAIT_REJECT(4);
             }
             if (!size) continue;
             const uint8_t *b = wait_ram(s, saturn_bus_address(addr), size);
@@ -2108,13 +2154,16 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
             const uint8_t *next = wait_ram(s, saturn_bus_address(at + 2u), 2);
             if (size != 2 || to != 0 || at + 2u >= end || !next || next[0] != 0xc8 || (next[1] & 0x06) ||
                 saturn_physical(addr) != SATURN_VDP2_REGS + 4u)
-                return 0;
+                WAIT_REJECT(5);
             unknown = WAIT_PURE; written |= 1u << to;
         }
-        if (!unknown && t != (((branch >> 8) & 0xffu) == 0x89)) return 0;
+        if (!unknown && t != (((branch >> 8) & 0xffu) == 0x89)) WAIT_REJECT(5);
     }
     /* A register the body loads or transfers is not a count of the laps: the DT only tests it */
     if (counted >= 0 && (written >> counted & 1u)) counted = -1;
+#ifdef SATURN_WAIT_PROFILE
+    stats->accepted++;
+#endif
     return ((end - head) / 2u + 1u) | unknown | (counted < 0 ? 0u : WAIT_COUNT | (unsigned)counted << 12);
 }
 
@@ -2149,7 +2198,10 @@ void slave_skip_wait(Saturn *s, uint64_t target)
         memcmp(s->sh->cpu.r, was.r, sizeof was.r) || target <= s->state.slave_cycles + 2 * lap)
         return;
     const uint64_t laps = (target - s->state.slave_cycles - 1u) / lap - 1u;
-    if (laps * lap <= 0x10000u) saturn_devices_tick(s, (unsigned)(laps * lap));
+    if (laps * lap <= 0x10000u) {
+        WAIT_SKIPPED(1, was.pc, laps);
+        saturn_devices_tick(s, (unsigned)(laps * lap));
+    }
 }
 
 /* Input capture poll on the slave: MOV.B @Rm,R0, TST Rn,R0,
@@ -2342,6 +2394,7 @@ static uint32_t idle_ticked(Saturn *s, uint32_t max_steps, unsigned n, uint32_t 
     }
     saturn_devices_tick(s, laps * cost);
     s->deadline = 0;
+    WAIT_SKIPPED(0, head, laps);
     s->batched_steps += n * laps;
     used += n * laps;
     slave_catch_up(s);
@@ -2383,6 +2436,7 @@ static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
         *reg -= laps;
     }
     s->owed += laps * cost;
+    WAIT_SKIPPED(0, head, laps);
     s->batched_steps += (uint64_t)n * laps;
     return used + n * laps;
 }
