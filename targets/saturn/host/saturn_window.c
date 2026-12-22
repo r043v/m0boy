@@ -286,7 +286,13 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     uint64_t next = SDL_GetPerformanceCounter();
     unsigned long shown = 0;
     int status = 0;
+#ifdef SATURN_DEVICE_PROFILE
+    uint64_t last_wait = 0;
+#endif
     while (!p.closed) {
+#ifdef SATURN_DEVICE_PROFILE
+        memset(&s->device_stats, 0, sizeof s->device_stats);
+#endif
         const uint64_t frame = s->state.frame;
         if (max_frames && s->state.frame >= max_frames) break;
         const unsigned draw_fb = s->state.vdp1_draw_fb;
@@ -301,6 +307,12 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         // keep a tenth of a second queued at most
         if (p.audio_count && queued < 44100 * 4 / 10)
             SDL_QueueAudio(p.audio, p.pcm, p.audio_count * sizeof *p.pcm);
+#ifdef SATURN_DEVICE_PROFILE
+        uint64_t pcm = 14695981039346656037ull;
+        for (unsigned i = 0; i < p.audio_count; i++)
+            pcm = (pcm ^ (uint16_t)p.pcm[i]) * 1099511628211ull;
+        unsigned words = p.audio_count;
+#endif
         p.audio_count = 0;
         const uint64_t pump_started = audit ? window_mono_ns() : 0;
         pump(&p);
@@ -358,6 +370,20 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
                 next = SDL_GetPerformanceCounter();
             }
         }
+#ifdef SATURN_DEVICE_PROFILE
+        uint64_t waited = 0;
+#ifdef SATURN_HOST_VULKAN
+        waited = saturn_vulkan_wait_ns(p.video);
+#endif
+#define FIELD(name) (unsigned long long)s->device_stats.name
+        fprintf(stderr, "device_audit %llu ticks=%llu slices=%llu samples=%llu timers=%llu commands=%llu lists=%llu"
+                " cpu_ns=%llu slots_ns=%llu dsp_ns=%llu mix_ns=%llu timer_ns=%llu wait_ns=%llu words=%u pcm=%016llx\n",
+                (unsigned long long)s->state.frame, FIELD(ticks), FIELD(slices), FIELD(samples), FIELD(timers),
+                FIELD(commands), FIELD(lists), FIELD(cpu_ns), FIELD(slots_ns), FIELD(dsp_ns), FIELD(mix_ns),
+                FIELD(timer_ns), (unsigned long long)(waited - last_wait), words, (unsigned long long)pcm);
+#undef FIELD
+        last_wait = waited;
+#endif
         if (trace) {
             // Monotonic ns, queue bytes before enqueue, VDP1 buffer exchange.
             fprintf(stderr, "frame_audit %llu %llu %llu %llu %llu %llu %llu %llu %u %u %u\n",

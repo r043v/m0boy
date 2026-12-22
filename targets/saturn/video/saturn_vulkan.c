@@ -71,6 +71,11 @@ struct SaturnVulkan {
 #endif
 };
 
+uint64_t saturn_vulkan_wait_ns(const SaturnVulkan *v)
+{
+    return v ? v->audit.wait_ns : 0;
+}
+
 static int v_audit_on(void)
 {
     static int on = -1;

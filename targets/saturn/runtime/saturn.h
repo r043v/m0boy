@@ -460,6 +460,10 @@ typedef struct {
         uint64_t entries, candidates, potential, executed, accepted;
         uint64_t budget, timing, deadline, slave, operands, changed;
     } trace_stats; /* Host diagnostics, outside the serialized state. */
+    struct {
+        uint64_t ticks, slices, samples, timers, commands, lists;
+        uint64_t cpu_ns, slots_ns, dsp_ns, mix_ns, timer_ns;
+    } device_stats;
     unsigned block_cpu;  /* 0: master block entries, 1: slave instruction candidates */
     uint64_t block_first, block_end;  /* exclusive end, zero for no limit */
     void (*block_sample)(uint32_t pc, const uint8_t *code);

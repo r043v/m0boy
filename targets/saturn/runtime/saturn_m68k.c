@@ -192,6 +192,23 @@ static void mix_pan(int *left, int *right, int value, unsigned pan_byte)
     }
 }
 
+#ifdef SATURN_DEVICE_PROFILE
+#include <time.h>
+static uint64_t device_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + t.tv_nsec;
+}
+#define COUNT(field) (++s->device_stats.field)
+#define START_CLOCK() uint64_t stamp = device_now()
+#define CHARGE(field) do { uint64_t now = device_now(); s->device_stats.field += now - stamp; stamp = now; } while (0)
+#else
+#define COUNT(field) ((void)0)
+#define START_CLOCK() ((void)0)
+#define CHARGE(field) ((void)0)
+#endif
+
 static void mix_pcm(Saturn *s)
 {
     int left = 0, right = 0;
@@ -214,7 +231,9 @@ static void mix_pcm(Saturn *s)
             saturn_scsp_dsp_add_mix(&s->state.scsp_dsp, isel, value, imxl);
     }
 
+    START_CLOCK();
     saturn_scsp_dsp_step(s);
+    CHARGE(dsp_ns);
     if (!s->audio) return;
 
     /* DSP output mixer: EFREG0..15 are routed by slot 0..15 register $17;
@@ -273,8 +292,11 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     { static long at = -2; static int done; if (at == -2) at = getenv("DEEPEEL_SAT_SNDDUMP") ? atol(getenv("DEEPEEL_SAT_SNDDUMP")) : -1;
       if (at >= 0 && !done && (long)s->state.frame >= at) { done = 1; FILE *f = fopen(getenv("DEEPEEL_SAT_SNDDUMP_FILE") ? getenv("DEEPEEL_SAT_SNDDUMP_FILE") : "snd.bin", "wb"); if (f) { fwrite(s->state.sound, 1, sizeof s->state.sound, f); fclose(f); } } }
     if (!s->state.snd.on) return 0;
+    COUNT(ticks);
     s->state.snd.budget += (int64_t)cycles * sound_clock_ratio(s);
     if (s->state.snd.budget < snd_slice()) return (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) != 0;
+    COUNT(slices);
+    START_CLOCK();
     load_core(s);
     const uint32_t before = core->cycles;
     if (dbg()) { static uint8_t prev; if (s->state.sound[0x700] != prev) { fprintf(stderr, "snd68kr: f%llu cmd700=%02x seen cyc=%u\n", (unsigned long long)s->state.frame, s->state.sound[0x700], before); prev = s->state.sound[0x700]; } }
@@ -282,13 +304,24 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     const uint32_t run = core->cycles - before;   // whole instructions: the excess is owed by the next slice
     s->state.snd.budget -= (int64_t)run * 1000000;
     store_core(s);
+    CHARGE(cpu_ns);
     if (dbg() && (s->state.frame & 63) == 0 && !(s->state.snd.budget & 1023)) fprintf(stderr, "snd: f%llu pc=%06x sr=%04x stopped=%d\n", (unsigned long long)s->state.frame, core->pc, core->sr, core->stopped);
     // one SCSP sample every 256 cycles: timers count samples through their 2^TxCTL prescalers and overflow into SCIPD/MCIPD
     s->state.snd.sample_acc += run;
     while (s->state.snd.sample_acc >= 256u) {
         s->state.snd.sample_acc -= 256u;
+        COUNT(samples);
+#ifdef SATURN_DEVICE_PROFILE
+        stamp = device_now();
+        const uint64_t dsp_before = s->device_stats.dsp_ns;
+#endif
         saturn_scsp_sound_sample(s);
+        CHARGE(slots_ns);
         mix_pcm(s);
+        CHARGE(mix_ns);
+#ifdef SATURN_DEVICE_PROFILE
+        s->device_stats.mix_ns -= s->device_stats.dsp_ns - dsp_before;
+#endif
         set16(s, 0x420, reg16(s, 0x420) | 0x400u);   // the sample interval interrupt (SCIPD/MCIPD bit 10) is raised every sample
         set16(s, 0x42c, reg16(s, 0x42c) | 0x400u);
         for (unsigned t = 0; t < 3; t++) {
@@ -296,11 +329,13 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
             if (++s->state.snd.timer_div[t] < (1u << ctl)) continue;
             s->state.snd.timer_div[t] = 0;
             if (++s->state.scsp[r + 1] == 0) {
+                COUNT(timers);
                 if (dbg()) fprintf(stderr, "snd68kr: f%llu T%u hit cyc=%u pc=%06x\n", (unsigned long long)s->state.frame, t, (unsigned)core->cycles, (unsigned)core->pc);
                 set16(s, 0x420, reg16(s, 0x420) | 1u << (6 + t));
                 set16(s, 0x42c, reg16(s, 0x42c) | 1u << (6 + t));
             }
         }
+        CHARGE(timer_ns);
     }
     return (reg16(s, 0x42c) & reg16(s, 0x42a) & 0x7ff) != 0;
 }

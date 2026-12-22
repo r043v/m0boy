@@ -7,6 +7,7 @@ typedef struct SaturnVulkan SaturnVulkan;
 
 #define SATURN_VULKAN_CAPTURE_BYTES (320u * 224u * 3u)
 
+uint64_t saturn_vulkan_wait_ns(const SaturnVulkan *video);
 SaturnVulkan *saturn_vulkan_create(void);
 SaturnVulkan *saturn_vulkan_create_window(const char *title);
 int saturn_vulkan_window_closed(SaturnVulkan *video);

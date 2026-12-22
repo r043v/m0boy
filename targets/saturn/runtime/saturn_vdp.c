@@ -603,6 +603,10 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
         const uint64_t cmd_ns = step_log ? vdp_mono_ns() : 0;
         st->vdp1_credit -= 16;                            // command fetch
         result = v1_command(s, &v);
+#ifdef SATURN_DEVICE_PROFILE
+        s->device_stats.commands++;
+        if (result > 0) s->device_stats.lists++;
+#endif
         if (!result) st->vdp1_credit -= (int32_t)v.cost;
         if (diag) {
             v1d.commands++;
