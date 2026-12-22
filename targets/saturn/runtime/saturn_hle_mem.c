@@ -40,6 +40,7 @@ uint32_t saturn_hle_scu_vector_address(unsigned vector)
 uint32_t saturn_hle_default_vector_entry(SaturnBiosProfile profile, unsigned vector)
 {
     (void)profile;
+    if (vector == 0x94u) return HLE_SLAVE_IDLE;
     if (vector == 11u) return 0x00000420u;                 /* NMI return path */
     if (vector == 4u || vector == 6u || vector == 9u || vector == 10u)
         return HLE_FATAL_LOOP;                             /* fatal exceptions halt */

@@ -1166,7 +1166,11 @@ static void smpc_command(Saturn *s, uint8_t command)
                 p->cpu.pc = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
                 p->cpu.r[15] = (uint32_t)b[4] << 24 | (uint32_t)b[5] << 16 | (uint32_t)b[6] << 8 | b[7];
                 s->state.slave_wait = 0;
-            } else slave_hle_start(s);
+            } else {
+                /* Slave reset announces readiness before jumping to its entry. */
+                poke32(s, 0x06000244u, 0x32524453u); /* "2RDS" */
+                slave_hle_start(s);
+            }
         }
         s->state.slave_on = command == 0x02u;
     }

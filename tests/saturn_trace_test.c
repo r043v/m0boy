@@ -1,4 +1,5 @@
 #include "saturn.h"
+#include "saturn_hle_internal.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -69,8 +70,28 @@ static int check(unsigned poll, unsigned flags, unsigned deadline, unsigned step
            !memcmp(&fast.state, &reference.state, sizeof fast.state);
 }
 
+static int check_slave_vector(void)
+{
+    saturn_reset(&fast, SATURN_WRAM_H + 0x4000, SATURN_WRAM_H + 0x8000);
+    SaturnCpu *c = &fast.sh->cpu;
+    c->vbr = HLE_MASTER_VBR;
+    c->r[4] = 0x94;
+    c->r[5] = SATURN_WRAM_H + 0x5000;
+    saturn_hle_sys_setuint(&fast, NULL);
+    saturn_hle_sys_getuint(&fast, NULL);
+    if (c->r[0] != c->r[5] || saturn_bus_read(&fast, c->vbr + 0x250, 4) != c->r[5] ||
+        saturn_bus_read(&fast, c->vbr + 0x50, 4) != 0) return 0;
+    saturn_bus_write(&fast, SATURN_SMPC + 0x1f, 1, 0x02); /* SSHON */
+    if (!fast.state.slave_on || fast.state.slave_wait || fast.state.sh2[1].cpu.pc != c->r[5] ||
+        saturn_bus_read(&fast, c->vbr + 0x244, 4) != 0x32524453u) return 0;
+    c->r[5] = 0;
+    saturn_hle_sys_setuint(&fast, NULL);
+    return saturn_bus_read(&fast, c->vbr + 0x250, 4) == HLE_SLAVE_IDLE;
+}
+
 int main(void)
 {
+    if (!check_slave_vector()) return 1;
     fast.trace_valid = 1;
     saturn_poke(&fast, SATURN_WRAM_H, 1);
     if (fast.trace_valid) return 1;
