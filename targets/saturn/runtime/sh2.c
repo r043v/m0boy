@@ -3638,7 +3638,7 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
     int ok = 1;
     static int blk_ready = 0;
     while (n < max_steps) {
-        const uint32_t pc = s->sh->cpu.pc;
+        const uint32_t pc = s->sh->cpu.pc, sr0 = s->sh->cpu.sr;
         if ((pc & 1u) || !work_ram(s, pc) ||
             (s->hle && !s->bios && pc >= 0x060006b0u && pc <= 0x0600082cu && saturn_hle_service_at(s, pc)) ||
             s->sh->cpu.addr_err_pending || s->sh->irq_pipe) break;
@@ -3654,8 +3654,12 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
         n++;
 stepped:
         slave_catch_up(s);   /* after every step, as saturn_step: the bus order depends on it */
+        /* An interrupt is taken between two instructions: the chain ends when one is ready at the SR level now,
+         * or when the last instruction changed SR (LDC, RTE).  A request pending below the level can only become
+         * ready through SR, a device tick, a bus access or the slave, and each of those ends the chain. */
         if (s->flushes != flushes || !s->deadline || closes_wait(*from, s->sh->cpu.pc) ||
-            s->state.master_nmi_pending || irq_possible(s) || s->sh->irq_pipe) break;
+            s->state.master_nmi_pending || s->sh->irq_pipe ||
+            (s->sh->cpu.sr != sr0 && irq_possible(s)) || (irq_possible(s) && saturn_irq_ready(s) >= 0)) break;
 
     }
     *done += n;
