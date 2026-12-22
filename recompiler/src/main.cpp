@@ -2767,8 +2767,16 @@ static int m0recomp_run(int argc, char* argv[]) {
             const auto blocks_file = output / "runtime/saturn_blocks.inc";
             if (block_rows.empty()) fs::remove(blocks_file);
             else {
+                unsigned limit = 0;
+                if (const char *value = std::getenv("SATURN_BLOCK_LIMIT")) {
+                    const std::string selection(value);
+                    if (selection == "8") limit = 8;
+                    else if (selection == "64") limit = 64;
+                    else if (selection == "32") limit = 32;
+                    else throw std::runtime_error("SATURN_BLOCK_LIMIT expects 8, 32 or 64");
+                }
                 std::ofstream out(blocks_file);
-                saturn_blocks::emit(out, block_rows);
+                saturn_blocks::emit(out, block_rows, limit);
                 out.close();
                 if (!out) throw std::runtime_error("Cannot write Saturn blocks");
             }

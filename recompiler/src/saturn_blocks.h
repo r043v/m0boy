@@ -38,13 +38,25 @@ inline std::string statement(unsigned op) {
     return {};
 }
 
-inline void emit(std::ostream& out, std::vector<std::string>& rows) {
-    std::sort(rows.rbegin(), rows.rend()); // fixed-width, hit count first
-    std::set<unsigned> emitted;
+inline void emit(std::ostream& out, std::vector<std::string>& rows, unsigned limit = 0) {
     if (rows.empty()) return;
-    const auto minimum = std::max(10000ul, std::stoul(rows.front().substr(0, 8), nullptr, 16) / 16);
+    uint64_t minimum = 1;
+    if (!limit) {
+        std::sort(rows.rbegin(), rows.rend());
+        minimum = std::max(10000ul, std::stoul(rows.front().substr(0, 8), nullptr, 16) / 16);
+    }
+    // Rank only supported traces. Source bytes approximate code size;
+    // a hot unsupported loop should never raise the admission threshold.
+    struct Candidate {
+        uint32_t pc;
+        uint64_t steps;
+        std::string source;
+    };
+    std::vector<Candidate> candidates;
     for (const auto& row : rows) {
-        if (std::stoul(row.substr(0, 8), nullptr, 16) < minimum) break;
+        const uint64_t hits = std::stoul(row.substr(0, 8), nullptr, 16);
+        if (hits < minimum) continue;
+        std::ostringstream code;
         const uint32_t pc = std::stoul(row.substr(8, 8), nullptr, 16);
         if ((pc & 1) || (pc & 0xfffff) > 0xffff0 || pc - 0x060006a2u <= 0x18au) continue;
         const auto bytes = row.substr(16);
@@ -53,21 +65,22 @@ inline void emit(std::ostream& out, std::vector<std::string>& rows) {
         // the head. Link the exact FTCSR read when its operands are stable.
         if ((std::stoul(bytes.substr(0, 4), nullptr, 16) & 0xf0ff) == 0x4010 &&
             bytes.substr(4, 4) == "8902" && bytes.substr(12, 4) == "2018" &&
-            bytes.substr(16, 4) == "89fa" && emitted.insert(pc + 6).second) {
+            bytes.substr(16, 4) == "89fa") {
             unsigned counter = std::stoul(bytes.substr(1, 1), nullptr, 16);
-            out << "case " << pc + 6 << "u:\n"
+            code << "case " << pc + 6 << "u:\n"
                 << "    if (max_steps < 4 || !trace_ready(s, defer, 3 + SH2_COND_TAKE, &wait) || (r[0] & r[1]) || r["
                 << counter << "] == 1 || memcmp(work_ram(s, pc) - 6, \"";
-            for (unsigned j = 0; j < 10; ++j) out << "\\x" << bytes.substr(2*j, 2);
-            out << "\", 10)) break;\n";
+            for (unsigned j = 0; j < 10; ++j) code << "\\x" << bytes.substr(2*j, 2);
+            code << "\", 10)) break;\n";
             if (bytes.substr(8, 4) == "6020" && counter > 2)
-                out << "    if (max_steps >= 5 && r[2] == 0xfffffe11u && !s->in_dmac && !bus_uncached_read && !s->block_sample) {\n"
+                code << "    if (max_steps >= 5 && r[2] == 0xfffffe11u && !s->in_dmac && !bus_uncached_read && !s->block_sample) {\n"
                     << "        *done += trace_poll(s, max_steps, from, " << counter << ", wait); return;\n    }\n";
-            out << "    if (s->code_seen) s->code_seen[0x2018] = s->code_seen[0x89fa] = "
+            code << "    if (s->code_seen) s->code_seen[0x2018] = s->code_seen[0x89fa] = "
                 << "s->code_seen[0x" << bytes.substr(0, 4) << "] = s->code_seen[0x8902] = 1;\n"
                 << "    --r[" << counter << "]; set_t(c, 0);\n"
                 << "    n = 4; cost = 3 + SH2_COND_TAKE; next_pc = pc - 2;\n    break;\n";
-            if (emitted.size() == 32) break;
+            candidates.push_back({pc + 6, 4 * hits, code.str()});
+            continue;
         }
         std::ostringstream body;
         unsigned n = 0;
@@ -76,19 +89,30 @@ inline void emit(std::ostream& out, std::vector<std::string>& rows) {
             if (line.empty()) break;
             body << "    " << line << "\n";
         }
-        if (n < 3 || !emitted.insert(pc).second) continue;
-        out << "case 0x" << row.substr(8, 8) << "u:\n"
+        if (n < 3) continue;
+        code << "case 0x" << row.substr(8, 8) << "u:\n"
             << "    if (max_steps < " << n << " || !trace_ready(s, defer, " << n << ", &wait) || memcmp(work_ram(s, pc), \"";
-        for (unsigned j = 0; j < 2*n; ++j) out << "\\x" << bytes.substr(2*j, 2);
-        out << "\", " << 2*n << ")) break;\n    if (s->code_seen) ";
+        for (unsigned j = 0; j < 2*n; ++j) code << "\\x" << bytes.substr(2*j, 2);
+        code << "\", " << 2*n << ")) break;\n    if (s->code_seen) ";
         std::set<std::string> seen;
         for (unsigned j = 0; j < n; ++j) {
             const auto word = bytes.substr(4*j, 4);
-            if (seen.insert(word).second) out << "s->code_seen[0x" << word << "] = ";
+            if (seen.insert(word).second) code << "s->code_seen[0x" << word << "] = ";
         }
-        out << "1;\n" << body.str()
+        code << "1;\n" << body.str()
             << "    cost = n = " << n << "; next_pc = pc + 2*n;\n    break;\n";
-        if (emitted.size() == 32) break;
+        candidates.push_back({pc, n * hits, code.str()});
+    }
+    if (limit) std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        const auto lhs = a.steps * b.source.size(), rhs = b.steps * a.source.size();
+        if (lhs != rhs) return lhs > rhs;
+        if (a.steps != b.steps) return a.steps > b.steps;
+        return a.source < b.source;
+    });
+    std::set<uint32_t> emitted;
+    for (const auto& candidate : candidates) {
+        if (emitted.size() >= (limit ? limit : 32)) break;
+        if (emitted.insert(candidate.pc).second) out << candidate.source;
     }
 }
 }
