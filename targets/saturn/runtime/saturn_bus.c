@@ -213,7 +213,7 @@ static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
     uint8_t *byte = s->state.in_slave && offset - HASH_ONCHIP < 0x200u ? s->sh->onchip + (offset - HASH_ONCHIP)
                                                                        : (uint8_t *)hash_to_live(s, offset);
     if (*byte == value) return;   // the two hash terms cancel
-    if (offset - offsetof(SaturnStateDump, wram) < sizeof s->state.wram) s->trace_valid = 0;
+    if (offset - offsetof(SaturnStateDump, wram) < sizeof s->state.wram) { s->trace_valid = 0; s->wram_stamp++; }
     note_write(s, offset, *byte, value);
     s->state.memory_hash ^= byte_hash(offset, *byte) ^ byte_hash(offset, value);
     *byte = value;
@@ -238,6 +238,7 @@ static inline void store_bytes(Saturn *s, uint8_t *at, size_t offset, unsigned w
 void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value)
 {
     s->trace_valid = 0;
+    s->wram_stamp++;
     store_bytes(s, at, offsetof(SaturnStateDump, wram) + (size_t)(at - s->state.wram), width, value);
 }
 
@@ -256,6 +257,7 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         else if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) offset = a - SATURN_WRAM_L;
         if (offset != SIZE_MAX) {   // same bookkeeping as the general path
             s->trace_valid = 0;
+            s->wram_stamp++;
             uint8_t *byte = s->state.wram + offset;
             if (*byte != value) s->state.memory_hash ^= byte_hash(offsetof(SaturnStateDump, wram) + offset, *byte) ^ byte_hash(offsetof(SaturnStateDump, wram) + offset, value);
             *byte = value;

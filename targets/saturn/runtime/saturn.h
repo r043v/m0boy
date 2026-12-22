@@ -456,6 +456,7 @@ typedef struct {
     uint64_t native_steps;
     uint8_t *code_seen;   // optional host-owned table, indexed by SH-2 word
     uint8_t trace_valid;   // local to one linked WRAM loop, cleared on stores
+    uint64_t wram_stamp;   // counts the work RAM stores of every writer: a recompiled run revalidates its bytes
     struct {
         uint64_t entries, candidates, potential, executed, accepted;
         uint64_t budget, timing, deadline, slave, operands, changed;
@@ -531,7 +532,10 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr);
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
 void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value);   /* aligned big-endian store into the work RAM */
 void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value);   /* the same into the current SH-2's on-chip block */
-void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len);   /* a DMA write reached work RAM */
+void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len);
+#ifdef SATURN_CODE_PROFILE
+void saturn_code_profile(const char *path);   // diagnostic build: the per-instruction code profile of both SH-2
+#endif   /* a DMA write reached work RAM */
 /* A byte of the state given by its hash address (its offset in the exchange layout, SaturnStateDump): for device
  * registers whose address needs no decoding. */
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value);
@@ -541,6 +545,8 @@ void saturn_state_dump(const Saturn *s, SaturnStateDump *out);
 void saturn_display_begin(Saturn *s);
 void saturn_display_end(Saturn *s);
 SaturnInsn saturn_decode(uint16_t op);
+unsigned saturn_op_flags(unsigned op);   // the interpreter's folded per-opcode flags, for m0recomp
+int saturn_op_uses_bus(unsigned op);     // whether a sequential opcode may reach the bus
 // Per-operation timing profile (docs/cpu/SH2.md): extra states beyond the base one, and the
 // states a branch step owes including its delay slot.
 unsigned saturn_sh2_profile(void);

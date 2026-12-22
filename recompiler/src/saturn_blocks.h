@@ -78,7 +78,7 @@ inline void emit(std::ostream& out, std::vector<std::string>& rows, unsigned lim
             code << "\", 10)) { TRACE_ADD(changed, 1); break; }\n";
             if (bytes.substr(8, 4) == "6020" && counter > 2)
                 code << "    if (max_steps >= 5 && r[2] == 0xfffffe11u && !s->in_dmac && !bus_uncached_read && !s->block_sample) {\n"
-                    << "        *done += trace_poll(s, max_steps, from, " << counter << ", wait); return;\n    }\n";
+                    << "        *done += trace_poll(s, max_steps, from, " << counter << ", wait); return 1;\n    }\n";
             code << "    if (s->code_seen) s->code_seen[0x2018] = s->code_seen[0x89fa] = "
                 << "s->code_seen[0x" << bytes.substr(0, 4) << "] = s->code_seen[0x8902] = 1;\n"
                 << "    --r[" << counter << "]; set_t(c, 0);\n"

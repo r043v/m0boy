@@ -267,6 +267,14 @@ int main(int argc, char **argv)
         atexit(saturn_code_flush);
         fprintf(stderr, "Code profile: %s\n", code_profile.path);
     } else code_profile.path = NULL;
+#ifdef SATURN_CODE_PROFILE
+    // diagnostic build: every executed instruction of both SH-2, merged into one file for m0recomp
+    const char *code_rows = getenv("SATURN_CODE_PROFILE");
+    if (code_rows && *code_rows) {
+        saturn_code_profile(code_rows);
+        fprintf(stderr, "Code recompilation profile: %s\n", code_rows);
+    }
+#endif
     if (nvram && !saturn_nvram_load(s, nvram, !bios_path && !profile)) { perror(nvram); return 2; }
 #ifdef SATURN_HOST_SDL
     if (window) {   // the image stays mapped: the CD block reads from it
