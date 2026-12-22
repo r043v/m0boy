@@ -70,11 +70,14 @@ static int timer_edges(void)
 static unsigned sampled, invalid_sample;
 static void record_poll(uint32_t pc, const uint8_t *code)
 {
-    if (pc != block.state.sh2[1].cpu.pc || code[0] != saturn_peek(&block, pc) ||
-        block.state.frame < 1 || block.state.frame >= 6) invalid_sample = 1;
+    if (pc != single.state.sh2[1].cpu.pc || code[0] != saturn_peek(&single, pc) ||
+        single.state.frame < 1 || single.state.frame >= 6) invalid_sample = 1;
     sampled++;
 }
 
+/* The slave in its FTCSR poll loop, caught up after each master step: the
+ * park computes the slave's state, the reference steps it.  `flags & 2`: the
+ * loop at the other longword half; `flags & 1`: the bus cache model. */
 static int slave_poll(unsigned flags)
 {
     const uint32_t pc = SATURN_WRAM_H + 0x2000 + (flags & 2);
@@ -94,19 +97,19 @@ static int slave_poll(unsigned flags)
     sh->ma_until = 7;
     single = block;
     saturn_select(&single, 0);
-    single.interp_only = 1;
+    single.no_park = 1;
     sampled = invalid_sample = 0;
-    block.block_cpu = 1;
-    block.block_first = 1;
-    block.block_end = 6;
-    block.block_sample = record_poll;
+    single.block_cpu = 1;
+    single.block_first = 1;
+    single.block_end = 6;
+    single.block_sample = record_poll;
     for (unsigned i = 0; i < 12; ++i) {
         block.state.frame = single.state.frame = i;
         if (i == 9) sh->onchip[0x11] = single.state.sh2[1].onchip[0x11] = 128;
         block.state.cycles = single.state.cycles = block.state.slave_cycles;
         block.owed = single.owed = 0;
         block.sh->cpu.pc = single.sh->cpu.pc = pc + 8;
-        if (!saturn_step(&block) || !saturn_step(&single) ||
+        if (!saturn_step(&block) || !saturn_step(&single) || block.owed != single.owed ||
             memcmp(&block.state, &single.state, sizeof block.state)) return 0;
     }
     return sampled == 5 && !invalid_sample && sh->cpu.pc == pc + 8 && sh->cpu.r[4] == 3;

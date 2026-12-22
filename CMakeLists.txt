@@ -166,6 +166,7 @@ if(TARGET SDL2::SDL2)
     endif()
 endif()
 if(BUILD_TESTS)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_executable(saturn_block_test tests/saturn_block_test.c)
     target_link_libraries(saturn_block_test PRIVATE m0boy_saturn_runtime)
     add_test(NAME saturn_blocks COMMAND saturn_block_test)
@@ -181,6 +182,34 @@ if(BUILD_TESTS)
         target_include_directories(saturn_trace_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/traces")
         target_link_libraries(saturn_trace_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_traces COMMAND saturn_trace_test)
+    endif()
+    if(NOT CMAKE_CROSSCOMPILING)
+        # the slave's FTCSR park against instruction by instruction stepping: sh2.c is compiled again
+        # with the stepping hook of the test (SATURN_PARK_TEST)
+        add_executable(saturn_park_test tests/saturn_park_test.c targets/saturn/runtime/sh2.c)
+        target_compile_definitions(saturn_park_test PRIVATE SATURN_PARK_TEST)
+        target_link_libraries(saturn_park_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_park COMMAND saturn_park_test)
+    endif()
+    if(NOT CMAKE_CROSSCOMPILING)
+        # the recompiled runs against the interpreter: a synthetic program and its profile written at
+        # build time, the emitter of m0recomp, and sh2.c compiled again with the generated code
+        add_executable(saturn_emit_code tests/saturn_emit_code.cpp)
+        target_link_libraries(saturn_emit_code PRIVATE m0boy_saturn_runtime)
+        add_custom_command(OUTPUT code/saturn_code_fixture.h code/rows.txt
+            COMMAND ${CMAKE_COMMAND} -E make_directory code
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_code_fixture.py
+                code/saturn_code_fixture.h code/rows.txt)
+        add_custom_command(OUTPUT code/saturn_code.inc
+            COMMAND saturn_emit_code code/rows.txt code/saturn_code.inc
+            DEPENDS saturn_emit_code code/rows.txt
+            COMMENT "Emitting the recompiled runs of the code test" VERBATIM)
+        add_executable(saturn_code_test tests/saturn_code_test.c targets/saturn/runtime/sh2.c
+            code/saturn_code_fixture.h code/saturn_code.inc)
+        target_include_directories(saturn_code_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/code")
+        target_compile_definitions(saturn_code_test PRIVATE SATURN_CODE_HEADER="saturn_code.inc")
+        target_link_libraries(saturn_code_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_code COMMAND saturn_code_test)
     endif()
     add_executable(saturn_mix_test tests/saturn_mix_test.c)
     target_link_libraries(saturn_mix_test PRIVATE m0boy_saturn_runtime)
@@ -222,7 +251,9 @@ if(BUILD_TESTS)
     add_test(NAME common_rom_storage_codecs COMMAND test_rom_storage)
     add_executable(rom_codec_bench_data tests/rom_codec_bench_data.cpp)
     target_link_libraries(rom_codec_bench_data PRIVATE m0boy_rom_storage)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    if(NOT Python3_EXECUTABLE)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    endif()
     add_test(NAME snes_native_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_e2e.py"
                 "$<TARGET_FILE:m0recomp>")

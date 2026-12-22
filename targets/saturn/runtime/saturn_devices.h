@@ -70,6 +70,43 @@ static inline void wdt_tick(uint8_t *oc, uint32_t *acc, uint32_t *irq_pending, u
     }
 }
 
+// The next event of one SH-2's own timers, the free-running timer's compare matches and overflow
+// then the watchdog, never beyond `d` cycles away.  src becomes 1 for the timer (deadline_stats).
+static inline uint32_t sh_timer_event(const SaturnSh2 *sh, uint32_t d, unsigned *src)
+{
+    const uint8_t *oc = sh->onchip;
+    const unsigned cks = oc[0x16] & 3;
+    if (cks != 3) {
+        const unsigned shift = 3 + 2 * cks;
+        const uint32_t old = (uint32_t)(oc[0x12] << 8 | oc[0x13]);
+        // The inverted compare words are normally both zero. Then the next
+        // event is FFFF, or the wrap one tick later if already at FFFF.
+        uint32_t compares;
+        memcpy(&compares, oc + 0x38, sizeof compares);
+        uint32_t m = 0x10000u - old;
+        if (!compares) {
+            if (old != 0xffffu) --m;
+        } else {
+            const uint32_t a = (oc[0x38] << 8 | oc[0x39]) ^ 0xffffu;
+            const uint32_t b = (oc[0x3a] << 8 | oc[0x3b]) ^ 0xffffu;
+            // Modular distances in [1,65536], including a match at old.
+            const uint32_t da = ((a - old - 1u) & 0xffffu) + 1u;
+            const uint32_t db = ((b - old - 1u) & 0xffffu) + 1u;
+            if (da < m) m = da;
+            if (db < m) m = db;
+        }
+        const uint64_t c = ((uint64_t)m << shift) - sh->frt_acc;
+        if (c < d) { d = (uint32_t)(c ? c : 1); *src = 1; }
+    }
+    if (oc[0x80] & 0x20) {
+        static const uint8_t shift[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
+        const unsigned k = shift[oc[0x80] & 7];
+        const uint64_t c = ((uint64_t)(0x100u - oc[0x81]) << k) - sh->wdt_acc;
+        if (c < d) d = (uint32_t)(c ? c : 1);
+    }
+    return d;
+}
+
 // The same without selecting the slave (it runs nothing, so its context is only read): the common case of
 // every master step, true when the slave is parked or stopped and less than 64K cycles behind.  0: use the
 // selection path.

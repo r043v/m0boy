@@ -457,9 +457,11 @@ typedef struct {
     uint8_t *code_seen;   // optional host-owned table, indexed by SH-2 word
     uint8_t trace_valid;   // local to one linked WRAM loop, cleared on stores
     uint64_t wram_stamp;   // counts the work RAM stores of every writer: a recompiled run revalidates its bytes
+    uint8_t no_park;      // tests: the slave's FTCSR poll is stepped, never computed
     struct {
         uint64_t entries, candidates, potential, executed, accepted;
         uint64_t budget, timing, deadline, slave, operands, changed;
+        uint64_t park_calls, park_hits, park_laps, park_event, park_shape;
     } trace_stats; /* Host diagnostics, outside the serialized state. */
     struct {
         uint64_t ticks, slices, samples, timers, commands, lists;

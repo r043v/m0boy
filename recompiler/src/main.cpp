@@ -2,6 +2,7 @@ extern "C" {
 #include "saturn.h"
 }
 #include "saturn_blocks.h"
+#include "saturn_code.h"
 #include <bitset>
 #include "m0boy/console_project.h"
 #include "m0boy/gp32_aot.h"
@@ -2672,15 +2673,27 @@ static int m0recomp_run(int argc, char* argv[]) {
         const fs::path project = resolve_meta_dir(argv[0], meta_dir).parent_path() / "saturn";
         std::bitset<65536> native_ops;
         std::vector<std::string> block_rows;
+        std::vector<saturn_code::Row> code_rows;
         for (const auto& profile : coverage_paths) {
             std::ifstream input(profile);
             std::string line;
             std::getline(input, line);
             if (!line.empty() && line.back() == '\r') line.pop_back();
             const bool blocks = line == "saturn-blocks-v1";
-            if (!blocks && line != "deepeel-saturn-sh2-v1") {
+            const bool code = line == saturn_code::header;
+            if (!blocks && !code && line != "deepeel-saturn-sh2-v1") {
                 std::cerr << "Error: invalid Saturn coverage header in " << profile << "\n";
                 return 1;
+            }
+            if (code) {   // every executed instruction: the recompiled runs (saturn_code.inc)
+                std::string error;
+                const auto rows = saturn_code::read_rows(input, error);
+                if (!error.empty()) {
+                    std::cerr << "Error: " << profile << ": " << error << "\n";
+                    return 1;
+                }
+                code_rows.insert(code_rows.end(), rows.begin(), rows.end());
+                continue;
             }
             unsigned line_number = 1;
             while (std::getline(input, line)) {
@@ -2780,6 +2793,14 @@ static int m0recomp_run(int argc, char* argv[]) {
                 out.close();
                 if (!out) throw std::runtime_error("Cannot write Saturn blocks");
             }
+            const auto code_file = output / "runtime/saturn_code.inc";
+            if (code_rows.empty()) fs::remove(code_file);
+            else {
+                std::ofstream out(code_file);
+                saturn_code::emit(out, code_rows);
+                out.close();
+                if (!out) throw std::runtime_error("Cannot write Saturn recompiled code");
+            }
             const auto header = output / "runtime/saturn_native_ops.inc";
             if (native_ops.any()) {
                 std::ofstream out(header);
@@ -2810,6 +2831,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 host.defines = {"SATURN_HOST_SDL=1"};
                 if (*m0boy::parse_target(target) == m0boy::TargetId::pc) host.defines.push_back("SATURN_HOST_PLAYER=1");
                 if (native_ops.any()) host.defines.push_back("SATURN_NATIVE_HEADER=\"saturn_native_ops.inc\"");
+                if (!code_rows.empty()) host.defines.push_back("SATURN_CODE_HEADER=\"saturn_code.inc\"");
                 // the sound 68000 is the Mega Drive core on an external bus, its global names renamed
                 std::string rename = "-DMD_EXT_BUS";
                 for (const char* n : {"md_full_execute", "md_full_ext_reset", "md_full_ext_run", "md_full_frame", "md_full_hash", "md_full_idle",
@@ -2831,7 +2853,9 @@ static int m0recomp_run(int argc, char* argv[]) {
             std::cerr << "Error: " << e.what() << "\n";
             return 1;
         }
-        std::cout << "Saturn project: " << output << " (" << native_ops.count() << " native SH-2 words)\n";
+        const saturn_code::Stats code_stats = saturn_code::stats(code_rows);
+        std::cout << "Saturn project: " << output << " (" << native_ops.count() << " native SH-2 words, "
+                  << code_stats.runs << " recompiled runs, " << code_stats.instructions << " instructions)\n";
         return 0;
     }
     if (source.id == m0boy::SystemId::gp32) {
