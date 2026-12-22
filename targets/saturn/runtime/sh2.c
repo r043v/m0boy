@@ -3055,9 +3055,11 @@ static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
  * returns before an instruction whose access left the chained path, at the device deadline, at a
  * branch.  interp_only, observers and probes never reach it: chain() does not start then. */
 
-/* The interrupt pipeline state an instruction that starts now leaves: as step_body, an interrupt
- * ready at its start is taken before the next one, unless the opcode disables it. */
-#define GEN_PIPE(op_) int pipe_ = irq_possible(s) && saturn_irq_ready(s) >= 0 && !(op_flags[op_] & OPF_INTDIS)
+/* The interrupt pipeline state a run's instruction leaves: none, as the chained step, which clears the
+ * pipe at its fetch and never sets it again.  An interrupt is taken between two instructions only, by the full
+ * step saturn_run runs once chain() has ended; a run ends at each instruction after which chain() would. */
+#define GEN_PIPE(op_) int pipe_ = 0
+#define GEN_IRQ_EXIT do { if (s->state.master_nmi_pending || irq_possible(s) || s->sh->irq_pipe) goto gen_exit; } while (0)
 
 #define GEN_LOCALS SaturnCpu *c = &s->sh->cpu; uint32_t *r = c->r; \
     uint32_t n = *np, cycles, next; const uint64_t flushes0 = s->flushes; \
@@ -3081,6 +3083,7 @@ static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
         if (s->wram_stamp != stamp0) goto gen_restart; \
     } \
     if (branch_) { if (defer && !closes_wait((pc_), next)) goto gen_restart; goto gen_exit; } \
+    GEN_IRQ_EXIT; \
     if (n >= max_steps) goto gen_exit; \
 } while (0)
 
@@ -3100,6 +3103,7 @@ static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
         /* the slave may have stored into the rest of the run */ \
         if (s->wram_stamp != stamp0) goto gen_restart; \
     } \
+    GEN_IRQ_EXIT; \
     if (n >= max_steps) goto gen_exit; \
 } while (0)
 
@@ -3205,7 +3209,6 @@ static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
 #define GEN_SLOT(pc_, op_, pcop_) do { \
     c->fault_pc = (pc_); c->fault_opcode = (op_); \
     if (s->code_seen) s->code_seen[(op_)] = 1; \
-    if (op_flags[op_] & OPF_INTDIS) pipe_ = 0; \
     (void)load_interlock(c, (op_)); \
     sequential(s, (op_), (pcop_)); \
     if (c->stop != SATURN_RUNNING) { s->dly_adjust = 0; goto gen_stop; } \
@@ -3293,6 +3296,7 @@ struct CodeBlock { uint32_t pc; unsigned (*run)(Saturn *s, uint32_t max_steps, u
 /* Block index + 1 by work RAM halfword (high, then low), built from the entry list at first use. */
 static uint16_t code_slots[SATURN_WRAM_SIZE];
 static int code_slots_ready;
+
 
 static uint16_t code_lookup(uint32_t pc)
 {
