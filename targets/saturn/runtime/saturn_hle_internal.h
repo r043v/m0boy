@@ -41,6 +41,7 @@ struct SaturnHle {
     uint8_t boot_full;
     uint8_t boot_phase;
     uint8_t synth_mask;
+    uint8_t game_sound;   /* the sound CPU started on a program that is not the one installed here: no synthesis */
     uint8_t synth_step[8];
     uint8_t synth_bank[8];
     uint8_t synth_song[8];

@@ -220,6 +220,7 @@ void saturn_snd_command(Saturn *s, int on)
 {
     if (dbg()) fprintf(stderr, "snd: SND%s at frame %llu\n", on ? "ON" : "OFF", (unsigned long long)s->state.frame);
     if (!on) { s->state.snd.on = 0; return; }
+    saturn_hle_sound_started(s);
     load_core(s);
     core.stopped = 0;
     core.sr = 0x2700; core.usp = 0;

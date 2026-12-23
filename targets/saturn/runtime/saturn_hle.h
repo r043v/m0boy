@@ -66,6 +66,9 @@ int saturn_hle_boot_mode(Saturn *runtime, const SaturnImage *image, SaturnBiosPr
 void saturn_hle_sound_mix(Saturn *runtime);
 /* Generated single-tap delay effect applied to the SCSP mix when effect
    mailbox bit 3 is set; returns 1 when it modified the stereo frame. */
+/* The sound CPU starts: whose program is it?  The synthesis stands in for the driver of the BIOS only; the mailboxes it
+ * reads are plain data of any other program. */
+void saturn_hle_sound_started(Saturn *runtime);
 int saturn_hle_sound_dsp(Saturn *runtime, int *left, int *right);
 /* 0 once the guest entry has started; otherwise the current generated boot phase. */
 SaturnHleBootPhase saturn_hle_boot_phase(const Saturn *runtime);

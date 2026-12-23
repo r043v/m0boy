@@ -262,6 +262,24 @@ static unsigned sound_program_build(uint8_t *out, unsigned cap)
     return a.length;
 }
 
+void saturn_hle_sound_started(Saturn *s)
+{
+    SaturnHle *h = s ? s->hle : NULL;
+    if (!h) return;
+    uint8_t program[1024];
+    const unsigned size = sound_program_build(program, sizeof program);
+    const uint8_t *entry = s->state.sound + 4;
+    h->game_sound = !size || ((uint32_t)entry[0] << 24 | (uint32_t)entry[1] << 16 | (uint32_t)entry[2] << 8 | entry[3]) != SND_PROGRAM_START ||
+                    memcmp(s->state.sound + SND_PROGRAM_START, program, size) != 0;
+    if (!h->game_sound) return;
+    for (unsigned voice = 0; voice < 8u; voice++)   /* its voices stop with it */
+        if (h->synth_mask >> voice & 1u) {
+            s->state.scsp[voice * 0x20u] &= (uint8_t)~0x08u;
+            s->state.snd.slot_on &= ~(1u << voice);
+        }
+    h->synth_mask = 0;
+}
+
 int saturn_hle_sound_boot_state(Saturn *s, SaturnHle *h)
 {
     uint8_t *ram = s->state.sound;
@@ -809,7 +827,7 @@ static int sound_crnt_find(const Saturn *s, unsigned type, unsigned number,
    each voice send level (mixer), and $100401 is the master level. */
 void saturn_hle_sound_mix(Saturn *s)
 {
-    if (!s || !s->hle || !s->hle->booted || !saturn_hle_active(s) || !s->state.snd.on) return;
+    if (!s || !s->hle || !s->hle->booted || s->hle->game_sound || !saturn_hle_active(s) || !s->state.snd.on) return;
     SaturnHle *h = s->hle;
     uint8_t *ram = s->state.sound;
     uint8_t *scsp = s->state.scsp;
@@ -996,7 +1014,7 @@ void saturn_hle_sound_mix(Saturn *s)
 
 int saturn_hle_sound_dsp(Saturn *s, int *left, int *right)
 {
-    if (!s || !s->hle || !saturn_hle_active(s)) return 0;
+    if (!s || !s->hle || s->hle->game_sound || !saturn_hle_active(s)) return 0;
     SaturnHle *h = s->hle;
     if (!(s->state.sound[0xb151u] & 0x08u)) return 0;
     const unsigned at = h->synth_delay_at & 1023u;
