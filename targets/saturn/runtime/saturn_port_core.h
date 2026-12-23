@@ -44,6 +44,7 @@ typedef struct { uint32_t pc, hits, entry; uint8_t code[16]; } PortMiss;
 static PortMiss *port_miss;
 static char port_miss_path[4096];
 static uint32_t port_miss_used, port_miss_saved;
+enum { PORT_MISS_SOUND = 1u << 31, PORT_SOUND_MISSES = 1u << 13 };   /* in PortMiss.pc: an address of the sound 68000 (`M` rows) */
 enum { PORT_MISSES = 1u << 18, PORT_MISS_FRAMES = 600 };   /* frames between two looks at what is new */
 
 static PortMiss *port_miss_at(uint32_t pc, const uint8_t *code)
@@ -65,16 +66,21 @@ static int port_miss_write(FILE *f, const void *unused)
     (void)unused;
     fprintf(f, "saturn-code-v1\n");
     for (unsigned i = 0; i < PORT_MISSES; i++) if (port_miss[i].hits) {
-        fprintf(f, "%08x%08x", port_miss[i].hits, port_miss[i].pc);
+        const int sound = port_miss[i].pc >> 31;
+        fprintf(f, "%s%08x%08x", sound ? "M " : "", port_miss[i].hits, port_miss[i].pc & ~PORT_MISS_SOUND);
         for (unsigned j = 0; j < 16; j++) fprintf(f, "%02x", port_miss[i].code[j]);
         fputc('\n', f);
-        if (port_miss[i].entry) fprintf(f, "E %08x\n", port_miss[i].pc);
+        if (port_miss[i].entry && !sound) fprintf(f, "E %08x\n", port_miss[i].pc);
     }
     return !ferror(f);
 }
 /* Whether the build translates the instruction at `pc` (and can enter there, when that is asked). */
+extern int sat68k_holds(uint32_t pc, const uint8_t *code);
 static int port_miss_held(uint32_t pc, const uint8_t *code, int entry)
 {
+#ifndef SATURN_PORT_TEST
+    if (pc & PORT_MISS_SOUND) return sat68k_holds(pc & ~PORT_MISS_SOUND, code);
+#endif
     for (uint32_t k = 0; k < port_patch_count; k++) if (port_patches[k].pc == pc && port_patches[k].op == (uint32_t)(code[0] << 8 | code[1])) return 1;
     for (uint32_t id = 0; id < port_region_count; id++) {
         const PortRegion *r = &port_regions[id];
@@ -106,9 +112,12 @@ static void port_miss_load(void)
             m->entry |= (uint32_t)entry;
         }
         hits = 0;
-        if (!more || strspn(line, "0123456789abcdef") != 48) continue;
-        if (sscanf(line, "%8x%8x", &hits, &pc) != 2) { hits = 0; continue; }
-        for (unsigned i = 0; i < 16; i++) { sscanf(line + 16 + 2 * i, "%2x", &byte); code[i] = (uint8_t)byte; }
+        const int sound = more && line[0] == 'M' && line[1] == ' ';
+        const char *row = line + 2 * sound;
+        if (!more || strspn(row, "0123456789abcdef") != 48) continue;
+        if (sscanf(row, "%8x%8x", &hits, &pc) != 2) { hits = 0; continue; }
+        if (sound) pc |= PORT_MISS_SOUND;
+        for (unsigned i = 0; i < 16; i++) { sscanf(row + 16 + 2 * i, "%2x", &byte); code[i] = (uint8_t)byte; }
     }
     fclose(f);
 }
@@ -135,6 +144,15 @@ void saturn_port_coverage(const char *path)
     port_miss_load();
     port_miss_saved = port_miss_used;
     atexit(port_miss_end);
+}
+void saturn_port_sound_missed(uint32_t pc, const uint8_t *code)
+{
+    static uint32_t rows;   /* a driver may patch an operand without end */
+    if (!port_miss || rows >= PORT_SOUND_MISSES) return;
+    const uint32_t before = port_miss_used;
+    PortMiss *m = port_miss_at(pc | PORT_MISS_SOUND, code);
+    rows += port_miss_used - before;
+    if (m && m->hits != UINT32_MAX) m->hits++;
 }
 static void port_missed(const Saturn *s, uint32_t pc)
 {

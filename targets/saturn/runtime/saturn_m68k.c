@@ -33,6 +33,18 @@ static int dbg(void) { static int f = -1; if (f < 0) f = getenv("DEEPEEL_SAT_SND
 static uint32_t reg16(const Saturn *s, unsigned r) { return (uint32_t)s->state.scsp[r] << 8 | s->state.scsp[r + 1]; }
 static void set16(Saturn *s, unsigned r, uint32_t v) { s->state.scsp[r] = (uint8_t)(v >> 8); s->state.scsp[r + 1] = (uint8_t)v; }
 
+#ifdef SATURN_PORT
+// The compiled sound programs (port_sound.c); what they do not hold is noted for the next generation.
+extern int sat68k_native(MdFull *m);
+static int native(MdFull *m)
+{
+    if (!m->win_rom_len) return 0;
+    if (sat68k_native(m)) return 1;
+    if (m->pc + 16u <= m->win_rom_len) saturn_port_sound_missed(m->pc, m->win_rom + m->pc);
+    return 0;
+}
+#endif
+
 static uint32_t bus_read(void *user, uint32_t a, unsigned size)
 {
     Saturn *s = user;
@@ -75,6 +87,7 @@ static void bus_write(void *user, uint32_t a, unsigned size, uint32_t v)
         if (x < 0x100000u) s->state.sound[x & 0x7ffffu] = b;
         else if (x < 0x101000u) {
             const unsigned r = x & 0xfffu;
+            if (core) core->slice_limit = 0;   // the interrupt level may change: compiled code hands back
             if (r == 0x422u || r == 0x423u || r == 0x42eu || r == 0x42fu) {   // SCIRE / MCIRE: writing a 1 clears the pending bit
                 const unsigned pd = r < 0x428u ? 0x420u : 0x42cu;
                 if (r & 1u) s->state.scsp[pd + 1] &= (uint8_t)~b; else s->state.scsp[pd] &= (uint8_t)~b;
@@ -145,6 +158,11 @@ static void load_core(Saturn *s)
     // A read window into live RAM. Leave the last byte to the mirror-aware bus.
     core->win_rom = s->state.sound;
     core->win_rom_len = dbg() ? 0 : sizeof s->state.sound - 1u;
+#ifdef SATURN_PORT
+    core->win_rom_w = dbg() ? NULL : s->state.sound;
+    core->ext_native = dbg() ? NULL : native;
+#endif
+    core->frame_cycles = 0;   // only differences count, and compiled code compares it without a sign
     core->ext_rd_wait = 2;   // sound RAM: 6-cycle reads, 4-cycle writes (Saturnus SoundCPU_BusRead/ReadInstr)
     core->wait_ram = wait_ram; core->wait_user = s;
     core->wait.length = 0;   // the scratch core serves every machine of the thread

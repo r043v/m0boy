@@ -4,6 +4,7 @@ extern "C" {
 #include "saturn_blocks.h"
 #include "saturn_code.h"
 #include "saturn_port.h"
+#include "saturn_sound.h"
 #include <bitset>
 #include "m0boy/console_project.h"
 #include "m0boy/gp32_aot.h"
@@ -2750,6 +2751,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 fs::create_directories(chd_dst.parent_path());
                 fs::copy(chd_src, chd_dst, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
             }
+            fs::remove(output / "runtime/md_full.h");   // an older project's copy would hide the one below
             for (const char* file : {"megadrive/runtime/md_full_cpu.c", "megadrive/runtime/md_full.h",
                     "megadrive/runtime/md_dbg.h", "megadrive/runtime/md_m68k_ops.h",
                     "megadrive/runtime/md_m68k_time.h", "megadrive/runtime/md_ym2612.h",
@@ -2807,6 +2809,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 char message[256];
                 if (!saturn_image_open(&image, rom_path.c_str(), 0, 0, message, sizeof message)) throw std::runtime_error(message);
                 port_profile.disc = saturn_static::read_disc(image);
+                auto sound = saturn_sound::read_disc(image);
                 saturn_image_close(&image);
                 saturn_static::explore(port_profile.disc, port_profile.rows);
                 fs::create_directories(port_dir);
@@ -2816,6 +2819,10 @@ static int m0recomp_run(int argc, char* argv[]) {
                     files.push_back(std::make_unique<std::ofstream>(port_dir / name));
                     return *files.back();
                 });
+                saturn_sound::add_rows(sound, port_profile.sound);
+                files.push_back(std::make_unique<std::ofstream>(port_dir / "port_sound.c"));
+                saturn_sound::emit(*files.back(), sound);
+                port_sources.push_back("port/port_sound.c");
                 for (auto& file : files) {
                     file->close();
                     if (!*file) throw std::runtime_error("Cannot write the Saturn port code");

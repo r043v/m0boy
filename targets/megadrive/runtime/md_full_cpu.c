@@ -783,7 +783,16 @@ void md_full_ext_run(MdFull *m, uint32_t cycles) {
         if (m->stopped) { m->frame_cycles += end - m->cycles; m->cycles = end; break; }
         m->slice_limit = m->frame_cycles + (end - m->cycles);
 #if defined(MD_SOUND_NATIVE) && !defined(MD_TRACE)
-        if (md_sound_native(m)) continue;
+        if (m->ext_native) {
+            if (!m->wait.length && !md_diag && !md_star_time()) {   /* a wait loop being followed runs instruction by instruction */
+                const int ran = m->ext_native(m);
+                if (m->branch_at) {
+                    if (m->wait_ram) md_wait_branch(m, m->branch_at);
+                    m->branch_at = 0;
+                }
+                if (ran) continue;
+            }
+        } else if (md_sound_native(m)) continue;
 #endif
         md_full_step_interp(m);
     }

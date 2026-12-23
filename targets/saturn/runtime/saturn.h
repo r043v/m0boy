@@ -513,6 +513,7 @@ typedef struct {
     struct { uint32_t lc, start, idx; } linec;   // video line containing the last tick's phase (a cache, rebuilt by division after a state load)
 } Saturn;
 #ifdef SATURN_PORT
+void saturn_port_sound_missed(uint32_t pc, const uint8_t *code);   // an instruction of the sound 68000 left to the interpreter
 void saturn_port_coverage(const char *path);   // the profile the interpreted addresses are added to
 #endif
 

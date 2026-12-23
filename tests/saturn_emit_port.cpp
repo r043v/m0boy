@@ -1,5 +1,6 @@
 // Writes the port code of saturn-code-v1 profiles into a directory (recompiler/src/saturn_port.h).
 #include "../recompiler/src/saturn_port.h"
+#include "../recompiler/src/saturn_sound.h"
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -10,6 +11,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     saturn_port::Profile profile;
+    std::vector<saturn_sound::Program> sound;
     const char* disc = nullptr;
     for (int i = 2; i < argc; i++) {
         if (std::string(argv[i]) == "--disc" && i + 1 < argc) { disc = argv[++i]; continue; }
@@ -23,6 +25,7 @@ int main(int argc, char **argv) {
         char error[256];
         if (!saturn_image_open(&image, disc, 0, 0, error, sizeof error)) { std::cerr << error << "\n"; return 1; }
         profile.disc = saturn_static::read_disc(image);
+        sound = saturn_sound::read_disc(image);
         saturn_image_close(&image);
         saturn_static::explore(profile.disc, profile.rows);
         for (const auto& f : profile.disc)
@@ -34,6 +37,10 @@ int main(int argc, char **argv) {
         files.push_back(std::make_unique<std::ofstream>(std::string(argv[1]) + "/" + name));
         return *files.back();
     });
+    saturn_sound::add_rows(sound, profile.sound);
+    files.push_back(std::make_unique<std::ofstream>(std::string(argv[1]) + "/port_sound.c"));
+    const auto drivers = saturn_sound::emit(*files.back(), sound);
+    std::cerr << "sound: programs " << sound.size() << ", regions " << drivers.regions << ", instructions " << drivers.compiled << "\n";
     for (auto& file : files) { file->close(); if (!*file) { std::cerr << "cannot write in " << argv[1] << "\n"; return 1; } }
     std::cerr << "images " << stats.images << ", regions " << stats.regions << ", instructions " << stats.instructions
               << ", entries " << stats.entries << ", parts " << stats.parts << ", patched " << stats.patches << ", only explored " << stats.explored << "\n";

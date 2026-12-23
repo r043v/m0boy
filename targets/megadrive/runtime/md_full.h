@@ -142,6 +142,10 @@ typedef struct MdFull {
     const uint8_t *win_rom;
     uint32_t win_rom_lo, win_rom_len, win_ram_tag;
     uint8_t *win_ram;
+    /* MD_SOUND_NATIVE only: the window of win_rom as writable memory (NULL: writes there go through ext_wr), and the
+     * compiled code of the program in it: 1 when it ran, 0 when the instruction at pc is the interpreter's. */
+    uint8_t *win_rom_w;
+    int (*ext_native)(struct MdFull *m);
 #endif
 } MdFull;
 /* The state as blocks through io (m0_state_io.h); host pointers stay. */

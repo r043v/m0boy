@@ -23,6 +23,7 @@ struct Profile {
     unsigned files = 0;
     std::set<uint32_t> entries;   // forced block heads
     std::vector<saturn_static::File> disc;   // the code files of the disc, explored: one image each
+    std::vector<Row> sound;       // `M` rows: instructions of the sound 68000, addresses in the sound RAM (saturn_sound.h)
 };
 
 // Adds a profile file (its header line included) to `profile`.
@@ -40,6 +41,10 @@ inline void read(std::istream& in, Profile& profile, std::string& error) {
             continue;
         }
         Row row;
+        if (line.size() == 50 && line[0] == 'M' && line[1] == ' ' && saturn_code::parse_row(line.substr(2), row)) {
+            profile.sound.push_back(row);
+            continue;
+        }
         if (!saturn_code::parse_row(line, row)) { error = "invalid line " + line; return; }
         // the address and four words: what follows may be data
         std::string key(reinterpret_cast<const char*>(&row.pc), sizeof row.pc);

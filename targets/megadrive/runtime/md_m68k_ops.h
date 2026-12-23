@@ -80,6 +80,9 @@ static inline void md_wr8(MdFull *m, uint32_t a, uint8_t v) {
     a &= 0xffffffu;
 #ifdef MD_EXT_BUS
     if (m->ext_wr) {
+#ifdef MD_SOUND_NATIVE
+        if (m->win_rom_w && a - m->win_rom_lo < m->win_rom_len) { m->win_rom_w[a] = v; return; }
+#endif
         if ((a >> 20) + 1u == m->win_ram_tag) m->win_ram[a & 0xffffu] = v;
         else m->ext_wr(m->ext_user, a, 1u, v);
         return;
@@ -93,6 +96,9 @@ static inline void md_wr16(MdFull *m, uint32_t a, uint16_t v) {
     a &= 0xffffffu;
 #ifdef MD_EXT_BUS
     if (m->ext_wr) {
+#ifdef MD_SOUND_NATIVE
+        if (m->win_rom_w && a - m->win_rom_lo < m->win_rom_len) { m->win_rom_w[a] = (uint8_t)(v >> 8); m->win_rom_w[a + 1u] = (uint8_t)v; return; }
+#endif
         if ((a >> 20) + 1u == m->win_ram_tag) {
             m->win_ram[a & 0xffffu] = (uint8_t)(v >> 8);
             m->win_ram[(a + 1u) & 0xffffu] = (uint8_t)v;

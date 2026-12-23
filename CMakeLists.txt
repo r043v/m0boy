@@ -217,7 +217,8 @@ if(BUILD_TESTS)
         target_link_libraries(saturn_code_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_code COMMAND saturn_code_test)
         # the port build (SATURN_PORT): every sequential opcode, its generated C against the port's interpreter
-        add_executable(saturn_emit_port tests/saturn_emit_port.cpp)
+        add_executable(saturn_emit_port tests/saturn_emit_port.cpp recompiler/src/system/megadrive/emitter.cpp)
+        target_include_directories(saturn_emit_port PRIVATE recompiler/src targets/megadrive/runtime)
         target_link_libraries(saturn_emit_port PRIVATE m0boy_saturn_runtime)
         add_custom_command(OUTPUT port/port_table.c port/port_code_1.c
             DEPENDS saturn_emit_port tests/saturn_port_rows.py
@@ -233,6 +234,16 @@ if(BUILD_TESTS)
         target_link_options(saturn_port_test PRIVATE "-Wl,--allow-multiple-definition")
         target_link_libraries(saturn_port_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_port COMMAND saturn_port_test)
+        # the sound 68000: generated C against the interpreter, the state after each instruction
+        add_custom_command(OUTPUT sound/port_sound.c
+            DEPENDS saturn_emit_port tests/saturn_sound_rows.py
+            COMMAND ${CMAKE_COMMAND} -E make_directory sound
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_sound_rows.py > sound/rows.txt
+            COMMAND saturn_emit_port sound sound/rows.txt)
+        add_executable(saturn_sound_test tests/saturn_sound_test.c sound/port_sound.c)
+        target_include_directories(saturn_sound_test PRIVATE targets/megadrive/runtime targets/sg1000/runtime targets/saturn/runtime)
+        target_link_libraries(saturn_sound_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_sound COMMAND saturn_sound_test)
     endif()
     add_executable(saturn_mix_test tests/saturn_mix_test.c)
     target_link_libraries(saturn_mix_test PRIVATE m0boy_saturn_runtime)

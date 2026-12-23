@@ -56,15 +56,21 @@ public:
     Emitter(const std::vector<uint8_t> &rom, bool fold_reads = true) : rom_(rom), fold_reads_(fold_reads) {}
     std::string bus(const std::set<uint32_t> &starts, EmitStats &stats, std::vector<std::string> &chunks);
     std::string run(const std::set<uint32_t> &seeds, EmitStats &stats);
+    std::string ram(const RamProgram &program, unsigned wait, EmitStats &stats);
 
 private:
+    const std::vector<bool> *known_ = nullptr;   /* ram(): the bytes the image really has */
     const std::vector<uint8_t> &rom_;
     const bool fold_reads_;
     std::map<uint32_t, Ins> ins_;
     std::vector<std::vector<uint32_t>> regions_;
     unsigned tmp_ = 0;
 
-    bool in_rom(uint32_t at, uint32_t bytes) const { return at + bytes <= rom_.size(); }
+    bool in_rom(uint32_t at, uint32_t bytes) const {
+        if (at + bytes > rom_.size()) return false;
+        for (uint32_t i = 0; known_ && i < bytes; ++i) if (!(*known_)[at + i]) return false;
+        return true;
+    }
     uint16_t w16(uint32_t at) const { return uint16_t(rom_[at] << 8 | rom_[at + 1]); }
     uint32_t w32(uint32_t at) const { return uint32_t(w16(at)) << 16 | w16(at + 2); }
     bool parse(uint32_t &at, unsigned mode, unsigned reg, unsigned size, Ea &e) const;
@@ -183,7 +189,12 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         if (!parse(at, mode, ry, size, s) || (size == 1 && mode == 1)) return false;
         if (!parse(at, dmode, reg, size, d) || !alterable(d) || (size == 1 && dmode == 1)) return false;
         std::string pre;
-        const std::string v = load(s, size, pre);
+        std::string v = load(s, size, pre);
+        if (mode == 1 && ry == reg && (dmode == 3 || dmode == 4)) {   /* MOVE An,-(An): the register before the step */
+            const std::string before = fresh("v");
+            pre += "const uint32_t " + before + " = " + v + "; ";
+            v = before;
+        }
         if (dmode == 1) c = pre + "m->a[" + R + "] = md_sext(" + v + ", " + std::to_string(size) + ");";
         else {
             std::string a;
@@ -870,7 +881,123 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
     return out.str();
 }
 
+/* What an instruction reaches memory or the clock with: the region commits its cycles first. */
+bool impure(const std::string &body) {
+    static const char *const helpers[] = {
+        "md_rd8(", "md_rd16(", "md_rd32(", "md_wr8(", "md_wr16(", "md_wr32(", "md_push16(", "md_push32(", "md_pop16(", "md_pop32(",
+        "md_exception(", "md_sbcd(", "md_abcd(", "md_mulu(", "md_muls(", "md_divu(", "md_divs(", "md_set_sr("};
+    for (const char *h : helpers) if (body.find(h) != std::string::npos) return true;
+    return false;
+}
+
+std::string Emitter::ram(const RamProgram &program, unsigned wait, EmitStats &stats) {
+    const std::string &name = program.name;
+    if (!program.known.empty()) known_ = &program.known;
+    /* What follows a return or a jump is most often the next function, or the case of a jump table: followed too.
+     * A wrong guess costs nothing but its size, it is never entered. */
+    std::set<uint32_t> seeds = program.seeds;
+    for (size_t before = 0;;) {
+        ins_.clear();
+        select(seeds);
+        if (ins_.size() == before) break;
+        before = ins_.size();
+        std::set<uint32_t> inside;
+        for (const auto &[a, in] : ins_) for (uint32_t k = a + 2; k < in.next; k += 2) inside.insert(k);
+        for (const auto &[a, in] : ins_) {
+            Ins next;
+            if (!in.falls && !ins_.count(in.next) && !inside.count(in.next) && decode(in.next, next, nullptr)) seeds.insert(in.next);
+        }
+    }
+    plan();
+    std::ostringstream o;
+    const auto leave = [](uint32_t to) { return "{ pc_ = " + hx(to) + "; goto out; }"; };
+    const auto next = [&](const Ins &from, uint32_t to) {
+        const auto p = ins_.find(to);
+        return p != ins_.end() && p->second.region == from.region ? "goto " + lbl(to) + ";" : leave(to);
+    };
+    /* the interpreter's wait loop detection sees every short backward branch once (md_m68k_wait.h) */
+    const auto taken = [&](const Ins &in) {
+        std::string s;
+        if (in.target <= in.addr && in.addr - in.target < 48u)
+            s = "if (m->wait.rejected[" + std::to_string((in.addr >> 1) & 15u) + "] != " + hx(in.addr) + ") { m->branch_at = " + hx(in.addr) +
+                "; pc_ = " + hx(in.target) + "; goto out; } ";
+        return s + "if (OVER) " + leave(in.target) + " " + next(in, in.target);
+    };
+    for (size_t r = 0; r < regions_.size(); ++r) {
+        const auto &addrs = regions_[r];
+        o << "\nstatic __attribute__((noinline)) int " << name << "_" << r << "(MdFull *m, unsigned entry) {\n"
+          << "    const uint8_t *const code = m->win_rom;\n    uint32_t pc_;\n"
+          << "    uint32_t fc_ = m->frame_cycles, st_ = fc_, lim_ = m->slice_limit;\n    switch (entry) {\n";
+        for (uint32_t a : addrs) o << "    case " << ins_.at(a).local << ": goto " << lbl(a) << ";\n";
+        o << "    default: __builtin_unreachable();\n    }\n";
+        for (size_t i = 0; i < addrs.size(); ++i) {
+            const Ins in = ins_.at(addrs[i]);
+            Ins again;
+            std::string body;
+            decode(in.addr, again, &body);
+            const unsigned top = in.op >> 12, cc = (in.op >> 8) & 15u, words = (in.next - in.addr) / 2;
+            const bool brief = top == 6 && (in.op & 255u);          /* no extension word: the prefetched one is dropped */
+            /* the fetches, then what md_full_execute adds on a bus with wait states */
+            int time = int(md_m68k_cycles(in.op) + wait * words);
+            if (brief && cc < 2) time += int(wait);
+            if (in.op == 0x4e75u) time -= wait ? 4 : 0;
+            if (in.op == 0x4e73u || in.op == 0x4e77u) time += int(wait);
+            if ((in.op & 0xff80u) == 0x4e80u) {
+                if (((in.op >> 3) & 7u) == 2u) time += int(wait);
+                else if (!(in.op & 0x0040u)) time -= wait ? 2 : 0;
+            }
+            o << lbl(in.addr) << ":\n    if (memcmp(code + " << hx(in.addr) << ", \"";
+            for (uint32_t k = in.addr; k < in.next; ++k) { char b[8]; std::snprintf(b, sizeof b, "\\%03o", rom_[k]); o << b; }
+            o << "\", " << in.next - in.addr << ")) { pc_ = " << hx(in.addr) << "; goto stale; }\n";
+            const bool flushes = impure(body);
+            o << "    fc_ += " << time << "u;";
+            if (flushes) o << " MDFLUSH();";
+            if (top == 6) {
+                if (cc == 1) o << " MDFLUSH(); md_push32(m, " << hx(in.next) << "); MDFLUSH();";
+                if (cc <= 1) { o << " " << taken(in) << "\n"; continue; }
+                o << " if (md_cc(m, " << cc << ")) { fc_ += (unsigned)" << md_m68k_branch_taken(in.op) + int(brief ? wait : 0) << "; "
+                  << taken(in) << " }\n";
+            } else if (top == 5 && (in.op & 0x00f8u) == 0x00c8u) {
+                const unsigned dn = in.op & 7u;
+                o << " if (!md_cc(m, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); md_setd(m, " << dn
+                  << ", v_, 2); if (v_ != 0xffffu) { fc_ += MD_DBCC_LOOP; if (OVER) " << leave(in.target) << " " << next(in, in.target)
+                  << " } fc_ += MD_DBCC_EXPIRED; }\n";
+            } else {
+                o << " " << body << (flushes ? " MDFLUSH();" : "") << "\n";
+                if (in.has_target) { o << "    if (OVER) " << leave(in.target) << " " << next(in, in.target) << "\n"; continue; }
+                if (!in.falls) continue;
+            }
+            o << "    if (OVER) " << leave(in.next) << "\n";
+            if (i + 1 == addrs.size()) o << "    " << next(in, in.next) << "\n";
+        }
+        o << "out:\n    MDFLUSH(); m->pc = pc_; return 1;\ndyn:\n    MDFLUSH(); return 1;\nstale:\n    MDFLUSH(); m->pc = pc_; return 0;\n}\n";
+    }
+    if (ins_.empty()) return {};
+    stats.compiled += ins_.size();
+    stats.regions += regions_.size();
+    stats.entries += ins_.size();
+    const uint32_t end = ins_.rbegin()->first + 2;
+    o << "\nstatic int (*const " << name << "_regions[])(MdFull *, unsigned) = {";
+    for (size_t r = 0; r < regions_.size(); ++r) o << (r % 8 ? " " : "\n    ") << name << "_" << r << ",";
+    o << " 0 };\n/* by address / 2: words << 28 | 1 + (region << 8 | entry) */\nstatic const uint32_t " << name << "_entries[" << end / 2 + 1 << "] = {";
+    for (uint32_t a = 0; a < end; a += 2) {
+        const auto p = ins_.find(a);
+        o << (a % 32 ? "" : "\n    ") << (p == ins_.end() ? 0u : (p->second.next - a) / 2 << 28 | (1u + (unsigned(p->second.region) << 8 | p->second.local))) << "u,";
+    }
+    o << "\n};\nstatic const uint8_t " << name << "_image[" << end + 16 << "] = {";
+    for (uint32_t a = 0; a < end + 8 && a < rom_.size(); ++a) o << (a % 32 ? "" : "\n    ") << unsigned(rom_[a]) << ",";
+    o << "\n};\nstatic inline uint32_t " << name << "_at(uint32_t pc) { return pc < " << hx(end) << " && !(pc & 1u) ? " << name << "_entries[pc >> 1] : 0u; }"
+      << "\nstatic int " << name << "_holds(uint32_t pc, const uint8_t *code) {\n    const uint32_t words = " << name
+      << "_at(pc) >> 28;\n    return words && !memcmp(code, " << name << "_image + pc, 2 * words);";
+    o << "\n}\nstatic int " << name << "_run(MdFull *m) {\n    const uint32_t e = " << name << "_at(m->pc) & 0xfffffffu;\n    return e ? " << name << "_regions[(e - 1u) >> 8](m, (e - 1u) & 255u) : 0;\n}\n";
+    return o.str();
+}
+
 } // namespace
+
+std::string emit_m68k_ram(const RamProgram &program, unsigned read_wait, EmitStats &stats) {
+    return Emitter(program.image, false).ram(program, read_wait, stats);
+}
 
 std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats) {
     Emitter e(rom);
