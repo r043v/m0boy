@@ -1,4 +1,4 @@
-add_library(m0_gba_bus STATIC gba_bus.c gba_ppu.c gba_audio.c gba_save.c gba_bios.c gba_run.c)
+add_library(m0_gba_bus STATIC gba_bus.c gba_ppu.c gba_audio.c gba_save.c gba_bios.c gba_run.c gba_code.c)
 target_compile_features(m0_gba_bus PUBLIC c_std_99)
 target_include_directories(m0_gba_bus PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_executable(m0_gba_boot gba_boot.c)

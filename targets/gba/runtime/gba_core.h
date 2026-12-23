@@ -7,9 +7,15 @@
 #if defined(__GNUC__)
 #define GBA_RARE(x) __builtin_expect(!!(x), 0)
 #define GBA_INLINE static inline __attribute__((always_inline))
+/* Shared by thousands of recompiled instructions: one copy per file. */
+#define GBA_SHARED static __attribute__((noinline, unused))
 #else
 #define GBA_RARE(x) (x)
 #define GBA_INLINE static inline
+#define GBA_SHARED static inline
+#endif
+#ifndef GBA_MEMORY
+#define GBA_MEMORY static inline
 #endif
 
 GBA_INLINE uint32_t gba_load(const uint8_t *p, unsigned size)
@@ -95,18 +101,21 @@ GBA_INLINE void gba_fetch(GbaBus *g, uint32_t pc, unsigned size)
 }
 
 /* A taken branch drops the pipeline and fetches its two first instructions. */
-static inline void gba_refill(GbaBus *g)
+GBA_SHARED void gba_refill_at(GbaBus *g, uint32_t pc, unsigned size)
 {
-    uint32_t pc = g->cpu.r[15];
-    unsigned size = g->cpu.cpsr & A4_T ? 2 : 4;
     gba_advance(g, gba_fetch_cycles(g, pc, size, 0));
     gba_advance(g, gba_fetch_cycles(g, pc + size, size, 1));
     g->next_fetch = pc;
     g->sequential = 1;
 }
 
+static inline void gba_refill(GbaBus *g)
+{
+    gba_refill_at(g, g->cpu.r[15], g->cpu.cpsr & A4_T ? 2 : 4);
+}
+
 /* Data accesses of the program: the memories without side effects inline. */
-static inline int gba_memory(void *context, uint32_t address, unsigned size,
+GBA_MEMORY int gba_memory(void *context, uint32_t address, unsigned size,
                              unsigned flags, uint32_t *value)
 {
     GbaBus *g = context;
@@ -127,6 +136,20 @@ static inline int gba_memory(void *context, uint32_t address, unsigned size,
     if (flags & A4_WRITE) gba_store(p, size, *value);
     else *value = gba_load(p, size);
     return 1;
+}
+
+/* The processor state opens the machine. Transfers never call the BIOS. */
+GBA_INLINE Armv4tBus gba_cpu_bus(Armv4tState *cpu)
+{
+    Armv4tBus bus = {(GbaBus *)cpu, gba_memory, NULL, NULL, 0};
+    return bus;
+}
+
+GBA_INLINE Armv4tBus gba_full_bus(Armv4tState *cpu)
+{
+    Armv4tBus bus = gba_cpu_bus(cpu);
+    if (((GbaBus *)cpu)->hle) bus.swi = gba_bios_swi;
+    return bus;
 }
 
 /* ARM7TDMI stops after each byte if the remaining bits are all sign extension
@@ -165,11 +188,17 @@ GBA_INLINE unsigned gba_thumb_internal(const Armv4tState *cpu, Armv4tThumb t)
     }
 }
 
-GBA_INLINE void gba_idle(GbaBus *g, uint32_t pc, unsigned cycles)
+GBA_SHARED void gba_idle_cart(GbaBus *g, unsigned cycles)
 {
     gba_advance(g, cycles);
     /* With Game Pak prefetch off, an idle cycle breaks the ROM burst.
        Loads already broke it on the data transfer. */
-    if (gba_in_cart(pc) && !(g->waitcnt & 0x4000)) g->sequential = 0;
+    if (!(g->waitcnt & 0x4000)) g->sequential = 0;
+}
+
+GBA_INLINE void gba_idle(GbaBus *g, uint32_t pc, unsigned cycles)
+{
+    if (gba_in_cart(pc)) gba_idle_cart(g, cycles);
+    else gba_advance(g, cycles);
 }
 #endif

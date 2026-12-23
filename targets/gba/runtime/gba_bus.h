@@ -77,6 +77,16 @@ typedef struct {
     uint16_t pixels[160][240];
 } GbaBus;
 
+/* Instructions met, in the form of a coverage map for the recompiler. Code in
+   RAM keeps the last instruction executed at each address. */
+enum { GBA_CODE_ROM = 0x1000000, GBA_CODE_RAM = 0x24000 };
+typedef struct {
+    uint8_t seen[GBA_CODE_ROM + GBA_CODE_RAM];
+    uint32_t word[GBA_CODE_RAM][2];
+} GbaCode;
+void gba_code_add(GbaCode *, const GbaBus *); /* the instruction to come */
+int gba_code_save(const GbaCode *, const char *path);
+
 /* Images remain owned by the caller for the lifetime of the machine. Without
    a BIOS image, its services run in C and the cartridge starts at once. */
 int gba_init(GbaBus *, const uint8_t *bios, size_t bios_size,
@@ -88,6 +98,7 @@ void gba_waitcnt(GbaBus *, unsigned value);
 void gba_lcd_advance(GbaBus *, unsigned cycles);
 unsigned gba_line_cycle(const GbaBus *);
 Armv4tExit gba_step(GbaBus *);
+Armv4tExit gba_fetched(GbaBus *, uint32_t pc, unsigned size);
 /* Run to the start of the next vertical blank. */
 void gba_run_frame(GbaBus *);
 size_t gba_save_size(const GbaBus *);

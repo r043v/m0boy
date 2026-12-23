@@ -1,4 +1,4 @@
-/* Windowless host of the GBA: replays inputs and reports the final state. */
+/* Host of the GBA: plays in a window, or replays inputs and reports the final state. */
 #include "gba_core.h"
 #include <inttypes.h>
 #include <stdio.h>
@@ -6,6 +6,12 @@
 #include <time.h>
 #ifdef M0_GBA_AOT
 #include "gba_aot.h"
+#endif
+#ifdef M0_GBA_SDL
+#include "gba_play.h"
+#define write_file gba_write_file
+#else
+static int write_file(const char *path, const void *data, size_t size);
 #endif
 
 static uint8_t *read_file(const char *path, size_t *size)
@@ -25,7 +31,7 @@ static uint8_t *read_file(const char *path, size_t *size)
     return data;
 }
 
-static int write_file(const char *path, const void *data, size_t size)
+int write_file(const char *path, const void *data, size_t size)
 {
     FILE *f = fopen(path, "wb");
     if (!f) return 0;
@@ -46,7 +52,7 @@ static int write_picture(const GbaBus *g, const char *path)
     if (!f) return 0;
     fputs("P6\n240 160\n255\n", f);
     for (unsigned i = 0; i < 160 * 240; ++i) {
-        unsigned c = g->pixels[0][i];
+        unsigned c = g->pixels[i / 240][i % 240];
         for (unsigned s = 0; s < 15; s += 5) {
             unsigned v = (c >> s) & 31;
             fputc((int)(v << 3 | v >> 2), f);
@@ -62,7 +68,12 @@ int main(int argc, char **argv)
     const char *bios_path = NULL, *input_path = NULL, *save_path = NULL, *picture = NULL;
     const char *trace_path = NULL, *code_path = NULL, *sound_path = NULL, *dump_path = NULL;
     unsigned long frames = 600, every = 0;
-    for (int i = 2; i + 1 < argc; i += 2) {
+    int play = 0;
+    if (argc > 2 && !strcmp(argv[2], "--play")) { /* or for --frames N */
+        play = 1;
+        frames = 0;
+    }
+    for (int i = 2 + play; i + 1 < argc; i += 2) {
         const char *v = argv[i + 1];
         if (!strcmp(argv[i], "--bios")) bios_path = v;
         else if (!strcmp(argv[i], "--frames")) frames = strtoul(v, NULL, 10);
@@ -76,8 +87,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--dump")) dump_path = v;
         else argc = 0;
     }
-    if (argc < 2 || (argc & 1)) {
-        fprintf(stderr, "Usage: %s ROM [--frames N] [--input MASKS] [--save FILE] [--bios FILE]\n"
+    if (argc < 2 || (argc & 1) != play) {
+        fprintf(stderr, "Usage: %s ROM [--play] [--frames N] [--input MASKS] [--save FILE] [--bios FILE]\n"
                 "  [--picture PREFIX [--every N]] [--trace FILE] [--sound FILE] [--dump FILE]"
 #ifdef M0_GBA_AOT
                 " [--code MISSES]\n", argv[0]);
@@ -96,31 +107,45 @@ int main(int argc, char **argv)
         fprintf(stderr, "Unable to start this image\n");
         return 1;
     }
+    char beside[4096];
+    if (play && !save_path) {
+        const char *dot = strrchr(argv[1], '.');
+        int stem = dot && !strpbrk(dot, "/\\") ? (int)(dot - argv[1]) : (int)strlen(argv[1]);
+        snprintf(beside, sizeof beside, "%.*s.sav", stem, argv[1]);
+        save_path = beside;
+    }
     uint8_t *save = save_path ? read_file(save_path, &save_size) : NULL;
     if (save) memcpy(g->save, save, save_size < gba_save_size(g) ? save_size : gba_save_size(g));
     free(save);
     FILE *trace = trace_path ? fopen(trace_path, "w") : NULL;
     FILE *sound = sound_path ? fopen(sound_path, "wb") : NULL;
+    /* The code reached, or only what the recompiled program lacked. */
+    GbaCode *code = code_path ? calloc(1, sizeof *code) : NULL;
 #ifdef M0_GBA_AOT
-    if (code_path) gba_aot_misses(code_path);
-#else
-    /* The code reached, for the recompiler: one byte per halfword. */
-    uint8_t *seen = code_path ? calloc(0x1000000 + 0x24000, 1) : NULL;
+    gba_aot_missed = code;
 #endif
     uint64_t images = UINT64_C(0xcbf29ce484222325), samples = images, state = images;
+    int played = 1;
+#ifdef M0_GBA_SDL
+    if (play) {
+        char title[32];
+        snprintf(title, sizeof title, "m0boy | %.12s", rom_size >= 0xac ? (char *)rom + 0xa0 : "GBA");
+        played = gba_play(g, title, save_path, frames);
+        frames = 0;
+    }
+#else
+    if (play) {
+        fprintf(stderr, "This build has no window\n");
+        return 1;
+    }
+#endif
     clock_t begin = clock();
     for (unsigned long frame = 0; frame < frames; ++frame) {
         gba_keys(g, 2 * frame + 1 < input_size ? number(input + 2 * frame) & 1023 : 0);
 #ifndef M0_GBA_AOT
-        if (seen) {
-            while (!(g->attention & GBA_VBLANK)) {
-                uint32_t pc = g->cpu.r[15], at = UINT32_MAX;
-                if (gba_in_cart(pc)) at = (pc & 0x1ffffff) >> 1;
-                else if (pc >> 24 == 3) at = 0x1000000 + ((pc & 0x7fff) >> 1);
-                else if (pc >> 24 == 2) at = 0x1004000 + ((pc & 0x3ffff) >> 1);
-                if (at != UINT32_MAX && !g->halted) seen[at] |= g->cpu.cpsr & A4_T ? 2 : 1;
-                gba_step(g);
-            }
+        while (code && !(g->attention & GBA_VBLANK)) {
+            gba_code_add(code, g);
+            gba_step(g);
         }
 #endif
         gba_run_frame(g);
@@ -158,22 +183,13 @@ int main(int argc, char **argv)
     fprintf(stderr, "%.2f s, %.0f frames/s\n", seconds, seconds > 0 ? frames / seconds : 0);
 #ifdef M0_GBA_AOT
     gba_aot_report(stdout, g);
-#else
-    if (seen) {
-        FILE *f = fopen(code_path, "w");
-        if (!f) return 1;
-        fprintf(f, "base 08000000\n");
-        for (uint32_t i = 0; i < 0x1024000; ++i) {
-            uint32_t a = i < 0x1000000 ? 2 * i : i < 0x1004000 ? 0xfb000000u + 2 * (i - 0x1000000)
-                                                               : 0xfa000000u + 2 * (i - 0x1004000);
-            if (seen[i] & 1) fprintf(f, "%x 4 natural arm\n", a);
-            if (seen[i] & 2) fprintf(f, "%x 2 natural thumb\n", a);
-        }
-        if (fclose(f)) return 1;
-        free(seen);
-    }
 #endif
-    int ok = (!trace || !fclose(trace)) && (!sound || !fclose(sound));
+    if (code && !gba_code_save(code, code_path)) {
+        fprintf(stderr, "Unable to write %s\n", code_path);
+        return 1;
+    }
+    free(code);
+    int ok = played && (!trace || !fclose(trace)) && (!sound || !fclose(sound));
     if (dump_path) ok &= write_file(dump_path, g->iwram, sizeof g->iwram);
     if (save_path && g->save_dirty) ok &= write_file(save_path, g->save, gba_save_size(g));
     free(g);

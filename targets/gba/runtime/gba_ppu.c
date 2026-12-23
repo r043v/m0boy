@@ -235,6 +235,28 @@ static unsigned fade(unsigned a, unsigned target, unsigned amount)
     return out;
 }
 
+/* The two layers seen at each pixel, front first. Layers are single bits, in
+   the order of the effect register; the backdrop has nothing under it. */
+typedef struct {
+    uint16_t color[2][240], from[2][240];
+} Composition;
+
+static void cover(Composition *restrict c, const uint16_t *restrict layer,
+                  const uint16_t *restrict visible, unsigned bit, unsigned under)
+{
+    uint16_t hide[240];
+    for (unsigned x = 0; x < 240; ++x)
+        hide[x] = (uint16_t)-(((layer[x] & CLEAR) != 0) | ((visible[x] & bit) == 0));
+    for (unsigned x = 0; under && x < 240; ++x)
+        c->color[1][x] = (uint16_t)((c->color[1][x] & hide[x]) | (c->color[0][x] & ~hide[x]));
+    for (unsigned x = 0; under && x < 240; ++x)
+        c->from[1][x] = (uint16_t)((c->from[1][x] & hide[x]) | (c->from[0][x] & ~hide[x]));
+    for (unsigned x = 0; x < 240; ++x)
+        c->color[0][x] = (uint16_t)((c->color[0][x] & hide[x]) | (layer[x] & ~hide[x]));
+    for (unsigned x = 0; x < 240; ++x)
+        c->from[0][x] = (uint16_t)((c->from[0][x] & hide[x]) | (bit & ~hide[x]));
+}
+
 void gba_draw_line(GbaBus *g)
 {
     static const uint8_t shown[8] = {15, 7, 12, 4, 4, 4, 0, 0};
@@ -282,48 +304,49 @@ void gba_draw_line(GbaBus *g)
     } else {
         memset(mask, 63, sizeof mask);
     }
-    /* Backgrounds from the front to the back. */
-    unsigned order[4], count = 0;
-    for (unsigned priority = 0; priority < 4; ++priority)
-        for (unsigned bg = 0; bg < 4; ++bg)
-            if ((enabled & (1u << bg)) && (REG(8 + 2 * bg) & 3) == priority) order[count++] = bg;
+    uint16_t visible[240];
+    for (unsigned x = 0; x < 240; ++x) visible[x] = mask[x];
     unsigned effect = REG(0x50), alpha = REG(0x52), bright = REG(0x54) & 31;
-    unsigned eva = alpha & 31, evb = (alpha >> 8) & 31;
+    unsigned eva = alpha & 31, evb = (alpha >> 8) & 31, kind = (effect >> 6) & 3;
     if (eva > 16) eva = 16;
     if (evb > 16) evb = 16;
     if (bright > 16) bright = 16;
-    unsigned backdrop = half(g->palette) & 0x7fff;
+    unsigned semi = 0, priorities = 0; /* what the sprites of this line need */
+    if (enabled & 16)
+        for (unsigned x = 0; x < 240; ++x)
+            if (layer[4][x] != CLEAR) {
+                priorities |= 1u << (attribute[x] & 3);
+                semi |= attribute[x] & OBJ_SEMI;
+            }
+    Composition c;
+    unsigned backdrop = half(g->palette) & 0x7fff, under = semi || kind == 1;
     for (unsigned x = 0; x < 240; ++x) {
-        unsigned color[2] = {backdrop, backdrop}, from[2] = {5, 5}, found = 0;
-        unsigned visible = mask[x];
-        unsigned sprite = (enabled & 16) && (visible & 16) && layer[4][x] != CLEAR;
-        for (unsigned i = 0; i < count && found < 2; ++i) {
-            unsigned bg = order[i];
-            if (sprite && (attribute[x] & 3) <= (REG(8 + 2 * bg) & 3)) {
-                color[found] = layer[4][x];
-                from[found++] = 4;
-                sprite = 0;
-                if (found == 2) break;
-            }
-            if ((visible & (1u << bg)) && layer[bg][x] != CLEAR) {
-                color[found] = layer[bg][x];
-                from[found++] = bg;
-            }
-        }
-        if (sprite && found < 2) {
-            color[found] = layer[4][x];
-            from[found] = 4;
-        }
-        unsigned pixel = color[0], kind = (effect >> 6) & 3;
-        unsigned second = effect & (0x100u << from[1]) && !(from[0] == 5);
-        if (from[0] == 4 && (attribute[x] & OBJ_SEMI) && second)
-            pixel = blend(pixel, color[1], eva, evb);
-        else if (kind && (visible & 32) && (effect & (1u << from[0]))) {
-            if (kind > 1) pixel = fade(pixel, kind == 2, bright);
-            else if (second) pixel = blend(pixel, color[1], eva, evb);
-        }
-        line[x] = (uint16_t)pixel;
+        c.color[0][x] = c.color[1][x] = (uint16_t)backdrop;
+        c.from[0][x] = 32;
+        c.from[1][x] = 0;
     }
+    for (unsigned priority = 4; priority--;) {
+        for (unsigned bg = 4; bg--;)
+            if ((enabled & (1u << bg)) && (REG(8 + 2 * bg) & 3) == priority)
+                cover(&c, layer[bg], visible, 1u << bg, under);
+        if (priorities & (1u << priority)) {
+            uint16_t part[240];
+            for (unsigned x = 0; x < 240; ++x)
+                part[x] = (attribute[x] & 3) == priority ? layer[4][x] : (uint16_t)CLEAR;
+            cover(&c, part, visible, 16, under);
+        }
+    }
+    memcpy(line, c.color[0], sizeof c.color[0]);
+    if (semi || kind)
+        for (unsigned x = 0; x < 240; ++x) {
+            unsigned pixel = line[x], second = (effect >> 8) & c.from[1][x];
+            if ((c.from[0][x] & 16) && (attribute[x] & OBJ_SEMI) && second)
+                line[x] = (uint16_t)blend(pixel, c.color[1][x], eva, evb);
+            else if (kind && (visible[x] & 32) && (effect & c.from[0][x])) {
+                if (kind > 1) line[x] = (uint16_t)fade(pixel, kind == 2, bright);
+                else if (second) line[x] = (uint16_t)blend(pixel, c.color[1][x], eva, evb);
+            }
+        }
     if (g->green_swap)
         for (unsigned x = 0; x < 240; x += 2) {
             unsigned swap = (line[x] ^ line[x + 1]) & 0x3e0;

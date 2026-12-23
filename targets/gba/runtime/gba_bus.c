@@ -595,6 +595,29 @@ static uint32_t opcode(GbaBus *g, uint32_t pc, unsigned size)
     return lane(g->open_bus, pc, size);
 }
 
+/* The rest of an instruction whose fetch time has passed. */
+Armv4tExit gba_fetched(GbaBus *g, uint32_t pc, unsigned size)
+{
+    Armv4tState *cpu = &g->cpu;
+    Armv4tBus bus = gba_full_bus(cpu);
+    Armv4tExit result;
+    unsigned internal;
+    uint32_t word = opcode(g, pc, size);
+    if (size == 2) {
+        Armv4tThumb t = armv4t_thumb((uint16_t)word);
+        internal = gba_thumb_internal(cpu, t);
+        result = armv4t_run_thumb(cpu, &bus, t);
+    } else {
+        Armv4tArm t = armv4t_arm(word);
+        internal = gba_arm_internal(cpu, t);
+        result = armv4t_run_arm(cpu, &bus, t);
+    }
+    if (internal && result != A4_TRAP) gba_idle(g, pc, internal);
+    if (result != A4_NEXT) gba_refill(g);
+    ++g->steps;
+    return result;
+}
+
 Armv4tExit gba_step(GbaBus *g)
 {
     if (g->halted) {
@@ -617,22 +640,6 @@ Armv4tExit gba_step(GbaBus *g)
         return A4_TRAP;
     }
     if (GBA_RARE(g->hle && pc < 0x4000)) return gba_bios_step(g);
-    Armv4tBus bus = {g, gba_memory, NULL, g->hle ? gba_bios_swi : NULL, 0};
-    Armv4tExit result;
-    unsigned internal;
     gba_fetch(g, pc, size);
-    uint32_t word = opcode(g, pc, size);
-    if (size == 2) {
-        Armv4tThumb t = armv4t_thumb((uint16_t)word);
-        internal = gba_thumb_internal(cpu, t);
-        result = armv4t_run_thumb(cpu, &bus, t);
-    } else {
-        Armv4tArm t = armv4t_arm(word);
-        internal = gba_arm_internal(cpu, t);
-        result = armv4t_run_arm(cpu, &bus, t);
-    }
-    if (internal && result != A4_TRAP) gba_idle(g, pc, internal);
-    if (result != A4_NEXT) gba_refill(g);
-    ++g->steps;
-    return result;
+    return gba_fetched(g, pc, size);
 }
