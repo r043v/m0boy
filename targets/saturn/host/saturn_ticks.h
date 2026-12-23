@@ -40,8 +40,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#else
+/* No fork: a movie is replayed as it is, adapting one to this build (SATURN_TICK_PADS) is refused by ticks_open(). */
+#include <io.h>
+#include <process.h>
+#include <sys/types.h>
+#undef near   /* windows.h */
+#undef far
+static inline int pipe(int ends[2]) { ends[0] = ends[1] = -1; return -1; }
+static inline pid_t fork(void) { return -1; }
+static inline pid_t waitpid(pid_t child, int *status, int options) { (void)child; (void)status; (void)options; return -1; }
+#endif
 
 enum { TICK_PAGES = 512, TICK_NEAR = 256, TICK_AHEAD = 512,   /* work RAM by 4 KB; bytes around the time; pairs searched */
        TICK_TRIES = 25, TICK_TRIAL = 60, TICK_EARLY = 2, TICK_LEAD = 4, TICK_STALE = 16,   /* a press: places tried, frames of a trial, frames it may come early (in turns: the second), late */
@@ -133,6 +145,9 @@ static inline int ticks_open(Ticks *t, const Saturn *s)
     memset(t, 0, sizeof *t);
     const char *addr = getenv("SATURN_TICK_ADDR"), *scene = getenv("SATURN_TICK_SCENE");
     const char *log = getenv("SATURN_TICK_LOG"), *pads = getenv("SATURN_TICK_PADS");
+#ifdef _WIN32
+    if (pads) return 0;
+#endif
     if (!addr || !scene) return !log && !pads;
     t->addr = (uint32_t)strtoul(addr, NULL, 16) & ~1u;
     t->scene = (uint32_t)strtoul(scene, NULL, 16);

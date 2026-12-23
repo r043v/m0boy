@@ -210,7 +210,11 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--steps") || !strcmp(argv[i], "--ppm") || !strcmp(argv[i], "--dump")) headless = 1;
         if (!strcmp(argv[i], "--dump")) { dump = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--display")) {   // fit, fill, crop, integer (pc_frontend.h)
+#ifdef _WIN32
+            _putenv_s("M0BOY_DISPLAY", argv[i + 1]);
+#else
             setenv("M0BOY_DISPLAY", argv[i + 1], 1);
+#endif
             continue;
         }
         if (!strcmp(argv[i], "--bios")) { bios_path = argv[i + 1]; continue; }
@@ -352,6 +356,10 @@ int main(int argc, char **argv)
 #ifdef SATURN_HOST_SDL
     if (window) {   // the image stays mapped: the CD block reads from it
         const char *name = strrchr(base, '/');
+#ifdef _WIN32
+        const char *back = strrchr(base, '\\');
+        if (!name || (back && back > name)) name = back;
+#endif
         const int status = saturn_window_play(s, name ? name + 1 : base, sound);
         if (nvram && !saturn_nvram_save(s, nvram)) { perror(nvram); return 2; }
         report_traces(s);

@@ -16,6 +16,9 @@
 #include <SDL_vulkan.h>
 #endif
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -437,6 +440,10 @@ SaturnVulkan *saturn_vulkan_create(void)
 
 SaturnVulkan *saturn_vulkan_create_window(const char *title)
 {
+#ifdef _WIN32
+    /* vulkan-1.dll comes with the graphics driver and is linked delayed: without it, the software renderer */
+    if (!LoadLibraryA("vulkan-1.dll")) return NULL;
+#endif
     return create_video(title);
 }
 

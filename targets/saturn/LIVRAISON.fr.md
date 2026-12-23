@@ -46,9 +46,27 @@ NiGHTS (observations de l'outil) : ≈ 540 Mo à l'origine, 169 Mo avec Opus, 39
 
 ## Limites
 
-- L'exécutable a encore besoin de SDL2, de Vulkan et de libopus, liées dynamiquement.
+- Sous Linux, l'exécutable a encore besoin de SDL2, de Vulkan et de libopus, liées dynamiquement.
+  Sous Windows, il ne demande que les DLL du système.
 - `strip` retire le disque d'un exécutable unique : l'appliquer avant `--exe`.
 - Sans libopus à la construction, un pack Opus s'ouvre mais ses pistes audio restent muettes : choisir `pcm`.
+
+## Windows
+
+Le lecteur se compile avec mingw-w64 (gcc, même version majeure que le gcc natif pour que le
+profil PGO de Linux soit relu). SDL2, Opus et winpthread sont liés statiquement.
+
+- `Opus_DIR` : un Opus installé pour mingw (`find_package(Opus CONFIG)` en compilation croisée).
+- `Vulkan_LIBRARY` : une bibliothèque d'import **à chargement différé** de `vulkan-1.dll`
+  (`dlltool -d vulkan-1.def -y libvulkan-1.a`, le `.def` listant les `vk*` utilisés). Sans
+  `vulkan-1.dll` sur la machine, `saturn_vulkan_create_window` renvoie NULL et le rendu
+  logiciel prend le relais.
+- `-DCMAKE_EXE_LINKER_FLAGS=-mwindows` : pas de console.
+- `SATURN_TICK_PADS` (réglage du film, qui utilise `fork`) n'existe pas sous Windows.
+
+Vérifié sous Wine seulement : film NiGHTS entier identique au binaire Linux trame par trame,
+satpack et `.cue` lus, fenêtre ouverte avec un Vulkan logiciel. Restent à vérifier : un vrai
+Windows, le repli sans Vulkan, l'ouverture d'un `.chd`.
 
 ## Pour le code
 

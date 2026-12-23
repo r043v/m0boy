@@ -14,6 +14,15 @@
 #include <sched.h>
 #include <stdatomic.h>
 
+#ifdef _WIN32
+#include <malloc.h>
+#define v1w_alloc(size) _aligned_malloc(size, 64)
+#define v1w_free(at) _aligned_free(at)
+#else
+#define v1w_alloc(size) aligned_alloc(64, size)
+#define v1w_free(at) free(at)
+#endif
+
 enum { V1W_RING = 1 << 22, V1W_PAGE = 1024, V1W_PAGES = (VRAM_MASK + 1) / V1W_PAGE, V1W_BATCH = 1 << 14 };
 enum { V1W_WRAP, V1W_STOP, V1W_MEMORY, V1W_STATE, V1W_COMMAND, V1W_ERASE, V1W_FLUSH };
 
@@ -257,14 +266,14 @@ static int v1w_set(Saturn *s, int on, const SaturnVdp1Device *device)
         v1w_sent(v1w_item(V1W_STOP, sizeof(V1Item)));
         v1w_kick();
         pthread_join(v1w.thread, NULL);
-        free(v1w.ring); free(v1w.vram);
+        v1w_free(v1w.ring); free(v1w.vram);
         v1w.on = 0; v1w.owner = NULL; v1w.device = NULL;
     }
     if (!on || v1w.on) return v1w.on;
     if (v1_probe_n < 0) v1_probe_init();
     /* the reports count pixels per command, and a device that draws keeps its own copies of the frame buffers */
     if (v1_probe_n || vdp_dbg_level() || getenv("DEEPEEL_SAT_V1STAT") || s->processing || s->draw_vdp1 || s->access_vdp1) return 0;
-    v1w.ring = aligned_alloc(64, V1W_RING);
+    v1w.ring = v1w_alloc(V1W_RING);
     v1w.vram = malloc(VRAM_MASK + 1);
     atomic_store(&v1w.head, 0); atomic_store(&v1w.tail, 0); atomic_store(&v1w.asleep, 0);
     v1w.kicked = v1w.mark[0] = v1w.mark[1] = 0;
@@ -273,7 +282,7 @@ static int v1w_set(Saturn *s, int on, const SaturnVdp1Device *device)
     v1w.device = device; v1w.open = 0;
     v1w.drawn[0] = v1w.drawn[1] = 0; v1w.stored[0] = v1w.stored[1] = 1;
     memset(v1w.dirty, 0xff, sizeof v1w.dirty);
-    if (!v1w.ring || !v1w.vram || pthread_create(&v1w.thread, NULL, v1w_run, NULL)) { free(v1w.ring); free(v1w.vram); v1w.device = NULL; return 0; }
+    if (!v1w.ring || !v1w.vram || pthread_create(&v1w.thread, NULL, v1w_run, NULL)) { v1w_free(v1w.ring); free(v1w.vram); v1w.device = NULL; return 0; }
     v1w.owner = s;
     return v1w.on = 1;
 }
