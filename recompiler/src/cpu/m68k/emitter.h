@@ -11,9 +11,11 @@ struct EmitStats { size_t compiled = 0, regions = 0, entries = 0, idle_loops = 0
  * from `seeds` (vectors and the coverage profile) through ROM, grouped into
  * regions behind md_full_step_native. */
 std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats);
-/* Single-instruction native entries for an externally scheduled bus. */
-std::string emit_m68k_bus(const std::vector<uint8_t> &rom, const std::set<uint32_t> &starts,
-                         EmitStats &stats, std::vector<std::string> &chunks);
+/* The Neo Geo's program: the same regions, spread over the files in `chunks`; the result holds `int ng68k_native(m)`,
+ * which finds them by address.  `rom` is what the CPU sees from address 0, nothing below `first` is compiled, and the
+ * caller checks that this ROM is still the one mapped at m->pc.  Counts instructions as the interpreter does. */
+std::string emit_m68k_banked(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, uint32_t first,
+                             EmitStats &stats, std::vector<std::string> &chunks);
 /* A program that runs in RAM behind an external bus (the sound 68000 of the Saturn): the same regions as emit_m68k,
  * but every instruction first compares its own words with the memory, so a program loaded over it or an instruction
  * it patches goes to the interpreter.  `known` marks the bytes of `image` that are its code or data (empty: all).

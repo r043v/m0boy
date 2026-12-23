@@ -1,9 +1,5 @@
 /* The Neo Geo's 68000: the shared interpreter on the board's bus, and the run loop. */
 #include "neogeo_native.h"
-#ifdef NG_NATIVE
-static int ng_native_run(M68kMachine *m, uint32_t pc, uint16_t op);
-#define M68K_NATIVE_STEP ng_native_run
-#endif
 #if __has_include("m68k_interp.h")
 #include "m68k_interp.h"
 #else
@@ -11,44 +7,30 @@ static int ng_native_run(M68kMachine *m, uint32_t pc, uint16_t op);
 #endif
 
 #ifdef NG_NATIVE
-/* A compiled entry, then the rest of its chain.  A page function only follows
- * the successors it knows; returns, jumps, other pages, the instructions left
- * to the interpreter (MOVEM) and loop branches the wait detector already turned
- * down continue here, without going back to the scheduler. */
-static int ng_native_run(M68kMachine *m, uint32_t pc, uint16_t op)
+/* Region after region up to the end of the slice.  Returns 0 when nothing could run: the caller interprets one
+ * instruction.  A loop that waits for an interrupt is left to the interpreter as soon as it is recognised.  The bank at
+ * $200000 cannot change inside the slice: writing its register ends it. */
+static int run_native(NgMain *n)
 {
+    M68kMachine *m = &n->cpu;
     const uint32_t first = m->instructions;
-    uint32_t interpreted = 0;
-    if (!ng_native_main(m, pc, op)) return 0;
-    while (m->frame_cycles < m->slice_limit && !m->stopped && !m->fault) {
+    const int bank = ng68k_bank(m->user) == 0x100000u;
+    int ran = 0;
+    if (n->trace.end || m->wait.length) return 0;
+    do {
+        if ((m->pc >= 0x100000u && !bank) || !ng68k_native(m)) break;
+        ran = 1;
         if (m->branch_at) {
-            if (m->wait.rejected[(m->branch_at >> 1) & 15u] != m->branch_at) break;
+            if (m->wait_ram) m68k_wait_branch(m, m->branch_at);
             m->branch_at = 0;
-            m->chained = 1;   /* the step must not look at that branch again */
+            if (m->wait.length) break;
         }
-        pc = m->pc;
-        /* $00-$7f is the vector window, served by the step hook under HLE. */
-        if (pc - 0x80u >= 0x100000u - 0x80u && !ng_native_main_mapped(m, pc)) break;
-        m->insn_cycles = m->cycles;
-        op = M68K_QUIET(m68k_rd16(m, pc));
-        M68K_UNQUIET();
-        if (ng_native_main(m, pc, op)) continue;
-        m->fault_pc = pc;
-        m->pc = pc + 2u;
-        M68K_TRACE.fetched = 0;
-        ++m->fallback_hits;
-        ++interpreted;
-        m68k_execute(m, op);
-        if ((op & 0xf000u) == 0x6000u && m->pc <= pc && pc - m->pc < 48u) m->branch_at = pc;
-    }
-    /* The step counts the first instruction. */
-    const uint32_t ran = m->instructions - first;
-    if (ran > 1u) {
-        m->chained = 1;
-        m->native_hits += ran - 1u - interpreted;
-    }
-    return 1;
+    } while (m->frame_cycles < m->slice_limit && !m->stopped && !m->fault);
+    m->native_hits += m->instructions - first;
+    return ran;
 }
+#else
+static int run_native(NgMain *n) { (void)n; return 0; }
 #endif
 
 void ng68k_reset(NgMain *n)
@@ -77,7 +59,7 @@ void ng68k_run(NgMain *n, uint32_t cycles)
         } else if (m->stopped) m68k_spend(m, 1);
         else {
             m->slice_limit = cycles;
-            m68k_step_interp(m);
+            if (!run_native(n)) m68k_step_interp(m);
         }
     } while (m->cycles == start && !m->fault);   /* a BIOS service may take no time */
 }

@@ -96,21 +96,6 @@ NgDomain ng_sound_rom(const NgMachine *m, uint16_t a, uint32_t *offset)
 }
 
 #ifdef NG_NATIVE
-int ng_native_main_mapped(const M68kMachine *cpu, uint32_t pc)
-{
-    uint32_t offset;
-    const NgDomain domain = ng_main_rom(cpu->user, pc, &offset);
-    switch (domain) {
-    case NG_P:
-        return pc < 0x100000 ? offset == pc : offset == pc - 0x100000;
-    case NG_BIOS:
-        /* the HLE BIOS is a synthetic ROM: the code compiled from the real BIOS image must not run over it */
-        return !((const NgMachine *)cpu->user)->bios_hle && pc == 0xc00000u + offset;
-    default:
-        return 0;
-    }
-}
-
 static NgNativeSound native_sound_at(const NgMachine *m, NgDomain domain, uint16_t pc, uint32_t off)
 {
     const NgNativeSound entry = ng_native_sound(domain, off);
@@ -236,6 +221,8 @@ static void chain_sync(NgMachine *m)
     m->state.cycle += d;
     m->chain_mark += d;
 }
+
+uint32_t ng68k_bank(const NgMachine *m) { return m->state.p_bank; }
 
 uint32_t ng68k_bus_read(M68kMachine *cpu, uint32_t a, unsigned n)
 {

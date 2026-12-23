@@ -39,6 +39,7 @@ static inline NgMain *ng68k_main(M68kMachine *m) { return (NgMain *)(void *)m; }
 uint32_t ng68k_bus_read(M68kMachine *m, uint32_t a, unsigned size);
 void ng68k_bus_write(M68kMachine *m, uint32_t a, unsigned size, uint32_t v);
 unsigned ng68k_irq(const NgMachine *board);                  /* the level asked for, 0 to 3 */
+uint32_t ng68k_bank(const NgMachine *board);                 /* offset in the P ROM of what $200000 shows */
 void ng68k_irq_taken(NgMachine *board, unsigned level);
 
 void ng68k_reset(NgMain *n);
@@ -119,6 +120,9 @@ static inline void m68k_wr32(M68kMachine *m, uint32_t a, uint32_t v) {
     m68k_wr16(m, a, (uint16_t)(v >> 16));
     m68k_wr16(m, a + 2u, (uint16_t)v);
 }
+
+/* The sound CPU and the picture catch up to the start of the instruction that reaches them. */
+#define M68K_INSN_CLOCK
 
 /* ---- Time ------------------------------------------------------------- */
 #define M68K_FIXED_BIT_TIME

@@ -380,10 +380,6 @@ void md_full_state_io(MdFull *m, M0StateIo io, void *ctx, int load) {
         H(sound_cpu.user), H(sound_cpu.read), H(sound_cpu.write), H(sound_cpu.in), H(sound_cpu.out),
         H(ym_log), H(ym_log_user), H(phase_hook), H(coverage), H(coverage_bytes), H(coverage_locations),
         H(screen), H(line_hook), H(hook_user), H(wait_ram), H(wait_horizon), H(wait_user),
-#ifdef MD_EXT_BUS
-        H(ext_rd), H(ext_wr), H(ext_level), H(ext_ack), H(ext_user), H(ext_rd_wait),
-        H(win_rom), H(win_rom_lo), H(win_rom_len), H(win_ram_tag), H(win_ram),
-#endif
     };
 #undef H
     memset(&m->wait, 0, sizeof m->wait); /* a followed wait loop is found again */

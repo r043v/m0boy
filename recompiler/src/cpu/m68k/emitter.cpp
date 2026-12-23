@@ -3,9 +3,9 @@
  * Instructions reached from the seeds are grouped by address into regions,
  * one C function each, with gotos inside and a switch on the entry at the
  * top (region()).  What differs between machines is in Form: the program in
- * ROM behind a dispatcher (run(), the Mega Drive) or in RAM, each
- * instruction checking its words (ram(), the sound CPU of the Saturn).  The
- * Neo Geo still has its own form, one function per page (bus()).
+ * ROM behind a dispatcher (run(), the Mega Drive), in ROM behind a table by
+ * address and over several files (banked(), the Neo Geo) or in RAM, each
+ * instruction checking its words (ram(), the sound CPU of the Saturn).
  *
  * Every exit returns to the dispatcher: a known target in another region can
  * leave its entry as a hint for the lookup; RTS, RTE, JMP/JSR through a
@@ -64,13 +64,16 @@ struct Form {
     bool wait_loops = false;      /* short backward branches go once to the interpreter's wait loop detection */
     bool idle = false;            /* idle loops on a constant address are spent at once (program in ROM) */
     uint32_t ram = 0;             /* idle: where the RAM such a loop watches begins, up to the end of the bus */
+    bool exact = false;           /* the machine wants the instruction count, the last opcode and when an instruction started
+                                     (M68K_INSN_CLOCK), and may correct an opcode's time (M68K_ADJUST) */
+    bool fixed_bits = false;      /* BCHG/BCLR/BSET Dn at a constant time (M68K_FIXED_BIT_TIME) */
     const char *hint = nullptr;   /* variable that receives the entry a region leaves for, for the dispatcher */
 };
 
 class Emitter {
 public:
     Emitter(const std::vector<uint8_t> &rom, bool fold_reads = true) : rom_(rom), fold_reads_(fold_reads) {}
-    std::string bus(const std::set<uint32_t> &starts, EmitStats &stats, std::vector<std::string> &chunks);
+    std::string banked(const std::set<uint32_t> &seeds, uint32_t first, EmitStats &stats, std::vector<std::string> &chunks);
     std::string run(const std::set<uint32_t> &seeds, EmitStats &stats);
     std::string ram(const RamProgram &program, unsigned wait, EmitStats &stats);
 
@@ -78,6 +81,7 @@ private:
     const std::vector<bool> *known_ = nullptr;   /* ram(): the bytes the image really has */
     const std::vector<uint8_t> &rom_;
     const bool fold_reads_;
+    uint32_t first_ = 0;                         /* no code below this address */
     std::map<uint32_t, Ins> ins_;
     std::vector<std::vector<uint32_t>> regions_;
     unsigned tmp_ = 0;
@@ -185,7 +189,7 @@ std::string Emitter::store(const Ea &e, unsigned size, const std::string &value,
  * the time and the budget check, which run() adds).  False: left to the
  * interpreter. */
 bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
-    if ((pc & 1u) || !in_rom(pc, 2)) return false;
+    if ((pc & 1u) || pc < first_ || !in_rom(pc, 2)) return false;
     in = Ins{};
     in.addr = pc;
     const uint16_t op = in.op = w16(pc);
@@ -681,6 +685,11 @@ unsigned fixed_cycles(const Ins &in, unsigned wait) {
     return unsigned(time);
 }
 
+/* BCHG, BCLR or BSET on a data register. */
+bool dn_bit(uint16_t op) {
+    return !(op & 0xf038u) && (op & 0x00c0u) && ((op & 0x0100u) || (op & 0x0f00u) == 0x0800u);
+}
+
 /* One region as the body of `int|void name(M68kMachine *m, unsigned entry)`, for every machine (see Form). */
 void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &stats) {
     const auto &addrs = regions_[r];
@@ -704,7 +713,9 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
     const char *const done = form.guard ? "return 1;" : "return;";
     if (form.guard) o << "    const uint8_t *const code = M68K_CODE(m);\n";
     o << "    uint32_t pc_;\n    uint32_t fc_ = m->frame_cycles, st_ = fc_;\n"
-      << "    uint32_t lim_ = m->slice_limit;\n    switch (entry) {\n";
+      << "    uint32_t lim_ = m->slice_limit;\n";
+    if (form.exact) o << "    uint32_t at_ = fc_, count_ = 0, op_ = 0;\n";
+    o << "    switch (entry) {\n";
     for (uint32_t a : addrs) o << "    case " << ins_.at(a).local << ": goto " << lbl(a) << ";\n";
     o << "    default: __builtin_unreachable();\n    }\n";
     for (size_t i = 0; i < addrs.size(); ++i) {
@@ -725,7 +736,9 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
             o << "\", " << in.next - in.addr << ")) { pc_ = " << hx(in.addr) << "; goto stale; }\n";
         }
         /* MOVEM's per-register time is folded into its code */
-        o << "    fc_ += " << fixed_cycles(in, form.wait) << "u;";
+        if (form.exact) o << "    at_ = fc_; ++count_; op_ = " << hx(in.op) << ";\n";
+        const std::string time = std::to_string(fixed_cycles(in, form.wait) + (form.fixed_bits && dn_bit(in.op) ? 2u : 0u)) + "u";
+        o << "    fc_ += " << (form.exact ? "M68K_ADJUST(m, " + hx(in.op) + ", " + time + ")" : time) << ";";
         if (flushes) o << " M68K_FLUSH();";
         if (top == 6) {
             if (cc == 1) o << " PUSH32(" << hx(in.next) << ");";
@@ -753,7 +766,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         }
         if (i + 1 == addrs.size()) o << "    " << go(in.next) << "\n";
     }
-    o << "out:\n    M68K_FLUSH(); m->pc = pc_; " << done << "\ndyn:\n    M68K_FLUSH(); " << done << "\n";
+    const char *const left = form.exact ? "m->instructions += count_; m->last_opcode = (uint16_t)op_; " : "";
+    o << "out:\n    M68K_FLUSH(); m->pc = pc_; " << left << done << "\ndyn:\n    M68K_FLUSH(); " << left << done << "\n";
     if (form.guard) o << "stale:\n    M68K_FLUSH(); m->pc = pc_; return 0;\n";
     o << "}\n";
 }
@@ -830,108 +844,63 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     return o.str();
 }
 
-std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std::vector<std::string> &chunks) {
-    std::ostringstream out;
-    const char *header = "#include \"neogeo_native.h\"\n";
-    out << header;
-    /* An entry and the addresses it may continue at without leaving its page
-     * function (a chain): the next instruction and a static target. */
-    struct Entry { uint32_t pc; unsigned op; std::string body; std::vector<uint32_t> next; uint32_t back; };
-    std::map<unsigned, std::vector<Entry>> pages;
-    for (uint32_t pc : starts) {
-        Ins in;
-        std::string body;
-        tmp_ = 0;
-        if (!decode(pc, in, &body) || in.next <= pc ||
-            (pc >> 17) != ((in.next - 1) >> 17) ||
-            (pc < 0x80 && in.next > 0x80)) continue;
-        const unsigned op = in.op, top = op >> 12, cc = (op >> 8) & 15u;
-        // MOVEM needs the external bus interpreter's per-register ordering.
-        if ((op & 0xfb80u) == 0x4880u && ((op >> 3) & 7u) >= 2u) continue;
-        std::ostringstream entry;
-        entry << "    ng_native_begin(m, " << hx(op) << ", m68k_cycles(" << hx(op) << "), " << in.next - pc - 2
-              << ", " << hx(in.next) << ");\n"
-              << "    uint32_t fc_ = m->frame_cycles;\n";
-        // MUL/DIV helpers can spend cycles themselves and the entry has
-        // no other cycles pending.
-        for (std::string::size_type at; (at = body.find("M68K_FLUSH()")) != std::string::npos;)
-            body.replace(at, 12, "fc_ = m->frame_cycles");
-        if (top == 6) {
-            if (cc == 1) entry << "    m68k_push32(m, m->pc);\n";
-            if (cc < 2) entry << "    m->pc = " << hx(in.target) << ";\n";
-            else entry << "    if (m68k_cc(m, " << cc << ")) { fc_ += (unsigned)"
-                       << m68k_branch_taken(in.op) << "; m->pc = " << hx(in.target) << "; }\n";
-        } else if (top == 5 && (op & 0xf8u) == 0xc8u) {
-            entry << "    if (!m68k_cc(m, " << cc << ")) {\n"
-                  << "        const uint16_t v = (uint16_t)(m->d[" << (op & 7u) << "] - 1u);\n"
-                  << "        m68k_setd(m, " << (op & 7u) << ", v, 2);\n"
-                  << "        if (v == 0xffffu) fc_ += M68K_DBCC_EXPIRED;\n"
-                  << "        else { fc_ += M68K_DBCC_LOOP; m->pc = " << hx(in.target) << "; }\n"
-                  << "    }\n";
-        } else {
-            // Dynamic exits already update m->pc. Finish only the current entry.
-            for (std::string::size_type at; (at = body.find("goto dyn;")) != std::string::npos;)
-                body.replace(at, 9, "{ M68K_FLUSH(); return 1; }");
-            entry << "    " << body << "\n";
-            if (in.has_target) entry << "    m->pc = " << hx(in.target) << ";\n";
-        }
-        entry << "    M68K_FLUSH();\n";
-        Entry e{pc, op, entry.str(), {}, 0};
-        const bool dbcc = top == 5 && (op & 0xf8u) == 0xc8u;
-        const bool jumps = top == 6 || dbcc || in.has_target;
-        /* A short backward branch hands back to the runtime: it watches
-         * those for wait loops (m68k_wait.h). */
-        const bool back = top == 6 && in.target <= pc && pc - in.target < 48u;
-        if (back) e.back = in.target;
-        if (op != 0x4e72u) {                       /* STOP never chains */
-            if (!(top == 6 && cc < 2)) e.next.push_back(in.next);
-            if (jumps && !back) e.next.push_back(in.target);
-        }
-        pages[pc >> 11].push_back(std::move(e));
-        ++stats.compiled;
+/* Regions over several files, found by address: `chunks` gets the files, the result is the one with the tables.  What is
+ * mapped at m->pc is for the caller to know. */
+std::string Emitter::banked(const std::set<uint32_t> &seeds, uint32_t first, EmitStats &stats, std::vector<std::string> &chunks) {
+    const std::string header = "/* Generated by m0recomp --system neogeo. Do not edit. */\n"
+                               "#include \"neogeo_native.h\"\n"
+                               "#include \"m68k_native.h\"\n"
+                               "#pragma GCC diagnostic ignored \"-Wunused-label\"\n"
+                               "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n";
+    first_ = first;
+    select(seeds);
+    plan();
+    Form form;
+    form.wait_loops = form.exact = form.fixed_bits = true;
+    std::ostringstream chunk, o;
+    size_t held = 0;
+    const auto close = [&] {
+        if (held) chunks.push_back(header + chunk.str());
+        chunk.str({});
+        held = 0;
+    };
+    o << header;
+    for (size_t r = 0; r < regions_.size(); ++r) {
+        o << "void ng68k_r" << r << "(M68kMachine *, unsigned);\n";
+        chunk << "\nvoid ng68k_r" << r << "(M68kMachine *m, unsigned entry) {\n";
+        region(chunk, r, form, stats);
+        if ((held += regions_[r].size()) >= 6000) close();
     }
-    std::ostringstream chunk;
-    unsigned pages_in_chunk = 0;
-    for (const auto &[page, entries] : pages) {
-        if (!pages_in_chunk)
-            chunk << header << "#define M68K_FLUSH() ((void)(fc_ != m->frame_cycles && (m68k_spend(m, fc_ - m->frame_cycles), 1)))\n";
-        out << "int ng_page_" << page << "(M68kMachine *, uint32_t, uint16_t);\n";
-        chunk << "int ng_page_" << page << "(M68kMachine *m, uint32_t pc, uint16_t op) {\n"
-              << "    switch (pc) {\n";
-        std::set<uint32_t> here, labels;
-        for (const auto &e : entries) here.insert(e.pc);
-        /* $00-$7f is the vector window, mapped apart from what follows it. */
-        const auto chains = [&](const Entry &e, uint32_t to) {
-            return here.count(to) && (e.pc < 0x80) == (to < 0x80);
-        };
-        for (const auto &e : entries)
-            for (uint32_t to : e.next)
-                if (chains(e, to)) labels.insert(to);
-        for (const auto &e : entries) {
-            chunk << "case " << hx(e.pc) << ":\n    if (op != " << hx(e.op) << ") return 0;\n";
-            if (labels.count(e.pc)) chunk << "at_" << hx(e.pc) << ":\n";
-            chunk << "{\n" << e.body;
-            if (e.back) chunk << "    if (m->pc == " << hx(e.back) << ") m->branch_at = " << hx(e.pc) << ";\n";
-            for (uint32_t to : e.next)
-                if (chains(e, to)) chunk << "    if (ng_chain(m, " << hx(to) << ")) goto at_" << hx(to) << ";\n";
-            chunk << "    return 1;\n}\n";
-        }
-        chunk << "    default: return 0;\n    }\n}\n";
-        if (++pages_in_chunk == 16) {
-            chunks.push_back(chunk.str());
-            chunk.str({});
-            pages_in_chunk = 0;
-        }
+    close();
+    stats.compiled = stats.entries = ins_.size();
+    stats.regions = regions_.size();
+    o << "\nstatic void (*const regions[])(M68kMachine *, unsigned) = {";
+    for (size_t r = 0; r < regions_.size(); ++r) o << (r % 8 ? " " : "\n    ") << "ng68k_r" << r << ",";
+    o << " 0 };\n/* by page of 2 KiB, then by address / 2: 1 + (region << 8 | entry), 0 where nothing is compiled */\n";
+    std::map<uint32_t, std::vector<uint32_t>> pages;
+    for (const auto &[a, in] : ins_) {
+        auto &page = pages[a >> 11];
+        page.resize(1024);
+        page[(a & 0x7ffu) >> 1] = 1u + (unsigned(in.region) << 8 | in.local);
     }
-    if (pages_in_chunk) chunks.push_back(chunk.str());
-    out << "int ng_native_main(M68kMachine *m, uint32_t pc, uint16_t op) {\n"
-        << "    if (!ng_native_main_mapped(m, pc)) return 0;\n"
-        << "    switch (pc >> 11) {\n";
-    for (const auto &[page, entries] : pages)
-        out << "    case " << page << ": return ng_page_" << page << "(m, pc, op);\n";
-    out << "    default: return 0;\n    }\n}\n";
-    stats.regions = pages.size();
-    return out.str();
+    for (const auto &[at, page] : pages) {
+        o << "static const uint32_t p" << at << "[1024] = {";
+        for (size_t i = 0; i < page.size(); ++i) o << (i % 32 ? "" : "\n    ") << page[i] << ",";
+        o << "\n};\n";
+    }
+    const uint32_t last = pages.empty() ? 0 : pages.rbegin()->first + 1;
+    o << "static const uint32_t *const pages[" << last + 1 << "] = {";
+    for (uint32_t p = 0; p < last; ++p) o << (p % 16 ? " " : "\n    ") << (pages.count(p) ? "p" + std::to_string(p) : "0") << ",";
+    o << "\n    0\n};\n\n"
+         "/* One region from m->pc; 0 when the instruction there is not compiled. */\n"
+         "int ng68k_native(M68kMachine *m) {\n"
+         "    const uint32_t pc = m->pc;\n"
+         "    if (pc >= " << hx(last << 11) << " || (pc & 1u) || !pages[pc >> 11]) return 0;\n"
+         "    const uint32_t e = pages[pc >> 11][(pc & 0x7ffu) >> 1];\n"
+         "    if (!e) return 0;\n"
+         "    regions[(e - 1u) >> 8](m, (e - 1u) & 255u);\n"
+         "    return 1;\n}\n";
+    return o.str();
 }
 
 std::string Emitter::ram(const RamProgram &program, unsigned wait, EmitStats &stats) {
@@ -993,9 +962,9 @@ std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> 
     return e.run(seeds, stats);
 }
 
-std::string emit_m68k_bus(const std::vector<uint8_t> &rom, const std::set<uint32_t> &starts,
-                         EmitStats &stats, std::vector<std::string> &chunks) {
-    return Emitter(rom, false).bus(starts, stats, chunks);
+std::string emit_m68k_banked(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, uint32_t first,
+                             EmitStats &stats, std::vector<std::string> &chunks) {
+    return Emitter(rom, false).banked(seeds, first, stats, chunks);
 }
 
 } // namespace m0boy::m68k

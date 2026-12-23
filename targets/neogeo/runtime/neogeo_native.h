@@ -1,33 +1,12 @@
 #ifndef M0BOY_NEOGEO_NATIVE_H
 #define M0BOY_NEOGEO_NATIVE_H
 
-/* What the C written by the recompiler uses: the 68000's entries, then the sound CPU's. */
+/* What the C written by the recompiler offers: the 68000's regions, then the sound CPU's entries. */
 #include "neogeo_m68k.h"
 
-int ng_native_main_mapped(const M68kMachine *m, uint32_t pc);
-int ng_native_main(M68kMachine *m, uint32_t pc, uint16_t op);
-
-/* The head of every compiled instruction: inlined, so that its constant
- * opcode folds the timing tests away. */
-static inline __attribute__((always_inline))
-void ng_native_begin(M68kMachine *m, uint16_t op, unsigned cycles, unsigned fetched, uint32_t next)
-{
-    m->last_opcode = op;
-    m->insn_cycles = m->cycles;
-    m68k_spend(m, M68K_ADJUST(m, op, cycles));
-    ++m->instructions;
-    m->pc = next;
-    M68K_TRACE.fetched = fetched;
-}
-
-/* Goes straight on to the compiled instruction at `next`: the CPU is there and
- * nothing is due before it starts. */
-static inline __attribute__((always_inline)) int ng_chain(M68kMachine *m, uint32_t next)
-{
-    if (m->pc != next || m->frame_cycles >= m->slice_limit) return 0;
-    m->insn_cycles = m->cycles;
-    return 1;
-}
+/* Runs the region that holds m->pc, at least one instruction and no new one from slice_limit on.  Returns 0, having
+ * done nothing, when the instruction at m->pc is not compiled. */
+int ng68k_native(M68kMachine *m);
 
 typedef unsigned (*NgNativeSoundRun)(z80_t *);
 typedef struct {

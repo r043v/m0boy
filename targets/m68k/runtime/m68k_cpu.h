@@ -24,10 +24,12 @@
  *   M68K_TRACE                    a trace object (M68K_TRACE_FIELDS)
  * and before m68k_interp.h:
  *   M68K_ADJUST(m, op, c)         a machine's correction of an opcode's time
+ *                                 (a compiled region asks too: Form::exact)
  *   M68K_DIAG(m, pc)              diagnostics; 0: none wanted, not asked again
  *   M68K_SEEN(m, pc)              every interpreted instruction
  *   M68K_ROM, M68K_ROM_SIZE, M68K_IDLE_RAM   where idle loops are looked for
- *   M68K_NATIVE_STEP(m, pc, op)   compiled code for this instruction, or 0 */
+ * and before m68k_native.h:
+ *   M68K_INSN_CLOCK               insn_cycles stands in compiled code too */
 #ifndef M0BOY_M68K_CPU_H
 #define M0BOY_M68K_CPU_H
 #include <stdint.h>
@@ -47,7 +49,6 @@ typedef struct M68kCpu {
     uint32_t d[8], a[8], pc, usp;                     /* a[7] is the active stack pointer, usp the other one */
     uint16_t sr, last_opcode;
     uint8_t stopped, fault;                           /* fault: nothing runs any more (2: an operand that does not exist) */
-    uint8_t chained;                                  /* the last step already looked at its backward branch */
     /* Two clocks: `cycles` never goes back; `frame_cycles` is what slices are counted in and the machine may rebase it.
      * Compiled code leaves its region once frame_cycles reaches slice_limit; zero there means "come out now". */
     uint32_t cycles, frame_cycles, slice_limit;

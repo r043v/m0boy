@@ -22,8 +22,7 @@ typedef M68kWait MdWait;
 typedef struct MdFull {
     uint32_t d[8], a[8], pc, usp;
     uint16_t sr, last_opcode;
-    /* Recorder compatibility: MAME's fixed 54-clock MULU/MULS instead of the
-     * MC68000's 38+2n (set by the Neo Geo runtime from NG_MAME_ALU_TIMING). */
+    /* Unused; keeps the layout of saved states. */
     uint8_t mul_fixed;
     uint8_t ram[65536], vram[65536], vsram[80];
     uint16_t cram[64], vdp_reg[24];
@@ -113,40 +112,14 @@ typedef struct MdFull {
     uint8_t *(*wait_ram)(void *user, uint32_t addr, unsigned size);
     uint32_t (*wait_horizon)(void *user);
     void *wait_user;
-    /* Chained compiled code (Neo Geo): an instruction may start without going
-     * back to the runtime while `cycles` is before `chain_end`.  `chain_at` is
-     * where the current one started, `branch_at` the short backward branch
-     * that ended a chain. */
+    /* Of these the Mega Drive uses none (branch_at belongs to the shared runtime); they keep the layout of saved states. */
     uint32_t chain_end, chain_at, branch_at;
     uint8_t chained;
     uint64_t wait_skipped;   /* instructions accounted without being run */
     MdWait wait;
-#ifdef MD_EXT_BUS
-    /* Neo Geo use (a 68000 whose bus is not a Mega Drive's): when ext_rd is set every access of the CPU goes through
-     * ext_rd/ext_wr (24-bit address, size 1/2/4 -> 1/2/4 bytes of the access), ext_level gives the interrupt level (0-7, autovector) and
-     * ext_ack is told when one is taken.  md_full_ext_reset / md_full_ext_run (md_full_cpu.c) drive it. */
-    uint32_t (*ext_rd)(void *user, uint32_t addr, unsigned size);
-    void (*ext_wr)(void *user, uint32_t addr, unsigned size, uint32_t value);
-    unsigned (*ext_level)(void *user);
-    void (*ext_ack)(void *user, unsigned level);
-    void *ext_user;
-    uint32_t ext_rd_wait;   /* wait cycles of every read bus cycle (instruction words included) */
-    /* Direct windows around ext_rd/ext_wr, for accesses with nothing to do but
-     * move bytes.  A platform opens them only while no observer wants those
-     * accesses; all zero means closed.  Reads at win_rom_lo .. +win_rom_len-1
-     * come from win_rom[address] (both bytes of a word are readable there);
-     * the megabyte numbered win_ram_tag-1 is a 64 KiB RAM, mirrored. */
-    const uint8_t *win_rom;
-    uint32_t win_rom_lo, win_rom_len, win_ram_tag;
-    uint8_t *win_ram;
-#endif
 } MdFull;
 /* The state as blocks through io (m0_state_io.h); host pointers stay. */
 void md_full_state_io(MdFull *m, void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
-#ifdef MD_EXT_BUS
-void md_full_ext_reset(MdFull *m);               /* SSP and PC from the vectors at 0 and 4, supervisor, mask 7 */
-void md_full_ext_run(MdFull *m, uint32_t cycles); /* runs about `cycles` 68000 cycles (a STOP idles the rest) */
-#endif
 
 #ifdef MD_ROM_EXTERNAL   /* PC build whose ROM is loaded at run time (md_rom_ext.c) */
 extern const uint8_t *md_rom;
