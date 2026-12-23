@@ -117,6 +117,9 @@ if(BUILD_TESTS OR (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND BUILD_
     target_link_libraries(test_s3c2400_bus PRIVATE m0_s3c2400_bus)
     add_test(NAME s3c2400_bus COMMAND test_s3c2400_bus)
 
+    add_executable(test_armv4t_state test_armv4t_state.c)
+    add_test(NAME armv4t_state COMMAND test_armv4t_state)
+
     add_executable(test_armv4t_alu test_armv4t_alu.c)
     add_test(NAME armv4t_alu COMMAND test_armv4t_alu)
 
