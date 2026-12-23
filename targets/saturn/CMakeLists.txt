@@ -66,6 +66,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/port/port_table.c" AND NOT SATURN_FAITHFU
     set(SATURN_CODE_HEADER "")
 endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/saturn_pc.cmake" OPTIONAL)
+include("${CMAKE_CURRENT_SOURCE_DIR}/saturn_disc.cmake" OPTIONAL)
 add_subdirectory(runtime)
 add_executable(saturn_host host/saturn_host.c)
 target_link_libraries(saturn_host PRIVATE m0boy_saturn_runtime)
@@ -91,4 +92,17 @@ if(SDL2_FOUND)
     if(SATURN_PC)
         target_compile_definitions(saturn_host PRIVATE SATURN_HOST_PLAYER=1)
     endif()
+endif()
+# `delivery`: the player and its disc, ready to give (LIVRAISON.fr.md)
+set(SATURN_DISC "${SATURN_DISC}" CACHE FILEPATH "Disc of the delivery")
+set(SATURN_DELIVERY "single" CACHE STRING "single: one executable; pack: a compressed disc beside it; disc: the original beside it")
+set_property(CACHE SATURN_DELIVERY PROPERTY STRINGS single pack disc)
+set(SATURN_DELIVERY_AUDIO "opus" CACHE STRING "Audio tracks of a compressed disc: opus or pcm")
+if(SATURN_DISC AND TARGET saturn_pack)
+    add_custom_target(delivery
+        COMMAND ${CMAKE_COMMAND} "-DPLAYER=$<TARGET_FILE:saturn_host>" "-DPACK=$<TARGET_FILE:saturn_pack>" "-DDISC=${SATURN_DISC}"
+                -DFORM=${SATURN_DELIVERY} -DAUDIO=${SATURN_DELIVERY_AUDIO} "-DOUT=${CMAKE_BINARY_DIR}/delivery"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/delivery.cmake"
+        VERBATIM USES_TERMINAL)
+    add_dependencies(delivery saturn_host saturn_pack)
 endif()

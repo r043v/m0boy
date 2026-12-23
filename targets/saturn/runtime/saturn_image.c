@@ -1,5 +1,6 @@
 #include "saturn_image.h"
 #include "saturn_chd.h"
+#include "saturn_pack.h"
 #include "saturn_devices.h"
 
 #include <stdio.h>
@@ -28,6 +29,22 @@ static void *map_track(FILE *file, size_t length)
 #endif
 }
 
+static void unmap_track(const void *at, size_t length)
+{
+    if (!at) return;
+#ifndef _WIN32
+    munmap((void *)at, length);
+#else
+    (void)length;
+    UnmapViewOfFile(at);
+#endif
+}
+
+static void unmap_audio(SaturnToc *toc)
+{
+    for (unsigned i = 0; i < 99; i++) if (toc->audio[i].mapped) unmap_track(toc->audio[i].raw, toc->audio[i].mapped);
+}
+
 #define SECTOR 2048u
 
 static uint32_t be32(const uint8_t *p)
@@ -46,13 +63,14 @@ static int read_at(FILE *f, uint64_t file_size, uint64_t offset, void *out, size
            fseek(f, (long)offset, SEEK_SET) == 0 && fread(out, 1, size, f) == size;
 }
 
-static int read_sectors(FILE *f, uint64_t size, const SaturnImage *image,
-                        uint32_t lba, uint8_t *out, size_t bytes)
+static int read_sectors(const SaturnImage *image, uint32_t lba, uint8_t *out, size_t bytes)
 {
     for (size_t done = 0; done < bytes; done += SECTOR) {
         const uint64_t offset = ((uint64_t)lba + done / SECTOR) * image->sector_size + image->sector_header;
         const size_t count = bytes - done < SECTOR ? bytes - done : SECTOR;
-        if (!read_at(f, size, offset, out + done, count)) return 0;
+        if (offset > image->disc_size || count > image->disc_size - offset) return 0;
+        saturn_disc_need(&image->toc, image->disc + offset, count);
+        memcpy(out + done, image->disc + offset, count);
     }
     return 1;
 }
@@ -88,7 +106,7 @@ static int prepare(SaturnImage *image)
 
 // The same quick-boot layout as Yabause: IP at 06002000 and the first root
 // file at the IP's first-read address. The BIOS and its services are absent.
-static int load_disc(FILE *f, uint64_t size, SaturnImage *image, const uint8_t *header)
+static int load_disc(SaturnImage *image, const uint8_t *header)
 {
     uint8_t sector[SECTOR];
     const uint32_t ip_size = be32(header + 0xe0);
@@ -96,14 +114,14 @@ static int load_disc(FILE *f, uint64_t size, SaturnImage *image, const uint8_t *
     uint32_t first_lba = 0, first_size = 0;
     if (ip_size <= SATURN_IP_ENTRY - SATURN_IP || ip_size > 16 * SECTOR) return 0;
     if (first_addr) {
-        if (!read_sectors(f, size, image, 16, sector, sizeof sector) ||
+        if (!read_sectors(image, 16, sector, sizeof sector) ||
             memcmp(sector, "\x01" "CD001" "\x01", 7) || sector[156] < 34) return 0;
         const uint32_t root = le32(sector + 158);
         const uint32_t root_size = le32(sector + 166);
         if (!root_size || root_size > 256 * SECTOR) return 0;
         for (uint32_t pos = 0; pos < root_size && !first_size; pos += SECTOR) {
             if (root > UINT32_MAX - pos / SECTOR ||
-                !read_sectors(f, size, image, root + pos / SECTOR, sector, sizeof sector)) return 0;
+                !read_sectors(image, root + pos / SECTOR, sector, sizeof sector)) return 0;
             const uint32_t left = root_size - pos;
             const unsigned limit = left < SECTOR ? left : SECTOR;
             for (unsigned at = 0; at < limit && sector[at]; at += sector[at]) {
@@ -127,11 +145,13 @@ static int load_disc(FILE *f, uint64_t size, SaturnImage *image, const uint8_t *
         image->segments[1] = (SaturnSegment){ first_addr, first_size,
             (uint64_t)first_lba * image->sector_size + image->sector_header };
     }
-    if (!prepare(image) || !read_sectors(f, size, image, 0,
+    if (!prepare(image) || !read_sectors(image, 0,
             image->bytes + SATURN_IP - image->base, ip_size)) return 0;
-    return !first_size || read_sectors(f, size, image, first_lba,
+    return !first_size || read_sectors(image, first_lba,
             image->bytes + first_addr - image->base, first_size);
 }
+
+static const char bad_header[] = "invalid Saturn boot header or unsupported first-read ISO 9660 extent";
 
 static int image_open_data(SaturnImage *image, const char *path, uint32_t load,
                       uint32_t entry, char *error, size_t error_size)
@@ -160,18 +180,17 @@ static int image_open_data(SaturnImage *image, const char *path, uint32_t load,
             for (unsigned i = 0; i < sizeof headers / sizeof headers[0]; i++) {
                 if (!read_at(f, size, headers[i], header, sizeof header) ||
                     memcmp(header, "SEGA SEGASATURN ", 16)) continue;
-                reason = "invalid Saturn boot header or unsupported first-read ISO 9660 extent";
                 image->sector_size = !i ? SECTOR : (size % 2448 == 0 && size % 2352 != 0) ? 2448 : 2352;   // .mdf images carry 96 subchannel bytes per sector
                 image->sector_header = headers[i];
-                ok = load_disc(f, size, image, header);
+                reason = "cannot map image";
+                image->disc = size && size <= SIZE_MAX ? map_track(f, (size_t)size) : NULL;
+                if (!image->disc) break;
+                image->disc_size = (size_t)size;
+                reason = bad_header;
+                ok = load_disc(image, header);
                 break;
             }
         }
-    }
-    if (ok && f && image->sector_size && !fseek(f, 0, SEEK_END)) {
-        long length = ftell(f);
-        if (length > 0) image->disc = map_track(f, (size_t)length);
-        if (image->disc) image->disc_size = (size_t)length;
     }
     if (f) fclose(f);
     if (!ok) {
@@ -240,6 +259,13 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
             FILE *bin = fopen(bin_path, "rb");
             if (!bin) goto fail;
             const long size = fseek(bin, 0, SEEK_END) == 0 ? ftell(bin) : -1;
+            const int audio = !(toc.track[toc.count] >> 24 & 0x40u);
+            if (audio && !single && size > 0) {
+                toc.audio[toc.count].raw = map_track(bin, (size_t)size);
+                if (toc.audio[toc.count].raw) toc.audio[toc.count].mapped = (size_t)size;
+                toc.audio[toc.count].fad = fad;
+                toc.audio[toc.count].sectors = (uint32_t)(size / 2352);
+            }
             fclose(bin);
             if (size <= 0 || size % 2352 || (unsigned long)size / 2352 <= offset ||
                 (unsigned long)size / 2352 > 0xffffffu - fad) goto fail;
@@ -252,6 +278,10 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
                 }
             }
             toc.track[toc.count] |= fad + offset;
+            if (single) {   // its place in the shared BIN, up to the next track (resolved below)
+                toc.audio[toc.count].fad = fad + offset;
+                toc.audio[toc.count].sectors = offset;
+            }
             toc.count++;
             if (single) single_sectors = (unsigned long)size / 2352;
             else fad += (uint32_t)(size / 2352);
@@ -269,7 +299,7 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
     }
     if (!toc.count || pending || ferror(cue)) goto fail;
     fclose(cue);
-    if (!image_open_data(image, data_path, 0, entry, error, error_size)) return 0;
+    if (!image_open_data(image, data_path, 0, entry, error, error_size)) { unmap_audio(&toc); return 0; }
     image->data_path = malloc(strlen(data_path) + 1);
     if (!image->data_path || image->sector_size != 2352) {
         saturn_image_close(image);
@@ -283,6 +313,7 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
             fclose(bin);
         }
         if (!toc.mode2_bin) {
+            unmap_audio(&toc);
             saturn_image_close(image);
             if (error_size) snprintf(error, error_size, "%s: cannot map MODE2 track", mode2_path);
             return 0;
@@ -290,19 +321,52 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
     }
     strcpy(image->data_path, data_path);
     toc.lead_out = single_sectors ? fad + (uint32_t)single_sectors : fad;
+    if (single_sectors && toc.count > 1)
+        for (unsigned i = 0; i < toc.count; i++) {
+            const uint32_t first = toc.audio[i].sectors, end = i + 1 < toc.count ? toc.audio[i + 1].sectors : (uint32_t)single_sectors;
+            toc.audio[i].sectors = end > first ? end - first : 0;
+            if (!(toc.track[i] >> 24 & 0x40u)) toc.audio[i].raw = image->disc + (size_t)first * 2352u;
+        }
+    else if (single_sectors) toc.audio[0].fad = toc.audio[0].sectors = 0;
     image->toc = toc;
     return 1;
 
 fail:
     if (cue) fclose(cue);
+    unmap_audio(&toc);
     if (error_size) snprintf(error, error_size, "%s: expected one MODE1/2352 BIN with optional MODE2/2352 track 2 and AUDIO tracks", path);
     return 0;
+}
+
+// A compressed disc, alone or at the end of an executable.  0: there is none; -1: there is one, which does not open.
+static int pack_open(SaturnImage *image, const char *path, uint32_t entry, char *error, size_t error_size)
+{
+    memset(image, 0, sizeof *image);
+    if (!saturn_pack_open(path, &image->toc, &image->disc, &image->disc_size, error, error_size))
+        return error_size && *error ? -1 : 0;
+    image->sector_size = 2352;
+    image->sector_header = 16;
+    image->entry = saturn_physical(entry);
+    image->data_path = malloc(strlen(path) + 1);
+    uint8_t header[0xf8];
+    if (image->data_path && read_sectors(image, 0, header, sizeof header) && !memcmp(header, "SEGA SEGASATURN ", 16) &&
+        load_disc(image, header)) {
+        strcpy(image->data_path, path);
+        return 1;
+    }
+    saturn_image_close(image);
+    if (error_size) snprintf(error, error_size, "%s: %s", path, bad_header);
+    return -1;
 }
 
 int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
                       uint32_t entry, char *error, size_t error_size)
 {
     const size_t n = strlen(path);
+    if (!load) {
+        const int packed = pack_open(image, path, entry, error, error_size);
+        if (packed) return packed > 0;
+    }
     if (!load && n >= 4 && (!strcmp(path + n - 4, ".chd") || !strcmp(path + n - 4, ".CHD"))) {
         char cue[4096];
         memset(image, 0, sizeof *image);
@@ -318,13 +382,12 @@ int saturn_image_open(SaturnImage *image, const char *path, uint32_t load,
 
 void saturn_image_close(SaturnImage *image)
 {
-#ifndef _WIN32
-    if (image->toc.mode2_bin) munmap((void *)image->toc.mode2_bin, image->toc.mode2_size);
-    if (image->disc) munmap((void *)image->disc, image->disc_size);
-#else
-    if (image->toc.mode2_bin) UnmapViewOfFile(image->toc.mode2_bin);
-    if (image->disc) UnmapViewOfFile(image->disc);
-#endif
+    if (image->toc.pack) saturn_pack_close(image->toc.pack);   // the tracks are its buffers
+    else {
+        unmap_track(image->toc.mode2_bin, image->toc.mode2_size);
+        unmap_track(image->disc, image->disc_size);
+        unmap_audio(&image->toc);
+    }
     free(image->bytes);
     free(image->data_path);
     memset(image, 0, sizeof *image);

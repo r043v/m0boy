@@ -372,7 +372,7 @@ struct Tar {
             std::sort(kids.begin(), kids.end());
             for (auto& k : kids) {
                 std::string nm = k.filename().string();
-                if (nm == "build" || nm == ".pio") continue;   // build trees are not sources
+                if (nm == "build" || nm == ".pio" || nm == "saturn_disc.cmake") continue;   // build trees and local paths are not sources
                 add(k, arc + "/" + nm);
             }
         } else if (fs::is_regular_file(src)) {

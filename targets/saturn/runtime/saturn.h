@@ -388,6 +388,12 @@ typedef struct {
     const uint8_t *mode2_bin;
     size_t mode2_size;
     uint32_t mode2_index;  // INDEX 01 in the backing file, in raw sectors
+    struct {               // audio tracks: 2352-byte sectors from the one at `fad`, or NULL
+        const uint8_t *raw;
+        size_t mapped;     // bytes of its own file, 0 inside the first BIN
+        uint32_t fad, sectors;
+    } audio[99];
+    struct SaturnPack *pack;   // compressed disc (saturn_pack.h), or NULL
 } SaturnToc;
 
 typedef enum {
@@ -442,6 +448,11 @@ typedef struct {
     const SaturnToc *disc_toc;
     unsigned disc_sector, disc_header;
     uint8_t cart_ram_enabled;
+    struct {   // CD audio between the pickup and the SCSP, by sector; outside the saved state
+        int16_t pcm[4][588 * 2];
+        uint8_t head, count, playing;
+        uint16_t at;
+    } cdda;
     int (*draw_vdp1)(void *user, const uint8_t *vram, unsigned buffer);
     void (*access_vdp1)(void *user, unsigned buffer, SaturnVdp1Access access);
     void (*processing)(void *user, const SaturnProcEvent *event);

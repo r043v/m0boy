@@ -218,8 +218,6 @@ void saturn_scsp_dsp_step(void *saturn)
     Saturn *s = saturn;
     if (!s) return;
     SaturnScspDsp *d = &s->state.scsp_dsp;
-    d->exts[0] = 0;
-    d->exts[1] = 0;
     const DspProgram *program = dsp_program(s);
     if (program->count)
         dsp_run_sample(s, d, program);

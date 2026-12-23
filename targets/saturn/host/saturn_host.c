@@ -64,6 +64,12 @@ void saturn_code_flush(void)
 #include <string.h>
 #include "saturn_hle.h"
 #include "saturn_nvram.h"
+#include "saturn_pack.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 #ifdef SATURN_HOST_SDL
 #include "saturn_window.h"
 #include "saturn_ticks.h"
@@ -119,14 +125,47 @@ static void report_traces(const Saturn *s)
 #endif
 }
 
+// The disc of a delivered game: inside the executable, or next to it under its name.  `base` names the files written
+// beside the player (saves, coverage).
+static const char *own_disc(const char *argv0, char *base, size_t size)
+{
+    static char path[4096];
+    size_t n = 0;
+#ifdef _WIN32
+    n = GetModuleFileNameA(NULL, path, sizeof path);
+#else
+    const ssize_t got = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (got > 0) n = (size_t)got;
+#endif
+    if (!n || n >= sizeof path - 16) n = (size_t)snprintf(path, sizeof path - 16, "%s", argv0);
+    if (n >= sizeof path - 16) return NULL;
+    path[n] = 0;
+    const int inside = saturn_pack_probe(path);
+    size_t stem = n;
+    if (n > 4 && (!strcmp(path + n - 4, ".exe") || !strcmp(path + n - 4, ".EXE"))) stem -= 4;
+    snprintf(base, size, "%.*s", (int)stem, path);
+    if (inside) return path;
+    static const char *const suffix[] = { ".satpack", ".cue", ".chd" };
+    for (unsigned i = 0; i < sizeof suffix / sizeof *suffix; i++) {
+        strcpy(path + stem, suffix[i]);
+        FILE *f = fopen(path, "rb");
+        if (f) { fclose(f); return path; }
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv)
 {
     uint32_t addr = 0, entry = 0, steps = 100000;
     const char *ppm = NULL, *dump = NULL, *bios_path = NULL, *nvram = NULL, *pads_path = NULL;
     int window = 0, interp_only = 0, sound = 1, headless = 0, cart_ram = 0, hle_auto = 0;
     SaturnBiosProfile profile = SATURN_BIOS_DEFAULT;
-    if (argc < 2) goto usage;
-    for (int i = 2; i < argc; i += 2) {
+    static char own_base[4096];
+    const int given = argc > 1 && strncmp(argv[1], "--", 2);
+    const char *disc = given ? argv[1] : own_disc(argv[0], own_base, sizeof own_base);
+    const char *base = given ? disc : own_base;
+    if (!disc) goto usage;
+    for (int i = given ? 2 : 1; i < argc; i += 2) {
         if (!strcmp(argv[i], "--interp")) { interp_only = 1; i--; continue; }
         if (!strcmp(argv[i], "--window")) { window = 1; i--; continue; }
         if (!strcmp(argv[i], "--mute")) { sound = 0; i--; continue; }
@@ -163,7 +202,7 @@ int main(int argc, char **argv)
 
     SaturnImage image;
     char error[256];
-    if (!saturn_image_open(&image, argv[1], addr, entry, error, sizeof error)) {
+    if (!saturn_image_open(&image, disc, addr, entry, error, sizeof error)) {
         fprintf(stderr, "%s\n", error);
         return 2;
     }
@@ -232,14 +271,14 @@ int main(int argc, char **argv)
     // the player: a window unless a headless run was asked for, and saves kept next to the disc
     if (!headless) window = 1;
     char default_nvram[4096];
-    if (window && !nvram && snprintf(default_nvram, sizeof default_nvram, "%s.nvram", argv[1]) < (int)sizeof default_nvram)
+    if (window && !nvram && snprintf(default_nvram, sizeof default_nvram, "%s.nvram", base) < (int)sizeof default_nvram)
         nvram = default_nvram;
 #else
     (void)headless;
 #endif
 #ifdef SATURN_PORT
     char found[4096];   // what the port meets untranslated, for its next generation
-    if (snprintf(found, sizeof found, "%s.found.code", argv[1]) < (int)sizeof found) saturn_port_coverage(found);
+    if (snprintf(found, sizeof found, "%s.found.code", base) < (int)sizeof found) saturn_port_coverage(found);
 #endif
     const char *blocks = getenv("SATURN_BLOCK_PROFILE");
     int profile_blocks = blocks && *blocks;
@@ -268,7 +307,7 @@ int main(int argc, char **argv)
     static char code_path[4096];
     code_profile.path = getenv("M0_CODE");
     if (!code_profile.path && window) {
-        int n = snprintf(code_path, sizeof code_path, "%s-found.code", argv[1]);
+        int n = snprintf(code_path, sizeof code_path, "%s-found.code", base);
         if (n < 0 || (size_t)n >= sizeof code_path) return 2;
         code_profile.path = code_path;
     }
@@ -288,8 +327,8 @@ int main(int argc, char **argv)
     if (nvram && !saturn_nvram_load(s, nvram, !bios_path && !profile)) { perror(nvram); return 2; }
 #ifdef SATURN_HOST_SDL
     if (window) {   // the image stays mapped: the CD block reads from it
-        const char *base = strrchr(argv[1], '/');
-        const int status = saturn_window_play(s, base ? base + 1 : argv[1], sound);
+        const char *name = strrchr(base, '/');
+        const int status = saturn_window_play(s, name ? name + 1 : base, sound);
         if (nvram && !saturn_nvram_save(s, nvram)) { perror(nvram); return 2; }
         report_traces(s);
         return status;
@@ -452,6 +491,6 @@ int main(int argc, char **argv)
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host IMAGE [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F]\n");
+    fprintf(stderr, "usage: saturn_host [IMAGE] [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F]\n");
     return 2;
 }

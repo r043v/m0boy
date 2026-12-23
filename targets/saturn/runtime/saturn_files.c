@@ -1,4 +1,5 @@
 #include "saturn_files.h"
+#include "saturn_pack.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,7 +11,9 @@ static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t
 static const uint8_t *sector_at(const SaturnImage *image, uint32_t lba)
 {
     const uint64_t at = (uint64_t)lba * image->sector_size + image->sector_header;
-    return image->disc && image->sector_size && at + SECTOR <= image->disc_size ? image->disc + at : NULL;
+    if (!image->disc || !image->sector_size || at + SECTOR > image->disc_size) return NULL;
+    saturn_disc_need(&image->toc, image->disc + at, SECTOR);
+    return image->disc + at;
 }
 
 typedef struct { SaturnFile *files; unsigned count, room; } List;

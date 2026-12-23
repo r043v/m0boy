@@ -3,8 +3,7 @@
  * Shapes gather in a batch: the shapes, the list of shapes of every block of 64 x 8 pixels, the pages of VDP1 memory that changed.  A
  * batch is one command buffer: copy the pages, erase, draw one frame buffer.  Several batches can wait on the GPU, so
  * nobody waits for a list to be drawn: the composition and the next batches come after it on the same queue.
- * The shader reads its own copy of the VDP1 memory and of the lists, in device memory: the host memory of the other
- * buffers does not go through the GPU's cache, which costs a list far more than drawing it does.
+ * The shader reads its own copy of the VDP1 memory and of the lists, so a batch keeps the bytes it was made with.
  * A page that changes after a shape of the batch read it closes the batch first. */
 
 #ifdef SATURN_VULKAN_VDP1_TYPES

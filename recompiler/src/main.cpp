@@ -2733,11 +2733,11 @@ static int m0recomp_run(int argc, char* argv[]) {
         try {
             fs::create_directories(output);
             fs::copy_file(project / "CMakeLists.txt", output / "CMakeLists.txt", fs::copy_options::overwrite_existing);
-            for (const char* folder : {"runtime", "video", "video/shaders", "host"}) {
+            for (const char* folder : {"runtime", "video", "video/shaders", "host", "tools"}) {
                 fs::create_directories(output / folder);
                 for (const auto& entry : fs::directory_iterator(project / folder)) {
                     const auto extension = entry.path().extension();
-                    if (entry.is_regular_file() && (extension == ".c" || extension == ".h" || extension == ".comp" || extension == ".txt"))
+                    if (entry.is_regular_file() && (extension == ".c" || extension == ".h" || extension == ".comp" || extension == ".glsl" || extension == ".cmake" || extension == ".txt"))
                         fs::copy_file(entry.path(), output / folder / entry.path().filename(), fs::copy_options::overwrite_existing);
                 }
             }
@@ -2764,6 +2764,9 @@ static int m0recomp_run(int argc, char* argv[]) {
             if (*m0boy::parse_target(target) == m0boy::TargetId::pc) {
                 std::ofstream config(pc_config);
                 config << "set(SATURN_PC ON)\n";
+                // what the `delivery` target packs (tools/delivery.cmake); [=[ ]=]: a path holds any character
+                std::ofstream(output / "saturn_disc.cmake")   // apart: the path of this machine stays out of a source archive (build.cpp)
+                       << "set(SATURN_DISC [=[" << fs::absolute(rom_path).string() << "]=] CACHE FILEPATH \"Disc of the delivery\")\n";
                 config.close();
                 if (!config) {
                     std::cerr << "Error: writing Saturn PC configuration " << pc_config << "\n";
@@ -2837,7 +2840,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 PcProgram host; host.exe = "saturn_host"; host.includes = {"runtime", "dependencies/megadrive/runtime", "dependencies/sg1000/runtime"};
                 host.sdl2 = true;
                 host.flags = {"-fno-semantic-interposition", "-fno-plt"};
-                host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/sh2.c", "runtime/saturn_image.c", "runtime/saturn_files.c",
+                host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/sh2.c", "runtime/saturn_image.c", "runtime/saturn_pack.c", "runtime/saturn_files.c",
                                 "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_scudsp.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c",
                                 "runtime/saturn_hle_core.c", "runtime/saturn_hle_profile.c", "runtime/saturn_hle_mem.c",
                                 "runtime/saturn_hle_rom.c", "runtime/saturn_hle_sys.c", "runtime/saturn_hle_bup.c",
@@ -2854,7 +2857,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                     host.sources.insert(host.sources.end(), port_sources.begin(), port_sources.end());
                 } else if (!code_rows.empty()) host.defines.push_back("SATURN_CODE_HEADER=\"saturn_code.inc\"");
                 // the sound 68000 is the Mega Drive core on an external bus, its global names renamed
-                std::string rename = "-DMD_EXT_BUS";
+                std::string rename = "-DMD_EXT_BUS -DMD_SOUND_NATIVE";
                 for (const char* n : {"md_full_execute", "md_full_ext_reset", "md_full_ext_run", "md_full_frame", "md_full_hash", "md_full_idle",
                                       "md_full_step_interp", "md_full_read8", "md_full_read16", "md_full_write8", "md_full_write16",
                                       "md_full_gens_dma_line", "md_full_gens_dmaph", "md_full_gens_trip", "md_full_render_line",
@@ -2868,9 +2871,22 @@ static int m0recomp_run(int argc, char* argv[]) {
                     manifest << "ldflags -Wl,--allow-multiple-definition\n";
                     for (size_t part = 1; part <= parts; part++) manifest << "opt -DSATURN_CODE_PART=" << part << "\nsrc runtime/sh2.c\nopt\n";
                 }
+                // CHD discs: the vendored libchdr with its three decompressors (zstd's reads the compressed packs too)
+                {
+                    const std::string chd = "dependencies/saturn/runtime/libchdr", lzma = chd + "/deps/lzma-26.02",
+                                      miniz = chd + "/deps/miniz-3.1.2", zstd = chd + "/deps/zstd-1.5.7";
+                    manifest << "inc " << chd << "/include " << lzma << "/include " << miniz << " " << zstd << "\n"
+                             << "opt -DWANT_RAW_DATA_SECTOR=1 -DWANT_SUBCODE=1 -DVERIFY_BLOCK_CRC=1 -DLOWRAM_TARGET=0 -DMINIZ_NO_ARCHIVE_APIS"
+                                " -DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME\n"
+                             << "glob " << chd << "/src/*.c\nsrc " << lzma << "/src/LzmaDec.c " << miniz << "/miniz.c " << zstd
+                             << "/zstddeclib.c\nopt\nlib pthread\n";
+                }
+                manifest << "needs header:opus/opus.h\ndef SATURN_OPUS=1\nlib opus\nend\n";   // the audio tracks of a pack
                 // the Vulkan renderer, when the Vulkan headers and glslangValidator are there (else the software one)
                 manifest << "needs vulkan glslang\ninc video\n"
                             "spirv video/shaders/vdp1.comp saturn_vdp1_spirv saturn_vdp1_spirv.h\n"
+                            "spirv video/shaders/vdp1_rows.comp saturn_vdp1_rows_spirv saturn_vdp1_rows_spirv.h\n"
+                            "spirv video/shaders/vdp1_shapes.comp saturn_vdp1_shapes_spirv saturn_vdp1_shapes_spirv.h\n"
                             "spirv video/shaders/vdp2.comp saturn_vdp2_spirv saturn_vdp2_spirv.h\n"
                             "spirv video/shaders/capture.comp saturn_capture_spirv saturn_capture_spirv.h\n"
                             "def SATURN_HOST_VULKAN=1 SATURN_VULKAN_PRESENT\nlib vulkan\nsrc video/saturn_vulkan.c video/saturn_present.c\nend\n";

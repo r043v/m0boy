@@ -231,6 +231,15 @@ static void mix_pcm(Saturn *s)
             saturn_scsp_dsp_add_mix(&s->state.scsp_dsp, isel, value, imxl);
     }
 
+    /* CD audio enters by EXTS0/1, at the sample clock both share */
+    int16_t cd[2] = {0, 0};
+    s->cdda.playing = s->cdda.count && (s->cdda.playing || s->cdda.count > 1);   // a sector ahead: both clocks run at one rate
+    if (s->cdda.playing) {
+        memcpy(cd, s->cdda.pcm[s->cdda.head] + s->cdda.at * 2u, sizeof cd);
+        if (++s->cdda.at == 588u) { s->cdda.at = 0; s->cdda.head = (s->cdda.head + 1u) & 3u; s->cdda.count--; }
+    }
+    memcpy(s->state.scsp_dsp.exts, cd, sizeof cd);
+
     START_CLOCK();
     saturn_scsp_dsp_step(s);
     CHARGE(dsp_ns);
