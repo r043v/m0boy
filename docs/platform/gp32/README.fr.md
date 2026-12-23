@@ -14,8 +14,7 @@ La fenêtre utilise SDL2 et OpenGL. Les horloges restent approximatives.
 Avec une carte de code produite par
 [deepeel](https://github.com/r043v/deepeel), `m0recomp` écrit un projet qui
 compile le code couvert de l'application en C natif, sur le
-[runtime S3C2400 autonome](../../../targets/gp32/runtime/README.fr.md) (sans
-gp32emu).
+[runtime S3C2400 autonome](../../../targets/gp32/runtime/README.fr.md).
 
 ```sh
 deepeel gp32 explore jeu.fxe --max-time 600 --code jeu.code

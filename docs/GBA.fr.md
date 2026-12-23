@@ -9,6 +9,7 @@ code recompilé.
 ## Utilisation
 
 ```sh
+m0boy jeu.gba pc                  # deepeel explore la ROM, puis le projet est construit
 m0boy jeu.gba pc --no-deepeel     # carte jeu.code à côté de la ROM si elle existe
 ./m0_gba jeu.gba --play           # fenêtre, son, états F5/F7
 ```
@@ -17,8 +18,12 @@ Aucun BIOS n'est nécessaire : ses services sont réécrits dans `gba_bios.c`.
 `--bios FICHIER` utilise celui de la console. La sauvegarde est le fichier
 `.sav` placé à côté de la ROM.
 
+Une image multiboot (256 Kio au plus) est reconnue et copiée en EWRAM, comme par
+le câble ; le BIOS en C est alors toujours utilisé.
+
 Sans carte de code, le projet fonctionne entièrement par le cœur ARMv4T.
-deepeel n'explore pas encore la GBA : la carte vient d'une exécution.
+La carte vient de deepeel (0.612.0 ou plus : `deepeel gba explore jeu.gba --code
+jeu.code`, sauf images multiboot), d'une exécution, ou des deux :
 
 ```sh
 ./m0_gba jeu.gba --frames 6000 --input touches --code jeu.code
@@ -39,8 +44,14 @@ passage : un code remplacé en cours de jeu reste donc exact.
 - `targets/gba` contient les tests des composants, du bus, de l'affichage et
   des séquences.
 - Une cartouche commerciale a été rejouée sur 6 000 trames d'introduction et de
-  menus, avec les mêmes résultats en interprété et en natif. La suite du jeu
-  n'a pas été essayée.
+  menus, avec les mêmes résultats en interprété et en natif, puis jouée à la
+  main sur 20 655 trames, sauvegarde comprise.
+- La suite 240p (multiboot) : écrans parcourus sans défaut visible, 6 857 trames
+  identiques en interprété et en natif.
+- L'introduction du vrai BIOS s'affiche correctement.
+
+Limite connue : les films TAS de Super Mario Advance 2 se désynchronisent (5559S
+vers la trame 1 900, 5535S après 10 000).
 
 La fenêtre a été essayée avec les pilotes SDL factices, sans écran ni son
 réels. Aucun résultat n'a été comparé à une console.
