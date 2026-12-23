@@ -416,15 +416,120 @@ static inline __attribute__((always_inline)) void slot_run(Saturn *s, unsigned n
     st->hist_prev = before[to];
 }
 
+/* The noise of the LFO eight samples later, by the byte that leaves the register. */
+#define NOISE8(i) (uint16_t)(((i) >> 0 & 1) * 0x0168u ^ ((i) >> 1 & 1) * 0x02d0u ^ ((i) >> 2 & 1) * 0x05a0u ^ ((i) >> 3 & 1) * 0x0b40u ^ ((i) >> 4 & 1) * 0x1680u ^ ((i) >> 5 & 1) * 0x2d00u ^ ((i) >> 6 & 1) * 0x5a00u ^ ((i) >> 7 & 1) * 0xb400u)
+#define NOISE8_4(i) NOISE8(i), NOISE8((i) + 1), NOISE8((i) + 2), NOISE8((i) + 3)
+#define NOISE8_16(i) NOISE8_4(i), NOISE8_4((i) + 4), NOISE8_4((i) + 8), NOISE8_4((i) + 12)
+#define NOISE8_64(i) NOISE8_16(i), NOISE8_16((i) + 16), NOISE8_16((i) + 32), NOISE8_16((i) + 48)
+static const uint16_t noise8[256] = { NOISE8_64(0), NOISE8_64(64), NOISE8_64(128), NOISE8_64(192) };
+
+/* The same for a block without event: no loop, no end, no change of envelope stage.  The envelope is then a straight line,
+   and so is the position of a plain voice.  0 when the block holds one, with nothing changed but the block being written:
+   slot_run does it. */
+static inline __attribute__((always_inline)) int slot_steady(Saturn *s, unsigned n, const SlotRegs *r, SlotBlock *b, unsigned from,
+                                                            unsigned to, const int fm, const int lfo)
+{
+    SaturnScspSlot *const st = &s->state.scsp_snd.slot[n];
+    const unsigned count = to - from, wide = r->pcm8 ? 0 : 1u;
+    const uint32_t eg = ((uint32_t)st->eg_atten << 16) | st->eg_frac;
+    const int silent = eg == EG_MAX && st->eg_state == SCSP_EG_DECAY2;
+    uint32_t fall;
+    if (count < 2u || r->ssctl || r->sdir || !st->lfo_noise || (r->lpctl >= 2u && st->reverse)) return 0;
+    if (st->eg_state == SCSP_EG_DECAY2) fall = silent ? 0 : r->decay2;
+    else if (st->eg_state == SCSP_EG_RELEASE) fall = r->release;
+    else if (st->eg_state == SCSP_EG_DECAY1) fall = r->decay1;
+    else return 0;
+    const uint64_t eg_end = eg + (uint64_t)fall * count;
+    if (!silent && eg_end >= (st->eg_state == SCSP_EG_DECAY1 && eg <= r->dl ? r->dl : EG_MAX)) return 0;
+    /* the first index whose pair of samples meets the end, the loop or the end of the sound RAM */
+    uint32_t limit = (0x80000u - 2u - r->sa % 0x80000u) >> wide;
+    if (limit) limit--;
+    if (r->lea && r->lea - 1u < limit) limit = r->lea - 1u;
+    uint64_t pos = s->state.snd.slot_pos[n];
+    if (!fm && !lfo && (pos + (uint64_t)r->inc * count) >> 10 >= limit) return 0;
+
+    int16_t *const out = b->last[n], *const before = b->prev[n];
+    const int16_t *const xd = sous_row(b, r->mdxsl, n), *const yd = sous_row(b, r->mdysl, n);
+    const int shift = fm ? 32 << (r->mdl - 5u) : 0, noisy = lfo && ((r->alfos && r->alfows == 3u) || (r->plfos && r->plfows == 3u));
+    const uint8_t *const ram = s->state.sound + r->sa % 0x80000u;
+    uint32_t level = eg, phase = st->lfo_phase;
+    uint16_t noise = st->lfo_noise;
+    uint8_t am = st->lfo_am;
+    int8_t pm = st->lfo_pm;
+    for (unsigned k = from; k < to; k++) {
+        uint32_t at = (uint32_t)pos, inc = r->inc;
+        if (lfo) {
+            phase = r->lfore ? 0 : phase + r->lfo_inc;
+            if (noisy) noise = (uint16_t)((noise >> 1) ^ (-(noise & 1u) & 0xb400u));
+            if (r->alfos) am = lfo_am_wave(r->alfows, phase, noise);
+            if (r->plfos) {
+                pm = lfo_pm_wave(r->plfows, phase, noise);
+                const int64_t mod = (int64_t)inc + (((int64_t)inc * (int64_t)pm * plfo_q16[r->plfos]) >> 23);
+                inc = mod > 0 ? (uint32_t)mod : 1u;
+            }
+        }
+        if (fm) {
+            const int64_t moved = (int64_t)pos + (((int64_t)((xd[k] + yd[k]) / 2) * shift) >> 5);
+            if (moved >> 10 >= (int64_t)limit) return 0;
+            at = moved < 0 ? 0 : (uint32_t)moved;
+        }
+        if ((fm || lfo) && pos >> 10 >= limit) return 0;
+        pos += inc;
+        level += fall;
+        int x = 0, y;
+        if (!silent) {
+            const uint8_t *const p = ram + ((at >> 10) << wide);
+            if (wide) {
+                const uint32_t w = ((uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]) ^ r->flip;
+                x = (int16_t)(w >> 16);
+                y = (int16_t)w;
+            } else {
+                const uint32_t w = ((uint32_t)p[0] << 8 | p[1]) ^ r->flip;
+                x = (int16_t)(w & 0xff00u);
+                y = (int16_t)(w << 8);
+            }
+            x += ((y - x) * (int)(at & 0x3ffu)) >> 10;
+            unsigned atten = level >> 16;
+            if (lfo && r->alfos) {
+                atten += ((unsigned)am * alfo_steps[r->alfos]) >> 8;
+                if (atten > 0x3ffu) atten = 0x3ffu;
+            }
+            x = gain_apply(gain_apply(x, r->tl_gain), eg_gain[atten]);
+        }
+        if (fm) before[k + 1u] = out[k];   /* a voice may listen to itself */
+        out[k + 1u] = (int16_t)x;
+    }
+    if ((fm || lfo) && pos >> 10 >= limit) return 0;
+    if (!fm) memcpy(before + from + 1u, out + from, count * sizeof *out);
+    if (!noisy) {
+        unsigned k = count;
+        for (; k >= 8u; k -= 8u) noise = (uint16_t)(noise >> 8 ^ noise8[noise & 255u]);
+        for (; k; k--) noise = (uint16_t)((noise >> 1) ^ (-(noise & 1u) & 0xb400u));
+    }
+    st->lfo_noise = noise;
+    st->lfo_phase = r->lfore ? 0 : st->lfo_phase + r->lfo_inc * count;
+    st->lfo_am = am;
+    st->lfo_pm = pm;
+    st->eg_atten = (uint16_t)(eg_end >> 16);
+    st->eg_frac = (uint16_t)eg_end;
+    s->state.snd.slot_pos[n] = (uint32_t)pos;
+    st->sample = st->hist_last = out[to];
+    st->hist_prev = before[to];
+    return 1;
+}
+
 static void slot_render(Saturn *s, unsigned n, const SlotRegs *r, SlotBlock *b, unsigned from, unsigned to)
 {
     if (!s->state.scsp_snd.slot[n].active) {   /* stopped earlier in a block cut by sample */
         for (unsigned k = from; k < to; k++) b->last[n][k + 1u] = b->prev[n][k + 1u] = 0;
         return;
     }
-    if (r->mdl >= 5u) slot_run(s, n, r, b, from, to, 1, 1);
-    else if (r->alfos | r->plfos) slot_run(s, n, r, b, from, to, 0, 1);
-    else slot_run(s, n, r, b, from, to, 0, 0);
+    if (r->mdl >= 5u) {
+        if (!(r->alfos | r->plfos ? slot_steady(s, n, r, b, from, to, 1, 1) : slot_steady(s, n, r, b, from, to, 1, 0)))
+            slot_run(s, n, r, b, from, to, 1, 1);
+    } else if (r->alfos | r->plfos) {
+        if (!slot_steady(s, n, r, b, from, to, 0, 1)) slot_run(s, n, r, b, from, to, 0, 1);
+    } else if (!slot_steady(s, n, r, b, from, to, 0, 0)) slot_run(s, n, r, b, from, to, 0, 0);
 }
 
 uint32_t saturn_scsp_sound_render(void *saturn, int16_t out[32][SATURN_SOUND_BLOCK], unsigned count)

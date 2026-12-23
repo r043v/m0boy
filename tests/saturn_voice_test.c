@@ -18,6 +18,7 @@ static void voice_registers(uint8_t *r, unsigned round)
     r[0] &= 0x0eu; r[4] = rnd() & 1u; r[6] = rnd() & 1u;                     /* short loops, sounds that end */
     if (rnd() & 3u) { r[0] &= 0x0eu; r[1] &= 0x7fu; }                          /* mostly the sound RAM */
     if (rnd() & 1u) r[1] &= 0x9fu;                                             /* no loop */
+    if (rnd() & 1u) { r[6] = (uint8_t)rnd(); r[16] = (uint8_t)(0x40u | (r[16] & 0x3fu)); r[1] &= 0x7fu; r[12] &= 0xfeu; }   /* long sounds, played slowly */
     if (rnd() & 1u) r[12] &= 0xfeu;
     if (round % 3u == 0) r[14] &= 0x0fu;                                       /* without modulation */
     else if (rnd() & 1u) r[14] = (uint8_t)(0x50u | (r[14] & 0xfu));
