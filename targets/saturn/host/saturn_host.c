@@ -67,6 +67,7 @@ void saturn_code_flush(void)
 #ifdef SATURN_HOST_SDL
 #include "saturn_window.h"
 #include "saturn_ticks.h"
+#include "saturn_desync.h"
 #endif
 
 static int read_number(const char *arg, uint32_t *value)
@@ -310,12 +311,16 @@ int main(int argc, char **argv)
         fprintf(stderr, "pad timeline: %s, %" PRIu64 " frames\n", pads_path, count);
         Ticks ticks;
         if (!ticks_open(&ticks, s)) { fprintf(stderr, "saturn_host: SATURN_TICK_*: no time or scene address, or unreadable file\n"); return 2; }
+        SaturnDesync desync;
+        if (!saturn_desync_open(&desync)) { perror("saturn_host: DEEPEEL_REF_PIPE"); return 2; }
         for (uint64_t frame = 0; frame < count && s->state.frame == first + frame; frame++) {
             uint8_t record[8];
             if (fread(record, 1, 8, f) != 8 || !ticks_frame(&ticks, s, record, &done)) break;
+            if (!saturn_desync_frame(&desync, s, ticks.pads ? ticks.given + 1 : (uint32_t)s->state.frame)) { fprintf(stderr, "saturn_host: the desync reader left\n"); break; }
             if ((frame + 1) % 3000 == 0)
                 fprintf(stderr, "pads frame %" PRIu64 "/%" PRIu64 " steps=%" PRIu32 " %lds\n", frame + 1, count, done, (long)(time(NULL) - started));
         }
+        saturn_desync_close(&desync);
         ticks_close(&ticks);
         fclose(f);
         steps = done;

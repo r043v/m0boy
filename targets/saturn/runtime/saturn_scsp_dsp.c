@@ -109,21 +109,43 @@ static void dsp_mem_write(Saturn *s, uint32_t addr, uint16_t w)
     ram[(addr + 1u) & 0x7ffffu] = (uint8_t)w;
 }
 
-static int dsp_program_present(const Saturn *s)
+/* The program decoded once and kept until its 1 KiB changes: a pure function of the register bytes, so it is no
+   part of the machine state. */
+typedef struct {
+    uint8_t tra, twt, twa, xsel, ysel, ira, iwt, iwa, table, mwt, mrd, ewt, ewa, adrl, frcl, shift, yrl, negb, zero, bsel, nofl, adreb, nxadr;
+    uint8_t empty;                /* zero instructions from here on, this one included */
+    uint16_t coef, masa;          /* register offsets */
+} DspOp;
+typedef struct { uint8_t bytes[0x400]; DspOp op[128]; int present; } DspProgram;
+
+static const DspProgram *dsp_program(const Saturn *s)
 {
-    for (unsigned i = 0x800u; i < 0xc00u; i++)
-        if (s->state.scsp[i]) return 1;
-    return 0;
+    static _Thread_local DspProgram c;   /* zero bytes decode to no program: valid from the start */
+    const uint8_t *code = s->state.scsp + 0x800;
+    if (!memcmp(c.bytes, code, sizeof c.bytes)) return &c;
+    memcpy(c.bytes, code, sizeof c.bytes);
+    c.present = 0;
+    for (unsigned step = 128u; step--;) {
+        const uint8_t *b = code + step * 8u;
+        const unsigned w0 = (unsigned)b[0] << 8 | b[1], w1 = (unsigned)b[2] << 8 | b[3];
+        const unsigned w2 = (unsigned)b[4] << 8 | b[5], w3 = (unsigned)b[6] << 8 | b[7];
+        DspOp *o = &c.op[step];
+        *o = (DspOp){
+            .tra = (w0 >> 8) & 0x7fu, .twt = (w0 >> 7) & 1u, .twa = w0 & 0x7fu,
+            .xsel = (w1 >> 15) & 1u, .ysel = (w1 >> 13) & 3u, .ira = (w1 >> 6) & 0x3fu, .iwt = (w1 >> 5) & 1u, .iwa = w1 & 0x1fu,
+            .table = (w2 >> 15) & 1u, .mwt = (w2 >> 14) & 1u, .mrd = (w2 >> 13) & 1u, .ewt = (w2 >> 12) & 1u,
+            .ewa = (w2 >> 8) & 0xfu, .adrl = (w2 >> 7) & 1u, .frcl = (w2 >> 6) & 1u, .shift = (w2 >> 4) & 3u,
+            .yrl = (w2 >> 3) & 1u, .negb = (w2 >> 2) & 1u, .zero = (w2 >> 1) & 1u, .bsel = w2 & 1u,
+            .nofl = (w3 >> 15) & 1u, .adreb = (w3 >> 1) & 1u, .nxadr = w3 & 1u,
+            .coef = (uint16_t)(0x700u + ((w3 >> 9) & 0x3fu) * 2u), .masa = (uint16_t)(0x780u + ((w3 >> 2) & 0x1fu) * 2u),
+        };
+        if (w0 | w1 | w2 | w3) c.present = 1;
+        else o->empty = (uint8_t)(1u + (step < 127u ? c.op[step + 1u].empty : 0u));
+    }
+    return &c;
 }
 
-static inline int dsp_empty_step(const uint8_t *p)
-{
-    uint64_t word;
-    memcpy(&word, p, sizeof word);
-    return word == 0;
-}
-
-static void dsp_run_sample(Saturn *s, SaturnScspDsp *d)
+static void dsp_run_sample(Saturn *s, SaturnScspDsp *d, const DspProgram *program)
 {
     uint8_t *regs = s->state.scsp;
     const unsigned rb = ((unsigned)regs[0x402] << 8) | regs[0x403];
@@ -132,49 +154,24 @@ static void dsp_run_sample(Saturn *s, SaturnScspDsp *d)
     const uint32_t ring_words = 0x2000u << rbl;
     const uint32_t ring_mask = ring_words - 1u;
 
+    unsigned live = 0;            /* the reads still in flight, one bit per entry */
+    for (unsigned i = 0; i < 4u; i++) live |= (d->reads[i].valid ? 1u : 0u) << i;
+
     for (unsigned step = 0; step < 128u; step++) {
-        const uint32_t base = 0x800u + step * 8u;
+        const DspOp *o = &program->op[step];
         // A zero instruction overwrites SFT from TEMP and FRC alone.
         // Repeating it is idempotent once all queued transfers have drained.
-        if (dsp_empty_step(regs + base) && !d->write_pending &&
-            !(d->reads[0].valid | d->reads[1].valid | d->reads[2].valid | d->reads[3].valid)) {
+        if (o->empty && !d->write_pending && !live) {
             const int32_t x = sext_n((uint32_t)d->temp[(unsigned)d->mdec_ct & 127u], 24u);
             const int32_t y = sext_n((uint32_t)d->frc_reg, 13u);
             d->sft_reg = clip26((((int64_t)x * y) >> 12) + x);
-            while (step + 1u < 128u && dsp_empty_step(regs + 0x800u + (step + 1u) * 8u))
-                step++;
+            step += o->empty - 1u;
             continue;
         }
-        const uint32_t w0 = scsp_word(s, base);
-        const uint32_t w1 = scsp_word(s, base + 2u);
-        const uint32_t w2 = scsp_word(s, base + 4u);
-        const uint32_t w3 = scsp_word(s, base + 6u);
-
-        const unsigned tra = (w0 >> 8) & 0x7fu;
-        const unsigned twt = (w0 >> 7) & 1u;
-        const unsigned twa = w0 & 0x7fu;
-        const unsigned xsel = (w1 >> 15) & 1u;
-        const unsigned ysel = (w1 >> 13) & 3u;
-        const unsigned ira = (w1 >> 6) & 0x3fu;
-        const unsigned iwt = (w1 >> 5) & 1u;
-        const unsigned iwa = w1 & 0x1fu;
-        const unsigned table = (w2 >> 15) & 1u;
-        const unsigned mwt = (w2 >> 14) & 1u;
-        const unsigned mrd = (w2 >> 13) & 1u;
-        const unsigned ewt = (w2 >> 12) & 1u;
-        const unsigned ewa = (w2 >> 8) & 0xfu;
-        const unsigned adrl = (w2 >> 7) & 1u;
-        const unsigned frcl = (w2 >> 6) & 1u;
-        const unsigned shift = (w2 >> 4) & 3u;
-        const unsigned yrl = (w2 >> 3) & 1u;
-        const unsigned negb = (w2 >> 2) & 1u;
-        const unsigned zero = (w2 >> 1) & 1u;
-        const unsigned bsel = w2 & 1u;
-        const unsigned nofl = (w3 >> 15) & 1u;
-        const unsigned coef_sel = (w3 >> 9) & 0x3fu;
-        const unsigned masa = (w3 >> 2) & 0x1fu;
-        const unsigned adreb = (w3 >> 1) & 1u;
-        const unsigned nxadr = w3 & 1u;
+        const unsigned tra = o->tra, twt = o->twt, twa = o->twa, xsel = o->xsel, ysel = o->ysel, ira = o->ira, iwt = o->iwt, iwa = o->iwa;
+        const unsigned table = o->table, mwt = o->mwt, mrd = o->mrd, ewt = o->ewt, ewa = o->ewa, adrl = o->adrl, frcl = o->frcl;
+        const unsigned shift = o->shift, yrl = o->yrl, negb = o->negb, zero = o->zero, bsel = o->bsel;
+        const unsigned nofl = o->nofl, adreb = o->adreb, nxadr = o->nxadr;
 
         /* External input selection (MIXS 20-bit, EXTS 16-bit). */
         int32_t inputs;
@@ -206,7 +203,7 @@ static void dsp_run_sample(Saturn *s, SaturnScspDsp *d)
         if (ysel == 0u) {
             y = sext_n((uint32_t)d->frc_reg, 13u);
         } else if (ysel == 1u) {
-            const uint16_t cw = scsp_word(s, 0x700u + coef_sel * 2u);
+            const uint16_t cw = scsp_word(s, o->coef);
             y = sext_n(cw, 13u);
         } else if (ysel == 2u) {
             y = sext_n((uint32_t)d->y_reg >> 11, 13u);
@@ -243,7 +240,7 @@ static void dsp_run_sample(Saturn *s, SaturnScspDsp *d)
 
         uint32_t byte_addr = 0;
         if (mrd || mwt) {
-            int32_t word = (int32_t)scsp_word(s, 0x780u + masa * 2u);
+            int32_t word = (int32_t)scsp_word(s, o->masa);
             if (nxadr) word++;
             if (adreb) word += sext_n((uint32_t)d->adrs_reg, 12u);
             if (!table) {
@@ -267,6 +264,7 @@ static void dsp_run_sample(Saturn *s, SaturnScspDsp *d)
                     if (d->reads[i].countdown > d->reads[slot].countdown) slot = (int)i;
             }
             d->reads[slot].valid = 1;
+            live |= 1u << slot;
             d->reads[slot].addr = byte_addr;
             d->reads[slot].nofl = (uint8_t)nofl;
             d->reads[slot].countdown = 2;
@@ -281,12 +279,13 @@ static void dsp_run_sample(Saturn *s, SaturnScspDsp *d)
             d->write_value = w;
         }
 
-        for (unsigned i = 0; i < 4u; i++) {
-            if (!d->reads[i].valid) continue;
+        for (unsigned i = 0; live >> i; i++) {
+            if (!(live >> i & 1u)) continue;
             if (d->reads[i].countdown > 0) d->reads[i].countdown--;
             if (d->reads[i].countdown == 0) {
                 dsp_mem_read(s, d->reads[i].addr, d->reads[i].nofl, &d->read_value);
                 d->reads[i].valid = 0;
+                live &= ~(1u << i);
             }
         }
         if (d->write_pending) {
@@ -313,8 +312,9 @@ void saturn_scsp_dsp_step(void *saturn)
     SaturnScspDsp *d = &s->state.scsp_dsp;
     d->exts[0] = 0;
     d->exts[1] = 0;
-    if (dsp_program_present(s))
-        dsp_run_sample(s, d);
+    const DspProgram *program = dsp_program(s);
+    if (program->present)
+        dsp_run_sample(s, d, program);
     else {
         d->mdec_ct--;
         memset(d->mixs, 0, sizeof d->mixs);

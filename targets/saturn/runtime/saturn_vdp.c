@@ -186,7 +186,7 @@ static void v1_probe_init(void)
     }
 }
 
-static void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
+static inline void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
 {
     if (!v->fb) return;
     if (x < 0 || y < 0 || x > v->sys_x || y > v->sys_y || x >= 512 || y >= 256) return;
@@ -286,6 +286,31 @@ static int v1_ramp(int a, int b, int i, int length)
     return reverse ? a - offset : a + offset;
 }
 
+// v1_ramp(a, b, i, length) for i = 0, 1, 2...: the same quotient, carried from one step to the next.
+typedef struct { int value, sign, whole, part, rest, limit; } V1Ramp;
+
+static inline V1Ramp v1_ramp_start(int a, int b, int length)
+{
+    const int delta = iabs(b - a), reverse = b < a;
+    V1Ramp r = {a, reverse ? -1 : 1, 0, 0, 0, 1};
+    if (!delta) return r;
+    const int fit = length <= delta, step = 2 * (fit ? delta + 1 : delta), first = fit ? delta + 1 - reverse : length - 2 + reverse;
+    r.limit = 2 * (fit ? length : length - 1);
+    r.whole = (step / r.limit) * r.sign;
+    r.part = step % r.limit;
+    r.value += (first / r.limit) * r.sign;
+    r.rest = first % r.limit;
+    return r;
+}
+
+static inline void v1_ramp_step(V1Ramp *r)
+{
+    r->rest += r->part;
+    const int carry = r->rest >= r->limit;
+    r->rest -= carry ? r->limit : 0;
+    r->value += r->whole + (carry ? r->sign : 0);
+}
+
 static unsigned v1_shade(unsigned a, unsigned b, int i, int length)
 {
     unsigned shade = 0;
@@ -368,7 +393,16 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
         // Saturnus drawn_ac ("drawn all-clipped"): a row keeps stepping while every pixel so far was clipped, and
         // stops at the first clipped pixel after it drew; each stepped pixel costs one cycle (more with MSBOn).
         int drawn_ac = 1, stop = 0;
+        const int flip = ((ctrl & 16) != 0) ^ swapped;
+        const int from = flip ? right : 0, to = flip ? 0 : right;
+        V1Ramp texel = {0}, light[3] = {{0}};
+        if (textured) texel = hss ? v1_ramp_start(from >> 1, to >> 1, span + 1) : v1_ramp_start(from, to, span + 1);
+        if (gouraud) for (unsigned k = 0; k < 3; k++) light[k] = v1_ramp_start((edge[0] >> 5 * k) & 31, (edge[1] >> 5 * k) & 31, span + 1);
         for (int j = 0; j <= span && !stop; j++) {
+            if (j) {
+                if (textured) v1_ramp_step(&texel);
+                if (gouraud) for (unsigned k = 0; k < 3; k++) v1_ramp_step(&light[k]);
+            }
             int has_extra = 0, extra_x = 0, extra_y = 0;
             if (major_y) {
                 cy += yi;
@@ -392,10 +426,7 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             unsigned col;
             int plot = 1;
             if (textured) {
-                const int flip = ((ctrl & 16) != 0) ^ swapped;
-                const int from = flip ? right : 0, to = flip ? 0 : right;
-                unsigned tu = hss ? (unsigned)v1_ramp(from >> 1, to >> 1, j, span + 1) * 2u + eos
-                                  : (unsigned)v1_ramp(from, to, j, span + 1);
+                const unsigned tu = hss ? (unsigned)texel.value * 2u + eos : (unsigned)texel.value;
                 int opaque, end_code;
                 col = v1_texel(s, pmod, colr, src, tw, tu, tv, &opaque, &end_code);
                 if (!hss && end_code && tu != last_u) ++ends;
@@ -405,7 +436,7 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             } else {
                 col = colr;
             }
-            if (gouraud) col = v1_gouraud(col, v1_shade(edge[0], edge[1], j, span + 1));
+            if (gouraud) col = v1_gouraud(col, (unsigned)(light[0].value | light[1].value << 5 | light[2].value << 10));
             for (int k = has_extra ? 0 : 1; k < 2; k++) {
                 const int qx = k ? px : extra_x, qy = k ? py : extra_y;
                 const int clip = (unsigned)qx > (unsigned)v->sys_x || (unsigned)qy > (unsigned)v->sys_y ||
