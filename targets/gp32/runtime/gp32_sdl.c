@@ -904,7 +904,11 @@ static int emulate(void *context)
             late = true;
         }
 
-        s3c2400_set_buttons(soc, (uint16_t)SDL_AtomicGet(&emulation->buttons));
+        uint16_t buttons = (uint16_t)SDL_AtomicGet(&emulation->buttons);
+#ifdef M0_GP32_BUNDLE
+        buttons = gp32_bundle_buttons(soc->frames, buttons);
+#endif
+        s3c2400_set_buttons(soc, buttons);
         uint64_t cycles = soc->cycles;
         Uint64 start = SDL_GetPerformanceCounter();
         for (unsigned i = 0; i < emulation->freezes; ++i)
@@ -1248,7 +1252,7 @@ int main(int argc, char **argv)
     }
 #endif
 #ifdef M0_GP32_BUNDLE
-    if (!host.exec_path && !gp32_bundle_install(&host)) {
+    if (!host.exec_path && !gp32_bundle_install(&host, hle ? NULL : &bios_path)) {
         show_error("Unable to unpack the embedded application: check that the "
                    "executable's directory or the user directory is writable");
         return EXIT_FAILURE;

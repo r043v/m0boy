@@ -318,8 +318,8 @@ lecture et l'écriture NAND via GPIO, l'effacement et la protection en
 v1.5.7 affiche son menu et produit le son d'amorçage. Le navigateur de yAnl
 a lu le dossier `GPMM` d'une SmartMedia montée depuis l'hôte et affiché
 le FXE après navigation aux boutons. Les horloges restent approximatives.
-Les projets GP32 générés utilisent encore gp32emu et le cœur autonome
-reste à intégrer dans deepeel.
+Les projets GP32 générés avec ou sans carte de couverture et deepeel
+utilisent ce même runtime avec le cœur ARMv4T commun.
 
 ### Registres d'état et horloge
 

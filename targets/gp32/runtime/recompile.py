@@ -146,14 +146,142 @@ def pure(opcode):
     return low != 15
 
 
+def arm_delta(opcode):
+    if opcode >> 28 != 15 and opcode & 0x0E000000 == 0x0A000000:
+        return (8 + 4 * (((opcode & 0xFFFFFF) ^ 0x800000) - 0x800000)) & 0xFFFFFFFF
+    return None
+
+
 def targets(instructions):
     """Addresses entered by a branch: a run of instructions starts there."""
     found = set()
     for address, opcode in instructions["arm"].items():
-        if opcode >> 28 != 15 and opcode & 0x0E000000 == 0x0A000000:
-            offset = ((opcode & 0xFFFFFF) ^ 0x800000) - 0x800000
-            found.add((address + 8 + 4 * offset) & 0xFFFFFFFF)
+        delta = arm_delta(opcode)
+        if delta is not None:
+            found.add((address + delta) & 0xFFFFFFFF)
     return found
+
+
+def source_reg(reg, bias):
+    if reg is None:
+        return "0u"
+    return f"pc + {bias}u" if reg == 15 else f"cpu->r[{reg}]"
+
+
+def alu_body(op, rd, rn, rhs, flags=True, carry="(cpu->cpsr & C) != 0", bias=8):
+    dest = "" if rd is None else "uint32_t target = " if rd == 15 else f"cpu->r[{rd}] = "
+    update = str(flags and rd != 15).lower()
+    body = f"    {dest}gp32_alu(cpu, {op}, {source_reg(rn, bias)}, {rhs}, {update}, {carry});\n"
+    if rd == 15:
+        body += "    armv4t_restore(cpu, target);\n" if flags else "    armv4t_jump(cpu, target);\n"
+    return body
+
+
+def arm_data_processing(word):
+    op, flags = (word >> 21) & 15, bool(word & (1 << 20))
+    test = 8 <= op <= 11
+    rd = None if test else (word >> 12) & 15
+    if test and not flags:  # Status register transfers and miscellaneous instructions
+        return ""
+    rn = None if op in (13, 15) else (word >> 16) & 15
+    if not word & (1 << 25):
+        if word & 0x90 == 0x90:  # Multiply, swap or extra load/store
+            return ""
+        reg = bool(word & 16)
+        bias = 12 if reg else 8
+        kind, distance = word >> 5 & 3, word >> 7 & 31
+        if not reg and not distance:
+            if kind == 3:
+                kind = 4  # RRX
+            elif kind:
+                distance = 32
+        amount = source_reg(word >> 8 & 15, 8) if reg else f"{distance}u"
+        body = f"    Armv4tShift rhs = armv4t_shift({source_reg(word & 15, bias)}, {kind}, {amount}, cpu->cpsr);\n"
+        return body + alu_body(op, rd, rn, "rhs.value", flags, "rhs.carry", bias)
+    rotation, literal = (word >> 8 & 15) * 2, word & 255
+    value = ((literal >> rotation) | (literal << (32 - rotation))) & 0xFFFFFFFF
+    carry = str(bool(value >> 31)).lower() if rotation else "(cpu->cpsr & C) != 0"
+    return alu_body(op, rd, rn, f"0x{value:x}u", flags, carry)
+
+
+def thumb_shift(word):
+    rd, rs = word & 7, word >> 3 & 7
+    reg = word >= 0x4000
+    if reg:
+        kind = (3 if word >> 6 & 15 == 7 else (word >> 6 & 15) - 2)
+        amount = f"cpu->r[{rs}]"
+    else:
+        kind = word >> 11
+        distance = word >> 6 & 31
+        amount = f"{32 if kind and not distance else distance}u"
+    return (f"    Armv4tShift rhs = armv4t_shift(cpu->r[{rd if reg else rs}], {kind}, {amount}, cpu->cpsr);\n"
+            f"    cpu->r[{rd}] = gp32_alu(cpu, 13, 0u, rhs.value, true, rhs.carry);\n")
+
+
+def handler_body(mode, opcode):
+    body = ""
+    if mode == "arm":
+        delta = arm_delta(opcode)
+        if delta is not None:
+            if opcode & (1 << 24):
+                body = "    cpu->r[14] = pc + 4;\n"
+            body += f"    cpu->r[15] = pc + 0x{delta:x}u;\n"
+        elif opcode >> 28 != 15 and opcode & 0x0FFFFFF0 == 0x012FFF10:
+            body = f"    armv4t_exchange(cpu, {source_reg(opcode & 15, 8)});\n"
+        elif opcode >> 28 != 15 and opcode >> 26 & 3 == 0:
+            body = arm_data_processing(opcode)
+    elif opcode & 0xFF87 == 0x4700:
+        body = f"    armv4t_exchange(cpu, {source_reg(opcode >> 3 & 15, 4)});\n"
+    elif opcode < 0x1800:
+        body = thumb_shift(opcode)
+    elif 0x1800 <= opcode < 0x2000:
+        third = opcode >> 6 & 7
+        rhs = f"0x{third:x}u" if opcode & 1024 else source_reg(third, 4)
+        body = alu_body(2 if opcode & 512 else 4, opcode & 7, opcode >> 3 & 7, rhs)
+    elif 0x2000 <= opcode < 0x4000:
+        op = (13, 10, 4, 2)[opcode >> 11 & 3]
+        reg = opcode >> 8 & 7
+        body = alu_body(op, None if op == 10 else reg, None if op == 13 else reg, f"0x{opcode & 255:x}u")
+    elif 0x4000 <= opcode < 0x4400:
+        rd, rs, kind = opcode & 7, opcode >> 3 & 7, opcode >> 6 & 15
+        if kind in (2, 3, 4, 7):
+            body = thumb_shift(opcode)
+        elif kind == 13:
+            body = f"    cpu->r[{rd}] *= cpu->r[{rs}];\n    gp32_nz(cpu, cpu->r[{rd}]);\n"
+        else:
+            op = (0, 1, None, None, None, 5, 6, None, 8, 2, 10, 11, 12, None, 14, 15)[kind]
+            body = alu_body(op, None if op in (8, 10, 11) else rd,
+                            None if kind in (9, 15) else rd, source_reg(rs, 4))
+    elif 0x4400 <= opcode < 0x4700:
+        op = (4, 10, 13)[opcode >> 8 & 3]
+        rd = (opcode & 7) | (opcode >> 4 & 8)
+        body = alu_body(op, None if op == 10 else rd, None if op == 13 else rd,
+                        source_reg(opcode >> 3 & 15, 4), flags=op == 10, bias=4)
+    elif 0x6000 <= opcode < 0x7000:
+        op = "T4_LDR" if opcode & 0x800 else "T4_STR"
+        return f"    return gp32_thumb_word(cpu, pc, {op}, {opcode & 7}, {opcode >> 3 & 7}, {(opcode >> 6 & 31) * 4});\n"
+    elif 0x4800 <= opcode < 0x5000 or 0x9000 <= opcode < 0xA000:
+        op = "T4_LDR" if opcode & 0x800 else "T4_STR"
+        rn = 15 if opcode < 0x5000 else 13
+        return f"    return gp32_thumb_word(cpu, pc, {op}, {opcode >> 8 & 7}, {rn}, {(opcode & 255) * 4});\n"
+    elif 0xA000 <= opcode < 0xB000:
+        base = "cpu->r[13]" if opcode & 0x800 else "((pc + 4u) & ~3u)"
+        body = f"    cpu->r[{opcode >> 8 & 7}] = {base} + {(opcode & 255) * 4}u;\n"
+    elif 0xB000 <= opcode < 0xB100:
+        sign = "-" if opcode & 128 else "+"
+        body = f"    cpu->r[13] = cpu->r[13] {sign} {(opcode & 127) * 4}u;\n"
+    elif 0xD000 <= opcode < 0xDE00 or 0xE000 <= opcode < 0xE800 or 0xF000 <= opcode < 0xF800:
+        sign = 128 if opcode < 0xDE00 else 1024
+        offset = (opcode & (sign - 1)) - (opcode & sign)
+        high = opcode >= 0xF000
+        delta = (4 + offset * (4096 if high else 2)) & 0xFFFFFFFF
+        body = f"    cpu->r[{14 if high else 15}] = pc + 0x{delta:x}u;\n"
+    elif opcode >= 0xF800:
+        body = f"    cpu->r[15] = (cpu->r[14] + 0x{2 * (opcode & 2047):x}u) & ~1u;\n"
+        body += "    cpu->r[14] = (pc + 2) | 1u;\n"
+    if body:
+        return body + "    return ARM920T_INSTRUCTION;\n"
+    return f"    return gp32_{mode}(cpu, 0x{opcode:x}u, pc);\n"
 
 
 def plain(opcode):
@@ -233,17 +361,8 @@ def runs(instructions, addresses, hot, entries):
 HEADER = """/* Generated by recompile.py: do not edit. */
 #include "arm920t.h"
 
-#define FOLD static inline __attribute__((always_inline))
-FOLD Arm920tStep arm(Arm920t *cpu, uint32_t ins, uint32_t pc);
-FOLD Arm920tStep thumb(Arm920t *cpu, uint32_t ins, uint32_t pc);
-FOLD Arm920tStep block(Arm920t *cpu, uint32_t ins, uint32_t pc);
-FOLD bool condition(uint32_t psr, unsigned cond);
-FOLD uint32_t shift(uint32_t x, unsigned type, unsigned n, bool reg, bool *carry);
-FOLD uint32_t alu(Arm920t *cpu, unsigned op, uint32_t a, uint32_t b, bool s, bool carry);
-FOLD bool transfer(Arm920t *cpu, uint32_t addr, unsigned width, bool load,
-                   bool sign, bool user, uint32_t *value);
-
 #include "arm920t.c"
+#include "arm920t_aot.inc"
 
 #define AGAIN ((Arm920tStep)-1)
 #define MISS ((Arm920tStep)-2)
@@ -417,15 +536,15 @@ static inline bool repeats(const Arm920t *cpu, Arm920tAot *run, uint32_t at)
     uint32_t opcode_, physical_; \\
     drain_word(cpu); \\
     if (__builtin_expect(interrupted(cpu), 0)) goto drained; \\
-    if (__builtin_expect(!fetch_opcode(cpu, (at), width, &opcode_, &physical_), 0)) { \\
+    if (__builtin_expect(!memory(cpu, S3C2400_FETCH, (at), width, false, false, &opcode_, &physical_), 0)) { \\
         run->pc = (at); \\
-        return exception(cpu, ABT, 12, (at) + 4); \\
+        return gp32_prefetch_abort(cpu, (at)); \\
     } \\
     if (__builtin_expect(opcode_ != (expected), 0)) { \\
         run->pc = (at); \\
         ++*run->interpreted; \\
         m0_gp32_missed((at), (is_thumb), MISS_CHANGED); \\
-        return execute(cpu, (at), physical_, opcode_, is_thumb); \\
+        return gp32_fetched(cpu, (at), physical_, opcode_, is_thumb); \\
     } \\
     cpu->r[15] = (at) + (width); \\
     Arm920tStep result_ = handler; \\
@@ -456,16 +575,16 @@ static __attribute__((noinline, unused)) int cold_step(Arm920t *cpu, Arm920tAot 
     COUNT(at);
     drain_word(cpu);
     if (__builtin_expect(interrupted(cpu), 0)) return DRAINED;
-    if (__builtin_expect(!fetch_opcode(cpu, at, width, &opcode, &physical), 0)) {
+    if (__builtin_expect(!memory(cpu, S3C2400_FETCH, at, width, false, false, &opcode, &physical), 0)) {
         run->pc = at;
-        *result = exception(cpu, ABT, 12, at + 4);
+        *result = gp32_prefetch_abort(cpu, at);
         return DONE;
     }
     if (__builtin_expect(opcode != expected, 0)) {
         run->pc = at;
         ++*run->interpreted;
         m0_gp32_missed(at, is_thumb, MISS_CHANGED);
-        *result = execute(cpu, at, physical, opcode, is_thumb);
+        *result = gp32_fetched(cpu, at, physical, opcode, is_thumb);
         return DONE;
     }
     cpu->r[15] = at + width;
@@ -614,10 +733,10 @@ def generate_part(instructions, pages, out, miss, hot=None, entries=frozenset(),
                 condition = (opcode >> 8) & 15 if 0xD000 <= opcode < 0xDE00 else 14
             guard = ""
             if condition != 14:
-                guard = f"    if (!condition(cpu->cpsr, {condition})) return ARM920T_INSTRUCTION;\n"
+                guard = f"    if (!armv4t_pass({condition}, cpu->cpsr)) return ARM920T_INSTRUCTION;\n"
             size = "" if opcode in inlined else "__attribute__((cold)) "
             out.write(f"{size}static Arm920tStep {mode}_{opcode:x}(Arm920t *cpu, uint32_t pc)\n{{\n"
-                      f"{guard}    return {mode}(cpu, 0x{opcode:x}u, pc);\n}}\n")
+                      f"{guard}{handler_body(mode, opcode)}}}\n")
     needed = {natives[a] for (_, mode), found in pages if mode == "arm" for a in found if a in natives}
     needed |= {hosted[a][0] for (_, mode), found in pages if mode == "arm"
                for a in found if a in hosted}
@@ -744,9 +863,9 @@ static Arm920tStep cold(Arm920t *cpu, Arm920tAot *run)
         if (__builtin_expect(!memory(cpu, S3C2400_FETCH, at, is_thumb ? 2 : 4, false, false,
                                      &opcode, &physical), 0)) {
             run->pc = at;
-            return exception(cpu, ABT, 12, at + 4);
+            return gp32_prefetch_abort(cpu, at);
         }
-        Arm920tStep result = execute(cpu, at, physical, opcode, is_thumb);
+        Arm920tStep result = gp32_fetched(cpu, at, physical, opcode, is_thumb);
         bool stop = is_thumb ? (opcode & 0xff00u) == 0xdf00u
                              : (opcode & 0x0f000000u) == 0x0f000000u;
         bool back = at - cpu->r[15] < 128u && cpu->effects == run->effects;
@@ -950,17 +1069,17 @@ Arm920tStep arm920t_aot_run(Arm920t *cpu, Arm920tAot *run)
         if (__builtin_expect(!memory(cpu, S3C2400_FETCH, at, width, false, false,
                                      &opcode, &physical), 0)) {
             run->pc = at;
-            return exception(cpu, ABT, 12, at + 4);
+            return gp32_prefetch_abort(cpu, at);
         }
         cpu->r[15] = at + width;
         if (!is_thumb) {
             unsigned cond = opcode >> 28;
-            if (cond == 14 || condition(cpu->cpsr, cond))
+            if (cond == 14 || armv4t_pass(cond, cpu->cpsr))
                 result = arm_shapes[((opcode >> 16) & 0xff0) | ((opcode >> 4) & 15)](cpu, opcode, at);
             stop = (opcode & 0x0f000000u) == 0x0f000000u;
         } else {
             unsigned cond = (opcode >> 8) & 15;
-            if ((opcode & 0xf000u) != 0xd000u || cond >= 14 || condition(cpu->cpsr, cond))
+            if ((opcode & 0xf000u) != 0xd000u || cond >= 14 || armv4t_pass(cond, cpu->cpsr))
                 result = thumb_shapes[(opcode >> 6) & 1023](cpu, opcode, at);
             stop = (opcode & 0xff00u) == 0xdf00u;
         }
@@ -1033,8 +1152,7 @@ def generate_compact(path, instructions=None, hot=(), profile=False):
         for stale in glob.glob(glob.escape(stem) + ".part[0-9][0-9][0-9].c"):
             os.remove(stale)
     with open(path, "w", encoding="ascii") as out:
-        out.write(HEADER.replace("FOLD bool condition", "static inline bool condition")
-                  .replace("FOLD uint32_t shift", "static uint32_t shift") + map_macros() + MISSES)
+        out.write(HEADER + map_macros() + MISSES)
         tables = {}
         for mode, shapes in (("arm", [arm_shape(i) for i in range(4096)]),
                              ("thumb", [(i << 6, 0xffc0) for i in range(1024)])):
@@ -1045,7 +1163,7 @@ def generate_compact(path, instructions=None, hot=(), profile=False):
                 if name not in done:
                     done.add(name)
                     out.write(f"static Arm920tStep {name}(Arm920t *cpu, uint32_t ins, uint32_t pc)\n{{\n"
-                              f"    return {mode}(cpu, (ins & ~0x{mask:x}u) | 0x{key:x}u, pc);\n}}\n")
+                              f"    return gp32_{mode}(cpu, (ins & ~0x{mask:x}u) | 0x{key:x}u, pc);\n}}\n")
             tables[mode] = names
         out.write("typedef Arm920tStep (*Shape)(Arm920t *, uint32_t, uint32_t);\n")
         for mode, names in tables.items():

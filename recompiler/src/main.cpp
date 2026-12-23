@@ -1852,6 +1852,27 @@ static fs::path resolve_meta_dir(const char* argv0, const fs::path& explicit_dir
     return carried.empty() ? fs::path() : carried / "meta";
 }
 
+static void copy_gp32_runtime(const fs::path& gp32, const fs::path& output) {
+    const auto overwrite = fs::copy_options::overwrite_existing;
+    fs::create_directories(output / "gp32/runtime");
+    for (const char *name : {"consoles/pc/pc_frontend.h", "common/host/m0_native_code.h"}) {
+        fs::create_directories((output / name).parent_path());
+        fs::copy_file(gp32.parent_path() / name, output / name, overwrite);
+    }
+    fs::create_directories(output / "common/platform");
+    fs::create_directories(output / "common/runtime");
+    for (const auto& entry : fs::directory_iterator(gp32.parent_path() / "common/runtime"))
+        if (entry.path().filename().string().starts_with("armv4t_") && entry.path().extension() == ".h")
+            fs::copy_file(entry.path(), output / "common/runtime" / entry.path().filename(), overwrite);
+    for (const auto& entry : fs::directory_iterator(gp32 / "runtime"))
+        if (entry.is_regular_file())
+            fs::copy_file(entry.path(), output / "gp32/runtime" / entry.path().filename(), overwrite);
+    for (const char* file : {"make_card.py", "sync_card.py"})
+        fs::copy_file(gp32 / file, output / "gp32" / file, overwrite);
+    fs::copy_file(gp32.parent_path() / "common/platform/m0_font.h",
+                  output / "common/platform/m0_font.h", overwrite);
+}
+
 /* A GP32 project recompiling the code deepeel found (`--coverage app.code`,
  * with the image it wrote next to it). Self contained: it carries the runtime,
  * the application and the map. */
@@ -1876,19 +1897,7 @@ static bool write_gp32_native_project(const fs::path& gp32, const fs::path& appl
     try {
         const auto overwrite = fs::copy_options::overwrite_existing;
         fs::create_directories(output / "app");
-        fs::create_directories(output / "gp32/runtime");
-        for (const char *name : {"consoles/pc/pc_frontend.h", "common/host/m0_native_code.h"}) {
-            fs::create_directories((output / name).parent_path());
-            fs::copy_file(gp32.parent_path() / name, output / name, overwrite);
-        }
-        fs::create_directories(output / "common/platform");
-        for (const auto& entry : fs::directory_iterator(gp32 / "runtime"))
-            if (entry.is_regular_file())
-                fs::copy_file(entry.path(), output / "gp32/runtime" / entry.path().filename(), overwrite);
-        for (const char* file : {"make_card.py", "sync_card.py"})
-            fs::copy_file(gp32 / file, output / "gp32" / file, overwrite);
-        fs::copy_file(gp32.parent_path() / "common/platform/m0_font.h",
-                      output / "common/platform/m0_font.h", overwrite);
+        copy_gp32_runtime(gp32, output);
         for (const char* file : {"CMakeLists.txt", "build.sh", "run.sh"})
             fs::copy_file(gp32 / "native" / file, output / file, overwrite);
         fs::copy_file(application, output / "app" / ("app" + extension), overwrite);
@@ -2943,7 +2952,8 @@ static int m0recomp_run(int argc, char* argv[]) {
             defaults.close();
             if (!defaults)
                 throw std::runtime_error("Cannot write GP32 project defaults");
-            for (const char* file : {"CMakeLists.txt", "make_card.py", "sdl_input.c"})
+            copy_gp32_runtime(project, output);
+            for (const char* file : {"CMakeLists.txt", "make_card.py"})
                 fs::copy_file(project / file, output / file, fs::copy_options::overwrite_existing);
             fs::copy_file(rom_path, output / "game.fxe", fs::copy_options::overwrite_existing);
         } catch (const std::runtime_error& e) {

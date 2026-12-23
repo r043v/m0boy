@@ -288,6 +288,171 @@ static void cache_test(void)
     CHECK(cpu.r[4] == (1u << 26) && cpu.cache[0].victim[1] == 1);
 }
 
+/* Read and execute each MOV through independent data and instruction paths. */
+static void check_views(Arm920t *cpu, unsigned page, unsigned code, unsigned data)
+{
+    cpu->r[2] = 0x100000 + page * 0x1000;
+    cpu->r[15] = 0;
+    cpu->r[4] = cpu->r[6] = 0;
+    instruction(cpu);
+    CHECK(cpu->r[4] == (0xe3a06000u | data));
+    cpu->r[15] = cpu->r[2];
+    instruction(cpu);
+    CHECK(cpu->r[6] == code);
+}
+
+static void split_invalidation_test(void)
+{
+    const uint32_t base = S3C2400_SDRAM_BASE;
+    for (unsigned crn = 7; crn <= 8; ++crn)
+    for (unsigned crm = 5; crm <= 7; ++crm)
+    for (unsigned targeted = 0; targeted <= (crm != 7); ++targeted) {
+        uint8_t rom[8] = {0}, ram[0x8000] = {0};
+        S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                          .ram = ram, .ram_size = sizeof ram};
+        Arm920t cpu;
+        arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+        cpu.ttbr = base + 0x4000;
+        cpu.domains = 1;
+        bool cache = crn == 7;
+        cpu.control |= cache ? 0x5005 : 1;
+        put(rom, 0, 4, 0xe5924000); /* LDR r4, [r2] */
+        put(rom, 4, 4, 0xee000f10u | (crn << 16) | (targeted << 5) | crm);
+        put(ram, 0x4000, 4, 0xc02);
+        put(ram, 0x4004, 4, base | 0x401);
+        for (unsigned page = 0; page < 2; ++page) {
+            unsigned offset = page * 0x1000;
+            put(ram, 0x400 + page * 4, 4, (base + offset) | (cache ? 0xffe : 0xff2));
+            put(ram, offset, 4, 0xe3a06001);
+            check_views(&cpu, page, 1, 1);
+            /* Change backing bytes for c7, only the mapping for c8. */
+            if (cache)
+                put(ram, offset, 4, 0xe3a06002);
+            else {
+                put(ram, offset + 0x2000, 4, 0xe3a06002);
+                put(ram, 0x400 + page * 4, 4, (base + offset + 0x2000) | 0xff2);
+            }
+            check_views(&cpu, page, 1, 1);
+        }
+        cpu.r[0] = 0x100010; /* Same line and page as the first MOV. */
+        cpu.r[15] = 4;
+        instruction(&cpu);
+        check_views(&cpu, 0, crm == 6 ? 1 : 2, crm == 5 ? 1 : 2);
+        check_views(&cpu, 1, targeted || crm == 6 ? 1 : 2, targeted || crm == 5 ? 1 : 2);
+    }
+}
+
+static void dirty_line_test(void)
+{
+    const uint32_t base = S3C2400_SDRAM_BASE;
+    for (unsigned crm = 6; crm <= 14; crm += 4)
+    for (unsigned op = 1; op <= (crm == 6 ? 1 : 2); ++op)
+    for (unsigned halves = 1; halves <= 3; ++halves) {
+        uint8_t rom[16] = {0}, ram[0x8000] = {0};
+        S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                          .ram = ram, .ram_size = sizeof ram};
+        Arm920t cpu;
+        arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+        cpu.ttbr = base + 0x4000;
+        cpu.domains = 1;
+        cpu.control |= 0x5005;
+        cpu.cache[1].victim[3] = 5;
+        cpu.r[2] = 0x100060;
+        cpu.r[0] = op == 1 ? cpu.r[2] : (5u << 26) | (3u << 5);
+        put(ram, 0x4000, 4, 0xc02);
+        put(ram, 0x4004, 4, base | 0xc0e);
+        put(rom, 0, 4, 0xe5924000); /* Allocate the line. */
+        put(rom, 4, 4, 0xe5825000); /* STR r5, [r2] */
+        put(rom, 8, 4, 0xee070f10u | (op << 5) | crm);
+        put(rom, 12, 4, 0xee070f9a); /* Drain. */
+        instruction(&cpu);
+        for (unsigned half = 0; half < 2; ++half) {
+            if (!(halves & (1u << half))) continue;
+            cpu.r[2] = 0x100060 + half * 16;
+            cpu.r[5] = half + 1;
+            cpu.r[15] = 4;
+            instruction(&cpu);
+        }
+        instruction(&cpu);
+        unsigned written = crm == 6 ? 0 : halves;
+        CHECK(cpu.write_count == 4 * ((written & 1) + (written >> 1)));
+        CHECK(cpu.cache[1].lines[3][5].valid == (crm == 10));
+        CHECK(!peek(&bus, base + 0x60) && !peek(&bus, base + 0x70));
+        instruction(&cpu);
+        CHECK(!cpu.write_count);
+        CHECK(peek(&bus, base + 0x60) == (written & 1));
+        CHECK(peek(&bus, base + 0x70) == (written & 2));
+    }
+}
+
+static void run_at(Arm920t *cpu, uint32_t pc, uint32_t address)
+{
+    cpu->r[15] = pc;
+    cpu->r[2] = address;
+    instruction(cpu);
+}
+
+static void writeback_pressure_test(void)
+{
+    const uint32_t base = S3C2400_SDRAM_BASE, va = 0x100000;
+    uint8_t rom[32] = {0}, ram[0x8000] = {0};
+    S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                      .ram = ram, .ram_size = sizeof ram};
+    Arm920t cpu;
+    arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+    cpu.ttbr = base + 0x4000;
+    cpu.domains = 1;
+    cpu.control |= 0x5005;
+    put(ram, 0x4000, 4, 0xc0a); /* Keep instruction fetches on one cached line. */
+    put(ram, 0x4004, 4, base | 0xc0e);
+    put(rom, 0, 4, 0xe5924000);  /* LDR r4, [r2] */
+    put(rom, 4, 4, 0xe5825000);  /* STR r5, [r2] */
+    put(rom, 8, 4, 0xee090f10); /* D-cache lockdown */
+    put(rom, 12, 4, 0xee072f3a); /* Clean by MVA */
+    put(rom, 16, 4, 0xee070f9a); /* Drain */
+
+    /* Keep way zero dirty and cycle through ways 62 and 63 in segment zero. */
+    run_at(&cpu, 0, va);
+    cpu.r[5] = 123;
+    run_at(&cpu, 4, va);
+    cpu.r[0] = 62u << 26;
+    run_at(&cpu, 8, 0);
+    for (unsigned i = 1; i <= 4; ++i) {
+        run_at(&cpu, 0, va + 256 * i);
+        CHECK(cpu.r[4] == 0 && cpu.cache[1].victim[0] == (i % 2 ? 63 : 62));
+        cpu.r[5] = i;
+        run_at(&cpu, 4, va + 256 * i);
+        CHECK(!cpu.write_count && !peek(&bus, base));
+        for (unsigned j = 1; j <= i; ++j)
+            CHECK(peek(&bus, base + 256 * j) == (j + 2 <= i ? j : 0));
+    }
+    run_at(&cpu, 0, va);
+    CHECK(cpu.r[4] == 123 && !peek(&bus, base));
+
+    /* Three full lines in other segments. Each step retires one queued word. */
+    for (unsigned i = 0; i < 24; ++i) {
+        uint32_t addr = va + 32 + 4 * i;
+        if (!(i % 8)) run_at(&cpu, 0, addr);
+        cpu.r[5] = i + 1;
+        run_at(&cpu, 4, addr);
+    }
+    run_at(&cpu, 12, va + 32);
+    CHECK(cpu.write_count == 8);
+    run_at(&cpu, 12, va + 64);
+    CHECK(cpu.write_count == 15);
+    run_at(&cpu, 12, va + 96);
+    CHECK(cpu.write_count == 16);
+    for (unsigned i = 0; i < 24; ++i)
+        CHECK(peek(&bus, base + 32 + 4 * i) == (i < 8 ? i + 1 : 0));
+    run_at(&cpu, 16, 0);
+    CHECK(!cpu.write_count && !peek(&bus, base));
+    for (unsigned i = 0; i < 24; ++i)
+        CHECK(peek(&bus, base + 32 + 4 * i) == i + 1);
+    run_at(&cpu, 12, va);
+    run_at(&cpu, 16, 0);
+    CHECK(peek(&bus, base) == 123);
+}
+
 static void tlb_lockdown_test(void)
 {
     const uint32_t ram_base = S3C2400_SDRAM_BASE;
@@ -489,6 +654,10 @@ int main(void)
     CHECK(cpu.r[15] == 42 && (cpu.cpsr & 63) == 51);
     CHECK(cpu.r[13] == S3C2400_SDRAM_BASE + 0x100);
 
+    put(rom, 42, 2, 0x4258); /* NEG r0, r3 */
+    instruction(&cpu);
+    CHECK(cpu.r[0] == 0xfffffff8u && (cpu.cpsr >> 28) == 8);
+
     put(rom, 0, 4, 0xee110f10); /* MRC p15, 0, r0, c1, c0, 0 */
     put(rom, 4, 4, 0xee020f10); /* MCR p15, 0, r0, c2, c0, 0 */
     put(rom, 8, 4, 0xee033f10); /* MCR p15, 0, r3, c3, c0, 0 */
@@ -543,6 +712,9 @@ int main(void)
     walk_abort_test();
     tlb_replacement_test();
     cache_test();
+    split_invalidation_test();
+    dirty_line_test();
+    writeback_pressure_test();
     tlb_lockdown_test();
     data_abort_test();
     signed_half_test();

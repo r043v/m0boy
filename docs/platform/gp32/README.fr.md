@@ -2,18 +2,12 @@
 
 m0boy détecte les exécutables GP32 `.fxe` et génère un projet d'émulation
 pour l'ARM920T et le Samsung S3C2400, avec 8 Mio de RAM et un écran
-320 × 240 en paysage. Le projet utilise l'interpréteur de
-[gp32emu](https://github.com/gameblabla/gp32emu), avec démarrage direct
-par émulation de certains services du BIOS. L'interpréteur exécute les
-instructions ARM et Thumb du jeu. Le modèle S3C2400 inclut le LCD, les GPIO,
-les interruptions, les timers, le DMA et l'IIS. La fenêtre SDL3 gère les
-entrées et la sortie audio. La cible `desktop` utilise le même cœur sans SDL.
-La couverture du matériel et la précision des timings restent partielles.
-
-
-Le [runtime S3C2400 autonome](../../../targets/gp32/runtime/README.fr.md) fournit
-un autre chemin pour exécuter le BIOS, avec une SmartMedia montée depuis
-une image ou un dossier local et une EEPROM persistante.
+320 × 240 en paysage. Tous les projets utilisent le cœur ARMv4T original
+et le [runtime S3C2400](../../../targets/gp32/runtime/README.fr.md).
+Les projets sans couverture exécutent les instructions ARM et Thumb
+avec ce cœur. Les projets avec couverture compilent les pages en C
+et reviennent au même cœur pour le code modifié ou absent de la carte.
+La fenêtre utilise SDL2 et OpenGL. Les horloges restent approximatives.
 
 ## Recompilation native (deepeel + m0boy)
 
@@ -52,26 +46,22 @@ projet natif et l'interpréteur finissent dans le même état.
 
 ## Compiler et lancer
 
-Depuis la racine de m0boy, après avoir construit `build/bin/m0recomp` et
-`build/bin/m0boy` avec CMake et Ninja, récupérer la révision testée de
-gp32emu. La cible `pc` demande les fichiers de développement de SDL3.
-Pour la carte locale, installer Python 3, dosfstools et mtools.
+Depuis la racine de m0boy, avec CMake, un compilateur C, zlib, Python 3,
+dosfstools et mtools pour la carte locale, SDL2 et OpenGL pour la fenêtre.
 
 ```sh
-git clone https://github.com/gameblabla/gp32emu.git output/deps/gp32emu
-git -C output/deps/gp32emu checkout 6e5091f115fb1976f128a9696f59b2e421eb62b0
-export GP32EMU_DIR="$PWD/output/deps/gp32emu"
-build/bin/m0boy roms/gp32/Pinball_Dreams.fxe pc --out output/gp32-pinball --run
+build/bin/m0recomp jeu.fxe --target pc -o output/jeu
+cmake -S output/jeu -B output/jeu/build -DCMAKE_BUILD_TYPE=Release
+cmake --build output/jeu/build --target run
 ```
 
-Flèches pour la croix, Z/X pour A/B, A/S pour L/R, Entrée pour Start,
-Maj pour Select et Échap pour quitter.
-
-Pour obtenir une capture sans fenêtre, passer `desktop` à la place de
-`pc`, utiliser un autre dossier `--out` et lancer la cible
-`run_headless`. Elle écrit `frame.ppm` dans le dossier de build. On peut
-aussi configurer le projet avec `-DM0_GP32_DUMP_AUDIO=ON` pour écrire
-`audio.wav` lorsque le jeu produit des échantillons.
+La cible `desktop` désactive la fenêtre par défaut. La cible CMake
+`run_headless` écrit `frame.ppm` dans le dossier de construction.
+Elle s’arrête au premier plafond atteint, 180 trames LCD
+(`M0_GP32_FRAMES`) ou 100 millions de pas (`M0_GP32_STEPS`).
+Le plafond de pas couvre le cas où le programme laisse le LCD éteint.
+`-DM0_GP32_DUMP_AUDIO=ON` active la capture stéréo à 48 kHz dans
+`audio.wav`. Les exécutables sont `m0_gp32_boot` et `m0_gp32_sdl`.
 
 ## Carte SmartMedia locale
 
@@ -80,9 +70,10 @@ placés sous `smartmedia/` sont copiés dans une carte FAT16 de 32 Mio
 présentée au FXE. Le chemin du dossier peut être changé dans le cache
 CMake avec `-DM0_GP32_CARD_DIR=/chemin/dossier`.
 
-Les cibles `run` et `run_headless` reconstruisent `local.smc` à chaque
-lancement. La copie se fait du dossier vers la carte. Les écritures du
-jeu restent dans la carte en mémoire pendant la session.
+Sous Unix, le runtime synchronise le dossier local à la fermeture.
+Avec `M0_GP32_CARD_IDENTITY` ou sous Windows, CMake reconstruit une image
+`local.smc` depuis ce dossier à chaque lancement. L’EEPROM persiste dans
+`gp32.eeprom` dans le dossier de construction.
 
 ## Démarrer sur une image SmartMedia
 
@@ -96,7 +87,7 @@ cmake -G Ninja -S output/gp32-pinball/project -B output/gp32-pinball/project/bui
 ninja -C output/gp32-pinball/project/build run
 ```
 
-Avec la carte seule, gp32emu tente un démarrage direct. Avec
+Avec la carte seule, le runtime lance le FXE du projet en HLE avec la carte montée. Avec
 `M0_GP32_BIOS` seul, le firmware démarre avec la carte FAT16 reconstruite
 depuis le dossier local. Placer les FXE à lancer depuis yAnl dans
 `smartmedia/GPMM`. Pour revenir au FXE autonome, vider les deux paramètres
@@ -110,7 +101,12 @@ SMAXGP32 et SecuMAX. Le firmware [yAnl](https://github.com/r043v/yAnl/tree/maste
 fournit `fw.bin` pour démarrer la console et `yAnl.gxb` pour un
 chargement en RAM. Le chemin vérifié dans m0boy démarre sur `fw.bin`.
 
-## Vérification
+## Vérifications historiques de l’ancien frontal
+
+Les résultats et commandes mentionnant gp32emu, gp32_headless ou
+gp32_sdl3 ci-dessous concernent l’ancien frontal retiré. Pour le cœur
+actuel, utiliser les commandes en tête de page.
+
 
 Un FXE synthétique initialise le LCD en 16 bits, remplit le framebuffer
 en code ARM et produit une capture blanche de 320 × 240.
@@ -616,24 +612,39 @@ couverture se relève sur PC, AKA ne vise que la vitesse.
 
 ## Exécutables autonomes par jeu
 
-`targets/gp32/CMakeLists.txt` accepte `M0_GP32_STANDALONE_SMC`. Le projet
-compresse la carte SmartMedia à la configuration et l'intègre au binaire.
-Pour Pinball Dreams, il intègre aussi yAnl et un script de démarrage : le
-firmware sélectionne et lance le FXE de la carte sans navigation manuelle.
-Le chemin de démarrage direct reste noir avec ce jeu. Aucun fichier de jeu,
-de carte ou de firmware n'est requis à côté de l'exécutable.
+Dans un projet généré sans `--coverage`, les cibles `run` et
+`run_headless` peuvent embarquer le FXE, une carte, le firmware et
+une séquence de boutons. Exemple pour un projet déjà généré dans `jeu` :
 
 ```sh
-cmake -G Ninja -S targets/gp32 -B output/gp32-standalone/pinball \
-  -DGP32EMU_DIR="$GP32EMU_DIR" -DM0_GP32_WINDOW=ON \
-  -DM0_GP32_STANDALONE_SMC="$PWD/output/gp32-pinball/pinball-game-card.smc" \
-  -DM0_GP32_STANDALONE_BIOS="$PWD/output/gp32-reference/yAnl/release/fw.bin" \
-  -DM0_GP32_STANDALONE_BOOT_INPUT="$PWD/output/gp32-pinball/table.txt" \
-  -DSDL3_DIR=/usr/lib/cmake/SDL3 -DCMAKE_BUILD_TYPE=Release
-ninja -C output/gp32-standalone/pinball gp32_sdl3
+cmake -S jeu -B jeu/autonome \
+  -DM0_GP32_STANDALONE_SMC=/chemin/carte.smc \
+  -DM0_GP32_STANDALONE_BIOS=/chemin/firmware.bin \
+  -DM0_GP32_STANDALONE_BOOT_INPUT=/chemin/demarrage.txt
+cmake --build jeu/autonome --target run_headless
 ```
 
-Pour Linux, une installation SDL3 statique produit un exécutable sans
-dépendance SDL partagée. Les builds Windows utilisent la bibliothèque SDL3
-statique. Les sorties de jeu sont gardées dans `output/gp32-games/` et ne
-sont pas ajoutées au dépôt.
+Le paquet prend la place des médias externes dans les cibles de lancement.
+Avec un BIOS de 512 Kio, la console démarre au vecteur de reset. Le jeu
+doit déjà être installé sur la carte pour apparaître dans le menu.
+Sans BIOS, le FXE intégré démarre en HLE. SDL2 utilise le paquet sans
+argument. Pour le lancement sans fenêtre, utiliser par exemple
+`m0_gp32_boot --bundle 15000000 frame.ppm --readonly`.
+
+Le répertoire `game-save/` reçoit le firmware ou le FXE, la carte et
+l’EEPROM. Il se trouve à côté de l’exécutable SDL2 (à défaut dans les
+préférences utilisateur), ou dans le répertoire courant sans fenêtre.
+Une carte déjà présente conserve les sauvegardes. Pour essayer une autre
+image, utiliser un nouveau répertoire de lancement.
+
+Le script ASCII suit les trames LCD à partir de zéro. Une ligne
+`12:START` appuie pendant une trame, `20:+RIGHT` maintient la direction,
+`25:-RIGHT` la relâche et `30:=A+B` remplace les boutons maintenus.
+Les commentaires commencent par `#`. Les commandes manuelles reprennent
+après la dernière trame du script. Si le LCD reste éteint, le compteur
+de trames ne progresse pas.
+
+Le runtime accepte aussi un paquet préparé avec `gp32/runtime/bundle.py`
+via `M0_GP32_BUNDLE`. Le format PK3 reste lisible. Les options
+`--bios` et `--input` du générateur activent PK4 avec un firmware ou
+une séquence non vide.
