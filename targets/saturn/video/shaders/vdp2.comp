@@ -24,6 +24,9 @@ layout(push_constant) uniform Frame {
 // The enlarged composition: SCALE dots per screen dot and per side.  The sprites come from the enlarged VDP1 picture; the
 // scrolls and zooms keep their fractions; everything else (windows, line tables, colours) works on the screen's dots.
 layout(constant_id = 0) const uint SCALE = 1u;
+// Its left and right margins, in VDP1 dots.  Positions keep the screen's origin: the left margin has "negative" columns.
+layout(constant_id = 1) const uint MARGIN = 0u;
+uint gMargin;         // in dots of the screen: twice as many in the 640 and 704 modes
 uvec2 gSub;           // the dot inside its screen dot
 uvec2 gFine;          // the same for the background being drawn: 0 under a mosaic
 
@@ -225,7 +228,7 @@ bool rotCoefficient(uint sel, uint ka, out int value, out uint lineData)
 // when the coefficient marks the pixel transparent.
 bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out int xp, out bool lineValid, out uint lineData)
 {
-    uint x = gHires ? p.x >> 1 : p.x;
+    int x = gHires ? int(p.x) >> 1 : int(p.x);
     uint y = p.y;
     uint base = ((((reg(0xbcu) & 7u) << 16) | reg(0xbeu)) * 2u) & 0xfff7cu;
     uint a = base + sel * 0x80u;
@@ -250,8 +253,8 @@ bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out int xp, out bool lineV
     int scrY = shr64(sy, 10u);
     xp = A * (Px - Cx) + B * (Py - Cy) + C * (Pz - Cz) + (Cx << 10) + Mx;
     int yp = D * (Px - Cx) + E * (Py - Cy) + F * (Pz - Cz) + (Cy << 10) + My;
-    scrX += int(x) * ((A * dX + B * dY) >> 10);
-    scrY += int(x) * ((D * dX + E * dY) >> 10);
+    scrX += x * ((A * dX + B * dY) >> 10);
+    scrY += x * ((D * dX + E * dY) >> 10);
     if (SCALE > 1u && !gHires) {
         int fine = int(gFine.x);
         scrX += fine * ((A * dX + B * dY) >> 10) / int(SCALE);
@@ -267,7 +270,7 @@ bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out int xp, out bool lineV
         uint ramctl = reg(0x0eu);
         bool perDot = (ramctl & 0x8000u) != 0u;
         for (uint bank = 0u; bank < 4u; ++bank) perDot = perDot || ((ramctl >> (bank * 2u)) & 3u) == 1u;
-        if (perDot) ka += uint(int(x) * dKAx);
+        if (perDot) ka += uint(x * dKAx);
         int value;
         bool accessible = true;
         if (perDot && (ramctl & 0x8000u) == 0u) {
@@ -299,6 +302,7 @@ bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out int xp, out bool lineV
 // interleave their entries when both use the table.
 uint verticalCellScroll(uint layer, uint startX256, uint stepX, uint px)
 {
+    px = uint(clamp(int(px), 0, int(screen.width) - 1));   // the table has no entry for the margins
     uint cell = ((startX256 + px * stepX) >> 11u) - (startX256 >> 11u);
     uint vcsTable = ((reg(0x9cu) & 7u) << 17u) | ((reg(0x9eu) & 0xfffeu) << 1u);
     uint both = (reg(0x9au) & 0x0101u) == 0x0101u ? 1u : 0u;
@@ -363,7 +367,7 @@ uvec2 mosaicPos(uint bit, uvec2 p)
     gFine = (mz & (1u << bit)) == 0u ? gSub : uvec2(0u);
     if ((mz & (1u << bit)) == 0u) return p;
     uint h = ((mz >> 8) & 15u) + 1u, v = ((mz >> 12) & 15u) + 1u;
-    return uvec2(p.x - p.x % h, p.y - p.y % v);
+    return uvec2(p.x - (p.x + h * 256u) % h, p.y - p.y % v);   // the left margin too
 }
 
 bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out bool calc)
@@ -548,6 +552,12 @@ bool windowBox(uint w, uvec2 p)
         startX >>= 1;
         endX >>= 1;
     }
+    // Games close a window on the first or the last column, which a television hides: no column at all beside a margin.
+    if (MARGIN > 0u && (endX == 0 || startX == int(screen.width) - 1)) return false;
+    if (MARGIN > 0u && endX > startX) {   // what reaches a side of the screen covers its margin
+        if (startX == 0) startX = -1024;
+        if (endX >= int(screen.width) - 1) endX = 4096;
+    }
     ivec2 q = ivec2(p);
     return q.x >= startX && q.x <= endX && q.y >= startY && q.y <= endY;
 }
@@ -643,7 +653,7 @@ Sprite fetchSprite(uvec2 p)
     s.opaque = false; s.rgb = 0u; s.priority = 0u; s.ratio = 31u;
     s.shadow = false; s.sd = false; s.msb = false;
     uint sx = gHires ? 2u : 1u;
-    uvec2 dot = p * SCALE + gSub;
+    uvec2 dot = uvec2(p.x + gMargin, p.y) * SCALE + gSub;
     uint at = (dot.y / gYScale) * 512u * SCALE + dot.x / sx;
     uint raw = (spriteByte(at * 2u) << 8) | spriteByte(at * 2u + 1u);
     uint control = reg(0xe0u);
@@ -749,9 +759,9 @@ uint gradationDot(uint screen, uvec2 q)
 ivec3 gradationColor(uint screen, uvec2 p)
 {
     ivec3 c2 = unpack(gradationDot(screen, p));
-    if (p.x == 0u) return c2;
+    if (p.x + gMargin == 0u) return c2;
     ivec3 c1 = unpack(gradationDot(screen, uvec2(p.x - 1u, p.y)));
-    if (p.x == 1u) return (c1 + c2) >> 1;
+    if (p.x + gMargin == 1u) return (c1 + c2) >> 1;
     ivec3 c0 = unpack(gradationDot(screen, uvec2(p.x - 2u, p.y)));
     return ((c0 + c1 >> 1) + c2) >> 1;
 }
@@ -759,9 +769,12 @@ ivec3 gradationColor(uint screen, uvec2 p)
 void main()
 {
     uvec2 dot = gl_GlobalInvocationID.xy, p = dot / SCALE;
-    if (p.x >= screen.width || p.y >= screen.height) return;
+    gMargin = screen.width > 352u ? 2u * MARGIN : MARGIN;
+    uint width = screen.width + 2u * gMargin;
+    if (p.x >= width || p.y >= screen.height) return;
     gSub = dot - p * SCALE;
-    uint outputIndex = dot.y * screen.width * SCALE + dot.x;
+    p.x -= gMargin;
+    uint outputIndex = dot.y * width * SCALE + dot.x;
     registerBase = 0u;
     uint tvmd = reg(0u);
     uint fieldLine = ((tvmd >> 6) & 3u) == 3u ? p.y >> 1 : p.y;

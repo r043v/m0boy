@@ -39,14 +39,18 @@ void eraseRow(uint y, uint x0, uint x1, bool rotate, uint fill)
     uint mask = (rotate ? 256u : 512u) * scale;
     // Pixels are big-endian bus bytes packed into little-endian words (as the Draw block writes them).
     uint word = ((fill & 0xffu) << 8) | ((fill >> 8) & 0xffu);
+    if (MARGIN > 0 && !rotate) {
+        if (x0 > 0u) x0 += uint(MARGIN);
+        x1 = min(x1 + uint(x1 >= 320u ? 2 * MARGIN : MARGIN), 512u);
+    }
     for (uint x = x0 * scale; x < x1 * scale; ++x) sprites.pixels[draw.wordOffset + base + (x % mask) / 2u] = word | word << 16;
 }
 
 void busRow(uint y)
 {
     uint scale = uint(SCALE), line = y / scale * 256u;
-    for (uint x = 0u; x < 512u * scale; ++x) {
-        uint at = line + x / scale / 2u, dot = x / scale % 2u * 16u;
+    for (uint x = uint(MARGIN) * scale; x < 512u * scale; ++x) {
+        uint from = x / scale - uint(MARGIN), at = line + from / 2u, dot = from % 2u * 16u;
         uint now = sprites.pixels[draw.fill + at] >> dot & 0xffffu;
         if (now == (memory.words[draw.a + at] >> dot & 0xffffu)) continue;
         uint to = draw.wordOffset + y * 256u * scale + x / 2u, half16 = x % 2u * 16u;

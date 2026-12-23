@@ -33,6 +33,9 @@ void saturn_vulkan_detach_vdp1(SaturnVulkan *v, Saturn *s);
 // SATURN_SCALE=N in the environment when the video opens: the window shows N x N dots per Saturn dot, polygons and zooms
 // drawn at that size, as long as the VDP1 thread draws on this device.  The machine's own pixels stay exact.
 unsigned saturn_vulkan_scale(const SaturnVulkan *video);
+// SATURN_WIDE=16:9 (or a number of dots) likewise: what the VDP1 and the VDP2 have on both sides of the screen, that many VDP1
+// dots each.  A game leaves things out there unless it is told not to: saturn_port_wide().
+unsigned saturn_vulkan_margin(const SaturnVulkan *video);
 // The enlarged frame and the enlarged VDP1 frame buffer on screen (512 N x 256 N big-endian dots); 0: there is none.
 int saturn_vulkan_enlarged(SaturnVulkan *video, const Saturn *saturn, uint32_t *argb, uint8_t *sprites,
                              unsigned *width, unsigned *height);

@@ -41,7 +41,8 @@ enum {
 // The enlarged picture: `scale` dots per Saturn dot and per side.  Its buffer: the two VDP1 frame buffers, one VDP1
 // frame buffer of the ordinary size (what the bus just wrote), the composed frame.
 #define LARGE_SPRITES(scale) ((scale) * (scale) * (unsigned)SPRITE_BYTES)
-#define LARGE_FRAME(scale) ((scale) * (scale) * (unsigned)FRAME_BYTES)
+#define LARGE_WIDTH(v) ((v)->scale * (SATURN_VDP_MAX_W + 4 * (v)->margin))
+#define LARGE_FRAME(v) (LARGE_WIDTH(v) * (v)->scale * (unsigned)(SATURN_VDP_MAX_H * sizeof(uint32_t)))
 
 static int queue_submit(SaturnVulkan *v, const VkSubmitInfo *submit, VkFence fence);
 static int wait_commands(SaturnVulkan *v);
@@ -79,7 +80,7 @@ struct SaturnVulkan {
     VkDescriptorSet set;
     VkPipelineLayout layout;
     VkPipeline vdp1, vdp1_rows, vdp1_shapes, vdp2, capture;
-    unsigned scale;            // 1: no enlarged picture
+    unsigned scale, margin;    // 1 and 0: no enlarged picture
     int large_valid, large_shown, large_wanted;
     VkBuffer large;
     VkDeviceMemory large_memory;
@@ -107,6 +108,8 @@ struct SaturnVulkan {
     uint32_t family;
 #endif
 };
+
+static int is_large(const SaturnVulkan *v) { return v->scale > 1 || v->margin; }
 
 static int queue_submit(SaturnVulkan *v, const VkSubmitInfo *submit, VkFence fence)
 {
@@ -324,11 +327,11 @@ static int open_buffer(SaturnVulkan *v)
 
 static int open_large(SaturnVulkan *v)
 {
-    if (v->scale == 1) return 1;
+    if (!is_large(v)) return 1;
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(v->physical, &props);
     v->large_frame = align_offset(2 * LARGE_SPRITES(v->scale) + SPRITE_BYTES, props.limits.minStorageBufferOffsetAlignment);
-    return allocate_buffer(v, v->large_frame + LARGE_FRAME(v->scale),
+    return allocate_buffer(v, v->large_frame + LARGE_FRAME(v),
                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->large, &v->large_memory);
 }
@@ -382,21 +385,22 @@ static int open_descriptors(SaturnVulkan *v)
         { v->shapes.local, 0, VK_WHOLE_SIZE },
     };
     if (!open_set(v, buffers, &v->set)) return 0;
-    if (v->scale == 1) return 1;
+    if (!is_large(v)) return 1;
     const VkDescriptorBufferInfo large[] = {   // the same shaders over the enlarged picture; the VDP1's own pixels as input
         buffers[0],
         { v->large, 0, 2 * LARGE_SPRITES(v->scale) + SPRITE_BYTES },
-        { v->large, v->large_frame, LARGE_FRAME(v->scale) },
+        { v->large, v->large_frame, LARGE_FRAME(v) },
         buffers[1],
         buffers[4],
     };
     return open_set(v, large, &v->large_set);
 }
 
-static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, uint32_t scale, VkPipeline *out)
+static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, uint32_t scale, uint32_t margin, VkPipeline *out)
 {
-    const VkSpecializationMapEntry entry = { 0, 0, sizeof scale };   // SCALE in the shaders
-    const VkSpecializationInfo constants = { 1, &entry, sizeof scale, &scale };
+    const uint32_t values[2] = { scale, margin };   // SCALE and MARGIN in the shaders
+    const VkSpecializationMapEntry entries[2] = { { 0, 0, 4 }, { 1, 4, 4 } };
+    const VkSpecializationInfo constants = { 2, entries, sizeof values, values };
     const VkShaderModuleCreateInfo shader = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = size, .pCode = code,
@@ -426,16 +430,16 @@ static int open_pipeline(SaturnVulkan *v, uint32_t family)
     };
     if (vkCreatePipelineLayout(v->device, &layout, NULL, &v->layout) != VK_SUCCESS) return 0;
 
-    if (!create_pipeline(v, saturn_vdp1_spirv, sizeof saturn_vdp1_spirv, 1, &v->vdp1) ||
-        !create_pipeline(v, saturn_vdp1_rows_spirv, sizeof saturn_vdp1_rows_spirv, 1, &v->vdp1_rows) ||
-        !create_pipeline(v, saturn_vdp1_shapes_spirv, sizeof saturn_vdp1_shapes_spirv, 1, &v->vdp1_shapes) ||
-        !create_pipeline(v, saturn_vdp2_spirv, sizeof saturn_vdp2_spirv, 1, &v->vdp2) ||
-        !create_pipeline(v, saturn_capture_spirv, sizeof saturn_capture_spirv, 1, &v->capture)) return 0;
-    if (v->scale > 1 &&
-        (!create_pipeline(v, saturn_vdp1_spirv, sizeof saturn_vdp1_spirv, v->scale, &v->large_vdp1) ||
-         !create_pipeline(v, saturn_vdp1_rows_spirv, sizeof saturn_vdp1_rows_spirv, v->scale, &v->large_rows) ||
-         !create_pipeline(v, saturn_vdp1_shapes_spirv, sizeof saturn_vdp1_shapes_spirv, v->scale, &v->large_shapes) ||
-         !create_pipeline(v, saturn_vdp2_spirv, sizeof saturn_vdp2_spirv, v->scale, &v->large_vdp2))) return 0;
+    if (!create_pipeline(v, saturn_vdp1_spirv, sizeof saturn_vdp1_spirv, 1, 0, &v->vdp1) ||
+        !create_pipeline(v, saturn_vdp1_rows_spirv, sizeof saturn_vdp1_rows_spirv, 1, 0, &v->vdp1_rows) ||
+        !create_pipeline(v, saturn_vdp1_shapes_spirv, sizeof saturn_vdp1_shapes_spirv, 1, 0, &v->vdp1_shapes) ||
+        !create_pipeline(v, saturn_vdp2_spirv, sizeof saturn_vdp2_spirv, 1, 0, &v->vdp2) ||
+        !create_pipeline(v, saturn_capture_spirv, sizeof saturn_capture_spirv, 1, 0, &v->capture)) return 0;
+    if (is_large(v) &&
+        (!create_pipeline(v, saturn_vdp1_spirv, sizeof saturn_vdp1_spirv, v->scale, v->margin, &v->large_vdp1) ||
+         !create_pipeline(v, saturn_vdp1_rows_spirv, sizeof saturn_vdp1_rows_spirv, v->scale, v->margin, &v->large_rows) ||
+         !create_pipeline(v, saturn_vdp1_shapes_spirv, sizeof saturn_vdp1_shapes_spirv, v->scale, v->margin, &v->large_shapes) ||
+         !create_pipeline(v, saturn_vdp2_spirv, sizeof saturn_vdp2_spirv, v->scale, v->margin, &v->large_vdp2))) return 0;
 
     const VkCommandPoolCreateInfo pool = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family,
@@ -465,9 +469,29 @@ static unsigned wanted_scale(int windowed)
     return scale < 1 ? 1 : scale > SATURN_VULKAN_MAX_SCALE ? SATURN_VULKAN_MAX_SCALE : scale;
 }
 
+// SATURN_WIDE=16:9: the margins that make that shape out of a 352 dot picture shown in 4:3; a plain number: the dots of each
+// one.  Even, so that meshes keep their pattern; the VDP1's 512 columns hold at most 80 on each side.
+static unsigned wanted_margin(void)
+{
+    const char *text = getenv("SATURN_WIDE");
+    if (!text) return 0;
+    char *end;
+    double dots = strtod(text, &end);
+    if (*end == ':') {
+        const double high = strtod(end + 1, NULL);
+        dots = high > 0 ? (352.0 * 3 * dots / (4 * high) - 352) / 2 : 0;
+    }
+    return dots >= 80 ? 80 : dots >= 2 ? (unsigned)dots & ~1u : 0;
+}
+
 unsigned saturn_vulkan_scale(const SaturnVulkan *v)
 {
     return v->scale;
+}
+
+unsigned saturn_vulkan_margin(const SaturnVulkan *v)
+{
+    return v->margin;
 }
 
 static SaturnVulkan *create_video(const char *title)
@@ -488,10 +512,11 @@ static SaturnVulkan *create_video(const char *title)
 #endif
     uint32_t family;
     v->scale = wanted_scale(title != NULL);
+    v->margin = wanted_margin();
     if (open_device(v, &family) && open_buffer(v) && open_large(v) && open_batch_memory(v) && open_descriptors(v) &&
         open_pipeline(v, family) && open_batches(v, family)) {
 #ifdef SATURN_VULKAN_PRESENT
-        if (!title || saturn_present_init(&v->present, v->physical, v->device, v->scale)) return v;
+        if (!title || saturn_present_init(&v->present, v->physical, v->device, LARGE_WIDTH(v), SATURN_VDP_MAX_H * v->scale)) return v;
 #else
         return v;
 #endif
@@ -682,10 +707,11 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
 #endif
     const int display_on = (tvmd & 0x8000) != 0;
     // The enlarged picture exists where the VDP1 thread's device draws; what the bus wrote is brought in below.
-    const int large = v->scale > 1 && v->shapes.attached && (window || v->large_wanted);
+    const int large = is_large(v) && v->shapes.attached && (window || v->large_wanted);
     const unsigned host_requested = (argb && display_on ? HOST_ARGB : 0) |
                                     (rgb && display_on ? HOST_RGB : 0) |
                                     (sprites ? HOST_SPRITES : 0);
+    const unsigned large_width = dimensions[0] + 2 * v->margin * (dimensions[0] > 352 ? 2 : 1);
     const VkDeviceSize rgb_offset = v->frame_offset + FRAME_BYTES;
     if (argb && !display_on) memset(argb, 0, frame_size);
     if (rgb && !display_on) memset(rgb, 0, SATURN_VULKAN_CAPTURE_BYTES);
@@ -802,7 +828,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->large_set, 0, NULL);
         vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->large_vdp2);
         vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, push);
-        vkCmdDispatch(v->command, (dimensions[0] * v->scale + 7) / 8, (dimensions[1] * v->scale + 7) / 8, 1);
+        vkCmdDispatch(v->command, (large_width * v->scale + 7) / 8, (dimensions[1] * v->scale + 7) / 8, 1);
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
         v->large_valid = 1;
     }
@@ -835,7 +861,8 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
 #ifdef SATURN_VULKAN_PRESENT
     const unsigned times = large ? v->scale : 1;
     if (presenting) saturn_present_record(&v->present, v->command, large ? v->large : v->buffer, large ? v->large_frame : v->frame_offset,
-                                             dimensions[0] * times, dimensions[1] * times, display_on);
+                                             (large ? large_width : dimensions[0]) * times, dimensions[1] * times,
+                                             4.0 / 3.0 * (large ? large_width : dimensions[0]) / dimensions[0], display_on);
 #endif
     if (v->staging && readback) {
         VkBufferCopy download[3];
@@ -922,13 +949,13 @@ int saturn_vulkan_capture(SaturnVulkan *v, const Saturn *s, uint8_t rgb[SATURN_V
 
 int saturn_vulkan_enlarged(SaturnVulkan *v, const Saturn *s, uint32_t *argb, uint8_t *sprites, unsigned *width, unsigned *height)
 {
-    if (v->scale == 1 || !v->shapes.attached) return 0;
+    if (!is_large(v) || !v->shapes.attached) return 0;
     v->large_valid = 0;
     v->large_wanted = 1;
     const int rendered = render(v, s, NULL, NULL, NULL, width, height);
     v->large_wanted = 0;
     if (!rendered || !v->large_valid || !wait_commands(v)) return 0;
-    *width *= v->scale;
+    *width = (*width + 2 * v->margin * (*width > 352 ? 2 : 1)) * v->scale;
     *height *= v->scale;
     const VkDeviceSize frame = (VkDeviceSize)*width * *height * 4, pixels = LARGE_SPRITES(v->scale);
     const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;

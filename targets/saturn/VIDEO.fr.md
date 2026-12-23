@@ -247,3 +247,25 @@ Vulkan. Le rendu logiciel ne couvre pas encore ces effets.
   avant, chaque tuile reparcourait la ligne depuis son début, au point de bloquer le GPU à ×3 sur un seul quad géant.
   Les listes aléatoires se dessinent 7 fois plus vite à ×2.
 - Avec `DEEPEEL_SATURN_CAPTURE_FRAMES`, l'image agrandie est écrite dans `prefix-xN-NNN.ppm`.
+
+## Image large : `SATURN_WIDE` (23 décembre 2026)
+
+`SATURN_WIDE=16:9` montre 58 points de plus de chaque côté d'une image de 352 ; un nombre seul donne les points voulus,
+au plus 80 (le tampon du VDP1 a 512 colonnes). Se combine avec `SATURN_SCALE`. Par défaut : 0, l'image de la console.
+
+- **La machine reste exacte** : comme pour l'image agrandie, seule la copie faite pour l'œil a des marges. `MARGIN` est
+  une constante de spécialisation des mêmes shaders ; à 0, rien ne change.
+- **VDP1** : tout est décalé de la marge ; un découpage qui touche un bord de l'écran laisse passer sa marge.
+- **VDP2** : les plans continuent dans les marges. Une fenêtre qui touche un bord couvre sa marge ; une fenêtre réduite à
+  la première ou à la dernière colonne, façon courante de la fermer, devient vide (sinon : un trait vertical dans l'image).
+- **Le jeu** n'envoie pas ce qu'il croit hors champ. Les fichiers `games/*.edits` retouchent ses tests, voir ci-dessous.
+- **Limites** : les menus et le bandeau restent au centre ; ce que le jeu laisse hors de l'écran peut apparaître dans les
+  menus ; l'effacement en mode rotation n'est pas élargi ; sans Vulkan, l'option est sans effet.
+- **Test** : `saturn_vdp1_gpu_wide` (×2, 16:9), rectangles jusque dans la marge gauche, effacements et écritures du bus.
+
+### Retouches d'un jeu (`games/*.edits`)
+
+Un fichier `saturn-edits-v1` se passe à `m0recomp` avec les profils. Chaque ligne : adresse, mot attendu, puis le C qui
+remplace l'instruction, ou qui la suit après `@`. Le mot attendu empêche d'appliquer la retouche à un autre code ; l'outil
+annonce « edits X of Y ». `port_wide` est la marge en points : à 0, `games/nights.edits` (20 retouches) rejoue le film
+complet de NiGHTS à l'identique (69 106 trames comparées).

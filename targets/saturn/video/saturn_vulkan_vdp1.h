@@ -198,7 +198,7 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
     if (count) vkCmdCopyBuffer(b->command, d->buffer, d->local, count, copies);
     const VkDeviceSize slot = v->sprite_offset + (1u + buffer) * SPRITE_BYTES;
     if (pixels == PIXELS_STORE) {
-        if (v->scale > 1) large_store(v, b->command, d->buffer, base + BATCH_PIXELS_AT, buffer);
+        if (is_large(v)) large_store(v, b->command, d->buffer, base + BATCH_PIXELS_AT, buffer);
         const VkBufferCopy copy = { base + BATCH_PIXELS_AT, slot, SPRITE_BYTES };
         vkCmdCopyBuffer(b->command, d->buffer, v->buffer, 1, &copy);
     }
@@ -214,7 +214,7 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
         if (d->chunks) dispatch(v, b->command, v->vdp1_rows, rows, (d->chunks * CHUNK + 63) / 64, 1);
         dispatch(v, b->command, v->vdp1_shapes, push, 8, 32);
     }
-    if (v->scale > 1 && (d->erases || d->shapes)) large_draw(v, b);
+    if (is_large(v) && (d->erases || d->shapes)) large_draw(v, b);
     batch_stamp(d, b, 3);
     if (pixels == PIXELS_LOAD) {
         const VkBufferCopy copy = { slot, base + BATCH_PIXELS_AT, SPRITE_BYTES };
@@ -285,7 +285,7 @@ static void device_shape(void *user, unsigned buffer, const uint32_t w[SATURN_VD
     if (y0 < 0) y0 = 0;
     if (y1 > bottom) y1 = bottom;
     if (y1 > 255) y1 = 255;
-    int x0 = (int16_t)w[13], x1 = (int16_t)w[14];
+    int x0 = (int16_t)w[13], x1 = (int16_t)w[14] + (int)v->margin;   /* the blocks of both pictures */
     if (x0 < 0) x0 = 0;
     if (x1 > 511) x1 = 511;
     if (y0 > y1 || x0 > x1) return;
@@ -298,7 +298,7 @@ static void device_shape(void *user, unsigned buffer, const uint32_t w[SATURN_VD
     }
     if (d->shapes && (d->target != buffer || d->shapes == BATCH_SHAPES || d->entries + entries > BATCH_ENTRIES ||
                       d->chunks + chunks > BATCH_CHUNKS ||
-                      (v->scale > 1 && d->large_cost + entries * chunks > LARGE_COST(v->scale)))) batch_close(v);
+                      (is_large(v) && d->large_cost + entries * chunks > LARGE_COST(v->scale)))) batch_close(v);
     d->large_cost += entries * chunks;
     d->target = buffer;
     d->blocks[d->shapes].x0 = (uint8_t)x0; d->blocks[d->shapes].x1 = (uint8_t)x1;
@@ -383,7 +383,7 @@ static int open_batch_memory(SaturnVulkan *v)
     void *mapped;
     if ((!allocate_buffer(v, BATCHES * BATCH_BYTES, usage, coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &d->buffer, &d->memory) &&
          !allocate_buffer(v, BATCHES * BATCH_BYTES, usage, coherent, &d->buffer, &d->memory)) ||
-        !allocate_buffer(v, LOCAL_BYTES + (v->scale > 1 ? (VkDeviceSize)v->scale * BATCH_CHUNKS * CHUNK * 16 : 0), usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &d->local, &d->local_memory) ||
+        !allocate_buffer(v, LOCAL_BYTES + (is_large(v) ? (VkDeviceSize)v->scale * BATCH_CHUNKS * CHUNK * 16 : 0), usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &d->local, &d->local_memory) ||
         vkMapMemory(v->device, d->memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) return 0;
     for (unsigned i = 0; i < BATCHES; i++) d->batches[i].bytes = (uint8_t *)mapped + i * BATCH_BYTES;
     return 1;
@@ -411,8 +411,8 @@ static void close_batches(SaturnVulkan *v)
 
 int saturn_vulkan_attach_vdp1(SaturnVulkan *v, Saturn *s)
 {
-    if (v->scale > 1 && !large_clear(v)) return 0;
-    v->shapes.device = (SaturnVdp1Device){ v, device_memory, device_shape, device_erase, device_flush, device_read, device_write };
+    if (is_large(v) && !large_clear(v)) return 0;
+    v->shapes.device = (SaturnVdp1Device){ v, device_memory, device_shape, device_erase, device_flush, device_read, device_write, (int)v->margin };
     return v->shapes.attached = saturn_vdp1_device(s, &v->shapes.device);
 }
 

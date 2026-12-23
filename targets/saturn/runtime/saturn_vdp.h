@@ -47,6 +47,7 @@ typedef struct {
     void (*flush)(void *user);                                             /* start drawing what was handed over */
     void (*read)(void *user, unsigned buffer, uint8_t *framebuffer);       /* the pixels drawn so far, waited for */
     void (*write)(void *user, unsigned buffer, const uint8_t *framebuffer);/* the CPU's pixels replace them */
+    int margin;                                                            /* the dots it also wants on both sides of the screen */
 } SaturnVdp1Device;
 int saturn_vdp1_device(Saturn *s, const SaturnVdp1Device *device);         /* the thread with this device; NULL: without one */
 int saturn_vdp1_on_device(const Saturn *s, unsigned buffer);               /* 1: the device holds this frame buffer, everything drawn so far handed over */

@@ -15,7 +15,6 @@ const int TILE = 1;
 #define ONLY_ROWS
 #include "vdp1_draw.glsl"
 
-ivec2 pair(uint word) { return ivec2(bitfieldExtract(int(word), 0, 16), int(word) >> 16); }
 uvec2 halves(uint word) { return uvec2(word & 0xffffu, word >> 16); }
 uint pack(ivec2 p) { return (uint(p.x) & 0xffffu) | uint(p.y) << 16; }
 
@@ -25,12 +24,11 @@ void main()
     if (chunk >= draw.count) return;
     uint at = draw.shapes + memory.words[draw.chunks + chunk] * 16u;
     int i = int(gl_GlobalInvocationID.x - memory.words[at + 15u] * uint(SCALE));
-    Quad q = quadOf(pair(memory.words[at]), pair(memory.words[at + 1u]), pair(memory.words[at + 2u]), pair(memory.words[at + 3u]));
+    Quad q = quadOf(place(memory.words[at]), place(memory.words[at + 1u]), place(memory.words[at + 2u]), place(memory.words[at + 3u]));
     if (i > q.extent) return;
     uvec2 ctrlMode = halves(memory.words[at + 4u]);
     bool textured = memory.words[at + 5u] >> 16 == 0u;
-    systemClip = pair(memory.words[at + 10u]) * SCALE + SCALE - 1;
-    userClip = ivec4(pair(memory.words[at + 11u]) * SCALE, pair(memory.words[at + 12u]) * SCALE + SCALE - 1);
+    setClips(memory.words[at + 10u], memory.words[at + 11u], memory.words[at + 12u]);
     Row r = makeRow(q, i, ctrlMode.x, ctrlMode.y, textured ? memory.words[at + 7u] >> 16 : 0u,
                     uvec4(halves(memory.words[at + 8u]), halves(memory.words[at + 9u])));
     int stop = textured ? rowStop(r, ctrlMode.x, ctrlMode.y, memory.words[at + 5u] & 0xffffu, memory.words[at + 6u] & 0x7ffffu,

@@ -152,21 +152,24 @@ static unsigned compare_frames(unsigned n, unsigned *at)
 static unsigned large_check(void)
 {
     const unsigned scale = saturn_vulkan_scale(second);
-    if (scale == 1) return 0;
+    const int margin = (int)saturn_vulkan_margin(second);
+    if (scale == 1 && !margin) return 0;
     uint8_t *large = malloc((size_t)scale * scale * 0x40000);
     if (!large) return 1;
     unsigned wrong = 0;
     for (unsigned n = 0; n < 24; n++) {
         SaturnState *st = &threaded.state;
         const unsigned buffer = n & 1, fill = rnd(65536);
-        const unsigned x = rnd(200), y = rnd(100), w = rnd(100), h = rnd(100);
+        const int x = (int)rnd(200 + 2 * (unsigned)margin) - margin;
+        const unsigned y = rnd(100), w = rnd(100), h = rnd(100);
         st->vdp1_draw_fb = (uint8_t)buffer;
         st->vdp1_regs[3] = 0; st->vdp1_regs[6] = (uint8_t)(fill >> 8); st->vdp1_regs[7] = (uint8_t)fill;
         st->vdp1_erase_rot8 = 0; st->vdp1_erase_ewlr = 0; st->vdp1_erase_ewrr = 64 << 9 | 255;
         saturn_vdp1_erase(&threaded, buffer);
+        const unsigned left = (unsigned)x & 0xffff, right = (unsigned)(x + (int)w) & 0xffff, color = 0x8000 | rnd(32768);
         const unsigned list[3][14] = {
             { 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 511, 255 }, { 10 },
-            { 4, 0, 0xc0, 0x8000 | rnd(32768), 0, 0, x, y, x + w, y, x + w, y + h, x, y + h } };
+            { 4, 0, 0xc0, color, 0, 0, left, y, right, y, right, y + h, left, y + h } };
         for (unsigned c = 0; c < 3; c++) for (unsigned i = 0; i < 14; i++) put(c * 32 + i * 2, list[c][i]);
         put(96, 0x8000);
         memcpy(st->vdp1, soft.state.vdp1, 128);
@@ -181,14 +184,16 @@ static unsigned large_check(void)
         if (!saturn_vulkan_enlarged(second, &threaded, NULL, large, &width, &height)) { printf("no enlarged picture\n"); wrong++; break; }
         unsigned bad = 0;
         for (unsigned i = 0; i < 512 * 256 * scale * scale; i++) {
-            const unsigned px = i % (512 * scale) / scale, py = i / (512 * scale) / scale;
-            bad += memcmp(large + i * 2, st->framebuffer[buffer] + (py * 512 + px) * 2, 2) != 0;
+            const int px = (int)(i % (512 * scale) / scale) - margin, py = (int)(i / (512 * scale) / scale);
+            const unsigned beside = px >= x && px <= x + (int)w && py >= (int)y && py <= (int)(y + h) ? color : fill;
+            const uint8_t side[2] = { (uint8_t)(beside >> 8), (uint8_t)beside };
+            bad += memcmp(large + i * 2, px < 0 ? side : st->framebuffer[buffer] + (py * 512 + px) * 2, 2) != 0;
         }
-        if (bad) printf("enlarged picture %u (%u,%u %ux%u): %u wrong dots\n", n, x, y, w + 1, h + 1, bad);
+        if (bad) printf("enlarged picture %u (%d,%u %ux%u): %u wrong dots\n", n, x, y, w + 1, h + 1, bad);
         wrong += bad;
     }
     free(large);
-    printf("enlarged picture x%u: %u wrong dots\n", scale, wrong);
+    printf("enlarged picture x%u, margins of %d: %u wrong dots\n", scale, margin, wrong);
     return wrong;
 }
 

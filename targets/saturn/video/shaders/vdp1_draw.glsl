@@ -4,12 +4,33 @@
 
 // The enlarged picture (saturn_vulkan_vdp1.h) is drawn by the same shaders with SCALE dots per VDP1 dot and per side.
 layout(constant_id = 0) const int SCALE = 1;
+// Its left and right margins, in VDP1 dots: every x is shifted by MARGIN and a clip that reaches a side of the screen
+// lets the margin through.
+layout(constant_id = 1) const int MARGIN = 0;
 
 int row;
 int tile;                 // the first column this invocation owns, TILE columns from there
 ivec2 systemClip;
 ivec4 userClip;
 uint scanline[TILE];
+
+ivec2 pair(uint word) { return ivec2(bitfieldExtract(int(word), 0, 16), int(word) >> 16); }
+
+ivec2 place(uint word) { return pair(word) + ivec2(MARGIN, 0); }
+
+void setClips(uint system, uint first, uint last)
+{
+    systemClip = pair(system);
+    userClip = ivec4(pair(first), pair(last));
+    if (MARGIN > 0) {
+        bool whole = systemClip.x >= 319;   // a narrower clip is not the screen
+        if (!whole || userClip.x > 0) userClip.x += MARGIN;
+        userClip.z += whole && userClip.z >= systemClip.x ? 2 * MARGIN : MARGIN;
+        systemClip.x += whole ? 2 * MARGIN : MARGIN;
+    }
+    systemClip = systemClip * SCALE + SCALE - 1;
+    userClip = ivec4(userClip.xy * SCALE, userClip.zw * SCALE + SCALE - 1);
+}
 
 uint readByte(uint address)
 {

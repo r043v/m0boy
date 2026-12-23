@@ -29,7 +29,6 @@ Row rowAt(Quad q, int i, uint ctrl, uint mode, uint height, uvec4 shade)
                ty & 0xffu, shades & 0x7fffu, shades >> 15, (ty >> 31) != 0u, int(ty >> 8 & 0xffffu));
 }
 
-ivec2 pair(uint word) { return ivec2(bitfieldExtract(int(word), 0, 16), int(word) >> 16); }
 uvec2 halves(uint word) { return uvec2(word & 0xffffu, word >> 16); }
 
 void main()
@@ -42,7 +41,7 @@ void main()
     uint base = draw.pixels + uint(row) * 256u * uint(SCALE) + uint(tile) / 2u;
     for (; entry < end; ++entry) {
         uint at = draw.shapes + memory.words[draw.blocks + 257u + entry] * 16u;
-        ivec2 low = pair(memory.words[at + 13u]) * SCALE, high = pair(memory.words[at + 14u]) * SCALE + SCALE - 1;
+        ivec2 low = place(memory.words[at + 13u]) * SCALE, high = place(memory.words[at + 14u]) * SCALE + SCALE - 1;
         if (low.x > tile + TILE - 1 || high.x < tile || low.y > row || high.y < row) continue;
         if (!loaded) {
             loaded = true;
@@ -54,16 +53,15 @@ void main()
         }
         uvec2 ctrlMode = halves(memory.words[at + 4u]), colorKind = halves(memory.words[at + 5u]);
         uint source = memory.words[at + 6u];
-        systemClip = pair(memory.words[at + 10u]) * SCALE + SCALE - 1;
-        userClip = ivec4(pair(memory.words[at + 11u]) * SCALE, pair(memory.words[at + 12u]) * SCALE + SCALE - 1);
-        ivec2 a = pair(memory.words[at]), b = pair(memory.words[at + 1u]);
+        setClips(memory.words[at + 10u], memory.words[at + 11u], memory.words[at + 12u]);
+        ivec2 a = place(memory.words[at]), b = place(memory.words[at + 1u]);
         if (colorKind.y == 2u) {
             line(a, b, ctrlMode.y, colorKind.x);
             continue;
         }
         quadRows = draw.quads + memory.words[at + 15u] * uint(SCALE) * 4u;
         uvec4 shade = uvec4(halves(memory.words[at + 8u]), halves(memory.words[at + 9u]));
-        quad(a, b, pair(memory.words[at + 2u]), pair(memory.words[at + 3u]), ctrlMode.x, ctrlMode.y, colorKind.x,
+        quad(a, b, place(memory.words[at + 2u]), place(memory.words[at + 3u]), ctrlMode.x, ctrlMode.y, colorKind.x,
              source & 0x7ffffu, halves(memory.words[at + 7u]), colorKind.y == 0u, shade, source >> 31);
     }
     if (!loaded) return;

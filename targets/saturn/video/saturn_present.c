@@ -46,14 +46,14 @@ void saturn_present_close(SaturnPresent *p, VkInstance instance, VkDevice device
     }
 }
 
-int saturn_present_init(SaturnPresent *p, VkPhysicalDevice physical, VkDevice device, uint32_t scale)
+int saturn_present_init(SaturnPresent *p, VkPhysicalDevice physical, VkDevice device, uint32_t width, uint32_t height)
 {
     VkFormatProperties format;
     vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_B8G8R8A8_UNORM, &format);
     if (!(format.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) return 0;
     const VkImageCreateInfo image = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-        .format = VK_FORMAT_B8G8R8A8_UNORM, .extent = {704 * scale, 512 * scale, 1},
+        .format = VK_FORMAT_B8G8R8A8_UNORM, .extent = {width, height, 1},
         .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -198,12 +198,12 @@ static void transition(VkCommandBuffer cmd, VkImage image, VkImageLayout old_lay
 }
 
 void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, VkBuffer frame,
-                              VkDeviceSize offset, uint32_t w, uint32_t h, int display_on)
+                              VkDeviceSize offset, uint32_t w, uint32_t h, double aspect, int display_on)
 {
     const VkImage destination = p->images[p->index];
     // Pixel aspect varies with TVMD. Keep the display aspect stable.
     const int32_t ww = (int32_t)p->extent.width, wh = (int32_t)p->extent.height;
-    const SDL_Rect at = pc_display_place((PcDisplay)p->mode, ww, wh, (int)w, (int)h, 4.0 / 3.0);
+    const SDL_Rect at = pc_display_place((PcDisplay)p->mode, ww, wh, (int)w, (int)h, aspect);
     const int bars = at.w < ww || at.h < wh;
     // a blit must stay inside the window: what goes past it is cut from the source
     const int32_t cx = at.w > ww ? (int32_t)((int64_t)w * (at.w - ww) / 2 / at.w) : 0;

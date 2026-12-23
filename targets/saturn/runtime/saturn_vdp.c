@@ -561,7 +561,8 @@ static void v1_shape(V1 *v, const int *p, unsigned corners, unsigned kind, unsig
         if (y < y0) y0 = y;
         if (y > y1) y1 = y;
     }
-    if (x1 < 0 || y1 < 0 || x0 > v->sys_x || y0 > v->sys_y || x0 > 511 || y0 > 255) return;
+    const int margin = v->device->margin;
+    if (x1 < -margin || y1 < 0 || x0 > v->sys_x + margin || y0 > v->sys_y || x0 > 511 + margin || y0 > 255) return;
     if (kind == SATURN_VDP1_TEXTURED && !(pmod & 0x80) && !v1_has_end_code(v->vram, src & VRAM_MASK, tw, th, pmod >> 3 & 7)) pmod |= 0x80;
     w[4] = ctrl | pmod << 16; w[5] = colr | kind << 16;
     w[6] = (src & VRAM_MASK) | (v->eos ? 0x80000000u : 0); w[7] = tw | th << 16;
