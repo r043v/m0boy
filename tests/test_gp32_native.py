@@ -111,8 +111,11 @@ def main():
             "-DM0_GP32_AOT", "-I", runtime, source / "tests/gp32_aot_exits.c",
             *sorted((project / "aot").glob("app_aot*.c")), runtime / "s3c2400_bus.c", "-o", exits)
         run(exits)
+        plain = work / "desktop"
+        run(m0recomp, work / "app.fxe", "--target", "desktop", "-o", plain,
+            "--meta-dir", source / "targets/meta")
         states = {}
-        for name, directory in (("native", project), ("interpreter", project / "gp32/runtime")):
+        for name, directory in (("native", project), ("interpreter", plain)):
             build = work / name
             run("cmake", "-S", directory, "-B", build, "-DM0_GP32_LTO=OFF", env=environment)
             run("cmake", "--build", build, "--target", "m0_gp32_bench", "--parallel", "2", env=environment)
