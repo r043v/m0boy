@@ -2810,6 +2810,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 if (!saturn_image_open(&image, rom_path.c_str(), 0, 0, message, sizeof message)) throw std::runtime_error(message);
                 port_profile.disc = saturn_static::read_disc(image);
                 auto sound = saturn_sound::read_disc(image);
+                saturn_dsp::read_disc(image, port_profile.dsp);
                 saturn_image_close(&image);
                 saturn_static::explore(port_profile.disc, port_profile.rows);
                 fs::create_directories(port_dir);
@@ -2823,6 +2824,9 @@ static int m0recomp_run(int argc, char* argv[]) {
                 files.push_back(std::make_unique<std::ofstream>(port_dir / "port_sound.c"));
                 saturn_sound::emit(*files.back(), sound);
                 port_sources.push_back("port/port_sound.c");
+                files.push_back(std::make_unique<std::ofstream>(port_dir / "port_dsp.c"));
+                saturn_dsp::emit(*files.back(), port_profile.dsp);
+                port_sources.push_back("port/port_dsp.c");
                 for (auto& file : files) {
                     file->close();
                     if (!*file) throw std::runtime_error("Cannot write the Saturn port code");

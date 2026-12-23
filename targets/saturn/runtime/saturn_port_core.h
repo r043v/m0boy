@@ -6,6 +6,7 @@
  * access to a device register.  Generated code tests the budget at loop heads and after calls only. */
 #include "saturn_port.h"
 #include "saturn_nvram.h"
+#include "saturn_scsp_dsp_ops.h"
 
 enum {
     PORT_DUAL = 256,       /* cycles one SH-2 runs ahead of the other while both work */
@@ -61,6 +62,27 @@ static PortMiss *port_miss_at(uint32_t pc, const uint8_t *code)
         return m;
     }
 }
+/* The programs of the effect DSP the build does not hold (`D` rows). */
+enum { PORT_DSP_MISSES = 64 };
+static uint8_t port_dsp_miss[PORT_DSP_MISSES][0x400];
+static unsigned port_dsp_used, port_dsp_saved;
+static void port_dsp_note(const uint8_t *code)
+{
+#ifndef SATURN_PORT_TEST
+    for (unsigned i = 0; i < saturn_dsp_code_count; i++) if (!memcmp(saturn_dsp_code[i].code, code, 0x400)) return;
+#endif
+    for (unsigned i = 0; i < port_dsp_used; i++) if (!memcmp(port_dsp_miss[i], code, 0x400)) return;
+    if (port_dsp_used < PORT_DSP_MISSES) memcpy(port_dsp_miss[port_dsp_used++], code, 0x400);
+}
+static int port_dsp_parse(const char *line, uint8_t code[0x400])
+{
+    if (line[0] != 'D' || line[1] != ' ' || strspn(line + 2, "0123456789abcdef") != 0x800) return 0;
+    unsigned byte = 0;
+    for (unsigned i = 0; i < 0x400; i++) { sscanf(line + 2 + 2 * i, "%2x", &byte); code[i] = (uint8_t)byte; }
+    return 1;
+}
+void saturn_port_dsp_missed(const uint8_t *code) { if (port_miss) port_dsp_note(code); }
+
 static int port_miss_write(FILE *f, const void *unused)
 {
     (void)unused;
@@ -71,6 +93,11 @@ static int port_miss_write(FILE *f, const void *unused)
         for (unsigned j = 0; j < 16; j++) fprintf(f, "%02x", port_miss[i].code[j]);
         fputc('\n', f);
         if (port_miss[i].entry && !sound) fprintf(f, "E %08x\n", port_miss[i].pc);
+    }
+    for (unsigned i = 0; i < port_dsp_used; i++) {
+        fputs("D ", f);
+        for (unsigned j = 0; j < 0x400; j++) fprintf(f, "%02x", port_dsp_miss[i][j]);
+        fputc('\n', f);
     }
     return !ferror(f);
 }
@@ -98,7 +125,8 @@ static int port_miss_held(uint32_t pc, const uint8_t *code, int entry)
 static void port_miss_load(void)
 {
     FILE *f = fopen(port_miss_path, "r");
-    char line[128];
+    char line[0x880];
+    uint8_t program[0x400];
     if (!f) return;
     unsigned hits = 0, pc = 0, byte, entry_pc;
     uint8_t code[16];
@@ -112,6 +140,7 @@ static void port_miss_load(void)
             m->entry |= (uint32_t)entry;
         }
         hits = 0;
+        if (more && port_dsp_parse(line, program)) { port_dsp_note(program); continue; }
         const int sound = more && line[0] == 'M' && line[1] == ' ';
         const char *row = line + 2 * sound;
         if (!more || strspn(row, "0123456789abcdef") != 48) continue;
@@ -123,15 +152,17 @@ static void port_miss_load(void)
 }
 static void port_miss_save(void)
 {
-    if (port_miss_used == port_miss_saved) return;
+    if (port_miss_used == port_miss_saved && port_dsp_used == port_dsp_saved) return;
     port_miss_load();   /* what another run wrote since */
-    if (!saturn_save_file(port_miss_path, port_miss_write, port_miss)) { perror(port_miss_path); port_miss_saved = port_miss_used; return; }
+    if (!saturn_save_file(port_miss_path, port_miss_write, port_miss)) perror(port_miss_path);
     port_miss_saved = port_miss_used;
+    port_dsp_saved = port_dsp_used;
 }
 static void port_miss_end(void)
 {
     port_miss_save();
     if (port_miss_used) fprintf(stderr, "coverage: %u instructions to translate in %s\n", port_miss_used, port_miss_path);
+    if (port_dsp_used) fprintf(stderr, "coverage: %u effect programs to translate in %s\n", port_dsp_used, port_miss_path);
 }
 /* The file of the run; SATURN_PORT_MISS=file goes before it, and SATURN_PORT_MISS= turns it off. */
 void saturn_port_coverage(const char *path)
@@ -143,6 +174,7 @@ void saturn_port_coverage(const char *path)
     strcpy(port_miss_path, path);
     port_miss_load();
     port_miss_saved = port_miss_used;
+    port_dsp_saved = port_dsp_used;
     atexit(port_miss_end);
 }
 void saturn_port_sound_missed(uint32_t pc, const uint8_t *code)

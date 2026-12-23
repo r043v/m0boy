@@ -363,8 +363,10 @@ void saturn_scsp_sound_sample(void *saturn)
         st->eg_atten = (uint16_t)(eg_total >> 16);
         st->eg_frac = (uint16_t)eg_total;
 
+        /* a voice whose envelope has faded out: whatever it reads is multiplied by zero (LFO only attenuates more) */
+        const int faded = !sdir && st->eg_atten >= 1023u && !(r->eghold && st->eg_state == SCSP_EG_ATTACK);
         int value = 0;
-        if (ssctl == 0u) {
+        if (ssctl == 0u && !faded) {
             value = source_pcm(s, n, r, old_last, old_prev, s->state.snd.slot_pos[n]);
         } else if (ssctl == 1u) {
             uint16_t l = st->noise;

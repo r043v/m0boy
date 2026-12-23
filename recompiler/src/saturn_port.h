@@ -8,6 +8,7 @@
 // whose bytes are in memory (saturn_port_core.h).
 #include "saturn_code.h"
 #include "saturn_static.h"
+#include "saturn_dsp.h"
 #include <array>
 #include <functional>
 #include <unordered_map>
@@ -23,6 +24,7 @@ struct Profile {
     unsigned files = 0;
     std::set<uint32_t> entries;   // forced block heads
     std::vector<saturn_static::File> disc;   // the code files of the disc, explored: one image each
+    std::set<saturn_dsp::Program> dsp;   // `D` rows: programs of the effect DSP
     std::vector<Row> sound;       // `M` rows: instructions of the sound 68000, addresses in the sound RAM (saturn_sound.h)
 };
 
@@ -38,6 +40,12 @@ inline void read(std::istream& in, Profile& profile, std::string& error) {
         if (line.empty()) continue;
         if (line[0] == 'E' && line.size() == 10) {
             profile.entries.insert((uint32_t)std::strtoul(line.c_str() + 2, nullptr, 16));
+            continue;
+        }
+        if (line[0] == 'D') {
+            saturn_dsp::Program program;
+            if (!saturn_dsp::parse(line, program)) { error = "invalid effect program " + line.substr(0, 40); return; }
+            profile.dsp.insert(program);
             continue;
         }
         Row row;

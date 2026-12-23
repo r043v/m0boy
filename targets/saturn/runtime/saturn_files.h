@@ -26,6 +26,7 @@ typedef enum {
     SATURN_FILE_TEXT,
     SATURN_FILE_M68K,       /* sound program: 68000 vectors (.TSK, SDDRVS) */
     SATURN_FILE_TONE,       /* tone bank of the Sega sound driver (.TON) */
+    SATURN_FILE_EFFECT,     /* effect program of the Sega sound driver (.EXB) */
     SATURN_FILE_KINDS
 } SaturnFileKind;
 
@@ -34,6 +35,11 @@ unsigned saturn_files(const SaturnImage *image, SaturnFile **files);
 /* `size` bytes from `offset` in the file; 0 when a sector is not in the mapped data track. */
 int saturn_file_read(const SaturnImage *image, const SaturnFile *file, uint32_t offset, void *out, uint32_t size);
 SaturnFileKind saturn_file_kind(const uint8_t *data, size_t size);
+/* An effect file is a name on 32 bytes, 0100H, the coefficients and addresses, then the 1 KiB program of the SCSP's
+ * DSP.  Sound banks hold them whole: the offset of the next one from `from`, `size` when there is no other. */
+#define SATURN_EFFECT_SIZE 0x540u
+#define SATURN_EFFECT_PROGRAM 0x140u
+size_t saturn_effect_find(const uint8_t *data, size_t size, size_t from);
 const char *saturn_file_kind_name(SaturnFileKind kind);
 /* Decodes PRS into `out` (NULL: only measures).  Returns the decoded size, 0 when `in` is not a whole PRS stream or
  * does not fit in `capacity`. */

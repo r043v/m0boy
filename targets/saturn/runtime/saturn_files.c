@@ -111,6 +111,28 @@ static int is_tone(const uint8_t *data, size_t size)
     return (vl - mix) % 18 == 0 && (peg - vl) % 10 == 0;
 }
 
+static int is_effect(const uint8_t *data)
+{
+    unsigned n = 0, used = 0;
+    if (data[0x20] != 1 || data[0x21]) return 0;
+    while (n < 32 && data[n]) n++;
+    if (n < 5 || n == 32 || memcmp(data + n - 4, ".EXB", 4)) return 0;
+    for (; n < 32; n++) if (data[n]) return 0;
+    /* the bits a step does not have are clear */
+    for (const uint8_t *step = data + SATURN_EFFECT_PROGRAM; step < data + SATURN_EFFECT_SIZE; step += 8) {
+        if (step[0] & 0x80 || step[2] & 0x10 || step[6] & 1 || step[7] & 0x80) return 0;
+        for (unsigned k = 0; k < 8; k++) used |= step[k];
+    }
+    return used != 0;
+}
+
+size_t saturn_effect_find(const uint8_t *data, size_t size, size_t from)
+{
+    for (size_t at = from; at + SATURN_EFFECT_SIZE <= size; at++)
+        if (data[at + 0x20] == 1 && is_effect(data + at)) return at;
+    return size;
+}
+
 SaturnFileKind saturn_file_kind(const uint8_t *data, size_t size)
 {
     if (!size) return SATURN_FILE_EMPTY;
@@ -125,6 +147,7 @@ SaturnFileKind saturn_file_kind(const uint8_t *data, size_t size)
     }
     if (is_text(data, size)) return SATURN_FILE_TEXT;
     if (is_m68k(data, size)) return SATURN_FILE_M68K;
+    if (size == SATURN_EFFECT_SIZE && !saturn_effect_find(data, size, 0)) return SATURN_FILE_EFFECT;
     if (is_tone(data, size)) return SATURN_FILE_TONE;
     if (saturn_prs(data, size, NULL, 0)) return SATURN_FILE_PRS;
     return SATURN_FILE_UNKNOWN;
@@ -133,7 +156,7 @@ SaturnFileKind saturn_file_kind(const uint8_t *data, size_t size)
 const char *saturn_file_kind_name(SaturnFileKind kind)
 {
     static const char *const names[SATURN_FILE_KINDS] = {
-        "unknown", "empty", "program", "prs", "cinepak", "mpeg", "aiff", "wave", "adx", "bmp", "text", "m68k", "tone"
+        "unknown", "empty", "program", "prs", "cinepak", "mpeg", "aiff", "wave", "adx", "bmp", "text", "m68k", "tone", "effect"
     };
     return (unsigned)kind < SATURN_FILE_KINDS ? names[kind] : names[0];
 }

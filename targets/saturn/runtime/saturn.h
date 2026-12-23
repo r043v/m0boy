@@ -514,6 +514,7 @@ typedef struct {
 } Saturn;
 #ifdef SATURN_PORT
 void saturn_port_sound_missed(uint32_t pc, const uint8_t *code);   // an instruction of the sound 68000 left to the interpreter
+void saturn_port_dsp_missed(const uint8_t *code);   // a program of the effect DSP (1 KiB) left to the interpreter
 void saturn_port_coverage(const char *path);   // the profile the interpreted addresses are added to
 #endif
 
