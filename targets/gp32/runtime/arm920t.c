@@ -99,42 +99,76 @@ static uint32_t modified_address(const Arm920t *cpu, uint32_t va)
 
 static void drain(Arm920t *cpu);
 
+static bool read_descriptor(Arm920t *cpu, uint32_t address, uint32_t *descriptor)
+{
+    S3c2400Access entry = s3c2400_bus_read(cpu->config.bus, S3C2400_PAGE_TABLE_LOAD,
+                                           address, 4);
+    if (!entry.accepted) return false;
+    *descriptor = endian(cpu, entry.value, 4);
+    return true;
+}
+
 static unsigned walk(Arm920t *cpu, uint32_t mva, Arm920tTlbEntry *mapping,
                      unsigned *domain)
 {
     ++cpu->effects;
     drain(cpu);
-    S3c2400Access entry = s3c2400_bus_read(cpu->config.bus, S3C2400_PAGE_TABLE_LOAD,
-        cpu->ttbr | ((mva >> 18) & 0x3ffc), 4);
-    if (!entry.accepted) return 12;
-    uint32_t desc = endian(cpu, entry.value, 4);
-    unsigned type = desc & 3, ap;
-    uint32_t offset_mask, base;
-    if (!type) return 5;
+    uint32_t desc, mask;
+    unsigned ap;
+    if (!read_descriptor(cpu, cpu->ttbr | ((mva >> 20) * 4), &desc)) return 12;
+    unsigned first = desc & 3;
+    if (!first) return 5;
     *domain = (desc >> 5) & 15;
-    if (type == 2) {
-        offset_mask = 0xfffff;
-        base = desc & ~offset_mask;
+    if (first == 2) {
+        mask = 0xfffff;
         ap = (desc >> 10) & 3;
     } else {
-        uint32_t pte = type == 1
-            ? (desc & 0xfffffc00) | ((mva >> 10) & 0x3fc)
-            : (desc & 0xfffff000) | ((mva >> 8) & 0xffc);
-        entry = s3c2400_bus_read(cpu->config.bus, S3C2400_PAGE_TABLE_LOAD, pte, 4);
-        if (!entry.accepted) return 14;
-        desc = endian(cpu, entry.value, 4);
-        unsigned page = desc & 3;
-        if (!page || (page == 3 && type != 3)) return 7;
-        offset_mask = page == 1 ? 0xffff : (page == 2 ? 0xfff : 0x3ff);
-        base = desc & ~offset_mask;
-        ap = (desc >> 4) & (page == 3 ? 3 : 255);
+        bool fine = first == 3;
+        uint32_t table = desc & (fine ? 0xfffff000u : 0xfffffc00u);
+        unsigned index = (mva & 0xfffff) >> (fine ? 10 : 12);
+        if (!read_descriptor(cpu, table + index * 4, &desc)) return 14;
+        switch (desc & 3) {
+        case 1: mask = 0xffff; break;
+        case 2: mask = 0xfff; break;
+        case 3:
+            if (!fine) return 7;
+            mask = 0x3ff;
+            break;
+        default: return 7;
+        }
+        ap = (desc >> 4) & (mask == 0x3ff ? 3 : 255);
     }
+    /* Commit only after both descriptor reads and validation succeed. */
     *mapping = (Arm920tTlbEntry){
-        .virtual_base = mva & ~offset_mask, .physical_base = base,
-        .offset_mask = offset_mask, .domain = *domain, .permissions = ap,
-        .attributes = (desc & (BUFFERABLE | CACHEABLE)) | (type == 2 ? 0 : PAGE_MAPPING)
+        .virtual_base = mva & ~mask, .physical_base = desc & ~mask,
+        .offset_mask = mask, .domain = *domain, .permissions = ap,
+        .attributes = (desc & (BUFFERABLE | CACHEABLE)) | (first == 2 ? 0 : PAGE_MAPPING)
     };
     return 0;
+}
+
+static unsigned check_permissions(const Arm920t *cpu, const Arm920tTlbEntry *mapping,
+                                  uint32_t mva, bool write, bool user)
+{
+    bool page = mapping->attributes & PAGE_MAPPING;
+    unsigned access = (cpu->domains >> (mapping->domain * 2)) & 3;
+    if (access == 3) return 0;
+    if (access != 1) return page ? 11 : 9;
+
+    unsigned ap = mapping->permissions;
+    /* Large and small pages carry four AP pairs, even on a TLB hit. */
+    if (mapping->offset_mask == 0xffff) ap >>= 2 * ((mva >> 14) & 3);
+    if (mapping->offset_mask == 0xfff) ap >>= 2 * ((mva >> 10) & 3);
+    switch (ap & 3) {
+    case 0:
+        if (!write && ((cpu->control & 0x300) == 0x200 ||
+                       (!user && (cpu->control & 0x300) == 0x100))) return 0;
+        break;
+    case 1: if (!user) return 0; break;
+    case 2: if (!user || !write) return 0; break;
+    case 3: return 0;
+    }
+    return page ? 15 : 13;
 }
 
 static bool tlb_match(const Arm920tTlbEntry *entry, uint32_t mva)
@@ -158,9 +192,9 @@ static GP32_HOT unsigned translate(Arm920t *cpu, uint32_t va, bool write, bool u
         for (slot = 0; slot < 64 && !tlb_match(&entries[slot], mva); ++slot) {}
     if (slot == 64) {
         slot = cpu->victim[port];
-        ++cpu->tlb_generation;
         unsigned fault = walk(cpu, mva, &entries[slot], domain);
         if (fault) return fault;
+        ++cpu->tlb_generation;
         entries[slot].preserved = cpu->tlb_preserve[port];
         cpu->victim[port] = slot == 63 ? cpu->tlb_base[port] : slot + 1;
     }
@@ -169,26 +203,7 @@ static GP32_HOT unsigned translate(Arm920t *cpu, uint32_t va, bool write, bool u
     *domain = mapping->domain;
     *attributes = mapping->attributes;
     *pa = mapping->physical_base | (mva & mapping->offset_mask);
-    bool section = mapping->offset_mask == 0xfffff;
-    unsigned ap = mapping->permissions;
-    if (!section && mapping->offset_mask != 0x3ff) {
-        /* The two highest offset bits select the subpage permissions. */
-        uint32_t half = (mapping->offset_mask >> 1) + 1;
-        unsigned quarter = (mva & half ? 2u : 0u) | (mva & (half >> 1) ? 1u : 0u);
-        ap = (ap >> (2 * quarter)) & 3;
-    }
-    unsigned access = (cpu->domains >> (*domain * 2)) & 3;
-    if (access == 3) return 0;
-    if (access != 1) return section ? 9 : 11;
-    bool allowed;
-    switch (ap) {
-    case 0: allowed = !write && ((cpu->control & 0x300) == 0x200 ||
-                                 ((cpu->control & 0x300) == 0x100 && !user)); break;
-    case 1: allowed = !user; break;
-    case 2: allowed = !user || !write; break;
-    default: allowed = true; break;
-    }
-    return allowed ? 0 : (section ? 13 : 15);
+    return check_permissions(cpu, mapping, mva, write, user);
 }
 
 static void drain_word(Arm920t *cpu)

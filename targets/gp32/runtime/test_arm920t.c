@@ -52,6 +52,169 @@ static uint32_t peek(const S3c2400Bus *bus, uint32_t address)
     return entry.value;
 }
 
+static void page_permissions_test(void)
+{
+    static uint8_t ram[0x18000];
+    uint8_t rom[4];
+    S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                      .ram = ram, .ram_size = sizeof ram};
+    const uint32_t base = S3C2400_SDRAM_BASE;
+    put(ram, 0x14000, 4, 0xc02);
+    /* AP pairs from low to high: no access, privileged, user RO, user RW. */
+    for (unsigned fine = 0; fine <= 1; ++fine) {
+        unsigned table = fine ? 0x12000 : 0x11000;
+        put(ram, 0x14004, 4, (base + table) | (fine ? 0x63 : 0x61));
+        for (unsigned type = 0; type <= 3; ++type) {
+            unsigned stride = type == 1 ? 0x4000 : 0x400;
+            for (unsigned q = 0; q < 4; ++q) {
+                unsigned offset = q * stride + 0x34;
+                unsigned index = offset >> (fine ? 10 : 12);
+                uint32_t desc = type == 3 ? (base + q * stride) | (q << 4) | 3
+                                          : base | 0xe40 | type;
+                put(ram, table + index * 4, 4, desc);
+                for (unsigned mode = 0; mode < 4; ++mode) {
+                    bool user = mode & 1, write = mode & 2;
+                    Arm920t cpu;
+                    arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+                    cpu.ttbr = base + 0x14000;
+                    cpu.domains = 1 | (1 << 6);
+                    cpu.control |= 1;
+                    if (user) cpu.cpsr = 0x10;
+                    cpu.r[2] = 0x100000 + offset;
+                    cpu.r[4] = 42;
+                    put(ram, offset, 4, 17);
+                    put(rom, 0, 4, write ? 0xe5824000 : 0xe5924000);
+                    bool invalid = !type || (type == 3 && !fine);
+                    bool denied = !q || (user && (q == 1 || (q == 2 && write)));
+                    if (invalid || denied) {
+                        CHECK(arm920t_step(&cpu) == ARM920T_EXCEPTION);
+                        CHECK(cpu.dfsr == (invalid ? 0x37 : 0x3f));
+                        CHECK(cpu.far == cpu.r[2] && cpu.r[4] == 42);
+                        CHECK(peek(&bus, base + offset) == 17);
+                    } else {
+                        instruction(&cpu);
+                        CHECK(cpu.r[4] == (write ? 42u : 17u));
+                        CHECK(peek(&bus, base + offset) == cpu.r[4]);
+                        if (q == 3 && user && !write && type != 3) {
+                            /* Reuse the same TLB entry for a privileged-only quarter. */
+                            uint32_t generation = cpu.tlb_generation;
+                            cpu.r[15] = 0;
+                            cpu.r[2] -= 2 * stride;
+                            CHECK(arm920t_step(&cpu) == ARM920T_EXCEPTION);
+                            CHECK(cpu.tlb_generation == generation);
+                            CHECK(cpu.dfsr == 0x3f && cpu.far == cpu.r[2]);
+                            CHECK(cpu.r[4] == 17);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void section_permissions_test(void)
+{
+    uint8_t rom[4], ram[0x8000] = {0};
+    S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                      .ram = ram, .ram_size = sizeof ram};
+    /* Bit order: privileged read/write, user read/write. */
+    static const unsigned rights[3][4] = {
+        {0, 3, 7, 15}, {1, 3, 7, 15}, {5, 3, 7, 15}
+    };
+    put(ram, 0x4000, 4, 0xc02);
+    for (unsigned sr = 0; sr < 3; ++sr)
+    for (unsigned ap = 0; ap < 4; ++ap)
+    for (unsigned domain = 0; domain <= 3; ++domain)
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        if (domain == 2) continue;
+        Arm920t cpu;
+        arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+        cpu.ttbr = S3C2400_SDRAM_BASE + 0x4000;
+        cpu.domains = 1 | (domain << 30);
+        cpu.control |= 1 | (sr << 8);
+        if (mode & 2) cpu.cpsr = 0x10;
+        cpu.r[2] = 0x100000;
+        cpu.r[4] = 42;
+        put(ram, 0x4004, 4, S3C2400_SDRAM_BASE | (ap << 10) | 0x1e2);
+        put(ram, 0, 4, 17);
+        put(rom, 0, 4, mode & 1 ? 0xe5824000 : 0xe5924000);
+        if (domain == 3 || (domain == 1 && (rights[sr][ap] & (1u << mode)))) {
+            instruction(&cpu);
+            CHECK(cpu.r[4] == (mode & 1 ? 42u : 17u));
+            CHECK(peek(&bus, S3C2400_SDRAM_BASE) == cpu.r[4]);
+        } else {
+            CHECK(arm920t_step(&cpu) == ARM920T_EXCEPTION);
+            CHECK(cpu.dfsr == (domain ? 0xfd : 0xf9));
+            CHECK(cpu.far == 0x100000 && cpu.r[4] == 42);
+            CHECK(peek(&bus, S3C2400_SDRAM_BASE) == 17);
+        }
+    }
+}
+
+static void walk_abort_test(void)
+{
+    uint8_t rom[4], ram[0x8000] = {0};
+    S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                      .ram = ram, .ram_size = sizeof ram};
+    put(rom, 0, 4, 0xe5924000);
+    put(ram, 0x4000, 4, 0xc02);
+    for (unsigned fetch = 0; fetch <= 1; ++fetch)
+    for (unsigned second = 0; second <= 1; ++second) {
+        Arm920t cpu;
+        arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+        cpu.ttbr = S3C2400_SDRAM_BASE + 0x4000;
+        cpu.domains = 1;
+        cpu.control |= 1;
+        cpu.r[fetch ? 15 : 2] = 0x100020;
+        cpu.r[4] = 42;
+        cpu.far = 17;
+        /* Truncate the L1 table or point L2 beyond installed RAM. */
+        bus.ram_size = second ? sizeof ram : 0x4004;
+        put(ram, 0x4004, 4, (S3C2400_SDRAM_BASE + 0x8000) | 0xa1);
+        CHECK(arm920t_step(&cpu) == ARM920T_EXCEPTION);
+        CHECK((fetch ? cpu.ifsr : cpu.dfsr) == (second ? 0x5e : 12));
+        CHECK(cpu.r[15] == (fetch ? 12u : 16u));
+        CHECK(cpu.far == (fetch ? 17u : 0x100020u) && cpu.r[4] == 42);
+        CHECK(cpu.victim[!fetch] == 0 && !cpu.tlb[!fetch][0].offset_mask);
+    }
+}
+
+static void tlb_replacement_test(void)
+{
+    uint8_t rom[4], ram[0x8000] = {0};
+    S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                      .ram = ram, .ram_size = sizeof ram};
+    Arm920t cpu;
+    arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+    cpu.ttbr = S3C2400_SDRAM_BASE + 0x4000;
+    cpu.control |= 1;
+    cpu.domains = 1;
+    put(ram, 0x4000, 4, 0xc02);
+    put(rom, 0, 4, 0xe5924000);
+    for (unsigned i = 1; i <= 64; ++i) {
+        put(ram, 0x4000 + 4 * i, 4, S3C2400_SDRAM_BASE | 0xc02);
+        cpu.r[15] = 0;
+        cpu.r[2] = i << 20;
+        instruction(&cpu);
+    }
+    CHECK(cpu.victim[1] == 0 && cpu.victim[0] == 1);
+    uint32_t generation = cpu.tlb_generation;
+    cpu.r[15] = 0;
+    cpu.r[2] = 65 << 20;
+    CHECK(arm920t_step(&cpu) == ARM920T_EXCEPTION && cpu.dfsr == 5);
+    CHECK(cpu.victim[1] == 0 && cpu.tlb[1][0].virtual_base == 0x100000);
+    CHECK(cpu.tlb_generation == generation);
+    put(ram, 0x4000 + 65 * 4, 4, S3C2400_SDRAM_BASE | 0xc02);
+    cpu.r[15] = 0;
+    instruction(&cpu);
+    CHECK(cpu.victim[1] == 1 && cpu.tlb[1][0].virtual_base == cpu.r[2]);
+    CHECK(cpu.tlb_generation == generation + 1);
+    put(ram, 0x4004, 4, 0);
+    cpu.r[15] = 0;
+    cpu.r[2] = 0x100000;
+    CHECK(arm920t_step(&cpu) == ARM920T_EXCEPTION && cpu.dfsr == 5);
+}
+
 static void cache_test(void)
 {
     const uint32_t ram_base = S3C2400_SDRAM_BASE;
@@ -375,6 +538,10 @@ int main(void)
     instruction(&cpu);
     CHECK(cpu.r[4] == 0xaabbccdd);
 
+    page_permissions_test();
+    section_permissions_test();
+    walk_abort_test();
+    tlb_replacement_test();
     cache_test();
     tlb_lockdown_test();
     data_abort_test();
