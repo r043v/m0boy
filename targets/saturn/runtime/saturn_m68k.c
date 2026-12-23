@@ -234,6 +234,12 @@ static int pan_gain(unsigned pan)
     return pan == 15 ? 0 : ((pan & 1u) ? 181 : 256) >> (pan >> 1);
 }
 
+/* value / 2^shift, towards zero as the division is */
+static inline int send_level(int value, unsigned shift)
+{
+    return (value + ((value >> 31) & ((1 << shift) - 1))) >> shift;
+}
+
 static int16_t clip_pcm(int x)
 {
     return x < -32768 ? -32768 : x > 32767 ? 32767 : (int16_t)x;
@@ -280,7 +286,7 @@ static void mix_pcm(Saturn *s)
         /* Direct/DAC path: slot register $16 DISDL[7:5] / DIPAN[4:0]. */
         const unsigned send = sl[0x16] >> 5;
         if (send && s->audio) {
-            const int dv = value / (1 << (7 - send));
+            const int dv = send_level(value, 7u - send);
             mix_pan(&left, &right, dv, sl[0x16]);
         }
 
@@ -311,14 +317,14 @@ static void mix_pcm(Saturn *s)
         const uint8_t route = s->state.scsp[k * 0x20u + 0x17u];
         const unsigned esdl = route >> 5;
         if (!esdl) continue;
-        const int value = s->state.scsp_dsp.efreg[k] / (1 << (7 - esdl));
+        const int value = send_level(s->state.scsp_dsp.efreg[k], 7u - esdl);
         mix_pan(&left, &right, value, route);
     }
     for (unsigned k = 0; k < 2u; k++) {
         const uint8_t route = s->state.scsp[(16u + k) * 0x20u + 0x17u];
         const unsigned esdl = route >> 5;
         if (!esdl) continue;
-        const int value = s->state.scsp_dsp.exts[k] / (1 << (7 - esdl));
+        const int value = send_level(s->state.scsp_dsp.exts[k], 7u - esdl);
         mix_pan(&left, &right, value, route);
     }
 

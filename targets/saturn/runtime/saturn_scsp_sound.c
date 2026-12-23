@@ -9,39 +9,38 @@ static int clamp_i(int v, int lo, int hi)
 
 /* TL to a Q16 gain: the products of the public attenuation table (ST-077 Table 4.18), whose Q16 factors for TL
    bits 0..7 are 62758, 60080, 55093, 46341, 32768, 16384, 4096 and 256, each product cut to 16 bits. */
-static int tl_apply(int sample, unsigned tl)
-{
-    static const uint32_t gain[256] = {
-        65536u, 62758u, 60080u, 57533u, 55093u, 52757u, 50506u, 48365u, 46341u, 44376u, 42483u, 40682u, 38956u, 37304u, 35713u, 34199u,
-        32768u, 31379u, 30040u, 28766u, 27546u, 26378u, 25253u, 24182u, 23170u, 22188u, 21241u, 20341u, 19478u, 18652u, 17856u, 17099u,
-        16384u, 15689u, 15020u, 14383u, 13773u, 13189u, 12626u, 12091u, 11585u, 11094u, 10620u, 10170u, 9739u, 9326u, 8928u, 8549u,
-        8192u, 7844u, 7510u, 7191u, 6886u, 6594u, 6313u, 6045u, 5792u, 5547u, 5310u, 5085u, 4869u, 4663u, 4464u, 4274u,
-        4096u, 3922u, 3755u, 3595u, 3443u, 3297u, 3156u, 3022u, 2896u, 2773u, 2655u, 2542u, 2434u, 2331u, 2232u, 2137u,
-        2048u, 1961u, 1877u, 1797u, 1721u, 1648u, 1578u, 1511u, 1448u, 1386u, 1327u, 1271u, 1217u, 1165u, 1116u, 1068u,
-        1024u, 980u, 938u, 898u, 860u, 824u, 789u, 755u, 724u, 693u, 663u, 635u, 608u, 582u, 558u, 534u,
-        512u, 490u, 469u, 449u, 430u, 412u, 394u, 377u, 362u, 346u, 331u, 317u, 304u, 291u, 279u, 267u,
-        256u, 245u, 234u, 224u, 215u, 206u, 197u, 188u, 181u, 173u, 165u, 158u, 152u, 145u, 139u, 133u,
-        128u, 122u, 117u, 112u, 107u, 103u, 98u, 94u, 90u, 86u, 82u, 79u, 76u, 72u, 69u, 66u,
-        64u, 61u, 58u, 56u, 53u, 51u, 49u, 47u, 45u, 43u, 41u, 39u, 38u, 36u, 34u, 33u,
-        32u, 30u, 29u, 28u, 26u, 25u, 24u, 23u, 22u, 21u, 20u, 19u, 19u, 18u, 17u, 16u,
-        16u, 15u, 14u, 14u, 13u, 12u, 12u, 11u, 11u, 10u, 10u, 9u, 9u, 9u, 8u, 8u,
-        8u, 7u, 7u, 7u, 6u, 6u, 6u, 5u, 5u, 5u, 5u, 4u, 4u, 4u, 4u, 4u,
-        4u, 3u, 3u, 3u, 3u, 3u, 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u,
-        2u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u,
-    };
-    return (int)(((int64_t)sample * gain[tl & 0xffu]) >> 16);
-}
+static const uint32_t tl_gain[256] = {
+    65536u, 62758u, 60080u, 57533u, 55093u, 52757u, 50506u, 48365u, 46341u, 44376u, 42483u, 40682u, 38956u, 37304u, 35713u, 34199u,
+    32768u, 31379u, 30040u, 28766u, 27546u, 26378u, 25253u, 24182u, 23170u, 22188u, 21241u, 20341u, 19478u, 18652u, 17856u, 17099u,
+    16384u, 15689u, 15020u, 14383u, 13773u, 13189u, 12626u, 12091u, 11585u, 11094u, 10620u, 10170u, 9739u, 9326u, 8928u, 8549u,
+    8192u, 7844u, 7510u, 7191u, 6886u, 6594u, 6313u, 6045u, 5792u, 5547u, 5310u, 5085u, 4869u, 4663u, 4464u, 4274u,
+    4096u, 3922u, 3755u, 3595u, 3443u, 3297u, 3156u, 3022u, 2896u, 2773u, 2655u, 2542u, 2434u, 2331u, 2232u, 2137u,
+    2048u, 1961u, 1877u, 1797u, 1721u, 1648u, 1578u, 1511u, 1448u, 1386u, 1327u, 1271u, 1217u, 1165u, 1116u, 1068u,
+    1024u, 980u, 938u, 898u, 860u, 824u, 789u, 755u, 724u, 693u, 663u, 635u, 608u, 582u, 558u, 534u,
+    512u, 490u, 469u, 449u, 430u, 412u, 394u, 377u, 362u, 346u, 331u, 317u, 304u, 291u, 279u, 267u,
+    256u, 245u, 234u, 224u, 215u, 206u, 197u, 188u, 181u, 173u, 165u, 158u, 152u, 145u, 139u, 133u,
+    128u, 122u, 117u, 112u, 107u, 103u, 98u, 94u, 90u, 86u, 82u, 79u, 76u, 72u, 69u, 66u,
+    64u, 61u, 58u, 56u, 53u, 51u, 49u, 47u, 45u, 43u, 41u, 39u, 38u, 36u, 34u, 33u,
+    32u, 30u, 29u, 28u, 26u, 25u, 24u, 23u, 22u, 21u, 20u, 19u, 19u, 18u, 17u, 16u,
+    16u, 15u, 14u, 14u, 13u, 12u, 12u, 11u, 11u, 10u, 10u, 9u, 9u, 9u, 8u, 8u,
+    8u, 7u, 7u, 7u, 6u, 6u, 6u, 5u, 5u, 5u, 5u, 4u, 4u, 4u, 4u, 4u,
+    4u, 3u, 3u, 3u, 3u, 3u, 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u,
+    2u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u,
+};
 
-/* 10-bit EG attenuation to linear gain: 64 steps per 6 dB (HLE scale). */
-static int eg_apply(int sample, unsigned atten)
+/* 10-bit EG attenuation to a Q16 gain: 64 steps per 6 dB (HLE scale), silence at the last step. */
+#define EG_GAIN(a) ((a) >= 1023u ? 0u : \
+    (65536u >> ((a) >> 6)) - ((65536u >> ((a) >> 6)) - (65536u >> (((a) >> 6) + 1u))) * ((a) & 63u) / 64u)
+#define EG_GAIN4(a) EG_GAIN(a), EG_GAIN((a) + 1u), EG_GAIN((a) + 2u), EG_GAIN((a) + 3u)
+#define EG_GAIN16(a) EG_GAIN4(a), EG_GAIN4((a) + 4u), EG_GAIN4((a) + 8u), EG_GAIN4((a) + 12u)
+#define EG_GAIN64(a) EG_GAIN16(a), EG_GAIN16((a) + 16u), EG_GAIN16((a) + 32u), EG_GAIN16((a) + 48u)
+#define EG_GAIN256(a) EG_GAIN64(a), EG_GAIN64((a) + 64u), EG_GAIN64((a) + 128u), EG_GAIN64((a) + 192u)
+static const uint32_t eg_gain[1024] = { EG_GAIN256(0u), EG_GAIN256(256u), EG_GAIN256(512u), EG_GAIN256(768u) };
+
+/* A 16-bit sample by a Q16 gain of at most one: 32 bits hold the product. */
+static inline int gain_apply(int sample, uint32_t gain)
 {
-    if (atten >= 1023u) return 0;
-    const unsigned sh = atten >> 6;
-    if (sh >= 16u) return 0;
-    const uint32_t hi = 65536u >> sh;
-    const uint32_t lo = 65536u >> (sh + 1u);
-    const uint32_t g = hi - (hi - lo) * (atten & 63u) / 64u;
-    return (int)(((int64_t)sample * g) >> 16);
+    return (sample * (int)gain) >> 16;
 }
 
 /* Transition times over the whole 96 dB, in ms, by effective rate: Sega's table for the AICA, whose envelope generator
@@ -215,8 +214,9 @@ static int pcm_at(Saturn *s, unsigned sa, unsigned lsa, unsigned lea,
    state. */
 typedef struct {
     uint8_t bytes[20], valid;
-    uint8_t sbctl, ssctl, lpctl, pcm8, eghold, lpslnk, ar, sdir, tl, mdl, mdxsl, mdysl, lfore, plfows, plfos, alfows, alfos;
+    uint8_t sbctl, ssctl, lpctl, pcm8, eghold, lpslnk, sdir, mdl, mdxsl, mdysl, lfore, plfows, plfos, alfows, alfos;
     unsigned sa, lsa, lea;
+    uint32_t flip, tl_gain;                         /* flip: SBCTL over two big-endian samples */
     uint32_t lfo_inc, inc, dl;                      /* dl: the level that ends decay 1, Q16 */
     uint32_t attack, decay1, decay2, release;       /* eg_rise[] / eg_fall[] */
 } SlotRegs;
@@ -231,17 +231,19 @@ static void slot_decode(SlotRegs *r, const uint8_t *sl)
     int oct = (int)((sl[0x10] >> 3) & 0xfu);
     if (oct >= 8) oct -= 16;
     r->sbctl = (w0 >> 9) & 3u; r->ssctl = (w0 >> 7) & 3u; r->lpctl = (w0 >> 5) & 3u; r->pcm8 = (w0 >> 4) & 1u;
+    r->flip = r->pcm8 ? (r->sbctl & 1u ? 0x7f7fu : 0u) ^ (r->sbctl & 2u ? 0x8080u : 0u)
+                      : (r->sbctl & 1u ? 0x7fff7fffu : 0u) ^ (r->sbctl & 2u ? 0x80008000u : 0u);
     r->sa = ((w0 & 0xfu) << 16) | ((uint32_t)sl[2] << 8) | sl[3];
     r->lsa = ((unsigned)sl[4] << 8) | sl[5];
     r->lea = ((unsigned)sl[6] << 8) | sl[7];
-    r->eghold = (w8 >> 5) & 1u; r->ar = w8 & 0x1fu;
+    r->eghold = (w8 >> 5) & 1u;
     r->attack = eg_rise[eg_rate_index(w8 & 0x1fu, krs, oct, fns)];
     r->decay1 = eg_fall[eg_rate_index((w8 >> 6) & 0x1fu, krs, oct, fns)];
     r->decay2 = eg_fall[eg_rate_index((w8 >> 11) & 0x1fu, krs, oct, fns)];
     r->release = eg_fall[eg_rate_index(w10 & 0x1fu, krs, oct, fns)];
     r->dl = (uint32_t)(((w10 >> 5) & 0x1fu) << 5) << 16;
     r->lpslnk = (w10 >> 14) & 1u;
-    r->sdir = sl[12] & 1u; r->tl = sl[13];
+    r->sdir = sl[12] & 1u; r->tl_gain = tl_gain[sl[13]];
     r->mdl = (w14 >> 12) & 0xfu; r->mdxsl = (w14 >> 6) & 0x3fu; r->mdysl = w14 & 0x3fu;
     r->lfore = (w12 >> 15) & 1u; r->lfo_inc = lfo_phase_inc((w12 >> 10) & 0x1fu);
     r->plfows = (w12 >> 8) & 3u; r->plfos = (w12 >> 5) & 7u; r->alfows = (w12 >> 3) & 3u; r->alfos = w12 & 7u;
@@ -269,19 +271,23 @@ static inline int source_pcm(Saturn *s, unsigned n, const SlotRegs *r, const int
         const uint8_t *const ram = s->state.sound;
         const uint32_t at = r->sa + (uint32_t)idx * (r->pcm8 ? 1u : 2u);
         if (r->pcm8) {
-            const uint8_t flip = (uint8_t)((r->sbctl & 1u ? 0x7fu : 0u) ^ (r->sbctl & 2u ? 0x80u : 0u));
-            a = (int)(int8_t)(ram[at & 0x7ffffu] ^ flip) * 256;
-            b = (int)(int8_t)(ram[(at + 1u) & 0x7ffffu] ^ flip) * 256;
+            const uint32_t w = ((uint32_t)ram[at & 0x7ffffu] << 8 | ram[(at + 1u) & 0x7ffffu]) ^ r->flip;
+            a = (int16_t)(w & 0xff00u);
+            b = (int16_t)(w << 8);
         } else {
-            const uint16_t flip = (uint16_t)((r->sbctl & 1u ? 0x7fffu : 0u) ^ (r->sbctl & 2u ? 0x8000u : 0u));
-            a = (int)(int16_t)((uint16_t)(ram[at & 0x7ffffu] << 8 | ram[(at + 1u) & 0x7ffffu]) ^ flip);
-            b = (int)(int16_t)((uint16_t)(ram[(at + 2u) & 0x7ffffu] << 8 | ram[(at + 3u) & 0x7ffffu]) ^ flip);
+            const uint8_t *const p = ram + (at & 0x7ffffu);
+            const uint32_t w = ((at & 0x7ffffu) <= 0x7fffcu
+                ? (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]
+                : (uint32_t)p[0] << 24 | (uint32_t)ram[(at + 1u) & 0x7ffffu] << 16 |
+                  (uint32_t)ram[(at + 2u) & 0x7ffffu] << 8 | ram[(at + 3u) & 0x7ffffu]) ^ r->flip;
+            a = (int16_t)(w >> 16);
+            b = (int16_t)w;
         }
     } else {
         a = pcm_at(s, r->sa, r->lsa, r->lea, r->lpctl, r->pcm8, r->sbctl, idx);
         b = pcm_at(s, r->sa, r->lsa, r->lea, r->lpctl, r->pcm8, r->sbctl, idx + 1);
     }
-    return (int)(((int64_t)a * (1024 - (int64_t)frac) + (int64_t)b * frac) >> 10);
+    return (a * (int)(1024u - frac) + b * (int)frac) >> 10;
 }
 
 void saturn_scsp_sound_sample(void *saturn)
@@ -289,11 +295,16 @@ void saturn_scsp_sound_sample(void *saturn)
     static _Thread_local SlotRegs decoded[32];
     Saturn *s = saturn;
     if (!s) return;
+    /* what the voices played before, for those modulated by another (MDL 5 and up) */
     int16_t old_last[32], old_prev[32];
-    for (unsigned n = 0; n < 32u; n++) {
-        old_last[n] = s->state.scsp_snd.slot[n].hist_last;
-        old_prev[n] = s->state.scsp_snd.slot[n].hist_prev;
-    }
+    int modulated = 0;
+    for (uint32_t on = s->state.snd.slot_on; on && !modulated; on &= on - 1u)
+        modulated = s->state.scsp[(unsigned)__builtin_ctz(on) * 0x20u + 14u] >= 0x50u;
+    if (modulated)
+        for (unsigned n = 0; n < 32u; n++) {
+            old_last[n] = s->state.scsp_snd.slot[n].hist_last;
+            old_prev[n] = s->state.scsp_snd.slot[n].hist_prev;
+        }
 
     for (unsigned n = 0; n < 32u; n++) {
         SaturnScspSlot *st = &s->state.scsp_snd.slot[n];
@@ -329,8 +340,9 @@ void saturn_scsp_sound_sample(void *saturn)
             if (!l) l = (uint16_t)(0x5a5au ^ (n * 0x9e37u));
             st->lfo_noise = l;
         }
-        st->lfo_am = lfo_am_wave(r->alfows, st->lfo_phase, st->lfo_noise);
-        st->lfo_pm = lfo_pm_wave(r->plfows, st->lfo_phase, st->lfo_noise);
+        /* the waves are read below only, by a voice that uses them */
+        if (r->alfos) st->lfo_am = lfo_am_wave(r->alfows, st->lfo_phase, st->lfo_noise);
+        if (r->plfos) st->lfo_pm = lfo_pm_wave(r->plfows, st->lfo_phase, st->lfo_noise);
 
         /* Envelope generator update: attack -> decay1 -> decay2 -> release. */
         uint32_t eg_total = ((uint32_t)st->eg_atten << 16) | st->eg_frac;
@@ -379,7 +391,7 @@ void saturn_scsp_sound_sample(void *saturn)
         }
 
         if (!sdir) {
-            value = tl_apply(value, r->tl);
+            value = gain_apply(value, r->tl_gain);
             /* EGHOLD: the attack lasts as long, at full level */
             unsigned atten = r->eghold && st->eg_state == SCSP_EG_ATTACK ? 0u : st->eg_atten;
             if (r->alfos) {
@@ -387,10 +399,8 @@ void saturn_scsp_sound_sample(void *saturn)
                 atten += add;
                 if (atten > 0x3ffu) atten = 0x3ffu;
             }
-            value = eg_apply(value, atten);
+            value = gain_apply(value, eg_gain[atten]);
         }
-        if (value > 32767) value = 32767;
-        if (value < -32768) value = -32768;
         st->sample = (int16_t)value;
         st->hist_prev = st->hist_last;
         st->hist_last = st->sample;
