@@ -271,6 +271,10 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     // SATURN_PADS=file.p1: replays a movie (tools/saturn_bkm.py output: 2 bytes per frame, little-endian libretro
     // joypad bits) on pad 1
     FILE *movie = getenv("SATURN_PADS") ? fopen(getenv("SATURN_PADS"), "rb") : NULL;
+    // SATURN_WINDOW_PADS=FILE.pads: a --pads timeline (8 bytes per frame, 3D pad) played in the window; the player's own
+    // pad takes over when it ends
+    FILE *timeline = getenv("SATURN_WINDOW_PADS") ? fopen(getenv("SATURN_WINDOW_PADS"), "rb") : NULL;
+    if (getenv("SATURN_WINDOW_PADS") && !timeline) { perror(getenv("SATURN_WINDOW_PADS")); return 2; }
     const int pace = getenv("DEEPEEL_NO_PACE") == NULL;
     // DEEPEEL_SATURN_MAX_FRAMES=N: leave the play loop after N frames (measured runs, state dumps).
     const uint64_t max_frames = getenv("DEEPEEL_SATURN_MAX_FRAMES") ? strtoull(getenv("DEEPEEL_SATURN_MAX_FRAMES"), NULL, 0) : 0;
@@ -296,6 +300,21 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         const uint64_t frame = s->state.frame;
         if (max_frames && s->state.frame >= max_frames) break;
         const unsigned draw_fb = s->state.vdp1_draw_fb;
+        if (timeline) {
+            uint8_t r[8];
+            if (fread(r, 1, sizeof r, timeline) == sizeof r) {
+                s->state.pad[0] = (uint16_t)(r[0] | r[1] << 8);
+                s->state.pad[1] = 0;
+                s->state.pad3d_enabled = 1;
+                memcpy(s->state.pad3d_axes, r + 2, 4);
+            } else {
+                fprintf(stderr, "pad timeline ended at frame %llu\n", (unsigned long long)s->state.frame);
+                fclose(timeline);
+                timeline = NULL;
+                s->state.pad[0] = 0;
+                s->state.pad3d_enabled = 0;
+            }
+        }
         const uint64_t step_started = audit || trace ? window_mono_ns() : 0;
         if (saturn_run(s, 4000000u, frame + 1) < 4000000u && s->state.frame == frame) {
             fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.sh2[0].cpu.stop), (unsigned)s->state.sh2[0].cpu.pc);
@@ -331,7 +350,7 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
                     if ((b[0] | b[1] << 8) & (1u << i) && lr_to_pad[i] != 0xff) pad |= (uint16_t)(1u << lr_to_pad[i]);
             if (++shown % 600 == 0) fprintf(stderr, "movie frame %lu\n", shown);
         }
-        s->state.pad[0] = pad;
+        if (!timeline) s->state.pad[0] = pad;
         capture_frames(&p, s->state.frame);
         const uint64_t present_started = audit || trace ? window_mono_ns() : 0;
         if (!present(&p, title)) { status = 2; break; }
