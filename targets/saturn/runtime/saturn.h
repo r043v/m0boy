@@ -572,6 +572,7 @@ int saturn_step(Saturn *s);
  * than asked with the frame not reached means the CPU stopped. */
 uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame);
 #ifdef SATURN_PORT
+int saturn_copy_block(Saturn *s, uint32_t dst, uint32_t src, uint32_t count);
 void saturn_port_ram_changed(Saturn *s, uint32_t offset, uint32_t bytes);   /* a device wrote the work RAM */
 #endif
 uint32_t saturn_next_event(const Saturn *s);   /* cycles to the next device event */

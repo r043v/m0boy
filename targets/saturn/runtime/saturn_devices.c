@@ -67,6 +67,10 @@ static void vdp2reg_set(Saturn *s, unsigned index, uint8_t value)
 
 static uint32_t peek32(const Saturn *s, uint32_t addr)
 {
+    if (addr - SATURN_SCU <= sizeof s->state.scu - 4u) {   // the SCU's registers, read at every line
+        const uint8_t *at = s->state.scu + (addr - SATURN_SCU);
+        return (uint32_t)at[0] << 24 | (uint32_t)at[1] << 16 | (uint32_t)at[2] << 8 | at[3];
+    }
     uint32_t value = 0;
     for (unsigned i = 0; i < 4; i++) value = (value << 8) | saturn_peek(s, addr + i);
     return value;
@@ -303,6 +307,12 @@ static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint
     const int port = saturn_cd_is_data_port(src);
     if ((src | dst) & (burst_width - 1)) return -1;
     dma_halt(s, src, dst, count);
+#ifdef SATURN_PORT
+    if (write_add == burst_width && (add & 0x100) && !port && !s->copy && saturn_copy_block(s, dst, src, count)) {
+        saturn_cache_invalidate(s, dst, count);
+        return 0;
+    }
+#endif
     for (uint32_t off = 0; off < count; off += burst_width) {
         // The transfer count is in bytes. The last bus access can write a partial word.
         const unsigned remaining = count - off;

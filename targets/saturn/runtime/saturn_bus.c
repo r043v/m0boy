@@ -249,6 +249,40 @@ void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value)
 #endif
 }
 
+#ifdef SATURN_PORT
+static uint8_t *copy_target(Saturn *s, uint32_t addr, uint32_t count)
+{
+#define REGION(base, member) if (addr - (base) < sizeof s->state.member) return count <= sizeof s->state.member - (addr - (base)) ? s->state.member + (addr - (base)) : NULL
+    REGION(0x05a00000u, sound);
+    REGION(SATURN_VDP1, vdp1);
+    if (!s->view.collecting) { REGION(SATURN_VDP2, vdp2); }
+#undef REGION
+    for (unsigned high = 0; high < 2; high++) {
+        const uint32_t at = addr - (high ? SATURN_WRAM_H : SATURN_WRAM_L);
+        if (at < SATURN_WRAM_SIZE) return count <= SATURN_WRAM_SIZE - at ? s->state.wram + high * SATURN_WRAM_SIZE + at : NULL;
+    }
+    return NULL;
+}
+
+/* The bytes of a transfer from the work RAM to a memory, all at once: 0 when it takes the byte path (registers, colour
+ * RAM, a range that overlaps itself or leaves its memory).  The port keeps no memory hash to update. */
+int saturn_copy_block(Saturn *s, uint32_t dst, uint32_t src, uint32_t count)
+{
+    const uint8_t *wram = s->state.wram, *wram_end = wram + sizeof s->state.wram;
+    const uint8_t *from = copy_target(s, src, count);
+    uint8_t *to = copy_target(s, dst, count);
+    if (!from || !to || from < wram || from >= wram_end || (from < to + count && to < from + count)) return 0;
+    memcpy(to, from, count);
+    if (to < wram || to >= wram_end) return 1;
+    s->trace_valid = 0;
+    s->wram_stamp++;
+    const uint32_t at = (uint32_t)(to - wram);
+    for (uint32_t line = at >> 5; line <= (at + count - 1u) >> 5; line++)
+        if (s->port.code[line]) { saturn_port_ram_changed(s, at, count); break; }
+    return 1;
+}
+#endif
+
 void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value)
 {
     // the slave's on-chip block hashes at the same address as the master's
