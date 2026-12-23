@@ -322,7 +322,7 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         if (a - SATURN_VDP1_FB < 2u * 0x40000u) {
             unsigned buffer = s->state.vdp1_draw_fb;
             if (s->access_vdp1) s->access_vdp1(s->user, buffer, SATURN_VDP1_WRITE);
-            saturn_vdp1_wait(s, buffer);
+            saturn_vdp1_own(s, buffer);
             uint8_t *byte = &s->state.framebuffer[buffer][(a - SATURN_VDP1_FB) & 0x3ffffu];
             const size_t hash = offsetof(SaturnStateDump, framebuffer) + (size_t)(byte - s->state.framebuffer[0]);
             if (*byte != value) s->state.memory_hash ^= byte_hash(hash, *byte) ^ byte_hash(hash, value);

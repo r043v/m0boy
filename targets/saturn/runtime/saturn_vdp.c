@@ -166,6 +166,8 @@ typedef struct {
     unsigned cur_cmd;             // diagnostic: command address the current draw belongs to
     unsigned long drawn;          // diagnostic: pixels plotted for the current command
     int stat;                     // diagnostic: log per-command pixel counts and cost
+    const SaturnVdp1Device *device;   // set: the shapes go there, nothing is drawn here
+    unsigned buffer;              // the frame buffer the device draws into
 } V1;
 
 // Saturnus charges one cycle for every pixel the rasteriser steps over, plus five when the
@@ -453,8 +455,36 @@ static unsigned v1_row_stepped(const uint8_t *m, unsigned format, unsigned base,
     return stepped;
 }
 
+// Hands a quad (or a line: two corners) to the device, in the layout of saturn_vdp.h.
+static int v1_has_end_code(const uint8_t *vram, uint32_t src, unsigned tw, unsigned th, unsigned format);
+static void v1_shape(V1 *v, const int *p, unsigned corners, unsigned kind, unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, unsigned grda)
+{
+    if (kind == SATURN_VDP1_TEXTURED && (!tw || !th)) return;
+    uint32_t w[SATURN_VDP1_SHAPE_WORDS] = {0};
+    int x0 = p[0], y0 = p[1], x1 = x0, y1 = y0;
+    for (unsigned i = 0; i < corners; i++) {
+        const int x = p[i * 2], y = p[i * 2 + 1];
+        w[i] = ((unsigned)x & 0xffff) | (unsigned)y << 16;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+    }
+    if (x1 < 0 || y1 < 0 || x0 > v->sys_x || y0 > v->sys_y || x0 > 511 || y0 > 255) return;
+    if (kind == SATURN_VDP1_TEXTURED && !(pmod & 0x80) && !v1_has_end_code(v->vram, src & VRAM_MASK, tw, th, pmod >> 3 & 7)) pmod |= 0x80;
+    w[4] = ctrl | pmod << 16; w[5] = colr | kind << 16;
+    w[6] = (src & VRAM_MASK) | (v->eos ? 0x80000000u : 0); w[7] = tw | th << 16;
+    if (kind != SATURN_VDP1_LINE && (pmod & 7) == 4)
+        for (unsigned i = 0; i < 4; i++) w[8 + i / 2] |= r16(v->vram, (grda + i * 2) & VRAM_MASK) << (i & 1) * 16;
+    w[10] = (unsigned)v->sys_x | (unsigned)v->sys_y << 16;
+    w[11] = (unsigned)v->usr_x0 | (unsigned)v->usr_y0 << 16; w[12] = (unsigned)v->usr_x1 | (unsigned)v->usr_y1 << 16;
+    w[13] = ((unsigned)x0 & 0xffff) | (unsigned)y0 << 16; w[14] = ((unsigned)x1 & 0xffff) | (unsigned)y1 << 16;
+    v->device->shape(v->device->user, v->buffer, w);
+}
+
 static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, int textured, unsigned grda)
 {
+    if (v->device) { v1_shape(v, p, 4, textured ? SATURN_VDP1_TEXTURED : SATURN_VDP1_PLAIN, ctrl, pmod, colr, src, tw, th, grda); return; }
     if (textured && (!tw || !th)) return;
     int gouraud = (pmod & 7) == 4;
     unsigned shade[4];
@@ -629,6 +659,7 @@ static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigne
 
 static void v1_line(V1 *v, int x0, int y0, int x1, int y1, unsigned pmod, unsigned col)
 {
+    if (v->device) { const int p[4] = {x0, y0, x1, y1}; v1_shape(v, p, 2, SATURN_VDP1_LINE, 6, pmod, col, 0, 0, 0, 0); return; }
     const int n = imax(iabs(x1 - x0), iabs(y1 - y0));
     v->cost += 2 + 12 + (unsigned)(n + 1) * v1_pixel_cost(pmod);   // CMD_Line setup + DrawLine + stepped pixels
     if (!v->fb) return;
@@ -853,7 +884,7 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
         }
         st->vdp1_cur = next & VRAM_MASK;
     }
-    if (result) { st->vdp1_drawing = 0; if (threaded) v1w_kick(); }
+    if (result) { st->vdp1_drawing = 0; if (threaded) { v1w_flush(); v1w_kick(); } }
     if (diag) {
         if (dbg) v1d.cpu_ns += vdp_mono_ns() - call_ns;
         if (result) {

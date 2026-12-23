@@ -507,6 +507,7 @@ void saturn_port_coverage(const char *path);   // the profile the interpreted ad
 
 /* VDP1 drawing on a second thread (saturn_vdp.h): before touching a frame buffer, and after a store in the VDP1 memory. */
 void saturn_vdp1_wait(const Saturn *s, unsigned buffer);
+void saturn_vdp1_own(const Saturn *s, unsigned buffer);   /* wait, then the caller writes the frame buffer */
 void saturn_vdp1_stored(const Saturn *s, uint32_t at, uint32_t count);
 
 // event kinds reported through Saturn.ev (the declaration with the meaning of a/b/v is in deepeel's saturn_machine.c)

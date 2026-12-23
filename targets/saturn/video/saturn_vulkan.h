@@ -24,6 +24,11 @@ int saturn_vulkan_erase_vdp1(SaturnVulkan *v, unsigned buffer, unsigned y0, unsi
                              unsigned x0, unsigned x1, unsigned rot8, unsigned fill);
 int saturn_vulkan_access_vdp1(SaturnVulkan *v, unsigned buffer,
                                uint8_t *framebuffer, SaturnVdp1Access access);
+// The VDP1 thread of the runtime draws on this device (saturn_vdp.h): its shapes, without waiting for them.  The other
+// way in, saturn_vulkan_draw_vdp1 and its two companions above, interprets the list on the GPU and waits for the
+// list before.  Not both at once; detach before saturn_vulkan_close.
+int saturn_vulkan_attach_vdp1(SaturnVulkan *v, Saturn *s);
+void saturn_vulkan_detach_vdp1(SaturnVulkan *v, Saturn *s);
 int saturn_vulkan_render(SaturnVulkan *video, const Saturn *saturn,
                            uint16_t *sprites, uint32_t *argb,
                            unsigned *width, unsigned *height);

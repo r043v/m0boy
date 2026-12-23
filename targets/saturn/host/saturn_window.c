@@ -185,6 +185,11 @@ static void access_vdp1(void *user, unsigned buffer, SaturnVdp1Access access)
         fprintf(stderr, "Saturn VDP1: Vulkan framebuffer readback failed\n");
 }
 
+// The CPU thread shows more frames per second unpaced on an integrated GPU; the GPU takes a quarter of the CPU work away.
+#ifndef SATURN_VDP1_VULKAN_DEFAULT
+#define SATURN_VDP1_VULKAN_DEFAULT "0"
+#endif
+
 // Gives the screen back to the software path, the VDP1 buffers with it.
 static void drop_vulkan(Player *p)
 {
@@ -193,6 +198,7 @@ static void drop_vulkan(Player *p)
         access_vdp1(p, 0, SATURN_VDP1_READ);
         access_vdp1(p, 1, SATURN_VDP1_READ);
     }
+    saturn_vulkan_detach_vdp1(p->video, p->saturn);
     p->saturn->draw_vdp1 = NULL;
     p->saturn->access_vdp1 = NULL;
     saturn_vulkan_close(p->video);
@@ -221,6 +227,7 @@ static int present(Player *p, const char *title)
         if (saturn_vulkan_render(p->video, p->saturn, NULL, NULL, &w, &h)) return 1;
         fprintf(stderr, "Saturn video: Vulkan frame failed, using software\n");
         drop_vulkan(p);
+        saturn_vdp1_thread(p->saturn, 1);
     }
 #endif
     if (!p->window && !open_software(p, title)) return 0;
@@ -256,23 +263,23 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
 {
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 2; }
     Player p = { .saturn = s, .mode = pc_display_default(PC_DISPLAY_FIT) };
+    int on_device = 0;
 #ifdef SATURN_HOST_VULKAN
     const char *backend = getenv("DEEPEEL_SATURN_VIDEO");
     // an observer already owns the runtime's user pointer: leave the GPU hooks off
     if (!s->observe && (!backend || strcmp(backend, "software"))) p.video = saturn_vulkan_create_window(title);
     if (p.video) {
         s->user = &p;
-        const char *vdp1 = getenv("DEEPEEL_SATURN_VDP1_VULKAN");   // "0": software VDP1 rasterizer
-#ifdef SATURN_PORT
-        // a list takes the GPU longer than the CPU at the machine's own resolution, and a port has no time to hide it in
-        if (!vdp1) vdp1 = "0";
-#endif
-        if (!vdp1 || strcmp(vdp1, "0")) { s->draw_vdp1 = draw_vdp1; s->access_vdp1 = access_vdp1; }
+        // who draws the VDP1: "0" the CPU, "1" the GPU behind the drawing thread, "list" the GPU reading the list itself
+        const char *vdp1 = getenv("DEEPEEL_SATURN_VDP1_VULKAN");
+        if (!vdp1) vdp1 = SATURN_VDP1_VULKAN_DEFAULT;
+        if (!strcmp(vdp1, "list")) { s->draw_vdp1 = draw_vdp1; s->access_vdp1 = access_vdp1; }
+        else if (strcmp(vdp1, "0")) on_device = saturn_vulkan_attach_vdp1(p.video, s);
         fprintf(stderr, "Saturn video: Vulkan\n");
     }
 #endif
     const char *vdp1_thread = getenv("SATURN_VDP1_THREAD");   // "0": the VDP1 draws on the machine's own thread
-    saturn_vdp1_thread(s, !vdp1_thread || strcmp(vdp1_thread, "0"));
+    if (!on_device) saturn_vdp1_thread(s, !vdp1_thread || strcmp(vdp1_thread, "0"));
     if (sound && !s->observe && SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
         const SDL_AudioSpec format = { .freq = 44100, .format = AUDIO_S16SYS, .channels = 2, .samples = 512 };
         p.audio = SDL_OpenAudioDevice(NULL, 0, &format, NULL, 0);

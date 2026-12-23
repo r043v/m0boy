@@ -2,6 +2,8 @@
 #include "saturn_vdp.h"
 #include "saturn_capture_spirv.h"
 #include "saturn_vdp1_spirv.h"
+#include "saturn_vdp1_rows_spirv.h"
+#include "saturn_vdp1_shapes_spirv.h"
 #include "saturn_vdp2_spirv.h"
 
 #ifdef SATURN_VULKAN_PRESENT
@@ -14,6 +16,8 @@
 #include <SDL_vulkan.h>
 #endif
 
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -31,7 +35,17 @@ enum {
     HOST_SPRITES = 1u << 2,
 };
 
+static int queue_submit(SaturnVulkan *v, const VkSubmitInfo *submit, VkFence fence);
+static int allocate_buffer(SaturnVulkan *v, VkDeviceSize size, VkBufferUsageFlags usage,
+                           VkMemoryPropertyFlags properties, VkBuffer *buffer, VkDeviceMemory *memory);
+static void upload_bytes(uint8_t *dst, const uint8_t *src, size_t size);
+#define SATURN_VULKAN_VDP1_TYPES
+#include "saturn_vulkan_vdp1.h"
+#undef SATURN_VULKAN_VDP1_TYPES
+
 struct SaturnVulkan {
+    Shapes shapes;             // the VDP1 thread's device
+    pthread_mutex_t submits;   // the queue: that thread and the caller's both submit
     VkInstance instance;
     VkPhysicalDevice physical;
     VkDevice device;
@@ -53,7 +67,7 @@ struct SaturnVulkan {
     VkDescriptorPool descriptors;
     VkDescriptorSet set;
     VkPipelineLayout layout;
-    VkPipeline vdp1, vdp2, capture;
+    VkPipeline vdp1, vdp1_rows, vdp1_shapes, vdp2, capture;
     VkCommandPool commands;
     VkCommandBuffer command;
     VkFence fence;
@@ -75,6 +89,16 @@ struct SaturnVulkan {
     uint32_t family;
 #endif
 };
+
+static int queue_submit(SaturnVulkan *v, const VkSubmitInfo *submit, VkFence fence)
+{
+    pthread_mutex_lock(&v->submits);
+    const VkResult result = vkQueueSubmit(v->queue, 1, submit, fence);
+    pthread_mutex_unlock(&v->submits);
+    return result == VK_SUCCESS;
+}
+
+#include "saturn_vulkan_vdp1.h"
 
 uint64_t saturn_vulkan_wait_ns(const SaturnVulkan *v)
 {
@@ -282,8 +306,8 @@ static int open_buffer(SaturnVulkan *v)
 
 static int open_descriptors(SaturnVulkan *v)
 {
-    VkDescriptorSetLayoutBinding bindings[4] = {0};
-    for (uint32_t i = 0; i < 4; ++i) {
+    VkDescriptorSetLayoutBinding bindings[5] = {0};
+    for (uint32_t i = 0; i < 5; ++i) {
         bindings[i].binding = i;
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[i].descriptorCount = 1;
@@ -291,11 +315,11 @@ static int open_descriptors(SaturnVulkan *v)
     }
     const VkDescriptorSetLayoutCreateInfo layout = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 4, .pBindings = bindings,
+        .bindingCount = 5, .pBindings = bindings,
     };
     if (vkCreateDescriptorSetLayout(v->device, &layout, NULL, &v->bindings) != VK_SUCCESS) return 0;
 
-    const VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 };
+    const VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 };
     const VkDescriptorPoolCreateInfo pool = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size,
@@ -312,16 +336,17 @@ static int open_descriptors(SaturnVulkan *v)
         { v->buffer, v->sprite_offset, 3 * SPRITE_BYTES },
         { v->buffer, v->frame_offset, FRAME_BYTES + SATURN_VULKAN_CAPTURE_BYTES },
         { v->buffer, v->vdp1_offset, VDP1_BYTES },
+        { v->shapes.local, 0, VK_WHOLE_SIZE },
     };
-    VkWriteDescriptorSet writes[4] = {0};
-    for (uint32_t i = 0; i < 4; ++i) {
+    VkWriteDescriptorSet writes[5] = {0};
+    for (uint32_t i = 0; i < 5; ++i) {
         writes[i] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = v->set, .dstBinding = i,
             .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             .pBufferInfo = &buffers[i],
         };
     }
-    vkUpdateDescriptorSets(v->device, 4, writes, 0, NULL);
+    vkUpdateDescriptorSets(v->device, 5, writes, 0, NULL);
     return 1;
 }
 
@@ -357,6 +382,8 @@ static int open_pipeline(SaturnVulkan *v, uint32_t family)
     if (vkCreatePipelineLayout(v->device, &layout, NULL, &v->layout) != VK_SUCCESS) return 0;
 
     if (!create_pipeline(v, saturn_vdp1_spirv, sizeof saturn_vdp1_spirv, &v->vdp1) ||
+        !create_pipeline(v, saturn_vdp1_rows_spirv, sizeof saturn_vdp1_rows_spirv, &v->vdp1_rows) ||
+        !create_pipeline(v, saturn_vdp1_shapes_spirv, sizeof saturn_vdp1_shapes_spirv, &v->vdp1_shapes) ||
         !create_pipeline(v, saturn_vdp2_spirv, sizeof saturn_vdp2_spirv, &v->vdp2) ||
         !create_pipeline(v, saturn_capture_spirv, sizeof saturn_capture_spirv, &v->capture)) return 0;
 
@@ -378,6 +405,7 @@ static SaturnVulkan *create_video(const char *title)
 {
     SaturnVulkan *v = calloc(1, sizeof *v);
     if (!v) return NULL;
+    pthread_mutex_init(&v->submits, NULL);
 #ifdef SATURN_VULKAN_PRESENT
     if (title && !saturn_present_window(&v->present, title)) {
         free(v);
@@ -390,7 +418,8 @@ static SaturnVulkan *create_video(const char *title)
     }
 #endif
     uint32_t family;
-    if (open_device(v, &family) && open_buffer(v) && open_descriptors(v) && open_pipeline(v, family)) {
+    if (open_device(v, &family) && open_buffer(v) && open_batch_memory(v) && open_descriptors(v) &&
+        open_pipeline(v, family) && open_batches(v, family)) {
 #ifdef SATURN_VULKAN_PRESENT
         if (!title || saturn_present_init(&v->present, v->physical, v->device)) return v;
 #else
@@ -465,9 +494,12 @@ void saturn_vulkan_close(SaturnVulkan *v)
     saturn_present_close(&v->present, v->instance, v->device);
 #endif
     if (v->device) {
+        close_batches(v);
         vkDestroyFence(v->device, v->fence, NULL);
         vkDestroyCommandPool(v->device, v->commands, NULL);
         vkDestroyPipeline(v->device, v->vdp1, NULL);
+        vkDestroyPipeline(v->device, v->vdp1_rows, NULL);
+        vkDestroyPipeline(v->device, v->vdp1_shapes, NULL);
         vkDestroyPipeline(v->device, v->vdp2, NULL);
         vkDestroyPipeline(v->device, v->capture, NULL);
         vkDestroyPipelineLayout(v->device, v->layout, NULL);
@@ -481,6 +513,7 @@ void saturn_vulkan_close(SaturnVulkan *v)
         vkDestroyDevice(v->device, NULL);
     }
     if (v->instance) vkDestroyInstance(v->instance, NULL);
+    pthread_mutex_destroy(&v->submits);
     free(v);
 }
 
@@ -544,7 +577,11 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     const unsigned tvmd = (view_regs[0] << 8) | view_regs[1];
     const unsigned vres = (tvmd >> 4) & 3;
     const unsigned visible = state->vdp1_draw_fb ^ 1u;
-    const unsigned bank = v->resident_vdp1 & (1u << visible) ? 1u + visible : 0u;
+    const int on_device = v->shapes.attached && saturn_vdp1_on_device(s, visible);
+    const unsigned bank = on_device || v->resident_vdp1 & (1u << visible) ? 1u + visible : 0u;
+    const unsigned drawn = atomic_load(&v->shapes.drawn[visible]);
+    const int redrawn = on_device && drawn != v->shapes.composed[visible];
+    if (redrawn) v->shapes.composed[visible] = drawn;
     const VkDeviceSize sprite_offset = v->sprite_offset + bank * SPRITE_BYTES;
     const uint32_t dimensions[] = {
         ((tvmd & 1) ? 352u : 320u) * ((tvmd & 2) ? 2u : 1u),
@@ -596,7 +633,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         v->uploaded_vdp1 = 1;
     }
     uploads += sprite_uploads;
-    const int sprite_changed = sprite_uploads || v->sprite_bank != bank;
+    const int sprite_changed = sprite_uploads || redrawn || v->sprite_bank != bank;
     v->sprite_bank = bank;
     if (v->erase_pending_mask & (1u << visible)) v->frame_valid = 0;   // the erase lands in this frame
     const int compose = display_on && (!v->frame_valid || vdp2_changed || sprite_changed);
@@ -615,7 +652,9 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
 #ifdef SATURN_VULKAN_PRESENT
     if (window && (compose || !v->present.displayed || v->present.display_on != display_on ||
                    v->present.refresh || v->present.rebuild)) {
+        pthread_mutex_lock(&v->submits);   // a resized window waits for the queue
         presenting = saturn_present_acquire(&v->present, v->physical, v->device, v->family);
+        pthread_mutex_unlock(&v->submits);
         if (presenting < 0) return 0;
         if (!presenting) v->present.refresh = 1;
     }
@@ -722,11 +761,14 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         submit.pSignalSemaphores = &v->present.ready[v->present.index];
     }
 #endif
-    if (vkQueueSubmit(v->queue, 1, &submit, v->fence) != VK_SUCCESS) return 0;
+    if (!queue_submit(v, &submit, v->fence)) return 0;
     v->in_flight = 1;
 #ifdef SATURN_VULKAN_PRESENT
     if (presenting) {
-        if (!saturn_present_submit(&v->present, v->queue)) return 0;
+        pthread_mutex_lock(&v->submits);
+        const int shown = saturn_present_submit(&v->present, v->queue);
+        pthread_mutex_unlock(&v->submits);
+        if (!shown) return 0;
         v->present.displayed = 1;
         v->present.display_on = display_on;
         v->present.refresh = 0;
@@ -798,7 +840,7 @@ static int submit_commands(SaturnVulkan *v)
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &v->command,
     };
     if (vkEndCommandBuffer(v->command) != VK_SUCCESS ||
-        vkQueueSubmit(v->queue, 1, &submit, v->fence) != VK_SUCCESS) return 0;
+        !queue_submit(v, &submit, v->fence)) return 0;
     v->in_flight = 1;
     return 1;
 }
