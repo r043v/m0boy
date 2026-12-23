@@ -227,14 +227,10 @@ std::string source_reg(unsigned reg, unsigned bias) {
 std::string alu_body(unsigned op, unsigned rd, unsigned rn, const std::string& rhs,
                      bool flags, const char* carry, unsigned bias = 8) {
     const auto dest = rd == A4_NONE ? "" : rd == 15 ? "uint32_t target = " : fmt("cpu->r[%u] = ", rd);
-    auto body = fmt("    %salu(cpu, %u, %s, %s, %s, %s);\n", dest.c_str(), op,
+    auto body = fmt("    %sgp32_alu(cpu, %u, %s, %s, %s, %s);\n", dest.c_str(), op,
                     source_reg(rn, bias).c_str(), rhs.c_str(), flags && rd != 15 ? "true" : "false", carry);
-    if (rd == 15) {
-        // Read banked operands before restoring status, then align in the restored mode.
-        if (flags) body += "    unsigned bank = bank_index(cpu->cpsr);\n"
-                           "    if (bank) arm920t_set_status(cpu, cpu->spsr[bank]);\n";
-        body += "    branch(cpu, target);\n";
-    }
+    if (rd == 15)
+        body += flags ? "    armv4t_restore(cpu, target);\n" : "    armv4t_jump(cpu, target);\n";
     return body;
 }
 
@@ -254,7 +250,7 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
                 const auto t = armv4t_arm(opcode);
                 condition = t.cond;
                 if (t.op == A4_BX)
-                    body = "    exchange(cpu, " + source_reg(t.rm, 8) + ");\n";
+                    body = "    armv4t_exchange(cpu, " + source_reg(t.rm, 8) + ");\n";
                 if (t.op <= A4_MVN && t.rm == A4_NONE) {
                     const char* carry = t.amount ? (t.imm >> 31 ? "true" : "false") : "(cpu->cpsr & C) != 0";
                     body = alu_body(t.op, t.rd, t.rn, fmt("0x%xu", t.imm), t.flags, carry);
@@ -262,13 +258,10 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
                 if (t.op <= A4_MVN && t.rm != A4_NONE) {
                     const bool reg = t.rs != A4_NONE;
                     const unsigned bias = reg ? 12 : 8;
-                    // shift expects raw fields, including ROR #0 (RRX).
-                    const auto amount = reg ? source_reg(t.rs, 8) + " & 255u" : fmt("%uu", opcode >> 7 & 31);
-                    body = "    bool carry = (cpu->cpsr & C) != 0;\n";
-                    body += fmt("    uint32_t rhs = shift(%s, %u, %s, %s, &carry);\n",
-                                source_reg(t.rm, bias).c_str(), opcode >> 5 & 3,
-                                amount.c_str(), reg ? "true" : "false");
-                    body += alu_body(t.op, t.rd, t.rn, "rhs", t.flags, "carry", bias);
+                    const auto amount = reg ? source_reg(t.rs, 8) : fmt("%uu", unsigned(t.amount));
+                    body = fmt("    Armv4tShift rhs = armv4t_shift(%s, %u, %s, cpu->cpsr);\n",
+                               source_reg(t.rm, bias).c_str(), unsigned(t.shift), amount.c_str());
+                    body += alu_body(t.op, t.rd, t.rn, "rhs.value", t.flags, "rhs.carry", bias);
                 }
                 if (t.op == A4_BL) body = "    cpu->r[14] = pc + 4;\n";
                 if (t.op == A4_B || t.op == A4_BL)
@@ -277,7 +270,7 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
                 const auto t = armv4t_thumb(static_cast<uint16_t>(opcode));
                 condition = t.cond;
                 if (t.op == T4_BX)
-                    body = "    exchange(cpu, " + source_reg(t.rm, 4) + ");\n";
+                    body = "    armv4t_exchange(cpu, " + source_reg(t.rm, 4) + ");\n";
                 if (t.op >= T4_ADD && t.op <= T4_CMP) {
                     static constexpr unsigned ops[] = {A4_ADD, A4_SUB, A4_MOV, A4_CMP};
                     const auto rhs = t.rm == T4_NONE ? fmt("0x%xu", unsigned(t.imm)) : source_reg(t.rm, 4);
@@ -288,14 +281,12 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
                     (t.op >= T4_LSL_REG && t.op <= T4_ASR_REG) || t.op == T4_ROR) {
                     const bool reg = t.rm != T4_NONE;
                     const unsigned type = t.op == T4_ROR ? 3 : t.op - (reg ? T4_LSL_REG : T4_LSL);
-                    const auto amount = reg ? source_reg(t.rm, 4) + " & 255u" : fmt("%uu", unsigned(t.imm));
-                    body = "    bool carry = (cpu->cpsr & C) != 0;\n";
-                    body += fmt("    cpu->r[%u] = shift(%s, %u, %s, %s, &carry);\n",
-                                unsigned(t.rd), source_reg(t.rn, 4).c_str(), type, amount.c_str(), reg ? "true" : "false");
-                    body += fmt("    nz(cpu, cpu->r[%u]);\n", unsigned(t.rd));
-                    body += "    cpu->cpsr = (cpu->cpsr & ~C) | (carry ? C : 0);\n";
+                    const auto amount = reg ? source_reg(t.rm, 4) : fmt("%uu", unsigned(t.imm));
+                    body = fmt("    Armv4tShift rhs = armv4t_shift(%s, %u, %s, cpu->cpsr);\n",
+                               source_reg(t.rn, 4).c_str(), type, amount.c_str());
+                    body += fmt("    cpu->r[%u] = gp32_alu(cpu, 13, 0u, rhs.value, true, rhs.carry);\n", unsigned(t.rd));
                 } else if (t.op == T4_MUL) {
-                    body = fmt("    cpu->r[%u] *= cpu->r[%u];\n    nz(cpu, cpu->r[%u]);\n",
+                    body = fmt("    cpu->r[%u] *= cpu->r[%u];\n    gp32_nz(cpu, cpu->r[%u]);\n",
                                unsigned(t.rd), unsigned(t.rm), unsigned(t.rd));
                 } else if (t.op >= T4_AND && t.op <= T4_MVN) {
                     static constexpr unsigned ops[] = {
@@ -311,10 +302,10 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
                     body = fmt("    cpu->r[15] = (cpu->r[14] + 0x%xu) & ~1u;\n", unsigned(t.imm)) +
                            "    cpu->r[14] = (pc + 2) | 1u;\n";
             }
-            if (body.empty()) body = fmt("    return %s(cpu, 0x%xu, pc);\n", kMode[mode], opcode);
+            if (body.empty()) body = fmt("    return gp32_%s(cpu, 0x%xu, pc);\n", kMode[mode], opcode);
             else body += "    return ARM920T_INSTRUCTION;\n";
             std::string guard;
-            if (condition != 14) guard = fmt("    if (!condition(cpu->cpsr, %u)) return ARM920T_INSTRUCTION;\n", condition);
+            if (condition != 14) guard = fmt("    if (!armv4t_pass(%u, cpu->cpsr)) return ARM920T_INSTRUCTION;\n", condition);
             out += fmt("static Arm920tStep %s_%x(Arm920t *cpu, uint32_t pc)\n{\n", kMode[mode], opcode) + guard +
                    body + "}\n";
         }

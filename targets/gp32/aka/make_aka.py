@@ -99,7 +99,7 @@ def name83(name):
 
 
 # Functions of the runtime a profile shows on the way of a running machine.
-HOT = """arm920t_aot_run mmio_write mmio_read execute$constprop$* memory_full register_at
+HOT = """arm920t_aot_run mmio_write mmio_read gp32_fetched$constprop$* memory_full register_at
 audio_elapse audio_sample iis_scale dma_tick dma_tick$part$* dma_start$part$* irq_update
 rtc_tick_period lcd_line_period note_read decode loop_turns run_ready cold_step$constprop$*
 s3c2400_bus_dma_unit s3c2400_bus_read endian$isra$* sample lcd_line s3c2400_lcd_row
@@ -173,6 +173,10 @@ def main():
         (src / name).unlink(missing_ok=True)
     for name in ("arm920t", "s3c2400", "s3c2400_bus", "gp32_hle", "gp32_exec", "gp32_smc"):
         shutil.copy(RUNTIME / (name + ".c"), src)
+    for header in (TARGETS / "common/runtime").glob("armv4t_*.h"):
+        shutil.copy(header, src)
+    for header in (RUNTIME / "arm920t_v4t.inc", RUNTIME / "arm920t_aot.inc"):
+        shutil.copy(header, src)
     for header in RUNTIME.glob("*.h"):
         shutil.copy(header, src)
     for path in (HERE / "gp32_aka.c", HERE / "gp32_blit.S", HERE / "gp32_blit.h",
@@ -194,11 +198,12 @@ def main():
     for old in src.glob("app_aot*.c"):
         old.unlink()
     if args.aot:
-        # The generated files include arm920t.c to specialize the interpreter.
+        # The generated files include arm920t.c for the shared ARMv4T binding.
         stem = args.aot.name.removesuffix(".c")
         for part in [args.aot, *args.aot.parent.glob(stem + ".part[0-9][0-9][0-9].c")]:
             shutil.copy(part, src / part.name.replace(stem, "app_aot", 1))
         flags, sources = "-DM0_GP32_AOT", "+<*> -<arm920t.c>"
+    flags += " -DM0_GP32_FLAT_RUNTIME"
     if not args.no_iram:
         flags += " -DM0_GP32_IRAM"
     shutil.copy(AKA / "boards" / "gamebuino_aka.json", out / "boards")

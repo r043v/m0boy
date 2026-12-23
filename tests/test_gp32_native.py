@@ -8,6 +8,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -103,6 +104,13 @@ def main():
         out = run(m0recomp, work / "app.fxe", "--target", "desktop", "--coverage", code, "-o", project,
                   "--meta-dir", source / "targets/meta")
         assert "GP32 native project" in out, out
+        # Compile the C++ generator's pages directly from the exported tree.
+        runtime = project / "gp32/runtime"
+        exits = work / "exits"
+        run(*shlex.split(os.environ.get("CC") or "cc"), "-std=c11", "-DM0_GP32_PC_TOOLS=0",
+            "-DM0_GP32_AOT", "-I", runtime, source / "tests/gp32_aot_exits.c",
+            *sorted((project / "aot").glob("app_aot*.c")), runtime / "s3c2400_bus.c", "-o", exits)
+        run(exits)
         states = {}
         for name, directory in (("native", project), ("interpreter", project / "gp32/runtime")):
             build = work / name
@@ -127,22 +135,22 @@ def main():
         for part in parts:
             assert part.read_bytes() == (work / part.name).read_bytes(), part
         generated = "".join(part.read_text() for part in parts)
-        for handler, operation in (("arm_e12fff14", "exchange(cpu, cpu->r[4])"),
-                                   ("thumb_4770", "exchange(cpu, cpu->r[14])"),
-                                   ("arm_e2833001", "cpu->r[3] = alu(cpu, 4,"),
-                                   ("thumb_83f", "shift(cpu->r[7], 1, 32u, false, &carry)"),
-                                   ("thumb_41df", "shift(cpu->r[7], 3, cpu->r[3] & 255u, true, &carry)"),
-                                   ("thumb_425f", "alu(cpu, 2, 0u, cpu->r[3], true,"),
+        for handler, operation in (("arm_e12fff14", "armv4t_exchange(cpu, cpu->r[4])"),
+                                   ("thumb_4770", "armv4t_exchange(cpu, cpu->r[14])"),
+                                   ("arm_e2833001", "cpu->r[3] = gp32_alu(cpu, 4,"),
+                                   ("thumb_83f", "shift(cpu->r[7], 1, 32u, cpu->cpsr)"),
+                                   ("thumb_41df", "shift(cpu->r[7], 3, cpu->r[3], cpu->cpsr)"),
+                                   ("thumb_425f", "gp32_alu(cpu, 2, 0u, cpu->r[3], true,"),
                                    ("thumb_435f", "cpu->r[7] *= cpu->r[3]"),
-                                   ("thumb_2001", "cpu->r[0] = alu(cpu, 13,"),
-                                   ("arm_e1b07063", "shift(cpu->r[3], 3, 0u, false, &carry)"),
-                                   ("arm_e09f821f", "shift(pc + 12u, 0, cpu->r[2] & 255u, true, &carry)"),
-                                   ("arm_e09f821f", "alu(cpu, 4, pc + 12u, rhs, true, carry)"),
-                                   ("arm_e0b79028", "shift(cpu->r[8], 1, 0u, false, &carry)"),
-                                   ("arm_e28ff003", "branch(cpu, target)"),
-                                   ("arm_e1b0f00e", "alu(cpu, 13, 0u, rhs, false, carry)"),
-                                   ("arm_e1b0f00e", "if (bank) arm920t_set_status(cpu, cpu->spsr[bank])"),
-                                   ("arm_e3100c01", "alu(cpu, 8,")):
+                                   ("thumb_2001", "cpu->r[0] = gp32_alu(cpu, 13,"),
+                                   ("arm_e1b07063", "shift(cpu->r[3], 4, 0u, cpu->cpsr)"),
+                                   ("arm_e09f821f", "shift(pc + 12u, 0, cpu->r[2], cpu->cpsr)"),
+                                   ("arm_e09f821f", "gp32_alu(cpu, 4, pc + 12u, rhs.value, true, rhs.carry)"),
+                                   ("arm_e0b79028", "shift(cpu->r[8], 1, 32u, cpu->cpsr)"),
+                                   ("arm_e28ff003", "armv4t_jump(cpu, target)"),
+                                   ("arm_e1b0f00e", "gp32_alu(cpu, 13, 0u, rhs.value, false, rhs.carry)"),
+                                   ("arm_e1b0f00e", "armv4t_restore(cpu, target)"),
+                                   ("arm_e3100c01", "gp32_alu(cpu, 8,")):
             body = generated.split(f"Step {handler}(", 1)[1].split("}", 1)[0]
             assert operation in body, body
 

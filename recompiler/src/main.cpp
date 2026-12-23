@@ -1878,6 +1878,10 @@ static bool write_gp32_native_project(const fs::path& gp32, const fs::path& appl
             fs::copy_file(gp32.parent_path() / name, output / name, overwrite);
         }
         fs::create_directories(output / "common/platform");
+        fs::create_directories(output / "common/runtime");
+        for (const auto& entry : fs::directory_iterator(gp32.parent_path() / "common/runtime"))
+            if (entry.path().filename().string().starts_with("armv4t_") && entry.path().extension() == ".h")
+                fs::copy_file(entry.path(), output / "common/runtime" / entry.path().filename(), overwrite);
         for (const auto& entry : fs::directory_iterator(gp32 / "runtime"))
             if (entry.is_regular_file())
                 fs::copy_file(entry.path(), output / "gp32/runtime" / entry.path().filename(), overwrite);

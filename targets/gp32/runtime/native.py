@@ -673,9 +673,8 @@ class Region:
         rm, kind_ = ins & 15, ins >> 5 & 3
         if ins & 16:
             rs = ins >> 8 & 15
-            return ([f"bool sc_ = fc;",
-                     f"uint32_t b_ = shift({self.reg(rm, pc, 12)}, {kind_}, "
-                     f"{self.reg(rs, pc)} & 255, true, &sc_);"], "b_", "sc_")
+            return ([f"Armv4tShift shifted_ = armv4t_shift({self.reg(rm, pc, 12)}, {kind_}, "
+                     f"{self.reg(rs, pc)}, fc ? A4_C : 0);"], "shifted_.value", "!!shifted_.carry")
         n = ins >> 7 & 31
         x = self.reg(rm, pc)
         if kind_ == 0:
@@ -799,7 +798,7 @@ class Region:
                 f"if (__builtin_expect(o_ >= 0x{RAM:x}u, 0)) {{ {leave} }}"]
         if load:
             if width == 4:
-                code.append("uint32_t v_ = ror(load32(GP32_RAM(ram, o_ & ~3u)), (a_ & 3) * 8);")
+                code.append("uint32_t v_ = armv4t_shift(load32(GP32_RAM(ram, o_ & ~3u)), A4_ROR, (a_ & 3) * 8, 0).value;")
             elif width == 1:
                 value = "(uint32_t)(int8_t)*GP32_RAM(ram, o_)" if sign else "*GP32_RAM(ram, o_)"
                 code.append(f"uint32_t v_ = {value};")
@@ -807,7 +806,7 @@ class Region:
                 code.append("uint32_t v_ = o_ & 1 ? (uint32_t)(int8_t)*GP32_RAM(ram, o_) "
                             ": (uint32_t)(int16_t)load16(GP32_RAM(ram, o_));")
             else:
-                code.append("uint32_t v_ = ror(load16(GP32_RAM(ram, o_ & ~1u)), (o_ & 1) * 8);")
+                code.append("uint32_t v_ = armv4t_shift(load16(GP32_RAM(ram, o_ & ~1u)), A4_ROR, (o_ & 1) * 8, 0).value;")
         else:
             value = self.reg(rd, pc, 12)
             if width == 4:
