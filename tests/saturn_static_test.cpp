@@ -50,6 +50,14 @@ int main() {
     saturn_static::explore(files, {});
     assert(files[0].code.count(0x06004010));
     assert(files[0].written.size() == 1 && files[0].written[0x06004008] == std::set<uint16_t>{0x8b01});
+    // the same store at an address an unknown index moves says nothing
+    self[4] = 0x30; self[5] = 0x1c;      // ADD R1,R0 before it
+    self.insert(self.begin() + 6, {0x20, 0x50});
+    boot.bytes = self;
+    files = {boot};
+    saturn_static::explore(files, {});
+    assert(files[0].written.empty());
+
     // pointers in a row that decode as instructions (0603 is BSRF R6) stay data, and what they name is found
     std::vector<uint8_t> states;
     for (unsigned op : {0xd001u, 0x000bu, 0x0009u, 0x0000u, 0x0600u, 0x4010u}) word(states, op);

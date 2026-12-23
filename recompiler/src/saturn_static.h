@@ -101,6 +101,7 @@ struct Value {
     uint32_t value = 0;                      // the constant, or the address of the table
     uint8_t width = 0, zero = 0, shift = 0;  // of a table's elements
     uint32_t plus = 0;                       // added to the element
+    bool exact = true;                       // false: an unknown index was added to the constant
 };
 
 class Follower {
@@ -144,22 +145,20 @@ public:
     }
 
     // The instructions the program writes over: a constant stored at a constant address, both seen in one run.  A byte that
-    // makes a BT of a BF has only that other value.
+    // makes a BT of a BF has only that other value.  A longword, or what starts a function, is a variable that data
+    // around it made look like code.
     void replaced() {
         for (const Store& s : written) {
-            uint32_t at = s.at & ~1u;
-            for (unsigned k = 0; k < (s.width == 4 ? 2u : 1u); k++, at += 2) {
-                if (!f.holds(at) || !f.code.count(at)) continue;
-                const unsigned now = f.word(at);
-                unsigned op = s.width == 4 ? s.value >> (k ? 0 : 16) : s.value;
-                if (s.width == 1) op = s.at & 1 ? (now & 0xff00) | (s.value & 0xff) : (s.value & 0xff) << 8 | (now & 0xff);
-                if (!s.known) {
-                    if (s.width != 1 || s.at & 1 || (now >> 8 & 0xf9) != 0x89) continue;
-                    op = now ^ 0x200;
-                }
-                op &= 0xffff;
-                if (op != now && saturn_decode((uint16_t)op).kind != SATURN_INVALID) f.written[at].insert((uint16_t)op);
+            const uint32_t at = s.at & ~1u;
+            if (s.width == 4 || !f.code.count(at) || f.heads.count(at)) continue;
+            const unsigned now = f.word(at);
+            unsigned op = s.value & 0xffff;
+            if (s.width == 1) op = s.at & 1 ? (now & 0xff00) | (s.value & 0xff) : (s.value & 0xff) << 8 | (now & 0xff);
+            if (!s.known) {
+                if (s.width != 1 || s.at & 1 || (now >> 8 & 0xf9) != 0x89) continue;
+                op = now ^ 0x200;
             }
+            if (op != now && saturn_decode((uint16_t)op).kind != SATURN_INVALID) f.written[at].insert((uint16_t)op);
         }
         written.clear();
     }
@@ -192,7 +191,7 @@ private:
     }
 
     void store(const Value& to, uint32_t plus, unsigned width, const Value& value) {
-        if (to.kind == Value::Const && f.holds(flat(to.value + plus) & ~1u)) stores.push_back({flat(to.value + plus), width, value.value, value.kind == Value::Const});
+        if (to.kind == Value::Const && to.exact && f.holds(flat(to.value + plus) & ~1u)) stores.push_back({flat(to.value + plus), width, value.value, value.kind == Value::Const && value.exact});
     }
 
     // One straight run: to the end of the flow, or to known code.
@@ -284,11 +283,12 @@ private:
         case 3:
             if ((op & 15) == 12) {
                 const Value a = r[n], b = r[m];
-                if (a.kind == Value::Const && b.kind == Value::Const) r[n].value += b.value;
+                if (a.kind == Value::Const && b.kind == Value::Const) { r[n].value += b.value; r[n].exact = a.exact && b.exact; }
                 else if (a.kind == Value::Table && b.kind == Value::Const) r[n].plus += b.value;
                 else if (a.kind == Value::Const && b.kind == Value::Table) { r[n] = b; r[n].plus += a.value; }
                 else if (a.kind != Value::Const && b.kind != Value::Const) r[n] = Value{};
-                else if (a.kind != Value::Const) r[n] = b;   // table address + index: what @Rn then reads
+                else if (a.kind == Value::Const) r[n].exact = false;
+                else { r[n] = b; r[n].exact = false; }   // table address + index: what @Rn then reads
                 return;
             }
             if ((op & 15) >= 8) r[n] = Value{};
