@@ -875,7 +875,7 @@ static Arm920tStep thumb(Arm920t *cpu, uint32_t ins, uint32_t pc)
         uint32_t result = alu(cpu, op, cpu->r[rd], ins & 255, true, carry);
         if (op != 10) cpu->r[rd] = result;
     } else if (ins < 0x4400) {
-        static const unsigned ops[] = {0, 1, 0, 0, 0, 5, 6, 0, 8, 3, 10, 11, 12, 0, 14, 15};
+        static const unsigned ops[] = {0, 1, 0, 0, 0, 5, 6, 0, 8, 2, 10, 11, 12, 0, 14, 15};
         unsigned op = (ins >> 6) & 15;
         uint32_t a = cpu->r[rd], b = cpu->r[rs];
         if ((op >= 2 && op <= 4) || op == 7) {

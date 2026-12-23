@@ -654,6 +654,10 @@ int main(void)
     CHECK(cpu.r[15] == 42 && (cpu.cpsr & 63) == 51);
     CHECK(cpu.r[13] == S3C2400_SDRAM_BASE + 0x100);
 
+    put(rom, 42, 2, 0x4258); /* NEG r0, r3 */
+    instruction(&cpu);
+    CHECK(cpu.r[0] == 0xfffffff8u && (cpu.cpsr >> 28) == 8);
+
     put(rom, 0, 4, 0xee110f10); /* MRC p15, 0, r0, c1, c0, 0 */
     put(rom, 4, 4, 0xee020f10); /* MCR p15, 0, r0, c2, c0, 0 */
     put(rom, 8, 4, 0xee033f10); /* MCR p15, 0, r3, c3, c0, 0 */

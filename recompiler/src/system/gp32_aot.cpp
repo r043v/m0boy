@@ -225,10 +225,17 @@ std::string source_reg(unsigned reg, unsigned bias) {
 }
 
 std::string alu_body(unsigned op, unsigned rd, unsigned rn, const std::string& rhs,
-                     bool flags, const char* carry) {
-    const auto dest = rd == A4_NONE ? "" : fmt("cpu->r[%u] = ", rd);
-    return fmt("    %salu(cpu, %u, %s, %s, %s, %s);\n", dest.c_str(), op,
-               source_reg(rn, 8).c_str(), rhs.c_str(), flags ? "true" : "false", carry);
+                     bool flags, const char* carry, unsigned bias = 8) {
+    const auto dest = rd == A4_NONE ? "" : rd == 15 ? "uint32_t target = " : fmt("cpu->r[%u] = ", rd);
+    auto body = fmt("    %salu(cpu, %u, %s, %s, %s, %s);\n", dest.c_str(), op,
+                    source_reg(rn, bias).c_str(), rhs.c_str(), flags && rd != 15 ? "true" : "false", carry);
+    if (rd == 15) {
+        // Read banked operands before restoring status, then align in the restored mode.
+        if (flags) body += "    unsigned bank = bank_index(cpu->cpsr);\n"
+                           "    if (bank) arm920t_set_status(cpu, cpu->spsr[bank]);\n";
+        body += "    branch(cpu, target);\n";
+    }
+    return body;
 }
 
 std::string generate_part(const Instructions code[2], const PageList& pages, const std::set<uint32_t>& entries) {
@@ -248,9 +255,20 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
                 condition = t.cond;
                 if (t.op == A4_BX)
                     body = "    exchange(cpu, " + source_reg(t.rm, 8) + ");\n";
-                if (t.op <= A4_MVN && t.rd != 15 && t.rm == A4_NONE) {
+                if (t.op <= A4_MVN && t.rm == A4_NONE) {
                     const char* carry = t.amount ? (t.imm >> 31 ? "true" : "false") : "(cpu->cpsr & C) != 0";
                     body = alu_body(t.op, t.rd, t.rn, fmt("0x%xu", t.imm), t.flags, carry);
+                }
+                if (t.op <= A4_MVN && t.rm != A4_NONE) {
+                    const bool reg = t.rs != A4_NONE;
+                    const unsigned bias = reg ? 12 : 8;
+                    // shift expects raw fields, including ROR #0 (RRX).
+                    const auto amount = reg ? source_reg(t.rs, 8) + " & 255u" : fmt("%uu", opcode >> 7 & 31);
+                    body = "    bool carry = (cpu->cpsr & C) != 0;\n";
+                    body += fmt("    uint32_t rhs = shift(%s, %u, %s, %s, &carry);\n",
+                                source_reg(t.rm, bias).c_str(), opcode >> 5 & 3,
+                                amount.c_str(), reg ? "true" : "false");
+                    body += alu_body(t.op, t.rd, t.rn, "rhs", t.flags, "carry", bias);
                 }
                 if (t.op == A4_BL) body = "    cpu->r[14] = pc + 4;\n";
                 if (t.op == A4_B || t.op == A4_BL)
@@ -265,6 +283,27 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
                     const auto rhs = t.rm == T4_NONE ? fmt("0x%xu", unsigned(t.imm)) : source_reg(t.rm, 4);
                     body = alu_body(ops[t.op - T4_ADD], t.op == T4_CMP ? unsigned(A4_NONE) : t.rd,
                                     t.rn, rhs, true, "(cpu->cpsr & C) != 0");
+                }
+                if ((t.op >= T4_LSL && t.op <= T4_ASR) ||
+                    (t.op >= T4_LSL_REG && t.op <= T4_ASR_REG) || t.op == T4_ROR) {
+                    const bool reg = t.rm != T4_NONE;
+                    const unsigned type = t.op == T4_ROR ? 3 : t.op - (reg ? T4_LSL_REG : T4_LSL);
+                    const auto amount = reg ? source_reg(t.rm, 4) + " & 255u" : fmt("%uu", unsigned(t.imm));
+                    body = "    bool carry = (cpu->cpsr & C) != 0;\n";
+                    body += fmt("    cpu->r[%u] = shift(%s, %u, %s, %s, &carry);\n",
+                                unsigned(t.rd), source_reg(t.rn, 4).c_str(), type, amount.c_str(), reg ? "true" : "false");
+                    body += fmt("    nz(cpu, cpu->r[%u]);\n", unsigned(t.rd));
+                    body += "    cpu->cpsr = (cpu->cpsr & ~C) | (carry ? C : 0);\n";
+                } else if (t.op == T4_MUL) {
+                    body = fmt("    cpu->r[%u] *= cpu->r[%u];\n    nz(cpu, cpu->r[%u]);\n",
+                               unsigned(t.rd), unsigned(t.rm), unsigned(t.rd));
+                } else if (t.op >= T4_AND && t.op <= T4_MVN) {
+                    static constexpr unsigned ops[] = {
+                        A4_AND, A4_EOR, A4_NONE, A4_NONE, A4_NONE, A4_ADC, A4_SBC, A4_NONE,
+                        A4_TST, A4_SUB, A4_CMP, A4_CMN, A4_ORR, A4_NONE, A4_BIC, A4_MVN};
+                    const bool test = t.op == T4_TST || t.op == T4_CMP_REG || t.op == T4_CMN;
+                    body = alu_body(ops[t.op - T4_AND], test ? unsigned(A4_NONE) : t.rd, t.rn,
+                                    source_reg(t.rm, 4), true, "(cpu->cpsr & C) != 0");
                 }
                 if (t.op == T4_BRANCH || t.op == T4_BL_HIGH)
                     body = fmt("    cpu->r[%u] = pc + 0x%xu;\n", t.op == T4_BRANCH ? 15u : 14u, 4u + t.imm);

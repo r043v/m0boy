@@ -41,13 +41,28 @@ def application():
         0xE12FFF14,                    # 60 bx r4
         ldr(5, 0x64, 0x78),            # 64 ldr r5, =counter
         0xE5853000,                    # 68 str r3, [r5]
-        jump(0xEA000000, 0x6C, 0x1C),  # 6c b 1c
+        jump(0xEA000000, 0x6C, 0x8C),  # 6c b 8c
         0x15600030, BASE + 0x7C + 1, BASE + 0x1000,
         0xF0004676,                    # 7c mov r6, lr ; 7e bl 86 (high)
         0x4730F802,                    # 80 bl 86 (low) ; 82 bx r6
         0x20010000,                    # 84 padding ; 86 movs r0, #1
         0x4770D0FD,                    # 88 beq 86 (not taken) ; 8a bx lr
+        0xE1B07063,                    # 8c movs r7, r3, rrx
+        0xE09F821F,                    # 90 adds r8, pc, pc, lsl r2
+        0xE0B79028,                    # 94 adcs r9, r7, r8, lsr #32
+        0xE28FA018,                    # 98 add r10, pc, #0x18 (b8)
+        0xE28FF003,                    # 9c add pc, pc, #3 (a7 aligned to a4)
+        0xEAFFFFFE,                    # a0 trap
+        0xE321F0D2,                    # a4 msr cpsr_c, #0xd2 (IRQ)
+        0xE361F0F3,                    # a8 msr spsr_c, #0xf3 (Thumb SVC)
+        0xE28FE003,                    # ac add lr, pc, #3 (IRQ lr = b7)
+        0xE1B0F00E,                    # b0 movs pc, lr (restore before aligning)
+        0xE001E7FE,                    # b4 trap ; b6 b bc
+        jump(0xEA000000, 0xB8, 0x1C),
     ]
+    # Immediate shifts, all sixteen register ALU operations on r7 and r3, then BX r10.
+    thumb = [0x001F, 0x083F, 0x101F] + [0x401F | op << 6 for op in range(16)] + [0x4750]
+    words.extend(lo | hi << 16 for lo, hi in zip(thumb[::2], thumb[1::2]))
     size = 0x1C + 4 * len(words)
     head = [jump(0xEA000000, 0, 0x1C), BASE] + [BASE + size] * 5
     return struct.pack("<%dI" % (7 + len(words)), *head, *words)
@@ -80,7 +95,10 @@ def main():
         code.write_text("# deepeel gp32 code v1: offset length class mode\n"
                         f"base {BASE:08x}\nimage {len(image)} {hashlib.sha1(image).hexdigest()}\n"
                         "0000001c 00000018 natural arm\n00000038 0000000c natural arm\n"
-                        "0000004c 00000024 static arm\n0000007c 00000008 natural thumb\n00000086 00000006 natural thumb\n")
+                        "0000004c 00000024 static arm\n0000007c 00000008 natural thumb\n00000086 00000006 natural thumb\n"
+                        "0000008c 00000014 natural arm\n000000a4 00000010 natural arm\n"
+                        "000000b6 00000002 natural thumb\n000000b8 00000004 natural arm\n"
+                        "000000bc 00000028 natural thumb\n")
         project = work / "project"
         out = run(m0recomp, work / "app.fxe", "--target", "desktop", "--coverage", code, "-o", project,
                   "--meta-dir", source / "targets/meta")
@@ -112,7 +130,18 @@ def main():
         for handler, operation in (("arm_e12fff14", "exchange(cpu, cpu->r[4])"),
                                    ("thumb_4770", "exchange(cpu, cpu->r[14])"),
                                    ("arm_e2833001", "cpu->r[3] = alu(cpu, 4,"),
+                                   ("thumb_83f", "shift(cpu->r[7], 1, 32u, false, &carry)"),
+                                   ("thumb_41df", "shift(cpu->r[7], 3, cpu->r[3] & 255u, true, &carry)"),
+                                   ("thumb_425f", "alu(cpu, 2, 0u, cpu->r[3], true,"),
+                                   ("thumb_435f", "cpu->r[7] *= cpu->r[3]"),
                                    ("thumb_2001", "cpu->r[0] = alu(cpu, 13,"),
+                                   ("arm_e1b07063", "shift(cpu->r[3], 3, 0u, false, &carry)"),
+                                   ("arm_e09f821f", "shift(pc + 12u, 0, cpu->r[2] & 255u, true, &carry)"),
+                                   ("arm_e09f821f", "alu(cpu, 4, pc + 12u, rhs, true, carry)"),
+                                   ("arm_e0b79028", "shift(cpu->r[8], 1, 0u, false, &carry)"),
+                                   ("arm_e28ff003", "branch(cpu, target)"),
+                                   ("arm_e1b0f00e", "alu(cpu, 13, 0u, rhs, false, carry)"),
+                                   ("arm_e1b0f00e", "if (bank) arm920t_set_status(cpu, cpu->spsr[bank])"),
                                    ("arm_e3100c01", "alu(cpu, 8,")):
             body = generated.split(f"Step {handler}(", 1)[1].split("}", 1)[0]
             assert operation in body, body
@@ -130,6 +159,11 @@ def main():
                        env=dict(environment, M0_GP32_COUNTS=str(counts)) if name == "count" else environment)
 
         hybrid("count", "--count")
+        # Matching final states alone could hide a shared trap on exception return.
+        visits = {int(address, 16) - BASE: int(hits)
+                  for address, hits in map(str.split, counts.read_text().splitlines())}
+        for offset in (0x9C, 0xB0, 0xB6, 0xB8, *range(0xBC, 0xE4, 2)):
+            assert visits.get(offset, 0) > 1, (offset, visits)
         out = hybrid("whole", "--hybrid")
         assert re.search(r"state=([0-9a-f]+)", out).group(1) == states["interpreter"], out
         for share in ("1", "60", "100"):

@@ -168,22 +168,56 @@ def source_reg(reg, bias):
     return f"pc + {bias}u" if reg == 15 else f"cpu->r[{reg}]"
 
 
-def alu_body(op, rd, rn, rhs, flags=True, carry="(cpu->cpsr & C) != 0"):
-    dest = "" if rd is None else f"cpu->r[{rd}] = "
-    return f"    {dest}alu(cpu, {op}, {source_reg(rn, 8)}, {rhs}, {str(flags).lower()}, {carry});\n"
+def alu_body(op, rd, rn, rhs, flags=True, carry="(cpu->cpsr & C) != 0", bias=8):
+    dest = "" if rd is None else "uint32_t target = " if rd == 15 else f"cpu->r[{rd}] = "
+    update = str(flags and rd != 15).lower()
+    body = f"    {dest}alu(cpu, {op}, {source_reg(rn, bias)}, {rhs}, {update}, {carry});\n"
+    if rd == 15:
+        # Read banked operands before restoring status, then align in the restored mode.
+        if flags:
+            body += ("    unsigned bank = bank_index(cpu->cpsr);\n"
+                     "    if (bank) arm920t_set_status(cpu, cpu->spsr[bank]);\n")
+        body += "    branch(cpu, target);\n"
+    return body
 
 
-def arm_immediate(word):
+def arm_data_processing(word):
     op, flags = (word >> 21) & 15, bool(word & (1 << 20))
     test = 8 <= op <= 11
     rd = None if test else (word >> 12) & 15
-    if rd == 15 or (test and not flags):  # PC writes and status register transfers
+    if test and not flags:  # Status register transfers and miscellaneous instructions
         return ""
     rn = None if op in (13, 15) else (word >> 16) & 15
+    if not word & (1 << 25):
+        if word & 0x90 == 0x90:  # Multiply, swap or extra load/store
+            return ""
+        reg = bool(word & 16)
+        bias = 12 if reg else 8
+        amount = source_reg(word >> 8 & 15, 8) + " & 255u" if reg else f"{word >> 7 & 31}u"
+        body = "    bool carry = (cpu->cpsr & C) != 0;\n"
+        body += (f"    uint32_t rhs = shift({source_reg(word & 15, bias)}, {word >> 5 & 3}, "
+                 f"{amount}, {str(reg).lower()}, &carry);\n")
+        return body + alu_body(op, rd, rn, "rhs", flags, "carry", bias)
     rotation, literal = (word >> 8 & 15) * 2, word & 255
     value = ((literal >> rotation) | (literal << (32 - rotation))) & 0xFFFFFFFF
     carry = str(bool(value >> 31)).lower() if rotation else "(cpu->cpsr & C) != 0"
     return alu_body(op, rd, rn, f"0x{value:x}u", flags, carry)
+
+
+def thumb_shift(word):
+    rd, rs = word & 7, word >> 3 & 7
+    reg = word >= 0x4000
+    if reg:
+        kind = (3 if word >> 6 & 15 == 7 else (word >> 6 & 15) - 2)
+        amount = f"cpu->r[{rs}] & 255u"
+    else:
+        kind = word >> 11
+        distance = word >> 6 & 31
+        amount = f"{32 if kind and not distance else distance}u"
+    return ("    bool carry = (cpu->cpsr & C) != 0;\n"
+            f"    cpu->r[{rd}] = shift(cpu->r[{rd if reg else rs}], {kind}, {amount}, {str(reg).lower()}, &carry);\n"
+            f"    nz(cpu, cpu->r[{rd}]);\n"
+            "    cpu->cpsr = (cpu->cpsr & ~C) | (carry ? C : 0);\n")
 
 
 def handler_body(mode, opcode):
@@ -196,10 +230,12 @@ def handler_body(mode, opcode):
             body += f"    cpu->r[15] = pc + 0x{delta:x}u;\n"
         elif opcode >> 28 != 15 and opcode & 0x0FFFFFF0 == 0x012FFF10:
             body = f"    exchange(cpu, {source_reg(opcode & 15, 8)});\n"
-        elif opcode >> 28 != 15 and opcode >> 25 & 7 == 1:
-            body = arm_immediate(opcode)
+        elif opcode >> 28 != 15 and opcode >> 26 & 3 == 0:
+            body = arm_data_processing(opcode)
     elif opcode & 0xFF87 == 0x4700:
         body = f"    exchange(cpu, {source_reg(opcode >> 3 & 15, 4)});\n"
+    elif opcode < 0x1800:
+        body = thumb_shift(opcode)
     elif 0x1800 <= opcode < 0x2000:
         third = opcode >> 6 & 7
         rhs = f"0x{third:x}u" if opcode & 1024 else source_reg(third, 4)
@@ -208,6 +244,16 @@ def handler_body(mode, opcode):
         op = (13, 10, 4, 2)[opcode >> 11 & 3]
         reg = opcode >> 8 & 7
         body = alu_body(op, None if op == 10 else reg, None if op == 13 else reg, f"0x{opcode & 255:x}u")
+    elif 0x4000 <= opcode < 0x4400:
+        rd, rs, kind = opcode & 7, opcode >> 3 & 7, opcode >> 6 & 15
+        if kind in (2, 3, 4, 7):
+            body = thumb_shift(opcode)
+        elif kind == 13:
+            body = f"    cpu->r[{rd}] *= cpu->r[{rs}];\n    nz(cpu, cpu->r[{rd}]);\n"
+        else:
+            op = (0, 1, None, None, None, 5, 6, None, 8, 2, 10, 11, 12, None, 14, 15)[kind]
+            body = alu_body(op, None if op in (8, 10, 11) else rd,
+                            None if kind in (9, 15) else rd, source_reg(rs, 4))
     elif 0xD000 <= opcode < 0xDE00 or 0xE000 <= opcode < 0xE800 or 0xF000 <= opcode < 0xF800:
         sign = 128 if opcode < 0xDE00 else 1024
         offset = (opcode & (sign - 1)) - (opcode & sign)
