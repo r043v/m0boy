@@ -64,8 +64,8 @@ typedef struct {
     uint32_t page[TICK_PAGES];    /* hashes */
 } TickRecord;
 
-typedef struct { uint32_t first; uint16_t time; uint8_t scene, state; } TickPair;   /* first: the frame after the one that showed it */
-typedef struct { uint32_t first, frames; uint16_t lo, hi; uint8_t scene; } TickTurn;   /* the times it showed */
+typedef struct { uint32_t first, time; uint8_t scene, state; } TickPair;   /* first: the frame after the one that showed it */
+typedef struct { uint32_t first, frames, lo, hi; uint8_t scene; } TickTurn;   /* the times it showed */
 typedef struct { uint32_t first, frames; uint8_t bits[2]; } TickPress;                /* buttons that went down together */
 typedef struct {
     uint8_t place[TICK_PLACES];   /* offsets in the page */
@@ -74,7 +74,8 @@ typedef struct {
     uint32_t steer_until, steer_next, steer_rest;
     uint32_t addr, scene, turn, state, tick, sub, strays;     /* strays: pairs the reference does not have ahead */
     TickPair now;                 /* its time as the reference counts it */
-    uint16_t shift;               /* what to add for that: a load that lasts less here leaves the time behind until it restarts */
+    uint32_t raw, epoch;          /* the time as the game keeps it, what its 16 bits have lost */
+    uint32_t shift;               /* what to add for that: a load that lasts less here leaves the time behind until it restarts */
     FILE *log;
     TickPair *pair;               /* the reference's */
     uint32_t pairs, frames, given;   /* given: the frame of the reference whose pad came last */
@@ -114,8 +115,17 @@ static inline const uint8_t *ticks_ram(const Saturn *s, uint32_t addr)
 static inline TickPair ticks_read(const Ticks *t, const uint8_t *page)
 {
     const uint8_t *time = page + (t->addr & 0xffu);
-    return (TickPair){ .time = (uint16_t)(time[0] << 8 | time[1]), .scene = page[t->scene & 0xffu],
+    return (TickPair){ .time = (uint32_t)(time[0] << 8 | time[1]), .scene = page[t->scene & 0xffu],
                        .state = t->state ? page[t->state & 0xffu] : 0 };
+}
+
+/* A time that runs past 16 bits goes on; one that starts again does not. */
+static inline TickPair ticks_unwrap(Ticks *t, TickPair p)
+{
+    if (p.time < t->raw) t->epoch = t->raw >= 0xff00u && p.time < 0x100u ? t->epoch + 0x10000u : 0;
+    t->raw = p.time;
+    p.time += t->epoch;
+    return p;
 }
 
 static inline int ticks_open(Ticks *t, const Saturn *s)
@@ -161,7 +171,7 @@ static inline int ticks_open(Ticks *t, const Saturn *s)
             memcpy(t->near[t->frames], r.near, TICK_NEAR);
         }
         memcpy(t->pads[t->frames++], r.pad, 8);
-        const TickPair p = ticks_read(t, r.near);
+        const TickPair p = ticks_unwrap(t, ticks_read(t, r.near));
         if (t->turn) {
             const uint8_t counter = r.near[t->turn & 0xffu];
             if (!t->turn_count || counter != t->counter || p.scene != t->turns[t->turn_count - 1].scene) {
@@ -180,6 +190,7 @@ static inline int ticks_open(Ticks *t, const Saturn *s)
         }
     }
     fclose(f);
+    t->raw = t->epoch = 0;
     if (!t->pairs) return 0;
     t->pair[t->pairs].first = t->frames;
     if (t->turn) for (uint32_t i = 1; i < t->frames; i++) {
@@ -317,7 +328,7 @@ static inline void ticks_turn(Ticks *t, TickPair p, const uint8_t *page)
         break;
     }
     if (!t->places || next >= t->turn_count || t->turns[next].scene != p.scene) return;
-    const int drift = (int16_t)(p.time - t->turns[next].lo);
+    const int drift = (int32_t)(p.time - t->turns[next].lo);
     if (drift > TICK_DRIFT || drift < -TICK_DRIFT) return;
     if (t->turning && ticks_turn_apart(t, t->at_turn, page) + TICK_OFF < ticks_turn_apart(t, next, page)) return;
     t->at_turn = next;
@@ -329,7 +340,7 @@ static inline void ticks_after(Ticks *t, const Saturn *s, const uint8_t pad[8])
     if (!t->addr) return;
     t->frame++;
     const uint8_t *page = ticks_ram(s, t->addr & ~0xffu);
-    TickPair p = ticks_read(t, page);
+    TickPair p = ticks_unwrap(t, ticks_read(t, page));
     t->sub++;
     if (t->pads && p.scene != t->now.scene) {
         t->shift = 0;
@@ -339,12 +350,12 @@ static inline void ticks_after(Ticks *t, const Saturn *s, const uint8_t pad[8])
         t->began = t->frame;
         const uint32_t from = t->tick, stop = t->pairs - from < TICK_AHEAD ? t->pairs : from + TICK_AHEAD;
         for (uint32_t i = from + 1; i < stop; i++)
-            if (t->pair[i].scene == p.scene && t->pair[i - 1].scene != p.scene) { t->shift = (uint16_t)(t->pair[i].time - p.time); break; }
+            if (t->pair[i].scene == p.scene && t->pair[i - 1].scene != p.scene) { t->shift = t->pair[i].time - p.time; break; }
         if (t->shift && !t->trial) fprintf(stderr, "ticks: frame %" PRIu64 ": scene %02x begins at time %04x, %04x in the reference\n",
-                                           (uint64_t)s->state.frame, p.scene, p.time, (uint16_t)(p.time + t->shift));
+                                           (uint64_t)s->state.frame, p.scene, p.time, p.time + t->shift);
     }
     if (p.time < 2) t->shift = 0;
-    p.time = (uint16_t)(p.time + t->shift);
+    p.time += t->shift;
     if (t->turns) ticks_turn(t, p, page);
     if (p.time != t->now.time || p.scene != t->now.scene || p.state != t->now.state) {
         t->now = p;
