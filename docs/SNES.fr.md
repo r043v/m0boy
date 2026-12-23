@@ -136,8 +136,10 @@ recompilateur.
   sans chemin spécial dans la PPU. Testé par `fx_test` (IWT, FROM, MULT,
   COLOR, PLOT à travers la fenêtre, le cache de pixels, STOP et son
   IRQ). Le mode précis sort des régions sur tout accès $3000-$34FF.
-  Yoshi's Island (la ROM SuperFX de la collection locale) atteint son premier
-  niveau (voir « Ce qui a été vérifié »).
+  Yoshi's Island (la ROM SuperFX de la collection locale, Europe) atteint son
+  premier niveau (voir « Ce qui a été vérifié »). Le film TASVideos 2751M
+  enregistré sur la ROM USA V1.0 n'est pas rapprochable de cette ROM Europe
+  et reste non synchronisé.
 - **SA-1** : le type d'en-tête $33/$34 attache une seconde puce 65816 —
   le même interpréteur, seconde instance (pas de régions recompilées,
   trois coups d'horloge par cycle du S-CPU, ses propres vecteurs CRV/CNV/
@@ -178,6 +180,15 @@ recompilateur.
   Avec `--explore`, les nouveaux couples PC et contexte, les premiers accès
   physiques par type et les types de transfert comptent dans le score de
   recherche. Le profil de recompilation reste celui du S-CPU.
+- **Nouvelles puces de cartouche** : SPC7110 + Epson RTC-4513 (`snes_spc7110.c`),
+  OBC-1 (`snes_obc1.c`), S-RTC (`snes_srtc.c`), Cx4 (`snes_cx4.c`), DSP-2
+  (`snes_dsp2.c`), DSP-4 (`snes_dsp4.c`, `snes_dsp4.h`) et SETA ST010/ST011
+  (`snes_st0010.c`) sont auto-détectées depuis l'en-tête (et le titre pour
+  DSP-2/4 et Cx4) et branchées sur le bus par `snes_init`, sans changer sa
+  signature publique. Leurs tests synthétiques sont dans
+  `extra_mappers_test` (`tests/test_snes_runtime.c`) ; aucune ROM réelle de
+  ces puces n'a été rejouée localement, et DSP-3/ST018 restent détectés sans
+  être émulés.
 - **S-DD1** : le type d'en-tête $4x attache le décompresseur de Star Ocean et
   de Street Fighter Alpha 2 (`snes_sdd1.c`). Ses registres $4800-$4807
   (banques $00-$3F/$80-$BF) activent les canaux DMA et choisissent les quatre
@@ -266,10 +277,20 @@ longue, empreintes natives et interpréteur égales à 120, 900 et 3 000
 trames). Le budget retire désormais les instances au-delà de la limite, les
 dernières atteintes d'abord ; avant, il était sans effet sur SNES.
 
-La couverture est celle du S-CPU (le SA-1, jamais recompilé, n'y entre
-pas) et chaque contexte est lu dans les registres au moment de
-l'instruction. Les profils produits avant cette lecture portaient le
-contexte du début de la tranche : à régénérer.
+La couverture est celle du S-CPU (le SA-1, SPC700 et le GSU, jamais
+recompilés, n'y entrent pas) et chaque contexte est lu dans les registres au
+moment de l'instruction. Les profils produits avant cette lecture portaient le
+contexte du début de la tranche : à régénérer. La lecture des profils distingue
+désormais toutes les paires `(PC, contexte)` (le PC est décalé au-dessus du
+contexte) : plusieurs contextes d'une même adresse ne s'écrasent plus.
+
+La recompilation totale du 65C816 est couverte par
+`tests/test_snes_recomp.py` (`snes_recompilation_total`) : les 256 opcodes
+sont compilés sous 8 contextes (K, DBR, page directe, M/X/E) et exécutés une
+instruction à la fois en natif et en interpréteur ; états, drapeaux, cycles,
+mémoire et MDR de bus ouvert concordent sur 2 048 cas. Le test a verrouillé
+l'ajout des formes longues `SBC` $EF/$FF, la lecture de l'octet réservé de
+`WDM` et le MDR de `JSR abs` après ses écritures de pile.
 
 Sans joueur ni script, `--explore TRAMES --random GRAINE` (avec
 `--coverage`) fait jouer la cartouche à l'explorateur commun

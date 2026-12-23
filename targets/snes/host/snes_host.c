@@ -131,7 +131,7 @@ static int header_map(const uint8_t *rom, uint32_t bytes, size_t at) {
     const unsigned cksum = rom[at + 0x3E] | rom[at + 0x3F] << 8;
     const unsigned map = rom[at + 0x15] & 0x0F;
     if ((comp ^ cksum) == 0xFFFF && (comp != 0 || cksum != 0xFFFF)) return (int)map;
-    if (map == 0 || map == 1 || map == 2 || map == 3 || map == 5) return (int)map;
+    if (map == 0 || map == 1 || map == 2 || map == 3 || map == 5 || map == 0xA) return (int)map;
     return -1;
 }
 static int detect_hirom(const uint8_t *rom, uint32_t bytes) {
@@ -142,7 +142,7 @@ static int detect_hirom(const uint8_t *rom, uint32_t bytes) {
     }
     const int hi = header_map(rom, bytes, 0xFFC0);
     const int lo = header_map(rom, bytes, 0x7FC0);
-    if (hi == 1 || hi == 5) return 1;
+    if (hi == 1 || hi == 5 || hi == 0xA) return 1;
     if (lo == 0 || lo == 2 || lo == 3) return 0;
     return hi >= 0 && lo < 0 ? 1 : 0;
 }

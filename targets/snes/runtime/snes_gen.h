@@ -133,7 +133,7 @@ static inline uint16_t snes_gen_rdnmi_word(uint32_t at, unsigned fetches) {
     (out_) = (unsigned)(sbc_t_ & 0xFF); (bout_) = sbc_b_; \
 } while (0)
 #define SNES_ADC8(m_) do { const uint8_t adc_m_ = (m_); \
-    if (p_ & SNES_P_D) { budget -= 1; \
+    if (p_ & SNES_P_D) { \
         const unsigned adc_v_ = (a_ & 0xFF) + adc_m_ + (p_ & 1); \
         unsigned adc_t_ = (a_ & 0x0F) + (adc_m_ & 0x0F) + (p_ & 1); \
         if (adc_t_ >= 0x0A) adc_t_ = ((adc_t_ + 0x06) & 0x0F) + 0x10; \
@@ -148,7 +148,7 @@ static inline uint16_t snes_gen_rdnmi_word(uint32_t at, unsigned fetches) {
             | ((adc_l_ >> 8) & 1)); \
         a_ = (uint16_t)((a_ & 0xFF00u) | (uint8_t)adc_l_); SNES_ZN8((uint8_t)adc_l_); } } while (0)
 #define SNES_SBC8(m_) do { const uint8_t sbc_m_ = (m_); \
-    if (p_ & SNES_P_D) { budget -= 1; \
+    if (p_ & SNES_P_D) { \
         uint8_t sbc_lo_ = (uint8_t)((a_ & 0xF) - (sbc_m_ & 0xF) - ((p_ & 1) ^ 1)); \
         uint8_t sbc_hi_ = (uint8_t)((a_ >> 4) - (sbc_m_ >> 4) - ((sbc_lo_ >> 4) & 1)); \
         uint8_t sbc_res_ = (uint8_t)((sbc_hi_ << 4) | (sbc_lo_ & 0xF)); \
@@ -165,7 +165,7 @@ static inline uint16_t snes_gen_rdnmi_word(uint32_t at, unsigned fetches) {
 #define SNES_ADC16(m_) do { const unsigned adc_m_ = (m_); \
     const unsigned adc_l_ = a_ + adc_m_ + (p_ & 1); \
     unsigned adc_r_ = adc_l_, adc_c_ = (unsigned)((adc_l_ >> 16) & 1); \
-    if (p_ & SNES_P_D) { budget -= 1; unsigned adc_lo_, adc_hi_; \
+    if (p_ & SNES_P_D) { unsigned adc_lo_, adc_hi_; \
         SNES_ADC_DEC_BYTE(a_ & 0xFF, adc_m_ & 0xFF, p_ & 1, adc_lo_, adc_c_); \
         SNES_ADC_DEC_BYTE(a_ >> 8, adc_m_ >> 8, adc_c_, adc_hi_, adc_c_); \
         adc_r_ = (adc_hi_ << 8) | adc_lo_; \
@@ -177,7 +177,7 @@ static inline uint16_t snes_gen_rdnmi_word(uint32_t at, unsigned fetches) {
 #define SNES_SBC16(m_) do { const unsigned sbc_m_ = (m_); \
     const unsigned sbc_l_ = a_ - sbc_m_ - ((p_ & 1) ^ 1); \
     unsigned sbc_r_ = sbc_l_, sbc_nb_ = (unsigned)((((sbc_l_ >> 16) & 1) ^ 1)); \
-    if (p_ & SNES_P_D) { budget -= 1; unsigned sbc_lo_, sbc_hi_, sbc_b_ = (p_ & 1) ^ 1; \
+    if (p_ & SNES_P_D) { unsigned sbc_lo_, sbc_hi_, sbc_b_ = (p_ & 1) ^ 1; \
         SNES_SBC_DEC_BYTE(a_ & 0xFF, sbc_m_ & 0xFF, sbc_b_, sbc_lo_, sbc_b_); \
         SNES_SBC_DEC_BYTE(a_ >> 8, sbc_m_ >> 8, sbc_b_, sbc_hi_, sbc_b_); \
         sbc_r_ = (sbc_hi_ << 8) | sbc_lo_; sbc_nb_ = sbc_b_ ^ 1; \

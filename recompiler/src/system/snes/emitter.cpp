@@ -99,8 +99,8 @@ const std::vector<OpInfo>& table() {
             set(c[8], op, shape, Mode::indy, 5, 2, P_M | P_DP | P_CROSS_Y, keeps_a);
             set(c[9], op, shape, Mode::indlp, 6, 2, P_M | P_DP, keeps_a);
             set(c[10], op, shape, Mode::indlpy, 6, 2, P_M | P_DP, keeps_a);
-            set(c[11], op, shape, Mode::sr, 4, 2, P_M | P_DP, keeps_a);
-            set(c[12], op, shape, Mode::sry, 7, 2, P_M | P_DP | P_CROSS_Y, keeps_a);
+            set(c[11], op, shape, Mode::sr, 4, 2, P_M, keeps_a);
+            set(c[12], op, shape, Mode::sry, 7, 2, P_M, keeps_a);
         };
         const unsigned ora[13] = { 0x09, 0x05, 0x15, 0x0D, 0x1D, 0x19, 0x12, 0x01, 0x11, 0x07, 0x17, 0x03, 0x13 };
         const unsigned and_[13] = { 0x29, 0x25, 0x35, 0x2D, 0x3D, 0x39, 0x32, 0x21, 0x31, 0x27, 0x37, 0x23, 0x33 };
@@ -134,6 +134,8 @@ const std::vector<OpInfo>& table() {
         set(0xBF, Op::lda, Shape::load, Mode::longx, 5, 4, P_M);
         set(0xCF, Op::cmp, Shape::cmp, Mode::long_, 5, 4, P_M, true);
         set(0xDF, Op::cmp, Shape::cmp, Mode::longx, 5, 4, P_M, true);
+        set(0xEF, Op::sbc, Shape::arith, Mode::long_, 5, 4, P_M);
+        set(0xFF, Op::sbc, Shape::arith, Mode::longx, 5, 4, P_M);
         /* the stores pay no page-cross penalty; (sr,S),Y closes the set */
         set(sta[1], Op::sta, Shape::store, Mode::dp, 3, 2, P_M | P_DP);
         set(sta[2], Op::sta, Shape::store, Mode::dpx, 4, 2, P_M | P_DP);
@@ -144,19 +146,19 @@ const std::vector<OpInfo>& table() {
         set(sta[7], Op::sta, Shape::store, Mode::indx, 6, 2, P_M | P_DP);
         set(sta[8], Op::sta, Shape::store, Mode::indy, 6, 2, P_M | P_DP);
         set(sta[9], Op::sta, Shape::store, Mode::indlp, 6, 2, P_M | P_DP);
-        set(sta[10], Op::sta, Shape::store, Mode::indlpy, 7, 2, P_M | P_DP);
-        set(sta[11], Op::sta, Shape::store, Mode::sr, 4, 2, P_M | P_DP);
-        set(sta_sry, Op::sta, Shape::store, Mode::sry, 7, 2, P_M | P_DP);
+        set(sta[10], Op::sta, Shape::store, Mode::indlpy, 6, 2, P_M | P_DP);
+        set(sta[11], Op::sta, Shape::store, Mode::sr, 4, 2, P_M);
+        set(sta_sry, Op::sta, Shape::store, Mode::sry, 7, 2, P_M);
         set(0xA2, Op::ldx, Shape::load, Mode::imm, 2, 2, P_X, true);
         set(0xA6, Op::ldx, Shape::load, Mode::dp, 3, 2, P_X | P_DP, true);
         set(0xB6, Op::ldx, Shape::load, Mode::dpy, 4, 2, P_X | P_DP, true);
         set(0xAE, Op::ldx, Shape::load, Mode::abs, 4, 3, P_X, true);
-        set(0xBE, Op::ldx, Shape::load, Mode::absy, 4, 3, P_CROSS_Y, true);
+        set(0xBE, Op::ldx, Shape::load, Mode::absy, 4, 3, P_X | P_CROSS_Y, true);
         set(0xA0, Op::ldy, Shape::load, Mode::imm, 2, 2, P_X, true);
         set(0xA4, Op::ldy, Shape::load, Mode::dp, 3, 2, P_X | P_DP, true);
         set(0xB4, Op::ldy, Shape::load, Mode::dpx, 4, 2, P_X | P_DP, true);
         set(0xAC, Op::ldy, Shape::load, Mode::abs, 4, 3, P_X, true);
-        set(0xBC, Op::ldy, Shape::load, Mode::absx, 4, 3, P_CROSS_X, true);
+        set(0xBC, Op::ldy, Shape::load, Mode::absx, 4, 3, P_X | P_CROSS_X, true);
         set(0x86, Op::stx, Shape::store, Mode::dp, 3, 2, P_X | P_DP);
         set(0x96, Op::stx, Shape::store, Mode::dpy, 4, 2, P_X | P_DP);
         set(0x8E, Op::stx, Shape::store, Mode::abs, 4, 3, P_X);
@@ -226,7 +228,7 @@ const std::vector<OpInfo>& table() {
                  {0x80, 2}, {0x10, 2}, {0x30, 2}, {0x50, 2}, {0x70, 2},
                  {0x90, 2}, {0xB0, 2}, {0xD0, 2}, {0xF0, 2}})
             set(code, Op::jmp, Shape::flow, Mode::rel, base, 2, 0, true);
-        set(0x82, Op::jmp, Shape::flow, Mode::rell, 3, 3, 0, true);
+        set(0x82, Op::jmp, Shape::flow, Mode::rell, 4, 3, 0, true);
         set(0x48, Op::pha, Shape::stack, Mode::imp, 3, 1, P_M, true);
         set(0x08, Op::php, Shape::stack, Mode::imp, 3, 1, 0, true);
         set(0xDA, Op::phx, Shape::stack, Mode::imp, 3, 1, P_X, true);
@@ -585,7 +587,7 @@ void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stat
             const unsigned imm = in.o[0];
             unsigned flags = unsigned((s.ctx >> 32) & 0xFF);
             if (imm & 0x01) { nc_known = true; ncv = 0; }
-            flags &= ~((imm & 0x20) ? 1u : 0u) & ~((imm & 0x10) ? 2u : 0u);
+            flags &= ~(((imm & 0x20) ? 1u : 0u) | ((imm & 0x10) ? 2u : 0u));
             if (ctx_e(s.ctx)) flags |= 0x03;
             nctx = (nctx & ~(0xFFULL << 32)) | (uint64_t)flags << 32;
             break;
@@ -875,7 +877,7 @@ std::string Emitter::operand(const Ins& in, std::string& pre) const {
     const auto fold = [&](uint32_t at) -> std::string {
         /* the S-DD1's MMC changes which bytes answer under a fixed address,
          * and a DMA read is decompressed on the fly: go through the bus */
-        if (opt_.sdd1) return std::string();
+        if (opt_.sdd1 || opt_.mapper) return std::string();
         if (wide) {
             const auto w = rom_word(at);
             if (!w) return std::string();
@@ -962,6 +964,9 @@ unsigned Emitter::cycles(const Ins& in) const {
  * window or an indirect address, so the region leaves and the dispatcher
  * samples the lines where the interpreter would */
 bool Emitter::may_io(const Ins& in) const {
+    /* A mapper with a dynamic window or a board-specific remap is kept out
+     * of recompiled regions; the interpreter/dispatcher handles every access. */
+    if (opt_.mapper) return true;
     /* the coprocessors' windows reach beyond the I/O page: the SuperFX's
      * registers at $6000-$7FFF (bank $00 or $80+ for dp), the DSP-1's at
      * $8000+ in the banks $30-$3F/$B0-$BF */
@@ -1305,7 +1310,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             return;
         }
         if (op == Op::jmp && m == Mode::rell) { /* BRL */
-            o << "    budget -= 3;";
+            o << "    budget -= 4;";
             if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
             o << " " << go(in, in.target) << "\n";
             return;
@@ -1347,6 +1352,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         }
         if (op == Op::jsr && m == Mode::abs) {
             const unsigned ret = unsigned(in.addr & 0xFFFF) + 2;
+            /* the pushes update the open-bus MDR, the low return byte last */
             o << "    SNES_PUSH16(" << hex(ret) << "u); budget -= 6;";
             if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
             o << " " << go(in, in.target) << "\n";
@@ -1413,13 +1419,13 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
      * context knows the width is 16-bit, a runtime condition otherwise.
      * The (dp),Y and (sr,S),Y forms read their base inside the body's
      * braces: theirs adjusts inside. */
-    if ((in.info.pen & P_CROSS_Y) && (m == Mode::indy || m == Mode::sry))
+    if ((in.info.pen & P_CROSS_Y) && m == Mode::indy)
         body += " " + cross(in, "w_", "y_");
     o << "    { " << pre << body;
     if (cyc) o << " budget -= " << cyc << ";";
     o << " }";
     if (in.info.pen & P_CROSS_X) o << " " << cross(in, hex(in.o[0] | in.o[1] << 8).c_str(), "x_");
-    else if ((in.info.pen & P_CROSS_Y) && m != Mode::indy && m != Mode::sry)
+    else if ((in.info.pen & P_CROSS_Y) && m != Mode::indy)
         o << " " << cross(in, hex(in.o[0] | in.o[1] << 8).c_str(), "y_");
     if (may_io(in))
         o << " if (machine.mdma_mask) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";

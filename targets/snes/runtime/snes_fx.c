@@ -15,6 +15,8 @@
 
 #include "snes.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define FX_Z    0x0002
@@ -39,7 +41,10 @@ static void fx_write(uint32_t addr, uint8_t v);
 
 /* ---- the clock: buffer-register latencies, then the budget ---- */
 
+static uint64_t fx_ticks_total, fx_ticks_go_start;
+static int fx_prev_g;
 static void fx_tick(uint32_t clocks) {
+    fx_ticks_total += clocks;
     if (fx->romcl) {
         fx->romcl -= clocks < fx->romcl ? clocks : fx->romcl;
         if (fx->romcl == 0) {
@@ -75,7 +80,8 @@ static uint8_t fx_read(uint32_t addr) {
 
 static void fx_write(uint32_t addr, uint8_t v) {
     if ((addr & 0xe00000) == 0x600000u) {
-        machine.fx_ram[addr & 0x7FFFu] = v;
+        const unsigned off = addr & 0x7FFFu;
+        machine.fx_ram[off] = v;
     }
 }
 
@@ -435,7 +441,7 @@ static void fx_ins_mult_umult(unsigned n) {
                                : (unsigned)((uint8_t)fx_sr() * (uint8_t)n));
     fx_flags_ld(fx->r[fx->dreg]);
     fx_reset_mods();
-    if (!(fx->cfgr & 0x20)) fx_tick(fx->clsr ? 1 : 2); /* MS0 clear: extra cycle */
+    if (!(fx->cfgr & 0x20)) fx_tick(2); /* bsnes v085: 2 clocks whenever MS0 is clear */
 }
 
 static void fx_ins_sbk(void) {
@@ -500,7 +506,9 @@ static void fx_ins_fmult_lmult(void) {
     if (result & 0x8000) fx->sfr |= FX_CY;
     if (fx->r[fx->dreg] == 0) fx->sfr |= FX_Z;
     fx_reset_mods();
-    fx_tick((fx->cfgr & 0x20 ? 3u : 7u) * (fx->clsr ? 1u : 2u));
+    /* bsnes v085 op_fmult/lmult: add_clocks(4 + (cfgr.ms0 << 2)), in
+     * master-clock ticks and independent of CLSR */
+    fx_tick(fx->cfgr & 0x20 ? 8u : 4u);
 }
 
 static void fx_ins_ibt_lms_sms(unsigned n) {
@@ -703,7 +711,11 @@ void snes_fx_reg_write(uint16_t off, uint8_t v) {
         if (!(addr & 1)) fx->r[n] = (uint16_t)((fx->r[n] & 0xff00) | v);
         else fx->r[n] = (uint16_t)((v << 8) | (fx->r[n] & 0xff));
         if (n == 14) fx_rombuf_update();
-        if (addr == 0x301f) fx->sfr |= FX_G; /* the high byte of R15 = go */
+        if (addr == 0x301f) {
+            const int was = (fx->sfr & FX_G) != 0;
+            fx->sfr |= FX_G; /* the high byte of R15 = go */
+            if (!was) fx_ticks_go_start = fx_ticks_total;
+        }
         return;
     }
     switch (addr) {
@@ -714,14 +726,25 @@ void snes_fx_reg_write(uint16_t off, uint8_t v) {
             fx->cbr = 0;
             fx_flush_cache();
         }
+        if (!g && (fx->sfr & FX_G)) {
+            fx_ticks_go_start = fx_ticks_total;
+        }
         break;
     }
     case 0x3031: fx->sfr = (uint16_t)((v << 8) | (fx->sfr & 0x00ff)); break;
     case 0x3033: fx->bramr = v & 0x01; break;
     case 0x3034: fx->pbr = (uint8_t)(v & 0x7f); fx_flush_cache(); break;
-    case 0x3037: fx->cfgr = v; break;
+    case 0x3037:
+        fx->cfgr = v;
+        /* bsnes v085 update_speed(): high-speed multiplication (ms0) is
+         * not available in 21 MHz mode (CLSR=1) */
+        if (fx->clsr) fx->cfgr &= (uint8_t)~0x20;
+        break;
     case 0x3038: fx->scbr = v; break;
-    case 0x3039: fx->clsr = (uint8_t)(v & 0x01); break;
+    case 0x3039:
+        fx->clsr = (uint8_t)(v & 0x01);
+        if (fx->clsr) fx->cfgr &= (uint8_t)~0x20; /* update_speed() */
+        break;
     case 0x303a: fx->scmr = v; break;
     default: break;
     }
@@ -729,18 +752,68 @@ void snes_fx_reg_write(uint16_t off, uint8_t v) {
 
 /* ---- the clock: credit the elapsed CPU time and drain it ---- */
 
-void snes_fx_run(uint32_t target_cpu) {
+static FILE *fx_trace_file(void) {
+    static FILE *f;
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        const char *p = getenv("DEEPEEL_SNES_FX_TRACE");
+        if (p) f = fopen(p, "w");
+    }
+    return f;
+}
+
+static int fx_trace_in_range(void) {
+    static int init;
+    static long from = -1, to = -1;
+    if (!init) {
+        init = 1;
+        const char *a = getenv("DEEPEEL_SNES_FX_FROM"), *b = getenv("DEEPEEL_SNES_FX_TO");
+        if (a) from = strtol(a, NULL, 0);
+        if (b) to = strtol(b, NULL, 0);
+    }
+    long fr = (long)machine.frames;
+    return (from < 0 || fr >= from) && (to < 0 || fr <= to);
+}
+
+void snes_fx_run(uint64_t target_master) {
     if (!machine.fx_attached) return;
-    const int64_t delta = (int64_t)target_cpu - (int64_t)fx->last_cpu;
-    if (delta < 0) return; /* this CPU time is already credited */
-    fx->last_cpu = target_cpu;
-    fx->bank += (int32_t)(delta * 6); /* the GSU runs at six times the CPU */
-    while (fx->bank >= 0) {
+    const int64_t delta = (int64_t)target_master - (int64_t)fx->last_master;
+    if (delta < 0) return; /* this time is already credited */
+    fx->last_master = target_master;
+    fx->bank += (int32_t)delta; /* one GSU tick per master clock */
+    while (fx->bank > 0) {
         if (!(fx->sfr & FX_G)) {
             fx_tick(6);
             continue;
         }
-        fx_instruction(fx_peekpipe());
+        uint8_t op;
+        if (fx->pending) {
+            op = fx->pending_op;
+            fx->pending = 0;
+        } else {
+            op = fx->pipeline;
+            fx->pipeline = fx_opcode(fx->r[15]);
+            fx->r_mod &= (uint16_t)~FX_MOD(15);
+            if (fx->bank <= 0) {
+                fx->pending = 1;
+                fx->pending_op = op;
+                break;
+            }
+        }
+        {
+            FILE *tf = fx_trace_file();
+            if (tf && fx_trace_in_range()) {
+                const uint32_t clk = (uint32_t)(6 * (int32_t)(machine.cpu.cycles +
+                    machine.dma_total - machine.line_start) + machine.cpu.slow);
+                fprintf(tf, "%u %u %u %04x %02x %04x %04x", machine.frames,
+                        machine.scanline, clk, fx->r[15], op, fx->sfr,
+                        (unsigned)(fx->bank & 0xffff));
+                for (unsigned i = 0; i < 14; i++) fprintf(tf, " %04x", fx->r[i]);
+                fputc('\n', tf);
+            }
+        }
+        fx_instruction(op);
         if (fx->r_mod & FX_MOD(14)) fx_rombuf_update();
         if (!(fx->r_mod & FX_MOD(15))) fx->r[15]++;
         fx->r_mod = 0;

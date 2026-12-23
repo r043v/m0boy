@@ -115,9 +115,11 @@ add_executable(ngp_host targets/ngp/host/ngp_host.c targets/ngp/runtime/ngp.c
 target_include_directories(ngp_host PRIVATE targets/ngp/runtime targets/sg1000/runtime targets/common/host)
 
 add_executable(snes_host targets/snes/host/snes_host.c targets/snes/runtime/snes.c
-    targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c targets/snes/runtime/snes_sdd1.c)
+    targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c targets/snes/runtime/snes_sdd1.c
+    targets/snes/runtime/snes_spc7110.c targets/snes/runtime/snes_obc1.c targets/snes/runtime/snes_srtc.c targets/snes/runtime/snes_dsp2.c targets/snes/runtime/snes_dsp4.c targets/snes/runtime/snes_cx4.c targets/snes/runtime/snes_st0010.c)
 target_compile_definitions(snes_host PRIVATE SNES_TRACE=1)
 target_include_directories(snes_host PRIVATE targets/consoles/pc targets/common/host)
+target_link_libraries(snes_host PRIVATE m)
 # Card cache and flash residency simulated on host ROM traces (tools/profile).
 add_executable(m0romsim tools/profile/m0romsim.cpp)
 target_link_libraries(m0romsim PRIVATE m0boy_rom_storage)
@@ -182,8 +184,10 @@ if(BUILD_TESTS)
     target_link_libraries(ws_color_test PRIVATE m0boy_ws_runtime)
     add_test(NAME wonderswan_color COMMAND ws_color_test)
     add_executable(test_snes_runtime tests/test_snes_runtime.c
-        targets/snes/runtime/snes.c targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c targets/snes/runtime/snes_sdd1.c)
+        targets/snes/runtime/snes.c targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c targets/snes/runtime/snes_sdd1.c
+        targets/snes/runtime/snes_spc7110.c targets/snes/runtime/snes_obc1.c targets/snes/runtime/snes_srtc.c targets/snes/runtime/snes_dsp2.c targets/snes/runtime/snes_dsp4.c targets/snes/runtime/snes_cx4.c targets/snes/runtime/snes_st0010.c)
     target_compile_definitions(test_snes_runtime PRIVATE SNES_TRACE=1)
+    target_link_libraries(test_snes_runtime PRIVATE m)
     add_test(NAME snes_runtime_bus_interrupt COMMAND test_snes_runtime)
     add_executable(test_m0plus_cpu tests/test_m0plus_cpu.c)
     target_link_libraries(test_m0plus_cpu PRIVATE m0boy_m0plus_runtime)
@@ -201,6 +205,10 @@ if(BUILD_TESTS)
     add_test(NAME snes_native_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_e2e.py"
                 "$<TARGET_FILE:m0recomp>")
+    add_test(NAME snes_recompilation_total
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_recomp.py"
+                "$<TARGET_FILE:m0recomp>")
+    set_tests_properties(snes_recompilation_total PROPERTIES TIMEOUT 300)
     add_test(NAME ngp_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_ngp_e2e.py"
                 "$<TARGET_FILE:m0recomp>")

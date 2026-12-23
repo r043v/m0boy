@@ -68,7 +68,9 @@ bool is_ctx(const std::string& t) {
 std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files) {
     std::map<uint64_t, CoverageEntry> sum; /* key: pc24 in the high bits, then the context */
     auto key_of = [&](uint32_t pc, bool ctxed, uint64_t ctx) {
-        return ctxed ? (uint64_t(pc) << 24) ^ ctx : (uint64_t(pc) << 24) ^ (1ULL << 63);
+        /* the context occupies bits 0..34 (K, DBR, D, M/X/E); keep the
+         * 24-bit PC in bits 35..58 so a profile's lines never collide */
+        return ctxed ? (uint64_t(pc) << 35) ^ ctx : (uint64_t(pc) << 35) ^ (1ULL << 63);
     };
     for (const auto& path : files) {
         std::ifstream in(path);
@@ -121,7 +123,7 @@ static int header_map(const std::vector<uint8_t>& rom, size_t at) {
     const unsigned cksum = rom[at + 0x3E] | rom[at + 0x3F] << 8;
     const unsigned map = rom[at + 0x15] & 0x0F;
     if ((comp ^ cksum) == 0xFFFF && (comp != 0 || cksum != 0xFFFF)) return (int)map;
-    if (map == 0 || map == 1 || map == 2 || map == 3 || map == 5) return (int)map;
+    if (map == 0 || map == 1 || map == 2 || map == 3 || map == 5 || map == 0xA) return (int)map;
     return -1;
 }
 static int detect_map(const std::vector<uint8_t>& rom) {
@@ -131,7 +133,7 @@ static int detect_map(const std::vector<uint8_t>& rom) {
     }
     const int hi = header_map(rom, 0xFFC0);
     const int lo = header_map(rom, 0x7FC0);
-    if (hi == 1 || hi == 5) return 1;
+    if (hi == 1 || hi == 5 || hi == 0xA) return 1;
     if (lo == 0 || lo == 2 || lo == 3) return 0;
     return hi >= 0 && lo < 0 ? 1 : 0;
 }
@@ -168,6 +170,13 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         const int fx = snes_header_fx(rom.data(), uint32_t(image_bytes), map);
         const int sa1 = snes_header_sa1(rom.data(), uint32_t(image_bytes), map);
         const int sdd1 = snes_header_sdd1(rom.data(), uint32_t(image_bytes), map);
+        const int mapper_overlay = snes_header_spc7110(rom.data(), uint32_t(image_bytes), map) ||
+            snes_header_obc1(rom.data(), uint32_t(image_bytes), map) ||
+            snes_header_srtc(rom.data(), uint32_t(image_bytes), map) ||
+            snes_header_cx4(rom.data(), uint32_t(image_bytes), map) ||
+            snes_header_st010(rom.data(), uint32_t(image_bytes), map) ||
+            snes_header_st018(rom.data(), uint32_t(image_bytes), map) ||
+            snes_header_dsp_kind(rom.data(), uint32_t(image_bytes), map) >= 2;
 
         const auto marker = o.output / "snes-project.txt";
         if (fs::exists(o.output) && !fs::exists(marker) && !fs::is_empty(o.output)) {
@@ -209,7 +218,9 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
 
         for (const char* name :
              { "snes_cpu.c", "snes.c", "snes_ppu.c", "snes_smp.c", "snes_dsp.c", "snes_dsp1.c",
-               "snes_fx.c", "snes_sa1.c", "snes_sdd1.c", "snes.h", "snes_gen.h", "snes_header.h" })
+               "snes_fx.c", "snes_sa1.c", "snes_sdd1.c", "snes_spc7110.c", "snes_obc1.c",
+               "snes_srtc.c", "snes_dsp2.c", "snes_dsp4.c", "snes_cx4.c", "snes_st0010.c",
+               "snes.h", "snes_dsp4.h", "snes_gen.h", "snes_header.h" })
             copy_template(tpl / "runtime" / name, src / name);
         /* the idle loops' count (snes_gen.h, the dispatcher) */
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_idle.h", src / "m0_idle.h");
@@ -230,6 +241,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             emit.sa1 = sa1 != 0;
             emit.dsp1 = dsp1 != 0;
             emit.sdd1 = sdd1 != 0;
+            emit.mapper = mapper_overlay != 0;
             const unsigned bpi = o.bytes_per_instruction ? o.bytes_per_instruction : 24u;
             emit.max_instructions = o.code_budget_bytes ? o.code_budget_bytes / bpi : 0;
             EmitStats es;
@@ -254,7 +266,9 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             copy_template(o.meta_templates.parent_path() / "common" / "host" / name, o.output / "host" / name);
         const std::string sources =
             "${SRC}/snes.c ${SRC}/snes_cpu.c ${SRC}/snes_ppu.c ${SRC}/snes_smp.c ${SRC}/snes_dsp.c"
-            " ${SRC}/snes_dsp1.c ${SRC}/snes_fx.c ${SRC}/snes_sa1.c ${SRC}/snes_sdd1.c" + std::string(ext_rom ? "" : " ${SRC}/snes_cart.c") + std::string(native ? " ${SRC}/snes_gen.c" : "");
+            " ${SRC}/snes_dsp1.c ${SRC}/snes_fx.c ${SRC}/snes_sa1.c ${SRC}/snes_sdd1.c"
+            " ${SRC}/snes_spc7110.c ${SRC}/snes_obc1.c ${SRC}/snes_srtc.c ${SRC}/snes_dsp2.c"
+            " ${SRC}/snes_dsp4.c ${SRC}/snes_cx4.c ${SRC}/snes_st0010.c" + std::string(ext_rom ? "" : " ${SRC}/snes_cart.c") + std::string(native ? " ${SRC}/snes_gen.c" : "");
         write(o.output / "host" / "CMakeLists.txt",
               "cmake_minimum_required(VERSION 3.20)\nproject(" + o.name + "_snes_host C)\nset(CMAKE_C_STANDARD 11)\n"
               "if(NOT CMAKE_BUILD_TYPE)\n    set(CMAKE_BUILD_TYPE Release)\nendif()\n"
@@ -282,6 +296,10 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_dsp.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_dsp1.c "
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_fx.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_sa1.c "
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_sdd1.c "
+                  "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_spc7110.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_obc1.c "
+                  "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_srtc.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_dsp2.c "
+                  "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_dsp4.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_cx4.c "
+                  "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_st0010.c "
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_cart.c" +
                   std::string(native ? " ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_gen.c" : "") + ")\n"
                   "target_include_directories(" + o.name + "_pc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)\n"
@@ -292,7 +310,9 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             {
                 project::PcProgram prog; prog.exe = o.name + "_pc";
                 prog.sources = {"src/snes_pc.c", "src/pc_frontend.c", "src/snes.c", "src/snes_cpu.c", "src/snes_ppu.c", "src/snes_smp.c",
-                                "src/snes_dsp.c", "src/snes_dsp1.c", "src/snes_fx.c", "src/snes_sa1.c", "src/snes_sdd1.c", "src/snes_cart.c"};
+                                "src/snes_dsp.c", "src/snes_dsp1.c", "src/snes_fx.c", "src/snes_sa1.c", "src/snes_sdd1.c",
+                                "src/snes_spc7110.c", "src/snes_obc1.c", "src/snes_srtc.c", "src/snes_dsp2.c",
+                                "src/snes_dsp4.c", "src/snes_cx4.c", "src/snes_st0010.c", "src/snes_cart.c"};
                 if (native) prog.sources.push_back("src/snes_gen.c");
                 prog.defines = {"SNES_EMBEDDED"};
                 if (ext_rom) prog.defines.push_back("M0_ROM_EXTERNAL=1");
