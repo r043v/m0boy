@@ -64,6 +64,23 @@ int main(void)
     CHECK(gba_step(&g) == A4_REDIRECT);
     CHECK(g.cpu.cpsr == old && g.cpu.r[15] == 0x08000000);
     CHECK(gba_init(&g, bios, sizeof bios, cart, sizeof cart));
+    /* HBlank arrives on the internal cycle of LDR, after both bus accesses. */
+    g.cpu.r[15] = g.cpu.r[1] = 0x03000000;
+    g.cpu.cpsr = (g.cpu.cpsr & ~A4_I) | A4_T;
+    g.iwram[0] = 0x08;
+    g.iwram[1] = 0x68; /* ldr r0, [r1] */
+    g.dispstat |= 0x10;
+    g.ie = 2;
+    g.ime = 1;
+    gba_lcd_advance(&g, 1003);
+    CHECK(gba_step(&g) == A4_NEXT && g.pending == 2 && g.line_cycle == 1006);
+    CHECK(g.bus_cycles == 2 && g.internal_cycles == 1 && g.cpu.r[0] == 0x6808);
+    CHECK(gba_step(&g) == A4_TRAP && g.line_cycle == 1009 && g.bus_cycles == 5);
+    CHECK(g.cpu.r[14] == 0x03000006 && g.cpu.r[15] == 0x18);
+    CHECK(gba_step(&g) == A4_REDIRECT && g.line_cycle == 1012);
+    CHECK(g.cpu.r[15] == 0x03000002 && (g.cpu.cpsr & A4_T));
+
+    CHECK(gba_init(&g, bios, sizeof bios, cart, sizeof cart));
     for (unsigned i = 0; i < 280896; ++i) gba_lcd_advance(&g, 1);
     CHECK(!g.vcount && !g.line_cycle && !g.pending && g.dispstat == 4);
     return 0;

@@ -12,7 +12,7 @@ typedef struct {
     uint16_t dispcnt, green_swap;
     uint16_t dispstat, vcount, line_cycle;
     uint16_t ie, pending, ime;
-    uint64_t bus_cycles;
+    uint64_t bus_cycles, internal_cycles;
     uint32_t last_fetch, next_fetch;
     uint16_t waitcnt;
     unsigned sequential;
