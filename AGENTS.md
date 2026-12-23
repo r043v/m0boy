@@ -66,10 +66,9 @@ m0boy recompiles Game Boy ROMs into native firmwares for the Gamebuino META
   through `targets/common/host/m0_explore.h` + `m0_explore_host.h` — every
   coverage core has one: GB checkpoints at its runtime safe points, SG-1000
   plays whole segments; PICO-8 stays scripted — plus generated input
-  scripts, `--input` replays, merged coverage for the generator). Bounded
-  sweeps of call/jump targets the reachability walk cannot prove:
-  `--pce-sweep`, `--nes-sweep`, `--vectrex-sweep`, `--megadrive-sweep`,
-  `--meta-sweep`, discipline in `recompiler/include/m0boy/sweep.h`.
+  scripts, `--input` replays, merged coverage for the generator). The
+  generator looks for no code by itself: the `--*-sweep` options are gone, what
+  to compile comes from deepeel's coverage (`--coverage`).
 - M0+ source (`--system meta --target pc`, `recompiler/src/system/m0plus/`,
   `targets/m0plus/runtime/`, `docs/MULTI_SYSTEM.fr.md`): Thumb -> C entries
   (`m0_native_glue.h` is their vocabulary over `M0Cpu`), `m0_cpu.c` as fallback,
@@ -190,7 +189,11 @@ built firmware in it (`ESPBOY_PIO` for the build).
   `recompiler/src/cpu/m68k/emitter.cpp` (68000 -> C regions, the
   dispatcher in the generated `md_full_code.c`), the interpreter and line
   scheduler in `targets/megadrive/runtime/md_full_cpu.c`; both share
-  `m68k_ops.h` and the timings of `m68k_time.h`.  Rule: a project
+  `m68k_ops.h` and the timings of `m68k_time.h`.  The 68000 is common to
+  the Mega Drive, the Neo Geo and the Saturn sound CPU
+  (`targets/m68k/runtime/`, `docs/M68K.fr.md`): a change there must keep
+  `m68k_forms_md`, `m68k_forms_ng` and `saturn_sound` green, and a timing
+  that only one machine has needs both its macro and its `Form` field.  Rule: a project
   prints the `--interp` run_hash/image_hash/audio_hash, from the static walk
   and with a profile (`tests/test_megadrive_e2e.py`, random code from
   `tests/md_fixture.py`); with the ROM, Sonic native = interpreter with no

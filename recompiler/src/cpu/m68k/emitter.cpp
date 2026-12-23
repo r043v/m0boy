@@ -724,11 +724,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         std::string body;
         decode(in.addr, again, &body);
         const unsigned top = in.op >> 12, cc = (in.op >> 8) & 15u;
-        const bool movem = (in.op & 0xfb80u) == 0x4880u && ((in.op >> 3) & 7u) >= 2u;
         const bool flushes = reaches_clock(body);
         body = region_memory(body);
-        /* its accesses happen before the time of its registers is spent */
-        if (movem) { const size_t end = body.find("; ") + 2; body = body.substr(end) + " " + body.substr(0, end); }
         o << lbl(in.addr) << ": /* " << hx(in.op) << " */\n";
         if (form.guard) {
             o << "    if (memcmp(code + " << hx(in.addr) << ", \"";

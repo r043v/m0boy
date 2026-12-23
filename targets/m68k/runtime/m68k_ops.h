@@ -16,8 +16,14 @@
 #endif
 #ifndef M68K_MULU_TIME
 #define M68K_MULU_TIME(m, src) m68k_mulu_cycles(src)
+#endif
+#ifndef M68K_MULS_TIME
 #define M68K_MULS_TIME(m, src) m68k_muls_cycles(src)
+#endif
+#ifndef M68K_DIVU_TIME
 #define M68K_DIVU_TIME(m, dividend, src) m68k_divu_cycles(dividend, src)
+#endif
+#ifndef M68K_DIVS_TIME
 #define M68K_DIVS_TIME(m, dividend, src) m68k_divs_cycles(dividend, src)
 #endif
 #ifndef M68K_BIT_TIME

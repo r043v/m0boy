@@ -149,6 +149,9 @@ comme session manuelle du profil.
 
 ## Profil natif
 
+Le 68000 est commun à la Mega Drive, à la Neo Geo et au son de la Saturn :
+voir `docs/M68K.fr.md`.
+
 Le générateur traduit le 68000 en C (`recompiler/src/cpu/m68k/emitter.cpp`,
 `src/md_full_code.c`) sur le modèle des cœurs NES et Vectrex : les
 instructions atteintes depuis les vecteurs et le profil sont regroupées par

@@ -490,6 +490,28 @@ if(BUILD_TESTS)
     # the shared 68000 runtime on a machine that is not a Mega Drive
     add_executable(m68k_runtime_test tests/m68k_runtime_test.c)
     add_test(NAME m68k_runtime COMMAND m68k_runtime_test)
+    # every form of instruction, compiled against interpreted, on the machines that run from ROM; the generated C is
+    # large and only its behaviour matters here: no optimisation, and a macro silently redefined is an error
+    add_executable(m68k_forms_emit tests/m68k_forms_emit.cpp)
+    target_include_directories(m68k_forms_emit PRIVATE recompiler/src)
+    target_link_libraries(m68k_forms_emit PRIVATE m0recomp_core)
+    add_custom_command(OUTPUT forms/md_forms.c forms/ng_forms.c forms/rom.bin forms/starts.txt
+        DEPENDS m68k_forms_emit tests/m68k_forms.py
+        COMMAND ${CMAKE_COMMAND} -E make_directory forms
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/m68k_forms.py forms/rom.bin forms/starts.txt
+        COMMAND m68k_forms_emit forms/rom.bin forms/starts.txt forms)
+    add_library(m68k_forms_md OBJECT tests/m68k_forms_test.c forms/md_forms.c)
+    target_compile_definitions(m68k_forms_md PRIVATE MD_ROM_EXTERNAL=1)
+    add_library(m68k_forms_ng OBJECT tests/m68k_forms_test.c forms/ng_forms.c)
+    target_compile_definitions(m68k_forms_ng PRIVATE FORMS_NEOGEO=1)
+    foreach(machine md ng)
+        target_include_directories(m68k_forms_${machine} PRIVATE targets/m68k/runtime targets/megadrive/runtime
+            targets/neogeo/runtime targets/sg1000/runtime targets/common/runtime)
+        target_compile_options(m68k_forms_${machine} PRIVATE -O0 -g0 -Werror -fno-lto)
+        add_executable(m68k_forms_${machine}_test $<TARGET_OBJECTS:m68k_forms_${machine}>)
+        add_test(NAME m68k_forms_${machine} COMMAND m68k_forms_${machine}_test forms/rom.bin forms/starts.txt)
+    endforeach()
+    add_dependencies(m68k_forms_ng m68k_forms_md)   # one writer for the two generated files
     add_executable(test_megadrive_vdp tests/test_megadrive_vdp.c targets/megadrive/runtime/md.c)
     target_include_directories(test_megadrive_vdp PRIVATE targets/megadrive/runtime)
     target_compile_definitions(test_megadrive_vdp PRIVATE MD_FULL_VDP=1)

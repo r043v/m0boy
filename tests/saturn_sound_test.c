@@ -13,13 +13,22 @@ static M68kCpu cpu[2];
 static uint32_t seed = 1;
 static uint32_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; }
 
+/* When and where the program left plain memory. */
+static uint64_t accesses;
+static void left(const M68kCpu *m, uint32_t a, unsigned size, uint32_t v) {
+    accesses = (accesses ^ a ^ (uint64_t)v << 24 ^ (uint64_t)size << 56) * 0x9e3779b97f4a7c15u;
+    accesses = (accesses ^ accesses >> 29 ^ m->cycles) * 0xbf58476d1ce4e5b9u;
+}
+
 /* What the window leaves is mirrored sound RAM here, and an SCSP register ends the slice as it does in saturn_m68k.c. */
 uint32_t sat68k_bus_read(M68kCpu *m, uint32_t a, unsigned size) {
     uint32_t v = 0;
     for (unsigned i = 0; i < size; i++) v = v << 8 | sat68k_ram(m)[(a + i) & (RAM - 1)];
+    left(m, a, size, v);
     return v;
 }
 void sat68k_bus_write(M68kCpu *m, uint32_t a, unsigned size, uint32_t v) {
+    left(m, a, size, ~v);
     if (a >= 0x100000u) m->slice_limit = 0;
     for (unsigned i = 0; i < size; i++) sat68k_ram(m)[(a + i) & (RAM - 1)] = (uint8_t)(v >> 8 * (size - 1 - i));
 }
@@ -73,9 +82,13 @@ int main(void) {
         compiled += sat68k_holds(pc, start + pc);
         for (unsigned round = 0; round < 8; round++) {
             reset(pc, round);
+            accesses = 0;
             m68k_step_interp(&cpu[0]);
+            const uint64_t interpreted = accesses;
+            accesses = 0;
             if (!sat68k_native(&cpu[1])) m68k_step_interp(&cpu[1]);
-            if (differ(pc, op)) { bad++; memcpy(ram[0], start, RAM); memcpy(ram[1], start, RAM); break; }
+            if (interpreted != accesses) fprintf(stderr, "%05x op %04x: other bus accesses\n", pc, op);
+            if (differ(pc, op) || interpreted != accesses) { bad++; memcpy(ram[0], start, RAM); memcpy(ram[1], start, RAM); break; }
         }
         if (!sat68k_holds(pc, start + pc)) continue;
         /* another word there: neither held nor run */

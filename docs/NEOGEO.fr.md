@@ -1,7 +1,7 @@
 # Neo Geo MVS
 
-Le runtime `m0boy_neogeo_runtime` réutilise le 68000 de Mega Drive via son
-bus externe et le Z80 de SG-1000 via ses callbacks de bus et de ports.
+Le runtime `m0boy_neogeo_runtime` utilise le 68000 commun
+(`docs/M68K.fr.md`) et le Z80 de SG-1000 via ses callbacks de bus et de ports.
 Le matériel avance sur une horloge de 12 MHz. Une trame compte 264 lignes de
 768 cycles et le Z80 avance à 4 MHz.
 
@@ -63,9 +63,10 @@ Ajouter `-- --input-trace` pour afficher les transitions d'entrée.
 ## Recompilation à partir d'une campagne deepeel
 
 Les débuts d'instruction exécutés, naturels et forcés, de la couverture
-fusionnée `COV1` alimentent le générateur. Le 68000 réutilise le décodeur et
-l'émetteur C de Mega Drive. Chaque entrée exécute une instruction afin que le
-LSPC, les IRQ et les autres événements gardent leur cadence. Le générateur Z80
+fusionnée `COV1` alimentent le générateur. Le 68000 est
+compilé par régions (`docs/M68K.fr.md`) ; un accès à un périphérique valide
+d'abord l'horloge, afin que le LSPC, les IRQ et les autres événements gardent
+leur cadence. Le générateur Z80
 spécialise les opérations du cœur partagé à partir des instructions
 décodées et de leurs opérandes constants. Le dispatch vérifie le mappage
 ROM actif. La RAM exécutable et les entrées absentes utilisent le repli
