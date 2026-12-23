@@ -276,6 +276,9 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     // pad takes over when it ends
     FILE *timeline = getenv("SATURN_WINDOW_PADS") ? fopen(getenv("SATURN_WINDOW_PADS"), "rb") : NULL;
     if (getenv("SATURN_WINDOW_PADS") && !timeline) { perror(getenv("SATURN_WINDOW_PADS")); return 2; }
+    // SATURN_TICK_LOG works here as in a --pads run: what the window plays can be compared with it
+    static Ticks ticks;
+    if (!ticks_open(&ticks, s)) { fprintf(stderr, "SATURN_TICK_*: no time or scene address, or unreadable file\n"); return 2; }
     const int pace = getenv("DEEPEEL_NO_PACE") == NULL;
     // DEEPEEL_SATURN_MAX_FRAMES=N: leave the play loop after N frames (measured runs, state dumps).
     const uint64_t max_frames = getenv("DEEPEEL_SATURN_MAX_FRAMES") ? strtoull(getenv("DEEPEEL_SATURN_MAX_FRAMES"), NULL, 0) : 0;
@@ -301,8 +304,8 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         const uint64_t frame = s->state.frame;
         if (max_frames && s->state.frame >= max_frames) break;
         const unsigned draw_fb = s->state.vdp1_draw_fb;
+        uint8_t r[8] = {0};
         if (timeline) {
-            uint8_t r[8];
             if (fread(r, 1, sizeof r, timeline) == sizeof r) {
                 s->state.pad[0] = (uint16_t)(r[0] | r[1] << 8);
                 s->state.pad[1] = 0;
@@ -323,6 +326,7 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
             break;
         }
         const uint64_t ran = audit || trace ? window_mono_ns() : 0;
+        if (timeline) ticks_after(&ticks, s, r);
         if (audit) window_audit.emu_ns += ran - step_started;
         const unsigned queued = p.audio && (trace || p.audio_count) ? SDL_GetQueuedAudioSize(p.audio) : 0;
         // keep a tenth of a second queued at most
