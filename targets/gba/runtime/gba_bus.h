@@ -68,7 +68,8 @@ typedef struct {
     unsigned save_kind, save_dirty, flash_state, flash_bank, flash_id;
     unsigned eeprom_width, eeprom_count, eeprom_read;
     uint64_t eeprom_bits;
-    uint32_t eeprom_address;
+    uint32_t eeprom_address, eeprom_ready; /* date the last block is stored */
+    unsigned eeprom_busy;
     GbaAudio audio;
 
     uint8_t ewram[0x40000], iwram[0x8000];

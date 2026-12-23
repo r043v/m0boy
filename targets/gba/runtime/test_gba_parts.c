@@ -132,6 +132,10 @@ static int saves(void)
     serial(0x89abcdef, 32);
     serial(0, 1);
     CHECK(g.save[40] == 0x01 && g.save[47] == 0xef);
+    /* the chip answers busy while it stores the block */
+    CHECK(!(get(0x0d000000, 2) & 1));
+    gba_advance(&g, 110000);
+    CHECK(get(0x0d000000, 2) & 1);
     serial(3, 2);
     serial(5, 14);
     serial(0, 1);

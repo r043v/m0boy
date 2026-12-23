@@ -103,7 +103,10 @@ int gba_eeprom_selected(const GbaBus *g, uint32_t a)
 
 unsigned gba_eeprom_read(GbaBus *g)
 {
-    if (!g->eeprom_read) return 1;
+    if (!g->eeprom_read) {
+        if (g->eeprom_busy && (int32_t)(g->now - g->eeprom_ready) >= 0) g->eeprom_busy = 0;
+        return !g->eeprom_busy;
+    }
     unsigned left = --g->eeprom_read;
     if (left >= 64) return 0; /* four bits precede the data */
     unsigned byte = 63 - left;
@@ -140,5 +143,7 @@ void gba_eeprom_write(GbaBus *g, unsigned bit)
         for (unsigned i = 0; i < 8; ++i) g->save[a + i] = (uint8_t)(g->eeprom_bits >> (56 - 8 * i));
         g->save_dirty = 1;
         g->eeprom_count = 0;
+        g->eeprom_busy = 1; /* about 6.5 ms, polled by the program */
+        g->eeprom_ready = g->now + 108368;
     }
 }

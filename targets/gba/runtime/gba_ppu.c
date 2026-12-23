@@ -18,6 +18,8 @@ void gba_line_start(GbaBus *g)
         if (y == (range & 255)) g->window_on[w] = 0;
     }
     if (y == 160) {
+        /* Dates only compare over 2^31 cycles: forget the ones gone by. */
+        if ((int32_t)(g->now - g->eeprom_ready) >= 0) g->eeprom_busy = 0;
         for (unsigned bg = 0; bg < 2; ++bg)
             for (unsigned axis = 0; axis < 2; ++axis) {
                 unsigned a = 0x28 + 16 * bg + 4 * axis;
