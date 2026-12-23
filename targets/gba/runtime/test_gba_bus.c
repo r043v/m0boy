@@ -24,14 +24,14 @@ int main(void)
     CHECK(gba_init(&g, bios, sizeof bios, cart, sizeof cart));
     CHECK(gba_step(&g) == A4_NEXT);
     CHECK(gba_step(&g) == A4_REDIRECT && g.cpu.r[15] == 0x08000000);
-    CHECK(g.bus_cycles == 2);
-    CHECK(gba_step(&g) == A4_NEXT && g.bus_cycles == 10);
-    CHECK(gba_step(&g) == A4_REDIRECT && g.bus_cycles == 16);
+    CHECK(g.bus_cycles == 16);
+    CHECK(gba_step(&g) == A4_NEXT && g.bus_cycles == 22);
+    CHECK(gba_step(&g) == A4_REDIRECT && g.bus_cycles == 36);
     CHECK(g.cpu.cpsr & A4_T);
     g.cpu.r[3] = 0x02040000;
-    CHECK(gba_step(&g) == A4_NEXT && g.bus_cycles == 21);
-    CHECK(gba_step(&g) == A4_NEXT && g.ewram[0] == 42 && g.bus_cycles == 30);
-    CHECK(gba_step(&g) == A4_NEXT && g.cpu.r[4] == 42 && g.bus_cycles == 41);
+    CHECK(gba_step(&g) == A4_NEXT && g.bus_cycles == 39);
+    CHECK(gba_step(&g) == A4_NEXT && g.ewram[0] == 42 && g.bus_cycles == 48);
+    CHECK(gba_step(&g) == A4_NEXT && g.cpu.r[4] == 42 && g.bus_cycles == 59 && g.internal_cycles == 1);
     uint32_t v = 0;
     CHECK(gba_access(&g, 0, 4, 0, &v) && v == 0x12345678);
     CHECK(gba_access(&g, 0x3fff, 1, 0, &v) && v == 0x12);
@@ -79,5 +79,25 @@ int main(void)
     uint64_t before = g.bus_cycles;
     CHECK(gba_access(&g, 0x08000000, 4, 0, &v));
     CHECK(g.bus_cycles - before == 5);
+    static const uint8_t timing[16384] = {
+        0x91,0x02,0x00,0x00, /* muleq r0, r1, r2 (skipped) */
+        0x91,0x02,0x00,0xe0, /* mul r0, r1, r2 */
+        0x91,0x02,0x83,0xe0, /* umull r0, r3, r1, r2 */
+        0x11,0x02,0xa0,0xe1, /* mov r0, r1, lsl r2 */
+        0x48,0x43,           /* muls r0, r1 */
+        0x88,0x40            /* lsls r0, r1 */
+    };
+    CHECK(gba_init(&g, timing, sizeof timing, cart, sizeof cart));
+    g.cpu.r[1] = 3;
+    g.cpu.r[2] = UINT32_MAX;
+    CHECK(gba_step(&g) == A4_NEXT && !g.internal_cycles);
+    CHECK(gba_step(&g) == A4_NEXT && g.internal_cycles == 1);
+    CHECK(gba_step(&g) == A4_NEXT && g.internal_cycles == 6);
+    CHECK(gba_step(&g) == A4_NEXT && g.internal_cycles == 7);
+    g.cpu.cpsr |= A4_T;
+    g.cpu.r[0] = 0x10000;
+    CHECK(gba_step(&g) == A4_NEXT && g.internal_cycles == 10);
+    CHECK(gba_step(&g) == A4_NEXT && g.internal_cycles == 11);
+    CHECK(g.bus_cycles == 6 && g.line_cycle == 17);
     return 0;
 }

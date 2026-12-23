@@ -24,6 +24,17 @@ static unsigned cart_cycles(unsigned ws, unsigned wait, unsigned seq, unsigned s
     return (seq ? next : first[field & 3]) + (size == 4 ? next : 0);
 }
 
+static unsigned transfer_cycles(const GbaBus *g, uint32_t a, unsigned size, unsigned seq)
+{
+    switch (a >> 24) {
+    case 2: return size == 4 ? 6 : 3;
+    case 5: case 6: return size == 4 ? 2 : 1;
+    case 8: case 9: case 10: case 11: case 12: case 13:
+        return cart_cycles((a >> 25) - 4, g->waitcnt, seq && (a & 0x1ffff), size);
+    default: return 1;
+    }
+}
+
 static uint32_t read_le(const uint8_t *p, unsigned size)
 {
     uint32_t v = 0;
@@ -73,11 +84,21 @@ static void compare_line(GbaBus *g)
     }
 }
 
+static int irq_line(const GbaBus *g)
+{
+    return g->ime && (g->ie & g->pending);
+}
+
 void gba_lcd_advance(GbaBus *g, unsigned cycles)
 {
     while (cycles) {
         unsigned end = g->line_cycle < 1006 ? 1006 : 1232;
         unsigned remaining = end - g->line_cycle;
+        /* Count only time before the next LCD edge. The discarded fetch
+           in gba_step accounts for the last synchronization cycle. */
+        unsigned span = cycles < remaining ? cycles : remaining;
+        if (!irq_line(g)) g->irq_age = 0;
+        else if (g->irq_age < 2) g->irq_age = span >= 2 ? 2 : g->irq_age + 1;
         if (cycles < remaining) {
             g->line_cycle += cycles;
             return;
@@ -153,7 +174,8 @@ static int io_access(GbaBus *g, uint32_t a, unsigned size, unsigned write, uint3
     return 1;
 }
 
-int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, uint32_t *value)
+static int access_timed(void *context, uint32_t address, unsigned size, unsigned flags,
+                        uint32_t *value, unsigned lookahead)
 {
     GbaBus *g = context;
     if (size != 1 && size != 2 && size != 4) return 0;
@@ -164,7 +186,6 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
     g->sequential = 0;
     const uint8_t *src;
     uint8_t *dst = NULL;
-    unsigned cycles = 1;
     switch (a >> 24) {
     case 0:
         if (a >= 0x4000) goto unused;
@@ -173,7 +194,6 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
         break;
     case 2:
         src = dst = g->ewram + (a & 0x3ffff);
-        cycles = size == 4 ? 6 : 3;
         break;
     case 3:
         src = dst = g->iwram + (a & 0x7fff);
@@ -192,14 +212,12 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
             return 1;
         }
         src = dst = base + offset;
-        if (region != 7 && size == 4) cycles = 2;
         break;
     }
     case 8: case 9: case 10: case 11: case 12: case 13: {
         uint32_t offset = a & 0x1ffffff;
         if (offset + size > g->rom_size) return 0;
         src = g->rom + offset;
-        cycles = cart_cycles((a >> 25) - 4, g->waitcnt, seq && (a & 0x1ffff), size);
         break;
     }
     default:
@@ -214,7 +232,7 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
         charge_bus(g, 1);
         return 1;
     }
-    charge_bus(g, cycles);
+    charge_bus(g, transfer_cycles(g, a + lookahead, size, seq));
     if (fetch) {
         sample_pipeline(g, a, size);
         g->last_fetch = a;
@@ -227,14 +245,91 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
     return 1;
 }
 
+int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, uint32_t *value)
+{
+    return access_timed(context, address, size, flags, value, 0);
+}
+
+/* ARM7TDMI stops after each byte if the remaining bits are all sign extension
+   or zero. Unsigned long products only stop on zero. */
+static unsigned multiply_cycles(uint32_t x, int sign)
+{
+    for (unsigned m = 1; m < 4; ++m) {
+        uint32_t mask = UINT32_MAX << (8 * m);
+        if (!(x & mask) || (sign && (x & mask) == mask)) return m;
+    }
+    return 4;
+}
+
+static unsigned arm_internal(const Armv4tState *cpu, Armv4tArm t)
+{
+    if (!armv4t_pass(t.cond, cpu->cpsr)) return 0;
+    if (t.op <= A4_MVN) return t.rs != A4_NONE;
+    switch (t.op) {
+    case A4_MUL: case A4_MLA: case A4_UMULL: case A4_UMLAL: case A4_SMULL: case A4_SMLAL:
+        return multiply_cycles(cpu->r[t.rs], t.op != A4_UMULL && t.op != A4_UMLAL)
+             + (t.op >= A4_UMULL) + (t.op == A4_MLA || t.op == A4_UMLAL || t.op == A4_SMLAL);
+    case A4_LDR: case A4_LDRB: case A4_LDRH: case A4_LDRSB: case A4_LDRSH:
+    case A4_LDM: case A4_SWP: case A4_SWPB: return 1;
+    default: return 0;
+    }
+}
+
+static unsigned thumb_internal(const Armv4tState *cpu, Armv4tThumb t)
+{
+    switch (t.op) {
+    case T4_MUL: return multiply_cycles(cpu->r[t.rd], 1);
+    case T4_LSL_REG: case T4_LSR_REG: case T4_ASR_REG: case T4_ROR:
+    case T4_LDR: case T4_LDRB: case T4_LDRH: case T4_LDRSB: case T4_LDRSH:
+    case T4_LDM: case T4_POP: return 1;
+    default: return 0;
+    }
+}
+
+/* Time the two target fetches without reading MMIO or replacing the BIOS latch.
+   Instruction bytes are still sampled at execution time. */
+static void refill(GbaBus *g)
+{
+    uint32_t pc = g->cpu.r[15];
+    unsigned size = g->cpu.cpsr & A4_T ? 2 : 4;
+    charge_bus(g, transfer_cycles(g, pc, size, 0));
+    charge_bus(g, transfer_cycles(g, pc + size, size, 1));
+    g->next_fetch = pc;
+    g->sequential = 1;
+}
+
 Armv4tExit gba_step(GbaBus *g)
 {
-    if (armv4t_interrupt(&g->cpu, g->ime && (g->ie & g->pending), 0)) {
-        g->sequential = 0;
+    Armv4tState *cpu = &g->cpu;
+    uint32_t pc = cpu->r[15], word = 0;
+    unsigned size = cpu->cpsr & A4_T ? 2 : 4;
+    if (armv4t_interrupt(cpu, irq_line(g) && g->irq_age == 2, 0)) {
+        charge_bus(g, transfer_cycles(g, pc + 2 * size, size, g->sequential && pc == g->next_fetch));
+        refill(g);
         return A4_TRAP;
     }
     Armv4tBus bus = {g, gba_access, NULL, NULL, 0};
-    Armv4tExit result = armv4t_step(&g->cpu, &bus);
-    if (result != A4_NEXT) g->sequential = 0;
+    Armv4tExit result;
+    unsigned internal = 0;
+    if (!access_timed(g, pc, size, A4_FETCH, &word, 2 * size)) {
+        result = armv4t_trap(cpu, A4_PREFETCH_ABORT, pc);
+    } else if (size == 2) {
+        Armv4tThumb t = armv4t_thumb((uint16_t)word);
+        internal = thumb_internal(cpu, t);
+        result = armv4t_run_thumb(cpu, &bus, t);
+    } else {
+        Armv4tArm t = armv4t_arm(word);
+        internal = arm_internal(cpu, t);
+        result = armv4t_run_arm(cpu, &bus, t);
+    }
+    if (internal && result != A4_TRAP) {
+        g->internal_cycles += internal;
+        gba_lcd_advance(g, internal);
+        /* With Game Pak prefetch off, an idle cycle breaks the ROM burst.
+           Loads already broke it on the data transfer. */
+        if (!(g->waitcnt & 0x4000) && pc >= 0x08000000 && pc < 0x0e000000)
+            g->sequential = 0;
+    }
+    if (result != A4_NEXT) refill(g);
     return result;
 }
