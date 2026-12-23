@@ -342,6 +342,49 @@ static void split_invalidation_test(void)
     }
 }
 
+static void dirty_line_test(void)
+{
+    const uint32_t base = S3C2400_SDRAM_BASE;
+    for (unsigned crm = 6; crm <= 14; crm += 4)
+    for (unsigned op = 1; op <= (crm == 6 ? 1 : 2); ++op)
+    for (unsigned halves = 1; halves <= 3; ++halves) {
+        uint8_t rom[16] = {0}, ram[0x8000] = {0};
+        S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                          .ram = ram, .ram_size = sizeof ram};
+        Arm920t cpu;
+        arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+        cpu.ttbr = base + 0x4000;
+        cpu.domains = 1;
+        cpu.control |= 0x5005;
+        cpu.cache[1].victim[3] = 5;
+        cpu.r[2] = 0x100060;
+        cpu.r[0] = op == 1 ? cpu.r[2] : (5u << 26) | (3u << 5);
+        put(ram, 0x4000, 4, 0xc02);
+        put(ram, 0x4004, 4, base | 0xc0e);
+        put(rom, 0, 4, 0xe5924000); /* Allocate the line. */
+        put(rom, 4, 4, 0xe5825000); /* STR r5, [r2] */
+        put(rom, 8, 4, 0xee070f10u | (op << 5) | crm);
+        put(rom, 12, 4, 0xee070f9a); /* Drain. */
+        instruction(&cpu);
+        for (unsigned half = 0; half < 2; ++half) {
+            if (!(halves & (1u << half))) continue;
+            cpu.r[2] = 0x100060 + half * 16;
+            cpu.r[5] = half + 1;
+            cpu.r[15] = 4;
+            instruction(&cpu);
+        }
+        instruction(&cpu);
+        unsigned written = crm == 6 ? 0 : halves;
+        CHECK(cpu.write_count == 4 * ((written & 1) + (written >> 1)));
+        CHECK(cpu.cache[1].lines[3][5].valid == (crm == 10));
+        CHECK(!peek(&bus, base + 0x60) && !peek(&bus, base + 0x70));
+        instruction(&cpu);
+        CHECK(!cpu.write_count);
+        CHECK(peek(&bus, base + 0x60) == (written & 1));
+        CHECK(peek(&bus, base + 0x70) == (written & 2));
+    }
+}
+
 static void tlb_lockdown_test(void)
 {
     const uint32_t ram_base = S3C2400_SDRAM_BASE;
@@ -598,6 +641,7 @@ int main(void)
     tlb_replacement_test();
     cache_test();
     split_invalidation_test();
+    dirty_line_test();
     tlb_lockdown_test();
     data_abort_test();
     signed_half_test();
