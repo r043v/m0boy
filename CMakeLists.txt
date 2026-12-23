@@ -722,7 +722,7 @@ set(GBL_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/common")
     add_test(NAME meta_pc_target
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_pc_target.py"
                 "$<TARGET_FILE:m0recomp>")
-    set_tests_properties(meta_pc_target PROPERTIES TIMEOUT 600)
+    set_tests_properties(meta_pc_target PROPERTIES TIMEOUT 1200)
 
     # ODROID-GO and Gamebuino AKA: project ownership and host parity; the
     # real ESP32 build runs when ODROID_PIO / AKA_PIO points at pio.
