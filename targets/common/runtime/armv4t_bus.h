@@ -57,6 +57,7 @@ static inline Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus, ui
     if (!list) { list = 0x8000; bytes = 64; }
     uint32_t end = up ? base + bytes : base - bytes;
     uint32_t addr = (up ? base : end) + (up == pre ? 4 : 0);
+    int base_loaded = 0;
     int restore = user && load && (list & 0x8000);
     unsigned flags = load ? 0 : A4_WRITE;
     uint32_t target = 0;
@@ -73,12 +74,12 @@ static inline Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus, ui
         if (load) {
             if (r == 15) target = v;
             else *reg = v;
-            if (reg == &cpu->r[rn]) writeback = 0;
+            if (reg == &cpu->r[rn]) base_loaded = 1;
         }
         addr += 4;
         flags |= A4_SEQUENTIAL;
     }
-    if (writeback) cpu->r[rn] = end;
+    if (writeback && !base_loaded) cpu->r[rn] = end;
     if (!load || !(list & 0x8000)) return A4_NEXT;
     if (restore) armv4t_restore(cpu, target);
     else armv4t_jump(cpu, target);
@@ -94,8 +95,11 @@ static inline Armv4tExit armv4t_arm_memory(Armv4tState *cpu, const Armv4tBus *bu
     if (t.op == A4_SWP || t.op == A4_SWPB) {
         unsigned size = t.op == A4_SWP ? 4 : 1;
         uint32_t x = 0, y = cpu->r[t.rm];
-        if (!bus->access(bus->context, base, size, A4_LOCK, &x) ||
-            !bus->access(bus->context, base, size, A4_LOCK | A4_WRITE, &y))
+        /* The GP32 bus observes both locked cycles even on a rejected read. */
+        int read_ok = bus->access(bus->context, base, size, A4_LOCK, &x);
+        int write_ok = (read_ok || cpu->model == ARMV4T_ARM920T) &&
+                       bus->access(bus->context, base, size, A4_LOCK | A4_WRITE, &y);
+        if (!read_ok || !write_ok)
             return armv4t_trap(cpu, A4_DATA_ABORT, pc);
         cpu->r[t.rd] = armv4t_load_value(x, size, 0, base);
         return A4_NEXT;

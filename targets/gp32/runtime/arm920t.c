@@ -10,6 +10,7 @@ enum { T = 32, F = 64, I = 128, USER = 16, FIQ = 17, IRQ = 18,
        SVC = 19, ABT = 23, UND = 27, SYS = 31 };
 enum { BUFFERABLE = 4, CACHEABLE = 8, PAGE_MAPPING = 16 };
 
+#ifndef M0_GP32_ARMV4T
 static unsigned bank_index(uint32_t mode)
 {
     switch (mode & 31u) {
@@ -81,6 +82,8 @@ static uint32_t extend(uint32_t x, unsigned bits)
     uint32_t sign = 1u << (bits - 1);
     return ((x & (sign * 2 - 1)) ^ sign) - sign;
 }
+
+#endif
 
 static uint32_t endian(const Arm920t *cpu, uint32_t x, unsigned width)
 {
@@ -396,6 +399,7 @@ static inline bool memory(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
     return memory_full(cpu, kind, va, width, user, swap, data, physical);
 }
 
+#ifndef M0_GP32_ARMV4T
 /* The instruction fetch of recompiled code, which compares every opcode: the
    hit on a cached page already read, then the general path. */
 static GP32_HOT __attribute__((noinline, unused)) bool fetch_opcode(Arm920t *cpu, uint32_t at,
@@ -586,6 +590,8 @@ abort:
     return exception(cpu, ABT, 16, pc + 8);
 }
 
+#endif
+
 static bool cache_operation(Arm920t *cpu, unsigned crm, unsigned op, uint32_t value)
 {
     if (op == 4 && (crm == 0 || crm == 10)) {
@@ -697,6 +703,7 @@ static bool cp15(Arm920t *cpu, uint32_t ins)
     return true;
 }
 
+#ifndef M0_GP32_ARMV4T
 static uint32_t operand(const Arm920t *cpu, unsigned reg, uint32_t pc)
 {
     return reg == 15 ? pc + 8 : cpu->r[reg];
@@ -981,3 +988,6 @@ Arm920tStep arm920t_step(Arm920t *cpu)
     drain_word(cpu);
     return step_drained(cpu);
 }
+#else
+#include "arm920t_v4t.inc"
+#endif
