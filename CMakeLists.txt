@@ -216,6 +216,23 @@ if(BUILD_TESTS)
         target_link_options(saturn_code_test PRIVATE "-Wl,--allow-multiple-definition")
         target_link_libraries(saturn_code_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_code COMMAND saturn_code_test)
+        # the port build (SATURN_PORT): every sequential opcode, its generated C against the port's interpreter
+        add_executable(saturn_emit_port tests/saturn_emit_port.cpp)
+        target_link_libraries(saturn_emit_port PRIVATE m0boy_saturn_runtime)
+        add_custom_command(OUTPUT port/port_table.c port/port_code_1.c
+            DEPENDS saturn_emit_port tests/saturn_port_rows.py
+            COMMAND ${CMAKE_COMMAND} -E make_directory port
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_port_rows.py > port/rows.txt
+            COMMAND saturn_emit_port port port/rows.txt)
+        get_target_property(saturn_port_runtime m0boy_saturn_runtime SOURCES)
+        list(FILTER saturn_port_runtime INCLUDE REGEX "^(saturn_|sh2)[a-z0-9_]*\\.c$")
+        list(REMOVE_ITEM saturn_port_runtime saturn_m68k.c)   # the sound CPU: its defines stay with the runtime
+        list(TRANSFORM saturn_port_runtime PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/targets/saturn/runtime/")
+        add_executable(saturn_port_test tests/saturn_port_test.c port/port_table.c port/port_code_1.c ${saturn_port_runtime})
+        target_compile_definitions(saturn_port_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1)
+        target_link_options(saturn_port_test PRIVATE "-Wl,--allow-multiple-definition")
+        target_link_libraries(saturn_port_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_port COMMAND saturn_port_test)
     endif()
     add_executable(saturn_mix_test tests/saturn_mix_test.c)
     target_link_libraries(saturn_mix_test PRIVATE m0boy_saturn_runtime)

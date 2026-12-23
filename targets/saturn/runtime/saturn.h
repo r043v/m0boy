@@ -489,6 +489,15 @@ typedef struct {
     // Optional event sink (deepeel's cycle-stamped event log, `desync evdiff`): NULL = off, one test at the rare device events below.
     void (*ev)(void *user, unsigned kind, unsigned cpu, uint32_t pc, uint32_t a, uint32_t b, uint32_t v);
     void *ev_user;
+#ifdef SATURN_PORT
+    struct {   // the port build (saturn_port.h): outside the serialized state
+        int32_t left, quota;           // budget of the running SH-2, its value at the last account
+        uint32_t owed;                 // master cycles the devices have not seen
+        uint8_t idle, slave_idle, kick, ready, raw;   // raw: the access already went through port_*_slow
+        uintptr_t map[4096];           // by guest megabyte: host address of guest address 0, 0 when not plain memory
+        uint8_t code[2u * SATURN_WRAM_SIZE >> 5];   // by 32 bytes of work RAM: translated code is there
+    } port;
+#endif
     struct { uint32_t lc, start, idx; } linec;   // video line containing the last tick's phase (a cache, rebuilt by division after a state load)
 } Saturn;
 
@@ -562,6 +571,9 @@ int saturn_step(Saturn *s);
  * loops that poll work RAM spent at once.  Returns the instructions run; fewer
  * than asked with the frame not reached means the CPU stopped. */
 uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame);
+#ifdef SATURN_PORT
+void saturn_port_ram_changed(Saturn *s, uint32_t offset, uint32_t bytes);   /* a device wrote the work RAM */
+#endif
 uint32_t saturn_next_event(const Saturn *s);   /* cycles to the next device event */
 void saturn_flush(Saturn *s);   /* tick the devices for the cycles still owed (call before reading device time or the state) */
 void saturn_ici(Saturn *s, int to_slave);   /* FRT input capture of the master (0, written at $01800000) / slave (1, written at $01000000) */

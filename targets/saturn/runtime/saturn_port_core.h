@@ -1,0 +1,547 @@
+/* The dispatcher of the port build, the last part of sh2.c under SATURN_PORT: slices of time between two device
+ * events, the SH-2s one after the other inside a slice, the translated regions and the interpreter for the rest.
+ *
+ * Time: `port.left` is the budget of the running SH-2, `port.quota` its value at the last account; their difference
+ * is the time run since.  The master's goes to `port.owed` and reaches the devices at the end of the slice, or at an
+ * access to a device register.  Generated code tests the budget at loop heads and after calls only. */
+#include "saturn_port.h"
+
+enum {
+    PORT_DUAL = 256,       /* cycles one SH-2 runs ahead of the other while both work */
+    PORT_MIN_SLICE = 64,
+    PORT_CODES = 2u * SATURN_WRAM_SIZE >> 5,
+    PORT_SLOTS = SATURN_WRAM_SIZE,
+    PORT_NONE = 0xffffffffu,   /* no region has an entry there */
+    PORT_ENTRY_BITS = 12
+};
+
+static struct PortTables {
+    uint32_t slot[PORT_SLOTS];        /* by halfword: 1 + (region << 12 | entry) of the region in memory */
+    uint32_t head[PORT_CODES];        /* by 32 bytes: the active regions, 1 + node */
+    struct { uint32_t region, next; } *node;
+    uint32_t nodes, node_cap, free_node;
+    uint32_t *region_first, *region_entry;   /* the entries of a region */
+    uint8_t *active;
+} port_t;
+
+static struct PortStats {
+    uint64_t calls, interp, slow_reads, slow_writes, code_stores, activations, drops, slices, idles;
+} port_n;
+
+static inline uint32_t port_slot_index(uint32_t pc)
+{
+    const uint32_t bank = pc >> 20;
+    if ((bank != 0x060u && bank != 0x002u) || (pc & 1u)) return UINT32_MAX;
+    return (bank == 0x060u ? PORT_SLOTS / 2 : 0) + ((pc & 0xfffffu) >> 1);
+}
+static inline uint32_t port_wram_offset(uint32_t addr) { return (addr >> 26 & 1u) << 20 | (addr & 0xfffffu); }
+
+/* ---- the interpreted addresses, for the next generation (SATURN_PORT_MISS=file, a saturn-code-v1 profile) ---- */
+typedef struct { uint32_t pc, hits, entry; uint8_t code[16]; } PortMiss;
+static PortMiss *port_miss;
+static const char *port_miss_path;
+static uint32_t port_miss_used;
+enum { PORT_MISSES = 1u << 18 };
+static void port_miss_save(void)
+{
+    FILE *f = fopen(port_miss_path, "w");
+    if (!f) return;
+    fprintf(f, "saturn-code-v1\n");
+    for (unsigned i = 0; i < PORT_MISSES; i++) if (port_miss[i].hits) {
+        fprintf(f, "%08x%08x", port_miss[i].hits, port_miss[i].pc);
+        for (unsigned j = 0; j < 16; j++) fprintf(f, "%02x", port_miss[i].code[j]);
+        fputc('\n', f);
+        if (port_miss[i].entry) fprintf(f, "E %08x\n", port_miss[i].pc);
+    }
+    fclose(f);
+}
+static void port_missed(const Saturn *s, uint32_t pc)
+{
+    static uint32_t last[2];
+    const unsigned side = s->state.in_slave;
+    const int entry = pc != last[side] + 2u;
+    last[side] = pc;
+    if (port_slot_index(pc) == UINT32_MAX || (pc & 0xfffffu) > 0xffff0u) return;
+    const uint8_t *code = s->state.wram + port_wram_offset(pc);
+    uint64_t h = pc;
+    for (unsigned i = 0; i < 16; i++) h = (h ^ code[i]) * UINT64_C(0x100000001b3);
+    for (uint32_t i = (uint32_t)(h ^ h >> 29) & (PORT_MISSES - 1u);; i = (i + 1u) & (PORT_MISSES - 1u)) {
+        PortMiss *m = &port_miss[i];
+        if (!m->hits) {
+            if (port_miss_used >= PORT_MISSES / 4 * 3) return;
+            port_miss_used++;
+            m->pc = pc;
+            memcpy(m->code, code, 16);
+        } else if (m->pc != pc || memcmp(m->code, code, 16)) continue;
+        if (m->hits != UINT32_MAX) m->hits++;
+        m->entry |= (uint32_t)entry;
+        return;
+    }
+}
+
+/* ---- the regions in memory ------------------------------------------------------------------------------------- */
+static int port_in_memory(const Saturn *s, uint32_t id)
+{
+    const PortRegion *r = &port_regions[id];
+    const uint8_t *want = port_bytes + r->bytes;
+    for (uint32_t i = 0; i < r->ranges; i++) {
+        const PortRange *g = &port_ranges[r->range + i];
+        if (memcmp(s->state.wram + port_wram_offset(g->pc), want, g->bytes)) return 0;
+        want += g->bytes;
+    }
+    return 1;
+}
+
+static void port_activate(Saturn *s, uint32_t id)
+{
+    const PortRegion *r = &port_regions[id];
+    port_t.active[id] = 1;
+    port_n.activations++;
+    for (uint32_t i = port_t.region_first[id]; i < port_t.region_first[id + 1]; i++) {
+        const PortEntry *e = &port_entries[port_t.region_entry[i]];
+        port_t.slot[port_slot_index(e->pc)] = 1u + (id << PORT_ENTRY_BITS | e->entry);
+    }
+    for (uint32_t i = 0; i < r->ranges; i++) {
+        const PortRange *g = &port_ranges[r->range + i];
+        const uint32_t at = port_wram_offset(g->pc);
+        for (uint32_t k = at >> 5; k <= (at + g->bytes - 1u) >> 5; k++) {
+            uint32_t n = port_t.free_node;
+            if (n) port_t.free_node = port_t.node[n - 1u].next;
+            else {
+                if (port_t.nodes == port_t.node_cap) {
+                    port_t.node_cap = port_t.node_cap ? 2u * port_t.node_cap : 1u << 16;
+                    port_t.node = realloc(port_t.node, port_t.node_cap * sizeof *port_t.node);
+                    if (!port_t.node) abort();
+                }
+                n = ++port_t.nodes;
+            }
+            port_t.node[n - 1u].region = id;
+            port_t.node[n - 1u].next = port_t.head[k];
+            port_t.head[k] = n;
+            s->port.code[k] = 1;
+        }
+    }
+}
+
+static void port_drop(Saturn *s, uint32_t id)
+{
+    const PortRegion *r = &port_regions[id];
+    port_t.active[id] = 0;
+    port_n.drops++;
+    for (uint32_t i = port_t.region_first[id]; i < port_t.region_first[id + 1]; i++) {
+        const PortEntry *e = &port_entries[port_t.region_entry[i]];
+        uint32_t *slot = &port_t.slot[port_slot_index(e->pc)];
+        if (*slot == 1u + (id << PORT_ENTRY_BITS | e->entry)) *slot = 0;
+    }
+    for (uint32_t i = 0; i < r->ranges; i++) {
+        const PortRange *g = &port_ranges[r->range + i];
+        const uint32_t at = port_wram_offset(g->pc);
+        for (uint32_t k = at >> 5; k <= (at + g->bytes - 1u) >> 5; k++) {
+            for (uint32_t *p = &port_t.head[k]; *p; p = &port_t.node[*p - 1u].next) {
+                if (port_t.node[*p - 1u].region != id) continue;
+                const uint32_t n = *p;
+                *p = port_t.node[n - 1u].next;
+                port_t.node[n - 1u].next = port_t.free_node;
+                port_t.free_node = n;
+                break;
+            }
+            s->port.code[k] = port_t.head[k] != 0;
+        }
+    }
+}
+
+/* The running SH-2 leaves its region at the next test of the budget; the time it ran is kept. */
+static inline void port_break(Saturn *s)
+{
+    if (s->port.left < 0) return;
+    s->port.quota -= s->port.left + 1;
+    s->port.left = -1;
+}
+
+/* The work RAM changed at `offset`: the regions whose code is no longer there are dropped. */
+void saturn_port_ram_changed(Saturn *s, uint32_t offset, uint32_t bytes)
+{
+    if (!bytes) return;
+    const uint32_t last = (offset + bytes - 1u) >> 5;
+    for (uint32_t k = offset >> 5; k <= last && k < PORT_CODES; k++) {
+        if (!s->port.code[k]) continue;
+        for (uint32_t n = port_t.head[k]; n;) {
+            const uint32_t id = port_t.node[n - 1u].region;
+            n = port_t.node[n - 1u].next;
+            if (port_in_memory(s, id)) continue;
+            port_drop(s, id);
+            port_break(s);
+            n = port_t.head[k];   /* the list moved */
+        }
+    }
+}
+
+void port_code_store(Saturn *s, uint32_t offset, unsigned width)
+{
+    port_n.code_stores++;
+    /* data next to code is the common case: only the bytes stored are compared */
+    for (uint32_t n = port_t.head[offset >> 5]; n; n = port_t.node[n - 1u].next) {
+        const PortRegion *r = &port_regions[port_t.node[n - 1u].region];
+        const uint8_t *want = port_bytes + r->bytes;
+        for (uint32_t i = 0; i < r->ranges; i++) {
+            const PortRange *g = &port_ranges[r->range + i];
+            const uint32_t at = port_wram_offset(g->pc);
+            for (unsigned b = 0; b < width; b++)
+                if (offset + b - at < g->bytes && s->state.wram[offset + b] != want[offset + b - at]) {
+                    saturn_port_ram_changed(s, offset, width);
+                    return;
+                }
+            want += g->bytes;
+        }
+    }
+}
+
+/* The slot of an address no active region answers: looks for the region whose bytes are in memory. */
+static __attribute__((noinline)) uint32_t port_find(Saturn *s, uint32_t pc)
+{
+    const uint32_t slot = port_slot_index(pc);
+    uint32_t lo = 0, hi = port_entry_count;
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2;
+        if (port_entries[mid].pc < pc) lo = mid + 1; else hi = mid;
+    }
+    if (lo == port_entry_count || port_entries[lo].pc != pc) return port_t.slot[slot] = PORT_NONE;
+    for (; lo < port_entry_count && port_entries[lo].pc == pc; lo++) {
+        const uint32_t id = port_entries[lo].region;
+        if (!port_in_memory(s, id)) continue;
+        if (port_t.active[id]) return port_t.slot[slot] = 1u + (id << PORT_ENTRY_BITS | port_entries[lo].entry);
+        port_activate(s, id);
+        return port_t.slot[slot];
+    }
+    return 0;
+}
+
+static inline int port_enter(Saturn *s, SaturnCpu *c)
+{
+    const uint32_t at = port_slot_index(c->pc);
+    if (at == UINT32_MAX) return 0;
+    uint32_t slot = port_t.slot[at];
+    if (!slot) slot = port_find(s, c->pc);
+    if (slot == PORT_NONE || !slot) return 0;
+    slot--;
+    const PortRegion *r = &port_regions[slot >> PORT_ENTRY_BITS];
+    port_parts[r->part][r->index](s, c, slot & ((1u << PORT_ENTRY_BITS) - 1u));
+    return 1;
+}
+
+/* A call from generated code: the callee runs here when it is translated and comes back with the return address in
+ * PC.  Anything else (interpreted callee, end of the slice, another way out) unwinds to the dispatcher, which goes on
+ * from the context: the C stack never holds state. */
+void port_call(Saturn *s, SaturnCpu *c) { if (P_LEFT >= 0 && !s->interp_only) port_enter(s, c); }
+
+/* ---- time ------------------------------------------------------------------------------------------------------ */
+static void port_slave(Saturn *s, uint64_t target);
+
+static void port_account(Saturn *s)
+{
+    const int32_t ran = s->port.quota - s->port.left;
+    s->port.quota = s->port.left;
+    if (ran <= 0) return;
+    if (!s->state.in_slave) { s->port.owed += (uint32_t)ran; return; }
+    frt_tick(s->sh->onchip, &s->sh->frt_acc, (unsigned)ran);
+    wdt_tick(s->sh->onchip, &s->sh->wdt_acc, &s->sh->irq_pending, (unsigned)ran);
+    s->state.slave_cycles += (unsigned)ran;
+}
+
+static void port_tick(Saturn *s)   /* the master is selected */
+{
+    const uint32_t owed = s->port.owed;
+    s->port.owed = 0;
+    if (owed) saturn_devices_tick(s, owed);
+}
+
+/* Before an access to a device: its time is the running SH-2's. */
+static void port_sync(Saturn *s)
+{
+    port_account(s);
+    if (!s->state.in_slave) port_tick(s);
+}
+
+static inline uint64_t port_now(const Saturn *s) { return s->state.cycles + s->port.owed; }
+
+/* ---- accesses outside the work RAM ------------------------------------------------------------------------------- */
+static inline uint32_t port_big(const uint8_t *p, unsigned width)
+{
+    return width == 1 ? p[0] : width == 2 ? (uint32_t)(p[0] << 8 | p[1]) : (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+static inline void port_put(uint8_t *p, unsigned width, uint32_t v)
+{
+    for (unsigned i = 0; i < width; i++) p[i] = (uint8_t)(v >> 8 * (width - 1 - i));
+}
+
+/* Plain memories that share their megabyte with registers.  VDP2 memories keep their own path: the picture shown is
+ * the one of the VBlank edge, and the stores after it are logged (note_write). */
+static inline uint8_t *port_plain(Saturn *s, uint32_t p, unsigned width)
+{
+    if (p - SATURN_VDP1 <= sizeof s->state.vdp1 - width) return s->state.vdp1 + (p - SATURN_VDP1);
+    if (p - 0x05a00000u <= sizeof s->state.sound - width) return s->state.sound + (p - 0x05a00000u);
+    return NULL;
+}
+
+uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
+{
+    port_n.slow_reads++;
+    const uint32_t p = saturn_bus_address(addr);
+    const uint32_t masked = p & ~(uint32_t)(width - 1u);
+    const uint8_t *plain = port_plain(s, masked, width);
+    if (plain) return port_big(plain, width);
+    if (masked - SATURN_VDP2 <= sizeof s->state.vdp2 - width) return port_big(s->state.vdp2 + (masked - SATURN_VDP2), width);
+    if (addr >> 29 == 6 || addr >> 29 == 4) {   /* the cache data array, used as work memory */
+        uint32_t v = 0;
+        direct_cache_read(s, addr & ~(width - 1u), width, &v);
+        return v;
+    }
+    /* the on-chip block but for its timers does not depend on the devices */
+    if (addr < 0xfffffe20u || (addr >= 0xfffffe80u && addr < 0xfffffe90u) || (addr >= 0xffffff80u && addr < 0xffffffb4u)) port_sync(s);
+    s->extra_cycles = 0;
+    s->port.raw = 1;
+    const uint32_t v = read_bus(s, addr, width);
+    s->port.raw = 0;
+    s->port.left -= (int32_t)s->extra_cycles;
+    s->extra_cycles = 0;
+    s->sh->cpu.addr_err_pending = 0;
+    if (s->bus_halt || (!s->state.in_slave && P_IRQ)) port_break(s);
+    return v;
+}
+
+void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
+{
+    port_n.slow_writes++;
+    const uint32_t p = saturn_bus_address(addr) & ~(uint32_t)(width - 1u);
+    uint8_t *plain = port_plain(s, p, width);
+    if (plain) { port_put(plain, width, value); return; }
+    if (addr >> 29 == 6 || addr >> 29 == 4) { direct_cache_write(s, addr & ~(width - 1u), width, value); return; }
+    if (p - SATURN_VDP2 < sizeof s->state.vdp2 || p - 0x05f00000u < sizeof s->state.cram) {   /* no device to bring up to date */
+        for (unsigned i = 0; i < width; i++) saturn_poke(s, p + i, (uint8_t)(value >> 8 * (width - 1 - i)));
+        return;
+    }
+    if (!s->state.in_slave && p - 0x01000000u < 0x00800000u) {   /* MINIT: the slave first reaches this instant */
+        port_account(s);
+        if (s->state.slave_on) port_slave(s, port_now(s));
+        s->port.slave_idle = 0;
+        s->port.kick = 1;
+    } else if (addr < 0xffffff00u || addr >= 0xffffff40u) port_sync(s);   /* the divider is the CPU's own */
+    s->extra_cycles = 0;
+    s->port.raw = 1;
+    write_bus(s, addr, width, value);
+    s->port.raw = 0;
+    s->port.left -= (int32_t)s->extra_cycles;
+    s->extra_cycles = 0;
+    s->sh->cpu.addr_err_pending = 0;
+    if (s->bus_halt || P_IRQ || s->port.kick) port_break(s);
+}
+
+/* ---- the interpreter: what no region covers ---------------------------------------------------------------------- */
+static void port_interp(Saturn *s)
+{
+    SaturnCpu *c = &s->sh->cpu;
+    const uint32_t pc = c->pc;
+    port_n.interp++;
+    if (port_miss) port_missed(s, pc);
+    if (s->hle && !s->bios) {
+        const uint32_t key = saturn_bus_address(pc);
+        if ((key < 0x80000u || (key >= 0x060006b0u && key <= 0x0600082cu)) && saturn_hle_service_at(s, pc)) {
+            port_sync(s);
+            if (saturn_hle_dispatch(s, pc)) return;   /* it ticked the devices itself */
+        }
+    }
+    uint16_t op, slot = 0;
+    if (!fetch(s, pc, &op)) { port_break(s); return; }
+    const SaturnInsn i = saturn_decode(op);
+    uint32_t next = pc + 2;
+    int cycles = 1 + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7);
+    switch (i.kind) {
+    case SATURN_INVALID: c->stop = SATURN_ILLEGAL; port_break(s); return;
+    case SATURN_HALT: c->stop = SATURN_SLEEP; port_break(s); return;
+    case SATURN_SEQ: sequential(s, op, pc + 4); break;
+    case SATURN_CONDITIONAL: {
+        const int take = (c->sr & T_BIT) != 0;
+        const int taken = take == !(op & 0x0200);
+        next = taken ? pc + 4 + (uint32_t)i.displacement : pc + 2 + i.delay * 2u;
+        cycles = taken ? 3 - i.delay : 1;
+        break;
+    }
+    case SATURN_CALL:
+        c->pr = pc + 4;
+        next = (op >> 12) == 11 ? pc + 4 + (uint32_t)i.displacement : c->r[i.reg] + (i.relative ? pc + 4 : 0);
+        break;
+    case SATURN_BRANCH: next = pc + 4 + (uint32_t)i.displacement; break;
+    case SATURN_INDIRECT: next = c->r[i.reg] + (i.relative ? pc + 4 : 0); break;
+    case SATURN_RETURN:
+        if (op == 0x002b) { next = pop(s); c->sr = pop(s) & SR_MASK; cycles = 4; }
+        else next = c->pr;
+        break;
+    case SATURN_TRAP:
+        push(s, c->sr);
+        push(s, pc + 2);
+        next = read_bus(s, c->vbr + (op & 255) * 4, 4);
+        cycles = 8;
+        break;
+    }
+    if (i.delay) {
+        if (!fetch(s, pc + 2, &slot)) { port_break(s); return; }
+        if (saturn_decode(slot).kind != SATURN_SEQ) { c->stop = SATURN_SLOT_ILLEGAL; port_break(s); return; }
+        sequential(s, slot, next + 2);
+        cycles++;
+    }
+    c->pc = next;
+    c->fault_pc = 0;
+    c->fault_opcode = 0;
+    c->pending_load = 0;
+    s->port.left -= cycles;
+}
+
+/* ---- the two SH-2s ----------------------------------------------------------------------------------------------- */
+static void port_interrupt(Saturn *s, unsigned irq)
+{
+    SaturnCpu *c = &s->sh->cpu;
+    if (c->stop == SATURN_SLEEP) { c->stop = SATURN_RUNNING; c->pc += 2; }
+    const int nmi = irq == SATURN_IRQ_NMI;
+    const unsigned level = nmi ? 15 : saturn_irq_level(s, irq), vector = nmi ? 11 : saturn_irq_vector(s, irq);
+    if (!nmi) saturn_irq_ack(s, irq);
+    if (!s->state.in_slave) saturn_irqlog_add(s, 0, irq, vector, level, c->pc);
+    c->r[15] -= 4; port_wl(s, c->r[15], c->sr);
+    c->r[15] -= 4; port_wl(s, c->r[15], c->pc);
+    c->sr = (c->sr & ~0xf0u) | level << 4;
+    c->pc = port_rl(s, c->vbr + vector * 4);
+    s->port.left -= 13;
+}
+
+/* The selected SH-2 until its budget is spent. */
+static void port_exec(Saturn *s)
+{
+    SaturnCpu *c = &s->sh->cpu;
+    while (P_LEFT >= 0) {
+        if (!s->state.in_slave && s->state.master_nmi_pending) {
+            s->state.master_nmi_pending = 0;
+            port_interrupt(s, SATURN_IRQ_NMI);
+            continue;
+        }
+        if (P_IRQ) {
+            const int irq = saturn_irq_ready(s);
+            if (irq >= 0) { port_interrupt(s, (unsigned)irq); continue; }
+        }
+        if (c->stop != SATURN_RUNNING) { s->port.idle = 1; P_LEFT = -1; break; }
+        port_n.calls++;
+        if (s->interp_only || !port_enter(s, c)) port_interp(s);
+    }
+}
+
+/* The slave up to `target`, from the master's side: also in the middle of one of its regions. */
+static void port_slave(Saturn *s, uint64_t target)
+{
+    if (s->state.in_slave || s->state.slave_cycles >= target) return;
+    if (s->state.slave_wait || s->state.sh2[1].cpu.stop > SATURN_SLEEP) { saturn_slave_idle(s, target); s->port.slave_idle = 1; return; }
+    const int32_t left = s->port.left, quota = s->port.quota;
+    const uint8_t idle = s->port.idle;
+    saturn_select(s, 1);
+    while (s->state.slave_cycles < target && !s->state.slave_wait) {
+        const uint64_t gap = target - s->state.slave_cycles;
+        s->port.left = s->port.quota = gap > 4096 ? 4096 : (int32_t)gap - 1;
+        s->port.idle = 0;
+        port_exec(s);
+        port_account(s);
+        s->port.slave_idle = s->port.idle;
+    }
+    saturn_select(s, 0);
+    s->port.left = left;
+    s->port.quota = quota;
+    s->port.idle = idle;
+    if (s->state.master_ici) { s->state.master_ici = 0; saturn_ici(s, 0); s->port.kick = 1; }
+}
+
+/* The next instant a device has something to say, a line away at most. */
+static uint32_t port_slice(const Saturn *s)
+{
+    const uint32_t line = saturn_line_cycles(s);
+    uint32_t d = line - s->state.video_phase % line;
+    d = sh_timer_event(&s->state.sh2[0], d, &(unsigned){0});
+    const uint32_t cd = saturn_cd_deadline(s);
+    if (cd < d) d = cd;
+    if (s->state.smpc_done) {
+        const uint64_t c = s->state.smpc_done > s->state.cycles ? s->state.smpc_done - s->state.cycles : 1;
+        if (c < d) d = (uint32_t)c;
+    }
+    return d < PORT_MIN_SLICE ? PORT_MIN_SLICE : d;
+}
+
+#ifdef SATURN_PORT_COUNT
+uint64_t port_count;
+#endif
+static void port_report(void)
+{
+#ifdef SATURN_PORT_COUNT
+    fprintf(stderr, "port translated instructions=%llu\n", (unsigned long long)port_count);
+#endif
+    fprintf(stderr, "port dispatches=%llu interpreted=%llu slow_reads=%llu slow_writes=%llu code_stores=%llu activations=%llu drops=%llu slices=%llu\n",
+            (unsigned long long)port_n.calls, (unsigned long long)port_n.interp, (unsigned long long)port_n.slow_reads,
+            (unsigned long long)port_n.slow_writes, (unsigned long long)port_n.code_stores, (unsigned long long)port_n.activations,
+            (unsigned long long)port_n.drops, (unsigned long long)port_n.slices);
+}
+
+static void port_init(Saturn *s)
+{
+    s->port.map[SATURN_WRAM_L >> 20] = (uintptr_t)s->state.wram - SATURN_WRAM_L;
+    s->port.map[SATURN_WRAM_H >> 20] = (uintptr_t)s->state.wram + SATURN_WRAM_SIZE - SATURN_WRAM_H;
+    s->port.map[(SATURN_WRAM_L | 0x20000000u) >> 20] = (uintptr_t)s->state.wram - (SATURN_WRAM_L | 0x20000000u);
+    s->port.map[(SATURN_WRAM_H | 0x20000000u) >> 20] = (uintptr_t)s->state.wram + SATURN_WRAM_SIZE - (SATURN_WRAM_H | 0x20000000u);
+    port_t.region_first = calloc(port_region_count + 2u, sizeof *port_t.region_first);
+    port_t.region_entry = calloc(port_entry_count + 1u, sizeof *port_t.region_entry);
+    port_t.active = calloc(port_region_count + 1u, 1);
+    if (!port_t.region_first || !port_t.region_entry || !port_t.active) abort();
+    for (uint32_t i = 0; i < port_entry_count; i++) port_t.region_first[port_entries[i].region + 2u]++;
+    for (uint32_t i = 2; i < port_region_count + 2u; i++) port_t.region_first[i] += port_t.region_first[i - 1u];
+    for (uint32_t i = 0; i < port_entry_count; i++) port_t.region_entry[port_t.region_first[port_entries[i].region + 1u]++] = i;
+    port_miss_path = getenv("SATURN_PORT_MISS");
+    if (port_miss_path && *port_miss_path && (port_miss = calloc(PORT_MISSES, sizeof *port_miss))) atexit(port_miss_save);
+    if (getenv("SATURN_PORT_STATS")) atexit(port_report);
+    s->port.ready = 1;
+}
+
+/* saturn_run of the port: up to the frame `until`.  Returns `max` then, less when the master stopped for good. */
+static uint32_t port_run(Saturn *s, uint32_t max, uint64_t until)
+{
+    if (!s->port.ready) port_init(s);
+    s->bus_cache = 0;
+    if (s->owed) saturn_flush(s);
+    while (s->state.frame < until) {
+        const uint64_t end = port_now(s) + port_slice(s);
+        port_n.slices++;
+        do {
+            const uint64_t now = port_now(s), gap = end - now;
+            const int both = s->state.slave_on && !s->port.slave_idle && !s->state.slave_wait;
+            s->port.left = s->port.quota = (int32_t)(both && gap > PORT_DUAL ? PORT_DUAL : gap) - 1;
+            s->port.idle = s->port.kick = 0;
+            port_exec(s);
+            port_account(s);
+            if (s->state.sh2[0].cpu.stop > SATURN_SLEEP) { port_tick(s); return 0; }
+            if (s->bus_halt) {   /* a transfer of the SCU holds the bus: both SH-2s wait */
+                port_tick(s);
+                uint32_t halt = s->bus_halt;
+                s->bus_halt = 0;
+                if (s->state.slave_on) s->state.slave_cycles += halt;
+                for (uint32_t step; halt; halt -= step) { step = port_slice(s); if (step > halt) step = halt; saturn_devices_tick(s, step); }
+            }
+            if (s->state.slave_on) port_slave(s, port_now(s));
+        } while (port_now(s) < end && s->state.frame < until);
+        port_tick(s);
+    }
+    return max;
+}
+
+#ifdef SATURN_PORT_TEST   /* tests/saturn_port_test.c: the routine at PC up to its return, translated or interpreted */
+void saturn_port_test(Saturn *s, int interpreted)
+{
+    if (!s->port.ready) port_init(s);
+    s->port.left = s->port.quota = 1000;
+    s->interp_only = interpreted;
+    if (!interpreted) { memset(port_t.slot, 0, sizeof port_t.slot); memset(port_t.head, 0, sizeof port_t.head); memset(s->port.code, 0, sizeof s->port.code);
+        memset(port_t.active, 0, port_region_count); port_t.nodes = port_t.free_node = 0; port_enter(s, &s->sh->cpu); }
+    else for (unsigned i = 0; i < 3; i++) port_interp(s);
+}
+#endif

@@ -60,6 +60,10 @@ static size_t bus_offset(const Saturn *s, uint32_t addr)
 
 static uint64_t byte_hash(size_t offset, uint8_t value)
 {
+#ifdef SATURN_PORT
+    (void)offset; (void)value;
+    return 0;   // the port keeps no memory hash
+#endif
     if (!value) return 0;
     uint64_t h = (uint64_t)offset * 256 + value;
     h = (h ^ (h >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
@@ -240,6 +244,9 @@ void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value)
     s->trace_valid = 0;
     s->wram_stamp++;
     store_bytes(s, at, offsetof(SaturnStateDump, wram) + (size_t)(at - s->state.wram), width, value);
+#ifdef SATURN_PORT
+    if (s->port.code[(size_t)(at - s->state.wram) >> 5]) saturn_port_ram_changed(s, (uint32_t)(at - s->state.wram), width);
+#endif
 }
 
 void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value)
@@ -261,6 +268,9 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
             uint8_t *byte = s->state.wram + offset;
             if (*byte != value) s->state.memory_hash ^= byte_hash(offsetof(SaturnStateDump, wram) + offset, *byte) ^ byte_hash(offsetof(SaturnStateDump, wram) + offset, value);
             *byte = value;
+#ifdef SATURN_PORT
+            if (s->port.code[offset >> 5]) saturn_port_ram_changed(s, (uint32_t)offset, 1);
+#endif
             return;
         }
     }

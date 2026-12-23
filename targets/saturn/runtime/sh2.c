@@ -876,10 +876,22 @@ static int direct_cache_write(Saturn *s, uint32_t addr, unsigned width, uint32_t
 // TAS.B reads the external bus directly (never the cache, nor the cache used as RAM); only its write goes through
 // the cache.  Mednafen ExtBusRead: a stale hit would let both CPUs take the same lock.
 static int bus_uncached_read;
+#ifdef SATURN_PORT   // the port's accesses outside the work RAM (saturn_port_core.h)
+uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width);
+void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
+#endif
 
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
 {
     uint32_t value = 0;
+#ifdef SATURN_PORT
+    {
+        const uint8_t *ram = work_ram(s, addr);
+        if (ram) return width == 1 ? ram[0] : width == 2 ? (uint32_t)(ram[0] << 8 | ram[1])
+                                   : (uint32_t)ram[0] << 24 | (uint32_t)ram[1] << 16 | (uint32_t)ram[2] << 8 | ram[3];
+        if (!s->port.raw && !s->in_dmac) return port_read_slow(s, addr, width);
+    }
+#endif
     if (bus_misaligned(s, &addr, width)) return 0;
     if (!bus_uncached_read && direct_cache_read(s, addr, width, &value)) return value;
     uint8_t *cline = NULL;
@@ -1154,6 +1166,13 @@ static void dmac_write(Saturn *s, uint32_t physical, uint32_t value)
 
 static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
+#ifdef SATURN_PORT
+    {
+        const uint8_t *ram = work_ram(s, addr);
+        if (ram) { saturn_poke_ram(s, (uint8_t *)ram, width, value); return; }
+        if (!s->port.raw && !s->in_dmac) { port_write_slow(s, addr, width, value); return; }
+    }
+#endif
     if (bus_misaligned(s, &addr, width)) return;
     if (direct_cache_write(s, addr, width, value)) return;
     bus_write_begin(s);
@@ -3667,8 +3686,15 @@ stepped:
     return ok;
 }
 
+#ifdef SATURN_PORT
+#include "saturn_port_core.h"
+#endif
+
 uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame)
 {
+#ifdef SATURN_PORT
+    return port_run(s, max_steps, until_frame);
+#endif
     uint32_t n = 0;
     static int fh; static uint64_t fh_frame;   // diagnostic: SATURN_FRAMEHASH=1 logs each frame boundary
     if (!fh) fh = getenv("SATURN_FRAMEHASH") ? 1 : -1;
