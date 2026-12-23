@@ -185,7 +185,7 @@ static inline void smooth_lines(SmoothScreen *m, uint8_t (*lines)[0x120], int fo
  * that jumps does so whole. */
 static inline void smooth_rotation(SmoothScreen *m, const uint8_t *table, uint32_t at)
 {
-    static const struct { uint8_t at, bits, far; } fields[] = {   /* 32-bit fields: `bits` from the top are not used, FAR in units */
+    static const struct { uint8_t at, bits, reach; } fields[] = {   /* 32-bit fields: `bits` from the top are not used, REACH in units */
         { 0x00, 3, 64 }, { 0x04, 3, 64 }, { 0x08, 3, 64 }, { 0x0c, 13, 1 }, { 0x10, 13, 1 }, { 0x14, 13, 1 }, { 0x18, 13, 1 },
         { 0x1c, 12, 1 }, { 0x20, 12, 1 }, { 0x24, 12, 1 }, { 0x28, 12, 1 }, { 0x2c, 12, 1 }, { 0x30, 12, 1 },
         { 0x44, 2, 64 }, { 0x48, 2, 64 }, { 0x4c, 8, 1 }, { 0x50, 8, 1 } };
@@ -198,7 +198,7 @@ static inline void smooth_rotation(SmoothScreen *m, const uint8_t *table, uint32
         for (unsigned i = 0; i < sizeof fields / sizeof *fields; i++) {
             const uint32_t a = smooth_get32(before + fields[i].at), b = smooth_get32(now + fields[i].at);
             const int32_t move = (int32_t)((b - a) << fields[i].bits) >> fields[i].bits;
-            if (abs(move) > (int32_t)fields[i].far << 16) { memcpy(out, now, 0x80); break; }
+            if (abs(move) > (int32_t)fields[i].reach << 16) { memcpy(out, now, 0x80); break; }
             smooth_put32(out + fields[i].at, b - (uint32_t)(move / 2));
         }
     }
