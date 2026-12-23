@@ -24,6 +24,9 @@ extern const PortPatch port_patches[];
 #define P_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define P_LEFT (s->port.left)
 
+/* Dots shown on each side of the VDP1's 320 or 352: what the edits of a game (targets/saturn/games) widen its field by. */
+extern int32_t port_wide;
+
 /* Accesses the work RAM map does not answer, and stores over code (saturn_port_core.h). */
 uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width);
 void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value);

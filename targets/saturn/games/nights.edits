@@ -1,0 +1,31 @@
+saturn-edits-v1
+# NiGHTS into Dreams (USA): a wider field of view, `port_wide` dots more on each side (saturn_port.h).
+# Pass this file to m0recomp with the profiles.  Zero dots: the original game.
+
+# The 3D models drop what leaves a pyramid whose half width is 0x16000 at the screen's edge, 176 dots: 0x200 a dot.
+0601f3e8 d00d @ r0 += (uint32_t)port_wide << 9;
+0601f550 d00f @ r0 += (uint32_t)port_wide << 9;
+0601f604 d013 @ r0 += (uint32_t)port_wide << 9;
+0601fe16 d013 @ r0 += (uint32_t)port_wide << 9;
+0602147e d00e @ r0 += (uint32_t)port_wide << 9;
+060217d0 d010 @ r0 += (uint32_t)port_wide << 9;
+
+# The outcode of a projected corner: x >= 352, x < 0.
+0601f756 3ac3 t = (int32_t)r10 >= (int32_t)r12 + port_wide;
+0601ff82 3ac3 t = (int32_t)r10 >= (int32_t)r12 + port_wide;
+0602131a 3ac3 t = (int32_t)r10 >= (int32_t)r12 + port_wide;
+0601f76a 4a11 t = (int32_t)r10 >= -port_wide;
+0601ff96 4a11 t = (int32_t)r10 >= -port_wide;
+06021322 4a11 t = (int32_t)r10 >= -port_wide;
+
+# The flat objects.
+06020ea6 3a03 t = (int32_t)r10 >= (int32_t)r0 + port_wide;
+06020eac 4a11 t = (int32_t)r10 >= -port_wide;
+
+# The scenery: the half width of its two tests; the second one also centres the corners with it.
+0600f54e 4b00 @ r11 += (uint32_t)port_wide;
+0600f70e 4400 @ r4 += (uint32_t)port_wide;
+0600f76a 3a4c r10 += r4 - (uint32_t)port_wide;
+0600f770 3b4c r11 += r4 - (uint32_t)port_wide;
+0600f776 3c4c r12 += r4 - (uint32_t)port_wide;
+0600f77c 3d4c r13 += r4 - (uint32_t)port_wide;

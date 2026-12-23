@@ -227,7 +227,8 @@ if(BUILD_TESTS)
             DEPENDS saturn_emit_port tests/saturn_port_rows.py
             COMMAND ${CMAKE_COMMAND} -E make_directory port
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_port_rows.py > port/rows.txt
-            COMMAND saturn_emit_port port port/rows.txt)
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_port_rows.py edits > port/edits.txt
+            COMMAND saturn_emit_port port port/rows.txt port/edits.txt)
         get_target_property(saturn_port_runtime m0boy_saturn_runtime SOURCES)
         list(FILTER saturn_port_runtime INCLUDE REGEX "^(saturn_|sh2)[a-z0-9_]*\\.c$")
         list(REMOVE_ITEM saturn_port_runtime saturn_m68k.c)   # the sound CPU: this one would want compiled programs

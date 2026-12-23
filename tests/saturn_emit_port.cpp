@@ -45,6 +45,7 @@ int main(int argc, char **argv) {
     std::cerr << "effect programs " << saturn_dsp::emit(*files.back(), profile.dsp) << "\n";
     std::cerr << "sound: programs " << sound.size() << ", regions " << drivers.regions << ", instructions " << drivers.compiled << "\n";
     for (auto& file : files) { file->close(); if (!*file) { std::cerr << "cannot write in " << argv[1] << "\n"; return 1; } }
+    if (!profile.edits.empty()) std::cerr << "edits " << stats.edits << " of " << profile.edits.size() << "\n";
     std::cerr << "images " << stats.images << ", regions " << stats.regions << ", instructions " << stats.instructions
               << ", entries " << stats.entries << ", parts " << stats.parts << ", patched " << stats.patches << ", only explored " << stats.explored << "\n";
     return 0;

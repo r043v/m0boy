@@ -24,6 +24,11 @@ add(0x7000, imm=8); add(0xe000, imm=8); add(0x9000, imm=3); add(0xd000, imm=2)
 for n in (0, 1, 4, 5): add(0x8000 | n << 8, n=False, imm=8)
 add(0x8800, n=False, imm=8)
 for n in (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15): add(0xc000 | n << 8, n=False, imm=8)
+if sys.argv[1:] == ["edits"]:   # an edit that changes nothing, and one for another instruction than the profile's
+    print("saturn-edits-v1\n# a comment")
+    print("%08x %04x @ if (port_wide) r0 = 0;" % (0x06010000, ops[0]))
+    print("%08x %04x r0 = 0x12345678;" % (0x06010020, ops[1] ^ 0x100))
+    sys.exit()
 print("saturn-code-v1")
 for i, op in enumerate(ops):
     code = [op, op, 0x000b, 0x0009, 0x1234, 0x8765, 0xfedc, 0x4321]

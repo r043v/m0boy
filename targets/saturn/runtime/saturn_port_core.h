@@ -363,6 +363,9 @@ static uint32_t port_pace = 256, port_unpace = 256;
 static int port_bus;
 static inline void port_charge(Saturn *s, unsigned cost) { if (port_bus) s->port.left -= (int32_t)cost; }
 
+int32_t port_wide;
+void saturn_port_wide(int dots) { port_wide = dots; }
+
 static void port_pace_init(void)
 {
     const char *bus = getenv("SATURN_PORT_BUS");

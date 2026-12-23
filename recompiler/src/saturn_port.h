@@ -6,6 +6,8 @@
 // port had to enter through its interpreter.  Several rows may give the same address (overlays): the rows are
 // sorted into consistent images, and an address may then belong to several regions; the runtime picks the one
 // whose bytes are in memory (saturn_port_core.h).
+// A `saturn-edits-v1` file among the profiles changes what some instructions of one game do in the port: a wider field
+// of view, for one.  Lines `pc opcode C code`, `@` is the instruction itself; `#` starts a comment.
 #include "saturn_code.h"
 #include "saturn_static.h"
 #include "saturn_dsp.h"
@@ -17,6 +19,9 @@ namespace saturn_port {
 
 using saturn_code::Row;
 
+constexpr const char* edits_header = "saturn-edits-v1";
+struct Edit { uint16_t op; std::string code; };   // `op`: another overlay may have other code there
+
 struct Profile {
     std::vector<Row> rows;
     std::vector<unsigned> again;  // for each row, how many earlier files already had its instruction
@@ -26,6 +31,7 @@ struct Profile {
     std::vector<saturn_static::File> disc;   // the code files of the disc, explored: one image each
     std::set<saturn_dsp::Program> dsp;   // `D` rows: programs of the effect DSP
     std::vector<Row> sound;       // `M` rows: instructions of the sound 68000, addresses in the sound RAM (saturn_sound.h)
+    std::map<uint32_t, Edit> edits;
 };
 
 // Adds a profile file (its header line included) to `profile`.
@@ -33,6 +39,21 @@ inline void read(std::istream& in, Profile& profile, std::string& error) {
     std::string line;
     if (!std::getline(in, line)) { error = "empty profile"; return; }
     if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line == edits_header) {
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            std::istringstream words(line);
+            std::string first, code;
+            uint32_t pc, op;
+            if (!(words >> first) || first[0] == '#') continue;
+            words.clear();
+            words.str(line);
+            if (!(words >> std::hex >> pc >> op) || op > 0xffff || !std::getline(words >> std::ws, code)) { error = "invalid edit " + line; return; }
+            if (saturn_decode((uint16_t)op).kind != SATURN_SEQ) { error = "an edit cannot replace a branch: " + line; return; }
+            if (!profile.edits.insert({pc, {(uint16_t)op, code}}).second) { error = "two edits of one instruction: " + line; return; }
+        }
+        return;
+    }
     profile.files++;
     if (line != saturn_code::header) { error = std::string("the first line is not ") + saturn_code::header; return; }
     while (std::getline(in, line)) {
@@ -620,7 +641,20 @@ inline bool idle_loop(const Image& image, const Block& b, std::vector<std::pair<
     return !moving;
 }
 
-inline Emitted emit_region(size_t id, const Region& region, const Image& image, const Patches& patches, const std::map<uint32_t, Block>& all) {
+// The same with the edits of the game (`done`: the addresses that had one).  An edit only touches the registers of its instruction.
+inline std::string edited(const std::map<uint32_t, Edit>& edits, std::set<uint32_t>& done, unsigned op, uint32_t pc) {
+    const auto it = edits.find(pc);
+    std::string text = statement(op, pc);
+    if (it == edits.end() || it->second.op != op) return text;
+    done.insert(pc);
+    std::string out;
+    for (char ch : it->second.code) out += ch == '@' ? text : std::string(1, ch);
+    return out;
+}
+
+inline Emitted emit_region(size_t id, const Region& region, const Image& image, const Patches& patches, const std::map<uint32_t, Block>& all,
+                           const std::map<uint32_t, Edit>& edits, std::set<uint32_t>& done) {
+    const auto statement = [&](unsigned op, uint32_t pc) { return edited(edits, done, op, pc); };
     Emitted e;
     std::ostringstream out;
     const std::set<uint32_t> inside(region.blocks.begin(), region.blocks.end());
@@ -774,7 +808,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
 
 }  // namespace detail
 
-struct Stats { size_t images = 0, regions = 0, instructions = 0, entries = 0, parts = 0, patches = 0, explored = 0; };
+struct Stats { size_t images = 0, regions = 0, instructions = 0, entries = 0, parts = 0, patches = 0, explored = 0, edits = 0; };
 
 // Writes the port code: `open(name)` gives the stream of each file; port_code_<n>.c hold the regions and
 // port_table.c the tables saturn_port_core.h dispatches through.  Returns what was written.
@@ -804,6 +838,7 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
     size_t part = 0, filled = part_size, byte_count = 0, range_count = 0, part_first = 0;
     std::ostream* code = nullptr;
     std::vector<std::pair<uint32_t, std::string>> entries;
+    std::set<uint32_t> edited;
     for (size_t id = 0; id < all.size(); id++) {
         const Region& r = all[id];
         if (filled >= part_size) {
@@ -815,7 +850,7 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
             code = &open("port_code_" + std::to_string(part) + ".c");
             *code << "/* Written by m0recomp from a saturn-code-v1 profile. */\n#include \"saturn_port.h\"\n";
         }
-        const Emitted e = emit_region(id, r, all_images[r.image], all_patches[r.image], all_blocks[r.image]);
+        const Emitted e = emit_region(id, r, all_images[r.image], all_patches[r.image], all_blocks[r.image], profile.edits, edited);
         *code << e.text;
         table << " f" << id << ",";
         filled += r.size;
@@ -853,6 +888,7 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
         << ", port_entry_count = " << entries.size() << ";\n";
     stats.regions = all.size();
     stats.parts = part;
+    stats.edits = edited.size();
     return stats;
 }
 

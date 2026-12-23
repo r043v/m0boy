@@ -2695,6 +2695,17 @@ static int m0recomp_run(int argc, char* argv[]) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             const bool blocks = line == "saturn-blocks-v1";
             const bool code = line == saturn_code::header;
+            if (line == saturn_port::edits_header) {
+                std::string error;
+                input.clear();
+                input.seekg(0);
+                saturn_port::read(input, port_profile, error);
+                if (!error.empty()) {
+                    std::cerr << "Error: " << profile << ": " << error << "\n";
+                    return 1;
+                }
+                continue;
+            }
             if (!blocks && !code && line != "deepeel-saturn-sh2-v1") {
                 std::cerr << "Error: invalid Saturn coverage header in " << profile << "\n";
                 return 1;
