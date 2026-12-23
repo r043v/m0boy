@@ -597,23 +597,12 @@ démos) et les parties scriptées, puis fusionne la couverture pour le
 générateur ; seul le PICO-8 reste entièrement scripté (pas de couverture à
 consommer).
 
-Cinq drapeaux étendent la marche statique aux cibles d'appel et de saut
-que l'atteignabilité ne prouve pas (gestionnaires derrière une table de
-sauts, appelants derrière une table de bancs) : `--pce-sweep` (HuC6280),
-`--nes-sweep` (6502), `--vectrex-sweep` (6809), `--megadrive-sweep`
-(68000) et `--meta-sweep` (SM83, cible console). Chacun balaye la ROM
-pour les encodages d'appel/saut absolu de son processeur et sème les
-cibles comme entrées de région. La discipline est partagée
-(`recompiler/include/m0boy/sweep.h`) : la marche de la couverture n'a
-jamais de plafond ; le balayage et son expansion partagent un budget —
-sur le PCE, le NES et le Vectrex, ce qui reste du budget code
-(`--meta-code-budget`), 16384 instructions sinon ; sur le Mega Drive et
-le Game Boy, 16384 instructions. Rien ne s'exécute tant que le jeu n'y
-va pas : une entrée n'est prise que sous son propre contexte (octets MPR
-du PCE, banque vérifiée du Game Boy, PC ailleurs) et la sémantique
-compilée est celle de l'interpréteur. Le code généré grossit, le
-`run_hash` ne doit pas bouger — chaque e2e (PCE, NES, Vectrex, Mega
-Drive, cible META) vérifie les deux.
+Le générateur ne cherche plus de code par lui-même dans la ROM. Les options de
+balayage (`--pce-sweep`, `--nes-sweep`, `--snes-sweep`, `--vectrex-sweep`,
+`--megadrive-sweep`, `--meta-sweep`) ont été retirées et arrêtent `m0recomp`
+avec un message : le code à compiler vient de la couverture de deepeel
+(`--coverage`). Une adresse hors de cette couverture reste jouable par
+l'interpréteur.
 
 `--meta-precise` synchronise avant chaque instruction et calcule tous les
 drapeaux : le code recompilé doit alors donner exactement le `run_hash` de

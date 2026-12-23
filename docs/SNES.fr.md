@@ -275,17 +275,9 @@ host/build/cart_host --interp --coverage cov.txt   # le profil, 120 images de je
 build/bin/m0recomp --system snes cart.sfc --target desktop -o projet --meta-precise --coverage cov.txt
 ```
 
-`--snes-sweep` ajoute au parcours les cibles des JSR, JMP, JSL et JML
-trouvés dans toute la cartouche (`m0boy/sweep.h`) : chacune sous les deux
-contextes les plus fréquents du parcours dans la même tranche de 32 Kio
-(64 Kio en HiROM) du fichier, aucune dans une tranche où rien n'a été
-atteint. Ces instances spéculatives ne s'exécutent que si la machine arrive
-à cette adresse sous ce contexte ; elles prennent ce que `--meta-code-budget`
-laisse, 16 384 sans budget, et grossissent le projet (Dr. Mario avec son
-profil exploré : 13 466 à 27 012 instructions, construction deux fois plus
-longue, empreintes natives et interpréteur égales à 120, 900 et 3 000
-trames). Le budget retire désormais les instances au-delà de la limite, les
-dernières atteintes d'abord ; avant, il était sans effet sur SNES.
+`--snes-sweep` a été retiré : le code à compiler vient de la couverture (voir
+`docs/MULTI_SYSTEM.fr.md`). Avec un budget (`--meta-code-budget`), les instances
+atteintes en dernier sont retirées d'abord.
 
 La couverture est celle du S-CPU (le SA-1, SPC700 et le GSU, jamais
 recompilés, n'y entrent pas) et chaque contexte est lu dans les registres au

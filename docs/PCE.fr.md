@@ -259,23 +259,8 @@ la région après toute instruction pouvant toucher le bus d'E/S ou le
 contrôleur d'interruption, pour échantillonner la ligne IRQ exactement où
 l'interpréteur le fait.
 
-`--pce-sweep` ajoute à la marche un balayage préliminaire de la
-cartouche : chaque fenêtre (les huit) mappant chaque page, un octet `$20`
-(JSR) ou `$4C` (JMP abs) dont la cible se décode sous ce contexte sème
-la marche. Le but : le code que l'atteignabilité ne prouve pas — les
-gestionnaires de tables de sauts, les appelants derrière une table de
-bancs — compilé comme le reste, pour les cartes où la couverture jouée
-reste mince. Rien ne s'exécute tant que le jeu n'y va pas (une entrée
-n'est prise que sous ses propres octets MPR, et la sémantique compilée
-est celle de l'interpréteur), mais le `pce_gen.c` grossit : le balayage
-est borné — ce qui reste du budget code (`--meta-code-budget`), 16384
-instructions sinon — et ses entrées rangent après les adresses jouées.
-La marche de la couverture, elle, n'a jamais de plafond. `tests/test_pce_e2e.py` vérifie sur la carte d'exercice que
-le balayage compile plus d'instructions que la marche seule sans bouger
-le `run_hash`. Le balayage est une famille générique — `--nes-sweep`,
-`--vectrex-sweep`, `--megadrive-sweep`, `--meta-sweep` — avec la même
-discipline (`recompiler/include/m0boy/sweep.h`) ; voir
-`docs/MULTI_SYSTEM.fr.md`. Le harness PCE et les autres cœurs à
+`--pce-sweep` a été retiré, comme les autres options de balayage : le code à
+compiler vient de la couverture (voir `docs/MULTI_SYSTEM.fr.md`). Le harness PCE et les autres cœurs à
 couverture partagent aussi l'explorateur `--explore`/`--random`
 (`targets/common/host/m0_explore.h`, câblé par
 `targets/common/host/m0_explore_host.h`).
