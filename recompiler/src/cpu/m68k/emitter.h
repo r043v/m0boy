@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace m0boy::megadrive {
+namespace m0boy::m68k {
 struct EmitStats { size_t compiled = 0, regions = 0, entries = 0, idle_loops = 0; };
 /* 68000 -> C for the PC runtime (md_full_code.c): the instructions reached
  * from `seeds` (vectors and the coverage profile) through ROM, grouped into

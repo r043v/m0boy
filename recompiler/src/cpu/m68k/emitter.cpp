@@ -24,7 +24,7 @@
 #include <map>
 #include <sstream>
 
-namespace m0boy::megadrive {
+namespace m0boy::m68k {
 namespace {
 
 std::string hx(uint32_t v) { char b[16]; std::snprintf(b, sizeof b, "0x%xu", v); return b; }
@@ -1009,4 +1009,4 @@ std::string emit_m68k_bus(const std::vector<uint8_t> &rom, const std::set<uint32
     return Emitter(rom, false).bus(starts, stats, chunks);
 }
 
-} // namespace m0boy::megadrive
+} // namespace m0boy::m68k

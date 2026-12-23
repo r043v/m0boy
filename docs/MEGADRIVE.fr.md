@@ -149,7 +149,7 @@ comme session manuelle du profil.
 
 ## Profil natif
 
-Le générateur traduit le 68000 en C (`recompiler/src/system/megadrive/emitter.cpp`,
+Le générateur traduit le 68000 en C (`recompiler/src/cpu/m68k/emitter.cpp`,
 `src/md_full_code.c`) sur le modèle des cœurs NES et Vectrex : les
 instructions atteintes depuis les vecteurs et le profil sont regroupées par
 adresses contiguës en régions, une fonction C chacune, avec des `goto`

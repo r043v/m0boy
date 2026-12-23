@@ -3,12 +3,12 @@
 // comes from the disc (a file with 68000 vectors, loaded at 0: SDDRVS.TSK and its kind) or, when a game brings another
 // one, from the `M` rows the finished binary writes for what it had to interpret.
 #include "saturn_port.h"
-#include "system/megadrive/emitter.h"
+#include "cpu/m68k/emitter.h"
 #include <cstring>
 
 namespace saturn_sound {
 
-using Program = m0boy::megadrive::RamProgram;
+using Program = m0boy::m68k::RamProgram;
 
 inline std::vector<Program> read_disc(const SaturnImage& image) {
     std::vector<Program> out;
@@ -55,15 +55,15 @@ inline void add_rows(std::vector<Program>& programs, const std::vector<saturn_co
     }
 }
 
-inline m0boy::megadrive::EmitStats emit(std::ostream& out, std::vector<Program> programs) {
-    m0boy::megadrive::EmitStats stats;
+inline m0boy::m68k::EmitStats emit(std::ostream& out, std::vector<Program> programs) {
+    m0boy::m68k::EmitStats stats;
     out << "/* Written by m0recomp from the sound programs of the disc. */\n#include \"saturn_m68k_native.h\"\n";
     std::string run, holds;
     for (size_t k = 0; k < programs.size(); k++) {
         Program& p = programs[k];
         p.name = "sound" + std::to_string(k);
         const size_t before = stats.compiled;
-        out << "\n" << m0boy::megadrive::emit_m68k_ram(p, 2, stats);
+        out << "\n" << m0boy::m68k::emit_m68k_ram(p, 2, stats);
         if (stats.compiled == before) continue;
         run += "    if (" + p.name + "_run(m) || m->pc != pc) return 1;\n";
         holds += "    if (" + p.name + "_holds(pc, code)) return 1;\n";
