@@ -19,6 +19,7 @@ struct File {
     std::string name;
     std::vector<uint8_t> bytes;
     uint32_t base = 0;                 // where it is loaded, 0 unknown
+    uint32_t given = 0;                // where the disc says it goes, 0 when it does not
     bool rom = false;                  // the BIOS: at 0 and nowhere else
     size_t votes = 0, pointers = 0;    // profile rows and own pointers that agree with it
     std::map<uint32_t, uint64_t> code; // instruction address: hits, 0 when only followed
@@ -265,7 +266,20 @@ inline std::vector<File> read_disc(const SaturnImage& image) {
             std::vector<uint8_t> whole(saturn_prs(f.bytes.data(), f.bytes.size(), nullptr, 0));
             saturn_prs(f.bytes.data(), f.bytes.size(), whole.data(), whole.size());
             f.bytes = std::move(whole);
-        } else if (kind != SATURN_FILE_UNKNOWN) continue;
+        } else if (kind == SATURN_FILE_LOADS) {   // each part has its address
+            SaturnLoad loads[SATURN_LOADS_MAX];
+            const unsigned parts = saturn_loads(f.bytes.data(), f.bytes.size(), loads);
+            for (unsigned p = 0; p < parts; p++) {
+                const uint8_t* bytes = &f.bytes[loads[p].offset];
+                if (loads[p].place != SATURN_PLACE_WORK || loads[p].packing || saturn_file_kind(bytes, loads[p].size) != SATURN_FILE_SH2) continue;
+                File part;
+                part.name = f.name + "+" + std::to_string(p);
+                part.given = flat(loads[p].address);
+                part.bytes.assign(bytes, bytes + loads[p].size);
+                out.push_back(std::move(part));
+            }
+            continue;
+        } else if (kind != SATURN_FILE_UNKNOWN && kind != SATURN_FILE_SH2) continue;
         if (f.bytes.size() <= 1u << 20) out.push_back(std::move(f));   // a bank of work RAM
     }
     std::free(list);
@@ -296,6 +310,7 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
     for (size_t k = 0; k < files.size(); k++) {
         const File& f = files[k];
         if (f.rom) continue;
+        if (f.given) { bases.insert(f.given); continue; }
         for (size_t at = 0; at + 16 <= f.bytes.size(); at += 2) {
             const auto it = where.find(detail::key_of(&f.bytes[at]));
             if (it == where.end() || it->second.size() > 4) continue;
@@ -309,6 +324,7 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
     for (size_t k = 0; k < files.size(); k++) {
         File& f = files[k];
         if (f.rom) { kept.push_back(std::move(f)); continue; }
+        if (f.given) { f.base = f.given; kept.push_back(std::move(f)); continue; }
         for (uint32_t base : bases) {
             const size_t p = detail::own_pointers(f, base), v = votes[k].count(base) ? votes[k][base] : 0;
             if (p + v / 16 > f.pointers + f.votes / 16) { f.base = base; f.pointers = p; f.votes = v; }
