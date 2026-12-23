@@ -115,8 +115,22 @@ static inline void gba_refill(GbaBus *g)
 }
 
 /* Data accesses of the program: the memories without side effects inline. */
+#ifdef GBA_TRACE
+static inline int gba_transfer(void *, uint32_t, unsigned, unsigned, uint32_t *);
 GBA_MEMORY int gba_memory(void *context, uint32_t address, unsigned size,
                              unsigned flags, uint32_t *value)
+{
+    GbaBus *g = context;
+    int done = gba_transfer(g, address, size, flags, value);
+    if (g->trace) g->trace(g->trace_context, address & ~(size - 1u), size, flags & A4_WRITE, *value);
+    return done;
+}
+static inline int gba_transfer(void *context, uint32_t address, unsigned size,
+                               unsigned flags, uint32_t *value)
+#else
+GBA_MEMORY int gba_memory(void *context, uint32_t address, unsigned size,
+                             unsigned flags, uint32_t *value)
+#endif
 {
     GbaBus *g = context;
     uint32_t a = address & ~(size - 1u);

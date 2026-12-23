@@ -121,6 +121,16 @@ bool leaves(int mode, uint32_t opcode) {
     return mode == ARM ? (opcode & 0x0F000000) == 0x0F000000 : (opcode & 0xFF00) == 0xDF00;
 }
 
+// Whether the next instruction still fetches under the same permissions: a
+// status write may change the mode without changing the register bank.
+bool keeps_mode(int mode, uint32_t opcode) {
+    if (mode == THUMB) return true;
+    const auto t = armv4t_arm(opcode);
+    if (t.op <= A4_MVN) return t.rd != 15;
+    if (t.op == A4_LDM || t.op == A4_STM) return !t.user;
+    return t.op == A4_B || t.op == A4_BL || (t.op >= A4_MUL && t.op <= A4_LDRSH && t.rd != 15);
+}
+
 std::string map_macros(const Program& p) {
     std::string header;
     if (p.size) header = fmt("base %08x\\nimage %zu ", p.base, p.size) + p.digest + "\\n";
@@ -279,7 +289,7 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
         const unsigned width = kWidth[mode];
         const char* thumb = mode == THUMB ? "true" : "false";
         const uint32_t start = key.first * PAGE;
-        out += fmt("\nArm920tStep region_%s_%08x(Arm920t *cpu, Arm920tAot *run)\n{\nentry:\n    switch (cpu->r[15]) {\n",
+        out += fmt("\nArm920tStep region_%s_%08x(Arm920t *cpu, Arm920tAot *run)\n{\n    Near near = {0, 0};\nentry:\n    near.bytes = 0;\n    switch (cpu->r[15]) {\n",
                    kMode[mode], start);
         // Direct edges stay inside the region. Dynamic entries still use the switch.
         std::map<uint32_t, uint32_t> edges;
@@ -296,10 +306,16 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
             const uint32_t address = addresses[index];
             const uint32_t opcode = code[mode].at(address);
             const char* stop = leaves(mode, opcode) ? "true" : "false";
+            // Falling through inside one cache line keeps the line already looked up.
+            const bool near = !local_alu && index && address % 32 && addresses[index - 1] == address - width &&
+                              !(hot && !hot->count(addresses[index - 1])) &&
+                              !(hot && !hot->count(address)) && keeps_mode(mode, code[mode].at(address - width));
+            if (near) out += fmt("        goto near_%08x;\n", address);
             out += fmt("    case 0x%08xu:\n", address);
             if (labels.count(address)) out += fmt("    at_%08x:\n", address);
             if (local_alu && index >= local_end)
                 local_end = local_run(out, code[mode], mode, addresses, index, hot);
+            if (near) out += fmt("        near.bytes = 0;\n    near_%08x:\n", address);
             if (index < local_end) out += fmt("    slow_%08x:\n", address);
             const auto edge = edges.find(address);
             const auto target = edge == edges.end() ? "jumped" : fmt("at_%08x", edge->second);
@@ -307,8 +323,9 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
                 out += fmt("        COLD(0x%08xu, 0x%xu, %u, %s_%x, %s, %s);\n",
                            address, opcode, width, kMode[mode], opcode, stop, target.c_str());
             else
-                out += fmt("        STEP(0x%08xu, 0x%xu, %u, %s, %s_%x(cpu, 0x%08xu), %s, %s);\n",
-                       address, opcode, width, thumb, kMode[mode], opcode, address, stop, target.c_str());
+                out += fmt("        %s(0x%08xu, 0x%xu, %u, %s, %s_%x(cpu, 0x%08xu), %s, %s);\n",
+                       near ? "NEXT" : "STEP", address, opcode, width, thumb, kMode[mode], opcode, address, stop,
+                           target.c_str());
             if (index + 1 == local_end) out += fmt("    after_%08x: ;\n", address);
             if (index + 1 >= addresses.size() || addresses[index + 1] != address + width) out += "        goto jumped;\n";
         }

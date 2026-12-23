@@ -75,6 +75,13 @@ typedef struct {
     uint8_t palette[1024], vram[0x18000], oam[1024];
     uint8_t save[0x20000];
     uint16_t pixels[160][240];
+#ifdef GBA_TRACE
+    /* Observation of the data transfers: `trace` hears the program and the C
+       services after each one, `trace_dma` each unit moved by a channel. */
+    void (*trace)(void *, uint32_t address, unsigned size, unsigned write, uint32_t value);
+    void (*trace_dma)(void *, uint32_t source, uint32_t destination, unsigned size, uint32_t value);
+    void *trace_context;
+#endif
 } GbaBus;
 
 /* Instructions met, in the form of a coverage map for the recompiler. Code in
@@ -123,7 +130,7 @@ void gba_save_write(GbaBus *, uint32_t address, uint8_t value);
 int gba_eeprom_selected(const GbaBus *, uint32_t address);
 unsigned gba_eeprom_read(GbaBus *);
 void gba_eeprom_write(GbaBus *, unsigned bit);
-void gba_bios_boot(GbaBus *);
+void gba_bios_boot(GbaBus *, uint32_t entry);
 int gba_bios_swi(void *, Armv4tState *, uint32_t number, uint32_t pc);
 Armv4tExit gba_bios_step(GbaBus *);
 #endif

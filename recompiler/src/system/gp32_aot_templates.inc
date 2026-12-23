@@ -169,12 +169,51 @@ static Arm920tStep interpret(Arm920t *cpu, Arm920tAot *run)
     return arm920t_step(cpu);
 }
 
+/* The host copy of the 32 bytes around `at`, when fetching them has no side
+   effect to reproduce. It holds until cpu->effects moves: fills, walks,
+   invalidations, stores that change memory and coprocessor writes all do. */
+typedef struct { const uint8_t *bytes; uint32_t effects; } Near;
+
+static inline const uint8_t *near_line(Arm920t *cpu, uint32_t at)
+{
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (cpu->write_count || (cpu->control & 128) || M0_OBSERVER(cpu->config.access)) return 0;
+    uint32_t mva = modified_address(cpu, at);
+    const Arm920tReadPage *page = &cpu->read_pages[0][(mva >> 10) & 63];
+    if (page->page != (mva & ~0x3ffu) || page->generation != cpu->tlb_generation ||
+        page->control != cpu->control || page->domains != cpu->domains ||
+        page->user != ((cpu->cpsr & 31) == USER)) return 0;
+    const Arm920tCacheLine *line = &cpu->cache[0]
+        .lines[(mva >> 5) & 7][cpu->way_hint[0][(mva >> 5) & 1023]];
+    if (line->valid && line->tag == (mva & ~31u)) return (const uint8_t *)line->words;
+#endif
+    return 0;
+}
+
+static inline bool near_word(const Arm920t *cpu, const Near *near, uint32_t at,
+                             unsigned width, uint32_t expected)
+{
+    if (!near->bytes || near->effects != cpu->effects) return false;
+    if (width == 2) {
+        uint16_t half;
+        memcpy(&half, near->bytes + (at & 30), 2);
+        return half == expected;
+    }
+    uint32_t word;
+    memcpy(&word, near->bytes + (at & 28), 4);
+    return word == expected;
+}
+
 /* The instruction at `at`: fetch, check, execute, then either account it and
-   go on, or hand it back to the machine. */
-#define STEP(at, expected, width, is_thumb, handler, stop, target) do { \
+   go on, or hand it back to the machine. NEXT follows in the same line. */
+#define FETCH(at, expected, width, is_thumb) do { \
     uint32_t opcode_, physical_; \
     drain_word(cpu); \
     if (__builtin_expect(interrupted(cpu), 0)) goto drained; \
+    near.bytes = near_line(cpu, (at)); \
+    near.effects = cpu->effects; \
+    if (__builtin_expect(near_word(cpu, &near, (at), width, expected), 1)) break; \
+    near.bytes = 0; \
     if (__builtin_expect(!memory(cpu, S3C2400_FETCH, (at), width, false, false, &opcode_, &physical_), 0)) { \
         run->pc = (at); \
         return gp32_prefetch_abort(cpu, (at)); \
@@ -185,6 +224,8 @@ static Arm920tStep interpret(Arm920t *cpu, Arm920tAot *run)
         m0_gp32_missed((at), (is_thumb), MISS_CHANGED); \
         return gp32_fetched(cpu, (at), physical_, opcode_, is_thumb); \
     } \
+} while (0)
+#define EXECUTE(at, width, handler, stop, target) do { \
     cpu->r[15] = (at) + (width); \
     COUNT(at); \
     Arm920tStep result_ = handler; \
@@ -199,6 +240,16 @@ static Arm920tStep interpret(Arm920t *cpu, Arm920tAot *run)
     *run->budget -= run->cost; \
     *run->pending += run->cost; \
     if (cpu->r[15] != (at) + (width)) goto target; \
+} while (0)
+#define STEP(at, expected, width, is_thumb, handler, stop, target) do { \
+    FETCH(at, expected, width, is_thumb); \
+    EXECUTE(at, width, handler, stop, target); \
+} while (0)
+/* Reached only from the instruction before it, in the same cache line. */
+#define NEXT(at, expected, width, is_thumb, handler, stop, target) do { \
+    if (__builtin_expect(interrupted(cpu) || !near_word(cpu, &near, (at), width, expected), 0)) \
+        FETCH(at, expected, width, is_thumb); \
+    EXECUTE(at, width, handler, stop, target); \
 } while (0)
 
 )GP32TPL";
@@ -306,6 +357,7 @@ static __attribute__((noinline, unused)) Arm920tStep cold_step(
     Arm920t *cpu, Arm920tAot *run, uint32_t at, uint32_t expected,
     unsigned width, Handler handler, bool stop)
 {
+    Near near = {0, 0};
     STEP(at, expected, width, width == 2, handler(cpu, at), stop, jumped);
 jumped:
     return AGAIN;

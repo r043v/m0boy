@@ -105,6 +105,14 @@ def cartridge():
     return bytes(head) + b"".join(struct.pack("<I", int(w, 16)) for w in WORDS.split())
 
 
+def received():
+    """The same program sent through the link cable: it runs in the external RAM,
+    past the bytes where the receiver notes how it was sent."""
+    image = cartridge()
+    return (image[:0xC0] + struct.pack("<I", 0xEA000006).ljust(0x20, b"\0") +
+            image[0xC0:].replace(struct.pack("<I", 0x08000185), struct.pack("<I", 0x020001A5)))
+
+
 def run(*command, **options):
     result = subprocess.run([str(item) for item in command], capture_output=True, text=True, **options)
     if result.returncode:
@@ -121,7 +129,7 @@ def main():
         info = run(recompiler, rom, "--info")
         assert "system=gba\ncpu=arm7tdmi" in info and "title=GBA TEST" in info, info
 
-        def project(kind, *options):
+        def project(kind, *options, rom=rom):
             out = work / kind
             run(recompiler, rom, "--target", "desktop", "-o", out, *options)
             run("cmake", "-S", out, "-B", out / "build", "-DM0_GBA_WINDOW=OFF")
@@ -150,6 +158,15 @@ def main():
         rest.write_text(lines[0] + "\n" + "\n".join(l for i, l in enumerate(lines) if i % 5 == 3) + "\n")
         assert native("holes", holes)[1] > interpreted
         assert native("merged", holes, rest) == [recompiled, interpreted]
+
+        cable = work / "cable.gba"
+        cable.write_bytes(received())
+        moved = work / "cable.code"
+        wanted = run(project("cable-interpreted", rom=cable), cable, *frames, "--code", moved)
+        assert re.search("^fa0001a4 2 natural thumb", moved.read_text(), re.M), "not started in RAM"
+        state, counts = run(project("cable", "--coverage", moved, rom=cable), cable, *frames).splitlines()
+        assert state + "\n" == wanted, f"cable: {state}\ninterpreted: {wanted}"
+        assert "recompiled=0" not in counts, counts
     print(f"native = interpreted: {expected.strip()}, {interpreted} instructions interpreted")
 
 

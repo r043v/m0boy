@@ -1,6 +1,19 @@
 /* Memories, bus timing, timers, DMA, LCD timing and interrupts of the GBA. */
 #include "gba_core.h"
 
+/* An image sent through the link cable is linked for the external RAM. */
+static int multiboot(const uint8_t *rom, size_t size)
+{
+    size_t external = 0, cartridge = 0;
+    if (size < 0xc4 || size > 0x40000 || rom[0xc3] != 0xea) return 0;
+    for (size_t at = 0xc0; at + 4 <= size; at += 4) {
+        uint32_t word = gba_load(rom + at, 4);
+        external += word - 0x02000000 < size;
+        cartridge += word - 0x08000000 < size;
+    }
+    return external > cartridge;
+}
+
 int gba_init(GbaBus *g, const uint8_t *bios, size_t bios_size,
              const uint8_t *rom, size_t rom_size)
 {
@@ -13,14 +26,22 @@ int gba_init(GbaBus *g, const uint8_t *bios, size_t bios_size,
     g->bios = bios;
     g->hle = !bios;
     g->rom = rom;
-    g->rom_size = rom_size;
+    const int received = multiboot(rom, rom_size);
+    g->rom_size = received ? 0 : rom_size; /* no cartridge then */
     g->dma_level = 4;
     g->next = g->lcd_at = GBA_HBLANK;
     armv4t_reset(&g->cpu, ARMV4T_ARM7TDMI, 0);
     gba_waitcnt(g, 0);
     gba_save_detect(g);
     gba_audio_reset(g);
-    if (g->hle) gba_bios_boot(g);
+    if (received) {
+        memcpy(g->ewram, rom, rom_size);
+        g->ewram[0xc4] = 3; /* received in multiplayer mode, */
+        g->ewram[0xc5] = 1; /* as the first client */
+        gba_bios_boot(g, 0x020000c0);
+    } else if (g->hle) {
+        gba_bios_boot(g, 0x08000000);
+    }
     return 1;
 }
 
@@ -189,6 +210,10 @@ static void dma_transfer(GbaBus *g, unsigned i)
         if (gba_eeprom_selected(g, d->write) && (count == 9 || count == 73)) g->eeprom_width = 6;
         if (gba_eeprom_selected(g, d->write) && (count == 17 || count == 81)) g->eeprom_width = 14;
     }
+#ifdef GBA_TRACE
+    void (*trace)(void *, uint32_t, unsigned, unsigned, uint32_t) = g->trace;
+    g->trace = NULL;
+#endif
     gba_advance(g, 2);
     for (unsigned j = 0; j < count; ++j) {
         uint32_t data;
@@ -200,10 +225,16 @@ static void dma_transfer(GbaBus *g, unsigned i)
             gba_advance(g, 1);
         }
         gba_memory(g, d->write, size, flags | A4_WRITE, &data);
+#ifdef GBA_TRACE
+        if (trace && g->trace_dma) g->trace_dma(g->trace_context, d->read, d->write, size, data);
+#endif
         if (src < 2) d->read += src ? -size : size;
         if (dst != 2) d->write += dst == 1 ? -size : size;
         flags = A4_SEQUENTIAL;
     }
+#ifdef GBA_TRACE
+    g->trace = trace;
+#endif
     if (control & 0x4000) {
         g->pending |= 0x100u << i;
         gba_irq_update(g, g->now);

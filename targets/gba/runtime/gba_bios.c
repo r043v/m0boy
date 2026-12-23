@@ -34,9 +34,9 @@ static void start(GbaBus *g, uint32_t entry)
     cpu->r[14] = cpu->r[15] = entry;
 }
 
-void gba_bios_boot(GbaBus *g)
+void gba_bios_boot(GbaBus *g, uint32_t entry)
 {
-    start(g, 0x08000000);
+    start(g, entry);
     g->io[0x20 / 2] = g->io[0x26 / 2] = g->io[0x30 / 2] = g->io[0x36 / 2] = 0x100;
     g->io[0x134 / 2] = 0x8000;
     g->io[0x21e / 2] = 1; /* POSTFLG */
