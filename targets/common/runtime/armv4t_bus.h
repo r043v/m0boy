@@ -23,12 +23,16 @@ static inline uint32_t armv4t_load_value(uint32_t x, unsigned size, unsigned sig
 
 static inline Armv4tExit armv4t_single(Armv4tState *cpu, const Armv4tBus *bus, uint32_t pc,
                                      uint32_t addr, unsigned rd, unsigned size,
-                                     unsigned sign, unsigned flags)
+                                     unsigned sign, unsigned flags,
+                                     uint32_t *writeback, uint32_t end)
 {
     uint32_t value = rd == 15 ? pc + 12 : cpu->r[rd];
     if (sign && size == 2 && (addr & 1) &&
         (cpu->model == ARMV4T_ARM7TDMI || bus->odd_ldrsh_byte)) size = 1;
-    if (!bus->access(bus->context, addr, size, flags, &value))
+    int ok = bus->access(bus->context, addr, size, flags, &value);
+    /* ARM7 late abort updates the original bank before entering Abort mode. */
+    if (writeback && (ok || cpu->model == ARMV4T_ARM7TDMI)) *writeback = end;
+    if (!ok)
         return armv4t_trap(cpu, A4_DATA_ABORT, pc);
     if (!(flags & A4_WRITE)) {
         value = armv4t_load_value(value, size, sign, addr);
@@ -70,7 +74,7 @@ static inline Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus, ui
         if (!load && writeback && r == rn && reg == &cpu->r[rn] && (flags & A4_SEQUENTIAL))
             v = end;
         if (!bus->access(bus->context, addr, 4, flags, &v)) {
-            if (writeback) cpu->r[rn] = base;
+            cpu->r[rn] = writeback && cpu->model == ARMV4T_ARM7TDMI ? end : base;
             return armv4t_trap(cpu, A4_DATA_ABORT, pc);
         }
         if (load) {
@@ -113,10 +117,10 @@ static inline Armv4tExit armv4t_arm_memory(Armv4tState *cpu, const Armv4tBus *bu
     int store = t.op == A4_STR || t.op == A4_STRB || t.op == A4_STRH;
     unsigned size = t.op == A4_LDR || t.op == A4_STR ? 4 :
                     t.op == A4_STRH || t.op == A4_LDRH || t.op == A4_LDRSH ? 2 : 1;
-    Armv4tExit result = armv4t_single(cpu, bus, pc, t.pre ? end : base, t.rd, size,
-        t.op == A4_LDRSB || t.op == A4_LDRSH, (store ? A4_WRITE : 0) | (t.user ? A4_USER_ACCESS : 0));
-    if (result != A4_TRAP && (!t.pre || t.writeback) && (store || t.rd != t.rn)) cpu->r[t.rn] = end;
-    return result;
+    int update = (!t.pre || t.writeback) && (store || t.rd != t.rn);
+    return armv4t_single(cpu, bus, pc, t.pre ? end : base, t.rd, size,
+        t.op == A4_LDRSB || t.op == A4_LDRSH, (store ? A4_WRITE : 0) | (t.user ? A4_USER_ACCESS : 0),
+        update ? &cpu->r[t.rn] : NULL, end);
 }
 
 static inline Armv4tExit armv4t_thumb_memory(Armv4tState *cpu, const Armv4tBus *bus,
@@ -130,7 +134,7 @@ static inline Armv4tExit armv4t_thumb_memory(Armv4tState *cpu, const Armv4tBus *
     unsigned size = t.op == T4_LDR || t.op == T4_STR ? 4 :
                     t.op == T4_STRH || t.op == T4_LDRH || t.op == T4_LDRSH ? 2 : 1;
     return armv4t_single(cpu, bus, pc, addr, t.rd, size, t.op == T4_LDRSB || t.op == T4_LDRSH,
-                         t.op == T4_STR || t.op == T4_STRB || t.op == T4_STRH ? A4_WRITE : 0);
+                         t.op == T4_STR || t.op == T4_STRB || t.op == T4_STRH ? A4_WRITE : 0, NULL, 0);
 }
 
 /* Both decoded entry points are usable with compile-time constant operands. */

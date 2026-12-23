@@ -56,7 +56,7 @@ static int exercise(Armv4tModel model)
     cpu.cpsr &= ~A4_Z;
     CHECK(armv4t_run_arm(&cpu, &bus, armv4t_arm(0x04916004)) == A4_NEXT);
     CHECK(armv4t_run_arm(&cpu, &bus, armv4t_arm(0xe4916004)) == A4_TRAP);
-    CHECK(cpu.r[1] == 512 && cpu.r[15] == 16 && cpu.r[14] == 80);
+    CHECK(cpu.r[1] == (model == ARMV4T_ARM7TDMI ? 516u : 512u) && cpu.r[15] == 16 && cpu.r[14] == 80);
     armv4t_restore(&cpu, 512);
     CHECK(armv4t_step(&cpu, &bus) == A4_TRAP && cpu.r[14] == 516 && cpu.r[15] == 12);
     armv4t_restore(&cpu, 64);
@@ -87,7 +87,56 @@ static int exercise(Armv4tModel model)
     return 0;
 }
 
+static int transfer_test(Armv4tModel model)
+{
+    Memory mem = {0};
+    Armv4tBus bus = {&mem, access_memory, NULL, NULL, 0};
+    Armv4tState cpu;
+    for (unsigned i = 0; i < 4; ++i) {
+        /* LDMIA r1{!}, {r0,r1,r2}: fault after loading the base. */
+        armv4t_reset(&cpu, model, 0);
+        cpu.r[15] = 32;
+        cpu.r[1] = 504;
+        cpu.r[2] = 99;
+        mem.bytes[504] = 7;
+        mem.bytes[508] = 8;
+        Armv4tExit result;
+        if (i == 3) {
+            cpu.cpsr |= A4_T;
+            result = armv4t_run_thumb(&cpu, &bus, armv4t_thumb(0xc907));
+        } else {
+            uint32_t op = i == 0 ? 0xe8910007 : i == 1 ? 0xe8b10007 : 0xe8a10007;
+            result = armv4t_run_arm(&cpu, &bus, armv4t_arm(op));
+        }
+        CHECK(result == A4_TRAP && cpu.r[15] == 16 && cpu.r[14] == 40);
+        CHECK(cpu.r[1] == (i && model == ARMV4T_ARM7TDMI ? 516u : 504u));
+        CHECK(cpu.r[2] == 99);
+        if (i == 2) CHECK(mem.writes == 2);
+        else CHECK(cpu.r[0] == 7);
+    }
+    /* STR r0, [sp, #-4]! must never update the Abort stack. */
+    armv4t_reset(&cpu, model, 0);
+    cpu.r[13] = 516;
+    CHECK(armv4t_run_arm(&cpu, &bus, armv4t_arm(0xe52d0004)) == A4_TRAP);
+    CHECK(cpu.r[13] == 0);
+    armv4t_restore(&cpu, 0);
+    CHECK(cpu.r[13] == (model == ARMV4T_ARM7TDMI ? 512u : 516u));
+    /* STR, STRT and STM store the instruction address plus twelve. */
+    const uint32_t stores[] = {0xe581f000, 0xe4a1f004, 0xe8818000};
+    for (unsigned i = 0; i < 3; ++i) {
+        armv4t_reset(&cpu, model, 0);
+        cpu.r[15] = 32;
+        cpu.r[1] = 128;
+        uint32_t value = 0;
+        mem.bytes[128] = 0;
+        CHECK(armv4t_run_arm(&cpu, &bus, armv4t_arm(stores[i])) == A4_NEXT);
+        CHECK(access_memory(&mem, 128, 4, 0, &value) && value == 44);
+    }
+    return 0;
+}
+
 int main(void)
 {
-    return exercise(ARMV4T_ARM7TDMI) || exercise(ARMV4T_ARM920T);
+    return transfer_test(ARMV4T_ARM920T) || transfer_test(ARMV4T_ARM7TDMI) ||
+           exercise(ARMV4T_ARM7TDMI) || exercise(ARMV4T_ARM920T);
 }
