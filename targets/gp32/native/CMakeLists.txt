@@ -1,17 +1,21 @@
 # Native GP32 project written by m0recomp from a deepeel code map.
 cmake_minimum_required(VERSION 3.16)
-project(m0boy_gp32_native C)
+project(m0boy_gp32_native C CXX)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(gen "${CMAKE_CURRENT_SOURCE_DIR}/recompiler")
+set(driver "${CMAKE_CURRENT_SOURCE_DIR}/gp32/runtime/emit_handlers.cpp")
 set(app "${CMAKE_CURRENT_SOURCE_DIR}/app")
 set(aot "${CMAKE_CURRENT_BINARY_DIR}/aot/app_aot.c")
 # Replace app/app.code and app/app.image.bin (a longer exploration) and
 # configure again to recompile.
 set(inputs "${app}/app.code" "${app}/app.image.bin"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gp32/runtime/recompile.py")
+    "${driver}" "${gen}/src/system/gp32_aot.cpp" "${gen}/src/system/gp32_aot_templates.inc"
+    "${gen}/src/cpu/armv4t/emitter.h" "${gen}/include/m0boy/gp32_aot.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/common/runtime/armv4t_arm.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/common/runtime/armv4t_thumb.h")
 set(stale FALSE)
 foreach(input ${inputs})
     if("${input}" IS_NEWER_THAN "${aot}")
@@ -20,11 +24,15 @@ foreach(input ${inputs})
 endforeach()
 if(stale)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/aot")
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gp32/runtime/recompile.py"
-        "${app}/app.code" "${app}/app.image.bin" "${aot}" RESULT_VARIABLE result)
-    if(NOT result EQUAL 0)
+    unset(result CACHE)
+    try_run(result compiled "${CMAKE_CURRENT_BINARY_DIR}/generator"
+        SOURCES "${driver}" "${gen}/src/system/gp32_aot.cpp"
+        CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${gen}/src;${gen}/include;${CMAKE_CURRENT_SOURCE_DIR}/common/runtime"
+        CXX_STANDARD 17 COMPILE_OUTPUT_VARIABLE diagnostics RUN_OUTPUT_VARIABLE output
+        ARGS "${app}/app.code" "${app}/app.image.bin" "${aot}")
+    if(NOT compiled OR NOT "${result}" STREQUAL "0")
         file(REMOVE "${aot}")
-        message(FATAL_ERROR "GP32 recompilation failed")
+        message(FATAL_ERROR "GP32 recompilation failed\n${diagnostics}\n${output}")
     endif()
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})

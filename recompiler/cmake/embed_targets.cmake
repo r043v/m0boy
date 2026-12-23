@@ -3,6 +3,10 @@
 # of) into a C++ array, so a program linked with libm0recomp needs no checkout.
 file(GLOB_RECURSE files RELATIVE "${ROOT}" "${ROOT}/targets/*")
 list(FILTER files EXCLUDE REGEX "__pycache__")
+list(APPEND files "recompiler/src/cpu/armv4t/emitter.h"
+    "recompiler/src/system/gp32_aot.cpp"
+    "recompiler/src/system/gp32_aot_templates.inc"
+    "recompiler/include/m0boy/gp32_aot.h")
 list(SORT files)
 set(list "${OUT}.files")
 list(JOIN files "\n" names)
