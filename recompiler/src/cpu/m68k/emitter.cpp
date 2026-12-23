@@ -1,12 +1,16 @@
-/* 68000 -> C for the Mega Drive PC runtime.
+/* 68000 -> C, for every machine with a 68000.
  *
- * Instructions reached from the vectors and the coverage profile are grouped
- * by address into regions, one C function each, with gotos inside and a
- * switch on the entry at the top.  Every exit returns to the dispatcher
- * (md_full_step_native): a known target in another region leaves its entry
- * as a hint for the lookup; RTS, RTE, JMP/JSR through a register and
- * exceptions leave m->pc to be looked up; what has no entry (code in RAM,
- * the rare instructions listed in decode(), what the walk did not reach)
+ * Instructions reached from the seeds are grouped by address into regions,
+ * one C function each, with gotos inside and a switch on the entry at the
+ * top (region()).  What differs between machines is in Form: the program in
+ * ROM behind a dispatcher (run(), the Mega Drive) or in RAM, each
+ * instruction checking its words (ram(), the sound CPU of the Saturn).  The
+ * Neo Geo still has its own form, one function per page (bus()).
+ *
+ * Every exit returns to the dispatcher: a known target in another region can
+ * leave its entry as a hint for the lookup; RTS, RTE, JMP/JSR through a
+ * register and exceptions leave m->pc to be looked up; what has no entry
+ * (the rare instructions listed in decode(), what the walk did not reach)
  * is the interpreter's.
  *
  * The semantics are the interpreter's (md_full_cpu.c): the same helpers
@@ -24,7 +28,7 @@
 #include <map>
 #include <sstream>
 
-namespace m0boy::megadrive {
+namespace m0boy::m68k {
 namespace {
 
 std::string hx(uint32_t v) { char b[16]; std::snprintf(b, sizeof b, "0x%xu", v); return b; }
@@ -49,6 +53,15 @@ struct Ins {
     bool has_target = false, falls = true;
     int region = -1;
     unsigned local = 0, global = 0;
+};
+
+/* What a machine asks of its regions. */
+struct Form {
+    unsigned wait = 0;            /* cycles each read of the bus costs over the 68000's own time */
+    bool guard = false;           /* program in RAM: each instruction compares its words, a region returns 0 on a difference */
+    bool wait_loops = false;      /* short backward branches go once to the interpreter's wait loop detection */
+    bool idle = false;            /* idle loops on a constant address are spent at once (program in ROM) */
+    const char *hint = nullptr;   /* variable that receives the entry a region leaves for, for the dispatcher */
 };
 
 class Emitter {
@@ -77,7 +90,7 @@ private:
     bool decode(uint32_t pc, Ins &in, std::string *code);
     void select(const std::set<uint32_t> &seeds);
     void plan();
-    std::string go(const Ins &from, uint32_t to) const;
+    void region(std::ostream &o, size_t r, const Form &form, EmitStats &stats);
     std::string fresh(const char *p) { return std::string(p) + std::to_string(tmp_++); }
     std::string address(const Ea &e, unsigned size, std::string &pre);
     std::string load(const Ea &e, unsigned size, std::string &pre, std::string *addr = nullptr);
@@ -631,14 +644,109 @@ void Emitter::plan() {
     for (auto &[a, in] : ins_) in.global = global++;
 }
 
-std::string Emitter::go(const Ins &from, uint32_t to) const {
-    auto p = ins_.find(to);
-    if (p == ins_.end()) return "{ pc_ = " + hx(to) + "; goto out; }";
-    if (p->second.region == from.region) return "goto " + lbl(to) + ";";
-    return "{ pc_ = " + hx(to) + "; md_gen_next = " + std::to_string(p->second.global) + "; goto out; }";
+/* What an instruction reaches memory or the clock with (VDP status, HV counter, the Z80 sync behind a bus read) or
+ * spends by itself (mul, div, exception): the region commits its cycles first. */
+bool impure(const std::string &body) {
+    static const char *const helpers[] = {
+        "md_rd8(", "md_rd16(", "md_rd32(", "md_wr8(", "md_wr16(", "md_wr32(", "md_push16(", "md_push32(", "md_pop16(", "md_pop32(",
+        "md_exception(", "md_sbcd(", "md_abcd(", "md_mulu(", "md_muls(", "md_divu(", "md_divs(", "md_set_sr("};
+    for (const char *h : helpers) if (body.find(h) != std::string::npos) return true;
+    return false;
+}
+
+/* The cycles of an instruction before its conditional part: its own, its fetches on a bus with wait states, and what
+ * md_full_execute corrects there. */
+unsigned fixed_cycles(const Ins &in, unsigned wait) {
+    int time = int(md_m68k_cycles(in.op));
+    if (!wait) return unsigned(time);
+    time += int(wait * ((in.next - in.addr) / 2));
+    if ((in.op & 0xfe00u) == 0x6000u && (in.op & 255u)) time += int(wait);   /* BRA.b/BSR.b: the prefetched word is dropped */
+    if (in.op == 0x4e75u) time -= 4;
+    if (in.op == 0x4e73u || in.op == 0x4e77u) time += int(wait);
+    if ((in.op & 0xff80u) == 0x4e80u) {
+        if (((in.op >> 3) & 7u) == 2u) time += int(wait);
+        else if (!(in.op & 0x0040u)) time -= 2;
+    }
+    return unsigned(time);
+}
+
+/* One region as the body of `int|void name(MdFull *m, unsigned entry)`, for every machine (see Form). */
+void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &stats) {
+    const auto &addrs = regions_[r];
+    const auto leave = [](uint32_t to) { return "{ pc_ = " + hx(to) + "; goto out; }"; };
+    const auto go = [&](uint32_t to) -> std::string {
+        const auto p = ins_.find(to);
+        if (p == ins_.end()) return leave(to);
+        if (p->second.region == int(r)) return "goto " + lbl(to) + ";";
+        if (!form.hint) return leave(to);
+        return "{ pc_ = " + hx(to) + "; " + form.hint + " = " + std::to_string(p->second.global) + "; goto out; }";
+    };
+    const auto jump = [&](uint32_t to) { return "if (OVER) " + leave(to) + " " + go(to); };
+    /* the interpreter's wait loop detection sees every short backward branch once (md_m68k_wait.h) */
+    const auto branch = [&](const Ins &in) {
+        std::string s;
+        if (form.wait_loops && in.target <= in.addr && in.addr - in.target < 48u)
+            s = "if (m->wait.rejected[" + std::to_string((in.addr >> 1) & 15u) + "] != " + hx(in.addr) + ") { m->branch_at = " + hx(in.addr) +
+                "; pc_ = " + hx(in.target) + "; goto out; } ";
+        return s + jump(in.target);
+    };
+    const char *const done = form.guard ? "return 1;" : "return;";
+    if (form.guard) o << "    const uint8_t *const code = m->win_rom;\n";
+    o << "    uint32_t pc_;\n    uint32_t fc_ = m->frame_cycles, st_ = fc_;\n"
+      << "    uint32_t lim_ = m->slice_limit;\n    switch (entry) {\n";
+    for (uint32_t a : addrs) o << "    case " << ins_.at(a).local << ": goto " << lbl(a) << ";\n";
+    o << "    default: __builtin_unreachable();\n    }\n";
+    for (size_t i = 0; i < addrs.size(); ++i) {
+        const Ins in = ins_.at(addrs[i]);
+        Ins again;
+        std::string body;
+        decode(in.addr, again, &body);
+        const unsigned top = in.op >> 12, cc = (in.op >> 8) & 15u;
+        const bool flushes = impure(body);
+        o << lbl(in.addr) << ": /* " << hx(in.op) << " */\n";
+        if (form.guard) {
+            o << "    if (memcmp(code + " << hx(in.addr) << ", \"";
+            for (uint32_t k = in.addr; k < in.next; ++k) { char b[8]; std::snprintf(b, sizeof b, "\\%03o", rom_[k]); o << b; }
+            o << "\", " << in.next - in.addr << ")) { pc_ = " << hx(in.addr) << "; goto stale; }\n";
+        }
+        /* MOVEM's per-register time is folded into its code */
+        o << "    fc_ += " << fixed_cycles(in, form.wait) << "u;";
+        if (flushes) o << " MDFLUSH();";
+        if (top == 6) {
+            if (cc == 1) o << " MDFLUSH(); md_push32(m, " << hx(in.next) << "); MDFLUSH();";
+            if (cc <= 1) { o << " " << branch(in) << "\n"; continue; }
+            o << " if (md_cc(m, " << cc << ")) { fc_ += (unsigned)" << md_m68k_branch_taken(in.op) + int((in.op & 255u) ? form.wait : 0)
+              << "; " << branch(in) << " }\n";
+        } else if (top == 5 && (in.op & 0x00f8u) == 0x00c8u) {
+            const unsigned dn = in.op & 7u;
+            o << " if (!md_cc(m, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); md_setd(m, " << dn
+              << ", v_, 2); if (v_ != 0xffffu) { fc_ += MD_DBCC_LOOP; " << jump(in.target) << " } fc_ += MD_DBCC_EXPIRED; }\n";
+        } else if (in.has_target) {                  /* JMP/JSR to a constant */
+            o << " " << body << (flushes ? " MDFLUSH();" : "") << " " << jump(in.target) << "\n";
+            continue;
+        } else {
+            o << " " << body << "\n";
+            if (flushes) o << "    MDFLUSH();\n";
+            if (!in.falls) continue;
+        }
+        o << "    if (OVER) " << leave(in.next) << "\n";
+        if (const unsigned len = form.idle ? md_m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), in.addr) : 0) {
+            const uint16_t bop = w16(in.addr + len);
+            o << "    if (md_cc(m, " << ((bop >> 8) & 15u) << ")) { MDFLUSH(); md_full_idle(m, " << md_m68k_cycles(in.op) << "u, 10u, "
+              << hx(in.addr) << ", " << hx(in.addr + len) << "); " << done << " }\n";
+            ++stats.idle_loops;
+        }
+        if (i + 1 == addrs.size()) o << "    " << go(in.next) << "\n";
+    }
+    o << "out:\n    MDFLUSH(); m->pc = pc_; " << done << "\ndyn:\n    MDFLUSH(); " << done << "\n";
+    if (form.guard) o << "stale:\n    MDFLUSH(); m->pc = pc_; return 0;\n";
+    o << "}\n";
 }
 
 std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
+    Form form;
+    form.hint = "md_gen_next";
+    form.idle = true;
     select(seeds);
     plan();
     std::ostringstream o;
@@ -660,68 +768,8 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     for (size_t r = 0; r < regions_.size(); ++r)
         o << "static void r_" << r << "(MdFull *m, unsigned entry) __attribute__((noinline));\n";
     for (size_t r = 0; r < regions_.size(); ++r) {
-        const auto &addrs = regions_[r];
-        o << "\nstatic void r_" << r << "(MdFull *m, unsigned entry) {\n"
-          << "    uint32_t pc_;\n    uint32_t fc_ = m->frame_cycles, st_ = fc_;\n"
-          << "    uint32_t lim_ = m->slice_limit;\n    switch (entry) {\n";
-        for (uint32_t a : addrs) o << "    case " << ins_.at(a).local << ": goto " << lbl(a) << ";\n";
-        o << "    default: __builtin_unreachable();\n    }\n";
-        for (size_t i = 0; i < addrs.size(); ++i) {
-            Ins in = ins_.at(addrs[i]);
-            std::string body;
-            decode(in.addr, in, &body);
-            in.region = int(r);
-            const unsigned top = in.op >> 12;
-            const unsigned base = md_m68k_cycles(in.op);
-            unsigned extra = 0;
-            /* a helper that reads the clock (VDP status, HV counter, the
-             * Z80 sync behind a bus read) or spends by itself (mul, div,
-             * idle, exception) sees the flushed one */
-            static const char *const impure[] = {
-                "md_rd8(", "md_rd16(", "md_rd32(", "md_wr8(", "md_wr16(", "md_wr32(",
-                "md_push16(", "md_push32(", "md_pop16(", "md_pop32(",
-                "md_exception(", "md_full_idle(", "md_sbcd(", "md_abcd(",
-                "md_mulu(", "md_muls(", "md_divu(", "md_divs(", "md_set_sr("};
-            bool flushes = false;
-            for (const char *h : impure)
-                if (body.find(h) != std::string::npos) { flushes = true; break; }
-            o << lbl(in.addr) << ": /* " << hx(in.op) << " */\n";
-            /* MOVEM's per-register time is folded into its code */
-            o << "    fc_ += " << base + extra << "u;";
-            if (flushes) o << " MDFLUSH();";
-            if (top == 6) {
-                const unsigned cc = (in.op >> 8) & 15u;
-                if (cc == 1) o << " MDFLUSH(); md_push32(m, " << hx(in.next) << "); MDFLUSH();";
-                if (cc <= 1) {
-                    o << " if (OVER) { pc_ = " << hx(in.target) << "; goto out; } " << go(in, in.target) << "\n";
-                    continue;
-                }
-                o << " if (md_cc(m, " << cc << ")) { fc_ += (unsigned)" << md_m68k_branch_taken(in.op)
-                  << "; if (OVER) { pc_ = " << hx(in.target) << "; goto out; } " << go(in, in.target) << " }\n";
-            } else if (top == 5 && (in.op & 0x00f8u) == 0x00c8u) {
-                const unsigned cc = (in.op >> 8) & 15u, dn = in.op & 7u;
-                o << " if (!md_cc(m, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); md_setd(m, "
-                  << dn << ", v_, 2); if (v_ != 0xffffu) { fc_ += MD_DBCC_LOOP; if (OVER) { pc_ = "
-                  << hx(in.target) << "; goto out; } " << go(in, in.target) << " } fc_ += MD_DBCC_EXPIRED; }\n";
-            } else if (in.has_target) {                  /* JMP/JSR to a constant */
-                o << " " << body << (flushes ? " MDFLUSH();" : "")
-                  << " if (OVER) { pc_ = " << hx(in.target) << "; goto out; } " << go(in, in.target) << "\n";
-                continue;
-            } else {
-                o << " " << body << "\n";
-                if (flushes) o << "    MDFLUSH();\n";
-                if (!in.falls) continue;
-            }
-            o << "    if (OVER) { pc_ = " << hx(in.next) << "; goto out; }\n";
-            if (const unsigned len = md_m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), in.addr)) {
-                const uint16_t bop = w16(in.addr + len);
-                o << "    if (md_cc(m, " << ((bop >> 8) & 15u) << ")) { MDFLUSH(); md_full_idle(m, " << base << "u, 10u, "
-                  << hx(in.addr) << ", " << hx(in.addr + len) << "); return; }\n";
-                ++stats.idle_loops;
-            }
-            if (i + 1 == addrs.size()) o << "    " << go(in, in.next) << "\n";
-        }
-        o << "out:\n    MDFLUSH(); m->pc = pc_; return;\ndyn:\n    MDFLUSH(); return;\n}\n";
+        o << "\nstatic void r_" << r << "(MdFull *m, unsigned entry) {\n";
+        region(o, r, form, stats);
     }
     std::vector<const Ins *> entries;
     for (const auto &[a, in] : ins_) entries.push_back(&in);
@@ -881,15 +929,6 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
     return out.str();
 }
 
-/* What an instruction reaches memory or the clock with: the region commits its cycles first. */
-bool impure(const std::string &body) {
-    static const char *const helpers[] = {
-        "md_rd8(", "md_rd16(", "md_rd32(", "md_wr8(", "md_wr16(", "md_wr32(", "md_push16(", "md_push32(", "md_pop16(", "md_pop32(",
-        "md_exception(", "md_sbcd(", "md_abcd(", "md_mulu(", "md_muls(", "md_divu(", "md_divs(", "md_set_sr("};
-    for (const char *h : helpers) if (body.find(h) != std::string::npos) return true;
-    return false;
-}
-
 std::string Emitter::ram(const RamProgram &program, unsigned wait, EmitStats &stats) {
     const std::string &name = program.name;
     if (!program.known.empty()) known_ = &program.known;
@@ -910,67 +949,12 @@ std::string Emitter::ram(const RamProgram &program, unsigned wait, EmitStats &st
     }
     plan();
     std::ostringstream o;
-    const auto leave = [](uint32_t to) { return "{ pc_ = " + hx(to) + "; goto out; }"; };
-    const auto next = [&](const Ins &from, uint32_t to) {
-        const auto p = ins_.find(to);
-        return p != ins_.end() && p->second.region == from.region ? "goto " + lbl(to) + ";" : leave(to);
-    };
-    /* the interpreter's wait loop detection sees every short backward branch once (md_m68k_wait.h) */
-    const auto taken = [&](const Ins &in) {
-        std::string s;
-        if (in.target <= in.addr && in.addr - in.target < 48u)
-            s = "if (m->wait.rejected[" + std::to_string((in.addr >> 1) & 15u) + "] != " + hx(in.addr) + ") { m->branch_at = " + hx(in.addr) +
-                "; pc_ = " + hx(in.target) + "; goto out; } ";
-        return s + "if (OVER) " + leave(in.target) + " " + next(in, in.target);
-    };
+    Form form;
+    form.wait = wait;
+    form.guard = form.wait_loops = true;
     for (size_t r = 0; r < regions_.size(); ++r) {
-        const auto &addrs = regions_[r];
-        o << "\nstatic __attribute__((noinline)) int " << name << "_" << r << "(MdFull *m, unsigned entry) {\n"
-          << "    const uint8_t *const code = m->win_rom;\n    uint32_t pc_;\n"
-          << "    uint32_t fc_ = m->frame_cycles, st_ = fc_, lim_ = m->slice_limit;\n    switch (entry) {\n";
-        for (uint32_t a : addrs) o << "    case " << ins_.at(a).local << ": goto " << lbl(a) << ";\n";
-        o << "    default: __builtin_unreachable();\n    }\n";
-        for (size_t i = 0; i < addrs.size(); ++i) {
-            const Ins in = ins_.at(addrs[i]);
-            Ins again;
-            std::string body;
-            decode(in.addr, again, &body);
-            const unsigned top = in.op >> 12, cc = (in.op >> 8) & 15u, words = (in.next - in.addr) / 2;
-            const bool brief = top == 6 && (in.op & 255u);          /* no extension word: the prefetched one is dropped */
-            /* the fetches, then what md_full_execute adds on a bus with wait states */
-            int time = int(md_m68k_cycles(in.op) + wait * words);
-            if (brief && cc < 2) time += int(wait);
-            if (in.op == 0x4e75u) time -= wait ? 4 : 0;
-            if (in.op == 0x4e73u || in.op == 0x4e77u) time += int(wait);
-            if ((in.op & 0xff80u) == 0x4e80u) {
-                if (((in.op >> 3) & 7u) == 2u) time += int(wait);
-                else if (!(in.op & 0x0040u)) time -= wait ? 2 : 0;
-            }
-            o << lbl(in.addr) << ":\n    if (memcmp(code + " << hx(in.addr) << ", \"";
-            for (uint32_t k = in.addr; k < in.next; ++k) { char b[8]; std::snprintf(b, sizeof b, "\\%03o", rom_[k]); o << b; }
-            o << "\", " << in.next - in.addr << ")) { pc_ = " << hx(in.addr) << "; goto stale; }\n";
-            const bool flushes = impure(body);
-            o << "    fc_ += " << time << "u;";
-            if (flushes) o << " MDFLUSH();";
-            if (top == 6) {
-                if (cc == 1) o << " MDFLUSH(); md_push32(m, " << hx(in.next) << "); MDFLUSH();";
-                if (cc <= 1) { o << " " << taken(in) << "\n"; continue; }
-                o << " if (md_cc(m, " << cc << ")) { fc_ += (unsigned)" << md_m68k_branch_taken(in.op) + int(brief ? wait : 0) << "; "
-                  << taken(in) << " }\n";
-            } else if (top == 5 && (in.op & 0x00f8u) == 0x00c8u) {
-                const unsigned dn = in.op & 7u;
-                o << " if (!md_cc(m, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); md_setd(m, " << dn
-                  << ", v_, 2); if (v_ != 0xffffu) { fc_ += MD_DBCC_LOOP; if (OVER) " << leave(in.target) << " " << next(in, in.target)
-                  << " } fc_ += MD_DBCC_EXPIRED; }\n";
-            } else {
-                o << " " << body << (flushes ? " MDFLUSH();" : "") << "\n";
-                if (in.has_target) { o << "    if (OVER) " << leave(in.target) << " " << next(in, in.target) << "\n"; continue; }
-                if (!in.falls) continue;
-            }
-            o << "    if (OVER) " << leave(in.next) << "\n";
-            if (i + 1 == addrs.size()) o << "    " << next(in, in.next) << "\n";
-        }
-        o << "out:\n    MDFLUSH(); m->pc = pc_; return 1;\ndyn:\n    MDFLUSH(); return 1;\nstale:\n    MDFLUSH(); m->pc = pc_; return 0;\n}\n";
+        o << "\nstatic __attribute__((noinline)) int " << name << "_" << r << "(MdFull *m, unsigned entry) {\n";
+        region(o, r, form, stats);
     }
     if (ins_.empty()) return {};
     stats.compiled += ins_.size();
@@ -1009,4 +993,4 @@ std::string emit_m68k_bus(const std::vector<uint8_t> &rom, const std::set<uint32
     return Emitter(rom, false).bus(starts, stats, chunks);
 }
 
-} // namespace m0boy::megadrive
+} // namespace m0boy::m68k

@@ -1,7 +1,7 @@
 #include "m0boy/megadrive_generator.h"
 #include "m0boy/console_project.h"
 #include "m0boy/sweep.h"
-#include "emitter.h"
+#include "../../cpu/m68k/emitter.h"
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -114,8 +114,8 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
             if (to < rom.size() && !(to & 1u) && covered.insert(to).second)
                 ++swept;
         }
-    EmitStats stats;
-    const std::string code = emit_m68k(rom, covered, stats);
+    m68k::EmitStats stats;
+    const std::string code = m68k::emit_m68k(rom, covered, stats);
     write(src / "md_full_code.c", code);
     std::printf("megadrive: %zu instructions in %zu regions, %zu idle loops%s\n",
                 stats.compiled, stats.regions, stats.idle_loops,

@@ -29,7 +29,7 @@ add_library(m0boy_frontends STATIC
     src/system/gp32/cartridge.cpp
     src/system/saturn/cartridge.cpp
     src/system/neogeo/generator.cpp
-    src/system/megadrive/emitter.cpp
+    src/cpu/m68k/emitter.cpp
     src/system/gameboy/cartridge.cpp
     src/system/gameboy/frontend.cpp
     src/system/sg1000/cartridge.cpp

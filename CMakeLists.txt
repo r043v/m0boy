@@ -217,7 +217,7 @@ if(BUILD_TESTS)
         target_link_libraries(saturn_code_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_code COMMAND saturn_code_test)
         # the port build (SATURN_PORT): every sequential opcode, its generated C against the port's interpreter
-        add_executable(saturn_emit_port tests/saturn_emit_port.cpp recompiler/src/system/megadrive/emitter.cpp)
+        add_executable(saturn_emit_port tests/saturn_emit_port.cpp recompiler/src/cpu/m68k/emitter.cpp)
         target_include_directories(saturn_emit_port PRIVATE recompiler/src targets/megadrive/runtime)
         target_link_libraries(saturn_emit_port PRIVATE m0boy_saturn_runtime)
         add_custom_command(OUTPUT port/port_table.c port/port_code_1.c
