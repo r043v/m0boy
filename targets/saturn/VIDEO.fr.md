@@ -224,3 +224,26 @@ Vulkan. Le rendu logiciel ne couvre pas encore ces effets.
   Le gain vient du calcul (moins de divisions et de lignes visitées, tuiles de 8 colonnes, formes rangées par bloc) ;
   passer la VRAM en mémoire locale du GPU n'a rien changé.
 - `DEEPEEL_SAT_VAUDIT=1` donne le temps GPU de chaque partie des lots.
+
+## Image agrandie : `SATURN_SCALE` (23 décembre 2026)
+
+`SATURN_SCALE=2`, `3` ou `4` fait dessiner à la fenêtre 2, 3 ou 4 points par point Saturn, dans chaque sens ;
+`SATURN_SCALE=window` choisit le facteur d'après la hauteur du bureau. Par défaut : 1, l'image de la console.
+
+- **Ce qui gagne en finesse** : les polygones et les lignes de texture du VDP1, le tramage, les fonds agrandis ou tournés
+  du VDP2 (défilement, zoom, RBG). Les textures gardent leurs texels carrés. Les fenêtres, tables de lignes et mosaïques
+  restent au point de la console.
+- **La machine ne voit rien** : chaque lot est dessiné deux fois, dans le tampon d'image exact du VDP1, que le SH‑2
+  relit, et dans une copie agrandie, pour l'œil seulement. Ce que le bus écrit dans le tampon est reporté point par point.
+- **Mêmes shaders** : `SCALE` est une constante de spécialisation ; à 1, le code et les pixels ne changent pas. Un quad
+  va du début de son premier point à la fin de son dernier, donc deux voisins restent jointifs.
+- L'option fait passer le dessin du VDP1 au GPU (`DEEPEEL_SATURN_VDP1_VULKAN=1`) ; sans Vulkan elle est sans effet.
+- **Lots bornés** : un pilote réinitialise un GPU occupé trop longtemps par un même envoi. `LARGE_COST` coupe les lots en conséquence.
+- **Tests** : `saturn_vdp1_gpu_large` (×3) vérifie rectangles, effacements et écritures du bus dans l'image agrandie, et
+  que l'image exacte reste celle du tracé logiciel.
+- **Coût** (NiGHTS, 6 000 premières trames du film, fenêtre cachée sans limiteur, Radeon intégrée, observations de
+  l'outil) : 26,6 s à ×1 (VDP1 sur le CPU), 29,9 s à ×2, 42,7 s à ×3, 58,6 s à ×4, soit 226, 201, 141 et 102 images/s.
+- **Codes de fin de texture** : `vdp1_rows.comp` cherche une fois par ligne la colonne où le second code arrête le tracé ;
+  avant, chaque tuile reparcourait la ligne depuis son début, au point de bloquer le GPU à ×3 sur un seul quad géant.
+  Les listes aléatoires se dessinent 7 fois plus vite à ×2.
+- Avec `DEEPEEL_SATURN_CAPTURE_FRAMES`, l'image agrandie est écrite dans `prefix-xN-NNN.ppm`.

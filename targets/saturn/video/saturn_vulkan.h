@@ -6,6 +6,7 @@
 typedef struct SaturnVulkan SaturnVulkan;
 
 #define SATURN_VULKAN_CAPTURE_BYTES (320u * 224u * 3u)
+#define SATURN_VULKAN_MAX_SCALE 4u
 
 uint64_t saturn_vulkan_wait_ns(const SaturnVulkan *video);
 SaturnVulkan *saturn_vulkan_create(void);
@@ -29,6 +30,12 @@ int saturn_vulkan_access_vdp1(SaturnVulkan *v, unsigned buffer,
 // list before.  Not both at once; detach before saturn_vulkan_close.
 int saturn_vulkan_attach_vdp1(SaturnVulkan *v, Saturn *s);
 void saturn_vulkan_detach_vdp1(SaturnVulkan *v, Saturn *s);
+// SATURN_SCALE=N in the environment when the video opens: the window shows N x N dots per Saturn dot, polygons and zooms
+// drawn at that size, as long as the VDP1 thread draws on this device.  The machine's own pixels stay exact.
+unsigned saturn_vulkan_scale(const SaturnVulkan *video);
+// The enlarged frame and the enlarged VDP1 frame buffer on screen (512 N x 256 N big-endian dots); 0: there is none.
+int saturn_vulkan_enlarged(SaturnVulkan *video, const Saturn *saturn, uint32_t *argb, uint8_t *sprites,
+                             unsigned *width, unsigned *height);
 int saturn_vulkan_render(SaturnVulkan *video, const Saturn *saturn,
                            uint16_t *sprites, uint32_t *argb,
                            unsigned *width, unsigned *height);

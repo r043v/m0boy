@@ -46,14 +46,14 @@ void saturn_present_close(SaturnPresent *p, VkInstance instance, VkDevice device
     }
 }
 
-int saturn_present_init(SaturnPresent *p, VkPhysicalDevice physical, VkDevice device)
+int saturn_present_init(SaturnPresent *p, VkPhysicalDevice physical, VkDevice device, uint32_t scale)
 {
     VkFormatProperties format;
     vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_B8G8R8A8_UNORM, &format);
     if (!(format.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) return 0;
     const VkImageCreateInfo image = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-        .format = VK_FORMAT_B8G8R8A8_UNORM, .extent = {704, 512, 1},
+        .format = VK_FORMAT_B8G8R8A8_UNORM, .extent = {704 * scale, 512 * scale, 1},
         .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -242,7 +242,8 @@ void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, VkBuffer frame
             .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstOffsets = {{x, y, 0}, {x + SDL_min(at.w, ww), y + SDL_min(at.h, wh), 1}},
         };
         vkCmdBlitImage(cmd, p->source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+                       destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                       (int)w > at.w || (int)h > at.h ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);   // smaller than the picture: no dropped rows
     }
     transition(cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);

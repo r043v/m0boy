@@ -1,6 +1,7 @@
 /* Random VDP1 lists drawn by the software rasteriser and by the Vulkan one: every pixel must agree.
  * Two ways in are checked: the GPU reading the lists itself, and the GPU behind the drawing thread (compare_frames:
  * memory stores while a list draws, erases, reads and writes of the frame buffers, exchanges).
+ * With SATURN_SCALE=N in the environment the enlarged picture is checked too (large_check).
  * usage: saturn_vdp1_gpu_test [LISTS [SEED]]; exit 77 (skipped) without a usable Vulkan device. */
 #include "saturn_vulkan.h"
 #include "saturn_vdp.h"
@@ -146,6 +147,51 @@ static unsigned compare_frames(unsigned n, unsigned *at)
     return diff;
 }
 
+/* The enlarged picture beside the machine's own: a flat rectangle covers exactly its dots, enlarged; so does what the bus
+ * writes; an erase clears all of it.  Returns the number of wrong dots. */
+static unsigned large_check(void)
+{
+    const unsigned scale = saturn_vulkan_scale(second);
+    if (scale == 1) return 0;
+    uint8_t *large = malloc((size_t)scale * scale * 0x40000);
+    if (!large) return 1;
+    unsigned wrong = 0;
+    for (unsigned n = 0; n < 24; n++) {
+        SaturnState *st = &threaded.state;
+        const unsigned buffer = n & 1, fill = rnd(65536);
+        const unsigned x = rnd(200), y = rnd(100), w = rnd(100), h = rnd(100);
+        st->vdp1_draw_fb = (uint8_t)buffer;
+        st->vdp1_regs[3] = 0; st->vdp1_regs[6] = (uint8_t)(fill >> 8); st->vdp1_regs[7] = (uint8_t)fill;
+        st->vdp1_erase_rot8 = 0; st->vdp1_erase_ewlr = 0; st->vdp1_erase_ewrr = 64 << 9 | 255;
+        saturn_vdp1_erase(&threaded, buffer);
+        const unsigned list[3][14] = {
+            { 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 511, 255 }, { 10 },
+            { 4, 0, 0xc0, 0x8000 | rnd(32768), 0, 0, x, y, x + w, y, x + w, y + h, x, y + h } };
+        for (unsigned c = 0; c < 3; c++) for (unsigned i = 0; i < 14; i++) put(c * 32 + i * 2, list[c][i]);
+        put(96, 0x8000);
+        memcpy(st->vdp1, soft.state.vdp1, 128);
+        saturn_vdp1_stored(&threaded, 0, 128);
+        saturn_vdp1_start(&threaded);
+        while (st->vdp1_drawing) saturn_vdp1_walk(&threaded, 2000);
+        if (n & 2) for (unsigned i = 0; i < 64; i++) saturn_poke(&threaded, 0x05c80000u + rnd(0x40000), (uint8_t)rnd(256));
+        st->vdp1_draw_fb = (uint8_t)(buffer ^ 1);          /* now on screen */
+        saturn_vdp1_wait(&threaded, buffer);
+        st->vdp2_regs[0] = 0x80;
+        unsigned width, height;
+        if (!saturn_vulkan_enlarged(second, &threaded, NULL, large, &width, &height)) { printf("no enlarged picture\n"); wrong++; break; }
+        unsigned bad = 0;
+        for (unsigned i = 0; i < 512 * 256 * scale * scale; i++) {
+            const unsigned px = i % (512 * scale) / scale, py = i / (512 * scale) / scale;
+            bad += memcmp(large + i * 2, st->framebuffer[buffer] + (py * 512 + px) * 2, 2) != 0;
+        }
+        if (bad) printf("enlarged picture %u (%u,%u %ux%u): %u wrong dots\n", n, x, y, w + 1, h + 1, bad);
+        wrong += bad;
+    }
+    free(large);
+    printf("enlarged picture x%u: %u wrong dots\n", scale, wrong);
+    return wrong;
+}
+
 int main(int argc, char **argv)
 {
     const unsigned lists = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 0) : 300;
@@ -179,8 +225,9 @@ int main(int argc, char **argv)
         if (bad_frames++ < 20) printf("frame %u: %u pixels differ, first in buffer %u at %u,%u\n", n, diff, at >> 17, at % 512, (at >> 9) & 255);
         memcpy(soft.state.framebuffer, threaded.state.framebuffer, sizeof soft.state.framebuffer);   /* the next frames on their own */
     }
+    const unsigned wrong = large_check();
     saturn_vulkan_detach_vdp1(second, &threaded);
     saturn_vulkan_close(second);
     printf("%u threaded frames, %u differ\n", lists, bad_frames);
-    return bad || bad_frames;
+    return bad || bad_frames || wrong;
 }

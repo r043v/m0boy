@@ -2,6 +2,9 @@
 // vdp1_shapes.comp (tiles, shapes prepared by the runtime).  The includer defines TILE and binds `memory`.
 // Same pixels as saturn_vdp.c: tests/saturn_vdp1_gpu_test.c.
 
+// The enlarged picture (saturn_vulkan_vdp1.h) is drawn by the same shaders with SCALE dots per VDP1 dot and per side.
+layout(constant_id = 0) const int SCALE = 1;
+
 int row;
 int tile;                 // the first column this invocation owns, TILE columns from there
 ivec2 systemClip;
@@ -73,14 +76,14 @@ bool texel(uint mode, uint palette, uint source, uint width, uint x, uint y, out
 int edgeCount(int k, int a, int m, int e0)
 {
     if (m == 0 || k == 0) return 0;
-    int n = 2 * a * k - e0;
-    return n <= 0 ? 0 : (n + 2 * m - 1) / (2 * m);
+    uint n = 2u * uint(a) * uint(k);   // unsigned: the longest enlarged edges pass 2^31
+    return n <= uint(e0) ? 0 : int((n - uint(e0) + 2u * uint(m) - 1u) / (2u * uint(m)));
 }
 
 // Paces taken after i steps of a stepper of length m paced by the longer side (extent) of the quad.
 int edgeSteps(int m, int i, int extent)
 {
-    return extent > 0 ? (2 * m * i + extent) / (2 * extent) : 0;
+    return extent > 0 ? int((2u * uint(m) * uint(i) + uint(extent)) / (2u * uint(extent))) : 0;
 }
 
 ivec2 edgePoint(ivec2 start, ivec2 delta, int k)
@@ -92,11 +95,12 @@ ivec2 edgePoint(ivec2 start, ivec2 delta, int k)
 
 // Sample texel and shade ramps at cell centres when shrinking. When
 // expanding, keep both endpoints. Reverse ramps resolve ties in reverse.
+// The enlarged picture always samples at cell centres: a texel stays SCALE dots wide.
 int ramp(int a, int b, int i, int length)
 {
     int delta = abs(b - a), reverse = int(b < a);
     if (delta == 0) return a;
-    int offset = length <= delta
+    int offset = length <= delta || SCALE > 1
         ? ((2 * i + 1) * (delta + 1) - reverse) / (2 * length)
         : (2 * i * delta + length - 2 + reverse) / (2 * (length - 1));
     return reverse != 0 ? a - offset : a + offset;
@@ -108,7 +112,7 @@ ivec4 walkAt, walkRest, walkStep, walkRestStep, walkSign, walkSpan;
 void walkRamps(ivec4 a, ivec4 b, int i, int length)
 {
     ivec4 delta = abs(b - a), reverse = ivec4(lessThan(b, a));
-    bvec4 shrink = greaterThanEqual(delta, ivec4(length));
+    bvec4 shrink = SCALE > 1 ? bvec4(true) : greaterThanEqual(delta, ivec4(length));
     ivec4 inc = mix(2 * delta, 2 * (delta + 1), shrink);
     walkSpan = mix(ivec4(max(2 * (length - 1), 1)), ivec4(2 * length), shrink);
     ivec4 value = inc * i + mix(length - 2 + reverse, delta + 1 - reverse, shrink);
@@ -151,10 +155,28 @@ uint shadeColor(uint color, uint shade)
 
 // A quad and its rows of texture: row i goes from one edge (a-d) to the other (b-c).
 struct Quad { ivec2 a, b, c, d; int lenL, lenR, extent; };
-struct Row { ivec2 left, right; uint ty, gl, gr; bool swapped; };
+// stop: the column where the second end code of the texture ends the row, -1 when not looked up yet.
+struct Row { ivec2 left, right; uint ty, gl, gr; bool swapped; int stop; };
+
+// A corner of the enlarged quad.  The VDP1 draws its last row and column too: the box of the quad grows from its first
+// dot to the end of its last one, so neighbours still touch.  `side`: the corner's side when the quad is one dot thin.
+int enlarge(int v, int low, int high, int side)
+{
+    return v * SCALE + (SCALE - 1) * (high > low ? v - low : side) / max(high - low, 1);
+}
+
+ivec2 corner(ivec2 v, ivec2 low, ivec2 high, ivec2 side)
+{
+    return ivec2(enlarge(v.x, low.x, high.x, side.x), enlarge(v.y, low.y, high.y, side.y));
+}
 
 Quad quadOf(ivec2 a, ivec2 b, ivec2 c, ivec2 d)
 {
+    if (SCALE > 1) {
+        ivec2 low = min(min(a, b), min(c, d)), high = max(max(a, b), max(c, d));
+        a = corner(a, low, high, ivec2(0, 0)); b = corner(b, low, high, ivec2(1, 0));
+        c = corner(c, low, high, ivec2(1, 1)); d = corner(d, low, high, ivec2(0, 1));
+    }
     int lenL = max(abs(d.x - a.x), abs(d.y - a.y)), lenR = max(abs(c.x - b.x), abs(c.y - b.y));
     return Quad(a, b, c, d, lenL, lenR, max(lenL, lenR));
 }
@@ -180,7 +202,31 @@ Row makeRow(Quad q, int i, uint ctrl, uint mode, uint height, uvec4 shade)
     int bottom = int(height) - 1;
     bool flipY = (ctrl & 32u) != 0u;
     r.ty = height != 0u ? uint(ramp(flipY ? bottom : 0, flipY ? 0 : bottom, i, q.extent + 1)) : 0u;
+    r.stop = -1;
     return r;
+}
+
+// Row.stop, found once per row by vdp1_rows.comp: the tiles then start at their own columns.
+const int NO_STOP = 0xffff;
+
+int rowStop(Row r, uint ctrl, uint mode, uint palette, uint source, uint width)
+{
+    if ((mode & 0x80u) != 0u || width == 0u) return NO_STOP;
+    int cols = max(abs(r.right.x - r.left.x), abs(r.right.y - r.left.y)) + 1, last = int(width) - 1;
+    if ((mode & 0x1000u) != 0u && cols - 1 < last) return NO_STOP;
+    bool flipX = ((ctrl & 16u) != 0u) != r.swapped;
+    walkRamps(ivec4(flipX ? last : 0), ivec4(flipX ? 0 : last), 0, cols);
+    uint ends = 0u, lastX = width;
+    for (int j = 0; j < cols; ++j) {
+        if (j > 0) walkNext();
+        uint tx = uint(walkAt.x), color;
+        bool endCode;
+        if (tx == lastX) continue;
+        lastX = tx;
+        texel(mode, palette, source, width, tx, r.ty, color, endCode);
+        if (endCode && ++ends == 2u) return min(j, NO_STOP);
+    }
+    return NO_STOP;
 }
 
 #ifndef ONLY_ROWS
@@ -191,11 +237,12 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
           uint source, uvec2 size, bool textured, uvec4 shade, uint eos)
 {
     if (textured && (size.x == 0u || size.y == 0u)) return;
+    Quad q = quadOf(a, b, c, d);
+    a = q.a; b = q.b; c = q.c; d = q.d;
     if (row < min(min(a.y, b.y), min(c.y, d.y)) ||
         row > max(max(a.y, b.y), max(c.y, d.y)) || row > systemClip.y) return;
     bool gouraud = (mode & 7u) == 4u;
     uint height = textured ? size.y : 0u;
-    Quad q = quadOf(a, b, c, d);
     int rows = q.extent + 1;
     // When both edges move in the same Y direction, the bounds of the
     // interpolated spans are monotone even for a slanted quadrilateral.
@@ -237,10 +284,11 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
         int last = int(size.x) - 1;
         bool flipX = ((ctrl & 16u) != 0u) != r.swapped;
         // End codes before the visible portion of a span can still terminate it.
-        bool skipInvisible = !textured || (mode & 0x80u) != 0u;
+        bool skipInvisible = !textured || (mode & 0x80u) != 0u || r.stop >= 0;
+        if (r.stop >= 0) lastCol = min(lastCol, r.stop - 1);
         int firstCol = 0;
         int enter = (row - left.y) * yi;   // the minor (or major) steps to this row; the anti-gap pixel never runs ahead
-        if (skipInvisible && enter > 0) firstCol = majorY ? enter : 2 * span * (enter - 1) / einc + 1;
+        if (skipInvisible && enter > 0) firstCol = majorY ? enter : int(2u * uint(span) * uint(enter - 1) / uint(einc)) + 1;
         if (skipInvisible) firstCol = max(firstCol, tileCol);
         uint ends = 0u, lastX = size.x;
         // High speed shrink (PMOD bit 12), as in saturn_vdp.c v1_quad: one column out of two, no end code stop.
@@ -251,8 +299,8 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
         walkRamps(from4, to4, firstCol, cols);
         // Minor steps taken before this pixel (kj) and including it (kn).
         int span2 = max(2 * span, 1);
-        int before = max(firstCol - 1, 0) * einc + max(span - 1, 0), kj = before / span2, kn = kj;
-        int rest = before - kj * span2;
+        uint before = uint(max(firstCol - 1, 0)) * uint(einc) + uint(max(span - 1, 0));
+        int kj = int(before / uint(span2)), kn = kj, rest = int(before - uint(kj) * uint(span2));
         for (int j = firstCol; j <= lastCol; ++j) {
             if (j > firstCol) walkNext();
             kj = kn;
@@ -280,7 +328,7 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
                 uint tx = hss ? uint(walkAt.x) * 2u + eos : uint(walkAt.x);
                 bool endCode;
                 bool opaque = texel(mode, palette, source, size.x, tx, ty, color, endCode);
-                if (!hss && endCode && tx != lastX) ++ends;
+                if (!hss && endCode && tx != lastX && r.stop < 0) ++ends;
                 lastX = tx;
                 if (ends == 2u) break;
                 if (endCode || !opaque) continue;
@@ -295,17 +343,20 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
 
 void line(ivec2 a, ivec2 b, uint mode, uint color)
 {
-    if (row < min(a.y, b.y) || row > max(a.y, b.y)) return;
+    // Enlarged: the dots of the VDP1's line, each a square.
+    int dotRow = row / SCALE, firstDot = tile / SCALE, lastDot = (tile + TILE - 1) / SCALE;
+    if (dotRow < min(a.y, b.y) || dotRow > max(a.y, b.y)) return;
     ivec2 d = b - a;
     int n = max(abs(d.x), abs(d.y));
     int from = 0, to = n;
     if (abs(d.x) == n && n != 0) {   // along X: only the pixels of this tile
-        from = max(0, d.x > 0 ? tile - a.x : a.x - (tile + TILE - 1));
-        to = min(n, d.x > 0 ? tile + TILE - 1 - a.x : a.x - tile);
+        from = max(0, d.x > 0 ? firstDot - a.x : a.x - lastDot);
+        to = min(n, d.x > 0 ? lastDot - a.x : a.x - firstDot);
     }
     for (int i = from; i <= to; ++i) {
         ivec2 p = n != 0 ? a + d * i / n : a;
-        plot(p.x, p.y, mode, color);
+        if (p.y != dotRow) continue;
+        for (int k = 0; k < SCALE; ++k) plot(p.x * SCALE + k, row, mode, color);
     }
 }
 #endif

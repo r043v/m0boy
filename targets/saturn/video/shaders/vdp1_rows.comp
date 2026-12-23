@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 
 // Before vdp1_shapes.comp: both ends, the texture row and the shades of every row of every quad of the batch, once
-// each.  The host cuts the rows in chunks of 16 that belong to one shape.
+// each.  The host cuts the rows in chunks of 16 (times SCALE) that belong to one shape.
 layout(local_size_x = 64) in;
 layout(std430, binding = 4) buffer Local {
     uint words[];
@@ -21,21 +21,23 @@ uint pack(ivec2 p) { return (uint(p.x) & 0xffffu) | uint(p.y) << 16; }
 
 void main()
 {
-    uint chunk = gl_GlobalInvocationID.x / 16u;
+    uint chunk = gl_GlobalInvocationID.x / (16u * uint(SCALE));
     if (chunk >= draw.count) return;
     uint at = draw.shapes + memory.words[draw.chunks + chunk] * 16u;
-    int i = int(gl_GlobalInvocationID.x - memory.words[at + 15u]);
+    int i = int(gl_GlobalInvocationID.x - memory.words[at + 15u] * uint(SCALE));
     Quad q = quadOf(pair(memory.words[at]), pair(memory.words[at + 1u]), pair(memory.words[at + 2u]), pair(memory.words[at + 3u]));
     if (i > q.extent) return;
     uvec2 ctrlMode = halves(memory.words[at + 4u]);
     bool textured = memory.words[at + 5u] >> 16 == 0u;
-    systemClip = pair(memory.words[at + 10u]);
-    userClip = ivec4(pair(memory.words[at + 11u]), pair(memory.words[at + 12u]));
+    systemClip = pair(memory.words[at + 10u]) * SCALE + SCALE - 1;
+    userClip = ivec4(pair(memory.words[at + 11u]) * SCALE, pair(memory.words[at + 12u]) * SCALE + SCALE - 1);
     Row r = makeRow(q, i, ctrlMode.x, ctrlMode.y, textured ? memory.words[at + 7u] >> 16 : 0u,
                     uvec4(halves(memory.words[at + 8u]), halves(memory.words[at + 9u])));
+    int stop = textured ? rowStop(r, ctrlMode.x, ctrlMode.y, memory.words[at + 5u] & 0xffffu, memory.words[at + 6u] & 0x7ffffu,
+                                  memory.words[at + 7u] & 0xffffu) : NO_STOP;
     uint to = draw.quads + gl_GlobalInvocationID.x * 4u;
     memory.words[to] = pack(r.left);
     memory.words[to + 1u] = pack(r.right);
-    memory.words[to + 2u] = r.ty | (r.swapped ? 0x80000000u : 0u);
+    memory.words[to + 2u] = r.ty | uint(stop) << 8 | (r.swapped ? 0x80000000u : 0u);
     memory.words[to + 3u] = r.gl | r.gr << 15;
 }

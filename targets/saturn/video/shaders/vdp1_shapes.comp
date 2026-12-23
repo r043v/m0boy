@@ -26,7 +26,7 @@ Row rowAt(Quad q, int i, uint ctrl, uint mode, uint height, uvec4 shade)
     ivec2 left = ivec2(int(memory.words[at])), right = ivec2(int(memory.words[at + 1u]));
     uint ty = memory.words[at + 2u];
     return Row(ivec2(bitfieldExtract(left.x, 0, 16), left.y >> 16), ivec2(bitfieldExtract(right.x, 0, 16), right.y >> 16),
-               ty & 0xffffu, shades & 0x7fffu, shades >> 15, (ty >> 31) != 0u);
+               ty & 0xffu, shades & 0x7fffu, shades >> 15, (ty >> 31) != 0u, int(ty >> 8 & 0xffffu));
 }
 
 ivec2 pair(uint word) { return ivec2(bitfieldExtract(int(word), 0, 16), int(word) >> 16); }
@@ -36,13 +36,13 @@ void main()
 {
     row = int(gl_GlobalInvocationID.y);
     tile = int(gl_GlobalInvocationID.x) * TILE;
-    uint block = gl_WorkGroupID.y * 8u + gl_WorkGroupID.x;
+    uint block = gl_WorkGroupID.y / uint(SCALE) * 8u + gl_WorkGroupID.x / uint(SCALE);
     uint entry = memory.words[draw.blocks + block], end = memory.words[draw.blocks + block + 1u];
     bool loaded = false;
-    uint base = draw.pixels + uint(row) * 256u + uint(tile) / 2u;
+    uint base = draw.pixels + uint(row) * 256u * uint(SCALE) + uint(tile) / 2u;
     for (; entry < end; ++entry) {
         uint at = draw.shapes + memory.words[draw.blocks + 257u + entry] * 16u;
-        ivec2 low = pair(memory.words[at + 13u]), high = pair(memory.words[at + 14u]);
+        ivec2 low = pair(memory.words[at + 13u]) * SCALE, high = pair(memory.words[at + 14u]) * SCALE + SCALE - 1;
         if (low.x > tile + TILE - 1 || high.x < tile || low.y > row || high.y < row) continue;
         if (!loaded) {
             loaded = true;
@@ -54,14 +54,14 @@ void main()
         }
         uvec2 ctrlMode = halves(memory.words[at + 4u]), colorKind = halves(memory.words[at + 5u]);
         uint source = memory.words[at + 6u];
-        systemClip = pair(memory.words[at + 10u]);
-        userClip = ivec4(pair(memory.words[at + 11u]), pair(memory.words[at + 12u]));
+        systemClip = pair(memory.words[at + 10u]) * SCALE + SCALE - 1;
+        userClip = ivec4(pair(memory.words[at + 11u]) * SCALE, pair(memory.words[at + 12u]) * SCALE + SCALE - 1);
         ivec2 a = pair(memory.words[at]), b = pair(memory.words[at + 1u]);
         if (colorKind.y == 2u) {
             line(a, b, ctrlMode.y, colorKind.x);
             continue;
         }
-        quadRows = draw.quads + memory.words[at + 15u] * 4u;
+        quadRows = draw.quads + memory.words[at + 15u] * uint(SCALE) * 4u;
         uvec4 shade = uvec4(halves(memory.words[at + 8u]), halves(memory.words[at + 9u]));
         quad(a, b, pair(memory.words[at + 2u]), pair(memory.words[at + 3u]), ctrlMode.x, ctrlMode.y, colorKind.x,
              source & 0x7ffffu, halves(memory.words[at + 7u]), colorKind.y == 0u, shade, source >> 31);

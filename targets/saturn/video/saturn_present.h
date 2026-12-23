@@ -21,7 +21,7 @@ typedef struct {
 } SaturnPresent;
 
 int saturn_present_window(SaturnPresent *p, const char *title);
-int saturn_present_init(SaturnPresent *p, VkPhysicalDevice physical, VkDevice device);
+int saturn_present_init(SaturnPresent *p, VkPhysicalDevice physical, VkDevice device, uint32_t scale);
 void saturn_present_close(SaturnPresent *p, VkInstance instance, VkDevice device);
 int saturn_present_acquire(SaturnPresent *p, VkPhysicalDevice physical, VkDevice device, uint32_t family);
 void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, VkBuffer frame,

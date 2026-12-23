@@ -4,7 +4,10 @@
  * batch is one command buffer: copy the pages, erase, draw one frame buffer.  Several batches can wait on the GPU, so
  * nobody waits for a list to be drawn: the composition and the next batches come after it on the same queue.
  * The shader reads its own copy of the VDP1 memory and of the lists, so a batch keeps the bytes it was made with.
- * A page that changes after a shape of the batch read it closes the batch first. */
+ * A page that changes after a shape of the batch read it closes the batch first.
+ *
+ * With `scale` above 1 every batch is also drawn into an enlarged picture of the same frame buffer, for the eyes only: the
+ * machine reads and writes the VDP1's own.  What the bus writes there lands in the enlarged one dot by dot. */
 
 #ifdef SATURN_VULKAN_VDP1_TYPES
 
@@ -43,6 +46,7 @@ typedef struct {
     int changes;
     unsigned composed[2];                           /* `drawn` of each frame buffer at the last composition */
     atomic_uint drawn[2];
+    uint32_t large_cost;                            /* tiles times rows of the batch */
     int failed;
     VkQueryPool stamps;                             /* DEEPEEL_SAT_VAUDIT: GPU time of each part of the batches */
     float stamp_ns;
@@ -62,6 +66,61 @@ static void queue_barrier(VkCommandBuffer command)
     };
     const VkPipelineStageFlags work = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
     vkCmdPipelineBarrier(command, work, work | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
+}
+
+static void dispatch(SaturnVulkan *v, VkCommandBuffer command, VkPipeline pipeline, const uint32_t push[4], uint32_t x, uint32_t y)
+{
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vkCmdPushConstants(command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, push);
+    vkCmdDispatch(command, x, y, 1);
+    queue_barrier(command);
+}
+
+static void bind_set(SaturnVulkan *v, VkCommandBuffer command, VkDescriptorSet set)
+{
+    vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &set, 0, NULL);
+}
+
+/* The dots the bus changed, before the new pixels replace the old ones in the VDP1's own frame buffer. */
+static void large_store(SaturnVulkan *v, VkCommandBuffer command, VkBuffer from, VkDeviceSize pixels, unsigned buffer)
+{
+    const VkDeviceSize large = LARGE_SPRITES(v->scale), scratch = 2 * large;
+    const VkBufferCopy copy = { pixels, scratch, SPRITE_BYTES };
+    vkCmdCopyBuffer(command, from, v->large, 1, &copy);
+    queue_barrier(command);
+    bind_set(v, command, v->large_set);
+    const uint32_t push[4] = { (uint32_t)(buffer * large / 4), (1u + buffer) * SPRITE_BYTES / 4, 0xc0000000u, (uint32_t)(scratch / 4) };
+    dispatch(v, command, v->large_vdp1, push, 8 * v->scale, 1);
+}
+
+/* Both pictures of both frame buffers start black, so that large_store() only has to look for changes. */
+static int large_clear(SaturnVulkan *v)
+{
+    if (!wait_commands(v) || !begin_commands(v)) return 0;
+    vkCmdFillBuffer(v->command, v->buffer, v->sprite_offset + SPRITE_BYTES, 2 * SPRITE_BYTES, 0);
+    vkCmdFillBuffer(v->command, v->large, 0, 2 * (VkDeviceSize)LARGE_SPRITES(v->scale), 0);
+    queue_barrier(v->command);
+    return submit_commands(v) && wait_commands(v);
+}
+
+/* The erases and the shapes of the batch, again. */
+static void large_draw(SaturnVulkan *v, Batch *b)
+{
+    Shapes *d = &v->shapes;
+    const uint32_t words = LARGE_SPRITES(v->scale) / 4;
+    bind_set(v, b->command, v->large_set);
+    for (unsigned i = 0; i < d->erases; i++) {
+        uint32_t push[4];
+        memcpy(push, d->erase[i].push, sizeof push);
+        push[0] = (push[0] / (SPRITE_BYTES / 4) - 1) * words;
+        dispatch(v, b->command, v->large_vdp1, push, (d->erase[i].rows * v->scale + 31u) / 32u, 1);
+    }
+    if (!d->shapes) return;
+    const uint32_t quads = LOCAL_BYTES / 4;
+    const uint32_t rows[4] = { LOCAL_LISTS / 4, (LOCAL_LISTS + BATCH_CHUNKS_AT) / 4, quads, d->chunks };
+    const uint32_t push[4] = { d->target * words, LOCAL_LISTS / 4, (LOCAL_LISTS + BATCH_BLOCKS_AT) / 4, quads };
+    if (d->chunks) dispatch(v, b->command, v->large_rows, rows, (d->chunks * CHUNK * v->scale + 63) / 64, 1);
+    dispatch(v, b->command, v->large_shapes, push, 8 * v->scale, 32 * v->scale);
 }
 
 static int batch_wait(SaturnVulkan *v, Batch *b)
@@ -139,34 +198,23 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
     if (count) vkCmdCopyBuffer(b->command, d->buffer, d->local, count, copies);
     const VkDeviceSize slot = v->sprite_offset + (1u + buffer) * SPRITE_BYTES;
     if (pixels == PIXELS_STORE) {
+        if (v->scale > 1) large_store(v, b->command, d->buffer, base + BATCH_PIXELS_AT, buffer);
         const VkBufferCopy copy = { base + BATCH_PIXELS_AT, slot, SPRITE_BYTES };
         vkCmdCopyBuffer(b->command, d->buffer, v->buffer, 1, &copy);
     }
     if (count || pixels == PIXELS_STORE) queue_barrier(b->command);
     batch_stamp(d, b, 1);
     if (d->erases || d->shapes)
-        vkCmdBindDescriptorSets(b->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
-    for (unsigned i = 0; i < d->erases; i++) {
-        vkCmdBindPipeline(b->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1);
-        vkCmdPushConstants(b->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof d->erase[i].push, d->erase[i].push);
-        vkCmdDispatch(b->command, (d->erase[i].rows + 31u) / 32u, 1, 1);
-        queue_barrier(b->command);
-    }
+        bind_set(v, b->command, v->set);
+    for (unsigned i = 0; i < d->erases; i++) dispatch(v, b->command, v->vdp1, d->erase[i].push, (d->erase[i].rows + 31u) / 32u, 1);
     batch_stamp(d, b, 2);
     if (d->shapes) {
         const uint32_t push[4] = { (1u + d->target) * SPRITE_BYTES / 4, LOCAL_LISTS / 4, (LOCAL_LISTS + BATCH_BLOCKS_AT) / 4, LOCAL_QUADS / 4 };
         const uint32_t rows[4] = { LOCAL_LISTS / 4, (LOCAL_LISTS + BATCH_CHUNKS_AT) / 4, LOCAL_QUADS / 4, d->chunks };
-        if (d->chunks) {
-            vkCmdBindPipeline(b->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1_rows);
-            vkCmdPushConstants(b->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof rows, rows);
-            vkCmdDispatch(b->command, (d->chunks * CHUNK + 63) / 64, 1, 1);
-            queue_barrier(b->command);
-        }
-        vkCmdBindPipeline(b->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1_shapes);
-        vkCmdPushConstants(b->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, push);
-        vkCmdDispatch(b->command, 8, 32, 1);
-        queue_barrier(b->command);
+        if (d->chunks) dispatch(v, b->command, v->vdp1_rows, rows, (d->chunks * CHUNK + 63) / 64, 1);
+        dispatch(v, b->command, v->vdp1_shapes, push, 8, 32);
     }
+    if (v->scale > 1 && (d->erases || d->shapes)) large_draw(v, b);
     batch_stamp(d, b, 3);
     if (pixels == PIXELS_LOAD) {
         const VkBufferCopy copy = { slot, base + BATCH_PIXELS_AT, SPRITE_BYTES };
@@ -182,7 +230,7 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
     if (d->shapes) atomic_fetch_add(&d->drawn[d->target], 1);
     for (unsigned i = 0; i < d->erases; i++) atomic_fetch_add(&d->drawn[d->erase[i].push[0] / (SPRITE_BYTES / 4) - 1], 1);
     if (pixels == PIXELS_STORE) atomic_fetch_add(&d->drawn[buffer], 1);
-    d->shapes = d->entries = d->chunks = d->erases = 0;
+    d->shapes = d->entries = d->chunks = d->erases = d->large_cost = 0;
     d->changes = 0;
     memset(d->changed, 0, sizeof d->changed);
     memset(d->used, 0, sizeof d->used);
@@ -213,6 +261,10 @@ static void batch_uses(Shapes *d, uint32_t at, uint32_t count)
     for (unsigned page = at / BATCH_PAGE; count && page <= (at + count - 1) / BATCH_PAGE; page++)
         d->used[page % BATCH_PAGES / 64] |= UINT64_C(1) << page % 64;
 }
+
+/* A driver resets a device that stays too long on one submission: the enlarged picture gets shorter ones, some 50 ms at
+ * the very most on an integrated GPU.  The lists of a game stay in one or two. */
+#define LARGE_COST(scale) (120000u / ((scale) * (scale) * (scale) * (scale)))
 
 static int longer(uint32_t a, uint32_t b)
 {
@@ -245,7 +297,9 @@ static void device_shape(void *user, unsigned buffer, const uint32_t w[SATURN_VD
         chunks = (unsigned)(left > right ? left : right) / CHUNK + 1;
     }
     if (d->shapes && (d->target != buffer || d->shapes == BATCH_SHAPES || d->entries + entries > BATCH_ENTRIES ||
-                      d->chunks + chunks > BATCH_CHUNKS)) batch_close(v);
+                      d->chunks + chunks > BATCH_CHUNKS ||
+                      (v->scale > 1 && d->large_cost + entries * chunks > LARGE_COST(v->scale)))) batch_close(v);
+    d->large_cost += entries * chunks;
     d->target = buffer;
     d->blocks[d->shapes].x0 = (uint8_t)x0; d->blocks[d->shapes].x1 = (uint8_t)x1;
     d->blocks[d->shapes].y0 = (uint8_t)y0; d->blocks[d->shapes].y1 = (uint8_t)y1;
@@ -329,7 +383,7 @@ static int open_batch_memory(SaturnVulkan *v)
     void *mapped;
     if ((!allocate_buffer(v, BATCHES * BATCH_BYTES, usage, coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &d->buffer, &d->memory) &&
          !allocate_buffer(v, BATCHES * BATCH_BYTES, usage, coherent, &d->buffer, &d->memory)) ||
-        !allocate_buffer(v, LOCAL_BYTES, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &d->local, &d->local_memory) ||
+        !allocate_buffer(v, LOCAL_BYTES + (v->scale > 1 ? (VkDeviceSize)v->scale * BATCH_CHUNKS * CHUNK * 16 : 0), usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &d->local, &d->local_memory) ||
         vkMapMemory(v->device, d->memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) return 0;
     for (unsigned i = 0; i < BATCHES; i++) d->batches[i].bytes = (uint8_t *)mapped + i * BATCH_BYTES;
     return 1;
@@ -357,6 +411,7 @@ static void close_batches(SaturnVulkan *v)
 
 int saturn_vulkan_attach_vdp1(SaturnVulkan *v, Saturn *s)
 {
+    if (v->scale > 1 && !large_clear(v)) return 0;
     v->shapes.device = (SaturnVdp1Device){ v, device_memory, device_shape, device_erase, device_flush, device_read, device_write };
     return v->shapes.attached = saturn_vdp1_device(s, &v->shapes.device);
 }

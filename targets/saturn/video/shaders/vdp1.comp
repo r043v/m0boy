@@ -13,6 +13,8 @@ layout(std430, binding = 3) readonly buffer SpriteMemory {
 // Draw mode: { slot word offset, EOS (FBCR high-speed shrink pixel bit), mode = 0, unused }.
 // Erase mode (mode bit 31 of b): replay of the automatic erase window, { slot word offset,
 // rows y0 | y1 << 9 | rotate << 18, columns x0 | x1 << 10 | mode << 31, EWDR fill word }.
+// Bus mode (bits 31 and 30 of b), enlarged picture only: { slot word offset, word offset in `memory` of the frame buffer
+// before the bus wrote it, mode, word offset in `sprites` of the same buffer after }: only the dots that changed.
 layout(push_constant) uniform Draw { uint wordOffset; uint a; uint b; uint fill; } draw;
 
 const int TILE = 512;
@@ -32,19 +34,36 @@ int readSigned(uint address)
 // with the EWDR word.  TVMR 8bpp+rotate wraps rows at 256 (offset by half the buffer) and columns at 256.
 void eraseRow(uint y, uint x0, uint x1, bool rotate, uint fill)
 {
-    uint base = (y & 0xffu) * 256u + (rotate && y >= 256u ? 128u : 0u);   // row base, in words
-    uint mask = rotate ? 0xffu : 0x1ffu;
+    uint scale = uint(SCALE), line = y / scale;
+    uint base = ((line & 0xffu) * scale + y % scale) * 256u * scale + (rotate && line >= 256u ? 128u * scale : 0u);   // row base, in words
+    uint mask = (rotate ? 256u : 512u) * scale;
     // Pixels are big-endian bus bytes packed into little-endian words (as the Draw block writes them).
     uint word = ((fill & 0xffu) << 8) | ((fill >> 8) & 0xffu);
-    for (uint x = x0; x < x1; ++x) sprites.pixels[draw.wordOffset + base + (x & mask) / 2u] = word | word << 16;
+    for (uint x = x0 * scale; x < x1 * scale; ++x) sprites.pixels[draw.wordOffset + base + (x % mask) / 2u] = word | word << 16;
+}
+
+void busRow(uint y)
+{
+    uint scale = uint(SCALE), line = y / scale * 256u;
+    for (uint x = 0u; x < 512u * scale; ++x) {
+        uint at = line + x / scale / 2u, dot = x / scale % 2u * 16u;
+        uint now = sprites.pixels[draw.fill + at] >> dot & 0xffffu;
+        if (now == (memory.words[draw.a + at] >> dot & 0xffffu)) continue;
+        uint to = draw.wordOffset + y * 256u * scale + x / 2u, half16 = x % 2u * 16u;
+        sprites.pixels[to] = sprites.pixels[to] & ~(0xffffu << half16) | now << half16;
+    }
 }
 
 void main()
 {
     row = int(gl_GlobalInvocationID.x);
+    if (draw.b >> 30 == 3u) {
+        if (row < 256 * SCALE) busRow(uint(row));
+        return;
+    }
     if ((draw.b & 0x80000000u) != 0u) {   // erase window: one invocation per row of the window
-        const uint y = uint(row) + (draw.a & 0x1ffu);
-        if (y <= ((draw.a >> 9) & 0x1ffu))
+        const uint y = uint(row) + (draw.a & 0x1ffu) * uint(SCALE);
+        if (y / uint(SCALE) <= ((draw.a >> 9) & 0x1ffu))
             eraseRow(y, draw.b & 0x3ffu, (draw.b >> 10) & 0x3ffu, (draw.a & 0x40000u) != 0u, draw.fill);
         return;
     }

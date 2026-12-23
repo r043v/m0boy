@@ -21,6 +21,12 @@ layout(push_constant) uniform Frame {
     uint spriteWordOffset;
     uint registerStride;
 } screen;
+// The enlarged composition: SCALE dots per screen dot and per side.  The sprites come from the enlarged VDP1 picture; the
+// scrolls and zooms keep their fractions; everything else (windows, line tables, colours) works on the screen's dots.
+layout(constant_id = 0) const uint SCALE = 1u;
+uvec2 gSub;           // the dot inside its screen dot
+uvec2 gFine;          // the same for the background being drawn: 0 under a mosaic
+
 uint spriteByte(uint address)
 {
     return (sprites.words[screen.spriteWordOffset + (address >> 2u)] >> ((address & 3u) * 8u)) & 255u;
@@ -246,6 +252,11 @@ bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out int xp, out bool lineV
     int yp = D * (Px - Cx) + E * (Py - Cy) + F * (Pz - Cz) + (Cy << 10) + My;
     scrX += int(x) * ((A * dX + B * dY) >> 10);
     scrY += int(x) * ((D * dX + E * dY) >> 10);
+    if (SCALE > 1u && !gHires) {
+        int fine = int(gFine.x);
+        scrX += fine * ((A * dX + B * dY) >> 10) / int(SCALE);
+        scrY += fine * ((D * dX + E * dY) >> 10) / int(SCALE);
+    }
 
     lineValid = false;
     lineData = 0u;
@@ -305,7 +316,7 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
         uvec2 step = uvec2(zoomStep(layer, 0u), zoomStep(layer, 1u));
         origin = (origin << 8u) + (uvec2(reg(0x72u + layer * 16u), reg(0x76u + layer * 16u)) >> 8u);
         if (vcsOn) origin.y += verticalCellScroll(layer, origin.x, bitmap ? step.x : 256u, p.x);
-        return (origin + p * step) >> 8u;
+        return (origin + p * step + gFine * step / SCALE) >> 8u;
     }
 
     uint scrollAddress = 0xa0u + layer * 4u;
@@ -315,7 +326,7 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
     uint entry = table + (p.y >> shift) * uint(bitCount(control & 0xeu)) * 4u;
     uint stepX = zoomStep(layer, 0u);
     uint stepY = zoomStep(layer, 1u);
-    uint row = p.y * stepY;
+    uint row = p.y * stepY + gFine.y * stepY / SCALE;
     origin.x = (origin.x << 8u) + (reg(0x72u + layer * 16u) >> 8u);
     if ((control & 2u) != 0u) {
         origin.x += (vramLong(entry) >> 8u) & 0x7ffffu;
@@ -332,7 +343,7 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
     // per-cell offset to the Y read from the line table (Mednafen's FetchVCScroll uses CurYScrollIF).
     if (vcsOn) row += verticalCellScroll(layer, origin.x, stepX, p.x);
     origin.y = (origin.y << 8u) + (reg(0x76u + layer * 16u) >> 8u);
-    return (origin + uvec2(p.x * stepX, row)) >> 8u;
+    return (origin + uvec2(p.x * stepX + gFine.x * stepX / SCALE, row)) >> 8u;
 }
 
 // Priority number of a background (PRINA/PRINB/PRIR), bits 2-0 of the layer's byte.
@@ -349,6 +360,7 @@ uint layerPriority(uint n)
 uvec2 mosaicPos(uint bit, uvec2 p)
 {
     uint mz = reg(0x22u);
+    gFine = (mz & (1u << bit)) == 0u ? gSub : uvec2(0u);
     if ((mz & (1u << bit)) == 0u) return p;
     uint h = ((mz >> 8) & 15u) + 1u, v = ((mz >> 12) & 15u) + 1u;
     return uvec2(p.x - p.x % h, p.y - p.y % v);
@@ -631,7 +643,8 @@ Sprite fetchSprite(uvec2 p)
     s.opaque = false; s.rgb = 0u; s.priority = 0u; s.ratio = 31u;
     s.shadow = false; s.sd = false; s.msb = false;
     uint sx = gHires ? 2u : 1u;
-    uint at = (p.y / gYScale) * 512u + p.x / sx;
+    uvec2 dot = p * SCALE + gSub;
+    uint at = (dot.y / gYScale) * 512u * SCALE + dot.x / sx;
     uint raw = (spriteByte(at * 2u) << 8) | spriteByte(at * 2u + 1u);
     uint control = reg(0xe0u);
     uint type = control & 15u;
@@ -745,9 +758,10 @@ ivec3 gradationColor(uint screen, uvec2 p)
 
 void main()
 {
-    uvec2 p = gl_GlobalInvocationID.xy;
+    uvec2 dot = gl_GlobalInvocationID.xy, p = dot / SCALE;
     if (p.x >= screen.width || p.y >= screen.height) return;
-    uint outputIndex = p.y * screen.width + p.x;
+    gSub = dot - p * SCALE;
+    uint outputIndex = dot.y * screen.width * SCALE + dot.x;
     registerBase = 0u;
     uint tvmd = reg(0u);
     uint fieldLine = ((tvmd >> 6) & 3u) == 3u ? p.y >> 1 : p.y;

@@ -134,6 +134,20 @@ static void capture_frames(Player *p, uint64_t frame)
             snprintf(path, sizeof path, "%s-gpu%u.ppm", prefix, (unsigned)frame);
             capture_write_ppm(path, rgb, 320, 224);
         } else fprintf(stderr, "capture: vulkan frame %u failed\n", (unsigned)frame);
+        const size_t scale = saturn_vulkan_scale(p->video);
+        uint32_t *large = scale > 1 ? malloc(scale * scale * SATURN_VDP_MAX_W * SATURN_VDP_MAX_H * sizeof *large) : NULL;
+        unsigned w, h;
+        if (large && saturn_vulkan_enlarged(p->video, p->saturn, large, NULL, &w, &h)) {
+            uint8_t *bytes = (uint8_t *)large;
+            for (size_t i = 0; i < (size_t)w * h; i++) {
+                const uint32_t dot = large[i];
+                bytes[i * 3] = (uint8_t)(dot >> 16); bytes[i * 3 + 1] = (uint8_t)(dot >> 8); bytes[i * 3 + 2] = (uint8_t)dot;
+            }
+            char path[1024];
+            snprintf(path, sizeof path, "%s-x%u-%u.ppm", prefix, (unsigned)scale, (unsigned)frame);
+            capture_write_ppm(path, bytes, w, h);
+        }
+        free(large);
     }
 #endif
     uint32_t *pixels = malloc(SATURN_VDP_MAX_W * SATURN_VDP_MAX_H * sizeof *pixels);
@@ -272,7 +286,7 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         s->user = &p;
         // who draws the VDP1: "0" the CPU, "1" the GPU behind the drawing thread, "list" the GPU reading the list itself
         const char *vdp1 = getenv("DEEPEEL_SATURN_VDP1_VULKAN");
-        if (!vdp1) vdp1 = SATURN_VDP1_VULKAN_DEFAULT;
+        if (!vdp1) vdp1 = saturn_vulkan_scale(p.video) > 1 ? "1" : SATURN_VDP1_VULKAN_DEFAULT;   // the enlarged picture needs the GPU
         if (!strcmp(vdp1, "list")) { s->draw_vdp1 = draw_vdp1; s->access_vdp1 = access_vdp1; }
         else if (strcmp(vdp1, "0")) on_device = saturn_vulkan_attach_vdp1(p.video, s);
         fprintf(stderr, "Saturn video: Vulkan\n");
