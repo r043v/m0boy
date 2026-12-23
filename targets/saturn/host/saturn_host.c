@@ -381,6 +381,16 @@ int main(int argc, char **argv)
         s->user = wav;
         s->audio = wav_sample;
     }
+    // SATURN_SCOUTS=DIR[:N]: the machine of a pad timeline every N frames (default 600), starting states for `deepeel saturn explore --scouts DIR`
+    char scouts_dir[1024];
+    const char *scouts = getenv("SATURN_SCOUTS");
+    unsigned scout_every = 600;
+    if (scouts) {
+        snprintf(scouts_dir, sizeof scouts_dir, "%s", scouts);
+        scouts = scouts_dir;
+        char *colon = strrchr(scouts_dir, ':');
+        if (colon && atoi(colon + 1) > 0) { scout_every = (unsigned)atoi(colon + 1); *colon = 0; }
+    }
     if (pads_path) {   // a recorded pad timeline: one record per video frame
         FILE *f = fopen(pads_path, "rb");
         if (!f) { perror(pads_path); return 2; }
@@ -398,6 +408,11 @@ int main(int argc, char **argv)
             uint8_t record[8];
             if (fread(record, 1, 8, f) != 8 || !ticks_frame(&ticks, s, record, &done)) break;
             if (!saturn_desync_frame(&desync, s, ticks.pads ? ticks.given + 1 : (uint32_t)s->state.frame)) { fprintf(stderr, "saturn_host: the desync reader left\n"); break; }
+            if (scouts && (frame + 1) % scout_every == 0) {
+                char path[1200];
+                snprintf(path, sizeof path, "%s/%08" PRIu64 ".scout", scouts, frame + 1);
+                if (!saturn_scout_write(s, path)) { perror(path); return 2; }
+            }
             if ((frame + 1) % 3000 == 0)
                 fprintf(stderr, "pads frame %" PRIu64 "/%" PRIu64 " steps=%" PRIu32 " %lds\n", frame + 1, count, done, (long)(time(NULL) - started));
         }

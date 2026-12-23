@@ -2847,7 +2847,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 PcProgram host; host.exe = "saturn_host"; host.includes = {"runtime", "dependencies/megadrive/runtime", "dependencies/sg1000/runtime"};
                 host.sdl2 = true;
                 host.flags = {"-fno-semantic-interposition", "-fno-plt"};
-                host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/sh2.c", "runtime/saturn_image.c", "runtime/saturn_pack.c", "runtime/saturn_files.c",
+                host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/saturn_scout.c", "runtime/sh2.c", "runtime/saturn_image.c", "runtime/saturn_pack.c", "runtime/saturn_files.c",
                                 "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_scudsp.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c",
                                 "runtime/saturn_hle_core.c", "runtime/saturn_hle_profile.c", "runtime/saturn_hle_mem.c",
                                 "runtime/saturn_hle_rom.c", "runtime/saturn_hle_sys.c", "runtime/saturn_hle_bup.c",

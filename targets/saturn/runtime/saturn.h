@@ -573,6 +573,11 @@ void saturn_code_profile(const char *path);   // diagnostic build: the per-instr
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value);
 /* `out` receives the state in the exchange layout (every field copied; the padding is zero).  Only for dumps. */
 void saturn_state_dump(const Saturn *s, SaturnStateDump *out);
+/* A scout state: the live state as it is, between two programs of the same engine and the same disc (the native game
+ * writes it, the explorer starts from it).  Take it between two saturn_run calls.  Both return 1 on success; a state of
+ * another layout or another disc is refused, and the machine keeps its own. */
+int saturn_scout_write(Saturn *s, const char *path);
+int saturn_scout_read(Saturn *s, const char *path);
 // Show the picture as it stood at VBlank-in: undo the VBlank VRAM/CRAM writes in place, render, then put them back.
 void saturn_display_begin(Saturn *s);
 void saturn_display_end(Saturn *s);
