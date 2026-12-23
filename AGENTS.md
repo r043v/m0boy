@@ -214,6 +214,14 @@ built firmware in it (`ESPBOY_PIO` for the build).
   (in docs/SNES.fr.md; the ROM stays in `output/snes/`) and the e2e's
   backdrop.
 
+## GP32 — ARMv4T
+
+- Write the CPU from scratch. Remove the legacy interpreter entirely,
+  including generated projects and fallback paths. Use no external CPU
+  code and reuse no code from previous engines. Transitional reference
+  engines are for output comparison only. Use the original shared ARM920T
+  and ARM7TDMI core for execution and AOT semantics.
+
 ## Commits
 
 - The author of a commit stays the session's git user (r043v); an agent that
