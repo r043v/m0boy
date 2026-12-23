@@ -168,13 +168,6 @@ int saturn_hle_sys_getscuim(Saturn *s, SaturnHle *h)
     return HLE_RETURN_NORMAL;
 }
 
-int saturn_hle_sys_chk_mpeg(Saturn *s, SaturnHle *h)
-{
-    (void)s;
-    s->sh->cpu.r[0] = h && h->mpeg_present ? 1u : 0u;
-    return HLE_RETURN_NORMAL;
-}
-
 int saturn_hle_sys_fill(Saturn *s, SaturnHle *h)
 {
     SaturnCpu *c = &s->sh->cpu;
@@ -221,11 +214,6 @@ int saturn_hle_sys_chguipr(Saturn *s, SaturnHle *h)
     }
     c->r[0] = dst + 32u * 4u;
     return HLE_RETURN_NORMAL;
-}
-
-int saturn_hle_sys_load_game(Saturn *s, SaturnHle *h)
-{
-    return saturn_hle_load_game(s, h ? h->image : NULL);
 }
 
 static int vector_target(Saturn *s, const SaturnCpu *c, uint32_t num,
@@ -310,6 +298,14 @@ int saturn_hle_sys_clrsem(Saturn *s, SaturnHle *h)
     return HLE_RETURN_NORMAL;
 }
 
+/* Unused entries of the public table. */
+int saturn_hle_sys_none(Saturn *s, SaturnHle *h)
+{
+    (void)h;
+    s->sh->cpu.r[0] = 0xffffffffu;
+    return HLE_RETURN_NORMAL;
+}
+
 int saturn_hle_sys_trivial(Saturn *s, SaturnHle *h)
 {
     (void)h;
@@ -322,25 +318,6 @@ int saturn_hle_sys_region(Saturn *s, SaturnHle *h)
 {
     s->sh->cpu.r[0] = hle_region_code(s, h);
     s->sh->cpu.r[1] = hle_area_char(h);
-    return HLE_RETURN_NORMAL;
-}
-
-int saturn_hle_sys_region_query(Saturn *s, SaturnHle *h)
-{
-    SaturnCpu *c = &s->sh->cpu;
-    (void)h;
-    /* Oracle BIOS US 1.00a (fixture, frame 73): returns -1, r1=0. */
-    c->r[0] = 0xffffffffu;
-    c->r[1] = 0;
-    return HLE_RETURN_NORMAL;
-}
-
-int saturn_hle_sys_video_query(Saturn *s, SaturnHle *h)
-{
-    SaturnCpu *c = &s->sh->cpu;
-    (void)h;
-    /* Oracle BIOS US 1.00a: 5-step routine, returns -1 and leaves r1-r3. */
-    c->r[0] = 0xffffffffu;
     return HLE_RETURN_NORMAL;
 }
 
@@ -373,42 +350,6 @@ int saturn_hle_sys_init_helper(Saturn *s, SaturnHle *h)
     return HLE_RETURN_NORMAL;
 }
 
-/* $1904 helper: observed on US 1.00a (fixture, 152528 steps, regardless of
-   r4/r5/r6) to wait and return these values without touching the sound RAM
-   command blocks.  The host command interface is handled by the generated
-   sound contract in saturn_hle_sound.c. */
-int saturn_hle_sys_sound_command(Saturn *s, SaturnHle *h)
-{
-    SaturnCpu *c = &s->sh->cpu;
-    (void)h;
-    c->r[0] = 0;
-    c->r[1] = 0x000001a4u;
-    c->r[2] = 0;
-    c->r[3] = 0xffffff0fu;
-    return HLE_RETURN_NORMAL;
-}
-
-int saturn_hle_sys_sound_directory(Saturn *s, SaturnHle *h)
-{
-    SaturnCpu *c = &s->sh->cpu;
-    (void)h;
-    /* Oracle BIOS US 1.00a (fixture, 372 steps): returns -1, r1=0. */
-    c->r[0] = 0xffffffffu;
-    c->r[1] = 0;
-    return HLE_RETURN_NORMAL;
-}
-
-int saturn_hle_sys_sound_status(Saturn *s, SaturnHle *h)
-{
-    SaturnCpu *c = &s->sh->cpu;
-    (void)h;
-    /* Oracle BIOS US 1.00a (fixture, 216 steps): error -2, r1 preserved. */
-    c->r[0] = 0xfffffffeu;
-    c->r[2] = 0x00000020u;
-    c->r[3] = 0x000040d6u;
-    return HLE_RETURN_NORMAL;
-}
-
 int saturn_hle_sys_execdmp(Saturn *s, SaturnHle *h)
 {
     /* SYS_EXECDMP gives the console back to its player and never returns.  There is no player here: the master waits in the
@@ -421,26 +362,35 @@ int saturn_hle_sys_execdmp(Saturn *s, SaturnHle *h)
     return HLE_RETURN_PC_SET;
 }
 
-int saturn_hle_sys_start_disc(Saturn *s, SaturnHle *h)
-{
-    /* The disc in the drive starts, or -1 when it holds no Saturn program. */
-    if (saturn_hle_disc_starts(h->image)) return saturn_hle_sys_execdmp(s, h);
-    s->sh->cpu.r[0] = 0xffffffffu;
-    s->sh->cpu.r[1] = 0;
-    return HLE_RETURN_NORMAL;
-}
-
+/* The word a program calls to have the processor as it was at power-on: the cache purged then on, the on-chip timers, interrupt
+   levels and DMA channels at rest, a stack at $06002000; the drive is reset last.  The SCU and the VDPs are left alone. */
 int saturn_hle_sys_public_init(Saturn *s, SaturnHle *h)
 {
+    SaturnCpu *c = &s->sh->cpu;
+    c->r[15] = 0x06001ffcu;   /* one word is pushed and never taken back */
+    saturn_bus_write(s, c->r[15], 4, c->r[7]);
+    for (unsigned i = 0; i < 4; i++) saturn_bus_write(s, 0xfffffe92u, 1, 0x10);
+    for (unsigned i = 0; i < 4; i++) saturn_bus_write(s, 0xfffffe92u, 1, 0x01);
+    for (unsigned base = 0xffffff40u; base <= 0xffffff60u; base += 0x20u)
+        for (unsigned r = 0; r <= 8; r += 2) saturn_bus_write(s, base + r, 2, 0);
+    for (unsigned r = 0; r <= 8; r += 2) saturn_bus_write(s, 0xffffff70u + r, 2, 0);
+    saturn_bus_write(s, 0xfffffe71u, 1, 0);
+    saturn_bus_write(s, 0xfffffe72u, 1, 0);
+    for (unsigned ch = 0; ch < 2; ch++) {
+        const uint32_t at = 0xffffff80u + ch * 0x10u;
+        saturn_bus_write(s, at, 4, 0);
+        saturn_bus_write(s, at + 4, 4, 0);
+        saturn_bus_write(s, at + 8, 4, 1);
+        (void)saturn_bus_read(s, at + 12, 4);   /* the end flag only clears once read */
+        saturn_bus_write(s, at + 12, 4, 0);
+    }
+    saturn_bus_write(s, 0xffffff08u, 4, 0);
+    (void)saturn_bus_read(s, 0xffffffb0u, 4);
+    saturn_bus_write(s, 0xffffffb0u, 4, 0);
     (void)h;
-    if (s->owed) saturn_flush(s);
-    hle_init_scu_registers(s);
-    for (unsigned r = 0; r < 0x22; r += 2) saturn_bus_write(s, SATURN_VDP2_REGS + r, 2, 0);
-    saturn_bus_write(s, SATURN_VDP1_REGS + 0, 2, 0);
-    saturn_bus_write(s, SATURN_VDP1_REGS + 2, 2, 0);
-    saturn_bus_write(s, SATURN_VDP1_REGS + 4, 2, 0);
-    s->sh->cpu.r[0] = 0;
-    return HLE_RETURN_NORMAL;
+    c->r[4] = 3;
+    c->pc = saturn_bus_read(s, 0x060002dcu, 4);   /* through the vector: a program may have put its own service there */
+    return HLE_RETURN_PC_SET;
 }
 
 /* Slot 3: the licence font. 256 characters of 8 x 16 dots, one bit a dot, are

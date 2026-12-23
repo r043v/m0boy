@@ -76,7 +76,6 @@ int saturn_hle_sound_dsp(Saturn *runtime, int *left, int *right);
 SaturnHleBootPhase saturn_hle_boot_phase(const Saturn *runtime);
 unsigned saturn_hle_boot_frame(const Saturn *runtime);
 void saturn_hle_boot_tick(Saturn *runtime);
-int saturn_hle_load_game(Saturn *runtime, const SaturnImage *image);
 int saturn_hle_valid_state(const Saturn *runtime);
 int saturn_hle_shell_entered(const Saturn *runtime);
 

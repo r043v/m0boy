@@ -77,6 +77,14 @@ static int interrupts(void)
     return 0;
 }
 
+/* One call of a published service, to its return or to the shell. */
+static void service(uint32_t vector)
+{
+    SaturnCpu *c = &s.state.sh2[0].cpu;
+    c->pc = r32(vector); c->pr = 0x06050000u;
+    for (unsigned i = 0; i < 4000000 && c->pc != 0x06050000u && !saturn_hle_shell_entered(&s); i++) if (!saturn_step(&s)) return;
+}
+
 /* A program that leaves through SYS_EXECDMP finds its disc started again, with the work RAM cleared and the saves untouched; without
  * a disc the console stays in its idle loop. */
 static int leaves(void)
@@ -85,7 +93,7 @@ static int leaves(void)
     SaturnImage image = { 0 };
     SaturnCpu *c = &s.state.sh2[0].cpu;
     memcpy(disc, "SEGA SEGASATURN ", 16);
-    disc[0xe2] = 0x10; disc[0xf0] = 0x06; disc[0xf2] = 0x40;
+    disc[0x40] = 'U'; disc[0xe2] = 0x10; disc[0xf0] = 0x06; disc[0xf2] = 0x40;
     image.disc = disc; image.disc_size = sizeof disc; image.sector_size = 2048;
     for (int with = 0; with < 2; with++) {
         saturn_reset(&s, 0x06004000u, 0x06002000u);
@@ -98,8 +106,17 @@ static int leaves(void)
         CHECK(r32(0x06050000u) == (with ? 0 : 0x12345678u) && s.state.backup[0x801] == 0x5a);
         CHECK(saturn_hle_shell_entered(&s) == !with);
         if (with) CHECK(c->pc == SATURN_IP_ENTRY && !s.state.slave_on && r32(0x06002000u) == 0x53454741u);
-        c->pc = r32(0x06000288u); c->pr = 0x06050000u;           /* start the disc: the same, or -1 */
-        CHECK(saturn_step(&s) && (with ? saturn_hle_shell_entered(&s) : c->pc == c->pr && c->r[0] == 0xffffffffu));
+        if (!with) continue;                                     /* it stays in the shell */
+        /* Start the disc ($288): 1 until the sectors asked for ($29C) are there, then the program starts over. */
+        static const uint16_t idle[] = { 0xaffeu, 0x0009u };
+        code(0x06050000u, idle, 2);
+        service(0x0600029cu);
+        for (unsigned i = 0; i < 20000 && !saturn_hle_shell_entered(&s); i++) {
+            service(0x06000288u);
+            CHECK(saturn_hle_shell_entered(&s) || c->r[0] == 1);
+            for (unsigned k = 0; k < 2000 && !saturn_hle_shell_entered(&s); k++) CHECK(saturn_step(&s));   /* the drive needs time */
+        }
+        CHECK(saturn_hle_shell_entered(&s));
     }
     return 0;
 }

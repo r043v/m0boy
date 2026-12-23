@@ -689,6 +689,7 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         uint32_t fad = e.lba + FAD_ORIGIN + (offset < count ? offset : count);
         count = offset < count ? count - offset : 0;
         cd->options = 8;
+        if (cr3 >> 8 < SATURN_CD_SELECTORS) cd->device_filter = cr3 >> 8;   // the sectors go through the filter the command names
         stream_begin(s, fad, count, 1);
         respond_status(s);
         break;

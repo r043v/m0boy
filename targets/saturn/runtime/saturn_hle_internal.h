@@ -8,6 +8,7 @@
 enum {
     HLE_RETURN_NORMAL = 1,
     HLE_RETURN_PC_SET = 2,
+    HLE_RETURN_WAIT = 3,      /* not over: the same service is entered again at the next step */
 };
 
 typedef enum {
@@ -38,6 +39,9 @@ struct SaturnHle {
     uint8_t warnings;
     uint32_t default_r5;
     uint32_t current_pc;
+    uint32_t wait_pc, wait_pr, wait_sp, wait_frame;   /* the disc service that waits for the drive, 0: none */
+    unsigned wait_step;
+    uint32_t file_size, file_done;
     const struct HleService *current;
     uint8_t boot_full;
     uint8_t boot_phase;
@@ -147,12 +151,10 @@ int saturn_hle_sys_chgsysck(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_initscu(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_setscuim(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_chgscuim(Saturn *s, SaturnHle *h);
-int saturn_hle_sys_chk_mpeg(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_fill(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_copy(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_clear_ist(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_chguipr(Saturn *s, SaturnHle *h);
-int saturn_hle_sys_load_game(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_getuint(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_getuint_default(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_setuint(Saturn *s, SaturnHle *h);
@@ -170,26 +172,26 @@ int saturn_hle_sys_execdmp(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_lzss(Saturn *s, SaturnHle *h);
 
 int saturn_hle_sys_getscuim(Saturn *s, SaturnHle *h);
-int saturn_hle_sys_region_query(Saturn *s, SaturnHle *h);
-int saturn_hle_sys_start_disc(Saturn *s, SaturnHle *h);
-int saturn_hle_sys_video_query(Saturn *s, SaturnHle *h);
-int saturn_hle_sys_sound_command(Saturn *s, SaturnHle *h);
-int saturn_hle_sys_sound_directory(Saturn *s, SaturnHle *h);
-int saturn_hle_sys_sound_status(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_reset_priority(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_init_helper(Saturn *s, SaturnHle *h);
-int saturn_hle_cd_status_query(Saturn *s, SaturnHle *h);
-int saturn_hle_cd_status_3126(Saturn *s, SaturnHle *h);
-int saturn_hle_cd_disc_info(Saturn *s, SaturnHle *h);
-int saturn_hle_cd_buffer_state(Saturn *s, SaturnHle *h);
-int saturn_hle_cd_transfer_state(Saturn *s, SaturnHle *h);
 int saturn_hle_svc_vblank(Saturn *s, SaturnHle *h);
 int saturn_hle_per_init(Saturn *s, SaturnHle *h);
 int saturn_hle_per_entry(Saturn *s, SaturnHle *h);
 int saturn_hle_bup_entry(Saturn *s, SaturnHle *h);
+int saturn_hle_sys_none(Saturn *s, SaturnHle *h);
 int saturn_hle_cd_chkmpeg(Saturn *s, SaturnHle *h);
-int saturn_hle_cd_load_game(Saturn *s, SaturnHle *h);
-int saturn_hle_cd_helper(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_disc_auth(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_disc_auth_wait(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_ip_start(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_ip_poll(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_ip_check(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_ip_ready(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_start_disc(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_first_file_start(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_first_file(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_load_first(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_drive_reset(Saturn *s, SaturnHle *h);
+int saturn_hle_cd_mpeg_rom(Saturn *s, SaturnHle *h);
 
 int saturn_hle_smpc_boot(Saturn *s, SaturnHle *h);
 int saturn_hle_sound_boot_state(Saturn *s, SaturnHle *h);
@@ -201,6 +203,8 @@ void saturn_hle_boot_tick(Saturn *s);
 /* Specific legacy service handler wrappers. */
 int saturn_hle_svc_legacy_420(Saturn *s, SaturnHle *h);
 int saturn_hle_svc_legacy_1cf4(Saturn *s, SaturnHle *h);
+/* Address of the default VBlank-in handler (vector 64): it moved between the console areas. */
+static inline uint32_t saturn_hle_vblank_handler(const SaturnHleProfileDesc *p) { return p->area == 'J' ? 0x1ca4u : 0x1cf4u; }
 int saturn_hle_svc_legacy_wram_646(Saturn *s, SaturnHle *h);
 
 uint8_t saturn_hle_glyph_row(unsigned c, unsigned row);   /* authored 8 x 16 font, bit 7 = left dot */

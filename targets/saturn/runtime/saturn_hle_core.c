@@ -24,33 +24,34 @@ static const HleService k_services[] = {
     { 0x00000368u, "public_text", saturn_hle_sys_public_text, 0 },
     { 0x0000036cu, "public_soft_reset", saturn_hle_sys_public_reset, 0 },
     { 0x00000370u, "public_lzss", saturn_hle_sys_lzss, 0 },
-    { 0x00000374u, "public_helper", saturn_hle_sys_video_query, 0 },
+    { 0x00000374u, "public_none", saturn_hle_sys_none, 0 },
     { 0x00000420u, "nmi_return", saturn_hle_svc_legacy_420, 0 },
     { 0x000004c8u, "SYS_CHGSYSCK", saturn_hle_sys_chgsysck, 0 },
     { 0x00001800u, "SYS_INITSCU", saturn_hle_sys_initscu, 0 },
     { 0x0000186cu, "SYS_EXECDMP", saturn_hle_sys_execdmp, 0 },
-    { 0x00001874u, "sub_1874_region_query", saturn_hle_sys_region_query, 0 },
-    { 0x000018a8u, "sub_18A8_start_disc", saturn_hle_sys_start_disc, 0 },
-    { 0x000018feu, "sub_18FE_cd_status", saturn_hle_cd_status_query, 0 },
-    { 0x00001904u, "sub_1904_sound_command", saturn_hle_sys_sound_command, 0 },
-    { 0x00001912u, "sub_1912_sound_directory", saturn_hle_sys_sound_directory, 0 },
+    { 0x00001874u, "sub_1874_ip_ready", saturn_hle_cd_ip_ready, 0 },
+    { 0x000018a8u, "sub_18A8_start_disc", saturn_hle_cd_start_disc, 0 },
+    { 0x000018feu, "sub_18FE_first_file_start", saturn_hle_cd_first_file_start, 0 },
+    { 0x00001904u, "sub_1904_ip_start", saturn_hle_cd_ip_start, 0 },
+    { 0x00001912u, "sub_1912_ip_poll", saturn_hle_cd_ip_poll, 0 },
     { 0x00001a18u, "sub_1A18_player", saturn_hle_sys_execdmp, 0 },
-    { 0x00001a3cu, "sub_1A3C_video_query", saturn_hle_sys_video_query, 0 },
-    { 0x00001c90u, "sub_1C90_load_game", saturn_hle_cd_load_game, 0 },
-    { 0x00001c40u, "sub_1C40_load_game_jp", saturn_hle_cd_load_game, 0 },
+    { 0x00001a3cu, "sub_1A3C_ip_check", saturn_hle_cd_ip_check, 0 },
+    { 0x00001c90u, "sub_1C90_load_first", saturn_hle_cd_load_first, 0 },
+    { 0x00001c40u, "sub_1C40_load_first_jp", saturn_hle_cd_load_first, 0 },
     { 0x00001cf4u, "default_scu_handler", saturn_hle_svc_legacy_1cf4, 0 },
-    { 0x00002650u, "sub_2650_sound_status", saturn_hle_sys_sound_status, 0 },
-    { 0x00001da0u, "sub_1DA0_sound_status_jp", saturn_hle_sys_sound_status, 0 },
-    { 0x00002f48u, "sub_2F48_cd_transfer", saturn_hle_cd_transfer_state, 0 },
-    { 0x000026a8u, "sub_26A8_cd_transfer_jp", saturn_hle_cd_transfer_state, 0 },
-    { 0x000030dcu, "sub_30DC_disc_info", saturn_hle_cd_disc_info, 0 },
-    { 0x00002806u, "sub_2806_disc_info_jp", saturn_hle_cd_disc_info, 0 },
-    { 0x00003126u, "sub_3126_cd_status", saturn_hle_cd_status_3126, 0 },
-    { 0x0000284au, "sub_284A_cd_status_jp", saturn_hle_cd_status_3126, 0 },
+    { 0x00001ca4u, "default_scu_handler_jp", saturn_hle_svc_legacy_1cf4, 0 },
+    { 0x00002650u, "sub_2650_drive_reset", saturn_hle_cd_drive_reset, 0 },
+    { 0x00001da0u, "sub_1DA0_drive_reset_jp", saturn_hle_cd_drive_reset, 0 },
+    { 0x00002f48u, "sub_2F48_first_file", saturn_hle_cd_first_file, 0 },
+    { 0x000026a8u, "sub_26A8_first_file_jp", saturn_hle_cd_first_file, 0 },
+    { 0x000030dcu, "sub_30DC_disc_auth", saturn_hle_cd_disc_auth, 0 },
+    { 0x00002806u, "sub_2806_disc_auth_jp", saturn_hle_cd_disc_auth, 0 },
+    { 0x00003126u, "sub_3126_disc_auth_wait", saturn_hle_cd_disc_auth_wait, 0 },
+    { 0x0000284au, "sub_284A_disc_auth_wait_jp", saturn_hle_cd_disc_auth_wait, 0 },
     { 0x00003174u, "SYS_CHKMPEG", saturn_hle_cd_chkmpeg, 0 },
     { 0x00002898u, "SYS_CHKMPEG_jp", saturn_hle_cd_chkmpeg, 0 },
-    { 0x000031f4u, "sub_31F4_cd_buffer", saturn_hle_cd_buffer_state, 0 },
-    { 0x00002924u, "sub_2924_cd_buffer_jp", saturn_hle_cd_buffer_state, 0 },
+    { 0x000031f4u, "sub_31F4_mpeg_rom", saturn_hle_cd_mpeg_rom, 0 },
+    { 0x00002924u, "sub_2924_mpeg_rom_jp", saturn_hle_cd_mpeg_rom, 0 },
     { 0x0007d600u, "PER_Init", saturn_hle_per_init, 0 },
     { 0x0007d660u, "PER_Entry", saturn_hle_per_entry, 0 },
     { 0x0007d700u, "BUP_entry0", saturn_hle_bup_entry, 0 },
@@ -144,6 +145,7 @@ void saturn_hle_reset_state(Saturn *s)
     h->current_pc = 0;
     h->service_calls = h->unknown_fetches = h->unknown_reads = h->trivial_calls = h->events = 0;
     h->default_r5 = 0;
+    h->wait_pc = 0;
     h->boot_full = 0;
     h->boot_phase = 0;
     h->boot_frame = 0;
@@ -251,7 +253,7 @@ int saturn_hle_dispatch(Saturn *s, uint32_t pc)
     {
         static int log = -1;
         if (log < 0) log = getenv("DEEPEEL_SAT_HLELOG") != NULL;
-        if (log) fprintf(stderr, "hle svc=%s pc=%08x pr=%08x r0=%08x r4=%08x r5=%08x r6=%08x r7=%08x\n",
+        if (log && ret != HLE_RETURN_WAIT) fprintf(stderr, "hle svc=%s pc=%08x pr=%08x r0=%08x r4=%08x r5=%08x r6=%08x r7=%08x\n",
                          svc->name, h->current_pc, c->pr, c->r[0], c->r[4], c->r[5], c->r[6], c->r[7]);
     }
     return 1;

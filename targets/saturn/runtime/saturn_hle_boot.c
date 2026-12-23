@@ -17,6 +17,7 @@ static void seed_header_fields(Saturn *s, const SaturnImage *image)
     const uint8_t *header = image->disc + image->sector_header;
     for (unsigned i = 0; i < 4; i++) saturn_poke(s, SATURN_WRAM_H + 0x2a0u + i, header[0xe0u + i]);
     for (unsigned i = 0; i < 4; i++) saturn_poke(s, SATURN_WRAM_H + 0x2b0u + i, header[0xf0u + i]);
+    saturn_hle_write32(s, SATURN_WRAM_H + 0x290u, 3);   /* the program comes from the disc, not from a cartridge */
 }
 
 static uint32_t work_word(const Saturn *s, uint32_t offset)
@@ -367,6 +368,7 @@ int saturn_hle_boot_mode(Saturn *s, const SaturnImage *image, SaturnBiosProfile 
         s->disc = image->disc; s->disc_size = image->disc_size;
         s->disc_sector = image->sector_size; s->disc_header = image->sector_header;
         s->disc_toc = image->toc.count ? &image->toc : NULL;
+        if (s->disc && s->state.cdb.status == 7u) s->state.cdb.status = 1u;   /* the drive was reset before it had its disc */
         if (image->cart_ram_enabled) s->cart_ram_enabled = 1;
     }
     /* When raw disc data is present, HLE performs the BIOS's own load sequence. */

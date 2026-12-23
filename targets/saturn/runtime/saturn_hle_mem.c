@@ -71,12 +71,11 @@ static void gen_handler_table(Saturn *s, const SaturnHleProfileDesc *p)
 {
     for (unsigned i = 0; i < 32; i++) {
         uint32_t handler = HLE_DEFAULT_HANDLER;
-        if (i == 0) handler = 0x00001cf4u;   /* default SCU VBlank helper */
+        if (i == 0) handler = saturn_hle_vblank_handler(p);   /* default SCU VBlank helper */
         put32(s, HLE_HANDLER_TABLE + i * 4u, handler);
     }
     /* What a source lets through while it is served, {SR, SCU mask}: its own level, and every source from its own on
        masked.  The timer 1 (8) shares the level and the mask of the DSP (7), what follows is all of level 7. */
-    (void)p;
     for (unsigned i = 0; i < 32; i++) {
         const unsigned rank = i > 8 ? 9u : i == 8 ? 7u : i;
         put32(s, HLE_MASK_TABLE + i * 4u, (rank > 8 ? 7u : 15u - rank) << 20 | (0xffffu & ~((1u << rank) - 1u)));
