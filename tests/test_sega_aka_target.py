@@ -25,7 +25,7 @@ def main():
         for system, data in [('sg1000',sg_fixture()),('gg',gg_fixture()),('sms',gg_fixture())]:
             rom=tmp/('test.'+system);rom.write_bytes(data)
             project=tmp/system
-            run([cli,str(rom),'--system',system,'--target','aka','--meta-static','--meta-precise',
+            run([cli,str(rom),'--system',system,'--target','aka','--meta-precise',
                  '--output-prefix','e2e','-o',str(project)])
             assert (project/'boards/gamebuino_aka.json').is_file()
             if system!='sg1000':assert (project/'src/gg_stream.c').is_file()

@@ -83,6 +83,8 @@ add_library(m0recomp_core STATIC
 )
 
 target_link_libraries(m0recomp_core PUBLIC m0boy_frontends m0boy_cpu_sm83 m0boy_cpu_z80 m0boy_z80_runtime m0boy_rom_storage)
+# the front ends write their projects through console_project.cpp: a cycle between static libraries, which CMake repeats at link
+target_link_libraries(m0boy_frontends PRIVATE m0recomp_core)
 
 target_include_directories(m0recomp_core
     PUBLIC

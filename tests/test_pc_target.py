@@ -51,7 +51,7 @@ def main():
         rom[0x147] = 0x01  # MBC1 without RAM/battery: no save file to wait for
         gb.write_bytes(rom)
         project = root / 'gb_pc'
-        run([cli, str(gb), '--target', 'pc', '--meta-static', '--meta-precise',
+        run([cli, str(gb), '--target', 'pc', '--meta-precise',
              '--output-prefix', 'e2e', '-o', str(project)])
         config = (project / 'src/gbl_config.h').read_text()
         assert '#define GBL_TARGET_PC 1' in config
@@ -64,12 +64,12 @@ def main():
         assert not list((project / 'src').glob('espboy_*'))
         assert (project / 'CMakeLists.txt').is_file()
         # switching the project to another console takes the PC files back
-        run([cli, str(gb), '--target', 'meta', '--meta-static', '--meta-precise',
+        run([cli, str(gb), '--target', 'meta', '--meta-precise',
              '--output-prefix', 'e2e', '-o', str(project)])
         assert not (project / 'src/pc_hw.c').exists()
         assert not (project / 'src/pc_frontend.c').exists()
         assert not (project / 'CMakeLists.txt').exists()
-        run([cli, str(gb), '--target', 'pc', '--meta-static', '--meta-precise',
+        run([cli, str(gb), '--target', 'pc', '--meta-precise',
              '--output-prefix', 'e2e', '-o', str(project)])
 
         sg = root / 'synthetic.sg'

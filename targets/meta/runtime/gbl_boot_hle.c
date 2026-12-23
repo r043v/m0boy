@@ -113,13 +113,11 @@ static void ins(Boot *b, uint16_t pc, uint32_t cost) {
 
 /* The bus access of the instruction at `pc` (one access, its last M-cycle). */
 static void st(Boot *b, uint16_t pc, uint16_t a, uint8_t v, uint32_t cost) {
-    gbl_insn_cyc = b->cyc;   /* quirks anchor on the writing instruction's start */
     if (!b->frozen) at(b, b->cyc + cost - 4u);
     gbl_wr(a, v);
     ins(b, pc, cost);
 }
 static uint8_t ld(Boot *b, uint16_t pc, uint16_t a, uint32_t cost) {
-    gbl_insn_cyc = b->cyc;
     if (!b->frozen) at(b, b->cyc + cost - 4u);
     uint8_t v = gbl_rd(a);
     ins(b, pc, cost);
@@ -127,7 +125,6 @@ static uint8_t ld(Boot *b, uint16_t pc, uint16_t a, uint32_t cost) {
 }
 /* push: both bytes at the end of the instruction, the high byte first */
 static void push(Boot *b, uint16_t pc, uint16_t v, uint32_t cost) {
-    gbl_insn_cyc = b->cyc;
     at(b, b->cyc + cost);
     gbl_wr((uint16_t)(gbr.sp - 1u), (uint8_t)(v >> 8));
     gbl_wr((uint16_t)(gbr.sp - 2u), (uint8_t)v);
@@ -137,14 +134,12 @@ static void push(Boot *b, uint16_t pc, uint16_t v, uint32_t cost) {
 /* A read of the cartridge (its header: the logo, the checksum): on the bus at
  * the same cycle, the byte from the machine's cartridge. */
 static uint8_t cart(Boot *b, uint16_t pc, uint16_t a, uint32_t cost) {
-    gbl_insn_cyc = b->cyc;
     if (!b->frozen) at(b, b->cyc + cost - 4u);
     uint8_t v = gbl_load_u8(gbl_rom + a);
     ins(b, pc, cost);
     return v;
 }
 static uint16_t pop(Boot *b, uint16_t pc) {
-    gbl_insn_cyc = b->cyc;
     at(b, b->cyc + POP);
     uint16_t v = (uint16_t)(gbl_rd(gbr.sp) | (uint16_t)(gbl_rd((uint16_t)(gbr.sp + 1u)) << 8));
     gbr.sp = (uint16_t)(gbr.sp + 2u);
@@ -160,7 +155,6 @@ static uint32_t poll(Boot *b, uint8_t n, uint8_t mask, uint8_t want, uint32_t pe
     uint32_t t = b->cyc, polls = 0;
     for (;;) {
         at(b, t + off);
-        gbl_insn_cyc = t;
         if ((gbl_rd((uint16_t)(0xff00u + n)) & mask) == want) break;
         /* the register cannot change before the PPU's next transition: every
          * poll that reads before it sees the same value */
@@ -171,7 +165,6 @@ static uint32_t poll(Boot *b, uint8_t n, uint8_t mask, uint8_t want, uint32_t pe
             uint32_t u = t;
             for (uint32_t k = skip + 1u; k; k--, u += period) {
                 at(b, u + off);
-                gbl_insn_cyc = u;
                 (void)gbl_rd((uint16_t)(0xff00u + n));
 #if GBL_BOOT_HLE_TRACE_HOST || GBL_HOST_REF
                 if (b->trace)
@@ -478,12 +471,8 @@ static int boot_dmg(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     st(b, 0x00fe, 0xff50, 1, LDH_N_A);
     gbr.bc = 0x0013; gbr.de = 0x00d8; gbr.hl = 0x014d; gbr.sp = 0xfffe; gbr.pc = 0x0100; gbr.ime = 0;
     /* The hand-off itself is not a device access: the devices keep the frozen
-     * view, only the clock lands on the hand-off cycle.  gbl_insn_cyc is the
-     * interpreter's "cycle the running instruction began at": at the hand-off
-     * it is the hand-off cycle itself (the machine is cut at the instruction
-     * boundary), and the HLE leaves it so too. */
+     * view, only the clock lands on the hand-off cycle. */
     gbr.cyc = b->cyc;
-    gbl_insn_cyc = gbr.cyc;
     handoff_timer_view(0);
     if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
     return 0;
@@ -614,7 +603,6 @@ static int boot_agb(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     gbr.a = 0x11; gbr.zr = 0; gbr.cf = gbr.hf = gbr.nf = 0;
     gbr.bc = 0x0100; gbr.de = 0x0008; gbr.hl = 0x007c; gbr.sp = 0xfffe; gbr.pc = 0x0100; gbr.ime = 0;
     gbr.cyc = b->cyc;
-    gbl_insn_cyc = gbr.cyc;
     /* The boot's last full sync is the LY=144 flip of frame 0 (the first
      * poll's wait crossed it; the wrap poll and the tail advance nothing).
      * The boot turned the LCD on itself: the flip's housekeeping runs on the
@@ -701,7 +689,6 @@ static int boot_dmg_noanim(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     gbr.a = 1; gbr.zr = 0; gbr.nf = 0; gbr.hf = 1; gbr.cf = 1;
     gbr.bc = 0x0013; gbr.de = 0x00d8; gbr.hl = 0x014d; gbr.sp = 0xfffe; gbr.pc = 0x0100; gbr.ime = 0;
     gbr.cyc = b->cyc;
-    gbl_insn_cyc = gbr.cyc;
     handoff_timer_view(0);
     if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
     return 0;
@@ -824,7 +811,6 @@ static int boot_cgb_noanim(Boot *b, const GblBootInput *in, GblBootInfo *out) {
     gbr.a = 0x11; gbr.zr = 0; gbr.cf = gbr.hf = gbr.nf = 0;
     gbr.bc = 0x0000; gbr.de = 0x0008; gbr.hl = 0x007c; gbr.sp = 0xfffe; gbr.pc = 0x0100; gbr.ime = 0;
     gbr.cyc = b->cyc;
-    gbl_insn_cyc = gbr.cyc;
     handoff_timer_view(2);
     if (out) { out->cycles = gbr.cyc; out->frames = gbl_frame; out->polls = b->polls; }
     return 0;

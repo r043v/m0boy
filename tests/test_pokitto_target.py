@@ -50,7 +50,7 @@ def toolchain() -> str | None:
 
 
 def generate(m0recomp: str, rom: Path, out: Path, target: str) -> None:
-    run([m0recomp, str(rom), "--target", target, "--output-prefix", "e2e", "--meta-static", "--meta-thumb", "-o", str(out)])
+    run([m0recomp, str(rom), "--target", target, "--output-prefix", "e2e", "--meta-thumb", "-o", str(out)])
 
 
 def check_files(out: Path, pokitto: bool) -> None:

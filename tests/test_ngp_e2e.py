@@ -87,7 +87,7 @@ def main():
     colour.write_bytes(fixture(mode=0x10))
 
     # the checkout harness first (the reference every project must match)
-    harness = Path(__file__).resolve().parent.parent / 'build' / 'bin' / 'ngp_host'
+    harness = Path(cli).resolve().parent / 'ngp_host'
     interp_hash = exercise(harness, mono, root, 'interp')
     exercise(harness, colour, root, 'interp_c', expect_colour=True)
 

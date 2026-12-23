@@ -42,7 +42,7 @@ def main():
         rom.write_bytes(make_rom(1989))
         project = root / 'project'
         base = [args.m0recomp, str(rom), '--target', 'espboy', '--output-prefix', 'e2e',
-                '--meta-static', '--meta-precise', '-o', str(project)]
+ '--meta-precise', '-o', str(project)]
         run(base)
         assert not (project / 'rom.bin').exists()  # a small ROM is part of the firmware
         run(base + ['--meta-pack'])
@@ -95,7 +95,7 @@ def main():
         plain[0x14d] = (-sum(plain[0x134:0x14d]) - 25) & 255
         rom.write_bytes(plain)
         plain_project = root / 'plain'
-        run([args.m0recomp, str(rom), '--target', 'espboy', '--output-prefix', 'e2e', '--meta-static',
+        run([args.m0recomp, str(rom), '--target', 'espboy', '--output-prefix', 'e2e',
              '--meta-precise', '-o', str(plain_project)])
         assert 'GBL_BATTERY' not in (plain_project / 'src/gbl_config.h').read_text()
         if pio:

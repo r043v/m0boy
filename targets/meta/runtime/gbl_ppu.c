@@ -1474,7 +1474,7 @@ void gbl_ppu_state_load(uint32_t line_start_, uint32_t next_stage_off_,
         P.stat_modes = stat_modes_; P.lyc_line = lyc_line_;
     }
     stat_line = 0;
-    P.m0_start = (uint16_t)((252u << gbl_dshift) + (GBL_PPU_REF + 0u));
+    P.m0_start = (uint16_t)(PS(252u) + (GBL_PPU_REF + 0u));
     P.evt_dirty = 1; ppu_moved = 1; P.spr_ly = 0xFF;
     gbl_oam_dirty = 1;
     gbl_ppu_palette_changed();

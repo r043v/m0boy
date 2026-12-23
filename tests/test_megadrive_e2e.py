@@ -16,7 +16,7 @@ from md_fixture import random_code_image  # noqa: E402
 
 def sweep_image():
     """The walk stops at JMP (A0); a JSR abs.l and a JMP abs.l in the dead
-    code point at the handler only --megadrive-sweep reaches (the handler
+    code point at the handler only a run's coverage reaches (the handler
     spins on its own JMP abs.l, both sides identically)."""
     rom = bytearray(0x8000)
     rom[0:4] = (0x00fff000).to_bytes(4, "big")
@@ -364,7 +364,7 @@ def main():
                     assert re.search(name + r"=(\w+)", output).group(1) == re.search(name + r"=(\w+)", reference).group(1), \
                         (seed, name, reference, output)
             assert re.search(r"fallback_hits=0\b", profiled), profiled
-        # --megadrive-sweep: the handler behind JMP (A0) compiles too (a
+        # a run's coverage: the handler behind JMP (A0) compiles too (a
         # bigger generated file) and no hash moves; --explore plays seeded
         # segments, the interpreter's coverage being the novelty
         sweep_rom = work / "sweep.md"
@@ -372,9 +372,13 @@ def main():
         plain_pc = work / "sweep_plain"
         swept_pc = work / "sweep_swept"
         run(exe, sweep_rom, "--system", "megadrive", "--target", "pc", "-o", plain_pc)
-        run(exe, sweep_rom, "--system", "megadrive", "--target", "pc", "--megadrive-sweep", "-o", swept_pc)
+        run("cmake", "-G", "Ninja", "-S", plain_pc, "-B", plain_pc / "build")
+        run("ninja", "-C", plain_pc / "build")
+        sweep_cov = work / "sweep.cov"
+        run(plain_pc / "build" / "md_pc", "--frames", "3", "--interp", "--coverage", sweep_cov, env=pc_env)
+        run(exe, sweep_rom, "--system", "megadrive", "--target", "pc", "--coverage", sweep_cov, "-o", swept_pc)
         assert len((swept_pc / "src" / "md_full_code.c").read_text()) > \
-            len((plain_pc / "src" / "md_full_code.c").read_text()), "the sweep compiled nothing more"
+            len((plain_pc / "src" / "md_full_code.c").read_text()), "the coverage compiled nothing more"
         for pc_build in (plain_pc, swept_pc):
             run("cmake", "-G", "Ninja", "-S", pc_build, "-B", pc_build / "build")
             run("ninja", "-C", pc_build / "build")
