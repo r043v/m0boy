@@ -13,7 +13,7 @@ set(aot "${CMAKE_CURRENT_BINARY_DIR}/aot/app_aot.c")
 # configure again to recompile.
 set(inputs "${app}/app.code" "${app}/app.image.bin"
     "${driver}" "${gen}/src/system/gp32_aot.cpp" "${gen}/src/system/gp32_aot_templates.inc"
-    "${gen}/src/cpu/armv4t/emitter.h" "${gen}/include/m0boy/gp32_aot.h"
+    "${gen}/src/cpu/armv4t/emitter.h" "${gen}/src/cpu/armv4t/regions.h" "${gen}/include/m0boy/gp32_aot.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/common/runtime/armv4t_arm.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/common/runtime/armv4t_thumb.h")
 set(stale FALSE)

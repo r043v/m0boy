@@ -4,6 +4,7 @@
  */
 #include "m0boy/gp32_aot.h"
 #include "../cpu/armv4t/emitter.h"
+#include "../cpu/armv4t/regions.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -25,15 +26,9 @@ namespace {
 
 #include "gp32_aot_templates.inc"
 
-constexpr uint32_t PAGE = 1024;
-constexpr unsigned PART = 2500;   // instructions per generated part
 const char* const PUBLIC[] = {"arm920t_set_status", "arm920t_reset", "arm920t_data_byte", "arm920t_step"};
 
-enum Mode { ARM = 0, THUMB = 1 };
-const char* const kMode[2] = {"arm", "thumb"};
-const unsigned kWidth[2] = {4, 2};
-
-using Instructions = std::map<uint32_t, uint32_t>;
+using namespace armv4t;
 
 struct Program {
     Instructions code[2];
@@ -41,8 +36,6 @@ struct Program {
     size_t size = 0;
     std::string digest;
 };
-
-using armv4t::fmt;
 
 // ---- SHA-1 (the map names the image it describes by its digest) -------------------------------------------------
 std::string sha1_hex(const std::vector<uint8_t>& data) {
@@ -96,43 +89,20 @@ bool load(const std::string& map_path, const std::string& image_path, Program& p
     std::ifstream image_file(image_path, std::ios::binary);
     if (!image_file) { error = "cannot read " + image_path; return false; }
     const std::vector<uint8_t> image((std::istreambuf_iterator<char>(image_file)), std::istreambuf_iterator<char>());
-    std::ifstream map(map_path);
-    if (!map) { error = "cannot read " + map_path; return false; }
     const std::string digest = sha1_hex(image);
-    bool have_base = false, have_bios = false;
-    uint32_t base = 0, bios_a = 0, bios_b = 0;
-    struct Section { uint64_t offset, length; std::string kind, mode; };
-    std::vector<Section> sections;
-    std::string line;
-    while (std::getline(map, line)) {
-        std::istringstream in(line);
-        std::vector<std::string> fields;
-        for (std::string f; in >> f;) fields.push_back(f);
-        if (fields.empty() || fields[0][0] == '#') continue;
-        if (fields[0] == "base" && fields.size() > 1) {
-            base = static_cast<uint32_t>(std::stoul(fields[1], nullptr, 16));
-            have_base = true;
-        } else if (fields[0] == "image" && fields.size() > 2) {
-            if (std::stoull(fields[1]) != image.size() || fields[2] != digest) {
-                error = image_path + " is not the image described by " + map_path;
-                return false;
-            }
-        } else if (fields[0] == "bios" && fields.size() > 2) {
-            bios_a = static_cast<uint32_t>(std::stoul(fields[1], nullptr, 16));
-            bios_b = static_cast<uint32_t>(std::stoul(fields[2], nullptr, 16));
-            have_bios = true;
-        } else if (fields.size() > 3) {
-            sections.push_back({std::stoull(fields[0], nullptr, 16), std::stoull(fields[1], nullptr, 16), fields[2], fields[3]});
-        }
+    armv4t::CodeMap map;
+    if (!map.read(map_path, error)) return false;
+    if (map.has_image && (map.image_size != image.size() || map.digest != digest)) {
+        error = image_path + " is not the image described by " + map_path;
+        return false;
     }
-    if (!have_base) { error = map_path + ": no base line"; return false; }
+    const uint32_t base = map.base, bios_a = map.bios_a, bios_b = map.bios_b;
+    const bool have_bios = map.has_bios;
     program.base = base;
     program.size = image.size();
     program.digest = digest;
-    for (const Section& s : sections) {
-        if (!(s.kind == "natural" || s.kind == "forced" || s.kind == "static")) continue;   // "inferred" is mostly padding
-        const int mode = s.mode == "arm" ? ARM : s.mode == "thumb" ? THUMB : -1;
-        if (mode < 0) continue;
+    for (const auto& s : map.sections) {
+        const int mode = s.mode;
         const uint64_t width = kWidth[mode];
         const uint64_t first = (s.offset + width - 1) & ~(width - 1);
         for (uint64_t at = first; at + width <= s.offset + s.length; at += width) {
@@ -149,54 +119,6 @@ bool load(const std::string& map_path, const std::string& image_path, Program& p
 // ---- classification of instructions -----------------------------------------------------------------------------
 bool leaves(int mode, uint32_t opcode) {
     return mode == ARM ? (opcode & 0x0F000000) == 0x0F000000 : (opcode & 0xFF00) == 0xDF00;
-}
-
-// ---- generation -------------------------------------------------------------------------------------------------
-using PageKey = std::pair<uint32_t, int>;   // page number, mode: ordered as Python's (page, "arm"/"thumb")
-using PageList = std::vector<std::pair<PageKey, std::vector<uint32_t>>>;
-
-bool direct_target(int mode, uint32_t pc, uint32_t opcode, uint32_t& target) {
-    if (mode == ARM) {
-        const auto t = armv4t_arm(opcode);
-        if (t.op != A4_B && t.op != A4_BL) return false;
-        target = pc + 8 + t.imm;
-    } else {
-        const auto t = armv4t_thumb(static_cast<uint16_t>(opcode));
-        if (t.op != T4_BRANCH) return false;
-        target = pc + 4 + t.imm;
-    }
-    return true;
-}
-
-// Keep the page table for dynamic entries. Merge pages linked by branches or
-// fallthrough into bounded regions, independently for each instruction set.
-using Owners = std::map<PageKey, PageKey>;
-Owners join_regions(std::map<PageKey, std::vector<uint32_t>>& pages, const Instructions code[2]) {
-    Owners owner;
-    std::map<PageKey, std::vector<PageKey>> members;
-    for (const auto& [key, addresses] : pages) {
-        owner[key] = key;
-        members[key].push_back(key);
-    }
-    for (int mode = ARM; mode <= THUMB; ++mode) {
-        for (const auto& [pc, word] : code[mode]) {
-            uint32_t dest = pc + kWidth[mode];
-            direct_target(mode, pc, word, dest);
-            if (dest / PAGE == pc / PAGE || !code[mode].count(dest)) continue;
-            const auto from = owner.at({pc / PAGE, mode}), to = owner.at({dest / PAGE, mode});
-            if (from == to || pages.at(from).size() + pages.at(to).size() > 768) continue;
-            auto& merged = pages.at(from);
-            const auto& other = pages.at(to);
-            merged.insert(merged.end(), other.begin(), other.end());
-            for (auto key : members.at(to)) {
-                owner[key] = from;
-                members.at(from).push_back(key);
-            }
-            members.erase(to);
-            pages.erase(to);
-        }
-    }
-    return owner;
 }
 
 std::string map_macros(const Program& p) {
@@ -430,30 +352,11 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
                 else ++it;
     }
 
-    std::map<PageKey, std::vector<uint32_t>> pages;
-    for (int mode = ARM; mode <= THUMB; mode++)
-        for (const auto& [address, word] : program.code[mode]) { (void)word; pages[{address / PAGE, mode}].push_back(address); }
-    const auto owner = join_regions(pages, program.code);
-    std::vector<PageList> parts(1);
-    size_t size = 0;
-    for (auto& [key, addresses] : pages) {
-        if (size >= PART) { parts.emplace_back(); size = 0; }
-        std::sort(addresses.begin(), addresses.end());
-        parts.back().push_back({key, addresses});
-        size += addresses.size();
-    }
-
-    if (pages.empty()) parts.clear();
+    Owners owner;
+    const std::vector<PageList> parts = split_regions(program.code, owner);
     const fs::path path(output);
     const std::string stem = (path.parent_path() / path.stem()).string();
-    std::error_code ec;
-    for (const auto& e : fs::directory_iterator(path.parent_path().empty() ? fs::path(".") : path.parent_path(), ec)) {
-        const std::string name = e.path().filename().string(), prefix = path.stem().string() + ".part";
-        if (name.size() == prefix.size() + 5 && name.compare(0, prefix.size(), prefix) == 0 &&
-            name.find_first_not_of("0123456789", prefix.size()) == prefix.size() + 3 &&
-            name.compare(name.size() - 2, 2, ".c") == 0)
-            fs::remove(e.path(), ec);
-    }
+    armv4t::remove_parts(path);
     for (size_t index = 0; index < parts.size(); index++) {
         std::ofstream out(fmt("%s.part%03zu.c", stem.c_str(), index), std::ios::binary);
         if (!out) { error = "cannot write the parts of " + output; return false; }
@@ -468,10 +371,11 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
     out << kHEADER << map_macros(program) << kMISSES;
     if (options.count) out << kCOUNTS;
     std::set<uint32_t> regions;
-    for (const auto& [key, addresses] : pages) {
-        (void)addresses;
-        out << fmt("Arm920tStep region_%s_%08x(Arm920t *cpu, Arm920tAot *run);\n", kMode[key.second], key.first * PAGE);
-    }
+    for (const auto& part : parts)
+        for (const auto& [key, addresses] : part) {
+            (void)addresses;
+            out << fmt("Arm920tStep region_%s_%08x(Arm920t *cpu, Arm920tAot *run);\n", kMode[key.second], key.first * PAGE);
+        }
     for (const auto& item : owner) regions.insert(item.first.first);
     auto function = [&](uint32_t page, int mode) -> std::string {
         auto it = owner.find({page, mode});

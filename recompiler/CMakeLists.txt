@@ -146,7 +146,7 @@ list(FILTER _target_files EXCLUDE REGEX "__pycache__")
 add_custom_command(OUTPUT "${_targets_cpp}"
   COMMAND ${CMAKE_COMMAND} "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.." "-DOUT=${_targets_cpp}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_targets.cmake"
-  DEPENDS src/cpu/armv4t/emitter.h src/system/gp32_aot.cpp src/system/gp32_aot_templates.inc include/m0boy/gp32_aot.h ${_target_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_targets.cmake"
+  DEPENDS src/cpu/armv4t/emitter.h src/cpu/armv4t/regions.h src/system/gp32_aot.cpp src/system/gp32_aot_templates.inc include/m0boy/gp32_aot.h ${_target_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_targets.cmake"
   VERBATIM)
 add_library(m0recomp_lib STATIC src/main.cpp src/embedded_targets.cpp src/proc.cpp "${_targets_cpp}")
 # cmake/optimise.cmake (LTO, PGO) and the one-command PGO build travel with every generated host project
