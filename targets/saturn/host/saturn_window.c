@@ -255,6 +255,10 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     if (p.video) {
         s->user = &p;
         const char *vdp1 = getenv("DEEPEEL_SATURN_VDP1_VULKAN");   // "0": software VDP1 rasterizer
+#ifdef SATURN_PORT
+        // a list takes the GPU longer than the CPU at the machine's own resolution, and a port has no time to hide it in
+        if (!vdp1) vdp1 = "0";
+#endif
         if (!vdp1 || strcmp(vdp1, "0")) { s->draw_vdp1 = draw_vdp1; s->access_vdp1 = access_vdp1; }
         fprintf(stderr, "Saturn video: Vulkan\n");
     }

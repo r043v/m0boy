@@ -31,6 +31,11 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
             list(APPEND _saturn_opt -flto)
         endif()
     endif()
+    if(SATURN_PBO AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        # The name of a profile holds the path of its object: without this, a profile made in one build directory is
+        # silently not found by another one
+        list(APPEND _saturn_opt -fprofile-prefix-path=${CMAKE_BINARY_DIR})
+    endif()
     if(SATURN_PBO STREQUAL "GENERATE")
         list(APPEND _saturn_opt -fprofile-generate=${SATURN_PBO_DIR} -fprofile-update=atomic)
     elseif(SATURN_PBO STREQUAL "USE")
