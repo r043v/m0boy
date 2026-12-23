@@ -63,7 +63,7 @@ int main(void)
     corner("first face", list[1][0], 5, 2);
     corner("its bounds", list[1][13], 5, 2);
     corner("new face, joined", list[2][0], 69, 2);
-    corner("new face, free", list[2][1], 106, 4);
+    corner("new face, free corner", list[2][1], 101, 2);   /* with the rest of its face */
     corner("jump", list[3][0], 20, 20);
     /* 30 more than half the pitch: only the way they were going tells the two faces apart */
     smooth_begin(&m, 0);
@@ -71,6 +71,16 @@ int main(void)
     smooth_shapes(&m, list, 2);
     corner("fast, first face", list[0][0], 20, 6);
     corner("fast, second face", list[1][0], 52, 6);
+    /* a face seen from its back is another one, however near: it stays where it is */
+    smooth_begin(&m, 1);
+    quad(list[0], 5, 0, 0, 32);
+    smooth_shapes(&m, list, 1);
+    smooth_begin(&m, 0);
+    quad(list[0], 5, 6, 0, 32);
+    const uint32_t swap[2] = { list[0][0], list[0][3] };
+    list[0][0] = list[0][1]; list[0][1] = swap[0]; list[0][3] = list[0][2]; list[0][2] = swap[1];
+    smooth_shapes(&m, list, 1);
+    corner("turned over", list[0][1], 6, 0);
     scroll(10, 20, 15, 3); scroll(2046, 4, 1, 3); scroll(4, 2046, 1, 3); scroll(0, 1000, 1000, 3);
     scroll(10, 20, 20, 1);                          /* it moves every frame */
     rotation(0x03aa0000, 0x03ac0000, 0x03ab0000); rotation(0, 0x01000000, 0x01000000);

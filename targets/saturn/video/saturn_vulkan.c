@@ -91,7 +91,7 @@ struct SaturnVulkan {
         atomic_uint goal, of[2];                   // dots per side, now and in each frame buffer
         atomic_ullong busy;                        // GPU time, in ns
         uint64_t frame, busy_then;
-        unsigned calm, heavy, patience, raised, shown;
+        unsigned calm, heavy, patience, raised, shown, settle;
         unsigned most;                  // more dots than this would not show in the window; 0 unknown
         VkQueryPool stamps;                        // of the compositions
         int stamped;
@@ -597,16 +597,26 @@ void saturn_vulkan_set_scale(SaturnVulkan *v, unsigned scale)
     atomic_store(&v->load.goal, scale < 1 ? 1 : scale > v->scale ? v->scale : scale);
 }
 
-/* Looks every 20 frames at the part of the machine's time the GPU took.  Two looks in a row above 80 %: fewer dots (one
- * alone is a loading or a change of scene).  Below 55 % for a while: one more per side, to see.  The load at another
- * scale cannot be computed from this one, as a GPU with little to do lowers its clock: x2 and x4 can show the same
- * figure.  Never more than two dots for one of the window: the rest would be drawn to be thrown away.  A step up that had to be undone makes the next one wait twice as long. */
+/* Follows the part of the machine's time the GPU takes.  A GPU with little to do lowers its clock: x2 and x4 can show the
+ * same figure, so only a frame that is truly late counts as too much, and the load at another scale cannot be computed.
+ * More than 130 % over 4 frames: down at once, by as many steps as the dots ask for.  Every 20 frames otherwise: two looks
+ * in a row above 90 %, one step down; below 55 % for a while, one step up, to see.  x1 is a blur in a large window: only
+ * for a GPU late at x2 as well (100 %).  Never more dots than the window has, rounded up (up to x4: twice).  A step up that had to be undone
+ * makes the next one wait twice as long. */
 static void follow_load(SaturnVulkan *v, uint64_t frame)
 {
-    enum { FRAMES = 20, SOON = 3, LATE = 48, KEPT = 30 };
-    const uint64_t frames = frame - v->load.frame;
-    if (frames < FRAMES) return;
-    const uint64_t busy = atomic_load(&v->load.busy), spent = busy - v->load.busy_then;
+    enum { FRAMES = 20, URGENT = 4, SETTLE = 4, SOON = 3, LATE = 48, KEPT = 30 };
+    const uint64_t busy = atomic_load(&v->load.busy);
+    if (v->load.settle) {                               // the frames under way are still at the scale before
+        v->load.settle--;
+        v->load.frame = frame;
+        v->load.busy_then = busy;
+        return;
+    }
+    const uint64_t frames = frame - v->load.frame, spent = busy - v->load.busy_then;
+    if (frames < URGENT) return;
+    const int urgent = frames <= 4 * FRAMES && (double)spent > 1.3 * (double)frames * 1e9 / 60 && atomic_load(&v->load.goal) > 1;
+    if (frames < FRAMES && !urgent) return;
     v->load.frame = frame;
     v->load.busy_then = busy;
     if (frames > 4 * FRAMES || !spent) return;          // a pause, a restored state, or no clock on this GPU
@@ -614,10 +624,12 @@ static void follow_load(SaturnVulkan *v, uint64_t frame)
     const unsigned now = atomic_load(&v->load.goal), most = v->load.most && v->load.most < v->scale ? v->load.most : v->scale;
     unsigned next = now;
     if (v->load.raised && ++v->load.raised > KEPT) v->load.raised = 0, v->load.patience = SOON;     // that step was right
-    v->load.heavy = load > 0.8 ? v->load.heavy + 1 : 0;
+    v->load.heavy = load > (now > 2 ? 0.9 : 1.0) ? v->load.heavy + 1 : 0;
     v->load.calm = load < 0.55 ? v->load.calm + 1 : 0;
-    if (v->load.heavy >= 2 && now > 1) {
-        next = load > 1.6 && now > 2 ? now - 2 : now - 1;
+    if (urgent || (v->load.heavy >= 2 && now > 1)) {
+        next = now - 1;
+        while (urgent && next > 1 && load * next * next > 0.9 * now * now) next--;
+        if (!next || (urgent && now > 2 && next < 2)) next = now > 2 ? 2 : 1;
         if (v->load.raised && v->load.patience < LATE) v->load.patience *= 2;
         v->load.heavy = v->load.raised = 0;
     } else if (now > most) {
@@ -628,6 +640,7 @@ static void follow_load(SaturnVulkan *v, uint64_t frame)
         v->load.raised = 1;
     }
     if (next == now) return;
+    v->load.settle = SETTLE;
     if (v_audit_on()) fprintf(stderr, "audit vulkan scale: frame %llu, GPU %.0f%%, x%u to x%u\n", (unsigned long long)frame, load * 100, now, next);
     saturn_vulkan_set_scale(v, next);
 }
@@ -1062,7 +1075,8 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     const double aspect = 4.0 / 3.0 * (large ? large_width : dimensions[0]) / dimensions[0];
     if (presenting && display_on) {
         const int height = saturn_present_place(&v->present, from_width, from_height, aspect).h;
-        v->load.most = height > 0 ? SDL_max(1u, 2u * (unsigned)height / dimensions[1]) : 0;
+        const unsigned rows = height > 0 ? (unsigned)height : 0;       // up to x4, two dots for one of the window smooth the edges
+        v->load.most = rows ? SDL_max(SDL_max(1u, (rows + dimensions[1] - 1) / dimensions[1]), SDL_min(4u, 2 * rows / dimensions[1])) : 0;
     }
     if (presenting && display_on && v->sharp) {      // only to enlarge, and only a picture that is whole in the window
         const SDL_Rect at = saturn_present_place(&v->present, from_width, from_height, aspect);

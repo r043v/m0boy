@@ -4,9 +4,12 @@
  * they came since the frame before.  No GPU here: lists in, corners out (tests/saturn_smooth_test.c).
  *
  * A shape is found again by its texture, colour, commands and size, then by its place: the nearest to where the shape of
- * before was going.  Corners at the same place move together, so the faces of a model stay joined, those seen for the
- * first time included.  What is not found stays where the new frame has it. */
+ * before was going, when that one has no nearer either.  The faces of a model often look the same, and one takes the place
+ * of another as it turns: a pair that would turn over or bend is not one.  Corners at the same place move together, so
+ * the faces stay joined; a corner nobody knows, or on which they disagree, goes with the others of its shapes.  What is
+ * not found at all stays where the new frame has it. */
 #include "../runtime/saturn_vdp.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,7 +32,7 @@ typedef struct {
     unsigned current;
     int buffer;                                     /* the frame buffer the current frame is drawn in, -1: none yet */
     uint64_t seen, found;
-    struct { uint32_t place, stamp; int x, y, count; } corners[SMOOTH_SLOTS * 2];
+    struct { uint32_t place, stamp; int x, y, count, low[2], high[2], near_x, near_y, near; } corners[SMOOTH_SLOTS * 2];
     uint32_t stamp;
 } Smooth;
 
@@ -67,6 +70,7 @@ static inline unsigned smooth_corner(Smooth *m, SmoothPoint p)
     if (m->corners[at].stamp != m->stamp) {
         m->corners[at].stamp = m->stamp; m->corners[at].place = place;
         m->corners[at].x = m->corners[at].y = m->corners[at].count = 0;
+        m->corners[at].near_x = m->corners[at].near_y = m->corners[at].near = 0;
     }
     return at;
 }
@@ -77,42 +81,123 @@ static inline int smooth_half(int sum, int count)    /* half of the mean, to the
     return sum < 0 ? -half : half;
 }
 
+static inline int smooth_distance(const SmoothShape *now, const SmoothShape *before)
+{
+    int d = 0;
+    for (unsigned c = 0; c < now->corners; c++)
+        d += abs(now->at[c].x - before->at[c].x - before->move[c].x) + abs(now->at[c].y - before->at[c].y - before->move[c].y);
+    return d;
+}
+
+static inline int smooth_area(const SmoothShape *s)  /* twice, signed: which way it is turned */
+{
+    return (s->at[2].x - s->at[0].x) * (s->at[3].y - s->at[1].y) - (s->at[3].x - s->at[1].x) * (s->at[2].y - s->at[0].y);
+}
+
+static inline int smooth_same(const SmoothShape *now, const SmoothShape *before)   /* the same face, a frame later? */
+{
+    int x = 0, y = 0, size = 0;
+    for (unsigned c = 0; c < now->corners; c++) {
+        x += now->at[c].x - before->at[c].x; y += now->at[c].y - before->at[c].y;
+        const int w = abs(now->at[c].x - now->at[0].x), h = abs(now->at[c].y - now->at[0].y);
+        if (w > size) size = w;
+        if (h > size) size = h;
+    }
+    if (now->corners == 4) {
+        const int a = smooth_area(now), b = smooth_area(before);
+        if ((a > 0 && b < 0) || (a < 0 && b > 0)) return 0;
+    }
+    const int most = (size * 3 / 8 > 4 ? size * 3 / 8 : 4) * now->corners;      /* a corner, from the mean move */
+    for (unsigned c = 0; c < now->corners; c++)
+        if (abs((now->at[c].x - before->at[c].x) * now->corners - x) > most || abs((now->at[c].y - before->at[c].y) * now->corners - y) > most) return 0;
+    return 1;
+}
+
+/* One of several alike, `distance` from where it was awaited, the next one at `second`: is it this one, or did this one
+ * leave and the pair is with its neighbour? */
+static inline int smooth_near(const SmoothShape *s, int distance, int second)
+{
+    int size = 0;
+    for (unsigned c = 1; c < s->corners; c++) {
+        const int w = abs(s->at[c].x - s->at[0].x), h = abs(s->at[c].y - s->at[0].y);
+        if (w > size) size = w;
+        if (h > size) size = h;
+    }
+    size *= s->corners;
+    return second == INT_MAX || distance <= size / 2 || (distance <= size + size / 2 && distance < second / 2);
+}
+
+static inline void smooth_vote(Smooth *m, SmoothPoint p, SmoothPoint move)
+{
+    const unsigned k = smooth_corner(m, p);
+    const int to[2] = { move.x, move.y };
+    for (unsigned i = 0; i < 2; i++) {
+        if (!m->corners[k].count || to[i] < m->corners[k].low[i]) m->corners[k].low[i] = to[i];
+        if (!m->corners[k].count || to[i] > m->corners[k].high[i]) m->corners[k].high[i] = to[i];
+    }
+    m->corners[k].x += move.x; m->corners[k].y += move.y; m->corners[k].count++;
+}
+
+static inline int smooth_sure(const Smooth *m, unsigned k)
+{
+    enum { APART = 4 };
+    return m->corners[k].count && m->corners[k].high[0] - m->corners[k].low[0] <= APART && m->corners[k].high[1] - m->corners[k].low[1] <= APART;
+}
+
 /* `count` more shapes of the current frame (at most BATCH_SHAPES of the device), in place: their corners and their bounds
  * become those of the picture between. */
 static inline void smooth_shapes(Smooth *m, uint32_t (*list)[SATURN_VDP1_SHAPE_WORDS], unsigned count)
 {
     SmoothFrame *now = &m->frames[m->current], *before = &m->frames[m->current ^ 1];
     if (!++m->stamp) { memset(m->corners, 0, sizeof m->corners); m->stamp = 1; }
-    for (unsigned i = 0; i < count; i++) {
+    const unsigned start = now->count;
+    for (unsigned i = 0; i < count && now->count < SMOOTH_SHAPES; i++) {
         const uint32_t *w = list[i];
         SmoothShape s = { .corners = w[5] >> 16 == SATURN_VDP1_LINE ? 2 : 4 };
         s.key = smooth_hash(w[4] ^ smooth_hash(w[5] ^ smooth_hash(w[6] ^ smooth_hash(w[7]))));
         for (unsigned c = 0; c < s.corners; c++) s.at[c] = (SmoothPoint){ (int16_t)w[c], (int16_t)(w[c] >> 16) };
-        int best = -1, distance = SMOOTH_FAR * s.corners;
-        for (int o = before->first[s.key % SMOOTH_SLOTS]; o >= 0; o = before->next[o]) {
+        now->next[now->count] = now->first[s.key % SMOOTH_SLOTS];
+        now->first[s.key % SMOOTH_SLOTS] = (int)now->count;
+        now->shapes[now->count++] = s;
+    }
+    m->seen += count;
+    for (unsigned i = start; i < now->count; i++) {
+        SmoothShape *s = &now->shapes[i];
+        int best = -1, distance = SMOOTH_FAR * s->corners, second = INT_MAX;
+        for (int o = before->first[s->key % SMOOTH_SLOTS]; o >= 0; o = before->next[o]) {
             const SmoothShape *b = &before->shapes[o];
-            if (b->key != s.key || before->taken[o]) continue;
-            int d = 0;
-            for (unsigned c = 0; c < s.corners; c++)
-                d += abs(s.at[c].x - b->at[c].x - b->move[c].x) + abs(s.at[c].y - b->at[c].y - b->move[c].y);
-            if (d < distance) { distance = d; best = o; }
+            if (b->key != s->key || before->taken[o]) continue;
+            const int d = smooth_distance(s, b);
+            if (d < distance) { second = best < 0 ? second : distance; distance = d; best = o; }
+            else if (d < second) second = d;
         }
-        m->seen++;
-        if (best >= 0) {
-            m->found++;
-            before->taken[best] = 1;
-            for (unsigned c = 0; c < s.corners; c++) {
-                s.move[c].x = (int16_t)(s.at[c].x - before->shapes[best].at[c].x);
-                s.move[c].y = (int16_t)(s.at[c].y - before->shapes[best].at[c].y);
-                const unsigned k = smooth_corner(m, s.at[c]);
-                m->corners[k].x += s.move[c].x; m->corners[k].y += s.move[c].y; m->corners[k].count++;
-            }
+        if (best < 0 || !smooth_near(s, distance, second)) continue;
+        const SmoothShape *b = &before->shapes[best];
+        for (int o = now->first[s->key % SMOOTH_SLOTS]; o >= (int)start && best >= 0; o = now->next[o])   /* newest first */
+            if (o != (int)i && now->shapes[o].key == s->key && smooth_distance(&now->shapes[o], b) < distance) best = -1;
+        if (best < 0 || !smooth_same(s, b)) continue;
+        m->found++;
+        before->taken[best] = 1;
+        for (unsigned c = 0; c < s->corners; c++) {
+            s->move[c].x = (int16_t)(s->at[c].x - b->at[c].x);
+            s->move[c].y = (int16_t)(s->at[c].y - b->at[c].y);
+            smooth_vote(m, s->at[c], s->move[c]);
         }
-        if (now->count < SMOOTH_SHAPES) {
-            now->next[now->count] = now->first[s.key % SMOOTH_SLOTS];
-            now->first[s.key % SMOOTH_SLOTS] = (int)now->count;
-            now->shapes[now->count++] = s;
+    }
+    for (unsigned i = 0; i < count; i++) {              /* the corners nobody is sure of */
+        const uint32_t *w = list[i];
+        const unsigned corners = w[5] >> 16 == SATURN_VDP1_LINE ? 2 : 4;
+        unsigned at[4], sure = 0;
+        int x = 0, y = 0;
+        for (unsigned c = 0; c < corners; c++) {
+            at[c] = smooth_corner(m, (SmoothPoint){ (int16_t)w[c], (int16_t)(w[c] >> 16) });
+            if (!smooth_sure(m, at[c])) continue;
+            x += m->corners[at[c]].x / m->corners[at[c]].count; y += m->corners[at[c]].y / m->corners[at[c]].count;
+            sure++;
         }
+        if (!sure || sure == corners) continue;
+        for (unsigned c = 0; c < corners; c++)
+            if (!smooth_sure(m, at[c])) { m->corners[at[c]].near_x += x; m->corners[at[c]].near_y += y; m->corners[at[c]].near += (int)sure; }
     }
     for (unsigned i = 0; i < count; i++) {
         uint32_t *w = list[i];
@@ -121,9 +206,10 @@ static inline void smooth_shapes(Smooth *m, uint32_t (*list)[SATURN_VDP1_SHAPE_W
         for (unsigned c = 0; c < corners; c++) {
             SmoothPoint p = { (int16_t)w[c], (int16_t)(w[c] >> 16) };
             const unsigned k = smooth_corner(m, p);
-            if (m->corners[k].count) {
-                p.x = (int16_t)(p.x - smooth_half(m->corners[k].x, m->corners[k].count));
-                p.y = (int16_t)(p.y - smooth_half(m->corners[k].y, m->corners[k].count));
+            const int sure = smooth_sure(m, k), votes = sure ? m->corners[k].count : m->corners[k].near;
+            if (votes) {
+                p.x = (int16_t)(p.x - smooth_half(sure ? m->corners[k].x : m->corners[k].near_x, votes));
+                p.y = (int16_t)(p.y - smooth_half(sure ? m->corners[k].y : m->corners[k].near_y, votes));
             }
             w[c] = (uint16_t)p.x | (uint32_t)(uint16_t)p.y << 16;
             if (p.x < x0) x0 = p.x;

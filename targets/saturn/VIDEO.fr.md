@@ -266,10 +266,13 @@ d'après la charge du GPU (voir « Qualité maximale »). Par défaut : 1, l'ima
 | `SATURN_SMOOTH` | `1` | 60 images par seconde, une trame de latence (`SATURN_SMOOTH=0` pour s'en passer) |
 | `SATURN_UPSCALE` | `1` | l'image est agrandie à la taille de la fenêtre le long de ses contours |
 
-- **Facteur automatique** (`follow_load()`) : le temps GPU est mesuré toutes les 20 trames. Deux mesures de suite au-dessus
-  de 80 % d'une trame font baisser d'un cran, de deux au-dessus de 160 %. La hausse est un essai d'un cran : on n'extrapole
-  pas, car un GPU peu chargé baisse son horloge et paraît plus lent. Un essai raté double l'attente avant le suivant.
-  Il ne dépasse pas 2 points dessinés par point de la fenêtre : au-delà, le travail ne se verrait pas.
+- **Facteur automatique** (`follow_load()`) : le temps GPU est suivi en permanence. Au-dessus de 130 % d'une trame sur 4 trames,
+  il descend tout de suite, d'autant de crans que nécessaire. Sinon, toutes les 20 trames : deux mesures de suite au-dessus de
+  90 % font baisser d'un cran ; sous 55 % pendant un moment, il essaie un cran de plus. On n'extrapole pas la hausse, car un
+  GPU peu chargé baisse son horloge et paraît plus lent. ×1 est flou dans une grande fenêtre : il ne sert que si ×2 dépasse 100 %.
+  Un essai raté double l'attente avant le suivant. Le plafond est un point dessiné par point de la fenêtre, arrondi au-dessus
+  (×5 en 1080 lignes), ou deux jusqu'à ×4 dans une petite fenêtre. Avant, le plafond était de 2 points et la réaction de 40 trames : ×7 atteint dans une grande
+  fenêtre, puis 181 à 224 % à la première scène lourde.
   Le facteur ne change qu'au début d'une image du VDP1 ; ce qu'elle contenait est repris de l'image exacte.
 - **Dernière passe** (`shaders/upscale.comp`) : noyau de 4 × 4 pixels, allongé dans le sens du contour, borné aux quatre
   pixels voisins (pas de halo). Tout se fait sur le GPU, à chaque image, sans texture préparée. Elle ne sert que si l'image
@@ -322,6 +325,11 @@ Un jeu déjà à 60 images par seconde n'est pas touché.
   liste précédente par sa texture, sa couleur, ses modes et sa taille, puis par sa place, en suivant l'élan qu'elle avait. Les
   sommets au même endroit bougent ensemble : les faces d'un modèle restent jointes, y compris celles qui viennent
   d'apparaître. Une forme non retrouvée, ou qui bougerait de plus de 64 points en moyenne, est dessinée à sa place finale.
+- Les faces d'un modèle se ressemblent souvent, et l'une prend la place de l'autre quand il tourne. Une paire n'est donc gardée
+  que si le choix est le meilleur dans les deux sens, si la face ne se retourne pas, ne se déforme pas trop, et si aucune
+  voisine n'est presque aussi proche. Un sommet inconnu, ou sur lequel les faces ne sont pas d'accord, suit le reste de sa face.
+  Avant, une image sur deux montrait des faces tordues (pyramides des notes, objets qui tournent) : 13 images isolées sur
+  9 000 trames filmées dans une fenêtre de 1920 × 1080, puis 1 sur 4 000 après correction.
 - Cette liste intermédiaire est dessinée dans un second jeu de tampons agrandis, avec les mêmes shaders, dans la même
   soumission. Si elle ne tient pas dans les tables, l'image intermédiaire de cette trame est abandonnée.
 - **VDP2** : NiGHTS écrit ses défilements une trame après l'échange du VDP1. Chaque défilement (NBG0 à NBG3) et chaque table
