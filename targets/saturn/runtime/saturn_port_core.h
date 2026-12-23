@@ -430,9 +430,19 @@ static inline int port_divider(const Saturn *s, uint32_t addr, unsigned width)
     return addr - 0xffffff00u < 0x40u && width == 4 && !(addr & 3u) && !s->bus_cache && !s->probe && !s->observe;
 }
 
+/* The cache data array ($80000000, $C0000000) as work memory: inside the CPU, no bus, no device. */
+static inline uint8_t *port_scratch(Saturn *s, uint32_t addr, unsigned width)
+{
+    if ((addr >> 29 | 2u) != 6 || s->bus_cache) return NULL;
+    addr &= ~(uint32_t)(width - 1u);
+    return &s->sh->cache.set[addr >> 4 & 63u].data[addr >> 10 & 3u][addr & 15u];
+}
+
 uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
 {
     port_n.slow_reads++;
+    const uint8_t *scratch = port_scratch(s, addr, width);
+    if (scratch) return port_big(scratch, width);
     if (port_divider(s, addr, width)) {
         s->port.left--;                    /* onchip_read_charge */
         s->sh->cpu.addr_err_pending = 0;
@@ -444,11 +454,6 @@ uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
     const uint8_t *plain = port_plain(s, masked, width);
     if (plain) { port_charge(s, bbus_read_cost(masked)); return port_big(plain, width); }
     if (masked - SATURN_VDP2 <= sizeof s->state.vdp2 - width) { port_charge(s, bbus_read_cost(masked)); return port_big(s->state.vdp2 + (masked - SATURN_VDP2), width); }
-    if (addr >> 29 == 6 || addr >> 29 == 4) {   /* the cache data array, used as work memory */
-        uint32_t v = 0;
-        direct_cache_read(s, addr & ~(width - 1u), width, &v);
-        return v;
-    }
     /* the on-chip block but for its timers does not depend on the devices */
     if (addr < 0xfffffe20u || (addr >= 0xfffffe80u && addr < 0xfffffe90u) || (addr >= 0xffffff80u && addr < 0xffffffb4u)) port_sync(s);
     s->extra_cycles = 0;
@@ -465,6 +470,8 @@ uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
 void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
     port_n.slow_writes++;
+    uint8_t *scratch = port_scratch(s, addr, width);
+    if (scratch) { port_put(scratch, width, value); return; }
     if (port_divider(s, addr, width)) {
         const uint32_t reg = addr & 0x1fu;
         port_put(s->sh->onchip + (addr - 0xfffffe00u), 4, value);
@@ -476,7 +483,6 @@ void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     const uint32_t p = saturn_bus_address(addr) & ~(uint32_t)(width - 1u);
     uint8_t *plain = port_plain(s, p, width);
     if (plain) { port_charge(s, bbus_write_wait(p, width)); port_put(plain, width, value); if (p - SATURN_VDP1 < sizeof s->state.vdp1) saturn_vdp1_stored(s, p - SATURN_VDP1, width); return; }
-    if (addr >> 29 == 6 || addr >> 29 == 4) { direct_cache_write(s, addr & ~(width - 1u), width, value); return; }
     if (p - SATURN_VDP2 < sizeof s->state.vdp2 || p - 0x05f00000u < sizeof s->state.cram) {   /* no device to bring up to date */
         port_charge(s, bbus_write_wait(p, width));
         for (unsigned i = 0; i < width; i++) saturn_poke(s, p + i, (uint8_t)(value >> 8 * (width - 1 - i)));
