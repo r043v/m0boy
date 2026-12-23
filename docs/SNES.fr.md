@@ -180,15 +180,22 @@ recompilateur.
   Avec `--explore`, les nouveaux couples PC et contexte, les premiers accès
   physiques par type et les types de transfert comptent dans le score de
   recherche. Le profil de recompilation reste celui du S-CPU.
-- **Nouvelles puces de cartouche** : SPC7110 + Epson RTC-4513 (`snes_spc7110.c`),
-  OBC-1 (`snes_obc1.c`), S-RTC (`snes_srtc.c`), Cx4 (`snes_cx4.c`), DSP-2
-  (`snes_dsp2.c`), DSP-4 (`snes_dsp4.c`, `snes_dsp4.h`) et SETA ST010/ST011
-  (`snes_st0010.c`) sont auto-détectées depuis l'en-tête (et le titre pour
-  DSP-2/4 et Cx4) et branchées sur le bus par `snes_init`, sans changer sa
-  signature publique. Leurs tests synthétiques sont dans
-  `extra_mappers_test` (`tests/test_snes_runtime.c`) ; aucune ROM réelle de
-  ces puces n'a été rejouée localement, et DSP-3/ST018 restent détectés sans
-  être émulés.
+- **Autres puces de cartouche** : SPC7110 (`snes_spc7110.c`), horloges Epson
+  RTC-4513 et Sharp S-RTC (`snes_rtc.c`), OBC-1 (`snes_obc1.c`), Cx4
+  (`snes_cx4.c`), et les puces NEC DSP-2, DSP-3, DSP-4, ST010 et ST011
+  (`snes_upd.c`) sont détectées par `snes_init` depuis l'en-tête (et le titre
+  pour les DSP-n et le Cx4). Elles sont écrites d'après la documentation
+  matérielle « fullsnes ». Le Cx4 et les puces NEC sont de vrais processeurs
+  émulés, sans réécriture de leurs commandes : le Cx4 exécute le programme de
+  la cartouche, les puces NEC celui de leur **firmware, que l'utilisateur
+  fournit** (`--firmware FICHIER`, `$SNES_FIRMWARE`, `dsp2.rom`, `dsp3.rom`,
+  `dsp4.rom`, `st010.rom` ou `st011.rom` à côté de l'image, ou collé à la fin
+  du dump). Sans lui la puce ne répond pas, et l'hôte le dit. Le ST018 est
+  détecté sans être émulé.
+  Tests : `extra_mappers_test`, `spc7110_stream_test` (les trois exemples de
+  flux de fullsnes), `cx4_test` et `upd_test` (petits programmes), sur données
+  synthétiques. **Aucun jeu utilisant ces puces n'a été exécuté**, faute de
+  ROM et de firmware locaux ; leurs durées réelles sont inconnues.
 - **S-DD1** : le type d'en-tête $4x attache le décompresseur de Star Ocean et
   de Street Fighter Alpha 2 (`snes_sdd1.c`). Ses registres $4800-$4807
   (banques $00-$3F/$80-$BF) activent les canaux DMA et choisissent les quatre
@@ -200,6 +207,9 @@ recompilateur.
   recompilateur ne replie plus les constantes ROM d'une cartouche S-DD1.
   Vérifié sur Star Ocean : la VRAM à la trame 1800 diffère de la référence
   bsnes de 53 octets sur 65 536, et l'écran n'est plus noir.
+  Réécriture du 23 décembre 2026 comparée à la version précédente : sur les
+  12 000 premières trames du film Star Ocean 493M, WRAM, VRAM, A-RAM, OAM,
+  CGRAM et registres S-CPU, S-SMP et S-DSP sont identiques à chaque trame.
 - **Timing du bus** : le DMA général et le HDMA volent leur temps de bus au
   CPU, compté en cycles maîtres (DMA : 18 de démarrage, 8 par canal, 8 par
   octet ; HDMA : 18 par ligne, 8 par canal, 8 par octet, 16 par pointeur

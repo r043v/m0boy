@@ -1,591 +1,467 @@
-/* The S-DSP: the blargg SPC_DSP state machine (snes_spc 0.9.0, as used
- * by the compatibility profile), ported clock for clock.  Eight BRR voices
- * with the ADSR/GAIN envelopes, the pitch counters, the gaussian
- * interpolation, the noise generator, the echo FIR/feedback/ring buffer and
- * the main/echo output mixing.  One call to snes_dsp_sample() runs the 32
- * DSP clocks of a 32 kHz sample. */
+/* The S-DSP, the sound generator of the SNES audio unit.
+ *
+ * Written from the hardware description in Martin Korth's "fullsnes" (BRR,
+ * pitch, envelope, echo and low level timing chapters).  The chip spreads one
+ * 32 kHz stereo sample over 32 clocks, T0 to T31, and this file keeps that
+ * chart: each clock does the memory and register accesses the chart gives it,
+ * so a program that polls ENVX, OUTX or ENDX, or that shares its RAM with the
+ * echo buffer, sees them change at the right clock.
+ *
+ * A voice passes through six steps, one clock apart:
+ *   DIRECTORY  the sample's address, pitch low, ADSR1
+ *   HEADER     pitch high, the BRR header and first data byte
+ *   LEVEL      interpolation, envelope, key on and key off
+ *   LEFT       left volume; the next four BRR samples when they are due
+ *   RIGHT      right volume; the end flag
+ *   then ENDX, OUTX and ENVX are published one clock apart.
+ * HEADER and LEVEL share a clock except for voice 0, whose accesses are spread
+ * around those of the echo unit (pitch at T23, header at T26, level at T31). */
 #include "snes.h"
 
-#include <string.h>
 #include <stddef.h>
+#include <string.h>
 
-#define DSP_RAM (machine.smp.ram)
-#define REG(n) (d->regs[(n)])
-#define VREG(v, r) (d->regs[(v) * 0x10 + (r)])
-#define VREG_PTR(v, r) (&d->regs[(v) * 0x10 + (r)])
+enum { R_VOLL, R_VOLR, R_PITCHL, R_PITCHH, R_SRCN, R_ADSR1, R_ADSR2, R_GAIN, R_ENVX, R_OUTX };
+enum {
+    R_MVOLL = 0x0C, R_MVOLR = 0x1C, R_EVOLL = 0x2C, R_EVOLR = 0x3C,
+    R_KON = 0x4C, R_KOFF = 0x5C, R_FLG = 0x6C, R_ENDX = 0x7C,
+    R_EFB = 0x0D, R_PMON = 0x2D, R_NON = 0x3D, R_EON = 0x4D,
+    R_DIR = 0x5D, R_ESA = 0x6D, R_EDL = 0x7D, R_FIR = 0x0F
+};
+enum { ENV_RELEASE, ENV_ATTACK, ENV_DECAY, ENV_SUSTAIN };
+enum { KEY_ON_SAMPLES = 5, GROUP = 0x4000 /* four samples of pitch counter */ };
 
-enum { env_release, env_attack, env_decay, env_sustain };
-enum { brr_buf_size = 12, brr_block_size = 9, echo_hist_size = 8 };
-
-static const int16_t gauss_table[512] = {
-
-     0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-     1,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1,    2,    2,    2,    2,    2,
-     2,    2,    3,    3,    3,    3,    3,    4,    4,    4,    4,    4,    5,    5,    5,    5,
-     6,    6,    6,    6,    7,    7,    7,    8,    8,    8,    9,    9,    9,   10,   10,   10,
-    11,   11,   11,   12,   12,   13,   13,   14,   14,   15,   15,   15,   16,   16,   17,   17,
-    18,   19,   19,   20,   20,   21,   21,   22,   23,   23,   24,   24,   25,   26,   27,   27,
-    28,   29,   29,   30,   31,   32,   32,   33,   34,   35,   36,   36,   37,   38,   39,   40,
-    41,   42,   43,   44,   45,   46,   47,   48,   49,   50,   51,   52,   53,   54,   55,   56,
-    58,   59,   60,   61,   62,   64,   65,   66,   67,   69,   70,   71,   73,   74,   76,   77,
-    78,   80,   81,   83,   84,   86,   87,   89,   90,   92,   94,   95,   97,   99,  100,  102,
-   104,  106,  107,  109,  111,  113,  115,  117,  118,  120,  122,  124,  126,  128,  130,  132,
-   134,  137,  139,  141,  143,  145,  147,  150,  152,  154,  156,  159,  161,  163,  166,  168,
-   171,  173,  175,  178,  180,  183,  186,  188,  191,  193,  196,  199,  201,  204,  207,  210,
-   212,  215,  218,  221,  224,  227,  230,  233,  236,  239,  242,  245,  248,  251,  254,  257,
-   260,  263,  267,  270,  273,  276,  280,  283,  286,  290,  293,  297,  300,  304,  307,  311,
-   314,  318,  321,  325,  328,  332,  336,  339,  343,  347,  351,  354,  358,  362,  366,  370,
-   374,  378,  381,  385,  389,  393,  397,  401,  405,  410,  414,  418,  422,  426,  430,  434,
-   439,  443,  447,  451,  456,  460,  464,  469,  473,  477,  482,  486,  491,  495,  499,  504,
-   508,  513,  517,  522,  527,  531,  536,  540,  545,  550,  554,  559,  563,  568,  573,  577,
-   582,  587,  592,  596,  601,  606,  611,  615,  620,  625,  630,  635,  640,  644,  649,  654,
-   659,  664,  669,  674,  678,  683,  688,  693,  698,  703,  708,  713,  718,  723,  728,  732,
-   737,  742,  747,  752,  757,  762,  767,  772,  777,  782,  787,  792,  797,  802,  806,  811,
-   816,  821,  826,  831,  836,  841,  846,  851,  855,  860,  865,  870,  875,  880,  884,  889,
-   894,  899,  904,  908,  913,  918,  923,  927,  932,  937,  941,  946,  951,  955,  960,  965,
-   969,  974,  978,  983,  988,  992,  997, 1001, 1005, 1010, 1014, 1019, 1023, 1027, 1032, 1036,
-  1040, 1045, 1049, 1053, 1057, 1061, 1066, 1070, 1074, 1078, 1082, 1086, 1090, 1094, 1098, 1102,
-  1106, 1109, 1113, 1117, 1121, 1125, 1128, 1132, 1136, 1139, 1143, 1146, 1150, 1153, 1157, 1160,
-  1164, 1167, 1170, 1174, 1177, 1180, 1183, 1186, 1190, 1193, 1196, 1199, 1202, 1205, 1207, 1210,
-  1213, 1216, 1219, 1221, 1224, 1227, 1229, 1232, 1234, 1237, 1239, 1241, 1244, 1246, 1248, 1251,
-  1253, 1255, 1257, 1259, 1261, 1263, 1265, 1267, 1269, 1270, 1272, 1274, 1275, 1277, 1279, 1280,
-  1282, 1283, 1284, 1286, 1287, 1288, 1290, 1291, 1292, 1293, 1294, 1295, 1296, 1297, 1297, 1298,
-  1299, 1300, 1300, 1301, 1302, 1302, 1303, 1303, 1303, 1304, 1304, 1304, 1304, 1304, 1305, 1305,
+static const int16_t gauss[512] = {
+#include "snes_dsp_gauss.inc"
 };
 
-static inline int clamp16(int io) {
-    if ((int16_t)io != io) io = (io >> 31) ^ 0x7FFF;
-    return io;
-}
+/* The 31 envelope and noise periods are 1, 3 or 5 times a power of two.  Three
+ * down counters cover the families; these tables give, for each counter value,
+ * the set of rates that step (bit n = rate n). */
+#define PERIOD1 2048
+#define PERIOD3 1536
+#define PERIOD5 1280
+static uint32_t due1[PERIOD1], due3[PERIOD3], due5[PERIOD5];
 
-static int get_le16sa(const uint8_t *p) {
-    return (int16_t)(unsigned)(p[0] | p[1] << 8);
-}
-
-static void set_le16(uint8_t *p, int v) {
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-}
-
-/* universal counters (counter_rates / counter_offsets of SPC_DSP.cpp) */
-#define SIMPLE_COUNTER_RANGE (2048 * 5 * 3)
-static const unsigned counter_rates[32] = {
-    SIMPLE_COUNTER_RANGE + 1, /* never fires */
-    2048, 1536,
-    1280, 1024, 768,
-    640, 512, 384,
-    320, 256, 192,
-    160, 128, 96,
-    80, 64, 48,
-    40, 32, 24,
-    20, 16, 12,
-    10, 8, 6,
-    5, 4, 3,
-    2,
-    1
-};
-static const unsigned counter_offsets[32] = {
-    1, 0, 1040,
-    536, 0, 1040,
-    536, 0, 1040,
-    536, 0, 1040,
-    536, 0, 1040,
-    536, 0, 1040,
-    536, 0, 1040,
-    536, 0, 1040,
-    536, 0, 1040,
-    536, 0, 1040,
-    0,
-    0
-};
-static inline void init_counter(snes_dsp_t *d) { d->counter = 0; }
-static inline void run_counters(snes_dsp_t *d) {
-    if (--d->counter < 0) d->counter = SIMPLE_COUNTER_RANGE - 1;
-}
-static inline unsigned read_counter(snes_dsp_t *d, int rate) {
-    return ((unsigned)d->counter + counter_offsets[rate]) % counter_rates[rate];
-}
-
-
-/* ---- reset/load ---- */
-
-void snes_dsp_reset(void) {
-    snes_dsp_t *d = &machine.dsp;
-    const size_t keep = offsetof(snes_dsp_t, ring);
-    memset(d, 0, keep);
-    d->regs[0x6C] = 0xE0; /* initial_regs: only FLG is non-zero */
-    for (unsigned i = 0; i < 8; i++) {
-        d->voice[i].brr_offset = 1;
-        d->voice[i].vbit = 1 << i;
+static void build_rate_tables(void) {
+    if (due1[0]) return;
+    /* rates 1, 2, 3 are 2048, 1536, 1280; every third rate halves the period */
+    for (unsigned rate = 1; rate <= 30; rate++) {
+        const unsigned family = (rate - 1) % 3, halvings = (rate - 1) / 3;
+        uint32_t *table = family == 0 ? due1 : family == 1 ? due3 : due5;
+        const unsigned size = family == 0 ? PERIOD1 : family == 1 ? PERIOD3 : PERIOD5;
+        unsigned step = size >> halvings;
+        for (unsigned at = 0; at < size; at += step) table[at] |= 1u << rate;
     }
-    d->new_kon = d->regs[0x4C];
-    d->t_dir = d->regs[0x5D];
-    d->t_esa = d->regs[0x6D];
-    /* soft_reset_common */
-    d->noise = 0x4000;
-    d->echo_hist_pos = 0;
-    d->every_other_sample = 1;
-    d->echo_offset = 0;
-    d->phase = 0;
-    init_counter(d);
+    for (unsigned at = 0; at < PERIOD1; at++) due1[at] |= 1u << 31; /* every sample */
 }
 
-void snes_dsp_soft_reset(void) {
-    snes_dsp_t *d = &machine.dsp;
-    d->regs[0x6C] = 0xE0;
-    d->noise = 0x4000;
-    d->echo_hist_pos = 0;
-    d->every_other_sample = 1;
-    d->echo_offset = 0;
-    d->phase = 0;
-    init_counter(d);
+static inline int clamp16(int v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : v; }
+static inline int8_t sreg(const snes_dsp_t *d, unsigned at) { return (int8_t)d->regs[at]; }
+static inline uint8_t aram(unsigned at) { return machine.smp.ram[at & 0xFFFF]; }
+static inline unsigned aram16(unsigned at) { return aram(at) | (unsigned)aram(at + 1) << 8; }
+
+/* ---- a yielded SMP instruction is run again: undo what the DSP did ---- */
+
+#define CORE_BYTES offsetof(snes_dsp_t, ring)
+static struct {
+    uint8_t core[CORE_BYTES];
+    uint16_t ring_w;
+    unsigned writes;
+    struct { uint16_t at; uint8_t old; } echo[16];
+} undo;
+
+void snes_dsp_snapshot(void) {
+    memcpy(undo.core, &machine.dsp, CORE_BYTES);
+    undo.ring_w = machine.dsp.ring_w;
+    undo.writes = 0;
 }
+
+void snes_dsp_restore(void) {
+    while (undo.writes) {
+        undo.writes--;
+        machine.smp.ram[undo.echo[undo.writes].at] = undo.echo[undo.writes].old;
+    }
+    memcpy(&machine.dsp, undo.core, CORE_BYTES);
+    machine.dsp.ring_w = undo.ring_w;
+}
+
+static void echo_store(unsigned at, uint8_t v) {
+    at &= 0xFFFF;
+    if (undo.writes < sizeof undo.echo / sizeof *undo.echo) {
+        undo.echo[undo.writes].at = (uint16_t)at;
+        undo.echo[undo.writes++].old = machine.smp.ram[at];
+    }
+    machine.smp.ram[at] = v;
+}
+
+/* ---- voices ---- */
+
+/* Four BRR nibbles become four samples.  Samples are held doubled (bit 0
+ * clear): the chip has 15 bits and lets the sixteenth fall off. */
+static void brr_decode_group(snes_dsp_voice_t *v, unsigned header, unsigned data) {
+    const unsigned shift = header >> 4, filter = header >> 2 & 3;
+    int old = v->sample[(v->oldest + 11) % 12] >> 1;
+    int older = v->sample[(v->oldest + 10) % 12] >> 1;
+    for (unsigned i = 0; i < 4; i++, data <<= 4) {
+        const int nibble = (int16_t)(data & 0xFFFF) >> 12;
+        int s = shift <= 12 ? nibble * (1 << shift) >> 1 : nibble < 0 ? -0x800 : 0;
+        switch (filter) {
+        case 1: s += old + (-old >> 4); break;
+        case 2: s += old * 2 + (old * -3 >> 5) - older + (older >> 4); break;
+        case 3: s += old * 2 + (old * -13 >> 6) - older + (older * 3 >> 4); break;
+        default: break;
+        }
+        older = old;
+        v->sample[v->oldest + i] = (int16_t)(clamp16(s) * 2);
+        old = v->sample[v->oldest + i] >> 1;
+    }
+    v->oldest = v->oldest == 8 ? 0 : (uint8_t)(v->oldest + 4);
+}
+
+static int interpolate(const snes_dsp_voice_t *v) {
+    const unsigned index = v->position >> 4 & 0xFF;
+    unsigned at = v->oldest + (v->position >> 12);
+    int tap[4];
+    for (unsigned i = 0; i < 4; i++, at++) tap[i] = v->sample[at >= 12 ? at - 12 : at];
+    /* only the last addition saturates; the ones before wrap at 16 bits */
+    int sum = gauss[0xFF - index] * tap[0] >> 11;
+    sum += gauss[0x1FF - index] * tap[1] >> 11;
+    sum += gauss[0x100 + index] * tap[2] >> 11;
+    sum = (int16_t)sum + (gauss[index] * tap[3] >> 11);
+    return clamp16(sum) & ~1;
+}
+
+static void envelope_step(snes_dsp_t *d, snes_dsp_voice_t *v, const uint8_t *r) {
+    if (v->phase == ENV_RELEASE) {
+        v->level = (int16_t)(v->level > 8 ? v->level - 8 : 0);
+        return;
+    }
+    const int decrease = -((v->level - 1) >> 8) - 1;
+    int level = v->level;
+    unsigned rate, control;
+    if (d->adsr1 & 0x80) {
+        control = r[R_ADSR2];
+        if (v->phase == ENV_ATTACK) {
+            rate = (d->adsr1 & 15u) * 2 + 1;
+            level += rate == 31 ? 0x400 : 0x20;
+        } else {
+            rate = v->phase == ENV_DECAY ? (d->adsr1 >> 4 & 7u) * 2 + 16 : control & 31u;
+            level += decrease;
+        }
+    } else {
+        control = r[R_GAIN];
+        rate = control & 31u;
+        switch (control >> 5) {
+        case 4: level -= 0x20; break;
+        case 5: level += decrease; break;
+        case 6: level += 0x20; break;
+        case 7: level += (unsigned)v->unclipped < 0x600 ? 0x20 : 8; break;
+        default: level = (int)control << 4; rate = 31; break;
+        }
+    }
+    /* the phase follows the computed level even when the rate holds it back */
+    if (v->phase == ENV_DECAY && level >> 8 == (int)(control >> 5)) v->phase = ENV_SUSTAIN;
+    v->unclipped = (int16_t)level;
+    if (level < 0 || level > 0x7FF) {
+        level = level < 0 ? 0 : 0x7FF;
+        if (v->phase == ENV_ATTACK) v->phase = ENV_DECAY;
+    }
+    if (d->due >> rate & 1u) v->level = (int16_t)level;
+}
+
+static void voice_directory(snes_dsp_t *d, unsigned n) {
+    const unsigned entry = d->entry;
+    /* the start address while the voice is being keyed on, else the loop */
+    d->next_block = (uint16_t)aram16(d->voice[n].key_on ? entry : entry + 2);
+    d->adsr1 = d->regs[n << 4 | R_ADSR1];
+    d->pitch = d->regs[n << 4 | R_PITCHL];
+}
+
+static void voice_pitch(snes_dsp_t *d, unsigned n) {
+    d->pitch |= (uint16_t)((d->regs[n << 4 | R_PITCHH] & 0x3F) << 8);
+}
+
+static void voice_header(snes_dsp_t *d, unsigned n) {
+    const snes_dsp_voice_t *v = &d->voice[n];
+    d->header = aram(v->block);
+    d->data = aram(v->block + v->offset);
+}
+
+static void voice_level(snes_dsp_t *d, unsigned n) {
+    snes_dsp_voice_t *v = &d->voice[n];
+    const unsigned bit = 1u << n;
+    int step = d->pitch;
+    if (d->pmon & bit) step += (d->output >> 5) * step >> 10; /* the voice before */
+
+    if (v->key_on) {
+        if (v->key_on == KEY_ON_SAMPLES) {
+            v->block = d->next_block;
+            v->offset = 1;
+            v->oldest = 0;
+            d->header = 0;
+        }
+        v->level = v->unclipped = 0;
+        /* silent samples 2 to 4 fetch the first twelve samples */
+        v->key_on--;
+        v->position = v->key_on & 3 ? GROUP : 0;
+        step = 0;
+    }
+    d->step = (uint16_t)step;
+
+    const int wave = d->non & bit ? (int16_t)(d->noise * 2) : interpolate(v);
+    d->output = (int16_t)((wave * v->level >> 11) & ~1);
+    v->envx = (uint8_t)(v->level >> 4);
+
+    /* soft reset, or a block marked end without loop: silence at once */
+    if (d->regs[R_FLG] & 0x80 || (d->header & 3) == 1) {
+        v->phase = ENV_RELEASE;
+        v->level = 0;
+    }
+    if (d->key_poll) {
+        if (d->koff & bit) v->phase = ENV_RELEASE;
+        if (d->kon & bit) {
+            v->key_on = KEY_ON_SAMPLES;
+            v->phase = ENV_ATTACK;
+        }
+    }
+    if (!v->key_on) envelope_step(d, v, d->regs + (n << 4));
+}
+
+static void voice_mix(snes_dsp_t *d, unsigned n, unsigned side) {
+    const int amp = d->output * sreg(d, n << 4 | side) >> 7;
+    d->mix[side] = (int16_t)clamp16(d->mix[side] + amp);
+    if (d->eon >> n & 1) d->echo_mix[side] = (int16_t)clamp16(d->echo_mix[side] + amp);
+}
+
+static void voice_left(snes_dsp_t *d, unsigned n) {
+    snes_dsp_voice_t *v = &d->voice[n];
+    voice_mix(d, n, 0);
+    d->ended = 0;
+    if (v->position >= GROUP) {
+        brr_decode_group(v, d->header, (unsigned)d->data << 8 | aram(v->block + v->offset + 1));
+        v->offset += 2;
+        if (v->offset == 9) {
+            v->offset = 1;
+            v->block += 9;
+            if (d->header & 1) {
+                v->block = d->next_block;
+                d->ended = 1;
+            }
+        }
+    }
+    const unsigned position = (v->position & (GROUP - 1)) + d->step;
+    v->position = (uint16_t)(position > 0x7FFF ? 0x7FFF : position);
+}
+
+static void voice_right(snes_dsp_t *d, unsigned n) {
+    voice_mix(d, n, 1);
+    d->endx = (uint8_t)(d->regs[R_ENDX] | d->ended << n);
+    if (d->voice[n].key_on == KEY_ON_SAMPLES) d->endx &= (uint8_t)~(1u << n);
+}
+
+/* ---- echo and output ---- */
+
+static void echo_read(snes_dsp_t *d, unsigned side) {
+    const int s = (int16_t)aram16(d->echo_address + side * 2u);
+    d->history[side][d->history_at] = (int16_t)(s >> 1);
+}
+
+/* tap 0 weighs the oldest of the eight samples, tap 7 the newest */
+static void fir_tap(snes_dsp_t *d, unsigned tap) {
+    for (unsigned side = 0; side < 2; side++) {
+        const int part = d->history[side][(d->history_at + 1 + tap) & 7] *
+                         sreg(d, R_FIR + tap * 0x10) >> 6;
+        d->fir[side] = tap < 7 ? (int16_t)(d->fir[side] + part)
+                               : (int16_t)(clamp16(d->fir[side] + part) & ~1);
+    }
+}
+
+static void output_side(snes_dsp_t *d, unsigned side) {
+    const int dry = (int16_t)(d->mix[side] * sreg(d, R_MVOLL + side * 0x10) >> 7);
+    const int wet = (int16_t)(d->fir[side] * sreg(d, R_EVOLL + side * 0x10) >> 7);
+    d->out[side] = (int16_t)clamp16(dry + wet);
+}
+
+static void echo_feedback(snes_dsp_t *d, unsigned side) {
+    const int back = (int16_t)(d->fir[side] * sreg(d, R_EFB) >> 7);
+    d->echo_mix[side] = (int16_t)(clamp16(d->echo_mix[side] + back) & ~1);
+}
+
+static void echo_write(snes_dsp_t *d, unsigned side) {
+    if (!(d->echo_off & 0x20)) {
+        const uint16_t s = (uint16_t)d->echo_mix[side];
+        echo_store(d->echo_address + side * 2u, (uint8_t)s);
+        echo_store(d->echo_address + side * 2u + 1, (uint8_t)(s >> 8));
+    }
+    d->echo_mix[side] = 0;
+}
+
+static void echo_advance(snes_dsp_t *d) {
+    /* a new EDL only counts when the ring starts over */
+    if (!d->echo_at) d->echo_size = (uint16_t)((d->regs[R_EDL] & 15) * 0x800);
+    d->echo_at = (uint16_t)(d->echo_at + 4);
+    if (d->echo_at >= d->echo_size) d->echo_at = 0;
+}
+
+static void push_output(snes_dsp_t *d) {
+    const int muted = d->regs[R_FLG] & 0x40;
+    for (unsigned side = 0; side < 2; side++) {
+        d->ring[d->ring_w] = muted ? 0 : d->out[side];
+        d->ring_w = (d->ring_w + 1) & 8191;
+        d->mix[side] = 0;
+    }
+}
+
+static void rates_advance(snes_dsp_t *d) {
+    d->count1 = d->count1 ? d->count1 - 1 : PERIOD1 - 1;
+    d->count3 = d->count3 ? d->count3 - 1 : PERIOD3 - 1;
+    d->count5 = d->count5 ? d->count5 - 1 : PERIOD5 - 1;
+    d->due = due1[d->count1] | due3[d->count3] | due5[d->count5];
+    if (d->due >> (d->regs[R_FLG] & 31) & 1u)
+        d->noise = (uint16_t)(d->noise >> 1 | ((d->noise ^ d->noise >> 1) & 1) << 14);
+}
+
+/* ---- the clock ---- */
+
+/* what voices 0 to 7 do at each clock: the voice for each step, or -1 */
+typedef struct { int8_t directory, pitch, header, level, left, right, endx, outx, envx, srcn; } slot_t;
+static slot_t chart[32];
+
+static void build_chart(void) {
+    memset(chart, -1, sizeof chart);
+    for (int n = 0; n < 8; n++) {
+        const unsigned at = n ? (unsigned)n * 3 - 2 : 22;
+        const unsigned level = n ? at + 1 : 31;
+        chart[at].directory = (int8_t)n;
+        chart[at + 1].pitch = (int8_t)n;
+        chart[n ? at + 1 : 26].header = (int8_t)n;
+        chart[level].level = (int8_t)n;
+        chart[(level + 1) & 31].left = (int8_t)n;
+        chart[(level + 2) & 31].right = (int8_t)n;
+        chart[(level + 4) & 31].endx = (int8_t)n;
+        chart[(level + 5) & 31].outx = (int8_t)n;
+        chart[(level + 6) & 31].envx = (int8_t)n;
+        chart[n == 1 ? 21 : (at - 4) & 31].srcn = (int8_t)n;
+    }
+}
+
+void snes_dsp_clock(void) {
+    snes_dsp_t *d = &machine.dsp;
+    const unsigned t = d->clock;
+    const slot_t *s = &chart[t];
+    d->clock = (uint8_t)((t + 1) & 31);
+
+    /* published values first: they were computed clocks ago */
+    if (s->envx >= 0) d->regs[s->envx << 4 | R_ENVX] = d->envx;
+    if (s->outx >= 0) d->regs[s->outx << 4 | R_OUTX] = d->outx;
+    if (s->endx >= 0) {
+        d->regs[R_ENDX] = d->endx;
+        d->envx = d->voice[s->endx].envx;
+    }
+    /* OUTX leaves the voice one clock after its right volume, just before the
+     * next voice's level replaces the shared output */
+    if (chart[(t + 31) & 31].right >= 0) d->outx = (uint8_t)(d->output >> 8);
+    if (s->right >= 0) voice_right(d, (unsigned)s->right);
+    if (s->left >= 0) voice_left(d, (unsigned)s->left);
+
+    switch (t) {
+    case 23:
+        d->history_at = (d->history_at + 1) & 7;
+        d->echo_address = (uint16_t)(d->esa * 0x100u + d->echo_at);
+        echo_read(d, 0);
+        d->fir[0] = d->fir[1] = 0;
+        fir_tap(d, 0);
+        break;
+    case 24:
+        echo_read(d, 1);
+        fir_tap(d, 1);
+        fir_tap(d, 2);
+        break;
+    case 25: for (unsigned tap = 3; tap < 6; tap++) fir_tap(d, tap); break;
+    case 26: fir_tap(d, 6); fir_tap(d, 7); break;
+    case 27: /* EFB is read once, for both sides */
+        output_side(d, 0);
+        echo_feedback(d, 0);
+        echo_feedback(d, 1);
+        break;
+    case 28:
+        output_side(d, 1);
+        push_output(d);
+        d->pmon = d->regs[R_PMON] & 0xFE;
+        break;
+    case 29:
+        d->non = d->regs[R_NON];
+        d->eon = d->regs[R_EON];
+        d->dir = d->regs[R_DIR];
+        d->echo_off = d->regs[R_FLG];
+        break;
+    case 30:
+        /* keys are polled every other sample; a KON is forgotten once served */
+        d->key_poll ^= 1;
+        if (d->key_poll) d->kon_written &= (uint8_t)~d->kon;
+        d->esa = d->regs[R_ESA];
+        echo_advance(d);
+        echo_write(d, 0);
+        d->echo_off = d->regs[R_FLG];
+        break;
+    case 31:
+        if (d->key_poll) {
+            d->kon = d->kon_written;
+            d->koff = d->regs[R_KOFF];
+        }
+        rates_advance(d);
+        echo_write(d, 1);
+        break;
+    default: break;
+    }
+
+    if (s->pitch >= 0) voice_pitch(d, (unsigned)s->pitch);
+    if (s->header >= 0) voice_header(d, (unsigned)s->header);
+    if (s->level >= 0) voice_level(d, (unsigned)s->level);
+    if (s->directory >= 0) voice_directory(d, (unsigned)s->directory);
+    if (s->srcn >= 0) {
+        /* reading the next voice's SRCN turns the one held into an address */
+        d->entry = (uint16_t)(d->dir * 0x100u + d->srcn * 4u);
+        d->srcn = d->regs[s->srcn << 4 | R_SRCN];
+    }
+}
+
+void snes_dsp_sample(void) {
+    for (unsigned i = 0; i < 32; i++) snes_dsp_clock();
+}
+
+/* ---- the S-SMP's side ($F2/$F3) ---- */
+
+uint8_t snes_dsp_read(uint8_t at) { return machine.dsp.regs[at & 0x7F]; }
 
 void snes_dsp_write(uint8_t at, uint8_t v) {
     snes_dsp_t *d = &machine.dsp;
-    at &= 0x7F;
+    if (at & 0x80) return; /* the upper half only mirrors reads */
     d->regs[at] = v;
-    switch (at & 0x0F) {
-    case 0x08: /* ENVX */
-        d->envx_buf = v;
-        break;
-    case 0x09: /* OUTX */
-        d->outx_buf = v;
-        break;
-    case 0x0C:
-        if (at == 0x4C) d->new_kon = v; /* KON */
-        if (at == 0x7C) { /* ENDX: always cleared */
-            d->endx_buf = 0;
-            d->regs[0x7C] = 0;
-        }
-        break;
-    }
+    if (at == R_KON) d->kon_written = v;
+    else if (at == R_ENDX) d->regs[R_ENDX] = d->endx = 0; /* any write clears it */
+    else if ((at & 15) == R_ENVX) d->envx = v; /* a value on its way out is lost */
+    else if ((at & 15) == R_OUTX) d->outx = v;
 }
 
-uint8_t snes_dsp_read(uint8_t at) {
+/* the reset line: everything stops, but the register file keeps its bytes */
+void snes_dsp_soft_reset(void) {
     snes_dsp_t *d = &machine.dsp;
-    return d->regs[at & 0x7F];
+    d->regs[R_FLG] = 0xE0;
+    d->noise = 0x4000;
+    d->key_poll = 1;
+    d->echo_at = 0;
+    d->history_at = 0;
+    d->clock = 1;
 }
 
-/* ---- voice helpers ---- */
-
-static int interpolate(snes_dsp_t *d, const snes_dsp_voice_t *v) {
-    const int offset = (v->interp_pos >> 4) & 0xFF;
-    const int16_t *fwd = gauss_table + 255 - offset;
-    const int16_t *rev = gauss_table + offset;
-    const int *in = &v->buf[(v->interp_pos >> 12) + v->buf_pos];
-    int out = (fwd[0] * in[0]) >> 11;
-    out += (fwd[256] * in[1]) >> 11;
-    out += (rev[256] * in[2]) >> 11;
-    out = (int16_t)out;
-    out += (rev[0] * in[3]) >> 11;
-    out = clamp16(out);
-    out &= ~1;
-    return out;
-}
-
-static void run_envelope(snes_dsp_t *d, int vi) {
-    snes_dsp_voice_t *v = &d->voice[vi];
-    int env = v->env;
-    if (v->env_mode == env_release) {
-        if ((env -= 0x8) < 0) env = 0;
-        v->env = env;
-    } else {
-        int rate;
-        int env_data = VREG(vi, 0x06); /* adsr1 */
-        if (d->t_adsr0 & 0x80) { /* ADSR */
-            if (v->env_mode >= env_decay) {
-                env--;
-                env -= env >> 8;
-                rate = env_data & 0x1F;
-                if (v->env_mode == env_decay)
-                    rate = ((d->t_adsr0 >> 3) & 0x0E) + 0x10;
-            } else { /* attack */
-                rate = (d->t_adsr0 & 0x0F) * 2 + 1;
-                env += rate < 31 ? 0x20 : 0x400;
-            }
-        } else { /* GAIN */
-            int mode;
-            env_data = VREG(vi, 0x07);
-            mode = env_data >> 5;
-            if (mode < 4) {
-                env = env_data * 0x10;
-                rate = 31;
-            } else {
-                rate = env_data & 0x1F;
-                if (mode == 4) {
-                    env -= 0x20;
-                } else if (mode < 6) {
-                    env--;
-                    env -= env >> 8;
-                } else {
-                    env += 0x20;
-                    if (mode > 6 && (unsigned)v->hidden_env >= 0x600)
-                        env += 0x8 - 0x20;
-                }
-            }
-        }
-        /* sustain level */
-        if ((env >> 8) == (env_data >> 5) && v->env_mode == env_decay)
-            v->env_mode = env_sustain;
-        v->hidden_env = env;
-        if ((unsigned)env > 0x7FF) {
-            env = (env < 0 ? 0 : 0x7FF);
-            if (v->env_mode == env_attack)
-                v->env_mode = env_decay;
-        }
-        if (!read_counter(d, rate))
-            v->env = env;
-    }
-}
-
-static void decode_brr(snes_dsp_t *d, int vi) {
-    snes_dsp_voice_t *v = &d->voice[vi];
-    int nybbles = d->t_brr_byte * 0x100 + DSP_RAM[(v->brr_addr + v->brr_offset + 1) & 0xFFFF];
-    const int header = d->t_brr_header;
-    int *pos = &v->buf[v->buf_pos];
-    int *end;
-    if ((v->buf_pos += 4) >= brr_buf_size) v->buf_pos = 0;
-    for (end = pos + 4; pos < end; pos++, nybbles <<= 4) {
-        int s = (int16_t)nybbles >> 12;
-        const int shift = header >> 4;
-        s = (s << shift) >> 1;
-        if (shift >= 0xD)
-            s = (s >> 25) << 11;
-        {
-            const int filter = header & 0x0C;
-            const int p1 = pos[brr_buf_size - 1];
-            const int p2 = pos[brr_buf_size - 2] >> 1;
-            if (filter >= 8) {
-                s += p1;
-                s -= p2;
-                if (filter == 8) {
-                    s += p2 >> 4;
-                    s += (p1 * -3) >> 6;
-                } else {
-                    s += (p1 * -13) >> 7;
-                    s += (p2 * 3) >> 4;
-                }
-            } else if (filter) {
-                s += p1 >> 1;
-                s += (-p1) >> 5;
-            }
-        }
-        s = clamp16(s);
-        s = (int16_t)(s * 2);
-        pos[brr_buf_size] = pos[0] = s;
-    }
-}
-
-static void voice_output(snes_dsp_t *d, int vi, int ch) {
-    const snes_dsp_voice_t *v = &d->voice[vi];
-    int amp = (d->t_output * (int8_t)VREG(vi, 0x00 + ch)) >> 7;
-    d->t_main_out[ch] += amp;
-    d->t_main_out[ch] = clamp16(d->t_main_out[ch]);
-    if (d->t_eon & v->vbit) {
-        d->t_echo_out[ch] += amp;
-        d->t_echo_out[ch] = clamp16(d->t_echo_out[ch]);
-    }
-}
-
-static void voice_V1(snes_dsp_t *d, int vi) {
-    snes_dsp_voice_t *v = &d->voice[vi];
-    d->t_dir_addr = d->t_dir * 0x100 + d->t_srcn * 4;
-    d->t_srcn = VREG(vi, 0x04);
-    (void)v;
-}
-static void voice_V2(snes_dsp_t *d, int vi) {
-    snes_dsp_voice_t *v = &d->voice[vi];
-    const uint8_t *entry = &DSP_RAM[(unsigned)d->t_dir_addr & 0xFFFF];
-    if (!v->kon_delay) entry += 2;
-    d->t_brr_next_addr = entry[0] | entry[1] << 8;
-    d->t_adsr0 = VREG(vi, 0x05);
-    d->t_pitch = VREG(vi, 0x02);
-}
-static void voice_V3a(snes_dsp_t *d, int vi) {
-    d->t_pitch += (VREG(vi, 0x03) & 0x3F) << 8;
-}
-static void voice_V3b(snes_dsp_t *d, int vi) {
-    snes_dsp_voice_t *v = &d->voice[vi];
-    d->t_brr_byte = DSP_RAM[(v->brr_addr + v->brr_offset) & 0xFFFF];
-    d->t_brr_header = DSP_RAM[v->brr_addr & 0xFFFF];
-}
-static void voice_V3c(snes_dsp_t *d, int vi) {
-    snes_dsp_voice_t *v = &d->voice[vi];
-    if (d->t_pmon & v->vbit)
-        d->t_pitch += ((d->t_output >> 5) * d->t_pitch) >> 10;
-    if (v->kon_delay) {
-        if (v->kon_delay == 5) {
-            v->brr_addr = d->t_brr_next_addr;
-            v->brr_offset = 1;
-            v->buf_pos = 0;
-            d->t_brr_header = 0;
-            d->kon_check = 1;
-        }
-        v->env = 0;
-        v->hidden_env = 0;
-        v->interp_pos = 0;
-        if (--v->kon_delay & 3)
-            v->interp_pos = 0x4000;
-        d->t_pitch = 0;
-    }
-    {
-        int output = interpolate(d, v);
-        if (d->t_non & v->vbit)
-            output = (int16_t)(d->noise * 2);
-        d->t_output = ((output * v->env) >> 11) & ~1;
-        v->t_envx_out = (uint8_t)(v->env >> 4);
-    }
-    if ((REG(0x6C) & 0x80) || (d->t_brr_header & 3) == 1) {
-        v->env_mode = env_release;
-        v->env = 0;
-    }
-    if (d->every_other_sample) {
-        if (d->t_koff & v->vbit)
-            v->env_mode = env_release;
-        if (d->kon & v->vbit) {
-            v->kon_delay = 5;
-            v->env_mode = env_attack;
-        }
-    }
-    if (!v->kon_delay)
-        run_envelope(d, vi);
-}
-static void voice_V4(snes_dsp_t *d, int vi) {
-    snes_dsp_voice_t *v = &d->voice[vi];
-    d->t_looped = 0;
-    if (v->interp_pos >= 0x4000) {
-        decode_brr(d, vi);
-        if ((v->brr_offset += 2) >= brr_block_size) {
-            v->brr_addr = (v->brr_addr + brr_block_size) & 0xFFFF;
-            if (d->t_brr_header & 1) {
-                v->brr_addr = d->t_brr_next_addr & 0xFFFF;
-                d->t_looped = v->vbit;
-            }
-            v->brr_offset = 1;
-        }
-    }
-    v->interp_pos = (v->interp_pos & 0x3FFF) + d->t_pitch;
-    if (v->interp_pos > 0x7FFF) v->interp_pos = 0x7FFF;
-    voice_output(d, vi, 0);
-}
-static void voice_V5(snes_dsp_t *d, int vi) {
-    snes_dsp_voice_t *v = &d->voice[vi];
-    voice_output(d, vi, 1);
-    int endx_buf = REG(0x7C) | d->t_looped;
-    if (v->kon_delay == 5)
-        endx_buf &= ~v->vbit;
-    d->endx_buf = (uint8_t)endx_buf;
-}
-static void voice_V6(snes_dsp_t *d, int vi) {
-    (void)vi;
-    d->outx_buf = (uint8_t)(d->t_output >> 8);
-}
-static void voice_V7(snes_dsp_t *d, int vi) {
-    snes_dsp_voice_t *v = &d->voice[vi];
-    REG(0x7C) = d->endx_buf;
-    d->envx_buf = v->t_envx_out;
-}
-static void voice_V8(snes_dsp_t *d, int vi) { VREG(vi, 0x09) = d->outx_buf; }
-static void voice_V9(snes_dsp_t *d, int vi) { VREG(vi, 0x08) = d->envx_buf; }
-
-static void voice_V3(snes_dsp_t *d, int vi) {
-    voice_V3a(d, vi);
-    voice_V3b(d, vi);
-    voice_V3c(d, vi);
-}
-static void voice_V7_V4_V1(snes_dsp_t *d, int vi) {
-    voice_V7(d, vi);
-    voice_V1(d, vi + 3);
-    voice_V4(d, vi + 1);
-}
-static void voice_V8_V5_V2(snes_dsp_t *d, int vi) {
-    voice_V8(d, vi);
-    voice_V5(d, vi + 1);
-    voice_V2(d, vi + 2);
-}
-static void voice_V9_V6_V3(snes_dsp_t *d, int vi) {
-    voice_V9(d, vi);
-    voice_V6(d, vi + 1);
-    voice_V3(d, vi + 2);
-}
-
-/* ---- echo / misc ---- */
-
-static void misc_27(snes_dsp_t *d) { d->t_pmon = REG(0x2D) & 0xFE; }
-static void misc_28(snes_dsp_t *d) {
-    d->t_non = REG(0x3D);
-    d->t_eon = REG(0x4D);
-    d->t_dir = REG(0x5D);
-}
-static void misc_29(snes_dsp_t *d) {
-    if ((d->every_other_sample ^= 1) != 0)
-        d->new_kon &= (uint8_t)~d->kon;
-}
-static void misc_30(snes_dsp_t *d) {
-    if (d->every_other_sample) {
-        d->kon = d->new_kon;
-        d->t_koff = REG(0x5C) | d->mute_mask;
-    }
-    run_counters(d);
-    if (!read_counter(d, REG(0x6C) & 0x1F)) {
-        int feedback = (d->noise << 13) ^ (d->noise << 14);
-        d->noise = (feedback & 0x4000) ^ (d->noise >> 1);
-    }
-}
-
-static void echo_read(snes_dsp_t *d, int ch) {
-    const uint16_t at = (uint16_t)(d->t_echo_ptr + ch * 2);
-    int s = get_le16sa(&DSP_RAM[at]);
-    d->echo_hist[d->echo_hist_pos][ch] = s >> 1;
-    d->echo_hist[d->echo_hist_pos + 8][ch] = s >> 1;
-}
-#define CALC_FIR(d, i, ch) ((d->echo_hist[d->echo_hist_pos + (i) + 1][ch] * (int8_t)REG(0x0F + (i) * 0x10)) >> 6)
-static void echo_22(snes_dsp_t *d) {
-    if (++d->echo_hist_pos >= echo_hist_size) d->echo_hist_pos = 0;
-    d->t_echo_ptr = (d->t_esa * 0x100 + d->echo_offset) & 0xFFFF;
-    echo_read(d, 0);
-    d->t_echo_in[0] = CALC_FIR(d, 0, 0);
-    d->t_echo_in[1] = CALC_FIR(d, 0, 1);
-}
-static void echo_23(snes_dsp_t *d) {
-    d->t_echo_in[0] += CALC_FIR(d, 1, 0) + CALC_FIR(d, 2, 0);
-    d->t_echo_in[1] += CALC_FIR(d, 1, 1) + CALC_FIR(d, 2, 1);
-    echo_read(d, 1);
-}
-static void echo_24(snes_dsp_t *d) {
-    d->t_echo_in[0] += CALC_FIR(d, 3, 0) + CALC_FIR(d, 4, 0) + CALC_FIR(d, 5, 0);
-    d->t_echo_in[1] += CALC_FIR(d, 3, 1) + CALC_FIR(d, 4, 1) + CALC_FIR(d, 5, 1);
-}
-static void echo_25(snes_dsp_t *d) {
-    int l = d->t_echo_in[0] + CALC_FIR(d, 6, 0);
-    int r = d->t_echo_in[1] + CALC_FIR(d, 6, 1);
-    l = (int16_t)l;
-    r = (int16_t)r;
-    l += (int16_t)CALC_FIR(d, 7, 0);
-    r += (int16_t)CALC_FIR(d, 7, 1);
-    l = clamp16(l);
-    r = clamp16(r);
-    d->t_echo_in[0] = l & ~1;
-    d->t_echo_in[1] = r & ~1;
-}
-static int echo_output(snes_dsp_t *d, int ch) {
-    int out = (int16_t)((d->t_main_out[ch] * (int8_t)REG(0x0C + ch * 0x10)) >> 7) +
-              (int16_t)((d->t_echo_in[ch] * (int8_t)REG(0x2C + ch * 0x10)) >> 7);
-    return clamp16(out);
-}
-static void echo_26(snes_dsp_t *d) {
-    d->t_main_out[0] = echo_output(d, 0);
-    int l = d->t_echo_out[0] + (int16_t)((d->t_echo_in[0] * (int8_t)REG(0x0D)) >> 7);
-    int r = d->t_echo_out[1] + (int16_t)((d->t_echo_in[1] * (int8_t)REG(0x0D)) >> 7);
-    l = clamp16(l);
-    r = clamp16(r);
-    d->t_echo_out[0] = l & ~1;
-    d->t_echo_out[1] = r & ~1;
-}
-static void echo_27(snes_dsp_t *d) {
-    int l = d->t_main_out[0];
-    int r = echo_output(d, 1);
-    d->t_main_out[0] = 0;
-    d->t_main_out[1] = 0;
-    if (REG(0x6C) & 0x40) {
-        l = 0;
-        r = 0;
-    }
-    d->ring[d->ring_w] = (int16_t)l;
-    d->ring[(d->ring_w + 1) & 8191] = (int16_t)r;
-    d->ring_w = (uint16_t)((d->ring_w + 2) & 8191);
-}
-static void echo_28(snes_dsp_t *d) { d->t_echo_enabled = REG(0x6C); }
-static void echo_write(snes_dsp_t *d, int ch) {
-    if (!(d->t_echo_enabled & 0x20)) {
-        const uint16_t at = (uint16_t)(d->t_echo_ptr + ch * 2);
-        set_le16(&DSP_RAM[at], d->t_echo_out[ch]);
-    }
-    d->t_echo_out[ch] = 0;
-}
-static void echo_29(snes_dsp_t *d) {
-    d->t_esa = REG(0x6D);
-    if (!d->echo_offset)
-        d->echo_length = (REG(0x7D) & 0x0F) * 0x800;
-    d->echo_offset += 4;
-    if (d->echo_offset >= d->echo_length)
-        d->echo_offset = 0;
-    echo_write(d, 0);
-    d->t_echo_enabled = REG(0x6C);
-}
-static void echo_30(snes_dsp_t *d) { echo_write(d, 1); }
-
-/* ---- the 32 clock phases of one 32 kHz output sample ---- */
-
-static void dsp_phase_run(snes_dsp_t *d, int phase) {
-#define V(clock, v) voice_##clock(d, (v))
-    switch (phase) {
-    case 0:  V(V5, 0); V(V2, 1); break;
-    case 1:  V(V6, 0); V(V3, 1); break;
-    case 2:  V(V7_V4_V1, 0); break;
-    case 3:  V(V8_V5_V2, 0); break;
-    case 4:  V(V9_V6_V3, 0); break;
-    case 5:  V(V7_V4_V1, 1); break;
-    case 6:  V(V8_V5_V2, 1); break;
-    case 7:  V(V9_V6_V3, 1); break;
-    case 8:  V(V7_V4_V1, 2); break;
-    case 9:  V(V8_V5_V2, 2); break;
-    case 10: V(V9_V6_V3, 2); break;
-    case 11: V(V7_V4_V1, 3); break;
-    case 12: V(V8_V5_V2, 3); break;
-    case 13: V(V9_V6_V3, 3); break;
-    case 14: V(V7_V4_V1, 4); break;
-    case 15: V(V8_V5_V2, 4); break;
-    case 16: V(V9_V6_V3, 4); break;
-    case 17: V(V1, 0); V(V7, 5); V(V4, 6); break;
-    case 18: V(V8_V5_V2, 5); break;
-    case 19: V(V9_V6_V3, 5); break;
-    case 20: V(V1, 1); V(V7, 6); V(V4, 7); break;
-    case 21: V(V8, 6); V(V5, 7); V(V2, 0); break;
-    case 22: V(V3a, 0); V(V9, 6); V(V6, 7); echo_22(d); break;
-    case 23: V(V7, 7); echo_23(d); break;
-    case 24: V(V8, 7); echo_24(d); break;
-    case 25: V(V3b, 0); V(V9, 7); echo_25(d); break;
-    case 26: echo_26(d); break;
-    case 27: misc_27(d); echo_27(d); break;
-    case 28: misc_28(d); echo_28(d); break;
-    case 29: misc_29(d); echo_29(d); break;
-    case 30: misc_30(d); V(V3c, 0); echo_30(d); break;
-    case 31: V(V4, 0); V(V1, 2); break;
-    }
-#undef V
-}
-
-/* Advance the DSP by one 1.024 MHz clock (one phase). */
-void snes_dsp_clock(void) {
-    snes_dsp_t *d = &machine.dsp;
-    const int phase = d->phase;
-    d->phase = (phase + 1) & 31;
-    dsp_phase_run(d, phase);
-}
-
-/* The SMP interpreter replays an instruction when a port access yields to
- * the S-CPU.  Keep the DSP state before each instruction so the replay
- * starts from the same point; echo bytes already written to A-RAM are
- * deterministic and rewritten identically on replay. */
-static struct {
-    uint8_t bytes[offsetof(snes_dsp_t, ring)];
-    uint16_t ring_w;
-} dsp_sample_save;
-
-void snes_dsp_snapshot(void) {
-    snes_dsp_t *d = &machine.dsp;
-    memcpy(dsp_sample_save.bytes, d, sizeof dsp_sample_save.bytes);
-    dsp_sample_save.ring_w = d->ring_w;
-}
-void snes_dsp_restore(void) {
-    snes_dsp_t *d = &machine.dsp;
-    memcpy(d, dsp_sample_save.bytes, sizeof dsp_sample_save.bytes);
-    d->ring_w = dsp_sample_save.ring_w;
-}
-
-/* one 32 kHz output sample: 32 DSP clocks */
-void snes_dsp_sample(void) {
-    for (int i = 0; i < 32; i++) snes_dsp_clock();
+void snes_dsp_reset(void) {
+    build_rate_tables();
+    build_chart();
+    memset(&machine.dsp, 0, sizeof machine.dsp);
+    machine.dsp.count3 = 1040; /* the families' phases against each other */
+    machine.dsp.count5 = 536;
+    for (unsigned n = 0; n < 8; n++) machine.dsp.voice[n].offset = 1;
+    snes_dsp_soft_reset();
 }

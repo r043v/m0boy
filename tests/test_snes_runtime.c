@@ -671,7 +671,7 @@ static void apu_test(void) {
     snes_apu_run(100); /* let the uploaded program key the voice */
     snes_frame();
     CHECK(machine.dsp.regs[0x4c] == 0x01); /* the program keyed the voice */
-    CHECK(machine.dsp.voice[0].env > 0); /* the direct gain */
+    CHECK(machine.dsp.voice[0].level > 0); /* the direct gain */
 
     /* steady $7 << 12 through env $7F0 and the volumes (the last sample) */
     const int s0 = machine.dsp.ring[(machine.dsp.ring_w - 2) & 8191];
@@ -1726,6 +1726,150 @@ static void sdd1_test(void) {
 }
 
 
+/* fullsnes' worked example: the same 64 bytes compressed in the three modes */
+static void spc7110_stream_test(uint8_t *cart) {
+    static const char text[] = "Test123.ABCDABCDAAAAAAAAaaaabbbbccccdddd7654321076543210.Test123";
+    static const uint8_t packed[3][60] = {
+       {0x68, 0x91, 0x36, 0x15, 0xf8, 0xbf, 0x42, 0x35, 0x2f, 0x67, 0x3d, 0xb7, 0xaa, 0x05, 0xb4, 0xf7,
+        0x70, 0x7a, 0x26, 0x20, 0xea, 0x58, 0x2c, 0x09, 0x61, 0x00, 0xc5, 0x00, 0x8c, 0x6f, 0xff, 0xd1,
+        0x42, 0x9d, 0xee, 0x7f, 0x72, 0x87, 0xdf, 0xd6, 0x5f, 0x92, 0x65, 0x00, 0x00},
+       {0x4b, 0xf6, 0x80, 0x1e, 0x3a, 0x4c, 0x42, 0x6c, 0xda, 0x16, 0x0f, 0xc6, 0x44, 0xed, 0x64, 0x10,
+        0x77, 0xaf, 0x50, 0x00, 0x05, 0xc0, 0x01, 0x27, 0x22, 0xb0, 0x83, 0x51, 0x05, 0x32, 0x4a, 0x1e,
+        0x74, 0x93, 0x08, 0x76, 0x07, 0xe5, 0x32, 0x12, 0xb4, 0x99, 0x9e, 0x55, 0xa3, 0xf8, 0x00},
+       {0x13, 0xb3, 0x27, 0xa6, 0xf4, 0x5c, 0xd8, 0xed, 0x6c, 0x6d, 0xf8, 0x76, 0x80, 0xa7, 0x87, 0x20,
+        0x39, 0x4b, 0x37, 0x1a, 0xcc, 0x3f, 0xe4, 0x3d, 0xbe, 0x65, 0x2d, 0x89, 0x7e, 0x0b, 0x0a, 0xd3,
+        0x46, 0xd5, 0x0c, 0x1f, 0xd3, 0x81, 0xf3, 0xad, 0xdd, 0xe8, 0x5c, 0xc0, 0xbd, 0x62, 0xaa, 0xcb,
+        0xf8, 0xb5, 0x38, 0x00}};
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        memset(cart + 0x100000, 0, 0x200);
+        const uint8_t entry[4] = {(uint8_t)mode, 0x00, 0x01, 0x00}; /* the stream at $000100 */
+        memcpy(cart + 0x100000 + 5 * 4, entry, 4);
+        memcpy(cart + 0x100100, packed[mode], sizeof packed[mode]);
+        for (unsigned at = 0x4801; at <= 0x4803; ++at) snes_bus_write(at, 0);
+        snes_bus_write(0x4804, 5);
+        snes_bus_write(0x4809, 64); snes_bus_write(0x480a, 0);
+        snes_bus_write(0x4805, 0); snes_bus_write(0x4806, 0);
+        CHECK(snes_bus_read(0x480c) & 0x80);
+        unsigned wrong = 0;
+        for (unsigned i = 0; i < 64; ++i)
+            wrong += snes_bus_read(i & 1 ? 0x500000 : 0x4800) != (uint8_t)text[i];
+        if (wrong) fprintf(stderr, "SPC7110 mode %u: %u wrong bytes\n", mode, wrong);
+        CHECK(!wrong);
+        CHECK(snes_bus_read(0x4809) == 0 && snes_bus_read(0x480a) == 0);
+        /* a start offset, in rows: 1, 2 or 4 bytes each */
+        snes_bus_write(0x480b, 2); snes_bus_write(0x4805, 8); snes_bus_write(0x4806, 0);
+        CHECK(snes_bus_read(0x4800) == (uint8_t)text[8 << mode]);
+        snes_bus_write(0x480b, 0);
+    }
+}
+
+/* Cx4: a program of ours in the cartridge, r2 = r0 * r1 */
+static void cx4_test(uint8_t *cart) {
+    memset(cart, 0, 0x200000);
+    memcpy(cart + 0x7fc0, "MEGAMAN X", 9);
+    cart[0x7fd5] = 0x20; cart[0x7fd6] = 0xf3;
+    static const uint16_t program[5] = {0x6060, 0x9861, 0x6002, 0xe062, 0xfc00};
+    for (unsigned i = 0; i < 5; ++i) {
+        cart[0x8000 + i * 2] = (uint8_t)program[i];
+        cart[0x8001 + i * 2] = (uint8_t)(program[i] >> 8);
+    }
+    snes_init(cart, 0x200000, 0, 0, 0, 0, 0, 0);
+    CHECK(machine.cx4_attached);
+    static const uint8_t factors[2][3] = {{3, 0, 0}, {0xfd, 0xff, 0xff}}; /* 3, then -3 */
+    static const uint8_t products[2][3] = {{12, 0, 0}, {0xf4, 0xff, 0xff}};
+    for (unsigned run = 0; run < 2; ++run) {
+        for (unsigned i = 0; i < 3; ++i) {
+            snes_bus_write(0x7f80 + i, factors[run][i]);
+            snes_bus_write(0x7f83 + i, i ? 0 : 4);
+        }
+        snes_bus_write(0x7f49, 0x00); snes_bus_write(0x7f4a, 0x80); snes_bus_write(0x7f4b, 0x01);
+        snes_bus_write(0x7f4d, 0); snes_bus_write(0x7f4e, 0);
+        snes_bus_write(0x7f4f, 0);
+        CHECK(machine.cx4.running);
+        machine.cpu.cycles += 100;
+        CHECK(!(snes_bus_read(0x7f5e) & 0x40));
+        for (unsigned i = 0; i < 3; ++i) CHECK(snes_bus_read(0x7f86 + i) == products[run][i]);
+    }
+    /* the DMA from the cartridge to its RAM */
+    snes_bus_write(0x7f40, 0x00); snes_bus_write(0x7f41, 0x80); snes_bus_write(0x7f42, 0x01);
+    snes_bus_write(0x7f43, 4); snes_bus_write(0x7f44, 0);
+    snes_bus_write(0x7f45, 0x10); snes_bus_write(0x7f46, 0x60);
+    snes_bus_write(0x7f47, 0);
+    CHECK(snes_bus_read(0x6010) == 0x60 && snes_bus_read(0x6013) == 0x98 && !snes_bus_read(0x6014));
+}
+
+static uint8_t upd_read(uint32_t at) { machine.cpu.cycles += 200; return snes_bus_read(at); }
+static void upd_write(uint32_t at, uint8_t v) { machine.cpu.cycles += 200; snes_bus_write(at, v); }
+
+/* The NEC chips run a program of ours: the real ones are the user's files.
+ * r = k * l * 2, through DR on the 77C25, through the shared RAM on the 96050. */
+static void upd_test(uint8_t *cart) {
+    static uint8_t firmware[53248];
+    static const uint32_t dsp[9] = {
+        0x000080,             /* raise RQM */
+        0x97c004,             /* wait for a word */
+        0x00008a,             /* K = DR, raise RQM */
+        0x97c00c,
+        0x00009d,             /* L = DR */
+        0x310000,             /* A |= the product's low word */
+        0x000016,             /* DR = A, raise RQM */
+        0x97c01c,
+        0xa00020};            /* rest */
+    memset(firmware, 0, sizeof firmware);
+    for (unsigned i = 0; i < 9; ++i)
+        for (unsigned b = 0; b < 3; ++b) firmware[i * 3 + b] = (uint8_t)(dsp[i] >> (16 - 8 * b));
+    static const struct { const char *title; uint32_t data, status; uint8_t kind; } boards[2] = {
+        {"DUNGEON MASTER", 0x208000, 0x20c000, SNES_UPD_DSP2}, {"TOP GEAR 3000", 0x308000, 0x30c000, SNES_UPD_DSP4}};
+    for (unsigned b = 0; b < 2; ++b) {
+        memset(cart, 0, 0x200000);
+        memcpy(cart + 0x7fc0, boards[b].title, strlen(boards[b].title));
+        cart[0x7fd5] = 0x20; cart[0x7fd6] = 0x03;
+        snes_init(cart, 0x200000, 0, 0, 0, 0, 0, 0);
+        CHECK(machine.upd_attached == boards[b].kind && !machine.dsp1_attached);
+        if (!b) {
+            CHECK(!snes_upd_ready() && !(upd_read(boards[b].status) & 0x80)); /* no program: silent */
+            CHECK(!snes_upd_firmware(firmware, 8191) && snes_upd_firmware(firmware, 8192) == 1);
+        }
+        CHECK(snes_upd_ready() && (upd_read(boards[b].status) & 0x80));
+        static const uint8_t words[4] = {3, 0, 4, 0};
+        for (unsigned i = 0; i < 4; ++i) upd_write(boards[b].data, words[i]);
+        CHECK(upd_read(boards[b].status) & 0x80);
+        CHECK(upd_read(boards[b].data) == 24 && upd_read(boards[b].data) == 0);
+        CHECK(!(upd_read(boards[b].status) & 0x80));
+    }
+    /* a dump that carries the program after the cartridge */
+    {
+        static uint8_t dump[0x10000 + 8192];
+        memcpy(dump, cart, 0x10000);
+        memcpy(dump + 0x10000, firmware, 8192);
+        CHECK(snes_upd_firmware(firmware, sizeof firmware) == 2); /* another chip's: replaced */
+        snes_init(dump, sizeof dump, 0, 0, 0, 0, 0, 0);
+        CHECK(snes_upd_ready() && machine.cpu.rom_bytes == 0x10000);
+    }
+    static const uint32_t st[8] = {
+        0x97c000,             /* falls through: no request */
+        0xc00004,             /* DP = 0 */
+        0x0020fa,             /* K = RAM, DP + 1 */
+        0x0000fd,             /* L = RAM */
+        0x310000,
+        0xc00404,             /* DP = 16 */
+        0x00001f,             /* RAM = A */
+        0xa0001c};
+    memset(cart, 0, 0x200000);
+    cart[0x7fd5] = 0x20; cart[0x7fd6] = 0xf6;
+    memset(firmware, 0, sizeof firmware);
+    for (unsigned i = 0; i < 8; ++i)
+        for (unsigned b = 0; b < 3; ++b) firmware[i * 3 + b] = (uint8_t)(st[i] >> (16 - 8 * b));
+    snes_init(cart, 0x200000, 0, 0, 0, 0, 0, 0);
+    CHECK(machine.upd_attached == SNES_UPD_ST010 && machine.sram_bytes == 4096 && !snes_upd_ready());
+    machine.sram[0] = 3; machine.sram[2] = 4;
+    CHECK(snes_upd_firmware(firmware, sizeof firmware) == 2);
+    snes_upd_reset();
+    CHECK(upd_read(0x680020) == 24 && upd_read(0x680021) == 0);
+    upd_write(0x680abc, 0x5a);
+    CHECK(upd_read(0x680abc) == 0x5a && machine.sram_dirty);
+}
+
 /* the header-driven coprocessors added after the initial SNES core */
 static void extra_mappers_test(void) {
     static uint8_t cart[0x200000];
@@ -1737,7 +1881,7 @@ static void extra_mappers_test(void) {
     snes_init(cart, sizeof cart, 0, 0, 0, 0, 0, 0);
     CHECK(machine.obc1_attached);
     snes_bus_write(0x006010, 0x5a);
-    CHECK(snes_bus_read(0x006010) == 0x5a && machine.obc1.ram[0x10] == 0x5a);
+    CHECK(snes_bus_read(0x006010) == 0x5a && machine.sram[0x10] == 0x5a);
     snes_bus_write(0x007c00, 0x11);
     snes_bus_write(0x007c01, 0x22);
     snes_bus_write(0x007c02, 0x33);
@@ -1746,7 +1890,15 @@ static void extra_mappers_test(void) {
     snes_bus_write(0x007ff6, 0);
     CHECK(snes_bus_read(0x007ff0) == 0x11 && snes_bus_read(0x007ff3) == 0x44);
     snes_bus_write(0x007ff4, 0x01);
-    CHECK((machine.obc1.ram[0x1c00 + 0x200] & 3) == 1);
+    CHECK((machine.sram[0x1c00 + 0x200] & 3) == 1);
+    snes_bus_write(0x007ff6, 2); /* object 2: its own four bytes, bits 4-5 of the shared one */
+    snes_bus_write(0x007ff1, 0x66);
+    snes_bus_write(0x007ff4, 0x02);
+    CHECK(machine.sram[0x1c09] == 0x66 && machine.sram[0x1e00] == 0x21);
+    snes_bus_write(0x007ff5, 1); /* the second list */
+    snes_bus_write(0x007ff1, 0x77);
+    CHECK(machine.sram[0x1809] == 0x77);
+    CHECK(snes_peek(0x007ff1) == 0x77 && snes_peek(0x007ff6) == 2);
 
     /* S-RTC: set and read back the calendar nibbles */
     memset(cart, 0, sizeof cart);
@@ -1761,6 +1913,14 @@ static void extra_mappers_test(void) {
     snes_bus_write(0x002801, 0x0d); /* read */
     CHECK(snes_bus_read(0x002800) == 15);
     for (unsigned i = 0; i < 12; i++) CHECK((snes_bus_read(0x002800) & 15) == vals[i]);
+    /* the clock itself: 23:59:59 on 28 February 2000, a leap year's Monday */
+    static const uint8_t eve[12] = {9,5,9,5,3,2,8,2,2,0,0,10}, leap[13] = {0,0,0,0,0,0,9,2,2,0,0,10,2};
+    snes_bus_write(0x002801, 0x0e); snes_bus_write(0x002801, 0x00);
+    for (unsigned i = 0; i < 12; i++) snes_bus_write(0x002801, eve[i]);
+    snes_rtc_tick(21477272u + 21477272u / 32u);
+    snes_bus_write(0x002801, 0x0d);
+    CHECK(snes_bus_read(0x002800) == 15);
+    for (unsigned i = 0; i < 13; i++) CHECK(snes_bus_read(0x002800) == leap[i]);
 
     /* SPC7110: ALU, data port and write-protected save RAM */
     memset(cart, 0, sizeof cart);
@@ -1772,61 +1932,19 @@ static void extra_mappers_test(void) {
     snes_bus_write(0x004820, 0x03); snes_bus_write(0x004821, 0x00);
     snes_bus_write(0x004824, 0x04); snes_bus_write(0x004825, 0x00);
     CHECK(snes_bus_read(0x004828) == 12 && snes_bus_read(0x004829) == 0);
-    snes_bus_write(0x004811, 0x10); snes_bus_write(0x004812, 0); snes_bus_write(0x004813, 0);
+    snes_bus_write(0x004811, 0x10); snes_bus_write(0x004812, 0);
+    snes_bus_write(0x004813, 0x10); /* the pointer runs over the 1 MiB data ROM, mirrored */
     CHECK(snes_bus_read(0x004810) == 0x77);
     snes_bus_write(0x004830, 0x00);
     snes_bus_write(0x006000, 0x55);
-    CHECK(snes_bus_read(0x006000) == 0);
+    CHECK(machine.sram[0] == 0); /* closed: the write is lost */
     snes_bus_write(0x004830, 0x80);
     snes_bus_write(0x006000, 0x55);
     CHECK(snes_bus_read(0x006000) == 0x55);
 
-    /* Cx4: the multiply command through the $7F4F command register */
-    memset(cart, 0, sizeof cart);
-    memcpy(cart + 0x7fc0, "MEGAMAN X", 9);
-    cart[0x7fd5] = 0x20; cart[0x7fd6] = 0xf3;
-    snes_init(cart, sizeof cart, 0, 0, 0, 0, 0, 0);
-    CHECK(machine.cx4_attached);
-    snes_bus_write(0x007f80, 3); snes_bus_write(0x007f81, 0); snes_bus_write(0x007f82, 0);
-    snes_bus_write(0x007f83, 4); snes_bus_write(0x007f84, 0); snes_bus_write(0x007f85, 0);
-    snes_bus_write(0x007f4f, 0x25);
-    CHECK(snes_bus_read(0x007f80) == 12); /* low byte of the 3-byte product */
-    CHECK(snes_bus_read(0x007f81) == 0 && snes_bus_read(0x007f82) == 0);
-
-    /* DSP-2: Dungeon Master's multiply command through $20:8000 */
-    memset(cart, 0, sizeof cart);
-    memcpy(cart + 0x7fc0, "DUNGEON MASTER", 14);
-    cart[0x7fd5] = 0x20; cart[0x7fd6] = 0x03;
-    snes_init(cart, sizeof cart, 0, 0, 0, 0, 0, 0);
-    CHECK(machine.dsp2_attached && !machine.dsp1_attached);
-    snes_bus_write(0x208000, 0x09);
-    snes_bus_write(0x208000, 3); snes_bus_write(0x208000, 0);
-    snes_bus_write(0x208000, 4); snes_bus_write(0x208000, 0);
-    CHECK(snes_bus_read(0x208000) == 12 && snes_bus_read(0x208000) == 0);
-
-    /* DSP-4: Top Gear 3000's 16-bit multiply through $30:8000 */
-    memset(cart, 0, sizeof cart);
-    memcpy(cart + 0x7fc0, "TOP GEAR 3000", 13);
-    cart[0x7fd5] = 0x20; cart[0x7fd6] = 0x03;
-    snes_init(cart, sizeof cart, 0, 0, 0, 0, 0, 0);
-    CHECK(machine.dsp4_attached && !machine.dsp1_attached);
-    snes_bus_write(0x308000, 0x00); snes_bus_write(0x308000, 0x00);
-    snes_bus_write(0x308000, 3); snes_bus_write(0x308000, 0);
-    snes_bus_write(0x308000, 4); snes_bus_write(0x308000, 0);
-    CHECK(snes_bus_read(0x308000) == 12 && snes_bus_read(0x308000) == 0);
-
-    /* ST010: the multiply/scale command through the $68 window */
-    memset(cart, 0, sizeof cart);
-    cart[0x7fd5] = 0x20; cart[0x7fd6] = 0xf6;
-    snes_init(cart, sizeof cart, 0, 0, 0, 0, 0, 0);
-    CHECK(machine.st0010_attached && !machine.st011_attached);
-    snes_bus_write(0x600000, 0); /* the ST010 control-enable window */
-    snes_bus_write(0x680000, 3); snes_bus_write(0x680001, 0);
-    snes_bus_write(0x680002, 4); snes_bus_write(0x680003, 0);
-    snes_bus_write(0x680020, 0x06);
-    snes_bus_write(0x680021, 0x80);
-    CHECK(snes_bus_read(0x680010) == 24); /* (3 * 4) << 1 */
-    CHECK((snes_bus_read(0x680021) & 0x80) == 0);
+    spc7110_stream_test(cart);
+    cx4_test(cart);
+    upd_test(cart);
     memset(cart, 0, sizeof cart);
 }
 

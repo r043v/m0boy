@@ -116,7 +116,7 @@ target_include_directories(ngp_host PRIVATE targets/ngp/runtime targets/sg1000/r
 
 add_executable(snes_host targets/snes/host/snes_host.c targets/snes/runtime/snes.c
     targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c targets/snes/runtime/snes_sdd1.c
-    targets/snes/runtime/snes_spc7110.c targets/snes/runtime/snes_obc1.c targets/snes/runtime/snes_srtc.c targets/snes/runtime/snes_dsp2.c targets/snes/runtime/snes_dsp4.c targets/snes/runtime/snes_cx4.c targets/snes/runtime/snes_st0010.c)
+    targets/snes/runtime/snes_spc7110.c targets/snes/runtime/snes_obc1.c targets/snes/runtime/snes_rtc.c targets/snes/runtime/snes_upd.c targets/snes/runtime/snes_cx4.c)
 target_compile_definitions(snes_host PRIVATE SNES_TRACE=1)
 target_include_directories(snes_host PRIVATE targets/consoles/pc targets/common/host)
 target_link_libraries(snes_host PRIVATE m)
@@ -186,7 +186,7 @@ if(BUILD_TESTS)
     add_test(NAME wonderswan_color COMMAND ws_color_test)
     add_executable(test_snes_runtime tests/test_snes_runtime.c
         targets/snes/runtime/snes.c targets/snes/runtime/snes_cpu.c targets/snes/runtime/snes_ppu.c targets/snes/runtime/snes_smp.c targets/snes/runtime/snes_dsp.c targets/snes/runtime/snes_dsp1.c targets/snes/runtime/snes_fx.c targets/snes/runtime/snes_sa1.c targets/snes/runtime/snes_sdd1.c
-        targets/snes/runtime/snes_spc7110.c targets/snes/runtime/snes_obc1.c targets/snes/runtime/snes_srtc.c targets/snes/runtime/snes_dsp2.c targets/snes/runtime/snes_dsp4.c targets/snes/runtime/snes_cx4.c targets/snes/runtime/snes_st0010.c)
+        targets/snes/runtime/snes_spc7110.c targets/snes/runtime/snes_obc1.c targets/snes/runtime/snes_rtc.c targets/snes/runtime/snes_upd.c targets/snes/runtime/snes_cx4.c)
     target_compile_definitions(test_snes_runtime PRIVATE SNES_TRACE=1)
     target_link_libraries(test_snes_runtime PRIVATE m)
     add_test(NAME snes_runtime_bus_interrupt COMMAND test_snes_runtime)

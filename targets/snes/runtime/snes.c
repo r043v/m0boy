@@ -79,26 +79,6 @@ static uint32_t rom_offset(const snes_cpu_t *c, uint32_t at) {
     return (uint32_t)(bank & 0x3F) * 0x8000u + (off & 0x7FFFu);
 }
 
-/* the S-DD1's MMC: $C0-$FF are four 1 MiB windows chosen by $4804-$4807;
- * the LoROM half-banks keep their mirroring, with $4805/$4807 bit 7
- * redirecting $20-$3F/$A0-$BF to $00-$1F/$80-$9F (bsnes' mcuRead). */
-static uint32_t sdd1_rom_index(const snes_cpu_t *c, uint32_t at) {
-    (void)c;
-    const unsigned bank = at >> 16, off = at & 0xFFFF;
-    if (bank >= 0xC0) {
-        const unsigned quarter = (bank >> 4) & 3u;
-        return ((uint32_t)(machine.sdd1.bank[quarter] & 7u) << 20) |
-               ((uint32_t)(bank & 0xFu) << 16) | off;
-    }
-    uint32_t a = at;
-    if (!(a & 0x800000u)) {
-        if ((a & 0x200000u) && (machine.sdd1.bank[1] & 0x80u)) a &= ~0x200000u;
-    } else {
-        if ((a & 0x200000u) && (machine.sdd1.bank[3] & 0x80u)) a &= ~0x200000u;
-    }
-    return ((a >> 1) & 0x1F8000u) | (a & 0x7FFFu);
-}
-
 enum {
     FRAME_START, LINE_START, NMI_DELAY, VISIBLE_START, H_COMPARE, VISIBLE,
     HBLANK, DRAM_REFRESH, H_COMPARE_BEFORE_REFRESH
@@ -577,8 +557,7 @@ static int dsp1_window(snes_cpu_t *c, uint32_t at) {
  * (the registers and the cache, mirrored on the low 10 bits) */
 static int any_new_mapper(void) {
     return machine.spc7110_attached | machine.srtc_attached | machine.obc1_attached |
-           machine.cx4_attached | machine.dsp2_attached | machine.dsp4_attached |
-           machine.st0010_attached | machine.st011_attached | machine.st018_attached;
+           machine.cx4_attached | machine.upd_attached | machine.st018_attached;
 }
 
 static int fx_window(snes_cpu_t *c, uint32_t at) {
@@ -629,7 +608,7 @@ static int spc7110_overlay(uint32_t at) {
     const unsigned bank = at >> 16, off = at & 0xffff;
     if (bank <= 0x3f || (bank >= 0x80 && bank <= 0xbf))
         return (off >= 0x4800 && off < 0x4843) || (off >= 0x6000 && off < 0x8000);
-    return bank == 0x50 || bank == 0x58;
+    return bank == 0x50;
 }
 static int32_t __attribute__((noinline)) rom_index_mapped(uint32_t at) {
     snes_cpu_t *c = &machine.cpu;
@@ -639,15 +618,14 @@ static int32_t __attribute__((noinline)) rom_index_mapped(uint32_t at) {
         (machine.sa1_attached && snes_sa1_window(c, at)) ||
         fx_ram_window(c, at) || dsp1_window(c, at) ||
         spc7110_overlay(at) || snes_obc1_window(at) || snes_cx4_window(at) ||
-        snes_st0010_window(at) ||
+        snes_upd_window(at) ||
         (machine.srtc_attached && (bank <= 0x3f || (bank >= 0x80 && bank <= 0xbf)) &&
          off >= 0x2800 && off <= 0x2801) ||
-        snes_dsp2_window(c, at) || snes_dsp4_window(c, at) ||
         (machine.sram_bytes && sram_bank_window(c, at))) return -1;
     if (machine.sdd1_attached && !machine.sa1_attached && !machine.fx_attached &&
         !machine.dsp1_attached && !any_new_mapper() &&
         (bank >= 0xC0 || ((bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) && off >= 0x8000))) {
-        const uint32_t index = sdd1_rom_index(c, at);
+        const uint32_t index = snes_sdd1_rom_index(at);
         return index < c->rom_bytes ? (int32_t)index : -1;
     }
     if (machine.spc7110_attached) return snes_spc7110_rom_index(at);
@@ -676,11 +654,19 @@ uint8_t snes_peek(uint32_t at) {
     unsigned bank = at >> 16, off = at & 0xffff;
     if (bank == 0x7e || bank == 0x7f) return machine.wram[at & 0x1ffff];
     if (!(bank & 0x40) && off < 0x2000) return machine.wram[off];
-    if (machine.obc1_attached && snes_obc1_window(at)) return snes_obc1_read(off);
+    if (machine.obc1_attached && snes_obc1_window(at)) {
+        const int32_t ram = snes_obc1_offset(at);
+        return ram >= 0 ? machine.sram[ram] : snes_obc1_read(at);
+    }
     if (machine.cx4_attached && snes_cx4_window(at)) return snes_cx4_read(at);
     return machine.cpu.mdr;
 }
 
+
+/* the master clock a chip that runs beside the S-CPU must have reached */
+static uint64_t coprocessor_clock(void) {
+    return 6ULL * ((uint64_t)machine.cpu.cycles + machine.dma_total);
+}
 
 /* New cartridge/interrupt/clock devices, checked before the generic I/O
  * and SRAM windows.  Returns 1 when the access was handled. */
@@ -688,7 +674,6 @@ static int new_mapper_read(uint32_t at, uint8_t *out, unsigned kind) {
     const unsigned bank = at >> 16, off = at & 0xffff;
     if (machine.spc7110_attached && snes_spc7110_window(at)) {
         if (bank == 0x50) { *out = snes_spc7110_io_read(0x4800); SNES_SINK(io, 0x4800, *out, 0); return 1; }
-        if (bank == 0x58) { *out = snes_spc7110_io_read(0x4808); SNES_SINK(io, 0x4808, *out, 0); return 1; }
         if (bank <= 0x3f || (bank >= 0x80 && bank <= 0xbf)) {
             if (off >= 0x4800 && off < 0x4840) { *out = snes_spc7110_io_read(off); SNES_SINK(io, (uint16_t)off, *out, 0); return 1; }
             if (off >= 0x4840 && off <= 0x4842) {
@@ -717,24 +702,22 @@ static int new_mapper_read(uint32_t at, uint8_t *out, unsigned kind) {
         return 1;
     }
     if (machine.obc1_attached && snes_obc1_window(at)) {
-        *out = snes_obc1_read(off);
+        *out = snes_obc1_read(at);
         SNES_SINK(io, (uint16_t)off, *out, 0); SNES_SINK(cart, off & 0x1fff, 0);
         return 1;
     }
     if (machine.cx4_attached && snes_cx4_window(at)) {
+        snes_cx4_run(coprocessor_clock());
         *out = snes_cx4_read(at);
         SNES_SINK(io, (uint16_t)off, *out, 0); SNES_SINK(cart, (off - 0x6000) & 0x1fff, 0);
         return 1;
     }
-    if (machine.dsp2_attached && snes_dsp2_window(&machine.cpu, at)) {
-        *out = snes_dsp2_read((uint16_t)off); SNES_SINK(io, (uint16_t)off, *out, 0); return 1;
-    }
-    if (machine.dsp4_attached && snes_dsp4_window(&machine.cpu, at)) {
-        *out = snes_dsp4_read(off); SNES_SINK(io, (uint16_t)off, *out, 0); return 1;
-    }
-    if ((machine.st0010_attached || machine.st011_attached) && snes_st0010_window(at)) {
-        *out = snes_st0010_read(at);
-        SNES_SINK(io, (uint16_t)(at & 0xffff), *out, 0); SNES_SINK(cart, at & 0xfff, 0);
+    const int upd = snes_upd_window(at);
+    if (upd) {
+        snes_upd_run(coprocessor_clock());
+        *out = snes_upd_read(at);
+        if (upd == 3) SNES_SINK(cart, at & 0xfff, 0);
+        else SNES_SINK(io, (uint16_t)off, *out, 0);
         return 1;
     }
     return 0;
@@ -743,7 +726,6 @@ static int new_mapper_write(uint32_t at, uint8_t v) {
     const unsigned bank = at >> 16, off = at & 0xffff;
     if (machine.spc7110_attached && snes_spc7110_window(at)) {
         if (bank == 0x50) { snes_spc7110_io_write(0x4800, v); SNES_SINK(io, 0x4800, v, 1); return 1; }
-        if (bank == 0x58) { snes_spc7110_io_write(0x4808, v); SNES_SINK(io, 0x4808, v, 1); return 1; }
         if (bank <= 0x3f || (bank >= 0x80 && bank <= 0xbf)) {
             if (off >= 0x4800 && off < 0x4840) { snes_spc7110_io_write(off, v); SNES_SINK(io, (uint16_t)off, v, 1); return 1; }
             if (off >= 0x4840 && off <= 0x4842) {
@@ -761,22 +743,20 @@ static int new_mapper_write(uint32_t at, uint8_t v) {
         return 1;
     }
     if (machine.obc1_attached && snes_obc1_window(at)) {
-        snes_obc1_write(off, v); SNES_SINK(io, (uint16_t)off, v, 1); SNES_SINK(cart, off & 0x1fff, 1);
+        snes_obc1_write(at, v); SNES_SINK(io, (uint16_t)off, v, 1); SNES_SINK(cart, off & 0x1fff, 1);
         return 1;
     }
     if (machine.cx4_attached && snes_cx4_window(at)) {
+        snes_cx4_run(coprocessor_clock());
         snes_cx4_write(at, v); SNES_SINK(io, (uint16_t)off, v, 1); SNES_SINK(cart, (off - 0x6000) & 0x1fff, 1);
         return 1;
     }
-    if (machine.dsp2_attached && snes_dsp2_window(&machine.cpu, at)) {
-        snes_dsp2_write((uint16_t)off, v); SNES_SINK(io, (uint16_t)off, v, 1); return 1;
-    }
-    if (machine.dsp4_attached && snes_dsp4_window(&machine.cpu, at)) {
-        snes_dsp4_write(off, v); SNES_SINK(io, (uint16_t)off, v, 1); return 1;
-    }
-    if ((machine.st0010_attached || machine.st011_attached) && snes_st0010_window(at)) {
-        snes_st0010_write(at, v);
-        SNES_SINK(io, (uint16_t)(at & 0xffff), v, 1); SNES_SINK(cart, at & 0xfff, 1);
+    const int upd = snes_upd_window(at);
+    if (upd) {
+        snes_upd_run(coprocessor_clock());
+        snes_upd_write(at, v);
+        if (upd == 3) SNES_SINK(cart, at & 0xfff, 1);
+        else SNES_SINK(io, (uint16_t)off, v, 1);
         return 1;
     }
     return 0;
@@ -858,7 +838,7 @@ uint8_t snes_bus_read(uint32_t at) {
              * are whole linear 64 KiB banks over the first 4 MiB.  The
              * SuperFX $40-$5F linear banks share the same formula. */
             const uint32_t fo = (machine.sdd1_attached && bank >= 0xC0)
-                                    ? sdd1_rom_index(c, at)
+                                    ? snes_sdd1_rom_index(at)
                                     : ((machine.sdd1_attached || machine.fx_attached) && bank <= 0x5F)
                                           ? (uint32_t)(bank - 0x40) * 0x10000u + off
                                           : machine.sdd1_attached
@@ -871,7 +851,7 @@ uint8_t snes_bus_read(uint32_t at) {
         if (machine.fx_attached && (machine.fx.sfr & 0x20) && (machine.fx.scmr & 0x10))
             v = fx_bus_vector[at & 15];
         else {
-            const uint32_t fo = machine.sdd1_attached ? sdd1_rom_index(c, at)
+            const uint32_t fo = machine.sdd1_attached ? snes_sdd1_rom_index(at)
                                                       : rom_offset(c, at);
             v = fo < c->rom_bytes ? c->rom[fo] : c->mdr;
             if (fo < c->rom_bytes) TRACE_ROM(fo);
@@ -987,7 +967,7 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
         const uint32_t at = map == 2 ? 0x40FFB2u : (map ? 0xFFB2u : 0x7FB2u);
         machine.s9x_apu_onecycle = 21;
         if ((at + 2 <= rom_bytes && rom[at] == 'J' && rom[at + 1] == 'G') ||
-            (rom_bytes >= 2 && (rom[0x7FB2] == 'J' || rom[0xFFB2] == 'J')))
+            (rom_bytes > 0x7FB2 && rom[0x7FB2] == 'J') || (rom_bytes > 0xFFB2 && rom[0xFFB2] == 'J'))
             machine.s9x_apu_onecycle = 13;
         else if (machine.spc_clock_hz == 21477272u / 13u)
             machine.s9x_apu_onecycle = 13;
@@ -1009,18 +989,30 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
     machine.sa1_attached = (uint8_t)(sa1_attached != 0);
     machine.sdd1_attached = (uint8_t)(sdd1_attached != 0);
     const int dsp_kind = snes_header_dsp_kind(rom, rom_bytes, map);
-    if (dsp_kind == 2) { machine.dsp1_attached = 0; machine.dsp2_attached = 1; }
-    else if (dsp_kind == 4) { machine.dsp1_attached = 0; machine.dsp4_attached = 1; }
-    else if (dsp_kind == 3) machine.dsp1_attached = 0;
+    if (dsp_kind >= 2 && dsp_kind <= 4) {
+        machine.dsp1_attached = 0;
+        machine.upd_attached = (uint8_t)(SNES_UPD_DSP2 + dsp_kind - 2);
+    }
     const int spc = snes_header_spc7110(rom, rom_bytes, map);
     machine.spc7110_attached = (uint8_t)(spc != 0);
     machine.spc7110_rtc_attached = (uint8_t)(spc && snes_header_spc7110_rtc(rom, rom_bytes, map));
     machine.obc1_attached = (uint8_t)snes_header_obc1(rom, rom_bytes, map);
     machine.srtc_attached = (uint8_t)snes_header_srtc(rom, rom_bytes, map);
     machine.cx4_attached = (uint8_t)snes_header_cx4(rom, rom_bytes, map);
-    machine.st0010_attached = (uint8_t)snes_header_st010(rom, rom_bytes, map);
-    machine.st011_attached = (uint8_t)snes_header_st011(rom, rom_bytes, map);
+    if (snes_header_st010(rom, rom_bytes, map)) {
+        machine.upd_attached = snes_header_st011(rom, rom_bytes, map) ? SNES_UPD_ST011 : SNES_UPD_ST010;
+        if (!sram_bytes) machine.sram_bytes = 4096; /* the chip's own battery-backed RAM */
+    }
     machine.st018_attached = (uint8_t)snes_header_st018(rom, rom_bytes, map);
+    if (machine.upd_attached) { /* many dumps carry the chip's firmware after the cartridge */
+        static const uint16_t sizes[3] = {8192, 10240, 53248};
+        for (unsigned i = 0; i < 3; ++i)
+            if (rom_bytes > 32768u && (rom_bytes & 0x7fff) == (sizes[i] & 0x7fffu) &&
+                snes_upd_firmware(rom + rom_bytes - sizes[i], sizes[i]) && snes_upd_ready()) {
+                c->rom_bytes = rom_bytes - sizes[i];
+                break;
+            }
+    }
     if (machine.spc7110_attached && !sram_bytes) machine.sram_bytes = 8192;
     if (machine.obc1_attached && !sram_bytes) machine.sram_bytes = 8192;
     if (machine.fx_attached) memset(machine.fx_ram, 0xff, sizeof machine.fx_ram); /* powered on */
@@ -1030,11 +1022,10 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
     snes_sdd1_reset();
     snes_spc7110_reset();
     snes_srtc_reset();
+    snes_epsonrtc_reset();
     snes_obc1_reset();
-    snes_dsp2_reset();
-    snes_dsp4_reset();
+    snes_upd_reset();
     snes_cx4_reset();
-    snes_st0010_reset(machine.st011_attached);
     machine.dma_d = 0;
     machine.dram_done = 0;
     snes_reset();
@@ -1119,7 +1110,7 @@ void snes_reset(void) {
     c->slow = 0;
     machine.memsel = 0;
     machine.apu_at = c->cycles;
-    machine.spc_rtc_at = c->cycles;
+    machine.rtc_at = c->cycles;
     machine.dma_stolen = machine.dma_total = machine.dma_frac = 0;
     snes_slice_phys_limit = 0;
     snes_slice_done = 0;
@@ -1168,11 +1159,10 @@ void snes_reset(void) {
     snes_sdd1_reset();
     snes_spc7110_reset();
     snes_srtc_reset();
+    snes_epsonrtc_reset();
     snes_obc1_reset();
-    snes_dsp2_reset();
-    snes_dsp4_reset();
+    snes_upd_reset();
     snes_cx4_reset();
-    snes_st0010_reset(machine.st011_attached);
     /* the reset vector, always of bank $00 in emulation mode */
     c->pc = (uint16_t)(snes_bus_read(0x00FFFC) | snes_bus_read(0x00FFFD) << 8);
 }
@@ -1264,11 +1254,15 @@ static void sync_coprocessors(uint32_t clock) {
             (uint64_t)machine.dma_total - (uint64_t)machine.dma_stolen));
         apu_sync_master_to(master);
     }
-    const int32_t rtc_delta = (int32_t)(clock - machine.spc_rtc_at);
-    if (machine.spc7110_rtc_attached && rtc_delta > 0) {
-        snes_spc7110_tick((uint32_t)rtc_delta * 6u);
-        machine.spc_rtc_at = clock;
+    if (machine.spc7110_rtc_attached | machine.srtc_attached) {
+        const int32_t rtc_delta = (int32_t)(clock - machine.rtc_at);
+        if (rtc_delta > 0) {
+            snes_rtc_tick((uint32_t)rtc_delta * 6u);
+            machine.rtc_at = clock;
+        }
     }
+    if (machine.cx4_attached) snes_cx4_run(coprocessor_clock());
+    if (machine.upd_attached) snes_upd_run(coprocessor_clock());
     snes_fx_run(6ULL * ((uint64_t)machine.cpu.cycles + machine.dma_total));
     if (machine.sa1_attached) snes_sa1_run(machine.cpu.cycles + machine.dma_total);
 }
@@ -1348,7 +1342,7 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
             snes_smp_frame_stats(machine.frames);
             /* Rebase from the previous frame's video clock to the CPU origin. */
             if (machine.s9x_idle_skip) machine.apu_at = machine.frame_start;
-            machine.spc_rtc_at = machine.frame_start;
+            machine.rtc_at = machine.frame_start;
             ++machine.frames;
             machine.scanline = 0;
             machine.vblank_line = 225;

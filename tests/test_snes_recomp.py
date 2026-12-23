@@ -132,7 +132,7 @@ int main(void) {
 SOURCES = [
     'snes.c', 'snes_cpu.c', 'snes_ppu.c', 'snes_smp.c', 'snes_dsp.c', 'snes_dsp1.c',
     'snes_fx.c', 'snes_sa1.c', 'snes_sdd1.c', 'snes_spc7110.c', 'snes_obc1.c',
-    'snes_srtc.c', 'snes_dsp2.c', 'snes_dsp4.c', 'snes_cx4.c', 'snes_st0010.c',
+    'snes_rtc.c', 'snes_upd.c', 'snes_cx4.c',
     'snes_cart.c', 'snes_gen.c',
 ]
 
