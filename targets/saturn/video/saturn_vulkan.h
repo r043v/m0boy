@@ -36,6 +36,9 @@ unsigned saturn_vulkan_scale(const SaturnVulkan *video);
 // SATURN_WIDE=16:9 (or a number of dots) likewise: what the VDP1 and the VDP2 have on both sides of the screen, that many VDP1
 // dots each.  A game leaves things out there unless it is told not to: saturn_port_wide().
 unsigned saturn_vulkan_margin(const SaturnVulkan *video);
+// SATURN_SMOOTH=1 likewise: a game that draws a picture every other frame shows one of its own and one between, 60 a second
+// instead of 30.  Only the screen: the game runs as it does without.
+unsigned saturn_vulkan_smooth(const SaturnVulkan *video);
 // The enlarged frame and the enlarged VDP1 frame buffer on screen (512 N x 256 N big-endian dots); 0: there is none.
 int saturn_vulkan_enlarged(SaturnVulkan *video, const Saturn *saturn, uint32_t *argb, uint8_t *sprites,
                              unsigned *width, unsigned *height);

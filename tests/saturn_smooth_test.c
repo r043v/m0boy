@@ -1,0 +1,79 @@
+/* The picture between two frames (saturn_smooth.h): shapes found again, joined corners, scrolls around their field. */
+#include "../targets/saturn/video/saturn_smooth.h"
+#include <stdio.h>
+
+static Smooth m;
+static unsigned wrong;
+
+static void quad(uint32_t *w, unsigned texture, int x, int y, int size)
+{
+    const int px[4] = { x, x + size, x + size, x }, py[4] = { y, y, y + size, y + size };
+    memset(w, 0, SATURN_VDP1_SHAPE_WORDS * 4);
+    for (unsigned c = 0; c < 4; c++) w[c] = (uint16_t)px[c] | (uint32_t)(uint16_t)py[c] << 16;
+    w[6] = texture;
+}
+
+static void corner(const char *what, uint32_t word, int x, int y)
+{
+    if ((int16_t)word == x && (int16_t)(word >> 16) == y) return;
+    printf("%s: %d,%d instead of %d,%d\n", what, (int16_t)word, (int16_t)(word >> 16), x, y);
+    wrong++;
+}
+
+static SmoothScreen screen;
+
+static void scroll(unsigned from, unsigned to, unsigned half, unsigned stays)
+{
+    static uint8_t lines[256][0x120];
+    memset(&screen, 0, sizeof screen);
+    for (unsigned n = 0; n <= stays + 1; n++) {
+        const unsigned x = n < stays ? from : to, wanted = n == stays ? half : x;
+        for (unsigned y = 0; y < 256; y++) { lines[y][0x90] = (uint8_t)(x >> 8); lines[y][0x91] = (uint8_t)x; }
+        smooth_lines(&screen, lines, 1);
+        const unsigned shown = screen.mixed[100][0x90] << 8 | screen.mixed[100][0x91];
+        if (n && shown != wanted) { printf("scroll %u to %u, frame %u: %u instead of %u\n", from, to, n, shown, wanted); wrong++; }
+    }
+}
+
+static void rotation(uint32_t from, uint32_t to, uint32_t half)
+{
+    uint8_t table[SMOOTH_TABLE] = {0};
+    memset(&screen, 0, sizeof screen);
+    smooth_put32(table + 0x44, from);
+    for (unsigned n = 0; n < 3; n++) smooth_rotation(&screen, table, 0);
+    smooth_put32(table + 0x44, to);
+    smooth_rotation(&screen, table, 0);
+    const uint32_t shown = smooth_get32(screen.table_mixed + 0x44);
+    if (shown != half) { printf("rotation %x to %x: %x instead of %x\n", from, to, shown, half); wrong++; }
+}
+
+int main(void)
+{
+    uint32_t list[4][SATURN_VDP1_SHAPE_WORDS];
+    smooth_open(&m);
+    smooth_begin(&m, 0);
+    quad(list[0], 1, 0, 0, 32); quad(list[1], 1, 32, 0, 32); quad(list[2], 2, 200, 100, 8);
+    smooth_shapes(&m, list, 3);
+    corner("first frame", list[1][0], 32, 0);
+    /* 10 to the right, 4 down, in another order; a new face joined to the second one, and a sprite that jumps */
+    smooth_begin(&m, 1);
+    quad(list[0], 1, 42, 4, 32); quad(list[1], 1, 10, 4, 32); quad(list[2], 3, 74, 4, 32); quad(list[3], 2, 20, 20, 8);
+    smooth_shapes(&m, list, 4);
+    corner("second face", list[0][0], 37, 2);
+    corner("first face", list[1][0], 5, 2);
+    corner("its bounds", list[1][13], 5, 2);
+    corner("new face, joined", list[2][0], 69, 2);
+    corner("new face, free", list[2][1], 106, 4);
+    corner("jump", list[3][0], 20, 20);
+    /* 30 more than half the pitch: only the way they were going tells the two faces apart */
+    smooth_begin(&m, 0);
+    quad(list[0], 1, 30, 8, 32); quad(list[1], 1, 62, 8, 32);
+    smooth_shapes(&m, list, 2);
+    corner("fast, first face", list[0][0], 20, 6);
+    corner("fast, second face", list[1][0], 52, 6);
+    scroll(10, 20, 15, 3); scroll(2046, 4, 1, 3); scroll(4, 2046, 1, 3); scroll(0, 1000, 1000, 3);
+    scroll(10, 20, 20, 1);                          /* it moves every frame */
+    rotation(0x03aa0000, 0x03ac0000, 0x03ab0000); rotation(0, 0x01000000, 0x01000000);
+    printf("%u wrong\n", wrong);
+    return wrong != 0;
+}

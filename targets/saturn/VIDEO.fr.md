@@ -269,3 +269,23 @@ Un fichier `saturn-edits-v1` se passe à `m0recomp` avec les profils. Chaque lig
 remplace l'instruction, ou qui la suit après `@`. Le mot attendu empêche d'appliquer la retouche à un autre code ; l'outil
 annonce « edits X of Y ». `port_wide` est la marge en points : à 0, `games/nights.edits` (20 retouches) rejoue le film
 complet de NiGHTS à l'identique (69 106 trames comparées).
+
+## 60 images par seconde : `SATURN_SMOOTH` (23 décembre 2026)
+
+`SATURN_SMOOTH=1` (combinable avec `SATURN_SCALE` et `SATURN_WIDE`) affiche une image intermédiaire entre deux images d'un jeu
+qui n'en dessine qu'une sur deux. Seul l'écran change : la machine garde ses pixels, son rythme et son état. Le prix est une
+trame de latence (1/60 s) : à l'échange des tampons du VDP1 on montre l'image à mi-chemin, à la trame suivante celle du jeu.
+Un jeu déjà à 60 images par seconde n'est pas touché.
+
+- **VDP1** (`video/saturn_smooth.h`, sans GPU, testé par `saturn_smooth`) : chaque forme de la liste est retrouvée dans la
+  liste précédente par sa texture, sa couleur, ses modes et sa taille, puis par sa place, en suivant l'élan qu'elle avait. Les
+  sommets au même endroit bougent ensemble : les faces d'un modèle restent jointes, y compris celles qui viennent
+  d'apparaître. Une forme non retrouvée, ou qui bougerait de plus de 64 points en moyenne, est dessinée à sa place finale.
+- Cette liste intermédiaire est dessinée dans un second jeu de tampons agrandis, avec les mêmes shaders, dans la même
+  soumission. Si elle ne tient pas dans les tables, l'image intermédiaire de cette trame est abandonnée.
+- **VDP2** : NiGHTS écrit ses défilements une trame après l'échange du VDP1. Chaque défilement (NBG0 à NBG3) et chaque table
+  de rotation est donc suivi seul : une valeur restée deux trames ou plus passe par la mi-chemin. Un saut reste un saut.
+- Ce qui n'est pas interpolé : couleurs, palettes, Gouraud, tables de défilement par ligne et coefficients de rotation.
+
+NiGHTS, 6 000 trames du film, Radeon intégrée, sans limiteur : 44 s en ×2, 16:9 et `SATURN_SMOOTH=1` (137 images par
+seconde) ; état du jeu identique à l'octet, trame par trame, à celui de la fenêtre ordinaire.

@@ -38,9 +38,10 @@ enum {
     HOST_SPRITES = 1u << 2,
 };
 
-// The enlarged picture: `scale` dots per Saturn dot and per side.  Its buffer: the two VDP1 frame buffers, one VDP1
+// The enlarged picture: `scale` dots per Saturn dot and per side.  Its buffer: the VDP1 frame buffers, one VDP1
 // frame buffer of the ordinary size (what the bus just wrote), the composed frame.
 #define LARGE_SPRITES(scale) ((scale) * (scale) * (unsigned)SPRITE_BYTES)
+#define LARGE_PICTURES(v) (2u << (v)->smooth)       /* with `smooth`, then the frames between of both */
 #define LARGE_WIDTH(v) ((v)->scale * (SATURN_VDP_MAX_W + 4 * (v)->margin))
 #define LARGE_FRAME(v) (LARGE_WIDTH(v) * (v)->scale * (unsigned)(SATURN_VDP_MAX_H * sizeof(uint32_t)))
 
@@ -80,7 +81,14 @@ struct SaturnVulkan {
     VkDescriptorSet set;
     VkPipelineLayout layout;
     VkPipeline vdp1, vdp1_rows, vdp1_shapes, vdp2, capture;
-    unsigned scale, margin;    // 1 and 0: no enlarged picture
+    unsigned scale, margin, smooth;    // 1, 0 and 0: no enlarged picture
+    // What the screen showed last, for the frames between: how many frames in a row it had the same VDP1 frame buffer.
+    struct {
+        uint64_t frame;
+        unsigned visible, held;
+        int valid, fresh, between, shown;
+        SmoothScreen vdp2;
+    } screen;
     int large_valid, large_shown, large_wanted;
     VkBuffer large;
     VkDeviceMemory large_memory;
@@ -109,7 +117,7 @@ struct SaturnVulkan {
 #endif
 };
 
-static int is_large(const SaturnVulkan *v) { return v->scale > 1 || v->margin; }
+static int is_large(const SaturnVulkan *v) { return v->scale > 1 || v->margin || v->smooth; }
 
 static int queue_submit(SaturnVulkan *v, const VkSubmitInfo *submit, VkFence fence)
 {
@@ -330,7 +338,7 @@ static int open_large(SaturnVulkan *v)
     if (!is_large(v)) return 1;
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(v->physical, &props);
-    v->large_frame = align_offset(2 * LARGE_SPRITES(v->scale) + SPRITE_BYTES, props.limits.minStorageBufferOffsetAlignment);
+    v->large_frame = align_offset(LARGE_PICTURES(v) * LARGE_SPRITES(v->scale) + SPRITE_BYTES, props.limits.minStorageBufferOffsetAlignment);
     return allocate_buffer(v, v->large_frame + LARGE_FRAME(v),
                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->large, &v->large_memory);
@@ -388,7 +396,7 @@ static int open_descriptors(SaturnVulkan *v)
     if (!is_large(v)) return 1;
     const VkDescriptorBufferInfo large[] = {   // the same shaders over the enlarged picture; the VDP1's own pixels as input
         buffers[0],
-        { v->large, 0, 2 * LARGE_SPRITES(v->scale) + SPRITE_BYTES },
+        { v->large, 0, LARGE_PICTURES(v) * LARGE_SPRITES(v->scale) + SPRITE_BYTES },
         { v->large, v->large_frame, LARGE_FRAME(v) },
         buffers[1],
         buffers[4],
@@ -484,6 +492,17 @@ static unsigned wanted_margin(void)
     return dots >= 80 ? 80 : dots >= 2 ? (unsigned)dots & ~1u : 0;
 }
 
+static unsigned wanted_smooth(void)
+{
+    const char *text = getenv("SATURN_SMOOTH");
+    return text && *text && strcmp(text, "0");
+}
+
+unsigned saturn_vulkan_smooth(const SaturnVulkan *v)
+{
+    return v->smooth;
+}
+
 unsigned saturn_vulkan_scale(const SaturnVulkan *v)
 {
     return v->scale;
@@ -513,6 +532,7 @@ static SaturnVulkan *create_video(const char *title)
     uint32_t family;
     v->scale = wanted_scale(title != NULL);
     v->margin = wanted_margin();
+    v->smooth = wanted_smooth();
     if (open_device(v, &family) && open_buffer(v) && open_large(v) && open_batch_memory(v) && open_descriptors(v) &&
         open_pipeline(v, family) && open_batches(v, family)) {
 #ifdef SATURN_VULKAN_PRESENT
@@ -670,6 +690,41 @@ static uint32_t upload_changed(SaturnVulkan *v, const uint8_t *bytes, size_t siz
 
 static void record_erase(SaturnVulkan *v, const uint32_t *push, unsigned rows);
 
+/* A game that keeps each picture for two frames or more gets the one between first, then its own: a frame late, twice as
+ * smooth.  The same answer as long as the machine stays on the same frame. */
+static int screen_between(SaturnVulkan *v, const Saturn *s, unsigned visible)
+{
+    if (!v->screen.valid || v->screen.frame != s->state.frame) {
+        const int follows = v->screen.valid && s->view.valid && v->screen.frame + 1 == s->state.frame;
+        v->screen.between = 0;
+        if (follows && v->screen.visible == visible) v->screen.held++;
+        else {
+            v->screen.between = follows && v->screen.held >= 2;
+            v->screen.held = 1;
+        }
+        if (s->view.valid) smooth_lines(&v->screen.vdp2, (uint8_t (*)[0x120])s->view.lines, follows);
+        else v->screen.vdp2.valid = 0;
+        v->screen.fresh = s->view.valid;
+        v->screen.valid = 1;
+        v->screen.frame = s->state.frame;
+        v->screen.visible = visible;
+    }
+    return v->screen.between && atomic_load(&v->shapes.between[visible]);
+}
+
+/* The rotation parameters halfway, in the machine's memory for the time of the upload; its own go to `keep`. */
+static uint8_t *screen_rotation(SaturnVulkan *v, Saturn *s, uint8_t keep[SMOOTH_TABLE])
+{
+    const uint8_t *regs = s->view.lines[0];
+    const uint32_t at = smooth_get32(regs + 0xbc) << 1 & 0x7ff00u;
+    uint8_t *table = s->state.vdp2 + at;
+    if (v->screen.fresh) smooth_rotation(&v->screen.vdp2, table, at);
+    v->screen.fresh = 0;
+    memcpy(keep, table, SMOOTH_TABLE);
+    memcpy(table, v->screen.vdp2.table_mixed, SMOOTH_TABLE);
+    return table;
+}
+
 static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
                   uint32_t *argb, uint8_t *rgb, unsigned *width, unsigned *height)
 {
@@ -711,6 +766,9 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     const unsigned host_requested = (argb && display_on ? HOST_ARGB : 0) |
                                     (rgb && display_on ? HOST_RGB : 0) |
                                     (sprites ? HOST_SPRITES : 0);
+    const int between = v->smooth && screen_between(v, s, visible) && large && on_device && !host_requested;
+    if (v->screen.shown != between) v->large_valid = 0;
+    v->screen.shown = between;
     const unsigned large_width = dimensions[0] + 2 * v->margin * (dimensions[0] > 352 ? 2 : 1);
     const VkDeviceSize rgb_offset = v->frame_offset + FRAME_BYTES;
     if (argb && !display_on) memset(argb, 0, frame_size);
@@ -721,14 +779,18 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     if (display_on) {
         const size_t vram_size = sizeof state->vdp2;
         const size_t cram_size = sizeof state->cram;
+        const int mixed = v->smooth && large && !host_requested && s->view.valid;
+        uint8_t keep[SMOOTH_TABLE], *table = NULL;
         saturn_display_begin((Saturn *)s);
+        if (mixed) table = screen_rotation(v, (Saturn *)s, keep);
         uploads += upload_changed(v, state->vdp2, vram_size, v->uploaded_register_bytes, v->shadow, 0, upload + uploads, 0);
         uploads += upload_changed(v, state->cram, cram_size, v->uploaded_register_bytes, v->shadow + vram_size, vram_size, upload + uploads, 0);
         // A restored state without display history uses the same registers on every line.
         const size_t reg_size = s->view.valid ? sizeof s->view.lines : sizeof s->view.lines[0];
-        const uint8_t *regs = s->view.valid ? (const uint8_t *)s->view.lines : state->vdp2_regs;
+        const uint8_t *regs = mixed ? (const uint8_t *)v->screen.vdp2.mixed : s->view.valid ? (const uint8_t *)s->view.lines : state->vdp2_regs;
         uploads += upload_changed(v, regs, reg_size, v->uploaded_register_bytes == (int)reg_size,
                                   v->shadow + vram_size + cram_size, vram_size + cram_size, upload + uploads, 0);
+        if (table) memcpy(table, keep, sizeof keep);
         saturn_display_end((Saturn *)s);
         v->uploaded_register_bytes = (int)reg_size;
     }
@@ -824,7 +886,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         }
         uint32_t push[4];
         memcpy(push, dimensions, sizeof push);
-        push[2] = visible * (LARGE_SPRITES(v->scale) / 4);
+        push[2] = (visible + 2 * (unsigned)between) * (LARGE_SPRITES(v->scale) / 4);
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->large_set, 0, NULL);
         vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->large_vdp2);
         vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, push);
@@ -966,7 +1028,7 @@ int saturn_vulkan_enlarged(SaturnVulkan *v, const Saturn *s, uint32_t *argb, uin
     if ((allocate_buffer(v, frame + pixels, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &buffer, &memory) ||
          allocate_buffer(v, frame + pixels, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host, &buffer, &memory)) &&
         vkMapMemory(v->device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS && begin_commands(v)) {
-        const VkBufferCopy copies[2] = { { v->large_frame, 0, frame }, { (s->state.vdp1_draw_fb ^ 1u) * pixels, frame, pixels } };
+        const VkBufferCopy copies[2] = { { v->large_frame, 0, frame }, { ((s->state.vdp1_draw_fb ^ 1u) + 2 * (unsigned)v->screen.shown) * pixels, frame, pixels } };
         queue_barrier(v->command);
         vkCmdCopyBuffer(v->command, v->large, buffer, 2, copies);
         queue_barrier(v->command);
