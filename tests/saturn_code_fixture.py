@@ -68,6 +68,8 @@ def main():
 
     with open(sys.argv[2], 'w') as r:
         r.write('saturn-code-v1\n')
+        # what the player also notes in its .found.code: not SH-2 rows, skipped by this reader
+        r.write('E 06020000\nM ' + '0' * 48 + '\nD ' + '00a8' * 32 + '\n')
         for i in covered:
             r.write('%08x%08x%s\n' % (rnd.randrange(1, 1 << 24), BASE + 2 * i, code[2 * i:2 * i + 16].hex()))
     return 0

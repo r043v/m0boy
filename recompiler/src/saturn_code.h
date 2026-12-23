@@ -52,7 +52,7 @@ inline std::vector<Row> read_rows(std::istream& in, std::string& error) {
     for (unsigned number = 1; std::getline(in, line);) {
         ++number;
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty() || (line[0] == 'E' && line.size() == 10) || (line[0] == 'M' && line.size() == 50)) continue;   // an entry of the port code, the sound 68000 (saturn_port.h)
+        if (line.empty() || (line[0] == 'E' && line.size() == 10) || (line[0] == 'M' && line.size() == 50) || !line.compare(0, 2, "D ")) continue;   // an entry of the port code, the sound 68000, a program of the sound DSP (saturn_port.h)
         Row row;
         if (!parse_row(line, row)) {
             error = "line " + std::to_string(number) + " is not 48 lowercase hex digits";

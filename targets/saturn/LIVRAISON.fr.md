@@ -69,6 +69,8 @@ peut le passer au lecteur (`--bios FICHIER`). Son code peut aussi être compilé
 - `saturn_emit_port DOSSIER --disc JEU.cue --bios BIOS.bin PROFIL...`, ou `SATURN_BIOS=BIOS.bin` pour `m0recomp` ;
 - le suivi statique part du reset et trouve environ 5 200 instructions ; les autres viennent des `.found.code` d'une session
   jouée avec `--bios`. Il faut garder tous ces fichiers : le lecteur en retire ce que le binaire contient déjà ;
+- essayé avec `m0recomp` sur Jackycar, 3 000 trames, BIOS US : un second tour avec les relevés du premier fait passer les
+  instructions interprétées de 163 millions à 24 391, et le total hôte de 125,6 à 41,0 G ; image identique ;
 - les régions compilées comparent leurs octets à l'image fournie. Avec un autre BIOS, ou sans, elles ne servent pas ;
 - compiler deux BIOS dans un binaire marche, mais leurs relevés se gênent un peu : préférer un BIOS par binaire.
 
