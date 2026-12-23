@@ -494,12 +494,20 @@ typedef struct {
         int32_t left, quota;           // budget of the running SH-2, its value at the last account
         uint32_t owed;                 // master cycles the devices have not seen
         uint8_t idle, slave_idle, kick, ready, raw;   // raw: the access already went through port_*_slow
+        uint8_t unknown;                              // an instruction the game writes over holds a form no region has
         uintptr_t map[4096];           // by guest megabyte: host address of guest address 0, 0 when not plain memory
         uint8_t code[2u * SATURN_WRAM_SIZE >> 5];   // by 32 bytes of work RAM: translated code is there
     } port;
 #endif
     struct { uint32_t lc, start, idx; } linec;   // video line containing the last tick's phase (a cache, rebuilt by division after a state load)
 } Saturn;
+#ifdef SATURN_PORT
+void saturn_port_coverage(const char *path);   // the profile the interpreted addresses are added to
+#endif
+
+/* VDP1 drawing on a second thread (saturn_vdp.h): before touching a frame buffer, and after a store in the VDP1 memory. */
+void saturn_vdp1_wait(const Saturn *s, unsigned buffer);
+void saturn_vdp1_stored(const Saturn *s, uint32_t at, uint32_t count);
 
 // event kinds reported through Saturn.ev (the declaration with the meaning of a/b/v is in deepeel's saturn_machine.c)
 enum { SAT_EV_IRQ = 0, SAT_EV_DMA, SAT_EV_CDCMD, SAT_EV_EXC };

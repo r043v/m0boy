@@ -52,7 +52,7 @@ inline std::vector<Row> read_rows(std::istream& in, std::string& error) {
     for (unsigned number = 1; std::getline(in, line);) {
         ++number;
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
+        if (line.empty() || (line[0] == 'E' && line.size() == 10)) continue;   // an entry of the port code (saturn_port.h)
         Row row;
         if (!parse_row(line, row)) {
             error = "line " + std::to_string(number) + " is not 48 lowercase hex digits";

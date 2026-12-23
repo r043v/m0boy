@@ -13,6 +13,7 @@ int saturn_present_window(SaturnPresent *p, const char *title)
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return 0;
     p->window = pc_window_open(title, 640, 480,
                                  SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    p->mode = pc_display_default(PC_DISPLAY_FIT);
     if (!p->window) SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return p->window != NULL;
 }
@@ -200,13 +201,13 @@ void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, VkBuffer frame
                               VkDeviceSize offset, uint32_t w, uint32_t h, int display_on)
 {
     const VkImage destination = p->images[p->index];
-    uint32_t dw = p->extent.width, dh = p->extent.height;
     // Pixel aspect varies with TVMD. Keep the display aspect stable.
-    if ((uint64_t)dw * 3 > (uint64_t)dh * 4)
-        dw = SDL_max(1u, (uint64_t)dh * 4 / 3);
-    else
-        dh = SDL_max(1u, (uint64_t)dw * 3 / 4);
-    const int bars = dw != p->extent.width || dh != p->extent.height;
+    const int32_t ww = (int32_t)p->extent.width, wh = (int32_t)p->extent.height;
+    const SDL_Rect at = pc_display_place((PcDisplay)p->mode, ww, wh, (int)w, (int)h, 4.0 / 3.0);
+    const int bars = at.w < ww || at.h < wh;
+    // a blit must stay inside the window: what goes past it is cut from the source
+    const int32_t cx = at.w > ww ? (int32_t)((int64_t)w * (at.w - ww) / 2 / at.w) : 0;
+    const int32_t cy = at.h > wh ? (int32_t)((int64_t)h * (at.h - wh) / 2 / at.h) : 0;
 
     if (display_on && !p->source_valid) {
         transition(cmd, p->source, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -235,10 +236,10 @@ void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, VkBuffer frame
             transition(cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-        const int32_t x = (p->extent.width - dw) / 2, y = (p->extent.height - dh) / 2;
+        const int32_t x = SDL_max(at.x, 0), y = SDL_max(at.y, 0);
         const VkImageBlit blit = {
-            .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .srcOffsets = {{0, 0, 0}, {w, h, 1}},
-            .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstOffsets = {{x, y, 0}, {x + dw, y + dh, 1}},
+            .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .srcOffsets = {{cx, cy, 0}, {(int32_t)w - cx, (int32_t)h - cy, 1}},
+            .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstOffsets = {{x, y, 0}, {x + SDL_min(at.w, ww), y + SDL_min(at.h, wh), 1}},
         };
         vkCmdBlitImage(cmd, p->source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);

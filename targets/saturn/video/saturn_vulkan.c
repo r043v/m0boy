@@ -6,6 +6,11 @@
 
 #ifdef SATURN_VULKAN_PRESENT
 #include "saturn_present.h"
+#if __has_include("../host/pc_frontend.h")
+#include "../host/pc_frontend.h"
+#else
+#include "../../consoles/pc/pc_frontend.h"
+#endif
 #include <SDL_vulkan.h>
 #endif
 
@@ -413,6 +418,16 @@ int saturn_vulkan_window_closed(SaturnVulkan *v)
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) return 1;
+            if (event.type == SDL_KEYDOWN && !event.key.repeat) {
+                if (event.key.keysym.sym == SDLK_F10) {
+                    v->present.mode = (v->present.mode + 1) % PC_DISPLAYS;
+                    v->present.refresh = 1;
+                    fprintf(stderr, "display: %s (F10)\n", pc_display_name((PcDisplay)v->present.mode));
+                } else if (event.key.keysym.sym == SDLK_F11) {
+                    SDL_SetWindowFullscreen(v->present.window, SDL_GetWindowFlags(v->present.window) & SDL_WINDOW_FULLSCREEN_DESKTOP ?
+                                                               0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+                }
+            }
             if (event.type != SDL_WINDOWEVENT || event.window.windowID != SDL_GetWindowID(v->present.window))
                 continue;
             switch (event.window.event) {
@@ -575,6 +590,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     const int vdp2_changed = uploads != 0;
     uint32_t sprite_uploads = 0;
     if ((display_on || sprites) && !bank) {
+        saturn_vdp1_wait(s, visible);
         sprite_uploads = upload_changed(v, state->framebuffer[visible], SPRITE_BYTES, v->uploaded_vdp1,
                                         v->shadow + VIDEO_BYTES + VDP1_BYTES, sprite_offset, upload + uploads, 1);
         v->uploaded_vdp1 = 1;

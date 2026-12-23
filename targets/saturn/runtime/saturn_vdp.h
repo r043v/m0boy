@@ -23,6 +23,10 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h);
 // display shows the other buffer until the next framebuffer exchange.
 void saturn_vdp1_start(Saturn *s);                  /* begin a command-list walk (PTMR or VBlank exchange) */
 int saturn_vdp1_walk(Saturn *s, unsigned cycles);   /* advance the walk: 1 = END reached, -1 = invalid command, 0 = still drawing */
+void saturn_vdp1_erase(Saturn *s, unsigned buffer); /* the automatic erase: the window latched at the last exchange */
+/* Draws on a second thread from now on (0: no more).  Returns whether it does.  The pixels, the timing and the memory a
+ * command reads are the ones of the drawing without it.  Stop it before the machine goes away. */
+int saturn_vdp1_thread(Saturn *s, int on);
 void saturn_vdp1_execute(Saturn *s);                /* synchronously run a walk to its end (tests, one-shot callers) */
 /* Report one composed VDP2 frame (host time in microseconds) to the processing callback or diagnostic log. */
 void saturn_vdp2_report(Saturn *s, unsigned width, unsigned height, double host_us);

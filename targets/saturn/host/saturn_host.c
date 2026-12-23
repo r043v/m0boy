@@ -147,6 +147,10 @@ int main(int argc, char **argv)
         }
         if (!strcmp(argv[i], "--steps") || !strcmp(argv[i], "--ppm") || !strcmp(argv[i], "--dump")) headless = 1;
         if (!strcmp(argv[i], "--dump")) { dump = argv[i + 1]; continue; }
+        if (!strcmp(argv[i], "--display")) {   // fit, fill, crop, integer (pc_frontend.h)
+            setenv("M0BOY_DISPLAY", argv[i + 1], 1);
+            continue;
+        }
         if (!strcmp(argv[i], "--bios")) { bios_path = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--ppm")) { ppm = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--pads")) { pads_path = argv[i + 1]; headless = 1; continue; }   // --pads FILE: replay a recorded pad timeline, frame by frame
@@ -233,6 +237,10 @@ int main(int argc, char **argv)
 #else
     (void)headless;
 #endif
+#ifdef SATURN_PORT
+    char found[4096];   // what the port meets untranslated, for its next generation
+    if (snprintf(found, sizeof found, "%s.found.code", argv[1]) < (int)sizeof found) saturn_port_coverage(found);
+#endif
     const char *blocks = getenv("SATURN_BLOCK_PROFILE");
     int profile_blocks = blocks && *blocks;
 #ifdef SATURN_TRACE_PROFILE
@@ -300,6 +308,9 @@ int main(int argc, char **argv)
     const unsigned pc_pages = getenv("SATURN_PC_PAGES") ? (unsigned)strtoul(getenv("SATURN_PC_PAGES"), NULL, 0) : 0; uint32_t last_pg = 0; unsigned pages_shown = 0;
     uint32_t ring_pc[64] = {0}, ring_pr[64] = {0}, ring_i = 0;
     static uint32_t hist_pc[4096], hist_n[4096]; unsigned nh = 0;
+    const char *vdp1_thread = getenv("SATURN_VDP1_THREAD");   // "0": the VDP1 draws on the machine's own thread
+    // the trials of SATURN_TICK_PADS run in forked copies, which do not have the thread
+    saturn_vdp1_thread(s, !s->observe && !getenv("SATURN_TICK_PADS") && (!vdp1_thread || strcmp(vdp1_thread, "0")));
     if (pads_path) {   // a recorded pad timeline: one record per video frame
         FILE *f = fopen(pads_path, "rb");
         if (!f) { perror(pads_path); return 2; }
@@ -441,6 +452,6 @@ int main(int argc, char **argv)
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host IMAGE [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--load ADDR] [--entry ADDR] [--steps N] [--pads F]\n");
+    fprintf(stderr, "usage: saturn_host IMAGE [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F]\n");
     return 2;
 }

@@ -5,6 +5,7 @@
  * is the time run since.  The master's goes to `port.owed` and reaches the devices at the end of the slice, or at an
  * access to a device register.  Generated code tests the budget at loop heads and after calls only. */
 #include "saturn_port.h"
+#include "saturn_nvram.h"
 
 enum {
     PORT_DUAL = 256,       /* cycles one SH-2 runs ahead of the other while both work */
@@ -36,16 +37,32 @@ static inline uint32_t port_slot_index(uint32_t pc)
 }
 static inline uint32_t port_wram_offset(uint32_t addr) { return (addr >> 26 & 1u) << 20 | (addr & 0xfffffu); }
 
-/* ---- the interpreted addresses, for the next generation (SATURN_PORT_MISS=file, a saturn-code-v1 profile) ---- */
+/* ---- the interpreted addresses, for the next generation -----------------------------------------------------------
+ * Code met here is code to translate: it goes to a saturn-code-v1 profile the emitter reads next to the others.  The
+ * file adds up from one run to the next.  Nothing is written while everything met is translated. */
 typedef struct { uint32_t pc, hits, entry; uint8_t code[16]; } PortMiss;
 static PortMiss *port_miss;
-static const char *port_miss_path;
-static uint32_t port_miss_used;
-enum { PORT_MISSES = 1u << 18 };
-static void port_miss_save(void)
+static char port_miss_path[4096];
+static uint32_t port_miss_used, port_miss_saved;
+enum { PORT_MISSES = 1u << 18, PORT_MISS_FRAMES = 600 };   /* frames between two looks at what is new */
+
+static PortMiss *port_miss_at(uint32_t pc, const uint8_t *code)
 {
-    FILE *f = fopen(port_miss_path, "w");
-    if (!f) return;
+    uint64_t h = pc;
+    for (unsigned i = 0; i < 16; i++) h = (h ^ code[i]) * UINT64_C(0x100000001b3);
+    for (uint32_t i = (uint32_t)(h ^ h >> 29) & (PORT_MISSES - 1u);; i = (i + 1u) & (PORT_MISSES - 1u)) {
+        PortMiss *m = &port_miss[i];
+        if (m->hits) { if (m->pc == pc && !memcmp(m->code, code, 16)) return m; continue; }
+        if (port_miss_used >= PORT_MISSES / 4 * 3) return NULL;
+        port_miss_used++;
+        m->pc = pc;
+        memcpy(m->code, code, 16);
+        return m;
+    }
+}
+static int port_miss_write(FILE *f, const void *unused)
+{
+    (void)unused;
     fprintf(f, "saturn-code-v1\n");
     for (unsigned i = 0; i < PORT_MISSES; i++) if (port_miss[i].hits) {
         fprintf(f, "%08x%08x", port_miss[i].hits, port_miss[i].pc);
@@ -53,7 +70,71 @@ static void port_miss_save(void)
         fputc('\n', f);
         if (port_miss[i].entry) fprintf(f, "E %08x\n", port_miss[i].pc);
     }
+    return !ferror(f);
+}
+/* Whether the build translates the instruction at `pc` (and can enter there, when that is asked). */
+static int port_miss_held(uint32_t pc, const uint8_t *code, int entry)
+{
+    for (uint32_t k = 0; k < port_patch_count; k++) if (port_patches[k].pc == pc && port_patches[k].op == (uint32_t)(code[0] << 8 | code[1])) return 1;
+    for (uint32_t id = 0; id < port_region_count; id++) {
+        const PortRegion *r = &port_regions[id];
+        const uint8_t *want = port_bytes + r->bytes;
+        for (uint32_t i = 0; i < r->ranges; want += port_ranges[r->range + i++].bytes) {
+            const PortRange *g = &port_ranges[r->range + i];
+            if (pc - g->pc >= g->bytes || memcmp(want + (pc - g->pc), code, 2)) continue;
+            if (!entry) return 1;
+            for (uint32_t e = 0; e < port_entry_count; e++) if (port_entries[e].pc == pc && port_entries[e].region == id) return 1;
+        }
+    }
+    return 0;
+}
+/* The rows of the earlier runs the build still does not hold. */
+static void port_miss_load(void)
+{
+    FILE *f = fopen(port_miss_path, "r");
+    char line[128];
+    if (!f) return;
+    unsigned hits = 0, pc = 0, byte, entry_pc;
+    uint8_t code[16];
+    for (int more = 1; more;) {
+        more = fgets(line, sizeof line, f) != NULL;
+        const int entry = more && sscanf(line, "E %8x", &entry_pc) == 1 && entry_pc == pc;
+        if (hits && !port_miss_held(pc, code, entry)) {   /* the row before this line */
+            PortMiss *m = port_miss_at(pc, code);
+            if (!m) break;
+            if (hits > m->hits) m->hits = hits;
+            m->entry |= (uint32_t)entry;
+        }
+        hits = 0;
+        if (!more || strspn(line, "0123456789abcdef") != 48) continue;
+        if (sscanf(line, "%8x%8x", &hits, &pc) != 2) { hits = 0; continue; }
+        for (unsigned i = 0; i < 16; i++) { sscanf(line + 16 + 2 * i, "%2x", &byte); code[i] = (uint8_t)byte; }
+    }
     fclose(f);
+}
+static void port_miss_save(void)
+{
+    if (port_miss_used == port_miss_saved) return;
+    port_miss_load();   /* what another run wrote since */
+    if (!saturn_save_file(port_miss_path, port_miss_write, port_miss)) { perror(port_miss_path); port_miss_saved = port_miss_used; return; }
+    port_miss_saved = port_miss_used;
+}
+static void port_miss_end(void)
+{
+    port_miss_save();
+    if (port_miss_used) fprintf(stderr, "coverage: %u instructions to translate in %s\n", port_miss_used, port_miss_path);
+}
+/* The file of the run; SATURN_PORT_MISS=file goes before it, and SATURN_PORT_MISS= turns it off. */
+void saturn_port_coverage(const char *path)
+{
+    const char *asked = getenv("SATURN_PORT_MISS");
+    if (asked) path = asked;
+    if (port_miss || !path || !*path || strlen(path) >= sizeof port_miss_path) return;
+    if (!(port_miss = calloc(PORT_MISSES, sizeof *port_miss))) return;
+    strcpy(port_miss_path, path);
+    port_miss_load();
+    port_miss_saved = port_miss_used;
+    atexit(port_miss_end);
 }
 static void port_missed(const Saturn *s, uint32_t pc)
 {
@@ -63,20 +144,10 @@ static void port_missed(const Saturn *s, uint32_t pc)
     last[side] = pc;
     if (port_slot_index(pc) == UINT32_MAX || (pc & 0xfffffu) > 0xffff0u) return;
     const uint8_t *code = s->state.wram + port_wram_offset(pc);
-    uint64_t h = pc;
-    for (unsigned i = 0; i < 16; i++) h = (h ^ code[i]) * UINT64_C(0x100000001b3);
-    for (uint32_t i = (uint32_t)(h ^ h >> 29) & (PORT_MISSES - 1u);; i = (i + 1u) & (PORT_MISSES - 1u)) {
-        PortMiss *m = &port_miss[i];
-        if (!m->hits) {
-            if (port_miss_used >= PORT_MISSES / 4 * 3) return;
-            port_miss_used++;
-            m->pc = pc;
-            memcpy(m->code, code, 16);
-        } else if (m->pc != pc || memcmp(m->code, code, 16)) continue;
-        if (m->hits != UINT32_MAX) m->hits++;
-        m->entry |= (uint32_t)entry;
-        return;
-    }
+    PortMiss *m = port_miss_at(pc, code);
+    if (!m) return;
+    if (m->hits != UINT32_MAX) m->hits++;
+    m->entry |= (uint32_t)entry;
 }
 
 /* ---- the regions in memory ------------------------------------------------------------------------------------- */
@@ -334,7 +405,7 @@ void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     port_n.slow_writes++;
     const uint32_t p = saturn_bus_address(addr) & ~(uint32_t)(width - 1u);
     uint8_t *plain = port_plain(s, p, width);
-    if (plain) { port_charge(s, bbus_write_wait(p, width)); port_put(plain, width, value); return; }
+    if (plain) { port_charge(s, bbus_write_wait(p, width)); port_put(plain, width, value); if (p - SATURN_VDP1 < sizeof s->state.vdp1) saturn_vdp1_stored(s, p - SATURN_VDP1, width); return; }
     if (addr >> 29 == 6 || addr >> 29 == 4) { direct_cache_write(s, addr & ~(width - 1u), width, value); return; }
     if (p - SATURN_VDP2 < sizeof s->state.vdp2 || p - 0x05f00000u < sizeof s->state.cram) {   /* no device to bring up to date */
         port_charge(s, bbus_write_wait(p, width));
@@ -358,12 +429,28 @@ void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 }
 
 /* ---- the interpreter: what no region covers ---------------------------------------------------------------------- */
+/* What the generated code charges for a sequential instruction (cost() in recompiler/src/saturn_port.h): code found
+ * later and translated then keeps the time of the game. */
+static int port_loads(unsigned op)
+{
+    const unsigned n = op >> 8 & 15, low = op & 15;
+    switch (op >> 12) {
+    case 0: return low >= 12;
+    case 4: return (op & 255) == 0x1b || low == 6 || low == 7 || low == 15;
+    case 5: case 9: case 13: return 1;
+    case 6: return low < 3 || (low >= 4 && low <= 6);
+    case 8: return n == 4 || n == 5;
+    case 12: return (n >= 4 && n < 7) || n >= 12;
+    default: return 0;
+    }
+}
+static inline int port_cost(unsigned op) { return 1 + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7) + port_loads(op); }
+
 static void port_interp(Saturn *s)
 {
     SaturnCpu *c = &s->sh->cpu;
     const uint32_t pc = c->pc;
     port_n.interp++;
-    if (port_miss) port_missed(s, pc);
     if (s->hle && !s->bios) {
         const uint32_t key = saturn_bus_address(pc);
         if ((key < 0x80000u || (key >= 0x060006b0u && key <= 0x0600082cu)) && saturn_hle_service_at(s, pc)) {
@@ -371,20 +458,21 @@ static void port_interp(Saturn *s)
             if (saturn_hle_dispatch(s, pc)) return;   /* it ticked the devices itself */
         }
     }
+    if (port_miss) port_missed(s, pc);   /* a service of the HLE is not code to translate */
     uint16_t op, slot = 0;
     if (!fetch(s, pc, &op)) { port_break(s); return; }
     const SaturnInsn i = saturn_decode(op);
     uint32_t next = pc + 2;
-    int cycles = 1 + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7);
+    int cycles = 2;
     switch (i.kind) {
     case SATURN_INVALID: c->stop = SATURN_ILLEGAL; port_break(s); return;
     case SATURN_HALT: c->stop = SATURN_SLEEP; port_break(s); return;
-    case SATURN_SEQ: sequential(s, op, pc + 4); break;
+    case SATURN_SEQ: cycles = port_cost(op); sequential(s, op, pc + 4); break;
     case SATURN_CONDITIONAL: {
         const int take = (c->sr & T_BIT) != 0;
         const int taken = take == !(op & 0x0200);
         next = taken ? pc + 4 + (uint32_t)i.displacement : pc + 2 + i.delay * 2u;
-        cycles = taken ? 3 - i.delay : 1;
+        cycles = taken ? 3 - i.delay : 1;   /* the slot aside */
         break;
     }
     case SATURN_CALL:
@@ -408,7 +496,7 @@ static void port_interp(Saturn *s)
         if (!fetch(s, pc + 2, &slot)) { port_break(s); return; }
         if (saturn_decode(slot).kind != SATURN_SEQ) { c->stop = SATURN_SLOT_ILLEGAL; port_break(s); return; }
         sequential(s, slot, next + 2);
-        cycles++;
+        cycles += port_cost(slot);
     }
     c->pc = next;
     c->fault_pc = 0;
@@ -450,6 +538,7 @@ static void port_exec(Saturn *s)
         if (c->stop != SATURN_RUNNING) { s->port.idle = 1; P_LEFT = -1; break; }
         port_n.calls++;
         if (s->interp_only || !port_enter(s, c)) port_interp(s);
+        else if (P_UNLIKELY(s->port.unknown)) { s->port.unknown = 0; port_interp(s); }   /* a form the profile does not have */
     }
 }
 
@@ -519,8 +608,7 @@ static void port_init(Saturn *s)
     for (uint32_t i = 2; i < port_region_count + 2u; i++) port_t.region_first[i] += port_t.region_first[i - 1u];
     for (uint32_t i = 0; i < port_entry_count; i++) port_t.region_entry[port_t.region_first[port_entries[i].region + 1u]++] = i;
     port_pace_init();
-    port_miss_path = getenv("SATURN_PORT_MISS");
-    if (port_miss_path && *port_miss_path && (port_miss = calloc(PORT_MISSES, sizeof *port_miss))) atexit(port_miss_save);
+    saturn_port_coverage(NULL);
     if (getenv("SATURN_PORT_STATS")) atexit(port_report);
     s->port.ready = 1;
 }
@@ -553,6 +641,8 @@ static uint32_t port_run(Saturn *s, uint32_t max, uint64_t until)
         } while (port_now(s) < end && s->state.frame < until);
         port_tick(s);
     }
+    static uint64_t look;
+    if (port_miss && s->state.frame - look >= PORT_MISS_FRAMES) { look = s->state.frame; port_miss_save(); }
     return max;
 }
 
@@ -563,7 +653,8 @@ void saturn_port_test(Saturn *s, int interpreted)
     s->port.left = s->port.quota = 1000;
     s->interp_only = interpreted;
     if (!interpreted) { memset(port_t.slot, 0, sizeof port_t.slot); memset(port_t.head, 0, sizeof port_t.head); memset(s->port.code, 0, sizeof s->port.code);
-        memset(port_t.active, 0, port_region_count); port_t.nodes = port_t.free_node = 0; port_enter(s, &s->sh->cpu); }
+        memset(port_t.active, 0, port_region_count); port_t.nodes = port_t.free_node = 0; port_enter(s, &s->sh->cpu);
+        if (s->port.unknown) { s->port.unknown = 0; port_interp(s); port_enter(s, &s->sh->cpu); } }
     else for (unsigned i = 0; i < 3; i++) port_interp(s);
 }
 #endif

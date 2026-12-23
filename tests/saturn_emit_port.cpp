@@ -6,15 +6,28 @@
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        std::cerr << "usage: saturn_emit_port OUT_DIR PROFILE...\n";
+        std::cerr << "usage: saturn_emit_port OUT_DIR [--disc IMAGE] PROFILE...\n";
         return 1;
     }
     saturn_port::Profile profile;
+    const char* disc = nullptr;
     for (int i = 2; i < argc; i++) {
+        if (std::string(argv[i]) == "--disc" && i + 1 < argc) { disc = argv[++i]; continue; }
         std::ifstream input(argv[i]);
         std::string error;
         saturn_port::read(input, profile, error);
         if (!error.empty()) { std::cerr << argv[i] << ": " << error << "\n"; return 1; }
+    }
+    if (disc) {
+        SaturnImage image{};
+        char error[256];
+        if (!saturn_image_open(&image, disc, 0, 0, error, sizeof error)) { std::cerr << error << "\n"; return 1; }
+        profile.disc = saturn_static::read_disc(image);
+        saturn_image_close(&image);
+        saturn_static::explore(profile.disc, profile.rows);
+        for (const auto& f : profile.disc)
+            std::cerr << f.name << " at " << std::hex << f.base << std::dec << ": " << f.bytes.size() << " bytes, " << f.votes << " rows, " << f.pointers
+                      << " pointers, " << f.executed << " instructions executed, " << f.code.size() << " found\n";
     }
     std::vector<std::unique_ptr<std::ofstream>> files;
     const auto stats = saturn_port::emit(profile, [&](const std::string& name) -> std::ostream& {
@@ -23,6 +36,6 @@ int main(int argc, char **argv) {
     });
     for (auto& file : files) { file->close(); if (!*file) { std::cerr << "cannot write in " << argv[1] << "\n"; return 1; } }
     std::cerr << "images " << stats.images << ", regions " << stats.regions << ", instructions " << stats.instructions
-              << ", entries " << stats.entries << ", parts " << stats.parts << "\n";
+              << ", entries " << stats.entries << ", parts " << stats.parts << ", patched " << stats.patches << ", only explored " << stats.explored << "\n";
     return 0;
 }

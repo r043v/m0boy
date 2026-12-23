@@ -185,6 +185,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         if (a - SATURN_VDP1_FB < 2u * 0x40000u) {
             unsigned buffer = s->state.vdp1_draw_fb;
             if (s->access_vdp1) s->access_vdp1(s->user, buffer, SATURN_VDP1_READ);
+            saturn_vdp1_wait(s, buffer);
             return s->state.framebuffer[buffer][(a - SATURN_VDP1_FB) & 0x3ffffu];
         }
     }
@@ -201,6 +202,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
 // (writes to VDP2 VRAM/CRAM reach it from both the byte and the wide store paths).
 static inline void note_write(Saturn *s, size_t offset, uint8_t old, uint8_t value)
 {
+    if (offset - offsetof(SaturnStateDump, vdp1) < sizeof s->state.vdp1) saturn_vdp1_stored(s, (uint32_t)(offset - offsetof(SaturnStateDump, vdp1)), 1);
     if (s->view.collecting) {   // VBlank writes to VRAM/CRAM: keep the shown byte
         size_t o = offset - offsetof(SaturnStateDump, vdp2);
         if (o >= sizeof s->state.vdp2) { o = offset - offsetof(SaturnStateDump, cram); if (o < sizeof s->state.cram) o += sizeof s->state.vdp2; else o = ~(size_t)0; }
@@ -273,6 +275,7 @@ int saturn_copy_block(Saturn *s, uint32_t dst, uint32_t src, uint32_t count)
     uint8_t *to = copy_target(s, dst, count);
     if (!from || !to || from < wram || from >= wram_end || (from < to + count && to < from + count)) return 0;
     memcpy(to, from, count);
+    if (to >= s->state.vdp1 && to < s->state.vdp1 + sizeof s->state.vdp1) saturn_vdp1_stored(s, (uint32_t)(to - s->state.vdp1), count);
     if (to < wram || to >= wram_end) return 1;
     s->trace_valid = 0;
     s->wram_stamp++;
@@ -319,6 +322,7 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         if (a - SATURN_VDP1_FB < 2u * 0x40000u) {
             unsigned buffer = s->state.vdp1_draw_fb;
             if (s->access_vdp1) s->access_vdp1(s->user, buffer, SATURN_VDP1_WRITE);
+            saturn_vdp1_wait(s, buffer);
             uint8_t *byte = &s->state.framebuffer[buffer][(a - SATURN_VDP1_FB) & 0x3ffffu];
             const size_t hash = offsetof(SaturnStateDump, framebuffer) + (size_t)(byte - s->state.framebuffer[0]);
             if (*byte != value) s->state.memory_hash ^= byte_hash(hash, *byte) ^ byte_hash(hash, value);
@@ -357,6 +361,7 @@ void saturn_state_dump(const Saturn *s, SaturnStateDump *out)
 {
     const SaturnState *st = &s->state;
     memset(out, 0, sizeof *out);
+    saturn_vdp1_wait(s, 0); saturn_vdp1_wait(s, 1);
     // the two SH-2s: the 8abee05 layout kept the master's context, on-chip block, interrupts and timer phases
     // at the top of the state, the slave's in `slave`, and the bus deadlines and the caches in per-CPU arrays
     for (unsigned cpu = 0; cpu < 2; cpu++) {

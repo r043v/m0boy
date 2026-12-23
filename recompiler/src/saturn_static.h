@@ -1,0 +1,337 @@
+#pragma once
+// The code of a Saturn disc, file by file, for the port build (saturn_port.h).  A file (decompressed when it is PRS)
+// is a coherent piece of memory: what the profile saw somewhere in it says where the game loads it, and following its
+// code from there finds what no run has reached yet.
+#include "saturn_code.h"
+#include <array>
+#include <unordered_map>
+
+extern "C" {
+#include "saturn_files.h"
+}
+
+namespace saturn_static {
+
+struct File {
+    std::string name;
+    std::vector<uint8_t> bytes;
+    uint32_t base = 0;                 // where it is loaded, 0 unknown
+    size_t votes = 0, pointers = 0;    // profile rows and own pointers that agree with it
+    std::map<uint32_t, uint64_t> code; // instruction address: hits, 0 when only followed
+    std::set<uint32_t> heads;          // addresses reached by something else than the previous instruction or a branch
+    size_t executed = 0;
+
+    bool holds(uint32_t pc) const { return base && !(pc & 1) && pc >= base && pc - base + 2 <= bytes.size(); }
+    unsigned word(uint32_t pc) const { return bytes[pc - base] << 8 | bytes[pc - base + 1]; }
+    uint32_t longword(uint32_t pc) const { return word(pc) << 16 | word(pc + 2); }
+};
+
+inline uint32_t flat(uint32_t address) { return address & 0x07ffffffu; }   // without the cache bits
+
+namespace detail {
+
+inline uint64_t key_of(const uint8_t* p) {
+    uint64_t k = 0;
+    for (int i = 0; i < 8; i++) k = k << 8 | p[i];
+    return k;
+}
+
+inline bool prologue(unsigned op) { return (op & 0xff0f) == 0x2f06 || op == 0x4f22; }   // MOV.L Rm,@-R15 ; STS.L PR,@-R15
+
+// How many longs of the file point to a function of it when it is at `base`.
+inline size_t own_pointers(const File& f, uint32_t base) {
+    std::set<uint32_t> seen;
+    for (size_t at = (4 - (base & 3)) & 3; at + 4 <= f.bytes.size(); at += 4) {
+        const uint32_t to = (uint32_t)f.bytes[at] << 24 | f.bytes[at + 1] << 16 | f.bytes[at + 2] << 8 | f.bytes[at + 3];
+        if ((to >> 24) != 0x06 && (to >> 24) != 0x00 && (to >> 24) != 0x26) continue;
+        const uint32_t o = flat(to) - base;
+        if (to & 1 || o + 2 > f.bytes.size() || o > f.bytes.size()) continue;
+        if (prologue((unsigned)(f.bytes[o] << 8 | f.bytes[o + 1]))) seen.insert(o);
+    }
+    return seen.size();
+}
+
+// What a register holds while a straight run is followed.
+struct Value {
+    enum Kind { None, Const, Table } kind = None;
+    uint32_t value = 0;                      // the constant, or the address of the table
+    uint8_t width = 0, zero = 0, shift = 0;  // of a table's elements
+    uint32_t plus = 0;                       // added to the element
+};
+
+class Follower {
+public:
+    explicit Follower(File& file) : f(file) {}
+
+    // Follows the code from `pc`.  A guess is dropped whole when it meets something that is not code.
+    bool from(uint32_t pc, bool sure) {
+        if (!f.holds(pc)) return false;
+        if (f.code.count(pc)) { f.heads.insert(pc); return true; }
+        fresh.clear();
+        returns = false;
+        std::vector<uint32_t> work{pc}, calls;
+        found.clear();
+        while (!work.empty()) {
+            const uint32_t at = work.back();
+            work.pop_back();
+            if (!run(at, work, calls, sure)) return false;
+        }
+        if (!sure && (!returns || fresh.size() < 4)) return false;
+        for (uint32_t k : fresh) f.code.emplace(k, 0);
+        f.heads.insert(pc);
+        f.heads.insert(joined.begin(), joined.end());
+        joined.clear();
+        called.insert(called.end(), calls.begin(), calls.end());
+        guesses.insert(guesses.end(), found.begin(), found.end());
+        return true;
+    }
+
+    std::vector<uint32_t> called, guesses;   // targets still to follow: of calls, and constants that may be code
+
+private:
+    File& f;
+    std::set<uint32_t> fresh, joined;
+    std::vector<uint32_t> found;
+    bool returns = false;
+
+    bool known(uint32_t pc) const { return f.code.count(pc) || fresh.count(pc); }
+
+    // One straight run: to the end of the flow, or to known code.
+    bool run(uint32_t pc, std::vector<uint32_t>& work, std::vector<uint32_t>& calls, bool sure) {
+        std::array<Value, 16> r{};
+        while (!known(pc)) {
+            if (!f.holds(pc)) return sure;
+            const unsigned op = f.word(pc);
+            const SaturnInsn i = saturn_decode((uint16_t)op);
+            if (i.kind == SATURN_INVALID || (i.kind == SATURN_TRAP && !sure)) return sure;
+            unsigned slot = 9;
+            if (i.delay) {
+                if (!f.holds(pc + 2)) return sure;
+                slot = f.word(pc + 2);
+                if (saturn_decode((uint16_t)slot).kind != SATURN_SEQ) return sure;
+            }
+            fresh.insert(pc);
+            const uint32_t after = pc + (i.delay ? 4 : 2), target = pc + 4 + (uint32_t)i.displacement;
+            switch (i.kind) {
+            case SATURN_SEQ:
+                step(op, pc, r);
+                pc += 2;
+                continue;
+            case SATURN_CONDITIONAL:
+                if (!f.holds(target)) { if (!sure) return false; }
+                else work.push_back(target);
+                break;
+            case SATURN_BRANCH:
+                if (!f.holds(target)) return sure;
+                work.push_back(target);
+                returns = true;    // may be the loop or the tail call of a function
+                break;
+            case SATURN_CALL:
+                if ((op >> 12) == 11) { if (f.holds(target)) calls.push_back(target); else if (!sure) return false; }
+                else if (!i.relative && r[i.reg].kind == Value::Const) calls.push_back(flat(r[i.reg].value));
+                break;
+            case SATURN_INDIRECT:
+                if (r[i.reg].kind == Value::Const) calls.push_back(flat(r[i.reg].value + (i.relative ? pc + 4 : 0)));
+                else if (r[i.reg].kind == Value::Table) table(r[i.reg], i.relative ? pc + 4 : 0, after, work);
+                returns = true;
+                break;
+            case SATURN_RETURN: returns = true; break;
+            default: break;
+            }
+            if (i.delay) { fresh.insert(pc + 2); step(slot, pc + 2, r); }
+            if (i.kind != SATURN_CONDITIONAL && i.kind != SATURN_CALL) return true;
+            if (i.kind == SATURN_CALL) for (unsigned k = 0; k < 8; k++) r[k] = Value{};   // R0-R7 do not outlive a call
+            pc = after;
+        }
+        return true;
+    }
+
+    void step(unsigned op, uint32_t pc, std::array<Value, 16>& r) {
+        const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, imm = op & 255;
+        switch (op >> 12) {
+        case 13: {
+            const uint32_t at = (pc & ~3u) + 4 + imm * 4;
+            r[n] = Value{};
+            if (f.holds(at) && f.holds(at + 2)) {
+                r[n].kind = Value::Const;
+                r[n].value = f.longword(at);
+                found.push_back(flat(r[n].value));
+            }
+            return;
+        }
+        case 9: {
+            const uint32_t at = pc + 4 + imm * 2;
+            r[n] = Value{};
+            if (f.holds(at)) { r[n].kind = Value::Const; r[n].value = (uint32_t)(int16_t)f.word(at); }
+            return;
+        }
+        case 14: r[n] = Value{Value::Const, (uint32_t)(int32_t)(int8_t)imm}; return;
+        case 12:
+            if (n == 7) r[0] = Value{Value::Const, (pc & ~3u) + 4 + imm * 4};
+            else if (n >= 4 && n != 8 && n < 12) r[0] = Value{};
+            return;
+        case 0:
+            if ((op & 15) >= 12 && (op & 15) < 15) {
+                const Value a = r[0], b = r[m];
+                const bool first = a.kind == Value::Const && f.holds(flat(a.value)), second = b.kind == Value::Const && f.holds(flat(b.value));
+                r[n] = Value{};
+                if (first != second) r[n] = Value{Value::Table, flat(first ? a.value : b.value), (uint8_t)(1u << ((op & 15) - 12)), 0, 0, 0};
+                return;
+            }
+            if ((op & 15) == 2 || (op & 15) == 10 || ((op & 15) == 9 && m == 2)) r[n] = Value{};
+            return;
+        case 3:
+            if ((op & 15) == 12) {
+                const Value a = r[n], b = r[m];
+                if (a.kind == Value::Const && b.kind == Value::Const) r[n].value += b.value;
+                else if (a.kind == Value::Table && b.kind == Value::Const) r[n].plus += b.value;
+                else if (a.kind == Value::Const && b.kind == Value::Table) { r[n] = b; r[n].plus += a.value; }
+                else if (a.kind != Value::Const && b.kind != Value::Const) r[n] = Value{};
+                else if (a.kind != Value::Const) r[n] = b;   // table address + index: what @Rn then reads
+                return;
+            }
+            if ((op & 15) >= 8) r[n] = Value{};
+            return;
+        case 6:
+            switch (op & 15) {
+            case 3: r[n] = r[m]; return;
+            case 0: case 1: case 2:
+                if (r[m].kind == Value::Const && f.holds(flat(r[m].value))) r[n] = Value{Value::Table, flat(r[m].value), (uint8_t)(1u << (op & 3)), 0, 0, 0};
+                else r[n] = Value{};
+                return;
+            case 12: case 13: r[n] = r[m]; if (r[n].kind == Value::Table) r[n].zero = 1; return;
+            case 14: case 15: r[n] = r[m]; return;
+            case 4: case 5: case 6: r[m] = Value{}; r[n] = Value{}; return;
+            default: r[n] = Value{}; return;
+            }
+        case 7:
+            if (r[n].kind == Value::Const) r[n].value += (uint32_t)(int32_t)(int8_t)imm;
+            else if (r[n].kind == Value::Table) r[n].plus += (uint32_t)(int32_t)(int8_t)imm;
+            return;
+        case 5: r[n] = Value{}; return;
+        case 8: if (n == 4 || n == 5) r[0] = Value{}; return;
+        case 4: {
+            const unsigned by = imm == 0x00 || imm == 0x20 ? 1 : imm == 0x08 ? 2 : 0;
+            if (by && r[n].kind == Value::Table && !r[n].plus) r[n].shift = (uint8_t)(r[n].shift + by);
+            else if ((op & 15) != 11 && (op & 15) != 14 && (op & 15) != 10 && imm != 0x10 && imm != 0x11 && imm != 0x15) r[n] = Value{};
+            return;
+        }
+        case 2:
+            if ((op & 15) >= 9 && (op & 15) <= 13 && (op & 15) != 12) r[n] = Value{};
+            return;
+        default: return;
+        }
+    }
+
+    // A switch: every element until the first target, the end of the file or an element that leads nowhere.
+    void table(const Value& t, uint32_t origin, uint32_t after, std::vector<uint32_t>& work) {
+        uint32_t limit = ~0u;
+        std::vector<uint32_t> targets;
+        (void)after;
+        for (unsigned k = 0; k < 512; k++) {
+            const uint32_t at = t.value + k * t.width;
+            if (at + t.width > limit || at - f.base + t.width > f.bytes.size() || known(at & ~1u)) break;
+            uint32_t v = t.width == 1 ? (uint32_t)(int32_t)(int8_t)f.bytes[at - f.base] : t.width == 2 ? (uint32_t)(int32_t)(int16_t)f.word(at) : f.longword(at);
+            if (t.zero) v &= t.width == 1 ? 0xffu : 0xffffu;
+            const uint32_t to = flat((v << t.shift) + t.plus + origin);
+            if (!f.holds(to) || saturn_decode((uint16_t)f.word(to)).kind == SATURN_INVALID) break;
+            if (to > t.value) limit = std::min(limit, to);
+            targets.push_back(to);
+        }
+        if (targets.size() < 2) return;
+        for (uint32_t to : targets) { work.push_back(to); joined.insert(to); }
+    }
+};
+
+}  // namespace detail
+
+// The files of a disc, PRS ones decompressed.  Those that are plainly something else than code are left out.
+inline std::vector<File> read_disc(const SaturnImage& image) {
+    std::vector<File> out;
+    SaturnFile* list = nullptr;
+    const unsigned count = saturn_files(&image, &list);
+    for (unsigned k = 0; k < count; k++) {
+        if (!list[k].size || list[k].size > 8u << 20) continue;
+        File f;
+        f.name = list[k].path;
+        f.bytes.resize(list[k].size);
+        if (!saturn_file_read(&image, &list[k], 0, f.bytes.data(), list[k].size)) continue;
+        const SaturnFileKind kind = saturn_file_kind(f.bytes.data(), f.bytes.size());
+        if (kind == SATURN_FILE_PRS) {
+            std::vector<uint8_t> whole(saturn_prs(f.bytes.data(), f.bytes.size(), nullptr, 0));
+            saturn_prs(f.bytes.data(), f.bytes.size(), whole.data(), whole.size());
+            f.bytes = std::move(whole);
+        } else if (kind != SATURN_FILE_UNKNOWN) continue;
+        if (f.bytes.size() <= 1u << 20) out.push_back(std::move(f));   // a bank of work RAM
+    }
+    std::free(list);
+    return out;
+}
+
+// Finds where the files that hold code are loaded, and their code.  The others leave the list.
+inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row>& rows) {
+    std::unordered_map<uint64_t, std::vector<const saturn_code::Row*>> where;
+    for (const auto& row : rows) {
+        if (saturn_code::detail::excluded(row.pc)) continue;
+        auto& same = where[detail::key_of(row.code)];
+        if (std::none_of(same.begin(), same.end(), [&](const auto* r) { return r->pc == row.pc; })) same.push_back(&row);
+    }
+    std::set<uint32_t> bases;
+    std::vector<std::map<uint32_t, size_t>> votes(files.size());
+    for (size_t k = 0; k < files.size(); k++) {
+        const File& f = files[k];
+        for (size_t at = 0; at + 16 <= f.bytes.size(); at += 2) {
+            const auto it = where.find(detail::key_of(&f.bytes[at]));
+            if (it == where.end() || it->second.size() > 4) continue;
+            for (const auto* row : it->second) if (std::equal(row->code, row->code + 16, &f.bytes[at])) votes[k][flat(row->pc) - (uint32_t)at]++;
+        }
+        const auto best = std::max_element(votes[k].begin(), votes[k].end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+        if (best != votes[k].end() && best->second >= 32) bases.insert(best->first);
+    }
+    // files that share a library agree with the profile at shifted addresses: their own pointers settle it
+    std::vector<File> kept;
+    for (size_t k = 0; k < files.size(); k++) {
+        File& f = files[k];
+        for (uint32_t base : bases) {
+            const size_t p = detail::own_pointers(f, base), v = votes[k].count(base) ? votes[k][base] : 0;
+            if (p + v / 16 > f.pointers + f.votes / 16) { f.base = base; f.pointers = p; f.votes = v; }
+        }
+        if (f.base && (f.pointers >= 6 || f.votes >= 32)) kept.push_back(std::move(f));
+    }
+    files = std::move(kept);
+
+    std::set<uint32_t> outside;   // what a file calls in another one
+    for (unsigned pass = 0; pass < 3; pass++) {
+        const std::set<uint32_t> asked = outside;
+        for (File& f : files) {
+            detail::Follower follow(f);
+            const auto drain = [&] {
+                std::set<uint32_t> tried;
+                while (!follow.called.empty() || !follow.guesses.empty()) {
+                    const bool sure = !follow.called.empty();
+                    auto& from = sure ? follow.called : follow.guesses;
+                    const uint32_t to = from.back();
+                    from.pop_back();
+                    if (!f.holds(to)) { if (sure) outside.insert(to); continue; }
+                    if (sure) follow.from(to, saturn_decode((uint16_t)f.word(to)).kind != SATURN_INVALID);
+                    else if (tried.insert(to).second && detail::prologue(f.word(to))) follow.from(to, false);
+                }
+            };
+            if (pass == 0) {
+                for (const auto& row : rows) {
+                    const uint32_t pc = flat(row.pc);
+                    if (saturn_code::detail::excluded(pc) || !f.holds(pc) || !f.holds(pc + 6) || !std::equal(row.code, row.code + 8, &f.bytes[pc - f.base])) continue;
+                    if (!f.code.count(pc)) follow.from(pc, true);
+                    f.code[pc] = std::max<uint64_t>(f.code[pc], std::max<uint64_t>(row.hits, 1));
+                }
+                drain();
+                for (const auto& [pc, hits] : f.code) f.executed += hits != 0;
+                for (uint32_t at = (f.base + 3) & ~3u; f.holds(at) && f.holds(at + 2); at += 4) follow.guesses.push_back(flat(f.longword(at)));
+            }
+            for (uint32_t pc : asked) if (f.holds(pc)) follow.from(pc, false);
+            drain();
+        }
+    }
+}
+
+}  // namespace saturn_static

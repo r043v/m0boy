@@ -2,7 +2,7 @@ if(NOT DEFINED SATURN_NEIGHBOR_TARGETS)
   set(SATURN_NEIGHBOR_TARGETS "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 endif()
 set(md_runtime "${SATURN_NEIGHBOR_TARGETS}/megadrive/runtime")
-add_library(m0boy_saturn_runtime STATIC saturn_bus.c sh2.c saturn_image.c saturn_chd.c saturn_replay.c saturn_devices.c saturn_scudsp.c saturn_cd.c saturn_vdp.c saturn_m68k.c saturn_scsp_dsp.c saturn_scsp_sound.c saturn_nvram.c saturn_hle_core.c saturn_hle_profile.c saturn_hle_mem.c saturn_hle_rom.c saturn_hle_sys.c saturn_hle_bup.c saturn_hle_cd.c saturn_hle_boot.c saturn_hle_devices.c saturn_hle_smpc.c saturn_hle_sound.c "${md_runtime}/md_full_cpu.c")
+add_library(m0boy_saturn_runtime STATIC saturn_bus.c sh2.c saturn_image.c saturn_files.c saturn_chd.c saturn_replay.c saturn_devices.c saturn_scudsp.c saturn_cd.c saturn_vdp.c saturn_m68k.c saturn_scsp_dsp.c saturn_scsp_sound.c saturn_nvram.c saturn_hle_core.c saturn_hle_profile.c saturn_hle_mem.c saturn_hle_rom.c saturn_hle_sys.c saturn_hle_bup.c saturn_hle_cd.c saturn_hle_boot.c saturn_hle_devices.c saturn_hle_smpc.c saturn_hle_sound.c "${md_runtime}/md_full_cpu.c")
 target_include_directories(m0boy_saturn_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # CHD discs: libchdr (BSD-3, vendored with its lzma/miniz/zstd), static and without its tests
@@ -12,6 +12,8 @@ if(NOT TARGET chdr-static)
   add_subdirectory("${SATURN_NEIGHBOR_TARGETS}/saturn/runtime/libchdr" "${CMAKE_CURRENT_BINARY_DIR}/libchdr" EXCLUDE_FROM_ALL)
 endif()
 target_link_libraries(m0boy_saturn_runtime PUBLIC chdr-static)
+find_package(Threads REQUIRED)   # the VDP1 drawing (saturn_vdp1_thread.h)
+target_link_libraries(m0boy_saturn_runtime PUBLIC Threads::Threads)
 
 # the sound 68000 is the Mega Drive core on an external bus; its global names are renamed so it cannot clash with another copy
 set(SAT_MD_NAMES md_full_execute md_full_ext_reset md_full_ext_run md_full_frame md_full_hash md_full_idle md_full_step_interp

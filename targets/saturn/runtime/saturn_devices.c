@@ -803,19 +803,7 @@ static void vdp1_exchange(Saturn *s)
     if (s->state.vdp1_erase_pending || (s->state.vdp1_regs[1] & 8u)) {
         const unsigned shown = s->state.vdp1_draw_fb ^ 1u;
         if (s->access_vdp1) s->access_vdp1(s->user, shown, SATURN_VDP1_ERASE);
-        uint8_t *fb = s->state.framebuffer[shown];
-        const unsigned rot8 = s->state.vdp1_erase_rot8, xmask = rot8 ? 0xffu : 0x1ffu;
-        const unsigned ewlr = s->state.vdp1_erase_ewlr, ewrr = s->state.vdp1_erase_ewrr;
-        const unsigned x_start = ((ewlr >> 9) & 0x3fu) << 3, x_bound = ((ewrr >> 9) & 0x7fu) << 3, y_end = ewrr & 0x1ffu;
-        for (unsigned y = ewlr & 0x1ffu; y <= y_end; y++) {
-            uint8_t *row = fb + ((y & 0xffu) << 10) + (rot8 ? (y & 0x100u) << 1 : 0);
-            unsigned x = x_start;
-            do {
-                for (unsigned sub = 0; sub < 8; sub++, x++) {
-                    row[(x & xmask) << 1] = s->state.vdp1_regs[6]; row[((x & xmask) << 1) + 1] = s->state.vdp1_regs[7];   // EWDR fill word
-                }
-            } while (x < x_bound);
-        }
+        saturn_vdp1_erase(s, shown);
         s->state.vdp1_erase_pending = 0;
     }
     if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && (fbcr & 1u))) {

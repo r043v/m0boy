@@ -3,6 +3,7 @@ extern "C" {
 }
 #include "saturn_blocks.h"
 #include "saturn_code.h"
+#include "saturn_port.h"
 #include <bitset>
 #include "m0boy/console_project.h"
 #include "m0boy/gp32_aot.h"
@@ -2674,6 +2675,9 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::bitset<65536> native_ops;
         std::vector<std::string> block_rows;
         std::vector<saturn_code::Row> code_rows;
+        saturn_port::Profile port_profile;   // the same rows, for the port build
+        saturn_port::Stats port_stats;
+        std::vector<std::string> port_sources;
         for (const auto& profile : coverage_paths) {
             std::ifstream input(profile);
             std::string line;
@@ -2693,6 +2697,13 @@ static int m0recomp_run(int argc, char* argv[]) {
                     return 1;
                 }
                 code_rows.insert(code_rows.end(), rows.begin(), rows.end());
+                input.clear();
+                input.seekg(0);
+                saturn_port::read(input, port_profile, error);
+                if (!error.empty()) {
+                    std::cerr << "Error: " << profile << ": " << error << "\n";
+                    return 1;
+                }
                 continue;
             }
             unsigned line_number = 1;
@@ -2720,31 +2731,15 @@ static int m0recomp_run(int argc, char* argv[]) {
             }
         }
         try {
-            for (const char* file : {"CMakeLists.txt", "runtime/CMakeLists.txt",
-                    "runtime/saturn.h", "runtime/saturn_bus.c", "runtime/sh2.c",
-                    "runtime/saturn_image.h", "runtime/saturn_image.c",
-                    "runtime/saturn_replay.h", "runtime/saturn_replay.c",
-                    "runtime/saturn_devices.h", "runtime/saturn_devices.c", "runtime/saturn_cd.c",
-                    "runtime/saturn_scudsp.h", "runtime/saturn_scudsp.c",
-                    "runtime/saturn_vdp.h", "runtime/saturn_vdp.c", "runtime/saturn_m68k.c",
-                    "runtime/saturn_hle.h", "runtime/saturn_hle_internal.h",
-                    "runtime/saturn_hle_core.c", "runtime/saturn_hle_profile.c",
-                    "runtime/saturn_hle_mem.c", "runtime/saturn_hle_rom.c",
-                    "runtime/saturn_hle_sys.c", "runtime/saturn_hle_bup.c",
-                    "runtime/saturn_hle_cd.c", "runtime/saturn_hle_boot.c",
-                    "runtime/saturn_hle_devices.c", "runtime/saturn_hle_smpc.c",
-                    "runtime/saturn_hle_sound.c",
-                    "runtime/saturn_scsp_dsp.h", "runtime/saturn_scsp_dsp.c",
-                    "runtime/saturn_scsp_sound.h", "runtime/saturn_scsp_sound.c",
-                    "runtime/saturn_nvram.h", "runtime/saturn_nvram.c",
-                    "runtime/saturn_chd.h", "runtime/saturn_chd.c",
-                    "video/CMakeLists.txt", "video/saturn_vulkan.h", "video/saturn_vulkan.c",
-                    "video/saturn_present.h", "video/saturn_present.c", "video/shaders/vdp1.comp",
-                    "video/shaders/vdp2.comp", "video/shaders/capture.comp",
-                    "host/saturn_host.c", "host/saturn_window.h", "host/saturn_window.c"}) {
-                const auto dest = output / file;
-                fs::create_directories(dest.parent_path());
-                fs::copy_file(project / file, dest, fs::copy_options::overwrite_existing);
+            fs::create_directories(output);
+            fs::copy_file(project / "CMakeLists.txt", output / "CMakeLists.txt", fs::copy_options::overwrite_existing);
+            for (const char* folder : {"runtime", "video", "video/shaders", "host"}) {
+                fs::create_directories(output / folder);
+                for (const auto& entry : fs::directory_iterator(project / folder)) {
+                    const auto extension = entry.path().extension();
+                    if (entry.is_regular_file() && (extension == ".c" || extension == ".h" || extension == ".comp" || extension == ".txt"))
+                        fs::copy_file(entry.path(), output / folder / entry.path().filename(), fs::copy_options::overwrite_existing);
+                }
             }
             for (const char *name : {"consoles/pc/pc_frontend.h", "common/host/m0_native_code.h"})
                 fs::copy_file(project.parent_path() / name, output / "host" / fs::path(name).filename(),
@@ -2801,6 +2796,28 @@ static int m0recomp_run(int argc, char* argv[]) {
                 out.close();
                 if (!out) throw std::runtime_error("Cannot write Saturn recompiled code");
             }
+            // The port build: the game's functions as C, one per region, from the profiles and the files of the disc
+            const auto port_dir = output / "port";
+            fs::remove_all(port_dir);
+            if (!code_rows.empty()) {
+                SaturnImage image{};
+                char message[256];
+                if (!saturn_image_open(&image, rom_path.c_str(), 0, 0, message, sizeof message)) throw std::runtime_error(message);
+                port_profile.disc = saturn_static::read_disc(image);
+                saturn_image_close(&image);
+                saturn_static::explore(port_profile.disc, port_profile.rows);
+                fs::create_directories(port_dir);
+                std::vector<std::unique_ptr<std::ofstream>> files;
+                port_stats = saturn_port::emit(port_profile, [&](const std::string& name) -> std::ostream& {
+                    port_sources.push_back("port/" + name);
+                    files.push_back(std::make_unique<std::ofstream>(port_dir / name));
+                    return *files.back();
+                });
+                for (auto& file : files) {
+                    file->close();
+                    if (!*file) throw std::runtime_error("Cannot write the Saturn port code");
+                }
+            }
             const auto header = output / "runtime/saturn_native_ops.inc";
             if (native_ops.any()) {
                 std::ofstream out(header);
@@ -2820,7 +2837,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 PcProgram host; host.exe = "saturn_host"; host.includes = {"runtime", "dependencies/megadrive/runtime", "dependencies/sg1000/runtime"};
                 host.sdl2 = true;
                 host.flags = {"-fno-semantic-interposition", "-fno-plt"};
-                host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/sh2.c", "runtime/saturn_image.c",
+                host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/sh2.c", "runtime/saturn_image.c", "runtime/saturn_files.c",
                                 "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_scudsp.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c",
                                 "runtime/saturn_hle_core.c", "runtime/saturn_hle_profile.c", "runtime/saturn_hle_mem.c",
                                 "runtime/saturn_hle_rom.c", "runtime/saturn_hle_sys.c", "runtime/saturn_hle_bup.c",
@@ -2831,7 +2848,11 @@ static int m0recomp_run(int argc, char* argv[]) {
                 host.defines = {"SATURN_HOST_SDL=1"};
                 if (*m0boy::parse_target(target) == m0boy::TargetId::pc) host.defines.push_back("SATURN_HOST_PLAYER=1");
                 if (native_ops.any()) host.defines.push_back("SATURN_NATIVE_HEADER=\"saturn_native_ops.inc\"");
-                if (!code_rows.empty()) host.defines.push_back("SATURN_CODE_HEADER=\"saturn_code.inc\"");
+                const bool port = !port_sources.empty() && !std::getenv("SATURN_FAITHFUL");   // else the cycle model
+                if (port) {
+                    host.defines.push_back("SATURN_PORT=1");
+                    host.sources.insert(host.sources.end(), port_sources.begin(), port_sources.end());
+                } else if (!code_rows.empty()) host.defines.push_back("SATURN_CODE_HEADER=\"saturn_code.inc\"");
                 // the sound 68000 is the Mega Drive core on an external bus, its global names renamed
                 std::string rename = "-DMD_EXT_BUS";
                 for (const char* n : {"md_full_execute", "md_full_ext_reset", "md_full_ext_run", "md_full_frame", "md_full_hash", "md_full_idle",
@@ -2843,7 +2864,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 std::ofstream manifest(output / "m0boy.build", std::ios::app);
                 manifest << "opt " << rename << "\nsrc runtime/saturn_m68k.c dependencies/megadrive/runtime/md_full_cpu.c\nopt\n";
                 // the recompiled runs beyond what one translation unit holds: sh2.c again per part (saturn_code.h)
-                if (const size_t parts = saturn_code::parts(code_rows); parts > 1) {
+                if (const size_t parts = port ? 0 : saturn_code::parts(code_rows); parts > 1) {
                     manifest << "ldflags -Wl,--allow-multiple-definition\n";
                     for (size_t part = 1; part <= parts; part++) manifest << "opt -DSATURN_CODE_PART=" << part << "\nsrc runtime/sh2.c\nopt\n";
                 }
@@ -2861,6 +2882,9 @@ static int m0recomp_run(int argc, char* argv[]) {
         const saturn_code::Stats code_stats = saturn_code::stats(code_rows);
         std::cout << "Saturn project: " << output << " (" << native_ops.count() << " native SH-2 words, "
                   << code_stats.runs << " recompiled runs, " << code_stats.instructions << " instructions)\n";
+        if (port_stats.regions)
+            std::cout << "Port code: " << port_stats.regions << " regions, " << port_stats.instructions << " instructions, "
+                      << port_stats.explored << " of them only found in the files of the disc\n";
         return 0;
     }
     if (source.id == m0boy::SystemId::gp32) {

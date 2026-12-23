@@ -61,6 +61,7 @@ typedef struct {
     unsigned audio_count;
     int16_t pcm[2048];
     int closed;
+    PcDisplay mode;   /* the software window's; the Vulkan one keeps its own */
 } Player;
 
 static const SDL_Scancode keys[] = {   // pad bit order
@@ -228,8 +229,10 @@ static int present(Player *p, const char *title)
     const SDL_Rect source = { 0, 0, (int)w, (int)h };
     SDL_UpdateTexture(p->texture, &source, p->pixels, w * sizeof *p->pixels);
     SDL_RenderClear(p->renderer);
-    SDL_RenderSetLogicalSize(p->renderer, 960, 720);
-    SDL_RenderCopy(p->renderer, p->texture, &source, NULL);
+    int window_w = 0, window_h = 0;
+    SDL_GetRendererOutputSize(p->renderer, &window_w, &window_h);
+    const SDL_Rect place = pc_display_place(p->mode, window_w, window_h, (int)w, (int)h, 4.0 / 3.0);
+    SDL_RenderCopy(p->renderer, p->texture, &source, &place);
     SDL_RenderPresent(p->renderer);
     return 1;
 }
@@ -241,13 +244,18 @@ static void pump(Player *p)
 #endif
     SDL_Event event;
     while (SDL_PollEvent(&event))
-        if (event.type == SDL_QUIT) p->closed = 1;
+        if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) p->closed = 1;
+        else if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_F10) {
+            p->mode = (PcDisplay)((p->mode + 1) % PC_DISPLAYS);
+            fprintf(stderr, "display: %s (F10)\n", pc_display_name(p->mode));
+        } else if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_F11 && p->window)
+            SDL_SetWindowFullscreen(p->window, SDL_GetWindowFlags(p->window) & SDL_WINDOW_FULLSCREEN_DESKTOP ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
 }
 
 int saturn_window_play(Saturn *s, const char *title, int sound)
 {
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 2; }
-    Player p = { .saturn = s };
+    Player p = { .saturn = s, .mode = pc_display_default(PC_DISPLAY_FIT) };
 #ifdef SATURN_HOST_VULKAN
     const char *backend = getenv("DEEPEEL_SATURN_VIDEO");
     // an observer already owns the runtime's user pointer: leave the GPU hooks off
@@ -263,6 +271,8 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         fprintf(stderr, "Saturn video: Vulkan\n");
     }
 #endif
+    const char *vdp1_thread = getenv("SATURN_VDP1_THREAD");   // "0": the VDP1 draws on the machine's own thread
+    saturn_vdp1_thread(s, !vdp1_thread || strcmp(vdp1_thread, "0"));
     if (sound && !s->observe && SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
         const SDL_AudioSpec format = { .freq = 44100, .format = AUDIO_S16SYS, .channels = 2, .samples = 512 };
         p.audio = SDL_OpenAudioDevice(NULL, 0, &format, NULL, 0);
@@ -278,8 +288,10 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     FILE *movie = getenv("SATURN_PADS") ? fopen(getenv("SATURN_PADS"), "rb") : NULL;
     // SATURN_WINDOW_PADS=FILE.pads: a --pads timeline (8 bytes per frame, 3D pad) played in the window; the player's own
     // pad takes over when it ends
-    FILE *timeline = getenv("SATURN_WINDOW_PADS") ? fopen(getenv("SATURN_WINDOW_PADS"), "rb") : NULL;
-    if (getenv("SATURN_WINDOW_PADS") && !timeline) { perror(getenv("SATURN_WINDOW_PADS")); return 2; }
+    const char *timeline_path = getenv("SATURN_WINDOW_PADS");
+    if (timeline_path && !*timeline_path) timeline_path = NULL;
+    FILE *timeline = timeline_path ? fopen(timeline_path, "rb") : NULL;
+    if (timeline_path && !timeline) { perror(timeline_path); return 2; }
     // SATURN_TICK_LOG works here as in a --pads run: what the window plays can be compared with it
     static Ticks ticks;
     if (!ticks_open(&ticks, s)) { fprintf(stderr, "SATURN_TICK_*: no time or scene address, or unreadable file\n"); return 2; }
@@ -442,6 +454,7 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         if (o) { SaturnStateDump *dump = malloc(sizeof *dump); if (dump) { saturn_state_dump(s, dump); fwrite(dump, 1, sizeof *dump, o); free(dump); } fclose(o); }
         else fprintf(stderr, "cannot write %s\n", getenv("SATURN_STATE_DUMP"));
     }
+    saturn_vdp1_thread(s, 0);
     s->audio = NULL;
     if (p.audio) SDL_CloseAudioDevice(p.audio);
     if (p.controller) SDL_GameControllerClose(p.controller);

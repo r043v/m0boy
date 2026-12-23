@@ -11,12 +11,14 @@ typedef void PortFn(Saturn *s, SaturnCpu *c, unsigned entry);
 typedef struct { uint16_t part, index; uint32_t range, ranges, bytes; } PortRegion;   /* its function, its code ranges, their bytes */
 typedef struct { uint32_t pc, bytes; } PortRange;
 typedef struct { uint32_t pc, region, entry; } PortEntry;                             /* sorted by pc */
+typedef struct { uint32_t pc, op; } PortPatch;   /* a form of an instruction the game writes over: not in the bytes of its region */
 extern PortFn *const *const port_parts[];
 extern const PortRegion port_regions[];
 extern const PortRange port_ranges[];
 extern const PortEntry port_entries[];
 extern const uint8_t port_bytes[];
-extern const uint32_t port_region_count, port_entry_count;
+extern const uint32_t port_region_count, port_entry_count, port_patch_count;
+extern const PortPatch port_patches[];
 
 #define P_LIKELY(x) __builtin_expect(!!(x), 1)
 #define P_UNLIKELY(x) __builtin_expect(!!(x), 0)

@@ -4,9 +4,16 @@
 #include <SDL.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
+/* M0BOY_WINDOW=1280x720 opens the window at that size, M0BOY_WINDOW=full over the screen. */
 static inline SDL_Window *pc_window_open(const char *title, int w, int h, Uint32 flags)
 {
+    const char *size = getenv("M0BOY_WINDOW");
+    int width, height;
+    if (size && !strcmp(size, "full")) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+    else if (size && sscanf(size, "%dx%d", &width, &height) == 2 && width > 0 && height > 0) { w = width; h = height; }
     return SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
 }
 
@@ -14,6 +21,53 @@ static inline void pc_speed_title(char *out, size_t size, const char *title, dou
 {
     if (ratio > 0) snprintf(out, size, "%s | %.1f fps | %.1f%% (x%.2f)", title, fps, ratio * 100, ratio);
     else snprintf(out, size, "%s | %.1f fps", title, fps);
+}
+
+/* How the picture takes the window: F10 goes to the next one, M0BOY_DISPLAY
+ * (or a program's --display) picks the first. */
+typedef enum {
+    PC_DISPLAY_FIT,     /* the machine's shape, as large as the window lets it */
+    PC_DISPLAY_FILL,    /* the whole window, whatever its shape */
+    PC_DISPLAY_CROP,    /* the machine's shape over the whole window, its edges cut */
+    PC_DISPLAY_INTEGER, /* whole multiples of the machine's pixels */
+    PC_DISPLAYS
+} PcDisplay;
+
+static inline const char *pc_display_name(PcDisplay mode)
+{
+    static const char *const names[PC_DISPLAYS] = { "fit", "fill", "crop", "integer" };
+    return names[mode];
+}
+
+/* 0: no such mode. */
+static inline int pc_display_parse(const char *name, PcDisplay *mode)
+{
+    for (int i = 0; name && i < PC_DISPLAYS; i++)
+        if (!strcmp(name, pc_display_name((PcDisplay)i))) { *mode = (PcDisplay)i; return 1; }
+    return 0;
+}
+
+static inline PcDisplay pc_display_default(PcDisplay mode)
+{
+    pc_display_parse(getenv("M0BOY_DISPLAY"), &mode);
+    return mode;
+}
+
+/* The place of a w x h picture, `aspect` wide for one high, in a window. */
+static inline SDL_Rect pc_display_place(PcDisplay mode, int window_w, int window_h, int w, int h, double aspect)
+{
+    SDL_Rect r = { 0, 0, window_w, window_h };
+    const int wide = window_w > window_h * aspect;
+    if (mode == PC_DISPLAY_FILL || window_w < 1 || window_h < 1) return r;
+    if (mode == PC_DISPLAY_INTEGER && window_w >= w && window_h >= h) {
+        const int zoom = SDL_min(window_w / w, window_h / h);
+        r.w = w * zoom;
+        r.h = h * zoom;
+    } else if (wide != (mode == PC_DISPLAY_CROP)) r.w = SDL_max(1, (int)(window_h * aspect + 0.5));
+    else r.h = SDL_max(1, (int)(window_w / aspect + 0.5));
+    r.x = (window_w - r.w) / 2;
+    r.y = (window_h - r.h) / 2;
+    return r;
 }
 
 enum {
@@ -51,6 +105,7 @@ typedef struct {
     unsigned width, height, texture_width, texture_height;
     PcPixelFormat texture_format;
     unsigned filter;
+    PcDisplay display;
     int headless; /* SDL's dummy video driver: nothing is composed */
     int quit;
     unsigned commands;  /* PC_CMD_* not taken yet */
@@ -74,9 +129,9 @@ typedef struct {
     uint32_t meter_emu;
 } PcFrontend;
 
-/* SDL_Init must precede open. F8: none (default), pixel, DMG, LCD RGB,
- * scanlines, grid. F11: fullscreen. The picture always scales by whole
- * pixels (nearest neighbour): the PC never resamples it. */
+/* SDL_Init must precede open. F10: PcDisplay, whole pixels at first. F8: none (default), pixel, DMG, LCD RGB,
+ * scanlines, grid. F11: fullscreen. The picture is never filtered by the
+ * window (nearest neighbour). */
 int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned height);
 void pc_frontend_poll(PcFrontend *pc, int escape_quits);
 uint16_t pc_frontend_buttons(const PcFrontend *pc);

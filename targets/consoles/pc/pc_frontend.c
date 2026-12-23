@@ -33,8 +33,7 @@ int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned
     }
     const char *video = SDL_GetCurrentVideoDriver();
     pc->headless = video && !SDL_strcmp(video, "dummy");
-    SDL_RenderSetLogicalSize(pc->renderer, (int)width, (int)height);
-    SDL_RenderSetIntegerScale(pc->renderer, SDL_TRUE);
+    pc->display = pc_display_default(PC_DISPLAY_INTEGER);
     for (int i = 0; i < SDL_NumJoysticks(); ++i) open_pad(pc, i);
     return 1;
 }
@@ -63,6 +62,9 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
         else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F8) {
             pc->filter = (pc->filter + 1u) % FILTER_COUNT;
             fprintf(stderr, "filter: %s (F8)\n", filter_name[pc->filter]);
+        } else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F10) {
+            pc->display = (PcDisplay)((pc->display + 1) % PC_DISPLAYS);
+            fprintf(stderr, "display: %s (F10)\n", pc_display_name(pc->display));
         } else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F11) {
             SDL_SetWindowFullscreen(pc->window, SDL_GetWindowFlags(pc->window) & SDL_WINDOW_FULLSCREEN_DESKTOP ?
                                     0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -294,6 +296,16 @@ void pc_frontend_count(PcFrontend *pc) {
     pc->meter_emu = pc->emu_us ? pc->emu_us() : 0;
 }
 
+static void compose(PcFrontend *pc) {
+    int w = 0, h = 0;
+    SDL_GetRendererOutputSize(pc->renderer, &w, &h);
+    const int pw = (int)pc->texture_width, ph = (int)pc->texture_height;
+    const SDL_Rect place = pc_display_place(pc->display, w, h, pw, ph, (double)pw / ph);
+    SDL_RenderClear(pc->renderer);
+    SDL_RenderCopy(pc->renderer, pc->texture, NULL, &place);
+    SDL_RenderPresent(pc->renderer);
+}
+
 int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat format,
                            unsigned width, unsigned height, unsigned stride) {
     if (!pc->renderer || !width || !height) return 0;
@@ -347,10 +359,7 @@ int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat for
         filter_frame(pixels, stride, pc->filtered, width, height, pc->filter);
         SDL_UpdateTexture(pc->texture, NULL, pc->filtered, (int)(tw * sizeof *pc->filtered));
     }
-    SDL_RenderSetLogicalSize(pc->renderer, (int)tw, (int)th);
-    SDL_RenderClear(pc->renderer);
-    SDL_RenderCopy(pc->renderer, pc->texture, NULL, NULL);
-    SDL_RenderPresent(pc->renderer);
+    compose(pc);
     /* paused: the machine waits here, the window stays alive */
     if (pc->step) {
         pc->step--;
@@ -358,9 +367,7 @@ int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat for
     }
     while (pc->paused && !pc->quit && !pc->commands) {
         pc_frontend_poll(pc, pc->escape_quits);
-        SDL_RenderClear(pc->renderer);
-        SDL_RenderCopy(pc->renderer, pc->texture, NULL, NULL);
-        SDL_RenderPresent(pc->renderer);
+        compose(pc);
         SDL_Delay(16);
     }
     pc->meter_start = 0; /* the pause is not slowness */

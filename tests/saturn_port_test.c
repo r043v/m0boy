@@ -14,8 +14,19 @@ int main(void)
         const PortEntry *e = &port_entries[i];
         if (e->pc & 31u) continue;
         const PortRegion *r = &port_regions[e->region];
-        const uint8_t *code = port_bytes + r->bytes + (e->pc - port_ranges[r->range].pc);
+        uint8_t code[8] = {0};
+        const uint8_t *bytes = port_bytes + r->bytes;
+        for (uint32_t k = 0; k < r->ranges; bytes += port_ranges[r->range + k++].bytes)
+            for (uint32_t b = 0; b < 8; b++) if (e->pc + b - port_ranges[r->range + k].pc < port_ranges[r->range + k].bytes) code[b] = bytes[e->pc + b - port_ranges[r->range + k].pc];
+        unsigned forms = 0;
+        while (forms < port_patch_count && port_patches[forms].pc != e->pc) forms++;
+        const int patched = forms < port_patch_count;
         for (unsigned round = 0; round < 40; round++) {
+            if (patched) {   /* each form of the profile in turn, and one it does not have */
+                const unsigned at = forms + round % 4;
+                const uint32_t form = at < port_patch_count && port_patches[at].pc == e->pc ? port_patches[at].op : 0x4629u;
+                code[0] = (uint8_t)(form >> 8); code[1] = (uint8_t)form;
+            }
             for (unsigned k = 0; k < sizeof image; k++) image[k] = (uint8_t)rnd();
             for (int side = 0; side < 2; side++) {
                 Saturn *s = side ? b : a;
@@ -45,10 +56,10 @@ int main(void)
             translated += a->sh->cpu.pc != e->pc;
             const SaturnCpu *x = &a->sh->cpu, *y = &b->sh->cpu;
             if (memcmp(x->r, y->r, sizeof x->r) || x->pc != y->pc || x->pr != y->pr || x->sr != y->sr || x->gbr != y->gbr || x->vbr != y->vbr ||
-                x->mach != y->mach || x->macl != y->macl || memcmp(a->state.wram, b->state.wram, sizeof a->state.wram)) {
-                if (failures++ < 20) printf("op %04x pc %08x: pc %08x/%08x sr %x/%x mac %08x:%08x/%08x:%08x\n", op, e->pc, x->pc, y->pc, x->sr, y->sr, x->mach, x->macl, y->mach, y->macl);
+                x->mach != y->mach || x->macl != y->macl || memcmp(a->state.wram, b->state.wram, sizeof a->state.wram) || a->port.left != b->port.left) {
+                if (failures++ < 20) printf("op %04x pc %08x: pc %08x/%08x sr %x/%x mac %08x:%08x/%08x:%08x time %d/%d\n", op, e->pc, x->pc, y->pc, x->sr, y->sr, x->mach, x->macl, y->mach, y->macl, (int)a->port.left, (int)b->port.left);
             }
-            if (round >= 4 && memory) break;
+            if (round >= 4 && memory && !patched) break;
         }
     }
     printf("%u cases, %u failures\n", cases, failures);
