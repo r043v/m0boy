@@ -5,6 +5,10 @@
 /* Pass the original virtual address. The platform checks alignment faults
  * before accessing the aligned bus word. Return zero on abort. */
 enum { A4_WRITE = 1, A4_FETCH = 2, A4_USER_ACCESS = 4, A4_SEQUENTIAL = 8, A4_LOCK = 16 };
+/* Recompiled code, whose operands are constants, asks for full inlining. */
+#ifndef M0_ARMV4T_FOLD
+#define M0_ARMV4T_FOLD static inline
+#endif
 typedef struct {
     void *context;
     int (*access)(void *, uint32_t address, unsigned bytes, unsigned flags, uint32_t *value);
@@ -13,7 +17,7 @@ typedef struct {
     unsigned odd_ldrsh_byte; /* Platform compatibility policy when alignment checks are off. */
 } Armv4tBus;
 
-static inline uint32_t armv4t_load_value(uint32_t x, unsigned size, unsigned sign, uint32_t addr)
+M0_ARMV4T_FOLD uint32_t armv4t_load_value(uint32_t x, unsigned size, unsigned sign, uint32_t addr)
 {
     if (size == 4) return armv4t_shift(x, A4_ROR, (addr & 3) * 8, 0).value;
     if (size == 1) return sign ? ((x & 255) ^ 128) - 128 : x & 255;
@@ -21,7 +25,7 @@ static inline uint32_t armv4t_load_value(uint32_t x, unsigned size, unsigned sig
     return armv4t_shift(x & 65535, A4_ROR, (addr & 1) * 8, 0).value;
 }
 
-static inline Armv4tExit armv4t_single(Armv4tState *cpu, const Armv4tBus *bus, uint32_t pc,
+M0_ARMV4T_FOLD Armv4tExit armv4t_single(Armv4tState *cpu, const Armv4tBus *bus, uint32_t pc,
                                      uint32_t addr, unsigned rd, unsigned size,
                                      unsigned sign, unsigned flags,
                                      uint32_t *writeback, uint32_t end)
@@ -98,7 +102,7 @@ static inline Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus, ui
     return A4_REDIRECT;
 }
 
-static inline Armv4tExit armv4t_arm_memory(Armv4tState *cpu, const Armv4tBus *bus,
+M0_ARMV4T_FOLD Armv4tExit armv4t_arm_memory(Armv4tState *cpu, const Armv4tBus *bus,
                                          Armv4tArm t, uint32_t pc)
 {
     uint32_t base = t.rn == 15 ? pc + 8 : cpu->r[t.rn];
@@ -129,7 +133,7 @@ static inline Armv4tExit armv4t_arm_memory(Armv4tState *cpu, const Armv4tBus *bu
         update ? &cpu->r[t.rn] : NULL, end);
 }
 
-static inline Armv4tExit armv4t_thumb_memory(Armv4tState *cpu, const Armv4tBus *bus,
+M0_ARMV4T_FOLD Armv4tExit armv4t_thumb_memory(Armv4tState *cpu, const Armv4tBus *bus,
                                            Armv4tThumb t, uint32_t pc)
 {
     if (t.op == T4_PUSH || t.op == T4_POP || t.op == T4_LDM || t.op == T4_STM)
