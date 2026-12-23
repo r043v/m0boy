@@ -11,8 +11,10 @@
 enum {
     PORT_DUAL = 256,       /* cycles one SH-2 runs ahead of the other while both work */
     PORT_MIN_SLICE = 64,
-    PORT_CODES = 2u * SATURN_WRAM_SIZE >> 5,
-    PORT_SLOTS = SATURN_WRAM_SIZE,
+    PORT_ROM = 0x80000,        /* the BIOS, in a dump of the console: code that never changes */
+    PORT_WRAMS = 2u * SATURN_WRAM_SIZE,   /* "code offsets": the two work RAMs, then the BIOS */
+    PORT_CODES = PORT_WRAMS >> 5,
+    PORT_SLOTS = (PORT_WRAMS + 2u * PORT_ROM) >> 1,   /* the BIOS twice: it also runs from its uncached addresses */
     PORT_NONE = 0xffffffffu,   /* no region has an entry there */
     PORT_ENTRY_BITS = 12
 };
@@ -30,13 +32,23 @@ static struct PortStats {
     uint64_t calls, interp, slow_reads, slow_writes, code_stores, activations, drops, slices, idles;
 } port_n;
 
+static inline int port_is_rom(uint32_t pc) { return (pc & ~0x20000000u) < PORT_ROM; }
 static inline uint32_t port_slot_index(uint32_t pc)
 {
     const uint32_t bank = pc >> 20;
-    if ((bank != 0x060u && bank != 0x002u) || (pc & 1u)) return UINT32_MAX;
-    return (bank == 0x060u ? PORT_SLOTS / 2 : 0) + ((pc & 0xfffffu) >> 1);
+    if (pc & 1u) return UINT32_MAX;
+    if (bank == 0x060u || bank == 0x002u) return (bank == 0x060u ? SATURN_WRAM_SIZE / 2 : 0) + ((pc & 0xfffffu) >> 1);
+    if (!port_is_rom(pc)) return UINT32_MAX;
+    return (PORT_WRAMS + (pc >> 29 ? PORT_ROM : 0) + (pc & (PORT_ROM - 1u))) >> 1;
 }
 static inline uint32_t port_wram_offset(uint32_t addr) { return (addr >> 26 & 1u) << 20 | (addr & 0xfffffu); }
+/* `bytes` of code at `pc` (one port_slot_index has), NULL for the BIOS of a console without its image. */
+static inline const uint8_t *port_code_at(const Saturn *s, uint32_t pc, uint32_t bytes)
+{
+    if (!port_is_rom(pc)) return s->state.wram + port_wram_offset(pc);
+    pc &= PORT_ROM - 1u;
+    return s->bios && pc + bytes <= s->bios_size ? s->bios + pc : NULL;
+}
 
 /* ---- the interpreted addresses, for the next generation -----------------------------------------------------------
  * Code met here is code to translate: it goes to a saturn-code-v1 profile the emitter reads next to the others.  The
@@ -193,7 +205,8 @@ static void port_missed(const Saturn *s, uint32_t pc)
     const int entry = pc != last[side] + 2u;
     last[side] = pc;
     if (port_slot_index(pc) == UINT32_MAX || (pc & 0xfffffu) > 0xffff0u) return;
-    const uint8_t *code = s->state.wram + port_wram_offset(pc);
+    const uint8_t *code = port_code_at(s, pc, 16);
+    if (!code) return;
     PortMiss *m = port_miss_at(pc, code);
     if (!m) return;
     if (m->hits != UINT32_MAX) m->hits++;
@@ -207,7 +220,8 @@ static int port_in_memory(const Saturn *s, uint32_t id)
     const uint8_t *want = port_bytes + r->bytes;
     for (uint32_t i = 0; i < r->ranges; i++) {
         const PortRange *g = &port_ranges[r->range + i];
-        if (memcmp(s->state.wram + port_wram_offset(g->pc), want, g->bytes)) return 0;
+        const uint8_t *code = port_code_at(s, g->pc, g->bytes);
+        if (!code || memcmp(code, want, g->bytes)) return 0;
         want += g->bytes;
     }
     return 1;
@@ -224,6 +238,7 @@ static void port_activate(Saturn *s, uint32_t id)
     }
     for (uint32_t i = 0; i < r->ranges; i++) {
         const PortRange *g = &port_ranges[r->range + i];
+        if (port_is_rom(g->pc)) continue;   /* nothing writes there */
         const uint32_t at = port_wram_offset(g->pc);
         for (uint32_t k = at >> 5; k <= (at + g->bytes - 1u) >> 5; k++) {
             uint32_t n = port_t.free_node;
@@ -256,6 +271,7 @@ static void port_drop(Saturn *s, uint32_t id)
     }
     for (uint32_t i = 0; i < r->ranges; i++) {
         const PortRange *g = &port_ranges[r->range + i];
+        if (port_is_rom(g->pc)) continue;   /* nothing writes there */
         const uint32_t at = port_wram_offset(g->pc);
         for (uint32_t k = at >> 5; k <= (at + g->bytes - 1u) >> 5; k++) {
             for (uint32_t *p = &port_t.head[k]; *p; p = &port_t.node[*p - 1u].next) {
@@ -321,6 +337,7 @@ void port_code_store(Saturn *s, uint32_t offset, unsigned width)
 static __attribute__((noinline)) uint32_t port_find(Saturn *s, uint32_t pc)
 {
     const uint32_t slot = port_slot_index(pc);
+    if (port_is_rom(pc) && !s->bios) return 0;
     uint32_t lo = 0, hi = port_entry_count;
     while (lo < hi) {
         const uint32_t mid = (lo + hi) / 2;
@@ -454,6 +471,7 @@ uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
     }
     const uint32_t p = saturn_bus_address(addr);
     const uint32_t masked = p & ~(uint32_t)(width - 1u);
+    if (masked < PORT_ROM && s->bios && masked + width <= s->bios_size) return port_big(s->bios + masked, width);
     const uint8_t *plain = port_plain(s, masked, width);
     if (plain) { port_charge(s, bbus_read_cost(masked)); return port_big(plain, width); }
     if (masked - SATURN_VDP2 <= sizeof s->state.vdp2 - width) { port_charge(s, bbus_read_cost(masked)); return port_big(s->state.vdp2 + (masked - SATURN_VDP2), width); }

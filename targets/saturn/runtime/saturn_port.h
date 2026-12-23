@@ -80,6 +80,9 @@ static inline uint32_t port_literal(const Saturn *s, uint32_t a, unsigned width)
 }
 #define P_LITW(a) port_literal(s, a, 2)
 #define P_LITL(a) port_literal(s, a, 4)
+/* The same in the BIOS: the region only runs when its image is there. */
+#define P_ROMW(a) ((uint32_t)(int32_t)(int16_t)(s->bios[(a) & 0x7ffffu] << 8 | s->bios[((a) & 0x7ffffu) + 1u]))
+#define P_ROML(a) (P_ROMW(a) << 16 | (P_ROMW((a) + 2u) & 0xffffu))
 
 /* T, Q and M live in locals; the rest of SR in the context. */
 #define P_GET_SR ((c->sr & ~0x301u) | t | q << 8 | mm << 9)

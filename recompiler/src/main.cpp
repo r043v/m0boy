@@ -2827,6 +2827,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 char message[256];
                 if (!saturn_image_open(&image, rom_path.c_str(), 0, 0, message, sizeof message)) throw std::runtime_error(message);
                 port_profile.disc = saturn_static::read_disc(image);
+                if (const char* bios = std::getenv("SATURN_BIOS")) port_profile.disc.push_back(saturn_static::read_bios(bios));
                 auto sound = saturn_sound::read_disc(image);
                 saturn_dsp::read_disc(image, port_profile.dsp);
                 saturn_image_close(&image);

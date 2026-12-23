@@ -60,6 +60,20 @@ au-delà, le jeu lit une vidéo et le débit d'origine revient. Sans cette limit
 d'introduction à partir de 8 fois. Observation, écran titre jusqu'au premier niveau : 483 trames à l'origine, 437 à ×4,
 427 à ×16 ; le reste de l'attente ne vient pas du lecteur. Un film enregistré ne tient qu'avec la vitesse d'origine.
 
+## Avec le vrai BIOS
+
+Sans BIOS, ses services sont écrits en C (HLE) : c'est le mode normal, et rien de Sega n'est livré. Un joueur qui a le sien
+peut le passer au lecteur (`--bios FICHIER`). Son code peut aussi être compilé, celui qui s'exécute dans la ROM compris :
+
+- `saturn_emit_port DOSSIER --disc JEU.cue --bios BIOS.bin PROFIL...`, ou `SATURN_BIOS=BIOS.bin` pour `m0recomp` ;
+- le suivi statique part du reset et trouve environ 5 200 instructions ; les autres viennent des `.found.code` d'une session
+  jouée avec `--bios`. Il faut garder tous ces fichiers : le lecteur en retire ce que le binaire contient déjà ;
+- les régions compilées comparent leurs octets à l'image fournie. Avec un autre BIOS, ou sans, elles ne servent pas ;
+- compiler deux BIOS dans un binaire marche, mais leurs relevés se gênent un peu : préférer un BIOS par binaire.
+
+NiGHTS, 3 000 premières trames, instructions hôte, même image finale : 47,6 → 33,6 G avec le BIOS US 1.00a,
+111,4 → 34,1 G avec le BIOS japonais 1.00. Le C généré contient alors du code de Sega : **ne pas le distribuer**.
+
 ## Limites
 
 - Sous Linux, l'exécutable a encore besoin de SDL2, de Vulkan et de libopus, liées dynamiquement.

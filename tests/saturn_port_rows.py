@@ -34,7 +34,9 @@ for i, op in enumerate(ops):
     code = [op, op, 0x000b, 0x0009, 0x1234, 0x8765, 0xfedc, 0x4321]
     raw = b"".join(w.to_bytes(2, "big") for w in code) + bytes(16)
     for k in range(4):
-        print("%08x%08x%s" % (1, 0x06010000 + 32 * i + 2 * k, raw[2 * k:2 * k + 16].hex()))
+        # the work RAM; the BIOS, cached and not: its literals, and a sample of the rest
+        for base in (0x06010000, 0x00010000, 0x20010000) if op >> 12 in (9, 13) or i % 6 == 0 else (0x06010000,):
+            print("%08x%08x%s" % (1, base + 32 * i + 2 * k, raw[2 * k:2 * k + 16].hex()))
 # instructions the game writes over: the same routine with another first opcode
 for i, forms in enumerate(((0x4621, 0x0009), (0xd201, 0x6233, 0x72ff))):
     for op in forms:

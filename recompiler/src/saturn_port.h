@@ -93,6 +93,11 @@ constexpr size_t part_size = 6000;      // instructions per translation unit
 struct Insn { uint16_t op = 0; uint64_t hits = 0; uint8_t code[16] = {}; };
 using Image = std::map<uint32_t, Insn>;
 
+// Unlike the runs of saturn_code.h, regions hold the bytes they were written from: the code the BIOS keeps where the HLE
+// has its services is told from them by its bytes.
+inline bool excluded(uint32_t pc) { return pc & 1u; }
+inline bool in_rom(uint32_t pc) { return (pc & ~0x20000000u) < 0x80000u; }   // the BIOS, cached or not
+
 inline unsigned word(const uint8_t* p) { return p[0] << 8 | p[1]; }
 
 // The instructions the game writes over while it runs (`profile` has the same address with other opcodes and the same
@@ -127,7 +132,7 @@ inline std::vector<Image> images(const Profile& profile, const Patches& patches,
     std::vector<Image> out;
     size_t last = 0;   // the image of the previous row first: an overlay stays in one piece
     for (const Row& row : rows) {
-        if (saturn_code::detail::excluded(row.pc)) continue;
+        if (excluded(row.pc)) continue;
         bool placed = false;
         for (size_t k = 0; k <= out.size() && !placed; k++) {
             const size_t i = k == 0 ? last : k - 1;
@@ -155,7 +160,7 @@ inline std::vector<Image> images(const Profile& profile, const Patches& patches,
 inline Image image_of(const saturn_static::File& f) {
     Image out;
     for (const auto& [pc, hits] : f.code) {
-        if (saturn_code::detail::excluded(pc)) continue;
+        if (excluded(pc)) continue;
         Insn& insn = out[pc];
         insn.op = (uint16_t)f.word(pc);
         insn.hits = hits;
@@ -212,7 +217,7 @@ inline Patches find_patches(const Profile& profile) {
         for (size_t k = 0; k < 8; k++) w[k] = (uint16_t)word(code + 2 * k);
         seen[pc].insert(w);
     };
-    for (const Row& row : profile.rows) if (!saturn_code::detail::excluded(row.pc)) add(seen, row.pc, row.code);
+    for (const Row& row : profile.rows) if (!excluded(row.pc)) add(seen, row.pc, row.code);
     for (const auto& f : profile.disc) for (const auto& [pc, hits] : f.code) if (seen.count(pc) && pc - f.base + 16 <= f.bytes.size()) {
         add(seen, pc, &f.bytes[pc - f.base]);
         add(stored, pc, &f.bytes[pc - f.base]);
@@ -576,7 +581,7 @@ inline std::string statement(unsigned op, uint32_t pc) {
         if (n == 8) return "t = r0 == (uint32_t)" + S + ";";
         if (n < 2) return put(store[n], plus(M, low << n), "r0");
         return "r0 = " + call(load[n - 4], plus(M, low << (n - 4))) + ";";
-    case 9: return N + " = P_LITW(" + hex(pc + 4 + imm * 2) + ");";
+    case 9: return N + (in_rom(pc) ? " = P_ROMW(" : " = P_LITW(") + hex(pc + 4 + imm * 2) + ");";
     case 12:
         switch (n) {
         case 0: case 1: case 2: return put(store[n], plus("gbr", imm << n), "r0");
@@ -589,7 +594,7 @@ inline std::string statement(unsigned op, uint32_t pc) {
         case 12: return "t = !(P_RB(gbr + r0) & " + std::to_string(imm) + "u);";
         default: return "{ const uint32_t a = gbr + r0, v = P_RB(a) " + std::string(n == 13 ? "&" : n == 14 ? "^" : "|") + " " + std::to_string(imm) + "u; P_WB(a, v); }";
         }
-    case 13: return N + " = P_LITL(" + hex(((pc + 4) & ~3u) + imm * 4) + ");";
+    case 13: return N + (in_rom(pc) ? " = P_ROML(" : " = P_LITL(") + hex(((pc + 4) & ~3u) + imm * 4) + ");";
     case 14: return N + " = (uint32_t)" + S + ";";
     }
     return "#error opcode";

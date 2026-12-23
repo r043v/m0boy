@@ -4,6 +4,9 @@
 // code from there finds what no run has reached yet.
 #include "saturn_code.h"
 #include <array>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
 #include <unordered_map>
 
 extern "C" {
@@ -16,12 +19,13 @@ struct File {
     std::string name;
     std::vector<uint8_t> bytes;
     uint32_t base = 0;                 // where it is loaded, 0 unknown
+    bool rom = false;                  // the BIOS: at 0 and nowhere else
     size_t votes = 0, pointers = 0;    // profile rows and own pointers that agree with it
     std::map<uint32_t, uint64_t> code; // instruction address: hits, 0 when only followed
     std::set<uint32_t> heads;          // addresses reached by something else than the previous instruction or a branch
     size_t executed = 0;
 
-    bool holds(uint32_t pc) const { return base && !(pc & 1) && pc >= base && pc - base + 2 <= bytes.size(); }
+    bool holds(uint32_t pc) const { return (base || rom) && !(pc & 1) && pc >= base && pc - base + 2 <= bytes.size(); }
     unsigned word(uint32_t pc) const { return bytes[pc - base] << 8 | bytes[pc - base + 1]; }
     uint32_t longword(uint32_t pc) const { return word(pc) << 16 | word(pc + 2); }
 };
@@ -268,11 +272,22 @@ inline std::vector<File> read_disc(const SaturnImage& image) {
     return out;
 }
 
+// The image of a console's BIOS.
+inline File read_bios(const std::string& path) {
+    std::ifstream input(path, std::ios::binary);
+    File f;
+    f.name = "BIOS";
+    f.rom = true;
+    f.bytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    if (f.bytes.size() != 0x80000) throw std::runtime_error(path + ": not a Saturn BIOS of 512 KiB");
+    return f;
+}
+
 // Finds where the files that hold code are loaded, and their code.  The others leave the list.
 inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row>& rows) {
     std::unordered_map<uint64_t, std::vector<const saturn_code::Row*>> where;
     for (const auto& row : rows) {
-        if (saturn_code::detail::excluded(row.pc)) continue;
+        if (row.pc & 1) continue;
         auto& same = where[detail::key_of(row.code)];
         if (std::none_of(same.begin(), same.end(), [&](const auto* r) { return r->pc == row.pc; })) same.push_back(&row);
     }
@@ -280,6 +295,7 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
     std::vector<std::map<uint32_t, size_t>> votes(files.size());
     for (size_t k = 0; k < files.size(); k++) {
         const File& f = files[k];
+        if (f.rom) continue;
         for (size_t at = 0; at + 16 <= f.bytes.size(); at += 2) {
             const auto it = where.find(detail::key_of(&f.bytes[at]));
             if (it == where.end() || it->second.size() > 4) continue;
@@ -292,6 +308,7 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
     std::vector<File> kept;
     for (size_t k = 0; k < files.size(); k++) {
         File& f = files[k];
+        if (f.rom) { kept.push_back(std::move(f)); continue; }
         for (uint32_t base : bases) {
             const size_t p = detail::own_pointers(f, base), v = votes[k].count(base) ? votes[k][base] : 0;
             if (p + v / 16 > f.pointers + f.votes / 16) { f.base = base; f.pointers = p; f.votes = v; }
@@ -320,10 +337,11 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
             if (pass == 0) {
                 for (const auto& row : rows) {
                     const uint32_t pc = flat(row.pc);
-                    if (saturn_code::detail::excluded(pc) || !f.holds(pc) || !f.holds(pc + 6) || !std::equal(row.code, row.code + 8, &f.bytes[pc - f.base])) continue;
+                    if (pc & 1 || !f.holds(pc) || !f.holds(pc + 6) || !std::equal(row.code, row.code + 8, &f.bytes[pc - f.base])) continue;
                     if (!f.code.count(pc)) follow.from(pc, true);
                     f.code[pc] = std::max<uint64_t>(f.code[pc], std::max<uint64_t>(row.hits, 1));
                 }
+                if (f.rom) follow.from(flat(f.longword(0)), true);   // the reset
                 drain();
                 for (const auto& [pc, hits] : f.code) f.executed += hits != 0;
                 for (uint32_t at = (f.base + 3) & ~3u; f.holds(at) && f.holds(at + 2); at += 4) follow.guesses.push_back(flat(f.longword(at)));

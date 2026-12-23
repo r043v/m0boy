@@ -6,9 +6,10 @@ static uint32_t seed = 12345;
 static uint32_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; return seed ^= seed << 5; }
 int main(void)
 {
-    static uint8_t image[0x40000];
+    static uint8_t image[0x40000], rom[0x80000];
     Saturn *a = calloc(1, sizeof *a), *b = calloc(1, sizeof *b);
     if (!a || !b) return 2;
+    a->bios = b->bios = rom; a->bios_size = b->bios_size = sizeof rom;
     unsigned failures = 0, cases = 0, translated = 0;
     for (uint32_t i = 0; i < port_entry_count; i++) {
         const PortEntry *e = &port_entries[i];
@@ -32,8 +33,9 @@ int main(void)
                 Saturn *s = side ? b : a;
                 memset(s->state.wram, 0, sizeof s->state.wram);
                 memcpy(s->state.wram + SATURN_WRAM_SIZE + 0x40000, image, sizeof image);
-                memcpy(s->state.wram + SATURN_WRAM_SIZE + (e->pc & 0xfffffu), code, 8);
-                memcpy(s->state.wram + SATURN_WRAM_SIZE + (e->pc & 0xfffffu) + 8, "\x12\x34\x87\x65\xfe\xdc\x43\x21", 8);
+                uint8_t *at = (e->pc >> 24 == 6 ? s->state.wram + SATURN_WRAM_SIZE : rom) + (e->pc & 0xfffffu);
+                memcpy(at, code, 8);
+                memcpy(at + 8, "\x12\x34\x87\x65\xfe\xdc\x43\x21", 8);
                 saturn_select(s, 0);
                 s->port.map[SATURN_WRAM_H >> 20] = (uintptr_t)s->state.wram + SATURN_WRAM_SIZE - SATURN_WRAM_H;
             }

@@ -7,14 +7,16 @@
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        std::cerr << "usage: saturn_emit_port OUT_DIR [--disc IMAGE] PROFILE...\n";
+        std::cerr << "usage: saturn_emit_port OUT_DIR [--disc IMAGE] [--bios IMAGE] PROFILE...\n";
         return 1;
     }
     saturn_port::Profile profile;
     std::vector<saturn_sound::Program> sound;
     const char* disc = nullptr;
+    std::vector<const char*> consoles;
     for (int i = 2; i < argc; i++) {
         if (std::string(argv[i]) == "--disc" && i + 1 < argc) { disc = argv[++i]; continue; }
+        if (std::string(argv[i]) == "--bios" && i + 1 < argc) { consoles.push_back(argv[++i]); continue; }
         std::ifstream input(argv[i]);
         std::string error;
         saturn_port::read(input, profile, error);
@@ -28,6 +30,11 @@ int main(int argc, char **argv) {
         sound = saturn_sound::read_disc(image);
         saturn_dsp::read_disc(image, profile.dsp);
         saturn_image_close(&image);
+    }
+    try {
+        for (const char* bios : consoles) profile.disc.push_back(saturn_static::read_bios(bios));
+    } catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 1; }
+    if (!profile.disc.empty()) {
         saturn_static::explore(profile.disc, profile.rows);
         for (const auto& f : profile.disc)
             std::cerr << f.name << " at " << std::hex << f.base << std::dec << ": " << f.bytes.size() << " bytes, " << f.votes << " rows, " << f.pointers
