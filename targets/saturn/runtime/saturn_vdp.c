@@ -359,15 +359,57 @@ static inline unsigned v1_light_apply(const V1Light *l, unsigned color)
     return (unsigned)((v | v >> 11 | v >> 22) & 0x7fffu) | (color & 0x8000u);
 }
 
-/* A row that lies wholly inside the clip, on a frame buffer, without mesh, outside clipping or high speed shrink: the
- * same pixels and the same cost as the loop of v1_quad, with the format, the shading and the blend known when compiled. */
+/* The ramp `n` steps further. */
+static inline void v1_ramp_skip(V1Ramp *r, int n)
+{
+    const int sum = r->rest + r->part * n;
+    r->value += r->whole * n + (sum / r->limit) * r->sign;
+    r->rest = sum % r->limit;
+}
+
+/* The part of a row inside a clip rectangle: positions first..last of 0..span.  A position is a major step, with the pixel
+ * a minor step squeezes past before its own. */
 typedef struct {
+    int first, last;
+    int before;                        /* minor steps taken before `first` */
+    int bare;                          /* `first` has a squeezed pixel, outside the clip */
+    int tail;                          /* the squeezed pixel of last + 1 is inside: drawn, then the row stops */
+    unsigned stepped;                  /* pixels charged */
+} V1Cut;
+
+/* The clip as distances along the row: major positions [major_lo, major_hi], minor steps [minor_lo, minor_hi].
+ * ahead: the squeezed pixel has the new minor and the old major coordinate, else the reverse.
+ * 0: no position is inside (the row may still cut a corner with a squeezed pixel). */
+static int v1_cut(V1Cut *cut, int span, int minor, int major_lo, int major_hi, int minor_lo, int minor_hi, int ahead)
+{
+#define V1_STEPS(j) ((2 * (j) * minor + span - 1) / (2 * span))              /* minor steps once at position j */
+#define V1_REACH(c) ((2 * span * (c) - span + 2 * minor) / (2 * minor))      /* the first position with c of them, c > 0 */
+    int first = major_lo > 0 ? major_lo : 0, last = major_hi < span ? major_hi : span;
+    if (minor_hi < 0 || minor_lo > minor) return 0;
+    if (minor_lo > 0) { const int j = V1_REACH(minor_lo); if (j > first) first = j; }
+    if (minor_hi < minor) { const int j = V1_REACH(minor_hi + 1) - 1; if (j < last) last = j; }
+    if (first > last) return 0;
+    cut->first = first; cut->last = last;
+    cut->before = first ? V1_STEPS(first - 1) : 0;
+    const int at_first = V1_STEPS(first), at_last = V1_STEPS(last);
+    cut->bare = at_first > cut->before && (ahead ? first - 1 < major_lo : cut->before < minor_lo);
+    cut->tail = last < span && V1_STEPS(last + 1) > at_last && (ahead ? at_last < minor_hi : last < major_hi);
+    cut->stepped = (unsigned)(last + 1 + at_last + cut->tail);
+    return 1;
+#undef V1_STEPS
+#undef V1_REACH
+}
+
+/* A row whose drawn pixels all lie inside the clip, on a frame buffer, without outside clipping: the same pixels and the
+ * same cost as the loop of v1_quad, with the format, the shading, the blend and the mesh known when compiled. */
+typedef struct {
+    const uint8_t *fb;                 /* the mesh goes by the place in the frame buffer */
     uint8_t *at;                       /* the pixel before the first one */
     const uint8_t *vram;
     int span, err, einc, eadj;
     int major, minor, extra;           /* byte steps; extra: the squeezed pixel, from the position after the major step */
     V1Ramp texel, light[3];
-    unsigned base, bank, bank_mask, solid, last_u;
+    unsigned base, bank, bank_mask, solid, last_u, stop;   /* stop: the end code that ends the row, 0 for none */
     int spd, ecd;                      /* every code is opaque; end codes stop the row */
     const uint16_t *lut;               /* 16 colours: the colours of a 4-bit code */
 } V1Row;
@@ -386,7 +428,7 @@ static inline __attribute__((always_inline)) void v1_put(uint8_t *p, unsigned pi
 }
 
 /* The number of pixels stepped over; *drawn: those written. */
-static inline __attribute__((always_inline)) unsigned v1_row(const V1Row *r, unsigned long *drawn, const unsigned format, const int gouraud, const unsigned blend)
+static inline __attribute__((always_inline)) unsigned v1_row(const V1Row *r, unsigned long *drawn, const unsigned format, const int gouraud, const unsigned blend, const int mesh)
 {
     uint8_t *at = r->at;
     const uint8_t *m = r->vram;
@@ -419,7 +461,7 @@ static inline __attribute__((always_inline)) unsigned v1_row(const V1Row *r, uns
             plot |= spd;
             end &= ecd;
             if (end) {
-                if (u != last_u && ++ends == 2) break;
+                if (u != last_u && ++ends == r->stop) break;
                 plot = 0;
             }
             last_u = u;
@@ -427,9 +469,10 @@ static inline __attribute__((always_inline)) unsigned v1_row(const V1Row *r, uns
         stepped += 1u + (squeezed != NULL);
         if (plot) {
             if (gouraud) col = v1_light_apply(&light, col);
-            if (squeezed) v1_put(squeezed, col, blend);
-            v1_put(at, col, blend);
-            written += 1u + (squeezed != NULL);
+#define V1_SHOWN(p) (!mesh || !(((p) - r->fb) >> 1 & 1) == !(((p) - r->fb) >> 10 & 1))
+            if (squeezed && V1_SHOWN(squeezed)) { v1_put(squeezed, col, blend); written++; }
+            if (V1_SHOWN(at)) { v1_put(at, col, blend); written++; }
+#undef V1_SHOWN
         }
         if (!left) break;
         if (format != V1_NONE) v1_ramp_step(&texel);
@@ -441,15 +484,17 @@ static inline __attribute__((always_inline)) unsigned v1_row(const V1Row *r, uns
 
 static unsigned v1_row_run(const V1Row *r, unsigned long *drawn, unsigned kind)
 {
-#define V1_KIND(format) \
-    case (format) * 8 + 0: return v1_row(r, drawn, format, 0, 0); \
-    case (format) * 8 + 1: return v1_row(r, drawn, format, 0, 1); \
-    case (format) * 8 + 2: return v1_row(r, drawn, format, 0, 2); \
-    case (format) * 8 + 3: return v1_row(r, drawn, format, 0, 3); \
-    case (format) * 8 + 4: return v1_row(r, drawn, format, 1, 0);
+#define V1_BLENDS(format, mesh) \
+    case (mesh) * 32 + (format) * 8 + 0: return v1_row(r, drawn, format, 0, 0, mesh); \
+    case (mesh) * 32 + (format) * 8 + 1: return v1_row(r, drawn, format, 0, 1, mesh); \
+    case (mesh) * 32 + (format) * 8 + 2: return v1_row(r, drawn, format, 0, 2, mesh); \
+    case (mesh) * 32 + (format) * 8 + 3: return v1_row(r, drawn, format, 0, 3, mesh); \
+    case (mesh) * 32 + (format) * 8 + 4: return v1_row(r, drawn, format, 1, 0, mesh);
+#define V1_KIND(format) V1_BLENDS(format, 0) V1_BLENDS(format, 1)
     switch (kind) {
     V1_KIND(V1_NONE) V1_KIND(V1_NIBBLE) V1_KIND(V1_BYTE) V1_KIND(V1_WORD)
     }
+#undef V1_BLENDS
 #undef V1_KIND
     return 0;
 }
@@ -555,16 +600,16 @@ static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigne
     // Rows that v1_row can draw, when they lie inside the clip
     const unsigned mode = (pmod >> 3) & 7;
     const unsigned format = !textured ? V1_NONE : mode <= 1 ? V1_NIBBLE : mode <= 4 ? V1_BYTE : V1_WORD;
-    const unsigned kind = format * 8 + (gouraud ? 4 : pmod & 3);
+    const unsigned kind = (pmod & 0x100 ? 32 : 0) + format * 8 + (gouraud ? 4 : pmod & 3);
     if (v1_probe_n < 0) v1_probe_init();
-    const int direct = v->fb && !v1_probe_n && !(pmod & 0x100) && (pmod & 0x600) != 0x600;
+    const int direct = v->fb && !v1_probe_n && (pmod & 0x600) != 0x600;
     uint16_t lut[16];
     if (direct && format == V1_NIBBLE) for (unsigned c = 0; c < 16; c++)
         lut[c] = (uint16_t)(mode ? r16(v->vram, ((colr << 3) + c * 2) & VRAM_MASK) : (colr & 0xfff0) | c);
-    V1Row row = { .vram = v->vram, .solid = colr, .last_u = tw, .spd = (pmod >> 6) & 1, .ecd = !(pmod & 0x80), .lut = lut,
+    V1Row row = { .fb = v->fb, .vram = v->vram, .solid = colr, .last_u = tw, .spd = (pmod >> 6) & 1, .ecd = !(pmod & 0x80), .lut = lut,
                   .bank_mask = mode == 2 ? 0x3f : mode == 3 ? 0x7f : 0xff, .bank = colr & (mode == 2 ? 0xffc0 : mode == 3 ? 0xff80 : 0xff00) };
     const unsigned row_bytes = format == V1_NIBBLE ? tw >> 1 : format == V1_WORD ? tw * 2 : tw;
-    unsigned ends_row = ~0u; int ends_two = 0;   // timing only: the texture row last searched for end codes
+    unsigned ends_row = ~0u; int ends_two = 0;   // the texture row last searched for end codes
     for (int i = 0; i <= extent; i++) {
         if (i) {
             for (int k = 0; k < 2; k++)
@@ -618,16 +663,27 @@ static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigne
         const int x_lo = x[0] < x[1] ? x[0] : x[1], x_hi = x[0] ^ x[1] ^ x_lo, y_lo = y[0] < y[1] ? y[0] : y[1], y_hi = y[0] ^ y[1] ^ y_lo;
         const int inside = x_lo >= 0 && y_lo >= 0 && x_hi <= v->sys_x && y_hi <= v->sys_y &&
                            (!user_in || (x_lo >= cx0 && x_hi <= cx1 && y_lo >= cy0 && y_hi <= cy1));
-        int sampled = textured;                  // the row needs its texture: always to draw, else only if it stops the row
-        if (!v->fb && textured) {
-            sampled = 0;
+        int sampled = textured, stops = 0;       // the row needs its texture: always to draw, else only if it stops the row
+        if (textured && (!v->fb || !inside)) {
             if (!hss && !(pmod & 0x80)) {
                 if (tv != ends_row) { ends_row = tv; ends_two = v1_row_ends(v->vram, format, src + tv * row_bytes, tw); }
-                sampled = ends_two;
+                stops = ends_two;
             }
+            if (!v->fb) sampled = stops;
         }
         const int minor = major_y ? iabs(sx) : iabs(sy);
-        if (!v->fb && !sampled && inside) { v->cost += (unsigned)(span + 1 + minor) * per_pixel; continue; }   // each minor step squeezes a pixel
+        // The part of the row that is drawn; a row its texture may stop, or without any position inside, is walked below.
+        V1Cut cut = { 0, span, 0, 0, 0, (unsigned)(span + 1 + minor) };   // each minor step squeezes a pixel
+        int whole = inside;
+        if (!inside && !stops && span) {
+            const int kx0 = user_in ? imax(cx0, 0) : 0, kx1 = cx1 < v->sys_x ? cx1 : v->sys_x;
+            const int ky0 = user_in ? imax(cy0, 0) : 0, ky1 = cy1 < v->sys_y ? cy1 : v->sys_y;
+            const int x_near = xi > 0 ? kx0 - x[0] : x[0] - kx1, x_far = xi > 0 ? kx1 - x[0] : x[0] - kx0;
+            const int y_near = yi > 0 ? ky0 - y[0] : y[0] - ky1, y_far = yi > 0 ? ky1 - y[0] : y[0] - ky0;
+            whole = major_y ? v1_cut(&cut, span, minor, y_near, y_far, x_near, x_far, yi != xi ? 0 : 1)
+                            : v1_cut(&cut, span, minor, x_near, x_far, y_near, y_far, yi != xi ? 1 : 0);
+        }
+        if (!v->fb && !sampled && whole) { v->cost += cut.stepped * per_pixel; continue; }
         const int flip = ((ctrl & 16) != 0) ^ swapped;
         const int from = flip ? right : 0, to = flip ? 0 : right;
         V1Ramp texel = {0}, light[3] = {{0}};
@@ -637,18 +693,35 @@ static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigne
             v->cost += v1_row_stepped(v->vram, format, src + tv * row_bytes, texel, tw, span, minor) * per_pixel;
             continue;
         }
-        if (direct && !hss && inside && x_hi < 512 && y_hi < 256) {
+        if (direct && whole && (inside ? x_hi < 512 && y_hi < 256 : cx1 < 512 && cy1 < 256)) {
             const int dx = xi * 2, dy = yi * 1024;
-            row.at = v->fb + (cy * 512 + cx) * 2;
-            row.span = span; row.err = err; row.einc = einc; row.eadj = eadj;
+            row.span = cut.last - cut.first; row.einc = einc; row.eadj = eadj;
+            row.err = err + cut.first * einc + cut.before * eadj;
             row.major = major_y ? dy : dx;
             row.minor = major_y ? dx : dy;
+            row.at = v->fb + (cy * 512 + cx) * 2 + cut.first * row.major + cut.before * row.minor;
+            if (cut.bare) { row.at += row.minor; row.err += eadj; }
             row.extra = major_y ? (yi < 0 ? (xi < 0 ? 1022 : 0) : (xi > 0 ? -1022 : 0))
                                 : (xi < 0 ? (yi > 0 ? 1026 : 0) : (yi < 0 ? -1026 : 0));
             row.base = src + tv * row_bytes;
+            row.stop = hss ? 0 : 2;
+            if (hss) { texel.value = texel.value * 2 + (int)eos; texel.whole *= 2; texel.sign *= 2; }
             row.texel = texel;
             for (unsigned k = 0; k < 3; k++) row.light[k] = light[k];
-            v->cost += v1_row_run(&row, &v->drawn, kind) * per_pixel;
+            if (cut.first) {
+                if (sampled) v1_ramp_skip(&row.texel, cut.first);
+                if (gouraud) for (unsigned k = 0; k < 3; k++) v1_ramp_skip(&row.light[k], cut.first);
+            }
+            const unsigned stepped = v1_row_run(&row, &v->drawn, kind);
+            v->cost += (inside ? stepped : cut.stepped) * per_pixel;
+            if (cut.tail) {
+                row.at = v->fb + (cy * 512 + cx) * 2 + (cut.last + 1) * row.major + (int)(cut.stepped - (unsigned)cut.last - 2) * row.minor + row.extra;
+                row.span = 0; row.err = -1;
+                row.texel = texel;
+                if (sampled) v1_ramp_skip(&row.texel, cut.last + 1);
+                if (gouraud) for (unsigned k = 0; k < 3; k++) { row.light[k] = light[k]; v1_ramp_skip(&row.light[k], cut.last + 1); }
+                v1_row_run(&row, &v->drawn, kind);
+            }
             continue;
         }
         for (int j = 0; j <= span && !stop; j++) {

@@ -254,6 +254,10 @@ if(BUILD_TESTS)
     add_executable(saturn_voice_test tests/saturn_voice_test.c)
     target_link_libraries(saturn_voice_test PRIVATE m0boy_saturn_runtime)
     add_test(NAME saturn_voice COMMAND saturn_voice_test)
+    # VDP1 rows drawn directly against the loop that handles any of them, and against the time alone
+    add_executable(saturn_vdp1_row_test tests/saturn_vdp1_row_test.c)
+    target_link_libraries(saturn_vdp1_row_test PRIVATE m0boy_saturn_runtime)
+    add_test(NAME saturn_vdp1_row COMMAND saturn_vdp1_row_test)
     if(TARGET saturn_pack)
         # a made-up disc compressed, read back, played, damaged
         add_executable(saturn_pack_test tests/saturn_pack_test.c)
