@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
         frame_fraction += 2u;
         if (frame_fraction >= 3u) { ++deadline; frame_fraction -= 3u; }
         uint64_t now = SDL_GetTicks64();
-        if (deadline > now) SDL_Delay((uint32_t)(deadline - now));
+        if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
         else if (now - deadline > 100u) { deadline = now; frame_fraction = 0; }
     }
     int ok = 1;

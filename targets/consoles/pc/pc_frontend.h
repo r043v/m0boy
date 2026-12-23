@@ -17,9 +17,11 @@ static inline SDL_Window *pc_window_open(const char *title, int w, int h, Uint32
     return SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
 }
 
-static inline void pc_speed_title(char *out, size_t size, const char *title, double fps, double ratio)
+/* speed: how many times the real machine this one could run, its own waits left out; 0: unknown.  A machine always sends
+ * its 50 or 60 video frames a second, whatever a game does with them: 600 a second is x10, for a game at 30 pictures too. */
+static inline void pc_speed_title(char *out, size_t size, const char *title, double fps, double speed)
 {
-    if (ratio > 0) snprintf(out, size, "%s | %.1f fps | %.1f%% (x%.2f)", title, fps, ratio * 100, ratio);
+    if (speed > 0) snprintf(out, size, "%s | x%.1f | %.1f fps", title, speed, fps);
     else snprintf(out, size, "%s | %.1f fps", title, fps);
 }
 
@@ -127,6 +129,7 @@ typedef struct {
     uint64_t meter_start;     /* SDL performance counter at the window's start, 0: none */
     unsigned meter_frames;
     uint32_t meter_emu;
+    uint64_t meter_idle;      /* spent in pc_frontend_sleep since then */
 } PcFrontend;
 
 /* SDL_Init must precede open. F10: PcDisplay, whole pixels at first. F8: none (default), pixel, DMG, LCD RGB,
@@ -160,6 +163,8 @@ void pc_frontend_states(PcFrontend *pc, const char *base, const char *id, PcStat
  * frames a caller emulates without showing).  Refreshes the title about once
  * a second. */
 void pc_frontend_count(PcFrontend *pc);
+/* The wait for the next frame's time: left out of the speed in the title. */
+void pc_frontend_sleep(PcFrontend *pc, uint32_t ms);
 void pc_frontend_close(PcFrontend *pc);
 
 #endif

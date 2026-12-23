@@ -313,6 +313,7 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     const uint64_t loop_started = window_mono_ns();
     const double hz = saturn_is_pal(s) ? 50.0 : 59.82;
     const uint64_t period = (uint64_t)(SDL_GetPerformanceFrequency() / hz);
+    uint64_t idle = 0;   // spent waiting for the next frame's time since the title was set
     uint64_t since = SDL_GetPerformanceCounter(), start_frame = s->state.frame;
     uint64_t next = SDL_GetPerformanceCounter();
     unsigned long shown = 0;
@@ -393,7 +394,9 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         if (elapsed >= 1.0) {
             char caption[512];
             const double fps = (s->state.frame - start_frame) / elapsed;
-            pc_speed_title(caption, sizeof caption, title, fps, fps / hz);
+            const double busy = elapsed - (double)idle / SDL_GetPerformanceFrequency();
+            pc_speed_title(caption, sizeof caption, title, fps, busy > 0 ? (s->state.frame - start_frame) / busy / hz : 0);
+            idle = 0;
 #ifdef SATURN_HOST_VULKAN
             if (p.video) saturn_vulkan_window_title(p.video, caption);
 #endif
@@ -406,7 +409,10 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         if (pace) {
             next += period;
             const uint64_t now = SDL_GetPerformanceCounter();
-            if (now < next) SDL_Delay((Uint32)((next - now) * 1000 / SDL_GetPerformanceFrequency()));
+            if (now < next) {
+                SDL_Delay((Uint32)((next - now) * 1000 / SDL_GetPerformanceFrequency()));
+                idle += SDL_GetPerformanceCounter() - now;
+            }
             else if (!recover) next = now;
             else {
                 // Keep at most one frame of debt. Discard it after a long stall.

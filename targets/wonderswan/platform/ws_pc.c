@@ -156,7 +156,7 @@ int main(int argc, char **argv) {
         if (pc.fast || limit) { deadline = SDL_GetTicks64(); continue; }
         deadline += 13; /* 75.47 Hz */
         const uint64_t now = SDL_GetTicks64();
-        if (deadline > now) SDL_Delay((uint32_t)(deadline - now));
+        if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
         else if (now - deadline > 100u) deadline = now;
     }
     if (ppm) {

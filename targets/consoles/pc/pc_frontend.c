@@ -272,12 +272,19 @@ int pc_frontend_present(PcFrontend *pc, const uint32_t *pixels,
     return pc_frontend_present_as(pc, pixels, PC_PIX_ARGB8888, width, height, stride);
 }
 
+void pc_frontend_sleep(PcFrontend *pc, uint32_t ms) {
+    const uint64_t start = SDL_GetPerformanceCounter();
+    SDL_Delay(ms);
+    pc->meter_idle += SDL_GetPerformanceCounter() - start;
+}
+
 void pc_frontend_count(PcFrontend *pc) {
     if (!pc->window) return;
     const uint64_t now = SDL_GetPerformanceCounter();
     if (!pc->meter_start) {
         pc->meter_start = now;
         pc->meter_frames = 0;
+        pc->meter_idle = 0;
         pc->meter_emu = pc->emu_us ? pc->emu_us() : 0;
         return;
     }
@@ -285,14 +292,17 @@ void pc_frontend_count(PcFrontend *pc) {
     const double seconds = (double)(now - pc->meter_start) / (double)SDL_GetPerformanceFrequency();
     if (seconds < 1.0) return;
     const double fps = pc->meter_frames / seconds;
+    const double busy = seconds - (double)pc->meter_idle / (double)SDL_GetPerformanceFrequency();
     double x = 0.0;
-    if (pc->nominal_hz > 0.0) x = fps / pc->nominal_hz;
-    else if (pc->emu_us) x = (double)(uint32_t)(pc->emu_us() - pc->meter_emu) / 1e6 / seconds;
+    if (busy <= 0.0) x = 0.0;
+    else if (pc->nominal_hz > 0.0) x = pc->meter_frames / pc->nominal_hz / busy;
+    else if (pc->emu_us) x = (double)(uint32_t)(pc->emu_us() - pc->meter_emu) / 1e6 / busy;
     char title[160];
     pc_speed_title(title, sizeof title, pc->title, fps, x);
     SDL_SetWindowTitle(pc->window, title);
     pc->meter_start = now;
     pc->meter_frames = 0;
+    pc->meter_idle = 0;
     pc->meter_emu = pc->emu_us ? pc->emu_us() : 0;
 }
 

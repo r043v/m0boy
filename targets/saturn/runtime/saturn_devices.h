@@ -134,6 +134,7 @@ void saturn_cd_reset(Saturn *s);
  * Off by default: the normal model follows the Sega Saturn stroke specification. */
 void saturn_cd_set_reference_seek(Saturn *s, int on);
 void saturn_cd_clock_changed(Saturn *s, int old_dot352);
+void saturn_smpc_set_clock(Saturn *s, int dot352);
 void saturn_cd_boot_hle(Saturn *s);
 void saturn_cd_advance(Saturn *s, unsigned cycles);
 void saturn_cd_tick(Saturn *s);

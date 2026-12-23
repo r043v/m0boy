@@ -582,6 +582,14 @@ static int intback_time_optimised(const Saturn *s)
     return !s->state.intback_status && (s->state.intback_ports & 8u) && !(s->state.intback_ports & 2u);
 }
 
+// The machine's clock: 26.85 MHz (320 dots) or 28.64 MHz (352 dots).  The sound and the CD block keep their own rate.
+void saturn_smpc_set_clock(Saturn *s, int dot352)
+{
+    const int old_dot352 = s->state.smpc_dot352;
+    s->state.smpc_dot352 = dot352 != 0;
+    saturn_cd_clock_changed(s, old_dot352);
+}
+
 // Publish the pending SMPC command when its scheduled time has passed.
 void saturn_smpc_service(Saturn *s)
 {
@@ -618,9 +626,7 @@ void saturn_smpc_service(Saturn *s)
         raise_irq(s, 7);
     }
     if (saturn_smpc_clock_change(command)) {
-        const int old_dot352 = s->state.smpc_dot352;
-        s->state.smpc_dot352 = command == SATURN_SMPC_CKCHG352;
-        saturn_cd_clock_changed(s, old_dot352);
+        saturn_smpc_set_clock(s, command == SATURN_SMPC_CKCHG352);
         s->state.master_nmi_pending = 1;
     }
 }

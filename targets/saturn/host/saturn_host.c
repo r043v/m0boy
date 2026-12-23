@@ -154,10 +154,33 @@ static const char *own_disc(const char *argv0, char *base, size_t size)
     return NULL;
 }
 
+/* --wav FILE: the machine's stereo output, 44.1 kHz 16-bit, of a run without a window. */
+static void wav_sample(void *user, int16_t left, int16_t right)
+{
+    const uint8_t b[4] = { (uint8_t)left, (uint8_t)((uint16_t)left >> 8), (uint8_t)right, (uint8_t)((uint16_t)right >> 8) };
+    fwrite(b, 1, sizeof b, user);
+}
+
+static void put32le(uint8_t *p, uint32_t v)
+{
+    for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
+}
+
+/* The header is written over its place once the length is known. */
+static int wav_header(FILE *f, uint32_t bytes)
+{
+    uint8_t h[44] = "RIFF....WAVEfmt \x10\0\0\0\1\0\2\0........\4\0\x10\0data";
+    put32le(h + 4, bytes + 36u);
+    put32le(h + 24, 44100u);
+    put32le(h + 28, 176400u);
+    put32le(h + 40, bytes);
+    return fwrite(h, 1, sizeof h, f) == sizeof h;
+}
+
 int main(int argc, char **argv)
 {
     uint32_t addr = 0, entry = 0, steps = 100000;
-    const char *ppm = NULL, *dump = NULL, *bios_path = NULL, *nvram = NULL, *pads_path = NULL;
+    const char *ppm = NULL, *dump = NULL, *bios_path = NULL, *nvram = NULL, *pads_path = NULL, *wav_path = NULL;
     int window = 0, interp_only = 0, sound = 1, headless = 0, cart_ram = 0, hle_auto = 0;
     SaturnBiosProfile profile = SATURN_BIOS_DEFAULT;
     static char own_base[4096];
@@ -191,6 +214,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (!strcmp(argv[i], "--bios")) { bios_path = argv[i + 1]; continue; }
+        if (!strcmp(argv[i], "--wav")) { wav_path = argv[i + 1]; headless = 1; continue; }
         if (!strcmp(argv[i], "--ppm")) { ppm = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--pads")) { pads_path = argv[i + 1]; headless = 1; continue; }   // --pads FILE: replay a recorded pad timeline, frame by frame
         uint32_t *value = NULL;
@@ -350,6 +374,13 @@ int main(int argc, char **argv)
     const char *vdp1_thread = getenv("SATURN_VDP1_THREAD");   // "0": the VDP1 draws on the machine's own thread
     // the trials of SATURN_TICK_PADS run in forked copies, which do not have the thread
     saturn_vdp1_thread(s, !s->observe && !getenv("SATURN_TICK_PADS") && (!vdp1_thread || strcmp(vdp1_thread, "0")));
+    FILE *wav = wav_path ? fopen(wav_path, "wb") : NULL;
+    if (wav_path && (!wav || !wav_header(wav, 0))) { perror(wav_path); return 2; }
+    if (wav) {
+        if (s->observe) { fprintf(stderr, "saturn_host: --wav cannot run with SATURN_WATCH_*\n"); return 2; }
+        s->user = wav;
+        s->audio = wav_sample;
+    }
     if (pads_path) {   // a recorded pad timeline: one record per video frame
         FILE *f = fopen(pads_path, "rb");
         if (!f) { perror(pads_path); return 2; }
@@ -402,6 +433,11 @@ int main(int argc, char **argv)
     if (pc_hist && nh) { for (uint32_t a = 0x06054970u; a < 0x060549c0u; a += 2) printf("%s%04x", (a & 15) == 0 ? "\ncode " : " ", (unsigned)((saturn_peek(s, a) << 8) | saturn_peek(s, a + 1))); printf("\n"); }
     for (unsigned a = 0; pc_hist && a < nh && a < 12; a++) printf("hot pc %08x x%u\n", (unsigned)hist_pc[a], (unsigned)hist_n[a]);
     saturn_flush(s);
+    if (wav) {
+        s->audio = NULL;
+        const long end = ftell(wav);
+        if (end < 44 || fseek(wav, 0, SEEK_SET) || !wav_header(wav, (uint32_t)end - 44u) || fclose(wav)) { perror(wav_path); return 2; }
+    }
     printf("clock cycles=%" PRIu64 " frame=%" PRIu64 " hash=%016" PRIx64 " vphase=%u irqs=%u cd=%u slave_cycles=%" PRIu64 "\n", s->state.cycles, s->state.frame,
            s->state.memory_hash, (unsigned)s->state.video_phase, (unsigned)s->state.irqlog_total[0], (unsigned)s->state.cdb.commands, s->state.slave_cycles);
     if (getenv("SATURN_STATE_DUMP")) {   // the exchange layout (SaturnStateDump), not the live arrangement of the state
@@ -491,6 +527,6 @@ int main(int argc, char **argv)
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host [IMAGE] [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F]\n");
+    fprintf(stderr, "usage: saturn_host [IMAGE] [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F] [--wav F]\n");
     return 2;
 }

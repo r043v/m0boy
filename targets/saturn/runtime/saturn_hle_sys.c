@@ -91,6 +91,8 @@ int saturn_hle_sys_chgsysck(Saturn *s, SaturnHle *h)
     saturn_bus_write(s, 0x06000324u, 4, mode);
     saturn_bus_write(s, SATURN_VDP2_REGS, 2, mode);
     saturn_devices_tick(s, 300);
+    /* The next command replaces CKCHG before its three frames are over: this service is what waits for it. */
+    saturn_smpc_set_clock(s, (int)mode);
     saturn_bus_write(s, SATURN_SMPC + 0x1f, 1, 0);
     saturn_devices_tick(s, 300);
 

@@ -44,27 +44,33 @@ static int eg_apply(int sample, unsigned atten)
     return (int)(((int64_t)sample * g) >> 16);
 }
 
-/* 64-entry rate scale with fractional Q12 attenuation steps.  Rate 0 is
-   stopped, the rate 31 setting (6-bit index 62) moves 128/1024 per sample,
-   and every four rate indices halve the speed; the fractional factors keep
-   intermediate rates monotonic.  KRS/octave/FNS add to the 6-bit index
-   (KRS=15 disables scaling, otherwise base + 2*rate). */
-static uint32_t eg_step_q12(unsigned rate)
-{
-    if (rate == 0u) return 0u;
-    if (rate > 62u) rate = 62u;
-    const unsigned e = 62u - rate;
-    const unsigned sh = e >> 2;
-    const unsigned frac = e & 3u;
-    static const unsigned factor[4] = { 16u, 13u, 11u, 10u };
-    const uint64_t v = ((uint64_t)128u * 4096u * factor[frac]) >> (sh + 4u);
-    return (uint32_t)(v ? v : 1u);
-}
+/* Transition times over the whole 96 dB, in ms, by effective rate: Sega's table for the AICA, whose envelope generator
+   is the SCSP's ("AEG transition time").  Rates 0 and 1 never move; an attack at 62 or 63 is immediate. */
+#define EG_RATES(X) \
+    X(8100.0,118200.0) X(6900.0,101300.0) X(6000.0,88600.0) X(4800.0,70900.0) X(4000.0,59100.0) X(3400.0,50700.0) \
+    X(3000.0,44300.0) X(2400.0,35500.0) X(2000.0,29600.0) X(1700.0,25300.0) X(1500.0,22200.0) X(1200.0,17700.0) \
+    X(1000.0,14800.0) X(860.0,12700.0) X(760.0,11100.0) X(600.0,8900.0) X(500.0,7400.0) X(430.0,6300.0) \
+    X(380.0,5500.0) X(300.0,4400.0) X(250.0,3700.0) X(220.0,3200.0) X(190.0,2800.0) X(150.0,2200.0) X(130.0,1800.0) \
+    X(110.0,1600.0) X(95.0,1400.0) X(76.0,1100.0) X(63.0,920.0) X(55.0,790.0) X(47.0,690.0) X(38.0,550.0) \
+    X(31.0,460.0) X(27.0,390.0) X(24.0,340.0) X(19.0,270.0) X(15.0,230.0) X(13.0,200.0) X(12.0,170.0) X(9.4,140.0) \
+    X(7.9,110.0) X(6.8,98.0) X(6.0,85.0) X(4.7,68.0) X(3.8,57.0) X(3.4,49.0) X(3.0,43.0) X(2.4,34.0) X(2.0,28.0) \
+    X(1.8,25.0) X(1.6,22.0) X(1.3,18.0) X(1.1,14.0) X(0.93,12.0) X(0.85,11.0) X(0.65,8.5) X(0.53,7.1) X(0.44,6.1) \
+    X(0.40,5.4) X(0.35,4.3)
+/* decay: attenuation units added per sample, Q16 */
+#define EG_FALL(attack, decay) (uint32_t)(1023.0 * 65536.0 / ((decay) * 44.1)),
+static const uint32_t eg_fall[64] = { 0, 0, EG_RATES(EG_FALL)
+    (uint32_t)(1023.0 * 65536.0 / (3.6 * 44.1)), (uint32_t)(1023.0 * 65536.0 / (3.1 * 44.1)) };
+/* attack: the part of the remaining attenuation removed per sample, Q32; ln(1023) time constants reach one unit */
+#define EG_RISE(attack, decay) (uint32_t)(6.9305 * 4294967296.0 / ((attack) * 44.1)),
+static const uint32_t eg_rise[64] = { 0, 0, EG_RATES(EG_RISE) 0xffffffffu, 0xffffffffu };
+#define EG_MAX (0x3ffu << 16)
 
+/* KRS and the octave scale the rate; KRS 15 turns the scaling off. */
 static unsigned eg_rate_index(unsigned base, unsigned krs, int oct, unsigned fns)
 {
     int r = (int)(base * 2u);
-    if (krs != 15u) r += oct + 2 * (int)krs + (int)((fns >> 9) & 1u);
+    if (!base) return 0;
+    if (krs != 15u) r += clamp_i(oct + (int)krs, 0, 15) * 2 + (int)((fns >> 9) & 1u);
     return (unsigned)clamp_i(r, 0, 63);
 }
 
@@ -116,21 +122,12 @@ static int8_t lfo_pm_wave(unsigned wave, uint32_t phase, uint16_t noise)
 static void slot_trigger_on(Saturn *s, unsigned n)
 {
     SaturnScspSlot *st = &s->state.scsp_snd.slot[n];
-    const uint8_t *sl = s->state.scsp + n * 0x20u;
-    const unsigned ar = sl[9] & 0x1fu;
-    const unsigned eghold = (sl[9] >> 5) & 1u;
     st->active = 1;
     st->key_down = 1;
     st->eg_state = SCSP_EG_ATTACK;
     st->reverse = 0;
     st->eg_frac = 0;
-    if (eghold) {
-        st->eg_atten = 0;
-        st->eg_hold = (uint16_t)((ar + 1u) * 128u);
-    } else {
-        st->eg_atten = 0x3ffu;
-        st->eg_hold = 0;
-    }
+    st->eg_atten = 0x3ffu;
     st->noise = (uint16_t)(0xace1u ^ (n * 0x9e37u));
     st->lfo_phase = 0;
     st->lfo_noise = (uint16_t)(0x5a5au ^ (n * 0x9e37u));
@@ -173,6 +170,8 @@ void saturn_scsp_sound_key_off(void *saturn, unsigned n)
     SaturnScspSlot *st = &s->state.scsp_snd.slot[n];
     if (!st->key_down) return;
     st->key_down = 0;
+    /* released under EGHOLD: from the level it was held at */
+    if (st->eg_state == SCSP_EG_ATTACK && s->state.scsp[n * 0x20u + 9u] & 0x20u) st->eg_atten = st->eg_frac = 0;
     if (st->eg_state != SCSP_EG_STOP)
         st->eg_state = SCSP_EG_RELEASE;
 }
@@ -216,10 +215,10 @@ static int pcm_at(Saturn *s, unsigned sa, unsigned lsa, unsigned lea,
    state. */
 typedef struct {
     uint8_t bytes[20], valid;
-    uint8_t sbctl, ssctl, lpctl, pcm8, eghold, ar, sdir, tl, mdl, mdxsl, mdysl, lfore, plfows, plfos, alfows, alfos;
+    uint8_t sbctl, ssctl, lpctl, pcm8, eghold, lpslnk, ar, sdir, tl, mdl, mdxsl, mdysl, lfore, plfows, plfos, alfows, alfos;
     unsigned sa, lsa, lea;
-    uint32_t lfo_inc, inc, dl;                      /* dl: the level that ends decay 1, Q12 */
-    uint32_t attack, decay1, decay2, release;       /* envelope steps, Q12 */
+    uint32_t lfo_inc, inc, dl;                      /* dl: the level that ends decay 1, Q16 */
+    uint32_t attack, decay1, decay2, release;       /* eg_rise[] / eg_fall[] */
 } SlotRegs;
 
 static void slot_decode(SlotRegs *r, const uint8_t *sl)
@@ -236,11 +235,12 @@ static void slot_decode(SlotRegs *r, const uint8_t *sl)
     r->lsa = ((unsigned)sl[4] << 8) | sl[5];
     r->lea = ((unsigned)sl[6] << 8) | sl[7];
     r->eghold = (w8 >> 5) & 1u; r->ar = w8 & 0x1fu;
-    r->attack = eg_step_q12(eg_rate_index(w8 & 0x1fu, krs, oct, fns));
-    r->decay1 = eg_step_q12(eg_rate_index((w8 >> 6) & 0x1fu, krs, oct, fns));
-    r->decay2 = (w8 >> 11) & 0x1fu ? eg_step_q12(eg_rate_index((w8 >> 11) & 0x1fu, krs, oct, fns)) : 0u;
-    r->release = eg_step_q12(eg_rate_index(w10 & 0x1fu, krs, oct, fns));
-    r->dl = (uint32_t)(((w10 >> 5) & 0x1fu) << 5) << 12;
+    r->attack = eg_rise[eg_rate_index(w8 & 0x1fu, krs, oct, fns)];
+    r->decay1 = eg_fall[eg_rate_index((w8 >> 6) & 0x1fu, krs, oct, fns)];
+    r->decay2 = eg_fall[eg_rate_index((w8 >> 11) & 0x1fu, krs, oct, fns)];
+    r->release = eg_fall[eg_rate_index(w10 & 0x1fu, krs, oct, fns)];
+    r->dl = (uint32_t)(((w10 >> 5) & 0x1fu) << 5) << 16;
+    r->lpslnk = (w10 >> 14) & 1u;
     r->sdir = sl[12] & 1u; r->tl = sl[13];
     r->mdl = (w14 >> 12) & 0xfu; r->mdxsl = (w14 >> 6) & 0x3fu; r->mdysl = w14 & 0x3fu;
     r->lfore = (w12 >> 15) & 1u; r->lfo_inc = lfo_phase_inc((w12 >> 10) & 0x1fu);
@@ -333,43 +333,35 @@ void saturn_scsp_sound_sample(void *saturn)
         st->lfo_pm = lfo_pm_wave(r->plfows, st->lfo_phase, st->lfo_noise);
 
         /* Envelope generator update: attack -> decay1 -> decay2 -> release. */
-        uint32_t eg_total = ((uint32_t)st->eg_atten << 12) | st->eg_frac;
+        uint32_t eg_total = ((uint32_t)st->eg_atten << 16) | st->eg_frac;
         if (st->eg_state == SCSP_EG_ATTACK) {
-            if (r->eghold) {
-                if (st->eg_hold) st->eg_hold--;
-                else st->eg_state = SCSP_EG_DECAY1;
-                eg_total = 0;
-            } else {
-                const uint32_t step = r->attack;
-                if (step) {
-                    eg_total = eg_total > step ? eg_total - step : 0;
-                    if (eg_total == 0) st->eg_state = SCSP_EG_DECAY1;
-                }
-            }
+            if (r->attack == 0xffffffffu) eg_total = 0;
+            else if (r->attack) eg_total -= (uint32_t)(((uint64_t)eg_total * r->attack) >> 32);
+            if (eg_total < 65536u) eg_total = 0;
+            /* LPSLNK: decay 1 waits for the loop start, and only for it */
+            if (r->lpslnk ? (s->state.snd.slot_pos[n] >> 10) >= lsa : !eg_total) st->eg_state = SCSP_EG_DECAY1;
         } else if (st->eg_state == SCSP_EG_DECAY1) {
-            const uint32_t step = r->decay1;
-            const uint32_t target = r->dl;
-            if (step) {
-                eg_total += step;
-                if (eg_total > target) eg_total = target;
+            if (eg_total <= r->dl) {
+                eg_total += r->decay1;
+                if (eg_total >= r->dl) { eg_total = r->dl; st->eg_state = SCSP_EG_DECAY2; }
+            } else {   /* a linked loop start came late: the level is past DL and only fades */
+                eg_total += r->decay1;
+                if (eg_total > EG_MAX) eg_total = EG_MAX;
             }
-            if (eg_total >= target) st->eg_state = SCSP_EG_DECAY2;
         } else if (st->eg_state == SCSP_EG_DECAY2) {
-            if (r->decay2) {
-                eg_total += r->decay2;
-                if (eg_total > (0x3ffu << 12)) eg_total = 0x3ffu << 12;
-            }
+            eg_total += r->decay2;
+            if (eg_total > EG_MAX) eg_total = EG_MAX;
         } else if (st->eg_state == SCSP_EG_RELEASE) {
             eg_total += r->release;
-            if (eg_total >= (0x3ffu << 12)) {
+            if (eg_total >= EG_MAX) {
                 st->eg_atten = 0x3ffu;
                 st->eg_frac = 0;
                 slot_stop(s, n);
                 continue;
             }
         }
-        st->eg_atten = (uint16_t)(eg_total >> 12);
-        st->eg_frac = (uint16_t)(eg_total & 0xfffu);
+        st->eg_atten = (uint16_t)(eg_total >> 16);
+        st->eg_frac = (uint16_t)eg_total;
 
         int value = 0;
         if (ssctl == 0u) {
@@ -386,7 +378,8 @@ void saturn_scsp_sound_sample(void *saturn)
 
         if (!sdir) {
             value = tl_apply(value, r->tl);
-            unsigned atten = st->eg_atten;
+            /* EGHOLD: the attack lasts as long, at full level */
+            unsigned atten = r->eghold && st->eg_state == SCSP_EG_ATTACK ? 0u : st->eg_atten;
             if (r->alfos) {
                 const unsigned add = ((unsigned)st->lfo_am * alfo_steps[r->alfos]) >> 8;
                 atten += add;
@@ -422,6 +415,10 @@ void saturn_scsp_sound_sample(void *saturn)
             pos += inc;
             if (lea && (pos >> 10) >= lea) {
                 if (lpctl == 0u) {
+                    /* The sound is over: its key is spent.  Left set, the KYONEX of any other slot would play it again
+                       (NiGHTS: 544 such replays in 9000 frames), while a driver that wants it again writes it again.
+                       Inferred from that, the manual does not say it. */
+                    s->state.scsp[n * 0x20u] &= (uint8_t)~0x08u;
                     slot_stop(s, n);
                     continue;
                 }

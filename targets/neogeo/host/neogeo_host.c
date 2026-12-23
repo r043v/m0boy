@@ -672,7 +672,7 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
         deadline += interval;
         uint64_t now = SDL_GetPerformanceCounter();
         if (now < deadline)
-            SDL_Delay((Uint32)((deadline - now) * 1000 / SDL_GetPerformanceFrequency()));
+            pc_frontend_sleep(&pc, (Uint32)((deadline - now) * 1000 / SDL_GetPerformanceFrequency()));
         else if (now - deadline > interval)
             deadline = now;
     }
