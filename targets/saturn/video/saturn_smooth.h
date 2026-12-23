@@ -32,7 +32,7 @@ typedef struct {
     unsigned current;
     int buffer;                                     /* the frame buffer the current frame is drawn in, -1: none yet */
     uint64_t seen, found;
-    struct { uint32_t place, stamp; int x, y, count, low[2], high[2], near_x, near_y, near; } corners[SMOOTH_SLOTS * 2];
+    struct { uint32_t place, stamp; int x, y, count, low[2], high[2], near_x, near_y, close_by; } corners[SMOOTH_SLOTS * 2];
     uint32_t stamp;
 } Smooth;
 
@@ -70,7 +70,7 @@ static inline unsigned smooth_corner(Smooth *m, SmoothPoint p)
     if (m->corners[at].stamp != m->stamp) {
         m->corners[at].stamp = m->stamp; m->corners[at].place = place;
         m->corners[at].x = m->corners[at].y = m->corners[at].count = 0;
-        m->corners[at].near_x = m->corners[at].near_y = m->corners[at].near = 0;
+        m->corners[at].near_x = m->corners[at].near_y = m->corners[at].close_by = 0;
     }
     return at;
 }
@@ -197,7 +197,7 @@ static inline void smooth_shapes(Smooth *m, uint32_t (*list)[SATURN_VDP1_SHAPE_W
         }
         if (!sure || sure == corners) continue;
         for (unsigned c = 0; c < corners; c++)
-            if (!smooth_sure(m, at[c])) { m->corners[at[c]].near_x += x; m->corners[at[c]].near_y += y; m->corners[at[c]].near += (int)sure; }
+            if (!smooth_sure(m, at[c])) { m->corners[at[c]].near_x += x; m->corners[at[c]].near_y += y; m->corners[at[c]].close_by += (int)sure; }
     }
     for (unsigned i = 0; i < count; i++) {
         uint32_t *w = list[i];
@@ -206,7 +206,7 @@ static inline void smooth_shapes(Smooth *m, uint32_t (*list)[SATURN_VDP1_SHAPE_W
         for (unsigned c = 0; c < corners; c++) {
             SmoothPoint p = { (int16_t)w[c], (int16_t)(w[c] >> 16) };
             const unsigned k = smooth_corner(m, p);
-            const int sure = smooth_sure(m, k), votes = sure ? m->corners[k].count : m->corners[k].near;
+            const int sure = smooth_sure(m, k), votes = sure ? m->corners[k].count : m->corners[k].close_by;
             if (votes) {
                 p.x = (int16_t)(p.x - smooth_half(sure ? m->corners[k].x : m->corners[k].near_x, votes));
                 p.y = (int16_t)(p.y - smooth_half(sure ? m->corners[k].y : m->corners[k].near_y, votes));
