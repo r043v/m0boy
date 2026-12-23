@@ -21,6 +21,7 @@ constexpr std::array cpu_table = {
     CpuDescriptor{CpuId::tlcs900h, "tlcs900h", false}, // Neo Geo Pocket; the runtime decodes it
     CpuDescriptor{CpuId::sh2, "sh2", false},
     CpuDescriptor{CpuId::arm920t, "arm920t", false},
+    CpuDescriptor{CpuId::arm7tdmi, "arm7tdmi", false},
     CpuDescriptor{CpuId::m0plus, "m0plus", true},
 };
 
@@ -64,6 +65,7 @@ constexpr std::array snes_targets = {TargetId::desktop, TargetId::pc};
 // fit every console; the consoles wait on the generator, not the RAM).
 constexpr std::array saturn_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array gp32_targets = {TargetId::desktop, TargetId::pc};
+constexpr std::array gba_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array neogeo_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array ngp_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array ws_targets = {TargetId::pc};
@@ -119,6 +121,9 @@ constexpr std::array system_table = {
                      2 * 1024 * 1024, 5 * 1024 * 1024, saturn::inspect, saturn_targets},
     SystemDescriptor{SystemId::gp32, "gp32", CpuId::arm920t, 0,
                      8 * 1024 * 1024, 8 * 1024 * 1024, gp32::inspect, gp32_targets},
+    /* Game Boy Advance: 256 + 32 KiB of work RAM, 96 KiB of VRAM, the frame and the backup. */
+    SystemDescriptor{SystemId::gba, "gba", CpuId::arm7tdmi, 0,
+                     288 * 1024, 608 * 1024, gba::inspect, gba_targets},
     SystemDescriptor{SystemId::neogeo, "neogeo", CpuId::m68k, 0x0004,
                      128 * 1024, 4 * 1024 * 1024, neogeo::inspect, neogeo_targets},
     SystemDescriptor{SystemId::meta, "meta", CpuId::m0plus, 0x4004,
@@ -231,6 +236,7 @@ std::optional<SystemId> detect_system(const std::filesystem::path& path) {
         if (neogeo::inspect(path, error)) return SystemId::neogeo;
     }
     if (ext == ".fxe") return SystemId::gp32;
+    if (ext == ".gba" || ext == ".agb") return SystemId::gba;
     if (ext == ".sfc" || ext == ".smc" || ext == ".swc") return SystemId::snes;
     if (ext == ".ws" || ext == ".wsc") return SystemId::wonderswan;
     if (ext == ".ngp" || ext == ".ngc" || ext == ".ngd") return SystemId::ngp;

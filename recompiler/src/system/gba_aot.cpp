@@ -1,0 +1,285 @@
+/**
+ * @file gba_aot.cpp
+ * @brief GBA static recompiler: instruction timing and dispatch around the shared ARMv4T emitter.
+ */
+#include "m0boy/gba_aot.h"
+#include "../cpu/armv4t/emitter.h"
+#include "../cpu/armv4t/regions.h"
+
+#include <iterator>
+#include <set>
+
+namespace fs = std::filesystem;
+
+namespace m0boy {
+namespace {
+
+using namespace armv4t;
+
+// Memories holding code: the cartridge, then the two RAMs, whose content may change.
+struct Memory { const char* name; uint32_t base, size; };
+const Memory kRam[] = {{"iwram", 0x03000000, 0x8000}, {"ewram", 0x02000000, 0x40000}};
+constexpr uint32_t ROM = 0x08000000;
+
+const Memory* ram_of(uint32_t address) {
+    for (const auto& m : kRam)
+        if (address - m.base < m.size) return &m;
+    return nullptr;
+}
+
+bool load(const std::string& map_path, const std::string& image_path, Instructions code[2], size_t& rom_size,
+          std::string& error) {
+    CodeMap map;
+    if (!map.read(map_path, error)) return false;
+    std::ifstream file(image_path, std::ios::binary);
+    if (!file) { error = "cannot read " + image_path; return false; }
+    const std::vector<uint8_t> image((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (map.has_image && map.image_size != image.size()) {
+        error = image_path + " is not the image described by " + map_path;
+        return false;
+    }
+    rom_size = image.size();
+    for (const auto& s : map.sections) {
+        const uint32_t width = kWidth[s.mode];
+        const uint32_t start = (map.base + static_cast<uint32_t>(s.offset) + width - 1) & ~(width - 1);
+        const uint32_t end = map.base + static_cast<uint32_t>(s.offset + s.length);
+        for (uint32_t at = start; at + width <= end; at += width) {
+            if (ram_of(at)) {
+                // The image does not hold it: the map has to.
+                if (s.length == width && !s.word.empty())
+                    code[s.mode][at] = static_cast<uint32_t>(std::stoul(s.word, nullptr, 16));
+            } else if (at >= ROM && uint64_t(at - ROM) + width <= image.size()) {
+                uint32_t word = 0;
+                for (uint32_t i = 0; i < width; ++i) word |= uint32_t(image[at - ROM + i]) << (8 * i);
+                code[s.mode][at] = word;
+            }
+        }
+    }
+    return true;
+}
+
+// How one instruction ends, and the internal cycles it adds.
+struct Shape {
+    unsigned condition = 14;
+    uint32_t opcode = 0;       // without its condition
+    std::string internal;      // C expression evaluated before the body
+    bool fixed = false;        // branch to `target`
+    bool link = false;
+    bool dynamic = false;      // always leaves for the address in r15
+    bool generic = false;      // unpredictable forms run in the common step
+    uint32_t target = 0;
+};
+
+Shape shape(int mode, uint32_t pc, uint32_t opcode) {
+    Shape s;
+    s.opcode = opcode;
+    if (mode == THUMB) {
+        const auto t = armv4t_thumb(static_cast<uint16_t>(opcode));
+        const bool block = t.op == T4_LDM || t.op == T4_POP;
+        if (t.op == T4_BRANCH) {
+            s.condition = t.cond;
+            s.fixed = direct_target(mode, pc, opcode, s.target);
+        }
+        s.dynamic = t.op == T4_BL_LOW || t.op == T4_BX || t.op == T4_SWI || t.op == T4_INVALID ||
+                    ((t.op == T4_ADD_HI || t.op == T4_MOV_HI) && t.rd == 15) ||
+                    (block && (!t.list || t.list & 0x8000));
+        if (t.op == T4_MUL) s.internal = fmt("gba_multiply_cycles(cpu->r[%u], 1)", unsigned(t.rd));
+        else if ((t.op >= T4_LSL_REG && t.op <= T4_ASR_REG) || t.op == T4_ROR || block ||
+                 (t.op >= T4_LDRSB && t.op <= T4_LDRSH)) s.internal = "1";
+        return s;
+    }
+    const auto t = armv4t_arm(opcode);
+    s.condition = t.cond;
+    if (t.cond != 15) s.opcode = (opcode & 0x0fffffff) | 0xe0000000;
+    if (t.op <= A4_MVN) {
+        s.dynamic = t.rd == 15;
+        if (t.rs != A4_NONE) s.internal = "1";
+        return s;
+    }
+    switch (t.op) {
+    case A4_B: case A4_BL:
+        s.link = t.op == A4_BL;
+        s.fixed = direct_target(mode, pc, opcode, s.target);
+        break;
+    case A4_BX: s.dynamic = true; break;
+    case A4_MRS: case A4_MSR: case A4_STR: case A4_STRB: case A4_STRH: case A4_STM: break;
+    case A4_MUL: case A4_MLA: case A4_UMULL: case A4_UMLAL: case A4_SMULL: case A4_SMLAL:
+        s.generic = t.rd == 15 || t.rn == 15;
+        s.internal = fmt("gba_multiply_cycles(cpu->r[%u], %d) + %u", unsigned(t.rs),
+                         t.op != A4_UMULL && t.op != A4_UMLAL,
+                         unsigned(t.op >= A4_UMULL) + (t.op == A4_MLA || t.op == A4_UMLAL || t.op == A4_SMLAL));
+        break;
+    case A4_SWP: case A4_SWPB:
+        s.generic = t.rd == 15;
+        s.internal = "1";
+        break;
+    case A4_LDR: case A4_LDRB: case A4_LDRH: case A4_LDRSB: case A4_LDRSH:
+        s.dynamic = t.rd == 15;
+        s.internal = "1";
+        break;
+    case A4_LDM:
+        s.dynamic = !t.list || t.list & 0x8000;
+        s.internal = "1";
+        break;
+    default: s.generic = true; break;   // exceptions
+    }
+    return s;
+}
+
+std::string generate_part(const Instructions code[2], const PageList& pages) {
+    std::string handlers[2], out;
+    std::set<uint32_t> done[2];
+    for (const auto& [key, addresses] : pages) {
+        const int mode = key.second;
+        const unsigned width = kWidth[mode];
+        const uint32_t start = key.first * PAGE;
+        const auto inside = [&](uint32_t pc) { return std::binary_search(addresses.begin(), addresses.end(), pc); };
+        std::set<uint32_t> labels;
+        std::map<uint32_t, uint32_t> calls;   // target of each Thumb BL pair
+        for (uint32_t pc : addresses) {
+            uint32_t target;
+            const uint32_t word = code[mode].at(pc);
+            if (direct_target(mode, pc, word, target) && inside(target)) labels.insert(target);
+            if (mode == THUMB && inside(pc - 2)) {
+                const auto high = armv4t_thumb(static_cast<uint16_t>(code[mode].at(pc - 2)));
+                const auto low = armv4t_thumb(static_cast<uint16_t>(word));
+                if (high.op == T4_BL_HIGH && low.op == T4_BL_LOW) {
+                    target = (pc + 2 + uint32_t(high.imm) + uint32_t(low.imm)) & ~1u;
+                    if (inside(target)) { calls[pc] = target; labels.insert(target); }
+                }
+            }
+        }
+        out += fmt("\nunsigned region_%s_%08x(GbaBus *g)\n{\n    Armv4tState *cpu = &g->cpu;\n"
+                   "    unsigned steps = 0, result = AOT_AGAIN;\n    g->fetch_size = %u;\nentry:\n"
+                   "    switch (cpu->r[15]) {\n", kMode[mode], start, width);
+        const auto go = [&](uint32_t pc) {
+            return labels.count(pc) ? fmt("goto at_%08x;", pc) : fmt("GO(0x%08xu)", pc);
+        };
+        for (uint32_t pc : addresses) {
+            const uint32_t word = code[mode].at(pc);
+            const Shape s = shape(mode, pc, word);
+            out += fmt("    case 0x%08xu:\n", pc);
+            if (labels.count(pc)) out += fmt("    at_%08x:\n", pc);
+            out += fmt("        BEGIN(0x%08xu, %u)\n", pc, width);
+            if (const Memory* m = ram_of(pc))
+                out += fmt("        CHECK(0x%08xu, %u, 0x%xu, g->%s + 0x%x)\n", pc, width, word, m->name, pc - m->base);
+            if (s.generic) {
+                out += fmt("        EXACT(0x%08xu, %u)\n", pc, width);
+                continue;
+            }
+            const bool conditional = s.condition != 14;
+            out += conditional ? fmt("        if (armv4t_pass(%u, cpu->cpsr)) {\n", s.condition) : "        {\n";
+            if (s.fixed) {
+                if (s.link) out += fmt("            cpu->r[14] = 0x%08xu;\n", pc + 4);
+                out += fmt("            gba_refill_at(g, 0x%08xu, %u);\n            ", s.target, width) + go(s.target) + "\n";
+            } else {
+                if (done[mode].insert(s.opcode).second)
+                    handlers[mode] += fmt("static inline Armv4tExit %s_%x(Armv4tState *cpu, uint32_t pc)\n{\n",
+                                          kMode[mode], s.opcode) +
+                                      handler(mode == THUMB, s.opcode, "gba_", "A4_NEXT") + "}\n";
+                const bool computed = s.internal.size() > 1;
+                if (computed) out += "            unsigned internal = " + s.internal + ";\n";
+                out += fmt("            %s_%x(cpu, 0x%08xu);\n", kMode[mode], s.opcode, pc);
+                if (!s.internal.empty())
+                    out += fmt("            gba_idle(g, 0x%08xu, %s);\n", pc, computed ? "internal" : "1");
+                if (s.dynamic) {
+                    out += "            gba_refill(g);\n";
+                    if (const auto call = calls.find(pc); call != calls.end())
+                        out += fmt("            if (cpu->r[15] == 0x%08xu) ", call->second) + go(call->second) + "\n";
+                    out += "            goto jumped;\n";
+                }
+            }
+            out += "        }\n";
+            if (!inside(pc + width) && (conditional || !(s.fixed || s.dynamic)))
+                out += fmt("        GO(0x%08xu)\n", pc + width);
+        }
+        out += fmt("    default: result = AOT_MISS; goto out;\n    }\njumped:\n"
+                   "    if (cpu->r[15] - 0x%08xu < 0x%xu && %s(cpu->cpsr & A4_T)) goto entry;\n    goto out;\n"
+                   "leave:\n    result = AOT_LEAVE;\nout:\n    g->next_fetch = cpu->r[15];\n"
+                   "    g->steps += steps;\n    gba_aot_steps += steps;\n    return result;\n}\n",
+                   start, PAGE, mode == ARM ? "!" : "");
+    }
+    return "/* Generated by m0recomp: do not edit. */\n#include \"gba_aot_code.h\"\n\n" + handlers[ARM] + handlers[THUMB] + out;
+}
+
+const char* const kMAIN = R"GBATPL(
+uint64_t gba_aot_steps;
+GbaCode *gba_aot_missed;
+
+void gba_aot_changed(GbaBus *g, uint32_t pc, unsigned size)
+{
+    if (gba_aot_missed) gba_code_add(gba_aot_missed, g);
+    gba_fetched(g, pc, size);
+}
+
+void gba_aot_run(GbaBus *g)
+{
+    Armv4tState *cpu = &g->cpu;
+    unsigned result;
+    if (cpu->r[15] != g->next_fetch) g->sequential = 0;
+    do {
+        GbaRegion region = find(cpu->r[15], (cpu->cpsr & A4_T) != 0);
+        result = region ? region(g) : AOT_MISS;
+    } while (result == AOT_AGAIN);
+    if (gba_aot_missed && result == AOT_MISS) gba_code_add(gba_aot_missed, g);
+}
+
+void gba_aot_report(FILE *out, const GbaBus *g)
+{
+    uint64_t rest = g->steps - gba_aot_steps;
+    fprintf(out, "recompiled=%llu interpreted=%llu (%.4f %%)\n", (unsigned long long)gba_aot_steps,
+            (unsigned long long)rest, g->steps ? 100.0 * (double)rest / (double)g->steps : 0.0);
+}
+)GBATPL";
+
+} // namespace
+
+bool gba_recompile(const std::string& map_path, const std::string& image_path, const std::string& output,
+                   GbaAotStats& stats, std::string& error) {
+    Instructions code[2];
+    size_t rom_size = 0;
+    stats = {};
+    if (!load(map_path, image_path, code, rom_size, error)) return false;
+    Owners owner;
+    const auto parts = split_regions(code, owner);
+    const fs::path path(output);
+    remove_parts(path);
+    const auto write = [&](const fs::path& name, const std::string& text) {
+        std::ofstream out(name, std::ios::binary);
+        out << text;
+        out.close();
+        if (!out) error = "cannot write " + name.string();
+        return bool(out);
+    };
+    std::string text = "/* Generated by m0recomp: do not edit. */\n#include \"gba_aot.h\"\n#include \"gba_aot_code.h\"\n\n";
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const auto name = path.parent_path() / (path.stem().string() + fmt(".part%03zu.c", i));
+        if (!write(name, generate_part(code, parts[i]))) return false;
+        for (const auto& item : parts[i])
+            text += fmt("unsigned region_%s_%08x(GbaBus *);\n", kMode[item.first.second], item.first.first * PAGE);
+    }
+    std::string find = "\nstatic GbaRegion find(uint32_t pc, unsigned thumb)\n{\n";
+    for (const Memory& m : {Memory{"rom", ROM, static_cast<uint32_t>(rom_size)}, kRam[0], kRam[1]}) {
+        std::string rows[2];
+        uint32_t pages = 0;
+        for (const auto& [key, to] : owner) {
+            const uint32_t at = key.first * PAGE - m.base;
+            if (key.first * PAGE < m.base || at >= m.size) continue;
+            rows[key.second] += fmt("        [0x%x] = region_%s_%08x,\n", at / PAGE, kMode[to.second], to.first * PAGE);
+            pages = std::max(pages, at / PAGE + 1);
+        }
+        if (!pages) continue;
+        text += fmt("\nstatic const GbaRegion %s_pages[2][0x%x] = {\n    {\n", m.name, pages) + rows[ARM] + "    }, {\n" + rows[THUMB] + "    }\n};\n";
+        find += fmt("    if (pc - 0x%08xu < 0x%xu) return %s_pages[thumb][(pc - 0x%08xu) / %u];\n", m.base, pages * PAGE, m.name, m.base, PAGE);
+    }
+    text += find + "    return NULL;\n}\n" + kMAIN;
+    if (!write(path, text)) return false;
+    stats.arm = static_cast<unsigned>(code[ARM].size());
+    stats.thumb = static_cast<unsigned>(code[THUMB].size());
+    for (const auto& instructions : code)
+        for (const auto& item : instructions) stats.ram += ram_of(item.first) != nullptr;
+    stats.parts = static_cast<unsigned>(parts.size());
+    return true;
+}
+
+} // namespace m0boy

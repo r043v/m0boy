@@ -24,6 +24,7 @@ assert "vectrex cpu=6809 inspect=yes disasm=no codegen=meta,pc,aka" in listing
 assert "megadrive cpu=m68k inspect=yes disasm=no codegen=desktop,pc,aka" in listing
 assert "meta cpu=m0plus inspect=yes disasm=yes codegen=pc,aka" in listing
 assert "gp32 cpu=arm920t inspect=yes disasm=no codegen=desktop,pc" in listing
+assert "gba cpu=arm7tdmi inspect=yes disasm=no codegen=desktop,pc" in listing
 assert "pokitto cpu=m0plus inspect=yes disasm=yes codegen=pc" in listing
 targets = run("--list-targets", contains='meta host=no ram=32K')
 assert 'desktop host=yes' in targets and 'pc host=yes' in targets

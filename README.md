@@ -18,8 +18,10 @@ For the recompiled systems, m0boy translates a game's own code into C,
 compiles it for the target's processor and links it with a compact runtime
 standing in for the original hardware. Code the recompiler could not prove or
 never saw running falls back to a small interpreter, so every game boots.
-Saturn, GP32 and Neo Geo MVS run through their own interpreters on the PC
-(see the [Neo Geo notes](docs/NEOGEO.fr.md)).
+Saturn and Neo Geo MVS run through their own interpreters on the PC (see the
+[Neo Geo notes](docs/NEOGEO.fr.md)). GP32 and Game Boy Advance share one
+ARMv4T core, used both to execute and to recompile (see the
+[GBA notes](docs/GBA.fr.md), in French).
 
 | | Gamebuino META | Pokitto | ESPboy |
 |---|---|---|---|
@@ -74,7 +76,8 @@ links it, so `deepeel game.gb` alone goes from the ROM to the trained binary.
 | Neo Geo Pocket / Color (experimental) | ✅ | — | — | — | — | — | ✅ |
 | SNES (experimental) | ✅ | — | — | — | — | — | ✅ |
 | Saturn (experimental, interpreter) | ✅ | — | — | — | — | — | ✅ |
-| GP32 (experimental, interpreter) | ✅ | — | — | — | — | — | ✅ |
+| GP32 (experimental) | ✅ | — | — | — | — | — | ✅ |
+| Game Boy Advance (experimental) | ✅ | — | — | — | — | — | ✅ |
 | M0+ source: META / Pokitto firmware | — | — | — | — | ✅ | — | ✅ |
 
 A check says the project generates, not that the game is fully playable; what

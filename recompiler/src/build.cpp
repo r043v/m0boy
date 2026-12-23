@@ -417,8 +417,8 @@ static fs::path saturn_profile(const Plan& p) {
     return {};
 }
 
-// The GP32 code map deepeel writes beside its coverage; its image sits next to it.
-static fs::path gp32_map(const Plan& p) {
+// The GP32 or GBA code map deepeel writes beside its coverage; its image sits next to it.
+static fs::path arm_map(const Plan& p) {
     for (const fs::path& dir : {p.ddir, p.rom.parent_path()})
         if (fs::is_regular_file(dir / (p.name + ".code"))) return dir / (p.name + ".code");
     return {};
@@ -426,12 +426,12 @@ static fs::path gp32_map(const Plan& p) {
 
 // Consoles whose project is one host program, built and shipped by the short path.
 static bool takes_own_profile(const std::string& system) {
-    return system == "saturn" || system == "gp32" || system == "neogeo";
+    return system == "saturn" || system == "gp32" || system == "gba" || system == "neogeo";
 }
 
 static fs::path own_profile(const Plan& p) {
     if (p.system == "saturn") return saturn_profile(p);
-    if (p.system == "gp32") return gp32_map(p);
+    if (p.system == "gp32" || p.system == "gba") return arm_map(p);
     for (const fs::path& dir : {p.ddir, p.rom.parent_path()})
         if (fs::is_regular_file(dir / (p.name + ".cov"))) return dir / (p.name + ".cov");
     return {};
@@ -564,6 +564,10 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         } else if (system == "neogeo") {
             files = {build / m0proc::exe_name("neogeo_host"), rom};
             command = "./neogeo_host " + launcher_quote(rom.filename().string()) + " --play";
+        } else if (system == "gba") {
+            files = {build / m0proc::exe_name("m0_gba"), rom};
+            command = "./m0_gba " + launcher_quote(rom.filename().string()) + (target == "pc" ? " --play" : "");
+            if (profile.empty() && !given) say("warning: no deepeel code map: the project interprets the cartridge");
         } else if (fs::is_regular_file(project / "app/settings.sh")) {
             // the recompiled application: the player and the application it runs
             std::string app;

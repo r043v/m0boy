@@ -8,6 +8,7 @@ extern "C" {
 #include <bitset>
 #include "m0boy/console_project.h"
 #include "m0boy/gp32_aot.h"
+#include "system/gba/generator.h"
 /**
  * @file main.cpp
  * @brief GameBoy Recompiler CLI entry point
@@ -187,7 +188,7 @@ void print_usage(const char* program) {
     std::cout << "  --trace               Trace execution analysis (very verbose)\n";
     std::cout << "  --limit <n>           Limit analysis to n instructions\n";
     std::cout << "  -j, --jobs <n>        Parallel workers for codegen and batch generation (0=auto)\n";
-    std::cout << "  --system auto|gameboy|sg1000|gg|sms|pico8|msx|nes|pce|vectrex|megadrive|snes|ngp|ws|gp32|saturn|meta|pokitto  Source console (default auto; raw firmware needs explicit system)\n";
+    std::cout << "  --system auto|gameboy|sg1000|gg|sms|pico8|msx|nes|pce|vectrex|megadrive|snes|ngp|ws|gp32|gba|saturn|meta|pokitto  Source console (default auto; raw firmware needs explicit system)\n";
     std::cout << "  --cpu sm83|z80|6502|huc6280|6809|m68k|m0plus|arm920t  Check the CPU required by the source console\n";
     std::cout << "  --list-systems       List source consoles, CPUs and available pipelines\n";
     std::cout << "  --list-targets       List destination consoles and their hardware facts\n";
@@ -1854,7 +1855,8 @@ static fs::path resolve_meta_dir(const char* argv0, const fs::path& explicit_dir
 
 static void copy_gp32_runtime(const fs::path& gp32, const fs::path& output) {
     const auto overwrite = fs::copy_options::overwrite_existing;
-    for (const char *name : {"recompiler/src/cpu/armv4t/emitter.h", "recompiler/src/cpu/armv4t/regions.h", "recompiler/src/system/gp32_aot.cpp",
+    for (const char *name : {"recompiler/src/cpu/armv4t/emitter.h", "recompiler/src/cpu/armv4t/regions.h",
+                             "recompiler/src/system/gp32_aot.cpp",
                              "recompiler/src/system/gp32_aot_templates.inc", "recompiler/include/m0boy/gp32_aot.h"}) {
         fs::create_directories((output / name).parent_path());
         fs::copy_file(gp32.parent_path().parent_path() / name, output / name, overwrite);
@@ -2928,6 +2930,29 @@ static int m0recomp_run(int argc, char* argv[]) {
         if (port_stats.regions)
             std::cout << "Port code: " << port_stats.regions << " regions, " << port_stats.instructions << " instructions, "
                       << port_stats.explored << " of them only found in the files of the disc\n";
+        return 0;
+    }
+    if (source.id == m0boy::SystemId::gba) {
+        if (disasm_only || analyze_only || !coverage_map.empty()) {
+            std::cerr << "Error: a GBA project takes its code maps through --coverage\n";
+            return 1;
+        }
+        if (!source.supports(*m0boy::parse_target(target))) {
+            std::cerr << "Error: GBA supports --target pc and desktop\n";
+            return 1;
+        }
+        std::string error;
+        const fs::path output = output_dir.empty()
+            ? fs::path("output") / (fs::path(rom_path).stem().string() + "_gba_" + target) : fs::path(output_dir);
+        const std::vector<fs::path> maps(coverage_paths.begin(), coverage_paths.end());
+        if (!source.inspect(rom_path, error) ||
+            !m0boy::gba::generate(resolve_meta_dir(argv[0], meta_dir).parent_path(), rom_path, maps, output,
+                                  target == "pc", error)) {
+            std::cerr << "Error: " << error << "\n";
+            return 1;
+        }
+        std::cout << "GBA " << (maps.empty() ? "interpreted" : "native") << " project: " << output << "\n";
+        g_project_dir = output;
         return 0;
     }
     if (source.id == m0boy::SystemId::gp32) {

@@ -488,6 +488,9 @@ if(BUILD_TESTS)
         add_test(NAME gp32_native_end_to_end
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_gp32_native.py"
                     "$<TARGET_FILE:m0recomp>" "${PROJECT_SOURCE_DIR}")
+        add_test(NAME gba_native_end_to_end
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_gba_native.py"
+                    "$<TARGET_FILE:m0recomp>")
     endif()
     add_test(NAME megadrive_m68k_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_megadrive_e2e.py"

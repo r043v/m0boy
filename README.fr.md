@@ -18,9 +18,11 @@ entre les trois.
 Pour les systèmes recompilés, m0boy traduit le code du jeu en C, le compile
 pour le processeur de la cible et le lie à un petit runtime qui remplace le
 matériel d'origine. Le code que le recompilateur n'a pas pu prouver ou n'a
-jamais vu tourner passe par un petit interpréteur : tout jeu démarre. Saturn,
-GP32 et Neo Geo MVS tournent dans leurs propres interpréteurs sur PC (voir
-les [notes Neo Geo](docs/NEOGEO.fr.md)).
+jamais vu tourner passe par un petit interpréteur : tout jeu démarre. Saturn
+et Neo Geo MVS tournent dans leurs propres interpréteurs sur PC (voir les
+[notes Neo Geo](docs/NEOGEO.fr.md)). GP32 et Game Boy Advance partagent un
+même cœur ARMv4T, qui sert à l'exécution comme au code recompilé (voir les
+[notes GBA](docs/GBA.fr.md)).
 
 | | Gamebuino META | Pokitto | ESPboy |
 |---|---|---|---|
@@ -91,7 +93,8 @@ cmake -P cmake/pgo.cmake   # -> build-pgo/obj/bin (gcc requis)
 | Neo Geo Pocket / Color (expérimental) | ✅ | — | — | — | — | — | ✅ |
 | SNES (expérimental) | ✅ | — | — | — | — | — | ✅ |
 | Saturn (expérimental, interpréteur) | ✅ | — | — | — | — | — | ✅ |
-| GP32 (expérimental, interpréteur) | ✅ | — | — | — | — | — | ✅ |
+| GP32 (expérimental) | ✅ | — | — | — | — | — | ✅ |
+| Game Boy Advance (expérimental) | ✅ | — | — | — | — | — | ✅ |
 | Source M0+ : firmware META / Pokitto | — | — | — | — | ✅ | — | ✅ |
 
 Une coche dit que le projet se génère, pas que le jeu est entièrement

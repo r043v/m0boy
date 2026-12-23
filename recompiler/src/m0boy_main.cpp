@@ -36,7 +36,7 @@ void usage() {
                  "  m0boy ROM target [--out DIR] [--jobs N] [--no-deepeel] [--deepeel-dir DIR] [--pgo] [--suspect-max PCT] [--system S] [--run] [-- m0recomp options]\n"
                  "      builds for a target: pc, meta, pokitto, espboy, odroid, aka\n"
                  "      writes <ROM stem>.m0boy/<name>-<target>-release.tar.gz and -source.tar.gz\n"
-                 "      --run starts the GP32 or Saturn emulator after building it\n"
+                 "      --run starts the GP32, GBA or Saturn emulator after building it\n"
                  "  m0boy TOPHUNTR.ZIP --run [--bios FILE] [-- --frames N --ppm FILE]\n";
 }
 
@@ -133,8 +133,8 @@ int front(int argc, char** argv) {
         return run(args);
     }
     if (!bios.empty()) die("--bios applies to Neo Geo");
-    if (run_after && system != "gp32" && system != "saturn")
-        die("--run is currently available for GP32 and Saturn");
+    if (run_after && system != "gp32" && system != "gba" && system != "saturn")
+        die("--run is currently available for GP32, GBA and Saturn");
     const bool given = std::find(extra.begin(), extra.end(), "--coverage") != extra.end();
     if (info->needs_coverage && !no_deepeel && !(system == "saturn" && given)) explore(*info, rom, jobs);
 
@@ -146,6 +146,17 @@ int front(int argc, char** argv) {
         if (!run_after) say("Saturn emulator built at " + program);
         else if (target == "pc") rc = run({program, "saturn", "play", rom.string()});
         else rc = run({program, rom.string()});
+    } else if (system == "gba") {
+        // the cartridge sits beside the program (run.sh holds the command)
+        const std::filesystem::path player = program;
+        const std::string cart = rom.filename().string();
+        if (run_after) {
+            m0proc::Spec spec;
+            spec.argv = {player.string(), cart};
+            if (target == "pc") spec.argv.push_back("--play");
+            spec.cwd = player.parent_path().string();
+            rc = m0proc::run(spec);
+        } else say("Run the GBA emulator: " + player.string() + " " + cart + " --play");
     } else if (system == "gp32") {
         // the player and the application sit together in the release directory (run.sh holds the command)
         const std::filesystem::path player = program;
