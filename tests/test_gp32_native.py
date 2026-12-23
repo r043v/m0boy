@@ -102,6 +102,21 @@ def main():
         runtime, counts = project / "gp32/runtime", work / "counts.txt"
         recompile = [sys.executable, "-P", "-B", runtime / "recompile.py", code, work / "app.code.image.bin"]
 
+        # Both page generators must specialize the same operations.
+        run(*recompile, work / "app_aot.c")
+        parts = sorted((project / "aot").glob("app_aot.part*.c"))
+        assert parts
+        for part in parts:
+            assert part.read_bytes() == (work / part.name).read_bytes(), part
+        generated = "".join(part.read_text() for part in parts)
+        for handler, operation in (("arm_e12fff14", "exchange(cpu, cpu->r[4])"),
+                                   ("thumb_4770", "exchange(cpu, cpu->r[14])"),
+                                   ("arm_e2833001", "cpu->r[3] = alu(cpu, 4,"),
+                                   ("thumb_2001", "cpu->r[0] = alu(cpu, 13,"),
+                                   ("arm_e3100c01", "alu(cpu, 8,")):
+            body = generated.split(f"Step {handler}(", 1)[1].split("}", 1)[0]
+            assert operation in body, body
+
         def hybrid(name, *options):
             generated = work / f"{name}-aot/app_aot.c"
             generated.parent.mkdir()

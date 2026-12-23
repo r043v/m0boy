@@ -219,6 +219,18 @@ std::string part_header(unsigned index) {
     return text + kHEADER + "#define COUNT(at) ((void)0)\n" + kPART_HEADER;
 }
 
+std::string source_reg(unsigned reg, unsigned bias) {
+    if (reg == A4_NONE) return "0u";
+    return reg == 15 ? fmt("pc + %uu", bias) : fmt("cpu->r[%u]", reg);
+}
+
+std::string alu_body(unsigned op, unsigned rd, unsigned rn, const std::string& rhs,
+                     bool flags, const char* carry) {
+    const auto dest = rd == A4_NONE ? "" : fmt("cpu->r[%u] = ", rd);
+    return fmt("    %salu(cpu, %u, %s, %s, %s, %s);\n", dest.c_str(), op,
+               source_reg(rn, 8).c_str(), rhs.c_str(), flags ? "true" : "false", carry);
+}
+
 std::string generate_part(const Instructions code[2], const PageList& pages, const std::set<uint32_t>& entries) {
     std::string out;
     // One function per distinct opcode, shared by all of its addresses.
@@ -234,12 +246,26 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
             if (mode == ARM) {
                 const auto t = armv4t_arm(opcode);
                 condition = t.cond;
+                if (t.op == A4_BX)
+                    body = "    exchange(cpu, " + source_reg(t.rm, 8) + ");\n";
+                if (t.op <= A4_MVN && t.rd != 15 && t.rm == A4_NONE) {
+                    const char* carry = t.amount ? (t.imm >> 31 ? "true" : "false") : "(cpu->cpsr & C) != 0";
+                    body = alu_body(t.op, t.rd, t.rn, fmt("0x%xu", t.imm), t.flags, carry);
+                }
                 if (t.op == A4_BL) body = "    cpu->r[14] = pc + 4;\n";
                 if (t.op == A4_B || t.op == A4_BL)
                     body += fmt("    cpu->r[15] = pc + 0x%xu;\n", 8u + t.imm);
             } else {
                 const auto t = armv4t_thumb(static_cast<uint16_t>(opcode));
                 condition = t.cond;
+                if (t.op == T4_BX)
+                    body = "    exchange(cpu, " + source_reg(t.rm, 4) + ");\n";
+                if (t.op >= T4_ADD && t.op <= T4_CMP) {
+                    static constexpr unsigned ops[] = {A4_ADD, A4_SUB, A4_MOV, A4_CMP};
+                    const auto rhs = t.rm == T4_NONE ? fmt("0x%xu", unsigned(t.imm)) : source_reg(t.rm, 4);
+                    body = alu_body(ops[t.op - T4_ADD], t.op == T4_CMP ? unsigned(A4_NONE) : t.rd,
+                                    t.rn, rhs, true, "(cpu->cpsr & C) != 0");
+                }
                 if (t.op == T4_BRANCH || t.op == T4_BL_HIGH)
                     body = fmt("    cpu->r[%u] = pc + 0x%xu;\n", t.op == T4_BRANCH ? 15u : 14u, 4u + t.imm);
                 if (t.op == T4_BL_LOW)

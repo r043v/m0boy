@@ -162,6 +162,30 @@ def targets(instructions):
     return found
 
 
+def source_reg(reg, bias):
+    if reg is None:
+        return "0u"
+    return f"pc + {bias}u" if reg == 15 else f"cpu->r[{reg}]"
+
+
+def alu_body(op, rd, rn, rhs, flags=True, carry="(cpu->cpsr & C) != 0"):
+    dest = "" if rd is None else f"cpu->r[{rd}] = "
+    return f"    {dest}alu(cpu, {op}, {source_reg(rn, 8)}, {rhs}, {str(flags).lower()}, {carry});\n"
+
+
+def arm_immediate(word):
+    op, flags = (word >> 21) & 15, bool(word & (1 << 20))
+    test = 8 <= op <= 11
+    rd = None if test else (word >> 12) & 15
+    if rd == 15 or (test and not flags):  # PC writes and status register transfers
+        return ""
+    rn = None if op in (13, 15) else (word >> 16) & 15
+    rotation, literal = (word >> 8 & 15) * 2, word & 255
+    value = ((literal >> rotation) | (literal << (32 - rotation))) & 0xFFFFFFFF
+    carry = str(bool(value >> 31)).lower() if rotation else "(cpu->cpsr & C) != 0"
+    return alu_body(op, rd, rn, f"0x{value:x}u", flags, carry)
+
+
 def handler_body(mode, opcode):
     body = ""
     if mode == "arm":
@@ -170,6 +194,20 @@ def handler_body(mode, opcode):
             if opcode & (1 << 24):
                 body = "    cpu->r[14] = pc + 4;\n"
             body += f"    cpu->r[15] = pc + 0x{delta:x}u;\n"
+        elif opcode >> 28 != 15 and opcode & 0x0FFFFFF0 == 0x012FFF10:
+            body = f"    exchange(cpu, {source_reg(opcode & 15, 8)});\n"
+        elif opcode >> 28 != 15 and opcode >> 25 & 7 == 1:
+            body = arm_immediate(opcode)
+    elif opcode & 0xFF87 == 0x4700:
+        body = f"    exchange(cpu, {source_reg(opcode >> 3 & 15, 4)});\n"
+    elif 0x1800 <= opcode < 0x2000:
+        third = opcode >> 6 & 7
+        rhs = f"0x{third:x}u" if opcode & 1024 else source_reg(third, 4)
+        body = alu_body(2 if opcode & 512 else 4, opcode & 7, opcode >> 3 & 7, rhs)
+    elif 0x2000 <= opcode < 0x4000:
+        op = (13, 10, 4, 2)[opcode >> 11 & 3]
+        reg = opcode >> 8 & 7
+        body = alu_body(op, None if op == 10 else reg, None if op == 13 else reg, f"0x{opcode & 255:x}u")
     elif 0xD000 <= opcode < 0xDE00 or 0xE000 <= opcode < 0xE800 or 0xF000 <= opcode < 0xF800:
         sign = 128 if opcode < 0xDE00 else 1024
         offset = (opcode & (sign - 1)) - (opcode & sign)
