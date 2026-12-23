@@ -612,8 +612,39 @@ couverture se relève sur PC, AKA ne vise que la vitesse.
 
 ## Exécutables autonomes par jeu
 
-Le runtime SDL2 propose `M0_GP32_BUNDLE` pour une application et sa carte
-(voir le [guide du runtime](../../../targets/gp32/runtime/README.fr.md)).
-Les anciens paramètres `M0_GP32_STANDALONE_*` qui intégraient aussi un
-firmware et un script de démarrage ne sont plus pris en charge.
-Utiliser `M0_GP32_BIOS` et `M0_GP32_SMC` pour des fichiers externes.
+Dans un projet généré sans `--coverage`, les cibles `run` et
+`run_headless` peuvent embarquer le FXE, une carte, le firmware et
+une séquence de boutons. Exemple pour un projet déjà généré dans `jeu` :
+
+```sh
+cmake -S jeu -B jeu/autonome \
+  -DM0_GP32_STANDALONE_SMC=/chemin/carte.smc \
+  -DM0_GP32_STANDALONE_BIOS=/chemin/firmware.bin \
+  -DM0_GP32_STANDALONE_BOOT_INPUT=/chemin/demarrage.txt
+cmake --build jeu/autonome --target run_headless
+```
+
+Le paquet prend la place des médias externes dans les cibles de lancement.
+Avec un BIOS de 512 Kio, la console démarre au vecteur de reset. Le jeu
+doit déjà être installé sur la carte pour apparaître dans le menu.
+Sans BIOS, le FXE intégré démarre en HLE. SDL2 utilise le paquet sans
+argument. Pour le lancement sans fenêtre, utiliser par exemple
+`m0_gp32_boot --bundle 15000000 frame.ppm --readonly`.
+
+Le répertoire `game-save/` reçoit le firmware ou le FXE, la carte et
+l’EEPROM. Il se trouve à côté de l’exécutable SDL2 (à défaut dans les
+préférences utilisateur), ou dans le répertoire courant sans fenêtre.
+Une carte déjà présente conserve les sauvegardes. Pour essayer une autre
+image, utiliser un nouveau répertoire de lancement.
+
+Le script ASCII suit les trames LCD à partir de zéro. Une ligne
+`12:START` appuie pendant une trame, `20:+RIGHT` maintient la direction,
+`25:-RIGHT` la relâche et `30:=A+B` remplace les boutons maintenus.
+Les commentaires commencent par `#`. Les commandes manuelles reprennent
+après la dernière trame du script. Si le LCD reste éteint, le compteur
+de trames ne progresse pas.
+
+Le runtime accepte aussi un paquet préparé avec `gp32/runtime/bundle.py`
+via `M0_GP32_BUNDLE`. Le format PK3 reste lisible. Les options
+`--bios` et `--input` du générateur activent PK4 avec un firmware ou
+une séquence non vide.

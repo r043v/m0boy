@@ -246,6 +246,7 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
         for (uint32_t opcode : used) {
             unsigned condition;
             std::string body;
+            std::string result;
             if (mode == ARM) {
                 const auto t = armv4t_arm(opcode);
                 condition = t.cond;
@@ -269,8 +270,23 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
             } else {
                 const auto t = armv4t_thumb(static_cast<uint16_t>(opcode));
                 condition = t.cond;
+                if ((t.op == T4_LDR || t.op == T4_STR) && t.rm == T4_NONE)
+                    result = fmt("gp32_thumb_word(cpu, pc, %s, %u, %u, %u)",
+                                 t.op == T4_LDR ? "T4_LDR" : "T4_STR", unsigned(t.rd),
+                                 unsigned(t.rn), unsigned(t.imm));
                 if (t.op == T4_BX)
                     body = "    armv4t_exchange(cpu, " + source_reg(t.rm, 4) + ");\n";
+                if (t.op == T4_ADDRESS || t.op == T4_ADJUST_SP) {
+                    const char* base = t.rn == 15 ? "((pc + 4u) & ~3u)" : "cpu->r[13]";
+                    body = fmt("    cpu->r[%u] = %s %c %uu;\n", unsigned(t.rd), base,
+                               t.imm < 0 ? '-' : '+', unsigned(t.imm < 0 ? -t.imm : t.imm));
+                }
+                if (t.op >= T4_ADD_HI && t.op <= T4_MOV_HI) {
+                    static constexpr unsigned ops[] = {A4_ADD, A4_CMP, A4_MOV};
+                    const bool compare = t.op == T4_CMP_HI;
+                    body = alu_body(ops[t.op - T4_ADD_HI], compare ? unsigned(A4_NONE) : t.rd,
+                                    t.rn, source_reg(t.rm, 4), compare, "(cpu->cpsr & C) != 0", 4);
+                }
                 if (t.op >= T4_ADD && t.op <= T4_CMP) {
                     static constexpr unsigned ops[] = {A4_ADD, A4_SUB, A4_MOV, A4_CMP};
                     const auto rhs = t.rm == T4_NONE ? fmt("0x%xu", unsigned(t.imm)) : source_reg(t.rm, 4);
@@ -302,7 +318,8 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
                     body = fmt("    cpu->r[15] = (cpu->r[14] + 0x%xu) & ~1u;\n", unsigned(t.imm)) +
                            "    cpu->r[14] = (pc + 2) | 1u;\n";
             }
-            if (body.empty()) body = fmt("    return gp32_%s(cpu, 0x%xu, pc);\n", kMode[mode], opcode);
+            if (!result.empty()) body = "    return " + result + ";\n";
+            else if (body.empty()) body = fmt("    return gp32_%s(cpu, 0x%xu, pc);\n", kMode[mode], opcode);
             else body += "    return ARM920T_INSTRUCTION;\n";
             std::string guard;
             if (condition != 14) guard = fmt("    if (!armv4t_pass(%u, cpu->cpsr)) return ARM920T_INSTRUCTION;\n", condition);

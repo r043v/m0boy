@@ -252,6 +252,24 @@ def handler_body(mode, opcode):
             op = (0, 1, None, None, None, 5, 6, None, 8, 2, 10, 11, 12, None, 14, 15)[kind]
             body = alu_body(op, None if op in (8, 10, 11) else rd,
                             None if kind in (9, 15) else rd, source_reg(rs, 4))
+    elif 0x4400 <= opcode < 0x4700:
+        op = (4, 10, 13)[opcode >> 8 & 3]
+        rd = (opcode & 7) | (opcode >> 4 & 8)
+        body = alu_body(op, None if op == 10 else rd, None if op == 13 else rd,
+                        source_reg(opcode >> 3 & 15, 4), flags=op == 10, bias=4)
+    elif 0x6000 <= opcode < 0x7000:
+        op = "T4_LDR" if opcode & 0x800 else "T4_STR"
+        return f"    return gp32_thumb_word(cpu, pc, {op}, {opcode & 7}, {opcode >> 3 & 7}, {(opcode >> 6 & 31) * 4});\n"
+    elif 0x4800 <= opcode < 0x5000 or 0x9000 <= opcode < 0xA000:
+        op = "T4_LDR" if opcode & 0x800 else "T4_STR"
+        rn = 15 if opcode < 0x5000 else 13
+        return f"    return gp32_thumb_word(cpu, pc, {op}, {opcode >> 8 & 7}, {rn}, {(opcode & 255) * 4});\n"
+    elif 0xA000 <= opcode < 0xB000:
+        base = "cpu->r[13]" if opcode & 0x800 else "((pc + 4u) & ~3u)"
+        body = f"    cpu->r[{opcode >> 8 & 7}] = {base} + {(opcode & 255) * 4}u;\n"
+    elif 0xB000 <= opcode < 0xB100:
+        sign = "-" if opcode & 128 else "+"
+        body = f"    cpu->r[13] = cpu->r[13] {sign} {(opcode & 127) * 4}u;\n"
     elif 0xD000 <= opcode < 0xDE00 or 0xE000 <= opcode < 0xE800 or 0xF000 <= opcode < 0xF800:
         sign = 128 if opcode < 0xDE00 else 1024
         offset = (opcode & (sign - 1)) - (opcode & sign)

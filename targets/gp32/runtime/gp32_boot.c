@@ -1,4 +1,7 @@
 #include "gp32_host.h"
+#ifdef M0_GP32_BUNDLE
+#include "gp32_bundle.h"
+#endif
 #include "gp32_resample.h"
 
 #include <errno.h>
@@ -129,6 +132,16 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    const char *bios_path = argv[1];
+#ifdef M0_GP32_BUNDLE
+    if (!strcmp(bios_path, "--bundle")) {
+        bios_path = NULL;
+        if (host.exec_path || !gp32_bundle_install(&host, &bios_path)) {
+            fprintf(stderr, "Unable to install GP32 bundle\n");
+            return EXIT_FAILURE;
+        }
+    }
+#endif
     BootStats stats = {0};
     if (wav) {
         stats.wav = fopen(wav, "wb");
@@ -139,9 +152,9 @@ int main(int argc, char **argv)
         }
     }
     S3c2400 *soc = malloc(sizeof(*soc));
-    host.hle = !strcmp(argv[1], "--hle");
+    host.hle = !bios_path || !strcmp(bios_path, "--hle");
     uint8_t *bios = host.hle ? NULL : malloc(GP32_BIOS_SIZE);
-    FILE *file = host.hle ? NULL : fopen(argv[1], "rb");
+    FILE *file = host.hle ? NULL : fopen(bios_path, "rb");
     bool loaded = host.hle || (file && bios &&
                   fread(bios, 1, GP32_BIOS_SIZE, file) == GP32_BIOS_SIZE &&
                   fgetc(file) == EOF && !ferror(file));
@@ -158,9 +171,14 @@ int main(int argc, char **argv)
         mounted = true;
         soc->audio = (S3c2400Audio){count_audio, &stats};
         uint64_t exceptions = 0;
-        for (uint64_t i = 0; i < limit && soc->frames < frames; ++i)
+        for (uint64_t i = 0; i < limit && soc->frames < frames; ++i) {
+#ifdef M0_GP32_BUNDLE
+            uint16_t buttons = gp32_bundle_buttons(soc->frames, 0);
+            if (buttons != soc->buttons) s3c2400_set_buttons(soc, buttons);
+#endif
             if (!gp32_host_step(&host, soc, &exceptions))
                 break;
+        }
         fprintf(stderr, "steps=%" PRIu64 " pc=%08" PRIx32 " cpsr=%08" PRIx32
                 " frames=%" PRIu64 " fetch=%" PRIu64 " lcd_reads=%" PRIu64
                 " exceptions=%" PRIu64 " rejected=%" PRIu64 "\n",

@@ -62,7 +62,27 @@ def application():
         jump(0xEA000000, 0xB8, 0x1C),
     ]
     # Immediate shifts, all sixteen register ALU operations on r7 and r3, then BX r10.
-    thumb = [0x001F, 0x083F, 0x101F] + [0x401F | op << 6 for op in range(16)] + [0x4750]
+    thumb = [0x001F, 0x083F, 0x101F] + [0x401F | op << 6 for op in range(16)]
+    # MOV r8, pc; CMP r8, pc; ADD r8, r3; MOV r9, r8. MOV pc, pc skips the trap.
+    thumb += [0x46F8, 0x45F8, 0x4498, 0x46C1, 0x46FF, 0xE7FE]
+    # BMI checks that CMP's negative result survived ADD and both MOVs.
+    # CMP pc, r8; MOVS r0, #0; ADD pc, r0 skips the last trap.
+    thumb += [0xD400, 0xE7FE, 0x45C7, 0x2000, 0x4487, 0xE7FE]
+    # At fa and fc, aligned PC + 4 and aligned PC must yield the same address.
+    thumb += [0xA701, 0xA600, 0x42BE, 0xD000, 0xE7FE]
+    # Save SP in r7, subtract 508, reconstruct the original SP in r6 and restore SP.
+    thumb += [0xAF00, 0xB0FF, 0xAE7F, 0xB07F]
+    # Check both r6 and the restored SP against r7. BNE at 10e targets the trap at 102.
+    thumb += [0x42BE, 0xD1F8, 0x45BD, 0xD000, 0xE7FE]
+    # Both LDRs at 116 and 118 read the literal at 120. BNE returns to the trap at 114.
+    thumb += [0x4F02, 0x4E01, 0x42BE, 0xD1FA, 0xE001]  # Branch over the literal.
+    words.extend(lo | hi << 16 for lo, hi in zip(thumb[::2], thumb[1::2]))
+    words.append(0x89ABCDEF)
+    # Use the SDRAM counter address as a temporary SP. Store r7 at SP + 1020,
+    # clear r6, reload it, restore SP and compare before returning to ARM.
+    thumb = [0x46E8, 0x46AD, 0x97FF, 0x2600, 0x9EFF, 0x46C5, 0x42BE, 0xD000, 0xE7FE,
+             # Store and reload at r5 + 124. BNE returns to the trap at 134.
+             0x67EF, 0x2600, 0x6FEE, 0x42BE, 0xD1F9, 0x4750, 0x46C0]
     words.extend(lo | hi << 16 for lo, hi in zip(thumb[::2], thumb[1::2]))
     size = 0x1C + 4 * len(words)
     head = [jump(0xEA000000, 0, 0x1C), BASE] + [BASE + size] * 5
@@ -82,6 +102,39 @@ def run(*command, **options):
     return result.stdout
 
 
+def check_bundle(project, work):
+    # The reset vector reads GPBDAT. Active-low A selects the loop at 0xc.
+    bios, card, script = (work / name for name in ("bios.bin", "test.smc", "boot.txt"))
+    bios.write_bytes(struct.pack("<6I", 0xE59F000C, 0xE5901000, 0xE3110901,
+                                 0x0AFFFFFE, 0xEAFFFFFE, 0x1560000C).ljust(524288, b"\0"))
+    card.write_bytes(bytes(2048 * 264))
+    script.write_text("0:A\n1:+START\n3:-START\n")
+    build = work / "standalone"
+    run("cmake", "-S", project, "-B", build, "-DM0_GP32_LTO=OFF",
+        f"-DM0_GP32_STANDALONE_SMC={card}", f"-DM0_GP32_STANDALONE_BIOS={bios}",
+        f"-DM0_GP32_STANDALONE_BOOT_INPUT={script}", "-DM0_GP32_STEPS=15000")
+    run("cmake", "--build", build, "--target", "run_headless", "--parallel", "2")
+    boot = next(build.rglob("m0_gp32_boot"))
+
+    def launch(*args):
+        return subprocess.run([boot, *args], cwd=build, check=True, text=True,
+                              capture_output=True).stderr
+
+    saved = build / "game-save/game.smc"
+    assert saved.read_bytes() == card.read_bytes()
+    with saved.open("r+b") as output:
+        output.write(b"save")
+    assert "steps=15000 pc=0000000c" in launch("--bundle", "15000", "script.ppm")
+    assert saved.read_bytes().startswith(b"save")
+    assert struct.unpack_from("<4H", (build / "game.pkg").read_bytes(), 88 + 524288) == (64, 256, 256, 0)
+    script.write_text("0:B\n")
+    run("cmake", "--build", build, "--target", "m0_gp32_boot")
+    embedded = launch("--bundle", "15000", "embedded.ppm")
+    external = launch(bios, "15000", "external.ppm", "--smc", saved, "--readonly")
+    assert "steps=15000 pc=00000010" in embedded and embedded == external, (embedded, external)
+    assert (build / "embedded.ppm").read_bytes() == (build / "external.ppm").read_bytes()
+
+
 def main():
     m0recomp, source = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     environment = dict(os.environ, SDL_AUDIODRIVER="dummy")
@@ -99,7 +152,7 @@ def main():
                         "0000004c 00000024 static arm\n0000007c 00000008 natural thumb\n00000086 00000006 natural thumb\n"
                         "0000008c 00000014 natural arm\n000000a4 00000010 natural arm\n"
                         "000000b6 00000002 natural thumb\n000000b8 00000004 natural arm\n"
-                        "000000bc 00000028 natural thumb\n")
+                        "000000bc 00000064 natural thumb\n00000124 0000001e natural thumb\n")
         project = work / "project"
         out = run(m0recomp, work / "app.fxe", "--target", "desktop", "--coverage", code, "-o", project,
                   "--meta-dir", source / "targets/meta")
@@ -114,6 +167,7 @@ def main():
         plain = work / "desktop"
         run(m0recomp, work / "app.fxe", "--target", "desktop", "-o", plain,
             "--meta-dir", source / "targets/meta")
+        check_bundle(plain, work)
         states = {}
         for name, directory in (("native", project), ("interpreter", plain)):
             build = work / name
@@ -141,6 +195,22 @@ def main():
         for handler, operation in (("arm_e12fff14", "armv4t_exchange(cpu, cpu->r[4])"),
                                    ("thumb_4770", "armv4t_exchange(cpu, cpu->r[14])"),
                                    ("arm_e2833001", "cpu->r[3] = gp32_alu(cpu, 4,"),
+                                   ("thumb_46f8", "cpu->r[8] = gp32_alu(cpu, 13, 0u, pc + 4u, false,"),
+                                   ("thumb_45f8", "gp32_alu(cpu, 10, cpu->r[8], pc + 4u, true,"),
+                                   ("thumb_4498", "cpu->r[8] = gp32_alu(cpu, 4, cpu->r[8], cpu->r[3], false,"),
+                                   ("thumb_4487", "gp32_alu(cpu, 4, pc + 4u, cpu->r[0], false,"),
+                                   ("thumb_45c7", "gp32_alu(cpu, 10, pc + 4u, cpu->r[8], true,"),
+                                   ("thumb_67ef", "return gp32_thumb_word(cpu, pc, T4_STR, 7, 5, 124);"),
+                                   ("thumb_6fee", "return gp32_thumb_word(cpu, pc, T4_LDR, 6, 5, 124);"),
+                                   ("thumb_97ff", "return gp32_thumb_word(cpu, pc, T4_STR, 7, 13, 1020);"),
+                                   ("thumb_9eff", "return gp32_thumb_word(cpu, pc, T4_LDR, 6, 13, 1020);"),
+                                   ("thumb_4f02", "return gp32_thumb_word(cpu, pc, T4_LDR, 7, 15, 8);"),
+                                   ("thumb_4e01", "return gp32_thumb_word(cpu, pc, T4_LDR, 6, 15, 4);"),
+                                   ("thumb_a701", "cpu->r[7] = ((pc + 4u) & ~3u) + 4u;"),
+                                   ("thumb_ae7f", "cpu->r[6] = cpu->r[13] + 508u;"),
+                                   ("thumb_b0ff", "cpu->r[13] = cpu->r[13] - 508u;"),
+                                   ("thumb_b07f", "cpu->r[13] = cpu->r[13] + 508u;"),
+                                   ("thumb_46ff", "armv4t_jump(cpu, target)"),
                                    ("thumb_83f", "shift(cpu->r[7], 1, 32u, cpu->cpsr)"),
                                    ("thumb_41df", "shift(cpu->r[7], 3, cpu->r[3], cpu->cpsr)"),
                                    ("thumb_425f", "gp32_alu(cpu, 2, 0u, cpu->r[3], true,"),
@@ -173,7 +243,9 @@ def main():
         # Matching final states alone could hide a shared trap on exception return.
         visits = {int(address, 16) - BASE: int(hits)
                   for address, hits in map(str.split, counts.read_text().splitlines())}
-        for offset in (0x9C, 0xB0, 0xB6, 0xB8, *range(0xBC, 0xE4, 2)):
+        for offset in (0x9C, 0xB0, 0xB6, 0xB8, *range(0xBC, 0xEC, 2), 0xEE, 0xF2, 0xF4, 0xF6,
+                       *range(0xFA, 0x102, 2), *range(0x104, 0x114, 2), *range(0x116, 0x120, 2),
+                       *range(0x124, 0x134, 2), *range(0x136, 0x142, 2)):
             assert visits.get(offset, 0) > 1, (offset, visits)
         out = hybrid("whole", "--hybrid")
         assert re.search(r"state=([0-9a-f]+)", out).group(1) == states["interpreter"], out
