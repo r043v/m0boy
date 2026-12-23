@@ -3,6 +3,8 @@
  * @brief GP32 static recompiler: the port of targets/gp32/runtime/recompile.py's default mode.
  */
 #include "m0boy/gp32_aot.h"
+#include "../../../targets/common/runtime/armv4t_arm.h"
+#include "../../../targets/common/runtime/armv4t_thumb.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -175,11 +177,10 @@ bool pure(uint32_t opcode) {
 // Addresses entered by a branch: a run of instructions starts there.
 std::set<uint32_t> branch_targets(const Instructions& arm) {
     std::set<uint32_t> found;
-    for (const auto& [address, opcode] : arm)
-        if (opcode >> 28 != 15 && (opcode & 0x0E000000) == 0x0A000000) {
-            const int32_t offset = static_cast<int32_t>(((opcode & 0xFFFFFF) ^ 0x800000)) - 0x800000;
-            found.insert(address + 8 + 4 * static_cast<uint32_t>(offset));
-        }
+    for (const auto& [address, opcode] : arm) {
+        const auto t = armv4t_arm(opcode);
+        if (t.op == A4_B || t.op == A4_BL) found.insert(address + 8 + t.imm);
+    }
     return found;
 }
 
@@ -229,12 +230,28 @@ std::string generate_part(const Instructions code[2], const PageList& pages, con
         }
         for (uint32_t opcode : used) {
             unsigned condition;
-            if (mode == ARM) condition = opcode >> 28;
-            else condition = opcode >= 0xD000 && opcode < 0xDE00 ? (opcode >> 8) & 15 : 14;
+            std::string body;
+            if (mode == ARM) {
+                const auto t = armv4t_arm(opcode);
+                condition = t.cond;
+                if (t.op == A4_BL) body = "    cpu->r[14] = pc + 4;\n";
+                if (t.op == A4_B || t.op == A4_BL)
+                    body += fmt("    cpu->r[15] = pc + 0x%xu;\n", 8u + t.imm);
+            } else {
+                const auto t = armv4t_thumb(static_cast<uint16_t>(opcode));
+                condition = t.cond;
+                if (t.op == T4_BRANCH || t.op == T4_BL_HIGH)
+                    body = fmt("    cpu->r[%u] = pc + 0x%xu;\n", t.op == T4_BRANCH ? 15u : 14u, 4u + t.imm);
+                if (t.op == T4_BL_LOW)
+                    body = fmt("    cpu->r[15] = (cpu->r[14] + 0x%xu) & ~1u;\n", unsigned(t.imm)) +
+                           "    cpu->r[14] = (pc + 2) | 1u;\n";
+            }
+            if (body.empty()) body = fmt("    return %s(cpu, 0x%xu, pc);\n", kMode[mode], opcode);
+            else body += "    return ARM920T_INSTRUCTION;\n";
             std::string guard;
             if (condition != 14) guard = fmt("    if (!condition(cpu->cpsr, %u)) return ARM920T_INSTRUCTION;\n", condition);
             out += fmt("static Arm920tStep %s_%x(Arm920t *cpu, uint32_t pc)\n{\n", kMode[mode], opcode) + guard +
-                   fmt("    return %s(cpu, 0x%xu, pc);\n}\n", kMode[mode], opcode);
+                   body + "}\n";
         }
     }
     for (const auto& [key, addresses] : pages) {

@@ -43,7 +43,10 @@ def application():
         0xE5853000,                    # 68 str r3, [r5]
         jump(0xEA000000, 0x6C, 0x1C),  # 6c b 1c
         0x15600030, BASE + 0x7C + 1, BASE + 0x1000,
-        0x47702001,                    # 7c movs r0, #1 ; bx lr
+        0xF0004676,                    # 7c mov r6, lr ; 7e bl 86 (high)
+        0x4730F802,                    # 80 bl 86 (low) ; 82 bx r6
+        0x20010000,                    # 84 padding ; 86 movs r0, #1
+        0x4770D0FD,                    # 88 beq 86 (not taken) ; 8a bx lr
     ]
     size = 0x1C + 4 * len(words)
     head = [jump(0xEA000000, 0, 0x1C), BASE] + [BASE + size] * 5
@@ -77,7 +80,7 @@ def main():
         code.write_text("# deepeel gp32 code v1: offset length class mode\n"
                         f"base {BASE:08x}\nimage {len(image)} {hashlib.sha1(image).hexdigest()}\n"
                         "0000001c 00000018 natural arm\n00000038 0000000c natural arm\n"
-                        "0000004c 00000024 static arm\n0000007c 00000004 natural thumb\n")
+                        "0000004c 00000024 static arm\n0000007c 00000008 natural thumb\n00000086 00000006 natural thumb\n")
         project = work / "project"
         out = run(m0recomp, work / "app.fxe", "--target", "desktop", "--coverage", code, "-o", project,
                   "--meta-dir", source / "targets/meta")

@@ -146,14 +146,42 @@ def pure(opcode):
     return low != 15
 
 
+def arm_delta(opcode):
+    if opcode >> 28 != 15 and opcode & 0x0E000000 == 0x0A000000:
+        return (8 + 4 * (((opcode & 0xFFFFFF) ^ 0x800000) - 0x800000)) & 0xFFFFFFFF
+    return None
+
+
 def targets(instructions):
     """Addresses entered by a branch: a run of instructions starts there."""
     found = set()
     for address, opcode in instructions["arm"].items():
-        if opcode >> 28 != 15 and opcode & 0x0E000000 == 0x0A000000:
-            offset = ((opcode & 0xFFFFFF) ^ 0x800000) - 0x800000
-            found.add((address + 8 + 4 * offset) & 0xFFFFFFFF)
+        delta = arm_delta(opcode)
+        if delta is not None:
+            found.add((address + delta) & 0xFFFFFFFF)
     return found
+
+
+def handler_body(mode, opcode):
+    body = ""
+    if mode == "arm":
+        delta = arm_delta(opcode)
+        if delta is not None:
+            if opcode & (1 << 24):
+                body = "    cpu->r[14] = pc + 4;\n"
+            body += f"    cpu->r[15] = pc + 0x{delta:x}u;\n"
+    elif 0xD000 <= opcode < 0xDE00 or 0xE000 <= opcode < 0xE800 or 0xF000 <= opcode < 0xF800:
+        sign = 128 if opcode < 0xDE00 else 1024
+        offset = (opcode & (sign - 1)) - (opcode & sign)
+        high = opcode >= 0xF000
+        delta = (4 + offset * (4096 if high else 2)) & 0xFFFFFFFF
+        body = f"    cpu->r[{14 if high else 15}] = pc + 0x{delta:x}u;\n"
+    elif opcode >= 0xF800:
+        body = f"    cpu->r[15] = (cpu->r[14] + 0x{2 * (opcode & 2047):x}u) & ~1u;\n"
+        body += "    cpu->r[14] = (pc + 2) | 1u;\n"
+    if body:
+        return body + "    return ARM920T_INSTRUCTION;\n"
+    return f"    return {mode}(cpu, 0x{opcode:x}u, pc);\n"
 
 
 def plain(opcode):
@@ -617,7 +645,7 @@ def generate_part(instructions, pages, out, miss, hot=None, entries=frozenset(),
                 guard = f"    if (!condition(cpu->cpsr, {condition})) return ARM920T_INSTRUCTION;\n"
             size = "" if opcode in inlined else "__attribute__((cold)) "
             out.write(f"{size}static Arm920tStep {mode}_{opcode:x}(Arm920t *cpu, uint32_t pc)\n{{\n"
-                      f"{guard}    return {mode}(cpu, 0x{opcode:x}u, pc);\n}}\n")
+                      f"{guard}{handler_body(mode, opcode)}}}\n")
     needed = {natives[a] for (_, mode), found in pages if mode == "arm" for a in found if a in natives}
     needed |= {hosted[a][0] for (_, mode), found in pages if mode == "arm"
                for a in found if a in hosted}
