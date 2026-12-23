@@ -70,9 +70,20 @@ d'introduction à partir de 8 fois. Observation, écran titre jusqu'au premier n
 démarrage. L'adresse d'un fichier que personne n'a vu tourner se déduit de ses propres pointeurs : une seule adresse les
 fait presque tous tomber sur un début de fonction. Test : `saturn_static` (programme synthétique).
 
-NiGHTS, observation de l'outil : 98,2 % du code exécuté pendant le film complet est trouvé ainsi (121 372 instructions sur
-123 617). Le binaire obtenu joue les 69 110 trames ; il lui reste 93 millions d'instructions interprétées, contre 125 834
-avec les relevés. Les `.found.code` restent donc utiles, mais ne sont plus nécessaires pour un premier binaire.
+Le suivi reconnaît aussi :
+
+- le code qu'un programme réécrit lui-même par une constante (un `BT` changé en `BF`, par exemple) : les deux formes sont
+  traduites ;
+- une fonction qui se termine dans une autre, et celle qui commence juste après la fin de la précédente sans que rien la nomme ;
+- les tables de pointeurs qui se décodent par hasard en instructions : elles restent des données.
+
+NiGHTS, observation de l'outil : 99,7 % du code exécuté pendant le film complet est trouvé ainsi (123 193 instructions sur
+123 617). Le binaire obtenu joue les 69 110 trames ; il lui reste 30 millions d'instructions interprétées, contre 125 834
+avec les relevés. Son état s'écarte de la référence dès les premières trames (l'allure n'est pas la même) : c'est une mesure de
+couverture, pas une preuve d'identité. Les `.found.code` restent donc utiles, mais ne sont plus nécessaires pour un premier
+binaire. Ce qui manque : de petites fonctions placées après un bloc de données, que rien ne nomme.
+
+Pour un essai, donner un relevé à part (`SATURN_PORT_MISS=FICHIER`) : le relevé par défaut est cumulé d'une session à l'autre.
 
 ## Vérifier que c'est une traduction
 

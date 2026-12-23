@@ -209,6 +209,25 @@ inline bool pc_relative(unsigned op) { return (op >> 12) == 9 || (op >> 12) == 1
 // Instructions after which an interrupt may become acceptable: LDC Rn,SR and LDC.L @Rn+,SR.
 inline bool writes_sr(unsigned op) { return (op & 0xf0ff) == 0x400e || (op & 0xf0ff) == 0x4007; }
 
+// What the programs of the disc write over themselves, as if a session had seen it run: rows of the other forms.
+inline void add_written(Profile& profile) {
+    for (const auto& f : profile.disc) for (const auto& [at, ops] : f.written) {
+        const uint32_t pc = at;
+        if (pc - f.base + 16 > f.bytes.size() || excluded(pc)) continue;
+        for (uint16_t op : ops) {
+            Row row{};
+            row.pc = pc;
+            row.hits = 1;
+            std::copy_n(&f.bytes[pc - f.base], 16, row.code);
+            row.code[0] = (uint8_t)(op >> 8);
+            row.code[1] = (uint8_t)op;
+            if (std::any_of(profile.rows.begin(), profile.rows.end(), [&](const Row& r) { return r.pc == pc && std::equal(r.code, r.code + 2, row.code); })) continue;
+            profile.rows.push_back(row);
+            profile.again.push_back(0);
+        }
+    }
+}
+
 inline Patches find_patches(const Profile& profile) {
     // Two files of the disc that look alike are two overlays: only words that no file has show that the game wrote them.
     std::map<uint32_t, std::set<std::array<uint16_t, 8>>> seen, stored;
@@ -812,6 +831,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
 }
 
 }  // namespace detail
+using detail::add_written;
 
 struct Stats { size_t images = 0, regions = 0, instructions = 0, entries = 0, parts = 0, patches = 0, explored = 0, edits = 0; };
 

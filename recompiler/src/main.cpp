@@ -2839,6 +2839,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 saturn_dsp::read_disc(image, port_profile.dsp);
                 saturn_image_close(&image);
                 saturn_static::explore(port_profile.disc, port_profile.rows);
+                saturn_port::add_written(port_profile);
                 fs::create_directories(port_dir);
                 std::vector<std::unique_ptr<std::ofstream>> files;
                 port_stats = saturn_port::emit(port_profile, [&](const std::string& name) -> std::ostream& {

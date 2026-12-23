@@ -26,6 +26,8 @@ struct File {
     std::map<uint32_t, uint64_t> code; // instruction address: hits, 0 when only followed
     std::set<uint32_t> heads;          // addresses reached by something else than the previous instruction or a branch
     size_t executed = 0;
+    std::set<uint32_t> slots;          // of `code`, only seen in the delay slot of a branch: not followed from there
+    std::map<uint32_t, std::set<uint16_t>> written;   // instructions the program itself replaces, and by what
 
     bool holds(uint32_t pc) const { return (base || rom) && !(pc & 1) && pc >= base && pc - base + 2 <= bytes.size(); }
     unsigned word(uint32_t pc) const { return bytes[pc - base] << 8 | bytes[pc - base + 1]; }
@@ -108,8 +110,11 @@ public:
     // Follows the code from `pc`.  A guess is dropped whole when it meets something that is not code.
     bool from(uint32_t pc, bool sure) {
         if (!f.holds(pc)) return false;
-        if (f.code.count(pc)) { f.heads.insert(pc); return true; }
+        if (f.code.count(pc) && !f.slots.count(pc)) { f.heads.insert(pc); return true; }
         fresh.clear();
+        delayed.clear();
+        stores.clear();
+        read.clear();
         returns = false;
         std::vector<uint32_t> work{pc}, calls;
         found.clear();
@@ -118,8 +123,11 @@ public:
             work.pop_back();
             if (!run(at, work, calls, sure)) return false;
         }
-        if (!sure && (!returns || fresh.size() < 4)) return false;
-        for (uint32_t k : fresh) f.code.emplace(k, 0);
+        if (!sure && (!returns || fresh.size() < 4 || data())) return false;
+        literals.insert(read.begin(), read.end());
+        for (uint32_t k : fresh) { f.code.emplace(k, 0); f.slots.erase(k); }
+        for (uint32_t k : delayed) if (!fresh.count(k) && f.code.emplace(k, 0).second) f.slots.insert(k);
+        written.insert(written.end(), stores.begin(), stores.end());
         f.heads.insert(pc);
         f.heads.insert(joined.begin(), joined.end());
         joined.clear();
@@ -128,20 +136,69 @@ public:
         return true;
     }
 
+    // What starts after the end of a flow, its constants and its padding aside: a function nothing names, or the place
+    // where one that sets PR itself comes back.
+    uint32_t next(uint32_t pc) const {
+        while (f.holds(pc) && !f.code.count(pc) && (literals.count(pc) || f.word(pc) == 0 || f.word(pc) == 9)) pc += 2;
+        return f.holds(pc) && !f.code.count(pc) ? pc : 0;
+    }
+
+    // The instructions the program writes over: a constant stored at a constant address, both seen in one run.  A byte that
+    // makes a BT of a BF has only that other value.
+    void replaced() {
+        for (const Store& s : written) {
+            uint32_t at = s.at & ~1u;
+            for (unsigned k = 0; k < (s.width == 4 ? 2u : 1u); k++, at += 2) {
+                if (!f.holds(at) || !f.code.count(at)) continue;
+                const unsigned now = f.word(at);
+                unsigned op = s.width == 4 ? s.value >> (k ? 0 : 16) : s.value;
+                if (s.width == 1) op = s.at & 1 ? (now & 0xff00) | (s.value & 0xff) : (s.value & 0xff) << 8 | (now & 0xff);
+                if (!s.known) {
+                    if (s.width != 1 || s.at & 1 || (now >> 8 & 0xf9) != 0x89) continue;
+                    op = now ^ 0x200;
+                }
+                op &= 0xffff;
+                if (op != now && saturn_decode((uint16_t)op).kind != SATURN_INVALID) f.written[at].insert((uint16_t)op);
+            }
+        }
+        written.clear();
+    }
+
     std::vector<uint32_t> called, guesses;   // targets still to follow: of calls, and constants that may be code
 
 private:
     File& f;
-    std::set<uint32_t> fresh, joined;
+    struct Store { uint32_t at; unsigned width; uint32_t value; bool known; };
+    std::set<uint32_t> fresh, joined, delayed;
+    std::vector<Store> stores, written;
+    std::set<uint32_t> read, literals;   // halfwords read as constants: by the flow being followed, by all the others
     std::vector<uint32_t> found;
     bool returns = false;
 
-    bool known(uint32_t pc) const { return f.code.count(pc) || fresh.count(pc); }
+    bool known(uint32_t pc) const { return f.code.count(pc) || fresh.count(pc) || delayed.count(pc); }
+    bool followed(uint32_t pc) const { return fresh.count(pc) || (f.code.count(pc) && !f.slots.count(pc)); }
+
+    // Whether a guess is data that happens to decode: pointers in a row, or constants other code reads.
+    bool data() const {
+        const auto pointer = [&](uint32_t at) {
+            const uint32_t to = f.holds(at + 2) ? f.longword(at) : 1;
+            return to >> 24 == flat(f.base) >> 24 && f.holds(to);
+        };
+        for (uint32_t pc : fresh) {
+            if (literals.count(pc) || read.count(pc)) return true;
+            if (!(pc & 3) && fresh.count(pc + 4) && pointer(pc) && pointer(pc + 4)) return true;
+        }
+        return false;
+    }
+
+    void store(const Value& to, uint32_t plus, unsigned width, const Value& value) {
+        if (to.kind == Value::Const && f.holds(flat(to.value + plus) & ~1u)) stores.push_back({flat(to.value + plus), width, value.value, value.kind == Value::Const});
+    }
 
     // One straight run: to the end of the flow, or to known code.
     bool run(uint32_t pc, std::vector<uint32_t>& work, std::vector<uint32_t>& calls, bool sure) {
         std::array<Value, 16> r{};
-        while (!known(pc)) {
+        while (!followed(pc)) {
             if (!f.holds(pc)) return sure;
             const unsigned op = f.word(pc);
             const SaturnInsn i = saturn_decode((uint16_t)op);
@@ -180,11 +237,12 @@ private:
             case SATURN_RETURN: returns = true; break;
             default: break;
             }
-            if (i.delay) { fresh.insert(pc + 2); step(slot, pc + 2, r); }
+            if (i.delay) { delayed.insert(pc + 2); step(slot, pc + 2, r); }
             if (i.kind != SATURN_CONDITIONAL && i.kind != SATURN_CALL) return true;
             if (i.kind == SATURN_CALL) for (unsigned k = 0; k < 8; k++) r[k] = Value{};   // R0-R7 do not outlive a call
             pc = after;
         }
+        returns |= f.code.count(pc) != 0;   // it goes on in a function already known
         return true;
     }
 
@@ -197,6 +255,7 @@ private:
             if (f.holds(at) && f.holds(at + 2)) {
                 r[n].kind = Value::Const;
                 r[n].value = f.longword(at);
+                read.insert({at, at + 2});
                 found.push_back(flat(r[n].value));
             }
             return;
@@ -204,7 +263,7 @@ private:
         case 9: {
             const uint32_t at = pc + 4 + imm * 2;
             r[n] = Value{};
-            if (f.holds(at)) { r[n].kind = Value::Const; r[n].value = (uint32_t)(int16_t)f.word(at); }
+            if (f.holds(at)) { r[n].kind = Value::Const; r[n].value = (uint32_t)(int16_t)f.word(at); read.insert(at); }
             return;
         }
         case 14: r[n] = Value{Value::Const, (uint32_t)(int32_t)(int8_t)imm}; return;
@@ -251,7 +310,10 @@ private:
             else if (r[n].kind == Value::Table) r[n].plus += (uint32_t)(int32_t)(int8_t)imm;
             return;
         case 5: r[n] = Value{}; return;
-        case 8: if (n == 4 || n == 5) r[0] = Value{}; return;
+        case 1: store(r[n], (op & 15) * 4, 4, r[m]); return;
+        case 8:
+            if (n < 2) store(r[m], (op & 15) << n, 1u << n, r[0]);
+            if (n == 4 || n == 5) r[0] = Value{}; return;
         case 4: {
             const unsigned by = imm == 0x00 || imm == 0x20 ? 1 : imm == 0x08 ? 2 : 0;
             if (by && r[n].kind == Value::Table && !r[n].plus) r[n].shift = (uint8_t)(r[n].shift + by);
@@ -259,6 +321,8 @@ private:
             return;
         }
         case 2:
+            if ((op & 15) < 3) store(r[n], 0, 1u << (op & 3), r[m]);
+            if ((op & 15) >= 4 && (op & 15) < 7) r[n] = Value{};
             if ((op & 15) >= 9 && (op & 15) <= 13 && (op & 15) != 12) r[n] = Value{};
             return;
         default: return;
@@ -397,7 +461,7 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
                 for (const auto& row : rows) {
                     const uint32_t pc = flat(row.pc);
                     if (pc & 1 || !f.holds(pc) || !f.holds(pc + 6) || !std::equal(row.code, row.code + 8, &f.bytes[pc - f.base])) continue;
-                    if (!f.code.count(pc)) follow.from(pc, true);
+                    if (!f.code.count(pc) || f.slots.count(pc)) follow.from(pc, true);
                     f.code[pc] = std::max<uint64_t>(f.code[pc], std::max<uint64_t>(row.hits, 1));
                 }
                 if (f.start) follow.from(f.start, true);
@@ -413,9 +477,20 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
                 // functions no pointer names: a prologue nothing else explains, whose whole flow is valid code
                 for (uint32_t at = f.base; f.holds(at); at += 2)
                     if (!f.code.count(at) && detail::prologue(f.word(at)) && (at == f.base || !detail::prologue(f.word(at - 2)))) follow.guesses.push_back(at);
+                drain();
+                std::set<uint32_t> tried;
+                for (bool more = true; more;) {
+                    more = false;
+                    for (auto it = f.code.begin(); it != f.code.end(); ++it) {
+                        const uint32_t at = f.code.count(it->first + 2) ? 0 : follow.next(it->first + 2);
+                        if (at && tried.insert(at).second && follow.from(at, false)) more = true;
+                    }
+                    drain();
+                }
             }
             for (uint32_t pc : asked) if (f.holds(pc)) follow.from(pc, false);
             drain();
+            follow.replaced();
         }
     }
 }

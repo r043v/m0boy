@@ -36,6 +36,7 @@ int main(int argc, char **argv) {
     } catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 1; }
     if (!profile.disc.empty()) {
         saturn_static::explore(profile.disc, profile.rows);
+        saturn_port::add_written(profile);
         for (const auto& f : profile.disc)
             std::cerr << f.name << " at " << std::hex << f.base << std::dec << ": " << f.bytes.size() << " bytes, " << f.votes << " rows, " << f.pointers
                       << " pointers, " << f.executed << " instructions executed, " << f.code.size() << " found\n";

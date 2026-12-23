@@ -31,7 +31,7 @@ int main() {
     saturn_static::explore(files, {});
     assert(files.size() == 1 && files[0].name == "CODE" && files[0].base == base);
     for (unsigned k = 0; k < 23; k++) assert(files[0].code.count(functions[k]));
-    assert(!files[0].code.count(functions[23]));          // a leaf without a name stays unknown
+    assert(files[0].code.count(functions[23]));           // a leaf without a name: it starts where the previous one ends
     assert(!files[0].code.count(base + (uint32_t)table));  // and the pointers are data
 
     // the first program of the disc: its address and its first instruction are given
@@ -42,6 +42,25 @@ int main() {
     files = {boot};
     saturn_static::explore(files, {});
     assert(files.size() == 1 && files[0].code.size() == 5 && !files[0].code.count(0x06004006));
+    // a branch into the delay slot of another one goes on after it; a program that turns its own BT into a BF
+    std::vector<uint8_t> self;
+    for (unsigned op : {0xe58bu, 0xd004u, 0x2050u, 0x4e10u, 0x8901u, 0x0009u, 0xaffcu, 0x7104u, 0x000bu, 0x0009u, 0x0600u, 0x4008u}) word(self, op);
+    boot.bytes = self;
+    files = {boot};
+    saturn_static::explore(files, {});
+    assert(files[0].code.count(0x06004010));
+    assert(files[0].written.size() == 1 && files[0].written[0x06004008] == std::set<uint16_t>{0x8b01});
+    // pointers in a row that decode as instructions (0603 is BSRF R6) stay data, and what they name is found
+    std::vector<uint8_t> states;
+    for (unsigned op : {0xd001u, 0x000bu, 0x0009u, 0x0000u, 0x0600u, 0x4010u}) word(states, op);
+    for (unsigned k = 0; k < 6; k++) { word(states, 0x0600); word(states, 0x4030 + 12 * k); }
+    word(states, 0x000b); word(states, 0x0009);
+    while (states.size() < 0x30) word(states, 0xffff);
+    for (unsigned k = 0; k < 6; k++) { for (unsigned op : {0xe001u, 0x7001u, 0x7002u, 0x000bu, 0x0009u}) word(states, op); word(states, 0xffff); }
+    boot.bytes = states;
+    files = {boot};
+    saturn_static::explore(files, {});
+    for (unsigned k = 0; k < 6; k++) assert(files[0].code.count(0x06004030 + 12 * k) && !files[0].code.count(0x06004010 + 4 * k));
     std::puts("saturn static: ok");
     return 0;
 }
