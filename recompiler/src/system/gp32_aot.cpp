@@ -126,7 +126,7 @@ bool leaves(int mode, uint32_t opcode) {
 bool keeps_mode(int mode, uint32_t opcode) {
     if (mode == THUMB) return true;
     const auto t = armv4t_arm(opcode);
-    if (t.op <= A4_MVN) return t.rd != 15;
+    if (t.op <= A4_MVN) return t.rd != 15 && !t.user;
     if (t.op == A4_LDM || t.op == A4_STM) return !t.user;
     return t.op == A4_B || t.op == A4_BL || (t.op >= A4_MUL && t.op <= A4_LDRSH && t.rd != 15);
 }

@@ -143,7 +143,7 @@ void gba_eeprom_write(GbaBus *g, unsigned bit)
         for (unsigned i = 0; i < 8; ++i) g->save[a + i] = (uint8_t)(g->eeprom_bits >> (56 - 8 * i));
         g->save_dirty = 1;
         g->eeprom_count = 0;
-        g->eeprom_busy = 1; /* about 6.5 ms, polled by the program */
-        g->eeprom_ready = g->now + 108368;
+        g->eeprom_busy = g->eeprom_cycles != 0; /* polled by the program */
+        g->eeprom_ready = g->now + g->eeprom_cycles;
     }
 }

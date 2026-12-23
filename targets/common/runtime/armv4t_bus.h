@@ -74,7 +74,7 @@ static inline Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus, ui
     for (unsigned r = 0; r < 16; ++r) {
         if (!(list & (1u << r))) continue;
         uint32_t *reg = user && !restore ? armv4t_user_reg(cpu, r) : &cpu->r[r];
-        uint32_t v = r == 15 ? pc + (cpu->cpsr & A4_T ? 4 : 12) : *reg;
+        uint32_t v = r == 15 ? pc + (cpu->cpsr & A4_T ? 6 : 12) : *reg;
         if (!load && writeback && r == rn && reg == &cpu->r[rn] && (flags & A4_SEQUENTIAL))
             v = end;
         /* ARM7 completes the bus sequence even after a late abort. The

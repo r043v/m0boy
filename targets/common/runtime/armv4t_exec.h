@@ -34,7 +34,8 @@ static inline Armv4tExit armv4t_data(Armv4tState *cpu, Armv4tArm t, uint32_t pc)
         return A4_REDIRECT;
     }
     if (t.rd != A4_NONE) cpu->r[t.rd] = r.value;
-    if (t.flags) armv4t_flags(cpu, r);
+    if (t.user && armv4t_bank(cpu->cpsr)) armv4t_status(cpu, cpu->spsr[armv4t_bank(cpu->cpsr)]);
+    else if (t.flags) armv4t_flags(cpu, r);
     return A4_NEXT;
 }
 

@@ -35,7 +35,7 @@ struct LocalAlu {
     static bool decode(bool thumb, uint32_t word, Armv4tArm& t) {
         if (!thumb) {
             t = armv4t_arm(word);
-            return t.cond == 14 && t.op <= A4_MVN && t.rd != 15;
+            return t.cond == 14 && t.op <= A4_MVN && t.rd != 15 && !t.user;
         }
         const auto u = armv4t_thumb(static_cast<uint16_t>(word));
         if (u.op < T4_ADD || u.op > T4_CMP) return false;
@@ -122,11 +122,11 @@ inline std::string handler(bool thumb, uint32_t opcode, const std::string& prefi
         }
         if (t.op == A4_BX)
             body = "    armv4t_exchange(cpu, " + source_reg(t.rm, 8) + ");\n";
-        if (t.op <= A4_MVN && t.rm == A4_NONE) {
+        if (t.op <= A4_MVN && !t.user && t.rm == A4_NONE) {
             const char* carry = t.amount ? (t.imm >> 31 ? "true" : "false") : "(cpu->cpsr & C) != 0";
             body = alu_body(t.op, t.rd, t.rn, fmt("0x%xu", t.imm), t.flags, carry);
         }
-        if (t.op <= A4_MVN && t.rm != A4_NONE) {
+        if (t.op <= A4_MVN && !t.user && t.rm != A4_NONE) {
             const bool reg = t.rs != A4_NONE;
             const unsigned bias = reg ? 12 : 8;
             const auto amount = reg ? source_reg(t.rs, 8) : fmt("%uu", unsigned(t.amount));

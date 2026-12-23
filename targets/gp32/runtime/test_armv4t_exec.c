@@ -153,7 +153,7 @@ static int register_list_test(Armv4tModel model)
         // Empty lists transfer PC once but adjust the base by 16 words.
         {0xe8a10000, 256, 1, 0,  44, 320},
         {0xe9210000, 192, 1, 0,  44, 192},
-        {0xc100,     256, 1, 0,  36, 320},
+        {0xc100,     256, 1, 0,  38, 320},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
         Memory mem = {0};
@@ -201,12 +201,22 @@ static int empty_stack_test(Armv4tModel model)
     CHECK(armv4t_run_thumb(&cpu, &bus, armv4t_thumb(0xb400)) == A4_NEXT);
     CHECK(cpu.r[13] == 192 && mem.writes == 1 && !mem.reads);
     uint32_t word = 0;
-    CHECK(access_memory(&mem, 192, 4, 0, &word) && word == 36);
+    CHECK(access_memory(&mem, 192, 4, 0, &word) && word == 38); /* pc + 6 */
     word = 130;
     CHECK(access_memory(&mem, 192, 4, A4_WRITE, &word));
     CHECK(armv4t_run_thumb(&cpu, &bus, armv4t_thumb(0xbc00)) == A4_REDIRECT);
     CHECK(mem.reads == 2 && mem.writes == 2 && cpu.r[13] == 256);
     CHECK(cpu.r[15] == 130 && cpu.r[14] == 99 && (cpu.cpsr & A4_T));
+
+    /* cmpp r0, r0: with r15 as destination, comparisons restore the status. */
+    armv4t_reset(&cpu, model, 0);
+    cpu.r[15] = 64;
+    CHECK(armv4t_bank(cpu.cpsr));
+    cpu.spsr[armv4t_bank(cpu.cpsr)] = A4_N | 0x1f;
+    CHECK(armv4t_run_arm(&cpu, &bus, armv4t_arm(0xe150f000)) == A4_NEXT);
+    CHECK(cpu.cpsr == (A4_N | 0x1f) && cpu.r[15] == 68);
+    CHECK(armv4t_run_arm(&cpu, &bus, armv4t_arm(0xe150f000)) == A4_NEXT);
+    CHECK((cpu.cpsr & 0x1f) == 0x1f && (cpu.cpsr & A4_Z));
     return 0;
 }
 

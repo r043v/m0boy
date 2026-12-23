@@ -54,6 +54,10 @@ int main(void)
     CHECK(gba_access(&g, 0x04000000, 4, A4_WRITE, &v));
     CHECK(gba_access(&g, 0x04000002, 2, 0, &v) && v == 1);
     CHECK(gba_access(&g, 0x06018001, 1, A4_WRITE, &v));
+    CHECK(gba_access(&g, 0x06018000, 2, 0, &v) && !v); /* nothing there in bitmap modes */
+    CHECK(gba_access(&g, 0x06010000, 2, 0, &v) && !v);
+    v = 1;
+    CHECK(gba_access(&g, 0x06010001, 1, A4_WRITE, &v));
     CHECK(gba_access(&g, 0x06030000, 2, 0, &v) && v == 0x101);
     CHECK(gba_access(&g, 0x06014000, 1, A4_WRITE, &v));
     CHECK(gba_access(&g, 0x06014000, 2, 0, &v) && !v);

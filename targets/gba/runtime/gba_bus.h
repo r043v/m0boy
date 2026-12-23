@@ -4,8 +4,10 @@
 
 /* Every date is the low half of the cycle count: dates are only compared to
    others less than 2^31 cycles away. */
-enum { GBA_LINE = 1232, GBA_HBLANK = 1006, GBA_LINES = 228, GBA_FRAME = GBA_LINE * GBA_LINES };
+enum { GBA_LINE = 1232, GBA_HBLANK = 1007, GBA_LINES = 228, GBA_FRAME = GBA_LINE * GBA_LINES };
 /* Why the run loop has to look at the machine before the next instruction. */
+/* From the request to the processor. */
+enum { GBA_IRQ_DELAY = 4 };
 enum { GBA_IRQ = 1, GBA_HALT = 2, GBA_VBLANK = 4 };
 enum { GBA_SAVE_NONE, GBA_SAVE_SRAM, GBA_SAVE_FLASH64, GBA_SAVE_FLASH128, GBA_SAVE_EEPROM };
 enum { GBA_AUDIO_RATE = 32768, GBA_AUDIO_CYCLES = 512, GBA_AUDIO_FRAMES = 2048 };
@@ -16,7 +18,8 @@ typedef struct {
 } GbaTimer;
 typedef struct {
     uint32_t source, destination, read, write;
-    uint16_t count, control;
+    uint32_t latch, at; /* last value read, date of the request being served */
+    uint16_t count, left, control; /* count of the next transfer in `left` */
 } GbaDma;
 typedef struct {
     uint32_t phase, period;
@@ -48,13 +51,15 @@ typedef struct {
     const uint8_t *bios, *rom;
     size_t rom_size;
 
-    uint32_t irq_at, lcd_at, sio_at;
-    unsigned irq_high, in_hblank, halted, sio_busy;
+    uint32_t irq_at, irq_end, lcd_at, sio_at;
+    unsigned irq_high, lcd_step, video_on, halted, sio_busy;
     uint16_t ie, pending, ime;
     GbaTimer timer[4];
     GbaDma dma[4];
-    unsigned dma_level, dma_pending;
-    uint32_t dma_latch;
+    unsigned dma_level, dma_pending, dma_waiting;
+    uint32_t dma_end, dma_bus; /* date the bus was given back, its last word */
+    uint32_t cart_next;       /* address held by the cartridge during a DMA */
+    unsigned cart_open;
     uint16_t keys, keycnt;
     uint16_t dispcnt, green_swap, dispstat, vcount;
     uint16_t io[0x110];       /* registers holding what was written */
@@ -69,7 +74,7 @@ typedef struct {
     unsigned eeprom_width, eeprom_count, eeprom_read;
     uint64_t eeprom_bits;
     uint32_t eeprom_address, eeprom_ready; /* date the last block is stored */
-    unsigned eeprom_busy;
+    unsigned eeprom_busy, eeprom_cycles; /* time to store a block */
     GbaAudio audio;
 
     uint8_t ewram[0x40000], iwram[0x8000];

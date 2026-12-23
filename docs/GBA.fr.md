@@ -50,8 +50,41 @@ passage : un code remplacé en cours de jeu reste donc exact.
   identiques en interprété et en natif.
 - L'introduction du vrai BIOS s'affiche correctement.
 
-Limite connue : les films TAS de Super Mario Advance 2 se désynchronisent (5559S
-vers la trame 1 900, 5535S après 10 000).
+## Temps
+
+Les durées suivent des bancs de tests écrits par des tiers dont les attendus
+ont été relevés sur console. Ces ROM ne sont pas dans le dépôt. Résultats du
+cœur interprété, avec le BIOS de la console :
+
+| Suite mGBA | Réussis |
+| --- | --- |
+| Memory, I/O read, Shifter, Carry, BIOS math | tous (2 530) |
+| Timing | 2020/2020 |
+| Timer count-up, Timer IRQ | 936/936, 90/90 |
+| DMA | 1244/1244 |
+| SIO read, SIO timing | 90/90, 8/8 |
+| Multiply long | 52/72 |
+| Misc. edge case | 5/12 |
+
+- Multiply long : seul le drapeau C laissé par une multiplication longue
+  diffère ; l'architecture le déclare sans signification.
+- Misc : les écarts restants viennent de boucles d'attente dont la durée dépend
+  de la compilation de la ROM de test. Dans celui qui a été suivi instruction par
+  instruction (« Hblank »), les trois cycles en trop sont trois instructions que
+  le compilateur a placées entre les deux mesures.
+- Tests nba-emu : restent un `CpuSet` avec DMA (3 cycles), deux DMA à adresse
+  de cartouche décroissante (2 cycles), une annulation d'interruption par IE et
+  la date d'une DMA vidéo (2 cycles).
+- La suite vidéo de mGBA, qui se juge à l'œil, n'a pas été passée.
+
+Sans BIOS, les services réécrits en C n'ont pas la durée des originaux.
+
+Une écriture dans l'EEPROM l'occupe environ 6,5 ms. Les anciens émulateurs la
+terminaient aussitôt : `--eeprom-cycles 0` reproduit ce comportement pour rejouer
+leurs films.
+
+Limite connue : les films TAS essayés (Super Mario Advance 2 : 5559S, 5535S ;
+A Link to the Past : 2139M) se désynchronisent avant la fin.
 
 La fenêtre a été essayée avec les pilotes SDL factices, sans écran ni son
-réels. Aucun résultat n'a été comparé à une console.
+réels. Aucun résultat n'a été comparé directement à une console.

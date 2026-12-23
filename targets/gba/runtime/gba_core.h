@@ -48,6 +48,17 @@ GBA_INLINE void gba_advance(GbaBus *g, unsigned cycles)
     if (GBA_RARE((int32_t)(g->now - g->next) >= 0)) gba_events(g);
 }
 
+/* The processor sees the request late, and its end as late: a request
+   withdrawn at once still interrupts. */
+static inline int gba_irq_line(GbaBus *g)
+{
+    if (g->irq_high) return g->now - g->irq_at >= GBA_IRQ_DELAY;
+    if (!(g->attention & GBA_IRQ)) return 0;
+    if (g->now - g->irq_end < GBA_IRQ_DELAY) return g->now - g->irq_at >= GBA_IRQ_DELAY;
+    g->attention &= ~(unsigned)GBA_IRQ;
+    return 0;
+}
+
 GBA_INLINE int gba_in_cart(uint32_t a) { return a - 0x08000000u < 0x06000000u; }
 
 /* The Game Pak prefetch unit reads on while the cartridge bus is free and

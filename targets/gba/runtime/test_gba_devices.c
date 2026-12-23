@@ -28,7 +28,7 @@ int main(void)
     reset();
     for (unsigned i = 3; i; --i) put(0x100 + 4*i, 4, 0xc4fffe);
     put(0x100, 4, 0xc0fffe);
-    gba_lcd_advance(&g, 15);
+    gba_lcd_advance(&g, 17);
     CHECK((g.pending & 120) == 120);
     CHECK(get(0x10c) == 0xfffe);
     reset();
@@ -44,6 +44,8 @@ int main(void)
         put(base, 4, 0x02000000);
         put(base+4, 4, 0x03000000);
         put(base+8, 4, 0xc4000002);
+        CHECK(!g.iwram[0]); /* the bus is taken two cycles later */
+        gba_lcd_advance(&g, 2);
         CHECK(g.iwram[0] == 17 && g.iwram[4] == 31);
         CHECK((g.pending & (256u << i)) && !(get(base+10) & 0x8000));
     }
@@ -54,7 +56,7 @@ int main(void)
     put(0xb4, 4, 0x03000000);
     put(0xb8, 4, 0xa2600001);
     CHECK(!g.iwram[0]);
-    gba_lcd_advance(&g, 1006);
+    gba_lcd_advance(&g, 1010 - gba_line_cycle(&g));
     CHECK(g.iwram[0] == 99);
     gba_lcd_advance(&g, 1232);
     CHECK(g.iwram[0] == 42);
@@ -63,7 +65,7 @@ int main(void)
     put(0xd4, 4, 0x02000000);
     put(0xd8, 4, 0x03000000);
     put(0xdc, 4, 0x90000001);
-    gba_lcd_advance(&g, 160*1232 - 4);
+    gba_lcd_advance(&g, 160*1232 + 2 - g.now);
     CHECK(!g.iwram[0]);
     gba_lcd_advance(&g, 1);
     CHECK(g.iwram[0] == 55);
@@ -85,7 +87,7 @@ int main(void)
         g.vram[0] = 3;
         g.vram[0xa000] = 5;
         g.palette[10] = 4;
-        gba_lcd_advance(&g, 1006);
+        gba_lcd_advance(&g, 1007);
         CHECK(g.pixels[0][0] == mode);
     }
     return 0;

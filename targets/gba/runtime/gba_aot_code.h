@@ -14,10 +14,10 @@ enum { AOT_LEAVE, AOT_AGAIN, AOT_MISS };
 typedef unsigned (*GbaRegion)(GbaBus *);
 extern uint64_t gba_aot_steps;
 
-GBA_SHARED int gba_wanted(const GbaBus *g)
+GBA_SHARED int gba_wanted(GbaBus *g)
 {
-    return (g->attention & (GBA_HALT | GBA_VBLANK)) ||
-           (!(g->cpu.cpsr & A4_I) && g->now - g->irq_at >= 2);
+    int line = gba_irq_line(g);
+    return (g->attention & (GBA_HALT | GBA_VBLANK)) || (line && !(g->cpu.cpsr & A4_I));
 }
 
 /* `next_fetch` always holds the address reached here: see gba_aot_run. */

@@ -127,6 +127,7 @@ static inline Armv4tArm armv4t_arm(uint32_t w)
             t.op = (Armv4tArmOp)code;
             t.flags = load;
             if (code < 8 || code > 11) t.rd = d;
+            else t.user = d == 15; /* the old TSTP...CMNP restore CPSR */
             if (code != A4_MOV && code != A4_MVN) t.rn = n;
         }
         if (group == 1) {

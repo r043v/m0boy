@@ -1,6 +1,14 @@
 /* Memories, bus timing, timers, DMA, LCD timing and interrupts of the GBA. */
 #include "gba_core.h"
 
+/* A line in the order of its effects. The flags change first; the channels,
+   then the interrupts, hear of it a little later. */
+enum { LCD_LINE, LCD_MATCH, LCD_VBLANK_IRQ, LCD_MATCH_IRQ, LCD_VIDEO,
+       LCD_HBLANK, LCD_HBLANK_DMA, LCD_HBLANK_IRQ, LCD_STEPS };
+static const uint16_t lcd_cycle[LCD_STEPS] = {
+    0, 1, 2, 3, 4, GBA_HBLANK, GBA_HBLANK + 1, GBA_HBLANK + 2
+};
+
 /* An image sent through the link cable is linked for the external RAM. */
 static int multiboot(const uint8_t *rom, size_t size)
 {
@@ -30,9 +38,11 @@ int gba_init(GbaBus *g, const uint8_t *bios, size_t bios_size,
     g->rom_size = received ? 0 : rom_size; /* no cartridge then */
     g->dma_level = 4;
     g->next = g->lcd_at = GBA_HBLANK;
+    g->lcd_step = LCD_HBLANK;
     armv4t_reset(&g->cpu, ARMV4T_ARM7TDMI, 0);
     gba_waitcnt(g, 0);
     gba_save_detect(g);
+    g->eeprom_cycles = 108368; /* about 6.5 ms */
     gba_audio_reset(g);
     if (received) {
         memcpy(g->ewram, rom, rom_size);
@@ -70,9 +80,10 @@ void gba_waitcnt(GbaBus *g, unsigned value)
     }
 }
 
-unsigned gba_line_cycle(const GbaBus *g)
+/* The bitmap modes leave the first half of the repeated 32 KiB empty. */
+static int vram_hole(const GbaBus *g, uint32_t a)
 {
-    return g->now - g->lcd_at + (g->in_hblank ? GBA_LINE : GBA_HBLANK);
+    return (a & 0x1c000) == 0x18000 && (g->dispcnt & 7) >= 3;
 }
 
 static unsigned vram_offset(uint32_t a)
@@ -101,6 +112,7 @@ static const uint8_t *plain(const GbaBus *g, uint32_t a, unsigned size)
 /* What the pipeline left on the bus, without issuing a timed access. */
 uint32_t gba_open_bus(GbaBus *g)
 {
+    if (g->dma_end == g->now) return g->dma_bus; /* the processor drove nothing since */
     unsigned size = g->fetch_size;
     uint32_t a = g->last_fetch + 2 * size;
     if (!size) return g->open_bus;
@@ -128,8 +140,12 @@ void gba_irq_update(GbaBus *g, uint32_t date)
 {
     unsigned high = g->ime && (g->ie & g->pending);
     if (high && !g->irq_high) g->irq_at = date;
+    if (!high && g->irq_high) {
+        g->irq_end = date;
+        if (date == g->irq_at) g->attention &= ~(unsigned)GBA_IRQ;
+    }
     g->irq_high = high;
-    g->attention = (g->attention & ~(unsigned)GBA_IRQ) | (high ? GBA_IRQ : 0);
+    if (high) g->attention |= GBA_IRQ;
 }
 
 void gba_halt(GbaBus *g, unsigned stop)
@@ -153,7 +169,7 @@ static uint32_t timer_end(const GbaTimer *t)
 static unsigned timer_value(GbaBus *g, unsigned i)
 {
     GbaTimer *t = &g->timer[i];
-    if (timer_counts(t)) {
+    if (timer_counts(t) && (int32_t)(g->now - t->start) > 0) {
         unsigned shift = timer_shift[t->control & 3];
         uint32_t ticks = (g->now - t->start) >> shift;
         t->counter = (uint16_t)(t->counter + ticks);
@@ -162,7 +178,7 @@ static unsigned timer_value(GbaBus *g, unsigned i)
     return t->counter;
 }
 
-static void dma_request(GbaBus *g, unsigned timing);
+static void dma_ask(GbaBus *g, unsigned i, uint32_t date);
 
 static void timer_overflow(GbaBus *g, unsigned i, uint32_t date)
 {
@@ -178,7 +194,7 @@ static void timer_overflow(GbaBus *g, unsigned i, uint32_t date)
                     for (unsigned d = 1; d < 3; ++d)
                         if ((g->dma[d].control & 0xb000) == 0xb000 &&
                             (g->dma[d].write & ~3u) == 0x040000a0u + 4 * f)
-                            g->dma_pending |= 1u << d;
+                            dma_ask(g, d, date);
         }
         if (i == 3 || (g->timer[i + 1].control & 0x84) != 0x84) return;
         if (++g->timer[i + 1].counter) return;
@@ -187,11 +203,32 @@ static void timer_overflow(GbaBus *g, unsigned i, uint32_t date)
 
 /* DMA --------------------------------------------------------------------- */
 
-static void dma_request(GbaBus *g, unsigned timing)
+/* A channel takes the bus two cycles after the request. */
+static void dma_ask(GbaBus *g, unsigned i, uint32_t date)
+{
+    if (g->dma_waiting & (1u << i)) return;
+    g->dma_waiting |= 1u << i;
+    g->dma[i].at = date + 2;
+}
+
+static void dma_request(GbaBus *g, unsigned timing, uint32_t date)
 {
     for (unsigned i = 0; i < 4; ++i)
-        if (((g->dma[i].control >> 12) & 11) == (8 | timing))
-            g->dma_pending |= 1u << i;
+        if (((g->dma[i].control >> 12) & 11) == (8 | timing)) dma_ask(g, i, date);
+}
+
+/* Once opened, the cartridge counts the addresses by itself. */
+static void dma_move(GbaBus *g, uint32_t address, unsigned size, unsigned flags, uint32_t *data)
+{
+    if (gba_in_cart(address)) {
+        if (g->cart_open) {
+            address = g->cart_next;
+            flags |= A4_SEQUENTIAL;
+        }
+        g->cart_open = 1;
+        g->cart_next = address + size;
+    }
+    gba_memory(g, address, size, flags, data);
 }
 
 static void dma_transfer(GbaBus *g, unsigned i)
@@ -203,8 +240,7 @@ static void dma_transfer(GbaBus *g, unsigned i)
     unsigned fifo = timing == 3 && (i == 1 || i == 2);
     unsigned size = fifo || (control & 1024) ? 4 : 2;
     unsigned src = (control >> 7) & 3, dst = fifo ? 2 : (control >> 5) & 3;
-    unsigned count = fifo ? 4 : d->count ? d->count : i == 3 ? 65536 : 16384;
-    unsigned flags = 0;
+    unsigned count = fifo ? 4 : d->left ? d->left : i == 3 ? 65536 : 16384;
     if (i == 3 && size == 2) {
         /* The length of a serial command tells the size of the EEPROM. */
         if (gba_eeprom_selected(g, d->write) && (count == 9 || count == 73)) g->eeprom_width = 6;
@@ -214,23 +250,23 @@ static void dma_transfer(GbaBus *g, unsigned i)
     void (*trace)(void *, uint32_t, unsigned, unsigned, uint32_t) = g->trace;
     g->trace = NULL;
 #endif
-    gba_advance(g, 2);
+    g->cart_open = 0;
+    gba_advance(g, 1);
     for (unsigned j = 0; j < count; ++j) {
         uint32_t data;
         if (d->read >= 0x02000000) {
-            gba_memory(g, d->read, size, flags, &data);
-            g->dma_latch = size == 4 ? data : data * 0x10001u;
+            dma_move(g, d->read, size, 0, &data);
+            d->latch = size == 4 ? data : data * 0x10001u;
         } else {
-            data = g->dma_latch >> (size == 2 ? 8 * (d->write & 2) : 0);
+            data = d->latch >> (size == 2 ? 8 * (d->write & 2) : 0);
             gba_advance(g, 1);
         }
-        gba_memory(g, d->write, size, flags | A4_WRITE, &data);
+        dma_move(g, d->write, size, A4_WRITE, &data);
 #ifdef GBA_TRACE
         if (trace && g->trace_dma) g->trace_dma(g->trace_context, d->read, d->write, size, data);
 #endif
         if (src < 2) d->read += src ? -size : size;
         if (dst != 2) d->write += dst == 1 ? -size : size;
-        flags = A4_SEQUENTIAL;
     }
 #ifdef GBA_TRACE
     g->trace = trace;
@@ -241,12 +277,17 @@ static void dma_transfer(GbaBus *g, unsigned i)
     }
     if (!(control & 512) || !timing) d->control &= ~0x8000u;
     if (dst == 3) d->write = d->destination;
+    d->left = d->count;
+    g->dma_bus = d->latch;
+    g->cart_open = 0;
+    gba_advance(g, 1);
 }
 
 /* A channel interrupts those of a higher number between two transfers. */
 static void dma_run(GbaBus *g)
 {
     unsigned ready;
+    if (!g->dma_pending) return;
     while ((ready = g->dma_pending & ((1u << g->dma_level) - 1))) {
         unsigned i = 0, level = g->dma_level;
         while (!(ready & (1u << i))) ++i;
@@ -257,13 +298,21 @@ static void dma_run(GbaBus *g)
         g->dma_pending &= ~(1u << i);
         g->dma_level = level;
     }
+    g->dma_end = g->now;
 }
 
 /* LCD timing and events --------------------------------------------------- */
 
+unsigned gba_line_cycle(const GbaBus *g)
+{
+    return g->now - g->lcd_at + (g->lcd_step ? lcd_cycle[g->lcd_step] : GBA_LINE);
+}
+
+static int line_matches(const GbaBus *g) { return g->vcount == g->dispstat >> 8; }
+
 static void compare_line(GbaBus *g)
 {
-    if (g->vcount != (g->dispstat >> 8)) {
+    if (!line_matches(g)) {
         g->dispstat &= ~4u;
     } else {
         if ((g->dispstat & 0x24) == 0x20) g->pending |= 4;
@@ -271,59 +320,129 @@ static void compare_line(GbaBus *g)
     }
 }
 
-static void lcd_event(GbaBus *g)
+/* Steps without an effect on this line are not events. */
+static int lcd_needs(const GbaBus *g, unsigned step)
 {
-    if (!g->in_hblank) {
-        g->in_hblank = 1;
-        g->lcd_at += GBA_LINE - GBA_HBLANK;
-        g->dispstat |= 2;
-        if (g->dispstat & 0x10) g->pending |= 2;
-        if (g->vcount < 160) {
-            gba_draw_line(g);
-            dma_request(g, 2);
-        }
-        /* Channel 3 copies one line of video input per blank, from the third. */
-        if ((g->dma[3].control & 0xb000) == 0xb000) {
-            if (g->vcount >= 2 && g->vcount < 162) g->dma_pending |= 8;
-            else if (g->vcount == 162) g->dma[3].control &= ~0x8000u;
-        }
-        return;
+    switch (step) {
+    case LCD_MATCH: return g->vcount == 160 || line_matches(g) != !!(g->dispstat & 4);
+    case LCD_VBLANK_IRQ: return g->vcount == 160;
+    case LCD_MATCH_IRQ: return line_matches(g);
+    case LCD_VIDEO: return g->video_on || g->vcount == 162;
+    case LCD_HBLANK_DMA: return g->vcount < 160;
+    default: return 1;
     }
-    g->in_hblank = 0;
-    g->lcd_at += GBA_HBLANK;
-    g->dispstat &= ~2u;
-    if (++g->vcount == GBA_LINES) g->vcount = 0;
-    if (g->vcount == 160) {
-        g->dispstat |= 1;
+}
+
+static void lcd_event(GbaBus *g, uint32_t date)
+{
+    unsigned step = g->lcd_step;
+    switch (step) {
+    case LCD_LINE:
+        g->dispstat &= ~2u;
+        if (++g->vcount == GBA_LINES) g->vcount = 0;
+        if (g->vcount == 160) {
+            g->dispstat |= 1;
+            ++g->frames;
+            g->attention |= GBA_VBLANK;
+            gba_audio_sync(g);
+        }
+        if (g->vcount == 227) g->dispstat &= ~1u;
+        gba_line_start(g);
+        break;
+    case LCD_MATCH:
+        g->dispstat = (g->dispstat & ~4u) | (line_matches(g) ? 4 : 0);
+        if (g->vcount == 160) dma_request(g, 1, date);
+        break;
+    case LCD_VBLANK_IRQ:
         if (g->dispstat & 8) g->pending |= 1;
-        ++g->frames;
-        g->attention |= GBA_VBLANK;
-        gba_audio_sync(g);
-        dma_request(g, 1);
+        break;
+    case LCD_MATCH_IRQ:
+        if (g->dispstat & 0x20) g->pending |= 4;
+        break;
+    case LCD_VIDEO:
+        /* Channel 3 copies one line of video input at a time, from the third.
+           It joins at the end of a capture, never in the middle. */
+        if (g->vcount >= 2 && g->vcount < 162) {
+            if ((g->dma[3].control & 0xb000) == 0xb000) dma_ask(g, 3, date);
+        } else if (g->vcount == 162) {
+            if (g->video_on) g->dma[3].control &= ~0x8000u;
+            g->video_on = (g->dma[3].control & 0xb000) == 0xb000;
+        }
+        break;
+    case LCD_HBLANK:
+        g->dispstat |= 2;
+        if (g->vcount < 160) gba_draw_line(g);
+        break;
+    case LCD_HBLANK_DMA:
+        dma_request(g, 2, date);
+        break;
+    case LCD_HBLANK_IRQ:
+        if (g->dispstat & 0x10) g->pending |= 2;
+        break;
     }
-    if (g->vcount == 227) g->dispstat &= ~1u;
-    compare_line(g);
-    gba_line_start(g);
+    unsigned from = lcd_cycle[step];
+    do step = step + 1 == LCD_STEPS ? 0 : step + 1; while (!lcd_needs(g, step));
+    g->lcd_at += lcd_cycle[step] - from + (step ? 0 : GBA_LINE);
+    g->lcd_step = step;
+}
+
+/* Serial port. No other console answers: the lines stay high. */
+enum { SIO_BYTE, SIO_WORD, SIO_MULTI, SIO_UART, SIO_PINS, SIO_JOY };
+
+static unsigned sio_mode(const GbaBus *g)
+{
+    unsigned pins = g->io[0x134 / 2] >> 14;
+    return pins & 2 ? SIO_PINS + (pins & 1) : (g->io[0x128 / 2] >> 12) & 3;
+}
+
+static unsigned sio_read(const GbaBus *g, unsigned a)
+{
+    static const uint8_t lines[] = {5, 5, 15, 15, 0, 12};
+    unsigned mode = sio_mode(g), v = g->io[a / 2];
+    switch (a) {
+    case 0x120: case 0x122: return mode == SIO_WORD || mode == SIO_MULTI ? v : 0;
+    case 0x124: case 0x126: return mode == SIO_MULTI ? v : 0;
+    case 0x128: return (v & 0x7f8b) | 4 | (mode == SIO_MULTI ? 8 : mode == SIO_UART ? 0x20 : 0);
+    case 0x12a: return mode == SIO_UART ? 0 : v;
+    case 0x134:
+        /* A pin used as an output reads what it was given. */
+        return (v & 0xc1f0) | (mode == SIO_PINS ? (v | ~(v >> 4)) & 15 : lines[mode]);
+    case 0x140: return v & 0x40;
+    default: return 0;
+    }
+}
+
+static void sio_start(GbaBus *g)
+{
+    static const uint16_t multi[] = {31976, 8378, 5750, 3140}; /* 9600 to 115200 bauds */
+    unsigned mode = sio_mode(g), control = g->io[0x128 / 2];
+    uint32_t cycles;
+    if (mode == SIO_MULTI) cycles = multi[control & 3];
+    else if (mode <= SIO_WORD && (control & 1))
+        cycles = (mode == SIO_WORD ? 32u : 8u) << (control & 2 ? 3 : 6);
+    else return; /* the clock would come from the other side */
+    g->sio_busy = 1;
+    g->sio_at = g->now + cycles + 5;
+    g->next = g->now;
 }
 
 static void sio_event(GbaBus *g)
 {
-    /* No other console answers: the lines stay high. */
-    uint16_t *control = &g->io[0x128 / 2];
+    unsigned mode = sio_mode(g);
     g->sio_busy = 0;
-    *control &= ~0x80u;
-    if ((*control >> 12 & 3) == 2) {
+    g->io[0x128 / 2] &= ~0x80u;
+    if (mode == SIO_MULTI) {
         for (unsigned i = 1; i < 4; ++i) g->io[0x120 / 2 + i] = 0xffff;
         g->io[0x120 / 2] = g->io[0x12a / 2];
-    } else if (*control & 0x1000) {
+    } else if (mode == SIO_WORD) {
         g->io[0x120 / 2] = g->io[0x122 / 2] = 0xffff;
     } else {
         g->io[0x12a / 2] = 0xff;
     }
-    if (*control & 0x4000) g->pending |= 0x80;
+    if (g->io[0x128 / 2] & 0x4000) g->pending |= 0x80;
 }
 
-void gba_events(GbaBus *g)
+static void devices(GbaBus *g)
 {
     for (;;) {
         uint32_t date = g->lcd_at;
@@ -340,13 +459,28 @@ void gba_events(GbaBus *g)
             date = g->sio_at;
             source = 5;
         }
+        for (unsigned left = g->dma_waiting, i = 0; left; left >>= 1, ++i)
+            if ((left & 1) && (int32_t)(g->dma[i].at - date) < 0) {
+                date = g->dma[i].at;
+                source = 6 + i;
+            }
         g->next = date;
         if ((int32_t)(g->now - date) < 0) break;
         if (source < 4) timer_overflow(g, source, date);
-        else if (source == 4) lcd_event(g);
-        else sio_event(g);
-        gba_irq_update(g, date);
+        else if (source == 4) lcd_event(g, date);
+        else if (source == 5) sio_event(g);
+        else {
+            g->dma_waiting &= ~(1u << (source - 6));
+            g->dma_pending |= 1u << (source - 6);
+            continue;
+        }
+        gba_irq_update(g, source == 4 ? date - 1 : date);
     }
+}
+
+void gba_events(GbaBus *g)
+{
+    devices(g);
     dma_run(g);
 }
 
@@ -390,7 +524,7 @@ static int32_t read_register(GbaBus *g, unsigned a)
     case 0x52: return g->io[a / 2] & 0x1f1f;
     case 0x120: case 0x122: case 0x124: case 0x126: case 0x128: case 0x12a:
     case 0x134: case 0x140: case 0x150: case 0x152: case 0x154: case 0x156: case 0x158:
-        return g->io[a / 2];
+        return (int32_t)sio_read(g, a);
     case 0x130: return g->keys;
     case 0x132: return g->keycnt;
     case 0x200: return g->ie;
@@ -435,12 +569,14 @@ static void write_register(GbaBus *g, unsigned a, unsigned data, unsigned lanes)
             unsigned word = d->control & 1024 ? 3 : 1;
             d->read = d->source & ~word;
             d->write = d->destination & ~word;
+            d->left = d->count;
             if (!(d->control & 0x3000)) {
-                g->dma_pending |= 1u << i;
+                dma_ask(g, i, g->now);
                 g->next = g->now;
             }
         } else if (!(d->control & 0x8000)) {
             g->dma_pending &= ~(1u << i);
+            g->dma_waiting &= ~(1u << i);
         }
         return;
     }
@@ -455,7 +591,8 @@ static void write_register(GbaBus *g, unsigned a, unsigned data, unsigned lanes)
         unsigned old = t->control;
         t->control = MERGE(old) & (i ? 0xc7 : 0xc3);
         if (!(old & 128) && (t->control & 128)) t->counter = t->reload;
-        if (!(old & 128) || ((old ^ t->control) & 7)) t->start = g->now;
+        if (!(old & 128) || ((old ^ t->control) & 7)) /* the divider never stops */
+            t->start = (g->now + 1) & ~((1u << timer_shift[t->control & 3]) - 1);
         g->next = g->now; /* look for the next event again */
         return;
     }
@@ -474,14 +611,14 @@ static void write_register(GbaBus *g, unsigned a, unsigned data, unsigned lanes)
         g->affine[a >= 0x38][(a >> 2) & 1] = (int32_t)(v ^ 0x8000000u) - 0x8000000;
         return;
     }
+    case 0x120: case 0x122: case 0x124: case 0x126:
+        if (sio_mode(g) == SIO_WORD) g->io[a / 2] = (uint16_t)MERGE(g->io[a / 2]);
+        return;
     case 0x128: {
-        unsigned old = g->io[a / 2], fresh = MERGE(old);
-        g->io[a / 2] = (uint16_t)fresh;
-        if (!(old & 0x80) && (fresh & 0x80) && (((fresh >> 12) & 3) == 2 || (fresh & 1))) {
-            g->sio_busy = 1;
-            g->sio_at = g->now + ((fresh & 0x2000) ? 8192 : fresh & 0x1000 ? 2048 : 512);
-            g->next = g->now;
-        }
+        unsigned old = g->io[a / 2];
+        g->io[a / 2] = (uint16_t)MERGE(old);
+        if (!(g->io[a / 2] & 0x80)) g->sio_busy = 0;
+        else if (!(old & 0x80)) sio_start(g);
         return;
     }
     case 0x130: return;
@@ -494,7 +631,8 @@ static void write_register(GbaBus *g, unsigned a, unsigned data, unsigned lanes)
     case 0x202: g->pending &= ~(data & lanes); break;
     case 0x204: gba_waitcnt(g, MERGE(g->waitcnt)); return;
     case 0x208: g->ime = MERGE(g->ime) & 1; break;
-    case 0x300:
+    case 0x300: /* reserved to the BIOS */
+        if (g->last_fetch >= 0x4000) return;
         if (lanes & 0xff) g->io[0x21e / 2] |= data & 1;
         if (lanes & 0xff00) gba_halt(g, data & 0x8000);
         return;
@@ -502,7 +640,7 @@ static void write_register(GbaBus *g, unsigned a, unsigned data, unsigned lanes)
         if (a < 0x200) g->io[a / 2] = (uint16_t)MERGE(g->io[a / 2]);
         return;
     }
-    gba_irq_update(g, g->now);
+    gba_irq_update(g, g->now - 1);
 #undef MERGE
 }
 
@@ -534,6 +672,20 @@ static uint32_t lane(uint32_t bus, uint32_t a, unsigned size)
     return (bus >> (8 * (a & 3))) & (size == 1 ? 255u : size == 2 ? 65535u : UINT32_MAX);
 }
 
+/* A halfword one cycle from its end holds the cartridge until it is read. */
+static void prefetch_stop(GbaBus *g)
+{
+    if (!g->prefetch_on) return;
+    unsigned duty = g->cost[g->prefetch_head >> 24 & 15][0][1], count = g->prefetch_count;
+    uint32_t left = g->now - g->prefetch_at;
+    while (count < 8 && left >= duty) {
+        ++count;
+        left -= duty;
+    }
+    g->prefetch_on = 0;
+    if (count < 8 && left == duty - 1) gba_advance(g, 1);
+}
+
 /* Nothing aborts on this bus: reads nobody answers return what is left on it. */
 int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, uint32_t *value)
 {
@@ -551,14 +703,22 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
     case 2: ram = g->ewram + (a & 0x3ffff); break;
     case 3: ram = g->iwram + (a & 0x7fff); break;
     case 4:
-        if (write) gba_io_write(g, a, size, *value);
-        else *value = gba_io_read(g, a, size);
-        gba_advance(g, 1);
+        if (!write) {
+            *value = gba_io_read(g, a, size);
+            gba_advance(g, 1);
+            return 1;
+        }
+        /* A register changes at the end of the cycle, after what the devices
+           do meanwhile. No channel takes the bus before this. */
+        ++g->now;
+        if (GBA_RARE((int32_t)(g->now - g->next) >= 0)) devices(g);
+        gba_io_write(g, a, size, *value);
+        gba_advance(g, 0);
         return 1;
     case 5: case 6: case 7: {
         unsigned offset = region == 6 ? vram_offset(a) : a & 1023;
         uint8_t *base = region == 5 ? g->palette : region == 6 ? g->vram : g->oam;
-        if (write && size == 1) {
+        if (write && size == 1 && !(region == 6 && vram_hole(g, a))) {
             /* 16-bit memories double a byte, except the sprites which drop it. */
             unsigned mode = g->dispcnt & 7;
             unsigned obj = mode >= 3 && mode <= 5 ? 0x14000 : 0x10000;
@@ -567,12 +727,17 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
             gba_advance(g, 1);
             return 1;
         }
+        if (GBA_RARE(region == 6 && vram_hole(g, a))) {
+            if (!write) *value = 0;
+            gba_advance(g, g->cost[6][size >> 2][0]);
+            return 1;
+        }
         ram = base + offset;
         break;
     }
     case 8: case 9: case 10: case 11: case 12: case 13: {
         uint32_t offset = a & 0x1ffffff;
-        g->prefetch_on = 0;
+        prefetch_stop(g);
         gba_advance(g, g->cost[region][size >> 2]
                               [(flags & A4_SEQUENTIAL) && (a & 0x1ffff)]);
         if (gba_eeprom_selected(g, a)) {
@@ -587,7 +752,7 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
         return 1;
     }
     case 14: case 15:
-        g->prefetch_on = 0;
+        prefetch_stop(g);
         gba_advance(g, g->cost[region][0][0]);
         if (write) gba_save_write(g, address, (uint8_t)(*value >> (8 * (address & (size - 1)))));
         else *value = gba_save_read(g, address) * (size == 1 ? 1 : size == 2 ? 0x101 : 0x1010101u);
@@ -653,18 +818,21 @@ Armv4tExit gba_step(GbaBus *g)
 {
     if (g->halted) {
         /* A stopped console only hears the keypad, the link and the cartridge. */
-        if (!(g->ie & g->pending & (g->halted == 2 ? 0x3080 : 0x3fff))) {
+        if (!(g->ie & g->pending & (g->halted & 2 ? 0x3080 : 0x3fff))) {
+            g->halted |= 4;
             uint32_t left = g->next - g->now;
             gba_advance(g, left ? left : 1);
             return A4_NEXT;
         }
+        /* The clock of the processor comes back, later if it had stopped. */
+        gba_advance(g, g->halted & 4 ? 4 : 2);
         g->halted = 0;
         g->attention &= ~(unsigned)GBA_HALT;
     }
     Armv4tState *cpu = &g->cpu;
     uint32_t pc = cpu->r[15];
     unsigned size = cpu->cpsr & A4_T ? 2 : 4;
-    if (armv4t_interrupt(cpu, g->irq_high && g->now - g->irq_at >= 2, 0)) {
+    if (armv4t_interrupt(cpu, gba_irq_line(g), 0)) {
         gba_advance(g, gba_fetch_cycles(g, pc + 2 * size, size,
                                         g->sequential && pc == g->next_fetch));
         gba_refill(g);
