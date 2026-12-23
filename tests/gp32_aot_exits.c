@@ -152,5 +152,29 @@ int main(void)
             CHECK(ram[0x3fc] == 0x78 && ram[0x3fd] == 0x56 && ram[0x3fe] == 0x34 && ram[0x3ff] == 0x12);
         }
     }
+    /* Compare each interior exit against single steps, including a patch
+       which consumes the carry left by CMP (ADCS r0, r0). */
+    config.access = NULL;
+    bus.ram_size = sizeof ram;
+    for (unsigned count = 1; count <= 4; ++count) {
+        for (unsigned patch = 0; patch <= 1; ++patch) {
+            static Arm920t ref;
+            const uint8_t bytes[] = {0xff, 0x20, 1, 0x30, 0, 0x28, 1, 0x38};
+            for (unsigned i = 0; i < sizeof bytes; ++i) ram[0x144 + i] = bytes[i];
+            if (patch) { ram[0x14a] = 0x40; ram[0x14b] = 0x41; }
+            arm920t_reset(&cpu, config, false);
+            cpu.cpsr |= 32;
+            cpu.r[15] = base + 0x144;
+            ref = cpu;
+            for (unsigned i = 0; i < count; ++i)
+                CHECK(arm920t_step(&ref) == ARM920T_INSTRUCTION);
+            run.left = budget = count;
+            steps = pending = misses = 0;
+            CHECK(arm920t_aot_run(&cpu, &run) == ARM920T_INSTRUCTION);
+            CHECK(cpu.r[0] == ref.r[0] && cpu.cpsr == ref.cpsr && cpu.r[15] == ref.r[15]);
+            CHECK(steps == count - 1 && pending == steps && budget == 1 && run.left == 1);
+            CHECK(misses == (patch && count == 4));
+        }
+    }
     return 0;
 }

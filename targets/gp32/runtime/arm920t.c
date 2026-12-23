@@ -286,7 +286,7 @@ abort:
 
 /* Unobserved, untranslated and uncached SDRAM accesses go straight to the
    host buffer. Every other case takes the complete path above. */
-static inline bool memory(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
+static inline bool memory_fast(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
                           unsigned width, bool user, bool swap, uint32_t *data,
                           uint32_t *physical)
 {
@@ -336,7 +336,15 @@ static inline bool memory(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
             }
         }
     }
-    return memory_full(cpu, kind, va, width, user, swap, data, physical);
+    return false;
+}
+
+static inline bool memory(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
+                          unsigned width, bool user, bool swap, uint32_t *data,
+                          uint32_t *physical)
+{
+    return memory_fast(cpu, kind, va, width, user, swap, data, physical) ||
+           memory_full(cpu, kind, va, width, user, swap, data, physical);
 }
 
 static bool cache_operation(Arm920t *cpu, unsigned crm, unsigned op, uint32_t value)

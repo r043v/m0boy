@@ -276,6 +276,7 @@ static void test_lcd_capture(S3c2400 *s, Events *events)
         for (unsigned step = 0; step < 100 && s->frames == frame; ++step)
             s3c2400_step(s);
         assert(s->frames == frame + 1 && events->frames == 1);
+        assert(s->line == 2); /* First blanking line, before the counter wraps. */
         assert(events->lcd_reads == reads + (observed ? 4 : 0));
         const Gp32LcdFrame *done = &capture->frames[capture->back ^ 1u];
         assert((done->lines[0][GP32_LCD_FORMAT] & 255u) == 16);
@@ -655,8 +656,7 @@ static uint32_t hle_smc_call(S3c2400 *s, uint32_t table, unsigned entry, uint32_
     return s->cpu.r[0];
 }
 
-/* s3c2400_run does not repeat a display wait one step at a time, yet must
-   leave it on the same step as s3c2400_step.  The machine is put back. */
+/* Display waits must execute every step, including the last one. */
 static void test_flip_wait(S3c2400 *s, uint32_t resume)
 {
     S3c2400 *before = malloc(sizeof(*s)), *stepped = malloc(sizeof(*s));
@@ -677,7 +677,7 @@ static void test_flip_wait(S3c2400 *s, uint32_t resume)
     assert(s->cpu.cpsr == stepped->cpu.cpsr && s->steps == stepped->steps);
     assert(s->cycles == stepped->cycles && s->frames == stepped->frames);
     assert(s->line == stepped->line && s->line_ticks == stepped->line_ticks);
-    assert(s->skipped_steps - skipped > length / 2);
+    assert(s->skipped_steps == skipped);
     memcpy(s, before, sizeof(*s));
     free(before);
     free(stepped);
@@ -908,8 +908,7 @@ static void test_hle(S3c2400 *s)
     assert(s->hle_unhandled && s->hle_swi == 0xfe && s->hle_pc == base + 0x82);
 }
 
-/* s3c2400_run must reach the state s3c2400_step reaches, while skipping a
-   loop that waits for a timer count to change. */
+/* Timer polling must match single stepping. */
 static void test_run(void)
 {
     static const uint32_t program[] = {
@@ -954,15 +953,13 @@ static void test_run(void)
                        sizeof(machine[0]->timer_phase)));
         assert(machine[0]->cpu.r[3] > 10);
         assert(!machine[0]->skipped_steps);
-        /* At 16 cycles per instruction a count lasts too few iterations. */
-        assert(costs[c] == 16 || machine[1]->skipped_steps > steps / 2);
+        assert(!machine[1]->skipped_steps);
         free(machine[0]);
         free(machine[1]);
     }
 }
 
-/* A loop whose stores change nothing is skipped; one changing memory while
-   coming back to the same registers never is. */
+/* Check both idempotent and changing stores. */
 static void test_run_stores(void)
 {
     static const uint32_t silent[] = {
@@ -1002,8 +999,7 @@ static void test_run_stores(void)
         assert(machine[0]->cycles == machine[1]->cycles);
         assert(read_register(machine[0], S3C2400_SDRAM_BASE + 0x100) ==
                read_register(machine[1], S3C2400_SDRAM_BASE + 0x100));
-        assert(kind ? !machine[1]->skipped_steps
-                    : machine[1]->skipped_steps > steps / 2);
+        assert(!machine[1]->skipped_steps);
         free(machine[0]);
         free(machine[1]);
     }

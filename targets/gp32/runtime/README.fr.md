@@ -170,13 +170,11 @@ différemment et restent alors sans profil). Les fichiers `.gcda` copiés dans
 dans leur nom (remplacer la partie qui désigne le build Linux par celle du build
 Windows).
 
-`m0_gp32_bench` mesure la vitesse sans fenêtre : instructions par seconde,
-part des boucles d'attente sautées et rapport au temps réel. Le saut de ces
-boucles et des périodes d'inactivité reste équivalent à l'exécution pas à pas
-dans ce modèle. Une écriture qui range en SDRAM la valeur déjà présente ne
-compte pas comme un effet, et les attentes du retour vertical dans le BIOS HLE
-(bascule de page, palette) avancent jusqu'au prochain événement périphérique au
-lieu de répéter l'appel pas à pas.
+`m0_gp32_bench` mesure la vitesse sans fenêtre. La GP32 exécute chaque
+instruction, y compris les boucles d’attente et les lectures de carte. Le
+compteur des pas sautés reste à zéro. L’hôte reçoit l’image dès la première
+ligne du retour vertical, avant la remise à zéro du compteur de lignes.
+
 Le banc d'essai rend la carte inscriptible **en mémoire seulement** (le fichier
 n'est pas modifié) : certains jeux restent bloqués si leur écriture échoue.
 `--from SHOT.png` démarre d'un shot, `--shot SORTIE.png` en écrit un à la fin,
@@ -195,44 +193,28 @@ python3 recompile.py jeu.code image.bin final/app_aot.c --hot comptes/* --share 
 `--count` produit un build qui compte les exécutions dans le fichier nommé par
 `M0_GP32_COUNTS`. `--hot` relit ces fichiers et met en ligne les instructions
 les plus exécutées, jusqu'à la part `--share` des exécutions (99,5 % par
-défaut). Sans `--hybrid`, les autres restent recompilées mais partagent une même
-étape, environ trois fois plus petite ; avec `--hybrid`, elles ne sont pas
-recompilées du tout (voir plus bas). Parmi les instructions en ligne, les suites sans accès
-mémoire ni branchement d'une même ligne de cache ne font qu'une vérification
-commune. `M0_GP32_MISSES=FICHIER` ajoute au fichier le code rencontré qui n'a
-pas été recompilé.
+défaut). Les autres instructions partagent le code de contrôle de chaque pas.
+`M0_GP32_MISSES=FICHIER` journalise le code manquant.
 
-`--fast`, placé juste après le fichier de sortie, privilégie la vitesse sur
-l'exactitude. Les instructions ARM en ligne sont comparées à la mémoire une
-seule fois par bloc (24 instructions au plus), sans passer par le cache
-d'instructions, et leurs cycles sont comptés d'un coup : un événement
-périphérique ou une interruption peut attendre la fin du bloc. L'hôte exécute
-environ 33 à 40 % d'instructions de moins qu'en mode exact sur trois scènes de
-Pinball Dreams (écrans comparés identiques), et 27 % de moins sur dix scènes de
-Her Knights. L'état final de la machine diffère de celui du mode exact : les
-comparaisons d'états entre builds se font sans `--fast`.
+Toutes les variantes utilisent le générateur C++17. Le lanceur Python le
+compile avec `CXX` et lui transmet les arguments. Pour classer les pages
+de 1 Kio, générer `recompile.py --page-profile profil.c`, puis exécuter le
+binaire avec `M0_GP32_PAGES=pages.txt`. La commande
+`recompile.py --compact jeu.c jeu.code image.bin pages.txt 16` spécialise
+les seize premières pages du classement. Sans les quatre derniers arguments,
+la variante compacte utilise uniquement les tables ARM et Thumb.
 
-`--hybrid`, à la place de `--fast`, garde la machine du mode exact et exécute le
-processeur en natif : les blocs recompilés tiennent les registres et les drapeaux
-en variables C, lisent et écrivent la SDRAM directement et décomptent leurs
-cycles d'un coup, sans dépasser le prochain événement périphérique. Le code
-précis reprend la main pour les registres matériels, le code non couvert ou
-modifié, le Thumb, les modes avec MMU ou cache actifs, les observateurs et les
-instructions que la traduction native ne gère pas. Une boucle arrière courte
-retourne à la machine, qui saute les boucles d'attente, sauf si un registre y
-avance à chaque tour ou si elle modifie la mémoire (en natif, un transfert de
-plusieurs registres compte toujours comme une modification). L'état final est identique à celui du mode exact sur les
-scènes comparées. Par rapport au mode exact, l'hôte exécute 47 à 62 %
-d'instructions de moins sur les trois scènes de Pinball Dreams et 59 % de moins
-sur les dix scènes de Her Knights.
+L’option expérimentale `--local-alu` se place après la sortie et avant
+`--hot`. Elle garde les résultats de deux à six opérations ALU en variables
+locales. Elle reste désactivée par défaut. Sur le parcours de Pinball Dreams
+des trames 1600 à 2450, le coût mesuré sur hôte augmente de 3,3 %.
 
-Avec `--hybrid --hot`, seules les instructions chaudes sont recompilées. Le reste
-du code couvert est exécuté par l'interpréteur, déjà présent dans l'exécutable,
-depuis une boucle qui évite de repasser par la machine ; une table d'un bit par
-adresse distingue ce code du code non couvert (qui seul est signalé et ajouté à
-la carte). Ajouter du code couvert rarement exécuté ne grossit donc presque plus
-l'exécutable. `--share` règle le compromis entre taille et vitesse (99,5 % par
-défaut, 99,9 % pour un binaire plus gros et un peu plus rapide).
+Le générateur C++ regroupe les pages reliées en régions. Chaque branche
+directe interne rejoint une étiquette C. Chaque instruction vérifie le mot lu,
+les interruptions et le budget avant de continuer. Les anciennes options
+`--fast` et `--hybrid` sont acceptées pour compatibilité et utilisent le même
+pas précis. Les anciens profils de vitesse avec saut de boucles ne sont
+plus comparables.
 
 Les petites routines que le HLE écrit en RAM (affichage, interruption du timer,
 broches de la carte) sont recompilées avec l'application, et les services de la

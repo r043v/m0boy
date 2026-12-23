@@ -71,8 +71,7 @@ struct S3c2400 {
        applied, and budget more may pass before the next peripheral event.
        Both are zero outside that call. */
     unsigned pending_clocks, idle_budget;
-    /* Peripheral visits made by s3c2400_run, and instructions it did not
-       interpret because a wait loop or a sleeping core only let time pass. */
+    /* Keep the legacy skipped_steps field for checkpoints. No new skips. */
     uint64_t events, skipped_steps;
     /* In a recompiled build, instructions s3c2400_run left to the interpreter. */
     uint64_t interpreted_steps;

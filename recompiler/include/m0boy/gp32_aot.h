@@ -10,15 +10,26 @@
  * interpreter with the same behaviour.  This is the default mode of targets/gp32/runtime/recompile.py.
  */
 #include <string>
+#include <vector>
 
 namespace m0boy {
 
+struct Gp32AotOptions {
+    bool local_alu = false;  // experimental, opt in after measuring the workload
+    bool compact = false, profile = false, count = false;
+    std::string pages;
+    unsigned page_count = 0;
+    std::vector<std::string> measurements;
+    double share = 99.5;
+};
+
 struct Gp32AotStats {
+    unsigned shapes = 0, pages = 0;
     unsigned arm = 0, thumb = 0, parts = 0;
 };
 
 /** Writes `output` (the main file) and its `.partNNN.c` files; false with `error` set on failure. */
 bool gp32_recompile(const std::string& map_path, const std::string& image_path, const std::string& output,
-                    Gp32AotStats& stats, std::string& error);
+                    Gp32AotStats& stats, std::string& error, const Gp32AotOptions& options = {});
 
 } // namespace m0boy

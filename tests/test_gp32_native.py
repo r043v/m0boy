@@ -84,6 +84,8 @@ def application():
              # Store and reload at r5 + 124. BNE returns to the trap at 134.
              0x67EF, 0x2600, 0x6FEE, 0x42BE, 0xD1F9, 0x4750, 0x46C0]
     words.extend(lo | hi << 16 for lo, hi in zip(thumb[::2], thumb[1::2]))
+    # Independent run for budget, flag forwarding and changed opcode exits.
+    words.extend([0x300120ff, 0x38012800])  # MOVS, ADDS, CMP, SUBS
     size = 0x1C + 4 * len(words)
     head = [jump(0xEA000000, 0, 0x1C), BASE] + [BASE + size] * 5
     return struct.pack("<%dI" % (7 + len(words)), *head, *words)
@@ -152,7 +154,7 @@ def main():
                         "0000004c 00000024 static arm\n0000007c 00000008 natural thumb\n00000086 00000006 natural thumb\n"
                         "0000008c 00000014 natural arm\n000000a4 00000010 natural arm\n"
                         "000000b6 00000002 natural thumb\n000000b8 00000004 natural arm\n"
-                        "000000bc 00000064 natural thumb\n00000124 0000001e natural thumb\n")
+                        "000000bc 00000064 natural thumb\n00000124 0000001e natural thumb\n00000144 00000008 natural thumb\n")
         project = work / "project"
         out = run(m0recomp, work / "app.fxe", "--target", "desktop", "--coverage", code, "-o", project,
                   "--meta-dir", source / "targets/meta")
@@ -168,30 +170,49 @@ def main():
         run(m0recomp, work / "app.fxe", "--target", "desktop", "-o", plain,
             "--meta-dir", source / "targets/meta")
         check_bundle(plain, work)
+        found = work / "found.code"
         states = {}
         for name, directory in (("native", project), ("interpreter", plain)):
             build = work / name
             run("cmake", "-S", directory, "-B", build, "-DM0_GP32_LTO=OFF", env=environment)
             run("cmake", "--build", build, "--target", "m0_gp32_bench", "--parallel", "2", env=environment)
             bench = next(build.rglob("m0_gp32_bench"))
-            out = run(bench, "--hle", "2000000", "--exec", work / "app.fxe", env=environment)
+            out = run(bench, "--hle", "2000000", "--exec", work / "app.fxe",
+                      "--found", found, env=environment)
+            assert "skipped=0.0%" in out, out
             states[name] = re.search(r"state=([0-9a-f]+)", out).group(1)
             if name == "native":
                 share = float(re.search(r"interpreted=([0-9.]+)%", out).group(1))
                 assert 0 < share < 25, out
         assert states["native"] == states["interpreter"], states
-        # The profile guided hybrid: a low share leaves covered code, ARM and
-        # Thumb, to the loop which runs it with the interpreter.
+        # Reinject the missing branch into the original image's map.
+        assert "34 4 natural arm" in found.read_text().splitlines()
+        merged = work / "merged.code"
+        merged.write_text(code.read_text() + found.read_text())
         runtime, counts = project / "gp32/runtime", work / "counts.txt"
         recompile = [sys.executable, "-P", "-B", runtime / "recompile.py", code, work / "app.code.image.bin"]
 
-        # Both page generators must specialize the same operations.
+        run(*recompile[:4], merged, recompile[-1], work / "merged.c")
+        assert any("case 0x0c000034u:" in part.read_text() for part in work.glob("merged.part*.c"))
+
+        # Exported and in-tree builds must use the same generator.
         run(*recompile, work / "app_aot.c")
         parts = sorted((project / "aot").glob("app_aot.part*.c"))
         assert parts
         for part in parts:
             assert part.read_bytes() == (work / part.name).read_bytes(), part
         generated = "".join(part.read_text() for part in parts)
+        assert "region_arm_" in generated and "region_thumb_" in generated
+        assert "at_0c00001c:" in generated and "at_0c000086:" in generated
+        assert "goto after_" not in generated
+        run(*recompile, work / "local.c", "--local-alu")
+        local = "".join(part.read_text() for part in work.glob("local.part*.c"))
+        assert "goto after_0c000098" in local and "goto after_0c00014a" in local
+        run(*shlex.split(os.environ.get("CC") or "cc"), "-std=c11", "-DM0_GP32_PC_TOOLS=0",
+            "-DM0_GP32_AOT", "-I", runtime, source / "tests/gp32_aot_exits.c",
+            *sorted(work.glob("local*.c")), runtime / "s3c2400_bus.c", "-o", exits)
+        run(exits)
+        assert "armv4t_arm_memory(" in generated
         for handler, operation in (("arm_e12fff14", "armv4t_exchange(cpu, cpu->r[4])"),
                                    ("thumb_4770", "armv4t_exchange(cpu, cpu->r[14])"),
                                    ("arm_e2833001", "cpu->r[3] = gp32_alu(cpu, 4,"),
@@ -230,14 +251,17 @@ def main():
         def hybrid(name, *options):
             generated = work / f"{name}-aot/app_aot.c"
             generated.parent.mkdir()
-            run(*recompile, generated, *options)
+            if options[0] in ("--compact", "--page-profile"):
+                run(*recompile[:4], options[0], generated, *options[1:])
+            else:
+                run(*recompile, generated, *options)
             build = work / name
             run("cmake", "-S", runtime, "-B", build, "-DM0_GP32_LTO=OFF", f"-DM0_GP32_AOT={generated}",
                 env=environment)
             run("cmake", "--build", build, "--target", "m0_gp32_bench", "--parallel", "2", env=environment)
             bench = next(build.rglob("m0_gp32_bench"))
             return run(bench, "--hle", "2000000", "--exec", work / "app.fxe",
-                       env=dict(environment, M0_GP32_COUNTS=str(counts)) if name == "count" else environment)
+                       env=dict(environment, M0_GP32_COUNTS=str(counts), M0_GP32_PAGES=str(work / "pages")))
 
         hybrid("count", "--count")
         # Matching final states alone could hide a shared trap on exception return.
@@ -247,12 +271,22 @@ def main():
                        *range(0xFA, 0x102, 2), *range(0x104, 0x114, 2), *range(0x116, 0x120, 2),
                        *range(0x124, 0x134, 2), *range(0x136, 0x142, 2)):
             assert visits.get(offset, 0) > 1, (offset, visits)
+        out = hybrid("local", "--local-alu")
+        assert re.search(r"state=([0-9a-f]+)", out).group(1) == states["interpreter"], out
         out = hybrid("whole", "--hybrid")
         assert re.search(r"state=([0-9a-f]+)", out).group(1) == states["interpreter"], out
         for share in ("1", "60", "100"):
             out = hybrid(f"hybrid{share}", "--hybrid", "--hot", counts, "--share", share)
             assert re.search(r"state=([0-9a-f]+)", out).group(1) == states["interpreter"], (share, out)
             assert float(re.search(r"interpreted=([0-9.]+)%", out).group(1)) < 25, (share, out)
+        for name, options in (("profile", ["--page-profile"]), ("compact", ["--compact"]),
+                              ("mixed", ["--compact", code, recompile[-1], work / "pages", "1"])):
+            out = hybrid(name, *options)
+            assert re.search(r"state=([0-9a-f]+)", out).group(1) == states["interpreter"], (name, out)
+            if name == "profile":
+                assert int((work / "pages").read_text().split()[0], 16) == BASE
+            if name == "mixed":
+                assert (work / "mixed-aot/app_aot.part000.c").exists()
         # A map without its image is refused.
         (work / "app.code.image.bin").unlink()
         failed = subprocess.run([str(m0recomp), str(work / "app.fxe"), "--target", "desktop", "--coverage",

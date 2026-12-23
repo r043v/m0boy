@@ -26,8 +26,8 @@ sh output/jeu/run.sh
 
 `--target desktop` construit `m0_gp32_boot` (sans fenêtre) à la place de
 `m0_gp32_sdl`. Le projet est autonome : runtime, application, carte de code et
-image couverte (`jeu.code.image.bin`). Il demande CMake, Python 3, un
-compilateur C et, avec fenêtre, SDL2 et OpenGL.
+image couverte (`jeu.code.image.bin`). Il demande CMake, un compilateur C, un
+compilateur C++17 pour le générateur et, avec fenêtre, SDL2 et OpenGL.
 
 - **Code non couvert, modifié ou chargé ailleurs** : chaque instruction
   compare l'opcode lu avec l'opcode recompilé ; sinon l'interpréteur
@@ -537,20 +537,12 @@ vitesse. La ligne série, toutes les deux secondes,
 donne la vitesse (`speed`, 100 % = console) et le plus grand nombre de trames
 sautées d'affilée (`worst frameskip`).
 
-La recompilation hybride (`recompile.py --hybrid`) reconnaît quelques routines à
-l'empreinte de leurs mots et les fait exécuter par l'hôte, avec les mêmes
-registres, drapeaux, mémoire et nombre d'instructions, découpées sur les
-événements des périphériques :
-
-- l'ECC logiciel d'une demi-page SmartMedia (SDK) ;
-- la boucle de dessin de 8 pixels à couleur transparente ;
-- une boucle de dessin d’un motif à 1 bit par pixel ;
-- une boucle de copie octet par octet.
-
-La boucle de lecture d'une page de la carte est de même traitée en bloc par la
-machine. Ces routines ont été comparées à l'interpréteur sur des entrées
-aléatoires et sur le banc PC avec Her Knights. La vitesse sur une console réelle
-**n'est pas mesurée** : QEMU n'est pas fidèle en temps.
+La recompilation GP32 relie les pages ARM et Thumb en régions distinctes.
+Les branches directes internes deviennent des sauts C. Le processeur exécute
+chaque instruction, même pendant une attente ou une copie depuis la carte.
+L’hôte reçoit l’image au début du VBlank. Les anciennes options `--fast`
+et `--hybrid` conservent cette exécution précise. Les mesures de vitesse
+obtenues avec le remplacement de routines entières sont historiques.
 
 Sur toutes les plateformes, les lignes LCD sont rendues d'un seul tenant : la
 console affiche un tampon puis en change, sans effet pendant le balayage. Une

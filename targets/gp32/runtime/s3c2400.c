@@ -1285,10 +1285,8 @@ static void peripheral_tick(S3c2400 *s)
     if (s->lcd[0] & 1u) {
         if (++s->line_ticks >= lcd_line_period(s)) {
             s->line_ticks = 0;
-            if (++s->line == lcd_active_lines(s))
+            if (++s->line == lcd_active_lines(s)) {
                 lcd_render_panel(s);
-            if (s->line >= lcd_frame_lines(s)) {
-                s->line = 0;
                 ++s->frames;
                 if (s->lcd_capture) {
                     s->lcd_capture->back ^= 1u;
@@ -1301,6 +1299,8 @@ static void peripheral_tick(S3c2400 *s)
                 }
 #endif
             }
+            if (s->line >= lcd_frame_lines(s))
+                s->line = 0;
         }
     }
     /* Last: a reset leaves the other peripherals nothing to do this cycle. */
@@ -1578,186 +1578,33 @@ Arm920tStep s3c2400_step_batched(S3c2400 *s)
     return result;
 }
 
-/* State at the last arrival on the target of a short backward branch. */
-typedef struct {
-    uint32_t r[16], cpsr, effects, device_reads, quiet_reads;
-    uint64_t steps, events;
-#if !M0_GP32_DIVIDE
-    uint32_t span;              /* clocks of the last long loop skipped, */
-    uint64_t span_inverse;      /* and 2^32 over them */
-#endif
-    bool valid;
-} Loop;
-
-/* A loop that returns to the same registers without any effect, with no
-   peripheral visit in between, repeats identically until the next event:
-   let whole iterations elapse without interpreting them. */
-static void skip_loop(S3c2400 *s, Loop *loop, uint64_t *steps, unsigned cost)
-{
-    const Arm920t *cpu = &s->cpu;
-    if (loop->valid && loop->r[15] == cpu->r[15] && loop->events == s->events &&
-        loop->effects == cpu->effects && loop->cpsr == cpu->cpsr && !cpu->write_count &&
-        cpu->device_reads - loop->device_reads == s->quiet_reads - loop->quiet_reads &&
-        !memcmp(loop->r, cpu->r, sizeof loop->r)) {
-        uint64_t length = s->steps - loop->steps;
-        if (length && cost) {
-            uint64_t now = s->cycles + s->pending_clocks;
-            uint64_t valid = s->stable_until > now ? s->stable_until - now - 1 : 0;
-            /* The clocks whole turns may fill: the budget, the validity of
-               what was read, and the instructions the caller accepts. */
-            uint64_t room = s->idle_budget < valid ? s->idle_budget : valid;
-            if (*steps < room && *steps * cost < room)
-                room = *steps * cost;
-            uint64_t turn = length * cost, count = 0;
-#if M0_GP32_DIVIDE
-            if (turn <= room)
-                count = (uint32_t)room / (uint32_t)turn;
-#else
-            if (turn <= 256 && turn <= room) {
-                count = arm920t_quotient((uint32_t)room, (uint32_t)turn, INVERSE(turn));
-            } else if (turn <= room) {
-                if (turn != loop->span) {
-                    loop->span = (uint32_t)turn;
-                    loop->span_inverse = ((UINT64_C(1) << 32) + turn - 1) / turn;
-                }
-                count = arm920t_quotient((uint32_t)room, loop->span, loop->span_inverse);
-            }
-#endif
-            uint64_t skipped = count * length;
-            s->idle_budget -= (unsigned)(skipped * cost);
-            s->pending_clocks += (unsigned)(skipped * cost);
-            s->steps += skipped;
-            s->skipped_steps += skipped;
-            *steps -= skipped;
-        }
-    }
-    memcpy(loop->r, cpu->r, sizeof loop->r);
-    loop->cpsr = cpu->cpsr;
-    loop->effects = cpu->effects;
-    loop->device_reads = cpu->device_reads;
-    loop->quiet_reads = s->quiet_reads;
-    s->stable_until = UINT64_MAX;
-    loop->steps = s->steps;
-    loop->events = s->events;
-    loop->valid = true;
-}
-
-/* Count the steps which fit before the next event, up to those accepted, as
-   done without running anything. */
-static inline void skip_steps(S3c2400 *s, uint64_t *steps, unsigned cost, uint64_t inverse)
-{
-    uint64_t skip = arm920t_quotient(s->idle_budget, cost, inverse);
-    if (skip > *steps)
-        skip = *steps;
-    s->idle_budget -= (unsigned)skip * cost;
-    s->pending_clocks += (unsigned)skip * cost;
-    s->steps += skip;
-    s->skipped_steps += skip;
-    *steps -= skip;
-}
-
-/* The HLE routine reading a byte from the card (see gp32_hle.c). */
-#define CARD_READ 0x0c7ab808u
-
-/* A guest address range, as an offset in SDRAM, or false when outside it. */
-static bool in_sdram(uint32_t address, uint32_t length, uint32_t *offset)
-{
-    *offset = address - S3C2400_SDRAM_BASE;
-    return *offset < GP32_RAM_SIZE && length <= GP32_RAM_SIZE - *offset;
-}
-
-static uint32_t ram_word(S3c2400 *s, uint32_t offset)
-{
-    uint32_t value;
-    __builtin_memcpy(&value, GP32_RAM(s->ram, offset), 4);
-    return value;
-}
-
-/* The SDK reads a card page with a loop calling the routine above for every
-   byte.  Just after such a call, do the following turns directly, as long as no
-   peripheral event falls within them: the same registers, flags, memory, card
-   state, instructions and clocks. */
-static __attribute__((noinline)) void card_stream(S3c2400 *s, uint64_t *steps, unsigned cost)
-{
-    /* mov lr, pc; ldr pc, [sl]; strb r0, [r7]; add r8, r8, #1; cmp r8, r6;
-       add r7, r7, #1; blo, back to the first */
-    static const uint32_t loop[] = {0xe1a0e00fu, 0xe59af000u, 0xe5c70000u, 0xe2888001u,
-                                    0xe1580006u, 0xe2877001u, 0x3afffff8u};
-    enum { TURN = 9 }; /* the loop, the call and the return */
-    Arm920t *cpu = &s->cpu;
-    uint32_t *r = cpu->r;
-    uint32_t code, pointer, stub, to;
-    unsigned turn = TURN * cost;
-    if (r[15] != CARD_READ + 4 || s->idle_budget < turn || *steps < TURN ||
-        r[8] + 1u >= r[6] || (cpu->control & 0x1087u) || cpu->write_count ||
-        (cpu->irq && !(cpu->cpsr & 0x80u)) || (cpu->fiq_line && !(cpu->cpsr & 0x40u)))
-        return;
-    uint32_t left = r[6] - r[8] - 1u;
-    if ((r[14] & 3u) || !in_sdram(r[14] - 8u, sizeof loop, &code) ||
-        (r[10] & 3u) || !in_sdram(r[10], 4, &pointer) || !in_sdram(CARD_READ, 8, &stub) ||
-        !in_sdram(r[7], left, &to))
-        return;
-    for (unsigned i = 0; i < sizeof loop / sizeof *loop; ++i)
-        if (ram_word(s, code + 4 * i) != loop[i])
-            return;
-    if (ram_word(s, pointer) != CARD_READ || ram_word(s, stub) != 0xef7f0011u ||
-        ram_word(s, stub + 4) != 0xe12fff1eu)
-        return;
-    /* The bytes must not change what runs the loop. */
-    if ((to < code + sizeof loop && code < to + left) || (to < stub + 8 && stub < to + left) ||
-        (to < pointer + 4 && pointer < to + left))
-        return;
-    /* The pins as the routine leaves them, selecting a card which drives the
-       data pins while its read pulse is low. */
-    if (!s->smc.image || (s->gpio[2] & 3u) || (s->gpio[12] & 0x30u) ||
-        (s->gpio[9] & 0x180u) != 0x100u || pin_interrupts(GPIO + 0x24))
-        return;
-    bool write_enable = s->smc.writable && (s->gpio[9] & 0x40u);
-    do {
-        *GP32_RAM(s->ram, to++) = (uint8_t)r[0];
-        ++r[7];
-        ++r[8];
-        s->smc_data = gp32_smc_read(&s->smc, write_enable);
-        r[0] = s->smc_data;
-        s->idle_budget -= turn;
-        s->pending_clocks += turn;
-        s->steps += TURN;
-        *steps -= TURN;
-        s->quiet_reads += 3;
-    } while (r[8] + 1u < r[6] && s->idle_budget >= turn && *steps >= TURN);
-    /* cmp r8, r6, with r8 below r6 */
-    uint32_t difference = r[8] - r[6];
-    uint32_t overflow = ((r[8] ^ r[6]) & (r[8] ^ difference)) >> 31;
-    cpu->cpsr = (cpu->cpsr & 0x0fffffffu) | (difference & 0x80000000u) | overflow << 28;
-    ++cpu->effects;
-}
-
 GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
 {
-    Loop loop = {.valid = false};
+#ifdef M0_GP32_AOT
     const Arm920tConfig *hooks = &s->cpu.config;
     bool observed = M0_OBSERVER(hooks->trace) || M0_OBSERVER(hooks->predicate) ||
                     M0_OBSERVER(hooks->access) || bus_observed(s);
+#endif
     unsigned cost = s->cycles_per_instruction;
+#ifdef M0_GP32_AOT
 #if M0_GP32_DIVIDE
     const uint64_t inverse = 0;
 #else
     const uint64_t inverse = !cost ? 0 : cost <= 256 ? INVERSE(cost)
         : ((UINT64_C(1) << 32) + cost - 1) / cost;
 #endif
+#endif
     uint64_t frame = s->frames;
     S3c2400Stop stop = S3C2400_STOP_STEPS;
     s->hle_waiting = false;
     while (steps) {
-        uint32_t pc = s->cpu.r[15];
         Arm920tStep result;
         unsigned extra = 0;
 #ifdef M0_GP32_AOT
         if (!observed && cost) {
             Arm920tAot run = {&s->steps, steps, &s->idle_budget, &s->pending_clocks,
-                              cost, &s->interpreted_steps, pc, 0, s->cpu.effects, inverse};
+                              cost, &s->interpreted_steps, s->cpu.r[15], 0, s->cpu.effects, inverse};
             result = arm920t_aot_run(&s->cpu, &run);
-            pc = run.pc;
             steps = run.left;
             extra = run.extra;
             result = completed(s, result);
@@ -1768,33 +1615,11 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
         if (cost <= s->idle_budget && !extra) {
             s->idle_budget -= cost;
             s->pending_clocks += cost;
-            /* A sleeping core repeats this step until an interrupt, which
-               only a peripheral event or the caller can raise. */
-            if (result == ARM920T_WAITING && cost && !s->cpu.irq && !s->cpu.fiq_line)
-                skip_steps(s, &steps, cost, inverse);
-            if (pc - s->cpu.r[15] < 128u && result == ARM920T_INSTRUCTION && !observed)
-                skip_loop(s, &loop, &steps, cost);
         } else {
             ++s->events;
             s->idle_budget = elapse(s, cost + extra);
         }
-        if (s->hle_waiting) {
-            s->hle_waiting = false;
-            /* Only an interrupt the core accepts would run something else
-               before the next event. */
-            /* The call saw the machine up to its own step: the next ones
-               would see the same only if that step crossed no event, leaving
-               all its clocks pending.  Every step also drains a buffered
-               write. */
-            if (cost && s->pending_clocks == cost + extra && !observed && !s->cpu.write_count &&
-                (!s->cpu.irq || (s->cpu.cpsr & 0x80u)) &&
-                (!s->cpu.fiq_line || (s->cpu.cpsr & 0x40u)))
-                skip_steps(s, &steps, cost, inverse);
-        }
-        /* Not past the end of a frame: the caller gets it without delay. */
-        if (pc == CARD_READ && result == ARM920T_INSTRUCTION && !observed && cost &&
-            s->frames == frame)
-            card_stream(s, &steps, cost);
+        s->hle_waiting = false;
         if (result == ARM920T_EXCEPTION) {
             stop = S3C2400_STOP_EXCEPTION;
             break;
