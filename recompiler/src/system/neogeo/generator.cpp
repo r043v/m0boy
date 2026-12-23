@@ -198,7 +198,7 @@ bool generate(const fs::path &targets, const fs::path &cart, const fs::path &cov
         fs::remove_all(output / "native");
         fs::create_directories(output / "native");
         // the runtimes keep their places: they include each other by relative paths
-        for (const char *dir : {"neogeo/runtime", "neogeo/host", "megadrive/runtime", "sg1000/runtime",
+        for (const char *dir : {"neogeo/runtime", "neogeo/host", "megadrive/runtime", "m68k/runtime", "sg1000/runtime",
                                 "common/runtime", "consoles/pc"}) {
             fs::create_directories(output / dir);
             fs::copy(targets / dir, output / dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing);

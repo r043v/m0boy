@@ -2753,9 +2753,9 @@ static int m0recomp_run(int argc, char* argv[]) {
             }
             fs::remove(output / "runtime/md_full.h");   // an older project's copy would hide the one below
             for (const char* file : {"megadrive/runtime/md_full_cpu.c", "megadrive/runtime/md_full.h",
-                    "megadrive/runtime/md_dbg.h", "megadrive/runtime/md_m68k_ops.h",
-                    "megadrive/runtime/md_m68k_time.h", "megadrive/runtime/md_ym2612.h",
-                    "megadrive/runtime/md_m68k_wait.h",
+                    "megadrive/runtime/md_dbg.h", "megadrive/runtime/md_m68k.h", "megadrive/runtime/md_ym2612.h",
+                    "m68k/runtime/m68k_cpu.h", "m68k/runtime/m68k_time.h", "m68k/runtime/m68k_trace.h", "m68k/runtime/m68k_ops.h",
+                    "m68k/runtime/m68k_wait.h", "m68k/runtime/m68k_interp.h", "m68k/runtime/m68k_native.h",
                     "megadrive/runtime/md_trace.h",
                     "sg1000/runtime/z80.h"}) {
                 const auto dest = output / "dependencies" / file;

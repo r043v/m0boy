@@ -6,19 +6,14 @@
 #define M0BOY_MD_TRACE_H
 #include <stdint.h>
 #include "md_full.h"
+#if __has_include("m68k_trace.h")
+#include "m68k_trace.h"
+#else
+#include "../../m68k/runtime/m68k_trace.h"
+#endif
 
 typedef struct {
-    void *user;
-    void (*step)(void *user, MdFull *m, uint32_t pc, uint16_t op);
-    void (*end)(void *user, MdFull *m, uint32_t pc, uint32_t next_pc); /* after execute */
-    void (*rd)(void *user, MdFull *m, uint32_t addr, unsigned size);
-    void (*wr)(void *user, MdFull *m, uint32_t addr, unsigned size, uint32_t value);
-    uint32_t fetched; /* extension bytes fetched by the current instruction */
-    int quiet;   /* >0: instruction fetch in progress, do not report reads */
-    /* set by the step hook: the hook already performed the instruction's
-     * effect (a high-level emulation of a device entry point); the dispatcher
-     * must not execute the fetched opcode, only its end hook and the idle scan */
-    uint8_t handled;
+    M68K_TRACE_FIELDS(MdFull)
 } MdTrace;
 /* deepeel runs several machines in parallel: it builds with -DMD_THREAD_LOCAL=__thread */
 #ifndef MD_THREAD_LOCAL

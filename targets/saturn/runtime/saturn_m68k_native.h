@@ -12,15 +12,16 @@
 #define md_full_write16 sat68k_md_full_write16
 #define md_rom sat68k_md_rom
 #define md_rom_size sat68k_md_rom_size
-#include "md_m68k_ops.h"
+#include "md_m68k.h"
+#if __has_include("m68k_native.h")
+#include "m68k_native.h"
+#else
+#include "../../m68k/runtime/m68k_native.h"
+#endif
 #include <string.h>
 #pragma GCC diagnostic ignored "-Wunused-label"
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #pragma GCC diagnostic ignored "-Wunused-but-set-variable"
-
-/* fc_ is the region's own clock: it reaches the CPU before anything that reads or moves it, and at the exits. */
-#define OVER (fc_ >= lim_)
-#define MDFLUSH() (m->cycles += fc_ - st_, m->frame_cycles += fc_ - st_, fc_ = st_ = m->frame_cycles, lim_ = m->slice_limit)
 
 /* 1: compiled code ran; 0: the instruction at m->pc is the interpreter's. */
 int sat68k_native(MdFull *m);
