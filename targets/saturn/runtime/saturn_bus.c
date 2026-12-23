@@ -257,7 +257,8 @@ static uint8_t *copy_target(Saturn *s, uint32_t addr, uint32_t count)
 #define REGION(base, member) if (addr - (base) < sizeof s->state.member) return count <= sizeof s->state.member - (addr - (base)) ? s->state.member + (addr - (base)) : NULL
     REGION(0x05a00000u, sound);
     REGION(SATURN_VDP1, vdp1);
-    if (!s->view.collecting) { REGION(SATURN_VDP2, vdp2); }
+    REGION(SATURN_VDP2, vdp2);
+    REGION(0x05f00000u, cram);
 #undef REGION
     for (unsigned high = 0; high < 2; high++) {
         const uint32_t at = addr - (high ? SATURN_WRAM_H : SATURN_WRAM_L);
@@ -266,14 +267,39 @@ static uint8_t *copy_target(Saturn *s, uint32_t addr, uint32_t count)
     return NULL;
 }
 
-/* The bytes of a transfer from the work RAM to a memory, all at once: 0 when it takes the byte path (registers, colour
- * RAM, a range that overlaps itself or leaves its memory).  The port keeps no memory hash to update. */
+/* Bytes that reach a VDP2 memory: between VBlank-in and the end of the frame, those that change are noted first. */
+static void copy_shown(Saturn *s, uint8_t *to, size_t offset, const uint8_t *from, uint32_t count)
+{
+    if (s->view.collecting) for (uint32_t i = 0; i < count; i++) {
+        if (i + 8 <= count && !memcmp(to + i, from + i, 8)) { i += 7; continue; }
+        if (to[i] != from[i]) note_write(s, offset + i, to[i], from[i]);
+    }
+    memcpy(to, from, count);
+}
+
+/* The bytes of a transfer from the work RAM to a memory, all at once: 0 when it takes the byte path (registers, a range
+ * that overlaps itself or leaves its memory).  The port keeps no memory hash to update. */
 int saturn_copy_block(Saturn *s, uint32_t dst, uint32_t src, uint32_t count)
 {
     const uint8_t *wram = s->state.wram, *wram_end = wram + sizeof s->state.wram;
     const uint8_t *from = copy_target(s, src, count);
     uint8_t *to = copy_target(s, dst, count);
     if (!from || !to || from < wram || from >= wram_end || (from < to + count && to < from + count)) return 0;
+    if (to >= s->state.vdp2 && to < s->state.vdp2 + sizeof s->state.vdp2) {
+        copy_shown(s, to, offsetof(SaturnStateDump, vdp2) + (size_t)(to - s->state.vdp2), from, count);
+        return 1;
+    }
+    if (to >= s->state.cram && to < s->state.cram + sizeof s->state.cram) {   /* as saturn_poke: both banks in 1024-colour mode */
+        const int both = !(s->state.vdp2_regs[0x0e] & 0x30);
+        for (uint32_t at = (uint32_t)(to - s->state.cram), part; count; at += part, from += part, count -= part) {
+            part = both && 0x800u - (at & 0x7ffu) < count ? 0x800u - (at & 0x7ffu) : count;
+            for (int bank = 0; bank <= both; bank++) {
+                const uint32_t c = at ^ (bank ? 0x800u : 0u);
+                copy_shown(s, s->state.cram + c, offsetof(SaturnStateDump, cram) + c, from, part);
+            }
+        }
+        return 1;
+    }
     memcpy(to, from, count);
     if (to >= s->state.vdp1 && to < s->state.vdp1 + sizeof s->state.vdp1) saturn_vdp1_stored(s, (uint32_t)(to - s->state.vdp1), count);
     if (to < wram || to >= wram_end) return 1;

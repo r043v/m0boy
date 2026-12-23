@@ -315,6 +315,50 @@ static unsigned v1_gouraud(unsigned color, unsigned shade)
     return result;
 }
 
+/* The three ramps of a Gouraud row stepped at once, a 16-bit lane each: red in the low one.  Lengths under 16384. */
+#define V1_LANES UINT64_C(0x000100010001)
+typedef struct {
+    uint64_t shade;                    /* value + 0x7ff0: with a colour added, bit 15 says the sum reaches 16 */
+    uint64_t rest, part, limit;        /* rest + 0x8000 - limit: bit 15 is the carry */
+    uint64_t whole, up, down;          /* the plain step of the three, a sum of signed lanes; the carry's direction */
+} V1Light;
+
+static inline V1Light v1_light_start(const V1Ramp ramp[3])
+{
+    V1Light l = {0};
+    for (unsigned k = 0; k < 3; k++) {
+        const V1Ramp *r = &ramp[k];
+        const unsigned at = 16 * k;
+        l.shade += (uint64_t)(r->value + 0x7ff0) << at;
+        l.rest += (uint64_t)(r->rest + 0x8000 - r->limit) << at;
+        l.part += (uint64_t)r->part << at;
+        l.limit += (uint64_t)r->limit << at;
+        l.whole += (uint64_t)(int64_t)r->whole << at;
+        *(r->sign > 0 ? &l.up : &l.down) |= UINT64_C(1) << at;
+    }
+    return l;
+}
+
+static inline void v1_light_step(V1Light *l)
+{
+    l->rest += l->part;
+    const uint64_t carry = l->rest >> 15 & V1_LANES;
+    l->rest -= ((carry << 16) - carry) & l->limit;
+    l->shade += l->whole + (carry & l->up) - (carry & l->down);
+}
+
+/* v1_gouraud with the shade of the ramps */
+static inline unsigned v1_light_apply(const V1Light *l, unsigned color)
+{
+    const uint64_t c = color & 0x7fffu;
+    const uint64_t sum = ((c | c << 11 | c << 22) & 31u * V1_LANES) + l->shade;
+    const uint64_t kept = sum >> 15 & V1_LANES;                              /* else below zero */
+    uint64_t v = sum & ((kept << 6) - kept);
+    const uint64_t over = v >> 5 & V1_LANES;
+    v = (v | ((over << 5) - over)) & 31u * V1_LANES;
+    return (unsigned)((v | v >> 11 | v >> 22) & 0x7fffu) | (color & 0x8000u);
+}
+
 /* A row that lies wholly inside the clip, on a frame buffer, without mesh, outside clipping or high speed shrink: the
  * same pixels and the same cost as the loop of v1_quad, with the format, the shading and the blend known when compiled. */
 typedef struct {
@@ -346,7 +390,9 @@ static inline __attribute__((always_inline)) unsigned v1_row(const V1Row *r, uns
 {
     uint8_t *at = r->at;
     const uint8_t *m = r->vram;
-    V1Ramp texel = r->texel, l0 = r->light[0], l1 = r->light[1], l2 = r->light[2];
+    V1Ramp texel = r->texel;
+    V1Light light = {0};
+    if (gouraud) light = v1_light_start(r->light);
     unsigned last_u = r->last_u, ends = 0, stepped = 0, written = 0;
     int err = r->err;
     const int einc = r->einc, eadj = r->eadj, spd = r->spd, ecd = r->ecd;
@@ -380,14 +426,14 @@ static inline __attribute__((always_inline)) unsigned v1_row(const V1Row *r, uns
         }
         stepped += 1u + (squeezed != NULL);
         if (plot) {
-            if (gouraud) col = v1_gouraud(col, (unsigned)(l0.value | l1.value << 5 | l2.value << 10));
+            if (gouraud) col = v1_light_apply(&light, col);
             if (squeezed) v1_put(squeezed, col, blend);
             v1_put(at, col, blend);
             written += 1u + (squeezed != NULL);
         }
         if (!left) break;
         if (format != V1_NONE) v1_ramp_step(&texel);
-        if (gouraud) { v1_ramp_step(&l0); v1_ramp_step(&l1); v1_ramp_step(&l2); }
+        if (gouraud) v1_light_step(&light);
     }
     *drawn += written;
     return stepped;

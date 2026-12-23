@@ -424,9 +424,21 @@ static inline uint8_t *port_plain(Saturn *s, uint32_t p, unsigned width)
     return NULL;
 }
 
+/* The divider ($FFFFFF00-3F) is the running CPU's own: no device, no bus, nobody else to bring up to date. */
+static inline int port_divider(const Saturn *s, uint32_t addr, unsigned width)
+{
+    return addr - 0xffffff00u < 0x40u && width == 4 && !(addr & 3u) && !s->bus_cache && !s->probe && !s->observe;
+}
+
 uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
 {
     port_n.slow_reads++;
+    if (port_divider(s, addr, width)) {
+        s->port.left--;                    /* onchip_read_charge */
+        s->sh->cpu.addr_err_pending = 0;
+        if (s->bus_halt || (!s->state.in_slave && P_IRQ)) port_break(s);
+        return chip32(s, addr & 0x3fu);
+    }
     const uint32_t p = saturn_bus_address(addr);
     const uint32_t masked = p & ~(uint32_t)(width - 1u);
     const uint8_t *plain = port_plain(s, masked, width);
@@ -453,6 +465,14 @@ uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
 void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
     port_n.slow_writes++;
+    if (port_divider(s, addr, width)) {
+        const uint32_t reg = addr & 0x1fu;
+        port_put(s->sh->onchip + (addr - 0xfffffe00u), 4, value);
+        if (reg == 0x04 || reg == 0x14) divu_write(s, reg);
+        s->sh->cpu.addr_err_pending = 0;
+        if (s->bus_halt || P_IRQ || s->port.kick) port_break(s);
+        return;
+    }
     const uint32_t p = saturn_bus_address(addr) & ~(uint32_t)(width - 1u);
     uint8_t *plain = port_plain(s, p, width);
     if (plain) { port_charge(s, bbus_write_wait(p, width)); port_put(plain, width, value); if (p - SATURN_VDP1 < sizeof s->state.vdp1) saturn_vdp1_stored(s, p - SATURN_VDP1, width); return; }
