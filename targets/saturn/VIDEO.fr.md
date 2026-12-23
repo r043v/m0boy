@@ -254,6 +254,16 @@ d'après la charge du GPU (voir « Qualité maximale »). Par défaut : 1, l'ima
   Les listes aléatoires se dessinent 7 fois plus vite à ×2.
 - Avec `DEEPEEL_SATURN_CAPTURE_FRAMES`, l'image agrandie est écrite dans `prefix-xN-NNN.ppm`.
 
+### Dessin depuis la forme du dessus (24 décembre 2026)
+
+`vdp1_shapes.comp` parcourt la liste d'un bloc en partant de la dernière forme et s'arrête quand ses 8 points ont leur couleur.
+Une forme semi-transparente (bit 0 de PMOD) a besoin de ce qui est dessous : le parcours s'arrête à elle, et le reste est dessiné
+dans l'ordre de la liste pour les points encore libres. Les tests `saturn_vdp1_gpu*` donnent la même image que le processeur.
+
+Présentation par trame, 1920 × 1080, qualité max, film NiGHTS, meilleur temps des essais (machine chargée par un autre programme,
+mesures dispersées) : ×2 3,91 → 3,57 ms, ×3 7,34 → 6,44 ms, ×5 9,78 → 9,35 ms. ×2 et ×5 : 4 essais de 1 800 trames ;
+×3 : 4 essais de 2 500 trames.
+
 ## Qualité maximale : `SATURN_QUALITY=max` (23 décembre 2026)
 
 `SATURN_QUALITY=max` allume tout ce qui suit d'un coup ; chaque option posée à part l'emporte.

@@ -31,40 +31,62 @@ Row rowAt(Quad q, int i, uint ctrl, uint mode, uint height, uvec4 shade)
 
 uvec2 halves(uint word) { return uvec2(word & 0xffffu, word >> 16); }
 
+bool touches(uint at)
+{
+    ivec2 low = place(memory.words[at + 13u]) * SCALE, high = place(memory.words[at + 14u]) * SCALE + SCALE - 1;
+    return low.x <= tile + TILE - 1 && high.x >= tile && low.y <= row && high.y >= row;
+}
+
+void shape(uint at)
+{
+    uvec2 ctrlMode = halves(memory.words[at + 4u]), colorKind = halves(memory.words[at + 5u]);
+    uint source = memory.words[at + 6u];
+    setClips(memory.words[at + 10u], memory.words[at + 11u], memory.words[at + 12u]);
+    ivec2 a = place(memory.words[at]), b = place(memory.words[at + 1u]);
+    if (colorKind.y == 2u) {
+        line(a, b, ctrlMode.y, colorKind.x);
+        return;
+    }
+    quadRows = draw.quads + memory.words[at + 15u] * uint(SCALE) * 4u;
+    uvec4 shade = uvec4(halves(memory.words[at + 8u]), halves(memory.words[at + 9u]));
+    quad(a, b, place(memory.words[at + 2u]), place(memory.words[at + 3u]), ctrlMode.x, ctrlMode.y, colorKind.x,
+         source & 0x7ffffu, halves(memory.words[at + 7u]), colorKind.y == 0u, shade, source >> 31);
+}
+
+uint shapeAt(uint entry) { return draw.shapes + memory.words[draw.blocks + 257u + entry] * 16u; }
+
 void main()
 {
     row = int(gl_GlobalInvocationID.y);
     tile = int(gl_GlobalInvocationID.x) * TILE;
     uint block = gl_WorkGroupID.y / uint(SCALE) * 8u + gl_WorkGroupID.x / uint(SCALE);
-    uint entry = memory.words[draw.blocks + block], end = memory.words[draw.blocks + block + 1u];
-    bool loaded = false;
+    uint first = memory.words[draw.blocks + block], end = memory.words[draw.blocks + block + 1u];
     uint base = draw.pixels + uint(row) * 256u * uint(SCALE) + uint(tile) / 2u;
-    for (; entry < end; ++entry) {
-        uint at = draw.shapes + memory.words[draw.blocks + 257u + entry] * 16u;
-        ivec2 low = place(memory.words[at + 13u]) * SCALE, high = place(memory.words[at + 14u]) * SCALE + SCALE - 1;
-        if (low.x > tile + TILE - 1 || high.x < tile || low.y > row || high.y < row) continue;
-        if (!loaded) {
-            loaded = true;
-            for (int x = 0; x < TILE; x += 2) {
-                uint w = sprites.pixels[base + uint(x) / 2u];
-                scanline[x] = ((w & 255u) << 8) | ((w >> 8) & 255u);
-                scanline[x + 1] = (((w >> 16) & 255u) << 8) | ((w >> 24) & 255u);
-            }
-        }
-        uvec2 ctrlMode = halves(memory.words[at + 4u]), colorKind = halves(memory.words[at + 5u]);
-        uint source = memory.words[at + 6u];
-        setClips(memory.words[at + 10u], memory.words[at + 11u], memory.words[at + 12u]);
-        ivec2 a = place(memory.words[at]), b = place(memory.words[at + 1u]);
-        if (colorKind.y == 2u) {
-            line(a, b, ctrlMode.y, colorKind.x);
-            continue;
-        }
-        quadRows = draw.quads + memory.words[at + 15u] * uint(SCALE) * 4u;
-        uvec4 shade = uvec4(halves(memory.words[at + 8u]), halves(memory.words[at + 9u]));
-        quad(a, b, place(memory.words[at + 2u]), place(memory.words[at + 3u]), ctrlMode.x, ctrlMode.y, colorKind.x,
-             source & 0x7ffffu, halves(memory.words[at + 7u]), colorKind.y == 0u, shade, source >> 31);
+    // The last shape wins: from the end of the list up, until every dot has its colour or a shape reads what is below it.
+    const uint ALL = (1u << TILE) - 1u;
+    for (; end > first && covered != ALL; --end) {
+        uint at = shapeAt(end - 1u);
+        if (!touches(at)) continue;
+        if ((memory.words[at + 4u] >> 16 & 1u) != 0u) break;
+        touched = 0u;
+        shape(at);
+        covered |= touched;
     }
-    if (!loaded) return;
+    // Then the rest in list order, over the frame buffer, for the dots left.
+    if (covered != ALL) {
+        bool some = covered != 0u;
+        for (uint entry = first; entry < end && !some; ++entry) some = touches(shapeAt(entry));
+        if (!some) return;
+        for (int x = 0; x < TILE; x += 2) {
+            uint w = sprites.pixels[base + uint(x) / 2u];
+            if ((covered >> x & 1u) == 0u) scanline[x] = ((w & 255u) << 8) | ((w >> 8) & 255u);
+            if ((covered >> x & 2u) == 0u) scanline[x + 1] = (((w >> 16) & 255u) << 8) | ((w >> 24) & 255u);
+        }
+        for (uint entry = first; entry < end; ++entry) {
+            uint at = shapeAt(entry);
+            if (touches(at)) shape(at);
+        }
+    }
     for (int x = 0; x < TILE; x += 2) {
         uint a = scanline[x], b = scanline[x + 1];
         sprites.pixels[base + uint(x) / 2u] =

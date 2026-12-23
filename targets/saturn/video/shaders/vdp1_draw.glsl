@@ -15,6 +15,8 @@ int tile;                 // the first column this invocation owns, TILE columns
 ivec2 systemClip;
 ivec4 userClip;
 uint scanline[TILE];
+// From the top shape down (vdp1_shapes.comp): the dots a shape above already gave, and those of the current one.
+uint covered = 0u, touched = 0u;
 
 ivec2 pair(uint word) { return ivec2(bitfieldExtract(int(word), 0, 16), int(word) >> 16); }
 
@@ -52,6 +54,8 @@ void plot(int x, int y, uint mode, uint color)
         if (inside == ((mode & 0x200u) != 0u)) return;
     }
     if ((mode & 0x100u) != 0u && ((x ^ y) & 1) != 0) return;
+    if ((covered >> uint(x - tile) & 1u) != 0u) return;
+    touched |= 1u << uint(x - tile);
     uint pix = color & 0xffffu;
     // PMOD bit 0 = half-background (read the destination), bit 1 = half-foreground.
     // Same 16-bit blend as Saturnus vdp1_common.h PlotPixel.
@@ -331,6 +335,8 @@ bool nearRows(Quad q, inout int first, inout int last)
     return true;
 }
 
+bool uncovered(int x) { return x >= tile && x < tile + TILE && (covered >> uint(x - tile) & 1u) == 0u; }
+
 void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette,
           uint source, uvec2 size, bool textured, uvec4 shade, uint eos)
 {
@@ -429,6 +435,8 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
             if (past > 1 || (past == 1 && !hasExtra)) break;
             bool visible = point.y == row || (hasExtra && extra.y == row);
             if (!visible && skipInvisible) continue;
+            if (covered != 0u && skipInvisible && !(point.y == row && uncovered(point.x)) &&
+                !(hasExtra && extra.y == row && uncovered(extra.x))) continue;
             uint color = palette;
             if (textured) {
                 uint tx = hss ? uint(walkAt.x) * 2u + eos : uint(walkAt.x);
