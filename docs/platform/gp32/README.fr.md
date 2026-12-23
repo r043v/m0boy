@@ -11,7 +11,7 @@ entrées et la sortie audio. La cible `desktop` utilise le même cœur sans SDL.
 La couverture du matériel et la précision des timings restent partielles.
 
 
-Le [runtime S3C2400 autonome](../targets/gp32/runtime/README.fr.md) fournit
+Le [runtime S3C2400 autonome](../../../targets/gp32/runtime/README.fr.md) fournit
 un autre chemin pour exécuter le BIOS, avec une SmartMedia montée depuis
 une image ou un dossier local et une EEPROM persistante.
 
@@ -20,7 +20,7 @@ une image ou un dossier local et une EEPROM persistante.
 Avec une carte de code produite par
 [deepeel](https://github.com/r043v/deepeel), `m0recomp` écrit un projet qui
 compile le code couvert de l'application en C natif, sur le
-[runtime S3C2400 autonome](../targets/gp32/runtime/README.fr.md) (sans
+[runtime S3C2400 autonome](../../../targets/gp32/runtime/README.fr.md) (sans
 gp32emu).
 
 ```sh
