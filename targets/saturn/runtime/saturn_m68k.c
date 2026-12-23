@@ -298,7 +298,7 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     COUNT(slices);
     START_CLOCK();
     load_core(s);
-    const uint32_t before = core->cycles;
+    uint32_t before = core->cycles;
     if (dbg()) { static uint8_t prev; if (s->state.sound[0x700] != prev) { fprintf(stderr, "snd68kr: f%llu cmd700=%02x seen cyc=%u\n", (unsigned long long)s->state.frame, s->state.sound[0x700], before); prev = s->state.sound[0x700]; } }
     /* Slice by slice, each cut at the next sample: the sound CPU runs to the sample, then the sample is made.
      * A whole slice ran past it before, so the order of a register write and a sample depended on how the master's
@@ -308,6 +308,7 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     if (want > (uint32_t)(snd_slice() / 1000000)) want = (uint32_t)(snd_slice() / 1000000);
     if (want > 256u - s->state.snd.sample_acc) want = 256u - s->state.snd.sample_acc;
     if (!want) want = 1;
+    before = core->cycles;   /* each turn owes its own cycles only: a long tick made the sound CPU pay for all the turns before */
     md_full_ext_run(core, want);
     const uint32_t run = core->cycles - before;   // whole instructions: the excess is owed by the next slice
     s->state.snd.budget -= (int64_t)run * 1000000;
