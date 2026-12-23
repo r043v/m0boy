@@ -17,18 +17,18 @@ static int measure(unsigned thumb, uint32_t instruction, unsigned wait, unsigned
         rom[size + i] = instruction >> (8 * i);
     }
     CHECK(gba_init(&g, bios, sizeof bios, rom, sizeof rom));
-    g.waitcnt = wait;
+    gba_waitcnt(&g, wait);
     g.cpu.r[15] = 0x08000000;
     g.cpu.r[13] = 0x03001000;
     g.cpu.r[0] = g.cpu.r[2] = 0x12345678;
     g.cpu.r[1] = 0xff;
     if (thumb) g.cpu.cpsr |= A4_T;
     CHECK(gba_step(&g) == A4_NEXT);
-    unsigned start = g.line_cycle;
+    unsigned start = gba_line_cycle(&g);
     CHECK(gba_step(&g) == A4_NEXT);
     CHECK(gba_step(&g) == A4_NEXT);
     unsigned sequential = (wait & 16 ? 2 : 3) * (size / 2);
-    CHECK(g.line_cycle - start == expected + sequential);
+    CHECK(gba_line_cycle(&g) - start == expected + sequential);
     return 0;
 }
 

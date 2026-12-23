@@ -2,38 +2,117 @@
 #define M0_GBA_BUS_H
 #include "../../common/runtime/armv4t_bus.h"
 
-typedef struct { uint16_t counter, reload, control, phase; } GbaTimer;
+/* Every date is the low half of the cycle count: dates are only compared to
+   others less than 2^31 cycles away. */
+enum { GBA_LINE = 1232, GBA_HBLANK = 1006, GBA_LINES = 228, GBA_FRAME = GBA_LINE * GBA_LINES };
+/* Why the run loop has to look at the machine before the next instruction. */
+enum { GBA_IRQ = 1, GBA_HALT = 2, GBA_VBLANK = 4 };
+enum { GBA_SAVE_NONE, GBA_SAVE_SRAM, GBA_SAVE_FLASH64, GBA_SAVE_FLASH128, GBA_SAVE_EEPROM };
+enum { GBA_AUDIO_RATE = 32768, GBA_AUDIO_CYCLES = 512, GBA_AUDIO_FRAMES = 2048 };
+
+typedef struct {
+    uint32_t start; /* date at which `counter` was right */
+    uint16_t counter, reload, control;
+} GbaTimer;
 typedef struct {
     uint32_t source, destination, read, write;
     uint16_t count, control;
 } GbaDma;
+typedef struct {
+    uint32_t phase, period;
+    uint16_t length, shadow, lfsr;
+    uint8_t on, step, volume, envelope, sweep;
+} GbaTone;
+typedef struct {
+    uint32_t at; /* date of the next output sample */
+    GbaTone tone[4];
+    uint8_t wave[2][16];
+    uint8_t sequencer, ticks;
+    uint8_t fifo_read[2], fifo_count[2];
+    int8_t fifo[2][32], sample[2];
+    unsigned count; /* stereo samples waiting for the host */
+    int16_t out[GBA_AUDIO_FRAMES][2];
+} GbaAudio;
 
 typedef struct {
-    GbaTimer timer[4];
-    GbaDma dma[4];
-    unsigned dma_active, dma_pending, halted;
-    uint16_t keys, keycnt, pixels[160][240];
     Armv4tState cpu;
+    uint32_t now, next;       /* current date, date of the next device event */
+    unsigned attention;
+    uint64_t steps, frames;
+    uint32_t last_fetch, next_fetch;
+    unsigned sequential, fetch_size;
+    uint32_t prefetch_at, prefetch_head;
+    unsigned prefetch_on, prefetch_count;
+    uint8_t cost[16][2][2];   /* region, word access, sequential */
+    uint16_t waitcnt;
     const uint8_t *bios, *rom;
     size_t rom_size;
+
+    uint32_t irq_at, lcd_at, sio_at;
+    unsigned irq_high, in_hblank, halted, sio_busy;
+    uint16_t ie, pending, ime;
+    GbaTimer timer[4];
+    GbaDma dma[4];
+    unsigned dma_level, dma_pending;
+    uint32_t dma_latch;
+    uint16_t keys, keycnt;
+    uint16_t dispcnt, green_swap, dispstat, vcount;
+    uint16_t io[0x110];       /* registers holding what was written */
+    int32_t affine[2][2];     /* current reference points of BG2 and BG3 */
+    uint8_t window_on[2], mosaic_line[2], mosaic_count[2];
+    uint32_t bios_latch, open_bus;
+
+    unsigned hle;             /* the BIOS services run in C */
+    uint32_t hle_missing;     /* services asked for and not provided, one bit each */
+    unsigned hle_lost;        /* the program left for an address of the BIOS */
+    unsigned save_kind, save_dirty, flash_state, flash_bank, flash_id;
+    unsigned eeprom_width, eeprom_count, eeprom_read;
+    uint64_t eeprom_bits;
+    uint32_t eeprom_address;
+    GbaAudio audio;
+
     uint8_t ewram[0x40000], iwram[0x8000];
     uint8_t palette[1024], vram[0x18000], oam[1024];
-    uint32_t bios_latch, open_bus;
-    uint16_t dispcnt, green_swap;
-    uint16_t dispstat, vcount, line_cycle;
-    uint16_t ie, pending, ime;
-    unsigned irq_age;
-    uint64_t bus_cycles, internal_cycles;
-    uint32_t last_fetch, next_fetch;
-    uint16_t waitcnt;
-    unsigned sequential;
+    uint8_t save[0x20000];
+    uint16_t pixels[160][240];
 } GbaBus;
 
-/* Images remain owned by the caller for the lifetime of the machine. */
+/* Images remain owned by the caller for the lifetime of the machine. Without
+   a BIOS image, its services run in C and the cartridge starts at once. */
 int gba_init(GbaBus *, const uint8_t *bios, size_t bios_size,
              const uint8_t *rom, size_t rom_size);
 int gba_access(void *, uint32_t, unsigned, unsigned, uint32_t *);
 void gba_keys(GbaBus *, unsigned pressed);
+void gba_waitcnt(GbaBus *, unsigned value);
+/* Let time pass without an instruction. */
 void gba_lcd_advance(GbaBus *, unsigned cycles);
+unsigned gba_line_cycle(const GbaBus *);
 Armv4tExit gba_step(GbaBus *);
+/* Run to the start of the next vertical blank. */
+void gba_run_frame(GbaBus *);
+size_t gba_save_size(const GbaBus *);
+
+/* Shared by the parts of the machine. */
+void gba_events(GbaBus *);
+void gba_irq_update(GbaBus *, uint32_t date);
+void gba_halt(GbaBus *, unsigned stop);
+uint32_t gba_io_read(GbaBus *, uint32_t, unsigned size);
+void gba_io_write(GbaBus *, uint32_t, unsigned size, uint32_t value);
+uint32_t gba_open_bus(GbaBus *);
+void gba_draw_line(GbaBus *);
+void gba_line_start(GbaBus *);
+void gba_audio_reset(GbaBus *);
+void gba_audio_sync(GbaBus *);
+void gba_audio_write(GbaBus *, unsigned offset, unsigned lanes);
+unsigned gba_audio_read(GbaBus *, unsigned offset);
+int gba_audio_overflow(GbaBus *, unsigned timer); /* mask of the FIFOs to refill */
+void gba_save_detect(GbaBus *);
+uint32_t gba_save_read(GbaBus *, uint32_t address);
+void gba_save_write(GbaBus *, uint32_t address, uint8_t value);
+int gba_eeprom_selected(const GbaBus *, uint32_t address);
+unsigned gba_eeprom_read(GbaBus *);
+void gba_eeprom_write(GbaBus *, unsigned bit);
+void gba_bios_boot(GbaBus *);
+int gba_bios_swi(void *, Armv4tState *, uint32_t number, uint32_t pc);
+Armv4tExit gba_bios_step(GbaBus *);
 #endif

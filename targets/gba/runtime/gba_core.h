@@ -1,0 +1,175 @@
+/* What an instruction does to the machine, shared by gba_step and by the
+   recompiled code: with a constant instruction the compiler folds the rest. */
+#ifndef M0_GBA_CORE_H
+#define M0_GBA_CORE_H
+#include "gba_bus.h"
+
+#if defined(__GNUC__)
+#define GBA_RARE(x) __builtin_expect(!!(x), 0)
+#define GBA_INLINE static inline __attribute__((always_inline))
+#else
+#define GBA_RARE(x) (x)
+#define GBA_INLINE static inline
+#endif
+
+GBA_INLINE uint32_t gba_load(const uint8_t *p, unsigned size)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (size == 4) { uint32_t v; memcpy(&v, p, 4); return v; }
+    if (size == 2) { uint16_t v; memcpy(&v, p, 2); return v; }
+    return *p;
+#else
+    uint32_t v = 0;
+    for (unsigned i = 0; i < size; ++i) v |= (uint32_t)p[i] << (8 * i);
+    return v;
+#endif
+}
+
+GBA_INLINE void gba_store(uint8_t *p, unsigned size, uint32_t v)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (size == 4) memcpy(p, &v, 4);
+    else if (size == 2) { uint16_t h = (uint16_t)v; memcpy(p, &h, 2); }
+    else *p = (uint8_t)v;
+#else
+    for (unsigned i = 0; i < size; ++i) p[i] = (uint8_t)(v >> (8 * i));
+#endif
+}
+
+GBA_INLINE void gba_advance(GbaBus *g, unsigned cycles)
+{
+    g->now += cycles;
+    if (GBA_RARE((int32_t)(g->now - g->next) >= 0)) gba_events(g);
+}
+
+GBA_INLINE int gba_in_cart(uint32_t a) { return a - 0x08000000u < 0x06000000u; }
+
+/* The Game Pak prefetch unit reads on while the cartridge bus is free and
+   holds up to eight halfwords. Its progress is only computed when asked. */
+static inline unsigned gba_prefetch(GbaBus *g, uint32_t a, unsigned size, unsigned seq)
+{
+    const uint8_t *cost = g->cost[a >> 24][0];
+    unsigned duty = cost[1], need = size / 2, cycles;
+    if (g->prefetch_on && a == g->prefetch_head) {
+        while (g->prefetch_count < 8 && g->now - g->prefetch_at >= duty) {
+            ++g->prefetch_count;
+            g->prefetch_at += duty;
+        }
+        if (g->prefetch_count == 8) g->prefetch_at = g->now;
+        if (g->prefetch_count >= need) {
+            g->prefetch_count -= need;
+            cycles = 1;
+        } else {
+            cycles = duty - (g->now - g->prefetch_at);
+            if (need - g->prefetch_count == 2) cycles += duty;
+            g->prefetch_count = 0;
+            g->prefetch_at = g->now + cycles;
+        }
+    } else {
+        cycles = g->cost[a >> 24][size >> 2][seq && (a & 0x1ffff)];
+        g->prefetch_on = 1;
+        g->prefetch_count = 0;
+        g->prefetch_at = g->now + cycles;
+    }
+    g->prefetch_head = a + size;
+    return cycles;
+}
+
+GBA_INLINE unsigned gba_fetch_cycles(GbaBus *g, uint32_t a, unsigned size, unsigned seq)
+{
+    if (a >= 0x10000000u) return 1;
+    if (gba_in_cart(a) && (g->waitcnt & 0x4000)) return gba_prefetch(g, a, size, seq);
+    return g->cost[a >> 24][size >> 2][seq && (a & 0x1ffff)];
+}
+
+/* The fetch issued while the instruction at `pc` executes. */
+GBA_INLINE void gba_fetch(GbaBus *g, uint32_t pc, unsigned size)
+{
+    unsigned cycles = gba_fetch_cycles(g, pc + 2 * size, size,
+                                       g->sequential && pc == g->next_fetch);
+    g->last_fetch = pc;
+    g->fetch_size = size;
+    g->next_fetch = pc + size;
+    g->sequential = 1;
+    gba_advance(g, cycles);
+}
+
+/* A taken branch drops the pipeline and fetches its two first instructions. */
+static inline void gba_refill(GbaBus *g)
+{
+    uint32_t pc = g->cpu.r[15];
+    unsigned size = g->cpu.cpsr & A4_T ? 2 : 4;
+    gba_advance(g, gba_fetch_cycles(g, pc, size, 0));
+    gba_advance(g, gba_fetch_cycles(g, pc + size, size, 1));
+    g->next_fetch = pc;
+    g->sequential = 1;
+}
+
+/* Data accesses of the program: the memories without side effects inline. */
+static inline int gba_memory(void *context, uint32_t address, unsigned size,
+                             unsigned flags, uint32_t *value)
+{
+    GbaBus *g = context;
+    uint32_t a = address & ~(size - 1u);
+    uint8_t *p;
+    unsigned cycles;
+    if (a >> 24 == 3) {
+        p = g->iwram + (a & 0x7fff);
+        cycles = 1;
+    } else if (a >> 24 == 2) {
+        p = g->ewram + (a & 0x3ffff);
+        cycles = size == 4 ? 6 : 3;
+    } else {
+        return gba_access(g, address, size, flags, value);
+    }
+    g->sequential = 0;
+    gba_advance(g, cycles);
+    if (flags & A4_WRITE) gba_store(p, size, *value);
+    else *value = gba_load(p, size);
+    return 1;
+}
+
+/* ARM7TDMI stops after each byte if the remaining bits are all sign extension
+   or zero. Unsigned long products only stop on zero. */
+static inline unsigned gba_multiply_cycles(uint32_t x, int sign)
+{
+    for (unsigned m = 1; m < 4; ++m) {
+        uint32_t mask = UINT32_MAX << (8 * m);
+        if (!(x & mask) || (sign && (x & mask) == mask)) return m;
+    }
+    return 4;
+}
+
+GBA_INLINE unsigned gba_arm_internal(const Armv4tState *cpu, Armv4tArm t)
+{
+    if (t.op <= A4_MVN) return t.rs != A4_NONE && armv4t_pass(t.cond, cpu->cpsr);
+    switch (t.op) {
+    case A4_MUL: case A4_MLA: case A4_UMULL: case A4_UMLAL: case A4_SMULL: case A4_SMLAL:
+        if (!armv4t_pass(t.cond, cpu->cpsr)) return 0;
+        return gba_multiply_cycles(cpu->r[t.rs], t.op != A4_UMULL && t.op != A4_UMLAL)
+             + (t.op >= A4_UMULL) + (t.op == A4_MLA || t.op == A4_UMLAL || t.op == A4_SMLAL);
+    case A4_LDR: case A4_LDRB: case A4_LDRH: case A4_LDRSB: case A4_LDRSH:
+    case A4_LDM: case A4_SWP: case A4_SWPB: return armv4t_pass(t.cond, cpu->cpsr);
+    default: return 0;
+    }
+}
+
+GBA_INLINE unsigned gba_thumb_internal(const Armv4tState *cpu, Armv4tThumb t)
+{
+    switch (t.op) {
+    case T4_MUL: return gba_multiply_cycles(cpu->r[t.rd], 1);
+    case T4_LSL_REG: case T4_LSR_REG: case T4_ASR_REG: case T4_ROR:
+    case T4_LDR: case T4_LDRB: case T4_LDRH: case T4_LDRSB: case T4_LDRSH:
+    case T4_LDM: case T4_POP: return 1;
+    default: return 0;
+    }
+}
+
+GBA_INLINE void gba_idle(GbaBus *g, uint32_t pc, unsigned cycles)
+{
+    gba_advance(g, cycles);
+    /* With Game Pak prefetch off, an idle cycle breaks the ROM burst.
+       Loads already broke it on the data transfer. */
+    if (gba_in_cart(pc) && !(g->waitcnt & 0x4000)) g->sequential = 0;
+}
+#endif

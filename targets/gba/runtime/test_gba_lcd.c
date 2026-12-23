@@ -20,11 +20,11 @@ int main(void)
     CHECK(put(4, 4, 0xffffa0ff));
     CHECK(g.dispstat == 0xa038 && !g.vcount);
     gba_lcd_advance(&g, 1004);
-    CHECK(g.line_cycle == 1005 && !g.pending);
+    CHECK(gba_line_cycle(&g) == 1005 && !g.pending);
     CHECK(gba_access(&g, 0x04000004, 2, 0, &v) && v == 0xa038);
-    CHECK(g.line_cycle == 1006 && g.pending == 2 && g.dispstat == 0xa03a);
+    CHECK(gba_line_cycle(&g) == 1006 && g.pending == 2 && g.dispstat == 0xa03a);
     gba_lcd_advance(&g, 226);
-    CHECK(g.line_cycle == 0 && g.vcount == 1 && g.dispstat == 0xa038);
+    CHECK(gba_line_cycle(&g) == 0 && g.vcount == 1 && g.dispstat == 0xa038);
     gba_lcd_advance(&g, 159 * 1232 - 1);
     CHECK(g.vcount == 159 && g.pending == 2);
     gba_lcd_advance(&g, 1);
@@ -39,7 +39,7 @@ int main(void)
     gba_lcd_advance(&g, 1);
     CHECK(g.vcount == 227 && !(g.dispstat & 1));
     gba_lcd_advance(&g, 1232);
-    CHECK(!g.vcount && !g.line_cycle);
+    CHECK(!g.vcount && !gba_line_cycle(&g));
     CHECK(put(0x202, 2, 7) && !g.pending);
     CHECK(put(5, 1, 0) && g.pending == 4);
     CHECK(put(0x202, 2, 4) && put(5, 1, 0) && !g.pending);
@@ -73,13 +73,13 @@ int main(void)
     g.ie = 2;
     g.ime = 1;
     gba_lcd_advance(&g, 1003);
-    CHECK(gba_step(&g) == A4_NEXT && g.pending == 2 && g.line_cycle == 1006);
-    CHECK(g.bus_cycles == 2 && g.internal_cycles == 1 && g.cpu.r[0] == 0x6808);
-    CHECK(gba_step(&g) == A4_NEXT && g.line_cycle == 1007);
-    CHECK(gba_step(&g) == A4_NEXT && g.line_cycle == 1008);
-    CHECK(gba_step(&g) == A4_TRAP && g.line_cycle == 1011 && g.bus_cycles == 7);
+    CHECK(gba_step(&g) == A4_NEXT && g.pending == 2 && gba_line_cycle(&g) == 1006);
+    CHECK(g.now == 1006 && g.cpu.r[0] == 0x6808);
+    CHECK(gba_step(&g) == A4_NEXT && gba_line_cycle(&g) == 1007);
+    CHECK(gba_step(&g) == A4_NEXT && gba_line_cycle(&g) == 1008);
+    CHECK(gba_step(&g) == A4_TRAP && gba_line_cycle(&g) == 1011);
     CHECK(g.cpu.r[14] == 0x0300000a && g.cpu.r[15] == 0x18);
-    CHECK(gba_step(&g) == A4_REDIRECT && g.line_cycle == 1014);
+    CHECK(gba_step(&g) == A4_REDIRECT && gba_line_cycle(&g) == 1014);
     CHECK(g.cpu.r[15] == 0x03000006 && (g.cpu.cpsr & A4_T));
 
     CHECK(gba_init(&g, bios, sizeof bios, cart, sizeof cart));
@@ -89,13 +89,13 @@ int main(void)
     g.ime = 1;
     g.cpu.cpsr &= ~A4_I;
     gba_lcd_advance(&g, 1007);
-    CHECK(g.irq_age == 1 && put(0x202, 2, 2));
-    CHECK(!g.irq_age && gba_step(&g) == A4_NEXT);
+    CHECK(g.irq_high && put(0x202, 2, 2));
+    CHECK(!g.irq_high && gba_step(&g) == A4_NEXT);
     gba_lcd_advance(&g, 1231);
-    CHECK(g.line_cycle == 1008 && gba_step(&g) == A4_TRAP);
+    CHECK(gba_line_cycle(&g) == 1008 && gba_step(&g) == A4_TRAP);
 
     CHECK(gba_init(&g, bios, sizeof bios, cart, sizeof cart));
     for (unsigned i = 0; i < 280896; ++i) gba_lcd_advance(&g, 1);
-    CHECK(!g.vcount && !g.line_cycle && !g.pending && g.dispstat == 4);
+    CHECK(!g.vcount && !gba_line_cycle(&g) && !g.pending && g.dispstat == 4);
     return 0;
 }
