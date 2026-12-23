@@ -207,6 +207,9 @@ recompilateur.
   recompilateur ne replie plus les constantes ROM d'une cartouche S-DD1.
   Vérifié sur Star Ocean : la VRAM à la trame 1800 diffère de la référence
   bsnes de 53 octets sur 65 536, et l'écran n'est plus noir.
+  Réécriture du 23 décembre 2026 comparée à la version précédente : sur les
+  12 000 premières trames du film Star Ocean 493M, WRAM, VRAM, A-RAM, OAM,
+  CGRAM et registres S-CPU, S-SMP et S-DSP sont identiques à chaque trame.
 - **Timing du bus** : le DMA général et le HDMA volent leur temps de bus au
   CPU, compté en cycles maîtres (DMA : 18 de démarrage, 8 par canal, 8 par
   octet ; HDMA : 18 par ligne, 8 par canal, 8 par octet, 16 par pointeur
