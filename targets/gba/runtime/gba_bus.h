@@ -7,6 +7,9 @@ typedef struct {
     const uint8_t *bios, *rom;
     size_t rom_size;
     uint8_t ewram[0x40000], iwram[0x8000];
+    uint8_t palette[1024], vram[0x18000], oam[1024];
+    uint32_t bios_latch, open_bus;
+    uint16_t dispcnt, green_swap;
     uint64_t bus_cycles;
     uint32_t last_fetch, next_fetch;
     uint16_t waitcnt;
