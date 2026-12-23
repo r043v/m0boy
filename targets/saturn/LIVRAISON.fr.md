@@ -98,7 +98,8 @@ profil PGO de Linux soit relu). SDL2, Opus et winpthread sont liés statiquement
 - `SATURN_TICK_PADS` (réglage du film, qui utilise `fork`) n'existe pas sous Windows.
 
 Vérifié sous Wine seulement : film NiGHTS entier identique au binaire Linux trame par trame,
-satpack et `.cue` lus, fenêtre ouverte avec un Vulkan logiciel. Restent à vérifier : un vrai
+satpack et `.cue` lus, fenêtre ouverte avec un Vulkan logiciel. Film NiGHTS complet (69 110 trames)
+identique à celui du binaire Linux. Restent à vérifier : un vrai
 Windows, le repli sans Vulkan, l'ouverture d'un `.chd`.
 
 ## Pour le code
