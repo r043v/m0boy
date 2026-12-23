@@ -838,6 +838,7 @@ static void vdp1_exchange(Saturn *s)
 
 static void frame_end(Saturn *s)
 {
+    saturn_sound_settle(s);
     s->state.frame++;
     s->view.collecting = 0;
     {   // diagnostic: DEEPEEL_SAT_FRLOG=1 prints the master clock at every frame end

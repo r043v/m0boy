@@ -69,6 +69,8 @@ void saturn_hle_sound_mix(Saturn *runtime);
 /* The sound CPU starts: whose program is it?  The synthesis stands in for the driver of the BIOS only; the mailboxes it
  * reads are plain data of any other program. */
 void saturn_hle_sound_started(Saturn *runtime);
+/* 1 while the synthesis plays: it then writes the voices between any two samples. */
+int saturn_hle_sound_synthesis(const Saturn *runtime);
 int saturn_hle_sound_dsp(Saturn *runtime, int *left, int *right);
 /* 0 once the guest entry has started; otherwise the current generated boot phase. */
 SaturnHleBootPhase saturn_hle_boot_phase(const Saturn *runtime);

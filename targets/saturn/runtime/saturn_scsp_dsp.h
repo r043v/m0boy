@@ -31,8 +31,10 @@ typedef struct {
 } SaturnScspDsp;
 
 void saturn_scsp_dsp_reset(SaturnScspDsp *d);
-/* Add one SCSP slot output to MIXS[sel] at the IMXL attenuation. */
-void saturn_scsp_dsp_add_mix(SaturnScspDsp *d, unsigned sel, int32_t sample, unsigned mxl);
+/* Add the output of one SCSP slot to MIXS[sel] at the IMXL attenuation, over `count` samples. */
+void saturn_scsp_dsp_add_mix(int32_t (*mixs)[16], unsigned sel, const int16_t *sample, unsigned mxl, unsigned count);
+/* `count` samples at once, the program being constant: MIXS come from mixs[k], EXTS from exts[k]; efreg[k] gets the outputs. */
+void saturn_scsp_dsp_block(void *saturn, int32_t (*mixs)[16], int16_t (*exts)[2], int16_t (*efreg)[16], unsigned count);
 /* Run one 44.1 kHz sample: 128 program steps, ring accesses and MIXS reset. */
 void saturn_scsp_dsp_step(void *saturn);
 

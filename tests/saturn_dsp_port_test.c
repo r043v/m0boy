@@ -38,9 +38,9 @@ int main(void)
         b->state.scsp_dsp = a->state.scsp_dsp;
         for (unsigned n = 0; n < 3000; n++) {
             for (unsigned k = 0; k < 16; k++) {
-                const int32_t v = (int16_t)NEXT;
-                saturn_scsp_dsp_add_mix(&a->state.scsp_dsp, k, v, 7);
-                saturn_scsp_dsp_add_mix(&b->state.scsp_dsp, k, v, 7);
+                const int16_t v = (int16_t)NEXT;
+                saturn_scsp_dsp_add_mix(&a->state.scsp_dsp.mixs, k, &v, 7, 1);
+                saturn_scsp_dsp_add_mix(&b->state.scsp_dsp.mixs, k, &v, 7, 1);
             }
             saturn_scsp_dsp_step(a);
             saturn_dsp_code[p].run(b, &b->state.scsp_dsp);

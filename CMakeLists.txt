@@ -250,6 +250,10 @@ if(BUILD_TESTS)
     add_executable(saturn_mix_test tests/saturn_mix_test.c)
     target_link_libraries(saturn_mix_test PRIVATE m0boy_saturn_runtime)
     add_test(NAME saturn_mix COMMAND saturn_mix_test)
+    # the voices rendered by blocks against one sample at a time
+    add_executable(saturn_voice_test tests/saturn_voice_test.c)
+    target_link_libraries(saturn_voice_test PRIVATE m0boy_saturn_runtime)
+    add_test(NAME saturn_voice COMMAND saturn_voice_test)
     if(TARGET saturn_pack)
         # a made-up disc compressed, read back, played, damaged
         add_executable(saturn_pack_test tests/saturn_pack_test.c)

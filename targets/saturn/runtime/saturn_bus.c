@@ -194,6 +194,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
     // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
     // a game that reads 0 there believes a NetLink modem is plugged in and waits for it.
     if (!offset) { const uint32_t a = saturn_physical(addr); if (backup_cart() && a - 0x04000000u < 0x01000000u) return backup_read(a); return a - 0x02000000u < 0x03000000u || a - 0x05800000u < 0x00100000u ? 0xff : 0; }
+    if (offset - offsetof(SaturnStateDump, sound) < sizeof s->state.sound + sizeof s->state.scsp) saturn_sound_settle((Saturn *)s);
     if (s->state.in_slave && offset - HASH_ONCHIP < 0x200u) return s->sh->onchip[offset - HASH_ONCHIP];
     return *hash_to_live(s, offset);
 }
@@ -285,6 +286,7 @@ int saturn_copy_block(Saturn *s, uint32_t dst, uint32_t src, uint32_t count)
     const uint8_t *from = copy_target(s, src, count);
     uint8_t *to = copy_target(s, dst, count);
     if (!from || !to || from < wram || from >= wram_end || (from < to + count && to < from + count)) return 0;
+    if (to >= s->state.sound && to < s->state.sound + sizeof s->state.sound) saturn_sound_settle(s);
     if (to >= s->state.vdp2 && to < s->state.vdp2 + sizeof s->state.vdp2) {
         copy_shown(s, to, offsetof(SaturnStateDump, vdp2) + (size_t)(to - s->state.vdp2), from, count);
         return 1;
@@ -372,6 +374,7 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
             fprintf(stderr, "v2w f=%llu reg=%03zx val=%02x vcnt=%u hcnt=%u pc=%08x\n", (unsigned long long)s->state.frame, reg, value,
                     ((unsigned)s->state.vdp2_regs[10] << 8) | s->state.vdp2_regs[11], ((unsigned)s->state.vdp2_regs[8] << 8) | s->state.vdp2_regs[9], s->sh->cpu.pc);
     }
+    if (offset - offsetof(SaturnStateDump, sound) < sizeof s->state.sound + sizeof s->state.scsp) saturn_sound_settle(s);
     store_bus_byte(s, offset, value);
     // Both physical banks receive writes in 1024-color RGB555 mode.
     // A later RAMCTL mode change can expose the two banks independently.
@@ -387,6 +390,7 @@ void saturn_state_dump(const Saturn *s, SaturnStateDump *out)
 {
     const SaturnState *st = &s->state;
     memset(out, 0, sizeof *out);
+    saturn_sound_settle((Saturn *)s);
     saturn_vdp1_wait(s, 0); saturn_vdp1_wait(s, 1);
     // the two SH-2s: the 8abee05 layout kept the master's context, on-chip block, interrupts and timer phases
     // at the top of the state, the slave's in `slave`, and the bus deadlines and the caches in per-CPU arrays

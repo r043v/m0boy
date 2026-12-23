@@ -280,6 +280,11 @@ void saturn_hle_sound_started(Saturn *s)
     h->synth_mask = 0;
 }
 
+int saturn_hle_sound_synthesis(const Saturn *s)
+{
+    return s->hle && !s->hle->game_sound && saturn_hle_active(s);
+}
+
 int saturn_hle_sound_boot_state(Saturn *s, SaturnHle *h)
 {
     uint8_t *ram = s->state.sound;

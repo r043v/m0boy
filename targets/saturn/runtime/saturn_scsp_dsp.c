@@ -11,19 +11,19 @@ void saturn_scsp_dsp_reset(SaturnScspDsp *d)
     if (d) memset(d, 0, sizeof *d);
 }
 
-void saturn_scsp_dsp_add_mix(SaturnScspDsp *d, unsigned sel, int32_t sample, unsigned mxl)
+void saturn_scsp_dsp_add_mix(int32_t (*mixs)[16], unsigned sel, const int16_t *sample, unsigned mxl, unsigned count)
 {
-    if (!d || sel >= 16u || !mxl) return;
+    if (sel >= 16u || !mxl) return;
     if (mxl > 7u) mxl = 7u;
     /* MIXS is a signed 20-bit stack.  The slot sample is 16-bit PCM and the
        IMXL table is 2^(mxl-7); MIXS holds the sample in the upper 16 bits of
        the 20-bit stack, matching the DSP's MIXS<<4 conversion to 24 bits. */
-    int32_t scaled = (sample * (1 << mxl)) / 128;
-    scaled <<= 4;
-    int32_t sum = d->mixs[sel] + scaled;
-    if (sum > 0x7ffff) sum = 0x7ffff;
-    if (sum < -0x80000) sum = -0x80000;
-    d->mixs[sel] = sum;
+    for (unsigned k = 0; k < count; k++) {
+        int32_t sum = mixs[k][sel] + (sample[k] * (1 << mxl)) / 128 * 16;
+        if (sum > 0x7ffff) sum = 0x7ffff;
+        if (sum < -0x80000) sum = -0x80000;
+        mixs[k][sel] = sum;
+    }
 }
 
 /* The program decoded once and kept until its 1 KiB changes: a pure function of the register bytes, so it is no
@@ -63,12 +63,8 @@ static void dsp_run_sample(Saturn *s, SaturnScspDsp *d, const DspProgram *progra
     dsp_end(d, &r);
 }
 
-void saturn_scsp_dsp_step(void *saturn)
+static void dsp_sample(Saturn *s, SaturnScspDsp *d, DspProgram *program)
 {
-    Saturn *s = saturn;
-    if (!s) return;
-    SaturnScspDsp *d = &s->state.scsp_dsp;
-    DspProgram *program = dsp_program(s);
 #ifdef SATURN_DSP_COMPILED
     if (program->run) { program->run(s, d); return; }
     /* a driver writes its program word by word while samples go by: only one that stays is worth compiling */
@@ -79,5 +75,24 @@ void saturn_scsp_dsp_step(void *saturn)
     else {
         d->mdec_ct--;
         memset(d->mixs, 0, sizeof d->mixs);
+    }
+}
+
+void saturn_scsp_dsp_step(void *saturn)
+{
+    Saturn *s = saturn;
+    if (s) dsp_sample(s, &s->state.scsp_dsp, dsp_program(s));
+}
+
+void saturn_scsp_dsp_block(void *saturn, int32_t (*mixs)[16], int16_t (*exts)[2], int16_t (*efreg)[16], unsigned count)
+{
+    Saturn *s = saturn;
+    SaturnScspDsp *d = &s->state.scsp_dsp;
+    DspProgram *const program = dsp_program(s);
+    for (unsigned k = 0; k < count; k++) {
+        memcpy(d->mixs, mixs[k], sizeof d->mixs);
+        memcpy(d->exts, exts[k], sizeof d->exts);
+        dsp_sample(s, d, program);
+        memcpy(efreg[k], d->efreg, sizeof d->efreg);
     }
 }

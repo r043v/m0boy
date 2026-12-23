@@ -37,7 +37,10 @@ typedef struct {
 
 void saturn_scsp_sound_key_on(void *saturn, unsigned slot);
 void saturn_scsp_sound_key_off(void *saturn, unsigned slot);
-/* Advance all 32 slots by one 44.1 kHz sample (EG, PG/loops, sources, SOUS). */
-void saturn_scsp_sound_sample(void *saturn);
+/* The most samples rendered at once (saturn.h: sound_due). */
+#define SATURN_SOUND_BLOCK 32u
+/* Advance the 32 slots by `count` samples at 44.1 kHz (EG, PG/loops, sources, SOUS), their registers being constant over the
+   block.  Returns the slots that played; out[n] is written for those only. */
+uint32_t saturn_scsp_sound_render(void *saturn, int16_t out[32][SATURN_SOUND_BLOCK], unsigned count);
 
 #endif

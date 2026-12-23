@@ -175,14 +175,6 @@ void saturn_scsp_sound_key_off(void *saturn, unsigned n)
         st->eg_state = SCSP_EG_RELEASE;
 }
 
-static int16_t sous_read(unsigned code, unsigned current,
-                         const int16_t *last, const int16_t *prev)
-{
-    const unsigned target = (current + (code & 0x1fu)) & 31u;
-    const int latest = (code >= 0x1cu && code <= 0x3bu);
-    return latest ? last[target] : prev[target];
-}
-
 static int pcm_at(Saturn *s, unsigned sa, unsigned lsa, unsigned lea,
                   unsigned lpctl, unsigned pcm8, unsigned sbctl, int64_t idx)
 {
@@ -250,18 +242,9 @@ static void slot_decode(SlotRegs *r, const uint8_t *sl)
     r->inc = oct >= 0 ? (1024u + fns) << oct : (1024u + fns) >> -oct;
 }
 
-static inline int source_pcm(Saturn *s, unsigned n, const SlotRegs *r, const int16_t *old_last, const int16_t *old_prev, uint32_t phase)
+/* Two samples at a read phase, linearly interpolated. */
+static inline __attribute__((always_inline)) int source_pcm(Saturn *s, const SlotRegs *r, int64_t read_phase)
 {
-    int64_t read_phase = (int64_t)phase;
-    if (r->mdl >= 5u) {
-        const int xd = sous_read(r->mdxsl, n, old_last, old_prev);
-        const int yd = sous_read(r->mdysl, n, old_last, old_prev);
-        const int zd = (xd + yd) / 2;
-        const uint32_t shift = 32u << (r->mdl - 5u);
-        /* ZD*shift/32768 samples, converted to the 1/1024 phase units
-           with the fractional part kept for linear interpolation. */
-        read_phase += ((int64_t)zd * (int64_t)shift) >> 5;
-    }
     if (read_phase < 0) read_phase = 0;
     const int64_t idx = read_phase >> 10;
     const unsigned frac = (unsigned)(read_phase & 0x3ff);
@@ -290,129 +273,100 @@ static inline int source_pcm(Saturn *s, unsigned n, const SlotRegs *r, const int
     return (a * (int)(1024u - frac) + b * (int)frac) >> 10;
 }
 
-void saturn_scsp_sound_sample(void *saturn)
+/* What the voices play in a block.  last/prev[n][k] are the two outputs of voice n that a modulated voice reads at sample k;
+   sample k itself lands in last[n][k + 1]. */
+typedef struct { int16_t last[32][SATURN_SOUND_BLOCK + 1], prev[32][SATURN_SOUND_BLOCK + 1]; } SlotBlock;
+
+/* The voices a voice listens to (MDL 5 and up), itself left out. */
+static uint32_t slot_sources(const SlotRegs *r, unsigned n)
 {
-    static _Thread_local SlotRegs decoded[32];
-    Saturn *s = saturn;
-    if (!s) return;
-    /* what the voices played before, for those modulated by another (MDL 5 and up) */
-    int16_t old_last[32], old_prev[32];
-    int modulated = 0;
-    for (uint32_t on = s->state.snd.slot_on; on && !modulated; on &= on - 1u)
-        modulated = s->state.scsp[(unsigned)__builtin_ctz(on) * 0x20u + 14u] >= 0x50u;
-    if (modulated)
-        for (unsigned n = 0; n < 32u; n++) {
-            old_last[n] = s->state.scsp_snd.slot[n].hist_last;
-            old_prev[n] = s->state.scsp_snd.slot[n].hist_prev;
-        }
+    if (r->mdl < 5u || r->ssctl) return 0;
+    return (1u << ((n + r->mdxsl) & 31u) | 1u << ((n + r->mdysl) & 31u)) & ~(1u << n);
+}
 
-    for (unsigned n = 0; n < 32u; n++) {
-        SaturnScspSlot *st = &s->state.scsp_snd.slot[n];
-        if (!st->active && !(s->state.snd.slot_on >> n & 1u) && !(st->sample | st->hist_last | st->hist_prev)) continue;
-        const int requested = (s->state.snd.slot_on >> n) & 1u;
-        if (requested && !st->active) {
-            /* HLE synthesis writes slot_on directly; start the slot lazily. */
-            slot_trigger_on(s, n);
-        } else if (!requested && st->active) {
-            slot_stop(s, n);
-        }
-        if (!st->active) {
-            st->sample = 0;
-            st->hist_last = 0;
-            st->hist_prev = 0;
-            continue;
-        }
+static inline const int16_t *sous_row(const SlotBlock *b, unsigned code, unsigned n)
+{
+    const unsigned target = (n + code) & 31u;
+    return code >= 0x1cu && code <= 0x3bu ? b->last[target] : b->prev[target];
+}
 
-        const uint8_t *sl = s->state.scsp + n * 0x20u;
-        SlotRegs *const r = &decoded[n];
-        if (!r->valid || memcmp(r->bytes, sl, sizeof r->bytes)) slot_decode(r, sl);
-        const unsigned lpctl = r->lpctl, lsa = r->lsa, lea = r->lea, ssctl = r->ssctl, sdir = r->sdir;
+/* Samples from..to-1 of one voice.  `fm` and `lfo` are constants at each call: the plain voice carries neither. */
+static inline __attribute__((always_inline)) void slot_run(Saturn *s, unsigned n, const SlotRegs *r, SlotBlock *b, unsigned from, unsigned to,
+                                                          const int fm, const int lfo)
+{
+    SaturnScspSlot *const st = &s->state.scsp_snd.slot[n];
+    int16_t *const out = b->last[n], *const before = b->prev[n];
+    const int16_t *const xd = sous_row(b, r->mdxsl, n), *const yd = sous_row(b, r->mdysl, n);
+    const int shift = fm ? 32 << (r->mdl - 5u) : 0;
+    const unsigned lpctl = r->lpctl, lsa = r->lsa, lea = r->lea, sdir = r->sdir;
+    uint32_t eg_total = ((uint32_t)st->eg_atten << 16) | st->eg_frac, pos = s->state.snd.slot_pos[n], lfo_phase = st->lfo_phase;
+    uint16_t lfo_noise = st->lfo_noise;
+    unsigned eg_state = st->eg_state;
+    int16_t last = st->hist_last;
+    int over = 0;
+    unsigned k = from;
 
-        /* Slot LFO: optional LFORE reset, phase accumulator and waveforms. */
-        if (r->lfore) {
-            st->lfo_phase = 0;
-        } else {
-            st->lfo_phase += r->lfo_inc;
-        }
-        {
-            uint16_t l = st->lfo_noise;
-            l = (uint16_t)((l >> 1) ^ ((l & 1u) ? 0xb400u : 0u));
-            if (!l) l = (uint16_t)(0x5a5au ^ (n * 0x9e37u));
-            st->lfo_noise = l;
-        }
-        /* the waves are read below only, by a voice that uses them */
-        if (r->alfos) st->lfo_am = lfo_am_wave(r->alfows, st->lfo_phase, st->lfo_noise);
-        if (r->plfos) st->lfo_pm = lfo_pm_wave(r->plfows, st->lfo_phase, st->lfo_noise);
+    for (; k < to; k++) {
+        /* Slot LFO: optional LFORE reset, phase accumulator and waveforms, read only by a voice that uses them. */
+        lfo_phase = r->lfore ? 0 : lfo_phase + r->lfo_inc;
+        lfo_noise = (uint16_t)((lfo_noise >> 1) ^ (-(lfo_noise & 1u) & 0xb400u));
+        if (!lfo_noise) lfo_noise = (uint16_t)(0x5a5au ^ (n * 0x9e37u));
+        if (lfo && r->alfos) st->lfo_am = lfo_am_wave(r->alfows, lfo_phase, lfo_noise);
+        if (lfo && r->plfos) st->lfo_pm = lfo_pm_wave(r->plfows, lfo_phase, lfo_noise);
 
         /* Envelope generator update: attack -> decay1 -> decay2 -> release. */
-        uint32_t eg_total = ((uint32_t)st->eg_atten << 16) | st->eg_frac;
-        if (st->eg_state == SCSP_EG_ATTACK) {
+        if (eg_state == SCSP_EG_DECAY2) {
+            eg_total += r->decay2;
+            if (eg_total > EG_MAX) eg_total = EG_MAX;
+        } else if (eg_state == SCSP_EG_RELEASE) {
+            eg_total += r->release;
+            if (eg_total >= EG_MAX) { eg_total = EG_MAX; over = 1; break; }
+        } else if (eg_state == SCSP_EG_ATTACK) {
             if (r->attack == 0xffffffffu) eg_total = 0;
             else if (r->attack) eg_total -= (uint32_t)(((uint64_t)eg_total * r->attack) >> 32);
             if (eg_total < 65536u) eg_total = 0;
             /* LPSLNK: decay 1 waits for the loop start, and only for it */
-            if (r->lpslnk ? (s->state.snd.slot_pos[n] >> 10) >= lsa : !eg_total) st->eg_state = SCSP_EG_DECAY1;
-        } else if (st->eg_state == SCSP_EG_DECAY1) {
-            if (eg_total <= r->dl) {
-                eg_total += r->decay1;
-                if (eg_total >= r->dl) { eg_total = r->dl; st->eg_state = SCSP_EG_DECAY2; }
-            } else {   /* a linked loop start came late: the level is past DL and only fades */
-                eg_total += r->decay1;
-                if (eg_total > EG_MAX) eg_total = EG_MAX;
-            }
-        } else if (st->eg_state == SCSP_EG_DECAY2) {
-            eg_total += r->decay2;
-            if (eg_total > EG_MAX) eg_total = EG_MAX;
-        } else if (st->eg_state == SCSP_EG_RELEASE) {
-            eg_total += r->release;
-            if (eg_total >= EG_MAX) {
-                st->eg_atten = 0x3ffu;
-                st->eg_frac = 0;
-                slot_stop(s, n);
-                continue;
-            }
+            if (r->lpslnk ? (pos >> 10) >= lsa : !eg_total) eg_state = SCSP_EG_DECAY1;
+        } else if (eg_state == SCSP_EG_DECAY1) {
+            const int late = eg_total > r->dl;   /* a linked loop start came late: the level is past DL and only fades */
+            eg_total += r->decay1;
+            if (late) { if (eg_total > EG_MAX) eg_total = EG_MAX; }
+            else if (eg_total >= r->dl) { eg_total = r->dl; eg_state = SCSP_EG_DECAY2; }
         }
-        st->eg_atten = (uint16_t)(eg_total >> 16);
-        st->eg_frac = (uint16_t)eg_total;
 
         /* a voice whose envelope has faded out: whatever it reads is multiplied by zero (LFO only attenuates more) */
-        const int faded = !sdir && st->eg_atten >= 1023u && !(r->eghold && st->eg_state == SCSP_EG_ATTACK);
-        int value = 0;
-        if (ssctl == 0u && !faded) {
-            value = source_pcm(s, n, r, old_last, old_prev, s->state.snd.slot_pos[n]);
-        } else if (ssctl == 1u) {
+        const int held = r->eghold && eg_state == SCSP_EG_ATTACK;
+        int value = 0;                                    /* SSCTL 2 = internal zero, 3 reserved */
+        if (r->ssctl == 0u && (sdir || held || (eg_total >> 16) < 1023u)) {
+            /* ZD*shift/32768 samples, converted to the 1/1024 phase units
+               with the fractional part kept for linear interpolation. */
+            value = source_pcm(s, r, fm ? (int64_t)pos + (((int64_t)((xd[k] + yd[k]) / 2) * shift) >> 5) : (int64_t)pos);
+        } else if (r->ssctl == 1u) {
             uint16_t l = st->noise;
             l = (uint16_t)((l >> 1) ^ ((l & 1u) ? 0xb400u : 0u));
             if (!l) l = (uint16_t)(0xace1u ^ n);
             st->noise = l;
             value = (int)(int16_t)l;
-        } else {
-            value = 0;          /* SSCTL 2 = internal zero, 3 reserved */
         }
-
         if (!sdir) {
             value = gain_apply(value, r->tl_gain);
-            /* EGHOLD: the attack lasts as long, at full level */
-            unsigned atten = r->eghold && st->eg_state == SCSP_EG_ATTACK ? 0u : st->eg_atten;
-            if (r->alfos) {
-                const unsigned add = ((unsigned)st->lfo_am * alfo_steps[r->alfos]) >> 8;
-                atten += add;
+            unsigned atten = held ? 0u : eg_total >> 16;   /* EGHOLD: the attack lasts as long, at full level */
+            if (lfo && r->alfos) {
+                atten += ((unsigned)st->lfo_am * alfo_steps[r->alfos]) >> 8;
                 if (atten > 0x3ffu) atten = 0x3ffu;
             }
             value = gain_apply(value, eg_gain[atten]);
         }
-        st->sample = (int16_t)value;
-        st->hist_prev = st->hist_last;
-        st->hist_last = st->sample;
+        before[k + 1u] = last;
+        out[k + 1u] = last = (int16_t)value;
 
         /* Phase generator advance and loop control. */
         uint32_t inc = r->inc;
-        if (r->plfos) {
+        if (lfo && r->plfos) {
             const int64_t delta = ((int64_t)inc * (int64_t)st->lfo_pm * plfo_q16[r->plfos]) >> 23;
             const int64_t mod = (int64_t)inc + delta;
             inc = mod > 0 ? (uint32_t)mod : 1u;
         }
-        uint32_t pos = s->state.snd.slot_pos[n];
         if (lpctl >= 2u && st->reverse) {
             pos = pos > inc ? pos - inc : 0;
             if (lea > lsa && pos <= (lsa << 10)) {
@@ -431,13 +385,14 @@ void saturn_scsp_sound_sample(void *saturn)
                        (NiGHTS: 544 such replays in 9000 frames), while a driver that wants it again writes it again.
                        Inferred from that, the manual does not say it. */
                     s->state.scsp[n * 0x20u] &= (uint8_t)~0x08u;
-                    slot_stop(s, n);
-                    continue;
+                    pos -= inc;   /* the monitor keeps the last address played */
+                    over = 1;
+                    break;
                 }
                 if (lpctl >= 2u) {
                     st->reverse = 1;
-                    const uint32_t over = pos - (lea << 10);
-                    pos = (lea << 10) > over ? (lea << 10) - over : lsa << 10;
+                    const uint32_t past = pos - (lea << 10);
+                    pos = (lea << 10) > past ? (lea << 10) - past : lsa << 10;
                     if (pos < (lsa << 10)) pos = lsa << 10;
                 } else {
                     const uint32_t span = (lea > lsa ? lea - lsa : 1u) << 10;
@@ -445,6 +400,80 @@ void saturn_scsp_sound_sample(void *saturn)
                 }
             }
         }
-        s->state.snd.slot_pos[n] = pos;
     }
+    st->eg_atten = (uint16_t)(eg_total >> 16);
+    st->eg_frac = (uint16_t)eg_total;
+    st->eg_state = (uint8_t)eg_state;
+    st->lfo_phase = lfo_phase;
+    st->lfo_noise = lfo_noise;
+    s->state.snd.slot_pos[n] = pos;
+    if (over) {
+        slot_stop(s, n);
+        for (; k < to; k++) out[k + 1u] = before[k + 1u] = 0;
+        return;
+    }
+    st->sample = st->hist_last = last;
+    st->hist_prev = before[to];
+}
+
+static void slot_render(Saturn *s, unsigned n, const SlotRegs *r, SlotBlock *b, unsigned from, unsigned to)
+{
+    if (!s->state.scsp_snd.slot[n].active) {   /* stopped earlier in a block cut by sample */
+        for (unsigned k = from; k < to; k++) b->last[n][k + 1u] = b->prev[n][k + 1u] = 0;
+        return;
+    }
+    if (r->mdl >= 5u) slot_run(s, n, r, b, from, to, 1, 1);
+    else if (r->alfos | r->plfos) slot_run(s, n, r, b, from, to, 0, 1);
+    else slot_run(s, n, r, b, from, to, 0, 0);
+}
+
+uint32_t saturn_scsp_sound_render(void *saturn, int16_t out[32][SATURN_SOUND_BLOCK], unsigned count)
+{
+    static _Thread_local SlotRegs decoded[32];
+    static _Thread_local SlotBlock b;
+    Saturn *s = saturn;
+    uint32_t playing = 0, heard = 0;
+    for (unsigned n = 0; n < 32u; n++) {
+        SaturnScspSlot *const st = &s->state.scsp_snd.slot[n];
+        const int requested = s->state.snd.slot_on >> n & 1u;
+        b.last[n][0] = st->hist_last;
+        b.prev[n][0] = st->hist_prev;
+        if (requested && !st->active) slot_trigger_on(s, n);   /* the HLE synthesis writes slot_on directly */
+        else if (!requested && st->active) slot_stop(s, n);
+        if (st->active) {
+            const uint8_t *const sl = s->state.scsp + n * 0x20u;
+            if (!decoded[n].valid || memcmp(decoded[n].bytes, sl, sizeof decoded[n].bytes)) slot_decode(&decoded[n], sl);
+            playing |= 1u << n;
+            heard |= slot_sources(&decoded[n], n);
+        } else
+            st->sample = st->hist_last = st->hist_prev = 0;
+    }
+    for (uint32_t idle = heard & ~playing; idle; idle &= idle - 1u) {
+        const unsigned n = (unsigned)__builtin_ctz(idle);
+        memset(b.last[n] + 1, 0, count * sizeof b.last[n][0]);
+        memset(b.prev[n] + 1, 0, count * sizeof b.prev[n][0]);
+    }
+    /* a voice goes after those it listens to; voices that listen to each other go sample by sample */
+    for (uint32_t left = playing; left;) {
+        uint32_t ready = 0;
+        for (uint32_t m = left; m; m &= m - 1u) {
+            const unsigned n = (unsigned)__builtin_ctz(m);
+            if (slot_sources(&decoded[n], n) & left) continue;
+            slot_render(s, n, &decoded[n], &b, 0, count);
+            left &= ~(1u << n);
+            ready = 1;
+        }
+        if (ready) continue;
+        for (unsigned k = 0; k < count; k++)
+            for (uint32_t m = left; m; m &= m - 1u) {
+                const unsigned n = (unsigned)__builtin_ctz(m);
+                slot_render(s, n, &decoded[n], &b, k, k + 1u);
+            }
+        left = 0;
+    }
+    for (uint32_t m = playing; m; m &= m - 1u) {
+        const unsigned n = (unsigned)__builtin_ctz(m);
+        memcpy(out[n], b.last[n] + 1, count * sizeof out[n][0]);
+    }
+    return playing;
 }

@@ -453,6 +453,7 @@ typedef struct {
         uint8_t head, count, playing;
         uint16_t at;
     } cdda;
+    struct { int16_t cd[SATURN_SOUND_BLOCK][2]; unsigned count; } sound_due;   // samples whose time has passed, not rendered yet
     int (*draw_vdp1)(void *user, const uint8_t *vram, unsigned buffer);
     void (*access_vdp1)(void *user, unsigned buffer, SaturnVdp1Access access);
     void (*processing)(void *user, const SaturnProcEvent *event);
@@ -603,6 +604,10 @@ int saturn_copy_block(Saturn *s, uint32_t dst, uint32_t src, uint32_t count);
 void saturn_port_ram_changed(Saturn *s, uint32_t offset, uint32_t bytes);   /* a device wrote the work RAM */
 #endif
 uint32_t saturn_next_event(const Saturn *s);   /* cycles to the next device event */
+/* Render the sound samples due.  Before changing what they read (SCSP registers, sound RAM), before reading what they
+ * write, and before the state is copied. */
+void saturn_sound_render(Saturn *s);
+static inline void saturn_sound_settle(Saturn *s) { if (s->sound_due.count) saturn_sound_render(s); }
 void saturn_flush(Saturn *s);   /* tick the devices for the cycles still owed (call before reading device time or the state) */
 void saturn_ici(Saturn *s, int to_slave);   /* FRT input capture of the master (0, written at $01800000) / slave (1, written at $01000000) */
 int saturn_step_branch(Saturn *s, int alternate);

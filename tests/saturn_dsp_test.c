@@ -321,10 +321,10 @@ int main(int argc, char **argv)
         memcpy(reference->state.scsp, regs, sizeof fast->state.scsp);
         for (unsigned n = 0; n < 40u; n++) {
             for (unsigned k = 0; k < 16u; k++) {
-                const int32_t v = (int16_t)rnd();
+                const int16_t v = (int16_t)rnd();
                 const unsigned level = rnd() % 8u;
-                saturn_scsp_dsp_add_mix(&fast->state.scsp_dsp, k, v, level);
-                saturn_scsp_dsp_add_mix(&reference->state.scsp_dsp, k, v, level);
+                saturn_scsp_dsp_add_mix(&fast->state.scsp_dsp.mixs, k, &v, level, 1);
+                saturn_scsp_dsp_add_mix(&reference->state.scsp_dsp.mixs, k, &v, level, 1);
             }
             saturn_scsp_dsp_step(fast);
             reference_step(reference);

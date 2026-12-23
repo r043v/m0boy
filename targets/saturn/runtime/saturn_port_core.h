@@ -420,7 +420,7 @@ static inline void port_put(uint8_t *p, unsigned width, uint32_t v)
 static inline uint8_t *port_plain(Saturn *s, uint32_t p, unsigned width)
 {
     if (p - SATURN_VDP1 <= sizeof s->state.vdp1 - width) return s->state.vdp1 + (p - SATURN_VDP1);
-    if (p - 0x05a00000u <= sizeof s->state.sound - width) return s->state.sound + (p - 0x05a00000u);
+    if (p - 0x05a00000u <= sizeof s->state.sound - width) { saturn_sound_settle(s); return s->state.sound + (p - 0x05a00000u); }
     return NULL;
 }
 

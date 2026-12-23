@@ -16,6 +16,7 @@ static ScoutHeader scout_header(const Saturn *s)
 int saturn_scout_write(Saturn *s, const char *path)
 {
     saturn_flush(s);
+    saturn_sound_settle(s);
     saturn_vdp1_wait(s, 0); saturn_vdp1_wait(s, 1);
     const ScoutHeader h = scout_header(s);
     FILE *f = fopen(path, "wb");
@@ -36,6 +37,7 @@ int saturn_scout_read(Saturn *s, const char *path)
     fclose(f);
     if (ok) {
         saturn_vdp1_wait(s, 0); saturn_vdp1_wait(s, 1);
+        saturn_sound_settle(s);
         memcpy(&s->state, in, sizeof *in);
         saturn_select(s, s->state.in_slave);
         s->owed = 0;

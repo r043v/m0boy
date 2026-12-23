@@ -34,6 +34,8 @@ uint32_t sat68k_bus_read(M68kCpu *m, uint32_t a, unsigned size)
         if (size == 4) return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
                               (uint32_t)p[2] << 8 | p[3];
     }
+    /* the voices' registers (a finished sound clears its key), the monitor, the DSP outputs */
+    if (x24 >= 0x100000u && (off < 0x410u || off >= 0x430u)) saturn_sound_settle(s);
     uint32_t v = 0;
     for (unsigned i = 0; i < size; i++) {
         const uint32_t x = (a + i) & 0xffffffu;
@@ -54,6 +56,8 @@ uint32_t sat68k_bus_read(M68kCpu *m, uint32_t a, unsigned size)
 void sat68k_bus_write(M68kCpu *m, uint32_t a, unsigned size, uint32_t v)
 {
     Saturn *s = m->user;
+    /* all but the timers and the interrupts ($410-$42F) shapes the samples due */
+    if ((a & 0xffffffu) + size > 0x100000u && ((a & 0xfffu) < 0x410u || (a & 0xfffu) + size > 0x430u)) saturn_sound_settle(s);
     for (unsigned i = 0; i < size; i++) {
         const uint32_t x = (a + i) & 0xffffffu;
         const uint8_t b = (uint8_t)(v >> (8 * (size - 1 - i)));
@@ -219,6 +223,7 @@ static void run_core(Saturn *s, uint32_t cycles)
 void saturn_snd_command(Saturn *s, int on)
 {
     if (dbg()) fprintf(stderr, "snd: SND%s at frame %llu\n", on ? "ON" : "OFF", (unsigned long long)s->state.frame);
+    saturn_sound_settle(s);
     if (!on) { s->state.snd.on = 0; return; }
     saturn_hle_sound_started(s);
     load_core(s);
@@ -246,19 +251,6 @@ static int16_t clip_pcm(int x)
     return x < -32768 ? -32768 : x > 32767 ? 32767 : (int16_t)x;
 }
 
-static void mix_pan(int *left, int *right, int value, unsigned pan_byte)
-{
-    const unsigned pan = pan_byte & 0x1fu;
-    const int far = value * pan_gain(pan & 15u) / 256;
-    if (pan & 0x10u) {
-        *left += value;
-        *right += far;
-    } else {
-        *left += far;
-        *right += value;
-    }
-}
-
 #ifdef SATURN_DEVICE_PROFILE
 #include <time.h>
 static uint64_t device_now(void)
@@ -276,63 +268,81 @@ static uint64_t device_now(void)
 #define CHARGE(field) ((void)0)
 #endif
 
-static void mix_pcm(Saturn *s)
+/* One output added to both channels: `send` is DISDL or EFSDL, `pan` the byte that holds DIPAN or EFPAN. */
+static void mix_block(int *left, int *right, const int16_t *value, unsigned stride, unsigned send, unsigned pan, unsigned count)
 {
-    int left = 0, right = 0;
-    for (uint32_t active = s->state.snd.slot_on; active; active &= active - 1u) {
+    int *const near = pan & 0x10u ? left : right, *const far = pan & 0x10u ? right : left;
+    const unsigned shift = 7u - send;
+    const int gain = pan_gain(pan & 15u);
+    for (unsigned k = 0; k < count; k++) {
+        const int v = send_level(value[k * stride], shift);
+        near[k] += v;
+        far[k] += v * gain / 256;
+    }
+}
+
+/* The samples due: the voices one after the other, then the DSP and the output, sample by sample.  Nothing they read has
+ * changed since the first of them was due, but for the sound RAM: the 68000 stores there without passing here. */
+void saturn_sound_render(Saturn *s)
+{
+    const unsigned count = s->sound_due.count;
+    s->sound_due.count = 0;
+    if (!count) return;
+    int16_t voice[32][SATURN_SOUND_BLOCK], efreg[SATURN_SOUND_BLOCK][16];
+    int32_t mixs[SATURN_SOUND_BLOCK][16];
+    int left[SATURN_SOUND_BLOCK] = {0}, right[SATURN_SOUND_BLOCK] = {0};
+    START_CLOCK();
+    const uint32_t playing = saturn_scsp_sound_render(s, voice, count);
+    CHARGE(slots_ns);
+    memset(mixs, 0, count * sizeof mixs[0]);
+    memcpy(mixs[0], s->state.scsp_dsp.mixs, sizeof mixs[0]);
+    for (uint32_t active = playing; active; active &= active - 1u) {
         const unsigned n = (unsigned)__builtin_ctz(active);
         const uint8_t *sl = s->state.scsp + n * 0x20u;
-        const int value = s->state.scsp_snd.slot[n].sample;
-
         /* Direct/DAC path: slot register $16 DISDL[7:5] / DIPAN[4:0]. */
-        const unsigned send = sl[0x16] >> 5;
-        if (send && s->audio) {
-            const int dv = send_level(value, 7u - send);
-            mix_pan(&left, &right, dv, sl[0x16]);
-        }
-
+        if (sl[0x16] >> 5 && s->audio) mix_block(left, right, voice[n], 1, sl[0x16] >> 5, sl[0x16], count);
         /* DSP input mixer: slot register $15 ISEL[3:0] / IMXL[6:4]. */
-        const unsigned isel = sl[0x15] & 0x0fu;
         const unsigned imxl = (sl[0x15] >> 4) & 7u;
-        if (imxl)
-            saturn_scsp_dsp_add_mix(&s->state.scsp_dsp, isel, value, imxl);
+        if (imxl) saturn_scsp_dsp_add_mix(mixs, sl[0x15] & 0x0fu, voice[n], imxl, count);
     }
-
-    /* CD audio enters by EXTS0/1, at the sample clock both share */
-    int16_t cd[2] = {0, 0};
-    s->cdda.playing = s->cdda.count && (s->cdda.playing || s->cdda.count > 1);   // a sector ahead: both clocks run at one rate
-    if (s->cdda.playing) {
-        memcpy(cd, s->cdda.pcm[s->cdda.head] + s->cdda.at * 2u, sizeof cd);
-        if (++s->cdda.at == 588u) { s->cdda.at = 0; s->cdda.head = (s->cdda.head + 1u) & 3u; s->cdda.count--; }
-    }
-    memcpy(s->state.scsp_dsp.exts, cd, sizeof cd);
-
-    START_CLOCK();
-    saturn_scsp_dsp_step(s);
+    CHARGE(mix_ns);
+    saturn_scsp_dsp_block(s, mixs, s->sound_due.cd, efreg, count);
     CHARGE(dsp_ns);
     if (!s->audio) return;
 
     /* DSP output mixer: EFREG0..15 are routed by slot 0..15 register $17;
        EXTS0/1 by slots 16/17. */
-    for (unsigned k = 0; k < 16u; k++) {
-        const uint8_t route = s->state.scsp[k * 0x20u + 0x17u];
-        const unsigned esdl = route >> 5;
-        if (!esdl) continue;
-        const int value = send_level(s->state.scsp_dsp.efreg[k], 7u - esdl);
-        mix_pan(&left, &right, value, route);
+    for (unsigned n = 0; n < 18u; n++) {
+        const uint8_t route = s->state.scsp[n * 0x20u + 0x17u];
+        if (!(route >> 5)) continue;
+        if (n < 16u) mix_block(left, right, &efreg[0][n], 16, route >> 5, route, count);
+        else mix_block(left, right, &s->sound_due.cd[0][n - 16u], 2, route >> 5, route, count);
     }
-    for (unsigned k = 0; k < 2u; k++) {
-        const uint8_t route = s->state.scsp[(16u + k) * 0x20u + 0x17u];
-        const unsigned esdl = route >> 5;
-        if (!esdl) continue;
-        const int value = send_level(s->state.scsp_dsp.exts[k], 7u - esdl);
-        mix_pan(&left, &right, value, route);
+    const int volume = s->state.scsp[0x401] & 15u, synthesis = s->hle && saturn_hle_active(s);
+    for (unsigned k = 0; k < count; k++) {
+        int l = clip_pcm(left[k] * volume / 15), r = clip_pcm(right[k] * volume / 15);
+        if (synthesis) saturn_hle_sound_dsp(s, &l, &r);
+        s->audio(s->user, (int16_t)l, (int16_t)r);
     }
+    CHARGE(mix_ns);
+}
 
-    const unsigned volume = s->state.scsp[0x401] & 15u;
-    int l = clip_pcm(left * (int)volume / 15), r = clip_pcm(right * (int)volume / 15);
-    if (s->hle && saturn_hle_active(s)) saturn_hle_sound_dsp(s, &l, &r);
-    s->audio(s->user, (int16_t)l, (int16_t)r);
+/* One more sample is due.  The port renders them together: whoever touches what a sample reads settles them first
+ * (saturn_sound_settle).  The synthesis that stands in for the BIOS driver writes the voices at any time: one by one. */
+static void sound_sample(Saturn *s)
+{
+    int16_t *const cd = s->sound_due.cd[s->sound_due.count++];
+    /* CD audio enters by EXTS0/1, at the sample clock both share */
+    cd[0] = cd[1] = 0;
+    s->cdda.playing = s->cdda.count && (s->cdda.playing || s->cdda.count > 1);   // a sector ahead: both clocks run at one rate
+    if (s->cdda.playing) {
+        memcpy(cd, s->cdda.pcm[s->cdda.head] + s->cdda.at * 2u, 2u * sizeof *cd);
+        if (++s->cdda.at == 588u) { s->cdda.at = 0; s->cdda.head = (s->cdda.head + 1u) & 3u; s->cdda.count--; }
+    }
+#ifdef SATURN_PORT
+    if (s->sound_due.count < SATURN_SOUND_BLOCK && !saturn_hle_sound_synthesis(s)) return;
+#endif
+    saturn_sound_render(s);
 }
 
 // The 68K runs at 11.2896 MHz in both NTSC modes. Convert master cycles
@@ -396,16 +406,9 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     if (s->state.snd.sample_acc >= 256u) {
         s->state.snd.sample_acc -= 256u;
         COUNT(samples);
+        sound_sample(s);
 #ifdef SATURN_DEVICE_PROFILE
-        stamp = device_now();
-        const uint64_t dsp_before = s->device_stats.dsp_ns;
-#endif
-        saturn_scsp_sound_sample(s);
-        CHARGE(slots_ns);
-        mix_pcm(s);
-        CHARGE(mix_ns);
-#ifdef SATURN_DEVICE_PROFILE
-        s->device_stats.mix_ns -= s->device_stats.dsp_ns - dsp_before;
+        stamp = device_now();   /* the render charged its own time */
 #endif
         set16(s, 0x420, reg16(s, 0x420) | 0x400u);   // the sample interval interrupt (SCIPD/MCIPD bit 10) is raised every sample
         set16(s, 0x42c, reg16(s, 0x42c) | 0x400u);
