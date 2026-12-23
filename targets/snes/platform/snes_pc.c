@@ -12,6 +12,7 @@
 #include "pc_input.h"
 #include "snes.h"
 #include "snes_hash.h"
+#include "snes_firmware.h"
 #include <SDL.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -99,6 +100,7 @@ int main(int argc, char **argv) {
     if (audio) SDL_PauseAudioDevice(audio, 0);
 
     snes_init(snes_rom, SNES_ROM_SIZE, SNES_MAP, SNES_SRAM_BYTES, SNES_DSP1, SNES_SA1, SNES_FX, SNES_SDD1);
+    snes_firmware_load(0, argv[0]);
 
     int running = 1;
     static int16_t pcm[4096];

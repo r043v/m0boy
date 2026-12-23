@@ -121,38 +121,40 @@ void snes_ppu_latch_at_master(int64_t frame_master);
 /* the S-DSP: the register file the SMP sees at $F2/$F3, the eight BRR
  * voices and the sample ring the host drains (32000 Hz stereo). */
 typedef struct {
-    int buf[24];           /* decoded BRR samples, duplicated for wrap (brr_buf_size*2) */
-    int buf_pos;
-    int interp_pos;
-    int brr_addr;
-    int brr_offset;
-    int vbit;
-    int kon_delay;
-    int env_mode;          /* 0 release, 1 attack, 2 decay, 3 sustain */
-    int env;
-    int hidden_env;
-    uint8_t t_envx_out;
+    int16_t sample[12];    /* the last twelve BRR samples, doubled */
+    uint16_t position;     /* the pitch counter: 4096 per sample */
+    uint16_t block;        /* the BRR block being played */
+    int16_t level;         /* the envelope, 0-$7FF */
+    int16_t unclipped;     /* its last computed value (GAIN bent increase) */
+    uint8_t oldest;        /* the group the next four samples replace: 0, 4, 8 */
+    uint8_t offset;        /* the next data byte in the block, 1-7 */
+    uint8_t key_on;        /* silent samples left after a KON */
+    uint8_t phase;         /* release, attack, decay, sustain */
+    uint8_t envx;
+    uint8_t spare[3];
 } snes_dsp_voice_t;
 
 typedef struct {
     uint8_t regs[0x80];
-    /* blargg SPC_DSP state */
-    int echo_hist[16][2];  /* echo history, duplicated (echo_hist_size*2) */
-    int echo_hist_pos;     /* 0..7 into echo_hist */
-    int every_other_sample;
-    int kon;
-    int noise;
-    int counter;
-    int echo_offset, echo_length;
-    int phase;             /* next DSP clock phase 0..31 */
-    uint8_t kon_check;
-    uint8_t new_kon, endx_buf, envx_buf, outx_buf;
-    int t_pmon, t_non, t_eon, t_dir, t_koff;
-    int t_brr_next_addr, t_adsr0, t_brr_header, t_brr_byte, t_srcn, t_esa, t_echo_enabled;
-    int t_dir_addr, t_pitch, t_output, t_looped, t_echo_ptr;
-    int t_main_out[2], t_echo_out[2], t_echo_in[2];
     snes_dsp_voice_t voice[8];
-    int mute_mask;
+    uint32_t due;                  /* the rates that step on this sample */
+    uint16_t count1, count3, count5; /* the three rate counters */
+    uint16_t noise;                /* the 15-bit noise generator */
+    int16_t history[2][8];         /* the FIR's delayed samples, per side */
+    uint16_t echo_at, echo_size;   /* the echo ring, in bytes */
+    uint16_t echo_address;
+    int16_t mix[2], echo_mix[2], fir[2], out[2];
+    /* latched for the voice being processed */
+    uint16_t pitch, step, entry, next_block;
+    int16_t output;
+    uint8_t adsr1, header, data, srcn, ended;
+    /* values computed but not published yet */
+    uint8_t endx, envx, outx;
+    /* registers the chip samples once per sample */
+    uint8_t pmon, non, eon, dir, esa, echo_off;
+    uint8_t kon, koff, kon_written, key_poll;
+    uint8_t history_at;
+    uint8_t clock;                 /* the next clock, T0-T31 */
     /* the host drains this stereo ring at 32000 Hz */
     int16_t ring[8192];
     uint16_t ring_r, ring_w;
@@ -254,110 +256,79 @@ typedef struct {
     uint8_t pending_op;
 } snes_fx_t;
 
-/* The S-DD1's register block ($4800-$4807), the MMC's four 1 MiB banks
- * for $C0-$FF and the streaming decompressor state (snes_sdd1.c). */
+/* The S-DD1: its registers, the MMC's four 1 MiB banks for $C0-$FF and the
+ * streaming decompressor (snes_sdd1.c). */
 typedef struct {
-    uint8_t status, mps;
+    uint8_t state, likely;
 } snes_sdd1_ctx_t;
 
 typedef struct {
     uint8_t r4800, r4801;
-    uint8_t bank[4];            /* $4804-$4807: low 3 bits select a 1 MiB bank */
-    uint32_t im_offset;         /* the compressed stream's cursor */
-    uint8_t im_bit_count;
-    uint8_t bg_mps_count[8];
-    uint8_t bg_lps_index[8];
-    snes_sdd1_ctx_t ctx[32];
-    uint8_t cm_bitplanes_info, cm_context_bits_info;
-    uint8_t cm_current_bitplane, cm_bit_number;
-    uint16_t cm_previous_bits[8];
-    uint8_t ol_bitplanes_info;
-    uint8_t ol_r0, ol_r1, ol_r2;
-    uint8_t decomp_active;      /* a DMA channel is being served */
-    uint8_t decomp_channel;
-    uint32_t decomp_remaining;
+    uint8_t bank[4];     /* $4804-$4807: low 3 bits select a 1 MiB bank */
+    uint32_t source;     /* the compressed stream's cursor */
+    uint16_t window;
+    int8_t ready;
+    uint8_t planes;
+    uint16_t above, before;
+    uint8_t plane, row;
+    uint8_t run[8];
+    uint16_t past[8];
+    snes_sdd1_ctx_t context[32];
+    uint8_t active;      /* a DMA channel is being served */
 } snes_sdd1_t;
 
 enum { SNES_VIDEO_STARTED = 1, SNES_VIDEO_ODD = 2, SNES_VIDEO_INTERLACE = 4,
        SNES_VIDEO_RDNMI_ACK = 8 };
 
-/* SPC7110: the decompression port ($4801-$480C), data port ($4810-$481A),
- * ALU ($4820-$482F), MCU ($4830-$4834) and the arithmetic-coded pixel
- * decompressor's model state (DCU). */
+/* SPC7110: the registers $4800-$483F and the decompressor's model. */
 typedef struct {
-    uint8_t r4801, r4802, r4803, r4804, r4805, r4806, r4807;
-    uint8_t r4809, r480a, r480b, r480c;
-    uint8_t dcu_pending, dcu_mode, dcu_address_hi, dcu_address_mid, dcu_address_lo;
-    uint8_t dcu_offset, dcu_tile[32];
-    uint8_t dec_ctx_pred[5][15], dec_ctx_swap[5][15];
-    uint8_t dec_bpp, dec_bits, dec_output;
-    uint32_t dec_offset;
-    uint16_t dec_range, dec_input;
-    uint64_t dec_pixels, dec_colormap;
-    uint32_t dec_result;
-    uint8_t r4810, r4811, r4812, r4813, r4814, r4815, r4816, r4817, r4818, r481a;
-    uint8_t r4820, r4821, r4822, r4823, r4824, r4825, r4826, r4827;
-    uint8_t r4828, r4829, r482a, r482b, r482c, r482d, r482e, r482f;
-    uint8_t mul_pending, div_pending;
-    uint8_t r4830, r4831, r4832, r4833, r4834;
+    uint8_t reg[0x40];
+    uint32_t source, pixels;
+    uint16_t value;
+    uint8_t top, bits, mode, count, corner;
+    uint8_t state[32], invert[32];
+    uint8_t order[16], planes[16], plane1;
+    uint8_t reading, offset_seen;
 } snes_spc7110_t;
 
-/* Epson RTC-4513 used by the SPC7110 boards with a clock. */
+/* Epson RTC-4513, on the SPC7110 board with a clock (snes_rtc.c). */
 typedef struct {
-    uint32_t clocks;
-    uint32_t seconds;
-    uint8_t chipselect, state, mdr, offset, wait, ready, holdtick;
-    uint8_t secondlo, secondhi, batteryfailure;
-    uint8_t minutelo, minutehi, resync;
-    uint8_t hourlo, hourhi, meridian;
-    uint8_t daylo, dayhi, dayram;
-    uint8_t monthlo, monthhi, monthram;
-    uint8_t yearlo, yearhi, weekday;
-    uint8_t hold, calendar, irqflag, roundseconds;
-    uint8_t irqmask, irqduty, irqperiod;
-    uint8_t pause, stop, atime, test;
-    uint64_t tick_acc;
+    uint8_t select, mode, index, indexed, phase, powered, held;
+    uint8_t reg[16];
 } snes_epsonrtc_t;
 
-/* Sharp S-RTC (Daikaijuu Monogatari II). */
+/* Sharp S-RTC (Daikaijuu Monogatari II, snes_rtc.c). */
 typedef struct {
-    uint8_t state, index;
-    uint16_t second, minute, hour, day, month, year, weekday;
+    uint8_t state, index, phase, powered;
+    uint8_t digit[13];
 } snes_srtc_t;
 
-/* OBC-1: the 8 KiB cartridge RAM with its sprite-coordinate window. */
+/* OBC1: the window over the cartridge RAM's object table. */
 typedef struct {
-    uint8_t ram[8192];
-    uint16_t address, baseptr, shift;
+    uint8_t base, index, mode;
 } snes_obc1_t;
 
-/* DSP-2 (Dungeon Master) protocol and data buffers. */
+/* NEC uPD77C25 (DSP-2/3/4) and uPD96050 (ST010/ST011), running the chip's
+ * own firmware (snes_upd.c). */
+enum { SNES_UPD_DSP2 = 1, SNES_UPD_DSP3, SNES_UPD_DSP4, SNES_UPD_ST010, SNES_UPD_ST011 };
 typedef struct {
-    uint8_t waiting_for_command, command;
-    uint16_t in_count, in_index, out_count, out_index;
-    uint8_t parameters[512], output[512];
-    uint8_t op05transparent, op05haslen, op06haslen, op0dhaslen;
-    int16_t op05len, op06len;
-    uint16_t op09word1, op09word2;
-    int16_t op0doutlen, op0dinlen;
-} snes_dsp2_t;
+    uint64_t at;         /* the master clock already run to */
+    uint16_t pc, stack[8];
+    uint16_t acc[2], tr, trb, dp, rp, dr, sr, so, credit;
+    int16_t k, l;
+    uint8_t flag[2], sp;
+    uint16_t ram[256];   /* the 77C25's; the 96050's is the cartridge's SRAM */
+} snes_upd_t;
 
-/* Cx4 (Hitachi HG51BS169) state and the 0x1F00 register/RAM image. */
+/* Cx4 (Hitachi HG51B169, snes_cx4.c). */
 typedef struct {
-    uint8_t ram[0x2000];
-    uint32_t r[16];
-    int16_t wfx, wfy, wfz, wfx2, wfy2, wfdist, wfscale;
-    int16_t fx, fy, fangle, fdist, fdistval;
+    uint64_t at;
+    uint8_t ram[0xc00], reg[0x40];
+    uint32_t r[16], a, mh, ml, ext_data, rom_data, ram_data, ext_at, ram_at;
+    uint32_t pc, stack[16];
+    uint16_t page, credit;
+    uint8_t sp, carry, zero, negative, running;
 } snes_cx4_t;
-
-/* SETA ST010/ST011 high-level emulation: 4 KiB working RAM. */
-typedef struct {
-    uint8_t ram[0x1000];
-    uint8_t op_reg, execute, control_enable;
-    uint8_t is_011;
-} snes_st0010_t;
-
-#include "snes_dsp4.h"
 
 /* One machine: CPU, WRAM, the cartridge's SRAM, PPU memories, the APU and
  * general DMA state. */
@@ -480,20 +451,17 @@ typedef struct {
     uint8_t srtc_attached;
     snes_obc1_t obc1;
     uint8_t obc1_attached;
-    snes_dsp2_t dsp2;
-    uint8_t dsp2_attached;
-    snes_dsp4_t dsp4;
-    uint8_t dsp4_attached;
+    snes_upd_t upd;
+    uint8_t upd_attached;  /* 0, or the NEC chip the header declared */
     snes_cx4_t cx4;
     uint8_t cx4_attached;
-    snes_st0010_t st0010;
-    uint8_t st0010_attached, st011_attached;
     uint8_t st018_attached;
     uint32_t frames;
     uint64_t irq_arm_master; /* absolute master clock where the H-IRQ line transition lands */
     uint64_t nmi_arm_master; /* absolute master clock where the NMI transition lands */
     uint32_t apu_at;       /* the video clock the S-SMP has been run to */
-    uint32_t spc_rtc_at;   /* the clock the SPC7110 Epson RTC has been run to */
+    uint32_t rtc_at;       /* the clock the cartridge's calendar has been run to */
+    uint64_t rtc_fraction; /* its master clocks short of a second */
 } snes_t;
 /* The state as blocks through io (m0_state_io.h); host pointers stay. */
 void snes_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
@@ -547,6 +515,7 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
                int fx, int sdd1);
 /* the S-DD1 (snes_sdd1.c) */
 void snes_sdd1_reset(void);
+uint32_t snes_sdd1_rom_index(uint32_t at);
 uint8_t snes_sdd1_io_read(uint16_t off);
 void snes_sdd1_io_write(uint16_t off, uint8_t v);
 int snes_sdd1_dma_read(uint32_t at, uint8_t *out);
@@ -557,41 +526,37 @@ void snes_spc7110_io_write(uint16_t off, uint8_t v);
 int snes_spc7110_window(uint32_t at);
 int32_t snes_spc7110_rom_index(uint32_t at);
 uint8_t snes_spc7110_rom_read(uint32_t at);
-int snes_spc7110_sram_window(uint32_t at);
 uint8_t snes_spc7110_sram_read(uint32_t at);
 void snes_spc7110_sram_write(uint32_t at, uint8_t v);
-void snes_spc7110_tick(uint32_t master_clocks);
-uint8_t snes_epsonrtc_read(uint16_t off);
-void snes_epsonrtc_write(uint16_t off, uint8_t v);
-/* Sharp S-RTC */
+/* the calendars: Epson RTC-4513 (ports 0-2) and Sharp S-RTC (snes_rtc.c) */
+void snes_epsonrtc_reset(void);
+uint8_t snes_epsonrtc_read(uint16_t port);
+void snes_epsonrtc_write(uint16_t port, uint8_t v);
 void snes_srtc_reset(void);
 uint8_t snes_srtc_read(uint32_t at);
 void snes_srtc_write(uint32_t at, uint8_t v);
+void snes_rtc_tick(uint32_t master_clocks);
 /* OBC-1 */
 void snes_obc1_reset(void);
 int snes_obc1_window(uint32_t at);
+int32_t snes_obc1_offset(uint32_t at);
 uint8_t snes_obc1_read(uint32_t at);
 void snes_obc1_write(uint32_t at, uint8_t v);
-/* DSP-2 */
-void snes_dsp2_reset(void);
-uint8_t snes_dsp2_read(uint16_t off);
-void snes_dsp2_write(uint16_t off, uint8_t v);
-int snes_dsp2_window(const snes_cpu_t *c, uint32_t at);
-/* DSP-4 */
-void snes_dsp4_reset(void);
-uint8_t snes_dsp4_read(uint32_t at);
-void snes_dsp4_write(uint32_t at, uint8_t v);
-int snes_dsp4_window(const snes_cpu_t *c, uint32_t at);
+/* the NEC chips (snes_upd.c): the firmware is the user's, never shipped;
+ * 1 a DSP-n image, 2 an ST01n one, 0 refused */
+int snes_upd_firmware(const uint8_t *image, uint32_t bytes);
+int snes_upd_ready(void);
+void snes_upd_reset(void);
+void snes_upd_run(uint64_t master);
+int snes_upd_window(uint32_t at);
+uint8_t snes_upd_read(uint32_t at);
+void snes_upd_write(uint32_t at, uint8_t v);
 /* Cx4 */
 void snes_cx4_reset(void);
 int snes_cx4_window(uint32_t at);
+void snes_cx4_run(uint64_t master);
 uint8_t snes_cx4_read(uint32_t at);
 void snes_cx4_write(uint32_t at, uint8_t v);
-/* SETA ST010/ST011 */
-void snes_st0010_reset(int is_011);
-uint8_t snes_st0010_read(uint32_t at);
-void snes_st0010_write(uint32_t at, uint8_t v);
-int snes_st0010_window(uint32_t at);
 /* the DSP-1's registers on the bus (snes_dsp1.c) */
 void snes_dsp1_reset(void);
 uint8_t snes_dsp1_dr_read(void);

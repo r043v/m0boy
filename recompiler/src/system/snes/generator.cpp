@@ -219,8 +219,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         for (const char* name :
              { "snes_cpu.c", "snes.c", "snes_ppu.c", "snes_smp.c", "snes_dsp.c", "snes_dsp1.c",
                "snes_fx.c", "snes_sa1.c", "snes_sdd1.c", "snes_spc7110.c", "snes_obc1.c",
-               "snes_srtc.c", "snes_dsp2.c", "snes_dsp4.c", "snes_cx4.c", "snes_st0010.c",
-               "snes.h", "snes_dsp4.h", "snes_gen.h", "snes_header.h" })
+               "snes_rtc.c", "snes_upd.c", "snes_cx4.c", "snes_cx4_rom.inc", "snes_dsp_gauss.inc",
+               "snes.h", "snes_gen.h", "snes_header.h" })
             copy_template(tpl / "runtime" / name, src / name);
         /* the idle loops' count (snes_gen.h, the dispatcher) */
         copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_idle.h", src / "m0_idle.h");
@@ -261,14 +261,15 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                               "#include \"../src/snes.h\"\n#include \"../src/snes_header.h\""),
                       "#ifdef SNES_EMBEDDED", "#include \"../src/snes_config.h\"\n#ifdef SNES_EMBEDDED"));
         copy_template(tpl / "host" / "snes_hash.h", o.output / "host" / "snes_hash.h");
+        copy_template(tpl / "host" / "snes_firmware.h", o.output / "host" / "snes_firmware.h");
         copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / "pc_input.h", o.output / "host" / "pc_input.h");
         for (const char* name : { "m0_explore.h", "m0_explore_host.h", "m0_rom_trace.h" })
             copy_template(o.meta_templates.parent_path() / "common" / "host" / name, o.output / "host" / name);
         const std::string sources =
             "${SRC}/snes.c ${SRC}/snes_cpu.c ${SRC}/snes_ppu.c ${SRC}/snes_smp.c ${SRC}/snes_dsp.c"
             " ${SRC}/snes_dsp1.c ${SRC}/snes_fx.c ${SRC}/snes_sa1.c ${SRC}/snes_sdd1.c"
-            " ${SRC}/snes_spc7110.c ${SRC}/snes_obc1.c ${SRC}/snes_srtc.c ${SRC}/snes_dsp2.c"
-            " ${SRC}/snes_dsp4.c ${SRC}/snes_cx4.c ${SRC}/snes_st0010.c" + std::string(ext_rom ? "" : " ${SRC}/snes_cart.c") + std::string(native ? " ${SRC}/snes_gen.c" : "");
+            " ${SRC}/snes_spc7110.c ${SRC}/snes_obc1.c ${SRC}/snes_rtc.c ${SRC}/snes_upd.c"
+            " ${SRC}/snes_cx4.c" + std::string(ext_rom ? "" : " ${SRC}/snes_cart.c") + std::string(native ? " ${SRC}/snes_gen.c" : "");
         write(o.output / "host" / "CMakeLists.txt",
               "cmake_minimum_required(VERSION 3.20)\nproject(" + o.name + "_snes_host C)\nset(CMAKE_C_STANDARD 11)\n"
               "if(NOT CMAKE_BUILD_TYPE)\n    set(CMAKE_BUILD_TYPE Release)\nendif()\n"
@@ -285,6 +286,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             for (const char* name : { "pc_frontend.c", "pc_frontend.h", "pc_input.h" })
                 copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / name, src / name);
             copy_template(tpl / "host" / "snes_hash.h", src / "snes_hash.h");
+            copy_template(tpl / "host" / "snes_firmware.h", src / "snes_firmware.h");
             write(o.output / "CMakeLists.txt",
                   "cmake_minimum_required(VERSION 3.20)\nproject(" + o.name + "_snes_pc C)\n"
                   "set(CMAKE_C_STANDARD 11)\n"
@@ -297,9 +299,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_fx.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_sa1.c "
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_sdd1.c "
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_spc7110.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_obc1.c "
-                  "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_srtc.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_dsp2.c "
-                  "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_dsp4.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_cx4.c "
-                  "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_st0010.c "
+                  "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_rtc.c ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_upd.c "
+                  "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_cx4.c "
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/snes_cart.c" +
                   std::string(native ? " ${CMAKE_CURRENT_SOURCE_DIR}/src/snes_gen.c" : "") + ")\n"
                   "target_include_directories(" + o.name + "_pc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)\n"
@@ -311,8 +312,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                 project::PcProgram prog; prog.exe = o.name + "_pc";
                 prog.sources = {"src/snes_pc.c", "src/pc_frontend.c", "src/snes.c", "src/snes_cpu.c", "src/snes_ppu.c", "src/snes_smp.c",
                                 "src/snes_dsp.c", "src/snes_dsp1.c", "src/snes_fx.c", "src/snes_sa1.c", "src/snes_sdd1.c",
-                                "src/snes_spc7110.c", "src/snes_obc1.c", "src/snes_srtc.c", "src/snes_dsp2.c",
-                                "src/snes_dsp4.c", "src/snes_cx4.c", "src/snes_st0010.c", "src/snes_cart.c"};
+                                "src/snes_spc7110.c", "src/snes_obc1.c", "src/snes_rtc.c", "src/snes_upd.c",
+                                "src/snes_cx4.c", "src/snes_cart.c"};
                 if (native) prog.sources.push_back("src/snes_gen.c");
                 prog.defines = {"SNES_EMBEDDED"};
                 if (ext_rom) prog.defines.push_back("M0_ROM_EXTERNAL=1");

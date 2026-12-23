@@ -1,68 +1,53 @@
-/* OBC-1: the 8 KiB sprite/coordinate RAM window of Metal Combat. */
+/* OBC1, the OBJ controller of Metal Combat, after fullsnes' "SNES Cart OBC1".
+ * It owns no memory: its ports are a second view of the cartridge's 8 KiB
+ * battery RAM, addressed by an object number instead of a byte address. */
 #include "snes.h"
 #include <string.h>
 
-static snes_obc1_t *const o = &machine.obc1;
+enum { OBC1_LOW_BANK = 0x1c00, OBC1_HIGH_BANK = 0x1800, OBC1_SIZE_TABLE = 0x200 };
+
+void snes_obc1_reset(void) { memset(&machine.obc1, 0, sizeof machine.obc1); }
 
 int snes_obc1_window(uint32_t at) {
-    if (!machine.obc1_attached) return 0;
-    const unsigned bank = at >> 16, off = at & 0xffff;
-    if ((bank <= 0x3f || (bank >= 0x80 && bank <= 0xbf)) && off >= 0x6000 && off < 0x8000) return 1;
-    if ((bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1) &&
-        (off < 0x8000 || off >= 0xe000)) return 1;
-    return 0;
+    return machine.obc1_attached && !(at & 0x400000u) && (at & 0xe000u) == 0x6000u;
 }
 
-static uint8_t obc1_ram_read(uint16_t a) { return o->ram[a & 0x1fff]; }
-static void obc1_ram_write(uint16_t a, uint8_t v) { o->ram[a & 0x1fff] = v; }
-
-void snes_obc1_reset(void) {
-    memset(o, 0, sizeof *o);
-    o->baseptr = (obc1_ram_read(0x1ff5) & 1) ? 0x1800 : 0x1c00;
-    o->address = obc1_ram_read(0x1ff6) & 0x7f;
-    o->shift = (uint16_t)((obc1_ram_read(0x1ff6) & 3) << 1);
+/* The RAM byte behind an address of the window, -1 for the three registers
+ * the chip keeps to itself. */
+int32_t snes_obc1_offset(uint32_t at) {
+    const uint32_t off = at & 0x1fffu;
+    if (off < 0x1ff0u || off > 0x1ff7u) return (int32_t)off;
+    const uint32_t list = (machine.obc1.base & 1) ? OBC1_HIGH_BANK : OBC1_LOW_BANK;
+    const uint32_t object = machine.obc1.index & 0x7fu;
+    if (off < 0x1ff4u) return (int32_t)(list + object * 4u + (off & 3u));
+    if (off == 0x1ff4u) return (int32_t)(list + OBC1_SIZE_TABLE + (object >> 2));
+    return -1;
 }
 
 uint8_t snes_obc1_read(uint32_t at) {
-    const uint16_t a = (uint16_t)at & 0x1fff;
-    switch (a) {
-    case 0x1ff0: return obc1_ram_read((uint16_t)(o->baseptr + (o->address << 2) + 0));
-    case 0x1ff1: return obc1_ram_read((uint16_t)(o->baseptr + (o->address << 2) + 1));
-    case 0x1ff2: return obc1_ram_read((uint16_t)(o->baseptr + (o->address << 2) + 2));
-    case 0x1ff3: return obc1_ram_read((uint16_t)(o->baseptr + (o->address << 2) + 3));
-    case 0x1ff4: return obc1_ram_read((uint16_t)(o->baseptr + (o->address >> 2) + 0x200));
-    default: return obc1_ram_read(a);
+    const int32_t offset = snes_obc1_offset(at);
+    if (offset >= 0) return machine.sram[offset];
+    switch (at & 7u) {
+    case 5: return machine.obc1.base;
+    case 6: return machine.obc1.index;
+    default: return machine.obc1.mode;
     }
 }
 
 void snes_obc1_write(uint32_t at, uint8_t v) {
-    const uint16_t a = (uint16_t)at & 0x1fff;
-    switch (a) {
-    case 0x1ff0: obc1_ram_write((uint16_t)(o->baseptr + (o->address << 2) + 0), v); return;
-    case 0x1ff1: obc1_ram_write((uint16_t)(o->baseptr + (o->address << 2) + 1), v); return;
-    case 0x1ff2: obc1_ram_write((uint16_t)(o->baseptr + (o->address << 2) + 2), v); return;
-    case 0x1ff3: obc1_ram_write((uint16_t)(o->baseptr + (o->address << 2) + 3), v); return;
-    case 0x1ff4: {
-        const uint16_t ea = (uint16_t)(o->baseptr + (o->address >> 2) + 0x200);
-        uint8_t t = obc1_ram_read(ea);
-        t = (uint8_t)((t & ~(3u << o->shift)) | ((v & 3u) << o->shift));
-        obc1_ram_write(ea, t);
+    const int32_t offset = snes_obc1_offset(at);
+    if (offset < 0) {
+        switch (at & 7u) {
+        case 5: machine.obc1.base = v; break;
+        case 6: machine.obc1.index = v; break;
+        default: machine.obc1.mode = v; break;
+        }
         return;
     }
-    case 0x1ff5:
-        o->baseptr = (v & 1) ? 0x1800 : 0x1c00;
-        obc1_ram_write(a, v);
-        return;
-    case 0x1ff6:
-        o->address = (uint16_t)(v & 0x7f);
-        o->shift = (uint16_t)((v & 3) << 1);
-        obc1_ram_write(a, v);
-        return;
-    case 0x1ff7:
-        obc1_ram_write(a, v);
-        return;
-    default:
-        obc1_ram_write(a, v);
-        return;
+    if ((at & 0x1fffu) == 0x1ff4u) { /* two bits of a byte four objects share */
+        const unsigned shift = (machine.obc1.index & 3u) * 2u;
+        v = (uint8_t)((machine.sram[offset] & ~(3u << shift)) | (v & 3u) << shift);
     }
+    if (machine.sram[offset] != v) machine.sram_dirty = 1;
+    machine.sram[offset] = v;
 }

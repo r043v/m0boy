@@ -21,6 +21,7 @@
 #include "../runtime/snes.h"
 #include "../runtime/snes_header.h"
 #include "snes_hash.h"
+#include "snes_firmware.h"
 #ifdef SNES_EMBEDDED
 #include "snes_config.h"
 extern const uint8_t snes_rom[];
@@ -228,6 +229,7 @@ static void explore_play(unsigned count) {
 
 int main(int argc, char **argv) {
     const char *rom_path = 0, *input_path = 0, *input2_path = 0, *coverage = 0, *capture = 0, *wav_path = 0;
+    const char *firmware = 0;
     const char *sa1_trace_path = 0;
     unsigned frames = 60;
     const char *rom_trace_path = 0;
@@ -240,6 +242,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--coverage") && i + 1 < argc) coverage = argv[++i];
         else if (!strcmp(argv[i], "--capture") && i + 1 < argc) capture = argv[++i];
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_path = argv[++i];
+        else if (!strcmp(argv[i], "--firmware") && i + 1 < argc) firmware = argv[++i];
         else if (!strcmp(argv[i], "--interp")) interp = 1;
         else if (!strcmp(argv[i], "--ppu")) dump_ppu = 1;
         else if (!strcmp(argv[i], "--vram") && i + 1 < argc) vram_out = argv[++i];
@@ -269,7 +272,7 @@ int main(int argc, char **argv) {
         hirom = SNES_MAP;
         sram_bytes = SNES_SRAM_BYTES;
 #else
-        fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--input2 f] [--coverage f] [--explore frames --random seed] [--rom-trace-out f] [--sa1-trace-out f] [--interp]\n");
+        fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--input2 f] [--coverage f] [--explore frames --random seed] [--rom-trace-out f] [--sa1-trace-out f] [--firmware f] [--interp]\n");
         return 2;
 #endif
     } else {
@@ -293,6 +296,7 @@ int main(int argc, char **argv) {
     snes_init(rom, rom_bytes, hirom, sram_bytes, snes_header_dsp1(rom, rom_bytes, hirom),
               snes_header_sa1(rom, rom_bytes, hirom), snes_header_fx(rom, rom_bytes, hirom),
               snes_header_sdd1(rom, rom_bytes, hirom));
+    snes_firmware_load(firmware, rom_path);
     if (rom_trace_path) {
         /* after the reset: the vectors' read is not a frame's */
         const uint32_t cart_bytes = machine.sa1_attached ? 0x40000u : machine.fx_attached ? 0x10000u : sram_bytes;
