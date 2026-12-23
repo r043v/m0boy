@@ -207,7 +207,7 @@ bool generate(const fs::path &targets, const fs::path &cart, const fs::path &cov
                       fs::copy_options::overwrite_existing);
         ok = write_native(output / "native", rom, map, error);
         if (ok) {
-            project::PcProgram host; host.exe = "neogeo_host"; host.includes = {"neogeo/runtime", "megadrive/runtime", "sg1000/runtime", "common/runtime", "consoles/pc"};
+            project::PcProgram host; host.exe = "neogeo_host"; host.includes = {"neogeo/runtime", "m68k/runtime", "megadrive/runtime", "sg1000/runtime", "common/runtime", "consoles/pc"};
             host.sources = {"neogeo/host/neogeo_host.c", "neogeo/runtime/neogeo.c", "neogeo/runtime/neogeo_audio.c", "neogeo/runtime/neogeo_bios_hle.c",
                             "neogeo/runtime/neogeo_m68k.c", "neogeo/runtime/neogeo_rom.c", "megadrive/runtime/md_ym2612.c", "sg1000/runtime/z80.c",
                             "consoles/pc/pc_frontend.c"};

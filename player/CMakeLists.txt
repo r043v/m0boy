@@ -46,7 +46,7 @@ set(M0_MD ${PROJECT_SOURCE_DIR}/targets/megadrive/runtime)
 m0boy_player_machine(neogeo DESCRIPTORS neogeo MACHINES z80
   SOURCES ${M0_NG}/neogeo.c ${M0_NG}/neogeo_audio.c ${M0_NG}/neogeo_bios_hle.c ${M0_NG}/neogeo_m68k.c
     ${M0_NG}/neogeo_rom.c ${M0_MD}/md_ym2612.c
-  INCLUDES ${M0_NG} ${M0_MD} ${PROJECT_SOURCE_DIR}/targets/sg1000/runtime)
+  INCLUDES ${M0_NG} ${PROJECT_SOURCE_DIR}/targets/m68k/runtime ${M0_MD} ${PROJECT_SOURCE_DIR}/targets/sg1000/runtime)
 
 # The Game Boy runtime is built for one cartridge shape at a time: one isolated
 # machine per shape, and a generated table to pick one from the ROM header.
