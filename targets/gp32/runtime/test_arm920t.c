@@ -288,6 +288,60 @@ static void cache_test(void)
     CHECK(cpu.r[4] == (1u << 26) && cpu.cache[0].victim[1] == 1);
 }
 
+/* Read and execute each MOV through independent data and instruction paths. */
+static void check_views(Arm920t *cpu, unsigned page, unsigned code, unsigned data)
+{
+    cpu->r[2] = 0x100000 + page * 0x1000;
+    cpu->r[15] = 0;
+    cpu->r[4] = cpu->r[6] = 0;
+    instruction(cpu);
+    CHECK(cpu->r[4] == (0xe3a06000u | data));
+    cpu->r[15] = cpu->r[2];
+    instruction(cpu);
+    CHECK(cpu->r[6] == code);
+}
+
+static void split_invalidation_test(void)
+{
+    const uint32_t base = S3C2400_SDRAM_BASE;
+    for (unsigned crn = 7; crn <= 8; ++crn)
+    for (unsigned crm = 5; crm <= 7; ++crm)
+    for (unsigned targeted = 0; targeted <= (crm != 7); ++targeted) {
+        uint8_t rom[8] = {0}, ram[0x8000] = {0};
+        S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                          .ram = ram, .ram_size = sizeof ram};
+        Arm920t cpu;
+        arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+        cpu.ttbr = base + 0x4000;
+        cpu.domains = 1;
+        bool cache = crn == 7;
+        cpu.control |= cache ? 0x5005 : 1;
+        put(rom, 0, 4, 0xe5924000); /* LDR r4, [r2] */
+        put(rom, 4, 4, 0xee000f10u | (crn << 16) | (targeted << 5) | crm);
+        put(ram, 0x4000, 4, 0xc02);
+        put(ram, 0x4004, 4, base | 0x401);
+        for (unsigned page = 0; page < 2; ++page) {
+            unsigned offset = page * 0x1000;
+            put(ram, 0x400 + page * 4, 4, (base + offset) | (cache ? 0xffe : 0xff2));
+            put(ram, offset, 4, 0xe3a06001);
+            check_views(&cpu, page, 1, 1);
+            /* Change backing bytes for c7, only the mapping for c8. */
+            if (cache)
+                put(ram, offset, 4, 0xe3a06002);
+            else {
+                put(ram, offset + 0x2000, 4, 0xe3a06002);
+                put(ram, 0x400 + page * 4, 4, (base + offset + 0x2000) | 0xff2);
+            }
+            check_views(&cpu, page, 1, 1);
+        }
+        cpu.r[0] = 0x100010; /* Same line and page as the first MOV. */
+        cpu.r[15] = 4;
+        instruction(&cpu);
+        check_views(&cpu, 0, crm == 6 ? 1 : 2, crm == 5 ? 1 : 2);
+        check_views(&cpu, 1, targeted || crm == 6 ? 1 : 2, targeted || crm == 5 ? 1 : 2);
+    }
+}
+
 static void tlb_lockdown_test(void)
 {
     const uint32_t ram_base = S3C2400_SDRAM_BASE;
@@ -543,6 +597,7 @@ int main(void)
     walk_abort_test();
     tlb_replacement_test();
     cache_test();
+    split_invalidation_test();
     tlb_lockdown_test();
     data_abort_test();
     signed_half_test();
