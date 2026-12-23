@@ -385,6 +385,74 @@ static void dirty_line_test(void)
     }
 }
 
+static void run_at(Arm920t *cpu, uint32_t pc, uint32_t address)
+{
+    cpu->r[15] = pc;
+    cpu->r[2] = address;
+    instruction(cpu);
+}
+
+static void writeback_pressure_test(void)
+{
+    const uint32_t base = S3C2400_SDRAM_BASE, va = 0x100000;
+    uint8_t rom[32] = {0}, ram[0x8000] = {0};
+    S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                      .ram = ram, .ram_size = sizeof ram};
+    Arm920t cpu;
+    arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+    cpu.ttbr = base + 0x4000;
+    cpu.domains = 1;
+    cpu.control |= 0x5005;
+    put(ram, 0x4000, 4, 0xc0a); /* Keep instruction fetches on one cached line. */
+    put(ram, 0x4004, 4, base | 0xc0e);
+    put(rom, 0, 4, 0xe5924000);  /* LDR r4, [r2] */
+    put(rom, 4, 4, 0xe5825000);  /* STR r5, [r2] */
+    put(rom, 8, 4, 0xee090f10); /* D-cache lockdown */
+    put(rom, 12, 4, 0xee072f3a); /* Clean by MVA */
+    put(rom, 16, 4, 0xee070f9a); /* Drain */
+
+    /* Keep way zero dirty and cycle through ways 62 and 63 in segment zero. */
+    run_at(&cpu, 0, va);
+    cpu.r[5] = 123;
+    run_at(&cpu, 4, va);
+    cpu.r[0] = 62u << 26;
+    run_at(&cpu, 8, 0);
+    for (unsigned i = 1; i <= 4; ++i) {
+        run_at(&cpu, 0, va + 256 * i);
+        CHECK(cpu.r[4] == 0 && cpu.cache[1].victim[0] == (i % 2 ? 63 : 62));
+        cpu.r[5] = i;
+        run_at(&cpu, 4, va + 256 * i);
+        CHECK(!cpu.write_count && !peek(&bus, base));
+        for (unsigned j = 1; j <= i; ++j)
+            CHECK(peek(&bus, base + 256 * j) == (j + 2 <= i ? j : 0));
+    }
+    run_at(&cpu, 0, va);
+    CHECK(cpu.r[4] == 123 && !peek(&bus, base));
+
+    /* Three full lines in other segments. Each step retires one queued word. */
+    for (unsigned i = 0; i < 24; ++i) {
+        uint32_t addr = va + 32 + 4 * i;
+        if (!(i % 8)) run_at(&cpu, 0, addr);
+        cpu.r[5] = i + 1;
+        run_at(&cpu, 4, addr);
+    }
+    run_at(&cpu, 12, va + 32);
+    CHECK(cpu.write_count == 8);
+    run_at(&cpu, 12, va + 64);
+    CHECK(cpu.write_count == 15);
+    run_at(&cpu, 12, va + 96);
+    CHECK(cpu.write_count == 16);
+    for (unsigned i = 0; i < 24; ++i)
+        CHECK(peek(&bus, base + 32 + 4 * i) == (i < 8 ? i + 1 : 0));
+    run_at(&cpu, 16, 0);
+    CHECK(!cpu.write_count && !peek(&bus, base));
+    for (unsigned i = 0; i < 24; ++i)
+        CHECK(peek(&bus, base + 32 + 4 * i) == i + 1);
+    run_at(&cpu, 12, va);
+    run_at(&cpu, 16, 0);
+    CHECK(peek(&bus, base) == 123);
+}
+
 static void tlb_lockdown_test(void)
 {
     const uint32_t ram_base = S3C2400_SDRAM_BASE;
@@ -642,6 +710,7 @@ int main(void)
     cache_test();
     split_invalidation_test();
     dirty_line_test();
+    writeback_pressure_test();
     tlb_lockdown_test();
     data_abort_test();
     signed_half_test();
