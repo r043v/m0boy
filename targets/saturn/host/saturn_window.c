@@ -6,6 +6,7 @@
 #endif
 #include "saturn_vdp.h"
 #include "saturn_devices.h"
+#include "saturn_ticks.h"
 #ifdef SATURN_HOST_VULKAN
 #include "saturn_vulkan.h"
 #endif
@@ -60,6 +61,7 @@ typedef struct {
     unsigned audio_count;
     int16_t pcm[2048];
     int closed;
+    PcDisplay mode;   /* the software window's; the Vulkan one keeps its own */
 } Player;
 
 static const SDL_Scancode keys[] = {   // pad bit order
@@ -183,6 +185,11 @@ static void access_vdp1(void *user, unsigned buffer, SaturnVdp1Access access)
         fprintf(stderr, "Saturn VDP1: Vulkan framebuffer readback failed\n");
 }
 
+// The CPU thread shows more frames per second unpaced on an integrated GPU; the GPU takes a quarter of the CPU work away.
+#ifndef SATURN_VDP1_VULKAN_DEFAULT
+#define SATURN_VDP1_VULKAN_DEFAULT "0"
+#endif
+
 // Gives the screen back to the software path, the VDP1 buffers with it.
 static void drop_vulkan(Player *p)
 {
@@ -191,6 +198,7 @@ static void drop_vulkan(Player *p)
         access_vdp1(p, 0, SATURN_VDP1_READ);
         access_vdp1(p, 1, SATURN_VDP1_READ);
     }
+    saturn_vulkan_detach_vdp1(p->video, p->saturn);
     p->saturn->draw_vdp1 = NULL;
     p->saturn->access_vdp1 = NULL;
     saturn_vulkan_close(p->video);
@@ -219,6 +227,7 @@ static int present(Player *p, const char *title)
         if (saturn_vulkan_render(p->video, p->saturn, NULL, NULL, &w, &h)) return 1;
         fprintf(stderr, "Saturn video: Vulkan frame failed, using software\n");
         drop_vulkan(p);
+        saturn_vdp1_thread(p->saturn, 1);
     }
 #endif
     if (!p->window && !open_software(p, title)) return 0;
@@ -227,8 +236,10 @@ static int present(Player *p, const char *title)
     const SDL_Rect source = { 0, 0, (int)w, (int)h };
     SDL_UpdateTexture(p->texture, &source, p->pixels, w * sizeof *p->pixels);
     SDL_RenderClear(p->renderer);
-    SDL_RenderSetLogicalSize(p->renderer, 960, 720);
-    SDL_RenderCopy(p->renderer, p->texture, &source, NULL);
+    int window_w = 0, window_h = 0;
+    SDL_GetRendererOutputSize(p->renderer, &window_w, &window_h);
+    const SDL_Rect place = pc_display_place(p->mode, window_w, window_h, (int)w, (int)h, 4.0 / 3.0);
+    SDL_RenderCopy(p->renderer, p->texture, &source, &place);
     SDL_RenderPresent(p->renderer);
     return 1;
 }
@@ -240,24 +251,35 @@ static void pump(Player *p)
 #endif
     SDL_Event event;
     while (SDL_PollEvent(&event))
-        if (event.type == SDL_QUIT) p->closed = 1;
+        if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) p->closed = 1;
+        else if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_F10) {
+            p->mode = (PcDisplay)((p->mode + 1) % PC_DISPLAYS);
+            fprintf(stderr, "display: %s (F10)\n", pc_display_name(p->mode));
+        } else if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_F11 && p->window)
+            SDL_SetWindowFullscreen(p->window, SDL_GetWindowFlags(p->window) & SDL_WINDOW_FULLSCREEN_DESKTOP ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
 }
 
 int saturn_window_play(Saturn *s, const char *title, int sound)
 {
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 2; }
-    Player p = { .saturn = s };
+    Player p = { .saturn = s, .mode = pc_display_default(PC_DISPLAY_FIT) };
+    int on_device = 0;
 #ifdef SATURN_HOST_VULKAN
     const char *backend = getenv("DEEPEEL_SATURN_VIDEO");
     // an observer already owns the runtime's user pointer: leave the GPU hooks off
     if (!s->observe && (!backend || strcmp(backend, "software"))) p.video = saturn_vulkan_create_window(title);
     if (p.video) {
         s->user = &p;
-        const char *vdp1 = getenv("DEEPEEL_SATURN_VDP1_VULKAN");   // "0": software VDP1 rasterizer
-        if (!vdp1 || strcmp(vdp1, "0")) { s->draw_vdp1 = draw_vdp1; s->access_vdp1 = access_vdp1; }
+        // who draws the VDP1: "0" the CPU, "1" the GPU behind the drawing thread, "list" the GPU reading the list itself
+        const char *vdp1 = getenv("DEEPEEL_SATURN_VDP1_VULKAN");
+        if (!vdp1) vdp1 = SATURN_VDP1_VULKAN_DEFAULT;
+        if (!strcmp(vdp1, "list")) { s->draw_vdp1 = draw_vdp1; s->access_vdp1 = access_vdp1; }
+        else if (strcmp(vdp1, "0")) on_device = saturn_vulkan_attach_vdp1(p.video, s);
         fprintf(stderr, "Saturn video: Vulkan\n");
     }
 #endif
+    const char *vdp1_thread = getenv("SATURN_VDP1_THREAD");   // "0": the VDP1 draws on the machine's own thread
+    if (!on_device) saturn_vdp1_thread(s, !vdp1_thread || strcmp(vdp1_thread, "0"));
     if (sound && !s->observe && SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
         const SDL_AudioSpec format = { .freq = 44100, .format = AUDIO_S16SYS, .channels = 2, .samples = 512 };
         p.audio = SDL_OpenAudioDevice(NULL, 0, &format, NULL, 0);
@@ -271,34 +293,80 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
     // SATURN_PADS=file.p1: replays a movie (tools/saturn_bkm.py output: 2 bytes per frame, little-endian libretro
     // joypad bits) on pad 1
     FILE *movie = getenv("SATURN_PADS") ? fopen(getenv("SATURN_PADS"), "rb") : NULL;
+    // SATURN_WINDOW_PADS=FILE.pads: a --pads timeline (8 bytes per frame, 3D pad) played in the window; the player's own
+    // pad takes over when it ends
+    const char *timeline_path = getenv("SATURN_WINDOW_PADS");
+    if (timeline_path && !*timeline_path) timeline_path = NULL;
+    FILE *timeline = timeline_path ? fopen(timeline_path, "rb") : NULL;
+    if (timeline_path && !timeline) { perror(timeline_path); return 2; }
+    // SATURN_TICK_LOG works here as in a --pads run: what the window plays can be compared with it
+    static Ticks ticks;
+    if (!ticks_open(&ticks, s)) { fprintf(stderr, "SATURN_TICK_*: no time or scene address, or unreadable file\n"); return 2; }
     const int pace = getenv("DEEPEEL_NO_PACE") == NULL;
     // DEEPEEL_SATURN_MAX_FRAMES=N: leave the play loop after N frames (measured runs, state dumps).
     const uint64_t max_frames = getenv("DEEPEEL_SATURN_MAX_FRAMES") ? strtoull(getenv("DEEPEEL_SATURN_MAX_FRAMES"), NULL, 0) : 0;
     const int audit = getenv("DEEPEEL_SAT_VAUDIT") != NULL;
+    const int trace = getenv("DEEPEEL_SAT_FRAME_AUDIT") != NULL;
+    const int recover = getenv("DEEPEEL_SAT_RECOVER") != NULL;
+    SDL_Window *focus = SDL_GetKeyboardFocus();
     capture_frames_init();
     const uint64_t loop_started = window_mono_ns();
     const double hz = saturn_is_pal(s) ? 50.0 : 59.82;
     const uint64_t period = (uint64_t)(SDL_GetPerformanceFrequency() / hz);
+    uint64_t idle = 0;   // spent waiting for the next frame's time since the title was set
     uint64_t since = SDL_GetPerformanceCounter(), start_frame = s->state.frame;
     uint64_t next = SDL_GetPerformanceCounter();
     unsigned long shown = 0;
     int status = 0;
+#ifdef SATURN_DEVICE_PROFILE
+    uint64_t last_wait = 0;
+#endif
     while (!p.closed) {
+#ifdef SATURN_DEVICE_PROFILE
+        memset(&s->device_stats, 0, sizeof s->device_stats);
+#endif
         const uint64_t frame = s->state.frame;
         if (max_frames && s->state.frame >= max_frames) break;
-        const uint64_t step_started = window_mono_ns();
+        const unsigned draw_fb = s->state.vdp1_draw_fb;
+        uint8_t r[8] = {0};
+        if (timeline) {
+            if (fread(r, 1, sizeof r, timeline) == sizeof r) {
+                s->state.pad[0] = (uint16_t)(r[0] | r[1] << 8);
+                s->state.pad[1] = 0;
+                s->state.pad3d_enabled = 1;
+                memcpy(s->state.pad3d_axes, r + 2, 4);
+                ticks_stall(s, r);
+            } else {
+                fprintf(stderr, "pad timeline ended at frame %llu\n", (unsigned long long)s->state.frame);
+                fclose(timeline);
+                timeline = NULL;
+                s->state.pad[0] = 0;
+                s->state.pad3d_enabled = 0;
+            }
+        }
+        const uint64_t step_started = audit || trace ? window_mono_ns() : 0;
         if (saturn_run(s, 4000000u, frame + 1) < 4000000u && s->state.frame == frame) {
             fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.sh2[0].cpu.stop), (unsigned)s->state.sh2[0].cpu.pc);
             break;
         }
-        if (audit) window_audit.emu_ns += window_mono_ns() - step_started;
+        const uint64_t ran = audit || trace ? window_mono_ns() : 0;
+        if (timeline) ticks_after(&ticks, s, r);
+        if (audit) window_audit.emu_ns += ran - step_started;
+        const unsigned queued = p.audio && (trace || p.audio_count) ? SDL_GetQueuedAudioSize(p.audio) : 0;
         // keep a tenth of a second queued at most
-        if (p.audio_count && SDL_GetQueuedAudioSize(p.audio) < 44100 * 4 / 10)
+        if (p.audio_count && queued < 44100 * 4 / 10)
             SDL_QueueAudio(p.audio, p.pcm, p.audio_count * sizeof *p.pcm);
+#ifdef SATURN_DEVICE_PROFILE
+        uint64_t pcm = 14695981039346656037ull;
+        for (unsigned i = 0; i < p.audio_count; i++)
+            pcm = (pcm ^ (uint16_t)p.pcm[i]) * 1099511628211ull;
+        unsigned words = p.audio_count;
+#endif
         p.audio_count = 0;
-        const uint64_t pump_started = window_mono_ns();
+        const uint64_t pump_started = audit ? window_mono_ns() : 0;
         pump(&p);
         if (audit) window_audit.pump_ns += window_mono_ns() - pump_started;
+        const uint64_t sampled = trace ? window_mono_ns() : 0;
         const Uint8 *k = SDL_GetKeyboardState(NULL);
         uint16_t pad = gamepad(&p);
         for (unsigned bit = 0; bit < sizeof keys / sizeof *keys; bit++)
@@ -312,12 +380,13 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
                     if ((b[0] | b[1] << 8) & (1u << i) && lr_to_pad[i] != 0xff) pad |= (uint16_t)(1u << lr_to_pad[i]);
             if (++shown % 600 == 0) fprintf(stderr, "movie frame %lu\n", shown);
         }
-        s->state.pad[0] = pad;
+        if (!timeline) s->state.pad[0] = pad;
         capture_frames(&p, s->state.frame);
-        const uint64_t present_started = window_mono_ns();
+        const uint64_t present_started = audit || trace ? window_mono_ns() : 0;
         if (!present(&p, title)) { status = 2; break; }
+        const uint64_t presented = audit || trace ? window_mono_ns() : 0;
         if (audit) {
-            window_audit.present_ns += window_mono_ns() - present_started;
+            window_audit.present_ns += presented - present_started;
             window_audit.frames++;
         }
         const uint64_t tick = SDL_GetPerformanceCounter();
@@ -325,7 +394,9 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         if (elapsed >= 1.0) {
             char caption[512];
             const double fps = (s->state.frame - start_frame) / elapsed;
-            pc_speed_title(caption, sizeof caption, title, fps, fps / hz);
+            const double busy = elapsed - (double)idle / SDL_GetPerformanceFrequency();
+            pc_speed_title(caption, sizeof caption, title, fps, busy > 0 ? (s->state.frame - start_frame) / busy / hz : 0);
+            idle = 0;
 #ifdef SATURN_HOST_VULKAN
             if (p.video) saturn_vulkan_window_title(p.video, caption);
 #endif
@@ -334,11 +405,47 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
             since = tick;
             start_frame = s->state.frame;
         }
+        const uint64_t wait = trace ? window_mono_ns() : 0;
         if (pace) {
             next += period;
             const uint64_t now = SDL_GetPerformanceCounter();
-            if (now < next) SDL_Delay((Uint32)((next - now) * 1000 / SDL_GetPerformanceFrequency()));
-            else next = now;   // running late: do not sprint to catch up
+            if (now < next) {
+                SDL_Delay((Uint32)((next - now) * 1000 / SDL_GetPerformanceFrequency()));
+                idle += SDL_GetPerformanceCounter() - now;
+            }
+            else if (!recover) next = now;
+            else {
+                // Keep at most one frame of debt. Discard it after a long stall.
+                if (now - next >= 4 * period) next = now;
+                else if (now - next > period) next = now - period;
+            }
+            if (recover && focus != SDL_GetKeyboardFocus()) {
+                focus = SDL_GetKeyboardFocus();
+                next = SDL_GetPerformanceCounter();
+            }
+        }
+#ifdef SATURN_DEVICE_PROFILE
+        uint64_t waited = 0;
+#ifdef SATURN_HOST_VULKAN
+        waited = saturn_vulkan_wait_ns(p.video);
+#endif
+#define FIELD(name) (unsigned long long)s->device_stats.name
+        fprintf(stderr, "device_audit %llu ticks=%llu slices=%llu samples=%llu timers=%llu commands=%llu lists=%llu"
+                " cpu_ns=%llu slots_ns=%llu dsp_ns=%llu mix_ns=%llu timer_ns=%llu wait_ns=%llu words=%u pcm=%016llx\n",
+                (unsigned long long)s->state.frame, FIELD(ticks), FIELD(slices), FIELD(samples), FIELD(timers),
+                FIELD(commands), FIELD(lists), FIELD(cpu_ns), FIELD(slots_ns), FIELD(dsp_ns), FIELD(mix_ns),
+                FIELD(timer_ns), (unsigned long long)(waited - last_wait), words, (unsigned long long)pcm);
+#undef FIELD
+        last_wait = waited;
+#endif
+        if (trace) {
+            // Monotonic ns, queue bytes before enqueue, VDP1 buffer exchange.
+            fprintf(stderr, "frame_audit %llu %llu %llu %llu %llu %llu %llu %llu %u %u %u\n",
+                    (unsigned long long)s->state.frame, (unsigned long long)step_started,
+                    (unsigned long long)ran, (unsigned long long)sampled,
+                    (unsigned long long)present_started, (unsigned long long)presented,
+                    (unsigned long long)wait, (unsigned long long)window_mono_ns(),
+                    queued, draw_fb != s->state.vdp1_draw_fb, pad);
         }
     }
     if (movie) fclose(movie);
@@ -360,6 +467,7 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         if (o) { SaturnStateDump *dump = malloc(sizeof *dump); if (dump) { saturn_state_dump(s, dump); fwrite(dump, 1, sizeof *dump, o); free(dump); } fclose(o); }
         else fprintf(stderr, "cannot write %s\n", getenv("SATURN_STATE_DUMP"));
     }
+    saturn_vdp1_thread(s, 0);
     s->audio = NULL;
     if (p.audio) SDL_CloseAudioDevice(p.audio);
     if (p.controller) SDL_GameControllerClose(p.controller);

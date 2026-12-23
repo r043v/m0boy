@@ -1,0 +1,370 @@
+/* The VDP1 thread's drawing device (SaturnVdp1Device, saturn_vdp.h), inside saturn_vulkan.c.
+ *
+ * Shapes gather in a batch: the shapes, the list of shapes of every block of 64 x 8 pixels, the pages of VDP1 memory that changed.  A
+ * batch is one command buffer: copy the pages, erase, draw one frame buffer.  Several batches can wait on the GPU, so
+ * nobody waits for a list to be drawn: the composition and the next batches come after it on the same queue.
+ * The shader reads its own copy of the VDP1 memory and of the lists, so a batch keeps the bytes it was made with.
+ * A page that changes after a shape of the batch read it closes the batch first. */
+
+#ifdef SATURN_VULKAN_VDP1_TYPES
+
+enum {
+    BATCHES = 4, BATCH_SHAPES = 2048, BATCH_ENTRIES = 1 << 17, BATCH_ERASES = 4,
+    BATCH_CHUNKS = 4096, CHUNK = 16,                /* the rows of the quads, by chunks of one shape */
+    BATCH_PAGE = 1024, BATCH_PAGES = VDP1_BYTES / BATCH_PAGE,
+    BATCH_BLOCKS_AT = BATCH_SHAPES * SATURN_VDP1_SHAPE_WORDS * 4,
+    BATCH_ENTRIES_AT = BATCH_BLOCKS_AT + 257 * 4,
+    BATCH_CHUNKS_AT = BATCH_ENTRIES_AT + BATCH_ENTRIES * 4,
+    BATCH_MEMORY_AT = BATCH_CHUNKS_AT + BATCH_CHUNKS * 4,
+    BATCH_PIXELS_AT = BATCH_MEMORY_AT + VDP1_BYTES,
+    LOCAL_LISTS = VDP1_BYTES, LOCAL_QUADS = LOCAL_LISTS + BATCH_MEMORY_AT,   /* the device's copy: memory, lists */
+    LOCAL_BYTES = LOCAL_QUADS + BATCH_CHUNKS * CHUNK * 16,
+    BATCH_BYTES = (BATCH_PIXELS_AT + SPRITE_BYTES + 255) & ~255,
+};
+
+typedef struct {
+    VkCommandPool pool;
+    VkCommandBuffer command;
+    VkFence fence;
+    int in_flight, stamped;
+    uint8_t *bytes;
+} Batch;
+
+typedef struct {
+    int attached;
+    VkBuffer buffer, local;
+    VkDeviceMemory memory, local_memory;
+    Batch batches[BATCHES];
+    unsigned current;                               /* the batch being filled */
+    unsigned shapes, entries, chunks, target, erases;
+    struct { uint32_t push[4]; unsigned rows; } erase[BATCH_ERASES];
+    struct { uint8_t x0, x1, y0, y1; } blocks[BATCH_SHAPES];   /* the blocks each shape may touch */
+    uint64_t changed[BATCH_PAGES / 64], used[BATCH_PAGES / 64];
+    int changes;
+    unsigned composed[2];                           /* `drawn` of each frame buffer at the last composition */
+    atomic_uint drawn[2];
+    int failed;
+    VkQueryPool stamps;                             /* DEEPEEL_SAT_VAUDIT: GPU time of each part of the batches */
+    float stamp_ns;
+    uint64_t spent[4], total_shapes, total_entries, total_batches;
+    SaturnVdp1Device device;
+} Shapes;
+
+#else
+
+static void queue_barrier(VkCommandBuffer command)
+{
+    const VkMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+                         VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT,
+    };
+    const VkPipelineStageFlags work = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    vkCmdPipelineBarrier(command, work, work | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
+}
+
+static int batch_wait(SaturnVulkan *v, Batch *b)
+{
+    if (!b->in_flight) return 1;
+    b->in_flight = 0;
+    if (vkWaitForFences(v->device, 1, &b->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return 0;
+    if (b->stamped) {
+        Shapes *d = &v->shapes;
+        uint64_t at[5];
+        b->stamped = 0;
+        if (vkGetQueryPoolResults(v->device, d->stamps, (uint32_t)(b - d->batches) * 5, 5, sizeof at, at, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+            for (unsigned i = 0; i < 4; i++) d->spent[i] += (uint64_t)((float)(at[i + 1] - at[i]) * d->stamp_ns);
+    }
+    return 1;
+}
+
+/* Files every shape under its blocks, in order. */
+static void batch_blocks(Shapes *d, uint8_t *bytes)
+{
+    uint32_t *blocks = (uint32_t *)(bytes + BATCH_BLOCKS_AT), *entries = (uint32_t *)(bytes + BATCH_ENTRIES_AT);
+    uint32_t next[257] = {0};
+    for (unsigned i = 0; i < d->shapes; i++)
+        for (unsigned y = d->blocks[i].y0; y <= d->blocks[i].y1; y++)
+            for (unsigned x = d->blocks[i].x0; x <= d->blocks[i].x1; x++) next[y * 8 + x + 1]++;
+    for (unsigned b = 0; b < 256; b++) next[b + 1] += next[b];
+    memcpy(blocks, next, sizeof next);
+    for (unsigned i = 0; i < d->shapes; i++)
+        for (unsigned y = d->blocks[i].y0; y <= d->blocks[i].y1; y++)
+            for (unsigned x = d->blocks[i].x0; x <= d->blocks[i].x1; x++) entries[next[y * 8 + x]++] = i;
+}
+
+static void batch_stamp(Shapes *d, Batch *b, uint32_t n)
+{
+    if (d->stamps) vkCmdWriteTimestamp(b->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, d->stamps, (uint32_t)(b - d->batches) * 5 + n);
+}
+
+enum { PIXELS_NONE, PIXELS_STORE, PIXELS_LOAD };
+
+/* Sends the current batch and opens the next one.  `pixels`: also copy the pixel area of the batch to frame buffer
+ * `buffer` (store) or the other way round (load). */
+static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
+{
+    Shapes *d = &v->shapes;
+    if (!d->shapes && !d->erases && !d->changes && !pixels) return 1;
+    Batch *b = &d->batches[d->current];
+    const VkDeviceSize base = (VkDeviceSize)d->current * BATCH_BYTES;
+    const VkCommandBufferBeginInfo begin = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    if (vkResetCommandPool(v->device, b->pool, 0) != VK_SUCCESS || vkResetFences(v->device, 1, &b->fence) != VK_SUCCESS ||
+        vkBeginCommandBuffer(b->command, &begin) != VK_SUCCESS) return 0;
+    queue_barrier(b->command);
+    if (d->stamps) vkCmdResetQueryPool(b->command, d->stamps, d->current * 5, 5);
+    b->stamped = d->stamps != VK_NULL_HANDLE;
+    d->total_batches++; d->total_shapes += d->shapes; d->total_entries += d->entries;
+    batch_stamp(d, b, 0);
+    VkBufferCopy copies[BATCH_PAGES / 2 + 5];
+    uint32_t count = 0;
+    if (d->shapes) {
+        batch_blocks(d, b->bytes);
+        copies[count++] = (VkBufferCopy){ base, LOCAL_LISTS, d->shapes * SATURN_VDP1_SHAPE_WORDS * 4 };
+        copies[count++] = (VkBufferCopy){ base + BATCH_BLOCKS_AT, LOCAL_LISTS + BATCH_BLOCKS_AT, 257 * 4 + d->entries * 4 };
+        if (d->chunks) copies[count++] = (VkBufferCopy){ base + BATCH_CHUNKS_AT, LOCAL_LISTS + BATCH_CHUNKS_AT, d->chunks * 4 };
+    }
+    if (d->changes) {
+        const uint32_t first = count;
+        for (unsigned page = 0; page < BATCH_PAGES; page++) {
+            if (!(d->changed[page / 64] >> page % 64 & 1)) continue;
+            const unsigned at = page * BATCH_PAGE;
+            if (count > first && copies[count - 1].dstOffset + copies[count - 1].size == at) copies[count - 1].size += BATCH_PAGE;
+            else copies[count++] = (VkBufferCopy){ base + BATCH_MEMORY_AT + at, at, BATCH_PAGE };
+        }
+    }
+    if (count) vkCmdCopyBuffer(b->command, d->buffer, d->local, count, copies);
+    const VkDeviceSize slot = v->sprite_offset + (1u + buffer) * SPRITE_BYTES;
+    if (pixels == PIXELS_STORE) {
+        const VkBufferCopy copy = { base + BATCH_PIXELS_AT, slot, SPRITE_BYTES };
+        vkCmdCopyBuffer(b->command, d->buffer, v->buffer, 1, &copy);
+    }
+    if (count || pixels == PIXELS_STORE) queue_barrier(b->command);
+    batch_stamp(d, b, 1);
+    if (d->erases || d->shapes)
+        vkCmdBindDescriptorSets(b->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
+    for (unsigned i = 0; i < d->erases; i++) {
+        vkCmdBindPipeline(b->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1);
+        vkCmdPushConstants(b->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof d->erase[i].push, d->erase[i].push);
+        vkCmdDispatch(b->command, (d->erase[i].rows + 31u) / 32u, 1, 1);
+        queue_barrier(b->command);
+    }
+    batch_stamp(d, b, 2);
+    if (d->shapes) {
+        const uint32_t push[4] = { (1u + d->target) * SPRITE_BYTES / 4, LOCAL_LISTS / 4, (LOCAL_LISTS + BATCH_BLOCKS_AT) / 4, LOCAL_QUADS / 4 };
+        const uint32_t rows[4] = { LOCAL_LISTS / 4, (LOCAL_LISTS + BATCH_CHUNKS_AT) / 4, LOCAL_QUADS / 4, d->chunks };
+        if (d->chunks) {
+            vkCmdBindPipeline(b->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1_rows);
+            vkCmdPushConstants(b->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof rows, rows);
+            vkCmdDispatch(b->command, (d->chunks * CHUNK + 63) / 64, 1, 1);
+            queue_barrier(b->command);
+        }
+        vkCmdBindPipeline(b->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1_shapes);
+        vkCmdPushConstants(b->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, push);
+        vkCmdDispatch(b->command, 8, 32, 1);
+        queue_barrier(b->command);
+    }
+    batch_stamp(d, b, 3);
+    if (pixels == PIXELS_LOAD) {
+        const VkBufferCopy copy = { slot, base + BATCH_PIXELS_AT, SPRITE_BYTES };
+        vkCmdCopyBuffer(b->command, v->buffer, d->buffer, 1, &copy);
+        queue_barrier(b->command);
+    }
+    batch_stamp(d, b, 4);
+    const VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &b->command };
+    if (vkEndCommandBuffer(b->command) != VK_SUCCESS || !queue_submit(v, &submit, b->fence)) return 0;
+    b->in_flight = 1;
+    v->audit.draw_vdp1 += d->shapes != 0;
+    v->audit.erase += d->erases;
+    if (d->shapes) atomic_fetch_add(&d->drawn[d->target], 1);
+    for (unsigned i = 0; i < d->erases; i++) atomic_fetch_add(&d->drawn[d->erase[i].push[0] / (SPRITE_BYTES / 4) - 1], 1);
+    if (pixels == PIXELS_STORE) atomic_fetch_add(&d->drawn[buffer], 1);
+    d->shapes = d->entries = d->chunks = d->erases = 0;
+    d->changes = 0;
+    memset(d->changed, 0, sizeof d->changed);
+    memset(d->used, 0, sizeof d->used);
+    d->current = (d->current + 1) % BATCHES;
+    return batch_wait(v, &d->batches[d->current]);
+}
+
+static void batch_close(SaturnVulkan *v)
+{
+    if (batch_send(v, PIXELS_NONE, 0) || v->shapes.failed++) return;
+    fprintf(stderr, "Saturn VDP1: a Vulkan batch failed\n");
+}
+
+static void device_memory(void *user, uint32_t at, const uint8_t *bytes, uint32_t count)
+{
+    SaturnVulkan *v = user;
+    Shapes *d = &v->shapes;
+    for (unsigned page = at / BATCH_PAGE; page <= (at + count - 1) / BATCH_PAGE; page++)
+        if (d->used[page / 64] >> page % 64 & 1) { batch_close(v); break; }
+    for (unsigned page = at / BATCH_PAGE; page <= (at + count - 1) / BATCH_PAGE; page++) d->changed[page / 64] |= UINT64_C(1) << page % 64;
+    d->changes = 1;
+    upload_bytes(d->batches[d->current].bytes + BATCH_MEMORY_AT + at, bytes, count);
+}
+
+static void batch_uses(Shapes *d, uint32_t at, uint32_t count)
+{
+    if (count > VDP1_BYTES) count = VDP1_BYTES;
+    for (unsigned page = at / BATCH_PAGE; count && page <= (at + count - 1) / BATCH_PAGE; page++)
+        d->used[page % BATCH_PAGES / 64] |= UINT64_C(1) << page % 64;
+}
+
+static int longer(uint32_t a, uint32_t b)
+{
+    const int x = abs((int16_t)a - (int16_t)b), y = abs(((int32_t)a >> 16) - ((int32_t)b >> 16));
+    return x > y ? x : y;
+}
+
+static void device_shape(void *user, unsigned buffer, const uint32_t w[SATURN_VDP1_SHAPE_WORDS])
+{
+    SaturnVulkan *v = user;
+    Shapes *d = &v->shapes;
+    const unsigned pmod = w[4] >> 16;
+    int y0 = (int32_t)w[13] >> 16, y1 = (int32_t)w[14] >> 16, bottom = (int)(w[10] >> 16);
+    if ((pmod & 0x600) == 0x400) {                  /* drawn inside the user clip only */
+        if (y0 < (int)(w[11] >> 16)) y0 = (int)(w[11] >> 16);
+        if (bottom > (int)(w[12] >> 16)) bottom = (int)(w[12] >> 16);
+    }
+    if (y0 < 0) y0 = 0;
+    if (y1 > bottom) y1 = bottom;
+    if (y1 > 255) y1 = 255;
+    int x0 = (int16_t)w[13], x1 = (int16_t)w[14];
+    if (x0 < 0) x0 = 0;
+    if (x1 > 511) x1 = 511;
+    if (y0 > y1 || x0 > x1) return;
+    x0 /= 64; x1 /= 64; y0 /= 8; y1 /= 8;
+    const unsigned entries = (unsigned)((x1 - x0 + 1) * (y1 - y0 + 1));
+    unsigned chunks = 0;
+    if (w[5] >> 16 != SATURN_VDP1_LINE) {           /* one row per pace of the longer edge */
+        const int left = longer(w[0], w[3]), right = longer(w[1], w[2]);
+        chunks = (unsigned)(left > right ? left : right) / CHUNK + 1;
+    }
+    if (d->shapes && (d->target != buffer || d->shapes == BATCH_SHAPES || d->entries + entries > BATCH_ENTRIES ||
+                      d->chunks + chunks > BATCH_CHUNKS)) batch_close(v);
+    d->target = buffer;
+    d->blocks[d->shapes].x0 = (uint8_t)x0; d->blocks[d->shapes].x1 = (uint8_t)x1;
+    d->blocks[d->shapes].y0 = (uint8_t)y0; d->blocks[d->shapes].y1 = (uint8_t)y1;
+    uint8_t *bytes = d->batches[d->current].bytes;
+    uint32_t *to = (uint32_t *)bytes + d->shapes * SATURN_VDP1_SHAPE_WORDS;
+    memcpy(to, w, (SATURN_VDP1_SHAPE_WORDS - 1) * 4);
+    to[SATURN_VDP1_SHAPE_WORDS - 1] = d->chunks * CHUNK;
+    for (unsigned i = 0; i < chunks; i++) ((uint32_t *)(bytes + BATCH_CHUNKS_AT))[d->chunks++] = d->shapes;
+    d->shapes++; d->entries += entries;
+    if (w[5] >> 16 == SATURN_VDP1_TEXTURED) {
+        const unsigned mode = pmod >> 3 & 7, texels = (w[7] & 0xffff) * (w[7] >> 16);
+        batch_uses(d, w[6] & 0x7ffffu, mode <= 1 ? texels / 2 : mode <= 4 ? texels : texels * 2);
+        if (mode == 1) batch_uses(d, (w[5] & 0xffff) << 3 & 0x7ffffu, 32);
+    }
+}
+
+static void device_erase(void *user, unsigned buffer, unsigned y0, unsigned y1, unsigned x0, unsigned x1, unsigned rot8, unsigned fill)
+{
+    SaturnVulkan *v = user;
+    Shapes *d = &v->shapes;
+    if (d->shapes || d->erases == BATCH_ERASES) batch_close(v);
+    const unsigned i = d->erases++;
+    d->erase[i].rows = y1 - y0 + 1;
+    d->erase[i].push[0] = (1u + buffer) * SPRITE_BYTES / 4;
+    d->erase[i].push[1] = y0 | y1 << 9 | (rot8 ? 1u : 0u) << 18;
+    d->erase[i].push[2] = 0x80000000u | x0 | x1 << 10;
+    d->erase[i].push[3] = fill & 0xffffu;
+}
+
+static void device_flush(void *user) { batch_close(user); }
+
+static void device_read(void *user, unsigned buffer, uint8_t *framebuffer)
+{
+    SaturnVulkan *v = user;
+    Batch *b = &v->shapes.batches[v->shapes.current];
+    if (batch_send(v, PIXELS_LOAD, buffer) && batch_wait(v, b)) upload_bytes(framebuffer, b->bytes + BATCH_PIXELS_AT, SPRITE_BYTES);
+    else fprintf(stderr, "Saturn VDP1: Vulkan framebuffer readback failed\n");
+    v->audit.access_read++;
+}
+
+static void device_write(void *user, unsigned buffer, const uint8_t *framebuffer)
+{
+    SaturnVulkan *v = user;
+    batch_close(v);
+    upload_bytes(v->shapes.batches[v->shapes.current].bytes + BATCH_PIXELS_AT, framebuffer, SPRITE_BYTES);
+    if (!batch_send(v, PIXELS_STORE, buffer)) fprintf(stderr, "Saturn VDP1: Vulkan framebuffer upload failed\n");
+    v->audit.access_write++;
+}
+
+static int open_batches(SaturnVulkan *v, uint32_t family)
+{
+    Shapes *d = &v->shapes;
+    for (unsigned i = 0; i < BATCHES; i++) {
+        Batch *b = &d->batches[i];
+        const VkCommandPoolCreateInfo pool = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family,
+            .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+        };
+        if (vkCreateCommandPool(v->device, &pool, NULL, &b->pool) != VK_SUCCESS) return 0;
+        const VkCommandBufferAllocateInfo command = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = b->pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1,
+        };
+        const VkFenceCreateInfo fence = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+        if (vkAllocateCommandBuffers(v->device, &command, &b->command) != VK_SUCCESS ||
+            vkCreateFence(v->device, &fence, NULL, &b->fence) != VK_SUCCESS) return 0;
+    }
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(v->physical, &properties);
+    d->stamp_ns = properties.limits.timestampPeriod;
+    const VkQueryPoolCreateInfo stamps = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = BATCHES * 5 };
+    if (getenv("DEEPEEL_SAT_VAUDIT") && properties.limits.timestampComputeAndGraphics) vkCreateQueryPool(v->device, &stamps, NULL, &d->stamps);
+    return 1;
+}
+
+static int open_batch_memory(SaturnVulkan *v)
+{
+    Shapes *d = &v->shapes;
+    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    const VkMemoryPropertyFlags coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    void *mapped;
+    if ((!allocate_buffer(v, BATCHES * BATCH_BYTES, usage, coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &d->buffer, &d->memory) &&
+         !allocate_buffer(v, BATCHES * BATCH_BYTES, usage, coherent, &d->buffer, &d->memory)) ||
+        !allocate_buffer(v, LOCAL_BYTES, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &d->local, &d->local_memory) ||
+        vkMapMemory(v->device, d->memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) return 0;
+    for (unsigned i = 0; i < BATCHES; i++) d->batches[i].bytes = (uint8_t *)mapped + i * BATCH_BYTES;
+    return 1;
+}
+
+static void close_batches(SaturnVulkan *v)
+{
+    Shapes *d = &v->shapes;
+    if (d->stamps) {
+        fprintf(stderr, "audit vulkan vdp1: batches=%llu shapes=%llu entries=%llu gpu copy=%.1fms erase=%.1fms draw=%.1fms readback=%.1fms\n",
+                (unsigned long long)d->total_batches, (unsigned long long)d->total_shapes, (unsigned long long)d->total_entries,
+                (double)d->spent[0] / 1e6, (double)d->spent[1] / 1e6, (double)d->spent[2] / 1e6, (double)d->spent[3] / 1e6);
+        vkDestroyQueryPool(v->device, d->stamps, NULL);
+    }
+    for (unsigned i = 0; i < BATCHES; i++) {
+        vkDestroyFence(v->device, d->batches[i].fence, NULL);
+        vkDestroyCommandPool(v->device, d->batches[i].pool, NULL);
+    }
+    if (d->batches[0].bytes) vkUnmapMemory(v->device, d->memory);
+    vkDestroyBuffer(v->device, d->buffer, NULL);
+    vkFreeMemory(v->device, d->memory, NULL);
+    vkDestroyBuffer(v->device, d->local, NULL);
+    vkFreeMemory(v->device, d->local_memory, NULL);
+}
+
+int saturn_vulkan_attach_vdp1(SaturnVulkan *v, Saturn *s)
+{
+    v->shapes.device = (SaturnVdp1Device){ v, device_memory, device_shape, device_erase, device_flush, device_read, device_write };
+    return v->shapes.attached = saturn_vdp1_device(s, &v->shapes.device);
+}
+
+void saturn_vulkan_detach_vdp1(SaturnVulkan *v, Saturn *s)
+{
+    if (v->shapes.attached) saturn_vdp1_thread(s, 0);   /* reads both frame buffers back */
+    v->shapes.attached = 0;
+}
+
+#endif

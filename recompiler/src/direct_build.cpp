@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -456,7 +457,7 @@ bool up_to_date(const fs::path& object, const fs::path& source, const std::strin
     return true;
 }
 
-// What an optional block can need: `vulkan` (the headers compile), `glslang` (glslangValidator runs).
+// What an optional block can need: `vulkan` (the headers compile), `glslang` (glslangValidator runs), `header:NAME`.
 fs::path glslang() {
     static const fs::path tool = [] {
         const std::string exe = m0proc::exe_name("");
@@ -467,20 +468,20 @@ fs::path glslang() {
     return tool;
 }
 
-bool have_vulkan_headers(const fs::path& scratch) {
-    static const bool ok = [&] {
-        std::error_code ec;
-        fs::create_directories(scratch, ec);
-        const fs::path probe = scratch / "vulkan_probe.c";
-        std::ofstream(probe) << "#include <vulkan/vulkan.h>\nint main(void){return 0;}\n";
-        return spawn_wait({toolchain().cc.string(), "-fsyntax-only", probe.string()}, {}, scratch / "vulkan_probe.log") == 0;
-    }();
-    return ok;
+bool have_header(const std::string& name, const fs::path& scratch) {
+    static std::map<std::string, bool> known;
+    if (const auto it = known.find(name); it != known.end()) return it->second;
+    std::error_code ec;
+    fs::create_directories(scratch, ec);
+    const fs::path probe = scratch / "header_probe.c";
+    std::ofstream(probe) << "#include <" << name << ">\nint main(void){return 0;}\n";
+    return known[name] = spawn_wait({toolchain().cc.string(), "-fsyntax-only", probe.string()}, {}, scratch / "header_probe.log") == 0;
 }
 
 bool satisfied(const std::vector<std::string>& needs, const fs::path& scratch) {
     for (const auto& n : needs) {
-        if (n == "vulkan" && !have_vulkan_headers(scratch)) return false;
+        if (n == "vulkan" && !have_header("vulkan/vulkan.h", scratch)) return false;
+        if (n.compare(0, 7, "header:") == 0 && !have_header(n.substr(7), scratch)) return false;
         if (n == "glslang" && glslang().empty()) return false;
     }
     return true;
@@ -503,7 +504,7 @@ void fold_blocks(Program& prog, const fs::path& project, const fs::path& build_d
         auto add = [](auto& to, const auto& from) { to.insert(to.end(), from.begin(), from.end()); };
         add(prog.includes, b.includes); add(prog.defines, b.defines); add(prog.libs, b.libs);
         add(prog.flags, b.flags); add(prog.ldflags, b.ldflags); add(prog.sources, b.sources);
-        if (!b.spirv.empty()) prog.includes.push_back(gen.string());
+        if (!b.spirv.empty()) prog.includes.push_back(fs::absolute(gen).string());   // the others are relative to the project
         prog.sdl2 = prog.sdl2 || b.sdl2;
     }
     prog.blocks.clear();

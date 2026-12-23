@@ -116,7 +116,7 @@ CSM n'est pas couvert (les minuteries de ymfm dépendent de son hôte). Les
 filtres analogiques de sortie, qui changent selon le modèle de console, ne
 sont pas reproduits, et le son n'a pas été comparé à une Mega Drive.
 
-Le 68000 suit les temps du manuel MC68000 (`md_m68k_time.h`) : temps de
+Le 68000 suit les temps du manuel MC68000 (`m68k_time.h`) : temps de
 chaque instruction et de ses modes d'adressage, branchements pris ou non,
 DBcc, Scc, décalages par registre, MOVEM par registre, MULU/MULS selon les
 bits et DIVU/DIVS selon les étapes de la division, 44 cycles par
@@ -149,7 +149,7 @@ comme session manuelle du profil.
 
 ## Profil natif
 
-Le générateur traduit le 68000 en C (`recompiler/src/system/megadrive/emitter.cpp`,
+Le générateur traduit le 68000 en C (`recompiler/src/cpu/m68k/emitter.cpp`,
 `src/md_full_code.c`) sur le modèle des cœurs NES et Vectrex : les
 instructions atteintes depuis les vecteurs et le profil sont regroupées par
 adresses contiguës en régions, une fonction C chacune, avec des `goto`
@@ -157,8 +157,8 @@ internes. Chaque sortie revient au dispatcher (`md_full_step_native`), qui
 cherche l'entrée suivante ; RTS, RTE, sauts par registre et exceptions
 laissent `pc` à chercher, et ce qui n'a pas d'entrée (code en RAM, adresse
 jamais atteinte) passe par l'interpréteur. Le C généré appelle les mêmes
-aides que l'interpréteur (`md_m68k_ops.h`), plie les mêmes temps
-(`md_m68k_time.h`), lit les opérandes ROM constants comme constantes et
+aides que l'interpréteur (`m68k_ops.h`), plie les mêmes temps
+(`m68k_time.h`), lit les opérandes ROM constants comme constantes et
 vérifie la fin de tranche après chaque instruction : un projet doit donner le
 `run_hash`, l'`image_hash` et l'`audio_hash` de `--interp`.
 

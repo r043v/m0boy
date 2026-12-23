@@ -67,6 +67,10 @@ static void vdp2reg_set(Saturn *s, unsigned index, uint8_t value)
 
 static uint32_t peek32(const Saturn *s, uint32_t addr)
 {
+    if (addr - SATURN_SCU <= sizeof s->state.scu - 4u) {   // the SCU's registers, read at every line
+        const uint8_t *at = s->state.scu + (addr - SATURN_SCU);
+        return (uint32_t)at[0] << 24 | (uint32_t)at[1] << 16 | (uint32_t)at[2] << 8 | at[3];
+    }
     uint32_t value = 0;
     for (unsigned i = 0; i < 4; i++) value = (value << 8) | saturn_peek(s, addr + i);
     return value;
@@ -303,6 +307,12 @@ static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint
     const int port = saturn_cd_is_data_port(src);
     if ((src | dst) & (burst_width - 1)) return -1;
     dma_halt(s, src, dst, count);
+#ifdef SATURN_PORT
+    if (write_add == burst_width && (add & 0x100) && !port && !s->copy && saturn_copy_block(s, dst, src, count)) {
+        saturn_cache_invalidate(s, dst, count);
+        return 0;
+    }
+#endif
     for (uint32_t off = 0; off < count; off += burst_width) {
         // The transfer count is in bytes. The last bus access can write a partial word.
         const unsigned remaining = count - off;
@@ -500,26 +510,7 @@ static uint32_t cycles_to_event(const Saturn *s)
     const SaturnState *st = &s->state;
     unsigned src = 0;   // SATURN_DEADLINE_STATS: which source set the shortest deadline
     uint32_t d = saturn_line_cycles(s) - st->video_phase % saturn_line_cycles(s);   // HBlank, VBlank, ACTIVE and FRAME edges sit on line edges
-    const uint8_t *oc = s->sh->onchip;
-    const unsigned cks = oc[0x16] & 3;
-    if (cks != 3) {   // free-running timer: compare matches and overflow
-        const unsigned shift = 3 + 2 * cks;
-        const uint32_t old = (uint32_t)(oc[0x12] << 8 | oc[0x13]);
-        const uint32_t ocra = (uint32_t)((oc[0x38] << 8 | oc[0x39]) ^ 0xffffu), ocrb = (uint32_t)((oc[0x3a] << 8 | oc[0x3b]) ^ 0xffffu);
-        uint32_t da = (ocra - old) & 0xffffu, db = (ocrb - old) & 0xffffu, dov = 0x10000u - old;
-        if (!da) da = 0x10000u;
-        if (!db) db = 0x10000u;
-        uint32_t m = da < db ? da : db;
-        if (dov < m) m = dov;
-        const uint64_t c = ((uint64_t)m << shift) - s->sh->frt_acc;
-        if (c < d) { d = (uint32_t)(c ? c : 1); src = 1; }
-    }
-    if (oc[0x80] & 0x20) {   // watchdog interval timer
-        static const uint8_t shift[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
-        const unsigned k = shift[oc[0x80] & 7];
-        const uint64_t c = ((uint64_t)(0x100u - oc[0x81]) << k) - s->sh->wdt_acc;
-        if (c < d) d = (uint32_t)(c ? c : 1);
-    }
+    d = sh_timer_event(s->sh, d, &src);   // the selected SH-2: compare matches, overflow, the watchdog
     // The SH-2 DMAC and the SCU DSP write the work RAM as time passes, and the DSP keeps at most 64 cycles of
     // credit: a batch must not straddle their next unit.
     for (unsigned ch = 0; ch < 2; ch++) {
@@ -591,6 +582,14 @@ static int intback_time_optimised(const Saturn *s)
     return !s->state.intback_status && (s->state.intback_ports & 8u) && !(s->state.intback_ports & 2u);
 }
 
+// The machine's clock: 26.85 MHz (320 dots) or 28.64 MHz (352 dots).  The sound and the CD block keep their own rate.
+void saturn_smpc_set_clock(Saturn *s, int dot352)
+{
+    const int old_dot352 = s->state.smpc_dot352;
+    s->state.smpc_dot352 = dot352 != 0;
+    saturn_cd_clock_changed(s, old_dot352);
+}
+
 // Publish the pending SMPC command when its scheduled time has passed.
 void saturn_smpc_service(Saturn *s)
 {
@@ -627,9 +626,7 @@ void saturn_smpc_service(Saturn *s)
         raise_irq(s, 7);
     }
     if (saturn_smpc_clock_change(command)) {
-        const int old_dot352 = s->state.smpc_dot352;
-        s->state.smpc_dot352 = command == SATURN_SMPC_CKCHG352;
-        saturn_cd_clock_changed(s, old_dot352);
+        saturn_smpc_set_clock(s, command == SATURN_SMPC_CKCHG352);
         s->state.master_nmi_pending = 1;
     }
 }
@@ -812,19 +809,7 @@ static void vdp1_exchange(Saturn *s)
     if (s->state.vdp1_erase_pending || (s->state.vdp1_regs[1] & 8u)) {
         const unsigned shown = s->state.vdp1_draw_fb ^ 1u;
         if (s->access_vdp1) s->access_vdp1(s->user, shown, SATURN_VDP1_ERASE);
-        uint8_t *fb = s->state.framebuffer[shown];
-        const unsigned rot8 = s->state.vdp1_erase_rot8, xmask = rot8 ? 0xffu : 0x1ffu;
-        const unsigned ewlr = s->state.vdp1_erase_ewlr, ewrr = s->state.vdp1_erase_ewrr;
-        const unsigned x_start = ((ewlr >> 9) & 0x3fu) << 3, x_bound = ((ewrr >> 9) & 0x7fu) << 3, y_end = ewrr & 0x1ffu;
-        for (unsigned y = ewlr & 0x1ffu; y <= y_end; y++) {
-            uint8_t *row = fb + ((y & 0xffu) << 10) + (rot8 ? (y & 0x100u) << 1 : 0);
-            unsigned x = x_start;
-            do {
-                for (unsigned sub = 0; sub < 8; sub++, x++) {
-                    row[(x & xmask) << 1] = s->state.vdp1_regs[6]; row[((x & xmask) << 1) + 1] = s->state.vdp1_regs[7];   // EWDR fill word
-                }
-            } while (x < x_bound);
-        }
+        saturn_vdp1_erase(s, shown);
         s->state.vdp1_erase_pending = 0;
     }
     if (!(fbcr & 2u) || (s->state.vdp1_manual_pending && (fbcr & 1u))) {
@@ -1156,7 +1141,11 @@ static void smpc_command(Saturn *s, uint8_t command)
                 p->cpu.pc = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
                 p->cpu.r[15] = (uint32_t)b[4] << 24 | (uint32_t)b[5] << 16 | (uint32_t)b[6] << 8 | b[7];
                 s->state.slave_wait = 0;
-            } else slave_hle_start(s);
+            } else {
+                /* Slave reset announces readiness before jumping to its entry. */
+                poke32(s, 0x06000244u, 0x32524453u); /* "2RDS" */
+                slave_hle_start(s);
+            }
         }
         s->state.slave_on = command == 0x02u;
     }

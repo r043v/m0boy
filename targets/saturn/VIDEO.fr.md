@@ -206,3 +206,21 @@ la transformation affine du fond RBG0 et l’addition des couleurs des
 fonds. Ces fonctions couvrent la scène testée dans NiGHTS. Pour les
 tables de coefficients de rotation, RBG1 ou le mélange pondéré, utiliser
 Vulkan. Le rendu logiciel ne couvre pas encore ces effets.
+
+## VDP1 en Vulkan derrière le fil de dessin (23 décembre 2026)
+
+`DEEPEEL_SATURN_VDP1_VULKAN` choisit qui dessine le VDP1 dans la fenêtre : `0` (défaut) le CPU, sur un second fil ;
+`1` le GPU, alimenté par ce même fil ; `list` l'ancien shader, qui lit lui‑même la liste de commandes.
+
+- **Fonctionnement** (`video/saturn_vulkan_vdp1.h`) : le fil lit les commandes et remet les formes au GPU par lots,
+  quatre en vol au plus. Une page de VRAM modifiée après avoir servi ferme le lot. La machine n'attend que si le SH‑2
+  lit ou écrit le tampon d'image.
+- **Shaders** : `vdp1_rows.comp` calcule une fois les extrémités de chaque ligne de quad ; `vdp1_shapes.comp` dessine
+  par blocs de 64×8 pixels ; `vdp1_draw.glsl` porte le tracé, partagé avec `vdp1.comp`.
+- **Exactitude** : `tests/saturn_vdp1_gpu_test.c` compare tous les pixels au tracé logiciel sur des listes
+  aléatoires, avec écritures en VRAM pendant le tracé, effacements et accès au tampon. 0 écart avec Radeon (RADV) et
+  avec llvmpipe. Les anciens écarts venaient des lignes parcourues à l'envers hors du clip (`swapped`), oubliées.
+- **Coût** (NiGHTS, observation de l'outil sur Radeon intégrée) : 1,1 ms de GPU par lot, contre 4,6 au premier essai.
+  Le gain vient du calcul (moins de divisions et de lignes visitées, tuiles de 8 colonnes, formes rangées par bloc) ;
+  passer la VRAM en mémoire locale du GPU n'a rien changé.
+- `DEEPEEL_SAT_VAUDIT=1` donne le temps GPU de chaque partie des lots.

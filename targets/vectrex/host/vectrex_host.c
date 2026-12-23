@@ -512,7 +512,7 @@ int main(int argc, char **argv) {
       pc_frontend_present(&pc, rgb, VX_W, VX_H, VX_W);
       Uint32 elapsed = SDL_GetTicks() - begin;
       if (elapsed < 20 && !pc.fast)
-        SDL_Delay(20 - elapsed);
+        pc_frontend_sleep(&pc, 20 - elapsed);
     }
   }
   if (save_state) {

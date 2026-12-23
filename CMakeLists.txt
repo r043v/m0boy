@@ -168,6 +168,116 @@ if(TARGET SDL2::SDL2)
     endif()
 endif()
 if(BUILD_TESTS)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(saturn_block_test tests/saturn_block_test.c)
+    target_link_libraries(saturn_block_test PRIVATE m0boy_saturn_runtime)
+    add_test(NAME saturn_blocks COMMAND saturn_block_test)
+    if(NOT CMAKE_CROSSCOMPILING)
+        add_executable(saturn_emit_blocks tests/saturn_emit_blocks.cpp)
+        add_custom_command(OUTPUT traces/saturn_blocks.inc
+            COMMAND ${CMAKE_COMMAND} -E make_directory traces
+            COMMAND saturn_emit_blocks traces/saturn_blocks.inc
+            DEPENDS saturn_emit_blocks)
+        add_executable(saturn_trace_test tests/saturn_trace_test.c targets/saturn/runtime/sh2.c
+            traces/saturn_blocks.inc)
+        target_compile_definitions(saturn_trace_test PRIVATE SATURN_TRACE_PROFILE SATURN_WAIT_CACHE SATURN_WAIT_CACHE_TEST)
+        target_include_directories(saturn_trace_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/traces")
+        target_link_libraries(saturn_trace_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_traces COMMAND saturn_trace_test)
+    endif()
+    if(NOT CMAKE_CROSSCOMPILING)
+        # the slave's FTCSR park against instruction by instruction stepping: sh2.c is compiled again
+        # with the stepping hook of the test (SATURN_PARK_TEST)
+        add_executable(saturn_park_test tests/saturn_park_test.c targets/saturn/runtime/sh2.c)
+        target_compile_definitions(saturn_park_test PRIVATE SATURN_PARK_TEST)
+        target_link_libraries(saturn_park_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_park COMMAND saturn_park_test)
+    endif()
+    if(NOT CMAKE_CROSSCOMPILING)
+        # the recompiled runs against the interpreter: a synthetic program and its profile written at
+        # build time, the emitter of m0recomp, and sh2.c compiled again with the generated code
+        add_executable(saturn_emit_code tests/saturn_emit_code.cpp)
+        target_link_libraries(saturn_emit_code PRIVATE m0boy_saturn_runtime)
+        add_custom_command(OUTPUT code/saturn_code_fixture.h code/rows.txt
+            COMMAND ${CMAKE_COMMAND} -E make_directory code
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_code_fixture.py
+                code/saturn_code_fixture.h code/rows.txt)
+        add_custom_command(OUTPUT code/saturn_code.inc
+            COMMAND saturn_emit_code code/rows.txt code/saturn_code.inc
+            DEPENDS saturn_emit_code code/rows.txt
+            COMMENT "Emitting the recompiled runs of the code test" VERBATIM)
+        # sh2.c twice: the translation unit with the tables, and a generated copy of it with SATURN_CODE_PART 0
+        # (every part): the runs are external functions and the interpreter is duplicated, as in a
+        # profile too large for one unit
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/code/sh2_part.c" INPUT "${CMAKE_CURRENT_SOURCE_DIR}/targets/saturn/runtime/sh2.c")
+        set_source_files_properties(code/sh2_part.c PROPERTIES COMPILE_DEFINITIONS "SATURN_CODE_PART=0")
+        add_executable(saturn_code_test tests/saturn_code_test.c targets/saturn/runtime/sh2.c code/sh2_part.c
+            code/saturn_code_fixture.h code/saturn_code.inc)
+        target_include_directories(saturn_code_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/code" "${CMAKE_CURRENT_SOURCE_DIR}/targets/saturn/runtime")
+        target_compile_definitions(saturn_code_test PRIVATE SATURN_CODE_HEADER="saturn_code.inc")
+        target_link_options(saturn_code_test PRIVATE "-Wl,--allow-multiple-definition")
+        target_link_libraries(saturn_code_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_code COMMAND saturn_code_test)
+        # the port build (SATURN_PORT): every sequential opcode, its generated C against the port's interpreter
+        add_executable(saturn_emit_port tests/saturn_emit_port.cpp recompiler/src/cpu/m68k/emitter.cpp)
+        target_include_directories(saturn_emit_port PRIVATE recompiler/src targets/megadrive/runtime)
+        target_link_libraries(saturn_emit_port PRIVATE m0boy_saturn_runtime)
+        add_custom_command(OUTPUT port/port_table.c port/port_code_1.c
+            DEPENDS saturn_emit_port tests/saturn_port_rows.py
+            COMMAND ${CMAKE_COMMAND} -E make_directory port
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_port_rows.py > port/rows.txt
+            COMMAND saturn_emit_port port port/rows.txt)
+        get_target_property(saturn_port_runtime m0boy_saturn_runtime SOURCES)
+        list(FILTER saturn_port_runtime INCLUDE REGEX "^(saturn_|sh2)[a-z0-9_]*\\.c$")
+        list(REMOVE_ITEM saturn_port_runtime saturn_m68k.c)   # the sound CPU: this one would want compiled programs
+        list(TRANSFORM saturn_port_runtime PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/targets/saturn/runtime/")
+        add_executable(saturn_port_test tests/saturn_port_test.c port/port_table.c port/port_code_1.c ${saturn_port_runtime})
+        target_compile_definitions(saturn_port_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1)
+        target_link_options(saturn_port_test PRIVATE "-Wl,--allow-multiple-definition")
+        target_link_libraries(saturn_port_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_port COMMAND saturn_port_test)
+        # the sound 68000: generated C against the interpreter, the state after each instruction
+        add_custom_command(OUTPUT sound/port_sound.c
+            DEPENDS saturn_emit_port tests/saturn_sound_rows.py
+            COMMAND ${CMAKE_COMMAND} -E make_directory sound
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_sound_rows.py > sound/rows.txt
+            COMMAND saturn_emit_port sound sound/rows.txt)
+        add_executable(saturn_sound_test tests/saturn_sound_test.c sound/port_sound.c)
+        target_include_directories(saturn_sound_test PRIVATE targets/m68k/runtime targets/saturn/runtime)
+        add_test(NAME saturn_sound COMMAND saturn_sound_test)
+    endif()
+    add_executable(saturn_mix_test tests/saturn_mix_test.c)
+    target_link_libraries(saturn_mix_test PRIVATE m0boy_saturn_runtime)
+    add_test(NAME saturn_mix COMMAND saturn_mix_test)
+    if(TARGET saturn_pack)
+        # a made-up disc compressed, read back, played, damaged
+        add_executable(saturn_pack_test tests/saturn_pack_test.c)
+        target_link_libraries(saturn_pack_test PRIVATE m0boy_saturn_runtime m)
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/saturn_pack_files")
+        add_test(NAME saturn_pack COMMAND saturn_pack_test $<TARGET_FILE:saturn_pack>
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/saturn_pack_files")
+    endif()
+    add_executable(saturn_dsp_test tests/saturn_dsp_test.c)
+    target_link_libraries(saturn_dsp_test PRIVATE m0boy_saturn_runtime)
+    add_test(NAME saturn_dsp COMMAND saturn_dsp_test)
+    # effect programs as C against the interpreter
+    add_executable(saturn_dsp_emit tests/saturn_dsp_emit.cpp)
+    target_link_libraries(saturn_dsp_emit PRIVATE m0boy_saturn_runtime)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/saturn_dsp_programs.c"
+        COMMAND saturn_dsp_emit "${CMAKE_CURRENT_BINARY_DIR}/saturn_dsp_programs.c" DEPENDS saturn_dsp_emit VERBATIM)
+    add_executable(saturn_dsp_port_test tests/saturn_dsp_port_test.c "${CMAKE_CURRENT_BINARY_DIR}/saturn_dsp_programs.c")
+    target_link_libraries(saturn_dsp_port_test PRIVATE m0boy_saturn_runtime)
+    add_test(NAME saturn_dsp_port COMMAND saturn_dsp_port_test)
+    add_executable(saturn_sound_cpu_test tests/saturn_sound_cpu_test.c)
+    target_link_libraries(saturn_sound_cpu_test PRIVATE m0boy_saturn_runtime)
+    add_test(NAME saturn_sound_cpu COMMAND saturn_sound_cpu_test)
+    if(TARGET m0boy_saturn_vulkan)
+        # random VDP1 lists, software against Vulkan; skipped without a Vulkan device
+        add_executable(saturn_vdp1_gpu_test tests/saturn_vdp1_gpu_test.c)
+        target_link_libraries(saturn_vdp1_gpu_test PRIVATE m0boy_saturn_vulkan)
+        add_test(NAME saturn_vdp1_gpu COMMAND saturn_vdp1_gpu_test)
+        set_tests_properties(saturn_vdp1_gpu PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
     add_executable(ws_uart_test targets/wonderswan/tests/ws_uart_test.c)
     target_link_libraries(ws_uart_test PRIVATE m0boy_ws_runtime)
     add_test(NAME wonderswan_uart COMMAND ws_uart_test)
@@ -201,7 +311,9 @@ if(BUILD_TESTS)
     add_test(NAME common_rom_storage_codecs COMMAND test_rom_storage)
     add_executable(rom_codec_bench_data tests/rom_codec_bench_data.cpp)
     target_link_libraries(rom_codec_bench_data PRIVATE m0boy_rom_storage)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    if(NOT Python3_EXECUTABLE)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    endif()
     add_test(NAME snes_native_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_e2e.py"
                 "$<TARGET_FILE:m0recomp>")
@@ -374,6 +486,9 @@ if(BUILD_TESTS)
     add_executable(test_megadrive_pad tests/test_megadrive_pad.c targets/megadrive/runtime/md.c)
     target_include_directories(test_megadrive_pad PRIVATE targets/megadrive/runtime)
     add_test(NAME megadrive_pad_bus COMMAND test_megadrive_pad)
+    # the shared 68000 runtime on a machine that is not a Mega Drive
+    add_executable(m68k_runtime_test tests/m68k_runtime_test.c)
+    add_test(NAME m68k_runtime COMMAND m68k_runtime_test)
     add_executable(test_megadrive_vdp tests/test_megadrive_vdp.c targets/megadrive/runtime/md.c)
     target_include_directories(test_megadrive_vdp PRIVATE targets/megadrive/runtime)
     target_compile_definitions(test_megadrive_vdp PRIVATE MD_FULL_VDP=1)

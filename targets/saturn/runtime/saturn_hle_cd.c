@@ -1,4 +1,5 @@
 #include "saturn_hle_internal.h"
+#include "saturn_pack.h"
 
 #include <string.h>
 
@@ -26,6 +27,7 @@ static int disc_sector(const SaturnImage *image, uint32_t lba, uint8_t out[2048]
     if (!image || !image->disc || !image->sector_size || image->sector_size < 2048) return 0;
     const uint64_t at = (uint64_t)lba * image->sector_size + image->sector_header;
     if (at + 2048 > image->disc_size) return 0;
+    saturn_disc_need(&image->toc, image->disc + at, 2048);
     memcpy(out, image->disc + at, 2048);
     return 1;
 }

@@ -19,8 +19,8 @@ typedef struct {
     uint8_t eg_state;      /* SaturnScspEgState */
     uint8_t reverse;       /* reverse/alternate loop direction */
     uint16_t eg_atten;     /* 0 = loudest, 0x3ff = silent */
-    uint16_t eg_frac;      /* fractional EG attenuation (Q12 remainder) */
-    uint16_t eg_hold;      /* EGHOLD countdown */
+    uint16_t eg_frac;      /* fractional EG attenuation (Q16 remainder) */
+    uint16_t eg_hold;      /* unused, keeps the state's layout */
     uint16_t noise;        /* LFSR state */
     uint32_t lfo_phase;    /* 32-bit phase of the slot LFO */
     uint16_t lfo_noise;    /* LFO noise LFSR state */

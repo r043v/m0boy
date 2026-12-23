@@ -1,0 +1,75 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// The shapes of one batch (SaturnVdp1Device, saturn_vdp.h) over one frame buffer.  A group owns a block of 64 x 8
+// pixels and draws, in list order, the shapes the host filed under it; an invocation owns 8 pixels of one row.
+layout(local_size_x = 8, local_size_y = 8) in;   // tile, row
+layout(std430, binding = 1) buffer SpriteFramebuffer {
+    uint pixels[];
+} sprites;
+layout(std430, binding = 4) readonly buffer Local {
+    uint words[];   // the VDP1 memory, then the lists of the batch
+} memory;
+
+// Word offsets: the frame buffer, then in `memory` the shapes (16 words each), the first entry of each block (257
+// words, the entries follow: shape numbers) and the rows of the quads (vdp1_rows.comp).
+layout(push_constant) uniform Draw { uint pixels; uint shapes; uint blocks; uint quads; } draw;
+
+const int TILE = 8;
+#include "vdp1_draw.glsl"
+
+uint quadRows;   // where the rows of the current quad start
+
+Row rowAt(Quad q, int i, uint ctrl, uint mode, uint height, uvec4 shade)
+{
+    uint at = quadRows + uint(i) * 4u, shades = memory.words[at + 3u];
+    ivec2 left = ivec2(int(memory.words[at])), right = ivec2(int(memory.words[at + 1u]));
+    uint ty = memory.words[at + 2u];
+    return Row(ivec2(bitfieldExtract(left.x, 0, 16), left.y >> 16), ivec2(bitfieldExtract(right.x, 0, 16), right.y >> 16),
+               ty & 0xffffu, shades & 0x7fffu, shades >> 15, (ty >> 31) != 0u);
+}
+
+ivec2 pair(uint word) { return ivec2(bitfieldExtract(int(word), 0, 16), int(word) >> 16); }
+uvec2 halves(uint word) { return uvec2(word & 0xffffu, word >> 16); }
+
+void main()
+{
+    row = int(gl_GlobalInvocationID.y);
+    tile = int(gl_GlobalInvocationID.x) * TILE;
+    uint block = gl_WorkGroupID.y * 8u + gl_WorkGroupID.x;
+    uint entry = memory.words[draw.blocks + block], end = memory.words[draw.blocks + block + 1u];
+    bool loaded = false;
+    uint base = draw.pixels + uint(row) * 256u + uint(tile) / 2u;
+    for (; entry < end; ++entry) {
+        uint at = draw.shapes + memory.words[draw.blocks + 257u + entry] * 16u;
+        ivec2 low = pair(memory.words[at + 13u]), high = pair(memory.words[at + 14u]);
+        if (low.x > tile + TILE - 1 || high.x < tile || low.y > row || high.y < row) continue;
+        if (!loaded) {
+            loaded = true;
+            for (int x = 0; x < TILE; x += 2) {
+                uint w = sprites.pixels[base + uint(x) / 2u];
+                scanline[x] = ((w & 255u) << 8) | ((w >> 8) & 255u);
+                scanline[x + 1] = (((w >> 16) & 255u) << 8) | ((w >> 24) & 255u);
+            }
+        }
+        uvec2 ctrlMode = halves(memory.words[at + 4u]), colorKind = halves(memory.words[at + 5u]);
+        uint source = memory.words[at + 6u];
+        systemClip = pair(memory.words[at + 10u]);
+        userClip = ivec4(pair(memory.words[at + 11u]), pair(memory.words[at + 12u]));
+        ivec2 a = pair(memory.words[at]), b = pair(memory.words[at + 1u]);
+        if (colorKind.y == 2u) {
+            line(a, b, ctrlMode.y, colorKind.x);
+            continue;
+        }
+        quadRows = draw.quads + memory.words[at + 15u] * 4u;
+        uvec4 shade = uvec4(halves(memory.words[at + 8u]), halves(memory.words[at + 9u]));
+        quad(a, b, pair(memory.words[at + 2u]), pair(memory.words[at + 3u]), ctrlMode.x, ctrlMode.y, colorKind.x,
+             source & 0x7ffffu, halves(memory.words[at + 7u]), colorKind.y == 0u, shade, source >> 31);
+    }
+    if (!loaded) return;
+    for (int x = 0; x < TILE; x += 2) {
+        uint a = scanline[x], b = scanline[x + 1];
+        sprites.pixels[base + uint(x) / 2u] =
+            (a >> 8) | ((a & 255u) << 8) | ((b >> 8) << 16) | ((b & 255u) << 24);
+    }
+}

@@ -91,6 +91,8 @@ int saturn_hle_sys_chgsysck(Saturn *s, SaturnHle *h)
     saturn_bus_write(s, 0x06000324u, 4, mode);
     saturn_bus_write(s, SATURN_VDP2_REGS, 2, mode);
     saturn_devices_tick(s, 300);
+    /* The next command replaces CKCHG before its three frames are over: this service is what waits for it. */
+    saturn_smpc_set_clock(s, (int)mode);
     saturn_bus_write(s, SATURN_SMPC + 0x1f, 1, 0);
     saturn_devices_tick(s, 300);
 
@@ -229,9 +231,10 @@ int saturn_hle_sys_load_game(Saturn *s, SaturnHle *h)
 static int vector_target(Saturn *s, const SaturnCpu *c, uint32_t num,
                          uint32_t *slot, unsigned *index)
 {
-    const uint32_t idx = num & 0x7fu;
+    /* BIOS $06000784 scales the whole index by four. In particular,
+       $94 selects the slave entry at VBR+$250, not exception $14. */
+    const uint32_t idx = num & 0xffu;
     if (num & ~0x1ffu) return 0;
-    if (idx >= 128u) return 0;
     const uint32_t base = (num & 0x100u && !s->state.in_slave) ? HLE_SLAVE_VBR : c->vbr;
     *slot = base + idx * 4u;
     *index = idx;

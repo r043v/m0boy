@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Each invocation owns one scanline and interprets commands in list order.
 layout(local_size_x = 32) in;
@@ -14,247 +15,17 @@ layout(std430, binding = 3) readonly buffer SpriteMemory {
 // rows y0 | y1 << 9 | rotate << 18, columns x0 | x1 << 10 | mode << 31, EWDR fill word }.
 layout(push_constant) uniform Draw { uint wordOffset; uint a; uint b; uint fill; } draw;
 
-int row;
-ivec2 systemClip;
-ivec4 userClip;
-ivec2 origin;
-uint scanline[512];
+const int TILE = 512;
+#include "vdp1_draw.glsl"
 
-uint readByte(uint address)
+Row rowAt(Quad q, int i, uint ctrl, uint mode, uint height, uvec4 shade)
 {
-    return (memory.words[(address & 0x7ffffu) / 4u] >> ((address & 3u) * 8u)) & 255u;
-}
-
-uint readWord(uint address)
-{
-    return (readByte(address) << 8) | readByte(address + 1u);
+    return makeRow(q, i, ctrl, mode, height, shade);
 }
 
 int readSigned(uint address)
 {
     return bitfieldExtract(int(readWord(address)), 0, 13);
-}
-
-void plot(int x, int y, uint mode, uint color)
-{
-    if (y != row || x < 0 || x >= 512 || x > systemClip.x || y > systemClip.y) return;
-    if ((mode & 0x400u) != 0u) {
-        bool inside = x >= userClip.x && y >= userClip.y && x <= userClip.z && y <= userClip.w;
-        if (inside == ((mode & 0x200u) != 0u)) return;
-    }
-    if ((mode & 0x100u) != 0u && ((x ^ y) & 1) != 0) return;
-    uint pix = color & 0xffffu;
-    // PMOD bit 0 = half-background (read the destination), bit 1 = half-foreground.
-    // Same 16-bit blend as Saturnus vdp1_common.h PlotPixel.
-    if ((mode & 0x0001u) != 0u) {
-        uint bg = scanline[x];
-        if ((bg & 0x8000u) != 0u) {
-            if ((mode & 0x0002u) != 0u)
-                pix = ((pix + bg) - ((pix ^ bg) & 0x8421u)) >> 1u;
-            else
-                pix = ((bg & 0x7bdeu) >> 1u) | (bg & 0x8000u);
-        } else if ((mode & 0x0002u) == 0u) {
-            pix = bg;
-        }
-    } else if ((mode & 0x0002u) != 0u) {
-        pix = ((pix & 0x7bdeu) >> 1u) | (pix & 0x8000u);
-    }
-    scanline[x] = pix;
-}
-
-bool texel(uint mode, uint palette, uint source, uint width, uint x, uint y, out uint color, out bool endCode)
-{
-    uint format = (mode >> 3) & 7u;
-    uint code;
-    if (format <= 1u) {
-        code = readByte(source + y * (width >> 1) + (x >> 1));
-        code = (code >> ((x & 1u) != 0u ? 0u : 4u)) & 15u;
-        color = format == 0u ? (palette & 0xfff0u) | code : readWord((palette << 3) + code * 2u);
-    } else if (format <= 4u) {
-        code = readByte(source + y * width + x);
-        uint mask = (64u << (format - 2u)) - 1u;
-        color = (palette & ~mask) | (code & mask);
-    } else {
-        code = readWord(source + (y * width + x) * 2u);
-        color = code;
-    }
-    endCode = (mode & 128u) == 0u &&
-        (format <= 1u ? code == 15u : format <= 4u ? code == 255u : (code & 0xc000u) == 0x4000u);
-    return (format <= 4u ? code != 0u : code >= 0x4000u) || (mode & 64u) != 0u;
-}
-
-// Closed forms of the VDP1 Bresenham walkers of saturn_vdp.c (Saturnus EdgeStepper and DrawLine), checked
-// exhaustively against the CPU steppers: one invocation owns one scanline, so a pixel's position is computed
-// from its index instead of stepped.
-// Minor-axis moves after k paces of an edge stepper (a = |delta| on that axis, m = longer |delta|, e0 = start error).
-int edgeCount(int k, int a, int m, int e0)
-{
-    if (m == 0 || k == 0) return 0;
-    int n = 2 * a * k - e0;
-    return n <= 0 ? 0 : (n + 2 * m - 1) / (2 * m);
-}
-
-// Paces taken after i steps of a stepper of length m paced by the longer side (extent) of the quad.
-int edgeSteps(int m, int i, int extent)
-{
-    return extent > 0 ? (2 * m * i + extent) / (2 * extent) : 0;
-}
-
-ivec2 edgePoint(ivec2 start, ivec2 delta, int k)
-{
-    int ax = abs(delta.x), ay = abs(delta.y), m = max(ax, ay);
-    return start + ivec2((delta.x >= 0 ? 1 : -1) * edgeCount(k, ax, m, m + int(delta.y >= 0) - 1),
-                         (delta.y >= 0 ? 1 : -1) * edgeCount(k, ay, m, m + int(delta.x >= 0) - 1));
-}
-
-// Sample texel and shade ramps at cell centres when shrinking. When
-// expanding, keep both endpoints. Reverse ramps resolve ties in reverse.
-int ramp(int a, int b, int i, int length)
-{
-    int delta = abs(b - a), reverse = int(b < a);
-    if (delta == 0) return a;
-    int offset = length <= delta
-        ? ((2 * i + 1) * (delta + 1) - reverse) / (2 * length)
-        : (2 * i * delta + length - 2 + reverse) / (2 * (length - 1));
-    return reverse != 0 ? a - offset : a + offset;
-}
-
-uint shadeRamp(uint a, uint b, int i, int length)
-{
-    uint shade = 0u;
-    for (uint k = 0u; k < 15u; k += 5u)
-        shade |= uint(ramp(int(a >> k) & 31, int(b >> k) & 31, i, length)) << k;
-    return shade;
-}
-
-uint shadeColor(uint color, uint shade)
-{
-    uint result = color & 0x8000u;
-    for (uint k = 0u; k < 15u; k += 5u) {
-        int value = int((color >> k) & 31u) + int((shade >> k) & 31u) - 16;
-        result |= uint(value < 0 ? 0 : value > 31 ? 31 : value) << k;
-    }
-    return result;
-}
-
-void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette,
-          uint source, uvec2 size, bool textured, uint gradient)
-{
-    if (textured && (size.x == 0u || size.y == 0u)) return;
-    if (row < min(min(a.y, b.y), min(c.y, d.y)) ||
-        row > max(max(a.y, b.y), max(c.y, d.y)) || row > systemClip.y) return;
-    bool gouraud = (mode & 7u) == 4u;
-    uvec4 shade = uvec4(0);
-    if (gouraud)
-        for (uint i = 0u; i < 4u; ++i) shade[i] = readWord(gradient + i * 2u);
-
-    int lenL = max(abs(d.x - a.x), abs(d.y - a.y));
-    int lenR = max(abs(c.x - b.x), abs(c.y - b.y));
-    int extent = max(lenL, lenR);
-    int rows = extent + 1;
-    // When both edges move in the same Y direction, the bounds of the
-    // interpolated spans are monotone even for a slanted quadrilateral.
-    int direction = d.y >= a.y && c.y >= b.y ? 1 :
-                    d.y <= a.y && c.y <= b.y ? -1 : 0;
-    int first = 0;
-    if (direction != 0 && (a.y != d.y || b.y != c.y)) {
-        int high = rows;
-        while (first < high) {
-            int middle = first + (high - first) / 2;
-            int yl = edgePoint(a, d-a, edgeSteps(lenL, middle, extent)).y;
-            int yr = edgePoint(b, c-b, edgeSteps(lenR, middle, extent)).y;
-            if (max((yl - row) * direction, (yr - row) * direction) < 0)
-                first = middle + 1;
-            else high = middle;
-        }
-    }
-
-    for (int i = first; i < rows; ++i) {
-        int sl = edgeSteps(lenL, i, extent), sr = edgeSteps(lenR, i, extent);
-        ivec2 left = edgePoint(a, d-a, sl);
-        ivec2 right = edgePoint(b, c-b, sr);
-        int lowY = min(left.y, right.y), highY = max(left.y, right.y);
-        if ((direction > 0 && lowY > row) || (direction < 0 && highY < row)) break;
-        if (row < lowY || row > highY) continue;
-        ivec2 delta = right - left;
-        int span = max(abs(delta.x), abs(delta.y));
-        int cols = span + 1;
-        // DrawLine: a Bresenham row, whose diagonal steps also plot the pixel they squeezed past (anti-gap).
-        bool majorY = abs(delta.y) > abs(delta.x);
-        int xi = delta.x >= 0 ? 1 : -1, yi = delta.y >= 0 ? 1 : -1;
-        int einc = 2 * (majorY ? abs(delta.x) : abs(delta.y));
-        uint gl = shadeRamp(shade.x, shade.w, sl, lenL + 1);
-        uint gr = shadeRamp(shade.y, shade.z, sr, lenR + 1);
-        int bottom = int(size.y) - 1, last = int(size.x) - 1;
-        bool flipY = (ctrl & 32u) != 0u, flipX = (ctrl & 16u) != 0u;
-        uint ty = textured ? uint(ramp(flipY ? bottom : 0, flipY ? 0 : bottom, i, rows)) : 0u;
-        // End codes before the visible portion of a span can still terminate it.
-        bool skipInvisible = !textured || (mode & 0x80u) != 0u;
-        int firstCol = 0;
-        if (skipInvisible && cols >= 32 && lowY != highY) {
-            int high = cols;
-            while (firstCol < high) {
-                int middle = firstCol + (high - firstCol) / 2;
-                int kn = (middle * einc + span - 1) / (2 * span);
-                int y = majorY ? left.y + yi * middle : left.y + yi * kn;
-                if ((y - row) * yi < 0) firstCol = middle + 1;
-                else high = middle;
-            }
-            firstCol = max(0, firstCol - 2);   // the anti-gap pixel can sit a row behind
-        }
-        uint ends = 0u, lastX = size.x;
-        // High speed shrink (PMOD bit 12), as in saturn_vdp.c v1_quad: one column out of two, no end code stop.
-        bool hss = textured && (mode & 0x1000u) != 0u && cols - 1 < last;
-        for (int j = firstCol; j < cols; ++j) {
-            // Minor steps taken before this pixel (kj) and including it (kn).
-            int kj = j > 0 && span > 0 ? ((j - 1) * einc + span - 1) / (2 * span) : 0;
-            int kn = span > 0 ? (j * einc + span - 1) / (2 * span) : 0;
-            bool hasExtra = kn > kj;
-            ivec2 point, extra = ivec2(0);
-            if (majorY) {
-                point = ivec2(left.x + xi * kn, left.y + yi * j);
-                int cx = left.x + xi * kj;
-                if (yi < 0) extra = ivec2(cx - int(xi < 0), point.y + int(xi < 0));
-                else extra = ivec2(cx + int(xi > 0), point.y - int(xi > 0));
-            } else {
-                point = ivec2(left.x + xi * j, left.y + yi * kn);
-                int cy = left.y + yi * kj;
-                if (xi < 0) extra = ivec2(point.x + int(yi > 0), cy + int(yi > 0));
-                else extra = ivec2(point.x - int(yi < 0), cy - int(yi < 0));
-            }
-            // The path is monotone in Y: once past this row (and its anti-gap neighbour) nothing more lands here.
-            if ((point.y - row) * yi > 1) break;
-            bool visible = point.y == row || (hasExtra && extra.y == row);
-            if (!visible && skipInvisible) continue;
-            uint color = palette;
-            if (textured) {
-                int from = flipX ? last : 0, to = flipX ? 0 : last;
-                uint tx = hss ? uint(ramp(from >> 1, to >> 1, j, cols)) * 2u + draw.a
-                              : uint(ramp(from, to, j, cols));
-                bool endCode;
-                bool opaque = texel(mode, palette, source, size.x, tx, ty, color, endCode);
-                if (!hss && endCode && tx != lastX) ++ends;
-                lastX = tx;
-                if (ends == 2u) break;
-                if (endCode || !opaque) continue;
-            }
-            if (!visible) continue;
-            if (gouraud) color = shadeColor(color, shadeRamp(gl, gr, j, cols));
-            if (hasExtra) plot(extra.x, extra.y, mode, color);
-            plot(point.x, point.y, mode, color);
-        }
-    }
-}
-
-void line(ivec2 a, ivec2 b, uint mode, uint color)
-{
-    if (row < min(a.y, b.y) || row > max(a.y, b.y)) return;
-    ivec2 d = b - a;
-    int n = max(abs(d.x), abs(d.y));
-    for (int i = 0; i <= n; ++i) {
-        ivec2 p = n != 0 ? a + d * i / n : a;
-        plot(p.x, p.y, mode, color);
-    }
 }
 
 // One automatic-erase window row (Saturnus EraseParams, as saturn_devices.c): fill pixels x0 until x1
@@ -277,9 +48,10 @@ void main()
             eraseRow(y, draw.b & 0x3ffu, (draw.b >> 10) & 0x3ffu, (draw.a & 0x40000u) != 0u, draw.fill);
         return;
     }
+    tile = 0;
     systemClip = ivec2(511, 255);
     userClip = ivec4(0, 0, 511, 255);
-    origin = ivec2(0);
+    ivec2 origin = ivec2(0);
     // The list draws over the framebuffer as it stands (erase window, leftovers): blend modes read those
     // bytes and untouched pixels keep them, exactly like the software rasteriser.
     for (int x = 0; x < 512; x += 2) {
@@ -307,6 +79,8 @@ void main()
             uint rawSize = readWord(address + 10u);
             uvec2 size = uvec2(((rawSize >> 8) & 63u) * 8u, rawSize & 255u);
             uint gradient = readWord(address + 28u) * 8u;
+            uvec4 shade = uvec4(0);
+            if ((mode & 7u) == 4u) for (uint i = 0u; i < 4u; ++i) shade[i] = readWord(gradient + i * 2u);
             ivec2 p[4];
             for (uint i = 0u; i < 4u; ++i)
                 p[i] = ivec2(readSigned(address + 12u + i * 4u), readSigned(address + 14u + i * 4u));
@@ -317,7 +91,7 @@ void main()
             case 0u: {
                 ivec2 a = p[0] + origin;
                 ivec2 c = a + ivec2(size) - 1;
-                quad(a, ivec2(c.x, a.y), c, ivec2(a.x, c.y), ctrl, mode, palette, source, size, true, gradient);
+                quad(a, ivec2(c.x, a.y), c, ivec2(a.x, c.y), ctrl, mode, palette, source, size, true, shade, draw.a);
                 break;
             }
             case 1u: {
@@ -332,12 +106,12 @@ void main()
                 }
                 a += origin;
                 c += origin;
-                quad(a, ivec2(c.x, a.y), c, ivec2(a.x, c.y), ctrl, mode, palette, source, size, true, gradient);
+                quad(a, ivec2(c.x, a.y), c, ivec2(a.x, c.y), ctrl, mode, palette, source, size, true, shade, draw.a);
                 break;
             }
             case 2u: case 3u: case 4u:
                 quad(p[0] + origin, p[1] + origin, p[2] + origin, p[3] + origin,
-                     ctrl, mode, palette, source, size, op != 4u, gradient);
+                     ctrl, mode, palette, source, size, op != 4u, shade, draw.a);
                 break;
             case 5u: case 7u:
                 for (int i = 0; i < 4; ++i) line(p[i] + origin, p[(i + 1) & 3] + origin, mode, palette);

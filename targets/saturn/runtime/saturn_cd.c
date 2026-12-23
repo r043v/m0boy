@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "saturn_devices.h"
+#include "saturn_pack.h"
 
 #include <string.h>
 
@@ -117,10 +118,14 @@ static int disc_byte(const Saturn *s, uint32_t offset)
         const uint64_t sector = (uint64_t)toc->mode2_index + fad - (toc->track[1] & 0xffffffu);
         // The 2048-byte transfer starts after sync, header and the duplicated XA subheader.
         const uint64_t at = sector * 2352u + 24u + offset % SECTOR_USER;
-        return bin && at < size ? bin[at] : -1;
+        if (!bin || at >= size) return -1;
+        saturn_disc_need(toc, bin + at, 1);
+        return bin[at];
     }
     const uint64_t at = (uint64_t)(offset / SECTOR_USER) * s->disc_sector + s->disc_header + offset % SECTOR_USER;
-    return s->disc && at < s->disc_size ? s->disc[at] : -1;
+    if (!s->disc || at >= s->disc_size) return -1;
+    saturn_disc_need(toc, s->disc + at, 1);
+    return s->disc[at];
 }
 
 static void sync(Saturn *s)
@@ -219,7 +224,9 @@ static const uint8_t *sector_header(const Saturn *s, uint32_t fad)
     const uint8_t *bin = t->mode2_bin ? t->mode2_bin : s->disc;
     size_t size = t->mode2_bin ? t->mode2_size : s->disc_size;
     uint64_t at = ((uint64_t)t->mode2_index + fad - (t->track[1] & 0xffffffu)) * 2352u + 16;
-    return bin && at + 4 <= size && bin[at - 1] == 2 ? bin + at : empty;
+    if (!bin || at + 4 > size) return empty;
+    saturn_disc_need(t, bin + at - 1, 5);
+    return bin[at - 1] == 2 ? bin + at : empty;
 }
 
 static void route_sector(Saturn *s, uint32_t fad)
@@ -342,6 +349,20 @@ static unsigned seek_time(Saturn *s, uint32_t from, uint32_t to)
 static void cd_end_pause(Saturn *s);
 #define END_SECTOR_REPORTS 4u  // end_efls flag: end detection and PAUSE both count from delivery
 #define END_ABORTED 2u   // end_efls: the play end was cancelled, pause without raising anything
+// An audio sector on its way to the SCSP.  The sound runs on the same clock: one or two sectors wait here, the oldest
+// goes when the pickup gains on it.
+static void cdda_push(Saturn *s, uint32_t fad)
+{
+    if (s->cdda.count == 4) { s->cdda.head = (s->cdda.head + 1u) & 3u; s->cdda.count--; s->cdda.at = 0; }
+    saturn_cdda_sector(s->disc_toc, fad, s->cdda.pcm[(s->cdda.head + s->cdda.count) & 3u]);
+    s->cdda.count++;
+}
+
+static int unpaced(const Saturn *s)   // the fast drive, on data
+{
+    return drive_fast() && !(s->state.cdb.pend_count && fad_is_audio(s, s->state.cdb.pend_fad));
+}
+
 static void stream_fill(Saturn *s, int paced)
 {
     SaturnCd *cd = &s->state.cdb;
@@ -353,6 +374,8 @@ static void stream_fill(Saturn *s, int paced)
     while (room-- && cd->pend_count && cd->pend_fad < end_fad) {
         const uint32_t fad = cd->pend_fad;
         if (fad_is_audio(s, fad)) {
+            if (!paced) break;   // the fast drive too plays music at its own speed
+            cdda_push(s, fad);
             cd->pend_fad++;
             cd->pend_count--;
             continue;
@@ -421,6 +444,7 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
 {
     SaturnCd *cd = &s->state.cdb;
     cd->dir_seek_cycles = 0;
+    s->cdda.count = s->cdda.playing = 0; s->cdda.at = 0;
     const uint32_t old_fad = cd->fad;
     cd->pend_fad = fad; cd->pend_count = count; cd->pend_file = (uint8_t)file;
     cd->fad = fad;
@@ -1078,7 +1102,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
         if (cycles >= cd->seek_cycles) {
             credit -= cd->seek_cycles;
             cd->seek_cycles = 0;
-            stream_fill(s, !drive_fast());
+            stream_fill(s, !unpaced(s));
             if (cd->end_efls == END_ABORTED) {
                 cd->pace_acc = 0;
                 cd->report_cycles = cd->end_pause_cycles = REPORT_SECTOR_DELAY(s);
@@ -1093,7 +1117,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
             cd->seek_cycles -= cycles;
         }
     }
-    if (drive_fast() && cd->pend_count && !cd->seek_cycles) stream_fill(s, 0);
+    if (cd->pend_count && !cd->seek_cycles && unpaced(s)) stream_fill(s, 0);
     else if (cd->pend_count && !cd->seek_cycles) {   // 150 data sectors/s, 75 CD-DA audio sectors/s
         cd->pace_acc += credit;
         for (;;) {
@@ -1101,7 +1125,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
             if (!cd->pend_count || cd->pace_acc < period) break;
             cd->pace_acc -= period;
             const uint32_t held = cd->pend_fad;
-            stream_fill(s, !drive_fast());
+            stream_fill(s, !unpaced(s));
             // Saturnus cdb.cpp restarts the short periodic report at every sector tick, also when the sector stays in the pre-buffer
             // because every buffer is full (the sector is held and re-read): the report then still follows the tick.
             if (cd->pend_fad == held && cd->pend_count) cd->report_cycles = REPORT_SECTOR_DELAY(s);
@@ -1157,7 +1181,7 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
     // Streaming (sectors pending, no seek): until the pace accumulator reaches the sector period a tick only adds to it.
     // the streamed period, as the delivery loop and the deadline count it (a CD-DA sector lasts two data sectors)
     const unsigned stream_period = sector_cycles(s) * (cd->pend_count && fad_is_audio(s, cd->pend_fad) ? 2u : 1u);
-const unsigned stream = cd->pend_count && !cd->seek_cycles && !drive_fast();
+    const unsigned stream = cd->pend_count && !cd->seek_cycles && !unpaced(s);
     if ((cd->pend_count ? stream && cd->pace_acc + cycles < stream_period : (!cd->seek_cycles && (!cd->spin || cd->pace_acc + cycles < sector_cycles(s)))) && LATER(cd->spin_wait) && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
         LATER(cd->report_cycles) && LATER(cd->end_detect_cycles) && LATER(cd->end_pause_cycles) && LATER(cd->dir_seek_cycles) &&
         LATER(cd->dir_cycles) && LATER(cd->seek_cycles) && LATER(cd->cmd_cycles) && LATER(cd->delayed_hirq_cycles)) {

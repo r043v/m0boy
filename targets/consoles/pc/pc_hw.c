@@ -233,7 +233,9 @@ void m0_audio_idle(void) {
         return;
     }
     const struct timespec slice = {0, 500000L};
+    const uint64_t start = SDL_GetPerformanceCounter();
     nanosleep(&slice, NULL);
+    frontend.meter_idle += SDL_GetPerformanceCounter() - start;
 }
 void m0_audio_set_volume(uint8_t v) { volume = v > 8 ? 8 : v; }
 uint8_t m0_audio_volume(void) { return volume; }

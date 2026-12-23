@@ -17,6 +17,7 @@ typedef struct {
     VkDeviceMemory memory;
     uint32_t index;
     int rebuild, source_valid, refresh, displayed, display_on;
+    int mode;   /* PcDisplay */
 } SaturnPresent;
 
 int saturn_present_window(SaturnPresent *p, const char *title);

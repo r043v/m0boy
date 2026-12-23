@@ -247,7 +247,7 @@ typedef struct {
     uint8_t intback_latch3d, intback_latch_axes[4];
     uint8_t backup[0x10000];
     uint8_t bios_default_vectors[SATURN_BIOS_VECTOR_BYTES];
-    struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) driven by the megadrive core; see saturn_m68k.c */
+    struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) on the shared 68000 runtime; see saturn_m68k.c */
         uint32_t d[8], a[8], pc, usp;
         uint16_t sr;
         uint8_t on, stopped;       /* on: SNDON given and the CPU runs; stopped: after STOP, waits for an interrupt */
@@ -354,7 +354,7 @@ typedef struct {
     uint8_t intback_latch3d, intback_latch_axes[4];
     uint8_t backup[0x10000], onchip[0x200];
     uint8_t bios_default_vectors[SATURN_BIOS_VECTOR_BYTES];
-    struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) driven by the megadrive core; see saturn_m68k.c */
+    struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) on the shared 68000 runtime; see saturn_m68k.c */
         uint32_t d[8], a[8], pc, usp;
         uint16_t sr;
         uint8_t on, stopped;       /* on: SNDON given and the CPU runs; stopped: after STOP, waits for an interrupt */
@@ -388,6 +388,12 @@ typedef struct {
     const uint8_t *mode2_bin;
     size_t mode2_size;
     uint32_t mode2_index;  // INDEX 01 in the backing file, in raw sectors
+    struct {               // audio tracks: 2352-byte sectors from the one at `fad`, or NULL
+        const uint8_t *raw;
+        size_t mapped;     // bytes of its own file, 0 inside the first BIN
+        uint32_t fad, sectors;
+    } audio[99];
+    struct SaturnPack *pack;   // compressed disc (saturn_pack.h), or NULL
 } SaturnToc;
 
 typedef enum {
@@ -442,6 +448,11 @@ typedef struct {
     const SaturnToc *disc_toc;
     unsigned disc_sector, disc_header;
     uint8_t cart_ram_enabled;
+    struct {   // CD audio between the pickup and the SCSP, by sector; outside the saved state
+        int16_t pcm[4][588 * 2];
+        uint8_t head, count, playing;
+        uint16_t at;
+    } cdda;
     int (*draw_vdp1)(void *user, const uint8_t *vram, unsigned buffer);
     void (*access_vdp1)(void *user, unsigned buffer, SaturnVdp1Access access);
     void (*processing)(void *user, const SaturnProcEvent *event);
@@ -455,6 +466,21 @@ typedef struct {
     uint32_t bus_halt;                // SCU DMA holds the CPU bus: clocks still to pass before the SH-2s resume
     uint64_t native_steps;
     uint8_t *code_seen;   // optional host-owned table, indexed by SH-2 word
+    uint8_t trace_valid;   // local to one linked WRAM loop, cleared on stores
+    uint64_t wram_stamp;   // counts the work RAM stores of every writer: a recompiled run revalidates its bytes
+    uint8_t no_park;      // tests: the slave's FTCSR poll is stepped, never computed
+    struct {
+        uint64_t entries, candidates, potential, executed, accepted;
+        uint64_t budget, timing, deadline, slave, operands, changed;
+        uint64_t park_calls, park_hits, park_laps, park_event, park_shape;
+    } trace_stats; /* Host diagnostics, outside the serialized state. */
+    struct {
+        uint64_t ticks, slices, samples, timers, commands, lists;
+        uint64_t cpu_ns, slots_ns, dsp_ns, mix_ns, timer_ns;
+    } device_stats;
+    unsigned block_cpu;  /* 0: master block entries, 1: slave instruction candidates */
+    uint64_t block_first, block_end;  /* exclusive end, zero for no limit */
+    void (*block_sample)(uint32_t pc, const uint8_t *code);
     uint8_t in_dmac;   // the on-chip DMAC loop is running: a misaligned transfer halts (DMA address error) instead of raising a CPU exception
     // Deferred device time (play path: no observe/probe, slave off).  `owed` cycles have run on the master but the devices
     // have not been ticked for them; the first device event is `deadline` cycles after the last flush, so a batch never
@@ -474,8 +500,28 @@ typedef struct {
     // Optional event sink (deepeel's cycle-stamped event log, `desync evdiff`): NULL = off, one test at the rare device events below.
     void (*ev)(void *user, unsigned kind, unsigned cpu, uint32_t pc, uint32_t a, uint32_t b, uint32_t v);
     void *ev_user;
+#ifdef SATURN_PORT
+    struct {   // the port build (saturn_port.h): outside the serialized state
+        int32_t left, quota;           // budget of the running SH-2, its value at the last account
+        uint32_t owed;                 // master cycles the devices have not seen
+        uint8_t idle, slave_idle, kick, ready, raw;   // raw: the access already went through port_*_slow
+        uint8_t unknown;                              // an instruction the game writes over holds a form no region has
+        uintptr_t map[4096];           // by guest megabyte: host address of guest address 0, 0 when not plain memory
+        uint8_t code[2u * SATURN_WRAM_SIZE >> 5];   // by 32 bytes of work RAM: translated code is there
+    } port;
+#endif
     struct { uint32_t lc, start, idx; } linec;   // video line containing the last tick's phase (a cache, rebuilt by division after a state load)
 } Saturn;
+#ifdef SATURN_PORT
+void saturn_port_sound_missed(uint32_t pc, const uint8_t *code);   // an instruction of the sound 68000 left to the interpreter
+void saturn_port_dsp_missed(const uint8_t *code);   // a program of the effect DSP (1 KiB) left to the interpreter
+void saturn_port_coverage(const char *path);   // the profile the interpreted addresses are added to
+#endif
+
+/* VDP1 drawing on a second thread (saturn_vdp.h): before touching a frame buffer, and after a store in the VDP1 memory. */
+void saturn_vdp1_wait(const Saturn *s, unsigned buffer);
+void saturn_vdp1_own(const Saturn *s, unsigned buffer);   /* wait, then the caller writes the frame buffer */
+void saturn_vdp1_stored(const Saturn *s, uint32_t at, uint32_t count);
 
 // event kinds reported through Saturn.ev (the declaration with the meaning of a/b/v is in deepeel's saturn_machine.c)
 enum { SAT_EV_IRQ = 0, SAT_EV_DMA, SAT_EV_CDCMD, SAT_EV_EXC };
@@ -519,16 +565,26 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr);
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
 void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value);   /* aligned big-endian store into the work RAM */
 void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value);   /* the same into the current SH-2's on-chip block */
-void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len);   /* a DMA write reached work RAM */
+void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len);
+#ifdef SATURN_CODE_PROFILE
+void saturn_code_profile(const char *path);   // diagnostic build: the per-instruction code profile of both SH-2
+#endif   /* a DMA write reached work RAM */
 /* A byte of the state given by its hash address (its offset in the exchange layout, SaturnStateDump): for device
  * registers whose address needs no decoding. */
 void saturn_poke_state(Saturn *s, size_t offset, uint8_t value);
 /* `out` receives the state in the exchange layout (every field copied; the padding is zero).  Only for dumps. */
 void saturn_state_dump(const Saturn *s, SaturnStateDump *out);
+/* A scout state: the live state as it is, between two programs of the same engine and the same disc (the native game
+ * writes it, the explorer starts from it).  Take it between two saturn_run calls.  Both return 1 on success; a state of
+ * another layout or another disc is refused, and the machine keeps its own. */
+int saturn_scout_write(Saturn *s, const char *path);
+int saturn_scout_read(Saturn *s, const char *path);
 // Show the picture as it stood at VBlank-in: undo the VBlank VRAM/CRAM writes in place, render, then put them back.
 void saturn_display_begin(Saturn *s);
 void saturn_display_end(Saturn *s);
 SaturnInsn saturn_decode(uint16_t op);
+unsigned saturn_op_flags(unsigned op);   // the interpreter's folded per-opcode flags, for m0recomp
+int saturn_op_uses_bus(unsigned op);     // whether a sequential opcode may reach the bus
 // Per-operation timing profile (docs/cpu/SH2.md): extra states beyond the base one, and the
 // states a branch step owes including its delay slot.
 unsigned saturn_sh2_profile(void);
@@ -542,6 +598,10 @@ int saturn_step(Saturn *s);
  * loops that poll work RAM spent at once.  Returns the instructions run; fewer
  * than asked with the frame not reached means the CPU stopped. */
 uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame);
+#ifdef SATURN_PORT
+int saturn_copy_block(Saturn *s, uint32_t dst, uint32_t src, uint32_t count);
+void saturn_port_ram_changed(Saturn *s, uint32_t offset, uint32_t bytes);   /* a device wrote the work RAM */
+#endif
 uint32_t saturn_next_event(const Saturn *s);   /* cycles to the next device event */
 void saturn_flush(Saturn *s);   /* tick the devices for the cycles still owed (call before reading device time or the state) */
 void saturn_ici(Saturn *s, int to_slave);   /* FRT input capture of the master (0, written at $01800000) / slave (1, written at $01000000) */

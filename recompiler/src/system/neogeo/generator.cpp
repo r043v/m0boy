@@ -1,6 +1,6 @@
 #include "m0boy/console_project.h"
 #include "generator.h"
-#include "../megadrive/emitter.h"
+#include "../../cpu/m68k/emitter.h"
 #include "../../z80_chain_emit.h"
 #include "m0boy/deepeel_cov.h"
 #include "m0boy/system.h"
@@ -152,9 +152,9 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
     for (uint32_t i = 0; i < mapped; i += 2)
         if (coverage[i]) starts.insert(i < bank ? i : i + bank);
 
-    megadrive::EmitStats stats;
+    m68k::EmitStats stats;
     std::vector<std::string> chunks;
-    const std::string main_code = megadrive::emit_m68k_bus(logical, starts, stats, chunks);
+    const std::string main_code = m68k::emit_m68k_bus(logical, starts, stats, chunks);
     if (!stats.compiled) {
         error = "the coverage holds no 68000 code";
         return false;
@@ -198,7 +198,7 @@ bool generate(const fs::path &targets, const fs::path &cart, const fs::path &cov
         fs::remove_all(output / "native");
         fs::create_directories(output / "native");
         // the runtimes keep their places: they include each other by relative paths
-        for (const char *dir : {"neogeo/runtime", "neogeo/host", "megadrive/runtime", "sg1000/runtime",
+        for (const char *dir : {"neogeo/runtime", "neogeo/host", "megadrive/runtime", "m68k/runtime", "sg1000/runtime",
                                 "common/runtime", "consoles/pc"}) {
             fs::create_directories(output / dir);
             fs::copy(targets / dir, output / dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing);

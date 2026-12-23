@@ -1,0 +1,137 @@
+#ifndef M0_SATURN_PORT_H
+#define M0_SATURN_PORT_H
+/* The port build (SATURN_PORT): the game as C.  What the generated code (recompiler/src/saturn_port.h) and its
+ * runtime (saturn_port_core.h) share.  Generated code runs the operations and the memory accesses of the game;
+ * time is a budget taken once per block, and the devices move between two slices of it.
+ * The cycle model of sh2.c stays the default build: nothing here is compiled without SATURN_PORT. */
+#include "saturn.h"
+#include <string.h>
+
+typedef void PortFn(Saturn *s, SaturnCpu *c, unsigned entry);
+typedef struct { uint16_t part, index; uint32_t range, ranges, bytes; } PortRegion;   /* its function, its code ranges, their bytes */
+typedef struct { uint32_t pc, bytes; } PortRange;
+typedef struct { uint32_t pc, region, entry; } PortEntry;                             /* sorted by pc */
+typedef struct { uint32_t pc, op; } PortPatch;   /* a form of an instruction the game writes over: not in the bytes of its region */
+extern PortFn *const *const port_parts[];
+extern const PortRegion port_regions[];
+extern const PortRange port_ranges[];
+extern const PortEntry port_entries[];
+extern const uint8_t port_bytes[];
+extern const uint32_t port_region_count, port_entry_count, port_patch_count;
+extern const PortPatch port_patches[];
+
+#define P_LIKELY(x) __builtin_expect(!!(x), 1)
+#define P_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define P_LEFT (s->port.left)
+
+/* Accesses the work RAM map does not answer, and stores over code (saturn_port_core.h). */
+uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width);
+void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
+void port_code_store(Saturn *s, uint32_t offset, unsigned width);
+void port_call(Saturn *s, SaturnCpu *c);
+
+/* port.map: the host address of guest address 0 of each megabyte, 0 when it is not plain memory. */
+#define PORT_READ(name, type, swap) \
+static inline uint32_t name(Saturn *s, uint32_t a) \
+{ \
+    const uintptr_t base = s->port.map[a >> 20]; \
+    if (P_UNLIKELY(!base)) return port_read_slow(s, a, sizeof(type)); \
+    type v; \
+    memcpy(&v, (const void *)(base + a), sizeof v); \
+    return swap(v); \
+}
+PORT_READ(port_rb, uint8_t, )
+PORT_READ(port_rw, uint16_t, __builtin_bswap16)
+PORT_READ(port_rl, uint32_t, __builtin_bswap32)
+
+/* port.code: one byte per 32 bytes of work RAM, set while a translated region covers them. */
+#define PORT_WRITE(name, type, swap) \
+static inline void name(Saturn *s, uint32_t a, uint32_t value) \
+{ \
+    const uintptr_t base = s->port.map[a >> 20]; \
+    if (P_UNLIKELY(!base)) { port_write_slow(s, a, sizeof(type), value); return; } \
+    const type v = swap((type)value); \
+    const uint32_t at = (uint32_t)(base + a - (uintptr_t)s->state.wram); \
+    memcpy((void *)(base + a), &v, sizeof v); \
+    if (P_UNLIKELY(s->port.code[at >> 5])) port_code_store(s, at, sizeof(type)); \
+}
+PORT_WRITE(port_wb, uint8_t, )
+PORT_WRITE(port_ww, uint16_t, __builtin_bswap16)
+PORT_WRITE(port_wl, uint32_t, __builtin_bswap32)
+
+#define P_RB(a) ((uint32_t)(int32_t)(int8_t)port_rb(s, a))
+#define P_RW(a) ((uint32_t)(int32_t)(int16_t)port_rw(s, a))
+#define P_RL(a) port_rl(s, a)
+#define P_WB(a, v) port_wb(s, a, v)
+#define P_WW(a, v) port_ww(s, a, v)
+#define P_WL(a, v) port_wl(s, a, v)
+
+/* A PC-relative operand: the region is in the work RAM, so is its literal. */
+static inline uint32_t port_literal(const Saturn *s, uint32_t a, unsigned width)
+{
+    const uint8_t *p = s->state.wram + ((a >> 26 & 1u) << 20 | (a & 0xfffffu));   /* 06xxxxxx follows 002xxxxx */
+    if (width == 2) { uint16_t v; memcpy(&v, p, 2); return (uint32_t)(int32_t)(int16_t)__builtin_bswap16(v); }
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return __builtin_bswap32(v);
+}
+#define P_LITW(a) port_literal(s, a, 2)
+#define P_LITL(a) port_literal(s, a, 4)
+
+/* T, Q and M live in locals; the rest of SR in the context. */
+#define P_GET_SR ((c->sr & ~0x301u) | t | q << 8 | mm << 9)
+#define P_SET_SR(v) do { const uint32_t sr_ = (v) & 0x3f3u; c->sr = sr_; t = sr_ & 1u; q = sr_ >> 8 & 1u; mm = sr_ >> 9 & 1u; } while (0)
+/* A request that the new mask may let through: the dispatcher decides. */
+#define P_IRQ (s->sh->irq_pending || s->state.scu_isource || (s->sh->onchip[0x10] & s->sh->onchip[0x11] & 0x0e))
+
+#define P_DIV1(n, m) do { \
+    const uint32_t top_ = (n) >> 31, d_ = (m), v_ = (n) << 1 | t; \
+    uint32_t r_, carry_; \
+    if (q == mm) { r_ = v_ - d_; carry_ = v_ < d_; } else { r_ = v_ + d_; carry_ = r_ < v_; } \
+    (n) = r_; \
+    q = top_ ^ carry_ ^ mm; \
+    t = q == mm; \
+} while (0)
+
+static inline void port_mac(uint32_t *mach, uint32_t *macl, int32_t a, int32_t b, int saturate, int wide)
+{
+    const int64_t product = (int64_t)a * b;
+    if (!wide && saturate) {
+        const int64_t v = (int64_t)(int32_t)*macl + (int32_t)product;
+        if (v != (int32_t)v) { *mach |= 1u; *macl = (int32_t)product < 0 ? 0x80000000u : 0x7fffffffu; }
+        else *macl = (uint32_t)v;
+        return;
+    }
+    uint64_t sum = ((uint64_t)*mach << 32 | *macl) + (uint64_t)product;
+    if (wide && saturate && sum > UINT64_C(0x00007fffffffffff) && sum < UINT64_C(0xffff800000000000))
+        sum = (a ^ b) < 0 ? UINT64_C(0xffff800000000000) : UINT64_C(0x00007fffffffffff);
+    *mach = (uint32_t)(sum >> 32);
+    *macl = (uint32_t)sum;
+}
+#define P_MACL(n, m) do { const uint32_t a_ = P_RL(m); m += 4u; const uint32_t b_ = P_RL(n); n += 4u; \
+    port_mac(&mach, &macl, (int32_t)a_, (int32_t)b_, c->sr & 2u, 1); } while (0)
+#define P_MACW(n, m) do { const uint32_t a_ = P_RW(m); m += 2u; const uint32_t b_ = P_RW(n); n += 2u; \
+    port_mac(&mach, &macl, (int32_t)a_, (int32_t)b_, c->sr & 2u, 0); } while (0)
+
+/* SH-2 instructions run by the generated code (SATURN_PORT_COUNT builds, for the host/guest ratio). */
+#ifdef SATURN_PORT_COUNT
+extern uint64_t port_count;
+#define P_COUNT(n) (port_count += (n))
+#else
+#define P_COUNT(n) ((void)0)
+#endif
+
+/* A loop only an outside event can end: its laps up to the end of the slice, at once. */
+static inline int32_t port_idle(Saturn *s, int32_t cost)
+{
+    s->port.idle = 1;
+    if (s->port.left < 0) return 0;
+    const int32_t laps = s->port.left / cost + 1;
+    s->port.left -= laps * cost;
+    return laps;
+}
+#define P_IDLE(cost) port_idle(s, cost)
+
+void saturn_port_test(Saturn *s, int interpreted);   /* SATURN_PORT_TEST builds only */
+
+#endif

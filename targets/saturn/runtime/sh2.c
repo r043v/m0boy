@@ -1,8 +1,12 @@
 #include "saturn_devices.h"
 #include "saturn_scudsp.h"
 #include "saturn_hle.h"
+#if __has_include("saturn_blocks.inc")
+#include "saturn_hle_internal.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 
 // Cached diagnostic switch: the backup RAM window is read on the hot bus path, so getenv() must not run per access.
 static int bup_trace(void)
@@ -123,6 +127,7 @@ unsigned saturn_sh2_extra_cycles(uint16_t op)
     if ((op & 0xf00fu) == 0x000fu || (op & 0xf00fu) == 0x400fu) return 1;   // MAC.L/MAC.W: Saturnus adds timestamp++
     if ((op & 0xff00u) == 0xcc00u || (op & 0xff00u) == 0xcd00u ||
         (op & 0xff00u) == 0xce00u || (op & 0xff00u) == 0xcf00u) return 2;  // GBR RMW/TST: read++ write++
+    return 0;
 #elif SAT_COMPAT_PROFILE == 2
     switch (op & 0xF00F) {
     case 0x0007: return 2;                      // MUL.L 3
@@ -200,6 +205,27 @@ __attribute__((constructor(102))) static void op_flags_init(void)
     }
 }
 
+// The folded flags of one opcode, for m0recomp (recompiler/src/saturn_code.h): the generator
+// prints them as constants in the recompiled runs.  Bits as op_flags: 1 the DLYIDIF register
+// transfers, 2 and 8 the multiplier pipeline classes, 4..7 the extra states.
+unsigned saturn_op_flags(unsigned op) { return op_flags[op & 0xffffu]; }
+
+// Whether a sequential opcode may reach the bus: a recompiled run goes on after it only when
+// the access stayed in the work RAM and nothing observable changed.
+int saturn_op_uses_bus(unsigned op)
+{
+    const unsigned n = (op >> 8) & 15, low = op & 15;
+    switch (op >> 12) {
+    case 0: return (low >= 4 && low <= 6) || low >= 12;                   // R0-indexed stores and loads, MAC.L
+    case 1: case 5: case 9: case 13: return 1;                             // MOV.L stores and loads
+    case 2: case 6: return low <= 6;                                       // MOV.B/W/L stores and loads
+    case 4: return low == 2 || low == 3 || low == 6 || low == 7 || low == 15 || (op & 255) == 0x1b;   // STC.L, LDC.L, LDS.L, STS.L, MAC.W, TAS
+    case 8: return n <= 1 || (n >= 4 && n <= 6);                           // R0-indexed stores and loads
+    case 12: return n <= 6 || n >= 12;                                     // GBR stores, loads and read-modify-write
+    }
+    return 0;
+}
+
 // States a branch step owes, delay-slot instruction included.
 #if SAT_COMPAT_PROFILE == 1
 #define SH2_COND_DELAY_TAKE 2
@@ -247,6 +273,77 @@ static inline const uint8_t *work_ram(const Saturn *s, uint32_t addr)
         return s->state.wram + (p - SATURN_WRAM_L);
     return NULL;
 }
+
+// The work RAM halfword of an even PC: the high half first, then the low one; UINT32_MAX elsewhere.
+static inline uint32_t code_slot_index(uint32_t pc)
+{
+    const uint32_t a = saturn_bus_address(pc);
+    if ((pc & 1u) || a - SATURN_WRAM_H >= SATURN_WRAM_SIZE) return a - SATURN_WRAM_L < SATURN_WRAM_SIZE ? (SATURN_WRAM_SIZE >> 1) + ((a - SATURN_WRAM_L) >> 1) : UINT32_MAX;
+    return (a - SATURN_WRAM_H) >> 1;
+}
+
+#ifdef SATURN_CODE_PROFILE
+/* Diagnostic build (-DSATURN_CODE_PROFILE, SATURN_CODE_PROFILE=file in the host): one row per
+ * executed instruction of either SH-2, `hits pc bytes(16)` in the saturn-code-v1 file that
+ * m0recomp recompiles.  The table holds the 16 bytes seen first: a later overlay at the same
+ * address keeps the old row, and the generated guard then hands the address to the interpreter. */
+struct CodeSample { uint32_t hits; uint8_t code[16]; };
+static struct CodeSample *code_samples;
+static FILE *code_file;
+
+static void code_sample(const Saturn *s, uint32_t pc, const uint8_t *bytes)
+{
+    const uint32_t slot = code_slot_index(pc);
+    if (slot == UINT32_MAX || !code_samples) return;
+    struct CodeSample *b = &code_samples[slot];
+    if (!b->hits) {   // never read past the work RAM: the last halfwords see a short tail
+        const uint32_t left = SATURN_WRAM_SIZE - (saturn_bus_address(pc) & (SATURN_WRAM_SIZE - 1u));
+        memset(b->code, 0, 16);
+        memcpy(b->code, bytes, left < 16u ? left : 16u);
+    }
+    if (b->hits != UINT32_MAX) b->hits++;
+}
+
+static void code_profile_save(void)
+{
+    if (!code_file) return;
+    fseek(code_file, 0, SEEK_SET);
+    fprintf(code_file, "saturn-code-v1\n");
+    for (uint32_t i = 0; i < SATURN_WRAM_SIZE; i++) {
+        const struct CodeSample *b = &code_samples[i];
+        if (!b->hits) continue;
+        fprintf(code_file, "%08x%08x", b->hits, i < (SATURN_WRAM_SIZE >> 1) ? SATURN_WRAM_H + 2u * i : SATURN_WRAM_L + 2u * (i - (SATURN_WRAM_SIZE >> 1)));
+        for (unsigned j = 0; j < 16; j++) fprintf(code_file, "%02x", b->code[j]);
+        fputc('\n', code_file);
+    }
+    fclose(code_file);
+    free(code_samples);
+}
+
+void saturn_code_profile(const char *path)
+{
+    if (code_samples) return;
+    code_samples = calloc(SATURN_WRAM_SIZE, sizeof *code_samples);
+    code_file = fopen(path, "r+");
+    if (code_file) {   // merge the rows of the earlier runs
+        char line[128];
+        if (fgets(line, sizeof line, code_file) && !strncmp(line, "saturn-code-v1", 14)) {
+            while (fgets(line, sizeof line, code_file)) {
+                if (strlen(line) < 48) continue;
+                const uint32_t pc = strtoul(line + 8, NULL, 16), slot = code_slot_index(pc);
+                if (slot == UINT32_MAX || pc & 1u) continue;
+                struct CodeSample *b = &code_samples[slot];
+                if (!b->hits) for (unsigned j = 0; j < 16; j++) b->code[j] = (uint8_t)strtoul(line + 16 + 2 * j, NULL, 16);
+                b->hits += strtoul(line, NULL, 16);
+            }
+        }
+        if (!freopen(path, "w", code_file)) code_file = NULL;
+    } else code_file = fopen(path, "w");
+    if (code_file) atexit(code_profile_save);
+}
+#else
+static inline void code_sample(const Saturn *s, uint32_t pc, const uint8_t *bytes) { (void)s; (void)pc; (void)bytes; }
+#endif
 
 // Whether any interrupt source could be taken at some SR level: games leave sources pending that the SCU mask (IMS)
 // hides for good, or a timer request whose priority is 0.  Nothing but a bus access or a device tick changes the
@@ -779,10 +876,22 @@ static int direct_cache_write(Saturn *s, uint32_t addr, unsigned width, uint32_t
 // TAS.B reads the external bus directly (never the cache, nor the cache used as RAM); only its write goes through
 // the cache.  Mednafen ExtBusRead: a stale hit would let both CPUs take the same lock.
 static int bus_uncached_read;
+#ifdef SATURN_PORT   // the port's accesses outside the work RAM (saturn_port_core.h)
+uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width);
+void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
+#endif
 
 static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
 {
     uint32_t value = 0;
+#ifdef SATURN_PORT
+    {
+        const uint8_t *ram = work_ram(s, addr);
+        if (ram) return width == 1 ? ram[0] : width == 2 ? (uint32_t)(ram[0] << 8 | ram[1])
+                                   : (uint32_t)ram[0] << 24 | (uint32_t)ram[1] << 16 | (uint32_t)ram[2] << 8 | ram[3];
+        if (!s->port.raw && !s->in_dmac) return port_read_slow(s, addr, width);
+    }
+#endif
     if (bus_misaligned(s, &addr, width)) return 0;
     if (!bus_uncached_read && direct_cache_read(s, addr, width, &value)) return value;
     uint8_t *cline = NULL;
@@ -1057,6 +1166,13 @@ static void dmac_write(Saturn *s, uint32_t physical, uint32_t value)
 
 static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
+#ifdef SATURN_PORT
+    {
+        const uint8_t *ram = work_ram(s, addr);
+        if (ram) { saturn_poke_ram(s, (uint8_t *)ram, width, value); return; }
+        if (!s->port.raw && !s->in_dmac) { port_write_slow(s, addr, width, value); return; }
+    }
+#endif
     if (bus_misaligned(s, &addr, width)) return;
     if (direct_cache_write(s, addr, width, value)) return;
     bus_write_begin(s);
@@ -1287,8 +1403,8 @@ static void group4(Saturn *s, uint16_t op, unsigned n, unsigned m)
     }
 }
 
-#ifdef SATURN_NATIVE_HEADER
-__attribute__((always_inline))
+#if defined(SATURN_NATIVE_HEADER) || defined(SATURN_CODE_HEADER)
+__attribute__((always_inline))   // at the constant opcodes of the specialised and recompiled entries, the switch folds away
 #endif
 static inline void sequential(Saturn *s, uint16_t op, uint32_t pc_operand)
 {
@@ -1690,6 +1806,18 @@ static unsigned sh2_exception_entry(Saturn *s, SaturnCpu *c, uint32_t save_sr, u
     return (unsigned)waited;
 }
 
+// Charge the branch before the slot. Unconditional target fetches always
+// wait for MA, taken conditionals only on the first half of a longword.
+static inline void charge_branch(Saturn *s, unsigned states, int waits)
+{
+    unsigned cycles = states - 1u;
+    if (s->bus_cache && waits) {
+        const uint64_t t = cpu_now(s) + 1u, mu = s->sh->ma_until;
+        if (mu > t && mu - t <= 0xffffffffu) cycles += (unsigned)(mu - t);
+    }
+    s->extra_cycles += cycles;
+}
+
 static inline
 #if defined(__GNUC__)
 __attribute__((always_inline))
@@ -1797,6 +1925,9 @@ int step_body(Saturn *s, int alternate, const int chained)
         }
     }
     if (!fetch(s, pc, &op)) return 0;
+#ifdef SATURN_CODE_PROFILE
+    { const uint8_t *sampled = work_ram(s, pc); if (sampled) code_sample(s, pc, sampled); }
+#endif
     opf = op_flags[op];
     dly_special = s->bus_cache && (opf & OPF_DLY_SPECIAL);
     if (!s->in_dmac && !dly_special) {
@@ -1928,19 +2059,8 @@ execute:;
         // come before the slot base state and its memory accesses.  Our step groups them, so charge
         // the branch share before the slot so slot accesses see the right timestamp.
         if (cycles > 1u) {
-            unsigned branch_cycles = cycles - 1u;
-            if (s->bus_cache) {
-                // Saturnus UCDelayBranch: timestamp++ then FetchIF(true)(target), which always waits on
-                // MA_until.  A taken conditional reaches Branch<delayed>, whose FetchIF(false)(target)
-                // keeps the bit-1 parity exemption; in both cases the wait precedes the delay slot.
-                const uint64_t t = cpu_now(s) + 1u;
-                const uint64_t mu = s->sh->ma_until;
-                const bool cond_taken = (((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0)) != (alternate != 0);
-                const int waits = i.kind != SATURN_CONDITIONAL || (cond_taken && !(next & 2u));
-                if (waits && mu > t && mu - t <= 0xffffffffu)
-                    branch_cycles += (unsigned)(mu - t);
-            }
-            s->extra_cycles += branch_cycles;
+            const bool taken = (((c->sr & T_BIT) != 0) == ((op & 0x0200) == 0)) != (alternate != 0);
+            charge_branch(s, cycles, i.kind != SATURN_CONDITIONAL || (taken && !(next & 2u)));
             cycles = 1u;
         }
         uint16_t slot;
@@ -2000,6 +2120,16 @@ static int step_inner(Saturn *s, int alternate)
 // bus code addresses s->sh); while it is selected, device ticks only advance its own on-chip timers.
 
 
+#ifdef SATURN_TRACE_PROFILE
+#define TRACE_ADD(field, amount) do { \
+    if (!s->trace_valid && s->state.frame >= s->block_first && (!s->block_end || s->state.frame < s->block_end)) \
+        s->trace_stats.field += (amount); \
+} while (0)
+#else
+#define TRACE_ADD(field, amount) ((void)0)
+#endif
+#define TRACE_FAIL(field) do { TRACE_ADD(field, 1); return 0; } while (0)
+
 /* Wait loops: a few instructions that only load from places which stay put
  * until a device event, test, and branch back.  Both SH-2s spend most of their
  * time in them (work RAM flags, VDP2 TVSTAT, the slave's input capture), so
@@ -2022,20 +2152,100 @@ static uint32_t wait_extend(const uint8_t *b, unsigned size)
     return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
 }
 
+#ifdef SATURN_WAIT_PROFILE
+/* Diagnostic build only. Count per logical PC and CPU, including the
+ * slave checks made while the master is still selected. */
+typedef struct {
+    uint32_t pc;
+    unsigned side;
+    uint64_t calls, accepted, skipped, reject[6];
+} WaitStats;
+static WaitStats wait_stats[8192], overflow;
+
+static void wait_report(void)
+{
+    fprintf(stderr, "wait cpu pc calls accepted skipped unmapped limit delayed range syntax live\n");
+    for (unsigned i = 0; i <= 8192; ++i) {
+        const WaitStats *w = i == 8192 ? &overflow : &wait_stats[i];
+        if (!w->calls && !w->skipped) continue;
+        fprintf(stderr, "wait %u %08x %llu %llu %llu", i == 8192 ? 2 : w->side, w->pc,
+                (unsigned long long)w->calls, (unsigned long long)w->accepted, (unsigned long long)w->skipped);
+        for (unsigned k = 0; k < 6; ++k) fprintf(stderr, " %llu", (unsigned long long)w->reject[k]);
+        fputc('\n', stderr);
+    }
+}
+
+static WaitStats *wait_site(unsigned side, uint32_t pc)
+{
+    static int started;
+    if (!started) { atexit(wait_report); started = 1; }
+    unsigned index = ((pc >> 1) ^ (pc >> 13) ^ (side << 12)) & 8191;
+    for (unsigned k = 0; k < 32; ++k) {
+        WaitStats *w = &wait_stats[(index + k) & 8191];
+        if (!w->calls && !w->skipped) { w->pc = pc; w->side = side; }
+        if (w->pc == pc && w->side == side) return w;
+    }
+    return &overflow;
+}
+#define WAIT_REJECT(reason) do { stats->reject[reason]++; return 0; } while (0)
+#define WAIT_SKIPPED(side, pc, laps) (wait_site(side, pc)->skipped += (laps))
+#else
+#define WAIT_REJECT(reason) return 0
+#define WAIT_SKIPPED(side, pc, laps) ((void)0)
+#endif
+
 /* The length of the wait loop `c` is in (0: it is in none, or about to leave),
  * evaluated without running anything: the rest of this lap, then a whole one. */
 static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *onchip)
 {
     const uint32_t pc = c->pc;
+#ifdef SATURN_WAIT_PROFILE
+    WaitStats *stats = wait_site(c == &s->state.sh2[1].cpu, pc);
+    stats->calls++;
+#endif
     uint32_t end = pc;
     uint16_t branch = 0;
+#ifdef SATURN_WAIT_CACHE
+    /* Validate the scan itself, including negative results. No pointers or
+     * simulated values survive a call. A bank edge takes the original path. */
+    typedef struct {
+        uint32_t pc;
+        uint16_t branch;
+        uint8_t bytes[2 * WAIT_MAX], offset, reject;
+    } Scan;
+    static _Thread_local Scan scans[64];
+    Scan *scan = &scans[(pc >> 1) & 63];
+    const uint8_t *live = wait_ram(s, saturn_bus_address(pc), 2);
+    if (live && (pc & (SATURN_WRAM_SIZE - 1u)) < SATURN_WRAM_SIZE - sizeof scan->bytes) {
+        if (scan->pc != pc || memcmp(scan->bytes, live, sizeof scan->bytes)) {
+            scan->pc = pc;
+            memcpy(scan->bytes, live, sizeof scan->bytes);
+            scan->reject = 1;
+            for (unsigned i = 0; i < sizeof scan->bytes; i += 2) {
+                unsigned top = live[i] & 0xfd;
+                if (top == 0x8d) { scan->reject = 2; break; }
+                if (top == 0x89) {
+                    scan->offset = i;
+                    scan->branch = (uint16_t)((live[i] << 8) | live[i+1]);
+                    scan->reject = 0;
+                    break;
+                }
+            }
+        }
+        if (scan->reject) WAIT_REJECT(scan->reject);
+        end += scan->offset;
+        branch = scan->branch;
+    } else
+#endif
     for (unsigned k = 0;; k++, end += 2) {
         const uint8_t *b = wait_ram(s, saturn_bus_address(end), 2);
-        if (!b || k == WAIT_MAX) return 0;
+        if (!b || k == WAIT_MAX) WAIT_REJECT(b ? 1 : 0);
+        /* A delayed branch cannot be part of the straight-line body. */
+        if ((b[0] & 0xfd) == 0x8d) WAIT_REJECT(2);
         if ((b[0] & 0xfd) == 0x89) { branch = (uint16_t)((b[0] << 8) | b[1]); break; }   /* BT, BF */
     }
     const uint32_t head = end + 4u + 2u * (uint32_t)(int8_t)branch;
-    if (head > pc || end - head >= 2u * WAIT_MAX) return 0;
+    if (head > pc || end - head >= 2u * WAIT_MAX) WAIT_REJECT(3);
     uint32_t r[16];
     memcpy(r, c->r, sizeof r);
     unsigned t = c->sr & 1u, unknown = 0;
@@ -2044,28 +2254,28 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
     for (unsigned pass = 0; pass < 2; pass++) {
         for (uint32_t at = pass ? head : pc; at < end; at += 2) {
             const uint8_t *code = wait_ram(s, saturn_bus_address(at), 2);
-            if (!code) return 0;
+            if (!code) WAIT_REJECT(0);
             const unsigned op = (code[0] << 8) | code[1];
             const unsigned n = (op >> 8) & 15u, m = (op >> 4) & 15u, d = op & 15u, imm = op & 0xffu;
             uint32_t addr = 0;
             unsigned size = 0, to = n;
             switch (op >> 12) {
-            case 0x0: if (op != 0x0009) return 0; break;                                      /* NOP */
-            case 0x2: if (d != 8) return 0; t = !(r[n] & r[m]); break;                        /* TST */
+            case 0x0: if (op != 0x0009) WAIT_REJECT(4); break;                                      /* NOP */
+            case 0x2: if (d != 8) WAIT_REJECT(4); t = !(r[n] & r[m]); break;                        /* TST */
             case 0x3:
                 if (d == 0) t = r[n] == r[m];
                 else if (d == 2) t = r[n] >= r[m];
                 else if (d == 3) t = (int32_t)r[n] >= (int32_t)r[m];
                 else if (d == 6) t = r[n] > r[m];
                 else if (d == 7) t = (int32_t)r[n] > (int32_t)r[m];
-                else return 0;
+                else WAIT_REJECT(4);
                 break;
             case 0x4:
                 if (imm == 0x11) t = (int32_t)r[n] >= 0;
                 else if (imm == 0x15) t = (int32_t)r[n] > 0;
                 /* DT Rn: the loop is counted, it ends by itself once Rn reaches 0 (no device event needed) */
                 else if (imm == 0x10) { counted = n; r[n]--; t = r[n] == 0; }
-                else return 0;
+                else WAIT_REJECT(4);
                 break;
             case 0x5: size = 4; addr = r[m] + 4u * d; break;
             case 0x6:
@@ -2075,23 +2285,23 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
                 else if (d == 13) { r[n] = r[m] & 0xffffu; written |= 1u << n; }
                 else if (d == 14) { r[n] = (uint32_t)(int8_t)r[m]; written |= 1u << n; }
                 else if (d == 15) { r[n] = (uint32_t)(int16_t)r[m]; written |= 1u << n; }
-                else return 0;
+                else WAIT_REJECT(4);
                 break;
             case 0x8:
                 if (n == 4 || n == 5) { size = n - 3u; addr = r[m] + size * d; to = 0; }
                 else if (n == 8) t = r[0] == (uint32_t)(int8_t)imm;
-                else return 0;
+                else WAIT_REJECT(4);
                 break;
             case 0x9: size = 2; addr = at + 4u + 2u * imm; break;
             case 0xc:
                 if (n >= 4 && n <= 6) { size = 1u << (n - 4u); addr = c->gbr + size * imm; to = 0; }
                 else if (n == 8) t = !(r[0] & imm);
                 else if (n == 9) { r[0] &= imm; written |= 1u; }
-                else return 0;
+                else WAIT_REJECT(4);
                 break;
             case 0xd: size = 4; addr = (at & ~3u) + 4u + 4u * imm; break;
             case 0xe: r[n] = (uint32_t)(int8_t)imm; written |= 1u << n; break;
-            default: return 0;
+            default: WAIT_REJECT(4);
             }
             if (!size) continue;
             const uint8_t *b = wait_ram(s, saturn_bus_address(addr), size);
@@ -2101,15 +2311,25 @@ static unsigned wait_loop(const Saturn *s, const SaturnCpu *c, const uint8_t *on
             const uint8_t *next = wait_ram(s, saturn_bus_address(at + 2u), 2);
             if (size != 2 || to != 0 || at + 2u >= end || !next || next[0] != 0xc8 || (next[1] & 0x06) ||
                 saturn_physical(addr) != SATURN_VDP2_REGS + 4u)
-                return 0;
+                WAIT_REJECT(5);
             unknown = WAIT_PURE; written |= 1u << to;
         }
-        if (!unknown && t != (((branch >> 8) & 0xffu) == 0x89)) return 0;
+        if (!unknown && t != (((branch >> 8) & 0xffu) == 0x89)) WAIT_REJECT(5);
     }
     /* A register the body loads or transfers is not a count of the laps: the DT only tests it */
     if (counted >= 0 && (written >> counted & 1u)) counted = -1;
+#ifdef SATURN_WAIT_PROFILE
+    stats->accepted++;
+#endif
     return ((end - head) / 2u + 1u) | unknown | (counted < 0 ? 0u : WAIT_COUNT | (unsigned)counted << 12);
 }
+
+#ifdef SATURN_WAIT_CACHE_TEST
+unsigned saturn_test_wait(const Saturn *s)
+{
+    return wait_loop(s, &s->sh->cpu, s->sh->onchip);
+}
+#endif
 
 /* The slave only waits: nothing it does can be seen.  With its timer
  * interrupts and watchdog off, only the master or a device event ends that. */
@@ -2142,7 +2362,61 @@ void slave_skip_wait(Saturn *s, uint64_t target)
         memcmp(s->sh->cpu.r, was.r, sizeof was.r) || target <= s->state.slave_cycles + 2 * lap)
         return;
     const uint64_t laps = (target - s->state.slave_cycles - 1u) / lap - 1u;
-    if (laps * lap <= 0x10000u) saturn_devices_tick(s, (unsigned)(laps * lap));
+    if (laps * lap <= 0x10000u) {
+        WAIT_SKIPPED(1, was.pc, laps);
+        saturn_devices_tick(s, (unsigned)(laps * lap));
+    }
+}
+
+/* Sample instruction candidates independently of permission to defer
+ * the slave. Never cross a WRAM bank boundary for the 16-byte snapshot. */
+static void sample_candidate(const Saturn *s, uint32_t pc)
+{
+    if (s->state.frame < s->block_first || (s->block_end && s->state.frame >= s->block_end) ||
+        (pc & 1u) || (pc & (SATURN_WRAM_SIZE - 1u)) > SATURN_WRAM_SIZE - 16u) return;
+    const uint8_t *code = work_ram(s, pc);
+    if (code) s->block_sample(pc, code);
+}
+
+/* Input capture poll on the slave: MOV.B @Rm,R0, TST Rn,R0,
+ * BT/S back with ADD #imm,Rk. The master may write between any two
+ * steps, so read the live word at each entry and stop at its clock. */
+static inline int slave_poll_step(Saturn *s)
+{
+    SaturnCpu *c = &s->sh->cpu;
+    const uint32_t pc = c->pc;
+    if (pc - SATURN_WRAM_H >= SATURN_WRAM_SIZE - 3u || (pc & 1u) ||
+        (c->sr & 0xf0u) != 0xf0u || s->sh->irq_pipe || c->addr_err_pending ||
+        s->interp_only || s->observe || s->observe_opcode || s->probe ||
+        s->bus_halt || s->in_dmac || bus_uncached_read || UNLIKELY_DIAG()) return 0;
+    const uint8_t *b = work_ram(s, pc);
+    const unsigned op = b[0] * 256u + b[1], m = (op >> 4) & 15u;
+    uint32_t next = pc + 2;
+    if ((op & 0xff0f) == 0x6000 && c->r[m] == 0xfffffe11u) {
+        bus_fetch_wait(s, pc);
+        onchip_read_charge(s, 0xfffffe11u);
+        c->r[0] = (uint32_t)(int8_t)s->sh->onchip[0x11];
+        (void)load_interlock(c, op);
+    } else if ((op & 0xff0f) == 0x2008) {
+        bus_fetch_wait(s, pc);
+        set_t(c, !(c->r[0] & c->r[m]));
+        c->pending_load = 0;
+    } else if (op == 0x8dfc && (b[2] >> 4) == 7) {
+        const int taken = c->sr & T_BIT;
+        next = taken ? pc - 4 : pc + 4;
+        bus_fetch_wait(s, pc);
+        charge_branch(s, taken ? SH2_COND_DELAY_TAKE : SH2_COND_DELAY_NOT, taken && !(next & 2u));
+        c->r[b[2] & 15] += (uint32_t)(int8_t)b[3];
+        c->pending_load = 0;
+        if (s->code_seen) s->code_seen[b[2] * 256u + b[3]] = 1;
+    } else return 0;
+    if (s->code_seen) s->code_seen[op] = 1;
+    c->pc = next;
+    c->fault_pc = c->fault_opcode = 0;
+    const unsigned cycles = 1u + s->extra_cycles;
+    s->extra_cycles = 0;
+    saturn_devices_tick(s, cycles);
+    return 1;
 }
 
 static unsigned long long slave_steps;   // diagnostic: instructions run by the slave (DEEPEEL_SAT_SLAVEDBG)
@@ -2153,6 +2427,125 @@ static int slave_debug(void)
     return v;
 }
 
+/* The slave parked in an FTCSR poll: MOV.B @Rm,R0 with Rm = FTCSR, TST R0,Rj,
+ * BT/S back to the load, ADD #imm,Rk in the slot, entered at any of the three.
+ * Until its own timers raise a flag, every lap runs the same way and only Rk
+ * moves: the state at the master's clock is computed with the cycle accounting
+ * of the stepping (the load one cycle, the aligned test's wait for MA, the
+ * taken branch and its slot three).  An instruction starts when the slave's
+ * clock is still below the target, as in the catch-up loop.  Valid while no
+ * timer event of the slave comes first: otherwise the steps run. */
+static
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+int slave_park(Saturn *s, uint64_t target)
+{
+    SaturnSh2 *sh = &s->state.sh2[1];
+    SaturnCpu *c = &sh->cpu;
+    const uint32_t pc = c->pc;
+    if (!s->bus_cache || s->no_park || (c->sr & 0xf0u) != 0xf0u || c->addr_err_pending || (pc & 1u) || s->interp_only || s->observe ||
+        s->observe_opcode || s->probe || s->bus_halt || s->in_dmac || bus_uncached_read ||
+        s->state.master_ici || UNLIKELY_DIAG() || saturn_scudsp_deadline(s) != UINT32_MAX) return 0;
+    const uint8_t *here = work_ram(s, pc);
+    if (!here || (pc & (SATURN_WRAM_SIZE - 1u)) > SATURN_WRAM_SIZE - 8u) return 0;
+    const unsigned op = here[0] * 256u + here[1];
+    unsigned phase;
+    if ((op & 0xff0fu) == 0x6000u) phase = 0;          // the load
+    else if ((op & 0xff0fu) == 0x2008u) phase = 1;     // the test
+    else if (op == 0x8dfcu) phase = 2;                 // the branch
+    else return 0;
+    const uint32_t base = pc - 2u * phase;
+    if ((base & (SATURN_WRAM_SIZE - 1u)) < 4u || (base & (SATURN_WRAM_SIZE - 1u)) > SATURN_WRAM_SIZE - 8u) return 0;
+    const uint8_t *k = work_ram(s, base);
+    const unsigned load = k[0] * 256u + k[1], test = k[2] * 256u + k[3], slot = k[6] * 256u + k[7];   // the slot: ADD #imm,Rk
+    if ((load & 0xff0fu) != 0x6000u || (test & 0xff0fu) != 0x2008u || k[4] != 0x8d || k[5] != 0xfc ||
+        (k[6] >> 4) != 7u || c->r[(load >> 4) & 15u] != 0xfffffe11u) return 0;
+    const unsigned j = (test >> 4) & 15u, counter = k[6] & 15u;
+    const uint32_t value = (uint32_t)(int8_t)sh->onchip[0x11];
+    // The laps continue while the tested bits stay clear: Rj, or the byte
+    // itself when the test reads R0 (R0 or the counted register is the mask).
+    if (value & ((j == 0u || j == counter) ? value : c->r[j])) return 0;
+    if (phase == 1 && (c->r[0] & c->r[j])) return 0;   // this test leaves the loop
+    if (phase == 2 && !(c->sr & T_BIT)) return 0;      // this branch is not taken
+    const uint32_t event = sh_timer_event(sh, UINT32_MAX, &(unsigned){0});
+    if (target - s->state.slave_cycles >= event) { TRACE_ADD(park_event, 1); return 0; }
+    TRACE_ADD(park_calls, 1);
+    const uint64_t start = s->state.slave_cycles;
+    uint64_t at = start, ma = sh->ma_until;
+    unsigned laps = 0, loaded = 0, tested = 0;
+    // One instruction: `at` is its start, `ma` the load deadline in force.
+    for (;;) {
+        if (at >= target) break;
+        uint64_t wait = 0;
+        if (phase == 0) {
+            if (!(base & 2u) && ma > at && ma - at <= 0xffffffffu) wait = ma - at;   // an aligned fetch waits for MA
+            const uint64_t floor = at + wait + 2u;
+            ma = ((ma > floor ? ma : floor) + 11u) & ~1ull;
+            at += 1u + wait; phase = 1; loaded = 1;
+        } else if (phase == 1) {
+            if (!((base + 2u) & 2u) && ma > at && ma - at <= 0xffffffffu) wait = ma - at;
+            at += 1u + wait; phase = 2; tested = 1;
+        } else {
+            // The aligned branch fetches after the load's deadline; charge_branch
+            // then waits for an aligned target, which that fetch already reached.
+            if (!(base & 2u) && ma > at && ma - at <= 0xffffffffu) wait = ma - at;
+            at += wait;
+            wait = 0;
+            if (!(base & 2u) && ma > at + 1u && ma - at - 1u <= 0xffffffffu) wait = ma - (at + 1u);
+            at += 3u + wait; phase = 0; laps++;
+            if (at >= target) break;
+            // From an odd start when the load and the branch are aligned, from an
+            // even one when only the test is, every lap lasts 16 cycles and the
+            // next load starts on the same parity (the other start lasts 15 or 17
+            // once).  The deadline in force must be over: the load sets its own,
+            // 13 cycles after its start.  The test ends 2 cycles after an
+            // unaligned load, 13 after an aligned one.
+            if ((at & 1u) == !(base & 2u) && ma <= at + 2u) {
+                const uint64_t length = 16u;
+                const uint64_t test_end = base & 2u ? 13u : 2u;
+                const uint64_t rest = target - at;
+                if (rest > length) {   // whole laps at once, then the last instruction by its offset
+                    const uint64_t q = rest / length, r = rest % length;
+                    laps += (unsigned)q;
+                    loaded = 1;
+                    tested |= q != 0;
+                    if (!r) { at += q * length; ma = (at + 13u - length) & ~1ull; }   // the next load starts at the target
+                    else {
+                        ma = (at + q * length + 13u) & ~1ull;   // the load of the last lap entered
+                        if (r == 1u) { at += q * length + 1u; phase = 1; }
+                        else if (r <= test_end) { at += q * length + test_end; phase = 2; }
+                        else { at += (q + 1u) * length; phase = 0; laps++; }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if (at == start) return 1;   // the target came first: nothing ran, not even a tick
+    c->pc = base + 2u * phase;
+    c->r[counter] += (uint32_t)(int8_t)k[7] * laps;
+    if (loaded) c->r[0] = value;
+    if (tested) set_t(c, 1);
+    c->pending_load = phase == 1;
+    c->fault_pc = c->fault_opcode = 0;
+    sh->irq_pipe = 0;
+    sh->ma_until = ma;
+    if (s->code_seen) {
+        if (loaded) s->code_seen[load] = 1;
+        if (tested) s->code_seen[test] = 1;
+        if (laps) s->code_seen[0x8dfc] = s->code_seen[slot] = 1;
+    }
+    const unsigned cycles = (unsigned)(at - start);
+    frt_tick(sh->onchip, &sh->frt_acc, cycles);
+    wdt_tick(sh->onchip, &sh->wdt_acc, &sh->irq_pending, cycles);
+    saturn_scudsp_tick(s, cycles);
+    s->state.slave_cycles = at;
+    TRACE_ADD(park_hits, 1);
+    TRACE_ADD(park_laps, laps);
+    return 1;
+}
+
 static
 #if defined(__GNUC__)
 __attribute__((noinline))
@@ -2161,6 +2554,7 @@ void slave_catch_up_run(Saturn *s)
 {
     const uint64_t target = s->state.cycles + s->owed;
     if (s->state.slave_wait || s->state.sh2[1].cpu.stop != SATURN_RUNNING) saturn_slave_idle(s, target);
+    else if (slave_park(s, target)) { /* computed, nothing to select */ }
     else {
         saturn_select(s, 1);
         if (target - s->state.slave_cycles > SLAVE_SKIP_GAP) slave_skip_wait(s, target);
@@ -2168,12 +2562,43 @@ void slave_catch_up_run(Saturn *s)
             if (s->state.slave_wait || s->sh->cpu.stop != SATURN_RUNNING) {   // idle: only the on-chip timers advance
                 const uint64_t gap = target - s->state.slave_cycles;
                 saturn_devices_tick(s, gap > 0x10000 ? 0x10000u : (unsigned)gap);
-            } else { step_inner(s, 0); if (slave_debug()) slave_steps++; }
+            } else {
+                if (s->block_sample && s->block_cpu == 1) sample_candidate(s, s->sh->cpu.pc);
+#ifdef SATURN_CODE_PROFILE
+                { const uint8_t *sampled = work_ram(s, s->sh->cpu.pc); if (sampled) code_sample(s, s->sh->cpu.pc, sampled); }
+#endif
+                if (!slave_poll_step(s)) step_inner(s, 0);
+                if (slave_debug()) slave_steps++;
+            }
         }
         saturn_select(s, 0);
     }
     if (s->state.master_ici) { s->state.master_ici = 0; time_sync(s); saturn_ici(s, 0); }
 }
+
+#ifdef SATURN_PARK_TEST
+// The catch-up as it was before the park and the wait skip: every step of the slave, one at a time.
+int saturn_test_trace;   // the test sets it: every step is printed
+void saturn_test_slave_steps(Saturn *s, uint64_t target)
+{
+    saturn_select(s, 1);
+    while (s->state.slave_cycles < target) {
+        if (saturn_test_trace)
+            fprintf(stderr, "    step pc=%08x at=%llu ma=%llu extra=%u dly=%u ma_now=%llu ->", s->sh->cpu.pc,
+                    (unsigned long long)s->state.slave_cycles, (unsigned long long)s->sh->ma_until, s->extra_cycles, s->dly_adjust,
+                    (unsigned long long)cpu_now(s));
+        if (s->sh->cpu.stop != SATURN_RUNNING) {   // stopped: only its on-chip timers advance, as the catch-up loop does
+            const uint64_t gap = target - s->state.slave_cycles;
+            saturn_devices_tick(s, gap > 0x10000 ? 0x10000u : (unsigned)gap);
+        } else if (!slave_poll_step(s)) step_inner(s, 0);
+        if (saturn_test_trace)
+            fprintf(stderr, " at=%llu ma=%llu\n", (unsigned long long)s->state.slave_cycles, (unsigned long long)s->sh->ma_until);
+    }
+    saturn_select(s, 0);
+}
+// The catch-up itself, for a target the test sets as the master's owed cycles.
+void saturn_test_catch_up(Saturn *s) { slave_catch_up_run(s); }
+#endif
 
 // Called after every master step: the common case (slave off, or already ahead of the master) stays inline and costs two compares.
 static inline void slave_catch_up(Saturn *s)
@@ -2262,9 +2687,6 @@ enum { IDLE_ROOM = 48 };
 static uint32_t idle_ticked(Saturn *s, uint32_t max_steps, unsigned n, uint32_t counted)
 {
     const uint32_t head = s->sh->cpu.pc;
-    if (s->state.slave_on && !s->state.slave_wait && s->state.sh2[1].cpu.stop == SATURN_RUNNING &&
-        (s->state.sh2[1].irq_pending || !slave_waits(s, &s->state.sh2[1].cpu, s->state.sh2[1].onchip)))
-        return 0;
     if (max_steps < 4u * n || saturn_next_event(s) - s->owed < IDLE_ROOM) return 0;
     uint32_t used = 0, room = 0;
     uint64_t before = 0;
@@ -2291,6 +2713,7 @@ static uint32_t idle_ticked(Saturn *s, uint32_t max_steps, unsigned n, uint32_t 
     }
     saturn_devices_tick(s, laps * cost);
     s->deadline = 0;
+    WAIT_SKIPPED(0, head, laps);
     s->batched_steps += n * laps;
     used += n * laps;
     slave_catch_up(s);
@@ -2306,6 +2729,12 @@ static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
 {
     const uint32_t head = s->sh->cpu.pc;
     if (s->observe || s->probe || s->sh->cpu.stop != SATURN_RUNNING) return 0;
+    /* Both detectors only inspect live state. Reject a running slave
+     * first, before decoding a master loop that cannot be batched. */
+    if (s->state.slave_on && !s->state.slave_wait && s->state.sh2[1].cpu.stop == SATURN_RUNNING &&
+        (s->state.sh2[1].irq_pending || !slave_waits(s, &s->state.sh2[1].cpu, s->state.sh2[1].onchip)) &&
+        !slave_park(s, s->state.slave_cycles))   /* the FTCSR park: nothing the slave does can be seen either */
+        return 0;
     const unsigned found = wait_loop(s, &s->sh->cpu, s->sh->onchip), n = found & (WAIT_PURE - 1u);
     if (!found) return 0;
     if ((found & WAIT_PURE) || s->state.slave_on) return idle_ticked(s, max_steps, n, found & (WAIT_COUNT | 15u << 12));
@@ -2332,6 +2761,7 @@ static __attribute__((noinline)) uint32_t idle(Saturn *s, uint32_t max_steps)
         *reg -= laps;
     }
     s->owed += laps * cost;
+    WAIT_SKIPPED(0, head, laps);
     s->batched_steps += (uint64_t)n * laps;
     return used + n * laps;
 }
@@ -2342,12 +2772,11 @@ static inline void slave_catch_up(Saturn *s);
 /* The block runs consecutive register and work RAM instructions of the master
  * with the accounting of one chained step each: the fetch wait, the Saturnus
  * cache model on the accesses, the states owed to the devices and the flush at
- * the device deadline.  Everything else (a branch, an access outside the work
- * RAM, a misaligned access, the HLE services) stops the block before that
- * instruction, and chain() runs it as before.  No device, interrupt or the
- * other CPU can change inside a block: they only move at a flush, which ends it. */
+ * the device deadline. A delayed branch and its supported slot form one
+ * step. Unsupported slots and accesses fall back before any state changes.
+ * An active slave still catches up after each step. */
 
-enum { BLK_NONE = 0, BLK_REG = 1, BLK_MEM = 2, BLK_SHIFT = 3, BLK_BRANCH = 4 };
+enum { BLK_NONE = 0, BLK_REG = 1, BLK_MEM = 2, BLK_SHIFT = 3, BLK_BRANCH = 4, BLK_DELAY = 5 };
 static uint8_t blk_kind[65536];
 static int blk_on = 1;   // DEEPEEL_SAT_NOBLOCK: the chained step only
 
@@ -2355,8 +2784,12 @@ static void blk_table_init(void)
 {
     for (unsigned op = 0; op < 65536; op++) {
         const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15, key = op >> 8;
-        // BT, the conditional without a delay slot here: a branch ends the block, which chain() then treats as its own step
-        if (key == 0x89) { blk_kind[op] = BLK_BRANCH; continue; }   // BF (0x8d) decodes with a delay slot here
+        // BT and BF have no delay slot. Both use the same test with opposite polarity.
+        if (key == 0x89 || key == 0x8b) { blk_kind[op] = BLK_BRANCH; continue; }
+        // Direct BRA/BSR, RTS, JMP/JSR and delayed conditionals. The slot
+        // is checked against live WRAM before committing either instruction.
+        if (key == 0x8d || key == 0x8f || op >> 13 == 5 || op == 0x000b ||
+            (op & 0xf0dfu) == 0x400bu) { blk_kind[op] = BLK_DELAY; continue; }
         if (saturn_decode((uint16_t)op).kind != SATURN_SEQ) continue;
         if (op_flags[op] & (OPF_DLY_SPECIAL | OPF_DLY_MUL | OPF_UNCOND_DELAY | OPF_MUL16)) continue;
         unsigned kind = BLK_NONE;
@@ -2398,9 +2831,10 @@ static inline uint32_t blk_load(Saturn *s, uint32_t addr, unsigned width, const 
 {
     const uint8_t *line = cache_read(s, addr, width, 0);
     const uint8_t *src = line ? line + (addr & 0xFu) : ram;
-    uint32_t v = src[0];
-    for (unsigned i = 1; i < width; i++) v = v << 8 | src[i];
-    return v;
+    // Fixed widths let the host combine the load and byte swap.
+    if (width == 1) return src[0];
+    if (width == 2) return (uint32_t)src[0] << 8 | src[1];
+    return (uint32_t)src[0] << 24 | (uint32_t)src[1] << 16 | (uint32_t)src[2] << 8 | src[3];
 }
 
 /* A work RAM store as write_bus performs it (write-through: the bus time, the cached line, the RAM). */
@@ -2416,26 +2850,563 @@ static inline void blk_store(Saturn *s, uint32_t addr, unsigned width, uint32_t 
 /* Loads sign-extended like read_signed unless the access is 32-bit. */
 #define BLK_LOAD(dst, a, w) do { const uint32_t v_ = blk_load(s, (a), (w), ram_); (dst) = (w) == 4 ? v_ : (uint32_t)sign_extend(v_, (w) * 8); } while (0)
 
+/* a wait loop closes on a short backward branch */
+static inline int closes_wait(uint32_t from, uint32_t to)
+{
+    return from - to - 2u <= 2u * (WAIT_MAX - 2u);
+}
+
+/* With the slave parked, its timers are invisible to register and WRAM
+ * operations. Accumulate their clocks until the block exits. Clear-on-match
+ * needs intermediate comparisons, and the timer fast path takes a 16-bit gap. */
+static inline int blk_defer_slave(const Saturn *s)
+{
+    return !s->state.slave_on ||
+        (s->state.slave_wait && !s->state.master_ici && !(s->state.sh2[1].onchip[0x11] & 1u) &&
+         s->deadline < 65536u && s->state.slave_cycles == s->state.cycles + s->owed);
+}
+
+// A taken BF -4 has already cleared pending_load, and T is zero. Collapse
+// ADD / DT / BF or ADD #1 / CMP/EQ / BF into unsigned host arithmetic.
+// Only taken laps fit here: leave the final comparison and any step that
+// reaches a device deadline to the normal path. Re-read both live words.
+static uint32_t blk_add_laps(Saturn *s, uint32_t head, uint32_t budget)
+{
+    const unsigned cost = 2u + SH2_COND_TAKE;
+    if (budget < 3 || s->deadline - s->owed <= cost ||
+        (s->bus_cache && s->sh->ma_until > s->state.cycles + s->owed) ||
+        head - 0x060006acu <= 0x180u || (head & (SATURN_WRAM_SIZE - 1u)) > SATURN_WRAM_SIZE - 6u)
+        return 0;
+    const uint8_t *p = work_ram(s, head);
+    if (!p) return 0;
+    const unsigned add = (p[0] << 8) | p[1], test = (p[2] << 8) | p[3];
+    uint32_t *r = s->sh->cpu.r;
+    const unsigned dst = p[0] & 15u, counter = p[2] & 15u;
+    uint32_t laps = (s->deadline - s->owed - 1u) / cost;
+    if (laps > budget / 3u) laps = budget / 3u;
+    if ((test & 0xf0ffu) == 0x4010u && counter != dst) {
+        if (laps > r[counter] - 1u) laps = r[counter] - 1u;
+        if (add >> 12 == 7) r[dst] += (uint32_t)(int8_t)add * laps;
+        else if ((add & 0xf00fu) == 0x300cu) {
+            const unsigned src = (add >> 4) & 15u;
+            if (src == dst) {
+                // Repeated doubling modulo 2^32, without an oversized shift.
+                r[dst] = laps < 32u ? r[dst] << laps : 0;
+            } else if (src == counter) {
+                // ADD reads the counter before DT. Divide before truncating.
+                const uint64_t triangle = (uint64_t)laps * (laps - 1u) / 2u;
+                r[dst] += r[counter] * laps - (uint32_t)triangle;
+            } else r[dst] += r[src] * laps;
+        } else return 0;
+        r[counter] -= laps;
+    } else if ((add & 0xf0ffu) == 0x7001u && (test & 0xf00fu) == 0x3000u) {
+        const unsigned other = (test >> 4) & 15u;
+        if ((counter == dst) == (other == dst)) return 0;
+        const uint32_t left = r[counter == dst ? other : counter] - r[dst] - 1u;
+        if (laps > left) laps = left;
+        r[dst] += laps;
+    } else return 0;
+    if (laps && s->code_seen) s->code_seen[add] = s->code_seen[test] = 1;
+    s->owed += laps * cost;
+    s->batched_steps += 3u * laps;
+    return 3u * laps;
+}
+
+static inline void blk_ftcsr(Saturn *s, SaturnCpu *c, uint32_t pc, unsigned op, uint32_t *from)
+{
+    c->fault_pc = pc;
+    c->fault_opcode = (uint16_t)op;
+    if (s->code_seen) s->code_seen[op] = 1;
+    bus_fetch_wait(s, pc);
+    s->sh->irq_pipe = 0;
+    (void)load_interlock(c, op);
+    onchip_read_charge(s, 0xfffffe11u);
+    time_sync(s);
+    c->r[(op >> 8) & 15] = (uint32_t)(int8_t)s->sh->onchip[0x11];
+    c->pc = pc + 2;
+    c->fault_pc = c->fault_opcode = 0;
+    *from = pc;
+    s->batched_steps++;
+    s->last_cycles = 1u + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7u) + s->extra_cycles;
+    s->extra_cycles = 0;
+    s->owed = s->last_cycles;
+    saturn_flush(s);
+    if (s->bus_halt) bus_halt_drain(s);
+}
+
+#if __has_include("saturn_blocks.inc")
+// MOV.B @Rm,R0 with Rm = FTCSR, TST Rn,R0, BT/S back to the load, ADD #imm in the slot.
+static inline int poll_loop(const uint8_t *b, const SaturnCpu *c)
+{
+    return b[0] == 0x60 && !(b[1] & 15) && c->r[b[1] >> 4] == 0xfffffe11u &&
+           b[2] == 0x20 && (b[3] & 15) == 8 && b[4] == 0x8d && b[5] == 0xfc && (b[6] >> 4) == 7;
+}
+
+// Only register operations run on the master. The slave can therefore
+// catch up once at trace exit if every step up to that clock is private.
+// An FTCSR load blocks the next aligned fetch for at least 12 cycles.
+// Never assume which way it branches or execute past its slot.
+static int trace_slave_poll(const Saturn *s, uint64_t end)
+{
+    const SaturnSh2 *sh = &s->state.sh2[1];
+    const SaturnCpu *c = &sh->cpu;
+    const uint64_t start = s->state.slave_cycles;
+    if (!s->bus_cache || end - start > 12 || s->state.scu_dsp.execute ||
+        sh->irq_pending || sh->irq_pipe || c->addr_err_pending || (c->sr & 0xf0u) != 0xf0u ||
+        s->interp_only || s->observe || s->observe_opcode || s->probe || s->block_sample ||
+        s->in_dmac || bus_uncached_read || UNLIKELY_DIAG()) return 0;
+    const uint32_t pc = c->pc;
+    const int stalled = sh->ma_until >= end && sh->ma_until - start < 65536;
+    if ((pc & 1u) || pc - SATURN_WRAM_H > SATURN_WRAM_SIZE - 8u) return 0;
+    if (!(pc & 2u)) {
+        const uint8_t *b = work_ram(s, pc);
+        if (b[0] == 0x8d && b[1] == 0xfc) return (b[2] >> 4) == 7 && stalled;
+    }
+    // The loop starts at either half of a longword. Its load is at the
+    // slave PC, or two bytes before it at the test. The test is stalled
+    // by the load, an unaligned branch (PC & 2) never is.
+    const uint8_t *b = work_ram(s, pc - 2u);
+    if (pc >= SATURN_WRAM_H + 2u && poll_loop(b, c) && stalled) return 1;
+    b += 2;
+    return poll_loop(b, c) && sh->ma_until <= start;
+}
+
+static inline int trace_ready(Saturn *s, int defer, unsigned cost, unsigned *wait)
+{
+    if (s->bus_halt || s->extra_cycles || s->dly_adjust || s->owed >= s->deadline) TRACE_FAIL(timing);
+    // Both trace shapes fetch two consecutive words first. Only the
+    // aligned fetch can stall, one cycle later when starting at PC & 2.
+    uint64_t delay = 0;
+    if (s->bus_cache) {
+        const uint64_t fetch = cpu_now(s) + ((s->sh->cpu.pc >> 1) & 1u);
+        if (s->sh->ma_until > fetch) delay = s->sh->ma_until - fetch;
+    }
+    const unsigned budget = s->deadline - s->owed;
+    if (cost >= budget || delay >= budget - cost) TRACE_FAIL(deadline);
+    if (!defer) {
+        // A running slave may already have completed a long step. Include
+        // fetch stalls when checking any remaining private poll steps.
+        const uint64_t now = cpu_now(s);
+        if (!s->state.slave_on || s->state.slave_wait || s->state.master_ici ||
+            s->state.sh2[1].cpu.stop != SATURN_RUNNING || s->state.slave_cycles < now ||
+            (s->state.slave_cycles - now < cost + delay &&
+             !trace_slave_poll(s, now + cost + delay))) TRACE_FAIL(slave);
+    }
+    *wait = (unsigned)delay;
+    return 1;
+}
+
+static int chainable(const Saturn *s);
+
+// The caller checked the ten live bytes once. No HLE dispatch or state
+// restore inside this loop. Bus stores, including DMA, break the link.
+static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
+                                  unsigned counter, unsigned wait)
+{
+    SaturnCpu *c = &s->sh->cpu;
+    const uint32_t pc = c->pc;
+    const uint64_t frame = s->state.frame;
+    unsigned ran = 0;
+    TRACE_ADD(accepted, 1);
+    s->trace_valid = 1;
+    if (s->code_seen) {
+        s->code_seen[0x2018] = s->code_seen[0x89fa] = 1;
+        s->code_seen[0x4010 | (counter << 8)] = s->code_seen[0x8902] = 1;
+    }
+    do {
+        unsigned laps = 1;
+        unsigned elapsed = wait + 3 + SH2_COND_TAKE;
+        // After the first real read, FTCSR and the mixer snapshot are
+        // current. No status change is possible before the next event.
+        // At read time t, MA becomes (t+13)&~1. The next aligned fetch
+        // waits for MA, then the remaining register instructions execute.
+        if (ran && s->bus_cache && limit - ran >= 10 && c->r[counter] != 2 &&
+            !((uint32_t)(int8_t)s->sh->onchip[0x11] & c->r[1]) &&
+            s->deadline > elapsed + 12 && s->deadline < 65536u &&
+            (!s->hle || !s->state.snd.on ||
+             (s->hle->mix_box_valid && s->hle->mix_next_note > s->state.cycles + s->deadline))) {
+            const unsigned tail = 3 + SH2_COND_TAKE - ((pc >> 1) & 1u);
+            const unsigned first = 12 + tail + ((s->state.cycles + elapsed) & 1u);
+            const unsigned stride = 12 + tail + (tail & 1u);
+            if (elapsed + first < s->deadline) {
+                unsigned extra = 1 + (s->deadline - 1 - elapsed - first) / stride;
+                const unsigned budget = (limit - ran) / 5 - 1;
+                if (extra > budget) extra = budget;
+                if (extra > c->r[counter] - 2u) extra = c->r[counter] - 2u;
+                elapsed += first + (extra - 1) * stride;
+                laps += extra;
+            }
+        }
+        c->r[counter] -= laps;
+        set_t(c, 0);
+        c->pc = pc - 2;
+        c->pending_load = 0;
+        c->fault_pc = c->fault_opcode = 0;
+        s->owed += elapsed;
+        s->batched_steps += 5 * laps - 1;
+        s->native_steps += 5 * laps;
+        slave_catch_up(s);
+        blk_ftcsr(s, c, pc - 2, 0x6020, from);
+        ran += 5 * laps;
+        if (limit - ran < 5 || s->state.frame != frame || s->bus_halt ||
+            !s->trace_valid || c->addr_err_pending || (s->state.slave_on && !s->state.slave_wait)) break;
+        slave_catch_up(s);
+    } while (s->trace_valid && c->pc == pc && !(c->r[0] & c->r[1]) &&
+             c->r[counter] != 1 && chainable(s) &&
+             trace_ready(s, blk_defer_slave(s), 3 + SH2_COND_TAKE, &wait));
+    s->trace_valid = 0;
+    TRACE_ADD(executed, ran);
+    return ran;
+}
+#endif
+
+#ifdef SATURN_CODE_HEADER
+/* ---- recompiled code -------------------------------------------------------- */
+/* Written by m0recomp from a saturn-code-v1 profile (recompiler/src/saturn_code.h): one function
+ * per run of covered instructions.  Any covered PC is an entry: the function compares the live
+ * bytes from that instruction to the end of the run, then jumps to it.  Every instruction is the
+ * interpreter's own sequential() at a constant opcode, so its semantics and its timing are the
+ * chained step's; the fetch, the decode and the dispatch are gone.  A run ends at a control
+ * transfer (the branch and its slot), at an address the profile never executed, at 64
+ * instructions, before the HLE services.
+ *
+ * The function adds its instructions to *n and returns 0 to give control back to chain(), 1 when
+ * blk_run goes on at the new PC (the same call, the same `defer`), 2 when the CPU stopped.  It
+ * returns before an instruction whose access left the chained path, at the device deadline, at a
+ * branch.  interp_only, observers and probes never reach it: chain() does not start then. */
+
+/* The interrupt pipeline state a run's instruction leaves: none, as the chained step, which clears the
+ * pipe at its fetch and never sets it again.  An interrupt is taken between two instructions only, by the full
+ * step saturn_run runs once chain() has ended; a run ends at each instruction after which chain() would. */
+#define GEN_PIPE(op_) int pipe_ = 0
+#define GEN_IRQ_EXIT do { if (s->state.master_nmi_pending || irq_possible(s) || s->sh->irq_pipe) goto gen_exit; } while (0)
+
+#define GEN_LOCALS SaturnCpu *c = &s->sh->cpu; uint32_t *r = c->r; \
+    uint32_t n = *np, cycles, next; const uint64_t flushes0 = s->flushes; \
+    uint64_t stamp0 = s->wram_stamp; (void)r
+/* Emitted once at the end of a run: the three exits its instructions jump to. */
+#define GEN_END gen_exit: *np = n; return 0; gen_restart: *np = n; return 1; gen_stop: *np = n; return 2
+
+/* The exits of blk_run after an instruction that started at `pc_` and set `cycles`: the devices
+ * first at the deadline, then the slave, the bus halt, and a branch always returns. */
+#define GEN_TAIL(pc_, branch_) do { \
+    s->owed += cycles; \
+    if (s->owed >= s->deadline) { \
+        if (defer && n > 1 && s->state.slave_on) saturn_slave_wait_step(s, s->state.cycles + s->owed - cycles); \
+        s->last_cycles = cycles; saturn_flush(s); slave_catch_up(s); \
+        if (s->bus_halt) bus_halt_drain(s); \
+        goto gen_exit; \
+    } \
+    if (!defer) { \
+        slave_catch_up(s); if (s->bus_halt) { bus_halt_drain(s); goto gen_exit; } \
+        /* the slave may have stored into the rest of the run */ \
+        if (s->wram_stamp != stamp0) goto gen_restart; \
+    } \
+    if (branch_) { if (defer && !closes_wait((pc_), next)) goto gen_restart; goto gen_exit; } \
+    GEN_IRQ_EXIT; \
+    if (n >= max_steps) goto gen_exit; \
+} while (0)
+
+/* The same for an instruction that used the bus: as the chained step, the devices at the
+ * deadline, a halt drained before the slave; the run goes on only after a work RAM access. */
+#define GEN_TAIL_BUSY do { \
+    s->owed += cycles; \
+    if (s->owed >= s->deadline) { \
+        s->last_cycles = cycles; saturn_flush(s); \
+        if (s->bus_halt) bus_halt_drain(s); \
+        goto gen_exit; \
+    } \
+    if (s->bus_halt) { bus_halt_drain(s); goto gen_exit; } \
+    if (!s->deadline || c->addr_err_pending || s->flushes != flushes0) goto gen_exit; \
+    if (!defer) { \
+        slave_catch_up(s); \
+        /* the slave may have stored into the rest of the run */ \
+        if (s->wram_stamp != stamp0) goto gen_restart; \
+    } \
+    GEN_IRQ_EXIT; \
+    if (n >= max_steps) goto gen_exit; \
+} while (0)
+
+#define GEN_COUNT(pc_, steps_) do { \
+    c->fault_pc = 0; c->fault_opcode = 0; *from = (pc_); n++; s->batched_steps++; s->native_steps += (steps_); \
+} while (0)
+
+/* A sequential instruction: step_body's execute section for opcode `op_`, whose flags the
+ * generator folded into constants.  ds_: the DLYIDIF register transfers; mul_: the multiplier
+ * pipeline bits (2 reserve four clocks, 8 two); xtra_: the extra states; busy_: the bus is used. */
+#define GEN_MUL(pc_, mul_) do { if ((mul_) && s->bus_cache) { \
+    if ((mul_) & 2) { \
+        const uint64_t t_ = cpu_now(s); \
+        uint64_t ma_ = s->sh->ma_until; \
+        if (s->sh->mm_until > ma_) ma_ = s->sh->mm_until; \
+        if (ma_ < t_ + 2u) ma_ = t_ + 2u; \
+        uint64_t wait_ = 0; \
+        if (!((pc_) & 2u) && ma_ > t_ + 1u) wait_ = ma_ - (t_ + 1u); \
+        if (wait_ > 0xffffffffu) wait_ = 0; \
+        s->extra_cycles += 1u + (unsigned)wait_; \
+        s->sh->ma_until = ma_; s->sh->mm_until = ma_ + 4u; \
+    } else if ((mul_) & 8) { \
+        uint64_t ma_ = s->sh->ma_until; \
+        if (s->sh->mm_until > ma_) ma_ = s->sh->mm_until; \
+        const uint64_t floor_ = cpu_now(s) + 2u; \
+        if (ma_ < floor_) ma_ = floor_; \
+        s->sh->ma_until = ma_; s->sh->mm_until = ma_ + 2u; \
+    } } } while (0)
+
+#define GEN_BODY(pc_, op_, ds_, mul_, xtra_) do { \
+    c->fault_pc = (pc_); c->fault_opcode = (op_); \
+    GEN_PIPE(op_); \
+    if (!s->in_dmac && !((ds_) || ((mul_) & 2))) bus_fetch_wait(s, (pc_)); \
+    if (s->code_seen) s->code_seen[(op_)] = 1; \
+    s->dly_adjust = (uint8_t)((ds_) && s->bus_cache && ((op_) & 0xf00fu) != 0x4007u); \
+    GEN_MUL(pc_, mul_); \
+    (void)load_interlock(c, (op_)); \
+    cycles = 1u + (xtra_); \
+    sequential(s, (op_), (pc_) + 4u); \
+    if ((ds_) && s->bus_cache) { \
+        s->dly_adjust = 0; \
+        if (((op_) & 0xf00fu) == 0x4007u) s->extra_cycles += 2u; \
+        else if (((op_) & 0xf00fu) == 0x4003u) s->extra_cycles += 1u; \
+        const uint64_t t_ = cpu_now(s), mu_ = s->sh->ma_until; \
+        if (!((pc_) & 2u) && mu_ > t_ && mu_ - t_ <= 0xffffffffu) s->extra_cycles += (unsigned)(mu_ - t_); \
+    } \
+    cycles += s->extra_cycles; s->extra_cycles = 0; \
+    c->pc = (pc_) + 2u; s->sh->irq_pipe = (uint8_t)pipe_; \
+} while (0)
+
+#define GEN_SEQ(pc_, op_, ds_, mul_, xtra_) do { \
+    GEN_BODY(pc_, op_, ds_, mul_, xtra_); \
+    GEN_COUNT(pc_, 1); \
+    GEN_TAIL(pc_, 0); \
+} while (0)
+
+/* The same instruction after an access outside the work RAM, or any store into the work RAM:
+ * the run goes on only if nothing observable changed. */
+#define GEN_SEQ_BUSY(pc_, op_, ds_, mul_, xtra_) do { \
+    GEN_BODY(pc_, op_, ds_, mul_, xtra_); \
+    GEN_COUNT(pc_, 1); \
+    GEN_TAIL_BUSY; \
+} while (0)
+
+/* The run's own store reached the rest of the run: the interpreter reads the new bytes.  The
+ * stamp is adopted otherwise: wram_stamp counts every work RAM store of every writer, and a
+ * later change by the slave, a DMA or the DSP sends the run back to its guard. */
+#define GEN_STORE_HIT(addr_, width_, next_pc_, end_) \
+    (saturn_bus_address(addr_) < (end_) && saturn_bus_address(addr_) + (width_) > (next_pc_))
+#define GEN_STORED(addr_, width_, next_pc_, end_) \
+    if (GEN_STORE_HIT(addr_, width_, next_pc_, end_)) goto gen_restart; \
+    stamp0 = s->wram_stamp;
+
+/* BT or BF: the condition, the target, the states of the taken or untaken branch. */
+#define GEN_COND(pc_, op_) do { \
+    c->fault_pc = (pc_); c->fault_opcode = (op_); \
+    GEN_PIPE(op_); \
+    if (!s->in_dmac) bus_fetch_wait(s, (pc_)); \
+    if (s->code_seen) s->code_seen[(op_)] = 1; \
+    const int take_ = ((c->sr & T_BIT) != 0) == (((op_) & 0x0200u) == 0); \
+    next = take_ ? (pc_) + 4u + (uint32_t)(int32_t)sign_extend((op_) & 255u, 8) * 2u : (pc_) + 2u; \
+    cycles = take_ ? SH2_COND_TAKE : 1u; \
+    (void)load_interlock(c, (op_)); \
+    cycles += s->extra_cycles; s->extra_cycles = 0; \
+    c->pc = next; s->sh->irq_pipe = (uint8_t)pipe_; \
+    GEN_COUNT(pc_, 1); \
+    s->owed += cycles; \
+    if (s->owed >= s->deadline) { \
+        if (defer && n > 1 && s->state.slave_on) saturn_slave_wait_step(s, s->state.cycles + s->owed - cycles); \
+        s->last_cycles = cycles; saturn_flush(s); slave_catch_up(s); \
+        if (s->bus_halt) bus_halt_drain(s); \
+        goto gen_exit; \
+    } \
+    if (!defer) { slave_catch_up(s); if (s->bus_halt) { bus_halt_drain(s); goto gen_exit; } goto gen_exit; } \
+    if (closes_wait((pc_), next)) { \
+        if ((op_) == 0x8bfcu) n += blk_add_laps(s, next, max_steps - n); \
+        goto gen_exit; \
+    } \
+    goto gen_restart; \
+} while (0)
+
+/* The delay slot at `pc_` of a branch whose target is `next`: one state, no fetch wait. */
+#define GEN_SLOT(pc_, op_, pcop_) do { \
+    c->fault_pc = (pc_); c->fault_opcode = (op_); \
+    if (s->code_seen) s->code_seen[(op_)] = 1; \
+    (void)load_interlock(c, (op_)); \
+    sequential(s, (op_), (pcop_)); \
+    if (c->stop != SATURN_RUNNING) { s->dly_adjust = 0; goto gen_stop; } \
+} while (0)
+
+/* A branch with its slot.  cond_: BT/S or BF/S.  form_: 0 BRA/BSR, 1 RTS, 2 JMP/JSR,
+ * 3 BRAF/BSRF.  pr_: the branch sets PR.  busy_: the slot uses the bus. */
+#define GEN_DELAYED(pc_, op_, cond_, form_, pr_, slot_pc_, slot_op_, busy_) do { \
+    c->fault_pc = (pc_); c->fault_opcode = (op_); \
+    if (s->code_seen) s->code_seen[(op_)] = 1; \
+    unsigned states_ = SH2_BRANCH_DELAY; \
+    int waits_ = 1; \
+    GEN_PIPE(op_); \
+    if (cond_) { \
+        if (!s->in_dmac) bus_fetch_wait(s, (pc_)); \
+        const int take_ = ((c->sr & T_BIT) != 0) == (((op_) & 0x0200u) == 0); \
+        next = take_ ? (pc_) + 4u + (uint32_t)(int32_t)sign_extend((op_) & 255u, 8) * 2u : (pc_) + 4u; \
+        states_ = take_ ? SH2_COND_DELAY_TAKE : SH2_COND_DELAY_NOT; \
+        waits_ = take_ && !(next & 2u); \
+    } else if ((form_) == 1) next = c->pr; \
+    else if ((form_) == 0) { \
+        next = (pc_) + 4u + (uint32_t)(int32_t)sign_extend((op_) & 4095u, 12) * 2u; \
+        if ((pr_)) c->pr = (pc_) + 4u; \
+    } else { \
+        next = r[((op_) >> 8) & 15u] + ((form_) == 3 ? (pc_) + 4u : 0u); \
+        if ((pr_)) c->pr = (pc_) + 4u; \
+    } \
+    charge_branch(s, states_, waits_); \
+    cycles = 1u; \
+    GEN_SLOT(slot_pc_, slot_op_, next + 2u); \
+    cycles += s->extra_cycles; s->extra_cycles = 0; \
+    c->pc = next; s->sh->irq_pipe = (uint8_t)pipe_; \
+    GEN_COUNT(pc_, 2); \
+    if ((busy_)) { GEN_TAIL_BUSY; goto gen_exit; } \
+    GEN_TAIL(pc_, 1); \
+} while (0)
+
+/* RTE: two pops, the interrupt state captured before the slot, the slot, always back to chain(). */
+#define GEN_RTE(pc_, op_, slot_pc_, slot_op_) do { \
+    c->fault_pc = (pc_); c->fault_opcode = (op_); \
+    if (s->code_seen) s->code_seen[(op_)] = 1; \
+    next = pop(s); \
+    c->sr = pop(s) & SR_MASK; \
+    const int pipe_ = saturn_irq_ready(s) >= 0; \
+    charge_branch(s, SH2_BRANCH_DELAY, 1); \
+    cycles = 1u; \
+    GEN_SLOT(slot_pc_, slot_op_, next + 2u); \
+    cycles += s->extra_cycles; s->extra_cycles = 0; \
+    c->pc = next; s->sh->irq_pipe = (uint8_t)pipe_; \
+    GEN_COUNT(pc_, 2); \
+    s->owed += cycles; \
+    if (s->owed >= s->deadline) { s->last_cycles = cycles; saturn_flush(s); } \
+    if (s->bus_halt) bus_halt_drain(s); \
+    goto gen_exit; \
+} while (0)
+
+/* TRAPA: SR and the return address pushed, the vector read from the table. */
+#define GEN_TRAPA(pc_, op_, xtra_) do { \
+    c->fault_pc = (pc_); c->fault_opcode = (op_); \
+    GEN_PIPE(op_); \
+    if (!s->in_dmac) bus_fetch_wait(s, (pc_)); \
+    if (s->code_seen) s->code_seen[(op_)] = 1; \
+    (void)load_interlock(c, (op_)); \
+    cycles = 1u + (xtra_); \
+    push(s, c->sr); \
+    push(s, (pc_) + 2u); \
+    SAT_EV(s, SAT_EV_EXC, s->state.in_slave ? 1u : 0u, c->pc, (op_) & 255u, 0, 0xc300u); \
+    next = read_bus(s, c->vbr + ((op_) & 255u) * 4u, 4u); \
+    cycles += s->extra_cycles; s->extra_cycles = 0; \
+    c->pc = next; s->sh->irq_pipe = (uint8_t)pipe_; \
+    GEN_COUNT(pc_, 1); \
+    if (s->owed + cycles >= s->deadline) { \
+        s->owed += cycles; s->last_cycles = cycles; saturn_flush(s); \
+        if (s->bus_halt) bus_halt_drain(s); \
+        goto gen_exit; \
+    } \
+    s->owed += cycles; \
+    if (s->bus_halt) bus_halt_drain(s); \
+    goto gen_exit; \
+} while (0)
+
+struct CodeBlock { uint32_t pc; unsigned (*run)(Saturn *s, uint32_t max_steps, uint32_t *n, uint32_t *from, int defer, unsigned entry); };
+#include SATURN_CODE_HEADER
+
+/* Block index + 1 by work RAM halfword (high, then low), built from the entry list at first use. */
+static uint16_t code_slots[SATURN_WRAM_SIZE];
+static int code_slots_ready;
+
+
+static uint16_t code_lookup(uint32_t pc)
+{
+    if (!code_slots_ready) {
+        for (unsigned i = 0; i < sizeof code_entries / sizeof *code_entries; i++)
+            code_slots[code_slot_index(code_entries[i].pc)] = (uint16_t)(code_entries[i].block + 1u);
+        code_slots_ready = 1;
+    }
+    if (pc & 1u) return 0;
+    const uint32_t slot = code_slot_index(pc);
+    return slot == UINT32_MAX ? 0 : code_slots[slot];
+}
+#else
+#define code_lookup(pc) 0
+#endif
+
 /* Runs the block at the program counter; `*done` counts the instructions and
- * `*from` is the address of the last one. */
+ * `*from` is the address of the last one.  0: the CPU stopped inside a
+ * recompiled run. */
 static
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
+int blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
 {
     SaturnCpu *c = &s->sh->cpu;
     uint32_t *r = c->r;
+    const int defer = !s->bus_halt && blk_defer_slave(s);
+    if (s->block_sample && !s->block_cpu) sample_candidate(s, c->pc);
     uint32_t n = 0;
-    unsigned last = 0;   // the instruction just executed, which the loop will not count when it ends the block
-    for (; n < max_steps; n++) {
-        last = 0;
+#ifdef SATURN_CODE_HEADER
+    // The recompiled runs first: a run that stops short of a branch goes on at its new PC.
+    if (!s->interp_only) for (uint16_t id = code_lookup(c->pc); n < max_steps && id; ) {
+        const uint32_t ran = n;
+        const unsigned status = code_blocks[id - 1u].run(s, max_steps - n, &n, from, defer, (c->pc - code_blocks[id - 1u].pc) / 2u);
+        if (status == 2) { *done += n; return 0; }
+        if (!status || n == ran) break;
+        id = code_lookup(c->pc);
+    }
+    if (n) { *done += n; return 1; }
+#endif
+#if __has_include("saturn_blocks.inc")
+    // chain() already validated the PC, IRQ state and observers. A trace
+    // must finish strictly before the first event, including DMA writes.
+    {
+        const uint32_t pc = c->pc;
+        unsigned cost = 0, wait = 0;
+        uint32_t next_pc = pc;
+        TRACE_ADD(entries, 1);
+        switch (pc) {
+#include "saturn_blocks.inc"
+        }
+        if (n) {
+            TRACE_ADD(accepted, 1);
+            TRACE_ADD(executed, n);
+            *from = next_pc - 2;
+            c->pc = next_pc;
+            c->pending_load = 0;
+            c->fault_pc = c->fault_opcode = 0;
+            s->batched_steps += n;
+            s->native_steps += n;
+            s->owed += cost + wait;
+            if (!defer) slave_catch_up(s);
+        }
+    }
+#endif
+#ifndef SATURN_CODE_HEADER
+    while (n < max_steps) {
         const uint32_t pc = c->pc;
         if (pc - 0x060006b0u <= 0x17cu || (pc & 1u)) break;   /* the HLE services and an odd PC: the chained step */
         const uint8_t *code = work_ram(s, pc);
         if (!code) break;
-        const unsigned op = (code[0] << 8) | code[1], kind = blk_kind[op];
+#ifdef SATURN_CODE_PROFILE
+        code_sample(s, pc, code);
+#endif
+        unsigned op = (code[0] << 8) | code[1], kind = blk_kind[op];
         if (!kind) break;
+        uint32_t next = pc + 2;
+        const int delayed = kind == BLK_DELAY;
+        const unsigned branch = op;
+        if (delayed) {
+            const uint8_t *slot = work_ram(s, pc + 2);
+            if (!slot) break;
+            const unsigned word = (slot[0] << 8) | slot[1];
+            kind = blk_kind[word];
+            if (kind != BLK_REG && kind != BLK_SHIFT && kind != BLK_MEM) break;
+            // PC-relative loads need the resolved branch target.
+            if (word >> 12 == 9 || word >> 12 == 13) break;
+            op = word;
+        }
         const unsigned ni = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15, imm = op & 255;
         uint32_t addr = 0;
         unsigned width = 0;
@@ -2462,22 +3433,54 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
             default: addr = ((pc + 4u) & ~3u) + imm * 4u; width = 4; break;   /* MOV.L @(d,PC) */
             }
             ram = blk_ram(s, addr, width);
-            if (!ram) break;
+            if (!ram) {
+                // MOV.B @Rm,Rn polling FTCSR. Unlike FRC, the status byte
+                // has no read latch. Keep both ticks around the actual read.
+                if (addr != 0xfffffe11u || (op & 0xf00fu) != 0x6000u ||
+                    delayed || !defer || s->in_dmac || bus_uncached_read) break;
+                if (n) slave_catch_up(s);
+                blk_ftcsr(s, c, pc, op, from);
+                n++;
+                break;
+            }
+        }
+        // A failed memory preflight must leave PR and bus timing untouched.
+        if (delayed) {
+            // Capture the branch inputs before the slot can overwrite them.
+            const int conditional = branch >> 12 == 8;
+            unsigned states = SH2_BRANCH_DELAY;
+            int waits = 1;
+            if (conditional) {
+                bus_fetch_wait(s, pc);
+                const int take = ((c->sr & T_BIT) != 0) == ((branch & 0x0200u) == 0);
+                next = pc + 4u;
+                if (take) next += (uint32_t)sign_extend(branch & 255u, 8) * 2u;
+                states = take ? SH2_COND_DELAY_TAKE : SH2_COND_DELAY_NOT;
+                waits = take && !(next & 2u);
+            } else if (branch == 0x000b) next = c->pr;
+            else if (branch >> 13 == 5) {
+                next = pc + 4u + (uint32_t)sign_extend(branch & 4095u, 12) * 2u;
+                if (branch & 0x1000u) c->pr = pc + 4u;
+            } else {
+                next = r[(branch >> 8) & 15u];
+                if (!(branch & 0x20u)) c->pr = pc + 4u;
+            }
+            if (states > 1u) charge_branch(s, states, waits);
+            if (s->code_seen) s->code_seen[branch] = 1;
         }
         const uint32_t a = r[ni], b = r[m], t = c->sr & T_BIT;
         const uint8_t *ram_ = ram;
         c->fault_pc = pc;
         c->fault_opcode = (uint16_t)op;
         if (s->code_seen) s->code_seen[op] = 1;
-        bus_fetch_wait(s, pc);
+        if (!delayed) bus_fetch_wait(s, pc);
         s->sh->irq_pipe = 0;
-        uint32_t next = pc + 2;
         unsigned cycles = 0;
         switch (kind) {
         case BLK_BRANCH: {   // as step_body: the condition, the target, the states of the taken or untaken branch
             const int take = ((c->sr & T_BIT) != 0) == ((op & 0x0200u) == 0);
             if (take) next = pc + 4u + (uint32_t)(int32_t)sign_extend(op & 255u, 8) * 2u;
-            cycles = saturn_sh2_branch_states(op, take ? 1 : 0);
+            cycles = take ? SH2_COND_TAKE : 1u;
             break;
         }
         case BLK_REG:
@@ -2534,7 +3537,7 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
             case 7: r[ni] = a + (uint32_t)sign_extend(imm, 8); break;
             case 8: set_t(c, r[0] == (uint32_t)sign_extend(imm, 8)); break;
             case 12:
-                if (ni == 7) r[0] = ((pc + 4u) & ~3u) + imm * 4u;
+                if (ni == 7) r[0] = ((next + 2u) & ~3u) + imm * 4u;
                 else if (ni == 8) set_t(c, !(r[0] & imm));
                 else if (ni == 9) r[0] &= imm;
                 else if (ni == 10) r[0] ^= imm;
@@ -2589,36 +3592,43 @@ void blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
             }
             break;
         }
-        if (kind != BLK_BRANCH) { (void)load_interlock(c, op); cycles = 1u + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7u); }
+        (void)load_interlock(c, op);
+        if (delayed) cycles = 1u;
+        else if (kind != BLK_BRANCH) cycles = 1u + ((op_flags[op] >> OPF_EXTRA_SHIFT) & 7u);
         cycles += s->extra_cycles; s->extra_cycles = 0;
         c->pc = next;
         c->fault_pc = 0;
         c->fault_opcode = 0;
         *from = pc;
-        last = 1;
+        n++;
         s->batched_steps++;
         s->owed += cycles;
         if (s->owed >= s->deadline) {   // the devices first, then the slave: the bus order of the chained step
+            // Restore the slave timestamp just before the deadline-crossing step.
+            if (defer && n > 1 && s->state.slave_on)
+                saturn_slave_wait_step(s, s->state.cycles + s->owed - cycles);
             s->last_cycles = cycles;
             saturn_flush(s);
             slave_catch_up(s);
             if (s->bus_halt) bus_halt_drain(s);
             break;
         }
-        slave_catch_up(s);
-        if (s->bus_halt) { bus_halt_drain(s); break; }
-        if (kind == BLK_BRANCH) break;
+        if (!defer) {
+            slave_catch_up(s);
+            if (s->bus_halt) { bus_halt_drain(s); break; }
+            if (delayed || kind == BLK_BRANCH) break;
+        } else if ((delayed || kind == BLK_BRANCH) && closes_wait(pc, next)) {
+            if (!delayed && op == 0x8bfcu)
+                n += blk_add_laps(s, next, max_steps - n);
+            break;
+        }
     }
-    *done += n + last;
+#endif
+    *done += n;
+    return 1;
 }
 
-/* a wait loop closes on a short backward branch */
-static inline int closes_wait(uint32_t from, uint32_t to)
-{
-    return from - to - 2u <= 2u * (WAIT_MAX - 2u);
-}
-
-/* Straight-line execution: while the master runs from work RAM (the slave
+/* While the master runs from work RAM (the slave
  * catching up after every step), with nothing observing it, only a bus access outside the work RAM or the device
  * deadline can make the next instruction different from the last; both empty
  * the batch, which ends the chain. */
@@ -2627,8 +3637,11 @@ static int chainable(const Saturn *s)
     static int no_chain = -1;   // chainable() runs at every batch: read the environment once
     if (no_chain < 0) no_chain = getenv("DEEPEEL_SAT_NOCHAIN") != NULL;
     if (no_chain) return 0;
+    // A masked request can stay pending across the block: no block operation
+    // changes the SR interrupt mask. Recheck after the full chained step.
     return s->deadline && !s->observe && !s->probe && !s->observe_opcode && !s->state.in_slave &&
-           s->sh->cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !irq_possible(s) && !s->sh->irq_pipe;
+           s->sh->cpu.stop == SATURN_RUNNING && !s->state.master_nmi_pending && !s->sh->irq_pipe &&
+           (!irq_possible(s) || saturn_irq_ready(s) < 0);
 
 }
 
@@ -2645,7 +3658,7 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
     int ok = 1;
     static int blk_ready = 0;
     while (n < max_steps) {
-        const uint32_t pc = s->sh->cpu.pc;
+        const uint32_t pc = s->sh->cpu.pc, sr0 = s->sh->cpu.sr;
         if ((pc & 1u) || !work_ram(s, pc) ||
             (s->hle && !s->bios && pc >= 0x060006b0u && pc <= 0x0600082cu && saturn_hle_service_at(s, pc)) ||
             s->sh->cpu.addr_err_pending || s->sh->irq_pipe) break;
@@ -2653,7 +3666,7 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
         if (!blk_ready) { blk_ready = 1; blk_table_init(); blk_on = getenv("DEEPEEL_SAT_NOBLOCK") == NULL; }
         if (blk_on) {   // the block first: whatever stops it runs as the chained step
             const uint32_t ran = n;
-            blk_run(s, max_steps - n, &n, from);
+            if (!blk_run(s, max_steps - n, &n, from)) { ok = 0; break; }
             if (n != ran) goto stepped;
         }
         *from = pc;
@@ -2661,16 +3674,27 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
         n++;
 stepped:
         slave_catch_up(s);   /* after every step, as saturn_step: the bus order depends on it */
+        /* An interrupt is taken between two instructions: the chain ends when one is ready at the SR level now,
+         * or when the last instruction changed SR (LDC, RTE).  A request pending below the level can only become
+         * ready through SR, a device tick, a bus access or the slave, and each of those ends the chain. */
         if (s->flushes != flushes || !s->deadline || closes_wait(*from, s->sh->cpu.pc) ||
-            s->state.master_nmi_pending || irq_possible(s) || s->sh->irq_pipe) break;
+            s->state.master_nmi_pending || s->sh->irq_pipe ||
+            (s->sh->cpu.sr != sr0 && irq_possible(s)) || (irq_possible(s) && saturn_irq_ready(s) >= 0)) break;
 
     }
     *done += n;
     return ok;
 }
 
+#ifdef SATURN_PORT
+#include "saturn_port_core.h"
+#endif
+
 uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame)
 {
+#ifdef SATURN_PORT
+    return port_run(s, max_steps, until_frame);
+#endif
     uint32_t n = 0;
     static int fh; static uint64_t fh_frame;   // diagnostic: SATURN_FRAMEHASH=1 logs each frame boundary
     if (!fh) fh = getenv("SATURN_FRAMEHASH") ? 1 : -1;

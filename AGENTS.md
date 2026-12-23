@@ -187,10 +187,10 @@ built firmware in it (`ESPBOY_PIO` for the build).
   (`tests/test_pce_e2e.py`, synthetic cartridges).  The console target
   waits on flash windowing for the 64 KiB of VRAM on the META.
   Mega Drive PC (`--system megadrive --target pc`, `docs/MEGADRIVE.fr.md`):
-  `recompiler/src/system/megadrive/emitter.cpp` (68000 -> C regions, the
+  `recompiler/src/cpu/m68k/emitter.cpp` (68000 -> C regions, the
   dispatcher in the generated `md_full_code.c`), the interpreter and line
   scheduler in `targets/megadrive/runtime/md_full_cpu.c`; both share
-  `md_m68k_ops.h` and the timings of `md_m68k_time.h`.  Rule: a project
+  `m68k_ops.h` and the timings of `m68k_time.h`.  Rule: a project
   prints the `--interp` run_hash/image_hash/audio_hash, from the static walk
   and with a profile (`tests/test_megadrive_e2e.py`, random code from
   `tests/md_fixture.py`); with the ROM, Sonic native = interpreter with no

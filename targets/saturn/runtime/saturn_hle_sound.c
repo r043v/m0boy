@@ -816,12 +816,12 @@ void saturn_hle_sound_mix(Saturn *s)
     /* Called by every device tick: with the bytes it reads unchanged and no voice whose note is due or whose
        pitch follows the age of its note (PEG, PLFO), it writes what is already in the slots. */
     {
-        int again = !h->mix_box_valid || memcmp(h->mix_box, ram + 0xb120u, sizeof h->mix_box) ||
-                    memcmp(h->mix_status, ram + SND_HOST_STATUS, sizeof h->mix_status);
-        for (unsigned voice = 0; voice < 8u && !again; voice++)
-            if (ram[SND_HOST_STATUS + voice * 2u] == 1u && (s->state.cycles >= h->synth_note_at[voice] ||
-                h->tone_peg_present[voice] || h->tone_plfo_present[voice])) again = 1;
-        if (!again) return;
+        // Only the mixer changes note deadlines and modulation flags.
+        // Both reset paths invalidate the snapshot.
+        if (h->mix_box_valid && s->state.cycles < h->mix_next_note &&
+            !memcmp(h->mix_status, ram + SND_HOST_STATUS, sizeof h->mix_status) &&
+            !memcmp(h->mix_box, ram + 0xb120u, sizeof h->mix_box)) return;
+        h->mix_next_note = UINT64_MAX;
         memcpy(h->mix_box, ram + 0xb120u, sizeof h->mix_box);
         memcpy(h->mix_status, ram + SND_HOST_STATUS, sizeof h->mix_status);
         h->mix_box_valid = 1;
@@ -985,6 +985,11 @@ void saturn_hle_sound_mix(Saturn *s)
         }
         if ((mixer & 1u) && !h->tone_valid[voice]) swap ^= 1u;
         slot[0x16] = (uint8_t)((send << 5) | (swap ? 0x10u : 0u) | pan_field);
+        // Pitch modulation needs every tick, even between notes.
+        if (h->tone_peg_present[voice] || h->tone_plfo_present[voice])
+            h->mix_next_note = 0;
+        else if (h->synth_note_at[voice] < h->mix_next_note)
+            h->mix_next_note = h->synth_note_at[voice];
     }
 }
 

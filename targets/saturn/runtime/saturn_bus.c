@@ -60,6 +60,10 @@ static size_t bus_offset(const Saturn *s, uint32_t addr)
 
 static uint64_t byte_hash(size_t offset, uint8_t value)
 {
+#ifdef SATURN_PORT
+    (void)offset; (void)value;
+    return 0;   // the port keeps no memory hash
+#endif
     if (!value) return 0;
     uint64_t h = (uint64_t)offset * 256 + value;
     h = (h ^ (h >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
@@ -181,6 +185,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         if (a - SATURN_VDP1_FB < 2u * 0x40000u) {
             unsigned buffer = s->state.vdp1_draw_fb;
             if (s->access_vdp1) s->access_vdp1(s->user, buffer, SATURN_VDP1_READ);
+            saturn_vdp1_wait(s, buffer);
             return s->state.framebuffer[buffer][(a - SATURN_VDP1_FB) & 0x3ffffu];
         }
     }
@@ -197,6 +202,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
 // (writes to VDP2 VRAM/CRAM reach it from both the byte and the wide store paths).
 static inline void note_write(Saturn *s, size_t offset, uint8_t old, uint8_t value)
 {
+    if (offset - offsetof(SaturnStateDump, vdp1) < sizeof s->state.vdp1) saturn_vdp1_stored(s, (uint32_t)(offset - offsetof(SaturnStateDump, vdp1)), 1);
     if (s->view.collecting) {   // VBlank writes to VRAM/CRAM: keep the shown byte
         size_t o = offset - offsetof(SaturnStateDump, vdp2);
         if (o >= sizeof s->state.vdp2) { o = offset - offsetof(SaturnStateDump, cram); if (o < sizeof s->state.cram) o += sizeof s->state.vdp2; else o = ~(size_t)0; }
@@ -213,6 +219,7 @@ static void store_bus_byte(Saturn *s, size_t offset, uint8_t value)
     uint8_t *byte = s->state.in_slave && offset - HASH_ONCHIP < 0x200u ? s->sh->onchip + (offset - HASH_ONCHIP)
                                                                        : (uint8_t *)hash_to_live(s, offset);
     if (*byte == value) return;   // the two hash terms cancel
+    if (offset - offsetof(SaturnStateDump, wram) < sizeof s->state.wram) { s->trace_valid = 0; s->wram_stamp++; }
     note_write(s, offset, *byte, value);
     s->state.memory_hash ^= byte_hash(offset, *byte) ^ byte_hash(offset, value);
     *byte = value;
@@ -236,8 +243,48 @@ static inline void store_bytes(Saturn *s, uint8_t *at, size_t offset, unsigned w
 
 void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value)
 {
+    s->trace_valid = 0;
+    s->wram_stamp++;
     store_bytes(s, at, offsetof(SaturnStateDump, wram) + (size_t)(at - s->state.wram), width, value);
+#ifdef SATURN_PORT
+    if (s->port.code[(size_t)(at - s->state.wram) >> 5]) saturn_port_ram_changed(s, (uint32_t)(at - s->state.wram), width);
+#endif
 }
+
+#ifdef SATURN_PORT
+static uint8_t *copy_target(Saturn *s, uint32_t addr, uint32_t count)
+{
+#define REGION(base, member) if (addr - (base) < sizeof s->state.member) return count <= sizeof s->state.member - (addr - (base)) ? s->state.member + (addr - (base)) : NULL
+    REGION(0x05a00000u, sound);
+    REGION(SATURN_VDP1, vdp1);
+    if (!s->view.collecting) { REGION(SATURN_VDP2, vdp2); }
+#undef REGION
+    for (unsigned high = 0; high < 2; high++) {
+        const uint32_t at = addr - (high ? SATURN_WRAM_H : SATURN_WRAM_L);
+        if (at < SATURN_WRAM_SIZE) return count <= SATURN_WRAM_SIZE - at ? s->state.wram + high * SATURN_WRAM_SIZE + at : NULL;
+    }
+    return NULL;
+}
+
+/* The bytes of a transfer from the work RAM to a memory, all at once: 0 when it takes the byte path (registers, colour
+ * RAM, a range that overlaps itself or leaves its memory).  The port keeps no memory hash to update. */
+int saturn_copy_block(Saturn *s, uint32_t dst, uint32_t src, uint32_t count)
+{
+    const uint8_t *wram = s->state.wram, *wram_end = wram + sizeof s->state.wram;
+    const uint8_t *from = copy_target(s, src, count);
+    uint8_t *to = copy_target(s, dst, count);
+    if (!from || !to || from < wram || from >= wram_end || (from < to + count && to < from + count)) return 0;
+    memcpy(to, from, count);
+    if (to >= s->state.vdp1 && to < s->state.vdp1 + sizeof s->state.vdp1) saturn_vdp1_stored(s, (uint32_t)(to - s->state.vdp1), count);
+    if (to < wram || to >= wram_end) return 1;
+    s->trace_valid = 0;
+    s->wram_stamp++;
+    const uint32_t at = (uint32_t)(to - wram);
+    for (uint32_t line = at >> 5; line <= (at + count - 1u) >> 5; line++)
+        if (s->port.code[line]) { saturn_port_ram_changed(s, at, count); break; }
+    return 1;
+}
+#endif
 
 void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value)
 {
@@ -253,9 +300,14 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE) offset = SATURN_WRAM_SIZE + (a - SATURN_WRAM_H);
         else if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE) offset = a - SATURN_WRAM_L;
         if (offset != SIZE_MAX) {   // same bookkeeping as the general path
+            s->trace_valid = 0;
+            s->wram_stamp++;
             uint8_t *byte = s->state.wram + offset;
             if (*byte != value) s->state.memory_hash ^= byte_hash(offsetof(SaturnStateDump, wram) + offset, *byte) ^ byte_hash(offsetof(SaturnStateDump, wram) + offset, value);
             *byte = value;
+#ifdef SATURN_PORT
+            if (s->port.code[offset >> 5]) saturn_port_ram_changed(s, (uint32_t)offset, 1);
+#endif
             return;
         }
     }
@@ -270,6 +322,7 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         if (a - SATURN_VDP1_FB < 2u * 0x40000u) {
             unsigned buffer = s->state.vdp1_draw_fb;
             if (s->access_vdp1) s->access_vdp1(s->user, buffer, SATURN_VDP1_WRITE);
+            saturn_vdp1_own(s, buffer);
             uint8_t *byte = &s->state.framebuffer[buffer][(a - SATURN_VDP1_FB) & 0x3ffffu];
             const size_t hash = offsetof(SaturnStateDump, framebuffer) + (size_t)(byte - s->state.framebuffer[0]);
             if (*byte != value) s->state.memory_hash ^= byte_hash(hash, *byte) ^ byte_hash(hash, value);
@@ -308,6 +361,7 @@ void saturn_state_dump(const Saturn *s, SaturnStateDump *out)
 {
     const SaturnState *st = &s->state;
     memset(out, 0, sizeof *out);
+    saturn_vdp1_wait(s, 0); saturn_vdp1_wait(s, 1);
     // the two SH-2s: the 8abee05 layout kept the master's context, on-chip block, interrupts and timer phases
     // at the top of the state, the slave's in `slave`, and the bus deadlines and the caches in per-CPU arrays
     for (unsigned cpu = 0; cpu < 2; cpu++) {

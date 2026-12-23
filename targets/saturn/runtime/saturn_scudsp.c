@@ -493,7 +493,11 @@ void saturn_scudsp_tick(Saturn *s, unsigned cycles)
     d->t0_until += (int32_t)cycles;
     if (d->t0_until > 0x10000000) d->t0_until = 0x10000000;
     d->cycle_acc += (int32_t)cycles;
+#ifdef SATURN_PORT
+    if (d->cycle_acc > 64 && !dsp_running(d)) d->cycle_acc = 64;   // the port ticks by slices of up to a line
+#else
     if (d->cycle_acc > 64) d->cycle_acc = 64;   // Saturnus' DSP_UpdateTimingGran
+#endif
 
     if (!dsp_running(d)) return;
     while (d->cycle_acc > 0) {

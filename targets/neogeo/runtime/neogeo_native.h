@@ -13,7 +13,7 @@
 #define md_full_write16 ng_md_unused_write16
 #define md_rom ng_md_unused_rom
 #define md_rom_size ng_md_unused_rom_size
-#include "md_m68k_ops.h"
+#include "md_m68k.h"
 #include "neogeo.h"
 
 int ng_native_main_mapped(const MdFull *cpu, uint32_t pc);
@@ -33,7 +33,7 @@ void ng_native_begin(MdFull *cpu, uint16_t op, unsigned cycles, unsigned fetched
     cpu->insn_cycles = cpu->cycles;
     if (__builtin_expect(ng_star_time, 0)) cycles = ng_star_cycles(op, cycles);
     if ((op & 0xf1f8u) == 0x5048u && cpu->mul_fixed) cycles = 4u;   /* MAME ALU profile: ADDQ.W #n,An costs 4 */
-    md_spend(cpu, cycles);
+    m68k_spend(cpu, cycles);
     ++cpu->instructions;
     cpu->pc = next;
     md_trace.fetched = fetched;

@@ -1,0 +1,74 @@
+# Livrer un jeu Saturn natif
+
+Un projet écrit par `m0recomp --system saturn --target pc` sait se livrer sous trois formes :
+
+```sh
+cmake -G Ninja -S projet -B projet/build -DSATURN_DELIVERY=single
+ninja -C projet/build delivery        # résultat dans projet/build/delivery/
+```
+
+| `SATURN_DELIVERY` | Contenu du dossier |
+|---|---|
+| `single` (défaut) | un seul exécutable, qui contient le disque compressé |
+| `pack` | l'exécutable et `NOM.satpack`, le disque compressé |
+| `disc` | l'exécutable et le disque d'origine (`NOM.cue` et ses fichiers, ou `NOM.chd`) |
+
+`-DSATURN_DELIVERY_AUDIO=pcm` garde les pistes audio sans perte. Le disque est celui donné à `m0recomp`
+(`SATURN_DISC` pour en changer) ; son chemin est écrit dans `saturn_disc.cmake`, qui ne part pas dans l'archive source.
+
+Lancé sans argument, l'exécutable cherche son disque dans lui-même, puis `NOM.satpack`, `NOM.cue` et `NOM.chd` à côté de
+lui. La sauvegarde (`.nvram`) et les découvertes (`.found.code`) prennent aussi son nom.
+
+**Une livraison contient le jeu** : ni elle ni un `.satpack` ne vont dans un dépôt.
+
+## L'outil `saturn_pack`
+
+```sh
+saturn_pack DISQUE SORTIE.satpack [--audio opus|pcm] [--bitrate 128] [--level 1-22]
+saturn_pack DISQUE JEU --exe LECTEUR          # exécutable unique ; remplace un disque déjà présent
+saturn_pack --unpack PACK DOSSIER             # disc.cue et une BIN par piste
+```
+
+`DISQUE` : CUE, CHD ou autre image lue par le moteur. Le fichier écrit est relu et comparé avant la fin de la commande.
+L'outil demande la bibliothèque zstd du système ; il se construit par CMake, pas par `m0boy.build`.
+
+## Ce qui est gardé
+
+- **Pistes de données** : sans perte. Chaque secteur est réduit à ce que son mode ne permet pas de recalculer
+  (synchronisation, en-tête et correction d'erreur retirés s'ils se recalculent à l'identique), puis compressé par blocs
+  de 64 secteurs. Un bloc n'est décompressé qu'à la première lecture.
+- **Pistes audio en Opus** (128 kbit/s par défaut) : avec perte. Les échantillons à 44,1 kHz sont donnés à Opus comme
+  s'ils étaient à 48 kHz : pas de rééchantillonnage, chaque échantillon garde sa place, mais la bande passante
+  s'arrête vers 18,4 kHz.
+- **Pistes audio en `pcm`** : sans perte ; `--unpack` redonne alors le disque à l'octet près.
+
+NiGHTS (observations de l'outil) : ≈ 540 Mo à l'origine, 169 Mo avec Opus, 396 Mo sans perte au niveau 9.
+
+## Limites
+
+- Sous Linux, l'exécutable a encore besoin de SDL2, de Vulkan et de libopus, liées dynamiquement.
+  Sous Windows, il ne demande que les DLL du système.
+- `strip` retire le disque d'un exécutable unique : l'appliquer avant `--exe`.
+- Sans libopus à la construction, un pack Opus s'ouvre mais ses pistes audio restent muettes : choisir `pcm`.
+
+## Windows
+
+Le lecteur se compile avec mingw-w64 (gcc, même version majeure que le gcc natif pour que le
+profil PGO de Linux soit relu). SDL2, Opus et winpthread sont liés statiquement.
+
+- `Opus_DIR` : un Opus installé pour mingw (`find_package(Opus CONFIG)` en compilation croisée).
+- `Vulkan_LIBRARY` : une bibliothèque d'import **à chargement différé** de `vulkan-1.dll`
+  (`dlltool -d vulkan-1.def -y libvulkan-1.a`, le `.def` listant les `vk*` utilisés). Sans
+  `vulkan-1.dll` sur la machine, `saturn_vulkan_create_window` renvoie NULL et le rendu
+  logiciel prend le relais.
+- `-DCMAKE_EXE_LINKER_FLAGS=-mwindows` : pas de console.
+- `SATURN_TICK_PADS` (réglage du film, qui utilise `fork`) n'existe pas sous Windows.
+
+Vérifié sous Wine seulement : film NiGHTS entier identique au binaire Linux trame par trame,
+satpack et `.cue` lus, fenêtre ouverte avec un Vulkan logiciel. Restent à vérifier : un vrai
+Windows, le repli sans Vulkan, l'ouverture d'un `.chd`.
+
+## Pour le code
+
+Le format est décrit dans `runtime/saturn_pack.h`. Tout code qui lit `SaturnImage.disc` ou `SaturnToc.mode2_bin` annonce
+d'abord sa lecture par `saturn_disc_need`, sinon il lit des zéros dans un pack. Test : `tests/saturn_pack_test.c`.

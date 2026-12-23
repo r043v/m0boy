@@ -9,7 +9,9 @@
 //   flags FLAG...       compile flags for every source      opt FLAG...    compile flags for the sources that follow
 //                       (`opt` alone ends them)             olevel N       -ON for the sources that follow (default 3)
 //   src FILE...         sources (.c, .cpp, .cc)             glob DIR/*.EXT   sources of a directory (omit SUBSTR skips)
-//   ldflags FLAG...     link flags                          lib NAME            -lNAME                              sdl2           SDL2 headers and libraries
+//   needs WHAT... / end   an optional block: vulkan, glslang, header:NAME; dropped when one is missing
+//   ldflags FLAG...     link flags                          lib NAME            -lNAME
+//   sdl2           SDL2 headers and libraries
 //   strip               link with -s                        lto off        no link-time optimisation for this program
 //
 // The programs end up in the build directory, the objects in <build>/obj/<program>/.

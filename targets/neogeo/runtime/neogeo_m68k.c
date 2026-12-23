@@ -42,8 +42,8 @@ static int ng_native_run(MdFull *m, uint32_t pc, uint16_t op)
         pc = m->pc;
         /* $00-$7f is the vector window, served by the step hook under HLE. */
         if (pc - 0x80u >= 0x100000u - 0x80u && !ng_native_main_mapped(m, pc)) break;
-        op = MD_QUIET(md_rd16(m, pc));
-        MD_UNQUIET();
+        op = M68K_QUIET(m68k_rd16(m, pc));
+        M68K_UNQUIET();
         m->chain_at = m->cycles;
         if (ng_native_main(m, pc, op)) continue;
         m->fault_pc = pc;
@@ -84,11 +84,11 @@ void md_full_sound_line(MdFull *m, unsigned line) { (void)m; (void)line; }
 int ng_md_invert(MdFull *cpu, int condition)
 {
     if (condition < 2 || condition > 15) return 0;
-    int before = md_cc(cpu, (unsigned)condition);
+    int before = m68k_cc(cpu, (unsigned)condition);
     uint16_t old = cpu->sr;
     for (unsigned delta = 1; delta < 16; ++delta) {
         cpu->sr = (uint16_t)(old ^ delta);
-        if (md_cc(cpu, (unsigned)condition) != before) return 1;
+        if (m68k_cc(cpu, (unsigned)condition) != before) return 1;
     }
     cpu->sr = old;
     return 0;

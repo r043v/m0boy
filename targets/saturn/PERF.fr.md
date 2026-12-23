@@ -183,3 +183,47 @@ Profil plat : aucun point chaud isolé. Audit rapide de `saturn_devices_tick`, `
 valeurs et est dans la même unité de compilation (les divisions par la ligne sont déjà factorisées par le
 compilateur) ; `cycles_to_event` est un minimum de seuils sans boucle coûteuse. Rien de trivial à optimiser ;
 le gain restant demande l'étape 3 (temps replié par bloc), voir plus haut.
+
+## 21 décembre 2026 — Blocs SH-2 compilés par adresse
+
+1. Lancer le lecteur avec `SATURN_BLOCK_PROFILE=/tmp/jeu.blocks` et quitter
+   normalement. Le fichier est remplacé à chaque collecte. Le garder hors du
+   dépôt car il contient des extraits de RAM du jeu.
+2. Ajouter `--coverage /tmp/jeu.blocks` à la commande de génération
+   `m0recomp --system saturn --target desktop`. Le profil par opcode reste
+   facultatif et peut être fourni par un autre `--coverage`.
+3. Recompiler le projet généré. Inspecter `runtime/saturn_blocks.inc`
+   pour voir les opérations C émises. Avec `SATURN_NATIVE_STATS=1`, le
+   compteur inclut les instructions exécutées par ces blocs et les
+   spécialisations par opcode.
+
+Format `saturn-blocks-v1` suivi de lignes hexadécimales minuscules de
+48 caractères (8 pour le nombre de passages, 8 pour le PC et 32 pour
+les 16 octets lus à cette adresse). La collecte échantillonne les entrées
+de bloc du maître quand l'esclave est arrêté ou en attente. La table de
+65 536 entrées sonde huit positions puis ignore la nouvelle entrée en cas
+de saturation. Ce profil sert à sélectionner du code chaud, sans garantie
+de couverture. Le générateur retient au plus 32 adresses, avec au moins
+10 000 passages et un seizième du maximum (arrondi inférieur).
+
+Les blocs arithmétiques regroupent trois à huit instructions. Une trace
+conditionnelle traite aussi la reprise de boucle TST / BT / DT / BT.
+Le contrôle des octets en RAM, du budget de pas, de l'attente de bus et
+de la prochaine échéance précède toute mutation. Le chemin habituel
+reste responsable des accès matériels et de la remise des interruptions.
+
+Pour la boucle TST / BT / DT / BT / MOV.B @R2,R0 sur FTCSR, le C émis
+revient directement au TST après la lecture. Les dix octets sont vérifiés
+à l'entrée. Toute écriture en WRAM par le bus invalide le lien, même sur
+une autre page. La validité expire à la sortie de boucle, avant tout
+retour à l'hôte ou au HLE. Aucun pointeur de code ne survit à une
+restauration d'état. Le profilage des entrées désactive ce raccourci.
+
+Après une première lecture synchronisée, la boucle calcule en C le
+nombre de tours complets qui précèdent la prochaine échéance. Le calcul
+tient compte de l'alignement du fetch, de la parité du cycle, du compteur
+DT, du budget de pas et du mixeur HLE. Le dernier MOV.B reste synchronisé.
+Le statut courant est retesté car le timer peut déborder pendant le cycle
+qui suit la lecture. Une IRQ masquée ne dispense pas de respecter cette
+échéance. Le test saturn_traces couvre les deux alignements, le débordement
+avec et sans IRQ et le remplacement de DT R3 par DT R4 via DMA.

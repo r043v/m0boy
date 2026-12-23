@@ -157,6 +157,8 @@ static uint32_t cram_color(const Saturn *s, unsigned idx)
 
 typedef struct {
     uint8_t *fb;                  // 512 x 256 sprite frame buffer, big-endian bytes as on the bus; NULL = timing only
+    const uint8_t *vram;          // the VDP1 memory the commands and their textures are read from
+    unsigned eos;                 // FBCR.EOS: high speed shrink reads the odd columns
     int sys_x, sys_y;             // system clipping (inclusive)
     int usr_x0, usr_y0, usr_x1, usr_y1;
     int loc_x, loc_y;
@@ -164,6 +166,8 @@ typedef struct {
     unsigned cur_cmd;             // diagnostic: command address the current draw belongs to
     unsigned long drawn;          // diagnostic: pixels plotted for the current command
     int stat;                     // diagnostic: log per-command pixel counts and cost
+    const SaturnVdp1Device *device;   // set: the shapes go there, nothing is drawn here
+    unsigned buffer;              // the frame buffer the device draws into
 } V1;
 
 // Saturnus charges one cycle for every pixel the rasteriser steps over, plus five when the
@@ -186,7 +190,7 @@ static void v1_probe_init(void)
     }
 }
 
-static void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
+static inline void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
 {
     if (!v->fb) return;
     if (x < 0 || y < 0 || x > v->sys_x || y > v->sys_y || x >= 512 || y >= 256) return;
@@ -224,9 +228,8 @@ static void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
 static int iabs(int a) { return a < 0 ? -a : a; }
 static int imax(int a, int b) { return a > b ? a : b; }
 
-static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned src, unsigned w, unsigned u, unsigned v, int *opaque, int *end_code)
+static unsigned v1_texel(const uint8_t *m, unsigned pmod, unsigned colr, unsigned src, unsigned w, unsigned u, unsigned v, int *opaque, int *end_code)
 {
-    const uint8_t *m = s->state.vdp1;
     const unsigned mode = (pmod >> 3) & 7, spd = (pmod >> 6) & 1;
     unsigned code, out;
     switch (mode) {
@@ -250,48 +253,56 @@ static unsigned v1_texel(const Saturn *s, unsigned pmod, unsigned colr, unsigned
 }
 
 // One side of a polygon or distorted sprite, walked the way the VDP1 does it: a Bresenham stepper per axis, both
-// paced by the longer side of the quad (Saturnus EdgeStepper).  `steps` counts the paces actually taken, which is
-// the position along the edge that the Gouraud ramp follows.
-typedef struct { int x, y, xi, yi, xe, xei, xea, ye, yei, yea, d, di, da, steps; } V1Edge;
+// paced by the longer side of the quad (Saturnus EdgeStepper).  The Gouraud ramp along the edge follows the
+// paces actually taken.
+typedef struct { int x, y, xi, yi, xe, xei, xea, ye, yei, yea, d, di, da; } V1Edge;
 
 static void v1_edge_init(V1Edge *e, int x0, int y0, int x1, int y1, int dmax)
 {
     const int dx = x1 - x0, dy = y1 - y0, ax = iabs(dx), ay = iabs(dy), m = imax(ax, ay);
     e->x = x0; e->xi = dx >= 0 ? 1 : -1; e->xe = m + (dy >= 0) - 1; e->xei = 2 * ax; e->xea = 2 * m;
     e->y = y0; e->yi = dy >= 0 ? 1 : -1; e->ye = m + (dx >= 0) - 1; e->yei = 2 * ay; e->yea = 2 * m;
-    e->d = -dmax; e->di = 2 * m; e->da = 2 * dmax; e->steps = 0;
+    e->d = -dmax; e->di = 2 * m; e->da = 2 * dmax;
 }
 
-static void v1_edge_step(V1Edge *e)
+static int v1_edge_step(V1Edge *e)   /* whether it paced */
 {
     e->d += e->di;
-    if (e->d < 0) return;
+    if (e->d < 0) return 0;
     e->d -= e->da;
     e->xe -= e->xei;
     if (e->xe < 0) { e->x += e->xi; e->xe += e->xea; }
     e->ye -= e->yei;
     if (e->ye < 0) { e->y += e->yi; e->ye += e->yea; }
-    e->steps++;
+    return 1;
 }
 
 // Sample texel and shade ramps at cell centres when shrinking. When
 // expanding, keep both endpoints. Reverse ramps resolve ties in reverse.
-static int v1_ramp(int a, int b, int i, int length)
+// Position i of `length` from a to b, for i = 0, 1, 2...: a division to start, its quotient and rest carried from one
+// step to the next.
+typedef struct { int value, sign, whole, part, rest, limit; } V1Ramp;
+
+static inline V1Ramp v1_ramp_start(int a, int b, int length)
 {
-    int delta = iabs(b - a), reverse = b < a;
-    if (!delta) return a;
-    int offset = length <= delta
-        ? ((2 * i + 1) * (delta + 1) - reverse) / (2 * length)
-        : (2 * i * delta + length - 2 + reverse) / (2 * (length - 1));
-    return reverse ? a - offset : a + offset;
+    const int delta = iabs(b - a), reverse = b < a;
+    V1Ramp r = {a, reverse ? -1 : 1, 0, 0, 0, 1};
+    if (!delta) return r;
+    const int fit = length <= delta, step = 2 * (fit ? delta + 1 : delta), first = fit ? delta + 1 - reverse : length - 2 + reverse;
+    r.limit = 2 * (fit ? length : length - 1);
+    r.whole = (step / r.limit) * r.sign;
+    r.part = step % r.limit;
+    r.value += (first / r.limit) * r.sign;
+    r.rest = first % r.limit;
+    return r;
 }
 
-static unsigned v1_shade(unsigned a, unsigned b, int i, int length)
+static inline void v1_ramp_step(V1Ramp *r)
 {
-    unsigned shade = 0;
-    for (unsigned k = 0; k < 15; k += 5)
-        shade |= (unsigned)v1_ramp((a >> k) & 31, (b >> k) & 31, i, length) << k;
-    return shade;
+    r->rest += r->part;
+    const int carry = r->rest >= r->limit;
+    r->rest -= carry ? r->limit : 0;
+    r->value += r->whole + (carry ? r->sign : 0);
 }
 
 static unsigned v1_gouraud(unsigned color, unsigned shade)
@@ -304,15 +315,184 @@ static unsigned v1_gouraud(unsigned color, unsigned shade)
     return result;
 }
 
-static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, int textured, unsigned grda)
+/* A row that lies wholly inside the clip, on a frame buffer, without mesh, outside clipping or high speed shrink: the
+ * same pixels and the same cost as the loop of v1_quad, with the format, the shading and the blend known when compiled. */
+typedef struct {
+    uint8_t *at;                       /* the pixel before the first one */
+    const uint8_t *vram;
+    int span, err, einc, eadj;
+    int major, minor, extra;           /* byte steps; extra: the squeezed pixel, from the position after the major step */
+    V1Ramp texel, light[3];
+    unsigned base, bank, bank_mask, solid, last_u;
+    int spd, ecd;                      /* every code is opaque; end codes stop the row */
+    const uint16_t *lut;               /* 16 colours: the colours of a 4-bit code */
+} V1Row;
+enum { V1_NONE, V1_NIBBLE, V1_BYTE, V1_WORD };
+
+static inline __attribute__((always_inline)) void v1_put(uint8_t *p, unsigned pix, const unsigned blend)
 {
+    if (blend) {
+        const unsigned bg = (unsigned)p[0] << 8 | p[1];
+        if (blend == 2) pix = ((pix & 0x7bdeu) >> 1) | (pix & 0x8000u);
+        else if (bg & 0x8000u) pix = blend == 3 ? ((pix + bg) - ((pix ^ bg) & 0x8421u)) >> 1 : ((bg & 0x7bdeu) >> 1) | (bg & 0x8000u);
+        else if (blend == 1) pix = bg;
+    }
+    p[0] = (uint8_t)(pix >> 8);
+    p[1] = (uint8_t)pix;
+}
+
+/* The number of pixels stepped over; *drawn: those written. */
+static inline __attribute__((always_inline)) unsigned v1_row(const V1Row *r, unsigned long *drawn, const unsigned format, const int gouraud, const unsigned blend)
+{
+    uint8_t *at = r->at;
+    const uint8_t *m = r->vram;
+    V1Ramp texel = r->texel, l0 = r->light[0], l1 = r->light[1], l2 = r->light[2];
+    unsigned last_u = r->last_u, ends = 0, stepped = 0, written = 0;
+    int err = r->err;
+    const int einc = r->einc, eadj = r->eadj, spd = r->spd, ecd = r->ecd;
+    const ptrdiff_t major = r->major, minor = r->minor, extra = r->extra;
+    for (int left = r->span; ; left--) {
+        at += major;
+        uint8_t *squeezed = NULL;
+        if (err >= 0) { squeezed = at + extra; at += minor; err += eadj; }
+        err += einc;
+        unsigned col = r->solid;
+        int plot = 1;
+        if (format != V1_NONE) {
+            const unsigned u = (unsigned)texel.value;
+            int end;
+            if (format == V1_NIBBLE) {
+                const unsigned pair = m[(r->base + (u >> 1)) & VRAM_MASK], code = u & 1 ? pair & 15 : pair >> 4;
+                col = r->lut[code]; plot = code != 0; end = code == 15;
+            } else if (format == V1_BYTE) {
+                const unsigned code = m[(r->base + u) & VRAM_MASK];
+                col = r->bank | (code & r->bank_mask); plot = code != 0; end = code == 0xff;
+            } else {
+                col = r16(m, (r->base + u * 2) & VRAM_MASK); plot = col >= 0x4000; end = (col & 0xc000) == 0x4000;
+            }
+            plot |= spd;
+            end &= ecd;
+            if (end) {
+                if (u != last_u && ++ends == 2) break;
+                plot = 0;
+            }
+            last_u = u;
+        }
+        stepped += 1u + (squeezed != NULL);
+        if (plot) {
+            if (gouraud) col = v1_gouraud(col, (unsigned)(l0.value | l1.value << 5 | l2.value << 10));
+            if (squeezed) v1_put(squeezed, col, blend);
+            v1_put(at, col, blend);
+            written += 1u + (squeezed != NULL);
+        }
+        if (!left) break;
+        if (format != V1_NONE) v1_ramp_step(&texel);
+        if (gouraud) { v1_ramp_step(&l0); v1_ramp_step(&l1); v1_ramp_step(&l2); }
+    }
+    *drawn += written;
+    return stepped;
+}
+
+static unsigned v1_row_run(const V1Row *r, unsigned long *drawn, unsigned kind)
+{
+#define V1_KIND(format) \
+    case (format) * 8 + 0: return v1_row(r, drawn, format, 0, 0); \
+    case (format) * 8 + 1: return v1_row(r, drawn, format, 0, 1); \
+    case (format) * 8 + 2: return v1_row(r, drawn, format, 0, 2); \
+    case (format) * 8 + 3: return v1_row(r, drawn, format, 0, 3); \
+    case (format) * 8 + 4: return v1_row(r, drawn, format, 1, 0);
+    switch (kind) {
+    V1_KIND(V1_NONE) V1_KIND(V1_NIBBLE) V1_KIND(V1_BYTE) V1_KIND(V1_WORD)
+    }
+#undef V1_KIND
+    return 0;
+}
+
+/* ---- the time of a row without its pixels ---- */
+static inline int v1_end_code(const uint8_t *m, unsigned format, unsigned base, unsigned u)
+{
+    if (format == V1_NIBBLE) { const unsigned pair = m[(base + (u >> 1)) & VRAM_MASK]; return (u & 1 ? pair & 15 : pair >> 4) == 15; }
+    if (format == V1_BYTE) return m[(base + u) & VRAM_MASK] == 0xff;
+    return (m[(base + u * 2) & VRAM_MASK] & 0xc0) == 0x40;
+}
+
+/* Whether a texture row holds the two end codes that stop a line. */
+static int v1_row_ends(const uint8_t *m, unsigned format, unsigned base, unsigned w)
+{
+    unsigned u = 0, ends = 0;
+    const unsigned bytes = format == V1_NIBBLE ? w >> 1 : w, at = base & VRAM_MASK;
+    if (format != V1_WORD && at + bytes <= VRAM_MASK + 1u) for (; u + 8 <= bytes; u += 8) {   /* codes of all ones, eight bytes at once */
+        uint64_t x;
+        memcpy(&x, m + at + u, 8);
+        x &= x >> 1; x &= x >> 2;
+        if (format == V1_NIBBLE) x &= UINT64_C(0x1111111111111111);
+        else x &= x >> 4 & UINT64_C(0x0101010101010101);
+        if (!x) continue;
+        ends += 1u + ((x & (x - 1)) != 0);
+        if (ends >= 2) return 1;
+    }
+    if (format == V1_NIBBLE) u *= 2;
+    for (; u < w; u++) if (v1_end_code(m, format, base, u) && ++ends == 2) return 1;
+    return 0;
+}
+
+/* The pixels v1_row steps over in a row its texture stops. */
+static unsigned v1_row_stepped(const uint8_t *m, unsigned format, unsigned base, V1Ramp texel, unsigned last_u, int span, int minor)
+{
+    unsigned ends = 0, stepped = 0;
+    int err = -span - 1;
+    for (int left = span; ; left--) {
+        const int squeezed = err >= 0;
+        if (squeezed) err -= 2 * span;
+        err += 2 * minor;
+        const unsigned u = (unsigned)texel.value;
+        if (u != last_u && v1_end_code(m, format, base, u) && ++ends == 2) break;
+        last_u = u;
+        stepped += 1u + (unsigned)squeezed;
+        if (!left) break;
+        v1_ramp_step(&texel);
+    }
+    return stepped;
+}
+
+// Hands a quad (or a line: two corners) to the device, in the layout of saturn_vdp.h.
+static int v1_has_end_code(const uint8_t *vram, uint32_t src, unsigned tw, unsigned th, unsigned format);
+static void v1_shape(V1 *v, const int *p, unsigned corners, unsigned kind, unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, unsigned grda)
+{
+    if (kind == SATURN_VDP1_TEXTURED && (!tw || !th)) return;
+    uint32_t w[SATURN_VDP1_SHAPE_WORDS] = {0};
+    int x0 = p[0], y0 = p[1], x1 = x0, y1 = y0;
+    for (unsigned i = 0; i < corners; i++) {
+        const int x = p[i * 2], y = p[i * 2 + 1];
+        w[i] = ((unsigned)x & 0xffff) | (unsigned)y << 16;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+    }
+    if (x1 < 0 || y1 < 0 || x0 > v->sys_x || y0 > v->sys_y || x0 > 511 || y0 > 255) return;
+    if (kind == SATURN_VDP1_TEXTURED && !(pmod & 0x80) && !v1_has_end_code(v->vram, src & VRAM_MASK, tw, th, pmod >> 3 & 7)) pmod |= 0x80;
+    w[4] = ctrl | pmod << 16; w[5] = colr | kind << 16;
+    w[6] = (src & VRAM_MASK) | (v->eos ? 0x80000000u : 0); w[7] = tw | th << 16;
+    if (kind != SATURN_VDP1_LINE && (pmod & 7) == 4)
+        for (unsigned i = 0; i < 4; i++) w[8 + i / 2] |= r16(v->vram, (grda + i * 2) & VRAM_MASK) << (i & 1) * 16;
+    w[10] = (unsigned)v->sys_x | (unsigned)v->sys_y << 16;
+    w[11] = (unsigned)v->usr_x0 | (unsigned)v->usr_y0 << 16; w[12] = (unsigned)v->usr_x1 | (unsigned)v->usr_y1 << 16;
+    w[13] = ((unsigned)x0 & 0xffff) | (unsigned)y0 << 16; w[14] = ((unsigned)x1 & 0xffff) | (unsigned)y1 << 16;
+    v->device->shape(v->device->user, v->buffer, w);
+}
+
+static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, int textured, unsigned grda)
+{
+    if (v->device) { v1_shape(v, p, 4, textured ? SATURN_VDP1_TEXTURED : SATURN_VDP1_PLAIN, ctrl, pmod, colr, src, tw, th, grda); return; }
     if (textured && (!tw || !th)) return;
-    const int gouraud = (pmod & 7) == 4;
+    int gouraud = (pmod & 7) == 4;
     unsigned shade[4];
     if (gouraud) {
         v->cost += 4;                                     // gouraud table read (vdp1_sprite.cpp)
-        for (unsigned i = 0; i < 4; i++) shade[i] = r16(s->state.vdp1, grda + i * 2);
+        for (unsigned i = 0; i < 4; i++) shade[i] = r16(v->vram, grda + i * 2);
     }
+    if (!v->fb) gouraud = 0;                              // timing only: the shade costs nothing more
     if (((pmod >> 3) & 7) == 1) v->cost += 16;            // CLUT load
     const unsigned per_row = (pmod & 0x800) ? 8u : 12u;   // DrawLine: 4 for the pre-clip (not with PCD) + 8 setup
     const unsigned per_pixel = v1_pixel_cost(pmod);
@@ -322,14 +502,35 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
     v1_edge_init(&edge_walk[0], p[0], p[1], p[6], p[7], extent);
     v1_edge_init(&edge_walk[1], p[2], p[3], p[4], p[5], extent);
     const int length[2] = {len0, len1};
+    V1Ramp side[2][3], column = {0};     // the shade along each edge, the texture row
+    if (gouraud) for (int k = 0; k < 2; k++) for (unsigned c = 0; c < 3; c++)
+        side[k][c] = v1_ramp_start((shade[k] >> 5 * c) & 31, (shade[3-k] >> 5 * c) & 31, length[k] + 1);
+    if (textured) column = v1_ramp_start(ctrl & 32 ? (int)th - 1 : 0, ctrl & 32 ? 0 : (int)th - 1, extent + 1);
+    // Rows that v1_row can draw, when they lie inside the clip
+    const unsigned mode = (pmod >> 3) & 7;
+    const unsigned format = !textured ? V1_NONE : mode <= 1 ? V1_NIBBLE : mode <= 4 ? V1_BYTE : V1_WORD;
+    const unsigned kind = format * 8 + (gouraud ? 4 : pmod & 3);
+    if (v1_probe_n < 0) v1_probe_init();
+    const int direct = v->fb && !v1_probe_n && !(pmod & 0x100) && (pmod & 0x600) != 0x600;
+    uint16_t lut[16];
+    if (direct && format == V1_NIBBLE) for (unsigned c = 0; c < 16; c++)
+        lut[c] = (uint16_t)(mode ? r16(v->vram, ((colr << 3) + c * 2) & VRAM_MASK) : (colr & 0xfff0) | c);
+    V1Row row = { .vram = v->vram, .solid = colr, .last_u = tw, .spd = (pmod >> 6) & 1, .ecd = !(pmod & 0x80), .lut = lut,
+                  .bank_mask = mode == 2 ? 0x3f : mode == 3 ? 0x7f : 0xff, .bank = colr & (mode == 2 ? 0xffc0 : mode == 3 ? 0xff80 : 0xff00) };
+    const unsigned row_bytes = format == V1_NIBBLE ? tw >> 1 : format == V1_WORD ? tw * 2 : tw;
+    unsigned ends_row = ~0u; int ends_two = 0;   // timing only: the texture row last searched for end codes
     for (int i = 0; i <= extent; i++) {
-        if (i) { v1_edge_step(&edge_walk[0]); v1_edge_step(&edge_walk[1]); }
+        if (i) {
+            for (int k = 0; k < 2; k++)
+                if (v1_edge_step(&edge_walk[k]) && gouraud) for (unsigned c = 0; c < 3; c++) v1_ramp_step(&side[k][c]);
+            if (textured) v1_ramp_step(&column);
+        }
         int x[2], y[2];
         unsigned edge[2] = {0};
         for (int k = 0; k < 2; k++) {
             x[k] = edge_walk[k].x;
             y[k] = edge_walk[k].y;
-            if (gouraud) edge[k] = v1_shade(shade[k], shade[3-k], edge_walk[k].steps, length[k] + 1);
+            if (gouraud) edge[k] = (unsigned)(side[k][0].value | side[k][1].value << 5 | side[k][2].value << 10);
         }
         int sx = x[1] - x[0], sy = y[1] - y[0];
         int span = imax(iabs(sx), iabs(sy));
@@ -351,13 +552,13 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             const unsigned te = edge[0]; edge[0] = edge[1]; edge[1] = te;
             swapped = 1; sx = -sx;
         }
-        int bottom = (int)th - 1, right = (int)tw - 1;
-        unsigned tv = textured ? v1_ramp(ctrl & 32 ? bottom : 0, ctrl & 32 ? 0 : bottom, i, extent + 1) : 0;
+        const int right = (int)tw - 1;
+        const unsigned tv = (unsigned)column.value;
         unsigned ends = 0, last_u = tw;
         // High speed shrink (PMOD bit 12): a row shorter than its texture reads only the even or the odd columns
         // (FBCR EOS) and end codes no longer stop it (VDP1 manual; Saturnus vdp1_common.h DrawLine).
         const int hss = textured && (pmod & 0x1000) && span < right;
-        const unsigned eos = hss && (s->state.vdp1_regs[3] & 0x10);
+        const unsigned eos = hss && (v->eos);
         // The row is a Bresenham line with the VDP1's anti-gap rule: a diagonal step also plots the pixel it
         // squeezed past (Saturnus DrawLine with AA), so adjacent rows and polygons leave no hairline cracks.
         const int major_y = iabs(sy) > iabs(sx);
@@ -368,7 +569,47 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
         // Saturnus drawn_ac ("drawn all-clipped"): a row keeps stepping while every pixel so far was clipped, and
         // stops at the first clipped pixel after it drew; each stepped pixel costs one cycle (more with MSBOn).
         int drawn_ac = 1, stop = 0;
+        const int x_lo = x[0] < x[1] ? x[0] : x[1], x_hi = x[0] ^ x[1] ^ x_lo, y_lo = y[0] < y[1] ? y[0] : y[1], y_hi = y[0] ^ y[1] ^ y_lo;
+        const int inside = x_lo >= 0 && y_lo >= 0 && x_hi <= v->sys_x && y_hi <= v->sys_y &&
+                           (!user_in || (x_lo >= cx0 && x_hi <= cx1 && y_lo >= cy0 && y_hi <= cy1));
+        int sampled = textured;                  // the row needs its texture: always to draw, else only if it stops the row
+        if (!v->fb && textured) {
+            sampled = 0;
+            if (!hss && !(pmod & 0x80)) {
+                if (tv != ends_row) { ends_row = tv; ends_two = v1_row_ends(v->vram, format, src + tv * row_bytes, tw); }
+                sampled = ends_two;
+            }
+        }
+        const int minor = major_y ? iabs(sx) : iabs(sy);
+        if (!v->fb && !sampled && inside) { v->cost += (unsigned)(span + 1 + minor) * per_pixel; continue; }   // each minor step squeezes a pixel
+        const int flip = ((ctrl & 16) != 0) ^ swapped;
+        const int from = flip ? right : 0, to = flip ? 0 : right;
+        V1Ramp texel = {0}, light[3] = {{0}};
+        if (sampled) texel = hss ? v1_ramp_start(from >> 1, to >> 1, span + 1) : v1_ramp_start(from, to, span + 1);
+        if (gouraud) for (unsigned k = 0; k < 3; k++) light[k] = v1_ramp_start((edge[0] >> 5 * k) & 31, (edge[1] >> 5 * k) & 31, span + 1);
+        if (!v->fb && inside) {
+            v->cost += v1_row_stepped(v->vram, format, src + tv * row_bytes, texel, tw, span, minor) * per_pixel;
+            continue;
+        }
+        if (direct && !hss && inside && x_hi < 512 && y_hi < 256) {
+            const int dx = xi * 2, dy = yi * 1024;
+            row.at = v->fb + (cy * 512 + cx) * 2;
+            row.span = span; row.err = err; row.einc = einc; row.eadj = eadj;
+            row.major = major_y ? dy : dx;
+            row.minor = major_y ? dx : dy;
+            row.extra = major_y ? (yi < 0 ? (xi < 0 ? 1022 : 0) : (xi > 0 ? -1022 : 0))
+                                : (xi < 0 ? (yi > 0 ? 1026 : 0) : (yi < 0 ? -1026 : 0));
+            row.base = src + tv * row_bytes;
+            row.texel = texel;
+            for (unsigned k = 0; k < 3; k++) row.light[k] = light[k];
+            v->cost += v1_row_run(&row, &v->drawn, kind) * per_pixel;
+            continue;
+        }
         for (int j = 0; j <= span && !stop; j++) {
+            if (j) {
+                if (sampled) v1_ramp_step(&texel);
+                if (gouraud) for (unsigned k = 0; k < 3; k++) v1_ramp_step(&light[k]);
+            }
             int has_extra = 0, extra_x = 0, extra_y = 0;
             if (major_y) {
                 cy += yi;
@@ -391,13 +632,10 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             const int px = cx, py = cy;
             unsigned col;
             int plot = 1;
-            if (textured) {
-                const int flip = ((ctrl & 16) != 0) ^ swapped;
-                const int from = flip ? right : 0, to = flip ? 0 : right;
-                unsigned tu = hss ? (unsigned)v1_ramp(from >> 1, to >> 1, j, span + 1) * 2u + eos
-                                  : (unsigned)v1_ramp(from, to, j, span + 1);
+            if (sampled) {
+                const unsigned tu = hss ? (unsigned)texel.value * 2u + eos : (unsigned)texel.value;
                 int opaque, end_code;
-                col = v1_texel(s, pmod, colr, src, tw, tu, tv, &opaque, &end_code);
+                col = v1_texel(v->vram, pmod, colr, src, tw, tu, tv, &opaque, &end_code);
                 if (!hss && end_code && tu != last_u) ++ends;
                 last_u = tu;
                 if (ends == 2) break;
@@ -405,7 +643,7 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
             } else {
                 col = colr;
             }
-            if (gouraud) col = v1_gouraud(col, v1_shade(edge[0], edge[1], j, span + 1));
+            if (gouraud) col = v1_gouraud(col, (unsigned)(light[0].value | light[1].value << 5 | light[2].value << 10));
             for (int k = has_extra ? 0 : 1; k < 2; k++) {
                 const int qx = k ? px : extra_x, qy = k ? py : extra_y;
                 const int clip = (unsigned)qx > (unsigned)v->sys_x || (unsigned)qy > (unsigned)v->sys_y ||
@@ -421,18 +659,19 @@ static void v1_quad(V1 *v, const Saturn *s, const int p[8], unsigned ctrl, unsig
 
 static void v1_line(V1 *v, int x0, int y0, int x1, int y1, unsigned pmod, unsigned col)
 {
+    if (v->device) { const int p[4] = {x0, y0, x1, y1}; v1_shape(v, p, 2, SATURN_VDP1_LINE, 6, pmod, col, 0, 0, 0, 0); return; }
     const int n = imax(iabs(x1 - x0), iabs(y1 - y0));
     v->cost += 2 + 12 + (unsigned)(n + 1) * v1_pixel_cost(pmod);   // CMD_Line setup + DrawLine + stepped pixels
+    if (!v->fb) return;
     for (int i = 0; i <= n; i++)
         v1_plot(v, n ? x0 + (x1 - x0) * i / n : x0, n ? y0 + (y1 - y0) * i / n : y0, pmod, (uint16_t)col);
 }
 
 // One command, the way Saturnus' Update executes it.  Returns 0 to continue, 1 for END, -1 for an
 // invalid command (which stops the list without a Draw End interrupt).
-static int v1_command(Saturn *s, V1 *v)
+static int v1_command(V1 *v, const unsigned addr)
 {
-    uint8_t *m = s->state.vdp1;
-    const unsigned addr = s->state.vdp1_cur;
+    const uint8_t *m = v->vram;
     const unsigned ctrl = r16(m, addr);
     if (ctrl & 0x8000) return 1;                          // END
     if (!(ctrl & 0x4000)) {                               // SKIP bit clear: execute the command
@@ -449,7 +688,7 @@ static int v1_command(Saturn *s, V1 *v)
             q[2] = q[0] + (int)tw - 1; q[3] = q[1];
             q[4] = q[2]; q[5] = q[1] + (int)th - 1;
             q[6] = q[0]; q[7] = q[5];
-            v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1, grda);
+            v1_quad(v, q, ctrl, pmod, colr, src, tw, th, 1, grda);
             break;
         case 1: {             // scaled sprite: two corners, or an anchor plus a width/height
             int x0, y0, x1, y1;
@@ -463,12 +702,12 @@ static int v1_command(Saturn *s, V1 *v)
             }
             q[0] = x0 + v->loc_x; q[1] = y0 + v->loc_y; q[2] = x1 + v->loc_x; q[3] = q[1];
             q[4] = q[2]; q[5] = y1 + v->loc_y; q[6] = q[0]; q[7] = q[5];
-            v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, 1, grda);
+            v1_quad(v, q, ctrl, pmod, colr, src, tw, th, 1, grda);
             break;
         }
         case 2: case 3: case 4:       // distorted sprite / polygon
             for (int i = 0; i < 4; i++) { q[i * 2] = p[i * 2] + v->loc_x; q[i * 2 + 1] = p[i * 2 + 1] + v->loc_y; }
-            v1_quad(v, s, q, ctrl, pmod, colr, src, tw, th, (ctrl & 0xf) != 4, grda);
+            v1_quad(v, q, ctrl, pmod, colr, src, tw, th, (ctrl & 0xf) != 4, grda);
             break;
         case 5: case 7:       // polyline
             for (int i = 0; i < 4; i++)
@@ -491,11 +730,14 @@ static int v1_command(Saturn *s, V1 *v)
     return 0;
 }
 
+#include "saturn_vdp1_thread.h"
+
 static void v1_load(const Saturn *s, V1 *v)
 {
     const SaturnState *st = &s->state;
     memset(v, 0, sizeof *v);
-    v->fb = st->vdp1_gpu ? NULL : (uint8_t *)st->framebuffer[st->vdp1_draw_fb];
+    v->vram = st->vdp1; v->eos = st->vdp1_regs[3] & 0x10;
+    v->fb = st->vdp1_gpu || (v1w.on && s == v1w.owner) ? NULL : (uint8_t *)st->framebuffer[st->vdp1_draw_fb];
     v->sys_x = st->vdp1_sys_x; v->sys_y = st->vdp1_sys_y;
     v->usr_x0 = st->vdp1_usr_x0; v->usr_y0 = st->vdp1_usr_y0;
     v->usr_x1 = st->vdp1_usr_x1; v->usr_y1 = st->vdp1_usr_y1;
@@ -558,6 +800,7 @@ void saturn_vdp1_start(Saturn *s)
     st->vdp1_usr_x0 = st->vdp1_usr_y0 = 0;
     st->vdp1_usr_x1 = 511; st->vdp1_usr_y1 = 255;
     st->vdp1_loc_x = st->vdp1_loc_y = 0;
+    if (s == v1w.owner) v1w.stated = 0;                                       // the thread starts from this clip and origin
     st->vdp1_regs[0x11] &= ~2u;                           // StartDrawing clears CEF
     if (s->draw_vdp1 && s->draw_vdp1(s->user, st->vdp1, st->vdp1_draw_fb)) {
         st->vdp1_gpu = 1;                                 // the video device rasterises the list itself
@@ -591,6 +834,7 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
     }
     V1 v;
     v1_load(s, &v);
+    const int threaded = v1w.on && s == v1w.owner;
     int result = 0;
     while (st->vdp1_credit > 0) {
         const uint8_t *m = st->vdp1;
@@ -602,7 +846,12 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
         const unsigned ctrl = r16(m, addr), link = (r16(m, addr + 2) & ~3u) * 8u;
         const uint64_t cmd_ns = step_log ? vdp_mono_ns() : 0;
         st->vdp1_credit -= 16;                            // command fetch
-        result = v1_command(s, &v);
+        if (threaded) v1w_command(s, &v, addr);
+        result = v1_command(&v, addr);
+#ifdef SATURN_DEVICE_PROFILE
+        s->device_stats.commands++;
+        if (result > 0) s->device_stats.lists++;
+#endif
         if (!result) st->vdp1_credit -= (int32_t)v.cost;
         if (diag) {
             v1d.commands++;
@@ -635,7 +884,7 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
         }
         st->vdp1_cur = next & VRAM_MASK;
     }
-    if (result) st->vdp1_drawing = 0;
+    if (result) { st->vdp1_drawing = 0; if (threaded) { v1w_flush(); v1w_kick(); } }
     if (diag) {
         if (dbg) v1d.cpu_ns += vdp_mono_ns() - call_ns;
         if (result) {
@@ -1083,6 +1332,7 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
     // VDP1 sprite layer: the display shows the buffer the VDP1 does NOT draw into (the exchange publishes a finished
     // drawing); 0x0000 words are transparent.
     if (s->access_vdp1) s->access_vdp1(s->user, s->state.vdp1_draw_fb ^ 1, SATURN_VDP1_READ);
+    saturn_vdp1_wait(s, s->state.vdp1_draw_fb ^ 1);
     const uint8_t *vis = s->state.framebuffer[s->state.vdp1_draw_fb ^ 1];
     if (v1_probe_n < 0) v1_probe_init();
     for (int i = 0; i < v1_probe_n; i++)

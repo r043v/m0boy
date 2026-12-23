@@ -4,16 +4,72 @@
 #include <SDL.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
+/* M0BOY_WINDOW=1280x720 opens the window at that size, M0BOY_WINDOW=full over the screen. */
 static inline SDL_Window *pc_window_open(const char *title, int w, int h, Uint32 flags)
 {
+    const char *size = getenv("M0BOY_WINDOW");
+    int width, height;
+    if (size && !strcmp(size, "full")) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+    else if (size && sscanf(size, "%dx%d", &width, &height) == 2 && width > 0 && height > 0) { w = width; h = height; }
     return SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
 }
 
-static inline void pc_speed_title(char *out, size_t size, const char *title, double fps, double ratio)
+/* speed: how many times the real machine this one could run, its own waits left out; 0: unknown.  A machine always sends
+ * its 50 or 60 video frames a second, whatever a game does with them: 600 a second is x10, for a game at 30 pictures too. */
+static inline void pc_speed_title(char *out, size_t size, const char *title, double fps, double speed)
 {
-    if (ratio > 0) snprintf(out, size, "%s | %.1f fps | %.1f%% (x%.2f)", title, fps, ratio * 100, ratio);
+    if (speed > 0) snprintf(out, size, "%s | x%.1f | %.1f fps", title, speed, fps);
     else snprintf(out, size, "%s | %.1f fps", title, fps);
+}
+
+/* How the picture takes the window: F10 goes to the next one, M0BOY_DISPLAY
+ * (or a program's --display) picks the first. */
+typedef enum {
+    PC_DISPLAY_FIT,     /* the machine's shape, as large as the window lets it */
+    PC_DISPLAY_FILL,    /* the whole window, whatever its shape */
+    PC_DISPLAY_CROP,    /* the machine's shape over the whole window, its edges cut */
+    PC_DISPLAY_INTEGER, /* whole multiples of the machine's pixels */
+    PC_DISPLAYS
+} PcDisplay;
+
+static inline const char *pc_display_name(PcDisplay mode)
+{
+    static const char *const names[PC_DISPLAYS] = { "fit", "fill", "crop", "integer" };
+    return names[mode];
+}
+
+/* 0: no such mode. */
+static inline int pc_display_parse(const char *name, PcDisplay *mode)
+{
+    for (int i = 0; name && i < PC_DISPLAYS; i++)
+        if (!strcmp(name, pc_display_name((PcDisplay)i))) { *mode = (PcDisplay)i; return 1; }
+    return 0;
+}
+
+static inline PcDisplay pc_display_default(PcDisplay mode)
+{
+    pc_display_parse(getenv("M0BOY_DISPLAY"), &mode);
+    return mode;
+}
+
+/* The place of a w x h picture, `aspect` wide for one high, in a window. */
+static inline SDL_Rect pc_display_place(PcDisplay mode, int window_w, int window_h, int w, int h, double aspect)
+{
+    SDL_Rect r = { 0, 0, window_w, window_h };
+    const int wide = window_w > window_h * aspect;
+    if (mode == PC_DISPLAY_FILL || window_w < 1 || window_h < 1) return r;
+    if (mode == PC_DISPLAY_INTEGER && window_w >= w && window_h >= h) {
+        const int zoom = SDL_min(window_w / w, window_h / h);
+        r.w = w * zoom;
+        r.h = h * zoom;
+    } else if (wide != (mode == PC_DISPLAY_CROP)) r.w = SDL_max(1, (int)(window_h * aspect + 0.5));
+    else r.h = SDL_max(1, (int)(window_w / aspect + 0.5));
+    r.x = (window_w - r.w) / 2;
+    r.y = (window_h - r.h) / 2;
+    return r;
 }
 
 enum {
@@ -51,6 +107,7 @@ typedef struct {
     unsigned width, height, texture_width, texture_height;
     PcPixelFormat texture_format;
     unsigned filter;
+    PcDisplay display;
     int headless; /* SDL's dummy video driver: nothing is composed */
     int quit;
     unsigned commands;  /* PC_CMD_* not taken yet */
@@ -72,11 +129,12 @@ typedef struct {
     uint64_t meter_start;     /* SDL performance counter at the window's start, 0: none */
     unsigned meter_frames;
     uint32_t meter_emu;
+    uint64_t meter_idle;      /* spent in pc_frontend_sleep since then */
 } PcFrontend;
 
-/* SDL_Init must precede open. F8: none (default), pixel, DMG, LCD RGB,
- * scanlines, grid. F11: fullscreen. The picture always scales by whole
- * pixels (nearest neighbour): the PC never resamples it. */
+/* SDL_Init must precede open. F10: PcDisplay, whole pixels at first. F8: none (default), pixel, DMG, LCD RGB,
+ * scanlines, grid. F11: fullscreen. The picture is never filtered by the
+ * window (nearest neighbour). */
 int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned height);
 void pc_frontend_poll(PcFrontend *pc, int escape_quits);
 uint16_t pc_frontend_buttons(const PcFrontend *pc);
@@ -105,6 +163,8 @@ void pc_frontend_states(PcFrontend *pc, const char *base, const char *id, PcStat
  * frames a caller emulates without showing).  Refreshes the title about once
  * a second. */
 void pc_frontend_count(PcFrontend *pc);
+/* The wait for the next frame's time: left out of the speed in the title. */
+void pc_frontend_sleep(PcFrontend *pc, uint32_t ms);
 void pc_frontend_close(PcFrontend *pc);
 
 #endif

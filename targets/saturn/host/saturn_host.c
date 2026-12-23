@@ -4,6 +4,46 @@
 #else
 #include "../../common/host/m0_native_code.h"
 #endif
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { uint32_t pc, hits; uint8_t code[16]; } BlockSample;
+static BlockSample *samples;
+static FILE *block_file;
+static unsigned long long dropped_samples;
+
+static void sample_block(uint32_t pc, const uint8_t *code)
+{
+    // Mix the first words too: overlays can share a logical PC.
+    uint32_t word;
+    memcpy(&word, code, sizeof word);
+    unsigned i = ((pc ^ word) * 2654435761u) >> 16;
+    for (unsigned j = 0; j < 32; ++j) {
+        BlockSample *b = &samples[(i + j) & 65535];
+        if (!b->hits) { b->pc = pc; memcpy(b->code, code, 16); }
+        if (b->pc == pc && !memcmp(b->code, code, 16)) {
+            if (b->hits != UINT32_MAX) ++b->hits;
+            return;
+        }
+    }
+    ++dropped_samples;
+}
+
+static void save_blocks(void)
+{
+    fprintf(block_file, "saturn-blocks-v1\n");
+    for (unsigned i = 0; i < 65536; ++i) {
+        BlockSample *b = &samples[i];
+        if (!b->hits) continue;
+        fprintf(block_file, "%08x%08x", b->hits, b->pc);
+        for (unsigned j = 0; j < 16; ++j) fprintf(block_file, "%02x", b->code[j]);
+        fputc('\n', block_file);
+    }
+    if (dropped_samples) fprintf(stderr, "block profile: %llu samples dropped (collisions)\n", dropped_samples);
+    fclose(block_file);
+    free(samples);
+}
 
 static uint8_t seen[65536], saved[65536];
 static M0NativeCode code_profile = { NULL, "deepeel-saturn-sh2-v1", seen, 65536, 4 };
@@ -24,8 +64,16 @@ void saturn_code_flush(void)
 #include <string.h>
 #include "saturn_hle.h"
 #include "saturn_nvram.h"
+#include "saturn_pack.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 #ifdef SATURN_HOST_SDL
 #include "saturn_window.h"
+#include "saturn_ticks.h"
+#include "saturn_desync.h"
 #endif
 
 static int read_number(const char *arg, uint32_t *value)
@@ -63,14 +111,84 @@ static void watch_access(void *user, SaturnAccess access, uint32_t addr, uint8_t
         printf("write %08x <- %02x at pc=%08x\n", (unsigned)addr, value, (unsigned)s->sh->cpu.pc);
 }
 
+static void report_traces(const Saturn *s)
+{
+#ifdef SATURN_TRACE_PROFILE
+#define STAT(field) fprintf(stderr, " " #field "=%" PRIu64, s->trace_stats.field)
+    fputs("master_traces", stderr);
+    STAT(entries); STAT(candidates); STAT(potential); STAT(accepted); STAT(executed);
+    STAT(budget); STAT(timing); STAT(deadline); STAT(slave); STAT(operands); STAT(changed);
+    fputc('\n', stderr);
+#undef STAT
+#else
+    (void)s;
+#endif
+}
+
+// The disc of a delivered game: inside the executable, or next to it under its name.  `base` names the files written
+// beside the player (saves, coverage).
+static const char *own_disc(const char *argv0, char *base, size_t size)
+{
+    static char path[4096];
+    size_t n = 0;
+#ifdef _WIN32
+    n = GetModuleFileNameA(NULL, path, sizeof path);
+#else
+    const ssize_t got = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (got > 0) n = (size_t)got;
+#endif
+    if (!n || n >= sizeof path - 16) n = (size_t)snprintf(path, sizeof path - 16, "%s", argv0);
+    if (n >= sizeof path - 16) return NULL;
+    path[n] = 0;
+    const int inside = saturn_pack_probe(path);
+    size_t stem = n;
+    if (n > 4 && (!strcmp(path + n - 4, ".exe") || !strcmp(path + n - 4, ".EXE"))) stem -= 4;
+    snprintf(base, size, "%.*s", (int)stem, path);
+    if (inside) return path;
+    static const char *const suffix[] = { ".satpack", ".cue", ".chd" };
+    for (unsigned i = 0; i < sizeof suffix / sizeof *suffix; i++) {
+        strcpy(path + stem, suffix[i]);
+        FILE *f = fopen(path, "rb");
+        if (f) { fclose(f); return path; }
+    }
+    return NULL;
+}
+
+/* --wav FILE: the machine's stereo output, 44.1 kHz 16-bit, of a run without a window. */
+static void wav_sample(void *user, int16_t left, int16_t right)
+{
+    const uint8_t b[4] = { (uint8_t)left, (uint8_t)((uint16_t)left >> 8), (uint8_t)right, (uint8_t)((uint16_t)right >> 8) };
+    fwrite(b, 1, sizeof b, user);
+}
+
+static void put32le(uint8_t *p, uint32_t v)
+{
+    for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
+}
+
+/* The header is written over its place once the length is known. */
+static int wav_header(FILE *f, uint32_t bytes)
+{
+    uint8_t h[44] = "RIFF....WAVEfmt \x10\0\0\0\1\0\2\0........\4\0\x10\0data";
+    put32le(h + 4, bytes + 36u);
+    put32le(h + 24, 44100u);
+    put32le(h + 28, 176400u);
+    put32le(h + 40, bytes);
+    return fwrite(h, 1, sizeof h, f) == sizeof h;
+}
+
 int main(int argc, char **argv)
 {
     uint32_t addr = 0, entry = 0, steps = 100000;
-    const char *ppm = NULL, *dump = NULL, *bios_path = NULL, *nvram = NULL, *pads_path = NULL;
+    const char *ppm = NULL, *dump = NULL, *bios_path = NULL, *nvram = NULL, *pads_path = NULL, *wav_path = NULL;
     int window = 0, interp_only = 0, sound = 1, headless = 0, cart_ram = 0, hle_auto = 0;
     SaturnBiosProfile profile = SATURN_BIOS_DEFAULT;
-    if (argc < 2) goto usage;
-    for (int i = 2; i < argc; i += 2) {
+    static char own_base[4096];
+    const int given = argc > 1 && strncmp(argv[1], "--", 2);
+    const char *disc = given ? argv[1] : own_disc(argv[0], own_base, sizeof own_base);
+    const char *base = given ? disc : own_base;
+    if (!disc) goto usage;
+    for (int i = given ? 2 : 1; i < argc; i += 2) {
         if (!strcmp(argv[i], "--interp")) { interp_only = 1; i--; continue; }
         if (!strcmp(argv[i], "--window")) { window = 1; i--; continue; }
         if (!strcmp(argv[i], "--mute")) { sound = 0; i--; continue; }
@@ -91,7 +209,16 @@ int main(int argc, char **argv)
         }
         if (!strcmp(argv[i], "--steps") || !strcmp(argv[i], "--ppm") || !strcmp(argv[i], "--dump")) headless = 1;
         if (!strcmp(argv[i], "--dump")) { dump = argv[i + 1]; continue; }
+        if (!strcmp(argv[i], "--display")) {   // fit, fill, crop, integer (pc_frontend.h)
+#ifdef _WIN32
+            _putenv_s("M0BOY_DISPLAY", argv[i + 1]);
+#else
+            setenv("M0BOY_DISPLAY", argv[i + 1], 1);
+#endif
+            continue;
+        }
         if (!strcmp(argv[i], "--bios")) { bios_path = argv[i + 1]; continue; }
+        if (!strcmp(argv[i], "--wav")) { wav_path = argv[i + 1]; headless = 1; continue; }
         if (!strcmp(argv[i], "--ppm")) { ppm = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--pads")) { pads_path = argv[i + 1]; headless = 1; continue; }   // --pads FILE: replay a recorded pad timeline, frame by frame
         uint32_t *value = NULL;
@@ -103,7 +230,7 @@ int main(int argc, char **argv)
 
     SaturnImage image;
     char error[256];
-    if (!saturn_image_open(&image, argv[1], addr, entry, error, sizeof error)) {
+    if (!saturn_image_open(&image, disc, addr, entry, error, sizeof error)) {
         fprintf(stderr, "%s\n", error);
         return 2;
     }
@@ -172,15 +299,43 @@ int main(int argc, char **argv)
     // the player: a window unless a headless run was asked for, and saves kept next to the disc
     if (!headless) window = 1;
     char default_nvram[4096];
-    if (window && !nvram && snprintf(default_nvram, sizeof default_nvram, "%s.nvram", argv[1]) < (int)sizeof default_nvram)
+    if (window && !nvram && snprintf(default_nvram, sizeof default_nvram, "%s.nvram", base) < (int)sizeof default_nvram)
         nvram = default_nvram;
 #else
     (void)headless;
 #endif
+#ifdef SATURN_PORT
+    char found[4096];   // what the port meets untranslated, for its next generation
+    if (snprintf(found, sizeof found, "%s.found.code", base) < (int)sizeof found) saturn_port_coverage(found);
+#endif
+    const char *blocks = getenv("SATURN_BLOCK_PROFILE");
+    int profile_blocks = blocks && *blocks;
+#ifdef SATURN_TRACE_PROFILE
+    profile_blocks = 1;
+#endif
+    if (profile_blocks) {
+        const char *cpu = getenv("SATURN_BLOCK_CPU");
+        const char *first = getenv("SATURN_BLOCK_FIRST"), *end = getenv("SATURN_BLOCK_END");
+        uint32_t lo = 0, hi = 0;
+        if ((cpu && strcmp(cpu, "master") && strcmp(cpu, "slave")) ||
+            (first && (!*first || !read_number(first, &lo))) || (end && (!read_number(end, &hi) || hi <= lo))) {
+            fprintf(stderr, "block profile: expected master or slave and a nonempty frame interval\n");
+            return 2;
+        }
+        s->block_cpu = cpu && !strcmp(cpu, "slave");
+        s->block_first = lo;
+        s->block_end = hi;
+    }
+    if (blocks && *blocks) {
+        samples = calloc(65536, sizeof *samples);
+        block_file = fopen(blocks, "w");
+        if (!samples || !block_file || atexit(save_blocks)) return 2;
+        s->block_sample = sample_block;
+    }
     static char code_path[4096];
     code_profile.path = getenv("M0_CODE");
     if (!code_profile.path && window) {
-        int n = snprintf(code_path, sizeof code_path, "%s-found.code", argv[1]);
+        int n = snprintf(code_path, sizeof code_path, "%s-found.code", base);
         if (n < 0 || (size_t)n >= sizeof code_path) return 2;
         code_profile.path = code_path;
     }
@@ -189,12 +344,25 @@ int main(int argc, char **argv)
         atexit(saturn_code_flush);
         fprintf(stderr, "Code profile: %s\n", code_profile.path);
     } else code_profile.path = NULL;
+#ifdef SATURN_CODE_PROFILE
+    // diagnostic build: every executed instruction of both SH-2, merged into one file for m0recomp
+    const char *code_rows = getenv("SATURN_CODE_PROFILE");
+    if (code_rows && *code_rows) {
+        saturn_code_profile(code_rows);
+        fprintf(stderr, "Code recompilation profile: %s\n", code_rows);
+    }
+#endif
     if (nvram && !saturn_nvram_load(s, nvram, !bios_path && !profile)) { perror(nvram); return 2; }
 #ifdef SATURN_HOST_SDL
     if (window) {   // the image stays mapped: the CD block reads from it
-        const char *base = strrchr(argv[1], '/');
-        const int status = saturn_window_play(s, base ? base + 1 : argv[1], sound);
+        const char *name = strrchr(base, '/');
+#ifdef _WIN32
+        const char *back = strrchr(base, '\\');
+        if (!name || (back && back > name)) name = back;
+#endif
+        const int status = saturn_window_play(s, name ? name + 1 : base, sound);
         if (nvram && !saturn_nvram_save(s, nvram)) { perror(nvram); return 2; }
+        report_traces(s);
         return status;
     }
 #else
@@ -211,6 +379,26 @@ int main(int argc, char **argv)
     const unsigned pc_pages = getenv("SATURN_PC_PAGES") ? (unsigned)strtoul(getenv("SATURN_PC_PAGES"), NULL, 0) : 0; uint32_t last_pg = 0; unsigned pages_shown = 0;
     uint32_t ring_pc[64] = {0}, ring_pr[64] = {0}, ring_i = 0;
     static uint32_t hist_pc[4096], hist_n[4096]; unsigned nh = 0;
+    const char *vdp1_thread = getenv("SATURN_VDP1_THREAD");   // "0": the VDP1 draws on the machine's own thread
+    // the trials of SATURN_TICK_PADS run in forked copies, which do not have the thread
+    saturn_vdp1_thread(s, !s->observe && !getenv("SATURN_TICK_PADS") && (!vdp1_thread || strcmp(vdp1_thread, "0")));
+    FILE *wav = wav_path ? fopen(wav_path, "wb") : NULL;
+    if (wav_path && (!wav || !wav_header(wav, 0))) { perror(wav_path); return 2; }
+    if (wav) {
+        if (s->observe) { fprintf(stderr, "saturn_host: --wav cannot run with SATURN_WATCH_*\n"); return 2; }
+        s->user = wav;
+        s->audio = wav_sample;
+    }
+    // SATURN_SCOUTS=DIR[:N]: the machine of a pad timeline every N frames (default 600), starting states for `deepeel saturn explore --scouts DIR`
+    char scouts_dir[1024];
+    const char *scouts = getenv("SATURN_SCOUTS");
+    unsigned scout_every = 600;
+    if (scouts) {
+        snprintf(scouts_dir, sizeof scouts_dir, "%s", scouts);
+        scouts = scouts_dir;
+        char *colon = strrchr(scouts_dir, ':');
+        if (colon && atoi(colon + 1) > 0) { scout_every = (unsigned)atoi(colon + 1); *colon = 0; }
+    }
     if (pads_path) {   // a recorded pad timeline: one record per video frame
         FILE *f = fopen(pads_path, "rb");
         if (!f) { perror(pads_path); return 2; }
@@ -220,20 +408,24 @@ int main(int argc, char **argv)
         if (bytes < 0 || bytes % 8) { fprintf(stderr, "saturn_host: %s is not a pad timeline (8 bytes per frame: mask, X, Y, R, L)\n", pads_path); return 2; }
         const uint64_t count = (uint64_t)bytes / 8, first = s->state.frame, started = time(NULL);
         fprintf(stderr, "pad timeline: %s, %" PRIu64 " frames\n", pads_path, count);
+        Ticks ticks;
+        if (!ticks_open(&ticks, s)) { fprintf(stderr, "saturn_host: SATURN_TICK_*: no time or scene address, or unreadable file\n"); return 2; }
+        SaturnDesync desync;
+        if (!saturn_desync_open(&desync)) { perror("saturn_host: DEEPEEL_REF_PIPE"); return 2; }
         for (uint64_t frame = 0; frame < count && s->state.frame == first + frame; frame++) {
             uint8_t record[8];
-            if (fread(record, 1, 8, f) != 8) break;
-            // what deepeel's set_input writes for a 3D control pad: the mask on port 1, the four axes in the order the
-            // INTBACK report carries them (X, Y, R, L)
-            s->state.pad[0] = (uint16_t)(record[0] | record[1] << 8);
-            s->state.pad[1] = 0;
-            s->state.pad3d_enabled = 1;
-            memcpy(s->state.pad3d_axes, record + 2, 4);
-            done += saturn_run(s, UINT32_MAX, first + frame + 1);
-            if (s->state.frame != first + frame + 1) break;
+            if (fread(record, 1, 8, f) != 8 || !ticks_frame(&ticks, s, record, &done)) break;
+            if (!saturn_desync_frame(&desync, s, ticks.pads ? ticks.given + 1 : (uint32_t)s->state.frame)) { fprintf(stderr, "saturn_host: the desync reader left\n"); break; }
+            if (scouts && (frame + 1) % scout_every == 0) {
+                char path[1200];
+                snprintf(path, sizeof path, "%s/%08" PRIu64 ".scout", scouts, frame + 1);
+                if (!saturn_scout_write(s, path)) { perror(path); return 2; }
+            }
             if ((frame + 1) % 3000 == 0)
                 fprintf(stderr, "pads frame %" PRIu64 "/%" PRIu64 " steps=%" PRIu32 " %lds\n", frame + 1, count, done, (long)(time(NULL) - started));
         }
+        saturn_desync_close(&desync);
+        ticks_close(&ticks);
         fclose(f);
         steps = done;
     } else     if (!watch_sr && !pc_hist && !trace_ring && !pc_break && !pc_pages)   // nothing looks at each step
@@ -264,6 +456,11 @@ int main(int argc, char **argv)
     if (pc_hist && nh) { for (uint32_t a = 0x06054970u; a < 0x060549c0u; a += 2) printf("%s%04x", (a & 15) == 0 ? "\ncode " : " ", (unsigned)((saturn_peek(s, a) << 8) | saturn_peek(s, a + 1))); printf("\n"); }
     for (unsigned a = 0; pc_hist && a < nh && a < 12; a++) printf("hot pc %08x x%u\n", (unsigned)hist_pc[a], (unsigned)hist_n[a]);
     saturn_flush(s);
+    if (wav) {
+        s->audio = NULL;
+        const long end = ftell(wav);
+        if (end < 44 || fseek(wav, 0, SEEK_SET) || !wav_header(wav, (uint32_t)end - 44u) || fclose(wav)) { perror(wav_path); return 2; }
+    }
     printf("clock cycles=%" PRIu64 " frame=%" PRIu64 " hash=%016" PRIx64 " vphase=%u irqs=%u cd=%u slave_cycles=%" PRIu64 "\n", s->state.cycles, s->state.frame,
            s->state.memory_hash, (unsigned)s->state.video_phase, (unsigned)s->state.irqlog_total[0], (unsigned)s->state.cdb.commands, s->state.slave_cycles);
     if (getenv("SATURN_STATE_DUMP")) {   // the exchange layout (SaturnStateDump), not the live arrangement of the state
@@ -347,11 +544,13 @@ int main(int argc, char **argv)
         printf("frame %llu display %s\n", (unsigned long long)s->state.frame, off < 0 ? "off" : "on");
         free(px);
     }
+    report_traces(s);
     if (getenv("SATURN_NATIVE_STATS")) fprintf(stderr, "native SH-2 words=%" PRIu64 "\n", s->native_steps);
     const int ok = c->stop == SATURN_RUNNING || c->stop == SATURN_SLEEP;
+    saturn_vdp1_thread(s, 0);   // its thread still reads the machine
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host IMAGE [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--load ADDR] [--entry ADDR] [--steps N] [--pads F]\n");
+    fprintf(stderr, "usage: saturn_host [IMAGE] [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F] [--wav F]\n");
     return 2;
 }

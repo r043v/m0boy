@@ -33,8 +33,7 @@ int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned
     }
     const char *video = SDL_GetCurrentVideoDriver();
     pc->headless = video && !SDL_strcmp(video, "dummy");
-    SDL_RenderSetLogicalSize(pc->renderer, (int)width, (int)height);
-    SDL_RenderSetIntegerScale(pc->renderer, SDL_TRUE);
+    pc->display = pc_display_default(PC_DISPLAY_INTEGER);
     for (int i = 0; i < SDL_NumJoysticks(); ++i) open_pad(pc, i);
     return 1;
 }
@@ -63,6 +62,9 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
         else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F8) {
             pc->filter = (pc->filter + 1u) % FILTER_COUNT;
             fprintf(stderr, "filter: %s (F8)\n", filter_name[pc->filter]);
+        } else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F10) {
+            pc->display = (PcDisplay)((pc->display + 1) % PC_DISPLAYS);
+            fprintf(stderr, "display: %s (F10)\n", pc_display_name(pc->display));
         } else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F11) {
             SDL_SetWindowFullscreen(pc->window, SDL_GetWindowFlags(pc->window) & SDL_WINDOW_FULLSCREEN_DESKTOP ?
                                     0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -270,12 +272,19 @@ int pc_frontend_present(PcFrontend *pc, const uint32_t *pixels,
     return pc_frontend_present_as(pc, pixels, PC_PIX_ARGB8888, width, height, stride);
 }
 
+void pc_frontend_sleep(PcFrontend *pc, uint32_t ms) {
+    const uint64_t start = SDL_GetPerformanceCounter();
+    SDL_Delay(ms);
+    pc->meter_idle += SDL_GetPerformanceCounter() - start;
+}
+
 void pc_frontend_count(PcFrontend *pc) {
     if (!pc->window) return;
     const uint64_t now = SDL_GetPerformanceCounter();
     if (!pc->meter_start) {
         pc->meter_start = now;
         pc->meter_frames = 0;
+        pc->meter_idle = 0;
         pc->meter_emu = pc->emu_us ? pc->emu_us() : 0;
         return;
     }
@@ -283,15 +292,28 @@ void pc_frontend_count(PcFrontend *pc) {
     const double seconds = (double)(now - pc->meter_start) / (double)SDL_GetPerformanceFrequency();
     if (seconds < 1.0) return;
     const double fps = pc->meter_frames / seconds;
+    const double busy = seconds - (double)pc->meter_idle / (double)SDL_GetPerformanceFrequency();
     double x = 0.0;
-    if (pc->nominal_hz > 0.0) x = fps / pc->nominal_hz;
-    else if (pc->emu_us) x = (double)(uint32_t)(pc->emu_us() - pc->meter_emu) / 1e6 / seconds;
+    if (busy <= 0.0) x = 0.0;
+    else if (pc->nominal_hz > 0.0) x = pc->meter_frames / pc->nominal_hz / busy;
+    else if (pc->emu_us) x = (double)(uint32_t)(pc->emu_us() - pc->meter_emu) / 1e6 / busy;
     char title[160];
     pc_speed_title(title, sizeof title, pc->title, fps, x);
     SDL_SetWindowTitle(pc->window, title);
     pc->meter_start = now;
     pc->meter_frames = 0;
+    pc->meter_idle = 0;
     pc->meter_emu = pc->emu_us ? pc->emu_us() : 0;
+}
+
+static void compose(PcFrontend *pc) {
+    int w = 0, h = 0;
+    SDL_GetRendererOutputSize(pc->renderer, &w, &h);
+    const int pw = (int)pc->texture_width, ph = (int)pc->texture_height;
+    const SDL_Rect place = pc_display_place(pc->display, w, h, pw, ph, (double)pw / ph);
+    SDL_RenderClear(pc->renderer);
+    SDL_RenderCopy(pc->renderer, pc->texture, NULL, &place);
+    SDL_RenderPresent(pc->renderer);
 }
 
 int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat format,
@@ -347,10 +369,7 @@ int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat for
         filter_frame(pixels, stride, pc->filtered, width, height, pc->filter);
         SDL_UpdateTexture(pc->texture, NULL, pc->filtered, (int)(tw * sizeof *pc->filtered));
     }
-    SDL_RenderSetLogicalSize(pc->renderer, (int)tw, (int)th);
-    SDL_RenderClear(pc->renderer);
-    SDL_RenderCopy(pc->renderer, pc->texture, NULL, NULL);
-    SDL_RenderPresent(pc->renderer);
+    compose(pc);
     /* paused: the machine waits here, the window stays alive */
     if (pc->step) {
         pc->step--;
@@ -358,9 +377,7 @@ int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat for
     }
     while (pc->paused && !pc->quit && !pc->commands) {
         pc_frontend_poll(pc, pc->escape_quits);
-        SDL_RenderClear(pc->renderer);
-        SDL_RenderCopy(pc->renderer, pc->texture, NULL, NULL);
-        SDL_RenderPresent(pc->renderer);
+        compose(pc);
         SDL_Delay(16);
     }
     pc->meter_start = 0; /* the pause is not slowness */

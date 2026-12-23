@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
         }
         deadline += 1000u / 60u; /* ~60.2 Hz: 198 lines of 515 ticks at 6.144 MHz */
         uint64_t now = SDL_GetTicks64();
-        if (deadline > now) SDL_Delay((uint32_t)(deadline - now));
+        if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
         else if (now - deadline > 100u) deadline = now;
     }
     const int saved = !ppm || ({
