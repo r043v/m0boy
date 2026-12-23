@@ -64,7 +64,6 @@ struct Form {
     bool wait_loops = false;      /* short backward branches go once to the interpreter's wait loop detection */
     bool idle = false;            /* idle loops on a constant address are spent at once (program in ROM) */
     uint32_t ram = 0;             /* idle: where the RAM such a loop watches begins, up to the end of the bus */
-    bool lazy = false;            /* memory is mostly direct: an access commits the cycles itself, when it leaves plain memory */
     const char *hint = nullptr;   /* variable that receives the entry a region leaves for, for the dispatcher */
 };
 
@@ -517,9 +516,9 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             std::string pre;
             const std::string v = "(uint16_t)" + load(s, 2, pre);
             if (top == 12) c = pre + (opmode == 3 ? "m68k_mulu" : "m68k_muls") + std::string("(m, ") + R + ", " + v +
-                  "); fc_ = st_ = m->frame_cycles;";
+                  "); M68K_FLUSH();";
             else c = pre + "if (!" + (opmode == 3 ? "m68k_divu" : "m68k_divs") + "(m, " + R + ", " + v + ", " + hx(at) +
-                  ")) { fc_ = st_ = m->frame_cycles; goto dyn; } fc_ = st_ = m->frame_cycles;";
+                  ")) { M68K_FLUSH(); goto dyn; } M68K_FLUSH();";
             return finish();
         }
         if ((top == 8 || top == 12) && opmode == 4 && mode <= 1) {   /* SBCD/ABCD */
@@ -648,23 +647,21 @@ void Emitter::plan() {
     for (auto &[a, in] : ins_) in.global = global++;
 }
 
-/* What can look at the clock or move it: memory (VDP status, HV counter, the Z80 sync behind a bus read), and the
- * helpers that spend by themselves (mul, div, exception) or change the slice (SR).  The region commits its cycles
- * around them. */
-enum class Reach { none, memory, clock };
-constexpr std::pair<const char *, const char *> memory_calls[] = {   /* and their form that commits by itself (m68k_native.h) */
+/* The helpers that look at the clock or move it by themselves (mul, div, exception) or change the slice (SR): the region
+ * commits its cycles around them.  Memory (VDP status, HV counter, the Z80 sync behind a bus read) does the same, but its
+ * region form commits by itself, when an access leaves plain memory (m68k_native.h). */
+bool reaches_clock(const std::string &body) {
+    for (const char *h : {"m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
+        if (body.find(h) != std::string::npos) return true;
+    return false;
+}
+constexpr std::pair<const char *, const char *> memory_calls[] = {
     {"m68k_rd8(m, ", "RD8("}, {"m68k_rd16(m, ", "RD16("}, {"m68k_rd32(m, ", "RD32("}, {"m68k_wr8(m, ", "WR8("},
     {"m68k_wr16(m, ", "WR16("}, {"m68k_wr32(m, ", "WR32("}, {"m68k_push16(m, ", "PUSH16("}, {"m68k_push32(m, ", "PUSH32("},
     {"m68k_pop16(m", "POP16("}, {"m68k_pop32(m", "POP32("}};
-Reach reach(const std::string &body) {
-    for (const char *h : {"m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
-        if (body.find(h) != std::string::npos) return Reach::clock;
-    for (const auto &call : memory_calls) if (body.find(call.first) != std::string::npos) return Reach::memory;
-    return Reach::none;
-}
-std::string lazy_memory(std::string body) {
-    for (const auto &[call, lazy] : memory_calls)
-        for (size_t at = 0; (at = body.find(call, at)) != std::string::npos;) body.replace(at, std::strlen(call), lazy);
+std::string region_memory(std::string body) {
+    for (const auto &[call, form] : memory_calls)
+        for (size_t at = 0; (at = body.find(call, at)) != std::string::npos;) body.replace(at, std::strlen(call), form);
     return body;
 }
 
@@ -705,7 +702,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         return s + jump(in.target);
     };
     const char *const done = form.guard ? "return 1;" : "return;";
-    if (form.guard) o << "    const uint8_t *const code = m->win_rom;\n";
+    if (form.guard) o << "    const uint8_t *const code = M68K_CODE(m);\n";
     o << "    uint32_t pc_;\n    uint32_t fc_ = m->frame_cycles, st_ = fc_;\n"
       << "    uint32_t lim_ = m->slice_limit;\n    switch (entry) {\n";
     for (uint32_t a : addrs) o << "    case " << ins_.at(a).local << ": goto " << lbl(a) << ";\n";
@@ -717,13 +714,10 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         decode(in.addr, again, &body);
         const unsigned top = in.op >> 12, cc = (in.op >> 8) & 15u;
         const bool movem = (in.op & 0xfb80u) == 0x4880u && ((in.op >> 3) & 7u) >= 2u;
-        const Reach reached = reach(body);
-        const bool flushes = reached == Reach::clock || (reached == Reach::memory && !form.lazy);
-        if (form.lazy) {
-            body = lazy_memory(body);
-            /* its accesses happen before the time of its registers is spent */
-            if (movem) { const size_t end = body.find("; ") + 2; body = body.substr(end) + " " + body.substr(0, end); }
-        }
+        const bool flushes = reaches_clock(body);
+        body = region_memory(body);
+        /* its accesses happen before the time of its registers is spent */
+        if (movem) { const size_t end = body.find("; ") + 2; body = body.substr(end) + " " + body.substr(0, end); }
         o << lbl(in.addr) << ": /* " << hx(in.op) << " */\n";
         if (form.guard) {
             o << "    if (memcmp(code + " << hx(in.addr) << ", \"";
@@ -734,8 +728,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         o << "    fc_ += " << fixed_cycles(in, form.wait) << "u;";
         if (flushes) o << " M68K_FLUSH();";
         if (top == 6) {
-            if (cc == 1 && form.lazy) o << " PUSH32(" << hx(in.next) << ");";
-            else if (cc == 1) o << " M68K_FLUSH(); m68k_push32(m, " << hx(in.next) << "); M68K_FLUSH();";
+            if (cc == 1) o << " PUSH32(" << hx(in.next) << ");";
             if (cc <= 1) { o << " " << branch(in) << "\n"; continue; }
             o << " if (m68k_cc(m, " << cc << ")) { fc_ += (unsigned)" << m68k_branch_taken(in.op) + int((in.op & 255u) ? form.wait : 0)
               << "; " << branch(in) << " }\n";
@@ -768,7 +761,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
 std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     Form form;
     form.hint = "md_gen_next";
-    form.idle = form.lazy = true;
+    form.idle = true;
     form.ram = 0xff0000u;
     select(seeds);
     plan();
@@ -859,12 +852,10 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
         entry << "    ng_native_begin(m, " << hx(op) << ", m68k_cycles(" << hx(op) << "), " << in.next - pc - 2
               << ", " << hx(in.next) << ");\n"
               << "    uint32_t fc_ = m->frame_cycles;\n";
-        // MUL/DIV helpers can spend cycles themselves and use the shared
-        // emitter's cycle shadow synchronization.
-        if (body.find("st_") != std::string::npos) {
-            for (std::string::size_type at; (at = body.find("fc_ = st_ = ")) != std::string::npos;)
-                body.erase(at + 6, 6);
-        }
+        // MUL/DIV helpers can spend cycles themselves and the entry has
+        // no other cycles pending.
+        for (std::string::size_type at; (at = body.find("M68K_FLUSH()")) != std::string::npos;)
+            body.replace(at, 12, "fc_ = m->frame_cycles");
         if (top == 6) {
             if (cc == 1) entry << "    m68k_push32(m, m->pc);\n";
             if (cc < 2) entry << "    m->pc = " << hx(in.target) << ";\n";

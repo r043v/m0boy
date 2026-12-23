@@ -5,9 +5,8 @@
  * region spent since st_; lim_ is the slice's end.  M68K_FLUSH brings the
  * machine up to date and takes back what the machine changed: it goes around
  * anything that may look at the clock or end the slice.  Plain memory does
- * neither, so the accesses below flush only when they leave it.  A machine
- * whose reads have wait states flushes around every access instead (Form.wait
- * in recompiler/src/cpu/m68k/emitter.cpp). */
+ * neither, so the accesses below flush only when they leave it; the wait
+ * states of a read there go to the local clock. */
 #ifndef M0BOY_M68K_NATIVE_H
 #define M0BOY_M68K_NATIVE_H
 #include "m68k_ops.h"
@@ -29,10 +28,10 @@ M68K_INLINE void m68k_flush(M68kMachine *m, uint32_t *fc, uint32_t *st, uint32_t
 #else
 #define M68K_TRY(access) 0
 #endif
-#define M68K_REGION_READ(name, type, direct, bus) \
+#define M68K_REGION_READ(name, type, cycles, direct, bus) \
     M68K_INLINE type name(M68kMachine *m, uint32_t a, uint32_t *fc, uint32_t *st, uint32_t *lim) { \
         type v; \
-        if (M68K_TRY(direct(m, a & 0xffffffu, &v))) return v; \
+        if (M68K_TRY(direct(m, a & 0xffffffu, &v))) { *fc += (cycles) * M68K_READ_WAIT(m); return v; } \
         m68k_flush(m, fc, st, lim); \
         v = bus(m, a); \
         m68k_flush(m, fc, st, lim); \
@@ -56,9 +55,9 @@ M68K_INLINE void m68k_flush(M68kMachine *m, uint32_t *fc, uint32_t *st, uint32_t
 #define m68k_slow_wr16 m68k_wr16
 #define m68k_slow_wr32 m68k_wr32
 #endif
-M68K_REGION_READ(m68k_region_rd8, uint8_t, m68k_direct_rd8, m68k_slow_rd8)
-M68K_REGION_READ(m68k_region_rd16, uint16_t, m68k_direct_rd16, m68k_slow_rd16)
-M68K_REGION_READ(m68k_region_rd32, uint32_t, m68k_direct_rd32, m68k_slow_rd32)
+M68K_REGION_READ(m68k_region_rd8, uint8_t, 1u, m68k_direct_rd8, m68k_slow_rd8)
+M68K_REGION_READ(m68k_region_rd16, uint16_t, 1u, m68k_direct_rd16, m68k_slow_rd16)
+M68K_REGION_READ(m68k_region_rd32, uint32_t, 2u, m68k_direct_rd32, m68k_slow_rd32)
 M68K_REGION_WRITE(m68k_region_wr8, uint8_t, m68k_direct_wr8, m68k_slow_wr8)
 M68K_REGION_WRITE(m68k_region_wr16, uint16_t, m68k_direct_wr16, m68k_slow_wr16)
 M68K_REGION_WRITE(m68k_region_wr32, uint32_t, m68k_direct_wr32, m68k_slow_wr32)

@@ -227,7 +227,7 @@ if(BUILD_TESTS)
             COMMAND saturn_emit_port port port/rows.txt)
         get_target_property(saturn_port_runtime m0boy_saturn_runtime SOURCES)
         list(FILTER saturn_port_runtime INCLUDE REGEX "^(saturn_|sh2)[a-z0-9_]*\\.c$")
-        list(REMOVE_ITEM saturn_port_runtime saturn_m68k.c)   # the sound CPU: its defines stay with the runtime
+        list(REMOVE_ITEM saturn_port_runtime saturn_m68k.c)   # the sound CPU: this one would want compiled programs
         list(TRANSFORM saturn_port_runtime PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/targets/saturn/runtime/")
         add_executable(saturn_port_test tests/saturn_port_test.c port/port_table.c port/port_code_1.c ${saturn_port_runtime})
         target_compile_definitions(saturn_port_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1)
@@ -241,8 +241,7 @@ if(BUILD_TESTS)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_sound_rows.py > sound/rows.txt
             COMMAND saturn_emit_port sound sound/rows.txt)
         add_executable(saturn_sound_test tests/saturn_sound_test.c sound/port_sound.c)
-        target_include_directories(saturn_sound_test PRIVATE targets/megadrive/runtime targets/sg1000/runtime targets/saturn/runtime)
-        target_link_libraries(saturn_sound_test PRIVATE m0boy_saturn_runtime)
+        target_include_directories(saturn_sound_test PRIVATE targets/m68k/runtime targets/saturn/runtime)
         add_test(NAME saturn_sound COMMAND saturn_sound_test)
     endif()
     add_executable(saturn_mix_test tests/saturn_mix_test.c)

@@ -220,48 +220,6 @@ void md_full_ext_reset(MdFull *m) {
     m->sr = 0x2700; m->usp = 0;
     m->a[7] = m68k_rd32(m, 0); m->pc = m68k_rd32(m, 4);
 }
-#if defined(MD_SOUND_NATIVE) && !defined(MD_TRACE)
-// Native templates for command scans in writable sound RAM. Read the actual
-// opcode and displacement every time, including after a partial slice.
-static inline int md_sound_native(MdFull *m) {
-    const uint32_t pc = m->pc;
-    if (pc >= m->win_rom_len || m->wait.length || m68k_slow || md_star_time()) return 0;
-    const uint8_t *p = m->win_rom + pc;
-    const unsigned op = (unsigned)p[0] << 8 | p[1];
-    if (op != 0x1010 && op != 0x6700 && op != 0x41e8 && op != 0x51cf) return 0;
-    m->fault_pc = pc;
-    m68k_spend(m, m->ext_rd_wait);
-    m->insn_cycles = m->cycles;
-    m->last_opcode = op;
-    ++m->native_hits;
-    ++m->instructions;
-    m->pc = pc + 2u;
-    if (op == 0x1010) { // MOVE.B (A0),D0
-        m68k_spend(m, m68k_cycles(0x1010));
-        const uint8_t v = m68k_rd8(m, m->a[0]);
-        m68k_setd(m, 0, v, 1);
-        m68k_logic(m, v, 1);
-    } else {
-        const int32_t disp = (int16_t)m68k_fetch16(m);
-        if (op == 0x6700) { // BEQ.W
-            m68k_spend(m, m68k_cycles(0x6700));
-            if (m->sr & M68K_Z) {
-                m68k_spend(m, (unsigned)m68k_branch_taken(0x6700));
-                m->pc = pc + 2u + (uint32_t)disp;
-            }
-        } else if (op == 0x41e8) { // LEA d16(A0),A0
-            m68k_spend(m, m68k_cycles(0x41e8));
-            m->a[0] += (uint32_t)disp;
-        } else { // DBF D7
-            const uint16_t v = (uint16_t)(m->d[7] - 1u);
-            m68k_setd(m, 7, v, 2);
-            m68k_spend(m, m68k_cycles(0x51cf) + (v == 0xffffu ? M68K_DBCC_EXPIRED : M68K_DBCC_LOOP));
-            if (v != 0xffffu) m->pc = pc + 2u + (uint32_t)disp;
-        }
-    }
-    return 1;
-}
-#endif
 
 /* The interrupt is taken between instructions at the level the bus reports; time is counted in m->cycles. */
 void md_full_ext_run(MdFull *m, uint32_t cycles) {
@@ -275,18 +233,6 @@ void md_full_ext_run(MdFull *m, uint32_t cycles) {
         }
         if (m->stopped) { m->frame_cycles += end - m->cycles; m->cycles = end; break; }
         m->slice_limit = m->frame_cycles + (end - m->cycles);
-#if defined(MD_SOUND_NATIVE) && !defined(MD_TRACE)
-        if (m->ext_native) {
-            if (!m->wait.length && !m68k_slow && !md_star_time()) {   /* a wait loop being followed runs instruction by instruction */
-                const int ran = m->ext_native(m);
-                if (m->branch_at) {
-                    if (m->wait_ram) m68k_wait_branch(m, m->branch_at);
-                    m->branch_at = 0;
-                }
-                if (ran) continue;
-            }
-        } else if (md_sound_native(m)) continue;
-#endif
         md_full_step_interp(m);
     }
 }
