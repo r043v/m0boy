@@ -151,14 +151,15 @@ static unsigned compare_frames(unsigned n, unsigned *at)
  * writes; an erase clears all of it.  Returns the number of wrong dots. */
 static unsigned large_check(void)
 {
-    const unsigned scale = saturn_vulkan_scale(second);
+    const unsigned most = saturn_vulkan_scale(second);
     const int margin = (int)saturn_vulkan_margin(second);
-    if (scale == 1 && !margin) return 0;
-    uint8_t *large = malloc((size_t)scale * scale * 0x40000);
+    if (most == 1 && !margin) return 0;
+    uint8_t *large = malloc((size_t)most * most * 0x40000);
     if (!large) return 1;
     unsigned wrong = 0;
     for (unsigned n = 0; n < 24; n++) {
         SaturnState *st = &threaded.state;
+        saturn_vulkan_set_scale(second, 1 + rnd(most));      /* SATURN_SCALE=auto: another one for each frame */
         const unsigned buffer = n & 1, fill = rnd(65536);
         const int x = (int)rnd(200 + 2 * (unsigned)margin) - margin;
         const unsigned y = rnd(100), w = rnd(100), h = rnd(100);
@@ -182,6 +183,7 @@ static unsigned large_check(void)
         st->vdp2_regs[0] = 0x80;
         unsigned width, height;
         if (!saturn_vulkan_enlarged(second, &threaded, NULL, large, &width, &height)) { printf("no enlarged picture\n"); wrong++; break; }
+        const unsigned scale = width / (320 + 2 * (unsigned)margin);
         unsigned bad = 0;
         for (unsigned i = 0; i < 512 * 256 * scale * scale; i++) {
             const int px = (int)(i % (512 * scale) / scale) - margin, py = (int)(i / (512 * scale) / scale);
@@ -189,11 +191,11 @@ static unsigned large_check(void)
             const uint8_t side[2] = { (uint8_t)(beside >> 8), (uint8_t)beside };
             bad += memcmp(large + i * 2, px < 0 ? side : st->framebuffer[buffer] + (py * 512 + px) * 2, 2) != 0;
         }
-        if (bad) printf("enlarged picture %u (%d,%u %ux%u): %u wrong dots\n", n, x, y, w + 1, h + 1, bad);
+        if (bad) printf("enlarged picture %u (%d,%u %ux%u): %u wrong dots at x%u\n", n, x, y, w + 1, h + 1, bad, scale);
         wrong += bad;
     }
     free(large);
-    printf("enlarged picture x%u, margins of %d: %u wrong dots\n", scale, margin, wrong);
+    printf("enlarged picture x%u, margins of %d: %u wrong dots\n", most, margin, wrong);
     return wrong;
 }
 

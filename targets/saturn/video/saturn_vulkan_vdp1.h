@@ -57,7 +57,8 @@ typedef struct {
     int changes;
     unsigned composed[2];                           /* `drawn` of each frame buffer at the last composition */
     atomic_uint drawn[2];
-    uint32_t large_cost;                            /* tiles times rows of the batch */
+    unsigned followed, rescaled;                    /* the last frame buffer drawn to; 1 + the one to scale again, or 0 */
+    uint32_t large_cost;                            /* large_cost() of its shapes */
     int failed;
     VkQueryPool stamps;                             /* DEEPEEL_SAT_VAUDIT: GPU time of each part of the batches */
     float stamp_ns;
@@ -95,17 +96,20 @@ static void bind_set(SaturnVulkan *v, VkCommandBuffer command, VkDescriptorSet s
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &set, 0, NULL);
 }
 
-/* The dots the bus changed, before the new pixels replace the old ones in the VDP1's own frame buffer. */
-static void large_store(SaturnVulkan *v, VkCommandBuffer command, VkBuffer from, VkDeviceSize pixels, unsigned buffer)
+/* The dots the bus changed, before the new pixels replace the old ones in the VDP1's own frame buffer; `mode`: LARGE_ALL
+ * for all of them. */
+enum { LARGE_CHANGED = 0xc0000000u, LARGE_ALL = 0xe0000000u };
+static void large_store(SaturnVulkan *v, VkCommandBuffer command, VkBuffer from, VkDeviceSize pixels, unsigned buffer, uint32_t mode)
 {
     const VkDeviceSize large = LARGE_SPRITES(v->scale), scratch = LARGE_PICTURES(v) * large;
+    const unsigned scale = large_scale(v, buffer);
     const VkBufferCopy copy = { pixels, scratch, SPRITE_BYTES };
     vkCmdCopyBuffer(command, from, v->large, 1, &copy);
     queue_barrier(command);
     bind_set(v, command, v->large_set);
     for (unsigned picture = buffer; picture < LARGE_PICTURES(v); picture += 2) {
-        const uint32_t push[4] = { (uint32_t)(picture * large / 4), (1u + buffer) * SPRITE_BYTES / 4, 0xc0000000u, (uint32_t)(scratch / 4) };
-        dispatch(v, command, v->large_vdp1, push, 8 * v->scale, 1);
+        const uint32_t push[4] = { (uint32_t)(picture * large / 4), (1u + buffer) * SPRITE_BYTES / 4, mode, (uint32_t)(scratch / 4) };
+        dispatch(v, command, v->large_at[scale].vdp1, push, 8 * scale, 1);
     }
 }
 
@@ -129,15 +133,17 @@ static void large_draw(SaturnVulkan *v, Batch *b, int between)
     for (unsigned i = 0; i < d->erases; i++) {
         uint32_t push[4];
         memcpy(push, d->erase[i].push, sizeof push);
-        push[0] = (picture + push[0] / (SPRITE_BYTES / 4) - 1) * words;
-        dispatch(v, b->command, v->large_vdp1, push, (d->erase[i].rows * v->scale + 31u) / 32u, 1);
+        const unsigned buffer = push[0] / (SPRITE_BYTES / 4) - 1, scale = large_scale(v, buffer);
+        push[0] = (picture + buffer) * words;
+        dispatch(v, b->command, v->large_at[scale].vdp1, push, (d->erase[i].rows * scale + 31u) / 32u, 1);
     }
     if (!d->shapes || (between && !atomic_load(&d->between[d->target]))) return;
     const uint32_t quads = LOCAL_BYTES / 4;
     const uint32_t rows[4] = { lists / 4, (lists + BATCH_CHUNKS_AT) / 4, quads, chunks };
     const uint32_t push[4] = { (picture + d->target) * words, lists / 4, (lists + BATCH_BLOCKS_AT) / 4, quads };
-    if (chunks) dispatch(v, b->command, v->large_rows, rows, (chunks * CHUNK * v->scale + 63) / 64, 1);
-    dispatch(v, b->command, v->large_shapes, push, 8 * v->scale, 32 * v->scale);
+    const unsigned scale = large_scale(v, d->target);
+    if (chunks) dispatch(v, b->command, v->large_at[scale].rows, rows, (chunks * CHUNK * scale + 63) / 64, 1);
+    dispatch(v, b->command, v->large_at[scale].shapes, push, 8 * scale, 32 * scale);
 }
 
 static int batch_wait(SaturnVulkan *v, Batch *b)
@@ -150,7 +156,10 @@ static int batch_wait(SaturnVulkan *v, Batch *b)
         uint64_t at[5];
         b->stamped = 0;
         if (vkGetQueryPoolResults(v->device, d->stamps, (uint32_t)(b - d->batches) * 5, 5, sizeof at, at, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+            {
             for (unsigned i = 0; i < 4; i++) d->spent[i] += (uint64_t)((float)(at[i + 1] - at[i]) * d->stamp_ns);
+            atomic_fetch_add(&v->load.busy, (uint64_t)((double)(at[4] - at[0]) * d->stamp_ns));
+        }
     }
     return 1;
 }
@@ -203,7 +212,25 @@ static int shape_blocks(const SaturnVulkan *v, const uint32_t w[SATURN_VDP1_SHAP
 
 /* A driver resets a device that stays too long on one submission: the enlarged picture gets shorter ones, some 50 ms at
  * the very most on an integrated GPU.  The lists of a game stay in one or two. */
-#define LARGE_COST(scale) (120000u / ((scale) * (scale) * (scale) * (scale)))
+enum { LARGE_COST = 120000 };
+
+/* What a shape costs there.  A tile finds the rows that cross it at once in a convex quad (nearRows(), vdp1_draw.glsl):
+ * the price is its dots.  In a folded one it looks at all the rows. */
+static uint32_t large_cost(const uint32_t w[SATURN_VDP1_SHAPE_WORDS], unsigned entries, unsigned chunks, unsigned scale)
+{
+    const uint32_t dots = entries * scale * scale;
+    if (!chunks) return dots * 3;
+    int64_t x[4], y[4];
+    for (unsigned i = 0; i < 4; i++) { x[i] = (int16_t)w[i]; y[i] = (int32_t)w[i] >> 16; }
+    int left = 0, right = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        const unsigned j = (i + 1) & 3, k = (i + 2) & 3;
+        const int64_t turn = (x[j] - x[i]) * (y[k] - y[j]) - (y[j] - y[i]) * (x[k] - x[j]);
+        left |= turn < 0; right |= turn > 0;
+    }
+    const uint64_t folded = (uint64_t)dots * chunks * scale * scale;
+    return left != right || folded < dots * 3u ? dots * 3 : folded > UINT32_MAX / 4 ? UINT32_MAX / 4 : (uint32_t)folded;
+}
 
 /* The lists of the frame between.  When they do not fit, this frame has none. */
 static void batch_between(SaturnVulkan *v, uint8_t *bytes)
@@ -221,8 +248,8 @@ static void batch_between(SaturnVulkan *v, uint8_t *bytes)
     for (unsigned i = 0; i < d->shapes; i++) {
         unsigned entries, count;
         if (!shape_blocks(v, shapes[i], &d->between_blocks[kept], &entries, &count)) continue;
-        cost += entries * count;
-        if (d->between_entries + entries > BATCH_ENTRIES || d->between_chunks + count > BATCH_CHUNKS || cost > 2 * LARGE_COST(v->scale)) {
+        cost += large_cost(shapes[i], entries, count, large_scale(v, d->target));
+        if (d->between_entries + entries > BATCH_ENTRIES || d->between_chunks + count > BATCH_CHUNKS || cost > 2 * LARGE_COST) {
             atomic_store(&d->between[d->target], 0);
             d->between_entries = d->between_chunks = 0;
             return;
@@ -288,11 +315,16 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
     if (count) vkCmdCopyBuffer(b->command, d->buffer, d->local, count, copies);
     const VkDeviceSize slot = v->sprite_offset + (1u + buffer) * SPRITE_BYTES;
     if (pixels == PIXELS_STORE) {
-        if (is_large(v)) large_store(v, b->command, d->buffer, base + BATCH_PIXELS_AT, buffer);
+        if (is_large(v)) large_store(v, b->command, d->buffer, base + BATCH_PIXELS_AT, buffer, LARGE_CHANGED);
         const VkBufferCopy copy = { base + BATCH_PIXELS_AT, slot, SPRITE_BYTES };
         vkCmdCopyBuffer(b->command, d->buffer, v->buffer, 1, &copy);
     }
     if (count || pixels == PIXELS_STORE) queue_barrier(b->command);
+    if (d->rescaled) {
+        const unsigned again = d->rescaled - 1;
+        d->rescaled = 0;
+        large_store(v, b->command, v->buffer, v->sprite_offset + (1u + again) * SPRITE_BYTES, again, LARGE_ALL);
+    }
     batch_stamp(d, b, 1);
     if (d->erases || d->shapes)
         bind_set(v, b->command, v->set);
@@ -353,6 +385,19 @@ static void batch_uses(Shapes *d, uint32_t at, uint32_t count)
         d->used[page % BATCH_PAGES / 64] |= UINT64_C(1) << page % 64;
 }
 
+/* The first erase or shape of a frame: its picture may change scale, what it held coming from the VDP1's own. */
+static void large_follow(SaturnVulkan *v, unsigned buffer)
+{
+    Shapes *d = &v->shapes;
+    if (d->followed == buffer) return;
+    d->followed = buffer;
+    const unsigned goal = atomic_load(&v->load.goal);
+    if (!is_large(v) || goal == large_scale(v, buffer)) return;
+    batch_close(v);
+    atomic_store(&v->load.of[buffer], goal);
+    d->rescaled = 1u + buffer;
+}
+
 static void device_shape(void *user, unsigned buffer, const uint32_t w[SATURN_VDP1_SHAPE_WORDS])
 {
     SaturnVulkan *v = user;
@@ -361,10 +406,12 @@ static void device_shape(void *user, unsigned buffer, const uint32_t w[SATURN_VD
     Blocks blocks;
     unsigned entries, chunks;
     if (!shape_blocks(v, w, &blocks, &entries, &chunks)) return;
+    large_follow(v, buffer);
+    const uint32_t cost = is_large(v) ? large_cost(w, entries, chunks, large_scale(v, buffer)) : 0;
     if (d->shapes && (d->target != buffer || d->shapes == BATCH_SHAPES || d->entries + entries > BATCH_ENTRIES ||
                       d->chunks + chunks > BATCH_CHUNKS ||
-                      (is_large(v) && d->large_cost + entries * chunks > LARGE_COST(v->scale) >> v->smooth))) batch_close(v);
-    d->large_cost += entries * chunks;
+                      d->large_cost + cost > (uint32_t)LARGE_COST >> v->smooth)) batch_close(v);
+    d->large_cost += cost;
     d->target = buffer;
     d->blocks[d->shapes] = blocks;
     uint8_t *bytes = d->batches[d->current].bytes;
@@ -384,6 +431,7 @@ static void device_erase(void *user, unsigned buffer, unsigned y0, unsigned y1, 
 {
     SaturnVulkan *v = user;
     Shapes *d = &v->shapes;
+    large_follow(v, buffer);
     if (d->shapes || d->erases == BATCH_ERASES) batch_close(v);
     if (d->smooth.buffer == (int)buffer) d->smooth.buffer = -1;   /* what comes now is another frame */
     const unsigned i = d->erases++;
@@ -436,7 +484,8 @@ static int open_batches(SaturnVulkan *v, uint32_t family)
     vkGetPhysicalDeviceProperties(v->physical, &properties);
     d->stamp_ns = properties.limits.timestampPeriod;
     const VkQueryPoolCreateInfo stamps = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = BATCHES * 5 };
-    if (getenv("DEEPEEL_SAT_VAUDIT") && properties.limits.timestampComputeAndGraphics) vkCreateQueryPool(v->device, &stamps, NULL, &d->stamps);
+    if ((v->load.on || getenv("DEEPEEL_SAT_VAUDIT")) && properties.limits.timestampComputeAndGraphics) vkCreateQueryPool(v->device, &stamps, NULL, &d->stamps);
+    if (v->load.on && properties.limits.timestampComputeAndGraphics) vkCreateQueryPool(v->device, &stamps, NULL, &v->load.stamps);
     return 1;
 }
 
@@ -457,12 +506,11 @@ static int open_batch_memory(SaturnVulkan *v)
 static void close_batches(SaturnVulkan *v)
 {
     Shapes *d = &v->shapes;
-    if (d->stamps) {
+    if (d->stamps && getenv("DEEPEEL_SAT_VAUDIT"))
         fprintf(stderr, "audit vulkan vdp1: batches=%llu shapes=%llu entries=%llu gpu copy=%.1fms erase=%.1fms draw=%.1fms readback=%.1fms\n",
                 (unsigned long long)d->total_batches, (unsigned long long)d->total_shapes, (unsigned long long)d->total_entries,
                 (double)d->spent[0] / 1e6, (double)d->spent[1] / 1e6, (double)d->spent[2] / 1e6, (double)d->spent[3] / 1e6);
-        vkDestroyQueryPool(v->device, d->stamps, NULL);
-    }
+    vkDestroyQueryPool(v->device, d->stamps, NULL);
     for (unsigned i = 0; i < BATCHES; i++) {
         vkDestroyFence(v->device, d->batches[i].fence, NULL);
         vkDestroyCommandPool(v->device, d->batches[i].pool, NULL);

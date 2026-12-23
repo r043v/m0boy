@@ -51,8 +51,11 @@ Variables d'environnement, combinables ; sans elles, le jeu est celui d'origine.
 
 | Variable | Effet |
 |---|---|
-| `SATURN_SCALE=2`, `3`, `4` ou `window` | image redessinée à cette taille (`VIDEO.fr.md`) |
-| `SATURN_WIDE=16:9` | image plus large, si la recompilation a reçu les retouches du jeu (`games/*.edits`) |
+| `SATURN_QUALITY=max` | tout ce qui améliore l'image, réglé d'après la charge du GPU (`VIDEO.fr.md`) |
+| `SATURN_SCALE=2` à `8`, `window` ou `auto` | image redessinée à cette taille |
+| `SATURN_FILTER=1` | textures du VDP1 mélangées entre texels voisins |
+| `SATURN_UPSCALE=1` | agrandissement final le long des contours |
+| `SATURN_WIDE=16:9` ou `window` | image plus large, si la recompilation a reçu les retouches du jeu (`games/*.edits`) |
 | `SATURN_SMOOTH=1` | 60 images par seconde à l'écran, une trame de latence |
 | `SATURN_CD_SPEED=2` à `64` | lecteur CD plus rapide : secteurs de données, déplacements et fins de lecture |
 
@@ -60,6 +63,23 @@ Variables d'environnement, combinables ; sans elles, le jeu est celui d'origine.
 au-delà, le jeu lit une vidéo et le débit d'origine revient. Sans cette limite, NiGHTS restait bloqué au début de sa vidéo
 d'introduction à partir de 8 fois. Observation, écran titre jusqu'au premier niveau : 483 trames à l'origine, 437 à ×4,
 427 à ×16 ; le reste de l'attente ne vient pas du lecteur. Un film enregistré ne tient qu'avec la vitesse d'origine.
+
+## Sans relevé d'une session
+
+`saturn_emit_port` et `m0recomp` lisent le système de fichiers du disque et suivent le code depuis le programme de
+démarrage. L'adresse d'un fichier que personne n'a vu tourner se déduit de ses propres pointeurs : une seule adresse les
+fait presque tous tomber sur un début de fonction. Test : `saturn_static` (programme synthétique).
+
+NiGHTS, observation de l'outil : 98,2 % du code exécuté pendant le film complet est trouvé ainsi (121 372 instructions sur
+123 617). Le binaire obtenu joue les 69 110 trames ; il lui reste 93 millions d'instructions interprétées, contre 125 834
+avec les relevés. Les `.found.code` restent donc utiles, mais ne sont plus nécessaires pour un premier binaire.
+
+## Vérifier que c'est une traduction
+
+`tools/saturn_port_audit.py DOSSIER_GÉNÉRÉ [EXÉCUTABLE]` lit le C des régions puis leur code machine, et échoue si une région
+appelle autre chose que des accès mémoire, du calcul ou une autre région, ou si l'interpréteur est atteint depuis son code
+machine. Test : `saturn_port_audit`. NiGHTS : 7 066 régions, 222 591 instructions SH‑2 (celles de plusieurs programmes
+chargés tour à tour comprises), 2 097 654 instructions x86, soit 9,4 pour une, chemins rares compris ; aucun interpréteur.
 
 ## Avec le vrai BIOS
 

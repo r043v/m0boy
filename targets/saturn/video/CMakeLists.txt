@@ -7,7 +7,7 @@ if(NOT Vulkan_FOUND OR NOT SATURN_GLSLANG)
   return()
 endif()
 set(_headers "")
-foreach(name vdp1 vdp1_rows vdp1_shapes vdp2 capture)
+foreach(name vdp1 vdp1_rows vdp1_shapes vdp2 capture upscale)
   set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${name}.comp")
   set(header "${CMAKE_CURRENT_BINARY_DIR}/saturn_${name}_spirv.h")
   add_custom_command(OUTPUT "${header}"

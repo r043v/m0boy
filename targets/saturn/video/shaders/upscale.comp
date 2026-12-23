@@ -1,0 +1,67 @@
+#version 450
+
+// The last step before the window: the picture enlarged to the size it has there, along its edges.  Each dot weighs the
+// sixteen pixels around it with a kernel that is long and thin on an edge, round elsewhere; it never leaves the range of the
+// four nearest ones, so no halo appears.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 1) writeonly buffer Scaled { uint pixels[]; } scaled;
+layout(std430, binding = 2) readonly buffer Frame { uint pixels[]; } frame;
+// from: width | height << 16 of the picture; to: the same in the window; swap: the window wants red first
+layout(push_constant) uniform Sizes { uint from; uint to; uint swap; uint unused; } sizes;
+
+vec3 pixelAt(ivec2 at, ivec2 size)
+{
+    at = clamp(at, ivec2(0), size - 1);
+    return unpackUnorm4x8(frame.pixels[at.y * size.x + at.x]).bgr;
+}
+
+float light(vec3 color) { return dot(color, vec3(0.299, 0.587, 0.114)); }
+
+void main()
+{
+    ivec2 size = ivec2(sizes.from & 0xffffu, sizes.from >> 16), target = ivec2(sizes.to & 0xffffu, sizes.to >> 16);
+    ivec2 dot2 = ivec2(gl_GlobalInvocationID.xy);
+    if (dot2.x >= target.x || dot2.y >= target.y) return;
+    vec2 at = (vec2(dot2) + 0.5) * vec2(size) / vec2(target) - 0.5;
+    ivec2 corner = ivec2(floor(at));
+    vec2 along = at - vec2(corner);
+
+    vec3 color[16];
+    float level[16];
+    for (int i = 0; i < 16; ++i) {
+        color[i] = pixelAt(corner + ivec2(i & 3, i >> 2) - 1, size);
+        level[i] = light(color[i]);
+    }
+    // The slopes around the four nearest pixels, each counted by its nearness: which way the edge runs, and how sure that is.
+    float xx = 0.0, yy = 0.0, xy = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        int k = 5 + (i & 1) + (i >> 1) * 4;
+        float weight = ((i & 1) != 0 ? along.x : 1.0 - along.x) * ((i >> 1) != 0 ? along.y : 1.0 - along.y);
+        vec2 slope = vec2(level[k + 1] - level[k - 1], level[k + 4] - level[k - 4]);
+        xx += weight * slope.x * slope.x;
+        yy += weight * slope.y * slope.y;
+        xy += weight * slope.x * slope.y;
+    }
+    float sum = xx + yy, apart = sqrt((xx - yy) * (xx - yy) + 4.0 * xy * xy);
+    vec2 across = vec2(1.0, 0.0);
+    float sure = 0.0;
+    if (sum > 1e-4) {
+        sure = apart / sum * smoothstep(0.0005, 0.01, sum);
+        vec2 way = xx >= yy ? vec2(xx - yy + apart, 2.0 * xy) : vec2(2.0 * xy, yy - xx + apart);
+        if (dot(way, way) > 1e-12) across = normalize(way);
+    }
+    float narrow = mix(1.0, 1.25, sure), wide = mix(1.0, 0.55, sure);   // the kernel is this much shorter each way
+
+    vec3 total = vec3(0.0), low = min(min(color[5], color[6]), min(color[9], color[10])), high = max(max(color[5], color[6]), max(color[9], color[10]));
+    float whole = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        vec2 away = vec2(ivec2(i & 3, i >> 2) - 1) - along;
+        vec2 turned = vec2(dot(away, across) * narrow, dot(away, vec2(-across.y, across.x)) * wide);
+        float square = min(dot(turned, turned), 4.0), window = 1.0 - square * 0.25;
+        float weight = (1.0 - 0.6 * square + 0.05 * square * square) * window * window;   // 1 at the pixel, slightly negative past 1.4
+        total += weight * color[i];
+        whole += weight;
+    }
+    vec3 result = clamp(total / whole, low, high);
+    scaled.pixels[dot2.y * target.x + dot2.x] = packUnorm4x8(vec4(sizes.swap != 0u ? result : result.bgr, 1.0));
+}

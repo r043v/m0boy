@@ -6,7 +6,7 @@
 typedef struct SaturnVulkan SaturnVulkan;
 
 #define SATURN_VULKAN_CAPTURE_BYTES (320u * 224u * 3u)
-#define SATURN_VULKAN_MAX_SCALE 4u
+#define SATURN_VULKAN_MAX_SCALE 8u
 
 uint64_t saturn_vulkan_wait_ns(const SaturnVulkan *video);
 SaturnVulkan *saturn_vulkan_create(void);
@@ -32,7 +32,9 @@ int saturn_vulkan_attach_vdp1(SaturnVulkan *v, Saturn *s);
 void saturn_vulkan_detach_vdp1(SaturnVulkan *v, Saturn *s);
 // SATURN_SCALE=N in the environment when the video opens: the window shows N x N dots per Saturn dot, polygons and zooms
 // drawn at that size, as long as the VDP1 thread draws on this device.  The machine's own pixels stay exact.
-unsigned saturn_vulkan_scale(const SaturnVulkan *video);
+unsigned saturn_vulkan_scale(const SaturnVulkan *video);   // the most dots per side
+void saturn_vulkan_set_scale(SaturnVulkan *video, unsigned scale);   // with SATURN_SCALE=auto: from the next frame of the VDP1 on
+unsigned saturn_vulkan_shown_scale(const SaturnVulkan *video);   // of the last picture shown
 // SATURN_WIDE=16:9 (or a number of dots) likewise: what the VDP1 and the VDP2 have on both sides of the screen, that many VDP1
 // dots each.  A game leaves things out there unless it is told not to: saturn_port_wide().
 unsigned saturn_vulkan_margin(const SaturnVulkan *video);

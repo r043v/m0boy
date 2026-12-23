@@ -165,6 +165,7 @@ static int open_swapchain(SaturnPresent *p, VkPhysicalDevice physical, VkDevice 
     for (uint32_t i = 0; i < p->count; ++i)
         if (vkCreateSemaphore(device, &semaphore, NULL, &p->ready[i]) != VK_SUCCESS) return -1;
     p->extent = extent;
+    p->swapped = format.format == VK_FORMAT_R8G8B8A8_UNORM;
     p->rebuild = 0;
     return 1;
 }
@@ -197,19 +198,27 @@ static void transition(VkCommandBuffer cmd, VkImage image, VkImageLayout old_lay
     vkCmdPipelineBarrier(cmd, from, to, 0, 0, NULL, 0, NULL, 1, &barrier);
 }
 
+SDL_Rect saturn_present_place(const SaturnPresent *p, uint32_t w, uint32_t h, double aspect)
+{
+    return pc_display_place((PcDisplay)p->mode, (int)p->extent.width, (int)p->extent.height, (int)w, (int)h, aspect);
+}
+
+/* `sharp`: the picture already at its size in the window (saturn_present_place(), inside it), or none. */
 void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, VkBuffer frame,
-                              VkDeviceSize offset, uint32_t w, uint32_t h, double aspect, int display_on)
+                              VkDeviceSize offset, uint32_t w, uint32_t h, double aspect, int display_on, VkBuffer sharp)
 {
     const VkImage destination = p->images[p->index];
     // Pixel aspect varies with TVMD. Keep the display aspect stable.
     const int32_t ww = (int32_t)p->extent.width, wh = (int32_t)p->extent.height;
-    const SDL_Rect at = pc_display_place((PcDisplay)p->mode, ww, wh, (int)w, (int)h, aspect);
+    const SDL_Rect at = saturn_present_place(p, w, h, aspect);
     const int bars = at.w < ww || at.h < wh;
     // a blit must stay inside the window: what goes past it is cut from the source
     const int32_t cx = at.w > ww ? (int32_t)((int64_t)w * (at.w - ww) / 2 / at.w) : 0;
     const int32_t cy = at.h > wh ? (int32_t)((int64_t)h * (at.h - wh) / 2 / at.h) : 0;
 
-    if (display_on && !p->source_valid) {
+    if (display_on && sharp) p->source_valid = p->source_skipped = 1;
+    else if (display_on && !p->source_valid) {
+        p->source_skipped = 0;
         transition(cmd, p->source, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
         const VkBufferImageCopy copy = {
@@ -237,11 +246,16 @@ void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, VkBuffer frame
                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
         const int32_t x = SDL_max(at.x, 0), y = SDL_max(at.y, 0);
+        const VkBufferImageCopy whole = {
+            .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageOffset = {x, y, 0},
+            .imageExtent = {(uint32_t)at.w, (uint32_t)at.h, 1},
+        };
         const VkImageBlit blit = {
             .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .srcOffsets = {{cx, cy, 0}, {(int32_t)w - cx, (int32_t)h - cy, 1}},
             .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstOffsets = {{x, y, 0}, {x + SDL_min(at.w, ww), y + SDL_min(at.h, wh), 1}},
         };
-        vkCmdBlitImage(cmd, p->source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        if (sharp) vkCmdCopyBufferToImage(cmd, sharp, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &whole);
+        else vkCmdBlitImage(cmd, p->source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                        (int)w > at.w || (int)h > at.h ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);   // smaller than the picture: no dropped rows
     }

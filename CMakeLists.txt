@@ -220,6 +220,10 @@ if(BUILD_TESTS)
         target_link_libraries(saturn_code_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_code COMMAND saturn_code_test)
         # the port build (SATURN_PORT): every sequential opcode, its generated C against the port's interpreter
+        add_executable(saturn_static_test tests/saturn_static_test.cpp)
+        target_include_directories(saturn_static_test PRIVATE recompiler/src)
+        target_link_libraries(saturn_static_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_static COMMAND saturn_static_test)
         add_executable(saturn_emit_port tests/saturn_emit_port.cpp recompiler/src/cpu/m68k/emitter.cpp)
         target_include_directories(saturn_emit_port PRIVATE recompiler/src targets/megadrive/runtime)
         target_link_libraries(saturn_emit_port PRIVATE m0boy_saturn_runtime)
@@ -238,6 +242,12 @@ if(BUILD_TESTS)
         target_link_options(saturn_port_test PRIVATE "-Wl,--allow-multiple-definition")
         target_link_libraries(saturn_port_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_port COMMAND saturn_port_test)
+        # the generated C and its machine code: a translation, no interpreter behind it
+        find_program(OBJDUMP_FOR_TESTS objdump)
+        if(OBJDUMP_FOR_TESTS)
+            add_test(NAME saturn_port_audit COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/saturn_port_audit.py
+                ${CMAKE_CURRENT_BINARY_DIR}/port/port_code_1.c $<TARGET_FILE:saturn_port_test>)
+        endif()
         # the sound 68000: generated C against the interpreter, the state after each instruction
         add_custom_command(OUTPUT sound/port_sound.c
             DEPENDS saturn_emit_port tests/saturn_sound_rows.py
@@ -307,6 +317,8 @@ if(BUILD_TESTS)
         set_tests_properties(saturn_vdp1_gpu_large PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT SATURN_SCALE=3)
         add_test(NAME saturn_vdp1_gpu_wide COMMAND saturn_vdp1_gpu_test 60)
         set_tests_properties(saturn_vdp1_gpu_wide PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SATURN_SCALE=2;SATURN_WIDE=16:9")
+        add_test(NAME saturn_vdp1_gpu_quality COMMAND saturn_vdp1_gpu_test 30)
+        set_tests_properties(saturn_vdp1_gpu_quality PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SATURN_SCALE=auto;SATURN_FILTER=1;SATURN_WIDE=16:9;SATURN_SMOOTH=1")
         add_test(NAME saturn_vdp1_gpu_smooth COMMAND saturn_vdp1_gpu_test 60)
         set_tests_properties(saturn_vdp1_gpu_smooth PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SATURN_SMOOTH=1;SATURN_WIDE=16:9")
     endif()

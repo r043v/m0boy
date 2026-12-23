@@ -145,7 +145,7 @@ static void capture_frames(Player *p, uint64_t frame)
                 bytes[i * 3] = (uint8_t)(dot >> 16); bytes[i * 3 + 1] = (uint8_t)(dot >> 8); bytes[i * 3 + 2] = (uint8_t)dot;
             }
             char path[1024];
-            snprintf(path, sizeof path, "%s-x%u-%u.ppm", prefix, (unsigned)scale, (unsigned)frame);
+            snprintf(path, sizeof path, "%s-x%u-%u.ppm", prefix, saturn_vulkan_shown_scale(p->video), (unsigned)frame);
             capture_write_ppm(path, bytes, w, h);
         }
         free(large);

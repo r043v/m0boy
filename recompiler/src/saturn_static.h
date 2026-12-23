@@ -20,6 +20,7 @@ struct File {
     std::vector<uint8_t> bytes;
     uint32_t base = 0;                 // where it is loaded, 0 unknown
     uint32_t given = 0;                // where the disc says it goes, 0 when it does not
+    uint32_t start = 0;                // its first instruction, when the console jumps there: the first program
     bool rom = false;                  // the BIOS: at 0 and nowhere else
     size_t votes = 0, pointers = 0;    // profile rows and own pointers that agree with it
     std::map<uint32_t, uint64_t> code; // instruction address: hits, 0 when only followed
@@ -54,6 +55,42 @@ inline size_t own_pointers(const File& f, uint32_t base) {
         if (prologue((unsigned)(f.bytes[o] << 8 | f.bytes[o + 1]))) seen.insert(o);
     }
     return seen.size();
+}
+
+// Where a file nobody has seen run is loaded: a program holds pointers to its own functions, and only its true address
+// makes most of them fall on one.  0 when no address stands out.
+inline uint32_t own_base(const File& f) {
+    std::vector<uint32_t> functions;
+    std::set<uint32_t> pointers;
+    unsigned before = 0;
+    for (size_t at = 0; at + 2 <= f.bytes.size(); at += 2) {
+        const unsigned op = f.bytes[at] << 8 | f.bytes[at + 1];
+        if (prologue(op) && !prologue(before)) functions.push_back((uint32_t)at);
+        before = op;
+    }
+    for (size_t at = 0; at + 4 <= f.bytes.size(); at += 2) {
+        const uint32_t to = (uint32_t)f.bytes[at] << 24 | f.bytes[at + 1] << 16 | f.bytes[at + 2] << 8 | f.bytes[at + 3];
+        const uint32_t bank = flat(to) >> 20;
+        if (!(to & 1) && ((to >> 24 & 0xdf) == 0x06 ? bank == 0x60 : (to >> 24 & 0xdf) == 0 && bank == 2)) pointers.insert(flat(to));
+    }
+    if (functions.size() < 8 || functions.size() * pointers.size() > 200000000u) return 0;
+    uint32_t base = 0;
+    size_t best = 0, second = 0;
+    for (const uint32_t bank : {0x06000000u, 0x00200000u}) {
+        std::vector<uint32_t> count((1u << 20) / 4);
+        for (const uint32_t to : pointers) {
+            if (to >> 20 != bank >> 20) continue;
+            for (const uint32_t at : functions) {
+                const uint32_t low = to - bank - at;
+                if (to - bank >= at && !(low & 3) && low + f.bytes.size() <= 1u << 20) count[low / 4]++;
+            }
+        }
+        for (size_t k = 0; k < count.size(); k++) {
+            if (count[k] > best) { second = best; best = count[k]; base = bank + (uint32_t)k * 4; }
+            else second = std::max<size_t>(second, count[k]);
+        }
+    }
+    return best >= 8 && best >= 2 * second ? base : 0;
 }
 
 // What a register holds while a straight run is followed.
@@ -261,6 +298,11 @@ inline std::vector<File> read_disc(const SaturnImage& image) {
         f.name = list[k].path;
         f.bytes.resize(list[k].size);
         if (!saturn_file_read(&image, &list[k], 0, f.bytes.data(), list[k].size)) continue;
+        if (image.count == 2 && image.segments[1].file_offset == (uint64_t)list[k].lba * image.sector_size + image.sector_header) {
+            f.given = f.start = flat(image.segments[1].addr);   // what the header of the disc boots
+            if (f.bytes.size() <= 1u << 20) out.push_back(std::move(f));
+            continue;
+        }
         const SaturnFileKind kind = saturn_file_kind(f.bytes.data(), f.bytes.size());
         if (kind == SATURN_FILE_PRS) {
             std::vector<uint8_t> whole(saturn_prs(f.bytes.data(), f.bytes.size(), nullptr, 0));
@@ -318,6 +360,7 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
         }
         const auto best = std::max_element(votes[k].begin(), votes[k].end(), [](const auto& a, const auto& b) { return a.second < b.second; });
         if (best != votes[k].end() && best->second >= 32) bases.insert(best->first);
+        else if (const uint32_t base = detail::own_base(f)) bases.insert(base);
     }
     // files that share a library agree with the profile at shifted addresses: their own pointers settle it
     std::vector<File> kept;
@@ -357,10 +400,19 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
                     if (!f.code.count(pc)) follow.from(pc, true);
                     f.code[pc] = std::max<uint64_t>(f.code[pc], std::max<uint64_t>(row.hits, 1));
                 }
+                if (f.start) follow.from(f.start, true);
                 if (f.rom) follow.from(flat(f.longword(0)), true);   // the reset
                 drain();
                 for (const auto& [pc, hits] : f.code) f.executed += hits != 0;
                 for (uint32_t at = (f.base + 3) & ~3u; f.holds(at) && f.holds(at + 2); at += 4) follow.guesses.push_back(flat(f.longword(at)));
+                drain();
+                // what a pointer names without a prologue: leaf functions, the states of an object
+                for (uint32_t at = (f.base + 3) & ~3u; f.holds(at) && f.holds(at + 2); at += 4)
+                    if (const uint32_t to = f.longword(at); (to >> 24 & 0xdf) == flat(f.base) >> 24 && !f.code.count(at) && !f.code.count(flat(to))) follow.from(flat(to), false);
+                drain();
+                // functions no pointer names: a prologue nothing else explains, whose whole flow is valid code
+                for (uint32_t at = f.base; f.holds(at); at += 2)
+                    if (!f.code.count(at) && detail::prologue(f.word(at)) && (at == f.base || !detail::prologue(f.word(at - 2)))) follow.guesses.push_back(at);
             }
             for (uint32_t pc : asked) if (f.holds(pc)) follow.from(pc, false);
             drain();

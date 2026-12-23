@@ -2918,6 +2918,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                             "spirv video/shaders/vdp1_shapes.comp saturn_vdp1_shapes_spirv saturn_vdp1_shapes_spirv.h\n"
                             "spirv video/shaders/vdp2.comp saturn_vdp2_spirv saturn_vdp2_spirv.h\n"
                             "spirv video/shaders/capture.comp saturn_capture_spirv saturn_capture_spirv.h\n"
+                            "spirv video/shaders/upscale.comp saturn_upscale_spirv saturn_upscale_spirv.h\n"
                             "def SATURN_HOST_VULKAN=1 SATURN_VULKAN_PRESENT\nlib vulkan\nsrc video/saturn_vulkan.c video/saturn_present.c\nend\n";
             }
         } catch (const fs::filesystem_error& e) {

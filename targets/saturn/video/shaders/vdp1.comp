@@ -14,7 +14,8 @@ layout(std430, binding = 3) readonly buffer SpriteMemory {
 // Erase mode (mode bit 31 of b): replay of the automatic erase window, { slot word offset,
 // rows y0 | y1 << 9 | rotate << 18, columns x0 | x1 << 10 | mode << 31, EWDR fill word }.
 // Bus mode (bits 31 and 30 of b), enlarged picture only: { slot word offset, word offset in `memory` of the frame buffer
-// before the bus wrote it, mode, word offset in `sprites` of the same buffer after }: only the dots that changed.
+// before the bus wrote it, mode, word offset in `sprites` of the same buffer after }: only the dots that changed, or all
+// of them and black margins with bit 29.
 layout(push_constant) uniform Draw { uint wordOffset; uint a; uint b; uint fill; } draw;
 
 const int TILE = 512;
@@ -49,10 +50,12 @@ void eraseRow(uint y, uint x0, uint x1, bool rotate, uint fill)
 void busRow(uint y)
 {
     uint scale = uint(SCALE), line = y / scale * 256u;
+    bool all = (draw.b & 0x20000000u) != 0u;
+    if (all) for (uint x = 0; x < uint(MARGIN) * scale / 2u; ++x) sprites.pixels[draw.wordOffset + y * 256u * scale + x] = 0u;
     for (uint x = uint(MARGIN) * scale; x < 512u * scale; ++x) {
         uint from = x / scale - uint(MARGIN), at = line + from / 2u, dot = from % 2u * 16u;
         uint now = sprites.pixels[draw.fill + at] >> dot & 0xffffu;
-        if (now == (memory.words[draw.a + at] >> dot & 0xffffu)) continue;
+        if (!all && now == (memory.words[draw.a + at] >> dot & 0xffffu)) continue;
         uint to = draw.wordOffset + y * 256u * scale + x / 2u, half16 = x % 2u * 16u;
         sprites.pixels[to] = sprites.pixels[to] & ~(0xffffu << half16) | now << half16;
     }

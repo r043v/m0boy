@@ -7,6 +7,8 @@ layout(constant_id = 0) const int SCALE = 1;
 // Its left and right margins, in VDP1 dots: every x is shifted by MARGIN and a clip that reaches a side of the screen
 // lets the margin through.
 layout(constant_id = 1) const int MARGIN = 0;
+// The enlarged picture again: colours between those of the four nearest texels, instead of square ones.
+layout(constant_id = 2) const int FILTER = 0;
 
 int row;
 int tile;                 // the first column this invocation owns, TILE columns from there
@@ -88,6 +90,34 @@ bool texel(uint mode, uint palette, uint source, uint width, uint x, uint y, out
     endCode = (mode & 128u) == 0u &&
         (format <= 1u ? code == 15u : format <= 4u ? code == 255u : (code & 0xc000u) == 0x4000u);
     return (format <= 4u ? code != 0u : code >= 0x4000u) || (mode & 64u) != 0u;
+}
+
+// The colour of a dot between texels: `near` is the texel under it, `along` where the dot is in it (0 to 1, both ways).
+// Only colours mix: a palette code stays the one of its texel.  Holes and end codes weigh nothing, and the dot is a hole
+// when they are most of it: the outline of a texture gets smooth too.
+bool mixTexels(uint mode, uint palette, uint source, uvec2 size, ivec2 near, vec2 along, inout uint color, bool opaque)
+{
+    uint format = (mode >> 3) & 7u;
+    if (format != 1u && format < 5u) return opaque;
+    vec2 off = along - 0.5;
+    ivec2 far = clamp(near + ivec2(sign(off)), ivec2(0), ivec2(size) - 1);
+    off = abs(off);
+    vec3 sum = vec3(0);
+    float whole = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        ivec2 at = ivec2((k & 1) != 0 ? far.x : near.x, (k & 2) != 0 ? far.y : near.y);
+        float weight = ((k & 1) != 0 ? off.x : 1.0 - off.x) * ((k & 2) != 0 ? off.y : 1.0 - off.y);
+        uint one;
+        bool end;
+        if (!texel(mode, palette, source, size.x, uint(at.x), uint(at.y), one, end) || end) continue;
+        if ((one & 0x8000u) == 0u) return opaque;
+        sum += weight * vec3(one & 31u, one >> 5 & 31u, one >> 10 & 31u);
+        whole += weight;
+    }
+    if (whole < 0.5) return false;
+    uvec3 mixed = uvec3(sum / whole + 0.5);
+    color = 0x8000u | mixed.x | mixed.y << 5 | mixed.z << 10;
+    return true;
 }
 
 // Closed forms of the VDP1 Bresenham walkers of saturn_vdp.c (Saturnus EdgeStepper and DrawLine), checked
@@ -254,6 +284,53 @@ int rowStop(Row r, uint ctrl, uint mode, uint palette, uint source, uint width)
 // The includer gives rowAt(i): makeRow() on the spot, or what an earlier pass kept of it.
 Row rowAt(Quad q, int i, uint ctrl, uint mode, uint height, uvec4 shade);
 
+float cross2(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
+
+// The rows of an enlarged quad that can touch this tile, first and last, without looking at the others: seen from a dot inside
+// a convex quad, the rows pass from one side to the other once.  false: the quad is folded or too thin to tell, all may.
+bool nearRows(Quad q, inout int first, inout int last)
+{
+    vec2 a = vec2(q.a), b = vec2(q.b), c = vec2(q.c), d = vec2(q.d);
+    vec4 turns = vec4(cross2(b - a, c - b), cross2(c - b, d - c), cross2(d - c, a - d), cross2(a - d, b - a));
+    float side = turns.x + turns.y + turns.z + turns.w > 0.0 ? 1.0 : -1.0;
+    if (any(lessThan(turns * side, vec4(0.0))) || side * cross2(c - a, d - b) < 4.0 * float(q.extent)) return false;
+    // what the quad covers of this row
+    float low = 1e9, high = -1e9, y = float(row);
+    vec2 from = d;
+    for (int k = 0; k < 4; ++k) {
+        vec2 to = k == 0 ? a : k == 1 ? b : k == 2 ? c : d;
+        float y0 = min(from.y, to.y), y1 = max(from.y, to.y);
+        if (y0 <= y + 1.0 && y1 >= y - 1.0) {
+            vec2 at = y1 > y0 ? clamp((vec2(y - 1.0, y + 1.0) - from.y) / (to.y - from.y), 0.0, 1.0) : vec2(0.0, 1.0);
+            vec2 x = from.x + (to.x - from.x) * at;
+            low = min(low, min(x.x, x.y));
+            high = max(high, max(x.x, x.y));
+        }
+        from = to;
+    }
+    if (high < float(tile) - 2.0 || low > float(tile + TILE) + 1.0) { last = first - 1; return true; }
+    vec2 p0 = vec2(clamp(float(tile), low, high), y), p1 = vec2(clamp(float(tile + TILE - 1), low, high), y);
+    vec2 downL = (d - a) / float(q.extent), downR = (c - b) / float(q.extent);
+    const float NEAR = 2.0;   // half a dot for each rounding, and the anti-gap dot
+    int end = last + 1, start = first;
+    for (int high2 = end; start < high2;) {
+        int middle = (start + high2) / 2;
+        vec2 left = a + downL * float(middle), way = b + downR * float(middle) - left;
+        if (min(side * cross2(way, p0 - left), side * cross2(way, p1 - left)) > NEAR * length(way)) start = middle + 1;
+        else high2 = middle;
+    }
+    int stop = start;
+    for (int high2 = end; stop < high2;) {
+        int middle = (stop + high2) / 2;
+        vec2 left = a + downL * float(middle), way = b + downR * float(middle) - left;
+        if (max(side * cross2(way, p0 - left), side * cross2(way, p1 - left)) < -NEAR * length(way)) high2 = middle;
+        else stop = middle + 1;
+    }
+    first = start;
+    last = stop - 1;
+    return true;
+}
+
 void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette,
           uint source, uvec2 size, bool textured, uvec4 shade, uint eos)
 {
@@ -269,8 +346,9 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
     // interpolated spans are monotone even for a slanted quadrilateral.
     int direction = d.y >= a.y && c.y >= b.y ? 1 :
                     d.y <= a.y && c.y <= b.y ? -1 : 0;
-    int first = 0;
-    if (direction != 0 && (a.y != d.y || b.y != c.y)) {
+    int first = 0, lastRow = rows - 1;
+    if (nearRows(q, first, lastRow)) direction = 0;
+    else if (direction != 0 && (a.y != d.y || b.y != c.y)) {
         int high = rows;
         while (first < high) {
             int middle = first + (high - first) / 2;
@@ -281,7 +359,7 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
         }
     }
 
-    for (int i = first; i < rows; ++i) {
+    for (int i = first; i <= lastRow; ++i) {
         Row r = rowAt(q, i, ctrl, mode, height, shade);
         ivec2 left = r.left, right = r.right;
         int lowY = min(left.y, right.y), highY = max(left.y, right.y);
@@ -318,6 +396,13 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
         ivec4 to4 = ivec4(flipX ? 0 : last, int(gr) & 31, int(gr >> 5) & 31, int(gr >> 10) & 31);
         if (hss) { from4.x >>= 1; to4.x >>= 1; }
         walkRamps(from4, to4, firstCol, cols);
+        float down = 0.5;   // where this row is in its texel
+        if (FILTER != 0 && textured) {
+            bool flipY = (ctrl & 32u) != 0u;
+            int part = ((2 * i + 1) * int(height) - int(flipY)) % (2 * rows);
+            down = float(part) / float(2 * rows);
+            if (flipY) down = 1.0 - down;
+        }
         // Minor steps taken before this pixel (kj) and including it (kn).
         int span2 = max(2 * span, 1);
         uint before = uint(max(firstCol - 1, 0)) * uint(einc) + uint(max(span - 1, 0));
@@ -352,7 +437,12 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
                 if (!hss && endCode && tx != lastX && r.stop < 0) ++ends;
                 lastX = tx;
                 if (ends == 2u) break;
-                if (endCode || !opaque) continue;
+                if (FILTER != 0 && !hss) {
+                    float across = float(walkRest.x) / float(walkSpan.x);
+                    opaque = mixTexels(mode, palette, source, size, ivec2(tx, ty), vec2(flipX ? 1.0 - across : across, down), color,
+                                       opaque && !endCode);
+                    if (!opaque) continue;
+                } else if (endCode || !opaque) continue;
             }
             if (!visible) continue;
             if (gouraud) color = shadeColor(color, uint(walkAt.y | walkAt.z << 5 | walkAt.w << 10));

@@ -227,18 +227,24 @@ Vulkan. Le rendu logiciel ne couvre pas encore ces effets.
 
 ## Image agrandie : `SATURN_SCALE` (23 décembre 2026)
 
-`SATURN_SCALE=2`, `3` ou `4` fait dessiner à la fenêtre 2, 3 ou 4 points par point Saturn, dans chaque sens ;
-`SATURN_SCALE=window` choisit le facteur d'après la hauteur du bureau. Par défaut : 1, l'image de la console.
+`SATURN_SCALE=2` à `8` fait dessiner à la fenêtre 2 à 8 points par point Saturn, dans chaque sens ;
+`SATURN_SCALE=window` choisit le facteur d'après la hauteur du bureau, `SATURN_SCALE=auto` le change en cours de jeu
+d'après la charge du GPU (voir « Qualité maximale »). Par défaut : 1, l'image de la console.
 
 - **Ce qui gagne en finesse** : les polygones et les lignes de texture du VDP1, le tramage, les fonds agrandis ou tournés
-  du VDP2 (défilement, zoom, RBG). Les textures gardent leurs texels carrés. Les fenêtres, tables de lignes et mosaïques
+  du VDP2 (défilement, zoom, RBG). Les textures gardent leurs texels carrés, sauf avec
+  `SATURN_FILTER=1`. Les fenêtres, tables de lignes et mosaïques
   restent au point de la console.
 - **La machine ne voit rien** : chaque lot est dessiné deux fois, dans le tampon d'image exact du VDP1, que le SH‑2
   relit, et dans une copie agrandie, pour l'œil seulement. Ce que le bus écrit dans le tampon est reporté point par point.
 - **Mêmes shaders** : `SCALE` est une constante de spécialisation ; à 1, le code et les pixels ne changent pas. Un quad
   va du début de son premier point à la fin de son dernier, donc deux voisins restent jointifs.
 - L'option fait passer le dessin du VDP1 au GPU (`DEEPEEL_SATURN_VDP1_VULKAN=1`) ; sans Vulkan elle est sans effet.
-- **Lots bornés** : un pilote réinitialise un GPU occupé trop longtemps par un même envoi. `LARGE_COST` coupe les lots en conséquence.
+- **Lots bornés** : un pilote réinitialise un GPU occupé trop longtemps par un même envoi. `large_cost()` estime le prix de
+  chaque forme (ses points, et pour un quad croisé ou replié toutes ses lignes) et coupe les lots en conséquence.
+- **Lignes proches** : dans un quad convexe, une tuile de 8 × 8 points trouve par dichotomie les seules lignes de texture qui
+  la touchent (`nearRows()`, `vdp1_draw.glsl`) au lieu de les parcourir toutes. Même code à ×1, donc couvert par les tests
+  d'égalité avec le tracé logiciel. Les formes trop fines, croisées ou repliées gardent le parcours complet.
 - **Tests** : `saturn_vdp1_gpu_large` (×3) vérifie rectangles, effacements et écritures du bus dans l'image agrandie, et
   que l'image exacte reste celle du tracé logiciel.
 - **Coût** (NiGHTS, 6 000 premières trames du film, fenêtre cachée sans limiteur, Radeon intégrée, observations de
@@ -248,10 +254,45 @@ Vulkan. Le rendu logiciel ne couvre pas encore ces effets.
   Les listes aléatoires se dessinent 7 fois plus vite à ×2.
 - Avec `DEEPEEL_SATURN_CAPTURE_FRAMES`, l'image agrandie est écrite dans `prefix-xN-NNN.ppm`.
 
+## Qualité maximale : `SATURN_QUALITY=max` (23 décembre 2026)
+
+`SATURN_QUALITY=max` allume tout ce qui suit d'un coup ; chaque option posée à part l'emporte.
+
+| Option | Avec `max` | Effet |
+|---|---|---|
+| `SATURN_SCALE` | `auto` | de ×1 à ×8, selon ce que la scène coûte au GPU |
+| `SATURN_WIDE` | `window` | les marges prennent la forme du bureau |
+| `SATURN_FILTER` | `1` | les textures du VDP1 sont mélangées entre texels voisins |
+| `SATURN_SMOOTH` | `1` | 60 images par seconde, une trame de latence (`SATURN_SMOOTH=0` pour s'en passer) |
+| `SATURN_UPSCALE` | `1` | l'image est agrandie à la taille de la fenêtre le long de ses contours |
+
+- **Facteur automatique** (`follow_load()`) : le temps GPU est mesuré toutes les 20 trames. Deux mesures de suite au-dessus
+  de 80 % d'une trame font baisser d'un cran, de deux au-dessus de 160 %. La hausse est un essai d'un cran : on n'extrapole
+  pas, car un GPU peu chargé baisse son horloge et paraît plus lent. Un essai raté double l'attente avant le suivant.
+  Il ne dépasse pas 2 points dessinés par point de la fenêtre : au-delà, le travail ne se verrait pas.
+  Le facteur ne change qu'au début d'une image du VDP1 ; ce qu'elle contenait est repris de l'image exacte.
+- **Dernière passe** (`shaders/upscale.comp`) : noyau de 4 × 4 pixels, allongé dans le sens du contour, borné aux quatre
+  pixels voisins (pas de halo). Tout se fait sur le GPU, à chaque image, sans texture préparée. Elle ne sert que si l'image
+  est agrandie et tient dans la fenêtre ; sinon la copie simple d'avant revient.
+- L'état de la machine et les pixels que le SH‑2 relit ne changent pas.
+- **Test** : `saturn_vdp1_gpu_quality` change de facteur à chaque image, avec filtre, image large et images intermédiaires.
+- Reste à faire : les fonds du VDP2 ne sont pas filtrés entre texels ; les sommets du VDP1 restent sur la grille de la console.
+
+Mesures (NiGHTS, fenêtre cachée de 640 × 480 sans limiteur, Radeon intégrée, observations de l'outil) :
+
+| Essai | Avant `nearRows()` | Après |
+|---|---|---|
+| ×2, 2 001 trames, dessin sur le GPU | 4,56 s | 3,55 s |
+| ×4, 2 001 trames, dessin sur le GPU | 15,6 s | 10,4 s |
+
+Sur 4 001 trames : ×4 fixe, 47,7 s avec ou sans la dernière passe, qui n'agit pas ici car l'image dépasse la fenêtre ;
+`auto`, 38,7 s (103 images par seconde), entre ×2 et ×4 dans les scènes de jeu. Prix de la passe en Vulkan logiciel, à ×1 :
+environ 1 ms par trame.
+
 ## Image large : `SATURN_WIDE` (23 décembre 2026)
 
 `SATURN_WIDE=16:9` montre 58 points de plus de chaque côté d'une image de 352 ; un nombre seul donne les points voulus,
-au plus 80 (le tampon du VDP1 a 512 colonnes). Se combine avec `SATURN_SCALE`. Par défaut : 0, l'image de la console.
+`window` les tire de la forme du bureau, au plus 80 (le tampon du VDP1 a 512 colonnes). Se combine avec `SATURN_SCALE`. Par défaut : 0, l'image de la console.
 
 - **La machine reste exacte** : comme pour l'image agrandie, seule la copie faite pour l'œil a des marges. `MARGIN` est
   une constante de spécialisation des mêmes shaders ; à 0, rien ne change.
