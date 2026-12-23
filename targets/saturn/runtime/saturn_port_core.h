@@ -238,9 +238,14 @@ void port_call(Saturn *s, SaturnCpu *c) { if (P_LEFT >= 0 && !s->interp_only) po
 /* What a unit of the budget lasts, in 1/256 cycle: the generated code charges the instructions alone, the console also
  * waits for its bus and its cache.  SATURN_PORT_PACE=percent; the host does the same work whatever it is. */
 static uint32_t port_pace = 256, port_unpace = 256;
+/* SATURN_PORT_BUS=1: an access to the video and sound memories lasts what their bus takes (the costs of sh2.c). */
+static int port_bus;
+static inline void port_charge(Saturn *s, unsigned cost) { if (port_bus) s->port.left -= (int32_t)cost; }
 
 static void port_pace_init(void)
 {
+    const char *bus = getenv("SATURN_PORT_BUS");
+    port_bus = bus && *bus == '1';
     const char *v = getenv("SATURN_PORT_PACE");
     const unsigned percent = v ? (unsigned)strtoul(v, NULL, 10) : 0;
     if (percent < 100 || percent > 1000) return;
@@ -304,8 +309,8 @@ uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
     const uint32_t p = saturn_bus_address(addr);
     const uint32_t masked = p & ~(uint32_t)(width - 1u);
     const uint8_t *plain = port_plain(s, masked, width);
-    if (plain) return port_big(plain, width);
-    if (masked - SATURN_VDP2 <= sizeof s->state.vdp2 - width) return port_big(s->state.vdp2 + (masked - SATURN_VDP2), width);
+    if (plain) { port_charge(s, bbus_read_cost(masked)); return port_big(plain, width); }
+    if (masked - SATURN_VDP2 <= sizeof s->state.vdp2 - width) { port_charge(s, bbus_read_cost(masked)); return port_big(s->state.vdp2 + (masked - SATURN_VDP2), width); }
     if (addr >> 29 == 6 || addr >> 29 == 4) {   /* the cache data array, used as work memory */
         uint32_t v = 0;
         direct_cache_read(s, addr & ~(width - 1u), width, &v);
@@ -329,9 +334,10 @@ void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     port_n.slow_writes++;
     const uint32_t p = saturn_bus_address(addr) & ~(uint32_t)(width - 1u);
     uint8_t *plain = port_plain(s, p, width);
-    if (plain) { port_put(plain, width, value); return; }
+    if (plain) { port_charge(s, bbus_write_wait(p, width)); port_put(plain, width, value); return; }
     if (addr >> 29 == 6 || addr >> 29 == 4) { direct_cache_write(s, addr & ~(width - 1u), width, value); return; }
     if (p - SATURN_VDP2 < sizeof s->state.vdp2 || p - 0x05f00000u < sizeof s->state.cram) {   /* no device to bring up to date */
+        port_charge(s, bbus_write_wait(p, width));
         for (unsigned i = 0; i < width; i++) saturn_poke(s, p + i, (uint8_t)(value >> 8 * (width - 1 - i)));
         return;
     }

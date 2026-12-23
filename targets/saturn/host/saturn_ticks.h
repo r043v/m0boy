@@ -12,9 +12,13 @@
  *                          Out of these turns (loads, menus, films) no rule tells which frame reads the pad: each press is
  *                          tried on the next few frames, in copies of the process that run ahead, and stays where the
  *                          page of the time then looks most like the reference (SATURN_TICK_VERBOSE=1 shows it)
- *                          A scene may also end sooner here: when the reference moves the stick on the last frames of one, a
- *                          copy looks ahead for its end, and its positions are counted back from there; likewise for a
- *                          press around the end of a load, a pair of many frames
+ *                          A scene may also end sooner or later here: when the pad of the reference changes on the last
+ *                          frames of one, a copy looks ahead for its end, and these frames are counted back from there;
+ *                          likewise for a press around the end of a load, a pair of many frames
+ *                          How long a scene sets up before its first turn may differ by a frame, and that turn is then
+ *                          played before or after the game has read the pad: the last byte of a pad record holds both
+ *                          SH-2s for so many times TICK_STALL cycles, tried like a press on the second frame of a scene.
+ *                          A movie made of the pads of the log keeps it
  *   SATURN_TICK_LOG=file   one TickRecord per frame, after it ran
  *   SATURN_TICK_PADS=file  the TickRecords of the run the movie is synchronous with: its pads are given by game time.
  *                          "tick" is then the index of the pair in that run */
@@ -27,11 +31,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { TICK_PAGES = 512, TICK_NEAR = 256, TICK_AHEAD = 512,
-       TICK_TRIES = 24, TICK_TRIAL = 60, TICK_EARLY = 2, TICK_STALE = 16,
-       TICK_LAST = 8, TICK_LOOK = 16,     /* the last frames of a scene; how far to look for its end */
-       TICK_LONG = 32 };                  /* frames of a pair that is a load */
-/* a press: places tried, frames of a trial, frames it may come early, late */   /* work RAM by 4 KB; bytes around the time; pairs searched */
+enum { TICK_PAGES = 512, TICK_NEAR = 256, TICK_AHEAD = 512,   /* work RAM by 4 KB; bytes around the time; pairs searched */
+       TICK_TRIES = 24, TICK_TRIAL = 60, TICK_EARLY = 2, TICK_STALE = 16,   /* a press: places tried, frames of a trial, frames it may come early, late */
+       TICK_LAST = 32, TICK_LOOK = 48,    /* the last frames of a scene; how far to look for its end */
+       TICK_NEAR_END = 8, TICK_NEAR_LOOK = 16,   /* the same for a load */
+       TICK_LONG = 32,                    /* frames of a pair that is a load */
+       TICK_STALL = 20000 };              /* cycles, about 1/24 of a frame */
 typedef struct {
     uint32_t frame, tick, sub;    /* the frame that ran, the pairs seen after it, frames since the last one began */
     uint8_t pad[8];               /* the pad record the frame was given */
@@ -60,8 +65,11 @@ typedef struct {
     TickPress held;               /* the one placed by trials: the frame of this run it begins on */
     uint32_t held_until;          /* the reference shows it up to here: not to be given twice */
     uint32_t frame;               /* of this run */
-    int trial;
-    uint32_t look, leave, leave_at;   /* next frame to look ahead on; the frame that ends the scene, here (0: not known) and there */
+    int trial;                    /* a copy of the process: 1 tries a press, 2 looks for the end of the scene */
+    uint32_t look, looked;        /* next and last frame to look ahead on */
+    uint32_t stall;               /* of the coming frame */
+    int entered;                  /* the last frame began a scene */
+    uint32_t leave, leave_at;     /* the frame that ends the scene, here (0: not within TICK_LOOK of `looked`) and there (0: nothing to count back) */
     uint32_t wait, over, over_tick;   /* the same for a load, the pair over_tick: next look, the frame that ends it (0: not known) */
 } Ticks;
 
@@ -141,6 +149,7 @@ static inline int ticks_open(Ticks *t, const Saturn *s)
 /* The pad of the coming frame: the reference's, as many frames after the pair began.  A press of the few frames skipped
  * when this run is ahead is given late, not lost. */
 static uint32_t ticks_place(Ticks *t, Saturn *s, const TickPress *e);
+static void ticks_settle(Ticks *t, Saturn *s);
 static void ticks_look(Ticks *t, Saturn *s);
 static int ticks_near_end(Ticks *t, Saturn *s, const TickPress *e);
 
@@ -159,19 +168,26 @@ static inline int ticks_pad(Ticks *t, Saturn *s, uint8_t pad[8])
     const int regular = t->turning && t->turns[t->at_turn].frames <= 2 && t->at_turn + 1 < t->turn_count;
     if (regular)
         at = t->age ? t->turns[t->at_turn + 1].first : t->turns[t->at_turn].first + t->turns[t->at_turn].frames - 1;
+    if (t->turns && !t->trial && t->entered) { t->entered = 0; ticks_settle(t, s); }
     if (t->turns && !t->trial && t->frame >= t->look) ticks_look(t, s);
+    int counted = 0;   /* from the end of the scene: exact, a press need not come early */
+    if (t->leave_at) {
+        const uint32_t last = t->leave ? t->leave : t->looked + TICK_LOOK;   /* the scene lasts at least until then */
+        const uint32_t left = last > t->frame ? last - t->frame : 0;
+        const uint32_t back = t->leave_at > left ? t->leave_at - left : 0;
+        /* turns that agree to a frame or two are in step already */
+        if ((t->leave ? t->frame <= last : back < at) && !(regular && back <= at + 2 && at <= back + 2)) at = back, counted = t->leave != 0;
+    }
     memcpy(pad, t->pads[at], 8);
-    /* the axes only: the presses have their own places */
-    if (t->leave && t->frame <= t->leave && t->leave_at - (t->leave - t->frame) > at) memcpy(pad + 2, t->pads[t->leave_at - (t->leave - t->frame)] + 2, 6);
     if (t->turns) {
         while (t->press_next < t->presses && t->press[t->press_next].first + TICK_STALE < at) t->press_next++;
         const TickPress *e = t->press + t->press_next;
-        if (t->press_next < t->presses && t->frame >= t->held.first + t->held.frames && (regular ? e->first <= at : e->first <= at + TICK_EARLY || (!t->trial && ticks_near_end(t, s, e)))) {
+        if (t->press_next < t->presses && t->frame >= t->held.first + t->held.frames && (regular ? e->first <= at : e->first <= at + (counted ? 0 : TICK_EARLY) || (!t->trial && ticks_near_end(t, s, e)))) {
             t->press_next++;
-            if (!(regular && e->first == at) && !t->trial) {
+            if (!(regular && e->first == at) && t->trial != 1) {
                 t->held = *e;
                 t->held_until = e->first + e->frames;
-                t->held.first = t->frame + ticks_place(t, s, e);
+                t->held.first = t->frame + (t->trial ? 0 : ticks_place(t, s, e));   /* the copy that looks for the end gives it too: it may be the cause */
             }
         }
         if (at < t->held_until) for (unsigned k = 0; k < 2; k++) pad[k] &= (uint8_t)~t->held.bits[k];
@@ -214,6 +230,9 @@ static inline void ticks_after(Ticks *t, const Saturn *s, const uint8_t pad[8])
     t->sub++;
     if (t->pads && p.scene != t->now.scene) {
         t->shift = 0;
+        t->leave = t->leave_at = 0;
+        t->look = t->frame;
+        t->entered = 1;
         const uint32_t from = t->tick, stop = t->pairs - from < TICK_AHEAD ? t->pairs : from + TICK_AHEAD;
         for (uint32_t i = from + 1; i < stop; i++)
             if (t->pair[i].scene == p.scene && t->pair[i - 1].scene != p.scene) { t->shift = (uint16_t)(t->pair[i].time - p.time); break; }
@@ -258,6 +277,8 @@ static inline void ticks_after(Ticks *t, const Saturn *s, const uint8_t pad[8])
     fwrite(&r, sizeof r, 1, t->log);
 }
 
+static inline void ticks_stall(Saturn *s, const uint8_t record[8]) { s->bus_halt += record[7] * (uint32_t)TICK_STALL; }
+
 /* One frame of the movie; 0: it stops here. */
 static inline int ticks_frame(Ticks *t, Saturn *s, uint8_t record[8], uint32_t *steps)
 {
@@ -265,6 +286,8 @@ static inline int ticks_frame(Ticks *t, Saturn *s, uint8_t record[8], uint32_t *
     if (!ticks_pad(t, s, record)) return 0;
     // what deepeel's set_input writes for a 3D control pad: the mask on port 1, the four axes in the order the
     // INTBACK report carries them (X, Y, R, L)
+    if (t->stall) { record[7] = (uint8_t)t->stall; t->stall = 0; }
+    ticks_stall(s, record);
     s->state.pad[0] = (uint16_t)(record[0] | record[1] << 8);
     s->state.pad[1] = 0;
     s->state.pad3d_enabled = 1;
@@ -275,18 +298,19 @@ static inline int ticks_frame(Ticks *t, Saturn *s, uint8_t record[8], uint32_t *
     return 1;
 }
 
-/* Whether the scene ends within the coming frames, when the reference moves the stick on the last ones of its own. */
+/* Whether the scene ends within the coming frames, when the pad of the reference changes on the last ones of its own. */
 static void ticks_look(Ticks *t, Saturn *s)
 {
     t->look = t->frame + TICK_LOOK / 2;
-    t->leave = 0;
+    t->looked = t->frame;
+    t->leave = t->leave_at = 0;
     const uint32_t stop = t->pairs - t->tick < 2 * TICK_AHEAD ? t->pairs : t->tick + 2 * TICK_AHEAD;
     uint32_t i = t->tick, moves = 0;
     if (t->pair[i].scene != t->now.scene) return;
     while (i < stop && t->pair[i].scene == t->now.scene) i++;
     if (i == stop) return;
     const uint32_t end = t->pair[i].first - 1;   /* the frame that showed the next scene */
-    for (uint32_t k = end > TICK_LAST ? end - TICK_LAST + 1 : 1; k <= end; k++) moves |= (uint32_t)memcmp(t->pads[k - 1] + 2, t->pads[k] + 2, 6);
+    for (uint32_t k = end > TICK_LAST ? end - TICK_LAST + 1 : 1; k <= end; k++) moves |= (uint32_t)memcmp(t->pads[k - 1], t->pads[k], 8);
     if (!moves) return;
     int ends[2];
     fflush(NULL);
@@ -295,7 +319,7 @@ static void ticks_look(Ticks *t, Saturn *s)
     if (child < 0) abort();
     if (!child) {
         uint32_t n = 0, steps = 0;
-        t->trial = 1;
+        t->trial = 2;
         t->log = NULL;
         const uint8_t scene = t->now.scene;
         for (uint32_t k = 0; k < TICK_LOOK && !n; k++) {
@@ -310,9 +334,10 @@ static void ticks_look(Ticks *t, Saturn *s)
     if (read(ends[0], &n, sizeof n) != sizeof n) n = 0;
     close(ends[0]);
     waitpid(child, NULL, 0);
-    if (!n || n > TICK_LOOK) return;
-    t->leave = t->frame + n - 1;
+    if (n > TICK_LOOK) return;   /* another scene than there */
     t->leave_at = end;
+    if (!n) return;
+    t->leave = t->frame + n - 1;
     t->look = t->leave + 1;
     if (getenv("SATURN_TICK_VERBOSE")) fprintf(stderr, "ticks: scene %02x ends on frame %" PRIu32 ", %" PRIu32 " in the reference\n", t->now.scene, t->leave + 1, end + 1);
 }
@@ -321,10 +346,10 @@ static void ticks_look(Ticks *t, Saturn *s)
 static int ticks_near_end(Ticks *t, Saturn *s, const TickPress *e)
 {
     const uint32_t tick = t->tick, end = t->pair[tick + 1].first;
-    if (tick + 1 >= t->pairs || end - t->pair[tick].first < TICK_LONG || e->first + TICK_LAST < end || e->first > end + TICK_LAST) return 0;
+    if (tick + 1 >= t->pairs || end - t->pair[tick].first < TICK_LONG || e->first + TICK_NEAR_END < end || e->first > end + TICK_NEAR_END) return 0;
     if (t->over_tick != tick) t->over = 0, t->over_tick = tick, t->wait = t->frame;
     if (!t->over && t->frame >= t->wait) {
-        t->wait = t->frame + TICK_LOOK / 2;
+        t->wait = t->frame + TICK_NEAR_LOOK / 2;
         int ends[2];
         fflush(NULL);
         if (pipe(ends)) abort();
@@ -334,7 +359,7 @@ static int ticks_near_end(Ticks *t, Saturn *s, const TickPress *e)
             uint32_t n = 0, steps = 0;
             t->trial = 1;
             t->log = NULL;
-            for (uint32_t k = 0; k < TICK_LOOK && !n; k++) {
+            for (uint32_t k = 0; k < TICK_NEAR_LOOK && !n; k++) {
                 uint8_t record[8] = {0};
                 if (!ticks_frame(t, s, record, &steps)) break;
                 if (t->tick != tick) n = k + 1;
@@ -371,8 +396,8 @@ static uint32_t ticks_distance(Ticks *t, Saturn *s)
     return sum;
 }
 
-/* The frame, from the coming one, on which a press leaves the game closest to the reference. */
-static uint32_t ticks_place(Ticks *t, Saturn *s, const TickPress *e)
+/* The best of TICK_TRIES copies: a press `i` frames after the coming one, or without a press a wait of i/8 frame. */
+static uint32_t ticks_best(Ticks *t, Saturn *s, const TickPress *e)
 {
     int pipes[TICK_TRIES];
     pid_t child[TICK_TRIES];
@@ -384,7 +409,8 @@ static uint32_t ticks_place(Ticks *t, Saturn *s, const TickPress *e)
         if (!(child[i] = fork())) {
             t->trial = 1;
             t->log = NULL;
-            t->held.first = t->frame + i;
+            if (e) t->held.first = t->frame + i;
+            else t->stall = 3 * i;
             const uint32_t d = ticks_distance(t, s);
             _exit(write(ends[1], &d, sizeof d) != sizeof d);
         }
@@ -398,13 +424,21 @@ static uint32_t ticks_place(Ticks *t, Saturn *s, const TickPress *e)
         waitpid(child[i], NULL, 0);
         if (score[i] < score[best]) best = i;
     }
+    if (!e && score[best] > score[0] - score[0] / 8) best = 0;   /* no wait for a small gain */
     if (getenv("SATURN_TICK_VERBOSE")) {
-        fprintf(stderr, "ticks: press %02x%02x of frame %" PRIu32 ": frame %" PRIu32 "+%" PRIu32 " (", e->bits[0], e->bits[1], e->first + 1, t->frame + 1, best);
+        if (e) fprintf(stderr, "ticks: press %02x%02x of frame %" PRIu32 ": frame %" PRIu32 "+%" PRIu32 " (", e->bits[0], e->bits[1], e->first + 1, t->frame + 1, best);
+        else fprintf(stderr, "ticks: wait before frame %" PRIu32 ": %" PRIu32 "/8 frame (", t->frame + 1, best);
         for (uint32_t i = 0; i < TICK_TRIES; i++) fprintf(stderr, "%s%" PRIu32, i ? " " : "", score[i]);
         fprintf(stderr, ")\n");
     }
     return best;
 }
+
+/* The frame, from the coming one, on which a press leaves the game closest to the reference. */
+static uint32_t ticks_place(Ticks *t, Saturn *s, const TickPress *e) { return ticks_best(t, s, e); }
+
+/* The wait that makes the scene end at the same point of a turn as in the reference. */
+static void ticks_settle(Ticks *t, Saturn *s) { t->stall = 3 * ticks_best(t, s, NULL); }
 
 static inline void ticks_close(Ticks *t)
 {

@@ -6,6 +6,7 @@
 #endif
 #include "saturn_vdp.h"
 #include "saturn_devices.h"
+#include "saturn_ticks.h"
 #ifdef SATURN_HOST_VULKAN
 #include "saturn_vulkan.h"
 #endif
@@ -307,6 +308,7 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
                 s->state.pad[1] = 0;
                 s->state.pad3d_enabled = 1;
                 memcpy(s->state.pad3d_axes, r + 2, 4);
+                ticks_stall(s, r);
             } else {
                 fprintf(stderr, "pad timeline ended at frame %llu\n", (unsigned long long)s->state.frame);
                 fclose(timeline);
