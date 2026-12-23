@@ -7,17 +7,29 @@ static int clamp_i(int v, int lo, int hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 
-/* Public TL attenuation table (ST-077 Table 4.18), Q16 multipliers for
-   TL bits 0..7. */
+/* TL to a Q16 gain: the products of the public attenuation table (ST-077 Table 4.18), whose Q16 factors for TL
+   bits 0..7 are 62758, 60080, 55093, 46341, 32768, 16384, 4096 and 256, each product cut to 16 bits. */
 static int tl_apply(int sample, unsigned tl)
 {
-    static const uint32_t mul[8] = {
-        62758u, 60080u, 55093u, 46341u, 32768u, 16384u, 4096u, 256u
+    static const uint32_t gain[256] = {
+        65536u, 62758u, 60080u, 57533u, 55093u, 52757u, 50506u, 48365u, 46341u, 44376u, 42483u, 40682u, 38956u, 37304u, 35713u, 34199u,
+        32768u, 31379u, 30040u, 28766u, 27546u, 26378u, 25253u, 24182u, 23170u, 22188u, 21241u, 20341u, 19478u, 18652u, 17856u, 17099u,
+        16384u, 15689u, 15020u, 14383u, 13773u, 13189u, 12626u, 12091u, 11585u, 11094u, 10620u, 10170u, 9739u, 9326u, 8928u, 8549u,
+        8192u, 7844u, 7510u, 7191u, 6886u, 6594u, 6313u, 6045u, 5792u, 5547u, 5310u, 5085u, 4869u, 4663u, 4464u, 4274u,
+        4096u, 3922u, 3755u, 3595u, 3443u, 3297u, 3156u, 3022u, 2896u, 2773u, 2655u, 2542u, 2434u, 2331u, 2232u, 2137u,
+        2048u, 1961u, 1877u, 1797u, 1721u, 1648u, 1578u, 1511u, 1448u, 1386u, 1327u, 1271u, 1217u, 1165u, 1116u, 1068u,
+        1024u, 980u, 938u, 898u, 860u, 824u, 789u, 755u, 724u, 693u, 663u, 635u, 608u, 582u, 558u, 534u,
+        512u, 490u, 469u, 449u, 430u, 412u, 394u, 377u, 362u, 346u, 331u, 317u, 304u, 291u, 279u, 267u,
+        256u, 245u, 234u, 224u, 215u, 206u, 197u, 188u, 181u, 173u, 165u, 158u, 152u, 145u, 139u, 133u,
+        128u, 122u, 117u, 112u, 107u, 103u, 98u, 94u, 90u, 86u, 82u, 79u, 76u, 72u, 69u, 66u,
+        64u, 61u, 58u, 56u, 53u, 51u, 49u, 47u, 45u, 43u, 41u, 39u, 38u, 36u, 34u, 33u,
+        32u, 30u, 29u, 28u, 26u, 25u, 24u, 23u, 22u, 21u, 20u, 19u, 19u, 18u, 17u, 16u,
+        16u, 15u, 14u, 14u, 13u, 12u, 12u, 11u, 11u, 10u, 10u, 9u, 9u, 9u, 8u, 8u,
+        8u, 7u, 7u, 7u, 6u, 6u, 6u, 5u, 5u, 5u, 5u, 4u, 4u, 4u, 4u, 4u,
+        4u, 3u, 3u, 3u, 3u, 3u, 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 2u,
+        2u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u,
     };
-    uint32_t g = 65536u;
-    for (unsigned i = 0; i < 8u; i++)
-        if (tl & (1u << i)) g = (g * mul[i]) >> 16;
-    return (int)(((int64_t)sample * g) >> 16);
+    return (int)(((int64_t)sample * gain[tl & 0xffu]) >> 16);
 }
 
 /* 10-bit EG attenuation to linear gain: 64 steps per 6 dB (HLE scale). */
@@ -200,18 +212,50 @@ static int pcm_at(Saturn *s, unsigned sa, unsigned lsa, unsigned lea,
     return value;
 }
 
-static int source_pcm(Saturn *s, unsigned n, const uint8_t *sl, unsigned sa,
-                      unsigned lsa, unsigned lea, unsigned lpctl, unsigned pcm8,
-                      unsigned sbctl, unsigned mdl, unsigned mdxsl, unsigned mdysl,
-                      const int16_t *old_last, const int16_t *old_prev,
-                      uint32_t phase, unsigned *out_idx)
+/* The registers of a slot decoded, kept until they change: a pure function of their bytes, so no part of the machine
+   state. */
+typedef struct {
+    uint8_t bytes[20], valid;
+    uint8_t sbctl, ssctl, lpctl, pcm8, eghold, ar, sdir, tl, mdl, mdxsl, mdysl, lfore, plfows, plfos, alfows, alfos;
+    unsigned sa, lsa, lea;
+    uint32_t lfo_inc, inc, dl;                      /* dl: the level that ends decay 1, Q12 */
+    uint32_t attack, decay1, decay2, release;       /* envelope steps, Q12 */
+} SlotRegs;
+
+static void slot_decode(SlotRegs *r, const uint8_t *sl)
+{
+    memcpy(r->bytes, sl, sizeof r->bytes);
+    r->valid = 1;
+    const uint32_t w0 = (uint32_t)sl[0] << 8 | sl[1], w8 = (uint32_t)sl[8] << 8 | sl[9], w10 = (uint32_t)sl[10] << 8 | sl[11];
+    const uint32_t w14 = (uint32_t)sl[14] << 8 | sl[15], w12 = (uint32_t)sl[0x12] << 8 | sl[0x13];
+    const unsigned krs = (w10 >> 10) & 0xfu, fns = ((unsigned)(sl[0x10] & 3u) << 8) | sl[0x11];
+    int oct = (int)((sl[0x10] >> 3) & 0xfu);
+    if (oct >= 8) oct -= 16;
+    r->sbctl = (w0 >> 9) & 3u; r->ssctl = (w0 >> 7) & 3u; r->lpctl = (w0 >> 5) & 3u; r->pcm8 = (w0 >> 4) & 1u;
+    r->sa = ((w0 & 0xfu) << 16) | ((uint32_t)sl[2] << 8) | sl[3];
+    r->lsa = ((unsigned)sl[4] << 8) | sl[5];
+    r->lea = ((unsigned)sl[6] << 8) | sl[7];
+    r->eghold = (w8 >> 5) & 1u; r->ar = w8 & 0x1fu;
+    r->attack = eg_step_q12(eg_rate_index(w8 & 0x1fu, krs, oct, fns));
+    r->decay1 = eg_step_q12(eg_rate_index((w8 >> 6) & 0x1fu, krs, oct, fns));
+    r->decay2 = (w8 >> 11) & 0x1fu ? eg_step_q12(eg_rate_index((w8 >> 11) & 0x1fu, krs, oct, fns)) : 0u;
+    r->release = eg_step_q12(eg_rate_index(w10 & 0x1fu, krs, oct, fns));
+    r->dl = (uint32_t)(((w10 >> 5) & 0x1fu) << 5) << 12;
+    r->sdir = sl[12] & 1u; r->tl = sl[13];
+    r->mdl = (w14 >> 12) & 0xfu; r->mdxsl = (w14 >> 6) & 0x3fu; r->mdysl = w14 & 0x3fu;
+    r->lfore = (w12 >> 15) & 1u; r->lfo_inc = lfo_phase_inc((w12 >> 10) & 0x1fu);
+    r->plfows = (w12 >> 8) & 3u; r->plfos = (w12 >> 5) & 7u; r->alfows = (w12 >> 3) & 3u; r->alfos = w12 & 7u;
+    r->inc = oct >= 0 ? (1024u + fns) << oct : (1024u + fns) >> -oct;
+}
+
+static inline int source_pcm(Saturn *s, unsigned n, const SlotRegs *r, const int16_t *old_last, const int16_t *old_prev, uint32_t phase)
 {
     int64_t read_phase = (int64_t)phase;
-    if (mdl >= 5u) {
-        const int xd = sous_read(mdxsl, n, old_last, old_prev);
-        const int yd = sous_read(mdysl, n, old_last, old_prev);
+    if (r->mdl >= 5u) {
+        const int xd = sous_read(r->mdxsl, n, old_last, old_prev);
+        const int yd = sous_read(r->mdysl, n, old_last, old_prev);
         const int zd = (xd + yd) / 2;
-        const uint32_t shift = 32u << (mdl - 5u);
+        const uint32_t shift = 32u << (r->mdl - 5u);
         /* ZD*shift/32768 samples, converted to the 1/1024 phase units
            with the fractional part kept for linear interpolation. */
         read_phase += ((int64_t)zd * (int64_t)shift) >> 5;
@@ -219,14 +263,30 @@ static int source_pcm(Saturn *s, unsigned n, const uint8_t *sl, unsigned sa,
     if (read_phase < 0) read_phase = 0;
     const int64_t idx = read_phase >> 10;
     const unsigned frac = (unsigned)(read_phase & 0x3ff);
-    const int a = pcm_at(s, sa, lsa, lea, lpctl, pcm8, sbctl, idx);
-    const int b = pcm_at(s, sa, lsa, lea, lpctl, pcm8, sbctl, idx + 1);
-    if (out_idx) *out_idx = (unsigned)idx;
+    int a, b;
+    /* both samples before the end or the loop: no bound applies */
+    if (!r->lea || idx + 1 < (int64_t)r->lea) {
+        const uint8_t *const ram = s->state.sound;
+        const uint32_t at = r->sa + (uint32_t)idx * (r->pcm8 ? 1u : 2u);
+        if (r->pcm8) {
+            const uint8_t flip = (uint8_t)((r->sbctl & 1u ? 0x7fu : 0u) ^ (r->sbctl & 2u ? 0x80u : 0u));
+            a = (int)(int8_t)(ram[at & 0x7ffffu] ^ flip) * 256;
+            b = (int)(int8_t)(ram[(at + 1u) & 0x7ffffu] ^ flip) * 256;
+        } else {
+            const uint16_t flip = (uint16_t)((r->sbctl & 1u ? 0x7fffu : 0u) ^ (r->sbctl & 2u ? 0x8000u : 0u));
+            a = (int)(int16_t)((uint16_t)(ram[at & 0x7ffffu] << 8 | ram[(at + 1u) & 0x7ffffu]) ^ flip);
+            b = (int)(int16_t)((uint16_t)(ram[(at + 2u) & 0x7ffffu] << 8 | ram[(at + 3u) & 0x7ffffu]) ^ flip);
+        }
+    } else {
+        a = pcm_at(s, r->sa, r->lsa, r->lea, r->lpctl, r->pcm8, r->sbctl, idx);
+        b = pcm_at(s, r->sa, r->lsa, r->lea, r->lpctl, r->pcm8, r->sbctl, idx + 1);
+    }
     return (int)(((int64_t)a * (1024 - (int64_t)frac) + (int64_t)b * frac) >> 10);
 }
 
 void saturn_scsp_sound_sample(void *saturn)
 {
+    static _Thread_local SlotRegs decoded[32];
     Saturn *s = saturn;
     if (!s) return;
     int16_t old_last[32], old_prev[32];
@@ -237,6 +297,7 @@ void saturn_scsp_sound_sample(void *saturn)
 
     for (unsigned n = 0; n < 32u; n++) {
         SaturnScspSlot *st = &s->state.scsp_snd.slot[n];
+        if (!st->active && !(s->state.snd.slot_on >> n & 1u) && !(st->sample | st->hist_last | st->hist_prev)) continue;
         const int requested = (s->state.snd.slot_on >> n) & 1u;
         if (requested && !st->active) {
             /* HLE synthesis writes slot_on directly; start the slot lazily. */
@@ -252,45 +313,15 @@ void saturn_scsp_sound_sample(void *saturn)
         }
 
         const uint8_t *sl = s->state.scsp + n * 0x20u;
-        const uint32_t w0 = (uint32_t)sl[0] << 8 | sl[1];
-        const uint32_t w8 = (uint32_t)sl[8] << 8 | sl[9];
-        const uint32_t w10 = (uint32_t)sl[10] << 8 | sl[11];
-        const uint32_t w14 = (uint32_t)sl[14] << 8 | sl[15];
-        const unsigned sbctl = (w0 >> 9) & 3u;
-        const unsigned ssctl = (w0 >> 7) & 3u;
-        const unsigned lpctl = (w0 >> 5) & 3u;
-        const unsigned pcm8 = (w0 >> 4) & 1u;
-        const unsigned sa = ((w0 & 0xfu) << 16) | ((uint32_t)sl[2] << 8) | sl[3];
-        const unsigned lsa = ((unsigned)sl[4] << 8) | sl[5];
-        const unsigned lea = ((unsigned)sl[6] << 8) | sl[7];
-        const unsigned d2r = (w8 >> 11) & 0x1fu;
-        const unsigned d1r = (w8 >> 6) & 0x1fu;
-        const unsigned eghold = (w8 >> 5) & 1u;
-        const unsigned ar = w8 & 0x1fu;
-        const unsigned krs = (w10 >> 10) & 0xfu;
-        const unsigned dl = (w10 >> 5) & 0x1fu;
-        const unsigned rr = w10 & 0x1fu;
-        const unsigned sdir = sl[12] & 1u;
-        const unsigned tl = sl[13];
-        const unsigned mdl = (w14 >> 12) & 0xfu;
-        const unsigned mdxsl = (w14 >> 6) & 0x3fu;
-        const unsigned mdysl = w14 & 0x3fu;
-        const uint32_t w12 = (uint32_t)sl[0x12] << 8 | sl[0x13];
-        const unsigned lfore = (w12 >> 15) & 1u;
-        const unsigned lfof = (w12 >> 10) & 0x1fu;
-        const unsigned plfows = (w12 >> 8) & 3u;
-        const unsigned plfos = (w12 >> 5) & 7u;
-        const unsigned alfows = (w12 >> 3) & 3u;
-        const unsigned alfos = w12 & 7u;
-        int oct = (int)((sl[0x10] >> 3) & 0xfu);
-        if (oct >= 8) oct -= 16;
-        const unsigned fns = ((unsigned)(sl[0x10] & 3u) << 8) | sl[0x11];
+        SlotRegs *const r = &decoded[n];
+        if (!r->valid || memcmp(r->bytes, sl, sizeof r->bytes)) slot_decode(r, sl);
+        const unsigned lpctl = r->lpctl, lsa = r->lsa, lea = r->lea, ssctl = r->ssctl, sdir = r->sdir;
 
         /* Slot LFO: optional LFORE reset, phase accumulator and waveforms. */
-        if (lfore) {
+        if (r->lfore) {
             st->lfo_phase = 0;
         } else {
-            st->lfo_phase += lfo_phase_inc(lfof);
+            st->lfo_phase += r->lfo_inc;
         }
         {
             uint16_t l = st->lfo_noise;
@@ -298,43 +329,38 @@ void saturn_scsp_sound_sample(void *saturn)
             if (!l) l = (uint16_t)(0x5a5au ^ (n * 0x9e37u));
             st->lfo_noise = l;
         }
-        st->lfo_am = lfo_am_wave(alfows, st->lfo_phase, st->lfo_noise);
-        st->lfo_pm = lfo_pm_wave(plfows, st->lfo_phase, st->lfo_noise);
+        st->lfo_am = lfo_am_wave(r->alfows, st->lfo_phase, st->lfo_noise);
+        st->lfo_pm = lfo_pm_wave(r->plfows, st->lfo_phase, st->lfo_noise);
 
         /* Envelope generator update: attack -> decay1 -> decay2 -> release. */
         uint32_t eg_total = ((uint32_t)st->eg_atten << 12) | st->eg_frac;
         if (st->eg_state == SCSP_EG_ATTACK) {
-            if (eghold) {
+            if (r->eghold) {
                 if (st->eg_hold) st->eg_hold--;
                 else st->eg_state = SCSP_EG_DECAY1;
                 eg_total = 0;
             } else {
-                const uint32_t step = eg_step_q12(eg_rate_index(ar, krs, oct, fns));
+                const uint32_t step = r->attack;
                 if (step) {
                     eg_total = eg_total > step ? eg_total - step : 0;
-                    if (eg_total == 0) {
-                        if (eghold) st->eg_hold = (uint16_t)((ar + 1u) * 128u);
-                        else st->eg_state = SCSP_EG_DECAY1;
-                    }
+                    if (eg_total == 0) st->eg_state = SCSP_EG_DECAY1;
                 }
             }
         } else if (st->eg_state == SCSP_EG_DECAY1) {
-            const uint32_t step = eg_step_q12(eg_rate_index(d1r, krs, oct, fns));
-            const uint32_t target = (uint32_t)(dl << 5) << 12;
+            const uint32_t step = r->decay1;
+            const uint32_t target = r->dl;
             if (step) {
                 eg_total += step;
                 if (eg_total > target) eg_total = target;
             }
             if (eg_total >= target) st->eg_state = SCSP_EG_DECAY2;
         } else if (st->eg_state == SCSP_EG_DECAY2) {
-            if (d2r) {
-                const uint32_t step = eg_step_q12(eg_rate_index(d2r, krs, oct, fns));
-                eg_total += step;
+            if (r->decay2) {
+                eg_total += r->decay2;
                 if (eg_total > (0x3ffu << 12)) eg_total = 0x3ffu << 12;
             }
         } else if (st->eg_state == SCSP_EG_RELEASE) {
-            const uint32_t step = eg_step_q12(eg_rate_index(rr, krs, oct, fns));
-            eg_total += step;
+            eg_total += r->release;
             if (eg_total >= (0x3ffu << 12)) {
                 st->eg_atten = 0x3ffu;
                 st->eg_frac = 0;
@@ -346,11 +372,8 @@ void saturn_scsp_sound_sample(void *saturn)
         st->eg_frac = (uint16_t)(eg_total & 0xfffu);
 
         int value = 0;
-        if ((ssctl == 0u || sdir) && ssctl == 0u) {
-            unsigned idx = 0;
-            value = source_pcm(s, n, sl, sa, lsa, lea, lpctl, pcm8, sbctl,
-                               mdl, mdxsl, mdysl, old_last, old_prev,
-                               s->state.snd.slot_pos[n], &idx);
+        if (ssctl == 0u) {
+            value = source_pcm(s, n, r, old_last, old_prev, s->state.snd.slot_pos[n]);
         } else if (ssctl == 1u) {
             uint16_t l = st->noise;
             l = (uint16_t)((l >> 1) ^ ((l & 1u) ? 0xb400u : 0u));
@@ -362,10 +385,10 @@ void saturn_scsp_sound_sample(void *saturn)
         }
 
         if (!sdir) {
-            value = tl_apply(value, tl);
+            value = tl_apply(value, r->tl);
             unsigned atten = st->eg_atten;
-            if (alfos) {
-                const unsigned add = ((unsigned)st->lfo_am * alfo_steps[alfos]) >> 8;
+            if (r->alfos) {
+                const unsigned add = ((unsigned)st->lfo_am * alfo_steps[r->alfos]) >> 8;
                 atten += add;
                 if (atten > 0x3ffu) atten = 0x3ffu;
             }
@@ -378,10 +401,9 @@ void saturn_scsp_sound_sample(void *saturn)
         st->hist_last = st->sample;
 
         /* Phase generator advance and loop control. */
-        const uint32_t base = 1024u + fns;
-        uint32_t inc = oct >= 0 ? base << oct : base >> -oct;
-        if (plfos) {
-            const int64_t delta = ((int64_t)inc * (int64_t)st->lfo_pm * plfo_q16[plfos]) >> 23;
+        uint32_t inc = r->inc;
+        if (r->plfos) {
+            const int64_t delta = ((int64_t)inc * (int64_t)st->lfo_pm * plfo_q16[r->plfos]) >> 23;
             const int64_t mod = (int64_t)inc + delta;
             inc = mod > 0 ? (uint32_t)mod : 1u;
         }

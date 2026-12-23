@@ -1,6 +1,6 @@
 /* The compiled sound 68000 (recompiler/src/saturn_sound.h) against the interpreter: every row of saturn_sound_rows.py
  * from several register states, one instruction at a time; registers, time and memory must agree.  Then a patched
- * instruction must be refused, and code run in long slices must agree too. */
+ * instruction must be refused. */
 #include "saturn_m68k_native.h"
 #include <stdio.h>
 #include <stdlib.h>
