@@ -48,6 +48,20 @@ static int drive_fast(void)
     return v;
 }
 
+// SATURN_CD_SPEED=2..64: a data sector, a seek and the end of a read take that many times less.  Music keeps its speed.
+// The original drive (1) unless asked: a recorded movie only holds with it.
+static unsigned faster(uint64_t cycles)
+{
+    static unsigned speed;
+    if (!speed) {
+        const char *text = getenv("SATURN_CD_SPEED");
+        const long asked = text ? atol(text) : 1;
+        speed = asked < 1 ? 1u : asked > 64 ? 64u : (unsigned)asked;
+    }
+    if (speed == 1u || !cycles) return (unsigned)cycles;
+    return cycles > speed ? (unsigned)(cycles / speed) : 1u;
+}
+
 static uint16_t reg_get(const Saturn *s, unsigned reg)
 {
     return (uint16_t)(s->state.cd[reg] << 8 | s->state.cd[reg + 1]);
@@ -300,6 +314,16 @@ static unsigned sector_cycles(const Saturn *s)
     return cd_clocks(s, 75264u);   // 44100*256/150 CD clocks: a fixed time, so fewer SH-2 cycles on the 26.87 MHz 320-dot clock
 }
 
+// How long the pickup stays on a sector: 150 a second for data, 75 for music, 150 while it waits in place.
+static unsigned pickup_period(const Saturn *s)
+{
+    const SaturnCd *cd = &s->state.cdb;
+    if (!cd->pend_count) return sector_cycles(s);
+    if (fad_is_audio(s, cd->pend_fad)) return sector_cycles(s) * 2u;
+    // A game that lets sectors pile up plays a movie: full buffers before it starts would hang it (NiGHTS, from 8 times on).
+    return cd->buf_count < SATURN_CD_BUFFER / 4u ? faster(sector_cycles(s)) : sector_cycles(s);
+}
+
 // Hardware model (default): the Sega Saturn Overview Manual (3.6, table 3.10) specifies the average access
 // time from PLAY command accepted to PLAY status for a 1/3-stroke seek -- 15:00:00 to 35:00:00, i.e. 20
 // minutes of disc, 90000 sectors at 75 sectors/s -- as 500 ms or less at double speed.  The pickup travel is
@@ -407,13 +431,13 @@ static void stream_fill(Saturn *s, int paced)
     cd->status = ST_PLAY;
     cd->end_efls = cd->pend_file;
     cd->pend_file = 0;
-    cd->end_detect_cycles = drive_fast() ? 0u : cd_clocks(s, 17712u);
-    cd->end_pause_cycles = drive_fast() ? 0u : 2u * cd_clocks(s, 187065u);
+    cd->end_detect_cycles = drive_fast() ? 0u : faster(cd_clocks(s, 17712u));
+    cd->end_pause_cycles = drive_fast() ? 0u : faster(2u * cd_clocks(s, 187065u));
     // Saturnus rereads the end sector on every pickup tick, even
     // after a buffered transfer. The third short report raises PEND.
     if (paced && routed && seek_is_reference(s) && cd->spin) {
         cd->end_efls |= END_SECTOR_REPORTS;
-        cd->end_pause_cycles = cd->end_detect_cycles + 2u * sector_cycles(s);
+        cd->end_pause_cycles = cd->end_detect_cycles + faster(2u * sector_cycles(s));
     }
     if (!cd->end_detect_cycles) {
         cd->status = ST_BUSY;
@@ -426,10 +450,10 @@ static void stream_fill(Saturn *s, int paced)
 static void abort_play_end(Saturn *s)
 {
     SaturnCd *cd = &s->state.cdb;
-    const unsigned detect = cd_clocks(s, 17712u), busy = 2u * cd_clocks(s, 187065u);
+    const unsigned detect = faster(cd_clocks(s, 17712u)), busy = faster(2u * cd_clocks(s, 187065u));
     unsigned elapsed;                                          // since the last sector was delivered
     if (cd->end_detect_cycles) elapsed = detect - cd->end_detect_cycles;
-    else if (cd->end_efls & END_SECTOR_REPORTS) elapsed = detect + 2u * sector_cycles(s) - cd->end_pause_cycles;
+    else if (cd->end_efls & END_SECTOR_REPORTS) elapsed = detect + faster(2u * sector_cycles(s)) - cd->end_pause_cycles;
     else if (cd->end_pause_cycles) elapsed = detect + busy - cd->end_pause_cycles;
     else return;
     const unsigned period = sector_cycles(s);
@@ -452,7 +476,7 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     cd->seek_cycles = 0;
     cd->end_detect_cycles = 0; cd->end_pause_cycles = 0; cd->end_efls = 0;   // a new stream replaces a play end that has not landed yet
     if (!count) { cd->hirq |= HIRQ_PEND | (file ? HIRQ_EFLS : 0u); cd->play_end = fad; cd->status = ST_PAUSE; return; }
-    cd->seek_cycles = drive_fast() ? 0 : seek_time(s, old_fad, fad);
+    cd->seek_cycles = drive_fast() ? 0 : faster(seek_time(s, old_fad, fad));
     if (cd->seek_cycles && seek_is_reference(s) && fad_is_audio(s, fad))
         cd->report_cycles = cd_clocks(s, 187065u);
     if (spin_model()) cd->spin = 1;
@@ -463,7 +487,7 @@ static void stream_begin(Saturn *s, uint32_t fad, uint32_t count, int file)
     // stroke model has only a total access time, split here as its first third.
     if (cd->seek_cycles)
         cd->pace_acc = seek_is_reference(s)
-            ? (unsigned)(256000ull * sector_cycles(s) / (44100u * 256u / 150u))
+            ? faster(256000ull * sector_cycles(s) / (44100u * 256u / 150u))
             : cd->seek_cycles / 3u;
     if (getenv("SATURN_CD_TRACE2")) fprintf(stderr, "rd begin f%u fad=%x n=%u file=%d seek=%u pc=%08x pr=%08x\n", (unsigned)s->state.frame, fad, count, file, cd->seek_cycles, s->sh->cpu.pc, s->sh->cpu.pr);
 }
@@ -615,12 +639,12 @@ static void file_system(Saturn *s, unsigned op, uint16_t cr1, uint16_t cr2, uint
         uint32_t pickup = cd->fad;
         cd->dir_cycles = 0;
         if (!cd->root_cached) {
-            cd->dir_cycles = seek_time(s, pickup, FAD_ORIGIN + 16);
+            cd->dir_cycles = faster(seek_time(s, pickup, FAD_ORIGIN + 16));
             pickup = FAD_ORIGIN + 17;
         }
         const uint32_t sectors = size / SECTOR_USER + (size % SECTOR_USER != 0);
-        cd->dir_cycles += seek_time(s, pickup, lba + FAD_ORIGIN);
-        if (sectors > 1) cd->dir_cycles += (uint64_t)(sectors - 1) * sector_cycles(s);
+        cd->dir_cycles += faster(seek_time(s, pickup, lba + FAD_ORIGIN));
+        if (sectors > 1) cd->dir_cycles += faster((uint64_t)(sectors - 1) * sector_cycles(s));
         cd->dir_lba = lba; cd->dir_size = size;
         cd->dir_end_fad = lba + FAD_ORIGIN + sectors;
         cd->dir_seek_fad = cd->root_cached ? lba + FAD_ORIGIN : FAD_ORIGIN + 16;
@@ -986,7 +1010,7 @@ unsigned saturn_cd_deadline(const Saturn *s)
     // The streamed sector's period, the one the advance loop delivers on (a CD-DA sector lasts two data sectors): a
     // deadline shorter than the time left would end every batch until the sector is due.
     else if (cd->pend_count || cd->spin) {
-        const unsigned period = sector_cycles(s) * (cd->pend_count && fad_is_audio(s, cd->pend_fad) ? 2u : 1u);
+        const unsigned period = pickup_period(s);
         d = cd->pace_acc < period ? period - cd->pace_acc : 1;
     }
     if (cd->report_cycles && cd->report_cycles < d) d = cd->report_cycles;
@@ -1121,7 +1145,7 @@ static __attribute__((noinline)) void cd_advance_events(Saturn *s, unsigned cycl
     else if (cd->pend_count && !cd->seek_cycles) {   // 150 data sectors/s, 75 CD-DA audio sectors/s
         cd->pace_acc += credit;
         for (;;) {
-            const unsigned period = sector_cycles(s) * (fad_is_audio(s, cd->pend_fad) ? 2u : 1u);
+            const unsigned period = pickup_period(s);
             if (!cd->pend_count || cd->pace_acc < period) break;
             cd->pace_acc -= period;
             const uint32_t held = cd->pend_fad;
@@ -1180,7 +1204,7 @@ void saturn_cd_advance(Saturn *s, unsigned cycles)
 #define LATER(x) ((x) - 1u >= cycles)   /* idle (0 wraps) or expiring after this tick */
     // Streaming (sectors pending, no seek): until the pace accumulator reaches the sector period a tick only adds to it.
     // the streamed period, as the delivery loop and the deadline count it (a CD-DA sector lasts two data sectors)
-    const unsigned stream_period = sector_cycles(s) * (cd->pend_count && fad_is_audio(s, cd->pend_fad) ? 2u : 1u);
+    const unsigned stream_period = pickup_period(s);
     const unsigned stream = cd->pend_count && !cd->seek_cycles && !unpaced(s);
     if ((cd->pend_count ? stream && cd->pace_acc + cycles < stream_period : (!cd->seek_cycles && (!cd->spin || cd->pace_acc + cycles < sector_cycles(s)))) && LATER(cd->spin_wait) && LATER(cd->auth_seek_cycles) && LATER(cd->auth_cycles) && LATER(cd->startup_cycles) &&
         LATER(cd->report_cycles) && LATER(cd->end_detect_cycles) && LATER(cd->end_pause_cycles) && LATER(cd->dir_seek_cycles) &&

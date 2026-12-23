@@ -44,6 +44,22 @@ L'outil demande la bibliothèque zstd du système ; il se construit par CMake, p
 
 NiGHTS (observations de l'outil) : ≈ 540 Mo à l'origine, 169 Mo avec Opus, 396 Mo sans perte au niveau 9.
 
+## Options du lecteur
+
+Variables d'environnement, combinables ; sans elles, le jeu est celui d'origine.
+
+| Variable | Effet |
+|---|---|
+| `SATURN_SCALE=2`, `3`, `4` ou `window` | image redessinée à cette taille (`VIDEO.fr.md`) |
+| `SATURN_WIDE=16:9` | image plus large, si la recompilation a reçu les retouches du jeu (`games/*.edits`) |
+| `SATURN_SMOOTH=1` | 60 images par seconde à l'écran, une trame de latence |
+| `SATURN_CD_SPEED=2` à `64` | lecteur CD plus rapide : secteurs de données, déplacements et fins de lecture |
+
+`SATURN_CD_SPEED` laisse la musique à sa vitesse. Il ne joue que tant que moins de 50 des 200 secteurs du tampon attendent :
+au-delà, le jeu lit une vidéo et le débit d'origine revient. Sans cette limite, NiGHTS restait bloqué au début de sa vidéo
+d'introduction à partir de 8 fois. Observation, écran titre jusqu'au premier niveau : 483 trames à l'origine, 437 à ×4,
+427 à ×16 ; le reste de l'attente ne vient pas du lecteur. Un film enregistré ne tient qu'avec la vitesse d'origine.
+
 ## Limites
 
 - Sous Linux, l'exécutable a encore besoin de SDL2, de Vulkan et de libopus, liées dynamiquement.

@@ -251,6 +251,12 @@ if(BUILD_TESTS)
     add_executable(saturn_mix_test tests/saturn_mix_test.c)
     target_link_libraries(saturn_mix_test PRIVATE m0boy_saturn_runtime)
     add_test(NAME saturn_mix COMMAND saturn_mix_test)
+    # the drive as it was, then SATURN_CD_SPEED=8
+    add_executable(saturn_cd_speed_test tests/saturn_cd_speed_test.c)
+    target_link_libraries(saturn_cd_speed_test PRIVATE m0boy_saturn_runtime)
+    add_test(NAME saturn_cd_speed_1 COMMAND saturn_cd_speed_test 1)
+    add_test(NAME saturn_cd_speed_8 COMMAND saturn_cd_speed_test 8)
+    set_tests_properties(saturn_cd_speed_8 PROPERTIES ENVIRONMENT SATURN_CD_SPEED=8)
     # the voices rendered by blocks against one sample at a time
     add_executable(saturn_voice_test tests/saturn_voice_test.c)
     target_link_libraries(saturn_voice_test PRIVATE m0boy_saturn_runtime)
