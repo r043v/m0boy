@@ -1727,7 +1727,7 @@ Le runtime Neo Geo utilisait `MD_FIXED_MULTIPLY_TIMING` (54 cycles fixes pour
 MULU/MULS, le tableau 68000 de MAME) pour toutes ses exécutions. Le MC68000
 consomme `38+2n` cycles (manuel Motorola, section 8 ; `n` = bits à 1 de la
 source pour MULU, transitions 01/10 de la source<<1 pour MULS), soit 38 à 70.
-Le champ `MdFull.mul_fixed` garde les 54 clocks pour rejouer un film enregistré
+Le champ `NgMain.mul_fixed` garde les 54 clocks pour rejouer un film enregistré
 sur un cœur dérivé de MAME, et `NG_MAME_ALU_TIMING=1` l'active ; sans lui, le
 multiplicateur suit le matériel. Les opérations de bit sur registre de données
 (6/8/10/8, +4 en immédiat) et les temps d'adressage effective concordent déjà
@@ -1739,7 +1739,7 @@ Deux écarts d'émulateur ont été isolés dans le profil de compatibilité MAM
 sans changer le défaut matériel du runtime :
 
 - DIVU/DIVS : la table 68000 de MAME les fixe à 140/158 clocks ; le MC68000
-  exécute son microcode variable. `MdFull.mul_fixed` (déjà utilisé pour
+  exécute son microcode variable. `NgMain.mul_fixed` (déjà utilisé pour
   MULU/MULS) sélectionne aussi ces valeurs fixes.
 - uPD4990A TP : après la commande 7 (4096 Hz), le BIOS rejoué par MAME observe
   encore une impulsion à 1 Hz sans front à l'écriture. Sans cela, notre BIOS

@@ -1,5 +1,5 @@
 #include "neogeo_bios_hle.h"
-#include "neogeo_native.h"   /* md_spend, md_rd32, the trace handled flag */
+#include "neogeo_m68k.h"   /* the 68000 and its times */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -881,12 +881,10 @@ int ng_bios_hle_active(const NgMachine *m)
  * machine's own timing table (m68k_time.h) with the machine's opcodes; the
  * differential run is the ground truth. */
 
-#include "../../megadrive/runtime/md_m68k_time.h"
-
-/* Charge one emulated instruction exactly like md_full_execute would. */
+/* Charge one emulated instruction exactly like m68k_execute would. */
 static int o_trace(void) { static int f = -1; if (f < 0) f = getenv("NG_HLE_OPS") != NULL; return f; }
-#define O(op) do { cycles += md_m68k_cycles(op); instructions += 1; \
-    if (o_trace()) fprintf(stderr, "NGHLEO cyc+%u total=%u op=%04x\n", md_m68k_cycles(op), cycles, (unsigned)(op)); } while (0)
+#define O(op) do { cycles += m68k_cycles(op); instructions += 1; \
+    if (o_trace()) fprintf(stderr, "NGHLEO cyc+%u total=%u op=%04x\n", m68k_cycles(op), cycles, (unsigned)(op)); } while (0)
 #define BR(n) do { cycles += (n); instructions += 1; \
     if (o_trace()) fprintf(stderr, "NGHLEO cyc+%u total=%u op=br\n", (unsigned)(n), cycles); } while (0)
 #define MOVEM(op, n) do { O(op); cycles += (n) * 8u; } while (0)
@@ -2218,8 +2216,8 @@ static void service_int2(NgMachine *m)
     ng_bios_hle_video_write(m, 12, 2);  /* move.w #$2,$3C000C */
     ng_bios_hle_video_write(m, 6, 0x4000);
     ng_bios_hle_work(m,
-        md_m68k_cycles(0x4EF9) + md_m68k_cycles(0x33FC) + md_m68k_cycles(0x33FC) +
-        md_m68k_cycles(0x4E73), 4);
+        m68k_cycles(0x4EF9) + m68k_cycles(0x33FC) + m68k_cycles(0x33FC) +
+        m68k_cycles(0x4E73), 4);
     ng_bios_hle_rte(m);
 }
 
@@ -2239,7 +2237,7 @@ static int service(NgMachine *m, const Hook *hk)
     case H_INT1: service_int1(m); return 1;
     case H_INT2: service_int2(m); return 1;
     case H_SYSIO: {
-        unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;   /* jmp abs.l */
+        unsigned cycles = m68k_cycles(0x4EF9), instructions = 1;   /* jmp abs.l */
         {
             uint32_t dd[8], aa[8];
             ng_bios_hle_regs(m, dd, aa);
@@ -2315,7 +2313,7 @@ static int service(NgMachine *m, const Hook *hk)
         break;
     case H_CREDIT_CHECK: {
         /* $C00450 -> $C117CE: coin/credit check against the BCD counters */
-        unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;
+        unsigned cycles = m68k_cycles(0x4EF9), instructions = 1;
         uint8_t *w = s->wram, *k = s->sram;
         uint32_t dd[8], aa[8];
         unsigned d0;
@@ -2413,7 +2411,7 @@ static int service(NgMachine *m, const Hook *hk)
     case H_CARD: {
         /* $C00468 -> $C1334C: memory-card status probe.  The no-card path
          * ($380000 status bits set) just records the status bytes. */
-        unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;   /* jmp */
+        unsigned cycles = m68k_cycles(0x4EF9), instructions = 1;   /* jmp */
         uint8_t *w = s->wram;
         uint32_t d[8], a[8];
         ng_bios_hle_regs(m, d, a);
@@ -2448,7 +2446,7 @@ static int service(NgMachine *m, const Hook *hk)
         break;
     }
     case H_MESS_OUT: {
-        unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;
+        unsigned cycles = m68k_cycles(0x4EF9), instructions = 1;
         bios_mess_out(m, &cycles, &instructions);
         /* $C1871E ends with its own rts, already charged by bios_mess_out */
         ng_bios_hle_work(m, cycles, instructions);
@@ -2462,7 +2460,7 @@ static int service(NgMachine *m, const Hook *hk)
          * nothing to scan or latch here.  The register residue is part of the
          * contract: the routine leaves a5=$10F300, a4=$C18402, a2=$380001 and
          * d0 = $300001 & 4 behind. */
-        unsigned cycles = md_m68k_cycles(0x4EF9), instructions = 1;   /* jmp abs.l */
+        unsigned cycles = m68k_cycles(0x4EF9), instructions = 1;   /* jmp abs.l */
         uint8_t *w = s->wram;
         uint32_t d[8], a[8];
         ng_bios_hle_regs(m, d, a);
@@ -2486,11 +2484,11 @@ static int service(NgMachine *m, const Hook *hk)
         break;                                  /* common return pops game_ret */
     }
     case H_FIX_CLEAR:   /* $C004C2: jmp $C1835E, run the guest fill */
-        ng_bios_hle_work(m, md_m68k_cycles(0x4EF9), 1);
+        ng_bios_hle_work(m, m68k_cycles(0x4EF9), 1);
         ng_set_pc(m, 0xc1835e);
         return 1;
     case H_LSP_1ST:     /* $C004C8: jmp $C1839A, run the guest fills */
-        ng_bios_hle_work(m, md_m68k_cycles(0x4EF9), 1);
+        ng_bios_hle_work(m, m68k_cycles(0x4EF9), 1);
         ng_set_pc(m, 0xc1839a);
         return 1;
     case H_RETURN:
@@ -2498,7 +2496,7 @@ static int service(NgMachine *m, const Hook *hk)
          * let the CPU run the reimplemented hand-off in the synthetic BIOS;
          * it busy-waits for the VBlank IRQ, so it crosses the frame boundary
          * exactly like the real routine.  Do not pop the stack here. */
-        ng_bios_hle_work(m, md_m68k_cycles(0x4EF9), 1);
+        ng_bios_hle_work(m, m68k_cycles(0x4EF9), 1);
         /* The synthetic image transcribes the handler for request 0 (the
          * attract/launch path that ends at `jmp $122`) and request 2 (the
          * menu selection).  Request 0 relaunches with d0=0: the cartridge

@@ -487,22 +487,12 @@ void m68k_step_interp(M68kMachine *m) {
 #else
     const uint8_t handled = 0;
 #endif
-#ifdef M68K_NATIVE_STEP
-    if (!handled && M68K_NATIVE_STEP(m, pc, op)) {
-        ++m->native_hits;
-        --m->fallback_hits;
-    } else if (!handled)
-#endif
-        if (!handled) m68k_execute(m, op);
+    if (!handled) m68k_execute(m, op);
 #ifdef M68K_TRACE
     if (M68K_TRACE.end) M68K_TRACE.end(M68K_TRACE.user, m, pc, m->pc);
 #endif
-    if (m->branch_at) {                       /* a chain ended on a backward branch */
-        if (m->wait_ram && !m->wait.length) m68k_wait_branch(m, m->branch_at);
-        m->branch_at = 0;
-    } else if (!m->chained && m->wait_ram && !m->wait.length && (op & 0xf000u) == 0x6000u && m->pc <= pc && pc - m->pc < 48u)
+    if (m->wait_ram && !m->wait.length && (op & 0xf000u) == 0x6000u && m->pc <= pc && pc - m->pc < 48u)
         m68k_wait_branch(m, pc);
-    m->chained = 0;
 #ifdef M68K_ROM
     /* An idle loop's test just ran: spend the rest of the spin at once, as
      * the recompiled loop does (m68k_idle_loop). */

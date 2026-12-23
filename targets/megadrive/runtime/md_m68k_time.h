@@ -2,9 +2,6 @@
  * runtime (targets/m68k/runtime/m68k_time.h).  deepeel includes this file. */
 #ifndef M0BOY_MD_M68K_TIME_H
 #define M0BOY_MD_M68K_TIME_H
-#if defined(MD_FIXED_REGISTER_BIT_TIMING) && !defined(M68K_FIXED_BIT_TIME)
-#define M68K_FIXED_BIT_TIME
-#endif
 #if __has_include("m68k_time.h")
 #include "m68k_time.h"
 #else

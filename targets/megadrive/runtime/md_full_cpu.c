@@ -47,13 +47,9 @@ static inline void md_seen(MdFull *m, uint32_t pc) {
     }
 }
 #define M68K_SEEN md_seen
-#define M68K_ADJUST(m, op, c) ((m)->mul_fixed && ((op) & 0xf1f8u) == 0x5048u ? 4u : (c))   /* MAME ALU profile: ADDQ.W #n,An costs 4, not the manual's 8 */
 #define M68K_ROM md_rom
 #define M68K_ROM_SIZE md_rom_size
 #define M68K_IDLE_RAM 0xff0000u
-#ifdef MD_NATIVE_BUS_STEP
-#define M68K_NATIVE_STEP MD_NATIVE_BUS_STEP
-#endif
 #if __has_include("m68k_interp.h")   /* a generated project: every file in one directory */
 #include "m68k_interp.h"
 #else
@@ -213,27 +209,3 @@ uint32_t md_full_hash(const MdFull *m) {
     for (unsigned i = 0; i < 4; ++i) h = (h ^ ((m->pc >> (i * 8)) & 255u)) * 16777619u;
     return h;
 }
-
-#ifdef MD_EXT_BUS
-void md_full_ext_reset(MdFull *m) {
-    m->fault = 0; m->stopped = 0;
-    m->sr = 0x2700; m->usp = 0;
-    m->a[7] = m68k_rd32(m, 0); m->pc = m68k_rd32(m, 4);
-}
-
-/* The interrupt is taken between instructions at the level the bus reports; time is counted in m->cycles. */
-void md_full_ext_run(MdFull *m, uint32_t cycles) {
-    const uint32_t end = m->cycles + cycles;
-    while ((int32_t)(end - m->cycles) > 0 && !m->fault) {
-        const unsigned level = m->ext_level ? m->ext_level(m->ext_user) : 0;
-        if (level && level > ((m->sr >> 8) & 7u)) {
-            m68k_interrupt(m, level);
-            if (m->ext_ack) m->ext_ack(m->ext_user, level);
-            continue;
-        }
-        if (m->stopped) { m->frame_cycles += end - m->cycles; m->cycles = end; break; }
-        m->slice_limit = m->frame_cycles + (end - m->cycles);
-        md_full_step_interp(m);
-    }
-}
-#endif

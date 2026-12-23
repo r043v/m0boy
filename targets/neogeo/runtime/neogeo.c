@@ -14,7 +14,7 @@
 struct NgMachine {
     NgRoms rom;
     NgState state;
-    MdFull main;
+    NgMain main;
     z80_t sound;
     NgObserve observe;
     NgPcm pcm;
@@ -43,9 +43,6 @@ struct NgMachine {
     uint8_t lut_shadow, lut_init;
     uint32_t picture[2][NG_WIDTH * NG_HEIGHT];
 };
-
-void ng_md_reset(MdFull *cpu);
-void ng_md_run(MdFull *cpu, uint32_t cycles);
 
 enum { VBLANK_RELOAD = 240 * NG_LINE_CYCLES + 573,
        VBLANK_IRQ = 240 * NG_LINE_CYCLES + 29, WATCHDOG = 1622015, VBLANK_IRQ_LATENCY = 20 };
@@ -99,21 +96,6 @@ NgDomain ng_sound_rom(const NgMachine *m, uint16_t a, uint32_t *offset)
 }
 
 #ifdef NG_NATIVE
-int ng_native_main_mapped(const MdFull *cpu, uint32_t pc)
-{
-    uint32_t offset;
-    const NgDomain domain = ng_main_rom(cpu->ext_user, pc, &offset);
-    switch (domain) {
-    case NG_P:
-        return pc < 0x100000 ? offset == pc : offset == pc - 0x100000;
-    case NG_BIOS:
-        /* the HLE BIOS is a synthetic ROM: the code compiled from the real BIOS image must not run over it */
-        return !((const NgMachine *)cpu->ext_user)->bios_hle && pc == 0xc00000u + offset;
-    default:
-        return 0;
-    }
-}
-
 static NgNativeSound native_sound_at(const NgMachine *m, NgDomain domain, uint16_t pc, uint32_t off)
 {
     const NgNativeSound entry = ng_native_sound(domain, off);
@@ -229,18 +211,22 @@ static void sound_catch_up(NgMachine *m, uint64_t end);
 static void audio_catch_up(NgMachine *m, uint64_t upto);
 
 /* Brings state.cycle to the start of the instruction in progress, which chained
- * compiled code may have reached without the runtime seeing it. */
+ * compiled code may have reached without the runtime seeing it.  A wait loop
+ * runs one instruction per slice, and the laps it skips hold events that are
+ * still to come: nothing to catch up with there. */
 static void chain_sync(NgMachine *m)
 {
-    uint32_t d = m->main.chain_at - m->chain_mark;
-    if (!m->sound_lazy || !d) return;
+    uint32_t d = m->main.cpu.insn_cycles - m->chain_mark;
+    if (!m->sound_lazy || !d || m->main.cpu.wait.length) return;
     m->state.cycle += d;
     m->chain_mark += d;
 }
 
-static uint32_t main_read_cb(void *user, uint32_t a, unsigned n)
+uint32_t ng68k_bank(const NgMachine *m) { return m->state.p_bank; }
+
+uint32_t ng68k_bus_read(M68kMachine *cpu, uint32_t a, unsigned n)
 {
-    NgMachine *m = user;
+    NgMachine *m = cpu->user;
     NgState *s = &m->state;
     if (!m->observe && !s->armed_read) {
         /* Plain code and data fetches (P ROM below 1 MiB, work RAM) skip the domain classification and the event
@@ -259,12 +245,12 @@ static uint32_t main_read_cb(void *user, uint32_t a, unsigned n)
     NgDomain domain;
     uint32_t off;
     uint32_t value = main_read(m, a, n, &domain, &off);
-    if (!md_trace.quiet && s->armed_read && s->armed_addr >= a && s->armed_addr < a + n) {
+    if (!m->main.trace.quiet && s->armed_read && s->armed_addr >= a && s->armed_addr < a + n) {
         unsigned shift = 8 * (a + n - 1 - s->armed_addr);
         value = (value & ~(0xffu << shift)) | ((uint32_t)s->armed_value << shift);
         s->armed_read = 0;
     }
-    if (!md_trace.quiet) {
+    if (!m->main.trace.quiet) {
         emit(m, NG_READ, NG_MAIN, domain, a, off, n, value);
         if ((a & 0xfe0000) == 0x3c0000)
             emit(m, NG_READ, NG_VIDEO, NG_LSPC, a & 15, a & 15, n, value);
@@ -409,9 +395,9 @@ static void rtc_write(NgState *s, unsigned pins)
     s->rtc_pins = (uint8_t)pins;
 }
 
-static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
+void ng68k_bus_write(M68kMachine *cpu, uint32_t a, unsigned n, uint32_t value)
 {
-    NgMachine *m = user;
+    NgMachine *m = cpu->user;
     NgState *s = &m->state;
     /* VRAM address, data and modulo: the bulk of the I/O writes. */
     if ((a & 0xfe0009) == 0x3c0000 && (a & 6) != 6 && n == 2 && !m->observe) {
@@ -421,9 +407,9 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
     if (m->sound_lazy && (a >> 20) != 1 && (a >> 22) != 1) {
         /* Anything but work RAM and palette may move an event, raise an
          * interrupt or switch a bank (so may the other video registers): be on
-         * time for it and end the chain. */
+         * time for it and end the slice. */
         chain_sync(m);
-        m->main.chain_end = m->main.chain_at;
+        cpu->slice_limit = 0;
     }
     /* Sound latch and sound ROM selection: what the sound CPU can see. */
     if (m->sound_lazy && ((a & 0xfe0000) == 0x320000 || (a & 0xfe0000) == 0x3a0000))
@@ -476,7 +462,7 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
                 if (syslog_on < 0) syslog_on = getenv("NG_SYSLOG") != NULL;
                 if (syslog_on)
                     fprintf(stderr, "SYSLOG cyc=%llu pc=%06x addr=%06x byte=%02x old=%02x new=%02x\n",
-                            (unsigned long long)s->cycle, m->main.pc & 0xffffff, a, byte, old, s->sys);
+                            (unsigned long long)s->cycle, m->main.cpu.pc & 0xffffff, a, byte, old, s->sys);
                 if ((old ^ s->sys) & bit) {
                     NgDomain target = bit == 2 ? NG_P : bit == 0x20 ? NG_M : bit == 0x80 ? NG_PALETTE : NG_IO;
                     emit(m, NG_BANK, NG_BOARD, target, a, old, 0, s->sys);
@@ -491,9 +477,8 @@ static void main_write_cb(void *user, uint32_t a, unsigned n, uint32_t value)
     emit(m, NG_WRITE, NG_MAIN, domain, a, off, n, value);
 }
 
-static unsigned main_irq(void *user)
+unsigned ng68k_irq(const NgMachine *m)
 {
-    const NgMachine *m = user;
     unsigned irq = m->state.irq;
     if (!irq) return 0;
     for (unsigned i = 0; i < 3; ++i)
@@ -503,8 +488,8 @@ static unsigned main_irq(void *user)
 
 unsigned ng_irq_ready(const NgMachine *m)
 {
-    unsigned level = main_irq((void *)m);
-    return level > ((m->main.sr >> 8) & 7) ? 1u << (3 - level) : 0;
+    unsigned level = ng68k_irq(m);
+    return level > ((m->main.cpu.sr >> 8) & 7) ? 1u << (3 - level) : 0;
 }
 
 void ng_irq_delay(NgMachine *m, unsigned source, unsigned steps)
@@ -545,13 +530,12 @@ static uint32_t main_wait_horizon(void *user)
     return (uint32_t)limit;
 }
 
-static void main_ack(void *user, unsigned level)
+void ng68k_irq_taken(NgMachine *m, unsigned level)
 {
-    NgMachine *m = user;
-    emit(m, NG_IRQ, NG_MAIN, NG_IO, m->main.pc, 0, 0, level);
+    emit(m, NG_IRQ, NG_MAIN, NG_IO, m->main.cpu.pc, 0, 0, level);
 }
 
-static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
+static void main_start(void *user, M68kMachine *cpu, uint32_t pc, uint16_t opcode)
 {
     NgMachine *m = user;
     (void)cpu;
@@ -588,7 +572,7 @@ static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
             tr.real = getenv("NG_HLE_TRACE_REAL") != NULL;
             tr.init = 1;
         }
-        if (tr.on && md_trace.quiet == 0 &&
+        if (tr.on && m->main.trace.quiet == 0 &&
             (m->bios_hle || tr.real) &&
             m->state.frame >= tr.from && m->state.frame <= tr.to)
             fprintf(stderr, "NGHLE%c f=%llu cyc=%llu ins=%llu pc=%06x op=%04x\n",
@@ -596,15 +580,15 @@ static void main_start(void *user, MdFull *cpu, uint32_t pc, uint16_t opcode)
                     (unsigned long long)m->state.frame, (unsigned long long)m->state.cycle,
                     (unsigned long long)cpu->instructions, pc & 0xffffff, opcode);
         if (m->bios_hle && ng_bios_hle_step(m, pc & 0xffffff, opcode))
-            md_trace.handled = 1;
+            m->main.trace.handled = 1;
     }
 }
 
-static void main_end(void *user, MdFull *cpu, uint32_t pc, uint32_t next)
+static void main_end(void *user, M68kMachine *cpu, uint32_t pc, uint32_t next)
 {
     NgMachine *m = user;
     (void)next;
-    emit(m, NG_EXEC, NG_MAIN, m->exec_domain, pc, m->exec_offset, 2 + md_trace.fetched, cpu->last_opcode);
+    emit(m, NG_EXEC, NG_MAIN, m->exec_domain, pc, m->exec_offset, 2 + m->main.trace.fetched, cpu->last_opcode);
 }
 
 static uint8_t sound_read(void *user, uint16_t a)
@@ -772,7 +756,7 @@ static void sound_step(NgMachine *m)
 void ng_reset(NgMachine *m)
 {
     NgState *s = &m->state;
-    m->main.wait.length = 0;
+    m->main.cpu.wait.length = 0;
     if (m->audio_lazy) audio_catch_up(m, s->cycle);
     s->video_write_count = 0;
     s->sys = 0x20;
@@ -794,8 +778,8 @@ void ng_reset(NgMachine *m)
     s->zcycle = s->cycle / 3;
     s->watchdog_at = s->cycle + WATCHDOG;
     z80_reset(&m->sound);
-    ng_md_reset(&m->main);
-    emit(m, NG_RESET, NG_BOARD, NG_NONE, m->main.pc, 0, 0, 0);
+    ng68k_reset(&m->main);
+    emit(m, NG_RESET, NG_BOARD, NG_NONE, m->main.cpu.pc, 0, 0, 0);
 }
 
 static int ng_init(NgMachine *m, const NgRoms *rom)
@@ -803,9 +787,6 @@ static int ng_init(NgMachine *m, const NgRoms *rom)
     if (!rom->p.bytes || rom->p.size < 0x80 || !rom->bios.bytes || rom->bios.size < 0x80 ||
         !rom->m.bytes || !rom->m.size) return 0;
     memset(m, 0, sizeof *m);
-#ifdef NG_NATIVE
-    ng_native_init();
-#endif
     m->rom = *rom;
     /* Conductance of the five weighted DAC inputs and the two pulldowns. */
     const double conductance[] = {1.0 / 3900, 1.0 / 2200, 1.0 / 1000, 1.0 / 470, 1.0 / 220};
@@ -821,14 +802,14 @@ static int ng_init(NgMachine *m, const NgRoms *rom)
             m->dac[mode][value] = (uint8_t)(255 * active / load + 0.5);
         }
     }
-    m->main.ext_rd = main_read_cb;
-    m->main.ext_wr = main_write_cb;
-    m->main.ext_level = main_irq;
-    m->main.ext_ack = main_ack;
-    m->main.ext_user = m;
-    m->main.wait_ram = main_wait_ram;
-    m->main.wait_horizon = main_wait_horizon;
-    m->main.wait_user = m;
+    m->main.cpu.user = m;
+    m->main.ram = m->state.wram;
+    m->main.ram_page = NG68K_CLOSED;
+    m->main.trace.user = m;
+    m->main.trace.step = main_start;
+    m->main.cpu.wait_ram = main_wait_ram;
+    m->main.cpu.wait_horizon = main_wait_horizon;
+    m->main.cpu.wait_user = m;
     m->sound.user = m;
     m->sound.read = sound_read;
     m->sound.write = sound_write;
@@ -876,23 +857,23 @@ void ng_set_bios_hle_state(NgMachine *m, NgBiosHle *h) { m->bios_hle = h; }
 void ng_bios_hle_set_rom(NgMachine *m, NgRom synthetic) { m->rom.bios = synthetic; }
 void ng_bios_hle_return(NgMachine *m)
 {
-    const uint32_t pc = (uint32_t)m68k_rd32(&m->main, m->main.a[7]);
-    m->main.a[7] += 4;
-    m->main.pc = pc;
+    const uint32_t pc = (uint32_t)m68k_rd32(&m->main.cpu, m->main.cpu.a[7]);
+    m->main.cpu.a[7] += 4;
+    m->main.cpu.pc = pc;
 }
-void ng_bios_hle_spend(NgMachine *m, unsigned cycles) { m68k_spend(&m->main, cycles); }
+void ng_bios_hle_spend(NgMachine *m, unsigned cycles) { m68k_spend(&m->main.cpu, cycles); }
 void ng_bios_hle_invalidate_picture(NgMachine *m) { m->scanned = 0; m->picture_ready = 0; }
 
 void ng_bios_hle_regs(const NgMachine *m, uint32_t d[8], uint32_t a[8])
 {
-    memcpy(d, m->main.d, sizeof m->main.d);
-    memcpy(a, m->main.a, sizeof m->main.a);
+    memcpy(d, m->main.cpu.d, sizeof m->main.cpu.d);
+    memcpy(a, m->main.cpu.a, sizeof m->main.cpu.a);
 }
 void ng_bios_hle_set_regs(NgMachine *m, const uint32_t d[8], const uint32_t a[8])
 {
-    memcpy(m->main.d, d, sizeof m->main.d);
-    memcpy(m->main.a, a, sizeof m->main.a);
-    for (unsigned i = 0; i < 8; ++i) m->main.a[i] &= 0xffffff;
+    memcpy(m->main.cpu.d, d, sizeof m->main.cpu.d);
+    memcpy(m->main.cpu.a, a, sizeof m->main.cpu.a);
+    for (unsigned i = 0; i < 8; ++i) m->main.cpu.a[i] &= 0xffffff;
 }
 
 void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value)
@@ -902,7 +883,7 @@ void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value)
 
 void ng_bios_hle_rte(NgMachine *m)
 {
-    MdFull *c = &m->main;
+    M68kMachine *c = &m->main.cpu;
     const uint16_t sr = m68k_rd16(c, c->a[7]);
     const uint32_t pc = m68k_rd32(c, c->a[7] + 2);
     c->a[7] += 6;
@@ -912,13 +893,13 @@ void ng_bios_hle_rte(NgMachine *m)
 
 void ng_bios_hle_work(NgMachine *m, unsigned cycles, unsigned instructions)
 {
-    m68k_spend(&m->main, cycles);
-    m->main.instructions += instructions;
+    m68k_spend(&m->main.cpu, cycles);
+    m->main.cpu.instructions += instructions;
 }
 
 void ng_main_state(const NgMachine *m, NgMainState *cpu)
 {
-    const MdFull *c = &m->main;
+    const M68kMachine *c = &m->main.cpu;
     memset(cpu, 0, sizeof *cpu);
     memcpy(cpu->d, c->d, sizeof cpu->d);
     memcpy(cpu->a, c->a, sizeof cpu->a);
@@ -934,8 +915,8 @@ void ng_main_state(const NgMachine *m, NgMainState *cpu)
 
 void ng_code_stats(const NgMachine *m, uint64_t count[4])
 {
-    count[0] = m->main.native_hits;
-    count[1] = m->main.fallback_hits;
+    count[0] = m->main.cpu.native_hits;
+    count[1] = m->main.cpu.fallback_hits;
     count[2] = m->sound_native;
     count[3] = m->sound_interp;
 }
@@ -964,7 +945,7 @@ void ng_seed_sound(NgMachine *m, uint8_t a, uint16_t sp)
 
 uint64_t ng_wait_skipped(const NgMachine *m)
 {
-    return m->main.wait_skipped;
+    return m->main.cpu.wait_skipped;
 }
 
 void ng_save(const NgMachine *m, NgSnapshot *out)
@@ -978,9 +959,9 @@ void ng_save(const NgMachine *m, NgSnapshot *out)
 void ng_load(NgMachine *m, const NgSnapshot *in)
 {
     const NgMainState *cpu = &in->main;
-    MdFull *c = &m->main;
+    M68kMachine *c = &m->main.cpu;
     m->state = in->board;
-    m->main.wait.length = 0;
+    m->main.cpu.wait.length = 0;
     m->scanned = 0;
     m->picture_ready = 0;
     memcpy(c->d, cpu->d, sizeof c->d);
@@ -998,17 +979,17 @@ void ng_load(NgMachine *m, const NgSnapshot *in)
 
 void ng_bios_hle_set_a7(NgMachine *m, uint32_t a7)
 {
-    m->main.a[7] = a7 & 0xffffff;
+    m->main.cpu.a[7] = a7 & 0xffffff;
 }
 
 void ng_bios_hle_set_a5(NgMachine *m, uint32_t a5)
 {
-    m->main.a[5] = a5 & 0xffffff;
+    m->main.cpu.a[5] = a5 & 0xffffff;
 }
 
 void ng_bios_hle_set_sr(NgMachine *m, uint16_t sr)
 {
-    m68k_set_sr(&m->main, sr);
+    m68k_set_sr(&m->main.cpu, sr);
 }
 
 /* Place a freshly constructed machine on the BIOS timeline.  The board cycle
@@ -1026,7 +1007,7 @@ void ng_bios_hle_set_timeline(NgMachine *m, uint64_t frame, uint64_t cycle)
     s->raster_at = 0;
     s->ym_at[0] = s->ym_at[1] = cycle;
     s->rtc_pulse_origin = s->rtc_data_origin = cycle;
-    m->main.cycles = m->main.frame_cycles = (uint32_t)cycle;
+    m->main.cpu.cycles = m->main.cpu.frame_cycles = (uint32_t)cycle;
 }
 
 /* RTC epoch as real Unix seconds (the uPD4990A model stores days since 2000).
@@ -1040,56 +1021,53 @@ void ng_set_rtc_epoch(NgMachine *m, uint32_t seconds)
 
 void ng_set_pc(NgMachine *m, uint32_t pc)
 {
-    m->main.pc = pc & 0xffffff;
-    m->main.stopped = 0;
+    m->main.cpu.pc = pc & 0xffffff;
+    m->main.cpu.stopped = 0;
 }
 
-int ng_md_invert(MdFull *cpu, int condition);
 int ng_invert_condition(NgMachine *m, int condition)
 {
-    return ng_md_invert(&m->main, condition);
+    return ng68k_invert(&m->main.cpu, condition);
 }
 
 void ng_poke(NgMachine *m, uint32_t address, uint8_t value)
 {
     NgObserve observer = m->observe;
     m->observe = NULL;
-    main_write_cb(m, address & 0xffffff, 1, value);
+    ng68k_bus_write(&m->main.cpu, address & 0xffffff, 1, value);
     m->observe = observer;
 }
 
 static uint64_t quiet_ticks(NgMachine *m);
 
-/* One 68000 instruction (or interrupt entry), or a chain of compiled ones in
- * run_frame; md_trace already points here. */
+/* One 68000 instruction (or interrupt entry), or a slice of compiled ones in
+ * run_frame. */
 static inline int main_execute(NgMachine *m)
 {
     NgState *s = &m->state;
-    uint32_t previous = m->main.cycles;
-    m->chain_mark = m->main.chain_at = previous;
-    uint32_t chain = 0;
-    /* A chain needs nothing to happen between its instructions: no interrupt
+    uint32_t previous = m->main.cpu.cycles;
+    m->chain_mark = previous;
+    uint32_t slice = 1;
+    /* A longer slice needs nothing to happen between its instructions: no interrupt
      * to take or delayed, no deferred write, no loop being watched. */
-    if (m->sound_lazy && !s->irq && !s->video_write_count && !s->armed_read && !m->main.wait.length &&
+    if (m->sound_lazy && !s->irq && !s->video_write_count && !s->armed_read && !m->main.cpu.wait.length &&
         !(s->irq_delay[0] | s->irq_delay[1] | s->irq_delay[2])) {
         uint64_t k = quiet_ticks(m);
-        chain = k ? (uint32_t)k + 1 : 0;
+        slice = (uint32_t)k + 1;
     }
-    m->main.chain_end = previous + chain;
-    ng_md_run(&m->main, 1);
+    ng68k_run(&m->main, slice);
     if (s->irq_delay[0] | s->irq_delay[1] | s->irq_delay[2])
         for (unsigned i = 0; i < 3; ++i)
             if (s->irq_delay[i]) --s->irq_delay[i];
-    s->main_pending = m->main.cycles - m->chain_mark;
-    return m->main.cycles != previous && !m->main.fault;
+    s->main_pending = m->main.cpu.cycles - m->chain_mark;
+    return m->main.cpu.cycles != previous && !m->main.cpu.fault;
 }
 
 static int main_instruction(NgMachine *m)
 {
-    MdTrace trace = md_trace;
-    md_trace = (MdTrace){.user = m, .step = main_start, .end = main_end};
+    m->main.trace.end = m->observe ? main_end : NULL;
     int ok = main_execute(m);
-    md_trace = trace;
+    m->main.trace.end = NULL;
     return ok;
 }
 
@@ -1149,7 +1127,7 @@ static int tick(NgMachine *m)
     if (s->video_write_count && s->main_pending <= 2) {
         for (unsigned i = 0; i < s->video_write_count; ++i) {
             const NgVideoWrite *write = &s->video_writes[i];
-            main_write_cb(m, write->address, write->size, write->value);
+            ng68k_bus_write(&m->main.cpu, write->address, write->size, write->value);
         }
         memset(s->video_writes, 0, sizeof s->video_writes);
         s->video_write_count = 0;
@@ -1295,19 +1273,15 @@ static int run_frame(NgMachine *m)
 {
     NgState *s = &m->state;
     const uint64_t frame = s->frame;
-    const MdTrace trace = md_trace;
-    md_trace = (MdTrace){.user = m, .step = main_start};
     m->sound_floor = s->cycle;
     m->sound_lazy = m->audio_lazy = 1;
     if (!s->armed_read) {
         /* Work RAM, and the P ROM past the vectors the BIOS can swap: the
-         * same bytes as main_read_cb / main_write_cb, without the call. */
+         * same bytes as the bus functions, without the call. */
         const uint32_t p = m->rom.p.size < 0x100000 ? m->rom.p.size : 0x100000;
-        m->main.win_ram = s->wram;
-        m->main.win_ram_tag = 2;
-        m->main.win_rom = m->rom.p.bytes;
-        m->main.win_rom_lo = 0x80;
-        m->main.win_rom_len = p > 0x81 ? p - 0x81 : 0;
+        m->main.ram_page = 1;
+        m->main.rom = m->rom.p.bytes;
+        m->main.rom_len = p > 0x81 ? p - 0x81 : 0;
     }
     int ok = 1;
     do {
@@ -1335,8 +1309,8 @@ static int run_frame(NgMachine *m)
     sound_catch_up(m, s->cycle);
     audio_catch_up(m, s->cycle);
     m->sound_lazy = m->audio_lazy = 0;
-    m->main.win_ram_tag = m->main.win_rom_len = 0;
-    md_trace = trace;
+    m->main.ram_page = NG68K_CLOSED;
+    m->main.rom_len = 0;
     return ok && !m->sound.fault;
 }
 

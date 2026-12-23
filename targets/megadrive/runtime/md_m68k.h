@@ -1,8 +1,6 @@
 /* The Mega Drive's 68000: MdFull and its bus under the shared runtime
  * (targets/m68k/runtime, see m68k_cpu.h), for the interpreter
- * (md_full_cpu.c) and for the C the recompiler generates (md_full_code.c).
- *
- * The MD_EXT_BUS branches serve the Neo Geo, still built on MdFull. */
+ * (md_full_cpu.c) and for the C the recompiler generates (md_full_code.c). */
 #ifndef M0BOY_MD_M68K_H
 #define M0BOY_MD_M68K_H
 #include "md_full.h"
@@ -18,9 +16,6 @@ typedef MdFull M68kMachine;
 #ifdef MD_TRACE
 #include "md_trace.h"
 #define M68K_TRACE md_trace
-#endif
-#ifdef MD_FIXED_REGISTER_BIT_TIMING
-#define M68K_FIXED_BIT_TIME
 #endif
 #if __has_include("m68k_time.h")   /* a generated project: every file in one directory */
 #include "m68k_time.h"
@@ -76,61 +71,28 @@ static inline int m68k_direct_wr32(MdFull *m, uint32_t a, uint32_t v) {
 
 static inline uint8_t m68k_rd8(MdFull *m, uint32_t a) {
     a &= 0xffffffu;
-#ifdef MD_EXT_BUS
-    if (m->ext_rd) {
-        m->cycles += m->ext_rd_wait; m->frame_cycles += m->ext_rd_wait;
-        if ((a >> 20) + 1u == m->win_ram_tag) return m->win_ram[a & 0xffffu];
-        if (a - m->win_rom_lo < m->win_rom_len) return m->win_rom[a];
-        return (uint8_t)m->ext_rd(m->ext_user, a, 1u);
-    }
-#endif
     M68K_T_RD(m, a, 1u);
     uint8_t v;
     return m68k_direct_rd8(m, a, &v) ? v : md_full_read8(m, a);
 }
 static inline uint16_t m68k_rd16(MdFull *m, uint32_t a) {
     a &= 0xffffffu;
-#ifdef MD_EXT_BUS
-    if (m->ext_rd) {
-        m->cycles += m->ext_rd_wait; m->frame_cycles += m->ext_rd_wait;
-        if ((a >> 20) + 1u == m->win_ram_tag)
-            return (uint16_t)(m->win_ram[a & 0xffffu] << 8 | m->win_ram[(a + 1u) & 0xffffu]);
-        if (a - m->win_rom_lo < m->win_rom_len) return (uint16_t)(m->win_rom[a] << 8 | m->win_rom[a + 1u]);
-        return (uint16_t)m->ext_rd(m->ext_user, a, 2u);
-    }
-#endif
     M68K_T_RD(m, a, 2u);
     uint16_t v;
     return m68k_direct_rd16(m, a, &v) ? v : md_full_read16(m, a);
 }
 static inline void m68k_wr8(MdFull *m, uint32_t a, uint8_t v) {
     a &= 0xffffffu;
-#ifdef MD_EXT_BUS
-    if (m->ext_wr) {
-        if ((a >> 20) + 1u == m->win_ram_tag) m->win_ram[a & 0xffffu] = v;
-        else m->ext_wr(m->ext_user, a, 1u, v);
-        return;
-    }
-#endif
     M68K_T_WR(m, a, 1u, v);
     if (!m68k_direct_wr8(m, a, v)) md_full_write8(m, a, v);
 }
 static inline void m68k_wr16(MdFull *m, uint32_t a, uint16_t v) {
     a &= 0xffffffu;
-#ifdef MD_EXT_BUS
-    if (m->ext_wr) {
-        if ((a >> 20) + 1u == m->win_ram_tag) {
-            m->win_ram[a & 0xffffu] = (uint8_t)(v >> 8);
-            m->win_ram[(a + 1u) & 0xffffu] = (uint8_t)v;
-        } else m->ext_wr(m->ext_user, a, 2u, v);
-        return;
-    }
-#endif
     M68K_T_WR(m, a, 2u, v);
     if (!m68k_direct_wr16(m, a, v)) md_full_write16(m, a, v);
 }
-/* A hook or another bus sees the two word cycles of a long. */
-#if !defined(MD_TRACE) && !defined(MD_EXT_BUS)
+/* A hook sees the two word cycles of a long. */
+#ifndef MD_TRACE
 #define M68K_BUS_DIRECT
 #define M68K_BUS_SLOW   /* recompiled code, once the direct access has said no */
 #define m68k_slow_rd8 md_full_read8
@@ -154,9 +116,6 @@ static inline void m68k_wr32(MdFull *m, uint32_t a, uint32_t v) {
 #endif
 
 /* ---- Time: the manual's, and what recorders and other cores count ----- */
-/* `mul_fixed` (the MAME ALU profile): MAME's 68000 table charges a flat 54
- * clocks (38 + 16) for MULU/MULS where the MC68000 charges 38 + 2n, 140 for
- * DIVU and 158 for DIVS where it varies with the microcode. */
 /* Gens' Starscream core times DIVU/DIVS as constants (133 / 150 plus the effective address), overflow included. */
 static inline int md_star_div(void) { static int f = -1; if (f < 0) { const char *e = getenv("DP_MD_STAR_DIV"); f = e == NULL ? 0 : (atoi(e) > 1 ? atoi(e) : 133); } return f; }   /* DP_MD_STAR_DIV=n: DIVU takes n cycles (default 133), DIVS n+17 */
 /* Starscream's other fixed times that differ from the manual (opt-in, Gens compatibility):
@@ -193,19 +152,12 @@ static inline unsigned md_star_adjust0(uint16_t op, unsigned c) {
     return c;
 }
 /* BCHG/BCLR/BSET on Dn take 2 more cycles for bits 16-31. */
-#ifndef MD_FIXED_REGISTER_BIT_TIMING
 #define M68K_BIT_TIME(bit) (((bit) & 31u) >= 16u && !md_star_time() ? 2u : 0u)
-#endif
 #define M68K_OP_TIME(op) (md_star_time() ? md_star_adjust(op, m68k_cycles(op)) : m68k_cycles(op))
-#define M68K_MULU_TIME(m, src) ((m)->mul_fixed ? 16u : m68k_mulu_cycles(src))
-#define M68K_MULS_TIME(m, src) ((m)->mul_fixed ? 16u : m68k_muls_cycles(src))
 #define M68K_DIVU_TIME(m, dividend, src) \
-    ((m)->mul_fixed ? 140u : md_star_div() ? (unsigned)md_star_div() : m68k_divu_cycles(dividend, src))
+    (md_star_div() ? (unsigned)md_star_div() : m68k_divu_cycles(dividend, src))
 #define M68K_DIVS_TIME(m, dividend, src) \
-    ((m)->mul_fixed ? 158u : md_star_div() ? (unsigned)md_star_div() + 17u : m68k_divs_cycles(dividend, src))
-#ifdef MD_EXT_BUS
-#define M68K_READ_WAIT(m) ((m)->ext_rd_wait)
-#endif
+    (md_star_div() ? (unsigned)md_star_div() + 17u : m68k_divs_cycles(dividend, src))
 
 #if __has_include("m68k_ops.h")
 #include "m68k_ops.h"

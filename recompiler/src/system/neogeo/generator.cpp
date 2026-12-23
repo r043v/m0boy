@@ -141,7 +141,8 @@ bool write_file(const fs::path &path, const std::string &text)
 bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint8_t> &coverage, std::string &error)
 {
     // P-ROM: the first MiB at 0, the first bank at $200000 (the runtime only runs
-    // it while that bank is mapped; the other banks stay interpreted).  The build
+    // it while that bank is mapped; the other banks stay interpreted).  Below $80
+    // stand the vectors, which the BIOS can swap.  The build
     // boots the HLE BIOS, as deepeel does, so there is no BIOS code to compile.
     constexpr uint32_t bank = 0x100000;
     const uint32_t mapped = std::min<uint32_t>(rom.p.size, 2 * bank);
@@ -154,7 +155,7 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
 
     m68k::EmitStats stats;
     std::vector<std::string> chunks;
-    const std::string main_code = m68k::emit_m68k_bus(logical, starts, stats, chunks);
+    const std::string main_code = m68k::emit_m68k_banked(logical, starts, 0x80, stats, chunks);
     if (!stats.compiled) {
         error = "the coverage holds no 68000 code";
         return false;
@@ -177,8 +178,8 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
     for (const auto &name : names) list += "    \"${CMAKE_CURRENT_LIST_DIR}/" + name + "\"\n";
     ok &= write_file(dir / "sources.cmake", list + ")\n");
     if (!ok) error = "cannot write " + dir.string();
-    else std::cout << "68000=" << stats.compiled << '/' << starts.size() << " starts, " << stats.regions
-                   << " pages; Z80=" << sound << " starts, " << chained << " chained\n";
+    else std::cout << "68000=" << stats.compiled << '/' << starts.size() << " instructions/starts, " << stats.regions
+                   << " regions; Z80=" << sound << " starts, " << chained << " chained\n";
     return ok;
 }
 } // namespace
@@ -207,7 +208,7 @@ bool generate(const fs::path &targets, const fs::path &cart, const fs::path &cov
                       fs::copy_options::overwrite_existing);
         ok = write_native(output / "native", rom, map, error);
         if (ok) {
-            project::PcProgram host; host.exe = "neogeo_host"; host.includes = {"neogeo/runtime", "megadrive/runtime", "sg1000/runtime", "common/runtime", "consoles/pc"};
+            project::PcProgram host; host.exe = "neogeo_host"; host.includes = {"neogeo/runtime", "m68k/runtime", "megadrive/runtime", "sg1000/runtime", "common/runtime", "consoles/pc"};
             host.sources = {"neogeo/host/neogeo_host.c", "neogeo/runtime/neogeo.c", "neogeo/runtime/neogeo_audio.c", "neogeo/runtime/neogeo_bios_hle.c",
                             "neogeo/runtime/neogeo_m68k.c", "neogeo/runtime/neogeo_rom.c", "megadrive/runtime/md_ym2612.c", "sg1000/runtime/z80.c",
                             "consoles/pc/pc_frontend.c"};
