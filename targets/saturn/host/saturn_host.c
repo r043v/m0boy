@@ -66,6 +66,7 @@ void saturn_code_flush(void)
 #include "saturn_nvram.h"
 #ifdef SATURN_HOST_SDL
 #include "saturn_window.h"
+#include "saturn_ticks.h"
 #endif
 
 static int read_number(const char *arg, uint32_t *value)
@@ -307,20 +308,15 @@ int main(int argc, char **argv)
         if (bytes < 0 || bytes % 8) { fprintf(stderr, "saturn_host: %s is not a pad timeline (8 bytes per frame: mask, X, Y, R, L)\n", pads_path); return 2; }
         const uint64_t count = (uint64_t)bytes / 8, first = s->state.frame, started = time(NULL);
         fprintf(stderr, "pad timeline: %s, %" PRIu64 " frames\n", pads_path, count);
+        Ticks ticks;
+        if (!ticks_open(&ticks, s)) { fprintf(stderr, "saturn_host: SATURN_TICK_*: no time or scene address, or unreadable file\n"); return 2; }
         for (uint64_t frame = 0; frame < count && s->state.frame == first + frame; frame++) {
             uint8_t record[8];
-            if (fread(record, 1, 8, f) != 8) break;
-            // what deepeel's set_input writes for a 3D control pad: the mask on port 1, the four axes in the order the
-            // INTBACK report carries them (X, Y, R, L)
-            s->state.pad[0] = (uint16_t)(record[0] | record[1] << 8);
-            s->state.pad[1] = 0;
-            s->state.pad3d_enabled = 1;
-            memcpy(s->state.pad3d_axes, record + 2, 4);
-            done += saturn_run(s, UINT32_MAX, first + frame + 1);
-            if (s->state.frame != first + frame + 1) break;
+            if (fread(record, 1, 8, f) != 8 || !ticks_frame(&ticks, s, record, &done)) break;
             if ((frame + 1) % 3000 == 0)
                 fprintf(stderr, "pads frame %" PRIu64 "/%" PRIu64 " steps=%" PRIu32 " %lds\n", frame + 1, count, done, (long)(time(NULL) - started));
         }
+        ticks_close(&ticks);
         fclose(f);
         steps = done;
     } else     if (!watch_sr && !pc_hist && !trace_ring && !pc_break && !pc_pages)   // nothing looks at each step
