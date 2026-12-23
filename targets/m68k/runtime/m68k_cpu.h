@@ -13,6 +13,7 @@
  * What a machine may add, as macros, before m68k_ops.h:
  *
  *   M68K_READ_WAIT(m)             wait cycles of a read bus cycle (0)
+ *   M68K_CODE(m)                  the program as bytes, for compiled code in RAM
  *   M68K_BUS_LONG                 it defines m68k_rd32 and m68k_wr32 too
  *   M68K_BUS_DIRECT               it defines m68k_direct_* (m68k_native.h)
  *   M68K_BUS_SLOW                 and m68k_slow_*, for what they refuse

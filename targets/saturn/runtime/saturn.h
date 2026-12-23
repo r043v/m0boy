@@ -247,7 +247,7 @@ typedef struct {
     uint8_t intback_latch3d, intback_latch_axes[4];
     uint8_t backup[0x10000];
     uint8_t bios_default_vectors[SATURN_BIOS_VECTOR_BYTES];
-    struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) driven by the megadrive core; see saturn_m68k.c */
+    struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) on the shared 68000 runtime; see saturn_m68k.c */
         uint32_t d[8], a[8], pc, usp;
         uint16_t sr;
         uint8_t on, stopped;       /* on: SNDON given and the CPU runs; stopped: after STOP, waits for an interrupt */
@@ -354,7 +354,7 @@ typedef struct {
     uint8_t intback_latch3d, intback_latch_axes[4];
     uint8_t backup[0x10000], onchip[0x200];
     uint8_t bios_default_vectors[SATURN_BIOS_VECTOR_BYTES];
-    struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) driven by the megadrive core; see saturn_m68k.c */
+    struct {   /* the sound CPU (MC68EC000 at 11.2896 MHz) on the shared 68000 runtime; see saturn_m68k.c */
         uint32_t d[8], a[8], pc, usp;
         uint16_t sr;
         uint8_t on, stopped;       /* on: SNDON given and the CPU runs; stopped: after STOP, waits for an interrupt */

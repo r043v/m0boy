@@ -122,7 +122,7 @@ typedef struct MdFull {
     uint64_t wait_skipped;   /* instructions accounted without being run */
     MdWait wait;
 #ifdef MD_EXT_BUS
-    /* Sound-CPU use (Saturn SCSP, any 68000 whose bus is not a Mega Drive's): when ext_rd is set every access of the CPU goes through
+    /* Neo Geo use (a 68000 whose bus is not a Mega Drive's): when ext_rd is set every access of the CPU goes through
      * ext_rd/ext_wr (24-bit address, size 1/2/4 -> 1/2/4 bytes of the access), ext_level gives the interrupt level (0-7, autovector) and
      * ext_ack is told when one is taken.  md_full_ext_reset / md_full_ext_run (md_full_cpu.c) drive it. */
     uint32_t (*ext_rd)(void *user, uint32_t addr, unsigned size);
@@ -139,10 +139,6 @@ typedef struct MdFull {
     const uint8_t *win_rom;
     uint32_t win_rom_lo, win_rom_len, win_ram_tag;
     uint8_t *win_ram;
-    /* MD_SOUND_NATIVE only: the window of win_rom as writable memory (NULL: writes there go through ext_wr), and the
-     * compiled code of the program in it: 1 when it ran, 0 when the instruction at pc is the interpreter's. */
-    uint8_t *win_rom_w;
-    int (*ext_native)(struct MdFull *m);
 #endif
 } MdFull;
 /* The state as blocks through io (m0_state_io.h); host pointers stay. */

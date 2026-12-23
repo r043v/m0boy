@@ -2751,13 +2751,11 @@ static int m0recomp_run(int argc, char* argv[]) {
                 fs::create_directories(chd_dst.parent_path());
                 fs::copy(chd_src, chd_dst, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
             }
-            fs::remove(output / "runtime/md_full.h");   // an older project's copy would hide the one below
-            for (const char* file : {"megadrive/runtime/md_full_cpu.c", "megadrive/runtime/md_full.h",
-                    "megadrive/runtime/md_dbg.h", "megadrive/runtime/md_m68k.h", "megadrive/runtime/md_ym2612.h",
-                    "m68k/runtime/m68k_cpu.h", "m68k/runtime/m68k_time.h", "m68k/runtime/m68k_trace.h", "m68k/runtime/m68k_ops.h",
-                    "m68k/runtime/m68k_wait.h", "m68k/runtime/m68k_interp.h", "m68k/runtime/m68k_native.h",
-                    "megadrive/runtime/md_trace.h",
-                    "sg1000/runtime/z80.h"}) {
+            for (const char* old : {"runtime/md_full.h", "runtime/md_full_cpu.c", "runtime/md_full_audio.c", "runtime/md_full_bus.c",
+                    "runtime/md_full_video.c", "dependencies/megadrive", "dependencies/sg1000"})
+                fs::remove_all(output / old);   // an older project's Mega Drive core
+            for (const char* file : {"m68k/runtime/m68k_cpu.h", "m68k/runtime/m68k_time.h", "m68k/runtime/m68k_trace.h", "m68k/runtime/m68k_ops.h",
+                    "m68k/runtime/m68k_wait.h", "m68k/runtime/m68k_interp.h", "m68k/runtime/m68k_native.h"}) {
                 const auto dest = output / "dependencies" / file;
                 fs::create_directories(dest.parent_path());
                 fs::copy_file(project.parent_path() / file, dest, fs::copy_options::overwrite_existing);
@@ -2848,11 +2846,11 @@ static int m0recomp_run(int argc, char* argv[]) {
             {
                 // the compiler-only build: the host and its runtime (the Vulkan renderer stays with CMake)
                 using m0boy::project::PcProgram;
-                PcProgram host; host.exe = "saturn_host"; host.includes = {"runtime", "dependencies/megadrive/runtime", "dependencies/sg1000/runtime"};
+                PcProgram host; host.exe = "saturn_host"; host.includes = {"runtime", "dependencies/m68k/runtime"};
                 host.sdl2 = true;
                 host.flags = {"-fno-semantic-interposition", "-fno-plt"};
                 host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/saturn_scout.c", "runtime/sh2.c", "runtime/saturn_image.c", "runtime/saturn_pack.c", "runtime/saturn_files.c",
-                                "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_scudsp.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c",
+                                "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_scudsp.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c", "runtime/saturn_m68k.c",
                                 "runtime/saturn_hle_core.c", "runtime/saturn_hle_profile.c", "runtime/saturn_hle_mem.c",
                                 "runtime/saturn_hle_rom.c", "runtime/saturn_hle_sys.c", "runtime/saturn_hle_bup.c",
                                 "runtime/saturn_hle_cd.c", "runtime/saturn_hle_boot.c", "runtime/saturn_hle_devices.c",
@@ -2867,16 +2865,8 @@ static int m0recomp_run(int argc, char* argv[]) {
                     host.defines.push_back("SATURN_PORT=1");
                     host.sources.insert(host.sources.end(), port_sources.begin(), port_sources.end());
                 } else if (!code_rows.empty()) host.defines.push_back("SATURN_CODE_HEADER=\"saturn_code.inc\"");
-                // the sound 68000 is the Mega Drive core on an external bus, its global names renamed
-                std::string rename = "-DMD_EXT_BUS -DMD_SOUND_NATIVE";
-                for (const char* n : {"md_full_execute", "md_full_ext_reset", "md_full_ext_run", "md_full_frame", "md_full_hash", "md_full_idle",
-                                      "md_full_step_interp", "md_full_read8", "md_full_read16", "md_full_write8", "md_full_write16",
-                                      "md_full_gens_dma_line", "md_full_gens_dmaph", "md_full_gens_trip", "md_full_render_line",
-                                      "md_full_sound_frame", "md_full_sound_line", "md_full_step_native", "md_rom", "md_rom_size"})
-                    rename += std::string(" -D") + n + "=sat68k_" + n;
                 m0boy::project::write_manifest(output, {host});
                 std::ofstream manifest(output / "m0boy.build", std::ios::app);
-                manifest << "opt " << rename << "\nsrc runtime/saturn_m68k.c dependencies/megadrive/runtime/md_full_cpu.c\nopt\n";
                 // the recompiled runs beyond what one translation unit holds: sh2.c again per part (saturn_code.h)
                 if (const size_t parts = port ? 0 : saturn_code::parts(code_rows); parts > 1) {
                     manifest << "ldflags -Wl,--allow-multiple-definition\n";

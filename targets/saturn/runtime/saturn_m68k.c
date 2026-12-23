@@ -1,53 +1,28 @@
 // The Saturn sound CPU: a MC68EC000 at 11.2896 MHz on the 512 KiB sound RAM, with the SCSP registers at $100000.  The 68000
-// core is the Mega Drive one (targets/megadrive/runtime/md_full_cpu.c, built with MD_EXT_BUS so that its bus is ours).
+// is the shared runtime (targets/m68k/runtime) on the bus of saturn_m68k_cpu.h.
 // Modelled from the SCSP registers (memory map m68k.h): timers A/B/C (+$418/41A/41C, counted in 44.1 kHz samples through a
 // 2^TACTL prescaler), the interrupt enable/pending/reset/level registers of both CPUs (SCIEB/SCIPD/SCIRE/SCILV0-2 for the 68K,
 // MCIEB/MCIPD/MCIRE for the SH-2, source 5 = the other CPU, 6-8 = timers).  The optional audio sink receives a direct PCM mix.
-#include "saturn.h"
+#include <stdint.h>
+static uint32_t window = 0x7ffffu;   // 0 under DEEPEEL_SAT_SNDDBG: the interpreter sends every access to the bus, which logs them
+#define SAT68K_WINDOW window
+#include "saturn_m68k_cpu.h"
+#include "m68k_interp.h"
 #include "saturn_devices.h"
 #include "saturn_hle.h"
 #include "saturn_scsp_sound.h"
-#include "md_full.h"
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
-// stand-ins for what the Mega Drive core links to and the external bus never reaches
-const uint8_t md_rom[1] = { 0 };
-const uint32_t md_rom_size = 0;
-uint8_t md_full_read8(MdFull *m, uint32_t a) { (void)m; (void)a; return 0xff; }
-uint16_t md_full_read16(MdFull *m, uint32_t a) { (void)m; (void)a; return 0xffff; }
-void md_full_write8(MdFull *m, uint32_t a, uint8_t v) { (void)m; (void)a; (void)v; }
-void md_full_write16(MdFull *m, uint32_t a, uint16_t v) { (void)m; (void)a; (void)v; }
-uint32_t md_full_gens_dma_line(MdFull *m) { (void)m; return 0; }
-int md_full_gens_dmaph(void) { return 0; }
-void md_full_gens_trip(MdFull *m, uint32_t at) { (void)m; (void)at; }
-void md_full_render_line(const MdFull *m, unsigned y, uint32_t *row) { (void)m; (void)y; (void)row; }
-void md_full_sound_frame(MdFull *m) { (void)m; }
-void md_full_sound_line(MdFull *m, unsigned line) { (void)m; (void)line; }
-void md_full_step_native(MdFull *m) { md_full_step_interp(m); }
-
-static __thread MdFull *core;
-static int dbg(void) { static int f = -1; if (f < 0) f = getenv("DEEPEEL_SAT_SNDDBG") != NULL; return f; }   // scratch core: the registers live in the machine state, the big arrays are never used
+static __thread M68kCpu core;   // scratch: the registers live in the machine state
+static int dbg(void) { static int f = -1; if (f < 0) f = getenv("DEEPEEL_SAT_SNDDBG") != NULL; return f; }
 
 static uint32_t reg16(const Saturn *s, unsigned r) { return (uint32_t)s->state.scsp[r] << 8 | s->state.scsp[r + 1]; }
 static void set16(Saturn *s, unsigned r, uint32_t v) { s->state.scsp[r] = (uint8_t)(v >> 8); s->state.scsp[r + 1] = (uint8_t)v; }
 
-#ifdef SATURN_PORT
-// The compiled sound programs (port_sound.c); what they do not hold is noted for the next generation.
-extern int sat68k_native(MdFull *m);
-static int native(MdFull *m)
+uint32_t sat68k_bus_read(M68kCpu *m, uint32_t a, unsigned size)
 {
-    if (!m->win_rom_len) return 0;
-    if (sat68k_native(m)) return 1;
-    if (m->pc + 16u <= m->win_rom_len) saturn_port_sound_missed(m->pc, m->win_rom + m->pc);
-    return 0;
-}
-#endif
-
-static uint32_t bus_read(void *user, uint32_t a, unsigned size)
-{
-    Saturn *s = user;
+    Saturn *s = m->user;
     // Fetch live 68000 code and data directly inside either sound RAM mirror.
     // Keep byte dispatch for wraparound, MMIO and diagnostic reads.
     const uint32_t x24 = a & 0xffffffu;
@@ -68,26 +43,26 @@ static uint32_t bus_read(void *user, uint32_t a, unsigned size)
             v = v << 8 | (x & 1u ? w & 0xffu : w >> 8);
             continue;
         }
-        if (dbg() && x >= 0x700u && x < 0x7b0u && core && (x & 1u) == 0 && s->state.frame == 330) fprintf(stderr, "snd68kr: f330 R %05x cyc=%u pc=%06x\n", x, (unsigned)core->cycles, (unsigned)core->pc);
-        if (dbg() && x >= 0x700u && x < 0x7b0u && core && core->pc >= 0x1000u) { static unsigned n; if (n++ < 40) fprintf(stderr, "snd68k: f%llu R %05x pc=%06x\n", (unsigned long long)s->state.frame, x, core->pc); }
+        if (dbg() && x >= 0x700u && x < 0x7b0u && (x & 1u) == 0 && s->state.frame == 330) fprintf(stderr, "snd68kr: f330 R %05x cyc=%u pc=%06x\n", x, (unsigned)m->cycles, (unsigned)m->pc);
+        if (dbg() && x >= 0x700u && x < 0x7b0u && m->pc >= 0x1000u) { static unsigned n; if (n++ < 40) fprintf(stderr, "snd68k: f%llu R %05x pc=%06x\n", (unsigned long long)s->state.frame, x, m->pc); }
         const uint8_t b = x < 0x100000u ? s->state.sound[x & 0x7ffffu] : x < 0x101000u ? s->state.scsp[x & 0xfffu] : 0;
         v = v << 8 | b;
     }
     return v;
 }
 
-static void bus_write(void *user, uint32_t a, unsigned size, uint32_t v)
+void sat68k_bus_write(M68kCpu *m, uint32_t a, unsigned size, uint32_t v)
 {
-    Saturn *s = user;
+    Saturn *s = m->user;
     for (unsigned i = 0; i < size; i++) {
         const uint32_t x = (a + i) & 0xffffffu;
         const uint8_t b = (uint8_t)(v >> (8 * (size - 1 - i)));
-        if (dbg() && x >= 0x100000u && x < 0x101000u && core) fprintf(stderr, "snd68kr: f%llu W %05x <- %02x cyc=%u\n", (unsigned long long)s->state.frame, x, b, (unsigned)core->cycles);
-        if (dbg() && x >= 0x700u && x < 0x7b0u) fprintf(stderr, "snd68k: f%llu W %05x <- %02x cyc=%u pc=%06x phase=%u budget=%d\n", (unsigned long long)s->state.frame, x, b, core ? (unsigned)core->cycles : 0u, core ? core->pc : 0, (unsigned)s->state.video_phase, (int)s->state.snd.budget);
+        if (dbg() && x >= 0x100000u && x < 0x101000u) fprintf(stderr, "snd68kr: f%llu W %05x <- %02x cyc=%u\n", (unsigned long long)s->state.frame, x, b, (unsigned)m->cycles);
+        if (dbg() && x >= 0x700u && x < 0x7b0u) fprintf(stderr, "snd68k: f%llu W %05x <- %02x cyc=%u pc=%06x phase=%u budget=%d\n", (unsigned long long)s->state.frame, x, b, (unsigned)m->cycles, m->pc, (unsigned)s->state.video_phase, (int)s->state.snd.budget);
         if (x < 0x100000u) s->state.sound[x & 0x7ffffu] = b;
         else if (x < 0x101000u) {
             const unsigned r = x & 0xfffu;
-            if (core) core->slice_limit = 0;   // the interrupt level may change: compiled code hands back
+            m->slice_limit = 0;   // the interrupt level may change: compiled code hands back
             if (r == 0x422u || r == 0x423u || r == 0x42eu || r == 0x42fu) {   // SCIRE / MCIRE: writing a 1 clears the pending bit
                 const unsigned pd = r < 0x428u ? 0x420u : 0x42cu;
                 if (r & 1u) s->state.scsp[pd + 1] &= (uint8_t)~b; else s->state.scsp[pd] &= (uint8_t)~b;
@@ -116,9 +91,8 @@ static void bus_write(void *user, uint32_t a, unsigned size, uint32_t v)
     }
 }
 
-static unsigned bus_level(void *user)
+static unsigned irq_level(const Saturn *s)
 {
-    Saturn *s = user;
     // Saturnus scsp.inc RecalcSoundInt: SCILV0-2 are 8-bit; the pending sources 8-10 (timer C, MIDI, sample) share bit 7's level;
     // the line carries the highest level among the pending enabled sources.
     uint32_t pend = reg16(s, 0x420) & reg16(s, 0x41e) & 0x7ffu;
@@ -133,12 +107,6 @@ static unsigned bus_level(void *user)
     return level;
 }
 
-static void bus_ack(void *user, unsigned level)
-{
-    Saturn *s = user;
-    saturn_irqlog_add(s, 2, level, 24u + level, level, bus_read(s, core->a[7] + 2u, 4u));   // the stacked pc is the interrupted instruction
-}
-
 // Wait loops of the 68000 (m68k_wait.h): during a slice it alone writes the sound RAM; interrupts only follow its
 // own register writes or what happens between slices.
 static uint8_t *wait_ram(void *user, uint32_t a, unsigned size)
@@ -149,31 +117,103 @@ static uint8_t *wait_ram(void *user, uint32_t a, unsigned size)
 
 static void load_core(Saturn *s)
 {
-    if (!core) core = calloc(1, sizeof *core);
-    memcpy(core->d, s->state.snd.d, sizeof core->d);
-    memcpy(core->a, s->state.snd.a, sizeof core->a);
-    core->pc = s->state.snd.pc; core->usp = s->state.snd.usp; core->sr = s->state.snd.sr;
-    core->stopped = s->state.snd.stopped; core->fault = 0;
-    core->ext_rd = bus_read; core->ext_wr = bus_write; core->ext_level = bus_level; core->ext_ack = bus_ack; core->ext_user = s;
-    // A read window into live RAM. Leave the last byte to the mirror-aware bus.
-    core->win_rom = s->state.sound;
-    core->win_rom_len = dbg() ? 0 : sizeof s->state.sound - 1u;
-#ifdef SATURN_PORT
-    core->win_rom_w = dbg() ? NULL : s->state.sound;
-    core->ext_native = dbg() ? NULL : native;
-#endif
-    core->frame_cycles = 0;   // only differences count, and compiled code compares it without a sign
-    core->ext_rd_wait = 2;   // sound RAM: 6-cycle reads, 4-cycle writes (Saturnus SoundCPU_BusRead/ReadInstr)
-    core->wait_ram = wait_ram; core->wait_user = s;
-    core->wait.length = 0;   // the scratch core serves every machine of the thread
+    memcpy(core.d, s->state.snd.d, sizeof core.d);
+    memcpy(core.a, s->state.snd.a, sizeof core.a);
+    core.pc = s->state.snd.pc; core.usp = s->state.snd.usp; core.sr = s->state.snd.sr;
+    core.stopped = s->state.snd.stopped; core.fault = 0;
+    core.user = s;
+    if (dbg()) window = 0;
+    core.frame_cycles = 0;   // only differences count, and compiled code compares it without a sign
+    core.wait_ram = wait_ram; core.wait_user = s;
+    core.wait.length = 0;   // the scratch core serves every machine of the thread
 }
 
 static void store_core(Saturn *s)
 {
-    memcpy(s->state.snd.d, core->d, sizeof core->d);
-    memcpy(s->state.snd.a, core->a, sizeof core->a);
-    s->state.snd.pc = core->pc; s->state.snd.usp = core->usp; s->state.snd.sr = core->sr;
-    s->state.snd.stopped = core->stopped;
+    memcpy(s->state.snd.d, core.d, sizeof core.d);
+    memcpy(s->state.snd.a, core.a, sizeof core.a);
+    s->state.snd.pc = core.pc; s->state.snd.usp = core.usp; s->state.snd.sr = core.sr;
+    s->state.snd.stopped = core.stopped;
+}
+
+#ifdef SATURN_PORT
+// The compiled sound programs (port_sound.c); what they do not hold is noted for the next generation.
+int sat68k_native(M68kCpu *m);
+static inline int compiled(M68kCpu *m)
+{
+    if (!window) return 0;
+    if (sat68k_native(m)) return 1;
+    if (m->pc + 16u <= window) saturn_port_sound_missed(m->pc, sat68k_ram(m) + m->pc);
+    return 0;
+}
+#else
+// Native templates for command scans in writable sound RAM. Read the actual
+// opcode and displacement every time, including after a partial slice.
+static inline int compiled(M68kCpu *m)
+{
+    const uint32_t pc = m->pc;
+    if (pc >= window) return 0;
+    const uint8_t *p = sat68k_ram(m) + pc;
+    const unsigned op = (unsigned)p[0] << 8 | p[1];
+    if (op != 0x1010 && op != 0x6700 && op != 0x41e8 && op != 0x51cf) return 0;
+    m->fault_pc = pc;
+    m68k_spend(m, M68K_READ_WAIT(m));
+    m->insn_cycles = m->cycles;
+    m->last_opcode = (uint16_t)op;
+    ++m->native_hits;
+    ++m->instructions;
+    m->pc = pc + 2u;
+    if (op == 0x1010) { // MOVE.B (A0),D0
+        m68k_spend(m, m68k_cycles(0x1010));
+        const uint8_t v = m68k_rd8(m, m->a[0]);
+        m68k_setd(m, 0, v, 1);
+        m68k_logic(m, v, 1);
+    } else {
+        const int32_t disp = (int16_t)m68k_fetch16(m);
+        if (op == 0x6700) { // BEQ.W
+            m68k_spend(m, m68k_cycles(0x6700));
+            if (m->sr & M68K_Z) {
+                m68k_spend(m, (unsigned)m68k_branch_taken(0x6700));
+                m->pc = pc + 2u + (uint32_t)disp;
+            }
+        } else if (op == 0x41e8) { // LEA d16(A0),A0
+            m68k_spend(m, m68k_cycles(0x41e8));
+            m->a[0] += (uint32_t)disp;
+        } else { // DBF D7
+            const uint16_t v = (uint16_t)(m->d[7] - 1u);
+            m68k_setd(m, 7, v, 2);
+            m68k_spend(m, m68k_cycles(0x51cf) + (v == 0xffffu ? M68K_DBCC_EXPIRED : M68K_DBCC_LOOP));
+            if (v != 0xffffu) m->pc = pc + 2u + (uint32_t)disp;
+        }
+    }
+    return 1;
+}
+#endif
+
+// Runs about `cycles` cycles, whole instructions; a STOP idles the rest.  An interrupt is taken between two instructions.
+static void run_core(Saturn *s, uint32_t cycles)
+{
+    M68kCpu *const m = &core;
+    const uint32_t end = m->cycles + cycles;
+    while ((int32_t)(end - m->cycles) > 0 && !m->fault) {
+        const unsigned level = irq_level(s);
+        if (level > ((m->sr >> 8) & 7u)) {
+            m68k_interrupt(m, level);
+            saturn_irqlog_add(s, 2, level, 24u + level, level, sat68k_bus_read(m, m->a[7] + 2u, 4u));   // the stacked pc is the interrupted instruction
+            continue;
+        }
+        if (m->stopped) { m->frame_cycles += end - m->cycles; m->cycles = end; break; }
+        m->slice_limit = m->frame_cycles + (end - m->cycles);
+        if (!m->wait.length && !m68k_slow) {   // a wait loop being followed runs instruction by instruction
+            const int ran = compiled(m);
+            if (m->branch_at) {
+                m68k_wait_branch(m, m->branch_at);
+                m->branch_at = 0;
+            }
+            if (ran) continue;
+        }
+        m68k_step_interp(m);
+    }
 }
 
 void saturn_snd_command(Saturn *s, int on)
@@ -181,7 +221,9 @@ void saturn_snd_command(Saturn *s, int on)
     if (dbg()) fprintf(stderr, "snd: SND%s at frame %llu\n", on ? "ON" : "OFF", (unsigned long long)s->state.frame);
     if (!on) { s->state.snd.on = 0; return; }
     load_core(s);
-    md_full_ext_reset(core);
+    core.stopped = 0;
+    core.sr = 0x2700; core.usp = 0;
+    core.a[7] = m68k_rd32(&core, 0); core.pc = m68k_rd32(&core, 4);
     store_core(s);
     s->state.snd.on = 1; s->state.snd.budget = 0;
 }
@@ -325,7 +367,7 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     COUNT(slices);
     START_CLOCK();
     load_core(s);
-    uint32_t before = core->cycles;
+    uint32_t before = core.cycles;
     if (dbg()) { static uint8_t prev; if (s->state.sound[0x700] != prev) { fprintf(stderr, "snd68kr: f%llu cmd700=%02x seen cyc=%u\n", (unsigned long long)s->state.frame, s->state.sound[0x700], before); prev = s->state.sound[0x700]; } }
     /* Slice by slice, each cut at the next sample: the sound CPU runs to the sample, then the sample is made.
      * A whole slice ran past it before, so the order of a register write and a sample depended on how the master's
@@ -335,13 +377,13 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
     if (want > (uint32_t)(snd_slice() / 1000000)) want = (uint32_t)(snd_slice() / 1000000);
     if (want > 256u - s->state.snd.sample_acc) want = 256u - s->state.snd.sample_acc;
     if (!want) want = 1;
-    before = core->cycles;   /* each turn owes its own cycles only: a long tick made the sound CPU pay for all the turns before */
-    md_full_ext_run(core, want);
-    const uint32_t run = core->cycles - before;   // whole instructions: the excess is owed by the next slice
+    before = core.cycles;   /* each turn owes its own cycles only: a long tick made the sound CPU pay for all the turns before */
+    run_core(s, want);
+    const uint32_t run = core.cycles - before;   // whole instructions: the excess is owed by the next slice
     s->state.snd.budget -= (int64_t)run * 1000000;
     store_core(s);
     CHARGE(cpu_ns);
-    if (dbg() && (s->state.frame & 63) == 0 && !(s->state.snd.budget & 1023)) fprintf(stderr, "snd: f%llu pc=%06x sr=%04x stopped=%d\n", (unsigned long long)s->state.frame, core->pc, core->sr, core->stopped);
+    if (dbg() && (s->state.frame & 63) == 0 && !(s->state.snd.budget & 1023)) fprintf(stderr, "snd: f%llu pc=%06x sr=%04x stopped=%d\n", (unsigned long long)s->state.frame, core.pc, core.sr, core.stopped);
     // one SCSP sample every 256 cycles: timers count samples through their 2^TxCTL prescalers and overflow into SCIPD/MCIPD
     s->state.snd.sample_acc += run;
     if (s->state.snd.sample_acc >= 256u) {
@@ -366,7 +408,7 @@ int saturn_snd_tick(Saturn *s, unsigned cycles)
             s->state.snd.timer_div[t] = 0;
             if (++s->state.scsp[r + 1] == 0) {
                 COUNT(timers);
-                if (dbg()) fprintf(stderr, "snd68kr: f%llu T%u hit cyc=%u pc=%06x\n", (unsigned long long)s->state.frame, t, (unsigned)core->cycles, (unsigned)core->pc);
+                if (dbg()) fprintf(stderr, "snd68kr: f%llu T%u hit cyc=%u pc=%06x\n", (unsigned long long)s->state.frame, t, (unsigned)core.cycles, (unsigned)core.pc);
                 set16(s, 0x420, reg16(s, 0x420) | 1u << (6 + t));
                 set16(s, 0x42c, reg16(s, 0x42c) | 1u << (6 + t));
             }

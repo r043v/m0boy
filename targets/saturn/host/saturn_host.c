@@ -539,6 +539,7 @@ int main(int argc, char **argv)
     report_traces(s);
     if (getenv("SATURN_NATIVE_STATS")) fprintf(stderr, "native SH-2 words=%" PRIu64 "\n", s->native_steps);
     const int ok = c->stop == SATURN_RUNNING || c->stop == SATURN_SLEEP;
+    saturn_vdp1_thread(s, 0);   // its thread still reads the machine
     free(s);
     return ok ? 0 : 1;
 usage:

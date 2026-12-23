@@ -68,7 +68,7 @@ inline m0boy::m68k::EmitStats emit(std::ostream& out, std::vector<Program> progr
         run += "    if (" + p.name + "_run(m) || m->pc != pc) return 1;\n";
         holds += "    if (" + p.name + "_holds(pc, code)) return 1;\n";
     }
-    out << "\nint sat68k_native(MdFull *m) {\n    const uint32_t pc = m->pc;\n    (void)pc;\n" << run << "    return 0;\n}\n"
+    out << "\nint sat68k_native(M68kMachine *m) {\n    const uint32_t pc = m->pc;\n    (void)pc;\n" << run << "    return 0;\n}\n"
         << "int sat68k_holds(uint32_t pc, const uint8_t *code) {\n    (void)pc; (void)code;\n" << holds << "    return 0;\n}\n";
     return stats;
 }
