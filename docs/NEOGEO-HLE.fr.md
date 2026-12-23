@@ -199,7 +199,7 @@ Table interceptée (`hooks[]`) :
 `$300001`, test `$10FEE3`, `movem.l d0-d7/a0-a6,-(a7)` (15 longwords sous le
 pointeur de pile), MESS_OUT, SYSTEM_IO, `clr.b $10FE8C`, `addq.b
 $1,$10FEE4`, `rte`. Les services sont facturés avec les cycles de la table
-`md_m68k_time.h` ; certains chemins sont approximés (`+100 cycles`,
+`m68k_time.h` ; certains chemins sont approximés (`+100 cycles`,
 `+20 instructions`) et le dit `TRACE_UNPORTED`.
 
 Page contrat WRAM utilisée par le BIOS et les jeux :

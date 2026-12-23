@@ -878,7 +878,7 @@ int ng_bios_hle_active(const NgMachine *m)
  * charged what the interpreter would have charged it (cycles and executed-
  * instruction count), because the differential check (ng_bios_check) compares
  * whole snapshots including the clocks.  Instruction costs come from the
- * machine's own timing table (md_m68k_time.h) with the machine's opcodes; the
+ * machine's own timing table (m68k_time.h) with the machine's opcodes; the
  * differential run is the ground truth. */
 
 #include "../../megadrive/runtime/md_m68k_time.h"

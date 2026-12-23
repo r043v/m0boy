@@ -1,5 +1,5 @@
-#ifndef M0BOY_MD_M68K_WAIT_H
-#define M0BOY_MD_M68K_WAIT_H
+#ifndef M0BOY_M68K_WAIT_H
+#define M0BOY_M68K_WAIT_H
 /* Wait loops of any 68000 platform: a game waiting for its interrupt in a short
  * loop that only tests RAM (TST, BTST #n, CMPI on an absolute address), may
  * advance counters there (ADDQ) or clear flags (CLR), and branches back.  What
@@ -8,40 +8,35 @@
  * before the horizon are accounted at once (cycles, instructions, counters),
  * keeping two laps of margin: the event itself is reached by stepping.
  * Interpreted and recompiled instructions are followed alike. */
-#include "md_m68k_ops.h"
+#include "m68k_ops.h"
 
-static inline uint16_t md_wait_peek(MdFull *m, uint32_t a) {
-#ifdef MD_TRACE
-    ++md_trace.quiet;
-    const uint16_t v = md_rd16(m, a);
-    --md_trace.quiet;
+static inline uint16_t m68k_wait_peek(M68kMachine *m, uint32_t a) {
+    const uint16_t v = M68K_QUIET(m68k_rd16(m, a));
+    M68K_UNQUIET();
     return v;
-#else
-    return md_rd16(m, a);
-#endif
 }
 /* The decoder only looks: it must not charge the wait states of a real bus read. */
-static inline uint16_t md_wait_word(MdFull *m, uint32_t a) {
+static inline uint16_t m68k_wait_word(M68kMachine *m, uint32_t a) {
     const uint32_t cycles = m->cycles, frame = m->frame_cycles;
-    const uint16_t v = md_wait_peek(m, a);
+    const uint16_t v = m68k_wait_peek(m, a);
     m->cycles = cycles; m->frame_cycles = frame;
     return v;
 }
 
 /* Does the branch at `tail`, just taken to `head`, close a wait loop? */
-static int md_wait_decode(MdFull *m, uint32_t head, uint32_t tail, MdWait *w) {
-    struct { uint32_t at; unsigned size; uint8_t write; } use[MD_WAIT_MAX];
+static int m68k_wait_decode(M68kMachine *m, uint32_t head, uint32_t tail, M68kWait *w) {
+    struct { uint32_t at; unsigned size; uint8_t write; } use[M68K_WAIT_MAX];
     unsigned uses = 0;
     uint32_t at = head;
     w->length = 0;
     w->adds = 0;
-    while (w->length < MD_WAIT_MAX && at <= tail) {
-        const unsigned op = md_wait_word(m, at), sz = (op >> 6) & 3u, ea = op & 0x3fu;
+    while (w->length < M68K_WAIT_MAX && at <= tail) {
+        const unsigned op = m68k_wait_word(m, at), sz = (op >> 6) & 3u, ea = op & 0x3fu;
         w->pc[w->length++] = at;
         if ((op >> 12) == 6u) {
             const unsigned cc = (op >> 8) & 15u, wide = !(op & 0xffu);
             if (cc == 1u || (op & 0xffu) == 0xffu) return 0;   /* BSR, 32-bit branch */
-            const uint32_t target = at + 2u + (uint32_t)(wide ? (int32_t)(int16_t)md_wait_word(m, at + 2u) : (int32_t)(int8_t)op);
+            const uint32_t target = at + 2u + (uint32_t)(wide ? (int32_t)(int16_t)m68k_wait_word(m, at + 2u) : (int32_t)(int8_t)op);
             if (at == tail) {
                 if (target != head) return 0;
                 for (unsigned i = 0; i < uses; ++i) {
@@ -63,8 +58,8 @@ static int md_wait_decode(MdFull *m, uint32_t head, uint32_t tail, MdWait *w) {
         if (!(addq || clr || tst || cmpi || btst) || (ea != 0x38u && ea != 0x39u)) return 0;
         const unsigned size = btst ? 1u : 1u << sz;
         uint32_t ext = at + 2u + (btst ? 2u : cmpi ? (size == 4u ? 4u : 2u) : 0u);
-        uint32_t addr = md_wait_word(m, ext);
-        if (ea == 0x39u) addr = addr << 16 | md_wait_word(m, ext + 2u);
+        uint32_t addr = m68k_wait_word(m, ext);
+        if (ea == 0x39u) addr = addr << 16 | m68k_wait_word(m, ext + 2u);
         else addr = (uint32_t)(int32_t)(int16_t)addr;
         addr &= 0xffffffu;
         at = ext + (ea == 0x39u ? 4u : 2u);
@@ -86,11 +81,11 @@ static int md_wait_decode(MdFull *m, uint32_t head, uint32_t tail, MdWait *w) {
 }
 
 /* After a taken backward branch: start following it if it closes a wait loop. */
-static inline void md_wait_branch(MdFull *m, uint32_t tail) {
-    MdWait *w = &m->wait;
+static inline void m68k_wait_branch(M68kMachine *m, uint32_t tail) {
+    M68kWait *w = &m->wait;
     uint32_t *rejected = &w->rejected[(tail >> 1) & 15u];
     if (*rejected == tail) return;
-    if (!md_wait_decode(m, m->pc, tail, w)) {
+    if (!m68k_wait_decode(m, m->pc, tail, w)) {
         w->length = 0;
         *rejected = tail;
         return;
@@ -100,8 +95,8 @@ static inline void md_wait_branch(MdFull *m, uint32_t tail) {
 }
 
 /* The instruction at `pc` is about to run while a loop is followed. */
-static inline void md_wait_step(MdFull *m, uint32_t pc) {
-    MdWait *w = &m->wait;
+static inline void m68k_wait_step(M68kMachine *m, uint32_t pc) {
+    M68kWait *w = &m->wait;
     if (pc != w->pc[w->next]) {
         w->length = 0;
         return;
@@ -119,7 +114,7 @@ static inline void md_wait_step(MdFull *m, uint32_t pc) {
                     v += laps * w->add[i].step;
                     for (unsigned b = w->add[i].size; b--; v >>= 8) w->add[i].at[b] = (uint8_t)v;
                 }
-                md_spend(m, laps * period);
+                m68k_spend(m, laps * period);
                 m->instructions += laps * w->length;
                 m->wait_skipped += (uint64_t)laps * w->length;
             }

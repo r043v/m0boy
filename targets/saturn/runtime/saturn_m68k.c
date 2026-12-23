@@ -139,7 +139,7 @@ static void bus_ack(void *user, unsigned level)
     saturn_irqlog_add(s, 2, level, 24u + level, level, bus_read(s, core->a[7] + 2u, 4u));   // the stacked pc is the interrupted instruction
 }
 
-// Wait loops of the 68000 (md_m68k_wait.h): during a slice it alone writes the sound RAM; interrupts only follow its
+// Wait loops of the 68000 (m68k_wait.h): during a slice it alone writes the sound RAM; interrupts only follow its
 // own register writes or what happens between slices.
 static uint8_t *wait_ram(void *user, uint32_t a, unsigned size)
 {

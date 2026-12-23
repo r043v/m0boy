@@ -521,7 +521,7 @@ int ng_arm_read(NgMachine *m, uint32_t address, uint8_t value)
     return 1;
 }
 
-/* Wait loops of the 68000 (md_m68k_wait.h): work RAM is written by it alone. */
+/* Wait loops of the 68000 (m68k_wait.h): work RAM is written by it alone. */
 static uint8_t *main_wait_ram(void *user, uint32_t a, unsigned size)
 {
     NgMachine *m = user;
@@ -876,11 +876,11 @@ void ng_set_bios_hle_state(NgMachine *m, NgBiosHle *h) { m->bios_hle = h; }
 void ng_bios_hle_set_rom(NgMachine *m, NgRom synthetic) { m->rom.bios = synthetic; }
 void ng_bios_hle_return(NgMachine *m)
 {
-    const uint32_t pc = (uint32_t)md_rd32(&m->main, m->main.a[7]);
+    const uint32_t pc = (uint32_t)m68k_rd32(&m->main, m->main.a[7]);
     m->main.a[7] += 4;
     m->main.pc = pc;
 }
-void ng_bios_hle_spend(NgMachine *m, unsigned cycles) { md_spend(&m->main, cycles); }
+void ng_bios_hle_spend(NgMachine *m, unsigned cycles) { m68k_spend(&m->main, cycles); }
 void ng_bios_hle_invalidate_picture(NgMachine *m) { m->scanned = 0; m->picture_ready = 0; }
 
 void ng_bios_hle_regs(const NgMachine *m, uint32_t d[8], uint32_t a[8])
@@ -903,16 +903,16 @@ void ng_bios_hle_video_write(NgMachine *m, unsigned reg, uint16_t value)
 void ng_bios_hle_rte(NgMachine *m)
 {
     MdFull *c = &m->main;
-    const uint16_t sr = md_rd16(c, c->a[7]);
-    const uint32_t pc = md_rd32(c, c->a[7] + 2);
+    const uint16_t sr = m68k_rd16(c, c->a[7]);
+    const uint32_t pc = m68k_rd32(c, c->a[7] + 2);
     c->a[7] += 6;
-    md_set_sr(c, sr);
+    m68k_set_sr(c, sr);
     c->pc = pc & 0xffffff;
 }
 
 void ng_bios_hle_work(NgMachine *m, unsigned cycles, unsigned instructions)
 {
-    md_spend(&m->main, cycles);
+    m68k_spend(&m->main, cycles);
     m->main.instructions += instructions;
 }
 
@@ -1008,7 +1008,7 @@ void ng_bios_hle_set_a5(NgMachine *m, uint32_t a5)
 
 void ng_bios_hle_set_sr(NgMachine *m, uint16_t sr)
 {
-    md_set_sr(&m->main, sr);
+    m68k_set_sr(&m->main, sr);
 }
 
 /* Place a freshly constructed machine on the BIOS timeline.  The board cycle

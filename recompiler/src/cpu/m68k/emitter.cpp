@@ -13,20 +13,22 @@
  * (the rare instructions listed in decode(), what the walk did not reach)
  * is the interpreter's.
  *
- * The semantics are the interpreter's (md_full_cpu.c): the same helpers
- * (md_m68k_ops.h), the same cycle counts (md_m68k_time.h, included here so
+ * The semantics are the interpreter's (m68k_interp.h): the same helpers
+ * (m68k_ops.h), the same cycle counts (m68k_time.h, included here so
  * the counts are folded from one table), the same order of bus accesses and
  * register side effects.  The slice may end after any instruction, so every
  * instruction is an entry and the budget is checked after each one, as the
  * interpreter's loop does; idle loops are spent at once like the
- * interpreter spends them (md_m68k_idle_loop, md_full_idle). */
+ * interpreter spends them (m68k_idle_loop, m68k_idle). */
 #include "emitter.h"
-#include "../../../../targets/megadrive/runtime/md_m68k_time.h"
+#include "../../../../targets/m68k/runtime/m68k_time.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <sstream>
+#include <utility>
 
 namespace m0boy::m68k {
 namespace {
@@ -34,8 +36,8 @@ namespace {
 std::string hx(uint32_t v) { char b[16]; std::snprintf(b, sizeof b, "0x%xu", v); return b; }
 std::string lbl(uint32_t v) { char b[16]; std::snprintf(b, sizeof b, "L_%06x", v); return b; }
 const char *mask_c(unsigned size) { return size == 1 ? "0xffu" : size == 2 ? "0xffffu" : "0xffffffffu"; }
-const char *rd_c(unsigned size) { return size == 1 ? "md_rd8" : size == 2 ? "md_rd16" : "md_rd32"; }
-const char *wr_c(unsigned size) { return size == 1 ? "md_wr8" : size == 2 ? "md_wr16" : "md_wr32"; }
+const char *rd_c(unsigned size) { return size == 1 ? "m68k_rd8" : size == 2 ? "m68k_rd16" : "m68k_rd32"; }
+const char *wr_c(unsigned size) { return size == 1 ? "m68k_wr8" : size == 2 ? "m68k_wr16" : "m68k_wr32"; }
 const char *wr_cast(unsigned size) { return size == 1 ? "(uint8_t)" : size == 2 ? "(uint16_t)" : ""; }
 
 /* An operand: mode/reg as encoded, with what its extension words hold. */
@@ -61,6 +63,8 @@ struct Form {
     bool guard = false;           /* program in RAM: each instruction compares its words, a region returns 0 on a difference */
     bool wait_loops = false;      /* short backward branches go once to the interpreter's wait loop detection */
     bool idle = false;            /* idle loops on a constant address are spent at once (program in ROM) */
+    uint32_t ram = 0;             /* idle: where the RAM such a loop watches begins, up to the end of the bus */
+    bool lazy = false;            /* memory is mostly direct: an access commits the cycles itself, when it leaves plain memory */
     const char *hint = nullptr;   /* variable that receives the entry a region leaves for, for the dispatcher */
 };
 
@@ -161,7 +165,7 @@ std::string Emitter::load(const Ea &e, unsigned size, std::string &pre, std::str
     const std::string a = address(e, size, pre);
     if (addr) *addr = a;
     const std::string v = fresh("v");
-    /* constant ROM words fold (md_rd* would read the same bytes) */
+    /* constant ROM words fold (m68k_rd* would read the same bytes) */
     if (fold_reads_ && e.constant_addr() && (size == 1 || !(e.value & 1u)) && (e.value & 0xffffffu) + size <= rom_.size()) {
         const uint32_t at = e.value & 0xffffffu;
         const uint32_t k = size == 1 ? rom_[at] : size == 2 ? w16(at) : w32(at);
@@ -173,8 +177,8 @@ std::string Emitter::load(const Ea &e, unsigned size, std::string &pre, std::str
 }
 
 std::string Emitter::store(const Ea &e, unsigned size, const std::string &value, const std::string &addr) {
-    if (e.mode == 0) return "md_setd(m, " + std::to_string(e.reg) + ", " + value + ", " + std::to_string(size) + "); ";
-    if (e.mode == 1) return "m->a[" + std::to_string(e.reg) + "] = md_sext(" + value + ", " + std::to_string(size) + "); ";
+    if (e.mode == 0) return "m68k_setd(m, " + std::to_string(e.reg) + ", " + value + ", " + std::to_string(size) + "); ";
+    if (e.mode == 1) return "m->a[" + std::to_string(e.reg) + "] = m68k_sext(" + value + ", " + std::to_string(size) + "); ";
     return std::string(wr_c(size)) + "(m, " + addr + ", " + wr_cast(size) + "(" + value + ")); ";
 }
 
@@ -195,7 +199,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
     auto alterable = [&](const Ea &e) { return !(e.mode == 7 && e.reg >= 2); };
     auto data_alterable = [&](const Ea &e) { return e.mode != 1 && alterable(e); };
     auto memory_alterable = [&](const Ea &e) { return e.mode >= 2 && alterable(e); };
-    auto control = [&](const Ea &e) { return md_m68k_control(e.mode, e.reg) >= 0; };
+    auto control = [&](const Ea &e) { return m68k_control(e.mode, e.reg) >= 0; };
     switch (top) {
     case 1: case 2: case 3: {
         const unsigned size = top == 1 ? 1 : top == 2 ? 4 : 2, dmode = (op >> 6) & 7u;
@@ -208,18 +212,18 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             pre += "const uint32_t " + before + " = " + v + "; ";
             v = before;
         }
-        if (dmode == 1) c = pre + "m->a[" + R + "] = md_sext(" + v + ", " + std::to_string(size) + ");";
+        if (dmode == 1) c = pre + "m->a[" + R + "] = m68k_sext(" + v + ", " + std::to_string(size) + ");";
         else {
             std::string a;
             if (d.memory()) a = address(d, size, pre);
-            c = pre + "{ const uint32_t r_ = " + v + "; " + store(d, size, "r_", a) + "md_logic(m, r_, " +
+            c = pre + "{ const uint32_t r_ = " + v + "; " + store(d, size, "r_", a) + "m68k_logic(m, r_, " +
                 std::to_string(size) + "); }";
         }
         return finish();
     }
     case 7:
         if (op & 0x0100u) return false;
-        c = "m->d[" + R + "] = " + hx(uint32_t(int32_t(int8_t(op)))) + "; md_logic(m, m->d[" + R + "], 4);";
+        c = "m->d[" + R + "] = " + hx(uint32_t(int32_t(int8_t(op)))) + "; m68k_logic(m, m->d[" + R + "], 4);";
         return finish();
     case 6: {
         const unsigned cc = (op >> 8) & 15u;
@@ -248,8 +252,8 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (!parse(at, mode, ry, 1, d) || !data_alterable(d)) return false;
             std::string pre, a;
             if (d.memory()) a = address(d, 1, pre);
-            c = "{ const int t_ = md_cc(m, " + std::to_string(cc) + "); " +
-                (mode == 0 ? "if (t_) fc_ += MD_SCC_TRUE_DN; " : "") + pre +
+            c = "{ const int t_ = m68k_cc(m, " + std::to_string(cc) + "); " +
+                (mode == 0 ? "if (t_) fc_ += M68K_SCC_TRUE_DN; " : "") + pre +
                 store(d, 1, "t_ ? 0xffu : 0u", a) + "}";
             return finish();
         } else {
@@ -263,7 +267,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (!parse(at, mode, ry, size, d) || !data_alterable(d)) return false;
             std::string pre, a;
             const std::string v = load(d, size, pre, &a);
-            c = pre + "{ const uint32_t r_ = " + (sub ? "md_sub" : "md_add") + "(m, " + v + ", " + std::to_string(q) +
+            c = pre + "{ const uint32_t r_ = " + (sub ? "m68k_sub" : "m68k_add") + "(m, " + v + ", " + std::to_string(q) +
                 "u, " + std::to_string(size) + "); " + store(d, size, "r_", a) + "}";
             return finish();
         }
@@ -275,11 +279,11 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             at += 2;
             if (op & 0x0080u)
                 for (unsigned i = 0; i < n; ++i)
-                    c += "md_wr8(m, p_ + " + std::to_string(2 * i) + "u, (uint8_t)(m->d[" + R + "] >> " + std::to_string(8 * (n - 1 - i)) + ")); ";
+                    c += "m68k_wr8(m, p_ + " + std::to_string(2 * i) + "u, (uint8_t)(m->d[" + R + "] >> " + std::to_string(8 * (n - 1 - i)) + ")); ";
             else {
                 c += "uint32_t v_ = 0; ";
-                for (unsigned i = 0; i < n; ++i) c += "v_ = v_ << 8 | md_rd8(m, p_ + " + std::to_string(2 * i) + "u); ";
-                c += "md_setd(m, " + R + ", v_, " + std::to_string(n) + "); ";
+                for (unsigned i = 0; i < n; ++i) c += "v_ = v_ << 8 | m68k_rd8(m, p_ + " + std::to_string(2 * i) + "u); ";
+                c += "m68k_setd(m, " + R + ", v_, " + std::to_string(n) + "); ";
             }
             c += "}";
             return finish();
@@ -295,8 +299,8 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             std::string pre, a;
             const std::string v = load(d, size, pre, &a);
             c = "{ const uint32_t b_ = 1u << (" + bit + " & " + (size == 4 ? "31u" : "7u") + "); " +
-                (mode == 0 && kind ? "fc_ += md_bit_surcharge(" + bit + "); " : std::string()) + pre +
-                "m->sr = (uint16_t)((m->sr & ~MD_Z) | (" + v + " & b_ ? 0 : MD_Z)); ";
+                (mode == 0 && kind ? "fc_ += m68k_bit_surcharge(" + bit + "); " : std::string()) + pre +
+                "m->sr = (uint16_t)((m->sr & ~M68K_Z) | (" + v + " & b_ ? 0 : M68K_Z)); ";
             if (kind) c += store(d, size, kind == 1 ? v + " ^ b_" : kind == 2 ? v + " & ~b_" : v + " | b_", a);
             c += "}";
             return finish();
@@ -306,7 +310,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             const uint16_t v = w16(at); at += 2;
             const unsigned k = (op >> 9) & 7u;
             const char *o = k == 0 ? " | " : k == 1 ? " & " : " ^ ";
-            if (op & 0x0040u) c = std::string("md_set_sr(m, (uint16_t)(m->sr") + o + hx(v) + "));";
+            if (op & 0x0040u) c = std::string("m68k_set_sr(m, (uint16_t)(m->sr") + o + hx(v) + "));";
             else c = std::string("m->sr = (uint16_t)(m->sr") + o + hx(k == 1 ? 0xffe0u | (v & 0x1fu) : v & 0x1fu) + ");";
             return finish();
         }
@@ -321,12 +325,12 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         std::string pre, a;
         const std::string v = load(d, size, pre, &a), S = std::to_string(size), I = hx(imm);
         switch (k) {
-        case 0: c = pre + "{ const uint32_t r_ = " + v + " | " + I + "; " + store(d, size, "r_", a) + "md_logic(m, r_, " + S + "); }"; break;
-        case 1: c = pre + "{ const uint32_t r_ = " + v + " & " + I + "; " + store(d, size, "r_", a) + "md_logic(m, r_, " + S + "); }"; break;
-        case 2: c = pre + "{ const uint32_t r_ = md_sub(m, " + v + ", " + I + ", " + S + "); " + store(d, size, "r_", a) + "}"; break;
-        case 3: c = pre + "{ const uint32_t r_ = md_add(m, " + v + ", " + I + ", " + S + "); " + store(d, size, "r_", a) + "}"; break;
-        case 5: c = pre + "{ const uint32_t r_ = " + v + " ^ " + I + "; " + store(d, size, "r_", a) + "md_logic(m, r_, " + S + "); }"; break;
-        default: c = pre + "md_cmp(m, " + v + ", " + I + ", " + S + ");"; break;
+        case 0: c = pre + "{ const uint32_t r_ = " + v + " | " + I + "; " + store(d, size, "r_", a) + "m68k_logic(m, r_, " + S + "); }"; break;
+        case 1: c = pre + "{ const uint32_t r_ = " + v + " & " + I + "; " + store(d, size, "r_", a) + "m68k_logic(m, r_, " + S + "); }"; break;
+        case 2: c = pre + "{ const uint32_t r_ = m68k_sub(m, " + v + ", " + I + ", " + S + "); " + store(d, size, "r_", a) + "}"; break;
+        case 3: c = pre + "{ const uint32_t r_ = m68k_add(m, " + v + ", " + I + ", " + S + "); " + store(d, size, "r_", a) + "}"; break;
+        case 5: c = pre + "{ const uint32_t r_ = " + v + " ^ " + I + "; " + store(d, size, "r_", a) + "m68k_logic(m, r_, " + S + "); }"; break;
+        default: c = pre + "m68k_cmp(m, " + v + ", " + I + ", " + S + ");"; break;
         }
         return finish();
     }
@@ -335,36 +339,36 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         case 0x4e70: case 0x4e71: return finish();
         case 0x4e72:
             if (!in_rom(at, 2)) return false;
-            c = "md_set_sr(m, " + hx(w16(at)) + "); m->stopped = 1;"; at += 2;
+            c = "m68k_set_sr(m, " + hx(w16(at)) + "); m->stopped = 1;"; at += 2;
             return finish();
         case 0x4e73:
-            c = "{ const uint16_t s_ = md_pop16(m); m->pc = md_pop32(m); md_set_sr(m, s_); } goto dyn;";
+            c = "{ const uint16_t s_ = m68k_pop16(m); m->pc = m68k_pop32(m); m68k_set_sr(m, s_); } goto dyn;";
             in.falls = false; return finish();
         case 0x4e75:
-            c = "m->pc = md_pop32(m); goto dyn;";
+            c = "m->pc = m68k_pop32(m); goto dyn;";
             in.falls = false; return finish();
         default: break;
         }
         if ((op & 0xfff0u) == 0x4e40u) {
             /* its handler usually returns to the next instruction: walk on */
-            c = "md_exception(m, " + std::to_string(32 + (op & 15u)) + ", " + hx(at) + "); goto dyn;";
+            c = "m68k_exception(m, " + std::to_string(32 + (op & 15u)) + ", " + hx(at) + "); goto dyn;";
             return finish();
         }
         if (op == 0x4e76u) {
-            c = "if (m->sr & MD_V) { fc_ += 30u; MDFLUSH(); md_exception(m, 7, " + hx(at) + "); goto dyn; }";
+            c = "if (m->sr & M68K_V) { fc_ += 30u; M68K_FLUSH(); m68k_exception(m, 7, " + hx(at) + "); goto dyn; }";
             return finish();
         }
         if (op == 0x4e77u) {
-            c = "{ const uint16_t c_ = md_pop16(m); m->sr = (uint16_t)((m->sr & 0xff00u) | (c_ & 0x1fu)); m->pc = md_pop32(m); } goto dyn;";
+            c = "{ const uint16_t c_ = m68k_pop16(m); m->sr = (uint16_t)((m->sr & 0xff00u) | (c_ & 0x1fu)); m->pc = m68k_pop32(m); } goto dyn;";
             in.falls = false; return finish();
         }
         if ((op & 0xfff8u) == 0x4e50u) {
             if (!in_rom(at, 2)) return false;
-            c = "md_push32(m, m->a[" + RY + "]); m->a[" + RY + "] = m->a[7]; m->a[7] += " +
+            c = "m68k_push32(m, m->a[" + RY + "]); m->a[" + RY + "] = m->a[7]; m->a[7] += " +
                 hx(uint32_t(int32_t(int16_t(w16(at))))) + ";";
             at += 2; return finish();
         }
-        if ((op & 0xfff8u) == 0x4e58u) { c = "m->a[7] = m->a[" + RY + "]; m->a[" + RY + "] = md_pop32(m);"; return finish(); }
+        if ((op & 0xfff8u) == 0x4e58u) { c = "m->a[7] = m->a[" + RY + "]; m->a[" + RY + "] = m68k_pop32(m);"; return finish(); }
         if ((op & 0xfff0u) == 0x4e60u) {
             c = (op & 8u) ? "m->a[" + RY + "] = m->usp;" : "m->usp = m->a[" + RY + "];";
             return finish();
@@ -377,12 +381,12 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
                 in.has_target = true;
                 in.falls = call;
                 in.next = at;
-                if (code) *code = call ? "md_push32(m, " + hx(at) + ");" : "";
+                if (code) *code = call ? "m68k_push32(m, " + hx(at) + ");" : "";
                 return !(in.target & 1u);
             }
             std::string pre;
             const std::string a = address(d, 4, pre);
-            c = pre + (call ? "md_push32(m, " + hx(at) + "); " : "") + "m->pc = " + a + "; goto dyn;";
+            c = pre + (call ? "m68k_push32(m, " + hx(at) + "); " : "") + "m->pc = " + a + "; goto dyn;";
             in.falls = false;
             return finish();
         }
@@ -398,23 +402,23 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             std::string pre;
             const std::string v = load(s, 2, pre);
             c = pre + "{ const int16_t b_ = (int16_t)" + v + ", x_ = (int16_t)m->d[" + R + "]; if (x_ < 0 || x_ > b_) { "
-                "m->sr = (uint16_t)((m->sr & ~MD_N) | (x_ < 0 ? MD_N : 0)); fc_ += 30u; MDFLUSH(); md_exception(m, 6, " + hx(at) + "); goto dyn; } }";
+                "m->sr = (uint16_t)((m->sr & ~M68K_N) | (x_ < 0 ? M68K_N : 0)); fc_ += 30u; M68K_FLUSH(); m68k_exception(m, 6, " + hx(at) + "); goto dyn; } }";
             return finish();
         }
         if ((op & 0xfff8u) == 0x4840u) {
-            c = "{ const uint32_t v_ = m->d[" + RY + "]; m->d[" + RY + "] = v_ << 16 | v_ >> 16; md_logic(m, m->d[" + RY + "], 4); }";
+            c = "{ const uint32_t v_ = m->d[" + RY + "]; m->d[" + RY + "] = v_ << 16 | v_ >> 16; m68k_logic(m, m->d[" + RY + "], 4); }";
             return finish();
         }
         if ((op & 0xffc0u) == 0x4840u) {
             if (!parse(at, mode, ry, 4, d) || !control(d)) return false;
             std::string pre;
             const std::string a = address(d, 4, pre);
-            c = pre + "md_push32(m, " + a + ");";
+            c = pre + "m68k_push32(m, " + a + ");";
             return finish();
         }
         if ((op & 0xffb8u) == 0x4880u) {
-            c = (op & 0x0040u) ? "m->d[" + RY + "] = (uint32_t)(int32_t)(int16_t)m->d[" + RY + "]; md_logic(m, m->d[" + RY + "], 4);"
-                               : "md_setd(m, " + RY + ", (uint32_t)(int32_t)(int8_t)m->d[" + RY + "], 2); md_logic(m, m->d[" + RY + "], 2);";
+            c = (op & 0x0040u) ? "m->d[" + RY + "] = (uint32_t)(int32_t)(int16_t)m->d[" + RY + "]; m68k_logic(m, m->d[" + RY + "], 4);"
+                               : "m68k_setd(m, " + RY + ", (uint32_t)(int32_t)(int8_t)m->d[" + RY + "], 2); m68k_logic(m, m->d[" + RY + "], 2);";
             return finish();
         }
         if ((op & 0xfb80u) == 0x4880u) {                     /* MOVEM, unrolled */
@@ -444,7 +448,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             c = extra + "{ " + pre + "uint32_t p_ = " + start + "; ";
             for (unsigned r = 0; r < 16; ++r) if (list & (1u << r)) {
                 const std::string regname = r < 8 ? "m->d[" + std::to_string(r) + "]" : "m->a[" + std::to_string(r - 8) + "]";
-                if (to_regs) c += regname + " = md_sext(" + rd_c(size) + "(m, p_), " + S + "); p_ += " + S + "u; ";
+                if (to_regs) c += regname + " = m68k_sext(" + rd_c(size) + "(m, p_), " + S + "); p_ += " + S + "u; ";
                 else c += std::string(wr_c(size)) + "(m, p_, " + wr_cast(size) + "(" + regname + ")); p_ += " + S + "u; ";
             }
             if (mode == 3) c += "m->a[" + RY + "] = p_; ";
@@ -462,7 +466,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (!parse(at, mode, ry, 2, s) || s.mode == 1) return false;
             std::string pre;
             const std::string v = load(s, 2, pre);
-            c = pre + ((op & 0x0200u) ? "md_set_sr(m, (uint16_t)" + v + ");"
+            c = pre + ((op & 0x0200u) ? "m68k_set_sr(m, (uint16_t)" + v + ");"
                                       : "m->sr = (uint16_t)((m->sr & 0xff00u) | (" + v + " & 0x1fu));");
             return finish();
         }
@@ -470,14 +474,14 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (!parse(at, mode, ry, 1, d) || !data_alterable(d)) return false;
             std::string pre, a;
             const std::string v = load(d, 1, pre, &a);
-            c = pre + store(d, 1, "md_sbcd(m, 0, (uint8_t)" + v + ")", a);
+            c = pre + store(d, 1, "m68k_sbcd(m, 0, (uint8_t)" + v + ")", a);
             return finish();
         }
         if ((op & 0xffc0u) == 0x4ac0u) {
             if (!parse(at, mode, ry, 1, d) || !data_alterable(d)) return false;
             std::string pre, a;
             const std::string v = load(d, 1, pre, &a);
-            c = pre + "md_logic(m, " + v + ", 1); " + store(d, 1, v + " | 0x80u", a);
+            c = pre + "m68k_logic(m, " + v + ", 1); " + store(d, 1, v + " | 0x80u", a);
             return finish();
         }
         const unsigned k = (op >> 8) & 15u;
@@ -489,11 +493,11 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         std::string pre, a;
         const std::string v = load(d, size, pre, &a), S = std::to_string(size);
         switch (k) {
-        case 0: c = pre + "{ const uint32_t r_ = md_subx(m, 0, " + v + ", " + S + "); " + store(d, size, "r_", a) + "}"; break;
-        case 2: c = pre + store(d, size, "0u", a) + "md_logic(m, 0, " + S + ");"; break;
-        case 4: c = pre + "{ const uint32_t r_ = md_sub(m, 0, " + v + ", " + S + "); " + store(d, size, "r_", a) + "}"; break;
-        case 6: c = pre + "{ const uint32_t r_ = ~" + v + "; " + store(d, size, "r_", a) + "md_logic(m, r_, " + S + "); }"; break;
-        default: c = pre + "md_logic(m, " + v + ", " + S + ");"; break;
+        case 0: c = pre + "{ const uint32_t r_ = m68k_subx(m, 0, " + v + ", " + S + "); " + store(d, size, "r_", a) + "}"; break;
+        case 2: c = pre + store(d, size, "0u", a) + "m68k_logic(m, 0, " + S + ");"; break;
+        case 4: c = pre + "{ const uint32_t r_ = m68k_sub(m, 0, " + v + ", " + S + "); " + store(d, size, "r_", a) + "}"; break;
+        case 6: c = pre + "{ const uint32_t r_ = ~" + v + "; " + store(d, size, "r_", a) + "m68k_logic(m, r_, " + S + "); }"; break;
+        default: c = pre + "m68k_logic(m, " + v + ", " + S + ");"; break;
         }
         return finish();
     }
@@ -503,26 +507,26 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             const unsigned size = opmode == 3 ? 2 : 4;
             if (!parse(at, mode, ry, size, s)) return false;
             std::string pre;
-            const std::string v = "md_sext(" + load(s, size, pre) + ", " + std::to_string(size) + ")";
+            const std::string v = "m68k_sext(" + load(s, size, pre) + ", " + std::to_string(size) + ")";
             c = pre + (top == 9 ? "m->a[" + R + "] -= " + v + ";" : top == 13 ? "m->a[" + R + "] += " + v + ";"
-                                                                    : "md_cmp(m, m->a[" + R + "], " + v + ", 4);");
+                                                                    : "m68k_cmp(m, m->a[" + R + "], " + v + ", 4);");
             return finish();
         }
         if ((top == 8 || top == 12) && (opmode == 3 || opmode == 7)) {
             if (!parse(at, mode, ry, 2, s) || s.mode == 1) return false;
             std::string pre;
             const std::string v = "(uint16_t)" + load(s, 2, pre);
-            if (top == 12) c = pre + (opmode == 3 ? "md_mulu" : "md_muls") + std::string("(m, ") + R + ", " + v +
+            if (top == 12) c = pre + (opmode == 3 ? "m68k_mulu" : "m68k_muls") + std::string("(m, ") + R + ", " + v +
                   "); fc_ = st_ = m->frame_cycles;";
-            else c = pre + "if (!" + (opmode == 3 ? "md_divu" : "md_divs") + "(m, " + R + ", " + v + ", " + hx(at) +
+            else c = pre + "if (!" + (opmode == 3 ? "m68k_divu" : "m68k_divs") + "(m, " + R + ", " + v + ", " + hx(at) +
                   ")) { fc_ = st_ = m->frame_cycles; goto dyn; } fc_ = st_ = m->frame_cycles;";
             return finish();
         }
         if ((top == 8 || top == 12) && opmode == 4 && mode <= 1) {   /* SBCD/ABCD */
-            const std::string f = top == 8 ? "md_sbcd" : "md_abcd";
-            if (!mode) c = "md_setd(m, " + R + ", " + f + "(m, (uint8_t)m->d[" + R + "], (uint8_t)m->d[" + RY + "]), 1);";
-            else c = "{ m->a[" + RY + "] -= " + (ry == 7 ? "2u" : "1u") + "; const uint8_t s_ = md_rd8(m, m->a[" + RY + "]); m->a[" + R +
-                     "] -= " + (reg == 7 ? "2u" : "1u") + "; const uint8_t d_ = md_rd8(m, m->a[" + R + "]); md_wr8(m, m->a[" + R + "], " + f +
+            const std::string f = top == 8 ? "m68k_sbcd" : "m68k_abcd";
+            if (!mode) c = "m68k_setd(m, " + R + ", " + f + "(m, (uint8_t)m->d[" + R + "], (uint8_t)m->d[" + RY + "]), 1);";
+            else c = "{ m->a[" + RY + "] -= " + (ry == 7 ? "2u" : "1u") + "; const uint8_t s_ = m68k_rd8(m, m->a[" + RY + "]); m->a[" + R +
+                     "] -= " + (reg == 7 ? "2u" : "1u") + "; const uint8_t d_ = m68k_rd8(m, m->a[" + R + "]); m68k_wr8(m, m->a[" + R + "], " + f +
                      "(m, d_, s_)); }";
             return finish();
         }
@@ -534,8 +538,8 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
         }
         if ((top == 9 || top == 13) && opmode >= 4 && opmode <= 6 && mode <= 1) {
             const unsigned size = 1u << (opmode - 4);
-            const std::string S = std::to_string(size), f = top == 9 ? "md_subx" : "md_addx";
-            if (!mode) c = "md_setd(m, " + R + ", " + f + "(m, m->d[" + R + "], m->d[" + RY + "], " + S + "), " + S + ");";
+            const std::string S = std::to_string(size), f = top == 9 ? "m68k_subx" : "m68k_addx";
+            if (!mode) c = "m68k_setd(m, " + R + ", " + f + "(m, m->d[" + R + "], m->d[" + RY + "], " + S + "), " + S + ");";
             else {
                 const std::string sy = std::to_string(size == 1 && ry == 7 ? 2 : size), sx = std::to_string(size == 1 && reg == 7 ? 2 : size);
                 c = "{ m->a[" + RY + "] -= " + sy + "u; const uint32_t s_ = " + rd_c(size) + "(m, m->a[" + RY + "]); m->a[" + R +
@@ -549,7 +553,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             const std::string sy = std::to_string(size == 1 && ry == 7 ? 2 : size), sx = std::to_string(size == 1 && reg == 7 ? 2 : size);
             c = "{ const uint32_t s_ = " + std::string(rd_c(size)) + "(m, m->a[" + RY + "]); m->a[" + RY + "] += " + sy +
                 "u; const uint32_t d_ = " + rd_c(size) + "(m, m->a[" + R + "]); m->a[" + R + "] += " + sx +
-                "u; md_cmp(m, d_, s_, " + std::to_string(size) + "); }";
+                "u; m68k_cmp(m, d_, s_, " + std::to_string(size) + "); }";
             return finish();
         }
         if (top == 11 && opmode >= 4 && opmode <= 6) {
@@ -557,7 +561,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (!parse(at, mode, ry, size, d) || !data_alterable(d)) return false;
             std::string pre, a;
             const std::string v = load(d, size, pre, &a);
-            c = pre + "{ const uint32_t r_ = " + v + " ^ m->d[" + R + "]; " + store(d, size, "r_", a) + "md_logic(m, r_, " +
+            c = pre + "{ const uint32_t r_ = " + v + " ^ m->d[" + R + "]; " + store(d, size, "r_", a) + "m68k_logic(m, r_, " +
                 std::to_string(size) + "); }";
             return finish();
         }
@@ -568,19 +572,19 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (!parse(at, mode, ry, size, s) || (size == 1 && mode == 1)) return false;
             std::string pre;
             const std::string v = load(s, size, pre);
-            c = pre + "md_cmp(m, m->d[" + R + "], " + v + ", " + S + ");";
+            c = pre + "m68k_cmp(m, m->d[" + R + "], " + v + ", " + S + ");";
             return finish();
         }
         auto op_c = [&](const std::string &x, const std::string &y) {
-            if (top == 8) return "{ const uint32_t r_ = " + x + " | " + y + "; md_logic(m, r_, " + S + "); ";
-            if (top == 12) return "{ const uint32_t r_ = " + x + " & " + y + "; md_logic(m, r_, " + S + "); ";
-            return "{ const uint32_t r_ = " + std::string(top == 9 ? "md_sub" : "md_add") + "(m, " + x + ", " + y + ", " + S + "); ";
+            if (top == 8) return "{ const uint32_t r_ = " + x + " | " + y + "; m68k_logic(m, r_, " + S + "); ";
+            if (top == 12) return "{ const uint32_t r_ = " + x + " & " + y + "; m68k_logic(m, r_, " + S + "); ";
+            return "{ const uint32_t r_ = " + std::string(top == 9 ? "m68k_sub" : "m68k_add") + "(m, " + x + ", " + y + ", " + S + "); ";
         };
         if (opmode <= 2) {
             if (!parse(at, mode, ry, size, s) || (mode == 1 && (size == 1 || top == 8 || top == 12))) return false;
             std::string pre;
             const std::string v = load(s, size, pre);
-            c = pre + op_c("m->d[" + R + "]", v) + "md_setd(m, " + R + ", r_, " + S + "); }";
+            c = pre + op_c("m->d[" + R + "]", v) + "m68k_setd(m, " + R + ", r_, " + S + "); }";
         } else {
             if (!parse(at, mode, ry, size, d) || !memory_alterable(d)) return false;
             std::string pre, a;
@@ -595,17 +599,17 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
             if (!parse(at, mode, ry, 2, d) || !memory_alterable(d)) return false;
             std::string pre, a;
             const std::string v = load(d, 2, pre, &a);
-            c = pre + store(d, 2, "md_shift(m, " + std::to_string((op >> 9) & 3u) + ", " + ((op & 0x0100u) ? "1" : "0") +
+            c = pre + store(d, 2, "m68k_shift(m, " + std::to_string((op >> 9) & 3u) + ", " + ((op & 0x0100u) ? "1" : "0") +
                                   ", " + v + ", 1, 2)", a);
             return finish();
         }
         const unsigned size = 1u << ((op >> 6) & 3u);
         const std::string S = std::to_string(size), type = std::to_string((op >> 3) & 3u), left = (op & 0x0100u) ? "1" : "0";
         if (op & 0x0020u)
-            c = "{ const unsigned n_ = m->d[" + R + "] & 63u; fc_ += 2u * n_; md_setd(m, " + RY + ", md_shift(m, " + type +
+            c = "{ const unsigned n_ = m->d[" + R + "] & 63u; fc_ += 2u * n_; m68k_setd(m, " + RY + ", m68k_shift(m, " + type +
                 ", " + left + ", m->d[" + RY + "], n_, " + S + "), " + S + "); }";
         else
-            c = "md_setd(m, " + RY + ", md_shift(m, " + type + ", " + left + ", m->d[" + RY + "], " + std::to_string(reg ? reg : 8) +
+            c = "m68k_setd(m, " + RY + ", m68k_shift(m, " + type + ", " + left + ", m->d[" + RY + "], " + std::to_string(reg ? reg : 8) +
                 ", " + S + "), " + S + ");";
         return finish();
     }
@@ -644,20 +648,30 @@ void Emitter::plan() {
     for (auto &[a, in] : ins_) in.global = global++;
 }
 
-/* What an instruction reaches memory or the clock with (VDP status, HV counter, the Z80 sync behind a bus read) or
- * spends by itself (mul, div, exception): the region commits its cycles first. */
-bool impure(const std::string &body) {
-    static const char *const helpers[] = {
-        "md_rd8(", "md_rd16(", "md_rd32(", "md_wr8(", "md_wr16(", "md_wr32(", "md_push16(", "md_push32(", "md_pop16(", "md_pop32(",
-        "md_exception(", "md_sbcd(", "md_abcd(", "md_mulu(", "md_muls(", "md_divu(", "md_divs(", "md_set_sr("};
-    for (const char *h : helpers) if (body.find(h) != std::string::npos) return true;
-    return false;
+/* What can look at the clock or move it: memory (VDP status, HV counter, the Z80 sync behind a bus read), and the
+ * helpers that spend by themselves (mul, div, exception) or change the slice (SR).  The region commits its cycles
+ * around them. */
+enum class Reach { none, memory, clock };
+constexpr std::pair<const char *, const char *> memory_calls[] = {   /* and their form that commits by itself (m68k_native.h) */
+    {"m68k_rd8(m, ", "RD8("}, {"m68k_rd16(m, ", "RD16("}, {"m68k_rd32(m, ", "RD32("}, {"m68k_wr8(m, ", "WR8("},
+    {"m68k_wr16(m, ", "WR16("}, {"m68k_wr32(m, ", "WR32("}, {"m68k_push16(m, ", "PUSH16("}, {"m68k_push32(m, ", "PUSH32("},
+    {"m68k_pop16(m", "POP16("}, {"m68k_pop32(m", "POP32("}};
+Reach reach(const std::string &body) {
+    for (const char *h : {"m68k_exception(", "m68k_mulu(", "m68k_muls(", "m68k_divu(", "m68k_divs(", "m68k_set_sr("})
+        if (body.find(h) != std::string::npos) return Reach::clock;
+    for (const auto &call : memory_calls) if (body.find(call.first) != std::string::npos) return Reach::memory;
+    return Reach::none;
+}
+std::string lazy_memory(std::string body) {
+    for (const auto &[call, lazy] : memory_calls)
+        for (size_t at = 0; (at = body.find(call, at)) != std::string::npos;) body.replace(at, std::strlen(call), lazy);
+    return body;
 }
 
 /* The cycles of an instruction before its conditional part: its own, its fetches on a bus with wait states, and what
- * md_full_execute corrects there. */
+ * m68k_execute corrects there. */
 unsigned fixed_cycles(const Ins &in, unsigned wait) {
-    int time = int(md_m68k_cycles(in.op));
+    int time = int(m68k_cycles(in.op));
     if (!wait) return unsigned(time);
     time += int(wait * ((in.next - in.addr) / 2));
     if ((in.op & 0xfe00u) == 0x6000u && (in.op & 255u)) time += int(wait);   /* BRA.b/BSR.b: the prefetched word is dropped */
@@ -670,7 +684,7 @@ unsigned fixed_cycles(const Ins &in, unsigned wait) {
     return unsigned(time);
 }
 
-/* One region as the body of `int|void name(MdFull *m, unsigned entry)`, for every machine (see Form). */
+/* One region as the body of `int|void name(M68kMachine *m, unsigned entry)`, for every machine (see Form). */
 void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &stats) {
     const auto &addrs = regions_[r];
     const auto leave = [](uint32_t to) { return "{ pc_ = " + hx(to) + "; goto out; }"; };
@@ -681,8 +695,8 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         if (!form.hint) return leave(to);
         return "{ pc_ = " + hx(to) + "; " + form.hint + " = " + std::to_string(p->second.global) + "; goto out; }";
     };
-    const auto jump = [&](uint32_t to) { return "if (OVER) " + leave(to) + " " + go(to); };
-    /* the interpreter's wait loop detection sees every short backward branch once (md_m68k_wait.h) */
+    const auto jump = [&](uint32_t to) { return "if (M68K_OVER) " + leave(to) + " " + go(to); };
+    /* the interpreter's wait loop detection sees every short backward branch once (m68k_wait.h) */
     const auto branch = [&](const Ins &in) {
         std::string s;
         if (form.wait_loops && in.target <= in.addr && in.addr - in.target < 48u)
@@ -702,7 +716,14 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         std::string body;
         decode(in.addr, again, &body);
         const unsigned top = in.op >> 12, cc = (in.op >> 8) & 15u;
-        const bool flushes = impure(body);
+        const bool movem = (in.op & 0xfb80u) == 0x4880u && ((in.op >> 3) & 7u) >= 2u;
+        const Reach reached = reach(body);
+        const bool flushes = reached == Reach::clock || (reached == Reach::memory && !form.lazy);
+        if (form.lazy) {
+            body = lazy_memory(body);
+            /* its accesses happen before the time of its registers is spent */
+            if (movem) { const size_t end = body.find("; ") + 2; body = body.substr(end) + " " + body.substr(0, end); }
+        }
         o << lbl(in.addr) << ": /* " << hx(in.op) << " */\n";
         if (form.guard) {
             o << "    if (memcmp(code + " << hx(in.addr) << ", \"";
@@ -711,64 +732,57 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         }
         /* MOVEM's per-register time is folded into its code */
         o << "    fc_ += " << fixed_cycles(in, form.wait) << "u;";
-        if (flushes) o << " MDFLUSH();";
+        if (flushes) o << " M68K_FLUSH();";
         if (top == 6) {
-            if (cc == 1) o << " MDFLUSH(); md_push32(m, " << hx(in.next) << "); MDFLUSH();";
+            if (cc == 1 && form.lazy) o << " PUSH32(" << hx(in.next) << ");";
+            else if (cc == 1) o << " M68K_FLUSH(); m68k_push32(m, " << hx(in.next) << "); M68K_FLUSH();";
             if (cc <= 1) { o << " " << branch(in) << "\n"; continue; }
-            o << " if (md_cc(m, " << cc << ")) { fc_ += (unsigned)" << md_m68k_branch_taken(in.op) + int((in.op & 255u) ? form.wait : 0)
+            o << " if (m68k_cc(m, " << cc << ")) { fc_ += (unsigned)" << m68k_branch_taken(in.op) + int((in.op & 255u) ? form.wait : 0)
               << "; " << branch(in) << " }\n";
         } else if (top == 5 && (in.op & 0x00f8u) == 0x00c8u) {
             const unsigned dn = in.op & 7u;
-            o << " if (!md_cc(m, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); md_setd(m, " << dn
-              << ", v_, 2); if (v_ != 0xffffu) { fc_ += MD_DBCC_LOOP; " << jump(in.target) << " } fc_ += MD_DBCC_EXPIRED; }\n";
+            o << " if (!m68k_cc(m, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); m68k_setd(m, " << dn
+              << ", v_, 2); if (v_ != 0xffffu) { fc_ += M68K_DBCC_LOOP; " << jump(in.target) << " } fc_ += M68K_DBCC_EXPIRED; }\n";
         } else if (in.has_target) {                  /* JMP/JSR to a constant */
-            o << " " << body << (flushes ? " MDFLUSH();" : "") << " " << jump(in.target) << "\n";
+            o << " " << body << (flushes ? " M68K_FLUSH();" : "") << " " << jump(in.target) << "\n";
             continue;
         } else {
             o << " " << body << "\n";
-            if (flushes) o << "    MDFLUSH();\n";
+            if (flushes) o << "    M68K_FLUSH();\n";
             if (!in.falls) continue;
         }
-        o << "    if (OVER) " << leave(in.next) << "\n";
-        if (const unsigned len = form.idle ? md_m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), in.addr) : 0) {
+        o << "    if (M68K_OVER) " << leave(in.next) << "\n";
+        if (const unsigned len = form.idle ? m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), form.ram, in.addr) : 0) {
             const uint16_t bop = w16(in.addr + len);
-            o << "    if (md_cc(m, " << ((bop >> 8) & 15u) << ")) { MDFLUSH(); md_full_idle(m, " << md_m68k_cycles(in.op) << "u, 10u, "
+            o << "    if (m68k_cc(m, " << ((bop >> 8) & 15u) << ")) { M68K_FLUSH(); m68k_idle(m, " << m68k_cycles(in.op) << "u, 10u, "
               << hx(in.addr) << ", " << hx(in.addr + len) << "); " << done << " }\n";
             ++stats.idle_loops;
         }
         if (i + 1 == addrs.size()) o << "    " << go(in.next) << "\n";
     }
-    o << "out:\n    MDFLUSH(); m->pc = pc_; " << done << "\ndyn:\n    MDFLUSH(); " << done << "\n";
-    if (form.guard) o << "stale:\n    MDFLUSH(); m->pc = pc_; return 0;\n";
+    o << "out:\n    M68K_FLUSH(); m->pc = pc_; " << done << "\ndyn:\n    M68K_FLUSH(); " << done << "\n";
+    if (form.guard) o << "stale:\n    M68K_FLUSH(); m->pc = pc_; return 0;\n";
     o << "}\n";
 }
 
 std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     Form form;
     form.hint = "md_gen_next";
-    form.idle = true;
+    form.idle = form.lazy = true;
+    form.ram = 0xff0000u;
     select(seeds);
     plan();
     std::ostringstream o;
     o << "/* Generated by m0recomp --system megadrive --target pc. Do not edit. */\n"
-         "#include \"md_m68k_ops.h\"\n"
+         "#include \"md_m68k.h\"\n"
+         "#include \"m68k_native.h\"\n"
          "#pragma GCC diagnostic ignored \"-Wunused-label\"\n"
-         "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n"
-         "/* the region's own cycle shadow: fc_ adds what the interpreter would\n"
-         " * spend, and the clock reaches memory only at exits and before any\n"
-         " * helper that reads it (VDP status, HV counter, Z80 sync) or spends\n"
-         " * by itself (mul, div, idle, exception).  A helper can also move the\n"
-         " * clock (a DMA freezes the 68000) or the slice budget (md_set_sr, a\n"
-         " * VDP register write, a fault): MDFLUSH only adds what the region has\n"
-         " * not committed yet and reloads both, and impure instructions run it\n"
-         " * again after their body. */\n"
-         "#define OVER (fc_ >= lim_)\n"
-         "#define MDFLUSH() (m->cycles += fc_ - st_, m->frame_cycles += fc_ - st_, fc_ = st_ = m->frame_cycles, lim_ = m->slice_limit)\n\n"
+         "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n\n"
          "static int md_gen_next = -1;   /* the entry a region left for the dispatcher */\n";
     for (size_t r = 0; r < regions_.size(); ++r)
-        o << "static void r_" << r << "(MdFull *m, unsigned entry) __attribute__((noinline));\n";
+        o << "static void r_" << r << "(M68kMachine *m, unsigned entry) __attribute__((noinline));\n";
     for (size_t r = 0; r < regions_.size(); ++r) {
-        o << "\nstatic void r_" << r << "(MdFull *m, unsigned entry) {\n";
+        o << "\nstatic void r_" << r << "(M68kMachine *m, unsigned entry) {\n";
         region(o, r, form, stats);
     }
     std::vector<const Ins *> entries;
@@ -777,7 +791,7 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     stats.regions = regions_.size();
     stats.entries = entries.size();
     const size_t count = std::max<size_t>(entries.size(), 1);
-    o << "\ntypedef void (*md_region_fn)(MdFull *, unsigned);\nstatic const md_region_fn region_fn["
+    o << "\ntypedef void (*md_region_fn)(M68kMachine *, unsigned);\nstatic const md_region_fn region_fn["
       << std::max<size_t>(regions_.size(), 1) << "] = {";
     for (size_t r = 0; r < regions_.size(); ++r) o << (r % 8 ? " " : "\n    ") << "r_" << r << ",";
     if (regions_.empty()) o << "0";
@@ -813,10 +827,10 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
          "        h = (h + 1u) & " << (slots - 1) << "u;\n"
          "    }\n}\n\n"
          "/* One region from m->pc, or one interpreted instruction when there is none. */\n"
-         "void md_full_step_native(MdFull *m) {\n"
+         "void m68k_step_native(M68kMachine *m) {\n"
          "    const int e = lookup(m->pc);\n"
          "    md_gen_next = -1;\n"
-         "    if (e < 0) { md_full_step_interp(m); return; }\n"
+         "    if (e < 0) { m68k_step_interp(m); return; }\n"
          "    ++m->native_hits;\n"
          "    region_fn[entry_region[e]](m, entry_local[e]);\n"
          "}\n";
@@ -842,7 +856,7 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
         // MOVEM needs the external bus interpreter's per-register ordering.
         if ((op & 0xfb80u) == 0x4880u && ((op >> 3) & 7u) >= 2u) continue;
         std::ostringstream entry;
-        entry << "    ng_native_begin(m, " << hx(op) << ", md_m68k_cycles(" << hx(op) << "), " << in.next - pc - 2
+        entry << "    ng_native_begin(m, " << hx(op) << ", m68k_cycles(" << hx(op) << "), " << in.next - pc - 2
               << ", " << hx(in.next) << ");\n"
               << "    uint32_t fc_ = m->frame_cycles;\n";
         // MUL/DIV helpers can spend cycles themselves and use the shared
@@ -852,30 +866,30 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
                 body.erase(at + 6, 6);
         }
         if (top == 6) {
-            if (cc == 1) entry << "    md_push32(m, m->pc);\n";
+            if (cc == 1) entry << "    m68k_push32(m, m->pc);\n";
             if (cc < 2) entry << "    m->pc = " << hx(in.target) << ";\n";
-            else entry << "    if (md_cc(m, " << cc << ")) { fc_ += (unsigned)"
-                       << md_m68k_branch_taken(in.op) << "; m->pc = " << hx(in.target) << "; }\n";
+            else entry << "    if (m68k_cc(m, " << cc << ")) { fc_ += (unsigned)"
+                       << m68k_branch_taken(in.op) << "; m->pc = " << hx(in.target) << "; }\n";
         } else if (top == 5 && (op & 0xf8u) == 0xc8u) {
-            entry << "    if (!md_cc(m, " << cc << ")) {\n"
+            entry << "    if (!m68k_cc(m, " << cc << ")) {\n"
                   << "        const uint16_t v = (uint16_t)(m->d[" << (op & 7u) << "] - 1u);\n"
-                  << "        md_setd(m, " << (op & 7u) << ", v, 2);\n"
-                  << "        if (v == 0xffffu) fc_ += MD_DBCC_EXPIRED;\n"
-                  << "        else { fc_ += MD_DBCC_LOOP; m->pc = " << hx(in.target) << "; }\n"
+                  << "        m68k_setd(m, " << (op & 7u) << ", v, 2);\n"
+                  << "        if (v == 0xffffu) fc_ += M68K_DBCC_EXPIRED;\n"
+                  << "        else { fc_ += M68K_DBCC_LOOP; m->pc = " << hx(in.target) << "; }\n"
                   << "    }\n";
         } else {
             // Dynamic exits already update m->pc. Finish only the current entry.
             for (std::string::size_type at; (at = body.find("goto dyn;")) != std::string::npos;)
-                body.replace(at, 9, "{ MDFLUSH(); return 1; }");
+                body.replace(at, 9, "{ M68K_FLUSH(); return 1; }");
             entry << "    " << body << "\n";
             if (in.has_target) entry << "    m->pc = " << hx(in.target) << ";\n";
         }
-        entry << "    MDFLUSH();\n";
+        entry << "    M68K_FLUSH();\n";
         Entry e{pc, op, entry.str(), {}, 0};
         const bool dbcc = top == 5 && (op & 0xf8u) == 0xc8u;
         const bool jumps = top == 6 || dbcc || in.has_target;
         /* A short backward branch hands back to the runtime: it watches
-         * those for wait loops (md_m68k_wait.h). */
+         * those for wait loops (m68k_wait.h). */
         const bool back = top == 6 && in.target <= pc && pc - in.target < 48u;
         if (back) e.back = in.target;
         if (op != 0x4e72u) {                       /* STOP never chains */
@@ -889,9 +903,9 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
     unsigned pages_in_chunk = 0;
     for (const auto &[page, entries] : pages) {
         if (!pages_in_chunk)
-            chunk << header << "#define MDFLUSH() ((void)(fc_ != m->frame_cycles && (md_spend(m, fc_ - m->frame_cycles), 1)))\n";
-        out << "int ng_page_" << page << "(MdFull *, uint32_t, uint16_t);\n";
-        chunk << "int ng_page_" << page << "(MdFull *m, uint32_t pc, uint16_t op) {\n"
+            chunk << header << "#define M68K_FLUSH() ((void)(fc_ != m->frame_cycles && (m68k_spend(m, fc_ - m->frame_cycles), 1)))\n";
+        out << "int ng_page_" << page << "(M68kMachine *, uint32_t, uint16_t);\n";
+        chunk << "int ng_page_" << page << "(M68kMachine *m, uint32_t pc, uint16_t op) {\n"
               << "    switch (pc) {\n";
         std::set<uint32_t> here, labels;
         for (const auto &e : entries) here.insert(e.pc);
@@ -919,7 +933,7 @@ std::string Emitter::bus(const std::set<uint32_t> &starts, EmitStats &stats, std
         }
     }
     if (pages_in_chunk) chunks.push_back(chunk.str());
-    out << "int ng_native_main(MdFull *m, uint32_t pc, uint16_t op) {\n"
+    out << "int ng_native_main(M68kMachine *m, uint32_t pc, uint16_t op) {\n"
         << "    if (!ng_native_main_mapped(m, pc)) return 0;\n"
         << "    switch (pc >> 11) {\n";
     for (const auto &[page, entries] : pages)
@@ -953,7 +967,7 @@ std::string Emitter::ram(const RamProgram &program, unsigned wait, EmitStats &st
     form.wait = wait;
     form.guard = form.wait_loops = true;
     for (size_t r = 0; r < regions_.size(); ++r) {
-        o << "\nstatic __attribute__((noinline)) int " << name << "_" << r << "(MdFull *m, unsigned entry) {\n";
+        o << "\nstatic __attribute__((noinline)) int " << name << "_" << r << "(M68kMachine *m, unsigned entry) {\n";
         region(o, r, form, stats);
     }
     if (ins_.empty()) return {};
@@ -961,7 +975,7 @@ std::string Emitter::ram(const RamProgram &program, unsigned wait, EmitStats &st
     stats.regions += regions_.size();
     stats.entries += ins_.size();
     const uint32_t end = ins_.rbegin()->first + 2;
-    o << "\nstatic int (*const " << name << "_regions[])(MdFull *, unsigned) = {";
+    o << "\nstatic int (*const " << name << "_regions[])(M68kMachine *, unsigned) = {";
     for (size_t r = 0; r < regions_.size(); ++r) o << (r % 8 ? " " : "\n    ") << name << "_" << r << ",";
     o << " 0 };\n/* by address / 2: words << 28 | 1 + (region << 8 | entry) */\nstatic const uint32_t " << name << "_entries[" << end / 2 + 1 << "] = {";
     for (uint32_t a = 0; a < end; a += 2) {
@@ -973,7 +987,7 @@ std::string Emitter::ram(const RamProgram &program, unsigned wait, EmitStats &st
     o << "\n};\nstatic inline uint32_t " << name << "_at(uint32_t pc) { return pc < " << hx(end) << " && !(pc & 1u) ? " << name << "_entries[pc >> 1] : 0u; }"
       << "\nstatic int " << name << "_holds(uint32_t pc, const uint8_t *code) {\n    const uint32_t words = " << name
       << "_at(pc) >> 28;\n    return words && !memcmp(code, " << name << "_image + pc, 2 * words);";
-    o << "\n}\nstatic int " << name << "_run(MdFull *m) {\n    const uint32_t e = " << name << "_at(m->pc) & 0xfffffffu;\n    return e ? " << name << "_regions[(e - 1u) >> 8](m, (e - 1u) & 255u) : 0;\n}\n";
+    o << "\n}\nstatic int " << name << "_run(M68kMachine *m) {\n    const uint32_t e = " << name << "_at(m->pc) & 0xfffffffu;\n    return e ? " << name << "_regions[(e - 1u) >> 8](m, (e - 1u) & 255u) : 0;\n}\n";
     return o.str();
 }
 
