@@ -238,6 +238,42 @@ static void signed_half_test(void)
     }
 }
 
+static void fiq_transfer_test(void)
+{
+    uint8_t rom[12] = {0}, ram[28] = {0};
+    S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                     .ram = ram, .ram_size = sizeof ram};
+    Arm920t cpu;
+    arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus}, false);
+    put(rom, 0, 4, 0xe8c07f00); /* STMIA r0, {r8-r14}^ */
+    put(rom, 4, 4, 0xe8d07f00); /* LDMIA r0, {r8-r14}^ */
+    put(rom, 8, 4, 0xe8f08100); /* LDMIA r0!, {r8, pc}^ */
+    cpu.r[0] = S3C2400_SDRAM_BASE;
+    arm920t_set_status(&cpu, 0x1f);
+    for (unsigned r = 8; r <= 14; ++r) cpu.r[r] = 100 + r;
+    arm920t_set_status(&cpu, 0x11);
+    for (unsigned r = 8; r <= 14; ++r) cpu.r[r] = 200 + r;
+    instruction(&cpu);
+    for (unsigned i = 0; i < 7; ++i) {
+        CHECK(peek(&bus, cpu.r[0] + 4*i) == 108 + i);
+        put(ram, 4*i, 4, 308 + i);
+    }
+    instruction(&cpu);
+    for (unsigned r = 8; r <= 14; ++r) CHECK(cpu.r[r] == 200 + r);
+
+    /* With PC in the list, load the current bank before returning to Thumb. */
+    cpu.spsr[1] = 0x3f;
+    put(ram, 0, 4, 408);
+    put(ram, 4, 4, 0x42);
+    instruction(&cpu);
+    CHECK(cpu.cpsr == 0x3f && cpu.r[15] == 0x42);
+    CHECK(cpu.r[0] == S3C2400_SDRAM_BASE + 8);
+    for (unsigned r = 8; r <= 14; ++r) CHECK(cpu.r[r] == 300 + r);
+    arm920t_set_status(&cpu, 0x11);
+    CHECK(cpu.r[8] == 408);
+    for (unsigned r = 9; r <= 14; ++r) CHECK(cpu.r[r] == 200 + r);
+}
+
 int main(void)
 {
     uint8_t rom[128] = {0}, ram[0x8000] = {0};
@@ -343,5 +379,6 @@ int main(void)
     tlb_lockdown_test();
     data_abort_test();
     signed_half_test();
+    fiq_transfer_test();
     return 0;
 }
