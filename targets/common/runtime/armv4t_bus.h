@@ -28,10 +28,10 @@ static inline Armv4tExit armv4t_single(Armv4tState *cpu, const Armv4tBus *bus, u
 {
     uint32_t value = rd == 15 ? pc + 12 : cpu->r[rd];
     if (sign && size == 2 && (addr & 1) &&
-        (cpu->model == ARMV4T_ARM7TDMI || bus->odd_ldrsh_byte)) size = 1;
+        (M0_ARMV4T_MODEL(cpu) == ARMV4T_ARM7TDMI || bus->odd_ldrsh_byte)) size = 1;
     int ok = bus->access(bus->context, addr, size, flags, &value);
     /* ARM7 late abort updates the original bank before entering Abort mode. */
-    if (writeback && (ok || cpu->model == ARMV4T_ARM7TDMI)) *writeback = end;
+    if (writeback && (ok || M0_ARMV4T_MODEL(cpu) == ARMV4T_ARM7TDMI)) *writeback = end;
     if (!ok)
         return armv4t_trap(cpu, A4_DATA_ABORT, pc);
     if (!(flags & A4_WRITE)) {
@@ -48,9 +48,9 @@ static inline Armv4tExit armv4t_single(Armv4tState *cpu, const Armv4tBus *bus, u
 static inline uint32_t *armv4t_user_reg(Armv4tState *cpu, unsigned r)
 {
     unsigned bank = armv4t_bank(cpu->cpsr);
-    if (bank == 1 && r >= 8 && r <= 12) return &cpu->alternate[r - 8];
-    if (bank && r == 13) return &cpu->banks[0].sp;
-    if (bank && r == 14) return &cpu->banks[0].lr;
+    if (bank == 1 && r >= 8 && r <= 12) return &cpu->shared[r - 8];
+    if (bank && r == 13) return &cpu->bank[0][0];
+    if (bank && r == 14) return &cpu->bank[0][1];
     return &cpu->r[r];
 }
 
@@ -63,7 +63,7 @@ static inline Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus, ui
     if (!list) { list = 0x8000; bytes = 64; }
     uint32_t end = up ? base + bytes : base - bytes;
     uint32_t addr = (up ? base : end) + (up == pre ? 4 : 0);
-    int base_loaded = 0;
+    int base_loaded = 0, aborted = 0;
     int restore = user && load && (list & 0x8000);
     unsigned flags = load ? 0 : A4_WRITE;
     uint32_t target = 0;
@@ -73,17 +73,23 @@ static inline Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus, ui
         uint32_t v = r == 15 ? pc + (cpu->cpsr & A4_T ? 4 : 12) : *reg;
         if (!load && writeback && r == rn && reg == &cpu->r[rn] && (flags & A4_SEQUENTIAL))
             v = end;
+        /* ARM7 completes the bus sequence even after a late abort. The
+         * memory controller decides which stores reach memory. */
         if (!bus->access(bus->context, addr, 4, flags, &v)) {
-            cpu->r[rn] = writeback && cpu->model == ARMV4T_ARM7TDMI ? end : base;
-            return armv4t_trap(cpu, A4_DATA_ABORT, pc);
+            aborted = 1;
+            if (M0_ARMV4T_MODEL(cpu) != ARMV4T_ARM7TDMI) break;
         }
-        if (load) {
+        if (load && !aborted) {
             if (r == 15) target = v;
             else *reg = v;
             if (reg == &cpu->r[rn]) base_loaded = 1;
         }
         addr += 4;
         flags |= A4_SEQUENTIAL;
+    }
+    if (aborted) {
+        cpu->r[rn] = writeback && M0_ARMV4T_MODEL(cpu) == ARMV4T_ARM7TDMI ? end : base;
+        return armv4t_trap(cpu, A4_DATA_ABORT, pc);
     }
     if (writeback && !base_loaded) cpu->r[rn] = end;
     if (!load || !(list & 0x8000)) return A4_NEXT;
@@ -103,7 +109,7 @@ static inline Armv4tExit armv4t_arm_memory(Armv4tState *cpu, const Armv4tBus *bu
         uint32_t x = 0, y = cpu->r[t.rm];
         /* The GP32 bus observes both locked cycles even on a rejected read. */
         int read_ok = bus->access(bus->context, base, size, A4_LOCK, &x);
-        int write_ok = (read_ok || cpu->model == ARMV4T_ARM920T) &&
+        int write_ok = (read_ok || M0_ARMV4T_MODEL(cpu) == ARMV4T_ARM920T) &&
                        bus->access(bus->context, base, size, A4_LOCK | A4_WRITE, &y);
         if (!read_ok || !write_ok)
             return armv4t_trap(cpu, A4_DATA_ABORT, pc);
@@ -147,7 +153,7 @@ static inline Armv4tExit armv4t_run_arm(Armv4tState *cpu, const Armv4tBus *bus, 
     Armv4tExit exit = armv4t_arm_body(cpu, t, pc);
     if (exit == A4_MEMORY) return armv4t_arm_memory(cpu, bus, t, pc);
     if (exit == A4_COPROCESSOR) {
-        if (cpu->model == ARMV4T_ARM920T && bus->coprocessor && bus->coprocessor(bus->context, cpu, t))
+        if (M0_ARMV4T_MODEL(cpu) == ARMV4T_ARM920T && bus->coprocessor && bus->coprocessor(bus->context, cpu, t))
             return A4_REDIRECT;
         return armv4t_trap(cpu, A4_UNDEFINED, pc);
     }

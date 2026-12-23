@@ -61,7 +61,7 @@ static inline void armv4t_product(Armv4tState *cpu, Armv4tArm t)
 static inline void armv4t_psr(Armv4tState *cpu, Armv4tArm t)
 {
     unsigned bank = armv4t_bank(cpu->cpsr);
-    uint32_t *saved = &cpu->banks[bank].saved;
+    uint32_t *saved = &cpu->spsr[bank];
     if (t.op == A4_MRS) {
         if (t.rd != 15) cpu->r[t.rd] = t.saved && bank ? *saved : cpu->cpsr;
         return;

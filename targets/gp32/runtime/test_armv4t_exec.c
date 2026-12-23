@@ -135,8 +135,158 @@ static int transfer_test(Armv4tModel model)
     return 0;
 }
 
+static int register_list_test(Armv4tModel model)
+{
+    // Store opcodes with r1 as base. Toggle L to exercise the matching load.
+    static const struct {
+        uint32_t op;
+        unsigned address, words, base_slot, stored_base, final_base;
+    } cases[] = {
+        {0xe8a10006, 256, 2, 0, 256, 264}, // STMIA r1!, {r1,r2}
+        {0xe9a10007, 260, 3, 1, 268, 268}, // STMIB r1!, {r0-r2}
+        {0xe8210003, 252, 2, 1, 248, 248}, // STMDA r1!, {r0,r1}
+        {0xe9210007, 244, 3, 1, 244, 244}, // STMDB r1!, {r0-r2}
+        {0xe8810003, 256, 2, 1, 256, 256}, // STMIA without writeback
+        {0xc106,     256, 2, 0, 256, 264},
+        {0xc107,     256, 3, 1, 268, 268},
+        {0xc103,     256, 2, 1, 264, 264},
+        // Empty lists transfer PC once but adjust the base by 16 words.
+        {0xe8a10000, 256, 1, 0,  44, 320},
+        {0xe9210000, 192, 1, 0,  44, 192},
+        {0xc100,     256, 1, 0,  36, 320},
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        Memory mem = {0};
+        Armv4tBus bus = {&mem, access_memory, NULL, NULL, 0};
+        Armv4tState cpu;
+        uint32_t op = cases[i].op;
+        int thumb = op <= UINT16_MAX;
+        int empty = cases[i].words == 1;
+        unsigned slot = cases[i].address + 4 * cases[i].base_slot;
+        armv4t_reset(&cpu, model, 0);
+        cpu.r[15] = 32;
+        if (thumb) cpu.cpsr |= A4_T;
+        cpu.r[1] = 256;
+        Armv4tExit result = thumb ? armv4t_run_thumb(&cpu, &bus, armv4t_thumb(op)) :
+                                   armv4t_run_arm(&cpu, &bus, armv4t_arm(op));
+        CHECK(result == A4_NEXT && cpu.r[1] == cases[i].final_base);
+        CHECK(mem.writes == cases[i].words && !mem.reads);
+        uint32_t value = 0;
+        CHECK(access_memory(&mem, slot, 4, 0, &value) && value == cases[i].stored_base);
+        value = 128;
+        CHECK(access_memory(&mem, slot, 4, A4_WRITE, &value));
+        mem.reads = mem.writes = 0;
+        cpu.r[1] = 256;
+        result = thumb ? armv4t_run_thumb(&cpu, &bus, armv4t_thumb(op | 0x800)) :
+                         armv4t_run_arm(&cpu, &bus, armv4t_arm(op | 0x100000));
+        CHECK(mem.reads == cases[i].words && !mem.writes);
+        CHECK(result == (empty ? A4_REDIRECT : A4_NEXT));
+        CHECK(cpu.r[1] == (empty ? cases[i].final_base : 128));
+        CHECK(!empty || cpu.r[15] == 128);
+        CHECK(!!(cpu.cpsr & A4_T) == thumb);
+    }
+    return 0;
+}
+
+static int empty_stack_test(Armv4tModel model)
+{
+    Memory mem = {0};
+    Armv4tBus bus = {&mem, access_memory, NULL, NULL, 0};
+    Armv4tState cpu;
+    armv4t_reset(&cpu, model, 0);
+    cpu.cpsr |= A4_T;
+    cpu.r[15] = 32;
+    cpu.r[13] = 256;
+    cpu.r[14] = 99;
+    CHECK(armv4t_run_thumb(&cpu, &bus, armv4t_thumb(0xb400)) == A4_NEXT);
+    CHECK(cpu.r[13] == 192 && mem.writes == 1 && !mem.reads);
+    uint32_t word = 0;
+    CHECK(access_memory(&mem, 192, 4, 0, &word) && word == 36);
+    word = 130;
+    CHECK(access_memory(&mem, 192, 4, A4_WRITE, &word));
+    CHECK(armv4t_run_thumb(&cpu, &bus, armv4t_thumb(0xbc00)) == A4_REDIRECT);
+    CHECK(mem.reads == 2 && mem.writes == 2 && cpu.r[13] == 256);
+    CHECK(cpu.r[15] == 130 && cpu.r[14] == 99 && (cpu.cpsr & A4_T));
+    return 0;
+}
+
+typedef struct { unsigned count, address[4], flags[4]; uint32_t data[4]; } FaultBus;
+
+static int fault_second(void *ctx, uint32_t addr, unsigned size, unsigned flags, uint32_t *v)
+{
+    FaultBus *trace = ctx;
+    unsigned i = trace->count++;
+    if (i >= 4 || size != 4) return 0;
+    trace->address[i] = addr;
+    trace->flags[i] = flags;
+    if (!(flags & A4_WRITE)) *v = 80 + i;
+    trace->data[i] = *v;
+    return i != 1;
+}
+
+static int middle_abort_test(Armv4tModel model)
+{
+    for (unsigned store = 0; store < 2; ++store) {
+        FaultBus trace = {0};
+        Armv4tBus bus = {&trace, fault_second, NULL, NULL, 0};
+        Armv4tState cpu;
+        armv4t_reset(&cpu, model, 0);
+        cpu.r[15] = 32;
+        cpu.r[0] = 10;
+        cpu.r[1] = 11;
+        cpu.r[2] = 12;
+        cpu.r[3] = 256;
+        // STMIA/LDMIA r3!, {r0,r1,r2,pc}
+        uint32_t op = store ? 0xe8a38007 : 0xe8b38007;
+        CHECK(armv4t_run_arm(&cpu, &bus, armv4t_arm(op)) == A4_TRAP);
+        CHECK(trace.count == (model == ARMV4T_ARM7TDMI ? 4u : 2u));
+        for (unsigned i = 0; i < trace.count; ++i) {
+            CHECK(trace.address[i] == 256 + 4*i);
+            CHECK(trace.flags[i] == ((store ? A4_WRITE : 0) | (i ? A4_SEQUENTIAL : 0)));
+            if (store) CHECK(trace.data[i] == (i == 3 ? 44 : 10+i));
+        }
+        CHECK(cpu.r[0] == (store ? 10 : 80) && cpu.r[1] == 11 && cpu.r[2] == 12);
+        CHECK(cpu.r[3] == (model == ARMV4T_ARM7TDMI ? 272 : 256));
+        CHECK(cpu.r[15] == 16 && cpu.r[14] == 40);
+    }
+    return 0;
+}
+
+static int fiq_abort_test(Armv4tModel model)
+{
+    for (unsigned pc = 0; pc < 2; ++pc) {
+        FaultBus trace = {0};
+        Armv4tBus bus = {&trace, fault_second, NULL, NULL, 0};
+        Armv4tState cpu;
+        armv4t_reset(&cpu, model, 0);
+        cpu.r[8] = 18;
+        cpu.r[9] = 19;
+        armv4t_status(&cpu, A4_FIQ | A4_I | A4_F);
+        cpu.spsr[armv4t_bank(A4_FIQ)] = A4_USR | A4_T;
+        cpu.r[8] = 28;
+        cpu.r[9] = 29;
+        cpu.r[13] = 256;
+        cpu.r[15] = 32;
+        // LDMIA sp, {r8,r9,r10}^ or LDMIA sp!, {r8,r9,pc}^
+        uint32_t op = pc ? 0xe8fd8300 : 0xe8dd0700;
+        CHECK(armv4t_run_arm(&cpu, &bus, armv4t_arm(op)) == A4_TRAP);
+        CHECK(cpu.r[15] == 16 && cpu.r[14] == 40 && (cpu.cpsr & 31) == A4_ABT);
+        CHECK(cpu.r[8] == (pc ? 18 : 80) && cpu.r[9] == 19);
+        armv4t_restore(&cpu, 32);
+        CHECK(cpu.cpsr == (A4_FIQ | A4_I | A4_F));
+        CHECK(cpu.r[8] == (pc ? 80 : 28) && cpu.r[9] == 29);
+        CHECK(cpu.r[13] == (pc && model == ARMV4T_ARM7TDMI ? 268 : 256));
+        CHECK(cpu.spsr[armv4t_bank(A4_FIQ)] == (A4_USR | A4_T));
+    }
+    return 0;
+}
+
 int main(void)
 {
-    return transfer_test(ARMV4T_ARM920T) || transfer_test(ARMV4T_ARM7TDMI) ||
+    return fiq_abort_test(ARMV4T_ARM920T) || fiq_abort_test(ARMV4T_ARM7TDMI) ||
+           empty_stack_test(ARMV4T_ARM920T) || empty_stack_test(ARMV4T_ARM7TDMI) ||
+           middle_abort_test(ARMV4T_ARM920T) || middle_abort_test(ARMV4T_ARM7TDMI) ||
+           register_list_test(ARMV4T_ARM920T) || register_list_test(ARMV4T_ARM7TDMI) ||
+           transfer_test(ARMV4T_ARM920T) || transfer_test(ARMV4T_ARM7TDMI) ||
            exercise(ARMV4T_ARM7TDMI) || exercise(ARMV4T_ARM920T);
 }

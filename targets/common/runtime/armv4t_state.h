@@ -14,14 +14,22 @@ typedef enum {
     A4_INTERRUPT = 6, A4_FAST_INTERRUPT
 } Armv4tException;
 
+/* A platform can supply its existing register file, model and vector
+ * base in this translation unit. No overlay or pointer cast is needed. */
+#ifdef M0_ARMV4T_NATIVE_STATE
+typedef M0_ARMV4T_NATIVE_STATE Armv4tState;
+#else
 typedef struct {
     uint32_t r[16]; /* r15 is the instruction address at a boundary, never pipelined. */
     uint32_t cpsr;
-    uint32_t alternate[5]; /* Inactive r8-r12, exchanged on FIQ transitions. */
-    struct { uint32_t sp, lr, saved; } banks[6]; /* Active SP and LR live in r[]. */
+    /* Active registers live in r[]. Only inactive banks are read here. */
+    uint32_t shared[5], fiq[5], bank[6][2], spsr[6];
     Armv4tModel model;
     uint32_t vectors;
 } Armv4tState;
+#define M0_ARMV4T_MODEL(cpu) ((cpu)->model)
+#define M0_ARMV4T_VECTORS(cpu) ((cpu)->vectors)
+#endif
 
 static inline unsigned armv4t_bank(uint32_t psr)
 {
@@ -39,29 +47,34 @@ static inline void armv4t_status(Armv4tState *cpu, uint32_t psr)
 {
     unsigned from = armv4t_bank(cpu->cpsr), to = armv4t_bank(psr);
     if (from != to) {
+#ifdef M0_ARMV4T_BANK_CHANGED
+        M0_ARMV4T_BANK_CHANGED(cpu);
+#endif
         if (from == 1 || to == 1) {
-            for (unsigned i = 0; i < 5; ++i) {
-                uint32_t tmp = cpu->alternate[i];
-                cpu->alternate[i] = cpu->r[8+i];
-                cpu->r[8+i] = tmp;
-            }
+            memcpy(from == 1 ? cpu->fiq : cpu->shared, cpu->r + 8, sizeof cpu->fiq);
+            memcpy(cpu->r + 8, to == 1 ? cpu->fiq : cpu->shared, sizeof cpu->fiq);
         }
-        cpu->banks[from].sp = cpu->r[13];
-        cpu->banks[from].lr = cpu->r[14];
-        cpu->r[13] = cpu->banks[to].sp;
-        cpu->r[14] = cpu->banks[to].lr;
+        memcpy(cpu->bank[from], cpu->r + 13, sizeof cpu->bank[from]);
+        memcpy(cpu->r + 13, cpu->bank[to], sizeof cpu->bank[to]);
     }
     cpu->cpsr = psr;
 }
 
+static inline void armv4t_reset_registers(Armv4tState *cpu)
+{
+    cpu->cpsr = A4_SVC | A4_I | A4_F;
+    cpu->r[15] = M0_ARMV4T_VECTORS(cpu);
+}
+
+#ifndef M0_ARMV4T_NATIVE_STATE
 static inline void armv4t_reset(Armv4tState *cpu, Armv4tModel model, int high)
 {
     memset(cpu, 0, sizeof *cpu);
     cpu->model = model;
     cpu->vectors = model == ARMV4T_ARM920T && high ? 0xffff0000u : 0;
-    cpu->cpsr = A4_SVC | A4_I | A4_F;
-    cpu->r[15] = cpu->vectors;
+    armv4t_reset_registers(cpu);
 }
+#endif
 
 static inline void armv4t_jump(Armv4tState *cpu, uint32_t target)
 {
@@ -94,9 +107,9 @@ static inline void armv4t_exception(Armv4tState *cpu, Armv4tException reason, ui
     uint32_t status = (old & ~63u) | mode | A4_I;
     if (reason == A4_FAST_INTERRUPT || reason == A4_RESET) status |= A4_F;
     armv4t_status(cpu, status);
-    cpu->banks[armv4t_bank(status)].saved = old;
+    cpu->spsr[armv4t_bank(status)] = old;
     cpu->r[14] = link;
-    cpu->r[15] = cpu->vectors + (unsigned)reason * 4;
+    cpu->r[15] = M0_ARMV4T_VECTORS(cpu) + (unsigned)reason * 4;
 }
 
 static inline int armv4t_interrupt(Armv4tState *cpu, int irq, int fiq)
@@ -110,7 +123,7 @@ static inline int armv4t_interrupt(Armv4tState *cpu, int irq, int fiq)
 static inline void armv4t_restore(Armv4tState *cpu, uint32_t target)
 {
     unsigned bank = armv4t_bank(cpu->cpsr);
-    if (bank) armv4t_status(cpu, cpu->banks[bank].saved);
+    if (bank) armv4t_status(cpu, cpu->spsr[bank]);
     armv4t_jump(cpu, target);
 }
 #endif

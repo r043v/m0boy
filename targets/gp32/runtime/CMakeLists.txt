@@ -116,6 +116,12 @@ if(UNIX OR MINGW)
 endif()
 
 if(BUILD_TESTS OR (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND BUILD_TESTING))
+    if(TARGET m0_gp32_host)
+        add_executable(test_gp32_state test_gp32_state.c)
+        target_link_libraries(test_gp32_state PRIVATE m0_gp32_host)
+        add_test(NAME gp32_state COMMAND test_gp32_state)
+    endif()
+
     add_executable(test_s3c2400_bus test_s3c2400_bus.c)
     target_link_libraries(test_s3c2400_bus PRIVATE m0_s3c2400_bus)
     add_test(NAME s3c2400_bus COMMAND test_s3c2400_bus)
