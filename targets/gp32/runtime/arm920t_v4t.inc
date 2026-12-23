@@ -103,7 +103,7 @@ Arm920tStep arm920t_step(Arm920t *cpu)
         if (!memory(cpu, S3C2400_FETCH, pc, size, false, false, &word, &physical)) {
             armv4t_exception(&state, A4_PREFETCH_ABORT, pc);
         } else {
-            Armv4tBus bus = {cpu, gp32_access, gp32_cp, gp32_swi};
+            Armv4tBus bus = {cpu, gp32_access, gp32_cp, gp32_swi, !(cpu->control & 2)};
             Armv4tThumb th;
             Armv4tArm ar;
             unsigned cond;

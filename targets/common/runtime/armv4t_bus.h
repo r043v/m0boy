@@ -10,6 +10,7 @@ typedef struct {
     int (*access)(void *, uint32_t address, unsigned bytes, unsigned flags, uint32_t *value);
     int (*coprocessor)(void *, Armv4tState *, Armv4tArm);
     int (*swi)(void *, Armv4tState *, uint32_t number, uint32_t pc);
+    unsigned odd_ldrsh_byte; /* Platform compatibility policy when alignment checks are off. */
 } Armv4tBus;
 
 static inline uint32_t armv4t_load_value(uint32_t x, unsigned size, unsigned sign, uint32_t addr)
@@ -25,7 +26,8 @@ static inline Armv4tExit armv4t_single(Armv4tState *cpu, const Armv4tBus *bus, u
                                      unsigned sign, unsigned flags)
 {
     uint32_t value = rd == 15 ? pc + 12 : cpu->r[rd];
-    if (sign && size == 2 && (addr & 1) && cpu->model == ARMV4T_ARM7TDMI) size = 1;
+    if (sign && size == 2 && (addr & 1) &&
+        (cpu->model == ARMV4T_ARM7TDMI || bus->odd_ldrsh_byte)) size = 1;
     if (!bus->access(bus->context, addr, size, flags, &value))
         return armv4t_trap(cpu, A4_DATA_ABORT, pc);
     if (!(flags & A4_WRITE)) {

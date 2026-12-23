@@ -208,6 +208,36 @@ static void data_abort_test(void)
     CHECK(cpu.r[0] == S3C2400_SDRAM_BASE && cpu.far == S3C2400_SDRAM_BASE + 4);
 }
 
+static void signed_half_test(void)
+{
+    uint8_t rom[4] = {0}, ram[4] = {0x34, 0x80};
+    S3c2400Bus bus = {.boot_rom = rom, .boot_rom_size = sizeof rom,
+                     .ram = ram, .ram_size = sizeof ram};
+    for (unsigned mode = 0; mode < 8; ++mode) {
+        bool thumb = mode & 1, check = mode & 2, odd = mode & 4;
+        Events events = {0};
+        Arm920t cpu;
+        arm920t_reset(&cpu, (Arm920tConfig){.bus = &bus, .context = &events,
+                                          .access = access}, false);
+        if (thumb) cpu.cpsr |= 0x20;
+        if (check) cpu.control |= 2;
+        put(rom, 0, 4, thumb ? 0x5e88 : 0xe19100f2); /* LDRSH r0, [r1, r2] */
+        cpu.r[0] = 123;
+        cpu.r[1] = S3C2400_SDRAM_BASE;
+        cpu.r[2] = odd;
+        if (odd && check) {
+            CHECK(arm920t_step(&cpu) == ARM920T_EXCEPTION);
+            CHECK(cpu.r[0] == 123 && cpu.r[15] == 0x10);
+            CHECK(cpu.far == S3C2400_SDRAM_BASE + 1 && cpu.dfsr == 1);
+        } else {
+            instruction(&cpu);
+            CHECK(cpu.r[0] == (odd ? 0xffffff80u : 0xffff8034u));
+            CHECK(events.last_access.width == (odd ? 1 : 2));
+            CHECK(events.last_access.virtual_address == S3C2400_SDRAM_BASE + odd);
+        }
+    }
+}
+
 int main(void)
 {
     uint8_t rom[128] = {0}, ram[0x8000] = {0};
@@ -312,5 +342,6 @@ int main(void)
     cache_test();
     tlb_lockdown_test();
     data_abort_test();
+    signed_half_test();
     return 0;
 }

@@ -23,7 +23,7 @@ static int access_memory(void *ctx, uint32_t addr, unsigned size, unsigned flags
 static int exercise(Armv4tModel model)
 {
     Memory mem = {0};
-    Armv4tBus bus = {&mem, access_memory, NULL, NULL};
+    Armv4tBus bus = {&mem, access_memory, NULL, NULL, 0};
     Armv4tState cpu;
     armv4t_reset(&cpu, model, 0);
     cpu.r[13] = 512;
@@ -35,7 +35,7 @@ static int exercise(Armv4tModel model)
     for (unsigned i = 0; i < sizeof program / sizeof *program; ++i)
         access_memory(&mem, i*4, 4, A4_WRITE, &program[i]);
     Memory other = mem;
-    Armv4tBus direct = {&other, access_memory, NULL, NULL};
+    Armv4tBus direct = {&other, access_memory, NULL, NULL, 0};
     Armv4tState result = cpu;
     for (unsigned i = 0; i < 13; ++i) {
         uint32_t pc = cpu.r[15];
