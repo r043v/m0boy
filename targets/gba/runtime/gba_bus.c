@@ -84,11 +84,21 @@ static void compare_line(GbaBus *g)
     }
 }
 
+static int irq_line(const GbaBus *g)
+{
+    return g->ime && (g->ie & g->pending);
+}
+
 void gba_lcd_advance(GbaBus *g, unsigned cycles)
 {
     while (cycles) {
         unsigned end = g->line_cycle < 1006 ? 1006 : 1232;
         unsigned remaining = end - g->line_cycle;
+        /* Count only time before the next LCD edge. The discarded fetch
+           in gba_step accounts for the last synchronization cycle. */
+        unsigned span = cycles < remaining ? cycles : remaining;
+        if (!irq_line(g)) g->irq_age = 0;
+        else if (g->irq_age < 2) g->irq_age = span >= 2 ? 2 : g->irq_age + 1;
         if (cycles < remaining) {
             g->line_cycle += cycles;
             return;
@@ -293,7 +303,7 @@ Armv4tExit gba_step(GbaBus *g)
     Armv4tState *cpu = &g->cpu;
     uint32_t pc = cpu->r[15], word = 0;
     unsigned size = cpu->cpsr & A4_T ? 2 : 4;
-    if (armv4t_interrupt(cpu, g->ime && (g->ie & g->pending), 0)) {
+    if (armv4t_interrupt(cpu, irq_line(g) && g->irq_age == 2, 0)) {
         charge_bus(g, transfer_cycles(g, pc + 2 * size, size, g->sequential && pc == g->next_fetch));
         refill(g);
         return A4_TRAP;
@@ -315,6 +325,10 @@ Armv4tExit gba_step(GbaBus *g)
     if (internal && result != A4_TRAP) {
         g->internal_cycles += internal;
         gba_lcd_advance(g, internal);
+        /* With Game Pak prefetch off, an idle cycle breaks the ROM burst.
+           Loads already broke it on the data transfer. */
+        if (!(g->waitcnt & 0x4000) && pc >= 0x08000000 && pc < 0x0e000000)
+            g->sequential = 0;
     }
     if (result != A4_NEXT) refill(g);
     return result;

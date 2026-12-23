@@ -1,0 +1,52 @@
+#include "gba_bus.h"
+#include <stdio.h>
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); return 1; } } while (0)
+
+static GbaBus g;
+static const uint8_t bios[16384];
+
+/* Execute a warm-up, one tested instruction and a trailing NOP. Subtract
+   the sequential NOP cost to include the burst restart in the result. */
+static int measure(unsigned thumb, uint32_t instruction, unsigned wait, unsigned expected)
+{
+    uint8_t rom[24] = {0};
+    unsigned size = thumb ? 2 : 4;
+    uint32_t nop = thumb ? 0x46c0 : 0xe1a00000;
+    for (unsigned i = 0; i < size; ++i) {
+        rom[i] = rom[2 * size + i] = nop >> (8 * i);
+        rom[size + i] = instruction >> (8 * i);
+    }
+    CHECK(gba_init(&g, bios, sizeof bios, rom, sizeof rom));
+    g.waitcnt = wait;
+    g.cpu.r[15] = 0x08000000;
+    g.cpu.r[13] = 0x03001000;
+    g.cpu.r[0] = g.cpu.r[2] = 0x12345678;
+    g.cpu.r[1] = 0xff;
+    if (thumb) g.cpu.cpsr |= A4_T;
+    CHECK(gba_step(&g) == A4_NEXT);
+    unsigned start = g.line_cycle;
+    CHECK(gba_step(&g) == A4_NEXT);
+    CHECK(gba_step(&g) == A4_NEXT);
+    unsigned sequential = (wait & 16 ? 2 : 3) * (size / 2);
+    CHECK(g.line_cycle - start == expected + sequential);
+    return 0;
+}
+
+int main(void)
+{
+    /* WS0 first/second access pairs: 5/3, 4/3, 5/2, 4/2. */
+    static const unsigned wait[] = {0, 4, 16, 20};
+    static const unsigned load_arm[] = {10, 9, 9, 8};
+    static const unsigned load_thumb[] = {7, 6, 7, 6};
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK(!measure(0, 0xe59d2000, wait[i], load_arm[i]));
+        CHECK(!measure(1, 0x9a00, wait[i], load_thumb[i]));
+        CHECK(!measure(0, 0xe58d2000, wait[i], load_arm[i] - 1));
+        CHECK(!measure(1, 0x9200, wait[i], load_thumb[i] - 1));
+        CHECK(!measure(0, 0xe0000291, wait[i], load_arm[i] + 2));
+        CHECK(!measure(1, 0x4348, wait[i], load_thumb[i] + 2));
+        CHECK(!measure(1, 0x4088, wait[i], load_thumb[i] - 1));
+    }
+    CHECK(!measure(0, 0x00000291, 0, 6)); /* Failed predicate preserves burst. */
+    return 0;
+}
