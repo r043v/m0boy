@@ -34,6 +34,7 @@ struct SaturnHle {
     uint8_t mpeg_present;
     uint8_t booted;
     uint8_t shell_entered;
+    uint8_t relaunch;     /* the program gave the console back: its disc starts again at the next frame */
     uint8_t warnings;
     uint32_t default_r5;
     uint32_t current_pc;
@@ -169,9 +170,8 @@ int saturn_hle_sys_execdmp(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_lzss(Saturn *s, SaturnHle *h);
 
 int saturn_hle_sys_getscuim(Saturn *s, SaturnHle *h);
-int saturn_hle_sys_language(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_region_query(Saturn *s, SaturnHle *h);
-int saturn_hle_sys_clock_query(Saturn *s, SaturnHle *h);
+int saturn_hle_sys_start_disc(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_video_query(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_sound_command(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_sound_directory(Saturn *s, SaturnHle *h);
@@ -194,6 +194,7 @@ int saturn_hle_cd_helper(Saturn *s, SaturnHle *h);
 int saturn_hle_smpc_boot(Saturn *s, SaturnHle *h);
 int saturn_hle_sound_boot_state(Saturn *s, SaturnHle *h);
 int saturn_hle_devices_boot(Saturn *s, SaturnHle *h);
+int saturn_hle_disc_starts(const SaturnImage *image);
 int saturn_hle_boot_load_disc(Saturn *s, const SaturnImage *image, uint32_t *entry, uint32_t *stack);
 void saturn_hle_boot_tick(Saturn *s);
 

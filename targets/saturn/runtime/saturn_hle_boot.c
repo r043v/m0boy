@@ -221,8 +221,46 @@ static void boot_full_finish(Saturn *s, SaturnHle *h)
     h->events++;
 }
 
+/* The program left through SYS_EXECDMP: the machine goes through its reset and the disc starts again.  What a console keeps
+   there is kept: the backup RAM, the settings and the clock (the BIOS clears the work RAM when it starts, and some games
+   count on it); and what belongs to the host, which sees one
+   machine that goes on: time, beam, controllers, logs, connections. */
+static void relaunch(Saturn *s, SaturnHle *h)
+{
+    const SaturnImage *image = h->image;
+    const SaturnBiosProfile profile = h->profile->id;
+    h->relaunch = 0;
+    Saturn *was = malloc(sizeof *was);
+    SaturnImage *plain = malloc(sizeof *plain);
+    if (!image || !was || !plain) { free(was); free(plain); return; }
+    if (s->owed) saturn_flush(s);
+    saturn_vdp1_own(s, 0); saturn_vdp1_own(s, 1);
+    *was = *s;
+    *plain = *image;
+    plain->cart_ram_enabled = s->cart_ram_enabled = 0;   /* the cartridge RAM is left alone */
+    const int ok = saturn_boot(s, plain);
+    memcpy(&s->observe, &was->observe, sizeof *s - offsetof(Saturn, observe));
+    memset(&s->cdda, 0, sizeof s->cdda);
+    memset(&s->sound_due, 0, sizeof s->sound_due);
+    memset(&s->linec, 0, sizeof s->linec);
+    s->bus_halt = s->extra_cycles = 0;
+    s->view.collecting = s->view.valid = 0;
+#define KEEP(field) memcpy(&s->state.field, &was->state.field, sizeof s->state.field)
+    KEEP(cycles); KEEP(frame); KEEP(video_phase); KEEP(memory_hash); KEEP(ev_n); KEEP(ev_lost); KEEP(ev);
+    KEEP(backup); KEEP(smem); KEEP(smpc_rtc); KEEP(smpc_rtc_next); KEEP(smpc_last_vb);
+    KEEP(pad); KEEP(pad3d_enabled); KEEP(pad3d_axes);
+    KEEP(irqlog_total); KEEP(irqlog); KEEP(dmalog_total); KEEP(dmalog);
+#undef KEEP
+    s->state.slave_cycles = s->state.cycles;
+    saturn_vdp1_stored(s, 0, sizeof s->state.vdp1);
+    if (ok) saturn_hle_boot_mode(s, image, profile, SATURN_HLE_BOOT_DIRECT);
+    s->wram_stamp++;
+    free(was); free(plain);
+}
+
 void saturn_hle_boot_tick(Saturn *s)
 {
+    if (s && s->hle && s->hle->relaunch && saturn_hle_active(s) && !s->state.in_slave) relaunch(s, s->hle);
     if (!s || !s->hle || !s->hle->boot_full || !saturn_hle_active(s)) return;
     SaturnHle *h = s->hle;
     const SaturnHleProfileDesc *p = h->profile;

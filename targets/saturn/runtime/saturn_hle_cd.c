@@ -68,6 +68,12 @@ static int first_root_extent(const SaturnImage *image, uint32_t *lba, uint32_t *
     return 0;
 }
 
+int saturn_hle_disc_starts(const SaturnImage *image)
+{
+    const uint8_t *header = image ? disc_header(image) : NULL;
+    return header && !memcmp(header, "SEGA SEGASATURN ", 16);
+}
+
 int saturn_hle_boot_load_disc(Saturn *s, const SaturnImage *image, uint32_t *entry, uint32_t *stack)
 {
     const uint8_t *header = disc_header(image);

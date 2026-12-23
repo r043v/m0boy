@@ -325,25 +325,7 @@ int saturn_hle_sys_region(Saturn *s, SaturnHle *h)
     return HLE_RETURN_NORMAL;
 }
 
-int saturn_hle_sys_language(Saturn *s, SaturnHle *h)
-{
-    SaturnCpu *c = &s->sh->cpu;
-    c->r[0] = s->state.smem[3] & 0x0fu;
-    c->r[1] = hle_area_char(h);
-    return HLE_RETURN_NORMAL;
-}
-
 int saturn_hle_sys_region_query(Saturn *s, SaturnHle *h)
-{
-    SaturnCpu *c = &s->sh->cpu;
-    (void)h;
-    /* Oracle BIOS US 1.00a (fixture, frame 73): returns -1, r1=0. */
-    c->r[0] = 0xffffffffu;
-    c->r[1] = 0;
-    return HLE_RETURN_NORMAL;
-}
-
-int saturn_hle_sys_clock_query(Saturn *s, SaturnHle *h)
 {
     SaturnCpu *c = &s->sh->cpu;
     (void)h;
@@ -429,12 +411,23 @@ int saturn_hle_sys_sound_status(Saturn *s, SaturnHle *h)
 
 int saturn_hle_sys_execdmp(Saturn *s, SaturnHle *h)
 {
-    /* SYS_EXECDMP starts the CD multiplayer and never returns to its caller.
-       Match that contract by parking on the generated idle loop and flagging
-       the shell transition instead of returning a fabricated success. */
-    if (h) { h->shell_entered = 1; h->events++; }
+    /* SYS_EXECDMP gives the console back to its player and never returns.  There is no player here: the master waits in the
+       idle loop, and the disc, which a console would offer to start again, does start again at the next frame. */
+    h->shell_entered = 1;
+    h->relaunch = saturn_hle_disc_starts(h->image);
+    h->events++;
+    s->sh->cpu.sr = 0xf0u;
     s->sh->cpu.pc = HLE_SLAVE_IDLE;
     return HLE_RETURN_PC_SET;
+}
+
+int saturn_hle_sys_start_disc(Saturn *s, SaturnHle *h)
+{
+    /* The disc in the drive starts, or -1 when it holds no Saturn program. */
+    if (saturn_hle_disc_starts(h->image)) return saturn_hle_sys_execdmp(s, h);
+    s->sh->cpu.r[0] = 0xffffffffu;
+    s->sh->cpu.r[1] = 0;
+    return HLE_RETURN_NORMAL;
 }
 
 int saturn_hle_sys_public_init(Saturn *s, SaturnHle *h)

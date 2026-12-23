@@ -28,13 +28,13 @@ static const HleService k_services[] = {
     { 0x00000420u, "nmi_return", saturn_hle_svc_legacy_420, 0 },
     { 0x000004c8u, "SYS_CHGSYSCK", saturn_hle_sys_chgsysck, 0 },
     { 0x00001800u, "SYS_INITSCU", saturn_hle_sys_initscu, 0 },
-    { 0x0000186cu, "sub_186C_language", saturn_hle_sys_language, 0 },
+    { 0x0000186cu, "SYS_EXECDMP", saturn_hle_sys_execdmp, 0 },
     { 0x00001874u, "sub_1874_region_query", saturn_hle_sys_region_query, 0 },
-    { 0x000018a8u, "sub_18A8_clock_query", saturn_hle_sys_clock_query, 0 },
+    { 0x000018a8u, "sub_18A8_start_disc", saturn_hle_sys_start_disc, 0 },
     { 0x000018feu, "sub_18FE_cd_status", saturn_hle_cd_status_query, 0 },
     { 0x00001904u, "sub_1904_sound_command", saturn_hle_sys_sound_command, 0 },
     { 0x00001912u, "sub_1912_sound_directory", saturn_hle_sys_sound_directory, 0 },
-    { 0x00001a18u, "SYS_EXECDMP", saturn_hle_sys_execdmp, 0 },
+    { 0x00001a18u, "sub_1A18_player", saturn_hle_sys_execdmp, 0 },
     { 0x00001a3cu, "sub_1A3C_video_query", saturn_hle_sys_video_query, 0 },
     { 0x00001c90u, "sub_1C90_load_game", saturn_hle_cd_load_game, 0 },
     { 0x00001c40u, "sub_1C40_load_game_jp", saturn_hle_cd_load_game, 0 },
@@ -136,6 +136,7 @@ void saturn_hle_reset_state(Saturn *s)
     h->seeded = 0;
     h->booted = 0;
     h->shell_entered = 0;
+    h->relaunch = 0;
     h->profile_set = 0;
     h->warnings = 0;
     h->mpeg_present = p->mpeg_present || (getenv("DEEPEEL_HLE_MPEG") && atoi(getenv("DEEPEEL_HLE_MPEG")) != 0);

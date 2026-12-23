@@ -77,12 +77,39 @@ static int interrupts(void)
     return 0;
 }
 
+/* A program that leaves through SYS_EXECDMP finds its disc started again, with the work RAM cleared and the saves untouched; without
+ * a disc the console stays in its idle loop. */
+static int leaves(void)
+{
+    static uint8_t disc[24 * 2048];
+    SaturnImage image = { 0 };
+    SaturnCpu *c = &s.state.sh2[0].cpu;
+    memcpy(disc, "SEGA SEGASATURN ", 16);
+    disc[0xe2] = 0x10; disc[0xf0] = 0x06; disc[0xf2] = 0x40;
+    image.disc = disc; image.disc_size = sizeof disc; image.sector_size = 2048;
+    for (int with = 0; with < 2; with++) {
+        saturn_reset(&s, 0x06004000u, 0x06002000u);
+        if (with) CHECK(saturn_hle_boot(&s, &image, SATURN_BIOS_US_100A)); else saturn_hle_seed(&s, NULL);
+        w32(0x06050000u, 0x12345678u); s.state.backup[0x801] = 0x5a; s.state.slave_on = 1; s.state.slave_wait = 1;
+        w32(0x06002000u, 0xffffffffu);
+        c->pc = r32(0x0600026cu); c->pr = 0x06050000u; c->sr = 0;
+        CHECK(saturn_step(&s) && saturn_hle_shell_entered(&s) && c->sr == 0xf0u);
+        saturn_hle_boot_tick(&s);
+        CHECK(r32(0x06050000u) == (with ? 0 : 0x12345678u) && s.state.backup[0x801] == 0x5a);
+        CHECK(saturn_hle_shell_entered(&s) == !with);
+        if (with) CHECK(c->pc == SATURN_IP_ENTRY && !s.state.slave_on && r32(0x06002000u) == 0x53454741u);
+        c->pc = r32(0x06000288u); c->pr = 0x06050000u;           /* start the disc: the same, or -1 */
+        CHECK(saturn_step(&s) && (with ? saturn_hle_shell_entered(&s) : c->pc == c->pr && c->r[0] == 0xffffffffu));
+    }
+    return 0;
+}
+
 int main(void)
 {
     saturn_reset(&s, LOOP, 0x06002000u);
     saturn_hle_seed(&s, NULL);
     if (!saturn_hle_active(&s)) return 1;
-    const int bad = published() || interrupts();
+    const int bad = published() || interrupts() || leaves();
     saturn_hle_destroy(&s);
     if (!bad) puts("saturn hle ok");
     return bad;
