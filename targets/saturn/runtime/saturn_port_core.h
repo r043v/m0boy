@@ -235,13 +235,28 @@ static inline int port_enter(Saturn *s, SaturnCpu *c)
 void port_call(Saturn *s, SaturnCpu *c) { if (P_LEFT >= 0 && !s->interp_only) port_enter(s, c); }
 
 /* ---- time ------------------------------------------------------------------------------------------------------ */
+/* What a unit of the budget lasts, in 1/256 cycle: the generated code charges the instructions alone, the console also
+ * waits for its bus and its cache.  SATURN_PORT_PACE=percent; the host does the same work whatever it is. */
+static uint32_t port_pace = 256, port_unpace = 256;
+
+static void port_pace_init(void)
+{
+    const char *v = getenv("SATURN_PORT_PACE");
+    const unsigned percent = v ? (unsigned)strtoul(v, NULL, 10) : 0;
+    if (percent < 100 || percent > 1000) return;
+    port_pace = percent * 256u / 100u;
+    port_unpace = 65536u / port_pace;
+}
+static inline int32_t port_budget(uint32_t cycles) { return (int32_t)((uint64_t)cycles * port_unpace >> 8); }
+
 static void port_slave(Saturn *s, uint64_t target);
 
 static void port_account(Saturn *s)
 {
-    const int32_t ran = s->port.quota - s->port.left;
+    int32_t ran = s->port.quota - s->port.left;
     s->port.quota = s->port.left;
     if (ran <= 0) return;
+    ran = (int32_t)(((uint64_t)(uint32_t)ran * port_pace + 255u) >> 8);
     if (!s->state.in_slave) { s->port.owed += (uint32_t)ran; return; }
     frt_tick(s->sh->onchip, &s->sh->frt_acc, (unsigned)ran);
     wdt_tick(s->sh->onchip, &s->sh->wdt_acc, &s->sh->irq_pending, (unsigned)ran);
@@ -442,7 +457,7 @@ static void port_slave(Saturn *s, uint64_t target)
     saturn_select(s, 1);
     while (s->state.slave_cycles < target && !s->state.slave_wait) {
         const uint64_t gap = target - s->state.slave_cycles;
-        s->port.left = s->port.quota = gap > 4096 ? 4096 : (int32_t)gap - 1;
+        s->port.left = s->port.quota = port_budget(gap > 4096 ? 4096 : (uint32_t)gap - 1u);
         s->port.idle = 0;
         port_exec(s);
         port_account(s);
@@ -497,6 +512,7 @@ static void port_init(Saturn *s)
     for (uint32_t i = 0; i < port_entry_count; i++) port_t.region_first[port_entries[i].region + 2u]++;
     for (uint32_t i = 2; i < port_region_count + 2u; i++) port_t.region_first[i] += port_t.region_first[i - 1u];
     for (uint32_t i = 0; i < port_entry_count; i++) port_t.region_entry[port_t.region_first[port_entries[i].region + 1u]++] = i;
+    port_pace_init();
     port_miss_path = getenv("SATURN_PORT_MISS");
     if (port_miss_path && *port_miss_path && (port_miss = calloc(PORT_MISSES, sizeof *port_miss))) atexit(port_miss_save);
     if (getenv("SATURN_PORT_STATS")) atexit(port_report);
@@ -515,7 +531,7 @@ static uint32_t port_run(Saturn *s, uint32_t max, uint64_t until)
         do {
             const uint64_t now = port_now(s), gap = end - now;
             const int both = s->state.slave_on && !s->port.slave_idle && !s->state.slave_wait;
-            s->port.left = s->port.quota = (int32_t)(both && gap > PORT_DUAL ? PORT_DUAL : gap) - 1;
+            s->port.left = s->port.quota = port_budget((uint32_t)(both && gap > PORT_DUAL ? PORT_DUAL : gap) - 1u);
             s->port.idle = s->port.kick = 0;
             port_exec(s);
             port_account(s);

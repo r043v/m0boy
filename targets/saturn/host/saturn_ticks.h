@@ -12,6 +12,9 @@
  *                          Out of these turns (loads, menus, films) no rule tells which frame reads the pad: each press is
  *                          tried on the next few frames, in copies of the process that run ahead, and stays where the
  *                          page of the time then looks most like the reference (SATURN_TICK_VERBOSE=1 shows it)
+ *                          A scene may also end sooner here: when the reference moves the stick on the last frames of one, a
+ *                          copy looks ahead for its end, and its positions are counted back from there; likewise for a
+ *                          press around the end of a load, a pair of many frames
  *   SATURN_TICK_LOG=file   one TickRecord per frame, after it ran
  *   SATURN_TICK_PADS=file  the TickRecords of the run the movie is synchronous with: its pads are given by game time.
  *                          "tick" is then the index of the pair in that run */
@@ -25,7 +28,10 @@
 #include <unistd.h>
 
 enum { TICK_PAGES = 512, TICK_NEAR = 256, TICK_AHEAD = 512,
-       TICK_TRIES = 12, TICK_TRIAL = 60, TICK_EARLY = 2, TICK_STALE = 16 };   /* a press: places tried, frames of a trial, frames it may come early, late */   /* work RAM by 4 KB; bytes around the time; pairs searched */
+       TICK_TRIES = 24, TICK_TRIAL = 60, TICK_EARLY = 2, TICK_STALE = 16,
+       TICK_LAST = 8, TICK_LOOK = 16,     /* the last frames of a scene; how far to look for its end */
+       TICK_LONG = 32 };                  /* frames of a pair that is a load */
+/* a press: places tried, frames of a trial, frames it may come early, late */   /* work RAM by 4 KB; bytes around the time; pairs searched */
 typedef struct {
     uint32_t frame, tick, sub;    /* the frame that ran, the pairs seen after it, frames since the last one began */
     uint8_t pad[8];               /* the pad record the frame was given */
@@ -55,6 +61,8 @@ typedef struct {
     uint32_t held_until;          /* the reference shows it up to here: not to be given twice */
     uint32_t frame;               /* of this run */
     int trial;
+    uint32_t look, leave, leave_at;   /* next frame to look ahead on; the frame that ends the scene, here (0: not known) and there */
+    uint32_t wait, over, over_tick;   /* the same for a load, the pair over_tick: next look, the frame that ends it (0: not known) */
 } Ticks;
 
 static inline const uint8_t *ticks_ram(const Saturn *s, uint32_t addr)
@@ -133,6 +141,8 @@ static inline int ticks_open(Ticks *t, const Saturn *s)
 /* The pad of the coming frame: the reference's, as many frames after the pair began.  A press of the few frames skipped
  * when this run is ahead is given late, not lost. */
 static uint32_t ticks_place(Ticks *t, Saturn *s, const TickPress *e);
+static void ticks_look(Ticks *t, Saturn *s);
+static int ticks_near_end(Ticks *t, Saturn *s, const TickPress *e);
 
 static inline int ticks_pad(Ticks *t, Saturn *s, uint8_t pad[8])
 {
@@ -149,11 +159,14 @@ static inline int ticks_pad(Ticks *t, Saturn *s, uint8_t pad[8])
     const int regular = t->turning && t->turns[t->at_turn].frames <= 2 && t->at_turn + 1 < t->turn_count;
     if (regular)
         at = t->age ? t->turns[t->at_turn + 1].first : t->turns[t->at_turn].first + t->turns[t->at_turn].frames - 1;
+    if (t->turns && !t->trial && t->frame >= t->look) ticks_look(t, s);
     memcpy(pad, t->pads[at], 8);
+    /* the axes only: the presses have their own places */
+    if (t->leave && t->frame <= t->leave && t->leave_at - (t->leave - t->frame) > at) memcpy(pad + 2, t->pads[t->leave_at - (t->leave - t->frame)] + 2, 6);
     if (t->turns) {
         while (t->press_next < t->presses && t->press[t->press_next].first + TICK_STALE < at) t->press_next++;
         const TickPress *e = t->press + t->press_next;
-        if (t->press_next < t->presses && t->frame >= t->held.first + t->held.frames && (regular ? e->first <= at : e->first <= at + TICK_EARLY)) {
+        if (t->press_next < t->presses && t->frame >= t->held.first + t->held.frames && (regular ? e->first <= at : e->first <= at + TICK_EARLY || (!t->trial && ticks_near_end(t, s, e)))) {
             t->press_next++;
             if (!(regular && e->first == at) && !t->trial) {
                 t->held = *e;
@@ -260,6 +273,82 @@ static inline int ticks_frame(Ticks *t, Saturn *s, uint8_t record[8], uint32_t *
     if (s->state.frame != next) return 0;
     ticks_after(t, s, record);
     return 1;
+}
+
+/* Whether the scene ends within the coming frames, when the reference moves the stick on the last ones of its own. */
+static void ticks_look(Ticks *t, Saturn *s)
+{
+    t->look = t->frame + TICK_LOOK / 2;
+    t->leave = 0;
+    const uint32_t stop = t->pairs - t->tick < 2 * TICK_AHEAD ? t->pairs : t->tick + 2 * TICK_AHEAD;
+    uint32_t i = t->tick, moves = 0;
+    if (t->pair[i].scene != t->now.scene) return;
+    while (i < stop && t->pair[i].scene == t->now.scene) i++;
+    if (i == stop) return;
+    const uint32_t end = t->pair[i].first - 1;   /* the frame that showed the next scene */
+    for (uint32_t k = end > TICK_LAST ? end - TICK_LAST + 1 : 1; k <= end; k++) moves |= (uint32_t)memcmp(t->pads[k - 1] + 2, t->pads[k] + 2, 6);
+    if (!moves) return;
+    int ends[2];
+    fflush(NULL);
+    if (pipe(ends)) abort();
+    const pid_t child = fork();
+    if (child < 0) abort();
+    if (!child) {
+        uint32_t n = 0, steps = 0;
+        t->trial = 1;
+        t->log = NULL;
+        const uint8_t scene = t->now.scene;
+        for (uint32_t k = 0; k < TICK_LOOK && !n; k++) {
+            uint8_t record[8] = {0};
+            if (!ticks_frame(t, s, record, &steps)) break;
+            if (t->now.scene != scene) n = t->now.scene == t->pair[i].scene ? k + 1 : TICK_LOOK + 1;
+        }
+        _exit(write(ends[1], &n, sizeof n) != sizeof n);
+    }
+    uint32_t n = 0;
+    close(ends[1]);
+    if (read(ends[0], &n, sizeof n) != sizeof n) n = 0;
+    close(ends[0]);
+    waitpid(child, NULL, 0);
+    if (!n || n > TICK_LOOK) return;
+    t->leave = t->frame + n - 1;
+    t->leave_at = end;
+    t->look = t->leave + 1;
+    if (getenv("SATURN_TICK_VERBOSE")) fprintf(stderr, "ticks: scene %02x ends on frame %" PRIu32 ", %" PRIu32 " in the reference\n", t->now.scene, t->leave + 1, end + 1);
+}
+
+/* Whether a press the reference has around the end of the load this run is in is due: the load may end sooner here. */
+static int ticks_near_end(Ticks *t, Saturn *s, const TickPress *e)
+{
+    const uint32_t tick = t->tick, end = t->pair[tick + 1].first;
+    if (tick + 1 >= t->pairs || end - t->pair[tick].first < TICK_LONG || e->first + TICK_LAST < end || e->first > end + TICK_LAST) return 0;
+    if (t->over_tick != tick) t->over = 0, t->over_tick = tick, t->wait = t->frame;
+    if (!t->over && t->frame >= t->wait) {
+        t->wait = t->frame + TICK_LOOK / 2;
+        int ends[2];
+        fflush(NULL);
+        if (pipe(ends)) abort();
+        const pid_t child = fork();
+        if (child < 0) abort();
+        if (!child) {
+            uint32_t n = 0, steps = 0;
+            t->trial = 1;
+            t->log = NULL;
+            for (uint32_t k = 0; k < TICK_LOOK && !n; k++) {
+                uint8_t record[8] = {0};
+                if (!ticks_frame(t, s, record, &steps)) break;
+                if (t->tick != tick) n = k + 1;
+            }
+            _exit(write(ends[1], &n, sizeof n) != sizeof n);
+        }
+        uint32_t n = 0;
+        close(ends[1]);
+        if (read(ends[0], &n, sizeof n) != sizeof n) n = 0;
+        close(ends[0]);
+        waitpid(child, NULL, 0);
+        if (n) t->over = t->frame + n;   /* the first frame after the one that shows the next pair, as `end` */
+    }
+    return t->over && t->frame + end + TICK_EARLY >= t->over + e->first;
 }
 
 /* How far this run is from the reference over the coming frames: bytes of the page of the time that differ. */
