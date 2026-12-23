@@ -353,7 +353,8 @@ int saturn_hle_sys_init_helper(Saturn *s, SaturnHle *h)
 int saturn_hle_sys_execdmp(Saturn *s, SaturnHle *h)
 {
     /* SYS_EXECDMP gives the console back to its player and never returns.  There is no player here: the master waits in the
-       idle loop, and the disc, which a console would offer to start again, does start again at the next frame. */
+       idle loop, and the disc starts again at the next frame.  Measured on the US 1.01 image: the player clears both work RAMs,
+       keeps the SMPC settings and waits; its first button (A) starts the disc with this same stack, SR and clock. */
     h->shell_entered = 1;
     h->relaunch = saturn_hle_disc_starts(h->image);
     h->events++;
