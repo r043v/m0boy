@@ -7,6 +7,7 @@ int gba_init(GbaBus *g, const uint8_t *bios, size_t bios_size,
         return 0;
     memset(g, 0, sizeof *g);
     g->dispcnt = 0x80;
+    g->dispstat = 4;
     g->bios = bios;
     g->rom = rom;
     g->rom_size = rom_size;
@@ -62,6 +63,96 @@ static void sample_pipeline(GbaBus *g, uint32_t pc, unsigned size)
     if (a < 0x4000) g->bios_latch = g->open_bus;
 }
 
+static void compare_line(GbaBus *g)
+{
+    if (g->vcount != (g->dispstat >> 8)) {
+        g->dispstat &= ~4u;
+    } else {
+        if ((g->dispstat & 0x24) == 0x20) g->pending |= 4;
+        g->dispstat |= 4;
+    }
+}
+
+void gba_lcd_advance(GbaBus *g, unsigned cycles)
+{
+    while (cycles) {
+        unsigned end = g->line_cycle < 1006 ? 1006 : 1232;
+        unsigned remaining = end - g->line_cycle;
+        if (cycles < remaining) {
+            g->line_cycle += cycles;
+            return;
+        }
+        cycles -= remaining;
+        if (end == 1006) {
+            g->line_cycle = end;
+            g->dispstat |= 2;
+            if (g->dispstat & 0x10) g->pending |= 2;
+        } else {
+            g->line_cycle = 0;
+            g->dispstat &= ~2u;
+            if (++g->vcount == 228) g->vcount = 0;
+            if (g->vcount == 160) {
+                g->dispstat |= 1;
+                if (g->dispstat & 8) g->pending |= 1;
+            }
+            if (g->vcount == 227) g->dispstat &= ~1u;
+            compare_line(g);
+        }
+    }
+}
+
+static void charge_bus(GbaBus *g, unsigned cycles)
+{
+    g->bus_cycles += cycles;
+    gba_lcd_advance(g, cycles);
+}
+
+static int io_access(GbaBus *g, uint32_t a, unsigned size, unsigned write, uint32_t *value)
+{
+    unsigned shift = (a & 3) * 8;
+    uint32_t mask = size == 1 ? 255 : size == 2 ? 65535 : UINT32_MAX;
+    uint32_t data = write ? (*value & mask) << shift : 0;
+    uint32_t keep = ~(mask << shift);
+    uint32_t reg;
+    switch (a & ~3u) {
+    case 0x04000000:
+        reg = g->dispcnt | ((uint32_t)g->green_swap << 16);
+        if (write) {
+            reg = (reg & keep) | data;
+            g->dispcnt = reg & 0xfff7;
+            g->green_swap = (reg >> 16) & 1;
+        }
+        break;
+    case 0x04000004:
+        reg = g->dispstat | ((uint32_t)g->vcount << 16);
+        if (write) {
+            g->dispstat = (reg & 7) | (((reg & keep) | data) & 0xff38);
+            compare_line(g);
+        }
+        break;
+    case 0x04000200:
+        reg = g->ie | ((uint32_t)g->pending << 16);
+        if (write) {
+            g->ie = ((reg & keep) | data) & 0x3fff;
+            /* IF acknowledges only the ones written in the selected lanes. */
+            g->pending &= ~(data >> 16);
+        }
+        break;
+    case 0x04000204:
+        reg = g->waitcnt;
+        if (write) g->waitcnt = ((reg & keep) | data) & 0x5fff;
+        break;
+    case 0x04000208:
+        reg = g->ime;
+        if (write) g->ime = ((reg & keep) | data) & 1;
+        break;
+    default: return 0;
+    }
+    if (!write) *value = (reg >> shift) & mask;
+    charge_bus(g, 1);
+    return 1;
+}
+
 int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, uint32_t *value)
 {
     GbaBus *g = context;
@@ -87,25 +178,7 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
     case 3:
         src = dst = g->iwram + (a & 0x7fff);
         break;
-    case 4: {
-        unsigned shift = (a & 3) * 8;
-        uint32_t mask = size == 1 ? 255 : size == 2 ? 65535 : UINT32_MAX;
-        uint32_t reg;
-        if ((a & ~3u) == 0x04000000)
-            reg = g->dispcnt | ((uint32_t)g->green_swap << 16);
-        else if ((a & ~3u) == 0x04000204)
-            reg = g->waitcnt;
-        else return 0;
-        if (write) {
-            reg = (reg & ~(mask << shift)) | ((*value & mask) << shift);
-            if (a < 0x04000004) {
-                g->dispcnt = reg & 0xfff7;
-                g->green_swap = (reg >> 16) & 1;
-            } else g->waitcnt = reg & 0x5fff;
-        } else *value = (reg >> shift) & mask;
-        g->bus_cycles++;
-        return 1;
-    }
+    case 4: return io_access(g, a, size, write, value);
     case 5: case 6: case 7: {
         unsigned region = a >> 24;
         unsigned offset = region == 6 ? vram_offset(a) : a & 1023;
@@ -115,7 +188,7 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
             unsigned obj = mode >= 3 && mode <= 5 ? 0x14000 : 0x10000;
             if (region != 7 && offset < obj)
                 base[offset & ~1u] = base[offset | 1u] = (uint8_t)*value;
-            g->bus_cycles++;
+            charge_bus(g, 1);
             return 1;
         }
         src = dst = base + offset;
@@ -138,10 +211,10 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
             *value = (latch >> (8 * (a & 3))) &
                      (size == 1 ? 255u : size == 2 ? 65535u : UINT32_MAX);
         }
-        g->bus_cycles++;
+        charge_bus(g, 1);
         return 1;
     }
-    g->bus_cycles += cycles;
+    charge_bus(g, cycles);
     if (fetch) {
         sample_pipeline(g, a, size);
         g->last_fetch = a;
@@ -156,6 +229,10 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
 
 Armv4tExit gba_step(GbaBus *g)
 {
+    if (armv4t_interrupt(&g->cpu, g->ime && (g->ie & g->pending), 0)) {
+        g->sequential = 0;
+        return A4_TRAP;
+    }
     Armv4tBus bus = {g, gba_access, NULL, NULL, 0};
     Armv4tExit result = armv4t_step(&g->cpu, &bus);
     if (result != A4_NEXT) g->sequential = 0;

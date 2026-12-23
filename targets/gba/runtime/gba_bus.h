@@ -10,6 +10,8 @@ typedef struct {
     uint8_t palette[1024], vram[0x18000], oam[1024];
     uint32_t bios_latch, open_bus;
     uint16_t dispcnt, green_swap;
+    uint16_t dispstat, vcount, line_cycle;
+    uint16_t ie, pending, ime;
     uint64_t bus_cycles;
     uint32_t last_fetch, next_fetch;
     uint16_t waitcnt;
@@ -20,5 +22,6 @@ typedef struct {
 int gba_init(GbaBus *, const uint8_t *bios, size_t bios_size,
              const uint8_t *rom, size_t rom_size);
 int gba_access(void *, uint32_t, unsigned, unsigned, uint32_t *);
+void gba_lcd_advance(GbaBus *, unsigned cycles);
 Armv4tExit gba_step(GbaBus *);
 #endif
