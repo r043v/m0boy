@@ -123,7 +123,8 @@ static void *work(void *unused)
 static int split(const SaturnImage *image, int audio_kind, uint32_t *lead_out)
 {
     const SaturnToc *toc = &image->toc;
-    if (image->sector_size != SATURN_RAW || !toc->count) { fprintf(stderr, "saturn_pack: a CUE, a CHD or a pack is needed\n"); return 0; }
+    const int plain_iso = image->sector_size == 2048;   /* a CUE over an ISO: its sectors get their header and codes back */
+    if ((image->sector_size != SATURN_RAW && !plain_iso) || !toc->count) { fprintf(stderr, "saturn_pack: a CUE, a CHD or a pack is needed\n"); return 0; }
     count = toc->count;
     *lead_out = toc->lead_out;
     const int shared = toc->audio[0].sectors != 0;   /* one BIN for every track */
@@ -140,8 +141,14 @@ static int split(const SaturnImage *image, int audio_kind, uint32_t *lead_out)
             if (shared) t->raw = toc->audio[i].raw ? toc->audio[i].raw : t->raw;
         } else if (!i) {
             t->t.fad = index1;
-            t->t.sectors = (uint32_t)(image->disc_size / SATURN_RAW);
+            t->t.sectors = (uint32_t)(image->disc_size / image->sector_size);
             t->raw = image->disc;
+            if (plain_iso) {
+                uint8_t *raw = malloc((size_t)t->t.sectors * SATURN_RAW);
+                for (uint32_t k = 0; raw && k < t->t.sectors; k++)
+                    saturn_sector_rebuild(SATURN_SECTOR_MODE1, image->disc + (size_t)k * 2048, index1 + k, raw + (size_t)k * SATURN_RAW, 1);
+                t->raw = raw;   /* kept until the end of the run */
+            }
         } else {
             t->t.fad = index1 - toc->mode2_index;
             t->t.sectors = (uint32_t)(toc->mode2_size / SATURN_RAW);

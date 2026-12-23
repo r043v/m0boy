@@ -29,7 +29,8 @@ saturn_pack DISQUE JEU --exe LECTEUR          # exécutable unique ; remplace un
 saturn_pack --unpack PACK DOSSIER             # disc.cue et une BIN par piste
 ```
 
-`DISQUE` : CUE, CHD ou autre image lue par le moteur. Le fichier écrit est relu et comparé avant la fin de la commande.
+`DISQUE` : CUE, CHD ou autre image lue par le moteur. Un CUE peut aussi décrire un disque amateur : piste 1 en
+`MODE1/2048` (une ISO) et pistes audio en `WAVE` (PCM 16 bits stéréo à 44,1 kHz ; tout autre format est refusé). Le fichier écrit est relu et comparé avant la fin de la commande.
 L'outil demande la bibliothèque zstd du système ; il se construit par CMake, pas par `m0boy.build`.
 
 ## Ce qui est gardé

@@ -450,57 +450,75 @@ int saturn_hle_sys_public_init(Saturn *s, SaturnHle *h)
     return HLE_RETURN_NORMAL;
 }
 
-/* Generate a small deterministic 8x8 font (not copied from the BIOS) into
-   VDP2 VRAM at $05E00E20, or copy R6 bytes from R4 to VDP2 VRAM at R5. */
+/* Slot 3: the licence font. 256 characters of 8 x 16 dots, one bit a dot, are
+   left in work RAM at $06000E20, then expanded to 4-bit cells (colour 13) at the
+   start of VDP2 VRAM: character c owns cells 2c (top) and 2c + 1 (bottom).
+   The shapes are the ones authored for the HLE screens. */
+#define HLE_FONT_1BPP 0x06000e20u
 int saturn_hle_sys_public_font(Saturn *s, SaturnHle *h)
 {
-    SaturnCpu *c = &s->sh->cpu;
+    static const uint8_t pair[4] = { 0x00, 0x0d, 0xd0, 0xdd };
     (void)h;
-    if (c->r[4] && c->r[5] && c->r[6]) {
-        const uint32_t src = c->r[4], dst = c->r[5], count = c->r[6];
-        for (uint32_t i = 0; i < count; i++)
-            saturn_bus_write(s, dst + i, 1, saturn_bus_read(s, src + i, 1));
-        c->r[0] = dst + count;
-        return HLE_RETURN_NORMAL;
-    }
-    const uint32_t dest = 0x05e00e20u;
-    for (unsigned ch = 0; ch < 128; ch++) {
-        for (unsigned row = 0; row < 8; row++) {
-            uint8_t bits = (uint8_t)((ch * 37u + row * 53u + ((ch ^ row) * 11u)) & 0xffu);
-            if (ch == 0x20) bits = 0;
-            saturn_bus_write(s, dest + ch * 8u + row, 1, bits);
+    for (unsigned ch = 0; ch < 256; ch++)
+        for (unsigned row = 0; row < 16; row++) {
+            const uint8_t bits = saturn_hle_glyph_row(ch, row);
+            const uint32_t at = ch * 16u + row;
+            saturn_bus_write(s, HLE_FONT_1BPP + at, 1, bits);
+            for (unsigned k = 0; k < 4; k++)
+                saturn_bus_write(s, 0x25e00000u + at * 4u + k, 1, pair[bits >> (6 - 2 * k) & 3]);
         }
-    }
-    c->r[0] = dest + 128 * 8;
+    s->sh->cpu.r[0] = 0;
     return HLE_RETURN_NORMAL;
 }
 
+/* One line of licence text: the top cells, then the bottom ones a row below. */
+static void licence_line(Saturn *s, uint32_t cell, const uint8_t *text)
+{
+    for (; *text; text++, cell += 2) {
+        saturn_bus_write(s, cell, 2, (uint32_t)*text * 2u);
+        saturn_bus_write(s, cell + 0x80u, 2, (uint32_t)*text * 2u + 1u);
+    }
+}
+
+/* Slot 4: the licence notice, R4 = 20 then 12 characters, R5 = the name of the
+   company (ends with a zero), in the NBG page at $25E06000. PAL is two rows lower. */
 int saturn_hle_sys_public_text(Saturn *s, SaturnHle *h)
 {
     SaturnCpu *c = &s->sh->cpu;
-    const uint32_t src = c->r[4], dst = c->r[5];
-    const uint32_t count = c->r[6];
+    const uint32_t down = saturn_hle_read32(s, 0x06000248u) & 0x800u ? 0x100u : 0u;
+    uint8_t line[41];
     (void)h;
-    if (!src || !dst) { c->r[0] = 0; return HLE_RETURN_NORMAL; }
-    uint32_t written = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        const uint8_t ch = (uint8_t)saturn_bus_read(s, src + i, 1);
-        if (!ch) break;
-        const uint16_t cell = (uint16_t)(0x0001u | ((uint16_t)(ch & 0x7fu) << 8));
-        saturn_bus_write(s, dst + i * 2u, 2, cell);
-        written++;
-    }
-    c->r[0] = written;
+    read_bytes(s, c->r[4], line, 20);
+    line[20] = 0;
+    licence_line(s, 0x25e06988u + down, line);
+    read_bytes(s, c->r[4] + 20, line, 12);
+    line[12] = 0;
+    licence_line(s, 0x25e06988u + down + 42u, line);
+    unsigned n = 0;
+    while (n < sizeof line - 1 && (line[n] = (uint8_t)saturn_bus_read(s, c->r[5] + n, 1)) != 0) n++;
+    line[n] = 0;
+    licence_line(s, 0x25e06b14u + down, line);
+    c->r[0] = 0;
     return HLE_RETURN_NORMAL;
 }
 
+/* Slot 5: the end of a disc's security code. Interrupts masked, the stack back
+   at [$060002A8] or $06002000, then the clear routine published at [$06000234]
+   over $06000D00-$06001FFF; the caller then starts its program. Devices are
+   left as they are. A program that replaced the clear routine gets the call. */
 int saturn_hle_sys_public_reset(Saturn *s, SaturnHle *h)
 {
+    SaturnCpu *c = &s->sh->cpu;
+    const uint32_t clear = saturn_hle_read32(s, 0x06000234u), stack = saturn_hle_read32(s, 0x060002a8u);
     (void)h;
-    if (s->owed) saturn_flush(s);
-    saturn_devices_reset(s);
-    s->sh->cpu.r[0] = 0;
-    s->deadline = 0;
+    c->sr = 0xf0u;
+    c->r[15] = stack ? stack : 0x06002000u;
+    c->r[4] = 0;
+    if (clear >= 0x06000000u && !(clear & 1u)) {
+        c->pc = clear;
+        return HLE_RETURN_PC_SET;
+    }
+    for (uint32_t at = 0x06000d00u; at < 0x06002000u; at += 4) saturn_hle_write32(s, at, 0);
     return HLE_RETURN_NORMAL;
 }
 

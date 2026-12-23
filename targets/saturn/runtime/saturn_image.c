@@ -42,7 +42,7 @@ static void unmap_track(const void *at, size_t length)
 
 static void unmap_audio(SaturnToc *toc)
 {
-    for (unsigned i = 0; i < 99; i++) if (toc->audio[i].mapped) unmap_track(toc->audio[i].raw, toc->audio[i].mapped);
+    for (unsigned i = 0; i < 99; i++) if (toc->audio[i].mapped) unmap_track(toc->audio[i].map, toc->audio[i].mapped);
 }
 
 #define SECTOR 2048u
@@ -200,8 +200,31 @@ static int image_open_data(SaturnImage *image, const char *path, uint32_t load,
     return ok;
 }
 
+// The samples of a WAVE file (44.1 kHz, 16-bit, stereo PCM: the sectors of a CD-DA track): their offset, and their bytes, or 0.
+static size_t wave_samples(const uint8_t *wav, size_t size, size_t *at)
+{
+    int cdda = 0;
+    if (!wav || size < 12 || memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVE", 4)) return 0;
+    for (size_t chunk = 12; size - chunk >= 8;) {
+        const uint32_t length = le32(wav + chunk + 4);
+        const size_t body = chunk + 8, left = size - body;
+        if (!memcmp(wav + chunk, "fmt ", 4) && length >= 16 && left >= 16) {
+            const unsigned tag = wav[body] | wav[body + 1] << 8;
+            cdda = (tag == 1 || tag == 0xfffe) && wav[body + 2] == 2 && !wav[body + 3] && le32(wav + body + 4) == 44100 &&
+                   wav[body + 14] == 16 && !wav[body + 15];
+        } else if (!memcmp(wav + chunk, "data", 4)) {
+            *at = body;
+            return cdda ? length < left ? length : left : 0;   // a cut file, or one whose writer left the length at -1
+        }
+        if (length > left || (length & 1) > left - length) return 0;
+        chunk = body + length + (length & 1);
+    }
+    return 0;
+}
+
 // A separate 2352-byte BIN per track, or one BIN for the whole disc (tracks placed by their INDEX 01 offsets; PREGAP sectors are
 // absent from the file and shift the following tracks, POSTGAP is ignored). MODE2 track 2 may share the first BIN or use its own mapping.
+// The plain form of home-made discs is read too: track 1 is an ISO (MODE1/2048), the audio tracks are WAVE files.
 static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *error, size_t error_size)
 {
     FILE *cue = fopen(path, "r");
@@ -210,7 +233,7 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
     const size_t dir = slash ? (size_t)(slash + 1 - path) : 0;
     uint32_t fad = 150;
     SaturnToc toc = {0};
-    unsigned pending = 0, index0 = 0, files = 0;
+    unsigned pending = 0, index0 = 0, files = 0, unit = 2352, wave = 0;
     unsigned long single_sectors = 0;
     if (!cue) goto fail;
     while (fgets(line, sizeof line, cue)) {
@@ -219,13 +242,14 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
         if (!*word || !strncmp(word, "REM ", 4) || !strncmp(word, "CATALOG ", 8)) continue;
         if (!strncmp(word, "FILE \"", 6)) {
             const char *end = strrchr(word + 6, '"');
-            if (pending || !end || end == word + 6 || strcmp(end + 1, " BINARY") || (files == 1 && toc.count > 1)) goto fail;
+            if (pending || !end || end == word + 6 || (strcmp(end + 1, " BINARY") && strcmp(end + 1, " WAVE")) || (files == 1 && toc.count > 1)) goto fail;
             const size_t length = (size_t)(end - word - 6);
             const size_t prefix = word[6] == '/' ? 0 : dir;
             if (prefix + length >= sizeof bin_path) goto fail;
             memcpy(bin_path, path, prefix);
             memcpy(bin_path + prefix, word + 6, length);
             bin_path[prefix + length] = 0;
+            wave = !strcmp(end + 1, " WAVE");
             pending = 1;
             index0 = 0;
             // The second FILE resolves the ambiguity between a shared BIN and one BIN per track.
@@ -237,10 +261,12 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
         } else if (!strncmp(word, "TRACK ", 6)) {
             unsigned track;
             char mode[32], extra;
-            if (!(pending == 1 || (pending == 0 && files == 1 && toc.count)) || sscanf(word + 6, "%u %31s %c", &track, mode, &extra) != 2 ||
+            if (!(pending == 1 || (pending == 0 && files == 1 && toc.count && unit == 2352)) || sscanf(word + 6, "%u %31s %c", &track, mode, &extra) != 2 ||
                 track != toc.count + 1 || track > 99 ||
                 (strcmp(mode, track == 1 ? "MODE1/2352" : "AUDIO") &&
-                 !(track == 2 && !strcmp(mode, "MODE2/2352")))) goto fail;
+                 !(track == 1 && !strcmp(mode, "MODE1/2048")) &&
+                 !(track == 2 && !strcmp(mode, "MODE2/2352"))) || (wave && strcmp(mode, "AUDIO"))) goto fail;
+            if (track == 1 && !strcmp(mode, "MODE1/2048")) unit = SECTOR;
             toc.track[toc.count] = !strcmp(mode, "AUDIO") ? 0x01000000u : 0x41000000u;
             pending = 2;
         } else if (!strncmp(word, "INDEX ", 6)) {
@@ -258,23 +284,26 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
             if (num != 1 || (!single && offset && !index0)) goto fail;
             FILE *bin = fopen(bin_path, "rb");
             if (!bin) goto fail;
-            const long size = fseek(bin, 0, SEEK_END) == 0 ? ftell(bin) : -1;
+            const long length = fseek(bin, 0, SEEK_END) == 0 ? ftell(bin) : -1;
             const int audio = !(toc.track[toc.count] >> 24 & 0x40u);
-            if (audio && !single && size > 0) {
-                toc.audio[toc.count].raw = map_track(bin, (size_t)size);
-                if (toc.audio[toc.count].raw) toc.audio[toc.count].mapped = (size_t)size;
+            const unsigned bytes = toc.count ? 2352 : unit;
+            size_t size = length > 0 ? (size_t)length : 0, samples = 0;
+            if (audio && !single && size) {
+                const uint8_t *map = map_track(bin, size);
+                if (map) { toc.audio[toc.count].map = map; toc.audio[toc.count].mapped = size; }
+                if (wave) { size = wave_samples(map, size, &samples); size -= size % 2352; }   // the end of the last sector is dropped
+                toc.audio[toc.count].raw = map ? map + samples : NULL;
                 toc.audio[toc.count].fad = fad;
                 toc.audio[toc.count].sectors = (uint32_t)(size / 2352);
             }
             fclose(bin);
-            if (size <= 0 || size % 2352 || (unsigned long)size / 2352 <= offset ||
-                (unsigned long)size / 2352 > 0xffffffu - fad) goto fail;
+            if (!size || size % bytes || size / bytes <= offset || size / bytes > 0xffffffu - fad) goto fail;
             if (!toc.count) memcpy(data_path, bin_path, strlen(bin_path) + 1);
             if (toc.count == 1 && toc.track[1] == 0x41000000u) {
                 toc.mode2_index = offset;
                 if (!single) {
                     memcpy(mode2_path, bin_path, strlen(bin_path) + 1);
-                    toc.mode2_size = (size_t)size;
+                    toc.mode2_size = size;
                 }
             }
             toc.track[toc.count] |= fad + offset;
@@ -283,8 +312,8 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
                 toc.audio[toc.count].sectors = offset;
             }
             toc.count++;
-            if (single) single_sectors = (unsigned long)size / 2352;
-            else fad += (uint32_t)(size / 2352);
+            if (single) single_sectors = (unsigned long)(size / bytes);
+            else fad += (uint32_t)(size / bytes);
             pending = 0;
         } else if (!strncmp(word, "PREGAP ", 7) || !strncmp(word, "POSTGAP ", 8)) {
             unsigned minute, second, sector;
@@ -301,7 +330,7 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
     fclose(cue);
     if (!image_open_data(image, data_path, 0, entry, error, error_size)) { unmap_audio(&toc); return 0; }
     image->data_path = malloc(strlen(data_path) + 1);
-    if (!image->data_path || image->sector_size != 2352) {
+    if (!image->data_path || image->sector_size != unit) {
         saturn_image_close(image);
         cue = NULL;
         goto fail;
@@ -334,7 +363,7 @@ static int cue_open(SaturnImage *image, const char *path, uint32_t entry, char *
 fail:
     if (cue) fclose(cue);
     unmap_audio(&toc);
-    if (error_size) snprintf(error, error_size, "%s: expected one MODE1/2352 BIN with optional MODE2/2352 track 2 and AUDIO tracks", path);
+    if (error_size) snprintf(error, error_size, "%s: expected a MODE1/2352 or MODE1/2048 track 1, an optional MODE2/2352 track 2 and AUDIO tracks (BINARY, or WAVE at 44.1 kHz, 16-bit stereo)", path);
     return 0;
 }
 

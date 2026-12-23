@@ -150,6 +150,54 @@ static int run(const char *tool, const char *args)
     return !system(line);
 }
 
+/* The usual form of a home-made disc: an ISO and WAVE files, here with a chunk before the samples and half a sector too many. */
+static int home_made(const char *tool)
+{
+    static uint8_t iso[DATA][2048], wav[12 + 24 + 8 + 6 + 8 + sizeof music + 1000];
+    static const uint8_t head[] = {
+        'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0, 1,0, 2,0, 0x44,0xac,0,0, 0x10,0xb1,2,0, 4,0, 16,0,
+        'L','I','S','T', 5,0,0,0, 1,2,3,4,5,0, 'd','a','t','a' };
+    for (unsigned i = 0; i < DATA; i++) memcpy(iso[i], data[i] + 16, 2048);
+    const uint32_t bytes = sizeof music + 1000;
+    memset(wav, 0x55, sizeof wav);
+    memcpy(wav, head, sizeof head);
+    for (unsigned i = 0; i < 4; i++) wav[sizeof head + i] = (uint8_t)(bytes >> 8 * i);
+    memcpy(wav + sizeof head + 4, music, sizeof music);
+    static const char cue[] =
+        "FILE \"home.iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n    POSTGAP 00:02:00\n"
+        "FILE \"home.wav\" WAVE\n  TRACK 02 AUDIO\n    PREGAP 00:02:00\n    INDEX 01 00:00:00\n"
+        "FILE \"home.wav\" WAVE\n  TRACK 03 AUDIO\n    INDEX 01 00:00:00\n";
+    if (sizeof head + 4 + bytes != sizeof wav) return 0;
+    if (!save("home.iso", iso, sizeof iso, "wb") || !save("home.wav", wav, sizeof wav, "wb") ||
+        !save("home.cue", cue, sizeof cue - 1, "wb") || !run(tool, "home.cue home.satpack --audio pcm")) return 0;
+    for (unsigned form = 0; form < 2; form++) {
+        SaturnImage image;
+        char error[256] = "";
+        if (!saturn_image_open(&image, form ? "home.satpack" : "home.cue", 0, 0, error, sizeof error)) { fprintf(stderr, "%s\n", error); return 0; }
+        const SaturnToc *toc = &image.toc;
+        const uint32_t second = 150 + DATA + GAP, third = second + MUSIC;
+        int good = toc->count == 3 && toc->track[1] == (0x01000000u | second) && toc->track[2] == (0x01000000u | third) &&
+                   toc->lead_out == third + MUSIC && image.disc_size == (size_t)DATA * image.sector_size;
+        for (unsigned k = 0; good && k < DATA; k++) {
+            const uint8_t *got = image.disc + (size_t)k * image.sector_size + image.sector_header;
+            saturn_disc_need(toc, got, 2048);
+            good = !memcmp(got, iso[k], 2048);
+        }
+        for (unsigned k = 0; good && k < 2 * MUSIC; k++) {
+            int16_t pcm[SATURN_CDDA_SAMPLES * 2];
+            good = saturn_cdda_sector(toc, second + k, pcm);
+            for (unsigned n = 0; good && n < SATURN_CDDA_SAMPLES * 2; n++)
+                good = pcm[n] == tone(k % MUSIC * SATURN_CDDA_SAMPLES + n / 2, n & 1);
+        }
+        saturn_image_close(&image);
+        if (!good) { fprintf(stderr, "home-made disc, form %u\n", form); return 0; }
+    }
+    wav[24] = 0x22; wav[25] = 0x56;   /* 22 050 Hz is no CD audio: refused, not played at the wrong pitch */
+    SaturnImage image;
+    char error[256];
+    return save("home.wav", wav, sizeof wav, "wb") && !saturn_image_open(&image, "home.cue", 0, 0, error, sizeof error);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -166,6 +214,8 @@ int main(int argc, char **argv)
     CHECK(same("lossless.satpack", 0) && same("lossless.satpack", 1));
     CHECK(run(argv[1], "--unpack lossless.satpack ."));
     CHECK(same("disc.cue", 1));
+
+    CHECK(home_made(argv[1]));
 
     /* inside an executable, and again in place of the disc it holds */
     char args[4200];

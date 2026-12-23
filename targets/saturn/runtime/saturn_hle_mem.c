@@ -74,15 +74,12 @@ static void gen_handler_table(Saturn *s, const SaturnHleProfileDesc *p)
         if (i == 0) handler = 0x00001cf4u;   /* default SCU VBlank helper */
         put32(s, HLE_HANDLER_TABLE + i * 4u, handler);
     }
-    /* Priority/IMS mask entries: a generated profile formula, not a copied table. */
+    /* What a source lets through while it is served, {SR, SCU mask}: its own level, and every source from its own on
+       masked.  The timer 1 (8) shares the level and the mask of the DSP (7), what follows is all of level 7. */
+    (void)p;
     for (unsigned i = 0; i < 32; i++) {
-        unsigned level = i <= 8 ? 15u - i : (i == 9 ? 7u : 7u);
-        (void)level;
-        unsigned sr = i <= 7 ? 15u - i : (i == 8 ? 8u : 7u);
-        unsigned clear = i <= 7 ? i : (i == 8 ? 8u : 9u);
-        unsigned low = clear >= 16 ? 0u : (0xffffu & ~((1u << clear) - 1u));
-        (void)p;
-        put32(s, HLE_MASK_TABLE + i * 4u, (sr << 8) | low);
+        const unsigned rank = i > 8 ? 9u : i == 8 ? 7u : i;
+        put32(s, HLE_MASK_TABLE + i * 4u, (rank > 8 ? 7u : 15u - rank) << 20 | (0xffffu & ~((1u << rank) - 1u)));
     }
 }
 
@@ -102,29 +99,37 @@ int saturn_hle_gen_interrupt_stubs(Saturn *s, SaturnHle *h)
     gen_stub(s, 0x060008f0u, 0x2f06u);
     gen_stub(s, 0x060008f2u, (uint16_t)(0xe000u | 66u));
 
-    /* Common dispatcher at $060008F4.  It calls the handler installed in the
-       work table and restores every register the guest may expect preserved. */
-    static const uint16_t prologue_suffix[] = {
-        0x4f22u, /* sts.l pr,@-r15 */
-        0x2f16u, 0x2f26u, 0x2f36u, 0x2f46u, 0x2f56u, 0x2f66u, 0x2f76u, /* r1..r7 */
-        0x4f13u, /* stc.l gbr,@-r15 */
-        0xd10au, /* mov.l literal_table,r1 (at $930) */
-        0x6203u, /* mov r0,r2 */
-        0x4008u, /* shll2 r0 */
-        0x011eu, /* mov.l @(r0,r1),r1 */
-        0x6023u, /* mov r2,r0: handler receives the vector number in r0 */
-        0x410bu, /* jsr @r1 */
-        0x0009u, /* nop */
-        0x4f17u, /* ldc.l @r15+,gbr */
-        0x67f6u, 0x66f6u, 0x65f6u, 0x64f6u, 0x63f6u, 0x62f6u, 0x61f6u, /* r7..r1 */
-        0x4f26u, /* lds.l @r15+,pr */
-        0x60f6u, /* mov.l @r15+,r0 */
-        0x002bu, /* rte */
-        0x0009u, /* nop */
+    /* Common dispatcher at $060008F4, R0 = vector: the sources that must wait are masked in the SCU (work-area copy and
+       register), SR is lowered to what the table says, the installed handler runs, the masks come back.  A handler may
+       then clear SR and let the more urgent sources in without being entered again itself.  It runs into the RTE. */
+    static const uint16_t dispatcher[] = {
+        0x4f22u, 0x4f13u,                                               /* pr, gbr */
+        0x2f76u, 0x2f66u, 0x2f56u, 0x2f46u, 0x2f36u, 0x2f26u, 0x2f16u,  /* r7..r1 */
+        0x4008u,            /* shll2 r0 */
+        0xd700u, 0x067eu,   /* r6 = handlers[vector] */
+        0xd701u, 0x047eu,   /* r4 = {SR, mask} of the vector */
+        0xd502u, 0x6352u, 0x2f36u, /* r3 = masks in force, saved */
+        0x674fu, 0x4429u,   /* exts.w r4,r7; shlr16 r4 */
+        0x273bu,            /* or r3,r7 */
+        0x2572u, 0xd503u, 0x2572u, /* work-area copy, then the register */
+        0x440eu,            /* ldc r4,sr */
+        0x460bu, 0x0009u,   /* jsr @r6 */
+        0xe0f0u, 0x400eu,   /* nothing comes in from here on */
+        0x63f6u, 0xd502u, 0x2532u, 0xd503u, 0x2532u, /* masks back */
+        0x61f6u, 0x62f6u, 0x63f6u, 0x64f6u, 0x65f6u, 0x66f6u, 0x67f6u,
+        0x4f17u, 0x4f26u, 0x60f6u,
     };
-    for (unsigned i = 0; i < sizeof prologue_suffix / sizeof prologue_suffix[0]; i++)
-        gen_stub(s, HLE_DISPATCH + 2u * i, prologue_suffix[i]);
-    put32(s, 0x06000930u, 0x06000900u);   /* literal: base + vector * 4 -> handler table at $A00 */
+    enum { DISPATCH_LITERALS = 0x06000958 };
+    static const uint32_t literals[4] = { HLE_HANDLER_TABLE - 0x100u, HLE_MASK_TABLE - 0x100u, 0x06000348u, 0x25fe00a0u };
+    _Static_assert(HLE_DISPATCH + sizeof dispatcher == HLE_VECTOR_RTE, "the dispatcher runs into the RTE");
+    for (unsigned i = 0; i < sizeof dispatcher / sizeof dispatcher[0]; i++) {
+        const uint32_t at = HLE_DISPATCH + 2u * i;
+        uint16_t word = dispatcher[i];
+        if (word >> 12 == 0xdu)   /* mov.l literal,Rn: the low byte is the number of the literal */
+            word = (uint16_t)((word & 0xff00u) | (DISPATCH_LITERALS + 4u * (word & 0xffu) - ((at + 4u) & ~3u)) / 4u);
+        gen_stub(s, at, word);
+    }
+    for (unsigned i = 0; i < 4; i++) put32(s, DISPATCH_LITERALS + 4u * i, literals[i]);
 
     /* Public stubs in the work area. */
     gen_stub(s, HLE_DEFAULT_HANDLER, 0x000bu); gen_stub(s, HLE_DEFAULT_HANDLER + 2u, 0x0009u); /* rts; nop */

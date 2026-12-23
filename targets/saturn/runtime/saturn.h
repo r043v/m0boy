@@ -390,7 +390,8 @@ typedef struct {
     uint32_t mode2_index;  // INDEX 01 in the backing file, in raw sectors
     struct {               // audio tracks: 2352-byte sectors from the one at `fad`, or NULL
         const uint8_t *raw;
-        size_t mapped;     // bytes of its own file, 0 inside the first BIN
+        const uint8_t *map; // its own file (the sectors of a WAVE start after its header), or NULL inside the first BIN
+        size_t mapped;     // bytes of that file
         uint32_t fad, sectors;
     } audio[99];
     struct SaturnPack *pack;   // compressed disc (saturn_pack.h), or NULL

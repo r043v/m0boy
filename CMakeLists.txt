@@ -257,6 +257,10 @@ if(BUILD_TESTS)
     add_test(NAME saturn_cd_speed_1 COMMAND saturn_cd_speed_test 1)
     add_test(NAME saturn_cd_speed_8 COMMAND saturn_cd_speed_test 8)
     set_tests_properties(saturn_cd_speed_8 PROPERTIES ENVIRONMENT SATURN_CD_SPEED=8)
+    # the BIOS services: published table, end of the security code, SCU dispatcher
+    add_executable(saturn_hle_test tests/saturn_hle_test.c)
+    target_link_libraries(saturn_hle_test PRIVATE m0boy_saturn_runtime)
+    add_test(NAME saturn_hle COMMAND saturn_hle_test)
     # the voices rendered by blocks against one sample at a time
     add_executable(saturn_voice_test tests/saturn_voice_test.c)
     target_link_libraries(saturn_voice_test PRIVATE m0boy_saturn_runtime)

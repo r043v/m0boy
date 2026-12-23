@@ -9,14 +9,16 @@ int saturn_hle_rom_init(Saturn *s, SaturnHle *h)
     return 0;
 }
 
-static uint8_t public_word_byte(const SaturnHle *h, uint32_t offset)
+/* The published table: hardware initialisation, licence font, licence text,
+ * restart and LZSS sit at slots 0, 3, 4, 5 and 8; the other words are not
+ * entry points. The security code of a disc calls slots 3 and 4. */
+static uint8_t public_word_byte(uint32_t offset)
 {
     static const uint32_t entries[10] = {
-        0x00000360u, 0x00000364u, 0x00000368u, 0x0000036cu, 0x00000370u,
-        0x00000374u, 0x00000360u, 0x00000364u, 0x00000368u, 0x0000036cu,
+        0x00000360u, 0, 0, 0x00000364u, 0x00000368u, 0x0000036cu, 0, 0, 0x00000370u, 0,
     };
     const uint32_t word = offset / 4u, byte = offset % 4u;
-    return (uint8_t)(entries[word < 10 ? word : 0] >> (24 - 8 * byte));
+    return (uint8_t)(entries[word < 10 ? word : 1] >> (24 - 8 * byte));
 }
 
 int saturn_hle_rom_read_byte(const Saturn *s, uint32_t physical, uint8_t *out)
@@ -30,7 +32,7 @@ int saturn_hle_rom_read_byte(const Saturn *s, uint32_t physical, uint8_t *out)
         return 1;
     }
     if (physical >= HLE_ROM_PUBLIC_TABLE && physical < HLE_ROM_PUBLIC_TABLE + 40u) {
-        if (out) *out = public_word_byte(s->hle, physical - HLE_ROM_PUBLIC_TABLE);
+        if (out) *out = public_word_byte(physical - HLE_ROM_PUBLIC_TABLE);
         return 1;
     }
     if (physical >= 0x420u && physical < 0x424u) {

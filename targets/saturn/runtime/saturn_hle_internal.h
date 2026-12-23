@@ -202,4 +202,6 @@ int saturn_hle_svc_legacy_420(Saturn *s, SaturnHle *h);
 int saturn_hle_svc_legacy_1cf4(Saturn *s, SaturnHle *h);
 int saturn_hle_svc_legacy_wram_646(Saturn *s, SaturnHle *h);
 
+uint8_t saturn_hle_glyph_row(unsigned c, unsigned row);   /* authored 8 x 16 font, bit 7 = left dot */
+
 #endif
