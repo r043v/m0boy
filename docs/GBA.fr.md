@@ -99,8 +99,8 @@ Pendant le tracé d'une ligne, l'affichage occupe certains cycles de la mémoire
 vidéo des fonds ; un accès du processeur attend le premier cycle libre. Sur 32
 cycles, un fond texte en prend cinq, un fond affine la moitié, un mode bitmap un
 sur quatre. Les sprites, la palette, l'effacement forcé et les retours de
-balayage ne font pas attendre. Ces cycles ont été mesurés sur mGBA avec des ROM
-de test, pas sur une console ; comme chez lui, un DMA n'attend pas.
+balayage ne font pas attendre. Ces cycles ont été mesurés sur un mGBA récent avec
+des ROM de test, pas sur une console ; comme chez lui, un DMA n'attend pas.
 
 Une écriture dans l'EEPROM l'occupe environ 6,5 ms. Les anciens émulateurs la
 terminaient aussitôt : `--eeprom-cycles 0` reproduit ce comportement pour rejouer
@@ -111,7 +111,8 @@ BizHawk compte autrement deux durées, dont ses films dépendent :
 - la prélecture de la cartouche. La console n'avance que d'un demi-mot par
   attente et un saut perd ce qui était lu ; mGBA déduit d'avance cette lecture
   de l'attente de l'accès, sauf pendant un DMA. `--mgba-prefetch 1` reproduit ce
-  compte, absent par défaut ;
+  compte, absent par défaut. Cette version (2.9.1) ne fait pas non plus attendre
+  la mémoire vidéo, sauf en mode 2 avec ses deux fonds : l'option la suit ;
 - l'écriture EEPROM, à rejouer avec `--eeprom-cycles 115000`.
 
 Ces films commencent par l'animation du BIOS : il faut le BIOS de la console.

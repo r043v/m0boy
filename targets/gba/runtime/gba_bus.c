@@ -718,7 +718,8 @@ static unsigned vram_wait(const GbaBus *g, unsigned offset, unsigned halves)
     if (g->vcount >= 160 || g->dma_level < 4) return 0;
     if (offset >= ((g->dispcnt & 7) >= 3 ? 0x14000u : 0x10000u)) return 0;
     uint32_t taken = vram_fetches(g);
-    if (!taken) return 0;
+    /* The mGBA of the movies only knew the case without a free cycle. */
+    if (!taken || (g->prefetch_mgba && ~taken)) return 0;
     unsigned start = gba_line_cycle(g) + GBA_FETCH_FIRST, x = start;
     for (unsigned i = 0; i < halves; ++i, ++x)
         while (x < GBA_FETCH_END && (taken >> (x & 31) & 1)) ++x;

@@ -3,7 +3,7 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 /* Cycles a read of the video memory takes from this cycle of the first line. */
-static unsigned video_read(unsigned dispcnt, unsigned cycle, uint32_t address, unsigned size)
+static unsigned video_read_as(unsigned mgba, unsigned dispcnt, unsigned cycle, uint32_t address, unsigned size)
 {
     static uint8_t rom[64];
     static GbaBus g;
@@ -11,12 +11,18 @@ static unsigned video_read(unsigned dispcnt, unsigned cycle, uint32_t address, u
     if (!gba_init(&g, NULL, 0, rom, sizeof rom)) return 0;
     g.vcount = 0;
     g.dispcnt = dispcnt;
+    g.prefetch_mgba = mgba;
     while (gba_line_cycle(&g) != cycle) {
         gba_lcd_advance(&g, 1);
         if (g.vcount > 1) return 0;
     }
     if (!gba_access(&g, address, size, 0, &value)) return 0;
     return gba_line_cycle(&g) - cycle;
+}
+
+static unsigned video_read(unsigned dispcnt, unsigned cycle, uint32_t address, unsigned size)
+{
+    return video_read_as(0, dispcnt, cycle, address, size);
 }
 
 static int video_contention(void)
@@ -27,6 +33,8 @@ static int video_contention(void)
     CHECK(video_read(0x0f00, 104, 0x06000000, 2) == 1);
     CHECK(video_read(0x0f00, 108, 0x06000000, 2) == 13); /* four layers in a row */
     CHECK(video_read(0x0c02, 8, 0x06000000, 2) == 1001); /* no free cycle: end of the line */
+    CHECK(video_read_as(1, 0x0f00, 108, 0x06000000, 2) == 1);
+    CHECK(video_read_as(1, 0x0c02, 8, 0x06000000, 2) == 1001);
     CHECK(video_read(0x0403, 103, 0x06000000, 2) == 2);
     CHECK(video_read(0x0403, 103, 0x06014000, 2) == 1); /* sprites */
     CHECK(video_read(0x0180, 100, 0x06000000, 2) == 1); /* forced blank */
