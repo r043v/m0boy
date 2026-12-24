@@ -39,6 +39,7 @@ struct SaturnHle {
     uint8_t warnings;
     uint32_t default_r5;
     uint32_t current_pc;
+    int clock_wait;             /* SATURN_CLOCK_WAIT=1: a change of clock takes the three frames of the console */
     uint32_t wait_pc, wait_pr, wait_sp, wait_frame;   /* the disc service that waits for the drive, 0: none */
     unsigned wait_step;
     uint32_t file_size, file_done;
@@ -147,6 +148,7 @@ void saturn_hle_gen_vector_table(Saturn *s, uint32_t wram, const SaturnHleProfil
 int saturn_hle_gen_interrupt_stubs(Saturn *s, SaturnHle *h);
 
 /* Services by module. */
+unsigned *saturn_hle_step(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_chgsysck(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_initscu(Saturn *s, SaturnHle *h);
 int saturn_hle_sys_setscuim(Saturn *s, SaturnHle *h);

@@ -276,7 +276,7 @@ mesures dispersées) : ×2 3,91 → 3,57 ms, ×3 7,34 → 6,44 ms, ×5 9,78 → 
 | `SATURN_SMOOTH` | `1` | 60 images par seconde, une trame de latence (`SATURN_SMOOTH=0` pour s'en passer) |
 | `SATURN_UPSCALE` | `1` | l'image est agrandie à la taille de la fenêtre le long de ses contours |
 
-- **Facteur automatique** (`follow_load()`) : le temps GPU est suivi en permanence. Au-dessus de 130 % d'une trame sur 4 trames,
+- **Facteur automatique** (`follow_load()`) : le temps GPU est suivi en permanence. Au-dessus de 180 % d'une trame sur 2 trames, ou de 130 % sur 4,
   il descend tout de suite, d'autant de crans que nécessaire. Sinon, toutes les 20 trames : deux mesures de suite au-dessus de
   90 % font baisser d'un cran ; sous 55 % pendant un moment, il essaie un cran de plus. On n'extrapole pas la hausse, car un
   GPU peu chargé baisse son horloge et paraît plus lent. ×1 est flou dans une grande fenêtre : il ne sert que si ×2 dépasse 100 %.

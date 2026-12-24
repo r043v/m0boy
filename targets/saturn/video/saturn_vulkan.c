@@ -599,13 +599,13 @@ void saturn_vulkan_set_scale(SaturnVulkan *v, unsigned scale)
 
 /* Follows the part of the machine's time the GPU takes.  A GPU with little to do lowers its clock: x2 and x4 can show the
  * same figure, so only a frame that is truly late counts as too much, and the load at another scale cannot be computed.
- * More than 130 % over 4 frames: down at once, by as many steps as the dots ask for.  Every 20 frames otherwise: two looks
- * in a row above 90 %, one step down; below 55 % for a while, one step up, to see.  x1 is a blur in a large window: only
- * for a GPU late at x2 as well (100 %).  Never more dots than the window has, rounded up (up to x4: twice).  A step up that had to be undone
- * makes the next one wait twice as long. */
+ * More than 180 % over 2 frames, or 130 % over 4: down at once, by as many steps as the dots ask for.  Every 20 frames
+ * otherwise: two looks in a row above 90 %, one step down; below 55 % for a while, one step up, to see.  x1 is a blur in a
+ * large window: only for a GPU late at x2 as well (100 %).  Never more dots than the window has, rounded up (up to x4:
+ * twice).  A step up that had to be undone makes the next one wait twice as long. */
 static void follow_load(SaturnVulkan *v, uint64_t frame)
 {
-    enum { FRAMES = 20, URGENT = 4, SETTLE = 4, SOON = 3, LATE = 48, KEPT = 30 };
+    enum { FRAMES = 20, URGENT = 2, SETTLE = 4, SOON = 3, LATE = 48, KEPT = 30 };
     const uint64_t busy = atomic_load(&v->load.busy);
     if (v->load.settle) {                               // the frames under way are still at the scale before
         v->load.settle--;
@@ -615,7 +615,7 @@ static void follow_load(SaturnVulkan *v, uint64_t frame)
     }
     const uint64_t frames = frame - v->load.frame, spent = busy - v->load.busy_then;
     if (frames < URGENT) return;
-    const int urgent = frames <= 4 * FRAMES && (double)spent > 1.3 * (double)frames * 1e9 / 60 && atomic_load(&v->load.goal) > 1;
+    const int urgent = frames <= 4 * FRAMES && (double)spent > (frames < 4 ? 1.8 : 1.3) * (double)frames * 1e9 / 60 && atomic_load(&v->load.goal) > 1;
     if (frames < FRAMES && !urgent) return;
     v->load.frame = frame;
     v->load.busy_then = busy;

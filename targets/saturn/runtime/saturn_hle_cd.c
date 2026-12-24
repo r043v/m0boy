@@ -204,7 +204,7 @@ static int cd_take(Saturn *s, unsigned count, uint32_t dest, uint32_t keep)
 }
 
 /* A service that waits is entered again with the registers of its call: the same service, return address and stack. */
-static unsigned *cd_step(Saturn *s, SaturnHle *h)
+unsigned *saturn_hle_step(Saturn *s, SaturnHle *h)
 {
     const SaturnCpu *c = &s->sh->cpu;
     if (h->wait_pc != h->current_pc || h->wait_pr != c->pr || h->wait_sp != c->r[15]) {
@@ -259,7 +259,7 @@ int saturn_hle_cd_disc_auth(Saturn *s, SaturnHle *h)
 
 int saturn_hle_cd_disc_auth_wait(Saturn *s, SaturnHle *h)
 {
-    unsigned *step = cd_step(s, h);
+    unsigned *step = saturn_hle_step(s, h);
     if (!*step) {
         const int32_t r = disc_auth_start(s);
         if (r) return cd_end(s, h, r);
@@ -421,18 +421,18 @@ static int first_file_read(Saturn *s, SaturnHle *h, unsigned *step, uint32_t des
     return cd_wait(s);
 }
 
-int saturn_hle_cd_first_file_start(Saturn *s, SaturnHle *h) { return first_file_start(s, h, cd_step(s, h)); }
+int saturn_hle_cd_first_file_start(Saturn *s, SaturnHle *h) { return first_file_start(s, h, saturn_hle_step(s, h)); }
 
 int saturn_hle_cd_first_file(Saturn *s, SaturnHle *h)
 {
-    unsigned *step = cd_step(s, h);
+    unsigned *step = saturn_hle_step(s, h);
     return s->sh->cpu.r[4] ? first_file_read(s, h, step, s->sh->cpu.r[4]) : first_file_start(s, h, step);
 }
 
 /* SYS_LOAD: the first file where the system area wants it (or the program of the cartridge), then the drive at rest. */
 int saturn_hle_cd_load_first(Saturn *s, SaturnHle *h)
 {
-    unsigned *step = cd_step(s, h);
+    unsigned *step = saturn_hle_step(s, h);
     const uint32_t dest = saturn_bus_read(s, 0x060002b0u, 4) & ~3u, from_disc = saturn_bus_read(s, 0x06000290u, 4);
     if (!*step) saturn_bus_write(s, 0x06000a00u, 4, saturn_hle_vblank_handler(h->profile));
     if (!from_disc) {
@@ -471,7 +471,7 @@ int saturn_hle_cd_chkmpeg(Saturn *s, SaturnHle *h) { return answer(s, h->mpeg_pr
 /* The ROM of the MPEG card: no card, no ROM.  The console gives up after a little more than five seconds. */
 int saturn_hle_cd_mpeg_rom(Saturn *s, SaturnHle *h)
 {
-    unsigned *step = cd_step(s, h);
+    unsigned *step = saturn_hle_step(s, h);
     if (!*step) { cd_reset(s, 0); *step = 1; h->wait_frame = (uint32_t)s->state.frame; }
     if ((uint32_t)s->state.frame - h->wait_frame < (h->profile->area == 'J' ? 290u : 316u)) return cd_wait(s);
     cd_reset(s, 0);

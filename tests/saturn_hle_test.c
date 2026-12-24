@@ -1,6 +1,8 @@
+#define _POSIX_C_SOURCE 200809L
 /* The BIOS services that a disc reaches before and between its frames: the published table, the end of the security code,
  * and the dispatcher of the SCU interrupts.  Every value here is what the hardware does, none comes from a BIOS image. */
 #include "saturn_hle_internal.h"
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -125,12 +127,30 @@ static int leaves(char area)
     return 0;
 }
 
+/* A change of clock is done at once, or takes the three frames of the console when asked to; both leave the same state. */
+static int clock_change(void)
+{
+    SaturnCpu *c = &s.state.sh2[0].cpu;
+    for (int wait = 0; wait < 2; wait++) {
+        if (wait) setenv("SATURN_CLOCK_WAIT", "1", 1);
+        saturn_reset(&s, LOOP, 0x06002000u);
+        saturn_hle_seed(&s, NULL);
+        const uint32_t frame = (uint32_t)s.state.frame;
+        c->r[4] = 1; c->sr = 0x10u;
+        service(0x06000320u);
+        CHECK(c->pc == 0x06050000u && c->sr == 0x10u && c->r[6] == 0x10u && r32(0x06000324u) == 1);
+        CHECK((uint32_t)s.state.frame - frame == (wait ? 3u : 0u));
+    }
+    unsetenv("SATURN_CLOCK_WAIT");
+    return 0;
+}
+
 int main(void)
 {
     saturn_reset(&s, LOOP, 0x06002000u);
     saturn_hle_seed(&s, NULL);
     if (!saturn_hle_active(&s)) return 1;
-    const int bad = published() || interrupts() || leaves('U') || leaves('J');
+    const int bad = published() || interrupts() || leaves('U') || leaves('J') || clock_change();
     saturn_hle_destroy(&s);
     if (!bad) puts("saturn hle ok");
     return bad;

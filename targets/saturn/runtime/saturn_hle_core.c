@@ -140,6 +140,7 @@ void saturn_hle_reset_state(Saturn *s)
     h->relaunch = 0;
     h->profile_set = 0;
     h->warnings = 0;
+    h->clock_wait = getenv("SATURN_CLOCK_WAIT") && atoi(getenv("SATURN_CLOCK_WAIT")) != 0;
     h->mpeg_present = p->mpeg_present || (getenv("DEEPEEL_HLE_MPEG") && atoi(getenv("DEEPEEL_HLE_MPEG")) != 0);
     h->current = NULL;
     h->current_pc = 0;

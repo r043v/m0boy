@@ -79,8 +79,25 @@ int saturn_hle_sys_chgsysck(Saturn *s, SaturnHle *h)
 {
     SaturnCpu *c = &s->sh->cpu;
     const unsigned mode = c->r[4] & 1u;
-    (void)h;
     if (s->owed) saturn_flush(s);
+    if (h->clock_wait) {
+        /* The console sleeps until the NMI that ends the command: no interrupt, no picture, no second processor. */
+        unsigned *step = saturn_hle_step(s, h);
+        if (!*step) {
+            *step = 1u + c->sr;
+            h->wait_frame = (uint32_t)s->state.frame;
+            c->sr |= 0xf0u;
+            saturn_bus_write(s, SATURN_SMPC + 0x1f, 1, 0x03);
+            saturn_bus_write(s, SATURN_SMPC + 0x1f, 1, 0x07);
+            saturn_bus_write(s, SATURN_VDP2_REGS, 2, mode);
+        }
+        if ((uint32_t)s->state.frame - h->wait_frame < 3u) {
+            s->extra_cycles += 256u;
+            return HLE_RETURN_WAIT;
+        }
+        c->sr = *step - 1u;
+        h->wait_pc = 0;
+    }
     saturn_bus_write(s, SATURN_SMPC + 0x1f, 1, 0x1a);   /* RESDISA */
     saturn_bus_write(s, SATURN_SMPC + 0x1f, 1, 0x03);   /* SSHOFF */
     saturn_bus_write(s, SATURN_SMPC + 0x1f, 1, 0x07);   /* SNDOFF */
@@ -340,10 +357,8 @@ int saturn_hle_sys_reset_priority(Saturn *s, SaturnHle *h)
 int saturn_hle_sys_init_helper(Saturn *s, SaturnHle *h)
 {
     SaturnCpu *c = &s->sh->cpu;
-    const uint32_t old_sr = c->sr;
     const uint32_t mode = c->r[4] & 1u;
-    saturn_hle_sys_chgsysck(s, h);
-    c->sr = old_sr;
+    if (saturn_hle_sys_chgsysck(s, h) == HLE_RETURN_WAIT) return HLE_RETURN_WAIT;
     hle_init_scu_registers(s);
     saturn_bus_write(s, 0x06000324u, 4, mode);
     c->r[0] = 0;
