@@ -268,6 +268,41 @@ Présentation par trame, 1920 × 1080, qualité max, film NiGHTS, meilleur temps
 mesures dispersées) : ×2 3,91 → 3,57 ms, ×3 7,34 → 6,44 ms, ×5 9,78 → 9,35 ms. ×2 et ×5 : 4 essais de 1 800 trames ;
 ×3 : 4 essais de 2 500 trames.
 
+### Image agrandie dessinée par le GPU (24 décembre 2026)
+
+L'image propre de la machine reste calculée au point près par les shaders de calcul, car le jeu peut la relire. L'image agrandie
+et l'image intermédiaire de `SATURN_SMOOTH`, elles, ne servent qu'à l'œil : le GPU les dessine avec son propre rastériseur
+(`video/saturn_vulkan_raster.h`, `shaders/vdp1_raster.vert`, `vdp1_raster.frag`).
+
+- Une image RGBA de 8 bits par composante, une couche par image. Une couleur est stockée en RVB avec un alpha de 1/2, un code de
+  palette en deux octets avec un alpha nul. Les trois cas du VDP1 deviennent ainsi trois modes de mélange fixes : opaque,
+  demi-transparence, ombre. La demi-luminance est une division dans le shader.
+- Une forme est une instance de deux triangles ; un quad croisé ou creux est une grille de 8 × 8. Le texel vient de l'inverse du
+  plaquage bilinéaire du VDP1, donc sans la cassure entre les deux triangles.
+- `vdp1_stops.comp` cherche d'avance le second code de fin de chaque rangée de texture.
+- `vdp1_store` apporte ce que le bus a écrit ; les effacements sont des rectangles.
+- Chaque bord est élargi d'un peu moins d'un demi-point agrandi : sans cela, des points manquaient entre deux quads voisins.
+
+`SATURN_RASTER=0`, ou une file Vulkan sans dessin, reprend les shaders de calcul. Les images des deux chemins ne sont pas
+identiques (bords, filtrage sur 8 bits au lieu de 5) : sur onze captures ×3 de NiGHTS, l'écart moyen est de 0 à 3,7 sur 255.
+
+NiGHTS, 3 000 trames, fenêtre 1920 × 1080, qualité maximale, Radeon intégrée, en secondes :
+
+| | ×3 avant | ×3 après | ×6 avant | ×6 après |
+|---|---|---|---|---|
+| image agrandie | 4,57 | 0,33 | 20,5 | 0,94 |
+| image intermédiaire | 4,60 | 0,33 | 20,2 | 0,94 |
+| fonds et composition | 9,2 | 11,0 | 29,3 | 36,8 |
+| total | 30,2 | 24,8 | 80,9 | 51 à 53 |
+
+La composition coûte plus cher en lisant une image qu'un tampon ; la compression de l'image n'y est pour rien
+(`RADV_DEBUG=nodcc` ne change rien).
+
+### Essai abandonné : garder les fonds décodés
+
+Décoder chaque fond une fois à la taille d'origine, puis relire ce résultat dans l'image agrandie, est plus lent : 9,8 s au lieu de
+9,0 à 9,15 s en ×3, et 31,0 s au lieu de 28,8 s en ×6. Le décodage n'est donc pas le coût principal de la composition.
+
 ## Qualité maximale : `SATURN_QUALITY=max` (23 décembre 2026)
 
 `SATURN_QUALITY=max` allume tout ce qui suit d'un coup ; chaque option posée à part l'emporte.

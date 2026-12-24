@@ -1,0 +1,29 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Where the second end code of each row of a texture ends it, counted the way the VDP1 reads the row, for vdp1_raster.frag.
+layout(local_size_x = 64) in;
+layout(std430, binding = 4) buffer Local { uint words[]; } memory;
+// Word offsets of the shapes, of the numbers of the ones that own each group of 16 rows, of the result; how many groups.
+layout(push_constant) uniform Draw { uint shapes; uint chunks; uint stops; uint count; } draw;
+const int TILE = 1;
+#define ONLY_ROWS
+#include "vdp1_draw.glsl"
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i / 16u >= draw.count) return;
+    uint at = draw.shapes + memory.words[draw.chunks + i / 16u] * 16u;
+    uint y = i - memory.words[at + 13u], size = memory.words[at + 7u], width = size & 0xffffu;
+    uint stop = 0xffffu, ends = 0u, mode = memory.words[at + 4u] >> 16, palette = memory.words[at + 5u] & 0xffffu;
+    bool flipX = (memory.words[at + 4u] & 16u) != 0u;
+    if (y < size >> 16)
+        for (uint x = 0u; x < width; ++x) {
+            uint color;
+            bool end;
+            texel(mode, palette, memory.words[at + 6u] & 0x7ffffu, width, flipX ? width - 1u - x : x, y, color, end);
+            if (end && ++ends == 2u) { stop = x; break; }
+        }
+    memory.words[draw.stops + i] = stop;
+}

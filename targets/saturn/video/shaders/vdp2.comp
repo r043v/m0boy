@@ -16,6 +16,9 @@ layout(std430, binding = 0) readonly buffer VideoMemory {
 layout(std430, binding = 1) readonly buffer SpriteFramebuffer {
     uint words[];   // the displayed VDP1 framebuffer, big-endian bus bytes packed little-endian into words
 } sprites;
+#ifdef RASTER   // the enlarged picture drawn by the GPU's rasteriser: the dots of vdp1_raster.frag, a layer a picture
+layout(binding = 5) uniform sampler2DArray enlarged;
+#endif
 layout(std430, binding = 2) writeonly buffer Framebuffer {
     uint pixels[];
 } frame;
@@ -788,8 +791,13 @@ Sprite fetchSprite(uvec2 p)
     s.shadow = false; s.sd = false; s.msb = false;
     uint sx = gHires ? 2u : 1u;
     uvec2 dot = uvec2(p.x + gMargin, p.y) * SCALE + gSub;
+#ifdef RASTER
+    uvec4 parts = uvec4(texelFetch(enlarged, ivec3(dot.x / sx, dot.y / gYScale, screen.spriteWordOffset), 0) * 255.0 + 0.5);
+    uint raw = parts.a >= 64u ? 0x8000u | parts.r >> 3 | parts.g >> 3 << 5 | parts.b >> 3 << 10 : parts.r | parts.g << 8;
+#else
     uint at = (dot.y / gYScale) * 512u * SCALE + dot.x / sx;
     uint raw = halfAt(sprites.words[screen.spriteWordOffset + (at >> 1u)], at * 2u);
+#endif
     uint control = reg(0xe0u);
     uint type = control & 15u;
     bool spriteWindow = (control & 16u) != 0u;
@@ -799,7 +807,11 @@ Sprite fetchSprite(uvec2 p)
         if (type >= 8u) { if ((raw & 255u) == 0u) return s; }
         else if (type >= 2u && spriteWindow && (raw & 0x7fffu) == 0u) return s;
         s.opaque = true;
+#ifdef RASTER
+        s.rgb = 0xff000000u | parts.r << 16 | parts.g << 8 | parts.b;
+#else
         s.rgb = rgb555(raw);
+#endif
         s.priority = spritePriorityRegister(0u);
         s.ratio = spriteRatio(0u);
         s.msb = true;

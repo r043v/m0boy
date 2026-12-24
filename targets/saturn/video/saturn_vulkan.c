@@ -5,7 +5,13 @@
 #include "saturn_vdp1_spirv.h"
 #include "saturn_vdp1_rows_spirv.h"
 #include "saturn_vdp1_shapes_spirv.h"
+#include "saturn_vdp1_stops_spirv.h"
+#include "saturn_vdp1_raster_vert_spirv.h"
+#include "saturn_vdp1_raster_frag_spirv.h"
+#include "saturn_vdp1_store_vert_spirv.h"
+#include "saturn_vdp1_store_frag_spirv.h"
 #include "saturn_vdp2_spirv.h"
+#include "saturn_vdp2_raster_spirv.h"
 
 #ifdef SATURN_VULKAN_PRESENT
 #include "saturn_present.h"
@@ -44,6 +50,7 @@ enum {
 // frame buffer of the ordinary size (what the bus just wrote), the composed frame.
 #define LARGE_SPRITES(scale) ((scale) * (scale) * (unsigned)SPRITE_BYTES)
 #define LARGE_PICTURES(v) (2u << (v)->smooth)       /* with `smooth`, then the frames between of both */
+#define LARGE_PIXELS(v) ((v)->raster.on ? 0 : LARGE_PICTURES(v) * (VkDeviceSize)LARGE_SPRITES((v)->scale))   /* an image holds them */
 #define LARGE_WIDTH(v) ((v)->scale * (SATURN_VDP_MAX_W + 4 * (v)->margin))
 #define LARGE_FRAME(v) (LARGE_WIDTH(v) * (v)->scale * (unsigned)(SATURN_VDP_MAX_H * sizeof(uint32_t)))
 
@@ -55,11 +62,15 @@ static int allocate_buffer(SaturnVulkan *v, VkDeviceSize size, VkBufferUsageFlag
                            VkMemoryPropertyFlags properties, VkBuffer *buffer, VkDeviceMemory *memory);
 static const char *wanted(const char *name, const char *best);
 static void upload_bytes(uint8_t *dst, const uint8_t *src, size_t size);
+static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, uint32_t scale, uint32_t margin, VkPipeline *out);
+#define PUSH_STAGES (VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
 #define SATURN_VULKAN_VDP1_TYPES
 #include "saturn_vulkan_vdp1.h"
+#include "saturn_vulkan_raster.h"
 #undef SATURN_VULKAN_VDP1_TYPES
 
 struct SaturnVulkan {
+    Raster raster;             // the enlarged picture by the GPU's rasteriser
     Shapes shapes;             // the VDP1 thread's device
     pthread_mutex_t submits;   // the queue: that thread and the caller's both submit
     VkInstance instance;
@@ -243,6 +254,7 @@ static int open_device(SaturnVulkan *v, uint32_t *family)
                         !supported) continue;
                 }
 #endif
+                v->raster.on = is_large(v) && raster_wanted() && queues[j].queueFlags & VK_QUEUE_GRAPHICS_BIT;
                 v->physical = devices[i];
                 *family = j;
                 score = rank;
@@ -360,7 +372,8 @@ static int open_large(SaturnVulkan *v)
     if (!is_large(v)) return 1;
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(v->physical, &props);
-    v->large_frame = align_offset(LARGE_PICTURES(v) * LARGE_SPRITES(v->scale) + SPRITE_BYTES, props.limits.minStorageBufferOffsetAlignment);
+    v->large_frame = align_offset(LARGE_PIXELS(v) + SPRITE_BYTES, props.limits.minStorageBufferOffsetAlignment);
+    if (v->raster.on && !raster_image(v)) return 0;
     return allocate_buffer(v, v->large_frame + LARGE_FRAME(v),
                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->large, &v->large_memory);
@@ -402,23 +415,24 @@ static int open_set(SaturnVulkan *v, const VkDescriptorBufferInfo buffers[5], Vk
 
 static int open_descriptors(SaturnVulkan *v)
 {
-    VkDescriptorSetLayoutBinding bindings[5] = {0};
+    VkDescriptorSetLayoutBinding bindings[6] = {0};
     for (uint32_t i = 0; i < 5; ++i) {
         bindings[i].binding = i;
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[i].descriptorCount = 1;
-        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[i].stageFlags = PUSH_STAGES;
     }
+    bindings[5] = (VkDescriptorSetLayoutBinding){ 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL };
     const VkDescriptorSetLayoutCreateInfo layout = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 5, .pBindings = bindings,
+        .bindingCount = v->raster.on ? 6 : 5, .pBindings = bindings,
     };
     if (vkCreateDescriptorSetLayout(v->device, &layout, NULL, &v->bindings) != VK_SUCCESS) return 0;
 
-    const VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 20 };
+    const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 20 }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 } };
     const VkDescriptorPoolCreateInfo pool = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 4, .poolSizeCount = 1, .pPoolSizes = &size,
+        .maxSets = 4, .poolSizeCount = 2, .pPoolSizes = sizes,
     };
     if (vkCreateDescriptorPool(v->device, &pool, NULL, &v->descriptors) != VK_SUCCESS) return 0;
 
@@ -442,12 +456,14 @@ static int open_descriptors(SaturnVulkan *v)
     }
     const VkDescriptorBufferInfo large[] = {   // the same shaders over the enlarged picture; the VDP1's own pixels as input
         buffers[0],
-        { v->large, 0, LARGE_PICTURES(v) * LARGE_SPRITES(v->scale) + SPRITE_BYTES },
+        { v->large, 0, LARGE_PIXELS(v) + SPRITE_BYTES },
         { v->large, v->large_frame, LARGE_FRAME(v) },
         buffers[1],
         buffers[4],
     };
-    return open_set(v, large, &v->large_set);
+    if (!open_set(v, large, &v->large_set)) return 0;
+    if (v->raster.on) raster_bind(v, v->large_set);
+    return 1;
 }
 
 static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, uint32_t scale, uint32_t margin, VkPipeline *out)
@@ -477,7 +493,7 @@ static int open_pipeline(SaturnVulkan *v, uint32_t family)
 {
     // vdp2.comp reads three words (width, height, sprite bank); vdp1.comp uses the fourth for its
     // command/erase mode.
-    const VkPushConstantRange push = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(uint32_t) };
+    const VkPushConstantRange push = { PUSH_STAGES, 0, 4 * sizeof(uint32_t) };
     const VkPipelineLayoutCreateInfo layout = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
         .pSetLayouts = &v->bindings, .pushConstantRangeCount = 1, .pPushConstantRanges = &push,
@@ -491,10 +507,13 @@ static int open_pipeline(SaturnVulkan *v, uint32_t family)
         !create_pipeline(v, saturn_capture_spirv, sizeof saturn_capture_spirv, 1, 0, &v->capture) ||
         !create_pipeline(v, saturn_upscale_spirv, sizeof saturn_upscale_spirv, 1, 0, &v->upscale)) return 0;
     for (unsigned scale = v->load.on ? 1 : v->scale; is_large(v) && scale <= v->scale; scale++)
-        if (!create_pipeline(v, saturn_vdp1_spirv, sizeof saturn_vdp1_spirv, scale, v->margin, &v->large_at[scale].vdp1) ||
+        if (v->raster.on) {
+            if (!create_pipeline(v, saturn_vdp2_raster_spirv, sizeof saturn_vdp2_raster_spirv, scale, v->margin, &v->large_at[scale].vdp2)) return 0;
+        } else if (!create_pipeline(v, saturn_vdp1_spirv, sizeof saturn_vdp1_spirv, scale, v->margin, &v->large_at[scale].vdp1) ||
             !create_pipeline(v, saturn_vdp1_rows_spirv, sizeof saturn_vdp1_rows_spirv, scale, v->margin, &v->large_at[scale].rows) ||
             !create_pipeline(v, saturn_vdp1_shapes_spirv, sizeof saturn_vdp1_shapes_spirv, scale, v->margin, &v->large_at[scale].shapes) ||
             !create_pipeline(v, saturn_vdp2_spirv, sizeof saturn_vdp2_spirv, scale, v->margin, &v->large_at[scale].vdp2)) return 0;
+    if (v->raster.on && !raster_pipelines(v)) return 0;
 
     const VkCommandPoolCreateInfo pool = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family,
@@ -759,6 +778,7 @@ void saturn_vulkan_close(SaturnVulkan *v)
 #endif
     if (v->device) {
         close_batches(v);
+        raster_close(v);
         vkDestroyFence(v->device, v->fence, NULL);
         vkDestroyCommandPool(v->device, v->commands, NULL);
         vkDestroyPipeline(v->device, v->vdp1, NULL);
@@ -1041,7 +1061,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     }
     if (compose) {
         vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp2);
-        vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof dimensions, dimensions);
+        vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof dimensions, dimensions);
         vkCmdDispatch(v->command, (dimensions[0] + 7) / 8, (dimensions[1] + 7) / 8, 1);
         v->frame_valid = 1;
     }
@@ -1056,10 +1076,10 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         const unsigned scale = shown_scale;
         uint32_t push[4];
         memcpy(push, dimensions, sizeof push);
-        push[2] = (visible + 2 * (unsigned)between) * (LARGE_SPRITES(v->scale) / 4);
+        push[2] = (visible + 2 * (unsigned)between) * (v->raster.on ? 1 : LARGE_SPRITES(v->scale) / 4);
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->large_set, 0, NULL);
         vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->large_at[scale].vdp2);
-        vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, push);
+        vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof push, push);
         vkCmdDispatch(v->command, (large_width * scale + 7) / 8, (dimensions[1] * scale + 7) / 8, 1);
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
         v->large_valid = 1;
@@ -1074,7 +1094,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         vkCmdPipelineBarrier(v->command, output_stages, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0, 1, &capture_input, 0, NULL, 0, NULL);
         vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->capture);
-        vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof dimensions, dimensions);
+        vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof dimensions, dimensions);
         vkCmdDispatch(v->command, 10, 28, 1);
         v->rgb_valid = 1;
     }
@@ -1212,7 +1232,7 @@ int saturn_vulkan_enlarged(SaturnVulkan *v, const Saturn *s, uint32_t *argb, uin
     const unsigned scale = v->load.shown;
     *width = (*width + 2 * v->margin * (*width > 352 ? 2 : 1)) * scale;
     *height *= scale;
-    const VkDeviceSize frame = (VkDeviceSize)*width * *height * 4, pixels = LARGE_SPRITES(scale), picture = LARGE_SPRITES(v->scale);
+    const VkDeviceSize frame = (VkDeviceSize)*width * *height * 4, pixels = LARGE_SPRITES(scale) * (v->raster.on ? 2 : 1), picture = LARGE_SPRITES(v->scale);
     const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -1221,13 +1241,16 @@ int saturn_vulkan_enlarged(SaturnVulkan *v, const Saturn *s, uint32_t *argb, uin
     if ((allocate_buffer(v, frame + pixels, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &buffer, &memory) ||
          allocate_buffer(v, frame + pixels, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host, &buffer, &memory)) &&
         vkMapMemory(v->device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS && begin_commands(v)) {
-        const VkBufferCopy copies[2] = { { v->large_frame, 0, frame }, { ((s->state.vdp1_draw_fb ^ 1u) + 2 * (unsigned)v->screen.shown) * picture, frame, pixels } };
+        const unsigned shown = (s->state.vdp1_draw_fb ^ 1u) + 2 * (unsigned)v->screen.shown;
+        const VkBufferCopy copies[2] = { { v->large_frame, 0, frame }, { shown * picture, frame, pixels } };
         queue_barrier(v->command);
-        vkCmdCopyBuffer(v->command, v->large, buffer, 2, copies);
+        vkCmdCopyBuffer(v->command, v->large, buffer, v->raster.on ? 1 : 2, copies);
+        if (v->raster.on) raster_download(v, shown, scale, buffer, frame);
         queue_barrier(v->command);
         if (submit_commands(v) && wait_commands(v)) {
             if (argb) memcpy(argb, mapped, frame);
-            if (sprites) memcpy(sprites, (const uint8_t *)mapped + frame, pixels);
+            if (sprites && v->raster.on) raster_words((const uint8_t *)mapped + frame, pixels / 4, sprites);
+            else if (sprites) memcpy(sprites, (const uint8_t *)mapped + frame, pixels);
             ok = 1;
         }
     }
@@ -1274,7 +1297,7 @@ static void record_erase(SaturnVulkan *v, const uint32_t *push, unsigned rows)
 {
     vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
     vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1);
-    vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(uint32_t), push);
+    vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, 4 * sizeof(uint32_t), push);
     vkCmdDispatch(v->command, (rows + 31u) / 32u, 1, 1);
     const VkMemoryBarrier output = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -1324,7 +1347,7 @@ int saturn_vulkan_draw_vdp1(SaturnVulkan *v, const uint8_t *vram, unsigned buffe
     const uint32_t draw[4] = { (1u + buffer) * SPRITE_BYTES / sizeof(uint32_t), eos != 0, 0u, 0u };
     vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
     vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp1);
-    vkCmdPushConstants(v->command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof draw, draw);
+    vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof draw, draw);
     vkCmdDispatch(v->command, 8, 1, 1);
     const VkMemoryBarrier output = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,

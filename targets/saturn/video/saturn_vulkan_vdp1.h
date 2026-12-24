@@ -59,6 +59,7 @@ typedef struct {
     unsigned composed[2];                           /* `drawn` of each frame buffer at the last composition */
     atomic_uint drawn[2];
     unsigned followed, rescaled;                    /* the last frame buffer drawn to; 1 + the one to scale again, or 0 */
+    unsigned groups;                                /* rows of textures with end codes, by 16 (saturn_vulkan_raster.h) */
     uint32_t large_cost;                            /* large_cost() of its shapes */
     int failed;
     VkQueryPool stamps;                             /* DEEPEEL_SAT_VAUDIT: GPU time of each part of the batches */
@@ -70,7 +71,7 @@ typedef struct {
 #else
 
 /* After the rows of the enlarged quads. */
-#define LOCAL_BETWEEN(v) (LOCAL_BYTES + (v)->scale * (unsigned)(BATCH_CHUNKS * CHUNK * 16))
+#define LOCAL_BETWEEN(v) (LOCAL_BYTES + ((v)->raster.on ? 0 : (v)->scale * (unsigned)(BATCH_CHUNKS * CHUNK * 16)))
 
 static void queue_barrier(VkCommandBuffer command)
 {
@@ -87,7 +88,7 @@ static void queue_barrier(VkCommandBuffer command)
 static void dispatch(SaturnVulkan *v, VkCommandBuffer command, VkPipeline pipeline, const uint32_t push[4], uint32_t x, uint32_t y)
 {
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-    vkCmdPushConstants(command, v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, push);
+    vkCmdPushConstants(command, v->layout, PUSH_STAGES, 0, 16, push);
     vkCmdDispatch(command, x, y, 1);
     queue_barrier(command);
 }
@@ -97,18 +98,30 @@ static void bind_set(SaturnVulkan *v, VkCommandBuffer command, VkDescriptorSet s
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &set, 0, NULL);
 }
 
+static int longer(uint32_t a, uint32_t b)
+{
+    const int x = abs((int16_t)a - (int16_t)b), y = abs(((int32_t)a >> 16) - ((int32_t)b >> 16));
+    return x > y ? x : y;
+}
+
+#include "saturn_vulkan_raster.h"
+
 /* The dots the bus changed, before the new pixels replace the old ones in the VDP1's own frame buffer; `mode`: LARGE_ALL
  * for all of them. */
 enum { LARGE_CHANGED = 0xc0000000u, LARGE_ALL = 0xe0000000u };
 static void large_store(SaturnVulkan *v, VkCommandBuffer command, VkBuffer from, VkDeviceSize pixels, unsigned buffer, uint32_t mode)
 {
-    const VkDeviceSize large = LARGE_SPRITES(v->scale), scratch = LARGE_PICTURES(v) * large;
+    const VkDeviceSize large = LARGE_SPRITES(v->scale), scratch = LARGE_PIXELS(v);
     const unsigned scale = large_scale(v, buffer);
     const VkBufferCopy copy = { pixels, scratch, SPRITE_BYTES };
     vkCmdCopyBuffer(command, from, v->large, 1, &copy);
     queue_barrier(command);
-    bind_set(v, command, v->large_set);
+    if (!v->raster.on) bind_set(v, command, v->large_set);
     for (unsigned picture = buffer; picture < LARGE_PICTURES(v); picture += 2) {
+        if (v->raster.on) {
+            raster_store(v, command, picture, scale, mode, (uint32_t)(scratch / 4));
+            continue;
+        }
         const uint32_t push[4] = { (uint32_t)(picture * large / 4), (1u + buffer) * SPRITE_BYTES / 4, mode, (uint32_t)(scratch / 4) };
         dispatch(v, command, v->large_at[scale].vdp1, push, 8 * scale, 1);
     }
@@ -119,7 +132,8 @@ static int large_clear(SaturnVulkan *v)
 {
     if (!wait_commands(v) || !begin_commands(v)) return 0;
     vkCmdFillBuffer(v->command, v->buffer, v->sprite_offset + SPRITE_BYTES, 2 * SPRITE_BYTES, 0);
-    vkCmdFillBuffer(v->command, v->large, 0, LARGE_PICTURES(v) * (VkDeviceSize)LARGE_SPRITES(v->scale), 0);
+    if (v->raster.on) raster_clear(v, v->command);
+    else vkCmdFillBuffer(v->command, v->large, 0, LARGE_PIXELS(v), 0);
     queue_barrier(v->command);
     return submit_commands(v) && wait_commands(v);
 }
@@ -127,6 +141,7 @@ static int large_clear(SaturnVulkan *v)
 /* The erases and the shapes of the batch, again; `between`: its other lists, into the other picture. */
 static void large_draw(SaturnVulkan *v, Batch *b, int between)
 {
+    if (v->raster.on) { raster_draw(v, b, between); return; }
     Shapes *d = &v->shapes;
     const uint32_t words = LARGE_SPRITES(v->scale) / 4, picture = between ? 2 : 0;
     const uint32_t lists = between ? LOCAL_BETWEEN(v) : LOCAL_LISTS, chunks = between ? d->between_chunks : d->chunks;
@@ -178,12 +193,6 @@ static void batch_blocks(const Blocks *of, unsigned shapes, uint8_t *bytes)
     for (unsigned i = 0; i < shapes; i++)
         for (unsigned y = of[i].y0; y <= of[i].y1; y++)
             for (unsigned x = of[i].x0; x <= of[i].x1; x++) entries[next[y * 8 + x]++] = i;
-}
-
-static int longer(uint32_t a, uint32_t b)
-{
-    const int x = abs((int16_t)a - (int16_t)b), y = abs(((int32_t)a >> 16) - ((int32_t)b >> 16));
-    return x > y ? x : y;
 }
 
 /* The blocks a shape may touch, in both pictures, and its chunks of rows; 0: it is not on screen. */
@@ -296,8 +305,9 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
         copies[count++] = (VkBufferCopy){ base, LOCAL_LISTS, d->shapes * SATURN_VDP1_SHAPE_WORDS * 4 };
         copies[count++] = (VkBufferCopy){ base + BATCH_BLOCKS_AT, LOCAL_LISTS + BATCH_BLOCKS_AT, 257 * 4 + d->entries * 4 };
         if (d->chunks) copies[count++] = (VkBufferCopy){ base + BATCH_CHUNKS_AT, LOCAL_LISTS + BATCH_CHUNKS_AT, d->chunks * 4 };
-        if (v->smooth) batch_between(v, b->bytes);
-        if (v->smooth && atomic_load(&d->between[d->target])) {
+        if (v->raster.on) count += raster_lists(v, b->bytes, base, copies + count);
+        else if (v->smooth) batch_between(v, b->bytes);
+        if (!v->raster.on && v->smooth && atomic_load(&d->between[d->target])) {
             const VkDeviceSize from = base + BATCH_BETWEEN_AT, to = LOCAL_BETWEEN(v);
             copies[count++] = (VkBufferCopy){ from, to, d->shapes * SATURN_VDP1_SHAPE_WORDS * 4 };
             copies[count++] = (VkBufferCopy){ from + BATCH_BLOCKS_AT, to + BATCH_BLOCKS_AT, 257 * 4 + d->between_entries * 4 };
@@ -357,7 +367,7 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
     if (d->shapes) atomic_fetch_add(&d->drawn[d->target], 1);
     for (unsigned i = 0; i < d->erases; i++) atomic_fetch_add(&d->drawn[d->erase[i].push[0] / (SPRITE_BYTES / 4) - 1], 1);
     if (pixels == PIXELS_STORE) atomic_fetch_add(&d->drawn[buffer], 1);
-    d->shapes = d->entries = d->chunks = d->erases = d->large_cost = 0;
+    d->shapes = d->entries = d->chunks = d->erases = d->groups = d->large_cost = 0;
     d->changes = 0;
     memset(d->changed, 0, sizeof d->changed);
     memset(d->used, 0, sizeof d->used);
@@ -411,11 +421,13 @@ static void device_shape(void *user, unsigned buffer, const uint32_t w[SATURN_VD
     unsigned entries, chunks;
     if (!shape_blocks(v, w, &blocks, &entries, &chunks)) return;
     large_follow(v, buffer);
-    const uint32_t cost = is_large(v) ? large_cost(w, entries, chunks, large_scale(v, buffer)) : 0;
+    const unsigned groups = v->raster.on ? raster_groups(w) : 0;
+    const uint32_t cost = is_large(v) && !v->raster.on ? large_cost(w, entries, chunks, large_scale(v, buffer)) : 0;
     if (d->shapes && (d->target != buffer || d->shapes == BATCH_SHAPES || d->entries + entries > BATCH_ENTRIES ||
-                      d->chunks + chunks > BATCH_CHUNKS ||
+                      d->chunks + chunks > BATCH_CHUNKS || d->groups + groups > RASTER_STOPS ||
                       d->large_cost + cost > (uint32_t)LARGE_COST >> v->smooth)) batch_close(v);
     d->large_cost += cost;
+    d->groups += groups;
     d->target = buffer;
     d->blocks[d->shapes] = blocks;
     uint8_t *bytes = d->batches[d->current].bytes;
@@ -501,7 +513,7 @@ static int open_batch_memory(SaturnVulkan *v)
     void *mapped;
     if ((!allocate_buffer(v, BATCHES * BATCH_BYTES, usage, coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &d->buffer, &d->memory) &&
          !allocate_buffer(v, BATCHES * BATCH_BYTES, usage, coherent, &d->buffer, &d->memory)) ||
-        !allocate_buffer(v, (is_large(v) ? LOCAL_BETWEEN(v) : LOCAL_BYTES) + (v->smooth ? BATCH_MEMORY_AT : 0), usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &d->local, &d->local_memory) ||
+        !allocate_buffer(v, (is_large(v) ? LOCAL_BETWEEN(v) : LOCAL_BYTES) + (v->smooth || v->raster.on ? BATCH_MEMORY_AT : 0), usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &d->local, &d->local_memory) ||
         vkMapMemory(v->device, d->memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) return 0;
     for (unsigned i = 0; i < BATCHES; i++) d->batches[i].bytes = (uint8_t *)mapped + i * BATCH_BYTES;
     return 1;

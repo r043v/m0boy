@@ -7,11 +7,19 @@ if(NOT Vulkan_FOUND OR NOT SATURN_GLSLANG)
   return()
 endif()
 set(_headers "")
-foreach(name vdp1 vdp1_rows vdp1_shapes vdp2 capture upscale)
+foreach(name vdp1 vdp1_rows vdp1_shapes vdp1_stops vdp1_raster_vert vdp1_raster_frag vdp1_store_vert vdp1_store_frag
+        vdp2 vdp2_raster capture upscale)
   set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${name}.comp")
+  set(options "")
+  if(name MATCHES "^(.*)_(vert|frag)$")
+    set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
+  elseif(name STREQUAL "vdp2_raster")     # reads the picture of the GPU's rasteriser
+    set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vdp2.comp")
+    set(options -DRASTER)
+  endif()
   set(header "${CMAKE_CURRENT_BINARY_DIR}/saturn_${name}_spirv.h")
   add_custom_command(OUTPUT "${header}"
-    COMMAND "${SATURN_GLSLANG}" -V --target-env vulkan1.0 --vn saturn_${name}_spirv -o "${header}" "${shader}"
+    COMMAND "${SATURN_GLSLANG}" -V ${options} --target-env vulkan1.0 --vn saturn_${name}_spirv -o "${header}" "${shader}"
     DEPENDS "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vdp1_draw.glsl" VERBATIM)
   list(APPEND _headers "${header}")
 endforeach()
