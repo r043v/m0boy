@@ -549,11 +549,13 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         if (system == "neogeo" && !profile.empty()) profile = capped_cov(profile, out / (name + ".capped.cov"));
         const bool given = std::find(extra.begin(), extra.end(), "--coverage") != extra.end();
         if (!profile.empty() && !given) args.insert(args.end(), {"--coverage", profile.string()});
-        if (system == "saturn" && !given && fs::is_directory(ddir))   // what the scouts of the campaign had to interpret
+        if ((system == "saturn" || system == "gba") && !given && fs::is_directory(ddir))   // what the scouts of the campaign had to interpret
             for (const auto& e : fs::directory_iterator(ddir)) {
                 const std::string file = e.path().filename().string();
-                if (file.size() > 12 && !file.compare(file.size() - 12, 12, ".partial.cov") && e.file_size())
+                if (file.size() > 12 && !file.compare(file.size() - 12, 12, ".partial.cov") && e.file_size()) {
                     args.insert(args.end(), {"--coverage", e.path().string()});
+                    if (profile.empty()) profile = e.path();
+                }
             }
         args.insert(args.end(), extra.begin(), extra.end());
         const bool scout = rq.scout && system == "saturn";

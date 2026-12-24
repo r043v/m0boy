@@ -63,6 +63,9 @@ bool generate(const fs::path& targets, const fs::path& rom, const std::vector<fs
         const auto overwrite = fs::copy_options::overwrite_existing;
         copy_sources(targets / "gba/runtime", output / "gba/runtime", "gba_");
         copy_sources(targets / "common/runtime", output / "common/runtime", "armv4t_");
+        for (const char* name : {"m0_train.h", "m0_partial_cov.h"})
+            fs::copy_file(targets / "common/runtime" / name, output / "common/runtime" / name,
+                          fs::copy_options::overwrite_existing);
         copy_sources(targets / "consoles/pc", output / "consoles/pc", "pc_frontend");
         fs::copy_file(targets / "gba/pc/CMakeLists.txt", output / "CMakeLists.txt", overwrite);
         fs::create_directories(output / "app");

@@ -1,4 +1,5 @@
 /* Host of the GBA: plays in a window, or replays inputs and reports the final state. */
+#define _GNU_SOURCE
 #include "gba_core.h"
 #include <inttypes.h>
 #include <stdio.h>
@@ -7,6 +8,7 @@
 #ifdef M0_GBA_AOT
 #include "gba_aot.h"
 #endif
+#include "gba_scout.h"
 #ifdef M0_GBA_SDL
 #include "gba_play.h"
 #define write_file gba_write_file
@@ -126,10 +128,13 @@ int main(int argc, char **argv)
     FILE *trace = trace_path ? fopen(trace_path, "w") : NULL;
     FILE *sound = sound_path ? fopen(sound_path, "wb") : NULL;
     /* The code reached, or only what the recompiled program lacked. */
-    GbaCode *code = code_path ? calloc(1, sizeof *code) : NULL;
+    const int reports = m0_cov_on(GBA_COV_HEADER);
+    GbaCode *code = code_path || reports ? calloc(1, sizeof *code) : NULL;
+    if (code && reports) code->found = scout_found;
 #ifdef M0_GBA_AOT
     gba_aot_missed = code;
 #endif
+    if (m0_scout_fd() >= 0 || m0_training()) return !gba_scout(g, code, input, input_size);
     uint64_t images = UINT64_C(0xcbf29ce484222325), samples = images, state = images;
     int played = 1;
 #ifdef M0_GBA_SDL
@@ -190,7 +195,7 @@ int main(int argc, char **argv)
 #ifdef M0_GBA_AOT
     gba_aot_report(stdout, g);
 #endif
-    if (code && !gba_code_save(code, code_path)) {
+    if (code_path && !gba_code_save(code, code_path)) {
         fprintf(stderr, "Unable to write %s\n", code_path);
         return 1;
     }
