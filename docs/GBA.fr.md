@@ -22,7 +22,7 @@ Une image multiboot (256 Kio au plus) est reconnue et copiée en EWRAM, comme pa
 le câble ; le BIOS en C est alors toujours utilisé.
 
 Sans carte de code, le projet fonctionne entièrement par le cœur ARMv4T.
-La carte vient de deepeel (0.614.0 ou plus : `deepeel gba explore jeu.gba --code
+La carte vient de deepeel (0.614.2 ou plus, qui note aussi le code exécuté en RAM : `deepeel gba explore jeu.gba --code
 jeu.code`, images multiboot comprises), d'une exécution, ou des deux :
 
 ```sh
@@ -52,6 +52,11 @@ passage : un code remplacé en cours de jeu reste donc exact.
   (57 instructions interprétées sur 979 millions, 775 trames/s contre 220 sur le
   PC de développement) ; suite 240p sur 9 000 trames (aucune interprétée).
   L'exploration de Super Mario Advance 2 par deepeel dure plus de 20 minutes.
+- A Link to the Past, 19 005 trames du film 2139M, carte d'une campagne deepeel
+  de 25 minutes : mêmes pas, état, images et son. 0,0019 % des instructions sont
+  interprétées, contre 17,49 % avant que la carte ne retienne le code en RAM (le
+  mélangeur de son y est copié). 557 trames/s contre 368 en interprété, mesures
+  faites l'une après l'autre sur le PC de développement.
 - L'introduction du vrai BIOS s'affiche correctement.
 
 ## Temps
