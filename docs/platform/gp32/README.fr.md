@@ -100,43 +100,7 @@ SMAXGP32 et SecuMAX. Le firmware [yAnl](https://github.com/r043v/yAnl/tree/maste
 fournit `fw.bin` pour démarrer la console et `yAnl.gxb` pour un
 chargement en RAM. Le chemin vérifié dans m0boy démarre sur `fw.bin`.
 
-## Vérifications historiques de l’ancien frontal
-
-Les résultats et commandes mentionnant gp32emu, gp32_headless ou
-gp32_sdl3 ci-dessous concernent l’ancien frontal retiré. Pour le cœur
-actuel, utiliser les commandes en tête de page.
-
-
-Un FXE synthétique initialise le LCD en 16 bits, remplit le framebuffer
-en code ARM et produit une capture blanche de 320 × 240.
-Un second FXE écrit une paire d'échantillons dans la FIFO IIS. La capture
-WAV contient les deux valeurs attendues, dans l'ordre stéréo.
-
-Un FXE de test détecte la carte locale via le GPIO du S3C2400. Un fichier
-de test placé dans `GPMM` est relu dans l'image FAT16 générée.
-
-Le FXE autonome de Pinball Dreams se charge et exécute du code ARM.
-Avec la carte locale montée, après 180 pas de trame le jeu produit
-toujours une image noire et aucun échantillon audio.
-
-### Comparaison avec GeePee32
-
-GeePee32 SDL build 33, lancé sous Wine avec `/FXE=jezzball.fxe /RUN`,
-affiche le terrain, les étoiles et les balles de jezZBall v0.1.
-Deux captures successives confirment que les balles bougent. Avec
-gp32emu en démarrage direct, le même FXE affiche un cadre fixe.
-
-Avec le FXE de Pinball Dreams fourni, GeePee32 SDL affiche un écran
-noir en chargement direct, y compris avec la carte produite par
-MAKESMC et GPS. Ce résultat ne couvre pas le lancement depuis le menu
-du firmware. Le firmware 1.57E démarre jusqu'au menu Game Park dans
-gp32emu avec cette carte.
-
-Avec `fw.bin` de yAnl et la carte FAT16 locale de 32 Mio, yAnl
-liste les FXE dans `GPMM` et lance jezZBall v0.1. Le terrain,
-les étoiles et les balles apparaissent.
-
-### SDK Game Park et Pinball Dreams
+## SDK Game Park et Pinball Dreams
 
 Le SDK officiel se trouve dans `roms/gp32/howto.rar`. L'extraire dans
 `output/` pour l'inspecter localement.
@@ -166,44 +130,7 @@ Le FXE fourni se décompresse en RAM. Le programme attend des valeurs
 précises de `LCDCON1.LINECNT`, dont 310 et 305 dans l'interruption
 du timer 4 et 15 puis 8 dans la boucle principale. Le modèle calcule
 la période TFT à partir de l'horloge pixel, des dimensions et des
-intervalles de blanking. Le compteur LCD avance pendant l'exécution
-ARM et le cœur distribue les interruptions au plus tous les 1 024
-pas d'interpréteur. Le démarrage utilisé pour le test passe par
-`fw.bin` de yAnl et `smartmedia/GPMM/PINBALL.FXE`.
-
-Le scénario suivant a été vérifié avec une carte dont `GPMM` contient
-`JEZZBALL.FXE` et `PINBALL.FXE`. Le premier groupe d'entrées sélectionne
-Pinball Dreams dans yAnl. La capture finale montre le menu
-« New Game / Options ». Le démarrage direct et l'entrée dans une table
-restent à valider.
-
-```sh
-cat > pinball.txt <<'EOF'
-310f:RIGHT
-311f:RIGHT
-330f:A
-331f:A
-410f:LEFT
-430f:DOWN
-450f:A
-EOF
-frame=740
-for button in START A B SELECT UP DOWN LEFT RIGHT L R START A B START; do
-  printf '%sf:+%s\n%sf:-%s\n' "$frame" "$button" "$((frame + 50))" "$button" >> pinball.txt
-  frame=$((frame + 80))
-done
-./gp32_headless --bios /chemin/yAnl/release/fw.bin --smc local.smc \
-  --no-jit --no-bios-auto-start --input-script pinball.txt --frames 1900 \
-  --rotate-ccw --dump-frame pinball-menu.ppm
-```
-
-### Mélange audio
-
-Le mixeur des flux PCM et SEF en démarrage direct partage la plage
-16 bits entre les sources actives. Une source seule conserve son niveau.
-Sur la même séquence de 590 trames de Her Knights (capture stéréo à
-44,1 kHz), le nombre d'échantillons aux deux limites du 16 bits passe
-de 19 760 à zéro.
+intervalles de blanking, et le compteur avance avec chaque instruction ARM.
 
 ## Commandes
 
@@ -314,7 +241,7 @@ de décodage.
 Le projet généré prend le **PDUID décodé** en hexadécimal dans
 `M0_GP32_PDUID`. La valeur est préparée à la compilation et injectée
 dans l'EEPROM lors de la création de la machine. La valeur vide
-conserve l'EEPROM initialisée à `ff` par gp32emu. Exemple avec une
+conserve l'EEPROM initialisée à `ff`. Exemple avec une
 identité de test choisie pour m0boy, `M0BOY-GP32-00001` en ASCII.
 
 ```sh
@@ -329,10 +256,7 @@ Un test lit les 16 octets via les registres I²C émulés et vérifie
 le décodage avant et après un reset du SoC. Après démarrage du 1.57E
 dans m0boy avec la carte FAT16, un second test appelle directement
 la routine ARM d'origine à `0x5214`. Elle retourne zéro et écrit
-les 16 octets attendus en RAM. Ce test a révélé un décalage d'un
-octet dans gp32emu lors du passage du mode émission au mode réception
-avec START maintenu. Le projet généré corrige cette transition quand
-un PDUID est configuré.
+les 16 octets attendus en RAM.
 
 ### ZpkInstaller et SecuMAX
 
@@ -450,15 +374,8 @@ cp --remove-destination "$her/card/GAME/HER/HER.BFC" "$her/gxb-card/GAME/HER/HER
 python3 targets/gp32/make_card.py "$her/gxb-card" "$her/gxb.smc" mkfs.fat mcopy
 ```
 
-La commande suivante reprend l'exécutable SDL du projet de test. Si
-ce projet a été supprimé, générer et compiler un projet GP32 avec
-fenêtre comme indiqué en haut de cette page et reprendre son
-`build/gp32_sdl3`.
-
-```sh
-output/gp32-jezzball/project/build/gp32_sdl3 \
-  --smc output/gp32-her/gxb.smc --no-jit --scale 3
-```
+Pour lancer cette carte, générer un projet GP32 avec fenêtre comme
+indiqué en haut de cette page et lui donner `output/gp32-her/gxb.smc`.
 
 Un essai séparé appelle la DLL originale `SMAXGP32.dll` sous Wine
 avec le PDUID de test de m0boy, puis avec l'UID de la carte de

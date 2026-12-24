@@ -164,7 +164,6 @@ static unsigned watchdog_period(const S3c2400 *s);
 static unsigned lcd_line_period(const S3c2400 *s);
 static unsigned fclk(const S3c2400 *s);
 static unsigned rtc_tick_period(const S3c2400 *s);
-static void note_read(S3c2400 *s, const uint32_t *reg);
 
 /* Phase of the current line (0 sync, 1 back porch, 2 active, 3 front porch)
    and, in ticks, the position where it ends. A line starts with its active
@@ -248,10 +247,12 @@ static bool mmio_read(void *context, uint32_t address, uint8_t width,
     uint32_t aligned = address & ~3u;
     uint32_t *reg = register_at(s, aligned);
     unsigned lane = address & 3u;
-    (void)side_effects;
-    apply_pending(s);
     if (!reg || lane + width > 4)
         return false;
+    /* Programs poll the line counter and the ports: the first is worked out
+       from the clocks still pending, the second do not move with time. */
+    if (aligned != LCD && aligned - GPIO >= sizeof s->gpio)
+        apply_pending(s);
     uint32_t result = *reg;
     if (aligned >= DMA && aligned < DMA + 0x80 && (aligned & 31u) == 12u &&
         s->dma[(aligned - DMA) / 32].active)
@@ -259,8 +260,14 @@ static bool mmio_read(void *context, uint32_t address, uint8_t width,
     switch (aligned) {
     case LCD:
         result &= 0x3ffffu;
-        if ((result & 1u) && s->line <= ((s->lcd[1] >> 14) & 1023u))
-            result |= (((s->lcd[1] >> 14) & 1023u) - s->line) << 18;
+        if (result & 1u) {
+            unsigned line = s->line, last = (s->lcd[1] >> 14) & 1023u;
+            unsigned ticks = s->line_ticks + s->granted_clocks - s->idle_budget;
+            for (unsigned period = lcd_line_period(s); ticks >= period; ++line)
+                ticks -= period;
+            if (line <= last)
+                result |= (last - line) << 18;
+        }
         break;
     case LCD + 0x10:
         if (s->lcd[0] & 1u) {
@@ -294,12 +301,8 @@ static bool mmio_read(void *context, uint32_t address, uint8_t width,
     if (side_effects) {
         /* Taking a received byte changes the machine, unlike other reads. */
         for (unsigned port = 0; port < 2; ++port)
-            if (aligned == UART + port * UART_PORT + 4 * URXH &&
-                (s->late.uart_full & (1u << port))) {
+            if (aligned == UART + port * UART_PORT + 4 * URXH)
                 s->late.uart_full &= ~(1u << port);
-                return true;
-            }
-        note_read(s, reg);
     }
     return true;
 }
@@ -313,11 +316,7 @@ uint32_t s3c2400_pin_read(S3c2400 *s, unsigned offset)
 {
     if (bus_observed(s))
         return s3c2400_bus_read(&s->bus, S3C2400_LOAD, GPIO + offset, 4).value;
-    apply_pending(s);
-    uint32_t *reg = &s->gpio[offset / 4];
-    uint32_t value = pin_levels(s, GPIO + offset, *reg);
-    note_read(s, reg);
-    return value;
+    return pin_levels(s, GPIO + offset, s->gpio[offset / 4]);
 }
 
 static void dma_start(S3c2400Dma *d)
@@ -711,7 +710,6 @@ static inline uint32_t card_get(S3c2400 *s, unsigned offset)
 {
     if (bus_observed(s))
         return s3c2400_pin_read(s, offset);
-    ++s->quiet_reads;       /* all note_read() does for a port register */
     return pin_levels(s, GPIO + offset, s->gpio[offset / 4]);
 }
 
@@ -1308,50 +1306,6 @@ static void peripheral_tick(S3c2400 *s)
         watchdog_tick(s);
 }
 
-/* No register read changes the machine. A timer count and the transmit
-   status of the audio port move between events: bound their validity. */
-static void note_read(S3c2400 *s, const uint32_t *reg)
-{
-    ++s->quiet_reads;
-    /* Only these registers move on their own; any other read stays valid. */
-    bool timer = (uintptr_t)reg - (uintptr_t)s->pwm < sizeof s->pwm;
-    /* The audio port and the count and addresses of its DMA channel. */
-    bool audio = reg == &s->iis[0] || reg == &s->iis[3] ||
-                 (uintptr_t)reg - (uintptr_t)&s->dma[2].regs[3] < 3 * sizeof *reg;
-    if (!timer && !audio && reg != &s->lcd[0] && reg != &s->lcd[4] &&
-        reg != &s->watchdog[2])
-        return;
-    uint64_t change = UINT64_MAX;
-    for (unsigned i = 0; timer && i < 5; ++i) {
-        unsigned period;
-        if (reg != &s->pwm[timer_observe[i]] || !(period = timer_period(s, i)))
-            continue;
-        change = s->cycles + (s->timer_phase[i] < period ? period - s->timer_phase[i] : 1);
-    }
-    if (audio && audio_running(s)) {
-        /* The next transfer, sample or change of the half period flag. */
-        unsigned period = iis_period(s), ticks = s->audio_ticks;
-        unsigned at = reg == &s->iis[0] && ticks < period / 2 ? period / 2 : period;
-        change = s->cycles + (audio_wants_data(s) || at <= ticks ? 1 : at - ticks);
-    }
-    if (reg == &s->lcd[4] && (s->lcd[0] & 1u)) {
-        unsigned end;
-        lcd_horizontal_status(s, &end);
-        change = s->cycles + (end > s->line_ticks ? end - s->line_ticks : 1);
-    }
-    /* The line counter, which may move without an event. */
-    if (reg == &s->lcd[0] && (s->lcd[0] & 1u)) {
-        unsigned period = lcd_line_period(s);
-        change = s->cycles + (period > s->line_ticks ? period - s->line_ticks : 1);
-    }
-    unsigned watchdog = watchdog_period(s);
-    if (reg == &s->watchdog[2] && watchdog)
-        change = s->cycles + (s->late.watchdog_phase < watchdog
-                              ? watchdog - s->late.watchdog_phase : 1);
-    if (change < s->stable_until)
-        s->stable_until = change;
-}
-
 /* Samples processed without an event, at most.  Above 1, a transfer may read
    memory the program wrote after the transfer's clock: for slow targets only. */
 #ifndef M0_GP32_AUDIO_BATCH
@@ -1457,10 +1411,10 @@ static GP32_HOT unsigned idle_clocks(const S3c2400 *s)
 
 static GP32_HOT void apply_pending(S3c2400 *s)
 {
-    unsigned clocks = s->pending_clocks;
+    unsigned clocks = s->granted_clocks - s->idle_budget;
     if (!clocks)
         return;
-    s->pending_clocks = 0;
+    s->granted_clocks = s->idle_budget;
     s->cycles += clocks;
     if (s->lcd[0] & 1u) {
         s->line_ticks += clocks;
@@ -1505,37 +1459,41 @@ static GP32_HOT void apply_pending(S3c2400 *s)
 void s3c2400_sync(S3c2400 *s)
 {
     apply_pending(s);
-    s->idle_budget = 0;
+    s->granted_clocks = s->idle_budget = 0;
 }
 
 /* Spans without a peripheral event are counted at once. The clock of an
    event takes the ordinary tick, which retains bus ordering across DMA, timer
-   and LCD events. Returns the clocks that may follow without an event; the
-   clocks after the last event stay pending, to be applied with later ones.
+   and LCD events. Leaves in idle_budget the clocks that may follow without an
+   event; the clocks after the last event stay pending, to be applied later.
    What is left of the last budget is a span already known to be without an
    event: it is looked for again only when none is left. */
-static GP32_HOT unsigned elapse(S3c2400 *s, unsigned clocks)
+static GP32_HOT void elapse(S3c2400 *s, unsigned clocks)
 {
-    unsigned span = s->idle_budget;
-    s->idle_budget = 0;
-    if (!span) {
+    if (!s->idle_budget) {
         apply_pending(s);
-        span = idle_clocks(s);
+        s->granted_clocks = s->idle_budget = idle_clocks(s);
     }
-    for (;;) {
-        if (span >= clocks) {
-            s->pending_clocks += clocks;
-            return span - clocks;
-        }
-        s->pending_clocks += span;
-        clocks -= span;
+    while (clocks > s->idle_budget) {
+        clocks -= s->idle_budget + 1;
+        s->idle_budget = 0;
         apply_pending(s);
         /* The clock after an idle span carries an event: it takes the ordinary
            tick without looking again. */
         peripheral_tick(s);
-        span = idle_clocks(s);
-        if (!--clocks)
-            return span;
+        s->granted_clocks = s->idle_budget = idle_clocks(s);
+    }
+    s->idle_budget -= clocks;
+}
+
+/* Counts the clocks of one instruction. */
+static inline void spend(S3c2400 *s, unsigned cost)
+{
+    if (cost <= s->idle_budget) {
+        s->idle_budget -= cost;
+    } else {
+        ++s->events;
+        elapse(s, cost);
     }
 }
 
@@ -1560,21 +1518,14 @@ Arm920tStep s3c2400_step(S3c2400 *s)
 {
     Arm920tStep result = instruction(s);
     elapse(s, s->cycles_per_instruction);
-    apply_pending(s);
+    s3c2400_sync(s);
     return result;
 }
 
 Arm920tStep s3c2400_step_batched(S3c2400 *s)
 {
     Arm920tStep result = instruction(s);
-    unsigned cost = s->cycles_per_instruction;
-    if (cost <= s->idle_budget) {
-        s->idle_budget -= cost;
-        s->pending_clocks += cost;
-    } else {
-        ++s->events;
-        s->idle_budget = elapse(s, cost);
-    }
+    spend(s, s->cycles_per_instruction);
     return result;
 }
 
@@ -1586,39 +1537,24 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
                     M0_OBSERVER(hooks->access) || bus_observed(s);
 #endif
     unsigned cost = s->cycles_per_instruction;
-#ifdef M0_GP32_AOT
-#if M0_GP32_DIVIDE
-    const uint64_t inverse = 0;
-#else
-    const uint64_t inverse = !cost ? 0 : cost <= 256 ? INVERSE(cost)
-        : ((UINT64_C(1) << 32) + cost - 1) / cost;
-#endif
-#endif
     uint64_t frame = s->frames;
     S3c2400Stop stop = S3C2400_STOP_STEPS;
     s->hle_waiting = false;
     while (steps) {
         Arm920tStep result;
-        unsigned extra = 0;
 #ifdef M0_GP32_AOT
         if (!observed && cost) {
-            Arm920tAot run = {&s->steps, steps, &s->idle_budget, &s->pending_clocks,
-                              cost, &s->interpreted_steps, s->cpu.r[15], 0, s->cpu.effects, inverse};
+            Arm920tAot run = {.left = steps, .budget = &s->idle_budget, .cost = cost,
+                              .interpreted = &s->interpreted_steps, .pc = s->cpu.r[15]};
             result = arm920t_aot_run(&s->cpu, &run);
+            s->steps += steps - run.left;
             steps = run.left;
-            extra = run.extra;
             result = completed(s, result);
         } else
 #endif
             result = instruction(s);
         --steps;
-        if (cost <= s->idle_budget && !extra) {
-            s->idle_budget -= cost;
-            s->pending_clocks += cost;
-        } else {
-            ++s->events;
-            s->idle_budget = elapse(s, cost + extra);
-        }
+        spend(s, cost);
         s->hle_waiting = false;
         if (result == ARM920T_EXCEPTION) {
             stop = S3C2400_STOP_EXCEPTION;

@@ -25,10 +25,9 @@ int main(void)
     uint8_t ram[0x500] = {0};
     S3c2400Bus bus = {.ram = ram, .ram_size = sizeof ram};
     Arm920tConfig config = {.bus = &bus};
-    uint64_t steps = 0, misses = 0;
-    unsigned budget = 1, pending = 0;
-    Arm920tAot run = {.steps = &steps, .left = 1, .budget = &budget,
-                      .pending = &pending, .cost = 1, .interpreted = &misses};
+    uint64_t misses = 0;
+    unsigned budget = 1;
+    Arm920tAot run = {.left = 1, .budget = &budget, .cost = 1, .interpreted = &misses};
     const uint32_t base = S3C2400_SDRAM_BASE;
     arm920t_reset(&cpu, config, false);
 
@@ -52,7 +51,7 @@ int main(void)
     ram[0x87] = 0x20;
     CHECK(arm920t_aot_run(&cpu, &run) == ARM920T_INSTRUCTION);
     CHECK(misses == 2 && cpu.r[0] == 1 && cpu.r[15] == base + 0x88);
-    CHECK(run.pc == base + 0x86 && !steps && !pending && budget == 1);
+    CHECK(run.pc == base + 0x86 && budget == 1);
 
     cpu.irq = true;
     cpu.cpsr &= ~128u;
@@ -82,7 +81,7 @@ int main(void)
     CHECK(cpu.r[15] == 0x10 && cpu.r[14] == base + 0x11e && (cpu.cpsr & 63) == 0x17);
     CHECK(cpu.spsr[4] == status && cpu.far == base + 0x120 && cpu.dfsr == 8);
     CHECK(cpu.r[7] == 0x80000002u && loads == 2 && misses == 2);
-    CHECK(run.pc == base + 0x116 && !steps && !pending && budget == 2 && run.left == 2);
+    CHECK(run.pc == base + 0x116 && budget == 2 && run.left == 2);
 
     /* Exercise the largest SP-relative displacement at the end of RAM. */
     bus.ram_size = sizeof ram;
@@ -119,7 +118,7 @@ int main(void)
         CHECK(cpu.spsr[4] == status && cpu.far == base + 0x4fc && cpu.dfsr == 8);
         CHECK(cpu.r[6] == 42 && loads == 3 && stores == 1 && misses == 2);
         CHECK(ram[0x4fc] == 0xef && ram[0x4fd] == 0xcd && ram[0x4fe] == 0xab && ram[0x4ff] == 0x89);
-        CHECK(run.pc == base + at && !steps && !pending && budget == 2 && run.left == 2);
+        CHECK(run.pc == base + at && budget == 2 && run.left == 2);
     }
     /* Unaligned word stores align down, loads rotate, and CP15.A faults both. */
     bus.ram_size = sizeof ram;
@@ -141,7 +140,7 @@ int main(void)
                 CHECK(arm920t_aot_run(&cpu, &run) == ARM920T_EXCEPTION);
                 CHECK(cpu.far == base + 0x3fd && cpu.dfsr == 1 && cpu.r[6] == 42);
                 CHECK(cpu.r[15] == 0x10 && cpu.r[14] == base + at + 8 && cpu.spsr[4] == status);
-                CHECK(run.pc == base + at && budget == 2 && run.left == 2 && !steps && !pending);
+                CHECK(run.pc == base + at && budget == 2 && run.left == 2);
             } else {
                 CHECK(arm920t_aot_run(&cpu, &run) == ARM920T_INSTRUCTION);
                 CHECK(cpu.r[15] == base + at + 2 && cpu.cpsr == status);
@@ -169,10 +168,10 @@ int main(void)
             for (unsigned i = 0; i < count; ++i)
                 CHECK(arm920t_step(&ref) == ARM920T_INSTRUCTION);
             run.left = budget = count;
-            steps = pending = misses = 0;
+            misses = 0;
             CHECK(arm920t_aot_run(&cpu, &run) == ARM920T_INSTRUCTION);
             CHECK(cpu.r[0] == ref.r[0] && cpu.cpsr == ref.cpsr && cpu.r[15] == ref.r[15]);
-            CHECK(steps == count - 1 && pending == steps && budget == 1 && run.left == 1);
+            CHECK(budget == 1 && run.left == 1);
             CHECK(misses == (patch && count == 4));
         }
     }

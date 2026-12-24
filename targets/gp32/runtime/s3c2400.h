@@ -67,18 +67,17 @@ struct S3c2400 {
     /* Optional, set after boot and owned by the caller. While set, rows are
        captured raw: pixels stays untouched and video.frame is not called. */
     Gp32LcdCapture *lcd_capture;
-    /* s3c2400_run accounts quiet clocks lazily: pending ones are not yet
-       applied, and budget more may pass before the next peripheral event.
-       Both are zero outside that call. */
-    unsigned pending_clocks, idle_budget;
+    /* s3c2400_run accounts quiet clocks lazily. idle_budget may still pass
+       before the next peripheral event; granted_clocks was its value when the
+       peripherals were last brought up to date, so the difference is what they
+       have not counted yet. Both are zero outside that call. */
+    unsigned granted_clocks, idle_budget;
     /* Keep the legacy skipped_steps field for checkpoints. No new skips. */
     uint64_t events, skipped_steps;
     /* In a recompiled build, instructions s3c2400_run left to the interpreter. */
     uint64_t interpreted_steps;
-    /* Side-effect-free register reads, and the earliest cycle at which one
-       of those made in the current wait loop could return another value. */
-    uint32_t quiet_reads;
-    uint64_t stable_until;
+    uint32_t unused_reads; /* keep the layout recorded in shots */
+    uint64_t unused_until;
     S3c2400Audio audio;
     Gp32Smc smc;
     uint8_t smc_data;

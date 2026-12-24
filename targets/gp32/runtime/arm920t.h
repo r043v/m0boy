@@ -80,8 +80,7 @@ typedef struct {
        unchanged: stores, device reads, fills, walks, exceptions, mode or
        coprocessor changes. */
     uint32_t effects;
-    /* Loads from outside SDRAM, which the machine may report as repeatable. */
-    uint32_t device_reads;
+    uint32_t unused_reads; /* keeps the layout recorded in shots */
     uint32_t replacement_random;
     Arm920tBufferedWrite writes[16];
     unsigned write_head, write_count;
@@ -129,16 +128,11 @@ static inline uint32_t arm920t_quotient(uint32_t n, uint32_t d, uint64_t inverse
 
 /* Accounting shared with the machine while recompiled code runs. */
 typedef struct {
-    uint64_t *steps;          /* instructions executed */
     uint64_t left;            /* instructions the caller still accepts */
     unsigned *budget;         /* clocks before the next peripheral event */
-    unsigned *pending;        /* clocks elapsed and not yet applied */
     unsigned cost;            /* clocks per instruction */
     uint64_t *interpreted;    /* instructions left to the interpreter */
     uint32_t pc;              /* out: address of the last instruction */
-    unsigned extra;           /* out: clocks past the budget (fast blocks) */
-    uint32_t effects;         /* cpu->effects at the last short backward branch */
-    uint64_t inverse;         /* 2^32 / cost, rounded up, where the host cannot divide */
 } Arm920tAot;
 
 /* Defined by the generated file of a recompiled build. Runs one or more

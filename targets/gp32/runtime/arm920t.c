@@ -257,7 +257,6 @@ static bool memory_full(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
             ? s3c2400_bus_write(cpu->config.bus, kind, *physical, width, raw)
             : s3c2400_bus_read(cpu->config.bus, kind, *physical, width);
         if (!access.accepted) goto external_abort;
-        if (!write && *physical - S3C2400_SDRAM_BASE >= S3C2400_BANK_SIZE) ++cpu->device_reads;
         if (!write) raw = access.value;
     }
     if (!write && cacheable) {

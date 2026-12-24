@@ -101,7 +101,7 @@ def name83(name):
 # Functions of the runtime a profile shows on the way of a running machine.
 HOT = """arm920t_aot_run mmio_write mmio_read gp32_fetched$constprop$* memory_full register_at
 audio_elapse audio_sample iis_scale dma_tick dma_tick$part$* dma_start$part$* irq_update
-rtc_tick_period lcd_line_period note_read decode loop_turns run_ready cold_step$constprop$*
+rtc_tick_period lcd_line_period decode loop_turns run_ready cold_step$constprop$*
 s3c2400_bus_dma_unit s3c2400_bus_read endian$isra$* sample lcd_line s3c2400_lcd_row
 esp32_audio_pull _ZL10audio_taskPv lcd_start_transaction"""
 
