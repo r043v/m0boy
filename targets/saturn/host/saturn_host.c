@@ -1,3 +1,4 @@
+#include "saturn_uses.h"
 #include "saturn_image.h"
 #if __has_include("m0_native_code.h")
 #include "m0_native_code.h"
@@ -392,6 +393,17 @@ int main(int argc, char **argv)
         char *colon = strrchr(scouts_dir, ':');
         if (colon && atoi(colon + 1) > 0) { scout_every = (unsigned)atoi(colon + 1); *colon = 0; }
     }
+    // SATURN_FILE_USES=OUT[:EVERY]: where the files of the disc went during the pad timeline, sampled every 30 frames
+    char uses_path[1024];
+    unsigned uses_every = 30;
+    SaturnUses *uses = NULL;
+    if (getenv("SATURN_FILE_USES") && *getenv("SATURN_FILE_USES")) {
+        snprintf(uses_path, sizeof uses_path, "%s", getenv("SATURN_FILE_USES"));
+        char *colon = strrchr(uses_path, ':');
+        if (colon && atoi(colon + 1) > 0) { uses_every = (unsigned)atoi(colon + 1); *colon = 0; }
+        if (!pads_path) fprintf(stderr, "SATURN_FILE_USES needs --pads\n");
+        else if (!(uses = saturn_uses_new())) { perror("SATURN_FILE_USES"); return 2; }
+    }
     if (pads_path) {   // a recorded pad timeline: one record per video frame
         FILE *f = fopen(pads_path, "rb");
         if (!f) { perror(pads_path); return 2; }
@@ -414,11 +426,17 @@ int main(int argc, char **argv)
                 snprintf(path, sizeof path, "%s/%08" PRIu64 ".scout", scouts, frame + 1);
                 if (!saturn_scout_write(s, path)) { perror(path); return 2; }
             }
+            if (uses && (frame + 1) % uses_every == 0 && !saturn_uses_sample(uses, s)) { perror("SATURN_FILE_USES"); return 2; }
             if ((frame + 1) % 3000 == 0)
                 fprintf(stderr, "pads frame %" PRIu64 "/%" PRIu64 " steps=%" PRIu32 " %lds\n", frame + 1, count, done, (long)(time(NULL) - started));
         }
         saturn_desync_close(&desync);
         ticks_close(&ticks);
+        if (uses) {
+            FILE *o = fopen(uses_path, "w");
+            if (!o || !saturn_uses_report(uses, &image, o) || fclose(o)) { perror(uses_path); return 2; }
+            saturn_uses_free(uses);
+        }
         fclose(f);
         steps = done;
     } else     if (!watch_sr && !pc_hist && !trace_ring && !pc_break && !pc_pages)   // nothing looks at each step

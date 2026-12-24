@@ -85,6 +85,9 @@ avec les relevés. Son état s'écarte de la référence dès les premières tra
 couverture, pas une preuve d'identité. Les `.found.code` restent donc utiles, mais ne sont plus nécessaires pour un premier
 binaire. Ce qui manque : de petites fonctions placées après un bloc de données, que rien ne nomme.
 
+`SATURN_FILE_USES=FICHIER[:TRAMES]`, avec `--pads`, note dans quelles mémoires (travail, son, VDP1, VDP2, couleurs) les
+fichiers du disque se retrouvent pendant le film ; deepeel s'en sert pour typer les formats propres au jeu (`--disc-uses`).
+
 Pour un essai, donner un relevé à part (`SATURN_PORT_MISS=FICHIER`) : le relevé par défaut est cumulé d'une session à l'autre.
 
 ## Vérifier que c'est une traduction

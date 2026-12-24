@@ -1,7 +1,7 @@
 if(NOT DEFINED SATURN_NEIGHBOR_TARGETS)
   set(SATURN_NEIGHBOR_TARGETS "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 endif()
-add_library(m0boy_saturn_runtime STATIC saturn_bus.c saturn_scout.c sh2.c saturn_image.c saturn_pack.c saturn_files.c saturn_chd.c saturn_replay.c saturn_devices.c saturn_scudsp.c saturn_cd.c saturn_vdp.c saturn_m68k.c saturn_scsp_dsp.c saturn_scsp_sound.c saturn_nvram.c saturn_hle_core.c saturn_hle_profile.c saturn_hle_mem.c saturn_hle_rom.c saturn_hle_sys.c saturn_hle_bup.c saturn_hle_cd.c saturn_hle_boot.c saturn_hle_devices.c saturn_hle_smpc.c saturn_hle_sound.c)
+add_library(m0boy_saturn_runtime STATIC saturn_bus.c saturn_scout.c sh2.c saturn_image.c saturn_pack.c saturn_files.c saturn_uses.c saturn_chd.c saturn_replay.c saturn_devices.c saturn_scudsp.c saturn_cd.c saturn_vdp.c saturn_m68k.c saturn_scsp_dsp.c saturn_scsp_sound.c saturn_nvram.c saturn_hle_core.c saturn_hle_profile.c saturn_hle_mem.c saturn_hle_rom.c saturn_hle_sys.c saturn_hle_bup.c saturn_hle_cd.c saturn_hle_boot.c saturn_hle_devices.c saturn_hle_smpc.c saturn_hle_sound.c)
 target_include_directories(m0boy_saturn_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # CHD discs: libchdr (BSD-3, vendored with its lzma/miniz/zstd), static and without its tests
