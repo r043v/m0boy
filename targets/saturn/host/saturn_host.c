@@ -267,13 +267,6 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < sizeof s->state.backup; i += 2) { s->state.backup[i] = 0xff; s->state.backup[i + 1] = 0; }
     for (unsigned i = 0; i < 64; i++) s->state.backup[i * 2 + 1] = (uint8_t)tag[i & 15];
     }
-    if (getenv("SATURN_BIOS_ROM")) {   // HLE boot, but the BIOS image answers reads of its ROM window: the services the work area points to run for real
-        FILE *bf = fopen(getenv("SATURN_BIOS_ROM"), "rb");
-        uint8_t *rom = bf ? malloc(0x80000) : NULL;
-        const size_t n = rom ? fread(rom, 1, 0x80000, bf) : 0;
-        if (bf) fclose(bf);
-        if (n) { s->bios = rom; s->bios_size = n; } else fprintf(stderr, "cannot read SATURN_BIOS_ROM\n");
-    }
     if (profile || hle_auto) {
         if (hle_auto) {
             const char *chosen = NULL; int warning = 0;
