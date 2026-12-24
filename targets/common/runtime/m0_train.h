@@ -35,6 +35,8 @@
 
 static uint8_t m0_train_pad;
 static unsigned long m0_train_frames;
+/* Set when a scout has no state to start over from: the platform picks one. */
+static int m0_train_over;
 /* The bytes deepeel keeps after the machine state: given back when saving. */
 static unsigned char *m0_train_tail;
 static size_t m0_train_tail_bytes, m0_train_tail_room;
@@ -179,6 +181,10 @@ static inline FILE *m0_train_frame(void) {
         }
         if (m0_scout_fd() < 0) break;
         rewind(list); /* a scout starts over, with other buttons */
+    }
+    if (m0_scout_fd() >= 0) {
+        m0_train_over = 1;
+        return NULL;
     }
     exit(0); /* every state played: the profile is written on the way out */
 }

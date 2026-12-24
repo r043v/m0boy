@@ -7,6 +7,9 @@
 #include "saturn_port.h"
 #include "saturn_nvram.h"
 #include "saturn_scsp_dsp_ops.h"
+#ifdef SATURN_PORT_SCOUT
+#include "m0_partial_cov.h"
+#endif
 
 enum {
     PORT_DUAL = 256,       /* cycles one SH-2 runs ahead of the other while both work */
@@ -75,6 +78,31 @@ static PortMiss *port_miss_at(uint32_t pc, const uint8_t *code)
         return m;
     }
 }
+#ifdef SATURN_PORT_SCOUT
+/* ---- the scout: what is met goes down the pipe of m0_partial_cov.h, no file is written --------------------------- */
+static void port_scout_row(uint32_t pc, const uint8_t *code, int sound, int entry)
+{
+    char row[80];
+    int n = snprintf(row, sizeof row, "%s%08x%08x", sound ? "M " : "", 1u, pc);
+    for (unsigned i = 0; i < 16; i++) n += snprintf(row + n, sizeof row - (size_t)n, "%02x", code[i]);
+    row[n++] = '\n';
+    if (entry) n += snprintf(row + n, sizeof row - (size_t)n, "E %08x\n", pc);
+    m0_cov_found++;
+    m0_scout_send('C', row, (size_t)n, "", 0);
+}
+/* The first run of a block: its place, and the memory around it, by which deepeel finds the file it was loaded from. */
+void saturn_port_novel(const Saturn *s, uint32_t pc, uint32_t n)
+{
+    enum { AROUND = 64 };
+    if (m0_scout_fd() < 0 || port_is_rom(pc) || port_slot_index(pc) == UINT32_MAX) return;
+    const uint32_t at = pc & 0xfffffu, from = at > AROUND ? at - AROUND : 0;
+    const uint32_t end = at + 2u * n + AROUND < SATURN_WRAM_SIZE ? at + 2u * n + AROUND : SATURN_WRAM_SIZE;
+    const uint32_t head[3] = { pc, 2u * n, at - from };
+    m0_cov_found++;
+    m0_scout_send('N', head, sizeof head, s->state.wram + port_wram_offset(pc) - (at - from), end - from);
+}
+#endif
+
 /* The programs of the effect DSP the build does not hold (`D` rows). */
 enum { PORT_DSP_MISSES = 64 };
 static uint8_t port_dsp_miss[PORT_DSP_MISSES][0x400];
@@ -85,7 +113,15 @@ static void port_dsp_note(const uint8_t *code)
     for (unsigned i = 0; i < saturn_dsp_code_count; i++) if (!memcmp(saturn_dsp_code[i].code, code, 0x400)) return;
 #endif
     for (unsigned i = 0; i < port_dsp_used; i++) if (!memcmp(port_dsp_miss[i], code, 0x400)) return;
-    if (port_dsp_used < PORT_DSP_MISSES) memcpy(port_dsp_miss[port_dsp_used++], code, 0x400);
+    if (port_dsp_used >= PORT_DSP_MISSES) return;
+    memcpy(port_dsp_miss[port_dsp_used++], code, 0x400);
+#ifdef SATURN_PORT_SCOUT
+    char row[2 + 0x800 + 2] = "D ";
+    for (unsigned i = 0; i < 0x400; i++) snprintf(row + 2 + 2 * i, 3, "%02x", code[i]);
+    row[2 + 0x800] = '\n';
+    m0_cov_found++;
+    m0_scout_send('C', row, 2 + 0x800 + 1, "", 0);
+#endif
 }
 static int port_dsp_parse(const char *line, uint8_t code[0x400])
 {
@@ -165,6 +201,7 @@ static void port_miss_load(void)
 }
 static void port_miss_save(void)
 {
+    if (!*port_miss_path) return;   /* a scout */
     if (port_miss_used == port_miss_saved && port_dsp_used == port_dsp_saved) return;
     port_miss_load();   /* what another run wrote since */
     if (!saturn_save_file(port_miss_path, port_miss_write, port_miss)) perror(port_miss_path);
@@ -180,6 +217,11 @@ static void port_miss_end(void)
 /* The file of the run; SATURN_PORT_MISS=file goes before it, and SATURN_PORT_MISS= turns it off. */
 void saturn_port_coverage(const char *path)
 {
+#ifdef SATURN_PORT_SCOUT
+    (void)path;
+    if (!port_miss) port_miss = calloc(PORT_MISSES, sizeof *port_miss);
+    return;
+#endif
     const char *asked = getenv("SATURN_PORT_MISS");
     if (asked) path = asked;
     if (port_miss || !path || !*path || strlen(path) >= sizeof port_miss_path) return;
@@ -197,6 +239,9 @@ void saturn_port_sound_missed(uint32_t pc, const uint8_t *code)
     const uint32_t before = port_miss_used;
     PortMiss *m = port_miss_at(pc | PORT_MISS_SOUND, code);
     rows += port_miss_used - before;
+#ifdef SATURN_PORT_SCOUT
+    if (port_miss_used != before) port_scout_row(pc, code, 1, 0);
+#endif
     if (m && m->hits != UINT32_MAX) m->hits++;
 }
 static void port_missed(const Saturn *s, uint32_t pc)
@@ -210,6 +255,10 @@ static void port_missed(const Saturn *s, uint32_t pc)
     if (!code) return;
     PortMiss *m = port_miss_at(pc, code);
     if (!m) return;
+#ifdef SATURN_PORT_SCOUT
+    if (!m->hits || (entry && !m->entry)) port_scout_row(pc, code, 0, entry);
+    if (!m->hits) saturn_port_novel(s, pc, 1);
+#endif
     if (m->hits != UINT32_MAX) m->hits++;
     m->entry |= (uint32_t)entry;
 }
@@ -725,6 +774,20 @@ static void port_init(Saturn *s)
     s->port.ready = 1;
 }
 
+/* The state was replaced as a whole: the regions are looked for again in the new memory. */
+void saturn_port_reset(Saturn *s)
+{
+    if (!s->port.ready) return;
+    memset(port_t.slot, 0, sizeof port_t.slot);
+    memset(port_t.head, 0, sizeof port_t.head);
+    memset(s->port.code, 0, sizeof s->port.code);
+    memset(port_t.active, 0, port_region_count);
+    port_t.nodes = port_t.free_node = 0;
+    s->port.slave_idle = s->port.wake = s->port.unknown = s->port.idle = s->port.kick = 0;
+    s->port.owed = 0;
+    s->port.left = s->port.quota = 0;
+}
+
 /* saturn_run of the port: up to the frame `until`.  Returns `max` then, less when the master stopped for good. */
 static uint32_t port_run(Saturn *s, uint32_t max, uint64_t until)
 {
@@ -771,8 +834,7 @@ void saturn_port_test(Saturn *s, int interpreted)
     if (!s->port.ready) port_init(s);
     s->port.left = s->port.quota = 1000;
     s->interp_only = interpreted;
-    if (!interpreted) { memset(port_t.slot, 0, sizeof port_t.slot); memset(port_t.head, 0, sizeof port_t.head); memset(s->port.code, 0, sizeof s->port.code);
-        memset(port_t.active, 0, port_region_count); port_t.nodes = port_t.free_node = 0; port_enter(s, &s->sh->cpu);
+    if (!interpreted) { saturn_port_reset(s); s->port.left = s->port.quota = 1000; port_enter(s, &s->sh->cpu);
         if (s->port.unknown) { s->port.unknown = 0; port_interp(s); port_enter(s, &s->sh->cpu); } }
     else for (unsigned i = 0; i < 3; i++) port_interp(s);
 }

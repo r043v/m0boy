@@ -13,37 +13,70 @@ static ScoutHeader scout_header(const Saturn *s)
     return h;
 }
 
+static int scout_put(Saturn *s, FILE *f);
 int saturn_scout_write(Saturn *s, const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    const int ok = scout_put(s, f);
+    return !fclose(f) && ok;
+}
+
+static int scout_put(Saturn *s, FILE *f)
 {
     saturn_flush(s);
     saturn_sound_settle(s);
     saturn_vdp1_wait(s, 0); saturn_vdp1_wait(s, 1);
     const ScoutHeader h = scout_header(s);
-    FILE *f = fopen(path, "wb");
-    if (!f) return 0;
-    const int ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(&s->state, sizeof s->state, 1, f) == 1;
-    return !fclose(f) && ok;
+    return fwrite(&h, sizeof h, 1, f) == 1 && fwrite(&s->state, sizeof s->state, 1, f) == 1;
+}
+
+void saturn_scout_take(Saturn *s, const SaturnState *in)
+{
+    saturn_vdp1_wait(s, 0); saturn_vdp1_wait(s, 1);
+    saturn_sound_settle(s);
+    if (in != &s->state) memcpy(&s->state, in, s->cart_ram_enabled ? sizeof *in : offsetof(SaturnState, cart_ram));
+    saturn_select(s, s->state.in_slave);
+    s->owed = 0;
+    s->trace_valid = 0;
+    s->wram_stamp++;
+#ifdef SATURN_PORT
+    saturn_port_reset(s);
+#endif
+}
+
+int saturn_scout_load(Saturn *s, FILE *f)
+{
+    static const char explorer[8] = "DPSATST";   /* deepeel: 16 bytes of tag, the state (without the cartridge RAM the game does not have), then its own */
+    const ScoutHeader want = scout_header(s);
+    ScoutHeader h;
+    SaturnState *in = malloc(sizeof *in);
+    int ok = in && fread(&h, 16, 1, f) == 1;
+    if (ok && !memcmp(&h, explorer, sizeof explorer)) {
+        ok = fread(in, s->cart_ram_enabled ? sizeof *in : offsetof(SaturnState, cart_ram), 1, f) == 1;
+    } else
+        ok = ok && fread((uint8_t *)&h + 16, sizeof h - 16, 1, f) == 1 && !memcmp(&h, &want, sizeof h) &&
+             fread(in, sizeof *in, 1, f) == 1 && fgetc(f) == EOF;
+    if (ok) saturn_scout_take(s, in);
+    free(in);
+    return ok;
 }
 
 int saturn_scout_read(Saturn *s, const char *path)
 {
-    const ScoutHeader want = scout_header(s);
-    ScoutHeader h;
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
-    SaturnState *in = malloc(sizeof *in);
-    const int ok = in && fread(&h, sizeof h, 1, f) == 1 && !memcmp(&h, &want, sizeof h) &&
-                   fread(in, sizeof *in, 1, f) == 1 && fgetc(f) == EOF;
+    const int ok = saturn_scout_load(s, f);
     fclose(f);
-    if (ok) {
-        saturn_vdp1_wait(s, 0); saturn_vdp1_wait(s, 1);
-        saturn_sound_settle(s);
-        memcpy(&s->state, in, sizeof *in);
-        saturn_select(s, s->state.in_slave);
-        s->owed = 0;
-        s->trace_valid = 0;
-        s->wram_stamp++;
-    }
-    free(in);
     return ok;
+}
+
+unsigned saturn_scout_head(Saturn *s, uint8_t head[64])
+{
+    saturn_flush(s);
+    saturn_sound_settle(s);
+    saturn_vdp1_wait(s, 0); saturn_vdp1_wait(s, 1);
+    const ScoutHeader h = scout_header(s);
+    memcpy(head, &h, sizeof h);
+    return sizeof h;
 }

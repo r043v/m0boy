@@ -549,9 +549,29 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         if (system == "neogeo" && !profile.empty()) profile = capped_cov(profile, out / (name + ".capped.cov"));
         const bool given = std::find(extra.begin(), extra.end(), "--coverage") != extra.end();
         if (!profile.empty() && !given) args.insert(args.end(), {"--coverage", profile.string()});
+        if (system == "saturn" && !given && fs::is_directory(ddir))   // what the scouts of the campaign had to interpret
+            for (const auto& e : fs::directory_iterator(ddir)) {
+                const std::string file = e.path().filename().string();
+                if (file.size() > 12 && !file.compare(file.size() - 12, 12, ".partial.cov") && e.file_size())
+                    args.insert(args.end(), {"--coverage", e.path().string()});
+            }
         args.insert(args.end(), extra.begin(), extra.end());
+        const bool scout = rq.scout && system == "saturn";
+        if (scout) args.push_back("--scout");
         if (int rc = m0recomp_call(args)) die("m0recomp failed (" + std::to_string(rc) + ")");
         const fs::path build = project / "build";
+        if (scout) {   // nothing to deliver: the program stays where it was built
+            if (!direct_possible(project)) require_driver(project);
+            DirectOptions dopt;
+            dopt.jobs = jobs;
+            dopt.build_dir = build;
+            const auto made = direct_build(project, dopt);
+            if (result) {
+                snprintf(result->build_dir, sizeof result->build_dir, "%s", build.string().c_str());
+                snprintf(result->program, sizeof result->program, "%s", fs::absolute(made.at(0)).string().c_str());
+            }
+            return;
+        }
         cmake_build(project, build, jobs);
         if (result) snprintf(result->build_dir, sizeof result->build_dir, "%s", build.string().c_str());
         fs::path cov, png, rt;

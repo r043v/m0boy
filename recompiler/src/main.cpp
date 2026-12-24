@@ -2295,6 +2295,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool nes_interp = false;
     unsigned nes_frame_hz = 0;
     bool pce_sweep = false;
+    bool scout_build = false;
     bool coverage_only = true; // no static analysis of any kind: only what deepeel's coverage holds is compiled
     bool nes_sweep = false;
     bool snes_sweep = false;
@@ -2460,6 +2461,8 @@ static int m0recomp_run(int argc, char* argv[]) {
             if (i + 1 < argc) {
                 target = argv[++i];
             }
+        } else if (arg == "--scout") {
+            scout_build = true;   // Saturn: the explorer's binary
         } else if (arg == "--coverage") {
             if (i + 1 < argc) {
                 coverage_paths.emplace_back(argv[++i]);
@@ -2769,7 +2772,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                         fs::copy_file(entry.path(), output / folder / entry.path().filename(), fs::copy_options::overwrite_existing);
                 }
             }
-            for (const char *name : {"consoles/pc/pc_frontend.h", "common/host/m0_native_code.h"})
+            for (const char *name : {"consoles/pc/pc_frontend.h", "common/host/m0_native_code.h", "common/runtime/m0_partial_cov.h", "common/runtime/m0_train.h"})
                 fs::copy_file(project.parent_path() / name, output / "host" / fs::path(name).filename(),
                               fs::copy_options::overwrite_existing);
             {   // CHD discs: the runtime CMake builds the vendored libchdr from <dependencies>/saturn/runtime/libchdr
@@ -2829,8 +2832,8 @@ static int m0recomp_run(int argc, char* argv[]) {
             // The port build: the game's functions as C, one per region, from the profiles and the files of the disc
             const auto port_dir = output / "port";
             fs::remove_all(port_dir);
-            // Without any profile too: the first program of the disc says where it starts.  Only the older profiles go without.
-            if (!code_rows.empty() || (block_rows.empty() && native_ops.none())) {
+            // Without any profile too: the first program of the disc says where it starts.  Only the older block profiles go without.
+            if (!code_rows.empty() || block_rows.empty()) {
                 SaturnImage image{};
                 char message[256];
                 if (!saturn_image_open(&image, rom_path.c_str(), 0, 0, message, sizeof message)) throw std::runtime_error(message);
@@ -2878,7 +2881,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 // the compiler-only build: the host and its runtime (the Vulkan renderer stays with CMake)
                 using m0boy::project::PcProgram;
                 PcProgram host; host.exe = "saturn_host"; host.includes = {"runtime", "dependencies/m68k/runtime"};
-                host.sdl2 = true;
+                host.sdl2 = !scout_build;
                 host.flags = {"-fno-semantic-interposition", "-fno-plt"};
                 host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/saturn_scout.c", "runtime/sh2.c", "runtime/saturn_image.c", "runtime/saturn_pack.c", "runtime/saturn_files.c", "runtime/saturn_uses.c",
                                 "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_scudsp.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c", "runtime/saturn_m68k.c",
@@ -2888,10 +2891,17 @@ static int m0recomp_run(int argc, char* argv[]) {
                                 "runtime/saturn_hle_smpc.c", "runtime/saturn_hle_sound.c",
                                 "runtime/saturn_scsp_dsp.c", "runtime/saturn_scsp_sound.c",
                                 "runtime/saturn_nvram.c", "runtime/saturn_chd.c"};
-                host.defines = {"SATURN_HOST_SDL=1"};
-                if (*m0boy::parse_target(target) == m0boy::TargetId::pc) host.defines.push_back("SATURN_HOST_PLAYER=1");
+                if (scout_build) {   // the explorer's binary (host/saturn_scout_host.c)
+                    host.exe = "saturn_scout";
+                    host.includes.push_back("host");
+                    host.sources.erase(host.sources.begin(), host.sources.begin() + 2);
+                    host.sources.insert(host.sources.begin(), "host/saturn_scout_host.c");
+                    host.defines = {"SATURN_PORT_SCOUT=1"};
+                } else host.defines = {"SATURN_HOST_SDL=1"};
+                host.defines.push_back("_GNU_SOURCE=1");   // the direct build compiles as strict C11: fseeko, open_memstream
+                if (!scout_build && *m0boy::parse_target(target) == m0boy::TargetId::pc) host.defines.push_back("SATURN_HOST_PLAYER=1");
                 if (native_ops.any()) host.defines.push_back("SATURN_NATIVE_HEADER=\"saturn_native_ops.inc\"");
-                const bool port = !port_sources.empty() && !std::getenv("SATURN_FAITHFUL");   // else the cycle model
+                const bool port = !port_sources.empty() && (scout_build || !std::getenv("SATURN_FAITHFUL"));   // else the cycle model
                 if (port) {
                     host.defines.push_back("SATURN_PORT=1");
                     host.sources.insert(host.sources.end(), port_sources.begin(), port_sources.end());
@@ -2913,6 +2923,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                              << "glob " << chd << "/src/*.c\nsrc " << lzma << "/src/LzmaDec.c " << miniz << "/miniz.c " << zstd
                              << "/zstddeclib.c\nopt\nlib pthread\n";
                 }
+                if (!scout_build) {
                 manifest << "needs header:opus/opus.h\ndef SATURN_OPUS=1\nlib opus\nend\n";   // the audio tracks of a pack
                 // the Vulkan renderer, when the Vulkan headers and glslangValidator are there (else the software one)
                 manifest << "needs vulkan glslang\ninc video\n";
@@ -2925,6 +2936,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                     manifest << "spirv video/shaders/" << file << " saturn_" << name << "_spirv saturn_" << name << "_spirv.h" << options << "\n";
                 }
                 manifest << "def SATURN_HOST_VULKAN=1 SATURN_VULKAN_PRESENT\nlib vulkan\nsrc video/saturn_vulkan.c video/saturn_present.c\nend\n";
+                }
             }
         } catch (const fs::filesystem_error& e) {
             std::cerr << "Error: " << e.what() << "\n";

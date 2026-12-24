@@ -23,6 +23,7 @@ typedef struct M0BuildRequest {
     int pgo;                    /* train the binary with the explorer's snapshots */
     const char *const *extra;   /* NULL-terminated m0recomp options, or NULL */
     int coverage_only;          /* GB/NES/PCE: no extra static discovery alongside explorer profiles */
+    int scout;                  /* an explorer's fast binary: no window, sound nor HD, reports down M0_SCOUT_FD (Saturn) */
 } M0BuildRequest;
 
 typedef struct M0BuildResult {

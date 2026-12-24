@@ -14,7 +14,9 @@
  * everything down that pipe as records of u32 tag, u32 length, bytes.
  * 'H': the header lines, 'C': a coverage line with its "# rom" line, 'F': the
  * screen (u32 width, u32 height, u64 frame, u32 0, ARGB pixels), 'S': a
- * machine state.
+ * machine state, 'N': code that ran for the first time in a build that cannot
+ * tell its place in the image (it runs from RAM): u32 pc, u32 bytes, u32 offset
+ * of the code in what follows, the memory around it. The explorer looks for it.
  *
  * An instrumented runtime (deepeel's explorer) reports every instruction it
  * runs the same way, so that the first build already knows them. Its machines

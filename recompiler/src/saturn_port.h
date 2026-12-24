@@ -58,7 +58,7 @@ inline void read(std::istream& in, Profile& profile, std::string& error) {
     if (line != saturn_code::header) { error = std::string("the first line is not ") + saturn_code::header; return; }
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
+        if (line.empty() || line[0] == '#') continue;
         if (line[0] == 'E' && line.size() == 10) {
             profile.entries.insert((uint32_t)std::strtoul(line.c_str() + 2, nullptr, 16));
             continue;
@@ -748,7 +748,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
         if (forms != patches.any.end()) {
             out << "    switch (P_LITW(" << hex(pc) << ") & 0xffff) {\n";
             for (uint16_t form : forms->second)
-                out << "    case " << hex(form) << ": P_LEFT -= " << cost(form) << "; P_COUNT(1); " << statement(form, pc) << " break;\n";
+                out << "    case " << hex(form) << ": P_LEFT -= " << cost(form) << "; P_BLOCK(" << hex(pc) << ", 1); " << statement(form, pc) << " break;\n";
             out << "    default: s->port.unknown = 1; out = " << hex(pc) << "; goto leave;\n    }\n    " << fall(b.end) << "\n";
             continue;
         }
@@ -766,7 +766,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
         }
         if (n) out << "    P_LEFT -= " << n << ";\n";
         const size_t count = b.body.size() + (b.branch ? 1 : 0) + (slot ? 1 : 0);
-        if (count) out << "    P_COUNT(" << count << ");\n";
+        if (count) out << "    P_BLOCK(" << hex(pc) << ", " << count << ");\n";
         for (uint32_t k : b.body) out << "    " << statement(image.at(k).op, k) << "\n";
         e.ranges.push_back({b.pc, b.end});
         const std::string after = slot ? statement(slot->op, b.branch + 2) + " " : "";

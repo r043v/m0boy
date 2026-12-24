@@ -519,6 +519,7 @@ typedef struct {
 void saturn_port_sound_missed(uint32_t pc, const uint8_t *code);   // an instruction of the sound 68000 left to the interpreter
 void saturn_port_dsp_missed(const uint8_t *code);   // a program of the effect DSP (1 KiB) left to the interpreter
 void saturn_port_wide(int dots);   // what the game shows on each side of its screen, where it has edits for it (games/*.edits)
+void saturn_port_reset(Saturn *s);   // the state was replaced as a whole
 void saturn_port_coverage(const char *path);   // the profile the interpreted addresses are added to
 #endif
 
@@ -583,6 +584,10 @@ void saturn_state_dump(const Saturn *s, SaturnStateDump *out);
  * another layout or another disc is refused, and the machine keeps its own. */
 int saturn_scout_write(Saturn *s, const char *path);
 int saturn_scout_read(Saturn *s, const char *path);
+#include <stdio.h>
+int saturn_scout_load(Saturn *s, FILE *f);   // a scout state, or a state of the explorer (deepeel) built on the same SaturnState
+unsigned saturn_scout_head(Saturn *s, uint8_t head[64]);   // settles the machine; the header a scout state has before its SaturnState
+void saturn_scout_take(Saturn *s, const SaturnState *in);   // the machine goes on from `in`
 // Show the picture as it stood at VBlank-in: undo the VBlank VRAM/CRAM writes in place, render, then put them back.
 void saturn_display_begin(Saturn *s);
 void saturn_display_end(Saturn *s);

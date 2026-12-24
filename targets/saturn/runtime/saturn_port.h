@@ -126,6 +126,13 @@ extern uint64_t port_count;
 #else
 #define P_COUNT(n) ((void)0)
 #endif
+/* A block of `n` instructions at `pc` starts.  A scout (host/saturn_scout_host.c) reports each one the first time. */
+#ifdef SATURN_PORT_SCOUT
+void saturn_port_novel(const Saturn *s, uint32_t pc, uint32_t n);
+#define P_BLOCK(pc, n) do { static uint8_t seen_; if (P_UNLIKELY(!seen_)) { seen_ = 1; saturn_port_novel(s, pc, n); } } while (0)
+#else
+#define P_BLOCK(pc, n) P_COUNT(n)
+#endif
 
 /* A loop only an outside event can end: its laps up to the end of the slice, at once. */
 static inline int32_t port_idle(Saturn *s, int32_t cost)

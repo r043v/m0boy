@@ -12,7 +12,7 @@ import collections, pathlib, re, subprocess, sys
 MEMORY = {"P_RB", "P_RW", "P_RL", "P_WB", "P_WW", "P_WL"}
 CONSTANT = {"P_LITW", "P_LITL", "P_ROMW", "P_ROML", "memcmp"}      # memcmp: is the code in RAM still the translated one
 ARITHMETIC = {"P_DIV1", "P_MACL", "P_MACW", "P_SET_SR", "P_GET_SR", "port_mac", "__builtin_add_overflow", "__builtin_sub_overflow"}
-FLOW = {"port_call", "P_IDLE", "P_LIKELY", "P_UNLIKELY", "__builtin_expect", "P_COUNT"}
+FLOW = {"port_call", "P_IDLE", "P_LIKELY", "P_UNLIKELY", "__builtin_expect", "P_BLOCK"}
 WORDS = {"if", "switch", "while", "for", "return", "sizeof", "defined"}
 INTERPRETER = re.compile(r"port_exec|port_interp|port_run|sh2_(step|run|exec)")
 
@@ -28,7 +28,7 @@ def main():
     guest, uses, rewritten, bad = {}, collections.Counter(), 0, []
     for path in files:
         for name, body in region_bodies(path.read_text()):
-            guest[name] = sum(int(n) for n in re.findall(r"\bP_COUNT\((\d+)\)", body))
+            guest[name] = sum(int(n) for n in re.findall(r"\bP_BLOCK\(0x[0-9a-fA-F]+u?,\s*(\d+)\)", body))
             rewritten += body.count("s->port.unknown = 1")
             code = re.sub(r"/\*.*?\*/|\"[^\"\n]*\"", "", body, flags=re.S)
             for word in re.findall(r"\b([A-Za-z_]\w*)\s*\(", code):
@@ -38,7 +38,7 @@ def main():
     total = sum(guest.values())
     if not total: sys.exit("no translated region in " + sys.argv[1])
     print(f"C: {len(guest)} regions, {total} SH-2 instructions, {rewritten} of them with several forms (code the game rewrites)")
-    for title, names in (("memory", MEMORY), ("constants", CONSTANT), ("arithmetic helpers", ARITHMETIC), ("calls and waits", FLOW - {"P_COUNT", "P_UNLIKELY", "P_LIKELY"})):
+    for title, names in (("memory", MEMORY), ("constants", CONSTANT), ("arithmetic helpers", ARITHMETIC), ("calls and waits", FLOW - {"P_BLOCK", "P_UNLIKELY", "P_LIKELY"})):
         print(f"  {title}: {sum(uses[n] for n in names)}")
     if len(sys.argv) == 3:
         machine, calls, seen, name, size = collections.Counter(), collections.Counter(), set(), None, collections.Counter()
