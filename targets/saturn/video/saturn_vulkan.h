@@ -30,6 +30,7 @@ int saturn_vulkan_access_vdp1(SaturnVulkan *v, unsigned buffer,
 // list before.  Not both at once; detach before saturn_vulkan_close.
 int saturn_vulkan_attach_vdp1(SaturnVulkan *v, Saturn *s);
 void saturn_vulkan_detach_vdp1(SaturnVulkan *v, Saturn *s);
+int saturn_vulkan_on_gpu(const SaturnVulkan *video);   // 0: Vulkan computed by the CPU
 // SATURN_SCALE=N in the environment when the video opens: the window shows N x N dots per Saturn dot, polygons and zooms
 // drawn at that size, as long as the VDP1 thread draws on this device.  The machine's own pixels stay exact.
 unsigned saturn_vulkan_scale(const SaturnVulkan *video);   // the most dots per side

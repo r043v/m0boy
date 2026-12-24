@@ -576,6 +576,13 @@ unsigned saturn_vulkan_smooth(const SaturnVulkan *v)
     return v->smooth;
 }
 
+int saturn_vulkan_on_gpu(const SaturnVulkan *v)
+{
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(v->physical, &props);
+    return props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+}
+
 unsigned saturn_vulkan_scale(const SaturnVulkan *v)
 {
     return v->scale;

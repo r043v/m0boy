@@ -209,8 +209,8 @@ Vulkan. Le rendu logiciel ne couvre pas encore ces effets.
 
 ## VDP1 en Vulkan derrière le fil de dessin (23 décembre 2026)
 
-`DEEPEEL_SATURN_VDP1_VULKAN` choisit qui dessine le VDP1 dans la fenêtre : `0` (défaut) le CPU, sur un second fil ;
-`1` le GPU, alimenté par ce même fil ; `list` l'ancien shader, qui lit lui‑même la liste de commandes.
+`DEEPEEL_SATURN_VDP1_VULKAN` choisit qui dessine le VDP1 dans la fenêtre : `0` le CPU, sur un second fil ;
+`1` le GPU, alimenté par ce même fil (défaut depuis le 24 décembre 2026, sauf si Vulkan est lui-même calculé par le CPU) ; `list` l'ancien shader, qui lit lui‑même la liste de commandes.
 
 - **Fonctionnement** (`video/saturn_vulkan_vdp1.h`) : le fil lit les commandes et remet les formes au GPU par lots,
   quatre en vol au plus. Une page de VRAM modifiée après avoir servi ferme le lot. La machine n'attend que si le SH‑2
@@ -223,7 +223,11 @@ Vulkan. Le rendu logiciel ne couvre pas encore ces effets.
 - **Coût** (NiGHTS, observation de l'outil sur Radeon intégrée) : 1,1 ms de GPU par lot, contre 4,6 au premier essai.
   Le gain vient du calcul (moins de divisions et de lignes visitées, tuiles de 8 colonnes, formes rangées par bloc) ;
   passer la VRAM en mémoire locale du GPU n'a rien changé.
-- `DEEPEEL_SAT_VAUDIT=1` donne le temps GPU de chaque partie des lots.
+- **À la taille d'origine, égalité** (24 décembre 2026, NiGHTS, 9 000 trames sans limite, fenêtre 320 × 240, trois passages
+  alternés) : 15,1 / 13,4 / 18,9 s avec le CPU, 14,3 / 14,2 / 18,5 s avec le GPU, 30 à 35 s avec `list`.
+- `DEEPEEL_SAT_VAUDIT=1` donne le temps GPU de chaque partie des lots. Sur un écran virtuel (Xvfb, `MESA_VK_WSI_DEBUG=sw`), `pump`
+  et `present` d'une grande fenêtre comptent aussi la copie de l'image par la connexion X : `pump` passe de 0,01 ms par trame en
+  320 × 240 à 0,57 ms en 1920 × 1080.
 
 ## Image agrandie : `SATURN_SCALE` (23 décembre 2026)
 

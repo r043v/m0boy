@@ -200,9 +200,9 @@ static void access_vdp1(void *user, unsigned buffer, SaturnVdp1Access access)
         fprintf(stderr, "Saturn VDP1: Vulkan framebuffer readback failed\n");
 }
 
-// The CPU thread shows more frames per second unpaced on an integrated GPU; the GPU takes a quarter of the CPU work away.
+// On a real GPU, "1" draws the same pixels at the same speed and takes a quarter of the CPU work away.
 #ifndef SATURN_VDP1_VULKAN_DEFAULT
-#define SATURN_VDP1_VULKAN_DEFAULT "0"
+#define SATURN_VDP1_VULKAN_DEFAULT "1"
 #endif
 
 // Gives the screen back to the software path, the VDP1 buffers with it.
@@ -287,7 +287,7 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         s->user = &p;
         // who draws the VDP1: "0" the CPU, "1" the GPU behind the drawing thread, "list" the GPU reading the list itself
         const char *vdp1 = getenv("DEEPEEL_SATURN_VDP1_VULKAN");
-        if (!vdp1) vdp1 = saturn_vulkan_scale(p.video) > 1 || saturn_vulkan_margin(p.video) || saturn_vulkan_smooth(p.video) ? "1" : SATURN_VDP1_VULKAN_DEFAULT;   // the enlarged picture needs the GPU
+        if (!vdp1) vdp1 = saturn_vulkan_scale(p.video) > 1 || saturn_vulkan_margin(p.video) || saturn_vulkan_smooth(p.video) ? "1" : saturn_vulkan_on_gpu(p.video) ? SATURN_VDP1_VULKAN_DEFAULT : "0";   // the enlarged picture needs the GPU
         if (!strcmp(vdp1, "list")) { s->draw_vdp1 = draw_vdp1; s->access_vdp1 = access_vdp1; }
         else if (strcmp(vdp1, "0")) on_device = saturn_vulkan_attach_vdp1(p.video, s);
 #ifdef SATURN_PORT
