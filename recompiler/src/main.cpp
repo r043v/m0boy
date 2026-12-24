@@ -2829,14 +2829,16 @@ static int m0recomp_run(int argc, char* argv[]) {
             // The port build: the game's functions as C, one per region, from the profiles and the files of the disc
             const auto port_dir = output / "port";
             fs::remove_all(port_dir);
-            if (!code_rows.empty()) {
+            // Without any profile too: the first program of the disc says where it starts.  Only the older profiles go without.
+            if (!code_rows.empty() || (block_rows.empty() && native_ops.none())) {
                 SaturnImage image{};
                 char message[256];
                 if (!saturn_image_open(&image, rom_path.c_str(), 0, 0, message, sizeof message)) throw std::runtime_error(message);
-                port_profile.disc = saturn_static::read_disc(image);
+                const auto disc_files = saturn_disc::read(image);
+                port_profile.disc = saturn_static::read_disc(disc_files);
                 if (const char* bios = std::getenv("SATURN_BIOS")) port_profile.disc.push_back(saturn_static::read_bios(bios));
-                auto sound = saturn_sound::read_disc(image);
-                saturn_dsp::read_disc(image, port_profile.dsp);
+                auto sound = saturn_sound::read_disc(disc_files);
+                saturn_dsp::read_disc(disc_files, port_profile.dsp);
                 saturn_image_close(&image);
                 saturn_static::explore(port_profile.disc, port_profile.rows);
                 saturn_port::add_written(port_profile);

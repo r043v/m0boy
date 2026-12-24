@@ -3,15 +3,12 @@
 // is a coherent piece of memory: what the profile saw somewhere in it says where the game loads it, and following its
 // code from there finds what no run has reached yet.
 #include "saturn_code.h"
+#include "saturn_disc.h"
 #include <array>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
 #include <unordered_map>
-
-extern "C" {
-#include "saturn_files.h"
-}
 
 namespace saturn_static {
 
@@ -46,17 +43,25 @@ inline uint64_t key_of(const uint8_t* p) {
 
 inline bool prologue(unsigned op) { return (op & 0xff0f) == 0x2f06 || op == 0x4f22; }   // MOV.L Rm,@-R15 ; STS.L PR,@-R15
 
-// How many longs of the file point to a function of it when it is at `base`.
-inline size_t own_pointers(const File& f, uint32_t base) {
-    std::set<uint32_t> seen;
-    for (size_t at = (4 - (base & 3)) & 3; at + 4 <= f.bytes.size(); at += 4) {
-        const uint32_t to = (uint32_t)f.bytes[at] << 24 | f.bytes[at + 1] << 16 | f.bytes[at + 2] << 8 | f.bytes[at + 3];
-        if ((to >> 24) != 0x06 && (to >> 24) != 0x00 && (to >> 24) != 0x26) continue;
-        const uint32_t o = flat(to) - base;
-        if (to & 1 || o + 2 > f.bytes.size() || o > f.bytes.size()) continue;
-        if (prologue((unsigned)(f.bytes[o] << 8 | f.bytes[o + 1]))) seen.insert(o);
+// The longs of a file that may be the address of a function, by their place modulo 4: read once for all the bases tried.
+using Pointers = std::array<std::vector<uint32_t>, 4>;
+inline Pointers pointers_of(const File& f) {
+    Pointers out;
+    for (size_t at = 0; at + 4 <= f.bytes.size(); at++) {
+        if ((f.bytes[at] != 0x06 && f.bytes[at] != 0x00 && f.bytes[at] != 0x26) || f.bytes[at + 3] & 1) continue;
+        out[at & 3].push_back(flat((uint32_t)f.bytes[at] << 24 | f.bytes[at + 1] << 16 | f.bytes[at + 2] << 8 | f.bytes[at + 3]));
     }
-    return seen.size();
+    for (auto& of : out) { std::sort(of.begin(), of.end()); of.erase(std::unique(of.begin(), of.end()), of.end()); }
+    return out;
+}
+
+// How many functions of the file it points to itself when it is at `base`.
+inline size_t own_pointers(const File& f, const Pointers& pointers, uint32_t base) {
+    const auto& of = pointers[(4 - (base & 3)) & 3];
+    size_t count = 0;
+    for (auto it = std::lower_bound(of.begin(), of.end(), base); it != of.end() && *it - base + 2 <= f.bytes.size(); ++it)
+        count += prologue((unsigned)(f.bytes[*it - base] << 8 | f.bytes[*it - base + 1]));
+    return count;
 }
 
 // Where a file nobody has seen run is loaded: a program holds pointers to its own functions, and only its true address
@@ -76,16 +81,18 @@ inline uint32_t own_base(const File& f) {
         if (!(to & 1) && ((to >> 24 & 0xdf) == 0x06 ? bank == 0x60 : (to >> 24 & 0xdf) == 0 && bank == 2)) pointers.insert(flat(to));
     }
     if (functions.size() < 8 || functions.size() * pointers.size() > 200000000u) return 0;
+    if (f.bytes.size() > 1u << 20) return 0;
+    std::array<std::vector<uint32_t>, 4> same;   // the functions by their place modulo 4: the file is loaded on a long
+    for (const uint32_t at : functions) same[at & 3].push_back(at);
     uint32_t base = 0;
     size_t best = 0, second = 0;
     for (const uint32_t bank : {0x06000000u, 0x00200000u}) {
         std::vector<uint32_t> count((1u << 20) / 4);
         for (const uint32_t to : pointers) {
             if (to >> 20 != bank >> 20) continue;
-            for (const uint32_t at : functions) {
-                const uint32_t low = to - bank - at;
-                if (to - bank >= at && !(low & 3) && low + f.bytes.size() <= 1u << 20) count[low / 4]++;
-            }
+            const uint32_t end = to - bank, room = (1u << 20) - (uint32_t)f.bytes.size();
+            const auto& of = same[end & 3];
+            for (auto at = std::lower_bound(of.begin(), of.end(), end > room ? end - room : 0); at != of.end() && *at <= end; ++at) count[(end - *at) / 4]++;
         }
         for (size_t k = 0; k < count.size(); k++) {
             if (count[k] > best) { second = best; best = count[k]; base = bank + (uint32_t)k * 4; }
@@ -352,31 +359,16 @@ private:
 }  // namespace detail
 
 // The files of a disc, PRS ones decompressed.  Those that are plainly something else than code are left out.
-inline std::vector<File> read_disc(const SaturnImage& image) {
+inline std::vector<File> read_disc(const std::vector<saturn_disc::File>& disc) {
     std::vector<File> out;
-    SaturnFile* list = nullptr;
-    const unsigned count = saturn_files(&image, &list);
-    for (unsigned k = 0; k < count; k++) {
-        if (!list[k].size || list[k].size > 8u << 20) continue;
+    for (const saturn_disc::File& on : disc) {
         File f;
-        f.name = list[k].path;
-        f.bytes.resize(list[k].size);
-        if (!saturn_file_read(&image, &list[k], 0, f.bytes.data(), list[k].size)) continue;
-        if (image.count == 2 && image.segments[1].file_offset == (uint64_t)list[k].lba * image.sector_size + image.sector_header) {
-            f.given = f.start = flat(image.segments[1].addr);   // what the header of the disc boots
-            if (f.bytes.size() <= 1u << 20) out.push_back(std::move(f));
-            continue;
-        }
-        const SaturnFileKind kind = saturn_file_kind(f.bytes.data(), f.bytes.size());
-        if (kind == SATURN_FILE_PRS) {
-            std::vector<uint8_t> whole(saturn_prs(f.bytes.data(), f.bytes.size(), nullptr, 0));
-            saturn_prs(f.bytes.data(), f.bytes.size(), whole.data(), whole.size());
-            f.bytes = std::move(whole);
-        } else if (kind == SATURN_FILE_LOADS) {   // each part has its address
+        f.name = on.path;
+        if (on.kind == SATURN_FILE_LOADS && !on.boot) {   // each part has its address
             SaturnLoad loads[SATURN_LOADS_MAX];
-            const unsigned parts = saturn_loads(f.bytes.data(), f.bytes.size(), loads);
+            const unsigned parts = saturn_loads(on.bytes.data(), on.bytes.size(), loads);
             for (unsigned p = 0; p < parts; p++) {
-                const uint8_t* bytes = &f.bytes[loads[p].offset];
+                const uint8_t* bytes = &on.bytes[loads[p].offset];
                 if (loads[p].place != SATURN_PLACE_WORK || loads[p].packing || saturn_file_kind(bytes, loads[p].size) != SATURN_FILE_SH2) continue;
                 File part;
                 part.name = f.name + "+" + std::to_string(p);
@@ -385,10 +377,13 @@ inline std::vector<File> read_disc(const SaturnImage& image) {
                 out.push_back(std::move(part));
             }
             continue;
-        } else if (kind != SATURN_FILE_UNKNOWN && kind != SATURN_FILE_SH2) continue;
-        if (f.bytes.size() <= 1u << 20) out.push_back(std::move(f));   // a bank of work RAM
+        }
+        if (on.boot) f.given = f.start = flat(on.boot);   // what the header of the disc boots
+        else if (on.kind != SATURN_FILE_PRS && on.kind != SATURN_FILE_UNKNOWN && on.kind != SATURN_FILE_SH2) continue;
+        if (on.bytes.size() > 1u << 20) continue;         // a bank of work RAM
+        f.bytes = on.bytes;
+        out.push_back(std::move(f));
     }
-    std::free(list);
     return out;
 }
 
@@ -413,37 +408,41 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
     }
     std::set<uint32_t> bases;
     std::vector<std::map<uint32_t, size_t>> votes(files.size());
-    for (size_t k = 0; k < files.size(); k++) {
+    std::vector<uint32_t> found(files.size());
+    saturn_disc::each(files.size(), [&](size_t k) {
         const File& f = files[k];
-        if (f.rom) continue;
-        if (f.given) { bases.insert(f.given); continue; }
+        if (f.rom) return;
+        if (f.given) { found[k] = f.given; return; }
         for (size_t at = 0; at + 16 <= f.bytes.size(); at += 2) {
             const auto it = where.find(detail::key_of(&f.bytes[at]));
             if (it == where.end() || it->second.size() > 4) continue;
             for (const auto* row : it->second) if (std::equal(row->code, row->code + 16, &f.bytes[at])) votes[k][flat(row->pc) - (uint32_t)at]++;
         }
         const auto best = std::max_element(votes[k].begin(), votes[k].end(), [](const auto& a, const auto& b) { return a.second < b.second; });
-        if (best != votes[k].end() && best->second >= 32) bases.insert(best->first);
-        else if (const uint32_t base = detail::own_base(f)) bases.insert(base);
-    }
+        found[k] = best != votes[k].end() && best->second >= 32 ? best->first : detail::own_base(f);
+    });
+    for (const uint32_t base : found) if (base) bases.insert(base);
     // files that share a library agree with the profile at shifted addresses: their own pointers settle it
-    std::vector<File> kept;
-    for (size_t k = 0; k < files.size(); k++) {
+    saturn_disc::each(files.size(), [&](size_t k) {
         File& f = files[k];
-        if (f.rom) { kept.push_back(std::move(f)); continue; }
-        if (f.given) { f.base = f.given; kept.push_back(std::move(f)); continue; }
+        if (f.rom) return;
+        if (f.given) { f.base = f.given; return; }
+        const detail::Pointers pointers = detail::pointers_of(f);
         for (uint32_t base : bases) {
-            const size_t p = detail::own_pointers(f, base), v = votes[k].count(base) ? votes[k][base] : 0;
+            const size_t p = detail::own_pointers(f, pointers, base), v = votes[k].count(base) ? votes[k][base] : 0;
             if (p + v / 16 > f.pointers + f.votes / 16) { f.base = base; f.pointers = p; f.votes = v; }
         }
-        if (f.base && (f.pointers >= 6 || f.votes >= 32)) kept.push_back(std::move(f));
-    }
-    files = std::move(kept);
+    });
+    files.erase(std::remove_if(files.begin(), files.end(), [](const File& f) {
+        return !f.rom && !f.given && !(f.base && (f.pointers >= 6 || f.votes >= 32));
+    }), files.end());
 
     std::set<uint32_t> outside;   // what a file calls in another one
     for (unsigned pass = 0; pass < 3; pass++) {
         const std::set<uint32_t> asked = outside;
-        for (File& f : files) {
+        std::vector<std::set<uint32_t>> calls(files.size());
+        saturn_disc::each(files.size(), [&](size_t k) {
+            File& f = files[k];
             detail::Follower follow(f);
             const auto drain = [&] {
                 std::set<uint32_t> tried;
@@ -452,7 +451,7 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
                     auto& from = sure ? follow.called : follow.guesses;
                     const uint32_t to = from.back();
                     from.pop_back();
-                    if (!f.holds(to)) { if (sure) outside.insert(to); continue; }
+                    if (!f.holds(to)) { if (sure) calls[k].insert(to); continue; }
                     if (sure) follow.from(to, saturn_decode((uint16_t)f.word(to)).kind != SATURN_INVALID);
                     else if (tried.insert(to).second && detail::prologue(f.word(to))) follow.from(to, false);
                 }
@@ -491,7 +490,8 @@ inline void explore(std::vector<File>& files, const std::vector<saturn_code::Row
             for (uint32_t pc : asked) if (f.holds(pc)) follow.from(pc, false);
             drain();
             follow.replaced();
-        }
+        });
+        for (const auto& to : calls) outside.insert(to.begin(), to.end());
     }
 }
 

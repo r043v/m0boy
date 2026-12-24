@@ -10,16 +10,12 @@ namespace saturn_sound {
 
 using Program = m0boy::m68k::RamProgram;
 
-inline std::vector<Program> read_disc(const SaturnImage& image) {
+inline std::vector<Program> read_disc(const std::vector<saturn_disc::File>& disc) {
     std::vector<Program> out;
-    SaturnFile* list = nullptr;
-    const unsigned count = saturn_files(&image, &list);
-    for (unsigned k = 0; k < count; k++) {
-        if (list[k].size < 0x400 || list[k].size > 0x7fff0) continue;
+    for (const saturn_disc::File& on : disc) {
+        if (on.kind != SATURN_FILE_M68K || on.bytes.size() < 0x400 || on.bytes.size() > 0x7fff0) continue;
         Program p;
-        p.image.resize(list[k].size);
-        if (!saturn_file_read(&image, &list[k], 0, p.image.data(), list[k].size)) continue;
-        if (saturn_file_kind(p.image.data(), p.image.size()) != SATURN_FILE_M68K) continue;
+        p.image = on.bytes;
         if (std::any_of(out.begin(), out.end(), [&](const Program& o) { return o.image == p.image; })) continue;
         for (unsigned v = 1; v < 64; v++) {
             const uint8_t* b = &p.image[4 * v];
@@ -28,7 +24,6 @@ inline std::vector<Program> read_disc(const SaturnImage& image) {
         }
         out.push_back(std::move(p));
     }
-    std::free(list);
     return out;
 }
 

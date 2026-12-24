@@ -358,6 +358,8 @@ if(BUILD_TESTS)
     if(NOT Python3_EXECUTABLE)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
     endif()
+    # a Saturn disc nobody has run: its code is found from its first program alone
+    add_test(NAME saturn_unseen_disc COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_unseen_disc_test.py "$<TARGET_FILE:m0recomp>")
     add_test(NAME snes_native_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_e2e.py"
                 "$<TARGET_FILE:m0recomp>")

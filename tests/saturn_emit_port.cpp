@@ -26,9 +26,10 @@ int main(int argc, char **argv) {
         SaturnImage image{};
         char error[256];
         if (!saturn_image_open(&image, disc, 0, 0, error, sizeof error)) { std::cerr << error << "\n"; return 1; }
-        profile.disc = saturn_static::read_disc(image);
-        sound = saturn_sound::read_disc(image);
-        saturn_dsp::read_disc(image, profile.dsp);
+        const auto disc_files = saturn_disc::read(image);
+        profile.disc = saturn_static::read_disc(disc_files);
+        sound = saturn_sound::read_disc(disc_files);
+        saturn_dsp::read_disc(disc_files, profile.dsp);
         saturn_image_close(&image);
     }
     try {

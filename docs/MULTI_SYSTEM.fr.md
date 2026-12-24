@@ -983,6 +983,11 @@ cmake --build sortie-pc/build
 sortie-pc/build/saturn_host jeu.iso
 ```
 
+`--coverage` est facultatif. Sans relevé, le programme part de la première instruction que donne l'en-tête du disque, suit le
+code de tous ses fichiers et compile ce qu'il trouve : `m0recomp --system saturn --target pc -o sortie jeu.cue`. Le binaire
+écrit ensuite ce qu'il a dû interpréter dans `jeu.cue.found.code`, à redonner avec `--coverage`. `SATURN_FAITHFUL=1` à la
+génération garde l'ancien modèle au cycle.
+
 Sans option de BIOS, l'état que le BIOS laisserait est reconstitué ; `--bios F` démarre à travers une image réelle,
 `--bios-hle jp-1.00|us-1.00a` choisit une révision. La sauvegarde est écrite à côté du disque (`jeu.iso.nvram`, ou
 `--nvram F`) ; `--mute` coupe le son et `--cart-ram-4m` insère la cartouche mémoire.
