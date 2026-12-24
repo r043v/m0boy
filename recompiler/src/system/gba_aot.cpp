@@ -20,6 +20,7 @@ using namespace armv4t;
 struct Memory { const char* name; uint32_t base, size; };
 const Memory kRam[] = {{"iwram", 0x03000000, 0x8000}, {"ewram", 0x02000000, 0x40000}};
 constexpr uint32_t ROM = 0x08000000;
+constexpr uint32_t MULTIBOOT = 0x02000000;
 
 const Memory* ram_of(uint32_t address) {
     for (const auto& m : kRam)
@@ -39,19 +40,24 @@ bool load(const std::string& map_path, const std::string& image_path, Instructio
         return false;
     }
     rom_size = image.size();
+    const auto word_at = [&](uint32_t offset, uint32_t width) {
+        uint32_t word = 0;
+        for (uint32_t i = 0; i < width; ++i) word |= uint32_t(image[offset + i]) << (8 * i);
+        return word;
+    };
     for (const auto& s : map.sections) {
         const uint32_t width = kWidth[s.mode];
         const uint32_t start = (map.base + static_cast<uint32_t>(s.offset) + width - 1) & ~(width - 1);
         const uint32_t end = map.base + static_cast<uint32_t>(s.offset + s.length);
         for (uint32_t at = start; at + width <= end; at += width) {
             if (ram_of(at)) {
-                // The image does not hold it: the map has to.
+                // The image does not hold it: the map has to, except for a multiboot image.
                 if (s.length == width && !s.word.empty())
                     code[s.mode][at] = static_cast<uint32_t>(std::stoul(s.word, nullptr, 16));
+                else if (map.base == MULTIBOOT && at - MULTIBOOT + width <= image.size())
+                    code[s.mode][at] = word_at(at - MULTIBOOT, width);
             } else if (at >= ROM && uint64_t(at - ROM) + width <= image.size()) {
-                uint32_t word = 0;
-                for (uint32_t i = 0; i < width; ++i) word |= uint32_t(image[at - ROM + i]) << (8 * i);
-                code[s.mode][at] = word;
+                code[s.mode][at] = word_at(at - ROM, width);
             }
         }
     }

@@ -22,8 +22,8 @@ Une image multiboot (256 Kio au plus) est reconnue et copiée en EWRAM, comme pa
 le câble ; le BIOS en C est alors toujours utilisé.
 
 Sans carte de code, le projet fonctionne entièrement par le cœur ARMv4T.
-La carte vient de deepeel (0.612.0 ou plus : `deepeel gba explore jeu.gba --code
-jeu.code`, sauf images multiboot), d'une exécution, ou des deux :
+La carte vient de deepeel (0.614.0 ou plus : `deepeel gba explore jeu.gba --code
+jeu.code`, images multiboot comprises), d'une exécution, ou des deux :
 
 ```sh
 ./m0_gba jeu.gba --frames 6000 --input touches --code jeu.code
@@ -46,8 +46,12 @@ passage : un code remplacé en cours de jeu reste donc exact.
 - Une cartouche commerciale a été rejouée sur 6 000 trames d'introduction et de
   menus, avec les mêmes résultats en interprété et en natif, puis jouée à la
   main sur 20 655 trames, sauvegarde comprise.
-- La suite 240p (multiboot) : écrans parcourus sans défaut visible, 6 857 trames
-  identiques en interprété et en natif.
+- La suite 240p (multiboot) : écrans parcourus sans défaut visible.
+- Chaîne complète `m0boy jeu.gba pc`, touches rejouées, mêmes pas, état, images
+  et son en interprété et en natif : Super Mario Advance 2 sur 12 000 trames
+  (57 instructions interprétées sur 979 millions, 775 trames/s contre 220 sur le
+  PC de développement) ; suite 240p sur 9 000 trames (aucune interprétée).
+  L'exploration de Super Mario Advance 2 par deepeel dure plus de 20 minutes.
 - L'introduction du vrai BIOS s'affiche correctement.
 
 ## Temps
