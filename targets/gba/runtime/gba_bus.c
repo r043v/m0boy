@@ -287,8 +287,9 @@ static void dma_transfer(GbaBus *g, unsigned i)
 /* A channel interrupts those of a higher number between two transfers. */
 static void dma_run(GbaBus *g)
 {
-    unsigned ready;
+    unsigned ready, credit = g->credit;
     if (!g->dma_pending) return;
+    g->credit = 0; /* it hides the waits of the program, never a transfer */
     while ((ready = g->dma_pending & ((1u << g->dma_level) - 1))) {
         unsigned i = 0, level = g->dma_level;
         while (!(ready & (1u << i))) ++i;
@@ -299,6 +300,7 @@ static void dma_run(GbaBus *g)
         g->dma_pending &= ~(1u << i);
         g->dma_level = level;
     }
+    g->credit = credit;
     g->dma_end = g->now;
 }
 
@@ -692,6 +694,37 @@ static void prefetch_stop(GbaBus *g)
     if (count < 8 && left == duty - 1) gba_advance(g, 1);
 }
 
+/* While a line is drawn, the screen has its own cycles on the background part
+   of the video memory. An access waits for the next free one. Over 32 cycles
+   a text layer takes five, an affine one half of them, a bitmap one in four.
+   Transfers are not delayed: measured on mGBA, unknown on a console. */
+enum { GBA_FETCH_FIRST = 0, GBA_FETCH_END = 1008 };
+
+static uint32_t vram_fetches(const GbaBus *g)
+{
+    unsigned mode = g->dispcnt & 7, layers = g->dispcnt >> 8 & 15;
+    uint32_t taken = 0;
+    if (g->dispcnt & 0x80) return 0;
+    if (mode >= 3) return mode < 6 && (layers & 4) ? 0x88888888u : 0;
+    for (unsigned i = 0; i < (mode == 0 ? 4u : mode == 1 ? 2u : 0u); ++i)
+        if (layers & (1u << i)) taken |= 0x10111010u << i;
+    if (mode && (layers & 4)) taken |= 0xccccccccu;
+    if (mode == 2 && (layers & 8)) taken |= 0x33333333u;
+    return taken;
+}
+
+static unsigned vram_wait(const GbaBus *g, unsigned offset, unsigned halves)
+{
+    if (g->vcount >= 160 || g->dma_level < 4) return 0;
+    if (offset >= ((g->dispcnt & 7) >= 3 ? 0x14000u : 0x10000u)) return 0;
+    uint32_t taken = vram_fetches(g);
+    if (!taken) return 0;
+    unsigned start = gba_line_cycle(g) + GBA_FETCH_FIRST, x = start;
+    for (unsigned i = 0; i < halves; ++i, ++x)
+        while (x < GBA_FETCH_END && (taken >> (x & 31) & 1)) ++x;
+    return x - start - halves;
+}
+
 /* Nothing aborts on this bus: reads nobody answers return what is left on it. */
 int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, uint32_t *value)
 {
@@ -730,7 +763,7 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
             unsigned obj = mode >= 3 && mode <= 5 ? 0x14000 : 0x10000;
             if (region != 7 && offset < obj)
                 base[offset & ~1u] = base[offset | 1u] = (uint8_t)*value;
-            gba_spend(g, 1);
+            gba_spend(g, 1 + (region == 6 ? vram_wait(g, offset, 1) : 0));
             return 1;
         }
         if (GBA_RARE(region == 6 && vram_hole(g, a))) {
@@ -739,6 +772,7 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
             return 1;
         }
         ram = base + offset;
+        if (region == 6) gba_spend(g, vram_wait(g, offset, size == 4 ? 2 : 1));
         break;
     }
     case 8: case 9: case 10: case 11: case 12: case 13: {

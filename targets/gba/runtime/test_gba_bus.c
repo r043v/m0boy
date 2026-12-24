@@ -2,8 +2,41 @@
 #include <stdio.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); return 1; } } while (0)
 
+/* Cycles a read of the video memory takes from this cycle of the first line. */
+static unsigned video_read(unsigned dispcnt, unsigned cycle, uint32_t address, unsigned size)
+{
+    static uint8_t rom[64];
+    static GbaBus g;
+    uint32_t value;
+    if (!gba_init(&g, NULL, 0, rom, sizeof rom)) return 0;
+    g.vcount = 0;
+    g.dispcnt = dispcnt;
+    while (gba_line_cycle(&g) != cycle) {
+        gba_lcd_advance(&g, 1);
+        if (g.vcount > 1) return 0;
+    }
+    if (!gba_access(&g, address, size, 0, &value)) return 0;
+    return gba_line_cycle(&g) - cycle;
+}
+
+static int video_contention(void)
+{
+    CHECK(video_read(0x0100, 100, 0x06000000, 2) == 2); /* text: taken at 4 mod 32 */
+    CHECK(video_read(0x0100, 101, 0x06000000, 2) == 1);
+    CHECK(video_read(0x0100, 99, 0x06000000, 4) == 3);  /* its second halfword waits */
+    CHECK(video_read(0x0f00, 104, 0x06000000, 2) == 1);
+    CHECK(video_read(0x0f00, 108, 0x06000000, 2) == 13); /* four layers in a row */
+    CHECK(video_read(0x0c02, 8, 0x06000000, 2) == 1001); /* no free cycle: end of the line */
+    CHECK(video_read(0x0403, 103, 0x06000000, 2) == 2);
+    CHECK(video_read(0x0403, 103, 0x06014000, 2) == 1); /* sprites */
+    CHECK(video_read(0x0180, 100, 0x06000000, 2) == 1); /* forced blank */
+    CHECK(video_read(0x0f00, 1010, 0x06000000, 2) == 1); /* horizontal blank */
+    return 0;
+}
+
 int main(void)
 {
+    CHECK(!video_contention());
     static GbaBus g;
     static const uint8_t bios[16384] = {
         0x02,0x03,0xa0,0xe3, /* mov r0, #0x08000000 */

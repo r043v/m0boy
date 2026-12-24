@@ -34,8 +34,30 @@ static int measure(unsigned thumb, uint32_t instruction, unsigned wait, unsigned
     return 0;
 }
 
+/* The credit pays the waits of the program: a transfer costs its whole time,
+   and what is left of the credit serves afterwards. */
+static int transfer(void)
+{
+    static uint8_t rom[64];
+    static GbaBus g;
+    CHECK(gba_init(&g, NULL, 0, rom, sizeof rom));
+    g.prefetch_mgba = 1;
+    g.credit = 5;
+    g.dma[3].read = 0x03000000;
+    g.dma[3].write = 0x03000100;
+    g.dma[3].left = g.dma[3].count = 4;
+    g.dma[3].control = 0x8400;
+    g.dma_pending = 8;
+    unsigned start = gba_line_cycle(&g);
+    gba_events(&g);
+    CHECK(gba_line_cycle(&g) - start == 1 + 4 * 2 + 1);
+    CHECK(g.credit == 5);
+    return 0;
+}
+
 int main(void)
 {
+    CHECK(!transfer());
     /* WS0 first/second access pairs: 5/3, 4/3, 5/2, 4/2. */
     static const unsigned wait[] = {0, 4, 16, 20};
     static const unsigned load_arm[] = {10, 9, 9, 8};
