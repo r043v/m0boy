@@ -29,6 +29,12 @@ layout(constant_id = 1) const uint MARGIN = 0u;
 uint gMargin;         // in dots of the screen: twice as many in the 640 and 704 modes
 uvec2 gSub;           // the dot inside its screen dot
 uvec2 gFine;          // the same for the background being drawn: 0 under a mosaic
+// Colours between those of the four nearest texels, for the layers that are seen (filtered()).
+layout(constant_id = 2) const uint FILTER = 0u;
+bool gSharp;          // a mosaic: its dots stay square
+vec2 gInside;         // where the middle of the dot is in its texel
+uvec2 gTexel;         // that texel, in the coordinates of its plane
+bool gFixed = false;  // backgroundPixel() is given a texel, not a place on the screen
 
 uint spriteByte(uint address)
 {
@@ -123,16 +129,21 @@ bool cyclePatternsConfigured()
     return configured != 0u;
 }
 
+// Which of the slots in use hold `access`: bit 0 of each one's four.
+uint slotsHolding(uint cycles, uint access)
+{
+    uint other = cycles ^ (access * 0x11111111u);
+    other |= other >> 1u;
+    other |= other >> 2u;
+    return ~other & ((reg(0u) & 2u) == 0u ? 0x11111111u : 0x11110000u);
+}
+
 bool patternNameAccessible(uint layer, uint address)
 {
     uint bank = (address & 0x7ffffu) >> 17u;
     uint partitions = reg(0x0eu);
     if ((partitions & (0x100u << (bank / 2u))) == 0u) bank &= ~1u;
-    uint cycles = patternCycles(bank);
-    uint slots = (reg(0u) & 2u) == 0u ? 8u : 4u;
-    for (uint slot = 0u; slot < slots; ++slot) {
-        if (((cycles >> (28u - slot * 4u)) & 15u) == layer) return true;
-    }
+    if (slotsHolding(patternCycles(bank), layer) != 0u) return true;
     // Register-only snapshots and test scenes can omit the cycle tables.
     return !cyclePatternsConfigured();
 }
@@ -143,17 +154,13 @@ bool patternNameAccessible(uint layer, uint address)
 bool characterPatternAccessible(uint layer, uint expected)
 {
     uint partitions = reg(0x0eu);
-    uint slots = (reg(0u) & 2u) == 0u ? 8u : 4u;
     uint count = 0u;
     for (uint bank = 0u; bank < 4u; ++bank) {
         uint mapped = bank;
         if ((partitions & (0x100u << (bank / 2u))) == 0u) mapped &= ~1u;
-        uint cycles = patternCycles(mapped);
-        for (uint slot = 0u; slot < slots; ++slot) {
-            if (((cycles >> (28u - slot * 4u)) & 15u) == 4u + layer) ++count;
-        }
+        count += uint(bitCount(slotsHolding(patternCycles(mapped), 4u + layer)));
     }
-    return !cyclePatternsConfigured() || count >= expected;
+    return count >= expected || !cyclePatternsConfigured();
 }
 
 
@@ -224,9 +231,9 @@ bool rotCoefficient(uint sel, uint ka, out int value, out uint lineData)
     return !tp;
 }
 
-// Screen coordinates of the RBG0 pixel at output position p for parameter sel.  Returns false
+// Plane coordinates (10 bits of fraction) of the RBG0 pixel at output position p for parameter sel.  Returns false
 // when the coefficient marks the pixel transparent.
-bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out int xp, out bool lineValid, out uint lineData)
+bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out bool lineValid, out uint lineData)
 {
     int x = gHires ? int(p.x) >> 1 : int(p.x);
     uint y = p.y;
@@ -251,7 +258,7 @@ bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out int xp, out bool lineV
     I64 sy = add64(add64(mul64(D, xst - (Px << 10)), mul64(E, yst - (Py << 10))), mul64(F, Zst - (Pz << 10)));
     int scrX = shr64(sx, 10u);
     int scrY = shr64(sy, 10u);
-    xp = A * (Px - Cx) + B * (Py - Cy) + C * (Pz - Cz) + (Cx << 10) + Mx;
+    int xp = A * (Px - Cx) + B * (Py - Cy) + C * (Pz - Cz) + (Cx << 10) + Mx;
     int yp = D * (Px - Cx) + E * (Py - Cy) + F * (Pz - Cz) + (Cy << 10) + My;
     scrX += x * ((A * dX + B * dY) >> 10);
     scrY += x * ((D * dX + E * dY) >> 10);
@@ -292,7 +299,24 @@ bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out int xp, out bool lineV
     }
     // (kx * scrX) >> 16 with a 24x32-bit product from two 16-bit halves.
     I64 px = mul64(kx, scrX), py = mul64(ky, scrY);
-    pos = ivec2((shr64(px, 16u) + xp) >> 10, (shr64(py, 16u) + yp) >> 10);
+    pos = ivec2(shr64(px, 16u) + xp, shr64(py, 16u) + yp);
+    return true;
+}
+
+// The same for a dot of the enlarged picture: between this line and the next one, coefficients included.
+bool rotationPlace(uint sel, uvec2 p, out ivec2 pos, out bool lineValid, out uint lineData)
+{
+    if (!rotationCoords(sel, p, pos, lineValid, lineData)) return false;
+    if (SCALE == 1u || FILTER == 0u || gSharp) return true;
+    ivec2 below;
+    bool otherLine;
+    uint otherData;
+    gInside = vec2(0.5);
+    if (gFine.y != 0u && p.y + 1u < screen.height && rotationCoords(sel, uvec2(p.x, p.y + 1u), below, otherLine, otherData)) {
+        ivec2 step = below - pos;
+        if (all(lessThan(abs(step), ivec2(16 << 10)))) pos += step * int(gFine.y) / int(SCALE);   // else another picture starts there
+    }
+    gInside = vec2(pos & 1023) / 1024.0;
     return true;
 }
 
@@ -314,13 +338,16 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
     uint control = layer < 2u ? (reg(0x9au) >> (layer * 8u)) & 0x3eu : 0u;
     uvec2 origin = uvec2(scroll(layer, 0u), scroll(layer, 1u));
     bool vcsOn = layer < 2u && ((reg(0x9au) >> (layer * 8u)) & 1u) != 0u;
+    gInside = (vec2(gFine) + 0.5) / float(SCALE);
     if (layer >= 2u) return origin + p;
     // Keep SCX/Y in 11.8 until after zoom, even without a line table.
     if ((control & 0xeu) == 0u) {
         uvec2 step = uvec2(zoomStep(layer, 0u), zoomStep(layer, 1u));
         origin = (origin << 8u) + (uvec2(reg(0x72u + layer * 16u), reg(0x76u + layer * 16u)) >> 8u);
         if (vcsOn) origin.y += verticalCellScroll(layer, origin.x, bitmap ? step.x : 256u, p.x);
-        return (origin + p * step + gFine * step / SCALE) >> 8u;
+        origin += p * step + gFine * step / SCALE;
+        gInside = (vec2(origin & 255u) + vec2(step) / float(2u * SCALE)) / 256.0;
+        return origin >> 8u;
     }
 
     uint scrollAddress = 0xa0u + layer * 4u;
@@ -347,7 +374,9 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
     // per-cell offset to the Y read from the line table (Mednafen's FetchVCScroll uses CurYScrollIF).
     if (vcsOn) row += verticalCellScroll(layer, origin.x, stepX, p.x);
     origin.y = (origin.y << 8u) + (reg(0x76u + layer * 16u) >> 8u);
-    return (origin + uvec2(p.x * stepX + gFine.x * stepX / SCALE, row)) >> 8u;
+    origin += uvec2(p.x * stepX + gFine.x * stepX / SCALE, row);
+    gInside = (vec2(origin & 255u) + vec2(stepX, stepY) / float(2u * SCALE)) / 256.0;
+    return origin >> 8u;
 }
 
 // Priority number of a background (PRINA/PRINB/PRIR), bits 2-0 of the layer's byte.
@@ -364,11 +393,28 @@ uint layerPriority(uint n)
 uvec2 mosaicPos(uint bit, uvec2 p)
 {
     uint mz = reg(0x22u);
-    gFine = (mz & (1u << bit)) == 0u ? gSub : uvec2(0u);
+    gSharp = (mz & (1u << bit)) != 0u;
+    gFine = gSharp ? uvec2(0u) : gSub;
     if ((mz & (1u << bit)) == 0u) return p;
     uint h = ((mz >> 8) & 15u) + 1u, v = ((mz >> 12) & 15u) + 1u;
     return uvec2(p.x - (p.x + h * 256u) % h, p.y - p.y % v);   // the left margin too
 }
+
+// What the dots of one character cell (or of a whole bitmap) share.
+struct Cell {
+    uint address;     // of its first dot
+    uint palette;
+    uint mode;        // colour format
+    uint width;       // dots from a row to the next
+    uint height;      // of a bitmap
+    uvec2 flip;       // 7 on a mirrored axis
+    bool access;      // its data can be fetched
+    bool charCalc;       // special colour calculation bit of the character / bitmap
+    bool charPriority;   // special priority bit of the character / bitmap
+};
+Cell gCell;           // the last one found by backgroundPixel()
+
+bool cellPixel(uint n, uvec2 p, out uint color, out uint priority, out bool calc);
 
 bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out bool calc)
 {
@@ -382,15 +428,13 @@ bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out boo
     // Colour-format-dependent number of character-pattern accesses the plane needs each line.
     uint expectedCp = mode == 0u ? 1u : mode == 1u ? 2u : mode == 2u ? 4u : mode == 3u ? 4u : 8u;
     bool cpAccess = rot || characterPatternAccessible(n, expectedCp);
-    bool opaqueZero = (reg(0x20u) & (0x100u << n)) != 0u;
     uint bits = mode == 0u ? 4u : mode == 1u ? 8u : mode == 4u ? 32u : 16u;
     uint mapOffset = rot ? (reg(0x3eu) >> (gRotSel * 4u)) & 7u : (reg(0x3cu) >> (n * 4u)) & 7u;
     uint palette;
     uint address;
-    uint x;
-    bool charCalc;       // special colour calculation bit of the character / bitmap
-    bool charPriority;   // special priority bit of the character / bitmap
-    p = rot ? gRotPos : backgroundPosition(n, bitmap, p);
+    bool charCalc, charPriority;
+    if (!gFixed) p = rot ? gRotPos : backgroundPosition(n, bitmap, p);
+    gTexel = p;
     color = 0u;
     priority = 0u;
     calc = false;
@@ -399,8 +443,10 @@ bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out boo
         uvec2 size = uvec2(!rot && (control & 8u) != 0u ? 1024u : 512u,
                            (control & 4u) != 0u ? 512u : 256u);
         p %= size;
-        x = p.x;
-        address = mapOffset * 0x20000u + (p.y * size.x + p.x) * bits / 8u;
+        address = mapOffset * 0x20000u;
+        gCell.width = size.x;
+        gCell.height = size.y;
+        gCell.flip = uvec2(0u);
         uint bmp = reg(0x2cu + (n >> 2) * 2u) >> ((n & 1u) * 8u);
         palette = (bmp & 7u) << (mode == 0u ? 4u : 0u);  // Bitmap banks always span 256 entries.
         charCalc = (bmp & 0x10u) != 0u;
@@ -459,15 +505,35 @@ bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out boo
         }
 
         p %= cellSize;
-        if (flip.x != 0u) p.x = cellSize - 1u - p.x;
-        if (flip.y != 0u) p.y = cellSize - 1u - p.y;
-        uint subcell = big ? (p.y / 8u) * 2u + p.x / 8u : 0u;
+        uvec2 part = (p / 8u) ^ (big ? flip : uvec2(0u));
         p %= 8u;
-        x = p.x;
-        address = (character & 0x7fffu) * 32u + subcell * 8u * bits
-                  + (p.y * 8u + p.x) * bits / 8u;
+        address = (character & 0x7fffu) * 32u + (part.y * 2u + part.x) * 8u * bits;
+        gCell.width = 8u;
+        gCell.height = 8u;
+        gCell.flip = flip * 7u;
     }
+    gCell.address = address;
+    gCell.palette = palette;
+    gCell.mode = mode;
+    gCell.access = cpAccess;
+    gCell.charCalc = charCalc;
+    gCell.charPriority = charPriority;
+    return cellPixel(n, p, color, priority, calc);
+}
 
+// The dot at p of gCell.
+bool cellPixel(uint n, uvec2 p, out uint color, out uint priority, out bool calc)
+{
+    color = 0u;
+    priority = 0u;
+    calc = false;
+    uint mode = gCell.mode, palette = gCell.palette;
+    bool cpAccess = gCell.access, charCalc = gCell.charCalc, charPriority = gCell.charPriority;
+    bool opaqueZero = (reg(0x20u) & (0x100u << n)) != 0u;
+    uint bits = mode == 0u ? 4u : mode == 1u ? 8u : mode == 4u ? 32u : 16u;
+    p ^= gCell.flip;
+    uint x = p.x;
+    uint address = gCell.address + (p.y * gCell.width + p.x) * bits / 8u;
     uint code;
     bool msb;
     uint dot = 7u;     // colour data bits 3-1 compared with the special function code
@@ -518,6 +584,66 @@ bool backgroundPixel(uint n, uvec2 p, out uint color, out uint priority, out boo
                (ccMode == 2u && charCalc && match) || (ccMode == 3u && msb);
     }
     return true;
+}
+
+ivec3 unpack(uint color)
+{
+    return ivec3((uvec3(color) >> uvec3(16, 8, 0)) & 255u);
+}
+
+uint pack(ivec3 c)
+{
+    uvec3 u = uvec3(clamp(c, ivec3(0), ivec3(255)));
+    return 0xff000000u | (u.r << 16) | (u.g << 8) | u.b;
+}
+
+struct LayerPixel {
+    uint rgb;
+    uint priority;   // 0: transparent
+    bool calc;       // this dot takes part in colour calculation (BG layers)
+};
+
+// A background texel already drawn, and how its dot can be mixed with the texels around it.
+struct Place {
+    uvec2 texel;
+    vec2 inside;     // 0.5: the middle of the texel
+    uvec2 limit;     // no texel from here on
+    bool mixed;
+    uint rotation;   // parameter in use, for a rotated plane
+    Cell cell;
+};
+
+// The colour of layer slot n at `at`, between its texel and the three nearest ones.  A texel of another priority or another
+// colour calculation, or a transparent one, keeps the colour of the middle: outlines do not change.
+uint filtered(uint n, bool second, Place at, LayerPixel middle)
+{
+    gRbg1 = second;
+    gRotSel = at.rotation;
+    gFixed = true;
+    vec2 off = at.inside - 0.5, weight = min(abs(off), vec2(0.5));
+    ivec2 way = ivec2(sign(off));
+    vec3 own = vec3(unpack(middle.rgb)), sum = vec3(0.0);
+    for (int i = 0; i < 4; ++i) {
+        float share = ((i & 1) != 0 ? weight.x : 1.0 - weight.x) * ((i & 2) != 0 ? weight.y : 1.0 - weight.y);
+        vec3 one = own;
+        uvec2 texel = uvec2(ivec2(at.texel) + way * ivec2(i & 1, i >> 1));
+        uint color, priority;
+        bool calc;
+        if (i != 0 && share > 0.004 && all(lessThan(texel, at.limit))) {
+            bool drawn;
+            if (((texel ^ at.texel) & uvec2(~7u)) == uvec2(0u)) {   // the same cell: nothing to look up again
+                gCell = at.cell;
+                drawn = cellPixel(n, texel & (uvec2(at.cell.width, at.cell.height) - 1u), color, priority, calc);
+            } else {
+                drawn = backgroundPixel(n, texel, color, priority, calc);
+            }
+            if (drawn && priority == middle.priority && calc == middle.calc) one = vec3(unpack(color));
+        }
+        sum += share * one;
+    }
+    gFixed = false;
+    gRbg1 = false;
+    return pack(ivec3(sum + 0.5));
 }
 
 // ---- Windows --------------------------------------------------------------------------------
@@ -614,17 +740,6 @@ uint colorOffset(uint color, uint source)
     return 0xff000000u | (result.r << 16) | (result.g << 8) | result.b;
 }
 
-ivec3 unpack(uint color)
-{
-    return ivec3((uvec3(color) >> uvec3(16, 8, 0)) & 255u);
-}
-
-uint pack(ivec3 c)
-{
-    uvec3 u = uvec3(clamp(c, ivec3(0), ivec3(255)));
-    return 0xff000000u | (u.r << 16) | (u.g << 8) | u.b;
-}
-
 // ---- Sprites ------------------------------------------------------------------------------------
 
 struct Sprite {
@@ -699,12 +814,6 @@ Sprite fetchSprite(uvec2 p)
 
 const uint LAYER_SPRITE = 0u, LAYER_RBG0 = 1u, LAYER_NBG0 = 2u, LAYER_BACK = 6u, LAYER_LINE = 7u;
 
-struct LayerPixel {
-    uint rgb;
-    uint priority;   // 0: transparent
-    bool calc;       // this dot takes part in colour calculation (BG layers)
-};
-
 // CCCTL enable bit, LNCLEN bit and colour-offset/shadow bit of a layer.
 uint calcBit(uint layer)  { return layer == LAYER_SPRITE ? 6u : layer == LAYER_RBG0 ? 4u : layer - LAYER_NBG0; }
 uint lineBit(uint layer)  { return layer == LAYER_SPRITE ? 5u : layer == LAYER_RBG0 ? 4u : layer - LAYER_NBG0; }
@@ -766,6 +875,14 @@ ivec3 gradationColor(uint screen, uvec2 p)
     return ((c0 + c1 >> 1) + c2) >> 1;
 }
 
+// A sprite that mixes with nothing hides the backgrounds that cannot rise above it: no need to look at them.
+bool hidden(uint n, uint cover)
+{
+    uint highest = layerPriority(n);
+    if (((reg(0xeau) >> (n * 2u)) & 3u) != 0u) highest |= 1u;   // the special priority function sets the low bit
+    return highest <= cover;
+}
+
 void main()
 {
     uvec2 dot = gl_GlobalInvocationID.xy, p = dot / SCALE;
@@ -804,6 +921,9 @@ void main()
         layers[0] = LayerPixel(sp.rgb, sp.priority, true);
         if (sp.shadow) layers[0].priority = 0u;   // normal shadow only darkens
     }
+    Place places[6];
+    for (uint i = 0u; i < 6u; ++i) places[i].mixed = false;
+    uint cover = layers[0].priority != 0u && !calcAllowed(LAYER_SPRITE, sp) ? layers[0].priority : 0u;
     bool rotLineValid = false;
     uint rotLine = 0u;
     uint rotLineLayer = LAYER_RBG0;
@@ -815,22 +935,21 @@ void main()
     uint rn = rb == 0u ? 4u : 0u;
     uint rlayer = rb == 0u ? LAYER_RBG0 : LAYER_NBG0;
     gRbg1 = rb == 1u;
-    if ((reg(0x20u) & (rb == 0u ? 0x10u : 0x20u)) != 0u && !windowHit(windowControl(rlayer), p, true)) {
+    if ((reg(0x20u) & (rb == 0u ? 0x10u : 0x20u)) != 0u && !hidden(rn, cover) && !windowHit(windowControl(rlayer), p, true)) {
         uint rpmd = rb == 0u ? reg(0xb0u) & 3u : 1u;
         uint sel = rpmd == 1u ? 1u : 0u;
         if (rpmd == 3u && windowHit(reg(0xd6u) & 255u, p, false)) sel = 1u;
         ivec2 pos;
-        int xp;
         uint lineData;
         bool lineValid;
-        bool ok = rotationCoords(sel, mosaicPos(rn, p), pos, xp, lineValid, lineData);
+        bool ok = rotationPlace(sel, mosaicPos(rn, p), pos, lineValid, lineData);
         if (!ok && rpmd == 2u) {
             sel = 1u;
-            ok = rotationCoords(sel, mosaicPos(rn, p), pos, xp, lineValid, lineData);
+            ok = rotationPlace(sel, mosaicPos(rn, p), pos, lineValid, lineData);
         }
         if (ok) {
             gRotSel = sel;
-            gRotPos = uvec2(pos);
+            gRotPos = uvec2(pos >> 10);
             uint over = (reg(0x3au) >> (10u + sel * 4u)) & 3u;
             bool bitmap = (reg(0x2au) & 0x200u) != 0u;
             uvec2 limit;
@@ -844,6 +963,7 @@ void main()
             bool calc;
             if (draw && backgroundPixel(rn, p, color, priority, calc)) {
                 layers[rlayer] = LayerPixel(color, priority, calc);
+                places[rlayer] = Place(gTexel, gInside, over == 0u ? uvec2(0xffffffffu) : limit, !gSharp && (inside || over == 0u), sel, gCell);
                 if (lineValid) {
                     uint table = reg(0xa8u);
                     uint address = (((table & 7u) << 16) | reg(0xaau)) * 2u + ((table & 0x8000u) != 0u ? line * 2u : 0u);
@@ -858,11 +978,13 @@ void main()
     }
     gRbg1 = false;
     for (uint n = 0u; n < 4u; ++n) {
-        if ((reg(0x20u) & (1u << n)) == 0u || (n == 0u && (reg(0x20u) & 0x20u) != 0u) || windowHit(windowControl(LAYER_NBG0 + n), p, true)) continue;
+        if ((reg(0x20u) & (1u << n)) == 0u || (n == 0u && (reg(0x20u) & 0x20u) != 0u) || hidden(n, cover) || windowHit(windowControl(LAYER_NBG0 + n), p, true)) continue;
         uint color, priority;
         bool calc;
-        if (backgroundPixel(n, mosaicPos(n, p), color, priority, calc))
+        if (backgroundPixel(n, mosaicPos(n, p), color, priority, calc)) {
             layers[LAYER_NBG0 + n] = LayerPixel(color, priority, calc);
+            places[LAYER_NBG0 + n] = Place(gTexel, gInside, uvec2(0xffffffffu), !gSharp, 0u, gCell);
+        }
     }
 
     // The three topmost opaque layers: higher priority first, lower layer index on ties.
@@ -897,6 +1019,15 @@ void main()
     bool topCalc = false;
     if (!calcWindow && calcAllowed(top, sp))
         topCalc = top == LAYER_SPRITE || top == LAYER_BACK || layers[top].calc;
+
+    if (SCALE > 1u && FILTER != 0u) {
+        for (uint i = 0u; i < (topCalc ? 2u : 1u); ++i) {
+            uint layer = stack[i];
+            if (layer == LAYER_SPRITE || layer >= LAYER_BACK || !places[layer].mixed) continue;
+            colors[layer] = filtered(layer == LAYER_RBG0 ? 4u : layer - LAYER_NBG0, layer == LAYER_NBG0 && (reg(0x20u) & 0x20u) != 0u,
+                                     places[layer], layers[layer]);
+        }
+    }
 
     ivec3 out0 = unpack(colors[top]);
     if (topCalc) {

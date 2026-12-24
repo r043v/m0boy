@@ -272,7 +272,7 @@ mesures dispersées) : ×2 3,91 → 3,57 ms, ×3 7,34 → 6,44 ms, ×5 9,78 → 
 |---|---|---|
 | `SATURN_SCALE` | `auto` | de ×1 à ×8, selon ce que la scène coûte au GPU |
 | `SATURN_WIDE` | `window` | les marges prennent la forme du bureau |
-| `SATURN_FILTER` | `1` | les textures du VDP1 sont mélangées entre texels voisins |
+| `SATURN_FILTER` | `1` | les textures du VDP1 et les fonds du VDP2 sont mélangés entre texels voisins |
 | `SATURN_SMOOTH` | `1` | 60 images par seconde, une trame de latence (`SATURN_SMOOTH=0` pour s'en passer) |
 | `SATURN_UPSCALE` | `1` | l'image est agrandie à la taille de la fenêtre le long de ses contours |
 
@@ -289,7 +289,18 @@ mesures dispersées) : ×2 3,91 → 3,57 ms, ×3 7,34 → 6,44 ms, ×5 9,78 → 
   est agrandie et tient dans la fenêtre ; sinon la copie simple d'avant revient.
 - L'état de la machine et les pixels que le SH‑2 relit ne changent pas.
 - **Test** : `saturn_vdp1_gpu_quality` change de facteur à chaque image, avec filtre, image large et images intermédiaires.
-- Reste à faire : les fonds du VDP2 ne sont pas filtrés entre texels ; les sommets du VDP1 restent sur la grille de la console.
+- **Fonds filtrés** (`filtered()`, `vdp2.comp`) : chaque plan visible mélange ses quatre texels les plus proches, NBG et RBG. Un texel
+  transparent, d'une autre priorité ou d'un autre calcul de couleur garde la couleur du centre : les contours ne bougent pas.
+  Une mosaïque reste carrée. Un plan tourné est aussi interpolé entre deux lignes. Seuls les plans affichés, un ou deux par point,
+  sont filtrés.
+- **Fonds moins chers** : les accès VRAM se comptent bit à bit et non créneau par créneau, et un plan qui ne peut pas dépasser le sprite
+  posé dessus n'est plus lu. NiGHTS, 3 000 trames, ×3, Radeon intégrée, présentation par trame, trois essais, machine chargée :
+  6,5 / 6,9 / 7,6 ms avant, 8,8 / 6,8 / 6,6 ms avec le filtre. L'écart se perd dans la dispersion.
+- **Test** : `saturn_vdp2_gpu` compose des scènes aléatoires (plans, cases, bitmaps, zooms, tables de lignes, rotation, fenêtres,
+  décalages de couleur) avec le tracé logiciel et avec Vulkan : aucun pixel ne diffère. Il a fait corriger le tracé logiciel,
+  qui bornait le zoom à 3,99 et l'ignorait pour les fonds à cases. Le tracé logiciel reste plus simple que Vulkan :
+  ni mosaïque, ni mélange par taux, ni priorité spéciale, ni ombre. `saturn_vdp2_gpu_test N 1 hash` compare deux versions du shader.
+- Reste à faire : les sommets du VDP1 restent sur la grille de la console.
 
 Mesures (NiGHTS, fenêtre cachée de 640 × 480 sans limiteur, Radeon intégrée, observations de l'outil) :
 

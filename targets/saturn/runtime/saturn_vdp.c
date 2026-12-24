@@ -1099,14 +1099,14 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
         b->vcs = (sc & 1) && !(reg(s, 0x22) & (1u << n));
         b->vcs_table = ((((reg(s, 0x9c) & 7) << 16) | (reg(s, 0x9e) & 0xfffe)) & 0x3fffeu) * 2;
     }
-    if (n < 2 && (b->bitmap || (b->line_control & 0x0e))) {
+    if (n < 2) {
         // ZMXIN0/ZMYIN0 (and NBG1's ZMXIN1/ZMYIN1), read like the scroll: 21-bit window over two 16-bit registers.
         // Values below 0x100 sample the bitmap faster than one pixel per screen pixel, i.e. enlarge it:
         // Clockwork Knight's FMV (ZMXIN0 = 230) stretches its 288-px rasters to 288 * 256/230 = 320.7 px.
         const unsigned zmx = n == 0 ? reg(s, 0x78) << 8 | (reg(s, 0x7a) >> 8) : reg(s, 0x88) << 8 | (reg(s, 0x8a) >> 8);
         const unsigned zmy = n == 0 ? reg(s, 0x7c) << 8 | (reg(s, 0x7e) >> 8) : reg(s, 0x8c) << 8 | (reg(s, 0x8e) >> 8);
-        b->zmx = zmx ? zmx & 0x3ff : 0x100;
-        b->zmy = zmy ? zmy & 0x3ff : 0x100;
+        b->zmx = zmx & 0x7ff ? zmx & 0x7ff : 0x100;   // 3 integer bits: up to 7.99
+        b->zmy = zmy & 0x7ff ? zmy & 0x7ff : 0x100;
     } else {
         b->zmx = 0x100; b->zmy = 0x100;
     }
