@@ -323,7 +323,7 @@ typedef struct {
     uint64_t whole, up, down;          /* the plain step of the three, a sum of signed lanes; the carry's direction */
 } V1Light;
 
-static inline V1Light v1_light_start(const V1Ramp ramp[3])
+static inline __attribute__((always_inline)) V1Light v1_light_start(const V1Ramp ramp[3])
 {
     V1Light l = {0};
     for (unsigned k = 0; k < 3; k++) {
@@ -348,7 +348,7 @@ static inline void v1_light_step(V1Light *l)
 }
 
 /* v1_gouraud with the shade of the ramps */
-static inline unsigned v1_light_apply(const V1Light *l, unsigned color)
+static inline __attribute__((always_inline)) unsigned v1_light_apply(const V1Light *l, unsigned color)
 {
     const uint64_t c = color & 0x7fffu;
     const uint64_t sum = ((c | c << 11 | c << 22) & 31u * V1_LANES) + l->shade;
@@ -574,6 +574,32 @@ static void v1_shape(V1 *v, const int *p, unsigned corners, unsigned kind, unsig
     v->device->shape(v->device->user, v->buffer, w);
 }
 
+/* The four corners inside the clip: every row is. */
+static int v1_all_inside(const V1 *v, const int p[8], unsigned pmod)
+{
+    int x0 = 0, y0 = 0, x1 = v->sys_x, y1 = v->sys_y;
+    if ((pmod & 0x600) == 0x400) { x0 = imax(x0, v->usr_x0); y0 = imax(y0, v->usr_y0); x1 = v->usr_x1 < x1 ? v->usr_x1 : x1; y1 = v->usr_y1 < y1 ? v->usr_y1 : y1; }
+    int in = 1;
+    for (unsigned i = 0; i < 8; i += 2) in &= (p[i] >= x0) & (p[i] <= x1) & (p[i + 1] >= y0) & (p[i + 1] <= y1);
+    return in;
+}
+
+/* The pixels stepped over by the rows of such a quad: a row makes its major steps, and squeezes past a pixel at each minor one. */
+static unsigned v1_rows_stepped(const V1Edge walk[2], const int p[8], int extent)
+{
+    const unsigned rows = (unsigned)extent + 1u;
+    if (p[6] - p[0] == p[4] - p[2] && p[7] - p[1] == p[5] - p[3])            /* parallel edges move together */
+        return rows * (unsigned)(iabs(p[2] - p[0]) + iabs(p[3] - p[1]) + 1);
+    V1Edge a = walk[0], b = walk[1];
+    unsigned stepped = rows + (unsigned)(iabs(b.x - a.x) + iabs(b.y - a.y));
+    for (int i = 0; i < extent; i++) {
+        v1_edge_step(&a);
+        v1_edge_step(&b);
+        stepped += (unsigned)(iabs(b.x - a.x) + iabs(b.y - a.y));
+    }
+    return stepped;
+}
+
 static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, int textured, unsigned grda)
 {
     if (v->device) { v1_shape(v, p, 4, textured ? SATURN_VDP1_TEXTURED : SATURN_VDP1_PLAIN, ctrl, pmod, colr, src, tw, th, grda); return; }
@@ -594,6 +620,10 @@ static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigne
     v1_edge_init(&edge_walk[0], p[0], p[1], p[6], p[7], extent);
     v1_edge_init(&edge_walk[1], p[2], p[3], p[4], p[5], extent);
     const int length[2] = {len0, len1};
+    if (!v->fb && (!textured || pmod & 0x80) && v1_all_inside(v, p, pmod)) {   // the time alone, and no texture stops a row
+        v->cost += v1_rows_stepped(edge_walk, p, extent) * per_pixel + (unsigned)(extent + 1) * per_row;
+        return;
+    }
     V1Ramp side[2][3], column = {0};     // the shade along each edge, the texture row
     if (gouraud) for (int k = 0; k < 2; k++) for (unsigned c = 0; c < 3; c++)
         side[k][c] = v1_ramp_start((shade[k] >> 5 * c) & 31, (shade[3-k] >> 5 * c) & 31, length[k] + 1);

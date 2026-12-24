@@ -458,11 +458,9 @@ static inline uint8_t *port_scratch(Saturn *s, uint32_t addr, unsigned width)
     return &s->sh->cache.set[addr >> 4 & 63u].data[addr >> 10 & 3u][addr & 15u];
 }
 
-uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
+static __attribute__((noinline)) uint32_t port_read_device(Saturn *s, uint32_t addr, unsigned width)
 {
     port_n.slow_reads++;
-    const uint8_t *scratch = port_scratch(s, addr, width);
-    if (scratch) return port_big(scratch, width);
     if (port_divider(s, addr, width)) {
         s->port.left--;                    /* onchip_read_charge */
         s->sh->cpu.addr_err_pending = 0;
@@ -488,11 +486,16 @@ uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
     return v;
 }
 
-void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
+/* The scratch memory answers most of what the generated code does not reach itself: kept apart, it saves no register. */
+uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width)
+{
+    const uint8_t *scratch = port_scratch(s, addr, width);
+    return P_LIKELY(scratch != NULL) ? port_big(scratch, width) : port_read_device(s, addr, width);
+}
+
+static __attribute__((noinline)) void port_write_device(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
 {
     port_n.slow_writes++;
-    uint8_t *scratch = port_scratch(s, addr, width);
-    if (scratch) { port_put(scratch, width, value); return; }
     if (port_divider(s, addr, width)) {
         const uint32_t reg = addr & 0x1fu;
         port_put(s->sh->onchip + (addr - 0xfffffe00u), 4, value);
@@ -523,6 +526,13 @@ void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     s->extra_cycles = 0;
     s->sh->cpu.addr_err_pending = 0;
     if (s->bus_halt || P_IRQ || s->port.kick) port_break(s);
+}
+
+void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
+{
+    uint8_t *scratch = port_scratch(s, addr, width);
+    if (P_LIKELY(scratch != NULL)) port_put(scratch, width, value);
+    else port_write_device(s, addr, width, value);
 }
 
 /* ---- the interpreter: what no region covers ---------------------------------------------------------------------- */
