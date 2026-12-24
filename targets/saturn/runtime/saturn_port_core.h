@@ -552,7 +552,10 @@ static void port_interp(Saturn *s)
         const uint32_t key = saturn_bus_address(pc);
         if ((key < 0x80000u || (key >= 0x060006b0u && key <= 0x0600082cu)) && saturn_hle_service_at(s, pc)) {
             port_sync(s);
-            if (saturn_hle_dispatch(s, pc)) return;   /* it ticked the devices itself */
+            if (saturn_hle_dispatch(s, pc)) {        /* it ticked the devices itself */
+                if (c->pc == pc) port_break(s);      /* it waits: the frame may be over, and the slave has its share */
+                return;
+            }
         }
     }
     if (port_miss) port_missed(s, pc);   /* a service of the HLE is not code to translate */
