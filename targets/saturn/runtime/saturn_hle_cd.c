@@ -126,12 +126,15 @@ static int issue_cd_command(Saturn *s, uint16_t cr1, uint16_t cr2, uint16_t cr3,
 #define HIRQ_FILE_DONE 0x0200u
 #define WORK_IP_SKIP 0x06000278u     /* sectors skipped in front of the system area being looked for */
 #define WORK_IP_SHORT 0x0600027cu    /* the last read was not of the expected size */
-#define WORK_IP_STATE 0x060003a0u    /* 16 bits: 0 = the disc is being recognised, 1 = the sectors are coming */
 #define IP_BUFFER 0x06002000u
 #define FIRST_FILE 2u                /* entries 0 and 1 of a directory are itself and its parent */
 
 enum { CD_NO_DISC = -2, CD_NO_DATA_TRACK = -3, CD_NOT_SATURN = -51, CD_BAD_SKIP = -53, CD_NO_FILE = -75, CD_NO_FILE_INFO = -77,
        CD_FILE_SHORT = -78, CD_BAD_DEST = -79, CD_NO_MPEG_CARD = -31, CD_NO_MPEG_ROM = -92 };
+
+/* 16 bits: 0 = the disc is being recognised, 1 = the sectors are coming.  It is the word of $06000380-$060003A0 that the
+   interrupt masks leave free: they start one word later on a Japanese console. */
+static uint32_t ip_state(const Saturn *s) { return s->hle->profile->area == 'J' ? 0x06000380u : 0x060003a0u; }
 
 static int answer(Saturn *s, int32_t value)
 {
@@ -275,17 +278,17 @@ static int32_t ip_read(Saturn *s, uint32_t dest, uint32_t skip)
 {
     if (skip > 14u) return CD_BAD_SKIP;
     const unsigned count = 16u - skip;
-    if (!saturn_bus_read(s, WORK_IP_STATE, 2)) {
+    if (!saturn_bus_read(s, ip_state(s), 2)) {
         const int32_t r = disc_auth_poll(s);
         if (r != 1) return r;
         cd_reset(s, 0);
         cd_command(s, 0, 0x3000, 0, 0, 0);
         cd_command(s, 0, 0x1080, (uint16_t)(150u + skip), 0x0080, (uint16_t)count);
-        saturn_bus_write(s, WORK_IP_STATE, 2, 1);
+        saturn_bus_write(s, ip_state(s), 2, 1);
         return 0;
     }
     if (cd_buffered(s) < count) return 0;
-    saturn_bus_write(s, WORK_IP_STATE, 2, 0);
+    saturn_bus_write(s, ip_state(s), 2, 0);
     return cd_take(s, count, dest, count * 2048u) ? (int32_t)(count * 2048u) : -1;
 }
 
@@ -294,7 +297,7 @@ int saturn_hle_cd_ip_start(Saturn *s, SaturnHle *h)
     (void)h;
     saturn_bus_write(s, WORK_IP_SKIP, 4, 0);
     saturn_bus_write(s, WORK_IP_SHORT, 4, 0);
-    saturn_bus_write(s, WORK_IP_STATE, 2, 0);
+    saturn_bus_write(s, ip_state(s), 2, 0);
     if (cd_no_disc(cd_drive(s))) return answer(s, CD_NO_DISC);
     cd_reset(s, 1);
     return answer(s, disc_auth_start(s));
