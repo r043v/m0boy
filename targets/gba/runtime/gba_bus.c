@@ -287,7 +287,7 @@ static void dma_transfer(GbaBus *g, unsigned i)
 /* A channel interrupts those of a higher number between two transfers. */
 static void dma_run(GbaBus *g)
 {
-    unsigned ready, credit = g->credit;
+    unsigned ready, credit = g->credit, sequential = g->sequential, reading = g->prefetch_on;
     if (!g->dma_pending) return;
     g->credit = 0; /* it hides the waits of the program, never a transfer */
     while ((ready = g->dma_pending & ((1u << g->dma_level) - 1))) {
@@ -301,6 +301,10 @@ static void dma_run(GbaBus *g)
         g->dma_level = level;
     }
     g->credit = credit;
+    if (GBA_RARE(g->prefetch_mgba)) { /* mGBA resumes the burst of the program */
+        g->sequential = sequential;
+        g->prefetch_on = reading;
+    }
     g->dma_end = g->now;
 }
 
@@ -694,6 +698,20 @@ static void prefetch_stop(GbaBus *g)
     if (count < 8 && left == duty - 1) gba_advance(g, 1);
 }
 
+unsigned gba_running(const GbaBus *g)
+{
+    const uint8_t *p = plain(g, g->last_fetch, g->fetch_size);
+    if (!p) return GBA_OTHER;
+    uint32_t word = gba_load(p, g->fetch_size);
+    if (g->fetch_size == 2) {
+        Armv4tThumb t = armv4t_thumb((uint16_t)word);
+        return t.op == T4_LSL_REG || t.op == T4_LSR_REG || t.op == T4_ASR_REG || t.op == T4_ROR
+             ? GBA_SHIFT : t.op == T4_LDM ? GBA_LOAD_BLOCK : GBA_OTHER;
+    }
+    Armv4tArm t = armv4t_arm(word);
+    return t.op <= A4_MVN && t.rs != A4_NONE ? GBA_SHIFT : t.op == A4_LDM ? GBA_LOAD_BLOCK : GBA_OTHER;
+}
+
 /* While a line is drawn, the screen has its own cycles on the background part
    of the video memory. An access waits for the next free one. Over 32 cycles
    a text layer takes five, an affine one half of them, a bitmap one in four.
@@ -779,8 +797,14 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
     case 8: case 9: case 10: case 11: case 12: case 13: {
         uint32_t offset = a & 0x1ffffff;
         prefetch_stop(g);
-        gba_advance(g, g->cost[region][size >> 2]
-                              [(flags & A4_SEQUENTIAL) && (a & 0x1ffff)]);
+        unsigned cycles = g->cost[region][size >> 2][(flags & A4_SEQUENTIAL) && (a & 0x1ffff)];
+        /* mGBA forgets twice the start of the burst of a block. */
+        if (GBA_RARE(g->prefetch_mgba) && !(flags & (A4_SEQUENTIAL | A4_WRITE)) &&
+            g->dma_level == 4 && gba_running(g) == GBA_LOAD_BLOCK) {
+            unsigned start = 2u * (g->cost[region][0][0] - g->cost[region][0][1]);
+            cycles = cycles > start ? cycles - start : 0;
+        }
+        gba_advance(g, cycles);
         if (gba_eeprom_selected(g, a)) {
             if (write) gba_eeprom_write(g, *value & 1);
             else *value = gba_eeprom_read(g);

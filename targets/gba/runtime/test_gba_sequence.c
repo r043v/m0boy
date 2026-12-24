@@ -43,6 +43,7 @@ static int transfer(void)
     CHECK(gba_init(&g, NULL, 0, rom, sizeof rom));
     g.prefetch_mgba = 1;
     g.credit = 5;
+    g.sequential = g.prefetch_on = 1;
     g.dma[3].read = 0x03000000;
     g.dma[3].write = 0x03000100;
     g.dma[3].left = g.dma[3].count = 4;
@@ -51,7 +52,7 @@ static int transfer(void)
     unsigned start = gba_line_cycle(&g);
     gba_events(&g);
     CHECK(gba_line_cycle(&g) - start == 1 + 4 * 2 + 1);
-    CHECK(g.credit == 5);
+    CHECK(g.credit == 5 && g.sequential && g.prefetch_on);
     return 0;
 }
 
@@ -78,6 +79,8 @@ int main(void)
     CHECK(!measure(0, 0xe59d2000, 0x4014, 4));
     CHECK(!measure(1, 0x9a00, 0x4014, 2));
     CHECK(!measure(1, 0x4348, 0x4014, 2));
-    CHECK(!measure(0, 0xe8bd3ffc, 0x4014, 4 + 13 - 9)); /* twelve words */
+    CHECK(!measure(0, 0xe8bd1ffc, 0x4014, 4));     /* eleven words */
+    CHECK(!measure(1, 0x4088, 0x4014, 2 + 1));     /* a shift by a register pays its cycle */
+    CHECK(!measure(1, 0x4088, 0x0014, 2 + 1));
     return 0;
 }

@@ -110,10 +110,15 @@ BizHawk compte autrement deux durées, dont ses films dépendent :
 
 - la prélecture de la cartouche. La console n'avance que d'un demi-mot par
   attente et un saut perd ce qui était lu ; mGBA déduit d'avance cette lecture
-  de l'attente de l'accès, sauf pendant un DMA. `--mgba-prefetch 1` reproduit ce
+  de l'attente de l'accès, sauf pendant un DMA ou un décalage par registre, et
+  reprend sa lecture en séquence après un DMA. `--mgba-prefetch 1` reproduit ce
   compte, absent par défaut. Cette version (2.9.1) ne fait pas non plus attendre
   la mémoire vidéo, sauf en mode 2 avec ses deux fonds : l'option la suit ;
 - l'écriture EEPROM, à rejouer avec `--eeprom-cycles 115000`.
+
+Ces règles ont été mesurées par un programme de test chronométrant les mêmes
+instructions sur les deux émulateurs. Deux écarts restent : `swp`, et un `ldm` lu
+dans la cartouche avec huit cycles d'attente.
 
 Ces films commencent par l'animation du BIOS : il faut le BIOS de la console.
 Les 12 000 premières images du film 6214M (Minish Cap) sont alors identiques à

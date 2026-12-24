@@ -92,19 +92,22 @@ static inline unsigned gba_prefetch(GbaBus *g, uint32_t a, unsigned size, unsign
     return cycles;
 }
 
+/* The kind of the instruction being executed, for the count below. */
+enum { GBA_OTHER, GBA_SHIFT, GBA_LOAD_BLOCK };
+unsigned gba_running(const GbaBus *);
+
 /* The other count: every fetch is paid in full, and the wait of an access or
    of an internal cycle disappears as long as the halfwords read meanwhile fit
-   in the buffer, whether the program uses them or jumps away. It is too short
-   after a jump, by up to a few cycles. */
+   in the buffer, whether the program uses them or jumps away. */
 static inline unsigned gba_prefetch_credit(GbaBus *g, uint32_t a, unsigned size, unsigned seq)
 {
-    unsigned wait = g->cost[a >> 24][0][1] - 1u, ahead = g->credit_end - a;
+    unsigned ahead = g->credit_end - a;
     seq = seq || (g->prefetch_on && a == g->prefetch_head);
     g->prefetch_on = 1;
     g->prefetch_head = a + size;
     g->credit_used = ahead < 16 ? ahead >> 1 : 0;
     g->credit_spent = 0;
-    g->credit = 1 + (8 - g->credit_used) * wait;
+    g->credit = (8 - g->credit_used) * g->cost[a >> 24][0][1];
     return g->cost[a >> 24][size >> 2][seq];
 }
 
@@ -112,9 +115,9 @@ static inline unsigned gba_prefetch_credit(GbaBus *g, uint32_t a, unsigned size,
 GBA_SHARED unsigned gba_credit_spend(GbaBus *g, unsigned cycles)
 {
     uint32_t a = g->last_fetch + 2 * g->fetch_size;
-    unsigned wait = g->cost[a >> 24 & 15][0][1] - 1u, before = g->credit_spent;
+    unsigned duty = g->cost[a >> 24 & 15][0][1], before = g->credit_spent;
     unsigned spent = g->credit_spent = before + cycles, read = 1;
-    while (read < 8 - g->credit_used && 1 + read * wait < spent) ++read;
+    while (read < 8 - g->credit_used && read * duty < spent) ++read;
     g->credit_end = a + 2 * (read + g->credit_used - 1);
     return spent <= g->credit ? 0 : before >= g->credit ? cycles : spent - g->credit;
 }
@@ -255,6 +258,12 @@ GBA_INLINE unsigned gba_thumb_internal(const Armv4tState *cpu, Armv4tThumb t)
 
 GBA_SHARED void gba_idle_cart(GbaBus *g, unsigned cycles)
 {
+    /* The same count never hides the cycle of a shift by a register,
+       which leaves the burst whole. */
+    if (GBA_RARE(g->prefetch_mgba) && gba_running(g) == GBA_SHIFT) {
+        gba_advance(g, cycles);
+        return;
+    }
     gba_spend(g, cycles);
     /* With Game Pak prefetch off, an idle cycle breaks the ROM burst.
        Loads already broke it on the data transfer. */
