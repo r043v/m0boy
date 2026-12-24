@@ -244,7 +244,7 @@ static void relaunch(Saturn *s, SaturnHle *h)
     memset(&s->cdda, 0, sizeof s->cdda);
     memset(&s->sound_due, 0, sizeof s->sound_due);
     memset(&s->linec, 0, sizeof s->linec);
-    s->bus_halt = s->extra_cycles = 0;
+    s->bus_halt = s->extra_cycles = s->irq_lag = 0;
     s->view.collecting = s->view.valid = 0;
 #define KEEP(field) memcpy(&s->state.field, &was->state.field, sizeof s->state.field)
     KEEP(cycles); KEEP(frame); KEEP(video_phase); KEEP(memory_hash); KEEP(ev_n); KEEP(ev_lost); KEEP(ev);

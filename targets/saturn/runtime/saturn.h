@@ -466,6 +466,7 @@ typedef struct {
     unsigned extra_cycles;            // accumulated by the current instruction, added to its cost
     uint8_t dly_adjust;               // DLYIDIF body runs at the pre-FetchIF timestamp
     uint32_t bus_halt;                // SCU DMA holds the CPU bus: clocks still to pass before the SH-2s resume
+    uint8_t irq_lag;                  // instructions that still run before the end interrupt of such a transfer reaches the master
     uint64_t native_steps;
     uint8_t *code_seen;   // optional host-owned table, indexed by SH-2 word
     uint8_t trace_valid;   // local to one linked WRAM loop, cleared on stores

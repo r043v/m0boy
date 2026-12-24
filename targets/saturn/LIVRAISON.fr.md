@@ -113,6 +113,18 @@ peut le passer au lecteur (`--bios FICHIER`). Son code peut aussi être compilé
 NiGHTS, 3 000 premières trames, instructions hôte, même image finale : 47,6 → 33,6 G avec le BIOS US 1.00a,
 111,4 → 34,1 G avec le BIOS japonais 1.00. Le C généré contient alors du code de Sega : **ne pas le distribuer**.
 
+### Le HLE comparé au vrai BIOS
+
+3 600 trames avec le même relevé de manette, en HLE puis avec le BIOS US 1.00a, sur 12 disques : Clockwork Knight, Sega Rally,
+Iron Chaos, 240p Suite, les deux versions de `bestentry`, Jackycar, `pico8`, la démo Sonic Boss, `telocation`, Utenyaa et
+Sweeper Squad. Aucun ne lit une adresse du BIOS que le HLE ne connaît pas. S'y ajoutent NiGHTS (film complet), R-Type Leo et
+l'introduction de Saturn Bomberman. Le HLE a de l'avance, faute d'écran de démarrage : les images ne se comparent pas trame à
+trame. Écart non expliqué : Jackycar fait tourner le second SH-2 en HLE et pas avec le BIOS, sans effet visible.
+
+Sweeper Squad se figeait. La cause était la machine, pas le HLE : l'interruption de fin d'un DMA du SCU arrivait une
+instruction trop tôt, avant que le jeu n'arme son drapeau « transfert en cours ». Les deux `bestentry`, qui prenaient peu
+d'interruptions même avec le vrai BIOS, avancent depuis dans les deux modes. Test : `saturn_dma_end`.
+
 ## Limites
 
 - Sous Linux, l'exécutable a encore besoin de SDL2, de Vulkan et de libopus, liées dynamiquement.

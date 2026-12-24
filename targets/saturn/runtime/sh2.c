@@ -1892,10 +1892,13 @@ int step_body(Saturn *s, int alternate, const int chained)
     // instruction execute and is taken before the next one.  Snapshot the ready state at the
     // normal capture point (start of a normal instruction) here; DLYIDIF/INTDIS ops override
     // next_pipe below at their own pipeline point.
-    int ready_start = -1;
-    if (!alternate && irq_possible(s)) ready_start = saturn_irq_ready(s);
+    int ready_start = -1, irq = -1;
+    if (!alternate && irq_possible(s)) {
+        if (s->irq_lag && !s->state.in_slave) s->irq_lag = s->sh->irq_pipe = 0;   // see dma_halt: nothing is taken nor captured here
+        else ready_start = saturn_irq_ready(s);
+        if (s->sh->irq_pipe) irq = ready_start;
+    }
     next_pipe = ready_start >= 0;
-    const int irq = alternate || !s->sh->irq_pipe ? -1 : saturn_irq_ready(s);
 
     if (irq >= 0) {
         time_sync(s);   // the interrupt is logged and taken at the exact bus clock
