@@ -95,6 +95,7 @@ struct SaturnVulkan {
         unsigned most;                  // more dots than this would not show in the window; 0 unknown
         VkQueryPool stamps;                        // of the compositions
         int stamped;
+        uint64_t composed[3];                      // DEEPEEL_SAT_VAUDIT: GPU time of the layers, the last enlargement, the copy
     } load;
     // What the screen showed last, for the frames between: how many frames in a row it had the same VDP1 frame buffer.
     struct {
@@ -909,12 +910,15 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         if (wait_started) { v->audit.wait_ns += render_mono_ns() - wait_started; v->audit.wait_n++; }
         v->in_flight = 0;
     }
-    if (v->load.on) {
-        uint64_t at[2];
-        if (v->load.stamped && vkGetQueryPoolResults(v->device, v->load.stamps, 0, 2, sizeof at, at, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-            atomic_fetch_add(&v->load.busy, (uint64_t)((double)(at[1] - at[0]) * v->shapes.stamp_ns));
+    if (v->load.stamps) {
+        uint64_t at[4];
+        if (v->load.stamped && vkGetQueryPoolResults(v->device, v->load.stamps, 0, 4, sizeof at, at, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            const uint64_t spent = (uint64_t)((double)(at[3] - at[0]) * v->shapes.stamp_ns);
+            for (unsigned i = 0; i < 3; i++) v->load.composed[i] += (uint64_t)((double)(at[i + 1] - at[i]) * v->shapes.stamp_ns);
+            atomic_fetch_add(&v->load.busy, spent);
+        }
         v->load.stamped = 0;
-        follow_load(v, state->frame);
+        if (v->load.on) follow_load(v, state->frame);
     }
     int presenting = 0, window = 0;
 #ifdef SATURN_VULKAN_PRESENT
@@ -1008,7 +1012,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     };
     if (vkBeginCommandBuffer(v->command, &begin) != VK_SUCCESS) return 0;
     if (v->load.stamps) {
-        vkCmdResetQueryPool(v->command, v->load.stamps, 0, 2);
+        vkCmdResetQueryPool(v->command, v->load.stamps, 0, 4);
         vkCmdWriteTimestamp(v->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, v->load.stamps, 0);
         v->load.stamped = 1;
     }
@@ -1074,6 +1078,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         vkCmdDispatch(v->command, 10, 28, 1);
         v->rgb_valid = 1;
     }
+    if (v->load.stamps) vkCmdWriteTimestamp(v->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, v->load.stamps, 1);
     int copy_to_present_image = 0;
     int sharp = 0;                  // the picture goes to the window through upscale.comp
 #ifdef SATURN_VULKAN_PRESENT
@@ -1099,6 +1104,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     }
     copy_to_present_image = presenting && display_on && !sharp && !v->present.source_valid;
 #endif
+    if (v->load.stamps) vkCmdWriteTimestamp(v->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, v->load.stamps, 2);
     if (copy_to_present_image || sharp || (v->staging && readback)) {
         const VkMemoryBarrier shader_output = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -1128,7 +1134,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         vkCmdPipelineBarrier(v->command, v->staging ? VK_PIPELINE_STAGE_TRANSFER_BIT : output_stages,
                              VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &readback, 0, NULL, 0, NULL);
     }
-    if (v->load.stamps) vkCmdWriteTimestamp(v->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, v->load.stamps, 1);
+    if (v->load.stamps) vkCmdWriteTimestamp(v->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, v->load.stamps, 3);
     if (vkEndCommandBuffer(v->command) != VK_SUCCESS) return 0;
     VkSubmitInfo submit = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &v->command,

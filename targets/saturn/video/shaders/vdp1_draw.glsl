@@ -43,7 +43,8 @@ uint readByte(uint address)
 
 uint readWord(uint address)
 {
-    return (readByte(address) << 8) | readByte(address + 1u);
+    uint word = memory.words[(address & 0x7ffffu) / 4u] >> ((address & 2u) * 8u);   // always on an even address
+    return (word & 255u) << 8 | (word >> 8 & 255u);
 }
 
 void plot(int x, int y, uint mode, uint color)

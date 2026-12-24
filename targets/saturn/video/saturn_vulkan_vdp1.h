@@ -16,6 +16,7 @@
 #include "saturn_smooth.h"
 
 enum {
+    STAMPS = 8,                                     /* DEEPEEL_SAT_VAUDIT: the times read in a batch */
     BATCHES = 4, BATCH_SHAPES = 2048, BATCH_ENTRIES = 1 << 17, BATCH_ERASES = 4,
     BATCH_CHUNKS = 4096, CHUNK = 16,                /* the rows of the quads, by chunks of one shape */
     BATCH_PAGE = 1024, BATCH_PAGES = VDP1_BYTES / BATCH_PAGE,
@@ -62,7 +63,7 @@ typedef struct {
     int failed;
     VkQueryPool stamps;                             /* DEEPEEL_SAT_VAUDIT: GPU time of each part of the batches */
     float stamp_ns;
-    uint64_t spent[4], total_shapes, total_entries, total_batches;
+    uint64_t spent[STAMPS], total_shapes, total_entries, total_batches;
     SaturnVdp1Device device;
 } Shapes;
 
@@ -153,12 +154,12 @@ static int batch_wait(SaturnVulkan *v, Batch *b)
     if (vkWaitForFences(v->device, 1, &b->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return 0;
     if (b->stamped) {
         Shapes *d = &v->shapes;
-        uint64_t at[5];
+        uint64_t at[STAMPS];
         b->stamped = 0;
-        if (vkGetQueryPoolResults(v->device, d->stamps, (uint32_t)(b - d->batches) * 5, 5, sizeof at, at, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+        if (vkGetQueryPoolResults(v->device, d->stamps, (uint32_t)(b - d->batches) * STAMPS, STAMPS, sizeof at, at, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
             {
-            for (unsigned i = 0; i < 4; i++) d->spent[i] += (uint64_t)((float)(at[i + 1] - at[i]) * d->stamp_ns);
-            atomic_fetch_add(&v->load.busy, (uint64_t)((double)(at[4] - at[0]) * d->stamp_ns));
+            for (unsigned i = 0; i + 1 < STAMPS; i++) d->spent[i] += (uint64_t)((float)(at[i + 1] - at[i]) * d->stamp_ns);
+            atomic_fetch_add(&v->load.busy, (uint64_t)((double)(at[STAMPS - 1] - at[0]) * d->stamp_ns));
         }
     }
     return 1;
@@ -265,7 +266,7 @@ static void batch_between(SaturnVulkan *v, uint8_t *bytes)
 
 static void batch_stamp(Shapes *d, Batch *b, uint32_t n)
 {
-    if (d->stamps) vkCmdWriteTimestamp(b->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, d->stamps, (uint32_t)(b - d->batches) * 5 + n);
+    if (d->stamps) vkCmdWriteTimestamp(b->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, d->stamps, (uint32_t)(b - d->batches) * STAMPS + n);
 }
 
 enum { PIXELS_NONE, PIXELS_STORE, PIXELS_LOAD };
@@ -284,7 +285,7 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
     if (vkResetCommandPool(v->device, b->pool, 0) != VK_SUCCESS || vkResetFences(v->device, 1, &b->fence) != VK_SUCCESS ||
         vkBeginCommandBuffer(b->command, &begin) != VK_SUCCESS) return 0;
     queue_barrier(b->command);
-    if (d->stamps) vkCmdResetQueryPool(b->command, d->stamps, d->current * 5, 5);
+    if (d->stamps) vkCmdResetQueryPool(b->command, d->stamps, d->current * STAMPS, STAMPS);
     b->stamped = d->stamps != VK_NULL_HANDLE;
     d->total_batches++; d->total_shapes += d->shapes; d->total_entries += d->entries;
     batch_stamp(d, b, 0);
@@ -334,17 +335,20 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
         const uint32_t push[4] = { (1u + d->target) * SPRITE_BYTES / 4, LOCAL_LISTS / 4, (LOCAL_LISTS + BATCH_BLOCKS_AT) / 4, LOCAL_QUADS / 4 };
         const uint32_t rows[4] = { LOCAL_LISTS / 4, (LOCAL_LISTS + BATCH_CHUNKS_AT) / 4, LOCAL_QUADS / 4, d->chunks };
         if (d->chunks) dispatch(v, b->command, v->vdp1_rows, rows, (d->chunks * CHUNK + 63) / 64, 1);
+        batch_stamp(d, b, 3);
         dispatch(v, b->command, v->vdp1_shapes, push, 8, 32);
-    }
+    } else batch_stamp(d, b, 3);
+    batch_stamp(d, b, 4);
     if (is_large(v) && (d->erases || d->shapes)) large_draw(v, b, 0);
+    batch_stamp(d, b, 5);
     if (v->smooth && (d->erases || d->shapes)) large_draw(v, b, 1);
-    batch_stamp(d, b, 3);
+    batch_stamp(d, b, 6);
     if (pixels == PIXELS_LOAD) {
         const VkBufferCopy copy = { slot, base + BATCH_PIXELS_AT, SPRITE_BYTES };
         vkCmdCopyBuffer(b->command, v->buffer, d->buffer, 1, &copy);
         queue_barrier(b->command);
     }
-    batch_stamp(d, b, 4);
+    batch_stamp(d, b, 7);
     const VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &b->command };
     if (vkEndCommandBuffer(b->command) != VK_SUCCESS || !queue_submit(v, &submit, b->fence)) return 0;
     b->in_flight = 1;
@@ -483,9 +487,9 @@ static int open_batches(SaturnVulkan *v, uint32_t family)
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(v->physical, &properties);
     d->stamp_ns = properties.limits.timestampPeriod;
-    const VkQueryPoolCreateInfo stamps = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = BATCHES * 5 };
+    const VkQueryPoolCreateInfo stamps = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = BATCHES * STAMPS };
     if ((v->load.on || getenv("DEEPEEL_SAT_VAUDIT")) && properties.limits.timestampComputeAndGraphics) vkCreateQueryPool(v->device, &stamps, NULL, &d->stamps);
-    if (v->load.on && properties.limits.timestampComputeAndGraphics) vkCreateQueryPool(v->device, &stamps, NULL, &v->load.stamps);
+    if ((v->load.on || getenv("DEEPEEL_SAT_VAUDIT")) && properties.limits.timestampComputeAndGraphics) vkCreateQueryPool(v->device, &stamps, NULL, &v->load.stamps);
     return 1;
 }
 
@@ -507,9 +511,10 @@ static void close_batches(SaturnVulkan *v)
 {
     Shapes *d = &v->shapes;
     if (d->stamps && getenv("DEEPEEL_SAT_VAUDIT"))
-        fprintf(stderr, "audit vulkan vdp1: batches=%llu shapes=%llu entries=%llu gpu copy=%.1fms erase=%.1fms draw=%.1fms readback=%.1fms\n",
+        fprintf(stderr, "audit vulkan vdp1: batches=%llu shapes=%llu entries=%llu gpu copy=%.1fms erase=%.1fms rows=%.1fms draw=%.1fms enlarged=%.1fms between=%.1fms readback=%.1fms; layers=%.1fms last=%.1fms copy=%.1fms\n",
                 (unsigned long long)d->total_batches, (unsigned long long)d->total_shapes, (unsigned long long)d->total_entries,
-                (double)d->spent[0] / 1e6, (double)d->spent[1] / 1e6, (double)d->spent[2] / 1e6, (double)d->spent[3] / 1e6);
+                (double)d->spent[0] / 1e6, (double)d->spent[1] / 1e6, (double)d->spent[2] / 1e6, (double)d->spent[3] / 1e6,
+                (double)d->spent[4] / 1e6, (double)d->spent[5] / 1e6, (double)d->spent[6] / 1e6, (double)v->load.composed[0] / 1e6, (double)v->load.composed[1] / 1e6, (double)v->load.composed[2] / 1e6);
     vkDestroyQueryPool(v->device, d->stamps, NULL);
     for (unsigned i = 0; i < BATCHES; i++) {
         vkDestroyFence(v->device, d->batches[i].fence, NULL);

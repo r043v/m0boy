@@ -363,3 +363,27 @@ Un jeu déjà à 60 images par seconde n'est pas touché.
 
 NiGHTS, 6 000 trames du film, Radeon intégrée, sans limiteur : 44 s en ×2, 16:9 et `SATURN_SMOOTH=1` (137 images par
 seconde) ; état du jeu identique à l'octet, trame par trame, à celui de la fenêtre ordinaire.
+
+## Coût GPU des fonds (24 décembre 2026)
+
+`DEEPEEL_SAT_VAUDIT=1` sépare maintenant le temps GPU par poste : effacement, lignes, dessin natif, dessin agrandi, image
+intermédiaire, relecture, puis `layers` (fonds VDP2), `last` (dernier agrandissement) et `copy`.
+
+NiGHTS, 3 000 trames, fenêtre 1920 × 1080, qualité max, ×3, Radeon intégrée (RADV Rembrandt), poste `layers` :
+
+| Essai | ms par trame |
+|---|---|
+| complet | 3,0 |
+| sans mélange avec les texels voisins (`filtered`) | 1,8 |
+| sans ligne intermédiaire de rotation | 2,6 |
+| fond en rotation seul | 1,3 |
+| sans aucun fond | 0,3 |
+
+- `vdp2.comp` n'a plus qu'un exemplaire de chaque grande fonction, et ne dessine plus un fond qui serait caché. Le code est
+  plus court d'environ un tiers, mais le gain mesuré est faible à ×3 (environ 2 %) et nul à ×6 : la taille du code n'était pas la cause.
+  Images identiques à l'ancien shader sur 39 instants de NiGHTS (natif, agrandi, logiciel).
+- Seules les pages modifiées sont envoyées au GPU, mais chaque point agrandi refait toute la recherche (registres, carte,
+  cellule, texel, palette), soit 9 fois par point Saturn à ×3 et 36 fois à ×6.
+- Sur ces 3 000 trames, la VRAM change dans 1 516 trames (5 Ko en moyenne sur 512), la palette dans 851, les registres dans 2 104.
+- Piste suivante, non faite : garder les fonds décodés (indices de couleur, pas couleurs) sur le GPU, et ne redécoder que les
+  cellules dont la VRAM a changé.
