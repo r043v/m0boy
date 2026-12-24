@@ -1068,10 +1068,10 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         }
     }
     uint32_t key[FIXED_KEY];
-    const int same = (compose || compose_large) && v->fixed.on &&
-        fixed_key(v->shadow + sizeof state->vdp2 + sizeof state->cram, dimensions[1] < 256 ? dimensions[1] : 256, dimensions[3], key);
+    const unsigned varied = !(compose || compose_large) || !v->fixed.on ? 0 :
+        fixed_key(v->shadow + sizeof state->vdp2 + sizeof state->cram, dimensions[1] >> ((tvmd & 0xc0) == 0xc0), dimensions[3], key);
     if (compose) {
-        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, same, 0, v->vdp2));
+        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, varied, 0, v->vdp2));
         vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof dimensions, dimensions);
         vkCmdDispatch(v->command, (dimensions[0] + 7) / 8, (dimensions[1] + 7) / 8, 1);
         v->frame_valid = 1;
@@ -1089,7 +1089,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         memcpy(push, dimensions, sizeof push);
         push[2] = (visible + 2 * (unsigned)between) * (v->raster.on ? 1 : LARGE_SPRITES(v->scale) / 4);
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->large_set, 0, NULL);
-        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, same, scale, v->large_at[scale].vdp2));
+        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, varied, scale, v->large_at[scale].vdp2));
         vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof push, push);
         vkCmdDispatch(v->command, (large_width * scale + 7) / 8, (dimensions[1] * scale + 7) / 8, 1);
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);

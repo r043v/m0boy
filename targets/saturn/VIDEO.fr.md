@@ -429,7 +429,8 @@ l'image. Un jeu n'a que quelques combinaisons : 13 sur les 3 000 trames mesurée
 avec ces registres en constantes (`-DFIXED`) ; le compilateur retire tout ce qui ne sert pas.
 
 - Une combinaison vue 8 images est compilée par un fil à part ; le shader général dessine en attendant. Il reste aussi utilisé
-  quand un de ces registres change en cours d'image (3 trames ici) et au-delà de 256 combinaisons.
+  au-delà de 256 combinaisons.
+- Un registre qui change en cours d'image reste lu à chaque ligne ; les autres sont figés quand même.
 - La compilation prend environ 1,6 s par combinaison la première fois ; le pilote (RADV) la garde ensuite sur le disque.
 - Défilements, palettes, rotations, couleurs et taux de mélange restent lus en mémoire : ils changent sans cesse.
 - `SATURN_FIXED=0` : shader général seul. `SATURN_FIXED=now` : compile et attend (tests). `DEEPEEL_SAT_VAUDIT=1` donne les comptes.
@@ -440,4 +441,17 @@ avec ces registres en constantes (`-DFIXED`) ; le compilateur retire tout ce qui
 | ×6 | 37,0 s | 24,4 s | 52,7 s | 39,8 s |
 
 Au tout premier lancement, le gain est partiel (×3 : 11,0 s ; ×6 : 28,5 s), d'autant que le banc va plus vite que le jeu.
+Rien n'est propre à un jeu : la clé est la valeur des registres. Autres disques, lecteur générique, 1 500 trames, ×3 :
+
+| Disque | `layers` général | `layers` figé |
+|---|---|---|
+| 240p Test Suite | 7,4 s | 5,1 s |
+| Sonic boss tech demo | 5,2 s | 3,6 s |
+| Sweeper (704 × 480 entrelacé) | 19,5 s | 9,5 s |
+| Telocation | 6,4 s | 4,4 s |
+| Utenyaa | 5,8 s | 3,4 s |
+| Clockwork Knight - Pepperouchau's Adventure | 3,6 s | 2,3 s |
+
+Sur ces disques non recompilés, l'émulation des SH-2 prend 80 % du temps : c'est là qu'est le prochain gain.
+
 Images identiques octet par octet au shader général : 14 captures de NiGHTS (×3) et 100 scènes aléatoires (Vulkan logiciel).

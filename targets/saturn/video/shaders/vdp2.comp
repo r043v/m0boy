@@ -88,25 +88,28 @@ layout(constant_id = 50) const uint K0EC = 0u;  layout(constant_id = 51) const u
 layout(constant_id = 52) const uint K0F8 = 0u;  layout(constant_id = 53) const uint K0FA = 0u;
 layout(constant_id = 54) const uint K0FC = 0u;  layout(constant_id = 55) const uint K110 = 0u;
 layout(constant_id = 56) const uint K112 = 0u;
+// VARIES: this one changes down the picture, and is read on each line.
+const uint VARIES = 0xffffffffu;
+uint fixedAt(uint value, uint address) { return value != VARIES ? value : regAt(address); }
 uint reg(uint address)
 {
     switch (address) {
-    case 0x000u: return K000; case 0x00eu: return K00E; case 0x010u: return K010;
-    case 0x012u: return K012; case 0x014u: return K014; case 0x016u: return K016;
-    case 0x018u: return K018; case 0x01au: return K01A; case 0x01cu: return K01C;
-    case 0x01eu: return K01E; case 0x020u: return K020; case 0x022u: return K022;
-    case 0x024u: return K024; case 0x026u: return K026; case 0x028u: return K028;
-    case 0x02au: return K02A; case 0x02cu: return K02C; case 0x02eu: return K02E;
-    case 0x030u: return K030; case 0x032u: return K032; case 0x034u: return K034;
-    case 0x036u: return K036; case 0x038u: return K038; case 0x03au: return K03A;
-    case 0x03cu: return K03C; case 0x03eu: return K03E; case 0x09au: return K09A;
-    case 0x0b0u: return K0B0; case 0x0b4u: return K0B4; case 0x0b6u: return K0B6;
-    case 0x0d0u: return K0D0; case 0x0d2u: return K0D2; case 0x0d4u: return K0D4;
-    case 0x0d6u: return K0D6; case 0x0e0u: return K0E0; case 0x0e2u: return K0E2;
-    case 0x0e4u: return K0E4; case 0x0e6u: return K0E6; case 0x0e8u: return K0E8;
-    case 0x0eau: return K0EA; case 0x0ecu: return K0EC; case 0x0eeu: return K0EE;
-    case 0x0f8u: return K0F8; case 0x0fau: return K0FA; case 0x0fcu: return K0FC;
-    case 0x110u: return K110; case 0x112u: return K112;
+    case 0x000u: return fixedAt(K000, 0x000u); case 0x00eu: return fixedAt(K00E, 0x00eu); case 0x010u: return fixedAt(K010, 0x010u);
+    case 0x012u: return fixedAt(K012, 0x012u); case 0x014u: return fixedAt(K014, 0x014u); case 0x016u: return fixedAt(K016, 0x016u);
+    case 0x018u: return fixedAt(K018, 0x018u); case 0x01au: return fixedAt(K01A, 0x01au); case 0x01cu: return fixedAt(K01C, 0x01cu);
+    case 0x01eu: return fixedAt(K01E, 0x01eu); case 0x020u: return fixedAt(K020, 0x020u); case 0x022u: return fixedAt(K022, 0x022u);
+    case 0x024u: return fixedAt(K024, 0x024u); case 0x026u: return fixedAt(K026, 0x026u); case 0x028u: return fixedAt(K028, 0x028u);
+    case 0x02au: return fixedAt(K02A, 0x02au); case 0x02cu: return fixedAt(K02C, 0x02cu); case 0x02eu: return fixedAt(K02E, 0x02eu);
+    case 0x030u: return fixedAt(K030, 0x030u); case 0x032u: return fixedAt(K032, 0x032u); case 0x034u: return fixedAt(K034, 0x034u);
+    case 0x036u: return fixedAt(K036, 0x036u); case 0x038u: return fixedAt(K038, 0x038u); case 0x03au: return fixedAt(K03A, 0x03au);
+    case 0x03cu: return fixedAt(K03C, 0x03cu); case 0x03eu: return fixedAt(K03E, 0x03eu); case 0x09au: return fixedAt(K09A, 0x09au);
+    case 0x0b0u: return fixedAt(K0B0, 0x0b0u); case 0x0b4u: return fixedAt(K0B4, 0x0b4u); case 0x0b6u: return fixedAt(K0B6, 0x0b6u);
+    case 0x0d0u: return fixedAt(K0D0, 0x0d0u); case 0x0d2u: return fixedAt(K0D2, 0x0d2u); case 0x0d4u: return fixedAt(K0D4, 0x0d4u);
+    case 0x0d6u: return fixedAt(K0D6, 0x0d6u); case 0x0e0u: return fixedAt(K0E0, 0x0e0u); case 0x0e2u: return fixedAt(K0E2, 0x0e2u);
+    case 0x0e4u: return fixedAt(K0E4, 0x0e4u); case 0x0e6u: return fixedAt(K0E6, 0x0e6u); case 0x0e8u: return fixedAt(K0E8, 0x0e8u);
+    case 0x0eau: return fixedAt(K0EA, 0x0eau); case 0x0ecu: return fixedAt(K0EC, 0x0ecu); case 0x0eeu: return fixedAt(K0EE, 0x0eeu);
+    case 0x0f8u: return fixedAt(K0F8, 0x0f8u); case 0x0fau: return fixedAt(K0FA, 0x0fau); case 0x0fcu: return fixedAt(K0FC, 0x0fcu);
+    case 0x110u: return fixedAt(K110, 0x110u); case 0x112u: return fixedAt(K112, 0x112u);
     default: return regAt(address);
     }
 }
