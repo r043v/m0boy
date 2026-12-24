@@ -34,8 +34,10 @@ typedef enum {
     SATURN_FILE_SH2,        /* a program or an overlay of the main CPUs, which can hold data too */
     SATURN_FILE_LOADS,      /* a list of loads: addresses and sizes, then what goes there (saturn_load) */
     SATURN_FILE_PART,       /* what a load list of the same disc also holds, alone (found by comparing files) */
+    SATURN_FILE_SOUND,      /* a set for the Sega sound driver: its area map, then the banks, sequences and effects */
     SATURN_FILE_KINDS
 } SaturnFileKind;
+#define SATURN_FILES_SOUND 1    /* for the projects that also build with an older m0boy */
 
 /* Every file of the disc, in directory order; *files is malloc'd.  Returns how many, 0 without a file system. */
 unsigned saturn_files(const SaturnImage *image, SaturnFile **files);

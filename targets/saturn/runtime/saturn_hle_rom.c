@@ -1,4 +1,5 @@
 #include "saturn_hle_internal.h"
+#include <stdio.h>
 
 /* Generated ROM window: default vector table, public BIOS function table and
  * a few short return stubs.  No byte is taken from a BIOS image. */
@@ -19,6 +20,17 @@ static uint8_t public_word_byte(uint32_t offset)
     };
     const uint32_t word = offset / 4u, byte = offset % 4u;
     return (uint8_t)(entries[word < 10 ? word : 1] >> (24 - 8 * byte));
+}
+
+static void unknown_read(const Saturn *s, uint32_t at)
+{
+    SaturnHle *h = s->hle;
+    const uint32_t word = at & ~3u;
+    h->unknown_reads++;
+    for (unsigned i = 0; i < h->unknown_words; i++) if (h->unknown_at[i] == word) return;
+    if (h->unknown_words == sizeof h->unknown_at / sizeof *h->unknown_at) return;
+    h->unknown_at[h->unknown_words++] = word;
+    fprintf(stderr, "Saturn HLE: nothing at BIOS address %05x, read near pc=%08x in frame %u\n", word, s->sh->cpu.pc, (unsigned)s->state.frame);
 }
 
 int saturn_hle_rom_read_byte(const Saturn *s, uint32_t physical, uint8_t *out)
@@ -42,9 +54,9 @@ int saturn_hle_rom_read_byte(const Saturn *s, uint32_t physical, uint8_t *out)
     }
     if (physical < 0x40000000u) {
         const uint32_t p = saturn_physical(physical);
-        if (p < 0x600u && s->hle->active && !s->bios) {
-            if (out) *out = 0;
-            return 0;
+        if (s->hle->active && !s->bios) {   /* nothing is published there: the game wants a byte of the real BIOS */
+            unknown_read(s, p);
+            if (p < 0x600u && out) *out = 0;
         }
     }
     (void)s;

@@ -131,6 +131,22 @@ static int is_tone(const uint8_t *data, size_t size)
     return (vl - mix) % 18 == 0 && (peg - vl) % 10 == 0;
 }
 
+/* The area map of the Sega sound driver, and what it places after it: eight bytes a zone (kind and bank, address in the
+ * sound RAM, to be loaded or not, size), 0xff at the end.  The kinds are tones, sequences, effect programs, their RAM. */
+static int is_sound(const uint8_t *data, size_t size)
+{
+    unsigned zones = 0, tones = 0;
+    uint32_t end = 0;
+    size_t at = 0;
+    for (; at + 8 <= size && data[at] != 0xff; at += 8, zones++) {
+        const uint32_t from = be32(data + at) & 0xffffffu, length = be32(data + at + 4) & 0xffffffu;
+        if (zones == 256 || data[at] >> 4 > 3 || data[at + 4] & 0x7f || !length || from & 1u || from < end || from + length > 0x80000u) return 0;
+        end = from + length;
+        tones += data[at] >> 4 == 0;
+    }
+    return zones >= 2 && tones && at + 2 <= size && data[at] == 0xff;
+}
+
 static int is_palette(const uint8_t *data, size_t size)
 {
     if (size < 32 || size > 16384 || size % 32) return 0;
@@ -234,6 +250,7 @@ SaturnFileKind saturn_file_kind(const uint8_t *data, size_t size)
     if (is_m68k(data, size)) return SATURN_FILE_M68K;
     if (size == SATURN_EFFECT_SIZE && !saturn_effect_find(data, size, 0)) return SATURN_FILE_EFFECT;
     if (is_tone(data, size)) return SATURN_FILE_TONE;
+    if (is_sound(data, size)) return SATURN_FILE_SOUND;
     if (is_palette(data, size)) return SATURN_FILE_PALETTE;
     if (is_sh2(data, size)) return SATURN_FILE_SH2;
     if (saturn_prs(data, size, NULL, 0)) return SATURN_FILE_PRS;
@@ -244,7 +261,7 @@ const char *saturn_file_kind_name(SaturnFileKind kind)
 {
     static const char *const names[SATURN_FILE_KINDS] = {
         "unknown", "empty", "program", "prs", "cinepak", "mpeg", "aiff", "wave", "adx", "bmp", "text", "m68k", "tone", "effect",
-        "gif", "jpeg", "palette", "cdda", "sh2", "loads", "part"
+        "gif", "jpeg", "palette", "cdda", "sh2", "loads", "part", "sound"
     };
     return (unsigned)kind < SATURN_FILE_KINDS ? names[kind] : names[0];
 }

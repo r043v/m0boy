@@ -145,12 +145,33 @@ static int clock_change(void)
     return 0;
 }
 
+/* What the services do not publish is counted, whether read or run: nothing passes for a BIOS byte in silence. */
+static int unknown(void)
+{
+    SaturnHleStats before, after;
+    saturn_reset(&s, LOOP, 0x06002000u);
+    saturn_hle_seed(&s, NULL);
+    saturn_hle_stats(&s, &before);
+    r32(0x5d8); r32(0x420);
+    saturn_hle_stats(&s, &after);
+    CHECK(after.unknown_reads == before.unknown_reads);
+    r32(0x00010000u); r32(0x20010000u);
+    saturn_hle_stats(&s, &after);
+    CHECK(after.unknown_reads == before.unknown_reads + 8);
+    s.state.sh2[0].cpu.pc = 0x00012340u;
+    saturn_step(&s);
+    CHECK(s.state.sh2[0].cpu.stop == SATURN_BAD_FETCH);
+    saturn_hle_stats(&s, &before);
+    CHECK(before.unknown_reads > after.unknown_reads);
+    return 0;
+}
+
 int main(void)
 {
     saturn_reset(&s, LOOP, 0x06002000u);
     saturn_hle_seed(&s, NULL);
     if (!saturn_hle_active(&s)) return 1;
-    const int bad = published() || interrupts() || leaves('U') || leaves('J') || clock_change();
+    const int bad = published() || interrupts() || leaves('U') || leaves('J') || clock_change() || unknown();
     saturn_hle_destroy(&s);
     if (!bad) puts("saturn hle ok");
     return bad;

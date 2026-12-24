@@ -144,6 +144,7 @@ void saturn_hle_reset_state(Saturn *s)
     h->mpeg_present = p->mpeg_present || (getenv("DEEPEEL_HLE_MPEG") && atoi(getenv("DEEPEEL_HLE_MPEG")) != 0);
     h->current = NULL;
     h->current_pc = 0;
+    h->unknown_words = 0;
     h->service_calls = h->unknown_fetches = h->unknown_reads = h->trivial_calls = h->events = 0;
     h->default_r5 = 0;
     h->wait_pc = 0;

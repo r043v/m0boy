@@ -29,6 +29,8 @@ struct SaturnHle {
     const SaturnHleProfileDesc *profile;
     const SaturnImage *image;
     uint32_t service_calls, unknown_fetches, unknown_reads, trivial_calls, events;
+    uint32_t unknown_at[16];   /* long words of the BIOS the game wanted and nothing publishes, reported once each */
+    unsigned unknown_words;
     uint8_t active;
     uint8_t seeded;
     uint8_t profile_set;

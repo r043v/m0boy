@@ -461,6 +461,9 @@ int main(int argc, char **argv)
         const long end = ftell(wav);
         if (end < 44 || fseek(wav, 0, SEEK_SET) || !wav_header(wav, (uint32_t)end - 44u) || fclose(wav)) { perror(wav_path); return 2; }
     }
+    SaturnHleStats hle;
+    saturn_hle_stats(s, &hle);
+    if (hle.unknown_reads) fprintf(stderr, "Saturn HLE: %" PRIu64 " bytes read where nothing is published\n", hle.unknown_reads);
     printf("clock cycles=%" PRIu64 " frame=%" PRIu64 " hash=%016" PRIx64 " vphase=%u irqs=%u cd=%u slave_cycles=%" PRIu64 "\n", s->state.cycles, s->state.frame,
            s->state.memory_hash, (unsigned)s->state.video_phase, (unsigned)s->state.irqlog_total[0], (unsigned)s->state.cdb.commands, s->state.slave_cycles);
     if (getenv("SATURN_STATE_DUMP")) {   // the exchange layout (SaturnStateDump), not the live arrangement of the state

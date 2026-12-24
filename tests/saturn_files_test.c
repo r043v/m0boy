@@ -31,6 +31,19 @@ int main(void)
     colors[40] = 0x7f;
     check(saturn_file_kind(colors, 64) != SATURN_FILE_PALETTE, "a color without its high bit");
 
+    static uint8_t sound[256];
+    put(sound, 0x0000b000u); put(sound + 4, 0x80000100u);      /* tones, a sequence, an effect program */
+    put(sound + 8, 0x1000b100u); put(sound + 12, 0x80000080u);
+    put(sound + 16, 0x2000b200u); put(sound + 20, 0x80000540u);
+    put(sound + 24, 0xffff0000u);
+    check(saturn_file_kind(sound, sizeof sound) == SATURN_FILE_SOUND, "a sound area map");
+    put(sound + 16, 0x2000b100u);
+    check(saturn_file_kind(sound, sizeof sound) != SATURN_FILE_SOUND, "two zones at one place");
+    put(sound + 16, 0x2007ff00u);
+    check(saturn_file_kind(sound, sizeof sound) != SATURN_FILE_SOUND, "a zone past the sound RAM");
+    put(sound + 16, 0x2000b200u); put(sound + 24, 0);
+    check(saturn_file_kind(sound, sizeof sound) != SATURN_FILE_SOUND, "a map with no end");
+
     static uint8_t code[2048];
     memset(code, 0xe0, sizeof code);
     for (unsigned k = 0; k < 8; k++) { memcpy(code + 32 * k, "\x4f\x22", 2); memcpy(code + 32 * k + 8, "\x4f\x26\x00\x0b", 4); }
@@ -46,7 +59,8 @@ int main(void)
     bitmap[26] = 0;
     check(saturn_file_kind(bitmap, 64) != SATURN_FILE_BMP, "no plane");
     for (unsigned k = 0; k < SATURN_FILE_KINDS; k++) check(saturn_file_kind_name((SaturnFileKind)k) != NULL, "a name per kind");
-    check(!strcmp(saturn_file_kind_name(SATURN_FILE_PART), "part"), "the last name");
+    check(!strcmp(saturn_file_kind_name(SATURN_FILE_PART), "part"), "the name of a part");
+    check(!strcmp(saturn_file_kind_name(SATURN_FILE_SOUND), "sound"), "the last name");
 
     /* audio tracks: of three tracks the third */
     SaturnImage image = { 0 };
