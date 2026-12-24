@@ -16,14 +16,16 @@ namespace {
 
 using namespace armv4t;
 
-// Memories holding code: the cartridge, then the two RAMs, whose content may change.
+// Memories holding code: the cartridge, then those the map gives the instructions
+// of, checked when they run: the two RAMs and the BIOS image of the user, if any.
 struct Memory { const char* name; uint32_t base, size; };
-const Memory kRam[] = {{"iwram", 0x03000000, 0x8000}, {"ewram", 0x02000000, 0x40000}};
+const Memory kHeld[] = {{"iwram", 0x03000000, 0x8000}, {"ewram", 0x02000000, 0x40000}, {"bios", 0, 0x4000}};
 constexpr uint32_t ROM = 0x08000000;
+constexpr uint32_t BIOS = 0;
 constexpr uint32_t MULTIBOOT = 0x02000000;
 
-const Memory* ram_of(uint32_t address) {
-    for (const auto& m : kRam)
+const Memory* held_by(uint32_t address) {
+    for (const auto& m : kHeld)
         if (address - m.base < m.size) return &m;
     return nullptr;
 }
@@ -50,7 +52,7 @@ bool load(const std::string& map_path, const std::string& image_path, Instructio
         const uint32_t start = (map.base + static_cast<uint32_t>(s.offset) + width - 1) & ~(width - 1);
         const uint32_t end = map.base + static_cast<uint32_t>(s.offset + s.length);
         for (uint32_t at = start; at + width <= end; at += width) {
-            if (ram_of(at)) {
+            if (held_by(at)) {
                 // The image does not hold it: the map has to, except for a multiboot image.
                 if (s.length == width && !s.word.empty())
                     code[s.mode][at] = static_cast<uint32_t>(std::stoul(s.word, nullptr, 16));
@@ -167,8 +169,10 @@ std::string generate_part(const Instructions code[2], const PageList& pages) {
             out += fmt("    case 0x%08xu:\n", pc);
             if (labels.count(pc)) out += fmt("    at_%08x:\n", pc);
             out += fmt("        BEGIN(0x%08xu, %u)\n", pc, width);
-            if (const Memory* m = ram_of(pc))
+            if (const Memory* m = held_by(pc)) {
                 out += fmt("        CHECK(0x%08xu, %u, 0x%xu, g->%s + 0x%x)\n", pc, width, word, m->name, pc - m->base);
+                if (m->base == BIOS && !s.generic) out += "        LATCH()\n";
+            }
             if (s.generic) {
                 out += fmt("        EXACT(0x%08xu, %u)\n", pc, width);
                 continue;
@@ -224,7 +228,7 @@ void gba_aot_run(GbaBus *g)
     unsigned result;
     if (cpu->r[15] != g->next_fetch) g->sequential = 0;
     do {
-        GbaRegion region = find(cpu->r[15], (cpu->cpsr & A4_T) != 0);
+        GbaRegion region = find(g, cpu->r[15], (cpu->cpsr & A4_T) != 0);
         result = region ? region(g) : AOT_MISS;
     } while (result == AOT_AGAIN);
     if (gba_aot_missed && result == AOT_MISS) gba_code_add(gba_aot_missed, g);
@@ -264,8 +268,8 @@ bool gba_recompile(const std::string& map_path, const std::string& image_path, c
         for (const auto& item : parts[i])
             text += fmt("unsigned region_%s_%08x(GbaBus *);\n", kMode[item.first.second], item.first.first * PAGE);
     }
-    std::string find = "\nstatic GbaRegion find(uint32_t pc, unsigned thumb)\n{\n";
-    for (const Memory& m : {Memory{"rom", ROM, static_cast<uint32_t>(rom_size)}, kRam[0], kRam[1]}) {
+    std::string find = "\nstatic GbaRegion find(const GbaBus *g, uint32_t pc, unsigned thumb)\n{\n    (void)g;\n";
+    for (const Memory& m : {Memory{"rom", ROM, static_cast<uint32_t>(rom_size)}, kHeld[0], kHeld[1], kHeld[2]}) {
         std::string rows[2];
         uint32_t pages = 0;
         for (const auto& [key, to] : owner) {
@@ -276,14 +280,17 @@ bool gba_recompile(const std::string& map_path, const std::string& image_path, c
         }
         if (!pages) continue;
         text += fmt("\nstatic const GbaRegion %s_pages[2][0x%x] = {\n    {\n", m.name, pages) + rows[ARM] + "    }, {\n" + rows[THUMB] + "    }\n};\n";
-        find += fmt("    if (pc - 0x%08xu < 0x%xu) return %s_pages[thumb][(pc - 0x%08xu) / %u];\n", m.base, pages * PAGE, m.name, m.base, PAGE);
+        find += fmt("    if (%spc - 0x%08xu < 0x%xu) return %s_pages[thumb][(pc - 0x%08xu) / %u];\n", m.base == BIOS ? "g->bios && " : "", m.base, pages * PAGE, m.name, m.base, PAGE);
     }
     text += find + "    return NULL;\n}\n" + kMAIN;
     if (!write(path, text)) return false;
     stats.arm = static_cast<unsigned>(code[ARM].size());
     stats.thumb = static_cast<unsigned>(code[THUMB].size());
     for (const auto& instructions : code)
-        for (const auto& item : instructions) stats.ram += ram_of(item.first) != nullptr;
+        for (const auto& item : instructions) {
+            const Memory* m = held_by(item.first);
+            if (m) ++(m->base == BIOS ? stats.bios : stats.ram);
+        }
     stats.parts = static_cast<unsigned>(parts.size());
     return true;
 }

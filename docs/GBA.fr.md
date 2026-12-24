@@ -18,6 +18,11 @@ Aucun BIOS n'est nécessaire : ses services sont réécrits dans `gba_bios.c`.
 `--bios FICHIER` utilise celui de la console. La sauvegarde est le fichier
 `.sav` placé à côté de la ROM.
 
+Quand la carte a été relevée avec `--bios`, le BIOS est recompilé lui aussi. Ses
+instructions restent comparées à celles du fichier donné au lancement ; le même
+programme fonctionne donc sans BIOS ou avec un autre. Le projet généré contient
+alors du code dérivé de ce BIOS : comme pour la ROM, il ne se diffuse pas.
+
 Une image multiboot (256 Kio au plus) est reconnue et copiée en EWRAM, comme par
 le câble ; le BIOS en C est alors toujours utilisé.
 

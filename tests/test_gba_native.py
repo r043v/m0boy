@@ -97,6 +97,14 @@ WORDS = """
     447d4708 4770106d 03007ffc 04000200 03007f00 04000202 03000004
 """
 
+# A minimal BIOS: start of the cartridge, interrupts and the Halt service.
+BIOS = """
+    ea000012 ea000011 ea000004 ea00000f ea00000e ea00000d ea000006 ea00000b
+    e1a00000 e3a0c301 e3a0b000 e5ccb301 e1a00000 e1b0f00e e92d500f e3a00301
+    e28fe000 e510f004 e8bd500f e25ef004 e3a000d2 e129f000 e59fd018 e3a0005f
+    e129f000 e59fd010 e28f0001 e12fff10 06c02001 47704686 03007fa0 03007f00
+"""
+
 
 def cartridge():
     head = bytearray(struct.pack("<I", 0xEA00002E).ljust(0xC0, b"\0"))
@@ -158,6 +166,23 @@ def main():
         rest.write_text(lines[0] + "\n" + "\n".join(l for i, l in enumerate(lines) if i % 5 == 3) + "\n")
         assert native("holes", holes)[1] > interpreted
         assert native("merged", holes, rest) == [recompiled, interpreted]
+
+        # The BIOS image the user gives is recompiled too; without it, the same
+        # program runs the services in C.
+        bios, booted = work / "bios.bin", work / "booted.code"
+        bios.write_bytes(b"".join(struct.pack("<I", int(w, 16)) for w in BIOS.split()).ljust(0x4000, b"\0"))
+        image = ("--bios", bios)
+        wanted = run(work / "interpreted/build/m0_gba", rom, *frames, *image, "--code", booted)
+        assert re.search("^f8000018 4 natural arm", booted.read_text(), re.M), "no code met in the BIOS"
+        program = project("booted", "--coverage", booted)
+        state, counts = run(program, rom, *frames, *image).splitlines()
+        assert state + "\n" == wanted, f"booted: {state}\ninterpreted: {wanted}"
+        state, bare = run(program, rom, *frames).splitlines()
+        assert state + "\n" == expected, "without its BIOS"
+        # The program rewrites its own code, with or without a BIOS: this one
+        # only adds the instruction that follows each sleep.
+        left, own = (int(re.search(r"interpreted=(\d+)", c)[1]) for c in (counts, bare))
+        assert left - own <= 400, f"{counts}\nwithout its BIOS: {bare}"
 
         cable = work / "cable.gba"
         cable.write_bytes(received())

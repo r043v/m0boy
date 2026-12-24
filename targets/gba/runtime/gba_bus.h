@@ -96,11 +96,12 @@ typedef struct {
 } GbaBus;
 
 /* Instructions met, in the form of a coverage map for the recompiler. Code in
-   RAM keeps the last instruction executed at each address. */
-enum { GBA_CODE_ROM = 0x1000000, GBA_CODE_RAM = 0x24000 };
+   RAM keeps the last instruction executed at each address; that of the BIOS
+   image, absent from the cartridge too, follows it. */
+enum { GBA_CODE_ROM = 0x1000000, GBA_CODE_RAM = 0x24000, GBA_CODE_BIOS = 0x2000 };
 typedef struct {
-    uint8_t seen[GBA_CODE_ROM + GBA_CODE_RAM];
-    uint32_t word[GBA_CODE_RAM][2];
+    uint8_t seen[GBA_CODE_ROM + GBA_CODE_RAM + GBA_CODE_BIOS];
+    uint32_t word[GBA_CODE_RAM + GBA_CODE_BIOS][2];
 } GbaCode;
 void gba_code_add(GbaCode *, const GbaBus *); /* the instruction to come */
 int gba_code_save(const GbaCode *, const char *path);

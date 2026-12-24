@@ -99,6 +99,8 @@ GBA_SHARED int gba_begin_arm(GbaBus *g, uint32_t pc) { return gba_begin(g, pc, 4
 /* Code in RAM may have been replaced since the recompilation. */
 #define CHECK(PC, SIZE, WORD, MEMORY) \
     if (GBA_RARE(gba_load(MEMORY, SIZE) != (WORD))) EXACT(PC, SIZE)
+/* The BIOS only shows its last instruction to the program. */
+#define LATCH() g->bios_latch = gba_open_bus(g);
 /* The common step finishes the instruction and counts it. */
 #define EXACT(PC, SIZE) { \
         --steps; \

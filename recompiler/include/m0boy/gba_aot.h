@@ -10,7 +10,7 @@
 
 namespace m0boy {
 
-struct GbaAotStats { unsigned arm = 0, thumb = 0, ram = 0, parts = 0; };
+struct GbaAotStats { unsigned arm = 0, thumb = 0, ram = 0, bios = 0, parts = 0; };
 
 /** Writes `output` and its `.partNNN.c` files; false with `error` set on failure. */
 bool gba_recompile(const std::string& map_path, const std::string& image_path, const std::string& output,
