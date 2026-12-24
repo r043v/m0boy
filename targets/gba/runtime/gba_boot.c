@@ -133,7 +133,7 @@ int main(int argc, char **argv)
     if (play) {
         char title[32];
         snprintf(title, sizeof title, "m0boy | %.12s", rom_size >= 0xac ? (char *)rom + 0xa0 : "GBA");
-        played = gba_play(g, title, save_path, frames);
+        played = gba_play(g, title, save_path, frames, input, input_size);
         frames = 0;
     }
 #else

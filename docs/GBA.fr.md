@@ -30,7 +30,8 @@ jeu.code`, images multiboot comprises), d'une exécution, ou des deux :
 m0recomp jeu.gba --system gba --target pc -o projet --coverage jeu.code
 ```
 
-`--input` lit un masque de touches par trame. Plusieurs `--coverage` se
+`--input` lit un masque de touches par trame. Avec `--play`, la fenêtre
+joue ces touches puis rend la main au clavier. Plusieurs `--coverage` se
 fusionnent. Le code présent dans la carte est traduit en C ; le reste passe
 par le cœur. Le code exécuté en RAM est comparé à celui de la carte à chaque
 passage : un code remplacé en cours de jeu reste donc exact.

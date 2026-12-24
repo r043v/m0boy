@@ -3,6 +3,7 @@
 #include "gba_bus.h"
 /* Play in a window until it is closed, or for `frames` frames if not zero.
    The backup goes to `save`; states sit beside it. */
-int gba_play(GbaBus *, const char *title, const char *save, unsigned long frames);
+int gba_play(GbaBus *, const char *title, const char *save, unsigned long frames,
+             const uint8_t *movie, size_t movie_size);
 int gba_write_file(const char *path, const void *data, size_t size);
 #endif

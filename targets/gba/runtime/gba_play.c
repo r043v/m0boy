@@ -24,7 +24,8 @@ static unsigned pressed(unsigned b)
     return keys;
 }
 
-int gba_play(GbaBus *g, const char *title, const char *save, unsigned long frames)
+int gba_play(GbaBus *g, const char *title, const char *save, unsigned long frames,
+             const uint8_t *movie, size_t movie_size)
 {
     enum { WAITING = GBA_AUDIO_RATE / 15 }; /* sound kept ahead: four frames */
     static uint16_t picture[160][240];
@@ -57,7 +58,10 @@ int gba_play(GbaBus *g, const char *title, const char *save, unsigned long frame
         pc_frontend_poll(&pc, 1);
         if (pc.quit) break;
         pc_frontend_states(&pc, save, g->bios ? "GBA-BIOS" : "GBA", state_io);
-        gba_keys(g, pressed(pc_frontend_buttons(&pc)));
+        unsigned keys = pressed(pc_frontend_buttons(&pc));
+        if (frame < movie_size / 2) /* the keyboard takes over at the end */
+            keys = (movie[2 * frame] | movie[2 * frame + 1] << 8) & 1023;
+        gba_keys(g, keys);
         gba_run_frame(g);
         Uint32 queued = device ? SDL_GetQueuedAudioSize(device) / sizeof *g->audio.out : 0;
         if (device && queued < 2 * WAITING)
