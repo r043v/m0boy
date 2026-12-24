@@ -26,6 +26,8 @@ lui. La sauvegarde (`.nvram`) et les découvertes (`.found.code`) prennent aussi
 ```sh
 saturn_pack DISQUE SORTIE.satpack [--audio opus|pcm] [--bitrate 128] [--level 1-22]
 saturn_pack DISQUE JEU --exe LECTEUR          # exécutable unique ; remplace un disque déjà présent
+saturn_pack JEU.satpack JEU --exe LECTEUR     # le même, avec un disque déjà compressé
+saturn_pack JEU JEU.satpack                   # ressort le disque d'un exécutable unique
 saturn_pack --unpack PACK DOSSIER             # disc.cue et une BIN par piste
 ```
 

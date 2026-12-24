@@ -228,6 +228,10 @@ int main(int argc, char **argv)
     do { x = getc(a); y = getc(b); } while (x == y && x != EOF);
     fclose(a); fclose(b);
     CHECK(x == y);
+    /* a finished pack goes into a player, and out of it, without the disc */
+    snprintf(args, sizeof args, "lossless.satpack three.bin --exe \"%s\"", argv[1]);
+    CHECK(run(argv[1], args) && same("three.bin", 1));
+    CHECK(run(argv[1], "three.bin out.satpack") && same("out.satpack", 1) && !run(argv[1], "out.satpack bad.satpack --level 3"));
     CHECK(run("./one.bin", "--unpack lossless.satpack ."));   /* the executable still runs */
 
     CHECK(listen("synthetic.cue", 1e-9));

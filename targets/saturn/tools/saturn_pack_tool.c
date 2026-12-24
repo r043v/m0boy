@@ -257,6 +257,53 @@ static int write_pack(const char *path, const char *player, uint32_t lead_out)
     return 1;
 }
 
+/* The pack in `path`, alone or at the end of a player, as it stands. */
+static uint8_t *read_pack(const char *path, size_t *size)
+{
+    FILE *in = fopen(path, "rb");
+    SaturnPackHeader h;
+    SaturnPackFooter foot;
+    uint8_t *pack = NULL;
+    if (!in) { perror(path); return NULL; }
+    long at = 0;
+    int found = fread(&h, sizeof h, 1, in) == 1 && !memcmp(h.magic, "SATPACK1", 8);
+    if (!found && !fseek(in, -(long)sizeof foot, SEEK_END) && (at = ftell(in)) > 0 && fread(&foot, sizeof foot, 1, in) == 1 &&
+        !memcmp(foot.magic, "SATPKEND", 8) && foot.size < (uint64_t)at) {
+        at -= (long)foot.size;
+        found = !fseek(in, at, SEEK_SET) && fread(&h, sizeof h, 1, in) == 1 && !memcmp(h.magic, "SATPACK1", 8) && h.size == foot.size;
+    }
+    if (found && h.size == (size_t)h.size && (pack = malloc((size_t)h.size)) &&
+        (fseek(in, at, SEEK_SET) || fread(pack, 1, (size_t)h.size, in) != h.size)) { free(pack); pack = NULL; }
+    fclose(in);
+    if (pack) *size = (size_t)h.size;
+    else fprintf(stderr, "%s: the pack cannot be read\n", path);
+    return pack;
+}
+
+/* A pack that is already made: into a player, or out of one.  Nothing is compressed again. */
+static int move_pack(const char *from, const char *to, const char *player)
+{
+    size_t size = 0, again = 0;
+    uint8_t *pack = read_pack(from, &size), *copy = NULL;
+    FILE *out = pack ? fopen(to, "wb") : NULL;
+    if (pack && !out) perror(to);
+    int good = out && (!player || copy_player(player, out)) && fwrite(pack, 1, size, out) == size;
+    if (good && player) {
+        const SaturnPackFooter foot = { size, "SATPKEND" };
+        good = fwrite(&foot, sizeof foot, 1, out) == 1;
+    }
+    if (out && fclose(out)) good = 0;
+    good = good && (copy = read_pack(to, &again)) && again == size && !memcmp(pack, copy, size);
+    free(pack);
+    free(copy);
+    if (!good) { fprintf(stderr, "saturn_pack: cannot write %s\n", to); return 0; }
+#ifndef _WIN32
+    if (player) chmod(to, 0755);
+#endif
+    printf("%s: the pack of %s, %llu bytes, verified\n", to, from, (unsigned long long)size);
+    return 1;
+}
+
 /* Every sector of a pack against the disc it came from; Opus tracks are only decoded, and their error printed. */
 static int verify(const char *path)
 {
@@ -347,6 +394,7 @@ static int unpack(const char *path, const char *dir)
 int main(int argc, char **argv)
 {
     const char *player = NULL;
+    int encoding = 0;
 #ifdef SATURN_OPUS
     int audio = SATURN_PACK_OPUS;
 #else
@@ -355,8 +403,9 @@ int main(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[1], "--unpack")) return !unpack(argv[2], argv[3]);
     if (argc < 3 || argc % 2 == 0) goto usage;
     for (int i = 3; i < argc; i += 2) {
-        if (!strcmp(argv[i], "--exe")) player = argv[i + 1];
-        else if (!strcmp(argv[i], "--level")) level = atoi(argv[i + 1]);
+        if (!strcmp(argv[i], "--exe")) { player = argv[i + 1]; continue; }
+        encoding = 1;
+        if (!strcmp(argv[i], "--level")) level = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--bitrate")) bitrate = atoi(argv[i + 1]) * 1000;
         else if (!strcmp(argv[i], "--audio") && !strcmp(argv[i + 1], "pcm")) audio = SATURN_PACK_PCM;
 #ifdef SATURN_OPUS
@@ -371,11 +420,16 @@ int main(int argc, char **argv)
     char error[256];
     uint32_t lead_out;
     if (!saturn_image_open(&image, argv[1], 0, 0, error, sizeof error)) { fprintf(stderr, "%s\n", error); return 2; }
-    if (image.toc.pack) { fprintf(stderr, "%s: already a pack\n", argv[1]); return 2; }
+    if (image.toc.pack) {
+        saturn_image_close(&image);
+        if (encoding) { fprintf(stderr, "%s: already a pack, --audio, --bitrate and --level need the original disc\n", argv[1]); return 2; }
+        return !move_pack(argv[1], argv[2], player);
+    }
     return !(split(&image, audio, &lead_out) && compress_all() && write_pack(argv[2], player, lead_out) && verify(argv[2]));
 usage:
     fprintf(stderr, "usage: saturn_pack DISC.cue|.chd OUT.satpack [--audio opus|pcm] [--bitrate KBIT] [--level 1-22]\n"
                     "       saturn_pack DISC.cue|.chd OUT --exe PLAYER [...]   the player with its disc inside\n"
+                    "       saturn_pack PACK OUT [--exe PLAYER]                a finished pack, into a player or out of one\n"
                     "       saturn_pack --unpack PACK DIRECTORY                back to a CUE and its BIN files\n");
     return 2;
 }
