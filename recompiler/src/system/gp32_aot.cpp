@@ -32,6 +32,7 @@ using namespace armv4t;
 
 struct Program {
     Instructions code[2];
+    std::set<uint32_t> executed;   // the exploration ran them
     uint32_t base = 0x0C000000;
     size_t size = 0;
     std::string digest;
@@ -110,9 +111,13 @@ bool load(const std::string& map_path, const std::string& image_path, Program& p
             uint32_t word = 0;
             for (uint64_t i = 0; i < width && at + i < image.size(); i++) word |= uint32_t(image[at + i]) << (8 * i);
             program.code[mode][static_cast<uint32_t>(address)] = word;
+            if (s.executed) program.executed.insert(static_cast<uint32_t>(address));
         }
     }
-    for (const auto& [address, word] : hle_stubs()) program.code[ARM].emplace(address, word);
+    for (const auto& [address, word] : hle_stubs()) {
+        program.code[ARM].emplace(address, word);
+        program.executed.insert(address);
+    }
     return true;
 }
 
@@ -303,15 +308,23 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
     std::string out;
     // One function per distinct opcode, shared by all of its addresses.
     for (int mode = ARM; mode <= THUMB; mode++) {
-        std::set<uint32_t> used;
+        std::set<uint32_t> used, seldom;
         for (const auto& [key, addresses] : pages) {
             if (key.second != mode) continue;
-            for (uint32_t address : addresses) used.insert(code[mode].at(address));
+            for (uint32_t address : addresses) {
+                used.insert(code[mode].at(address));
+                if (hot && !hot->count(address)) seldom.insert(code[mode].at(address));
+            }
         }
         for (uint32_t opcode : used) {
             const auto body = armv4t::handler(mode == THUMB, opcode, "gp32_", "ARM920T_INSTRUCTION");
             out += fmt("static Arm920tStep %s_%x(Arm920t *cpu, uint32_t pc)\n{\n", kMode[mode], opcode) +
                    body + "}\n";
+            // Cold code takes an address: a function of its own leaves the
+            // compiler free to fold the other one into the hot code.
+            if (seldom.count(opcode))
+                out += fmt("static NOINLINE Arm920tStep cold_%s_%x(Arm920t *cpu, uint32_t pc)\n{\n    return %s_%x(cpu, pc);\n}\n",
+                           kMode[mode], opcode, kMode[mode], opcode);
         }
     }
     for (const auto& [key, addresses] : pages) {
@@ -341,7 +354,7 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
             (same ? near : labels).insert(target);
         }
         // Small targets keep one copy of each instruction.
-        const bool runs = !compact && !hot;
+        const bool runs = !compact;
         size_t run_end = 0;
         std::set<uint32_t> after;
         for (size_t index = 0; index < addresses.size(); index++) {
@@ -355,7 +368,7 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
             const auto found = targets.find(address);
             const auto target = found == targets.end() ? "jumped" : found->second;
             if (cold(address)) {
-                out += fmt("        COLD(0x%08xu, 0x%xu, %u, %s_%x, %s, %s);\n",
+                out += fmt("        COLD(0x%08xu, 0x%xu, %u, cold_%s_%x, %s, %s);\n",
                            address, opcode, width, kMode[mode], opcode, stop, target.c_str());
             } else {
                 // The fetch of the first instruction stands for the whole run.
@@ -392,8 +405,12 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
     Program program;
     stats = {};
     if ((!options.compact || !map_path.empty()) && !load(map_path, image_path, program, error)) return false;
+    // Code only proven reachable is seldom run: written inline, it fills the
+    // host instruction cache and most of the compilation time.
     std::set<uint32_t> hot;
-    const bool selective = options.count || !options.measurements.empty();
+    const bool selective = !options.compact;
+    if (selective && !options.count) hot = program.executed;
+    if (!options.measurements.empty()) hot.clear();
     if (!options.measurements.empty() && !select_hot(options, hot, error)) return false;
     if (!options.pages.empty()) {
         std::ifstream input(options.pages);

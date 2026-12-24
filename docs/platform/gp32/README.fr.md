@@ -40,6 +40,13 @@ compilateur C++17 pour le générateur et, avec fenêtre, SDL2 et OpenGL.
 - `M0_GP32_BUILD` désigne à `run.sh` un autre répertoire de build.
 - Le lancement est en HLE (sans BIOS).
 
+Exemple mesuré, Her Knights (`her.gxb`, carte en lecture seule, HLE, sans
+manette) : 1,2 milliard d'instructions, 1 798 trames, même état final que
+l'interprété, 0,000 % interprété, 84,5 contre 28,7 millions d'instructions par
+seconde. Le générateur ne développe en ligne que le code que l'exploration a vu
+s'exécuter ; le code seulement prouvé passe par un pas partagé. Mesures sur PC,
+pas sur console.
+
 `tests/test_gp32_native.py` vérifie sur une application synthétique que le
 projet natif et l'interpréteur finissent dans le même état.
 

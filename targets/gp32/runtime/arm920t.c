@@ -136,14 +136,18 @@ static GP32_HOT unsigned translate(Arm920t *cpu, uint32_t va, bool write, bool u
     return check_permissions(cpu, mapping, mva, write, user);
 }
 
-static void drain_word(Arm920t *cpu)
+static void drain_oldest(Arm920t *cpu)
 {
-    if (!cpu->write_count) return;
     Arm920tBufferedWrite *entry = &cpu->writes[cpu->write_head];
     s3c2400_bus_write(cpu->config.bus, entry->kind, entry->physical,
                      entry->width, entry->value);
     cpu->write_head = (cpu->write_head + 1) % 16;
     --cpu->write_count;
+}
+
+static inline void drain_word(Arm920t *cpu)
+{
+    if (__builtin_expect(cpu->write_count, 0)) drain_oldest(cpu);
 }
 
 static void drain(Arm920t *cpu)

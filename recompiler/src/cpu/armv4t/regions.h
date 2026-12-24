@@ -25,7 +25,7 @@ using Instructions = std::map<uint32_t, uint32_t>;
 
 /** A coverage map: one line per section, plus the image it describes. */
 struct CodeMap {
-    struct Section { uint64_t offset, length; int mode; std::string word; };
+    struct Section { uint64_t offset, length; int mode; std::string word; bool executed; };   // executed: seen running, not only proven reachable
     bool has_image = false, has_bios = false;
     uint32_t base = 0, bios_a = 0, bios_b = 0;
     uint64_t image_size = 0;
@@ -59,7 +59,7 @@ struct CodeMap {
                 const int mode = fields[3] == "arm" ? ARM : fields[3] == "thumb" ? THUMB : -1;
                 if (mode < 0) continue;
                 sections.push_back({std::stoull(fields[0], nullptr, 16), std::stoull(fields[1], nullptr, 16),
-                                    mode, fields.size() > 4 ? fields[4] : ""});
+                                    mode, fields.size() > 4 ? fields[4] : "", fields[2] == "natural"});
             }
         }
         if (!has_base) error = path + ": no base line";
