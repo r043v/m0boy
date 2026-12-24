@@ -120,6 +120,14 @@ Ces règles ont été mesurées par un programme de test chronométrant les mêm
 instructions sur les deux émulateurs. Deux écarts restent : `swp`, et un `ldm` lu
 dans la cartouche avec huit cycles d'attente.
 
+Un DMA tient le processeur jusqu'à sa fin, parfois plus d'une trame : Minish Cap
+efface sa mémoire en 458 672 cycles. Chaque fin de trame traversée est rendue à
+l'appelant (`frames_due`), avec l'état de la mémoire à la fin du DMA.
+
+Deux rendus de mosaïque diffèrent volontairement de mGBA 2.9.1 : il ne double pas
+les points d'un fond affine pour une largeur de deux, et prolonge un sprite
+au-delà de son bord droit jusqu'à la fin du bloc.
+
 Ces films commencent par l'animation du BIOS : il faut le BIOS de la console.
 Les 12 000 premières images du film 6214M (Minish Cap) sont alors identiques à
 celles de BizHawk 2.9.1.

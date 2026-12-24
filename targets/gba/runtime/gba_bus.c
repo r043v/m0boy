@@ -350,6 +350,8 @@ static void lcd_event(GbaBus *g, uint32_t date)
         if (g->vcount == 160) {
             g->dispstat |= 1;
             ++g->frames;
+            /* A long DMA holds the processor over several frames. */
+            if (g->attention & GBA_VBLANK) ++g->frames_due;
             g->attention |= GBA_VBLANK;
             gba_audio_sync(g);
         }
@@ -489,6 +491,12 @@ void gba_events(GbaBus *g)
 {
     devices(g);
     dma_run(g);
+}
+
+void gba_frame_end(GbaBus *g)
+{
+    if (g->frames_due) --g->frames_due;
+    else g->attention &= ~(unsigned)GBA_VBLANK;
 }
 
 void gba_lcd_advance(GbaBus *g, unsigned cycles) { gba_advance(g, cycles); }

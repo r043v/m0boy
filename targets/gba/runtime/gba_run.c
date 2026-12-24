@@ -13,5 +13,5 @@ void gba_run_frame(GbaBus *g)
 #endif
         gba_step(g);
     }
-    g->attention &= ~(unsigned)GBA_VBLANK;
+    gba_frame_end(g);
 }

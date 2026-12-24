@@ -41,6 +41,7 @@ typedef struct {
     Armv4tState cpu;
     uint32_t now, next;       /* current date, date of the next device event */
     unsigned attention;
+    unsigned frames_due;      /* ends of frame not given to the caller yet */
     uint64_t steps, frames;
     uint32_t last_fetch, next_fetch;
     unsigned sequential, fetch_size;
@@ -118,6 +119,7 @@ Armv4tExit gba_step(GbaBus *);
 Armv4tExit gba_fetched(GbaBus *, uint32_t pc, unsigned size);
 /* Run to the start of the next vertical blank. */
 void gba_run_frame(GbaBus *);
+void gba_frame_end(GbaBus *); /* give one frame to the caller */
 size_t gba_save_size(const GbaBus *);
 
 /* Shared by the parts of the machine. */

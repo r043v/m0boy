@@ -238,6 +238,26 @@ static int picture(void)
     return EXIT_SUCCESS;
 }
 
+/* A transfer longer than a frame hides no end of frame from the caller. */
+static int long_transfer(void)
+{
+    start(NULL);
+    gba_run_frame(&g);
+    uint64_t before = g.frames;
+    put(0x040000d4, 4, 0x02000000);
+    put(0x040000d8, 4, 0x02000000);
+    put(0x040000dc, 4, 0x84000000); /* 65536 words, twelve cycles each */
+    get(0x02000000, 4);
+    CHECK(g.frames >= before + 2);
+    for (uint64_t given = before; given < g.frames; ++given) {
+        uint64_t steps = g.steps;
+        gba_run_frame(&g);
+        CHECK(g.steps == steps);
+    }
+    CHECK(!g.frames_due && !(g.attention & GBA_VBLANK));
+    return EXIT_SUCCESS;
+}
+
 static int sound(void)
 {
     start(NULL);
@@ -261,5 +281,5 @@ static int sound(void)
 
 int main(void)
 {
-    return costs() || services() || saves() || picture() || sound();
+    return costs() || services() || saves() || picture() || long_transfer() || sound();
 }
