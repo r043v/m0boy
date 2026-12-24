@@ -38,6 +38,7 @@ struct Source {
 struct Spirv {
     fs::path shader;
     std::string var, header;
+    std::vector<std::string> options;
 };
 
 // A program; the `needs ... / end` blocks of the manifest are optional parts (a renderer that wants the Vulkan
@@ -138,7 +139,7 @@ std::vector<Program> parse(const fs::path& project) {
         else if (key == "src") for (const auto& f : args) p.sources.push_back({f, opt, is_cxx(f)});
         else if (key == "glob") for (const auto& g : args) expand_glob(project, g, omit, opt, p.sources);
         else if (key == "lib") p.libs.insert(p.libs.end(), args.begin(), args.end());
-        else if (key == "spirv" && args.size() == 3) p.spirv.push_back({args[0], args[1], args[2]});
+        else if (key == "spirv" && args.size() >= 3) p.spirv.push_back({args[0], args[1], args[2], {args.begin() + 3, args.end()}});
         else if (key == "sdl2") p.sdl2 = true;
         else if (key == "strip") p.strip = true;
         else if (key == "lto") p.lto = !(args.size() && args[0] == "off");
@@ -487,6 +488,14 @@ bool satisfied(const std::vector<std::string>& needs, const fs::path& scratch) {
     return true;
 }
 
+// The date of the last change in a folder: a shader may include another file of its own.
+fs::file_time_type newest(const fs::path& folder) {
+    std::error_code ec;
+    auto last = fs::file_time_type::min();
+    for (const auto& entry : fs::directory_iterator(folder, ec)) last = std::max(last, fs::last_write_time(entry, ec));
+    return last;
+}
+
 // The optional blocks the machine can build are folded into the program; their shaders become headers.
 void fold_blocks(Program& prog, const fs::path& project, const fs::path& build_dir) {
     const fs::path gen = build_dir / "gen";
@@ -496,9 +505,11 @@ void fold_blocks(Program& prog, const fs::path& project, const fs::path& build_d
         for (const Spirv& sp : b.spirv) {
             const fs::path header = gen / sp.header, shader = project / sp.shader;
             std::error_code ec;
-            if (fs::is_regular_file(header, ec) && fs::last_write_time(header, ec) >= fs::last_write_time(shader, ec)) continue;
-            if (spawn_wait({glslang().string(), "-V", "--target-env", "vulkan1.0", "--vn", sp.var, "-o", header.string(), shader.string()}, {},
-                           header.string() + ".log") != 0) { ok = false; break; }
+            if (fs::is_regular_file(header, ec) && fs::last_write_time(header, ec) >= newest(shader.parent_path())) continue;
+            std::vector<std::string> command{glslang().string(), "-V"};
+            command.insert(command.end(), sp.options.begin(), sp.options.end());
+            command.insert(command.end(), {"--target-env", "vulkan1.0", "--vn", sp.var, "-o", header.string(), shader.string()});
+            if (spawn_wait(command, {}, header.string() + ".log") != 0) { ok = false; break; }
         }
         if (!ok) continue;
         auto add = [](auto& to, const auto& from) { to.insert(to.end(), from.begin(), from.end()); };

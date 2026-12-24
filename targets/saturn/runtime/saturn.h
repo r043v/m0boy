@@ -507,7 +507,7 @@ typedef struct {
     struct {   // the port build (saturn_port.h): outside the serialized state
         int32_t left, quota;           // budget of the running SH-2, its value at the last account
         uint32_t owed;                 // master cycles the devices have not seen
-        uint8_t idle, slave_idle, kick, ready, raw;   // raw: the access already went through port_*_slow
+        uint8_t idle, slave_idle, wake, kick, ready, raw;   // wake: a waiting slave was signalled; raw: the access already went through port_*_slow
         uint8_t unknown;                              // an instruction the game writes over holds a form no region has
         uintptr_t map[4096];           // by guest megabyte: host address of guest address 0, 0 when not plain memory
         uint8_t code[2u * SATURN_WRAM_SIZE >> 5];   // by 32 bytes of work RAM: translated code is there

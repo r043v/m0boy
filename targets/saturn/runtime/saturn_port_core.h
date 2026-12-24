@@ -10,6 +10,7 @@
 
 enum {
     PORT_DUAL = 256,       /* cycles one SH-2 runs ahead of the other while both work */
+    PORT_WAKE = 64,        /* cycles a waiting slave runs at once when the master signals it */
     PORT_MIN_SLICE = 64,
     PORT_ROM = 0x80000,        /* the BIOS, in a dump of the console: code that never changes */
     PORT_WRAMS = 2u * SATURN_WRAM_SIZE,   /* "code offsets": the two work RAMs, then the BIOS */
@@ -515,6 +516,7 @@ static __attribute__((noinline)) void port_write_device(Saturn *s, uint32_t addr
     if (!s->state.in_slave && p - 0x01000000u < 0x00800000u) {   /* MINIT: the slave first reaches this instant */
         port_account(s);
         if (s->state.slave_on) port_slave(s, port_now(s));
+        s->port.wake |= s->port.slave_idle;
         s->port.slave_idle = 0;
         s->port.kick = 1;
     } else if (addr < 0xffffff00u || addr >= 0xffffff40u) port_sync(s);   /* the divider is the CPU's own */
@@ -748,6 +750,13 @@ static uint32_t port_run(Saturn *s, uint32_t max, uint64_t until)
                 for (uint32_t step; halt; halt -= step) { step = port_slice(s); if (step > halt) step = halt; saturn_devices_tick(s, step); }
             }
             if (s->state.slave_on) port_slave(s, port_now(s));
+            if (P_UNLIKELY(s->port.wake)) {
+                /* The console's slave leaves its wait within a few cycles of the signal.  Were the master to take its
+                 * whole lead first, it could signal again and the slave would only see the second state of the queue
+                 * (SGL: the queue is rewound, then filled up to where the slave already stands). */
+                s->port.wake = 0;
+                if (s->state.slave_on && !s->state.slave_wait && s->state.sh2[1].onchip[0x11] & 0x80) port_slave(s, port_now(s) + PORT_WAKE);
+            }
         } while (port_now(s) < end && s->state.frame < until);
         port_tick(s);
     }

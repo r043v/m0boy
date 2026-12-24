@@ -2765,7 +2765,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 fs::create_directories(output / folder);
                 for (const auto& entry : fs::directory_iterator(project / folder)) {
                     const auto extension = entry.path().extension();
-                    if (entry.is_regular_file() && (extension == ".c" || extension == ".h" || extension == ".comp" || extension == ".glsl" || extension == ".cmake" || extension == ".txt"))
+                    if (entry.is_regular_file() && (extension == ".c" || extension == ".h" || extension == ".comp" || extension == ".vert" || extension == ".frag" || extension == ".glsl" || extension == ".cmake" || extension == ".txt"))
                         fs::copy_file(entry.path(), output / folder / entry.path().filename(), fs::copy_options::overwrite_existing);
                 }
             }
@@ -2915,14 +2915,16 @@ static int m0recomp_run(int argc, char* argv[]) {
                 }
                 manifest << "needs header:opus/opus.h\ndef SATURN_OPUS=1\nlib opus\nend\n";   // the audio tracks of a pack
                 // the Vulkan renderer, when the Vulkan headers and glslangValidator are there (else the software one)
-                manifest << "needs vulkan glslang\ninc video\n"
-                            "spirv video/shaders/vdp1.comp saturn_vdp1_spirv saturn_vdp1_spirv.h\n"
-                            "spirv video/shaders/vdp1_rows.comp saturn_vdp1_rows_spirv saturn_vdp1_rows_spirv.h\n"
-                            "spirv video/shaders/vdp1_shapes.comp saturn_vdp1_shapes_spirv saturn_vdp1_shapes_spirv.h\n"
-                            "spirv video/shaders/vdp2.comp saturn_vdp2_spirv saturn_vdp2_spirv.h\n"
-                            "spirv video/shaders/capture.comp saturn_capture_spirv saturn_capture_spirv.h\n"
-                            "spirv video/shaders/upscale.comp saturn_upscale_spirv saturn_upscale_spirv.h\n"
-                            "def SATURN_HOST_VULKAN=1 SATURN_VULKAN_PRESENT\nlib vulkan\nsrc video/saturn_vulkan.c video/saturn_present.c\nend\n";
+                manifest << "needs vulkan glslang\ninc video\n";
+                std::ifstream shaders(project / "video/shaders.txt");
+                for (std::string line; std::getline(shaders, line);) {
+                    std::istringstream in(line);
+                    std::string name, file, options;
+                    in >> name >> file;
+                    std::getline(in, options);
+                    manifest << "spirv video/shaders/" << file << " saturn_" << name << "_spirv saturn_" << name << "_spirv.h" << options << "\n";
+                }
+                manifest << "def SATURN_HOST_VULKAN=1 SATURN_VULKAN_PRESENT\nlib vulkan\nsrc video/saturn_vulkan.c video/saturn_present.c\nend\n";
             }
         } catch (const fs::filesystem_error& e) {
             std::cerr << "Error: " << e.what() << "\n";

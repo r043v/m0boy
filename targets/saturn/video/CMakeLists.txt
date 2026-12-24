@@ -7,21 +7,14 @@ if(NOT Vulkan_FOUND OR NOT SATURN_GLSLANG)
   return()
 endif()
 set(_headers "")
-foreach(name vdp1 vdp1_rows vdp1_shapes vdp1_stops vdp1_raster_vert vdp1_raster_frag vdp1_store_vert vdp1_store_frag
-        vdp2 vdp2_raster vdp2_fixed vdp2_raster_fixed capture upscale)
-  set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${name}.comp")
-  set(options "")
-  if(name MATCHES "^(.*)_(vert|frag)$")
-    set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
-  elseif(name MATCHES "^vdp2_")
-    set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vdp2.comp")
-    if(name MATCHES "raster")             # reads the picture of the GPU's rasteriser
-      list(APPEND options -DRASTER)
-    endif()
-    if(name MATCHES "fixed")              # compiled for the registers in use (saturn_vulkan_fixed.h)
-      list(APPEND options -DFIXED)
-    endif()
-  endif()
+# shaders.txt: name, source, options (-DRASTER reads the picture of the GPU's rasteriser, -DFIXED is compiled for the
+# registers in use, saturn_vulkan_fixed.h).  m0recomp writes the build without CMake from the same list.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS shaders.txt)
+file(STRINGS shaders.txt _shaders)
+foreach(line IN LISTS _shaders)
+  separate_arguments(options UNIX_COMMAND "${line}")
+  list(POP_FRONT options name file)
+  set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${file}")
   set(header "${CMAKE_CURRENT_BINARY_DIR}/saturn_${name}_spirv.h")
   add_custom_command(OUTPUT "${header}"
     COMMAND "${SATURN_GLSLANG}" -V ${options} --target-env vulkan1.0 --vn saturn_${name}_spirv -o "${header}" "${shader}"

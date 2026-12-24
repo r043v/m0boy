@@ -154,3 +154,24 @@ Windows, le repli sans Vulkan, l'ouverture d'un `.chd`.
 
 Le format est décrit dans `runtime/saturn_pack.h`. Tout code qui lit `SaturnImage.disc` ou `SaturnToc.mode2_bin` annonce
 d'abord sa lecture par `saturn_disc_need`, sinon il lit des zéros dans un pack. Test : `tests/saturn_pack_test.c`.
+
+## Autres jeux que NiGHTS
+
+La chaîne (`m0recomp --system saturn --target pc`, puis CMake) ne demande aucun profil. Mesure du 24 décembre 2026 :
+1 500 trames sans pad, sans affichage GPU, lecteur générique contre binaire natif (environ 21 s de compilation en `-j3`,
+LTO comprise).
+
+| Disque | Générique | Natif | Image finale |
+|---|---|---|---|
+| 240p Suite | 13,5 s | 1,4 s | identique |
+| Sonic Boss (démo technique) | 26,0 s | 2,6 s | même scène, animation décalée |
+| Sweeper | 22,0 s | 3,6 s | identique |
+| Telocation | 24,3 s | 3,3 s | identique |
+| Utenyaa | 19,6 s | 2,9 s | identique |
+| Clockwork Knight (démo) | 8,7 s | 1,6 s | même scène, animation décalée |
+
+**Réveil de l'esclave.** Les jeux SGL restaient noirs : SGL rembobine la file de l'esclave, le signale (MINIT), puis la
+remplit et le signale de nouveau, parfois 130 cycles plus tard. Le maître prenait d'abord toute son avance
+(`PORT_DUAL`, 256 cycles) et l'esclave ne voyait que le second état, qu'il croyait vide. Un esclave en attente tourne
+maintenant `PORT_WAKE` cycles dès le signal (`saturn_port_core.h`). Le film NiGHTS reste synchrone sur 69 110 trames ;
+3 trames isolées ont une empreinte différente des deux dernières pages de RAM, identique dès la trame suivante.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A disc nobody has run: m0recomp without any profile must still recompile the first program of the disc, every
 function its code and its pointers reach, and no data.  The disc is made here."""
-import pathlib, re, struct, subprocess, sys, tempfile
+import pathlib, re, shutil, struct, subprocess, sys, tempfile
 
 SECTOR = 2048
 LOAD = 0x06004000
@@ -49,7 +49,17 @@ def main():
         assert int(found[2]) == 12, done.stdout      # five, then seven: neither the constant nor the words after it
         table = (out / "port/port_table.c").read_text().lower()
         assert "0x%x" % LOAD in table and "0x%x" % (LOAD + 0x20) in table
-        assert "SATURN_PORT=1" in (out / "m0boy.build").read_text()
+        manifest = (out / "m0boy.build").read_text()
+        assert "SATURN_PORT=1" in manifest
+        # both builds find every file they name (a dry run: nothing is compiled)
+        shaders = re.findall(r"^spirv (\S+) (\S+)", manifest, re.M)
+        assert shaders and all((out / file).exists() for file, _ in shaders), shaders
+        assert {name for _, name in shaders} == {"saturn_%s_spirv" % line.split()[0]
+                                                 for line in (out / "video/shaders.txt").read_text().splitlines()}
+        if shutil.which("cmake") and shutil.which("ninja"):
+            for command in (["cmake", "-S", out, "-B", out / "b", "-G", "Ninja"], ["ninja", "-n", "-C", out / "b", "saturn_host"]):
+                done = subprocess.run(command, capture_output=True, text=True)
+                assert not done.returncode, done.stdout + done.stderr
     print("saturn unseen disc: ok")
 
 
