@@ -170,6 +170,12 @@ def main():
         run(m0recomp, work / "app.fxe", "--target", "desktop", "-o", plain,
             "--meta-dir", source / "targets/meta")
         check_bundle(plain, work)
+        # The bare program is recognised by its file name alone and builds the same code.
+        (work / "app.gxb").write_bytes(payload)
+        run(m0recomp, work / "app.gxb", "--target", "desktop", "--coverage", code, "-o", work / "bare",
+            "--meta-dir", source / "targets/meta")
+        for page in (project / "aot").glob("app_aot*.c"):
+            assert (work / "bare/aot" / page.name).read_bytes() == page.read_bytes(), page.name
         found = work / "found.code"
         states = {}
         for name, directory in (("native", project), ("interpreter", plain)):

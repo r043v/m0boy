@@ -235,7 +235,7 @@ std::optional<SystemId> detect_system(const std::filesystem::path& path) {
         std::string error;
         if (neogeo::inspect(path, error)) return SystemId::neogeo;
     }
-    if (ext == ".fxe") return SystemId::gp32;
+    if (ext == ".fxe" || ext == ".gxb" || ext == ".zpk") return SystemId::gp32;
     if (ext == ".gba" || ext == ".agb") return SystemId::gba;
     if (ext == ".sfc" || ext == ".smc" || ext == ".swc") return SystemId::snes;
     if (ext == ".ws" || ext == ".wsc") return SystemId::wonderswan;

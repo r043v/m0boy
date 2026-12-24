@@ -12,7 +12,11 @@ set(M0_GP32_LTO_JOBS "" CACHE STRING "Parallel link time optimization jobs (memo
 set(M0_GP32_PGO "off" CACHE STRING "Profile guided optimization: off, generate or use")
 set_property(CACHE M0_GP32_PGO PROPERTY STRINGS off generate use)
 set(M0_GP32_PGO_DIR "${CMAKE_CURRENT_BINARY_DIR}/pgo" CACHE PATH "Profile directory")
+# Each optimized link already takes every core and gigabytes of memory for a
+# recompiled game: Ninja runs them one after the other.
 if(M0_GP32_LTO)
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS m0_link=1)
+    set(CMAKE_JOB_POOL_LINK m0_link)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT M0_GP32_HAS_LTO LANGUAGES C)
     if(M0_GP32_HAS_LTO)
