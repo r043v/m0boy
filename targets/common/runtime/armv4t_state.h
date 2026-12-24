@@ -43,7 +43,12 @@ static inline unsigned armv4t_bank(uint32_t psr)
     }
 }
 
-static inline void armv4t_status(Armv4tState *cpu, uint32_t psr)
+/* What stays one function when small folded handlers share the core. */
+#ifndef M0_ARMV4T_SHARED
+#define M0_ARMV4T_SHARED static inline
+#endif
+
+M0_ARMV4T_SHARED void armv4t_status(Armv4tState *cpu, uint32_t psr)
 {
     unsigned from = armv4t_bank(cpu->cpsr), to = armv4t_bank(psr);
     if (from != to) {
@@ -88,7 +93,7 @@ static inline void armv4t_exchange(Armv4tState *cpu, uint32_t target)
 }
 
 /* pc is the faulting instruction, or the next instruction for an asynchronous IRQ/FIQ. */
-static inline void armv4t_exception(Armv4tState *cpu, Armv4tException reason, uint32_t pc)
+M0_ARMV4T_SHARED void armv4t_exception(Armv4tState *cpu, Armv4tException reason, uint32_t pc)
 {
     uint32_t old = cpu->cpsr, link = pc + 4;
     unsigned mode;
@@ -120,7 +125,7 @@ static inline int armv4t_interrupt(Armv4tState *cpu, int irq, int fiq)
     return 1;
 }
 
-static inline void armv4t_restore(Armv4tState *cpu, uint32_t target)
+M0_ARMV4T_SHARED void armv4t_restore(Armv4tState *cpu, uint32_t target)
 {
     unsigned bank = armv4t_bank(cpu->cpsr);
     if (bank) armv4t_status(cpu, cpu->spsr[bank]);

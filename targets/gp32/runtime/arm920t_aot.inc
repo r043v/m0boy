@@ -7,6 +7,20 @@ static inline Arm920tStep gp32_arm(Arm920t *cpu, uint32_t word, uint32_t pc)
     return gp32_exit(cpu, armv4t_run_arm(cpu, &bus, armv4t_arm(word)));
 }
 
+/* For words known to be of one class: the rest of the core is not even looked
+   at. The condition has been checked and R15 already advanced. */
+static inline Arm920tStep gp32_arm_data(Arm920t *cpu, uint32_t word, uint32_t pc)
+{
+    armv4t_data(cpu, armv4t_arm(word), pc);
+    return ARM920T_INSTRUCTION;
+}
+
+static inline Arm920tStep gp32_arm_memory(Arm920t *cpu, uint32_t word, uint32_t pc)
+{
+    Armv4tBus bus = gp32_cpu_bus(cpu);
+    return gp32_exit(cpu, armv4t_arm_memory(cpu, &bus, armv4t_arm(word), pc));
+}
+
 static inline Arm920tStep gp32_thumb(Arm920t *cpu, uint32_t word, uint32_t pc)
 {
     Armv4tBus bus = gp32_cpu_bus(cpu);

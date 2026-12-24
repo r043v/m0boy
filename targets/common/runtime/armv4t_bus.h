@@ -58,7 +58,7 @@ static inline uint32_t *armv4t_user_reg(Armv4tState *cpu, unsigned r)
     return &cpu->r[r];
 }
 
-static inline Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus, uint32_t pc,
+M0_ARMV4T_SHARED Armv4tExit armv4t_block(Armv4tState *cpu, const Armv4tBus *bus, uint32_t pc,
                                     unsigned rn, unsigned list, int load, int pre, int up,
                                     int writeback, int user)
 {

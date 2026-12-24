@@ -511,6 +511,31 @@ PC (estimation) ; la RAM interne ne peut pas contenir tout ce code (environ
 code en RAM et le coût de la PSRAM **ne sont pas mesurés**, ils demandent un
 essai sur console.
 
+### Forme compacte
+
+`recompile.py --compact` écrit une fonction par forme d'instruction, sans carte
+de code. Sur petite cible, chaque fonction est repliée : il n'y reste ni
+décodeur ni opérande général, seulement ce que sa forme demande au cœur commun.
+Her Knights (`--card`), firmware complet, émulateur `aka_headless` :
+
+| | Avant | Après |
+|---|---|---|
+| Milliers d'instructions invitées par relevé de deux secondes | 750 | 1 834 |
+| Vitesse affichée par le firmware | 8 % | 20 % |
+| Flash | 794 Ko | 1 080 Ko |
+
+Le jeu démarre, lit sa carte et affiche le même écran que sur PC. Ce sont des
+mesures d'émulateur, pas de console. Trois réserves :
+
+- cet émulateur n'exécute pas les instructions vectorielles : le firmware essayé
+  est construit avec `-DM0_GP32_AKA_PIE=0`, la conversion d'image vectorielle
+  n'est donc pas couverte ;
+- il montre l'image tournée d'un demi-tour. Le réglage découle de celui des
+  autres frontends AKA ; si la console la montre aussi à l'envers,
+  `-DM0_GP32_AKA_MADCTL=0xC0` la retourne ;
+- une autre version de QEMU s'arrête au démarrage sur le rétroéclairage
+  (`ledc_get_freq`, division par zéro) ; la cause n'est pas établie.
+
 ## Observateurs
 
 Les fonctions d'observation (trace des instructions, des accès et des copies,

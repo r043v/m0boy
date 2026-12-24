@@ -186,6 +186,8 @@ unsigned compact_loop(std::ostream& out, bool profile, bool dispatch) {
         std::map<unsigned, unsigned> masks;
         for (unsigned i = 0; i < (mode == ARM ? 4096u : 1024u); ++i) {
             unsigned key = i << 6, mask = 0xffc0;
+            const char* leaf = "";
+            bool folded = true;
             if (mode == ARM) {
                 key = ((i & 0xff0) << 16) | ((i & 15) << 4);
                 unsigned group = i >> 9;
@@ -195,14 +197,23 @@ unsigned compact_loop(std::ostream& out, bool profile, bool dispatch) {
                     mask |= !(key & 16) && !misc ? 0x70 : 0xf0;
                 }
                 key &= mask;
+                // The class of the instruction, when these bits alone decide it.
+                const bool compare = (key & 0x01900000) == 0x01000000;
+                const bool extra = group == 0 && (key & 0x90) == 0x90;
+                const bool half = extra && (key & 0x00400000) && ((key & 0x60) == 0x20 || ((key & 0x60) && (key & 0x00100000)));
+                if (group < 2 && !compare && !extra) leaf = "_data";
+                if (group == 2 || group == 4 || (group == 3 && !(key & 16)) || half) leaf = "_memory";
+                // Status registers, coprocessors, SWI and undefined words are
+                // rare: they share the general core.
+                folded = *leaf || extra || group == 5 || (key & 0x0ff000f0) == 0x01200010;
             }
             auto name = fmt("%s_%x", kMode[mode], key);
             table.push_back(name);
             if (!masks.emplace(key, mask).second) continue;
             ++shapes;
-            out << fmt("static Arm920tStep %s(Arm920t *cpu, uint32_t ins, uint32_t pc)\n"
-                       "{\n    return gp32_%s(cpu, (ins & ~0x%xu) | 0x%xu, pc);\n}\n",
-                       name.c_str(), kMode[mode], mask, key);
+            out << fmt("%sstatic Arm920tStep %s(Arm920t *cpu, uint32_t ins, uint32_t pc)\n"
+                       "{\n    return gp32_%s%s(cpu, (ins & ~0x%xu) | 0x%xu, pc);\n}\n",
+                       folded ? "FOLDED " : "", name.c_str(), kMode[mode], leaf, mask, key);
         }
         out << fmt("static const Shape %s_shapes[%zu] = {\n", kMode[mode], table.size());
         for (size_t i = 0; i < table.size(); ++i)
@@ -421,6 +432,7 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
 
     std::ofstream out(output, std::ios::binary);
     if (!out) { error = "cannot write " + output; return false; }
+    if (options.compact) out << kFOLDED;
     out << kHEADER << map_macros(program) << kMISSES;
     if (options.count) out << kCOUNTS;
     std::set<uint32_t> regions;

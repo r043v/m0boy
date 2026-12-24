@@ -10,11 +10,17 @@ enum { T = 32, F = 64, I = 128, USER = 16, FIQ = 17, IRQ = 18,
        SVC = 19, ABT = 23, UND = 27, SYS = 31 };
 enum { BUFFERABLE = 4, CACHEABLE = 8, PAGE_MAPPING = 16 };
 
-static uint32_t endian(const Arm920t *cpu, uint32_t x, unsigned width)
+static uint32_t swapped(uint32_t x, unsigned width)
 {
-    if (!(cpu->control & 128) || width == 1) return x;
+    if (width == 1) return x;
     if (width == 2) return ((x & 255) << 8) | ((x >> 8) & 255);
     return (x << 24) | ((x & 0xff00) << 8) | ((x >> 8) & 0xff00) | (x >> 24);
+}
+
+/* No program seen runs big endian: only the test belongs in every access. */
+static inline uint32_t endian(const Arm920t *cpu, uint32_t x, unsigned width)
+{
+    return __builtin_expect(cpu->control & 128, 0) ? swapped(x, width) : x;
 }
 
 static uint32_t modified_address(const Arm920t *cpu, uint32_t va)
