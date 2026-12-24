@@ -809,14 +809,14 @@ static LcdLine lcd_line(const uint32_t *lcd, unsigned y)
         return line;
     line.row = base + y * stride;
     line.solid = (lcd[20] & 0x10000u) != 0;
-    unsigned count = line.solid ? width : line.page_width * 16 / line.bits;
+    unsigned count = line.solid ? width : (line.page_width * 16) >> (mode - 8);
     if (count > width) count = width;
     if (count > GP32_LCD_WIDTH) count = GP32_LCD_WIDTH;
     if (!line.solid) {
         /* The fetch stops at the first word starting past the buffer end. */
         uint32_t words = line.row < line.end ? (line.end - line.row + 1) / 2 : 0;
         if (words < (count * line.bits + 31) / 32)
-            count = words * 32 / line.bits;
+            count = (words * 32) >> (mode - 8);
     }
     line.count = count;
     return line;

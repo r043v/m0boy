@@ -36,7 +36,6 @@ static bool read_descriptor(Arm920t *cpu, uint32_t address, uint32_t *descriptor
 static unsigned walk(Arm920t *cpu, uint32_t mva, Arm920tTlbEntry *mapping,
                      unsigned *domain)
 {
-    ++cpu->effects;
     drain(cpu);
     uint32_t desc, mask;
     unsigned ap;
@@ -134,7 +133,6 @@ static GP32_HOT unsigned translate(Arm920t *cpu, uint32_t va, bool write, bool u
 static void drain_word(Arm920t *cpu)
 {
     if (!cpu->write_count) return;
-    ++cpu->effects;
     Arm920tBufferedWrite *entry = &cpu->writes[cpu->write_head];
     s3c2400_bus_write(cpu->config.bus, entry->kind, entry->physical,
                      entry->width, entry->value);
@@ -150,6 +148,7 @@ static void drain(Arm920t *cpu)
 static void enqueue(Arm920t *cpu, S3c2400AccessKind kind, uint32_t physical,
                     unsigned width, uint32_t value)
 {
+    ++cpu->effects;
     if (cpu->write_count == 16) drain_word(cpu);
     unsigned tail = (cpu->write_head + cpu->write_count) % 16;
     cpu->writes[tail] = (Arm920tBufferedWrite){physical, value, width, kind};
@@ -188,7 +187,7 @@ static Arm920tCacheLine *cache_fill(Arm920t *cpu, unsigned port, uint32_t mva,
     Arm920tCacheLine *line = &cache->lines[segment][way];
     Arm920tCacheLine incoming = {.tag = mva & ~31u, .physical = physical & ~31u, .valid = true};
     S3c2400AccessKind kind = port ? S3C2400_DCACHE_FILL : S3C2400_ICACHE_FILL;
-    ++cpu->effects;
+    if (!port) ++cpu->effects;
     /* Write back the victim before issuing the external line read. */
     if (line->valid) cache_clean(cpu, line);
     drain(cpu);
@@ -210,8 +209,10 @@ static Arm920tCacheLine *cache_fill(Arm920t *cpu, unsigned port, uint32_t mva,
         cpu->replacement_random = random;
         /* All 64 ways, or a power of two of them, need no division. */
         uint32_t ways = 64 - cache->base;
-        cache->victim[segment] = cache->base +
-            (ways & (ways - 1) ? random % ways : random & (ways - 1));
+        uint64_t way_offset = random & (ways - 1);
+        if (ways & (ways - 1))
+            arm920t_divide(random, ways, &way_offset);
+        cache->victim[segment] = cache->base + (uint32_t)way_offset;
     }
     return line;
 }
@@ -221,7 +222,6 @@ static bool memory_full(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
 {
     bool write = kind == S3C2400_STORE, fetch = kind == S3C2400_FETCH;
     unsigned fault, domain = 0, attributes;
-    if (write) ++cpu->effects;
     uint32_t aligned = va & ~(width - 1), mva = modified_address(cpu, aligned);
     if (!fetch && (cpu->control & 2) && va != aligned) fault = 1;
     else fault = translate(cpu, aligned, write, user || (cpu->cpsr & 31) == USER,
@@ -259,11 +259,11 @@ static bool memory_full(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
         if (!access.accepted) goto external_abort;
         if (!write) raw = access.value;
     }
-    if (!write && cacheable) {
+    if (!write && (cacheable || !fetch)) {
         uint32_t page = mva & ~0x3ffu;
         cpu->read_pages[port][(mva >> 10) & 63] = (Arm920tReadPage){
             page, *physical & ~0x3ffu, cpu->control, cpu->domains, cpu->tlb_generation,
-            user || (cpu->cpsr & 31) == USER};
+            user || (cpu->cpsr & 31) == USER, !cacheable};
     }
     if (!write) *data = endian(cpu, raw, width);
     if (M0_OBSERVER(cpu->config.access)) {
@@ -281,6 +281,17 @@ abort:
         cpu->far = modified_address(cpu, va);
     }
     return false;
+}
+
+/* A load whose translation is known to be allowed and uncached. Refused, it
+   takes the complete path, which reports the abort. */
+static GP32_HOT bool read_uncached(Arm920t *cpu, uint32_t physical, unsigned width,
+                                   uint32_t *data)
+{
+    drain(cpu);
+    S3c2400Access access = s3c2400_bus_read(cpu->config.bus, S3C2400_LOAD, physical, width);
+    if (access.accepted) *data = endian(cpu, access.value, width);
+    return access.accepted;
 }
 
 /* Unobserved, untranslated and uncached SDRAM accesses go straight to the
@@ -302,13 +313,7 @@ static inline bool memory_fast(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va
         uint8_t *memory = GP32_RAM(bus->ram, offset);
         *physical = aligned;
         if (kind == S3C2400_STORE) {
-            /* A store of what memory already holds has no effect: a loop
-               making only those repeats identically. */
-            uint32_t raw = endian(cpu, *data, width) & (UINT32_MAX >> (32 - 8 * width));
-            if (gp32_load(memory, width) != raw) {
-                ++cpu->effects;
-                gp32_store(memory, raw, width);
-            }
+            gp32_store(memory, endian(cpu, *data, width) & (UINT32_MAX >> (32 - 8 * width)), width);
         } else {
             *data = endian(cpu, gp32_load(memory, width), width);
         }
@@ -325,6 +330,10 @@ static inline bool memory_fast(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va
         if (page->page == (mva & ~0x3ffu) && page->generation == cpu->tlb_generation &&
             page->control == cpu->control && page->domains == cpu->domains &&
             page->user == ((cpu->cpsr & 31) == USER)) {
+            if (page->uncached) {
+                *physical = page->physical | (mva & 0x3ffu);
+                return !fetch && read_uncached(cpu, *physical, width, data);
+            }
             const Arm920tCacheLine *line = &cpu->cache[port]
                 .lines[(mva >> 5) & 7][cpu->way_hint[port][(mva >> 5) & 1023]];
             if (line->valid && line->tag == (mva & ~31u)) {

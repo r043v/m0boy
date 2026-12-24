@@ -59,7 +59,7 @@ typedef struct {
    advances the generation; register changes are compared directly. */
 typedef struct {
     uint32_t page, physical, control, domains, generation;
-    bool user;
+    bool user, uncached;
 } Arm920tReadPage;
 
 typedef struct {
@@ -76,9 +76,9 @@ typedef struct {
     uint8_t tlb_hint[2][256], way_hint[2][1024];
     Arm920tReadPage read_pages[2][64];
     uint32_t tlb_generation;
-    /* Advances on anything a repeated instruction sequence could not redo
-       unchanged: stores, device reads, fills, walks, exceptions, mode or
-       coprocessor changes. */
+    /* Advances on anything that may change what fetching a line of the
+       instruction cache again does: buffered stores, which later fetches
+       drain, instruction fills, exceptions, mode or coprocessor changes. */
     uint32_t effects;
     uint32_t unused_reads; /* keeps the layout recorded in shots */
     uint32_t replacement_random;
@@ -123,6 +123,29 @@ static inline uint32_t arm920t_quotient(uint32_t n, uint32_t d, uint64_t inverse
 #else
     uint32_t q = (uint32_t)((n * inverse) >> 32);
     return q - ((uint64_t)q * d > n);
+#endif
+}
+
+/* n / d for values met only when something is set up; d is not zero. Without
+   division, one step per bit of the quotient. */
+static inline uint64_t arm920t_divide(uint64_t n, uint64_t d, uint64_t *remainder)
+{
+#if M0_GP32_DIVIDE
+    *remainder = n % d;
+    return n / d;
+#else
+    uint64_t quotient = 0, bit = 1;
+    while (d <= n >> 1) {
+        d <<= 1;
+        bit <<= 1;
+    }
+    for (; bit; bit >>= 1, d >>= 1)
+        if (n >= d) {
+            n -= d;
+            quotient |= bit;
+        }
+    *remainder = n;
+    return quotient;
 #endif
 }
 

@@ -173,6 +173,12 @@ static unsigned surface_bytes(unsigned bits)
     return GP32_LCD_WIDTH * GP32_LCD_HEIGHT * bits / 8;
 }
 
+static uint64_t quotient(uint64_t n, uint64_t d)
+{
+    uint64_t remainder;
+    return arm920t_divide(n, d, &remainder);
+}
+
 static unsigned surface_stride(unsigned bits)
 {
     return (surface_bytes(bits) + 255u) & ~255u;
@@ -180,7 +186,7 @@ static unsigned surface_stride(unsigned bits)
 
 static unsigned surface_count(unsigned bits)
 {
-    unsigned count = (FRAMEBUFFER_END - FRAMEBUFFER) / surface_stride(bits);
+    unsigned count = (unsigned)quotient(FRAMEBUFFER_END - FRAMEBUFFER, surface_stride(bits));
     return count < 4 ? count : 4;
 }
 
@@ -486,8 +492,8 @@ static bool smc_callback_table(S3c2400 *s, uint32_t destination)
 static uint32_t peripheral_clock(const S3c2400 *s)
 {
     uint32_t pll = s->clock[1];
-    uint64_t fclk = (((pll >> 12) & 255u) + 8u) * UINT64_C(12000000) /
-                    ((((pll >> 4) & 63u) + 2u) << (pll & 3u));
+    uint64_t fclk = quotient((((pll >> 12) & 255u) + 8u) * UINT64_C(12000000),
+                             (((pll >> 4) & 63u) + 2u) << (pll & 3u));
     return fclk >> ((s->clock[5] & 1u) + ((s->clock[5] >> 1) & 1u));
 }
 
@@ -506,9 +512,9 @@ static uint32_t pcm_open(S3c2400 *s, uint32_t flags, uint32_t handler, uint32_t 
     uint32_t best_rate = 0, distance = UINT32_MAX;
     unsigned mode = 0, prescale = 0;
     for (unsigned m = 0; m < 2; ++m) {
-        uint32_t base = pclk / (m ? 384 : 256);
+        uint32_t base = (uint32_t)quotient(pclk, m ? 384 : 256);
         for (unsigned i = 0; i < 32; ++i) {
-            uint32_t actual = base / (i + 1);
+            uint32_t actual = (uint32_t)quotient(base, i + 1);
             uint32_t error = actual > rate ? actual - rate : rate - actual;
             if (error < distance) {
                 distance = error;
@@ -634,7 +640,7 @@ static bool system_info(S3c2400 *s)
     case 4: {
         uint32_t pll = s->clock[1];
         unsigned m = ((pll >> 12) & 255u) + 8, p = ((pll >> 4) & 63u) + 2;
-        uint32_t fclk = m * UINT64_C(12000000) / (p << (pll & 3u));
+        uint32_t fclk = (uint32_t)quotient(m * UINT64_C(12000000), p << (pll & 3u));
         uint32_t hclk = fclk >> ((s->clock[5] >> 1) & 1u);
         uint32_t pclk = peripheral_clock(s);
         if (!put_word(&s->cpu, CLOCK_INFO, fclk) ||
@@ -697,15 +703,15 @@ static bool timer_service(S3c2400 *s)
         /* Timers in each pair share one prescaler. */
         unsigned sibling = timer ^ 1u;
         if (!s->hle_timer_handler[sibling]) {
-            uint64_t divisor = pclk / (2u * (uint64_t)frequency);
+            uint64_t divisor = quotient(pclk, 2u * (uint64_t)frequency);
             prescale = divisor < 1 ? 1 : divisor > 256 ? 256 : divisor;
             mmio_write(s, PWM, (s->pwm[0] & ~(255u << bank_shift)) |
                                ((prescale - 1) << bank_shift));
         }
         unsigned mux = 0;
-        while (mux < 3 && (pclk * period) / (1000000u * (prescale << (mux + 1))) > 65535)
+        while (mux < 3 && quotient(pclk * period, 1000000u * (prescale << (mux + 1))) > 65535)
             ++mux;
-        uint64_t count = pclk * period / (1000000u * (prescale << (mux + 1)));
+        uint64_t count = quotient(pclk * period, 1000000u * (prescale << (mux + 1)));
         if (!count)
             count = 1;
         if (count > 65535)

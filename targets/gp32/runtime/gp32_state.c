@@ -54,6 +54,9 @@ static void keep_host(S3c2400 *state, const S3c2400 *live)
 {
     state->bus = live->bus;
     state->cpu.config = live->cpu.config;
+    /* Remembered translations only save time: a state recorded by an older
+       version may not say all of what they hold now. */
+    ++state->cpu.tlb_generation;
     state->video = live->video;
     state->lcd_capture = live->lcd_capture;
     state->irq_handler = live->irq_handler;

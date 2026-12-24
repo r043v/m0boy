@@ -309,8 +309,11 @@ static const char *decode_application(const uint8_t *data, size_t size,
             return "Out of memory decoding FXE";
         for (size_t i = 0; i < rw; ++i)
             decoded[ro + i] = data[key_at + i] ^ 0xff;
-        for (size_t i = 0; i < ro; ++i)
-            decoded[i] = data[key_at + rw + i] ^ decoded[ro + i % rw];
+        for (size_t i = 0, k = 0; i < ro; ++i) {
+            decoded[i] = data[key_at + rw + i] ^ decoded[ro + k];
+            if (++k == rw)
+                k = 0;
+        }
         payload = decoded;
         size = ro + rw;
     }

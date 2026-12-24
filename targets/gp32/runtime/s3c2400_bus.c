@@ -74,7 +74,18 @@ static S3c2400Access decode(const S3c2400Bus *bus, S3c2400AccessKind kind,
 static GP32_HOT S3c2400Access read_bus(const S3c2400Bus *bus, S3c2400AccessKind kind,
                               uint32_t address, uint8_t width, bool inspect)
 {
-    S3c2400Access access = decode(bus, kind, address, width);
+    S3c2400Access access;
+    /* Device registers first: programs poll them. */
+    if (!inspect && kind == S3C2400_LOAD && address - UINT32_C(0x14000000) < 0x0bfffffcu &&
+        bus->mmio.read && !M0_OBSERVER(bus->hooks.access) && !M0_OBSERVER(bus->hooks.probe)) {
+        access = (S3c2400Access){.kind = kind, .address = address, .offset = address,
+                                 .width = width, .region = S3C2400_MMIO};
+        access.accepted = width_mask(width) &&
+            bus->mmio.read(bus->mmio.context, address, width, true, &access.value);
+        access.value = access.accepted ? access.value & width_mask(width) : 0;
+        return access;
+    }
+    access = decode(bus, kind, address, width);
     const uint8_t *memory = NULL;
     switch (access.region) {
     case S3C2400_BOOT_ROM:

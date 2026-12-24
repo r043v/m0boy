@@ -181,8 +181,8 @@ static Arm920tStep interpret(Arm920t *cpu, Arm920tAot *run)
 }
 
 /* The host copy of the 32 bytes around `at`, when fetching them has no side
-   effect to reproduce. It holds until cpu->effects moves: fills, walks,
-   invalidations, stores that change memory and coprocessor writes all do. */
+   effect to reproduce. It is a line of the instruction cache, so it
+   holds until cpu->effects moves; stores that reach memory do not change it. */
 typedef struct { const uint8_t *bytes; uint32_t effects; } Near;
 
 static inline const uint8_t *near_line(Arm920t *cpu, uint32_t at)
