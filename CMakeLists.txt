@@ -323,6 +323,8 @@ if(BUILD_TESTS)
         target_link_libraries(saturn_vdp2_gpu_test PRIVATE m0boy_saturn_vulkan)
         add_test(NAME saturn_vdp2_gpu COMMAND saturn_vdp2_gpu_test)
         set_tests_properties(saturn_vdp2_gpu PROPERTIES SKIP_RETURN_CODE 77)
+        add_test(NAME saturn_vdp2_gpu_fixed COMMAND saturn_vdp2_gpu_test 10 101)   # a shader compiled for each scene
+        set_tests_properties(saturn_vdp2_gpu_fixed PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SATURN_FIXED=now")
         add_test(NAME saturn_vdp1_gpu_large COMMAND saturn_vdp1_gpu_test 60)
         set_tests_properties(saturn_vdp1_gpu_large PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT SATURN_SCALE=3)
         add_test(NAME saturn_vdp1_gpu_wide COMMAND saturn_vdp1_gpu_test 60)

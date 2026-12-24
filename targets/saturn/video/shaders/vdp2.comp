@@ -57,10 +57,62 @@ uint byteAt(uint word, uint offset)
 uint vramWord(uint address) { return halfAt(memory.vram[(address & 0x7ffffu) / 4u], address); }
 
 uint registerBase;
-uint reg(uint address)
+uint regAt(uint address)
 {
     return halfAt(memory.regs[registerBase + address / 4u], address);
 }
+#ifdef FIXED
+// A game uses a few settings for long: this shader is compiled for one of them (saturn_vulkan_fixed.h).  `address` must be known
+// to the compiler, else regAt(); the order is that of fixed_registers[].
+layout(constant_id = 10) const uint K000 = 0u;  layout(constant_id = 11) const uint K00E = 0u;
+layout(constant_id = 12) const uint K010 = 0u;  layout(constant_id = 13) const uint K012 = 0u;
+layout(constant_id = 14) const uint K014 = 0u;  layout(constant_id = 15) const uint K016 = 0u;
+layout(constant_id = 16) const uint K018 = 0u;  layout(constant_id = 17) const uint K01A = 0u;
+layout(constant_id = 18) const uint K01C = 0u;  layout(constant_id = 19) const uint K01E = 0u;
+layout(constant_id = 20) const uint K020 = 0u;  layout(constant_id = 21) const uint K022 = 0u;
+layout(constant_id = 22) const uint K024 = 0u;  layout(constant_id = 23) const uint K026 = 0u;
+layout(constant_id = 24) const uint K028 = 0u;  layout(constant_id = 25) const uint K02A = 0u;
+layout(constant_id = 26) const uint K02C = 0u;  layout(constant_id = 27) const uint K02E = 0u;
+layout(constant_id = 28) const uint K030 = 0u;  layout(constant_id = 29) const uint K032 = 0u;
+layout(constant_id = 30) const uint K034 = 0u;  layout(constant_id = 31) const uint K036 = 0u;
+layout(constant_id = 32) const uint K038 = 0u;  layout(constant_id = 33) const uint K03A = 0u;
+layout(constant_id = 34) const uint K03C = 0u;  layout(constant_id = 35) const uint K03E = 0u;
+layout(constant_id = 36) const uint K09A = 0u;  layout(constant_id = 37) const uint K0B0 = 0u;
+layout(constant_id = 38) const uint K0B4 = 0u;  layout(constant_id = 39) const uint K0B6 = 0u;
+layout(constant_id = 40) const uint K0D0 = 0u;  layout(constant_id = 41) const uint K0D2 = 0u;
+layout(constant_id = 42) const uint K0D4 = 0u;  layout(constant_id = 43) const uint K0D6 = 0u;
+layout(constant_id = 44) const uint K0E0 = 0u;  layout(constant_id = 45) const uint K0E2 = 0u;
+layout(constant_id = 46) const uint K0E4 = 0u;  layout(constant_id = 47) const uint K0E6 = 0u;
+layout(constant_id = 48) const uint K0E8 = 0u;  layout(constant_id = 49) const uint K0EA = 0u;
+layout(constant_id = 50) const uint K0EC = 0u;  layout(constant_id = 51) const uint K0EE = 0u;
+layout(constant_id = 52) const uint K0F8 = 0u;  layout(constant_id = 53) const uint K0FA = 0u;
+layout(constant_id = 54) const uint K0FC = 0u;  layout(constant_id = 55) const uint K110 = 0u;
+layout(constant_id = 56) const uint K112 = 0u;
+uint reg(uint address)
+{
+    switch (address) {
+    case 0x000u: return K000; case 0x00eu: return K00E; case 0x010u: return K010;
+    case 0x012u: return K012; case 0x014u: return K014; case 0x016u: return K016;
+    case 0x018u: return K018; case 0x01au: return K01A; case 0x01cu: return K01C;
+    case 0x01eu: return K01E; case 0x020u: return K020; case 0x022u: return K022;
+    case 0x024u: return K024; case 0x026u: return K026; case 0x028u: return K028;
+    case 0x02au: return K02A; case 0x02cu: return K02C; case 0x02eu: return K02E;
+    case 0x030u: return K030; case 0x032u: return K032; case 0x034u: return K034;
+    case 0x036u: return K036; case 0x038u: return K038; case 0x03au: return K03A;
+    case 0x03cu: return K03C; case 0x03eu: return K03E; case 0x09au: return K09A;
+    case 0x0b0u: return K0B0; case 0x0b4u: return K0B4; case 0x0b6u: return K0B6;
+    case 0x0d0u: return K0D0; case 0x0d2u: return K0D2; case 0x0d4u: return K0D4;
+    case 0x0d6u: return K0D6; case 0x0e0u: return K0E0; case 0x0e2u: return K0E2;
+    case 0x0e4u: return K0E4; case 0x0e6u: return K0E6; case 0x0e8u: return K0E8;
+    case 0x0eau: return K0EA; case 0x0ecu: return K0EC; case 0x0eeu: return K0EE;
+    case 0x0f8u: return K0F8; case 0x0fau: return K0FA; case 0x0fcu: return K0FC;
+    case 0x110u: return K110; case 0x112u: return K112;
+    default: return regAt(address);
+    }
+}
+#else
+uint reg(uint address) { return regAt(address); }
+#endif
 
 uint rgb555(uint word)
 {
@@ -93,7 +145,7 @@ uint scroll(uint layer, uint axis)
 {
     uint address = layer < 2u ? 0x70u + layer * 16u + axis * 4u
                               : 0x90u + (layer - 2u) * 4u + axis * 2u;
-    return reg(address) & 0x7ffu;
+    return regAt(address) & 0x7ffu;
 }
 
 // ZMXIN0/ZMYIN0 (NBG0) and ZMXIN1/ZMYIN1 (NBG1): bitmap sampling step in 1/256 pixel, read like the
@@ -102,7 +154,7 @@ uint scroll(uint layer, uint axis)
 uint zoomStep(uint layer, uint axis)
 {
     uint address = axis == 0u ? (layer == 0u ? 0x78u : 0x88u) : (layer == 0u ? 0x7cu : 0x8cu);
-    uint step = ((reg(address) << 8) | (reg(address + 2u) >> 8)) & 0x7ffu;   // 3 integer bits: up to 7.99 (reduction)
+    uint step = ((regAt(address) << 8) | (regAt(address + 2u) >> 8)) & 0x7ffu;   // 3 integer bits: up to 7.99 (reduction)
     return step != 0u ? step : 0x100u;
 }
 
@@ -483,7 +535,7 @@ bool findCell(uint n, inout uvec2 p)
         uint cells = 512u / cellSize;
         uint nameBytes = oneWord ? 2u : 4u;
         uint pageBytes = cells * cells * nameBytes;
-        uint map = rot ? reg(0x50u + gRotSel * 16u + (plane / 2u) * 2u) : reg(0x40u + n * 4u + (plane / 2u) * 2u);
+        uint map = rot ? regAt(0x50u + gRotSel * 16u + (plane / 2u) * 2u) : regAt(0x40u + n * 4u + (plane / 2u) * 2u);
         uint planeNumber = (mapOffset << 6) | ((map >> ((plane & 1u) * 8u)) & 63u);
         uint name = ((planeNumber / pages) * pages + page) * pageBytes
                     + ((p.y / cellSize) * cells + p.x / cellSize) * nameBytes;
@@ -754,9 +806,9 @@ uint colorOffset(uint color, uint source)
 {
     if ((reg(0x110u) & source) == 0u) return color;
     uint address = (reg(0x112u) & source) == 0u ? 0x114u : 0x11au;
-    ivec3 delta = ivec3(bitfieldExtract(int(reg(address)), 0, 9),
-                         bitfieldExtract(int(reg(address + 2u)), 0, 9),
-                         bitfieldExtract(int(reg(address + 4u)), 0, 9));
+    ivec3 delta = ivec3(bitfieldExtract(int(regAt(address)), 0, 9),
+                         bitfieldExtract(int(regAt(address + 2u)), 0, 9),
+                         bitfieldExtract(int(regAt(address + 4u)), 0, 9));
     ivec3 rgb = ivec3((uvec3(color) >> uvec3(16, 8, 0)) & 255u);
     uvec3 result = uvec3(clamp(rgb + delta, ivec3(0), ivec3(255)));
     return 0xff000000u | (result.r << 16) | (result.g << 8) | result.b;
@@ -776,12 +828,12 @@ struct Sprite {
 
 uint spritePriorityRegister(uint index)
 {
-    return (reg(0xf0u + (index / 2u) * 2u) >> ((index & 1u) * 8u)) & 7u;
+    return (regAt(0xf0u + (index / 2u) * 2u) >> ((index & 1u) * 8u)) & 7u;
 }
 
 uint spriteRatio(uint index)
 {
-    return 31u - ((reg(0x100u + (index / 2u) * 2u) >> ((index & 1u) * 8u)) & 31u);
+    return 31u - ((regAt(0x100u + (index / 2u) * 2u) >> ((index & 1u) * 8u)) & 31u);
 }
 
 Sprite fetchSprite(uvec2 p)
@@ -859,7 +911,7 @@ uint layerRatio(uint layer, Sprite sp)
     case LAYER_LINE:   return 31u - (reg(0x10eu) & 31u);
     default: {
         uint n = layer - LAYER_NBG0;
-        return 31u - ((reg(0x108u + (n / 2u) * 2u) >> ((n & 1u) * 8u)) & 31u);
+        return 31u - ((regAt(0x108u + (n / 2u) * 2u) >> ((n & 1u) * 8u)) & 31u);
     }
     }
 }
@@ -986,10 +1038,16 @@ void main()
         rank |= (uvec3(priority) >> uvec3(2, 1, 0) & 1u) << (n == 4u ? LAYER_RBG0 : LAYER_NBG0 + n);
     }
     todo &= rank.x | rank.y | rank.z;
+    uint shown = todo;
     uint ccctl = reg(0xecu);
     bool normalTv = (tvmd & 6u) == 0u;
     bool extended = normalTv && (ccctl & 0x400u) != 0u;
+#ifdef FIXED     // the registers say which background each turn draws: one code for each
+    [[unroll]] for (uint turn = 0u; turn < 5u; ++turn) {
+        if (todo == 0u) break;
+#else
     [[dont_unroll]] while (todo != 0u) {
+#endif
         uint first = todo;
         if ((first & rank.x) != 0u) first &= rank.x;
         if ((first & rank.y) != 0u) first &= rank.y;
@@ -1049,6 +1107,23 @@ void main()
     if (top == rotLineLayer && rotLineValid) lineColor = rotLine;
     bool topCalc = calcAllowed(top, sp) && gTop.calc && !windowHit(reg(0xd6u) >> 8, p, true);
 
+#ifdef FIXED
+    if (SCALE > 1u && FILTER != 0u) {
+        [[unroll]] for (uint n = 0u; n < 5u; ++n) {
+            uint layer = n == 4u ? LAYER_RBG0 : LAYER_NBG0 + n;
+            if ((shown & 1u << layer) == 0u) continue;
+            bool first = top == layer;
+            if (!first && !(topCalc && second == layer)) continue;
+            LayerPixel one = first ? gTop : gSecond;
+            Place at;
+            if (first) at = gTopPlace; else at = gSecondPlace;
+            if (!at.mixed) continue;
+            uint color = filtered(n, n == 0u && rbg1, at, one);
+            if (first) gTop.rgb = color;
+            else gSecond.rgb = color;
+        }
+    }
+#else
     if (SCALE > 1u && FILTER != 0u) {
         [[dont_unroll]] for (uint i = 0u; i < (topCalc ? 2u : 1u); ++i) {
             LayerPixel one = gTop;
@@ -1060,6 +1135,7 @@ void main()
             else gSecond.rgb = color;
         }
     }
+#endif
 
     ivec3 out0 = unpack(gTop.rgb);
     if (topCalc) {

@@ -12,6 +12,8 @@
 #include "saturn_vdp1_store_frag_spirv.h"
 #include "saturn_vdp2_spirv.h"
 #include "saturn_vdp2_raster_spirv.h"
+#include "saturn_vdp2_fixed_spirv.h"
+#include "saturn_vdp2_raster_fixed_spirv.h"
 
 #ifdef SATURN_VULKAN_PRESENT
 #include "saturn_present.h"
@@ -67,9 +69,11 @@ static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, u
 #define SATURN_VULKAN_VDP1_TYPES
 #include "saturn_vulkan_vdp1.h"
 #include "saturn_vulkan_raster.h"
+#include "saturn_vulkan_fixed.h"
 #undef SATURN_VULKAN_VDP1_TYPES
 
 struct SaturnVulkan {
+    Fixed fixed;               // the compositor for the settings in use
     Raster raster;             // the enlarged picture by the GPU's rasteriser
     Shapes shapes;             // the VDP1 thread's device
     pthread_mutex_t submits;   // the queue: that thread and the caller's both submit
@@ -161,6 +165,15 @@ static int queue_submit(SaturnVulkan *v, const VkSubmitInfo *submit, VkFence fen
 }
 
 #include "saturn_vulkan_vdp1.h"
+
+static uint64_t render_mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+#include "saturn_vulkan_fixed.h"
 
 uint64_t saturn_vulkan_wait_ns(const SaturnVulkan *v)
 {
@@ -514,6 +527,7 @@ static int open_pipeline(SaturnVulkan *v, uint32_t family)
             !create_pipeline(v, saturn_vdp1_shapes_spirv, sizeof saturn_vdp1_shapes_spirv, scale, v->margin, &v->large_at[scale].shapes) ||
             !create_pipeline(v, saturn_vdp2_spirv, sizeof saturn_vdp2_spirv, scale, v->margin, &v->large_at[scale].vdp2)) return 0;
     if (v->raster.on && !raster_pipelines(v)) return 0;
+    fixed_open(v);
 
     const VkCommandPoolCreateInfo pool = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family,
@@ -772,6 +786,7 @@ void saturn_vulkan_close(SaturnVulkan *v)
 {
     if (!v) return;
     if (v_audit_on()) v_audit_report(v);
+    fixed_close(v);
     if (v->device) vkDeviceWaitIdle(v->device);
 #ifdef SATURN_VULKAN_PRESENT
     saturn_present_close(&v->present, v->instance, v->device);
@@ -811,13 +826,6 @@ void saturn_vulkan_close(SaturnVulkan *v)
     if (v->instance) vkDestroyInstance(v->instance, NULL);
     pthread_mutex_destroy(&v->submits);
     free(v);
-}
-
-static uint64_t render_mono_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
 static void upload_bytes(uint8_t *dst, const uint8_t *src, size_t size)
@@ -1059,8 +1067,11 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
                              - (v->erase_pending[buffer].push[1] & 0x1ffu) + 1u);
         }
     }
+    uint32_t key[FIXED_KEY];
+    const int same = (compose || compose_large) && v->fixed.on &&
+        fixed_key(v->shadow + sizeof state->vdp2 + sizeof state->cram, dimensions[1] < 256 ? dimensions[1] : 256, dimensions[3], key);
     if (compose) {
-        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->vdp2);
+        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, same, 0, v->vdp2));
         vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof dimensions, dimensions);
         vkCmdDispatch(v->command, (dimensions[0] + 7) / 8, (dimensions[1] + 7) / 8, 1);
         v->frame_valid = 1;
@@ -1078,7 +1089,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         memcpy(push, dimensions, sizeof push);
         push[2] = (visible + 2 * (unsigned)between) * (v->raster.on ? 1 : LARGE_SPRITES(v->scale) / 4);
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->large_set, 0, NULL);
-        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->large_at[scale].vdp2);
+        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, same, scale, v->large_at[scale].vdp2));
         vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof push, push);
         vkCmdDispatch(v->command, (large_width * scale + 7) / 8, (dimensions[1] * scale + 7) / 8, 1);
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);

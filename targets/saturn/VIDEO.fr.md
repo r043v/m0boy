@@ -420,5 +420,24 @@ NiGHTS, 3 000 trames, fenêtre 1920 × 1080, qualité max, ×3, Radeon intégré
 - Seules les pages modifiées sont envoyées au GPU, mais chaque point agrandi refait toute la recherche (registres, carte,
   cellule, texel, palette), soit 9 fois par point Saturn à ×3 et 36 fois à ×6.
 - Sur ces 3 000 trames, la VRAM change dans 1 516 trames (5 Ko en moyenne sur 512), la palette dans 851, les registres dans 2 104.
-- Piste suivante, non faite : garder les fonds décodés (indices de couleur, pas couleurs) sur le GPU, et ne redécoder que les
-  cellules dont la VRAM a changé.
+- Garder les fonds décodés sur le GPU, en taille native, a été essayé : plus lent. Abandonné.
+
+### Shader compilé pour les réglages en cours
+
+`vdp2.comp` relisait à chaque point 47 registres de réglage (fonds actifs, formats, ordre, fenêtres…) qui valent pour toute
+l'image. Un jeu n'a que quelques combinaisons : 13 sur les 3 000 trames mesurées. `saturn_vulkan_fixed.h` compile donc le shader
+avec ces registres en constantes (`-DFIXED`) ; le compilateur retire tout ce qui ne sert pas.
+
+- Une combinaison vue 8 images est compilée par un fil à part ; le shader général dessine en attendant. Il reste aussi utilisé
+  quand un de ces registres change en cours d'image (3 trames ici) et au-delà de 256 combinaisons.
+- La compilation prend environ 1,6 s par combinaison la première fois ; le pilote (RADV) la garde ensuite sur le disque.
+- Défilements, palettes, rotations, couleurs et taux de mélange restent lus en mémoire : ils changent sans cesse.
+- `SATURN_FIXED=0` : shader général seul. `SATURN_FIXED=now` : compile et attend (tests). `DEEPEEL_SAT_VAUDIT=1` donne les comptes.
+
+| 3 000 trames, 1920 × 1080, cache du pilote rempli | `layers` avant | `layers` après | total avant | total après |
+|---|---|---|---|---|
+| ×3 | 11,5 s | 8,4 s | 25,6 s | 22,4 s |
+| ×6 | 37,0 s | 24,4 s | 52,7 s | 39,8 s |
+
+Au tout premier lancement, le gain est partiel (×3 : 11,0 s ; ×6 : 28,5 s), d'autant que le banc va plus vite que le jeu.
+Images identiques octet par octet au shader général : 14 captures de NiGHTS (×3) et 100 scènes aléatoires (Vulkan logiciel).
