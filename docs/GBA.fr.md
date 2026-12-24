@@ -87,14 +87,25 @@ cœur interprété, avec le BIOS de la console :
   la date d'une DMA vidéo (2 cycles).
 - La suite vidéo de mGBA, qui se juge à l'œil, n'a pas été passée.
 
-Sans BIOS, les services réécrits en C n'ont pas la durée des originaux.
+Sans BIOS, les services réécrits en C (`gba_bios.c`) prennent la durée des
+originaux, attentes des mémoires lues et écrites comprises. Ils ont été
+comparés au BIOS exécuté par le même cœur : 266 appels choisis et 720
+décompressions aléatoires sans écart de durée ; quelques durées sont fixées
+dans `test_gba_parts`. Écarts connus : `r3` après `BgAffineSet`, `r1` après
+`MidiKey2Freq` (parfois +1), `r0` après `RegisterRamReset`, et les numéros de
+service non définis.
 
 Une écriture dans l'EEPROM l'occupe environ 6,5 ms. Les anciens émulateurs la
 terminaient aussitôt : `--eeprom-cycles 0` reproduit ce comportement pour rejouer
 leurs films.
 
-Limite connue : les films TAS essayés (Super Mario Advance 2 : 5559S, 5535S ;
-A Link to the Past : 2139M) se désynchronisent avant la fin.
+Les 19 005 images du film 2139M (A Link to the Past) sont identiques à celles
+de mGBA recevant les mêmes touches, avec le BIOS de la console comme sans lui.
+Ce film, enregistré sous VBA, ne se rejoue lui-même jusqu'au bout sur aucun des
+deux : la comparaison porte sur les émulateurs, pas sur la partie jouée.
+
+Limite connue : les films de Super Mario Advance 2 (5559S, 5535S) se
+désynchronisent avant la fin.
 
 La fenêtre a été essayée avec les pilotes SDL factices, sans écran ni son
 réels. Aucun résultat n'a été comparé directement à une console.

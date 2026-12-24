@@ -28,7 +28,10 @@ static void swi(unsigned n, uint32_t r0, uint32_t r1, uint32_t r2)
     g.cpu.r[0] = r0;
     g.cpu.r[1] = r1;
     g.cpu.r[2] = r2;
+    g.cpu.r[15] = 0x08000000;
     gba_bios_swi(&g, &g.cpu, n << 16, 0x08000000);
+    /* its cost runs apart when a device asks for the processor meanwhile */
+    while (g.cpu.r[15] < 0x4000) gba_step(&g);
 }
 
 static int services(void)
@@ -92,6 +95,41 @@ static int services(void)
     for (unsigned i = 0; i < 200000 && g.cpu.r[15] != 0x08000004; ++i) gba_step(&g);
     CHECK(g.cpu.r[15] == 0x08000004 && g.vcount == 160 && g.cpu.r[13] == stack);
     CHECK((g.cpu.cpsr & 255) == 31 && g.ime == 1 && !g.iwram[0x7ff8]);
+    return EXIT_SUCCESS;
+}
+
+/* Cycles from the call to the next instruction, from the IWRAM: what the BIOS
+   of a console was seen to take. */
+static uint32_t took(unsigned n, uint32_t r0, uint32_t r1, uint32_t r2)
+{
+    gba_store(g.iwram, 4, 0xef000000u | n << 16);
+    gba_store(g.iwram + 4, 4, 0xe1a00000);
+    g.cpu.r[0] = r0;
+    g.cpu.r[1] = r1;
+    g.cpu.r[2] = r2;
+    g.cpu.r[15] = 0x03000000;
+    uint32_t begin = g.now;
+    for (unsigned i = 0; i < 1000000 && g.cpu.r[15] != 0x03000004; ++i) gba_step(&g);
+    return g.now - begin;
+}
+
+static int costs(void)
+{
+    static const struct { unsigned n; uint32_t r0, r1, r2, cycles; } known[] = {
+        {6, 0, 1, 0, 70}, {6, 2, 1, 0, 78}, {6, 255, 1, 0, 161}, {6, 0x80000000, 1, 0, 468},
+        {8, 0, 0, 0, 99}, {8, 1, 0, 0, 80}, {8, 15, 0, 0, 150}, {8, 16, 0, 0, 113},
+        {10, 100, 0, 0, 74}, {10, 5, 5, 0, 362}, {10, 100, (uint32_t)-30, 0, 344},
+        {11, 0x03001000, 0x03002000, 1, 108}, {11, 0x03001000, 0x03002000, 1u << 26 | 4, 135},
+        {11, 0, 0x03002000, 4, 85}, {12, 0x03001000, 0x03002000, 8, 117},
+        {12, 0x03001000, 0x03002000, 1u << 24 | 8, 117}, {13, 0, 0, 0, 41011},
+    };
+    start(NULL);
+    for (unsigned i = 0; i < sizeof known / sizeof *known; ++i) {
+        uint32_t cycles = took(known[i].n, known[i].r0, known[i].r1, known[i].r2);
+        if (cycles != known[i].cycles)
+            fprintf(stderr, "service %u, line %u: %u cycles, not %u\n", known[i].n, i, cycles, known[i].cycles);
+        CHECK(cycles == known[i].cycles);
+    }
     return EXIT_SUCCESS;
 }
 
@@ -210,5 +248,5 @@ static int sound(void)
 
 int main(void)
 {
-    return services() || saves() || picture() || sound();
+    return costs() || services() || saves() || picture() || sound();
 }
