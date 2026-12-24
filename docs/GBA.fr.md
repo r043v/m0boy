@@ -99,6 +99,18 @@ Une écriture dans l'EEPROM l'occupe environ 6,5 ms. Les anciens émulateurs la
 terminaient aussitôt : `--eeprom-cycles 0` reproduit ce comportement pour rejouer
 leurs films.
 
+BizHawk compte autrement deux durées, dont ses films dépendent :
+
+- la prélecture de la cartouche. La console n'avance que d'un demi-mot par
+  attente et un saut perd ce qui était lu ; mGBA déduit d'avance cette lecture
+  de l'attente de l'accès. `--mgba-prefetch 1` reproduit ce compte, absent par
+  défaut ;
+- l'écriture EEPROM, à rejouer avec `--eeprom-cycles 115000`.
+
+Ces films commencent par l'animation du BIOS : il faut le BIOS de la console.
+Les 12 000 premières images du film 6214M (Minish Cap) sont alors identiques à
+celles de BizHawk 2.9.1.
+
 Les 19 005 images du film 2139M (A Link to the Past) sont identiques à celles
 de mGBA recevant les mêmes touches, avec le BIOS de la console comme sans lui.
 Ce film, enregistré sous VBA, ne se rejoue lui-même jusqu'au bout sur aucun des

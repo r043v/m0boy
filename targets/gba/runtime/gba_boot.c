@@ -67,6 +67,7 @@ int main(int argc, char **argv)
 {
     const char *bios_path = NULL, *input_path = NULL, *save_path = NULL, *picture = NULL;
     const char *trace_path = NULL, *code_path = NULL, *sound_path = NULL, *dump_path = NULL;
+    const char *mgba_prefetch = NULL;
     const char *eeprom_cycles = NULL; /* old emulators stored at once: 0 replays their movies */
     unsigned long frames = 600, every = 0;
     int play = 0;
@@ -87,11 +88,12 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--sound")) sound_path = v;
         else if (!strcmp(argv[i], "--dump")) dump_path = v;
         else if (!strcmp(argv[i], "--eeprom-cycles")) eeprom_cycles = v;
+        else if (!strcmp(argv[i], "--mgba-prefetch")) mgba_prefetch = v; /* 1 replays the movies of BizHawk */
         else argc = 0;
     }
     if (argc < 2 || (argc & 1) != play) {
         fprintf(stderr, "Usage: %s ROM [--play] [--frames N] [--input MASKS] [--save FILE] [--bios FILE]\n"
-                "  [--picture PREFIX [--every N]] [--trace FILE] [--sound FILE] [--dump FILE]\n  [--eeprom-cycles N]"
+                "  [--picture PREFIX [--every N]] [--trace FILE] [--sound FILE] [--dump FILE]\n  [--eeprom-cycles N] [--mgba-prefetch 1]"
 #ifdef M0_GBA_AOT
                 " [--code MISSES]\n", argv[0]);
 #else
@@ -116,6 +118,7 @@ int main(int argc, char **argv)
         snprintf(beside, sizeof beside, "%.*s.sav", stem, argv[1]);
         save_path = beside;
     }
+    if (mgba_prefetch) g->prefetch_mgba = *mgba_prefetch == '1';
     if (eeprom_cycles) g->eeprom_cycles = (unsigned)strtoul(eeprom_cycles, NULL, 10);
     uint8_t *save = save_path ? read_file(save_path, &save_size) : NULL;
     if (save) memcpy(g->save, save, save_size < gba_save_size(g) ? save_size : gba_save_size(g));

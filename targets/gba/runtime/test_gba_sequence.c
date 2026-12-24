@@ -4,6 +4,7 @@
 
 static GbaBus g;
 static const uint8_t bios[16384];
+static unsigned credited; /* the prefetch counted as mGBA does */
 
 /* Execute a warm-up, one tested instruction and a trailing NOP. Subtract
    the sequential NOP cost to include the burst restart in the result. */
@@ -18,6 +19,7 @@ static int measure(unsigned thumb, uint32_t instruction, unsigned wait, unsigned
     }
     CHECK(gba_init(&g, bios, sizeof bios, rom, sizeof rom));
     gba_waitcnt(&g, wait);
+    g.prefetch_mgba = credited;
     g.cpu.r[15] = 0x08000000;
     g.cpu.r[13] = 0x03001000;
     g.cpu.r[0] = g.cpu.r[2] = 0x12345678;
@@ -48,5 +50,12 @@ int main(void)
         CHECK(!measure(1, 0x4088, wait[i], load_thumb[i] - 1));
     }
     CHECK(!measure(0, 0x00000291, 0, 6)); /* Failed predicate preserves burst. */
+    /* Credited: a load from RAM and a multiplication cost their fetch alone,
+       until the buffer is full. */
+    credited = 1;
+    CHECK(!measure(0, 0xe59d2000, 0x4014, 4));
+    CHECK(!measure(1, 0x9a00, 0x4014, 2));
+    CHECK(!measure(1, 0x4348, 0x4014, 2));
+    CHECK(!measure(0, 0xe8bd3ffc, 0x4014, 4 + 13 - 9)); /* twelve words */
     return 0;
 }

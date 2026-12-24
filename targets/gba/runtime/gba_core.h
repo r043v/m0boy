@@ -92,10 +92,45 @@ static inline unsigned gba_prefetch(GbaBus *g, uint32_t a, unsigned size, unsign
     return cycles;
 }
 
+/* The other count: every fetch is paid in full, and the wait of an access or
+   of an internal cycle disappears as long as the halfwords read meanwhile fit
+   in the buffer, whether the program uses them or jumps away. It is too short
+   after a jump, by up to a few cycles. */
+static inline unsigned gba_prefetch_credit(GbaBus *g, uint32_t a, unsigned size, unsigned seq)
+{
+    unsigned wait = g->cost[a >> 24][0][1] - 1u, ahead = g->credit_end - a;
+    seq = seq || (g->prefetch_on && a == g->prefetch_head);
+    g->prefetch_on = 1;
+    g->prefetch_head = a + size;
+    g->credit_used = ahead < 16 ? ahead >> 1 : 0;
+    g->credit_spent = 0;
+    g->credit = 1 + (8 - g->credit_used) * wait;
+    return g->cost[a >> 24][size >> 2][seq];
+}
+
+/* The part of these cycles the credit does not cover. */
+GBA_SHARED unsigned gba_credit_spend(GbaBus *g, unsigned cycles)
+{
+    uint32_t a = g->last_fetch + 2 * g->fetch_size;
+    unsigned wait = g->cost[a >> 24 & 15][0][1] - 1u, before = g->credit_spent;
+    unsigned spent = g->credit_spent = before + cycles, read = 1;
+    while (read < 8 - g->credit_used && 1 + read * wait < spent) ++read;
+    g->credit_end = a + 2 * (read + g->credit_used - 1);
+    return spent <= g->credit ? 0 : before >= g->credit ? cycles : spent - g->credit;
+}
+
+/* Time the program spends outside its fetches. */
+GBA_INLINE void gba_spend(GbaBus *g, unsigned cycles)
+{
+    if (GBA_RARE(g->credit)) cycles = gba_credit_spend(g, cycles);
+    gba_advance(g, cycles);
+}
+
 GBA_INLINE unsigned gba_fetch_cycles(GbaBus *g, uint32_t a, unsigned size, unsigned seq)
 {
     if (a >= 0x10000000u) return 1;
-    if (gba_in_cart(a) && (g->waitcnt & 0x4000)) return gba_prefetch(g, a, size, seq);
+    if (gba_in_cart(a) && (g->waitcnt & 0x4000))
+        return GBA_RARE(g->prefetch_mgba) ? gba_prefetch_credit(g, a, size, seq) : gba_prefetch(g, a, size, seq);
     return g->cost[a >> 24][size >> 2][seq && (a & 0x1ffff)];
 }
 
@@ -114,6 +149,11 @@ GBA_INLINE void gba_fetch(GbaBus *g, uint32_t pc, unsigned size)
 /* A taken branch drops the pipeline and fetches its two first instructions. */
 GBA_SHARED void gba_refill_at(GbaBus *g, uint32_t pc, unsigned size)
 {
+    g->credit = 0;
+    if (GBA_RARE(g->prefetch_mgba)) {
+        g->prefetch_on = 0;
+        g->credit_end = 0;
+    }
     gba_advance(g, gba_fetch_cycles(g, pc, size, 0));
     gba_advance(g, gba_fetch_cycles(g, pc + size, size, 1));
     g->next_fetch = pc;
@@ -157,7 +197,7 @@ GBA_MEMORY int gba_memory(void *context, uint32_t address, unsigned size,
         return gba_access(g, address, size, flags, value);
     }
     g->sequential = 0;
-    gba_advance(g, cycles);
+    gba_spend(g, cycles);
     if (flags & A4_WRITE) gba_store(p, size, *value);
     else *value = gba_load(p, size);
     return 1;
@@ -215,7 +255,7 @@ GBA_INLINE unsigned gba_thumb_internal(const Armv4tState *cpu, Armv4tThumb t)
 
 GBA_SHARED void gba_idle_cart(GbaBus *g, unsigned cycles)
 {
-    gba_advance(g, cycles);
+    gba_spend(g, cycles);
     /* With Game Pak prefetch off, an idle cycle breaks the ROM burst.
        Loads already broke it on the data transfer. */
     if (!(g->waitcnt & 0x4000)) g->sequential = 0;
@@ -224,6 +264,6 @@ GBA_SHARED void gba_idle_cart(GbaBus *g, unsigned cycles)
 GBA_INLINE void gba_idle(GbaBus *g, uint32_t pc, unsigned cycles)
 {
     if (gba_in_cart(pc)) gba_idle_cart(g, cycles);
-    else gba_advance(g, cycles);
+    else gba_spend(g, cycles);
 }
 #endif

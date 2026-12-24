@@ -46,6 +46,10 @@ typedef struct {
     unsigned sequential, fetch_size;
     uint32_t prefetch_at, prefetch_head;
     unsigned prefetch_on, prefetch_count;
+    /* Off on a console. mGBA counts the prefetch another way, and the movies
+       recorded on it depend on that: see gba_prefetch_credit. */
+    unsigned prefetch_mgba, credit, credit_used, credit_spent;
+    uint32_t credit_end;
     uint8_t cost[16][2][2];   /* region, word access, sequential */
     uint16_t waitcnt;
     const uint8_t *bios, *rom;

@@ -61,6 +61,7 @@ void gba_waitcnt(GbaBus *g, unsigned value)
     static const uint8_t first[] = {5, 4, 3, 9};
     g->waitcnt = value & 0x5fff;
     g->prefetch_on = 0;
+    g->credit = 0;
     for (unsigned region = 0; region < 16; ++region) {
         unsigned half = region == 2 ? 3 : 1;
         unsigned word = region == 2 ? 6 : region == 5 || region == 6 ? 2 : 1;
@@ -676,6 +677,11 @@ static uint32_t lane(uint32_t bus, uint32_t a, unsigned size)
 static void prefetch_stop(GbaBus *g)
 {
     if (!g->prefetch_on) return;
+    if (g->prefetch_mgba) {
+        g->prefetch_on = 0;
+        g->credit = 0;
+        return;
+    }
     unsigned duty = g->cost[g->prefetch_head >> 24 & 15][0][1], count = g->prefetch_count;
     uint32_t left = g->now - g->prefetch_at;
     while (count < 8 && left >= duty) {
@@ -705,12 +711,12 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
     case 4:
         if (!write) {
             *value = gba_io_read(g, a, size);
-            gba_advance(g, 1);
+            gba_spend(g, 1);
             return 1;
         }
         /* A register changes at the end of the cycle, after what the devices
            do meanwhile. No channel takes the bus before this. */
-        ++g->now;
+        g->now += g->credit ? gba_credit_spend(g, 1) : 1;
         if (GBA_RARE((int32_t)(g->now - g->next) >= 0)) devices(g);
         gba_io_write(g, a, size, *value);
         gba_advance(g, 0);
@@ -724,12 +730,12 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
             unsigned obj = mode >= 3 && mode <= 5 ? 0x14000 : 0x10000;
             if (region != 7 && offset < obj)
                 base[offset & ~1u] = base[offset | 1u] = (uint8_t)*value;
-            gba_advance(g, 1);
+            gba_spend(g, 1);
             return 1;
         }
         if (GBA_RARE(region == 6 && vram_hole(g, a))) {
             if (!write) *value = 0;
-            gba_advance(g, g->cost[6][size >> 2][0]);
+            gba_spend(g, g->cost[6][size >> 2][0]);
             return 1;
         }
         ram = base + offset;
@@ -765,10 +771,10 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
             *value = lane(bus, a, size);
             if ((flags & A4_FETCH) && a < 0x4000) g->bios_latch = gba_open_bus(g);
         }
-        gba_advance(g, 1);
+        gba_spend(g, 1);
         return 1;
     }
-    gba_advance(g, g->cost[region][size >> 2][0]);
+    gba_spend(g, g->cost[region][size >> 2][0]);
     if (write) gba_store(ram, size, *value);
     else *value = gba_load(ram, size);
     return 1;

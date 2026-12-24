@@ -614,6 +614,7 @@ static void read_number(GbaBus *g, uint32_t pc) { load(g, pc + (g->cpu.cpsr & A4
 
 static void compute(GbaBus *g, unsigned number, uint32_t pc)
 {
+    g->credit = 0;
     read_number(g, pc);
     if (timed(g->cpu.r[0]) || timed(g->cpu.r[1])) {
         if (number > 0x0a && number != 0x0d) { work(g, number); return; }

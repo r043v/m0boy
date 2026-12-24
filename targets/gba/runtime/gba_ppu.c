@@ -173,9 +173,10 @@ static void sprite_line(GbaBus *g, uint16_t *out, uint8_t *attribute, uint8_t *i
         }
         unsigned held = 0, last = 0;
         for (; i < (int)box && left + i < 240; ++i, u += dx, v += dy) {
-            unsigned x = (unsigned)(left + i), index = 0;
+            unsigned x = (unsigned)(left + i), index = 0, covered = 0;
             uint32_t tx = (uint32_t)(u >> 8), ty = (uint32_t)(v >> 8);
             if (tx < width && ty < height) {
+                covered = 1;
                 unsigned at = first + (ty >> 3) * stride + (tx >> 3) * (deep ? 64 : 32)
                             + (ty & 7) * (deep ? 8 : 4) + (deep ? tx & 7 : (tx & 7) >> 1);
                 at &= 0x7fff;
@@ -194,7 +195,13 @@ static void sprite_line(GbaBus *g, uint16_t *out, uint8_t *attribute, uint8_t *i
                     last = index;
                 }
             }
-            if (!index) continue;
+            if (!index) {
+                /* A clear dot still gives its better priority to the dot
+                   already there: games hide a sprite behind a door with it. */
+                if (covered && kind != 2 && out[x] != CLEAR && priority < (attribute[x] & 3))
+                    attribute[x] = (uint8_t)((attribute[x] & ~3u) | priority);
+                continue;
+            }
             if (kind == 2) {
                 inside[x] = 1;
             } else if (out[x] == CLEAR || priority < (attribute[x] & 3)) {

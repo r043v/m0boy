@@ -199,6 +199,19 @@ static int picture(void)
     gba_run_frame(&g);
     CHECK(g.pixels[0][0] == 0x7c00 && g.pixels[0][1] == 0x7c00 && g.pixels[0][2] == 0x1111);
     CHECK(g.pixels[0][8] == 0x001f && g.pixels[8][0] == 0x001f && g.pixels[8][1] == 0x1111);
+    /* the clear dots of a later sprite lift the one behind the background */
+    put(0x04000008, 2, 0x0005);
+    put(0x07000004, 2, 0x0801);
+    gba_run_frame(&g);
+    CHECK(g.pixels[0][0] == 0x001f && g.pixels[0][1] == 0x7c00);
+    put(0x07000008, 4, 0x00000000);
+    put(0x0700000c, 2, 0x0003);
+    gba_run_frame(&g);
+    CHECK(g.pixels[0][0] == 0x7c00 && g.pixels[0][1] == 0x7c00 && g.pixels[0][2] == 0x1111);
+    CHECK(g.pixels[8][0] == 0x001f);
+    put(0x07000008, 2, 0x200);
+    put(0x07000004, 2, 0x0001);
+    put(0x04000008, 2, 0x0004);
     /* half of the sprite, half of what is behind it */
     put(0x04000050, 2, 0x2150);
     put(0x04000052, 2, 0x0808);
