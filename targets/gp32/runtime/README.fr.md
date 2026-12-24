@@ -204,10 +204,12 @@ binaire avec `M0_GP32_PAGES=pages.txt`. La commande
 les seize premières pages du classement. Sans les quatre derniers arguments,
 la variante compacte utilise uniquement les tables ARM et Thumb.
 
-L’option expérimentale `--local-alu` se place après la sortie et avant
-`--hot`. Elle garde les résultats de deux à six opérations ALU en variables
-locales. Elle reste désactivée par défaut. Sur le parcours de Pinball Dreams
-des trames 1600 à 2450, le coût mesuré sur hôte augmente de 3,3 %.
+Dans une version qui spécialise toutes les instructions, une suite
+d'opérations sur les registres, terminée ou non par un branchement direct,
+garde ses résultats en variables locales tant qu'elle reste dans une ligne du
+cache d'instructions. Un seul contrôle (ligne, mots, budget) vaut pour la
+suite ; s'il échoue, chaque instruction repasse par son propre pas. Les
+versions `--hot` et `--compact` n'ont pas cette seconde copie.
 
 Le générateur C++ regroupe les pages reliées en régions. Chaque branche
 directe interne rejoint une étiquette C. Chaque instruction vérifie le mot lu,

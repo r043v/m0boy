@@ -35,7 +35,7 @@ struct LocalAlu {
     static bool decode(bool thumb, uint32_t word, Armv4tArm& t) {
         if (!thumb) {
             t = armv4t_arm(word);
-            return t.cond == 14 && t.op <= A4_MVN && t.rd != 15 && !t.user;
+            return t.cond != 15 && t.op <= A4_MVN && t.rd != 15 && !t.user;
         }
         const auto u = armv4t_thumb(static_cast<uint16_t>(word));
         if (u.op < T4_ADD || u.op > T4_CMP) return false;
@@ -48,8 +48,11 @@ struct LocalAlu {
         t.rs = A4_NONE;
         t.imm = u.imm;
         t.flags = 1;
+        t.cond = 14;
         return true;
     }
+
+    std::string status() const { return flags.empty() ? "cpu->cpsr" : flags + ".nzcv"; }
 
     std::string source(unsigned reg, uint32_t visible) const {
         if (reg == A4_NONE) return "0u";
@@ -59,7 +62,7 @@ struct LocalAlu {
 
     std::string emit(const Armv4tArm& t, uint32_t pc) {
         const auto name = fmt("v_%08x", pc);
-        const auto psr = flags.empty() ? "cpu->cpsr" : flags + ".nzcv";
+        const auto psr = status();
         const uint32_t visible = pc + (t.rs == A4_NONE ? 8 : 12);
         std::string rhs;
         if (t.rm == A4_NONE) {
@@ -72,6 +75,10 @@ struct LocalAlu {
         }
         auto line = fmt("            Armv4tResult %s = armv4t_alu(%u, %s, %s, %s);\n",
                         name.c_str(), unsigned(t.op), source(t.rn, visible).c_str(), rhs.c_str(), psr.c_str());
+        if (t.cond != 14)
+            line += fmt("            if (!armv4t_pass(%u, %s)) %s = (Armv4tResult){%s, %s & A4_NZCV};\n",
+                        unsigned(t.cond), psr.c_str(), name.c_str(),
+                        t.rd == A4_NONE ? "0u" : source(t.rd, visible).c_str(), psr.c_str());
         if (t.rd != A4_NONE) regs[t.rd] = name + ".value";
         if (t.flags) flags = name;
         return line;

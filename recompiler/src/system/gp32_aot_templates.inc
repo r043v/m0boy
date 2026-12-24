@@ -160,18 +160,6 @@ static inline bool interrupted(const Arm920t *cpu)
            (cpu->fiq_line && !(cpu->cpsr & F));
 }
 
-static inline bool local_fetch(Arm920t *cpu, Arm920tAot *run, uint32_t pc,
-                               unsigned width, uint32_t expected)
-{
-    uint32_t opcode, physical;
-    if (cpu->write_count || interrupted(cpu) || run->left <= 1 || run->cost > *run->budget ||
-        !memory_fast(cpu, S3C2400_FETCH, pc, width, false, false, &opcode, &physical) ||
-        opcode != expected) return false;
-    --run->left;
-    *run->budget -= run->cost;
-    return true;
-}
-
 static Arm920tStep interpret(Arm920t *cpu, Arm920tAot *run)
 {
     run->pc = cpu->r[15];
@@ -215,6 +203,20 @@ static inline bool near_word(const Arm920t *cpu, const Near *near, uint32_t at,
     return word == expected;
 }
 
+/* The next `count` instructions only touch registers and hold in the line of the
+   one just fetched: nothing can raise a signal or move the line between them,
+   so one look at the budget and at their words stands for all of theirs. */
+static inline bool run_ready(const Arm920t *cpu, Arm920tAot *run, const Near *near, uint32_t at,
+                             const void *words, size_t bytes, unsigned count)
+{
+    if (!near->bytes || near->effects != cpu->effects ||
+        run->left <= count || *run->budget < count * run->cost ||
+        memcmp(near->bytes + (at & 31), words, bytes)) return false;
+    run->left -= count;
+    *run->budget -= count * run->cost;
+    return true;
+}
+
 /* The instruction at `at`: fetch, check, execute, then either account it and
    go on, or hand it back to the machine. NEXT follows in the same line. */
 #define FETCH(at, expected, width, is_thumb) do { \
@@ -255,9 +257,12 @@ static inline bool near_word(const Arm920t *cpu, const Near *near, uint32_t at,
     EXECUTE(at, width, handler, stop, target); \
 } while (0)
 /* Reached only from the instruction before it, in the same cache line. */
-#define NEXT(at, expected, width, is_thumb, handler, stop, target) do { \
+#define REFETCH(at, expected, width, is_thumb) do { \
     if (__builtin_expect(interrupted(cpu) || !near_word(cpu, &near, (at), width, expected), 0)) \
         FETCH(at, expected, width, is_thumb); \
+} while (0)
+#define NEXT(at, expected, width, is_thumb, handler, stop, target) do { \
+    REFETCH(at, expected, width, is_thumb); \
     EXECUTE(at, width, handler, stop, target); \
 } while (0)
 

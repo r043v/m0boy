@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static recompilation of a GP32 application from a deepeel coverage map.
 
-usage: recompile.py MAP.code IMAGE.bin OUTPUT.c [--fast | --hybrid] [--local-alu] [--count | --hot COUNTS... [--share PERCENT]]
+usage: recompile.py MAP.code IMAGE.bin OUTPUT.c [--fast | --hybrid] [--count | --hot COUNTS... [--share PERCENT]]
        recompile.py --compact OUTPUT.c [MAP.code IMAGE.bin PAGES.txt COUNT]
        recompile.py --page-profile OUTPUT.c
 

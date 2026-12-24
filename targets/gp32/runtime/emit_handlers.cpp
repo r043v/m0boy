@@ -30,10 +30,6 @@ int main(int argc, char **argv) try {
         output = argv[3];
         int i = 4;
         if (i < argc && (std::string(argv[i]) == "--fast" || std::string(argv[i]) == "--hybrid")) ++i;
-        if (i < argc && std::string(argv[i]) == "--local-alu") {
-            options.local_alu = true;
-            ++i;
-        }
         if (i < argc && std::string(argv[i]) == "--count") {
             options.count = true;
             ++i;

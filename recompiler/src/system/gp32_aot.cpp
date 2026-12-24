@@ -237,38 +237,57 @@ std::string part_header(unsigned index, bool count, bool selective) {
     return text;
 }
 
-// Only hits with no externally visible fetch effects can keep state local.
-// A miss resumes the ordinary step at that exact PC, including a final
-// budget slot whose accounting belongs to the caller.
-size_t local_run(std::string& out, const Instructions& code, int mode,
-                 const std::vector<uint32_t>& addresses, size_t first,
-                 const std::set<uint32_t>* hot) {
+// How many instructions from `first` only touch registers, in one line of the
+// instruction cache. A direct branch may end the run.
+size_t local_length(const Instructions& code, int mode, const std::vector<uint32_t>& addresses,
+                    size_t first, const std::set<uint32_t>* hot) {
     const unsigned width = kWidth[mode];
-    Armv4tArm ops[6];
+    Armv4tArm op;
     size_t n = 0;
-    while (n < 6 && first + n < addresses.size()) {
+    for (; first + n < addresses.size(); ++n) {
         const auto pc = addresses[first + n];
-        if (pc != addresses[first] + n * width || (hot && !hot->count(pc)) ||
-            !armv4t::LocalAlu::decode(mode == THUMB, code.at(pc), ops[n])) break;
-        ++n;
+        if (pc != addresses[first] + n * width || pc / 32 != addresses[first] / 32 || (hot && !hot->count(pc))) break;
+        uint32_t target;
+        if (direct_target(mode, pc, code.at(pc), target) && !(mode == ARM && armv4t_arm(code.at(pc)).op == A4_BL))
+            return n + 1;
+        if (!armv4t::LocalAlu::decode(mode == THUMB, code.at(pc), op)) break;
     }
-    if (n < 2) return first;
-    armv4t::LocalAlu local;
-    out += "        {\n";
-    for (size_t i = 0; i < n; ++i) {
-        const auto pc = addresses[first + i];
-        out += fmt("            if (!local_fetch(cpu, run, 0x%08xu, %u, 0x%xu)) {\n", pc, width, code.at(pc));
-        if (i) out += local.spill(pc);
-        out += fmt("                goto slow_%08x;\n            }\n", pc);
-        out += local.emit(ops[i], pc);
-    }
-    const auto last = addresses[first + n - 1];
-    out += local.spill(last + width);
-    out += fmt("            goto after_%08x;\n        }\n", last);
-    return first + n;
+    return n;
 }
 
-std::string generate_part(const Instructions code[2], const PageList& pages, bool compact, bool local_alu,
+// The run from `first`, already fetched, with its registers in local
+// variables. The machine cannot tell it from the separate steps, which remain
+// for the cases run_ready() refuses.
+std::string local_run(const Instructions& code, int mode, const std::vector<uint32_t>& addresses,
+                      size_t first, size_t n, const std::map<uint32_t, std::string>& targets) {
+    const unsigned width = kWidth[mode];
+    const auto start = addresses[first], last = addresses[first + n - 1];
+    std::string words;
+    for (size_t i = 0; i < n; ++i) words += fmt("%s0x%xu", i ? ", " : "", code.at(addresses[first + i]));
+    auto out = fmt("        if (run_ready(cpu, run, &near, 0x%08xu, (const uint%u_t[]){", start, width * 8) + words +
+               fmt("}, %zu, %zu)) {\n", n * width, n);
+    armv4t::LocalAlu local;
+    for (size_t i = 0; i < n; ++i) {
+        const auto pc = addresses[first + i];
+        uint32_t target;
+        if (direct_target(mode, pc, code.at(pc), target)) {
+            const unsigned cond = mode == ARM ? armv4t_arm(code.at(pc)).cond
+                                              : armv4t_thumb(static_cast<uint16_t>(code.at(pc))).cond;
+            const auto label = targets.find(pc);
+            out += fmt("            const bool taken = armv4t_pass(%u, %s);\n", cond, local.status().c_str());
+            out += local.spill(last + width);
+            out += fmt("            if (taken) {\n                cpu->r[15] = 0x%08xu;\n                goto %s;\n            }\n",
+                       target, label == targets.end() ? "jumped" : label->second.c_str());
+            return out + fmt("            goto after_%08x;\n        }\n", last);
+        }
+        Armv4tArm op;
+        armv4t::LocalAlu::decode(mode == THUMB, code.at(pc), op);
+        out += local.emit(op, pc);
+    }
+    return out + local.spill(last + width) + fmt("            goto after_%08x;\n        }\n", last);
+}
+
+std::string generate_part(const Instructions code[2], const PageList& pages, bool compact,
                           const std::set<uint32_t>* hot) {
     std::string out;
     // One function per distinct opcode, shared by all of its addresses.
@@ -292,41 +311,58 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
         out += fmt("\nArm920tStep region_%s_%08x(Arm920t *cpu, Arm920tAot *run)\n{\n    Near near = {0, 0};\nentry:\n    near.bytes = 0;\n    switch (cpu->r[15]) {\n",
                    kMode[mode], start);
         // Direct edges stay inside the region. Dynamic entries still use the switch.
-        std::map<uint32_t, uint32_t> edges;
-        std::set<uint32_t> labels;
+        const auto cold = [&](uint32_t address) { return hot && !hot->count(address); };
+        // Falling through or branching inside one cache line keeps the line already looked up.
+        std::map<uint32_t, std::string> targets;
+        std::set<uint32_t> labels, near;
+        for (size_t index = 1; index < addresses.size(); index++) {
+            const uint32_t address = addresses[index], before = addresses[index - 1];
+            if (address % 32 && before == address - width && !cold(before) && !cold(address) &&
+                keeps_mode(mode, code[mode].at(before))) near.insert(address);
+        }
+        const std::set<uint32_t> follows = near;
         for (uint32_t address : addresses) {
             uint32_t target;
             if (!direct_target(mode, address, code[mode].at(address), target)) continue;
             if (!std::binary_search(addresses.begin(), addresses.end(), target)) continue;
-            edges.emplace(address, target);
-            labels.insert(target);
+            const bool same = target / 32 == address / 32 && !cold(address) && !cold(target);
+            targets.emplace(address, fmt("%s_%08x", same ? "near" : "at", target));
+            (same ? near : labels).insert(target);
         }
-        size_t local_end = 0;
+        // Small targets keep one copy of each instruction.
+        const bool runs = !compact && !hot;
+        size_t run_end = 0;
+        std::set<uint32_t> after;
         for (size_t index = 0; index < addresses.size(); index++) {
             const uint32_t address = addresses[index];
             const uint32_t opcode = code[mode].at(address);
             const char* stop = leaves(mode, opcode) ? "true" : "false";
-            // Falling through inside one cache line keeps the line already looked up.
-            const bool near = !local_alu && index && address % 32 && addresses[index - 1] == address - width &&
-                              !(hot && !hot->count(addresses[index - 1])) &&
-                              !(hot && !hot->count(address)) && keeps_mode(mode, code[mode].at(address - width));
-            if (near) out += fmt("        goto near_%08x;\n", address);
+            if (follows.count(address)) out += fmt("        goto near_%08x;\n", address);
             out += fmt("    case 0x%08xu:\n", address);
             if (labels.count(address)) out += fmt("    at_%08x:\n", address);
-            if (local_alu && index >= local_end)
-                local_end = local_run(out, code[mode], mode, addresses, index, hot);
-            if (near) out += fmt("        near.bytes = 0;\n    near_%08x:\n", address);
-            if (index < local_end) out += fmt("    slow_%08x:\n", address);
-            const auto edge = edges.find(address);
-            const auto target = edge == edges.end() ? "jumped" : fmt("at_%08x", edge->second);
-            if (hot && !hot->count(address))
+            if (near.count(address)) out += fmt("        near.bytes = 0;\n    near_%08x:\n", address);
+            const auto found = targets.find(address);
+            const auto target = found == targets.end() ? "jumped" : found->second;
+            if (cold(address)) {
                 out += fmt("        COLD(0x%08xu, 0x%xu, %u, %s_%x, %s, %s);\n",
                            address, opcode, width, kMode[mode], opcode, stop, target.c_str());
-            else
-                out += fmt("        %s(0x%08xu, 0x%xu, %u, %s, %s_%x(cpu, 0x%08xu), %s, %s);\n",
-                       near ? "NEXT" : "STEP", address, opcode, width, thumb, kMode[mode], opcode, address, stop,
-                           target.c_str());
-            if (index + 1 == local_end) out += fmt("    after_%08x: ;\n", address);
+            } else {
+                // The fetch of the first instruction stands for the whole run.
+                const size_t n = runs && index >= run_end ? local_length(code[mode], mode, addresses, index, hot) : 0;
+                const char* fetch = near.count(address) ? "REFETCH" : "FETCH";
+                if (n > 1) {
+                    run_end = index + n;
+                    after.insert(addresses[run_end - 1]);
+                    out += fmt("        %s(0x%08xu, 0x%xu, %u, %s);\n", fetch, address, opcode, width, thumb);
+                    out += local_run(code[mode], mode, addresses, index, n, targets);
+                    out += fmt("        EXECUTE(0x%08xu, %u, %s_%x(cpu, 0x%08xu), %s, %s);\n",
+                               address, width, kMode[mode], opcode, address, stop, target.c_str());
+                } else
+                    out += fmt("        %s(0x%08xu, 0x%xu, %u, %s, %s_%x(cpu, 0x%08xu), %s, %s);\n",
+                               near.count(address) ? "NEXT" : "STEP", address, opcode, width, thumb, kMode[mode],
+                               opcode, address, stop, target.c_str());
+            }
+            if (after.count(address)) out += fmt("    after_%08x: ;\n", address);
             if (index + 1 >= addresses.size() || addresses[index + 1] != address + width) out += "        goto jumped;\n";
         }
         out += compact ? "    default: return MISS;\n" : "    default: return interpret(cpu, run);\n";
@@ -378,7 +414,7 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
         std::ofstream out(fmt("%s.part%03zu.c", stem.c_str(), index), std::ios::binary);
         if (!out) { error = "cannot write the parts of " + output; return false; }
         out << part_header(static_cast<unsigned>(index), options.count, selective)
-            << generate_part(program.code, parts[index], options.compact, options.local_alu, selective ? &hot : nullptr);
+            << generate_part(program.code, parts[index], options.compact, selective ? &hot : nullptr);
         out.close();
         if (!out) { error = "cannot finish the parts of " + output; return false; }
     }

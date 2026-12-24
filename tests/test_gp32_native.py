@@ -203,11 +203,10 @@ def main():
             assert part.read_bytes() == (work / part.name).read_bytes(), part
         generated = "".join(part.read_text() for part in parts)
         assert "region_arm_" in generated and "region_thumb_" in generated
-        assert "at_0c00001c:" in generated and "at_0c000086:" in generated
-        assert "goto after_" not in generated
-        run(*recompile, work / "local.c", "--local-alu")
-        local = "".join(part.read_text() for part in work.glob("local.part*.c"))
-        assert "goto after_0c000098" in local and "goto after_0c00014a" in local
+        for target in ("0c00001c", "0c000086"):
+            assert f"at_{target}:" in generated or f"near_{target}:" in generated, target
+        assert "goto after_" in generated and "goto near_" in generated
+        run(*recompile, work / "local.c")
         run(*shlex.split(os.environ.get("CC") or "cc"), "-std=c11", "-DM0_GP32_PC_TOOLS=0",
             "-DM0_GP32_AOT", "-I", runtime, source / "tests/gp32_aot_exits.c",
             *sorted(work.glob("local*.c")), runtime / "s3c2400_bus.c", "-o", exits)
@@ -271,8 +270,6 @@ def main():
                        *range(0xFA, 0x102, 2), *range(0x104, 0x114, 2), *range(0x116, 0x120, 2),
                        *range(0x124, 0x134, 2), *range(0x136, 0x142, 2)):
             assert visits.get(offset, 0) > 1, (offset, visits)
-        out = hybrid("local", "--local-alu")
-        assert re.search(r"state=([0-9a-f]+)", out).group(1) == states["interpreter"], out
         out = hybrid("whole", "--hybrid")
         assert re.search(r"state=([0-9a-f]+)", out).group(1) == states["interpreter"], out
         for share in ("1", "60", "100"):

@@ -15,7 +15,6 @@
 namespace m0boy {
 
 struct Gp32AotOptions {
-    bool local_alu = false;  // experimental, opt in after measuring the workload
     bool compact = false, profile = false, count = false;
     std::string pages;
     unsigned page_count = 0;
