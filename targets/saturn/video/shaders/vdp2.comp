@@ -839,6 +839,8 @@ uint spriteRatio(uint index)
     return 31u - ((regAt(0x100u + (index / 2u) * 2u) >> ((index & 1u) * 8u)) & 31u);
 }
 
+uint gVeil;             // 1: fetchSprite() reads the mesh dots instead (RASTER)
+
 Sprite fetchSprite(uvec2 p)
 {
     Sprite s;
@@ -847,7 +849,7 @@ Sprite fetchSprite(uvec2 p)
     uint sx = gHires ? 2u : 1u;
     uvec2 dot = uvec2(p.x + gMargin, p.y) * SCALE + gSub;
 #ifdef RASTER
-    uvec4 parts = uvec4(texelFetch(enlarged, ivec3(dot.x / sx, dot.y / gYScale, screen.spriteWordOffset), 0) * 255.0 + 0.5);
+    uvec4 parts = uvec4(texelFetch(enlarged, ivec3(dot.x / sx, dot.y / gYScale, (screen.spriteWordOffset & 255u) + gVeil * (screen.spriteWordOffset >> 8)), 0) * 255.0 + 0.5);
     uint raw = parts.a >= 64u ? 0x8000u | parts.r >> 3 | parts.g >> 3 << 5 | parts.b >> 3 << 10 : parts.r | parts.g << 8;
 #else
     uint at = (dot.y / gYScale) * 512u * SCALE + dot.x / sx;
@@ -1179,6 +1181,16 @@ void main()
                      : ((sdctl >> (top == LAYER_RBG0 ? 4u : top - LAYER_NBG0)) & 1u) != 0u;
         if (enabled) out0 >>= 1;
     }
+
+#ifdef RASTER
+    // SATURN_MESH=alpha: the mesh dot left over this one, half of it, when its priority shows it.
+    if ((screen.spriteWordOffset >> 8) != 0u && !windowHit(windowControl(0u), p, true)) {
+        gVeil = 1u;
+        Sprite over = fetchSprite(p);
+        gVeil = 0u;
+        if (over.opaque && !over.shadow && over.priority != 0u && over.priority >= gTop.priority) out0 = (out0 + unpack(over.rgb)) >> 1;
+    }
+#endif
 
     frame.pixels[outputIndex] = colorOffset(pack(out0), 1u << offsetBit(top));
 }

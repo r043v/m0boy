@@ -9,7 +9,10 @@
 
 #ifdef SATURN_VULKAN_VDP1_TYPES
 
-enum { RASTER_OPAQUE, RASTER_HALF, RASTER_SHADOW, RASTER_BLENDS };
+enum { RASTER_OPAQUE, RASTER_HALF, RASTER_SHADOW, RASTER_VEIL, RASTER_BLENDS };
+/* SATURN_MESH=alpha: the dots of mesh shapes go to a second target, a layer per picture after the pictures; whatever is
+ * drawn over them empties it, and vdp2.comp mixes what is left with what shows under it. */
+#define RASTER_LAYERS(v) (LARGE_PICTURES(v) << (v)->raster.veils)
 enum {   /* what a batch adds, in place of the lists of vdp1_shapes.comp for the frame between */
     RASTER_LIST = BATCH_SHAPES * SATURN_VDP1_SHAPE_WORDS * 4,
     RASTER_STOPS = BATCH_CHUNKS, RASTER_STOPS_AT = 2 * RASTER_LIST,          /* one list a picture, the groups of rows */
@@ -19,10 +22,10 @@ enum {   /* what a batch adds, in place of the lists of vdp1_shapes.comp for the
     RASTER_MESH = 8 * 8 * 6,
 };
 typedef struct {
-    int on;
+    int on, veils;
     VkImage image;
     VkDeviceMemory memory;
-    VkImageView layers[4], all;
+    VkImageView layers[8], all;
     VkFramebuffer targets[4];
     VkRenderPass pass;
     VkSampler sampler;
@@ -41,7 +44,7 @@ static int raster_wanted(void)
 static int raster_image(SaturnVulkan *v)
 {
     Raster *r = &v->raster;
-    const uint32_t layers = LARGE_PICTURES(v);
+    const uint32_t layers = RASTER_LAYERS(v);
     const VkImageCreateInfo image = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
         .extent = { 512 * v->scale, 256 * v->scale, 1 }, .mipLevels = 1, .arrayLayers = layers,
@@ -66,8 +69,10 @@ static int raster_image(SaturnVulkan *v)
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
         .initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    const VkAttachmentReference color = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
-    const VkSubpassDescription subpass = { .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = 1, .pColorAttachments = &color };
+    const VkAttachmentDescription attachments[2] = { attachment, attachment };
+    const VkAttachmentReference color[2] = { { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL }, { 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL } };
+    const uint32_t targets = 1u + (uint32_t)r->veils;
+    const VkSubpassDescription subpass = { .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = targets, .pColorAttachments = color };
     const VkPipelineStageFlags compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
     const VkAccessFlags drawn = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     const VkSubpassDependency around[2] = {
@@ -83,7 +88,7 @@ static int raster_image(SaturnVulkan *v)
           .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | drawn },
     };
     const VkRenderPassCreateInfo pass = {
-        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 1, .pAttachments = &attachment,
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = targets, .pAttachments = attachments,
         .subpassCount = 1, .pSubpasses = &subpass, .dependencyCount = 2, .pDependencies = around,
     };
     if (vkCreateRenderPass(v->device, &pass, NULL, &r->pass) != VK_SUCCESS) return 0;
@@ -97,8 +102,11 @@ static int raster_image(SaturnVulkan *v)
     for (uint32_t i = 0; i < layers; i++) {
         view.subresourceRange.baseArrayLayer = i;
         if (vkCreateImageView(v->device, &view, NULL, &r->layers[i]) != VK_SUCCESS) return 0;
+    }
+    for (uint32_t i = 0; i < LARGE_PICTURES(v); i++) {
+        const VkImageView views[2] = { r->layers[i], r->veils ? r->layers[i + LARGE_PICTURES(v)] : VK_NULL_HANDLE };
         const VkFramebufferCreateInfo target = {
-            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = r->pass, .attachmentCount = 1, .pAttachments = &r->layers[i],
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = r->pass, .attachmentCount = targets, .pAttachments = views,
             .width = 512 * v->scale, .height = 256 * v->scale, .layers = 1,
         };
         if (vkCreateFramebuffer(v->device, &target, NULL, &r->targets[i]) != VK_SUCCESS) return 0;
@@ -147,15 +155,17 @@ static int raster_pipeline(SaturnVulkan *v, VkShaderModule vertex, VkShaderModul
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT };
     /* alpha says whether the dot under this one is a colour (vdp1_raster.frag) */
     const VkPipelineColorBlendAttachmentState mix = {
-        .blendEnable = blend != RASTER_OPAQUE,
+        .blendEnable = blend == RASTER_HALF || blend == RASTER_SHADOW,
         .srcColorBlendFactor = blend == RASTER_HALF ? VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA : VK_BLEND_FACTOR_ZERO,
         .dstColorBlendFactor = blend == RASTER_HALF ? VK_BLEND_FACTOR_DST_ALPHA : VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
         .srcAlphaBlendFactor = blend == RASTER_HALF ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ZERO,
         .dstAlphaBlendFactor = blend == RASTER_HALF ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE,
         .colorWriteMask = 15,
     };
+    VkPipelineColorBlendAttachmentState both[2] = { mix, { .colorWriteMask = 15 } };
+    if (blend == RASTER_VEIL) both[0] = (VkPipelineColorBlendAttachmentState){ 0 };   /* what is under stays */
     const VkPipelineColorBlendStateCreateInfo blending = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &mix };
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1u + (uint32_t)v->raster.veils, .pAttachments = both };
     const VkDynamicState moving[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     const VkPipelineDynamicStateCreateInfo dynamic = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = moving };
@@ -178,7 +188,7 @@ static int raster_pipelines(SaturnVulkan *v)
     };
     int ok = raster_pipeline(v, modules[2], modules[3], RASTER_OPAQUE, &r->store) &&
              create_pipeline(v, saturn_vdp1_stops_spirv, sizeof saturn_vdp1_stops_spirv, 1, 0, &r->stops);
-    for (int blend = 0; ok && blend < RASTER_BLENDS; blend++) ok = raster_pipeline(v, modules[0], modules[1], blend, &r->shapes[blend]);
+    for (int blend = 0; ok && blend < (r->veils ? RASTER_BLENDS : RASTER_VEIL); blend++) ok = raster_pipeline(v, modules[0], modules[1], blend, &r->shapes[blend]);
     for (unsigned i = 0; i < 4; i++) vkDestroyShaderModule(v->device, modules[i], NULL);
     return ok;
 }
@@ -190,10 +200,8 @@ static void raster_close(SaturnVulkan *v)
     vkDestroyPipeline(v->device, r->store, NULL);
     vkDestroyPipeline(v->device, r->stops, NULL);
     vkDestroySampler(v->device, r->sampler, NULL);
-    for (unsigned i = 0; i < 4; i++) {
-        vkDestroyFramebuffer(v->device, r->targets[i], NULL);
-        vkDestroyImageView(v->device, r->layers[i], NULL);
-    }
+    for (unsigned i = 0; i < 4; i++) vkDestroyFramebuffer(v->device, r->targets[i], NULL);
+    for (unsigned i = 0; i < 8; i++) vkDestroyImageView(v->device, r->layers[i], NULL);
     vkDestroyImageView(v->device, r->all, NULL);
     vkDestroyRenderPass(v->device, r->pass, NULL);
     vkDestroyImage(v->device, r->image, NULL);
@@ -206,7 +214,7 @@ static void raster_layout(SaturnVulkan *v, VkCommandBuffer command, VkImageLayou
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
         .oldLayout = from, .newLayout = to, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = v->raster.image, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, LARGE_PICTURES(v) },
+        .image = v->raster.image, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, RASTER_LAYERS(v) },
     };
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
 }
@@ -214,7 +222,7 @@ static void raster_layout(SaturnVulkan *v, VkCommandBuffer command, VkImageLayou
 static void raster_clear(SaturnVulkan *v, VkCommandBuffer command)
 {
     const VkClearColorValue black = {{0}};
-    const VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, LARGE_PICTURES(v) };
+    const VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, RASTER_LAYERS(v) };
     raster_layout(v, command, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     vkCmdClearColorImage(command, v->raster.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
     raster_layout(v, command, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -265,6 +273,10 @@ static void raster_erase(SaturnVulkan *v, VkCommandBuffer command, const uint32_
         const VkClearRect rect = { { { (int32_t)((x0 + left) * scale), (int32_t)((y & 255) * scale) },
                                      { (x1 - x0) * scale, (last - y + 1) * scale } }, 0, 1 };
         vkCmdClearAttachments(command, 1, &color, 1, &rect);
+        if (v->raster.veils) {
+            const VkClearAttachment none = { VK_IMAGE_ASPECT_COLOR_BIT, 1, { .color = {{0}} } };
+            vkCmdClearAttachments(command, 1, &none, 1, &rect);
+        }
         y = last + 1;
     }
 }
@@ -339,9 +351,10 @@ static uint32_t raster_lists(SaturnVulkan *v, uint8_t *bytes, VkDeviceSize from,
     return count;
 }
 
-static int raster_blend(const uint32_t w[SATURN_VDP1_SHAPE_WORDS])
+static int raster_blend(const uint32_t w[SATURN_VDP1_SHAPE_WORDS], int veils)
 {
     const unsigned mode = w[4] >> 16 & 3;
+    if (veils && w[4] >> 16 & 0x100 && mode != 1) return RASTER_VEIL;   /* a mesh shadow keeps its pattern */
     return mode == 1 ? RASTER_SHADOW : mode == 3 ? RASTER_HALF : RASTER_OPAQUE;
 }
 
@@ -367,14 +380,14 @@ static void raster_draw(SaturnVulkan *v, Batch *b, int between)
         }
         if (shapes && d->target == buffer) {
             const uint32_t (*w)[SATURN_VDP1_SHAPE_WORDS] = (const void *)(b->bytes + BATCH_BETWEEN_AT + (between ? RASTER_LIST : 0));
-            const uint32_t push[4] = { list / 4, (lists + RASTER_RESULT_AT) / 4, scale | v->margin << 8 | v->filter << 16, 0 };
+            const uint32_t push[4] = { list / 4, (lists + RASTER_RESULT_AT) / 4, scale | v->margin << 8 | v->filter << 16 | (uint32_t)r->veils << 17, 0 };
             if (!begun++) raster_begin(v, b->command, buffer + (between ? 2 : 0), scale);
             vkCmdPushConstants(b->command, v->layout, PUSH_STAGES, 0, sizeof push, push);
             int bound = -1;
             for (unsigned i = 0, next; i < shapes; i = next) {   /* the shapes in a row that are drawn alike */
-                const int blend = raster_blend(w[i]);
+                const int blend = raster_blend(w[i], r->veils);
                 const uint32_t folded = w[i][14] & RASTER_FOLDED;
-                for (next = i + 1; next < shapes && raster_blend(w[next]) == blend && (w[next][14] & RASTER_FOLDED) == folded;) next++;
+                for (next = i + 1; next < shapes && raster_blend(w[next], r->veils) == blend && (w[next][14] & RASTER_FOLDED) == folded;) next++;
                 if (blend != bound) vkCmdBindPipeline(b->command, VK_PIPELINE_BIND_POINT_GRAPHICS, r->shapes[blend]);
                 bound = blend;
                 vkCmdDraw(b->command, folded ? RASTER_MESH : 6, next - i, 0, i);

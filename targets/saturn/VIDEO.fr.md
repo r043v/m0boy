@@ -312,6 +312,7 @@ Décoder chaque fond une fois à la taille d'origine, puis relire ce résultat d
 | `SATURN_SCALE` | `auto` | de ×1 à ×8, selon ce que la scène coûte au GPU |
 | `SATURN_WIDE` | `window` | les marges prennent la forme du bureau |
 | `SATURN_FILTER` | `1` | les textures du VDP1 et les fonds du VDP2 sont mélangés entre texels voisins |
+| `SATURN_MESH` | `alpha` | le tramage mesh devient une vraie transparence |
 | `SATURN_SMOOTH` | `1` | 60 images par seconde, une trame de latence (`SATURN_SMOOTH=0` pour s'en passer) |
 | `SATURN_UPSCALE` | `1` | l'image est agrandie à la taille de la fenêtre le long de ses contours |
 
@@ -373,6 +374,14 @@ Un fichier `saturn-edits-v1` se passe à `m0recomp` avec les profils. Chaque lig
 remplace l'instruction, ou qui la suit après `@`. Le mot attendu empêche d'appliquer la retouche à un autre code ; l'outil
 annonce « edits X of Y ». `port_wide` est la marge en points : à 0, `games/nights.edits` (20 retouches) rejoue le film
 complet de NiGHTS à l'identique (69 106 trames comparées).
+
+## Tramage en vraie transparence : `SATURN_MESH=alpha`
+
+Les jeux simulent la transparence avec le mode « mesh » du VDP1 (un point sur deux). `SATURN_MESH=alpha`, compris dans
+`SATURN_QUALITY=max`, dessine ces formes en entier dans une seconde cible de rendu de l'image agrandie ; `vdp2.comp` mélange
+à moitié ce point avec ce qui est visible dessous, sprite ou fond. Les codes de palette restent exacts, et l'image que le
+jeu relit ne change pas. Demande le rastériseur, `SATURN_SCALE` à 2 ou plus, et la fonction Vulkan `independentBlend`.
+Une ombre en mesh garde son tramage, et deux formes mesh superposées ne montrent que la dernière.
 
 ## 60 images par seconde : `SATURN_SMOOTH` (23 décembre 2026)
 

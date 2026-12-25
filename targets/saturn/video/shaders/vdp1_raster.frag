@@ -17,6 +17,7 @@ layout(location = 5) flat in vec4 iAlong;
 layout(location = 6) flat in float iSide;
 layout(location = 7) in vec2 iPlace;
 layout(location = 0) out vec4 oDot;
+layout(location = 1) out vec4 oVeil;   // SATURN_MESH=alpha: the dots of mesh shapes; empty under every other one
 
 const int TILE = 1;
 #define ONLY_ROWS
@@ -48,7 +49,9 @@ void main()
         bool inside = all(greaterThanEqual(dot_, iUser.xy)) && all(lessThanEqual(dot_, iUser.zw));
         if (inside == ((mode & 0x200u) != 0u)) discard;
     }
-    if ((mode & 0x100u) != 0u && ((dot_.x ^ dot_.y) & 1) != 0) discard;
+    bool veil = (draw.view >> 17 & 1u) != 0u && (mode & 0x100u) != 0u && (mode & 3u) != 1u;
+    if (!veil && (mode & 0x100u) != 0u && ((dot_.x ^ dot_.y) & 1) != 0) discard;
+    oVeil = vec4(0);
     vec2 place = clamp(iSide == 0.0 ? iPlace : between(gl_FragCoord.xy / float(draw.view & 255u)), 0.0, 0.99999);
 
     uint raw = palette;
@@ -101,6 +104,7 @@ void main()
     if ((mode & 3u) == 2u) color *= 0.5;
     if ((raw & 0x8000u) != 0u) {
         oDot = vec4(color * 8.0 / 255.0, 128.0 / 255.0);
+        if (veil) oVeil = oDot;
         return;
     }
     if ((mode & 7u) == 4u || (mode & 3u) == 2u) {
@@ -108,4 +112,5 @@ void main()
         raw = c.r | c.g << 5 | c.b << 10;
     }
     oDot = vec4(vec2(raw & 255u, raw >> 8) / 255.0, 0, 0);
+    if (veil) oVeil = oDot;
 }

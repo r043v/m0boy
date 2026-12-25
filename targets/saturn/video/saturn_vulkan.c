@@ -68,6 +68,7 @@ static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, u
 #define PUSH_STAGES (VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
 #define SATURN_VULKAN_VDP1_TYPES
 #include "saturn_vulkan_vdp1.h"
+static int mesh_alpha(void);
 #include "saturn_vulkan_raster.h"
 #include "saturn_vulkan_fixed.h"
 #undef SATURN_VULKAN_VDP1_TYPES
@@ -268,6 +269,7 @@ static int open_device(SaturnVulkan *v, uint32_t *family)
                 }
 #endif
                 v->raster.on = is_large(v) && raster_wanted() && queues[j].queueFlags & VK_QUEUE_GRAPHICS_BIT;
+                v->raster.veils = v->raster.on && features.independentBlend && mesh_alpha();
                 v->physical = devices[i];
                 *family = j;
                 score = rank;
@@ -284,7 +286,7 @@ static int open_device(SaturnVulkan *v, uint32_t *family)
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = *family, .queueCount = 1, .pQueuePriorities = &priority,
     };
-    const VkPhysicalDeviceFeatures features = { .shaderFloat64 = VK_TRUE };
+    const VkPhysicalDeviceFeatures features = { .shaderFloat64 = VK_TRUE, .independentBlend = v->raster.veils ? VK_TRUE : VK_FALSE };
     VkDeviceCreateInfo device = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue, .pEnabledFeatures = &features,
@@ -548,6 +550,13 @@ static const char *wanted(const char *name, const char *best)
 {
     const char *text = getenv(name), *quality = getenv("SATURN_QUALITY");
     return text || !quality || strcmp(quality, "max") ? text : best;
+}
+
+// SATURN_MESH=alpha: mesh shapes half transparent instead of one dot out of two, in the enlarged picture.
+static int mesh_alpha(void)
+{
+    const char *text = wanted("SATURN_MESH", "alpha");
+    return text && !strcmp(text, "alpha");
 }
 
 // SATURN_SCALE=1..8: the size of the enlarged picture; "window": the one that fills the desktop's height.
@@ -1088,6 +1097,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         uint32_t push[4];
         memcpy(push, dimensions, sizeof push);
         push[2] = (visible + 2 * (unsigned)between) * (v->raster.on ? 1 : LARGE_SPRITES(v->scale) / 4);
+        if (v->raster.veils) push[2] |= LARGE_PICTURES(v) << 8;   /* where the mesh layers are (vdp2.comp) */
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->large_set, 0, NULL);
         vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, varied, scale, v->large_at[scale].vdp2));
         vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof push, push);
