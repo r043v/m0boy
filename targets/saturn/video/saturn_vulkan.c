@@ -101,6 +101,7 @@ struct SaturnVulkan {
     VkPipelineLayout layout;
     VkPipeline vdp1, vdp1_rows, vdp1_shapes, vdp2, capture, native;
     int native_gpu;                            // SATURN_VDP1_NATIVE=gpu (vdp1_native.comp)
+    uint32_t lanes;                            // subgroup size asked for the VDP1's tiles, 0: the driver's
     unsigned scale, margin, smooth, filter;    // 1, 0, 0: no enlarged picture
     unsigned back;                             // dots per side of the VDP2's backgrounds, 0: as the picture
     int auto_back;                             // one dot a dot when that gives the same picture (fixed_unit())
@@ -211,6 +212,37 @@ static void v_audit_report(const SaturnVulkan *v)
             (unsigned long long)v->audit.view_max);
 }
 
+#ifdef VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME
+/* 32, when the device runs wider subgroups by itself and lets a compute shader ask for this one: the VDP1's tiles walk
+ * fewer rows per wave.  SATURN_VDP1_WAVE=0: the driver's choice. */
+static uint32_t narrow_lanes(SaturnVulkan *v, VkPhysicalDeviceSubgroupSizeControlFeaturesEXT *sizes)
+{
+    const char *text = getenv("SATURN_VDP1_WAVE");
+    VkPhysicalDeviceProperties device;
+    vkGetPhysicalDeviceProperties(v->physical, &device);
+    if ((text && !strcmp(text, "0")) || device.apiVersion < VK_API_VERSION_1_1) return 0;
+    uint32_t count = 0, has = 0;
+    if (vkEnumerateDeviceExtensionProperties(v->physical, NULL, &count, NULL) != VK_SUCCESS || !count) return 0;
+    VkExtensionProperties *all = calloc(count, sizeof *all);
+    if (all && vkEnumerateDeviceExtensionProperties(v->physical, NULL, &count, all) == VK_SUCCESS)
+        for (uint32_t i = 0; i < count; i++) has |= !strcmp(all[i].extensionName, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME);
+    free(all);
+    if (!has) return 0;
+    const PFN_vkGetPhysicalDeviceFeatures2 features = (PFN_vkGetPhysicalDeviceFeatures2)vkGetInstanceProcAddr(v->instance, "vkGetPhysicalDeviceFeatures2");
+    const PFN_vkGetPhysicalDeviceProperties2 properties = (PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(v->instance, "vkGetPhysicalDeviceProperties2");
+    if (!features || !properties) return 0;
+    VkPhysicalDeviceFeatures2 asked = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = sizes };
+    features(v->physical, &asked);
+    VkPhysicalDeviceSubgroupSizeControlPropertiesEXT range = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES_EXT };
+    VkPhysicalDeviceProperties2 told = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &range };
+    properties(v->physical, &told);
+    sizes->pNext = NULL;
+    return sizes->subgroupSizeControl && (range.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+           range.minSubgroupSize <= 32 && range.maxSubgroupSize > 32 ? 32 : 0;
+}
+#endif
+
 static int open_device(SaturnVulkan *v, uint32_t *family)
 {
     VkInstanceCreateInfo instance = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
@@ -229,6 +261,12 @@ static int open_device(SaturnVulkan *v, uint32_t *family)
         instance.ppEnabledExtensionNames = extensions;
     }
 #endif
+    /* 1.1, where the loader has it, to ask the device about its subgroups */
+    VkApplicationInfo application = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_0 };
+    uint32_t loader = VK_API_VERSION_1_0;
+    const PFN_vkEnumerateInstanceVersion version = (PFN_vkEnumerateInstanceVersion)vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceVersion");
+    if (version && version(&loader) == VK_SUCCESS && loader >= VK_API_VERSION_1_1) application.apiVersion = VK_API_VERSION_1_1;
+    instance.pApplicationInfo = &application;
     VkResult created = vkCreateInstance(&instance, NULL, &v->instance);
 #ifdef SATURN_VULKAN_PRESENT
     free(extensions);
@@ -289,14 +327,26 @@ static int open_device(SaturnVulkan *v, uint32_t *family)
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue, .pEnabledFeatures = &features,
     };
+    const char *enabled[2];
+    uint32_t wanted_extensions = 0;
 #ifdef SATURN_VULKAN_PRESENT
-    const char *swapchain = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     if (v->present.surface) {
-        device.enabledExtensionCount = 1;
-        device.ppEnabledExtensionNames = &swapchain;
+        enabled[wanted_extensions++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
         v->family = *family;
     }
 #endif
+#ifdef VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME
+    VkPhysicalDeviceSubgroupSizeControlFeaturesEXT sizes = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT };
+    v->lanes = application.apiVersion >= VK_API_VERSION_1_1 ? narrow_lanes(v, &sizes) : 0;
+    if (v->lanes) {
+        enabled[wanted_extensions++] = VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME;
+        sizes.computeFullSubgroups = VK_FALSE;
+        device.pNext = &sizes;
+    }
+#endif
+    device.enabledExtensionCount = wanted_extensions;
+    device.ppEnabledExtensionNames = enabled;
     if (vkCreateDevice(v->physical, &device, NULL, &v->device) != VK_SUCCESS) return 0;
     vkGetDeviceQueue(v->device, *family, 0, &v->queue);
     return 1;
@@ -474,13 +524,18 @@ static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, u
     };
     VkShaderModule module;
     if (vkCreateShaderModule(v->device, &shader, NULL, &module) != VK_SUCCESS) return 0;
-    const VkComputePipelineCreateInfo pipeline = {
+    VkComputePipelineCreateInfo pipeline = {
         .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = v->layout,
         .stage = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
             .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main", .pSpecializationInfo = &constants,
         },
     };
+#ifdef VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME
+    const VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT lanes = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT, .requiredSubgroupSize = v->lanes };
+    if (v->lanes && code == saturn_vdp1_shapes_spirv) pipeline.stage.pNext = &lanes;
+#endif
     VkResult result = vkCreateComputePipelines(v->device, VK_NULL_HANDLE, 1, &pipeline, NULL, out);
     vkDestroyShaderModule(v->device, module, NULL);
     return result == VK_SUCCESS;

@@ -521,3 +521,12 @@ remplissages matériels (`vkCmdFillBuffer`, mêmes mots ; le shader reste pour l
 point par point de la machine (`vdp1_native.comp`), seulement quand on la demande (relecture ou écriture par le bus,
 capture, image composée en natif). L'image affichée est strictement la même ; ce que **le jeu relit** diffère sur les
 textures déformées (choix des texels, mélanges). NiGHTS, 6 000 trames, 1920×1080, ×3 : 25,5 → 23,6 s.
+
+### Dessin en compute : tuiles de 4 points et paquets de 32
+
+Le coût du tracé natif venait de la divergence : un paquet de 64 couvrait 8 lignes, qui n'ont pas les mêmes rangées à
+parcourir. Une invocation tient maintenant 4 points au lieu de 8 (`vdp1_shapes.comp`), et le dessin demande des paquets de
+32 (`VK_EXT_subgroup_size_control`, quand le GPU en fait de plus larges ; `SATURN_VDP1_WAVE=0` : au choix du pilote). Les
+autres shaders gardent le choix du pilote : la composition perdait 15 % en paquets de 32. Radeon 680M, NiGHTS 6 000 trames :
+dessin 4,0 → 2,9 s, mêmes points. Sans effet mesuré : divisions entières remplacées (le pilote les traite déjà bien),
+tuiles de 16 ou 32 points (plus lentes).

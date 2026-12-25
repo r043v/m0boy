@@ -2,8 +2,10 @@
 #extension GL_GOOGLE_include_directive : require
 
 // The shapes of one batch (SaturnVdp1Device, saturn_vdp.h) over one frame buffer.  A group owns a block of 64 x 8
-// pixels and draws, in list order, the shapes the host filed under it; an invocation owns 8 pixels of one row.
-layout(local_size_x = 8, local_size_y = 8) in;   // tile, row
+// pixels and draws, in list order, the shapes the host filed under it; an invocation owns 4 pixels of one row.
+// Narrow so that the lanes the GPU runs together are on few rows, where the same rows of a shape are to be walked: with 8
+// pixels and waves of 64 the drawing cost half as much again (saturn_vulkan.c also asks for waves of 32).
+layout(local_size_x = 16, local_size_y = 8) in;   // tile, row
 layout(std430, binding = 1) buffer SpriteFramebuffer {
     uint pixels[];
 } sprites;
@@ -15,7 +17,7 @@ layout(std430, binding = 4) readonly buffer Local {
 // words, the entries follow: shape numbers) and the rows of the quads (vdp1_rows.comp).
 layout(push_constant) uniform Draw { uint pixels; uint shapes; uint blocks; uint quads; } draw;
 
-const int TILE = 8;
+const int TILE = 4;
 #include "vdp1_draw.glsl"
 
 uint quadRows;   // where the rows of the current quad start
