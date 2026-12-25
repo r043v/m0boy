@@ -1,35 +1,33 @@
 #version 450
 
-// The last step before the window: the picture enlarged to the size it has there, along its edges.  Each dot weighs the
-// sixteen pixels around it with a kernel that is long and thin on an edge, round elsewhere; it never leaves the range of the
-// four nearest ones, so no halo appears.
-layout(local_size_x = 8, local_size_y = 8) in;
-layout(std430, binding = 1) writeonly buffer Scaled { uint pixels[]; } scaled;
-layout(std430, binding = 2) readonly buffer Frame { uint pixels[]; } frame;
-// from: width | height << 16 of the picture; to: the same in the window; swap: the window wants red first
-layout(push_constant) uniform Sizes { uint from; uint to; uint swap; uint unused; } sizes;
+// The picture drawn into the window at its place, from the buffer it was composed in: nearest when enlarged, bilinear when
+// shrunk (no dropped rows), or along its edges (SATURN_UPSCALE): each dot then weighs the sixteen pixels around it with a
+// kernel that is long and thin on an edge, round elsewhere; it never leaves the range of the four nearest ones, so no halo
+// appears.
+layout(std430, binding = 0) readonly buffer Frame { uint pixels[]; } frame;
+// size: width | height << 16 of the picture; first: its first word; at, to: its place in the window; filtering: 0, 1, 2
+layout(push_constant) uniform Place { uint size; uint first; ivec2 at; ivec2 to; uint filtering; } place;
+layout(location = 0) out vec4 color_out;
 
-vec3 pixelAt(ivec2 at, ivec2 size)
+ivec2 size;
+
+vec3 pixelAt(ivec2 at)
 {
     at = clamp(at, ivec2(0), size - 1);
-    return unpackUnorm4x8(frame.pixels[at.y * size.x + at.x]).bgr;
+    return unpackUnorm4x8(frame.pixels[place.first + uint(at.y * size.x + at.x)]).bgr;
 }
 
 float light(vec3 color) { return dot(color, vec3(0.299, 0.587, 0.114)); }
 
-void main()
+vec3 edges(vec2 at)
 {
-    ivec2 size = ivec2(sizes.from & 0xffffu, sizes.from >> 16), target = ivec2(sizes.to & 0xffffu, sizes.to >> 16);
-    ivec2 dot2 = ivec2(gl_GlobalInvocationID.xy);
-    if (dot2.x >= target.x || dot2.y >= target.y) return;
-    vec2 at = (vec2(dot2) + 0.5) * vec2(size) / vec2(target) - 0.5;
     ivec2 corner = ivec2(floor(at));
     vec2 along = at - vec2(corner);
 
     vec3 color[16];
     float level[16];
     for (int i = 0; i < 16; ++i) {
-        color[i] = pixelAt(corner + ivec2(i & 3, i >> 2) - 1, size);
+        color[i] = pixelAt(corner + ivec2(i & 3, i >> 2) - 1);
         level[i] = light(color[i]);
     }
     // The slopes around the four nearest pixels, each counted by its nearness: which way the edge runs, and how sure that is.
@@ -62,6 +60,21 @@ void main()
         total += weight * color[i];
         whole += weight;
     }
-    vec3 result = clamp(total / whole, low, high);
-    scaled.pixels[dot2.y * target.x + dot2.x] = packUnorm4x8(vec4(sizes.swap != 0u ? result : result.bgr, 1.0));
+    return clamp(total / whole, low, high);
+}
+
+void main()
+{
+    size = ivec2(place.size & 0xffffu, place.size >> 16);
+    vec2 at = (gl_FragCoord.xy - vec2(place.at)) * vec2(size) / vec2(place.to);
+    vec3 result;
+    if (place.filtering == 2u) result = edges(at - 0.5);
+    else if (place.filtering == 0u) result = pixelAt(ivec2(floor(at)));
+    else {
+        ivec2 corner = ivec2(floor(at - 0.5));
+        vec2 along = at - 0.5 - vec2(corner);
+        result = mix(mix(pixelAt(corner), pixelAt(corner + ivec2(1, 0)), along.x),
+                     mix(pixelAt(corner + ivec2(0, 1)), pixelAt(corner + ivec2(1, 1)), along.x), along.y);
+    }
+    color_out = vec4(result, 1.0);
 }

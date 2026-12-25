@@ -325,7 +325,7 @@ Décoder chaque fond une fois à la taille d'origine, puis relire ce résultat d
   (×5 en 1080 lignes), ou deux jusqu'à ×4 dans une petite fenêtre. Avant, le plafond était de 2 points et la réaction de 40 trames : ×7 atteint dans une grande
   fenêtre, puis 181 à 224 % à la première scène lourde.
   Le facteur ne change qu'au début d'une image du VDP1 ; ce qu'elle contenait est repris de l'image exacte.
-- **Dernière passe** (`shaders/upscale.comp`) : noyau de 4 × 4 pixels, allongé dans le sens du contour, borné aux quatre
+- **Dernière passe** (`shaders/present.frag`) : noyau de 4 × 4 pixels, allongé dans le sens du contour, borné aux quatre
   pixels voisins (pas de halo). Tout se fait sur le GPU, à chaque image, sans texture préparée. Elle ne sert que si l'image
   est agrandie et tient dans la fenêtre ; sinon la copie simple d'avant revient.
 - L'état de la machine et les pixels que le SH‑2 relit ne changent pas.
@@ -503,3 +503,10 @@ Utenyaa 3,0 → 0,7 s, 240p 2,7 → 0,7 s, rien à gagner quand un plan tourne. 
 La même règle vaut fond par fond quand un plan tourne : le shader reçoit le masque des fonds plats (`UNIT`), traite alors un
 point d'écran entier et cherche chacun de ces fonds une seule fois, le plan en rotation restant fin. NiGHTS, 6 000 trames
 en ×3 : composition 3,15 → 2,9 s, images identiques.
+
+### Une seule passe jusqu'à la fenêtre
+
+L'image va du tampon où elle est composée à la fenêtre par un fragment shader (`present.vert` / `present.frag`) : au point le
+plus proche quand elle est agrandie, bilinéaire quand elle est réduite, le long des contours avec `SATURN_UPSCALE`. Plus
+d'image intermédiaire ni de tampon recopié dans la fenêtre. NiGHTS, 6 000 trames en 1920×1080, ×3 : copie GPU 2,6 → 0,9 s ;
+avec `SATURN_UPSCALE`, total inchangé.

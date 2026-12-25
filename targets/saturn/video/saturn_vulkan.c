@@ -1,7 +1,6 @@
 #include "saturn_vulkan.h"
 #include "saturn_vdp.h"
 #include "saturn_capture_spirv.h"
-#include "saturn_upscale_spirv.h"
 #include "saturn_vdp1_spirv.h"
 #include "saturn_vdp1_rows_spirv.h"
 #include "saturn_vdp1_shapes_spirv.h"
@@ -99,7 +98,7 @@ struct SaturnVulkan {
     VkDescriptorPool descriptors;
     VkDescriptorSet set;
     VkPipelineLayout layout;
-    VkPipeline vdp1, vdp1_rows, vdp1_shapes, vdp2, capture, upscale;
+    VkPipeline vdp1, vdp1_rows, vdp1_shapes, vdp2, capture;
     unsigned scale, margin, smooth, filter;    // 1, 0, 0: no enlarged picture
     unsigned back;                             // dots per side of the VDP2's backgrounds, 0: as the picture
     int auto_back;                             // one dot a dot when that gives the same picture (fixed_unit())
@@ -127,11 +126,6 @@ struct SaturnVulkan {
     VkDeviceMemory large_memory;
     VkDeviceSize large_frame;
     VkDescriptorSet large_set;
-    // SATURN_UPSCALE=1: the picture at its size in the window (upscale.comp), from the machine's own [0] or the enlarged one [1].
-    VkBuffer sharp;
-    VkDeviceMemory sharp_memory;
-    VkDeviceSize sharp_size;
-    VkDescriptorSet sharp_set[2];
     struct { VkPipeline vdp1, rows, shapes, vdp2; } large_at[SATURN_VULKAN_MAX_SCALE + 1];   // by scale
     VkCommandPool commands;
     VkCommandBuffer command;
@@ -404,21 +398,6 @@ static int open_large(SaturnVulkan *v)
                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->large, &v->large_memory);
 }
 
-static int open_sharp(SaturnVulkan *v)
-{
-#ifdef SATURN_VULKAN_PRESENT
-    const char *text = wanted("SATURN_UPSCALE", "1");
-    SDL_DisplayMode mode;
-    if (!v->present.window || !text || !*text || !strcmp(text, "0") || SDL_GetDesktopDisplayMode(0, &mode) != 0) return 1;
-    v->sharp_size = (VkDeviceSize)mode.w * (VkDeviceSize)mode.h * 4;
-    return allocate_buffer(v, v->sharp_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &v->sharp, &v->sharp_memory);
-#else
-    (void)v;
-    return 1;
-#endif
-}
-
 static int open_set(SaturnVulkan *v, const VkDescriptorBufferInfo buffers[5], VkDescriptorSet *set)
 {
     const VkDescriptorSetAllocateInfo info = {
@@ -469,16 +448,7 @@ static int open_descriptors(SaturnVulkan *v)
         { v->shapes.local, 0, VK_WHOLE_SIZE },
     };
     if (!open_set(v, buffers, &v->set)) return 0;
-    if (v->sharp) {
-        const VkDescriptorBufferInfo sharp[] = { buffers[0], { v->sharp, 0, VK_WHOLE_SIZE }, buffers[2], buffers[3], buffers[4] };
-        if (!open_set(v, sharp, &v->sharp_set[0])) return 0;
-    }
     if (!is_large(v)) return 1;
-    if (v->sharp) {
-        const VkDescriptorBufferInfo sharp[] = {
-            buffers[0], { v->sharp, 0, VK_WHOLE_SIZE }, { v->large, v->large_frame, LARGE_FRAME(v) }, buffers[3], buffers[4] };
-        if (!open_set(v, sharp, &v->sharp_set[1])) return 0;
-    }
     const VkDescriptorBufferInfo large[] = {   // the same shaders over the enlarged picture; the VDP1's own pixels as input
         buffers[0],
         { v->large, 0, LARGE_PIXELS(v) + SPRITE_BYTES },
@@ -529,8 +499,7 @@ static int open_pipeline(SaturnVulkan *v, uint32_t family, const char *title)
         !create_pipeline(v, saturn_vdp1_rows_spirv, sizeof saturn_vdp1_rows_spirv, 1, 0, &v->vdp1_rows) ||
         !create_pipeline(v, saturn_vdp1_shapes_spirv, sizeof saturn_vdp1_shapes_spirv, 1, 0, &v->vdp1_shapes) ||
         !create_pipeline(v, saturn_vdp2_spirv, sizeof saturn_vdp2_spirv, 1, 0, &v->vdp2) ||
-        !create_pipeline(v, saturn_capture_spirv, sizeof saturn_capture_spirv, 1, 0, &v->capture) ||
-        !create_pipeline(v, saturn_upscale_spirv, sizeof saturn_upscale_spirv, 1, 0, &v->upscale)) return 0;
+        !create_pipeline(v, saturn_capture_spirv, sizeof saturn_capture_spirv, 1, 0, &v->capture)) return 0;
     for (unsigned scale = v->load.on ? 1 : v->scale; is_large(v) && scale <= v->scale; scale++)
         if (v->raster.on) {
             if (!create_pipeline(v, saturn_vdp2_raster_spirv, sizeof saturn_vdp2_raster_spirv, scale, v->margin, &v->large_at[scale].vdp2)) return 0;
@@ -740,10 +709,13 @@ static SaturnVulkan *create_video(const char *title)
     v->filter = wanted_filter();
     v->back = wanted_back();
     v->auto_back = !getenv("SATURN_VDP2_AUTO") || strcmp(getenv("SATURN_VDP2_AUTO"), "0");
-    if (open_device(v, &family) && open_buffer(v) && open_large(v) && open_sharp(v) && open_batch_memory(v) && open_descriptors(v) &&
+    if (open_device(v, &family) && open_buffer(v) && open_large(v) && open_batch_memory(v) && open_descriptors(v) &&
         open_pipeline(v, family, title) && open_batches(v, family)) {
 #ifdef SATURN_VULKAN_PRESENT
-        if (!title || saturn_present_init(&v->present, v->physical, v->device, LARGE_WIDTH(v), SATURN_VDP_MAX_H * v->scale)) return v;
+        const VkDescriptorBufferInfo pictures[2] = { { v->buffer, v->frame_offset, 0 }, { v->large, v->large_frame, 0 } };
+        const char *edges = wanted("SATURN_UPSCALE", "1");
+        v->present.edges = edges && *edges && strcmp(edges, "0");
+        if (!title || saturn_present_init(&v->present, v->device, pictures)) return v;
 #else
         return v;
 #endif
@@ -830,9 +802,6 @@ void saturn_vulkan_close(SaturnVulkan *v)
         vkDestroyPipeline(v->device, v->vdp1_shapes, NULL);
         vkDestroyPipeline(v->device, v->vdp2, NULL);
         vkDestroyPipeline(v->device, v->capture, NULL);
-        vkDestroyPipeline(v->device, v->upscale, NULL);
-        vkDestroyBuffer(v->device, v->sharp, NULL);
-        vkFreeMemory(v->device, v->sharp_memory, NULL);
         for (unsigned scale = 1; scale <= SATURN_VULKAN_MAX_SCALE; scale++) {
             vkDestroyPipeline(v->device, v->large_at[scale].vdp1, NULL);
             vkDestroyPipeline(v->device, v->large_at[scale].rows, NULL);
@@ -1147,8 +1116,6 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         v->rgb_valid = 1;
     }
     if (v->load.stamps) vkCmdWriteTimestamp(v->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, v->load.stamps, 1);
-    int copy_to_present_image = 0;
-    int sharp = 0;                  // the picture goes to the window through upscale.comp
 #ifdef SATURN_VULKAN_PRESENT
     const unsigned times = large ? shown_scale : 1;
     const uint32_t from_width = (large ? large_width : dimensions[0]) * times, from_height = dimensions[1] * times;
@@ -1158,22 +1125,9 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         const unsigned rows = height > 0 ? (unsigned)height : 0;       // up to x4, two dots for one of the window smooth the edges
         v->load.most = rows ? SDL_max(SDL_max(1u, (rows + dimensions[1] - 1) / dimensions[1]), SDL_min(4u, 2 * rows / dimensions[1])) : 0;
     }
-    if (presenting && display_on && v->sharp) {      // only to enlarge, and only a picture that is whole in the window
-        const SDL_Rect at = saturn_present_place(&v->present, from_width, from_height, aspect);
-        sharp = at.x >= 0 && at.y >= 0 && (uint32_t)at.w <= v->present.extent.width && (uint32_t)at.h <= v->present.extent.height &&
-                (uint32_t)at.w >= from_width && (uint32_t)at.h >= from_height && (VkDeviceSize)at.w * (VkDeviceSize)at.h * 4 <= v->sharp_size;
-        if (sharp) {
-            const uint32_t push[4] = { from_width | from_height << 16, (uint32_t)at.w | (uint32_t)at.h << 16, (uint32_t)v->present.swapped, 0 };
-            queue_barrier(v->command);
-            bind_set(v, v->command, v->sharp_set[large != 0]);
-            dispatch(v, v->command, v->upscale, push, ((uint32_t)at.w + 7) / 8, ((uint32_t)at.h + 7) / 8);
-            bind_set(v, v->command, v->set);
-        } else if (v->present.source_skipped) v->present.source_valid = 0;
-    }
-    copy_to_present_image = presenting && display_on && !sharp && !v->present.source_valid;
 #endif
     if (v->load.stamps) vkCmdWriteTimestamp(v->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, v->load.stamps, 2);
-    if (copy_to_present_image || sharp || (v->staging && readback)) {
+    if (v->staging && readback) {
         const VkMemoryBarrier shader_output = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = output_writes, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
@@ -1182,8 +1136,14 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
                              0, 1, &shader_output, 0, NULL, 0, NULL);
     }
 #ifdef SATURN_VULKAN_PRESENT
-    if (presenting) saturn_present_record(&v->present, v->command, large ? v->large : v->buffer, large ? v->large_frame : v->frame_offset,
-                                             from_width, from_height, aspect, display_on, sharp ? v->sharp : VK_NULL_HANDLE);
+    if (presenting) {
+        const VkMemoryBarrier picture = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = output_writes, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+        };
+        vkCmdPipelineBarrier(v->command, output_stages, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &picture, 0, NULL, 0, NULL);
+        saturn_present_record(&v->present, v->command, large != 0, from_width, from_height, aspect, display_on);
+    }
 #endif
     if (v->staging && readback) {
         VkBufferCopy download[3];
@@ -1208,7 +1168,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &v->command,
     };
 #ifdef SATURN_VULKAN_PRESENT
-    const VkPipelineStageFlags acquire_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    const VkPipelineStageFlags acquire_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     if (presenting) {
         submit.waitSemaphoreCount = 1;
         submit.pWaitSemaphores = &v->present.acquired;

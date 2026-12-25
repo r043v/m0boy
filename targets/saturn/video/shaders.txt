@@ -11,4 +11,5 @@ vdp2_raster vdp2.comp -DRASTER
 vdp2_fixed vdp2.comp -DFIXED
 vdp2_raster_fixed vdp2.comp -DRASTER -DFIXED
 capture capture.comp
-upscale upscale.comp
+present_vert present.vert
+present_frag present.frag
