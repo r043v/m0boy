@@ -530,3 +530,10 @@ parcourir. Une invocation tient maintenant 4 points au lieu de 8 (`vdp1_shapes.c
 autres shaders gardent le choix du pilote : la composition perdait 15 % en paquets de 32. Radeon 680M, NiGHTS 6 000 trames :
 dessin 4,0 → 2,9 s, mêmes points. Sans effet mesuré : divisions entières remplacées (le pilote les traite déjà bien),
 tuiles de 16 ou 32 points (plus lentes).
+
+### Distance d'affichage (`SATURN_FAR`)
+
+`SATURN_FAR=200` (pour cent, de 100 à 1000, port natif) recule la distance au-delà de laquelle un jeu **retouché** ne
+dessine plus ses modèles. NiGHTS : limites lues en `GBR+0x310` et `+0x314`, 19 lectures retouchées. À 100, le film complet
+est identique ; à 200, le jeu traite plus d'objets (+4,4 % de formes sur 8 000 trames) et son déroulement s'écarte du film
+dès la trame 442. Le moteur fournit `port_far()` ; les adresses sont à trouver jeu par jeu.

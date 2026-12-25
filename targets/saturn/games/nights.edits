@@ -29,3 +29,27 @@ saturn-edits-v1
 0600f770 3b4c r11 += r4 - (uint32_t)port_wide;
 0600f776 3c4c r12 += r4 - (uint32_t)port_wide;
 0600f77c 3d4c r13 += r4 - (uint32_t)port_wide;
+
+# Draw distance, SATURN_FAR percent (saturn_port.h).  The 3D models are rejected past two far limits kept in GBR+0x314
+# (objects) and +0x310 (corners), 672 to 768 units in the levels.  Each level's own code writes them; the engine that reads
+# them stays in memory: they are scaled where it reads them (not at 06030a02, which saves them to put them back).  At 100:
+# the game.
+0601f3c2 c6c5 @ r0 = port_far(r0);
+0601f52a c6c5 @ r0 = port_far(r0);
+0601f5de c6c5 @ r0 = port_far(r0);
+0601f6b8 c6c5 @ r0 = port_far(r0);
+0601fdf0 c6c5 @ r0 = port_far(r0);
+0601feda c6c5 @ r0 = port_far(r0);
+06020922 c6c5 @ r0 = port_far(r0);
+06021458 c6c5 @ r0 = port_far(r0);
+060214cc c6c5 @ r0 = port_far(r0);
+060214fe c6c5 @ r0 = port_far(r0);
+060217aa c6c5 @ r0 = port_far(r0);
+06021828 c6c5 @ r0 = port_far(r0);
+0602185a c6c5 @ r0 = port_far(r0);
+0601f748 c6c4 @ r0 = port_far(r0);
+0601ff74 c6c4 @ r0 = port_far(r0);
+06020cb8 c6c4 @ r0 = port_far(r0);
+06020e06 c6c4 @ r0 = port_far(r0);
+06021182 c6c4 @ r0 = port_far(r0);
+0602130c c6c4 @ r0 = port_far(r0);

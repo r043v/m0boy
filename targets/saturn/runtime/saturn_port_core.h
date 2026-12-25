@@ -431,12 +431,16 @@ static int port_bus;
 static inline void port_charge(Saturn *s, unsigned cost) { if (port_bus) s->port.left -= (int32_t)cost; }
 
 int32_t port_wide;
+uint32_t port_far_percent = 100;
 void saturn_port_wide(int dots) { port_wide = dots; }
 
 static void port_pace_init(void)
 {
     const char *bus = getenv("SATURN_PORT_BUS");
     port_bus = bus && *bus == '1';
+    const char *far = getenv("SATURN_FAR");
+    const unsigned long longer = far ? strtoul(far, NULL, 10) : 0;
+    port_far_percent = longer >= 100 && longer <= 1000 ? (uint32_t)longer : 100;
     const char *v = getenv("SATURN_PORT_PACE");
     const unsigned percent = v ? (unsigned)strtoul(v, NULL, 10) : 0;
     if (percent < 100 || percent > 1000) return;

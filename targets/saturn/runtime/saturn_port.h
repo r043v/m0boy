@@ -27,6 +27,15 @@ extern const PortPatch port_patches[];
 /* Dots shown on each side of the VDP1's 320 or 352: what the edits of a game (targets/saturn/games) widen its field by. */
 extern int32_t port_wide;
 
+/* How far the game draws, in percent of its own distance (SATURN_FAR): for the edits of a game that keeps that distance in
+ * its memory.  Never past 0x3e800000, 16000 units of the 16.16 the games write. */
+extern uint32_t port_far_percent;
+static inline uint32_t port_far(uint32_t distance)
+{
+    const uint64_t far = (uint64_t)distance * port_far_percent / 100;
+    return far > 0x3e800000u && far > distance ? (distance > 0x3e800000u ? distance : 0x3e800000u) : (uint32_t)far;
+}
+
 /* Accesses the work RAM map does not answer, and stores over code (saturn_port_core.h). */
 uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width);
 void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
