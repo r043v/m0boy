@@ -341,11 +341,12 @@ static int allocate_buffer(SaturnVulkan *v, VkDeviceSize size, VkBufferUsageFlag
     return 0;
 }
 
-// SATURN_VRAM=local: on an integrated GPU too, the video memory in the GPU's own heap, copied there, not read from the host's.
+// The video memory goes to the GPU's own heap, copied there: on an integrated GPU too, where reading the host's cached memory
+// cost the compositor 3 to 8 %.  SATURN_VRAM=host: read it where the host writes it.
 static int vram_local(void)
 {
     const char *text = getenv("SATURN_VRAM");
-    return text && !strcmp(text, "local");
+    return !text || strcmp(text, "host");
 }
 
 static int open_buffer(SaturnVulkan *v)

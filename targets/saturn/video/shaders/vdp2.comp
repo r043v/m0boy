@@ -613,7 +613,7 @@ bool findCell(uint n, inout uvec2 p)
     if (bitmap) {
         uvec2 size = uvec2(!rot && (control & 8u) != 0u ? 1024u : 512u,
                            (control & 4u) != 0u ? 512u : 256u);
-        p %= size;
+        p &= size - 1u;                      // powers of two, here and below: no division, the GPU has none
         address = mapOffset * 0x20000u;
         gCell.width = size.x;
         gCell.height = size.y;
@@ -632,20 +632,21 @@ bool findCell(uint n, inout uvec2 p)
         uint planeCols = rot ? 4u : 2u;
         uint pages = planePages.x * planePages.y;
         uvec2 planePixels = planePages * 512u;
-        p %= planePixels * planeCols;
-        uint plane = (p.y / planePixels.y) * planeCols + p.x / planePixels.x;
-        p %= planePixels;
-        uint page = (p.y / 512u) * planePages.x + p.x / 512u;
-        p %= 512u;
+        uvec2 planeShift = 8u + planePages;   // 1 or 2 pages: 512 or 1024 dots
+        p &= planePixels * planeCols - 1u;
+        uint plane = (p.y >> planeShift.y) * planeCols + (p.x >> planeShift.x);
+        p &= planePixels - 1u;
+        uint page = (p.y >> 9u) * planePages.x + (p.x >> 9u);
+        p &= 511u;
 
-        uint cellSize = big ? 16u : 8u;
-        uint cells = 512u / cellSize;
+        uint cellSize = big ? 16u : 8u, cellShift = big ? 4u : 3u;
+        uint cells = 512u >> cellShift;
         uint nameBytes = oneWord ? 2u : 4u;
         uint pageBytes = cells * cells * nameBytes;
         uint map = rot ? regAt(0x50u + gRotSel * 16u + (plane / 2u) * 2u) : regAt(0x40u + n * 4u + (plane / 2u) * 2u);
         uint planeNumber = (mapOffset << 6) | ((map >> ((plane & 1u) * 8u)) & 63u);
-        uint name = ((planeNumber / pages) * pages + page) * pageBytes
-                    + ((p.y / cellSize) * cells + p.x / cellSize) * nameBytes;
+        uint name = ((planeNumber & ~(pages - 1u)) + page) * pageBytes
+                    + ((p.y >> cellShift) * cells + (p.x >> cellShift)) * nameBytes;
         // Ymir skips a background's access permissions entirely when it lacks enough CP slots, so its name reads
         // as zero; otherwise an inaccessible name bank hides the cell, as before.
         bool nameOk = rot || cpAccess;
@@ -675,7 +676,7 @@ bool findCell(uint n, inout uvec2 p)
             charPriority = (first & 0x2000u) != 0u;
         }
 
-        p %= cellSize;
+        p &= cellSize - 1u;
         uvec2 part = (p / 8u) ^ (big ? flip : uvec2(0u));
         p %= 8u;
         address = (character & 0x7fffu) * 32u + (part.y * 2u + part.x) * 8u * bits;
@@ -845,7 +846,7 @@ bool windowBox(uint w, uvec2 p)
     int endY = int(reg(a + 6u) & 0x3ffu) << (gYScale - 1u);
     uint table = reg(0xd8u + w * 4u);
     if ((table & 0x8000u) != 0u) {
-        uint address = (((table & 7u) << 16) | reg(0xdau + w * 4u)) * 2u + (p.y / gYScale) * 4u;
+        uint address = (((table & 7u) << 16) | reg(0xdau + w * 4u)) * 2u + (p.y >> (gYScale >> 1u)) * 4u;
         startX = signExtend16(vramWord(address));
         endX = signExtend16(vramWord(address + 2u));
     }
@@ -953,10 +954,10 @@ Sprite fetchSprite(uvec2 p)
     uint sx = gHires ? 2u : 1u;
     uvec2 dot = uvec2(p.x + gMargin, p.y) * SCALE + gSub;
 #ifdef RASTER
-    uvec4 parts = uvec4(texelFetch(enlarged, ivec3(dot.x / sx, dot.y / gYScale, (screen.spriteWordOffset & 255u) + gVeil * (screen.spriteWordOffset >> 8)), 0) * 255.0 + 0.5);
+    uvec4 parts = uvec4(texelFetch(enlarged, ivec3(dot.x >> (sx >> 1u), dot.y >> (gYScale >> 1u), (screen.spriteWordOffset & 255u) + gVeil * (screen.spriteWordOffset >> 8)), 0) * 255.0 + 0.5);
     uint raw = parts.a >= 64u ? 0x8000u | parts.r >> 3 | parts.g >> 3 << 5 | parts.b >> 3 << 10 : parts.r | parts.g << 8;
 #else
-    uint at = (dot.y / gYScale) * 512u * SCALE + dot.x / sx;
+    uint at = (dot.y >> (gYScale >> 1u)) * 512u * SCALE + (dot.x >> (sx >> 1u));
     uint raw = halfAt(sprites.words[screen.spriteWordOffset + (at >> 1u)], at * 2u);
 #endif
     uint control = R0E0();

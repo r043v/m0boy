@@ -392,8 +392,8 @@ de sortie de son point de fond (`vdp2.comp`, `SPLIT`). Sans l'option, les fonds 
 
 NiGHTS, 6 000 trames, 1920 × 1080, Radeon intégrée, shader spécialisé prêt (observations de l'outil) : qualité max, 69 s
 avant contre 50 s (composition 38 s contre 20 s). À ×3, les images à fonds ×2 et ×3 diffèrent de 0 à 2,4 sur 255 en moyenne
-sur quatre captures. `SATURN_VRAM=local` met la mémoire vidéo dans le tas du GPU sur un GPU intégré : 3 à 7 % de moins
-sur la composition.
+sur quatre captures. La mémoire vidéo va dans le tas du GPU, même intégré (3 à 8 % de moins sur la composition) ;
+`SATURN_VRAM=host` la laisse dans la mémoire du processeur.
 
 ## Shader spécialisé prêt dès le premier lancement (25 décembre 2026)
 
