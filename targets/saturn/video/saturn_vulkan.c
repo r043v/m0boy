@@ -101,6 +101,7 @@ struct SaturnVulkan {
     VkPipelineLayout layout;
     VkPipeline vdp1, vdp1_rows, vdp1_shapes, vdp2, capture, upscale;
     unsigned scale, margin, smooth, filter;    // 1, 0, 0: no enlarged picture
+    unsigned back;                             // dots per side of the VDP2's backgrounds, 0: as the picture
     // SATURN_SCALE=auto: each frame of the VDP1 starts at `goal`, which follows the time the GPU takes.
     struct {
         int on;
@@ -340,6 +341,13 @@ static int allocate_buffer(SaturnVulkan *v, VkDeviceSize size, VkBufferUsageFlag
     return 0;
 }
 
+// SATURN_VRAM=local: on an integrated GPU too, the video memory in the GPU's own heap, copied there, not read from the host's.
+static int vram_local(void)
+{
+    const char *text = getenv("SATURN_VRAM");
+    return text && !strcmp(text, "local");
+}
+
 static int open_buffer(SaturnVulkan *v)
 {
     VkPhysicalDeviceProperties props;
@@ -353,7 +361,7 @@ static int open_buffer(SaturnVulkan *v)
     const VkMemoryPropertyFlags coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const VkMemoryPropertyFlags cached = coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     void *mapped;
-    if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+    if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && !vram_local()) {
         // The host reads this mapping back every time the SH-2 touches the VDP1 framebuffer (and for captures), so
         // it must be CPU-cached: write-combined device-local memory reads one to two orders of magnitude slower
         // (measured 256 KiB in ~1 s on RADV Rembrandt).  On an integrated GPU the whole DRAM is device-visible
@@ -483,9 +491,9 @@ static int open_descriptors(SaturnVulkan *v)
 
 static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, uint32_t scale, uint32_t margin, VkPipeline *out)
 {
-    const uint32_t values[3] = { scale, margin, (scale > 1) & v->filter };   // SCALE, MARGIN and FILTER in the shaders
-    const VkSpecializationMapEntry entries[3] = { { 0, 0, 4 }, { 1, 4, 4 }, { 2, 8, 4 } };
-    const VkSpecializationInfo constants = { 3, entries, sizeof values, values };
+    const uint32_t values[4] = { scale, margin, (scale > 1) & v->filter, v->back };   // SCALE, MARGIN, FILTER and BACK in the shaders
+    const VkSpecializationMapEntry entries[4] = { { 0, 0, 4 }, { 1, 4, 4 }, { 2, 8, 4 }, { 3, 12, 4 } };
+    const VkSpecializationInfo constants = { 4, entries, sizeof values, values };
     const VkShaderModuleCreateInfo shader = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = size, .pCode = code,
@@ -557,6 +565,14 @@ static int mesh_alpha(void)
 {
     const char *text = wanted("SATURN_MESH", "alpha");
     return text && !strcmp(text, "alpha");
+}
+
+// SATURN_VDP2_SCALE=1..8: the backgrounds at that size at most, the sprites at the picture's (vdp2.comp).
+static unsigned wanted_back(void)
+{
+    const char *text = wanted("SATURN_VDP2_SCALE", "2");
+    const unsigned back = text ? (unsigned)strtoul(text, NULL, 10) : 0;
+    return back > SATURN_VULKAN_MAX_SCALE ? 0 : back;
 }
 
 // SATURN_SCALE=1..8: the size of the enlarged picture; "window": the one that fills the desktop's height.
@@ -720,6 +736,7 @@ static SaturnVulkan *create_video(const char *title)
     v->margin = wanted_margin(title != NULL);
     v->smooth = wanted_smooth();
     v->filter = wanted_filter();
+    v->back = wanted_back();
     if (open_device(v, &family) && open_buffer(v) && open_large(v) && open_sharp(v) && open_batch_memory(v) && open_descriptors(v) &&
         open_pipeline(v, family) && open_batches(v, family)) {
 #ifdef SATURN_VULKAN_PRESENT
@@ -1101,7 +1118,8 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->large_set, 0, NULL);
         vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, varied, scale, v->large_at[scale].vdp2));
         vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof push, push);
-        vkCmdDispatch(v->command, (large_width * scale + 7) / 8, (dimensions[1] * scale + 7) / 8, 1);
+        const unsigned fine = v->back && v->back < scale ? v->back : scale;
+        vkCmdDispatch(v->command, (large_width * fine + 7) / 8, (dimensions[1] * fine + 7) / 8, 1);
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
         v->large_valid = 1;
     }

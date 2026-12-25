@@ -39,12 +39,12 @@ static int fixed_build(SaturnVulkan *v, unsigned n)
 {
     const uint32_t *key = v->fixed.of[n].key, scale = key[FIXED_REGISTERS];
     const int raster = key[FIXED_REGISTERS + 1] != 0;
-    uint32_t values[3 + FIXED_REGISTERS] = { scale, scale ? v->margin : 0, (scale > 1) & v->filter };
-    VkSpecializationMapEntry entries[3 + FIXED_REGISTERS];
+    uint32_t values[4 + FIXED_REGISTERS] = { scale, scale ? v->margin : 0, (scale > 1) & v->filter, scale ? v->back : 0 };
+    VkSpecializationMapEntry entries[4 + FIXED_REGISTERS];
     if (!scale) values[0] = 1;                  /* the machine's own picture */
-    memcpy(values + 3, key, sizeof *key * FIXED_REGISTERS);
-    for (uint32_t i = 0; i < 3 + FIXED_REGISTERS; i++) entries[i] = (VkSpecializationMapEntry){ i < 3 ? i : i + 7, i * 4, 4 };
-    const VkSpecializationInfo constants = { 3 + FIXED_REGISTERS, entries, sizeof values, values };
+    memcpy(values + 4, key, sizeof *key * FIXED_REGISTERS);
+    for (uint32_t i = 0; i < 4 + FIXED_REGISTERS; i++) entries[i] = (VkSpecializationMapEntry){ i < 4 ? i : i + 6, i * 4, 4 };
+    const VkSpecializationInfo constants = { 4 + FIXED_REGISTERS, entries, sizeof values, values };
     const VkShaderModuleCreateInfo shader = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = raster ? sizeof saturn_vdp2_raster_fixed_spirv : sizeof saturn_vdp2_fixed_spirv,

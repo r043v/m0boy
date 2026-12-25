@@ -38,6 +38,10 @@ uvec2 gSub;           // the dot inside its screen dot
 uvec2 gFine;          // the same for the background being drawn: 0 under a mosaic
 // Colours between those of the four nearest texels, for the layers that are seen (filtered()).
 layout(constant_id = 2) const uint FILTER = 0u;
+// The backgrounds at BACK dots per screen dot and per side when it is under SCALE (0: SCALE): an invocation looks them up once
+// and lays the sprites over them for every dot of the picture that falls in its own.
+layout(constant_id = 3) const uint BACK = 0u;
+const bool SPLIT = BACK != 0u && BACK < SCALE;   // else one dot an invocation: no loop to keep registers alive across
 bool gSharp;          // a mosaic: its dots stay square
 vec2 gInside;         // where the middle of the dot is in its texel
 uvec2 gTexel;         // that texel, in the coordinates of its plane
@@ -989,28 +993,28 @@ void addLayer(LayerPixel one, Place at)
 
 void main()
 {
-    uvec2 dot = gl_GlobalInvocationID.xy, p = dot / SCALE;
+    // `id` counts the dots of the backgrounds; `first` to `end` are the dots of the picture in this one, inside its screen dot.
+    uint fine = BACK == 0u || BACK > SCALE ? SCALE : BACK;
+    uvec2 id = gl_GlobalInvocationID.xy, p = id / fine, part = id - p * fine;
     gMargin = screen.width > 352u ? 2u * MARGIN : MARGIN;
     uint width = screen.width + 2u * gMargin;
     if (p.x >= width || p.y >= screen.height) return;
-    gSub = dot - p * SCALE;
+    uvec2 first = (part * SCALE + fine - 1u) / fine, end = ((part + 1u) * SCALE + fine - 1u) / fine;
     p.x -= gMargin;
-    uint outputIndex = dot.y * width * SCALE + dot.x;
     registerBase = 0u;
     uint tvmd = reg(0u);
     uint fieldLine = ((tvmd >> 6) & 3u) == 3u ? p.y >> 1 : p.y;
     registerBase = min(fieldLine, 255u) * screen.registerStride;
     tvmd = reg(0u);
     if ((tvmd & 0x8000u) == 0u) {
-        frame.pixels[outputIndex] = 0u;
+        for (uint y = first.y; y < end.y; ++y)
+            for (uint x = first.x; x < end.x; ++x)
+                frame.pixels[(uint(id.y / fine) * SCALE + y) * width * SCALE + (id.x / fine) * SCALE + x] = 0u;
         return;
     }
     gHires = (tvmd & 2u) != 0u;
     gYScale = ((tvmd >> 6) & 3u) == 3u ? 2u : 1u;
     uint line = p.y;   // the software renderer indexes the per-line tables by output line too
-
-    Sprite sp = fetchSprite(p);
-    gSpriteWindow = sp.sd;
 
     uint back = reg(0xacu);
     uint backAddress = (((back & 7u) << 16) | reg(0xaeu)) * 2u;
@@ -1019,178 +1023,207 @@ void main()
     uint lineAddress = (((lineTable & 7u) << 16) | reg(0xaau)) * 2u;
     uint lineColor = cramColor(vramWord(lineAddress + ((lineTable & 0x8000u) != 0u ? line * 2u : 0u)));
 
-    Place none;
-    none.mixed = false;
-    gTop = gSecond = gThird = LayerPixel(LAYER_BACK, backColor, 0u, true);
-    gTopPlace = gSecondPlace = none;
-    if (sp.opaque && !sp.shadow && !windowHit(windowControl(0u), p, true))   // a normal shadow only darkens
-        addLayer(LayerPixel(LAYER_SPRITE, sp.rgb, sp.priority, true), none);
-    bool rotLineValid = false;
-    uint rotLine = 0u;
-    uint rotLineLayer = LAYER_RBG0;
-    gRotRepeatChar = false;
-    gRotSel = 0u;
-
-    // The backgrounds, from the highest down.  RBG0 has rotation parameter A or B per RPMD; RBG1, always parameter B, takes
-    // the NBG0 slot and uses the NBG0 character, priority, window and colour registers, as in Ymir.
-    uint bgon = reg(0x20u);
-    bool rbg1 = (bgon & 0x20u) != 0u;
-    uint todo = (bgon & 0x10u) >> 3 | (bgon & 0xfu) << 2 | (rbg1 ? 4u : 0u);   // one bit per layer
-    uvec3 rank = uvec3(0u);                       // the same, for each bit of the highest priority a layer can take
-    for (uint n = 0u; n < 5u; ++n) {
-        uint priority = layerPriority(n);
-        if (((reg(0xeau) >> (n * 2u)) & 3u) != 0u) priority |= 1u;   // the special priority function sets the low bit
-        rank |= (uvec3(priority) >> uvec3(2, 1, 0) & 1u) << (n == 4u ? LAYER_RBG0 : LAYER_NBG0 + n);
-    }
-    todo &= rank.x | rank.y | rank.z;
-    uint shown = todo;
     uint ccctl = reg(0xecu);
     bool normalTv = (tvmd & 6u) == 0u;
     bool extended = normalTv && (ccctl & 0x400u) != 0u;
+    // A sprite window cuts the backgrounds by what the sprite of each dot says.
+    bool perDot = (reg(0xe0u) & 16u) != 0u, have = false;
+    LayerPixel underTop, underSecond, underThird;
+    uint underLine = 0u, underLineLayer = LAYER_RBG0;
+    bool underLineValid = false;
+    uvec2 next = SPLIT ? first : part;
+    [[dont_unroll]] do {
+        uvec2 here = next;
+        gSub = here;
+        Sprite sp = fetchSprite(p);
+        if (!have || perDot) {
+            have = true;
+            gSub = first;
+            gSpriteWindow = sp.sd;
+            Place none;
+            none.mixed = false;
+            gTop = gSecond = gThird = LayerPixel(LAYER_BACK, backColor, 0u, true);
+            gTopPlace = gSecondPlace = none;
+            // Without a split the sprite goes in first: what it hides is not looked up.
+            if (!SPLIT && sp.opaque && !sp.shadow && !windowHit(windowControl(0u), p, true))
+                addLayer(LayerPixel(LAYER_SPRITE, sp.rgb, sp.priority, true), none);
+            bool rotLineValid = false;
+            uint rotLine = 0u;
+            uint rotLineLayer = LAYER_RBG0;
+            gRotRepeatChar = false;
+            gRotSel = 0u;
+
+            // The backgrounds, from the highest down.  RBG0 has rotation parameter A or B per RPMD; RBG1, always parameter B, takes
+            // the NBG0 slot and uses the NBG0 character, priority, window and colour registers, as in Ymir.
+            uint bgon = reg(0x20u);
+            bool rbg1 = (bgon & 0x20u) != 0u;
+            uint todo = (bgon & 0x10u) >> 3 | (bgon & 0xfu) << 2 | (rbg1 ? 4u : 0u);   // one bit per layer
+            uvec3 rank = uvec3(0u);                       // the same, for each bit of the highest priority a layer can take
+            for (uint n = 0u; n < 5u; ++n) {
+                uint priority = layerPriority(n);
+                if (((reg(0xeau) >> (n * 2u)) & 3u) != 0u) priority |= 1u;   // the special priority function sets the low bit
+                rank |= (uvec3(priority) >> uvec3(2, 1, 0) & 1u) << (n == 4u ? LAYER_RBG0 : LAYER_NBG0 + n);
+            }
+            todo &= rank.x | rank.y | rank.z;
+            uint shown = todo;
 #ifdef FIXED     // the registers say which background each turn draws: one code for each
-    [[unroll]] for (uint turn = 0u; turn < 5u; ++turn) {
-        if (todo == 0u) break;
+            [[unroll]] for (uint turn = 0u; turn < 5u; ++turn) {
+                if (todo == 0u) break;
 #else
-    [[dont_unroll]] while (todo != 0u) {
+            [[dont_unroll]] while (todo != 0u) {
 #endif
-        uint first = todo;
-        if ((first & rank.x) != 0u) first &= rank.x;
-        if ((first & rank.y) != 0u) first &= rank.y;
-        if ((first & rank.z) != 0u) first &= rank.z;
-        uint layer = uint(findLSB(first)), bit = 1u << layer;
-        uint highest = ((rank.x & bit) != 0u ? 4u : 0u) | ((rank.y & bit) != 0u ? 2u : 0u) | ((rank.z & bit) != 0u ? 1u : 0u);
-        // A layer that mixes with nothing hides those under it; else the next one counts, and the third in extended mode.
-        LayerPixel last = gThird;
-        if (!calcAllowed(gTop.layer, sp) || (!extended && !gTop.calc)) last = gTop;
-        else if (!extended || !calcAllowed(gSecond.layer, sp)) last = gSecond;
-        if (!above(highest, layer, last)) break;
-        todo &= ~bit;
-        if (windowHit(windowControl(layer), p, true)) continue;
+                uint first = todo;
+                if ((first & rank.x) != 0u) first &= rank.x;
+                if ((first & rank.y) != 0u) first &= rank.y;
+                if ((first & rank.z) != 0u) first &= rank.z;
+                uint layer = uint(findLSB(first)), bit = 1u << layer;
+                uint highest = ((rank.x & bit) != 0u ? 4u : 0u) | ((rank.y & bit) != 0u ? 2u : 0u) | ((rank.z & bit) != 0u ? 1u : 0u);
+                // A layer that mixes with nothing hides those under it; else the next one counts, and the third in extended mode.
+                LayerPixel last = gThird;
+                if (!calcAllowed(gTop.layer, sp) || (!extended && !gTop.calc)) last = gTop;
+                else if (!extended || !calcAllowed(gSecond.layer, sp)) last = gSecond;
+                if (!above(highest, layer, last)) break;
+                todo &= ~bit;
+                if (windowHit(windowControl(layer), p, true)) continue;
 
-        uint n = layer == LAYER_RBG0 ? 4u : layer - LAYER_NBG0;
-        gRbg1 = rbg1 && n == 0u;
-        bool rotated = n == 4u || gRbg1, mixed = true, repeated = false, lineValid = false;
-        uint lineData = 0u, sel = 0u;
-        uvec2 limit = uvec2(0xffffffffu), q = mosaicPos(n, p);
-        if (rotated) {
-            uint rpmd = gRbg1 ? 1u : reg(0xb0u) & 3u;
-            if (rpmd == 1u || (rpmd == 3u && windowHit(reg(0xd6u) & 255u, p, false))) sel = 1u;
-            ivec2 pos;
-            if (!rotationPlace(sel, rpmd == 2u, q, pos, lineValid, lineData)) continue;
-            gRotSel = sel;
-            gRotPos = uvec2(pos >> 10);
-            uint over = (reg(0x3au) >> (10u + sel * 4u)) & 3u;
-            bool bitmap = (reg(0x2au) & 0x200u) != 0u;
-            if (over == 3u) limit = uvec2(512u);
-            else if (bitmap) limit = uvec2(512u, (reg(0x2au) & 0x400u) != 0u ? 512u : 256u);
-            else limit = uvec2(2048u << ((reg(0x3au) >> (8u + sel * 4u)) & 1u), 2048u << ((reg(0x3au) >> (9u + sel * 4u)) & 1u));
-            mixed = over == 0u || (gRotPos.x < limit.x && gRotPos.y < limit.y);
-            repeated = !mixed && over == 1u && !bitmap;
-            if (!mixed && !repeated) continue;
-            if (over == 0u) limit = uvec2(0xffffffffu);
-        }
-        uint color, priority;
-        bool calc;
-        gRotRepeatChar = repeated;
-        bool drawn = backgroundPixel(n, q, color, priority, calc);
-        gRotRepeatChar = false;
-        if (!drawn) continue;
-        addLayer(LayerPixel(layer, color, priority, calc), Place(gTexel, gInside, limit, mixed && !gSharp, sel, gCell));
-        if (lineValid) {
-            uint table = reg(0xa8u);
-            uint address = (((table & 7u) << 16) | reg(0xaau)) * 2u + ((table & 0x8000u) != 0u ? line * 2u : 0u);
-            if (!rotLineValid || layer > rotLineLayer) {
-                rotLineLayer = layer;
-                rotLine = cramColor((((vramWord(address) >> 7) & 15u) << 7) | lineData);
+                uint n = layer == LAYER_RBG0 ? 4u : layer - LAYER_NBG0;
+                gRbg1 = rbg1 && n == 0u;
+                bool rotated = n == 4u || gRbg1, mixed = true, repeated = false, lineValid = false;
+                uint lineData = 0u, sel = 0u;
+                uvec2 limit = uvec2(0xffffffffu), q = mosaicPos(n, p);
+                if (rotated) {
+                    uint rpmd = gRbg1 ? 1u : reg(0xb0u) & 3u;
+                    if (rpmd == 1u || (rpmd == 3u && windowHit(reg(0xd6u) & 255u, p, false))) sel = 1u;
+                    ivec2 pos;
+                    if (!rotationPlace(sel, rpmd == 2u, q, pos, lineValid, lineData)) continue;
+                    gRotSel = sel;
+                    gRotPos = uvec2(pos >> 10);
+                    uint over = (reg(0x3au) >> (10u + sel * 4u)) & 3u;
+                    bool bitmap = (reg(0x2au) & 0x200u) != 0u;
+                    if (over == 3u) limit = uvec2(512u);
+                    else if (bitmap) limit = uvec2(512u, (reg(0x2au) & 0x400u) != 0u ? 512u : 256u);
+                    else limit = uvec2(2048u << ((reg(0x3au) >> (8u + sel * 4u)) & 1u), 2048u << ((reg(0x3au) >> (9u + sel * 4u)) & 1u));
+                    mixed = over == 0u || (gRotPos.x < limit.x && gRotPos.y < limit.y);
+                    repeated = !mixed && over == 1u && !bitmap;
+                    if (!mixed && !repeated) continue;
+                    if (over == 0u) limit = uvec2(0xffffffffu);
+                }
+                uint color, priority;
+                bool calc;
+                gRotRepeatChar = repeated;
+                bool drawn = backgroundPixel(n, q, color, priority, calc);
+                gRotRepeatChar = false;
+                if (!drawn) continue;
+                addLayer(LayerPixel(layer, color, priority, calc), Place(gTexel, gInside, limit, mixed && !gSharp, sel, gCell));
+                if (lineValid) {
+                    uint table = reg(0xa8u);
+                    uint address = (((table & 7u) << 16) | reg(0xaau)) * 2u + ((table & 0x8000u) != 0u ? line * 2u : 0u);
+                    if (!rotLineValid || layer > rotLineLayer) {
+                        rotLineLayer = layer;
+                        rotLine = cramColor((((vramWord(address) >> 7) & 15u) << 7) | lineData);
+                    }
+                    rotLineValid = true;
+                }
             }
-            rotLineValid = true;
-        }
-    }
-    gRbg1 = false;
-
-    uint top = gTop.layer, second = gSecond.layer;
-    if (top == rotLineLayer && rotLineValid) lineColor = rotLine;
-    bool topCalc = calcAllowed(top, sp) && gTop.calc && !windowHit(reg(0xd6u) >> 8, p, true);
-
+            gRbg1 = false;
+            bool mixing = calcAllowed(gTop.layer, sp) && gTop.calc;
 #ifdef FIXED
-    if (SCALE > 1u && FILTER != 0u) {
-        [[unroll]] for (uint n = 0u; n < 5u; ++n) {
-            uint layer = n == 4u ? LAYER_RBG0 : LAYER_NBG0 + n;
-            if ((shown & 1u << layer) == 0u) continue;
-            bool first = top == layer;
-            if (!first && !(topCalc && second == layer)) continue;
-            LayerPixel one = first ? gTop : gSecond;
-            Place at;
-            if (first) at = gTopPlace; else at = gSecondPlace;
-            if (!at.mixed) continue;
-            uint color = filtered(n, n == 0u && rbg1, at, one);
-            if (first) gTop.rgb = color;
-            else gSecond.rgb = color;
-        }
-    }
+            if (SCALE > 1u && FILTER != 0u) {
+                [[unroll]] for (uint n = 0u; n < 5u; ++n) {
+                    uint layer = n == 4u ? LAYER_RBG0 : LAYER_NBG0 + n;
+                    if ((shown & 1u << layer) == 0u) continue;
+                    bool first = gTop.layer == layer;
+                    if (!first && !(mixing && gSecond.layer == layer)) continue;
+                    LayerPixel one = first ? gTop : gSecond;
+                    Place at;
+                    if (first) at = gTopPlace; else at = gSecondPlace;
+                    if (!at.mixed) continue;
+                    uint color = filtered(n, n == 0u && rbg1, at, one);
+                    if (first) gTop.rgb = color;
+                    else gSecond.rgb = color;
+                }
+            }
 #else
-    if (SCALE > 1u && FILTER != 0u) {
-        [[dont_unroll]] for (uint i = 0u; i < (topCalc ? 2u : 1u); ++i) {
-            LayerPixel one = gTop;
-            Place at = gTopPlace;
-            if (i != 0u) { one = gSecond; at = gSecondPlace; }
-            if (!at.mixed) continue;
-            uint color = filtered(one.layer == LAYER_RBG0 ? 4u : one.layer - LAYER_NBG0, one.layer == LAYER_NBG0 && rbg1, at, one);
-            if (i == 0u) gTop.rgb = color;
-            else gSecond.rgb = color;
-        }
-    }
+            if (SCALE > 1u && FILTER != 0u) {
+                [[dont_unroll]] for (uint i = 0u; i < (mixing ? 2u : 1u); ++i) {
+                    LayerPixel one = gTop;
+                    Place at = gTopPlace;
+                    if (i != 0u) { one = gSecond; at = gSecondPlace; }
+                    if (!at.mixed) continue;
+                    uint color = filtered(one.layer == LAYER_RBG0 ? 4u : one.layer - LAYER_NBG0, one.layer == LAYER_NBG0 && rbg1, at, one);
+                    if (i == 0u) gTop.rgb = color;
+                    else gSecond.rgb = color;
+                }
+            }
 #endif
 
-    ivec3 out0 = unpack(gTop.rgb);
-    if (topCalc) {
-        uint gradScreen = (ccctl >> 12) & 7u;
-        bool gradation = normalTv && (ccctl & 0x8000u) != 0u && ((reg(0x0eu) >> 12) & 3u) == 0u
-                         && gradScreen != 1u && gradScreen < 6u && !(gradScreen == 2u && (reg(0x20u) & 0x20u) != 0u)
-                         && (top == gradScreen || second == gradScreen);
-        // Colour gradation prevents the line colour screen insertion.
-        bool lineScreen = !gradation && top != LAYER_BACK && ((reg(0xe8u) >> lineBit(top)) & 1u) != 0u;
-        ivec3 under = unpack(gSecond.rgb);
-        if (gradation) under = gradationColor(gradScreen, p);
-        if (gradation) {
-        } else if (extended) {
-            // Extended colour calculation: the second screen is itself blended with the third.
-            if (calcAllowed(second, sp)) under = (under + unpack(gThird.rgb)) >> 1;
-            if (lineScreen) {
-                ivec3 lc = unpack(lineColor);
-                under = (ccctl & 0x20u) != 0u ? (under + lc) >> 1 : lc;
-            }
-        } else if (lineScreen) {
-            under = unpack(lineColor);
+            underTop = gTop; underSecond = gSecond; underThird = gThird;
+            underLine = rotLine; underLineLayer = rotLineLayer; underLineValid = rotLineValid;
+            gSub = here;
         }
-        if ((ccctl & 0x100u) != 0u) {
-            out0 = min(out0 + under, ivec3(255));
-        } else {
-            uint ratioLayer = (ccctl & 0x200u) != 0u ? second : top;
-            uint ratio = (ccctl & 0x200u) != 0u && lineScreen ? layerRatio(LAYER_LINE, sp)
-                                                              : layerRatio(ratioLayer, sp);
-            out0 = under + (((out0 - under) * int(ratio)) >> 5);
+        gSpriteWindow = sp.sd;
+        gTop = underTop; gSecond = underSecond; gThird = underThird;
+        if (SPLIT && sp.opaque && !sp.shadow && !windowHit(windowControl(0u), p, true)) {   // a normal shadow only darkens
+            Place none;
+            none.mixed = false;
+            addLayer(LayerPixel(LAYER_SPRITE, sp.rgb, sp.priority, true), none);
         }
-    }
+        uint top = gTop.layer, second = gSecond.layer;
+        uint lineShown = top == underLineLayer && underLineValid ? underLine : lineColor;
+        bool topCalc = calcAllowed(top, sp) && gTop.calc && !windowHit(reg(0xd6u) >> 8, p, true);
 
-    // Sprite shadow: darkens the top layer when a shadow dot sits at or above its priority.
-    if (sp.priority >= gTop.priority && (sp.shadow || (sp.sd && (reg(0xe0u) & 16u) == 0u))) {
-        uint sdctl = reg(0xe2u);
-        bool enabled = top == LAYER_SPRITE ? sp.sd
-                     : top == LAYER_BACK ? (sdctl & 0x20u) != 0u
-                     : ((sdctl >> (top == LAYER_RBG0 ? 4u : top - LAYER_NBG0)) & 1u) != 0u;
-        if (enabled) out0 >>= 1;
-    }
+        ivec3 out0 = unpack(gTop.rgb);
+        if (topCalc) {
+            uint gradScreen = (ccctl >> 12) & 7u;
+            bool gradation = normalTv && (ccctl & 0x8000u) != 0u && ((reg(0x0eu) >> 12) & 3u) == 0u
+                             && gradScreen != 1u && gradScreen < 6u && !(gradScreen == 2u && (reg(0x20u) & 0x20u) != 0u)
+                             && (top == gradScreen || second == gradScreen);
+            // Colour gradation prevents the line colour screen insertion.
+            bool lineScreen = !gradation && top != LAYER_BACK && ((reg(0xe8u) >> lineBit(top)) & 1u) != 0u;
+            ivec3 under = unpack(gSecond.rgb);
+            if (gradation) under = gradationColor(gradScreen, p);
+            if (gradation) {
+            } else if (extended) {
+                // Extended colour calculation: the second screen is itself blended with the third.
+                if (calcAllowed(second, sp)) under = (under + unpack(gThird.rgb)) >> 1;
+                if (lineScreen) {
+                    ivec3 lc = unpack(lineShown);
+                    under = (ccctl & 0x20u) != 0u ? (under + lc) >> 1 : lc;
+                }
+            } else if (lineScreen) {
+                under = unpack(lineShown);
+            }
+            if ((ccctl & 0x100u) != 0u) {
+                out0 = min(out0 + under, ivec3(255));
+            } else {
+                uint ratioLayer = (ccctl & 0x200u) != 0u ? second : top;
+                uint ratio = (ccctl & 0x200u) != 0u && lineScreen ? layerRatio(LAYER_LINE, sp)
+                                                                  : layerRatio(ratioLayer, sp);
+                out0 = under + (((out0 - under) * int(ratio)) >> 5);
+            }
+        }
+
+        // Sprite shadow: darkens the top layer when a shadow dot sits at or above its priority.
+        if (sp.priority >= gTop.priority && (sp.shadow || (sp.sd && (reg(0xe0u) & 16u) == 0u))) {
+            uint sdctl = reg(0xe2u);
+            bool enabled = top == LAYER_SPRITE ? sp.sd
+                         : top == LAYER_BACK ? (sdctl & 0x20u) != 0u
+                         : ((sdctl >> (top == LAYER_RBG0 ? 4u : top - LAYER_NBG0)) & 1u) != 0u;
+            if (enabled) out0 >>= 1;
+        }
 
 #ifdef RASTER
-    // SATURN_MESH=alpha: the mesh dot left over this one, half of it, when its priority shows it.
-    if ((screen.spriteWordOffset >> 8) != 0u && !windowHit(windowControl(0u), p, true)) {
-        gVeil = 1u;
-        Sprite over = fetchSprite(p);
-        gVeil = 0u;
-        if (over.opaque && !over.shadow && over.priority != 0u && over.priority >= gTop.priority) out0 = (out0 + unpack(over.rgb)) >> 1;
-    }
+        // SATURN_MESH=alpha: the mesh dot left over this one, half of it, when its priority shows it.
+        if ((screen.spriteWordOffset >> 8) != 0u && !windowHit(windowControl(0u), p, true)) {
+            gVeil = 1u;
+            Sprite over = fetchSprite(p);
+            gVeil = 0u;
+            if (over.opaque && !over.shadow && over.priority != 0u && over.priority >= gTop.priority) out0 = (out0 + unpack(over.rgb)) >> 1;
+        }
 #endif
 
-    frame.pixels[outputIndex] = colorOffset(pack(out0), 1u << offsetBit(top));
+        frame.pixels[(uint(p.y) * SCALE + gSub.y) * width * SCALE + (p.x + gMargin) * SCALE + gSub.x] = colorOffset(pack(out0), 1u << offsetBit(top));
+        if (!SPLIT) break;
+        if (++next.x == end.x) { next.x = first.x; ++next.y; }
+    } while (next.y < end.y);
 }

@@ -313,6 +313,7 @@ Décoder chaque fond une fois à la taille d'origine, puis relire ce résultat d
 | `SATURN_WIDE` | `window` | les marges prennent la forme du bureau |
 | `SATURN_FILTER` | `1` | les textures du VDP1 et les fonds du VDP2 sont mélangés entre texels voisins |
 | `SATURN_MESH` | `alpha` | le tramage mesh devient une vraie transparence |
+| `SATURN_VDP2_SCALE` | `2` | les fonds à ×2 au plus, les sprites à l'échelle de l'image |
 | `SATURN_SMOOTH` | `1` | 60 images par seconde, une trame de latence (`SATURN_SMOOTH=0` pour s'en passer) |
 | `SATURN_UPSCALE` | `1` | l'image est agrandie à la taille de la fenêtre le long de ses contours |
 
@@ -382,6 +383,21 @@ Les jeux simulent la transparence avec le mode « mesh » du VDP1 (un point sur 
 à moitié ce point avec ce qui est visible dessous, sprite ou fond. Les codes de palette restent exacts, et l'image que le
 jeu relit ne change pas. Demande le rastériseur, `SATURN_SCALE` à 2 ou plus, et la fonction Vulkan `independentBlend`.
 Une ombre en mesh garde son tramage, et deux formes mesh superposées ne montrent que la dernière.
+
+## Fonds moins fins que les sprites : `SATURN_VDP2_SCALE`
+
+`SATURN_VDP2_SCALE=2`, compris dans `SATURN_QUALITY=max`, calcule les fonds du VDP2 à deux points par point au plus ; les
+sprites gardent l'échelle de l'image. Chaque invocation cherche les fonds une fois puis pose les sprites sur tous les points
+de sortie de son point de fond (`vdp2.comp`, `SPLIT`). Sans l'option, les fonds suivent l'échelle de l'image.
+
+NiGHTS, 6 000 trames, 1920 × 1080, Radeon intégrée, shader spécialisé prêt (observations de l'outil) : qualité max, 69 s
+avant contre 50 s (composition 38 s contre 20 s). À ×3, les images à fonds ×2 et ×3 diffèrent de 0 à 2,4 sur 255 en moyenne
+sur quatre captures. `SATURN_VRAM=local` met la mémoire vidéo dans le tas du GPU sur un GPU intégré : 3 à 7 % de moins
+sur la composition.
+
+**Ce qui coûte surtout** : le shader spécialisé met longtemps à être prêt (environ 2,5 s par combinaison de registres la
+première fois, donc tout un passage de 40 s à froid), et le shader général est 1,3 à 1,7 fois plus lent. Comparer deux
+versions avec `SATURN_FIXED=0`, ou seulement des passages où `fixed` couvre presque toutes les images (`DEEPEEL_SAT_VAUDIT=1`).
 
 ## 60 images par seconde : `SATURN_SMOOTH` (23 décembre 2026)
 
