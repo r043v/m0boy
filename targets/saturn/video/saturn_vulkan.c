@@ -512,7 +512,7 @@ static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, u
     return result == VK_SUCCESS;
 }
 
-static int open_pipeline(SaturnVulkan *v, uint32_t family)
+static int open_pipeline(SaturnVulkan *v, uint32_t family, const char *title)
 {
     // vdp2.comp reads three words (width, height, sprite bank); vdp1.comp uses the fourth for its
     // command/erase mode.
@@ -537,7 +537,7 @@ static int open_pipeline(SaturnVulkan *v, uint32_t family)
             !create_pipeline(v, saturn_vdp1_shapes_spirv, sizeof saturn_vdp1_shapes_spirv, scale, v->margin, &v->large_at[scale].shapes) ||
             !create_pipeline(v, saturn_vdp2_spirv, sizeof saturn_vdp2_spirv, scale, v->margin, &v->large_at[scale].vdp2)) return 0;
     if (v->raster.on && !raster_pipelines(v)) return 0;
-    fixed_open(v);
+    fixed_open(v, title);
 
     const VkCommandPoolCreateInfo pool = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family,
@@ -738,7 +738,7 @@ static SaturnVulkan *create_video(const char *title)
     v->filter = wanted_filter();
     v->back = wanted_back();
     if (open_device(v, &family) && open_buffer(v) && open_large(v) && open_sharp(v) && open_batch_memory(v) && open_descriptors(v) &&
-        open_pipeline(v, family) && open_batches(v, family)) {
+        open_pipeline(v, family, title) && open_batches(v, family)) {
 #ifdef SATURN_VULKAN_PRESENT
         if (!title || saturn_present_init(&v->present, v->physical, v->device, LARGE_WIDTH(v), SATURN_VDP_MAX_H * v->scale)) return v;
 #else

@@ -95,31 +95,105 @@ layout(constant_id = 56) const uint K112 = 0u;
 // VARIES: this one changes down the picture, and is read on each line.
 const uint VARIES = 0xffffffffu;
 uint fixedAt(uint value, uint address) { return value != VARIES ? value : regAt(address); }
-uint reg(uint address)
-{
-    switch (address) {
-    case 0x000u: return fixedAt(K000, 0x000u); case 0x00eu: return fixedAt(K00E, 0x00eu); case 0x010u: return fixedAt(K010, 0x010u);
-    case 0x012u: return fixedAt(K012, 0x012u); case 0x014u: return fixedAt(K014, 0x014u); case 0x016u: return fixedAt(K016, 0x016u);
-    case 0x018u: return fixedAt(K018, 0x018u); case 0x01au: return fixedAt(K01A, 0x01au); case 0x01cu: return fixedAt(K01C, 0x01cu);
-    case 0x01eu: return fixedAt(K01E, 0x01eu); case 0x020u: return fixedAt(K020, 0x020u); case 0x022u: return fixedAt(K022, 0x022u);
-    case 0x024u: return fixedAt(K024, 0x024u); case 0x026u: return fixedAt(K026, 0x026u); case 0x028u: return fixedAt(K028, 0x028u);
-    case 0x02au: return fixedAt(K02A, 0x02au); case 0x02cu: return fixedAt(K02C, 0x02cu); case 0x02eu: return fixedAt(K02E, 0x02eu);
-    case 0x030u: return fixedAt(K030, 0x030u); case 0x032u: return fixedAt(K032, 0x032u); case 0x034u: return fixedAt(K034, 0x034u);
-    case 0x036u: return fixedAt(K036, 0x036u); case 0x038u: return fixedAt(K038, 0x038u); case 0x03au: return fixedAt(K03A, 0x03au);
-    case 0x03cu: return fixedAt(K03C, 0x03cu); case 0x03eu: return fixedAt(K03E, 0x03eu); case 0x09au: return fixedAt(K09A, 0x09au);
-    case 0x0b0u: return fixedAt(K0B0, 0x0b0u); case 0x0b4u: return fixedAt(K0B4, 0x0b4u); case 0x0b6u: return fixedAt(K0B6, 0x0b6u);
-    case 0x0d0u: return fixedAt(K0D0, 0x0d0u); case 0x0d2u: return fixedAt(K0D2, 0x0d2u); case 0x0d4u: return fixedAt(K0D4, 0x0d4u);
-    case 0x0d6u: return fixedAt(K0D6, 0x0d6u); case 0x0e0u: return fixedAt(K0E0, 0x0e0u); case 0x0e2u: return fixedAt(K0E2, 0x0e2u);
-    case 0x0e4u: return fixedAt(K0E4, 0x0e4u); case 0x0e6u: return fixedAt(K0E6, 0x0e6u); case 0x0e8u: return fixedAt(K0E8, 0x0e8u);
-    case 0x0eau: return fixedAt(K0EA, 0x0eau); case 0x0ecu: return fixedAt(K0EC, 0x0ecu); case 0x0eeu: return fixedAt(K0EE, 0x0eeu);
-    case 0x0f8u: return fixedAt(K0F8, 0x0f8u); case 0x0fau: return fixedAt(K0FA, 0x0fau); case 0x0fcu: return fixedAt(K0FC, 0x0fcu);
-    case 0x110u: return fixedAt(K110, 0x110u); case 0x112u: return fixedAt(K112, 0x112u);
-    default: return regAt(address);
-    }
-}
+// A read at a known address names its constant (R0EC()); the others read the register.  No switch: every call is inlined,
+// and one of 47 cases in each took the driver gigabytes to see through.
+uint R000() { return fixedAt(K000, 0x000u); }
+uint R00E() { return fixedAt(K00E, 0x00eu); }
+uint R010() { return fixedAt(K010, 0x010u); }
+uint R012() { return fixedAt(K012, 0x012u); }
+uint R014() { return fixedAt(K014, 0x014u); }
+uint R016() { return fixedAt(K016, 0x016u); }
+uint R018() { return fixedAt(K018, 0x018u); }
+uint R01A() { return fixedAt(K01A, 0x01au); }
+uint R01C() { return fixedAt(K01C, 0x01cu); }
+uint R01E() { return fixedAt(K01E, 0x01eu); }
+uint R020() { return fixedAt(K020, 0x020u); }
+uint R022() { return fixedAt(K022, 0x022u); }
+uint R024() { return fixedAt(K024, 0x024u); }
+uint R026() { return fixedAt(K026, 0x026u); }
+uint R028() { return fixedAt(K028, 0x028u); }
+uint R02A() { return fixedAt(K02A, 0x02au); }
+uint R02C() { return fixedAt(K02C, 0x02cu); }
+uint R02E() { return fixedAt(K02E, 0x02eu); }
+uint R030() { return fixedAt(K030, 0x030u); }
+uint R032() { return fixedAt(K032, 0x032u); }
+uint R034() { return fixedAt(K034, 0x034u); }
+uint R036() { return fixedAt(K036, 0x036u); }
+uint R038() { return fixedAt(K038, 0x038u); }
+uint R03A() { return fixedAt(K03A, 0x03au); }
+uint R03C() { return fixedAt(K03C, 0x03cu); }
+uint R03E() { return fixedAt(K03E, 0x03eu); }
+uint R09A() { return fixedAt(K09A, 0x09au); }
+uint R0B0() { return fixedAt(K0B0, 0x0b0u); }
+uint R0B4() { return fixedAt(K0B4, 0x0b4u); }
+uint R0B6() { return fixedAt(K0B6, 0x0b6u); }
+uint R0D0() { return fixedAt(K0D0, 0x0d0u); }
+uint R0D2() { return fixedAt(K0D2, 0x0d2u); }
+uint R0D4() { return fixedAt(K0D4, 0x0d4u); }
+uint R0D6() { return fixedAt(K0D6, 0x0d6u); }
+uint R0E0() { return fixedAt(K0E0, 0x0e0u); }
+uint R0E2() { return fixedAt(K0E2, 0x0e2u); }
+uint R0E4() { return fixedAt(K0E4, 0x0e4u); }
+uint R0E6() { return fixedAt(K0E6, 0x0e6u); }
+uint R0E8() { return fixedAt(K0E8, 0x0e8u); }
+uint R0EA() { return fixedAt(K0EA, 0x0eau); }
+uint R0EC() { return fixedAt(K0EC, 0x0ecu); }
+uint R0EE() { return fixedAt(K0EE, 0x0eeu); }
+uint R0F8() { return fixedAt(K0F8, 0x0f8u); }
+uint R0FA() { return fixedAt(K0FA, 0x0fau); }
+uint R0FC() { return fixedAt(K0FC, 0x0fcu); }
+uint R110() { return fixedAt(K110, 0x110u); }
+uint R112() { return fixedAt(K112, 0x112u); }
 #else
-uint reg(uint address) { return regAt(address); }
+uint R000() { return regAt(0x000u); }
+uint R00E() { return regAt(0x00eu); }
+uint R010() { return regAt(0x010u); }
+uint R012() { return regAt(0x012u); }
+uint R014() { return regAt(0x014u); }
+uint R016() { return regAt(0x016u); }
+uint R018() { return regAt(0x018u); }
+uint R01A() { return regAt(0x01au); }
+uint R01C() { return regAt(0x01cu); }
+uint R01E() { return regAt(0x01eu); }
+uint R020() { return regAt(0x020u); }
+uint R022() { return regAt(0x022u); }
+uint R024() { return regAt(0x024u); }
+uint R026() { return regAt(0x026u); }
+uint R028() { return regAt(0x028u); }
+uint R02A() { return regAt(0x02au); }
+uint R02C() { return regAt(0x02cu); }
+uint R02E() { return regAt(0x02eu); }
+uint R030() { return regAt(0x030u); }
+uint R032() { return regAt(0x032u); }
+uint R034() { return regAt(0x034u); }
+uint R036() { return regAt(0x036u); }
+uint R038() { return regAt(0x038u); }
+uint R03A() { return regAt(0x03au); }
+uint R03C() { return regAt(0x03cu); }
+uint R03E() { return regAt(0x03eu); }
+uint R09A() { return regAt(0x09au); }
+uint R0B0() { return regAt(0x0b0u); }
+uint R0B4() { return regAt(0x0b4u); }
+uint R0B6() { return regAt(0x0b6u); }
+uint R0D0() { return regAt(0x0d0u); }
+uint R0D2() { return regAt(0x0d2u); }
+uint R0D4() { return regAt(0x0d4u); }
+uint R0D6() { return regAt(0x0d6u); }
+uint R0E0() { return regAt(0x0e0u); }
+uint R0E2() { return regAt(0x0e2u); }
+uint R0E4() { return regAt(0x0e4u); }
+uint R0E6() { return regAt(0x0e6u); }
+uint R0E8() { return regAt(0x0e8u); }
+uint R0EA() { return regAt(0x0eau); }
+uint R0EC() { return regAt(0x0ecu); }
+uint R0EE() { return regAt(0x0eeu); }
+uint R0F8() { return regAt(0x0f8u); }
+uint R0FA() { return regAt(0x0fau); }
+uint R0FC() { return regAt(0x0fcu); }
+uint R110() { return regAt(0x110u); }
+uint R112() { return regAt(0x112u); }
 #endif
+uint reg(uint address) { return regAt(address); }
 
 uint rgb555(uint word)
 {
@@ -130,7 +204,7 @@ uint rgb555(uint word)
 
 uint cramColor(uint index)
 {
-    uint mode = (reg(0x0eu) >> 12) & 3u;
+    uint mode = (R00E() >> 12) & 3u;
     if (mode >= 2u)
         return 0xff000000u | (memory.cram[index & 0x3ffu] >> 8);
     uint address = (index & (mode == 0u ? 0x3ffu : 0x7ffu)) * 2u;
@@ -141,7 +215,7 @@ uint cramColor(uint index)
 // MSB of a colour RAM entry (bit 15 of an RGB555 word, bit 31 of an RGB888 long word).
 bool cramMsb(uint index)
 {
-    uint mode = (reg(0x0eu) >> 12) & 3u;
+    uint mode = (R00E() >> 12) & 3u;
     if (mode >= 2u)
         return (memory.cram[index & 0x3ffu] & 0x80u) != 0u;
     uint address = (index & (mode == 0u ? 0x3ffu : 0x7ffu)) * 2u;
@@ -179,7 +253,7 @@ uint patternCycles(uint bank)
 
 bool cyclePatternsConfigured()
 {
-    uint partitions = reg(0x0eu);
+    uint partitions = R00E();
     uint configured = patternCycles(0u) | patternCycles(2u);
     if ((partitions & 0x100u) != 0u) configured |= patternCycles(1u);
     if ((partitions & 0x200u) != 0u) configured |= patternCycles(3u);
@@ -192,13 +266,13 @@ uint slotsHolding(uint cycles, uint access)
     uint other = cycles ^ (access * 0x11111111u);
     other |= other >> 1u;
     other |= other >> 2u;
-    return ~other & ((reg(0u) & 2u) == 0u ? 0x11111111u : 0x11110000u);
+    return ~other & ((R000() & 2u) == 0u ? 0x11111111u : 0x11110000u);
 }
 
 bool patternNameAccessible(uint layer, uint address)
 {
     uint bank = (address & 0x7ffffu) >> 17u;
-    uint partitions = reg(0x0eu);
+    uint partitions = R00E();
     if ((partitions & (0x100u << (bank / 2u))) == 0u) bank &= ~1u;
     if (slotsHolding(patternCycles(bank), layer) != 0u) return true;
     // Register-only snapshots and test scenes can omit the cycle tables.
@@ -210,7 +284,7 @@ bool patternNameAccessible(uint layer, uint address)
 // The 240p Test Suite turns its bars black that way for a few frames during an intensity change.
 bool characterPatternAccessible(uint layer, uint expected)
 {
-    uint partitions = reg(0x0eu);
+    uint partitions = R00E();
     uint count = 0u;
     for (uint bank = 0u; bank < 4u; ++bank) {
         uint mapped = bank;
@@ -253,10 +327,10 @@ bool gRbg1;             // drawing RBG1: the NBG0 layer slot with rotation param
 // Coefficient fetch.  Returns false when the pixel is transparent.
 bool rotCoefficient(uint sel, uint ka, out int value, out uint lineData)
 {
-    uint ktctl = (reg(0xb4u) >> (sel * 8u)) & 255u;
+    uint ktctl = (R0B4() >> (sel * 8u)) & 255u;
     bool twoWords = (ktctl & 2u) == 0u;
     uint mode = (ktctl >> 2) & 3u;
-    bool crkte = (reg(0x0eu) & 0x8000u) != 0u;
+    bool crkte = (R00E() & 0x8000u) != 0u;
     uint offset = ka >> 10u;
     uint data;
     bool tp;
@@ -327,11 +401,11 @@ bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out bool lineValid, out ui
 
     lineValid = false;
     lineData = 0u;
-    uint ktctl = (reg(0xb4u) >> (sel * 8u)) & 255u;
+    uint ktctl = (R0B4() >> (sel * 8u)) & 255u;
     if ((ktctl & 1u) != 0u) {
-        uint ktaof = (reg(0xb6u) >> (sel * 8u)) & 7u;
+        uint ktaof = (R0B6() >> (sel * 8u)) & 7u;
         uint ka = (ktaof << 26) + KAst + uint(int(y) * dKAst);
-        uint ramctl = reg(0x0eu);
+        uint ramctl = R00E();
         bool perDot = (ramctl & 0x8000u) != 0u;
         for (uint bank = 0u; bank < 4u; ++bank) perDot = perDot || ((ramctl >> (bank * 2u)) & 3u) == 1u;
         if (perDot) ka += uint(x * dKAx);
@@ -404,15 +478,15 @@ uint verticalCellScroll(uint layer, uint startX256, uint stepX, uint px)
     px = uint(clamp(int(px), 0, int(screen.width) - 1));   // the table has no entry for the margins
     uint cell = ((startX256 + px * stepX) >> 11u) - (startX256 >> 11u);
     uint vcsTable = ((reg(0x9cu) & 7u) << 17u) | ((reg(0x9eu) & 0xfffeu) << 1u);
-    uint both = (reg(0x9au) & 0x0101u) == 0x0101u ? 1u : 0u;
+    uint both = (R09A() & 0x0101u) == 0x0101u ? 1u : 0u;
     return (vramLong(vcsTable + cell * (4u << both) + (layer == 1u ? both * 4u : 0u)) >> 8u) & 0x7ffffu;
 }
 
 uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
 {
-    uint control = layer < 2u ? (reg(0x9au) >> (layer * 8u)) & 0x3eu : 0u;
+    uint control = layer < 2u ? (R09A() >> (layer * 8u)) & 0x3eu : 0u;
     uvec2 origin = uvec2(scroll(layer, 0u), scroll(layer, 1u));
-    bool vcsOn = layer < 2u && ((reg(0x9au) >> (layer * 8u)) & 1u) != 0u;
+    bool vcsOn = layer < 2u && ((R09A() >> (layer * 8u)) & 1u) != 0u;
     gInside = (vec2(gFine) + 0.5) / float(SCALE);
     if (layer >= 2u) return origin + p;
     // Keep SCX/Y in 11.8 until after zoom, even without a line table.
@@ -467,7 +541,7 @@ uint layerPriority(uint n)
 // The screen position is snapped to the top-left dot of its mosaic cell; windows keep the real position.
 uvec2 mosaicPos(uint bit, uvec2 p)
 {
-    uint mz = reg(0x22u);
+    uint mz = R022();
     gSharp = (mz & (1u << bit)) != 0u;
     gFine = gSharp ? uvec2(0u) : gSub;
     if ((mz & (1u << bit)) == 0u) return p;
@@ -492,8 +566,8 @@ Cell gCell;           // the last one found by findCell()
 // Finds the cell of a background under the screen position p, then p is the dot inside it.  false: nothing to draw.
 bool findCell(uint n, inout uvec2 p)
 {
-    uint control = n < 2u ? reg(0x28u) >> (n * 8u)
-                          : reg(0x2au) >> ((n - 2u) * 4u);
+    uint control = n < 2u ? R028() >> (n * 8u)
+                          : R02A() >> ((n - 2u) * 4u);
     bool rot = n == 4u || (n == 0u && gRbg1);
     uint mode = n < 2u || rot ? min((control >> 4) & (n == 1u ? 3u : 7u), 4u)
                               : (control >> 1) & 1u;
@@ -503,7 +577,7 @@ bool findCell(uint n, inout uvec2 p)
     uint expectedCp = mode == 0u ? 1u : mode == 1u ? 2u : mode == 2u ? 4u : mode == 3u ? 4u : 8u;
     bool cpAccess = gFixed ? gCell.access : rot || characterPatternAccessible(n, expectedCp);   // the layer's: found once
     uint bits = mode == 0u ? 4u : mode == 1u ? 8u : mode == 4u ? 32u : 16u;
-    uint mapOffset = rot ? (reg(0x3eu) >> (gRotSel * 4u)) & 7u : (reg(0x3cu) >> (n * 4u)) & 7u;
+    uint mapOffset = rot ? (R03E() >> (gRotSel * 4u)) & 7u : (R03C() >> (n * 4u)) & 7u;
     uint palette;
     uint address;
     bool charCalc, charPriority;
@@ -526,7 +600,7 @@ bool findCell(uint n, inout uvec2 p)
         uint pattern = reg(0x30u + n * 2u);
         bool oneWord = (pattern & 0x8000u) != 0u;
         bool noFlip = (pattern & 0x4000u) != 0u;
-        uint planeSize = rot ? (reg(0x3au) >> (8u + gRotSel * 4u)) & 3u : (reg(0x3au) >> (n * 2u)) & 3u;
+        uint planeSize = rot ? (R03A() >> (8u + gRotSel * 4u)) & 3u : (R03A() >> (n * 2u)) & 3u;
         uvec2 planePages = rot ? uvec2(1u + (planeSize & 1u), 1u + (planeSize >> 1))
                                : uvec2(planeSize > 0u ? 2u : 1u, planeSize >= 2u ? 2u : 1u);
         uint planeCols = rot ? 4u : 2u;
@@ -600,7 +674,7 @@ bool cellPixel(uint n, uvec2 p, out uint color, out uint priority, out bool calc
     calc = false;
     uint mode = gCell.mode, palette = gCell.palette;
     bool cpAccess = gCell.access, charCalc = gCell.charCalc, charPriority = gCell.charPriority;
-    bool opaqueZero = (reg(0x20u) & (0x100u << n)) != 0u;
+    bool opaqueZero = (R020() & (0x100u << n)) != 0u;
     uint bits = mode == 0u ? 4u : mode == 1u ? 8u : mode == 4u ? 32u : 16u;
     p ^= gCell.flip;
     uint x = p.x;
@@ -629,7 +703,7 @@ bool cellPixel(uint n, uvec2 p, out uint color, out uint priority, out bool calc
     }
     if (mode < 3u) {
         if (code == 0u && !opaqueZero) return false;
-        uint offset = (n == 4u ? reg(0xe6u) & 7u : (reg(0xe4u) >> (n * 4u)) & 7u) << 8;
+        uint offset = (n == 4u ? R0E6() & 7u : (R0E4() >> (n * 4u)) & 7u) << 8;
         uint paletteBase = mode == 0u ? palette << 4 : mode == 1u ? palette << 8 : 0u;
         color = cramColor(offset + paletteBase + code);
         msb = cramMsb(offset + paletteBase + code);
@@ -637,19 +711,19 @@ bool cellPixel(uint n, uvec2 p, out uint color, out uint priority, out bool calc
     }
 
     // Special function code (SFSEL/SFCODE) match for this dot.
-    uint codes = (reg(0x26u) >> (((reg(0x24u) >> n) & 1u) * 8u)) & 255u;
+    uint codes = (R026() >> (((R024() >> n) & 1u) * 8u)) & 255u;
     bool match = ((codes >> dot) & 1u) != 0u;
 
     priority = layerPriority(n);
-    uint prMode = (reg(0xeau) >> (n * 2u)) & 3u;
+    uint prMode = (R0EA() >> (n * 2u)) & 3u;
     if (prMode == 1u)
         priority = (priority & 6u) | (charPriority ? 1u : 0u);
     else if (prMode == 2u)
         priority = (priority & 6u) | (charPriority && mode < 3u && match ? 1u : 0u);
 
     // Colour calculation: CCCTL enables it for the layer, SFCCMD selects which dots take part.
-    if (((reg(0xecu) >> n) & 1u) != 0u) {
-        uint ccMode = (reg(0xeeu) >> (n * 2u)) & 3u;
+    if (((R0EC() >> n) & 1u) != 0u) {
+        uint ccMode = (R0EE() >> (n * 2u)) & 3u;
         calc = ccMode == 0u || (ccMode == 1u && charCalc) ||
                (ccMode == 2u && charCalc && match) || (ccMode == 3u && msb);
     }
@@ -798,12 +872,12 @@ uint windowControl(uint layer)
 {
     // layer: 0 sprite, 1 RBG0, 2..5 NBG0..NBG3
     switch (layer) {
-    case 0u: return reg(0xd4u) >> 8;
-    case 1u: return reg(0xd4u) & 255u;
-    case 2u: return reg(0xd0u) & 255u;
-    case 3u: return reg(0xd0u) >> 8;
-    case 4u: return reg(0xd2u) & 255u;
-    default: return reg(0xd2u) >> 8;
+    case 0u: return R0D4() >> 8;
+    case 1u: return R0D4() & 255u;
+    case 2u: return R0D0() & 255u;
+    case 3u: return R0D0() >> 8;
+    case 4u: return R0D2() & 255u;
+    default: return R0D2() >> 8;
     }
 }
 
@@ -811,8 +885,8 @@ uint windowControl(uint layer)
 
 uint colorOffset(uint color, uint source)
 {
-    if ((reg(0x110u) & source) == 0u) return color;
-    uint address = (reg(0x112u) & source) == 0u ? 0x114u : 0x11au;
+    if ((R110() & source) == 0u) return color;
+    uint address = (R112() & source) == 0u ? 0x114u : 0x11au;
     ivec3 delta = ivec3(bitfieldExtract(int(regAt(address)), 0, 9),
                          bitfieldExtract(int(regAt(address + 2u)), 0, 9),
                          bitfieldExtract(int(regAt(address + 4u)), 0, 9));
@@ -859,7 +933,7 @@ Sprite fetchSprite(uvec2 p)
     uint at = (dot.y / gYScale) * 512u * SCALE + dot.x / sx;
     uint raw = halfAt(sprites.words[screen.spriteWordOffset + (at >> 1u)], at * 2u);
 #endif
-    uint control = reg(0xe0u);
+    uint control = R0E0();
     uint type = control & 15u;
     bool spriteWindow = (control & 16u) != 0u;
 
@@ -898,7 +972,7 @@ Sprite fetchSprite(uvec2 p)
     uint ratioIndex = ccWidth[type] == 0u ? 0u : (raw >> ccShift[type]) & ((1u << ccWidth[type]) - 1u);
     s.priority = spritePriorityRegister(priorityIndex);
     s.ratio = spriteRatio(ratioIndex);
-    s.rgb = cramColor(data + (((reg(0xe6u) >> 4) & 7u) << 8));
+    s.rgb = cramColor(data + (((R0E6() >> 4) & 7u) << 8));
     return s;
 }
 
@@ -928,12 +1002,12 @@ uint layerRatio(uint layer, Sprite sp)
 // Whether colour calculation can apply to the layer at all (CCCTL), without per-dot flags.
 bool calcAllowed(uint layer, Sprite sp)
 {
-    uint ccctl = reg(0xecu);
+    uint ccctl = R0EC();
     if (layer == LAYER_BACK) return (ccctl & 0x8000u) != 0u;
     if (layer == LAYER_LINE) return (ccctl & 0x20u) != 0u;
     if ((ccctl & (1u << calcBit(layer))) == 0u) return false;
     if (layer != LAYER_SPRITE) return true;
-    uint spctl = reg(0xe0u);
+    uint spctl = R0E0();
     uint limit = (spctl >> 8) & 7u;
     switch ((spctl >> 12) & 3u) {
     case 0u: return sp.priority <= limit;
@@ -1002,10 +1076,10 @@ void main()
     uvec2 first = (part * SCALE + fine - 1u) / fine, end = ((part + 1u) * SCALE + fine - 1u) / fine;
     p.x -= gMargin;
     registerBase = 0u;
-    uint tvmd = reg(0u);
+    uint tvmd = R000();
     uint fieldLine = ((tvmd >> 6) & 3u) == 3u ? p.y >> 1 : p.y;
     registerBase = min(fieldLine, 255u) * screen.registerStride;
-    tvmd = reg(0u);
+    tvmd = R000();
     if ((tvmd & 0x8000u) == 0u) {
         for (uint y = first.y; y < end.y; ++y)
             for (uint x = first.x; x < end.x; ++x)
@@ -1023,11 +1097,11 @@ void main()
     uint lineAddress = (((lineTable & 7u) << 16) | reg(0xaau)) * 2u;
     uint lineColor = cramColor(vramWord(lineAddress + ((lineTable & 0x8000u) != 0u ? line * 2u : 0u)));
 
-    uint ccctl = reg(0xecu);
+    uint ccctl = R0EC();
     bool normalTv = (tvmd & 6u) == 0u;
     bool extended = normalTv && (ccctl & 0x400u) != 0u;
     // A sprite window cuts the backgrounds by what the sprite of each dot says.
-    bool perDot = (reg(0xe0u) & 16u) != 0u, have = false;
+    bool perDot = (R0E0() & 16u) != 0u, have = false;
     LayerPixel underTop, underSecond, underThird;
     uint underLine = 0u, underLineLayer = LAYER_RBG0;
     bool underLineValid = false;
@@ -1055,13 +1129,13 @@ void main()
 
             // The backgrounds, from the highest down.  RBG0 has rotation parameter A or B per RPMD; RBG1, always parameter B, takes
             // the NBG0 slot and uses the NBG0 character, priority, window and colour registers, as in Ymir.
-            uint bgon = reg(0x20u);
+            uint bgon = R020();
             bool rbg1 = (bgon & 0x20u) != 0u;
             uint todo = (bgon & 0x10u) >> 3 | (bgon & 0xfu) << 2 | (rbg1 ? 4u : 0u);   // one bit per layer
             uvec3 rank = uvec3(0u);                       // the same, for each bit of the highest priority a layer can take
             for (uint n = 0u; n < 5u; ++n) {
                 uint priority = layerPriority(n);
-                if (((reg(0xeau) >> (n * 2u)) & 3u) != 0u) priority |= 1u;   // the special priority function sets the low bit
+                if (((R0EA() >> (n * 2u)) & 3u) != 0u) priority |= 1u;   // the special priority function sets the low bit
                 rank |= (uvec3(priority) >> uvec3(2, 1, 0) & 1u) << (n == 4u ? LAYER_RBG0 : LAYER_NBG0 + n);
             }
             todo &= rank.x | rank.y | rank.z;
@@ -1092,17 +1166,17 @@ void main()
                 uint lineData = 0u, sel = 0u;
                 uvec2 limit = uvec2(0xffffffffu), q = mosaicPos(n, p);
                 if (rotated) {
-                    uint rpmd = gRbg1 ? 1u : reg(0xb0u) & 3u;
-                    if (rpmd == 1u || (rpmd == 3u && windowHit(reg(0xd6u) & 255u, p, false))) sel = 1u;
+                    uint rpmd = gRbg1 ? 1u : R0B0() & 3u;
+                    if (rpmd == 1u || (rpmd == 3u && windowHit(R0D6() & 255u, p, false))) sel = 1u;
                     ivec2 pos;
                     if (!rotationPlace(sel, rpmd == 2u, q, pos, lineValid, lineData)) continue;
                     gRotSel = sel;
                     gRotPos = uvec2(pos >> 10);
-                    uint over = (reg(0x3au) >> (10u + sel * 4u)) & 3u;
-                    bool bitmap = (reg(0x2au) & 0x200u) != 0u;
+                    uint over = (R03A() >> (10u + sel * 4u)) & 3u;
+                    bool bitmap = (R02A() & 0x200u) != 0u;
                     if (over == 3u) limit = uvec2(512u);
-                    else if (bitmap) limit = uvec2(512u, (reg(0x2au) & 0x400u) != 0u ? 512u : 256u);
-                    else limit = uvec2(2048u << ((reg(0x3au) >> (8u + sel * 4u)) & 1u), 2048u << ((reg(0x3au) >> (9u + sel * 4u)) & 1u));
+                    else if (bitmap) limit = uvec2(512u, (R02A() & 0x400u) != 0u ? 512u : 256u);
+                    else limit = uvec2(2048u << ((R03A() >> (8u + sel * 4u)) & 1u), 2048u << ((R03A() >> (9u + sel * 4u)) & 1u));
                     mixed = over == 0u || (gRotPos.x < limit.x && gRotPos.y < limit.y);
                     repeated = !mixed && over == 1u && !bitmap;
                     if (!mixed && !repeated) continue;
@@ -1170,16 +1244,16 @@ void main()
         }
         uint top = gTop.layer, second = gSecond.layer;
         uint lineShown = top == underLineLayer && underLineValid ? underLine : lineColor;
-        bool topCalc = calcAllowed(top, sp) && gTop.calc && !windowHit(reg(0xd6u) >> 8, p, true);
+        bool topCalc = calcAllowed(top, sp) && gTop.calc && !windowHit(R0D6() >> 8, p, true);
 
         ivec3 out0 = unpack(gTop.rgb);
         if (topCalc) {
             uint gradScreen = (ccctl >> 12) & 7u;
-            bool gradation = normalTv && (ccctl & 0x8000u) != 0u && ((reg(0x0eu) >> 12) & 3u) == 0u
-                             && gradScreen != 1u && gradScreen < 6u && !(gradScreen == 2u && (reg(0x20u) & 0x20u) != 0u)
+            bool gradation = normalTv && (ccctl & 0x8000u) != 0u && ((R00E() >> 12) & 3u) == 0u
+                             && gradScreen != 1u && gradScreen < 6u && !(gradScreen == 2u && (R020() & 0x20u) != 0u)
                              && (top == gradScreen || second == gradScreen);
             // Colour gradation prevents the line colour screen insertion.
-            bool lineScreen = !gradation && top != LAYER_BACK && ((reg(0xe8u) >> lineBit(top)) & 1u) != 0u;
+            bool lineScreen = !gradation && top != LAYER_BACK && ((R0E8() >> lineBit(top)) & 1u) != 0u;
             ivec3 under = unpack(gSecond.rgb);
             if (gradation) under = gradationColor(gradScreen, p);
             if (gradation) {
@@ -1204,8 +1278,8 @@ void main()
         }
 
         // Sprite shadow: darkens the top layer when a shadow dot sits at or above its priority.
-        if (sp.priority >= gTop.priority && (sp.shadow || (sp.sd && (reg(0xe0u) & 16u) == 0u))) {
-            uint sdctl = reg(0xe2u);
+        if (sp.priority >= gTop.priority && (sp.shadow || (sp.sd && (R0E0() & 16u) == 0u))) {
+            uint sdctl = R0E2();
             bool enabled = top == LAYER_SPRITE ? sp.sd
                          : top == LAYER_BACK ? (sdctl & 0x20u) != 0u
                          : ((sdctl >> (top == LAYER_RBG0 ? 4u : top - LAYER_NBG0)) & 1u) != 0u;

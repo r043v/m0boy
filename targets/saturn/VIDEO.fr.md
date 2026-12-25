@@ -395,9 +395,20 @@ avant contre 50 s (composition 38 s contre 20 s). À ×3, les images à fonds ×
 sur quatre captures. `SATURN_VRAM=local` met la mémoire vidéo dans le tas du GPU sur un GPU intégré : 3 à 7 % de moins
 sur la composition.
 
-**Ce qui coûte surtout** : le shader spécialisé met longtemps à être prêt (environ 2,5 s par combinaison de registres la
-première fois, donc tout un passage de 40 s à froid), et le shader général est 1,3 à 1,7 fois plus lent. Comparer deux
-versions avec `SATURN_FIXED=0`, ou seulement des passages où `fixed` couvre presque toutes les images (`DEEPEEL_SAT_VAUDIT=1`).
+## Shader spécialisé prêt dès le premier lancement (25 décembre 2026)
+
+Le shader spécialisé demandait 2,5 s et environ 200 Mo par combinaison de registres : le lecteur montait à 3,4 Go, et
+rien n'était prêt avant la fin d'un passage. `reg()` était un `switch` à 47 cas recopié à chaque appel. Une lecture à
+adresse connue nomme maintenant sa constante (`R0EC()`), les autres lisent le registre : 16 combinaisons en 2,8 s au
+total, pic à 290 Mo. Les réglages vus sont gardés par jeu (`m0boy/saturn-shaders/<titre>` dans le cache de l'utilisateur,
+`SATURN_FIXED_LIST`) et compilés à l'ouverture de la fenêtre, sur 4 fils au plus.
+
+NiGHTS, 6 000 trames, 1920 × 1080, Radeon intégrée, depuis un cache vide, premier / troisième lancement :
+
+| | avant | après |
+|---|---|---|
+| qualité max | 81 s / 69 s | 48 s / 47 s |
+| `SATURN_SCALE=3` | 38 s / 40 s | 31 s / 31 s |
 
 ## 60 images par seconde : `SATURN_SMOOTH` (23 décembre 2026)
 
