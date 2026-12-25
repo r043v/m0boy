@@ -6,6 +6,7 @@ vdp1_raster_vert vdp1_raster.vert
 vdp1_raster_frag vdp1_raster.frag
 vdp1_store_vert vdp1_store.vert
 vdp1_store_frag vdp1_store.frag
+vdp1_native vdp1_native.comp
 vdp2 vdp2.comp
 vdp2_raster vdp2.comp -DRASTER
 vdp2_fixed vdp2.comp -DFIXED

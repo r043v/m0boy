@@ -1,6 +1,7 @@
 #include "saturn_vulkan.h"
 #include "saturn_vdp.h"
 #include "saturn_capture_spirv.h"
+#include "saturn_vdp1_native_spirv.h"
 #include "saturn_vdp1_spirv.h"
 #include "saturn_vdp1_rows_spirv.h"
 #include "saturn_vdp1_shapes_spirv.h"
@@ -98,7 +99,8 @@ struct SaturnVulkan {
     VkDescriptorPool descriptors;
     VkDescriptorSet set;
     VkPipelineLayout layout;
-    VkPipeline vdp1, vdp1_rows, vdp1_shapes, vdp2, capture;
+    VkPipeline vdp1, vdp1_rows, vdp1_shapes, vdp2, capture, native;
+    int native_gpu;                            // SATURN_VDP1_NATIVE=gpu (vdp1_native.comp)
     unsigned scale, margin, smooth, filter;    // 1, 0, 0: no enlarged picture
     unsigned back;                             // dots per side of the VDP2's backgrounds, 0: as the picture
     int auto_back;                             // one dot a dot when that gives the same picture (fixed_unit())
@@ -457,7 +459,7 @@ static int open_descriptors(SaturnVulkan *v)
         buffers[4],
     };
     if (!open_set(v, large, &v->large_set)) return 0;
-    if (v->raster.on) raster_bind(v, v->large_set);
+    if (v->raster.on) { raster_bind(v, v->large_set); raster_bind(v, v->set); }
     return 1;
 }
 
@@ -499,7 +501,8 @@ static int open_pipeline(SaturnVulkan *v, uint32_t family, const char *title)
         !create_pipeline(v, saturn_vdp1_rows_spirv, sizeof saturn_vdp1_rows_spirv, 1, 0, &v->vdp1_rows) ||
         !create_pipeline(v, saturn_vdp1_shapes_spirv, sizeof saturn_vdp1_shapes_spirv, 1, 0, &v->vdp1_shapes) ||
         !create_pipeline(v, saturn_vdp2_spirv, sizeof saturn_vdp2_spirv, 1, 0, &v->vdp2) ||
-        !create_pipeline(v, saturn_capture_spirv, sizeof saturn_capture_spirv, 1, 0, &v->capture)) return 0;
+        !create_pipeline(v, saturn_capture_spirv, sizeof saturn_capture_spirv, 1, 0, &v->capture) ||
+        (v->raster.on && !create_pipeline(v, saturn_vdp1_native_spirv, sizeof saturn_vdp1_native_spirv, 1, 0, &v->native))) return 0;
     for (unsigned scale = v->load.on ? 1 : v->scale; is_large(v) && scale <= v->scale; scale++)
         if (v->raster.on) {
             if (!create_pipeline(v, saturn_vdp2_raster_spirv, sizeof saturn_vdp2_raster_spirv, scale, v->margin, &v->large_at[scale].vdp2)) return 0;
@@ -708,6 +711,8 @@ static SaturnVulkan *create_video(const char *title)
     v->smooth = wanted_smooth();
     v->filter = wanted_filter();
     v->back = wanted_back();
+    const char *native = getenv("SATURN_VDP1_NATIVE");
+    v->native_gpu = native && !strcmp(native, "gpu");
     v->auto_back = !getenv("SATURN_VDP2_AUTO") || strcmp(getenv("SATURN_VDP2_AUTO"), "0");
     if (open_device(v, &family) && open_buffer(v) && open_large(v) && open_batch_memory(v) && open_descriptors(v) &&
         open_pipeline(v, family, title) && open_batches(v, family)) {
@@ -802,6 +807,7 @@ void saturn_vulkan_close(SaturnVulkan *v)
         vkDestroyPipeline(v->device, v->vdp1_shapes, NULL);
         vkDestroyPipeline(v->device, v->vdp2, NULL);
         vkDestroyPipeline(v->device, v->capture, NULL);
+        vkDestroyPipeline(v->device, v->native, NULL);
         for (unsigned scale = 1; scale <= SATURN_VULKAN_MAX_SCALE; scale++) {
             vkDestroyPipeline(v->device, v->large_at[scale].vdp1, NULL);
             vkDestroyPipeline(v->device, v->large_at[scale].rows, NULL);
@@ -996,6 +1002,8 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     const int sprite_changed = sprite_uploads || redrawn || v->sprite_bank != bank;
     v->sprite_bank = bank;
     if (v->erase_pending_mask & (1u << visible)) v->frame_valid = 0;   // the erase lands in this frame
+    /* the frame buffer itself is wanted: a capture, or a picture composed at the machine's size */
+    const int derive = native_from_gpu(v) && on_device && (host_requested || !large);
     const int changed = vdp2_changed || sprite_changed;
     const int compose_large = display_on && large && (!v->large_valid || changed);
     const int compose = display_on && (!large || host_requested & (HOST_ARGB | HOST_RGB)) && (!v->frame_valid || changed);
@@ -1065,6 +1073,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
                              - (v->erase_pending[buffer].push[1] & 0x1ffu) + 1u);
         }
     }
+    if (derive) native_derive(v, v->command, visible, shown_scale);
     uint32_t key[FIXED_KEY];
     const unsigned varied = !(compose || compose_large) || !v->fixed.on ? 0 :
         fixed_key(v->shadow + sizeof state->vdp2 + sizeof state->cram, dimensions[1] >> ((tvmd & 0xc0) == 0xc0), dimensions[3], key);

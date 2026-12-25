@@ -58,7 +58,9 @@ typedef struct {
     int changes;
     unsigned composed[2];                           /* `drawn` of each frame buffer at the last composition */
     atomic_uint drawn[2];
-    unsigned followed, rescaled;                    /* the last frame buffer drawn to; 1 + the one to scale again, or 0 */
+    unsigned followed, rescaled;
+    /* followed: the last frame buffer drawn to; rescaled: 1 + the one to scale again, or 0; rescaled_from: the scale it had */
+    unsigned rescaled_from;
     unsigned groups;                                /* rows of textures with end codes, by 16 (saturn_vulkan_raster.h) */
     uint32_t large_cost;                            /* large_cost() of its shapes */
     int failed;
@@ -139,6 +141,49 @@ static int large_clear(SaturnVulkan *v)
 }
 
 /* The erases and the shapes of the batch, again; `between`: its other lists, into the other picture. */
+/* 1: the frame buffers are not drawn at their own size, native_derive() gives them. */
+static int native_from_gpu(const SaturnVulkan *v) { return v->native_gpu && v->raster.on; }
+
+/* The VDP1's frame buffer `buffer`, read off the enlarged picture drawn at `scale` (vdp1_native.comp). */
+static void native_derive(SaturnVulkan *v, VkCommandBuffer command, unsigned buffer, unsigned scale)
+{
+    const uint32_t push[4] = { (1u + buffer) * SPRITE_BYTES / 4, scale | v->margin << 8 | (uint32_t)v->raster.veils << 16,
+                               buffer, LARGE_PICTURES(v) + buffer };
+    queue_barrier(command);
+    bind_set(v, command, v->set);
+    dispatch(v, command, v->native, push, 32, 32);
+    queue_barrier(command);
+}
+
+/* 1: the frame buffers are not drawn at their own size, native_derive() gives them. */
+
+/* The erase windows in the frame buffer of the machine's size, as eraseRow() (vdp1.comp) does: a fill of the rows' words,
+ * which the hardware does itself.  A rotated 8bpp buffer, or a window past a row's end, is left to the shader. */
+static void native_erase(SaturnVulkan *v, VkCommandBuffer command)
+{
+    Shapes *d = &v->shapes;
+    int filling = -1;   /* what was recorded last: 1 a fill, 0 the shader; each waits for the other */
+    for (unsigned i = 0; i < d->erases; i++) {
+        const uint32_t *push = d->erase[i].push;
+        const unsigned y0 = push[1] & 0x1ffu, y1 = push[1] >> 9 & 0x1ffu, x0 = push[2] & 0x3ffu, x1 = push[2] >> 10 & 0x3ffu;
+        const int fill = !(push[1] & 0x40000u) && x1 <= 512;
+        queue_barrier(command);   /* erases may overlap */
+        if (!fill) {
+            if (filling != 0) bind_set(v, command, v->set);
+            dispatch(v, command, v->vdp1, push, (d->erase[i].rows + 31u) / 32u, 1);
+        } else if (x1 > x0 && y1 >= y0) {
+            const uint32_t big = (push[3] & 0xffu) << 8 | (push[3] >> 8 & 0xffu);
+            const VkDeviceSize start = v->sprite_offset + (VkDeviceSize)push[0] * 4;
+            const VkDeviceSize from = x0 / 2 * 4, size = (x1 + 1) / 2 * 4 - from;
+            const int whole = size == 1024 && y1 < 256;   /* whole rows: one fill */
+            for (unsigned y = y0; y <= y1; y += whole ? y1 - y0 + 1 : 1)
+                vkCmdFillBuffer(command, v->buffer, start + (y & 0xffu) * 1024 + from, whole ? (y1 - y0 + 1) * 1024 : size, big | big << 16);
+        }
+        filling = fill;
+    }
+    queue_barrier(command);
+}
+
 static void large_draw(SaturnVulkan *v, Batch *b, int between)
 {
     if (v->raster.on) { raster_draw(v, b, between); return; }
@@ -301,10 +346,11 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
     VkBufferCopy copies[BATCH_PAGES / 2 + 8];
     uint32_t count = 0;
     if (d->shapes) {
-        batch_blocks(d->blocks, d->shapes, b->bytes);
+        if (!native_from_gpu(v)) batch_blocks(d->blocks, d->shapes, b->bytes);
         copies[count++] = (VkBufferCopy){ base, LOCAL_LISTS, d->shapes * SATURN_VDP1_SHAPE_WORDS * 4 };
-        copies[count++] = (VkBufferCopy){ base + BATCH_BLOCKS_AT, LOCAL_LISTS + BATCH_BLOCKS_AT, 257 * 4 + d->entries * 4 };
-        if (d->chunks) copies[count++] = (VkBufferCopy){ base + BATCH_CHUNKS_AT, LOCAL_LISTS + BATCH_CHUNKS_AT, d->chunks * 4 };
+        /* the tiles' lists and rows are for the compute rasteriser only */
+        if (!native_from_gpu(v)) copies[count++] = (VkBufferCopy){ base + BATCH_BLOCKS_AT, LOCAL_LISTS + BATCH_BLOCKS_AT, 257 * 4 + d->entries * 4 };
+        if (d->chunks && !native_from_gpu(v)) copies[count++] = (VkBufferCopy){ base + BATCH_CHUNKS_AT, LOCAL_LISTS + BATCH_CHUNKS_AT, d->chunks * 4 };
         if (v->raster.on) count += raster_lists(v, b->bytes, base, copies + count);
         else if (v->smooth) batch_between(v, b->bytes);
         if (!v->raster.on && v->smooth && atomic_load(&d->between[d->target])) {
@@ -326,6 +372,7 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
     if (count) vkCmdCopyBuffer(b->command, d->buffer, d->local, count, copies);
     const VkDeviceSize slot = v->sprite_offset + (1u + buffer) * SPRITE_BYTES;
     if (pixels == PIXELS_STORE) {
+        if (native_from_gpu(v)) native_derive(v, b->command, buffer, large_scale(v, buffer));   /* what large_store compares with */
         if (is_large(v)) large_store(v, b->command, d->buffer, base + BATCH_PIXELS_AT, buffer, LARGE_CHANGED);
         const VkBufferCopy copy = { base + BATCH_PIXELS_AT, slot, SPRITE_BYTES };
         vkCmdCopyBuffer(b->command, d->buffer, v->buffer, 1, &copy);
@@ -334,14 +381,16 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
     if (d->rescaled) {
         const unsigned again = d->rescaled - 1;
         d->rescaled = 0;
+        if (native_from_gpu(v)) native_derive(v, b->command, again, d->rescaled_from);
         large_store(v, b->command, v->buffer, v->sprite_offset + (1u + again) * SPRITE_BYTES, again, LARGE_ALL);
     }
     batch_stamp(d, b, 1);
+    const int drawn_here = !native_from_gpu(v);
     if (d->erases || d->shapes)
         bind_set(v, b->command, v->set);
-    for (unsigned i = 0; i < d->erases; i++) dispatch(v, b->command, v->vdp1, d->erase[i].push, (d->erase[i].rows + 31u) / 32u, 1);
+    if (drawn_here && d->erases) native_erase(v, b->command);
     batch_stamp(d, b, 2);
-    if (d->shapes) {
+    if (d->shapes && drawn_here) {
         const uint32_t push[4] = { (1u + d->target) * SPRITE_BYTES / 4, LOCAL_LISTS / 4, (LOCAL_LISTS + BATCH_BLOCKS_AT) / 4, LOCAL_QUADS / 4 };
         const uint32_t rows[4] = { LOCAL_LISTS / 4, (LOCAL_LISTS + BATCH_CHUNKS_AT) / 4, LOCAL_QUADS / 4, d->chunks };
         if (d->chunks) dispatch(v, b->command, v->vdp1_rows, rows, (d->chunks * CHUNK + 63) / 64, 1);
@@ -354,6 +403,7 @@ static int batch_send(SaturnVulkan *v, int pixels, unsigned buffer)
     if (v->smooth && (d->erases || d->shapes)) large_draw(v, b, 1);
     batch_stamp(d, b, 6);
     if (pixels == PIXELS_LOAD) {
+        if (native_from_gpu(v)) native_derive(v, b->command, buffer, large_scale(v, buffer));
         const VkBufferCopy copy = { slot, base + BATCH_PIXELS_AT, SPRITE_BYTES };
         vkCmdCopyBuffer(b->command, v->buffer, d->buffer, 1, &copy);
         queue_barrier(b->command);
@@ -408,6 +458,7 @@ static void large_follow(SaturnVulkan *v, unsigned buffer)
     const unsigned goal = atomic_load(&v->load.goal);
     if (!is_large(v) || goal == large_scale(v, buffer)) return;
     batch_close(v);
+    d->rescaled_from = large_scale(v, buffer);
     atomic_store(&v->load.of[buffer], goal);
     d->rescaled = 1u + buffer;
 }

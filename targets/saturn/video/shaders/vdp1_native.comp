@@ -1,0 +1,40 @@
+#version 450
+
+// SATURN_VDP1_NATIVE=gpu: the VDP1's own frame buffer is not drawn a second time, it is read off the picture the GPU's
+// rasteriser drew, one dot of it for each of the machine's, when somebody wants it (the bus, a capture).  Not the VDP1's
+// dots to the bit: colours mixed by the GPU, and the hardware's rules for edges.
+layout(local_size_x = 8, local_size_y = 8) in;   // a word (two dots), a row
+layout(std430, binding = 1) writeonly buffer SpriteFramebuffer { uint pixels[]; } sprites;
+layout(binding = 5) uniform sampler2DArray enlarged;
+// pixels: the frame buffer's first word; view: scale | margin << 8 | veils << 16; layer, veil: in the image
+layout(push_constant) uniform Draw { uint pixels; uint view; uint layer; uint veil; } draw;
+
+uint wordOf(vec4 dot_)
+{
+    uvec4 parts = uvec4(dot_ * 255.0 + 0.5);
+    return parts.a >= 64u ? 0x8000u | parts.r >> 3 | (parts.g >> 3) << 5 | (parts.b >> 3) << 10 : parts.r | parts.g << 8;
+}
+
+void main()
+{
+    int scale = int(draw.view & 255u), margin = int(draw.view >> 8 & 255u);
+    uvec2 id = gl_GlobalInvocationID.xy;
+    uint pair = 0u;
+    for (int k = 0; k < 2; ++k) {
+        ivec2 at = ivec2(int(id.x) * 2 + k, int(id.y));
+        ivec2 from = (at + ivec2(margin, 0)) * scale + (scale - 1) / 2;
+        // a dot of the same parity as the machine's, so that a mesh stays one
+        if (scale > 1 && (((from.x ^ from.y) ^ (at.x ^ at.y)) & 1) != 0) from.x += 1;
+        uint word = 0u;
+        if (from.x < 512 * scale) {
+            word = wordOf(texelFetch(enlarged, ivec3(from, int(draw.layer)), 0));
+            // the mesh dots kept apart (SATURN_MESH=alpha): the VDP1 draws one of two
+            if ((draw.view >> 16 & 1u) != 0u && ((at.x ^ at.y) & 1) == 0) {
+                uint veil = wordOf(texelFetch(enlarged, ivec3(from, int(draw.veil)), 0));
+                if (veil != 0u) word = veil;
+            }
+        }
+        pair |= (word >> 8 | (word & 255u) << 8) << (16 * k);   // the bus's big-endian bytes
+    }
+    sprites.pixels[draw.pixels + id.y * 256u + id.x] = pair;
+}

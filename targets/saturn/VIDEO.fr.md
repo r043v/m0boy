@@ -510,3 +510,14 @@ L'image va du tampon où elle est composée à la fenêtre par un fragment shade
 plus proche quand elle est agrandie, bilinéaire quand elle est réduite, le long des contours avec `SATURN_UPSCALE`. Plus
 d'image intermédiaire ni de tampon recopié dans la fenêtre. NiGHTS, 6 000 trames en 1920×1080, ×3 : copie GPU 2,6 → 0,9 s ;
 avec `SATURN_UPSCALE`, total inchangé.
+
+### Dessin natif du VDP1 : effacements matériels, et `SATURN_VDP1_NATIVE=gpu`
+
+Le VDP1 est dessiné deux fois : agrandi par le rastériseur du GPU (ce qu'on voit) et en résolution native par un compute
+shader, au point près, pour ce que la machine relit. Dans ce dessin natif, les effacements sont maintenant des
+remplissages matériels (`vkCmdFillBuffer`, mêmes mots ; le shader reste pour le 8bpp en rotation) : 0,66 → 0,34 s.
+
+`SATURN_VDP1_NATIVE=gpu` (non par défaut) supprime ce second dessin : l'image native est lue sur l'image matérielle, un
+point par point de la machine (`vdp1_native.comp`), seulement quand on la demande (relecture ou écriture par le bus,
+capture, image composée en natif). L'image affichée est strictement la même ; ce que **le jeu relit** diffère sur les
+textures déformées (choix des texels, mélanges). NiGHTS, 6 000 trames, 1920×1080, ×3 : 25,5 → 23,6 s.
