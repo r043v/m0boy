@@ -491,3 +491,11 @@ Rien n'est propre à un jeu : la clé est la valeur des registres. Autres disque
 Sur ces disques non recompilés, l'émulation des SH-2 prend 80 % du temps : c'est là qu'est le prochain gain.
 
 Images identiques octet par octet au shader général : 14 captures de NiGHTS (×3) et 100 scènes aléatoires (Vulkan logiciel).
+
+### Fonds à un point par point d'écran quand l'image est la même
+
+Sans plan en rotation ni filtre, et pour NBG0 et NBG1 sans zoom, fraction de défilement ni défilement par ligne ou par
+colonne, tous les points de fond d'un point d'écran sont identiques. Le processeur le voit dans les registres de l'image
+(`fixed_unit`) et demande au shader spécialisé un seul point de fond par point d'écran ; les sprites gardent l'échelle
+entière. Images identiques sur NiGHTS, Clockwork Knight, Utenyaa et la suite 240p ; composition GPU ×3 sur 2 500 trames :
+Utenyaa 3,0 → 0,7 s, 240p 2,7 → 0,7 s, rien à gagner quand un plan tourne. `SATURN_VDP2_AUTO=0` : comme avant.

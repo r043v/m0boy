@@ -102,6 +102,7 @@ struct SaturnVulkan {
     VkPipeline vdp1, vdp1_rows, vdp1_shapes, vdp2, capture, upscale;
     unsigned scale, margin, smooth, filter;    // 1, 0, 0: no enlarged picture
     unsigned back;                             // dots per side of the VDP2's backgrounds, 0: as the picture
+    int auto_back;                             // one dot a dot when that gives the same picture (fixed_unit())
     // SATURN_SCALE=auto: each frame of the VDP1 starts at `goal`, which follows the time the GPU takes.
     struct {
         int on;
@@ -738,6 +739,7 @@ static SaturnVulkan *create_video(const char *title)
     v->smooth = wanted_smooth();
     v->filter = wanted_filter();
     v->back = wanted_back();
+    v->auto_back = !getenv("SATURN_VDP2_AUTO") || strcmp(getenv("SATURN_VDP2_AUTO"), "0");
     if (open_device(v, &family) && open_buffer(v) && open_large(v) && open_sharp(v) && open_batch_memory(v) && open_descriptors(v) &&
         open_pipeline(v, family, title) && open_batches(v, family)) {
 #ifdef SATURN_VULKAN_PRESENT
@@ -1098,7 +1100,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     const unsigned varied = !(compose || compose_large) || !v->fixed.on ? 0 :
         fixed_key(v->shadow + sizeof state->vdp2 + sizeof state->cram, dimensions[1] >> ((tvmd & 0xc0) == 0xc0), dimensions[3], key);
     if (compose) {
-        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, varied, 0, v->vdp2));
+        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, varied, 0, 0, v->vdp2));
         vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof dimensions, dimensions);
         vkCmdDispatch(v->command, (dimensions[0] + 7) / 8, (dimensions[1] + 7) / 8, 1);
         v->frame_valid = 1;
@@ -1117,9 +1119,14 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         push[2] = (visible + 2 * (unsigned)between) * (v->raster.on ? 1 : LARGE_SPRITES(v->scale) / 4);
         if (v->raster.veils) push[2] |= LARGE_PICTURES(v) << 8;   /* where the mesh layers are (vdp2.comp) */
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->large_set, 0, NULL);
-        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, fixed_pipeline(v, key, varied, scale, v->large_at[scale].vdp2));
+        const int unit = v->auto_back && scale > 1 && v->fixed.on &&
+                         fixed_unit(v, v->shadow + sizeof state->vdp2 + sizeof state->cram, dimensions[1] >> ((tvmd & 0xc0) == 0xc0), dimensions[3]);
+        const VkPipeline special = fixed_pipeline(v, key, varied, scale, unit, v->large_at[scale].vdp2);
+        vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, special);
+        v->fixed.unit += unit && special != v->large_at[scale].vdp2;
         vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof push, push);
-        const unsigned fine = v->back && v->back < scale ? v->back : scale;
+        const unsigned back = special != v->large_at[scale].vdp2 && unit ? 1 : v->back;   /* the general one keeps the setting */
+        const unsigned fine = back && back < scale ? back : scale;
         vkCmdDispatch(v->command, (large_width * fine + 7) / 8, (dimensions[1] * fine + 7) / 8, 1);
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->set, 0, NULL);
         v->large_valid = 1;
