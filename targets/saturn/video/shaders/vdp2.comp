@@ -245,11 +245,17 @@ uint vramLong(uint address)
     return (word << 16) | (word >> 16);
 }
 
+// The settings of one background or bank among a few: each names its constant (FIXED), so that with a known number the
+// access rights below are known too, and not looked up at every dot.
 uint patternCycles(uint bank)
 {
-    uint address = 0x10u + bank * 4u;
-    return (reg(address) << 16u) | reg(address + 2u);
+    if (bank == 0u) return (R010() << 16u) | R012();
+    if (bank == 1u) return (R014() << 16u) | R016();
+    if (bank == 2u) return (R018() << 16u) | R01A();
+    return (R01C() << 16u) | R01E();
 }
+uint patternName(uint n)   { return n == 0u ? R030() : n == 1u ? R032() : n == 2u ? R034() : n == 3u ? R036() : R038(); }
+uint bitmapPalette(uint n) { return n < 4u ? R02C() : R02E(); }
 
 bool cyclePatternsConfigured()
 {
@@ -273,8 +279,17 @@ bool patternNameAccessible(uint layer, uint address)
 {
     uint bank = (address & 0x7ffffu) >> 17u;
     uint partitions = R00E();
+#ifdef FIXED     // the four answers at once: constants for a known layer
+    uint granted = 0u;
+    [[unroll]] for (uint b = 0u; b < 4u; ++b) {
+        uint mapped = (partitions & (0x100u << (b / 2u))) == 0u ? b & ~1u : b;
+        granted |= uint(slotsHolding(patternCycles(mapped), layer) != 0u) << b;
+    }
+    if ((granted >> bank & 1u) != 0u) return true;
+#else
     if ((partitions & (0x100u << (bank / 2u))) == 0u) bank &= ~1u;
     if (slotsHolding(patternCycles(bank), layer) != 0u) return true;
+#endif
     // Register-only snapshots and test scenes can omit the cycle tables.
     return !cyclePatternsConfigured();
 }
@@ -282,8 +297,14 @@ bool patternNameAccessible(uint layer, uint address)
 // VRAM cycle patterns grant the character-pattern (CP) accesses that feed bitmap and cell data. A background
 // with fewer slots than its colour format needs cannot fetch its data and reads zeroes (Ymir: charPatAccess).
 // The 240p Test Suite turns its bars black that way for a few frames during an intensity change.
+#ifndef FIXED
+uint gAccessKnown = 0u, gAccessGiven = 0u;   // one bit per layer: the registers are the same for all the dots here
+#endif
 bool characterPatternAccessible(uint layer, uint expected)
 {
+#ifndef FIXED
+    if ((gAccessKnown >> layer & 1u) != 0u) return (gAccessGiven >> layer & 1u) != 0u;
+#endif
     uint partitions = R00E();
     uint count = 0u;
     for (uint bank = 0u; bank < 4u; ++bank) {
@@ -291,7 +312,12 @@ bool characterPatternAccessible(uint layer, uint expected)
         if ((partitions & (0x100u << (bank / 2u))) == 0u) mapped &= ~1u;
         count += uint(bitCount(slotsHolding(patternCycles(mapped), 4u + layer)));
     }
-    return count >= expected || !cyclePatternsConfigured();
+    bool given = count >= expected || !cyclePatternsConfigured();
+#ifndef FIXED
+    gAccessKnown |= 1u << layer;
+    gAccessGiven |= uint(given) << layer;
+#endif
+    return given;
 }
 
 
@@ -531,7 +557,7 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
 // Priority number of a background (PRINA/PRINB/PRIR), bits 2-0 of the layer's byte.
 uint layerPriority(uint n)
 {
-    return (reg(n < 2u ? 0xf8u : n < 4u ? 0xfau : 0xfcu) >> ((n & 1u) * 8u)) & 7u;
+    return ((n < 2u ? R0F8() : n < 4u ? R0FA() : R0FC()) >> ((n & 1u) * 8u)) & 7u;
 }
 
 // One background pixel with the attributes the compositor needs: priority after the special
@@ -592,12 +618,12 @@ bool findCell(uint n, inout uvec2 p)
         gCell.width = size.x;
         gCell.height = size.y;
         gCell.flip = uvec2(0u);
-        uint bmp = reg(0x2cu + (n >> 2) * 2u) >> ((n & 1u) * 8u);
+        uint bmp = bitmapPalette(n) >> ((n & 1u) * 8u);
         palette = (bmp & 7u) << (mode == 0u ? 4u : 0u);  // Bitmap banks always span 256 entries.
         charCalc = (bmp & 0x10u) != 0u;
         charPriority = (bmp & 0x20u) != 0u;
     } else {
-        uint pattern = reg(0x30u + n * 2u);
+        uint pattern = patternName(n);
         bool oneWord = (pattern & 0x8000u) != 0u;
         bool noFlip = (pattern & 0x4000u) != 0u;
         uint planeSize = rot ? (R03A() >> (8u + gRotSel * 4u)) & 3u : (R03A() >> (n * 2u)) & 3u;
