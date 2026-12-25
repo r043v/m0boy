@@ -1119,11 +1119,12 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         push[2] = (visible + 2 * (unsigned)between) * (v->raster.on ? 1 : LARGE_SPRITES(v->scale) / 4);
         if (v->raster.veils) push[2] |= LARGE_PICTURES(v) << 8;   /* where the mesh layers are (vdp2.comp) */
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->large_set, 0, NULL);
-        const int unit = v->auto_back && scale > 1 && v->fixed.on &&
-                         fixed_unit(v, v->shadow + sizeof state->vdp2 + sizeof state->cram, dimensions[1] >> ((tvmd & 0xc0) == 0xc0), dimensions[3]);
+        unsigned unit = !(v->auto_back && scale > 1 && v->fixed.on) ? 0 :
+                        fixed_unit(v, v->shadow + sizeof state->vdp2 + sizeof state->cram, dimensions[1] >> ((tvmd & 0xc0) == 0xc0), dimensions[3]);
+        if (unit != UNIT_ALL && v->back && v->back < scale) unit = 0;   /* coarser backgrounds asked for: they stay so */
         const VkPipeline special = fixed_pipeline(v, key, varied, scale, unit, v->large_at[scale].vdp2);
         vkCmdBindPipeline(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, special);
-        v->fixed.unit += unit && special != v->large_at[scale].vdp2;
+        v->fixed.unit += unit == UNIT_ALL && special != v->large_at[scale].vdp2;
         vkCmdPushConstants(v->command, v->layout, PUSH_STAGES, 0, sizeof push, push);
         const unsigned back = special != v->large_at[scale].vdp2 && unit ? 1 : v->back;   /* the general one keeps the setting */
         const unsigned fine = back && back < scale ? back : scale;

@@ -22,7 +22,7 @@ static const uint16_t fixed_registers[] = {   /* K000 and the others of vdp2.com
 enum { FIXED_REGISTERS = sizeof fixed_registers / sizeof *fixed_registers, FIXED_KEY = FIXED_REGISTERS + 2, FIXED_MOST = 256, FIXED_PATIENCE = 8 };
 #define FIXED_VARIES 0xffffffffu
 enum { FIXED_NEW, FIXED_ASKED, FIXED_BUILDING, FIXED_READY, FIXED_FAILED };
-enum { FIXED_WORKERS = 4, FIXED_MAGIC = 0x32584653 };   /* "SFX2" */
+enum { FIXED_WORKERS = 4, FIXED_MAGIC = 0x33584653 };   /* "SFX3" */
 typedef struct {
     int on, now, running, stop;
     pthread_t thread[FIXED_WORKERS];
@@ -56,12 +56,12 @@ static int fixed_build(SaturnVulkan *v, unsigned n)
 {
     const uint32_t *key = v->fixed.of[n].key, scale = key[FIXED_REGISTERS];
     const int raster = (key[FIXED_REGISTERS + 1] & 1) != 0;
-    uint32_t values[4 + FIXED_REGISTERS] = { scale, scale ? v->margin : 0, (scale > 1) & v->filter, key[FIXED_REGISTERS + 1] >> 8 };
-    VkSpecializationMapEntry entries[4 + FIXED_REGISTERS];
+    uint32_t values[5 + FIXED_REGISTERS] = { scale, scale ? v->margin : 0, (scale > 1) & v->filter, key[FIXED_REGISTERS + 1] >> 8 & 0xff, key[FIXED_REGISTERS + 1] >> 16 };
+    VkSpecializationMapEntry entries[5 + FIXED_REGISTERS];
     if (!scale) values[0] = 1;                  /* the machine's own picture */
-    memcpy(values + 4, key, sizeof *key * FIXED_REGISTERS);
-    for (uint32_t i = 0; i < 4 + FIXED_REGISTERS; i++) entries[i] = (VkSpecializationMapEntry){ i < 4 ? i : i + 6, i * 4, 4 };
-    const VkSpecializationInfo constants = { 4 + FIXED_REGISTERS, entries, sizeof values, values };
+    memcpy(values + 5, key, sizeof *key * FIXED_REGISTERS);
+    for (uint32_t i = 0; i < 5 + FIXED_REGISTERS; i++) entries[i] = (VkSpecializationMapEntry){ i < 5 ? i : i + 5, i * 4, 4 };
+    const VkSpecializationInfo constants = { 5 + FIXED_REGISTERS, entries, sizeof values, values };
     const VkShaderModuleCreateInfo shader = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = raster ? sizeof saturn_vdp2_raster_fixed_spirv : sizeof saturn_vdp2_fixed_spirv,
@@ -144,7 +144,7 @@ static void fixed_load(SaturnVulkan *v)
     FILE *file = fopen(f->list, "rb");
     if (file && fread(header, sizeof header, 1, file) == 1 && !memcmp(header, want, sizeof want)) {
         while (f->count < FIXED_MOST && fread(key, sizeof key, 1, file) == 1) {
-            if (key[FIXED_REGISTERS] > v->scale || (key[FIXED_REGISTERS + 1] & 1) != (uint32_t)(key[FIXED_REGISTERS] && v->raster.on) || key[FIXED_REGISTERS + 1] >> 8 > SATURN_VULKAN_MAX_SCALE) continue;
+            if (key[FIXED_REGISTERS] > v->scale || (key[FIXED_REGISTERS + 1] & 1) != (uint32_t)(key[FIXED_REGISTERS] && v->raster.on) || (key[FIXED_REGISTERS + 1] >> 8 & 0xff) > SATURN_VULKAN_MAX_SCALE || key[FIXED_REGISTERS + 1] >> 16 > 15) continue;
             unsigned n = 0;
             while (n < f->count && memcmp(f->of[n].key, key, sizeof key)) n++;
             if (n < f->count) continue;
@@ -223,38 +223,42 @@ static unsigned fixed_key(const uint8_t *regs, unsigned lines, unsigned stride, 
     return varied;
 }
 
-/* The dots of a background are the same all over a screen dot, so composing the backgrounds at one dot a screen dot gives the
- * very same picture: no rotating plane, no filter, and for NBG0 and NBG1 no zoom, no scroll fraction and no line or cell
- * scroll, on every line (NBG2 and NBG3 have none of these). */
-static int fixed_unit(const SaturnVulkan *v, const uint8_t *regs, unsigned lines, unsigned stride)
+/* The dots of a background are the same all over a screen dot with no filter, and for NBG0 and NBG1 no zoom, no scroll
+ * fraction and no line or cell scroll on any line (NBG2 and NBG3 have none of these); a rotating plane never is.  UNIT_ALL:
+ * every background shown is like that; else one bit per NBG that is. */
+enum { UNIT_ALL = 16 };
+static unsigned fixed_unit(const SaturnVulkan *v, const uint8_t *regs, unsigned lines, unsigned stride)
 {
     if (v->filter) return 0;
+    unsigned flat = 15, shown = 0, rotating = 0;
     for (unsigned line = 0; line < (stride ? lines : 1); line++) {
         const uint8_t *r = regs + line * stride * 4;
         const unsigned on = r[0x21];                                    /* BGON */
-        if (on & 0x30) return 0;
+        rotating |= on & 0x30;
+        shown |= on & 15;
         for (unsigned n = 0; n < 2; n++) {
             if (!(on >> n & 1)) continue;
-            if (r[n ? 0x9a : 0x9b] & 0x0f) return 0;                    /* SCRCTL */
-            if (r[0x72 + n * 16] || r[0x76 + n * 16]) return 0;         /* the scrolls' fractions, the byte the shader reads */
+            if (r[n ? 0x9a : 0x9b] & 0x0f) flat &= ~(1u << n);          /* SCRCTL */
+            if (r[0x72 + n * 16] || r[0x76 + n * 16]) flat &= ~(1u << n);   /* the scrolls' fractions, the byte the shader reads */
             for (unsigned at = 0x78 + n * 16; at <= 0x7cu + n * 16; at += 4) {
                 const unsigned step = (((unsigned)(r[at] << 8 | r[at + 1]) << 8) | r[at + 2]) & 0x7ffu;
-                if (step && step != 0x100) return 0;
+                if (step && step != 0x100) flat &= ~(1u << n);
             }
         }
     }
-    return 1;
+    if (!rotating && !(shown & ~flat)) return UNIT_ALL;
+    return flat & shown;
 }
 
 /* The pipeline of a picture with `key` at `scale` (0: the machine's own), or the general one. */
-static VkPipeline fixed_pipeline(SaturnVulkan *v, uint32_t key[FIXED_KEY], unsigned varied, unsigned scale, int unit, VkPipeline general)
+static VkPipeline fixed_pipeline(SaturnVulkan *v, uint32_t key[FIXED_KEY], unsigned varied, unsigned scale, unsigned unit, VkPipeline general)
 {
     Fixed *f = &v->fixed;
     if (!f->on) return general;
     f->varied += varied != 0;
     key[FIXED_REGISTERS] = scale;
-    /* the last word: the picture of the sprites, then the backgrounds' dots per side */
-    key[FIXED_REGISTERS + 1] = (scale && v->raster.on) | (scale ? unit ? 1u : v->back : 0u) << 8;
+    /* the last word: the picture of the sprites, the backgrounds' dots per side, the backgrounds looked up once a screen dot */
+    key[FIXED_REGISTERS + 1] = (scale && v->raster.on) | (scale ? unit ? 1u : v->back : 0u) << 8 | (unit & ~UNIT_ALL) << 16;
     unsigned n = f->last;
     if (n >= f->count || memcmp(f->of[n].key, key, sizeof f->of[n].key))
         for (n = 0; n < f->count && memcmp(f->of[n].key, key, sizeof f->of[n].key); n++) {}

@@ -41,6 +41,9 @@ layout(constant_id = 2) const uint FILTER = 0u;
 // The backgrounds at BACK dots per screen dot and per side when it is under SCALE (0: SCALE): an invocation looks them up once
 // and lays the sprites over them for every dot of the picture that falls in its own.
 layout(constant_id = 3) const uint BACK = 0u;
+// One bit per NBG0..NBG3 that is the same all over a screen dot in a picture where another background is not (fixed_unit()):
+// the invocation then does a whole screen dot, and looks each of these up once.
+layout(constant_id = 4) const uint UNIT = 0u;
 const bool SPLIT = BACK != 0u && BACK < SCALE;   // else one dot an invocation: no loop to keep registers alive across
 bool gSharp;          // a mosaic: its dots stay square
 vec2 gInside;         // where the middle of the dot is in its texel
@@ -1128,7 +1131,9 @@ void main()
     bool normalTv = (tvmd & 6u) == 0u;
     bool extended = normalTv && (ccctl & 0x400u) != 0u;
     // A sprite window cuts the backgrounds by what the sprite of each dot says.
-    bool perDot = (R0E0() & 16u) != 0u, have = false;
+    bool perDot = UNIT != 0u || (R0E0() & 16u) != 0u, have = false;
+    uint memoKnown = 0u, memoDrawn = 0u, memoCalc = 0u;   // the UNIT layers already looked up
+    uvec2 memo[4];
     LayerPixel underTop, underSecond, underThird;
     uint underLine = 0u, underLineLayer = LAYER_RBG0;
     bool underLineValid = false;
@@ -1139,14 +1144,14 @@ void main()
         Sprite sp = fetchSprite(p);
         if (!have || perDot) {
             have = true;
-            gSub = first;
+            gSub = UNIT != 0u ? here : first;
             gSpriteWindow = sp.sd;
             Place none;
             none.mixed = false;
             gTop = gSecond = gThird = LayerPixel(LAYER_BACK, backColor, 0u, true);
             gTopPlace = gSecondPlace = none;
             // Without a split the sprite goes in first: what it hides is not looked up.
-            if (!SPLIT && sp.opaque && !sp.shadow && !windowHit(windowControl(0u), p, true))
+            if ((!SPLIT || UNIT != 0u) && sp.opaque && !sp.shadow && !windowHit(windowControl(0u), p, true))
                 addLayer(LayerPixel(LAYER_SPRITE, sp.rgb, sp.priority, true), none);
             bool rotLineValid = false;
             uint rotLine = 0u;
@@ -1212,7 +1217,23 @@ void main()
                 uint color, priority;
                 bool calc;
                 gRotRepeatChar = repeated;
-                bool drawn = backgroundPixel(n, q, color, priority, calc);
+                bool once = !rotated && (UNIT >> n & 1u) != 0u, drawn;
+                if (once && (memoKnown >> n & 1u) != 0u) {
+                    drawn = (memoDrawn >> n & 1u) != 0u;
+                    color = memo[n].x;
+                    priority = memo[n].y;
+                    calc = (memoCalc >> n & 1u) != 0u;
+                } else {
+                    drawn = backgroundPixel(n, q, color, priority, calc);
+                    if (once) {
+                        memoKnown |= 1u << n;
+                        memoDrawn |= uint(drawn) << n;
+                        if (drawn) {
+                            memo[n] = uvec2(color, priority);
+                            memoCalc |= uint(calc) << n;
+                        }
+                    }
+                }
                 gRotRepeatChar = false;
                 if (!drawn) continue;
                 addLayer(LayerPixel(layer, color, priority, calc), Place(gTexel, gInside, limit, mixed && !gSharp, sel, gCell));
@@ -1264,7 +1285,7 @@ void main()
         }
         gSpriteWindow = sp.sd;
         gTop = underTop; gSecond = underSecond; gThird = underThird;
-        if (SPLIT && sp.opaque && !sp.shadow && !windowHit(windowControl(0u), p, true)) {   // a normal shadow only darkens
+        if (SPLIT && UNIT == 0u && sp.opaque && !sp.shadow && !windowHit(windowControl(0u), p, true)) {   // a normal shadow only darkens
             Place none;
             none.mixed = false;
             addLayer(LayerPixel(LAYER_SPRITE, sp.rgb, sp.priority, true), none);

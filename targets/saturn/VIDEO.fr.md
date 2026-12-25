@@ -499,3 +499,7 @@ colonne, tous les points de fond d'un point d'écran sont identiques. Le process
 (`fixed_unit`) et demande au shader spécialisé un seul point de fond par point d'écran ; les sprites gardent l'échelle
 entière. Images identiques sur NiGHTS, Clockwork Knight, Utenyaa et la suite 240p ; composition GPU ×3 sur 2 500 trames :
 Utenyaa 3,0 → 0,7 s, 240p 2,7 → 0,7 s, rien à gagner quand un plan tourne. `SATURN_VDP2_AUTO=0` : comme avant.
+
+La même règle vaut fond par fond quand un plan tourne : le shader reçoit le masque des fonds plats (`UNIT`), traite alors un
+point d'écran entier et cherche chacun de ces fonds une seule fois, le plan en rotation restant fin. NiGHTS, 6 000 trames
+en ×3 : composition 3,15 → 2,9 s, images identiques.
