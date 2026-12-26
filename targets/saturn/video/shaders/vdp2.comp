@@ -427,6 +427,13 @@ bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out bool lineValid, out ui
         scrX += fine * ((A * dX + B * dY) >> 10) / int(SCALE);
         scrY += fine * ((D * dX + E * dY) >> 10) / int(SCALE);
     }
+    // 704 dots: a rotating background has one dot for two of them; SATURN_ROTATION=fine gives each its place.
+    const bool halves = SCALE > 1u && gHires && (FILTER & 2u) != 0u;
+    const int half_dot = halves ? int((p.x & 1u) * SCALE + gFine.x) : 0;   // in 1 / (2 SCALE) of a rotation dot
+    if (halves) {
+        scrX += half_dot * ((A * dX + B * dY) >> 10) / int(2u * SCALE);
+        scrY += half_dot * ((D * dX + E * dY) >> 10) / int(2u * SCALE);
+    }
 
     lineValid = false;
     lineData = 0u;
@@ -439,6 +446,7 @@ bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out bool lineValid, out ui
         for (uint bank = 0u; bank < 4u; ++bank) perDot = perDot || ((ramctl >> (bank * 2u)) & 3u) == 1u;
         if (perDot) ka += uint(x * dKAx);
         if (perDot && (FILTER & 2u) != 0u && !gHires) ka += uint(int(gFine.x) * dKAx / int(SCALE));   // the coefficient of the dot's own place
+        if (perDot && halves) ka += uint(half_dot * dKAx / int(2u * SCALE));
         int value;
         bool accessible = true;
         if (perDot && (ramctl & 0x8000u) == 0u) {
