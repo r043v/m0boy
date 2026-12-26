@@ -55,6 +55,14 @@ extern int pce_native;
     machine.cpu.a = a_; machine.cpu.x = x_; machine.cpu.y = y_; \
     machine.cpu.s = s_; machine.cpu.p = p_; \
 } while (0)
+/* after a host call (m0boy/call.h): the callee left for the return site `pc_` of a region compiled under `mpr_`,
+ * with nothing for the dispatcher to take first */
+#define PCE_RELOAD() do { \
+    a_ = machine.cpu.a; x_ = machine.cpu.x; y_ = machine.cpu.y; \
+    s_ = machine.cpu.s; p_ = machine.cpu.p; \
+} while (0)
+#define PCE_RESUMED(pc_, mpr_) (machine.cpu.pc == (pc_) && machine.cpu.mpr_key == (mpr_) && \
+    !((machine.cpu.irq_low & machine.cpu.irq_mask) && !(machine.cpu.p & PCE_P_I)))
 
 /* the bus accesses of compiled code see the cycle they happen at (the slice's end minus the budget left) and
  * pay the wait states the access asked for, as the interpreter does */

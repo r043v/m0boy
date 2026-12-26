@@ -251,8 +251,12 @@ plouflées ; tout le reste passe par les macros de l'interpréteur
 cycle : même compte (décimal +1, mode T +2, déplacements de blocs
 17+6n), mêmes accès bus dans le même ordre, T rendu après chaque
 instruction comme l'interpréteur (SET, RTI et PLP exceptés). Les sorties
-d'une région retournent toutes au dispatcher (RTS, RTI, sauts par
-pointeur, budget épuisé) ; les boucles `BRA`/`JMP` sur elles-mêmes sont
+d'une région vont au dispatcher (RTI, sauts par pointeur, budget épuisé).
+Un RTS vers un appel de la même région y reste (`switch` sur l'adresse
+dépilée). Un JSR/BSR vers une autre région connue est un appel C (`m0boy/call.h`,
+partagé avec la NES) : le RTS y revient en C, et l'appelant ne continue que si
+l'adresse dépilée, les bancs et l'absence d'évènement en attente sont ceux que le
+dispatcher aurait vérifiés ; sinon tout remonte au dispatcher. Les boucles `BRA`/`JMP` sur elles-mêmes sont
 passées d'un coup (`m0_idle.h`, 4 cycles par tour). Le mode précis
 (`--meta-precise`) vérifie le budget après chaque instruction et sort de
 la région après toute instruction pouvant toucher le bus d'E/S ou le

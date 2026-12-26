@@ -418,7 +418,10 @@ par $2007.
   `switch` sur l'entrée. Toute sortie revient au répartiteur (GCC Thumb-1
   ne fait jamais d'appel terminal : une chaîne d'appels ferait grandir la
   pile C) ; une cible connue d'une autre région est laissée en indice,
-  vérifié contre `pc` avant la table de hachage.
+  vérifié contre `pc` avant la table de hachage. Exceptions : un RTS
+  vers un appel de la même région y reste ; un JSR vers une autre région connue est
+  un appel C (profondeur bornée, `m0boy/call.h`), son RTS un retour C vérifié contre
+  l'adresse dépilée.
 - **État** : A, X, Y, S en variables locales, P éclaté (N et Z du dernier
   résultat, C, V, I/D) et recomposé à la sortie.
 - **Sémantique** : celle de l'interpréteur (`6502.c`), cycle pour cycle :

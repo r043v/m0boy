@@ -26,6 +26,7 @@
  * labels and at most every `check_cycles` cycles. */
 #include "m0boy/pce_emitter.h"
 #include "m0boy/sweep.h"
+#include "m0boy/call.h"
 #include <algorithm>
 #include <cstdio>
 #include <deque>
@@ -333,6 +334,7 @@ private:
     EmitOptions opt_;
     std::map<Key, Ins> ins_;
     std::vector<std::vector<Key>> regions_;
+    std::vector<bool> returns_; /* the region has return sites of its own */
 
     unsigned pages() const { return unsigned((rom_.size() + 0x1FFFu) / 0x2000u); }
     /* the byte at `at` under `ctx`, only where the window is cartridge ROM */
@@ -358,6 +360,9 @@ private:
     bool emit_ins(std::ostream& o, const Ins& in, bool t_zero, bool tail);
     std::string go(const Ins& from, uint16_t to) const;
     bool poll_head(const Ins& head) const;
+    bool poll_bytes(uint16_t at, uint64_t ctx) const;
+    std::string host_call_to(const Ins& jsr) const;
+    const Ins* return_site(const Ins& jsr) const;
     int hint_of(const Ins& from, uint16_t to) const;
     std::string operand(const Ins& in, std::string& pre) const;
     std::string ea(const Ins& in, std::string& pre) const;
@@ -619,6 +624,52 @@ bool Emitter::poll_head(const Ins& head) const {
     auto b = ins_.find(Key{head.next, head.ctx});
     if (b == ins_.end()) return false;
     return (b->second.code == 0xF0 || b->second.code == 0xD0) && b->second.target == head.addr;
+}
+
+/* whether the dispatcher may run `at` as a wait loop (huc6280.c, the bytes it
+ * matches), or cannot tell from here: such an address is left to it */
+bool Emitter::poll_bytes(uint16_t at, uint64_t ctx) const {
+    if ((at & 0x1FFFu) >= 0x1FF8u) return true; /* its window wraps */
+    const auto op = ctx_byte(ctx, at);
+    if (!op) return true;
+    if ((*op & 0x0F) == 0x0F) return ctx_byte(ctx, uint16_t(at + 2)).value_or(0xFD) == 0xFD;
+    const unsigned size = *op == 0xA5 || *op == 0xB5 || *op == 0xC5 ? 2 : *op == 0xAD || *op == 0xCD ? 3 : 0;
+    if (!size) return false;
+    const auto branch = ctx_byte(ctx, uint16_t(at + size));
+    if (!branch || (*branch != 0xF0 && *branch != 0xD0)) return false;
+    return ctx_byte(ctx, uint16_t(at + size + 1)).value_or(uint8_t(0u - size - 2u)) == uint8_t(0u - size - 2u);
+}
+
+/* the entry after a JSR or BSR when an RTS may go there without the
+ * dispatcher: in the same region, and no wait loop to run there */
+const Ins* Emitter::return_site(const Ins& jsr) const {
+    auto back = ins_.find(Key{jsr.next, jsr.ctx});
+    if (back == ins_.end() || !back->second.label || back->second.region != jsr.region ||
+        poll_bytes(jsr.next, jsr.ctx))
+        return nullptr;
+    return &back->second;
+}
+
+/* a JSR or BSR into another region as a host call (m0boy/call.h), when the
+ * target is an entry and the return site one of return_site's; else "".  A
+ * target in the region stays a goto, its RTS found by the region's own
+ * return switch (emit_region). */
+std::string Emitter::host_call_to(const Ins& jsr) const {
+    auto to = ins_.find(Key{jsr.target, jsr.ctx});
+    if (to == ins_.end() || !to->second.label || to->second.region == jsr.region || !return_site(jsr) ||
+        poll_bytes(jsr.target, jsr.ctx)) /* the dispatcher runs a wait loop at once */
+        return "";
+    char label[16];
+    snprintf(label, sizeof label, "L_%04X", jsr.next);
+    m0::HostCall c;
+    c.depth = "pce_gen_depth";
+    c.pending = " && !PCE_IRQ_UP()";
+    c.save = "PCE_SAVE()";
+    c.callee = "r_" + std::to_string(to->second.region) + "(budget, " + std::to_string(to->second.local) + ")";
+    c.resumed = "PCE_RESUMED(" + hex(jsr.next) + ", " + hex64(jsr.ctx) + ")";
+    c.reload = "PCE_RELOAD()";
+    c.resume = std::string("goto ") + label + ";";
+    return m0::host_call(c);
 }
 
 /* where control goes to reach `to` in the from-instance's context.  Every
@@ -1042,13 +1093,14 @@ bool Emitter::emit_ins(std::ostream& o, const Ins& in, bool t_zero, bool tail) {
             const unsigned ret = op == Op::jsr ? unsigned(in.addr) + 2u : unsigned(in.addr) + 1u;
             o << "    PCE_PUSH(" << hex(ret >> 8, 2) << "); PCE_PUSH(" << hex(ret & 0xFF, 2)
               << ");" << t_clear << " budget -= " << (op == Op::jsr ? 7 : 8) << ";"
-              << " " << go(in, in.target) << "\n";
+              << " " << host_call_to(in) << " " << go(in, in.target) << "\n";
             return true;
         }
         if (op == Op::rts) {
+            const bool local = returns_[size_t(in.region)];
             o << "    { const uint8_t lo8_ = PCE_POP(); const uint8_t hi8_ = PCE_POP(); "
               << "pc_ = (uint16_t)((uint16_t)(lo8_ | hi8_ << 8) + 1u); }" << t_clear
-              << " budget -= 7; goto out;\n";
+              << " budget -= 7; goto " << (local ? "ret" : "out") << ";\n";
             return true;
         }
         /* RTI: P back (T kept), then pc */
@@ -1166,12 +1218,33 @@ void Emitter::emit_region(std::ostream& o, int r) {
         if (tail) o << "    " << go(in, in.next) << "\n";
     }
     /* every exit left the hint in ni: -1 where the target is no entry */
+    /* an RTS back to one of the region's own calls stays in it, under what
+     * the dispatcher would check before that entry */
+    if (returns_[size_t(r)]) {
+        std::map<uint16_t, uint64_t> sites;
+        for (const Key& k : keys) {
+            const Ins& in = ins_.at(k);
+            if (in.info.op != Op::jsr && in.info.op != Op::bsr) continue;
+            if (const Ins* back = return_site(in)) sites[back->addr] = k.ctx;
+        }
+        o << "ret:\n    if (budget > 0 && !PCE_IRQ_UP() && machine.cpu.mpr_key == " << hex64(keys.front().ctx)
+          << ") switch (pc_) {\n";
+        for (const auto& [at, ctx] : sites) {
+            char b[64];
+            snprintf(b, sizeof b, "    case 0x%04X: goto L_%04X;\n", at, at);
+            o << b;
+        }
+        o << "    }\n";
+    }
     o << "out:\n    pce_gen_next = ni; PCE_SAVE(); machine.cpu.pc = pc_; return budget;\n}\n";
 }
 
 std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {
     select(coverage, stats);
     plan();
+    returns_.assign(regions_.size(), false);
+    for (const auto& [key, in] : ins_)
+        if ((in.info.op == Op::jsr || in.info.op == Op::bsr) && return_site(in)) returns_[size_t(in.region)] = true;
     std::ostringstream o;
     std::ostringstream pre;
     pre << "/* Generated by m0recomp --system pce" << (opt_.precise ? " --meta-precise" : "")
@@ -1185,25 +1258,32 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
         << "#pragma GCC optimize(\"O2\") /* the HuCard left the app slot: the code fits */\n"
         << "#elif defined(__arm__)\n"
         << "#pragma GCC optimize(\"Os\") /* a fifth smaller than -O2 on Thumb-1 */\n"
-        << "#endif\n\n";
+        << "#endif\n\n"
+        << m0::call_depth_define() << "\n";
     o << pre.str();
     if (opt_.regions_per_file) {
         /* the regions live in other files: one function each, called through region_fn */
         o << "/* the next entry a region left for the dispatcher (checked against pc and MPR) */\n"
-          << "int pce_gen_next = -1;\n";
+          << "int pce_gen_next = -1;\n"
+          << "/* host frames of guest calls under way */\n"
+          << "unsigned pce_gen_depth;\n";
+        std::ostringstream decl;
         for (size_t r = 0; r < regions_.size(); r++)
-            o << "int32_t r_" << r << "(int32_t budget, unsigned entry);\n";
+            decl << "int32_t r_" << r << "(int32_t budget, unsigned entry);\n";
+        o << decl.str();
         for (size_t first = 0; first < regions_.size(); first += opt_.regions_per_file) {
             std::ostringstream part;
-            part << pre.str() << "extern int pce_gen_next;\n";
+            part << pre.str() << "extern int pce_gen_next;\nextern unsigned pce_gen_depth;\n" << decl.str();
             const size_t last = std::min(regions_.size(), first + opt_.regions_per_file);
             for (size_t r = first; r < last; r++) emit_region(part, int(r));
             stats.parts.push_back(part.str());
         }
     } else {
         o << "/* the next entry a region left for the dispatcher (checked against pc and MPR) */\n"
-          << "static int pce_gen_next = -1;\n";
-        /* noinline: one function per region, called by the dispatcher only */
+          << "static int pce_gen_next = -1;\n"
+          << "/* host frames of guest calls under way */\n"
+          << "static unsigned pce_gen_depth;\n";
+        /* noinline: one function per region, called by the dispatcher or a guest call */
         for (size_t r = 0; r < regions_.size(); r++)
             o << "static int32_t r_" << r << "(int32_t budget, unsigned entry) __attribute__((noinline));\n";
         for (size_t r = 0; r < regions_.size(); r++) emit_region(o, int(r));

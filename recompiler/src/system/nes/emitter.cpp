@@ -18,6 +18,7 @@
  * at most every `check_cycles` cycles, a slice overrunning by that much. */
 #include "m0boy/nes_emitter.h"
 #include "m0boy/sweep.h"
+#include "m0boy/call.h"
 #include <algorithm>
 #include <cstdio>
 #include <deque>
@@ -200,6 +201,7 @@ private:
     EmitOptions opt_;
     std::map<uint32_t, Ins> ins_;      /* (bank << 16) | address */
     std::vector<std::vector<uint32_t>> regions_;
+    std::vector<bool> returns_; /* the region has return sites of its own */
 
     bool banked() const { return opt_.prg_size > 0x8000u; }
     static uint32_t key(uint16_t at, uint8_t bank) { return (uint32_t(bank) << 16) | at; }
@@ -225,6 +227,8 @@ private:
     void emit_region(std::ostream& o, int r);
     void emit_ins(std::ostream& o, const Ins& in);
     std::string go(const Ins& from, uint16_t to) const;
+    std::string host_call_to(const Ins& jsr) const;
+    const Ins* return_site(const Ins& jsr) const;
     std::string read(const Ins& in, std::string& pre, std::string& cross) const;
     std::string address(const Ins& in, std::string& pre, bool& ram, bool& may_dma) const;
     static std::string label(uint32_t k) { return "L_" + hex(k, 6).substr(2); }
@@ -422,6 +426,34 @@ std::string Emitter::go(const Ins& from, uint16_t to) const {
     if (p == ins_.end() || !p->second.label) return "{ pc_ = " + hex(to) + "; goto out; }";
     if (p->second.region == from.region) return "goto " + label(key(to, p->second.bank)) + ";";
     return "{ pc_ = " + hex(to) + "; ni = " + std::to_string(p->second.global) + "; goto chain; }";
+}
+
+/* the entry after a JSR when an RTS may go there without the dispatcher:
+ * in the same region */
+const Ins* Emitter::return_site(const Ins& jsr) const {
+    auto back = ins_.find(key(jsr.next, ctx_to(jsr.next, jsr.bank)));
+    if (back == ins_.end() || !back->second.label || back->second.region != jsr.region) return nullptr;
+    return &back->second;
+}
+
+/* a JSR into another region as a host call (m0boy/call.h), when the target is
+ * an entry and the return site one of return_site's; else "".  A target in
+ * the region stays a goto, its RTS found by the region's own return switch
+ * (emit_region). */
+std::string Emitter::host_call_to(const Ins& jsr) const {
+    auto to = ins_.find(key(jsr.target, ctx_to(jsr.target, jsr.bank)));
+    const Ins* back = return_site(jsr);
+    if (!back || to == ins_.end() || !to->second.label || to->second.region == jsr.region) return "";
+    m0::HostCall c;
+    c.depth = "nes_gen_depth";
+    c.pending = " && !NES_PENDING(id)";
+    c.save = "NES_SAVE()";
+    c.callee = "r_" + std::to_string(to->second.region) + "(budget, " + std::to_string(to->second.local) + ")";
+    c.resumed = "NES_C.pc == " + hex(jsr.next) + " && !NES_PENDING(NES_C.p)";
+    if (banked() && jsr.next < 0xC000u) c.resumed += " && NES_C.bank == " + hex(back->bank, 2);
+    c.reload = "NES_RELOAD()";
+    c.resume = "goto " + label(key(back->addr, back->bank)) + ";";
+    return m0::host_call(c);
 }
 
 /* the operand's address as C, with `ram` when it is certainly RAM and
@@ -701,13 +733,13 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         o << "    NES_PUSH(" << hex(uint16_t(in.addr + 2) >> 8, 2) << "); NES_PUSH(" << hex(uint16_t(in.addr + 2) & 0xFF, 2)
           << "); budget -= 6;";
         if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target) << "; goto out; }";
-        o << " " << go(in, in.target) << "\n";
+        o << " " << host_call_to(in) << " " << go(in, in.target) << "\n";
         return;
     case Op::rts:
         o << "    { const uint8_t lo_ = NES_POP(); const uint8_t hi_ = NES_POP(); pc_ = (uint16_t)((lo_ | (hi_ << 8)) + 1u); }"
           << " budget -= 6;";
         if (opt_.precise) o << " if (budget <= 0) goto out;";
-        o << " goto dyn;\n";
+        o << (returns_[size_t(in.region)] ? " goto ret;\n" : " goto dyn;\n");
         return;
     case Op::rti:
         o << "    NES_SETP(NES_POP()); { const uint8_t lo_ = NES_POP(); const uint8_t hi_ = NES_POP(); pc_ = (uint16_t)(lo_ | (hi_ << 8)); }"
@@ -749,6 +781,26 @@ void Emitter::emit_region(std::ostream& o, int r) {
         /* the region's last instruction falls into the next one's place */
         if (i + 1 == keys.size() && in.falls && in.info.op != Op::jmp) o << "    " << go(in, in.next) << "\n";
     }
+    /* an RTS back to one of the region's own calls stays in it, under what
+     * the dispatcher would check before that entry */
+    if (returns_[size_t(r)]) {
+        std::map<uint16_t, const Ins*> sites;
+        for (uint32_t k : keys) {
+            const Ins& in = ins_.at(k);
+            if (in.info.op != Op::jsr) continue;
+            if (const Ins* back = return_site(in)) sites[back->addr] = back;
+        }
+        o << "ret:\n    if (budget > 0 && !NES_PENDING(id)) switch (pc_) {\n";
+        for (const auto& [at, back] : sites) {
+            o << "    case " << hex(at) << ": ";
+            const std::string go_to = "goto " + label(key(at, back->bank)) + ";";
+            if (banked() && at < 0xC000u)
+                o << "if (NES_C.bank == " << hex(back->bank, 2) << ") " << go_to << " break;\n";
+            else
+                o << go_to << "\n";
+        }
+        o << "    }\n    goto dyn;\n";
+    }
     o << "out:\n    NES_SAVE(); NES_C.pc = pc_; return budget;\n"
       << "chain:\n    NES_SAVE(); NES_C.pc = pc_; nes_gen_next = ni; return budget;\n"
       << "dyn:\n    NES_SAVE(); NES_C.pc = pc_; return budget;\n}\n";
@@ -757,6 +809,9 @@ void Emitter::emit_region(std::ostream& o, int r) {
 std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {
     select(coverage, stats);
     plan();
+    returns_.assign(regions_.size(), false);
+    for (const auto& [k, in] : ins_)
+        if (in.info.op == Op::jsr && return_site(in)) returns_[size_t(in.region)] = true;
     std::ostringstream o;
     o << "/* Generated by m0recomp --system nes" << (opt_.precise ? " --meta-precise" : "") << ". Do not edit. */\n"
       << "#include \"nes_gen.h\"\n"
@@ -767,8 +822,11 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
       << "#pragma GCC optimize(\"Os\") /* a fifth smaller than -O2 on Thumb-1 */\n"
       << "#endif\n\n"
       << "/* the next entry a region left for the dispatcher (checked against pc) */\n"
-      << "static int nes_gen_next = -1;\n";
-    /* noinline: one function per region, called by the dispatcher only */
+      << "static int nes_gen_next = -1;\n"
+      << "/* host frames of guest calls under way */\n"
+      << "static unsigned nes_gen_depth;\n"
+      << m0::call_depth_define();
+    /* noinline: one function per region, called by the dispatcher or a guest call */
     for (size_t r = 0; r < regions_.size(); r++)
         o << "static int32_t r_" << r << "(int32_t budget, unsigned entry) __attribute__((noinline));\n";
     for (size_t r = 0; r < regions_.size(); r++) emit_region(o, int(r));
