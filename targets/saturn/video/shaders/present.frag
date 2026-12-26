@@ -6,7 +6,7 @@
 // appears.
 layout(std430, binding = 0) readonly buffer Frame { uint pixels[]; } frame;
 // crt: 1 scan lines, 2 a shadow mask too; lines: the lines of the machine's picture
-// size: width | height << 16 of the picture; first: its first word; at, to: its place in the window; filtering: 0, 1, 2
+// size: width | height << 16 of the picture; first: its first word; at, to: its place in the window; filtering: 0, 1, 2, or 3: every dot under the window pixel counts (SATURN_AA)
 layout(push_constant) uniform Place { uint size; uint first; ivec2 at; ivec2 to; uint filtering; uint crt; uint lines; } place;
 layout(location = 0) out vec4 color_out;
 
@@ -71,6 +71,15 @@ void main()
     vec3 result;
     if (place.filtering == 2u) result = edges(at - 0.5);
     else if (place.filtering == 0u) result = pixelAt(ivec2(floor(at)));
+    else if (place.filtering == 3u) {
+        vec2 foot = vec2(size) / vec2(place.to);
+        ivec2 n = clamp(ivec2(ceil(foot)) * 2, ivec2(2), ivec2(8));   // two samples a dot, so that no dot is stepped over
+        vec3 total = vec3(0.0);
+        for (int j = 0; j < n.y; ++j)
+            for (int i = 0; i < n.x; ++i)
+                total += pixelAt(ivec2(floor(at + ((vec2(i, j) + 0.5) / vec2(n) - 0.5) * foot)));
+        result = total / float(n.x * n.y);
+    }
     else {
         ivec2 corner = ivec2(floor(at - 0.5));
         vec2 along = at - 0.5 - vec2(corner);

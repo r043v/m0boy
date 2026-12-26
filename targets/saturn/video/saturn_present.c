@@ -67,6 +67,8 @@ int saturn_present_init(SaturnPresent *p, VkDevice device, const VkDescriptorBuf
 {
     const char *crt = getenv("SATURN_CRT");
     p->crt = crt ? atoi(crt) : 0;
+    const char *aa = getenv("SATURN_AA");
+    p->aa = aa && atoi(aa);
     const VkDescriptorSetLayoutBinding binding = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
     const VkDescriptorSetLayoutCreateInfo bindings = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &binding };
@@ -315,7 +317,7 @@ void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, int enlarged,
         const int shrunk = (int)w > at.w || (int)h > at.h;
         const Place place = {
             .size = w | h << 16, .first = (uint32_t)(p->first[enlarged] / 4), .at = {at.x, at.y}, .to = {at.w, at.h},
-            .filtering = shrunk ? 1u : p->edges ? 2u : 0u, .lines = picture_lines(h) };
+            .filtering = shrunk ? (p->aa ? 3u : 1u) : p->edges ? 2u : 0u, .lines = picture_lines(h) };
         /* scan lines need two window rows a line at least, or they beat against the pixels */
         const Place shown = { .size = place.size, .first = place.first, .at = {at.x, at.y}, .to = {at.w, at.h}, .filtering = place.filtering,
             .crt = (uint32_t)at.h >= 2u * place.lines ? (uint32_t)p->crt : 0u, .lines = place.lines };
