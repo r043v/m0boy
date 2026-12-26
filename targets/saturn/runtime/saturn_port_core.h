@@ -523,6 +523,22 @@ static __attribute__((noinline)) uint32_t port_read_device(Saturn *s, uint32_t a
         if (s->bus_halt || (!s->state.in_slave && P_IRQ)) port_break(s);
         return chip32(s, addr & 0x3fu);
     }
+    /* FTCSR, the flag an SH-2 waits for the other one on: it changes at a timer event or when the other SH-2 signals,
+     * which writes it at once.  Before the next event, no device has to be brought up to date for it. */
+    if (addr == 0xfffffe11u && width == 1 && !s->bus_cache && !s->probe && !s->observe) {
+        if (s->state.in_slave) port_account(s);   /* the slave's timers are its own */
+        const uint64_t ahead = s->state.in_slave ? 0 : s->port.owed + (((uint64_t)(uint32_t)(s->port.quota - s->port.left > 0 ? s->port.quota - s->port.left : 0) * port_pace + 255u) >> 8);
+        unsigned source = 0;
+        if (s->state.in_slave || ahead < sh_timer_event(&s->state.sh2[0], UINT32_MAX, &source)) {
+            s->extra_cycles = 0;
+            onchip_read_charge(s, addr);
+            s->port.left -= (int32_t)s->extra_cycles;
+            s->extra_cycles = 0;
+            s->sh->cpu.addr_err_pending = 0;
+            if (s->bus_halt || (!s->state.in_slave && P_IRQ)) port_break(s);
+            return s->sh->onchip[0x11];
+        }
+    }
     const uint32_t p = saturn_bus_address(addr);
     const uint32_t masked = p & ~(uint32_t)(width - 1u);
     if (masked < PORT_ROM && s->bios && masked + width <= s->bios_size) return port_big(s->bios + masked, width);
