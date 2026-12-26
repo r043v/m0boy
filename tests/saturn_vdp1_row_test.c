@@ -50,5 +50,20 @@ int main(void)
             return 1;
         }
     }
-    return memcmp(loop_fb, row_fb, sizeof row_fb) != 0;
+    if (memcmp(loop_fb, row_fb, sizeof row_fb)) return 1;
+    /* TVMR 8 bits a pixel: one byte a dot in lines of 1024, beyond the 512th column too, and nothing else touched */
+    memset(row_fb, 0, sizeof row_fb);
+    V1 v;
+    memset(&v, 0, sizeof v);
+    v.vram = vram; v.fb = row_fb + GUARD; v.bits8 = 1;
+    v.sys_x = 703; v.sys_y = 255;
+    const int box[8] = {600, 5, 610, 5, 610, 8, 600, 8};
+    v1_probe_n = 0;
+    v1_quad(&v, box, 0, 0, 0x12ab, 0, 8, 1, 0, 0);
+    for (unsigned at = 0; at < sizeof row_fb; at++) {
+        const unsigned x = (at - GUARD) % 1024u, y = (at - GUARD) / 1024u;
+        const int inside = at >= GUARD && x >= 600 && x <= 610 && y >= 5 && y <= 8;
+        if (row_fb[at] != (inside ? 0xab : 0)) { printf("8 bits: byte %u is %02x\n", at, row_fb[at]); return 1; }
+    }
+    return 0;
 }

@@ -158,6 +158,7 @@ static uint32_t cram_color(const Saturn *s, unsigned idx)
 typedef struct {
     uint8_t *fb;                  // 512 x 256 sprite frame buffer, big-endian bytes as on the bus; NULL = timing only
     const uint8_t *vram;          // the VDP1 memory the commands and their textures are read from
+    unsigned bits8;               // TVMR 8 bits a pixel, not rotation: the buffer is 1024 x 256 bytes (hi-res)
     unsigned eos;                 // FBCR.EOS: high speed shrink reads the odd columns
     int sys_x, sys_y;             // system clipping (inclusive)
     int usr_x0, usr_y0, usr_x1, usr_y1;
@@ -193,7 +194,7 @@ static void v1_probe_init(void)
 static inline void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
 {
     if (!v->fb) return;
-    if (x < 0 || y < 0 || x > v->sys_x || y > v->sys_y || x >= 512 || y >= 256) return;
+    if (x < 0 || y < 0 || x > v->sys_x || y > v->sys_y || x >= (v->bits8 ? 1024 : 512) || y >= 256) return;
     if (v1_probe_n < 0) v1_probe_init();
     for (int i = 0; i < v1_probe_n; i++)   // diagnostic: DEEPEEL_SAT_V1PX (see v1_probe_init)
         if (v1_probe_x[i] == x && v1_probe_y[i] == y)
@@ -203,6 +204,11 @@ static inline void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
         if (((pmod >> 9) & 1) ? in : !in) return;
     }
     if ((pmod & 0x100) && ((x ^ y) & 1)) return;   // mesh: checkerboard
+    if (v->bits8) {   // the low byte of the colour; there is no colour calculation in this mode
+        v->fb[y * 1024 + x] = (uint8_t)col;
+        v->drawn++;
+        return;
+    }
     uint8_t *p = &v->fb[(y * 512 + x) * 2];
     uint16_t pix = col;
     // PMOD bit 0 = half-background (read the destination), bit 1 = half-foreground.
@@ -633,7 +639,7 @@ static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigne
     const unsigned format = !textured ? V1_NONE : mode <= 1 ? V1_NIBBLE : mode <= 4 ? V1_BYTE : V1_WORD;
     const unsigned kind = (pmod & 0x100 ? 32 : 0) + format * 8 + (gouraud ? 4 : pmod & 3);
     if (v1_probe_n < 0) v1_probe_init();
-    const int direct = v->fb && !v1_probe_n && (pmod & 0x600) != 0x600;
+    const int direct = v->fb && !v->bits8 && !v1_probe_n && (pmod & 0x600) != 0x600;   // the row runs write 16-bit words
     uint16_t lut[16];
     if (direct && format == V1_NIBBLE) for (unsigned c = 0; c < 16; c++)
         lut[c] = (uint16_t)(mode ? r16(v->vram, ((colr << 3) + c * 2) & VRAM_MASK) : (colr & 0xfff0) | c);
@@ -887,6 +893,7 @@ static void v1_load(const Saturn *s, V1 *v)
     const SaturnState *st = &s->state;
     memset(v, 0, sizeof *v);
     v->vram = st->vdp1; v->eos = st->vdp1_regs[3] & 0x10;
+    v->bits8 = (st->vdp1_regs[1] & 3u) == 1u;
     v->fb = st->vdp1_gpu || (v1w.on && s == v1w.owner) ? NULL : (uint8_t *)st->framebuffer[st->vdp1_draw_fb];
     v->sys_x = st->vdp1_sys_x; v->sys_y = st->vdp1_sys_y;
     v->usr_x0 = st->vdp1_usr_x0; v->usr_y0 = st->vdp1_usr_y0;
@@ -952,7 +959,8 @@ void saturn_vdp1_start(Saturn *s)
     st->vdp1_loc_x = st->vdp1_loc_y = 0;
     if (s == v1w.owner) v1w.stated = 0;                                       // the thread starts from this clip and origin
     st->vdp1_regs[0x11] &= ~2u;                           // StartDrawing clears CEF
-    if (s->draw_vdp1 && s->draw_vdp1(s->user, st->vdp1, st->vdp1_draw_fb)) {
+    // the video device rasterises 16-bit buffers only
+    if (s->draw_vdp1 && (st->vdp1_regs[1] & 3u) != 1u && s->draw_vdp1(s->user, st->vdp1, st->vdp1_draw_fb)) {
         st->vdp1_gpu = 1;                                 // the video device rasterises the list itself
     } else {
         if (s->access_vdp1) s->access_vdp1(s->user, st->vdp1_draw_fb, SATURN_VDP1_WRITE);   // draws over what the erase left (Saturnus: no clear at StartDrawing)
@@ -1533,6 +1541,7 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
     }
     const unsigned windows[] = {reg(s, 0xd0) & 255, reg(s, 0xd0) >> 8,
                                 reg(s, 0xd2) & 255, reg(s, 0xd2) >> 8, reg(s, 0xd4) >> 8};
+    const int sprite8 = (s->state.vdp1_regs[1] & 3u) == 1u;   // one byte a dot, a dot of the picture each in hi-res
     unsigned cell_y[4][SATURN_VDP_MAX_W / 8 + 2];
     for (unsigned y = 0; y < height; y++) {
         const WindowSpan win0 = window_span(s, 0, y, xs, ys), win1 = window_span(s, 1, y, xs, ys);
@@ -1546,7 +1555,12 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
         uint32_t back_col = rgb555(v2w(s, (back & 0x8000) ? back_addr + y * 2 : back_addr));
         for (unsigned x = 0; x < width; x++) {
             const unsigned fo = ((y / ys) * 512u + x / xs) * 2u;
-            const unsigned px = ((unsigned)vis[fo] << 8) | vis[fo + 1];
+            unsigned px;
+            if (sprite8) {   // the upper byte reads as ones, except where the sprite types take 8 bits
+                const unsigned dot = vis[(y / ys) * 1024u + (x & 1023u)];
+                px = !dot || sptype >= 8 ? dot : 0xff00u | dot;
+            } else
+                px = ((unsigned)vis[fo] << 8) | vis[fo + 1];
             const unsigned inside = (x >= win0.left && x <= win0.right) |
                 ((x >= win1.left && x <= win1.right) << 2) |
                 ((!sp_rgb_mode && sptype >= 2 && sptype < 8 && (px & 0x8000)) << 4);
