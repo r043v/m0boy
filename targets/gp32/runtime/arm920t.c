@@ -168,6 +168,10 @@ static void enqueue(Arm920t *cpu, S3c2400AccessKind kind, uint32_t physical,
 static Arm920tCacheLine *cache_lookup(Arm920t *cpu, unsigned port, uint32_t mva)
 {
     unsigned segment = (mva >> 5) & 7;
+    /* Stores do not allocate. Repeated stores to an absent line stay
+       misses until a fill installs that exact tag. */
+    uint32_t key = (mva & ~31u) + 1;
+    if (port && cpu->data_miss == key) return NULL;
     Arm920tCacheLine *set = cpu->cache[port].lines[segment];
     uint8_t *hint = &cpu->way_hint[port][(mva >> 5) & 1023];
     Arm920tCacheLine *last = &set[*hint];
@@ -178,6 +182,7 @@ static Arm920tCacheLine *cache_lookup(Arm920t *cpu, unsigned port, uint32_t mva)
             *hint = (uint8_t)way;
             return &set[way];
         }
+    if (port) cpu->data_miss = key;
     return NULL;
 }
 
@@ -209,6 +214,8 @@ static Arm920tCacheLine *cache_fill(Arm920t *cpu, unsigned port, uint32_t mva,
             incoming.words[i] = access.value;
         }
     *line = incoming;
+    cpu->way_hint[port][(mva >> 5) & 1023] = (uint8_t)way;
+    if (port && cpu->data_miss == incoming.tag + 1) cpu->data_miss = 0;
     if (cpu->control & (1u << 14)) {
         cache->victim[segment] = way == 63 ? cache->base : way + 1;
     } else {
@@ -225,6 +232,13 @@ static Arm920tCacheLine *cache_fill(Arm920t *cpu, unsigned port, uint32_t mva,
         cache->victim[segment] = cache->base + (uint32_t)way_offset;
     }
     return line;
+}
+
+/* Mix the section into data indices so RAM and peripheral pages at the
+   same offset can stay resident together in a polling loop. */
+static inline unsigned read_slot(unsigned port, uint32_t mva)
+{
+    return ((mva >> 10) ^ (port ? mva >> 20 : 0)) & 63;
 }
 
 static bool memory_full(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
@@ -271,7 +285,7 @@ static bool memory_full(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va,
     }
     if (!write && (cacheable || !fetch)) {
         uint32_t page = mva & ~0x3ffu;
-        cpu->read_pages[port][(mva >> 10) & 63] = (Arm920tReadPage){
+        cpu->read_pages[port][read_slot(port, mva)] = (Arm920tReadPage){
             page, *physical & ~0x3ffu, cpu->control, cpu->domains, cpu->tlb_generation,
             user || (cpu->cpsr & 31) == USER, !cacheable};
     }
@@ -336,7 +350,7 @@ static inline bool memory_fast(Arm920t *cpu, S3c2400AccessKind kind, uint32_t va
         (fetch || va == (va & ~(uint32_t)(width - 1)) || !(cpu->control & 2))) {
         uint32_t mva = modified_address(cpu, va & ~(uint32_t)(width - 1));
         unsigned port = fetch ? 0 : 1;
-        const Arm920tReadPage *page = &cpu->read_pages[port][(mva >> 10) & 63];
+        const Arm920tReadPage *page = &cpu->read_pages[port][read_slot(port, mva)];
         if (page->page == (mva & ~0x3ffu) && page->generation == cpu->tlb_generation &&
             page->control == cpu->control && page->domains == cpu->domains &&
             page->user == ((cpu->cpsr & 31) == USER)) {

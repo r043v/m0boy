@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <string>
+#include <stdexcept>
 #if __has_include("../../../../targets/common/runtime/armv4t_arm.h")
 #include "../../../../targets/common/runtime/armv4t_arm.h"
 #include "../../../../targets/common/runtime/armv4t_thumb.h"
@@ -17,9 +18,15 @@ inline std::string fmt(const char* format, ...) {
     char buffer[512];
     va_list args;
     va_start(args, format);
-    vsnprintf(buffer, sizeof buffer, format, args);
+    int length = vsnprintf(buffer, sizeof buffer, format, args);
     va_end(args);
-    return buffer;
+    if (length < 0) throw std::runtime_error("ARM code formatting failed");
+    if (size_t(length) < sizeof buffer) return buffer;
+    std::string full(size_t(length), '\0');
+    va_start(args, format);
+    vsnprintf(full.data(), full.size() + 1, format, args);
+    va_end(args);
+    return full;
 }
 
 inline std::string source_reg(unsigned reg, unsigned bias) {
@@ -93,6 +100,29 @@ struct LocalAlu {
     }
 };
 
+// A repeated sample gives identical results if no live-in is overwritten
+// and neither the output values nor final flags depend on incoming NZCV.
+struct PollInputs {
+    unsigned live = 0;
+    bool independent = true;
+    bool full_flags = false;
+
+    void observe(const LocalAlu& local, const Armv4tArm& op) {
+        independent &= op.cond == 14 && op.op != A4_ADC && op.op != A4_SBC &&
+                       op.op != A4_RSC && op.shift != A4_RRX;
+        for (unsigned r : {op.rn, op.rm, op.rs})
+            if (r < 15 && local.regs[r].empty()) live |= 1u << r;
+        if (op.flags && (op.op == A4_CMP || op.op == A4_CMN || op.op == A4_ADD ||
+                         op.op == A4_SUB || op.op == A4_RSB)) full_flags = true;
+    }
+
+    bool invariant(const LocalAlu& local) const {
+        for (unsigned r = 0; r < 15; ++r)
+            if ((live & (1u << r)) && !local.regs[r].empty()) return false;
+        return independent && full_flags;
+    }
+};
+
 inline std::string alu_body(unsigned op, unsigned rd, unsigned rn, const std::string& rhs,
                      bool flags, const char* carry, unsigned bias = 8) {
     const auto dest = rd == A4_NONE ? "" : rd == 15 ? "uint32_t target = " : fmt("cpu->r[%u] = ", rd);
@@ -110,6 +140,11 @@ inline std::string handler(bool thumb, uint32_t opcode, const std::string& prefi
     std::string body;
     std::string result;
     bool needs_bus = false;
+    auto software_interrupt = [&](uint32_t number) {
+        // GBA keeps the PC implicit between branches. BIOS calls can read the return address.
+        body = fmt("    cpu->r[15] = pc + %u;\n    Armv4tBus bus = @full_bus(cpu);\n", thumb ? 2u : 4u);
+        result = fmt("@exit(cpu, armv4t_swi(cpu, &bus, %uu, pc))", number);
+    };
     if (!thumb) {
         const auto t = armv4t_arm(opcode);
         condition = t.cond;
@@ -127,6 +162,16 @@ inline std::string handler(bool thumb, uint32_t opcode, const std::string& prefi
                 result = "@exit(cpu, armv4t_arm_memory(cpu, &bus, " + operand + ", pc))";
             }
         }
+        if (t.op == A4_MCR || t.op == A4_MRC) {
+            needs_bus = true;
+            result = fmt("@exit(cpu, armv4t_coprocessor(cpu, &bus, (Armv4tArm){.op=%u,.rd=%u,.rn=%u,.rm=%u,"
+                         ".cp=%u,.opc1=%u,.opc2=%u}, pc))", unsigned(t.op), unsigned(t.rd), unsigned(t.rn),
+                         unsigned(t.rm), unsigned(t.cp), unsigned(t.opc1), unsigned(t.opc2));
+        }
+        if (t.op == A4_SWI) software_interrupt(t.imm);
+        if (t.op == A4_MRS || t.op == A4_MSR)
+            body = fmt("    armv4t_psr(cpu, (Armv4tArm){.op=%u,.imm=%uu,.rd=%u,.rm=%u,.saved=%u,.mask=%u});\n",
+                       unsigned(t.op), t.imm, unsigned(t.rd), unsigned(t.rm), unsigned(t.saved), unsigned(t.mask));
         if (t.op == A4_BX)
             body = "    armv4t_exchange(cpu, " + source_reg(t.rm, 8) + ");\n";
         if (t.op <= A4_MVN && !t.user && t.rm == A4_NONE) {
@@ -158,6 +203,7 @@ inline std::string handler(bool thumb, uint32_t opcode, const std::string& prefi
                          "(Armv4tThumb){.op=%u,.imm=%d,.list=%u,.rd=%u,.rn=%u,.rm=%u}, pc))",
                          unsigned(t.op), t.imm, unsigned(t.list), unsigned(t.rd), unsigned(t.rn), unsigned(t.rm));
         }
+        if (t.op == T4_SWI) software_interrupt(t.imm);
         if (t.op == T4_BX)
             body = "    armv4t_exchange(cpu, " + source_reg(t.rm, 4) + ");\n";
         if (t.op == T4_ADDRESS || t.op == T4_ADJUST_SP) {

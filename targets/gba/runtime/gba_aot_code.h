@@ -29,6 +29,77 @@ GBA_INLINE void gba_fetch_at(GbaBus *g, uint32_t pc, unsigned size)
     gba_advance(g, cycles);
 }
 
+/* Reserve a register-only span before the next device deadline. The emitter
+   splits at Game Pak burst boundaries. Failed reservations change no state. */
+GBA_INLINE int gba_cart_span(GbaBus *g, uint32_t pc, unsigned size, unsigned count, unsigned sequential) {
+    const uint32_t addr = pc + 2 * size;
+    const unsigned region = addr >> 24;
+    uint32_t end;
+    if (!(g->waitcnt & 0x4000)) {
+        const uint8_t *cost = g->cost[region][size >> 2];
+        unsigned seq = sequential && (addr & 0x1ffff);
+        end = g->now + cost[seq] + (count - 1) * cost[1];
+    } else {
+        unsigned duty = g->cost[region][0][1];
+        if (g->prefetch_mgba) return 0;
+        if (!g->prefetch_on || g->prefetch_head != addr) {
+            unsigned seq = sequential && (addr & 0x1ffff);
+            end = g->now + g->cost[region][size >> 2][seq] + (count - 1) * (size / 2) * duty;
+        } else {
+            /* The FIFO cannot grow during uninterrupted fetches. Unless it
+               saturates initially or still has a lead at the end, the last
+               halfword's arrival fixes both the clock and the empty FIFO. */
+            unsigned queued = g->prefetch_count;
+            unsigned elapsed = g->now - g->prefetch_at;
+            if (elapsed >= (8 - queued) * duty) return 0;
+            unsigned needed = count * (size / 2);
+            if (needed <= queued || (needed - queued) * duty < elapsed + count) return 0;
+            end = g->prefetch_at + (needed - queued) * duty;
+        }
+    }
+    if ((int32_t)(end - g->next) >= 0) return 0;
+    if (g->waitcnt & 0x4000) {
+        g->prefetch_on = 1;
+        g->prefetch_count = 0;
+        g->prefetch_at = end;
+        g->prefetch_head = addr + count * size;
+    }
+    g->now = end;
+    return 1;
+}
+
+GBA_SHARED int gba_rom_run(GbaBus *g, uint32_t pc, unsigned size, unsigned count)
+{
+    if (g->attention || !gba_cart_span(g, pc, size, count, g->sequential)) return 0;
+    g->last_fetch = pc + size * (count - 1);
+    g->sequential = 1;
+    return 1;
+}
+
+/* A taken Thumb branch refills two halfwords and leaves the FIFO empty.
+   With a sequential wait of at least two clocks the I/O read and load
+   interlock fit entirely inside the next fetch. Each lap then restores
+   this same pipeline state. DMA and IRQ handlers cannot change an IWRAM
+   flag before the next event. LCD status also stays constant. */
+GBA_SHARED unsigned gba_poll_cost(GbaBus *g, uint32_t pc, uint32_t port,
+                                  unsigned count, uint32_t *sample)
+{
+#ifdef GBA_TRACE
+    if (g->trace) return 0;
+#endif
+    /* With two-clock waits the first fetch after the load consumes a
+       buffered halfword in one clock. The following fetch pays it back. */
+    if (count < 3 || g->attention || !(g->waitcnt & 0x4000) || g->prefetch_mgba || g->credit ||
+        !g->prefetch_on || g->prefetch_head != pc + 4 || g->prefetch_count ||
+        g->prefetch_at != g->now || !g->sequential) return 0;
+    const uint8_t *cost = g->cost[pc >> 24][0];
+    if (cost[1] < 2 || (port & 1)) return 0;
+    if ((port >> 24) == 3) *sample = gba_load(g->iwram + (port & 0x7fff), 2);
+    else if (port == 0x04000004 || port == 0x04000006) *sample = gba_io_read(g, port, 2);
+    else return 0;
+    return cost[0] + (count + 1) * cost[1];
+}
+
 GBA_INLINE Armv4tExit gba_exit(Armv4tState *cpu, Armv4tExit result)
 {
     (void)cpu;

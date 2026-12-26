@@ -80,7 +80,7 @@ typedef struct {
        instruction cache again does: buffered stores, which later fetches
        drain, instruction fills, exceptions, mode or coprocessor changes. */
     uint32_t effects;
-    uint32_t unused_reads; /* keeps the layout recorded in shots */
+    uint32_t data_miss; /* absent D-cache tag plus one, zero if unknown */
     uint32_t replacement_random;
     Arm920tBufferedWrite writes[16];
     unsigned write_head, write_count;
@@ -156,6 +156,8 @@ typedef struct {
     unsigned cost;            /* clocks per instruction */
     uint64_t *interpreted;    /* instructions left to the interpreter */
     uint32_t pc;              /* out: address of the last instruction */
+    /* Return clocks until a side-effect-free port value can change. */
+    unsigned (*stable_read)(const S3c2400Bus *, uint32_t, uint32_t *);
 } Arm920tAot;
 
 /* Defined by the generated file of a recompiled build. Runs one or more

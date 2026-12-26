@@ -8,8 +8,14 @@ void gba_run_frame(GbaBus *g)
 {
     while (!(g->attention & GBA_VBLANK)) {
 #ifdef M0_GBA_AOT
-        if (!(g->attention & GBA_HALT)) gba_aot_run(g);
-        if (g->attention & GBA_VBLANK) break;
+        /* Waking and fetching belong to one step. If the wake delay
+           crossed VBlank, finish that step before yielding the frame. */
+        if (g->halted && !gba_wake(g)) continue;
+        if (!(g->attention & GBA_VBLANK)) {
+            gba_aot_run(g);
+            if (g->attention & GBA_VBLANK) break;
+            if (g->halted) continue;
+        }
 #endif
         gba_step(g);
     }

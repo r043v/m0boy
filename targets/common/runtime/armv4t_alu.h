@@ -2,6 +2,12 @@
 #define M0_ARMV4T_ALU_H
 #include "armv4t_arm.h"
 
+/* AOT operands are constants. Fold arithmetic and shifts in the caller
+   independently of the size of the bus and device implementations. */
+#ifndef M0_ARMV4T_FOLD
+#define M0_ARMV4T_FOLD static inline
+#endif
+
 #define A4_N UINT32_C(0x80000000)
 #define A4_Z UINT32_C(0x40000000)
 #define A4_C UINT32_C(0x20000000)
@@ -34,7 +40,7 @@ static inline uint32_t armv4t_nz(uint32_t x)
 }
 
 /* Decoder normalizes immediate zero. Register counts use the low byte. */
-static inline Armv4tShift armv4t_shift(uint32_t x, unsigned type, unsigned count, uint32_t psr)
+M0_ARMV4T_FOLD Armv4tShift armv4t_shift(uint32_t x, unsigned type, unsigned count, uint32_t psr)
 {
     Armv4tShift r = { x, psr & A4_C };
     unsigned n = count & 255;
@@ -67,7 +73,7 @@ static inline Armv4tShift armv4t_shift(uint32_t x, unsigned type, unsigned count
     return r;
 }
 
-static inline Armv4tResult armv4t_sum(uint32_t a, uint32_t b, unsigned carry)
+M0_ARMV4T_FOLD Armv4tResult armv4t_sum(uint32_t a, uint32_t b, unsigned carry)
 {
     uint64_t wide = (uint64_t)a + b + carry;
     uint32_t x = (uint32_t)wide;
@@ -78,7 +84,7 @@ static inline Armv4tResult armv4t_sum(uint32_t a, uint32_t b, unsigned carry)
 }
 
 /* For data-processing operations only. The caller handles S, tests and PC writes. */
-static inline Armv4tResult armv4t_alu(Armv4tArmOp op, uint32_t a, Armv4tShift rhs, uint32_t psr)
+M0_ARMV4T_FOLD Armv4tResult armv4t_alu(Armv4tArmOp op, uint32_t a, Armv4tShift rhs, uint32_t psr)
 {
     uint32_t b = rhs.value, x;
     unsigned carry = !!(psr & A4_C);

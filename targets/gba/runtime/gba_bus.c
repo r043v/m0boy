@@ -887,7 +887,7 @@ Armv4tExit gba_fetched(GbaBus *g, uint32_t pc, unsigned size)
     return result;
 }
 
-Armv4tExit gba_step(GbaBus *g)
+int gba_wake(GbaBus *g)
 {
     if (g->halted) {
         /* A stopped console only hears the keypad, the link and the cartridge. */
@@ -895,13 +895,19 @@ Armv4tExit gba_step(GbaBus *g)
             g->halted |= 4;
             uint32_t left = g->next - g->now;
             gba_advance(g, left ? left : 1);
-            return A4_NEXT;
+            return 0;
         }
         /* The clock of the processor comes back, later if it had stopped. */
         gba_advance(g, g->halted & 4 ? 4 : 2);
         g->halted = 0;
         g->attention &= ~(unsigned)GBA_HALT;
     }
+    return 1;
+}
+
+Armv4tExit gba_step(GbaBus *g)
+{
+    if (g->halted && !gba_wake(g)) return A4_NEXT;
     Armv4tState *cpu = &g->cpu;
     uint32_t pc = cpu->r[15];
     unsigned size = cpu->cpsr & A4_T ? 2 : 4;

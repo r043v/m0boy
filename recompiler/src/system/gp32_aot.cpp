@@ -282,6 +282,11 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
     for (size_t i = 0; i < n; ++i) words += fmt("%s0x%xu", i ? ", " : "", code.at(addresses[first + i]));
     auto out = fmt("        if (run_ready(cpu, run, &near, 0x%08xu, (const uint%u_t[]){", start, width * 8) + words +
                fmt("}, %zu, %zu)) {\n", n * width, n);
+    // A register-only back edge cannot change the line or raise an IRQ.
+    // Re-enter the arithmetic directly until the scheduler needs control.
+    uint32_t back;
+    const bool loop = direct_target(mode, last, code.at(last), back) && back == start;
+    if (loop) out += fmt("        repeat_%08x: ;\n", start);
     armv4t::LocalAlu local;
     for (size_t i = 0; i < n; ++i) {
         const auto pc = addresses[first + i];
@@ -292,6 +297,14 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
             const auto label = targets.find(pc);
             out += fmt("            const bool taken = armv4t_pass(%u, %s);\n", cond, local.status().c_str());
             out += local.spill(last + width);
+            if (loop) {
+                out += fmt(R"(            if (taken && run->left > %zu && (uint64_t)run->cost * %zu <= *run->budget) {
+                run->left -= %zu;
+                *run->budget -= run->cost * %zu;
+                goto repeat_%08x;
+            }
+)", n, n, n, n, start);
+            }
             out += fmt("            if (taken) {\n                cpu->r[15] = 0x%08xu;\n                goto %s;\n            }\n",
                        target, label == targets.end() ? "jumped" : label->second.c_str());
             return out + fmt("            goto after_%08x;\n        }\n", last);
@@ -301,6 +314,129 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
         out += local.emit(op, pc);
     }
     return out + local.spill(last + width) + fmt("            goto after_%08x;\n        }\n", last);
+}
+
+// A pair of guarded loads, e.g. a software timeout followed by an LCD
+// counter. Only skip whole laps whose two branches have proven outcomes.
+std::string paired_poll(const Instructions& code, uint32_t pc) {
+    uint32_t words[6], target;
+    std::string check;
+    LocalAlu local;
+    PollInputs inputs;
+    std::string body;
+    for (unsigned i = 0; i < 6; ++i) {
+        const auto at = pc + i * 4;
+        if (!code.count(at)) return {};
+        const auto word = words[i] = code.at(at);
+        auto op = armv4t_arm(word);
+        if (i % 3 == 0) {
+            if ((word & 0xfff00fff) != 0xe5900000 || op.rd >= 15 || op.rn >= 15) return {};
+            inputs.live |= 1u << op.rn;
+            local.regs[op.rd] = i ? "second" : "first";
+        } else if (i % 3 == 1) {
+            if (op.op != A4_CMP || !op.flags || op.rd != A4_NONE) return {};
+            inputs.observe(local, op);
+            body += local.emit(op, at);
+        } else {
+            if (op.op != A4_B || op.cond >= 14 || !direct_target(ARM, at, word, target) ||
+                (i == 5 && target != pc)) return {};
+            body += fmt("            bool pass%u = armv4t_pass(%u, %s);\n",
+                        i, unsigned(op.cond), local.status().c_str());
+        }
+    }
+    if (!inputs.invariant(local)) return {};
+    for (unsigned i = 0; i < 6;) {
+        const unsigned offset = (pc + 4 * i) & 31;
+        std::string data = fmt("0x%xu", words[i++]);
+        unsigned bytes = 4;
+        while (i < 6 && offset + bytes < 32) {
+            data += fmt(",0x%xu", words[i++]);
+            bytes += 4;
+        }
+        check += fmt(" && !memcmp(%s + %u, (const uint32_t[]){%s}, %u)",
+                     check.empty() ? "near.bytes" : "next_line", offset, data.c_str(), bytes);
+    }
+    std::string out = "        {\n";
+    if ((pc & 31) + 24 > 32)
+        out += fmt("        const uint8_t *next_line = near_line(cpu, 0x%xu);\n", pc+20);
+    else out += "        const uint8_t *next_line = near.bytes;\n";
+    out += "        if (near.bytes && near.effects == cpu->effects && next_line" + check + ") {\n";
+    out += fmt(R"(            uint32_t first = 0, second = 0;
+            unsigned span = poll_clocks(cpu, run, cpu->r[%u], &first);
+            unsigned other = poll_clocks(cpu, run, cpu->r[%u], &second);
+            if (span > other) span = other;
+)", unsigned(armv4t_arm(words[0]).rn), unsigned(armv4t_arm(words[3]).rn));
+    return out + body + R"(            if (span && !pass2 && pass5) {
+                uint64_t clocks = span < *run->budget ? span : *run->budget;
+                uint64_t laps = clocks / (6ull * run->cost);
+                if (laps > (run->left - 1) / 6) laps = (run->left - 1) / 6;
+                if (laps) {
+)" + local.spill(pc) + R"(                    run->left -= laps * 6;
+                    *run->budget -= (unsigned)(laps * 6 * run->cost);
+                }
+            }
+        }
+        }
+)";
+}
+
+// Lower LDR [Rn], register operations and a back edge to a native loop.
+// A write to the base would invalidate the invariant port address.
+std::string poll_loop(const Instructions& code, const std::vector<uint32_t>& addresses,
+                      size_t first, const std::set<uint32_t>* hot) {
+    const auto pc = addresses[first], word = code.at(pc);
+    if ((word & 0xfff00fff) != 0xe5900000) return {};
+    const auto load = armv4t_arm(word);
+    if (load.rd >= 15 || load.rn >= 15 || load.rd == load.rn) return {};
+    LocalAlu local;
+    local.regs[load.rd] = "sample";
+    PollInputs inputs;
+    std::string body, words = fmt("0x%xu", word);
+    for (size_t i = first + 1; i < addresses.size(); ++i) {
+        const auto at = addresses[i];
+        if (at != pc + 4 * (i - first) || at / 32 != pc / 32 || (hot && !hot->count(at))) break;
+        const auto opcode = code.at(at);
+        words += fmt(", 0x%xu", opcode);
+        uint32_t target;
+        if (direct_target(ARM, at, opcode, target)) {
+            const auto branch = armv4t_arm(opcode);
+            if (target != pc || branch.op != A4_B || branch.cond >= 14) break;
+            const unsigned n = unsigned(i - first + 1);
+            std::string skip;
+            if (inputs.invariant(local))
+                skip = fmt(R"(                // The last load may precede the edge by just one clock.
+                uint64_t extra = (span - 1) / cost;
+                if (extra > *run->budget / cost) extra = *run->budget / cost;
+                if (extra > (run->left - 1) / %u) extra = (run->left - 1) / %u;
+                run->left -= extra * %u;
+                *run->budget -= (unsigned)(extra * cost);
+                goto near_%08x;
+)", n, n, n, pc);
+            return fmt(R"(
+        if (near.bytes && near.effects == cpu->effects &&
+            !memcmp(near.bytes + %u, (const uint32_t[]){%s}, %u)) {
+            uint32_t sample;
+            unsigned span = poll_clocks(cpu, run, cpu->r[%u], &sample);
+            uint64_t cost = (uint64_t)run->cost * %u;
+            while (span && run->left > %u && cost <= *run->budget) {
+)", pc & 31, words.c_str(), n * 4, unsigned(load.rn), n, n) + body +
+                   fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(branch.cond), local.status().c_str()) +
+                   local.spill(at + 4) + fmt(R"(                run->left -= %u;
+                *run->budget -= (unsigned)cost;
+                if (!repeat) goto jumped;
+                cpu->r[15] = 0x%08xu;
+                if (span <= cost) goto near_%08x;
+                span -= (unsigned)cost;
+%s            }
+        }
+)", n, pc, pc, skip.c_str());
+        }
+        Armv4tArm op;
+        if (!LocalAlu::decode(false, opcode, op) || op.rd == load.rn) break;
+        inputs.observe(local, op);
+        body += local.emit(op, at);
+    }
+    return {};
 }
 
 std::string generate_part(const Instructions code[2], const PageList& pages, bool compact,
@@ -374,7 +510,16 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
                 // The fetch of the first instruction stands for the whole run.
                 const size_t n = runs && index >= run_end ? local_length(code[mode], mode, addresses, index, hot) : 0;
                 const char* fetch = near.count(address) ? "REFETCH" : "FETCH";
-                if (n > 1) {
+                auto poll = runs && mode == ARM && near.count(address)
+                    ? poll_loop(code[mode], addresses, index, hot) : std::string{};
+                if (poll.empty() && runs && mode == ARM && near.count(address) &&
+                    (opcode & 0xfff00fff) == 0xe5900000)
+                    poll = paired_poll(code[mode], address);
+                if (!poll.empty()) {
+                    out += fmt("        REFETCH(0x%08xu, 0x%xu, 4, false);\n", address, opcode) + poll;
+                    out += fmt("        EXECUTE(0x%08xu, 4, arm_%x(cpu, 0x%08xu), false, jumped);\n",
+                               address, opcode, address);
+                } else if (n > 1) {
                     run_end = index + n;
                     after.insert(addresses[run_end - 1]);
                     out += fmt("        %s(0x%08xu, 0x%xu, %u, %s);\n", fetch, address, opcode, width, thumb);

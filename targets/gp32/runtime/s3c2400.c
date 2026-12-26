@@ -240,6 +240,20 @@ static inline uint32_t pin_levels(const S3c2400 *s, uint32_t aligned, uint32_t r
     return result;
 }
 
+/* Pending clocks can span many lines. A poll can reuse this value up
+   to the next line, subject also to the earlier device deadline. */
+static unsigned lcd_counter(const S3c2400 *s, uint32_t *value)
+{
+    *value = s->lcd[0] & 0x3ffffu;
+    if (!(*value & 1u)) return UINT32_MAX;
+    unsigned last = (s->lcd[1] >> 14) & 1023u;
+    unsigned ticks = s->line_ticks + s->granted_clocks - s->idle_budget;
+    unsigned period = lcd_line_period(s);
+    unsigned line = s->line + ticks / period;
+    if (line <= last) *value |= (last - line) << 18;
+    return period - ticks % period;
+}
+
 static bool mmio_read(void *context, uint32_t address, uint8_t width,
                       bool side_effects, uint32_t *value)
 {
@@ -259,15 +273,7 @@ static bool mmio_read(void *context, uint32_t address, uint8_t width,
         result |= 1u << 20;
     switch (aligned) {
     case LCD:
-        result &= 0x3ffffu;
-        if (result & 1u) {
-            unsigned line = s->line, last = (s->lcd[1] >> 14) & 1023u;
-            unsigned ticks = s->line_ticks + s->granted_clocks - s->idle_budget;
-            for (unsigned period = lcd_line_period(s); ticks >= period; ++line)
-                ticks -= period;
-            if (line <= last)
-                result |= (last - line) << 18;
-        }
+        lcd_counter(s, &result);
         break;
     case LCD + 0x10:
         if (s->lcd[0] & 1u) {
@@ -831,33 +837,6 @@ static uint32_t lcd_word(const S3c2400Bus *bus, const LcdLine *line, unsigned wo
     return data;
 }
 
-static void lcd_scanline(const S3c2400 *s, unsigned y, uint32_t *pixels)
-{
-    for (unsigned x = 0; x < GP32_LCD_WIDTH; ++x)
-        pixels[x] = 0xff000000u;
-
-    LcdLine line = lcd_line(s->lcd, y);
-    uint32_t data = 0;
-    for (unsigned x = 0; x < line.count; ++x) {
-        unsigned offset = x * line.bits;
-        if (!(offset & 31u) && !line.solid) {
-            data = lcd_word(&s->bus, &line, offset / 32);
-            uint32_t swapped = 0;
-            for (unsigned i = 0; i < 4; ++i)
-                swapped |= ((data >> ((i ^ line.lanes) * 8)) & 255u) << (i * 8);
-            data = swapped;
-        }
-        unsigned shift = 32 - line.bits - (offset & 31u);
-        uint32_t pixel = (data >> shift) & ((1u << line.bits) - 1);
-        if (line.solid) {
-            pixel = s->lcd[20] & 0xffffu;
-        } else if (line.bits != 16) {
-            pixel = s->palette[pixel];
-        }
-        pixels[x] = color(pixel);
-    }
-}
-
 /* Copy a whole row from SDRAM when nobody observes the LCD reads. */
 static bool lcd_copy(const S3c2400Bus *bus, const LcdLine *line, uint32_t *words, unsigned count)
 {
@@ -878,6 +857,51 @@ static bool lcd_copy(const S3c2400Bus *bus, const LcdLine *line, uint32_t *words
     words[count - 1] = 0;
     memcpy(words, GP32_RAM_SHOWN(bus->ram, offset), halves * 2);
     return true;
+}
+
+static void lcd_scanline(const S3c2400 *s, unsigned y, uint32_t *pixels)
+{
+    LcdLine line = lcd_line(s->lcd, y);
+    for (unsigned x = line.count; x < GP32_LCD_WIDTH; ++x)
+        pixels[x] = 0xff000000u;
+
+    // Unobserved SDRAM rows can use one copy and a fixed pixel format.
+    // lcd_copy only succeeds on little-endian hosts.
+    uint32_t words[(GP32_LCD_WIDTH + 1) / 2];
+    if (!line.solid && (line.bits == 8 || line.bits == 16) &&
+        lcd_copy(&s->bus, &line, words, (line.count * line.bits + 31) / 32)) {
+        const uint8_t *bytes = (const uint8_t *)words;
+        unsigned lane = 3 ^ line.lanes;
+        if (line.bits == 8) {
+            for (unsigned x = 0; x < line.count; ++x)
+                pixels[x] = color(s->palette[bytes[x ^ lane]]);
+        } else {
+            for (unsigned x = 0; x < line.count; ++x) {
+                unsigned high = (2 * x) ^ lane;
+                pixels[x] = color((unsigned)bytes[high] << 8 | bytes[high ^ 1]);
+            }
+        }
+        return;
+    }
+    uint32_t data = 0;
+    for (unsigned x = 0; x < line.count; ++x) {
+        unsigned offset = x * line.bits;
+        if (!(offset & 31u) && !line.solid) {
+            data = lcd_word(&s->bus, &line, offset / 32);
+            uint32_t swapped = 0;
+            for (unsigned i = 0; i < 4; ++i)
+                swapped |= ((data >> ((i ^ line.lanes) * 8)) & 255u) << (i * 8);
+            data = swapped;
+        }
+        unsigned shift = 32 - line.bits - (offset & 31u);
+        uint32_t pixel = (data >> shift) & ((1u << line.bits) - 1);
+        if (line.solid) {
+            pixel = s->lcd[20] & 0xffffu;
+        } else if (line.bits != 16) {
+            pixel = s->palette[pixel];
+        }
+        pixels[x] = color(pixel);
+    }
 }
 
 static void lcd_capture_line(S3c2400 *s, unsigned y)
@@ -1529,6 +1553,14 @@ Arm920tStep s3c2400_step_batched(S3c2400 *s)
     return result;
 }
 
+#ifdef M0_GP32_AOT
+static unsigned stable_read(const S3c2400Bus *bus, uint32_t pa, uint32_t *value)
+{
+    if (pa != LCD || bus->mmio.read != mmio_read) return 0;
+    return lcd_counter(bus->mmio.context, value);
+}
+#endif
+
 GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
 {
 #ifdef M0_GP32_AOT
@@ -1544,7 +1576,7 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
         Arm920tStep result;
 #ifdef M0_GP32_AOT
         if (!observed && cost) {
-            Arm920tAot run = {.left = steps, .budget = &s->idle_budget, .cost = cost,
+            Arm920tAot run = {.stable_read = stable_read, .left = steps, .budget = &s->idle_budget, .cost = cost,
                               .interpreted = &s->interpreted_steps, .pc = s->cpu.r[15]};
             result = arm920t_aot_run(&s->cpu, &run);
             s->steps += steps - run.left;

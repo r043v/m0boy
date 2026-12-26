@@ -243,6 +243,33 @@ static inline bool run_ready(const Arm920t *cpu, Arm920tAot *run, const Near *ne
     return true;
 }
 
+/* Only reuse a translation already validated by a normal word load.
+   No TLB walk, cache fill, write drain or abort may be elided. */
+static inline unsigned poll_clocks(Arm920t *cpu, Arm920tAot *run, uint32_t va, uint32_t *value)
+{
+    if (!run->stable_read || (va & 3) || cpu->write_count || (cpu->control & 128)) return 0;
+    uint32_t mva = modified_address(cpu, va);
+    const Arm920tReadPage *page = &cpu->read_pages[1][read_slot(1, mva)];
+    if (page->page != (mva & ~0x3ffu) ||
+        page->generation != cpu->tlb_generation || page->control != cpu->control ||
+        page->domains != cpu->domains || page->user != ((cpu->cpsr & 31) == USER)) return 0;
+    if (!page->uncached) {
+        const Arm920tCacheLine *line = &cpu->cache[1]
+            .lines[(mva >> 5) & 7][cpu->way_hint[1][(mva >> 5) & 1023]];
+        if (!line->valid || line->tag != (mva & ~31u)) return 0;
+        *value = line->words[(mva >> 2) & 7];
+        return UINT32_MAX;
+    }
+    uint32_t pa = page->physical | (mva & 0x3ffu);
+    const S3c2400Bus *bus = cpu->config.bus;
+    uint32_t offset = pa - S3C2400_SDRAM_BASE;
+    if (offset < S3C2400_BANK_SIZE && (size_t)offset + 4 <= bus->ram_size && bus->ram) {
+        *value = gp32_load(GP32_RAM(bus->ram, offset), 4);
+        return UINT32_MAX;
+    }
+    return run->stable_read(bus, pa, value);
+}
+
 /* A fetch near_line() could not answer. AGAIN: the word is the expected one. */
 static NOINLINE Arm920tStep fetch_slow(Arm920t *cpu, Arm920tAot *run, uint32_t at,
                                        uint32_t expected, unsigned width)

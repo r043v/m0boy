@@ -269,6 +269,22 @@ static void cache_test(void)
     instruction(&cpu);
     CHECK(!events.last_access.cache_hit && events.last_access.buffered);
     CHECK(peek(&bus, ram_base + 0x20) == 0xe3a06001);
+    /* A store miss may be reused, but the next load installs the line.
+       The following store must hit and leave RAM unchanged. */
+    snapshot = cpu;
+    cpu.r[15] = 16;
+    instruction(&cpu);
+    CHECK(!events.last_access.cache_hit && events.last_access.buffered);
+    cpu.r[2] = cpu.r[3];
+    cpu.r[15] = 0;
+    instruction(&cpu);
+    CHECK(cpu.r[4] == 0xe3a06002 && !events.last_access.cache_hit);
+    cpu.r[5] = 42;
+    instruction(&cpu);
+    CHECK(events.last_access.cache_hit && !events.last_access.buffered);
+    CHECK(peek(&bus, ram_base + 0x20) == 0xe3a06002);
+    cpu = snapshot;
+    put(ram, 0x20, 4, 0xe3a06001);
     cpu.r[15] = cpu.r[3];
     instruction(&cpu);
     CHECK(cpu.r[6] == 1 && events.last_access.cache_hit);
