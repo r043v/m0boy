@@ -1070,6 +1070,7 @@ void saturn_vdp1_execute(Saturn *s)
 typedef struct {
     int on, bitmap, big_char, ncolors_mode;   // ncolors_mode: 0 16c, 1 256c, 2 2048c, 3 RGB555, 4 RGB888
     int one_word, no_flip;
+    int repeat; unsigned repeat_name;         // a dot outside a rotating plane: the one-word name that stands for all
     unsigned supp;                            // PNCNn supplement bits
     unsigned plane_w, plane_h;                // in pages (1 or 2)
     unsigned plane_cols, plane_addr[16];
@@ -1251,8 +1252,8 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
     int pn_ok = b->cp_access;
     if (pn_ok && !(b->pattern_banks & (1u << (pn_addr >> 17)))) return 0;
     unsigned charnum, vflip, hflip;
-    if (b->one_word) {
-        const unsigned w = pn_ok ? r16(vr, pn_addr) : 0, sup_char = b->supp & 31, sup_pal = (b->supp >> 5) & 7;
+    if (b->one_word || b->repeat) {
+        const unsigned w = b->repeat ? b->repeat_name : pn_ok ? r16(vr, pn_addr) : 0, sup_char = b->supp & 31, sup_pal = (b->supp >> 5) & 7;
         const unsigned base = b->no_flip ? w & 0xfff : w & 0x3ff;
         hflip = b->no_flip ? 0 : (w >> 10) & 1; vflip = b->no_flip ? 0 : (w >> 11) & 1;
         const unsigned upper = sup_char & (b->big_char
@@ -1312,6 +1313,7 @@ static void rotation_setup(const Saturn *s, Rotation *r, unsigned sel)
     const unsigned size = reg(s, 0x3a) >> (8 + 4 * sel);
     const unsigned offset = (reg(s, 0x3e) >> (4 * sel)) & 7;
     r->over = (size >> 2) & 3;
+    b->repeat_name = reg(s, 0xb8 + 2 * sel);
     b->prio = reg(s, 0xfc) & 7;
     b->caos = reg(s, 0xe6) & 7;
     b->transp_off = (reg(s, 0x20) >> 12) & 1;
@@ -1367,10 +1369,16 @@ static int rotation_pixel(const Saturn *s, const Rotation *r, unsigned x, unsign
         point[i] = (unsigned)((((base * r->scale[i]) >> 16) + r->pivot[i]) >> 10);
     }
     const Bg *b = &r->bg;
+    Bg repeated;
     if (r->over) {
         const unsigned w = r->over == 3 ? 512 : b->bitmap ? b->bm_w : 2048 * b->plane_w;
         const unsigned h = r->over == 3 ? 512 : b->bitmap ? b->bm_h : 2048 * b->plane_h;
-        if (point[0] >= w || point[1] >= h) return 0;
+        if (point[0] >= w || point[1] >= h) {
+            if (r->over != 1 || b->bitmap) return 0;
+            repeated = *b;   /* screen-over process 1: the character of OVPNRA / OVPNRB all around the plane */
+            repeated.repeat = 1;
+            b = &repeated;
+        }
     }
     return bg_pixel(s, b, point[0], point[1], color);
 }
