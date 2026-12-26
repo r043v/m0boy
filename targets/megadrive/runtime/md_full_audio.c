@@ -239,6 +239,24 @@ static inline void z80_save(z80_t *z, uint16_t addr, uint8_t value) {
 #include "z80_ops.h"
 #include "z80_fast.h"
 
+static void z80_note(MdFull *m) {
+    z80_t *z = &m->sound_cpu;
+    z80_decoded_t d;
+    if (z->pc >= 0x2000u || !z80_decode(z, &d) || d.length > 4 || z->pc + d.length > 0x2000u) return;
+    uint32_t h = z->pc;
+    for (unsigned k = 0; k < d.length; k++) h = (h ^ m->zram[z->pc + k]) * 0x01000193u;
+    for (unsigned probe = 0; probe < 64; probe++) {
+        struct MdZ80Seen *e = &m->z80_seen[(h + probe) % MD_Z80_SEEN];
+        if (!e->length) {
+            e->pc = z->pc;
+            e->length = (uint8_t)d.length;
+            memcpy(e->bytes, m->zram + z->pc, d.length);
+            return;
+        }
+        if (e->pc == z->pc && e->length == d.length && !memcmp(e->bytes, m->zram + z->pc, d.length)) return;
+    }
+}
+
 static void z80_run(MdFull *m, uint64_t until) {
     z80_t *z = &m->sound_cpu;
 #if defined(MD_PERF)
@@ -265,6 +283,19 @@ static void z80_run(MdFull *m, uint64_t until) {
     if (!traced && !md_trace_z80_observed(m))
         while (z->cycles < target && !z->fault) {
             z->irq = at >= VINT_MASTER + irq_off && at < VINT_MASTER + VINT_LENGTH;
+            if (m->z80_native && !(z->nmi | z->halted | z->ei_delay) && !(z->irq && z->iff1)) {
+                /* translated code, up to the run's end or the next /INT edge */
+                const uint32_t edge = z->irq ? VINT_MASTER + VINT_LENGTH : VINT_MASTER + irq_off;
+                uint64_t stop = z->cycles + ((at < edge ? edge - at : FRAME_MASTER - at + edge) + 14u) / 15u;
+                if (stop > target) stop = target;
+                const uint64_t before = z->cycles;
+                m->z80_native(z, m->zram, stop);
+                if (z->cycles != before) {
+                    at = (uint32_t)((at + (z->cycles - before) * 15u) % FRAME_MASTER);
+                    continue;
+                }
+            }
+            if (__builtin_expect(m->z80_seen != NULL, 0)) z80_note(m);
             const uint16_t from = z->pc;
             at += z80_step_fast(z) * 15u;
             if (at >= FRAME_MASTER) at -= FRAME_MASTER;
@@ -287,6 +318,7 @@ static void z80_run(MdFull *m, uint64_t until) {
         GensStep gs; const int gens = gens_pre(z, &gs);
         { static int zt = -1; if (zt < 0) zt = getenv("DP_MD_ZTRACE") ? atoi(getenv("DP_MD_ZTRACE")) : 0;   /* diagnostic: Z80 instruction trace of one frame */
           if (zt && m->frames == (unsigned)zt) fprintf(stderr, "ZT %llu %04x hl=%04x de=%04x bc=%04x\n", (unsigned long long)(z->cycles - (uint64_t)m->frames * 59736u), (unsigned)z->pc, (unsigned)z->hl, (unsigned)z->de, (unsigned)z->bc); }
+        if (__builtin_expect(m->z80_seen != NULL, 0)) z80_note(m);
         md_trace_z80_begin(m, z); { const unsigned spent = z80_step(z); md_trace_z80_end(m); at += spent * 15u; }
         if (taken) m->z80_int_latch = 0;
         if (gens) { const int32_t t = (int32_t)at + gens_post(z, &gs); at = (uint32_t)(t < 0 ? t + (int32_t)FRAME_MASTER : t); }

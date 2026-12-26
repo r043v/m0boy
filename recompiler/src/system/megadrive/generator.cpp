@@ -2,6 +2,7 @@
 #include "m0boy/console_project.h"
 #include "m0boy/sweep.h"
 #include "../../cpu/m68k/emitter.h"
+#include "m0boy/cpu/z80/ram_code.h"
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -71,6 +72,8 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         copy_template(tpl / "runtime/md_video_asm.S", src / "md_video_asm.S");
     for (const char *n : {"z80.h", "z80.c", "z80_ops.h", "z80_fast.h"})
         copy_template(o.targets_dir / "sg1000/runtime" / n, src / n);
+    for (const char *n : {"z80_ram.h", "z80_region.h", "m0_idle.h"})
+        copy_template(o.targets_dir / "common/runtime" / n, src / n);
     if (pc) {
         copy_template(tpl / "platform/md_full_pc.c", src / "md_full_pc.c");
         /* the harness's --explore player */
@@ -84,12 +87,27 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     }
     std::set<uint32_t> covered;
     covered.insert(be32(rom, 4));
+    /* "z80 ADDR BYTES": instructions the sound Z80 ran from its RAM */
+    std::vector<z80tr::RamInstruction> sound;
+    std::set<std::string> sound_lines;
     for (const auto &path : o.coverage) {
         std::ifstream f(path);
         if (!f) throw std::runtime_error("Cannot read Mega Drive coverage: " + path.string());
         std::string line;
         while (std::getline(f, line)) {
             if (line.empty() || line[0] == '#') continue;
+            if (line.rfind("z80 ", 0) == 0) {
+                if (!sound_lines.insert(line).second) continue;
+                unsigned address = 0;
+                char text[9] = {};
+                if (std::sscanf(line.c_str(), "z80 %4x %8s", &address, text) != 2 || address >= 0x2000u)
+                    throw std::runtime_error("Invalid Z80 record in " + path.string());
+                z80tr::RamInstruction in{static_cast<uint16_t>(address), {}};
+                for (const char *p = text; p[0] && p[1]; p += 2)
+                    in.bytes.push_back(static_cast<uint8_t>(std::stoul(std::string(p, 2), nullptr, 16)));
+                sound.push_back(std::move(in));
+                continue;
+            }
             size_t used = 0;
             const uint32_t pc = static_cast<uint32_t>(std::stoul(line, &used, 16));
             if (used != line.size() || (pc & 1u) || pc + 1u >= rom.size())
@@ -121,6 +139,10 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     m68k::EmitStats stats;
     const std::string code = m68k::emit_m68k(rom, covered, stats);
     write(src / "md_full_code.c", code);
+    z80tr::EmitStats z80_stats;
+    write(src / "md_full_z80.c", z80tr::emit_ram_code(sound, 0x2000, "z80_ram.h", z80_stats));
+    if (z80_stats.compiled)
+        std::printf("megadrive: %zu Z80 instructions in %zu regions\n", z80_stats.compiled, z80_stats.regions);
     std::printf("megadrive: %zu instructions in %zu regions, %zu idle loops%s\n",
                 stats.compiled, stats.regions, stats.idle_loops,
                 o.sweep ? ", the ROM's JSR/JMP targets swept" : "");
@@ -156,14 +178,14 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
             "set(CMAKE_C_STANDARD 11)\nfind_package(PkgConfig REQUIRED)\n"
             "pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)\n"
             "add_executable(md_pc src/md_full_pc.c src/pc_frontend.c src/md_full_code.c src/md_full_cpu.c "
-            "src/md_full_bus.c src/md_full_video.c src/md_full_audio.c src/md_ym2612.c src/z80.c " + std::string(external ? "src/md_rom_ext.c" : "src/md_rom.c") + ")\n"
+            "src/md_full_bus.c src/md_full_video.c src/md_full_audio.c src/md_ym2612.c src/md_full_z80.c src/z80.c " + std::string(external ? "src/md_rom_ext.c" : "src/md_rom.c") + ")\n"
             + std::string(external ? "target_compile_definitions(md_pc PRIVATE MD_ROM_EXTERNAL=1)\n" : "") +
             "target_compile_options(md_pc PRIVATE -O3)\n"
             "target_link_libraries(md_pc PRIVATE PkgConfig::SDL2 m)\n");
         {
             project::PcProgram prog; prog.exe = "md_pc";
             prog.sources = {"src/md_full_pc.c", "src/pc_frontend.c", "src/md_full_code.c", "src/md_full_cpu.c", "src/md_full_bus.c",
-                            "src/md_full_video.c", "src/md_full_audio.c", "src/md_ym2612.c", "src/z80.c", external ? "src/md_rom_ext.c" : "src/md_rom.c"};
+                            "src/md_full_video.c", "src/md_full_audio.c", "src/md_ym2612.c", "src/md_full_z80.c", "src/z80.c", external ? "src/md_rom_ext.c" : "src/md_rom.c"};
             if (external) prog.defines = {"MD_ROM_EXTERNAL=1"};
             prog.includes = {}; prog.olevel = "3";
             project::write_manifest(o.output, {prog});

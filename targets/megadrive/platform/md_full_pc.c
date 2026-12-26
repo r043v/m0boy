@@ -88,6 +88,13 @@ static int save_coverage(const char *path, const MdFull *m) {
     if (!f) { perror(path); return 0; }
     for (uint32_t pc = 0; pc < md_rom_size; pc += 2)
         if (m->coverage[pc >> 3] & (1u << (pc & 7u))) fprintf(f, "%06x\n", pc);
+    for (uint32_t i = 0; m->z80_seen && i < MD_Z80_SEEN; i++) {
+        const struct MdZ80Seen *e = &m->z80_seen[i];
+        if (!e->length) continue;
+        fprintf(f, "z80 %04x ", e->pc);
+        for (unsigned k = 0; k < e->length; k++) fprintf(f, "%02x", e->bytes[k]);
+        fputc('\n', f);
+    }
     return fclose(f) == 0;
 }
 /* --explore frames (m0_explore.h through m0_explore_host.h): the
@@ -190,8 +197,10 @@ int main(int argc, char **argv) {
     if (coverage) {
         m->coverage_bytes = (md_rom_size + 7u) / 8u;
         m->coverage = calloc(m->coverage_bytes, 1);
-        if (!m->coverage) { free(m); free(pixels); free(events); return 1; }
+        m->z80_seen = calloc(MD_Z80_SEEN, sizeof *m->z80_seen);
+        if (!m->coverage || !m->z80_seen) { free(m); free(pixels); free(events); return 1; }
     }
+    if (!interp && !coverage) m->z80_native = z80_ram_run;
     FILE *ym_file = NULL;
     if (ym_path) {
         ym_file = fopen(ym_path, "w");
@@ -336,6 +345,6 @@ int main(int argc, char **argv) {
     pc_frontend_close(&pc);
     if (!limit) SDL_Quit();
     const int failed = !okay || m->fault;
-    free(m->coverage); free(m); free(pixels); free(events);
+    free(m->coverage); free(m->z80_seen); free(m); free(pixels); free(events);
     return failed ? 1 : 0;
 }

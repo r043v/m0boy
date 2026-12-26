@@ -10,6 +10,12 @@
 #include "../../m68k/runtime/m68k_cpu.h"
 #endif
 
+/* The profile of the sound Z80: one instruction executed from its RAM
+ * (length 0: empty slot of the hash table). */
+#define MD_Z80_SEEN 65536u
+struct MdZ80Seen { uint16_t pc; uint8_t length, bytes[4]; };
+void z80_ram_run(z80_t *cpu, uint8_t *ram, uint64_t stop); /* md_full_z80.c, generated */
+
 typedef struct {
     uint16_t tone[3], counter[4], lfsr;
     uint8_t volume[4], noise, latch, high[4];
@@ -101,6 +107,11 @@ typedef struct MdFull {
     uint32_t coverage_locations;
     uint8_t *coverage;
     size_t coverage_bytes;
+    /* The sound Z80's code translated from a profile (z80_ram_run of
+     * md_full_z80.c), NULL: all interpreted.  z80_seen, when set, collects
+     * the instructions the interpreter runs from Z80 RAM: the profile. */
+    void (*z80_native)(z80_t *cpu, uint8_t *ram, uint64_t stop);
+    struct MdZ80Seen *z80_seen; /* MD_Z80_SEEN entries */
     uint32_t *screen;   /* 320x224 ARGB, drawn line by line when set */
     /* per-line hook (the ESP32 frontend renders its RGB565 ring with it);
      * called at the end of every active line, before the ARGB row write */

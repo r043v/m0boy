@@ -60,6 +60,7 @@ add_library(m0recomp_core STATIC
     src/system/sg1000/generator.cpp
     src/system/sg1000/emitter.cpp
     src/cpu/z80/translate.cpp
+    src/cpu/z80/ram_code.cpp
     src/system/pico8/generator.cpp
     src/system/nes/emitter.cpp
     src/system/nes/generator.cpp

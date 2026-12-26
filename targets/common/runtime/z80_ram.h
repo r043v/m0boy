@@ -1,0 +1,72 @@
+/* Runtime of the Z80 code translated from RAM (m0boy/cpu/z80/ram_code.h),
+ * included by the generated translation unit only.  Precise by construction:
+ * every instruction syncs, so the code stops where the interpreter's loop
+ * would.  The platform runs it through z80_ram_run; what that leaves (no
+ * region, changed code, ports, EI, HALT) it interprets, one instruction.
+ *
+ * RAM is at address 0 (Z80_RAM_SIZE bytes); the rest of the bus goes through
+ * the z80_t's own read and write. */
+#ifndef M0_Z80_RAM_H
+#define M0_Z80_RAM_H
+#include "z80.h"
+#include <string.h>
+
+/* C stack the calls of the translated code may use. */
+#ifndef Z80_RAM_STACK
+#ifdef ESP_PLATFORM
+#define Z80_RAM_STACK 2048u
+#else
+#define Z80_RAM_STACK 65536u
+#endif
+#endif
+#ifndef Z80_RAM_SIZE
+#define Z80_RAM_SIZE 0x2000u
+#endif
+
+typedef void (*sg_fn)(void);
+static struct {
+    z80_t *cpu;
+    uint8_t *ram;
+    uint64_t next;
+} z80r;
+static uintptr_t sg_stack_limit;
+extern const uint8_t z80_ram_code[]; /* bit per RAM byte: translated */
+
+#define Z (*z80r.cpu)
+#define Z80_CYC (z80r.cpu->cycles)
+#define Z80_NEXT z80r.next
+#define SG_PRECISE 1
+#define SG_IO_OUT(port, value) z80r.cpu->out(z80r.cpu->user, (port), (value))
+
+static inline __attribute__((always_inline)) uint8_t RD(uint16_t a) {
+    return a < Z80_RAM_SIZE ? z80r.ram[a] : z80r.cpu->read(z80r.cpu->user, a);
+}
+/* Code written over stops the region at its next SYNC; the guards then tell. */
+static inline __attribute__((always_inline)) void WR(uint16_t a, uint8_t v) {
+    if (a >= Z80_RAM_SIZE) { z80r.cpu->write(z80r.cpu->user, a, v); return; }
+    if (z80r.ram[a] != v && (z80_ram_code[a >> 3] >> (a & 7) & 1)) z80r.next = 0;
+    z80r.ram[a] = v;
+}
+static int sg_event(uint16_t pc) { z80r.cpu->pc = pc; return 1; }
+static inline void sg_halt(void) {}
+static inline void sg_exec(void) {} /* a CALL out of the translated code: back to the dispatcher */
+
+#include "z80_region.h"
+
+/* Native code from cpu->pc until cpu->cycles reaches stop or nothing
+ * translated applies.  The caller has checked that no interrupt is due. */
+#define Z80_RAM_DISPATCH \
+    void z80_ram_run(z80_t *cpu, uint8_t *ram, uint64_t stop) { \
+        z80r.cpu = cpu; z80r.ram = ram; \
+        sg_stack_limit = SG_SP() - Z80_RAM_STACK; \
+        while (cpu->cycles < stop) { \
+            const sg_fn f = sg_gen_lookup(cpu->pc); \
+            if (!f) break; \
+            z80r.next = stop; \
+            const uint64_t before = cpu->cycles; \
+            f(); \
+            if (cpu->cycles == before) break; \
+        } \
+    }
+
+#endif

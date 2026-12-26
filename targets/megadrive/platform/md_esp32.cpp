@@ -144,6 +144,7 @@ extern "C" int m0boy_console_main(void) {
     }
 #endif
     md_full_reset(&machine);
+    machine.z80_native = z80_ram_run;
 #if MD_RENDER_THREAD
     for (unsigned i = 0; i < CTX_SLOTS; ++i) {
         slot_free[i] = xSemaphoreCreateBinary();

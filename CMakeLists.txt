@@ -541,6 +541,10 @@ if(BUILD_TESTS)
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_gba_native.py"
                     "$<TARGET_FILE:m0recomp>")
     endif()
+    add_test(NAME megadrive_z80_native
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_md_z80.py"
+                --recompiler "$<TARGET_FILE:m0recomp>")
+    set_tests_properties(megadrive_z80_native PROPERTIES TIMEOUT 600)
     add_test(NAME megadrive_m68k_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_megadrive_e2e.py"
                 "$<TARGET_FILE:m0recomp>")
