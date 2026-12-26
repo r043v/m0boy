@@ -281,6 +281,17 @@ static int dma_destination(uint32_t addr, unsigned width)
            range_contains(addr, width, SATURN_VDP2_REGS, 0x200);         // the register file: games upload a whole table there
 }
 
+// A source on the B bus: the video and sound memories are read like the work RAM (a game reads the VDP1 draw buffer
+// back into WRAM to add it over the picture).
+static int dma_b_bus_source(uint32_t addr, unsigned width)
+{
+    return range_contains(addr, width, 0x05a00000, 0x80000) ||            // sound RAM
+           range_contains(addr, width, SATURN_VDP1, 0x80000) ||
+           range_contains(addr, width, SATURN_VDP1_FB, 0x40000) ||
+           range_contains(addr, width, SATURN_VDP2, 0x80000) ||
+           range_contains(addr, width, 0x05f00000, 0x1000);               // CRAM
+}
+
 // SCU DMA bus time, in SH-2 clocks per 16-bit access (the figures of the reference's SCU model; VDP2 access-slot
 // contention is not included).  High work RAM (the C bus) itself is free.
 static unsigned dma_word_cost(uint32_t addr, int write)
@@ -322,7 +333,7 @@ static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint
         const unsigned remaining = count - off;
         const unsigned width = remaining < burst_width ? remaining : burst_width;
         const uint32_t from = (add & 0x100) ? src + off : src + (off & (4u - burst_width));
-        if ((!port && !in_wram(from, width)) || !dma_destination(dst, width)) return -1;
+        if ((!port && !in_wram(from, width) && !dma_b_bus_source(from, width)) || !dma_destination(dst, width)) return -1;
         uint8_t data[4];
         uint32_t seen = from;   // the address the observers see: a disc window address for CD data
         for (unsigned i = 0; i < width; i++) {
