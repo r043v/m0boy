@@ -294,6 +294,10 @@ void saturn_sound_render(Saturn *s)
     START_CLOCK();
     const uint32_t playing = saturn_scsp_sound_render(s, voice, count);
     CHARGE(slots_ns);
+#if defined(SATURN_PORT_SCOUT) && !defined(SATURN_FAITHFUL)
+    /* A scout has no sound output: the voices went on (the driver reads where they are), nothing is mixed. */
+    if (!s->audio) return;
+#endif
     memset(mixs, 0, count * sizeof mixs[0]);
     memcpy(mixs[0], s->state.scsp_dsp.mixs, sizeof mixs[0]);
     for (uint32_t active = playing; active; active &= active - 1u) {
