@@ -66,9 +66,11 @@ enum { PORT_MISSES = 1u << 18, PORT_MISS_FRAMES = 600 };   /* frames between two
 
 static PortMiss *port_miss_at(uint32_t pc, const uint8_t *code)
 {
-    uint64_t h = pc;
-    for (unsigned i = 0; i < 16; i++) h = (h ^ code[i]) * UINT64_C(0x100000001b3);
-    for (uint32_t i = (uint32_t)(h ^ h >> 29) & (PORT_MISSES - 1u);; i = (i + 1u) & (PORT_MISSES - 1u)) {
+    uint64_t a, b;
+    memcpy(&a, code, 8);
+    memcpy(&b, code + 8, 8);
+    const uint64_t h = ((a ^ pc) * UINT64_C(0x9e3779b97f4a7c15) ^ b) * UINT64_C(0xc2b2ae3d27d4eb4f);   /* met at every interpreted instruction */
+    for (uint32_t i = (uint32_t)(h >> 40) & (PORT_MISSES - 1u);; i = (i + 1u) & (PORT_MISSES - 1u)) {
         PortMiss *m = &port_miss[i];
         if (m->hits) { if (m->pc == pc && !memcmp(m->code, code, 16)) return m; continue; }
         if (port_miss_used >= PORT_MISSES / 4 * 3) return NULL;
