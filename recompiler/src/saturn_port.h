@@ -127,7 +127,7 @@ inline bool on_disc(const Profile& profile, const Patches& patches, const Row& r
 inline std::vector<Image> images(const Profile& profile, const Patches& patches, unsigned level) {
     std::vector<Row> rows;
     for (size_t k = 0; k < profile.rows.size(); k++)
-        if (profile.again[k] == level && !on_disc(profile, patches, profile.rows[k])) rows.push_back(profile.rows[k]);
+        if (profile.again[k] == level && (level || !on_disc(profile, patches, profile.rows[k]))) rows.push_back(profile.rows[k]);
     std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.pc < b.pc; });
     std::vector<Image> out;
     size_t last = 0;   // the image of the previous row first: an overlay stays in one piece
