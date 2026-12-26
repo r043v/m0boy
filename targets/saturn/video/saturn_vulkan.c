@@ -40,7 +40,7 @@ enum {
     VDP1_BYTES = 0x80000,
     SPRITE_BYTES = 512 * 256 * 2,   // one VDP1 framebuffer, the big-endian bus bytes the composition shader reads
     UPLOAD_PAGE = 4096,
-    UPLOAD_REGIONS = (VIDEO_BYTES + VDP1_BYTES + SPRITE_BYTES) / UPLOAD_PAGE + 5,
+    UPLOAD_REGIONS = (VIDEO_BYTES + VDP1_BYTES + 3 * SPRITE_BYTES) / UPLOAD_PAGE + 6,   // the last two: the woven picture
     FRAME_BYTES = SATURN_VDP_MAX_W * SATURN_VDP_MAX_H * sizeof(uint32_t),
     HOST_ARGB = 1u << 0,
     HOST_RGB = 1u << 1,
@@ -87,6 +87,10 @@ struct SaturnVulkan {
     uint8_t *mapped;
     uint8_t shadow[VIDEO_BYTES + VDP1_BYTES + SPRITE_BYTES];
     int uploaded_vdp1, uploaded_vdp1_vram, uploaded_register_bytes, frame_valid, rgb_valid, in_flight;
+    // SATURN_DEINTERLACE: both fields of double interlace drawing, 512 lines, and behind them what was uploaded of it.
+    uint8_t *weave;
+    uint32_t weave_at[2];   // frame buffer change of each field's lines, plus one; 0: none
+    int uploaded_weave, woven;
     unsigned host_valid, resident_vdp1, synced_vdp1;
     // Deferred GPU erases (1u << buffer set in erase_pending_mask): the automatic erase was recorded for
     // these buffers and lands in the next submission that touches the slot (a draw dispatch or the frame
@@ -397,13 +401,16 @@ static int vram_local(void)
     return !text || strcmp(text, "host");
 }
 
+/* The upload of the bus, the two buffers the device draws, and with SATURN_DEINTERLACE the woven picture (two slots). */
+static VkDeviceSize sprite_slots(const SaturnVulkan *v) { return v->weave ? 5 : 3; }
+
 static int open_buffer(SaturnVulkan *v)
 {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(v->physical, &props);
     VkDeviceSize alignment = props.limits.minStorageBufferOffsetAlignment;
     v->sprite_offset = align_offset(VIDEO_BYTES, alignment);
-    v->frame_offset = align_offset(v->sprite_offset + 3 * SPRITE_BYTES, alignment);
+    v->frame_offset = align_offset(v->sprite_offset + sprite_slots(v) * SPRITE_BYTES, alignment);
     v->vdp1_offset = align_offset(v->frame_offset + FRAME_BYTES + SATURN_VULKAN_CAPTURE_BYTES, alignment);
     VkDeviceSize size = v->vdp1_offset + VDP1_BYTES;
     const VkBufferUsageFlags transfer = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -495,7 +502,7 @@ static int open_descriptors(SaturnVulkan *v)
 
     const VkDescriptorBufferInfo buffers[] = {
         { v->buffer, 0, VIDEO_BYTES },
-        { v->buffer, v->sprite_offset, 3 * SPRITE_BYTES },
+        { v->buffer, v->sprite_offset, sprite_slots(v) * SPRITE_BYTES },
         { v->buffer, v->frame_offset, FRAME_BYTES + SATURN_VULKAN_CAPTURE_BYTES },
         { v->buffer, v->vdp1_offset, VDP1_BYTES },
         { v->shapes.local, 0, VK_WHOLE_SIZE },
@@ -776,6 +783,8 @@ static SaturnVulkan *create_video(const char *title)
     v->filter = wanted_filter();
     v->rotation = wanted_rotation();
     v->back = wanted_back();
+    const char *weave = getenv("SATURN_DEINTERLACE");
+    if (weave && *weave && strcmp(weave, "0")) v->weave = calloc(4, SPRITE_BYTES);
     const char *native = getenv("SATURN_VDP1_NATIVE");
     v->native_gpu = native && !strcmp(native, "gpu");
     v->auto_back = !getenv("SATURN_VDP2_AUTO") || strcmp(getenv("SATURN_VDP2_AUTO"), "0");
@@ -894,6 +903,7 @@ void saturn_vulkan_close(SaturnVulkan *v)
     }
     if (v->instance) vkDestroyInstance(v->instance, NULL);
     pthread_mutex_destroy(&v->submits);
+    free(v->weave);
     free(v);
 }
 
@@ -974,6 +984,24 @@ static uint8_t *screen_rotation(SaturnVulkan *v, Saturn *s, uint8_t keep[SMOOTH_
     return table;
 }
 
+/* Double interlace drawing keeps one field a frame buffer, at half height, and the other buffer is being drawn into by now:
+ * the lines of the other field are those kept from the previous picture.  Without it (the first picture, a field drawn
+ * twice running, pictures not composed) the lines are doubled. */
+static void weave_field(SaturnVulkan *v, const Saturn *s, unsigned visible)
+{
+    const unsigned field = s->vdp1_field[visible] >> 2 & 1u;
+    const uint32_t at = s->vdp1_field_at[visible];
+    const int other = at && v->weave_at[field ^ 1u] == at;
+    const uint8_t *fb = (const uint8_t *)s->state.framebuffer[visible];
+    enum { LINE = 1024 };
+    for (size_t y = 0; y < 256; y++) {
+        memcpy(v->weave + (2 * y + field) * LINE, fb + y * LINE, LINE);
+        if (!other) memcpy(v->weave + (2 * y + (field ^ 1u)) * LINE, fb + y * LINE, LINE);
+    }
+    v->weave_at[field] = at + 1;
+    if (!other) v->weave_at[field ^ 1u] = 0;
+}
+
 static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
                   uint32_t *argb, uint8_t *rgb, unsigned *width, unsigned *height)
 {
@@ -995,10 +1023,11 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     if (shown_scale != v->load.shown) v->large_valid = 0;
     v->load.shown = shown_scale;
     const VkDeviceSize sprite_offset = v->sprite_offset + bank * SPRITE_BYTES;
+    const int woven = v->weave && (tvmd & 0x80c0) == 0x80c0 && !bank && s->vdp1_field[visible] & 8u;
     const uint32_t dimensions[] = {
         ((tvmd & 1) ? 352u : 320u) * ((tvmd & 2) ? 2u : 1u),
         (vres == 0 ? 224u : vres == 1 ? 240u : 256u) * ((tvmd & 0xc0) == 0xc0 ? 2u : 1u),
-        bank * SPRITE_BYTES / sizeof(uint32_t),
+        woven ? 3 * SPRITE_BYTES / sizeof(uint32_t) | 1u << 31 : bank * SPRITE_BYTES / sizeof(uint32_t),   // bit 31: 512 lines
         s->view.valid ? sizeof s->view.lines[0] / sizeof(uint32_t) : 0,
     };
     const size_t frame_size = (size_t)dimensions[0] * dimensions[1] * sizeof *argb;
@@ -1072,9 +1101,16 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
                                         v->shadow + VIDEO_BYTES + VDP1_BYTES, sprite_offset, upload + uploads, 1);
         v->uploaded_vdp1 = 1;
     }
+    if (woven) {
+        weave_field(v, s, visible);
+        sprite_uploads += upload_changed(v, v->weave, 2 * SPRITE_BYTES, v->uploaded_weave, v->weave + 2 * SPRITE_BYTES,
+                                         v->sprite_offset + 3 * SPRITE_BYTES, upload + uploads + sprite_uploads, 1);
+        v->uploaded_weave = 1;
+    } else v->weave_at[0] = v->weave_at[1] = 0;
     uploads += sprite_uploads;
-    const int sprite_changed = sprite_uploads || redrawn || v->sprite_bank != bank;
+    const int sprite_changed = sprite_uploads || redrawn || v->sprite_bank != bank || v->woven != woven;
     v->sprite_bank = bank;
+    v->woven = woven;
     if (v->erase_pending_mask & (1u << visible)) v->frame_valid = 0;   // the erase lands in this frame
     /* the frame buffer itself is wanted: a capture, or a picture composed at the machine's size */
     const int derive = native_from_gpu(v) && on_device && (host_requested || !large);

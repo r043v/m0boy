@@ -841,6 +841,7 @@ static void vdp1_exchange(Saturn *s)
         s->state.vdp1_regs[0x12] = s->state.vdp1_regs[0x14];
         s->state.vdp1_regs[0x13] = s->state.vdp1_regs[0x15];
         s->state.vdp1_draw_fb ^= 1u;
+        s->vdp1_changes++;
         s->state.vdp1_erase_rot8 = (s->state.vdp1_regs[1] & 3u) == 3u;
         s->state.vdp1_erase_ewlr = (uint16_t)((s->state.vdp1_regs[8] << 8) | s->state.vdp1_regs[9]);
         s->state.vdp1_erase_ewrr = (uint16_t)((s->state.vdp1_regs[10] << 8) | s->state.vdp1_regs[11]);

@@ -969,8 +969,9 @@ Sprite fetchSprite(uvec2 p)
     uvec4 parts = uvec4(texelFetch(enlarged, ivec3(dot.x >> (sx >> 1u), dot.y >> (gYScale >> 1u), (screen.spriteWordOffset & 255u) + gVeil * (screen.spriteWordOffset >> 8)), 0) * 255.0 + 0.5);
     uint raw = parts.a >= 64u ? 0x8000u | parts.r >> 3 | parts.g >> 3 << 5 | parts.b >> 3 << 10 : parts.r | parts.g << 8;
 #else
-    uint at = (dot.y >> (gYScale >> 1u)) * 512u * SCALE + (dot.x >> (sx >> 1u));
-    uint raw = halfAt(sprites.words[screen.spriteWordOffset + (at >> 1u)], at * 2u);
+    // Bit 31 of the offset: a woven picture (SATURN_DEINTERLACE), a line for every line of the screen.
+    uint at = (dot.y >> (screen.spriteWordOffset >> 31u != 0u ? 0u : gYScale >> 1u)) * 512u * SCALE + (dot.x >> (sx >> 1u));
+    uint raw = halfAt(sprites.words[(screen.spriteWordOffset & 0x7fffffffu) + (at >> 1u)], at * 2u);
 #endif
     uint control = R0E0();
     uint type = control & 15u;

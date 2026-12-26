@@ -457,6 +457,10 @@ typedef struct {
     struct { int16_t cd[SATURN_SOUND_BLOCK][2]; unsigned count; } sound_due;   // samples whose time has passed, not rendered yet
     unsigned vdp1_pace;   // percent of its cycles the VDP1 gets (an enhancement the game can see); 0: the console's
     int vdp1_blind;   // the VDP1 counts its time and writes no pixel (a scout, between the pictures it sends)
+    // Double interlace drawing, outside the saved state: FBCR DIE|DIL of the last list started into each frame buffer,
+    // and the count of frame buffer changes at that time.
+    uint8_t vdp1_field[2];
+    uint32_t vdp1_changes, vdp1_field_at[2];
     int (*draw_vdp1)(void *user, const uint8_t *vram, unsigned buffer);
     void (*access_vdp1)(void *user, unsigned buffer, SaturnVdp1Access access);
     void (*processing)(void *user, const SaturnProcEvent *event);

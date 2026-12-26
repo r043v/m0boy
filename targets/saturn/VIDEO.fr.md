@@ -303,6 +303,15 @@ La composition coûte plus cher en lisant une image qu'un tampon ; la compressio
 Décoder chaque fond une fois à la taille d'origine, puis relire ce résultat dans l'image agrandie, est plus lent : 9,8 s au lieu de
 9,0 à 9,15 s en ×3, et 31,0 s au lieu de 28,8 s en ×6. Le décodage n'est donc pas le coût principal de la composition.
 
+## Désentrelacement : `SATURN_DEINTERLACE` (26 décembre 2026)
+
+En double densité (TVMD bits 6‑7 = 3) avec le dessin entrelacé du VDP1 (FBCR DIE), chaque frame buffer ne porte que les lignes
+d'une trame, et les sprites sont doublés en hauteur. `SATURN_DEINTERLACE=1` (éteint par défaut) reprend les lignes de l'autre
+trame à l'image précédente, conservée par la vidéo (l'autre buffer est alors en cours de redessin). Les lignes restent doublées
+à la première image, quand la même trame est dessinée deux fois de suite ou quand une image n'a pas été composée. Un objet qui
+bouge montre un effet de peigne. Seule l'image composée à la taille de la machine est tissée : avec `SATURN_SCALE` ou
+`SATURN_WIDE`, l'image agrandie garde le doublage.
+
 ## Qualité maximale : `SATURN_QUALITY=max` (23 décembre 2026)
 
 `SATURN_QUALITY=max` allume tout ce qui suit d'un coup ; chaque option posée à part l'emporte.

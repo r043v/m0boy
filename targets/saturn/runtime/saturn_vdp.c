@@ -964,6 +964,8 @@ void saturn_vdp1_start(Saturn *s)
     st->vdp1_loc_x = st->vdp1_loc_y = 0;
     if (s == v1w.owner) v1w.stated = 0;                                       // the thread starts from this clip and origin
     st->vdp1_regs[0x11] &= ~2u;                           // StartDrawing clears CEF
+    s->vdp1_field[st->vdp1_draw_fb] = st->vdp1_regs[3] & 0x0cu;
+    s->vdp1_field_at[st->vdp1_draw_fb] = s->vdp1_changes;
     // the video device rasterises 16-bit buffers only
     if (s->draw_vdp1 && (st->vdp1_regs[1] & 3u) != 1u && !(st->vdp1_regs[3] & 8u) && s->draw_vdp1(s->user, st->vdp1, st->vdp1_draw_fb)) {
         st->vdp1_gpu = 1;                                 // the video device rasterises the list itself
