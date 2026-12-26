@@ -10,7 +10,7 @@
  * one field only (the even rows of modes 5/6). */
 #include "snes.h"
 #include <stdio.h>
-#include <stdlib.h> /* getenv/strtoul/fopen: the diagnosis probes only */
+#include <stdlib.h>
 #include <string.h>
 
 static uint16_t vword(unsigned a) {
@@ -224,19 +224,9 @@ static const uint8_t dma_periods[8] = {1,2,2,4,4,4,2,4};
 
 /* diagnosis only: date the DMA writes to the watched WRAM byte */
 static void dma_watch_probe(uint32_t a, uint8_t v) {
-    static FILE *f;
-    static unsigned watch = ~0u;
-    static int init;
-    if (!init) {
-        const char *p = getenv("DEEPEEL_SNES_DMA_TRACE");
-        if (p) f = fopen(p, "a");
-        const char *w = getenv("DEEPEEL_SNES_WATCH_ADDR");
-        if (w) watch = (unsigned)strtoul(w, 0, 0);
-        init = 1;
-    }
-    if (f && (((a >> 16) == 0x7e || (a >> 16) == 0x7f) ? (a & 0x1FFFF) == watch
-             : (a & 0x1FFF) == watch))
-        fprintf(f, "DMA sl=%u f=%u a=%06x v=%02x\n",
+    if (snes_watch_file && (((a >> 16) == 0x7e || (a >> 16) == 0x7f) ? (a & 0x1FFFF) == snes_watch_addr
+                            : (a & 0x1FFF) == snes_watch_addr))
+        fprintf(snes_watch_file, "DMA sl=%u f=%u a=%06x v=%02x\n",
                 machine.scanline, machine.frames, a, v);
 }
 

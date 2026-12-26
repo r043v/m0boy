@@ -344,6 +344,16 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
 `python3 tools/snes_sweep.py roms/snes --frames 300`, le bilan va dans
 `logs/snes_sweep.txt`. Un répertoire sans ROM se déclare et sort à zéro.
 
+### Coût à l'exécution
+
+Dans les régions, la WRAM (banques `$7E`/`$7F` et le miroir bas) est lue et
+écrite en ligne (`snes_gen.h`), aux mêmes coûts, bus ouvert et traces ; tout le
+reste passe par le bus. Le DSP déroule une fonction par horloge (32) et saute
+l'interpolation et le mixage des voix d'enveloppe ou de sortie nulle, à état
+identique. Sur les programmes d'essai de l'audit (600 trames, instructions
+x86) : calcul 4528 → 3255 M, soit environ 89 → 50 par instruction 65C816 ;
+attente 3827 → 2855 M ; empreintes inchangées.
+
 ## Ce qui a été vérifié
 
 - Les tests C (`ctest -R snes_runtime`) : le bus et ses miroirs, la SRAM,

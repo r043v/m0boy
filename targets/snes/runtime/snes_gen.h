@@ -53,11 +53,34 @@ extern int snes_native;
 /* an interrupt line the dispatcher has to sample before the next
  * instruction (the masked IRQ included: the dispatcher decides) */
 #define SNES_LINE_UP() (machine.cpu.nmi_pending | machine.cpu.irq_line)
+/* Ordinary memory in line, everything else through the bus.  WRAM (banks
+ * $7E/$7F and the low mirror of $00-$3F/$80-$BF) charges what the bus does,
+ * 2 master clocks over 6, with the same open-bus value and trace sink. */
+static inline int snes_gen_is_wram(uint32_t at) {
+    return (at & 0xFE0000u) == 0x7E0000u || !(at & 0x40E000u);
+}
+static inline uint32_t snes_gen_wram_index(uint32_t at) {
+    return at & ((at & 0x400000u) ? 0x1FFFFu : 0x1FFFu);
+}
 static inline uint8_t snes_gen_read(uint32_t at) {
+    if (snes_gen_is_wram(at) && !machine.sa1.active) {
+        const uint8_t v = machine.wram[snes_gen_wram_index(at)];
+        machine.cpu.slow += 2u;
+        SNES_ACCESS(SNES_ROM_DATA);
+        SNES_SINK(wram, at, v, 0);
+        return machine.cpu.mdr = v;
+    }
     machine.cpu.slow += snes_speed_extra(at);
     return snes_bus_read(at);
 }
 static inline void snes_gen_write(uint32_t at, uint8_t v) {
+    if (snes_gen_is_wram(at) && !machine.sa1.active && !snes_watch_file) {
+        machine.cpu.slow += 2u;
+        machine.cpu.mdr = v;
+        machine.wram[snes_gen_wram_index(at)] = v;
+        SNES_SINK(wram, at, v, 1);
+        return;
+    }
     machine.cpu.slow += snes_speed_extra(at);
     snes_bus_write(at, v);
 }

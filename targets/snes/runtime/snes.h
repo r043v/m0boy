@@ -722,6 +722,10 @@ FILE *snes_apu_trace_file(void);
 FILE *snes_cpu_trace_file(void);
 void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24);
 
+/* diagnosis only (snes.c): the log of writes to one WRAM byte, NULL when off */
+extern FILE *snes_watch_file;
+extern unsigned snes_watch_addr;
+
 /* cumulative cycles actually billed to the S-CPU under compat billing */
 extern unsigned long long snes_billed_total;
 

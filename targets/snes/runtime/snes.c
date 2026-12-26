@@ -49,6 +49,21 @@ int snes_quiet;
 static snes_t stop_backup;
 static int stop_hold;
 
+/* diagnosis only: DEEPEEL_SNES_DMA_TRACE=path dates the writes to the WRAM
+ * byte DEEPEEL_SNES_WATCH_ADDR */
+FILE *snes_watch_file;
+unsigned snes_watch_addr = ~0u;
+
+static void watch_init(void) {
+    static int tried;
+    if (tried) return;
+    tried = 1;
+    const char *p = getenv("DEEPEEL_SNES_DMA_TRACE");
+    if (p) snes_watch_file = fopen(p, "a");
+    const char *w = getenv("DEEPEEL_SNES_WATCH_ADDR");
+    if (w) snes_watch_addr = (unsigned)strtoul(w, 0, 0);
+}
+
 static inline uint64_t cpu_master_time(const snes_cpu_t *c) {
     return (uint64_t)6 * ((uint64_t)c->cycles + machine.dma_total) +
            (uint64_t)(uint32_t)c->slow + machine.dma_frac;
@@ -496,22 +511,9 @@ static void io_write(uint16_t at, uint8_t v) {
     case 0x2180:
         machine.wram[c->wram_addr & 0x1FFFF] = v;
         SNES_SINK(wram, 0x7e0000u | c->wram_addr, v, 1);
-        {   /* diagnosis only: date the writes to the watched WRAM byte */
-            static FILE *dmatf;
-            static unsigned watch = ~0u;
-            static int init;
-            if (!init) {
-                const char *p = getenv("DEEPEEL_SNES_DMA_TRACE");
-                if (p) dmatf = fopen(p, "a");
-                const char *w = getenv("DEEPEEL_SNES_WATCH_ADDR");
-                if (w) watch = (unsigned)strtoul(w, 0, 0);
-                init = 1;
-            }
-            if (dmatf && watch < sizeof machine.wram &&
-                (c->wram_addr & 0x1FFFF) == watch)
-                fprintf(dmatf, "DMA sl=%u wa=%06x v=%02x\n",
-                        machine.scanline, 0x7e0000u | c->wram_addr, v);
-        }
+        if (snes_watch_file && (c->wram_addr & 0x1FFFF) == snes_watch_addr)
+            fprintf(snes_watch_file, "DMA sl=%u wa=%06x v=%02x\n",
+                    machine.scanline, 0x7e0000u | c->wram_addr, v);
         c->wram_addr = (c->wram_addr + 1) & 0x1FFFF;
         break;
     case 0x2181: c->wram_addr = (c->wram_addr & 0x1FF00) | v; break;
@@ -871,41 +873,15 @@ void snes_bus_write(uint32_t at, uint8_t v) {
     if (machine.sa1.active) { snes_sa1_bus_write(at, v); return; }
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     if (bank == 0x7E || bank == 0x7F) {
-        {   /* diagnosis only: date the writes to the watched WRAM byte */
-            static FILE *bwf;
-            static unsigned watch = ~0u;
-            static int init;
-            if (!init) {
-                const char *p = getenv("DEEPEEL_SNES_DMA_TRACE");
-                if (p) bwf = fopen(p, "a");
-                const char *w = getenv("DEEPEEL_SNES_WATCH_ADDR");
-                if (w) watch = (unsigned)strtoul(w, 0, 0);
-                init = 1;
-            }
-            if (bwf && (at & 0x1FFFF) == watch)
-                fprintf(bwf, "W sl=%u f=%u a=%06x v=%02x pc=%02x%04x\n",
-                        machine.scanline, machine.frames, at, v,
-                        machine.cpu.k, machine.cpu.pc);
-        }
+        if (snes_watch_file && (at & 0x1FFFF) == snes_watch_addr)
+            fprintf(snes_watch_file, "W sl=%u f=%u a=%06x v=%02x pc=%02x%04x\n",
+                    machine.scanline, machine.frames, at, v, c->k, c->pc);
         machine.wram[at & 0x1FFFF] = v;
         SNES_SINK(wram, at, v, 1);
     } else if (off < 0x2000 && (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) {
-        {   /* diagnosis only: the WRAM low mirror too */
-            static FILE *bwf;
-            static unsigned watch = ~0u;
-            static int init;
-            if (!init) {
-                const char *p = getenv("DEEPEEL_SNES_DMA_TRACE");
-                if (p) bwf = fopen(p, "a");
-                const char *w = getenv("DEEPEEL_SNES_WATCH_ADDR");
-                if (w) watch = (unsigned)strtoul(w, 0, 0);
-                init = 1;
-            }
-            if (bwf && (at & 0x1FFF) == watch)
-                fprintf(bwf, "M sl=%u f=%u a=%06x v=%02x pc=%02x%04x\n",
-                        machine.scanline, machine.frames, at, v,
-                        machine.cpu.k, machine.cpu.pc);
-        }
+        if (snes_watch_file && (at & 0x1FFF) == snes_watch_addr)
+            fprintf(snes_watch_file, "M sl=%u f=%u a=%06x v=%02x pc=%02x%04x\n",
+                    machine.scanline, machine.frames, at, v, c->k, c->pc);
         machine.wram[at & 0x1FFF] = v;
         SNES_SINK(wram, at, v, 1);
     } else if (machine.sa1_attached && snes_sa1_window(c, at)) {
@@ -945,6 +921,7 @@ void snes_bus_write(uint32_t at, uint8_t v) {
 void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_bytes, int dsp1,
                int sa1_attached, int fx_attached, int sdd1_attached) {
     snes_cpu_t *c = &machine.cpu;
+    watch_init();
     memset(&machine, 0, sizeof machine);
     c->wram = machine.wram;
     c->rom = rom;
@@ -1616,19 +1593,12 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
                         if (path) tracef = fopen(path, "wb");
                     }
                     if (tracef) {
-                        /* 5th word: one WRAM byte (DEEPEEL_SNES_WATCH_ADDR)
-                         * sampled at the same instant, for write dating */
-                        static unsigned watch = ~0u;
-                        static int watch_init;
-                        if (!watch_init) {
-                            const char *w = getenv("DEEPEEL_SNES_WATCH_ADDR");
-                            if (w) watch = (unsigned)strtoul(w, 0, 0);
-                            watch_init = 1;
-                        }
+                        /* 5th word: the watched WRAM byte, sampled at the
+                         * same instant, for write dating */
                         const uint32_t rec[6] = { machine.scanline,
                             (uint32_t)snes_billed_total, machine.cpu.pc,
                             machine.cpu.k,
-                            watch < sizeof machine.wram ? machine.wram[watch] : 0,
+                            snes_watch_addr < sizeof machine.wram ? machine.wram[snes_watch_addr] : 0,
                             machine.smp.pc };
                         fwrite(rec, 4, 6, tracef);
                     }

@@ -209,7 +209,8 @@ static void voice_level(snes_dsp_t *d, unsigned n) {
     }
     d->step = (uint16_t)step;
 
-    const int wave = d->non & bit ? (int16_t)(d->noise * 2) : interpolate(v);
+    /* a silent envelope gives 0 whatever the wave: no interpolation */
+    const int wave = !v->level ? 0 : d->non & bit ? (int16_t)(d->noise * 2) : interpolate(v);
     d->output = (int16_t)((wave * v->level >> 11) & ~1);
     v->envx = (uint8_t)(v->level >> 4);
 
@@ -229,6 +230,7 @@ static void voice_level(snes_dsp_t *d, unsigned n) {
 }
 
 static void voice_mix(snes_dsp_t *d, unsigned n, unsigned side) {
+    if (!d->output) return; /* adds nothing to either mix */
     const int amp = d->output * sreg(d, n << 4 | side) >> 7;
     d->mix[side] = (int16_t)clamp16(d->mix[side] + amp);
     if (d->eon >> n & 1) d->echo_mix[side] = (int16_t)clamp16(d->echo_mix[side] + amp);
@@ -324,31 +326,47 @@ static void rates_advance(snes_dsp_t *d) {
 
 /* ---- the clock ---- */
 
-/* what voices 0 to 7 do at each clock: the voice for each step, or -1 */
+/* what voices 0 to 7 do at each clock: the voice for each step, or -1.
+ * Voice n > 0 starts at clock 3n - 2 (voice 0 at 22); its level clock is the
+ * next one (31 for voice 0), then left, right, ENDX, OUTX and ENVX follow. */
 typedef struct { int8_t directory, pitch, header, level, left, right, endx, outx, envx, srcn; } slot_t;
-static slot_t chart[32];
+static const slot_t chart[32] = {
+    {-1,-1,-1,-1, 0,-1,-1,-1,-1, 2},
+    { 1,-1,-1,-1,-1, 0,-1,-1,-1,-1},
+    {-1, 1, 1, 1,-1,-1,-1,-1,-1,-1},
+    {-1,-1,-1,-1, 1,-1, 0,-1,-1, 3},
+    { 2,-1,-1,-1,-1, 1,-1, 0,-1,-1},
+    {-1, 2, 2, 2,-1,-1,-1,-1, 0,-1},
+    {-1,-1,-1,-1, 2,-1, 1,-1,-1, 4},
+    { 3,-1,-1,-1,-1, 2,-1, 1,-1,-1},
+    {-1, 3, 3, 3,-1,-1,-1,-1, 1,-1},
+    {-1,-1,-1,-1, 3,-1, 2,-1,-1, 5},
+    { 4,-1,-1,-1,-1, 3,-1, 2,-1,-1},
+    {-1, 4, 4, 4,-1,-1,-1,-1, 2,-1},
+    {-1,-1,-1,-1, 4,-1, 3,-1,-1, 6},
+    { 5,-1,-1,-1,-1, 4,-1, 3,-1,-1},
+    {-1, 5, 5, 5,-1,-1,-1,-1, 3,-1},
+    {-1,-1,-1,-1, 5,-1, 4,-1,-1, 7},
+    { 6,-1,-1,-1,-1, 5,-1, 4,-1,-1},
+    {-1, 6, 6, 6,-1,-1,-1,-1, 4,-1},
+    {-1,-1,-1,-1, 6,-1, 5,-1,-1, 0},
+    { 7,-1,-1,-1,-1, 6,-1, 5,-1,-1},
+    {-1, 7, 7, 7,-1,-1,-1,-1, 5,-1},
+    {-1,-1,-1,-1, 7,-1, 6,-1,-1, 1},
+    { 0,-1,-1,-1,-1, 7,-1, 6,-1,-1},
+    {-1, 0,-1,-1,-1,-1,-1,-1, 6,-1},
+    {-1,-1,-1,-1,-1,-1, 7,-1,-1,-1},
+    {-1,-1,-1,-1,-1,-1,-1, 7,-1,-1},
+    {-1,-1, 0,-1,-1,-1,-1,-1, 7,-1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {-1,-1,-1, 0,-1,-1,-1,-1,-1,-1},
+};
 
-static void build_chart(void) {
-    memset(chart, -1, sizeof chart);
-    for (int n = 0; n < 8; n++) {
-        const unsigned at = n ? (unsigned)n * 3 - 2 : 22;
-        const unsigned level = n ? at + 1 : 31;
-        chart[at].directory = (int8_t)n;
-        chart[at + 1].pitch = (int8_t)n;
-        chart[n ? at + 1 : 26].header = (int8_t)n;
-        chart[level].level = (int8_t)n;
-        chart[(level + 1) & 31].left = (int8_t)n;
-        chart[(level + 2) & 31].right = (int8_t)n;
-        chart[(level + 4) & 31].endx = (int8_t)n;
-        chart[(level + 5) & 31].outx = (int8_t)n;
-        chart[(level + 6) & 31].envx = (int8_t)n;
-        chart[n == 1 ? 21 : (at - 4) & 31].srcn = (int8_t)n;
-    }
-}
-
-void snes_dsp_clock(void) {
-    snes_dsp_t *d = &machine.dsp;
-    const unsigned t = d->clock;
+/* one clock; inlined once per clock number, so the chart folds away */
+static inline __attribute__((always_inline)) void dsp_tick(snes_dsp_t *d, const unsigned t) {
     const slot_t *s = &chart[t];
     d->clock = (uint8_t)((t + 1) & 31);
 
@@ -427,6 +445,17 @@ void snes_dsp_clock(void) {
     }
 }
 
+void snes_dsp_clock(void) {
+    snes_dsp_t *d = &machine.dsp;
+#define TICK(t) case (t): dsp_tick(d, (t)); break
+#define TICK8(t) TICK(t); TICK(t + 1); TICK(t + 2); TICK(t + 3); TICK(t + 4); TICK(t + 5); TICK(t + 6); TICK(t + 7)
+    switch (d->clock & 31u) {
+    TICK8(0); TICK8(8); TICK8(16); TICK8(24);
+    }
+#undef TICK8
+#undef TICK
+}
+
 void snes_dsp_sample(void) {
     for (unsigned i = 0; i < 32; i++) snes_dsp_clock();
 }
@@ -458,7 +487,6 @@ void snes_dsp_soft_reset(void) {
 
 void snes_dsp_reset(void) {
     build_rate_tables();
-    build_chart();
     memset(&machine.dsp, 0, sizeof machine.dsp);
     machine.dsp.count3 = 1040; /* the families' phases against each other */
     machine.dsp.count5 = 536;
