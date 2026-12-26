@@ -27,35 +27,81 @@ static inline const uint8_t *hash_to_live(const Saturn *s, size_t hash)
     return (const uint8_t *)&s->state + hash + (hash < HASH_ONCHIP ? HASH_TO_LIVE : HASH_TO_LIVE_AFTER);
 }
 
+/* The regions of the bus, found by the 64 KiB page of the address.  A region starts on a page boundary but for the two
+ * of page 0 (the BIOS stand-in and the vector defaults) and the on-chip block, above the bus: kept apart.
+ * WIDE: no byte of the region does more than hold its value (and the sound memories wait for the mixer), so an access
+ * may move 2 or 4 bytes at once; the exceptions inside a region are in bus_span. */
+enum { R_NONE, R_WRAM_L, R_WRAM_H, R_CART, R_SMPC, R_BACKUP, R_CD, R_SOUND, R_SCSP, R_VDP1, R_VDP1_REGS, R_VDP2, R_CRAM,
+       R_VDP2_REGS, R_SCU };
+typedef struct { uint32_t base, size, offset; uint8_t wide, sound; } BusRegion;
+#define MEMBER(member) offsetof(SaturnStateDump, member), sizeof(((SaturnStateDump *)0)->member)
+#define REGION(id, base, member, wide, sound) [id] = { base, sizeof(((SaturnStateDump *)0)->member), offsetof(SaturnStateDump, member), wide, sound }
+static const BusRegion bus_region[] = {
+    [R_WRAM_L] = { SATURN_WRAM_L, SATURN_WRAM_SIZE, offsetof(SaturnStateDump, wram), 0, 0 },
+    [R_WRAM_H] = { SATURN_WRAM_H, SATURN_WRAM_SIZE, offsetof(SaturnStateDump, wram) + SATURN_WRAM_SIZE, 0, 0 },
+    REGION(R_CART, SATURN_CART_RAM_BASE, cart_ram, 0, 0),
+    REGION(R_SMPC, SATURN_SMPC, smpc, 1, 0),
+    REGION(R_BACKUP, 0x00180000u, backup, 0, 0),
+    // The block's registers sit once at $25890000-$2589003F: elsewhere in CS2 nothing answers (the Yabause oracle reads $FF there
+    // and ignores writes), which is how the NetLink kernel finds no modem when it echo-tests the UART scratch register at $25895001.
+    REGION(R_CD, SATURN_CD_REGS, cd, 1, 0),
+    REGION(R_SOUND, 0x05a00000u, sound, 1, 1),
+    REGION(R_SCSP, 0x05b00000u, scsp, 1, 1),
+    REGION(R_VDP1, SATURN_VDP1, vdp1, 1, 0),
+    REGION(R_VDP1_REGS, SATURN_VDP1_REGS, vdp1_regs, 1, 0),
+    REGION(R_VDP2, SATURN_VDP2, vdp2, 1, 0),
+    REGION(R_CRAM, 0x05f00000u, cram, 1, 0),
+    REGION(R_VDP2_REGS, 0x05f80000u, vdp2_regs, 1, 0),
+    REGION(R_SCU, SATURN_SCU, scu, 1, 0),
+};
+#undef REGION
+#undef MEMBER
+#define PAGES(base, count) [(base) >> 16 ... ((base) >> 16) + (count) - 1]
+static const uint8_t bus_page[0x800] = {
+    PAGES(SATURN_SMPC, 1) = R_SMPC, PAGES(0x00180000u, 1) = R_BACKUP,
+    PAGES(SATURN_WRAM_L, SATURN_WRAM_SIZE >> 16) = R_WRAM_L, PAGES(SATURN_CART_RAM_BASE, SATURN_CART_RAM_SIZE >> 16) = R_CART,
+    PAGES(SATURN_CD_REGS, 1) = R_CD, PAGES(0x05a00000u, 8) = R_SOUND, PAGES(0x05b00000u, 1) = R_SCSP,
+    PAGES(SATURN_VDP1, 8) = R_VDP1, PAGES(SATURN_VDP1_REGS, 1) = R_VDP1_REGS, PAGES(SATURN_VDP2, 8) = R_VDP2,
+    PAGES(0x05f00000u, 1) = R_CRAM, PAGES(0x05f80000u, 1) = R_VDP2_REGS, PAGES(SATURN_SCU, 1) = R_SCU,
+    PAGES(SATURN_WRAM_H, SATURN_WRAM_SIZE >> 16) = R_WRAM_H,
+};
+#undef PAGES
+
 static size_t bus_offset(const Saturn *s, uint32_t addr)
 {
     const uint32_t a = saturn_physical(addr);
-#define REGION(base, member) \
-    if (a - (base) < sizeof(((SaturnStateDump *)0)->member)) \
-        return offsetof(SaturnStateDump, member) + (a - (base))
-    if (a - SATURN_WRAM_L < SATURN_WRAM_SIZE)
-        return offsetof(SaturnStateDump, wram) + (a - SATURN_WRAM_L);
-    if (a - SATURN_WRAM_H < SATURN_WRAM_SIZE)
-        return offsetof(SaturnStateDump, wram) + SATURN_WRAM_SIZE + (a - SATURN_WRAM_H);
-    if (s->cart_ram_enabled) { REGION(SATURN_CART_RAM_BASE, cart_ram); }
-    REGION(0x00000000u, bios);
-    REGION(SATURN_BIOS_VECTOR_DEFAULTS, bios_default_vectors);
-    REGION(SATURN_SMPC, smpc);
-    REGION(0x00180000u, backup);
-    // The block's registers sit once at $25890000-$2589003F: elsewhere in CS2 nothing answers (the Yabause oracle reads $FF there
-    // and ignores writes), which is how the NetLink kernel finds no modem when it echo-tests the UART scratch register at $25895001.
-    if (a - 0x05890000u < sizeof(((SaturnStateDump *)0)->cd)) return offsetof(SaturnStateDump, cd) + (a - 0x05890000u);
-    REGION(0x05a00000u, sound);
-    REGION(0x05b00000u, scsp);
-    REGION(SATURN_VDP1, vdp1);
-    REGION(SATURN_VDP1_REGS, vdp1_regs);
-    REGION(SATURN_VDP2, vdp2);
-    REGION(0x05f00000u, cram);
-    REGION(0x05f80000u, vdp2_regs);
-    REGION(0x05fe0000u, scu);
-    REGION(SATURN_ONCHIP_BASE, onchip);
-#undef REGION
+    if (a < 0x08000000u) {
+        const unsigned id = bus_page[a >> 16];
+        const BusRegion *r = &bus_region[id];
+        if (a - r->base < r->size) return id != R_CART || s->cart_ram_enabled ? r->offset + (a - r->base) : 0;
+        if (a < sizeof(((SaturnStateDump *)0)->bios)) return offsetof(SaturnStateDump, bios) + a;
+        if (a - SATURN_BIOS_VECTOR_DEFAULTS < sizeof(((SaturnStateDump *)0)->bios_default_vectors))
+            return offsetof(SaturnStateDump, bios_default_vectors) + (a - SATURN_BIOS_VECTOR_DEFAULTS);
+        return 0;
+    }
+    if (a - SATURN_ONCHIP_BASE < sizeof(((SaturnStateDump *)0)->onchip)) return offsetof(SaturnStateDump, onchip) + (a - SATURN_ONCHIP_BASE);
     return 0;
+}
+
+/* The live bytes of a `width`-byte access that may be done at once, NULL when it has to go byte by byte; *offset is the
+ * hash address of the first. */
+static inline uint8_t *bus_span(const Saturn *s, uint32_t a, unsigned width, int write, size_t *offset)
+{
+    if (a >= 0x08000000u || (s->bios && a < s->bios_size)) return NULL;
+    const BusRegion *r = &bus_region[bus_page[a >> 16]];
+    const uint32_t at = a - r->base;
+    if (!r->wide || at >= r->size || width > r->size - at) return NULL;
+    if (write) {
+        // TVSTAT, HCNT and VCNT are read-only; the SCSP timers and MCIRE have effects of their own (write_bus).
+        if (r->offset == offsetof(SaturnStateDump, vdp2_regs)) {
+            static int logged = -1;
+            if (logged < 0) logged = getenv("DEEPEEL_SAT_V2W") != NULL;
+            if (logged || (at < 12 && at + width > 4 && (at < 6 || at + width > 8))) return NULL;
+        } else if (r->offset == offsetof(SaturnStateDump, scsp) && at + width > 0x418 && at < 0x430) return NULL;
+    }
+    if (r->sound) saturn_sound_settle((Saturn *)s);
+    *offset = r->offset + at;
+    return (uint8_t *)&s->state + *offset + (*offset < HASH_ONCHIP ? HASH_TO_LIVE : HASH_TO_LIVE_AFTER);
 }
 
 static uint64_t byte_hash(size_t offset, uint8_t value)
@@ -381,6 +427,50 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
     const size_t cram = offset - offsetof(SaturnStateDump, cram);
     if (cram < sizeof s->state.cram && !(s->state.vdp2_regs[0x0e] & 0x30))
         store_bus_byte(s, offsetof(SaturnStateDump, cram) + (cram ^ 0x800), value);
+}
+
+/* saturn_peek of `width` bytes, big endian, when the region allows it at once: 0 otherwise. */
+int saturn_peek_wide(const Saturn *s, uint32_t addr, unsigned width, uint32_t *value)
+{
+    size_t offset;
+    const uint8_t *at = bus_span(s, saturn_bus_address(addr), width, 0, &offset);
+    if (!at) return 0;
+    if (width == 1) *value = at[0];
+    else if (width == 2) { uint16_t v; memcpy(&v, at, 2); *value = __builtin_bswap16(v); }
+    else { uint32_t v; memcpy(&v, at, 4); *value = __builtin_bswap32(v); }
+    return 1;
+}
+
+/* The same for saturn_poke of each byte of `value`, in order. */
+int saturn_poke_wide(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
+{
+    size_t offset;
+    uint8_t *at = bus_span(s, saturn_bus_address(addr), width, 1, &offset);
+    if (!at) return 0;
+    const size_t cram = offset - offsetof(SaturnStateDump, cram);
+    if (cram < sizeof s->state.cram && (cram & (width - 1))) return 0;
+    const int both = cram < sizeof s->state.cram && !(s->state.vdp2_regs[0x0e] & 0x30);   // as saturn_poke
+#ifdef SATURN_PORT
+    /* No memory hash and nothing to note: plain stores (VDP1 memory marks the pages that changed). */
+    if (!s->view.collecting && offset - offsetof(SaturnStateDump, vdp1) >= sizeof s->state.vdp1) {
+        const uint32_t big = __builtin_bswap32(value << (32 - 8 * width));
+        const uint16_t half = __builtin_bswap16((uint16_t)value);
+        for (int bank = 0; bank <= both; bank++) {
+            uint8_t *to = bank ? s->state.cram + (cram ^ 0x800) : at;   // an aligned access stays in its bank
+            if (width == 4) memcpy(to, &big, 4);
+            else if (width == 2) memcpy(to, &half, 2);
+            else *to = (uint8_t)value;
+        }
+        return 1;
+    }
+#endif
+    if (both) for (unsigned i = 0; i < width; i++) {
+        const uint8_t byte = (uint8_t)(value >> ((width - i - 1) * 8));
+        store_bus_byte(s, offset + i, byte);
+        store_bus_byte(s, offsetof(SaturnStateDump, cram) + ((cram + i) ^ 0x800), byte);
+    }
+    else store_bytes(s, at, offset, width, value);
+    return 1;
 }
 
 /* The state in the exchange layout.  Only for dumps: out of line, and every field is copied by name, so a field

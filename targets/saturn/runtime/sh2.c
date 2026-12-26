@@ -930,7 +930,9 @@ static uint32_t read_bus(Saturn *s, uint32_t addr, unsigned width)
     if (!s->in_dmac) onchip_read_charge(s, addr);
     bus_sync(s, addr);
     const int port = saturn_cd_is_data_port(addr);   // reads pop the CD transfer FIFO and are seen at the disc offset
-    for (unsigned i = 0; i < width; i++) {
+    // Without an observer or a cache line to answer, a region of plain bytes is read at once.
+    const int wide = !s->observe && !port && !cline && saturn_peek_wide(s, addr, width, &value);
+    for (unsigned i = wide ? width : 0; i < width; i++) {
         uint32_t disc = UINT32_MAX;
         const uint32_t target = addr + i;
         uint8_t byte = port ? saturn_cd_data_byte(s, &disc)
@@ -1220,7 +1222,11 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     const uint8_t wdt_csr = s->sh->onchip[0x80], wdt_cnt = s->sh->onchip[0x81];   // restored after the keyed write
     if (width == 4 && physical == SATURN_SCU + 0xa4)
         for (unsigned i = 0; i < 4; i++) previous = (previous << 8) | saturn_peek(s, addr + i);
-    for (unsigned i = 0; i < width; i++) {
+    // Without an observer, a region of plain bytes is stored at once (the trace below wants each sound byte).
+    static int snd_trace = -1;
+    if (snd_trace < 0) snd_trace = getenv("DEEPEEL_SAT_SNDTRACE") != NULL;
+    const int wide = !s->observe && !snd_trace && saturn_poke_wide(s, addr, width, value);
+    for (unsigned i = wide ? width : 0; i < width; i++) {
         const uint8_t byte = value >> ((width - i - 1) * 8);
         observed(s, SATURN_WRITE, addr + i, byte);
         const uint32_t target = physical + i;

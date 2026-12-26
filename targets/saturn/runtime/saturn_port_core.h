@@ -585,7 +585,8 @@ static __attribute__((noinline)) void port_write_device(Saturn *s, uint32_t addr
     if (plain) { port_charge(s, bbus_write_wait(p, width)); port_put(plain, width, value); if (p - SATURN_VDP1 < sizeof s->state.vdp1) saturn_vdp1_stored(s, p - SATURN_VDP1, width); return; }
     if (p - SATURN_VDP2 < sizeof s->state.vdp2 || p - 0x05f00000u < sizeof s->state.cram) {   /* no device to bring up to date */
         port_charge(s, bbus_write_wait(p, width));
-        for (unsigned i = 0; i < width; i++) saturn_poke(s, p + i, (uint8_t)(value >> 8 * (width - 1 - i)));
+        if (!saturn_poke_wide(s, p, width, value))
+            for (unsigned i = 0; i < width; i++) saturn_poke(s, p + i, (uint8_t)(value >> 8 * (width - 1 - i)));
         return;
     }
     if (!s->state.in_slave && p - 0x01000000u < 0x00800000u) {   /* MINIT: the slave first reaches this instant */

@@ -574,6 +574,10 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp);
 int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size);
 uint8_t saturn_peek(const Saturn *s, uint32_t addr);
 void saturn_poke(Saturn *s, uint32_t addr, uint8_t value);
+/* `width` (1, 2 or 4) bytes at once, big endian, as that many saturn_peek / saturn_poke: 0 when the region (or the
+ * alignment) wants them one at a time. */
+int saturn_peek_wide(const Saturn *s, uint32_t addr, unsigned width, uint32_t *value);
+int saturn_poke_wide(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
 void saturn_poke_ram(Saturn *s, uint8_t *at, unsigned width, uint32_t value);   /* aligned big-endian store into the work RAM */
 void saturn_poke_chip32(Saturn *s, unsigned reg, uint32_t value);   /* the same into the current SH-2's on-chip block */
 void saturn_cache_invalidate(Saturn *s, uint32_t addr, uint32_t len);
