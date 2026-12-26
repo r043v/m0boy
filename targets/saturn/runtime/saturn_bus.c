@@ -83,6 +83,16 @@ static size_t bus_offset(const Saturn *s, uint32_t addr)
     return 0;
 }
 
+/* The port computes HCNT, VCNT and TVSTAT when the VDP2 registers are reached (saturn_beam_sync). */
+static inline void bus_beam(const Saturn *s, size_t offset)
+{
+#ifdef SATURN_PORT
+    if (__builtin_expect(offset - offsetof(SaturnStateDump, vdp2_regs) < 0x10u, 0)) saturn_beam_sync((Saturn *)s);
+#else
+    (void)s; (void)offset;
+#endif
+}
+
 /* The live bytes of a `width`-byte access that may be done at once, NULL when it has to go byte by byte; *offset is the
  * hash address of the first. */
 static inline uint8_t *bus_span(const Saturn *s, uint32_t a, unsigned width, int write, size_t *offset)
@@ -101,6 +111,7 @@ static inline uint8_t *bus_span(const Saturn *s, uint32_t a, unsigned width, int
     }
     if (r->sound) saturn_sound_settle((Saturn *)s);
     *offset = r->offset + at;
+    bus_beam(s, *offset);
     return (uint8_t *)&s->state + *offset + (*offset < HASH_ONCHIP ? HASH_TO_LIVE : HASH_TO_LIVE_AFTER);
 }
 
@@ -236,6 +247,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
         }
     }
     const size_t offset = bus_offset(s, addr);
+    bus_beam(s, offset);
     if (s->cart_ram_enabled && saturn_physical(addr) == 0x04ffffffu) return 0x5c;
     // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
     // a game that reads 0 there believes a NetLink modem is plugged in and waits for it.
@@ -405,6 +417,7 @@ void saturn_poke(Saturn *s, uint32_t addr, uint8_t value)
         }
     }
     const size_t offset = bus_offset(s, addr);
+    bus_beam(s, offset);
     if (!offset) {
         const uint32_t a = saturn_physical(addr);
         if (backup_cart() && (a & 1u) && a - 0x04000000u < 0x01000000u) backup_ram[(a >> 1) & 0x7ffffu] = value;

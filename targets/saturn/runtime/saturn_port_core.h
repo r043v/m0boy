@@ -480,6 +480,29 @@ static void port_tick(Saturn *s)   /* the master is selected */
     if (owed) saturn_devices_tick(s, owed);
 }
 
+/* The master's time the devices have not seen, the running slice included. */
+static inline uint64_t port_ahead(const Saturn *s)
+{
+    const int32_t ran = s->port.quota - s->port.left;
+    return s->port.owed + (((uint64_t)(uint32_t)(ran > 0 ? ran : 0) * port_pace + 255u) >> 8);
+}
+
+/* No device has an event by now: what an event changes reads the same with or without a tick.  Master only.  The CD
+ * block alone advances here: its counters depend on where its advances are cut (the report after a seek). */
+static int port_quiet(Saturn *s)
+{
+    if (!s->state.snd.on && s->state.sound[0x700]) return 0;   /* every tick answers the command byte of the absent driver */
+    if (!s->port.quiet) {
+        uint64_t until = s->state.cycles + saturn_next_event(s);
+        s->port.quiet = until;
+    }
+    const uint64_t ahead = port_ahead(s);
+    if (s->state.cycles + ahead >= s->port.quiet || ahead < s->port.cd_ahead) return 0;
+    saturn_cd_advance(s, (unsigned)(ahead - s->port.cd_ahead));
+    s->port.cd_ahead = (uint32_t)ahead;
+    return 1;
+}
+
 /* Before an access to a device: its time is the running SH-2's. */
 static void port_sync(Saturn *s)
 {
@@ -535,7 +558,7 @@ static __attribute__((noinline)) uint32_t port_read_device(Saturn *s, uint32_t a
      * which writes it at once.  Before the next event, no device has to be brought up to date for it. */
     if (addr == 0xfffffe11u && width == 1 && !s->bus_cache && !s->probe && !s->observe) {
         if (s->state.in_slave) port_account(s);   /* the slave's timers are its own */
-        const uint64_t ahead = s->state.in_slave ? 0 : s->port.owed + (((uint64_t)(uint32_t)(s->port.quota - s->port.left > 0 ? s->port.quota - s->port.left : 0) * port_pace + 255u) >> 8);
+        const uint64_t ahead = s->state.in_slave ? 0 : port_ahead(s);
         unsigned source = 0;
         if (s->state.in_slave || ahead < sh_timer_event(&s->state.sh2[0], UINT32_MAX, &source)) {
             s->extra_cycles = 0;
@@ -555,8 +578,10 @@ static __attribute__((noinline)) uint32_t port_read_device(Saturn *s, uint32_t a
     if (masked - SATURN_VDP2 <= sizeof s->state.vdp2 - width) { port_charge(s, bbus_read_cost(masked)); return port_big(s->state.vdp2 + (masked - SATURN_VDP2), width); }
     /* the on-chip block but for its timers does not depend on the devices */
     /* HIRQ, polled while the CD works: reading it changes nothing, and it cannot change before the block's next event. */
-    const uint64_t ahead = s->port.owed + (((uint64_t)(uint32_t)(s->port.quota - s->port.left > 0 ? s->port.quota - s->port.left : 0) * port_pace + 255u) >> 8);
-    if (masked == SATURN_CD_REGS + 8u && ahead < saturn_cd_deadline(s)) {}
+    /* The registers of the CD block and its data port only change at an event.  Not the SMPC's busy flag: the games
+     * poll it around the sound driver's commands, which the HLE mixer picks up at a tick. */
+    if (masked == SATURN_CD_REGS + 8u && port_ahead(s) - s->port.cd_ahead < saturn_cd_deadline(s)) {}
+    else if (!s->state.in_slave && (masked - SATURN_CD_REGS < 0x40u || saturn_cd_is_data_port(addr)) && masked != SATURN_CD_REGS + 8u && port_quiet(s)) {}
     else if (addr < 0xfffffe20u || (addr >= 0xfffffe80u && addr < 0xfffffe90u) || (addr >= 0xffffff80u && addr < 0xffffffb4u)) port_sync(s);
     s->extra_cycles = 0;
     s->port.raw = 1;
@@ -596,6 +621,7 @@ static __attribute__((noinline)) void port_write_device(Saturn *s, uint32_t addr
             for (unsigned i = 0; i < width; i++) saturn_poke(s, p + i, (uint8_t)(value >> 8 * (width - 1 - i)));
         return;
     }
+    s->port.quiet = 0;   /* a device write may move its next event */
     if (!s->state.in_slave && p - 0x01000000u < 0x00800000u) {   /* MINIT: the slave first reaches this instant */
         port_account(s);
         if (s->state.slave_on) port_slave(s, port_now(s));
@@ -643,6 +669,7 @@ static void port_interp(Saturn *s)
     SaturnCpu *c = &s->sh->cpu;
     const uint32_t pc = c->pc;
     port_n.interp++;
+    s->port.quiet = 0;
     if (s->hle && !s->bios) {
         const uint32_t key = saturn_bus_address(pc);
         if ((key < 0x80000u || (key >= 0x060006b0u && key <= 0x0600082cu)) && saturn_hle_service_at(s, pc)) {
@@ -737,6 +764,86 @@ static void port_exec(Saturn *s)
     }
 }
 
+/* The slave's wait for the other SH-2: `mov.b @Rm,Rn` of FTCSR, `tst`, up to two `add #imm` counters, a branch back.
+ * Resumed, it reads the flag once and spends the rest of its budget in laps: the same here without the region, its
+ * entry and its registers.  Anything else (another form, a flag that would end the wait, an interrupt) is run. */
+static struct PortWait {
+    uint32_t pc;
+    uint8_t code[12];
+    uint8_t rn, rm, mreg, imm;          /* the mask: register `mreg`, or `imm` when it is 16 */
+    uint8_t cost, taken, on_clear, adds, reg[2];
+    int8_t step[2];
+} port_wait;
+
+static int port_wait_decode(const uint8_t *code, uint32_t pc)
+{
+#define OP(a) ((unsigned)code[(a) - pc] << 8 | code[(a) - pc + 1u])
+    struct PortWait w = { .pc = pc, .mreg = 16 };
+    const unsigned load = OP(pc), test = OP(pc + 2u);
+    if ((load & 0xf00fu) != 0x6000u) return 0;
+    w.rn = load >> 8 & 15u;
+    w.rm = load >> 4 & 15u;
+    if ((test & 0xf00fu) == 0x2008u && ((test >> 8 & 15u) == w.rn) != ((test >> 4 & 15u) == w.rn))
+        w.mreg = (test >> 8 & 15u) == w.rn ? test >> 4 & 15u : test >> 8 & 15u;
+    else if ((test & 0xff00u) == 0xc800u && !w.rn) w.imm = test & 255u;
+    else return 0;
+    unsigned add[2], cost = (unsigned)port_cost(load) + (unsigned)port_cost(test) + 1u;
+    uint32_t next = pc + 4u;
+    unsigned op = OP(next);
+    if ((op & 0xf000u) == 0x7000u) { add[w.adds++] = op; cost += (unsigned)port_cost(op); next += 2u; op = OP(next); }
+    if ((op & 0xf900u) != 0x8900u || next + 4u + (uint32_t)(int8_t)op * 2u != pc) return 0;   /* bt, bf, bt/s, bf/s */
+    w.on_clear = (op & 0x0200u) != 0;
+    w.taken = op & 0x0400u ? 1u : 2u;
+    if (op & 0x0400u) {
+        const unsigned slot = OP(next + 2u);
+        if ((slot & 0xf000u) == 0x7000u) add[w.adds++] = slot;
+        else if (slot != 0x0009u) return 0;
+        cost += (unsigned)port_cost(slot);
+    }
+#undef OP
+    for (unsigned i = 0; i < w.adds; i++) {
+        w.reg[i] = add[i] >> 8 & 15u;
+        w.step[i] = (int8_t)add[i];
+        if (w.reg[i] == w.rn || w.reg[i] == w.rm || w.reg[i] == w.mreg) return 0;
+    }
+    if (w.rn == w.rm) return 0;
+    w.cost = (uint8_t)cost;
+    memcpy(w.code, code, sizeof w.code);
+    port_wait = w;
+    return 1;
+}
+
+static int port_slave_wait(Saturn *s)
+{
+    SaturnCpu *c = &s->sh->cpu;
+    const uint32_t pc = c->pc, at = port_slot_index(pc);
+    if (at == UINT32_MAX || !port_t.slot[at] || port_t.slot[at] == PORT_NONE || c->stop != SATURN_RUNNING ||
+        s->interp_only || s->bus_cache || s->probe || s->observe || s->bus_halt || s->port.left < 0) return 0;
+    const uint8_t *code = port_code_at(s, pc, sizeof port_wait.code);   /* not fetch: it records the address for fault reports */
+    if (!code || ((port_wait.pc != pc || memcmp(port_wait.code, code, sizeof port_wait.code)) && !port_wait_decode(code, pc))) return 0;
+    const struct PortWait *w = &port_wait;
+    const uint32_t mask = w->mreg < 16 ? c->r[w->mreg] : w->imm;
+    /* The flags a timer can set (1-3) are not waited for: nothing but the other SH-2 ends the wait during this run. */
+    if (c->r[w->rm] != 0xfffffe11u || mask & 0x0eu || !(s->sh->onchip[0x11] & mask) != !w->on_clear) return 0;
+    /* the latched SCU source is the master's: it does not concern the slave */
+    if ((s->sh->irq_pending || (s->sh->onchip[0x10] & s->sh->onchip[0x11] & 0x0e)) && saturn_irq_ready(s) >= 0) return 0;
+
+    port_n.slow_reads++;
+    s->port.left -= w->cost;
+    port_account(s);
+    const uint32_t value = (uint32_t)(int32_t)(int8_t)s->sh->onchip[0x11];
+    s->extra_cycles = 0;
+    onchip_read_charge(s, 0xfffffe11u);
+    s->port.left -= (int32_t)s->extra_cycles + w->taken;
+    s->extra_cycles = 0;
+    c->addr_err_pending = 0;
+    c->r[w->rn] = value;
+    c->sr = (c->sr & ~1u) | !(value & mask);
+    const int32_t laps = 1 + port_idle(s, w->cost + w->taken);   /* the lap just run and those skipped */
+    for (unsigned i = 0; i < w->adds; i++) c->r[w->reg[i]] += (uint32_t)(w->step[i] * laps);
+    return 1;
+}
+
 /* The slave up to `target`, from the master's side: also in the middle of one of its regions. */
 static void port_slave(Saturn *s, uint64_t target)
 {
@@ -749,7 +856,7 @@ static void port_slave(Saturn *s, uint64_t target)
         const uint64_t gap = target - s->state.slave_cycles;
         s->port.left = s->port.quota = port_budget(gap > 4096 ? 4096 : (uint32_t)gap - 1u);
         s->port.idle = 0;
-        port_exec(s);
+        if (!port_slave_wait(s)) port_exec(s);
         port_account(s);
         s->port.slave_idle = s->port.idle;
     }
@@ -823,6 +930,8 @@ void saturn_port_reset(Saturn *s)
     memset(port_t.active, 0, port_region_count);
     port_t.nodes = port_t.free_node = 0;
     s->port.slave_idle = s->port.wake = s->port.unknown = s->port.idle = s->port.kick = 0;
+    s->port.quiet = 0;
+    s->port.cd_ahead = 0;
     s->port.owed = 0;
     s->port.left = s->port.quota = 0;
 }
@@ -843,7 +952,7 @@ static uint32_t port_run(Saturn *s, uint32_t max, uint64_t until)
             s->port.idle = s->port.kick = 0;
             port_exec(s);
             port_account(s);
-            if (s->state.sh2[0].cpu.stop > SATURN_SLEEP) { port_tick(s); return 0; }
+            if (s->state.sh2[0].cpu.stop > SATURN_SLEEP) { port_tick(s); saturn_beam_sync(s); return 0; }
             if (s->bus_halt) {   /* a transfer of the SCU holds the bus: both SH-2s wait */
                 port_tick(s);
                 uint32_t halt = s->bus_halt;
@@ -862,6 +971,7 @@ static uint32_t port_run(Saturn *s, uint32_t max, uint64_t until)
         } while (port_now(s) < end && s->state.frame < until);
         port_tick(s);
     }
+    saturn_beam_sync(s);
     static uint64_t look;
     if (port_miss && s->state.frame - look >= PORT_MISS_FRAMES) { look = s->state.frame; port_miss_save(); }
     return max;

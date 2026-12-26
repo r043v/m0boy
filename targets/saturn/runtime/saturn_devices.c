@@ -65,6 +65,32 @@ static void vdp2reg_set(Saturn *s, unsigned index, uint8_t value)
     if (s->state.vdp2_regs[index] != value) saturn_poke_state(s, offsetof(SaturnStateDump, vdp2_regs) + index, value);
 }
 
+/* HCNT (+$08), VCNT (+$0A) and the HBLANK, odd field and PAL bits of TVSTAT at `phase` of the frame: a dot lasts four
+ * cycles, HBLANK is set once the visible dots of the line are drawn (320 or 352).  The odd field bit stays set outside
+ * interlace (the Mednafen oracle: toggled by the interlace modes only, not modelled; the 240p test suite polls it). */
+static void beam_write(Saturn *s, uint32_t line, uint32_t pos)
+{
+    const uint32_t dot = pos >> 2;
+    vdp2reg_set(s, 0x0a, (uint8_t)(line >> 8));
+    vdp2reg_set(s, 0x0b, (uint8_t)line);
+    vdp2reg_set(s, 0x08, (uint8_t)(dot >> 8));
+    vdp2reg_set(s, 0x09, (uint8_t)dot);
+    const uint8_t tv = (uint8_t)((s->state.vdp2_regs[5] & ~1u) | (unsigned)saturn_is_pal(s));   // bit 0 = PAL
+    const uint32_t active_dots = (s->state.vdp2_regs[1] & 1u) ? 352u : 320u;
+    vdp2reg_set(s, 5, dot >= active_dots ? (tv | 6u) : ((tv & ~4u) | 2u));
+}
+
+#ifdef SATURN_PORT
+/* The port computes these when they are looked at, not at every tick. */
+void saturn_beam_sync(Saturn *s)
+{
+    if (!s->port.beam_stale) return;
+    s->port.beam_stale = 0;
+    const uint32_t lc = saturn_line_cycles(s), phase = s->state.video_phase;
+    beam_write(s, phase / lc, phase % lc);
+}
+#endif
+
 static uint32_t peek32(const Saturn *s, uint32_t addr)
 {
     if (addr - SATURN_SCU <= sizeof s->state.scu - 4u) {   // the SCU's registers, read at every line
@@ -688,9 +714,17 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     // The SCU DSP runs on the shared bus clock, whichever SH-2 is executing.
     saturn_scudsp_tick(s, cycles);
     if (s->state.in_slave) { s->state.slave_cycles += cycles; return; }   // the slave only advances its own on-chip timers
+#ifdef SATURN_PORT
+    s->port.quiet = 0;
+#endif
     saturn_dmac_advance(s, cycles);
     s->state.cycles += cycles;
+#ifdef SATURN_PORT
+    saturn_cd_advance(s, cycles - s->port.cd_ahead);
+    s->port.cd_ahead = 0;
+#else
     saturn_cd_advance(s, cycles);
+#endif
     if (s->state.cycles >= s->state.smpc_rtc_next) {
         smpc_rtc_second(s);
         s->state.smpc_rtc_next += second_cycles(s);
@@ -727,6 +761,14 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     uint32_t line_start;
     const uint32_t first_line = line_of(s, old, lcyc, &line_start) + 1;
     const uint32_t last_line = line_of(s, now, lcyc, &line_start);
+#ifdef SATURN_PORT
+    // HBlank, the timers, VBlank and the frame all sit on line edges.
+    if (first_line > last_line && now < saturn_frame_cycles(s)) {
+        s->state.video_phase = now;
+        s->port.beam_stale = 1;
+        return;
+    }
+#endif
 #if SATURN_HBLANK_EVERY_LINE
     for (uint32_t line = first_line; line <= last_line; line++) {
 #else
@@ -757,22 +799,15 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     }
     const uint32_t frame = saturn_frame_cycles(s);
     const uint32_t vcnt = now >= frame ? last_line - saturn_frame_lines(s) : last_line;   // the frame is a whole number of lines
-    vdp2reg_set(s, 0x0a, (uint8_t)(vcnt >> 8));
-    vdp2reg_set(s, 0x0b, (uint8_t)vcnt);
-    {   // HCNT (+$08): dot position in the line, one dot every four cycles (427/455 dots per line); TVSTAT bit 2 =
-        // HBLANK, set once the visible dots of the line have been drawn (320 in 320-dot mode, 352 in 352-dot mode).
-        const uint32_t pos = now - line_start, dot = pos >> 2;
-        vdp2reg_set(s, 0x08, (uint8_t)(dot >> 8));
-        vdp2reg_set(s, 0x09, (uint8_t)dot);
-        const uint8_t tv = (uint8_t)((s->state.vdp2_regs[5] & ~1u) | (unsigned)saturn_is_pal(s));   // bit 0 = PAL
-        // bit 1 = odd field: the Mednafen oracle keeps it true outside interlace (reset value, toggled only by the
-        // interlace modes, not modelled here); the 240p test suite polls it in its vertical waits.
-        const uint32_t active_dots = (s->state.vdp2_regs[1] & 1u) ? 352u : 320u;
-        vdp2reg_set(s, 5, dot >= active_dots ? (tv | 6u) : ((tv & ~4u) | 2u));
-    }
+#ifndef SATURN_PORT
+    beam_write(s, vcnt, now - line_start);
+#endif
     {
         const int64_t active = (int64_t)vblank_line(s) * saturn_line_cycles(s);
         if ((int64_t)old < active && (int64_t)now >= active) {
+#ifdef SATURN_PORT
+            beam_write(s, vcnt, now - line_start);   // the view copies the registers
+#endif
             vdp2reg_set(s, 5, s->state.vdp2_regs[5] | 8);
             s->state.vdp_vblank_seen = 1;
             memcpy(s->view.regs, s->state.vdp2_regs, sizeof s->view.regs);
@@ -785,6 +820,10 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         }
     }
     if (now >= frame) {
+#ifdef SATURN_PORT
+        beam_write(s, vcnt, now - line_start);
+        s->port.beam_stale = 0;
+#endif
         now -= frame;
         frame_end(s);
     }
@@ -805,6 +844,9 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         }
     }
     s->state.video_phase = now;
+#ifdef SATURN_PORT
+    s->port.beam_stale = 1;
+#endif
 }
 
 // The work of a frame boundary, out of the per-instruction tick.
@@ -1129,6 +1171,9 @@ static void smpc_command(Saturn *s, uint8_t command)
         // Issued during VBlank: the wait first leaves it, so the edges fall one frame later.
         // VDP2::Reset also restarts the vertical counter (VCounter = 0, VPhase = active) while the horizontal phase runs on: the
         // frame in progress is stretched by the lines already elapsed (the reference frame of the 320 -> 352 switch is 405 lines).
+#ifdef SATURN_PORT
+        saturn_beam_sync(s);   // the counters as they were before the restart
+#endif
         if (getenv("DEEPEEL_SAT_NOVRESET") == NULL) s->state.video_phase %= saturn_line_cycles(s);
         const unsigned phase = s->state.video_phase;
         const unsigned active = active_lines(s) * saturn_line_cycles(s);

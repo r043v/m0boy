@@ -515,6 +515,9 @@ typedef struct {
         uint32_t owed;                 // master cycles the devices have not seen
         uint8_t idle, slave_idle, wake, kick, ready, raw;   // wake: a waiting slave was signalled; raw: the access already went through port_*_slow
         uint8_t unknown;                              // an instruction the game writes over holds a form no region has
+        uint8_t beam_stale;                           // HCNT, VCNT and TVSTAT are to be computed from video_phase at the next access
+        uint64_t quiet;                               // master cycle before which no device has an event; 0: to be computed
+        uint32_t cd_ahead;                            // of `owed` and the running slice, what the CD block has already seen
         uintptr_t map[4096];           // by guest megabyte: host address of guest address 0, 0 when not plain memory
         uint8_t code[2u * SATURN_WRAM_SIZE >> 5];   // by 32 bytes of work RAM: translated code is there
     } port;
