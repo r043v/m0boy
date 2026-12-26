@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <string>
 
-namespace gbrecomp {
+namespace m0recomp {
 
 /* Symbolic byte values: either an entry register or a constant. Copies share
  * a value; replacing a destination removes dead writes without a pattern table.
@@ -26,5 +26,5 @@ private:
     std::array<Value, 8> values_;
 };
 
-} // namespace gbrecomp
+} // namespace m0recomp
 #endif

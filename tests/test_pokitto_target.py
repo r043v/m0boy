@@ -13,7 +13,7 @@ checks what differs:
   * when an arm-none-eabi toolchain is available (PATH or PlatformIO's
     toolchain-gccarmnoneeabi), the firmware links below the loader at
     0x39000 with the LPC boot checksum in vector word 7 and the
-    "gbrecomp-pokitto" version string compile.sh reads back.
+    "m0recomp-pokitto" version string compile.sh reads back.
 Without the toolchain the firmware part is skipped (and said so).
 """
 from __future__ import annotations
@@ -119,8 +119,8 @@ def main() -> int:
             sp, reset = words[0], words[1]
             if not (0x10000100 < sp <= 0x10008000) or not (reset & 1) or reset >= len(fw):
                 raise SystemExit("vectors: SP %#x, reset %#x" % (sp, reset))
-            if b"gbrecomp-pokitto " not in fw:
-                raise SystemExit("version string gbrecomp-pokitto missing from the firmware")
+            if b"m0recomp-pokitto " not in fw:
+                raise SystemExit("version string m0recomp-pokitto missing from the firmware")
             print("%s firmware: %d bytes, checksum and vectors ok" % (compiler, len(fw)))
         return 0
     finally:

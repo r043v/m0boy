@@ -76,7 +76,7 @@
 #                          jeu dont la pile est trop juste) ; optionnel.
 #
 # Versions : chaque firmware embarque la version de l'édition de sa console
-# (« gbrecomp-meta x.y.z » ou « gbrecomp-pokitto x.y.z » dans le .bin ; une
+# (« m0recomp-meta x.y.z » ou « m0recomp-pokitto x.y.z » dans le .bin ; une
 # version par console : targets/meta/VERSION, targets/consoles/pokitto/VERSION).
 # compile.sh la relit : un firmware déjà à jour (même
 # version, même ROM) est conservé tel quel ; un firmware fait par une autre
@@ -343,9 +343,8 @@ if [ "$TARGET" = espboy ]; then
   OVERCLOCK_FLAG=""
 fi
 PIO_ENV="$TARGET"
-# m0recomp is the console-neutral CLI; keep the historical binary as fallback.
-GBRECOMP="./build/bin/m0recomp"
-[ -x ./build/bin/m0recomp ] && GBRECOMP="./build/bin/m0recomp"
+# m0recomp is the console-neutral CLI.
+M0RECOMP="./build/bin/m0recomp"
 # Profils (parties enregistrées, carte de la ROM, builds, runs gm0) : un
 # dossier par ROM, commun à toutes les consoles cibles,
 # <PROFILES_DIR>/<source>/<Jeu>/ (voir profile_store).  SESSIONS_DIR : ancien nom.
@@ -356,19 +355,14 @@ PROFILE_TOOL="$REPO_DIR/tools/profile/m0profile.py"
 ICON_CACHE="$DEST_DIR/.cache/icons"
 THUMB_BASE="https://thumbnails.libretro.com"
 
-if [ ! -x "$GBRECOMP" ]; then
+if [ ! -x "$M0RECOMP" ]; then
   echo "m0recomp introuvable : compile d'abord l'outil (cmake -G Ninja -B build . && ninja -C build)."
   exit 1
 fi
 # Version de l'édition de la console (targets/meta/VERSION pour la META,
 # targets/consoles/pokitto/VERSION pour la Pokitto), celle inscrite dans
-# les firmwares « gbrecomp-<console> x.y.z » ; un m0recomp plus ancien ne
-# connaît que --version-json.
-CUR_VERSION=$("$GBRECOMP" --"$TARGET"-version 2>/dev/null | head -n1)
-case "$CUR_VERSION" in
-  [0-9]*) ;;
-  *) CUR_VERSION=$("$GBRECOMP" --version-json | sed -n 's/.*"version":"\([^"]*\)".*/\1/p') ;;
-esac
+# les firmwares « m0recomp-<console> x.y.z ».
+CUR_VERSION=$("$M0RECOMP" --"$TARGET"-version 2>/dev/null | head -n1)
 [ -n "$CUR_VERSION" ] || CUR_VERSION="inconnue"
 mkdir -p "$DEST_DIR"
 
@@ -523,9 +517,9 @@ profile_build() { # $1 dossier, $2 zip, $3 ELF ou "", $4 journal, $5... clé=val
 }
 
 # Version de m0recomp embarquée dans un firmware (voir gb_main.cpp) :
-# « gbrecomp-meta x.y.z » ou « gbrecomp-pokitto x.y.z ».
+# « m0recomp-meta x.y.z » ou « m0recomp-pokitto x.y.z ».
 firmware_version() {
-  grep -aoE "(gbrecomp-$TARGET|m0boy-sg1000-$TARGET|m0boy-gg-$TARGET|m0boy-pico8-$TARGET) [0-9A-Za-z._+-]{1,32}" "$1" 2>/dev/null \
+  grep -aoE "(m0recomp-$TARGET|m0boy-sg1000-$TARGET|m0boy-gg-$TARGET|m0boy-pico8-$TARGET) [0-9A-Za-z._+-]{1,32}" "$1" 2>/dev/null \
     | head -n1 | cut -d' ' -f2
 }
 
@@ -901,7 +895,7 @@ build_sg_game() { # SG-1000 and Game Gear own their generator, profiles and buil
   # Manual recordings are not touched. Publish the stamp only after success.
   local profile_config="v2 $auto_frames $seeds $explorers $explore_frames"
   # Old Super Game 150 sessions used the Sega map and never left its menu.
-  if [ "$sys" = sms ] && "$GBRECOMP" "$rom_path" --info | grep -q '^mapper=korean150$'; then
+  if [ "$sys" = sms ] && "$M0RECOMP" "$rom_path" --info | grep -q '^mapper=korean150$'; then
     profile_config="v3-korean150 $auto_frames $seeds $explorers $explore_frames"
   fi
   # GG/SMS : un profil sans « # frames » (ancien format) ne dit pas combien de fois chaque instruction
@@ -977,7 +971,7 @@ build_sg_game() { # SG-1000 and Game Gear own their generator, profiles and buil
      [ -f "$PROFILE_TOOL" ] && [ -x ./build/bin/m0romsim ]; then
     if [ ! -f "$store/rom.rank" ] || plan_stale "$store" || [ -n "$(find "$store" -maxdepth 1 \( -name 'coverage-*.cov' -o -name "calibration-$TARGET.json" \) -newer "$store/rom.rank" | head -n1)" ]; then
       echo "[i] Plan de stockage de la ROM : cache carte simulé sur les parties enregistrées"
-      command -v flock > /dev/null && plan_lock=(flock "$DEST_DIR/.gbrecomp-auto.lock")
+      command -v flock > /dev/null && plan_lock=(flock "$DEST_DIR/.m0recomp-auto.lock")
       # le projet généré du build précédent rejoue les parties avec son propre
       # code compilé : le trafic ROM de ce firmware (gm0 : identique)
       local plan_project=()
@@ -1004,7 +998,7 @@ build_sg_game() { # SG-1000 and Game Gear own their generator, profiles and buil
   elif [ "$TARGET" = aka ]; then size_bin="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-size"
   else size_bin=$(command -v arm-none-eabi-size || echo "${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/toolchain-gccarmnoneeabi/bin/arm-none-eabi-size"); fi
   sg_build_once() { # 0 ok, 1 flash full, 2 error
-    gen_log=$("$GBRECOMP" "$rom_path" --system "$sys" --target "$TARGET" --output-prefix "$prefix" --sd-name "$sd_name" \
+    gen_log=$("$M0RECOMP" "$rom_path" --system "$sys" --target "$TARGET" --output-prefix "$prefix" --sd-name "$sd_name" \
       --meta-compiler "$FIRMWARE_COMPILER" "${cov_args[@]}" "${rom_plan[@]}" ${bpi:+--meta-bytes-per-instruction "$bpi"} ${fill:+--meta-fill-bytes "$fill"} \
       ${SG_SYNC_CYCLES:+--meta-sync-cycles "$SG_SYNC_CYCLES"} -o "$out_dir") || return 2
     if [ "$TARGET" = pokitto ]; then
@@ -1184,7 +1178,7 @@ build_p8_game() { # $1 cartouche (.p8, .p8.png), $2 préfixe, $3 dossier du jeu,
   local sd_name gen_log build_log esp_stack="" flags firmware
   sd_name=$(sd_name_of "$game_name" "$rom_sha")
   mkdir -p "$out_dir" "$game_dir" || return 1
-  gen_log=$("$GBRECOMP" "$rom_path" --system pico8 --target "$TARGET" --output-prefix "$prefix" --sd-name "$sd_name" \
+  gen_log=$("$M0RECOMP" "$rom_path" --system pico8 --target "$TARGET" --output-prefix "$prefix" --sd-name "$sd_name" \
     --meta-compiler "$FIRMWARE_COMPILER" -o "$out_dir" 2>&1) || { echo "$gen_log"; return 1; }
   flags="${PLATFORMIO_BUILD_FLAGS:+$PLATFORMIO_BUILD_FLAGS }${OVERCLOCK_FLAG:-}${RELEASE_FLAG:+ $RELEASE_FLAG}"
   if [ "$TARGET" = espboy ]; then
@@ -1265,7 +1259,7 @@ build_game() { # $1 rom, $2 préfixe, $3 dossier du jeu (dernier composant), $4 
   # a) Projet interpréteur seul et outils PC
   local pack_args=()
   [ "$PACK" = "1" ] && pack_args=(--meta-pack)
-  "$GBRECOMP" "$rom_path" --target "$TARGET" --meta-compiler "$FIRMWARE_COMPILER" --output-prefix "$prefix" --sd-name "$sd_name" "${pack_args[@]}" -o "$out_dir" || return 1
+  "$M0RECOMP" "$rom_path" --target "$TARGET" --meta-compiler "$FIRMWARE_COMPILER" --output-prefix "$prefix" --sd-name "$sd_name" "${pack_args[@]}" -o "$out_dir" || return 1
   cmake -G Ninja -S "$out_dir/host" -B "$out_dir/host/build" > /dev/null || return 1
   ninja -C "$out_dir/host/build" || return 1
   profile_set "$store" HOST_PLAY "$(cd "$out_dir/host/build" && pwd)/${prefix}_play" # play.sh record
@@ -1324,7 +1318,7 @@ build_game() { # $1 rom, $2 préfixe, $3 dossier du jeu (dernier composant), $4 
     fi
     local frames=$((AUTO_SECONDS * 40000)) lock=()
     # Une ROM à la fois sur tous les cœurs (flock, quand il existe).
-    command -v flock > /dev/null && lock=(flock "$DEST_DIR/.gbrecomp-auto.lock")
+    command -v flock > /dev/null && lock=(flock "$DEST_DIR/.m0recomp-auto.lock")
     for seed in $(seq 1 "$AUTO_SEEDS"); do
       [ -f "$store/coverage-auto$seed.cov" ] && continue
       awk -v frames="$frames" -v seed=$((41 + seed)) 'BEGIN { srand(seed); split("right left up down a b", n, " ");
@@ -1383,7 +1377,7 @@ build_game() { # $1 rom, $2 préfixe, $3 dossier du jeu (dernier composant), $4 
   if [ ${#todo[@]} -gt 0 ]; then
     echo "[i] Explorations : ${#todo[@]} de $explore_frames images"
     local lock=()
-    command -v flock > /dev/null && lock=(flock "$DEST_DIR/.gbrecomp-auto.lock")
+    command -v flock > /dev/null && lock=(flock "$DEST_DIR/.m0recomp-auto.lock")
     "${lock[@]}" bash -c '
       prof=$1 dir=$2 secs=$3 frames=$4; shift 4
       for seed in "$@"; do
@@ -1402,7 +1396,7 @@ build_game() { # $1 rom, $2 préfixe, $3 dossier du jeu (dernier composant), $4 
     echo "[!] AI=1 : le modèle $AI_MODEL ne répond pas sur $AI_URL (ollama serve, ollama pull $AI_MODEL) ; parties IA sautées"
   elif [ "$AI" = "1" ]; then
     local g ai_lock=()
-    command -v flock > /dev/null && ai_lock=(flock "$DEST_DIR/.gbrecomp-ai.lock")
+    command -v flock > /dev/null && ai_lock=(flock "$DEST_DIR/.m0recomp-ai.lock")
     [ "$AI_REDO" = "1" ] && rm -f "$store"/coverage-ai* "$store"/romdata-ai* "$out_dir"/coverage-ai* "$out_dir"/romdata-ai*
     for g in $(seq 1 "$AI_GAMES"); do
       [ -f "$store/coverage-ai$g.cov" ] && continue
@@ -1474,7 +1468,7 @@ build_game() { # $1 rom, $2 préfixe, $3 dossier du jeu (dernier composant), $4 
   #    (= le plus de code) qui tient encore dans les 240 Kio de la META
   #    (228 Kio sur la Pokitto).
   build_with() { # $1 = octets par instruction ; 0 ok, 1 flash pleine, 2 erreur
-    gen_log=$("$GBRECOMP" "$rom_path" --target "$TARGET" --meta-compiler "$FIRMWARE_COMPILER" --output-prefix "$prefix" --sd-name "$sd_name" \
+    gen_log=$("$M0RECOMP" "$rom_path" --target "$TARGET" --meta-compiler "$FIRMWARE_COMPILER" --output-prefix "$prefix" --sd-name "$sd_name" \
       "${cov_args[@]}" "${pack_args[@]}" --meta-bytes-per-instruction "$1" -o "$out_dir") || return 2
     # build_flags du jeu (<dossier_sortie>/<Jeu>/build_flags, une option par
     # ligne, # = commentaire ; ex. -D META_TBLEND=0 pour un jeu à la pile

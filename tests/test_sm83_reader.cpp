@@ -13,18 +13,18 @@ struct Reader : m0boy::ByteReader {
 
 int main() {
     Reader memory;
-    gbrecomp::Decoder decoder(memory);
+    m0recomp::Decoder decoder(memory);
     auto load = decoder.decode(0, 7);
     auto bit = decoder.decode(2, 7);
     auto branch = decoder.decode(4, 7);
     auto other_bank = decoder.decode(0, 0);
-    if (load.type != gbrecomp::InstructionType::LD_R_N || load.imm8 != 0x42 ||
+    if (load.type != m0recomp::InstructionType::LD_R_N || load.imm8 != 0x42 ||
         load.length != 2 || load.cycles != 8 ||
-        bit.type != gbrecomp::InstructionType::BIT_N_R || bit.bit_index != 7 ||
-        bit.reg8_dst != gbrecomp::Reg8::A ||
-        branch.type != gbrecomp::InstructionType::JR_CC_N || branch.offset != -6 ||
+        bit.type != m0recomp::InstructionType::BIT_N_R || bit.bit_index != 7 ||
+        bit.reg8_dst != m0recomp::Reg8::A ||
+        branch.type != m0recomp::InstructionType::JR_CC_N || branch.offset != -6 ||
         branch.cycles != 8 || branch.cycles_branch != 12 ||
-        other_bank.type != gbrecomp::InstructionType::NOP) {
+        other_bank.type != m0recomp::InstructionType::NOP) {
         std::cerr << "SM83 byte-reader decoding mismatch\n";
         return 1;
     }

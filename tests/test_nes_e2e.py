@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GBRECOMP = ROOT / "build" / "bin" / "m0recomp"
+M0RECOMP = ROOT / "build" / "bin" / "m0recomp"
 
 # reset at $8000: no NMI, backdrop $22, tile 1 at $2000, sprite 0 over it,
 # rendering on, idle
@@ -307,7 +307,7 @@ def panel_ok(text, rows):
 
 
 def project(rom, out, *options):
-    run(GBRECOMP, "--system", "nes", rom, "--target", "desktop", "--output-prefix", "synth", "-o", out, *options)
+    run(M0RECOMP, "--system", "nes", rom, "--target", "desktop", "--output-prefix", "synth", "-o", out, *options)
     build = out / "host" / "build"
     run("cmake", "-G", "Ninja", "-S", out / "host", "-B", build, "-DCMAKE_BUILD_TYPE=Release")
     run("ninja", "-C", build)
@@ -374,9 +374,9 @@ def recompiler(work):
 
     # the sweep: the PRG's JSR/JMP targets outside the walk compile too
     # (more instructions than the walk alone) and the run does not move
-    plain_text = run(GBRECOMP, "--system", "nes", rom, "--target", "desktop",
+    plain_text = run(M0RECOMP, "--system", "nes", rom, "--target", "desktop",
                      "--output-prefix", "synth", "-o", work / "precise", "--meta-precise")
-    swept_text = run(GBRECOMP, "--system", "nes", rom, "--target", "desktop",
+    swept_text = run(M0RECOMP, "--system", "nes", rom, "--target", "desktop",
                      "--output-prefix", "synth", "-o", work / "sweep", "--meta-precise", "--nes-sweep")
     build = work / "sweep" / "host" / "build"
     run("cmake", "-G", "Ninja", "-S", work / "sweep" / "host", "-B", build, "-DCMAKE_BUILD_TYPE=Release")
@@ -411,7 +411,7 @@ def toolchain():
 def pokitto(work):
     rom = work / "exercise.nes"
     out = work / "pokitto"
-    run(GBRECOMP, "--system", "nes", rom, "--target", "pokitto", "--output-prefix", "synth", "-o", out)
+    run(M0RECOMP, "--system", "nes", rom, "--target", "pokitto", "--output-prefix", "synth", "-o", out)
     for name in ("CMakeLists.txt", "pokitto.ld", "checksum.py", "arm-toolchain.cmake", "src/nes_main.cpp",
                  "src/pokitto_lcd.c", "src/pokitto_lcd_asm.S", "src/pokitto_audio.c", "src/pokitto_sd.c",
                  "src/m0_state.cpp", "src/nes_gen.c"):

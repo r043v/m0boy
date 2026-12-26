@@ -34,7 +34,7 @@ elif name in ('pio','ninja','make'):
  if (out/'mock_target').exists():
   target=(out/'mock_target').read_text();sg='sg1000' in out.parts
   build=out/('.pio/build/meta' if target=='meta' else 'build');build.mkdir(parents=True,exist_ok=True)
-  (build/'firmware.bin').write_bytes((('m0boy-sg1000-' if sg else 'gbrecomp-')+target+' 0.8.1').encode())
+  (build/'firmware.bin').write_bytes((('m0boy-sg1000-' if sg else 'm0recomp-')+target+' 0.8.1').encode())
  print('flash: 42; RAM: 32; Flash: 42')
 elif name=='nproc':print('4')
 '''

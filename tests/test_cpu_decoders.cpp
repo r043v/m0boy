@@ -21,7 +21,7 @@ int main() {
     try {
         Reader memory;
         z80::Decoder z(memory);
-        gbrecomp::Decoder gb(memory);
+        m0recomp::Decoder gb(memory);
         auto check = [&](std::vector<uint8_t> bytes, const char* mnemonic,
                          size_t length, unsigned cycles, unsigned taken = 0) {
             memory.bytes = std::move(bytes);
@@ -48,7 +48,7 @@ int main() {
         check({0xd9}, "EXX", 1, 4);
         check({0xcb, 0x46}, "BIT 0,(HL)", 2, 12);
         check({0xcb, 0x36}, "SLL (HL)", 2, 15);
-        require(gb.decode(0, 0).type == gbrecomp::InstructionType::SWAP_HL,
+        require(gb.decode(0, 0).type == m0recomp::InstructionType::SWAP_HL,
                 "Z80 SLL semantics leaked into SM83 SWAP");
         check({0xed, 0x4b, 0x34, 0x12}, "LD BC,($1234)", 4, 20);
         check({0xed, 0x44}, "NEG", 2, 8);

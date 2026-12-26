@@ -22,7 +22,7 @@ struct TargetInfo {
     TargetId id;
     std::string_view console_dir;    // targets/consoles/<dir>; empty for desktop
     std::string_view config_define;  // written into gbl_config.h
-    std::string_view version_define; // GBRECOMP_*_VERSION
+    std::string_view version_define; // M0RECOMP_*_VERSION
     std::string_view version_file;   // relative to targets/
     Storage storage;
 };

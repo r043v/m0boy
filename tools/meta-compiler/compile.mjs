@@ -41,7 +41,7 @@
  *   s'échangent les jeux déjà compilés, les profils et les icônes)
  *
  * Versions : chaque firmware embarque la version de m0recomp qui l'a produit
- * (chaîne « gbrecomp-meta x.y.z » dans le .bin, aussi imprimée au démarrage
+ * (chaîne « m0recomp-meta x.y.z » dans le .bin, aussi imprimée au démarrage
  * sur le port USB).  Le script la relit : un firmware déjà à jour (même
  * version, même ROM) est conservé tel quel ; un firmware fait par une autre
  * version est proposé à la mise à jour.
@@ -112,7 +112,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, '..', '..');
 const IS_WIN = process.platform === 'win32';
 const EXE = IS_WIN ? '.exe' : '';
-const GBRECOMP = path.join(ROOT, 'build', 'bin', `m0recomp${EXE}`);
+const M0RECOMP = path.join(ROOT, 'build', 'bin', `m0recomp${EXE}`);
 const THUMB_BASE = 'https://thumbnails.libretro.com';
 /* Les jeux sont rangés par plateforme source dans le dossier de sortie
  * (compile.sh : gb, sg, gg, sms ; ce convertisseur ne produit que la GB). */
@@ -241,9 +241,9 @@ function firmwareVersion(binFile) {
   } catch {
     return '';
   }
-  const i = buf.indexOf('gbrecomp-meta ');
+  const i = buf.indexOf('m0recomp-meta ');
   if (i < 0) return '';
-  const from = i + 'gbrecomp-meta '.length;
+  const from = i + 'm0recomp-meta '.length;
   const m = /^([0-9A-Za-z._+-]+)/.exec(buf.subarray(from, from + 32).toString('latin1'));
   return m ? m[1] : '';
 }
@@ -330,17 +330,11 @@ function killActiveChildren() {
 let instance = null;
 
 /* Version de l'édition META (targets/meta/VERSION), celle inscrite dans les
- * firmwares ; un m0recomp plus ancien ne connaît que --version-json. */
-async function gbrecompVersion() {
-  const m = await runTool(GBRECOMP, ['--meta-version']);
+ * firmwares. */
+async function m0recompVersion() {
+  const m = await runTool(M0RECOMP, ['--meta-version']);
   const v = (m.out || '').trim().split(/\r?\n/)[0];
-  if (m.code === 0 && /^[0-9][0-9A-Za-z._+-]*$/.test(v)) return v;
-  const r = await runTool(GBRECOMP, ['--version-json']);
-  try {
-    return JSON.parse(r.out).version || 'inconnue';
-  } catch {
-    return 'inconnue';
-  }
+  return m.code === 0 && /^[0-9][0-9A-Za-z._+-]*$/.test(v) ? v : 'inconnue';
 }
 
 /* Recherche d'exécutable dans le PATH (sans dépendance). */
@@ -650,7 +644,7 @@ async function buildGame(game, cfg, curVersion, log) {
 
   /* a) Projet interpréteur seul et outils PC */
   const packArgs = cfg.pack ? ['--meta-pack'] : [];
-  let r = await runTool(GBRECOMP, [romPath, '--target', 'meta', '--meta-compiler', cfg.compiler, '--output-prefix', prefix,
+  let r = await runTool(M0RECOMP, [romPath, '--target', 'meta', '--meta-compiler', cfg.compiler, '--output-prefix', prefix,
     '--sd-name', sdName, ...packArgs, '-o', outDir]);
   if (r.code !== 0) { log(r.out + r.err); return false; }
   r = await runTool('cmake', ['-G', 'Ninja', '-S', path.join(outDir, 'host'), '-B', path.join(outDir, 'host', 'build')]);
@@ -760,7 +754,7 @@ async function buildGame(game, cfg, curVersion, log) {
   let genLog = '';
   let buildLog = '';
   const buildWith = async (bytesPerInstr) => {
-    const g = await runTool(GBRECOMP, [romPath, '--target', 'meta', '--meta-compiler', cfg.compiler, '--output-prefix', prefix,
+    const g = await runTool(M0RECOMP, [romPath, '--target', 'meta', '--meta-compiler', cfg.compiler, '--output-prefix', prefix,
       '--sd-name', sdName, ...covArgs, ...packArgs,
       '--meta-bytes-per-instruction', String(bytesPerInstr), '-o', outDir]);
     if (g.code !== 0) {
@@ -1090,11 +1084,11 @@ async function basicPick(games, cfg, curVersion) {
 
 async function main() {
   const cfg = parseArgs(process.argv.slice(2));
-  if (!fs.existsSync(GBRECOMP)) {
+  if (!fs.existsSync(M0RECOMP)) {
     fail(`m0recomp introuvable : compile d'abord l'outil (cmake -G Ninja -B build . && ninja -C build).`);
   }
   fs.mkdirSync(cfg.destDir, { recursive: true });
-  const curVersion = await gbrecompVersion();
+  const curVersion = await m0recompVersion();
 
   const roms = fs.existsSync(cfg.romDir)
     ? fs.readdirSync(cfg.romDir)

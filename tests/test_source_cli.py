@@ -16,7 +16,7 @@ def run(*args, ok=True, contains=""):
 
 
 listing = run("--list-systems", contains="sg1000 cpu=z80 inspect=yes disasm=yes codegen=desktop,meta,pokitto")
-assert "gameboy cpu=sm83 inspect=yes disasm=yes codegen=desktop,meta,pokitto" in listing
+assert "gameboy cpu=sm83 inspect=yes disasm=yes codegen=meta,pokitto" in listing
 assert "pico8 cpu=lua inspect=yes disasm=no codegen=desktop,meta,pokitto,espboy,pc,aka" in listing
 assert "nes cpu=6502 inspect=yes disasm=yes codegen=desktop,meta,pokitto,pc" in listing
 assert "pce cpu=huc6280 inspect=yes disasm=yes codegen=desktop" in listing
@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory() as temporary:
         project = root / ("project-" + target)
         run(sg, "--target", target, "-o", project, contains="Generated SG-1000 project")
         assert (project / "src" / "sg_gen.c").is_file()
-    run(sg, "--analyze", ok=False, contains="unsupported SG-1000 option")
+    run(sg, "--analyze", ok=False, contains="Unknown option")
     run(sg, "--disasm", "--limit", "1", contains="0000  JP $0000")
     run(sg, "--disasm", "--bank", "1", ok=False, contains="only have bank 0")
     raw = root / "synthetic.bin"

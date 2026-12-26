@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-namespace gbrecomp {
+namespace m0recomp {
 
 struct MetaTargetOptions {
     std::string name;                                  ///< C identifier for files
@@ -137,6 +137,6 @@ struct MetaTargetStats {
 bool generate_meta_project(const ROM& rom, const MetaTargetOptions& options,
                            MetaTargetStats& stats, std::string& error);
 
-} // namespace gbrecomp
+} // namespace m0recomp
 
 #endif

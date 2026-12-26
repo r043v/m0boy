@@ -40,26 +40,26 @@
 /* Set by recompiler/CMakeLists.txt from targets/meta/VERSION and
  * targets/consoles/pokitto/VERSION; the target console's is emitted into
  * gbl_config.h so a firmware records which m0recomp produced it. */
-#ifndef GBRECOMP_META_VERSION
-#define GBRECOMP_META_VERSION "unknown"
+#ifndef M0RECOMP_META_VERSION
+#define M0RECOMP_META_VERSION "unknown"
 #endif
-#ifndef GBRECOMP_ESPBOY_VERSION
-#define GBRECOMP_ESPBOY_VERSION "0.1.0"
+#ifndef M0RECOMP_ESPBOY_VERSION
+#define M0RECOMP_ESPBOY_VERSION "0.1.0"
 #endif
-#ifndef GBRECOMP_POKITTO_VERSION
-#define GBRECOMP_POKITTO_VERSION "unknown"
+#ifndef M0RECOMP_POKITTO_VERSION
+#define M0RECOMP_POKITTO_VERSION "unknown"
 #endif
-#ifndef GBRECOMP_PC_VERSION
-#define GBRECOMP_PC_VERSION "0.1.0"
+#ifndef M0RECOMP_PC_VERSION
+#define M0RECOMP_PC_VERSION "0.1.0"
 #endif
-#ifndef GBRECOMP_ODROID_VERSION
-#define GBRECOMP_ODROID_VERSION "0.1.0"
+#ifndef M0RECOMP_ODROID_VERSION
+#define M0RECOMP_ODROID_VERSION "0.1.0"
 #endif
-#ifndef GBRECOMP_AKA_VERSION
-#define GBRECOMP_AKA_VERSION "0.1.0"
+#ifndef M0RECOMP_AKA_VERSION
+#define M0RECOMP_AKA_VERSION "0.1.0"
 #endif
 
-namespace gbrecomp {
+namespace m0recomp {
 
 namespace fs = std::filesystem;
 
@@ -2545,9 +2545,9 @@ std::string Generator::emit_config(std::string& error) const {
              cgb_generic_palettes(s);
              return s;
          }()
-      << "#define GBL_GEN_VERSION \"" << (opt_.espboy ? GBRECOMP_ESPBOY_VERSION : opt_.pc ? GBRECOMP_PC_VERSION
-                       : opt_.odroid ? GBRECOMP_ODROID_VERSION : opt_.aka ? GBRECOMP_AKA_VERSION
-                       : opt_.pokitto ? GBRECOMP_POKITTO_VERSION : GBRECOMP_META_VERSION) << "\"\n"
+      << "#define GBL_GEN_VERSION \"" << (opt_.espboy ? M0RECOMP_ESPBOY_VERSION : opt_.pc ? M0RECOMP_PC_VERSION
+                       : opt_.odroid ? M0RECOMP_ODROID_VERSION : opt_.aka ? M0RECOMP_AKA_VERSION
+                       : opt_.pokitto ? M0RECOMP_POKITTO_VERSION : M0RECOMP_META_VERSION) << "\"\n"
       << (ext_rom() ? "#define M0_ROM_EXTERNAL 1\n" : "")
       << "#endif\n";
     return o.str();
@@ -2834,4 +2834,4 @@ bool generate_meta_project(const ROM& rom, const MetaTargetOptions& options,
     return true;
 }
 
-} // namespace gbrecomp
+} // namespace m0recomp

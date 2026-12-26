@@ -173,7 +173,7 @@ static uint32_t dacWrites; /* écritures DAC DATA (EMU_AUDIO_STATS) */
 static uint32_t audStarvedTicks, audRestarts; /* EMU_AUDIO_STATS */
 
 /* TC4 et TC5 : le même périphérique (COUNT16, débordement à CC0), une
- * instance chacun.  TC4 : l'audio des firmwares gbrecomp et des jeux
+ * instance chacun.  TC4 : l'audio des firmwares m0recomp et des jeux
  * maison — interruption OVF, ou beats DMA sans interruption.  TC5 (IRQ20) :
  * l'audio de la lib officielle (Sound::begin → tcConfigure, TC5_Handler =
  * Audio_Handler, INTENSET.MC0, CC0 = 48 MHz/SOUND_FREQ − 1) ;
@@ -914,7 +914,7 @@ static uint32_t fatFatsz = 65;      /* secteurs / FAT (dynamique) */
 /* Table de partitions, par cible : les cartes réelles ont toujours un MBR
  * et la lib META officielle (SdFat, partition 1) ne monte pas une
  * superfloppy — elle lit le secteur 0, ne trouve pas d'entrée à 0x1BE et
- * boucle sur son écran de chargement.  Le loader gbrecomp (meta_fat.c)
+ * boucle sur son écran de chargement.  Le loader m0recomp (meta_fat.c)
  * gère les deux dispositions ; en revanche le lecteur FAT Pokitto attend
  * le secteur de boot en LBA 0 (superfloppy).  fatPartStart est donc posé
  * au moment de la construction de la carte (fat_bootstrap_for), la cible
@@ -1006,7 +1006,7 @@ static unsigned char fat_lfn_csum(const char *name83) {
 
 /* écrit les entrées LFN (nom long VFAT) se terminant à *off — juste avant
  * l'entrée 8.3 — quand le nom ne tient pas en 8.3.  Les loaders du site
- * scannent les noms longs (CatsAndCoinsDemo, TITLESCREEN.BMP...) ; gbrecomp
+ * scannent les noms longs (CatsAndCoinsDemo, TITLESCREEN.BMP...) ; m0recomp
  * (meta_fat.c) saute les entrées 0x0F, donc rétrocompatible. */
 static int fat_write_lfn_entries(uint8_t *buf, int off, int cap, const char *longname, const char *name83) {
     int len = (int)strlen(longname);
@@ -3138,7 +3138,7 @@ static uint8_t st7735_byte(uint8_t v) {
 
 static uint32_t dmac_baseAddr, dmac_wrbAddr, dmac_desc, dmac_chid;
 
-/* Canaux déclenchés par TC4 (audio META_AUDIO_DMA du firmware gbrecomp) :
+/* Canaux déclenchés par TC4 (audio META_AUDIO_DMA du firmware m0recomp) :
  * suivis à part du hack « copie immédiate » ci-dessus, sinon leur chaîne
  * détourne dmac_desc et l'écran (canal 0) ne reçoit plus rien.  Un beat
  * par débordement TC4 ; le descripteur suivant est lu à la fin du courant
@@ -3195,7 +3195,7 @@ static uint8_t  dmacIntEn[DMAC_CHANNELS];   /* CHINTENSET par canal (lecture) */
 /* Fin de bloc / suspension d'un canal : le flag se pose toujours, mais la
  * ligne NVIC ne monte que si l'interruption correspondante est activée
  * (CHINTENSET, fidèle au SAMD21).  Le canal audio TC4 des firmwares
- * gbrecomp 0.5.0 n'active rien : avant ce filtre, chacune de ses fins de
+ * m0recomp 0.5.0 n'active rien : avant ce filtre, chacune de ses fins de
  * bloc appelait le DMAC_Handler du runtime, qui (ne servant que le canal
  * écran) prenait ça pour la fin d'une bande d'affichage — file LCD
  * désynchronisée, bandes jamais envoyées, lignes périmées ou en double. */
@@ -3212,7 +3212,7 @@ static uint32_t dmaSrc[DMAC_CHANNELS], dmaDst[DMAC_CHANNELS], dmaNext[DMAC_CHANN
  * à leur état initial — CHCTRLB (TRIGSRC), CHINTENSET, CHINTFLAG et
  * CHSTATUS.FERR compris.  Sans l'effacement des flags, un SUSP posé par un
  * seul sous-débit audio (descripteur invalide atteint) restait collé : le
- * channel_running() du runtime gbrecomp voyait alors le canal arrêté à
+ * channel_running() du runtime m0recomp voyait alors le canal arrêté à
  * chaque frame et le relançait — 60 relances/s, chacune coupant la file et
  * insérant 256 échantillons figés : son haché en permanence. */
 static void dmac_chan_swrst(uint32_t ch) {
@@ -3837,7 +3837,7 @@ static void nvmctrl_write(uint32_t r, uint32_t v, uint32_t m) {
 /* ré-armement level-triggered : le NVIC ré-entre tant qu'un AUTRE canal a
  * une fin de transfert (TCMPL) à la fois levée (CHINTFLAG) et activée
  * (CHINTENSET).  Un canal dont l'interruption TCMPL n'est pas activée ne
- * tire pas la ligne du tout (le canal audio des firmwares gbrecomp : sa
+ * tire pas la ligne du tout (le canal audio des firmwares m0recomp : sa
  * fin de bloc est servie par le TC4, jamais par le DMAC Handler — sans ce
  * filtre, son flag TCMPL jamais acquitté ré-armait l'interruption en
  * boucle : tempête de réentrance du handler, la pile sortait de la SRAM

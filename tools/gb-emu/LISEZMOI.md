@@ -1,8 +1,8 @@
-# gb-emu : émulateur Gamebuino META pour les firmwares gbrecomp
+# gb-emu : émulateur Gamebuino META pour les firmwares m0recomp
 
 Fork de [gamebuino-emulator](https://github.com/aoneill01/gamebuino-emulator)
 d'Andy O'Neill (licence MIT, voir `LICENSE`), à partir du commit `9631729`.
-Deux ajouts, sans lesquels les firmwares gbrecomp ne tournent pas :
+Deux ajouts, sans lesquels les firmwares m0recomp ne tournent pas :
 
 - **exécution du code depuis la SRAM** (décodage paresseux) : les firmwares
   y copient leurs boucles PPU en assembleur (`GBL_PPU_RAMFUNC`), et

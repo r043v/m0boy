@@ -25,7 +25,7 @@ import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GBRECOMP = ROOT / "build" / "bin" / "m0recomp"
+M0RECOMP = ROOT / "build" / "bin" / "m0recomp"
 
 # ---- a two-pass HuC6280 assembler, just what the exercise card needs ----
 
@@ -532,7 +532,7 @@ def run_hash(text):
 
 def generate(rom, out, *options):
     out = Path(out)
-    text = run(GBRECOMP, "--system", "pce", rom, "--target", "desktop",
+    text = run(M0RECOMP, "--system", "pce", rom, "--target", "desktop",
                "--output-prefix", "synth", "-o", out, *options)
     run("cmake", "-G", "Ninja", "-S", out / "host", "-B", out / "host" / "build",
         "-DCMAKE_BUILD_TYPE=Release")

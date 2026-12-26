@@ -9,7 +9,7 @@
 #include <iomanip>
 #include <algorithm>
 
-namespace gbrecomp {
+namespace m0recomp {
 
 /* ============================================================================
  * MBC Type Helpers
@@ -409,4 +409,4 @@ void print_rom_info(const ROM& rom) {
     std::cout << "  Checksum:     " << (h.header_checksum_valid ? "OK" : "FAIL") << "\n";
 }
 
-} // namespace gbrecomp
+} // namespace m0recomp

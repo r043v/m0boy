@@ -628,7 +628,7 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     for (auto& c : prefix) if (!isalnum((unsigned char)c)) c = '_';
     if (prefix.empty()) prefix = "game";
     std::vector<std::string> gen = {rom.string(), "--system", system, "--target", target,
-                                    "--output-prefix", prefix, "-o", project.string(), "-j", std::to_string(jobs)};
+                                    "--output-prefix", prefix, "-o", project.string()};
     // what the generators read; `cov` stays the explorer's own file
     const fs::path code = have ? capped_cov(cov, out / (name + ".build.cov")) : cov;
     if (have && (system == "sg1000" || system == "gg" || system == "sms" || system == "msx")) {

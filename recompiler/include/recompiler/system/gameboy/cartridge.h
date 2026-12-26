@@ -17,7 +17,7 @@
 #include <optional>
 #include <filesystem>
 
-namespace gbrecomp {
+namespace m0recomp {
 
 /** Physical ROM bank identifier. MBC5 exposes 9 bits (0x000-0x1FF). */
 using m0boy::BankId;
@@ -228,6 +228,6 @@ bool validate_rom_file(const std::filesystem::path& path, std::string& error);
  */
 void print_rom_info(const ROM& rom);
 
-} // namespace gbrecomp
+} // namespace m0recomp
 
 #endif // RECOMPILER_ROM_H

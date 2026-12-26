@@ -6,7 +6,7 @@
 #include <fstream>
 #include <cstring>
 
-using gbrecomp::RegisterIR;
+using m0recomp::RegisterIR;
 
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--emit-native") == 0) {

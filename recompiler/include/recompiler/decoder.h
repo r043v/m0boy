@@ -3,6 +3,6 @@
 #include "recompiler/rom.h"
 #include "recompiler/cpu/sm83/decoder.h"
 
-namespace gbrecomp {
+namespace m0recomp {
 std::vector<Instruction> decode_bank(const ROM& rom, BankId bank = 0);
 }

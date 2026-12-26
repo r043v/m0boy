@@ -13,8 +13,8 @@
 #include <stdexcept>
 #include <vector>
 
-#ifndef GBRECOMP_META_VERSION
-#define GBRECOMP_META_VERSION "dev"
+#ifndef M0RECOMP_META_VERSION
+#define M0RECOMP_META_VERSION "dev"
 #endif
 namespace m0boy::megadrive {
 namespace fs = std::filesystem;
@@ -379,7 +379,7 @@ bool generate(const fs::path &rom_path, const GenerateOptions &o, std::string &e
             const fs::path platform = o.targets_dir / "consoles/meta";
             for (const char *n : {"m0_target.h", "m0_lcd.h", "m0_clock.h", "m0_pad.h"}) copy_template(common / n, src / n);
             copy_template(o.targets_dir / "meta/runtime/gbl_board.h", src / "gbl_board.h");
-            write(src / "gbl_config.h", std::string("#pragma once\n#define GBL_TARGET_POKITTO 0\n#define GBL_GEN_VERSION \"") + GBRECOMP_META_VERSION + "\"\n");
+            write(src / "gbl_config.h", std::string("#pragma once\n#define GBL_TARGET_POKITTO 0\n#define GBL_GEN_VERSION \"") + M0RECOMP_META_VERSION + "\"\n");
             write(src / "gbl_profile.h", "#pragma once\n"
                   "#define META_LCD_DMA 0\n#define META_LCD_12BPP 0\n#define META_OVERCLOCK 0\n"
                   "#define META_USB_MODE 0\n#include \"gbl_board.h\"\n");

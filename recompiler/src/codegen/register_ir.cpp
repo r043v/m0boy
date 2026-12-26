@@ -4,7 +4,7 @@
 #include <sstream>
 #include <vector>
 
-namespace gbrecomp {
+namespace m0recomp {
 namespace {
 const char* names[] = {"b", "c", "d", "e", "h", "l", nullptr, "a"};
 constexpr int offsets[] = {1, 0, 3, 2, 5, 4, -1, 10};
@@ -121,4 +121,4 @@ std::string RegisterIR::emit() const {
     o << "    }\n";
     return o.str();
 }
-} // namespace gbrecomp
+} // namespace m0recomp

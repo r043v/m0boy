@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, '..', '..');
 const EXE = process.platform === 'win32' ? '.exe' : '';
-const GBRECOMP = path.join(ROOT, 'build', 'bin', `m0recomp${EXE}`);
+const M0RECOMP = path.join(ROOT, 'build', 'bin', `m0recomp${EXE}`);
 const PORT = Number(process.env.GB_WEB_PORT) || (Number(process.argv[2]) || 8642);
 const MAX_ROM = 64 * 1024 * 1024;
 const WORK = path.join(os.tmpdir(), 'gb-meta-web');
@@ -345,7 +345,7 @@ drop.addEventListener('drop', e => {
 
 function health() {
   const pio = spawnSync('pio', ['--version'], { windowsHide: true });
-  return { gbrecomp: fs.existsSync(GBRECOMP), pio: !pio.error };
+  return { m0recomp: fs.existsSync(M0RECOMP), pio: !pio.error };
 }
 
 function readBody(req, limit) {

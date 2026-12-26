@@ -32,6 +32,10 @@ constexpr std::array console_targets = {
     TargetId::desktop, TargetId::meta, TargetId::pokitto, TargetId::espboy, TargetId::pc,
     TargetId::odroid, TargetId::aka,
 };
+// The Game Boy: coverage-driven projects, one per console (no desktop runtime).
+constexpr std::array gameboy_targets = {
+    TargetId::meta, TargetId::pokitto, TargetId::espboy, TargetId::pc, TargetId::odroid, TargetId::aka,
+};
 // The Sega consoles' frontends run on every destination, the ESPboy included.
 constexpr std::array sega_targets = console_targets;
 // PICO-8: compiled to C for the META, the Pokitto, the ESPboy and the
@@ -73,7 +77,7 @@ constexpr std::array<TargetId, 0> no_targets {};
 
 constexpr std::array system_table = {
     SystemDescriptor{SystemId::gameboy, "gameboy", CpuId::sm83, 0x0100,
-                     8192, 24576, gameboy::inspect, console_targets},
+                     8192, 24576, gameboy::inspect, gameboy_targets},
     SystemDescriptor{SystemId::sg1000, "sg1000", CpuId::z80, 0x0000,
                      1024, 20480, sg1000::inspect, sega_targets},
     SystemDescriptor{SystemId::gamegear, "gg", CpuId::z80, 0x0000,

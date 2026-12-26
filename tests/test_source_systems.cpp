@@ -89,8 +89,10 @@ int main() {
         require(cpu_descriptor(sg.cpu).decoder_available, "Z80 decoder missing");
         for (auto target : {TargetId::desktop, TargetId::meta, TargetId::pokitto}) {
             require(sg.supports(target), "SG-1000 target missing");
-            require(system_descriptor(SystemId::gameboy).supports(target), "Lost GB target");
         }
+        const auto& gb = system_descriptor(SystemId::gameboy);
+        require(!gb.supports(TargetId::desktop) && gb.supports(TargetId::meta) &&
+                gb.supports(TargetId::pokitto) && gb.supports(TargetId::pc), "Lost GB target");
         require(detect_system("game.SG") == SystemId::sg1000, "SG detection failed");
         require(detect_system("game.sgb") == SystemId::gameboy, "SGB is a GB cartridge");
         require(!detect_system("game.bin"), "Raw binary falsely identified");

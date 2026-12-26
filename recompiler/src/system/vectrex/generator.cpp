@@ -13,8 +13,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <vector>
-#ifndef GBRECOMP_META_VERSION
-#define GBRECOMP_META_VERSION "dev"
+#ifndef M0RECOMP_META_VERSION
+#define M0RECOMP_META_VERSION "dev"
 #endif
 namespace m0boy::vectrex {
 namespace fs = std::filesystem;
@@ -334,7 +334,7 @@ bool generate(const fs::path &cartridge, const GenerateOptions &o,
       audio = replace(replace(audio, "gbl_apu_render", "vx_audio_render"), "gbl_apu_set_rate", "vx_audio_set_rate");
       write(src / "meta_audio.cpp", audio);
       write(src / "gbl_config.h", std::string("#pragma once\n#define GBL_TARGET_POKITTO 0\n#define GBL_GEN_VERSION \"") +
-                                      GBRECOMP_META_VERSION + "\"\n");
+                                      M0RECOMP_META_VERSION + "\"\n");
       write(src / "gbl_profile.h",
             "#pragma once\n#include \"gbl_board.h\"\n"
             "#ifndef META_OVERCLOCK\n#define META_OVERCLOCK 1\n#endif\n"

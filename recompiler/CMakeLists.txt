@@ -50,11 +50,9 @@ add_library(m0boy_frontends STATIC
 target_link_libraries(m0boy_frontends PUBLIC m0boy_common PRIVATE m0boy_saturn_runtime m0boy_neogeo_rom)
 set_target_properties(m0boy_frontends PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-# Existing Game Boy analysis, IR and emitters retain their public API.
+# Game Boy emitter and the console front ends.
 add_library(m0recomp_core STATIC
     src/code_scan.cpp
-    src/system/gameboy/analyzer.cpp
-    src/system/gameboy/bank_tracker.cpp
     src/system/gameboy/decode_bank.cpp
     src/system/console_project.cpp
     src/system/gp32_aot.cpp
@@ -72,12 +70,6 @@ add_library(m0recomp_core STATIC
     src/system/megadrive/generator.cpp
     src/system/vectrex/emitter.cpp
     src/system/vectrex/generator.cpp
-    src/symbol_table.cpp
-    src/native_patch.cpp
-    src/generator.cpp
-    src/ir/ir_builder.cpp
-    src/ir/ir_optimizer.cpp
-    src/codegen/c_emitter.cpp
     src/codegen/register_ir.cpp
     src/codegen/meta_emitter.cpp
     src/codegen/deepeel_png.cpp
@@ -102,12 +94,12 @@ target_include_directories(m0recomp_core
 # which m0recomp produced it; compile.sh and tools/meta-compiler read it back
 # from firmware.bin and compare it with `m0recomp --meta-version` or
 # `m0recomp --pokitto-version`.
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/espboy/VERSION" GBRECOMP_ESPBOY_VERSION LIMIT_COUNT 1)
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/meta/VERSION" GBRECOMP_META_VERSION LIMIT_COUNT 1)
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/pokitto/VERSION" GBRECOMP_POKITTO_VERSION LIMIT_COUNT 1)
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/pc/VERSION" GBRECOMP_PC_VERSION LIMIT_COUNT 1)
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/odroid/VERSION" GBRECOMP_ODROID_VERSION LIMIT_COUNT 1)
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/aka/VERSION" GBRECOMP_AKA_VERSION LIMIT_COUNT 1)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/espboy/VERSION" M0RECOMP_ESPBOY_VERSION LIMIT_COUNT 1)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/meta/VERSION" M0RECOMP_META_VERSION LIMIT_COUNT 1)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/pokitto/VERSION" M0RECOMP_POKITTO_VERSION LIMIT_COUNT 1)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/pc/VERSION" M0RECOMP_PC_VERSION LIMIT_COUNT 1)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/odroid/VERSION" M0RECOMP_ODROID_VERSION LIMIT_COUNT 1)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/aka/VERSION" M0RECOMP_AKA_VERSION LIMIT_COUNT 1)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/../targets/meta/VERSION"
     "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/pokitto/VERSION"
@@ -116,13 +108,13 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/odroid/VERSION"
     "${CMAKE_CURRENT_SOURCE_DIR}/../targets/consoles/aka/VERSION")
 target_compile_definitions(m0recomp_core PRIVATE
-    GBRECOMP_VERSION="${PROJECT_VERSION}"
-    GBRECOMP_META_VERSION="${GBRECOMP_META_VERSION}"
-    GBRECOMP_POKITTO_VERSION="${GBRECOMP_POKITTO_VERSION}"
-    GBRECOMP_ESPBOY_VERSION="${GBRECOMP_ESPBOY_VERSION}"
-    GBRECOMP_PC_VERSION="${GBRECOMP_PC_VERSION}"
-    GBRECOMP_ODROID_VERSION="${GBRECOMP_ODROID_VERSION}"
-    GBRECOMP_AKA_VERSION="${GBRECOMP_AKA_VERSION}"
+    M0RECOMP_VERSION="${PROJECT_VERSION}"
+    M0RECOMP_META_VERSION="${M0RECOMP_META_VERSION}"
+    M0RECOMP_POKITTO_VERSION="${M0RECOMP_POKITTO_VERSION}"
+    M0RECOMP_ESPBOY_VERSION="${M0RECOMP_ESPBOY_VERSION}"
+    M0RECOMP_PC_VERSION="${M0RECOMP_PC_VERSION}"
+    M0RECOMP_ODROID_VERSION="${M0RECOMP_ODROID_VERSION}"
+    M0RECOMP_AKA_VERSION="${M0RECOMP_AKA_VERSION}"
 )
 
 # Enable position-independent code for shared library support
@@ -130,16 +122,7 @@ set_target_properties(m0recomp_core PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
-# Platform-specific settings
-if(APPLE)
-    target_compile_definitions(m0recomp_core PRIVATE GB_PLATFORM_MACOS)
-elseif(WIN32)
-    target_compile_definitions(m0recomp_core PRIVATE GB_PLATFORM_WINDOWS)
-else()
-    target_compile_definitions(m0recomp_core PRIVATE GB_PLATFORM_LINUX)
-endif()
-
-# m0recomp is the system-neutral entry point (formerly gbrecomp); it is also
+# m0recomp is the system-neutral entry point; it is also
 # compile.sh, the Node frontend and existing generated-project tests.
 # libm0recomp: the whole command line as m0recomp_main() (include/m0boy/m0recomp.h)
 set(_targets_cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_targets_data.cpp")
@@ -167,15 +150,14 @@ target_link_libraries(m0recomp_lib PUBLIC m0recomp_core m0boy_cpu_z80 m0boy_cpu_
 add_executable(m0recomp src/m0recomp_cli.cpp)
 target_link_libraries(m0recomp PRIVATE m0recomp_lib)
 target_compile_definitions(m0recomp_lib PRIVATE
-    GBRECOMP_DEFAULT_RUNTIME_DIR="${PROJECT_SOURCE_DIR}/runtime"
-    GBRECOMP_DEFAULT_META_DIR="${PROJECT_SOURCE_DIR}/targets/meta"
-    GBRECOMP_VERSION="${PROJECT_VERSION}"
-    GBRECOMP_META_VERSION="${GBRECOMP_META_VERSION}"
-    GBRECOMP_POKITTO_VERSION="${GBRECOMP_POKITTO_VERSION}"
-    GBRECOMP_ESPBOY_VERSION="${GBRECOMP_ESPBOY_VERSION}"
-    GBRECOMP_PC_VERSION="${GBRECOMP_PC_VERSION}"
-    GBRECOMP_ODROID_VERSION="${GBRECOMP_ODROID_VERSION}"
-    GBRECOMP_AKA_VERSION="${GBRECOMP_AKA_VERSION}"
+    M0RECOMP_DEFAULT_META_DIR="${PROJECT_SOURCE_DIR}/targets/meta"
+    M0RECOMP_VERSION="${PROJECT_VERSION}"
+    M0RECOMP_META_VERSION="${M0RECOMP_META_VERSION}"
+    M0RECOMP_POKITTO_VERSION="${M0RECOMP_POKITTO_VERSION}"
+    M0RECOMP_ESPBOY_VERSION="${M0RECOMP_ESPBOY_VERSION}"
+    M0RECOMP_PC_VERSION="${M0RECOMP_PC_VERSION}"
+    M0RECOMP_ODROID_VERSION="${M0RECOMP_ODROID_VERSION}"
+    M0RECOMP_AKA_VERSION="${M0RECOMP_AKA_VERSION}"
 )
 
 # m0boy/build.h: ROM + coverage -> project -> binary and archives

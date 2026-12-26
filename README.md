@@ -63,7 +63,7 @@ links it, so `deepeel game.gb` alone goes from the ROM to the trained binary.
 
 | Source | Desktop harness | META | Pokitto | ESPboy | AKA | ODROID-GO | PC (SDL2) |
 |---|---|---|---|---|---|---|---|
-| Game Boy (DMG) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Game Boy (DMG) | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SG-1000 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Game Gear | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Master System | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -170,8 +170,6 @@ Without a console, [gm0](https://github.com/r043v/gm0) runs these firmwares
 r043v guides the agents, tests on the consoles and makes the choices. No line
 of what m0boy adds to its starting point was written by hand.
 
-Started from [gbrecomp](https://github.com/arcanite24/gb-recompiled) by
-arcanite24, a Game Boy recompiler for desktop computers;
 [gm0](https://github.com/r043v/gm0) is the companion emulator. MIT, see
 [LICENSE](LICENSE). No ROM and no built firmware are provided: convert only
 games you own.

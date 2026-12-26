@@ -80,7 +80,7 @@ cmake -P cmake/pgo.cmake   # -> build-pgo/obj/bin (gcc requis)
 
 | Source | Harnais bureau | META | Pokitto | ESPboy | AKA | ODROID-GO | PC (SDL2) |
 |---|---|---|---|---|---|---|---|
-| Game Boy (DMG) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Game Boy (DMG) | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SG-1000 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Game Gear | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Master System | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -187,9 +187,6 @@ GPT ; r043v guide les agents, teste sur les consoles et fait les choix.
 Aucune ligne de ce que m0boy ajoute à son point de départ n'a été écrite à
 la main.
 
-Le projet a pris source depuis
-[gbrecomp](https://github.com/arcanite24/gb-recompiled) d'arcanite24, un
-recompilateur Game Boy pour ordinateurs de bureau ;
 [gm0](https://github.com/r043v/gm0) est l'émulateur compagnon. MIT, voir
 [LICENSE](LICENSE). Aucune ROM ni firmware construit n'est fourni :
 ne convertissez que les jeux que vous possédez.

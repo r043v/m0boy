@@ -11,7 +11,7 @@
 #include <sstream>
 #include <iomanip>
 
-namespace gbrecomp {
+namespace m0recomp {
 
 /* ============================================================================
  * Helper Tables
@@ -1158,9 +1158,9 @@ std::string disassemble(const Instruction& instr) {
 }
 
 std::string Instruction::disassemble() const {
-    return gbrecomp::disassemble(*this);
+    return m0recomp::disassemble(*this);
 }
 
 
 
-} // namespace gbrecomp
+} // namespace m0recomp

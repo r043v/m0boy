@@ -42,7 +42,7 @@ const char *const gbl_palette_names[META_PALETTE_COUNT] = {"Vert", "Gris", "Pock
 
 #ifdef GBL_GBC_BASE
 /* The boot ROM's 30 base palettes and the 12 key combinations as
- * (OBJ0, OBJ1, BG) base indices, emitted by gbrecomp. */
+ * (OBJ0, OBJ1, BG) base indices, emitted by m0recomp. */
 static const uint32_t gbc_base[30][4] = {GBL_GBC_BASE};
 static const uint8_t gbc_combos[12][3] = {GBL_GBC_COMBOS};
 #endif

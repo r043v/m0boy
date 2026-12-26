@@ -27,7 +27,7 @@ state, evidence and open items.
 - ROMs of 256 KiB and more stream from the SD card (4 KiB resident chunks
   chosen from data-read profiles, 8-sector LRU cache since 2026-10-03).
 - Battery saves (`.SAV` on the card, write-back cache above 2 KiB).
-- A/B swap (`META_SWAP_AB`), firmware version stamp (`gbrecomp-meta x.y.z`
+- A/B swap (`META_SWAP_AB`), firmware version stamp (`m0recomp-meta x.y.z`
   string, read back by `compile.sh`).
 - `compile.sh`: parallel random sessions, session store keyed by ROM SHA-1
   (`roms/gb/profiles/<sha1>/`), per-game folders in `roms/meta/<Game>/`,
@@ -143,7 +143,7 @@ function is a livelock, not slowness.
   (`coverage-*.cov`, `coverage-*.input`, `romdata-*.prof`).
 - `roms/bin/`: 235 firmwares from an older runtime and the older flat layout;
   current `compile.sh` writes `roms/meta/<Game>/`.
-- `output/gbrecomp-meta.zip`: built by `targets/meta/package/make_package.sh
+- `output/m0recomp-meta.zip`: built by `targets/meta/package/make_package.sh
   <profiles_dir>` from a git revision (its CMakeLists.txt, META.md and
   LISEZMOI.txt live in that folder; the version there, 0.2.0, is stamped
   into firmwares). Source package for testers (no ROMs, no

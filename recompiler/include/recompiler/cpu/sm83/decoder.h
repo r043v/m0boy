@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace gbrecomp {
+namespace m0recomp {
 
 using m0boy::BankId;
 using m0boy::UNKNOWN_BANK;
@@ -307,6 +307,6 @@ const char* reg8_name(Reg8 reg);
 const char* reg16_name(Reg16 reg);
 const char* condition_name(Condition cond);
 
-} // namespace gbrecomp
+} // namespace m0recomp
 
 #endif // RECOMPILER_DECODER_H

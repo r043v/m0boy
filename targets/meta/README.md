@@ -3,8 +3,7 @@
 `m0recomp --target meta` turns a DMG ROM into a PlatformIO project for the
 [Gamebuino META](https://gamebuino.com) (ATSAMD21G18A: Cortex-M0+ at 48 MHz,
 32 KiB RAM, 256 KiB flash with a 16 KiB loader, 160×128 ST7735 display, DAC
-speaker). It is a separate, compact backend: the desktop runtime and emitter
-are untouched.
+speaker).
 
 | Part | Location |
 | --- | --- |
@@ -833,7 +832,7 @@ There is no ROM size limit: ROMs that do not fit in flash stream from the
 card (see above).
 
 Every firmware embeds the version of the edition that produced it
-(`gbrecomp-meta x.y.z` / `gbrecomp-pokitto x.y.z` string in the .bin). Each
+(`m0recomp-meta x.y.z` / `m0recomp-pokitto x.y.z` string in the .bin). Each
 console has its own version file, bumped independently: the META's lives in
 `targets/meta/VERSION` (the release archive's CMake project and zip name take
 it), the Pokitto's in `targets/consoles/pokitto/VERSION`. The recompiler
@@ -1443,8 +1442,6 @@ from RAM).
 ctest --test-dir build -R meta --output-on-failure
 ```
 
-- `meta_alu_helpers_match_desktop_runtime` compares every ALU/flag helper,
-  exhaustively, with the desktop runtime.
 - `meta_ppu_matches_per_pixel_reference` compares 300 random VRAM/OAM/register
   states against a per-pixel DMG reference. The states cover the window,
   8×16 sprites, flips, the ten-sprite limit and priorities.

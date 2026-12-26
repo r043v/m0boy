@@ -1,7 +1,7 @@
 #include "recompiler/decoder.h"
 #include <algorithm>
 
-namespace gbrecomp {
+namespace m0recomp {
 
 std::vector<Instruction> decode_bank(const ROM& rom, BankId bank) {
     std::vector<Instruction> instructions;
@@ -38,4 +38,4 @@ std::vector<Instruction> decode_bank(const ROM& rom, BankId bank) {
 }
 
 
-} // namespace gbrecomp
+} // namespace m0recomp

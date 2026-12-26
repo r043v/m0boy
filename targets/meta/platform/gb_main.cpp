@@ -99,9 +99,9 @@ extern "C" {
 #endif
 /* One contiguous string, kept in flash: compile.sh reads it back from
  * firmware.bin to tell which m0recomp produced this firmware
- * ("gbrecomp-meta x.y.z", "gbrecomp-pokitto x.y.z"). */
+ * ("m0recomp-meta x.y.z", "m0recomp-pokitto x.y.z"). */
 static const char gbl_gen_version[] __attribute__((used)) =
-    "gbrecomp-" M0_TARGET_NAME " " GBL_GEN_VERSION;
+    "m0recomp-" M0_TARGET_NAME " " GBL_GEN_VERSION;
 
 static uint8_t input_deferred;
 

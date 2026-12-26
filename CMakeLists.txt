@@ -5,10 +5,10 @@ cmake_minimum_required(VERSION 3.20)
 include("${CMAKE_CURRENT_SOURCE_DIR}/targets/meta/host/prefer_compiler.cmake")
 m0boy_select_host_compiler(C CXX)
 # The version (targets/meta/VERSION) is stamped into every firmware
-# ("gbrecomp-meta x.y.z"); compile.sh offers to rebuild firmwares made by
+# ("m0recomp-meta x.y.z"); compile.sh offers to rebuild firmwares made by
 # another version.
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/targets/meta/VERSION" GBRECOMP_META_VERSION_FILE LIMIT_COUNT 1)
-project(m0boy VERSION ${GBRECOMP_META_VERSION_FILE} LANGUAGES C CXX)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/targets/meta/VERSION" M0RECOMP_META_VERSION_FILE LIMIT_COUNT 1)
+project(m0boy VERSION ${M0RECOMP_META_VERSION_FILE} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
