@@ -29,7 +29,7 @@ même cœur ARMv4T, qui sert à l'exécution comme au code recompilé (voir les
 | Puce | SAMD21, Cortex-M0+ à 70 MHz | LPC11U68, Cortex-M0+ à 72 MHz | ESP8266 à 80/160 MHz |
 | Mémoire | 32 Kio de RAM, 240 Kio de flash pour le jeu | 36 Kio de RAM, 228 Kio de flash | 80 Kio de RAM, 4 Mio de flash |
 | Écran | 160×128 | 220×176 | 128×128 |
-| Version du runtime | 0.10.67 | 0.10.40 | 0.3.11 |
+| Version du runtime | 0.10.77 | 0.10.40 | 0.3.11 |
 
 Cibles plus récentes sur le cœur ESP32 commun (`targets/common/consoles/esp32/`,
 PlatformIO) et la fenêtre PC : Gamebuino AKA (ESP32-S3, 320×240), ODROID-GO
@@ -92,7 +92,7 @@ cmake -P cmake/pgo.cmake   # -> build-pgo/obj/bin (gcc requis)
 | Mega Drive (expérimental) | ✅ | — | — | — | ✅ | — | ✅ |
 | Neo Geo Pocket / Color (expérimental) | ✅ | — | — | — | — | — | ✅ |
 | SNES (expérimental) | ✅ | — | — | — | — | — | ✅ |
-| Saturn (expérimental, interpréteur) | ✅ | — | — | — | — | — | ✅ |
+| Saturn (expérimental, interpréteur ou portage natif) | ✅ | — | — | — | — | — | ✅ |
 | GP32 (expérimental) | ✅ | — | — | — | — | — | ✅ |
 | Game Boy Advance (expérimental) | ✅ | — | — | — | — | — | ✅ |
 | Source M0+ : firmware META / Pokitto | — | — | — | — | ✅ | — | ✅ |
@@ -111,17 +111,13 @@ utilisateur complet est [docs/GUIDE.fr.md](docs/GUIDE.fr.md).
 
 ## Comment ça marche
 
-- **Compilation guidée par le jeu** : avant de compiler, `compile.sh` joue
-  au jeu sur l'hôte — sessions aléatoires, session sans entrée, et
-  exploration guidée par la couverture qui garde un instantané de chaque
-  état où du nouveau code est apparu. Les sessions sont gardées par ROM dans
-  un magasin partagé par toutes les cibles (`profiles/<système>/<jeu>/`) ;
-  une session que vous jouez vous-même les étend.
-- **Balayage statique** : chaque octet est classé (bourrage, tables de
-  pointeurs), puis des runs d'instructions spéculatifs ne comptent comme
-  code que s'ils atteignent une fin inconditionnelle sans opcode illégal.
-  La flash reçoit le code compilé, le plus exécuté d'abord, puis le code
-  balayé que les sessions n'ont jamais atteint.
+- **Compilation guidée par la couverture** : le code à compiler est celui que
+  porte la couverture de deepeel (exploration, TAS rejoués, parties jouées),
+  le plus exécuté d'abord ; m0boy ne cherche pas de code par lui-même, sauf
+  le balayage statique spéculatif code/données du générateur SG-1000, Game
+  Gear et Master System (actif par défaut, `--no-scan --no-infer-data` pour
+  s'en passer). Les sessions sont gardées par ROM dans un magasin partagé par
+  toutes les cibles (`profiles/<système>/<jeu>/`).
 - **Repli fidèle** : le C généré garde la sémantique du CPU source ; un
   build précis (`--meta-precise`) est **vérifié** identique à
   l'interpréteur (Super Mario Land, toutes les cartouches SG-1000 et Game
