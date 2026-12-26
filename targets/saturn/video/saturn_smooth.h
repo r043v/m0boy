@@ -238,6 +238,7 @@ typedef struct {
     uint8_t now[256][0x120], mixed[256][0x120], held[256][SMOOTH_SCROLLS];
     uint32_t table_at;
     uint8_t table[SMOOTH_TABLE], table_mixed[SMOOTH_TABLE], table_held[2];
+    uint8_t cram[0x1000], cram_mixed[0x1000], cram_held[0x800];
 } SmoothScreen;
 
 static inline uint32_t smooth_get32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -273,6 +274,25 @@ static inline void smooth_lines(SmoothScreen *m, uint8_t (*lines)[0x120], int fo
         }
     memcpy(m->now, lines, sizeof m->now);
     m->valid = 1;
+}
+
+/* The colours of the same frame, when they are 16-bit words.  A fade changes a colour by little: half of the way.  A
+ * cycle puts another colour in its place: it is not mixed with it. */
+static inline void smooth_palette(SmoothScreen *m, const uint8_t *cram, int sixteen, int follows)
+{
+    if (!follows) memset(m->cram_held, 0, sizeof m->cram_held);
+    memcpy(m->cram_mixed, cram, sizeof m->cram_mixed);
+    for (unsigned i = 0; sixteen && i < 0x800; i++) {
+        const unsigned a = (unsigned)(m->cram[2 * i] << 8 | m->cram[2 * i + 1]), b = (unsigned)(cram[2 * i] << 8 | cram[2 * i + 1]);
+        if (!smooth_holds(&m->cram_held[i], a == b) || (a ^ b) & 0x8000u) continue;
+        int far = 0;
+        for (unsigned c = 0; c < 15; c += 5) far |= abs((int)(a >> c & 31u) - (int)(b >> c & 31u)) > 4;
+        if (far) continue;
+        const unsigned half = (a & b) + (((a ^ b) & 0x7bdeu) >> 1);
+        m->cram_mixed[2 * i] = (uint8_t)(half >> 8);
+        m->cram_mixed[2 * i + 1] = (uint8_t)half;
+    }
+    memcpy(m->cram, cram, sizeof m->cram);
 }
 
 /* The rotation parameters of the same frame, at `at` in the VDP2 memory: starts, steps, matrix, centres and moves.  A set

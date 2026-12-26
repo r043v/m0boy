@@ -952,6 +952,7 @@ static int screen_between(SaturnVulkan *v, const Saturn *s, unsigned visible)
         }
         if (s->view.valid) smooth_lines(&v->screen.vdp2, (uint8_t (*)[0x120])s->view.lines, follows);
         else v->screen.vdp2.valid = 0;
+        smooth_palette(&v->screen.vdp2, s->state.cram, s->view.valid && (s->view.lines[0][0x0e] >> 4 & 3) < 2, follows);
         v->screen.fresh = s->view.valid;
         v->screen.valid = 1;
         v->screen.frame = s->state.frame;
@@ -1043,7 +1044,12 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         const int mixed = v->smooth && large && !host_requested && s->view.valid;
         uint8_t keep[SMOOTH_TABLE], *table = NULL;
         saturn_display_begin((Saturn *)s);
-        if (mixed) table = screen_rotation(v, (Saturn *)s, keep);
+        uint8_t keep_cram[sizeof state->cram];
+        if (mixed) {
+            table = screen_rotation(v, (Saturn *)s, keep);
+            memcpy(keep_cram, state->cram, cram_size);
+            memcpy(((Saturn *)s)->state.cram, v->screen.vdp2.cram_mixed, cram_size);
+        }
         uploads += upload_changed(v, state->vdp2, vram_size, v->uploaded_register_bytes, v->shadow, 0, upload + uploads, 0);
         uploads += upload_changed(v, state->cram, cram_size, v->uploaded_register_bytes, v->shadow + vram_size, vram_size, upload + uploads, 0);
         // A restored state without display history uses the same registers on every line.
@@ -1051,7 +1057,10 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         const uint8_t *regs = mixed ? (const uint8_t *)v->screen.vdp2.mixed : s->view.valid ? (const uint8_t *)s->view.lines : state->vdp2_regs;
         uploads += upload_changed(v, regs, reg_size, v->uploaded_register_bytes == (int)reg_size,
                                   v->shadow + vram_size + cram_size, vram_size + cram_size, upload + uploads, 0);
-        if (table) memcpy(table, keep, sizeof keep);
+        if (table) {
+            memcpy(table, keep, sizeof keep);
+            memcpy(((Saturn *)s)->state.cram, keep_cram, cram_size);
+        }
         saturn_display_end((Saturn *)s);
         v->uploaded_register_bytes = (int)reg_size;
     }

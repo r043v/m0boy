@@ -98,6 +98,20 @@ int main(void)
             if (face[0][8] != wanted || face[0][9] != wanted) { printf("gouraud, frame %u: %08x instead of %08x\n", frame, face[0][8], wanted); wrong++; }
         }
     }
+    {   /* a fade is shown half way, a cycle and a colour that changes every frame are not mixed */
+        static SmoothScreen p;
+        static uint8_t cram[0x1000];
+        const unsigned frames[4][3] = { { 0x0008, 0x001f, 0x0001 }, { 0x0008, 0x001f, 0x0002 }, { 0x0008, 0x001f, 0x0003 }, { 0x000c, 0x7c00, 0x0004 } };
+        const unsigned shown[3] = { 0x000a, 0x7c00, 0x0004 };
+        for (unsigned f = 0; f < 4; f++) {
+            for (unsigned i = 0; i < 3; i++) { cram[2 * i] = (uint8_t)(frames[f][i] >> 8); cram[2 * i + 1] = (uint8_t)frames[f][i]; }
+            smooth_palette(&p, cram, 1, f > 0);
+        }
+        for (unsigned i = 0; i < 3; i++) {
+            const unsigned got = (unsigned)(p.cram_mixed[2 * i] << 8 | p.cram_mixed[2 * i + 1]);
+            if (got != shown[i]) { printf("palette %u: %04x instead of %04x\n", i, got, shown[i]); wrong++; }
+        }
+    }
     printf("%u wrong\n", wrong);
     return wrong != 0;
 }
