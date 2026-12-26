@@ -1,4 +1,5 @@
-#include "gba_bus.h"
+#include "gba_aot_code.h"
+#undef CHECK
 #include <stdio.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); return 1; } } while (0)
 
@@ -56,6 +57,38 @@ static int transfer(void)
     return 0;
 }
 
+/* LDRH r0,[r2]; ANDS r0,r1; CMP r0,#0; BEQ start. Compare the
+   native back edge against four real steps for each ROM wait setting. */
+static int poll(unsigned wait, uint32_t port)
+{
+    static const uint8_t rom[16] = {0x10,0x88, 0x08,0x40, 0,0x28, 0xfb,0xd0};
+    const uint32_t pc = 0x08000000;
+    CHECK(gba_init(&g, bios, sizeof bios, rom, sizeof rom));
+    gba_waitcnt(&g, wait | 0x4000);
+    g.cpu.cpsr |= A4_T;
+    g.cpu.r[15] = pc;
+    g.cpu.r[1] = 1;
+    g.cpu.r[2] = port;
+    gba_refill_at(&g, pc, 2);
+    uint32_t sample;
+    unsigned cost = gba_poll_cost(&g, pc, port, 4, &sample);
+    CHECK(cost && sample == (port == 0x04000004 ? g.dispstat : 0));
+    unsigned start = g.now;
+    for (unsigned i = 0; i < 4; ++i) gba_step(&g);
+    CHECK(g.cpu.r[15] == pc && g.now - start == cost);
+    CHECK(g.prefetch_at == g.now && !g.prefetch_count && g.prefetch_head == pc + 4);
+    CHECK(!gba_poll_cost(&g, pc, 0x04000100, 4, &sample));
+    CHECK(!gba_poll_cost(&g, pc, port + 1, 4, &sample));
+    g.attention = GBA_IRQ;
+    CHECK(!gba_poll_cost(&g, pc, port, 4, &sample));
+    g.attention = 0;
+    g.next = g.now + 3 * g.cost[8][0][1];
+    CHECK(!gba_rom_run(&g, pc, 3) && g.now == start + cost);
+    ++g.next;
+    CHECK(gba_rom_run(&g, pc, 3) && g.now + 1 == g.next);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!transfer());
@@ -64,6 +97,8 @@ int main(void)
     static const unsigned load_arm[] = {10, 9, 9, 8};
     static const unsigned load_thumb[] = {7, 6, 7, 6};
     for (unsigned i = 0; i < 4; ++i) {
+        CHECK(!poll(wait[i], 0x03000000));
+        CHECK(!poll(wait[i], 0x04000004));
         CHECK(!measure(0, 0xe59d2000, wait[i], load_arm[i]));
         CHECK(!measure(1, 0x9a00, wait[i], load_thumb[i]));
         CHECK(!measure(0, 0xe58d2000, wait[i], load_arm[i] - 1));

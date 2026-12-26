@@ -303,6 +303,53 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
     return out + local.spill(last + width) + fmt("            goto after_%08x;\n        }\n", last);
 }
 
+// Lower LDR [Rn], register operations and a back edge to a native loop.
+// A write to the base would invalidate the invariant port address.
+std::string poll_loop(const Instructions& code, const std::vector<uint32_t>& addresses,
+                      size_t first, const std::set<uint32_t>* hot) {
+    const auto pc = addresses[first], word = code.at(pc);
+    if ((word & 0xfff00fff) != 0xe5900000) return {};
+    const auto load = armv4t_arm(word);
+    if (load.rd >= 15 || load.rn >= 15 || load.rd == load.rn) return {};
+    LocalAlu local;
+    local.regs[load.rd] = "sample";
+    std::string body, words = fmt("0x%xu", word);
+    for (size_t i = first + 1; i < addresses.size(); ++i) {
+        const auto at = addresses[i];
+        if (at != pc + 4 * (i - first) || at / 32 != pc / 32 || (hot && !hot->count(at))) break;
+        const auto opcode = code.at(at);
+        words += fmt(", 0x%xu", opcode);
+        uint32_t target;
+        if (direct_target(ARM, at, opcode, target)) {
+            const auto branch = armv4t_arm(opcode);
+            if (target != pc || branch.op != A4_B || branch.cond >= 14) break;
+            const unsigned n = unsigned(i - first + 1);
+            return fmt(R"(
+        if (near.bytes && near.effects == cpu->effects &&
+            !memcmp(near.bytes + %u, (const uint32_t[]){%s}, %u)) {
+            uint32_t sample;
+            unsigned span = poll_clocks(cpu, run, cpu->r[%u], &sample);
+            uint64_t cost = (uint64_t)run->cost * %u;
+            while (span && run->left > %u && cost <= *run->budget) {
+)", pc & 31, words.c_str(), n * 4, unsigned(load.rn), n, n) + body +
+                   fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(branch.cond), local.status().c_str()) +
+                   local.spill(at + 4) + fmt(R"(                run->left -= %u;
+                *run->budget -= (unsigned)cost;
+                if (!repeat) goto jumped;
+                cpu->r[15] = 0x%08xu;
+                if (span <= cost) goto near_%08x;
+                span -= (unsigned)cost;
+            }
+        }
+)", n, pc, pc);
+        }
+        Armv4tArm op;
+        if (!LocalAlu::decode(false, opcode, op) || op.rd == load.rn) break;
+        body += local.emit(op, at);
+    }
+    return {};
+}
+
 std::string generate_part(const Instructions code[2], const PageList& pages, bool compact,
                           const std::set<uint32_t>* hot) {
     std::string out;
@@ -374,7 +421,13 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
                 // The fetch of the first instruction stands for the whole run.
                 const size_t n = runs && index >= run_end ? local_length(code[mode], mode, addresses, index, hot) : 0;
                 const char* fetch = near.count(address) ? "REFETCH" : "FETCH";
-                if (n > 1) {
+                const auto poll = runs && mode == ARM && near.count(address)
+                    ? poll_loop(code[mode], addresses, index, hot) : std::string{};
+                if (!poll.empty()) {
+                    out += fmt("        REFETCH(0x%08xu, 0x%xu, 4, false);\n", address, opcode) + poll;
+                    out += fmt("        EXECUTE(0x%08xu, 4, arm_%x(cpu, 0x%08xu), false, jumped);\n",
+                               address, opcode, address);
+                } else if (n > 1) {
                     run_end = index + n;
                     after.insert(addresses[run_end - 1]);
                     out += fmt("        %s(0x%08xu, 0x%xu, %u, %s);\n", fetch, address, opcode, width, thumb);

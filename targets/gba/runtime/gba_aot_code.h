@@ -29,6 +29,48 @@ GBA_INLINE void gba_fetch_at(GbaBus *g, uint32_t pc, unsigned size)
     gba_advance(g, cycles);
 }
 
+/* Sequential ROM reads with an empty FIFO. No transfer or internal cycle
+   intervenes, so the cartridge stays busy until the last fetch. */
+GBA_SHARED int gba_rom_run(GbaBus *g, uint32_t pc, unsigned count)
+{
+    if (g->attention || !(g->waitcnt & 0x4000) || g->prefetch_mgba ||
+        !g->prefetch_on || g->prefetch_head != pc + 4 || g->prefetch_count)
+        return 0;
+    unsigned duty = g->cost[pc >> 24][0][1];
+    if (g->now - g->prefetch_at >= duty) return 0;
+    unsigned end = g->prefetch_at + count * duty;
+    if ((int32_t)(end - g->next) >= 0) return 0;
+    g->prefetch_at = g->now = end;
+    g->prefetch_head += 2 * count;
+    g->last_fetch = pc + 2 * (count - 1);
+    g->sequential = 1;
+    return 1;
+}
+
+/* A taken Thumb branch refills two halfwords and leaves the FIFO empty.
+   With a sequential wait of at least two clocks the I/O read and load
+   interlock fit entirely inside the next fetch. Each lap then restores
+   this same pipeline state. DMA and IRQ handlers cannot change an IWRAM
+   flag before the next event. LCD status also stays constant. */
+GBA_SHARED unsigned gba_poll_cost(GbaBus *g, uint32_t pc, uint32_t port,
+                                  unsigned count, uint32_t *sample)
+{
+#ifdef GBA_TRACE
+    if (g->trace) return 0;
+#endif
+    /* With two-clock waits the first fetch after the load consumes a
+       buffered halfword in one clock. The following fetch pays it back. */
+    if (count < 3 || g->attention || !(g->waitcnt & 0x4000) || g->prefetch_mgba || g->credit ||
+        !g->prefetch_on || g->prefetch_head != pc + 4 || g->prefetch_count ||
+        g->prefetch_at != g->now || !g->sequential) return 0;
+    const uint8_t *cost = g->cost[pc >> 24][0];
+    if (cost[1] < 2 || (port & 1)) return 0;
+    if ((port >> 24) == 3) *sample = gba_load(g->iwram + (port & 0x7fff), 2);
+    else if (port == 0x04000004 || port == 0x04000006) *sample = gba_io_read(g, port, 2);
+    else return 0;
+    return cost[0] + (count + 1) * cost[1];
+}
+
 GBA_INLINE Armv4tExit gba_exit(Armv4tState *cpu, Armv4tExit result)
 {
     (void)cpu;

@@ -141,6 +141,67 @@ Shape shape(int mode, uint32_t pc, uint32_t opcode) {
     return s;
 }
 
+bool thumb_local(uint32_t word, Armv4tArm& op) {
+    if (LocalAlu::decode(true, word, op)) return true;
+    const auto t = armv4t_thumb(static_cast<uint16_t>(word));
+    op = {};
+    op.cond = 14;
+    op.rd = t.rd;
+    op.rs = A4_NONE;
+    op.flags = 1;
+    if (t.op >= T4_LSL && t.op <= T4_ASR) {
+        op.op = A4_MOV;
+        op.rn = A4_NONE;
+        op.rm = t.rn;
+        op.shift = t.op - T4_LSL;
+        op.amount = t.imm;
+        return true;
+    }
+    if (t.op != T4_AND && t.op != T4_ORR && t.op != T4_EOR && t.op != T4_BIC) return false;
+    op.op = t.op == T4_AND ? A4_AND : t.op == T4_ORR ? A4_ORR : t.op == T4_EOR ? A4_EOR : A4_BIC;
+    op.rn = t.rn;
+    op.rm = t.rm;
+    return true;
+}
+
+// A stable halfword read followed by register expressions and a back edge.
+// Commit only taken iterations. The exit and event-crossing iteration keep
+// their individual fetches, including a possible IRQ in the middle.
+std::string thumb_poll(const Instructions& code, uint32_t pc) {
+    const auto load = armv4t_thumb(static_cast<uint16_t>(code.at(pc)));
+    if (load.op != T4_LDRH || load.rm != T4_NONE || load.rd == load.rn) return {};
+    LocalAlu local;
+    local.regs[load.rd] = "sample";
+    std::string body;
+    for (unsigned n = 2; n <= 16; ++n) {
+        const auto at = pc + 2 * (n - 1);
+        if (!code.count(at) || ((at + 4) >> 24) != (pc >> 24)) break;
+        const auto word = code.at(at);
+        const auto t = armv4t_thumb(static_cast<uint16_t>(word));
+        if (t.op == T4_BRANCH) {
+            if (n < 3 || at + 4 + uint32_t(t.imm) != pc || t.cond >= 14) break;
+            auto out = fmt(R"(        {
+            uint32_t sample;
+            unsigned cost = gba_poll_cost(g, 0x%08xu, cpu->r[%u] + %uu, %u, &sample);
+            while (cost && (int32_t)(g->now + cost - g->next) < 0) {
+)", pc, unsigned(load.rn), unsigned(load.imm), n);
+            out += body + fmt("            if (!armv4t_pass(%u, %s)) break;\n", unsigned(t.cond), local.status().c_str());
+            return out + local.spill(pc) + fmt(R"(            g->last_fetch = 0x%08xu;
+            g->next_fetch = 0x%08xu;
+            g->now += cost;
+            g->prefetch_at = g->now;
+            steps += %u;
+            }
+        }
+)", at, pc, n);
+        }
+        Armv4tArm op;
+        if (!thumb_local(word, op) || op.rd == load.rn) break;
+        body += local.emit(op, at);
+    }
+    return {};
+}
+
 std::string generate_part(const Instructions code[2], const Variants variants[2], const PageList& pages) {
     std::string handlers[2], out;
     std::set<uint32_t> done[2];
@@ -170,9 +231,32 @@ std::string generate_part(const Instructions code[2], const Variants variants[2]
         const auto go = [&](uint32_t pc) {
             return labels.count(pc) ? fmt("goto at_%08x;", pc) : fmt("GO(0x%08xu)", pc);
         };
+        uint32_t resume = 0;
         for (uint32_t pc : addresses) {
             out += fmt("    case 0x%08xu:\n", pc);
             if (labels.count(pc)) out += fmt("    at_%08x:\n", pc);
+            // Emit register-only Thumb expressions together. Each original
+            // entry stays reachable for IRQ boundaries and indirect jumps.
+            if (mode == THUMB && pc >= ROM && pc < 0x0e000000 && pc >= resume) {
+                out += thumb_poll(code[mode], pc);
+                LocalAlu local;
+                std::string body;
+                uint32_t end = pc;
+                while (end - pc < 32 && inside(end) && ((end + 4) >> 24) == (pc >> 24)) {
+                    const auto word = code[mode].at(end);
+                    Armv4tArm op;
+                    if (!thumb_local(word, op)) break;
+                    body += local.emit(op, end);
+                    end += 2;
+                }
+                const unsigned count = (end - pc) / 2;
+                if (count >= 2 && inside(end)) {
+                    resume = end;
+                    labels.insert(end);
+                    out += fmt("        if (gba_rom_run(g, 0x%08xu, %u)) {\n", pc, count) + body +
+                           local.spill(end) + fmt("            steps += %u; goto at_%08x;\n        }\n", count, end);
+                }
+            }
             out += fmt("        BEGIN(0x%08xu, %u)\n", pc, width);
             const auto emit = [&](uint32_t word) {
                 const Shape s = shape(mode, pc, word);

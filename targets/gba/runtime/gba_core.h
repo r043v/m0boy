@@ -68,6 +68,13 @@ static inline unsigned gba_prefetch(GbaBus *g, uint32_t a, unsigned size, unsign
     const uint8_t *cost = g->cost[a >> 24][0];
     unsigned duty = cost[1], need = size / 2, cycles;
     if (g->prefetch_on && a == g->prefetch_head) {
+        /* An empty FIFO with the next halfword still in flight stalls
+           until the last requested halfword arrives. */
+        if (!g->prefetch_count && g->now - g->prefetch_at < duty) {
+            g->prefetch_at += need * duty;
+            g->prefetch_head = a + size;
+            return g->prefetch_at - g->now;
+        }
         while (g->prefetch_count < 8 && g->now - g->prefetch_at >= duty) {
             ++g->prefetch_count;
             g->prefetch_at += duty;
@@ -156,6 +163,23 @@ GBA_SHARED void gba_refill_at(GbaBus *g, uint32_t pc, unsigned size)
     if (GBA_RARE(g->prefetch_mgba)) {
         g->prefetch_on = 0;
         g->credit_end = 0;
+    }
+    /* A fresh cartridge burst resets the FIFO. Combine both reads
+       only if no device can observe or change the intermediate state. */
+    if (gba_in_cart(pc) && (g->waitcnt & 0x4000) && !g->prefetch_mgba &&
+        (!g->prefetch_on || pc != g->prefetch_head) &&
+        (pc >> 24) == ((pc + size) >> 24)) {
+        const uint8_t (*cost)[2] = g->cost[pc >> 24];
+        unsigned end = g->now + cost[size >> 2][0] + (size / 2) * cost[0][1];
+        if ((int32_t)(end - g->next) < 0) {
+            g->prefetch_on = 1;
+            g->prefetch_count = 0;
+            g->prefetch_at = g->now = end;
+            g->prefetch_head = pc + 2 * size;
+            g->next_fetch = pc;
+            g->sequential = 1;
+            return;
+        }
     }
     gba_advance(g, gba_fetch_cycles(g, pc, size, 0));
     gba_advance(g, gba_fetch_cycles(g, pc + size, size, 1));

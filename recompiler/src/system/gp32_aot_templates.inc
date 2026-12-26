@@ -243,6 +243,19 @@ static inline bool run_ready(const Arm920t *cpu, Arm920tAot *run, const Near *ne
     return true;
 }
 
+/* Only reuse a translation already validated by a normal word load.
+   No TLB walk, cache fill, write drain or abort may be elided. */
+static inline unsigned poll_clocks(Arm920t *cpu, Arm920tAot *run, uint32_t va, uint32_t *value)
+{
+    if (!run->stable_read || (va & 3) || cpu->write_count || (cpu->control & 128)) return 0;
+    uint32_t mva = modified_address(cpu, va);
+    const Arm920tReadPage *page = &cpu->read_pages[1][(mva >> 10) & 63];
+    if (!page->uncached || page->page != (mva & ~0x3ffu) ||
+        page->generation != cpu->tlb_generation || page->control != cpu->control ||
+        page->domains != cpu->domains || page->user != ((cpu->cpsr & 31) == USER)) return 0;
+    return run->stable_read(cpu->config.bus, page->physical | (mva & 0x3ffu), value);
+}
+
 /* A fetch near_line() could not answer. AGAIN: the word is the expected one. */
 static NOINLINE Arm920tStep fetch_slow(Arm920t *cpu, Arm920tAot *run, uint32_t at,
                                        uint32_t expected, unsigned width)
