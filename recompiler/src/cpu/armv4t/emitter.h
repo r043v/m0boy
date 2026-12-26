@@ -110,6 +110,11 @@ inline std::string handler(bool thumb, uint32_t opcode, const std::string& prefi
     std::string body;
     std::string result;
     bool needs_bus = false;
+    auto software_interrupt = [&](uint32_t number) {
+        // GBA keeps the PC implicit between branches. BIOS calls can read the return address.
+        body = fmt("    cpu->r[15] = pc + %u;\n    Armv4tBus bus = @full_bus(cpu);\n", thumb ? 2u : 4u);
+        result = fmt("@exit(cpu, armv4t_swi(cpu, &bus, %uu, pc))", number);
+    };
     if (!thumb) {
         const auto t = armv4t_arm(opcode);
         condition = t.cond;
@@ -127,6 +132,16 @@ inline std::string handler(bool thumb, uint32_t opcode, const std::string& prefi
                 result = "@exit(cpu, armv4t_arm_memory(cpu, &bus, " + operand + ", pc))";
             }
         }
+        if (t.op == A4_MCR || t.op == A4_MRC) {
+            needs_bus = true;
+            result = fmt("@exit(cpu, armv4t_coprocessor(cpu, &bus, (Armv4tArm){.op=%u,.rd=%u,.rn=%u,.rm=%u,"
+                         ".cp=%u,.opc1=%u,.opc2=%u}, pc))", unsigned(t.op), unsigned(t.rd), unsigned(t.rn),
+                         unsigned(t.rm), unsigned(t.cp), unsigned(t.opc1), unsigned(t.opc2));
+        }
+        if (t.op == A4_SWI) software_interrupt(t.imm);
+        if (t.op == A4_MRS || t.op == A4_MSR)
+            body = fmt("    armv4t_psr(cpu, (Armv4tArm){.op=%u,.imm=%uu,.rd=%u,.rm=%u,.saved=%u,.mask=%u});\n",
+                       unsigned(t.op), t.imm, unsigned(t.rd), unsigned(t.rm), unsigned(t.saved), unsigned(t.mask));
         if (t.op == A4_BX)
             body = "    armv4t_exchange(cpu, " + source_reg(t.rm, 8) + ");\n";
         if (t.op <= A4_MVN && !t.user && t.rm == A4_NONE) {
@@ -158,6 +173,7 @@ inline std::string handler(bool thumb, uint32_t opcode, const std::string& prefi
                          "(Armv4tThumb){.op=%u,.imm=%d,.list=%u,.rd=%u,.rn=%u,.rm=%u}, pc))",
                          unsigned(t.op), t.imm, unsigned(t.list), unsigned(t.rd), unsigned(t.rn), unsigned(t.rm));
         }
+        if (t.op == T4_SWI) software_interrupt(t.imm);
         if (t.op == T4_BX)
             body = "    armv4t_exchange(cpu, " + source_reg(t.rm, 4) + ");\n";
         if (t.op == T4_ADDRESS || t.op == T4_ADJUST_SP) {

@@ -1,3 +1,8 @@
+static inline Armv4tBus gp32_full_bus(Arm920t *cpu)
+{
+    return gp32_cpu_bus(cpu);
+}
+
 /* The page dispatcher advances R15 before invoking a handler. The common
    core takes the address of the current instruction and advances it itself. */
 static inline Arm920tStep gp32_arm(Arm920t *cpu, uint32_t word, uint32_t pc)

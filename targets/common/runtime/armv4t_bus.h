@@ -147,20 +147,30 @@ M0_ARMV4T_FOLD Armv4tExit armv4t_thumb_memory(Armv4tState *cpu, const Armv4tBus 
                          t.op == T4_STR || t.op == T4_STRB || t.op == T4_STRH ? A4_WRITE : 0, NULL, 0);
 }
 
+/* R15 already points past the instruction in both execution paths. */
+static inline Armv4tExit armv4t_swi(Armv4tState *cpu, const Armv4tBus *bus, uint32_t number, uint32_t pc)
+{
+    if (bus->swi && bus->swi(bus->context, cpu, number, pc)) return A4_REDIRECT;
+    return armv4t_trap(cpu, A4_SOFTWARE, pc);
+}
+
+static inline Armv4tExit armv4t_coprocessor(Armv4tState *cpu, const Armv4tBus *bus, Armv4tArm t, uint32_t pc)
+{
+    if (M0_ARMV4T_MODEL(cpu) == ARMV4T_ARM920T && bus->coprocessor && bus->coprocessor(bus->context, cpu, t))
+        return A4_REDIRECT;
+    return armv4t_trap(cpu, A4_UNDEFINED, pc);
+}
+
 /* Both decoded entry points are usable with compile-time constant operands. */
 static inline Armv4tExit armv4t_run_arm(Armv4tState *cpu, const Armv4tBus *bus, Armv4tArm t)
 {
     uint32_t pc = cpu->r[15];
     cpu->r[15] += 4;
     if (!armv4t_pass(t.cond, cpu->cpsr)) return A4_NEXT;
-    if (t.op == A4_SWI && bus->swi && bus->swi(bus->context, cpu, t.imm, pc)) return A4_REDIRECT;
+    if (t.op == A4_SWI) return armv4t_swi(cpu, bus, t.imm, pc);
     Armv4tExit exit = armv4t_arm_body(cpu, t, pc);
     if (exit == A4_MEMORY) return armv4t_arm_memory(cpu, bus, t, pc);
-    if (exit == A4_COPROCESSOR) {
-        if (M0_ARMV4T_MODEL(cpu) == ARMV4T_ARM920T && bus->coprocessor && bus->coprocessor(bus->context, cpu, t))
-            return A4_REDIRECT;
-        return armv4t_trap(cpu, A4_UNDEFINED, pc);
-    }
+    if (exit == A4_COPROCESSOR) return armv4t_coprocessor(cpu, bus, t, pc);
     return exit;
 }
 
@@ -168,7 +178,7 @@ static inline Armv4tExit armv4t_run_thumb(Armv4tState *cpu, const Armv4tBus *bus
 {
     uint32_t pc = cpu->r[15];
     cpu->r[15] += 2;
-    if (t.op == T4_SWI && bus->swi && bus->swi(bus->context, cpu, (uint32_t)t.imm, pc)) return A4_REDIRECT;
+    if (t.op == T4_SWI) return armv4t_swi(cpu, bus, (uint32_t)t.imm, pc);
     Armv4tExit exit = armv4t_thumb_body(cpu, t, pc);
     return exit == A4_MEMORY ? armv4t_thumb_memory(cpu, bus, t, pc) : exit;
 }
