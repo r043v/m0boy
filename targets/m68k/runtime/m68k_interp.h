@@ -55,7 +55,7 @@ static M68kEa m68k_operand(M68kMachine *m, unsigned bits, unsigned size) {
         case 2: { const uint32_t pc = m->pc; e.addr = pc + (uint32_t)(int32_t)(int16_t)m68k_fetch16(m); break; }
         case 3: { const uint32_t pc = m->pc; e.addr = m68k_index_disp(m, pc); break; }
         case 4: e.kind = 8; e.imm = size == 4u ? m68k_fetch32(m) : size == 2u ? m68k_fetch16(m) : (m68k_fetch16(m) & 0xffu); break;
-        default: m->fault = 2; break;
+        default: break;             /* m68k_legal let no such opcode through */
         }
     }
     return e;
@@ -69,35 +69,35 @@ static uint32_t m68k_operand_read(M68kMachine *m, M68kEa e, unsigned size) {
 static void m68k_operand_write(M68kMachine *m, M68kEa e, uint32_t v, unsigned size) {
     if (e.kind == 0u) m68k_setd(m, e.reg, v, size);
     else if (e.kind == 1u) m->a[e.reg] = m68k_sext(v, size);
-    else if (e.kind == 8u) m->fault = 2;
     else m68k_wr(m, e.addr, size, v);
 }
 static uint32_t m68k_operand_address(M68kMachine *m, unsigned bits) {
-    const M68kEa e = m68k_operand(m, bits, 4);
-    if (e.kind <= 1u || e.kind == 8u) m->fault = 2;
-    return e.addr;
+    return m68k_operand(m, bits, 4).addr;
 }
 
 /* What an opcode costs by itself, for all 65536 of them: one load instead of
- * the decode switch.  m68k_slow stays set while something is asked at each
+ * the decode switch; M68K_NO_OPCODE for an illegal one (0 is a time: DIVU Dn
+ * pays all of its own with the data).  m68k_slow stays set while something is asked at each
  * instruction (diagnostics) and until the table is there; every thread would
  * write the same bytes, and it is only cleared after the last one. */
+enum { M68K_NO_OPCODE = 255 };
 static uint8_t m68k_times[65536];
 static int m68k_slow = 1;
+static unsigned m68k_op_time(uint16_t op) { return m68k_legal(op) ? M68K_OP_TIME(op) : (unsigned)M68K_NO_OPCODE; }
 static __attribute__((noinline, cold)) unsigned m68k_slow_time(M68kMachine *m, uint32_t pc, uint16_t op) {
     static int ready, wide;
     if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
         int over = 0;
         for (unsigned i = 0; i < 65536u; ++i) {
-            const unsigned time = M68K_OP_TIME((uint16_t)i);
+            const unsigned time = m68k_op_time((uint16_t)i);
             m68k_times[i] = (uint8_t)time;
-            over |= time > 255u;
+            over |= time > 255u || (time == M68K_NO_OPCODE && m68k_legal((uint16_t)i));
         }
         wide = over;
         __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
     }
     if (!M68K_DIAG(m, pc) && !wide) __atomic_store_n(&m68k_slow, 0, __ATOMIC_RELEASE);
-    return M68K_OP_TIME(op);
+    return m68k_op_time(op);
 }
 
 void m68k_execute(M68kMachine *m, uint16_t op) {
@@ -107,8 +107,13 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
     m->last_opcode = op;
     m->insn_cycles = m->cycles;
     const unsigned time = __builtin_expect(__atomic_load_n(&m68k_slow, __ATOMIC_ACQUIRE), 0) ? m68k_slow_time(m, start, op) : m68k_times[op];
-    m68k_spend(m, M68K_ADJUST(m, op, time));
     ++m->instructions;
+    if (__builtin_expect(time == M68K_NO_OPCODE, 0)) {   /* illegal: its own address is stacked; lines A and F have their vectors */
+        m68k_spend(m, 34u);
+        m68k_exception(m, top == 10u ? 10u : top == 15u ? 11u : 4u, start);
+        return;
+    }
+    m68k_spend(m, M68K_ADJUST(m, op, time));
     switch (top) {
     case 1: case 2: case 3: {
         size = top == 1u ? 1u : top == 2u ? 4u : 2u;
@@ -120,7 +125,6 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         return;
     }
     case 7:
-        if (op & 0x0100u) break;
         m->d[reg] = (uint32_t)(int32_t)(int8_t)op;
         m68k_logic(m, m->d[reg], 4);
         return;
@@ -200,7 +204,6 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         }
         const unsigned k = (op >> 9) & 7u;
         size = (op >> 6) & 3u;
-        if (size == 3u || k == 4u || k == 7u) break;
         size = 1u << size;
         const uint32_t imm = size == 4u ? m68k_fetch32(m) : (m68k_fetch16(m) & m68k_mask(size));
         const M68kEa dst = m68k_operand(m, bits, size);
@@ -334,7 +337,6 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         }
         const unsigned k = (op >> 8) & 15u;
         size = (op >> 6) & 3u;
-        if (size == 3u || (k != 0u && k != 2u && k != 4u && k != 6u && k != 10u)) break;
         size = 1u << size;
         const M68kEa dst = m68k_operand(m, bits, size);
         const uint32_t old = m68k_operand_read(m, dst, size);
@@ -447,7 +449,6 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
     }
     case 14: {
         if (((op >> 6) & 3u) == 3u) {                     /* memory, one bit, word */
-            if (op & 0x0800u) break;
             const M68kEa dst = m68k_operand(m, bits, 2);
             const uint32_t v = m68k_operand_read(m, dst, 2);
             m68k_operand_write(m, dst, m68k_shift(m, (op >> 9) & 3u, !!(op & 0x0100u), v, 1, 2), 2);
@@ -461,10 +462,8 @@ void m68k_execute(M68kMachine *m, uint16_t op) {
         m68k_setd(m, r, m68k_shift(m, (op >> 3) & 3u, !!(op & 0x0100u), m->d[r], count, size), size);
         return;
     }
-    default: break;
+    default: break;   /* lines A and F: illegal, gone above */
     }
-    /* Line A, line F and what is left: illegal-instruction exceptions. */
-    m68k_exception(m, top == 10u ? 10u : top == 15u ? 11u : 4u, start);
 }
 
 void m68k_step_interp(M68kMachine *m) {

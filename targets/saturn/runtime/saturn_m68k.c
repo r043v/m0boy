@@ -199,7 +199,7 @@ static void run_core(Saturn *s, uint32_t cycles)
 {
     M68kCpu *const m = &core;
     const uint32_t end = m->cycles + cycles;
-    while ((int32_t)(end - m->cycles) > 0 && !m->fault) {
+    while ((int32_t)(end - m->cycles) > 0) {
         const unsigned level = irq_level(s);
         if (level > ((m->sr >> 8) & 7u)) {
             m68k_interrupt(m, level);
@@ -218,9 +218,6 @@ static void run_core(Saturn *s, uint32_t cycles)
         }
         m68k_step_interp(m);
     }
-    /* A faulted CPU is halted, not out of time: the sound goes on around it.  Left unspent, the slice was asked for
-     * again for ever. */
-    if (m->fault && (int32_t)(end - m->cycles) > 0) { m->frame_cycles += end - m->cycles; m->cycles = end; }
 }
 
 void saturn_snd_command(Saturn *s, int on)

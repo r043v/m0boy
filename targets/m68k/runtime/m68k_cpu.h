@@ -48,7 +48,7 @@ typedef struct {
 typedef struct M68kCpu {
     uint32_t d[8], a[8], pc, usp;                     /* a[7] is the active stack pointer, usp the other one */
     uint16_t sr, last_opcode;
-    uint8_t stopped, fault;                           /* fault: nothing runs any more (2: an operand that does not exist) */
+    uint8_t stopped, fault;                           /* fault: nothing runs any more (the machine's bus says why) */
     /* Two clocks: `cycles` never goes back; `frame_cycles` is what slices are counted in and the machine may rebase it.
      * Compiled code leaves its region once frame_cycles reaches slice_limit; zero there means "come out now". */
     uint32_t cycles, frame_cycles, slice_limit;

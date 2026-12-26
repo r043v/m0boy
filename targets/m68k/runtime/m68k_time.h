@@ -35,6 +35,74 @@ static inline int m68k_control(unsigned mode, unsigned reg) {
 }
 static inline int m68k_is_imm(unsigned mode, unsigned reg) { return mode == 7u && reg == 4u; }
 
+/* Whether the MC68000 has an instruction behind `op` (M68000 Programmer's
+ * Reference Manual: the encodings and the addressing categories of each).
+ * The rest, ILLEGAL ($4AFC) and lines A and F included, is an exception:
+ * 68010 and 68020 additions too. */
+static inline int m68k_legal(uint16_t op) {
+    /* Sets of effective addresses, a bit per index: modes 0..6, then 7.0..7.4. */
+    enum { ANY = 0xfff, DATA = 0xffd, ALTERABLE = 0x1ff, DATA_ALT = 0x1fd, MEMORY_ALT = 0x1fc,
+           CONTROL = 0x7e4, MOVEM_TO_MEMORY = 0x1f4, MOVEM_TO_REGISTERS = 0x7ec };
+    const unsigned top = op >> 12, mode = (op >> 3) & 7u, reg = op & 7u, size = (op >> 6) & 3u, opmode = (op >> 6) & 7u;
+    const unsigned index = mode < 7u ? mode : 7u + reg;
+    const unsigned ea = index < 12u ? 1u << index : 0u;     /* 0: no such address */
+    switch (top) {
+    case 0:
+        if (op & 0x0100u) return mode == 1u || (ea & (size ? DATA_ALT : DATA));       /* MOVEP; bit Dn */
+        if ((op & 0x0f00u) == 0x0800u) return ea & (size ? DATA_ALT : DATA & ~0x800); /* bit #n */
+        if ((op & 0x0e00u) == 0x0e00u || size == 3u) return 0;
+        if ((op & 0x00bfu) == 0x003cu) {                                              /* ORI/ANDI/EORI to CCR/SR */
+            const unsigned kind = (op >> 9) & 7u;
+            return kind == 0u || kind == 1u || kind == 5u;
+        }
+        return ea & DATA_ALT;
+    case 1: case 2: case 3: {
+        const unsigned dmode = opmode, dreg = (op >> 9) & 7u;
+        if (!(ea & (top == 1u ? ANY & ~2 : ANY))) return 0;
+        if (dmode == 1u) return top != 1u;
+        return dmode < 7u || dreg < 2u;
+    }
+    case 4:
+        if (op & 0x0100u) return opmode == 6u ? ea & DATA : opmode == 7u ? ea & CONTROL : 0;   /* CHK, LEA */
+        switch ((op >> 8) & 15u) {
+        case 0: return ea & DATA_ALT;                                   /* NEGX, MOVE from SR */
+        case 2: return size != 3u && (ea & DATA_ALT);                   /* CLR */
+        case 4: case 6: return ea & (size == 3u ? DATA : DATA_ALT);     /* NEG, NOT, MOVE to CCR/SR */
+        case 8:
+            if (size == 0u) return ea & DATA_ALT;                       /* NBCD */
+            if (mode == 0u) return 1;                                   /* SWAP, EXT */
+            return ea & (size == 1u ? CONTROL : MOVEM_TO_MEMORY);       /* PEA, MOVEM */
+        case 10: return ea & DATA_ALT;                                  /* TST, TAS */
+        case 12: return size >= 2u && (ea & MOVEM_TO_REGISTERS);
+        case 14:
+            if (size >= 2u) return ea & CONTROL;                        /* JSR, JMP */
+            if (size == 0u) return 0;
+            if (mode <= 5u) return 1;                                   /* TRAP, LINK, UNLK, MOVE USP */
+            return op >= 0x4e70u && op <= 0x4e77u && op != 0x4e74u;
+        default: return 0;
+        }
+    case 5:
+        if (size == 3u) return mode == 1u || (ea & DATA_ALT);           /* DBcc, Scc */
+        return ea & (size == 0u ? DATA_ALT : ALTERABLE);
+    case 6: return 1;
+    case 7: return !(op & 0x0100u);
+    case 8: case 12:
+        if (size == 3u) return ea & DATA;                               /* DIV, MUL */
+        if (opmode < 4u) return ea & DATA;
+        if (mode <= 1u)                                                 /* SBCD/ABCD, EXG */
+            return opmode == 4u || (top == 12u && (opmode == 5u || (opmode == 6u && mode == 1u)));
+        return ea & MEMORY_ALT;
+    case 9: case 11: case 13:
+        if (size == 3u) return ea & ANY;                                /* SUBA, CMPA, ADDA */
+        if (opmode < 4u) return ea & (size == 0u ? ANY & ~2 : ANY);
+        if (mode == 1u) return 1;                                       /* SUBX/ADDX -(An), CMPM */
+        return mode == 0u || (ea & MEMORY_ALT);                         /* SUBX/ADDX Dn, EOR Dn, the rest */
+    case 14:
+        return size != 3u || (!(op & 0x0800u) && (ea & MEMORY_ALT));
+    default: return 0;
+    }
+}
+
 static inline unsigned m68k_cycles(uint16_t op) {
     const unsigned top = op >> 12, mode = (op >> 3) & 7u, reg = op & 7u;
     const unsigned size = (op >> 6) & 3u, lng = size == 2u;
@@ -143,7 +211,7 @@ static inline unsigned m68k_cycles(uint16_t op) {
         if (op & 0x0020u) return lng ? 8u : 6u;                                 /* + 2 per count */
         return (lng ? 8u : 6u) + 2u * ((((op >> 9) & 7u) - 1u) & 7u) + 2u;
     default:
-        return 34;                                   /* line A/F exceptions */
+        return 34;                                   /* line A/F exceptions, as any illegal one */
     }
 }
 

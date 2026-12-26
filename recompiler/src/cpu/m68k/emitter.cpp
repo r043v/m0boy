@@ -193,6 +193,7 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
     in = Ins{};
     in.addr = pc;
     const uint16_t op = in.op = w16(pc);
+    if (!m68k_legal(op)) return false;   /* the interpreter raises the exception */
     const unsigned top = op >> 12, reg = (op >> 9) & 7u, mode = (op >> 3) & 7u, ry = op & 7u;
     const std::string R = std::to_string(reg), RY = std::to_string(ry);
     uint32_t at = pc + 2;

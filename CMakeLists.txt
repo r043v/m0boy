@@ -575,6 +575,9 @@ if(BUILD_TESTS)
     # the shared 68000 runtime on a machine that is not a Mega Drive
     add_executable(m68k_runtime_test tests/m68k_runtime_test.c)
     add_test(NAME m68k_runtime COMMAND m68k_runtime_test)
+    # all 65536 opcodes: the illegal ones take their exception, the legal ones none of those
+    add_executable(m68k_illegal_test tests/m68k_illegal_test.c)
+    add_test(NAME m68k_illegal COMMAND m68k_illegal_test)
     # every form of instruction, compiled against interpreted, on the machines that run from ROM; the generated C is
     # large and only its behaviour matters here: no optimisation, and a macro silently redefined is an error
     add_executable(m68k_forms_emit tests/m68k_forms_emit.cpp)
