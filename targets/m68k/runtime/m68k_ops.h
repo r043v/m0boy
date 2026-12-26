@@ -68,79 +68,81 @@ static inline void m68k_setd(M68kMachine *m, unsigned r, uint32_t v, unsigned si
 }
 
 /* ---- Flags ------------------------------------------------------------ */
-static inline void m68k_logic(M68kMachine *m, uint32_t v, unsigned size) {
+/* The _sr forms take the status register by address: a compiled region keeps it in a local, so the host compiler
+ * drops the flags that nothing reads (they are only computed on the way out of the region). */
+static inline void m68k_logic_sr(uint16_t *sr, uint32_t v, unsigned size) {
     v &= m68k_mask(size);
-    m->sr = (uint16_t)((m->sr & ~(M68K_N | M68K_Z | M68K_V | M68K_C)) | (v ? 0 : M68K_Z) | (v & m68k_sign(size) ? M68K_N : 0));
+    *sr = (uint16_t)((*sr & ~(M68K_N | M68K_Z | M68K_V | M68K_C)) | (v ? 0 : M68K_Z) | (v & m68k_sign(size) ? M68K_N : 0));
 }
-static inline uint32_t m68k_add(M68kMachine *m, uint32_t a, uint32_t b, unsigned size) {
+static inline uint32_t m68k_add_sr(uint16_t *sr, uint32_t a, uint32_t b, unsigned size) {
     const uint32_t ms = m68k_mask(size), bit = m68k_sign(size);
     a &= ms; b &= ms;
     const uint32_t r = (a + b) & ms;
     const unsigned carry = (uint64_t)a + b > ms, overflow = (~(a ^ b) & (a ^ r) & bit) != 0;
-    m->sr = (uint16_t)((m->sr & ~(M68K_X | M68K_N | M68K_Z | M68K_V | M68K_C)) | (r ? 0 : M68K_Z) | (r & bit ? M68K_N : 0) |
+    *sr = (uint16_t)((*sr & ~(M68K_X | M68K_N | M68K_Z | M68K_V | M68K_C)) | (r ? 0 : M68K_Z) | (r & bit ? M68K_N : 0) |
                        (overflow ? M68K_V : 0) | (carry ? M68K_C | M68K_X : 0));
     return r;
 }
-static inline uint32_t m68k_sub(M68kMachine *m, uint32_t a, uint32_t b, unsigned size) {
+static inline uint32_t m68k_sub_sr(uint16_t *sr, uint32_t a, uint32_t b, unsigned size) {
     const uint32_t ms = m68k_mask(size), bit = m68k_sign(size);
     a &= ms; b &= ms;
     const uint32_t r = (a - b) & ms;
     const unsigned borrow = b > a, overflow = ((a ^ b) & (a ^ r) & bit) != 0;
-    m->sr = (uint16_t)((m->sr & ~(M68K_X | M68K_N | M68K_Z | M68K_V | M68K_C)) | (r ? 0 : M68K_Z) | (r & bit ? M68K_N : 0) |
+    *sr = (uint16_t)((*sr & ~(M68K_X | M68K_N | M68K_Z | M68K_V | M68K_C)) | (r ? 0 : M68K_Z) | (r & bit ? M68K_N : 0) |
                        (overflow ? M68K_V : 0) | (borrow ? M68K_C | M68K_X : 0));
     return r;
 }
-static inline void m68k_cmp(M68kMachine *m, uint32_t a, uint32_t b, unsigned size) {
-    const uint16_t x = m->sr & M68K_X;
-    m68k_sub(m, a, b, size);
-    m->sr = (uint16_t)((m->sr & ~M68K_X) | x);
+static inline void m68k_cmp_sr(uint16_t *sr, uint32_t a, uint32_t b, unsigned size) {
+    const uint16_t x = *sr & M68K_X;
+    m68k_sub_sr(sr, a, b, size);
+    *sr = (uint16_t)((*sr & ~M68K_X) | x);
 }
 /* ADDX/SUBX/NEGX: X in, Z only ever cleared. */
-static inline uint32_t m68k_addx(M68kMachine *m, uint32_t a, uint32_t b, unsigned size) {
-    const uint32_t ms = m68k_mask(size), bit = m68k_sign(size), x = !!(m->sr & M68K_X);
+static inline uint32_t m68k_addx_sr(uint16_t *sr, uint32_t a, uint32_t b, unsigned size) {
+    const uint32_t ms = m68k_mask(size), bit = m68k_sign(size), x = !!(*sr & M68K_X);
     a &= ms; b &= ms;
     const uint32_t r = (a + b + x) & ms;
     const unsigned carry = (uint64_t)a + b + x > ms, overflow = (~(a ^ b) & (a ^ r) & bit) != 0;
-    m->sr = (uint16_t)((m->sr & ~(M68K_X | M68K_N | M68K_V | M68K_C) & (r ? ~M68K_Z : 0xffffu)) | (r & bit ? M68K_N : 0) |
+    *sr = (uint16_t)((*sr & ~(M68K_X | M68K_N | M68K_V | M68K_C) & (r ? ~M68K_Z : 0xffffu)) | (r & bit ? M68K_N : 0) |
                        (overflow ? M68K_V : 0) | (carry ? M68K_C | M68K_X : 0));
     return r;
 }
-static inline uint32_t m68k_subx(M68kMachine *m, uint32_t a, uint32_t b, unsigned size) {
-    const uint32_t ms = m68k_mask(size), bit = m68k_sign(size), x = !!(m->sr & M68K_X);
+static inline uint32_t m68k_subx_sr(uint16_t *sr, uint32_t a, uint32_t b, unsigned size) {
+    const uint32_t ms = m68k_mask(size), bit = m68k_sign(size), x = !!(*sr & M68K_X);
     a &= ms; b &= ms;
     const uint32_t r = (a - b - x) & ms;
     const unsigned borrow = (uint64_t)b + x > a, overflow = ((a ^ b) & (a ^ r) & bit) != 0;
-    m->sr = (uint16_t)((m->sr & ~(M68K_X | M68K_N | M68K_V | M68K_C) & (r ? ~M68K_Z : 0xffffu)) | (r & bit ? M68K_N : 0) |
+    *sr = (uint16_t)((*sr & ~(M68K_X | M68K_N | M68K_V | M68K_C) & (r ? ~M68K_Z : 0xffffu)) | (r & bit ? M68K_N : 0) |
                        (overflow ? M68K_V : 0) | (borrow ? M68K_C | M68K_X : 0));
     return r;
 }
 /* BCD, the documented flags (N and V follow the result as most cores do). */
-static inline uint8_t m68k_abcd(M68kMachine *m, uint8_t a, uint8_t b) {
-    const unsigned x = !!(m->sr & M68K_X);
+static inline uint8_t m68k_abcd_sr(uint16_t *sr, uint8_t a, uint8_t b) {
+    const unsigned x = !!(*sr & M68K_X);
     unsigned lo = (a & 15u) + (b & 15u) + x, r = (a & 0xf0u) + (b & 0xf0u);
     if (lo > 9u) lo += 6u;
     r += lo;
     const unsigned carry = r > 0x99u;
     if (carry) r += 0x60u;
     r &= 0xffu;
-    m->sr = (uint16_t)((m->sr & ~(M68K_X | M68K_C | M68K_N | M68K_V) & (r ? ~M68K_Z : 0xffffu)) | (carry ? M68K_X | M68K_C : 0) |
+    *sr = (uint16_t)((*sr & ~(M68K_X | M68K_C | M68K_N | M68K_V) & (r ? ~M68K_Z : 0xffffu)) | (carry ? M68K_X | M68K_C : 0) |
                        (r & 0x80u ? M68K_N : 0));
     return (uint8_t)r;
 }
-static inline uint8_t m68k_sbcd(M68kMachine *m, uint8_t a, uint8_t b) {
-    const unsigned x = !!(m->sr & M68K_X);
+static inline uint8_t m68k_sbcd_sr(uint16_t *sr, uint8_t a, uint8_t b) {
+    const unsigned x = !!(*sr & M68K_X);
     int lo = (int)(a & 15u) - (int)(b & 15u) - (int)x, r = (int)(a & 0xf0u) - (int)(b & 0xf0u);
     if (lo < 0) lo -= 6;
     r += lo;
     const unsigned borrow = r < 0;
     if (borrow) r -= 0x60;
     r &= 0xff;
-    m->sr = (uint16_t)((m->sr & ~(M68K_X | M68K_C | M68K_N | M68K_V) & (r ? ~M68K_Z : 0xffffu)) | (borrow ? M68K_X | M68K_C : 0) |
+    *sr = (uint16_t)((*sr & ~(M68K_X | M68K_C | M68K_N | M68K_V) & (r ? ~M68K_Z : 0xffffu)) | (borrow ? M68K_X | M68K_C : 0) |
                        (r & 0x80 ? M68K_N : 0));
     return (uint8_t)r;
 }
-static inline int m68k_cc(const M68kMachine *m, unsigned cc) {
-    const unsigned sr = m->sr, n = !!(sr & M68K_N), z = !!(sr & M68K_Z), v = !!(sr & M68K_V), c = !!(sr & M68K_C);
+static inline int m68k_cc_sr(uint16_t sr, unsigned cc) {
+    const unsigned n = !!(sr & M68K_N), z = !!(sr & M68K_Z), v = !!(sr & M68K_V), c = !!(sr & M68K_C);
     switch (cc & 15u) {
     case 0: return 1;
     case 1: return 0;
@@ -161,11 +163,29 @@ static inline int m68k_cc(const M68kMachine *m, unsigned cc) {
     }
 }
 /* ASd/LSd/ROXd/ROd (type 0..3) by `count`; ASL sets V when the sign changes. */
-static inline uint32_t m68k_shift(M68kMachine *m, unsigned type, int left, uint32_t v, unsigned count, unsigned size) {
+static inline __attribute__((always_inline)) uint32_t m68k_shift_sr(uint16_t *sr, unsigned type, int left, uint32_t v, unsigned count, unsigned size) {
     const uint32_t ms = m68k_mask(size), bit = m68k_sign(size);
     const unsigned bits = size * 8u;
-    unsigned last = type == 2u ? !!(m->sr & M68K_X) : 0u, overflow = 0, x = !!(m->sr & M68K_X);
+    unsigned last = type == 2u ? !!(*sr & M68K_X) : 0u, overflow = 0, x = !!(*sr & M68K_X);
     v &= ms;
+    if (type != 2u && __builtin_constant_p(count) && count >= 1u && count <= 8u) {
+        /* immediate counts: 1..8, never more than the operand's bits */
+        if (type == 3u) {
+            const unsigned k = count & (bits - 1u);
+            if (k) v = (left ? v << k | v >> (bits - k) : v >> k | v << (bits - k)) & ms;
+            last = left ? v & 1u : !!(v & bit);
+        } else if (left) {
+            last = v >> (bits - count) & 1u;
+            if (type == 0u) {                       /* V: the bits that pass through the sign differ */
+                const uint32_t top = count < bits ? ms & ~(ms >> (count + 1u)) : ms;
+                overflow = count < bits ? (v & top) != 0 && (v & top) != top : v != 0;
+            }
+            v = (uint32_t)((uint64_t)v << count) & ms;
+        } else {
+            last = v >> (count - 1u) & 1u;
+            v = type == 0u ? (uint32_t)((int32_t)m68k_sext(v, size) >> count) & ms : (uint32_t)((uint64_t)v >> count);
+        }
+    } else
     for (unsigned i = 0; i < count; ++i) {
         const unsigned out = left ? !!(v & bit) : (v & 1u);
         uint32_t next = left ? v << 1 : v >> 1;
@@ -177,15 +197,29 @@ static inline uint32_t m68k_shift(M68kMachine *m, unsigned type, int left, uint3
         v = next;
         last = out;
     }
-    uint16_t sr = (uint16_t)(m->sr & ~(M68K_N | M68K_Z | M68K_V | M68K_C));
-    sr |= (v ? 0 : M68K_Z) | (v & bit ? M68K_N : 0) | (overflow ? M68K_V : 0);
-    if (type == 2u) sr = (uint16_t)((sr & ~M68K_X) | (x ? M68K_X | M68K_C : 0));
+    uint16_t f = (uint16_t)(*sr & ~(M68K_N | M68K_Z | M68K_V | M68K_C));
+    f |= (v ? 0 : M68K_Z) | (v & bit ? M68K_N : 0) | (overflow ? M68K_V : 0);
+    if (type == 2u) f = (uint16_t)((f & ~M68K_X) | (x ? M68K_X | M68K_C : 0));
     else if (count) {
-        sr |= last ? M68K_C : 0;
-        if (type != 3u) sr = (uint16_t)((sr & ~M68K_X) | (last ? M68K_X : 0));
+        f |= last ? M68K_C : 0;
+        if (type != 3u) f = (uint16_t)((f & ~M68K_X) | (last ? M68K_X : 0));
     }
-    m->sr = sr;
+    *sr = f;
     return v;
+}
+
+/* The same on the machine's status register. */
+static inline void m68k_logic(M68kMachine *m, uint32_t v, unsigned size) { m68k_logic_sr(&m->sr, v, size); }
+static inline uint32_t m68k_add(M68kMachine *m, uint32_t a, uint32_t b, unsigned size) { return m68k_add_sr(&m->sr, a, b, size); }
+static inline uint32_t m68k_sub(M68kMachine *m, uint32_t a, uint32_t b, unsigned size) { return m68k_sub_sr(&m->sr, a, b, size); }
+static inline void m68k_cmp(M68kMachine *m, uint32_t a, uint32_t b, unsigned size) { m68k_cmp_sr(&m->sr, a, b, size); }
+static inline uint32_t m68k_addx(M68kMachine *m, uint32_t a, uint32_t b, unsigned size) { return m68k_addx_sr(&m->sr, a, b, size); }
+static inline uint32_t m68k_subx(M68kMachine *m, uint32_t a, uint32_t b, unsigned size) { return m68k_subx_sr(&m->sr, a, b, size); }
+static inline uint8_t m68k_abcd(M68kMachine *m, uint8_t a, uint8_t b) { return m68k_abcd_sr(&m->sr, a, b); }
+static inline uint8_t m68k_sbcd(M68kMachine *m, uint8_t a, uint8_t b) { return m68k_sbcd_sr(&m->sr, a, b); }
+static inline int m68k_cc(const M68kMachine *m, unsigned cc) { return m68k_cc_sr(m->sr, cc); }
+static inline uint32_t m68k_shift(M68kMachine *m, unsigned type, int left, uint32_t v, unsigned count, unsigned size) {
+    return m68k_shift_sr(&m->sr, type, left, v, count, size);
 }
 
 /* ---- Status register, stack, exceptions ------------------------------- */

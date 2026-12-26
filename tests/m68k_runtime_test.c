@@ -46,6 +46,29 @@ static void device_region(M68kMachine *m) {
     M68K_FLUSH();
 }
 
+/* Constant shift counts (an immediate in compiled code) take a closed form: the same as the loop of a count that is
+ * only known at run time. */
+#define SHIFT_ONE(type, left, count, size) do { \
+    volatile unsigned n_ = (count); \
+    uint16_t a_ = (uint16_t)(k & 31u), b_ = a_; \
+    const uint32_t x_ = m68k_shift_sr(&a_, type, left, v, count, size), y_ = m68k_shift_sr(&b_, type, left, v, n_, size); \
+    wrong += x_ != y_ || a_ != b_; } while (0)
+#define SHIFT_COUNTS(type, left, size) \
+    SHIFT_ONE(type, left, 1, size); SHIFT_ONE(type, left, 2, size); SHIFT_ONE(type, left, 3, size); SHIFT_ONE(type, left, 4, size); \
+    SHIFT_ONE(type, left, 5, size); SHIFT_ONE(type, left, 6, size); SHIFT_ONE(type, left, 7, size); SHIFT_ONE(type, left, 8, size)
+#define SHIFT_SIZES(type) \
+    SHIFT_COUNTS(type, 0, 1); SHIFT_COUNTS(type, 0, 2); SHIFT_COUNTS(type, 0, 4); \
+    SHIFT_COUNTS(type, 1, 1); SHIFT_COUNTS(type, 1, 2); SHIFT_COUNTS(type, 1, 4)
+static unsigned constant_shifts(void) {
+    unsigned wrong = 0;
+    uint32_t v = 0;
+    for (unsigned k = 0; k < 20000u; ++k) {
+        v = k < 512u ? k * 0x01010101u ^ (k >> 8) * 0x80000000u : v * 0x9e3779b9u + 0x7f4a7c15u;
+        SHIFT_SIZES(0); SHIFT_SIZES(1); SHIFT_SIZES(3);
+    }
+    return wrong;
+}
+
 int main(void) {
     static const uint16_t sum[] = {
         0x7009,                 /* moveq #9,d0       4 */
@@ -75,6 +98,7 @@ int main(void) {
     boot(sum, 0);
     device_region(&cpu);
     CHECK("device", device_writes, 1);
+    CHECK("constant shifts", constant_shifts(), 0);
     if (!failures) puts("m68k runtime: ok");
     return failures != 0;
 }

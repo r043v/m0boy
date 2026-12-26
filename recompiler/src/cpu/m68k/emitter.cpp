@@ -670,6 +670,87 @@ std::string region_memory(std::string body) {
     return body;
 }
 
+/* A region keeps SR in the local sr_ (m68k_ops.h, _sr helpers).  Bodies that reach the machine's own helpers
+ * (reaches_clock) are not rewritten: m->sr is written before them and read back after. */
+void replace_all(std::string &s, const char *from, const std::string &to) {
+    for (size_t at = 0; (at = s.find(from, at)) != std::string::npos; at += to.size()) s.replace(at, std::strlen(from), to);
+}
+std::string region_flags(std::string body) {
+    for (const char *h : {"logic", "add", "sub", "cmp", "addx", "subx", "abcd", "sbcd", "shift"})
+        replace_all(body, ("m68k_" + std::string(h) + "(m, ").c_str(), "m68k_" + std::string(h) + "_sr(&sr_, ");
+    replace_all(body, "m68k_cc(m, ", "m68k_cc_sr(sr_, ");
+    replace_all(body, "m->sr", "sr_");
+    replace_all(body, "goto dyn;", "goto dyn_sr;");
+    return body;
+}
+
+/* Dead flags.  An instruction whose flags the next one overwrites without reading them does not compute them on the way
+ * there: only when the region leaves in between (the slice's end, a changed word of the next instruction). */
+enum { NZVC = 1, XNZVC = 3 };
+struct Flags {
+    unsigned set = 0;            /* 0: not one flag helper and nothing else of SR */
+    std::string later;           /* the helper on saved operands */
+};
+/* The flags a body overwrites without reading any (0: none, or it reads SR). */
+unsigned flags_killed(const std::string &body) {
+    if (body.find("goto") != std::string::npos) return 0;
+    unsigned kills = 0, calls = 0;
+    for (size_t p = 0; (p = body.find("sr_", p)) != std::string::npos; ++p, ++calls) {
+        if (!p || body[p - 1] != '&') return 0;
+        const std::string before = body.substr(0, p);
+        const auto after = [&](const char *h) {
+            const std::string call = "m68k_" + std::string(h) + "_sr(&";
+            return before.size() >= call.size() && !before.compare(before.size() - call.size(), call.size(), call);
+        };
+        if (after("add") || after("sub")) kills |= XNZVC;
+        else if (after("logic") || after("cmp")) kills |= NZVC;
+        else if (after("shift")) {
+            if (!body.compare(p, 7, "sr_, 2,")) return 0;          /* ROX reads X */
+            /* a count from a register may be 0, which leaves X; a rotation always does */
+            kills |= body.compare(p, 7, "sr_, 3,") && body.find("n_") == std::string::npos ? XNZVC : NZVC;
+        } else return 0;
+    }
+    return calls ? kills : 0;
+}
+/* Rewrites the body so that the operands of its flag helper are kept in locals named after `n`. */
+Flags deferrable_flags(std::string &body, const std::string &n) {
+    Flags f;
+    size_t at = std::string::npos;
+    std::string op;
+    for (const char *h : {"logic", "add", "sub", "cmp"}) {
+        const std::string call = "m68k_" + std::string(h) + "_sr(&sr_, ";
+        const size_t p = body.find(call);
+        if (p == std::string::npos) continue;
+        if (!op.empty() || body.find(call, p + 1) != std::string::npos) return f;
+        at = p;
+        op = h;
+    }
+    if (op.empty() || !flags_killed(body) || body.find("sr_", body.find("sr_") + 1) != std::string::npos) return f;
+    /* the arguments, split at the commas outside parentheses */
+    const size_t open = body.find('(', at), first = body.find(", ", open) + 2;
+    std::vector<std::string> args{""};
+    size_t end = first;
+    for (int depth = 0; end < body.size(); ++end) {
+        const char c = body[end];
+        if (c == '(' || c == '[') ++depth;
+        else if ((c == ')' || c == ']') && !depth--) break;
+        if (c == ',' && !depth) { args.emplace_back(); ++end; }
+        else args.back() += c;
+    }
+    const std::string size = args.back(), mask = size == "1" ? "0xffu" : size == "2" ? "0xffffu" : "0xffffffffu";
+    args.pop_back();
+    const std::string x = "fa" + n, y = "fb" + n;
+    std::string decl = "uint32_t " + x + (args.size() > 1 ? ", " + y : "") + "; ", call;
+    f.later = "m68k_" + op + "_sr(&sr_, " + x + (args.size() > 1 ? ", " + y : "") + ", " + size + ");";
+    if (op == "add" || op == "sub")
+        call = "(" + x + " = " + args[0] + ", " + y + " = " + args[1] + ", (" + x + (op == "add" ? " + " : " - ") + y + ") & " + mask + ")";
+    else if (op == "cmp") call = "(" + x + " = " + args[0] + ", " + y + " = " + args[1] + ")";
+    else call = "(" + x + " = " + args[0] + ")";
+    body = decl + body.substr(0, at) + call + body.substr(end + 1);
+    f.set = op == "add" || op == "sub" ? XNZVC : NZVC;
+    return f;
+}
+
 /* The cycles of an instruction before its conditional part: its own, its fetches on a bus with wait states, and what
  * m68k_execute corrects there. */
 unsigned fixed_cycles(const Ins &in, unsigned wait) {
@@ -714,59 +795,89 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
     const char *const done = form.guard ? "return 1;" : "return;";
     if (form.guard) o << "    const uint8_t *const code = M68K_CODE(m);\n";
     o << "    uint32_t pc_;\n    uint32_t fc_ = m->frame_cycles, st_ = fc_;\n"
-      << "    uint32_t lim_ = m->slice_limit;\n";
+      << "    uint32_t lim_ = m->slice_limit;\n    uint16_t sr_ = m->sr;\n";
     if (form.exact) o << "    uint32_t at_ = fc_, count_ = 0, op_ = 0;\n";
     o << "    switch (entry) {\n";
     for (uint32_t a : addrs) o << "    case " << ins_.at(a).local << ": goto " << lbl(a) << ";\n";
     o << "    default: __builtin_unreachable();\n    }\n";
+    std::vector<std::string> bodies(addrs.size()), pending(addrs.size());   /* pending[i]: flags i owes if it leaves */
+    std::vector<bool> clocked(addrs.size());
+    for (size_t i = 0; i < addrs.size(); ++i) {
+        Ins again;
+        decode(addrs[i], again, &bodies[i]);
+        clocked[i] = reaches_clock(bodies[i]);
+        bodies[i] = region_memory(bodies[i]);
+        if (!clocked[i]) bodies[i] = region_flags(bodies[i]);
+    }
+    const auto straight = [&](size_t i) {
+        const Ins &in = ins_.at(addrs[i]);
+        return !clocked[i] && in.falls && !in.has_target && (in.op >> 12) != 6 && i + 1 < addrs.size() && in.next == addrs[i + 1] &&
+               !(form.idle && m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), form.ram, in.addr));
+    };
+    for (size_t i = 0; i < addrs.size(); ++i) {
+        if (!straight(i)) continue;
+        std::string mine = bodies[i];
+        const Flags f = deferrable_flags(mine, std::to_string(i));
+        if (!f.set) continue;
+        /* the next one only: whoever enters further on has not computed the operands */
+        if (clocked[i + 1] || (f.set & flags_killed(bodies[i + 1])) != f.set) continue;
+        bodies[i] = mine;
+        pending[i] = f.later;
+    }
+    const auto differs = [&](const Ins &in) {
+        std::string s = "memcmp(code + " + hx(in.addr) + ", \"";
+        for (uint32_t k = in.addr; k < in.next; ++k) { char b[8]; std::snprintf(b, sizeof b, "\\%03o", rom_[k]); s += b; }
+        return s + "\", " + std::to_string(in.next - in.addr) + ")";
+    };
     for (size_t i = 0; i < addrs.size(); ++i) {
         const Ins in = ins_.at(addrs[i]);
-        Ins again;
-        std::string body;
-        decode(in.addr, again, &body);
+        const std::string &body = bodies[i];
         const unsigned top = in.op >> 12, cc = (in.op >> 8) & 15u;
-        const bool flushes = reaches_clock(body);
-        body = region_memory(body);
+        const bool flushes = clocked[i];
         o << lbl(in.addr) << ": /* " << hx(in.op) << " */\n";
-        if (form.guard) {
-            o << "    if (memcmp(code + " << hx(in.addr) << ", \"";
-            for (uint32_t k = in.addr; k < in.next; ++k) { char b[8]; std::snprintf(b, sizeof b, "\\%03o", rom_[k]); o << b; }
-            o << "\", " << in.next - in.addr << ")) { pc_ = " << hx(in.addr) << "; goto stale; }\n";
-        }
+        if (form.guard) o << "    if (" << differs(in) << ") { pc_ = " << hx(in.addr) << "; goto stale; }\n";
+        if (i && !pending[i - 1].empty()) o << "G_" << lbl(in.addr) << ":;\n";
         /* MOVEM's per-register time is folded into its code */
         if (form.exact) o << "    at_ = fc_; ++count_; op_ = " << hx(in.op) << ";\n";
         const std::string time = std::to_string(fixed_cycles(in, form.wait) + (form.fixed_bits && dn_bit(in.op) ? 2u : 0u)) + "u";
         o << "    fc_ += " << (form.exact ? "M68K_ADJUST(m, " + hx(in.op) + ", " + time + ")" : time) << ";";
-        if (flushes) o << " M68K_FLUSH();";
+        if (flushes) o << " M68K_FLUSH(); m->sr = sr_;";
         if (top == 6) {
             if (cc == 1) o << " PUSH32(" << hx(in.next) << ");";
             if (cc <= 1) { o << " " << branch(in) << "\n"; continue; }
-            o << " if (m68k_cc(m, " << cc << ")) { fc_ += (unsigned)" << m68k_branch_taken(in.op) + int((in.op & 255u) ? form.wait : 0)
+            o << " if (m68k_cc_sr(sr_, " << cc << ")) { fc_ += (unsigned)" << m68k_branch_taken(in.op) + int((in.op & 255u) ? form.wait : 0)
               << "; " << branch(in) << " }\n";
         } else if (top == 5 && (in.op & 0x00f8u) == 0x00c8u) {
             const unsigned dn = in.op & 7u;
-            o << " if (!m68k_cc(m, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); m68k_setd(m, " << dn
+            o << " if (!m68k_cc_sr(sr_, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); m68k_setd(m, " << dn
               << ", v_, 2); if (v_ != 0xffffu) { fc_ += M68K_DBCC_LOOP; " << jump(in.target) << " } fc_ += M68K_DBCC_EXPIRED; }\n";
         } else if (in.has_target) {                  /* JMP/JSR to a constant */
-            o << " " << body << (flushes ? " M68K_FLUSH();" : "") << " " << jump(in.target) << "\n";
+            o << " " << body << (flushes ? " M68K_FLUSH(); sr_ = m->sr;" : "") << " " << jump(in.target) << "\n";
             continue;
         } else {
             o << " " << body << "\n";
-            if (flushes) o << "    M68K_FLUSH();\n";
+            if (flushes) o << "    M68K_FLUSH(); sr_ = m->sr;\n";
             if (!in.falls) continue;
+        }
+        if (!pending[i].empty()) {
+            /* the way on checks the next instruction itself, to compute the flags if it leaves */
+            o << "    if (M68K_OVER" << (form.guard ? " || " + differs(ins_.at(in.next)) : std::string()) << ") { " << pending[i]
+              << " pc_ = " << hx(in.next) << "; goto out; }\n    goto G_" << lbl(in.next) << ";\n";
+            continue;
         }
         o << "    if (M68K_OVER) " << leave(in.next) << "\n";
         if (const unsigned len = form.idle ? m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), form.ram, in.addr) : 0) {
             const uint16_t bop = w16(in.addr + len);
-            o << "    if (m68k_cc(m, " << ((bop >> 8) & 15u) << ")) { M68K_FLUSH(); m68k_idle(m, " << m68k_cycles(in.op) << "u, 10u, "
+            o << "    if (m68k_cc_sr(sr_, " << ((bop >> 8) & 15u) << ")) { M68K_FLUSH(); m->sr = sr_; m68k_idle(m, " << m68k_cycles(in.op) << "u, 10u, "
               << hx(in.addr) << ", " << hx(in.addr + len) << "); " << done << " }\n";
             ++stats.idle_loops;
         }
         if (i + 1 == addrs.size()) o << "    " << go(in.next) << "\n";
     }
     const char *const left = form.exact ? "m->instructions += count_; m->last_opcode = (uint16_t)op_; " : "";
-    o << "out:\n    M68K_FLUSH(); m->pc = pc_; " << left << done << "\ndyn:\n    M68K_FLUSH(); " << left << done << "\n";
-    if (form.guard) o << "stale:\n    M68K_FLUSH(); m->pc = pc_; return 0;\n";
+    o << "out:\n    M68K_FLUSH(); m->sr = sr_; m->pc = pc_; " << left << done << "\ndyn_sr:\n    m->sr = sr_;\ndyn:\n    M68K_FLUSH(); " << left
+      << done << "\n";
+    if (form.guard) o << "stale:\n    M68K_FLUSH(); m->sr = sr_; m->pc = pc_; return 0;\n";
     o << "}\n";
 }
 
