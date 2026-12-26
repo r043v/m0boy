@@ -19,13 +19,11 @@ struct GenerateOptions {
     std::vector<std::filesystem::path> coverage; /* the harness's --coverage files */
     bool precise = false;         /* --meta-precise: the interpreter's slices, exactly */
     bool interpret = false;       /* no recompiled code (--nes-interp) */
-    bool sweep = false;           /* --nes-sweep: the walk also seeds from the PRG's JSR/JMP targets */
     size_t code_budget_bytes = 0; /* 0: the target's default */
     unsigned bytes_per_instruction = 0; /* 0: the default estimate */
     unsigned frame_hz = 0;        /* --frame-hz: the build's display rate
                                    * (0: the frontend's default, 60); the
                                    * option menu switches 50/60 at run time */
-    bool coverage_only = false;
 };
 
 struct GenerateStats {

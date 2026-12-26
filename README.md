@@ -28,7 +28,7 @@ ARMv4T core, used both to execute and to recompile (see the
 | Chip | SAMD21, Cortex-M0+ @ 70 MHz | LPC11U68, Cortex-M0+ @ 72 MHz | ESP8266 @ 80/160 MHz |
 | Memory | 32 KiB RAM, 240 KiB flash for the game | 36 KiB RAM, 228 KiB flash | 80 KiB RAM, 4 MiB flash |
 | Screen | 160×128 | 220×176 | 128×128 |
-| Runtime version | 0.10.67 | 0.10.40 | 0.3.11 |
+| Runtime version | 0.10.77 | 0.10.40 | 0.3.11 |
 
 Newer targets on the shared ESP32 core (`targets/common/consoles/esp32/`,
 PlatformIO) and the PC window: Gamebuino AKA (ESP32-S3, 320×240), ODROID-GO
@@ -75,7 +75,7 @@ links it, so `deepeel game.gb` alone goes from the ROM to the trained binary.
 | Mega Drive (experimental) | ✅ | — | — | — | ✅ | — | ✅ |
 | Neo Geo Pocket / Color (experimental) | ✅ | — | — | — | — | — | ✅ |
 | SNES (experimental) | ✅ | — | — | — | — | — | ✅ |
-| Saturn (experimental, interpreter) | ✅ | — | — | — | — | — | ✅ |
+| Saturn (experimental, interpreter or native port) | ✅ | — | — | — | — | — | ✅ |
 | GP32 (experimental) | ✅ | — | — | — | — | — | ✅ |
 | Game Boy Advance (experimental) | ✅ | — | — | — | — | — | ✅ |
 | M0+ source: META / Pokitto firmware | — | — | — | — | ✅ | — | ✅ |
@@ -93,15 +93,12 @@ user guide is [docs/GUIDE.fr.md](docs/GUIDE.fr.md).
 
 ## How it works
 
-- **Play-guided compilation**: before compiling, `compile.sh` plays the game
-  on the host — random sessions, a no-input session, and coverage-guided
-  exploration keeping a snapshot of every state where new code showed up. The
-  sessions are kept per ROM in one store shared by every target
-  (`profiles/<system>/<game>/`); a session you play yourself extends them.
-- **Static sweep**: every byte is classified (padding, pointer tables), then
-  speculative instruction runs count as code only when they reach an
-  unconditional end without illegal opcodes. Flash gets compiled code, most
-  executed first, then the swept code the sessions never reached.
+- **Coverage-guided compilation**: the code to compile is what deepeel's
+  coverage holds (exploration, TAS replays, played sessions), most executed
+  first; m0boy looks for no code by itself, except the speculative code/data
+  sweep of the SG-1000, Game Gear and Master System generator (on by default,
+  `--no-scan --no-infer-data` to drop it). Play sessions are kept per ROM in
+  one store shared by every target (`profiles/<system>/<game>/`).
 - **Faithful fallback**: the generated C keeps the source CPU's semantics;
   a precise build (`--meta-precise`) is **checked** identical to the
   interpreter (Super Mario Land, all SG-1000 and Game Gear cartridges of the

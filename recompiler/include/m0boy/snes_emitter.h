@@ -32,12 +32,11 @@ struct EmitOptions {
     bool mapper = false;         /* another cartridge coprocessor overlays the bus */
     bool precise = false;        /* the slice ends after the same instruction as the interpreter's */
     size_t max_instructions = 0; /* 0: every reachable instruction */
-    bool sweep = false;          /* --snes-sweep: the cartridge's call targets too */
     unsigned check_cycles = 48;  /* fast mode: the most cycles between two budget checks */
 };
 
 struct EmitStats {
-    size_t compiled = 0, covered = 0, regions = 0, entries = 0, swept = 0;
+    size_t compiled = 0, covered = 0, regions = 0, entries = 0;
 };
 
 std::string emit_code(const std::vector<uint8_t>& rom, const std::vector<CoverageEntry>& coverage,

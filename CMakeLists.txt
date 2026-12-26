@@ -1,5 +1,5 @@
-# m0boy: m0recomp (the recompiler) and the Cortex-M0+ targets, Gamebuino
-# META and Pokitto.  `cmake -G Ninja -B build . && ninja -C build` gives
+# m0boy: m0recomp (the recompiler), the runtimes of every system and their
+# PC hosts.  `cmake -G Ninja -B build . && ninja -C build` gives
 # build/bin/m0recomp, which compile.sh uses.
 cmake_minimum_required(VERSION 3.20...3.31) # oldest supported ... newest policies
 include("${CMAKE_CURRENT_SOURCE_DIR}/targets/meta/host/prefer_compiler.cmake")
@@ -105,7 +105,7 @@ target_compile_definitions(m0boy_gg_runtime PUBLIC GG_ROM_TRACE=1) # host profil
 add_executable(gg_host targets/gamegear/host/gg_host.c)
 target_include_directories(gg_host PRIVATE targets/common/host) # m0_explore.h
 target_link_libraries(gg_host PRIVATE m0boy_gg_runtime)
-# SNES desktop reference harness (the PPU currently renders a subset).
+# Neo Geo Pocket desktop harness.
 add_executable(ngp_host targets/ngp/host/ngp_host.c targets/ngp/runtime/ngp.c
     targets/ngp/runtime/ngp_cpu.c targets/ngp/runtime/ngp_gfx.c targets/ngp/runtime/ngp_psg.c
     targets/ngp/runtime/ngp_z80.c targets/ngp/runtime/ngp_bios.c
@@ -122,7 +122,6 @@ target_link_libraries(snes_host PRIVATE m)
 add_executable(m0romsim tools/profile/m0romsim.cpp)
 target_link_libraries(m0romsim PRIVATE m0boy_rom_storage)
 # Desktop play is optional; firmware and the reference harness remain headless.
-find_package(SDL2 QUIET)
 if(TARGET SDL2::SDL2)
     add_executable(sg1000_play targets/sg1000/host/sg_player.c)
     if(TARGET SDL2::SDL2main)
@@ -132,7 +131,7 @@ if(TARGET SDL2::SDL2)
 endif()
 
 
-option(BUILD_TESTS "Build the META and Pokitto target tests" OFF)
+option(BUILD_TESTS "Build the tests" OFF)
 if(BUILD_TESTS) # ctest entries below
     enable_testing() # registers the add_test() calls
     add_executable(dos_x86_test targets/dos/tests/dos_x86_test.c)
@@ -378,6 +377,9 @@ if(BUILD_TESTS)
     target_compile_definitions(test_snes_runtime PRIVATE SNES_TRACE=1)
     target_link_libraries(test_snes_runtime PRIVATE m)
     add_test(NAME snes_runtime_bus_interrupt COMMAND test_snes_runtime)
+    add_executable(test_native_code tests/test_native_code.c)
+    target_compile_options(test_native_code PRIVATE -UNDEBUG)
+    add_test(NAME native_code_profile_store COMMAND test_native_code "${CMAKE_CURRENT_BINARY_DIR}/native_code.bin")
     add_executable(test_m0plus_cpu tests/test_m0plus_cpu.c)
     target_link_libraries(test_m0plus_cpu PRIVATE m0boy_m0plus_runtime)
     add_test(NAME m0plus_cpu_core COMMAND test_m0plus_cpu)

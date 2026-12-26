@@ -17,11 +17,9 @@
  * ends on the same instruction; the fast mode checks it only at labels and
  * at most every `check_cycles` cycles, a slice overrunning by that much. */
 #include "m0boy/nes_emitter.h"
-#include "m0boy/sweep.h"
 #include "m0boy/call.h"
 #include <algorithm>
 #include <cstdio>
-#include <deque>
 #include <map>
 #include <set>
 #include <sstream>
@@ -272,66 +270,28 @@ bool Emitter::decode(uint16_t at, uint8_t bank, Ins& in) const {
 }
 
 void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {
-    /* every reachable instruction, in the order it is found: the played
-     * ones by executions first, then the vectors and what they reach.
-     * One instance per (address, bank) pair: the same address under two
-     * banks holds two instructions (a UxROM cartridge switches its $8000
-     * window; the fixed window at $C000-$FFFF and all of NROM share the
-     * 0xFF context). */
+    /* the played instructions, by executions first.  One instance per
+     * (address, bank) pair: the same address under two banks holds two
+     * instructions (a UxROM cartridge switches its $8000 window; the fixed
+     * window at $C000-$FFFF and all of NROM share the 0xFF context). */
     std::vector<CoverageEntry> hot(coverage);
     std::stable_sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.hits > b.hits; });
     std::map<uint32_t, Ins> found;
     std::vector<uint32_t> order;
-    std::deque<uint32_t> work, swept_q;
-    auto visit = [&](uint16_t at, uint8_t bank, std::deque<uint32_t>& sink, m0::Sweep* budget) {
-        if (at < 0x8000u) return;
-        if (banked() && at >= 0xC000u) bank = BANK_FIXED; /* the fixed window */
-        if (!followable(at, bank)) return;
-        const uint32_t k = key(at, bank);
-        if (found.count(k)) return;
+    std::map<uint32_t, const CoverageEntry*> played; /* (bank << 16) | pc */
+    for (const auto& e : hot) {
+        played.emplace(key(e.pc, e.bank), &e);
+        uint8_t bank = e.bank;
+        if (e.pc < 0x8000u) continue;
+        if (banked() && e.pc >= 0xC000u) bank = BANK_FIXED; /* the fixed window */
+        if (!followable(e.pc, bank)) continue;
+        const uint32_t k = key(e.pc, bank);
         Ins in;
-        if (!decode(at, bank, in)) return;
-        if (budget && !budget->take()) return;
+        if (found.count(k) || !decode(e.pc, bank, in)) continue;
         found[k] = in;
         order.push_back(k);
-        sink.push_back(k);
-    };
-    auto drain = [&](std::deque<uint32_t>& queue, m0::Sweep* budget) {
-        while (!queue.empty()) {
-            const Ins in = found[queue.front()];
-            queue.pop_front();
-            if (in.falls) visit(in.next, in.bank, queue, budget);
-            if (in.has_target) visit(in.target, ctx_to(in.target, in.bank), queue, budget);
-        }
-    };
-    std::map<uint32_t, const CoverageEntry*> played; /* (bank << 16) | pc */
-    for (const auto& e : hot) played.emplace(key(e.pc, e.bank), &e);
-    for (const auto& e : hot) visit(e.pc, e.bank, work, nullptr);
-    const size_t covered = order.size();
-    if (!opt_.coverage_only) {
-        for (uint16_t v : { uint16_t(0xFFFC), uint16_t(0xFFFA), uint16_t(0xFFFE) })
-            visit(uint16_t(rom(v, BANK_FIXED) | (rom(uint16_t(v + 1), BANK_FIXED) << 8)), BANK_FIXED, work, nullptr);
-        drain(work, nullptr);
     }
-    /* the sweep: the PRG's JSR ($20) and JMP abs ($4C) whose target the
-     * walk did not reach — the jump-table handlers the reachability
-     * cannot prove, compiled the same way.  Nothing lands there until
-     * the game jumps (the dispatcher enters by PC, and by bank when the
-     * window is switchable), but the generated file grows: the swept
-     * instructions rank after the played ones and take what the code
-     * budget has left (m0/sweep.h), the walk itself never being capped.
-     * A banked cartridge sweeps its fixed window only: a target under
-     * $C000 has no bank the static walk could name. */
-    m0::Sweep swept(m0::sweep_room(covered, opt_.max_instructions));
-    if (!opt_.coverage_only && opt_.sweep)
-        for (uint32_t at = banked() ? 0xC000u : 0x8000u; at < 0x10000; at++) {
-            const uint8_t op = rom(uint16_t(at), BANK_FIXED);
-            if (op != 0x20 && op != 0x4C) continue;
-            const uint16_t target = uint16_t(rom(uint16_t(at + 1), BANK_FIXED) | rom(uint16_t(at + 2), BANK_FIXED) << 8);
-            if (target < 0x8000) continue; /* the code lives in PRG */
-            visit(target, ctx_to(target, BANK_FIXED), swept_q, &swept);
-        }
-    drain(swept_q, &swept);
+    const size_t covered = order.size();
     const size_t keep = opt_.max_instructions ? std::min(order.size(), opt_.max_instructions) : order.size();
     for (size_t i = 0; i < keep; i++) {
         Ins in = found[order[i]];

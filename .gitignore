@@ -9,6 +9,9 @@
 !/roms/gb/
 /roms/gb/*
 !/roms/gb/README.txt
+!/roms/sg/
+/roms/sg/*
+!/roms/sg/README.txt
 /profiles/*
 !/profiles/.gitkeep
 *.[gG][bB]
@@ -17,9 +20,5 @@
 *.elf
 node_modules/
 *.sg
-
-!/roms/sg/
-/roms/sg/*
-!/roms/sg/README.txt
 __pycache__/
 .zcode/

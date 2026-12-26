@@ -668,9 +668,6 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         // deepeel's lines as they are: what was played, and what is proven data
         if (have) gen.insert(gen.end(), {"--coverage", code.string()});
         if (!rt.empty()) gen.insert(gen.end(), {"--rtcode", rt.string()});
-    } else if (system == "nes" || system == "pce") {
-        // These targets consume contextual records, not the flat ROM bitmap.
-        gen.push_back("--coverage-only");
     } else if (have && (system == "ngp" || system == "ws")) {
         // the executed bytes seed the TLCS-900H walk: deepeel's lines as they are
         gen.insert(gen.end(), {"--coverage", code.string()});

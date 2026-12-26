@@ -10,7 +10,6 @@
 #endif
 #include "ngp.h"
 #include "ngp_trace.h"
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 

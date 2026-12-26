@@ -82,7 +82,7 @@ target_link_libraries(m0boy_frontends PRIVATE m0recomp_core)
 target_include_directories(m0recomp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
         # the SM83 cycle table shared with the runtime (gbl_cycles.h)
         ${CMAKE_CURRENT_SOURCE_DIR}/../targets/meta/runtime)
-# Versions of the two consoles of the META edition, one file each: the META's
+# Versions of the consoles of the META edition, one file each: the META's
 # in targets/meta/VERSION (the one source for the repository and the release
 # archive), the Pokitto's in targets/consoles/pokitto/VERSION.  The meta
 # emitter stamps the target console's into gbl_config.h so a firmware records
@@ -113,8 +113,8 @@ target_compile_definitions(m0recomp_core PRIVATE
 )
 
 set_property(TARGET m0recomp_core PROPERTY POSITION_INDEPENDENT_CODE ON) # also linked into shared libraries
-# m0recomp is the system-neutral entry point; it is also
-# compile.sh, the Node frontend and existing generated-project tests.
+# m0recomp is the system-neutral entry point, used by compile.sh, the Node
+# frontend and the generated-project tests.
 # libm0recomp: the whole command line as m0recomp_main() (include/m0boy/m0recomp.h)
 set(_targets_cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_targets_data.cpp")
 file(GLOB_RECURSE _target_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/*")
@@ -136,7 +136,6 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_pgo_project}"
 target_include_directories(m0recomp_lib PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_target_properties(m0recomp_lib PROPERTIES OUTPUT_NAME m0recomp POSITION_INDEPENDENT_CODE ON)
 target_include_directories(m0recomp_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-find_package(ZLIB REQUIRED)
 target_link_libraries(m0recomp_lib PUBLIC m0recomp_core m0boy_cpu_z80 m0boy_cpu_6502 m0boy_cpu_huc6280 m0boy_cpu_m0plus PRIVATE m0boy_saturn_runtime ZLIB::ZLIB)
 add_executable(m0recomp src/m0recomp_cli.cpp)
 target_link_libraries(m0recomp PRIVATE m0recomp_lib)
@@ -151,7 +150,6 @@ target_compile_definitions(m0recomp_lib PRIVATE
     M0RECOMP_AKA_VERSION="${M0RECOMP_AKA_VERSION}")
 
 # m0boy/build.h: ROM + coverage -> project -> binary and archives
-find_package(ZLIB REQUIRED)
 add_library(m0recomp_build STATIC src/build.cpp src/direct_build.cpp)
 set_target_properties(m0recomp_build PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(m0recomp_build PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -160,8 +158,6 @@ target_link_libraries(m0recomp_build PUBLIC m0recomp_lib PRIVATE ZLIB::ZLIB)
 # m0boy: the one-argument front end (ROM [target] -> release + source archive)
 add_executable(m0boy src/m0boy_main.cpp)
 target_link_libraries(m0boy PRIVATE m0recomp_build)
-# The Saturn pc target compiles the sibling deepeel checkout into its project.
-
 # PICO-8: the cartridge reader and the Lua 5.2 (PICO-8 flavour, fix32 numbers)
 # compiler of femto8 do the front end on the PC; the generated C needs none of
 # it.  femto8 stays a separate checkout (FEMTO8_DIR).

@@ -30,7 +30,6 @@
  * where the interpreter does; the fast mode checks only at labels and at
  * most every `check_cycles` cycles. */
 #include "m0boy/snes_emitter.h"
-#include "m0boy/sweep.h"
 #include <cstdio>
 #include <algorithm>
 #include <cstdio>
@@ -464,13 +463,11 @@ void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stat
     std::stable_sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.hits > b.hits; });
     std::deque<Seed> work;
     std::vector<Key> order;
-    m0::Sweep* budget = nullptr; /* set once the sweep's instances are speculative */
     auto visit = [&](uint32_t at, uint64_t ctx, bool a_known, uint16_t a_val, bool c_known, uint8_t c_val) {
         const Key key{at, ctx};
         if (ins_.count(key)) return;
         Ins in;
         if (!decode(at, ctx, in)) return;
-        if (budget && !budget->take()) return;
         ins_[key] = in;
         order.push_back(key);
         work.push_back({at, ctx, a_known, a_val, c_known, c_val});
@@ -625,47 +622,6 @@ void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stat
     }
     };
     drain();
-    /* the sweep (m0boy/sweep.h): the cartridge's JSR, JMP, JSL and JML
-     * whose targets the walk did not prove.  A target needs a context: the
-     * two most frequent ones the walk met in its 32 or 64 KiB of the file,
-     * so a part of the cartridge nothing ran in is not guessed at. */
-    m0::Sweep swept(m0::sweep_room(order.size(), opt_.max_instructions));
-    const size_t walked = order.size();
-    if (opt_.sweep) {
-        const unsigned shift = opt_.hirom || opt_.exhirom ? 16 : 15;
-        std::map<uint32_t, std::map<uint64_t, size_t>> seen;
-        for (const Key& key : order)
-            if (const auto fo = rom_offset(key.pc)) seen[*fo >> shift][key.ctx]++;
-        std::map<uint32_t, std::vector<uint64_t>> top;
-        for (const auto& [bank, counts] : seen) {
-            std::vector<std::pair<size_t, uint64_t>> ranked;
-            for (const auto& [ctx, n] : counts) ranked.push_back({n, ctx});
-            std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
-                return a.first != b.first ? a.first > b.first : a.second < b.second;
-            });
-            for (size_t i = 0; i < ranked.size() && i < 2; i++) top[bank].push_back(ranked[i].second);
-        }
-        budget = &swept;
-        auto offer = [&](uint32_t target, uint64_t ctx) {
-            const auto b = rom_at(target);
-            if (b && *b != 0x00 && *b != 0xFF) visit(target, ctx, false, 0, false, 0);
-        };
-        for (size_t fo = 0; fo + 4 <= rom_.size(); fo++) {
-            const uint8_t code = rom_[fo];
-            const uint32_t w = uint32_t(rom_[fo + 1] | rom_[fo + 2] << 8);
-            if (code == 0x20 || code == 0x4C) { /* the caller's own bank */
-                if (auto p = top.find(uint32_t(fo >> shift)); p != top.end())
-                    for (uint64_t ctx : p->second) offer(uint32_t(ctx_k(ctx)) << 16 | w, ctx);
-            } else if (code == 0x22 || code == 0x5C) { /* the bank in the operand */
-                const uint32_t target = uint32_t(rom_[fo + 3]) << 16 | w;
-                const auto to = rom_offset(target);
-                if (!to) continue;
-                if (auto p = top.find(*to >> shift); p != top.end())
-                    for (uint64_t ctx : p->second) offer(target, ctx_with_k(ctx, target >> 16));
-            }
-        }
-        drain();
-    }
     const size_t keep = opt_.max_instructions ? std::min(order.size(), opt_.max_instructions) : order.size();
     for (size_t i = keep; i < order.size(); i++) ins_.erase(order[i]); /* the budget's cut */
     /* the profile: exact contexts attach to their instance, context-less
@@ -692,7 +648,6 @@ void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stat
     }
     stats.covered = std::min(covered, keep);
     stats.compiled = ins_.size();
-    stats.swept = keep > walked ? keep - walked : 0;
 }
 
 void Emitter::plan() {

@@ -170,7 +170,6 @@ bool generate(const fs::path &cartridge, const GenerateOptions &o,
       EmitOptions eo;
       eo.precise = o.precise;
       eo.max_instructions = o.max_instructions;
-      eo.sweep = o.sweep;
       /* a console's flash less the runtime, the drivers and a margin: the
        * rest for as many instructions as it holds, played ones first.
        * 42 to 50 bytes an instruction in the fast mode (arm-gcc -Os: Vecmania

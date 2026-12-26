@@ -1,6 +1,5 @@
 #include "m0boy/megadrive_generator.h"
 #include "m0boy/console_project.h"
-#include "m0boy/sweep.h"
 #include "../../cpu/m68k/emitter.h"
 #include "m0boy/cpu/z80/ram_code.h"
 #include <cstdint>
@@ -120,22 +119,6 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         const uint32_t to = be32(rom, v * 4);
         if (to < rom.size() && !(to & 1u)) covered.insert(to);
     }
-    /* --megadrive-sweep: the ROM's JSR/JMP absolute long ($4EB9/$4EF9)
-     * whose target lies in the ROM seeds the walk too — the jump-table
-     * handlers reachability cannot prove, compiled the same way.  Nothing
-     * lands there until the game jumps (the ROM is flat: the dispatcher
-     * enters by PC), but the generated file grows: the speculative seeds
-     * are bounded (m0boy/sweep.h's default cap).  The absolute-short
-     * forms target low memory and stay the interpreter's. */
-    size_t swept = 0;
-    if (o.sweep)
-        for (uint32_t at = 0; at + 6 <= rom.size() && swept < m0::kSweepDefault; at += 2) {
-            const uint16_t op = be16(rom, at);
-            if (op != 0x4eb9 && op != 0x4ef9) continue;
-            const uint32_t to = be32(rom, at + 2);
-            if (to < rom.size() && !(to & 1u) && covered.insert(to).second)
-                ++swept;
-        }
     m68k::EmitStats stats;
     const std::string code = m68k::emit_m68k(rom, covered, stats);
     write(src / "md_full_code.c", code);
@@ -143,9 +126,8 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     write(src / "md_full_z80.c", z80tr::emit_ram_code(sound, 0x2000, "z80_ram.h", z80_stats));
     if (z80_stats.compiled)
         std::printf("megadrive: %zu Z80 instructions in %zu regions\n", z80_stats.compiled, z80_stats.regions);
-    std::printf("megadrive: %zu instructions in %zu regions, %zu idle loops%s\n",
-                stats.compiled, stats.regions, stats.idle_loops,
-                o.sweep ? ", the ROM's JSR/JMP targets swept" : "");
+    std::printf("megadrive: %zu instructions in %zu regions, %zu idle loops\n",
+                stats.compiled, stats.regions, stats.idle_loops);
     const bool external = pc && o.rom_external;
     if (external) {
         /* No cartridge bytes in the project: the executable loads the ROM at run time and checks it against this id. */

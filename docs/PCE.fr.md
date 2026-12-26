@@ -527,15 +527,6 @@ natif et fenêtre PC impriment `run_hash=66b29e2e` et les trois PPM sont
 identiques ; avec `output/raiden-pc/seed.input` (1 100 trames), ils
 impriment `run_hash=6c7927fa` et les PPM sont encore identiques. Ces
 captures restent dans `logs/`, hors suivi Git.
-Le balayage optionnel `--pce-sweep` marche depuis une seconde file,
-plafonnée (ce qui reste du budget code, 16384 instructions sinon) : la
-marche de la couverture et des vecteurs reste illimitée et prioritaire,
-les instances balayées s'ajoutent après elle, et le budget explicite
-retire les instances excédentaires avant de planifier les régions. Cela
-évite que des octets de données ressemblant à `JSR` ou `JMP` génèrent
-un fichier C géant ; le repli interprété couvre les entrées écartées.
-`pce_end_to_end` passe à nouveau (104 s sur cet hôte) après ce bornage.
-
 La [référence mednafen](https://github.com/libretro/beetle-pce-libretro/blob/master/mednafen/hw_video/huc6270/vdc.cpp)
 produit au titre, à la trame 300, exactement les mêmes 61 440 pixels : sa
 capture de 256 × 243 est recadrée de trois lignes en haut pour comparer

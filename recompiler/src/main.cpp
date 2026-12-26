@@ -234,9 +234,8 @@ static int run_meta_target(const char* argv0, const std::string& rom_path,
                            const std::vector<fs::path>& coverage_paths, bool precise,
                            size_t bytes_per_instruction,
                            bool emit_comments, m0boy::TargetId target_id, bool thumb, const std::string& compiler,
-                           bool sweep, const std::vector<fs::path>& rtcode_files, bool all_entries) {
+                           const std::vector<fs::path>& rtcode_files, bool all_entries) {
     m0recomp::MetaTargetOptions options;
-    options.sweep = sweep;
     options.all_entries = all_entries;
     options.pokitto = target_id == m0boy::TargetId::pokitto;
     options.espboy = target_id == m0boy::TargetId::espboy;
@@ -385,14 +384,6 @@ int m0recomp_main(int argc, char* argv[]) {
     return status;
 }
 
-/* m0boy compiles deepeel's coverage and nothing it would find on its own: the
- * static discovery options (reachability walk, JSR/JMP sweeps) are gone. */
-[[noreturn]] static void static_analysis_removed(const std::string& arg) {
-    std::cerr << "Error: " << arg << " no longer exists: m0boy runs no static analysis, "
-                 "the code to compile comes from deepeel's coverage (--coverage)\n";
-    std::exit(1);
-}
-
 static int m0recomp_run(int argc, char* argv[]) {
     if (argc < 2) return std::cout << "m0recomp " << M0RECOMP_VERSION << "\n\n", usage_error(argv[0]);
     if (argc == 2) {
@@ -429,15 +420,8 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool meta_precise = false;
     bool nes_interp = false;
     unsigned nes_frame_hz = 0;
-    bool pce_sweep = false;
     bool scout_build = false;
-    bool coverage_only = true; // no static analysis of any kind: only what deepeel's coverage holds is compiled
-    bool nes_sweep = false;
-    bool snes_sweep = false;
-    bool vectrex_sweep = false;
-    bool megadrive_sweep = false;
     bool megadrive_rom_external = false;
-    bool meta_sweep = false;
     bool meta_all_entries = false;
     size_t meta_bpi = 20;
     bool meta_bpi_set = false;
@@ -534,10 +518,6 @@ static int m0recomp_run(int argc, char* argv[]) {
             g_cgb = true;
         } else if (arg == "--nes-interp" || arg == "--interp") {
             nes_interp = true;
-        } else if (arg == "--coverage-only") {
-            coverage_only = true; // kept for old callers: it is the only mode now
-        } else if (arg == "--pce-sweep") {
-            static_analysis_removed(arg);
         } else if (arg == "--frame-hz") {
             if (at + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
             nes_frame_hz = std::strtoul(argv[++at], nullptr, 10);
@@ -545,19 +525,9 @@ static int m0recomp_run(int argc, char* argv[]) {
                 std::cerr << "Error: --frame-hz needs a rate of 25 to 120\n";
                 return 1;
             }
-        } else if (arg == "--snes-sweep") {
-            static_analysis_removed(arg);
-        } else if (arg == "--nes-sweep") {
-            static_analysis_removed(arg);
-        } else if (arg == "--vectrex-sweep") {
-            static_analysis_removed(arg);
-        } else if (arg == "--megadrive-sweep") {
-            static_analysis_removed(arg);
         } else if (arg == "--rom-external") {
             megadrive_rom_external = true;
             m0boy::g_rom_external = true;
-        } else if (arg == "--meta-sweep") {
-            static_analysis_removed(arg);
         } else if (arg == "--meta-all-entries") {
             meta_all_entries = true;
         } else if (arg == "--bios") {
@@ -568,8 +538,6 @@ static int m0recomp_run(int argc, char* argv[]) {
             g_vectrex_bios = argv[++at];
         } else if (arg == "--full-boot") {
             g_vectrex_full_boot = true;
-        } else if (arg == "--meta-static") {
-            static_analysis_removed(arg);
         } else if (arg == "--meta-bytes-per-instruction") {
             if (at + 1 < argc) {
                 meta_bpi = std::stoul(argv[++at]);
@@ -1212,7 +1180,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.targets_dir = resolve_meta_dir(argv[0], meta_dir).parent_path();
         options.compiler = meta_compiler;
         options.coverage = coverage_paths;
-        options.sweep = megadrive_sweep;
         options.rom_external = megadrive_rom_external;
         std::string error;
         if (!m0boy::megadrive::generate(rom_path, options, error)) {
@@ -1351,8 +1318,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.coverage = coverage_paths;
         options.precise = meta_precise;
         options.interpret = nes_interp;
-        options.coverage_only = coverage_only;
-        options.sweep = nes_sweep;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
         options.frame_hz = nes_frame_hz;
@@ -1367,7 +1332,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         else
             std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played)\n"
                       << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
-                      << (nes_sweep ? "  sweep:              the PRG's JSR/JMP targets outside the walk are compiled too\n" : "")
                       << (meta_precise ? "  mode:               precise (budget checked after every instruction)\n" : "");
         return 0;
     }
@@ -1395,7 +1359,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.coverage = coverage_paths;
         options.precise = meta_precise;
         options.interpret = nes_interp;
-        options.sweep = vectrex_sweep;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = unsigned(meta_bpi);
         std::string error;
@@ -1410,7 +1373,6 @@ static int m0recomp_run(int argc, char* argv[]) {
             std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played)"
                       << (stats.bios_compiled ? ", system ROM included" : ", cartridge only") << "\n"
                       << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
-                      << (vectrex_sweep ? "  sweep:              the JSR/JMP extended targets outside the walk are compiled too\n" : "")
                       << (meta_precise ? "  mode:               precise (slice checked after every instruction)\n" : "");
         return 0;
     }
@@ -1438,8 +1400,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.coverage = coverage_paths;
         options.precise = meta_precise;
         options.interpret = nes_interp;
-        options.coverage_only = coverage_only;
-        options.sweep = pce_sweep;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
         std::string error;
@@ -1453,7 +1413,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         else
             std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played)\n"
                       << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
-                      << (pce_sweep ? "  sweep:              the card's JSR/JMP targets outside the walk are compiled too\n" : "")
                       << (meta_precise ? "  mode:               precise (budget checked after every instruction)\n" : "");
         return 0;
     }
@@ -1467,7 +1426,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         if (meta_thumb || g_meta_pack ||
             g_meta_stream != -1 || !g_rom_profiles.empty() || g_meta_resident ||
             specific_bank > 0 ||
-            meta_precise || pce_sweep || meta_bpi_set) {
+            meta_precise || meta_bpi_set) {
             std::cerr << "Error: unsupported Neo Geo Pocket option; use --target, --coverage, --interp and "
                          "--meta-code-budget\n";
             return 1;
@@ -1503,7 +1462,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         if (meta_thumb || g_meta_pack ||
             g_meta_stream != -1 || !g_rom_profiles.empty() || g_meta_resident ||
             specific_bank > 0 ||
-            meta_precise || pce_sweep || meta_bpi_set) {
+            meta_precise || meta_bpi_set) {
             std::cerr << "Error: unsupported WonderSwan option; use --target, --coverage and --interp\n";
             return 1;
         }
@@ -1556,7 +1515,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.interpret = nes_interp;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
-        options.sweep = snes_sweep;
         std::string error;
         m0boy::snes::GenerateStats stats;
         if (!m0boy::snes::generate(rom_path, options, stats, error)) {
@@ -1567,7 +1525,6 @@ static int m0recomp_run(int argc, char* argv[]) {
             std::cout << "  mode:               interpreter only (--nes-interp)\n";
         else
             std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played"
-                      << (snes_sweep ? ", " + std::to_string(stats.swept) + " swept" : std::string()) << ")\n"
                       << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
                       << (meta_precise ? "  mode:               precise (budget checked after every instruction)\n" : "");
         return 0;
@@ -1578,7 +1535,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     if (!disasm_only) { /* every wired console of the Game Boy pipeline */
         return run_meta_target(argv[0], rom_path, output_dir, output_prefix, meta_dir,
                                coverage_paths, meta_precise, meta_bpi, emit_comments,
-                               *m0boy::parse_target(target), meta_thumb, meta_compiler, meta_sweep,
+                               *m0boy::parse_target(target), meta_thumb, meta_compiler,
                                g_rtcode, meta_all_entries);
     }
     return list_game_boy(rom_path, specific_bank, limit_instructions);

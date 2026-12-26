@@ -3,7 +3,6 @@
 #include "saturn_devices.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 enum { SECTORS = 1000, STEP = 100 };
 static Saturn s;

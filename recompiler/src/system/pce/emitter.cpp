@@ -25,11 +25,9 @@
  * exactly where the interpreter does; the fast mode checks it only at
  * labels and at most every `check_cycles` cycles. */
 #include "m0boy/pce_emitter.h"
-#include "m0boy/sweep.h"
 #include "m0boy/call.h"
 #include <algorithm>
 #include <cstdio>
-#include <deque>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -63,29 +61,27 @@ struct OpInfo {
     Mode mode = Mode::imp;
     uint8_t cycles = 0;
     uint8_t len = 1;
-    bool preserves_a = false; /* the walk's TAM tracking: A provably unchanged */
 };
 
 const std::vector<OpInfo>& table() {
     static std::vector<OpInfo> t = [] {
         std::vector<OpInfo> v(256);
-        auto set = [&](unsigned code, Op op, Shape shape, Mode mode, unsigned cycles, unsigned len,
-                       bool keeps_a = false) {
-            v[code] = { op, shape, mode, uint8_t(cycles), uint8_t(len), keeps_a };
+        auto set = [&](unsigned code, Op op, Shape shape, Mode mode, unsigned cycles, unsigned len) {
+            v[code] = { op, shape, mode, uint8_t(cycles), uint8_t(len) };
         };
         /* the eight-mode ALU groups of the 6280: imm zp zpx abs absx absy (zp) (zp,X) (zp),Y */
-        auto group = [&](Op op, Shape shape, const unsigned c[9], bool keeps_a = false) {
+        auto group = [&](Op op, Shape shape, const unsigned c[9]) {
             static const unsigned code[9] = { 0, 1, 2, 3, 4, 5, 6, 7, 8 }; /* unused */
             (void)code;
-            set(c[0], op, shape, Mode::imm, 2, 2, keeps_a);
-            set(c[1], op, shape, Mode::zp, 4, 2, keeps_a);
-            set(c[2], op, shape, Mode::zpx, 4, 2, keeps_a);
-            set(c[3], op, shape, Mode::abs, 5, 3, keeps_a);
-            set(c[4], op, shape, Mode::absx, 5, 3, keeps_a);
-            set(c[5], op, shape, Mode::absy, 5, 3, keeps_a);
-            set(c[6], op, shape, Mode::ind, 7, 2, keeps_a);
-            set(c[7], op, shape, Mode::izx, 7, 2, keeps_a);
-            set(c[8], op, shape, Mode::izy, 7, 2, keeps_a);
+            set(c[0], op, shape, Mode::imm, 2, 2);
+            set(c[1], op, shape, Mode::zp, 4, 2);
+            set(c[2], op, shape, Mode::zpx, 4, 2);
+            set(c[3], op, shape, Mode::abs, 5, 3);
+            set(c[4], op, shape, Mode::absx, 5, 3);
+            set(c[5], op, shape, Mode::absy, 5, 3);
+            set(c[6], op, shape, Mode::ind, 7, 2);
+            set(c[7], op, shape, Mode::izx, 7, 2);
+            set(c[8], op, shape, Mode::izy, 7, 2);
         };
         const unsigned lda[9] = { 0xA9, 0xA5, 0xB5, 0xAD, 0xBD, 0xB9, 0xB2, 0xA1, 0xB1 };
         const unsigned sta[9] = { 0, 0x85, 0x95, 0x8D, 0x9D, 0x99, 0x92, 0x81, 0x91 };
@@ -102,23 +98,23 @@ const std::vector<OpInfo>& table() {
         group(Op::eor, Shape::logic, eor);
         group(Op::adc, Shape::arith, adc);
         group(Op::sbc, Shape::arith, sbc);
-        group(Op::cmp, Shape::cmp, cmp_, true);
-        set(0xE0, Op::cpx, Shape::cmp, Mode::imm, 2, 2, true);
-        set(0xE4, Op::cpx, Shape::cmp, Mode::zp, 4, 2, true);
-        set(0xEC, Op::cpx, Shape::cmp, Mode::abs, 5, 3, true);
-        set(0xC0, Op::cpy, Shape::cmp, Mode::imm, 2, 2, true);
-        set(0xC4, Op::cpy, Shape::cmp, Mode::zp, 4, 2, true);
-        set(0xCC, Op::cpy, Shape::cmp, Mode::abs, 5, 3, true);
-        set(0xA2, Op::ldx, Shape::load, Mode::imm, 2, 2, true);
-        set(0xA6, Op::ldx, Shape::load, Mode::zp, 4, 2, true);
-        set(0xB6, Op::ldx, Shape::load, Mode::zpy, 4, 2, true);
-        set(0xAE, Op::ldx, Shape::load, Mode::abs, 5, 3, true);
-        set(0xBE, Op::ldx, Shape::load, Mode::absy, 5, 3, true);
-        set(0xA0, Op::ldy, Shape::load, Mode::imm, 2, 2, true);
-        set(0xA4, Op::ldy, Shape::load, Mode::zp, 4, 2, true);
-        set(0xB4, Op::ldy, Shape::load, Mode::zpx, 4, 2, true);
-        set(0xAC, Op::ldy, Shape::load, Mode::abs, 5, 3, true);
-        set(0xBC, Op::ldy, Shape::load, Mode::absx, 5, 3, true);
+        group(Op::cmp, Shape::cmp, cmp_);
+        set(0xE0, Op::cpx, Shape::cmp, Mode::imm, 2, 2);
+        set(0xE4, Op::cpx, Shape::cmp, Mode::zp, 4, 2);
+        set(0xEC, Op::cpx, Shape::cmp, Mode::abs, 5, 3);
+        set(0xC0, Op::cpy, Shape::cmp, Mode::imm, 2, 2);
+        set(0xC4, Op::cpy, Shape::cmp, Mode::zp, 4, 2);
+        set(0xCC, Op::cpy, Shape::cmp, Mode::abs, 5, 3);
+        set(0xA2, Op::ldx, Shape::load, Mode::imm, 2, 2);
+        set(0xA6, Op::ldx, Shape::load, Mode::zp, 4, 2);
+        set(0xB6, Op::ldx, Shape::load, Mode::zpy, 4, 2);
+        set(0xAE, Op::ldx, Shape::load, Mode::abs, 5, 3);
+        set(0xBE, Op::ldx, Shape::load, Mode::absy, 5, 3);
+        set(0xA0, Op::ldy, Shape::load, Mode::imm, 2, 2);
+        set(0xA4, Op::ldy, Shape::load, Mode::zp, 4, 2);
+        set(0xB4, Op::ldy, Shape::load, Mode::zpx, 4, 2);
+        set(0xAC, Op::ldy, Shape::load, Mode::abs, 5, 3);
+        set(0xBC, Op::ldy, Shape::load, Mode::absx, 5, 3);
         set(0x86, Op::stx, Shape::store, Mode::zp, 4, 2);
         set(0x96, Op::stx, Shape::store, Mode::zpy, 4, 2);
         set(0x8E, Op::stx, Shape::store, Mode::abs, 5, 3);
@@ -129,11 +125,11 @@ const std::vector<OpInfo>& table() {
         set(0x74, Op::stz, Shape::store, Mode::zpx, 4, 2);
         set(0x9C, Op::stz, Shape::store, Mode::abs, 5, 3);
         set(0x9E, Op::stz, Shape::store, Mode::absx, 5, 3);
-        set(0x89, Op::bit, Shape::bit, Mode::imm, 2, 2, true);
-        set(0x24, Op::bit, Shape::bit, Mode::zp, 4, 2, true);
-        set(0x34, Op::bit, Shape::bit, Mode::zpx, 4, 2, true);
-        set(0x2C, Op::bit, Shape::bit, Mode::abs, 5, 3, true);
-        set(0x3C, Op::bit, Shape::bit, Mode::absx, 5, 3, true);
+        set(0x89, Op::bit, Shape::bit, Mode::imm, 2, 2);
+        set(0x24, Op::bit, Shape::bit, Mode::zp, 4, 2);
+        set(0x34, Op::bit, Shape::bit, Mode::zpx, 4, 2);
+        set(0x2C, Op::bit, Shape::bit, Mode::abs, 5, 3);
+        set(0x3C, Op::bit, Shape::bit, Mode::absx, 5, 3);
         auto shift = [&](Op op, unsigned acc, unsigned zp, unsigned zpx, unsigned ab, unsigned abx) {
             if (acc) set(acc, op, Shape::shift, Mode::acc, 2, 1);
             set(zp, op, Shape::shift, Mode::zp, 6, 2);
@@ -157,74 +153,74 @@ const std::vector<OpInfo>& table() {
         set(0x3A, Op::dea, Shape::imp, Mode::imp, 2, 1);
         for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
                  {0xE8, Op::inx}, {0xC8, Op::iny}, {0xCA, Op::dex}, {0x88, Op::dey}})
-            set(code, op, Shape::imp, Mode::imp, 2, 1, true);
+            set(code, op, Shape::imp, Mode::imp, 2, 1);
         /* RMB/SMB: $07.. $77 reset, $87.. $F7 set, bit in the high nibble */
         for (unsigned i = 0; i < 8; i++) {
-            set(0x07 + i * 0x10, Op::rmb, Shape::rmbsmb, Mode::zp, 7, 2, true);
-            set(0x87 + i * 0x10, Op::smb, Shape::rmbsmb, Mode::zp, 7, 2, true);
+            set(0x07 + i * 0x10, Op::rmb, Shape::rmbsmb, Mode::zp, 7, 2);
+            set(0x87 + i * 0x10, Op::smb, Shape::rmbsmb, Mode::zp, 7, 2);
         }
-        set(0x04, Op::tsb, Shape::tsbtrb, Mode::zp, 6, 2, true);
-        set(0x0C, Op::tsb, Shape::tsbtrb, Mode::abs, 7, 3, true);
-        set(0x14, Op::trb, Shape::tsbtrb, Mode::zp, 6, 2, true);
-        set(0x1C, Op::trb, Shape::tsbtrb, Mode::abs, 7, 3, true);
+        set(0x04, Op::tsb, Shape::tsbtrb, Mode::zp, 6, 2);
+        set(0x0C, Op::tsb, Shape::tsbtrb, Mode::abs, 7, 3);
+        set(0x14, Op::trb, Shape::tsbtrb, Mode::zp, 6, 2);
+        set(0x1C, Op::trb, Shape::tsbtrb, Mode::abs, 7, 3);
         /* TST #imm,zp(X) / #imm,abs(X): the memory operand follows the immediate */
-        set(0x83, Op::tst, Shape::tst, Mode::tst_zp, 7, 3, true);
-        set(0xA3, Op::tst, Shape::tst, Mode::tst_zpx, 7, 3, true);
-        set(0x93, Op::tst, Shape::tst, Mode::tst_abs, 8, 4, true);
-        set(0xB3, Op::tst, Shape::tst, Mode::tst_absx, 8, 4, true);
+        set(0x83, Op::tst, Shape::tst, Mode::tst_zp, 7, 3);
+        set(0xA3, Op::tst, Shape::tst, Mode::tst_zpx, 7, 3);
+        set(0x93, Op::tst, Shape::tst, Mode::tst_abs, 8, 4);
+        set(0xB3, Op::tst, Shape::tst, Mode::tst_absx, 8, 4);
         /* branches: taken +2 at emission */
         for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
                  {0x80, Op::bra}, {0x10, Op::bpl}, {0x30, Op::bmi}, {0x50, Op::bvc},
                  {0x70, Op::bvs}, {0x90, Op::bcc}, {0xB0, Op::bcs}, {0xD0, Op::bne}, {0xF0, Op::beq}})
-            set(code, op, Shape::flow, Mode::rel, 2, 2, true);
+            set(code, op, Shape::flow, Mode::rel, 2, 2);
         /* BBR/BBS: zp byte, then relative; taken +2 at emission */
         for (unsigned i = 0; i < 8; i++) {
-            set(0x0F + i * 0x10, Op::bbr, Shape::flow, Mode::rel, 6, 3, true);
-            set(0x8F + i * 0x10, Op::bbs, Shape::flow, Mode::rel, 6, 3, true);
+            set(0x0F + i * 0x10, Op::bbr, Shape::flow, Mode::rel, 6, 3);
+            set(0x8F + i * 0x10, Op::bbs, Shape::flow, Mode::rel, 6, 3);
         }
-        set(0x4C, Op::jmp, Shape::flow, Mode::abs, 4, 3, true);
-        set(0x6C, Op::jmp, Shape::flow, Mode::ind, 7, 3, true);
-        set(0x7C, Op::jmp, Shape::flow, Mode::absx, 7, 3, true);
-        set(0x20, Op::jsr, Shape::flow, Mode::abs, 7, 3, true);
-        set(0x44, Op::bsr, Shape::flow, Mode::rel, 8, 2, true);
-        set(0x60, Op::rts, Shape::flow, Mode::imp, 7, 1, true);
-        set(0x40, Op::rti, Shape::flow, Mode::imp, 7, 1, true);
-        set(0x48, Op::pha, Shape::imp, Mode::imp, 3, 1, true);
-        set(0x08, Op::php, Shape::imp, Mode::imp, 3, 1, true);
-        set(0xDA, Op::phx, Shape::imp, Mode::imp, 3, 1, true);
-        set(0x5A, Op::phy, Shape::imp, Mode::imp, 3, 1, true);
+        set(0x4C, Op::jmp, Shape::flow, Mode::abs, 4, 3);
+        set(0x6C, Op::jmp, Shape::flow, Mode::ind, 7, 3);
+        set(0x7C, Op::jmp, Shape::flow, Mode::absx, 7, 3);
+        set(0x20, Op::jsr, Shape::flow, Mode::abs, 7, 3);
+        set(0x44, Op::bsr, Shape::flow, Mode::rel, 8, 2);
+        set(0x60, Op::rts, Shape::flow, Mode::imp, 7, 1);
+        set(0x40, Op::rti, Shape::flow, Mode::imp, 7, 1);
+        set(0x48, Op::pha, Shape::imp, Mode::imp, 3, 1);
+        set(0x08, Op::php, Shape::imp, Mode::imp, 3, 1);
+        set(0xDA, Op::phx, Shape::imp, Mode::imp, 3, 1);
+        set(0x5A, Op::phy, Shape::imp, Mode::imp, 3, 1);
         set(0x68, Op::pla, Shape::imp, Mode::imp, 4, 1);
-        set(0x28, Op::plp, Shape::imp, Mode::imp, 4, 1, true);
+        set(0x28, Op::plp, Shape::imp, Mode::imp, 4, 1);
         set(0xFA, Op::plx, Shape::imp, Mode::imp, 4, 1);
         set(0x7A, Op::ply, Shape::imp, Mode::imp, 4, 1);
         for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
                  {0x18, Op::clc}, {0x38, Op::sec}, {0x58, Op::cli}, {0x78, Op::sei},
                  {0xB8, Op::clv}, {0xD8, Op::cld}, {0xF8, Op::sed}, {0xF4, Op::set},
                  {0xEA, Op::nop}})
-            set(code, op, Shape::imp, Mode::imp, 2, 1, true);
+            set(code, op, Shape::imp, Mode::imp, 2, 1);
         for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
                  {0xAA, Op::tax}, {0xA8, Op::tay}, {0xBA, Op::tsx}, {0x9A, Op::txs}})
-            set(code, op, Shape::imp, Mode::imp, 2, 1, true);
+            set(code, op, Shape::imp, Mode::imp, 2, 1);
         set(0x8A, Op::txa, Shape::imp, Mode::imp, 2, 1);
         set(0x98, Op::tya, Shape::imp, Mode::imp, 2, 1);
         for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
                  {0x62, Op::cla}, {0x82, Op::clx}, {0xC2, Op::cly}})
-            set(code, op, Shape::imp, Mode::imp, 2, 1, true);
-        set(0x02, Op::sxy, Shape::imp, Mode::imp, 3, 1, true);
+            set(code, op, Shape::imp, Mode::imp, 2, 1);
+        set(0x02, Op::sxy, Shape::imp, Mode::imp, 3, 1);
         set(0x22, Op::sax, Shape::imp, Mode::imp, 3, 1);
         set(0x42, Op::say, Shape::imp, Mode::imp, 3, 1);
         for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
                  {0x54, Op::csl}, {0xD4, Op::csh}})
-            set(code, op, Shape::imp, Mode::imp, 3, 1, true);
-        set(0x53, Op::tam, Shape::tam, Mode::imm, 5, 2, true);
+            set(code, op, Shape::imp, Mode::imp, 3, 1);
+        set(0x53, Op::tam, Shape::tam, Mode::imm, 5, 2);
         set(0x43, Op::tma, Shape::tma, Mode::imm, 4, 2);
-        set(0x03, Op::st0, Shape::stv, Mode::imm, 4, 2, true);
-        set(0x13, Op::st1, Shape::stv, Mode::imm, 4, 2, true);
-        set(0x23, Op::st2, Shape::stv, Mode::imm, 4, 2, true);
+        set(0x03, Op::st0, Shape::stv, Mode::imm, 4, 2);
+        set(0x13, Op::st1, Shape::stv, Mode::imm, 4, 2);
+        set(0x23, Op::st2, Shape::stv, Mode::imm, 4, 2);
         /* the block moves: seven bytes, 17 cycles of fixed part */
         for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
                  {0x73, Op::tii}, {0xC3, Op::tdd}, {0xD3, Op::tin}, {0xE3, Op::tia}, {0xF3, Op::tai}})
-            set(code, op, Shape::block, Mode::block, 17, 7, true);
+            set(code, op, Shape::block, Mode::block, 17, 7);
         return v;
     }();
     return t;
@@ -308,20 +304,11 @@ struct Ins {
     bool falls = true;
     uint32_t hits = 0;
     bool dynamic = false;
-    bool tracked_a = false; /* the walk knew A here: a TAM's bank is provable */
     uint8_t live_out = 0xF; /* flags read after this instruction: N|Z|C|V */
     bool label = false;    /* an entry: switch case, lookup key, budget check (fast) */
     int region = -1;
     unsigned local = 0;
     unsigned global = 0;
-};
-
-/* the walk's register knowledge: only LDA #imm kept, the rest forgotten */
-struct Seed {
-    uint16_t pc;
-    uint64_t ctx;
-    bool a_known;
-    uint8_t a_val;
 };
 
 class Emitter {
@@ -413,86 +400,19 @@ bool Emitter::decode(uint16_t at, uint64_t ctx, Ins& in) const {
 }
 
 void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {
-    /* every reachable instance, the played ones first: the coverage's
-     * contexted addresses, then the vectors and what they reach */
+    /* the played instances, by executions first: one per contexted address */
     std::vector<CoverageEntry> hot(coverage);
     std::stable_sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.hits > b.hits; });
-    std::deque<Seed> work;
     std::vector<Key> order;
-    auto visit = [&](uint16_t at, uint64_t ctx, bool a_known, uint8_t a_val,
-                     std::deque<Seed>& sink, m0::Sweep* budget) {
-        const Key key{at, ctx};
-        if (ins_.count(key)) return;
-        Ins in;
-        if (!decode(at, ctx, in)) return;
-        if (budget && !budget->take()) return;
-        ins_[key] = in;
-        order.push_back(key);
-        sink.push_back({at, ctx, a_known, a_val});
-    };
     for (const auto& e : hot)
-        for (uint64_t ctx : e.contexts) visit(e.pc, ctx, false, 0, work, nullptr);
-    if (!opt_.coverage_only) {
-        const uint64_t reset_ctx = 0; /* every MPR at $00: the cartridge's page 0 */
-        for (uint16_t v : { uint16_t(0xFFFE), uint16_t(0xFFFC), uint16_t(0xFFFA), uint16_t(0xFFF8), uint16_t(0xFFF6) }) {
-            const auto lo = ctx_byte(reset_ctx, v);
-            const auto hi = ctx_byte(reset_ctx, uint16_t(v + 1));
-            if (lo && hi) visit(uint16_t(*lo | *hi << 8), reset_ctx, false, 0, work, nullptr);
+        for (uint64_t ctx : e.contexts) {
+            const Key key{e.pc, ctx};
+            Ins in;
+            if (ins_.count(key) || !decode(e.pc, ctx, in)) continue;
+            ins_[key] = in;
+            order.push_back(key);
         }
-    }
     const size_t covered = order.size();
-    /* the sweep's own budget: a code budget's leftovers, else its modest
-     * cap — a byte $20/$4C is mostly data, an unbounded sweep compiles
-     * the whole card under every context */
-    m0::Sweep swept_budget(m0::sweep_room(covered, opt_.max_instructions));
-    std::deque<Seed> swept;
-    if (!opt_.coverage_only && opt_.sweep)
-        /* the sweep: every window's mapping of every page, a JSR or a JMP
-         * abs whose target decodes seeds the walk — code the reachability
-         * walk cannot prove (jump-table handlers, callers behind a bank
-         * table) compiled the same way.  Nothing lands there until the
-         * game does: an entry is entered only under its own MPR bytes,
-         * and the compiled semantics stay the interpreter's.  Swept
-         * entries rank after the played ones (order is visit order) and
-         * take what the code budget has left, the walk itself never
-         * being capped (m0/sweep.h). */
-        for (unsigned w = 0; w < 8; w++)
-            for (unsigned page = 0; page < pages(); page++) {
-                const uint64_t ctx = uint64_t(page) << (8 * w);
-                for (unsigned at = w << 13; at < (w << 13) + 0x2000u; at++) {
-                    const auto op_b = ctx_byte(ctx, uint16_t(at));
-                    if (!op_b || (*op_b != 0x20 && *op_b != 0x4C)) continue;
-                    if (at + 2 > 0xFFFFu) break;
-                    const auto lo = ctx_byte(ctx, uint16_t(at + 1));
-                    const auto hi = ctx_byte(ctx, uint16_t(at + 2));
-                    if (lo && hi) visit(uint16_t(*lo | *hi << 8), ctx, false, 0, swept, &swept_budget);
-                }
-            }
-    auto expand = [&](std::deque<Seed>& queue, m0::Sweep* budget) {
-        while (!queue.empty()) {
-            const Seed s = queue.front();
-            queue.pop_front();
-            Ins& in = ins_[Key{s.pc, s.ctx}];
-            in.tracked_a = s.a_known;
-            uint64_t nctx = s.ctx;
-            if (in.info.op == Op::tam && s.a_known) {
-                for (unsigned i = 0; i < 8; i++)
-                    if (in.o[0] & (1u << i)) nctx |= uint64_t(s.a_val) << (8 * i);
-            }
-            bool nak;
-            uint8_t nav = s.a_val;
-            if (in.info.op == Op::lda && in.info.mode == Mode::imm) {
-                nak = true;
-                nav = in.o[0];
-            } else {
-                nak = in.info.preserves_a && s.a_known;
-            }
-            if (in.falls) visit(in.next, nctx, nak, nav, queue, budget);
-            if (in.has_target) visit(in.target, nctx, nak, nav, queue, budget);
-        }
-    };
-    if (!opt_.coverage_only) expand(work, nullptr);
-    expand(swept, &swept_budget);
     const size_t keep = opt_.max_instructions ? std::min(order.size(), opt_.max_instructions) : order.size();
     for (size_t i = keep; i < order.size(); i++) ins_.erase(order[i]);
     /* the profile: exact contexts attach to their instance, context-less
@@ -568,7 +488,7 @@ void Emitter::plan() {
                            [&] {
                                const Ins& back = ins_.at(regions_.back().back());
                                return back.next == key.pc && back.ctx == key.ctx &&
-                                      !(back.info.op == Op::tam && !back.tracked_a);
+                                      back.info.op != Op::tam;
                            }();
         if (!joins) {
             regions_.emplace_back();

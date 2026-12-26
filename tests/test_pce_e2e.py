@@ -615,16 +615,6 @@ def recompiler(work):
     assert run_hash(out) != "run_hash=00000000", out
     assert run_hash(run(host, *frames)) == run_hash(out), "unstable fast hash"
 
-    # the sweep: the card's JSR/JMP targets outside the walk compile too
-    # (more instructions than the walk alone) and the run does not move
-    _, plain_text = generate(rom, work / "precise", "--meta-precise")
-    swept_host, swept_text = generate(rom, work / "sweep", "--meta-precise", "--pce-sweep")
-    swept = run_hash(run(swept_host, *frames))
-    assert swept == reference, f"precise with sweep {swept} != interpreter {reference}"
-    compiled = lambda t: int(re.search(r"(\d+) compiled", t).group(1))
-    assert compiled(swept_text) > compiled(plain_text), \
-        f"the sweep compiled nothing more ({compiled(swept_text)} vs {compiled(plain_text)})"
-
     # the retired explorer (deepeel explores): two seeded play runs still
     # discover the same addresses, and the m0search plan (explore, then the
     # idle session with no touch) merges

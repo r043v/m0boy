@@ -600,12 +600,11 @@ démos) et les parties scriptées, puis fusionne la couverture pour le
 générateur ; seul le PICO-8 reste entièrement scripté (pas de couverture à
 consommer).
 
-Le générateur ne cherche plus de code par lui-même dans la ROM. Les options de
-balayage (`--pce-sweep`, `--nes-sweep`, `--snes-sweep`, `--vectrex-sweep`,
-`--megadrive-sweep`, `--meta-sweep`) ont été retirées et arrêtent `m0recomp`
-avec un message : le code à compiler vient de la couverture de deepeel
-(`--coverage`). Une adresse hors de cette couverture reste jouable par
-l'interpréteur.
+Le générateur ne cherche plus de code par lui-même dans la ROM : le code à
+compiler vient de la couverture de deepeel (`--coverage`). Une adresse hors de
+cette couverture reste jouable par l'interpréteur. Seule exception : sur
+SG-1000, Game Gear et Master System, le balayage statique des zones
+code/données reste actif par défaut (`--no-scan`, `--no-infer-data`).
 
 `--meta-precise` synchronise avant chaque instruction et calcule tous les
 drapeaux : le code recompilé doit alors donner exactement le `run_hash` de
