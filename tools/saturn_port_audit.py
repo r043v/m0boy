@@ -12,7 +12,7 @@ import collections, pathlib, re, subprocess, sys
 MEMORY = {"P_RB", "P_RW", "P_RL", "P_WB", "P_WW", "P_WL"}
 CONSTANT = {"P_LITW", "P_LITL", "P_ROMW", "P_ROML", "memcmp"}      # memcmp: is the code in RAM still the translated one
 ARITHMETIC = {"P_DIV1", "P_MACL", "P_MACW", "P_SET_SR", "P_GET_SR", "port_mac", "__builtin_add_overflow", "__builtin_sub_overflow"}
-FLOW = {"port_call", "P_IDLE", "P_LIKELY", "P_UNLIKELY", "__builtin_expect", "P_BLOCK"}
+FLOW = {"port_call", "P_IDLE", "P_COST", "P_SPENT", "P_SPENT_WORK", "P_WAIT", "P_DELAY", "P_LIKELY", "P_UNLIKELY", "__builtin_expect", "P_BLOCK"}
 WORDS = {"if", "switch", "while", "for", "return", "sizeof", "defined"}
 INTERPRETER = re.compile(r"port_exec|port_interp|port_run|sh2_(step|run|exec)")
 

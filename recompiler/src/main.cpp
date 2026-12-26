@@ -940,7 +940,9 @@ static int m0recomp_run(int argc, char* argv[]) {
                   << code_stats.runs << " recompiled runs, " << code_stats.instructions << " instructions)\n";
         if (port_stats.regions)
             std::cout << "Port code: " << port_stats.regions << " regions, " << port_stats.instructions << " instructions, "
-                      << port_stats.explored << " of them only found in the files of the disc\n";
+                      << port_stats.explored << " of them only found in the files of the disc\n"
+                      << "Wait loops: " << port_stats.waits.blocks + port_stats.waits.loops << " recognised, " << port_stats.waits.delays << " delay loops, " << port_stats.waits.unknown
+                      << " loops that may wait left (port/port_waits.txt)\n";
         return 0;
     }
     if (source.id == m0boy::SystemId::gba) {

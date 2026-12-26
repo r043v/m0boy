@@ -131,6 +131,14 @@ static inline void port_mac(uint32_t *mach, uint32_t *macl, int32_t a, int32_t b
 #define P_MACW(n, m) do { const uint32_t a_ = P_RW(m); m += 2u; const uint32_t b_ = P_RW(n); n += 2u; \
     port_mac(&mach, &macl, (int32_t)a_, (int32_t)b_, c->sr & 2u, 0); } while (0)
 
+/* The time of a block, the budget test of a loop head, and the places the translator recognised as waits (a wait loop's
+ * back edge, the back edge of a countdown delay). */
+#define P_COST(n) (P_LEFT -= (n))
+#define P_SPENT(pc) (P_LEFT < 0)
+#define P_SPENT_WORK(pc) P_SPENT(pc)   /* a loop that stores */
+#define P_WAIT() ((void)0)
+#define P_DELAY(r, cost) ((void)0)
+
 /* SH-2 instructions run by the generated code (SATURN_PORT_COUNT builds, for the host/guest ratio). */
 #ifdef SATURN_PORT_COUNT
 extern uint64_t port_count;

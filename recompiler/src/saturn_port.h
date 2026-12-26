@@ -635,6 +635,7 @@ inline unsigned cost(unsigned op) {
     return 1 + ((saturn_op_flags(op) >> 4) & 7u) + (u.load ? 1 : 0);
 }
 
+struct Waits { size_t blocks = 0, loops = 0, delays = 0, unknown = 0; };
 struct Emitted { std::string text; std::vector<uint32_t> entries; std::vector<std::pair<uint32_t, uint32_t>> ranges; };
 
 // A block that branches to itself, stores nothing and computes the same thing at every lap but for registers that
@@ -674,6 +675,140 @@ inline bool idle_loop(const Image& image, const Block& b, std::vector<std::pair<
     return !moving;
 }
 
+// A loop of a region (`body`, closed by a branch back to `header`) that only an outside event can end: it stores
+// nothing and carries no value from a lap to the next but counters nothing else reads.  nullptr when it is one,
+// else why not.
+inline const char* wait_loop(const Image& image, const Patches& patches, const std::map<uint32_t, Block>& all,
+                             const std::set<uint32_t>& body, uint32_t header, bool& loads, bool& stores) {
+    struct Flow { uint32_t gen = 0, kill = 0, live = 0; std::vector<unsigned> ops; };
+    std::map<uint32_t, Flow> flow;
+    const char* why = nullptr;
+    uint32_t written = 0;
+    for (uint32_t pc : body) {
+        const Block& b = all.at(pc);
+        Flow& f = flow[pc];
+        const auto add = [&](uint32_t reads, uint32_t writes) { f.gen |= reads & ~f.kill; f.kill |= writes; written |= writes; };
+        const auto sequential = [&](uint32_t at, unsigned op) {
+            const Use u = use(op);
+            loads |= u.load && (op >> 12) != 9 && (op >> 12) != 13;   // literals are not the hardware
+            stores |= u.store;
+            if (patches.at(at)) why = "code written by the game";
+            if (writes_sr(op)) why = "writes SR";
+            add(u.reads, u.writes);
+            f.ops.push_back(op);
+        };
+        for (uint32_t at : b.body) sequential(at, image.at(at).op);
+        if (!b.branch) continue;
+        const Insn& insn = image.at(b.branch);
+        const SaturnInsn i = saturn_decode(insn.op);
+        if (i.kind == SATURN_CALL) why = "call";
+        else if (i.kind != SATURN_CONDITIONAL && i.kind != SATURN_BRANCH) why = "computed branch";
+        if (i.kind == SATURN_CONDITIONAL) add(T, 0);
+        if (i.delay) sequential(b.branch + 2, slot_of(image, b.branch, insn)->op);
+    }
+    if (stores) return "store";
+    if (why) return why;
+    for (bool again = true; again;) {
+        again = false;
+        for (auto& [pc, f] : flow) {
+            uint32_t out = 0;
+            for (uint32_t n : all.at(pc).next) if (flow.count(n)) out |= flow.at(n).live;
+            const uint32_t live = f.gen | (out & ~f.kill);
+            if (live != f.live) { f.live = live; again = true; }
+        }
+    }
+    uint32_t moving = flow.at(header).live & written;
+    for (unsigned r = 0; r < 16; r++) {
+        if (!(moving >> r & 1)) continue;
+        for (const auto& [pc, f] : flow) for (unsigned op : f.ops) {
+            const Use u = use(op);
+            if (((u.reads | u.writes) >> r & 1) && !((op >> 12) == 7 && ((op >> 8) & 15) == r)) return "state carried between laps";
+        }
+        moving &= ~(1u << r);
+    }
+    return moving ? "flags carried between laps" : nullptr;
+}
+
+// What the loops of a region are to the true port (SATURN_NATIVE_SYNC); the default build ignores it.
+struct Loops {
+    std::set<std::pair<uint32_t, uint32_t>> waits;   // (latch block, header) of the waits longer than one block
+    std::map<std::pair<uint32_t, uint32_t>, std::pair<unsigned, unsigned>> delays;   // countdown: register, cost of a lap
+    std::set<uint32_t> working;                      // headers of loops that store: work, seldom a wait
+};
+
+// A loop that only counts a register down to zero (`dt Rn`, or `add #-1,Rn; tst Rn,Rn`, then `bf`): a delay, the one
+// wait whose length is in the code.
+inline bool delay_loop(const Image& image, const std::map<uint32_t, Block>& all, const Block& latch, uint32_t header,
+                       std::pair<unsigned, unsigned>& out) {
+    if (!latch.branch || latch.next.empty() || latch.next.front() != header) return false;
+    std::vector<unsigned> ops;
+    if (header != latch.pc) {   // the two straight blocks of a loop entered at its test
+        const Block& first = all.at(header);
+        if (first.branch || first.next != std::vector<uint32_t>{latch.pc}) return false;
+        for (uint32_t at : first.body) ops.push_back(image.at(at).op);
+    }
+    for (uint32_t at : latch.body) ops.push_back(image.at(at).op);
+    const unsigned branch = image.at(latch.branch).op;
+    if ((branch & 0xff00) != 0x8b00 || ops.empty()) return false;   // bf, no slot
+    const unsigned n = (ops.front() >> 8) & 15;
+    const bool dt = ops.size() == 1 && (ops[0] & 0xf0ff) == 0x4010;
+    const bool add = ops.size() == 2 && ops[0] == (0x70ffu | n << 8) && ops[1] == (0x2008u | n << 8 | n << 4);
+    if (!dt && !add) return false;
+    unsigned states = 3;   // the branch taken
+    for (unsigned op : ops) states += cost(op);
+    out = {n, states};
+    return true;
+}
+
+// The wait loops of a region; `report` lists them and the loops that could be waits and were not recognised.
+inline Loops wait_loops(const Region& region, const Image& image, const Patches& patches,
+                                                          const std::map<uint32_t, Block>& all, std::ostream& report, Waits& found) {
+    Loops out;
+    std::set<uint32_t> idle;   // headers with a loop that stores nothing
+    const std::set<uint32_t> inside(region.blocks.begin(), region.blocks.end());
+    std::map<uint32_t, std::vector<uint32_t>> before;
+    for (uint32_t pc : region.blocks) for (uint32_t n : all.at(pc).next) if (inside.count(n)) before[n].push_back(pc);
+    for (uint32_t latch : region.blocks) {
+        const Block& b = all.at(latch);
+        for (uint32_t header : b.next) {
+            if (header > latch || !inside.count(header)) continue;
+            std::pair<unsigned, unsigned> delay;
+            if (delay_loop(image, all, b, header, delay)) {
+                found.delays++;
+                out.delays[{latch, header}] = delay;
+                idle.insert(header);
+                report << "delay " << std::hex << header << '-' << b.end << std::dec << " hits=" << b.hits << '\n';
+                continue;
+            }
+            std::set<uint32_t> body{header};
+            std::vector<uint32_t> work{latch};
+            while (!work.empty() && body.size() <= 32) {
+                const uint32_t pc = work.back();
+                work.pop_back();
+                if (body.insert(pc).second) for (uint32_t p : before[pc]) work.push_back(p);
+            }
+            if (body.size() > 32) continue;
+            bool loads = false, stores = false;
+            const char* why = wait_loop(image, patches, all, body, header, loads, stores);
+            std::vector<std::pair<unsigned, int32_t>> counters;
+            if (stores) out.working.insert(header);
+            else idle.insert(header);
+            const bool single = body.size() == 1 && idle_loop(image, b, counters);
+            if (single) found.blocks++;
+            else if (!why) { found.loops++; out.waits.insert({latch, header}); }
+            else if (!stores && (loads || std::string(why) == "call")) found.unknown++;
+            else continue;
+            report << (single ? "block " : why ? "unrecognised " : "loop ") << std::hex << header << '-' << b.end << std::dec
+                   << " hits=" << b.hits << (single || !why ? "" : " (") << (single || !why ? "" : why) << (single || !why ? "" : ")") << " :";
+            for (uint32_t pc : body) for (uint32_t at = pc; at < all.at(pc).end; at += 2)
+                if (image.count(at)) report << ' ' << std::hex << image.at(at).op << std::dec;
+            report << '\n';
+        }
+    }
+    for (uint32_t header : idle) out.working.erase(header);
+    return out;
+}
+
 // The same with the edits of the game (`done`: the addresses that had one).  An edit only touches the registers of its instruction.
 inline std::string edited(const std::map<uint32_t, Edit>& edits, std::set<uint32_t>& done, unsigned op, uint32_t pc) {
     const auto it = edits.find(pc);
@@ -686,7 +821,7 @@ inline std::string edited(const std::map<uint32_t, Edit>& edits, std::set<uint32
 }
 
 inline Emitted emit_region(size_t id, const Region& region, const Image& image, const Patches& patches, const std::map<uint32_t, Block>& all,
-                           const std::map<uint32_t, Edit>& edits, std::set<uint32_t>& done) {
+                           const std::map<uint32_t, Edit>& edits, std::set<uint32_t>& done, const Loops& loops) {
     const auto statement = [&](unsigned op, uint32_t pc) { return edited(edits, done, op, pc); };
     Emitted e;
     std::ostringstream out;
@@ -746,12 +881,12 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
         const uint32_t following = at + 1 < region.blocks.size() ? region.blocks[at + 1] : 0;
         const auto fall = [&](uint32_t target) { return target == following ? std::string(";") : go(target); };
         out << "L" << std::hex << pc << std::dec << ":\n";
-        if (headers.count(pc)) out << "    if (P_UNLIKELY(P_LEFT < 0)) { out = " << hex(pc) << "; goto leave; }\n";
+        if (headers.count(pc)) out << "    if (P_UNLIKELY(" << (loops.working.count(pc) ? "P_SPENT_WORK(" : "P_SPENT(") << hex(pc) << "))) { out = " << hex(pc) << "; goto leave; }\n";
         const auto forms = patches.any.find(pc);
         if (forms != patches.any.end()) {
             out << "    switch (P_LITW(" << hex(pc) << ") & 0xffff) {\n";
             for (uint16_t form : forms->second)
-                out << "    case " << hex(form) << ": P_LEFT -= " << cost(form) << "; P_BLOCK(" << hex(pc) << ", 1); " << statement(form, pc) << " break;\n";
+                out << "    case " << hex(form) << ": P_COST(" << cost(form) << "); P_BLOCK(" << hex(pc) << ", 1); " << statement(form, pc) << " break;\n";
             out << "    default: s->port.unknown = 1; out = " << hex(pc) << "; goto leave;\n    }\n    " << fall(b.end) << "\n";
             continue;
         }
@@ -767,7 +902,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
             if (i.delay) { slot = slot_of(image, b.branch, insn); n += cost(slot->op); }
             n += i.kind == SATURN_CONDITIONAL ? 1 : op == 0x002b ? 4 : 2;
         }
-        if (n) out << "    P_LEFT -= " << n << ";\n";
+        if (n) out << "    P_COST(" << n << ");\n";
         const size_t count = b.body.size() + (b.branch ? 1 : 0) + (slot ? 1 : 0);
         if (count) out << "    P_BLOCK(" << hex(pc) << ", " << count << ");\n";
         for (uint32_t k : b.body) out << "    " << statement(image.at(k).op, k) << "\n";
@@ -784,7 +919,10 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
         switch (i.kind) {
         case SATURN_CONDITIONAL: {
             const std::string cond = (op & 0x0200) ? "!t" : "t";
-            std::string taken = "P_LEFT -= " + std::to_string(i.delay ? 1 : 2) + "; ";
+            std::string taken = "P_COST(" + std::to_string(i.delay ? 1 : 2) + "); ";
+            if (loops.waits.count({pc, target})) taken += "P_WAIT(); ";
+            if (const auto d = loops.delays.find({pc, target}); d != loops.delays.end())
+                taken += "P_DELAY(r" + std::to_string(d->second.first) + ", " + std::to_string(d->second.second) + "); ";
             if (idle_loop(image, b, counters)) {   // laps to the end of the slice, at once
                 std::ostringstream lap;
                 lap << "{ const int32_t laps = P_IDLE(" << n + (i.delay ? 1 : 2) << "); (void)laps; ";
@@ -800,6 +938,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
         }
         case SATURN_BRANCH:
             out << "    " << after;
+            if (loops.waits.count({pc, target})) out << "P_WAIT(); ";
             if (idle_loop(image, b, counters) && counters.empty()) out << "(void)P_IDLE(" << n << "); ";
             out << fall(target) << "\n";
             break;
@@ -837,7 +976,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
 }  // namespace detail
 using detail::add_written;
 
-struct Stats { size_t images = 0, regions = 0, instructions = 0, entries = 0, parts = 0, patches = 0, explored = 0, edits = 0; };
+struct Stats { size_t images = 0, regions = 0, instructions = 0, entries = 0, parts = 0, patches = 0, explored = 0, edits = 0; detail::Waits waits; };
 
 // Writes the port code: `open(name)` gives the stream of each file; port_code_<n>.c hold the regions and
 // port_table.c the tables saturn_port_core.h dispatches through.  Returns what was written.
@@ -868,6 +1007,7 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
     std::ostream* code = nullptr;
     std::vector<std::pair<uint32_t, std::string>> entries;
     std::set<uint32_t> edited;
+    std::ostringstream waits;
     for (size_t id = 0; id < all.size(); id++) {
         const Region& r = all[id];
         if (filled >= part_size) {
@@ -879,7 +1019,8 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
             code = &open("port_code_" + std::to_string(part) + ".c");
             *code << "/* Written by m0recomp from a saturn-code-v1 profile. */\n#include \"saturn_port.h\"\n";
         }
-        const Emitted e = emit_region(id, r, all_images[r.image], all_patches[r.image], all_blocks[r.image], profile.edits, edited);
+        const auto found = wait_loops(r, all_images[r.image], all_patches[r.image], all_blocks[r.image], waits, stats.waits);
+        const Emitted e = emit_region(id, r, all_images[r.image], all_patches[r.image], all_blocks[r.image], profile.edits, edited, found);
         *code << e.text;
         table << " f" << id << ",";
         filled += r.size;
@@ -915,6 +1056,8 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
     for (const auto& [pc, ops] : patches.any) for (uint16_t op : ops) { out << "    { " << hex(pc) << ", " << hex(op) << " },\n"; forms++; }
     out << "    { 0 } };\nconst uint32_t port_patch_count = " << forms << ";\nconst uint8_t port_bytes[] = {\n" << bytes.str() << "    0 };\nconst uint32_t port_region_count = " << all.size()
         << ", port_entry_count = " << entries.size() << ";\n";
+    open("port_waits.txt") << "# wait loops: " << stats.waits.blocks << " one block, " << stats.waits.loops << " longer, " << stats.waits.delays << " delays; " << stats.waits.unknown
+                           << " loops that may wait were not recognised\n" << waits.str();
     stats.regions = all.size();
     stats.parts = part;
     stats.edits = edited.size();
