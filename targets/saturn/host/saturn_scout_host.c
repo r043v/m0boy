@@ -72,11 +72,11 @@ int main(int argc, char **argv)
     if (seed) random_state ^= (uint32_t)strtoul(seed, NULL, 10) * 2654435761u;
     if (!random_state) random_state = 1;
     m0_cov_on("saturn-code-v1\n");
-    saturn_vdp1_thread(s, 1);
 
     static SaturnState *kept[KEPT];
     unsigned long seen = 0;
     unsigned used = 0, turn = 0, sent = 0;
+    unsigned drawing = 8;   /* frames drawn before a picture is sent: the draw and display buffers both */
     time_t last = time(NULL), shown = 0;
     kept[used++] = malloc(sizeof(SaturnState));   /* the boot: always one of the starting points */
     if (!kept[0]) return 2;
@@ -91,10 +91,14 @@ int main(int argc, char **argv)
             fclose(f);
         }
         s->state.pad[0] = pad_of(m0_train_pad);
+#ifndef SATURN_FAITHFUL
+        s->vdp1_blind = !drawing;   /* one picture a second is sent: the others are not drawn */
+#endif
         if (!again) again = saturn_run(s, UINT32_MAX, s->state.frame + 1) != UINT32_MAX;   /* a dead end */
         if (again) saturn_scout_take(s, kept[random_next() % used]);
         const time_t now = time(NULL);
-        if (now != shown) { shown = now; send_screen(s); }
+        if (now != shown && !drawing) { shown = now; drawing = 8; }
+        else if (drawing && !--drawing) send_screen(s);
         if (m0_cov_found == seen || now - last < 2 || again) continue;
         /* new code within the last seconds: a place to come back to */
         seen = m0_cov_found;

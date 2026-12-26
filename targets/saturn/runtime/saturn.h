@@ -455,6 +455,7 @@ typedef struct {
         uint16_t at;
     } cdda;
     struct { int16_t cd[SATURN_SOUND_BLOCK][2]; unsigned count; } sound_due;   // samples whose time has passed, not rendered yet
+    int vdp1_blind;   // the VDP1 counts its time and writes no pixel (a scout, between the pictures it sends)
     int (*draw_vdp1)(void *user, const uint8_t *vram, unsigned buffer);
     void (*access_vdp1)(void *user, unsigned buffer, SaturnVdp1Access access);
     void (*processing)(void *user, const SaturnProcEvent *event);

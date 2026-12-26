@@ -894,7 +894,7 @@ static void v1_load(const Saturn *s, V1 *v)
     memset(v, 0, sizeof *v);
     v->vram = st->vdp1; v->eos = st->vdp1_regs[3] & 0x10;
     v->bits8 = (st->vdp1_regs[1] & 3u) == 1u;
-    v->fb = st->vdp1_gpu || (v1w.on && s == v1w.owner) ? NULL : (uint8_t *)st->framebuffer[st->vdp1_draw_fb];
+    v->fb = st->vdp1_gpu || s->vdp1_blind || (v1w.on && s == v1w.owner) ? NULL : (uint8_t *)st->framebuffer[st->vdp1_draw_fb];
     v->sys_x = st->vdp1_sys_x; v->sys_y = st->vdp1_sys_y;
     v->usr_x0 = st->vdp1_usr_x0; v->usr_y0 = st->vdp1_usr_y0;
     v->usr_x1 = st->vdp1_usr_x1; v->usr_y1 = st->vdp1_usr_y1;
