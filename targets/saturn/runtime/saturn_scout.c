@@ -33,10 +33,12 @@ static int scout_put(Saturn *s, FILE *f)
 
 void saturn_scout_take(Saturn *s, const SaturnState *in)
 {
-    saturn_vdp1_wait(s, 0); saturn_vdp1_wait(s, 1);
+    saturn_vdp1_own(s, 0); saturn_vdp1_own(s, 1);   // the restored pixels are the CPU's, not a device's
     saturn_sound_settle(s);
     if (in != &s->state) memcpy(&s->state, in, s->cart_ram_enabled ? sizeof *in : offsetof(SaturnState, cart_ram));
     saturn_select(s, s->state.in_slave);
+    saturn_vdp1_stored(s, 0, sizeof s->state.vdp1);
+    s->vdp1_field[0] = s->vdp1_field[1] = 0;   // of the lists before: nothing to weave until the next one
     s->owed = 0;
     s->trace_valid = 0;
     s->wram_stamp++;

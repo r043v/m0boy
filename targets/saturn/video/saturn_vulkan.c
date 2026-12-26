@@ -53,6 +53,9 @@ enum {
 #define LARGE_SPRITES(scale) ((scale) * (scale) * (unsigned)SPRITE_BYTES)
 #define LARGE_PICTURES(v) (2u << (v)->smooth)       /* with `smooth`, then the frames between of both */
 #define LARGE_PIXELS(v) ((v)->raster.on ? 0 : LARGE_PICTURES(v) * (VkDeviceSize)LARGE_SPRITES((v)->scale))   /* an image holds them */
+/* In the enlarged picture's buffer: the pictures, large_store()'s scratch, then with SATURN_DEINTERLACE the woven picture. */
+#define LARGE_WOVEN(v) (LARGE_PIXELS(v) + SPRITE_BYTES)
+#define LARGE_INPUT(v) (LARGE_WOVEN(v) + ((v)->weave ? 2 * SPRITE_BYTES : 0))
 #define LARGE_WIDTH(v) ((v)->scale * (SATURN_VDP_MAX_W + 4 * (v)->margin))
 #define LARGE_FRAME(v) (LARGE_WIDTH(v) * (v)->scale * (unsigned)(SATURN_VDP_MAX_H * sizeof(uint32_t)))
 
@@ -451,7 +454,7 @@ static int open_large(SaturnVulkan *v)
     if (!is_large(v)) return 1;
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(v->physical, &props);
-    v->large_frame = align_offset(LARGE_PIXELS(v) + SPRITE_BYTES, props.limits.minStorageBufferOffsetAlignment);
+    v->large_frame = align_offset(LARGE_INPUT(v), props.limits.minStorageBufferOffsetAlignment);
     if (v->raster.on && !raster_image(v)) return 0;
     return allocate_buffer(v, v->large_frame + LARGE_FRAME(v),
                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -511,7 +514,7 @@ static int open_descriptors(SaturnVulkan *v)
     if (!is_large(v)) return 1;
     const VkDescriptorBufferInfo large[] = {   // the same shaders over the enlarged picture; the VDP1's own pixels as input
         buffers[0],
-        { v->large, 0, LARGE_PIXELS(v) + SPRITE_BYTES },
+        { v->large, 0, LARGE_INPUT(v) },
         { v->large, v->large_frame, LARGE_FRAME(v) },
         buffers[1],
         buffers[4],
@@ -1199,6 +1202,10 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
             large_store(v, v->command, v->buffer, sprite_offset, visible, LARGE_CHANGED);
             const VkBufferCopy copy = { sprite_offset, v->sprite_offset + (1u + visible) * SPRITE_BYTES, SPRITE_BYTES };
             vkCmdCopyBuffer(v->command, v->buffer, v->buffer, 1, &copy);
+            if (woven) {
+                const VkBufferCopy lines = { v->sprite_offset + 3 * SPRITE_BYTES, LARGE_WOVEN(v), 2 * SPRITE_BYTES };
+                vkCmdCopyBuffer(v->command, v->buffer, v->large, 1, &lines);
+            }
             queue_barrier(v->command);
         }
         const unsigned scale = shown_scale;
@@ -1206,6 +1213,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
         memcpy(push, dimensions, sizeof push);
         push[2] = (visible + 2 * (unsigned)between) * (v->raster.on ? 1 : LARGE_SPRITES(v->scale) / 4);
         if (v->raster.veils) push[2] |= LARGE_PICTURES(v) << 8;   /* where the mesh layers are (vdp2.comp) */
+        if (woven) push[2] = (uint32_t)(LARGE_WOVEN(v) / sizeof(uint32_t)) | 1u << 31;   /* the machine's dots instead */
         vkCmdBindDescriptorSets(v->command, VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &v->large_set, 0, NULL);
         unsigned unit = !(v->auto_back && scale > 1 && v->fixed.on) ? 0 :
                         fixed_unit(v, v->shadow + sizeof state->vdp2 + sizeof state->cram, dimensions[1] >> ((tvmd & 0xc0) == 0xc0), dimensions[3]);

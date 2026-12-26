@@ -309,8 +309,9 @@ En double densité (TVMD bits 6‑7 = 3) avec le dessin entrelacé du VDP1 (FBCR
 d'une trame, et les sprites sont doublés en hauteur. `SATURN_DEINTERLACE=1` (éteint par défaut) reprend les lignes de l'autre
 trame à l'image précédente, conservée par la vidéo (l'autre buffer est alors en cours de redessin). Les lignes restent doublées
 à la première image, quand la même trame est dessinée deux fois de suite ou quand une image n'a pas été composée. Un objet qui
-bouge montre un effet de peigne. Seule l'image composée à la taille de la machine est tissée : avec `SATURN_SCALE` ou
-`SATURN_WIDE`, l'image agrandie garde le doublage.
+bouge montre un effet de peigne. L'image agrandie (`SATURN_SCALE`, `SATURN_WIDE`) est tissée aussi : ses sprites sont alors ceux du tracé logiciel, aux points
+de la machine (deux fois plus gros horizontalement qu'un sprite agrandi par le GPU), les fonds restant à l'échelle. Le VDP1 sur
+le GPU n'a pas le dessin entrelacé : avec ou sans cette option, les listes dessinées avec DIE le sont par le logiciel.
 
 ## Qualité maximale : `SATURN_QUALITY=max` (23 décembre 2026)
 

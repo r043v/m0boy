@@ -958,6 +958,16 @@ uint spriteRatio(uint index)
 
 uint gVeil;             // 1: fetchSprite() reads the mesh dots instead (RASTER)
 
+// Bit 31 of the offset: a woven picture (SATURN_DEINTERLACE), the machine's dots with a line for every line of the screen,
+// in the enlarged composition too.  It has no margins.
+uint wovenDot(uvec2 p, uint sx)
+{
+    uint column = ((p.x + gMargin) >> (sx >> 1u)) - MARGIN;
+    if (column >= 512u) return 0u;
+    uint at = p.y * 512u + column;
+    return halfAt(sprites.words[(screen.spriteWordOffset & 0x7fffffffu) + (at >> 1u)], at * 2u);
+}
+
 Sprite fetchSprite(uvec2 p)
 {
     Sprite s;
@@ -965,13 +975,22 @@ Sprite fetchSprite(uvec2 p)
     s.shadow = false; s.sd = false; s.msb = false;
     uint sx = gHires ? 2u : 1u;
     uvec2 dot = uvec2(p.x + gMargin, p.y) * SCALE + gSub;
+    bool woven = screen.spriteWordOffset >> 31u != 0u;
 #ifdef RASTER
-    uvec4 parts = uvec4(texelFetch(enlarged, ivec3(dot.x >> (sx >> 1u), dot.y >> (gYScale >> 1u), (screen.spriteWordOffset & 255u) + gVeil * (screen.spriteWordOffset >> 8)), 0) * 255.0 + 0.5);
-    uint raw = parts.a >= 64u ? 0x8000u | parts.r >> 3 | parts.g >> 3 << 5 | parts.b >> 3 << 10 : parts.r | parts.g << 8;
+    uvec4 parts = uvec4(0u);
+    uint raw;
+    if (woven) raw = wovenDot(p, sx);
+    else {
+        parts = uvec4(texelFetch(enlarged, ivec3(dot.x >> (sx >> 1u), dot.y >> (gYScale >> 1u), (screen.spriteWordOffset & 255u) + gVeil * (screen.spriteWordOffset >> 8)), 0) * 255.0 + 0.5);
+        raw = parts.a >= 64u ? 0x8000u | parts.r >> 3 | parts.g >> 3 << 5 | parts.b >> 3 << 10 : parts.r | parts.g << 8;
+    }
 #else
-    // Bit 31 of the offset: a woven picture (SATURN_DEINTERLACE), a line for every line of the screen.
-    uint at = (dot.y >> (screen.spriteWordOffset >> 31u != 0u ? 0u : gYScale >> 1u)) * 512u * SCALE + (dot.x >> (sx >> 1u));
-    uint raw = halfAt(sprites.words[(screen.spriteWordOffset & 0x7fffffffu) + (at >> 1u)], at * 2u);
+    uint raw;
+    if (woven) raw = wovenDot(p, sx);
+    else {
+        uint at = (dot.y >> (gYScale >> 1u)) * 512u * SCALE + (dot.x >> (sx >> 1u));
+        raw = halfAt(sprites.words[screen.spriteWordOffset + (at >> 1u)], at * 2u);
+    }
 #endif
     uint control = R0E0();
     uint type = control & 15u;
@@ -983,7 +1002,7 @@ Sprite fetchSprite(uvec2 p)
         else if (type >= 2u && spriteWindow && (raw & 0x7fffu) == 0u) return s;
         s.opaque = true;
 #ifdef RASTER
-        s.rgb = 0xff000000u | parts.r << 16 | parts.g << 8 | parts.b;
+        s.rgb = woven ? rgb555(raw) : 0xff000000u | parts.r << 16 | parts.g << 8 | parts.b;
 #else
         s.rgb = rgb555(raw);
 #endif
@@ -1346,7 +1365,7 @@ void main()
 
 #ifdef RASTER
         // SATURN_MESH=alpha: the mesh dot left over this one, half of it, when its priority shows it.
-        if ((screen.spriteWordOffset >> 8) != 0u && !windowHit(windowControl(0u), p, true)) {
+        if (screen.spriteWordOffset >> 31u == 0u && (screen.spriteWordOffset >> 8) != 0u && !windowHit(windowControl(0u), p, true)) {
             gVeil = 1u;
             Sprite over = fetchSprite(p);
             gVeil = 0u;

@@ -1002,7 +1002,14 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
     }
     V1 v;
     v1_load(s, &v);
-    const int threaded = v1w.on && s == v1w.owner;
+    int threaded = v1w.on && s == v1w.owner;
+    // A device has no double interlace drawing: such a list is drawn here, over the machine's frame buffer.
+    if (threaded && v1w.device && v.lace & 8u) {
+        saturn_vdp1_own(s, st->vdp1_draw_fb);
+        if (!s->vdp1_blind) v.fb = (uint8_t *)st->framebuffer[st->vdp1_draw_fb];
+        v1w.stated = 0;                                   // the thread's clip and origin are behind from here
+        threaded = 0;
+    }
     pthread_once(&texdump.once, texdump_init);
     int result = 0;
     while (st->vdp1_credit > 0) {
