@@ -2,6 +2,7 @@
  * cartridge as data (nes_prg[], nes_chr[]), the host harness, and for a
  * console the frontend and drivers the other systems share
  * (console_project.h): the META and the Pokitto. */
+#include "m0boy/deepeel_cov.h"
 #include "m0boy/rom_external.h"
 #include "m0boy/nes_generator.h"
 #include "m0boy/nes_emitter.h"
@@ -54,12 +55,42 @@ std::string name83(std::string base, std::string ext) {
 /* the harness's coverage files: "addr[:bank] hits [d]" lines, summed.  No
  * bank: the fixed window (all of NROM); with one: the switchable bank the
  * fetch ran under. */
-std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files) {
+std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files, const std::vector<uint8_t>& prg) {
+    const uint32_t prg_size = uint32_t(prg.size());
+    /* a 16 KiB NROM is mirrored: the reset vector says which copy it runs */
+    const uint32_t reset = prg[prg_size - 4] | (prg[prg_size - 3] << 8);
+    const uint32_t base = prg_size == 16384u && reset < 0xC000u ? 0x8000u : 0x10000u - std::min(prg_size, 32768u);
     std::map<uint32_t, CoverageEntry> sum;
     for (const auto& path : files) {
         std::ifstream in(path);
         if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
         std::string line;
+        /* deepeel's coverage records PRG offsets: on NROM and UxROM the CPU
+         * address follows from the offset (the last 16 KiB at $C000, the
+         * other UxROM banks at $8000) */
+        if (std::getline(in, line) && m0boy::deepeel::is_cov_header(line)) {
+            m0boy::deepeel::each_cov_head(in, [&](const m0boy::deepeel::CovLine& l) {
+                const uint32_t at = l.at();
+                if (at >= prg_size) return;
+                uint16_t pc;
+                unsigned bank = 0xFF;
+                if (prg_size <= 32768u)
+                    pc = uint16_t(base + at);
+                else if (at >= prg_size - 16384u)
+                    pc = uint16_t(0xC000u + (at & 0x3FFF));
+                else {
+                    pc = uint16_t(0x8000u + (at & 0x3FFF));
+                    bank = at / 16384u;
+                }
+                auto& e = sum[(uint32_t(bank) << 16) | pc];
+                e.pc = pc;
+                e.bank = uint8_t(bank);
+                e.hits = uint32_t(std::min<uint64_t>(uint64_t(e.hits) + l.hits, 0xFFFFFFFFu));
+            });
+            continue;
+        }
+        in.clear();
+        in.seekg(0);
         while (std::getline(in, line)) {
             if (line.empty() || line[0] == '#') continue;
             std::istringstream fields(line);
@@ -235,7 +266,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                                          " (use --nes-interp, or give --code-budget): " + cartridge.string());
             emit.max_instructions = budget ? budget / bpi : 0;
             EmitStats es;
-            write(src / "nes_gen.c", emit_code(prg, read_coverage(o.coverage), emit, es));
+            write(src / "nes_gen.c", emit_code(prg, read_coverage(o.coverage, prg), emit, es));
             stats.compiled = es.compiled;
             stats.covered = es.covered;
             stats.regions = es.regions;

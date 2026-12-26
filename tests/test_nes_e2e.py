@@ -353,6 +353,25 @@ def same_time(native, interp):
     assert abs(cycles(native) - cycles(interp)) < 600, f"native {cycles(native)} != interpreter {cycles(interp)} cycles"
 
 
+def deepeel_coverage(own, prg_size, out):
+    """the host's own coverage rewritten as deepeel's v1: PRG offsets"""
+    lines = ["# deepeel nes coverage v1 (test): bank offset flags hits"]
+    for line in own.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        addr, hits = line.split()[:2]
+        pc, _, bank = addr.partition(":")
+        pc = int(pc, 16)
+        if bank and int(bank, 16) != 0xFF and pc < 0xC000:
+            at = int(bank, 16) * 16384 + (pc & 0x3FFF)
+        elif prg_size > 32768:
+            at = prg_size - 16384 + (pc & 0x3FFF)
+        else:
+            at = (pc - 0x8000) % prg_size
+        lines.append(f"{at // 16384:x} {at % 16384:x} 21 {hits}")
+    out.write_text("\n".join(lines) + "\n")
+
+
 def recompiler(work):
     rom = work / "exercise.nes"
     rom.write_bytes(exercise_rom())
@@ -378,6 +397,13 @@ def recompiler(work):
     host = project(rom, work / "profiled", "--meta-precise", "--coverage", coverage)
     native = run_hash(run(host, *frames))
     assert native == reference, f"precise with coverage {native} != interpreter {reference}"
+    theirs = work / "exercise-deepeel.cov"
+    deepeel_coverage(coverage, len(rom.read_bytes()) - 16, theirs)
+    host = project(rom, work / "exercise-deepeel", "--meta-precise", "--coverage", theirs)
+    other = run_hash(run(host, *frames))
+    assert other == reference, f"precise with deepeel coverage {other} != interpreter {reference}"
+    sizes = [(work / d / "src" / "nes_gen.c").stat().st_size for d in ("profiled", "exercise-deepeel")]
+    assert sizes[1] > sizes[0] // 2, f"deepeel coverage compiled almost nothing: {sizes}"
     host = project(rom, work / "fast", "--coverage", coverage)
     out = run(host, *frames)
     assert run_hash(out) != "run_hash=00000000", out
@@ -576,6 +602,13 @@ def unrom(work):
     host = project(rom, work / "unrom-profiled", "--meta-precise", "--coverage", coverage)
     native = run_hash(run(host, *frames))
     assert native == reference, f"precise with coverage {native} != interpreter {reference}"
+    theirs = work / "unrom-deepeel.cov"
+    deepeel_coverage(coverage, 4 * 16384, theirs)
+    host = project(rom, work / "unrom-deepeel", "--meta-precise", "--coverage", theirs)
+    other = run_hash(run(host, *frames))
+    assert other == reference, f"precise with deepeel coverage {other} != interpreter {reference}"
+    sizes = [(work / d / "src" / "nes_gen.c").stat().st_size for d in ("unrom-profiled", "unrom-deepeel")]
+    assert sizes[1] > sizes[0] // 2, f"deepeel coverage compiled almost nothing: {sizes}"
 
     state = work / "unrom.state"
     run(host, "--frames", "60", "--save-state", state)

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <istream>
 #include <string>
+#include <vector>
 
 namespace m0boy::deepeel {
 
@@ -37,6 +38,26 @@ template <class F> void each_cov_line(std::istream& in, F&& take) {
     CovLine line;
     while (std::getline(in, text))
         if (parse_cov_line(text, line)) take(line);
+}
+
+/* the first line of a coverage deepeel wrote: "# deepeel <console> coverage v1 ..." */
+inline bool is_cov_header(const std::string& first) {
+    return first.rfind("# deepeel ", 0) == 0 && first.find(" coverage v1") != std::string::npos;
+}
+
+/* the instruction heads the coverage holds, natural and forced: a speculative
+ * mark (a static guess) and data are left out.  A coverage without start
+ * marks yields every executed byte. */
+template <class F> void each_cov_head(std::istream& in, F&& take) {
+    std::vector<CovLine> heads;
+    bool starts = false;
+    each_cov_line(in, [&](const CovLine& l) {
+        if (!(l.flags & kExecuted) || (l.flags & kData)) return;
+        starts = starts || (l.flags & kStart);
+        heads.push_back(l);
+    });
+    for (const CovLine& l : heads)
+        if (!starts || (l.flags & kStart)) take(l);
 }
 
 } // namespace m0boy::deepeel
