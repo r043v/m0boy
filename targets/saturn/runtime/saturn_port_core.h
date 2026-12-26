@@ -546,7 +546,10 @@ static __attribute__((noinline)) uint32_t port_read_device(Saturn *s, uint32_t a
     if (plain) { port_charge(s, bbus_read_cost(masked)); return port_big(plain, width); }
     if (masked - SATURN_VDP2 <= sizeof s->state.vdp2 - width) { port_charge(s, bbus_read_cost(masked)); return port_big(s->state.vdp2 + (masked - SATURN_VDP2), width); }
     /* the on-chip block but for its timers does not depend on the devices */
-    if (addr < 0xfffffe20u || (addr >= 0xfffffe80u && addr < 0xfffffe90u) || (addr >= 0xffffff80u && addr < 0xffffffb4u)) port_sync(s);
+    /* HIRQ, polled while the CD works: reading it changes nothing, and it cannot change before the block's next event. */
+    const uint64_t ahead = s->port.owed + (((uint64_t)(uint32_t)(s->port.quota - s->port.left > 0 ? s->port.quota - s->port.left : 0) * port_pace + 255u) >> 8);
+    if (masked == SATURN_CD_REGS + 8u && ahead < saturn_cd_deadline(s)) {}
+    else if (addr < 0xfffffe20u || (addr >= 0xfffffe80u && addr < 0xfffffe90u) || (addr >= 0xffffff80u && addr < 0xffffffb4u)) port_sync(s);
     s->extra_cycles = 0;
     s->port.raw = 1;
     const uint32_t v = read_bus(s, addr, width);
