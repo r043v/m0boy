@@ -976,8 +976,10 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
         if (vu < 0) vu = getenv("DEEPEEL_SAT_V1UPD") != NULL;
         if (vu) fprintf(stderr, "v1upd f=%llu cyc=%d cc=%d\n", (unsigned long long)st->frame, (int)cycles, (int)st->vdp1_credit);
     }
-    st->vdp1_credit += (int32_t)cycles;
-    if (st->vdp1_credit > 263) st->vdp1_credit = 263;     // the reference clamps idle cycles the same way
+    const unsigned pace = s->vdp1_pace ? s->vdp1_pace : 100;
+    const int32_t most = (int32_t)(263u * pace / 100u);
+    st->vdp1_credit += (int32_t)((uint64_t)cycles * pace / 100u);
+    if (st->vdp1_credit > most) st->vdp1_credit = most;     // the reference clamps idle cycles the same way
     const int dbg = vdp_dbg_level();
     const int step_log = dbg >= 2;
     const int diag = s->processing != NULL || dbg != 0;

@@ -444,6 +444,7 @@ static void port_pace_init(void)
     const unsigned long longer = far ? strtoul(far, NULL, 10) : 0;
     port_far_percent = longer >= 100 && longer <= 1000 ? (uint32_t)longer : 100;
     const char *v = getenv("SATURN_PORT_PACE");
+    if (!v) v = getenv("SATURN_OVERCLOCK");   /* the SH-2s as the VDP1 (port_init) */
     const unsigned percent = v ? (unsigned)strtoul(v, NULL, 10) : 0;
     if (percent < 100 || percent > 1000) return;
     port_pace = percent * 256u / 100u;
@@ -794,6 +795,11 @@ static void port_init(Saturn *s)
     for (uint32_t i = 2; i < port_region_count + 2u; i++) port_t.region_first[i] += port_t.region_first[i - 1u];
     for (uint32_t i = 0; i < port_entry_count; i++) port_t.region_entry[port_t.region_first[port_entries[i].region + 1u]++] = i;
     port_pace_init();
+    {   /* SATURN_OVERCLOCK=percent: more time for the VDP1 and, above, for the SH-2s, so that a game slows down less */
+        const char *over = getenv("SATURN_OVERCLOCK");
+        const unsigned long percent = over ? strtoul(over, NULL, 10) : 0;
+        if (percent >= 100 && percent <= 1000) s->vdp1_pace = (unsigned)percent;
+    }
     saturn_port_coverage(NULL);
     if (getenv("SATURN_PORT_STATS")) atexit(port_report);
     s->port.ready = 1;
