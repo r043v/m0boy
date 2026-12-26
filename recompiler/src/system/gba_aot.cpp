@@ -259,14 +259,14 @@ std::string generate_part(const Instructions code[2], const Variants variants[2]
         const auto go = [&](uint32_t pc) {
             return labels.count(pc) ? fmt("goto at_%08x;", pc) : fmt("GO(0x%08xu)", pc);
         };
-        uint32_t resume = 0;
+        uint32_t resume = 0, fetched = 0;
         for (uint32_t pc : addresses) {
             out += fmt("    case 0x%08xu:\n", pc);
             if (labels.count(pc)) out += fmt("    at_%08x:\n", pc);
             // Emit register-only expressions together. Each original
             // entry stays reachable for IRQ boundaries and indirect jumps.
+            if (mode == THUMB && pc >= ROM && pc < 0x0e000000) out += thumb_poll(code[mode], pc);
             if (pc >= ROM && pc < 0x0e000000 && pc >= resume) {
-                if (mode == THUMB) out += thumb_poll(code[mode], pc);
                 LocalAlu local;
                 std::string body;
                 uint32_t end = pc;
@@ -281,14 +281,21 @@ std::string generate_part(const Instructions code[2], const Variants variants[2]
                     end += width;
                 }
                 const unsigned count = (end - pc) / width;
-                if (count >= 2 && inside(end)) {
-                    resume = end;
-                    labels.insert(end);
-                    out += fmt("        if (gba_rom_run(g, 0x%08xu, %u, %u)) {\n", pc, width, count) + body +
-                           local.spill(end) + fmt("            steps += %u; goto at_%08x;\n        }\n", count, end);
+                // Also pay for the terminal load, store or branch. Only its
+                // fetch moves: its body still runs at the original cycle.
+                const bool tail = count && inside(end) &&
+                    ((end + 2 * width) >> 24) == (pc >> 24) && ((end + 2 * width) & 0x1ffff);
+                if (inside(end) && count + tail >= 2) {
+                    resume = end + (tail ? width : 0);
+                    if (tail) fetched = end;
+                    else labels.insert(end);
+                    out += fmt("        if (gba_rom_run(g, 0x%08xu, %u, %u)) {\n", pc, width, count + tail) + body +
+                           local.spill(end) + fmt("            steps += %u; goto %s_%08x;\n        }\n",
+                                                  count + tail, tail ? "fetched" : "at", end);
                 }
             }
             out += fmt("        BEGIN(0x%08xu, %u)\n", pc, width);
+            if (pc && pc == fetched) out += fmt("    fetched_%08x:\n", pc);
             const auto emit = [&](uint32_t word) {
                 const Shape s = shape(mode, pc, word);
                 if (pc < 0x4000 && !s.generic) out += "        LATCH()\n";

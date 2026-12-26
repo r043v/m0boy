@@ -57,6 +57,7 @@ static void keep_host(S3c2400 *state, const S3c2400 *live)
     /* Remembered translations only save time: a state recorded by an older
        version may not say all of what they hold now. */
     ++state->cpu.tlb_generation;
+    state->cpu.data_miss = 0;
     state->video = live->video;
     state->lcd_capture = live->lcd_capture;
     state->irq_handler = live->irq_handler;

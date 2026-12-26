@@ -114,8 +114,47 @@ static int spans(void)
     return 0;
 }
 
+/* Compare a reservation with the individual FIFO transitions, including
+   clock wrap, stale queue entries on a restart and a full FIFO. */
+static int fifo_spans(unsigned size, unsigned count, unsigned duty, unsigned queued, unsigned on)
+{
+    const uint32_t pc = 0x08000000;
+    g.waitcnt = 0x4000;
+    g.cost[8][0][1] = duty;
+    g.cost[8][1][1] = 2 * duty;
+    for (unsigned elapsed = 0; elapsed <= 80; ++elapsed) {
+        g.prefetch_on = on;
+        g.prefetch_count = queued;
+        g.prefetch_head = pc + 2 * size;
+        g.prefetch_at = 0xfffffff0;
+        g.now = g.prefetch_at + elapsed;
+        g.next = g.now + 999;
+        if (!gba_cart_span(&g, pc, size, count, 1)) {
+            CHECK(g.now == 0xfffffff0u + elapsed && g.prefetch_count == queued);
+            continue;
+        }
+        uint32_t end = g.now, at = g.prefetch_at, head = g.prefetch_head;
+        CHECK(g.prefetch_on && !g.prefetch_count);
+        g.prefetch_on = on;
+        g.prefetch_count = queued;
+        g.prefetch_head = pc + 2 * size;
+        g.prefetch_at = 0xfffffff0;
+        g.now = g.prefetch_at + elapsed;
+        for (unsigned i = 0; i < count; ++i)
+            g.now += gba_prefetch(&g, pc + (2 + i) * size, size, 1);
+        CHECK(end == g.now && at == g.prefetch_at && head == g.prefetch_head && !g.prefetch_count);
+    }
+    return 0;
+}
+
 int main(void)
 {
+    for (unsigned size = 2; size <= 4; size += 2)
+        for (unsigned count = 1; count <= 17; ++count)
+            for (unsigned duty = 1; duty <= 9; ++duty)
+                for (unsigned queued = 0; queued <= 8; ++queued)
+                    for (unsigned on = 0; on <= 1; ++on)
+                        CHECK(!fifo_spans(size, count, duty, queued, on));
     CHECK(!spans());
     CHECK(!transfer());
     /* WS0 first/second access pairs: 5/3, 4/3, 5/2, 4/2. */

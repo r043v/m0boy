@@ -120,22 +120,25 @@ static void affine_line(GbaBus *g, unsigned bg, unsigned mode, uint16_t *out)
 }
 
 /* Each pixel keeps the sprite of the best priority, the first one on a tie. */
-static void sprite_line(GbaBus *g, uint16_t *out, uint8_t *attribute, uint8_t *inside)
+static unsigned sprite_line(GbaBus *g, uint16_t *out, uint8_t *attribute, uint8_t *inside)
 {
     static const uint8_t widths[3][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}};
     static const uint8_t heights[3][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}};
+    unsigned used = 0;
     int budget = g->dispcnt & 32 ? 954 : 1210;
     unsigned bitmap = (g->dispcnt & 7) >= 3, linear = g->dispcnt & 64;
     unsigned mosaic = REG(0x4c), across = (mosaic >> 8) & 15;
     for (unsigned n = 0; n < 128 && budget > 0; ++n) {
         const uint8_t *entry = g->oam + 8 * n;
-        unsigned a0 = half(entry), a1 = half(entry + 2), a2 = half(entry + 4);
+        unsigned a0 = half(entry);
+        unsigned line = (g->vcount - (a0 & 255)) & 255;
+        if (line >= 64 && (a0 & 0x300) != 0x300) continue;
+        unsigned a1 = half(entry + 2), a2 = half(entry + 4);
         unsigned affine = a0 & 0x100, kind = (a0 >> 10) & 3, shape = a0 >> 14;
         if ((!affine && (a0 & 0x200)) || shape == 3 || kind == 3) continue;
         unsigned width = widths[shape][a1 >> 14], height = heights[shape][a1 >> 14];
         unsigned twice = affine && (a0 & 0x200);
         unsigned box = twice ? 2 * width : width, tall = twice ? 2 * height : height;
-        unsigned line = (g->vcount - (a0 & 255)) & 255;
         if (line >= tall) continue;
         budget -= affine ? 10 + 2 * (int)box : (int)box;
         int left = (int)((a1 & 511) ^ 256) - 256;
@@ -146,6 +149,9 @@ static void sprite_line(GbaBus *g, uint16_t *out, uint8_t *attribute, uint8_t *i
             line = line > back ? line - back : 0;
         }
         unsigned deep = a0 & 0x2000, priority = (a2 >> 10) & 3;
+        /* A later sprite may replace every dot. A spare priority just
+           composites a transparent layer. Include clear priority donors. */
+        if (kind != 2) used |= (1u << priority) | (kind == 1 ? 16u : 0u);
         unsigned stride = linear ? width * (deep ? 8 : 4) : 1024;
         unsigned first = (a2 & (deep && !linear ? 1022 : 1023)) * 32;
         const uint8_t *colors = g->palette + 512 + (deep ? 0 : (a2 >> 12) << 5);
@@ -210,6 +216,7 @@ static void sprite_line(GbaBus *g, uint16_t *out, uint8_t *attribute, uint8_t *i
             }
         }
     }
+    return used;
 }
 
 static void window_span(uint8_t *mask, unsigned range, unsigned value)
@@ -295,11 +302,12 @@ void gba_draw_line(GbaBus *g)
         g->affine[bg][1] += s16(REG(0x26 + 16 * bg));
     }
     if (g->dispcnt & 128) return;
+    unsigned sprites = 0;
     if (enabled & 16) {
         for (unsigned x = 0; x < 240; ++x) layer[4][x] = CLEAR;
         memset(attribute, 0, sizeof attribute);
         memset(inside, 0, sizeof inside);
-        sprite_line(g, layer[4], attribute, inside);
+        sprites = sprite_line(g, layer[4], attribute, inside);
     }
     unsigned windows = g->dispcnt >> 13;
     if (windows) {
@@ -320,13 +328,10 @@ void gba_draw_line(GbaBus *g)
     if (eva > 16) eva = 16;
     if (evb > 16) evb = 16;
     if (bright > 16) bright = 16;
-    unsigned semi = 0, priorities = 0; /* what the sprites of this line need */
-    if (enabled & 16)
-        for (unsigned x = 0; x < 240; ++x)
-            if (layer[4][x] != CLEAR) {
-                priorities |= 1u << (attribute[x] & 3);
-                semi |= attribute[x] & OBJ_SEMI;
-            }
+    unsigned semi = (sprites & 16) && (effect & 0x3f00);
+    unsigned priorities = sprites & 15;
+    if (!(effect & 63) || (kind > 1 && !bright) || (kind == 1 && !(effect & 0x3f00)))
+        kind = 0;
     Composition c;
     unsigned backdrop = half(g->palette) & 0x7fff, under = semi || kind == 1;
     for (unsigned x = 0; x < 240; ++x) {
@@ -346,7 +351,13 @@ void gba_draw_line(GbaBus *g)
         }
     }
     memcpy(line, c.color[0], sizeof c.color[0]);
-    if (semi || kind)
+    if (!semi && kind > 1) {
+        for (unsigned x = 0; x < 240; ++x) {
+            unsigned active = ((visible[x] & 32) != 0) & ((effect & c.from[0][x]) != 0);
+            unsigned changed = fade(line[x], kind == 2, bright);
+            line[x] = (uint16_t)(active ? changed : line[x]);
+        }
+    } else if (semi || kind)
         for (unsigned x = 0; x < 240; ++x) {
             unsigned pixel = line[x], second = (effect >> 8) & c.from[1][x];
             if ((c.from[0][x] & 16) && (attribute[x] & OBJ_SEMI) && second)

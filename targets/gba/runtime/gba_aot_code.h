@@ -41,12 +41,26 @@ GBA_INLINE int gba_cart_span(GbaBus *g, uint32_t pc, unsigned size, unsigned cou
         end = g->now + cost[seq] + (count - 1) * cost[1];
     } else {
         unsigned duty = g->cost[region][0][1];
-        if (!g->prefetch_on || g->prefetch_mgba || g->prefetch_count ||
-            g->prefetch_head != addr || g->now - g->prefetch_at >= duty) return 0;
-        end = g->prefetch_at + count * (size / 2) * duty;
+        if (g->prefetch_mgba) return 0;
+        if (!g->prefetch_on || g->prefetch_head != addr) {
+            unsigned seq = sequential && (addr & 0x1ffff);
+            end = g->now + g->cost[region][size >> 2][seq] + (count - 1) * (size / 2) * duty;
+        } else {
+            /* The FIFO cannot grow during uninterrupted fetches. Unless it
+               saturates initially or still has a lead at the end, the last
+               halfword's arrival fixes both the clock and the empty FIFO. */
+            unsigned queued = g->prefetch_count;
+            unsigned elapsed = g->now - g->prefetch_at;
+            if (elapsed >= (8 - queued) * duty) return 0;
+            unsigned needed = count * (size / 2);
+            if (needed <= queued || (needed - queued) * duty < elapsed + count) return 0;
+            end = g->prefetch_at + (needed - queued) * duty;
+        }
     }
     if ((int32_t)(end - g->next) >= 0) return 0;
     if (g->waitcnt & 0x4000) {
+        g->prefetch_on = 1;
+        g->prefetch_count = 0;
         g->prefetch_at = end;
         g->prefetch_head = addr + count * size;
     }

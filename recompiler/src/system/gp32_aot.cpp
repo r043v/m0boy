@@ -316,6 +316,70 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
     return out + local.spill(last + width) + fmt("            goto after_%08x;\n        }\n", last);
 }
 
+// A pair of guarded loads, e.g. a software timeout followed by an LCD
+// counter. Only skip whole laps whose two branches have proven outcomes.
+std::string paired_poll(const Instructions& code, uint32_t pc) {
+    uint32_t words[6], target;
+    std::string check;
+    LocalAlu local;
+    PollInputs inputs;
+    std::string body;
+    for (unsigned i = 0; i < 6; ++i) {
+        const auto at = pc + i * 4;
+        if (!code.count(at)) return {};
+        const auto word = words[i] = code.at(at);
+        auto op = armv4t_arm(word);
+        if (i % 3 == 0) {
+            if ((word & 0xfff00fff) != 0xe5900000 || op.rd >= 15 || op.rn >= 15) return {};
+            inputs.live |= 1u << op.rn;
+            local.regs[op.rd] = i ? "second" : "first";
+        } else if (i % 3 == 1) {
+            if (op.op != A4_CMP || !op.flags || op.rd != A4_NONE) return {};
+            inputs.observe(local, op);
+            body += local.emit(op, at);
+        } else {
+            if (op.op != A4_B || op.cond >= 14 || !direct_target(ARM, at, word, target) ||
+                (i == 5 && target != pc)) return {};
+            body += fmt("            bool pass%u = armv4t_pass(%u, %s);\n",
+                        i, unsigned(op.cond), local.status().c_str());
+        }
+    }
+    if (!inputs.invariant(local)) return {};
+    for (unsigned i = 0; i < 6;) {
+        const unsigned offset = (pc + 4 * i) & 31;
+        std::string data = fmt("0x%xu", words[i++]);
+        unsigned bytes = 4;
+        while (i < 6 && offset + bytes < 32) {
+            data += fmt(",0x%xu", words[i++]);
+            bytes += 4;
+        }
+        check += fmt(" && !memcmp(%s + %u, (const uint32_t[]){%s}, %u)",
+                     check.empty() ? "near.bytes" : "next_line", offset, data.c_str(), bytes);
+    }
+    std::string out = "        {\n";
+    if ((pc & 31) + 24 > 32)
+        out += fmt("        const uint8_t *next_line = near_line(cpu, 0x%xu);\n", pc+20);
+    else out += "        const uint8_t *next_line = near.bytes;\n";
+    out += "        if (near.bytes && near.effects == cpu->effects && next_line" + check + ") {\n";
+    out += fmt(R"(            uint32_t first = 0, second = 0;
+            unsigned span = poll_clocks(cpu, run, cpu->r[%u], &first);
+            unsigned other = poll_clocks(cpu, run, cpu->r[%u], &second);
+            if (span > other) span = other;
+)", unsigned(armv4t_arm(words[0]).rn), unsigned(armv4t_arm(words[3]).rn));
+    return out + body + R"(            if (span && !pass2 && pass5) {
+                uint64_t clocks = span < *run->budget ? span : *run->budget;
+                uint64_t laps = clocks / (6ull * run->cost);
+                if (laps > (run->left - 1) / 6) laps = (run->left - 1) / 6;
+                if (laps) {
+)" + local.spill(pc) + R"(                    run->left -= laps * 6;
+                    *run->budget -= (unsigned)(laps * 6 * run->cost);
+                }
+            }
+        }
+        }
+)";
+}
+
 // Lower LDR [Rn], register operations and a back edge to a native loop.
 // A write to the base would invalidate the invariant port address.
 std::string poll_loop(const Instructions& code, const std::vector<uint32_t>& addresses,
@@ -446,8 +510,11 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
                 // The fetch of the first instruction stands for the whole run.
                 const size_t n = runs && index >= run_end ? local_length(code[mode], mode, addresses, index, hot) : 0;
                 const char* fetch = near.count(address) ? "REFETCH" : "FETCH";
-                const auto poll = runs && mode == ARM && near.count(address)
+                auto poll = runs && mode == ARM && near.count(address)
                     ? poll_loop(code[mode], addresses, index, hot) : std::string{};
+                if (poll.empty() && runs && mode == ARM && near.count(address) &&
+                    (opcode & 0xfff00fff) == 0xe5900000)
+                    poll = paired_poll(code[mode], address);
                 if (!poll.empty()) {
                     out += fmt("        REFETCH(0x%08xu, 0x%xu, 4, false);\n", address, opcode) + poll;
                     out += fmt("        EXECUTE(0x%08xu, 4, arm_%x(cpu, 0x%08xu), false, jumped);\n",
