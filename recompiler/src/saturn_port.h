@@ -362,7 +362,8 @@ inline std::map<uint32_t, Block> blocks(const Image& image, const std::set<uint3
 }
 
 // Regions: blocks joined by their direct edges, in address order, up to max_region instructions.
-inline std::vector<Region> regions(size_t image, const Patches& patches, const std::map<uint32_t, Block>& all) {
+inline std::vector<Region> regions(size_t image, const Patches& patches, const std::map<uint32_t, Block>& all,
+                                   const std::set<uint32_t>& cuts) {
     std::map<uint32_t, uint32_t> parent;
     std::map<uint32_t, size_t> size;
     for (const auto& [pc, b] : all) { parent[pc] = pc; size[pc] = b.body.size() + (b.branch ? 2 : 0); }
@@ -373,7 +374,11 @@ inline std::vector<Region> regions(size_t image, const Patches& patches, const s
     std::vector<std::pair<uint32_t, std::pair<uint32_t, uint32_t>>> edges;
     for (const auto& [pc, b] : all) for (uint32_t n : b.next) if (all.count(n) && !patches.split.count(pc) && !patches.split.count(n)) edges.push_back({n > pc ? n - pc : pc - n, {pc, n}});
     std::sort(edges.begin(), edges.end());   // the short edges first: loops stay whole
+    // A region answers only while all its bytes are in memory, and games reuse the memory next to code that goes on
+    // running: nothing is merged across an address a run reported as not answered.
+    const auto across = [&](uint32_t a, uint32_t b) { const auto it = cuts.upper_bound(std::min(a, b)); return it != cuts.end() && *it <= std::max(a, b); };
     for (const auto& e : edges) {
+        if (across(e.second.first, e.second.second)) continue;
         const uint32_t a = root(e.second.first), b = root(e.second.second);
         if (a == b || size[a] + size[b] > max_region) continue;
         parent[std::max(a, b)] = std::min(a, b);
@@ -860,7 +865,7 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
         all_patches.push_back(patches_of(patches, all_images[i]));
         if (i < profile.disc.size()) forced.insert(profile.disc[i].heads.begin(), profile.disc[i].heads.end());
         all_blocks.push_back(blocks(all_images[i], leaders(all_images[i], all_patches.back(), forced)));
-        for (auto& r : regions(i, all_patches.back(), all_blocks.back())) all.push_back(std::move(r));
+        for (auto& r : regions(i, all_patches.back(), all_blocks.back(), profile.entries)) all.push_back(std::move(r));
     }
     std::stable_sort(all.begin(), all.end(), [](const Region& a, const Region& b) { return a.hits * b.size > b.hits * a.size; });
     std::ostringstream table, declared, entry_rows, bytes, range_rows;
