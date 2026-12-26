@@ -10,6 +10,7 @@
 
 #include <SDL_vulkan.h>
 #include <stdlib.h>
+#include <string.h>
 
 int saturn_present_window(SaturnPresent *p, const char *title)
 {
@@ -60,10 +61,12 @@ void saturn_present_close(SaturnPresent *p, VkInstance instance, VkDevice device
     }
 }
 
-typedef struct { uint32_t size, first; int32_t at[2], to[2]; uint32_t filtering; } Place;
+typedef struct { uint32_t size, first; int32_t at[2], to[2]; uint32_t filtering, crt, lines; } Place;
 
 int saturn_present_init(SaturnPresent *p, VkDevice device, const VkDescriptorBufferInfo pictures[2])
 {
+    const char *crt = getenv("SATURN_CRT");
+    p->crt = crt ? atoi(crt) : 0;
     const VkDescriptorSetLayoutBinding binding = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
     const VkDescriptorSetLayoutCreateInfo bindings = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &binding };
@@ -184,14 +187,17 @@ static VkPresentModeKHR choose_present_mode(VkPhysicalDevice physical, VkSurface
 {
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
     uint32_t count = 0;
-    if (!getenv("DEEPEEL_NO_PACE") ||
+    /* the display's refresh is waited for, unless SATURN_VSYNC=0 (or mailbox) or an unpaced run asks otherwise */
+    const char *sync = getenv("SATURN_VSYNC");
+    const int mailbox = sync && !strcmp(sync, "mailbox");
+    if ((sync ? strcmp(sync, "0") && !mailbox : !getenv("DEEPEEL_NO_PACE")) ||
         vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, &count, NULL) != VK_SUCCESS ||
         !count) return mode;
     VkPresentModeKHR *modes = calloc(count, sizeof *modes);
     if (!modes) return mode;
     if (vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, &count, modes) == VK_SUCCESS) {
         for (uint32_t i = 0; i < count; ++i) {
-            if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+            if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR && !mailbox) {
                 mode = modes[i];
                 break;
             }
@@ -282,6 +288,14 @@ SDL_Rect saturn_present_place(const SaturnPresent *p, uint32_t w, uint32_t h, do
     return pc_display_place((PcDisplay)p->mode, (int)p->extent.width, (int)p->extent.height, (int)w, (int)h, aspect);
 }
 
+/* The lines of the machine's picture within one enlarged by a whole factor. */
+static uint32_t picture_lines(uint32_t h)
+{
+    static const uint16_t heights[3] = {224, 240, 256};
+    for (int i = 0; i < 3; i++) if (!(h % heights[i])) return heights[i];
+    return h;
+}
+
 void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, int enlarged,
                               uint32_t w, uint32_t h, double aspect, int display_on)
 {
@@ -301,12 +315,15 @@ void saturn_present_record(SaturnPresent *p, VkCommandBuffer cmd, int enlarged,
         const int shrunk = (int)w > at.w || (int)h > at.h;
         const Place place = {
             .size = w | h << 16, .first = (uint32_t)(p->first[enlarged] / 4), .at = {at.x, at.y}, .to = {at.w, at.h},
-            .filtering = shrunk ? 1u : p->edges ? 2u : 0u };
+            .filtering = shrunk ? 1u : p->edges ? 2u : 0u, .lines = picture_lines(h) };
+        /* scan lines need two window rows a line at least, or they beat against the pixels */
+        const Place shown = { .size = place.size, .first = place.first, .at = {at.x, at.y}, .to = {at.w, at.h}, .filtering = place.filtering,
+            .crt = (uint32_t)at.h >= 2u * place.lines ? (uint32_t)p->crt : 0u, .lines = place.lines };
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, 0, 1, &p->sets[enlarged], 0, NULL);
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
-        vkCmdPushConstants(cmd, p->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof place, &place);
+        vkCmdPushConstants(cmd, p->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof shown, &shown);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     vkCmdEndRenderPass(cmd);

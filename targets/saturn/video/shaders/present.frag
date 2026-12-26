@@ -5,8 +5,9 @@
 // kernel that is long and thin on an edge, round elsewhere; it never leaves the range of the four nearest ones, so no halo
 // appears.
 layout(std430, binding = 0) readonly buffer Frame { uint pixels[]; } frame;
+// crt: 1 scan lines, 2 a shadow mask too; lines: the lines of the machine's picture
 // size: width | height << 16 of the picture; first: its first word; at, to: its place in the window; filtering: 0, 1, 2
-layout(push_constant) uniform Place { uint size; uint first; ivec2 at; ivec2 to; uint filtering; } place;
+layout(push_constant) uniform Place { uint size; uint first; ivec2 at; ivec2 to; uint filtering; uint crt; uint lines; } place;
 layout(location = 0) out vec4 color_out;
 
 ivec2 size;
@@ -75,6 +76,16 @@ void main()
         vec2 along = at - 0.5 - vec2(corner);
         result = mix(mix(pixelAt(corner), pixelAt(corner + ivec2(1, 0)), along.x),
                      mix(pixelAt(corner + ivec2(0, 1)), pixelAt(corner + ivec2(1, 1)), along.x), along.y);
+    }
+    if (place.crt != 0u) {
+        // each line is a beam, bright in its middle and dim between two; the gain gives back most of the light lost
+        float beam = sin(3.14159265 * fract(at.y * float(place.lines) / float(size.y)));
+        result *= (0.45 + 0.55 * beam * beam) * 1.25;
+        if (place.crt > 1u) {   // columns of phosphors, three window pixels wide
+            int column = int(gl_FragCoord.x) % 3;
+            result *= vec3(column == 0 ? 1.0 : 0.78, column == 1 ? 1.0 : 0.78, column == 2 ? 1.0 : 0.78) * 1.14;
+        }
+        result = min(result, vec3(1.0));
     }
     color_out = vec4(result, 1.0);
 }

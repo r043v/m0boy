@@ -28,6 +28,7 @@ typedef struct {
     int rebuild, source_valid, refresh, displayed, display_on;
     int mode;   /* PcDisplay */
     int edges;              /* SATURN_UPSCALE: enlarge along the edges */
+    int crt;                /* SATURN_CRT: 1 scan lines, 2 a shadow mask too */
 } SaturnPresent;
 
 int saturn_present_window(SaturnPresent *p, const char *title);
