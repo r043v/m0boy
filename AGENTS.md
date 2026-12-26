@@ -9,8 +9,7 @@ m0boy recompiles Game Boy ROMs into native firmwares for the Gamebuino META
   console; `--target` is the destination. See `docs/MULTI_SYSTEM.fr.md`.
 - `recompiler/src/cpu/sm83/`: SM83 decoder, independent of the GB cartridge
   parser. `recompiler/src/system/gameboy/`: GB cartridge, bank mapping and
-  analysis. Legacy `recompiler/rom.h` and `recompiler/decoder.h` are forwarding
-  includes. `recompiler/src/cpu/z80/`: Z80 disassembly, sharing encoding
+  analysis. `recompiler/rom.h` declares the GB cartridge reader. `recompiler/src/cpu/z80/`: Z80 disassembly, sharing encoding
   helpers with SM83 in `include/m0boy/cpu/encoding.h`.
   `recompiler/src/system/sg1000/`: unbanked cartridge inspection, Z80 -> C
   recompiler (`emitter.cpp`, regions as in the META backend) and project

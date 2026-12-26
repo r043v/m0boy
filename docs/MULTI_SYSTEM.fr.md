@@ -120,7 +120,7 @@ lesquelles les firmwares Game Boy s’exécutent.
   (`host/gg_host.c`). Le noyau Z80 et le recompilateur sont ceux du
   SG-1000.
 
-Les anciens includes `recompiler/rom.h` et `recompiler/decoder.h`, le namespace
+L’include `recompiler/rom.h` (lecteur de cartouche GB), le namespace
 `m0recomp` et l’exécutable `m0recomp` restent utilisables. Le nouvel exécutable
 `m0recomp` utilise exactement la même CLI. `compile.sh` traite aussi les
 `.sg` ; le frontend Node reste limité au Game Boy.
