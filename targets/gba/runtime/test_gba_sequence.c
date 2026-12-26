@@ -83,14 +83,40 @@ static int poll(unsigned wait, uint32_t port)
     CHECK(!gba_poll_cost(&g, pc, port, 4, &sample));
     g.attention = 0;
     g.next = g.now + 3 * g.cost[8][0][1];
-    CHECK(!gba_rom_run(&g, pc, 3) && g.now == start + cost);
+    CHECK(!gba_rom_run(&g, pc, 2, 3) && g.now == start + cost);
     ++g.next;
-    CHECK(gba_rom_run(&g, pc, 3) && g.now + 1 == g.next);
+    CHECK(gba_rom_run(&g, pc, 2, 3) && g.now + 1 == g.next);
+    return 0;
+}
+
+static int spans(void)
+{
+    static const uint8_t rom[64];
+    for (unsigned size = 2; size <= 4; size += 2)
+        for (unsigned seq = 0; seq <= 1; seq++)
+            for (unsigned prefetch = 0; prefetch <= 1; prefetch++) {
+                const uint32_t pc = 0x08000000;
+                CHECK(gba_init(&g, bios, sizeof bios, rom, sizeof rom));
+                gba_waitcnt(&g, prefetch << 14);
+                gba_refill_at(&g, pc, size);
+                g.sequential = seq;
+                static GbaBus reference;
+                reference = g;
+                for (unsigned i = 0; i < 5; i++) gba_fetch_at(&reference, pc + i * size, size);
+                g.next = reference.now;
+                unsigned start = g.now;
+                CHECK(!gba_rom_run(&g, pc, size, 5) && g.now == start);
+                ++g.next;
+                CHECK(gba_rom_run(&g, pc, size, 5));
+                CHECK(g.now == reference.now && g.last_fetch == reference.last_fetch);
+                CHECK(g.prefetch_at == reference.prefetch_at && g.prefetch_head == reference.prefetch_head);
+            }
     return 0;
 }
 
 int main(void)
 {
+    CHECK(!spans());
     CHECK(!transfer());
     /* WS0 first/second access pairs: 5/3, 4/3, 5/2, 4/2. */
     static const unsigned wait[] = {0, 4, 16, 20};

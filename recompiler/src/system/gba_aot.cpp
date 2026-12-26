@@ -157,10 +157,34 @@ bool thumb_local(uint32_t word, Armv4tArm& op) {
         op.amount = t.imm;
         return true;
     }
-    if (t.op != T4_AND && t.op != T4_ORR && t.op != T4_EOR && t.op != T4_BIC) return false;
-    op.op = t.op == T4_AND ? A4_AND : t.op == T4_ORR ? A4_ORR : t.op == T4_EOR ? A4_EOR : A4_BIC;
     op.rn = t.rn;
     op.rm = t.rm;
+    switch (t.op) {
+    case T4_AND: op.op = A4_AND; break;
+    case T4_ORR: op.op = A4_ORR; break;
+    case T4_EOR: op.op = A4_EOR; break;
+    case T4_BIC: op.op = A4_BIC; break;
+    case T4_MVN: op.op = A4_MVN; break;
+    case T4_NEG: op.op = A4_SUB; break; // absent Rn supplies zero
+    case T4_ADC: op.op = A4_ADC; break;
+    case T4_SBC: op.op = A4_SBC; break;
+    case T4_TST: op.op = A4_TST; op.rd = A4_NONE; break;
+    case T4_CMP_REG: op.op = A4_CMP; op.rd = A4_NONE; break;
+    case T4_CMN: op.op = A4_CMN; op.rd = A4_NONE; break;
+    case T4_ADD_HI: case T4_MOV_HI: case T4_CMP_HI:
+        if (t.rd == 15 || t.rm == 15) return false;
+        op.op = t.op == T4_ADD_HI ? A4_ADD : t.op == T4_MOV_HI ? A4_MOV : A4_CMP;
+        op.flags = t.op == T4_CMP_HI;
+        if (op.flags) op.rd = A4_NONE;
+        break;
+    case T4_ADJUST_SP: case T4_ADDRESS:
+        if (t.rn != 13) return false;
+        op.op = A4_ADD;
+        op.imm = uint32_t(t.imm);
+        op.flags = 0;
+        break;
+    default: return false;
+    }
     return true;
 }
 
@@ -235,25 +259,28 @@ std::string generate_part(const Instructions code[2], const Variants variants[2]
         for (uint32_t pc : addresses) {
             out += fmt("    case 0x%08xu:\n", pc);
             if (labels.count(pc)) out += fmt("    at_%08x:\n", pc);
-            // Emit register-only Thumb expressions together. Each original
+            // Emit register-only expressions together. Each original
             // entry stays reachable for IRQ boundaries and indirect jumps.
-            if (mode == THUMB && pc >= ROM && pc < 0x0e000000 && pc >= resume) {
-                out += thumb_poll(code[mode], pc);
+            if (pc >= ROM && pc < 0x0e000000 && pc >= resume) {
+                if (mode == THUMB) out += thumb_poll(code[mode], pc);
                 LocalAlu local;
                 std::string body;
                 uint32_t end = pc;
-                while (end - pc < 32 && inside(end) && ((end + 4) >> 24) == (pc >> 24)) {
+                while (end - pc < 32 && inside(end) && ((end + 2 * width) >> 24) == (pc >> 24)) {
+                    if (end != pc && !((end + 2 * width) & 0x1ffff)) break;
                     const auto word = code[mode].at(end);
                     Armv4tArm op;
-                    if (!thumb_local(word, op)) break;
+                    if (mode == THUMB) {
+                        if (!thumb_local(word, op)) break;
+                    } else if (!LocalAlu::decode(false, word, op) || op.rs != A4_NONE) break;
                     body += local.emit(op, end);
-                    end += 2;
+                    end += width;
                 }
-                const unsigned count = (end - pc) / 2;
+                const unsigned count = (end - pc) / width;
                 if (count >= 2 && inside(end)) {
                     resume = end;
                     labels.insert(end);
-                    out += fmt("        if (gba_rom_run(g, 0x%08xu, %u)) {\n", pc, count) + body +
+                    out += fmt("        if (gba_rom_run(g, 0x%08xu, %u, %u)) {\n", pc, width, count) + body +
                            local.spill(end) + fmt("            steps += %u; goto at_%08x;\n        }\n", count, end);
                 }
             }

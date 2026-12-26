@@ -29,20 +29,35 @@ GBA_INLINE void gba_fetch_at(GbaBus *g, uint32_t pc, unsigned size)
     gba_advance(g, cycles);
 }
 
-/* Sequential ROM reads with an empty FIFO. No transfer or internal cycle
-   intervenes, so the cartridge stays busy until the last fetch. */
-GBA_SHARED int gba_rom_run(GbaBus *g, uint32_t pc, unsigned count)
-{
-    if (g->attention || !(g->waitcnt & 0x4000) || g->prefetch_mgba ||
-        !g->prefetch_on || g->prefetch_head != pc + 4 || g->prefetch_count)
-        return 0;
-    unsigned duty = g->cost[pc >> 24][0][1];
-    if (g->now - g->prefetch_at >= duty) return 0;
-    unsigned end = g->prefetch_at + count * duty;
+/* Reserve a register-only span before the next device deadline. The emitter
+   splits at Game Pak burst boundaries. Failed reservations change no state. */
+GBA_INLINE int gba_cart_span(GbaBus *g, uint32_t pc, unsigned size, unsigned count, unsigned sequential) {
+    const uint32_t addr = pc + 2 * size;
+    const unsigned region = addr >> 24;
+    uint32_t end;
+    if (!(g->waitcnt & 0x4000)) {
+        const uint8_t *cost = g->cost[region][size >> 2];
+        unsigned seq = sequential && (addr & 0x1ffff);
+        end = g->now + cost[seq] + (count - 1) * cost[1];
+    } else {
+        unsigned duty = g->cost[region][0][1];
+        if (!g->prefetch_on || g->prefetch_mgba || g->prefetch_count ||
+            g->prefetch_head != addr || g->now - g->prefetch_at >= duty) return 0;
+        end = g->prefetch_at + count * (size / 2) * duty;
+    }
     if ((int32_t)(end - g->next) >= 0) return 0;
-    g->prefetch_at = g->now = end;
-    g->prefetch_head += 2 * count;
-    g->last_fetch = pc + 2 * (count - 1);
+    if (g->waitcnt & 0x4000) {
+        g->prefetch_at = end;
+        g->prefetch_head = addr + count * size;
+    }
+    g->now = end;
+    return 1;
+}
+
+GBA_SHARED int gba_rom_run(GbaBus *g, uint32_t pc, unsigned size, unsigned count)
+{
+    if (g->attention || !gba_cart_span(g, pc, size, count, g->sequential)) return 0;
+    g->last_fetch = pc + size * (count - 1);
     g->sequential = 1;
     return 1;
 }

@@ -282,6 +282,11 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
     for (size_t i = 0; i < n; ++i) words += fmt("%s0x%xu", i ? ", " : "", code.at(addresses[first + i]));
     auto out = fmt("        if (run_ready(cpu, run, &near, 0x%08xu, (const uint%u_t[]){", start, width * 8) + words +
                fmt("}, %zu, %zu)) {\n", n * width, n);
+    // A register-only back edge cannot change the line or raise an IRQ.
+    // Re-enter the arithmetic directly until the scheduler needs control.
+    uint32_t back;
+    const bool loop = direct_target(mode, last, code.at(last), back) && back == start;
+    if (loop) out += fmt("        repeat_%08x: ;\n", start);
     armv4t::LocalAlu local;
     for (size_t i = 0; i < n; ++i) {
         const auto pc = addresses[first + i];
@@ -292,6 +297,14 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
             const auto label = targets.find(pc);
             out += fmt("            const bool taken = armv4t_pass(%u, %s);\n", cond, local.status().c_str());
             out += local.spill(last + width);
+            if (loop) {
+                out += fmt(R"(            if (taken && run->left > %zu && (uint64_t)run->cost * %zu <= *run->budget) {
+                run->left -= %zu;
+                *run->budget -= run->cost * %zu;
+                goto repeat_%08x;
+            }
+)", n, n, n, n, start);
+            }
             out += fmt("            if (taken) {\n                cpu->r[15] = 0x%08xu;\n                goto %s;\n            }\n",
                        target, label == targets.end() ? "jumped" : label->second.c_str());
             return out + fmt("            goto after_%08x;\n        }\n", last);

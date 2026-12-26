@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <string>
+#include <stdexcept>
 #if __has_include("../../../../targets/common/runtime/armv4t_arm.h")
 #include "../../../../targets/common/runtime/armv4t_arm.h"
 #include "../../../../targets/common/runtime/armv4t_thumb.h"
@@ -17,9 +18,15 @@ inline std::string fmt(const char* format, ...) {
     char buffer[512];
     va_list args;
     va_start(args, format);
-    vsnprintf(buffer, sizeof buffer, format, args);
+    int length = vsnprintf(buffer, sizeof buffer, format, args);
     va_end(args);
-    return buffer;
+    if (length < 0) throw std::runtime_error("ARM code formatting failed");
+    if (size_t(length) < sizeof buffer) return buffer;
+    std::string full(size_t(length), '\0');
+    va_start(args, format);
+    vsnprintf(full.data(), full.size() + 1, format, args);
+    va_end(args);
+    return full;
 }
 
 inline std::string source_reg(unsigned reg, unsigned bias) {
