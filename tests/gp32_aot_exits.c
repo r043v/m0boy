@@ -1,6 +1,7 @@
 /* Exercise the generated pages of test_gp32_native.py at their exit points. */
 #include "arm920t.h"
 #include <stdio.h>
+#include <string.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
@@ -17,6 +18,12 @@ static void observe(void *context, const Arm920tAccess *event)
         ++stores;
         last_store = *event;
     }
+}
+
+static unsigned no_stable_io(const S3c2400Bus *bus, uint32_t address, uint32_t *value)
+{
+    (void)bus; (void)address; (void)value;
+    return 0;
 }
 
 int main(void)
@@ -175,5 +182,21 @@ int main(void)
             CHECK(misses == (patch && count == 4));
         }
     }
+    const uint32_t poll[] = {0xe5910000, 0xe3500000, 0x0afffffc};
+    memcpy(ram + 0x14c, poll, sizeof poll);
+    config.access = NULL;
+    arm920t_reset(&cpu, config, false);
+    cpu.r[15] = base + 0x14c;
+    cpu.r[1] = base + 0x400;
+    run.left = budget = 120;
+    run.stable_read = no_stable_io;
+    misses = 0;
+    CHECK(arm920t_aot_run(&cpu, &run) == ARM920T_INSTRUCTION);
+    CHECK(!misses && !cpu.r[0]);
+#ifdef M0_ARM_EVENT_WAIT
+    CHECK(!budget && run.left > 100);
+#else
+    CHECK(budget == 1 && run.left == 1);
+#endif
     return 0;
 }

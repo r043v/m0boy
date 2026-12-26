@@ -368,11 +368,19 @@ std::string paired_poll(const Instructions& code, uint32_t pc) {
 )", unsigned(armv4t_arm(words[0]).rn), unsigned(armv4t_arm(words[3]).rn));
     return out + body + R"(            if (span && !pass2 && pass5) {
                 uint64_t clocks = span < *run->budget ? span : *run->budget;
+#ifdef M0_ARM_EVENT_WAIT
+                uint64_t laps = clocks >= 6ull * run->cost;
+#else
                 uint64_t laps = clocks / (6ull * run->cost);
+#endif
                 if (laps > (run->left - 1) / 6) laps = (run->left - 1) / 6;
                 if (laps) {
 )" + local.spill(pc) + R"(                    run->left -= laps * 6;
+#ifdef M0_ARM_EVENT_WAIT
+                    *run->budget -= (unsigned)clocks;
+#else
                     *run->budget -= (unsigned)(laps * 6 * run->cost);
+#endif
                 }
             }
         }
@@ -382,7 +390,7 @@ std::string paired_poll(const Instructions& code, uint32_t pc) {
 
 // Lower LDR [Rn], register operations and a back edge to a native loop.
 // A write to the base would invalidate the invariant port address.
-std::string poll_loop(const Instructions& code, const std::vector<uint32_t>& addresses,
+std::string poll_loop(WaitReport& waits, const Instructions& code, const std::vector<uint32_t>& addresses,
                       size_t first, const std::set<uint32_t>* hot) {
     const auto pc = addresses[first], word = code.at(pc);
     if ((word & 0xfff00fff) != 0xe5900000) return {};
@@ -402,14 +410,19 @@ std::string poll_loop(const Instructions& code, const std::vector<uint32_t>& add
             const auto branch = armv4t_arm(opcode);
             if (target != pc || branch.op != A4_B || branch.cond >= 14) break;
             const unsigned n = unsigned(i - first + 1);
+            waits.sites[{ARM, at}] = inputs.invariant(local) ? "stable" : "iterated";
             std::string skip;
             if (inputs.invariant(local))
                 skip = fmt(R"(                // The last load may precede the edge by just one clock.
+#ifdef M0_ARM_EVENT_WAIT
+                *run->budget -= span < *run->budget ? span : *run->budget;
+#else
                 uint64_t extra = (span - 1) / cost;
                 if (extra > *run->budget / cost) extra = *run->budget / cost;
                 if (extra > (run->left - 1) / %u) extra = (run->left - 1) / %u;
                 run->left -= extra * %u;
                 *run->budget -= (unsigned)(extra * cost);
+#endif
                 goto near_%08x;
 )", n, n, n, pc);
             return fmt(R"(
@@ -439,7 +452,7 @@ std::string poll_loop(const Instructions& code, const std::vector<uint32_t>& add
     return {};
 }
 
-std::string generate_part(const Instructions code[2], const PageList& pages, bool compact,
+std::string generate_part(WaitReport& waits, const Instructions code[2], const PageList& pages, bool compact,
                           const std::set<uint32_t>* hot) {
     std::string out;
     // One function per distinct opcode, shared by all of its addresses.
@@ -511,10 +524,13 @@ std::string generate_part(const Instructions code[2], const PageList& pages, boo
                 const size_t n = runs && index >= run_end ? local_length(code[mode], mode, addresses, index, hot) : 0;
                 const char* fetch = near.count(address) ? "REFETCH" : "FETCH";
                 auto poll = runs && mode == ARM && near.count(address)
-                    ? poll_loop(code[mode], addresses, index, hot) : std::string{};
+                    ? poll_loop(waits, code[mode], addresses, index, hot) : std::string{};
                 if (poll.empty() && runs && mode == ARM && near.count(address) &&
                     (opcode & 0xfff00fff) == 0xe5900000)
+                {
                     poll = paired_poll(code[mode], address);
+                    if (!poll.empty()) waits.sites[{ARM, address + 20}] = "paired";
+                }
                 if (!poll.empty()) {
                     out += fmt("        REFETCH(0x%08xu, 0x%xu, 4, false);\n", address, opcode) + poll;
                     out += fmt("        EXECUTE(0x%08xu, 4, arm_%x(cpu, 0x%08xu), false, jumped);\n",
@@ -578,6 +594,7 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
                 else ++it;
     }
 
+    WaitReport waits;
     Owners owner;
     const std::vector<PageList> parts = split_regions(program.code, owner);
     const fs::path path(output);
@@ -587,13 +604,14 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
         std::ofstream out(fmt("%s.part%03zu.c", stem.c_str(), index), std::ios::binary);
         if (!out) { error = "cannot write the parts of " + output; return false; }
         out << part_header(static_cast<unsigned>(index), options.count, selective)
-            << generate_part(program.code, parts[index], options.compact, selective ? &hot : nullptr);
+            << generate_part(waits, program.code, parts[index], options.compact, selective ? &hot : nullptr);
         out.close();
         if (!out) { error = "cannot finish the parts of " + output; return false; }
     }
 
     std::ofstream out(output, std::ios::binary);
     if (!out) { error = "cannot write " + output; return false; }
+    out << waits.render(program.code);
     if (options.compact) out << kFOLDED;
     out << kHEADER << map_macros(program) << kMISSES;
     if (options.count) out << kCOUNTS;

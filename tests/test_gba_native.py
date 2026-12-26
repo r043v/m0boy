@@ -150,6 +150,26 @@ def main():
         lines = code.read_text().splitlines()
         assert any(re.match("fb0000", line) for line in lines), "no code met in RAM"
 
+        # Enable prefetch and switch to Thumb. Wait for VCOUNT to leave
+        # line zero, then spin at a separate, unclassified back edge.
+        poll = work / "poll.gba"
+        poll.write_bytes(cartridge()[:0xc0] + struct.pack("<6I6HI",
+            0xe59f000c, 0xe3a01901, 0xe1c010b0, 0xe28f0005, 0xe12fff10, 0x04000204,
+            0x4a02, 0x8810, 0x2800, 0xd0fc, 0xe7fe, 0x46c0, 0x04000006))
+        coverage = work / "poll.code"
+        wanted = run(work / "interpreted/build/m0_gba", poll, "--frames", "2", "--code", coverage)
+        program = project("poll", "--coverage", coverage, rom=poll)
+        report = (work / "poll/aot/game.c").read_text()
+        assert "ARM_WAIT thumb 080000de -> 080000da stable" in report
+        assert "ARM_WAIT thumb 080000e0 -> 080000e0 unclassified" in report
+        assert run(program, poll, "--frames", "2").splitlines()[0] == wanted.strip()
+        run("cmake", "-S", work / "poll", "-B", program.parent, "-DCMAKE_C_FLAGS=-DM0_ARM_EVENT_WAIT")
+        run("cmake", "--build", program.parent, "--parallel", "2")
+        event = run(program, poll, "--frames", "2").splitlines()[0]
+        before, after = wanted.split(), event.split()
+        assert int(after[1].split("=")[1]) < int(before[1].split("=")[1]), (event, wanted)
+        assert after[:1] + after[2:] == before[:1] + before[2:], (event, wanted)
+
         def native(kind, *maps):
             options = [item for path in maps for item in ("--coverage", path)]
             state, counts = run(project(kind, *options), rom, *frames).splitlines()

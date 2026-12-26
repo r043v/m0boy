@@ -83,6 +83,26 @@ inline bool direct_target(int mode, uint32_t pc, uint32_t opcode, uint32_t& targ
     return true;
 }
 
+// Key by branch, since several back edges can share a loop header.
+struct WaitReport {
+    std::map<std::pair<int, uint32_t>, const char*> sites;
+
+    std::string render(const Instructions code[2]) const {
+        std::string text;
+        for (int mode : {ARM, THUMB}) {
+            for (const auto& [pc, word] : code[mode]) {
+                uint32_t target;
+                if (!direct_target(mode, pc, word, target) || target > pc ||
+                    (mode == ARM && armv4t_arm(word).op == A4_BL)) continue;
+                auto it = sites.find({mode, pc});
+                text += fmt("/* ARM_WAIT %s %08x -> %08x %s */\n", kMode[mode], pc, target,
+                            it == sites.end() ? "unclassified" : it->second);
+            }
+        }
+        return text;
+    }
+};
+
 // Keep the page table for dynamic entries. Merge pages linked by branches or
 // fallthrough into bounded regions, independently for each instruction set.
 using Owners = std::map<PageKey, PageKey>;

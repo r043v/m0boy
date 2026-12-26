@@ -248,6 +248,14 @@ static inline bool run_ready(const Arm920t *cpu, Arm920tAot *run, const Near *ne
 static inline unsigned poll_clocks(Arm920t *cpu, Arm920tAot *run, uint32_t va, uint32_t *value)
 {
     if (!run->stable_read || (va & 3) || cpu->write_count || (cpu->control & 128)) return 0;
+    // With translation disabled, direct SDRAM loads never populate read_pages.
+    const S3c2400Bus *bus = cpu->config.bus;
+    if (!(cpu->control & 1) && va - S3C2400_SDRAM_BASE < S3C2400_BANK_SIZE &&
+        (size_t)(va - S3C2400_SDRAM_BASE) + 4 <= bus->ram_size && bus->ram &&
+        !M0_OBSERVER(cpu->config.access) && !M0_OBSERVER(bus->hooks.access)) {
+        *value = gp32_load(GP32_RAM(bus->ram, va - S3C2400_SDRAM_BASE), 4);
+        return UINT32_MAX;
+    }
     uint32_t mva = modified_address(cpu, va);
     const Arm920tReadPage *page = &cpu->read_pages[1][read_slot(1, mva)];
     if (page->page != (mva & ~0x3ffu) ||
@@ -261,7 +269,6 @@ static inline unsigned poll_clocks(Arm920t *cpu, Arm920tAot *run, uint32_t va, u
         return UINT32_MAX;
     }
     uint32_t pa = page->physical | (mva & 0x3ffu);
-    const S3c2400Bus *bus = cpu->config.bus;
     uint32_t offset = pa - S3C2400_SDRAM_BASE;
     if (offset < S3C2400_BANK_SIZE && (size_t)offset + 4 <= bus->ram_size && bus->ram) {
         *value = gp32_load(GP32_RAM(bus->ram, offset), 4);

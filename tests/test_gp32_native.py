@@ -86,6 +86,7 @@ def application():
     words.extend(lo | hi << 16 for lo, hi in zip(thumb[::2], thumb[1::2]))
     # Independent run for budget, flag forwarding and changed opcode exits.
     words.extend([0x300120ff, 0x38012800])  # MOVS, ADDS, CMP, SUBS
+    words.extend([0xE5910000, 0xE3500000, 0x0AFFFFFC])  # Poll a zero SDRAM word at 14c.
     size = 0x1C + 4 * len(words)
     head = [jump(0xEA000000, 0, 0x1C), BASE] + [BASE + size] * 5
     return struct.pack("<%dI" % (7 + len(words)), *head, *words)
@@ -154,7 +155,8 @@ def main():
                         "0000004c 00000024 static arm\n0000007c 00000008 natural thumb\n00000086 00000006 natural thumb\n"
                         "0000008c 00000014 natural arm\n000000a4 00000010 natural arm\n"
                         "000000b6 00000002 natural thumb\n000000b8 00000004 natural arm\n"
-                        "000000bc 00000064 natural thumb\n00000124 0000001e natural thumb\n00000144 00000008 natural thumb\n")
+                        "000000bc 00000064 natural thumb\n00000124 0000001e natural thumb\n00000144 00000008 natural thumb\n"
+                        "0000014c 0000000c natural arm\n")
         project = work / "project"
         out = run(m0recomp, work / "app.fxe", "--target", "desktop", "--coverage", code, "-o", project,
                   "--meta-dir", source / "targets/meta")
@@ -162,10 +164,13 @@ def main():
         # Compile the C++ generator's pages directly from the exported tree.
         runtime = project / "gp32/runtime"
         exits = work / "exits"
-        run(*shlex.split(os.environ.get("CC") or "cc"), "-std=c11", "-DM0_GP32_PC_TOOLS=0",
-            "-DM0_GP32_AOT", "-I", runtime, source / "tests/gp32_aot_exits.c",
-            *sorted((project / "aot").glob("app_aot*.c")), runtime / "s3c2400_bus.c", "-o", exits)
-        run(exits)
+        report = (project / "aot/app_aot.c").read_text()
+        assert "ARM_WAIT arm 0c000154 -> 0c00014c stable" in report
+        for flags in ([], ["-DM0_ARM_EVENT_WAIT"]):
+            run(*shlex.split(os.environ.get("CC") or "cc"), "-std=c11", "-DM0_GP32_PC_TOOLS=0",
+                "-DM0_GP32_AOT", *flags, "-I", runtime, source / "tests/gp32_aot_exits.c",
+                *sorted((project / "aot").glob("app_aot*.c")), runtime / "s3c2400_bus.c", "-o", exits)
+            run(exits)
         plain = work / "desktop"
         run(m0recomp, work / "app.fxe", "--target", "desktop", "-o", plain,
             "--meta-dir", source / "targets/meta")
