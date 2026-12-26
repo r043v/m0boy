@@ -1,2 +1,3 @@
-* text=auto eol=lf
-*.bat text eol=crlf
+# LF everywhere, CRLF only for Windows batch files.
+*      text=auto eol=lf
+*.bat  text      eol=crlf

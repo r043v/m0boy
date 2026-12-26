@@ -8,7 +8,7 @@ target_link_libraries(m0boy_rom_storage PUBLIC m0boy_common ZLIB::ZLIB)
 set_target_properties(m0boy_rom_storage PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # No Nintendo header or mapper dependency in the CPU decoder.
-add_library(m0boy_cpu_sm83 STATIC src/cpu/sm83/decoder.cpp)
+add_library(m0boy_cpu_sm83 STATIC src/cpu/sm83/sm83.cpp)
 target_link_libraries(m0boy_cpu_sm83 PUBLIC m0boy_common)
 set_target_properties(m0boy_cpu_sm83 PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(m0boy_cpu_z80 STATIC src/cpu/z80/decoder.cpp)
@@ -30,7 +30,7 @@ add_library(m0boy_frontends STATIC
     src/system/saturn/cartridge.cpp
     src/system/neogeo/generator.cpp
     src/cpu/m68k/emitter.cpp
-    src/system/gameboy/cartridge.cpp
+    src/system/gameboy/rom.cpp
     src/system/gameboy/frontend.cpp
     src/system/sg1000/cartridge.cpp
     src/system/pico8/cartridge.cpp
@@ -53,7 +53,6 @@ set_target_properties(m0boy_frontends PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # Game Boy emitter and the console front ends.
 add_library(m0recomp_core STATIC
     src/code_scan.cpp
-    src/system/gameboy/decode_bank.cpp
     src/system/console_project.cpp
     src/system/gp32_aot.cpp
     src/system/gba_aot.cpp
@@ -73,20 +72,14 @@ add_library(m0recomp_core STATIC
     src/codegen/register_ir.cpp
     src/codegen/meta_emitter.cpp
     src/codegen/deepeel_png.cpp
-    src/target_info.cpp
-)
-
+    src/target_info.cpp) # m0recomp_core sources end
 target_link_libraries(m0recomp_core PUBLIC m0boy_frontends m0boy_cpu_sm83 m0boy_cpu_z80 m0boy_z80_runtime m0boy_rom_storage)
 # the front ends write their projects through console_project.cpp: a cycle between static libraries, which CMake repeats at link
 target_link_libraries(m0boy_frontends PRIVATE m0recomp_core)
 
-target_include_directories(m0recomp_core
-    PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
+target_include_directories(m0recomp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
         # the SM83 cycle table shared with the runtime (gbl_cycles.h)
-        ${CMAKE_CURRENT_SOURCE_DIR}/../targets/meta/runtime
-)
-
+        ${CMAKE_CURRENT_SOURCE_DIR}/../targets/meta/runtime)
 # Versions of the two consoles of the META edition, one file each: the META's
 # in targets/meta/VERSION (the one source for the repository and the release
 # archive), the Pokitto's in targets/consoles/pokitto/VERSION.  The meta
@@ -117,11 +110,7 @@ target_compile_definitions(m0recomp_core PRIVATE
     M0RECOMP_AKA_VERSION="${M0RECOMP_AKA_VERSION}"
 )
 
-# Enable position-independent code for shared library support
-set_target_properties(m0recomp_core PROPERTIES
-    POSITION_INDEPENDENT_CODE ON
-)
-
+set_property(TARGET m0recomp_core PROPERTY POSITION_INDEPENDENT_CODE ON) # also linked into shared libraries
 # m0recomp is the system-neutral entry point; it is also
 # compile.sh, the Node frontend and existing generated-project tests.
 # libm0recomp: the whole command line as m0recomp_main() (include/m0boy/m0recomp.h)
@@ -157,8 +146,7 @@ target_compile_definitions(m0recomp_lib PRIVATE
     M0RECOMP_ESPBOY_VERSION="${M0RECOMP_ESPBOY_VERSION}"
     M0RECOMP_PC_VERSION="${M0RECOMP_PC_VERSION}"
     M0RECOMP_ODROID_VERSION="${M0RECOMP_ODROID_VERSION}"
-    M0RECOMP_AKA_VERSION="${M0RECOMP_AKA_VERSION}"
-)
+    M0RECOMP_AKA_VERSION="${M0RECOMP_AKA_VERSION}")
 
 # m0boy/build.h: ROM + coverage -> project -> binary and archives
 find_package(ZLIB REQUIRED)

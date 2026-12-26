@@ -1,6 +1,6 @@
 #include "m0boy/cpu/m6502/decoder.h"
 #include "m0boy/cpu/z80/decoder.h"
-#include "recompiler/cpu/sm83/decoder.h"
+#include "recompiler/cpu/sm83/sm83.h"
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -21,7 +21,6 @@ int main() {
     try {
         Reader memory;
         z80::Decoder z(memory);
-        m0recomp::Decoder gb(memory);
         auto check = [&](std::vector<uint8_t> bytes, const char* mnemonic,
                          size_t length, unsigned cycles, unsigned taken = 0) {
             memory.bytes = std::move(bytes);
@@ -48,7 +47,7 @@ int main() {
         check({0xd9}, "EXX", 1, 4);
         check({0xcb, 0x46}, "BIT 0,(HL)", 2, 12);
         check({0xcb, 0x36}, "SLL (HL)", 2, 15);
-        require(gb.decode(0, 0).type == m0recomp::InstructionType::SWAP_HL,
+        require(m0recomp::sm83::decode(memory, 0, 0).disassemble() == "SWAP (HL)",
                 "Z80 SLL semantics leaked into SM83 SWAP");
         check({0xed, 0x4b, 0x34, 0x12}, "LD BC,($1234)", 4, 20);
         check({0xed, 0x44}, "NEG", 2, 8);
@@ -82,9 +81,12 @@ int main() {
                     fields.p == fields.y / 2 && fields.q == fields.y % 2,
                     "Shared opcode decomposition changed");
             memory.bytes = {0xcb, static_cast<uint8_t>(opcode)};
-            const auto sm83 = gb.decode(0, 0);
-            require(static_cast<unsigned>(sm83.reg8_dst) == fields.z &&
-                    sm83.bit_index == fields.y, "SM83 CB operands differ from common encoding");
+            const auto sm83 = m0recomp::sm83::decode(memory, 0, 0);
+            const std::string operands = sm83.disassemble();
+            const std::string reg = register_names8[fields.z];
+            require(operands.ends_with(reg) &&
+                    (fields.x == 0 || operands.find(std::to_string(fields.y) + ',') != operands.npos),
+                    "SM83 CB operands differ from common encoding");
             for (const auto prefix : {0, 0xcb, 0xed, 0xdd, 0xfd}) {
                 memory.bytes = prefix ? std::vector<uint8_t>{static_cast<uint8_t>(prefix), static_cast<uint8_t>(opcode), 0, 0, 0}
                                       : std::vector<uint8_t>{static_cast<uint8_t>(opcode), 0, 0, 0};
@@ -96,12 +98,12 @@ int main() {
         }
         for (unsigned code = 0; code < 8; ++code) {
             memory.bytes = {static_cast<uint8_t>(0x06 | code << 3), 0x42};
-            auto sm83 = gb.decode(0, 0);
+            auto sm83 = m0recomp::sm83::decode(memory, 0, 0);
             auto zx = z.decode(0);
             require(sm83.disassemble() == zx.mnemonic && sm83.length == zx.length,
                     "Common LD r,n disassembly differs");
-            if (code != 6) require(static_cast<unsigned>(sm83.reg8_dst) == code,
-                                  "Register encoding differs");
+            require(sm83.disassemble().starts_with(std::string("LD ") + register_names8[code]),
+                    "Register encoding differs");
             require(zx.cycles == (code == 6 ? 10u : 7u) &&
                     sm83.cycles == (code == 6 ? 12u : 8u), "CPU timings incorrectly shared");
         }

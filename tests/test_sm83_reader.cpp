@@ -1,5 +1,5 @@
 // This target links only the CPU library: no GB cartridge parser or mapper.
-#include "recompiler/cpu/sm83/decoder.h"
+#include "recompiler/cpu/sm83/sm83.h"
 #include <array>
 #include <iostream>
 
@@ -13,18 +13,15 @@ struct Reader : m0boy::ByteReader {
 
 int main() {
     Reader memory;
-    m0recomp::Decoder decoder(memory);
-    auto load = decoder.decode(0, 7);
-    auto bit = decoder.decode(2, 7);
-    auto branch = decoder.decode(4, 7);
-    auto other_bank = decoder.decode(0, 0);
-    if (load.type != m0recomp::InstructionType::LD_R_N || load.imm8 != 0x42 ||
-        load.length != 2 || load.cycles != 8 ||
-        bit.type != m0recomp::InstructionType::BIT_N_R || bit.bit_index != 7 ||
-        bit.reg8_dst != m0recomp::Reg8::A ||
-        branch.type != m0recomp::InstructionType::JR_CC_N || branch.offset != -6 ||
-        branch.cycles != 8 || branch.cycles_branch != 12 ||
-        other_bank.type != m0recomp::InstructionType::NOP) {
+    using m0recomp::sm83::decode;
+    const auto load = decode(memory, 0, 7);
+    const auto bit = decode(memory, 2, 7);
+    const auto branch = decode(memory, 4, 7);
+    const auto other_bank = decode(memory, 0, 0);
+    if (load.disassemble() != "LD A,$42" || load.length != 2 || load.cycles != 8 ||
+        bit.disassemble() != "BIT 7,A" || bit.length != 2 ||
+        branch.disassemble() != "JR NZ,-6" || branch.cycles != 8 || branch.cycles_taken != 12 ||
+        other_bank.disassemble() != "NOP") {
         std::cerr << "SM83 byte-reader decoding mismatch\n";
         return 1;
     }

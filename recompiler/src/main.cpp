@@ -9,11 +9,21 @@ extern "C" {
 #include "m0boy/console_project.h"
 #include "m0boy/gp32_aot.h"
 #include "system/gba/generator.h"
-/**
- * @file main.cpp
- * @brief m0recomp's command line: one ROM, one generated project
- */
-
+// m0recomp command line: one ROM in, one generated project out.
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <iterator>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+#include "cli.h"
+#include "recompiler/rom.h"
 #include "m0boy/rom_external.h"
 #include "m0boy/system.h"
 #include "m0boy/m0plus_generator.h"
@@ -35,171 +45,29 @@ extern "C" {
 #include "m0boy/cpu/m0plus/decoder.h"
 #include "m0boy/cpu/m6502/decoder.h"
 #include "m0boy/cpu/z80/decoder.h"
-#include "recompiler/rom.h"
-#include "recompiler/decoder.h"
 #include "recompiler/codegen/meta_emitter.h"
-
-#include <iostream>
-#include <iomanip>
-#include <string>
-#include <cctype>
-#include <cstdlib>
-#include <fstream>
-#include <sstream>
-#include <vector>
-#include <set>
-#include <algorithm>
-#include <filesystem>
-
-namespace fs = std::filesystem;
-
-#ifndef M0RECOMP_VERSION
-#define M0RECOMP_VERSION "0.0.0"
-#endif
-#ifndef M0RECOMP_META_VERSION
-#define M0RECOMP_META_VERSION "0.0.0"
-#endif
-#ifndef M0RECOMP_ESPBOY_VERSION
-#define M0RECOMP_ESPBOY_VERSION "0.1.0"
-#endif
-#ifndef M0RECOMP_POKITTO_VERSION
-#define M0RECOMP_POKITTO_VERSION "0.0.0"
-#endif
-#ifndef M0RECOMP_PC_VERSION
-#define M0RECOMP_PC_VERSION "0.1.0"
-#endif
-#ifndef M0RECOMP_ODROID_VERSION
-#define M0RECOMP_ODROID_VERSION "0.1.0"
-#endif
-#ifndef M0RECOMP_AKA_VERSION
-#define M0RECOMP_AKA_VERSION "0.1.0"
-#endif
-
-void print_banner() {
-    std::cout << "m0recomp " << M0RECOMP_VERSION << "\n\n";
-}
-
-void print_usage(const char* program) {
-    std::cout << "Usage: " << program << " <rom> [options]\n\n";
-    std::cout << "Options:\n";
-    std::cout << "  -o, --output <dir>    Output directory (default: <rom>_output)\n";
-    std::cout << "  --output-prefix <id>  Stable generated target/file prefix\n";
-    std::cout << "  --sd-name <NAME>      META/Pokitto: 8.3 base of the game's files on the SD card\n"
-                 "                        (NAME.BIN, NAME.GB/.GG/.SMS, NAME.SAV, NAME.STA)\n";
-    std::cout << "  -d, --disasm          Disassemble only (don't generate code)\n";
-    std::cout << "  --limit <n>           Limit --disasm to n instructions\n";
-    std::cout << "  --system auto|gameboy|sg1000|gg|sms|pico8|msx|nes|pce|vectrex|megadrive|snes|ngp|ws|gp32|gba|saturn|meta|pokitto  Source console (default auto; raw firmware needs explicit system)\n";
-    std::cout << "  --cpu sm83|z80|6502|huc6280|6809|m68k|m0plus|arm920t  Check the CPU required by the source console\n";
-    std::cout << "  --list-systems       List source consoles, CPUs and available pipelines\n";
-    std::cout << "  --list-targets       List destination consoles and their hardware facts\n";
-    std::cout << "  --info               Inspect a cartridge without generating code\n";
-    std::cout << "  --target <t>          Destination (Game Boy default: pc; other sources: desktop)\n";
-    std::cout << "  --target meta         Emit a compact gbl project for the Gamebuino META\n";
-    std::cout << "                        (coverage-driven; see targets/meta/README.md)\n";
-    std::cout << "  --target espboy       ESP8266, 128x128 LCD, no SD, 4 MiB flash (1 MiB firmware, ROM above 256 KiB beside it)\n";
-    std::cout << "  --target pokitto      Same gbl project for the Pokitto (bare-metal Makefile build;\n";
-    std::cout << "                        every --meta-* option applies)\n";
-    std::cout << "  --target pc           PC: the same firmware as a SDL2 window (SD card as a file image)\n";
-    std::cout << "  --target odroid       ODROID-GO (ESP32, ILI9341 320x240, SD, 4 MiB PSRAM)\n";
-    std::cout << "  --target aka          Gamebuino AKA (ESP32-S3, 320x240, SD, 8 MiB PSRAM)\n";
-    std::cout << "  --coverage <file>     coverage profile (repeatable); Saturn: deepeel --sh2-coverage\n";
-    std::cout << "  --ram-code <file>     deepeel's executed-RAM-code variants (Game Boy WRAM/HRAM): compiled\n"
-                 "                        and entered only while the RAM holds the recorded bytes\n";
-    std::cout << "  --rtcode <file>       deepeel's runtime-code archive (rtcode v1: `pc bytes hits\n"
-                 "                        rom_index producer`): executed RAM-code runs, converted to the\n"
-                 "                        same variants (--ram-code's format, without the bridge script)\n";
-    std::cout << "  --coverage-map <file> deepeel's memory map (.map): every code range seeds the\n"
-                 "                        SG-1000/GG/SMS/MSX walk (computed dispatch into a\n"
-                 "                        switched bank is compiled, not interpreted)\n";
-    std::cout << "  --meta-compiler <gcc|clang>  Firmware compiler (default gcc)\n";
-    std::cout << "  --meta-thumb          Experimental register-IR / Thumb-1 code generation\n";
-    std::cout << "  --meta-precise        Poll interrupts before every instruction (differential tests)\n";
-    std::cout << "  --cgb                 Game Boy: CGB colour mode (12 KiB VRAM + 16 KiB WRAM, pc target\n"
-                 "                        only); CGB-only ROMs need it, DMG ROMs ignore it\n";
-    std::cout << "  --meta-sync-cycles <n>  SG-1000/GG/SMS: also poll once n T-states ran since the last poll (default 40, 0: loop heads only)\n";
-    std::cout << "  --nes-interp          NES, Vectrex: no recompiled code, the interpreter only (alias --interp)\n";
-    std::cout << "  --coverage-only       NES/PCE: compile only the supplied CPU contexts\n";
-    std::cout << "  --frame-hz <n>        NES: the build's display rate (60 default; the option menu switches 50/60 at run time)\n";
-    std::cout << "  --rom-external        PC projects (all systems): do not embed the ROM; the executable loads it at run time (--rom FILE or next to it)\n";
-    std::cout << "  --meta-all-entries    Every compiled instruction becomes a dispatch entry: a covered pc\n"
-                 "                        reached mid-region (interrupt unwind, mismatched return) runs\n"
-                 "                        compiled instead of falling back to the interpreter\n";
-    std::cout << "  --bios <file>         Vectrex: the system ROM (4 or 8 KiB) a META firmware embeds\n";
-    std::cout << "  --full-boot           Vectrex: keep the BIOS intro\n";
-    std::cout << "  --meta-bytes-per-instruction <n>  Flash estimate per compiled instruction (default 20)\n";
-    std::cout << "  --meta-fill-bytes <n>  Game Gear/SMS: spend n more bytes of flash on ROM sectors (code unchanged)\n";
-    std::cout << "  --rom-plan <file>      Game Gear/SMS: SD reads saved per ROM block, from the simulated card cache\n";
-    std::cout << "  --meta-code-budget <bytes>        Flash for generated code (default: 240 KiB - runtime - ROM)\n";
-    std::cout << "  --meta-stream auto|on|off         Read the ROM from the SD card (auto: ROMs of 256 KiB or more)\n";
-    std::cout << "  --rom-profile <file>              ROM data reads recorded by the host (--rom-profile-out)\n";
-    std::cout << "  --meta-rom-resident-kib <n>       Streamed ROM kept in flash (default: up to half the free flash)\n";
-    std::cout << "  --meta-pack                       Streamed ROM LZSS-compressed in flash instead of the SD card\n";
-    std::cout << "  --meta-dir <dir>      gbl target templates (normally auto-detected)\n";
-    std::cout << "  --comments            Include the disassembly comments (default: off, they\n"
-                 "                        more than double the size of the generated C)\n";
-    std::cout << "  --bank <n>            --disasm: the bank to list\n";
-    std::cout << "  --no-scan             Disable speculative code seeding (enabled by default)\n";
-    std::cout << "  --no-infer-data       Disable the static code/data sweep (enabled by default)\n";
-    std::cout << "  --version             Print the GB Recompiled version\n";
-    std::cout << "  --meta-version        Print the Gamebuino META edition version (stamped into firmwares)\n";
-    std::cout << "  --espboy-version      Print the ESPboy edition version\n";
-    std::cout << "  --pokitto-version     Print the Pokitto edition version (stamped into firmwares)\n";
-    std::cout << "  -h, --help            Show this help\n";
-}
-
-std::string sanitize_prefix(const std::string& name) {
-    std::string result = name;
-    for (char& c : result) {
-        if (!isalnum(c) && c != '_') {
-            c = '_';
-        }
-    }
-    if (!result.empty() && isdigit(result[0])) {
-        result = "_" + result;
-    }
-    return result;
-}
-
-static bool write_text_file(const fs::path& path, const std::string& content) {
-    if (!path.parent_path().empty()) {
-        std::error_code ec;
-        fs::create_directories(path.parent_path(), ec);
-        if (ec) {
-            return false;
-        }
-    }
-    std::ofstream out(path);
-    if (!out) {
-        return false;
-    }
-    out << content;
-    return static_cast<bool>(out);
-}
-
+namespace fs = std::filesystem; // every path below
+/* The gbl templates: --meta-dir, the environment, beside the executable or the
+ * working directory, the build's checkout, else the library's embedded copy. */
 static fs::path resolve_meta_dir(const char* argv0, const fs::path& explicit_dir) {
-    std::vector<fs::path> candidates;
-    if (!explicit_dir.empty()) candidates.push_back(explicit_dir);
-    if (const char* env = std::getenv("M0RECOMP_META_DIR")) {
-        if (*env) candidates.emplace_back(env);
-    }
-    std::error_code error;
-    const fs::path executable = fs::absolute(argv0, error);
-    if (!error) {
-        candidates.push_back(executable.parent_path() / "targets" / "meta");
-        candidates.push_back(executable.parent_path().parent_path().parent_path() / "targets" / "meta");
-    }
-    candidates.push_back(fs::current_path() / "targets" / "meta");
+    const char* environment = std::getenv("M0RECOMP_META_DIR");
+    std::error_code ec;
+    const fs::path program = fs::absolute(argv0, ec).parent_path();
+    const fs::path relative = fs::path("targets") / "meta";
+    for (const fs::path& dir : {explicit_dir, fs::path(environment ? environment : ""),
+                                program.empty() ? fs::path() : program / relative,
+                                program.empty() ? fs::path() : program.parent_path().parent_path() / relative,
+                                fs::current_path() / relative,
 #ifdef M0RECOMP_DEFAULT_META_DIR
-    candidates.emplace_back(M0RECOMP_DEFAULT_META_DIR);
+                                fs::path(M0RECOMP_DEFAULT_META_DIR)
+#else
+                                fs::path()
 #endif
-    for (const fs::path& candidate : candidates) {
-        error.clear();
-        if (fs::is_regular_file(candidate / "runtime" / "gbl.h", error) &&
-            fs::is_regular_file(candidate / "platform" / "gb_main.cpp", error)) {
-            return fs::weakly_canonical(candidate, error);
-        }
+         }) {
+        if (!dir.empty() && fs::is_regular_file(dir / "runtime" / "gbl.h", ec) &&
+            fs::is_regular_file(dir / "platform" / "gb_main.cpp", ec))
+            return fs::weakly_canonical(dir, ec);
     }
-    // no checkout around: the copy the library carries
     const fs::path carried = m0boy::embedded_targets_dir();
     return carried.empty() ? fs::path() : carried / "meta";
 }
@@ -413,8 +281,7 @@ static int run_meta_target(const char* argv0, const std::string& rom_path,
     m0recomp::MetaTargetStats stats;
     std::string error;
     if (!m0recomp::generate_meta_project(*rom, options, stats, error)) {
-        std::cerr << "Error: " << error << "\n";
-        return 1;
+        return fail(error);
     }
     if (coverage_paths.empty()) {
         std::cout << "No --coverage profile: the project runs everything in the gbl interpreter.\n"
@@ -527,49 +394,29 @@ int m0recomp_main(int argc, char* argv[]) {
 }
 
 static int m0recomp_run(int argc, char* argv[]) {
-    // Parse command line
-    if (argc < 2) {
-        print_banner();
-        print_usage(argv[0]);
-        return 1;
+    if (argc < 2) return std::cout << "m0recomp " << M0RECOMP_VERSION << "\n\n", usage_error(argv[0]);
+    if (argc == 2) {
+        const std::pair<const char*, const char*> versions[] = {
+            {"--version", M0RECOMP_VERSION},
+            {"--meta-version", M0RECOMP_META_VERSION},
+            {"--espboy-version", M0RECOMP_ESPBOY_VERSION},
+            {"--pokitto-version", M0RECOMP_POKITTO_VERSION},
+            {"--pc-version", M0RECOMP_PC_VERSION},
+            {"--odroid-version", M0RECOMP_ODROID_VERSION},
+            {"--aka-version", M0RECOMP_AKA_VERSION},
+        };
+        for (const auto& [option, version] : versions) {
+            if (std::string(argv[1]) != option) continue;
+            std::cout << version << "\n";
+            return 0;
+        }
     }
-    if (argc == 2 && std::string(argv[1]) == "--version") {
-        std::cout << M0RECOMP_VERSION << "\n";
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--meta-version") {
-        std::cout << M0RECOMP_META_VERSION << "\n";
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--espboy-version") {
-        std::cout << M0RECOMP_ESPBOY_VERSION << "\n";
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--pokitto-version") {
-        std::cout << M0RECOMP_POKITTO_VERSION << "\n";
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--pc-version") {
-        std::cout << M0RECOMP_PC_VERSION << "\n";
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--odroid-version") {
-        std::cout << M0RECOMP_ODROID_VERSION << "\n";
-        return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--aka-version") {
-        std::cout << M0RECOMP_AKA_VERSION << "\n";
-        return 0;
-    }
-    std::string rom_path;
-    std::string output_dir;
-    std::string output_prefix;
-    bool disasm_only = false;
-    size_t limit_instructions = 0;
+    std::string rom_path, output_dir, output_prefix; // what to read, where to write
+    bool disasm_only = false, aggressive_scan = true;
+    size_t limit_instructions = 0; // --limit, --disasm only
+    int specific_bank = -1;        // --bank
     bool emit_comments = false;
-    bool aggressive_scan = true;
     bool infer_data_zones = true;
-    int specific_bank = -1;
     std::string system_name = "auto";
     std::optional<m0boy::CpuId> requested_cpu;
     bool list_systems = false;
@@ -601,48 +448,29 @@ static int m0recomp_run(int argc, char* argv[]) {
     fs::path meta_dir;
     std::string msx_mapper_name;
     bool msx_pack = false;
-    
-    for (int i = 1; i < argc; i++) {
-        std::string arg = argv[i];
-        
-        if (arg == "-h" || arg == "--help") {
-            print_usage(argv[0]);
-            return 0;
-        } else if (arg == "-o" || arg == "--output") {
-            if (i + 1 < argc) {
-                output_dir = argv[++i];
-                g_project_dir = output_dir;
-            }
-        } else if (arg == "--sd-name") {
-            if (i + 1 < argc) {
-                g_sd_name = argv[++i];
-            }
-        } else if (arg == "--output-prefix") {
-            if (i + 1 < argc) {
-                output_prefix = argv[++i];
-            }
-        } else if (arg == "-d" || arg == "--disasm") {
-            disasm_only = true;
-        } else if (arg == "--limit") {
-            if (i + 1 < argc) {
-                limit_instructions = std::stoul(argv[++i]);
-            }
-        } else if (arg == "--comments") {
-            emit_comments = true;
-        } else if (arg == "--bank") {
-            if (i + 1 < argc) {
-                specific_bank = std::stoi(argv[++i]);
-            }
-        } else if (arg == "--no-scan") {
-            aggressive_scan = false;
-        } else if (arg == "--no-infer-data") {
-            infer_data_zones = false;
+    for (int at = 1; at < argc; ++at) { // options and the ROM, in any order
+        const std::string arg = argv[at];
+        const bool valued = at + 1 < argc; // a trailing option without its value is ignored
+
+        if (arg == "-h" || arg == "--help") return print_usage(argv[0]), 0;
+        /* options taking a value, then plain switches */
+        else if (valued && (arg == "-o" || arg == "--output")) g_project_dir = output_dir = argv[++at];
+        else if (valued && arg == "--sd-name") g_sd_name = argv[++at];
+        else if (valued && arg == "--output-prefix") output_prefix = argv[++at];
+        else if (valued && arg == "--limit") limit_instructions = std::stoul(argv[++at]);
+        else if (valued && arg == "--bank") specific_bank = std::stoi(argv[++at]);
+        else if (arg == "-o" || arg == "--output" || arg == "--sd-name" || arg == "--output-prefix" ||
+                 arg == "--limit" || arg == "--bank") continue; // trailing option without its value
+        else if (arg == "-d" || arg == "--disasm") { disasm_only = true; }
+        else if (arg == "--comments") { emit_comments = true; }
+        else if (arg == "--no-scan") { aggressive_scan = false; }
+        else if (arg == "--no-infer-data") { infer_data_zones = false;
         } else if (arg == "--system" || arg == "--cpu") {
-            if (i + 1 >= argc) {
+            if (at + 1 >= argc) {
                 std::cerr << "Error: " << arg << " requires a value\n";
                 return 1;
             }
-            const std::string value = argv[++i];
+            const std::string value = argv[++at];
             if (arg == "--system") {
                 if (value != "auto" && !m0boy::parse_system(value)) {
                     std::cerr << "Error: unknown --system '" << value << "'\n";
@@ -663,37 +491,37 @@ static int m0recomp_run(int argc, char* argv[]) {
         } else if (arg == "--info") {
             info_only = true;
         } else if (arg == "--target") {
-            if (i + 1 < argc) {
-                target = argv[++i];
+            if (at + 1 < argc) {
+                target = argv[++at];
             }
         } else if (arg == "--scout") {
             scout_build = true;   // Saturn: the explorer's binary
         } else if (arg == "--coverage") {
-            if (i + 1 < argc) {
-                coverage_paths.emplace_back(argv[++i]);
+            if (at + 1 < argc) {
+                coverage_paths.emplace_back(argv[++at]);
             }
         } else if (arg == "--coverage-map") {
-            if (i + 1 < argc) {
-                coverage_map = argv[++i];
+            if (at + 1 < argc) {
+                coverage_map = argv[++at];
             }
         } else if (arg == "--ram-code") {
-            if (i + 1 < argc) {
-                g_ram_code.emplace_back(argv[++i]);
+            if (at + 1 < argc) {
+                g_ram_code.emplace_back(argv[++at]);
             }
         } else if (arg == "--rtcode") {
-            if (i + 1 < argc) {
-                g_rtcode.emplace_back(argv[++i]);
+            if (at + 1 < argc) {
+                g_rtcode.emplace_back(argv[++at]);
             }
         } else if (arg == "--ram-image") {
-            if (i + 1 < argc) {
-                ram_image = argv[++i];
+            if (at + 1 < argc) {
+                ram_image = argv[++at];
             }
         } else if (arg == "--meta-compiler") {
-            if (i + 1 >= argc) {
+            if (at + 1 >= argc) {
                 std::cerr << "Error: --meta-compiler requires gcc or clang\n";
                 return 1;
             }
-            meta_compiler = argv[++i];
+            meta_compiler = argv[++at];
             if (meta_compiler != "gcc" && meta_compiler != "clang") {
                 std::cerr << "Error: --meta-compiler requires gcc or clang\n";
                 return 1;
@@ -711,8 +539,8 @@ static int m0recomp_run(int argc, char* argv[]) {
         } else if (arg == "--pce-sweep") {
             static_analysis_removed(arg);
         } else if (arg == "--frame-hz") {
-            if (i + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
-            nes_frame_hz = std::strtoul(argv[++i], nullptr, 10);
+            if (at + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
+            nes_frame_hz = std::strtoul(argv[++at], nullptr, 10);
             if (nes_frame_hz < 25 || nes_frame_hz > 120) {
                 std::cerr << "Error: --frame-hz needs a rate of 25 to 120\n";
                 return 1;
@@ -733,57 +561,55 @@ static int m0recomp_run(int argc, char* argv[]) {
         } else if (arg == "--meta-all-entries") {
             meta_all_entries = true;
         } else if (arg == "--bios") {
-            if (i + 1 >= argc) {
+            if (at + 1 >= argc) {
                 std::cerr << "Error: --bios requires a file\n";
                 return 1;
             }
-            g_vectrex_bios = argv[++i];
+            g_vectrex_bios = argv[++at];
         } else if (arg == "--full-boot") {
             g_vectrex_full_boot = true;
         } else if (arg == "--meta-static") {
             static_analysis_removed(arg);
         } else if (arg == "--meta-bytes-per-instruction") {
-            if (i + 1 < argc) {
-                meta_bpi = std::stoul(argv[++i]);
+            if (at + 1 < argc) {
+                meta_bpi = std::stoul(argv[++at]);
                 meta_bpi_set = true;
             }
         } else if (arg == "--meta-fill-bytes") {
-            if (i + 1 < argc) meta_fill = std::stoul(argv[++i]);
+            if (at + 1 < argc) meta_fill = std::stoul(argv[++at]);
         } else if (arg == "--rom-plan") {
-            if (i + 1 < argc) g_rom_plan = rom_plan = argv[++i];
+            if (at + 1 < argc) g_rom_plan = rom_plan = argv[++at];
         } else if (arg == "--meta-pack") {
             g_meta_pack = true;
         } else if (arg == "--meta-stream") {
-            if (i + 1 < argc) {
-                const std::string v = argv[++i];
+            if (at + 1 < argc) {
+                const std::string v = argv[++at];
                 g_meta_stream = v == "on" ? 1 : v == "off" ? 0 : -1;
             }
         } else if (arg == "--rom-profile") {
-            if (i + 1 < argc) g_rom_profiles.emplace_back(argv[++i]);
+            if (at + 1 < argc) g_rom_profiles.emplace_back(argv[++at]);
         } else if (arg == "--meta-rom-resident-kib") {
-            if (i + 1 < argc) g_meta_resident = std::stoul(argv[++i]) * 1024u;
+            if (at + 1 < argc) g_meta_resident = std::stoul(argv[++at]) * 1024u;
         } else if (arg == "--meta-code-budget") {
-            if (i + 1 < argc) {
-                g_meta_code_budget = std::stoul(argv[++i]);
+            if (at + 1 < argc) {
+                g_meta_code_budget = std::stoul(argv[++at]);
             }
         } else if (arg == "--meta-sync-cycles") {
-            if (i + 1 < argc) g_meta_sync_cycles = std::stol(argv[++i]);
+            if (at + 1 < argc) g_meta_sync_cycles = std::stol(argv[++at]);
         } else if (arg == "--msx-pack") {
             msx_pack = true;
         } else if (arg == "--msx-mapper") {
-            if (i + 1 < argc) msx_mapper_name = argv[++i];
+            if (at + 1 < argc) msx_mapper_name = argv[++at];
         } else if (arg == "--meta-dir") {
-            if (i + 1 < argc) {
-                meta_dir = argv[++i];
+            if (at + 1 < argc) {
+                meta_dir = argv[++at];
             }
-        } else if (arg[0] != '-') {
-            rom_path = arg;
-        } else {
-            std::cerr << "Unknown option: " << arg << "\n";
-            return 1;
-        }
-    }
-    
+        } else if (!arg.starts_with('-')) {
+            rom_path = arg; // the last one wins
+        } else
+            return std::cerr << "Unknown option: " << arg << "\n", 1;
+    } // every argument consumed
+
     if (list_systems) {
         for (const auto& system : m0boy::systems()) {
             std::cout << system.name << " cpu=" << m0boy::cpu_descriptor(system.cpu).name
@@ -814,11 +640,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         }
         return 0;
     }
-    if (rom_path.empty()) {
-        std::cerr << "Error: No ROM file specified\n";
-        print_usage(argv[0]);
-        return 1;
-    }
+    if (rom_path.empty()) return fail("No ROM file specified"), usage_error(argv[0]);
     // Resolve the source before invoking any Game Boy parser or emitter.
     // Unknown extensions and directory batches keep the historical GB default.
     const auto system_id = system_name == "auto"
@@ -845,8 +667,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::string error;
         const auto cartridge = source.inspect(rom_path, error);
         if (!cartridge) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "system=" << source.name
                   << "\ncpu=" << m0boy::cpu_descriptor(source.cpu).name
@@ -874,8 +695,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::string error;
         if (!m0boy::neogeo::generate(resolve_meta_dir(argv[0], meta_dir).parent_path(), rom_path,
                                      coverage_paths.front(), output, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "Neo Geo project: " << output << "\n";
         g_project_dir = output;
@@ -892,8 +712,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         }
         std::string error;
         if (!source.inspect(rom_path, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         const fs::path output = output_dir.empty()
             ? fs::path("output") / (fs::path(rom_path).stem().string() + "_saturn") : fs::path(output_dir);
@@ -1172,8 +991,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         if (!source.inspect(rom_path, error) ||
             !m0boy::gba::generate(resolve_meta_dir(argv[0], meta_dir).parent_path(), rom_path, maps, output,
                                   target == "pc", error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "GBA " << (maps.empty() ? "interpreted" : "native") << " project: " << output << "\n";
         g_project_dir = output;
@@ -1190,8 +1008,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         }
         std::string error;
         if (!source.inspect(rom_path, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         const fs::path output = output_dir.empty()
             ? fs::path("output") / (fs::path(rom_path).stem().string() + "_gp32_" + target) : fs::path(output_dir);
@@ -1203,8 +1020,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             }
             if (!write_gp32_native_project(project, rom_path, coverage_paths.front(), output,
                                            target == "pc", error)) {
-                std::cerr << "Error: " << error << "\n";
-                return 1;
+                return fail(error);
             }
             std::cout << "GP32 native project: " << output << "\n";
             return 0;
@@ -1232,8 +1048,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     if (source.cpu == m0boy::CpuId::m0plus) {
         std::string error;
         if (!source.inspect(rom_path, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         if (disasm_only) {
             if (specific_bank > 0) {
@@ -1268,8 +1083,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             : fs::path(output_dir);
         const fs::path runtime = resolve_meta_dir(argv[0], meta_dir).parent_path() / "m0plus/runtime";
         if (!m0boy::m0plus::generate(rom_path, source.id, output, error, runtime, coverage_paths, aka)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << (aka ? "AKA" : "PC") << " firmware project written to " << output.string() << "\n";
         return 0;
@@ -1282,8 +1096,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::string error;
         auto cartridge = m0boy::sg1000::Cartridge::load(rom_path, error);
         if (!cartridge) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         m0boy::cpu::z80::Decoder decoder(*cartridge);
         size_t offset = 0, count = 0;
@@ -1403,8 +1216,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.rom_external = megadrive_rom_external;
         std::string error;
         if (!m0boy::megadrive::generate(rom_path, options, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         const bool native = [&] {
             std::ifstream status(options.output / "native-status.txt");
@@ -1440,8 +1252,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.sd_name = g_sd_name;
         std::string error;
         if (!m0boy::pico8::generate(rom_path, options, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "Generated PICO-8 project for " << target << ": " << options.output << "\n";
         return 0;
@@ -1500,8 +1311,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::string error;
         m0boy::sg1000::GenerateStats stats;
         if (!m0boy::sg1000::generate(rom_path, options, stats, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "Generated " << system_label << " project for " << target << ": " << options.output << "\n"
                   << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played, "
@@ -1549,8 +1359,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::string error;
         m0boy::nes::GenerateStats stats;
         if (!m0boy::nes::generate(rom_path, options, stats, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "Generated NES project for " << target << ": " << options.output << "\n";
         if (nes_interp)
@@ -1592,8 +1401,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::string error;
         m0boy::vectrex::GenerateStats stats;
         if (!m0boy::vectrex::generate(rom_path, options, stats, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "Generated Vectrex project for " << target << ": " << options.output << "\n";
         if (nes_interp)
@@ -1637,8 +1445,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::string error;
         m0boy::pce::GenerateStats stats;
         if (!m0boy::pce::generate(rom_path, options, stats, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "Generated PC Engine project for " << target << ": " << options.output << "\n";
         if (nes_interp)
@@ -1680,8 +1487,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::string error;
         m0boy::ngp::GenerateStats stats;
         if (!m0boy::ngp::generate(rom_path, options, stats, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "Generated Neo Geo Pocket project for " << target << ": " << options.output << "\n"
                   << "  mode:               " << (options.interpret ? "interpreter (--interp)"
@@ -1715,8 +1521,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::string error;
         m0boy::wonderswan::GenerateStats stats;
         if (!m0boy::wonderswan::generate(rom_path, options, stats, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "Generated WonderSwan project for " << target << ": " << options.output << "\n"
                   << "  mode:               interpreter (V30MZ)\n";
@@ -1755,8 +1560,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         std::string error;
         m0boy::snes::GenerateStats stats;
         if (!m0boy::snes::generate(rom_path, options, stats, error)) {
-            std::cerr << "Error: " << error << "\n";
-            return 1;
+            return fail(error);
         }
         std::cout << "Generated SNES project for " << target << ": " << options.output << "\n";
         if (nes_interp)
@@ -1777,36 +1581,5 @@ static int m0recomp_run(int argc, char* argv[]) {
                                *m0boy::parse_target(target), meta_thumb, meta_compiler, meta_sweep,
                                g_rtcode, meta_all_entries);
     }
-
-    // Load ROM
-    std::cout << "Loading ROM: " << rom_path << "\n";
-    
-    auto rom_opt = m0recomp::ROM::load(rom_path);
-    if (!rom_opt) {
-        std::cerr << "Error: Failed to load ROM\n";
-        return 1;
-    }
-    
-    auto& rom = *rom_opt;
-    
-    if (!rom.is_valid()) {
-        std::cerr << "Error: " << rom.error() << "\n";
-        return 1;
-    }
-    
-    // Print ROM info
-    m0recomp::print_rom_info(rom);
-
-    std::cout << "\nDisassembly:\n";
-    std::cout << "============\n";
-    
-    m0recomp::BankId bank = (specific_bank >= 0)
-        ? static_cast<m0recomp::BankId>(specific_bank)
-        : 0;
-    auto instructions = m0recomp::decode_bank(rom, bank);
-    
-    for (const auto& instr : instructions) {
-        std::cout << instr.disassemble() << "\n";
-    }
-    return 0;
-}
+    return list_game_boy(rom_path, specific_bank, limit_instructions);
+} // m0recomp_main

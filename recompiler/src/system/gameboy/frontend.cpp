@@ -1,5 +1,5 @@
 #include "m0boy/system.h"
-#include "recompiler/system/gameboy/cartridge.h"
+#include "recompiler/rom.h"
 
 namespace m0boy::gameboy {
 std::optional<CartridgeInfo> inspect(const std::filesystem::path& path,
@@ -16,6 +16,6 @@ std::optional<CartridgeInfo> inspect(const std::filesystem::path& path,
     }
     const auto& header = rom->header();
     return CartridgeInfo{SystemId::gameboy, header.title, rom->size(),
-                         header.ram_size_bytes, m0recomp::mbc_type_name(header.mbc_type)};
+                         header.ram_size_bytes, header.type().name};
 }
 } // namespace m0boy::gameboy

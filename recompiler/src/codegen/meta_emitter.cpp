@@ -23,7 +23,7 @@
 #include "m0boy/rom_external.h"
 #include "m0boy/rom_storage.h"
 #include "m0boy/sweep.h"
-#include "recompiler/decoder.h"
+#include "recompiler/cpu/sm83/sm83.h"
 #include "recompiler/codegen/register_ir.h"
 #include "recompiler/codegen/deepeel_png.h"
 
@@ -637,12 +637,11 @@ bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
             if (c < chunk_weight_.size()) chunk_weight_[c] += it->second * in.len;
         }
     }
-    Decoder dec(rom_);
     for (size_t i = 0; i < all.size(); i++) {
         if (!keep[i]) continue;
         Ins& in = all[i];
         if (!played.count(key(in.bank, in.addr))) stats.speculative_kept++;
-        if (opt_.emit_comments && !is_ram_bank(in.bank)) in.text = dec.decode(in.addr, in.bank).disassemble();
+        if (opt_.emit_comments && !is_ram_bank(in.bank)) in.text = sm83::decode(rom_, in.addr, in.bank).disassemble();
         index_[key(in.bank, in.addr)] = ins_.size();
         ins_.push_back(std::move(in));
     }
@@ -2424,21 +2423,10 @@ std::string Generator::espboy_state_config(size_t eram, bool battery) const {
 
 std::string Generator::emit_config(std::string& error) const {
     const ROMHeader& h = rom_.header();
-    int mbc = -1;
-    switch (h.mbc_type) {
-    case MBCType::NONE: case MBCType::ROM_RAM: case MBCType::ROM_RAM_BATTERY: mbc = 0; break;
-    case MBCType::MBC1: case MBCType::MBC1_RAM: case MBCType::MBC1_RAM_BATTERY: mbc = 1; break;
-    case MBCType::MBC2: case MBCType::MBC2_BATTERY: mbc = 2; break;
-    case MBCType::MBC3: case MBCType::MBC3_RAM: case MBCType::MBC3_RAM_BATTERY:
-    case MBCType::MBC3_TIMER_BATTERY: case MBCType::MBC3_TIMER_RAM_BATTERY: mbc = 3; break;
-    case MBCType::MBC5: case MBCType::MBC5_RAM: case MBCType::MBC5_RAM_BATTERY:
-    case MBCType::MBC5_RUMBLE: case MBCType::MBC5_RUMBLE_RAM:
-    case MBCType::MBC5_RUMBLE_RAM_BATTERY: mbc = 5; break;
-    default: break;
-    }
+    const int mbc = h.type().mbc;
     if (mbc < 0) {
         error = std::string("unsupported cartridge type for the gbl runtime: ") +
-                mbc_type_name(h.mbc_type);
+                h.type().name;
         return {};
     }
     if (h.is_cgb_only) {
@@ -2460,7 +2448,7 @@ std::string Generator::emit_config(std::string& error) const {
     /* MBC3 timer carts keep their clock (GBL_RTC): the counter lives in the
      * 512-byte sector after the cartridge RAM in the .SAV.  The ESPboy has
      * no RTC. */
-    const bool rtc = mbc_has_rtc(h.mbc_type) && !opt_.espboy;
+    const bool rtc = h.type().rtc && !opt_.espboy;
     const bool save_file = (battery && eram) || eram > 2048 || rtc;
     const uint32_t save_bytes = save_file ? uint32_t(eram) + (rtc ? 512u : 0u) : 0;
     unsigned banks = rom_.bank_count();

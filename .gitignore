@@ -11,8 +11,8 @@
 !/roms/gb/README.txt
 /profiles/*
 !/profiles/.gitkeep
-*.gb
-*.gbc
+*.[gG][bB]
+*.[gG][bB][cC]
 *.bin
 *.elf
 node_modules/

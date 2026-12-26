@@ -1,7 +1,7 @@
 # m0boy: m0recomp (the recompiler) and the Cortex-M0+ targets, Gamebuino
 # META and Pokitto.  `cmake -G Ninja -B build . && ninja -C build` gives
 # build/bin/m0recomp, which compile.sh uses.
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.20...3.31) # oldest supported ... newest policies
 include("${CMAKE_CURRENT_SOURCE_DIR}/targets/meta/host/prefer_compiler.cmake")
 m0boy_select_host_compiler(C CXX)
 # The version (targets/meta/VERSION) is stamped into every firmware
@@ -9,16 +9,15 @@ m0boy_select_host_compiler(C CXX)
 # another version.
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/targets/meta/VERSION" M0RECOMP_META_VERSION_FILE LIMIT_COUNT 1)
 project(m0boy VERSION ${M0RECOMP_META_VERSION_FILE} LANGUAGES C CXX)
-
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_C_STANDARD 11)
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE Release)
-endif()
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-
+# Language levels: C runtimes, C++ tools
+set(CMAKE_C_STANDARD 11) # runtimes
+set(CMAKE_CXX_STANDARD 20) # tools and host players
+set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release) # optimised unless asked otherwise
+endif() # default build type
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin") # m0recomp, m0boy, tests
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib") # static libraries
 # Link-time optimisation of every host binary (m0recomp, the hosts/players,
 # the runtimes, and the deepeel tree built in-tree by recompiler/) when the
 # toolchain supports it, and optional PGO.  The firmware targets are not
@@ -35,7 +34,7 @@ if(NOT TARGET m0boy_saturn_runtime)   # an embedding project may bring a patched
     add_subdirectory(targets/saturn/runtime)
 endif()
 add_subdirectory(targets/neogeo/runtime)
-add_subdirectory(recompiler)
+add_subdirectory(recompiler) # m0recomp: decoders, front ends, emitters
 add_library(m0boy_z80_runtime STATIC targets/sg1000/runtime/z80.c)
 target_include_directories(m0boy_z80_runtime PUBLIC targets/sg1000/runtime)
 target_link_libraries(m0boy_neogeo_runtime PUBLIC m0boy_z80_runtime)
@@ -79,7 +78,6 @@ if(TARGET SDL2::SDL2)
     add_executable(ws_play targets/wonderswan/host/ws_play.c)
     target_link_libraries(ws_play PRIVATE m0boy_ws_runtime SDL2::SDL2)
 endif()
-
 add_library(m0boy_m0plus_runtime STATIC targets/m0plus/runtime/m0_cpu.c
     targets/m0plus/runtime/m0_machine.c)
 target_include_directories(m0boy_m0plus_runtime PUBLIC targets/m0plus/runtime)
@@ -135,8 +133,8 @@ endif()
 
 
 option(BUILD_TESTS "Build the META and Pokitto target tests" OFF)
-if(BUILD_TESTS)
-    enable_testing()
+if(BUILD_TESTS) # ctest entries below
+    enable_testing() # registers the add_test() calls
     add_executable(dos_x86_test targets/dos/tests/dos_x86_test.c)
     target_link_libraries(dos_x86_test PRIVATE m0boy_dos_runtime)
     add_test(NAME dos_x86_test COMMAND dos_x86_test)
@@ -626,11 +624,9 @@ set(GBL_CONSOLES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/consoles")
 set(GBL_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/common")
     file(GLOB GBL_META_RUNTIME_SOURCES "${GBL_META_DIR}/runtime/gbl_*.c")
     include_directories("${PROJECT_SOURCE_DIR}/targets/common/runtime") # m0_cache.h, shared with the Game Gear
-
     add_executable(test_meta_ppu_reference "${GBL_META_DIR}/tests/ppu_reference.c" ${GBL_META_RUNTIME_SOURCES})
     target_include_directories(test_meta_ppu_reference PRIVATE "${GBL_META_DIR}/runtime" "${GBL_META_DIR}/tests/config")
     add_test(NAME meta_ppu_matches_per_pixel_reference COMMAND test_meta_ppu_reference)
-
     add_executable(test_meta_ppu_reference_pal32 "${GBL_META_DIR}/tests/ppu_reference.c" ${GBL_META_RUNTIME_SOURCES})
     target_include_directories(test_meta_ppu_reference_pal32 PRIVATE "${GBL_META_DIR}/runtime" "${GBL_META_DIR}/tests/config")
     target_compile_definitions(test_meta_ppu_reference_pal32 PRIVATE GBL_PPU_PAL32=1 GBL_PPU_BATCH=1)

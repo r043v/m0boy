@@ -1,12 +1,9 @@
 # Working on m0boy
-
 m0boy recompiles Game Boy ROMs into native firmwares for the Gamebuino META
 (SAMD21) and the Pokitto (LPC11U68). Start with `README.md`, then
 `targets/meta/README.md` (technical notes) and `docs/META_STATUS_2026-09-30.md`
 (state, evidence labels, open items).
-
 ## Layout
-
 - `recompiler/include/m0boy/`, `recompiler/src/system.cpp`: source CPU/system
   registry and console-independent byte reader. `--system` is the source
   console; `--target` is the destination. See `docs/MULTI_SYSTEM.fr.md`.
@@ -80,17 +77,11 @@ m0boy recompiles Game Boy ROMs into native firmwares for the Gamebuino META
   (`.cov` for regeneration, `.mmio`, `.hot`). Against gm0 (Lapinou) the image
   and the DAC value sequence match; cycles differ slightly (no NVM wait model).
 - `tools/gb-emu/`: gamebuino-emulator fork used for profiling runs.
-
 ## Build and test
-
-Always use CMake with Ninja.
-
-```bash
-cmake -G Ninja -B build . -DBUILD_TESTS=ON
-ninja -C build
-ctest --test-dir build --output-on-failure
-```
-
+CMake, Ninja generator only; configure with the tests, build, then run them:
+~~~sh
+cmake -S . -B build -G Ninja -DBUILD_TESTS=ON && cmake --build build && ctest --test-dir build --output-on-failure
+~~~
 `meta_pokitto_target` also links the Pokitto firmware when
 `arm-none-eabi-gcc` is available (PATH or PlatformIO's toolchain).
 
