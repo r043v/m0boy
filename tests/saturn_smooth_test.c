@@ -84,6 +84,20 @@ int main(void)
     scroll(10, 20, 15, 3); scroll(2046, 4, 1, 3); scroll(4, 2046, 1, 3); scroll(0, 1000, 1000, 3);
     scroll(10, 20, 20, 1);                          /* it moves every frame */
     rotation(0x03aa0000, 0x03ac0000, 0x03ab0000); rotation(0, 0x01000000, 0x01000000);
+    {   /* Gouraud: a face seen again gets the colours half way, each component on its own; a new one keeps its own */
+        static Smooth g;
+        uint32_t face[1][SATURN_VDP1_SHAPE_WORDS];
+        smooth_open(&g);
+        for (unsigned frame = 0; frame < 2; frame++) {
+            quad(face[0], 7, 10 + (int)frame * 2, 10, 16);
+            face[0][4] = 4u << 16;
+            face[0][8] = face[0][9] = frame ? (31u | 10u << 5 | 0u << 10) * 0x10001u : (1u | 20u << 5 | 31u << 10) * 0x10001u;
+            smooth_begin(&g, frame & 1);
+            smooth_shapes(&g, face, 1);
+            const uint32_t wanted = frame ? (16u | 15u << 5 | 15u << 10) * 0x10001u : (1u | 20u << 5 | 31u << 10) * 0x10001u;
+            if (face[0][8] != wanted || face[0][9] != wanted) { printf("gouraud, frame %u: %08x instead of %08x\n", frame, face[0][8], wanted); wrong++; }
+        }
+    }
     printf("%u wrong\n", wrong);
     return wrong != 0;
 }

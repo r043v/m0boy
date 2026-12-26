@@ -20,6 +20,7 @@ typedef struct {
     uint32_t key;
     uint8_t corners;
     SmoothPoint at[4], move[4];                     /* its corners, and what they moved since the frame before */
+    uint16_t shade[4];                              /* the Gouraud colour of each corner, 5 bits a component */
 } SmoothShape;
 typedef struct {
     unsigned count;
@@ -156,6 +157,7 @@ static inline void smooth_shapes(Smooth *m, uint32_t (*list)[SATURN_VDP1_SHAPE_W
         SmoothShape s = { .corners = w[5] >> 16 == SATURN_VDP1_LINE ? 2 : 4 };
         s.key = smooth_hash(w[4] ^ smooth_hash(w[5] ^ smooth_hash(w[6] ^ smooth_hash(w[7]))));
         for (unsigned c = 0; c < s.corners; c++) s.at[c] = (SmoothPoint){ (int16_t)w[c], (int16_t)(w[c] >> 16) };
+        for (unsigned c = 0; c < 4; c++) s.shade[c] = (uint16_t)(w[8 + c / 2] >> (c & 1) * 16);
         now->next[now->count] = now->first[s.key % SMOOTH_SLOTS];
         now->first[s.key % SMOOTH_SLOTS] = (int)now->count;
         now->shapes[now->count++] = s;
@@ -178,6 +180,12 @@ static inline void smooth_shapes(Smooth *m, uint32_t (*list)[SATURN_VDP1_SHAPE_W
         if (best < 0 || !smooth_same(s, b)) continue;
         m->found++;
         before->taken[best] = 1;
+        if ((list[i - start][4] >> 16 & 7u) == 4u) {    /* Gouraud: the shades half way too, component by component */
+            uint32_t *w = list[i - start];
+            w[8] = w[9] = 0;
+            for (unsigned c = 0; c < 4; c++)
+                w[8 + c / 2] |= (uint32_t)((s->shade[c] & b->shade[c]) + (((s->shade[c] ^ b->shade[c]) & 0x7bde) >> 1)) << (c & 1) * 16;
+        }
         for (unsigned c = 0; c < s->corners; c++) {
             s->move[c].x = (int16_t)(s->at[c].x - b->at[c].x);
             s->move[c].y = (int16_t)(s->at[c].y - b->at[c].y);
