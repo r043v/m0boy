@@ -181,7 +181,7 @@ static void v1w_command(const Saturn *s, const V1 *v, uint32_t addr)
         v1w_sent(item);
     }
     V1Item *item = v1w_item(V1W_COMMAND, sizeof *item);
-    item->a = addr; item->b = v->eos;
+    item->a = addr; item->b = v->eos | v->lace;
     v1w.mark[buffer] = v1w_sent(item);
 }
 
@@ -242,7 +242,7 @@ static void *v1w_run(void *unused)
                 break;
             case V1W_FLUSH: v1w.device->flush(v1w.device->user); break;
             case V1W_STATE: v = *(const V1 *)(item + 1); break;
-            case V1W_COMMAND: v.eos = item->b; v1_command(&v, item->a); break;
+            case V1W_COMMAND: v.eos = item->b & 0x10u; v.lace = item->b & 0x0cu; v1_command(&v, item->a); break;
             case V1W_ERASE: { const V1Erase *e = (const V1Erase *)item;
                 if (v1w.device) {
                     const unsigned x0 = ((e->ewlr >> 9) & 0x3fu) << 3, x1 = ((e->ewrr >> 9) & 0x7fu) << 3, y0 = e->ewlr & 0x1ffu, y1 = e->ewrr & 0x1ffu;
