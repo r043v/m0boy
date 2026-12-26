@@ -208,11 +208,31 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc)
             auto out = fmt(R"(        {
             uint32_t sample;
             unsigned cost = gba_poll_cost(g, 0x%08xu, cpu->r[%u] + %uu, %u, &sample);
-            while (cost && (int32_t)(g->now + cost - g->next) < 0) {
 )", pc, unsigned(load.rn), unsigned(load.imm), n);
-            out += body + fmt("            if (!armv4t_pass(%u, %s)) break;\n", unsigned(t.cond), local.status().c_str());
             const bool stable = inputs.invariant(local);
             waits.sites[{THUMB, at}] = stable ? "stable" : "iterated";
+            if (!stable) out += R"(#ifdef M0_ARM_PORT_CLOCK
+            // The sample and fetch cost are stable until the event. Keep the
+            // register dependency between laps and charge only taken branches.
+            unsigned trips = 0;
+            unsigned limit = cost && (int32_t)(g->now + cost - g->next) < 0
+                ? (g->next - g->now - 1u) / cost : 0u;
+            for (; trips < limit; ++trips) {
+#else
+)";
+            out += "            while (cost && (int32_t)(g->now + cost - g->next) < 0) {\n";
+            if (!stable) out += "#endif\n";
+            out += body + fmt("            if (!armv4t_pass(%u, %s)) break;\n", unsigned(t.cond), local.status().c_str());
+            out += local.spill(pc);
+            if (!stable) out += R"(#ifdef M0_ARM_PORT_CLOCK
+            }
+            if (trips) {
+                g->now += cost * trips;
+#else
+                unsigned trips = 1u;
+                g->now += cost;
+#endif
+)";
             const char* advance = stable ? R"(
 #ifdef M0_ARM_EVENT_WAIT
             // Preserve the fetch phase of the iteration that crosses the event.
@@ -222,8 +242,8 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc)
             unsigned trips = (g->next - g->now - 1u) / cost;
             g->now += cost * trips;
 #endif
-)" : "            unsigned trips = 1u;\n            g->now += cost;\n";
-            return out + local.spill(pc) + fmt(R"(            g->last_fetch = 0x%08xu;
+)" : "";
+            return out + fmt(R"(            g->last_fetch = 0x%08xu;
             g->next_fetch = 0x%08xu;
 %s
             g->prefetch_at = g->now;

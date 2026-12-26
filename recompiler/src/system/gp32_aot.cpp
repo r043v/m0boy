@@ -286,7 +286,17 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
     // Re-enter the arithmetic directly until the scheduler needs control.
     uint32_t back;
     const bool loop = direct_target(mode, last, code.at(last), back) && back == start;
-    if (loop) out += fmt("        repeat_%08x: ;\n", start);
+    if (loop) out += fmt(R"(#ifdef M0_ARM_PORT_CLOCK
+            // run_ready charged the first lap. No memory or IRQ observation
+            // is possible before the next scheduler boundary.
+            const uint64_t lap_cost = (uint64_t)run->cost * %zu;
+            uint64_t limit = (run->left - 1) / %zu;
+            if (lap_cost && limit > *run->budget / lap_cost)
+                limit = *run->budget / lap_cost;
+            uint64_t extra = 0;
+#endif
+        repeat_%08x: ;
+)", n, n, start);
     armv4t::LocalAlu local;
     for (size_t i = 0; i < n; ++i) {
         const auto pc = addresses[first + i];
@@ -298,12 +308,21 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
             out += fmt("            const bool taken = armv4t_pass(%u, %s);\n", cond, local.status().c_str());
             out += local.spill(last + width);
             if (loop) {
-                out += fmt(R"(            if (taken && run->left > %zu && (uint64_t)run->cost * %zu <= *run->budget) {
+                out += fmt(R"(#ifdef M0_ARM_PORT_CLOCK
+            if (taken && extra < limit) {
+                ++extra;
+                goto repeat_%08x;
+            }
+            run->left -= extra * %zu;
+            *run->budget -= (unsigned)(extra * lap_cost);
+#else
+            if (taken && run->left > %zu && (uint64_t)run->cost * %zu <= *run->budget) {
                 run->left -= %zu;
                 *run->budget -= run->cost * %zu;
                 goto repeat_%08x;
             }
-)", n, n, n, n, start);
+#endif
+)", start, n, n, n, n, n, start);
             }
             out += fmt("            if (taken) {\n                cpu->r[15] = 0x%08xu;\n                goto %s;\n            }\n",
                        target, label == targets.end() ? "jumped" : label->second.c_str());
@@ -427,24 +446,47 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
 #endif
                 goto near_%08x;
 )", n, n, n, pc);
-            return fmt(R"(
+            auto out = fmt(R"(
         if (near.bytes && near.effects == cpu->effects &&
             !memcmp(near.bytes + %u, (const uint32_t[]){%s}, %u)) {
             uint32_t sample;
             unsigned span = poll_clocks(cpu, run, cpu->r[%u], &sample);
             uint64_t cost = (uint64_t)run->cost * %u;
-            while (span && run->left > %u && cost <= *run->budget) {
-)", pc & 31, words.c_str(), n * 4, unsigned(load.rn), n, n) + body +
-                   fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(branch.cond), local.status().c_str()) +
-                   local.spill(at + 4) + fmt(R"(                run->left -= %u;
+)", pc & 31, words.c_str(), n * 4, unsigned(load.rn), n);
+            if (skip.empty())
+                out += fmt(R"(#ifdef M0_ARM_PORT_CLOCK
+            // The final sample may be read just before the stable interval ends.
+            uint64_t limit = span && run->left ? (run->left - 1) / %u : 0;
+            if (cost && limit > *run->budget / cost) limit = *run->budget / cost;
+            if (cost && limit && limit > 1 + (span - 1) / cost)
+                limit = 1 + (span - 1) / cost;
+            uint64_t laps = 0;
+            while (laps < limit) {
+#else
+)", n);
+            out += fmt("            while (span && run->left > %u && cost <= *run->budget) {\n", n);
+            if (skip.empty()) out += "#endif\n";
+            out += body + fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(branch.cond), local.status().c_str()) +
+                   local.spill(at + 4);
+            if (skip.empty())
+                out += fmt(R"(#ifdef M0_ARM_PORT_CLOCK
+                ++laps;
+                if (repeat) cpu->r[15] = 0x%08xu;
+                if (repeat && laps < limit) continue;
+                run->left -= laps * %u;
+                *run->budget -= (unsigned)(laps * cost);
+                if (!repeat) goto jumped;
+                if (laps * cost >= span) goto near_%08x;
+#else
+)", pc, n, pc);
+            out += fmt(R"(                run->left -= %u;
                 *run->budget -= (unsigned)cost;
                 if (!repeat) goto jumped;
                 cpu->r[15] = 0x%08xu;
                 if (span <= cost) goto near_%08x;
                 span -= (unsigned)cost;
-%s            }
-        }
-)", n, pc, pc, skip.c_str());
+)", n, pc, pc);
+            return out + (skip.empty() ? "#endif\n" : skip) + "            }\n        }\n";
         }
         Armv4tArm op;
         if (!LocalAlu::decode(false, opcode, op) || op.rd == load.rn) break;
