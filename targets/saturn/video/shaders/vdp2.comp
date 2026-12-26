@@ -37,7 +37,7 @@ uint gMargin;         // in dots of the screen: twice as many in the 640 and 704
 uvec2 gSub;           // the dot inside its screen dot
 uvec2 gFine;          // the same for the background being drawn: 0 under a mosaic
 // Colours between those of the four nearest texels, for the layers that are seen (filtered()).
-layout(constant_id = 2) const uint FILTER = 0u;
+layout(constant_id = 2) const uint FILTER = 0u;   // bit 0: SATURN_FILTER; bit 1: SATURN_ROTATION=fine
 // The backgrounds at BACK dots per screen dot and per side when it is under SCALE (0: SCALE): an invocation looks them up once
 // and lays the sprites over them for every dot of the picture that falls in its own.
 layout(constant_id = 3) const uint BACK = 0u;
@@ -438,6 +438,7 @@ bool rotationCoords(uint sel, uvec2 p, out ivec2 pos, out bool lineValid, out ui
         bool perDot = (ramctl & 0x8000u) != 0u;
         for (uint bank = 0u; bank < 4u; ++bank) perDot = perDot || ((ramctl >> (bank * 2u)) & 3u) == 1u;
         if (perDot) ka += uint(x * dKAx);
+        if (perDot && (FILTER & 2u) != 0u && !gHires) ka += uint(int(gFine.x) * dKAx / int(SCALE));   // the coefficient of the dot's own place
         int value;
         bool accessible = true;
         if (perDot && (ramctl & 0x8000u) == 0u) {
@@ -494,7 +495,7 @@ bool rotationPlace(inout uint sel, bool other, uvec2 p, out ivec2 pos, out bool 
         if (!between || gFine.y == 0u || p.y + 1u >= screen.height) break;
         below = 1u;
     }
-    if (between) gInside = vec2(pos & 1023) / 1024.0;
+    if (between && (FILTER & 1u) != 0u) gInside = vec2(pos & 1023) / 1024.0;
     return true;
 }
 
@@ -1250,7 +1251,7 @@ void main()
             gRbg1 = false;
             bool mixing = calcAllowed(gTop.layer, sp) && gTop.calc;
 #ifdef FIXED
-            if (SCALE > 1u && FILTER != 0u) {
+            if (SCALE > 1u && (FILTER & 1u) != 0u) {
                 [[unroll]] for (uint n = 0u; n < 5u; ++n) {
                     uint layer = n == 4u ? LAYER_RBG0 : LAYER_NBG0 + n;
                     if ((shown & 1u << layer) == 0u) continue;
@@ -1266,7 +1267,7 @@ void main()
                 }
             }
 #else
-            if (SCALE > 1u && FILTER != 0u) {
+            if (SCALE > 1u && (FILTER & 1u) != 0u) {
                 [[dont_unroll]] for (uint i = 0u; i < (mixing ? 2u : 1u); ++i) {
                     LayerPixel one = gTop;
                     Place at = gTopPlace;

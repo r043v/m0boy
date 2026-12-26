@@ -103,6 +103,7 @@ struct SaturnVulkan {
     int native_gpu;                            // SATURN_VDP1_NATIVE=gpu (vdp1_native.comp)
     uint32_t lanes;                            // subgroup size asked for the VDP1's tiles, 0: the driver's
     unsigned scale, margin, smooth, filter;    // 1, 0, 0: no enlarged picture
+    unsigned rotation;                         // SATURN_ROTATION=fine
     unsigned back;                             // dots per side of the VDP2's backgrounds, 0: as the picture
     int auto_back;                             // one dot a dot when that gives the same picture (fixed_unit())
     // SATURN_SCALE=auto: each frame of the VDP1 starts at `goal`, which follows the time the GPU takes.
@@ -515,7 +516,7 @@ static int open_descriptors(SaturnVulkan *v)
 
 static int create_pipeline(SaturnVulkan *v, const uint32_t *code, size_t size, uint32_t scale, uint32_t margin, VkPipeline *out)
 {
-    const uint32_t values[4] = { scale, margin, (scale > 1) & v->filter, v->back };   // SCALE, MARGIN, FILTER and BACK in the shaders
+    const uint32_t values[4] = { scale, margin, scale > 1 ? v->filter | v->rotation << 1 : 0, v->back };   // SCALE, MARGIN, FILTER and BACK in the shaders
     const VkSpecializationMapEntry entries[4] = { { 0, 0, 4 }, { 1, 4, 4 }, { 2, 8, 4 }, { 3, 12, 4 } };
     const VkSpecializationInfo constants = { 4, entries, sizeof values, values };
     const VkShaderModuleCreateInfo shader = {
@@ -653,6 +654,14 @@ static unsigned wanted_filter(void)
     return text && *text && strcmp(text, "0");
 }
 
+// SATURN_ROTATION=fine: in the enlarged picture, a rotating background has its own place (and coefficient) for every dot
+// between two lines too, filtered or not.
+static unsigned wanted_rotation(void)
+{
+    const char *text = wanted("SATURN_ROTATION", "fine");
+    return text && !strcmp(text, "fine");
+}
+
 static unsigned wanted_smooth(void)
 {
     const char *text = wanted("SATURN_SMOOTH", "1");
@@ -765,6 +774,7 @@ static SaturnVulkan *create_video(const char *title)
     v->margin = wanted_margin(title != NULL);
     v->smooth = wanted_smooth();
     v->filter = wanted_filter();
+    v->rotation = wanted_rotation();
     v->back = wanted_back();
     const char *native = getenv("SATURN_VDP1_NATIVE");
     v->native_gpu = native && !strcmp(native, "gpu");

@@ -56,7 +56,7 @@ static int fixed_build(SaturnVulkan *v, unsigned n)
 {
     const uint32_t *key = v->fixed.of[n].key, scale = key[FIXED_REGISTERS];
     const int raster = (key[FIXED_REGISTERS + 1] & 1) != 0;
-    uint32_t values[5 + FIXED_REGISTERS] = { scale, scale ? v->margin : 0, (scale > 1) & v->filter, key[FIXED_REGISTERS + 1] >> 8 & 0xff, key[FIXED_REGISTERS + 1] >> 16 };
+    uint32_t values[5 + FIXED_REGISTERS] = { scale, scale ? v->margin : 0, scale > 1 ? v->filter | v->rotation << 1 : 0, key[FIXED_REGISTERS + 1] >> 8 & 0xff, key[FIXED_REGISTERS + 1] >> 16 };
     VkSpecializationMapEntry entries[5 + FIXED_REGISTERS];
     if (!scale) values[0] = 1;                  /* the machine's own picture */
     memcpy(values + 5, key, sizeof *key * FIXED_REGISTERS);
