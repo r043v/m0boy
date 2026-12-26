@@ -45,6 +45,9 @@ static void format_backup(Saturn *s)   /* what the BIOS leaves in an empty inter
 
 int main(int argc, char **argv)
 {
+#ifndef SATURN_FAITHFUL
+    setenv("SATURN_SND_SLICE", "256", 0);   /* the sound CPU may lag 23 us: a quarter of the device ticks */
+#endif
     const char *disc = argc > 1 ? argv[1] : getenv("M0_SCOUT_ROM"), *bios = getenv("M0_SCOUT_BIOS");
     const char *seed = getenv("M0_TRAIN_SEED"), *cart = getenv("M0_SCOUT_CART");
     char error[256];
