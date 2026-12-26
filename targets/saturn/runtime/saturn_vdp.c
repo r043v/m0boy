@@ -892,6 +892,7 @@ static int v1_command(V1 *v, const unsigned addr)
 }
 
 #include "saturn_vdp1_thread.h"
+#include "saturn_texdump.h"
 
 static void v1_load(const Saturn *s, V1 *v)
 {
@@ -1002,6 +1003,7 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
     V1 v;
     v1_load(s, &v);
     const int threaded = v1w.on && s == v1w.owner;
+    pthread_once(&texdump.once, texdump_init);
     int result = 0;
     while (st->vdp1_credit > 0) {
         const uint8_t *m = st->vdp1;
@@ -1013,6 +1015,7 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
         const unsigned ctrl = r16(m, addr), link = (r16(m, addr + 2) & ~3u) * 8u;
         const uint64_t cmd_ns = step_log ? vdp_mono_ns() : 0;
         st->vdp1_credit -= 16;                            // command fetch
+        if (texdump.dir) saturn_texdump(s, addr);
         if (threaded) v1w_command(s, &v, addr);
         result = v1_command(&v, addr);
 #ifdef SATURN_DEVICE_PROFILE
