@@ -39,7 +39,11 @@ m0recomp jeu.gba --system gba --target pc -o projet --coverage jeu.code
 joue ces touches puis rend la main au clavier. Plusieurs `--coverage` se
 fusionnent. Le code présent dans la carte est traduit en C ; le reste passe
 par le cœur. Le code exécuté en RAM est comparé à celui de la carte à chaque
-passage : un code remplacé en cours de jeu reste donc exact.
+passage. La carte conserve chaque mot distinct par adresse et mode. Le
+programme sélectionne la version compilée présente en mémoire. Pour un
+mot inédit, utiliser `--code manques.code` en natif puis ajouter ce fichier
+avec un autre `--coverage` à la construction suivante. Le réveil après
+Halt reprend dans le code recompilé quand la carte le permet.
 
 ## Ce qui est vérifié
 

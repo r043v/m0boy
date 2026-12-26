@@ -95,16 +95,23 @@ typedef struct {
 #endif
 } GbaBus;
 
-/* Instructions met, in the form of a coverage map for the recompiler. Code in
-   RAM keeps the last instruction executed at each address; that of the BIOS
-   image, absent from the cartridge too, follows it. */
+/* Keep all observed encodings at each RAM address and instruction width. */
+typedef struct GbaVariant {
+    uint32_t word;
+    struct GbaVariant *next;
+} GbaVariant;
 enum { GBA_CODE_ROM = 0x1000000, GBA_CODE_RAM = 0x24000, GBA_CODE_BIOS = 0x2000 };
 typedef struct GbaCode {
     uint8_t seen[GBA_CODE_ROM + GBA_CODE_RAM + GBA_CODE_BIOS];
     uint32_t word[GBA_CODE_RAM + GBA_CODE_BIOS][2];
-    /* Called at the first instruction met at an address, when not null. */
+    GbaVariant *variants[GBA_CODE_RAM + GBA_CODE_BIOS][2];
+    /* Called once per distinct instruction, including rewritten code. */
     void (*found)(const struct GbaCode *, uint32_t at, unsigned thumb);
 } GbaCode;
+/* at indexes word[], relative to the start of the RAM entries. */
+void gba_code_record_word(GbaCode *, uint32_t at, unsigned thumb, uint32_t word);
+void gba_code_clear_word(GbaCode *, uint32_t at, unsigned thumb);
+void gba_code_free(GbaCode *);
 void gba_code_add(GbaCode *, const GbaBus *); /* the instruction to come */
 int gba_code_save(const GbaCode *, const char *path);
 /* The line of the map, without its end, for the entry `at` of seen. */
@@ -120,6 +127,7 @@ void gba_waitcnt(GbaBus *, unsigned value);
 /* Let time pass without an instruction. */
 void gba_lcd_advance(GbaBus *, unsigned cycles);
 unsigned gba_line_cycle(const GbaBus *);
+int gba_wake(GbaBus *); /* zero while still asleep */
 Armv4tExit gba_step(GbaBus *);
 Armv4tExit gba_fetched(GbaBus *, uint32_t pc, unsigned size);
 /* Run to the start of the next vertical blank. */

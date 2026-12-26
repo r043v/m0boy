@@ -161,8 +161,12 @@ def main():
             return "".join(p.read_text() for p in (work / kind / "aot").glob("game.part*.c"))
 
         assert "armv4t_swi(cpu, &bus, 131072u, pc)" in generated("native")
-        # Only the rewritten instruction goes back to the interpreter.
-        assert recompiled > 20 * interpreted > 0, (recompiled, interpreted)
+        versions = [line for line in lines if line.startswith("fb000004 4 natural arm ")]
+        assert len(set(versions)) == len(versions) == 256
+        assert recompiled > 0 and interpreted == 0, (recompiled, interpreted)
+        partial = work / "partial.code"
+        partial.write_text("\n".join(line for line in lines if line != versions[0]) + "\n")
+        assert native("partial", partial)[1] > 0
 
         # Holes in the map change neither the state nor the cycles, and two maps add up.
         holes, rest = work / "holes.code", work / "rest.code"
@@ -183,10 +187,8 @@ def main():
         assert state + "\n" == wanted, f"booted: {state}\ninterpreted: {wanted}"
         state, bare = run(program, rom, *frames).splitlines()
         assert state + "\n" == expected, "without its BIOS"
-        # The program rewrites its own code, with or without a BIOS: this one
-        # only adds the instruction that follows each sleep.
-        left, own = (int(re.search(r"interpreted=(\d+)", c)[1]) for c in (counts, bare))
-        assert left - own <= 400, f"{counts}\nwithout its BIOS: {bare}"
+        # Waking from Halt must resume in the recompiled region.
+        assert "interpreted=0 " in counts and "interpreted=0 " in bare, (counts, bare)
 
         assert "armv4t_psr(cpu," in generated("booted")
 

@@ -199,7 +199,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Unable to write %s\n", code_path);
         return 1;
     }
-    free(code);
+    gba_code_free(code);
     int ok = played && (!trace || !fclose(trace)) && (!sound || !fclose(sound));
     if (dump_path) ok &= write_file(dump_path, g->iwram, sizeof g->iwram);
     if (save_path && g->save_dirty) ok &= write_file(save_path, g->save, gba_save_size(g));
