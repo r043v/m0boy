@@ -420,9 +420,16 @@ static inline int port_enter(Saturn *s, SaturnCpu *c)
 }
 
 /* A call from generated code: the callee runs here when it is translated and comes back with the return address in
- * PC.  Anything else (interpreted callee, end of the slice, another way out) unwinds to the dispatcher, which goes on
- * from the context: the C stack never holds state. */
-void port_call(Saturn *s, SaturnCpu *c) { if (P_LEFT >= 0 && !s->interp_only) port_enter(s, c); }
+ * PC.  A callee left by a jump goes on here too, as long as the dispatcher would do nothing but enter the next region;
+ * anything else (interpreted code, end of the slice, a pending request) unwinds to the dispatcher, which goes on from
+ * the context: the C stack never holds state. */
+void port_call(Saturn *s, SaturnCpu *c, uint32_t ret)
+{
+    if (P_LEFT < 0 || s->interp_only) return;
+    while (port_enter(s, c)
+           && P_UNLIKELY(c->pc != ret) && P_LEFT >= 0 && !s->port.unknown && !P_IRQ && c->stop == SATURN_RUNNING
+           && (s->state.in_slave || !s->state.master_nmi_pending)) {}
+}
 
 /* ---- time ------------------------------------------------------------------------------------------------------ */
 /* What a unit of the budget lasts, in 1/256 cycle: the generated code charges the instructions alone, the console also

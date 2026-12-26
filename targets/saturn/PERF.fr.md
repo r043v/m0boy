@@ -227,3 +227,20 @@ Le statut courant est retesté car le timer peut déborder pendant le cycle
 qui suit la lecture. Une IRQ masquée ne dispense pas de respecter cette
 échéance. Le test saturn_traces couvre les deux alignements, le débordement
 avec et sans IRQ et le remplacement de DT R3 par DT R4 via DMA.
+
+## 26 décembre 2026 : port, aides mémoire et registres (audit T5 et T6)
+
+Éclaireur Burning Rangers, 12 000 trames sans envoi d'images, `perf stat -e instructions:u` (observation de l'outil, état
+final identique octet pour octet) :
+
+| Version | Instructions hôte | Aiguillages | Binaire |
+|---|---:|---:|---:|
+| avant | 87,73 G | 108,8 M | 17,3 Mo |
+| accès mémoire intégrés, sauts suivis dans `port_call` | 87,79 G | 105,0 M | 22,2 Mo |
+| et registres SH-2 laissés dans le contexte | 81,79 G | 105,0 M | 14,4 Mo |
+
+- Intégrer les accès mémoire ne gagne presque rien : les aides hors ligne coûtaient peu, les registres en locales
+  coûtaient leur chargement et leur rangement à chaque entrée, sortie et appel.
+- `port_call` ne retire que 3,5 % des aiguillages : la plupart suivent une fin de tranche, sans appelant C.
+- Reste, hors de ce lot : `port_exec` (environ 100 instructions par aiguillage, dont la recherche d'une interruption
+  masquée, T7) et les fins de tranche elles-mêmes (T1, T2).

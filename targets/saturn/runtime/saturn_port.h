@@ -36,15 +36,18 @@ static inline uint32_t port_far(uint32_t distance)
     return far > 0x3e800000u && far > distance ? (distance > 0x3e800000u ? distance : 0x3e800000u) : (uint32_t)far;
 }
 
-/* Accesses the work RAM map does not answer, and stores over code (saturn_port_core.h). */
-uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width);
-void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
-void port_code_store(Saturn *s, uint32_t offset, unsigned width);
-void port_call(Saturn *s, SaturnCpu *c);
+/* Accesses the work RAM map does not answer, and stores over code (saturn_port_core.h).  Kept out of line, so that the
+ * inlined accesses stay small.  Not `cold`: GCC then builds the device paths behind them for size. */
+#define P_SLOW __attribute__((noinline))
+P_SLOW uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width);
+P_SLOW void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
+P_SLOW void port_code_store(Saturn *s, uint32_t offset, unsigned width);
+/* A guest call whose return address is `ret`: comes back with it in PC, or with the dispatcher left to go on. */
+void port_call(Saturn *s, SaturnCpu *c, uint32_t ret);
 
 /* port.map: the host address of guest address 0 of each megabyte, 0 when it is not plain memory. */
 #define PORT_READ(name, type, swap) \
-static inline uint32_t name(Saturn *s, uint32_t a) \
+static inline __attribute__((always_inline)) uint32_t name(Saturn *s, uint32_t a) \
 { \
     const uintptr_t base = s->port.map[a >> 20]; \
     if (P_UNLIKELY(!base)) return port_read_slow(s, a, sizeof(type)); \
@@ -58,7 +61,7 @@ PORT_READ(port_rl, uint32_t, __builtin_bswap32)
 
 /* port.code: one byte per 32 bytes of work RAM, set while a translated region covers them. */
 #define PORT_WRITE(name, type, swap) \
-static inline void name(Saturn *s, uint32_t a, uint32_t value) \
+static inline __attribute__((always_inline)) void name(Saturn *s, uint32_t a, uint32_t value) \
 { \
     const uintptr_t base = s->port.map[a >> 20]; \
     if (P_UNLIKELY(!base)) { port_write_slow(s, a, sizeof(type), value); return; } \

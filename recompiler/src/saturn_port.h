@@ -1,7 +1,7 @@
 #pragma once
 // SH-2 to C for the port build (SATURN_PORT): the game's operations and memory accesses, nothing of the CPU's
-// micro-timing.  One C function per region, a set of basic blocks tied by direct branches: SH-2 registers are C
-// locals, branches are gotos, calls are C calls.  Time advances once per block (`left -= n`).
+// micro-timing.  One C function per region, a set of basic blocks tied by direct branches: SH-2 registers are the
+// context's, branches are gotos, calls are C calls.  Time advances once per block (`left -= n`).
 // The input is a saturn-code-v1 profile (rows `hits pc bytes(16)`), optionally with `E pc` lines: addresses the
 // port had to enter through its interpreter.  Several rows may give the same address (overlays): the rows are
 // sorted into consistent images, and an address may then belong to several regions; the runtime picks the one
@@ -710,30 +710,24 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
         if (i.kind == SATURN_INDIRECT || (i.kind == SATURN_CALL && (insn.op >> 12) != 11)) reads |= 1u << i.reg;
     }
     const uint32_t used = reads | writes;
-    const auto each = [&](uint32_t set, bool load) {
-        std::string text;
-        for (unsigned r = 0; r < 16; r++) if (set >> r & 1) {
-            const std::string k = std::to_string(r);
-            text += load ? "r" + k + " = c->r[" + k + "]; " : "c->r[" + k + "] = r" + k + "; ";
-        }
-        const std::pair<uint32_t, const char*> named[] = {{MACH, "mach"}, {MACL, "macl"}, {PR, "pr"}, {GBR, "gbr"}};
-        for (const auto& [bit, name] : named) if (set & bit) text += load ? std::string(name) + " = c->" + name + "; " : std::string("c->") + name + " = " + name + "; ";
-        if (load) { if (set & T) text += "t = c->sr & 1; "; if (set & QM) text += "q = c->sr >> 8 & 1; mm = c->sr >> 9 & 1; "; }
-        else if (set & QM) text += "c->sr = (c->sr & ~0x301u) | t | q << 8 | mm << 9; ";
-        else if (set & T) text += "c->sr = (c->sr & ~1u) | t; ";
-        return text;
-    };
+    // The guest registers stay in the context: held in locals, every entry and exit of a region (most runs of one are a
+    // few instructions long) moved all those it names.  T, Q and M, bits of SR, are C locals.
+    std::vector<std::string> aliases;
+    for (unsigned r = 0; r < 16; r++) if (used >> r & 1) aliases.push_back("r" + std::to_string(r) + " c->r[" + std::to_string(r) + "]");
+    const std::pair<uint32_t, const char*> named[] = {{MACH, "mach"}, {MACL, "macl"}, {PR, "pr"}, {GBR, "gbr"}};
+    for (const auto& [bit, name] : named) if (used & bit) aliases.push_back(std::string(name) + " c->" + name);
     // the merged SR takes T with Q and M: all three are loaded then
     const uint32_t loaded = used | (used & QM ? T : 0), dirty = writes | (writes & QM ? T : 0);
+    std::string load, save;
+    if (loaded & T) load += "t = c->sr & 1; ";
+    if (loaded & QM) load += "q = c->sr >> 8 & 1; mm = c->sr >> 9 & 1; ";
+    if (dirty & QM) save = "c->sr = (c->sr & ~0x301u) | t | q << 8 | mm << 9; ";
+    else if (dirty & T) save = "c->sr = (c->sr & ~1u) | t; ";
     out << "static void f" << id << "(Saturn *s, SaturnCpu *c, unsigned entry)\n{\n    uint32_t out;\n";
-    for (unsigned r = 0; r < 16; r++) if (loaded >> r & 1) out << "    uint32_t r" << r << ";\n";
-    if (loaded & MACH) out << "    uint32_t mach;\n";
-    if (loaded & MACL) out << "    uint32_t macl;\n";
-    if (loaded & PR) out << "    uint32_t pr;\n";
-    if (loaded & GBR) out << "    uint32_t gbr;\n";
     if (loaded & T) out << "    uint32_t t;\n";
     if (loaded & QM) out << "    uint32_t q, mm;\n";
-    out << "#define LOAD " << each(loaded, true) << "\n#define SAVE " << each(dirty, false) << "\n    LOAD\n    switch (entry) {\n";
+    for (const auto& a : aliases) out << "#define " << a << "\n";
+    out << "#define LOAD " << load << "\n#define SAVE " << save << "\n    LOAD\n    switch (entry) {\n";
     for (uint32_t pc : region.blocks) {
         if (pc != region.blocks.front()) out << "    case " << e.entries.size() << ": goto L" << std::hex << pc << std::dec << ";\n";
         e.entries.push_back(pc);
@@ -813,7 +807,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
             out << "    { ";
             if ((op >> 12) == 11) out << "const uint32_t to = " << hex(target) << "; ";
             else out << "const uint32_t to = r" << (unsigned)i.reg << (i.relative ? " + " + hex(b.branch + 4) : "") << "; ";
-            out << "pr = " << hex(b.end) << "; " << after << "SAVE c->pc = to; port_call(s, c); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD }\n    "
+            out << "pr = " << hex(b.end) << "; " << after << "SAVE c->pc = to; port_call(s, c, " << hex(b.end) << "); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD }\n    "
                 << fall(b.end) << "\n";
             break;
         case SATURN_INDIRECT:
@@ -827,6 +821,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
         }
     }
     out << "leave:\n    SAVE\n    c->pc = out;\n}\n#undef LOAD\n#undef SAVE\n";
+    for (const auto& a : aliases) out << "#undef " << a.substr(0, a.find(' ')) << "\n";
     e.text = out.str();
     // the literals are read from memory: only the instructions are guarded
     std::sort(e.ranges.begin(), e.ranges.end());
