@@ -377,7 +377,8 @@ std::string paired_poll(const Instructions& code, uint32_t pc) {
                 if (laps) {
 )" + local.spill(pc) + R"(                    run->left -= laps * 6;
 #ifdef M0_ARM_EVENT_WAIT
-                    *run->budget -= (unsigned)clocks;
+                    // Resume at the same loop boundary as the timed path.
+                    *run->budget -= (unsigned)(clocks - clocks % (6ull * run->cost));
 #else
                     *run->budget -= (unsigned)(laps * 6 * run->cost);
 #endif
@@ -415,7 +416,8 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
             if (inputs.invariant(local))
                 skip = fmt(R"(                // The last load may precede the edge by just one clock.
 #ifdef M0_ARM_EVENT_WAIT
-                *run->budget -= span < *run->budget ? span : *run->budget;
+                unsigned window = span - 1 < *run->budget ? span - 1 : *run->budget;
+                *run->budget -= window - (unsigned)(window %% cost);
 #else
                 uint64_t extra = (span - 1) / cost;
                 if (extra > *run->budget / cost) extra = *run->budget / cost;
