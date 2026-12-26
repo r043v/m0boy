@@ -11,6 +11,7 @@
 #include "saturn_code.h"
 #include "saturn_static.h"
 #include "saturn_dsp.h"
+#include <cstdlib>
 #include <array>
 #include <functional>
 #include <unordered_map>
@@ -125,9 +126,12 @@ inline bool consistent(const Image& image, const Patches& patches, uint32_t pc, 
 // (`level` times) is translated once more, in images of its own.
 inline bool on_disc(const Profile& profile, const Patches& patches, const Row& row);
 inline std::vector<Image> images(const Profile& profile, const Patches& patches, unsigned level) {
+    // For a build that only explores (SATURN_PORT_AGAIN=1): a disc region the game no longer matches leaves such a row
+    // interpreted for ever.  A game build keeps one translation: the second one changes how NiGHTS plays its film.
+    static const bool translate_again = std::getenv("SATURN_PORT_AGAIN") != nullptr;
     std::vector<Row> rows;
     for (size_t k = 0; k < profile.rows.size(); k++)
-        if (profile.again[k] == level && (level || !on_disc(profile, patches, profile.rows[k]))) rows.push_back(profile.rows[k]);
+        if (profile.again[k] == level && ((level && translate_again) || !on_disc(profile, patches, profile.rows[k]))) rows.push_back(profile.rows[k]);
     std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.pc < b.pc; });
     std::vector<Image> out;
     size_t last = 0;   // the image of the previous row first: an overlay stays in one piece
