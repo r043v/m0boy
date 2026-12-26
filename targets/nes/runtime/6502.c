@@ -107,6 +107,7 @@ static void nes_cov_trace(const nes6502_t *cpu, uint16_t pc) {
         const uint16_t to = (uint16_t)(from + off); \
         left = 3u + (((from ^ to) & 0xFF00u) ? 1u : 0u); \
         pc_ = to; \
+        moved = 1; \
     } else { \
         pc_ = (uint16_t)(pc_ + 2); \
         left = 2u; \
@@ -153,9 +154,11 @@ void nes6502_stall(nes6502_t *cpu, uint32_t cycles) { cpu->stall_pending += cycl
 #define ROR(m) nes_ror(cpu, m)
 
 #ifdef NES_NATIVE
-#define NES_INTERP_FN static void nes6502_interp
+/* to_transfer: also return after a taken branch, jump, call, return or
+ * interrupt, where the dispatcher may find recompiled code */
+#define NES_INTERP_FN(cpu_, until_) static void nes6502_interp(cpu_, until_, const int to_transfer)
 #else
-#define NES_INTERP_FN void nes6502_run
+#define NES_INTERP_FN(cpu_, until_) void nes6502_run(cpu_, until_)
 #endif
 #ifdef NES_COVERAGE
 /* the harness's --coverage: executions per PRG address in its bank
@@ -197,6 +200,9 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
      * (a banked game's write to $8000-$FFFF): read cpu->bank_base live */
     const uint32_t fixed_base_ = cpu->fixed_base;
     uint32_t left;
+#ifndef NES_NATIVE
+    const int to_transfer = 0;
+#endif
     while (budget > 0) {
         if (cpu->stall_pending) { /* the slice ends where the DMA bit */
             budget -= (int32_t)cpu->stall_pending;
@@ -211,15 +217,18 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
             INTERRUPT(cpu, 0xFFFA, 0);
             COVER_DYNAMIC(pc_);
             budget -= 7;
+            if (to_transfer) break;
             continue;
         }
         if (cpu->irq_line && !(P & NES_P_I)) {
             INTERRUPT(cpu, 0xFFFE, 0);
             COVER_DYNAMIC(pc_);
             budget -= 7;
+            if (to_transfer) break;
             continue;
         }
         {
+            int moved = 0;
             COVER(pc_);
 #ifdef NES_TRACE
 #ifdef M0_COV_AVAILABLE
@@ -421,23 +430,23 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         case 0xD0: BRANCH(cpu, !(P & NES_P_Z)); break;
         case 0xF0: BRANCH(cpu, P & NES_P_Z); break;
         /* jumps, calls, returns */
-        case 0x4C: pc_ = A_ABS(); left = 3; break;
+        case 0x4C: pc_ = A_ABS(); left = 3; moved = 1; break;
         case 0x6C: { /* the 6502's page-wrap bug, faithfully */
             const uint16_t ptr = A_ABS();
             const uint16_t tgt = (uint16_t)(rd(cpu, ptr) |
                 (rd(cpu, (uint16_t)((ptr & 0xFF00) | ((ptr + 1) & 0xFF))) << 8));
-            pc_ = tgt; COVER_DYNAMIC(pc_); left = 5; break; }
+            pc_ = tgt; COVER_DYNAMIC(pc_); left = 5; moved = 1; break; }
         case 0x20: { const uint16_t ret = (uint16_t)(pc_ + 2);
             push(cpu, (uint8_t)(ret >> 8));
             push(cpu, (uint8_t)ret);
-            pc_ = A_ABS(); left = 6; break; }
+            pc_ = A_ABS(); left = 6; moved = 1; break; }
         case 0x60: { const uint8_t lo8 = pop(cpu), hi8 = pop(cpu);
-            pc_ = (uint16_t)((lo8 | (hi8 << 8)) + 1); COVER_DYNAMIC(pc_); left = 6; break; }
+            pc_ = (uint16_t)((lo8 | (hi8 << 8)) + 1); COVER_DYNAMIC(pc_); left = 6; moved = 1; break; }
         case 0x40: { P = (uint8_t)((pop(cpu) & ~NES_P_B) | NES_P_U);
             { const uint8_t lo8 = pop(cpu), hi8 = pop(cpu);
               pc_ = (uint16_t)(lo8 | (hi8 << 8)); }
-            COVER_DYNAMIC(pc_); left = 6; break; }
-        case 0x00: pc_++; INTERRUPT(cpu, 0xFFFE, 1); left = 7; break;
+            COVER_DYNAMIC(pc_); left = 6; moved = 1; break; }
+        case 0x00: pc_++; INTERRUPT(cpu, 0xFFFE, 1); left = 7; moved = 1; break;
         /* flags */
         case 0x18: P &= ~NES_P_C; pc_ += 1; left = 2; break;
         case 0x38: P |= NES_P_C; pc_ += 1; left = 2; break;
@@ -472,8 +481,9 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
             else { pc_ += 1; left = 2; }
             break;
         }
+            budget -= left;
+            if (to_transfer && moved) break;
         }
-        budget -= left;
     }
 #ifdef NES_TRACE
 done:
@@ -490,8 +500,10 @@ done:
  * until the slice is spent (precisely: after the instruction that spends
  * it, the same boundary as the interpreter; otherwise at its next check),
  * or until a transfer it cannot follow.  Anything else — code in RAM, code
- * left out of the flash budget, undocumented opcodes — is interpreted one
- * instruction at a time.  nes_native = 0 is the reference (--interp). */
+ * left out of the flash budget, undocumented opcodes — is interpreted up to
+ * the next transfer of control, and only its target is looked up (one
+ * instruction at a time while the coverage report runs).  nes_native = 0 is
+ * the reference (--interp). */
 #include "nes_gen.h"
 
 M0_TL int nes_native = 1;
@@ -503,7 +515,7 @@ uint32_t nes_gen_calls, nes_gen_steps; /* the harness prints them */
 #endif
 
 void nes6502_run(nes6502_t *cpu, uint32_t until) {
-    if (!nes_native) { nes6502_interp(cpu, until); return; }
+    if (!nes_native) { nes6502_interp(cpu, until, 0); return; }
     int32_t budget = (int32_t)(until - cpu->cycles);
 #ifdef M0_COV_AVAILABLE
     const int report = m0_cov_on(NES_COV_HEADER);
@@ -549,10 +561,14 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
             cov_last = cpu->pc;
         }
 #endif
-        /* one instruction: a budget of one cycle is spent by any of them */
         GEN_STAT(nes_gen_steps);
         cpu->cycles = until - (uint32_t)budget;
-        nes6502_interp(cpu, cpu->cycles + 1u);
+#ifdef M0_COV_AVAILABLE
+        if (report) /* each address: one cycle of budget, one instruction */
+            nes6502_interp(cpu, cpu->cycles + 1u, 0);
+        else
+#endif
+            nes6502_interp(cpu, until, 1);
         budget = (int32_t)(until - cpu->cycles);
     }
     cpu->cycles = until - (uint32_t)budget;

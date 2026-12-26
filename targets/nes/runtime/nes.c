@@ -157,6 +157,7 @@ void nes_reset(void) {
     nes->dots = 0;
     nes->line = 0;
     nes->line_left = 0;
+    nes->line_until = nes->cpu.cycles;
 }
 
 uint32_t nes_state_bytes(void) {
@@ -232,13 +233,12 @@ void nes_frame_rest(void) {
          * across lines, as they do on the machine (341 = 113*3 + 2, no
          * division: ARMv6-M would call __aeabi_uidiv) */
         const unsigned line = nes->line;
-        uint32_t step = nes->line_left;   /* what a cut line still owes */
-        if (!step) {
-            step = 113u;
+        if (!nes->line_left) {   /* else a cut line keeps its deadline */
+            nes->line_until += 113u;
             nes->dots += 2u;
-            if (nes->dots >= 3u) { nes->dots -= 3u; step++; }
+            if (nes->dots >= 3u) { nes->dots -= 3u; nes->line_until++; }
         }
-        const uint32_t cpu_until = nes->cpu.cycles + step;
+        const uint32_t cpu_until = nes->line_until;
         nes6502_run(&nes->cpu, cpu_until);
 #ifdef NES_TRACE
         /* the observer froze the CPU mid-line: the line stays open, its PPU

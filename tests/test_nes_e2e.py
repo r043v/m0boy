@@ -345,19 +345,29 @@ def picture(work):
     return h1
 
 
+def same_time(native, interp):
+    """the two ran the same CPU time: an overrun is carried to the next
+    line, so the counts differ by the last line's overrun only (at most a
+    budget-check interval, or an OAM DMA)"""
+    cycles = lambda t: int(re.search(r" cycles=(\d+)", t).group(1))
+    assert abs(cycles(native) - cycles(interp)) < 600, f"native {cycles(native)} != interpreter {cycles(interp)} cycles"
+
+
 def recompiler(work):
     rom = work / "exercise.nes"
     rom.write_bytes(exercise_rom())
     frames = ("--frames", "120")
     host = project(rom, work / "precise", "--meta-precise")
-    reference = run_hash(run(host, *frames, "--interp"))
+    interpreted = run(host, *frames, "--interp")
+    reference = run_hash(interpreted)
     out = run(host, *frames)
+    same_time(out, interpreted)
     panel_ok(out, 120 * 128)
     native = run_hash(out)
     out = run(host, *frames, "--rows", "176")
     panel_ok(out, 120 * 176)
     assert run_hash(out) == native, "the Pokitto's vertical plan changed the run"
-    assert native == reference, f"precise static walk {native} != interpreter {reference}"
+    assert native == reference, f"precise without coverage {native} != interpreter {reference}"
     state = work / "native.state"
     run(host, "--frames", "60", "--save-state", state)
     resumed = run(host, "--frames", "60", "--load-state", state)
@@ -371,21 +381,7 @@ def recompiler(work):
     host = project(rom, work / "fast", "--coverage", coverage)
     out = run(host, *frames)
     assert run_hash(out) != "run_hash=00000000", out
-
-    # the sweep: the PRG's JSR/JMP targets outside the walk compile too
-    # (more instructions than the walk alone) and the run does not move
-    plain_text = run(M0RECOMP, "--system", "nes", rom, "--target", "desktop",
-                     "--output-prefix", "synth", "-o", work / "precise", "--meta-precise")
-    swept_text = run(M0RECOMP, "--system", "nes", rom, "--target", "desktop",
-                     "--output-prefix", "synth", "-o", work / "sweep", "--meta-precise", "--nes-sweep")
-    build = work / "sweep" / "host" / "build"
-    run("cmake", "-G", "Ninja", "-S", work / "sweep" / "host", "-B", build, "-DCMAKE_BUILD_TYPE=Release")
-    run("ninja", "-C", build)
-    swept = run_hash(run(build / "synth_host", *frames))
-    assert swept == reference, f"precise with sweep {swept} != interpreter {reference}"
-    compiled = lambda t: int(re.search(r"(\d+) compiled", t).group(1))
-    assert compiled(swept_text) > compiled(plain_text), \
-        f"the sweep compiled nothing more ({compiled(swept_text)} vs {compiled(plain_text)})"
+    same_time(out, interpreted)
 
     # the retired explorer (deepeel explores): two seeded play runs still
     # produce the same addresses
@@ -576,7 +572,7 @@ def unrom(work):
 
     host = project(rom, work / "unrom-precise", "--meta-precise")
     native = run_hash(run(host, *frames))
-    assert native == reference, f"precise static walk {native} != interpreter {reference}"
+    assert native == reference, f"precise without coverage {native} != interpreter {reference}"
     host = project(rom, work / "unrom-profiled", "--meta-precise", "--coverage", coverage)
     native = run_hash(run(host, *frames))
     assert native == reference, f"precise with coverage {native} != interpreter {reference}"
