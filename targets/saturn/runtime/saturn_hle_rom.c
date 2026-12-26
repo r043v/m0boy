@@ -25,7 +25,9 @@ static uint8_t public_word_byte(uint32_t offset)
 static void unknown_read(const Saturn *s, uint32_t at)
 {
     SaturnHle *h = s->hle;
-    const uint32_t word = at & ~3u;
+    const uint32_t word = at & ~3u, pc = s->sh->cpu.pc;
+    /* an observer reads the 16 bytes at the PC it records, services served here (PER, BUP) included: no code to miss */
+    if (pc >= 0x0007d600u && pc < 0x0007d730u && word - (pc & ~3u) <= 16u) return;
     h->unknown_reads++;
     for (unsigned i = 0; i < h->unknown_words; i++) if (h->unknown_at[i] == word) return;
     if (h->unknown_words == sizeof h->unknown_at / sizeof *h->unknown_at) return;
