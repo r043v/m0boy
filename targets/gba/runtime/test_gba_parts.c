@@ -34,6 +34,34 @@ static void swi(unsigned n, uint32_t r0, uint32_t r1, uint32_t r2)
     while (g.cpu.r[15] < 0x4000) gba_step(&g);
 }
 
+/* Reset-to-SWI costs measured with the firmware on the same bus. */
+static int sleep_calls(void)
+{
+    static const unsigned cases[][4] = {
+        /* SWI, r2, sleep mode, ARM cycles to sleep */
+        {2, 0x80, 1, 48}, {3, 0, 2, 45}, {0x27, 0x100, 1, 44}, {0x27, 0x80, 2, 44}
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++)
+        for (unsigned thumb = 0; thumb < 2; thumb++) {
+            const unsigned *c = cases[i];
+            start(NULL);
+            gba_store(rom, thumb ? 2 : 4, thumb ? 0xdf00 | c[0] : 0xef000000 | (c[0] << 16));
+            g.cpu.r[2] = c[1];
+            if (thumb) g.cpu.cpsr |= A4_T;
+            gba_step(&g);
+            CHECK(g.halted == c[2] && (g.attention & GBA_HALT));
+            CHECK(g.now == c[3] - 3 * thumb);
+            /* Isolate the return cost from time spent asleep. */
+            g.halted = 0;
+            g.attention &= ~(unsigned)GBA_HALT;
+            gba_step(&g);
+            CHECK(g.now == c[3] + 33 - 9 * thumb);
+            CHECK(g.cpu.r[15] == (thumb ? 0x08000002 : 0x08000004));
+            CHECK(!!(g.cpu.cpsr & A4_T) == thumb && g.cpu.r[2] == c[1]);
+        }
+    return EXIT_SUCCESS;
+}
+
 static int services(void)
 {
     start(NULL);
@@ -281,5 +309,5 @@ static int sound(void)
 
 int main(void)
 {
-    return costs() || services() || saves() || picture() || long_transfer() || sound();
+    return costs() || sleep_calls() || services() || saves() || picture() || long_transfer() || sound();
 }

@@ -641,6 +641,15 @@ int gba_bios_swi(void *context, Armv4tState *cpu, uint32_t number, uint32_t pc)
         return 1;
     }
     read_number(g, pc);
+    if (number == 2 || number == 3 || number == 0x27) {
+        /* Halt, Stop and CustomHalt share the BIOS sleep and return path.
+           A store from the caller's PC would fail the HALTCNT BIOS guard. */
+        unsigned stop = number == 0x27 ? r[2] & 0x80 : number == 3;
+        gba_advance(g, number == 2 ? 33 : number == 3 ? 30 : 29);
+        enter(g, pc, WOKEN, 0);
+        gba_halt(g, stop);
+        return 1;
+    }
     gba_advance(g, CALL);
     switch (number) {
     case 0x00: case 0x26: {
@@ -654,10 +663,6 @@ int gba_bios_swi(void *context, Armv4tState *cpu, uint32_t number, uint32_t pc)
         reset_memory(g, r[0]);
         r[1] = 0x03000000;
         r[3] = 0x170;
-        break;
-    case 0x02: case 0x03:
-        enter(g, pc, WOKEN, 0);
-        gba_halt(g, number == 3);
         break;
     case 0x04: begin_wait(g, pc, r[1] & 0x3fff, r[0] != 0); break;
     case 0x05:
@@ -674,7 +679,6 @@ int gba_bios_swi(void *context, Armv4tState *cpu, uint32_t number, uint32_t pc)
         r[3] = 0x04000088;
         break;
     }
-    case 0x27: store(g, 0x04000301, 1, r[2]); break;
     default:
         g->hle_missing |= 1u << (number < 0x1a || number > 0x2a ? 31 : number - 0x1a);
         break;
