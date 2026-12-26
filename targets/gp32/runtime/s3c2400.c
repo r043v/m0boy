@@ -837,33 +837,6 @@ static uint32_t lcd_word(const S3c2400Bus *bus, const LcdLine *line, unsigned wo
     return data;
 }
 
-static void lcd_scanline(const S3c2400 *s, unsigned y, uint32_t *pixels)
-{
-    for (unsigned x = 0; x < GP32_LCD_WIDTH; ++x)
-        pixels[x] = 0xff000000u;
-
-    LcdLine line = lcd_line(s->lcd, y);
-    uint32_t data = 0;
-    for (unsigned x = 0; x < line.count; ++x) {
-        unsigned offset = x * line.bits;
-        if (!(offset & 31u) && !line.solid) {
-            data = lcd_word(&s->bus, &line, offset / 32);
-            uint32_t swapped = 0;
-            for (unsigned i = 0; i < 4; ++i)
-                swapped |= ((data >> ((i ^ line.lanes) * 8)) & 255u) << (i * 8);
-            data = swapped;
-        }
-        unsigned shift = 32 - line.bits - (offset & 31u);
-        uint32_t pixel = (data >> shift) & ((1u << line.bits) - 1);
-        if (line.solid) {
-            pixel = s->lcd[20] & 0xffffu;
-        } else if (line.bits != 16) {
-            pixel = s->palette[pixel];
-        }
-        pixels[x] = color(pixel);
-    }
-}
-
 /* Copy a whole row from SDRAM when nobody observes the LCD reads. */
 static bool lcd_copy(const S3c2400Bus *bus, const LcdLine *line, uint32_t *words, unsigned count)
 {
@@ -884,6 +857,51 @@ static bool lcd_copy(const S3c2400Bus *bus, const LcdLine *line, uint32_t *words
     words[count - 1] = 0;
     memcpy(words, GP32_RAM_SHOWN(bus->ram, offset), halves * 2);
     return true;
+}
+
+static void lcd_scanline(const S3c2400 *s, unsigned y, uint32_t *pixels)
+{
+    LcdLine line = lcd_line(s->lcd, y);
+    for (unsigned x = line.count; x < GP32_LCD_WIDTH; ++x)
+        pixels[x] = 0xff000000u;
+
+    // Unobserved SDRAM rows can use one copy and a fixed pixel format.
+    // lcd_copy only succeeds on little-endian hosts.
+    uint32_t words[(GP32_LCD_WIDTH + 1) / 2];
+    if (!line.solid && (line.bits == 8 || line.bits == 16) &&
+        lcd_copy(&s->bus, &line, words, (line.count * line.bits + 31) / 32)) {
+        const uint8_t *bytes = (const uint8_t *)words;
+        unsigned lane = 3 ^ line.lanes;
+        if (line.bits == 8) {
+            for (unsigned x = 0; x < line.count; ++x)
+                pixels[x] = color(s->palette[bytes[x ^ lane]]);
+        } else {
+            for (unsigned x = 0; x < line.count; ++x) {
+                unsigned high = (2 * x) ^ lane;
+                pixels[x] = color((unsigned)bytes[high] << 8 | bytes[high ^ 1]);
+            }
+        }
+        return;
+    }
+    uint32_t data = 0;
+    for (unsigned x = 0; x < line.count; ++x) {
+        unsigned offset = x * line.bits;
+        if (!(offset & 31u) && !line.solid) {
+            data = lcd_word(&s->bus, &line, offset / 32);
+            uint32_t swapped = 0;
+            for (unsigned i = 0; i < 4; ++i)
+                swapped |= ((data >> ((i ^ line.lanes) * 8)) & 255u) << (i * 8);
+            data = swapped;
+        }
+        unsigned shift = 32 - line.bits - (offset & 31u);
+        uint32_t pixel = (data >> shift) & ((1u << line.bits) - 1);
+        if (line.solid) {
+            pixel = s->lcd[20] & 0xffffu;
+        } else if (line.bits != 16) {
+            pixel = s->palette[pixel];
+        }
+        pixels[x] = color(pixel);
+    }
 }
 
 static void lcd_capture_line(S3c2400 *s, unsigned y)

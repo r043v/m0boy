@@ -100,6 +100,29 @@ struct LocalAlu {
     }
 };
 
+// A repeated sample gives identical results if no live-in is overwritten
+// and neither the output values nor final flags depend on incoming NZCV.
+struct PollInputs {
+    unsigned live = 0;
+    bool independent = true;
+    bool full_flags = false;
+
+    void observe(const LocalAlu& local, const Armv4tArm& op) {
+        independent &= op.cond == 14 && op.op != A4_ADC && op.op != A4_SBC &&
+                       op.op != A4_RSC && op.shift != A4_RRX;
+        for (unsigned r : {op.rn, op.rm, op.rs})
+            if (r < 15 && local.regs[r].empty()) live |= 1u << r;
+        if (op.flags && (op.op == A4_CMP || op.op == A4_CMN || op.op == A4_ADD ||
+                         op.op == A4_SUB || op.op == A4_RSB)) full_flags = true;
+    }
+
+    bool invariant(const LocalAlu& local) const {
+        for (unsigned r = 0; r < 15; ++r)
+            if ((live & (1u << r)) && !local.regs[r].empty()) return false;
+        return independent && full_flags;
+    }
+};
+
 inline std::string alu_body(unsigned op, unsigned rd, unsigned rn, const std::string& rhs,
                      bool flags, const char* carry, unsigned bias = 8) {
     const auto dest = rd == A4_NONE ? "" : rd == 15 ? "uint32_t target = " : fmt("cpu->r[%u] = ", rd);

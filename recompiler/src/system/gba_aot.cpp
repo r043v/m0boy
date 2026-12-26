@@ -194,6 +194,7 @@ bool thumb_local(uint32_t word, Armv4tArm& op) {
 std::string thumb_poll(const Instructions& code, uint32_t pc) {
     const auto load = armv4t_thumb(static_cast<uint16_t>(code.at(pc)));
     if (load.op != T4_LDRH || load.rm != T4_NONE || load.rd == load.rn) return {};
+    PollInputs inputs;
     LocalAlu local;
     local.regs[load.rd] = "sample";
     std::string body;
@@ -210,17 +211,20 @@ std::string thumb_poll(const Instructions& code, uint32_t pc) {
             while (cost && (int32_t)(g->now + cost - g->next) < 0) {
 )", pc, unsigned(load.rn), unsigned(load.imm), n);
             out += body + fmt("            if (!armv4t_pass(%u, %s)) break;\n", unsigned(t.cond), local.status().c_str());
+            const char* trips = inputs.invariant(local) ? "(g->next - g->now - 1u) / cost" : "1u";
             return out + local.spill(pc) + fmt(R"(            g->last_fetch = 0x%08xu;
             g->next_fetch = 0x%08xu;
-            g->now += cost;
+            unsigned trips = %s;
+            g->now += cost * trips;
             g->prefetch_at = g->now;
-            steps += %u;
+            steps += %u * trips;
             }
         }
-)", at, pc, n);
+)", at, pc, trips, n);
         }
         Armv4tArm op;
         if (!thumb_local(word, op) || op.rd == load.rn) break;
+        inputs.observe(local, op);
         body += local.emit(op, at);
     }
     return {};

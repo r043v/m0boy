@@ -326,6 +326,7 @@ std::string poll_loop(const Instructions& code, const std::vector<uint32_t>& add
     if (load.rd >= 15 || load.rn >= 15 || load.rd == load.rn) return {};
     LocalAlu local;
     local.regs[load.rd] = "sample";
+    PollInputs inputs;
     std::string body, words = fmt("0x%xu", word);
     for (size_t i = first + 1; i < addresses.size(); ++i) {
         const auto at = addresses[i];
@@ -337,6 +338,16 @@ std::string poll_loop(const Instructions& code, const std::vector<uint32_t>& add
             const auto branch = armv4t_arm(opcode);
             if (target != pc || branch.op != A4_B || branch.cond >= 14) break;
             const unsigned n = unsigned(i - first + 1);
+            std::string skip;
+            if (inputs.invariant(local))
+                skip = fmt(R"(                // The last load may precede the edge by just one clock.
+                uint64_t extra = (span - 1) / cost;
+                if (extra > *run->budget / cost) extra = *run->budget / cost;
+                if (extra > (run->left - 1) / %u) extra = (run->left - 1) / %u;
+                run->left -= extra * %u;
+                *run->budget -= (unsigned)(extra * cost);
+                goto near_%08x;
+)", n, n, n, pc);
             return fmt(R"(
         if (near.bytes && near.effects == cpu->effects &&
             !memcmp(near.bytes + %u, (const uint32_t[]){%s}, %u)) {
@@ -352,12 +363,13 @@ std::string poll_loop(const Instructions& code, const std::vector<uint32_t>& add
                 cpu->r[15] = 0x%08xu;
                 if (span <= cost) goto near_%08x;
                 span -= (unsigned)cost;
-            }
+%s            }
         }
-)", n, pc, pc);
+)", n, pc, pc, skip.c_str());
         }
         Armv4tArm op;
         if (!LocalAlu::decode(false, opcode, op) || op.rd == load.rn) break;
+        inputs.observe(local, op);
         body += local.emit(op, at);
     }
     return {};
