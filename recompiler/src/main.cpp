@@ -897,6 +897,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 const bool port = !port_sources.empty() && (scout_build || !std::getenv("SATURN_FAITHFUL"));   // else the cycle model
                 if (port) {
                     host.defines.push_back("SATURN_PORT=1");
+                    if (std::getenv("SATURN_NATIVE_SYNC")) host.defines.push_back("SATURN_NATIVE_SYNC=1");   // saturn_port.h
                     host.sources.insert(host.sources.end(), port_sources.begin(), port_sources.end());
                 } else if (!code_rows.empty()) host.defines.push_back("SATURN_CODE_HEADER=\"saturn_code.inc\"");
                 m0boy::project::write_manifest(output, {host});

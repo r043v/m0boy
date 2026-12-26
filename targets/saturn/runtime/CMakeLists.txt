@@ -84,6 +84,10 @@ if(SATURN_PORT_DIR)
   endif()
   target_sources(m0boy_saturn_runtime PRIVATE ${saturn_port_sources})
   target_compile_definitions(m0boy_saturn_runtime PUBLIC SATURN_PORT=1)
+  option(SATURN_NATIVE_SYNC "Port code without cycle counting: time advances at waits and device accesses" OFF)
+  if(SATURN_NATIVE_SYNC)
+    target_compile_definitions(m0boy_saturn_runtime PUBLIC SATURN_NATIVE_SYNC=1)
+  endif()
 endif()
 
 # Movie compatibility: 0 (default) keeps the hardware SH-2 timing; 1 Saturnus,

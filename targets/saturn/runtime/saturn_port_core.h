@@ -36,6 +36,35 @@ static struct PortStats {
     uint64_t calls, interp, slow_reads, slow_writes, code_stores, activations, drops, slices, idles;
 } port_n;
 
+#ifdef SATURN_NATIVE_SYNC
+enum { PORT_ACCESS = 64, PORT_VALVE_SITES = 256 };   /* cycles of a device access; places of the valve reported */
+int32_t port_spin = 4096, port_spin_reload = 4096, port_work = 4096 * 64;
+static struct { uint32_t pc; uint64_t fired; } port_valves[PORT_VALVE_SITES];
+static uint64_t port_valve_fired;
+
+/* The valve: the slice ends here, for a loop that may wait for something not recognised. */
+void port_valve(Saturn *s, uint32_t pc)
+{
+    port_valve_fired++;
+    for (unsigned k = 0, i = (pc >> 1) % PORT_VALVE_SITES; k < PORT_VALVE_SITES; k++, i = (i + 1) % PORT_VALVE_SITES) {
+        if (port_valves[i].fired && port_valves[i].pc != pc) continue;
+        port_valves[i].pc = pc;
+        port_valves[i].fired++;
+        break;
+    }
+    port_spin = port_spin_reload;
+    if (port_work < 0) port_work = port_spin_reload * 64;
+    if (s->port.left >= 0) s->port.left = -1;
+}
+/* SATURN_VALVE=laps before the valve fires. */
+static void port_valve_init(void)
+{
+    const char *v = getenv("SATURN_VALVE");
+    const unsigned long n = v ? strtoul(v, NULL, 10) : 0;
+    if (n && n < 1u << 24) { port_spin = port_spin_reload = (int32_t)n; port_work = (int32_t)n * 64; }
+}
+#endif
+
 static inline int port_is_rom(uint32_t pc) { return (pc & ~0x20000000u) < PORT_ROM; }
 static inline uint32_t port_slot_index(uint32_t pc)
 {
@@ -428,7 +457,11 @@ void port_call(Saturn *s, SaturnCpu *c, uint32_t ret)
     if (P_LEFT < 0 || s->interp_only) return;
     while (port_enter(s, c)
            && P_UNLIKELY(c->pc != ret) && P_LEFT >= 0 && !s->port.unknown && !P_IRQ && c->stop == SATURN_RUNNING
-           && (s->state.in_slave || !s->state.master_nmi_pending)) {}
+           && (s->state.in_slave || !s->state.master_nmi_pending)) {
+#ifdef SATURN_NATIVE_SYNC
+        if (P_UNLIKELY(--port_spin < 0)) port_valve(s, c->pc);   /* a loop through jumps between regions */
+#endif
+    }
 }
 
 /* ---- time ------------------------------------------------------------------------------------------------------ */
@@ -554,6 +587,9 @@ static __attribute__((noinline)) uint32_t port_read_device(Saturn *s, uint32_t a
         if (s->bus_halt || (!s->state.in_slave && P_IRQ)) port_break(s);
         return chip32(s, addr & 0x3fu);
     }
+#ifdef SATURN_NATIVE_SYNC
+    s->port.left -= PORT_ACCESS;
+#endif
     /* FTCSR, the flag an SH-2 waits for the other one on: it changes at a timer event or when the other SH-2 signals,
      * which writes it at once.  Before the next event, no device has to be brought up to date for it. */
     if (addr == 0xfffffe11u && width == 1 && !s->bus_cache && !s->probe && !s->observe) {
@@ -612,6 +648,9 @@ static __attribute__((noinline)) void port_write_device(Saturn *s, uint32_t addr
         if (s->bus_halt || P_IRQ || s->port.kick) port_break(s);
         return;
     }
+#ifdef SATURN_NATIVE_SYNC
+    s->port.left -= PORT_ACCESS;
+#endif
     const uint32_t p = saturn_bus_address(addr) & ~(uint32_t)(width - 1u);
     uint8_t *plain = port_plain(s, p, width);
     if (plain) { port_charge(s, bbus_write_wait(p, width)); port_put(plain, width, value); if (p - SATURN_VDP1 < sizeof s->state.vdp1) saturn_vdp1_stored(s, p - SATURN_VDP1, width); return; }
@@ -759,6 +798,10 @@ static void port_exec(Saturn *s)
         }
         if (c->stop != SATURN_RUNNING) { s->port.idle = 1; P_LEFT = -1; break; }
         port_n.calls++;
+#ifdef SATURN_NATIVE_SYNC
+        /* loops whose back edge leaves a region */
+        if (P_UNLIKELY(--port_spin < 0)) { port_valve(s, c->pc); break; }
+#endif
         if (s->interp_only || !port_enter(s, c)) port_interp(s);
         else if (P_UNLIKELY(s->port.unknown)) { s->port.unknown = 0; port_interp(s); }   /* a form the profile does not have */
     }
@@ -894,6 +937,16 @@ static void port_report(void)
             (unsigned long long)port_n.calls, (unsigned long long)port_n.interp, (unsigned long long)port_n.slow_reads,
             (unsigned long long)port_n.slow_writes, (unsigned long long)port_n.code_stores, (unsigned long long)port_n.activations,
             (unsigned long long)port_n.drops, (unsigned long long)port_n.slices);
+#ifdef SATURN_NATIVE_SYNC
+    fprintf(stderr, "port valve fired=%llu (period %d)\n", (unsigned long long)port_valve_fired, (int)port_spin_reload);
+    for (unsigned n = 0; n < 12; n++) {
+        unsigned best = 0;
+        for (unsigned i = 1; i < PORT_VALVE_SITES; i++) if (port_valves[i].fired > port_valves[best].fired) best = i;
+        if (!port_valves[best].fired) break;
+        fprintf(stderr, "port valve at %08x: %llu\n", port_valves[best].pc, (unsigned long long)port_valves[best].fired);
+        port_valves[best].fired = 0;
+    }
+#endif
 }
 
 static void port_init(Saturn *s)
@@ -910,6 +963,9 @@ static void port_init(Saturn *s)
     for (uint32_t i = 2; i < port_region_count + 2u; i++) port_t.region_first[i] += port_t.region_first[i - 1u];
     for (uint32_t i = 0; i < port_entry_count; i++) port_t.region_entry[port_t.region_first[port_entries[i].region + 1u]++] = i;
     port_pace_init();
+#ifdef SATURN_NATIVE_SYNC
+    port_valve_init();
+#endif
     {   /* SATURN_OVERCLOCK=percent: more time for the VDP1 and, above, for the SH-2s, so that a game slows down less */
         const char *over = getenv("SATURN_OVERCLOCK");
         const unsigned long percent = over ? strtoul(over, NULL, 10) : 0;

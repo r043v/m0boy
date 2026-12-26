@@ -131,13 +131,42 @@ static inline void port_mac(uint32_t *mach, uint32_t *macl, int32_t a, int32_t b
 #define P_MACW(n, m) do { const uint32_t a_ = P_RW(m); m += 2u; const uint32_t b_ = P_RW(n); n += 2u; \
     port_mac(&mach, &macl, (int32_t)a_, (int32_t)b_, c->sr & 2u, 0); } while (0)
 
-/* The time of a block, the budget test of a loop head, and the places the translator recognised as waits (a wait loop's
- * back edge, the back edge of a countdown delay). */
+/* Time in the translated code.  By default each block takes its cycles from the budget.  SATURN_NATIVE_SYNC, the
+ * "true port": nothing is counted, the machine's time advances where the game waits (the wait loops recognised at
+ * translation time) and at device accesses.  A loop head that is reached `port_spin` times without either is taken for
+ * a wait that was not recognised: the safety valve ends the slice there. */
+#ifdef SATURN_NATIVE_SYNC
+extern int32_t port_spin, port_spin_reload, port_work;
+P_SLOW void port_valve(Saturn *s, uint32_t pc);
+#define P_COST(n) ((void)0)
+#define P_SPENT(pc) (P_LEFT < 0 || (P_UNLIKELY(--port_spin < 0) && (port_valve(s, pc), 1)))
+/* loops that store: a copy or a clear, not a wait, unless it goes on for very long */
+#define P_SPENT_WORK(pc) (P_LEFT < 0 || (P_UNLIKELY(--port_work < 0) && (port_valve(s, pc), 1)))
+#define P_WAIT() port_sleep(s)
+#define P_DELAY(r, cost) ((r) -= port_delay(s, (r), cost))
+static inline void port_sleep(Saturn *s)
+{
+    s->port.idle = 1;
+    port_spin = port_spin_reload;
+    if (s->port.left >= 0) s->port.left = -1;
+}
+/* A countdown of `n` more laps: those the budget holds pass at once, the last one is left to run. */
+static inline uint32_t port_delay(Saturn *s, uint32_t n, int32_t cost)
+{
+    port_spin = port_spin_reload;
+    if (n <= 1 || s->port.left < 0) return 0;
+    uint32_t laps = (uint32_t)(s->port.left / cost);
+    if (laps >= n - 1) { laps = n - 1; s->port.left -= (int32_t)laps * cost; }
+    else s->port.left = -1;
+    return laps;
+}
+#else
 #define P_COST(n) (P_LEFT -= (n))
 #define P_SPENT(pc) (P_LEFT < 0)
-#define P_SPENT_WORK(pc) P_SPENT(pc)   /* a loop that stores */
+#define P_SPENT_WORK(pc) P_SPENT(pc)
 #define P_WAIT() ((void)0)
 #define P_DELAY(r, cost) ((void)0)
+#endif
 
 /* SH-2 instructions run by the generated code (SATURN_PORT_COUNT builds, for the host/guest ratio). */
 #ifdef SATURN_PORT_COUNT
@@ -158,6 +187,9 @@ void saturn_port_novel(const Saturn *s, uint32_t pc, uint32_t n);
 static inline int32_t port_idle(Saturn *s, int32_t cost)
 {
     s->port.idle = 1;
+#ifdef SATURN_NATIVE_SYNC
+    port_spin = port_spin_reload;
+#endif
     if (s->port.left < 0) return 0;
     const int32_t laps = s->port.left / cost + 1;
     s->port.left -= laps * cost;
