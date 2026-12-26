@@ -31,7 +31,7 @@ static void send_screen(const Saturn *s)
 {
     static uint32_t argb[704 * 512];
     unsigned w = 0, h = 0;
-    if (!saturn_render(s, argb, &w, &h) || !w || !h) return;
+    if (saturn_render(s, argb, &w, &h) || !w || !h) return;   /* 0: drawn; -1: the display is off, the last picture stays */
     struct { uint32_t w, h; uint64_t frame; uint32_t zero; } __attribute__((packed)) head = { w, h, s->state.frame, 0 };
     m0_scout_send('F', &head, sizeof head, argb, (size_t)w * h * 4);
 }
