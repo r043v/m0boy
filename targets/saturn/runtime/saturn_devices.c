@@ -332,6 +332,9 @@ static unsigned dma_word_cost(uint32_t addr, int write)
 static void dma_halt(Saturn *s, uint32_t src, uint32_t dst, uint32_t count)
 {
     if (src - SATURN_WRAM_H >= SATURN_WRAM_SIZE && dst - SATURN_WRAM_H >= SATURN_WRAM_SIZE) return;
+#ifdef SATURN_NATIVE_SYNC
+    return;   // the true port copies at once: no machine time, the end interrupt at the next point of synchronisation
+#endif
     s->bus_halt += (count + 1u) / 2u * (dma_word_cost(src, 0) + dma_word_cost(dst, 1));
     // The transfer is done at once here, but on the machine the CPU goes on from its cache until it needs the bus:
     // the instructions right after the start are over long before the end interrupt.  A program may arm its "transfer

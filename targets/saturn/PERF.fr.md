@@ -244,3 +244,32 @@ final identique octet pour octet) :
 - `port_call` ne retire que 3,5 % des aiguillages : la plupart suivent une fin de tranche, sans appelant C.
 - Reste, hors de ce lot : `port_exec` (environ 100 instructions par aiguillage, dont la recherche d'une interruption
   masquée, T7) et les fins de tranche elles-mêmes (T1, T2).
+
+## 27 décembre 2026 : synchronisation native (`SATURN_NATIVE_SYNC`, étapes 1 à 3 du vrai portage)
+
+Option de construction (`-DSATURN_NATIVE_SYNC=ON` en CMake, variable `SATURN_NATIVE_SYNC` à la génération par
+`m0recomp`) ; le mode par défaut, fidèle, est inchangé (C préprocessé identique, même état final de l'éclaireur).
+
+1. Le traducteur marque les boucles d'attente (sans écriture, sans valeur portée d'un tour à l'autre hormis des
+   compteurs) et les délais à décompte, et liste dans `port/port_waits.txt` les boucles qui attendent peut-être et ne sont
+   pas reconnues. Burning Rangers : 75 attentes, 12 délais, 254 boucles non reconnues (surtout des recherches et des
+   appels, rarement des attentes).
+2. Aucun cycle compté dans le code traduit ; le temps avance aux attentes et aux accès aux périphériques (64 cycles par
+   accès, plus le coût du bus). Soupape : une tête de boucle atteinte 4096 fois (`SATURN_VALVE`) sans attente ni accès
+   termine la tranche (262 144 fois pour une boucle qui écrit) ; les déclenchements par adresse sont affichés avec
+   `SATURN_PORT_STATS=1`. La soupape n'est pas dans la conception d'origine : elle garantit qu'une attente non reconnue
+   avance.
+3. Les transferts du SCU ne prennent plus de temps machine. La résolution des registres à adresse connue en appels
+   directs n'est pas faite.
+
+Éclaireur Burning Rangers, 4000 trames sans envoi d'images, `perf stat -e instructions:u` (observation de l'outil) :
+
+| Mode | Instructions hôte | Aiguillages | Accès périphériques lus |
+|---|---:|---:|---:|
+| fidèle | 24,21 G | 24,8 M | 20,9 M |
+| natif | 18,77 G | 16,1 M | 10,1 M |
+
+Le travail comparé n'est pas identique : le jeu avance autrement dans le temps (2 383 déclenchements de la soupape). Le
+logo, la cinématique et le titre s'affichent ; les images ne tombent pas aux mêmes trames et les sauvegardes et le son ne
+sont pas comparés. À 16 cycles par accès, les délais de garde du lecteur CD expiraient et la cinématique manquait : ce
+coût reste un réglage empirique. Restent les étapes 4 (fonctions C, registres en locales) et 5 (second SH-2 sur son fil).
