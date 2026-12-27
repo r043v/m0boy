@@ -61,7 +61,7 @@ static DOS_GEN_INLINE uint32_t dos_gen_alu(uint32_t *eflags, unsigned op, unsign
     const uint32_t mask = width == 4 ? 0xffffffffu : width == 2 ? 0xffffu : 0xffu;
     const uint32_t sign = (mask >> 1) + 1u;
     uint32_t carry = *eflags & 1u;
-    uint32_t flags = *eflags & ~(1u | 4u | 16u | 64u | 128u | 2048u);
+    uint32_t flags = *eflags & ~(1u | 4u | 64u | 128u | 2048u);
     uint32_t result;
     a &= mask;
     b &= mask;
@@ -116,6 +116,119 @@ static DOS_GEN_INLINE int dos_gen_mem_ok(const DosX86 *cpu, unsigned seg, uint32
     const DosX86Segment *s = &cpu->seg[seg];
     if ((cpu->cr0 & 1u) && !(s->selector & 0xfffcu)) return 0;
     if (width && (offset > s->limit || s->limit - offset < width - 1u)) return 0;
+    return 1;
+}
+
+
+static DOS_GEN_INLINE uint32_t dos_gen_sext(uint32_t value, unsigned width)
+{
+    const unsigned bits = width * 8u;
+    const uint32_t mask = bits == 32u ? 0xffffffffu : ((1u << bits) - 1u);
+    const uint32_t sign = 1u << (bits - 1u);
+    value &= mask;
+    return bits == 32u ? value : (value ^ sign) - sign;
+}
+
+/* The interpreter's shift() semantics, including its flag rules. */
+static DOS_GEN_INLINE uint32_t dos_gen_shift(uint32_t *eflags, unsigned op, unsigned width,
+                                             uint32_t value, unsigned count)
+{
+    const unsigned bits = width * 8u;
+    const uint32_t mask = width == 4u ? 0xffffffffu : width == 2u ? 0xffffu : 0xffu;
+    const uint32_t sign = (mask >> 1) + 1u;
+    count &= 31u;
+    if (op < 4u) count %= bits + (op >= 2u);
+    if (!count) return value & mask;
+    uint32_t carry = *eflags & 1u;
+    const uint32_t original = value & mask;
+    value = original;
+    for (unsigned i = 0; i < count; ++i) {
+        if (op == 0u || op == 2u || op == 4u || op == 6u) {
+            const unsigned next_carry = !!(value & sign);
+            const unsigned low = op == 0u ? next_carry : op == 2u ? carry : 0u;
+            value = ((value << 1) | low) & mask;
+            carry = next_carry;
+        } else {
+            const unsigned next_carry = value & 1u;
+            const unsigned high = op == 1u ? next_carry : op == 3u ? carry :
+                                  op == 7u ? !!(value & sign) : 0u;
+            value = (value >> 1) | (high ? sign : 0u);
+            carry = next_carry;
+        }
+    }
+    const uint32_t old_flags = *eflags;
+    if (op >= 4u) (void)dos_gen_alu(eflags, 1u, width, value, 0u);
+    *eflags = (*eflags & ~(1u | 2048u)) | carry | (old_flags & 2048u);
+    if (count == 1u) {
+        int overflow;
+        switch (op) {
+        case 1u: case 3u: overflow = !!((value ^ (value << 1)) & sign); break;
+        case 5u: overflow = original & sign; break;
+        case 7u: overflow = 0; break;
+        default: overflow = !!(value & sign) != !!carry; break;
+        }
+        *eflags = (*eflags & ~2048u) | (overflow ? 2048u : 0u);
+    }
+    return value & mask;
+}
+
+/* MUL / IMUL from the interpreter: one input in AL/AX/EAX, the other in the
+ * operand; returns the low and high halves and sets CF/OF only. */
+static DOS_GEN_INLINE void dos_gen_mul(uint32_t *eflags, unsigned width, uint32_t a,
+                                       uint32_t value, int sign, uint32_t *lo, uint32_t *hi)
+{
+    const unsigned bits = width * 8u;
+    const uint32_t mask = width == 4u ? 0xffffffffu : width == 2u ? 0xffffu : 0xffu;
+    a &= mask;
+    value &= mask;
+    uint64_t product = sign ? (uint64_t)((int64_t)(int32_t)dos_gen_sext(a, width) *
+                                         (int64_t)(int32_t)dos_gen_sext(value, width))
+                            : (uint64_t)a * value;
+    *lo = (uint32_t)product & mask;
+    *hi = (uint32_t)(product >> bits) & mask;
+    const int overflow = sign ? *hi != ((*lo & (1u << (bits - 1u))) ? mask : 0u) : *hi != 0u;
+    *eflags = (*eflags & ~(1u | 2048u)) | (overflow ? (1u | 2048u) : 0u);
+}
+
+/* The two/three-operand IMUL form: product of two width-byte operands. */
+static DOS_GEN_INLINE uint32_t dos_gen_imul_r(uint32_t *eflags, unsigned width, uint32_t a, uint32_t b)
+{
+    const unsigned bits = width * 8u;
+    const uint32_t mask = width == 4u ? 0xffffffffu : width == 2u ? 0xffffu : 0xffu;
+    const int64_t product = (int64_t)(int32_t)dos_gen_sext(a, width) *
+                            (int64_t)(int32_t)dos_gen_sext(b, width);
+    const uint32_t low = (uint32_t)product & mask;
+    const int overflow = product != (int32_t)dos_gen_sext(low, width);
+    *eflags = (*eflags & ~(1u | 2048u)) | (overflow ? (1u | 2048u) : 0u);
+    return low;
+}
+
+/* DIV / IDIV: validates the quotient before any state is committed. */
+static DOS_GEN_INLINE int dos_gen_div(unsigned width, uint32_t eax, uint32_t edx, uint32_t value,
+                                      int sign, uint32_t *quotient, uint32_t *remainder)
+{
+    const unsigned bits = width * 8u;
+    const uint32_t mask = width == 4u ? 0xffffffffu : width == 2u ? 0xffffu : 0xffu;
+    value &= mask;
+    if (!value) return 0;
+    const uint64_t numerator = width == 1u ? (uint64_t)(eax & 0xffffu) :
+        (((uint64_t)(edx & mask) << bits) | (uint64_t)(eax & mask));
+    if (!sign) {
+        const uint64_t q = numerator / value;
+        if (q > mask) return 0;
+        *quotient = (uint32_t)q;
+        *remainder = (uint32_t)(numerator % value);
+    } else {
+        const uint64_t signbit = UINT64_C(1) << (bits * 2u - 1u);
+        const int64_t a = (int64_t)((numerator ^ signbit) - signbit);
+        const int64_t b = (int32_t)dos_gen_sext(value, width);
+        if (b == 0 || (a == (-INT64_C(9223372036854775807) - 1) && b == -1)) return 0;
+        const int64_t q = a / b;
+        const int64_t bound = INT64_C(1) << (bits - 1u);
+        if (q < -bound || q >= bound) return 0;
+        *quotient = (uint32_t)q;
+        *remainder = (uint32_t)(a % b);
+    }
     return 1;
 }
 

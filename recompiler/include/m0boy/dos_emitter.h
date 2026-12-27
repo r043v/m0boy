@@ -16,6 +16,8 @@ struct EmitOptions {
     std::vector<uint8_t> memory;     /* loaded flat image indexed by linear address */
     uint32_t entry = 0;              /* guest EIP of the reset entry */
     std::vector<uint32_t> starts;    /* instruction heads seeded by deepeel coverage */
+    uint32_t code_start = 0, code_end = 0; /* LE code object, for the static fallback */
+    bool trust_starts = false;       /* coverage marks all code bytes: no static walk */
 };
 
 struct EmitStats {

@@ -12,6 +12,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace m0boy::dos {
@@ -21,6 +22,14 @@ std::string hex32(uint32_t v) {
     char b[16];
     snprintf(b, sizeof b, "0x%08Xu", v);
     return b;
+}
+
+uint32_t sx(uint32_t v, unsigned bytes) {
+    if (bytes >= 4) return v;
+    const unsigned bits = bytes * 8;
+    const uint32_t sign = 1u << (bits - 1);
+    v &= (1u << bits) - 1u;
+    return (v ^ sign) - sign;
 }
 
 struct Ins {
@@ -33,37 +42,56 @@ struct Ins {
     bool jcc = false, jmp = false, call = false, ret = false;
     int region = -1, index = -1;
     bool label = false;
+    int wait_branch = -1;
 };
 
+bool string_supported(const x86::Insn& x) {
+    if (!x.string_op || x.ext) return false;
+    const uint8_t op = x.op;
+    return (op >= 0xa4 && op <= 0xa7) || (op >= 0xaa && op <= 0xaf);
+}
+
 bool supported(const x86::Insn& x) {
-    if (!x.flat || !x.operand32 || !x.address32 || x.rep || x.string_op || x.lock_prefixes)
-        return false;
+    if (!x.flat || x.lock_prefixes) return false;
+    if (x.string_op) return string_supported(x);
+    if (x.rep) return false;
     if (x.ext) {
         const uint8_t e = x.ext_op;
         if (e >= 0x80 && e <= 0x8f) return true;               /* Jcc rel16/32 */
         if (e == 0xb6 || e == 0xb7 || e == 0xbe || e == 0xbf) return true; /* MOVZX/MOVSX */
+        if (e == 0xaf) return true;                            /* IMUL r,r/m */
         return false;
     }
     const uint8_t op = x.op;
     if (op <= 0x3b && (op & 7) <= 3) return true;              /* ALU r/m,r and r,r/m */
     if (op < 0x40 && ((op & 7) == 4 || (op & 7) == 5)) return true; /* AL/AX imm */
     if (op == 0xa8 || op == 0xa9) return true;                 /* TEST AL/AX imm */
-    if (op >= 0x40 && op <= 0x4f) return true;                 /* INC/DEC r32 */
-    if (op >= 0x50 && op <= 0x5f) return true;                 /* PUSH/POP r32 */
+    if (op >= 0xa0 && op <= 0xa3) return true;                 /* MOV AL/AX, moffs */
+    if (op >= 0x40 && op <= 0x4f) return true;                 /* INC/DEC r */
+    if (op >= 0x50 && op <= 0x5f) return true;                 /* PUSH/POP r */
     if (op == 0x68 || op == 0x6a) return true;                 /* PUSH imm */
+    if (op == 0x69 || op == 0x6b) return true;                 /* IMUL r,r/m,imm */
     if (op >= 0x70 && op <= 0x7f) return true;                 /* Jcc rel8 */
     if (op == 0x80 || op == 0x81 || op == 0x83) return true;   /* ALU group 1 */
     if (op == 0x84 || op == 0x85) return true;                 /* TEST r/m,r */
+    if (op == 0x86 || op == 0x87) return true;                 /* XCHG r,r/m */
     if (op == 0x88 || op == 0x89 || op == 0x8a || op == 0x8b) return true; /* MOV */
     if (op == 0x8d) return true;                               /* LEA */
     if (op == 0x90) return true;                               /* NOP */
+    if (op >= 0x91 && op <= 0x97) return true;                 /* XCHG eAX,r */
     if (op >= 0xb0 && op <= 0xbf) return true;                 /* MOV r,imm */
+    if (op == 0xc0 || op == 0xc1) return true;                 /* shifts imm8 */
     if (op == 0xc2 || op == 0xc3) return true;                 /* RET */
     if (op == 0xc6 || op == 0xc7) return true;                 /* MOV r/m,imm */
+    if (op == 0xd0 || op == 0xd1 || op == 0xd2 || op == 0xd3) return true; /* shifts */
     if (op == 0xe8 || op == 0xe9 || op == 0xeb) return true;   /* CALL/JMP rel */
-    if (op == 0xf5 || op == 0xf8 || op == 0xf9 || op == 0xfa ||
-        op == 0xfb || op == 0xfc || op == 0xfd) return true;   /* flag ops */
-    if (op == 0xfe || op == 0xff) return x.reg <= 1;           /* INC/DEC r/m */
+    if (op == 0xf5 || op == 0xf6 || op == 0xf7 || op == 0xf8 || op == 0xf9 ||
+        op == 0xfa || op == 0xfb || op == 0xfc || op == 0xfd) return true;
+    if (op == 0xfe || op == 0xff) {
+        const unsigned group = x.reg;
+        if (op == 0xfe) return group <= 1;
+        return group == 0 || group == 1 || group == 2 || group == 4 || group == 6;
+    }
     return false;
 }
 
@@ -72,12 +100,20 @@ public:
     Emitter(EmitOptions opt) : opt_(std::move(opt)) {}
     std::string run(EmitStats& stats);
 private:
+    struct WaitLoop {
+        int region = -1;
+        int head = -1;
+        int branch = -1;
+        uint32_t head_addr = 0;
+    };
     EmitOptions opt_;
     std::map<uint32_t, Ins> all_;
     std::map<uint32_t, Ins> ins_;
     std::vector<std::vector<uint32_t>> regions_;
     std::vector<std::pair<uint32_t, std::pair<int, int>>> entries_; /* addr, (region,index) */
     std::set<uint32_t> seed_offsets_;
+    std::vector<WaitLoop> waits_;
+    std::map<std::pair<int, int>, std::vector<int>> wait_heads_;
     mutable unsigned temp_ = 0;
     std::string tmp() const { return "t" + std::to_string(temp_++); }
 
@@ -85,7 +121,10 @@ private:
     Ins make_ins(uint32_t at, const x86::Insn& x) const;
     void walk(EmitStats& stats);
     void plan();
+    void detect_waits();
     int target_in_region(uint32_t target, int region) const;
+    static bool pure_ins(const Ins& in);
+    void emit_wait_skip(std::ostringstream& body, int id) const;
 
     static std::string reg_name(int r) {
         static const char* names[8] = {"eax_", "ecx_", "edx_", "ebx_", "esp_", "ebp_", "esi_", "edi_"};
@@ -109,6 +148,11 @@ private:
         return base + " = (uint32_t)((" + base + " & 0xffff00ffu) | (((uint32_t)(" + value + ") & 0xffu) << 8));";
     }
     static int default_segment(const x86::Insn& x) {
+        if (!x.address32) {
+            if (x.mod == 0 && x.rm == 6) return 3; /* DS */
+            if (x.rm == 2 || x.rm == 3 || x.rm == 6) return 2; /* SS */
+            return 3;
+        }
         if (x.has_sib) {
             const bool has_base = !(x.mod == 0 && x.sib_base == 5);
             if (has_base && (x.sib_base == 4 || x.sib_base == 5)) return 2; /* SS */
@@ -118,6 +162,16 @@ private:
         return 3;
     }
     static std::string offset_expr(const x86::Insn& x) {
+        if (x.mod_is_reg) return "0u";
+        if (!x.address32) {
+            if (x.mod == 0 && x.rm == 6) return hex32((uint32_t)x.disp & 0xffffu);
+            static const int base_reg[8] = {3, 3, 5, 5, 6, 7, 5, 3};
+            static const int idx_reg[8] = {6, 7, 6, 7, -1, -1, -1, -1};
+            std::string e = reg_name(base_reg[x.rm]);
+            if (idx_reg[x.rm] >= 0) e += " + " + reg_name(idx_reg[x.rm]);
+            if (x.disp != 0) e += " + " + hex32((uint32_t)x.disp);
+            return "(((" + e + ") & 0xffffu))";
+        }
         std::string e;
         auto add = [&](const std::string& term) {
             if (!e.empty()) e += " + ";
@@ -163,31 +217,30 @@ private:
             return "dos_gen_wr(bus, " + rm.lin + ", " + std::to_string(width) + "u, (" + value + "));";
         return reg_store(in.x.rm, width, value);
     }
-    void emit_push(const std::string& value, std::ostringstream& pre, std::ostringstream& body) const {
+    void emit_push(const std::string& value, unsigned width, std::ostringstream& pre,
+                   std::ostringstream& body) const {
         const std::string sp = tmp(), lin = tmp();
-        pre << "    uint32_t " << sp << " = esp_ - 4u;\n";
-        pre << "    if (!dos_gen_mem_ok(cpu, 2u, " << sp << ", 4u)) goto out;\n";
+        pre << "    uint32_t " << sp << " = esp_ - " << width << "u;\n";
+        pre << "    if (!dos_gen_mem_ok(cpu, 2u, " << sp << ", " << width << "u)) goto out;\n";
         pre << "    uint32_t " << lin << " = cpu->seg[2].base + " << sp << ";\n";
-        body << "    dos_gen_wr(bus, " << lin << ", 4u, " << value << ");\n";
+        body << "    dos_gen_wr(bus, " << lin << ", " << width << "u, " << value << ");\n";
         body << "    esp_ = " << sp << ";\n";
     }
-    void emit_pop(unsigned reg, std::ostringstream& pre, std::ostringstream& body) const {
+    void emit_pop(unsigned reg, unsigned width, std::ostringstream& pre,
+                  std::ostringstream& body) const {
         const std::string lin = tmp(), val = tmp(), sp = tmp();
-        pre << "    if (!dos_gen_mem_ok(cpu, 2u, esp_, 4u)) goto out;\n";
+        pre << "    if (!dos_gen_mem_ok(cpu, 2u, esp_, " << width << "u)) goto out;\n";
         pre << "    uint32_t " << lin << " = cpu->seg[2].base + esp_;\n";
-        body << "    { uint32_t " << val << " = dos_gen_rd(bus, " << lin << ", 4u);\n";
-        body << "      uint32_t " << sp << " = esp_ + 4u;\n";
-        if (reg == 4) body << "      esp_ = " << val << ";\n";
-        else {
+        body << "    { uint32_t " << val << " = dos_gen_rd(bus, " << lin << ", " << width << "u);\n";
+        body << "      uint32_t " << sp << " = esp_ + " << width << "u;\n";
+        if (reg == 4) {
+            if (width == 4) body << "      esp_ = " << val << ";\n";
+            else body << "      esp_ = (" << sp << " & 0xffff0000u) | (" << val << " & 0xffffu);\n";
+        } else {
             body << "      esp_ = " << sp << ";\n";
-            body << "      " << reg_store(reg, 4, val) << "\n";
+            body << "      " << reg_store(reg, width, val) << "\n";
         }
         body << "    }\n";
-    }
-    static void after_seq(std::ostringstream& body, uint32_t next, bool in_region) {
-        body << "    ip_ = " << hex32(next) << ";\n";
-        body << "    dos_gen_after(cpu, bus, ip_);\n";
-        if (!in_region) body << "    goto out;\n";
     }
     void emit_ins(std::ostringstream& pre, std::ostringstream& body, const Ins& in,
                   int region, size_t i, const std::vector<uint32_t>& keys) const;
@@ -198,6 +251,54 @@ bool Emitter::inside_decoded(uint32_t at) const {
     if (it == all_.begin()) return false;
     --it;
     return it->first <= at && at < it->second.next;
+}
+
+bool Emitter::pure_ins(const Ins& in) {
+    if (!in.translatable) return false;
+    const x86::Insn& x = in.x;
+    if (x.rep || x.lock_prefixes || x.string_op) return false;
+    if (x.ext) {
+        const uint8_t e = x.ext_op;
+        if ((e >= 0xb6 && e <= 0xb7) || e == 0xbe || e == 0xbf || e == 0xaf) return true;
+        return false;
+    }
+    const uint8_t op = x.op;
+    if (op <= 0x3b && (op & 7) <= 3) {
+        const unsigned operation = (op >> 3) & 7;
+        if ((op & 2) == 0 && !x.mod_is_reg && operation != 7) return false;
+        return true;
+    }
+    if (op < 0x40 && ((op & 7) == 4 || (op & 7) == 5)) return true;
+    if (op == 0xa8 || op == 0xa9) return true;
+    if (op == 0xa0 || op == 0xa1) return true;
+    if (op >= 0x40 && op <= 0x4f) return true;
+    if (op == 0x84 || op == 0x85) return true;
+    if (op == 0x86 || op == 0x87) return x.mod_is_reg;
+    if (op >= 0x88 && op <= 0x8b) {
+        if ((op == 0x88 || op == 0x89) && !x.mod_is_reg) return false;
+        return true;
+    }
+    if (op == 0x8d || op == 0x90) return true;
+    if (op >= 0x91 && op <= 0x97) return true;
+    if (op >= 0xb0 && op <= 0xbf) return true;
+    if (op == 0x69 || op == 0x6b) return true;
+    if (op == 0x80 || op == 0x81 || op == 0x83) {
+        if (!x.mod_is_reg && (x.reg & 7) != 7) return false;
+        return true;
+    }
+    if (op == 0xc0 || op == 0xc1 || op == 0xd0 || op == 0xd1 || op == 0xd2 || op == 0xd3) {
+        if (!x.mod_is_reg && (x.reg & 7) >= 4) return false;
+        return true;
+    }
+    if (op == 0xf6 || op == 0xf7) {
+        const unsigned rf = x.reg & 7;
+        if (rf == 0) return true;
+        if ((rf == 4 || rf == 5) && !x.mod_is_reg) return true;
+        if ((rf == 2 || rf == 3) && x.mod_is_reg) return true;
+        return false;
+    }
+    if (op == 0xfe || op == 0xff) return (x.reg & 7) <= 1 && x.mod_is_reg;
+    return false;
 }
 
 Ins Emitter::make_ins(uint32_t at, const x86::Insn& x) const {
@@ -212,13 +313,19 @@ Ins Emitter::make_ins(uint32_t at, const x86::Insn& x) const {
     };
     if (x.ext) {
         if (op >= 0x80 && op <= 0x8f) {
-            in.falls = true; in.jcc = true; in.has_target = true; in.target = rel_target();
-        } else if (op == 0xb6 || op == 0xb7 || op == 0xbe || op == 0xbf) {
+            in.falls = true; in.jcc = true; in.has_target = true;
+            in.target = rel_target();
+            if (!x.operand32) in.target &= 0xffffu;
+        } else if (op == 0xb6 || op == 0xb7 || op == 0xbe || op == 0xbf || op == 0xaf) {
             in.falls = true;
         } else {
             in.falls = true;
             in.translatable = false;
         }
+        return in;
+    }
+    if (x.string_op) {
+        in.falls = true;
         return in;
     }
     switch (op) {
@@ -227,9 +334,6 @@ Ins Emitter::make_ins(uint32_t at, const x86::Insn& x) const {
     case 0x78: case 0x79: case 0x7a: case 0x7b:
     case 0x7c: case 0x7d: case 0x7e: case 0x7f:
         in.falls = true; in.jcc = true; in.has_target = true; in.target = rel_target(); break;
-    case 0xe0: case 0xe1: case 0xe2: case 0xe3:
-        in.falls = true; in.jcc = true; in.has_target = true; in.target = rel_target();
-        in.translatable = false; break;
     case 0xeb: case 0xe9:
         in.falls = false; in.jmp = true; in.has_target = true; in.target = rel_target(); break;
     case 0xea:
@@ -247,9 +351,10 @@ Ins Emitter::make_ins(uint32_t at, const x86::Insn& x) const {
     case 0xf4:
         in.falls = false; in.translatable = false; break;
     case 0xff:
-        if (x.reg == 2 || x.reg == 3) { in.falls = true; in.translatable = false; }
-        else if (x.reg == 4 || x.reg == 5) { in.falls = false; in.translatable = false; }
-        else if (x.reg == 6) { in.falls = true; in.translatable = false; }
+        if (x.reg == 2) { in.falls = true; in.call = true; }
+        else if (x.reg == 4) { in.falls = false; in.jmp = true; }
+        else if (x.reg == 3 || x.reg == 5 || x.reg == 7) { in.translatable = false; if (x.reg == 5) in.falls = false; }
+        else if (x.reg == 6) in.falls = true;
         break;
     default:
         break;
@@ -262,8 +367,25 @@ void Emitter::walk(EmitStats& stats) {
     auto add = [&](uint32_t off) {
         if (off < opt_.memory.size()) queue.push_back(off);
     };
-    seed_offsets_.insert(opt_.entry);
-    add(opt_.entry);
+    auto in_code = [&](uint32_t at) {
+        if (at >= opt_.memory.size()) return false;
+        if (!opt_.trust_starts && opt_.code_end && (at < opt_.code_start || at >= opt_.code_end))
+            return false;
+        return true;
+    };
+    auto padding = [&](uint32_t at) {
+        if (at + 8 > opt_.memory.size()) return true;
+        bool zeros = true, ones = true;
+        for (unsigned i = 0; i < 8; ++i) {
+            zeros = zeros && opt_.memory[at + i] == 0x00;
+            ones = ones && opt_.memory[at + i] == 0xff;
+        }
+        return zeros || ones;
+    };
+    if (!opt_.trust_starts) {
+        seed_offsets_.insert(opt_.entry);
+        add(opt_.entry);
+    }
     for (uint32_t s : opt_.starts) {
         if (s < opt_.memory.size()) {
             seed_offsets_.insert(s);
@@ -274,14 +396,16 @@ void Emitter::walk(EmitStats& stats) {
         while (!queue.empty()) {
             const uint32_t at = queue.front();
             queue.pop_front();
-            if (at >= opt_.memory.size() || all_.count(at) || inside_decoded(at)) continue;
+            if (!in_code(at) || all_.count(at) || inside_decoded(at)) continue;
             x86::Insn x;
             if (!x86::decode(opt_.memory.data(), opt_.memory.size(), at, x, true) || !x.valid)
                 continue;
             Ins in = make_ins(at, x);
             all_[at] = in;
-            if (in.falls && in.next < opt_.memory.size()) queue.push_back(in.next);
-            if (in.has_target && in.target < opt_.memory.size()) queue.push_back(in.target);
+            if (!opt_.trust_starts) {
+                if (in.falls && in_code(in.next) && !padding(in.next)) queue.push_back(in.next);
+                if (in.has_target && in_code(in.target) && !padding(in.target)) queue.push_back(in.target);
+            }
         }
     };
     expand();
@@ -333,15 +457,69 @@ void Emitter::plan() {
               [](const auto& a, const auto& b) { return a.first < b.first; });
 }
 
+void Emitter::detect_waits() {
+    waits_.clear();
+    wait_heads_.clear();
+    for (auto& [off, in] : ins_) in.wait_branch = -1;
+    for (int r = 0; r < int(regions_.size()); ++r) {
+        const auto& keys = regions_[size_t(r)];
+        for (int bi = 0; bi < int(keys.size()); ++bi) {
+            Ins& br = ins_.at(keys[size_t(bi)]);
+            if (!br.translatable || !br.has_target || !(br.jcc || br.jmp)) continue;
+            auto hit = ins_.find(br.target);
+            if (hit == ins_.end() || hit->second.region != r) continue;
+            const int hi = hit->second.index;
+            if (hi < 0 || hi >= bi) continue;
+            bool ok = true;
+            for (int j = hi; j < bi; ++j) {
+                const Ins& b = ins_.at(keys[size_t(j)]);
+                if (!b.falls || b.jcc || b.jmp || b.call || b.ret || b.has_target || !pure_ins(b)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) continue;
+            WaitLoop w;
+            w.region = r;
+            w.head = hi;
+            w.branch = bi;
+            w.head_addr = br.target;
+            const int id = int(waits_.size());
+            waits_.push_back(w);
+            br.wait_branch = id;
+            wait_heads_[{r, hi}].push_back(id);
+        }
+    }
+}
+
 int Emitter::target_in_region(uint32_t target, int region) const {
     auto it = ins_.find(target);
     if (it == ins_.end() || it->second.region != region) return -1;
     return it->second.index;
 }
 
+void Emitter::emit_wait_skip(std::ostringstream& body, int id) const {
+    if (id < 0 || id >= int(waits_.size())) return;
+    const std::string w = "wl" + std::to_string(id);
+    body << "    if (" << w << ".valid && " << w << ".r[0] == eax_ && " << w << ".r[1] == ecx_ && "
+         << w << ".r[2] == edx_ && " << w << ".r[3] == ebx_ && " << w << ".r[4] == esp_ && "
+         << w << ".r[5] == ebp_ && " << w << ".r[6] == esi_ && " << w << ".r[7] == edi_ && "
+         << w << ".fl == fl_) {\n";
+    body << "        uint64_t used_ = n_ - " << w << ".n;\n";
+    body << "        uint32_t pt_ = cpu->ticks - " << w << ".ticks;\n";
+    body << "        if (used_ && (uint64_t)pt_ == used_ && (uint64_t)(" << w
+         << ".ticks & (DOS_AUDIO_CHUNK_STEPS - 1u)) + used_ < DOS_AUDIO_CHUNK_STEPS) {\n";
+    body << "            uint64_t laps_ = (DOS_AUDIO_CHUNK_STEPS - 1u - (cpu->ticks & (DOS_AUDIO_CHUNK_STEPS - 1u))) / (uint32_t)used_;\n";
+    body << "            const uint64_t room_ = limit_ > n_ ? (limit_ - n_) / used_ : 0u;\n";
+    body << "            if (laps_ > room_) laps_ = room_;\n";
+    body << "            if (laps_) { cpu->ticks += (uint32_t)(laps_ * used_); n_ += laps_ * used_; }\n";
+    body << "        }\n    }\n";
+}
+
 std::string Emitter::run(EmitStats& stats) {
     walk(stats);
     plan();
+    detect_waits();
     stats.compiled = ins_.size();
     stats.regions = regions_.size();
     stats.entries = entries_.size();
@@ -361,7 +539,13 @@ std::string Emitter::run(EmitStats& stats) {
              "edi_ = cpu->reg[7];\n";
         o << "    uint32_t fl_ = cpu->eflags, ip_ = cpu->eip;\n";
         o << "    uint64_t n_ = 0;\n";
+        o << "    int repeated_ = cpu->repeated;\n";
         o << "    (void)limit_; (void)executed;\n";
+        for (size_t id = 0; id < waits_.size(); ++id) {
+            if (waits_[id].region != int(r)) continue;
+            o << "    struct { uint32_t r[8]; uint32_t fl; uint32_t ticks; uint64_t n; int valid; } wl"
+              << id << " = {{0,0,0,0,0,0,0,0},0,0,0,0};\n";
+        }
         o << "    switch (entry) {\n";
         for (uint32_t off : keys) {
             const Ins& in = ins_.at(off);
@@ -375,14 +559,25 @@ std::string Emitter::run(EmitStats& stats) {
             o << "L_" << in.index << ":\n";
             o << "    ip_ = " << hex32(in.addr) << ";\n";
             o << "    if (n_ >= limit_) goto out;\n";
+            auto wh = wait_heads_.find({int(r), in.index});
+            if (wh != wait_heads_.end()) {
+                for (int id : wh->second) {
+                    o << "    wl" << id << ".r[0] = eax_; wl" << id << ".r[1] = ecx_; wl" << id
+                      << ".r[2] = edx_; wl" << id << ".r[3] = ebx_; wl" << id << ".r[4] = esp_; wl"
+                      << id << ".r[5] = ebp_; wl" << id << ".r[6] = esi_; wl" << id
+                      << ".r[7] = edi_; wl" << id << ".fl = fl_; wl" << id
+                      << ".ticks = cpu->ticks; wl" << id << ".n = n_; wl" << id << ".valid = 1;\n";
+                }
+            }
             o << pre.str();
             o << "    ++n_;\n";
+            o << "    repeated_ = 0;\n";
             o << body.str();
         }
         o << "out:\n";
         o << "    cpu->reg[0] = eax_; cpu->reg[1] = ecx_; cpu->reg[2] = edx_; cpu->reg[3] = ebx_;\n";
         o << "    cpu->reg[4] = esp_; cpu->reg[5] = ebp_; cpu->reg[6] = esi_; cpu->reg[7] = edi_;\n";
-        o << "    cpu->eflags = fl_; cpu->eip = ip_;\n";
+        o << "    cpu->eflags = fl_; cpu->eip = ip_; cpu->repeated = repeated_ != 0;\n";
         o << "    *executed = n_;\n";
         o << "    return n_ != 0;\n}\n\n";
     }
@@ -444,28 +639,22 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
     const x86::Insn& x = in.x;
     const bool seq_inside = (idx + 1 < keys.size() && keys[idx + 1] == in.next);
     const uint8_t op = x.ext ? x.ext_op : x.op;
-    bool terminates = false;
+    const unsigned ow = x.operand32 ? 4u : 2u;
     auto finish_seq = [&]() {
         body << "    ip_ = " << hex32(in.next) << ";\n";
         body << "    dos_gen_after(cpu, bus, ip_);\n";
         if (!seq_inside) body << "    goto out;\n";
     };
-    auto branch_after = [&](std::ostringstream& b, uint32_t target, bool taken_exit) {
-        b << "    ip_ = " << hex32(target) << ";\n";
-        b << "    dos_gen_after(cpu, bus, ip_);\n";
-        if (!taken_exit) return;
-        const int ti = target_in_region(target, region);
-        if (ti >= 0) b << "    goto L_" << ti << ";\n";
-        else b << "    goto out;\n";
-    };
-    auto emit_jcc = [&](unsigned code) {
+    auto emit_jcc = [&](unsigned code, bool mask16) {
         uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
+        if (mask16) target &= 0xffffu;
         const std::string c = tmp();
         body << "    { int " << c << " = dos_gen_cond(fl_, " << code << "u);\n";
         body << "      if (" << c << ") {\n";
         const int ti = target_in_region(target, region);
         body << "        ip_ = " << hex32(target) << ";\n";
         body << "        dos_gen_after(cpu, bus, ip_);\n";
+        if (in.wait_branch >= 0) emit_wait_skip(body, in.wait_branch);
         if (ti >= 0) body << "        goto L_" << ti << ";\n";
         else body << "        goto out;\n";
         body << "      } else {\n";
@@ -473,24 +662,94 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         body << "        dos_gen_after(cpu, bus, ip_);\n";
         if (!seq_inside) body << "        goto out;\n";
         body << "      }\n    }\n";
-        terminates = true;
     };
+
+    if (x.string_op) {
+        const unsigned size = (op & 1) ? ow : 1u;
+        const unsigned iw = x.address32 ? 4u : 2u;
+        const uint32_t imask = iw == 4u ? 0xffffffffu : 0xffffu;
+        const bool source = op <= 0xa7 || op == 0xac || op == 0xad;
+        const bool dest = !(op == 0xac || op == 0xad);
+        const bool compare = op == 0xa6 || op == 0xa7 || op == 0xae || op == 0xaf;
+        const int seg = x.seg >= 0 ? x.seg : 3;
+        const std::string cnt = tmp(), si = tmp(), di = tmp(), lin = tmp(), adv = tmp(),
+                           val = tmp(), lins = tmp(), lind = tmp();
+        pre << "    uint32_t " << cnt << " = " << reg_expr(1, iw == 4u ? 4u : 2u) << ";\n";
+        pre << "    uint32_t " << si << " = " << reg_expr(6, iw == 4u ? 4u : 2u) << ";\n";
+        if (dest) pre << "    uint32_t " << di << " = " << reg_expr(7, iw == 4u ? 4u : 2u) << ";\n";
+        pre << "    uint32_t " << lins << " = 0, " << lind << " = 0;\n";
+        pre << "    if (" << (x.rep ? cnt + " != 0u" : "1") << ") {\n";
+        if (source) {
+            pre << "        if (!dos_gen_mem_ok(cpu, " << seg << "u, " << si << ", " << size
+                << "u)) goto out;\n";
+            pre << "        " << lins << " = cpu->seg[" << seg << "u].base + " << si << ";\n";
+        }
+        if (dest) {
+            pre << "        if (!dos_gen_mem_ok(cpu, 0u, " << di << ", " << size
+                << "u)) goto out;\n";
+            pre << "        " << lind << " = cpu->seg[0].base + " << di << ";\n";
+        }
+        pre << "    }\n";
+        body << "    if (" << (x.rep ? cnt + " != 0u" : "1") << ") {\n";
+        body << "        uint32_t " << val << " = "
+             << (source ? "dos_gen_rd(bus, " + lins + ", " + std::to_string(size) + "u)" : reg_expr(0, size))
+             << ";\n";
+        body << "        uint32_t " << adv << " = (fl_ & 0x400u) ? (0u - " << size << "u) : " << size << "u;\n";
+        if (source)
+            body << "        " << reg_store(6, iw == 4u ? 4u : 2u, "(" + si + " + " + adv + ")") << "\n";
+        if (dest) {
+            if (compare) {
+                const std::string cr = tmp();
+                body << "        { uint32_t " << cr << " = dos_gen_alu(&fl_, 7u, " << size << "u, "
+                     << val << ", dos_gen_rd(bus, " << lind << ", " << size << "u)); (void)"
+                     << cr << "; }\n";
+            } else {
+                body << "        dos_gen_wr(bus, " << lind << ", " << size << "u, " << val << ");\n";
+            }
+            body << "        " << reg_store(7, iw == 4u ? 4u : 2u, "(" + di + " + " + adv + ")") << "\n";
+        } else {
+            body << "        " << reg_store(0, size, val) << "\n";
+        }
+        if (x.rep) {
+            const std::string rc = tmp();
+            body << "        uint32_t " << rc << " = " << cnt << " - 1u;\n";
+            body << "        " << reg_store(1, iw == 4u ? 4u : 2u, rc) << "\n";
+            std::string more = rc + " != 0u";
+            if (compare) {
+                more += std::string(" && (((fl_ & 64u) != 0) == ") + (x.rep == 0xf3 ? "1" : "0") + ")";
+            }
+            body << "        if (" << more << ") { ip_ = " << hex32(in.addr)
+                 << "; repeated_ = 1; dos_gen_after(cpu, bus, ip_); goto out; }\n";
+        }
+        body << "    }\n";
+        finish_seq();
+        return;
+    }
 
     if (x.ext) {
         if (op >= 0x80 && op <= 0x8f) {
-            emit_jcc(op & 15);
+            emit_jcc(op & 15, ow == 2);
         } else if (op == 0xb6 || op == 0xb7 || op == 0xbe || op == 0xbf) {
             const unsigned sw = (op == 0xb6 || op == 0xbe) ? 1u : 2u;
             Rm rm = prepare_rm(in, sw, pre);
             const std::string v = tmp();
             body << "    { uint32_t " << v << " = (uint32_t)(" << rm_read(in, rm, sw) << ");\n";
-            if (op == 0xbe) body << "      " << v << " = (uint32_t)(int32_t)(int8_t)" << v << ";\n";
-            if (op == 0xbf) body << "      " << v << " = (uint32_t)(int32_t)(int16_t)" << v << ";\n";
-            body << "      " << reg_store(x.reg, 4, v) << "\n    }\n";
+            if (op == 0xbe) body << "      " << v << " = (uint32_t)dos_gen_sext(" << v << ", 1u);\n";
+            if (op == 0xbf) body << "      " << v << " = (uint32_t)dos_gen_sext(" << v << ", 2u);\n";
+            body << "      " << reg_store(x.reg, ow, v) << "\n    }\n";
+            finish_seq();
+        } else if (op == 0xaf) {
+            Rm rm = prepare_rm(in, ow, pre);
+            const std::string a = reg_expr(x.reg, ow), v = tmp();
+            body << "    { uint32_t " << v << " = dos_gen_imul_r(&fl_, " << ow << "u, " << a
+                 << ", " << rm_read(in, rm, ow) << ");\n";
+            body << "      " << reg_store(x.reg, ow, v) << "\n    }\n";
             finish_seq();
         }
-    } else if (op <= 0x3b && (op & 7) <= 3) {
-        const unsigned width = (op & 1) ? 4u : 1u;
+    } else if (op <= 0x3b && (op & 7) <= 3 && op >= 0x00 && (op & 0xf0) < 0x40) {
+        /* The 0x00-0x3b ALU encodings; the range check above excludes
+           segment pushes/pops and other opcodes. */
+        const unsigned width = (op & 1) ? ow : 1u;
         const unsigned operation = (op >> 3) & 7;
         if (op & 2) {
             Rm rm = prepare_rm(in, width, pre);
@@ -511,9 +770,11 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         }
         finish_seq();
     } else if ((op < 0x40 && ((op & 7) == 4 || (op & 7) == 5)) || op == 0xa8 || op == 0xa9) {
-        const unsigned width = (op & 1) ? 4u : 1u;
+        const unsigned width = (op & 1) ? ow : 1u;
         const unsigned operation = (op == 0xa8 || op == 0xa9) ? 4u : unsigned((op >> 3) & 7);
-        const uint32_t imm = width == 4 ? x.imm_val : (x.imm_val & 0xffu);
+        uint32_t imm = x.imm_val;
+        if (width == 1) imm &= 0xffu;
+        else if (width == 2) imm &= 0xffffu;
         const std::string v = tmp();
         body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, " << operation << "u, "
              << width << "u, " << reg_expr(0, width) << ", " << hex32(imm) << ");\n";
@@ -521,35 +782,63 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
             body << "      " << reg_store(0, width, v) << "\n";
         body << "    }\n";
         finish_seq();
+    } else if (op >= 0xa0 && op <= 0xa3) {
+        const unsigned width = (op & 1) ? ow : 1u;
+        const int seg = x.seg >= 0 ? x.seg : 3;
+        const std::string off = tmp(), lin = tmp();
+        pre << "    uint32_t " << off << " = "
+            << (x.address32 ? hex32(x.addr32) : hex32(x.addr16)) << ";\n";
+        pre << "    if (!dos_gen_mem_ok(cpu, " << seg << "u, " << off << ", " << width
+            << "u)) goto out;\n";
+        pre << "    uint32_t " << lin << " = cpu->seg[" << seg << "u].base + " << off << ";\n";
+        if (op == 0xa0 || op == 0xa1)
+            body << "    " << reg_store(0, width, "dos_gen_rd(bus, " + lin + ", " + std::to_string(width) + "u)") << "\n";
+        else
+            body << "    dos_gen_wr(bus, " << lin << ", " << width << "u, "
+                 << reg_expr(0, width) << ");\n";
+        finish_seq();
     } else if (op >= 0x40 && op <= 0x4f) {
         const int r = op & 7;
         const bool dec = (op & 8) != 0;
         const std::string v = tmp(), oldcf = tmp();
         body << "    { uint32_t " << oldcf << " = fl_ & 1u;\n";
-        body << "      uint32_t " << v << " = dos_gen_alu(&fl_, " << (dec ? 5 : 0) << "u, 4u, "
-             << reg_name(r) << ", 1u);\n";
+        body << "      uint32_t " << v << " = dos_gen_alu(&fl_, " << (dec ? 5 : 0) << "u, " << ow
+             << "u, " << reg_expr(r, ow) << ", 1u);\n";
         body << "      fl_ = (fl_ & ~1u) | " << oldcf << ";\n";
-        body << "      " << reg_store(r, 4, v) << "\n    }\n";
+        body << "      " << reg_store(r, ow, v) << "\n    }\n";
         finish_seq();
     } else if (op >= 0x50 && op <= 0x57) {
-        emit_push(reg_expr(op - 0x50, 4), pre, body);
+        emit_push(reg_expr(op - 0x50, ow), ow, pre, body);
         finish_seq();
     } else if (op >= 0x58 && op <= 0x5f) {
-        emit_pop(op - 0x58, pre, body);
+        emit_pop(op - 0x58, ow, pre, body);
         finish_seq();
     } else if (op == 0x68 || op == 0x6a) {
         uint32_t value = x.imm_val;
         if (op == 0x6a) value = (uint32_t)(int32_t)(int8_t)x.imm[0];
-        emit_push(hex32(value), pre, body);
+        emit_push(hex32(value), ow, pre, body);
+        finish_seq();
+    } else if (op == 0x69 || op == 0x6b) {
+        Rm rm = prepare_rm(in, ow, pre);
+        const unsigned size = op == 0x69 ? ow : 1u;
+        uint32_t raw = x.imm_val;
+        if (size == 1) raw &= 0xffu;
+        else if (size == 2) raw &= 0xffffu;
+        const uint32_t rhs = sx(raw, size);
+        const std::string v = tmp();
+        body << "    { uint32_t " << v << " = dos_gen_imul_r(&fl_, " << ow << "u, "
+             << rm_read(in, rm, ow) << ", " << hex32(rhs) << ");\n";
+        body << "      " << reg_store(x.reg, ow, v) << "\n    }\n";
         finish_seq();
     } else if (op >= 0x70 && op <= 0x7f) {
-        emit_jcc(op & 15);
+        emit_jcc(op & 15, false);
     } else if (op == 0x80 || op == 0x81 || op == 0x83) {
-        const unsigned width = op == 0x80 ? 1u : 4u;
+        const unsigned width = op == 0x80 ? 1u : ow;
         const unsigned operation = x.reg & 7;
         uint32_t imm = x.imm_val;
         if (op == 0x83) imm = (uint32_t)(int32_t)(int8_t)imm;
         if (width == 1) imm &= 0xffu;
+        else if (width == 2) imm &= 0xffffu;
         Rm rm = prepare_rm(in, width, pre);
         const std::string v = tmp();
         body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, " << operation << "u, "
@@ -558,15 +847,24 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         body << "    }\n";
         finish_seq();
     } else if (op == 0x84 || op == 0x85) {
-        const unsigned width = (op & 1) ? 4u : 1u;
+        const unsigned width = (op & 1) ? ow : 1u;
         Rm rm = prepare_rm(in, width, pre);
         const std::string v = tmp();
         body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, 4u, " << width << "u, "
              << rm_read(in, rm, width) << ", " << reg_expr(x.reg, width) << ");\n";
         body << "      (void)" << v << ";\n    }\n";
         finish_seq();
+    } else if (op == 0x86 || op == 0x87) {
+        const unsigned width = (op & 1) ? ow : 1u;
+        Rm rm = prepare_rm(in, width, pre);
+        const std::string old = tmp(), rv = tmp();
+        body << "    { uint32_t " << old << " = " << rm_read(in, rm, width) << ";\n";
+        body << "      uint32_t " << rv << " = " << reg_expr(x.reg, width) << ";\n";
+        body << "      " << rm_write(in, rm, width, rv) << "\n";
+        body << "      " << reg_store(x.reg, width, old) << "\n    }\n";
+        finish_seq();
     } else if (op == 0x88 || op == 0x89 || op == 0x8a || op == 0x8b) {
-        const unsigned width = (op & 1) ? 4u : 1u;
+        const unsigned width = (op & 1) ? ow : 1u;
         Rm rm = prepare_rm(in, width, pre);
         if (op == 0x88 || op == 0x89) {
             body << "    " << rm_write(in, rm, width, reg_expr(x.reg, width)) << "\n";
@@ -575,50 +873,77 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         }
         finish_seq();
     } else if (op == 0x8d) {
-        body << "    " << reg_store(x.reg, 4, offset_expr(x)) << "\n";
+        body << "    " << reg_store(x.reg, ow, offset_expr(x)) << "\n";
         finish_seq();
     } else if (op == 0x90) {
+        finish_seq();
+    } else if (op >= 0x91 && op <= 0x97) {
+        const int r = op & 7;
+        const std::string a = tmp();
+        body << "    { uint32_t " << a << " = " << reg_expr(r, ow) << ";\n";
+        body << "      " << reg_store(r, ow, reg_expr(0, ow)) << "\n";
+        body << "      " << reg_store(0, ow, a) << "\n    }\n";
         finish_seq();
     } else if (op >= 0xb0 && op <= 0xb7) {
         body << "    " << reg_store(op - 0xb0, 1, hex32(x.imm[0])) << "\n";
         finish_seq();
     } else if (op >= 0xb8 && op <= 0xbf) {
-        body << "    " << reg_store(op - 0xb8, 4, hex32(x.imm_val)) << "\n";
+        uint32_t imm = x.imm_val;
+        if (ow == 2) imm &= 0xffffu;
+        body << "    " << reg_store(op - 0xb8, ow, hex32(imm)) << "\n";
+        finish_seq();
+    } else if (op == 0xc0 || op == 0xc1 || op == 0xd0 || op == 0xd1 || op == 0xd2 || op == 0xd3) {
+        const unsigned width = (op & 1) ? ow : 1u;
+        const unsigned operation = x.reg & 7;
+        std::string cnt;
+        if (op == 0xc0 || op == 0xc1) cnt = std::to_string(x.imm[0]);
+        else if (op == 0xd2 || op == 0xd3) cnt = "(ecx_ & 255u)";
+        else cnt = "1";
+        Rm rm = prepare_rm(in, width, pre);
+        const std::string c = tmp(), r = tmp();
+        body << "    { unsigned " << c << " = (unsigned)(" << cnt << ") & 31u;\n";
+        body << "      if (" << c << ") {\n";
+        body << "        uint32_t " << r << " = dos_gen_shift(&fl_, " << operation << "u, "
+             << width << "u, " << rm_read(in, rm, width) << ", " << c << ");\n";
+        body << "        " << rm_write(in, rm, width, r) << "\n";
+        body << "      }\n    }\n";
         finish_seq();
     } else if (op == 0xc2 || op == 0xc3) {
         const std::string lin = tmp(), v = tmp();
-        pre << "    if (!dos_gen_mem_ok(cpu, 2u, esp_, 4u)) goto out;\n";
+        pre << "    if (!dos_gen_mem_ok(cpu, 2u, esp_, " << ow << "u)) goto out;\n";
         pre << "    uint32_t " << lin << " = cpu->seg[2].base + esp_;\n";
         const uint32_t adjust = op == 0xc2 ? (x.imm_val & 0xffffu) : 0u;
-        body << "    { uint32_t " << v << " = dos_gen_rd(bus, " << lin << ", 4u);\n";
-        body << "      esp_ = esp_ + 4u + " << hex32(adjust) << ";\n";
-        body << "      ip_ = " << v << ";\n";
+        body << "    { uint32_t " << v << " = dos_gen_rd(bus, " << lin << ", " << ow << "u);\n";
+        body << "      esp_ = esp_ + " << ow << "u + " << hex32(adjust) << ";\n";
+        body << "      ip_ = " << (ow == 4 ? v : "(" + v + " & 0xffffu)") << ";\n";
         body << "      dos_gen_after(cpu, bus, ip_);\n";
         body << "      goto out;\n    }\n";
-        terminates = true;
     } else if (op == 0xc6 || op == 0xc7) {
-        const unsigned width = (op & 1) ? 4u : 1u;
-        const uint32_t imm = width == 4 ? x.imm_val : (x.imm_val & 0xffu);
+        const unsigned width = (op & 1) ? ow : 1u;
+        uint32_t imm = x.imm_val;
+        if (width == 1) imm &= 0xffu;
+        else if (width == 2) imm &= 0xffffu;
         Rm rm = prepare_rm(in, width, pre);
         body << "    " << rm_write(in, rm, width, hex32(imm)) << "\n";
         finish_seq();
     } else if (op == 0xe8) {
         const std::string retv = tmp();
         pre << "    uint32_t " << retv << " = " << hex32(in.next) << ";\n";
-        emit_push(retv, pre, body);
-        const uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
+        emit_push(retv, ow, pre, body);
+        uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
+        if (ow == 2) target &= 0xffffu;
         body << "    ip_ = " << hex32(target) << ";\n";
         body << "    dos_gen_after(cpu, bus, ip_);\n";
         body << "    goto out;\n";
-        terminates = true;
     } else if (op == 0xe9 || op == 0xeb) {
-        const uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
+        uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
+        if (op == 0xe9 && ow == 2) target &= 0xffffu;
         const int ti = target_in_region(target, region);
         body << "    ip_ = " << hex32(target) << ";\n";
         body << "    dos_gen_after(cpu, bus, ip_);\n";
+        if (in.wait_branch >= 0) emit_wait_skip(body, in.wait_branch);
         if (ti >= 0) body << "    goto L_" << ti << ";\n";
         else body << "    goto out;\n";
-        terminates = true;
     } else if (op == 0xf5 || op == 0xf8 || op == 0xf9 || op == 0xfa ||
                op == 0xfb || op == 0xfc || op == 0xfd) {
         switch (op) {
@@ -632,19 +957,96 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         default: break;
         }
         finish_seq();
+    } else if (op == 0xf6 || op == 0xf7) {
+        const unsigned width = (op & 1) ? ow : 1u;
+        const unsigned group = x.reg & 7;
+        if (group == 0) {
+            const uint32_t imm = width == 1 ? (x.imm_val & 0xffu) :
+                                 width == 2 ? (x.imm_val & 0xffffu) : x.imm_val;
+            Rm rm = prepare_rm(in, width, pre);
+            const std::string v = tmp();
+            body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, 4u, " << width << "u, "
+                 << rm_read(in, rm, width) << ", " << hex32(imm) << ");\n";
+            body << "      (void)" << v << ";\n    }\n";
+            finish_seq();
+        } else if (group == 2 || group == 3) {
+            Rm rm = prepare_rm(in, width, pre);
+            const std::string v = tmp();
+            if (group == 2) {
+                const uint32_t mask = width == 1 ? 0xffu : width == 2 ? 0xffffu : 0xffffffffu;
+                body << "    { uint32_t " << v << " = (~(uint32_t)(" << rm_read(in, rm, width)
+                     << ")) & " << hex32(mask) << ";\n";
+                body << "      " << rm_write(in, rm, width, v) << "\n    }\n";
+            } else {
+                body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, 5u, " << width
+                     << "u, 0u, " << rm_read(in, rm, width) << ");\n";
+                body << "      " << rm_write(in, rm, width, v) << "\n    }\n";
+            }
+            finish_seq();
+        } else if (group == 4 || group == 5) {
+            Rm rm = prepare_rm(in, width, pre);
+            const std::string lo = tmp(), hi = tmp();
+            body << "    { uint32_t " << lo << ", " << hi << ";\n";
+            body << "      dos_gen_mul(&fl_, " << width << "u, " << reg_expr(0, width) << ", "
+                 << rm_read(in, rm, width) << ", " << (group == 5 ? 1 : 0) << ", &" << lo << ", &" << hi << ");\n";
+            if (width == 1) {
+                body << "      " << reg_store(0, 2, "(" + lo + " | (" + hi + " << 8))") << "\n";
+            } else {
+                body << "      " << reg_store(0, width, lo) << "\n";
+                body << "      " << reg_store(2, width, hi) << "\n";
+            }
+            body << "    }\n";
+            finish_seq();
+        } else if (group == 6 || group == 7) {
+            Rm rm = prepare_rm(in, width, pre);
+            const std::string val = tmp(), q = tmp(), r = tmp();
+            pre << "    uint32_t " << val << " = (uint32_t)(" << rm_read(in, rm, width) << ");\n";
+            pre << "    uint32_t " << q << " = 0, " << r << " = 0;\n";
+            pre << "    if (!dos_gen_div(" << width << "u, eax_, edx_, " << val << ", "
+                << (group == 7 ? 1 : 0) << ", &" << q << ", &" << r << ")) goto out;\n";
+            if (width == 1) {
+                body << "    " << reg_store(0, 1, q) << "\n";
+                body << "    " << reg_store(4, 1, r) << "\n";
+            } else {
+                body << "    " << reg_store(0, width, q) << "\n";
+                body << "    " << reg_store(2, width, r) << "\n";
+            }
+            finish_seq();
+        }
     } else if (op == 0xfe || op == 0xff) {
-        const unsigned width = op == 0xfe ? 1u : 4u;
-        const unsigned operation = x.reg & 7;
-        Rm rm = prepare_rm(in, width, pre);
-        const std::string v = tmp(), oldcf = tmp();
-        body << "    { uint32_t " << oldcf << " = fl_ & 1u;\n";
-        body << "      uint32_t " << v << " = dos_gen_alu(&fl_, " << (operation ? 5 : 0)
-             << "u, " << width << "u, " << rm_read(in, rm, width) << ", 1u);\n";
-        body << "      fl_ = (fl_ & ~1u) | " << oldcf << ";\n";
-        body << "      " << rm_write(in, rm, width, v) << "\n    }\n";
-        finish_seq();
+        const unsigned width = op == 0xfe ? 1u : ow;
+        const unsigned group = x.reg & 7;
+        if (group <= 1) {
+            Rm rm = prepare_rm(in, width, pre);
+            const std::string v = tmp(), oldcf = tmp();
+            body << "    { uint32_t " << oldcf << " = fl_ & 1u;\n";
+            body << "      uint32_t " << v << " = dos_gen_alu(&fl_, " << (group ? 5 : 0)
+                 << "u, " << width << "u, " << rm_read(in, rm, width) << ", 1u);\n";
+            body << "      fl_ = (fl_ & ~1u) | " << oldcf << ";\n";
+            body << "      " << rm_write(in, rm, width, v) << "\n    }\n";
+            finish_seq();
+        } else if (op == 0xff && (group == 2 || group == 4)) {
+            Rm rm = prepare_rm(in, width, pre);
+            const std::string val = tmp();
+            body << "    { uint32_t " << val << " = (uint32_t)(" << rm_read(in, rm, width) << ");\n";
+            if (group == 2) {
+                const std::string retv = tmp();
+                pre << "    uint32_t " << retv << " = " << hex32(in.next) << ";\n";
+                emit_push(retv, ow, pre, body);
+            }
+            if (width == 2) body << "      " << val << " &= 0xffffu;\n";
+            body << "      ip_ = " << val << ";\n";
+            body << "      dos_gen_after(cpu, bus, ip_);\n";
+            body << "      goto out;\n    }\n";
+        } else if (op == 0xff && group == 6) {
+            Rm rm = prepare_rm(in, width, pre);
+            const std::string val = tmp();
+            body << "    { uint32_t " << val << " = (uint32_t)(" << rm_read(in, rm, width) << ");\n";
+            emit_push(val, ow, pre, body);
+            body << "    }\n";
+            finish_seq();
+        }
     }
-    (void)terminates;
 }
 
 } // namespace

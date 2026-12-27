@@ -53,6 +53,7 @@ bool fits(size_t capacity, uint64_t offset, uint64_t length) {
 struct LoadedLe {
     std::vector<uint8_t> mem;            /* loaded guest linear memory */
     uint32_t entry = 0;
+    uint32_t code_start = 0, code_end = 0;
     std::vector<int32_t> file_to_guest;  /* original file offset -> guest linear, -1 */
 };
 
@@ -177,7 +178,9 @@ bool load_le(const std::string& file, LoadedLe& out, std::string& error) {
             }
         }
     }
-    out.entry = u32(code_obj + 4) + ip;
+    out.code_start = u32(code_obj + 4);
+    out.code_end = out.code_start + u32(code_obj);
+    out.entry = out.code_start + ip;
     return true;
 }
 
@@ -232,6 +235,7 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
          * file offsets, mapped to the loaded guest addresses. */
         std::set<uint32_t> starts;
         std::set<uint32_t> executed;
+        bool annotated = false;
         for (const auto& path : o.coverage) {
             std::ifstream cov(path);
             if (!cov) { error = "Cannot read coverage file: " + path.string(); return false; }
@@ -248,10 +252,14 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
                 const uint32_t at = l.at();
                 if (at >= data.size()) return;
                 if (loaded.file_to_guest[at] < 0) return;
-                if (!l.played() || !(l.flags & m0boy::deepeel::kExecuted)) return;
+                if (!l.code()) return;
+                if (!(l.flags & m0boy::deepeel::kStart)) annotated = true;
                 executed.insert(at);
-                if (l.flags & m0boy::deepeel::kStart)
-                    starts.insert((uint32_t)loaded.file_to_guest[at]);
+                /* The kernel marks instruction heads with kStart; files
+                 * written by older hosts may omit it.  Every code byte is
+                 * offered as a seed and the emitter skips the ones inside an
+                 * instruction it already decoded. */
+                starts.insert((uint32_t)loaded.file_to_guest[at]);
             });
         }
         stats.covered = executed.size();
@@ -264,6 +272,13 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
             emit.memory = loaded.mem;
             emit.entry = loaded.entry;
             emit.starts.assign(starts.begin(), starts.end());
+            emit.code_start = loaded.code_start;
+            emit.code_end = loaded.code_end;
+            /* deepeel coverage marks operands too (no kStart): it already
+             * holds the static closure's work, so the emitter never walks
+             * past it.  Older host reports list heads only and keep the
+             * bounded static fallback. */
+            emit.trust_starts = annotated;
             EmitStats es;
             const std::string code = emit_code(emit, es);
             if (!code.empty()) {
