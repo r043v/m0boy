@@ -254,47 +254,6 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
     return m;
 }
 
-// ---- deepeel's map PNG: the embedded "deepeel_map" chunk (zTXt) ------------------------------------------
-
-bool png_map(const fs::path& png, std::string& text) {
-    std::vector<uint8_t> b = read_file(png);
-    if (b.size() < 8) return false;
-    size_t i = 8;
-    while (i + 12 <= b.size()) {
-        uint32_t n = (uint32_t)b[i] << 24 | b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3];
-        std::string type((const char*)&b[i + 4], 4);
-        if (i + 12 + n > b.size()) break;
-        if (type == "zTXt" && n > 13 && !strcmp((const char*)&b[i + 8], "deepeel_map")) {
-            size_t k = 8 + strlen("deepeel_map") + 2;   // keyword, NUL, method
-            uLongf cap = 1u << 24;
-            std::string out(cap, 0);
-            if (uncompress((Bytef*)out.data(), &cap, &b[i + k], (uLong)(n + 8 - k)) != Z_OK) return false;
-            out.resize(cap); text = out; return true;
-        }
-        i += 12 + n;
-    }
-    return false;
-}
-
-// deepeel's text map (CPU-view addresses) -> physical-bank offsets (16 KiB, 0-3FFF), code classes only.
-void physical_map(const std::string& raw, const fs::path& dst) {
-    std::ofstream o(dst);
-    o << "# physical-bank offset-start offset-end class\n";
-    std::stringstream ss(raw); std::string line;
-    while (std::getline(ss, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        std::istringstream in(line); std::string b, l, h, k;
-        if (!(in >> b >> l >> h >> k) || k.rfind("code-", 0) != 0) continue;
-        unsigned bank = (unsigned)std::stoul(b, nullptr, 16);
-        unsigned lo = (unsigned)std::stoul(l, nullptr, 16), hi = (unsigned)std::stoul(h, nullptr, 16);
-        while (lo <= hi) {
-            unsigned end = std::min(hi, lo | 0x3fffu);
-            char buf[96]; snprintf(buf, sizeof buf, "%x %x %x %s\n", bank, lo & 0x3fff, end & 0x3fff, k.c_str());
-            o << buf; lo = end + 1;
-        }
-    }
-}
-
 // ---- tar.gz -----------------------------------------------------------------------------------------------
 
 struct Tar {
@@ -619,14 +578,8 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     // what the generators read; `cov` stays the explorer's own file
     const fs::path code = have ? capped_cov(cov, out / (name + ".build.cov")) : cov;
     if (have && (system == "sg1000" || system == "gg" || system == "sms" || system == "msx")) {
-        // deepeel's lines as they are
+        // deepeel's v1 lines as they are: the @ tokens name the CPU windows
         gen.insert(gen.end(), {"--coverage", code.string()});
-        std::string raw;
-        if (!png.empty() && png_map(png, raw)) {
-            fs::path mp = out / (name + ".map");
-            physical_map(raw, mp);
-            gen.insert(gen.end(), {"--coverage-map", mp.string()});
-        }
     } else if (have && system == "megadrive") {
         // deepeel's instruction starts (natural and forced both are code) seed the 68000 walk: one even PC per line
         fs::path profile = out / (name + ".m0boy.cov");
