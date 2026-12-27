@@ -179,8 +179,9 @@ static void present_test(void)
     m0_vk_close(vk);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    const unsigned rounds = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 60; /* more: longer random run */
     M0Vk *vk = m0_vk_open(NULL);
     if (!vk) {
         fprintf(stderr, "no Vulkan device: skipped\n");
@@ -193,7 +194,7 @@ int main(void)
     for (uint32_t a = 0; a < 0x10000; ++a) ws_write(&ws, a, (uint8_t)(rnd(3) ? rnd(256) : 0));
     static const unsigned modes[] = { 0, 4, 6, 7, 5 };     /* mono, colour 2bpp, 4bpp planar, 4bpp packed */
     unsigned n = 0;
-    for (unsigned round = 0; round < 12; ++round)
+    for (unsigned round = 0; round < rounds; ++round)
         for (unsigned m = 0; m < sizeof modes / sizeof *modes; ++m, ++n) {
             ports();
             sprite_table();

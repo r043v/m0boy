@@ -93,8 +93,9 @@ static void frame(M0Vk *vk, unsigned n, int mid_frame)
         }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    const unsigned rounds = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 48; /* more: longer random run */
     M0Vk *vk = m0_vk_open(NULL);
     if (!vk) {
         fprintf(stderr, "no Vulkan device: skipped\n");
@@ -120,12 +121,12 @@ int main(void)
         {0x00, 0x40}, {0x02, 0x40}, {0x00, 0x50}, {0x00, 0x48}, {0x00, 0x00}, {0x02, 0x60}
     };
     unsigned n = 0;
-    for (unsigned round = 0; round < 6; round++) {
+    for (unsigned round = 0; round < rounds; round++) {
         for (unsigned m = 0; m < sizeof modes / sizeof *modes; m++, n++) {
             machine.render_at = 0x40000000u;
             machine.cyc = 0;
             port_reg(0, modes[m][0]);
-            port_reg(1, (uint8_t)(modes[m][1] | (rnd(2) ? 0x20 : 0)));
+            port_reg(1, (uint8_t)(modes[m][1] | (rnd(2) ? 0x20 : 0) | rnd(4))); /* sprite size, magnification */
             port_reg(2, 0x06);
             port_reg(3, modes[m][0] == 2 ? 0xff : 0x80);
             port_reg(4, modes[m][0] == 2 ? 0x03 : 0x00);

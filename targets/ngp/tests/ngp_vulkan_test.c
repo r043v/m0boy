@@ -53,8 +53,9 @@ static void frame(M0Vk *vk, unsigned n, int mid)
         exit(1);
     }
 }
-int main(void)
+int main(int argc, char **argv)
 {
+    const unsigned rounds = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 200; /* more: longer random run */
     M0Vk *vk = m0_vk_open(NULL);
     if (!vk) { fprintf(stderr, "no Vulkan device: skipped\n"); return 77; }
     CHECK(m0_vk_compositor(vk, ngp_k2ge_spirv, sizeof ngp_k2ge_spirv, NGP_SCREEN_W, NGP_SCREEN_H,
@@ -66,7 +67,7 @@ int main(void)
     ngp_load_rom(rom, sizeof rom);
     ngp_reset();
     unsigned n = 0;
-    for (unsigned round = 0; round < 12; round++) {
+    for (unsigned round = 0; round < rounds; round++) {
         ngp_gfx_t *g = &machine.gfx;
         g->k2ge_mode = (round & 2) ? 0 : 0x80;
         for (unsigned i = 0; i < sizeof g->character_ram; i++) g->character_ram[i] = (uint8_t)rnd(256);
