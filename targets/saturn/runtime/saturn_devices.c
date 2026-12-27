@@ -350,14 +350,19 @@ static void dma_halt(Saturn *s, uint32_t src, uint32_t dst, uint32_t count)
     if (s->bus_halt && !s->state.in_slave) s->irq_lag = 1;
 }
 
-// One direct burst. Returns 0, or -1 when the source/destination bus is not modelled.
-static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint32_t add)
+// One direct burst. Returns 0, or -1 when the source/destination bus is not modelled.  `end`, when given, receives the
+// source and destination addresses reached, for the address update bits.
+static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint32_t add, uint32_t end[2])
 {
     const uint32_t dst0 = dst;
     const unsigned burst_width = dst >= 0x05a00000u && dst < 0x05ff0000u ? 2 : 4;
     const unsigned write_add = (add & 7) ? 1u << (add & 7) : 0;
     const int port = saturn_cd_is_data_port(src);
     if ((src | dst) & (burst_width - 1)) return -1;
+    if (end) {
+        end[0] = (add & 0x100) ? src + count : src;
+        end[1] = dst + (write_add == burst_width ? count : (count + burst_width - 1) / burst_width * write_add);
+    }
     dma_halt(s, src, dst, count);
 #ifdef SATURN_PORT
     if (write_add == burst_width && (add & 0x100) && !port && !s->copy && saturn_copy_block(s, dst, src, count)) {
@@ -417,14 +422,20 @@ static void dma(Saturn *s, unsigned channel)
             const uint32_t n = peek32(s, table) & 0xfffffu, d = saturn_physical(peek32(s, table + 4));
             const uint32_t r = peek32(s, table + 8);
             dmalog_add(s, r & 0x7fffffffu, d, n ? n : 0x100000u, add);
-            if (dma_burst(s, saturn_physical(r & 0x7fffffffu), d, n ? n : 0x100000u, add) < 0) goto unsupported;
-            if (r & 0x80000000u) break;
+            if (dma_burst(s, saturn_physical(r & 0x7fffffffu), d, n ? n : 0x100000u, add, NULL) < 0) goto unsupported;
+            if (r & 0x80000000u) { table += 12; break; }
         }
+        // DxWUP (bit 8): the table pointer stays past the last entry (SCU manual 2.1, indirect mode).
+        if (mode & 0x100u) poke32(s, base + 4, peek32(s, base + 4) + (table - dst));
         raise_irq(s, 11 - channel);
         return;
     }
     dmalog_add(s, src, dst, count, add);
-    if (dma_burst(s, src, dst, count, add) < 0) goto unsupported;
+    uint32_t end[2];
+    if (dma_burst(s, src, dst, count, add, end) < 0) goto unsupported;
+    // DxRUP (bit 16) and DxWUP (bit 8): the next start goes on from the addresses reached (SCU manual 2.1, 3.2).
+    if (mode & 0x10000u) poke32(s, base, peek32(s, base) + (end[0] - src));
+    if (mode & 0x100u) poke32(s, base + 4, peek32(s, base + 4) + (end[1] - dst));
     raise_irq(s, 11 - channel);
     return;
 unsupported:
