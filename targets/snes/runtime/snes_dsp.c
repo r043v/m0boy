@@ -112,12 +112,9 @@ static void brr_decode_group(snes_dsp_voice_t *v, unsigned header, unsigned data
     for (unsigned i = 0; i < 4; i++, data <<= 4) {
         const int nibble = (int16_t)(data & 0xFFFF) >> 12;
         int s = shift <= 12 ? nibble * (1 << shift) >> 1 : nibble < 0 ? -0x800 : 0;
-        switch (filter) {
-        case 1: s += old + (-old >> 4); break;
-        case 2: s += old * 2 + (old * -3 >> 5) - older + (older >> 4); break;
-        case 3: s += old * 2 + (old * -13 >> 6) - older + (older * 3 >> 4); break;
-        default: break;
-        }
+        if (filter == 1) s += old + (-old >> 4);
+        else if (filter == 2) s += old * 2 + (old * -3 >> 5) - older + (older >> 4);
+        else if (filter == 3) s += old * 2 + (old * -13 >> 6) - older + (older * 3 >> 4);
         older = old;
         v->sample[v->oldest + i] = (int16_t)(clamp16(s) * 2);
         old = v->sample[v->oldest + i] >> 1;
@@ -128,13 +125,18 @@ static void brr_decode_group(snes_dsp_voice_t *v, unsigned header, unsigned data
 static int interpolate(const snes_dsp_voice_t *v) {
     const unsigned index = v->position >> 4 & 0xFF;
     unsigned at = v->oldest + (v->position >> 12);
-    int tap[4];
-    for (unsigned i = 0; i < 4; i++, at++) tap[i] = v->sample[at >= 12 ? at - 12 : at];
+    const int t0 = v->sample[at >= 12 ? at - 12 : at];
+    at++;
+    const int t1 = v->sample[at >= 12 ? at - 12 : at];
+    at++;
+    const int t2 = v->sample[at >= 12 ? at - 12 : at];
+    at++;
+    const int t3 = v->sample[at >= 12 ? at - 12 : at];
     /* only the last addition saturates; the ones before wrap at 16 bits */
-    int sum = gauss[0xFF - index] * tap[0] >> 11;
-    sum += gauss[0x1FF - index] * tap[1] >> 11;
-    sum += gauss[0x100 + index] * tap[2] >> 11;
-    sum = (int16_t)sum + (gauss[index] * tap[3] >> 11);
+    int sum = gauss[0xFF - index] * t0 >> 11;
+    sum += gauss[0x1FF - index] * t1 >> 11;
+    sum += gauss[0x100 + index] * t2 >> 11;
+    sum = (int16_t)sum + (gauss[index] * t3 >> 11);
     return clamp16(sum) & ~1;
 }
 
@@ -142,6 +144,17 @@ static void envelope_step(snes_dsp_t *d, snes_dsp_voice_t *v, const uint8_t *r) 
     if (v->phase == ENV_RELEASE) {
         v->level = (int16_t)(v->level > 8 ? v->level - 8 : 0);
         return;
+    }
+    if (!(d->adsr1 & 0x80)) {
+        const uint8_t control = r[R_GAIN];
+        if (control < 0x80) { /* direct gain: level = control << 4, rate 31 */
+            const int level = (int)control << 4;
+            if (v->phase == ENV_DECAY && (level >> 8) == (int)(control >> 5))
+                v->phase = ENV_SUSTAIN;
+            v->unclipped = (int16_t)level;
+            if (d->due & 0x80000000u) v->level = (int16_t)level;
+            return;
+        }
     }
     const int decrease = -((v->level - 1) >> 8) - 1;
     int level = v->level;
