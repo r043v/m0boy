@@ -25,7 +25,7 @@ struct GenerateOptions {
 };
 
 struct GenerateStats {
-    size_t entries = 0;
+    size_t compiled = 0, covered = 0, regions = 0, entries = 0;
 };
 
 bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,

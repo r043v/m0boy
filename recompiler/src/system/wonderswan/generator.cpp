@@ -3,7 +3,9 @@
  * EEPROM, RTC, UART, flash) and the PC's SDL2 window.  Only the PC target
  * is generated: the desktop harness reads its ROM from a file. */
 #include "m0boy/console_project.h"
+#include "m0boy/deepeel_cov.h"
 #include "m0boy/rom_external.h"
+#include "m0boy/ws_emitter.h"
 #include "m0boy/ws_generator.h"
 #include <fstream>
 #include <sstream>
@@ -51,17 +53,22 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             error = "The WonderSwan templates are missing at " + tpl.string();
             return false;
         }
-        if (o.target != TargetId::pc) {
-            error = "WonderSwan projects are generated for the PC target only";
+        if (o.target != TargetId::pc && o.target != TargetId::desktop) {
+            error = "WonderSwan projects target the desktop harness or the PC window (--target desktop|pc)";
             return false;
         }
+        const bool pc_window = o.target == TargetId::pc;
+        const std::string target_name = pc_window ? "pc" : "desktop";
         const auto marker = o.output / "ws-project.txt";
         if (fs::exists(o.output) && !fs::exists(marker) && !fs::is_empty(o.output)) {
             bool foreign = false;
             for (const auto& e : fs::directory_iterator(o.output)) foreign = foreign || e.path().filename() != "compile.log";
             if (foreign) throw std::runtime_error("Output directory is not a WonderSwan project; choose a fresh directory");
         }
+        if (fs::exists(marker) && read(marker) != target_name + "\n")
+            throw std::runtime_error("Use a separate output directory for each destination");
         fs::create_directories(o.output / "src");
+        if (!pc_window) fs::create_directories(o.output / "host");
         const fs::path src = o.output / "src";
 
         const bool ext_rom = g_rom_external;
@@ -79,20 +86,83 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
         const std::vector<std::string> runtime = { "ws.c", "ws_cpu.c", "ws_video.c", "ws_audio.c", "ws_eeprom.c",
                                                    "ws_flash.c", "ws_rtc.c", "ws_uart.c" };
         copy_template(tpl / "runtime" / "ws.h", src / "ws.h");
+        copy_template(tpl / "runtime" / "ws_gen.h", src / "ws_gen.h");
         for (const auto& name : runtime) copy_template(tpl / "runtime" / name, src / name);
+        const std::vector<uint8_t> image(reinterpret_cast<const uint8_t*>(data.data()),
+                                         reinterpret_cast<const uint8_t*>(data.data()) + rom_bytes);
+        const bool native_requested = !o.interpret;
+        std::string native_source;
+        std::string config = "#pragma once\n";
+        if (native_requested) {
+            m0boy::wonderswan::EmitOptions emit;
+            emit.executed.resize(rom_bytes);
+            for (const auto& path : o.coverage) {
+                std::ifstream in(path);
+                if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
+                m0boy::deepeel::each_cov_line(in, [&](const m0boy::deepeel::CovLine& l) {
+                    if (l.at() < rom_bytes) {
+                        if (l.flags & m0boy::deepeel::kExecuted) emit.executed[l.at()] = true;
+                        if (l.flags & m0boy::deepeel::kStart) emit.starts.push_back(l.at());
+                    }
+                });
+            }
+            m0boy::wonderswan::EmitStats es;
+            write(src / "ws_gen.c", m0boy::wonderswan::emit_code(image, emit, es));
+            stats.compiled = es.compiled;
+            stats.covered = es.reached;
+            stats.regions = es.regions;
+            stats.entries = es.entries;
+            if (es.entries) {
+                config += "#ifndef WS_NATIVE\n#define WS_NATIVE 1\n#endif\n";
+                native_source = "src/ws_gen.c";
+            }
+        }
+        write(src / "ws_config.h", config);
         for (const char* name : { "ws_bizhawk_boot.h", "ieeprom.h", "startio.h" })
             copy_template(tpl / "host" / name, src / name);
+        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_state_io.h", src / "m0_state_io.h");
+        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_partial_cov.h", src / "m0_partial_cov.h");
+        if (!pc_window) {
+            copy_template(tpl / "host" / "ws_gen_host.c", o.output / "host" / "ws_gen_host.c");
+            std::string sources = "${SRC}/ws.c ${SRC}/ws_cpu.c ${SRC}/ws_video.c ${SRC}/ws_audio.c "
+                                  "${SRC}/ws_eeprom.c ${SRC}/ws_flash.c ${SRC}/ws_rtc.c ${SRC}/ws_uart.c ${SRC}/ws_cart.c";
+            if (!native_source.empty()) sources += " ${SRC}/ws_gen.c";
+            std::string defs = "WS_ENABLE_BIZHAWK_TIMING=1";
+            if (!native_source.empty()) defs += " WS_GEN_NATIVE=1";
+            if (ext_rom) defs += " M0_ROM_EXTERNAL=1";
+            write(o.output / "host" / "CMakeLists.txt",
+                  "cmake_minimum_required(VERSION 3.20)\nproject(" + o.name + "_ws_host C)\n"
+                  "set(CMAKE_C_STANDARD 11)\n"
+                  "if(NOT CMAKE_BUILD_TYPE)\n    set(CMAKE_BUILD_TYPE Release)\nendif()\n"
+                  "set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/../src)\n"
+                  "add_executable(" + o.name + "_host ws_gen_host.c " + sources + ")\n"
+                  "target_include_directories(" + o.name + "_host PRIVATE ${SRC})\n"
+                  "target_compile_definitions(" + o.name + "_host PRIVATE " + defs + ")\n"
+                  "target_compile_options(" + o.name + "_host PRIVATE -O2 -w)\n"
+                  "target_link_libraries(" + o.name + "_host PRIVATE m)\n");
+            write(marker, target_name + "\n");
+            write(o.output / "README.md",
+                  "# WonderSwan project: " + o.name + "\n\n"
+                  "The cartridge on the V30MZ runtime (" +
+                  (native_source.empty() ? std::string("interpreted") : std::string("translated code + interpreter")) +
+                  ").\n\n"
+                  "Host: cmake -G Ninja -S host -B host/build && ninja -C host/build\n"
+                  "Run: host/build/" + o.name + "_host --frames 300 [--ppm shot.ppm] [--ram-dump ram.bin] "
+                  "[--save-state f] [--load-state f] [--interp]\n");
+            return true;
+        }
         copy_template(tpl / "platform" / "ws_pc.c", src / "ws_pc.c");
         for (const char* name : { "pc_frontend.c", "pc_frontend.h", "pc_input.h" })
             copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / name, src / name);
         copy_template(o.meta_templates.parent_path() / "common" / "host" / "m0_host_util.h", src / "m0_host_util.h");
-        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_state_io.h", src / "m0_state_io.h");
 
         project::PcProgram prog;
         prog.exe = o.name + "_pc";
         prog.sources = {"src/ws_pc.c", "src/pc_frontend.c", "src/ws_cart.c"};
         for (const auto& name : runtime) prog.sources.push_back("src/" + name);
+        if (!native_source.empty()) prog.sources.push_back(native_source);
         prog.defines = {"WS_ENABLE_BIZHAWK_TIMING=1"};
+        if (!native_source.empty()) prog.defines.push_back("WS_GEN_NATIVE=1");
         if (ext_rom) prog.defines.push_back("M0_ROM_EXTERNAL=1");
         prog.flags = {"-w", "-ffunction-sections", "-fdata-sections"};
         prog.olevel = "2";
@@ -101,6 +171,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
         project::write_manifest(o.output, {prog});
 
         std::string sources, defs = "WS_ENABLE_BIZHAWK_TIMING=1";
+        if (!native_source.empty()) defs += " WS_GEN_NATIVE=1";
         for (const auto& s : prog.sources) sources += " ${CMAKE_CURRENT_SOURCE_DIR}/" + s;
         if (ext_rom) defs += " M0_ROM_EXTERNAL=1";
         write(o.output / "CMakeLists.txt",
@@ -113,13 +184,15 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
               "target_compile_options(" + o.name + "_pc PRIVATE -O2 -w -ffunction-sections -fdata-sections)\n"
               "target_link_options(" + o.name + "_pc PRIVATE -Wl,--gc-sections -s)\n"
               "target_link_libraries(" + o.name + "_pc PRIVATE PkgConfig::SDL2 m)\n");
-        write(marker, "pc\n");
+        write(marker, target_name + "\n");
         write(o.output / "README.md",
               "# WonderSwan project: " + o.name + "\n\n"
-              "The cartridge on the V30MZ runtime (interpreted); SDL2 supplies the window, the keyboard and the sound.\n\n"
+              "The cartridge on the V30MZ runtime (" +
+              (native_source.empty() ? std::string("interpreted") : std::string("translated code + interpreter")) +
+              "); SDL2 supplies the window, the keyboard and the sound.\n\n"
               "Run: " + o.name + "_pc (arrows, X = B, Z = A, Enter = Start, Esc quits). "
               "--frames N and --ppm shot.ppm provide a headless run; --input / --record-input play and record a script.\n");
-        stats.entries = 0;
+        return true;
         return true;
     } catch (const std::exception& e) {
         error = e.what();

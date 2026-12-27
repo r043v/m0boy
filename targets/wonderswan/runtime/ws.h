@@ -141,6 +141,7 @@ typedef struct {
 /* The state as blocks through io (m0_state_io.h); host pointers stay. The
  * cartridge RAM follows the machine. */
 void ws_state_io(Ws *ws, void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
+uint64_t ws_state_hash(const Ws *ws);
 
 typedef enum { WS_STEP_OK, WS_STEP_HALTED, WS_STEP_UNSUPPORTED } WsStep;
 

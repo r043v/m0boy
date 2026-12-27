@@ -57,6 +57,19 @@ static void pc_ws_state(PcBlockIo io, void *ctx, int load) {
     ws_state_io(&ws, io, ctx, load);
 }
 
+static void state_write(void *data, uint32_t bytes, void *ctx)
+{
+    fwrite(data, 1, bytes, (FILE *)ctx);
+}
+
+static void state_read(void *data, uint32_t bytes, void *ctx)
+{
+    if (fread(data, 1, bytes, (FILE *)ctx) != bytes) {
+        fprintf(stderr, "short state file\n");
+        exit(2);
+    }
+}
+
 static unsigned keys_of(unsigned b) {
     /* the runtime's key word: Y1..Y4 = 0x100.. (up, right, down, left), A 4, B 8, Start 2 */
     return (b & PC_UP ? 0x0100u : 0) | (b & PC_DOWN ? 0x0400u : 0) | (b & PC_LEFT ? 0x0800u : 0) |
@@ -71,12 +84,16 @@ int main(int argc, char **argv) {
 #endif
     unsigned limit = 0;
     const char *ppm = NULL, *input_path = NULL, *record_path = NULL;
+    const char *ram_path = NULL, *state_path = NULL, *load_path = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) limit = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input_path = argv[++i];
         else if (!strcmp(argv[i], "--record-input") && i + 1 < argc) record_path = argv[++i];
-        else { fprintf(stderr, "usage: ws_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f]\n"); return 2; }
+        else if (!strcmp(argv[i], "--ram-dump") && i + 1 < argc) ram_path = argv[++i];
+        else if (!strcmp(argv[i], "--save-state") && i + 1 < argc) state_path = argv[++i];
+        else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) load_path = argv[++i];
+        else { fprintf(stderr, "usage: ws_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f] [--ram-dump f] [--save-state f] [--load-state f]\n"); return 2; }
     }
     static const char *const names[7] = {"up", "down", "left", "right", "a", "b", "start"};
     static const unsigned bits[7] = {PC_UP, PC_DOWN, PC_LEFT, PC_RIGHT, PC_B, PC_A, PC_START};
@@ -106,6 +123,12 @@ int main(int argc, char **argv) {
         snprintf(save, sizeof save, "%s.sram", b ? b + 1 : argv[0]);
         FILE *f = sram ? fopen(save, "rb") : NULL;
         if (f) { if (fread(sram, 1, ws.cart_sram_size, f)) {} fclose(f); }
+    }
+    if (load_path) {
+        FILE *f = fopen(load_path, "rb");
+        if (!f) { perror(load_path); return 2; }
+        ws_state_io(&ws, state_read, f, 1);
+        fclose(f);
     }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS | SDL_INIT_TIMER)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -177,7 +200,18 @@ int main(int argc, char **argv) {
     }
     uint32_t hash = 2166136261u;
     for (unsigned i = 0; i < WS_WIDTH * WS_HEIGHT; i++) hash = (hash ^ pixels[i]) * 16777619u;
-    printf("frames=%u pc=%04x:%04x run_hash=%08x\n", frame, ws.cs, ws.ip, hash);
+    printf("frames=%u pc=%04x:%04x run_hash=%08x state_hash=%016llx\n", frame, ws.cs, ws.ip, hash,
+           (unsigned long long)ws_state_hash(&ws));
+    if (ram_path) {
+        FILE *f = fopen(ram_path, "wb");
+        if (!f || fwrite(ws.ram, 1, sizeof ws.ram, f) != sizeof ws.ram) { fprintf(stderr, "ram dump %s\n", ram_path); status = 1; }
+        if (f) fclose(f);
+    }
+    if (state_path) {
+        FILE *f = fopen(state_path, "wb");
+        if (!f) { fprintf(stderr, "state %s\n", state_path); status = 1; }
+        else { ws_state_io(&ws, state_write, f, 0); fclose(f); }
+    }
     if (record) { fflush(record); pc_record_close(record); }
     if (audio) SDL_CloseAudioDevice(audio);
     free(sram);

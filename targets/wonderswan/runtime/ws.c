@@ -505,3 +505,20 @@ void ws_state_io(Ws *ws, M0StateIo io, void *ctx, int load) {
     if (ws->sram && ws->sram_size) io(ws->sram, ws->sram_size, ctx);
     (void)load;
 }
+
+static void ws_hash_io(void *data, uint32_t bytes, void *ctx)
+{
+    uint64_t *h = ctx;
+    const uint8_t *p = data;
+    for (uint32_t i = 0; i < bytes; ++i) {
+        *h ^= p[i];
+        *h *= UINT64_C(1099511628211);
+    }
+}
+
+uint64_t ws_state_hash(const Ws *ws)
+{
+    uint64_t h = UINT64_C(1469598103934665603);
+    ws_state_io((Ws *)ws, ws_hash_io, &h, 0);
+    return h;
+}

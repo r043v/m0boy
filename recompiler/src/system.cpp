@@ -72,7 +72,7 @@ constexpr std::array gp32_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array gba_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array neogeo_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array ngp_targets = {TargetId::desktop, TargetId::pc};
-constexpr std::array ws_targets = {TargetId::pc};
+constexpr std::array ws_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array<TargetId, 0> no_targets {};
 
 constexpr std::array system_table = {

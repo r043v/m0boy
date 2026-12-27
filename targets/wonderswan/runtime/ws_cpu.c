@@ -1,5 +1,26 @@
 #include "ws.h"
 #include <stddef.h>
+#if __has_include("ws_config.h")
+#include "ws_config.h"
+#endif
+#ifdef WS_NATIVE
+#include "ws_gen.h"
+#endif
+#if __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h"
+#define WS_COV_HEADER "# m0boy WonderSwan coverage: bank offset flags hits run\n"
+static void ws_cov_report(Ws *ws)
+{
+    if (!m0_cov_on(WS_COV_HEADER)) return;
+    uint32_t pc = ws_address(ws->cs, ws->ip);
+    uint32_t rom = ws_rom_offset(ws, pc);
+    if (rom == UINT32_MAX) return;
+    if (!m0_cov_fresh(((uint64_t)rom << 1) | 1u)) return;
+    m0_cov_add(rom, "%x %x 21 1 1", (unsigned)(rom >> 14), (unsigned)(rom & 0x3fffu));
+}
+#else
+static void ws_cov_report(Ws *ws) { (void)ws; }
+#endif
 
 // A PC gets one copy of the decoder per opcode; small targets keep a single one.
 #ifndef WS_WIDE_DECODE
@@ -1017,7 +1038,7 @@ static WS_INLINE int exec_op(Ws *ws, const unsigned op, const uint16_t *segment,
     return (int)clocks;
 }
 
-WsStep ws_step_with_video(Ws *ws, WsLineSink sink, void *context)
+static WsStep ws_interp_step(Ws *ws, WsLineSink sink, void *context)
 {
     bool shadow = ws->irq_shadow;
     bool stack_shadow = ws->stack_shadow;
@@ -1056,6 +1077,7 @@ WsStep ws_step_with_video(Ws *ws, WsLineSink sink, void *context)
     }
     }
 
+    ws_cov_report(ws);
     if (ws->instruction_sink) {
         uint32_t pc = ws_address(ws->cs, ws->ip);
         ws->instruction_sink(ws->instruction_context, pc, ws_rom_offset(ws, pc));
@@ -1136,8 +1158,96 @@ unsupported:
     return WS_STEP_UNSUPPORTED;
 }
 
+#ifdef WS_NATIVE
+int ws_native = 1;
+
+static unsigned ws_native_until_event(Ws *ws)
+{
+    unsigned limit = 256;
+#if WS_ENABLE_BIZHAWK_TIMING
+    if (ws->bizhawk_timing && ws->line_clock < 224)
+        limit = 224;
+#endif
+    unsigned until = limit > ws->line_clock ? limit - ws->line_clock : 1;
+    if (ws->uart_tx_clocks && ws->uart_tx_clocks < until)
+        until = ws->uart_tx_clocks;
+    if (ws->rtc.delay && ws->rtc.delay < until)
+        until = ws->rtc.delay;
+    return until ? until : 1;
+}
+
+/* Recompiled regions in front of the interpreter.  The guest keeps the
+ * interpreter's prologue (interrupts, standby, shadow flags, trap flag) and
+ * its post-instruction tail; ordinary translated code runs from the region
+ * entry at the current ROM offset, with the budget running to the next
+ * hardware event (the end of the line, a UART/RTC timer).  A guard checks
+ * the first instruction's bytes, so modified or remapped code falls back to
+ * the interpreter. */
+static WsStep ws_native_run(Ws *ws, WsLineSink sink, void *context, bool one_step)
+{
+    const unsigned mark_line = ws->line;
+    const uint64_t mark_frames = ws->frames;
+    for (;;) {
+        bool special = !ws_native || one_step || ws->irq_shadow || ws->stack_shadow ||
+                       (ws->flags & TF) || ws->halted || ws->nmi_pending ||
+                       ((ws->flags & IF) && (ws->irq_pending & ws->irq_enable)) ||
+                       ws->instruction_sink || ws->memory_read_sink ||
+                       ws->memory_write_sink || ws->io_sink;
+        if (special) {
+            ws_gen_next = -1;
+            WsStep st = ws_interp_step(ws, sink, context);
+            if (st != WS_STEP_OK || one_step) return st;
+            if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
+            continue;
+        }
+        const uint32_t linear = ws_address(ws->cs, ws->ip);
+        const uint32_t off = ws_rom_offset(ws, linear);
+        int entry = -1;
+        const int hint = ws_gen_next;
+        ws_gen_next = -1;
+        if (ws->rom.data && off != UINT32_MAX && !ws->flash.identify && !ws->flash.fast)
+            entry = ws_gen_lookup(ws, off, hint);
+        if (entry >= 0) {
+            const int32_t budget = (int32_t)ws_native_until_event(ws);
+            ws_gen_status = 0;
+            ws_gen_enter(ws, entry, budget, sink, context);
+            const int status = ws_gen_status;
+#if WS_ENABLE_COLOR
+            if (ws->dma_control & 0x80 && !ws->bizhawk_timing)
+                ws_dma_run(ws, sink, context);
+#endif
+            if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
+            if (status == 1) {
+                /* the next block could cross the event: one interpreter
+                 * instruction advances the clock exactly as far as the
+                 * interpreter would */
+                WsStep st = ws_interp_step(ws, sink, context);
+                if (st != WS_STEP_OK) return st;
+                if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
+            }
+            continue;
+        }
+        WsStep st = ws_interp_step(ws, sink, context);
+        if (st != WS_STEP_OK) return st;
+        if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
+    }
+}
+#endif
+
+WsStep ws_step_with_video(Ws *ws, WsLineSink sink, void *context)
+{
+#ifdef WS_NATIVE
+    if (ws_native)
+        return ws_native_run(ws, sink, context, false);
+#endif
+    return ws_interp_step(ws, sink, context);
+}
 
 WsStep ws_step(Ws *ws)
 {
-    return ws_step_with_video(ws, NULL, NULL);
+#ifdef WS_NATIVE
+    if (ws_native)
+        return ws_native_run(ws, NULL, NULL, true);
+#endif
+    return ws_interp_step(ws, NULL, NULL);
 }

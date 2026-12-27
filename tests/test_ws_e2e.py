@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""WonderSwan / WonderSwan Color V30MZ recompiler end to end.
+
+The synthetic cartridge (tests/ws_fixture.py) boots from its footer far
+jump, exercises the V30MZ instruction groups, flags, stack, calls, software
+interrupts, division faults, strings, I/O, a VBlank IRQ handler and a
+waiting loop, and evolves the screen.  The generated native project's
+desktop harness must print the same image/state fingerprints as the
+interpreter project and its --interp oracle, with the same RAM dump; the
+native path must really skip the waiting loop (far fewer host steps)."""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ws_fixture import fixture  # noqa: E402
+
+
+def run(*args, **kw):
+    result = subprocess.run([str(a) for a in args], text=True, capture_output=True, **kw)
+    if result.returncode:
+        raise RuntimeError(' '.join(map(str, args)) + '\n' + result.stdout + result.stderr)
+    return result.stdout
+
+
+def summary(out):
+    m = re.search(r'frames=(\d+) pc=\S+ run_hash=([0-9a-f]+) state_hash=([0-9a-f]+) steps=(\d+)', out)
+    assert m, out
+    return int(m.group(1)), m.group(2), m.group(3), int(m.group(4))
+
+
+def build_host(project, build):
+    run('cmake', '-G', 'Ninja', '-S', project / 'host', '-B', build)
+    run('cmake', '--build', build)
+    exes = [p for p in build.iterdir() if p.is_file() and os.access(p, os.X_OK)]
+    assert len(exes) == 1, exes
+    return exes[0]
+
+
+def one(cli, root, rom, starts, tag, color=False):
+    cov = root / f'{tag}.cov'
+    cov.write_text(''.join(f'0 {off:x} 21 1 1\n' for off in sorted(set(starts))))
+    project = root / f'{tag}_native'
+    report = run(cli, '--system', 'ws', rom, '--target', 'desktop', '--coverage', cov,
+                 '--output-prefix', tag, '-o', project)
+    assert 'translated' in report and 'interpreter' in report, report
+    translated = int(re.search(r'instructions:\s+(\d+) translated', report).group(1))
+    assert translated > 600, report
+    host = build_host(project, root / f'{tag}_native_build')
+    interp_project = root / f'{tag}_interp'
+    run(cli, '--system', 'ws', rom, '--target', 'desktop', '--interp',
+        '--output-prefix', tag + 'i', '-o', interp_project)
+    ihost = build_host(interp_project, root / f'{tag}_interp_build')
+
+    # without a profile too: the static walk from the reset footer still runs
+    # the same program through translated regions where it can prove it
+    plain_project = root / f'{tag}_plain'
+    run(cli, '--system', 'ws', rom, '--target', 'desktop', '--output-prefix', tag + 'p', '-o', plain_project)
+    phost = build_host(plain_project, root / f'{tag}_plain_build')
+
+    shot_n, shot_i = root / f'{tag}_n.ppm', root / f'{tag}_i.ppm'
+    ram_n, ram_i = root / f'{tag}_n.ram', root / f'{tag}_i.ram'
+    out_n = run(host, '--frames', 10, '--ppm', shot_n, '--ram-dump', ram_n)
+    out_i = run(ihost, '--frames', 10, '--ppm', shot_i, '--ram-dump', ram_i)
+    fn = summary(out_n); fi = summary(out_i)
+    assert fn[0] == fi[0] == 10, (out_n, out_i)
+    assert fn[1] == fi[1] and fn[2] == fi[2], (out_n, out_i)
+    assert shot_n.read_bytes() == shot_i.read_bytes(), 'picture differs'
+    assert ram_n.read_bytes() == ram_i.read_bytes(), 'RAM differs'
+    assert len({b for b in shot_n.read_bytes().partition(b'\n255\n')[2]}) > 1, 'blank screen'
+    # the same native binary with --interp is the oracle
+    out_ni = run(host, '--frames', 10, '--interp')
+    assert summary(out_ni)[1:3] == fi[1:3], (out_ni, out_i)
+    # no profile: same output; the handlers and the rest are interpreted as needed
+    out_p = run(phost, '--frames', 10, '--ram-dump', root / f'{tag}_p.ram')
+    assert summary(out_p)[1:3] == fi[1:3], (out_p, out_i)
+    assert (root / f'{tag}_p.ram').read_bytes() == ram_i.read_bytes(), 'RAM differs (no profile)'
+    # the wait loop is skipped: native needs far fewer host calls than the
+    # instruction-per-call interpreter (the interpreter project's steps are
+    # counted by the generated harness, so compare the ratio on the same code)
+    assert fn[3] * 10 < fi[3], (fn[3], fi[3])
+
+    # state round trip: 5 frames saved, then 5 more loaded = 10 straight
+    state = root / f'{tag}.state'
+    run(host, '--frames', 5, '--save-state', state)
+    out_load = run(host, '--frames', 5, '--load-state', state)
+    assert summary(out_load)[1:3] == fn[1:3], (out_load, out_n)
+    return fn[2]
+
+
+def main():
+    cli = sys.argv[1]
+    root = Path(sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix='ws_e2e_'))
+    root.mkdir(parents=True, exist_ok=True)
+    mono = root / 'fixture.ws'
+    rom, starts, _ = fixture(color=False)
+    mono.write_bytes(rom)
+    color = root / 'fixture_color.wsc'
+    crom, cstarts, _ = fixture(color=True)
+    color.write_bytes(crom)
+
+    # the checkout harness is the interpreter reference (mono default)
+    checkout = Path(cli).resolve().parent / 'ws_host'
+    if checkout.exists():
+        run(checkout, mono, root / 'ref.pgm', 10, '--ram-dump', root / 'ref.ram')
+        # generated projects boot identically to the PC window (color model and
+        # BizHawk start IO); the architecture is exercised above either way.
+    hash_mono = one(cli, root, mono, starts, 'mono')
+    hash_color = one(cli, root, color, cstarts, 'color', color=True)
+    # optional SDL2 PC window, head first
+    have_sdl2 = shutil.which('pkg-config') is None or \
+        subprocess.run(['pkg-config', '--exists', 'sdl2']).returncode == 0
+    if have_sdl2:
+        pc_project = root / 'pc'
+        run(cli, '--system', 'ws', mono, '--target', 'pc', '--interp',
+            '--output-prefix', 'synth', '-o', pc_project)
+        run('cmake', '-G', 'Ninja', '-S', pc_project, '-B', root / 'pc_build')
+        run('cmake', '--build', root / 'pc_build')
+        window = next(p for p in (root / 'pc_build').iterdir()
+                      if p.is_file() and os.access(p, os.X_OK))
+        env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
+        out = run(window, '--frames', 10, '--ppm', root / 'pc.ppm', env=env)
+        assert f'state_hash={hash_mono}' in out, (out, hash_mono)
+    print(f'ws e2e ok: mono={hash_mono} color={hash_color}' +
+          (' pc-window ok' if have_sdl2 else ' (SDL2 absent: window skipped)'))
+
+
+if __name__ == '__main__':
+    main()

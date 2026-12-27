@@ -1,0 +1,1613 @@
+/* V30MZ -> C for the WonderSwan runtime (targets/wonderswan/runtime).
+ *
+ * Faithful machine model (docs/RECOMPILATION-MODELE-SATURN.fr.md):
+ * regions of contiguous instructions, guest registers in C locals, flags
+ * materialised only when read, time tested at basic-block heads with a
+ * budget that runs to the next hardware event, wait loops skipped to the
+ * next event, ordinary RAM accessed directly, and the interpreter as both
+ * the fallback for anything not translated and the reference oracle
+ * (--interp / WS_NATIVE off).  The decoder is the shared 16-bit x86 one in
+ * recompiler/src/cpu/x86/ so the DOS target can reuse it. */
+#include "m0boy/ws_emitter.h"
+#include "m0boy/cpu/x86.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <map>
+#include <set>
+#include <sstream>
+#include <iterator>
+#include <vector>
+
+namespace m0boy::wonderswan {
+namespace {
+
+constexpr uint16_t WS_CF = 1, WS_PF = 4, WS_AF = 16, WS_ZF = 64, WS_SF = 128, WS_OF = 2048;
+constexpr uint16_t WS_ARITH = WS_CF | WS_PF | WS_AF | WS_ZF | WS_SF | WS_OF;
+
+std::string hex16(uint32_t v) { char b[16]; snprintf(b, sizeof b, "0x%04X", v & 0xffffu); return b; }
+std::string hex32(uint32_t v) { char b[16]; snprintf(b, sizeof b, "0x%08Xu", v); return b; }
+
+uint16_t cond_reads(unsigned cc) {
+    switch (cc >> 1) {
+    case 0: return WS_OF;
+    case 1: return WS_CF;
+    case 2: return WS_ZF;
+    case 3: return WS_CF | WS_ZF;
+    case 4: return WS_SF;
+    case 5: return WS_PF;
+    case 6: return WS_SF | WS_OF;
+    default: return WS_ZF | WS_SF | WS_OF;
+    }
+}
+
+std::string cond_expr(unsigned cc) {
+    const bool inv = (cc & 1) != 0;
+    std::string e;
+    switch (cc >> 1) {
+    case 0: e = "(fl_ & WS_OF) != 0"; break;
+    case 1: e = "(fl_ & WS_CF) != 0"; break;
+    case 2: e = "(fl_ & WS_ZF) != 0"; break;
+    case 3: e = "(fl_ & (WS_CF | WS_ZF)) == (WS_CF | WS_ZF)"; break;
+    case 4: e = "(fl_ & WS_SF) != 0"; break;
+    case 5: e = "(fl_ & WS_PF) != 0"; break;
+    case 6: e = "((fl_ & WS_SF) != 0) != ((fl_ & WS_OF) != 0)"; break;
+    default: e = "((fl_ & WS_ZF) != 0) || (((fl_ & WS_SF) != 0) != ((fl_ & WS_OF) != 0))"; break;
+    }
+    return inv ? "!(" + e + ")" : e;
+}
+
+unsigned disp_bytes(uint8_t mod, uint8_t rm) {
+    if (mod == 1) return 1;
+    if (mod == 2) return 2;
+    if (mod == 0 && rm == 6) return 2;
+    return 0;
+}
+
+struct InitialMap {
+    uint32_t window[16] = {};
+    uint32_t size = 0;
+    static uint32_t bank_offset(unsigned bank, unsigned mask, unsigned banks) {
+        return (((bank & mask) + banks - (mask + 1u)) << 16);
+    }
+    void build(const std::vector<uint8_t>& rom) {
+        size = (uint32_t)rom.size();
+        unsigned banks = size >> 16;
+        unsigned mask = 0;
+        while (mask + 1u < banks) mask = mask * 2u + 1u;
+        unsigned mapper = size >= 3 ? rom[size - 3] : 0;
+        bool mapper_2003 = mapper != 0 || size > 16u * 1024u * 1024u;
+        unsigned last_bank = mapper_2003 ? 1023u : 255u;
+        unsigned linear = last_bank >> 4;
+        linear &= mapper_2003 ? 63u : 15u;
+        for (unsigned w = 4; w < 16; ++w)
+            window[w] = bank_offset(linear * 16u + w, mask, banks);
+        window[1] = bank_offset(0, mask, banks);
+        window[2] = bank_offset(last_bank, mask, banks);
+        window[3] = bank_offset(last_bank, mask, banks);
+    }
+    bool off_of_linear(uint32_t linear, uint32_t& off) const {
+        linear &= 0xfffffu;
+        if (linear < 0x20000u) return false;
+        uint32_t base = window[(linear >> 16) & 15u];
+        if (base >= size) return false;
+        off = base + (linear & 0xffffu);
+        if (off >= size) return false;
+        return true;
+    }
+};
+
+struct Ins {
+    uint32_t off = 0, next = 0;
+    x86::Insn x;
+    bool translatable = true;
+    bool falls = true;
+    bool has_target = false;
+    bool target_dynamic = false;
+    uint32_t target_off = 0;
+    bool exits_region = false;
+    bool end_of_bank = false;
+    uint16_t flag_reads = 0, flag_writes = 0;
+    uint16_t clocks = 0;          /* exact (or max for branches) incl. prefixes */
+    uint16_t clocks_taken = 0, clocks_not_taken = 0;
+    bool wait_skip = false;
+    uint16_t wait_period = 0;
+    bool spin_self = false;
+    int region = -1, index = -1, entry = -1;
+    bool label = false;
+    uint16_t live_out = WS_ARITH;
+};
+
+class Emitter {
+public:
+    explicit Emitter(const std::vector<uint8_t>& rom) : rom_(rom) {}
+    std::string run(const EmitOptions& opt, EmitStats& stats);
+private:
+    const std::vector<uint8_t>& rom_;
+    InitialMap map_;
+    std::map<uint32_t, Ins> all_;
+    std::map<uint32_t, Ins> ins_;
+    std::vector<std::vector<uint32_t>> region_keys_;
+    std::vector<std::pair<uint32_t, int>> entries_; /* off, region */
+    std::set<uint32_t> seed_offsets_;
+    mutable unsigned temp_ = 0;
+    std::string tmp() const { char b[16]; snprintf(b, sizeof b, "t%u_", temp_++); return b; }
+
+    bool inside_decoded(uint32_t off) const {
+        auto it = all_.upper_bound(off);
+        if (it == all_.begin()) return false;
+        --it;
+        return it->first <= off && off < it->second.next;
+    }
+    Ins make_ins(uint32_t off, const x86::Insn& x) const;
+    void analyze(Ins& in) const;
+    void walk(const EmitOptions& opt, EmitStats& stats);
+    void plan();
+    void detect_wait_loops();
+    void emit_region(std::ostream& o, int r);
+    void emit_ins(std::ostream& o, const Ins& in);
+    void emit_flags_update(std::ostream& o, const Ins& in, uint16_t need,
+                           const std::string& call);
+
+    std::string reg_expr(int r, bool word) const;
+    std::string reg_store_stmt(int r, bool word, const std::string& value) const;
+    std::string seg_expr(int seg) const;
+    std::string offset_expr(const x86::Insn& x) const;
+    std::string addr_expr(const x86::Insn& x) const;
+    std::string read_rm_expr(const Ins& in, bool word, std::string& pre, std::string& addr) const;
+    std::string write_rm_stmt(const Ins& in, bool word, const std::string& value,
+                              std::string& addr) const;
+    std::string moffs_addr(const Ins& in) const;
+    bool default_ss(const x86::Insn& x) const;
+    void clock(std::ostream& o, unsigned n) const {
+        if (n) o << " budget_ -= " << n << "; cyc_ += " << n << ";";
+    }
+    void ip_next(std::ostream& o, const Ins& in) const {
+        o << " ip_ = (uint16_t)(ip_ + " << unsigned(in.x.len) << "u);";
+    }
+    std::string target_label(const Ins& in) const;
+    int hint_for(uint32_t off) const;
+    uint32_t off_of_key(size_t r, size_t i) const { return region_keys_[r][i]; }
+};
+
+std::string Emitter::reg_expr(int r, bool word) const {
+    static const char* names[8] = {"ax_", "cx_", "dx_", "bx_", "sp_", "bp_", "si_", "di_"};
+    if (word) return names[r & 7];
+    const char* n = names[r & 3];
+    if (r & 4) return std::string("(((uint32_t)") + n + " >> 8) & 0xffu)";
+    return std::string("((uint32_t)") + n + " & 0xffu)";
+}
+
+std::string Emitter::reg_store_stmt(int r, bool word, const std::string& value) const {
+    static const char* names[8] = {"ax_", "cx_", "dx_", "bx_", "sp_", "bp_", "si_", "di_"};
+    if (word)
+        return std::string(names[r & 7]) + " = (uint16_t)(" + value + ");";
+    const char* n = names[r & 3];
+    if (r & 4)
+        return std::string(n) + " = (uint16_t)((" + n + " & 0x00FFu) | ((uint16_t)((uint8_t)(" + value + ")) << 8));";
+    return std::string(n) + " = (uint16_t)((" + n + " & 0xFF00u) | (uint8_t)(" + value + "));";
+}
+
+std::string Emitter::seg_expr(int seg) const {
+    static const char* names[4] = {"es_", "cs_", "ss_", "ds_"};
+    return names[seg & 3];
+}
+
+bool Emitter::default_ss(const x86::Insn& x) const {
+    if (x.direct) return false;
+    return x.rm == 2 || x.rm == 3 || x.rm == 6;
+}
+
+std::string Emitter::offset_expr(const x86::Insn& x) const {
+    if (x.mod == 3) return "0";
+    if (x.direct) return hex16(x.addr16);
+    std::string base;
+    switch (x.rm) {
+    case 0: base = "(uint32_t)bx_ + (uint32_t)si_"; break;
+    case 1: base = "(uint32_t)bx_ + (uint32_t)di_"; break;
+    case 2: base = "(uint32_t)bp_ + (uint32_t)si_"; break;
+    case 3: base = "(uint32_t)bp_ + (uint32_t)di_"; break;
+    case 4: base = "(uint32_t)si_"; break;
+    case 5: base = "(uint32_t)di_"; break;
+    case 6: base = "(uint32_t)bp_"; break;
+    default: base = "(uint32_t)bx_"; break;
+    }
+    if (x.mod == 1 || x.mod == 2)
+        base += " + (uint32_t)(int32_t)(" + std::to_string(x.disp) + ")";
+    return "(uint16_t)(" + base + ")";
+}
+
+std::string Emitter::addr_expr(const x86::Insn& x) const {
+    int seg = x.seg >= 0 ? x.seg : (default_ss(x) ? 2 : 3);
+    return "ws_gen_addr(" + seg_expr(seg) + ", " + offset_expr(x) + ")";
+}
+
+std::string Emitter::read_rm_expr(const Ins& in, bool word, std::string& pre, std::string& addr) const {
+    const x86::Insn& x = in.x;
+    if (x.mod_is_reg) return "((uint32_t)" + reg_expr(x.rm, word) + ")";
+    addr = tmp();
+    pre += " const uint32_t " + addr + " = " + addr_expr(x) + ";";
+    return std::string(word ? "ws_gen_rd16" : "ws_gen_rd8") + "(ws, " + addr + ")";
+}
+
+std::string Emitter::write_rm_stmt(const Ins& in, bool word, const std::string& value,
+                                   std::string& addr) const {
+    const x86::Insn& x = in.x;
+    if (x.mod_is_reg) return reg_store_stmt(x.rm, word, value);
+    const std::string at = addr.empty() ? addr_expr(x) : addr;
+    return std::string(word ? "ws_gen_wr16" : "ws_gen_wr8") + "(ws, " + at +
+           ", (uint" + std::string(word ? "16_t" : "8_t") + ")(" + value + "));";
+}
+
+std::string Emitter::moffs_addr(const Ins& in) const {
+    int seg = in.x.seg >= 0 ? in.x.seg : 3;
+    return "ws_gen_addr(" + seg_expr(seg) + ", " + hex16(in.x.addr16) + ")";
+}
+
+std::string Emitter::target_label(const Ins& in) const {
+    return "L_" + std::to_string(in.index);
+}
+
+int Emitter::hint_for(uint32_t off) const {
+    auto it = ins_.find(off);
+    if (it == ins_.end() || !it->second.label) return -1;
+    return it->second.entry;
+}
+
+/* ---- flow, flags, cycles ------------------------------------------------ */
+
+Ins Emitter::make_ins(uint32_t off, const x86::Insn& x) const {
+    Ins in;
+    in.off = off;
+    in.x = x;
+    in.next = off + x.len;
+    const uint8_t op = x.op;
+    /* forms the faithful translator leaves to the interpreter */
+    if (x.string_op || op == 0xf4 || op == 0x62)
+        in.translatable = false;
+    if (op == 0xf4) in.falls = false;
+    if ((off & 0xffffu) + x.len >= 0x10000u)
+        in.end_of_bank = true;
+
+    auto rel_target = [&](int32_t rel, uint32_t& target) {
+        int64_t low = (int64_t)(off & 0xffffu) + (int64_t)x.len + rel;
+        if (low < 0 || low > 0xffff) return false;
+        target = (off & ~0xffffu) | (uint32_t)low;
+        return target < rom_.size();
+    };
+    auto map_linear_target = [&](uint32_t linear, uint32_t& target) {
+        return map_.off_of_linear(linear, target) && target < rom_.size();
+    };
+
+    if (op >= 0x70 && op <= 0x7f) {
+        in.falls = true;
+        if (x.rep == 0) {
+            if (!rel_target(x.rel, in.target_off)) in.target_dynamic = true;
+            else in.has_target = true;
+        }
+        if (x.rep) in.translatable = false;
+    } else if (op >= 0xe0 && op <= 0xe3) {
+        in.falls = true;
+        if (!rel_target(x.rel, in.target_off)) in.target_dynamic = true;
+        else in.has_target = true;
+    } else if (op == 0xeb || op == 0xe9) {
+        in.falls = false;
+        if (!rel_target(x.rel, in.target_off)) in.target_dynamic = true;
+        else in.has_target = true;
+        if (in.has_target && in.target_off == off) in.spin_self = true;
+    } else if (op == 0xea) {
+        in.falls = false;
+        in.exits_region = true;
+        uint32_t linear = (((uint32_t)x.far_seg << 4) + x.far_off) & 0xfffffu;
+        if (map_linear_target(linear, in.target_off)) in.has_target = true;
+        else in.target_dynamic = true;
+    } else if (op == 0x9a) {
+        in.falls = true;
+        in.exits_region = true;
+        uint32_t linear = (((uint32_t)x.far_seg << 4) + x.far_off) & 0xfffffu;
+        if (map_linear_target(linear, in.target_off)) in.has_target = true;
+        else in.target_dynamic = true;
+    } else if (op == 0xe8) {
+        in.falls = true;
+        in.exits_region = true;
+        if (!rel_target(x.rel, in.target_off)) in.target_dynamic = true;
+        else in.has_target = true;
+        if (in.has_target) in.has_target = true;
+    } else if (op == 0xc2 || op == 0xc3 || op == 0xca || op == 0xcb || op == 0xcf) {
+        in.falls = false;
+        in.exits_region = true;
+        in.target_dynamic = true;
+    } else if (op == 0xcc || op == 0xcd || op == 0xce) {
+        in.falls = true; /* the return site is reachable through IRET */
+        in.exits_region = true;
+        in.target_dynamic = true;
+    } else if (op == 0xff) {
+        unsigned reg = x.reg;
+        if (reg == 2 || reg == 3) {
+            in.falls = true;
+            in.exits_region = true;
+            in.target_dynamic = true;
+        } else if (reg == 4 || reg == 5) {
+            in.falls = false;
+            in.exits_region = true;
+            in.target_dynamic = true;
+        }
+    }
+    /* privileged/control-side effects that end the region */
+    if (op == 0xe4 || op == 0xe5 || op == 0xe6 || op == 0xe7 ||
+        op == 0xec || op == 0xed || op == 0xee || op == 0xef)
+        in.exits_region = true;
+    if (op == 0x9d || op == 0xfb || op == 0xcf || op == 0x17) in.exits_region = true;
+    if (op == 0x8e && x.reg == 2) in.exits_region = true;
+    if (op == 0xf6 || op == 0xf7) {
+        if (x.reg == 6 || x.reg == 7) in.exits_region = true; /* div faults jump */
+    }
+    if (op == 0xce) in.exits_region = true;
+    if (in.end_of_bank) { in.falls = false; in.exits_region = true; }
+    return in;
+}
+
+void Emitter::analyze(Ins& in) const {
+    const x86::Insn& x = in.x;
+    const uint8_t op = x.op;
+    const bool m3 = x.mod_is_reg;
+    unsigned clocks = 1;
+    uint16_t fr = 0, fw = 0;
+    auto alu_flags = [&](unsigned operation) {
+        fw = WS_ARITH;
+        if (operation == 2 || operation == 3) fr |= WS_CF;
+    };
+
+    if (op >= 0xb0 && op <= 0xbf) clocks = 1;
+    else if (op >= 0x40 && op <= 0x4f) { clocks = 1; fw = WS_PF | WS_AF | WS_ZF | WS_SF | WS_OF; }
+    else if (op >= 0x50 && op <= 0x5f) clocks = 1;
+    else if (op >= 0x70 && op <= 0x7f) {
+        fr = cond_reads(op & 15);
+        in.clocks_not_taken = (uint16_t)(1 + x.seg_prefixes + x.lock_prefixes);
+        in.clocks_taken = (uint16_t)(3 + x.seg_prefixes + x.lock_prefixes);
+        clocks = in.clocks_taken;
+    } else switch (op) {
+    case 0x06: case 0x0e: case 0x16: case 0x1e: clocks = 2; break;
+    case 0x07: case 0x17: case 0x1f: clocks = 3; break;
+    case 0x60: clocks = 9; break;
+    case 0x61: clocks = 8; break;
+    case 0x27: case 0x2f: clocks = 10; fr = WS_CF | WS_AF | WS_OF; fw = WS_ARITH; break;
+    case 0x37: case 0x3f: clocks = 9; fr = WS_AF; fw = WS_CF | WS_AF; break;
+    case 0x62: clocks = 13; break;
+    case 0xc8: {
+        unsigned level = x.imm[2] & 31u;
+        clocks = 19 + (level ? (level - 1u) * 4u : 0u);
+        break;
+    }
+    case 0xc9: clocks = 2; break;
+    case 0xd4: clocks = 17; fw = WS_ARITH; break;
+    case 0xd5: clocks = 6; fw = WS_ARITH; break;
+    case 0xd6: clocks = 3; fr = WS_CF; break;
+    case 0xd7: clocks = 5; break;
+    case 0x9b: clocks = 1; break;
+    case 0x68: case 0x6a: clocks = 1; break;
+    case 0x69: case 0x6b: clocks = m3 ? 3 : 4; fw = WS_CF | WS_OF; break;
+    case 0x9c: clocks = 2; fr = WS_ARITH; break;
+    case 0x9d: clocks = 3; fw = WS_ARITH; break;
+    case 0x9e: clocks = 4; fw = WS_CF | WS_PF | WS_AF | WS_ZF | WS_SF; break;
+    case 0x9f: clocks = 2; fr = WS_CF | WS_PF | WS_AF | WS_ZF | WS_SF; break;
+    case 0x86: case 0x87: clocks = m3 ? 5 : 3; break;
+    case 0x8d: clocks = 1; break;
+    case 0xc4: case 0xc5: clocks = 6; break;
+    case 0x8f: clocks = m3 ? 1 : 3; break;
+    case 0x04: case 0x05: case 0x0c: case 0x0d:
+    case 0x14: case 0x15: case 0x1c: case 0x1d:
+    case 0x24: case 0x25: case 0x2c: case 0x2d:
+    case 0x34: case 0x35: case 0x3c: case 0x3d:
+        clocks = 1;
+        if (op >= 0xa8) { /* handled below */ }
+        alu_flags((op >> 3) & 7);
+        break;
+    case 0xa8: case 0xa9: clocks = 1; alu_flags(4); break;
+    case 0xe0: case 0xe1: {
+        fr = WS_ZF;
+        unsigned extra = 2;
+        in.clocks_not_taken = (uint16_t)(1 + extra + x.seg_prefixes + x.lock_prefixes);
+        in.clocks_taken = (uint16_t)(1 + 3 + extra + x.seg_prefixes + x.lock_prefixes);
+        clocks = in.clocks_taken;
+        break;
+    }
+    case 0xe2: {
+        unsigned extra = 1;
+        in.clocks_not_taken = (uint16_t)(1 + extra + x.seg_prefixes + x.lock_prefixes);
+        in.clocks_taken = (uint16_t)(1 + 3 + extra + x.seg_prefixes + x.lock_prefixes);
+        clocks = in.clocks_taken;
+        break;
+    }
+    case 0xe3: {
+        in.clocks_not_taken = (uint16_t)(1 + x.seg_prefixes + x.lock_prefixes);
+        in.clocks_taken = (uint16_t)(1 + 3 + x.seg_prefixes + x.lock_prefixes);
+        clocks = in.clocks_taken;
+        break;
+    }
+    case 0x90: case 0x91: case 0x92: case 0x93:
+    case 0x94: case 0x95: case 0x96: case 0x97: clocks = 3; break;
+    case 0x98: case 0x99: clocks = 1; break;
+    case 0xa0: case 0xa1: case 0xa2: case 0xa3: clocks = 1; break;
+    case 0xcc: clocks = 9; fr = WS_ARITH; break;
+    case 0xcd: clocks = 10; fr = WS_ARITH; break;
+    case 0xce: clocks = 13; fr = WS_OF | WS_ARITH; break;
+    case 0xcf: clocks = 10; fw = WS_ARITH; break;
+    case 0xc2: case 0xc3: clocks = (op & 8) ? 8 : 6; break;
+    case 0xca: case 0xcb: clocks = 8; break;
+    case 0xd0: case 0xd1: case 0xd2: case 0xd3:
+    case 0xc0: case 0xc1: {
+        unsigned operation = x.reg & 7;
+        if (op < 0xd0 || op >= 0xd2) clocks = m3 ? 3 : 5;
+        else clocks = m3 ? 1 : 3;
+        if (operation < 4) {
+            fw = WS_CF | WS_OF;
+            if (operation == 2 || operation == 3) fr |= WS_CF;
+        } else {
+            fw = WS_ARITH;
+        }
+        break;
+    }
+    case 0xf6: case 0xf7: {
+        unsigned operation = x.reg & 7;
+        bool word = (op & 1) != 0;
+        if (operation == 4 || operation == 5) { clocks = m3 ? 3 : 4; fw = WS_CF | WS_OF; }
+        else if (operation >= 6) {
+            clocks = word ? (m3 ? (operation == 6 ? 23 : 24) : (operation == 6 ? 24 : 25))
+                          : (m3 ? (operation == 6 ? 15 : 17) : (operation == 6 ? 16 : 18));
+            fr = WS_ARITH;
+        } else if (operation == 0) { clocks = m3 ? 1 : 2; fw = WS_ARITH; }
+        else { clocks = 3; if (operation == 3) fw = WS_ARITH; }
+        break;
+    }
+    case 0xfe: case 0xff: {
+        unsigned operation = x.reg & 7;
+        bool far = operation == 3 || operation == 5;
+        if (far) clocks = operation == 3 ? 12 : 10;
+        else if (operation == 2) clocks = m3 ? 5 : 6;
+        else if (operation == 4) clocks = m3 ? 4 : 5;
+        else if (operation == 6) clocks = m3 ? 1 : 2;
+        else clocks = m3 ? 1 : 3;
+        if (operation <= 1) fw = WS_PF | WS_AF | WS_ZF | WS_SF | WS_OF;
+        break;
+    }
+    case 0xe4: case 0xe5: case 0xe6: case 0xe7:
+    case 0xec: case 0xed: case 0xee: case 0xef: clocks = 6; break;
+    case 0xe8: clocks = 5; break;
+    case 0xe9: clocks = 4; break;
+    case 0x9a: clocks = 10; break;
+    case 0xea: clocks = 7; break;
+    case 0xeb: clocks = 4; break;
+    case 0xf4: clocks = 0; break;
+    case 0xf5: clocks = 4; fr = WS_CF; fw = WS_CF; break;
+    case 0xf8: clocks = 4; fw = WS_CF; break;
+    case 0xf9: clocks = 4; fw = WS_CF; break;
+    case 0xfa: case 0xfb: case 0xfc: case 0xfd: clocks = 4; break;
+    default: {
+        /* the big ModRM groups */
+        const bool big = (op <= 0x3d) || (op >= 0x80 && op <= 0x8e) ||
+                         (op >= 0xc6 && op <= 0xc7);
+        if (big) {
+            if ((op >= 0x88 && op <= 0x8c) || op == 0xc6 || op == 0xc7) clocks = 1;
+            else if (op == 0x8e) clocks = m3 ? 2 : 3;
+            else if ((op & 2) || op == 0x84 || op == 0x85 || (op >= 0x38 && op <= 0x3b))
+                clocks = m3 ? 1 : 2;
+            else clocks = m3 ? 1 : 3;
+            if (op <= 0x3d && (op & 7) <= 3) alu_flags((op >> 3) & 7);
+            else if (op == 0x80 || op == 0x81 || op == 0x82 || op == 0x83)
+                alu_flags(x.reg & 7);
+            else if (op == 0x84 || op == 0x85) alu_flags(4);
+        } else {
+            clocks = 1;
+        }
+        break;
+    }
+    }
+    if ((op <= 0x3d && (op & 7) <= 3) || op == 0x80 || op == 0x81 || op == 0x82 || op == 0x83) {
+        /* handled above */
+    }
+    in.flag_reads = fr;
+    in.flag_writes = fw;
+    if (!(op >= 0x70 && op <= 0x7f) && !(op >= 0xe0 && op <= 0xe3)) {
+        clocks += x.seg_prefixes + x.lock_prefixes;
+        in.clocks = (uint16_t)clocks;
+        in.clocks_taken = in.clocks_not_taken = in.clocks;
+    } else if (!in.spin_self) {
+        in.clocks = in.clocks_taken;
+    }
+    if (in.spin_self) {
+        in.clocks = (uint16_t)(4 + x.seg_prefixes + x.lock_prefixes);
+        in.clocks_taken = in.clocks_not_taken = in.clocks;
+    }
+}
+
+/* ---- static walk and selection ----------------------------------------- */
+
+void Emitter::walk(const EmitOptions& opt, EmitStats& stats) {
+    map_.build(rom_);
+    std::deque<uint32_t> queue;
+    auto add = [&](uint32_t off) {
+        if (off < rom_.size()) queue.push_back(off);
+    };
+    uint32_t reset_off;
+    if (map_.off_of_linear(0xffff0u, reset_off)) { add(reset_off); seed_offsets_.insert(reset_off); }
+    auto expand = [&]() {
+        while (!queue.empty()) {
+            uint32_t at = queue.front();
+            queue.pop_front();
+            if (all_.count(at)) continue;
+            if (inside_decoded(at)) continue;
+            x86::Insn x;
+            if (!x86::decode(rom_.data(), rom_.size(), at, x)) continue;
+            if (!x.valid) continue;
+            Ins in = make_ins(at, x);
+            analyze(in);
+            all_[at] = in;
+            if (in.falls && !in.end_of_bank && in.next < rom_.size())
+                queue.push_back(in.next);
+            if (in.has_target) queue.push_back(in.target_off);
+            (void)opt;
+        }
+    };
+    expand();
+    /* coverage seeds: instruction starts the profile ran */
+    std::vector<uint32_t> seeds;
+    for (uint32_t off : opt.starts)
+        if (off < rom_.size()) seeds.push_back(off);
+    for (size_t i = 0; i < opt.executed.size() && i < rom_.size(); ++i)
+        if (opt.executed[i]) seeds.push_back((uint32_t)i);
+    std::sort(seeds.begin(), seeds.end());
+    seeds.erase(std::unique(seeds.begin(), seeds.end()), seeds.end());
+    for (uint32_t off : seeds) {
+        if (all_.count(off) || inside_decoded(off)) continue;
+        seed_offsets_.insert(off);
+        add(off);
+        expand();
+    }
+    stats.reached = all_.size();
+    /* the translated subset (labels and regions work on this map) */
+    for (const auto& [off, in] : all_)
+        if (in.translatable) ins_[off] = in;
+    if (opt.max_instructions && ins_.size() > opt.max_instructions) {
+        while (ins_.size() > opt.max_instructions) ins_.erase(std::prev(ins_.end()));
+    }
+}
+
+void Emitter::plan() {
+    /* entries: reset, profile seeds and every static transfer target of the
+     * translated subset; fallthrough after a call/int/exit resumes there too */
+    auto mark = [&](uint32_t off) {
+        auto it = ins_.find(off);
+        if (it != ins_.end()) it->second.label = true;
+    };
+    for (uint32_t off : seed_offsets_) mark(off);
+    for (const auto& [off, in] : all_) {
+        if (!in.translatable) {
+            if (in.falls && !in.end_of_bank) mark(in.next);
+            if (in.has_target) mark(in.target_off);
+        }
+    }
+    for (auto& [off, in] : ins_) {
+        if (in.has_target) mark(in.target_off);
+        if (!in.falls) continue;
+        if (in.exits_region) mark(in.next);
+    }
+    /* build regions: contiguous translated instructions, capped so the
+     * generated C stays reasonable.  A region breaks where an instruction
+     * exits the region or falls into an untranslatable hole. */
+    const size_t cap = 512;
+    std::vector<uint32_t> keys;
+    keys.reserve(ins_.size());
+    for (const auto& [off, in] : ins_) keys.push_back(off);
+    std::sort(keys.begin(), keys.end());
+    uint32_t prev_end = 0xffffffffu;
+    bool prev_joins = false;
+    for (uint32_t off : keys) {
+        Ins& in = ins_.at(off);
+        bool joins = !region_keys_.empty() && region_keys_.back().size() < cap &&
+                     prev_joins && prev_end == off;
+        if (!joins) {
+            region_keys_.emplace_back();
+            in.label = true;
+        }
+        in.region = int(region_keys_.size() - 1);
+        in.index = int(region_keys_.back().size());
+        region_keys_.back().push_back(off);
+        prev_end = in.next;
+        prev_joins = in.falls && !in.exits_region && !in.end_of_bank;
+    }
+    entries_.clear();
+    int global = 0;
+    for (size_t r = 0; r < region_keys_.size(); ++r) {
+        for (size_t i = 0; i < region_keys_[r].size(); ++i) {
+            Ins& in = ins_.at(region_keys_[r][i]);
+            if (!in.label) continue;
+            in.entry = global++;
+            entries_.push_back({region_keys_[r][i], int(r)});
+        }
+    }
+    detect_wait_loops();
+}
+
+void Emitter::detect_wait_loops() {
+    for (size_t r = 0; r < region_keys_.size(); ++r) {
+        auto& keys = region_keys_[r];
+        for (size_t bi = 0; bi < keys.size(); ++bi) {
+            Ins& br = ins_.at(keys[bi]);
+            const uint8_t op = br.x.op;
+            if (!(op >= 0x70 && op <= 0x7f)) continue;
+            if (!br.has_target) continue;
+            auto hit = ins_.find(br.target_off);
+            if (hit == ins_.end() || hit->second.region != int(r)) continue;
+            int hi = hit->second.index;
+            if (hi < 0 || hi >= int(bi)) continue;
+            bool ok = true;
+            unsigned period = 0;
+            for (int i = hi; i < int(bi); ++i) {
+                const Ins& b = ins_.at(keys[(size_t)i]);
+                const x86::Insn& bx = b.x;
+                const uint8_t bop = bx.op;
+                if (!b.falls || b.has_target || b.exits_region || b.end_of_bank) { ok = false; break; }
+                bool allowed = false;
+                /* a read of the hardware or a fixed memory cell: idempotent
+                 * between two hardware events */
+                if (bop == 0xe4 || bop == 0xe5 || bop == 0xec || bop == 0xed)
+                    allowed = true; /* IN AL/AX */
+                else if ((bop == 0xa0 || bop == 0xa1))
+                    allowed = true; /* MOV AL/AX, moffs */
+                else if ((bop == 0x8a || bop == 0x8b) && !bx.mod_is_reg && bx.direct)
+                    allowed = true; /* MOV reg, [disp16] (direct) */
+                else if (bop >= 0xb0 && bop <= 0xbf)
+                    allowed = true; /* MOV reg, imm */
+                else if (bop == 0xa8 || bop == 0xa9)
+                    allowed = true; /* TEST AL/AX, imm */
+                else if (bop == 0x3c || bop == 0x3d)
+                    allowed = true; /* CMP AL/AX, imm */
+                else if (bop >= 0x38 && bop <= 0x3b)
+                    allowed = true; /* CMP r/m, r */
+                else if (bop == 0x84 || bop == 0x85)
+                    allowed = true; /* TEST r/m, r */
+                else if (bop >= 0x3c && bop <= 0x3d)
+                    allowed = true;
+                else if (bop >= 0x80 && bop <= 0x83) {
+                    unsigned rf = bx.reg & 7;
+                    if (rf == 7) allowed = true; /* CMP */
+                    else if ((rf == 1 || rf == 4) && bx.mod_is_reg) allowed = true; /* OR/AND idempotent */
+                } else if (bop == 0x20 || bop == 0x21 || bop == 0x22 || bop == 0x23 ||
+                           bop == 0x08 || bop == 0x09 || bop == 0x0a || bop == 0x0b) {
+                    if (bx.mod_is_reg) allowed = true; /* AND/OR r, r */
+                    else if ((bop & 1) == 0 && (bop == 0x24 || bop == 0x25 || bop == 0x0c || bop == 0x0d))
+                        allowed = true;
+                } else if (bop == 0x24 || bop == 0x25 || bop == 0x0c || bop == 0x0d ||
+                           bop == 0x3c || bop == 0x3d || bop == 0xa8 || bop == 0xa9) {
+                    allowed = true; /* AL/AX immediate AND/OR/TEST/CMP */
+                } else if (bop == 0x90 || bop == 0x9b)
+                    allowed = true;
+                else if (bop >= 0x24 && bop <= 0x25) allowed = true;
+                if (bop >= 0x20 && bop <= 0x23) allowed = bx.mod_is_reg || true; /* CMP? no: 20-23 AND rm,r writes memory if mem -> disallow */
+                if (bop >= 0x20 && bop <= 0x23 && !bx.mod_is_reg) allowed = false;
+                if (bop >= 0x08 && bop <= 0x0b && !bx.mod_is_reg) allowed = false;
+                if (bop == 0xf6 || bop == 0xf7) {
+                    if ((bx.reg & 7) == 0) allowed = true; /* TEST r/m, imm */
+                    else allowed = false;
+                }
+                if (!allowed) { ok = false; break; }
+                period += b.clocks;
+            }
+            if (!ok) continue;
+            period += br.clocks_taken;
+            br.wait_skip = true;
+            br.wait_period = (uint16_t)period;
+        }
+    }
+}
+
+void Emitter::emit_region(std::ostream& o, int r) {
+    const auto& keys = region_keys_[size_t(r)];
+    const size_t n = keys.size();
+    /* block heads and their worst-case cycle lengths: the budget check sits
+     * at every head/loop entry, and guarantees that no instruction of the
+     * block crosses the next hardware event */
+    std::vector<bool> head(n, false);
+    head[0] = true;
+    for (size_t i = 1; i < n; ++i) {
+        const Ins& in = ins_.at(keys[i]);
+        const Ins& prev = ins_.at(keys[i - 1]);
+        const uint8_t pop = prev.x.op;
+        bool control = prev.exits_region || !prev.falls || prev.has_target ||
+                       (pop >= 0x70 && pop <= 0x7f) || (pop >= 0xe0 && pop <= 0xe3) ||
+                       (pop == 0xff && (prev.x.reg >= 2 && prev.x.reg <= 5));
+        if (in.label || control) head[i] = true;
+    }
+    /* split long straight runs so a near-event fallback interprets only a
+     * few instructions */
+    {
+        size_t start = 0;
+        while (start < n) {
+            size_t end = start + 1;
+            unsigned sum = ins_.at(keys[start]).clocks;
+            while (end < n && !head[end]) {
+                unsigned c = ins_.at(keys[end]).clocks;
+                if (sum + c > 32u) { head[end] = true; break; }
+                sum += c;
+                ++end;
+            }
+            start = end;
+        }
+    }
+    std::vector<unsigned> block_max(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+        if (!head[i]) continue;
+        unsigned sum = 0;
+        size_t j = i;
+        do {
+            sum += ins_.at(keys[j]).clocks;
+            ++j;
+        } while (j < n && !head[j]);
+        block_max[i] = sum;
+    }
+    /* flags liveness per block: every exit (the budget check at the next
+     * head, a transfer, an I/O exit) leaves all flags live */
+    for (size_t start = 0; start < n; ) {
+        size_t end = start + 1;
+        while (end < n && !head[end]) ++end;
+        uint16_t live = WS_ARITH;
+        for (size_t k = end; k-- > start; ) {
+            Ins& in = ins_.at(keys[k]);
+            in.live_out = live;
+            live = (uint16_t)(in.flag_reads | (live & (uint16_t)~in.flag_writes));
+        }
+        start = end;
+    }
+
+    o << "\nstatic void r_" << r << "(Ws *ws, int32_t budget, unsigned entry, "
+      << "WsLineSink sink, void *context) {\n"
+      << "    (void)budget; (void)entry; (void)sink; (void)context;\n"
+      << "    uint16_t ax_ = ws->reg[0], cx_ = ws->reg[1], dx_ = ws->reg[2], bx_ = ws->reg[3];\n"
+      << "    uint16_t sp_ = ws->reg[4], bp_ = ws->reg[5], si_ = ws->reg[6], di_ = ws->reg[7];\n"
+      << "    uint16_t cs_ = ws->cs, ip_ = ws->ip, ds_ = ws->ds, es_ = ws->es, ss_ = ws->ss;\n"
+      << "    uint16_t fl_ = ws->flags;\n"
+      << "    int32_t budget_ = budget;\n"
+      << "    uint32_t cyc_ = 0;\n"
+      << "    (void)cx_; (void)dx_; (void)bx_; (void)bp_; (void)si_; (void)di_;\n"
+      << "    (void)cs_; (void)ip_; (void)ds_; (void)es_; (void)ss_; (void)fl_;\n"
+      << "    (void)cyc_; (void)budget_;\n"
+      << "    switch (entry) {\n";
+    for (size_t i = 0; i < n; ++i) {
+        const Ins& in = ins_.at(keys[i]);
+        if (in.label) o << "    case " << in.index << ": goto L_" << in.index << ";\n";
+    }
+    o << "    default: return;\n    }\n";
+    for (size_t i = 0; i < n; ++i) {
+        const Ins& in = ins_.at(keys[i]);
+        if (in.label) o << "L_" << in.index << ":\n";
+        if (head[i]) {
+            o << "    if (budget_ < " << block_max[i]
+              << ") { ws_gen_status = 1; ws_gen_next = -1; goto out; }\n";
+        }
+        emit_ins(o, in);
+    }
+    o << "out:\n"
+      << "    if (cyc_) { ws_video_clock(ws, cyc_, sink, context); cyc_ = 0; }\n"
+      << "    ws->reg[0] = ax_; ws->reg[1] = cx_; ws->reg[2] = dx_; ws->reg[3] = bx_;\n"
+      << "    ws->reg[4] = sp_; ws->reg[5] = bp_; ws->reg[6] = si_; ws->reg[7] = di_;\n"
+      << "    ws->cs = cs_; ws->ip = ip_; ws->ds = ds_; ws->es = es_; ws->ss = ss_;\n"
+      << "    ws->flags = fl_;\n"
+      << "}\n";
+}
+
+void Emitter::emit_ins(std::ostream& o, const Ins& in) {
+    const x86::Insn& x = in.x;
+    const uint8_t op = x.op;
+    const bool m3 = x.mod_is_reg;
+    const bool word = (op & 1) != 0;
+    const uint16_t need = (uint16_t)(in.flag_writes & in.live_out);
+    unsigned clocks = in.clocks;
+
+    auto alu = [&](unsigned operation, bool w, const std::string& lexpr,
+                   const std::string& rexpr, auto storeFn) {
+        std::string l = tmp(), r = tmp(), raw = tmp(), res = tmp();
+        o << "    { uint32_t " << l << " = (uint32_t)(" << lexpr << ");"
+          << " uint32_t " << r << " = (uint32_t)(" << rexpr << ");";
+        const unsigned mask = w ? 0xffffu : 0xffu;
+        if (operation == 1 || operation == 4 || operation == 6) {
+            const char opc = operation == 1 ? '|' : operation == 4 ? '&' : '^';
+            o << " uint32_t " << res << " = (" << l << " " << opc << " " << r << ") & " << hex32(mask) << ";";
+            if (need)
+                o << " fl_ = ws_gen_flags_logic(fl_, " << res << ", " << (w ? "true" : "false")
+                  << ", " << need << "u);";
+        } else {
+            const bool sub = operation == 3 || operation == 5 || operation == 7;
+            const std::string cin = (operation == 2 || operation == 3)
+                                        ? "((fl_ & WS_CF) ? 1u : 0u)" : "0u";
+            o << " uint32_t " << raw << " = " << (sub ? "(" + l + " - " + r + " - " + cin + ")"
+                                                      : "(" + l + " + " + r + " + " + cin + ")") << ";"
+              << " uint32_t " << res << " = " << raw << " & " << hex32(mask) << ";";
+            if (need)
+                o << " fl_ = ws_gen_flags_add(fl_, " << l << ", " << r << ", " << raw << ", "
+                  << (w ? "true" : "false") << ", " << (sub ? "true" : "false") << ", 0u, "
+                  << need << "u);";
+        }
+        storeFn(res);
+        o << " }\n";
+    };
+    auto emit_read_rm = [&](bool w, std::string& pre, std::string& addr) {
+        pre.clear();
+        addr.clear();
+        std::string expr = read_rm_expr(in, w, pre, addr);
+        if (!pre.empty()) o << "   " << pre << "\n";
+        return expr;
+    };
+    auto store_value = [&](bool w, const std::string& value, std::string& addr) {
+        std::string a = addr;
+        o << "    " << write_rm_stmt(in, w, value, a) << "\n";
+    };
+    auto do_push = [&](const std::string& valueExpr) {
+        std::string v = tmp();
+        o << "    { uint16_t " << v << " = (uint16_t)(" << valueExpr << ");"
+          << " ws_gen_push16(ws, &sp_, ss_, " << v << "); }\n";
+    };
+    auto finish = [&](bool exit = false) {
+        clock(o, clocks);
+        ip_next(o, in);
+        if (exit) o << " goto out;\n"; else o << "\n";
+    };
+    auto exit_now = [&](int hint) {
+        o << " ws_gen_next = " << hint << "; goto out;\n";
+    };
+    auto emit_jump_taken = [&](int32_t rel, bool local_ok, uint32_t target_off,
+                               unsigned nclocks) {
+        /* ip was advanced to next before this; target = next + rel */
+        clock(o, nclocks);
+        o << " ip_ = (uint16_t)(ip_ + " << in.x.len << "u);";
+        if (local_ok) {
+            o << " ip_ = (uint16_t)(ip_ + (" << rel << ")); goto " << target_label(ins_.at(target_off)) << ";\n";
+        } else {
+            o << " ip_ = (uint16_t)(ip_ + (" << rel << ")); ws_gen_next = " << hint_for(target_off)
+              << "; goto out;\n";
+        }
+    };
+
+    /* ---- moves and simple 8/16-bit forms ------------------------------- */
+    if (op >= 0xb0 && op <= 0xb7) {
+        o << "    " << reg_store_stmt(op - 0xb0, false, std::to_string(x.imm[0]) + "u") << "\n";
+        finish();
+        return;
+    }
+    if (op >= 0xb8 && op <= 0xbf) {
+        o << "    " << reg_store_stmt(op - 0xb8, true, std::to_string(x.imm_val & 0xffffu) + "u") << "\n";
+        finish();
+        return;
+    }
+    if (op >= 0x40 && op <= 0x4f) {
+        const int r = op & 7;
+        const bool dec = (op & 8) != 0;
+        std::string l = tmp(), raw = tmp(), res = tmp();
+        o << "    { uint32_t " << l << " = (uint32_t)" << reg_expr(r, true) << ";"
+          << " uint32_t " << raw << " = " << l << (dec ? " - 1u;" : " + 1u;")
+          << " uint32_t " << res << " = " << raw << " & 0xFFFFu;";
+        if (need)
+            o << " fl_ = ws_gen_flags_add(fl_, " << l << ", 1u, " << raw << ", true, "
+              << (dec ? "true" : "false") << ", 0u, " << need << "u);";
+        o << " " << reg_store_stmt(r, true, res) << " }\n";
+        finish();
+        return;
+    }
+    if (op >= 0x50 && op <= 0x57) {
+        std::string v = tmp();
+        o << "    { uint16_t " << v << " = (uint16_t)" << reg_expr(op - 0x50, true) << ";"
+          << " ws_gen_push16(ws, &sp_, ss_, " << v << "); }\n";
+        finish();
+        return;
+    }
+    if (op >= 0x58 && op <= 0x5f) {
+        const int r = op - 0x58;
+        std::string v = tmp();
+        o << "    { uint16_t " << v << " = ws_gen_pop16(ws, &sp_, ss_);"
+          << " " << reg_store_stmt(r, true, v) << " }\n";
+        finish();
+        return;
+    }
+    if (op >= 0x90 && op <= 0x97) {
+        const int r = op & 7;
+        std::string v = tmp(), a = tmp();
+        o << "    { uint16_t " << v << " = ax_; ax_ = " << reg_expr(r, true)
+          << "; " << reg_store_stmt(r, true, v) << " }\n";
+        (void)a;
+        finish();
+        return;
+    }
+    if (op == 0x98) {
+        o << "    ax_ = (ax_ & 0x80u) ? (uint16_t)(ax_ | 0xFF00u) : (uint16_t)(ax_ & 0x00FFu);\n";
+        finish(); return;
+    }
+    if (op == 0x99) {
+        o << "    dx_ = (ax_ & 0x8000u) ? 0xFFFFu : 0u;\n";
+        finish(); return;
+    }
+    if (op == 0x9b) { finish(); return; }
+    if (op == 0xd6) {
+        o << "    " << reg_store_stmt(0, false, "(fl_ & WS_CF) ? 255u : 0u") << "\n";
+        finish(); return;
+    }
+    if (op == 0xd7) {
+        int seg = x.seg >= 0 ? x.seg : 3;
+        o << "    { uint16_t t_ = (uint16_t)(bx_ + (ax_ & 0xFFu));"
+          << " ax_ = (uint16_t)((ax_ & 0xFF00u) | ws_gen_rd8(ws, ws_gen_addr("
+          << seg_expr(seg) << ", t_))); }\n";
+        finish(); return;
+    }
+    if (op >= 0xa0 && op <= 0xa3) {
+        const std::string at = moffs_addr(in);
+        const bool w = (op & 1) != 0;
+        if (op & 2) {
+            std::string v = tmp();
+            o << "    { uint32_t " << v << " = (uint32_t)" << reg_expr(0, w) << ";"
+              << " " << (w ? "ws_gen_wr16" : "ws_gen_wr8") << "(ws, " << at << ", "
+              << (w ? "(uint16_t)" : "(uint8_t)") << v << "); }\n";
+        } else {
+            std::string v = tmp();
+            o << "    { uint32_t " << v << " = " << (w ? "ws_gen_rd16" : "ws_gen_rd8")
+              << "(ws, " << at << "); " << reg_store_stmt(0, w, v) << " }\n";
+        }
+        finish(); return;
+    }
+    if (op == 0x68 || op == 0x6a) {
+        uint16_t v = op == 0x68 ? (uint16_t)x.imm_val
+                                : (uint16_t)(int16_t)(int8_t)x.imm[0];
+        do_push(std::to_string(v) + "u");
+        finish(); return;
+    }
+    if (op == 0x69 || op == 0x6b) {
+        std::string pre, addr;
+        std::string expr = emit_read_rm(true, pre, addr);
+        int32_t imm = op == 0x69 ? (int32_t)(int16_t)(x.imm_val & 0xffffu)
+                                 : (int32_t)(int8_t)x.imm[0];
+        const int r = x.reg & 7;
+        std::string v = tmp(), prod = tmp();
+        o << "    { int32_t " << v << " = (int32_t)(int16_t)" << expr << ";"
+          << " int32_t " << prod << " = " << v << " * (int32_t)(" << imm << ");";
+        if (need)
+            o << " fl_ = ws_gen_flags_mul(fl_, " << prod << " < -32768 || " << prod << " > 32767, "
+              << need << "u);";
+        o << " " << reg_store_stmt(r, true, prod) << " }\n";
+        finish(); return;
+    }
+    if (op == 0x06 || op == 0x0e || op == 0x16 || op == 0x1e) {
+        int seg = op == 0x06 ? 0 : op == 0x0e ? 1 : op == 0x16 ? 2 : 3;
+        do_push(seg_expr(seg));
+        finish(); return;
+    }
+    if (op == 0x07 || op == 0x17 || op == 0x1f) {
+        int seg = op == 0x07 ? 0 : op == 0x17 ? 2 : 3;
+        std::string v = tmp();
+        o << "    { uint16_t " << v << " = ws_gen_pop16(ws, &sp_, ss_); "
+          << seg_expr(seg) << " = " << v << "; }\n";
+        if (seg == 2) {
+            o << "    ws->stack_shadow = true;\n";
+            clock(o, clocks); ip_next(o, in); exit_now(-1); return;
+        }
+        finish(); return;
+    }
+    if (op == 0xf5) {
+        o << "    fl_ ^= WS_CF;\n";
+        finish(); return;
+    }
+    if (op == 0xf8) { o << "    fl_ &= (uint16_t)~WS_CF;\n"; finish(); return; }
+    if (op == 0xf9) { o << "    fl_ |= WS_CF;\n"; finish(); return; }
+    if (op == 0xfa) { o << "    fl_ &= (uint16_t)~WS_IF;\n"; finish(); return; }
+    if (op == 0xfb) {
+        o << "    { bool sh_ = !(fl_ & WS_IF); fl_ |= WS_IF; ws->irq_shadow = sh_; }\n";
+        clock(o, clocks); ip_next(o, in); exit_now(-1); return;
+    }
+    if (op == 0xfc) { o << "    fl_ &= (uint16_t)~WS_DF;\n"; finish(); return; }
+    if (op == 0xfd) { o << "    fl_ |= WS_DF;\n"; finish(); return; }
+    /* ---- ALU groups ---------------------------------------------------- */
+    if (op <= 0x3b && (op & 7) <= 3 && op != 0x06 && op != 0x07 && op != 0x0e &&
+        op != 0x16 && op != 0x17 && op != 0x1e && op != 0x1f &&
+        op != 0x26 && op != 0x27 && op != 0x2e && op != 0x2f &&
+        op != 0x36 && op != 0x37 && op != 0x3e && op != 0x3f) {
+        const unsigned operation = (op >> 3) & 7;
+        const bool w = (op & 1) != 0;
+        const bool dst_rm = (op & 2) == 0;
+        std::string pre, addr;
+        std::string rm = emit_read_rm(w, pre, addr);
+        std::string reg = reg_expr(x.reg, w);
+        if (dst_rm) {
+            alu(operation, w, rm, reg, [&](const std::string& res) {
+                if (operation != 7) o << " " << write_rm_stmt(in, w, res, addr);
+            });
+        } else {
+            alu(operation, w, reg, rm, [&](const std::string& res) {
+                if (operation != 7) o << " " << reg_store_stmt(x.reg, w, res);
+            });
+        }
+        finish(); return;
+    }
+    if ((op >= 0x04 && op <= 0x05) || (op >= 0x0c && op <= 0x0d) ||
+        (op >= 0x14 && op <= 0x15) || (op >= 0x1c && op <= 0x1d) ||
+        (op >= 0x24 && op <= 0x25) || (op >= 0x2c && op <= 0x2d) ||
+        (op >= 0x34 && op <= 0x35) || (op >= 0x3c && op <= 0x3d) ||
+        op == 0xa8 || op == 0xa9) {
+        const bool w = (op & 1) != 0;
+        const unsigned operation = op >= 0xa8 ? 4 : (unsigned)((op >> 3) & 7);
+        const uint32_t imm = w ? (x.imm_val & 0xffffu) : x.imm[0];
+        const std::string left = reg_expr(0, w);
+        const bool store = operation != 7 && op < 0xa8;
+        alu(operation, w, left, std::to_string(imm) + "u", [&](const std::string& res) {
+            if (store) o << " " << reg_store_stmt(0, w, res);
+        });
+        finish(); return;
+    }
+    if (op == 0x80 || op == 0x81 || op == 0x82 || op == 0x83) {
+        const bool w = (op & 1) != 0;
+        const unsigned operation = x.reg & 7;
+        uint32_t imm = (op == 0x81) ? (x.imm_val & 0xffffu) : x.imm[0];
+        if (op == 0x83 && imm >= 128) imm |= 0xff00u;
+        std::string pre, addr;
+        std::string rm = emit_read_rm(w, pre, addr);
+        alu(operation, w, rm, std::to_string(imm) + "u", [&](const std::string& res) {
+            if (operation != 7) o << " " << write_rm_stmt(in, w, res, addr);
+        });
+        finish(); return;
+    }
+    if (op == 0x84 || op == 0x85) {
+        const bool w = (op & 1) != 0;
+        std::string pre, addr;
+        std::string rm = emit_read_rm(w, pre, addr);
+        std::string reg = reg_expr(x.reg, w);
+        alu(4, w, rm, reg, [&](const std::string&) {});
+        finish(); return;
+    }
+    if (op == 0x86 || op == 0x87) {
+        const bool w = (op & 1) != 0;
+        std::string pre, addr;
+        std::string rm = emit_read_rm(w, pre, addr);
+        std::string old = tmp(), regv = tmp();
+        o << "    { uint32_t " << old << " = (uint32_t)(" << rm << ");"
+          << " uint32_t " << regv << " = (uint32_t)(" << reg_expr(x.reg, w) << ");"
+          << " " << write_rm_stmt(in, w, regv, addr)
+          << " " << reg_store_stmt(x.reg, w, old) << " }\n";
+        finish(); return;
+    }
+    if (op == 0x88 || op == 0x89 || op == 0x8a || op == 0x8b) {
+        const bool w = (op & 1) != 0;
+        if (op == 0x88 || op == 0x89) {
+            std::string addr;
+            o << "    " << write_rm_stmt(in, w, reg_expr(x.reg, w), addr) << "\n";
+        } else {
+            std::string pre, addr;
+            std::string rm = emit_read_rm(w, pre, addr);
+            o << "    " << reg_store_stmt(x.reg, w, rm) << "\n";
+        }
+        finish(); return;
+    }
+    if (op == 0xc6 || op == 0xc7) {
+        const bool w = (op & 1) != 0;
+        uint32_t imm = w ? (x.imm_val & 0xffffu) : x.imm[0];
+        std::string addr;
+        o << "    " << write_rm_stmt(in, w, std::to_string(imm) + "u", addr) << "\n";
+        finish(); return;
+    }
+    if (op == 0x8c || op == 0x8e) {
+        if (op == 0x8c) {
+            std::string addr;
+            o << "    " << write_rm_stmt(in, true, seg_expr(x.reg), addr) << "\n";
+            finish(); return;
+        }
+        std::string pre, addr;
+        std::string rm = emit_read_rm(true, pre, addr);
+        o << "    " << seg_expr(x.reg) << " = (uint16_t)(" << rm << ");\n";
+        if (x.reg == 2) {
+            o << "    ws->stack_shadow = true;\n";
+            clock(o, clocks); ip_next(o, in); exit_now(-1); return;
+        }
+        finish(); return;
+    }
+    if (op == 0x8d) {
+        o << "    " << reg_store_stmt(x.reg, true, offset_expr(x)) << "\n";
+        finish(); return;
+    }
+    if (op == 0xc4 || op == 0xc5) {
+        std::string at = tmp(), regv = tmp(), segv = tmp();
+        o << "    { uint32_t " << at << " = " << addr_expr(x) << ";"
+          << " uint16_t " << regv << " = ws_gen_rd16(ws, " << at << ");"
+          << " uint16_t " << segv << " = ws_gen_rd16(ws, " << at << " + 2u);"
+          << " " << reg_store_stmt(x.reg, true, regv)
+          << " " << seg_expr(op == 0xc4 ? 0 : 3) << " = " << segv << "; }\n";
+        finish(); return;
+    }
+    if (op == 0x8f) {
+        const bool w = true;
+        std::string saved, addr;
+        if (!m3) { saved = tmp(); o << "    const uint32_t " << saved << " = " << addr_expr(x) << ";\n"; }
+        std::string v = tmp();
+        o << "    { uint16_t " << v << " = ws_gen_pop16(ws, &sp_, ss_);"
+          << " " << write_rm_stmt(in, w, v, saved) << " }\n";
+        finish(); return;
+    }
+    if (op == 0x9c) { /* pushf */
+        std::string v = tmp();
+        o << "    { uint16_t " << v << " = (uint16_t)(fl_ | WS_FLAGS_FIXED);"
+          << " ws_gen_push16(ws, &sp_, ss_, " << v << "); }\n";
+        finish(); return;
+    }
+    if (op == 0x9d) { /* popf */
+        std::string v = tmp(), inf = tmp();
+        o << "    { uint16_t " << v << " = ws_gen_pop16(ws, &sp_, ss_);"
+          << " uint16_t " << inf << " = (uint16_t)(((" << v << " & WS_FLAGS_WRITABLE) | WS_FLAGS_FIXED));"
+          << " bool irq_ = !(fl_ & WS_IF) && (" << inf << " & WS_IF);"
+          << " fl_ = " << inf << "; ws->irq_shadow = irq_; }\n";
+        clock(o, clocks); ip_next(o, in); exit_now(-1); return;
+    }
+    if (op == 0x9e) { /* sahf */
+        o << "    fl_ = (uint16_t)((fl_ & ~0xFFu) | ((uint16_t)((ax_ >> 8) & 0xFFu) & 0xD5u) | 2u);\n";
+        finish(); return;
+    }
+    if (op == 0x9f) { /* lahf */
+        o << "    " << reg_store_stmt(4, false, "(fl_ | WS_FLAGS_FIXED)") << "\n";
+        finish(); return;
+    }
+    if (op == 0x60 || op == 0x61) {
+        if (op == 0x60) { /* pusha */
+            std::string orig = tmp();
+            o << "    { uint16_t " << orig << " = sp_;\n";
+            const char* names[8] = {"ax_", "cx_", "dx_", "bx_", "sp_", "bp_", "si_", "di_"};
+            for (int r = 0; r < 8; ++r) {
+                std::string v = tmp();
+                o << "      { uint16_t " << v << " = " << (r == 4 ? orig : names[r])
+                  << "; ws_gen_push16(ws, &sp_, ss_, " << v << "); }\n";
+            }
+            o << "    }\n";
+        } else { /* popa */
+            o << "    {\n";
+            for (int r = 7; r >= 0; --r) {
+                std::string v = tmp();
+                o << "      { uint16_t " << v << " = ws_gen_pop16(ws, &sp_, ss_);";
+                if (r != 4) o << " " << reg_store_stmt(r, true, v);
+                o << " }\n";
+            }
+            o << "    }\n";
+        }
+        finish(); return;
+    }
+    if (op == 0xc8) { /* enter */
+        unsigned size = x.imm[0] | (unsigned)x.imm[1] << 8;
+        unsigned level = x.imm[2] & 31u;
+        o << "    ws_gen_enter_frame(ws, &sp_, &bp_, ss_, " << size << "u, " << level << "u);\n";
+        finish(); return;
+    }
+    if (op == 0xc9) { /* leave */
+        std::string v = tmp();
+        o << "    { sp_ = bp_; uint16_t " << v << " = ws_gen_pop16(ws, &sp_, ss_); bp_ = "
+          << v << "; }\n";
+        finish(); return;
+    }
+    if (op == 0x27 || op == 0x2f || op == 0x37 || op == 0x3f) {
+        bool subtract = (op & 8) != 0;
+        bool ascii = (op & 16) != 0;
+        o << "    ws_gen_decimal(&fl_, &ax_, " << (subtract ? "true" : "false") << ", "
+          << (ascii ? "true" : "false") << ");\n";
+        finish(); return;
+    }
+    if (op == 0xd4) { /* aam */
+        std::string al = tmp(), axv = tmp();
+        o << "    { unsigned " << al << " = ax_ & 0xFFu; ax_ = (uint16_t)(((" << al << " / 10u) << 8) | ("
+          << al << " % 10u)); unsigned " << axv << " = ax_;";
+        if (need) o << " fl_ = ws_gen_flags_logic(fl_, " << axv << ", true, " << need << "u);";
+        o << " }\n";
+        finish(); return;
+    }
+    if (op == 0xd5) { /* aad */
+        std::string al = tmp(), ah = tmp(), axv = tmp();
+        o << "    { unsigned " << al << " = ax_ & 0xFFu; unsigned " << ah
+          << " = (ax_ >> 8) & 0xFFu; ax_ = (uint16_t)((" << al << " + " << ah << " * 10u) & 255u);"
+          << " unsigned " << axv << " = ax_;";
+        if (need) o << " fl_ = ws_gen_flags_logic(fl_, " << axv << ", false, " << need << "u);";
+        o << " }\n";
+        finish(); return;
+    }
+    /* ---- shifts -------------------------------------------------------- */
+    if (op == 0xd0 || op == 0xd1 || op == 0xd2 || op == 0xd3 || op == 0xc0 || op == 0xc1) {
+        const bool w = (op & 1) != 0;
+        const unsigned operation = x.reg & 7;
+        std::string pre, addr;
+        std::string rm = emit_read_rm(w, pre, addr);
+        std::string cnt;
+        if (op == 0xc0 || op == 0xc1) cnt = std::to_string(x.imm[0]) + "u";
+        else if (op == 0xd2 || op == 0xd3) cnt = "(cx_ & 31u)";
+        else cnt = "1u";
+        std::string c = tmp();
+        o << "    { unsigned " << c << " = (unsigned)(" << cnt << ") & 31u;\n";
+        o << "      if (" << c << ") { uint32_t res_ = ws_gen_shift(&fl_, (uint32_t)(" << rm
+          << "), " << c << ", " << (w ? "true" : "false") << ", " << operation << "u, " << need
+          << "u); " << write_rm_stmt(in, w, "res_", addr) << " }\n";
+        o << "    }\n";
+        finish(); return;
+    }
+    /* ---- F6/F7: test/not/neg/mul/imul/div/idiv ------------------------- */
+    if (op == 0xf6 || op == 0xf7) {
+        const bool w = (op & 1) != 0;
+        const unsigned operation = x.reg & 7;
+        if (operation == 0) { /* test r/m, imm */
+            std::string pre, addr;
+            std::string rm = emit_read_rm(w, pre, addr);
+            uint32_t imm = w ? (x.imm_val & 0xffffu) : x.imm[0];
+            alu(4, w, rm, std::to_string(imm) + "u", [&](const std::string&) {});
+            finish(); return;
+        }
+        std::string pre, addr;
+        std::string rm = emit_read_rm(w, pre, addr);
+        const unsigned bits = w ? 16 : 8;
+        const uint32_t mask = (1u << bits) - 1u;
+        if (operation == 2) { /* not */
+            std::string res = tmp();
+            o << "    { uint32_t " << res << " = (~(uint32_t)(" << rm << ")) & " << hex32(mask) << ";"
+              << " " << write_rm_stmt(in, w, res, addr) << " }\n";
+            finish(); return;
+        }
+        if (operation == 3) { /* neg */
+            alu(7, w, "0u", rm, [&](const std::string& res) {
+                o << " " << write_rm_stmt(in, w, res, addr);
+            });
+            finish(); return;
+        }
+        if (operation == 4 || operation == 5) { /* mul / imul */
+            std::string acc = tmp(), v = tmp(), prod = tmp();
+            o << "    { uint32_t " << acc << " = (uint32_t)" << reg_expr(0, w) << ";"
+              << " uint32_t " << v << " = (uint32_t)(" << rm << ");";
+            if (operation == 4) {
+                o << " uint32_t " << prod << " = " << acc << " * " << v << ";";
+                if (need)
+                    o << " fl_ = ws_gen_flags_mul(fl_, " << prod << " > " << hex32(mask) << ", "
+                      << need << "u);";
+                o << " ax_ = (uint16_t)" << prod << ";";
+                if (w) o << " dx_ = (uint16_t)((" << prod << ") >> 16);";
+            } else {
+                std::string sv = tmp(), sr = tmp();
+                o << " int32_t " << sv << " = ws_gen_signed_value(" << acc << ", " << bits << ");"
+                  << " int32_t " << sr << " = ws_gen_signed_value(" << v << ", " << bits << ");"
+                  << " int32_t " << prod << " = " << sv << " * " << sr << ";";
+                if (need)
+                    o << " fl_ = ws_gen_flags_mul(fl_, " << prod << " != ws_gen_signed_value("
+                      << prod << ", " << bits << "), " << need << "u);";
+                o << " ax_ = (uint16_t)" << prod << ";";
+                if (w) o << " dx_ = (uint16_t)(((uint32_t)" << prod << ") >> 16);";
+            }
+            o << " }\n";
+            finish(); return;
+        }
+        if (operation == 6 || operation == 7) { /* div / idiv */
+            std::string start = tmp(), nxt = tmp();
+            o << "    { uint16_t " << start << " = ip_; uint16_t " << nxt
+              << " = (uint16_t)(ip_ + " << unsigned(x.len) << "u); ip_ = " << nxt << ";"
+              << " ws_gen_div(ws, &ax_, &dx_, &sp_, ss_, &cs_, &ip_, &fl_, (uint32_t)(" << rm
+              << "), " << (w ? "true" : "false") << ", " << (operation == 7 ? "true" : "false")
+              << ", " << start << "); }\n";
+            clock(o, clocks);
+            exit_now(-1);
+            return;
+        }
+    }
+    /* ---- FE/FF --------------------------------------------------------- */
+    if (op == 0xfe || op == 0xff) {
+        const bool w = (op & 1) != 0;
+        const unsigned operation = x.reg & 7;
+        if (operation <= 1) {
+            std::string pre, addr;
+            std::string rm = emit_read_rm(w, pre, addr);
+            std::string l = tmp(), raw = tmp(), res = tmp();
+            const bool dec = operation == 1;
+            o << "    { uint32_t " << l << " = (uint32_t)(" << rm << ");"
+              << " uint32_t " << raw << " = " << l << (dec ? " - 1u;" : " + 1u;")
+              << " uint32_t " << res << " = " << raw << " & " << (w ? "0xFFFFu;" : "0xFFu;");
+            if (need)
+                o << " fl_ = ws_gen_flags_add(fl_, " << l << ", 1u, " << raw << ", "
+                  << (w ? "true" : "false") << ", " << (dec ? "true" : "false") << ", 0u, "
+                  << need << "u);";
+            o << " " << write_rm_stmt(in, w, res, addr) << " }\n";
+            finish(); return;
+        }
+        if (operation == 6) { /* push r/m16 */
+            std::string pre, addr;
+            std::string rm = emit_read_rm(true, pre, addr);
+            do_push(rm);
+            finish(); return;
+        }
+        if (operation == 2 || operation == 4) { /* call/jmp r/m near */
+            std::string pre, addr;
+            std::string rm = emit_read_rm(true, pre, addr);
+            std::string v = tmp();
+            o << "    { uint16_t " << v << " = (uint16_t)(" << rm << ");";
+            if (operation == 2)
+                o << " ws_gen_push16(ws, &sp_, ss_, (uint16_t)(ip_ + " << unsigned(x.len) << "u));";
+            o << " ip_ = " << v << "; }\n";
+            clock(o, clocks);
+            exit_now(-1);
+            return;
+        }
+        if (operation == 3 || operation == 5) { /* far call/jmp */
+            std::string pre, addr;
+            std::string rm = emit_read_rm(true, pre, addr);
+            std::string v = tmp(), t = tmp();
+            o << "    { uint16_t " << v << " = (uint16_t)(" << rm << ");"
+              << " uint16_t " << t << " = ws_gen_rd16(ws, " << addr << " + 2u);";
+            if (operation == 3) {
+                std::string oldcs = tmp(), oldip = tmp();
+                o << " uint16_t " << oldcs << " = cs_; uint16_t " << oldip
+                  << " = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
+                  << " ws_gen_push16(ws, &sp_, ss_, " << oldcs << ");"
+                  << " ws_gen_push16(ws, &sp_, ss_, " << oldip << ");";
+            }
+            o << " cs_ = " << t << "; ip_ = " << v << "; }\n";
+            clock(o, clocks);
+            exit_now(-1);
+            return;
+        }
+    }
+    /* ---- conditional branches and loops -------------------------------- */
+    if (op >= 0x70 && op <= 0x7f) {
+        auto target_label_local = [&](uint32_t target) -> bool {
+            auto it = ins_.find(target);
+            return it != ins_.end() && it->second.label && it->second.region == in.region;
+        };
+        const std::string cond = cond_expr(op & 15);
+        const unsigned taken = in.clocks_taken, nottaken = in.clocks_not_taken;
+        const bool local = in.has_target && target_label_local(in.target_off);
+        o << "    if (" << cond << ") {\n";
+        if (taken) o << "        budget_ -= " << taken << "; cyc_ += " << taken << ";\n";
+        if (in.wait_skip) {
+            o << "        ws_gen_wait_skip(&budget_, &cyc_, " << in.wait_period << "u);\n";
+        }
+        o << "        ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
+          << " ip_ = (uint16_t)(ip_ + (" << x.rel << "));";
+        if (local) {
+            o << " goto " << target_label(ins_.at(in.target_off)) << ";\n";
+        } else {
+            o << " ws_gen_next = " << (in.has_target ? hint_for(in.target_off) : -1) << "; goto out;\n";
+        }
+        o << "    } else {\n";
+        if (nottaken) o << "        budget_ -= " << nottaken << "; cyc_ += " << nottaken << ";\n";
+        o << "        ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);\n    }\n";
+        return;
+    }
+    if (op >= 0xe0 && op <= 0xe3) {
+        auto target_label_local = [&](uint32_t target) -> bool {
+            auto it = ins_.find(target);
+            return it != ins_.end() && it->second.label && it->second.region == in.region;
+        };
+        const bool local = in.has_target && target_label_local(in.target_off);
+        std::string cond;
+        if (op == 0xe3) cond = "cx_ == 0";
+        else if (op == 0xe2) cond = "cx_ != 0";
+        else if (op == 0xe1) cond = "cx_ != 0 && (fl_ & WS_ZF) != 0";
+        else cond = "cx_ != 0 && (fl_ & WS_ZF) == 0";
+        o << "    {\n";
+        if (op != 0xe3) o << "        cx_ = (uint16_t)(cx_ - 1u);\n";
+        o << "        if (" << cond << ") {\n";
+        if (in.clocks_taken) o << "            budget_ -= " << in.clocks_taken << "; cyc_ += " << in.clocks_taken << ";\n";
+        o << "            ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
+          << " ip_ = (uint16_t)(ip_ + (" << x.rel << "));";
+        if (local) o << " goto " << target_label(ins_.at(in.target_off)) << ";\n";
+        else o << " ws_gen_next = " << (in.has_target ? hint_for(in.target_off) : -1) << "; goto out;\n";
+        o << "        } else {\n";
+        if (in.clocks_not_taken) o << "            budget_ -= " << in.clocks_not_taken << "; cyc_ += " << in.clocks_not_taken << ";\n";
+        o << "            ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);\n        }\n    }\n";
+        return;
+    }
+    if (op == 0xeb || op == 0xe9) {
+        if (in.spin_self) {
+            o << "    ws_gen_spin(&budget_, &cyc_, " << in.clocks << "u);\n";
+            clock(o, 0); /* the spin helper already added the clocks */
+            o << "    ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
+              << " ip_ = (uint16_t)(ip_ + (" << x.rel << ")); ws_gen_next = -1; goto out;\n";
+            return;
+        }
+        auto hit = ins_.find(in.target_off);
+        bool local = in.has_target && hit != ins_.end() && hit->second.label && hit->second.region == in.region;
+        clock(o, clocks);
+        o << " ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
+          << " ip_ = (uint16_t)(ip_ + (" << x.rel << "));";
+        if (local) o << " goto " << target_label(hit->second) << ";\n";
+        else o << " ws_gen_next = " << (in.has_target ? hint_for(in.target_off) : -1) << "; goto out;\n";
+        return;
+    }
+    if (op == 0xea) {
+        clock(o, clocks);
+        o << " ip_ = " << hex16(x.far_off) << "; cs_ = " << hex16(x.far_seg) << ";";
+        exit_now(in.has_target ? hint_for(in.target_off) : -1);
+        return;
+    }
+    if (op == 0xe8) {
+        clock(o, clocks);
+        o << " { uint16_t ret_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
+          << " ws_gen_push16(ws, &sp_, ss_, ret_); ip_ = (uint16_t)(ret_ + (" << x.rel << ")); }";
+        exit_now(in.has_target ? hint_for(in.target_off) : -1);
+        return;
+    }
+    if (op == 0x9a) {
+        clock(o, clocks);
+        std::string oldcs = tmp(), oldip = tmp();
+        o << " { uint16_t " << oldcs << " = cs_; uint16_t " << oldip
+          << " = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
+          << " ws_gen_push16(ws, &sp_, ss_, " << oldcs << ");"
+          << " ws_gen_push16(ws, &sp_, ss_, " << oldip << ");"
+          << " cs_ = " << hex16(x.far_seg) << "; ip_ = " << hex16(x.far_off) << "; }";
+        exit_now(in.has_target ? hint_for(in.target_off) : -1);
+        return;
+    }
+    if (op == 0xc2 || op == 0xc3 || op == 0xca || op == 0xcb) {
+        const bool far = (op & 8) != 0;
+        const bool immediate = (op & 1) == 0;
+        uint16_t discard = immediate ? (uint16_t)(x.imm_val & 0xffffu) : 0;
+        std::string v = tmp();
+        o << "    { uint16_t " << v << " = ws_gen_pop16(ws, &sp_, ss_); ip_ = " << v << ";";
+        if (far) {
+            std::string s = tmp();
+            o << " uint16_t " << s << " = ws_gen_pop16(ws, &sp_, ss_); cs_ = " << s << ";";
+        }
+        if (discard) o << " sp_ = (uint16_t)(sp_ + " << discard << "u);";
+        o << " }\n";
+        clock(o, clocks);
+        exit_now(-1);
+        return;
+    }
+    if (op == 0xcf) { /* iret */
+        std::string v = tmp(), s = tmp(), f = tmp();
+        o << "    { uint16_t " << v << " = ws_gen_pop16(ws, &sp_, ss_);"
+          << " uint16_t " << s << " = ws_gen_pop16(ws, &sp_, ss_);"
+          << " uint16_t " << f << " = ws_gen_pop16(ws, &sp_, ss_);"
+          << " ip_ = " << v << "; cs_ = " << s
+          << "; fl_ = (uint16_t)((" << f << " & WS_FLAGS_WRITABLE) | WS_FLAGS_FIXED); }\n";
+        clock(o, clocks);
+        exit_now(-1);
+        return;
+    }
+    if (op == 0xcc || op == 0xcd || op == 0xce) {
+        if (op == 0xce) {
+            o << "    ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);\n";
+            o << "    if (fl_ & WS_OF) {\n"
+              << "        ws_gen_interrupt(ws, &sp_, ss_, &cs_, &ip_, &fl_, 4);\n"
+              << "        budget_ -= " << clocks << "; cyc_ += " << clocks << ";\n"
+              << "        ws_gen_next = -1; goto out;\n"
+              << "    } else {\n"
+              << "        budget_ -= " << (6u + x.seg_prefixes + x.lock_prefixes) << "; cyc_ += "
+              << (6u + x.seg_prefixes + x.lock_prefixes) << ";\n"
+              << "    }\n";
+            return;
+        }
+        unsigned vector = op == 0xcc ? 3u : x.imm[0];
+        o << "    ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);\n";
+        o << "    ws_gen_interrupt(ws, &sp_, ss_, &cs_, &ip_, &fl_, " << vector << "u);\n";
+        clock(o, clocks);
+        exit_now(-1);
+        return;
+    }
+    /* ---- I/O ----------------------------------------------------------- */
+    if (op == 0xe4 || op == 0xe5 || op == 0xe6 || op == 0xe7 ||
+        op == 0xec || op == 0xed || op == 0xee || op == 0xef) {
+        const bool w = (op & 1) != 0;
+        const bool is_out = (op & 2) != 0;
+        const bool dx_port = (op & 8) != 0;
+        o << "    if (cyc_) { ws_video_clock(ws, cyc_, sink, context); cyc_ = 0; }\n";
+        std::string port = dx_port ? tmp() : tmp();
+        if (dx_port)
+            o << "    { uint16_t " << port << " = dx_;\n";
+        else
+            o << "    { uint16_t " << port << " = " << (unsigned)x.imm[0] << "u;\n";
+        if (is_out) {
+            o << "      ws_gen_out(ws, " << port << ", " << (w ? "true" : "false") << ", (uint32_t)"
+              << reg_expr(0, w) << ");\n";
+        } else {
+            std::string v = tmp();
+            o << "      uint32_t " << v << " = ws_gen_in(ws, " << port << ", "
+              << (w ? "true" : "false") << "); " << reg_store_stmt(0, w, v) << "\n";
+        }
+        o << "    }\n";
+        clock(o, clocks); ip_next(o, in); exit_now(-1);
+        return;
+    }
+    /* ---- byte/word strings without REP (REP stays interpreted) --------- */
+    /* (all string opcodes are marked untranslatable in make_ins) */
+    o << "    /* untranslated opcode 0x" << std::hex << (unsigned)op << std::dec
+      << " reached the emitter: leave to the interpreter */\n";
+    o << "    ws_gen_next = -1; goto out;\n";
+}
+
+std::string Emitter::run(const EmitOptions& opt, EmitStats& stats) {
+    walk(opt, stats);
+    plan();
+    stats = {};
+    stats.reached = all_.size();
+    stats.compiled = ins_.size();
+    stats.regions = region_keys_.size();
+    stats.entries = entries_.size();
+    std::ostringstream o;
+    o << "/* Generated by m0recomp --system ws (WonderSwan V30MZ). Do not edit.\n"
+      << " *\n"
+      << " * Faithful model: regions of the ROM the walk reaches, guest registers\n"
+      << " * in locals, lazy arithmetic flags (only the bits live at the use),\n"
+      << " * budget checks at block/loop heads to the next event, wait loops\n"
+      << " * skipped, direct work-RAM access, and the interpreter as fallback.\n"
+      << " * The decoder is the shared 16-bit x86 decoder (cpu/x86/). */\n"
+      << "#include \"ws_config.h\"\n#include \"ws_gen.h\"\n"
+      << "#include <stddef.h>\n"
+      << "#pragma GCC diagnostic ignored \"-Wunused-label\"\n"
+      << "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n"
+      << "#pragma GCC diagnostic ignored \"-Wunused-but-set-variable\"\n"
+      << "#if defined(__arm__)\n#pragma GCC optimize(\"Os\")\n#endif\n\n"
+      << "int ws_gen_next = -1;\nint ws_gen_status = 0;\n\n";
+    for (size_t r = 0; r < region_keys_.size(); ++r) emit_region(o, int(r));
+    const size_t count = entries_.size();
+    o << "\ntypedef void (*ws_region_fn)(Ws *ws, int32_t budget, unsigned entry, WsLineSink sink, void *context);\n"
+      << "static const ws_region_fn region_fn[" << (region_keys_.empty() ? 1 : region_keys_.size()) << "] = {";
+    for (size_t r = 0; r < region_keys_.size(); ++r) o << (r % 8 ? " " : "\n    ") << "r_" << r << ",";
+    if (region_keys_.empty()) o << "0";
+    o << "\n};\nstatic const uint32_t entry_off[" << (count ? count : 1) << "] = {";
+    for (size_t i = 0; i < count; ++i) o << (i % 8 ? " " : "\n    ") << hex32(entries_[i].first) << ",";
+    if (!count) o << "0";
+    o << "\n};\nstatic const uint32_t entry_word[" << (count ? count : 1) << "] = {";
+    for (size_t i = 0; i < count; ++i) {
+        const Ins& in = ins_.at(entries_[i].first);
+        uint32_t w = 0;
+        unsigned n = in.x.len < 4 ? in.x.len : 4;
+        for (unsigned j = 0; j < n; ++j) w |= (uint32_t)rom_[in.off + j] << (8 * j);
+        o << (i % 8 ? " " : "\n    ") << hex32(w) << ",";
+    }
+    if (!count) o << "0";
+    o << "\n};\nstatic const uint32_t entry_mask[" << (count ? count : 1) << "] = {";
+    for (size_t i = 0; i < count; ++i) {
+        const Ins& in = ins_.at(entries_[i].first);
+        unsigned n = in.x.len < 4 ? in.x.len : 4;
+        uint32_t m = n == 4 ? 0xffffffffu : ((1u << (8 * n)) - 1u);
+        o << (i % 8 ? " " : "\n    ") << hex32(m) << ",";
+    }
+    if (!count) o << "0";
+    o << "\n};\nstatic const uint16_t entry_region[" << (count ? count : 1) << "] = {";
+    for (size_t i = 0; i < count; ++i) o << (i % 12 ? " " : "\n    ") << entries_[i].second << ",";
+    if (!count) o << "0";
+    o << "\n};\nstatic const uint16_t entry_local[" << (count ? count : 1) << "] = {";
+    for (size_t i = 0; i < count; ++i) o << (i % 12 ? " " : "\n    ") << ins_.at(entries_[i].first).index << ",";
+    if (!count) o << "0";
+    unsigned bits = 4;
+    while ((size_t(1) << bits) < count * 2) bits++;
+    const size_t slots = size_t(1) << bits;
+    std::vector<uint32_t> slot(slots, 0xffffffffu);
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t off = entries_[i].first;
+        unsigned h = (unsigned)(((uint64_t)off * 0x9E3779B97F4A7C15ull) >> (64 - bits));
+        while (slot[h] != 0xffffffffu) h = (h + 1u) & (slots - 1u);
+        slot[h] = (uint32_t)i;
+    }
+    o << "\n};\nstatic const uint32_t entry_slot[" << slots << "] = {";
+    for (size_t i = 0; i < slots; ++i) o << (i % 8 ? " " : "\n    ") << hex32(slot[i]) << ",";
+    o << "\n};\n\n"
+      << "int ws_gen_lookup(Ws *ws, uint32_t off, int hint) {\n"
+      << "    const uint8_t *rom = ws->rom.data;\n"
+      << "    if (!rom || off > ws->rom.size || ws->rom.size - off < 4u) return -1;\n"
+      << "    const uint32_t w = (uint32_t)rom[off] | ((uint32_t)rom[off + 1] << 8) |\n"
+      << "                       ((uint32_t)rom[off + 2] << 16) | ((uint32_t)rom[off + 3] << 24);\n"
+      << "    if (hint >= 0 && entry_off[hint] == off && (w & entry_mask[hint]) == entry_word[hint])\n"
+      << "        return hint;\n"
+      << "    unsigned h = (unsigned)(((uint64_t)off * 0x9E3779B97F4A7C15ull) >> " << (64 - bits) << ");\n"
+      << "    for (;;) {\n"
+      << "        const uint32_t i = entry_slot[h];\n"
+      << "        if (i == 0xFFFFFFFFu) return -1;\n"
+      << "        if (entry_off[i] == off) return (w & entry_mask[i]) == entry_word[i] ? (int)i : -1;\n"
+      << "        h = (h + 1u) & " << (slots - 1) << "u;\n"
+      << "    }\n}\n\n"
+      << "void ws_gen_enter(Ws *ws, int entry, int32_t budget, WsLineSink sink, void *context) {\n"
+      << "    region_fn[entry_region[entry]](ws, budget, entry_local[entry], sink, context);\n"
+      << "}\n";
+    return o.str();
+}
+
+} // namespace
+
+std::string emit_code(const std::vector<uint8_t>& rom, const EmitOptions& options, EmitStats& stats) {
+    Emitter e(rom);
+    return e.run(options, stats);
+}
+
+} // namespace m0boy::wonderswan

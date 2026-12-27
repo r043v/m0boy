@@ -204,10 +204,10 @@ dans la release et le projet précédents, et les cumule dans
 
 Désactivée (par défaut), la remontée coûte un test sur le chemin de
 l'interpréteur et rien dans le code compilé. Elle existe pour GB/GBC, NES,
-PC Engine, SNES, SG-1000, Master System, Game Gear, MSX et Mega Drive, sur les
-systèmes hébergés (PC) ; pas encore sur les consoles embarquées, ni pour
-Vectrex, Neo Geo, NGP, WonderSwan, Saturn, GP32 (qui garde son propre fichier
-`-found.code`).
+PC Engine, SNES, SG-1000, Master System, Game Gear, MSX, Mega Drive et
+WonderSwan, sur les systèmes hébergés (PC) ; pas encore sur les consoles
+embarquées, ni pour Vectrex, Neo Geo, NGP, Saturn, GP32 (qui garde son propre
+fichier `-found.code`).
 
 Chaque plateforme écrit dans le format de couverture de son recompilateur ;
 une ligne `# rom OFFSET` accompagne chaque entrée et donne la position de

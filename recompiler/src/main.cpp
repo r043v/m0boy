@@ -1486,7 +1486,10 @@ static int m0recomp_run(int argc, char* argv[]) {
             return fail(error);
         }
         std::cout << "Generated WonderSwan project for " << target << ": " << options.output << "\n"
-                  << "  mode:               interpreter (V30MZ)\n";
+                  << "  mode:               " << (options.interpret ? "interpreter (--interp)" : stats.entries ? "V30MZ translated regions + interpreter for the rest" : "interpreter (nothing translated)") << "\n"
+                  << "  instructions:       " << stats.compiled << " translated\n"
+                  << "  regions:            " << stats.regions << "\n"
+                  << "  entries:            " << stats.entries << "\n";
         return 0;
     }
     /* SNES, phase 1: the 65C816's interpreter and recompiler on the
