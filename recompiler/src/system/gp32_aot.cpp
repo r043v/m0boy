@@ -419,17 +419,32 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
     LocalAlu local;
     local.regs[load.rd] = "sample";
     PollInputs inputs;
-    std::string body, words = fmt("0x%xu", word);
+    std::string body;
+    std::vector<uint32_t> words = {word};
     for (size_t i = first + 1; i < addresses.size(); ++i) {
         const auto at = addresses[i];
-        if (at != pc + 4 * (i - first) || at / 32 != pc / 32 || (hot && !hot->count(at))) break;
+        // A loop may straddle one cache line boundary; both lines are checked.
+        if (at != pc + 4 * (i - first) || (hot && !hot->count(at)) ||
+            (pc & 31) + 4 * (i - first + 1) > 64) break;
         const auto opcode = code.at(at);
-        words += fmt(", 0x%xu", opcode);
+        words.push_back(opcode);
         uint32_t target;
         if (direct_target(ARM, at, opcode, target)) {
             const auto branch = armv4t_arm(opcode);
             if (target != pc || branch.op != A4_B || branch.cond >= 14) break;
             const unsigned n = unsigned(i - first + 1);
+            std::string check;
+            for (size_t w = 0; w < n;) {
+                const unsigned offset = (pc + 4 * unsigned(w)) & 31;
+                std::string data = fmt("0x%xu", words[w++]);
+                unsigned bytes = 4;
+                while (w < n && offset + bytes < 32) {
+                    data += fmt(",0x%xu", words[w++]);
+                    bytes += 4;
+                }
+                check += fmt(" && !memcmp(%s + %u, (const uint32_t[]){%s}, %u)",
+                             check.empty() ? "near.bytes" : "next_line", offset, data.c_str(), bytes);
+            }
             waits.sites[{ARM, at}] = inputs.invariant(local) ? "stable" : "iterated";
             std::string skip;
             if (inputs.invariant(local))
@@ -446,12 +461,14 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
 #endif
                 goto near_%08x;
 )", n, n, n, pc);
-            auto out = fmt(R"(
-        if (near.bytes && near.effects == cpu->effects &&
-            !memcmp(near.bytes + %u, (const uint32_t[]){%s}, %u)) {
-            uint32_t sample;
+            std::string out = "        {\n";
+            if ((pc & 31) + 4 * n > 32)
+                out += fmt("        const uint8_t *next_line = near_line(cpu, 0x%xu);\n", pc + 32);
+            else out += "        const uint8_t *next_line = near.bytes;\n";
+            out += "        if (near.bytes && near.effects == cpu->effects && next_line" + check + ") {\n";
+            out += fmt(R"(            uint32_t sample;
             unsigned span = poll_clocks(cpu, run, cpu->r[%u], &sample);
-)", pc & 31, words.c_str(), n * 4, unsigned(load.rn));
+)", unsigned(load.rn));
             if (!skip.empty()) {
                 // A proven invariant back edge is one scheduler request.
                 out += fmt(R"(#ifdef M0_GP32_NATIVE_WAIT
@@ -502,7 +519,7 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
                 if (span <= cost) goto near_%08x;
                 span -= (unsigned)cost;
 )", n, pc, pc);
-            return out + (skip.empty() ? "#endif\n" : skip) + "            }\n" + (skip.empty() ? "" : "#endif\n") + "        }\n";
+            return out + (skip.empty() ? "#endif\n" : skip) + "            }\n" + (skip.empty() ? "" : "#endif\n") + "        }\n        }\n";
         }
         Armv4tArm op;
         if (!LocalAlu::decode(false, opcode, op) || op.rd == load.rn) break;
