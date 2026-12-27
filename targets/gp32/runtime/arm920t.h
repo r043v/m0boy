@@ -158,6 +158,7 @@ typedef struct {
     uint32_t pc;              /* out: address of the last instruction */
     /* Return clocks until a side-effect-free port value can change. */
     unsigned (*stable_read)(const S3c2400Bus *, uint32_t, uint32_t *);
+    unsigned wait_span;       /* out: wait until this read changes or an earlier event */
 } Arm920tAot;
 
 /* Defined by the generated file of a recompiled build. Runs one or more

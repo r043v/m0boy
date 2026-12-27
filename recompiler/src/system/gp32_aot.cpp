@@ -451,8 +451,24 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
             !memcmp(near.bytes + %u, (const uint32_t[]){%s}, %u)) {
             uint32_t sample;
             unsigned span = poll_clocks(cpu, run, cpu->r[%u], &sample);
-            uint64_t cost = (uint64_t)run->cost * %u;
-)", pc & 31, words.c_str(), n * 4, unsigned(load.rn), n);
+)", pc & 31, words.c_str(), n * 4, unsigned(load.rn));
+            if (!skip.empty()) {
+                // A proven invariant back edge is one scheduler request.
+                out += fmt(R"(#ifdef M0_GP32_NATIVE_WAIT
+            if (span && run->left >= %u) {
+)", n) + body + fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(branch.cond), local.status().c_str()) +
+                    local.spill(at + 4) + fmt(R"(                run->left -= %u;
+                if (repeat) {
+                    cpu->r[15] = 0x%08xu;
+                    run->wait_span = span;
+                }
+                run->pc = 0x%08xu;
+                return ARM920T_INSTRUCTION;
+            }
+#else
+)", n - 1, pc, at);
+            }
+            out += fmt("            uint64_t cost = (uint64_t)run->cost * %u;\n", n);
             if (skip.empty())
                 out += fmt(R"(#ifdef M0_ARM_PORT_CLOCK
             // The final sample may be read just before the stable interval ends.
@@ -486,7 +502,7 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
                 if (span <= cost) goto near_%08x;
                 span -= (unsigned)cost;
 )", n, pc, pc);
-            return out + (skip.empty() ? "#endif\n" : skip) + "            }\n        }\n";
+            return out + (skip.empty() ? "#endif\n" : skip) + "            }\n" + (skip.empty() ? "" : "#endif\n") + "        }\n";
         }
         Armv4tArm op;
         if (!LocalAlu::decode(false, opcode, op) || op.rd == load.rn) break;

@@ -1574,6 +1574,7 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
     s->hle_waiting = false;
     while (steps) {
         Arm920tStep result;
+        unsigned elapsed = cost;
 #ifdef M0_GP32_AOT
         if (!observed && cost) {
             Arm920tAot run = {.stable_read = stable_read, .left = steps, .budget = &s->idle_budget, .cost = cost,
@@ -1581,12 +1582,15 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
             result = arm920t_aot_run(&s->cpu, &run);
             s->steps += steps - run.left;
             steps = run.left;
+            /* Wake at the first device edge, even if the read stays stable. */
+            if (run.wait_span)
+                elapsed = run.wait_span <= s->idle_budget ? run.wait_span : s->idle_budget + 1;
             result = completed(s, result);
         } else
 #endif
             result = instruction(s);
         --steps;
-        spend(s, cost);
+        spend(s, elapsed);
         s->hle_waiting = false;
         if (result == ARM920T_EXCEPTION) {
             stop = S3C2400_STOP_EXCEPTION;
