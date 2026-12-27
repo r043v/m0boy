@@ -1226,16 +1226,16 @@ static void irq_fire(void) {
  * runs on the lines before VBlank. General DMA advances to each scheduler
  * boundary before the CPU can resume. The S-SMP and the S-DSP keep the
  * line's full time: they run in parallel on hardware. */
+static void sync_apu_at_clock(uint32_t clock) {
+    /* clock is in the frame_start+offset cycle coordinate; convert to the
+     * APU's global master-clock timeline. */
+    const uint32_t master = (uint32_t)(6ULL * ((uint64_t)clock +
+        (uint64_t)machine.dma_total - (uint64_t)machine.dma_stolen));
+    apu_sync_master_to(master);
+}
+
 static void sync_coprocessors(uint32_t clock) {
-    if (machine.s9x_idle_skip) {
-        apu_sync_to(clock);
-    } else {
-        /* clock is in the frame_start+offset cycle coordinate; convert to
-         * the APU's global master-clock timeline. */
-        const uint32_t master = (uint32_t)(6ULL * ((uint64_t)clock +
-            (uint64_t)machine.dma_total - (uint64_t)machine.dma_stolen));
-        apu_sync_master_to(master);
-    }
+    if (machine.s9x_idle_skip) apu_sync_to(clock);
     if (machine.spc7110_rtc_attached | machine.srtc_attached) {
         const int32_t rtc_delta = (int32_t)(clock - machine.rtc_at);
         if (rtc_delta > 0) {
@@ -1376,12 +1376,6 @@ static void run_frame_impl(int single_step, unsigned stop_scanline, int draw) {
             }
             machine.line_start = start;
             machine.dram_done = 0;
-            if (!machine.s9x_idle_skip) {
-                const uint32_t line_master = (uint32_t)(6ULL * ((uint64_t)start +
-                    (uint64_t)machine.dma_total - (uint64_t)machine.dma_stolen)) +
-                    (video_line_master(line) % 6u);
-                apu_sync_master_to(line_master);
-            }
             if (!machine.vblank) machine.vblank_line = (machine.ppu_regs[0x33] & 4) ? 240 : 225;
             machine.frame_phase = VISIBLE_START;
             if (line == machine.vblank_line) {
@@ -1643,12 +1637,16 @@ static void run_frame_impl(int single_step, unsigned stop_scanline, int draw) {
                     }
                 }
                 if (++machine.scanline == video_lines()) {
+                    if (!machine.s9x_idle_skip) sync_apu_at_clock(end);
                     machine.hblank = 0;
                     machine.frame_phase = FRAME_START;
                     return;
                 }
                 machine.frame_phase = LINE_START;
-                if (machine.scanline == stop_scanline) return;
+                if (machine.scanline == stop_scanline) {
+                    if (!machine.s9x_idle_skip) sync_apu_at_clock(end);
+                    return;
+                }
                 break;
             }
             break;
