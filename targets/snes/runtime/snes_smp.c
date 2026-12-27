@@ -1220,10 +1220,12 @@ static uint32_t smp_skip_port_poll(snes_smp_t *s, int64_t *debt, int64_t den) {
     const unsigned c2 = smp_instruction_cycles(br) + 2u;
     const unsigned L = c1 + c2;
     const int64_t iter = (int64_t)L * den;
-    const int64_t leave = 4 * den; /* above the CMP port-read yield point */
-    if (*debt <= leave + iter) return 0;
-    const int64_t k = (*debt - leave) / iter;
-    if (k <= 0) return 0;
+    /* A full iteration needs the CMP to finish before the BNE (debt > c1),
+     * and the port read must not yield (debt > 7/2 cycles). */
+    const int64_t need = (int64_t)(c1 > 4u ? c1 : 4u) * den;
+    const int64_t gap = *debt - need;
+    if (gap <= 0) return 0;
+    const int64_t k = (gap - 1) / iter + 1;
     *debt -= k * iter;
     uint8_t psw = s->psw;
     cmpv(val, imm, &psw);
@@ -1275,7 +1277,7 @@ static void smp_run_master(uint32_t master_clocks) {
         const uint16_t pc = s->pc;
         const uint8_t op = smp_in_ipl(s)
             ? snes_smp_ipl_rom[pc - 0xFFC0] : s->ram[pc];
-        if (!tracing && op == 0x78 && s->debt > 11 * (int64_t)den) {
+        if (!tracing && op == 0x78 && s->debt > 5 * (int64_t)den) {
             const uint32_t skipped = smp_skip_port_poll(s, &s->debt, (int64_t)den);
             if (skipped) { done += skipped; smp_stat_ticks += skipped; continue; }
         }
