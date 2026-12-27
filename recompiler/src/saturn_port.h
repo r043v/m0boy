@@ -1114,7 +1114,7 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
                 taken += "P_WAIT(); /* " + (kind == loops.kinds.end() ? std::string("ambiguous") : kind->second) + " */ ";
             }
             if (const auto d = loops.delays.find({pc, target}); d != loops.delays.end())
-                taken += "P_DELAY(r" + std::to_string(d->second.first) + ", " + std::to_string(d->second.second) + "); ";
+                taken += "P_DELAY(r" + std::to_string(d->second.first) + ", " + std::to_string(d->second.second) + "); /* timer */ ";
             if (idle_loop(image, b, counters)) {   // laps to the end of the slice, at once
                 std::ostringstream lap;
                 const auto kind = loops.kinds.find({pc, target});

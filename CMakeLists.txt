@@ -407,6 +407,20 @@ if(BUILD_TESTS)
         target_link_libraries(saturn_wait_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_wait COMMAND saturn_wait_test
             ${CMAKE_CURRENT_BINARY_DIR}/wait/port_waits.txt ${CMAKE_CURRENT_BINARY_DIR}/wait/port_code_1.c)
+        # R3: no cycle counting under SATURN_NATIVE_SYNC, line-effect IRQ order and countdown loops
+        add_custom_command(OUTPUT sync/rows.txt
+            COMMAND ${CMAKE_COMMAND} -E make_directory sync
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_sync_rows.py sync/rows.txt
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_sync_rows.py)
+        add_custom_command(OUTPUT sync/port_table.c sync/port_code_1.c sync/port_waits.txt
+            COMMAND saturn_emit_port sync sync/rows.txt
+            DEPENDS saturn_emit_port sync/rows.txt)
+        add_executable(saturn_sync_test tests/saturn_sync_test.c sync/port_table.c sync/port_code_1.c ${saturn_port_runtime})
+        target_compile_definitions(saturn_sync_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1 SATURN_NATIVE_SYNC=1)
+        target_link_options(saturn_sync_test PRIVATE "-Wl,--allow-multiple-definition")
+        target_link_libraries(saturn_sync_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_sync COMMAND saturn_sync_test
+            ${CMAKE_CURRENT_BINARY_DIR}/sync/port_code_1.c ${CMAKE_CURRENT_BINARY_DIR}/sync/port_waits.txt)
         # the bus fast paths against the byte path: as the port and as the interpreter
         add_executable(saturn_bus_port_test tests/saturn_bus_test.c port/port_table.c port/port_code_1.c ${saturn_port_runtime})
         target_compile_definitions(saturn_bus_port_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1)
