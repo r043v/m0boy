@@ -78,6 +78,12 @@ bool supported(const x86::Insn& x) {
     if (op == 0x88 || op == 0x89 || op == 0x8a || op == 0x8b) return true; /* MOV */
     if (op == 0x8d) return true;                               /* LEA */
     if (op == 0x90) return true;                               /* NOP */
+    if (op == 0x06 || op == 0x0e || op == 0x16 || op == 0x1e) return true;   /* PUSH sreg */
+    if (op == 0x07 || op == 0x17 || op == 0x1f) return true;                 /* POP sreg */
+    if (op == 0x8c) return (x.reg & 7) < 6;                                  /* MOV r/m,sreg */
+    if (op == 0x8e) return (x.reg & 7) < 6 && (x.reg & 7) != 1;              /* MOV sreg,r/m, never CS */
+    if (op == 0xcd) return true;                                             /* INT imm8 */
+    if ((op >= 0xe4 && op <= 0xe7) || (op >= 0xec && op <= 0xef)) return true; /* IN / OUT */
     if (op >= 0x91 && op <= 0x97) return true;                 /* XCHG eAX,r */
     if (op >= 0xb0 && op <= 0xbf) return true;                 /* MOV r,imm */
     if (op == 0xc0 || op == 0xc1) return true;                 /* shifts imm8 */
@@ -242,6 +248,21 @@ private:
         }
         body << "    }\n";
     }
+    static const char* spill() {
+        return "cpu->reg[0] = eax_; cpu->reg[1] = ecx_; cpu->reg[2] = edx_; cpu->reg[3] = ebx_; "
+               "cpu->reg[4] = esp_; cpu->reg[5] = ebp_; cpu->reg[6] = esi_; cpu->reg[7] = edi_; "
+               "cpu->eflags = fl_; cpu->repeated = false;";
+    }
+    static const char* reload() {
+        return "eax_ = cpu->reg[0]; ecx_ = cpu->reg[1]; edx_ = cpu->reg[2]; ebx_ = cpu->reg[3]; "
+               "esp_ = cpu->reg[4]; ebp_ = cpu->reg[5]; esi_ = cpu->reg[6]; edi_ = cpu->reg[7]; "
+               "fl_ = cpu->eflags; ip_ = cpu->eip;";
+    }
+    /* A refused selector leaves the CPU at this instruction, for the interpreter to report. */
+    static void emit_load_segment(std::ostringstream& body, unsigned seg, const std::string& selector) {
+        body << "    if (dos_x86_load_segment(cpu, bus, " << seg << "u, (uint16_t)(" << selector
+             << ")) != DOS_X86_OK) { --n_; goto out; }\n";
+    }
     void emit_ins(std::ostringstream& pre, std::ostringstream& body, const Ins& in,
                   int region, size_t i, const std::vector<uint32_t>& keys) const;
 };
@@ -346,7 +367,7 @@ Ins Emitter::make_ins(uint32_t at, const x86::Insn& x) const {
         in.falls = false; in.ret = true; break;
     case 0xcb: case 0xca: case 0xcf:
         in.falls = false; in.translatable = false; break;
-    case 0xcc: case 0xcd: case 0xce:
+    case 0xcc: case 0xce:
         in.falls = true; in.translatable = false; break;
     case 0xf4:
         in.falls = false; in.translatable = false; break;
@@ -607,6 +628,11 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         body << "    dos_gen_after(cpu, bus, ip_);\n";
         if (!seq_inside) body << "    goto out;\n";
     };
+    /* a new SS may leave the flat 32-bit model the dispatcher checks */
+    auto finish_segment = [&](std::ostringstream& out, unsigned seg) {
+        finish_seq();
+        if (seg == 2 && seq_inside) out << "    if (!cpu->seg[2].default32) goto out;\n";
+    };
     auto emit_jcc = [&](unsigned code, bool mask16) {
         uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
         if (mask16) target &= 0xffffu;
@@ -838,6 +864,44 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         body << "    " << reg_store(x.reg, ow, offset_expr(x)) << "\n";
         finish_seq();
     } else if (op == 0x90) {
+        finish_seq();
+    } else if (op == 0x06 || op == 0x0e || op == 0x16 || op == 0x1e) {
+        emit_push("(uint32_t)cpu->seg[" + std::to_string(op >> 3) + "u].selector", ow, pre, body);
+        finish_seq();
+    } else if (op == 0x07 || op == 0x17 || op == 0x1f) {
+        const std::string lin = tmp();
+        pre << "    if (!dos_gen_mem_ok(cpu, 2u, esp_, " << ow << "u)) goto out;\n";
+        pre << "    uint32_t " << lin << " = cpu->seg[2].base + esp_;\n";
+        emit_load_segment(body, op >> 3, "dos_gen_rd(bus, " + lin + ", " + std::to_string(ow) + "u)");
+        body << "    esp_ += " << ow << "u;\n";
+        finish_segment(body, op >> 3);
+    } else if (op == 0x8c) {
+        const unsigned width = x.mod_is_reg ? ow : 2u;
+        Rm rm = prepare_rm(in, width, pre);
+        body << "    " << rm_write(in, rm, width, "(uint32_t)cpu->seg[" + std::to_string(x.reg & 7) + "u].selector") << "\n";
+        finish_seq();
+    } else if (op == 0x8e) {
+        Rm rm = prepare_rm(in, 2, pre);
+        emit_load_segment(body, x.reg & 7, rm_read(in, rm, 2));
+        finish_segment(body, x.reg & 7);
+    } else if (op == 0xcd) {
+        /* the services see and may change the whole CPU: the registers go there and come back */
+        body << "    " << spill() << " cpu->eip = " << hex32(in.next) << ";\n";
+        body << "    if (!dos_gen_int(cpu, bus, " << unsigned(x.imm[0]) << "u)) { --n_; goto out; }\n";
+        body << "    " << reload() << "\n";
+        body << "    if (cpu->halted || ip_ != " << hex32(in.next) << ") goto out;\n";
+        if (!seq_inside) body << "    goto out;\n";
+    } else if ((op >= 0xe4 && op <= 0xe7) || (op >= 0xec && op <= 0xef)) {
+        const unsigned width = (op & 1) ? ow : 1u;
+        const bool output = (op & 2) != 0;
+        const std::string port = op < 0xec ? std::to_string(unsigned(x.imm[0])) + "u" : "(edx_ & 0xffffu)";
+        const std::string v = tmp();
+        body << "    " << spill() << " cpu->eip = " << hex32(in.next) << ";\n";
+        body << "    { uint32_t " << v << " = " << reg_expr(0, width) << ";\n";
+        body << "      if (!bus->port || !bus->port(bus, cpu, (uint16_t)" << port << ", " << width << "u, "
+             << (output ? "true" : "false") << ", &" << v << ")) { --n_; goto out; }\n";
+        if (!output) body << "      " << reg_store(0, width, v) << "\n";
+        body << "    }\n";
         finish_seq();
     } else if (op >= 0x91 && op <= 0x97) {
         const int r = op & 7;

@@ -119,6 +119,8 @@ def main():
     lines = [l for l in text.splitlines() if l and not l.startswith('#')]
     assert lines and all(len(l.split()) == 5 for l in lines), lines[:5]
     assert any(l.startswith('# rom ') for l in text.splitlines())
+    # INT, IN/OUT and segment register loads are translated: the regenerated
+    # project reports none of them as missing again (checked on rep2 below)
     regen = root / 'regen'
     report_regen = run(cli, '--system', 'dos', program, '--target', 'desktop',
                        '--coverage', rep, '--output-prefix', 'dosfix', '-o', regen)
@@ -127,6 +129,16 @@ def main():
     out_r = run(regen_host, '--steps', 100000, '--ram-dump', root / 'r.ram')
     assert summary(out_r) == si, (out_r, out_i)
     assert (root / 'r.ram').read_bytes() == (root / 'i.ram').read_bytes()
+    rep2 = root / 'report2.cov'
+    run(regen_host, '--steps', 100000, env=dict(os.environ, M0_COVERAGE=str(rep2)))
+    data = program.read_bytes()
+    missed = []
+    for line in (rep2.read_text().splitlines() if rep2.exists() else []):
+        if line and not line.startswith('#'):
+            off = int(line.split()[1], 16)
+            if data[off] in (0x07, 0x17, 0x1F, 0x8E, 0xCD, 0xE4, 0xE5, 0xE6, 0xE7, 0xEC, 0xED, 0xEE, 0xEF):
+                missed.append((off, data[off]))
+    assert not missed, missed
     print('dos e2e ok: ' + ' '.join(si) +
           f' translated={m.group(1)} coverage_lines={len(lines)}')
 

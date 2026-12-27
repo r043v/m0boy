@@ -27,3 +27,10 @@ La synthèse FM à deux opérateurs approxime le rendu OPL.
 Le menu de Ganja Farmer a été vérifié avec ses fichiers de données.
 Le x87 ne couvre qu’une partie des instructions et repose sur le
 `long double` de l’hôte.
+
+## Traduction (`m0recomp --system dos`)
+
+`INT`, `IN`/`OUT` et les chargements de registre de segment (`MOV`, `POP`) sont traduits : la région rend les
+registres au processeur, appelle le même service, port ou chargeur de descripteur que l'interpréteur, puis les
+reprend. Restent à l'interpréteur les transferts lointains (`JMP`/`CALL`/`RET` far, `IRET`), `INT3`, `INTO`,
+`HLT`, le x87 et les formes que `supported` ne nomme pas.

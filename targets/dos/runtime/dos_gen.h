@@ -246,5 +246,18 @@ static DOS_GEN_INLINE void dos_gen_after(DosX86 *cpu, const DosX86Bus *bus, uint
         bus->clock(bus, cpu);
     }
 }
+
+/* INT imm8 as the interpreter commits it: the services work on a copy, which
+ * stands only when they answer; then the tick and the clock.  cpu holds the
+ * registers and the EIP after the instruction. */
+static DOS_GEN_INLINE int dos_gen_int(DosX86 *cpu, const DosX86Bus *bus, uint8_t vector)
+{
+    DosX86 next = *cpu;
+    if (!bus->interrupt || !bus->interrupt(bus, &next, vector)) return 0;
+    ++next.ticks;
+    *cpu = next;
+    if (bus->clock) bus->clock(bus, cpu);
+    return 1;
+}
 #endif
 #endif
