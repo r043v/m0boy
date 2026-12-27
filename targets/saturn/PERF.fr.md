@@ -305,3 +305,7 @@ Même partie et mêmes appuis, mêmes images aux trames 1500, 3000 et 4299.
 Le critère « pas plus coûteux que le binaire du 27/12 » n'est pas tenu : +9 %. La part de chaque correction n'est pas
 mesurée. Film NiGHTS : mêmes scènes aux mêmes trames ; le temps de jeu diffère sur les trames isolées 41909, 42959 et
 44561, rattrapées à la trame suivante (correction `ISEL`/`IMXL` du DSP son, conforme à ST-077, conservée).
+
+Avec l'optimisation guidée par profil (entraînée sur la partie mesurée, rendu logiciel) : 55,46 G machine seule et
+290,7 G avec rendu, images et film NiGHTS identiques au binaire sans profil. Reste +2,9 % sur la référence du 27/12.
+L'entraînement porte sur la partie même qui est mesurée : le gain sur une autre partie peut être moindre.
