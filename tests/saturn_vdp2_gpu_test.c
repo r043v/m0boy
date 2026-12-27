@@ -1,6 +1,6 @@
 /* Random VDP2 scenes composed by the software renderer and by the Vulkan one: every pixel must agree.
- * The software one has no colour gradation and draws no sprite dot without colour data, so the scenes do without them.
- * "hash" uses them all, for comparing two builds of the shader: it prints one line per scene, with SATURN_SCALE=N for
+ * The software one draws no sprite dot without colour data, so the scenes do without them.
+ * "hash" uses them, for comparing two builds of the shader: it prints one line per scene, with SATURN_SCALE=N for
  * the enlarged picture too.
  * usage: saturn_vdp2_gpu_test [SCENES [SEED [hash]]]
  * Exit 77 (skipped) without a usable Vulkan device. */
@@ -34,9 +34,9 @@ static void scene(void)
             }
         }
     reg(0x00, 0x8000);                                    /* display on, 320 x 224 */
-    reg(0x0e, rnd(3) << 12 | rnd(4) << 8);
+    reg(0x0e, rnd(3) << 12 | rnd(4) << 8 | (rnd(3) ? 0 : rnd(256)) | (rnd(8) ? 0 : 0x8000));   /* CRKTE, banks */
     if (rnd(3)) for (unsigned at = 0x10; at < 0x20; at += 2) reg(at, rnd(65536) & 0x7777);   /* access slots */
-    reg(0x20, rnd(32) | rnd(32) << 8);
+    reg(0x20, rnd(32) | rnd(32) << 8 | (rnd(5) ? 0 : 0x20));   /* 0x20: RBG1 */
     if (!rnd(4)) reg(0x22, rnd(65536) & 0xff1f);
     reg(0x24, rnd(32)); reg(0x26, rnd(65536));
     reg(0x28, rnd(65536) & 0x3f7f); reg(0x2a, rnd(65536) & 0x7733);
@@ -49,9 +49,9 @@ static void scene(void)
     for (unsigned at = 0x70; at < 0x98; at += 2) reg(at, rnd(65536) & 0x7ff);
     for (unsigned at = 0x78; at < 0x90; at += at == 0x7e ? 10 : 2) reg(at, at & 2 ? rnd(256) << 8 : rnd(4) ? 0 : 1);
     for (unsigned at = 0x78; at < 0x90; at += at == 0x7c ? 12 : 4) if (!rnd(2)) { reg(at, 1); reg(at + 2, 0); }
-    if (!rnd(3)) { reg(0x9a, rnd(65536) & 0x3e3e); reg(0xa0, 2); reg(0xa2, rnd(32768) & ~1u); reg(0xa4, 3); reg(0xa6, rnd(32768) & ~1u); }
+    if (!rnd(3)) { reg(0x9a, rnd(65536) & 0x3f3f); reg(0x9c, 3); reg(0x9e, rnd(32768) & ~1u); reg(0xa0, 2); reg(0xa2, rnd(32768) & ~1u); reg(0xa4, 3); reg(0xa6, rnd(32768) & ~1u); }
     reg(0xac, rnd(8)); reg(0xae, rnd(65536)); reg(0xa8, rnd(8)); reg(0xaa, rnd(65536));
-    reg(0xb0, rnd(4)); reg(0xb4, 0); reg(0xbc, 1); reg(0xbe, 0);
+    reg(0xb0, rnd(4)); reg(0xb4, rnd(2) ? 0 : rnd(65536) & 0x1f1f); reg(0xbc, 1); reg(0xbe, 0);
     for (unsigned p = 0; p < 2; p++) {                    /* rotation tables at 0x20000, near the identity */
         const unsigned a = 0x20000 + p * 0x80;
         for (unsigned i = 0; i < 0x80; i += 4) vram(a + i, 0);
@@ -60,12 +60,13 @@ static void scene(void)
         vram(a + 16, one); vram(a + 20, one);             /* dYst, dX */
         vram(a + 28, rnd(2 * one) & ~63u); vram(a + 32, rnd(one) & ~63u); vram(a + 40, rnd(one) & ~63u); vram(a + 44, rnd(2 * one) & ~63u);
         vram(a + 76, 0x4000 + rnd(2 * one)); vram(a + 80, 0x4000 + rnd(2 * one));
+        vram(a + 84, (0x8000 + rnd(512)) << 16); vram(a + 88, rnd(4) * one); vram(a + 92, rnd(4) * (one / 4));   /* coefficients */
     }
     for (unsigned at = 0xc0; at < 0xd0; at += 2) reg(at, rnd(at & 2 ? 224 : 640));
     if (!rnd(2)) { reg(0xd0, rnd(65536) & 0xbfbf); reg(0xd2, rnd(65536) & 0xbfbf); reg(0xd4, rnd(65536) & 0xbfbf); reg(0xd6, rnd(65536) & 0xbf8f); }
     reg(0xe0, rnd(16) | rnd(4) << 4 | rnd(8) << 8 | rnd(4) << 12); reg(0xe2, rnd(64) | rnd(2) << 8);
     reg(0xe4, rnd(65536) & 0x7777); reg(0xe6, rnd(128) & 0x77);
-    reg(0xe8, rnd(64)); reg(0xea, rnd(1024)); reg(0xec, rnd(65536) & 0x877f); reg(0xee, rnd(1024));
+    reg(0xe8, rnd(64)); reg(0xea, rnd(1024)); reg(0xec, rnd(65536) & 0xf77f); reg(0xee, rnd(1024));
     for (unsigned at = 0xf0; at < 0xfe; at += 2) reg(at, rnd(65536) & 0x0707);
     for (unsigned at = 0x100; at < 0x110; at += 2) reg(at, rnd(65536) & 0x1f1f);
     if (!rnd(3)) for (unsigned at = 0x110; at < 0x120; at += 2) reg(at, rnd(512));
@@ -76,7 +77,6 @@ static unsigned regs_at(unsigned at) { return (unsigned)machine.state.vdp2_regs[
 /* Only what the software renderer knows. */
 static void simplify(void)
 {
-    reg(0xec, regs_at(0xec) & 0x077f);                    /* no gradation */
     /* no dot without colour data but with a priority or a ratio (transparent here, drawn by the shader) */
     unsigned spctl = regs_at(0xe0);
     if (spctl & 0x20u) spctl &= ~0x10u;                   /* a sprite window wants palette data only (8.1) */

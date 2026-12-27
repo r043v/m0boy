@@ -244,6 +244,80 @@ static void mosaic(void)
     expect("no vertical cell scroll under a mosaic", 0, 0, RED);
 }
 
+static void w32(unsigned at, uint32_t v) { w16(m.state.vdp2, at, v >> 16); w16(m.state.vdp2, at + 2, v & 0xffff); }
+
+/* ST-058 12.2: the designated screen (BOKN, 4 = NBG1) is replaced, as second image, by its own dots x-2, x-1 and x
+ * in the ratio 1:1:2. */
+static void gradation(void)
+{
+    scene();
+    for (unsigned y = 0; y < 256; y++)
+        for (unsigned x = 0; x < 512; x++) m.state.vdp2[0x20000 + y * 512 + x] = x < 10 ? 2 : 4;
+    reg(0x108, 15); reg(0xec, 0xc001); draw();
+    expect("gradation, first dot of the step", 10, 10, 0x9c5e20);
+    expect("gradation, second dot of the step", 11, 10, 0xac4f30);
+}
+
+/* ST-058 figure 5.8: with both screens scrolled per cell their entries alternate in the table. */
+static void cell_scroll_both(void)
+{
+    scene(); color(3, 31, 31, 31); reg(0x20, 0x0001);
+    for (unsigned y = 0; y < 256; y++) {
+        memset(m.state.vdp2 + y * 512, y < 8 ? 1 : 2, 512);
+        memset(m.state.vdp2 + 0x20000 + y * 512, y < 8 ? 4 : 3, 512);
+    }
+    reg(0x9a, 0x0101); reg(0x9c, 0x0003); reg(0x9e, 0x0000);  /* table at 0x60000 */
+    w16(m.state.vdp2, 0x60000, 8); w16(m.state.vdp2, 0x60004, 0); w16(m.state.vdp2, 0x60008, 0); w16(m.state.vdp2, 0x6000c, 8);
+    draw();
+    expect("NBG0, first cell", 0, 0, GREEN);
+    expect("NBG0, second cell", 8, 0, RED);
+    reg(0x20, 0x0002); draw();
+    expect("NBG1, first cell", 0, 0, GREY);
+    expect("NBG1, second cell", 8, 0, 0xf8f8f8);
+}
+
+/* Rotation parameter table p (0 A, 1 B) at VRAM 0x40200: the identity, screen dot (x, y) shows plane dot (x, y). */
+static void identity(unsigned p)
+{
+    const unsigned a = 0x40200 + p * 0x80;
+    for (unsigned i = 0; i < 0x80; i += 4) w32(a + i, 0);
+    w32(a + 16, 0x10000); w32(a + 20, 0x10000);                     /* dYst, dX */
+    w32(a + 28, 0x10000); w32(a + 44, 0x10000);                     /* A, E */
+    w32(a + 76, 0x10000); w32(a + 80, 0x10000);                     /* kx, ky */
+}
+
+/* A rotating bitmap: parameter A on the red half of VRAM (offset 0), parameter B on a bitmap at 0x20000 that is green
+ * left of dot 8 and red from there on. */
+static void rotating(void)
+{
+    scene(); identity(0); identity(1);
+    reg(0xbc, 0x0002); reg(0xbe, 0x0100);                           /* parameter tables at 0x40200 */
+    reg(0x3e, 0x0010);
+    for (unsigned y = 0; y < 256; y++)
+        for (unsigned x = 0; x < 512; x++) m.state.vdp2[0x20000 + y * 512 + x] = x < 8 ? 2 : 1;
+}
+
+/* ST-058 6.2, 6.4: RBG1 uses parameter B with the settings of NBG0; a coefficient scales a line or makes it
+ * transparent; RPMD 2 takes parameter B where the coefficient of A does. */
+static void rotation(void)
+{
+    rotating(); reg(0x20, 0x0020); draw();
+    expect("RBG1, parameter B", 3, 10, GREEN);
+    expect("RBG1, right part", 20, 10, RED);
+
+    /* coefficients of B at 0x30000, one a line, two words, mode 0 (kx and ky) */
+    reg(0xb4, 0x0100); w32(0x40200 + 0x80 + 84, 0xc000u << 16); w32(0x40200 + 0x80 + 88, 0x10000);
+    w32(0x30000, 0x00010000); w32(0x30004, 0x80000000u); w32(0x30008, 0x00008000); draw();
+    expect("coefficient 1", 10, 0, RED);
+    expect("transparent coefficient: the back screen", 10, 1, BLUE);
+    expect("coefficient 1/2", 10, 2, GREEN);
+
+    rotating(); reg(0x20, 0x0010); reg(0x2a, 0x1200); reg(0xfc, 2); reg(0xb0, 2); draw();
+    expect("RPMD 2 without coefficients: parameter A", 3, 3, RED);
+    reg(0xb4, 0x0001); w32(0x40200 + 84, 0xc000u << 16); w32(0x30000, 0x80000000u); draw();
+    expect("RPMD 2, A transparent: parameter B", 3, 3, GREEN);
+}
+
 int main(void)
 {
     color_calculation();
@@ -251,6 +325,9 @@ int main(void)
     special_functions();
     line_colour_screen();
     mosaic();
+    gradation();
+    cell_scroll_both();
+    rotation();
     printf("%u failures\n", failures);
     return failures != 0;
 }

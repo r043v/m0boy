@@ -1140,7 +1140,7 @@ typedef struct {
     unsigned scx, scy;                        // 8.8 fixed
     unsigned zmx, zmy;                        // sampling step in 1/256 pixel (0x100 = 1.0)
     unsigned line_control, line_table;
-    unsigned vcs, vcs_table;                  // vertical cell scroll (SCRCTL bit 0, VCSTA)
+    unsigned vcs, vcs_table, vcs_step, vcs_first;   // vertical cell scroll (SCRCTL bit 0, VCSTA); bytes per cell
     unsigned pattern_banks;
     unsigned cp_access;                       // the cycle pattern grants enough CP slots for this background's data
     unsigned prio, caos, transp_off;
@@ -1203,6 +1203,10 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
         // vertical scroll in 11.8 fixed point. MZCTL bit n disables it (mosaic takes over the line).
         b->vcs = (sc & 1) && !(reg(s, 0x22) & (1u << n));
         b->vcs_table = ((((reg(s, 0x9c) & 7) << 16) | (reg(s, 0x9e) & 0xfffe)) & 0x3fffeu) * 2;
+        /* ST-058 figure 5.8: with both screens scrolled per cell, one entry of NBG0 then one of NBG1. */
+        const unsigned both = (reg(s, 0x9a) & 0x0101) == 0x0101;
+        b->vcs_step = 4u << both;
+        b->vcs_first = n == 1 && both ? 4u : 0u;
     }
     if (n < 2) {
         // ZMXIN0/ZMYIN0 (and NBG1's ZMXIN1/ZMYIN1), read like the scroll: 21-bit window over two 16-bit registers.
@@ -1246,7 +1250,7 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
 // as an 11.8 fixed-point offset added to the line's Y.
 static unsigned vcs_offset(const Saturn *s, const Bg *bg, unsigned cell)
 {
-    return (v2l(s, (bg->vcs_table + cell * 4) & VRAM_MASK) >> 8) & 0x7ffffu;
+    return (v2l(s, (bg->vcs_table + bg->vcs_first + cell * bg->vcs_step) & VRAM_MASK) >> 8) & 0x7ffffu;
 }
 
 static void bg_line(const Saturn *s, const Bg *bg, unsigned y, unsigned *x, unsigned *row, unsigned *step)
@@ -1271,6 +1275,16 @@ static void bg_line(const Saturn *s, const Bg *bg, unsigned y, unsigned *x, unsi
     // The line-scroll interval reads one entry per group; its zoom stays in effect for every line of the
     // group (Mednafen's CurXCoordInc persists), it is not replaced by ZMXIN on the inner lines.
     if (control & 8) *step = (v2l(s, address) >> 8) & 0x7ff;
+}
+
+/* The row of the dot in column `column` of a line that starts at (x0, row0): with vertical cell scroll, one entry for
+ * each 8 dots across.  The entries are counted in screen dots on a cell screen without a line table, else in the
+ * dots of the zoomed plane, as vdp2.comp does. */
+static inline unsigned bg_row(const Saturn *s, const Bg *bg, unsigned x0, unsigned row0, unsigned step, unsigned column)
+{
+    if (!bg->vcs) return row0 >> 8;
+    const unsigned across = bg->bitmap || (bg->line_control & 0x0e) ? step : 256u;
+    return (row0 + vcs_offset(s, bg, ((x0 + column * across) >> 11) - (x0 >> 11))) >> 8;
 }
 
 // What the colour calculation needs to know about a dot, besides its colour: DOT_MSB is the most significant bit of
@@ -1396,6 +1410,9 @@ typedef struct {
     Bg bg;
     int64_t start[2], line[2], dot[2], pivot[2], scale[2];
     unsigned over;
+    /* coefficient table (6.4): KTCTL byte, KTAOF bits and the addresses of the parameter table, in 1/1024 entry */
+    unsigned coeff, table_offset, start_coeff, per_dot;
+    int line_coeff, dot_coeff;
 } Rotation;
 
 static void rotation_setup(const Saturn *s, Rotation *r, unsigned sel)
@@ -1453,15 +1470,108 @@ static void rotation_setup(const Saturn *s, Rotation *r, unsigned sel)
         r->pivot[axis] = pivot;
         r->dot[axis] >>= 10;
     }
+    r->coeff = (reg(s, 0xb4) >> (8 * sel)) & 255u;
+    r->table_offset = (reg(s, 0xb6) >> (8 * sel)) & 7u;
+    r->start_coeff = v2l(s, a + 84) >> 6;
+    r->line_coeff = signed_field(v2l(s, a + 88) >> 6, 1u << 19);
+    r->dot_coeff = signed_field(v2l(s, a + 92) >> 6, 1u << 19);
+    /* 3.3: coefficients are read at every dot from colour RAM (CRKTE) or from a bank set aside for them; else once a line */
+    const unsigned ramctl = reg(s, 0x0e);
+    r->per_dot = (ramctl & 0x8000u) != 0;
+    for (unsigned bank = 0; bank < 4; ++bank) r->per_dot |= ((ramctl >> (bank * 2)) & 3u) == 1u;
 }
 
-static inline __attribute__((always_inline)) int rotation_pixel(const Saturn *s, const Rotation *r, unsigned x,
-                                                                unsigned y, uint32_t *color, unsigned *attr)
+/* RBG1 (6.2): rotation parameter B with the character, priority, colour and transparency settings of NBG0. */
+static void rbg1_setup(const Saturn *s, Rotation *r)
 {
-    unsigned point[2];
+    Bg nbg0;
+    bg_setup(s, &nbg0, 0);
+    rotation_setup(s, r, 1);
+    Bg *b = &r->bg;
+    b->prio = nbg0.prio; b->caos = nbg0.caos; b->transp_off = nbg0.transp_off;
+    b->big_char = nbg0.big_char; b->ncolors_mode = nbg0.ncolors_mode; b->bitmap = nbg0.bitmap;
+    b->bm_h = nbg0.bm_h; b->bm_pal = nbg0.bm_pal; b->bm_special = nbg0.bm_special;
+    b->one_word = nbg0.one_word; b->no_flip = nbg0.no_flip; b->supp = nbg0.supp;
+    const unsigned pages = b->plane_w * b->plane_h, offset = (reg(s, 0x3e) >> 4) & 7;
+    const unsigned bytes = (b->big_char ? 1024 : 4096) * (b->one_word ? 2 : 4);
+    for (unsigned i = 0; i < 16; ++i) {   /* the page size follows NBG0's pattern names */
+        const unsigned map = reg(s, 0x60 + (i & ~1u));
+        const unsigned number = offset * 64 + ((map >> ((i & 1) * 8)) & 63);
+        b->plane_addr[i] = (number / pages * pages * bytes) & VRAM_MASK;
+    }
+}
+
+/* One coefficient (6.4).  Returns 0 when its most significant bit makes the dot transparent. */
+static int rotation_coefficient(const Saturn *s, const Rotation *r, unsigned at, int64_t *value, unsigned *line_data)
+{
+    const unsigned words = (r->coeff & 2u) ? 1u : 2u, mode = (r->coeff >> 2) & 3u;
+    unsigned address = (at >> 10) * words * 2u;
+    uint32_t data;
+    if (reg(s, 0x0e) & 0x8000u) {   /* CRKTE: the upper half of colour RAM */
+        const uint8_t *cram = s->state.cram;
+        address = (address & 0x7ffu) | 0x800u;
+        data = (uint32_t)cram[address] << 8 | cram[(address + 1) & 0xfffu];
+        if (words == 2) data = data << 16 | (uint32_t)cram[(address + 2) & 0xfffu] << 8 | cram[(address + 3) & 0xfffu];
+    } else
+        data = words == 2 ? v2l(s, address & VRAM_MASK) : v2w(s, address & VRAM_MASK);
+    if (words == 2) {
+        *value = signed_field(data, 1u << 23);
+        if (mode == 3) *value *= 256;
+        *line_data = (data >> 24) & 127u;
+        return !(data & 0x80000000u);
+    }
+    *value = (int64_t)signed_field(data, 1u << 14) * (mode == 3 ? 16384 : 64);
+    *line_data = 0;
+    return !(data & 0x8000u);
+}
+
+/* The plane coordinates of a dot.  Returns 0 when the coefficient makes it transparent; `line_colour` receives the
+ * line colour data of the coefficient (KTCTL bit 4), or stays as it is. */
+static inline __attribute__((always_inline)) int rotation_point(const Saturn *s, const Rotation *r, unsigned x,
+                                                                unsigned y, unsigned point[2], int *line_colour)
+{
+    int64_t scale[2] = { r->scale[0], r->scale[1] }, pivot[2] = { r->pivot[0], r->pivot[1] };
+    if (r->coeff & 1u) {
+        unsigned at = (r->table_offset << 26) + r->start_coeff + y * (unsigned)r->line_coeff;
+        int accessible = 1;
+        if (r->per_dot) {
+            at += x * (unsigned)r->dot_coeff;
+            const unsigned ramctl = reg(s, 0x0e);
+            if (!(ramctl & 0x8000u)) {
+                const unsigned bank = (((at >> 10) * ((r->coeff & 2u) ? 2u : 4u)) >> 17) & 3u;
+                const unsigned field = bank < 2 ? (ramctl >> (((ramctl & 0x100u) ? bank : 0u) * 2)) & 3u
+                                                : (ramctl >> (4 + ((ramctl & 0x200u) ? bank - 2 : 0u) * 2)) & 3u;
+                accessible = field == 1u;
+            }
+        }
+        if (accessible) {
+            int64_t value;
+            unsigned data;
+            if (!rotation_coefficient(s, r, at, &value, &data)) return 0;
+            const unsigned mode = (r->coeff >> 2) & 3u;
+            if (mode == 0 || mode == 1) scale[0] = value;
+            if (mode == 0 || mode == 2) scale[1] = value;
+            if (mode == 3) pivot[0] = value * 4;
+            if (r->coeff & 16u) *line_colour = (int)data;
+        }
+    }
     for (unsigned i = 0; i < 2; ++i) {
         const int64_t base = ((r->start[i] + y * r->line[i]) >> 10) + x * r->dot[i];
-        point[i] = (unsigned)((((base * r->scale[i]) >> 16) + r->pivot[i]) >> 10);
+        point[i] = (unsigned)((((base * scale[i]) >> 16) + pivot[i]) >> 10);
+    }
+    return 1;
+}
+
+/* The dot of a rotating screen with parameter *r, or with `other` where the coefficient of *r makes it transparent
+ * (RPMD 2). */
+static inline __attribute__((always_inline)) int rotation_pixel(const Saturn *s, const Rotation *r, const Rotation *other,
+                                                                unsigned x, unsigned y, uint32_t *color, unsigned *attr,
+                                                                int *line_colour)
+{
+    unsigned point[2];
+    if (!rotation_point(s, r, x, y, point, line_colour)) {
+        if (!other || !rotation_point(s, other, x, y, point, line_colour)) return 0;
+        r = other;
     }
     const Bg *b = &r->bg;
     Bg repeated;
@@ -1547,7 +1657,7 @@ enum { SRC_RBG0 = 1u << 4, SRC_BACK = 1u << 5, SRC_SPRITE = 1u << 6, SRC_LAYERS 
 typedef struct {
     const Saturn *s;
     const Bg *bg;
-    const Rotation *rot;
+    const Rotation *rot, *rot1;                   // RBG0's two parameters, and RBG1 (NULL when off)
     const unsigned *windows;
     const uint8_t *vis;
     const int (*offsets)[3];
@@ -1556,6 +1666,7 @@ typedef struct {
     unsigned mosaic;                              // MZCTL bits 0-4: NBG0-3 and RBG0
     unsigned rbg, mode, rot_window, select_window, calc_window, sptype, sp_rgb_mode, sp_caos;
     unsigned width, xs, ys, ccctl, offset_enable, offset_select;
+    unsigned gradation_screen, gradation_source;  // BOKN, and its SRC_ bit (0: no gradation)
     int sprite8, extended, layer_dbg;
 } Frame;
 
@@ -1564,7 +1675,7 @@ typedef struct {
     WindowSpan win0, win1;
     unsigned x[4], base_y[4], step[4];
     uint32_t back, line_colour;                   // the back screen and the line colour screen of this line
-    unsigned cell_y[4][SATURN_VDP_MAX_W / 8 + 2];
+    unsigned line_word;                           // the colour RAM address of the latter
 } Line;
 
 // Colour calculation ratio of a scroll screen or of the back screen: the register value n stands for
@@ -1582,14 +1693,55 @@ static uint32_t average(uint32_t a, uint32_t b)
     return ((a & 0xfefefe) >> 1) + ((b & 0xfefefe) >> 1) + (a & b & 0x010101) + 0xff000000u;
 }
 
+/* The sprite dot under column x, as the 16-bit word of the types that take two bytes. */
+static inline unsigned sprite_word(const Frame *f, unsigned x, unsigned y)
+{
+    if (f->sprite8) {   // the upper byte reads as ones, except where the sprite types take 8 bits
+        const unsigned dot = f->vis[(y / f->ys) * 1024u + (x & 1023u)];
+        return !dot || f->sptype >= 8 ? dot : 0xff00u | dot;
+    }
+    const unsigned at = ((y / f->ys) * 512u + x / f->xs) * 2u;
+    return ((unsigned)f->vis[at] << 8) | f->vis[at + 1];
+}
+
+/* The colour a screen (BOKN number: 0 sprites, 2 NBG0, 4 NBG1, 5 NBG2, 6 NBG3) has at column x, 0 where it is
+ * transparent: the input of the gradation calculation.  A rotating screen (RBG0, RBG1) is not handled. */
+static uint32_t gradation_dot(const Frame *f, const Line *l, unsigned screen, unsigned x)
+{
+    const Saturn *s = f->s;
+    const unsigned y = l->y, column = screen && (f->mosaic >> (screen == 2u ? 0 : screen - 3u) & 1u) ? f->mosaic_x[x] : x;
+    uint32_t c = 0;
+    if (screen == 0) {
+        static const uint8_t data_bits[16] = {11, 11, 11, 11, 10, 11, 10, 9, 7, 6, 6, 6, 8, 8, 8, 8};
+        const unsigned px = sprite_word(f, x, y);
+        if (f->sp_rgb_mode && (px & 0x8000)) return rgb555(px);
+        const unsigned data = px & ((1u << data_bits[f->sptype]) - 1u);
+        if (!px || !data || data == (1u << data_bits[f->sptype]) - 2u) return 0;
+        return cram_color(s, data + (f->sp_caos << 8));
+    }
+    const unsigned n = screen == 2u ? 0u : screen - 3u;
+    if (!f->bg[n].on) return 0;
+    const unsigned bx = (l->x[n] + column * l->step[n]) >> 8;
+    return bg_pixel(s, &f->bg[n], bx, bg_row(s, &f->bg[n], l->x[n], l->base_y[n], l->step[n], column), &c, NULL) ? c : 0;
+}
+
 // The top image of the dot with what colour calculation makes of it (12.1).
-static uint32_t calculate(const Frame *f, const Screen stack[3], uint32_t line_colour, unsigned sprite_ratio)
+static uint32_t calculate(const Frame *f, const Line *l, unsigned x, const Screen stack[3], uint32_t line_colour, unsigned sprite_ratio)
 {
     const unsigned ccctl = f->ccctl, top = stack[0].source & SRC_LAYERS, second = stack[1].source & SRC_LAYERS;
     uint32_t under = stack[1].color;
+    /* 12.2: the designated screen, as top or second image, gives the second one: its dots x-2, x-1 and x in the
+     * ratio 1:1:2.  No line colour screen and no extended calculation with it. */
+    const int graded = f->gradation_source && (top == f->gradation_source || second == f->gradation_source);
     // 11.3: the line colour screen goes in as second image when LNCLEN names the top one (its bit 5 is the sprites).
-    const int line = (reg(f->s, 0xe8) & (top == SRC_SPRITE ? 0x20u : top & 0x1f)) != 0;
-    if (f->extended) {   // the second image is itself mixed with the third
+    const int line = !graded && (reg(f->s, 0xe8) & (top == SRC_SPRITE ? 0x20u : top & 0x1f)) != 0;
+    if (graded) {
+        for (unsigned k = x < 2 ? x : 2, first = 1;; --k, first = 0) {
+            const uint32_t dot = gradation_dot(f, l, f->gradation_screen, x - k);
+            under = first ? dot : average(under, dot);
+            if (!k) break;
+        }
+    } else if (f->extended) {   // the second image is itself mixed with the third
         const int mixed = second == SRC_SPRITE ? (stack[1].source & SRC_CALC) != 0 : (ccctl & second & 0x1f) != 0;
         if (mixed) under = average(under, stack[2].color);
         if (line) under = ccctl & 0x20 ? average(under, line_colour) : line_colour;
@@ -1641,33 +1793,26 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
     const uint8_t *vis = f->vis;
     const Screen back_screen = {l->back, 0, SRC_BACK};
     for (unsigned x = 0; x < f->width; x++) {
-        const unsigned fo = ((y / ys) * 512u + x / xs) * 2u;
-        unsigned px;
-        if (f->sprite8) {   // the upper byte reads as ones, except where the sprite types take 8 bits
-            const unsigned dot = vis[(y / ys) * 1024u + (x & 1023u)];
-            px = !dot || sptype >= 8 ? dot : 0xff00u | dot;
-        } else
-            px = ((unsigned)vis[fo] << 8) | vis[fo + 1];
+        const unsigned px = sprite_word(f, x, y);
         const unsigned inside = (x >= l->win0.left && x <= l->win0.right) |
             ((x >= l->win1.left && x <= l->win1.right) << 2) |
             ((!sp_rgb_mode && sptype >= 2 && sptype < 8 && (px & 0x8000)) << 4);
         Screen stack[3] = {back_screen, back_screen, back_screen};
         unsigned sprite_ratio = 0;
         unsigned shade = 0, shade_priority = 0;       // the screens a sprite shadow halves, and its priority
+        int rbg_line = -1, rbg1_line = -1;            // line colour data of the coefficients
         for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
             // the special priority function can raise a screen of priority 0
-            if (!bg[n].on || (!bg[n].prio && !(general && (reg(s, 0xea) >> (n * 2) & 3))) || window_cut(f->windows[n], inside))
+            const int rbg1 = n == 0 && f->rot1;
+            if ((!bg[n].on && !rbg1) || (!bg[n].prio && !(general && (reg(s, 0xea) >> (n * 2) & 3))) || window_cut(f->windows[n], inside))
                 continue;
             uint32_t c;
             const unsigned column = general && (f->mosaic >> n & 1) ? f->mosaic_x[x] : x;
             const unsigned bx = (l->x[n] + column * l->step[n]) >> 8;
-            // Cell boundaries follow the scrolled X (Mednafen uses the layer's cell index, the
-            // shader derives it from the 8.8 X), so a horizontal scroll that is not a multiple
-            // of 8 dots moves which VCS entry applies.
-            const unsigned cell = ((l->x[n] + column * l->step[n]) >> 11) - (l->x[n] >> 11);
-            const unsigned by = bg[n].vcs ? l->cell_y[n][cell] : l->base_y[n] >> 8;
+            const unsigned by = bg_row(s, &bg[n], l->x[n], l->base_y[n], l->step[n], column);
             unsigned attr;
-            if (bg_pixel(s, &bg[n], bx, by, &c, general ? &attr : NULL)) {
+            if (rbg1 ? rotation_pixel(s, f->rot1, NULL, column / xs, y, &c, general ? &attr : NULL, &rbg1_line)
+                     : bg_pixel(s, &bg[n], bx, by, &c, general ? &attr : NULL)) {
                 if (f->layer_dbg) f->hit_count[n]++;
                 unsigned source = 1u << n, priority = bg[n].prio;
                 if (general) priority = special_dot(f, (unsigned)n, attr, priority, &source);
@@ -1679,8 +1824,9 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
             unsigned priority = rot[sel].bg.prio;
             uint32_t c;
             unsigned attr;
-            if ((priority || (general && (reg(s, 0xea) >> 8 & 3))) && rotation_pixel(s, &rot[sel], (general && (f->mosaic & 0x10) ? f->mosaic_x[x] : x) / xs, y, &c,
-                               general ? &attr : NULL)) {
+            if ((priority || (general && (reg(s, 0xea) >> 8 & 3))) &&
+                rotation_pixel(s, &rot[sel], f->mode == 2 ? &rot[1] : NULL, (general && (f->mosaic & 0x10) ? f->mosaic_x[x] : x) / xs, y, &c,
+                               general ? &attr : NULL, &rbg_line)) {
                 if (f->layer_dbg) f->hit_count[4]++;
                 unsigned source = SRC_RBG0;
                 if (general) priority = special_dot(f, 4, attr, priority, &source);
@@ -1738,8 +1884,12 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
         const unsigned source = stack[0].source & SRC_LAYERS;
         if (f->layer_dbg) { for (unsigned b = 0; b < 7; ++b) if (source == (1u << b)) f->src_count[b]++; }
         uint32_t col = stack[0].color;
-        if (general && (stack[0].source & SRC_CALC) && !window_cut(f->calc_window, inside))
-            col = calculate(f, stack, l->line_colour, sprite_ratio);
+        if (general && (stack[0].source & SRC_CALC) && !window_cut(f->calc_window, inside)) {
+            uint32_t line_colour = l->line_colour;
+            const int data = source == SRC_RBG0 ? rbg_line : source == 1u ? rbg1_line : -1;
+            if (data >= 0) line_colour = cram_color(s, (l->line_word & 0x780u) | (unsigned)data);
+            col = calculate(f, l, x, stack, line_colour, sprite_ratio);
+        }
         if (f->offset_enable & source)
             col = apply_color_offset(col, f->offsets[(f->offset_select & source) != 0]);
         if ((shade & source) && shade_priority && shade_priority >= stack[0].priority)
@@ -1811,13 +1961,14 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
         }
     }
 
-    Rotation rot[2];
-    const unsigned rbg = reg(s, 0x20) & 0x10, mode = reg(s, 0xb0) & 3;
+    Rotation rot[2], rot1;
+    const unsigned rbg = reg(s, 0x20) & 0x10, mode = reg(s, 0xb0) & 3, rbg1 = reg(s, 0x20) & 0x20;
     const unsigned rot_window = reg(s, 0xd4) & 255, select_window = reg(s, 0xd6) & 255;
     if (rbg) {
         rotation_setup(s, &rot[0], 0);
         rotation_setup(s, &rot[1], 1);
     }
+    if (rbg1) rbg1_setup(s, &rot1);
     int layer_dbg = 0;
     {
         static int frame_dbg = -2;
@@ -1854,8 +2005,14 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
             if (x - first == mosaic_h) first = x;
             mosaic_x[x] = (uint16_t)first;
         }
+    /* gradation: normal TV mode, colour RAM mode 0 and a scroll screen or the sprites */
+    static const uint8_t gradation_sources[8] = { SRC_SPRITE, 0, 1, 0, 2, 4, 8, 0 };
+    const unsigned gradation_screen = (ccctl >> 12) & 7u;
+    const unsigned gradation_source = (tvmd & 6) || !(ccctl & 0x8000u) || (reg(s, 0x0e) & 0x3000u) || (gradation_screen == 2u && rbg1)
+                                          ? 0u : gradation_sources[gradation_screen];
     const Frame frame = {
-        .s = s, .bg = bg, .rot = rot, .rbg = rbg, .mode = mode, .rot_window = rot_window, .select_window = select_window,
+        .gradation_screen = gradation_screen, .gradation_source = gradation_source,
+        .s = s, .bg = bg, .rot = rot, .rot1 = rbg1 ? &rot1 : NULL, .rbg = rbg, .mode = mode, .rot_window = rot_window, .select_window = select_window,
         .windows = windows, .calc_window = calc_window, .vis = vis, .sprite8 = sprite8, .sptype = sptype,
         .sp_rgb_mode = sp_rgb_mode, .sp_caos = sp_caos, .width = width, .xs = xs, .ys = ys, .ccctl = ccctl,
         .extended = !(tvmd & 6) && (ccctl & 0x400), .offset_enable = offset_enable, .offset_select = offset_select,
@@ -1867,14 +2024,12 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
         line.win1 = window_span(s, 1, y, xs, ys);
         for (unsigned n = 0; n < 4; ++n) {
             bg_line(s, &bg[n], mosaic >> n & 1 ? y - y % mosaic_v : y, &line.x[n], &line.base_y[n], &line.step[n]);
-            if (bg[n].vcs)
-                for (unsigned c = 0; c < SATURN_VDP_MAX_W / 8 + 2; ++c)
-                    line.cell_y[n][c] = (line.base_y[n] + vcs_offset(s, &bg[n], c)) >> 8;
         }
         line.back = rgb555(v2w(s, (back & 0x8000) ? back_addr + y * 2 : back_addr));
         if (general) {   // a colour RAM address, one for the picture or one a line (7.1)
             const unsigned table = reg(s, 0xa8), at = (((table & 7) << 16) | reg(s, 0xaa)) * 2;
-            line.line_colour = cram_color(s, v2w(s, table & 0x8000 ? at + y * 2 : at) & 0x7ff);
+            line.line_word = v2w(s, table & 0x8000 ? at + y * 2 : at) & 0x7ff;
+            line.line_colour = cram_color(s, line.line_word);
         }
         line.y = y;
         if (general) compose_line(&frame, &line, argb + y * width, 1);
