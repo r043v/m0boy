@@ -598,3 +598,6 @@ manuel) et `saturn_vdp1_gpu_test` (mêmes pixels en Vulkan).
   A à D pour les quatre côtés d'une polyligne), interpolée le long de chaque segment, avec les mêmes rampes que les
   quadrilatères. Le temps de lecture de la table n'est pas compté, faute de mesure. Le tracé des segments lui-même n'a
   pas changé.
+- **`COPR` et `MODR`** (p. 54-58) : `COPR` reçoit l'adresse/8 de chaque commande lue et garde celle de la commande de
+  fin (ou la dernière lue après un arrêt forcé par `ENDR`) ; `LOPR`, qui le recopie à l'échange des tampons, devient
+  donc exact. `MODR` relit les registres en écriture seule, avec la version 1 du VDP1 en bits 15-12.

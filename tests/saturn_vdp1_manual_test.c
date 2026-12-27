@@ -120,7 +120,7 @@ static void lines(void)
 }
 
 static unsigned reg(unsigned at) { return (unsigned)saturn_peek(&machine, 0x05d00000 + at) << 8 | saturn_peek(&machine, 0x05d00001 + at); }
-static void reg_write(unsigned at, unsigned value) { saturn_poke_wide(&machine, 0x05d00000 + at, 2, value); }
+static void reg_write(unsigned at, unsigned value) { saturn_bus_write(&machine, 0x05d00000 + at, 2, value); }   /* as the SH-2 does */
 
 static void expect_reg(const char *what, unsigned at, unsigned want)
 {

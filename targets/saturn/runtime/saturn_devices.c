@@ -432,6 +432,14 @@ static void trigger(Saturn *s, unsigned event)
     }
 }
 
+// MODR (ST-013 p.57): the write-only registers read back, with the version of the VDP1 (1) on top.
+static void vdp1_mode_status(Saturn *s)
+{
+    uint8_t *r = s->state.vdp1_regs;
+    r[0x16] = (uint8_t)(0x10u | (r[5] >> 1 & 1u));                        // VER, PTM1
+    r[0x17] = (uint8_t)((r[3] & 0x1eu) << 3 | (r[1] & 0x0fu));            // EOS DIE DIL FCM, VBE TVM
+}
+
 void saturn_devices_reset(Saturn *s)
 {
     static const uint8_t cold_clock[7] = { 0x19, 0x93, 0x5c, 0x31, 0x23, 0x59, 0x59 };
@@ -452,6 +460,7 @@ void saturn_devices_reset(Saturn *s)
     // game's direct framebuffer writes would alternate between the two halves until the game sets the mode itself.
     const uint8_t vdp1_init[] = { 0x00, 0x03, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x58, 0xe0 };
     memcpy(s->state.vdp1_regs, vdp1_init, sizeof vdp1_init);
+    vdp1_mode_status(s);
     s->state.vdp1_regs[0x10] = 0x01;   // EDSR: before-frame end
     saturn_cd_reset(s);
     saturn_scudsp_reset(s);
@@ -1239,6 +1248,7 @@ void saturn_mmio_write(Saturn *s, uint32_t address, unsigned width, uint32_t pre
         if (reg <= 3 && reg + width > 3 && (s->state.vdp1_regs[3] & 2u)) s->state.vdp1_manual_pending = 1;
         if (reg <= 5 && reg + width > 5 && (s->state.vdp1_regs[5] & 1u))
             saturn_vdp1_start(s);   // a manual start walks the list over the bus clock, like the auto start
+        if (reg < 6) vdp1_mode_status(s);
         if (reg <= 0x0d && reg + width > 0x0d) s->state.vdp1_drawing = 0;   // ENDR aborts drawing without a Draw End interrupt.
         return;
     }

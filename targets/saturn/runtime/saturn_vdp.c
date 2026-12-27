@@ -1062,6 +1062,8 @@ int saturn_vdp1_walk(Saturn *s, unsigned cycles)
             for (unsigned i = 0; i < 4; ++i)
                 s->observe(s->user, SATURN_DEVICE_READ, SATURN_VDP1 + addr + i, m[addr + i]);
         const unsigned ctrl = r16(m, addr), link = (r16(m, addr + 2) & ~3u) * 8u;
+        // COPR (ST-013 p.55): the address / 8 of the command being processed; it keeps the END command's.
+        st->vdp1_regs[0x14] = (uint8_t)(addr >> 11); st->vdp1_regs[0x15] = (uint8_t)(addr >> 3);
         const uint64_t cmd_ns = step_log ? vdp_mono_ns() : 0;
         st->vdp1_credit -= 16;                            // command fetch
         if (texdump.dir) saturn_texdump(s, addr);
