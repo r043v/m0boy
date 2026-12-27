@@ -61,7 +61,7 @@ Le titre donne la vitesse réelle. `M0BOY_WINDOW=1280x720|full` et
 | Lecteur (`player/`) | oui | son commun |
 | DOS (`dos_host.c`) | non | tout |
 | Cortex-M0+ (`m0_pc.c`, `gm0.c`) | non | tout |
-| Game Boy hôte (`gbl_host.c`, `gbl_play`) | non (le projet PC Game Boy généré l'est) | tout ; demande que le générateur copie la fenêtre commune |
+| Game Boy hôte (`gbl_host.c`, `gbl_play`) | oui : touches, son, cadence | états |
 | SG-1000 (`sg_player.c`) | oui : touches, son, cadence | états |
 | WonderSwan hôte (`ws_play.c`, rejeu TAS) | oui : son, cadence | — |
 | GP32 (`gp32_sdl.c`) | non | tout |

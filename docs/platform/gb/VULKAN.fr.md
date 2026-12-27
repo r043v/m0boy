@@ -100,7 +100,5 @@ ne représente pas un jeu, aucune optimisation n'a été tentée sur cette base.
 
 ## Fenêtres
 
-Le projet PC généré passe par la fenêtre commune. L'hôte de développement
-`gbl_play` (`targets/meta/host/gbl_host.c`, `GBL_SDL`) garde sa fenêtre : son
-projet est autonome et les fichiers de la fenêtre commune n'y sont pas copiés
-par le générateur.
+Le projet PC généré et l'hôte de développement `gbl_play` (`targets/meta/host/gbl_host.c`, `GBL_SDL`) passent
+par la fenêtre commune ; le générateur copie `pc_frontend` dans `host/`.
