@@ -393,6 +393,10 @@ private:
     std::string cross(const Ins& in, const char* base, const char* idx) const;
     unsigned cycles(const Ins& in) const;
     bool may_io(const Ins& in) const;
+    unsigned slow_max(uint32_t at) const;
+    unsigned data_bytes(const Ins& in) const;
+    unsigned max_cycles(const Ins& in) const;
+    unsigned max_cost(const Ins& in) const;
     unsigned width_a(const Ins& in) const { return ctx_m(in.ctx) ? 8 : 16; }
     unsigned width_x(const Ins& in) const { return ctx_x(in.ctx) ? 8 : 16; }
 };
@@ -872,6 +876,115 @@ bool Emitter::may_io(const Ins& in) const {
         }
     default: return false;
     }
+}
+
+
+/* Upper bound on the master clocks the bus charges one byte at `at` over
+ * every MEMSEL value: the dispatcher's per-region window margin must cover
+ * the instruction a region can overshoot its budget with. */
+unsigned Emitter::slow_max(uint32_t at) const {
+    const unsigned bank = at >> 16, off = at & 0xFFFF;
+    if (bank & 0x40) return 2;
+    if (off & 0x8000) return 2;
+    if (off < 0x2000 || off >= 0x6000) return 2;
+    return off - 0x4000u < 0x200u ? 6 : 0;
+}
+
+/* Bytes of data the instruction's body reads or writes (not its fetches). */
+unsigned Emitter::data_bytes(const Ins& in) const {
+    const Op op = in.info.op;
+    const Mode m = in.info.mode;
+    const Shape shape = in.info.shape;
+    const bool mf = ctx_m(in.ctx), xf = ctx_x(in.ctx);
+    const auto pointer = [&]() -> unsigned {
+        switch (m) {
+        case Mode::ind: case Mode::indx: case Mode::indy: case Mode::sry: return 2;
+        case Mode::indlp: case Mode::indlpy: return 3;
+        default: return 0;
+        }
+    };
+    const auto width = [&]() -> unsigned {
+        if (shape == Shape::load) return op == Op::lda ? (mf ? 1 : 2) : (xf ? 1 : 2);
+        if (shape == Shape::store) return (op == Op::sta || op == Op::stz) ? (mf ? 1 : 2) : (xf ? 1 : 2);
+        if (shape == Shape::cmp) return op == Op::cmp ? (mf ? 1 : 2) : (xf ? 1 : 2);
+        return mf ? 1 : 2;
+    };
+    switch (shape) {
+    case Shape::load: case Shape::store: case Shape::logic: case Shape::arith:
+    case Shape::cmp: case Shape::bit:
+        if (m == Mode::imm) return 0;
+        return pointer() + width();
+    case Shape::shift: case Shape::incdec:
+        if (m == Mode::imp) return 0;
+        return width() * 2;
+    case Shape::tsbtrb:
+        return width() * 2;
+    case Shape::stack:
+        switch (op) {
+        case Op::pha: case Op::pla: return mf ? 1 : 2;
+        case Op::php: case Op::phb: case Op::phk: case Op::plp: case Op::plb: return 1;
+        case Op::phx: case Op::phy: case Op::plx: case Op::ply: return xf ? 1 : 2;
+        case Op::phd: case Op::pld: case Op::pea: case Op::per: return 2;
+        case Op::pei: return 4;
+        default: return 0;
+        }
+    case Shape::block: return 2;
+    case Shape::flow:
+        if (is_branch(op, m)) return 0;
+        if (op == Op::jmp && (m == Mode::abs || m == Mode::rell)) return 0;
+        if (op == Op::jmp && m == Mode::ind) return 2;
+        if (op == Op::jmp && m == Mode::absx) return 2;
+        if (op == Op::jmp && m == Mode::indlp) return 3;
+        if (op == Op::jml) return 0;
+        if (op == Op::jsr && m == Mode::abs) return 2;
+        if (op == Op::jsr && m == Mode::absx) return 4;
+        if (op == Op::jsl) return 3;
+        if (op == Op::rts) return 2;
+        if (op == Op::rtl) return 3;
+        if (op == Op::rti) return 4;
+        if (op == Op::brk || op == Op::cop) return 6;
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+/* The cycles emit_ins charges this instance (its early-return forms have
+ * their own counts, not the base table's). */
+unsigned Emitter::max_cycles(const Ins& in) const {
+    const Op op = in.info.op;
+    const Mode m = in.info.mode;
+    const Shape shape = in.info.shape;
+    if (shape == Shape::block) return 7;
+    if (shape == Shape::wai || shape == Shape::stp) return 3;
+    if (shape == Shape::flow) {
+        if (is_branch(op, m)) return ctx_e(in.ctx) ? 4 : 3;
+        if (op == Op::jmp && m == Mode::abs) return 3;
+        if (op == Op::jmp && m == Mode::rell) return 4;
+        if (op == Op::jmp && m == Mode::ind) return 5;
+        if (op == Op::jmp && m == Mode::absx) return 6;
+        if (op == Op::jmp && m == Mode::indlp) return 6;
+        if (op == Op::jml) return 4;
+        if (op == Op::jsr && m == Mode::abs) return 6;
+        if (op == Op::jsl) return 8;
+        if (op == Op::jsr && m == Mode::absx) return 8;
+        if (op == Op::rts || op == Op::rtl) return 6;
+        if (op == Op::rti) return ctx_e(in.ctx) ? 6 : 7;
+        if (op == Op::brk || op == Op::cop) return ctx_e(in.ctx) ? 7 : 8;
+    }
+    return cycles(in);
+}
+
+/* Master clocks one instruction can spend at most: its cycles, page-cross
+ * penalty, fetch bytes and data accesses at the slowest bus timing.  The
+ * dispatcher reserves this much before the next line/HDMA/DRAM event so a
+ * recompiled region never crosses an event the interpreter handles per bus
+ * cycle; 6 master clocks of slack keep the boundary strictly before it. */
+unsigned Emitter::max_cost(const Ins& in) const {
+    const unsigned fetched = (in.info.op == Op::brk || in.info.op == Op::cop ? 2u : in.len);
+    const unsigned cross_cyc = (in.info.pen & (P_CROSS_X | P_CROSS_Y)) ? 1u : 0u;
+    const unsigned cycles_m = max_cycles(in) + cross_cyc;
+    return 6u * cycles_m + fetched * slow_max(in.addr) + data_bytes(in) * 6u + 6u;
 }
 
 void Emitter::emit_ins(std::ostream& o, const Ins& in) {
@@ -1406,6 +1519,13 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
     o << "\n};\nstatic const uint16_t entry_local[" << count << "] = {";
     for (size_t i = 0; i < entries.size(); i++) o << (i % 16 ? " " : "\n    ") << entries[i]->local << ",";
     if (entries.empty()) o << "0";
+    o << "\n};\nstatic const uint32_t region_margin[" << std::max<size_t>(regions_.size(), 1) << "] = {";
+    for (size_t r = 0; r < regions_.size(); r++) {
+        unsigned margin = 0;
+        for (const Key& k : regions_[r]) margin = std::max(margin, max_cost(ins_.at(k)));
+        o << (r % 12 ? " " : "\n    ") << margin << "u,";
+    }
+    if (regions_.empty()) o << "0";
     /* open addressing over (K:PC, context), twice as many slots as
      * entries: one multiply and usually one probe */
     unsigned bits = 4;
@@ -1437,7 +1557,9 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
       << "        h = (h + 1u) & " << (slots - 1) << "u;\n"
       << "    }\n}\n\n"
       << "int32_t snes_gen_enter(int entry, int32_t budget) {\n"
-      << "    return region_fn[entry_region[entry]](budget, entry_local[entry]);\n}\n";
+      << "    return region_fn[entry_region[entry]](budget, entry_local[entry]);\n}\n\n"
+      << "unsigned snes_gen_margin(int entry) {\n"
+      << "    return region_margin[entry_region[entry]];\n}\n";
     /* every translated instruction, entry or not: what the interpreter runs
      * of them around a bus event is not a miss.  Only the reporting reads it. */
     std::vector<std::pair<uint32_t, uint64_t>> covered;

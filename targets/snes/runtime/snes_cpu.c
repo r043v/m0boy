@@ -1613,9 +1613,7 @@ static inline int rom_at(const snes_cpu_t *c, uint32_t at, uint8_t *out) {
  * window before the next of these events and before the slice's end, short
  * of them by more than one instruction's master clocks; what remains is
  * interpreted.  Returns that window in CPU cycles (<= 0: interpret). */
-#define SNES_WINDOW_MARGIN 128
-
-static int32_t snes_native_window(const snes_cpu_t *cpu, int32_t budget) {
+static int32_t snes_native_window(const snes_cpu_t *cpu, int32_t budget, unsigned margin) {
     const uint32_t cycles = cpu->until - (uint32_t)budget;
     const int64_t hc = 6LL * ((int64_t)cycles + (int64_t)machine.dma_stolen - (int64_t)machine.line_start) +
                        (int64_t)cpu->slow + (int64_t)machine.dma_frac -
@@ -1627,7 +1625,7 @@ static int32_t snes_native_window(const snes_cpu_t *cpu, int32_t budget) {
     if (!machine.hdma_init_triggered && machine.scanline == 0) SNES_EVENT(12 + machine.dma_d);
     if (machine.scanline + 1u >= snes_scanline_count()) SNES_EVENT(snes_scanline_length(machine.scanline));
 #undef SNES_EVENT
-    return (int32_t)((room - SNES_WINDOW_MARGIN) / 6);
+    return (int32_t)((room - (int64_t)margin) / 6);
 }
 
 void snes_run(snes_cpu_t *cpu, uint32_t until) {
@@ -1652,44 +1650,53 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
         }
         const uint32_t at = (uint32_t)cpu->k << 16 | cpu->pc;
         /* interrupts, DMA hand-over and pending HDMA are the interpreter's */
-        int32_t window = 0;
         if (!prefetched && !cpu->waiting && !cpu->nmi_pending && !machine.hdma_pending &&
-            !machine.alt_poll_timings && !(cpu->irq_line && !(cpu->p & SNES_P_I)))
-            window = snes_native_window(cpu, budget);
-        if (window > 0) {
+            !machine.alt_poll_timings && !(cpu->irq_line && !(cpu->p & SNES_P_I))) {
             uint8_t op = 0xFF;
             /* a branch or jump to itself: only these two opcodes need their
-             * operands read */
+             * operands read; its single lap sets the window margin */
+            int self = 0;
+            unsigned extra = 0;
             if (rom_at(cpu, at, &op) && (op == 0x80 || op == 0x4C)) {
                 uint8_t o1 = 0, o2 = 0;
                 rom_at(cpu, at + 1, &o1);
                 rom_at(cpu, at + 2, &o2);
                 if ((op == 0x80 && o1 == 0xFEu) ||
                     (op == 0x4C && (uint16_t)(o1 | o2 << 8) == cpu->pc)) {
-                    cpu->mdr = op == 0x80 ? o1 : o2;
-                    budget -= window - snes_spin(cpu, window, snes_speed_extra(at) * (op == 0x80 ? 2u : 3u));
-                    continue;
+                    self = 1;
+                    extra = snes_speed_extra(at) * (op == 0x80 ? 2u : 3u);
+                    const int32_t window = snes_native_window(cpu, budget, 18u + extra);
+                    if (window > 0) {
+                        cpu->mdr = op == 0x80 ? o1 : o2;
+                        budget -= window - snes_spin(cpu, window, extra);
+                        continue;
+                    }
                 }
             }
-            const int entry = snes_gen_lookup(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e));
-            if (entry >= 0) {
-                /* SNES_NOW counts from `until`: the window's end */
-                cpu->until = until - (uint32_t)(budget - window);
-                budget -= window - snes_gen_enter(entry, window);
-                cpu->until = until;
+            if (!self) {
+                const int entry = snes_gen_lookup(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e));
+                if (entry >= 0) {
+                    const int32_t window = snes_native_window(cpu, budget, snes_gen_margin(entry));
+                    if (window > 0) {
+                        /* SNES_NOW counts from `until`: the window's end */
+                        cpu->until = until - (uint32_t)(budget - window);
+                        budget -= window - snes_gen_enter(entry, window);
+                        cpu->until = until;
 #ifdef M0_COV_AVAILABLE
-                cov_last = 0;
+                        cov_last = 0;
 #endif
-                if (machine.mdma_mask) break;
-                continue;
-            }
+                        if (machine.mdma_mask) break;
+                        continue;
+                    }
+                }
 #ifdef M0_COV_AVAILABLE
-            const uint64_t cov_ctx = snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e);
-            if (report) {
-                snes_cov_report(at, cov_ctx, !cov_last || at - cov_last - 1u > 3u);
-                cov_last = at;
-            }
+                else if (report) {
+                    const uint64_t cov_ctx = snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e);
+                    snes_cov_report(at, cov_ctx, !cov_last || at - cov_last - 1u > 3u);
+                    cov_last = at;
+                }
 #endif
+            }
         }
         /* one instruction: a budget of one cycle is spent by any of them */
         const uint32_t limit = snes_slice_phys_limit;

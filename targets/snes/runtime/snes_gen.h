@@ -36,6 +36,9 @@ int snes_gen_lookup(uint32_t pc24, uint64_t ctx);
 int snes_gen_covers(uint32_t pc24, uint64_t ctx);
 /* runs from entry `entry`, returns the budget left (generated) */
 int32_t snes_gen_enter(int entry, int32_t budget);
+/* master clocks the dispatcher keeps clear of the next event before entering
+ * the entry's region (the worst instruction in that region, generated) */
+unsigned snes_gen_margin(int entry);
 /* 0: everything through the interpreter (the reference) */
 extern int snes_native;
 /* The instruction in progress: its fetches and the bus accesses it made.
