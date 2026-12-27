@@ -2663,6 +2663,22 @@ bool generate_meta_project(const ROM& rom, const MetaTargetOptions& options,
         !copy_dir_files(common / "platform", src, error) ||
         !copy_dir_files(platform_tpl, src, error))
         return false;
+    if (options.pc) {
+        /* The optional Vulkan PPU compositor: copied always, compiled when the
+         * project's CMake or direct build finds the Vulkan headers and glslangValidator. */
+        const auto targets = tpl.parent_path();
+        for (const char* name : { "m0_vk.c", "m0_vk.h", "m0_vk_swapchain.c", "m0_vk_swapchain.h",
+                                  "m0_vcapture.c", "m0_vcapture.h", "shaders/m0_present.vert",
+                                  "shaders/m0_present.frag" })
+            fs::copy_file(targets / "common" / "video" / name, src / fs::path(name).filename(),
+                          fs::copy_options::overwrite_existing, ec);
+        for (const char* name : { "gb_capture.c", "gb_capture.h", "gb_ppu.comp" })
+            fs::copy_file(targets / "meta" / "video" / name, src / name,
+                          fs::copy_options::overwrite_existing, ec);
+        if (ec) { error = "cannot copy the Game Boy Vulkan backend: " + ec.message(); return false; }
+    } else {
+        fs::remove(out / "m0_vulkan.cmake", ec);
+    }
     if (options.esp32_console()) { /* the family's shared core (esp32_hw,
         * esp32_sd) the two consoles build on */
         if (!copy_dir_files(tpl.parent_path() / "common" / "consoles" / "esp32", src, error))
@@ -2741,7 +2757,42 @@ bool generate_meta_project(const ROM& rom, const MetaTargetOptions& options,
             prog.exe = options.name;
             prog.omit = {"m0_sd.c"};
             prog.globs = {"src/*.c", "src/*.cpp"};
-            m0boy::project::write_manifest(out, {prog});
+            if (options.pc) {
+                const auto targets = tpl.parent_path();
+                const std::vector<std::pair<std::string, std::string>> shaders = {
+                    {"m0_present.vert", "m0_present_vert_spirv"},
+                    {"m0_present.frag", "m0_present_frag_spirv"},
+                    {"gb_ppu.comp", "gb_ppu_spirv"}};
+                const std::vector<std::string> vulkan_sources = {
+                    "pc_vulkan.c", "m0_vk.c", "m0_vk_swapchain.c", "m0_vcapture.c", "gb_capture.c"};
+                std::string vulkan_manifest = "needs vulkan glslang\n", vulkan_cmake, vulkan_headers, vulkan_files;
+                for (const auto& [file, var] : shaders) {
+                    vulkan_manifest += "spirv src/" + file + " " + var + " " + var + ".h\n";
+                    vulkan_cmake += "    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h\n"
+                                    "        COMMAND ${GLSLANG} -V --target-env vulkan1.0 --vn " + var + " -o ${CMAKE_CURRENT_BINARY_DIR}/" + var +
+                                    ".h ${CMAKE_CURRENT_SOURCE_DIR}/src/" + file + "\n"
+                                    "        DEPENDS src/" + file + " VERBATIM)\n";
+                    vulkan_headers += " ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h";
+                }
+                vulkan_manifest += "def M0BOY_PC_VULKAN=1 GB_VIDEO_CAPTURE=1\nlib vulkan\nsrc";
+                for (const auto& file : vulkan_sources) {
+                    vulkan_manifest += " src/" + file;
+                    vulkan_files += " src/" + file;
+                }
+                for (const char* name : { "pc_vulkan.c", "m0_vk.c", "m0_vk_swapchain.c", "m0_vcapture.c", "gb_capture.c" })
+                    prog.omit.insert(prog.omit.begin(), name);
+                m0boy::project::write_manifest(out, {prog});
+                std::ofstream(out / "m0boy.build", std::ios::app) << vulkan_manifest << "\nend\n";
+                std::ofstream cm(out / "m0_vulkan.cmake");
+                cm << "find_package(Vulkan QUIET)\nfind_program(GLSLANG glslangValidator)\n"
+                      "if(Vulkan_FOUND AND GLSLANG)\n" << vulkan_cmake
+                   << "    target_sources(" << options.name << " PRIVATE" << vulkan_files << vulkan_headers << ")\n"
+                      "    target_include_directories(" << options.name << " PRIVATE ${CMAKE_CURRENT_BINARY_DIR})\n"
+                      "    target_compile_definitions(" << options.name << " PRIVATE M0BOY_PC_VULKAN=1 GB_VIDEO_CAPTURE=1)\n"
+                      "    target_link_libraries(" << options.name << " PRIVATE Vulkan::Vulkan)\nendif()\n";
+            } else {
+                m0boy::project::write_manifest(out, {prog});
+            }
         }
     }
     {

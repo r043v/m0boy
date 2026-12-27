@@ -1152,7 +1152,91 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
                     write(o.output / entry.path().stem(), replace(read(entry.path()), "@NAME@", o.name));
                 }
                 project::PcProgram prog; prog.exe = o.name; prog.omit = {"m0_sd.c"}; prog.globs = {"src/*.c", "src/*.cpp"};
+                std::string vulkan_append;
+                if (!gg) {
+                    /* the optional Vulkan compositor: copied always, compiled when the
+                     * build finds the Vulkan headers and glslangValidator */
+                    const fs::path targets = o.meta_templates.parent_path();
+                    for (const char* name : { "m0_vk.c", "m0_vk.h", "m0_vk_swapchain.c", "m0_vk_swapchain.h",
+                                              "m0_vcapture.c", "m0_vcapture.h", "shaders/m0_present.vert",
+                                              "shaders/m0_present.frag" })
+                        copy_template(targets / "common" / "video" / name, src / fs::path(name).filename());
+                    for (const char* name : { "sg_capture.c", "sg_capture.h", "tms9918.comp" })
+                        copy_template(targets / "sg1000" / "video" / name, src / name);
+                    copy_template(targets / "consoles" / "pc" / "pc_vulkan.c", src / "pc_vulkan.c");
+                    const std::vector<std::pair<std::string, std::string>> shaders = {
+                        {"m0_present.vert", "m0_present_vert_spirv"},
+                        {"m0_present.frag", "m0_present_frag_spirv"},
+                        {"tms9918.comp", "sg_tms_spirv"}};
+                    const std::vector<std::string> vulkan_sources = {
+                        "pc_vulkan.c", "m0_vk.c", "m0_vk_swapchain.c", "m0_vcapture.c", "sg_capture.c"};
+                    std::string vulkan_manifest = "needs vulkan glslang\n", vulkan_cmake, vulkan_headers, vulkan_files;
+                    for (const auto& [file, var] : shaders) {
+                        vulkan_manifest += "spirv src/" + file + " " + var + " " + var + ".h\n";
+                        vulkan_cmake += "    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h\n"
+                                        "        COMMAND ${GLSLANG} -V --target-env vulkan1.0 --vn " + var + " -o ${CMAKE_CURRENT_BINARY_DIR}/" + var +
+                                        ".h ${CMAKE_CURRENT_SOURCE_DIR}/src/" + file + "\n"
+                                        "        DEPENDS src/" + file + " VERBATIM)\n";
+                        vulkan_headers += " ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h";
+                    }
+                    vulkan_manifest += "def M0BOY_PC_VULKAN=1 SG_VIDEO_CAPTURE=1\nlib vulkan\nsrc";
+                    for (const auto& file : vulkan_sources) {
+                        vulkan_manifest += " src/" + file;
+                        vulkan_files += " src/" + file;
+                    }
+                    vulkan_append = vulkan_manifest + "\nend\n";
+                    write(o.output / "m0_vulkan.cmake",
+                          "find_package(Vulkan QUIET)\nfind_program(GLSLANG glslangValidator)\n"
+                          "if(Vulkan_FOUND AND GLSLANG)\n" + vulkan_cmake +
+                          "    target_sources(" + o.name + " PRIVATE" + vulkan_files + vulkan_headers + ")\n"
+                          "    target_include_directories(" + o.name + " PRIVATE ${CMAKE_CURRENT_BINARY_DIR})\n"
+                          "    target_compile_definitions(" + o.name + " PRIVATE M0BOY_PC_VULKAN=1 SG_VIDEO_CAPTURE=1)\n"
+                          "    target_link_libraries(" + o.name + " PRIVATE Vulkan::Vulkan)\nendif()\n");
+                    for (const char* name : { "pc_vulkan.c", "m0_vk.c", "m0_vk_swapchain.c", "m0_vcapture.c", "sg_capture.c" })
+                        prog.omit.insert(prog.omit.begin(), name);
+                } else if (gg) {
+                    /* The same optional Vulkan compositor for the Game Gear / Master System VDP. */
+                    const fs::path targets = o.meta_templates.parent_path();
+                    for (const char* name : { "m0_vk.c", "m0_vk.h", "m0_vk_swapchain.c", "m0_vk_swapchain.h",
+                                              "m0_vcapture.c", "m0_vcapture.h", "shaders/m0_present.vert",
+                                              "shaders/m0_present.frag" })
+                        copy_template(targets / "common" / "video" / name, src / fs::path(name).filename());
+                    for (const char* name : { "gg_capture.c", "gg_capture.h", "sega_vdp.comp" })
+                        copy_template(targets / "gamegear" / "video" / name, src / name);
+                    copy_template(targets / "consoles" / "pc" / "pc_vulkan.c", src / "pc_vulkan.c");
+                    const std::vector<std::pair<std::string, std::string>> shaders = {
+                        {"m0_present.vert", "m0_present_vert_spirv"},
+                        {"m0_present.frag", "m0_present_frag_spirv"},
+                        {"sega_vdp.comp", "sega_vdp_spirv"}};
+                    const std::vector<std::string> vulkan_sources = {
+                        "pc_vulkan.c", "m0_vk.c", "m0_vk_swapchain.c", "m0_vcapture.c", "gg_capture.c"};
+                    std::string vulkan_manifest = "needs vulkan glslang\n", vulkan_cmake, vulkan_headers, vulkan_files;
+                    for (const auto& [file, var] : shaders) {
+                        vulkan_manifest += "spirv src/" + file + " " + var + " " + var + ".h\n";
+                        vulkan_cmake += "    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h\n"
+                                        "        COMMAND ${GLSLANG} -V --target-env vulkan1.0 --vn " + var + " -o ${CMAKE_CURRENT_BINARY_DIR}/" + var +
+                                        ".h ${CMAKE_CURRENT_SOURCE_DIR}/src/" + file + "\n"
+                                        "        DEPENDS src/" + file + " VERBATIM)\n";
+                        vulkan_headers += " ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h";
+                    }
+                    vulkan_manifest += "def M0BOY_PC_VULKAN=1 GG_VIDEO_CAPTURE=1\nlib vulkan\nsrc";
+                    for (const auto& file : vulkan_sources) {
+                        vulkan_manifest += " src/" + file;
+                        vulkan_files += " src/" + file;
+                    }
+                    vulkan_append = vulkan_manifest + "\nend\n";
+                    write(o.output / "m0_vulkan.cmake",
+                          "find_package(Vulkan QUIET)\nfind_program(GLSLANG glslangValidator)\n"
+                          "if(Vulkan_FOUND AND GLSLANG)\n" + vulkan_cmake +
+                          "    target_sources(" + o.name + " PRIVATE" + vulkan_files + vulkan_headers + ")\n"
+                          "    target_include_directories(" + o.name + " PRIVATE ${CMAKE_CURRENT_BINARY_DIR})\n"
+                          "    target_compile_definitions(" + o.name + " PRIVATE M0BOY_PC_VULKAN=1 GG_VIDEO_CAPTURE=1)\n"
+                          "    target_link_libraries(" + o.name + " PRIVATE Vulkan::Vulkan)\nendif()\n");
+                    for (const char* name : { "pc_vulkan.c", "m0_vk.c", "m0_vk_swapchain.c", "m0_vcapture.c", "gg_capture.c" })
+                        prog.omit.insert(prog.omit.begin(), name);
+                }
                 project::write_manifest(o.output, {prog});
+                if (!vulkan_append.empty()) std::ofstream(o.output / "m0boy.build", std::ios::app) << vulkan_append;
             } else if (o.target == TargetId::pokitto) {
                 /* rows pushed in Thumb-1; the Game Gear's audio interrupt too */
                 project::copy_pokitto_drivers(t, src, {"pokitto_lcd_asm.S"});

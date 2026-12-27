@@ -33,6 +33,10 @@
 #if __has_include("m0_partial_cov.h")
 #include "m0_partial_cov.h" /* a scout's pipe */
 #endif
+#ifdef M0BOY_PC_VULKAN
+#include "m0_vk.h"
+#include "m0_vcapture.h"
+#endif
 
 /* The panel geometry comes from the project's config through m0_target.h
  * (PC_COLS/PC_ROWS: 160x128 Game Boy, 256x192 SG-1000/SMS, 160x144 Game
@@ -46,7 +50,13 @@ static unsigned frames_left;    /* M0_FRAMES: exit after that many frames */
 static unsigned frames_limit;   /* fixed bound for the stuck-boot poll guard */
 static unsigned polls;          /* button reads while frames_left runs */
 static const char *ppm_path;    /* M0_PPM: dump the last frame there */
+static const char *video_choice; /* --video sdl|vulkan; NULL: M0BOY_VIDEO */
+static unsigned frames_arg;      /* --frames N (0: M0_FRAMES) */
 static void dump_ppm(void);
+#ifdef M0BOY_PC_VULKAN
+static PcGpuConfig gpu;
+static int gpu_enabled, gpu_last;
+#endif
 /* Unattended runs (a profile training): pc_set_pad holds buttons, and M0_TURBO
  * jumps over the waits between frames instead of sleeping. */
 static uint8_t pad_now;
@@ -117,6 +127,15 @@ void pc_state_report(const char *message, unsigned slot) {
     fprintf(stderr, "m0boy: %s (slot %u)\n", message, slot);
 }
 
+/* ---- options ------------------------------------------------------------- */
+void pc_hw_args(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--video") && i + 1 < argc) video_choice = argv[++i];
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames_arg = (unsigned)strtoul(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm_path = argv[++i];
+    }
+}
+
 /* ---- display ------------------------------------------------------------- */
 static void dump_ppm(void) {
     if (!ppm_path) return;
@@ -124,6 +143,16 @@ static void dump_ppm(void) {
     if (!f) return;
     fprintf(f, "P6\n%u %u\n255\n", (unsigned)PC_COLS, (unsigned)PC_ROWS);
     static uint32_t wide[PC_ROWS * PC_COLS];
+#ifdef M0BOY_PC_VULKAN
+    if (gpu_last && frontend.vk && gpu.width == PC_COLS && gpu.height == PC_ROWS && m0_vk_read(frontend.vk, wide)) {
+        for (unsigned i = 0; i < PC_ROWS * PC_COLS; i++) {
+            uint8_t px[3] = {(uint8_t)(wide[i] >> 16), (uint8_t)(wide[i] >> 8), (uint8_t)wide[i]};
+            fwrite(px, 1, 3, f);
+        }
+        fclose(f);
+        return;
+    }
+#endif
     pc_widen(wide, frame_pixels, PC_PIX_RGB565, PC_COLS, PC_ROWS, PC_COLS);
     for (unsigned i = 0; i < PC_ROWS * PC_COLS; i++) {
         uint8_t px[3] = {(uint8_t)(wide[i] >> 16), (uint8_t)(wide[i] >> 8), (uint8_t)wide[i]};
@@ -132,13 +161,29 @@ static void dump_ppm(void) {
     fclose(f);
 }
 
+#ifdef M0BOY_PC_VULKAN
+int pc_hw_gpu_start(const PcGpuConfig *config) {
+    if (!frontend.vk || !config || !config->capture) return 0;
+    if (!m0_vk_compositor(frontend.vk, config->spirv, config->spirv_size, config->width, config->height,
+                          config->memory_size, config->reg_words))
+        return 0;
+    gpu = *config;
+    gpu_enabled = 1;
+    gpu_last = 0;
+    if (gpu.activate) gpu.activate(1);
+    return 1;
+}
+#endif
+
 void m0_lcd_init(void) {
     SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS);
+    frontend.video = video_choice;
     if (!pc_frontend_open(&frontend, "m0boy", PC_COLS, PC_ROWS)) exit(1);
     frontend.emu_us = m0_micros; /* the machine paces itself on it: its advance against the real clock is the speed */
-    const char *frames = getenv("M0_FRAMES");
-    if (frames) frames_left = frames_limit = (unsigned)strtoul(frames, NULL, 10);
-    ppm_path = getenv("M0_PPM");
+    const char *frames = frames_arg ? NULL : getenv("M0_FRAMES");
+    if (frames_arg) frames_left = frames_limit = frames_arg;
+    else if (frames) frames_left = frames_limit = (unsigned)strtoul(frames, NULL, 10);
+    if (!ppm_path) ppm_path = getenv("M0_PPM");
     turbo = getenv("M0_TURBO") != NULL;
     scout = getenv("M0_SCOUT_FD") != NULL;
 }
@@ -184,11 +229,28 @@ static void publish_frame(void) {
 }
 
 void m0_lcd_end_frame(void) {
-    if (scout) publish_frame();
-    else {
-        static unsigned unshown; /* in turbo nobody watches: one picture in 32 */
-        if (!turbo || !(unshown++ & 31)) pc_frontend_present_as(&frontend, frame_pixels, PC_PIX_RGB565, PC_COLS, PC_ROWS, PC_COLS);
-        else pc_frontend_count(&frontend);
+    int presented = 0;
+#ifdef M0BOY_PC_VULKAN
+    if (gpu_enabled) {
+        if (pc_frontend_present_gpu(&frontend, gpu.capture, gpu.width, gpu.height)) {
+            gpu_last = 1;
+            presented = 1;
+        } else {
+            m0_vc_invalidate(gpu.capture);
+            fprintf(stderr, "video: compositor failed, software rendering\n");
+            if (gpu.activate) gpu.activate(0);
+            gpu_enabled = 0;
+            gpu_last = 0;
+        }
+    }
+#endif
+    if (!presented) {
+        if (scout) publish_frame();
+        else {
+            static unsigned unshown; /* in turbo nobody watches: one picture in 32 */
+            if (!turbo || !(unshown++ & 31)) pc_frontend_present_as(&frontend, frame_pixels, PC_PIX_RGB565, PC_COLS, PC_ROWS, PC_COLS);
+            else pc_frontend_count(&frontend);
+        }
     }
     if (frames_left && !--frames_left) {
         dump_ppm();

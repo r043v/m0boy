@@ -101,6 +101,16 @@ target_link_libraries(m0boy_sg1000_runtime PUBLIC m0boy_z80_runtime)
 add_executable(sg1000_host targets/sg1000/host/sg_host.c)
 target_include_directories(sg1000_host PRIVATE targets/common/host) # m0_explore.h
 target_link_libraries(sg1000_host PRIVATE m0boy_sg1000_runtime)
+# The same runtime with the line capture of the GPU compositor (VRAM marks).
+add_library(m0boy_sg1000_runtime_video STATIC EXCLUDE_FROM_ALL targets/sg1000/runtime/sg1000.c
+    targets/sg1000/runtime/sg_audio.c targets/sg1000/runtime/tms9918.c
+    targets/sg1000/video/sg_capture.c targets/common/video/m0_vcapture.c)
+target_include_directories(m0boy_sg1000_runtime_video PUBLIC targets/sg1000/runtime targets/sg1000/video
+    targets/common/video)
+target_link_libraries(m0boy_sg1000_runtime_video PUBLIC m0boy_z80_runtime)
+target_compile_definitions(m0boy_sg1000_runtime_video PUBLIC SG_VIDEO_CAPTURE=1 SG_OUT_WIDTH=256)
+add_executable(sg_video_bench EXCLUDE_FROM_ALL targets/sg1000/tests/sg_video_bench.c)
+target_link_libraries(sg_video_bench PRIVATE m0boy_sg1000_runtime_video)
 # MSX: the SG-1000 runtime with its memory map, ports and BIOS replaced (SG_MSX).
 add_library(m0boy_msx_runtime STATIC targets/sg1000/runtime/sg1000.c targets/sg1000/runtime/tms9918.c
     targets/msx/runtime/msx.c targets/msx/runtime/msx_ay.c)
@@ -110,6 +120,16 @@ target_compile_definitions(m0boy_msx_runtime PUBLIC SG_MSX=1 SG_MSX_RAM=16384 SG
 add_executable(msx_host targets/sg1000/host/sg_host.c)
 target_include_directories(msx_host PRIVATE targets/common/host) # m0_explore.h
 target_link_libraries(msx_host PRIVATE m0boy_msx_runtime)
+add_library(m0boy_msx_runtime_video STATIC EXCLUDE_FROM_ALL targets/sg1000/runtime/sg1000.c
+    targets/sg1000/runtime/tms9918.c targets/msx/runtime/msx.c targets/msx/runtime/msx_ay.c
+    targets/sg1000/video/sg_capture.c targets/common/video/m0_vcapture.c)
+target_include_directories(m0boy_msx_runtime_video PUBLIC targets/common/runtime targets/sg1000/runtime
+    targets/sg1000/video targets/msx/runtime targets/common/video)
+target_link_libraries(m0boy_msx_runtime_video PUBLIC m0boy_z80_runtime)
+target_compile_definitions(m0boy_msx_runtime_video PUBLIC SG_MSX=1 SG_MSX_RAM=16384 SG_MIX_SLOTS=48
+    SG_MSX_TRACE=1 SG_VIDEO_CAPTURE=1 SG_OUT_WIDTH=256)
+add_executable(msx_video_bench EXCLUDE_FROM_ALL targets/sg1000/tests/msx_video_bench.c)
+target_link_libraries(msx_video_bench PRIVATE m0boy_msx_runtime_video)
 add_library(m0boy_gg_runtime STATIC targets/gamegear/runtime/gg.c targets/gamegear/runtime/gg_vdp.c targets/gamegear/runtime/gg_psg.c)
 target_include_directories(m0boy_gg_runtime PUBLIC targets/gamegear/runtime)
 target_include_directories(m0boy_gg_runtime PUBLIC targets/common/runtime) # sg_psg.h
@@ -118,6 +138,27 @@ target_compile_definitions(m0boy_gg_runtime PUBLIC GG_ROM_TRACE=1) # host profil
 add_executable(gg_host targets/gamegear/host/gg_host.c)
 target_include_directories(gg_host PRIVATE targets/common/host) # m0_explore.h
 target_link_libraries(gg_host PRIVATE m0boy_gg_runtime)
+# The same Game Gear / Master System runtimes with the line capture of the GPU
+# compositor.  The SMS variant is built with its 256-pixel panel like a
+# generated Master System project.
+add_library(m0boy_gg_runtime_video STATIC EXCLUDE_FROM_ALL targets/gamegear/runtime/gg.c
+    targets/gamegear/runtime/gg_vdp.c targets/gamegear/runtime/gg_psg.c
+    targets/gamegear/video/gg_capture.c targets/common/video/m0_vcapture.c)
+target_include_directories(m0boy_gg_runtime_video PUBLIC targets/gamegear/runtime targets/gamegear/video
+    targets/common/video)
+target_link_libraries(m0boy_gg_runtime_video PUBLIC m0boy_z80_runtime)
+target_compile_definitions(m0boy_gg_runtime_video PUBLIC GG_VIDEO_CAPTURE=1 GG_SMS=0)
+add_library(m0boy_sms_runtime_video STATIC EXCLUDE_FROM_ALL targets/gamegear/runtime/gg.c
+    targets/gamegear/runtime/gg_vdp.c targets/gamegear/runtime/gg_psg.c
+    targets/gamegear/video/gg_capture.c targets/common/video/m0_vcapture.c)
+target_include_directories(m0boy_sms_runtime_video PUBLIC targets/gamegear/runtime targets/gamegear/video
+    targets/common/video)
+target_link_libraries(m0boy_sms_runtime_video PUBLIC m0boy_z80_runtime)
+target_compile_definitions(m0boy_sms_runtime_video PUBLIC GG_VIDEO_CAPTURE=1 GG_SMS=1 GG_OUT_WIDTH=256)
+add_executable(gg_video_bench EXCLUDE_FROM_ALL targets/gamegear/tests/gg_video_bench.c)
+target_link_libraries(gg_video_bench PRIVATE m0boy_gg_runtime_video)
+add_executable(sms_video_bench EXCLUDE_FROM_ALL targets/gamegear/tests/gg_video_bench.c)
+target_link_libraries(sms_video_bench PRIVATE m0boy_sms_runtime_video)
 # Neo Geo Pocket desktop harness.
 add_executable(ngp_host targets/ngp/host/ngp_host.c targets/ngp/runtime/ngp.c
     targets/ngp/runtime/ngp_cpu.c targets/ngp/runtime/ngp_gfx.c targets/ngp/runtime/ngp_psg.c
@@ -399,6 +440,69 @@ if(BUILD_TESTS)
         target_link_libraries(ws_vulkan_test PRIVATE m0boy_ws_runtime_video m0boy_vk)
         add_test(NAME wonderswan_vulkan COMMAND ws_vulkan_test)
         set_tests_properties(wonderswan_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(sg_vulkan_test targets/sg1000/tests/sg_vulkan_test.c)
+        add_dependencies(sg_vulkan_test m0boy_sg_shaders)
+        target_include_directories(sg_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(sg_vulkan_test PRIVATE m0boy_sg1000_runtime_video m0boy_vk)
+        add_test(NAME sg1000_vulkan COMMAND sg_vulkan_test)
+        set_tests_properties(sg1000_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(gg_vulkan_test targets/gamegear/tests/gg_vulkan_test.c)
+        add_dependencies(gg_vulkan_test m0boy_gg_shaders)
+        target_include_directories(gg_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(gg_vulkan_test PRIVATE m0boy_gg_runtime_video m0boy_vk)
+        add_test(NAME gamegear_vulkan COMMAND gg_vulkan_test)
+        set_tests_properties(gamegear_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(sms_vulkan_test targets/gamegear/tests/gg_vulkan_test.c)
+        add_dependencies(sms_vulkan_test m0boy_gg_shaders)
+        target_include_directories(sms_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(sms_vulkan_test PRIVATE m0boy_sms_runtime_video m0boy_vk)
+        add_test(NAME mastersystem_vulkan COMMAND sms_vulkan_test)
+        set_tests_properties(mastersystem_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(msx_vulkan_test targets/sg1000/tests/msx_vulkan_test.c)
+        add_dependencies(msx_vulkan_test m0boy_sg_shaders)
+        target_include_directories(msx_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(msx_vulkan_test PRIVATE m0boy_msx_runtime_video m0boy_vk)
+        add_test(NAME msx_vulkan COMMAND msx_vulkan_test)
+        set_tests_properties(msx_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        file(GLOB M0_GB_RUNTIME_SOURCES "${PROJECT_SOURCE_DIR}/targets/meta/runtime/gbl_*.c")
+        add_library(m0boy_gb_runtime_video STATIC EXCLUDE_FROM_ALL ${M0_GB_RUNTIME_SOURCES}
+            targets/meta/video/gb_capture.c targets/common/video/m0_vcapture.c)
+        target_include_directories(m0boy_gb_runtime_video PUBLIC "${PROJECT_SOURCE_DIR}/targets/meta/runtime"
+            "${PROJECT_SOURCE_DIR}/targets/meta/video" "${PROJECT_SOURCE_DIR}/targets/common/video"
+            "${PROJECT_SOURCE_DIR}/targets/common/runtime"
+            "${PROJECT_SOURCE_DIR}/targets/meta/tests/config")
+        target_compile_definitions(m0boy_gb_runtime_video PUBLIC GB_VIDEO_CAPTURE=1)
+        add_executable(gb_vulkan_test targets/meta/tests/gb_vulkan_test.c)
+        add_dependencies(gb_vulkan_test m0boy_gb_shaders)
+        target_include_directories(gb_vulkan_test PRIVATE
+            "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video"
+            "${PROJECT_SOURCE_DIR}/targets/meta/runtime"
+            "${PROJECT_SOURCE_DIR}/targets/meta/tests/config")
+        target_link_libraries(gb_vulkan_test PRIVATE m0boy_gb_runtime_video m0boy_vk)
+        add_test(NAME gameboy_vulkan COMMAND gb_vulkan_test)
+        set_tests_properties(gameboy_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_library(m0boy_gb_runtime_video_cgb STATIC EXCLUDE_FROM_ALL ${M0_GB_RUNTIME_SOURCES}
+            targets/meta/video/gb_capture.c targets/common/video/m0_vcapture.c)
+        target_include_directories(m0boy_gb_runtime_video_cgb PUBLIC "${PROJECT_SOURCE_DIR}/targets/meta/runtime"
+            "${PROJECT_SOURCE_DIR}/targets/meta/video" "${PROJECT_SOURCE_DIR}/targets/common/video"
+            "${PROJECT_SOURCE_DIR}/targets/common/runtime"
+            "${PROJECT_SOURCE_DIR}/targets/meta/tests/config")
+        target_compile_definitions(m0boy_gb_runtime_video_cgb PUBLIC GB_VIDEO_CAPTURE=1 GBL_CGB=1)
+        add_executable(gb_cgb_vulkan_test targets/meta/tests/gb_vulkan_test.c)
+        add_dependencies(gb_cgb_vulkan_test m0boy_gb_shaders)
+        target_include_directories(gb_cgb_vulkan_test PRIVATE
+            "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video"
+            "${PROJECT_SOURCE_DIR}/targets/meta/runtime"
+            "${PROJECT_SOURCE_DIR}/targets/meta/tests/config")
+        target_compile_definitions(gb_cgb_vulkan_test PRIVATE GBL_CGB=1 GB_VIDEO_CAPTURE=1)
+        target_link_libraries(gb_cgb_vulkan_test PRIVATE m0boy_gb_runtime_video_cgb m0boy_vk)
+        add_test(NAME gameboy_cgb_vulkan COMMAND gb_cgb_vulkan_test)
+        set_tests_properties(gameboy_cgb_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(gb_video_bench EXCLUDE_FROM_ALL targets/meta/tests/gb_video_bench.c)
+        target_include_directories(gb_video_bench PRIVATE "${PROJECT_SOURCE_DIR}/targets/meta/runtime"
+            "${PROJECT_SOURCE_DIR}/targets/meta/video" "${PROJECT_SOURCE_DIR}/targets/common/video"
+            "${PROJECT_SOURCE_DIR}/targets/meta/tests/config")
+        target_link_libraries(gb_video_bench PRIVATE m0boy_gb_runtime_video)
     endif()
     add_executable(ws_color_test targets/wonderswan/tests/ws_color_test.c)
     target_link_libraries(ws_color_test PRIVATE m0boy_ws_runtime)

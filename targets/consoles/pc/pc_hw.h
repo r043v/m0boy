@@ -4,6 +4,7 @@
 #ifndef PC_HW_H
 #define PC_HW_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -28,6 +29,24 @@ void pc_state_report(const char *message, unsigned slot);
 uint32_t millis(void);
 void delay(uint32_t ms);
 void m0_watchdog_feed(void);
+/* PC front end options: --video sdl|vulkan (default: SDL, or M0BOY_VIDEO),
+ * plus --frames N / --ppm file as aliases of M0_FRAMES / M0_PPM. */
+void pc_hw_args(int argc, char **argv);
+
+#ifdef M0BOY_PC_VULKAN
+struct M0VCapture;
+/* A console compositor: the runtime's line capture feeds it, and frame end
+ * composites and shows it instead of the CPU frame_in_pixels. */
+typedef struct {
+    struct M0VCapture *capture;
+    const uint32_t *spirv;
+    size_t spirv_size;
+    unsigned width, height;
+    uint32_t memory_size, reg_words;
+    void (*activate)(int on); /* 1: capture runtime hook; 0: software fallback */
+} PcGpuConfig;
+int pc_hw_gpu_start(const PcGpuConfig *config);
+#endif
 
 #ifdef __cplusplus
 }

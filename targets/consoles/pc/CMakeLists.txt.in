@@ -8,8 +8,13 @@ set(CMAKE_CXX_STANDARD 11)
 # a file (pc_sd.c).
 file(GLOB SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 list(FILTER SOURCES EXCLUDE REGEX "m0_sd\\.c$")
+# The Vulkan backend is compiled only when the project's m0_vulkan.cmake finds
+# the headers and glslangValidator; its sources are added there (and these
+# files may still be present in src/ for projects built without it).
+list(FILTER SOURCES EXCLUDE REGEX "(^|/)(pc_vulkan|m0_vk|m0_vk_swapchain|m0_vcapture|ws_capture|sg_capture|gg_capture|gb_capture)\\.c$")
 add_executable(@NAME@ ${SOURCES})
 target_include_directories(@NAME@ PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+include("${CMAKE_CURRENT_SOURCE_DIR}/m0_vulkan.cmake" OPTIONAL)
 find_package(SDL2 REQUIRED)
 target_link_libraries(@NAME@ PRIVATE SDL2::SDL2)
 if(UNIX AND NOT APPLE)

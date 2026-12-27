@@ -17,9 +17,19 @@ from msx_fixture import fixture as msx_fixture
 from test_nes_e2e import ROM as nes_fixture
 
 
+def test_env(extra=None):
+    env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
+    env.pop('M0BOY_VIDEO', None)
+    icd = '/usr/share/vulkan/icd.d/lvp_icd.json'
+    if os.path.exists(icd):
+        env['VK_DRIVER_FILES'] = icd
+    if extra:
+        env.update(extra)
+    return env
+
+
 def firmware_run(exe, frames, ppm):
-    env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy',
-               M0_FRAMES=str(frames), M0_PPM=str(ppm))
+    env = test_env({'M0_FRAMES': str(frames), 'M0_PPM': str(ppm)})
     result = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, (result.stdout, result.stderr)
     header, _, body = ppm.read_bytes().partition(b'\n255\n')
@@ -28,11 +38,46 @@ def firmware_run(exe, frames, ppm):
     assert len(pixels) > 1, 'blank screen'
 
 
+def check_vulkan(exe, frames, root, tag):
+    sdl = root / (tag + '.sdl.ppm')
+    vk = root / (tag + '.vk.ppm')
+    firmware_run(exe, frames, sdl)
+    env = test_env({'M0_FRAMES': str(frames), 'M0_PPM': str(vk)})
+    result = subprocess.run([str(exe), '--video', 'vulkan'], env=env, capture_output=True,
+                            text=True, timeout=120)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert sdl.read_bytes() == vk.read_bytes(), f'{tag}: Vulkan pixels differ from SDL'
+    used = 'Vulkan on' in (result.stderr + result.stdout)
+    # --video sdl wins over M0BOY_VIDEO=vulkan
+    env = test_env({'M0_FRAMES': str(frames), 'M0_PPM': str(root / (tag + '.sdl2.ppm')),
+                    'M0BOY_VIDEO': 'vulkan'})
+    result = subprocess.run([str(exe), '--video', 'sdl'], env=env, capture_output=True,
+                            text=True, timeout=120)
+    assert result.returncode == 0 and 'Vulkan on' not in result.stderr, (result.stdout, result.stderr)
+    return used
+
+
+def check_without_vulkan(project, frames, root, tag):
+    build_dir = project / 'build_novk'
+    subprocess.run(['cmake', '-B', str(build_dir), '-S', str(project),
+                    '-DCMAKE_DISABLE_FIND_PACKAGE_Vulkan=TRUE'], check=True, capture_output=True)
+    jobs = os.environ.get('M0_TEST_JOBS', '4')
+    subprocess.run(['cmake', '--build', str(build_dir), f'-j{jobs}'], check=True, capture_output=True)
+    exe, = [p for p in build_dir.iterdir() if p.is_file() and os.access(p, os.X_OK)]
+    ppm = root / (tag + '.novk.ppm')
+    env = test_env({'M0_FRAMES': str(frames), 'M0_PPM': str(ppm)})
+    result = subprocess.run([str(exe), '--video', 'vulkan'], env=env, capture_output=True,
+                            text=True, timeout=120)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert ppm.read_bytes() == (root / (tag + '.sdl.ppm')).read_bytes(), f'{tag}: no-Vulkan fallback differs'
+
+
 def build(project):
     build_dir = project / 'build'
     subprocess.run(['cmake', '-B', str(build_dir), '-S', str(project)], check=True,
                    capture_output=True)
-    subprocess.run(['cmake', '--build', str(build_dir), '-j4'], check=True, capture_output=True)
+    jobs = os.environ.get('M0_TEST_JOBS', '4')
+    subprocess.run(['cmake', '--build', str(build_dir), f'-j{jobs}'], check=True, capture_output=True)
     binaries = [p for p in build_dir.iterdir()
                 if p.is_file() and os.access(p, os.X_OK)]
     assert len(binaries) == 1, binaries
@@ -143,16 +188,23 @@ def main():
             firmware_run(exe, 120, root / 'gb.ppm')
             header = (root / 'gb.ppm').read_bytes().split(b'\n')[1]
             assert header == b'160 144', header  # the DMG's own lines, native
+            check_vulkan(exe, 120, root, 'gb')
+            check_without_vulkan(project, 120, root, 'gb')
             exe = build(sg_project)
             firmware_run(exe, 120, root / 'sg.ppm')
             header = (root / 'sg.ppm').read_bytes().split(b'\n')[1]
             assert header == b'256 192', header  # the TMS9918A's own screen
+            check_vulkan(exe, 120, root, 'sg')
+            check_without_vulkan(sg_project, 120, root, 'sg')
             nes_exe = None
             for system, project, dims in (('msx', msx_project, b'256 192'),
                                           ('nes', nes_project, b'256 240')):
                 exe = build(project)
                 firmware_run(exe, 60, root / (system + '.ppm'))
                 assert (root / (system + '.ppm')).read_bytes().split(b'\n')[1] == dims
+                if system == 'msx':
+                    check_vulkan(exe, 60, root, 'msx')
+                    check_without_vulkan(project, 60, root, 'msx')
                 if system == 'nes':
                     nes_exe = exe
             pico_exe = None
@@ -213,9 +265,12 @@ def main():
             assert header == b'P6\n256 60', header  # the synthetic card's VDW+1 lines
             assert len({body[i:i + 3] for i in range(0, len(body), 3)}) > 1
             for system, sega_project, cols, rows in sega_projects:
-                firmware_run(build(sega_project), 120, root / (system + '.ppm'))
+                exe = build(sega_project)
+                firmware_run(exe, 120, root / (system + '.ppm'))
                 header = (root / (system + '.ppm')).read_bytes().split(b'\n')[1]
                 assert header == f'{cols} {rows}'.encode(), header
+                check_vulkan(exe, 120, root, system)
+                check_without_vulkan(sega_project, 120, root, system)
 
             # ---- recorded sessions replay in the harnesses ----
             # Each window plays a script (its harness's dialect), records

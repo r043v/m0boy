@@ -38,4 +38,14 @@ générateur WonderSwan).
 - Les écritures en milieu de ligne ne sont pas représentées : la granularité est la ligne.
 - Si les marques deviennent globales, une seule machine capturée par processus.
 
-Aucune de ces plateformes autres que la WonderSwan n'a été portée ; cette liste vient de la conception, pas d'essais.
+Portées à ce jour, avec un shader par famille de puces :
+
+- WonderSwan / WonderSwan Color : [platform/ws/VULKAN.fr.md](platform/ws/VULKAN.fr.md) ;
+- SG-1000 : [platform/sg1000/VULKAN.fr.md](platform/sg1000/VULKAN.fr.md) ;
+- Master System et Game Gear : [platform/gg/VULKAN.fr.md](platform/gg/VULKAN.fr.md) ;
+- MSX (TMS9918A, même shader que le SG-1000) : [platform/msx/VULKAN.fr.md](platform/msx/VULKAN.fr.md) ;
+- Game Boy (DMG et CGB) : [platform/gb/VULKAN.fr.md](platform/gb/VULKAN.fr.md).
+
+Les mesures de coût CPU de ces portages sont dans chaque note de plateforme ;
+elles ont été faites sous lavapipe uniquement. `m0_vcapture.c` n'a pas été
+modifié par ces portages.
