@@ -56,6 +56,11 @@ inchangé, et il reste le défaut face au compositeur Vulkan
 La fenêtre PC Engine ne reconvertit plus l'image en ARGB (processus entier :
 −8,5 % d'instructions).
 
+SNES : rendu logiciel de 9,8 à 6,3 M instructions par trame (1,50 à 0,60 ms) ;
+Game Boy Color de 429 000 à 370 000, Game Boy inchangé (223 000). Mesures et
+décisions Vulkan dans [SNES](platform/snes/VULKAN.fr.md) et
+[Game Boy](platform/gb/VULKAN.fr.md).
+
 ## Cible PC (fenêtre SDL2)
 
 | Banc | Avant | Après | Gain | Cause |

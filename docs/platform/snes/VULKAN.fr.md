@@ -48,36 +48,56 @@ d'image). Le projet PC généré a été vérifié avec et sans Vulkan sur la
 cartouche synthétique de `tests/test_snes_e2e.py` : image, `run_hash`,
 `image_hash` et `audio_hash` identiques.
 
+Le 27/12/2026, avec 400 trames aléatoires, le shader donnait en modes 5 et 6
+les demi-points impairs à l'écran secondaire au lieu du principal (les 8
+trames d'alors n'en tiraient aucune) : corrigé, le test en tire 64.
+
 Résultat sur lavapipe (llvmpipe) : identique au pixel près ; aucun GPU
 matériel ni écran réel n'a été essayé.
 
-## Coût CPU
+## Coût CPU et décision
 
-Mesure du 27/12/2026, `perf stat -e instructions:u`, `snes_video_bench`
-(clang, Release), 600 trames. La scène générée affiche quatre plans de
-tuiles, des sprites et une palette animée avec défilement et changements en
-cours de trame. Le coût de la même scène avec des lignes jetées (`none`) est
-soustrait.
+Mesure du 27/12/2026, `snes_video_bench` (clang, Release), 600 trames,
+processeur x86-64 partagé, Vulkan sur lavapipe. La scène générée affiche
+quatre plans de tuiles, des sprites et une palette animée avec défilement et
+changements en cours de trame. Les instructions sont celles de tout le
+processus (`perf stat -e instructions:u`), la scène avec des lignes jetées
+(`none`) soustraite ; le temps est celui du fil d'émulation
+(`CLOCK_THREAD_CPUTIME_ID`, sans les fils de composition de lavapipe).
 
-| Instructions CPU par trame | Valeur |
-| --- | ---: |
-| Rendu logiciel (PPU et pixels RGB) | 9 819 400 |
-| Capture (registres, blocs VRAM/CGRAM/OAM, table haute) | 194 900 |
-| Rapport | 50,4 |
+| Par trame | Instructions | Temps du fil d'émulation |
+| --- | ---: | ---: |
+| Rendu logiciel avant (composition un point à la fois) | 9 819 000 | 1,50 ms |
+| Rendu logiciel (composition vectorisée) | 6 280 000 | 0,60 ms |
+| Capture seule (pour Vulkan) | 89 000 | 0,0085 ms |
+| Capture, envoi et commandes Vulkan | — | 0,023 ms |
 
-Mémoire vidéo transmise : environ 2 158 octets par trame (VRAM, CGRAM et
-OAM entières la première trame, puis uniquement les blocs modifiés et la
-table haute comparée).
+Le gain logiciel vient de la composition des plans : la couleur n'était lue que
+pour les points retenus, ce qui empêchait la vectorisation. Les lectures sont
+maintenant inconditionnelles et le choix est un masque ; les points sans sprite
+sont sautés huit par huit. 300 trames aléatoires donnent la même empreinte
+avant et après.
 
-Ce que ces chiffres ne comptent pas : le pilote Vulkan, la composition
-elle-même (sur lavapipe elle s'exécute sur le CPU), la présentation et le
-marquage des écritures.
+**Décision** : le compositeur Vulkan est gardé, il retire au fil d'émulation
+environ 0,58 ms par trame (96 %), le plus gros poste après le processeur. Le
+rendu logiciel reste le défaut : 0,6 ms tiennent dans 4 % du budget d'une
+trame, et sur un Vulkan logiciel la composition coûte bien plus au processus
+entier. Aucune résolution interne supérieure à celle de la console n'est
+proposée : l'agrandissement est fait à la présentation par les deux chemins.
 
-Reproduire :
+Aucun GPU matériel n'a été mesuré. La mémoire vidéo transmise est d'environ
+2 158 octets par trame (VRAM, CGRAM et OAM entières la première trame, puis les
+blocs modifiés et la table haute comparée).
+
+Reproduire (le mode `vulkan` demande `-DBUILD_TESTS=ON`) :
 
 ```
 ninja -C build snes_video_bench
-perf stat -e instructions:u build/bin/snes_video_bench none 600
-perf stat -e instructions:u build/bin/snes_video_bench soft 600
-perf stat -e instructions:u build/bin/snes_video_bench capture 600
+for m in none soft capture vulkan; do perf stat -e instructions:u,task-clock build/bin/snes_video_bench $m 600; done
 ```
+
+## Fenêtre PC
+
+Image, son et cadence passent par la fenêtre commune (`pc_audio_open`,
+`pc_audio_queue`, `pc_frontend_pace`) ; `snes_pc` n'a plus de périphérique audio
+ni de boucle d'échéance propres.
