@@ -1393,6 +1393,28 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
       << "    }\n}\n\n"
       << "int32_t snes_gen_enter(int entry, int32_t budget) {\n"
       << "    return region_fn[entry_region[entry]](budget, entry_local[entry]);\n}\n";
+    /* every translated instruction, entry or not: what the interpreter runs
+     * of them around a bus event is not a miss.  Only the reporting reads it. */
+    std::vector<std::pair<uint32_t, uint64_t>> covered;
+    for (const auto& [key, in] : ins_) covered.emplace_back(in.addr, in.ctx);
+    std::sort(covered.begin(), covered.end());
+    o << "\n#if defined(SNES_NATIVE) || defined(SNES_TRACE)\nstatic const uint32_t covered_pc[" << std::max<size_t>(covered.size(), 1) << "] = {";
+    for (size_t i = 0; i < covered.size(); i++) o << (i % 12 ? " " : "\n    ") << hex24(covered[i].first) << "u,";
+    if (covered.empty()) o << "0";
+    o << "\n};\nstatic const uint64_t covered_ctx[" << std::max<size_t>(covered.size(), 1) << "] = {";
+    for (size_t i = 0; i < covered.size(); i++) o << (i % 4 ? " " : "\n    ") << hex64(covered[i].second) << ",";
+    if (covered.empty()) o << "0";
+    o << "\n};\n#endif\n"
+      << "int snes_gen_covers(uint32_t pc24, uint64_t ctx) {\n"
+      << "#if defined(SNES_NATIVE) || defined(SNES_TRACE)\n"
+      << "    size_t lo = 0, hi = " << covered.size() << "u;\n"
+      << "    while (lo < hi) {\n"
+      << "        const size_t mid = lo + (hi - lo) / 2;\n"
+      << "        if (covered_pc[mid] < pc24 || (covered_pc[mid] == pc24 && covered_ctx[mid] < ctx)) lo = mid + 1;\n"
+      << "        else hi = mid;\n"
+      << "    }\n"
+      << "    return lo < " << covered.size() << "u && covered_pc[lo] == pc24 && covered_ctx[lo] == ctx;\n"
+      << "#else\n    (void)pc24; (void)ctx;\n    return 0;\n#endif\n}\n";
     return o.str();
 }
 

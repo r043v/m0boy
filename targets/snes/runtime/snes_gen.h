@@ -27,6 +27,8 @@ typedef int32_t (*snes_region_fn)(int32_t budget, unsigned entry);
 
 /* the entry at (K:PC, context), or -1 (generated) */
 int snes_gen_lookup(uint32_t pc24, uint64_t ctx);
+/* 1 when that instruction is translated somewhere, entry or not (generated) */
+int snes_gen_covers(uint32_t pc24, uint64_t ctx);
 /* runs from entry `entry`, returns the budget left (generated) */
 int32_t snes_gen_enter(int entry, int32_t budget);
 /* 0: everything through the interpreter (the reference) */

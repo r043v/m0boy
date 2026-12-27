@@ -1671,9 +1671,9 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
                 continue;
             }
 #ifdef M0_COV_AVAILABLE
-            if (report) {
-                snes_cov_report(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e),
-                                !cov_last || at - cov_last - 1u > 3u);
+            const uint64_t cov_ctx = snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e);
+            if (report && !snes_gen_covers(at, cov_ctx)) {
+                snes_cov_report(at, cov_ctx, !cov_last || at - cov_last - 1u > 3u);
                 cov_last = at;
             }
 #endif
