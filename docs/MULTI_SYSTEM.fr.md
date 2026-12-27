@@ -762,6 +762,12 @@ Master System essayées. `tests/test_gg_e2e.py` le vérifie sur une
 cartouche synthétique en banques (`tests/gg_fixture.py`, assemblée par
 `tests/z80asm.py`), firmwares compris.
 
+Sans `--meta-precise`, le budget et les interruptions ne sont vérifiés qu'aux
+étiquettes : une interruption est prise quelques instructions plus tard et le
+`run_hash` peut différer de celui de `--interp` (observé sur un jeu Master
+System : 161 cycles d'écart à 1 800 trames ; le même projet en mode précis est
+identique). C'est le compromis du mode rapide, pas un défaut.
+
 Vitesse mesurée dans gm0 (pas sur console), à 48 MHz, sur les jeux essayés :
 Columns, Pac-Man, GG Aleste, Fantasy Zone tournent à pleine vitesse sur
 META comme sur Pokitto (98 à 99 %, le plafond de la mesure comptant le
