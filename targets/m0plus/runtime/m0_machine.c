@@ -192,4 +192,6 @@ void m0_machine_init(M0Machine *m, const uint8_t *flash, size_t flash_size,
     memset(m->ram, 0, sizeof m->ram);
     m0_cpu_reset(&m->cpu, m, m0_machine_read, m0_machine_write,
                  m0_machine_tick, flash_base);
+    m->cpu.code = flash; m->cpu.code_base = flash_base;
+    m->cpu.code_size = flash_size < UINT32_MAX ? (uint32_t)flash_size : UINT32_MAX;
 }

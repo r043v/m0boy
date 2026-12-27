@@ -708,8 +708,8 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                 const bool wide = (op & 0xf800u) >= 0xe800u && i + 3 < bytes.size();
                 const uint16_t op2 = wide ? uint16_t(bytes[i + 2]) | uint16_t(bytes[i + 3]) << 8 : 0;
                 code << "  case 0x" << std::hex << pc << "u:\n"
-                     << "    if (m->read(m->board, 0x" << pc << "u, 2) != 0x" << op << "u";
-                if (wide) code << " || m->read(m->board, 0x" << pc + 2 << "u, 2) != 0x" << op2 << "u";
+                     << "    if (m0_native_code(m, 0x" << pc << "u, 2) != 0x" << op << "u";
+                if (wide) code << " || m0_native_code(m, 0x" << pc + 2 << "u, 2) != 0x" << op2 << "u";
                 code << ") break;\n";
                 if ((op & 0xf800u) == 0x2000u) { // MOVS Rd, #imm8
                     const unsigned imm = op & 255u, dst = (op >> 8) & 7u;
@@ -736,7 +736,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                     const unsigned dst = (op >> 8) & 7u;
                     const uint32_t address = ((pc + 4u) & ~3u) + ((op & 255u) << 2);
                     code << "    m->r[15] = 0x" << pc + 2 << "u; m->r[" << dst
-                         << "] = m->read(m->board, 0x" << address
+                         << "] = m0_native_code(m, 0x" << address
                          << "u, 4); m0_native_finish(m, 2); return 1;\n";
                 } else if ((op & 0xe000u) == 0x6000u || (op & 0xf000u) == 0x8000u) {
                     const unsigned dst = op & 7u, src = (op >> 3) & 7u;

@@ -26,6 +26,10 @@ struct M0Cpu {
     M0Read read;
     M0Write write;
     M0Event event;
+    /* The flash image, for the reads translated code makes at constant
+     * addresses (its opcode guard, its literals); code_size 0: ask the bus. */
+    const uint8_t *code;
+    uint32_t code_base, code_size;
 };
 
 void m0_cpu_reset(M0Cpu *cpu, void *board, M0Read read, M0Write write,
@@ -70,6 +74,16 @@ static inline int m0_native_cond(const M0Cpu *m, unsigned cc) {
     case 13: return m->z || m->n != m->v;
     default: return 0;
     }
+}
+static inline uint32_t m0_native_code(M0Cpu *m, uint32_t address, unsigned width) {
+    const uint32_t at = address - m->code_base;
+    if (at < m->code_size && m->code_size - at >= width) {
+        const uint8_t *p = m->code + at;
+        uint32_t value = p[0] | (uint32_t)p[1] << 8;
+        if (width == 4) value |= (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+        return value;
+    }
+    return m->read(m->board, address, width);
 }
 static inline void m0_native_finish(M0Cpu *m, uint32_t cycles) {
     m->cycles += cycles;
