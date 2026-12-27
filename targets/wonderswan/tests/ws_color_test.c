@@ -1,5 +1,6 @@
 #include "ws.h"
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(condition) do { if (!(condition)) abort(); } while (0)
 
@@ -151,4 +152,28 @@ int main(void)
     CHECK(ws_in(&ws, 2) == 0xfe);
     ws_video_clock(&ws, 512, NULL, NULL);
     CHECK(ws_in(&ws, 2) == 0);
+
+    // Sprite priority and wrap (Sacred Tech Scroll, Sprites).
+    CHECK(ws_boot_model(&ws, cart, true, NULL));
+    ws_out(&ws, 0x60, 0x80);
+    ws_out(&ws, 0, 6);    // Screen 2 and sprites.
+    ws_out(&ws, 7, 0x30); // Screen 2 map at 0x1800.
+    ws_write(&ws, 0x1800, 1);
+    ws_write(&ws, 0x2010, 0xff); // Tile 1, row 0: colour 1.
+    ws_write(&ws, 0xfe02, 0x11);
+    ws_write(&ws, 0xfe00 + (9 * 16 + 1) * 2, 0x22);
+    ws_write(&ws, 0xfe00 + (10 * 16 + 1) * 2, 0x33);
+    ws_out(&ws, 6, 2);
+    memset(ws.sprites, 0xf0, sizeof ws.sprites);                   // All below the line.
+    memcpy(ws.sprites, (uint8_t[]){1, 0x02, 0, 0, 1, 0x24, 0, 0}, 8); // 0 under Screen 2, 1 above it.
+    ws_render_line_rgb(&ws, 0, pixels);
+    CHECK(pixels[0] == 0x033);
+    ws_out(&ws, 5, 127); // Sprite 127, then sprite 0.
+    memcpy(ws.sprites + 127 * 4, (uint8_t[]){1, 0x22, 0, 16}, 4);
+    ws_render_line_rgb(&ws, 0, pixels);
+    CHECK(pixels[16] == 0x022 && pixels[0] == 0x011);
+
+    // The cartridge RAM bank resets to the last one.
+    CHECK(ws_boot(&ws, cart));
+    CHECK(ws_in(&ws, 0xc1) == 0xff);
 }

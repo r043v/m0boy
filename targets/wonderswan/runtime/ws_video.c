@@ -154,8 +154,10 @@ static void draw_sprites(const Ws *ws, unsigned vm, unsigned line, Pixel pixels[
     unsigned visible = 0;
     bool within_y = line >= io[0x0d] && line <= io[0x0f];
 
-    for (; count && index < 128 && visible < 32; --count, ++index) {
-        const uint8_t *entry = table + index * 4;
+    if (count > 128)
+        count = 128;
+    for (; count && visible < 32; --count, ++index) {
+        const uint8_t *entry = table + (index & 127) * 4;   /* sprite 0 follows 127 */
         unsigned row = (line - entry[2]) & 255;
         if (row >= 8)
             continue;
@@ -181,10 +183,11 @@ static void draw_sprites(const Ws *ws, unsigned vm, unsigned line, Pixel pixels[
             unsigned color = (half[col >> 2] >> ((col & 3) * 8)) & 15;
             if (!color && clear)
                 continue;
-            // The first opaque sprite wins even when Screen 2 hides it.
-            if ((attr & 0x2000) || !(pixels[x] & SCREEN2_PIXEL))
-                pixels[x] = palette_pixel(ws, vm, palette, color);
-            pixels[x] |= SPRITE_PIXEL;
+            // The first sprite both opaque and not hidden by Screen 2 wins: a
+            // hidden one leaves the dot to a later sprite above Screen 2.
+            if (!(attr & 0x2000) && (pixels[x] & SCREEN2_PIXEL))
+                continue;
+            pixels[x] = palette_pixel(ws, vm, palette, color) | (pixels[x] & SCREEN2_PIXEL) | SPRITE_PIXEL;
         }
     }
 }

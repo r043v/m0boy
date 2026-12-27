@@ -76,6 +76,7 @@ bool ws_boot_model(Ws *ws, WsRom rom, bool color, const uint8_t *bios)
     ws_map_bank(ws, 1, 0);
     ws_map_bank(ws, 2, last_bank);
     ws_map_bank(ws, 3, last_bank);
+    ws->sram_bank = ws->mapper_2003 ? 0x3ff : 0xff;
     return true;
 }
 

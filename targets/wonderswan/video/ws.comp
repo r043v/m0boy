@@ -76,8 +76,9 @@ void sprites(uint x, uint line, inout uint pixel)
     uint left = port(6u);
     uint visible = 0u;
     const bool within_y = line >= port(0xdu) && line <= port(0xfu);
-    for (; left != 0u && index < 128u && visible < 32u; --left, ++index) {
-        const uint entry = memory[(SPRITES >> 2) + index];   // attribute, y, x
+    left = min(left, 128u);
+    for (; left != 0u && visible < 32u; --left, ++index) {
+        const uint entry = memory[(SPRITES >> 2) + (index & 127u)];   // attribute, y, x
         const uint row = (line - ((entry >> 16) & 255u)) & 255u;
         if (row >= 8u) continue;
         ++visible;
@@ -91,9 +92,9 @@ void sprites(uint x, uint line, inout uint pixel)
         const uint palette = 8u + ((attr >> 9) & 7u);
         const uint colour = tile_pixel(attr, row, col, true);
         if (clear(colour, palette)) continue;
-        // the first opaque sprite wins even when screen 2 hides it
-        if ((attr & 0x2000u) != 0u || (pixel & SCREEN2) == 0u) pixel = palette_pixel(palette, colour);
-        pixel |= SPRITE;
+        // the first sprite opaque and not hidden by screen 2 wins
+        if ((attr & 0x2000u) == 0u && (pixel & SCREEN2) != 0u) continue;
+        pixel = palette_pixel(palette, colour) | (pixel & SCREEN2) | SPRITE;
         return;
     }
 }
