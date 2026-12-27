@@ -62,6 +62,12 @@ void huc6280_reset(huc6280_t *cpu);
  * that spends it, as the budget goes negative) */
 void huc6280_run(huc6280_t *cpu, uint32_t until);
 /* rebuild rbase/wbase from mpr[] (after TAM, or the reset) */
+/* the ROM page (8 KiB) MPR value `v` shows: a 384 KiB HuCard has 256 KiB at
+ * $00-$3F (twice) and its 128 KiB tail at $40-$7F, any other card is linear.
+ * The caller checks the page against the card's size. */
+static inline unsigned huc6280_rom_page(uint32_t rom_bytes, unsigned v) {
+    return rom_bytes == 0x60000u && v < 0x80u ? (v < 0x40u ? v & 0x1Fu : 0x20u + (v & 0x0Fu)) : v;
+}
 void huc6280_map(huc6280_t *cpu);
 
 /* pce.c's bus: the hardware page and the unmapped windows */

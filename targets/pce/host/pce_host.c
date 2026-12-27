@@ -316,7 +316,7 @@ int main(int argc, char **argv) {
             for (unsigned i = 0; i < pc_ctx_n[pc]; i++) {
                 const uint64_t ctx = pc_ctx[pc][i];
                 const unsigned page = (unsigned)(ctx >> (8 * (pc >> 13))) & 0xffu;
-                const uint32_t rom = page * 0x2000u + (pc & 0x1fffu);
+                const uint32_t rom = huc6280_rom_page(rom_bytes, page) * 0x2000u + (pc & 0x1fffu);
                 if (rom >= rom_bytes) continue;
                 fprintf(out, "%02x %04x %x %u @%04x ~%016llx\n",
                         (unsigned)((rom >> 14) & 0xffu), (unsigned)(rom & 0x3fffu),

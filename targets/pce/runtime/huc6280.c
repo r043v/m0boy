@@ -34,7 +34,8 @@ static void pce_cov_report(const huc6280_t *cpu, uint16_t pc, int entry) {
      * where the instruction is (HuCard pages are below $80) */
     const unsigned page = cpu->mpr[pc >> 13];
     if (page >= 0x80u) return;
-    const unsigned long rom = (unsigned long)page * 0x2000u + (pc & 0x1FFFu);
+    const unsigned long rom =
+        (unsigned long)huc6280_rom_page(cpu->rom_bytes, page) * 0x2000u + (pc & 0x1FFFu);
 #else
     const uint8_t *b = cpu->rbase[pc >> 13];
     if (!b || b < cpu->rom || b >= cpu->rom + cpu->rom_bytes) return;
@@ -216,12 +217,9 @@ void huc6280_map(huc6280_t *cpu) {
     cpu->mpr_key = key;
     for (unsigned i = 0; i < 8; i++) {
         const uint8_t v = cpu->mpr[i];
-        /* 384 KiB HuCards: 256 KiB at $00-$3F (twice), the 128 KiB tail at $40-$7F */
-        if (pages == 0x30 && v < 0x80) {
-            cpu->rbase[i] = cpu->rom + (v < 0x40 ? v & 0x1Fu : 0x20u + (v & 0x0Fu)) * 0x2000u;
-            cpu->wbase[i] = 0;
-        } else if (v < pages) {
-            cpu->rbase[i] = cpu->rom + (uint32_t)v * 0x2000u;
+        const unsigned page = huc6280_rom_page(cpu->rom_bytes, v);
+        if (page < pages) {
+            cpu->rbase[i] = cpu->rom + (uint32_t)page * 0x2000u;
             cpu->wbase[i] = 0;
         } else if (v >= 0xF8 && v <= 0xFB) { /* the WRAM mirrors on four pages */
             cpu->rbase[i] = cpu->wram;

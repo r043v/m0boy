@@ -155,11 +155,19 @@ private:
     }
 
     unsigned pages() const { return unsigned((rom_.size() + 0x1FFFu) / 0x2000u); }
+    /* the ROM page MPR value `v` shows, as huc6280_map decodes it: a 384 KiB
+     * HuCard has 256 KiB at $00-$3F (twice) and its 128 KiB tail at $40-$7F */
+    std::optional<unsigned> rom_page(unsigned v) const {
+        if (pages() == 0x30u && v < 0x80u) return v < 0x40u ? v & 0x1Fu : 0x20u + (v & 0x0Fu);
+        if (v < pages()) return v;
+        return std::nullopt;
+    }
     /* the byte at `at` under `ctx`, only where the window is cartridge ROM */
     std::optional<uint8_t> ctx_byte(uint64_t ctx, uint16_t at) const {
-        const unsigned v = unsigned((ctx >> (8 * (at >> 13))) & 0xFFu);
-        const uint32_t off = uint32_t(v) * 0x2000u + (at & 0x1FFFu);
-        if (v >= pages() || off >= rom_.size()) return std::nullopt;
+        const auto page = rom_page(unsigned((ctx >> (8 * (at >> 13))) & 0xFFu));
+        if (!page) return std::nullopt;
+        const uint32_t off = uint32_t(*page) * 0x2000u + (at & 0x1FFFu);
+        if (off >= rom_.size()) return std::nullopt;
         return rom_[off];
     }
     /* the window of `at` under `ctx`: 0 ROM, 1 WRAM ($F8-$FB above the ROM's
@@ -167,7 +175,7 @@ private:
     enum class Win { rom, wram, bus };
     Win win(uint64_t ctx, uint16_t at) const {
         const unsigned v = unsigned((ctx >> (8 * (at >> 13))) & 0xFFu);
-        if (v < pages()) return Win::rom;
+        if (rom_page(v)) return Win::rom;
         if (v >= 0xF8u && v <= 0xFBu) return Win::wram;
         return Win::bus;
     }
@@ -732,7 +740,7 @@ bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_z
         if (op == Op::jmp && m == Mode::ind) {
             o << "    { const uint16_t ptr_ = " << hex(in.o[0] | (in.o[1] << 8)) << "; "
               << "const unsigned lo_ = PCE_RD(ptr_); "
-              << "const unsigned hi_ = PCE_RD((uint16_t)((ptr_ & 0xFF00u) | ((ptr_ + 1u) & 0xFFu))); "
+              << "const unsigned hi_ = PCE_RD((uint16_t)(ptr_ + 1u)); "
               << "pc_ = (uint16_t)(lo_ | hi_ << 8); }" << t_clear;
             if (!opt_.port) o << " budget -= 7;";
             o << " goto out;\n";

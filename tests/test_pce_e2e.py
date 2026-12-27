@@ -639,10 +639,64 @@ def recompiler(work):
     return reference
 
 
+def large_card():
+    """A 384 KiB HuCard whose boot makes two things the generated code must
+    read as huc6280_map and the interpreter do: banks $20-$2F mirror the first
+    256 KiB and $40-$7F show the 128 KiB tail, and JMP (abs) takes the high
+    byte of its pointer from the next page."""
+    rom = bytearray(b"\xFF" * 0x60000)
+    boot = bytes([
+        0x78, 0xD4, 0xD8, 0xA2, 0xFF, 0x9A,        # SEI CSH CLD LDX #$FF TXS
+        0xA9, 0xFF, 0x53, 0x01,                    # MPR0 = I/O
+        0xA9, 0xF8, 0x53, 0x02,                    # MPR1 = WRAM
+        0xA9, 0x21, 0x53, 0x04,                    # MPR2 = $21: page 1
+        0x20, 0x00, 0x40,                          # JSR $4000
+        0xA9, 0x41, 0x53, 0x04,                    # MPR2 = $41: page $21
+        0x20, 0x10, 0x40,                          # JSR $4010
+        0x6C, 0xFF, 0xE2,                          # JMP ($E2FF)
+    ])
+    rom[0:len(boot)] = boot
+    rom[0x2FF] = 0x00                              # pointer low
+    rom[0x300] = 0xE4                              # pointer high: $E400
+    rom[0x200] = 0xE5                              # a page-wrapped read: $E500
+    for at, mark in ((0x400, 0x0C), (0x500, 0x0D)):
+        # LDA #mark; STA $2102; BRA *
+        rom[at:at + 7] = bytes([0xA9, mark, 0x8D, 0x02, 0x21, 0x80, 0xFE])
+
+    def routine(at, mark, to):                     # LDA #mark; STA to; RTS
+        rom[at:at + 6] = bytes([0xA9, mark, 0x8D, to & 0xFF, to >> 8, 0x60])
+
+    routine(0x2000, 0x11, 0x2100)                  # page 1, as bank $21 shows
+    routine(0x42000, 0x22, 0x2100)                 # what a linear bank $21 reads
+    routine(0x42010, 0x33, 0x2101)                 # the tail, as bank $41 shows
+    rom[0x0600] = 0x40                             # RTI for the other vectors
+    for vector in (0x1FF6, 0x1FF8, 0x1FFA, 0x1FFC):
+        rom[vector:vector + 2] = bytes([0x00, 0xE6])
+    rom[0x1FFE:0x2000] = bytes([0x00, 0xE0])
+    return bytes(rom)
+
+
+def mapping(work):
+    rom = work / "large.pce"
+    rom.write_bytes(large_card())
+    frames = ("--frames", "4", "--state-hash")
+    interp = project(rom, work / "large_interp", "--nes-interp")
+    reference = run(interp, *frames)
+    # the translator compiles what the profile names, under its MPR context
+    coverage = work / "large.cov"
+    run(interp, "--frames", "4", "--coverage", coverage)
+    host = project(rom, work / "large_native", "--meta-precise", "--coverage", coverage)
+    native = run(host, *frames)
+    assert native == reference, f"384 KiB card:\n{native}\ninterpreter:\n{reference}"
+    code = "".join(f.read_text() for f in (work / "large_native" / "src").glob("pce_gen*.c"))
+    assert "0x2101" in code.lower(), "the tail bank $41 is not translated"
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="pce_e2e_"))
     h = picture(work)
     r = recompiler(work)
+    mapping(work)
     print("ok: PC Engine e2e (picture stable", h + "; recompiled precise = interpreter",
           r + ", static and profiled)")
 
