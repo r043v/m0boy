@@ -191,3 +191,35 @@ opcodes `0f` (`dos_x86_test.c:18-20`, `:190-198`, `:219-226` ; `dos_x86.c:803-93
 6. **Boucle de couverture et mesure** : `M0_COVERAGE=1` signale les têtes interprétées au
    format deepeel ; recompiler avec la couverture cumulée et revérifier les hashes. Ne
    chiffrer les gains qu'ensuite (observations `perf`, jamais des mesures matérielles).
+   **Fait (27 décembre 2026)** : dans `dos_gen_host.c`, `M0_COVERAGE=FICHIER` (ou `=1` →
+   `<hôte>.partial.cov`) écrit l'en-tête `# deepeel dos coverage v1…` puis une ligne
+   `bank offset flags hits run` (`flags=21`, 5 colonnes) par tête interprétée, suivie de
+   `# rom OFFSET` ; la forme linéaire du noyau générique est respectée (`bank = offset
+   >> 14`, `offset` = index physique complet). `tests/test_dos_e2e.py` exécute le hôte
+   natif sans profil avec `M0_COVERAGE`, relit le fichier, régénère avec `--coverage` et
+   compare empreintes et RAM : identiques, 11 lignes de repli / 39 instructions
+   traduites sur la fixture de 100 itérations.
+   Mesure `perf stat -e instructions:u` sur la fixture `tests/dos_fixture.py` avec
+   `loop_count=1000000` (6 000 050 pas invités, arrêt `INT 21h`, mêmes `run_hash`,
+   `state_hash`, `audio_hash` pour les trois hôtes) :
+   - hôte généré `--interp` (oracle) : 2 093 926 639 instructions, soit 349,0 par pas ;
+   - `dos_host` (interpréteur existant, boucle optimisée) : 1 845 733 001, soit 307,6 ;
+   - hôte natif à régions (couverture deepeel) : 510 548 992, soit 85,1 par pas
+     (**−75,6 %** contre l'oracle généré, **−72,3 %** contre `dos_host`).
+   Ce sont des observations de l'outil sur cette machine, pas une mesure matérielle.
+
+### Limites restantes
+
+- Seules les images LE/DPMI plates sont recompilées ; MZ/COM réels restent à l'hôte
+  interprété de deepeel.
+- Le sous-ensemble traduit laisse à l'interpréteur `66/67`, `rep`/chaînes, `int`, ports,
+  x87, transferts indirects/lointains, `mul/div`, décalages et `loop/jcxz`.
+- Les attentes reconnues par `dos_x86_run` ne sont pas encore sautées par les régions
+  générées ; le budget de pas d'une région est exact, mais le repli interpréteur est
+  appelé instruction par instruction.
+- Les segments non plats ou un `CS.base` non nul repassent à l'interpréteur ; les accès
+  mémoire gardent néanmoins le contrôle des limites de segment du modèle plat.
+- Question ouverte : le coût par pas natif (85 instructions hôte) reste dominé par les
+  contrôles de segment/registres locaux et l'écriture mémoire générée ; une passe de
+  budgets d'évènements et de boucles d'attente devra être comparée avant toute
+  affirmation de portage natif complet.

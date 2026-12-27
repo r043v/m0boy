@@ -17,7 +17,9 @@ from dos_fixture import fixture_with_starts  # noqa: E402
 
 
 def run(*args, **kw):
-    result = subprocess.run([str(a) for a in args], text=True, capture_output=True, **kw)
+    kw.setdefault('text', True)
+    kw.setdefault('capture_output', True)
+    result = subprocess.run([str(a) for a in args], **kw)
     if result.returncode:
         raise RuntimeError(' '.join(map(str, args)) + '\n' + result.stdout + result.stderr)
     return result.stdout
@@ -104,8 +106,27 @@ def main():
     plain_host = build_host(plain_project, root / 'plain_build')
     out_p = run(plain_host, '--steps', 100000)
     assert summary(out_p) == si, (out_p, out_i)
+
+    # coverage loop: a native run reports the interpreter's fallback heads in
+    # deepeel v1 format; regenerating with that file keeps the fingerprints
+    rep = root / 'report.cov'
+    out_cov = run(plain_host, '--steps', 100000, env=dict(os.environ, M0_COVERAGE=str(rep)))
+    assert summary(out_cov) == si, (out_cov, out_i)
+    text = rep.read_text()
+    assert text.splitlines()[0].startswith('# deepeel dos coverage v1'), text[:200]
+    lines = [l for l in text.splitlines() if l and not l.startswith('#')]
+    assert lines and all(len(l.split()) == 5 for l in lines), lines[:5]
+    assert any(l.startswith('# rom ') for l in text.splitlines())
+    regen = root / 'regen'
+    report_regen = run(cli, '--system', 'dos', program, '--target', 'desktop',
+                       '--coverage', rep, '--output-prefix', 'dosfix', '-o', regen)
+    assert int(re.search(r'instructions:\s+(\d+) translated', report_regen).group(1)) > 20, report_regen
+    regen_host = build_host(regen, root / 'regen_build')
+    out_r = run(regen_host, '--steps', 100000, '--ram-dump', root / 'r.ram')
+    assert summary(out_r) == si, (out_r, out_i)
+    assert (root / 'r.ram').read_bytes() == (root / 'i.ram').read_bytes()
     print('dos e2e ok: ' + ' '.join(si) +
-          f' translated={m.group(1)}')
+          f' translated={m.group(1)} coverage_lines={len(lines)}')
 
 
 if __name__ == '__main__':
