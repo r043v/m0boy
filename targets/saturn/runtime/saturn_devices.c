@@ -66,8 +66,8 @@ static void vdp2reg_set(Saturn *s, unsigned index, uint8_t value)
 }
 
 /* HCNT (+$08), VCNT (+$0A) and the HBLANK, odd field and PAL bits of TVSTAT at `phase` of the frame: a dot lasts four
- * cycles, HBLANK is set once the visible dots of the line are drawn (320 or 352).  The odd field bit stays set outside
- * interlace (the Mednafen oracle: toggled by the interlace modes only, not modelled; the 240p test suite polls it). */
+ * cycles, HBLANK is set once the visible dots of the line are drawn (320 or 352).  The odd field bit is set outside
+ * interlace; in the interlace modes (TVMD bits 7-6) it alternates with the field (ST-058 2.5). */
 static void beam_write(Saturn *s, uint32_t line, uint32_t pos)
 {
     const uint32_t dot = pos >> 2;
@@ -75,9 +75,10 @@ static void beam_write(Saturn *s, uint32_t line, uint32_t pos)
     vdp2reg_set(s, 0x0b, (uint8_t)line);
     vdp2reg_set(s, 0x08, (uint8_t)(dot >> 8));
     vdp2reg_set(s, 0x09, (uint8_t)dot);
-    const uint8_t tv = (uint8_t)((s->state.vdp2_regs[5] & ~1u) | (unsigned)saturn_is_pal(s));   // bit 0 = PAL
+    const unsigned odd = (s->state.vdp2_regs[1] & 0x80u) ? (unsigned)(~s->state.frame & 1u) : 1u;
+    const uint8_t tv = (uint8_t)((s->state.vdp2_regs[5] & ~3u) | odd << 1 | (unsigned)saturn_is_pal(s));   // bit 1 = ODD, 0 = PAL
     const uint32_t active_dots = (s->state.vdp2_regs[1] & 1u) ? 352u : 320u;
-    vdp2reg_set(s, 5, dot >= active_dots ? (tv | 6u) : ((tv & ~4u) | 2u));
+    vdp2reg_set(s, 5, dot >= active_dots ? (tv | 4u) : (tv & ~4u));
 }
 
 #ifdef SATURN_PORT
