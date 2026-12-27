@@ -482,7 +482,7 @@ void ng68k_bus_write(M68kMachine *cpu, uint32_t a, unsigned n, uint32_t value)
         domain = NG_PALETTE;
         off = (a & 0x1fff) | ((s->sys & 0x80) ? 0x2000 : 0);
         uint16_t *p = &s->palette[off >> 13][(off & 0x1fff) >> 1];
-        *p = n == 2 ? value : (a & 1) ? (*p & 0xff00) | byte : (*p & 0xff) | (byte << 8);
+        *p = (uint16_t)(n == 2 ? value : byte * 0x101); /* one write enable for both halves */
 #ifdef NG_VIDEO_CAPTURE
         { const unsigned po = (((off >> 13) * 0x1000 + ((off & 0x1fff) >> 1)) * 2) & 0x3fff;
           ng_pal_dirty[po >> 8] = 1; }
@@ -670,11 +670,25 @@ static void sound_write(void *user, uint16_t a, uint8_t v)
     emit(m, NG_WRITE, NG_SOUND, a >= 0xf800 ? NG_ZRAM : NG_NONE, a, a & 0x7ff, 1, v);
 }
 
+/* The sound board decodes address bits 2-3 of a port only (Z80 port map):
+ * commands at 00, the YM2610 at 04-07, banks or NMI enable at 08-0B, the reply
+ * at 0C, and the mirrors of all of them (some drivers use C0).  The NMI switch
+ * also looks at bit 4. */
+static unsigned sound_port(uint16_t a)
+{
+    switch (a & 0x0c) {
+    case 0x00: return 0;
+    case 0x04: return 4 + (a & 3);
+    case 0x08: return 8 + (a & 3);
+    default: return 0x0c;
+    }
+}
+
 static uint8_t sound_in(void *user, uint16_t a)
 {
     NgMachine *m = user;
     NgState *s = &m->state;
-    unsigned port = a & 0xff;
+    unsigned port = sound_port(a);
     unsigned v = 0xff;
     if (port == 0) {
         v = s->sound_command;
@@ -714,7 +728,8 @@ static void sound_out(void *user, uint16_t a, uint8_t v)
 {
     NgMachine *m = user;
     NgState *s = &m->state;
-    unsigned port = a & 0xff;
+    unsigned port = sound_port(a);
+    if (port >= 8 && port < 0x0c) port = a & 0x10 ? 0x18 : 8;
     switch (port) {
     case 0: s->sound_pending = s->sound_command = 0; break;
     case 4: case 6:
