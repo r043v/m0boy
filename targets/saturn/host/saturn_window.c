@@ -266,7 +266,9 @@ static int present(Player *p, const char *title)
 #endif
     if (!p->window && !open_software(p, title)) return 0;
     unsigned w = 320, h = 224;
+    saturn_display_begin((Saturn *)p->saturn);   // the picture as it stood at VBlank-in, like the Vulkan composition
     saturn_render(p->saturn, p->pixels, &w, &h);
+    saturn_display_end((Saturn *)p->saturn);
     const SDL_Rect source = { 0, 0, (int)w, (int)h };
     SDL_UpdateTexture(p->texture, &source, p->pixels, w * sizeof *p->pixels);
     SDL_RenderClear(p->renderer);
