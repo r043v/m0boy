@@ -47,32 +47,45 @@ uint argb(uint idx)
     return 0xff000000u | (r << 16) | (g << 8) | b;
 }
 
+// interlace mode 2: cells of 8x16 (64 bytes), the doubled line of the field
+bool im2() { return (reg(12) & 6u) == 6u; }
+uint cell_shift() { return im2() ? 4u : 3u; }
+uint doubled(uint y) { return im2() ? 2u * y + ((regs[line_at + 12u] >> 8) & 1u) : y; }
+// the address of pixel row `py` of the pattern of name table entry `e`
+uint row_address(uint e, uint py)
+{
+    const uint ch = cell_shift();
+    const uint chmask = (1u << ch) - 1u;
+    const uint row = (e & 0x1000u) != 0u ? chmask - (py & chmask) : (py & chmask);
+    return ((e & (im2() ? 0x3ffu : 0x7ffu)) << (ch + 2u)) | (row << 2);
+}
+
 uint pattern_pixel(uint tile, uint x, uint y)
 {
-    const uint a = (((tile & 0x7ffu) * 32u + y * 4u + (x >> 1u)) & 0xffffu);
+    const uint a = ((tile * 32u + y * 4u + (x >> 1u)) & 0xffffu);
     const uint b = vbyte(a);
     return (x & 1u) != 0u ? (b & 15u) : (b >> 4);
 }
 
-void plane_pixel(uint p, uint x, uint y, out uint idx, out uint pri)
+void plane_pixel(uint p, uint x, uint y, uint ahead, out uint idx, out uint pri)
 {
     const uint hbase = (reg(13) & 0x3fu) << 10;
     const uint scroll_mode = reg(11) & 3u;
-    const uint hrow = scroll_mode == 3u ? y : scroll_mode == 2u ? (y & ~7u) : 0u;
+    const uint hrow = scroll_mode == 3u ? y : scroll_mode == 2u ? (y & ~7u) : scroll_mode == 1u ? (y & 7u) : 0u;
     const uint wcode = reg(16) & 3u, hcode = (reg(16) >> 4) & 3u;
-    const uint pw = wcode == 3u ? 128u : wcode == 1u ? 64u : 32u;
+    const uint pw = wcode == 3u ? 128u : wcode == 1u ? 64u : wcode == 2u ? 0u : 32u;
     const uint height = hcode == 3u ? 128u : hcode == 1u ? 64u : 32u;
     const uint base = p != 0u ? ((reg(4) & 7u) << 13) : ((reg(2) & 0x38u) << 10);
-    const uint mask_x = pw * 8u - 1u, mask_y = height * 8u - 1u;
+    const uint ch = cell_shift();
+    const uint mask_x = (pw != 0u ? pw : 32u) * 8u - 1u, mask_y = (height << ch) - 1u;
     const uint hw = vram_word(hbase + hrow * 4u + p * 2u);
     const int hs = int(hw) - ((hw & 0x8000u) != 0u ? 0x10000 : 0);
     const int vs = (reg(11) & 4u) != 0u ? vs_word((x >> 4) * 4u + p * 2u) : vs_word(p * 2u);
-    const uint px = uint(int(x) - hs) & mask_x;
-    const uint py = uint(int(y) + vs) & mask_y;
-    const uint e = vram_word(base + ((((py >> 3) * pw + (px >> 3)) << 1) & 0xffffu));
-    const uint row = (e & 0x1000u) != 0u ? 7u - (py & 7u) : (py & 7u);
+    const uint px = uint(int(x) - hs + int(ahead)) & mask_x;
+    const uint py = uint(int(doubled(y)) + vs) & mask_y;
+    const uint e = vram_word(base + ((((py >> ch) * pw + (px >> 3)) << 1) & 0xffffu));
     const uint col = (e & 0x0800u) != 0u ? 7u - (px & 7u) : (px & 7u);
-    const uint b = vbyte((((e & 0x7ffu) << 5) | (row << 2) | (col >> 1)) & 0xffffu);
+    const uint b = vbyte((row_address(e, py) | (col >> 1)) & 0xffffu);
     const uint nib = (col & 1u) != 0u ? (b & 15u) : (b >> 4);
     idx = nib != 0u ? (((e >> 9) & 0x30u) | nib) : 0u;
     pri = (e >> 15) & 1u;
@@ -83,10 +96,10 @@ uint window_pixel(uint x, uint y, out uint pri)
     const uint wbase = (reg(3) & ((reg(12) & 1u) != 0u ? 0x3cu : 0x3eu)) << 10;
     const uint wcells = (reg(12) & 1u) != 0u ? 64u : 32u;
     const uint x0 = x & ~7u;
-    const uint e = vram_word(wbase + ((((y >> 3) * wcells + (x0 >> 3)) << 1) & 0xffffu));
-    const uint row = (e & 0x1000u) != 0u ? 7u - (y & 7u) : (y & 7u);
+    const uint vline = doubled(y);
+    const uint e = vram_word(wbase + ((((vline >> cell_shift()) * wcells + (x0 >> 3)) << 1) & 0xffffu));
     const uint col = (e & 0x0800u) != 0u ? 7u - (x & 7u) : (x & 7u);
-    const uint b = vbyte((((e & 0x7ffu) << 5) | (row << 2) | (col >> 1)) & 0xffffu);
+    const uint b = vbyte((row_address(e, vline) | (col >> 1)) & 0xffffu);
     const uint nib = (col & 1u) != 0u ? (b & 15u) : (b >> 4);
     pri = (e >> 15) & 1u;
     return nib != 0u ? (((e >> 9) & 0x30u) | nib) : 0u;
@@ -103,13 +116,14 @@ bool sprite_pixel(uint x, uint y, uint width, out uint sidx, out uint spri)
     bool masked = false, shown = false;
     for (uint i = 0u; i < max_sprites; ++i) {
         const uint a = base + link * 8u;
-        const uint sy = vram_word(a) & 0x1ffu;
+        const uint sy = vram_word(a) & (im2() ? 0x3ffu : 0x1ffu);
         const uint shape = vram_word(a + 2u);
         const uint tile = vram_word(a + 4u);
         const uint sxpos = vram_word(a + 6u) & 0x1ffu;
         const uint w = (((shape >> 10) & 3u) + 1u) * 8u;
-        const uint h = (((shape >> 8) & 3u) + 1u) * 8u;
-        const int dy = int(y) - int(sy) + 128;
+        const uint ch = cell_shift();
+        const uint h = (((shape >> 8) & 3u) + 1u) << ch;
+        const int dy = int(doubled(y)) - int(sy) + (im2() ? 256 : 128);
         if (dy >= 0 && uint(dy) < h) {
             found++;
             if (found > line_sprites) break;
@@ -123,8 +137,9 @@ bool sprite_pixel(uint x, uint y, uint width, out uint sidx, out uint spri)
                     const uint dx = uint(dx_target);
                     const uint col = (tile & 0x0800u) != 0u ? w - 1u - dx : dx;
                     const uint row = (tile & 0x1000u) != 0u ? h - 1u - uint(dy) : uint(dy);
-                    const uint pattern = (tile & 0x7ffu) + (col >> 3) * (h >> 3) + (row >> 3);
-                    const uint nib = pattern_pixel(pattern, col & 7u, row & 7u);
+                    const uint namemask = im2() ? 0x3ffu : 0x7ffu;
+                    const uint pattern = ((tile & namemask) + (col >> 3) * (h >> ch) + (row >> ch)) & namemask;
+                    const uint nib = pattern_pixel(pattern << (ch - 3u), col & 7u, row & ((1u << ch) - 1u));
                     if (nib != 0u) {
                         sidx = ((tile >> 9) & 0x30u) | nib;
                         spri = (tile >> 15) & 1u;
@@ -141,6 +156,32 @@ bool sprite_pixel(uint x, uint y, uint width, out uint sidx, out uint spri)
     return false;
 }
 
+// shadow/highlight, as sh_pixel of md_full_video.c: the index with the intensity in bits 6-7
+uint sh_pixel(uint a, uint ap, uint b, uint bp, uint s, uint sp, uint backdrop)
+{
+    const uint lit = ap | bp;
+    uint under = backdrop;
+    if (b != 0u && bp == 0u) under = b;
+    if (a != 0u && ap == 0u) under = a;
+    if (b != 0u && bp != 0u) under = b;
+    if (a != 0u && ap != 0u) under = a;
+    if (s != 0u && (sp != 0u || (!(a != 0u && ap != 0u) && !(b != 0u && bp != 0u)))) {
+        if (s == 0x3eu) return under | (lit != 0u ? 0x80u : 0u);
+        if (s == 0x3fu) return under | 0x40u;
+        return s | ((sp != 0u || lit != 0u || (s & 15u) == 14u) ? 0u : 0x40u);
+    }
+    return under | (lit != 0u ? 0u : 0x40u);
+}
+
+uint shaded(uint idx)
+{
+    uint c = argb(idx & 63u);
+    const uint shade = idx >> 6;
+    if (shade == 0u) return c;
+    c = (c >> 1) & 0x7f7f7fu;
+    return 0xff000000u | c | (shade == 2u ? 0x808080u : 0u);
+}
+
 void main()
 {
     const uint x = gl_GlobalInvocationID.x;
@@ -154,18 +195,27 @@ void main()
         return;
     }
     uint b = 0u, bpri = 0u, a = 0u, apri = 0u;
-    plane_pixel(1u, x, y, b, bpri);
+    plane_pixel(1u, x, y, 0u, b, bpri);
     const uint hreg = reg(17), vreg = reg(18);
     const uint hx = (hreg & 0x1fu) * 16u, vy = (vreg & 0x1fu) * 8u;
     const bool window_line = (vreg & 0x80u) != 0u ? y >= vy : y < vy;
     const uint x0 = x & ~7u;
     if (window_line || ((hreg & 0x80u) != 0u ? x0 >= hx : x0 < hx))
         a = window_pixel(x, y, apri);
-    else
-        plane_pixel(0u, x, y, a, apri);
+    else {
+        // the column of A after a left window takes its names 16 pixels on, when A is scrolled off 16
+        const uint hrow = (reg(11) & 3u) == 3u ? y : (reg(11) & 3u) == 2u ? (y & ~7u) : (reg(11) & 3u) == 1u ? (y & 7u) : 0u;
+        const uint hs = vram_word(((reg(13) & 0x3fu) << 10) + hrow * 4u);
+        const bool bug = (hreg & 0x80u) == 0u && hx != 0u && (hs & 15u) != 0u && x0 >= hx && x0 < hx + 16u;
+        plane_pixel(0u, x, y, bug ? 16u : 0u, a, apri);
+    }
     uint s = 0u, spri = 0u;
     const bool have_s = sprite_pixel(x, y, bottom, s, spri);
     if (!have_s) s = 0u;
+    if ((reg(12) & 8u) != 0u) {
+        picture[y * width + x] = shaded(sh_pixel(a, apri, b, bpri, s, spri, backdrop));
+        return;
+    }
     uint idx = backdrop;
     if (b != 0u && bpri == 0u) idx = b;
     if (a != 0u && apri == 0u) idx = a;

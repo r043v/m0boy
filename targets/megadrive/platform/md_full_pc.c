@@ -14,7 +14,8 @@ static M0VCapture md_capture;
 static int md_gpu_on, md_gpu_last;
 #endif
 
-enum { W = 320, H = 224 };
+enum { W = 320 };
+static unsigned H = 224; /* 240 on a PAL console, where the game may select V30 */
 typedef struct { unsigned frame, mask; } Event;
 static int read_events(const char *path, Event **out, size_t *count) {
     FILE *f = fopen(path, "r");
@@ -199,10 +200,11 @@ int main(int argc, char **argv) {
     if (!md_rom_load(rom_arg)) { free(events); return 2; }
 #endif
     MdFull *m = calloc(1, sizeof *m);
-    uint32_t *pixels = calloc(W * H, sizeof *pixels);
+    uint32_t *pixels = calloc(W * 240u, sizeof *pixels);
     if (!m || !pixels) { free(m); free(pixels); free(events); return 1; }
     g_machine = m;
     md_full_reset(m);
+    if (m->mul_fixed & MD_PAL) { m->mul_fixed |= MD_SCREEN_240; H = 240; }
     char save_name[1024];
     if (save_arg) snprintf(save_name, sizeof save_name, "%s", save_arg);
     else default_save_name(save_name, sizeof save_name);
@@ -239,7 +241,7 @@ int main(int argc, char **argv) {
         if (!limit && !(audio_device = pc_audio_open(44100))) fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
     }
 #ifdef M0BOY_PC_VULKAN
-    if (!xh.total && pc.vk && md_capture_init(&md_capture) &&
+    if (!xh.total && pc.vk && md_capture_init(&md_capture, H) &&
         m0_vk_compositor(pc.vk, md_vdp_spirv, sizeof md_vdp_spirv, W, H, MD_CAPTURE_MEMORY,
                          MD_CAPTURE_REG_WORDS)) {
         md_capture_attach(&md_capture);
@@ -260,7 +262,7 @@ int main(int argc, char **argv) {
             if (!record_file) { perror(record_path); return 1; }
         }
     }
-    pc.nominal_hz = 7670454.0 / (488.0 * 262.0); /* NTSC */
+    pc.nominal_hz = m->mul_fixed & MD_PAL ? 53203424.0 / (3420.0 * 313.0) : 53693175.0 / (3420.0 * 262.0);
     unsigned sram_flushed = 0;
     int okay = 1;
     if (xh.total) {

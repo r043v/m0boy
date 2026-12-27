@@ -9,7 +9,8 @@ uint32_t md_rom_size;
 /* what a recompiled build would supply */
 void md_full_step_native(MdFull *m) { md_full_step_interp(m); }
 
-enum { W = 320, H = 224, RATE = 44100 };
+enum { W = 320, H = 240, RATE = 44100 };
+extern M0Machine m0_machine_md;
 static MdFull *md;
 static uint8_t *image;
 static uint32_t pixels[W * H];
@@ -26,6 +27,9 @@ static int load(const uint8_t *rom, size_t size, const char **why) {
     md_rom = image;
     md_rom_size = (uint32_t)size;
     md_full_reset(md);
+    md->mul_fixed |= MD_SCREEN_240;
+    /* 50 Hz: 313 lines of 3420 master clocks at 53.203424 MHz */
+    m0_machine_md.frame_ns = md->mul_fixed & MD_PAL ? 20120133 : 16688155;
     return 1;
 }
 
@@ -40,7 +44,8 @@ static void run_frame(uint32_t buttons) {
     md_full_frame(md, 0); /* the interpreter: no recompiled code here */
 }
 
-static M0Picture picture(void) { return (M0Picture){pixels, W, H, W}; }
+/* 240 rows on a PAL console, where the game may select V30 */
+static M0Picture picture(void) { return (M0Picture){pixels, W, md->mul_fixed & MD_PAL ? 240u : 224u, W}; }
 
 static void audio(int16_t *out, unsigned frames) {
     const unsigned got = md_full_audio_read(md, out, frames);
@@ -50,5 +55,5 @@ static void audio(int16_t *out, unsigned frames) {
 static void state_io(M0StateIo io, void *ctx, int load) { md_full_state_io(md, io, ctx, load); }
 
 static const char *const buttons[] = {"up", "down", "left", "right", "a", "b", "c", "start"};
-const M0Machine m0_machine_md = {"md", "Mega Drive", buttons, 8, RATE, 16688155,
+M0Machine m0_machine_md = {"md", "Mega Drive", buttons, 8, RATE, 16688155,
                                  load, map_pad, run_frame, picture, audio, NULL, state_io};

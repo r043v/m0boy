@@ -28,7 +28,8 @@ typedef M68kWait MdWait;
 typedef struct MdFull {
     uint32_t d[8], a[8], pc, usp;
     uint16_t sr, last_opcode;
-    /* Unused; keeps the layout of saved states. */
+    /* Neo Geo: the MAME ALU profile.  Mega Drive: bit 0 a PAL console (313 lines, set by md_full_reset from the
+     * header's region), bit 1 set by a host whose `screen` holds 240 rows (else V30 is cut at 224). */
     uint8_t mul_fixed;
     uint8_t ram[65536], vram[65536], vsram[80];
     uint16_t cram[64], vdp_reg[24];
@@ -69,8 +70,8 @@ typedef struct MdFull {
     uint64_t audio_next;
     uint32_t psg_rest;
     int32_t audio_last[2], audio_dc[2];
-    /* one frame of 44.1 kHz stereo is 735-736 frames */
-    int16_t audio_out[2 * 768];
+    /* one video frame of 44.1 kHz stereo: 735-736 frames at 60 Hz, 887 at 50 Hz */
+    int16_t audio_out[2 * 1024];
     uint32_t audio_frames, audio_hash;
     /* Optional: every YM2612 data write, with the FM sample it precedes. */
     void (*ym_log)(void *user, uint64_t sample, unsigned bank, uint8_t reg, uint8_t value);
@@ -112,7 +113,7 @@ typedef struct MdFull {
      * the instructions the interpreter runs from Z80 RAM: the profile. */
     void (*z80_native)(z80_t *cpu, uint8_t *ram, uint64_t stop);
     struct MdZ80Seen *z80_seen; /* MD_Z80_SEEN entries */
-    uint32_t *screen;   /* 320x224 ARGB, drawn line by line when set */
+    uint32_t *screen;   /* 320x224 ARGB (320x240 with mul_fixed bit 1), drawn line by line when set */
     /* per-line hook (the ESP32 frontend renders its RGB565 ring with it);
      * called at the end of every active line, before the ARGB row write */
     void (*line_hook)(void *user, const struct MdFull *m, unsigned line);
@@ -156,6 +157,16 @@ typedef struct {
 } MdLineCtx;
 void md_full_line_ctx(const MdFull *m, MdLineCtx *c);
 void md_full_render_line565_ctx(const MdFull *m, const MdLineCtx *c, unsigned y, uint16_t *row);
+#define MD_PAL 1u
+#define MD_SCREEN_240 2u
+static inline unsigned md_frame_lines(const MdFull *m) { return m->mul_fixed & MD_PAL ? 313u : 262u; }
+/* V30 (register 1 bit 3) exists on PAL consoles only (Genesis Technical Overview, mode set register 2). */
+static inline unsigned md_active_lines(const MdFull *m) {
+    return (m->mul_fixed & MD_PAL) && (m->vdp_reg[1] & 8u) ? 240u : 224u;
+}
+/* lines of a frame before its active display: the frame starts at the V-int */
+static inline unsigned md_blank_lines(const MdFull *m) { return md_frame_lines(m) - md_active_lines(m); }
+static inline unsigned md_screen_rows(const MdFull *m) { return m->mul_fixed & MD_SCREEN_240 ? 240u : 224u; }
 uint8_t md_full_read8(MdFull *m, uint32_t addr);
 uint16_t md_full_read16(MdFull *m, uint32_t addr);
 uint32_t md_full_read32(MdFull *m, uint32_t addr);

@@ -78,7 +78,9 @@ seule dépendance.
 
 Le PC exécute le Z80 de m0boy pour le pilote sonore, décode ses 8 KiB de
 RAM, sa fenêtre ROM, le bus et les ports YM2612/PSG. Le 68000, le Z80, le
-YM2612 et le PSG partagent l'horloge maître NTSC : avant chaque accès du
+YM2612 et le PSG partagent l'horloge maître (NTSC, ou PAL pour une cartouche
+de la seule région Europe : 53,203424 MHz, 313 lignes, V30 de 240 lignes,
+887 échantillons par image) : avant chaque accès du
 68000 à l'espace Z80, au PSG ou aux lignes BUSREQ/RESET, le Z80 et la
 synthèse rattrapent l'instant de cet accès, et chaque écriture YM/PSG du Z80
 prend effet à son cycle. Les échantillons DAC (le « SEGA » et les percussions
@@ -181,11 +183,18 @@ Le test facultatif `megadrive_sonic_pc_native` utilise la ROM Sonic locale,
 collecte le profil du titre et d'une séquence Start/jump, puis vérifie que la
 génération C donne les mêmes états et pixels que l'interpréteur, sans fallback
 sur cette séquence. Ne pas confondre ce résultat avec une compatibilité
-générale : Sonic 1 est jouable dans ce frontend, mais le plan fenêtre, le
-mode ombre/surbrillance et l'entrelacement du VDP manquent, et d'autres
-cartouches n'ont pas été essayées. La
+générale : d'autres cartouches n'ont pas été essayées. La
 META n'est plus une cible du Mega Drive ; la jouabilité sur matériel embarqué
 (AKA) n'est pas établie.
+
+Le VDP rend l'ombre/surbrillance, l'entrelacement (le mode 2 en cellules
+8×16, une trame sur deux), le mode de défilement 01, le code de taille 2 et le
+défaut de la colonne qui suit une fenêtre à gauche, en logiciel et dans le
+shader Vulkan (`tests/test_megadrive_full_bus.c`, `md_render_test`,
+`md_vulkan_test`). Le compteur HV suit ses deux plages ; la position de la
+ligne où V avance n'est pas mesurée. Les adresses inutilisées sous `$800000`
+rendent l'octet haut de l'instruction suivante. Le format d'état a changé
+(tampon audio agrandi) : les anciennes sauvegardes d'état sont refusées.
 
 Une ROM synthétique de test vérifie aussi l'en-tête, les vecteurs, l'exécution
 du décodeur, la génération C et le rendu d'une tuile. La ROM libre de

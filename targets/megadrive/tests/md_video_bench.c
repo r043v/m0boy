@@ -49,7 +49,7 @@ int main(int argc, char **argv)
         m.vram[a + 6] = (uint8_t)(sx >> 8); m.vram[a + 7] = (uint8_t)sx;
     }
     memset(md_vram_dirty, 1, sizeof md_vram_dirty);
-    if (!md_capture_init(&capture)) return 2;
+    if (!md_capture_init(&capture, 224)) return 2;
     if (strcmp(how, "none") != 0 && strcmp(how, "soft") != 0 && !capturing) {
         fprintf(stderr, "unknown mode %s\n", how); return 2;
     }

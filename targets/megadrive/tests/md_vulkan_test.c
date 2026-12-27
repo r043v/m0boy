@@ -57,10 +57,10 @@ int main(void)
     M0Vk *vk = m0_vk_open(NULL);
     if (!vk) { fprintf(stderr, "no Vulkan device: skipped\n"); return 77; }
     CHECK(m0_vk_compositor(vk, md_vdp_spirv, sizeof md_vdp_spirv, W, H, MD_CAPTURE_MEMORY, MD_CAPTURE_REG_WORDS));
-    CHECK(md_capture_init(&capture));
+    CHECK(md_capture_init(&capture, H));
     memset(&m, 0, sizeof m);
     unsigned n = 0;
-    for (unsigned round = 0; round < 10; round++) {
+    for (unsigned round = 0; round < 20; round++) {
         m.vdp_reg[15] = 2;
         for (unsigned i = 0; i < 24; i++) if (i != 15) m.vdp_reg[i] = (uint16_t)rnd(256);
         m.vdp_reg[1] = (uint16_t)(0x40u | rnd(0x80));
@@ -72,6 +72,9 @@ int main(void)
         for (unsigned i = 0; i < 64; i++) m.cram[i] = (uint16_t)(rnd(65536) & 0x0eeeu);
         cram_sync();
         memset(md_vram_dirty, 1, sizeof md_vram_dirty);
+        m.frames = round; /* both fields; rounds with shadow/highlight and interlace mode 2 forced */
+        if (round & 2) m.vdp_reg[12] |= 8u;
+        if (round % 5 > 2) m.vdp_reg[12] |= 6u;
         frame(vk, n++, round > 0);
     }
     printf("%s: %u Mega Drive frames identical\n", m0_vk_device_name(vk), n);

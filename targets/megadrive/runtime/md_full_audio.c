@@ -17,17 +17,19 @@
 #define MD_Z80_COV 1
 #endif
 
-/* One clock for every sound part: the NTSC master clock. The 68000 and the
+/* One clock for every sound part: the master clock (NTSC or PAL). The 68000 and the
  * YM2612 run at master/7, the Z80 and the PSG at master/15. The YM2612 makes
  * one sample every 144 of its clocks, the PSG ticks every 16 of its own. */
 enum {
-    MASTER_HZ = 53693175, AUDIO_RATE = 44100,
-    FRAME_MASTER = 262 * 3420, VINT_MASTER = 0, VINT_LENGTH = 228 * 15,
+    MASTER_NTSC = 53693175, MASTER_PAL = 53203425 /* 53.203424 MHz; a multiple of 75, see between() */, AUDIO_RATE = 44100, VINT_MASTER = 0, VINT_LENGTH = 228 * 15,
     FM_MASTER = 144 * 7, PSG_MASTER = 16 * 15, PSG_AMP = 1800,
 };
 
+static inline uint32_t frame_master(const MdFull *m) { return md_frame_lines(m) * 3420u; }
+static inline uint32_t master_hz(const MdFull *m) { return m->mul_fixed & MD_PAL ? MASTER_PAL : MASTER_NTSC; }
+
 static uint64_t m68k_time(const MdFull *m) {
-    return (uint64_t)m->frames * FRAME_MASTER + (uint64_t)m->frame_cycles * 7u;
+    return (uint64_t)m->frames * frame_master(m) + (uint64_t)m->frame_cycles * 7u;
 }
 
 
@@ -92,7 +94,7 @@ static void audio_emit(MdFull *m, int left, int right) {
 /* last + (now - last) * f / (FM_MASTER * AUDIO_RATE), truncated toward zero,
  * in 32-bit divisions.  f and the span are multiples of 75: f / 75 is an exact
  * product by the inverse of 75, and the rest of the span is 64 * 9261. */
-_Static_assert(MASTER_HZ % 75 == 0 && FM_MASTER * AUDIO_RATE == 75 * 64 * 9261, "audio span");
+_Static_assert(MASTER_NTSC % 75 == 0 && MASTER_PAL % 75 == 0 && FM_MASTER * AUDIO_RATE == 75 * 64 * 9261, "audio span");
 static int between(int last, int now, uint32_t f) {
     const uint32_t part = f * 0x962fc963u; /* f / 75 */
     const int delta = now - last;
@@ -102,7 +104,7 @@ static int between(int last, int now, uint32_t f) {
 }
 
 /* Produces every FM sample that ends at or before master clock `until`.
- * Output frame k sits at k * MASTER_HZ (scaled by AUDIO_RATE); that
+ * Output frame k sits at k * master_hz (scaled by AUDIO_RATE); that
  * position is tracked in audio_next, so a sample emits without any
  * division or 64-bit product — the FM step adds a constant span. */
 static void audio_run(MdFull *m, uint64_t until) {
@@ -122,7 +124,7 @@ static void audio_run(MdFull *m, uint64_t until) {
         if (ticks) psg /= ticks;
         const int now[2] = {fm[0] * 3 / 4 + psg, fm[1] * 3 / 4 + psg};
         const uint64_t start = m->audio_time * AUDIO_RATE;
-        for (; m->audio_next <= start + (uint64_t)FM_MASTER * AUDIO_RATE; m->audio_next += MASTER_HZ) {
+        for (; m->audio_next <= start + (uint64_t)FM_MASTER * AUDIO_RATE; m->audio_next += master_hz(m)) {
             const uint32_t f = (uint32_t)(m->audio_next - start);
             audio_emit(m, between(m->audio_last[0], now[0], f), between(m->audio_last[1], now[1], f));
         }
@@ -147,22 +149,22 @@ static uint32_t z80tab_base(void) {
     if (b < 0) { const uint32_t ph = z80tab_phase(); b = ph ? (int)(228u - (488u - ph) * 7u / 15u) : 0; }
     return (uint32_t)b;
 }
-static uint64_t z80_target(uint64_t until) {
+static uint64_t z80_target(uint64_t until, uint32_t fm) {
     if (!z80tab_on()) { static int rn = -1; if (rn < 0) rn = getenv("DP_MD_GENS_ZRND") ? atoi(getenv("DP_MD_GENS_ZRND")) : 0; return (until + (uint64_t)rn) / 15u; }   /* ZRND: rounding experiment */
-    const uint64_t f = until / FRAME_MASTER, r = until % FRAME_MASTER;
-    if (r == 0u) return f * 59736u;
-    if (r % 7u) return f * 59736u + r / 15u;
+    const uint64_t f = until / fm, r = until % fm;
+    if (r == 0u) return f * (fm / 15u);
+    if (r % 7u) return f * (fm / 15u) + r / 15u;
     const uint32_t ph = z80tab_phase(), fc = (uint32_t)(r / 7u) + ph, L = (fc - 1u) / 488u, rem = 488u * (L + 1u) - fc;
-    return f * 59736u + 228u * (L + 1u) - (uint32_t)((uint64_t)rem * 7u / 15u) - z80tab_base();
+    return f * (fm / 15u) + 228u * (L + 1u) - (uint32_t)((uint64_t)rem * 7u / 15u) - z80tab_base();
 }
-static uint64_t z80_master(uint64_t c) {
+static uint64_t z80_master(uint64_t c, uint32_t fm) {
     if (!z80tab_on()) return c * 15u;
-    const uint64_t f = c / 59736u; const uint32_t k = (uint32_t)(c % 59736u);
-    if (!k) return f * FRAME_MASTER;
+    const uint64_t f = c / (fm / 15u); const uint32_t k = (uint32_t)(c % (fm / 15u));
+    if (!k) return f * fm;
     const uint32_t ph = z80tab_phase(), kk = k + z80tab_base(), L = (kk - 1u) / 228u, kz = kk - 228u * L, q = 228u - kz, rem = (q * 15u + 6u) / 7u, fc = 488u * (L + 1u) - rem - ph;
-    return f * FRAME_MASTER + (uint64_t)fc * 7u;
+    return f * fm + (uint64_t)fc * 7u;
 }
-static uint64_t z80_time(const MdFull *m) { return z80_master(m->sound_cpu.cycles); }
+static uint64_t z80_time(const MdFull *m) { return z80_master(m->sound_cpu.cycles, frame_master(m)); }
 
 /* Gens (mdZ80) instruction lengths that differ from the Z80: the TAS
  * compatibility profile (DP_MD_GENS_Z80TIME) charges them as Gens does, the
@@ -219,8 +221,8 @@ static void int_latch(MdFull *m, uint64_t zc) {
     if (!gens_latch()) return;
     if (m->z80_int_at && zc < m->z80_int_at) return;
     if (m->z80_int_at) m->z80_int_latch = 1;
-    m->z80_int_at = zc / 59736u * 59736u + 60u;
-    if (m->z80_int_at <= zc) m->z80_int_at += 59736u;
+    m->z80_int_at = zc / (frame_master(m) / 15u) * (frame_master(m) / 15u) + 60u;
+    if (m->z80_int_at <= zc) m->z80_int_at += frame_master(m) / 15u;
 }
 
 static uint8_t zread(void *user, uint16_t addr);
@@ -282,7 +284,8 @@ static void z80_run(MdFull *m, uint64_t until) {
 #if defined(MD_PERF)
     if (m->no_z80) return;
 #endif
-    const uint64_t target = z80_target(until);
+    const uint32_t fm = frame_master(m);
+    const uint64_t target = z80_target(until, frame_master(m));
     if (!m->z80_reset || m->z80_bus || z->fault) {
         if (z->cycles < target) z->cycles = target;
         int_latch(m, z->cycles);
@@ -291,7 +294,7 @@ static void z80_run(MdFull *m, uint64_t until) {
     /* /INT is held for about one line from the start of vertical blank;
      * the frame phase advances by each step's own clocks (a step is far
      * below one frame, so one conditional subtract keeps the modulo). */
-    uint32_t at = (uint32_t)(z80_time(m) % FRAME_MASTER);
+    uint32_t at = (uint32_t)(z80_time(m) % fm);
     static int irq_off = -1;   /* DP_MD_GENS_Z80IRQ: Gens raises /INT 168 Z80 cycles before the end of its V-int line (60 cycles in), not at its start */
     if (irq_off < 0) irq_off = getenv("DP_MD_GENS_Z80IRQ") ? 60 * 15 : 0;
     static int ldadj = -1, ldpend = 0; if (ldadj < 0) ldadj = getenv("DP_MD_LDIRADJ") ? atoi(getenv("DP_MD_LDIRADJ")) : 0;   /* diagnostic */
@@ -306,12 +309,12 @@ static void z80_run(MdFull *m, uint64_t until) {
             if (m->z80_native && !(z->nmi | z->halted | z->ei_delay) && !(z->irq && z->iff1)) {
                 /* translated code, up to the run's end or the next /INT edge */
                 const uint32_t edge = z->irq ? VINT_MASTER + VINT_LENGTH : VINT_MASTER + irq_off;
-                uint64_t stop = z->cycles + ((at < edge ? edge - at : FRAME_MASTER - at + edge) + 14u) / 15u;
+                uint64_t stop = z->cycles + ((at < edge ? edge - at : fm - at + edge) + 14u) / 15u;
                 if (stop > target) stop = target;
                 const uint64_t before = z->cycles;
                 m->z80_native(z, m->zram, stop);
                 if (z->cycles != before) {
-                    at = (uint32_t)((at + (z->cycles - before) * 15u) % FRAME_MASTER);
+                    at = (uint32_t)((at + (z->cycles - before) * 15u) % fm);
                     continue;
                 }
             }
@@ -321,17 +324,17 @@ static void z80_run(MdFull *m, uint64_t until) {
 #endif
             const uint16_t from = z->pc;
             at += z80_step_fast(z) * 15u;
-            if (at >= FRAME_MASTER) at -= FRAME_MASTER;
+            if (at >= fm) at -= fm;
             if (z->pc > from || z->cycles >= target) continue;
             /* a waiting loop: nothing can change before the 68000 gets the
              * bus again (past `target`) or /INT rises */
             const uint32_t rise = VINT_MASTER + irq_off;
             if (at >= rise && at < VINT_MASTER + VINT_LENGTH) continue;
-            uint64_t room = (at < rise ? rise - at : FRAME_MASTER - at + rise) / 15u;
+            uint64_t room = (at < rise ? rise - at : fm - at + rise) / 15u;
             if (room > target - z->cycles) room = target - z->cycles;
             z->irq = 0;
             at += z80_idle(z, (unsigned)room, 0x4000u) * 15u;
-            if (at >= FRAME_MASTER) at -= FRAME_MASTER;
+            if (at >= fm) at -= fm;
         }
 #endif
     while (z->cycles < target && !z->fault) {
@@ -347,9 +350,9 @@ static void z80_run(MdFull *m, uint64_t until) {
 #endif
         md_trace_z80_begin(m, z); { const unsigned spent = z80_step(z); md_trace_z80_end(m); at += spent * 15u; }
         if (taken) m->z80_int_latch = 0;
-        if (gens) { const int32_t t = (int32_t)at + gens_post(z, &gs); at = (uint32_t)(t < 0 ? t + (int32_t)FRAME_MASTER : t); }
+        if (gens) { const int32_t t = (int32_t)at + gens_post(z, &gs); at = (uint32_t)(t < 0 ? t + (int32_t)fm : t); }
         MD_PERF_ADD(m, p_z80);
-        if (at >= FRAME_MASTER) at -= FRAME_MASTER;
+        if (at >= fm) at -= fm;
     }
     if (ldadj && z->read(z->user, z->pc) == 0xedu && (z->read(z->user, (uint16_t)(z->pc + 1u)) & 0xf7u) == 0xb0u) ldpend = 1;
     z->irq = 0;
@@ -423,7 +426,7 @@ void md_full_audio_reset(MdFull *m) {
     m->psg.lfsr = 0x8000u;
     for (unsigned i = 0; i < 4; ++i) m->psg.volume[i] = 15;
     m->audio_time = 0;
-    m->audio_next = MASTER_HZ;   /* the first output frame k=1 */
+    m->audio_next = master_hz(m);   /* the first output frame k=1 */
     m->audio_frames = 0;
     m->audio_hash = 2166136261u;
 }
@@ -466,14 +469,14 @@ void md_full_sound_control(MdFull *m, unsigned reset_line, uint8_t value) {
           if (rb && skip && !reset_line && !value && !(getenv("DP_MD_RELBACK_FR") && m->frames != (unsigned)atoi(getenv("DP_MD_RELBACK_FR")))) now -= (uint64_t)rb * 7u; }
         { static int qb = 0, qi = 0; if (!qi) { qi = 1; qb = getenv("DP_MD_REQBACK") ? atoi(getenv("DP_MD_REQBACK")) : 0; }   /* diagnostic: a bus request catches the Z80 up to a clock N 68000 cycles earlier (N may be negative) */
           if (qb && !skip && !reset_line && value) now -= (uint64_t)((int64_t)qb * 7); }
-        if (skip) { m->sound_cpu.cycles = z80_target(now); int_latch(m, m->sound_cpu.cycles); }
+        if (skip) { m->sound_cpu.cycles = z80_target(now, frame_master(m)); int_latch(m, m->sound_cpu.cycles); }
         else z80_run(m, now);
     } else { static int rb = -1; if (rb < 0) rb = getenv("DP_MD_RELBACK") ? atoi(getenv("DP_MD_RELBACK")) : 0;   /* diagnostic: release sets the Z80 clock N 68000 cycles earlier (may go back) */
         const int rel = !reset_line && !value && rb && !(getenv("DP_MD_RELBACK_FR") && m->frames != (unsigned)atoi(getenv("DP_MD_RELBACK_FR")));
         z80_run(m, now);
         if (getenv("DP_MD_RELBACK_V") && m->frames >= 12760u && m->frames < 12770u) fprintf(stderr, "CTL rl=%u v=%u rb=%d rel=%d\n", reset_line, (unsigned)value, rb, rel);
         if (rel && getenv("DP_MD_RELBACK_V")) fprintf(stderr, "REL f=%u zc=%llu\n", (unsigned)m->frames, (unsigned long long)m->sound_cpu.cycles);
-        if (rel && !m->sound_cpu.fault) { m->sound_cpu.cycles = z80_target(now - (uint64_t)rb * 7u); int_latch(m, m->sound_cpu.cycles); } }
+        if (rel && !m->sound_cpu.fault) { m->sound_cpu.cycles = z80_target(now - (uint64_t)rb * 7u, frame_master(m)); int_latch(m, m->sound_cpu.cycles); } }
     { static int zd2 = -1, zn = 0, zk = 0; if (zd2 < 0) { zd2 = getenv("DP_MD_ZDUMPREQ") ? atoi(getenv("DP_MD_ZDUMPREQ")) : 0; zn = getenv("DP_MD_ZDUMPN") ? atoi(getenv("DP_MD_ZDUMPN")) : 0; }   /* diagnostic: Z80 RAM at the Nth bus request of frame */
       if (zd2 > 0 && !reset_line && value && m->frames == (unsigned)zd2 && zk++ == zn) { FILE *f = fopen("zramreq.bin", "wb"); if (f) { fwrite(m->zram, 1, 0x2000, f); fclose(f); } } }
     { static int lg = -1; if (lg < 0) lg = getenv("DP_MD_FFDLOG") ? atoi(getenv("DP_MD_FFDLOG")) : 0;   /* diagnostic */
@@ -503,7 +506,7 @@ void md_full_sound_control(MdFull *m, unsigned reset_line, uint8_t value) {
 void md_full_sound_line(MdFull *m, unsigned line) {
     static int on = -1;
     if (on < 0) on = getenv("DP_MD_GENS_Z80LINE") != NULL;
-    if (on) z80_run(m, (uint64_t)m->frames * FRAME_MASTER + (uint64_t)(line + 1u) * 3420u);
+    if (on) z80_run(m, (uint64_t)m->frames * frame_master(m) + (uint64_t)(line + 1u) * 3420u);
     { static int zl = -1; if (zl < 0) zl = getenv("DP_MD_ZLL") ? atoi(getenv("DP_MD_ZLL")) : 0;   /* diagnostic: Z80 state after each line run */
       if (zl && m->frames == (unsigned)zl) fprintf(stderr, "ZLL line=%u zc=%llu pc=%04x\n", line, (unsigned long long)(m->sound_cpu.cycles - (uint64_t)m->frames * 59736u), (unsigned)m->sound_cpu.pc); }
 }
@@ -511,15 +514,15 @@ void md_full_sound_line(MdFull *m, unsigned line) {
 /* Gens starts its frame at active line 0 (fc `at` here): Cycles_Z80 = 0, z80_Clear_Odo and Last_BUS_REQ_Cnt = -1000, so the Z80's
  * overshoot past its last line end is dropped (the 68000's is dropped by the caller, main68k_tripOdometer). */
 void md_full_gens_trip(MdFull *m, uint32_t at) {
-    const uint64_t now = (uint64_t)m->frames * FRAME_MASTER + (uint64_t)at * 7u;
+    const uint64_t now = (uint64_t)m->frames * frame_master(m) + (uint64_t)at * 7u;
     z80_run(m, now);
-    if (!m->sound_cpu.fault) m->sound_cpu.cycles = z80_target(now);
+    if (!m->sound_cpu.fault) m->sound_cpu.cycles = z80_target(now, frame_master(m));
     m->busreq_cnt = m->insn_cycles - 1000u;
 }
 
 void md_full_sound_frame(MdFull *m) {
     z80tab_now = m->frames;
-    const uint64_t end = (uint64_t)m->frames * FRAME_MASTER;
+    const uint64_t end = (uint64_t)m->frames * frame_master(m);
     z80_run(m, end);
     audio_run(m, end);
 }

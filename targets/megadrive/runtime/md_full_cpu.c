@@ -102,21 +102,21 @@ static void run_slice(MdFull *m, uint32_t end, int native) {
     }
 }
 
-enum { LINE_CYCLES = 488, FRAME_LINES = 262, ACTIVE_LINES = 224, VBLANK_LINES = 38 };
+enum { LINE_CYCLES = 488 };
 /* A frame starts at the vertical interrupt (line 0 here is VDP line 224), like the reference core's frame and
  * the way pads are latched: the game reads its input in the V-int that opens the frame. Active line n is slot 38+n. */
 
 /* End of a line's slice.  Exact mode follows the reference: lines run 3419 master clocks in the blanking (38) and 3418 in the
  * active display (224), the frame ends at 895780, and the 68000 runs while 7 * time + carry < the target. */
 static uint32_t md_line_end(const MdFull *m, unsigned line) {
-    if (!m->exact_clock) return (line + 1u) * (m->line_master ? m->line_master : 3420u) / 7u;
+    if (!m->exact_clock || (m->mul_fixed & MD_PAL)) return (line + 1u) * (m->line_master ? m->line_master : 3420u) / 7u;
     uint32_t t = line < 38u ? (line + 1u) * 3419u : 38u * 3419u + (line - 38u + 1u) * 3418u;
     if (line == 261u) t = 895780u;
     return (t - m->clock_off + 6u) / 7u;
 }
 
 static void md_frame_wrap(MdFull *m) {
-    if (!m->exact_clock) { m->frame_cycles -= FRAME_LINES * (m->line_master ? m->line_master : 3420u) / 7u; return; }
+    if (!m->exact_clock || (m->mul_fixed & MD_PAL)) { m->frame_cycles -= md_frame_lines(m) * (m->line_master ? m->line_master : 3420u) / 7u; return; }
     const uint32_t x = 7u * m->frame_cycles + m->clock_off - 895780u;
     m->frame_cycles = x / 7u; m->clock_off = (uint8_t)(x % 7u);
 }
@@ -131,7 +131,9 @@ void md_full_frame(MdFull *m, int native) {
     const unsigned first = 0;
 #define MD_LINE_STARTS(line) 1
 #endif
-    for (unsigned line = first; line < FRAME_LINES && !m->fault; ++line) {
+    /* the height is taken at the frame's start */
+    const unsigned lines = md_frame_lines(m), vblank = md_blank_lines(m);
+    for (unsigned line = first; line < lines && !m->fault; ++line) {
         m->line = (uint16_t)line;
         if (line == 0 && MD_LINE_STARTS(line)) m->irq_pending = !m->no_vint0;        /* vertical blank */
         if (m->gens_dma && m->gdma_rem && MD_LINE_STARTS(line)) { if (!md_full_gens_dmaph()) { const uint32_t st = md_full_gens_dma_line(m); m->cycles += st; m->frame_cycles += st; } }
@@ -143,9 +145,9 @@ void md_full_frame(MdFull *m, int native) {
             run_slice(m, (line ? md_line_end(m, line - 1u) : 0u) + (unsigned)m->phase_cycle, native);
             if (!m->fault) m->phase_hook(m->hook_user, m);
         }
-        if (line == VBLANK_LINES && m->pend_set) { m->pad = m->pad_pend; m->pad2 = m->pad2_pend; m->pad2_on = m->pad2_on_pend; m->pend_set = 0; }
+        if (line == vblank && m->pend_set) { m->pad = m->pad_pend; m->pad2 = m->pad2_pend; m->pad2_on = m->pad2_on_pend; m->pend_set = 0; }
         int hint_done = 0;
-        if (line == FRAME_LINES - 1u && !getenv("DP_MD_HINT_LATE")) {
+        if (line == lines - 1u && !getenv("DP_MD_HINT_LATE")) {
             /* Gens raises the H-int 404 cycles before the end of each active line, so the last line's H-int is served before the V-int of the
              * next line (it would otherwise run after the V-int handler's palette DMA and leave the next frame with the H-int palette) */
             run_slice(m, md_line_end(m, line) - 404u, native);
@@ -156,15 +158,15 @@ void md_full_frame(MdFull *m, int native) {
           /* DP_MD_GENS_TRIP=<fc>: Gens' frame starts <fc> cycles after ours (its active line 0, 18418 here), where it drops the 68000's
            * overshoot (main68k_tripOdometer) and the Z80's (z80_Clear_Odo) */
           /* once per frame (gtrip_frame = frames + 1), also when a DMA stall already carried the 68000 past that point */
-          if (trip && m->frames && line >= VBLANK_LINES - 1u && m->gtrip_frame != m->frames + 1u && (uint32_t)trip < md_line_end(m, line)) {
+          if (trip && m->frames && line >= vblank - 1u && m->gtrip_frame != m->frames + 1u && (uint32_t)trip < md_line_end(m, line)) {
               if (m->frame_cycles < (uint32_t)trip) run_slice(m, (uint32_t)trip, native);
               if (!m->fault) m->gtrip_frame = m->frames + 1u;
               if (!m->fault && m->frame_cycles > (uint32_t)trip) { const uint32_t o = m->frame_cycles - (uint32_t)trip; m->frame_cycles -= o; m->cycles -= o; m->insn_cycles -= o; if (getenv("DP_MD_TRIPLOG")) fprintf(stderr, "TRIP f=%u o=%u pc=%x\n", (unsigned)m->frames, o, (unsigned)m->pc); }
               if (!m->fault) md_full_gens_trip(m, (uint32_t)trip);
           } }
-        if (m->gens_dma && md_full_gens_dmaph() && m->gdma_done != m->frames * FRAME_LINES + line + 1u) {
+        if (m->gens_dma && md_full_gens_dmaph() && m->gdma_done != m->frames * lines + line + 1u) {
             run_slice(m, md_line_end(m, line) - 128u, native);
-            if (!m->fault) { m->gdma_done = m->frames * FRAME_LINES + line + 1u;
+            if (!m->fault) { m->gdma_done = m->frames * lines + line + 1u;
                 if (m->gdma_rem) { const uint32_t st = md_full_gens_dma_line(m); m->cycles += st; m->frame_cycles += st; } }
         }
         run_slice(m, md_line_end(m, line), native);
@@ -174,22 +176,22 @@ void md_full_frame(MdFull *m, int native) {
         { static int ld = -1; if (ld < 0) ld = getenv("DP_MD_LINEDELAY") ? atoi(getenv("DP_MD_LINEDELAY")) : 0;   /* diagnostic */
           if (ld && !m->fault) run_slice(m, md_line_end(m, line) + (unsigned)ld, native); }
         md_full_sound_line(m, line);
-        if (line >= VBLANK_LINES) {
+        if (line >= vblank && line - vblank < md_screen_rows(m)) {
             /* the frontend hook first (the ESP32 one captures the line's
              * registers for its second core), then the reference row */
-            if (m->line_hook) m->line_hook(m->hook_user, m, line - VBLANK_LINES);
+            if (m->line_hook) m->line_hook(m->hook_user, m, line - vblank);
 #ifdef MD_VIDEO_CAPTURE
             if (md_video_capture_hook) {
                 MdLineCtx ctx;
                 md_full_line_ctx(m, &ctx);
-                md_video_capture_hook(m, line - VBLANK_LINES, &ctx);
+                md_video_capture_hook(m, line - vblank, &ctx);
             } else
 #endif
-            if (m->screen) md_full_render_line(m, line - VBLANK_LINES, m->screen + (line - VBLANK_LINES) * 320u);
+            if (m->screen) md_full_render_line(m, line - vblank, m->screen + (line - vblank) * 320u);
         }
         /* The horizontal counter counts active lines (and the first blank
          * one) and is reloaded during the vertical blank. */
-        if (!hint_done && (line == 0 || line >= VBLANK_LINES)) {
+        if (!hint_done && (line == 0 || line >= vblank)) {
             if (m->hint_counter == 0) { m->hint_counter = (uint8_t)m->vdp_reg[10]; m->hint_pending = 1; }
             else --m->hint_counter;
         } else m->hint_counter = (uint8_t)m->vdp_reg[10];

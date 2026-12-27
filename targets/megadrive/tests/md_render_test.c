@@ -24,6 +24,8 @@ int main(void)
     for (unsigned round = 0; round < ROUNDS; round++) {
         for (unsigned i = 0; i < 24; i++) m.vdp_reg[i] = (uint16_t)rnd(256);
         if (rnd(16)) m.vdp_reg[1] |= 0x40;
+        m.frames = round >> 1; /* both fields of interlace mode 2 */
+        if (rnd(2)) m.vdp_reg[11] &= (uint16_t)~3u;
         for (unsigned i = 0; i < 65536; i++) m.vram[i] = (uint8_t)(rnd(3) ? rnd(256) : 0);
         for (unsigned i = 0; i < 80; i++) m.vsram[i] = (uint8_t)rnd(256);
         if (round & 1) { /* many linked sprites on and around the screen */

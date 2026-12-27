@@ -123,12 +123,221 @@ static void test_psg_silence(void) {
     CHECK("attenuation 15 is silent", memcmp(still, tone, n * 4u) != 0, 0);
 }
 
+/* ---- Picture modes: the expected colours follow the Genesis Technical Overview (11: priority and
+ * shadow/highlight, interlace mode) and genvdp (13, 16, 17). */
+#define RED 0x000eu
+#define GREEN 0x00e0u
+static uint32_t row[320];
+static void vram16(unsigned a, unsigned v) { md.vram[a] = (uint8_t)(v >> 8); md.vram[a + 1] = (uint8_t)v; }
+static void cram(unsigned i, unsigned v) { command(0x03, i * 2); data((uint16_t)v); }
+static void solid(unsigned tile, unsigned colour, unsigned rows) {
+    for (unsigned i = 0; i < rows * 4u; i++) md.vram[tile * 32u + i] = (uint8_t)(colour * 0x11u);
+}
+/* plane A at $C000, B at $E000, window at $B000, sprites at $D800, H scroll at $DC00; H40, 64x32 */
+static void picture(void) {
+    boot();
+    reg(1, 0x54); reg(2, 0x30); reg(3, 0x2c); reg(4, 0x07); reg(5, 0x6c); reg(12, 0x81); reg(13, 0x37);
+    reg(16, 0x01); reg(7, 0);
+    cram(0, 0x0eee);                      /* backdrop: white */
+    cram(1, RED);
+    cram(14, GREEN);                      /* colour 14 of palette 0 */
+    cram(62, GREEN); cram(63, GREEN);
+    solid(1, 1, 8); solid(2, 14, 8); solid(3, 15, 8); solid(4, 1, 8);
+}
+static void sprite(unsigned n, int x, int y, unsigned tile_word, unsigned link) {
+    vram16(0xd800 + n * 8, (unsigned)(y + 128)); vram16(0xd800 + n * 8 + 2, link);
+    vram16(0xd800 + n * 8 + 4, tile_word); vram16(0xd800 + n * 8 + 6, (unsigned)(x + 128));
+}
+static uint32_t pixel(unsigned x, unsigned y) { md_full_render_line(&md, y, row); return row[x]; }
+
+static void test_shadow_highlight(void) {
+    const uint32_t white = 0xffffffffu, red = 0xffff0000u, dim_white = 0xff7f7f7fu, dim_red = 0xff7f0000u,
+                   lit_white = 0xffffffffu, lit_red = 0xffff8080u, green = 0xff00ff00u;
+    picture();
+    CHECK("S/H off: backdrop", pixel(0, 0), white);
+    reg(12, 0x89);
+    CHECK("S/H: backdrop at half intensity", pixel(0, 0), dim_white);
+    vram16(0xe000, 1);                    /* plane B, low priority */
+    CHECK("S/H: low priority plane shadowed", pixel(0, 0), dim_red);
+    vram16(0xc000, 0x8000);               /* a transparent high priority tile of A lights the area */
+    CHECK("S/H: priority tile lights what is below", pixel(0, 0), red);
+    /* sprites: low priority over a shadowed area, then high priority */
+    vram16(0xc000, 0); vram16(0xe000, 0);
+    sprite(0, 0, 0, 4, 0);
+    CHECK("S/H: low priority sprite shadowed", pixel(0, 0), dim_red);
+    sprite(0, 0, 0, 0x8004, 0);
+    CHECK("S/H: high priority sprite normal", pixel(0, 0), red);
+    sprite(0, 0, 0, 2, 0);
+    CHECK("S/H: colour 14 of palette 0 stays normal", pixel(0, 0), green);
+    /* operators: palette 3, colour 14 highlights and 15 shadows; the sprite itself is not drawn */
+    sprite(0, 0, 0, 0x6002, 0);
+    CHECK("highlight operator on shadow: normal", pixel(0, 0), white);
+    vram16(0xc000, 0x8000);
+    CHECK("highlight operator on normal: highlight", pixel(0, 0), lit_white);
+    vram16(0xe000, 0x8001);
+    CHECK("a high priority plane covers a low priority highlight operator", pixel(0, 0), red);
+    vram16(0xe000, 1);
+    CHECK("highlight operator on a lit red pixel", pixel(0, 0), lit_red);
+    sprite(0, 0, 0, 0x6003, 0);
+    CHECK("shadow operator on a lit pixel", pixel(0, 0), dim_red);
+    vram16(0xe000, 0x8001);               /* a high priority plane covers a low priority operator */
+    CHECK("covered operator does nothing", pixel(0, 0), red);
+}
+
+static void test_interlace_double(void) {
+    picture();
+    /* plane A tile 1 in 8x16 cells (64 bytes): rows 0 red, row 1 green */
+    cram(2, GREEN);
+    memset(md.vram, 0, 0x200);
+    for (unsigned i = 0; i < 4; i++) { md.vram[64 + i] = 0x11; md.vram[64 + 4 + i] = 0x22; }
+    vram16(0xc000, 1);
+    reg(12, 0x87);
+    md.frames = 0;
+    CHECK("interlace 2: even field shows row 0", pixel(0, 0), 0xffff0000u);
+    md.frames = 1;
+    CHECK("interlace 2: odd field shows row 1", pixel(0, 0), 0xff00ff00u);
+    CHECK("interlace: odd frame flag", md_full_read16(&md, 0xc00004u) & 0x10u, 0x10);
+    md.frames = 2;
+    CHECK("interlace: even frame", md_full_read16(&md, 0xc00004u) & 0x10u, 0);
+    /* a sprite: Y counts doubled lines from 256 */
+    vram16(0xc000, 0);
+    vram16(0xd800, 256); vram16(0xd802, 0); vram16(0xd804, 1); vram16(0xd806, 128);
+    CHECK("interlace 2: sprite at the top, even field", pixel(0, 0), 0xffff0000u);
+    md.frames = 1;
+    CHECK("interlace 2: sprite, odd field", pixel(0, 0), 0xff00ff00u);
+}
+
+static void test_plane_quirks(void) {
+    picture();
+    vram16(0xc000 + 2, 1);                /* row 0, column 1 */
+    reg(11, 1);                           /* invalid H scroll mode: per line over eight entries */
+    vram16(0xdc00 + 1 * 4, 0xfff8);       /* line 1 of each group of eight: A moved left by 8 */
+    CHECK("H scroll mode 1, line 1", pixel(0, 1), 0xffff0000u);
+    vram16(0xc000 + 128 * 1 + 2, 1);      /* row 1 */
+    CHECK("H scroll mode 1, line 9 reads entry 1", pixel(0, 9), 0xffff0000u);
+    reg(11, 0); vram16(0xdc00 + 4, 0);
+    reg(16, 0x02);                        /* invalid width: the first row on every line */
+    CHECK("width code 2 shows the first row", pixel(8, 100), 0xffff0000u);
+    /* window on the left, A scrolled by less than 16: the column after it takes the next one's names */
+    picture();
+    reg(17, 1);                           /* window over x 0-15 */
+    vram16(0xdc00, 4);                    /* A right by 4 */
+    vram16(0xc000 + 2 * 4, 1);            /* names column 4: seen at x 36-43, and at 20-27 by the bug */
+    CHECK("window bug column takes the next names", pixel(20, 0), 0xffff0000u);
+    CHECK("past the bug column A is right", pixel(36, 0), 0xffff0000u);
+    vram16(0xdc00, 0);
+    CHECK("no bug on a 16-pixel boundary", pixel(20, 0), 0xffffffffu);
+}
+
+static uint16_t hv_at(unsigned line_of_frame, unsigned into) {
+    md.frame_cycles = (line_of_frame * 3420u + into * 7u + 6u) / 7u;
+    return md_full_read16(&md, 0xc00008u);
+}
+static void test_hv_counter(void) {
+    picture();
+    CHECK("V counter at the V-int", hv_at(0, 0) >> 8, 0xe0);
+    CHECK("V counter $EA", hv_at(10, 0) >> 8, 0xea);
+    CHECK("V counter jumps back to $E5", hv_at(11, 0) >> 8, 0xe5);
+    CHECK("V counter $FF", hv_at(37, 0) >> 8, 0xff);
+    CHECK("V counter line 0", hv_at(38, 0) >> 8, 0);
+    for (unsigned h32 = 0; h32 < 2; h32++) {
+        reg(12, h32 ? 0 : 0x81);
+        const unsigned top = h32 ? 0x93 : 0xb6, again = h32 ? 0xe9 : 0xe5;
+        unsigned seen = 0, last = 0, bad = 0;
+        uint8_t got[256] = {0};
+        for (unsigned c = 0; c < 488; c++) {
+            md.frame_cycles = 38u * 3420u / 7u + 1u + c;
+            last = md_full_read16(&md, 0xc00008u) & 0xffu;
+            if (last > top && last < again) bad++;
+            if (!got[last]) { got[last] = 1; seen++; }
+        }
+        CHECK("H counter stays in its two ranges", bad, 0);
+        CHECK("H counter covers the line", seen > (h32 ? 160u : 200u), 1);
+    }
+}
+
+static unsigned rows_seen, row_max;
+static void count_line(void *user, const MdFull *m, unsigned line) {
+    (void)user; (void)m; rows_seen++; if (line > row_max) row_max = line;
+}
+static void run_stopped_frame(void) {
+    rows_seen = row_max = 0;
+    md.stopped = 1; md.line_hook = count_line;
+    md_full_frame(&md, 0);
+}
+static void test_pal(void) {
+    static int16_t s[2 * 1024];
+    boot();
+    CHECK("NTSC status bit 0", md_full_read16(&md, 0xc00004u) & 1u, 0);
+    run_stopped_frame(); run_stopped_frame();
+    CHECK("NTSC active lines", rows_seen, 224);
+    md_full_audio_read(&md, s, 1024);
+    run_stopped_frame();
+    unsigned n = md_full_audio_read(&md, s, 1024);
+    CHECK("NTSC samples per frame", n >= 735 && n <= 737, 1);
+    /* a cartridge for Europe only */
+    static uint8_t pal_rom[512];
+    memcpy(pal_rom + 0x1f0, "E  ", 3);
+    md_rom = pal_rom;
+    boot();
+    md_rom = rom;
+    CHECK("PAL status bit 0", md_full_read16(&md, 0xc00004u) & 1u, 1);
+    md.frame_cycles = (0x102u - 224u) * 3420u / 7u + 1u; /* VDP line 258 */
+    CHECK("PAL V counter $102", md_full_read16(&md, 0xc00008u) >> 8, 0x02);
+    md.frame_cycles += 489u;
+    CHECK("PAL V counter jumps to $CA", md_full_read16(&md, 0xc00008u) >> 8, 0xca);
+    md.frame_cycles = 0;
+    run_stopped_frame(); run_stopped_frame();
+    md_full_audio_read(&md, s, 1024);
+    run_stopped_frame();
+    n = md_full_audio_read(&md, s, 1024);
+    CHECK("PAL samples per frame (49.70 Hz)", n >= 886 && n <= 888, 1);
+    CHECK("PAL V28 lines", rows_seen, 224);
+    reg(1, 0x1c);                         /* V30 */
+    run_stopped_frame();
+    CHECK("V30 cut on a 224-row host", rows_seen, 224);
+    md.mul_fixed |= MD_SCREEN_240;
+    run_stopped_frame();
+    CHECK("V30 lines", rows_seen, 240);
+    CHECK("V30 last row", row_max, 239);
+}
+
+static void test_unused_space(void) {
+    static uint8_t prog[512];
+    prog[0x102] = 0x4e; prog[0x103] = 0x71;
+    md_rom = prog;
+    boot();
+    md.pc = 0x102;
+    CHECK("beyond the ROM: the next instruction's high byte", md_full_read16(&md, 0x300000u), 0x4e00);
+    CHECK("unused space, odd byte", md_full_read8(&md, 0x400001u), 0);
+    md_full_write16(&md, 0x500000u, 0x1234);
+    md_full_write8(&md, 0x000100u, 0x55);
+    CHECK("writes to ROM and unused space are dropped", md.fault, 0);
+    md_full_write16(&md, 0xc0a504u, 0x8f06); /* a VDP mirror */
+    CHECK("VDP mirror", md.vdp_reg[15], 6);
+    md_full_write16(&md, 0xd8ff04u, 0x8f08);
+    CHECK("VDP mirror in $D80000", md.vdp_reg[15], 8);
+    CHECK("no fault so far", md.fault, 0);
+    md_full_read16(&md, 0x800000u);
+    CHECK("$800000 locks up", md.fault, 1);
+    boot();
+    md_full_read16(&md, 0xd00084u);
+    CHECK("an address outside the VDP mirrors locks up", md.fault != 0, 1);
+    md_rom = rom;
+}
+
 int main(void) {
     test_dma_fill();
     test_dma_copy();
     test_ports();
     test_ram_mirror();
     test_psg_silence();
+    test_shadow_highlight();
+    test_interlace_double();
+    test_plane_quirks();
+    test_hv_counter();
+    test_pal();
+    test_unused_space();
     printf("megadrive_full_bus: %d failure(s)\n", failures);
     return failures != 0;
 }

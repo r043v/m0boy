@@ -2,9 +2,6 @@
 #include <stdlib.h>
 #include "md_full.h"
 #include "md_dbg.h"
-#ifdef MD_VIDEO_CAPTURE
-void (*md_video_capture_hook)(const MdFull *m, unsigned line, const MdLineCtx *ctx);
-#endif
 #ifdef MD_TRACE
 #include "md_trace.h"
 #endif
@@ -31,11 +28,14 @@ void md_full_cram_sync(MdFull *m) {
     for (unsigned i = 0; i < 64; ++i) cram_lut(m, i);
 }
 
+static uint8_t md_version_reg(void);
+
 void md_full_reset(MdFull *m) {
     memset(m, 0, sizeof *m);
 #ifdef MD_VIDEO_CAPTURE
     memset(md_vram_dirty, 1, sizeof md_vram_dirty);
 #endif
+    m->mul_fixed = md_version_reg() == 0xc0u ? MD_PAL : 0;
     m->a[7] = rom32(0);
     m->pc = rom32(4);
     m->sr = 0x2700;
@@ -97,11 +97,38 @@ static uint8_t pad_read(MdFull *m) {
     return v;
 }
 
+/* The VDP line under the beam: the frame starts at the V-int, on the first line after the active display. */
+static unsigned vdp_line(const MdFull *m) {
+    return (m->frame_cycles * 7u / (m->line_master ? m->line_master : 3420u) + md_active_lines(m)) % md_frame_lines(m);
+}
+
 static uint16_t vdp_status(const MdFull *m) {
-    /* A full NTSC frame is 262 lines; the active display lasts 224. */
-    const unsigned line = (m->frame_cycles * 7u / (m->line_master ? m->line_master : 3420u) + 224u) % 262u;
-    return (uint16_t)(0x3400u | (m->gens_dma && m->gdma_rem ? 0x0002u : 0u) | (line >= 224 ? 0x0008u : 0u) |
-                      (line >= 224 && m->irq_pending ? 0x0080u : 0u));
+    const unsigned line = vdp_line(m), active = md_active_lines(m);
+    const unsigned odd = (m->vdp_reg[12] & 2u) && (m->frames & 1u); /* interlaced: the odd field */
+    return (uint16_t)(0x3400u | (m->gens_dma && m->gdma_rem ? 0x0002u : 0u) | (line >= active ? 0x0008u : 0u) |
+                      (line >= active && m->irq_pending ? 0x0080u : 0u) | (odd ? 0x0010u : 0u) | (m->mul_fixed & MD_PAL));
+}
+
+/* The HV counter (genvdp 5, Genesis Technical Overview "HV counter").  V: the line, jumping back so that 262 (313)
+ * lines end at $FF; interlaced, bit 0 is replaced by bit 8 (of the doubled line in mode 2).  H: half the pixel
+ * position, 210 values a line in H40 ($00-$B6, $E5-$FF) and 171 in H32 ($00-$93, $E9-$FF).  Where in the line V
+ * steps (H $A5, H32 $85) is from other emulators' descriptions, not from the documents at hand. */
+static uint16_t vdp_hv(const MdFull *m) {
+    const uint32_t lm = m->line_master ? m->line_master : 3420u;
+    const uint32_t master = m->frame_cycles * 7u;
+    const unsigned line = (master / lm + md_active_lines(m)) % md_frame_lines(m);
+    const unsigned h40 = m->vdp_reg[12] & 1u, total = h40 ? 210u : 171u;
+    unsigned h = (unsigned)((master % lm) * total / lm) + (h40 ? 0xa5u : 0x85u);
+    if (h >= total) h -= total;
+    if (h > (h40 ? 0xb6u : 0x93u)) h += h40 ? 0xe5u - 0xb7u : 0xe9u - 0x94u;
+    unsigned v = line;
+    if (m->mul_fixed & MD_PAL) {
+        const unsigned last = md_active_lines(m) == 240u ? 0x10au : 0x102u;
+        if (v > last) v -= 313u - 256u;
+    } else if (v > 0xeau) v -= 262u - 256u;
+    if ((m->vdp_reg[12] & 6u) == 6u) v <<= 1;
+    if (m->vdp_reg[12] & 2u) v = (v & ~1u) | ((v >> 8) & 1u);
+    return (uint16_t)((v & 255u) << 8 | (h & 255u));
 }
 
 
@@ -122,12 +149,28 @@ static uint8_t md_version_reg(void) {
     if (j) return 0x00;          /* Japon : NTSC domestique */
     return 0x80;
 }
+/* Unused addresses below $800000 read the next instruction's high byte with a low byte of 0, and drop writes
+ * (gen-hw, 68000 memory map).  Code running there is a runaway and still stops the machine. */
+static uint16_t open_bus(MdFull *m) {
+    const uint32_t pc = m->pc & 0xfffffeu;
+    if (pc >= 0xe00000u) return (uint16_t)(m->ram[pc & 0xffffu] << 8);
+    if (pc + 1u < md_rom_size) return (uint16_t)(md_rom[pc] << 8);
+    m->fault = 1; m->fault_pc = m->pc; m->slice_limit = 0;
+    return 0xffff;
+}
+
+/* The VDP answers in $C00000-$DFFFFF at 110n n000 nnnn nnnn 000m mmmm; elsewhere there the machine locks up. */
+static inline uint32_t vdp_mirror(uint32_t addr) {
+    return (addr & 0xe700e0u) == 0xc00000u ? 0xc00000u | (addr & 0x1fu) : addr;
+}
+
 uint8_t md_full_read8(MdFull *m, uint32_t addr) {
     addr &= 0xffffffu;
+    if (addr >= 0xc00000u && addr < 0xe00000u) addr = vdp_mirror(addr);
     if (m->sram_enable && addr >= 0x200000u && addr < 0x210000u) return m->sram[addr & 0xffffu];
     if (addr < md_rom_size) return md_rom[addr];
     if (addr >= 0xe00000u) return m->ram[addr & 0xffffu]; /* work RAM and its mirrors */
-    if (addr >= 0xa00000u && addr < 0xa10000u) { return md_full_sound_read(m, addr & 0xffffu); }
+    if (addr >= 0xa00000u && addr < 0xa10000u) { return md_full_sound_read(m, addr & 0x7fffu); } /* $A08000 mirrors */
     if (addr >= 0xa10000u && addr <= 0xa1001fu) {
         switch (addr & 0x1eu) {
         case 0: return md_version_reg();
@@ -149,6 +192,7 @@ uint8_t md_full_read8(MdFull *m, uint32_t addr) {
         return (addr & 1u) ? (uint8_t)v : (uint8_t)(v >> 8);
     }
     if (addr >= 0xa14000u && addr < 0xa14004u) return 0;
+    if (addr < 0x800000u) { const uint16_t v = open_bus(m); return (uint8_t)(addr & 1u ? v : v >> 8); }
     m->fault = 1; m->fault_pc = m->pc; m->slice_limit = 0;
     return 0xff;
 }
@@ -156,10 +200,11 @@ uint8_t md_full_read8(MdFull *m, uint32_t addr) {
 uint16_t md_full_read16(MdFull *m, uint32_t addr) {
     addr &= 0xffffffu;
     if (addr & 1u) { m->fault = 3; m->fault_pc = m->pc; m->slice_limit = 0; return 0xffff; }
+    if (addr >= 0xc00000u && addr < 0xe00000u) addr = vdp_mirror(addr);
     if (addr >= 0xc00000u && addr <= 0xc0001fu) {
         if ((addr & 0x1cu) == 4u) { m->vdp_pending = 0; return vdp_status(m); }
         if ((addr & 0x1cu) == 0u) m->vdp_pending = 0;
-        if ((addr & 0x1cu) == 8u || (addr & 0x1cu) == 12u) return (uint16_t)((((m->frame_cycles * 7u / (m->line_master ? m->line_master : 3420u)) + 224u) % 262u) << 8);   /* HV counter, $C00008-$C0000F mirrors */
+        if ((addr & 0x1cu) == 8u || (addr & 0x1cu) == 12u) return vdp_hv(m);   /* HV counter, $C00008-$C0000F mirrors */
         if ((addr & 0x1cu) >= 16u) return 0;   /* PSG/unused: read8 would recurse back here */
         if ((addr & 0x1cu) == 0u) {
             uint16_t v = 0;
@@ -234,7 +279,7 @@ static void vdp_fill(MdFull *m, uint16_t v, uint32_t count) {
 static uint32_t gens_update_dma(MdFull *m) {
     static const uint16_t tab[16] = {83, 167, 166, 83, 102, 205, 204, 102, 8, 16, 15, 8, 9, 18, 17, 9};
     const int h40 = (m->vdp_reg[12] & 1u) != 0u;
-    const int active = !((int)m->line < 38 || !(m->vdp_reg[1] & 0x40u));
+    const int active = !(m->line < md_blank_lines(m) || !(m->vdp_reg[1] & 0x40u));
     const uint32_t rate = tab[(active ? 8 : 0) + h40 * 4 + m->gdma_type];
     if (getenv("DP_MD_FILLLOG") && m->frames < (unsigned)atoi(getenv("DP_MD_FILLLOG"))) fprintf(stderr, "DSTEP f=%u line=%u fc=%u type=%u rem=%u rate=%u r1=%x r12=%x\n", (unsigned)m->frames, (unsigned)m->line, (unsigned)m->frame_cycles, m->gdma_type, (unsigned)m->gdma_rem, rate, m->vdp_reg[1], m->vdp_reg[12]);   /* diagnostic */
     if (m->gdma_rem > rate) { m->gdma_rem -= rate; return (m->gdma_type & 2u) ? 0u : 488u; }
@@ -282,8 +327,9 @@ static void vdp_dma(MdFull *m) {
         /* The VDP owns the 68000 bus for the whole transfer: the CPU is frozen for length / rate lines
          * (rate in words per line: blanking vs active display, H40 vs H32; VRAM writes move bytes, so twice the slots). */
         const int h40 = (m->vdp_reg[12] & 0x81u) == 0x81u;
-        static int vb = -1;
-        if (vb < 0) vb = getenv("DP_MD_DMA_VBLANK37") ? 37 : 38;   /* reference clears the V-blank flag on the last blank line */
+        static int vb37 = -1;
+        if (vb37 < 0) vb37 = getenv("DP_MD_DMA_VBLANK37") != NULL;   /* reference clears the V-blank flag on the last blank line */
+        const int vb = (int)md_blank_lines(m) - vb37;
         const int blank = (int)m->line < vb || !(m->vdp_reg[1] & 0x40u);
         const uint32_t rate = blank ? (h40 ? 204u : 166u) : (h40 ? 18u : 16u);
         const uint32_t reads = length << ((m->vdp_code & 0x0fu) == 1u);
@@ -294,7 +340,7 @@ static void vdp_dma(MdFull *m) {
             uint32_t left = reads; uint32_t stall = 0; unsigned l = m->line;
             const int dis = !(m->vdp_reg[1] & 0x40u);
             for (int guard = 0; left && guard < 4096; ++guard) {
-                l = (l + 1u) % 262u;
+                l = (l + 1u) % md_frame_lines(m);
                 const int bl = (int)l < vb || dis;
                 const uint32_t r = bl ? (h40 ? 204u : 166u) : (h40 ? 18u : 16u);
                 if (left > r) { stall += 488u; left -= r; }
@@ -336,6 +382,7 @@ static void vdp_control(MdFull *m, uint16_t v) {
 
 void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
     addr &= 0xffffffu;
+    if (addr >= 0xc00000u && addr < 0xe00000u) addr = vdp_mirror(addr);
     if (addr >= 0xe00000u) {
         m->ram[addr & 0xffffu] = v; return;
     }
@@ -350,7 +397,7 @@ void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
         if (addr == 0xa130f1u) { m->sram_enable = v & 1u; m->sram_protect = (v >> 1) & 1u; }
         return;
     }
-    if (addr >= 0xa00000u && addr < 0xa10000u) { md_full_sound_write(m, addr & 0xffffu, v); return; }
+    if (addr >= 0xa00000u && addr < 0xa10000u) { md_full_sound_write(m, addr & 0x7fffu, v); return; }
     if (addr >= 0xa10000u && addr <= 0xa1001fu) {
         if ((addr & 0x1eu) == 2u) {
             const uint8_t th = v & 0x40u;
@@ -376,6 +423,7 @@ void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
         md_full_write16(m, addr & ~1u, (uint16_t)(v << 8 | v));
         return;
     }
+    if (addr < 0x800000u) return;   /* ROM and unused: the write goes nowhere */
     m->fault = 1; m->fault_pc = m->pc; m->slice_limit = 0;
 }
 
@@ -387,6 +435,7 @@ void md_full_write16(MdFull *m, uint32_t addr, uint16_t v) {
         m->ram[(addr + 1u) & 0xffffu] = (uint8_t)v;
         return;
     }
+    if (addr >= 0xc00000u && addr < 0xe00000u) addr = vdp_mirror(addr);
     if (addr >= 0xc00000u && addr <= 0xc0001fu) {
         if ((addr & 0x1cu) == 4u) { vdp_control(m, v); return; }
         if ((addr & 0x1cu) == 0u) {

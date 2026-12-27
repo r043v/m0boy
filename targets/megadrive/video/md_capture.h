@@ -19,7 +19,7 @@ enum {
     MD_CAPTURE_REG_WORDS = 24      /* VDP registers 0..23 */
 };
 
-int md_capture_init(M0VCapture *capture);
+int md_capture_init(M0VCapture *capture, unsigned lines); /* 224, or 240 on a PAL host */
 void md_capture_line(M0VCapture *capture, const MdFull *m, unsigned line, const MdLineCtx *ctx);
 void md_capture_attach(M0VCapture *capture);
 void md_capture_detach(void);
