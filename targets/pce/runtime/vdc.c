@@ -3,6 +3,14 @@
 #define M0_TL   /* deepeel builds with -DM0_TL=__thread: one machine per worker thread */
 #endif
 #include "vdc.h"
+#ifdef PCE_VIDEO_CAPTURE
+/* A GPU compositor (../video/pce_capture.h): every VRAM, SAT and palette
+ * writer marks its 256-byte block; the capture clears the marks. */
+uint8_t pce_vram_dirty[65536 >> 8];
+uint8_t pce_sat_dirty[512 >> 8];
+uint8_t pce_pal_dirty[1024 >> 8];
+int pce_video_capture_active;
+#endif
 
 /* the row composer is the runtime's hottest loop on the ESP32 target;
  * the pragma lifts it past the project-wide -Os */
@@ -396,6 +404,9 @@ static void run_vram_dma(vdc_t *v) {
     do {
         if (dst < VDC_VRAM_WORDS) {
             v->vram[dst] = vram_read(v, src);
+#ifdef PCE_VIDEO_CAPTURE
+            pce_vram_dirty[dst >> 7] = 1;
+#endif
             vram_cache_drop(dst);
         }
         src = (uint16_t)(src + sdir);
@@ -421,6 +432,9 @@ static void run_sat_dma(vdc_t *v) {
         if (v->dvssr > VDC_VRAM_WORDS - 0x100) len = VDC_VRAM_WORDS - v->dvssr;
         memcpy(v->sat, &v->vram[v->dvssr], len * sizeof(uint16_t));
     }
+#ifdef PCE_VIDEO_CAPTURE
+    memset(pce_sat_dirty, 1, sizeof pce_sat_dirty);
+#endif
     if (v->dcr & 0x01) v->status |= VDCS_DS;
     v->sat_started = 1;
 }
@@ -429,6 +443,10 @@ void vdc_reset(vdc_t *v) {
     if (!nib2_ready) nib2_init();
     memset(v->vram, 0, sizeof v->vram);
     memset(v->sat, 0, sizeof v->sat);
+#ifdef PCE_VIDEO_CAPTURE
+    memset(pce_vram_dirty, 1, sizeof pce_vram_dirty);
+    memset(pce_sat_dirty, 1, sizeof pce_sat_dirty);
+#endif
     memset(cell_cache_addr, 0xFF, sizeof cell_cache_addr);
     memset(sprite_cache_addr, 0xFF, sizeof sprite_cache_addr);
     v->select = 0;
@@ -499,6 +517,9 @@ void vdc_write(vdc_t *v, unsigned at, uint8_t value) {
         else {
             if (v->mawr < VDC_VRAM_WORDS) {
                 v->vram[v->mawr] = (uint16_t)(v->write_latch | value << 8);
+#ifdef PCE_VIDEO_CAPTURE
+                pce_vram_dirty[v->mawr >> 7] = 1;
+#endif
                 vram_cache_drop(v->mawr);
             }
             v->mawr = (uint16_t)(v->mawr + vram_inc_tab[(v->cr >> 11) & 3]);
@@ -628,11 +649,21 @@ void vdc_line(vdc_t *v, unsigned line) {
      * uses the line's count (0 on the first active line: the register) */
     if (vdc_display_line(v)) {
         v->bg_y = v->rcr_count == 0 ? (int)v->byr : v->bg_y + 1;
-        if (v->cr & 0x80) draw_bg(v);
-        else memset(v->linebuf, 0, v->row_width * sizeof v->linebuf[0]);
-        if (v->cr & 0x40)
-            draw_sprites(v);
-        v->active_started = 1;
+#ifdef PCE_VIDEO_CAPTURE
+        if (pce_video_capture_active) {
+            /* the GPU draws this line; sprite-0 collision and overflow stay
+             * on the CPU (fetch_sprites already set overflow) */
+            if ((v->cr & 0x01u) && active_sprites) draw_sprites(v);
+            v->active_started = 1;
+        } else
+#endif
+        {
+            if (v->cr & 0x80) draw_bg(v);
+            else memset(v->linebuf, 0, v->row_width * sizeof v->linebuf[0]);
+            if (v->cr & 0x40)
+                draw_sprites(v);
+            v->active_started = 1;
+        }
     } else {
         memset(v->linebuf, 0, v->row_width * sizeof v->linebuf[0]);
     }

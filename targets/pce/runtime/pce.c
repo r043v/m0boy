@@ -10,6 +10,9 @@ typedef uint32_t __attribute__((may_alias)) u32a_;
 
 M0_TL pce_t machine; /* the CPU's bus lands here (one machine per firmware, as
                 * the other runtimes' own machine) */
+#ifdef PCE_VIDEO_CAPTURE
+void (*pce_video_capture_hook)(const pce_t *p, unsigned row);
+#endif
 
 /* Read by gm0 --record-input, which finds it by its tag in the firmware:
  * the frame counter and the buttons byte the host wrote (as in the NES
@@ -62,11 +65,17 @@ static void vce_write(unsigned at, uint8_t v) {
     case 4:
         machine.vce_colors[machine.vce_address & 0x1FF] &= 0x100;
         machine.vce_colors[machine.vce_address & 0x1FF] |= v;
+#ifdef PCE_VIDEO_CAPTURE
+        pce_pal_dirty[(machine.vce_address & 0x1FF) >> 7] = 1;
+#endif
         vce_fix_lut(machine.vce_address);
         break;
     case 5:
         machine.vce_colors[machine.vce_address & 0x1FF] &= 0x0FF;
         machine.vce_colors[machine.vce_address & 0x1FF] |= (uint16_t)((v & 1) << 8);
+#ifdef PCE_VIDEO_CAPTURE
+        pce_pal_dirty[(machine.vce_address & 0x1FF) >> 7] = 1;
+#endif
         vce_fix_lut(machine.vce_address);
         machine.vce_address = (machine.vce_address + 1) & 0x1FF;
         break;
@@ -286,6 +295,11 @@ void pce_reset(void) {
     p->pad_sel = 0; p->pad_clr = 0; p->pad_idx = 0;
     p->frames = 0;
     p->have_frame = 0;
+#ifdef PCE_VIDEO_CAPTURE
+    memset(pce_vram_dirty, 1, sizeof pce_vram_dirty);
+    memset(pce_sat_dirty, 1, sizeof pce_sat_dirty);
+    memset(pce_pal_dirty, 1, sizeof pce_pal_dirty);
+#endif
     update_irq();
 }
 
@@ -353,6 +367,15 @@ void pce_frame(void) {
             p->first_active_line = line;
             p->have_frame = 1;
         }
+#ifdef PCE_VIDEO_CAPTURE
+        if (pce_video_capture_hook) {
+            if (p->vdc.active_width && p->have_frame &&
+                line >= p->first_active_line &&
+                line < p->first_active_line + p->vdc.active_height && line < 262) {
+                pce_video_capture_hook(p, line - p->first_active_line);
+            }
+        } else
+#endif
         if (p->row && line < 262) {
             const unsigned width = p->vdc.row_width < 1024 ? p->vdc.row_width : 1024;
             if (p->row_raw) {
@@ -396,5 +419,12 @@ void pce_state_io(M0StateIo io, void *ctx, int load) {
     io(&master_carry, sizeof master_carry, ctx);
     io(&cpu_target, sizeof cpu_target, ctx);
     io(&cpu_target_init, sizeof cpu_target_init, ctx);
-    if (load) huc6280_map(&machine.cpu); /* the bus windows follow the MPRs */
+    if (load) {
+        huc6280_map(&machine.cpu); /* the bus windows follow the MPRs */
+#ifdef PCE_VIDEO_CAPTURE
+        memset(pce_vram_dirty, 1, sizeof pce_vram_dirty);
+        memset(pce_sat_dirty, 1, sizeof pce_sat_dirty);
+        memset(pce_pal_dirty, 1, sizeof pce_pal_dirty);
+#endif
+    }
 }

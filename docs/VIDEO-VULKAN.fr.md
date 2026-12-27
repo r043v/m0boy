@@ -45,7 +45,8 @@ Portées à ce jour, avec un shader par famille de puces :
 - Master System et Game Gear : [platform/gg/VULKAN.fr.md](platform/gg/VULKAN.fr.md) ;
 - MSX (TMS9918A, même shader que le SG-1000) : [platform/msx/VULKAN.fr.md](platform/msx/VULKAN.fr.md) ;
 - Game Boy (DMG et CGB) : [platform/gb/VULKAN.fr.md](platform/gb/VULKAN.fr.md) ;
-- NES (2C02) : [platform/nes/VULKAN.fr.md](platform/nes/VULKAN.fr.md).
+- NES (2C02) : [platform/nes/VULKAN.fr.md](platform/nes/VULKAN.fr.md) ;
+- PC Engine (HuC6270/VCE) : [platform/pce/VULKAN.fr.md](platform/pce/VULKAN.fr.md).
 
 Les mesures de coût CPU de ces portages sont dans chaque note de plateforme ;
 elles ont été faites sous lavapipe uniquement. `m0_vcapture.c` n'a pas été

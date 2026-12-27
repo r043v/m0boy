@@ -75,6 +75,13 @@ typedef struct {
 #define M0_TL
 #endif
 extern M0_TL pce_t machine;
+#ifdef PCE_VIDEO_CAPTURE
+extern uint8_t pce_vram_dirty[65536 >> 8];
+extern uint8_t pce_sat_dirty[512 >> 8];
+extern uint8_t pce_pal_dirty[1024 >> 8];
+extern int pce_video_capture_active;
+extern void (*pce_video_capture_hook)(const pce_t *p, unsigned row);
+#endif
 /* The state as blocks through io (m0_state_io.h); host pointers stay. */
 void pce_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
 void pce_init(const uint8_t *rom, uint32_t rom_bytes);

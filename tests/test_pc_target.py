@@ -266,6 +266,8 @@ def main():
             header, _, body = shot.read_bytes().partition(b'\n255\n')
             assert header == b'P6\n256 60', header  # the synthetic card's VDW+1 lines
             assert len({body[i:i + 3] for i in range(0, len(body), 3)}) > 1
+            check_vulkan(pce_exe, 120, root, 'pce')
+            check_without_vulkan(pce_project, 120, root, 'pce')
             for system, sega_project, cols, rows in sega_projects:
                 exe = build(sega_project)
                 firmware_run(exe, 120, root / (system + '.ppm'))

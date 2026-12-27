@@ -1,0 +1,177 @@
+#version 450
+// The PC Engine HuC6270 picture from a capture (pce_capture.c): the software
+// renderer (../runtime/vdc.c, draw_bg/draw_sprites and pce.c's VCE lookup)
+// restated per pixel.  It is the oracle: any difference is a bug.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint SAT = 0x10000u;
+const uint PAL = 0x10200u;
+
+const uint SPREAD4[16] = uint[16](
+    0x0000u, 0x1000u, 0x0100u, 0x1100u, 0x0010u, 0x1010u, 0x0110u, 0x1110u,
+    0x0001u, 0x1001u, 0x0101u, 0x1101u, 0x0011u, 0x1011u, 0x0111u, 0x1111u
+);
+const uint BATSIZE[4] = uint[4](32u, 64u, 128u, 128u);
+const uint BATSHIFT[4] = uint[4](5u, 6u, 7u, 7u);
+const uint BATH[2] = uint[2](32u, 64u);
+const uint SPRH[4] = uint[4](16u, 32u, 64u, 64u);
+const uint SPRHMASK[4] = uint[4](0xffffu, 0xfffdu, 0xfff9u, 0xfff9u);
+
+uint line_at;
+
+uint vram(uint a)
+{
+    if (a >= 32768u) return 0u;
+    return (memory[a >> 1] >> ((a & 1u) * 16u)) & 0xffffu;
+}
+uint satw(uint i)
+{
+    const uint off = SAT + 2u * i;
+    return (memory[off >> 2] >> ((off & 2u) * 8u)) & 0xffffu;
+}
+uint pal(uint i)
+{
+    const uint off = PAL + 2u * i;
+    return (memory[off >> 2] >> ((off & 2u) * 8u)) & 0xffffu;
+}
+uint reg(uint r) { return regs[line_at + r]; }
+
+uint argb565(uint c)
+{
+    return 0xff000000u | ((c & 0xf800u) << 8) | ((c & 0x07e0u) << 5) | ((c & 0x001fu) << 3);
+}
+
+uint nibrev32(uint x)
+{
+    x = (x << 16) | (x >> 16);
+    x = ((x & 0x00ff00ffu) << 8) | ((x & 0xff00ff00u) >> 8);
+    x = ((x & 0x0f0f0f0fu) << 4) | ((x & 0xf0f0f0f0u) >> 4);
+    return x;
+}
+
+uint sprite_nibble(uint lo, uint hi, uint local)
+{
+    return local < 8u ? ((lo >> (4u * local)) & 15u) : ((hi >> (4u * (local - 8u))) & 15u);
+}
+
+uint vce_rgb(uint entry)
+{
+    const uint c = pal(entry & 0x1ffu);
+    const uint b = c & 7u, r = (c >> 3) & 7u, g = (c >> 6) & 7u;
+    return (((r * 36u) >> 3) << 11) | (((g * 36u) >> 2) << 5) | ((b * 36u) >> 3);
+}
+
+void main()
+{
+    const uint sx = gl_GlobalInvocationID.x;
+    const uint y = first + gl_GlobalInvocationID.y;
+    if (sx >= width) return;
+    line_at = y * reg_words;
+    const uint cr = reg(0), mwr = reg(1), bxr = reg(2);
+    const int bg_y = int(reg(3));
+    const int sprite_line = int(reg(4));
+    const uint row_width = reg(5) & 0x7ffu;
+
+    uint bg_idx = 0u;
+    if ((cr & 0x80u) != 0u && sx < row_width) {
+        const uint bat_width = BATSIZE[(mwr >> 4) & 3u];
+        const uint bat_mask = bat_width - 1u;
+        const uint bat_shift = BATSHIFT[(mwr >> 4) & 3u];
+        const uint bat_h_mask = BATH[(mwr >> 6) & 1u] - 1u;
+        const uint bat_y = (uint((bg_y >> 3) & int(bat_h_mask))) << bat_shift;
+        const uint line_sub = uint(bg_y) & 7u;
+        const uint skip = bxr & 7u;
+        const uint stream = sx + skip;
+        const uint cell = stream >> 3;
+        const uint cx = (bxr >> 3) + cell;
+        const uint bat = vram((cx & bat_mask) | bat_y);
+        const uint address = (bat & 0x0fffu) * 16u + line_sub;
+        const uint w0 = vram(address), w1 = vram(address + 8u);
+        const uint bit = 7u - (stream & 7u);
+        const uint p = ((w0 >> bit) & 1u) |
+                      (((w0 >> (bit + 8u)) & 1u) << 1) |
+                      (((w1 >> bit) & 1u) << 2) |
+                      (((w1 >> (bit + 8u)) & 1u) << 3);
+        bg_idx = ((bat >> 8) & 0xf0u) | p;
+    }
+
+    bool have_sprite = false;
+    uint spr_idx = 0u;
+    uint spr_prio = 0u;
+    if ((cr & 0x40u) != 0u && sx < row_width) {
+        // the active sprite list, in fetch order (16 half-sprites at most)
+        uint e_x[16];
+        uint e_pal[16];
+        uint e_flags[16];
+        uint e_lo[16];
+        uint e_hi[16];
+        int n = 0;
+        for (uint i = 0u; i < 64u; i++) {
+            const uint sp0 = satw(i * 4u), sp1 = satw(i * 4u + 1u);
+            const uint sp2 = satw(i * 4u + 2u), flags = satw(i * 4u + 3u);
+            const int sy = int(sp0 & 0x3ffu) - 0x40;
+            const uint height = SPRH[(flags >> 12) & 3u];
+            if (sprite_line < sy || sprite_line >= sy + int(height)) continue;
+            const uint width_s = (flags & 0x100u) != 0u ? 32u : 16u;
+            const uint x0 = sp1 & 0x3ffu;
+            const uint no = (sp2 >> 1) & 0x3ffu;
+            const uint palette = (flags & 0xfu) << 4;
+            int y_offset = sprite_line - sy;
+            if ((flags & 0x8000u) != 0u) y_offset = int(height) - 1 - y_offset;
+            uint yy = uint(y_offset);
+            for (uint hf = 0u; hf < (width_s == 32u ? 2u : 1u); hf++) {
+                if (n == 16) break;
+                uint no_half = no & SPRHMASK[(flags >> 12) & 3u];
+                no_half |= (yy & 0x30u) >> 3;
+                if (width_s == 32u) no_half &= ~1u;
+                if (hf != 0u) no_half |= 1u;
+                if ((flags & 0x0800u) != 0u && width_s == 32u) no_half ^= 1u;
+                const uint pattern = no_half * 64u + (yy & 15u);
+                uint w0 = vram(pattern), w1 = vram(pattern + 16u);
+                uint w2 = vram(pattern + 32u), w3 = vram(pattern + 48u);
+                uint lo = 0u, hi = 0u;
+                uint ws[4] = uint[4](w0, w1, w2, w3);
+                for (uint plane = 0u; plane < 4u; plane++) {
+                    const uint xv = ws[plane];
+                    const uint hh = SPREAD4[(xv >> 12) & 15u] | (SPREAD4[(xv >> 8) & 15u] << 16);
+                    const uint ll = SPREAD4[(xv >> 4) & 15u] | (SPREAD4[xv & 15u] << 16);
+                    lo |= hh << plane;
+                    hi |= ll << plane;
+                }
+                if ((flags & 0x0800u) != 0u) {
+                    const uint t = nibrev32(hi);
+                    hi = nibrev32(lo);
+                    lo = t;
+                }
+                e_x[n] = x0 + hf * 16u;
+                e_pal[n] = palette;
+                e_flags[n] = flags;
+                e_lo[n] = lo;
+                e_hi[n] = hi;
+                n++;
+            }
+            if (n == 16) break;
+        }
+        for (int k = 0; k < n; k++) {
+            const int pos = int(e_x[k]) - 0x20;
+            const int local = int(sx) - pos;
+            if (local < 0 || local >= 16) continue;
+            const uint raw = sprite_nibble(e_lo[k], e_hi[k], uint(local));
+            if (raw == 0u) continue;
+            have_sprite = true;
+            spr_idx = 0x100u | e_pal[k] | raw;
+            spr_prio = (e_flags[k] & 0x80u) != 0u ? 1u : 0u;
+            break;
+        }
+    }
+
+    uint idx = bg_idx;
+    if (have_sprite && (((bg_idx & 15u) == 0u) || spr_prio != 0u)) idx = spr_idx;
+    const uint entry = (idx & 15u) == 0u ? 0u : (idx & 0x1ffu);
+    picture[y * width + sx] = argb565(vce_rgb(entry));
+}

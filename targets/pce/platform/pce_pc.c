@@ -14,6 +14,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef M0BOY_PC_VULKAN
+#include "m0_vk.h"
+#include "pce_capture.h"
+#include "pce_vdc_spirv.h"
+static M0VCapture pce_capture;
+static int gpu_on, gpu_last;
+static unsigned gpu_w, gpu_h;
+static uint32_t gpu_pixels[512 * 262];
+#endif
 
 #ifdef PCE_EMBEDDED
 #include "pce_config.h"
@@ -47,15 +56,16 @@ int main(int argc, char **argv) {
     if (!(pce_rom = m0_romx_load(PCE_ROM_EXPECT_SIZE, PCE_ROM_EXPECT_CRC32, PCE_ROM_NAME))) return 2;
 #endif
     unsigned limit = 0;
-    const char *ppm = NULL, *input_path = NULL, *record_path = NULL;
+    const char *ppm = NULL, *input_path = NULL, *record_path = NULL, *video_arg = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc)
             limit = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input_path = argv[++i];
         else if (!strcmp(argv[i], "--record-input") && i + 1 < argc) record_path = argv[++i];
+        else if (!strcmp(argv[i], "--video") && i + 1 < argc) video_arg = argv[++i];
         else {
-            fprintf(stderr, "usage: pce_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f]\n");
+            fprintf(stderr, "usage: pce_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f] [--video sdl|vulkan]\n");
             return 2;
         }
     }
@@ -74,6 +84,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     PcFrontend pc = {0};
+    pc.video = video_arg;
     if (!pc_frontend_open(&pc, "m0boy PC Engine", 256, 240)) {
         SDL_Quit();
         return 1;
@@ -125,6 +136,28 @@ int main(int argc, char **argv) {
         }
         if (machine.have_frame) {
             const unsigned w = machine.vdc.active_width, h = machine.vdc.active_height;
+#ifdef M0BOY_PC_VULKAN
+            if (!gpu_on && pc.vk && w && h && w <= 512 && h <= 262) {
+                if (pce_capture_init(&pce_capture, h) &&
+                    m0_vk_compositor(pc.vk, pce_vdc_spirv, sizeof pce_vdc_spirv, w, h,
+                                     PCE_CAPTURE_MEMORY, PCE_CAPTURE_REG_WORDS)) {
+                    gpu_w = w; gpu_h = h;
+                    pce_capture_attach(&pce_capture);
+                    gpu_on = 1;
+                }
+            }
+            if (gpu_on && (w != gpu_w || h != gpu_h)) {
+                pce_capture_detach();
+                m0_vc_invalidate(&pce_capture);
+                gpu_on = 0;
+                gpu_last = 0;
+            }
+            if (gpu_on) {
+                if (pc_frontend_present_gpu(&pc, &pce_capture, w, h)) gpu_last = 1;
+                else { m0_vc_invalidate(&pce_capture); gpu_last = 0; }
+            } else
+#endif
+            {
             /* the same 8-bit expansion as c * 255 / 31 and c * 255 / 63,
              * read from tables instead of divided per pixel */
             static uint32_t lut_r[32], lut_g[64], lut_b[32];
@@ -144,6 +177,7 @@ int main(int argc, char **argv) {
                 }
             }
             if (!pc_frontend_present(&pc, pixels, w, h, 512)) { running = 0; break; }
+            }
         }
         if (pc.fast) { /* Tab held: no waiting */
             deadline = SDL_GetTicks64();
@@ -161,6 +195,16 @@ int main(int argc, char **argv) {
         int ok = file != NULL;
         if (file) {
             fprintf(file, "P6\n%u %u\n255\n", machine.vdc.active_width, machine.vdc.active_height);
+#ifdef M0BOY_PC_VULKAN
+            if (gpu_last && pc.vk && gpu_w == machine.vdc.active_width && gpu_h == machine.vdc.active_height &&
+                m0_vk_read(pc.vk, gpu_pixels)) {
+                for (unsigned i = 0; i < gpu_w * gpu_h && ok; i++) {
+                    const uint32_t p = gpu_pixels[i];
+                    const uint8_t px[3] = {(uint8_t)(p >> 16), (uint8_t)(p >> 8), (uint8_t)p};
+                    ok = fwrite(px, 1, 3, file) == 3;
+                }
+            } else
+#endif
             for (unsigned y = 0; y < machine.vdc.active_height && ok; y++)
                 for (unsigned x = 0; x < machine.vdc.active_width && ok; x++) {
                     const uint16_t c = rows[machine.first_active_line + y][x];
@@ -185,10 +229,24 @@ int main(int argc, char **argv) {
     h = fnv(machine.vdc.vram, sizeof machine.vdc.vram, h);
     h = fnv(machine.vdc.sat, sizeof machine.vdc.sat, h);
     h = fnv(machine.vce_colors, sizeof machine.vce_colors, h);
-    if (machine.have_frame)
+    if (machine.have_frame) {
+#ifdef M0BOY_PC_VULKAN
+        if (gpu_last && pc.vk && gpu_w == machine.vdc.active_width && gpu_h == machine.vdc.active_height &&
+            m0_vk_read(pc.vk, gpu_pixels)) {
+            for (unsigned y = 0; y < gpu_h; y++)
+                for (unsigned x = 0; x < gpu_w; x++) {
+                    const uint32_t p = gpu_pixels[y * gpu_w + x];
+                    const uint16_t c = (uint16_t)((((p >> 16) & 0xffu) >> 3) << 11 |
+                                                  (((p >> 8) & 0xffu) >> 2) << 5 |
+                                                  ((p & 0xffu) >> 3));
+                    h = fnv(&c, sizeof c, h);
+                }
+        } else
+#endif
         for (unsigned y = 0; y < machine.vdc.active_height; y++)
             h = fnv(rows[machine.first_active_line + y],
                     machine.vdc.active_width * sizeof rows[0][0], h);
+    }
     printf("frames=%u pc=%04x run_hash=%08x\n", machine.frames, machine.cpu.pc, h);
     if (record) {
         if (fflush(record) | pc_record_close(record))
