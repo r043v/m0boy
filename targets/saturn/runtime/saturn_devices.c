@@ -114,6 +114,8 @@ static uint32_t peek_long(const Saturn *s, uint32_t a)
 
 static void ici_apply(uint8_t *onchip, uint32_t *pending)
 {
+    onchip[0x18] = onchip[0x12];   // the capture copies FRC into ICR (SH7604 11.2.3)
+    onchip[0x19] = onchip[0x13];
     onchip[0x11] |= 0x80;   // FTCSR.ICF
     if (onchip[0x10] & 0x80) *pending |= 1u << SATURN_IRQ_FRT_ICI;   // TIER.ICIE
 }
