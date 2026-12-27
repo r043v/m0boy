@@ -97,7 +97,7 @@ static unsigned sound_program_build(uint8_t *out, unsigned cap)
     /* Dispatch documented commands; unknown codes are acknowledged and cleared. */
     static const struct { uint8_t command; uint8_t handler; } dispatch[] = {
         { 0x01, 0 }, { 0x02, 1 }, { 0x03, 2 }, { 0x04, 3 },
-        { 0x06, 4 }, { 0x10, 4 }, { 0x08, 5 }, { 0x05, 10 },
+        { 0x06, 4 }, { 0x10, 4 }, { 0x0d, 4 }, { 0x08, 5 }, { 0x05, 10 },
         { 0x0e, 11 }, { 0x83, 12 }, { 0x87, 13 }, { 0x88, 14 },
         { 0x80, 6 }, { 0x81, 7 }, { 0x82, 8 }, { 0x89, 9 },
     };
