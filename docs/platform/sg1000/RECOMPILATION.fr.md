@@ -1,7 +1,7 @@
 # Master System / Game Gear : recompilation fidèle et vrai portage (`--sms-port`)
 
 La recompilation Z80 Sega par défaut reste la **machine fidèle** décrite par
-[RECOMPILATION-MODELE-SATURN.fr.md](../../../RECOMPILATION-MODELE-SATURN.fr.md) :
+`RECOMPILATION-MODELE-SATURN.fr.md` (modèle fidèle commun) :
 régions C gardées par les octets du code, drapeaux paresseux, comptage des
 T-states (`ADV`/`CY`), synchronisation aux têtes de boucle, et interpréteur
 `sg_event` comme repli et comme oracle (`--interp`).  Elle reste le défaut et

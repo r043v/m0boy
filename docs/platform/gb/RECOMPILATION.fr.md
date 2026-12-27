@@ -1,7 +1,7 @@
 # Game Boy : recompilation fidèle et vrai portage (`--gb-port`)
 
 La recompilation Game Boy par défaut reste la **machine fidèle** décrite par
-[RECOMPILATION-MODELE-SATURN.fr.md](../../../RECOMPILATION-MODELE-SATURN.fr.md) :
+`RECOMPILATION-MODELE-SATURN.fr.md` (modèle fidèle commun) :
 régions C gardées par les octets du code, registres dans `gbr`, cycles comptés
 par `CY()`, synchronisation aux têtes de boucle (`SYNC`) et interpréteur `gbl`
 comme repli et comme oracle (`--interp`).  Le défaut est inchangé.
@@ -48,7 +48,7 @@ portés) produit un projet en mode **vrai portage** (macro de configuration
 
 `ctest -R gb_port_end_to_end` construit la fixture synthétique
 `tests/gb_port_fixture.py` (aucune ROM) : elle initialise PPU/APU, calcule
-(1024 itérations d'une boucle arithmétique en portées par la mesure), dessine
+(une boucle arithmétique en portées par la mesure), dessine
 (tuile, carte, défilement), appelle un sous-programme et attend le VBlank par
 une boucle de scrutation `LY`.  Le projet portage et le projet fidèle, ainsi
 que le portage lancé avec `--interp`, donnent les mêmes image PPM, WAV, WRAM

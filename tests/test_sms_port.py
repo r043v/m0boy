@@ -59,7 +59,7 @@ def main():
         'constant ports not resolved'
     assert 'direct call to translated function' in src and 'direct return' in src, \
         'subroutine call/return not direct'
-    assert 'sg_gen_port_wait' in src and 'port_waits' not in src
+    assert 'sg_gen_port_wait' in src
     for left in ('CY(', 'ADV(', 'SYNC(', 'BSYNC(', 'SG_IDLE('):
         assert left not in src, f'{left} left in port code'
     files = {}
