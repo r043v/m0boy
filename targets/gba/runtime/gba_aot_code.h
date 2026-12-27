@@ -23,11 +23,62 @@ GBA_SHARED int gba_wanted(GbaBus *g)
 /* `next_fetch` always holds the address reached here: see gba_aot_run. */
 GBA_INLINE void gba_fetch_at(GbaBus *g, uint32_t pc, unsigned size)
 {
+#ifdef M0_ARM_PORT
+    /* True-port clock: fetch timing is not charged; time advances at waits
+       and at the machine accesses below. */
+    (void)size;
+    g->last_fetch = pc;
+    g->sequential = 1;
+#else
     unsigned cycles = gba_fetch_cycles(g, pc + 2 * size, size, g->sequential);
     g->last_fetch = pc;
     g->sequential = 1;
     gba_advance(g, cycles);
+#endif
 }
+
+#ifdef M0_ARM_PORT
+/* Advance directly to the next hardware event: the true-port wait primitive. */
+GBA_SHARED void gba_port_wait(GbaBus *g)
+{
+    uint32_t delta = g->next - g->now;
+    gba_advance(g, delta ? delta : 1u);
+}
+
+/* Read a polled halfword without charging the iteration to the clock. */
+GBA_INLINE int gba_port_sample(GbaBus *g, uint32_t port, uint32_t *sample)
+{
+    if ((port & 1u) != 0u) return 0;
+    if ((port >> 24) == 3) {
+        *sample = gba_load(g->iwram + (port & 0x7fff), 2);
+        return 1;
+    }
+    if (port >= 0x04000000u && port < 0x04000400u) {
+        *sample = gba_io_read(g, port, 2);
+        return 1;
+    }
+    return 0;
+}
+
+/* Safety valve for a loop that waits on software: after enough back edges
+   without time moving, let the next hardware event in. */
+GBA_SHARED void gba_port_backedge(GbaBus *g, uint32_t pc)
+{
+    static const GbaBus *owner;
+    static uint32_t when, where, hits;
+    if (owner != g || when != g->now || where != pc) {
+        owner = g;
+        when = g->now;
+        where = pc;
+        hits = 0;
+    }
+    if (++hits >= 4096u) {
+        hits = 0;
+        gba_port_wait(g);
+        when = g->now;
+    }
+}
+#endif
 
 /* Reserve a register-only span before the next device deadline. The emitter
    splits at Game Pak burst boundaries. Failed reservations change no state. */

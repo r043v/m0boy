@@ -58,7 +58,7 @@ std::optional<CartridgeInfo> inspect(const fs::path& path, std::string& error) {
 }
 
 bool generate(const fs::path& targets, const fs::path& rom, const std::vector<fs::path>& maps,
-              const fs::path& output, bool window, std::string& error) {
+              const fs::path& output, bool window, std::string& error, bool port) {
     try {
         const auto overwrite = fs::copy_options::overwrite_existing;
         copy_sources(targets / "gba/runtime", output / "gba/runtime", "gba_");
@@ -139,12 +139,19 @@ bool generate(const fs::path& targets, const fs::path& rom, const std::vector<fs
             if (!all) { error = "cannot write " + merged.string(); return false; }
             fs::create_directories(output / "aot");
             GbaAotStats stats;
-            if (!gba_recompile(merged.string(), rom.string(), (output / "aot/game.c").string(), stats, error))
+            if (!gba_recompile(merged.string(), rom.string(), (output / "aot/game.c").string(), stats, error,
+                               GbaAotOptions{port}))
                 return false;
             std::cout << "  GBA: " << stats.arm << " ARM and " << stats.thumb << " Thumb instructions recompiled in "
                       << stats.parts << " parts, " << stats.ram << " of them in RAM\n";
             p.defines.push_back("M0_GBA_AOT");
+            if (port) p.defines.push_back("M0_ARM_PORT");
             p.globs = {"aot/*.c"};
+            if (port) {
+                std::ofstream flag(output / "gba_port.cmake");
+                flag << "set(M0_ARM_PORT ON CACHE BOOL \"\")\n";
+                if (!flag) { error = "cannot write gba_port.cmake"; return false; }
+            }
         }
         project::write_manifest(output, {p});
         if (window) {

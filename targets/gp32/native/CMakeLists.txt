@@ -4,6 +4,12 @@ project(m0boy_gp32_native C CXX)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/gp32_port.cmake" OPTIONAL)
+option(M0_ARM_PORT "True-port clock: no translated cycle counting; waits advance to events" OFF)
+set(port_arg)
+if(M0_ARM_PORT)
+    set(port_arg "--port")
+endif()
 
 set(gen "${CMAKE_CURRENT_SOURCE_DIR}/recompiler")
 set(driver "${CMAKE_CURRENT_SOURCE_DIR}/gp32/runtime/emit_handlers.cpp")
@@ -29,7 +35,7 @@ if(stale)
         SOURCES "${driver}" "${gen}/src/system/gp32_aot.cpp"
         CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${gen}/src;${gen}/include;${CMAKE_CURRENT_SOURCE_DIR}/common/runtime"
         CXX_STANDARD 17 COMPILE_OUTPUT_VARIABLE diagnostics RUN_OUTPUT_VARIABLE output
-        ARGS "${app}/app.code" "${app}/app.image.bin" "${aot}")
+        ARGS "${app}/app.code" "${app}/app.image.bin" "${aot}" ${port_arg})
     if(NOT compiled OR NOT "${result}" STREQUAL "0")
         file(REMOVE "${aot}")
         message(FATAL_ERROR "GP32 recompilation failed\n${diagnostics}\n${output}")

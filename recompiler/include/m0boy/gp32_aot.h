@@ -15,7 +15,7 @@
 namespace m0boy {
 
 struct Gp32AotOptions {
-    bool compact = false, profile = false, count = false;
+    bool compact = false, profile = false, count = false, port = false;
     std::string pages;
     unsigned page_count = 0;
     std::vector<std::string> measurements;

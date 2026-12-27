@@ -28,23 +28,30 @@ int main(int argc, char **argv) try {
         map = argv[1];
         image = argv[2];
         output = argv[3];
-        int i = 4;
-        if (i < argc && (std::string(argv[i]) == "--fast" || std::string(argv[i]) == "--hybrid")) ++i;
-        if (i < argc && std::string(argv[i]) == "--count") {
-            options.count = true;
-            ++i;
-        } else if (i < argc && std::string(argv[i]) == "--hot") {
-            for (++i; i < argc && std::string(argv[i]) != "--share"; ++i)
-                options.measurements.emplace_back(argv[i]);
-            if (options.measurements.empty()) throw invalid;
-            if (i + 2 == argc) {
-                size_t end;
-                options.share = std::stod(argv[i+1], &end);
-                if (argv[i+1][end] || !(options.share >= 0 && options.share <= 100)) throw invalid;
-                i += 2;
+        for (int i = 4; i < argc; ) {
+            const std::string arg = argv[i];
+            if (arg == "--fast" || arg == "--hybrid") { ++i; continue; }
+            if (arg == "--port") { options.port = true; ++i; continue; }
+            if (arg == "--count") { options.count = true; ++i; continue; }
+            if (arg == "--hot") {
+                int j = ++i;
+                while (j < argc && std::string(argv[j]) != "--share" && std::string(argv[j]) != "--port") {
+                    options.measurements.emplace_back(argv[j]);
+                    ++j;
+                }
+                if (options.measurements.empty()) throw invalid;
+                if (j < argc && std::string(argv[j]) == "--share") {
+                    if (j + 1 >= argc) throw invalid;
+                    size_t end;
+                    options.share = std::stod(argv[j + 1], &end);
+                    if (argv[j + 1][end] || !(options.share >= 0 && options.share <= 100)) throw invalid;
+                    j += 2;
+                }
+                i = j;
+                continue;
             }
+            throw invalid;
         }
-        if (i != argc) throw invalid;
     }
     m0boy::Gp32AotStats stats;
     if (!m0boy::gp32_recompile(map, image, output, stats, error, options))

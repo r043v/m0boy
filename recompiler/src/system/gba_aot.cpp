@@ -191,7 +191,7 @@ bool thumb_local(uint32_t word, Armv4tArm& op) {
 // A stable halfword read followed by register expressions and a back edge.
 // Commit only taken iterations. The exit and event-crossing iteration keep
 // their individual fetches, including a possible IRQ in the middle.
-std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc) {
+std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc, bool port) {
     const auto load = armv4t_thumb(static_cast<uint16_t>(code.at(pc)));
     if (load.op != T4_LDRH || load.rm != T4_NONE || load.rd == load.rn) return {};
     PollInputs inputs;
@@ -205,11 +205,26 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc)
         const auto t = armv4t_thumb(static_cast<uint16_t>(word));
         if (t.op == T4_BRANCH) {
             if (n < 3 || at + 4 + uint32_t(t.imm) != pc || t.cond >= 14) break;
+            const bool stable = inputs.invariant(local);
+            if (port) {
+                // The true-port clock: no per-lap fetch or counter arithmetic.
+                // A stable wait advances straight to the next device event and
+                // falls through to execute the poll once normally; an iterated
+                // poll after a sample keeps the ordinary translated path.
+                if (!stable) return {};
+                std::string out = fmt(R"(        {
+            uint32_t sample;
+            if (gba_port_sample(g, cpu->r[%u] + %uu, &sample)) {
+)", unsigned(load.rn), unsigned(load.imm));
+                out += body;
+                out += fmt("            if (armv4t_pass(%u, %s)) { gba_port_wait(g); steps += %u; }\n        }\n        }\n",
+                           unsigned(t.cond), local.status().c_str(), n);
+                return out;
+            }
             auto out = fmt(R"(        {
             uint32_t sample;
             unsigned cost = gba_poll_cost(g, 0x%08xu, cpu->r[%u] + %uu, %u, &sample);
 )", pc, unsigned(load.rn), unsigned(load.imm), n);
-            const bool stable = inputs.invariant(local);
             waits.sites[{THUMB, at}] = stable ? "stable" : "iterated";
             if (!stable) out += R"(#ifdef M0_ARM_PORT_CLOCK
             // The sample and fetch cost are stable until the event. Keep the
@@ -260,7 +275,7 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc)
     return {};
 }
 
-std::string generate_part(WaitReport& waits, const Instructions code[2], const Variants variants[2], const PageList& pages) {
+std::string generate_part(WaitReport& waits, const Instructions code[2], const Variants variants[2], const PageList& pages, bool port) {
     std::string handlers[2], out;
     std::set<uint32_t> done[2];
     for (const auto& [key, addresses] : pages) {
@@ -295,8 +310,8 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const V
             if (labels.count(pc)) out += fmt("    at_%08x:\n", pc);
             // Emit register-only expressions together. Each original
             // entry stays reachable for IRQ boundaries and indirect jumps.
-            if (mode == THUMB && pc >= ROM && pc < 0x0e000000) out += thumb_poll(waits, code[mode], pc);
-            if (pc >= ROM && pc < 0x0e000000 && pc >= resume) {
+            if (mode == THUMB && pc >= ROM && pc < 0x0e000000) out += thumb_poll(waits, code[mode], pc, port);
+            if (!port && pc >= ROM && pc < 0x0e000000 && pc >= resume) {
                 LocalAlu local;
                 std::string body;
                 uint32_t end = pc;
@@ -337,16 +352,21 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const V
                 out += conditional ? fmt("        if (armv4t_pass(%u, cpu->cpsr)) {\n", s.condition) : "        {\n";
                 if (s.fixed) {
                     if (s.link) out += fmt("            cpu->r[14] = 0x%08xu;\n", pc + 4);
-                    out += fmt("            gba_refill_at(g, 0x%08xu, %u);\n            ", s.target, width) + go(s.target) + "\n";
+                    if (port) {
+                        if (s.target <= pc) out += fmt("            gba_port_backedge(g, 0x%08xu);\n", pc);
+                        out += "            " + go(s.target) + "\n";
+                    } else {
+                        out += fmt("            gba_refill_at(g, 0x%08xu, %u);\n            ", s.target, width) + go(s.target) + "\n";
+                    }
                 } else {
                     if (done[mode].insert(s.opcode).second)
                         handlers[mode] += fmt("static inline Armv4tExit %s_%x(Armv4tState *cpu, uint32_t pc)\n{\n",
                                               kMode[mode], s.opcode) +
                                           handler(mode == THUMB, s.opcode, "gba_", "A4_NEXT") + "}\n";
                     const bool computed = s.internal.size() > 1;
-                    if (computed) out += "            unsigned internal = " + s.internal + ";\n";
+                    if (computed && !port) out += "            unsigned internal = " + s.internal + ";\n";
                     out += fmt("            %s_%x(cpu, 0x%08xu);\n", kMode[mode], s.opcode, pc);
-                    if (!s.internal.empty())
+                    if (!port && !s.internal.empty())
                         out += fmt("            gba_idle(g, 0x%08xu, %s);\n", pc, computed ? "internal" : "1");
                     if (s.dynamic) {
                         out += "            gba_refill(g);\n";
@@ -419,7 +439,7 @@ void gba_aot_report(FILE *out, const GbaBus *g)
 } // namespace
 
 bool gba_recompile(const std::string& map_path, const std::string& image_path, const std::string& output,
-                   GbaAotStats& stats, std::string& error) {
+                   GbaAotStats& stats, std::string& error, const GbaAotOptions& options) {
     Instructions code[2];
     Variants variants[2];
     size_t rom_size = 0;
@@ -440,7 +460,7 @@ bool gba_recompile(const std::string& map_path, const std::string& image_path, c
     std::string text = "/* Generated by m0recomp: do not edit. */\n#include \"gba_aot_code.h\"\n#include \"gba_aot.h\"\n\n";
     for (size_t i = 0; i < parts.size(); ++i) {
         const auto name = path.parent_path() / (path.stem().string() + fmt(".part%03zu.c", i));
-        if (!write(name, generate_part(waits, code, variants, parts[i]))) return false;
+        if (!write(name, generate_part(waits, code, variants, parts[i], options.port))) return false;
         for (const auto& item : parts[i])
             text += fmt("unsigned region_%s_%08x(GbaBus *);\n", kMode[item.first.second], item.first.first * PAGE);
     }
