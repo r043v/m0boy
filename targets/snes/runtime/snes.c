@@ -1099,6 +1099,7 @@ void snes_reset(void) {
     c->slow = 0;
     machine.memsel = 0;
     machine.wrio = 0xFF; /* the port's outputs are released at reset */
+    memset(machine.dma, 0xFF, sizeof machine.dma); /* $43xx comes up all ones */
     machine.apu_at = c->cycles;
     machine.rtc_at = c->cycles;
     machine.dma_stolen = machine.dma_total = machine.dma_frac = 0;

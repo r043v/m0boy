@@ -96,6 +96,7 @@ static void s9x_dma_master_clock_test(void) {
     snes_bus_write(0x4300, 8);    /* fixed source */
     snes_bus_write(0x4301, 0x22); /* CGDATA */
     snes_bus_write(0x4305, 1);
+    snes_bus_write(0x4306, 0);
     snes_bus_write(0x420b, 1);
     /* One setup and one data beat add 16 master clocks to the CPU. */
     CHECK(machine.cpu.cycles == 13 && machine.cpu.slow == 0);
@@ -109,7 +110,9 @@ static void dma_frame_carry_test(void) {
     snes_init(dma_rom, sizeof dma_rom, 0, 0, 0, 0, 0, 0);
     snes_bus_write(0x4300, 8);    /* fixed source */
     snes_bus_write(0x4301, 0x80); /* WMDATA */
+    snes_bus_write(0x4302, 0);
     snes_bus_write(0x4303, 0x80); /* source $00:8000, the first opcode */
+    snes_bus_write(0x4304, 0);
     /* A zero count transfers 64 KiB and takes about 384 scanlines. */
     snes_bus_write(0x4305, 0);
     snes_bus_write(0x4306, 0);
@@ -2013,6 +2016,18 @@ static void fidelity_test(void) {
     machine.cpu.a = 0x10;
     snes_run(&machine.cpu, 10);
     CHECK((machine.cpu.a & 0xff) == 0x09 && !(machine.cpu.p & SNES_P_V));
+
+    /* reset leaves the DMA registers at $FF; a general DMA cannot reach
+     * the I/O pages through its A address, so reading $4210 that way
+     * acknowledges nothing and writing $2180 from there is left alone */
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
+    CHECK(snes_bus_read(0x004300) == 0xff && snes_bus_read(0x00437b) == 0xff);
+    machine.cpu.vblank_flag = 1;
+    machine.wram[0] = 0x12;
+    static const uint8_t ch[7] = {0x00, 0x80, 0x10, 0x42, 0x00, 0x01, 0x00};
+    for (unsigned i = 0; i < 7; i++) snes_bus_write(0x004300 + i, ch[i]);
+    snes_bus_write(0x00420b, 1); /* one byte from $00:4210 to $2180 */
+    CHECK(machine.cpu.vblank_flag == 1);
 }
 
 int main(void) {

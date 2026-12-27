@@ -248,6 +248,14 @@ static void dma_watch_probe(uint32_t a, uint8_t v) {
                 machine.scanline, machine.frames, a, v);
 }
 
+/* the A address of a transfer cannot name the B bus or the CPU's I/O pages */
+static int dma_addr_valid(uint32_t abus) {
+    if ((abus & 0x40ff00u) == 0x2100u) return 0;
+    if ((abus & 0x40fe00u) == 0x4000u) return 0;
+    if ((abus & 0x40ffe0u) == 0x4200u) return 0;
+    if ((abus & 0x40ff80u) == 0x4300u) return 0;
+    return 1;
+}
 void snes_dma_run(uint32_t deadline, int immediate) {
     /* snes9x runs a whole general-DMA channel at the $420B write: it
      * transfers every byte at once and charges the S-CPU a single
@@ -298,10 +306,10 @@ void snes_dma_run(uint32_t deadline, int immediate) {
         const uint32_t a = (uint32_t)d[4] << 16 | addr;
         const uint32_t b = 0x2100u | (uint8_t)(d[1] + dma_offsets[mode][machine.mdma_phase]);
         if (d[0] & 0x80) { const uint8_t bv_ = snes_bus_read(b);
-            dma_watch_probe(a, bv_); snes_bus_write(a, bv_); }
+            dma_watch_probe(a, bv_); if (dma_addr_valid(a)) snes_bus_write(a, bv_); }
         else {
             SNES_ACCESS((b == 0x2118 || b == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA);
-            snes_bus_write(b, snes_bus_read(a));
+            snes_bus_write(b, dma_addr_valid(a) ? snes_bus_read(a) : 0);
         }
         if (!machine.s9x_idle_skip) {
             const int64_t off_ = 6LL * ((int64_t)machine.cpu.cycles + (int64_t)machine.dma_stolen -
@@ -430,14 +438,14 @@ void snes_hdma_line(void) {
                 const uint32_t bport = 0x2100u | (uint8_t)(d[1] + dma_offsets[mode][j]);
                 if (d[0] & 0x40) { /* indirect: the data at DASBx/DASx */
                     const uint32_t a = (uint32_t)d[7] << 16 | d[5] | d[6] << 8;
-                    if (d[0] & 0x80) { const uint8_t bv_ = snes_bus_read(bport); dma_watch_probe(a, bv_); snes_bus_write(a, bv_); }
-                    else { SNES_ACCESS((bport == 0x2118 || bport == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA); snes_bus_write(bport, snes_bus_read(a)); }
+                    if (d[0] & 0x80) { const uint8_t bv_ = snes_bus_read(bport); dma_watch_probe(a, bv_); if (dma_addr_valid(a)) snes_bus_write(a, bv_); }
+                    else { SNES_ACCESS((bport == 0x2118 || bport == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA); snes_bus_write(bport, dma_addr_valid(a) ? snes_bus_read(a) : 0); }
                     const uint16_t da = (uint16_t)(d[5] | d[6] << 8) + 1;
                     d[5] = (uint8_t)da; d[6] = (uint8_t)(da >> 8);
                 } else { /* direct: the table itself is the data */
                     const uint32_t a = (uint32_t)d[4] << 16 | d[8] | d[9] << 8;
-                    if (d[0] & 0x80) { const uint8_t bv_ = snes_bus_read(bport); dma_watch_probe(a, bv_); snes_bus_write(a, bv_); }
-                    else { SNES_ACCESS((bport == 0x2118 || bport == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA); snes_bus_write(bport, snes_bus_read(a)); }
+                    if (d[0] & 0x80) { const uint8_t bv_ = snes_bus_read(bport); dma_watch_probe(a, bv_); if (dma_addr_valid(a)) snes_bus_write(a, bv_); }
+                    else { SNES_ACCESS((bport == 0x2118 || bport == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA); snes_bus_write(bport, dma_addr_valid(a) ? snes_bus_read(a) : 0); }
                     const uint16_t ta = (uint16_t)(d[8] | d[9] << 8) + 1;
                     d[8] = (uint8_t)ta; d[9] = (uint8_t)(ta >> 8);
                 }
@@ -465,15 +473,8 @@ static int hdma_active_after(unsigned i) {
         if ((machine.hdma_enable & (1u << n)) && !machine.hdma_completed[n]) return 1;
     return 0;
 }
-static int hdma_addr_valid(uint32_t abus) {
-    if ((abus & 0x40ff00u) == 0x2100u) return 0;
-    if ((abus & 0x40fe00u) == 0x4000u) return 0;
-    if ((abus & 0x40ffe0u) == 0x4200u) return 0;
-    if ((abus & 0x40ff80u) == 0x4300u) return 0;
-    return 1;
-}
 static uint8_t hdma_dma_read(uint32_t abus) {
-    if (!hdma_addr_valid(abus)) return 0;
+    if (!dma_addr_valid(abus)) return 0;
     return snes_bus_read(abus);
 }
 static unsigned hdma_update(unsigned i) {
@@ -540,9 +541,9 @@ static unsigned hdma_run_line(void) {
                     d[8] = (uint8_t)ha; d[9] = (uint8_t)(ha >> 8);
                 }
                 const uint32_t bport = 0x2100u | (uint8_t)(d[1] + dma_offsets[mode][index]);
-                if (d[0] & 0x80) { const uint8_t bv_ = snes_bus_read(bport); dma_watch_probe(a, bv_); snes_bus_write(a, bv_); }
+                if (d[0] & 0x80) { const uint8_t bv_ = snes_bus_read(bport); dma_watch_probe(a, bv_); if (dma_addr_valid(a)) snes_bus_write(a, bv_); }
                 else { SNES_ACCESS((bport == 0x2118 || bport == 0x2119) ? SNES_ROM_VRAM : SNES_ROM_DMA);
-                       snes_bus_write(bport, snes_bus_read(a)); }
+                       snes_bus_write(bport, dma_addr_valid(a) ? snes_bus_read(a) : 0); }
                 clocks += 8;
             }
         }
