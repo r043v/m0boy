@@ -17,6 +17,7 @@
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -25,7 +26,7 @@ import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-M0RECOMP = ROOT / "build" / "bin" / "m0recomp"
+M0RECOMP = Path(os.environ.get("M0RECOMP", ROOT / "build" / "bin" / "m0recomp"))
 
 # ---- a two-pass HuC6280 assembler, just what the exercise card needs ----
 

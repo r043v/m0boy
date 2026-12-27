@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-M0RECOMP = ROOT / "build" / "bin" / "m0recomp"
+M0RECOMP = Path(os.environ.get("M0RECOMP", ROOT / "build" / "bin" / "m0recomp"))
 sys.path.insert(0, str(ROOT / "tests"))
 import test_nes_e2e as nes_fx  # noqa: E402
 import test_pce_e2e as pce_fx  # noqa: E402
@@ -228,7 +228,7 @@ def sum_cov(path, system):
         if not line or line.startswith("#"):
             continue
         fields = line.split()
-        total += int(fields[3]) if system == "pce" else int(fields[1])
+        total += int(fields[3])
     return total
 
 

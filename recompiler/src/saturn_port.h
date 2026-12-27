@@ -136,6 +136,7 @@ inline void read(std::istream& in, Profile& profile, std::string& error) {
         }
         if (l.flags & m0boy::deepeel::kData) { error = "invalid data line " + line; return; }
         if (l.context.empty()) { error = "invalid line " + line; return; }
+        if (!(l.flags & m0boy::deepeel::kStart)) { error = "line has no instruction start mark: " + line; return; }
         Row row;
         row.pc = pc;
         row.hits = l.hits;

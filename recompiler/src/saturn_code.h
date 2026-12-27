@@ -68,6 +68,10 @@ inline std::vector<Row> read_rows(std::istream& in, std::string& error) {
             error = "line " + std::to_string(number) + " has no instruction bytes";
             return {};
         }
+        if (!(l.flags & m0boy::deepeel::kStart)) {
+            error = "line " + std::to_string(number) + " has no instruction start mark";
+            return {};
+        }
         if (l.flags & kSaturnSound) continue;
         if (l.context.size() == 3) continue;   // the static analysis of the disc, for the port build (saturn_port.h)
         Row row;

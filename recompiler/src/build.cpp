@@ -589,24 +589,12 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         // deepeel's v1 lines as they are: the @ tokens name the CPU windows
         gen.insert(gen.end(), {"--coverage", code.string()});
     } else if (have && system == "megadrive") {
-        // deepeel's instruction starts (natural and forced both are code) seed the 68000 walk: one even PC per line
-        fs::path profile = out / (name + ".m0boy.cov");
-        fs::path js = cov; js.replace_extension(".json");
-        std::ifstream jf(js); std::string text((std::istreambuf_iterator<char>(jf)), std::istreambuf_iterator<char>());
-        size_t at = text.find("\"instruction_starts\""), n = 0;
-        std::set<unsigned long> taken;
-        std::ifstream cf(code);
-        m0boy::deepeel::each_cov_line(cf, [&](const m0boy::deepeel::CovLine& l) {
-            for (unsigned k = 0; k < l.run; k++) taken.insert(l.at() + k);
-        });
-        std::ofstream po(profile);
-        for (size_t p = at; at != std::string::npos && (p = text.find("\"index\"", p)) != std::string::npos; ) {
-            p += 7; while (p < text.size() && (text[p] == ' ' || text[p] == ':')) p++;
-            unsigned long v = strtoul(text.c_str() + p, nullptr, 10);
-            if (!(v & 1ul) && v + 1 < fs::file_size(rom) && taken.count(v)) { po << std::hex << v << "\n"; n++; }
-        }
-        say(profile.string() + ": " + std::to_string(n) + " instruction starts from deepeel");
-        if (n) gen.insert(gen.end(), {"--coverage", profile.string()});
+        // deepeel's v1 lines carry the instruction starts (kStart) directly
+        gen.insert(gen.end(), {"--coverage", code.string()});
+    } else if (have && (system == "nes" || system == "vectrex" || system == "meta" ||
+                        system == "pokitto" || system == "dos")) {
+        // deepeel's v1 coverage is read directly, no converter or parallel format
+        gen.insert(gen.end(), {"--coverage", code.string()});
     } else if (system == "gameboy") {
         // the machine deepeel explores: Color whenever the header allows it
         // (bit 7 of 0x143), so that its snapshots load as they are
