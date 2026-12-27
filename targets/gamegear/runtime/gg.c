@@ -842,10 +842,8 @@ static __attribute__((noinline)) void interp_reported(unsigned n) {
             const uint32_t loc = gg_location(pc);
             const uint32_t rom = pc < 0x400 && GG_FIXED_KIB ? pc
                 : ((uint32_t)machine.page[pc >> GG_BANK_SHIFT] << GG_BANK_SHIFT) + (pc & GG_BANK_MASK);
-            if (m0_cov_fresh((uint64_t)loc << 1 | (unsigned)entry)) {
-                m0_cov_add(rom, "%06x 1", (unsigned)loc);
-                if (entry) m0_cov_add(rom, "# entry %06x", (unsigned)loc);
-            }
+            if (m0_cov_fresh((uint64_t)loc << 1 | (unsigned)entry))
+                m0_cov_add_v1(rom, 1u | 32u | (entry ? 2u : 0u), 1, pc, 4, 0, 0);
         }
         if (!interp_step()) break;
     }
@@ -857,10 +855,8 @@ void sg_interp_block(void) {
     if (machine.cpu.pc >= 0xc000)
         for (int r; n < 32 && (r = ram_outx()) != 0; n++) if (r < 0) return;
 #ifdef M0_COV_AVAILABLE
-    if (m0_cov_on(GG_IS_SMS ? (GG_BANK_SHIFT == 13u ? "# m0boy.sms.coverage.v2\n# bank-shift 13\n"
-                                                    : "# m0boy.sms.coverage.v2\n# bank-shift 14\n")
-                            : (GG_BANK_SHIFT == 13u ? "# m0boy.gg.coverage.v2\n# bank-shift 13\n"
-                                                    : "# m0boy.gg.coverage.v2\n# bank-shift 14\n"))) {
+    if (m0_cov_on(GG_IS_SMS ? "# deepeel sms coverage v1: bank offset flags hits @address\n"
+                            : "# deepeel gg coverage v1: bank offset flags hits @address\n")) {
         interp_reported(n);
         return;
     }

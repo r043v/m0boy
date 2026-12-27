@@ -86,6 +86,7 @@ std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files, con
                 e.pc = pc;
                 e.bank = uint8_t(bank);
                 e.hits = uint32_t(std::min<uint64_t>(uint64_t(e.hits) + l.hits, 0xFFFFFFFFu));
+                e.dynamic = e.dynamic || (l.flags & m0boy::deepeel::kEntered) != 0;
             });
             continue;
         }

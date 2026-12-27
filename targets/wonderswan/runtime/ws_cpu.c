@@ -8,7 +8,7 @@
 #endif
 #if __has_include("m0_partial_cov.h")
 #include "m0_partial_cov.h"
-#define WS_COV_HEADER "# m0boy WonderSwan coverage: bank offset flags hits run\n"
+#define WS_COV_HEADER "# deepeel wonderswan coverage v1: bank offset flags hits\n"
 static void ws_cov_report(Ws *ws)
 {
     if (!m0_cov_on(WS_COV_HEADER)) return;
@@ -16,7 +16,7 @@ static void ws_cov_report(Ws *ws)
     uint32_t rom = ws_rom_offset(ws, pc);
     if (rom == UINT32_MAX) return;
     if (!m0_cov_fresh(((uint64_t)rom << 1) | 1u)) return;
-    m0_cov_add(rom, "%x %x 21 1 1", (unsigned)(rom >> 14), (unsigned)(rom & 0x3fffu));
+    m0_cov_add_v1(rom, 1u | 32u, 1, 0, 0, 0, 0);
 }
 #else
 static void ws_cov_report(Ws *ws) { (void)ws; }

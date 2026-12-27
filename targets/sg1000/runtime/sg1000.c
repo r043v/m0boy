@@ -484,10 +484,9 @@ static __attribute__((noinline)) void interp_reported(void) {
         const unsigned long rom = pc;
         const int width = 4;
 #endif
-        if (in_rom && m0_cov_fresh((uint64_t)loc << 1 | (unsigned)entry)) {
-            m0_cov_add(rom, "%0*x 1", width, (unsigned)loc);
-            if (entry) m0_cov_add(rom, "# entry %0*x", width, (unsigned)loc);
-        }
+        (void)width;
+        if (in_rom && m0_cov_fresh((uint64_t)loc << 1 | (unsigned)entry))
+            m0_cov_add_v1(rom, 1u | 32u | (entry ? 2u : 0u), 1, pc, 4, 0, 0);
         if (!interp_step()) break;
     }
 }
@@ -497,9 +496,9 @@ static __attribute__((noinline)) void interp_reported(void) {
 void sg_interp_block(void) {
 #ifdef M0_COV_AVAILABLE
 #if SG_MSX
-    if (m0_cov_on(machine.msx_mapper ? "# m0boy.msx.coverage.v2\n# bank-shift 13\n" : "# m0boy.msx.coverage.v2\n")) {
+    if (m0_cov_on("# deepeel msx coverage v1: bank offset flags hits @address\n")) {
 #else
-    if (m0_cov_on("# m0boy.sg1000.coverage.v2\n")) {
+    if (m0_cov_on("# deepeel sg1000 coverage v1: bank offset flags hits @address\n")) {
 #endif
         interp_reported();
         return;

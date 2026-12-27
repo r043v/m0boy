@@ -153,6 +153,17 @@ std::pair<size_t, size_t> count_field(const std::string& line) {
     const size_t start = space == std::string::npos ? end : space + 1;
     return {start, end - start};
 }
+/* The same for a deepeel v1 line: the fourth field is the hit count. */
+std::pair<size_t, size_t> count_field_v1(const std::string& line) {
+    size_t i = 0;
+    for (int f = 0; f < 4; f++) {
+        while (i < line.size() && line[i] == ' ') i++;
+        const size_t start = i;
+        while (i < line.size() && line[i] != ' ') i++;
+        if (f == 3) return {start, i - start};
+    }
+    return {line.size(), 0};
+}
 
 /* Union of the partial coverage files named by `sources` (a file, or a
  * directory holding *.partial.cov) written to `dst`, one record per line: the
@@ -163,7 +174,7 @@ struct Merged { size_t proven = 0, suspect = 0, left_out = 0; };
 Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, const fs::path& cov) {
     /* every platform writes its recompiler's own format: the union of the
      * lines, in first-seen order so that a format's header stays on top */
-    struct Record { std::string line, rom; bool proven; unsigned long long count; };
+    struct Record { std::string line, rom; bool proven, v1; unsigned long long count; };
     std::vector<std::string> headers;
     std::vector<Record> records;
     std::set<std::string> seen_headers;
@@ -171,17 +182,19 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
     auto take = [&](const fs::path& file) {
         std::ifstream f(file);
         std::string line, pending;
+        bool file_v1 = false;
         auto add = [&](const std::string& rom, bool proven) {
             /* every record owns a "# rom" line: one without it was cut by a
              * concurrent write, and the generators cannot parse it */
             if (rom.empty()) { pending.clear(); return; }
             /* the same instruction whatever its count */
-            const auto [start, size] = count_field(pending);
+            const auto [start, size] = file_v1 ? count_field_v1(pending) : count_field(pending);
+            if (!size) { pending.clear(); return; }
             const unsigned long long count = std::strtoull(pending.c_str() + start, nullptr, 10);
             std::string key = pending;
             key.replace(start, size, "1");
             const auto [at, fresh] = known.emplace(key, records.size());
-            if (fresh) records.push_back({key, rom, proven, count});
+            if (fresh) records.push_back({key, rom, proven, file_v1, count});
             else {
                 Record& r = records[at->second];
                 r.proven |= proven;
@@ -199,8 +212,10 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
                 continue;
             }
             if (!pending.empty()) add("", true);
-            if (line[0] == '#') { if (seen_headers.insert(line).second) headers.push_back(line); }
-            else pending = line;
+            if (line[0] == '#') {
+                if (line.rfind("# deepeel ", 0) == 0 && line.find(" coverage v1") != std::string::npos) file_v1 = true;
+                if (seen_headers.insert(line).second) headers.push_back(line);
+            } else pending = line;
         }
         if (!pending.empty()) add("", true);
     };
@@ -222,7 +237,7 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
     auto offset = [](const Record& r) { return r.rom.empty() ? ~0ul : std::strtoul(r.rom.c_str() + 6, nullptr, 16); };
     auto write = [&](const Record& r) {
         std::string line = r.line;
-        const auto [start, size] = count_field(line);
+        const auto [start, size] = r.v1 ? count_field_v1(line) : count_field(line);
         const auto heat = played.heat.find(offset(r));
         line.replace(start, size, std::to_string(heat != played.heat.end() ? std::max(heat->second, r.count) : r.count));
         out << line << "\n";

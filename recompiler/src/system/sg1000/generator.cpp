@@ -164,6 +164,7 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
                     sum = l.hits > 0xffffffffu - sum ? 0xffffffffu : sum + static_cast<uint32_t>(l.hits);
                     total += l.hits;
                     run.push_back({ loc, l.hits });
+                    if (l.flags & m0boy::deepeel::kEntered) profile.entries.push_back(loc);
                     if (l.hits >= 8) targets.push_back({ l.hits, loc });
                     if (seen.insert(loc).second) profile.hot.push_back(loc);
                 }
