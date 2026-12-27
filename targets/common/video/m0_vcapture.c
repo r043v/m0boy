@@ -84,6 +84,14 @@ void m0_vc_dirty(M0VCapture *c, uint32_t line, uint32_t dst, const uint8_t *src,
         return;
     }
     for (uint32_t i = 0; i < blocks; i += 8) {
+        /* most lines write nothing: skip 32 clean marks at once */
+        while (blocks - i >= 32) {
+            uint64_t clean[4];
+            memcpy(clean, dirty + i, sizeof clean);
+            if (clean[0] | clean[1] | clean[2] | clean[3]) break;
+            i += 32;
+        }
+        if (i >= blocks) break;
         uint64_t marks = 0;
         const uint32_t n = blocks - i < 8 ? blocks - i : 8;
         if (n == 8) memcpy(&marks, dirty + i, 8);

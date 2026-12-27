@@ -54,8 +54,8 @@ Le coût de la même scène avec des lignes jetées (`none`) est soustrait.
 | Instructions CPU par trame | Couleur 4 bpp | Mono |
 | --- | ---: | ---: |
 | Rendu logiciel (rendu des lignes et conversion ARGB) | 2 947 000 | 3 733 000 |
-| Capture (et recopie des blocs modifiés) | 107 000 | 107 000 |
-| Rapport | 27 | 35 |
+| Capture (et recopie des blocs modifiés) | 39 000 | 39 000 |
+| Rapport | 76 | 96 |
 
 Mémoire vidéo transmise : environ 3,6 Kio par trame en couleur, 3,1 Kio en mono.
 
@@ -67,9 +67,8 @@ Ce que ces chiffres ne comptent pas :
 - la présentation, des deux côtés ;
 - le marquage des écritures (un rangement par écriture en RAM), présent dans les trois variantes du banc.
 
-Reste à faire : d'après `perf record`, `m0_vc_dirty` (le balayage des 256 marques à chaque ligne) représente à lui
-seul environ les trois quarts du coût de capture. Tester les marques par mots de 32 octets devrait le réduire
-nettement ; ce n'est ni fait ni mesuré.
+Le balayage des 256 marques à chaque ligne (`m0_vc_dirty`) saute désormais 32 marques propres d'un coup : la
+capture est passée de 107 000 à 39 000 instructions par trame sur cette scène, avec la même somme de contrôle.
 
 Reproduire :
 
