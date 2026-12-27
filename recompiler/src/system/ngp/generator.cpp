@@ -156,7 +156,6 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                 in.clear();
                 in.seekg(0);
                 std::vector<m0boy::deepeel::CovLine> heads;
-                bool starts = false;
                 m0boy::deepeel::each_cov_line(in, [&](const m0boy::deepeel::CovLine& l) {
                     uint16_t ram_addr = 0;
                     std::vector<uint8_t> bytes;
@@ -170,11 +169,10 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                         return;
                     }
                     if (!l.code()) return;
-                    starts = starts || (l.flags & m0boy::deepeel::kStart);
                     heads.push_back(l);
                 });
                 for (const auto& l : heads) {
-                    if (starts && !(l.flags & m0boy::deepeel::kStart)) continue;
+                    if (!(l.flags & m0boy::deepeel::kStart)) continue;
                     if (l.at() < rom_bytes)
                         emit.heads[l.at()] |= EmitOptions::head |
                             ((l.flags & m0boy::deepeel::kEntered) ? EmitOptions::entered : 0);

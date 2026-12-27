@@ -118,22 +118,6 @@ void locate(const RomMap& map, const m0boy::deepeel::CovLine& line, std::vector<
  * else by its share of the run's executions, averaged over the runs, so the
  * code of a long game session outranks the logos and menus that every run
  * repeats.  Otherwise the first occurrence wins. */
-bool coverage_has_starts(const std::vector<fs::path>& files) {
-    for (const auto& path : files) {
-        std::ifstream in(path);
-        if (!in) continue;
-        std::string line;
-        if (!std::getline(in, line)) continue;
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!m0boy::deepeel::is_cov_header(line)) continue;
-        while (std::getline(in, line)) {
-            m0boy::deepeel::CovLine l;
-            if (m0boy::deepeel::parse_cov_line(line, l) && (l.flags & m0boy::deepeel::kStart)) return true;
-        }
-    }
-    return false;
-}
-
 Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sms, const RomMap& map, bool msx = false, bool banked_msx = false) {
     Profile profile;
     const unsigned bank_shift = map.bank_shift;
@@ -141,7 +125,6 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
     std::set<Loc> guessed; /* deepeel's static-only marks: compiled, after all that played */
     std::map<Loc, double> score;
     bool counted = true;
-    const bool starts = coverage_has_starts(files);
     const unsigned long limit = gamegear || banked_msx ? 0xffffff : 0xffff;
     for (const auto& path : files) {
         std::ifstream file(path);
@@ -180,7 +163,7 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
             }
             m0boy::deepeel::CovLine l;
             if (!m0boy::deepeel::parse_cov_line(line, l) || !l.code()) continue;
-            if (starts && !(l.flags & m0boy::deepeel::kStart)) continue;
+            if (!(l.flags & m0boy::deepeel::kStart)) continue;
             heads.push_back(l);
         }
         if (!file.eof()) throw std::runtime_error("Cannot read coverage");

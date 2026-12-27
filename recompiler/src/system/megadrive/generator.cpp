@@ -102,7 +102,6 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         f.clear();
         f.seekg(0);
         std::vector<m0boy::deepeel::CovLine> heads;
-        bool starts = false;
         m0boy::deepeel::each_cov_line(f, [&](const m0boy::deepeel::CovLine &l) {
             uint16_t ram_addr = 0;
             std::vector<uint8_t> bytes;
@@ -116,11 +115,10 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
                 return;
             }
             if (!l.code()) return;
-            starts = starts || (l.flags & m0boy::deepeel::kStart);
             heads.push_back(l);
         });
         for (const auto &l : heads) {
-            if (starts && !(l.flags & m0boy::deepeel::kStart)) continue;
+            if (!(l.flags & m0boy::deepeel::kStart)) continue;
             const uint32_t pc = l.at();
             if (!(pc & 1u) && pc + 1u < rom.size()) covered.insert(pc);
         }

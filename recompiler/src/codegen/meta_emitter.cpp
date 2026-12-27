@@ -515,10 +515,8 @@ bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
         std::string text_line;
         m0boy::deepeel::CovLine line;
         std::vector<m0boy::deepeel::CovLine> rows;
-        bool starts = false;
         while (std::getline(in, text_line)) {
             if (!m0boy::deepeel::parse_cov_line(text_line, line)) continue;
-            starts = starts || (line.flags & m0boy::deepeel::kStart);
             rows.push_back(line);
         }
         for (const auto& row : rows) {
@@ -537,7 +535,7 @@ bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
             if (!row.code()) continue;
             /* the coverage names the instruction heads: operands and static
              * bytes without kStart are never turned into guessed heads */
-            if (starts && !(flags & m0boy::deepeel::kStart)) continue;
+            if (!(flags & m0boy::deepeel::kStart)) continue;
             cov[k] |= static_cast<uint8_t>(flags & 3);
             /* a proven-data line is not played code: no hit, no streaming
              * weight, no flash-ranking preference */

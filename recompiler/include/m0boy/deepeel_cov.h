@@ -79,20 +79,13 @@ inline bool ram_insn(const CovLine& line, uint16_t& addr, std::vector<uint8_t>& 
 }
 
 /* the instruction heads the coverage holds: executed (natural and forced)
- * and static-only, data left out.  Where the coverage marks instruction
- * starts, only lines carrying kStart are heads: the recompiler never guesses
- * a head from every byte of a static mark.  A legacy report without any
- * start mark is taken line by line (the old head-only format). */
+ * and static-only, data left out.  Only lines carrying kStart are heads: the
+ * recompiler never guesses a head from every byte of a static mark, and a
+ * coverage without start marks contributes no heads at all. */
 template <class F> void each_cov_head(std::istream& in, F&& take) {
-    std::vector<CovLine> heads;
-    bool starts = false;
     each_cov_line(in, [&](const CovLine& l) {
-        if (!l.code()) return;
-        starts = starts || (l.flags & kStart);
-        heads.push_back(l);
+        if (l.code() && (l.flags & kStart)) take(l);
     });
-    for (const CovLine& l : heads)
-        if (!starts || (l.flags & kStart)) take(l);
 }
 
 } // namespace m0boy::deepeel
