@@ -979,6 +979,21 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
       << "        else return mid;\n"
       << "    }\n"
       << "    return -1;\n}\n";
+    /* the compiled instructions, for the miss report: a compiled one the
+     * reference runs (an interrupt to look at) is not a miss */
+    o << "\n#include \"m0_partial_cov.h\"\n#ifdef M0_COV_AVAILABLE\n"
+      << "int vx_gen_compiled(uint32_t pc) {\n    static const uint16_t heads[] = {";
+    size_t k = 0;
+    for (const auto& [a, in] : ins_) o << (k++ % 12 ? " " : "\n        ") << hex(a) << ",";
+    if (!k) o << "0";
+    o << "\n    };\n    int lo = 0, hi = " << int(k) - 1 << ";\n"
+      << "    while (lo <= hi) {\n"
+      << "        const int mid = (lo + hi) >> 1;\n"
+      << "        if (pc < heads[mid]) hi = mid - 1;\n"
+      << "        else if (pc > heads[mid]) lo = mid + 1;\n"
+      << "        else return 1;\n"
+      << "    }\n"
+      << "    return 0;\n}\n#endif\n";
     return o.str();
 }
 

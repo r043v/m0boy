@@ -20,6 +20,10 @@ static void vx_report_interpreted(uint16_t pc) {
   static const char header[] =
       "# deepeel vectrex coverage v1: bank offset flags hits run\n";
   if (!m0_cov_on(header)) return;
+#ifdef VX_NATIVE
+  int vx_gen_compiled(uint32_t pc); /* vx_gen.c */
+  if (vx_gen_compiled(pc)) return;
+#endif
   const unsigned off = pc;
   m0_cov_add(off, "%x %x 21 1 1", off >> 14, off);
 }

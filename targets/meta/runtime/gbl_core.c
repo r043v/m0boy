@@ -2303,8 +2303,10 @@ int gbl_irq_enter(void) {
 
 int gbl_event(uint16_t resume_pc) {
     for (;;) {
-        gbl_sync();
+        /* before the devices advance: the frame callback reads the machine
+         * state, and compiled code does not otherwise keep gbr.pc current */
         gbr.pc = resume_pc;
+        gbl_sync();
         if (!gbl_irq_enter()) return 0;
         gbl_exec();
         if (gbr.pc != resume_pc) return 1;
