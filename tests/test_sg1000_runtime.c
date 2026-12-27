@@ -184,6 +184,23 @@ int main(void) {
     sg1000_reset(); REQUIRE(machine.audio_head == 0 && machine.audio_tail == 0);
     sg1000_audio_render(audio, 512);
     for (unsigned i = 0; i < 512; i++) REQUIRE(audio[i] == 128);
+    /* TI TMS9918A 2.3.2: transparent sprites and those off the screen
+     * coincide too */
+    static const uint8_t pairs[2][4] = { { 40, 0, 40, 0 }, { 0, 0x8f, 0, 0x8f } };
+    for (unsigned k = 0; k < 2; k++) {   /* colour 0 on screen; early clock, both left of it */
+        sg1000_init(rom, sizeof rom, 0);
+        reg(1, 0x40); reg(5, 0x36); reg(6, 0);
+        machine.vram[0] = 0xff;
+        for (unsigned s = 0; s < 2; s++) {
+            machine.vram[0x1b00 + s * 4] = 255; machine.vram[0x1b01 + s * 4] = pairs[k][0];
+            machine.vram[0x1b02 + s * 4] = 0; machine.vram[0x1b03 + s * 4] = pairs[k][1];
+        }
+        machine.vram[0x1b08] = 208; machine.sprites_dirty = 1;
+        machine.cyc = 2 * SG_LINE_CYCLES;
+        sg1000_vdp_catchup();
+        REQUIRE(machine.vdp_status & 32);
+        REQUIRE((machine.vdp_status & 31) == 2); /* FS: the terminator's number */
+    }
     puts("SG-1000 bus, VDP ports, IRQ, input, rendering, HALT and PSG: ok");
     return 0;
 }

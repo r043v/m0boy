@@ -60,6 +60,18 @@ static inline uint32_t skip_ticks(int32_t *count, int32_t period, uint32_t total
     return k;
 }
 
+/* A channel's volume in the mono mix.  The Game Gear routes each channel left
+ * and/or right (port 6, bits 4-7 and 0-3); one side only is half the mix.  A
+ * Master System leaves the register at FF. */
+static inline int channel_amp(const sg_psg_t *s, unsigned ch) {
+#if SG_SYSTEM_GG
+    const unsigned sides = ((s->io[6] >> ch) & 1) + ((s->io[6] >> (ch + 4)) & 1);
+    return sides == 2 ? level[s->psg_volume[ch]] : sides ? level[s->psg_volume[ch]] >> 1 : 0;
+#else
+    return level[s->psg_volume[ch]];
+#endif
+}
+
 /* first: store into mix instead of adding (the first channel of a block) */
 static void tone_block(sg_psg_t *s, unsigned ch, int16_t *mix, const uint8_t *ticks, unsigned n, uint32_t total, int first) {
 #if SG_SYSTEM_GG
@@ -68,7 +80,7 @@ static void tone_block(sg_psg_t *s, unsigned ch, int16_t *mix, const uint8_t *ti
     /* A zero tone divider acts as 0x400 on the TI part. */
     const int32_t period = s->psg_tone[ch] ? s->psg_tone[ch] : 1024;
 #endif
-    const int amp = level[s->psg_volume[ch]];
+    const int amp = channel_amp(s, ch);
     int32_t count = s->audio_count[ch];
     unsigned out = s->audio_output[ch];
 #if SG_SYSTEM_GG
@@ -112,7 +124,7 @@ static void noise_block(sg_psg_t *s, int16_t *mix, const uint8_t *ticks, unsigne
 #else
     if (!period) period = 2048;
 #endif
-    const int amp = level[s->psg_volume[3]];
+    const int amp = channel_amp(s, 3);
     const unsigned white = s->psg_noise & 4;
     int32_t count = s->audio_count[3];
     uint32_t lfsr = s->audio_lfsr;

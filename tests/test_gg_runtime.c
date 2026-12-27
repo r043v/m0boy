@@ -224,7 +224,48 @@ static int korean150(void) {
     return 0;
 }
 
+/* Master System H counter (msvdp: it reads the value latched at the last TH
+ * change, and stays frozen until the next one) */
+static int h_latch(void) {
+    gg_init_system(rom, sizeof rom, 0, 1);
+    machine.cyc = machine.frame_start + 100;
+    gg_out(0x3f, 0x55); gg_out(0x3f, 0xf5);   /* TH as output: low, then high */
+    const uint8_t latched = gg_in(0x7f);
+    machine.cyc += 60;
+    REQUIRE(gg_in(0x7f) == latched);
+    gg_out(0x3f, 0xf5);                       /* no change on TH */
+    REQUIRE(gg_in(0x7f) == latched);
+    gg_out(0x3f, 0x55);
+    REQUIRE(gg_in(0x7f) != latched);
+    return 0;
+}
+
+/* Game Gear port 6: each channel is sent left (bits 4-7) and/or right (bits
+ * 0-3); the mono output is the mix of both sides (smstech) */
+static uint8_t tone_peak(uint8_t stereo) {
+    static uint8_t audio[512];
+    gg_init(rom, sizeof rom, 0);
+    gg_audio_rate(22050);
+    gg_out(0x06, stereo);
+    gg_out(0x7f, 0x8e); gg_out(0x7f, 15); gg_out(0x7f, 0x90);
+    machine.cyc = 20000;
+    gg_audio_catchup();
+    gg_audio_render(audio, 100);
+    uint8_t peak = 128;
+    for (unsigned i = 0; i < 100; i++) if (audio[i] > peak) peak = audio[i];
+    return peak;
+}
+static int stereo(void) {
+    const uint8_t full = tone_peak(0xff);
+    REQUIRE(full > 128);
+    REQUIRE(tone_peak(0x11) == full);
+    REQUIRE(tone_peak(0x10) == 128 + (full - 128) / 2 && tone_peak(0x01) == 128 + (full - 128) / 2);
+    REQUIRE(tone_peak(0xee) == 128);
+    return 0;
+}
+
 int main(void) {
+    REQUIRE(!h_latch()); REQUIRE(!stereo());
     REQUIRE(!korean150()); REQUIRE(!tms_modes());
     REQUIRE(!counters()); REQUIRE(!rendering(0)); REQUIRE(!rendering(1)); REQUIRE(!ram_outx());
     unsigned shown = 0;

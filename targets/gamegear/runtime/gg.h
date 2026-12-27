@@ -225,6 +225,7 @@ typedef struct {
     uint8_t mapper;          /* M0_MAPPER_*; Korean: ram_ctl = mode, page2 = bank register */
     uint8_t sms;             /* Master System */
     uint8_t io_ctl;          /* Master System port 3F: TH directions and levels */
+    uint8_t h_latch;         /* Master System H counter, taken at the last TH change */
     uint8_t *cart_ram;       /* GG_CART_RAM_SIZE, or NULL */
     uint8_t ram[8192], vram[16384], cram[64];
     /* VDP */

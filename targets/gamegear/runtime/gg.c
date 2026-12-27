@@ -361,6 +361,19 @@ void gg_write_cart(uint16_t a, uint8_t v) {
 
 /* ---- ports ---------------------------------------------------------------- */
 
+/* pixel position / 2 within the line */
+static uint8_t gg_hcounter(void) {
+    const gg_t *m = &machine;
+    const uint32_t t = m->cyc - m->frame_start, line = ((t >> 2) * 18397u) >> 20; /* t / 228, exact below 77000 */
+    return (uint8_t)(((t - line * GG_LINE_CYCLES) * 768u) >> 10); /* * 171 / 228 */
+}
+
+/* Master System TH lines of port 3F: an input reads high, an output its level
+ * (bit 0: port A, bit 1: port B) */
+static unsigned gg_th(unsigned c) {
+    return ((c & 2) ? 1 : (c >> 5) & 1) | ((c & 8) ? 2 : (c >> 6) & 2);
+}
+
 uint8_t gg_in(uint8_t port) {
     gg_t *m = &machine;
     static int in_trace = -1;
@@ -383,10 +396,8 @@ uint8_t gg_in(uint8_t port) {
     }
     switch (port & 0xc1) {
     case 0x40: return gg_vcounter();
-    case 0x41: { /* H counter: pixel position / 2 within the line */
-        const uint32_t t = m->cyc - m->frame_start, line = ((t >> 2) * 18397u) >> 20; /* t / 228, exact below 77000 */
-        return (uint8_t)(((t - line * GG_LINE_CYCLES) * 768u) >> 10); /* * 171 / 228 */
-    }
+    case 0x41: /* H counter: latched by TH on the Master System */
+        return GG_IS_SMS ? m->h_latch : gg_hcounter();
     case 0x80: return gg_vdp_data_read();
     case 0x81: return gg_vdp_status_read();
     case 0xc0:
@@ -410,9 +421,14 @@ uint8_t gg_in(uint8_t port) {
 
 void gg_out(uint8_t port, uint8_t v) {
     if (GG_IS_SMS) {
-        if ((port & 0xc1) == 0x01) { machine.io_ctl = v; return; } /* I/O control */
+        if ((port & 0xc1) == 0x01) { /* I/O control: a TH change latches the H counter */
+            if (gg_th(machine.io_ctl) != gg_th(v)) machine.h_latch = gg_hcounter();
+            machine.io_ctl = v;
+            return;
+        }
         if (port < 0x40) return;                                      /* memory control */
-    } else if (port <= 6) { /* link port (written values read back), stereo: no sound effect here */
+    } else if (port <= 6) { /* link port (written values read back) and stereo */
+        if (port == 6) gg_audio_catchup();
         if (port) machine.io[port] = v;
         return;
     }

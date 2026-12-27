@@ -362,8 +362,9 @@ static inline unsigned sg_bit_index(uint32_t low) {
     return debruijn[(low * 0x077cb531u) >> 27];
 }
 
-/* The first four sprites on line y (colour 0 ones count but are dropped);
- * with status, also the fifth-sprite flag and number. */
+/* The first four sprites on line y.  Colour 0 ones count, are not drawn but
+ * coincide: they are kept with status, which also sets the fifth-sprite flag
+ * and number. */
 static unsigned line_sprites(unsigned y, sprite_t *out, int status) {
     sg1000_t *m = &machine;
     if (m->sprites_dirty) build_masks();
@@ -396,7 +397,7 @@ static unsigned line_sprites(unsigned y, sprite_t *out, int status) {
             break;
         }
         unsigned attr = e[3], color = attr & 15;
-        if (!color) continue;
+        if (!color && !status) continue;
         const int top = sprite_top(e[0]);
         unsigned prow = (unsigned)((int)y - top) >> shift;
         unsigned tile = e[2];
@@ -426,17 +427,17 @@ static uint32_t sprite_row_mask(const sprite_t *s) {
 }
 static void collisions(const sprite_t *s, unsigned n) {
     if (n < 2) return;
-    uint32_t used[9]; /* used[8]: pixels past the right edge */
-    for (unsigned i = 0; i < 9; i++) ((volatile uint32_t *)used)[i] = 0; /* no memset call */
+    /* from x = -32: pixels off either side coincide too */
+    uint32_t used[11];
+    for (unsigned i = 0; i < 11; i++) ((volatile uint32_t *)used)[i] = 0; /* no memset call */
     for (unsigned k = 0; k < n; k++) {
         uint32_t m = sprite_row_mask(&s[k]);
-        int x = s[k].left;
-        if (x < 0) { if (x <= -32) continue; m <<= -x; x = 0; }
+        const int x = s[k].left + 32; /* left >= -32 */
         unsigned w = (unsigned)x >> 5, off = (unsigned)x & 31;
         uint32_t a = m >> off, b = off ? m << (32 - off) : 0;
-        if ((used[w] & a) || (w < 7 && (used[w + 1] & b))) { machine.vdp_status |= 32; return; }
+        if ((used[w] & a) || (used[w + 1] & b)) { machine.vdp_status |= 32; return; }
         used[w] |= a;
-        if (w < 7) used[w + 1] |= b;
+        used[w + 1] |= b;
     }
 }
 
@@ -773,7 +774,12 @@ static void vdp_line(unsigned y) {
     if ((m->vdp[1] & 64) && !(m->vdp[1] & 16)) { /* sprites: display on, not text */
         n = line_sprites(y, spr, 1);
         collisions(spr, n);
-        if (!(m->vdp_status & 64)) m->vdp_status = (uint8_t)((m->vdp_status & 0xe0) | 31);
+        unsigned drawn = 0;
+        for (unsigned i = 0; i < n; i++)
+            if (spr[i].color) spr[drawn++] = spr[i];
+        n = drawn;
+        /* without a fifth sprite, the number is the last one examined */
+        if (!(m->vdp_status & 64)) m->vdp_status = (uint8_t)((m->vdp_status & 0xe0) | (sat_end < 32 ? sat_end : 31));
     }
 #ifdef SG_VIDEO_CAPTURE
     if (sg_video_capture_hook) {
