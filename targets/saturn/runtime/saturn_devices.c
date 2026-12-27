@@ -66,15 +66,18 @@ static void vdp2reg_set(Saturn *s, unsigned index, uint8_t value)
 }
 
 /* HCNT (+$08), VCNT (+$0A) and the HBLANK, odd field and PAL bits of TVSTAT at `phase` of the frame: a dot lasts four
- * cycles, HBLANK is set once the visible dots of the line are drawn (320 or 352).  The odd field bit is set outside
+ * cycles of a 320/352 mode, HBLANK is set once the visible dots of the line are drawn (320 or 352).  The odd field bit is set outside
  * interlace; in the interlace modes (TVMD bits 7-6) it alternates with the field (ST-058 2.5). */
 static void beam_write(Saturn *s, uint32_t line, uint32_t pos)
 {
     const uint32_t dot = pos >> 2;
     vdp2reg_set(s, 0x0a, (uint8_t)(line >> 8));
     vdp2reg_set(s, 0x0b, (uint8_t)line);
-    vdp2reg_set(s, 0x08, (uint8_t)(dot >> 8));
-    vdp2reg_set(s, 0x09, (uint8_t)dot);
+    // ST-058 table 2.3: the 320/352 modes hold the dot in HCT9-HCT1 (HCT0 invalid), the 640/704 modes hold
+    // their own dot, twice as fine, in HCT9-HCT0.  The 31 kHz monitor modes are not modelled.
+    const uint32_t hcnt = (s->state.vdp2_regs[1] & 2u) ? pos >> 1 : dot << 1;
+    vdp2reg_set(s, 0x08, (uint8_t)(hcnt >> 8));
+    vdp2reg_set(s, 0x09, (uint8_t)hcnt);
     const unsigned odd = (s->state.vdp2_regs[1] & 0x80u) ? (unsigned)(~s->state.frame & 1u) : 1u;
     const uint8_t tv = (uint8_t)((s->state.vdp2_regs[5] & ~3u) | odd << 1 | (unsigned)saturn_is_pal(s));   // bit 1 = ODD, 0 = PAL
     const uint32_t active_dots = (s->state.vdp2_regs[1] & 1u) ? 352u : 320u;
