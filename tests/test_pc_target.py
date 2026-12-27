@@ -163,8 +163,9 @@ def main():
         snes = root / 'synthetic.sfc'
         # before the usual program, count the boots in the cartridge's battery
         image = bytearray(snes_rom())
-        image[0:4] = bytes([0x5c, 0x00, 0x82, 0x80])  # JML $80:8200
-        image[0x200:0x20d] = bytes([0xaf, 0x00, 0x00, 0x70, 0x1a, 0x8f, 0x00, 0x00, 0x70,
+        # JML $80:8210: its first two bytes stay $5C $10, which the program reads back and checks
+        image[0:4] = bytes([0x5c, 0x10, 0x82, 0x80])
+        image[0x210:0x21d] = bytes([0xaf, 0x00, 0x00, 0x70, 0x1a, 0x8f, 0x00, 0x00, 0x70,
                                     0x5c, 0x10, 0x80, 0x80])
         image[0x7fd8] = 1  # 2 KiB of battery RAM
         snes.write_bytes(image)
