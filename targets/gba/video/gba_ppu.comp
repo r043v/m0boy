@@ -1,0 +1,415 @@
+#version 450
+// The GBA picture from a capture (gba_capture.c): the software scanline
+// renderer (../runtime/gba_ppu.c) restated per pixel.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint PALETTE = 0x18000u;
+const uint OAM = 0x18400u;
+
+const uint SHOWN[8] = uint[8](15u, 7u, 12u, 4u, 4u, 4u, 0u, 0u);
+const uint SPR_W[3][4] = uint[3][4](
+    uint[4](8u, 16u, 32u, 64u),
+    uint[4](16u, 32u, 32u, 64u),
+    uint[4](8u, 8u, 16u, 32u));
+const uint SPR_H[3][4] = uint[3][4](
+    uint[4](8u, 16u, 32u, 64u),
+    uint[4](8u, 8u, 16u, 32u),
+    uint[4](16u, 32u, 32u, 64u));
+
+uint line_at;
+uint yline;
+
+uint regv(uint i) { return regs[line_at + i]; }
+uint byte_at(uint a) { return (memory[a >> 2] >> ((a & 3u) * 8u)) & 255u; }
+uint half_at(uint a) { return byte_at(a) | (byte_at(a + 1u) << 8u); }
+uint vram_byte(uint a) { return byte_at(a); }
+uint vram_half(uint a) { return half_at(a); }
+uint vram_word(uint a)
+{
+    return byte_at(a) | (byte_at(a + 1u) << 8u) | (byte_at(a + 2u) << 16u) |
+           (byte_at(a + 3u) << 24u);
+}
+uint pal_byte(uint i) { return byte_at(PALETTE + (i & 1023u)); }
+uint pal_color(uint index)
+{
+    const uint i = 2u * index;
+    return (pal_byte(i) | (pal_byte(i + 1u) << 8u)) & 0x7fffu;
+}
+uint oam_byte(uint i) { return byte_at(OAM + (i & 1023u)); }
+uint oam_half(uint a) { return oam_byte(a) | (oam_byte(a + 1u) << 8u); }
+
+int s16(uint v)
+{
+    const int x = int(v & 0xffffu);
+    return (x & 0x8000) != 0 ? x - 0x10000 : x;
+}
+int sar8(int v)
+{
+    int q = v / 256;
+    if (v < 0 && q * 256 != v) q--;
+    return q;
+}
+
+void sample_text(uint bg, uint x, out bool has, out uint color)
+{
+    has = false;
+    color = 0u;
+    const uint ctrl = regv(2u + bg);
+    uint y = (ctrl & 64u) != 0u ? regv(26u) : yline;
+    y += regv(6u + 2u * bg + 1u);
+    const uint start = regv(6u + 2u * bg) & 511u;
+    uint xx = x;
+    const uint across = regv(28u) & 15u;
+    if ((ctrl & 64u) != 0u && across > 0u) xx = (xx / (across + 1u)) * (across + 1u);
+    const uint tiles = ((ctrl >> 2u) & 3u) << 14u;
+    uint map = ((ctrl >> 8u) & 31u) << 11u;
+    const uint wide = ctrl & 0x4000u;
+    const bool deep = (ctrl & 128u) != 0u;
+    if ((ctrl & 0x8000u) != 0u && (y & 256u) != 0u) map += wide != 0u ? 0x1000u : 0x800u;
+    map += (y & 0xf8u) << 3u;
+    const uint fine = start & 7u;
+    const uint k = (xx + fine) >> 3u;
+    const uint i = (xx + fine) & 7u;
+    const uint tile_x = start + 8u * k;
+    const uint at = map + ((tile_x & 0xf8u) >> 2u) +
+                    ((wide != 0u && (tile_x & 0x100u) != 0u) ? 0x800u : 0u);
+    const uint entry = half_at(at & 0xffffu);
+    const uint row = (entry & 0x800u) != 0u ? ((~y) & 7u) : (y & 7u);
+    const uint flip = (entry & 0x400u) != 0u ? 7u : 0u;
+    const uint tile = tiles + (entry & 1023u) * (deep ? 64u : 32u) +
+                      row * (deep ? 8u : 4u);
+    if (tile >= 0x10000u) return;
+    const uint si = i ^ flip;
+    if (deep) {
+        const uint index = vram_byte(tile + si);
+        if (index == 0u) return;
+        has = true;
+        color = pal_color(index);
+    } else {
+        const uint bits = vram_word(tile);
+        if (bits == 0u) return;
+        const uint index = (bits >> (4u * si)) & 15u;
+        if (index == 0u) return;
+        const uint bank = (entry >> 12u) & 15u;
+        has = true;
+        color = pal_color((bank << 4u) + index);
+    }
+}
+
+void sample_affine(uint bg, uint mode, uint x, out bool has, out uint color)
+{
+    has = false;
+    color = 0u;
+    const uint ctrl = regv(2u + bg);
+    const uint off = 4u * (bg - 2u);
+    const int pa = s16(regv(18u + off + 0u));
+    const int pb = s16(regv(18u + off + 1u));
+    const int pc = s16(regv(18u + off + 2u));
+    const int pd = s16(regv(18u + off + 3u));
+    const uint oi = 14u + 2u * (bg - 2u);
+    int ox = int(regs[line_at + oi]);
+    int oy = int(regs[line_at + oi + 1u]);
+    if ((ctrl & 64u) != 0u) {
+        const int back = int(yline - regv(26u));
+        ox -= back * pb;
+        oy -= back * pd;
+    }
+    uint xx = x;
+    const uint across = regv(28u) & 15u;
+    if ((ctrl & 64u) != 0u && across > 0u) xx = (xx / (across + 1u)) * (across + 1u);
+    const int px = ox + int(xx) * pa;
+    const int py = oy + int(xx) * pc;
+    uint u = uint(sar8(px));
+    uint v = uint(sar8(py));
+    if (mode < 3u) {
+        const uint size = 128u << (ctrl >> 14u);
+        const uint row = (ctrl >> 14u) + 4u;
+        const uint tiles = ((ctrl >> 2u) & 3u) << 14u;
+        const uint map = ((ctrl >> 8u) & 31u) << 11u;
+        if ((ctrl & 0x2000u) != 0u) {
+            u &= size - 1u;
+            v &= size - 1u;
+        } else if (u >= size || v >= size) return;
+        const uint tile = vram_byte((map + ((v >> 3u) << row) + (u >> 3u)) & 0xffffu);
+        const uint at = tiles + tile * 64u + (v & 7u) * 8u + (u & 7u);
+        const uint index = at < 0x10000u ? vram_byte(at) : 0u;
+        if (index == 0u) return;
+        has = true;
+        color = pal_color(index);
+        return;
+    }
+    const uint bw = mode == 5u ? 160u : 240u;
+    const uint bh = mode == 5u ? 128u : 160u;
+    const uint page = (mode != 3u && (regv(0u) & 16u) != 0u) ? 0xa000u : 0u;
+    if (u >= bw || v >= bh) return;
+    if (mode == 4u) {
+        const uint index = vram_byte(page + v * 240u + u);
+        if (index == 0u) return;
+        has = true;
+        color = pal_color(index);
+    } else {
+        has = true;
+        color = vram_half(page + 2u * (v * bw + u)) & 0x7fffu;
+    }
+}
+
+void sprite_pixel(uint x, out uint scolor, out bool shave, out uint sprio,
+                  out bool ssemi, out bool swin, out uint sused)
+{
+    scolor = 0u;
+    shave = false;
+    sprio = 0u;
+    ssemi = false;
+    swin = false;
+    sused = 0u;
+    const uint dispcnt = regv(0u);
+    int budget = (dispcnt & 32u) != 0u ? 954 : 1210;
+    const bool bitmap = (dispcnt & 7u) >= 3u;
+    const bool linear = (dispcnt & 64u) != 0u;
+    const uint across = (regv(28u) >> 8u) & 15u;
+    for (uint n = 0u; n < 128u && budget > 0; n++) {
+        const uint a0 = oam_half(8u * n);
+        uint line = (yline - (a0 & 255u)) & 255u;
+        if (line >= 64u && (a0 & 0x300u) != 0x300u) continue;
+        const uint a1 = oam_half(8u * n + 2u);
+        const uint a2 = oam_half(8u * n + 4u);
+        const uint affine = a0 & 0x100u;
+        const uint kind = (a0 >> 10u) & 3u;
+        const uint shape = a0 >> 14u;
+        if (((affine == 0u) && (a0 & 0x200u) != 0u) || shape == 3u || kind == 3u) continue;
+        const uint width = SPR_W[shape][a1 >> 14u];
+        const uint height = SPR_H[shape][a1 >> 14u];
+        const bool twice = (affine != 0u) && ((a0 & 0x200u) != 0u);
+        const uint box = twice ? 2u * width : width;
+        const uint tall = twice ? 2u * height : height;
+        if (line >= tall) continue;
+        budget -= (affine != 0u) ? int(10u + 2u * box) : int(box);
+        const int left = int((a1 & 511u) ^ 256u) - 256;
+        if (left >= 240 || left + int(box) <= 0) continue;
+        if ((a0 & 0x1000u) != 0u) {
+            const uint back = yline - regv(27u);
+            line = line > back ? line - back : 0u;
+        }
+        const bool deep = (a0 & 0x2000u) != 0u;
+        const uint priority = (a2 >> 10u) & 3u;
+        if (kind != 2u) sused |= (1u << priority) | (kind == 1u ? 16u : 0u);
+        const int sx0 = left < 0 ? 0 : left;
+        if (int(x) < sx0 || int(x) >= left + int(box)) continue;
+        const uint stride = linear ? width * (deep ? 8u : 4u) : 1024u;
+        const uint first = (a2 & ((deep && !linear) ? 1022u : 1023u)) * 32u;
+        const uint cbase = deep ? 0u : (((a2 >> 12u) & 15u) << 4u);
+        int dx = 256;
+        int dy = 0;
+        int u0 = 0;
+        int v0 = 0;
+        if (affine != 0u) {
+            const uint mb = ((a1 >> 9u) & 31u) * 32u;
+            const int pa = s16(oam_half(mb + 6u));
+            const int pb = s16(oam_half(mb + 14u));
+            const int pc = s16(oam_half(mb + 22u));
+            const int pd = s16(oam_half(mb + 30u));
+            dx = pa;
+            dy = pc;
+            const int cx = -int(box / 2u);
+            const int cy = int(line) - int(tall / 2u);
+            u0 = pa * cx + pb * cy + int(width << 7u);
+            v0 = pc * cx + pd * cy + int(height << 7u);
+        } else {
+            u0 = 0;
+            v0 = int((a1 & 0x2000u) != 0u ? height - 1u - line : line) << 8;
+            if ((a1 & 0x1000u) != 0u) {
+                u0 = int((width - 1u) << 8u);
+                dx = -256;
+            }
+        }
+        const int icur = int(x) - left;
+        const uint ctx = uint(sar8(u0 + dx * icur));
+        const uint cty = uint(sar8(v0 + dy * icur));
+        const bool covered = ctx < width && cty < height;
+        uint srcx = x;
+        if ((a0 & 0x1000u) != 0u && across > 0u) {
+            const int step = int(across + 1u);
+            int b = (int(x) / step) * step;
+            if (b < sx0) b = sx0;
+            srcx = uint(b);
+        }
+        const int isrc = int(srcx) - left;
+        const uint stx = uint(sar8(u0 + dx * isrc));
+        const uint sty = uint(sar8(v0 + dy * isrc));
+        uint index = 0u;
+        if (stx < width && sty < height) {
+            uint at = first + (sty >> 3u) * stride + (stx >> 3u) * (deep ? 64u : 32u) +
+                      (sty & 7u) * (deep ? 8u : 4u) +
+                      (deep ? (stx & 7u) : ((stx & 7u) >> 1u));
+            at &= 0x7fffu;
+            if (!bitmap || at >= 0x4000u) {
+                index = vram_byte(0x10000u + at);
+                if (!deep) index = (index >> (4u * (stx & 1u))) & 15u;
+            }
+        }
+        if (index == 0u) {
+            if (covered && kind != 2u && shave && priority < sprio) sprio = priority;
+            continue;
+        }
+        if (kind == 2u) swin = true;
+        else if (!shave || priority < sprio) {
+            shave = true;
+            scolor = pal_color(256u + cbase + index);
+            sprio = priority;
+            ssemi = (kind == 1u);
+        }
+    }
+}
+
+uint window_mask(uint mask, uint range, uint value, uint x)
+{
+    const uint sx = range >> 8u;
+    uint end = range & 255u;
+    if (sx > end) {
+        if (x < end) mask = value;
+        if (x >= sx) mask = value;
+    } else if (x >= sx && x < end) {
+        mask = value;
+    }
+    return mask;
+}
+
+uint blend(uint a, uint b, uint eva, uint evb)
+{
+    uint out_c = 0u;
+    for (uint shift = 0u; shift < 15u; shift += 5u) {
+        uint c = (((a >> shift) & 31u) * eva + ((b >> shift) & 31u) * evb) >> 4u;
+        out_c |= (c > 31u ? 31u : c) << shift;
+    }
+    return out_c;
+}
+
+uint fade(uint a, bool target, uint amount)
+{
+    uint out_c = 0u;
+    for (uint shift = 0u; shift < 15u; shift += 5u) {
+        uint c = (a >> shift) & 31u;
+        c = target ? c + (((31u - c) * amount) >> 4u) : c - ((c * amount) >> 4u);
+        out_c |= c << shift;
+    }
+    return out_c;
+}
+
+uint render_bgr(uint x)
+{
+    const uint dispcnt = regv(0u);
+    if ((dispcnt & 128u) != 0u) return 0x7fffu;
+    const uint mode = dispcnt & 7u;
+    uint enabled = (dispcnt >> 8u) & 31u;
+    enabled &= SHOWN[mode] | 16u;
+
+    bool bhas[4];
+    uint bcol[4];
+    for (uint bg = 0u; bg < 4u; bg++) {
+        bhas[bg] = false;
+        bcol[bg] = 0u;
+        if ((enabled & (1u << bg)) == 0u) continue;
+        if (mode == 0u || (mode == 1u && bg < 2u))
+            sample_text(bg, x, bhas[bg], bcol[bg]);
+        else
+            sample_affine(bg, mode, x, bhas[bg], bcol[bg]);
+    }
+
+    uint scolor = 0u, sprio = 0u, sused = 0u;
+    bool shave = false, ssemi = false, swin = false;
+    if ((enabled & 16u) != 0u)
+        sprite_pixel(x, scolor, shave, sprio, ssemi, swin, sused);
+
+    uint mask = 63u;
+    const uint windows = (dispcnt >> 13u) & 7u;
+    if (windows != 0u) {
+        const uint winin = regv(29u), winout = regv(30u);
+        mask = winout & 63u;
+        if ((windows & 4u) != 0u && (enabled & 16u) != 0u && swin)
+            mask = (winout >> 8u) & 63u;
+        if ((windows & 2u) != 0u && regv(34u) != 0u)
+            mask = window_mask(mask, regv(32u), (winin >> 8u) & 63u, x);
+        if ((windows & 1u) != 0u && regv(33u) != 0u)
+            mask = window_mask(mask, regv(31u), winin & 63u, x);
+    }
+
+    const uint effect = regv(35u), alpha = regv(36u);
+    uint bright = regv(37u) & 31u;
+    uint eva = alpha & 31u, evb = (alpha >> 8u) & 31u, kind = (effect >> 6u) & 3u;
+    if (eva > 16u) eva = 16u;
+    if (evb > 16u) evb = 16u;
+    if (bright > 16u) bright = 16u;
+    const bool semi = ((sused & 16u) != 0u) && ((effect & 0x3f00u) != 0u);
+    const uint priorities = sused & 15u;
+    if ((effect & 63u) == 0u || (kind > 1u && bright == 0u) ||
+        (kind == 1u && (effect & 0x3f00u) == 0u))
+        kind = 0u;
+    const uint backdrop = pal_color(0u);
+    const bool under = semi || kind == 1u;
+    uint c0color = backdrop, c1color = backdrop;
+    uint c0from = 32u, c1from = 0u;
+    for (int pr = 3; pr >= 0; pr--) {
+        for (int bg = 3; bg >= 0; bg--) {
+            const uint bit = 1u << uint(bg);
+            if ((enabled & bit) == 0u) continue;
+            if ((regv(2u + uint(bg)) & 3u) != uint(pr)) continue;
+            if (!bhas[bg] || (mask & bit) == 0u) continue;
+            if (under) { c1color = c0color; c1from = c0from; }
+            c0color = bcol[bg];
+            c0from = bit;
+        }
+        if ((priorities & (1u << uint(pr))) != 0u && shave && sprio == uint(pr) &&
+            (mask & 16u) != 0u) {
+            if (under) { c1color = c0color; c1from = c0from; }
+            c0color = scolor;
+            c0from = 16u;
+        }
+    }
+    uint linec = c0color;
+    if (!semi && kind > 1u) {
+        const bool apply_fade = ((mask & 32u) != 0u) && ((effect & c0from) != 0u);
+        if (apply_fade) linec = fade(linec, kind == 2u, bright);
+    } else if (semi || kind != 0u) {
+        const uint pixel = linec;
+        const bool second = (((effect >> 8u) & c1from) != 0u);
+        if ((c0from & 16u) != 0u && ssemi && second) {
+            linec = blend(pixel, c1color, eva, evb);
+        } else if (kind != 0u && (mask & 32u) != 0u && (effect & c0from) != 0u) {
+            if (kind > 1u) linec = fade(pixel, kind == 2u, bright);
+            else if (second) linec = blend(pixel, c1color, eva, evb);
+        }
+    }
+    return linec;
+}
+
+uint argb555(uint c)
+{
+    return 0xff000000u | ((c & 31u) << 19u) | ((c & 0x3e0u) << 6u) |
+           (((c >> 10u) & 31u) << 3u);
+}
+
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = first + gl_GlobalInvocationID.y;
+    if (x >= width) return;
+    line_at = y * reg_words;
+    yline = y;
+    if ((regv(1u) & 1u) != 0u) {
+        if ((x & 1u) != 0u) return;
+        uint c0 = render_bgr(x);
+        uint c1 = x + 1u < width ? render_bgr(x + 1u) : c0;
+        const uint sw = (c0 ^ c1) & 0x3e0u;
+        c0 ^= sw;
+        c1 ^= sw;
+        picture[y * width + x] = argb555(c0);
+        if (x + 1u < width) picture[y * width + x + 1u] = argb555(c1);
+        return;
+    }
+    picture[y * width + x] = argb555(render_bgr(x));
+}

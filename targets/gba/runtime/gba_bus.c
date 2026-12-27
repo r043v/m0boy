@@ -28,6 +28,11 @@ int gba_init(GbaBus *g, const uint8_t *bios, size_t bios_size,
     if (!g || (bios && bios_size != 0x4000) || !rom || !rom_size || rom_size > 0x2000000)
         return 0;
     memset(g, 0, sizeof *g);
+#ifdef GBA_VIDEO_CAPTURE
+    memset(gba_vram_dirty, 1, sizeof gba_vram_dirty);
+    memset(gba_palette_dirty, 1, sizeof gba_palette_dirty);
+    memset(gba_oam_dirty, 1, sizeof gba_oam_dirty);
+#endif
     g->keys = 1023;
     g->dispcnt = 0x80;
     g->dispstat = 4;
@@ -765,6 +770,9 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
     }
     g->sequential = 0;
     uint8_t *ram;
+#ifdef GBA_VIDEO_CAPTURE
+    unsigned video_offset = 0;
+#endif
     switch (region) {
     case 2: ram = g->ewram + (a & 0x3ffff); break;
     case 3: ram = g->iwram + (a & 0x7fff); break;
@@ -788,8 +796,13 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
             /* 16-bit memories double a byte, except the sprites which drop it. */
             unsigned mode = g->dispcnt & 7;
             unsigned obj = mode >= 3 && mode <= 5 ? 0x14000 : 0x10000;
-            if (region != 7 && offset < obj)
+            if (region != 7 && offset < obj) {
                 base[offset & ~1u] = base[offset | 1u] = (uint8_t)*value;
+#ifdef GBA_VIDEO_CAPTURE
+                if (region == 5) gba_palette_dirty[offset >> 8] = 1;
+                else if (region == 6) gba_vram_dirty[offset >> 8] = 1;
+#endif
+            }
             gba_spend(g, 1 + (region == 6 ? vram_wait(g, offset, 1) : 0));
             return 1;
         }
@@ -799,6 +812,9 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
             return 1;
         }
         ram = base + offset;
+#ifdef GBA_VIDEO_CAPTURE
+        video_offset = offset;
+#endif
         if (region == 6) gba_spend(g, vram_wait(g, offset, size == 4 ? 2 : 1));
         break;
     }
@@ -842,8 +858,14 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
         return 1;
     }
     gba_spend(g, g->cost[region][size >> 2][0]);
-    if (write) gba_store(ram, size, *value);
-    else *value = gba_load(ram, size);
+    if (write) {
+        gba_store(ram, size, *value);
+#ifdef GBA_VIDEO_CAPTURE
+        if (region == 5) gba_palette_dirty[video_offset >> 8] = 1;
+        else if (region == 6) gba_vram_dirty[video_offset >> 8] = 1;
+        else if (region == 7) gba_oam_dirty[video_offset >> 8] = 1;
+#endif
+    } else *value = gba_load(ram, size);
     return 1;
 }
 

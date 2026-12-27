@@ -5,6 +5,13 @@
 enum { CLEAR = 0x8000, OBJ_SEMI = 4, OBJ_WINDOW = 8 };
 #define REG(a) (g->io[(a) / 2])
 
+#ifdef GBA_VIDEO_CAPTURE
+uint8_t gba_vram_dirty[0x18000 >> 8];
+uint8_t gba_palette_dirty[1024 >> 8];
+uint8_t gba_oam_dirty[1024 >> 8];
+void (*gba_video_capture_hook)(GbaBus *, unsigned y);
+#endif
+
 static unsigned half(const uint8_t *p) { return gba_load(p, 2); }
 static int32_t s16(unsigned v) { return (int32_t)((v & 0xffff) ^ 0x8000) - 0x8000; }
 
@@ -290,6 +297,13 @@ void gba_draw_line(GbaBus *g)
         advance_affine(g);
         return;
     }
+#ifdef GBA_VIDEO_CAPTURE
+    if (gba_video_capture_hook) {
+        gba_video_capture_hook(g, g->vcount);
+        advance_affine(g);
+        return;
+    }
+#endif
     if (g->dispcnt & 128) {
         for (unsigned x = 0; x < 240; ++x) line[x] = 0x7fff;
         enabled = 0;

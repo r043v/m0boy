@@ -156,6 +156,14 @@ target_include_directories(m0boy_snes_video PUBLIC targets/snes/runtime targets/
 target_compile_definitions(m0boy_snes_video PUBLIC SNES_VIDEO_CAPTURE=1)
 add_executable(snes_video_bench EXCLUDE_FROM_ALL targets/snes/tests/snes_video_bench.c)
 target_link_libraries(snes_video_bench PRIVATE m0boy_snes_video)
+# The GBA scanline renderer with the GPU compositor's capture.
+add_library(m0boy_gba_video STATIC EXCLUDE_FROM_ALL targets/gba/runtime/gba_ppu.c
+    targets/gba/video/gba_capture.c targets/common/video/m0_vcapture.c)
+target_include_directories(m0boy_gba_video PUBLIC targets/gba/runtime targets/gba/video
+    targets/common/video targets/common/runtime)
+target_compile_definitions(m0boy_gba_video PUBLIC GBA_VIDEO_CAPTURE=1)
+add_executable(gba_video_bench EXCLUDE_FROM_ALL targets/gba/tests/gba_video_bench.c)
+target_link_libraries(gba_video_bench PRIVATE m0boy_gba_video)
 # The Neo Geo runtime with the GPU compositor's line capture.
 add_library(m0boy_neogeo_video STATIC EXCLUDE_FROM_ALL targets/neogeo/runtime/neogeo.c
     targets/neogeo/runtime/neogeo_audio.c targets/neogeo/runtime/neogeo_bios_hle.c
@@ -559,6 +567,12 @@ if(BUILD_TESTS)
         target_link_libraries(neogeo_vulkan_test PRIVATE m0boy_neogeo_video m0boy_vk)
         add_test(NAME neogeo_vulkan COMMAND neogeo_vulkan_test)
         set_tests_properties(neogeo_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(gba_vulkan_test targets/gba/tests/gba_vulkan_test.c)
+        add_dependencies(gba_vulkan_test m0boy_gba_shaders)
+        target_include_directories(gba_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(gba_vulkan_test PRIVATE m0boy_gba_video m0boy_vk)
+        add_test(NAME gba_vulkan COMMAND gba_vulkan_test)
+        set_tests_properties(gba_vulkan PROPERTIES SKIP_RETURN_CODE 77)
         file(GLOB M0_GB_RUNTIME_SOURCES "${PROJECT_SOURCE_DIR}/targets/meta/runtime/gbl_*.c")
         add_library(m0boy_gb_runtime_video STATIC EXCLUDE_FROM_ALL ${M0_GB_RUNTIME_SOURCES}
             targets/meta/video/gb_capture.c targets/common/video/m0_vcapture.c)

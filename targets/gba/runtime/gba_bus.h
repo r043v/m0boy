@@ -159,4 +159,12 @@ void gba_eeprom_write(GbaBus *, unsigned bit);
 void gba_bios_boot(GbaBus *, uint32_t entry);
 int gba_bios_swi(void *, Armv4tState *, uint32_t number, uint32_t pc);
 Armv4tExit gba_bios_step(GbaBus *);
+#ifdef GBA_VIDEO_CAPTURE
+/* A GPU compositor (../video/gba_capture.h): every video memory writer marks
+   its 256-byte block; the capture clears the marks. */
+extern uint8_t gba_vram_dirty[0x18000 >> 8];
+extern uint8_t gba_palette_dirty[1024 >> 8];
+extern uint8_t gba_oam_dirty[1024 >> 8];
+extern void (*gba_video_capture_hook)(GbaBus *, unsigned y);
+#endif
 #endif
