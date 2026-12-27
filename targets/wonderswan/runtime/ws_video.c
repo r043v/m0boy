@@ -25,26 +25,53 @@ static uint8_t darkness(const Ws *ws, unsigned shade)
     return (packed >> (4 * (shade & 1))) & 15;
 }
 
-static unsigned tile_pixel(const Ws *ws, unsigned attr, unsigned row, unsigned col,
-                           bool sprite)
+/* One row of a tile as eight colour indices, a byte each, the leftmost dot in the low byte of *left and then of
+ * *right.  vm is mode(ws), read once a line. */
+static inline uint32_t spread4(unsigned nibble)
+{
+    /* bit 3 of the nibble into byte 0 ... bit 0 into byte 3 */
+    static const uint32_t table[16] = {
+        0x00000000, 0x01000000, 0x00010000, 0x01010000, 0x00000100, 0x01000100, 0x00010100, 0x01010100,
+        0x00000001, 0x01000001, 0x00010001, 0x01010001, 0x00000101, 0x01000101, 0x00010101, 0x01010101,
+    };
+    return table[nibble & 15];
+}
+
+static inline uint32_t reverse_bytes(uint32_t v)
+{
+    return v >> 24 | (v >> 8 & 0xff00) | (v << 8 & 0xff0000) | v << 24;
+}
+
+static inline void tile_row(const Ws *ws, unsigned vm, unsigned attr, unsigned row, bool sprite,
+                            uint32_t *left, uint32_t *right)
 {
     row ^= (attr & 0x8000) ? 7 : 0;
-    unsigned bit = (attr & 0x4000) ? col : 7 - col;
-    unsigned bank = mode(ws) && !sprite && (attr & 0x2000) ? 1 : 0;
-    if (mode(ws) & 2) {
-        unsigned tile = 0x4000 + bank * 0x4000 + (attr & 0x1ff) * 32 + row * 4;
-        if (mode(ws) & 1) {
-            unsigned x = 7 - bit;
-            return (ws->ram[tile + x / 2] >> ((x & 1) ? 0 : 4)) & 15;
+    unsigned bank = vm && !sprite && (attr & 0x2000) ? 1 : 0;
+    uint32_t a, b;
+    if (vm & 2) {
+        const uint8_t *tile = ws->ram + 0x4000 + bank * 0x4000 + (attr & 0x1ff) * 32 + row * 4;
+        if (vm & 1) {                                                           /* packed: high nibble first */
+            a = (uint32_t)(tile[0] >> 4) | (uint32_t)(tile[0] & 15) << 8 |
+                (uint32_t)(tile[1] >> 4) << 16 | (uint32_t)(tile[1] & 15) << 24;
+            b = (uint32_t)(tile[2] >> 4) | (uint32_t)(tile[2] & 15) << 8 |
+                (uint32_t)(tile[3] >> 4) << 16 | (uint32_t)(tile[3] & 15) << 24;
+        } else {
+            a = spread4(tile[0] >> 4) | spread4(tile[1] >> 4) << 1 |
+                spread4(tile[2] >> 4) << 2 | spread4(tile[3] >> 4) << 3;
+            b = spread4(tile[0]) | spread4(tile[1]) << 1 | spread4(tile[2]) << 2 | spread4(tile[3]) << 3;
         }
-        unsigned color = 0;
-        for (unsigned plane = 0; plane < 4; ++plane)
-            color |= ((ws->ram[tile + plane] >> bit) & 1) << plane;
-        return color;
+    } else {
+        const uint8_t *tile = ws->ram + 0x2000 + bank * 0x2000 + (attr & 0x1ff) * 16 + row * 2;
+        a = spread4(tile[0] >> 4) | spread4(tile[1] >> 4) << 1;
+        b = spread4(tile[0]) | spread4(tile[1]) << 1;
     }
-    unsigned tile = 0x2000 + bank * 0x2000 + (attr & 0x1ff) * 16 + row * 2;
-    return ((ws->ram[tile] >> bit) & 1) |
-           (((ws->ram[tile + 1] >> bit) & 1) << 1);
+    if (attr & 0x4000) {                                                        /* mirrored */
+        *left = reverse_bytes(b);
+        *right = reverse_bytes(a);
+    } else {
+        *left = a;
+        *right = b;
+    }
 }
 
 static uint8_t palette_darkness(const Ws *ws, unsigned palette, unsigned color)
@@ -53,27 +80,30 @@ static uint8_t palette_darkness(const Ws *ws, unsigned palette, unsigned color)
     return darkness(ws, (packed >> (4 * (color & 1))) & 7);
 }
 
-static Pixel palette_pixel(const Ws *ws, unsigned palette, unsigned color)
+static inline Pixel palette_pixel(const Ws *ws, unsigned vm, unsigned palette, unsigned color)
 {
 #if WS_ENABLE_COLOR
-    if (mode(ws)) {
+    if (vm) {
         unsigned address = 0xfe00 + (palette * 16 + color) * 2;
         return ws->ram[address] | ((ws->ram[address + 1] & 15) << 8);
     }
+#else
+    (void)vm;
 #endif
     return palette_darkness(ws, palette, color);
 }
 
-static void draw_screen(const Ws *ws, unsigned screen, unsigned line,
+static void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsigned line,
                         Pixel pixels[WS_WIDTH])
 {
     const uint8_t *io = ws->display;
-    unsigned map = ((io[7] >> (screen * 4)) & (mode(ws) ? 15 : 7)) << 11;
+    unsigned map = ((io[7] >> (screen * 4)) & (vm ? 15 : 7)) << 11;
     unsigned y = (line + io[0x11 + screen * 2]) & 255;
     unsigned first = 0, end = WS_WIDTH;
     bool window = screen && (io[0] & 0x20);
     bool outside = io[0] & 0x10;
     bool within_y = line >= io[9] && line <= io[0xb];
+    unsigned hole_first = 1, hole_last = 0;             /* dots an "outside" window leaves alone */
 
     if (window && !outside) {
         if (!within_y)
@@ -81,26 +111,41 @@ static void draw_screen(const Ws *ws, unsigned screen, unsigned line,
         first = io[8];
         if (end > (unsigned)io[0xa] + 1)
             end = (unsigned)io[0xa] + 1;
+    } else if (window && within_y) {
+        hole_first = io[8];
+        hole_last = io[0xa];
     }
 
+    const unsigned scroll = io[0x10 + screen * 2];
+    const unsigned flag = screen ? SCREEN2_PIXEL : 0;
     for (unsigned x = first; x < end; ) {
-        unsigned sx = (x + io[0x10 + screen * 2]) & 255;
+        unsigned sx = (x + scroll) & 255;
         unsigned entry = map + ((y / 8) * 32 + sx / 8) * 2;
         unsigned attr = ws->ram[entry] | (ws->ram[entry + 1] << 8);
         unsigned palette = (attr >> 9) & 15;
-        for (unsigned col = sx & 7; col < 8 && x < end; ++col, ++x) {
-            if (window && outside && within_y && x >= io[8] && x <= io[0xa])
+        unsigned col = sx & 7;
+        unsigned count = 8 - col;
+        if (count > end - x)
+            count = end - x;
+        const bool clear = (vm & 2) || (palette & 4);   /* colour 0 shows what is behind */
+        uint32_t half[2];
+        tile_row(ws, vm, attr, y & 7, false, &half[0], &half[1]);
+        if (clear && !(half[0] | half[1])) {
+            x += count;
+            continue;
+        }
+        for (; count; --count, ++col, ++x) {
+            if (x >= hole_first && x <= hole_last)
                 continue;
-            unsigned color = tile_pixel(ws, attr, y & 7, col, false);
-            if (!color && ((mode(ws) & 2) || (palette & 4)))
+            unsigned color = (half[col >> 2] >> ((col & 3) * 8)) & 15;
+            if (!color && clear)
                 continue;
-            pixels[x] = palette_pixel(ws, palette, color) |
-                        (screen ? SCREEN2_PIXEL : 0);
+            pixels[x] = palette_pixel(ws, vm, palette, color) | flag;
         }
     }
 }
 
-static void draw_sprites(const Ws *ws, unsigned line, Pixel pixels[WS_WIDTH])
+static void draw_sprites(const Ws *ws, unsigned vm, unsigned line, Pixel pixels[WS_WIDTH])
 {
     const uint8_t *io = ws->display;
     const uint8_t *table = ws->sprites;
@@ -118,6 +163,11 @@ static void draw_sprites(const Ws *ws, unsigned line, Pixel pixels[WS_WIDTH])
 
         unsigned attr = entry[0] | (entry[1] << 8);
         unsigned palette = 8 + ((attr >> 9) & 7);
+        const bool clear = (vm & 2) || (palette & 4);
+        uint32_t half[2];
+        tile_row(ws, vm, attr, row, true, &half[0], &half[1]);
+        if (clear && !(half[0] | half[1]))
+            continue;
         for (unsigned col = 0; col < 8; ++col) {
             unsigned x = (entry[3] + col) & 255;
             if (x >= WS_WIDTH || (pixels[x] & SPRITE_PIXEL))
@@ -128,12 +178,12 @@ static void draw_sprites(const Ws *ws, unsigned line, Pixel pixels[WS_WIDTH])
                     continue;
             }
 
-            unsigned color = tile_pixel(ws, attr, row, col, true);
-            if (!color && ((mode(ws) & 2) || (palette & 4)))
+            unsigned color = (half[col >> 2] >> ((col & 3) * 8)) & 15;
+            if (!color && clear)
                 continue;
             // The first opaque sprite wins even when Screen 2 hides it.
             if ((attr & 0x2000) || !(pixels[x] & SCREEN2_PIXEL))
-                pixels[x] = palette_pixel(ws, palette, color);
+                pixels[x] = palette_pixel(ws, vm, palette, color);
             pixels[x] |= SPRITE_PIXEL;
         }
     }
@@ -141,8 +191,9 @@ static void draw_sprites(const Ws *ws, unsigned line, Pixel pixels[WS_WIDTH])
 
 static void render(const Ws *ws, unsigned line, Pixel pixels[WS_WIDTH])
 {
+    const unsigned vm = mode(ws);
 #if WS_ENABLE_COLOR
-    Pixel background = mode(ws) ? palette_pixel(ws, ws->display[1] >> 4, ws->display[1] & 15)
+    Pixel background = vm ? palette_pixel(ws, vm, ws->display[1] >> 4, ws->display[1] & 15)
                                 : darkness(ws, ws->display[1] & 7);
     for (unsigned x = 0; x < WS_WIDTH; ++x)
         pixels[x] = background;
@@ -152,9 +203,9 @@ static void render(const Ws *ws, unsigned line, Pixel pixels[WS_WIDTH])
     if (line < WS_HEIGHT && !(ws->display[0x1a] & 1)) {
         for (unsigned screen = 0; screen < 2; ++screen)
             if (ws->display[0] & (1u << screen))
-                draw_screen(ws, screen, line, pixels);
+                draw_screen(ws, vm, screen, line, pixels);
         if (ws->display[0] & 4)
-            draw_sprites(ws, line, pixels);
+            draw_sprites(ws, vm, line, pixels);
     }
 }
 
@@ -162,8 +213,12 @@ static void render(const Ws *ws, unsigned line, Pixel pixels[WS_WIDTH])
 void ws_render_line_rgb(const Ws *ws, unsigned line, uint16_t pixels[WS_WIDTH])
 {
     render(ws, line, pixels);
-    for (unsigned x = 0; x < WS_WIDTH; ++x)
-        pixels[x] = mode(ws) ? pixels[x] & 0xfff : (15 - (pixels[x] & 15)) * 0x111;
+    if (mode(ws))
+        for (unsigned x = 0; x < WS_WIDTH; ++x)
+            pixels[x] &= 0xfff;
+    else
+        for (unsigned x = 0; x < WS_WIDTH; ++x)
+            pixels[x] = (15 - (pixels[x] & 15)) * 0x111;
 }
 #endif
 
