@@ -168,6 +168,7 @@ static inline int pce_php_raw(void) { static int c = -1; if (c < 0) { const char
         if (t_ >= 0x0A) t_ += 0x06; \
         t_ += (a_ & 0xF0) + ((m) & 0xF0); \
         p_ &= (uint8_t)~(PCE_P_Z | PCE_P_N | PCE_P_C); \
+        if (t_ >= 0xA0) t_ += 0x60; \
         if (t_ & 0xFF00u) p_ |= PCE_P_C; \
         a_ = (uint8_t)t_; set_zn(a_); \
     } else { a_ = adc(m); set_zn(a_); } } while (0)
@@ -215,7 +216,11 @@ void huc6280_map(huc6280_t *cpu) {
     cpu->mpr_key = key;
     for (unsigned i = 0; i < 8; i++) {
         const uint8_t v = cpu->mpr[i];
-        if (v < pages) {
+        /* 384 KiB HuCards: 256 KiB at $00-$3F (twice), the 128 KiB tail at $40-$7F */
+        if (pages == 0x30 && v < 0x80) {
+            cpu->rbase[i] = cpu->rom + (v < 0x40 ? v & 0x1Fu : 0x20u + (v & 0x0Fu)) * 0x2000u;
+            cpu->wbase[i] = 0;
+        } else if (v < pages) {
             cpu->rbase[i] = cpu->rom + (uint32_t)v * 0x2000u;
             cpu->wbase[i] = 0;
         } else if (v >= 0xF8 && v <= 0xFB) { /* the WRAM mirrors on four pages */
@@ -573,10 +578,10 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
         #undef BBRBBS
         /* jumps, calls, returns */
         case 0x4C: pc_ = A_ABS(); left = 4; pc_set = 1; break;
-        case 0x6C: { /* the 6502's page-wrap bug, faithfully */
+        case 0x6C: { /* no page wrap: the HuC6280 fixed the 6502's bug */
             const uint16_t ptr = A_ABS();
             const unsigned lo_ = rd(cpu, ptr);
-            const unsigned hi_ = rd(cpu, (uint16_t)((ptr & 0xFF00u) | ((ptr + 1) & 0xFFu)));
+            const unsigned hi_ = rd(cpu, (uint16_t)(ptr + 1));
             pc_ = (uint16_t)(lo_ | hi_ << 8); left = 7; pc_set = 1; PCE_DYN_HOOK(pc_); break; }
         case 0x7C: { const uint16_t ptr = (uint16_t)(A_ABS() + x_);
             const unsigned lo_ = rd(cpu, ptr);

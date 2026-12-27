@@ -352,7 +352,7 @@ after_illegal:
 ; -- the timer's handler: count, acknowledge, return (T survives)
 timer_handler:
     inc $2012
-    lda $1402
+    sta $1403
     rti
 irq1_handler:
     rti

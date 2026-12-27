@@ -139,6 +139,7 @@ static inline uint8_t pce_bus_read_charged(int32_t *budget, uint16_t at) {
         unsigned adc_t_ = (a_ & 0x0F) + ((adc_m_) & 0x0F) + (p_ & 1); \
         if (adc_t_ >= 0x0A) adc_t_ += 0x06; \
         adc_t_ += (a_ & 0xF0) + ((adc_m_) & 0xF0); \
+        if (adc_t_ >= 0xA0) adc_t_ += 0x60; \
         p_ = (uint8_t)((p_ & ~(PCE_P_NZC & (lv_))) \
             | ((lv_) & PCE_P_C ? (adc_t_ & 0xFF00u ? PCE_P_C : 0) : 0) \
             | ((lv_) & PCE_P_NZ ? PCE_ZNOF((uint8_t)adc_t_) : 0)); \

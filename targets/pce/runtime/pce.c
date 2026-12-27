@@ -46,14 +46,17 @@ static void vce_fix_lut(unsigned entry) {
     }
 }
 
+/* only the colour data reads back ($0404, $0405); the high byte has bits 7-1
+ * set and advances the address */
 static uint8_t vce_read(unsigned at) {
     switch (at & 7) {
-    case 0: return machine.vce_cr;
-    case 2: return (uint8_t)machine.vce_address;
-    case 3: return (uint8_t)(machine.vce_address >> 8);
     case 4: return (uint8_t)machine.vce_colors[machine.vce_address & 0x1FF];
-    case 5: return (uint8_t)(machine.vce_colors[machine.vce_address & 0x1FF] >> 8);
-    default: return machine.cpu.io_latch;
+    case 5: {
+        const uint8_t ret = (uint8_t)(0xFE | machine.vce_colors[machine.vce_address & 0x1FF] >> 8);
+        machine.vce_address = (machine.vce_address + 1) & 0x1FF;
+        return ret;
+    }
+    default: return 0xFF;
     }
 }
 
@@ -98,11 +101,11 @@ static uint8_t pad_read(void) {
 }
 
 /* the timer: a tick every 1024 CPU cycles, the underflow latches the IRQ
- * until the controller's ack, the reload takes the tick after */
+ * until the controller's ack and reloads at once (period load + 1) */
 unsigned pce_timer_div = 65536;   /* 1/64 of a 7.16 MHz cycle per timer tick: 1024 cycles (calibration) */
 unsigned pce_timer_clk;   /* debug: prescaler phase at timer enable */
 unsigned pce_timer_phase;   /* debug: ticks added to the first timer period */
-unsigned pce_timer_extra = 1;   /* 1: the reload costs a tick of its own (period load + 2) */
+unsigned pce_timer_extra;   /* movie profile: 1 makes the reload cost a tick of its own (period load + 2) */
 static void timer_tick(void) {
     if (machine.timer_reload) {
         machine.timer_reload = 0;
@@ -186,16 +189,17 @@ uint8_t pce_bus_read(uint16_t at) {
     }
     case 0x1400: /* the interrupt controller */
         if (!(at & 2)) return machine.cpu.io_latch; /* $1400/$1401: open bus */
-        if (!(at & 1)) { /* $1402: the mask, and the timer's ack */
-            machine.timer_irq = 0;
-            update_irq();
-            return (uint8_t)(~machine.cpu.irq_mask & 7);
+        if (!(at & 1)) { /* $1402: the disable bits under the I/O buffer */
+            const uint8_t ret = (uint8_t)((machine.cpu.io_latch & 0xF8) | (~machine.cpu.irq_mask & 7));
+            machine.cpu.io_latch = ret;
+            return ret;
         }
         { /* $1403: the live status */
             unsigned status = machine.cpu.io_latch & ~7u;
             if (machine.cpu.irq_low & PCE_IQ_IRQ2) status |= 1;
             if (machine.cpu.irq_low & PCE_IQ_IRQ1) status |= 2;
             if (machine.cpu.irq_low & PCE_IQ_TIMER) status |= 4;
+            machine.cpu.io_latch = (uint8_t)status;
             return (uint8_t)status;
         }
     default: /* the CD and the expansion are not here: open bus */

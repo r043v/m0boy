@@ -41,10 +41,10 @@ void psg_write(psg_t *p, unsigned at, uint8_t value) {
         break;
     case 0x06: /* the waveform, or the DDA stream */
         value &= 0x1F;
-        if (!(p->ch[p->select].control & 0x40))
+        if ((p->ch[p->select].control & 0xC0) == 0x00) { /* channel and DDA off */
             p->ch[p->select].waveform[p->ch[p->select].waveform_index] = value;
-        if ((p->ch[p->select].control & 0xC0) == 0x00)
             p->ch[p->select].waveform_index = (p->ch[p->select].waveform_index + 1) & 0x1F;
+        }
         if (p->ch[p->select].control & 0x80)
             p->ch[p->select].dda = value;
         break;
@@ -80,7 +80,9 @@ static int channel_sample(psg_t *p, unsigned c, unsigned rate) {
     if (c >= 4 && (p->ch[c].noise & 0x80)) {
         /* the noise: an 18-bit LFSR (the tap pair is an approximation,
          * the polynomial of the chip is not published) */
-        const unsigned nf = (p->ch[c].noise & 0x1F) + 1;
+        /* 7.16 MHz / (128 * NF), NF the complement of the 5 bits (NF 0 is
+         * undocumented: taken as half a step, unverified) */
+        const unsigned value = 31u - (p->ch[c].noise & 0x1F), nf = value ? value * 64u : 32u;
         p->ch[c].acc += clock_step(c + 2, nf, rate);
         while (p->ch[c].acc >> 12) {
             p->ch[c].acc -= 1u << 12;

@@ -128,7 +128,7 @@ static void sprite_row(void) {
     v.vcounter = 100;
     v.burst_mode = 0;
     v.rcr_count = 0;
-    v.bg_y = 0;
+    v.byr = 1; /* the first active line shows line BYR */
     vdc_line(&v, 1);
 }
 

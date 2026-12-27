@@ -563,6 +563,11 @@ void vdc_vsync(vdc_t *v) {
     v->vsync_skip = 1;
 }
 
+static void compare_raster(vdc_t *v) {
+    if (v->rcr_count == (int)v->rcr - 0x40 && (v->cr & 0x04))
+        v->status |= VDCS_RR;
+}
+
 int vdc_display_line(const vdc_t *v) {
     return v->vphase == VP_VDW && !v->burst_mode;
 }
@@ -577,16 +582,16 @@ void vdc_line(vdc_t *v, unsigned line) {
     if (line == 0 && !v->vsync_model) { /* the frame's start: the phase machine rewinds */
         v->vphase = VP_VSW;
         v->vcounter = M_vdc_VSW + 1;
-        v->rcr_count = 0;
         v->bg_y = v->byr;
         /* vb_test / sat_test survive the vsync as in the HuC6270: a VD pending in the active area fires right after it */
         v->active_started = 0;
         v->active_width = v->row_width;
         v->active_height = (unsigned)(M_vdc_VDW + 1);
         if (v->active_height > 242) v->active_height = 242;
+        v->rcr_count++; /* the raster counter goes on through the rewind */
+        compare_raster(v);
     } else {
         if (line == 0) { /* the vsync model: the phase came from the edge; the frame's latches reset as the rewind did */
-            v->rcr_count = 0;
             v->bg_y = v->byr;
             v->active_started = 0;
             v->active_width = v->row_width;
@@ -601,7 +606,6 @@ void vdc_line(vdc_t *v, unsigned line) {
                 case VP_VDS: v->vcounter = (v->vsync_model ? v->vds_c : (int)M_vdc_VDS) + 2; break;
                 case VP_VDW:
                     v->vcounter = (v->vsync_model ? v->vdw_c : (int)M_vdc_VDW) + 1;
-                    v->rcr_count = 0;
                     v->burst_mode = !(v->cr & 0xC0);
                     v->vb_test = 1;
                     v->sat_test = 1;
@@ -616,7 +620,10 @@ void vdc_line(vdc_t *v, unsigned line) {
                     break;
                 }
             }
-            if (line != 0) v->rcr_count++;
+            /* the raster counter runs from one display period to the next: it
+             * reads 0 ($40) on the line before the display, 1 on its first */
+            if (v->vphase == VP_VDS && v->vcounter == 1) v->rcr_count = 0;
+            else v->rcr_count++;
 
             /* the SATB DMA and the vblank flag land at the first line after
              * the active area, where the display would start */
@@ -641,15 +648,14 @@ void vdc_line(vdc_t *v, unsigned line) {
             if (v->vphase == VP_VDW && !v->burst_mode)
                 fetch_sprites(v);
 
-            if ((int)v->rcr_count == (int)v->rcr - 0x40 && (v->cr & 0x04))
-                v->status |= VDCS_RR;
+            compare_raster(v);
         }
     }
 
     /* the row: composed where the active area would start; the BYR latch
-     * uses the line's count (0 on the first active line: the register) */
+     * uses the line's count (1 on the first active line: the register) */
     if (!pce_skip_render && vdc_display_line(v)) {
-        v->bg_y = v->rcr_count == 0 ? (int)v->byr : v->bg_y + 1;
+        v->bg_y = v->rcr_count == 1 ? (int)v->byr : v->bg_y + 1;
 #ifdef PCE_VIDEO_CAPTURE
         if (pce_video_capture_active) {
             /* the GPU draws this line; sprite-0 collision and overflow stay
