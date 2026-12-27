@@ -468,6 +468,9 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         if (system == "neogeo" && !profile.empty()) profile = capped_cov(profile, out / (name + ".capped.cov"));
         const bool given = std::find(extra.begin(), extra.end(), "--coverage") != extra.end();
         if (!profile.empty() && !given) args.insert(args.end(), {"--coverage", profile.string()});
+        // deepeel's static analysis of the disc (`deepeel saturn static`): after the sessions' profile
+        if (system == "saturn" && !given && fs::is_regular_file(ddir / "static.sh2"))
+            args.insert(args.end(), {"--coverage", (ddir / "static.sh2").string()});
         if ((system == "saturn" || system == "gba") && !given && fs::is_directory(ddir))   // what the scouts of the campaign had to interpret
             for (const auto& e : fs::directory_iterator(ddir)) {
                 const std::string file = e.path().filename().string();

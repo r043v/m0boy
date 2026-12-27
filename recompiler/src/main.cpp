@@ -810,12 +810,14 @@ static int m0recomp_run(int argc, char* argv[]) {
                 out.close();
                 if (!out) throw std::runtime_error("Cannot write Saturn recompiled code");
             }
-            // The port build: the game's functions as C, one per region, from deepeel's profile rows only.
-            // m0recomp runs no static search of the disc: without a profile there is no port code to emit.
+            // The port build: the game's functions as C, one per region, from deepeel's coverage only: what sessions saw
+            // and the static analysis of the disc (`deepeel saturn static`).  m0recomp runs no search of its own.
             const auto port_dir = output / "port";
             fs::remove_all(port_dir);
-            if (!port_profile.rows.empty() || !port_profile.sound.empty() || !port_profile.dsp.empty() || !port_profile.edits.empty()) {
-                std::vector<saturn_sound::Program> sound;
+            if (!port_profile.rows.empty() || !port_profile.sound.empty() || !port_profile.dsp.empty() || !port_profile.edits.empty() ||
+                !port_profile.disc.empty() || !port_profile.drivers.empty()) {
+                std::vector<saturn_sound::Program> sound = saturn_sound::programs_of(port_profile);
+                saturn_port::add_written(port_profile);
                 fs::create_directories(port_dir);
                 std::vector<std::unique_ptr<std::ofstream>> files;
                 port_stats = saturn_port::emit(port_profile, [&](const std::string& name) -> std::ostream& {

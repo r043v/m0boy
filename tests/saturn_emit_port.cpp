@@ -17,12 +17,13 @@ int main(int argc, char **argv) {
         saturn_port::read(input, profile, error);
         if (!error.empty()) { std::cerr << argv[i] << ": " << error << "\n"; return 1; }
     }
+    saturn_port::add_written(profile);
     std::vector<std::unique_ptr<std::ofstream>> files;
     const auto stats = saturn_port::emit(profile, [&](const std::string& name) -> std::ostream& {
         files.push_back(std::make_unique<std::ofstream>(std::string(argv[1]) + "/" + name));
         return *files.back();
     });
-    std::vector<saturn_sound::Program> sound;
+    std::vector<saturn_sound::Program> sound = saturn_sound::programs_of(profile);
     saturn_sound::add_rows(sound, profile.sound);
     files.push_back(std::make_unique<std::ofstream>(std::string(argv[1]) + "/port_sound.c"));
     const auto drivers = saturn_sound::emit(*files.back(), sound);

@@ -69,6 +69,7 @@ inline std::vector<Row> read_rows(std::istream& in, std::string& error) {
             return {};
         }
         if (l.flags & kSaturnSound) continue;
+        if (l.context.size() == 3) continue;   // the static analysis of the disc, for the port build (saturn_port.h)
         Row row;
         row.pc = line_pc(l);
         row.hits = l.hits;

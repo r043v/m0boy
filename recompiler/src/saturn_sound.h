@@ -1,13 +1,28 @@
 #pragma once
 // The programs of the Saturn's sound 68000 as C (port_sound.c), next to the SH-2 port code (saturn_port.h).  A program
-// comes from the `M` rows of the coverage profile (saturn_port::read) and only from them.
+// comes from the disc (the drivers `deepeel saturn static` writes whole, with their heads) or from the `M` rows of a
+// session, both read from the coverage (saturn_port::read).
 #include "saturn_port.h"
 #include "cpu/m68k/emitter.h"
+#include <algorithm>
 #include <cstring>
 
 namespace saturn_sound {
 
 using Program = m0boy::m68k::RamProgram;
+
+// The drivers deepeel read from the disc, then what the profiles saw run.
+inline std::vector<Program> programs_of(const saturn_port::Profile& profile) {
+    std::vector<Program> out;
+    for (size_t k = 0; k < profile.drivers.size(); k++) {
+        if (profile.drivers[k].empty() || std::any_of(out.begin(), out.end(), [&](const Program& o) { return o.image == profile.drivers[k]; })) continue;
+        Program p;
+        p.image = profile.drivers[k];
+        p.seeds = profile.driver_heads[k];
+        out.push_back(std::move(p));
+    }
+    return out;
+}
 
 // Gives each row to the program that has its words, or to one made of rows.
 inline void add_rows(std::vector<Program>& programs, const std::vector<saturn_code::Row>& rows) {
