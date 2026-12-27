@@ -143,6 +143,19 @@ opcodes `0f` (`dos_x86_test.c:18-20`, `:190-198`, `:219-226` ; `dos_x86.c:803-93
    générateur lisant l'image LE et `deepeel_cov.h`, projet C avec `dos_x86` en repli et
    `--interp` comme oracle. Vérifier `--list-systems`, compilation du projet et hashes
    identiques à l'interpréteur sur une petite fixture.
+   **Fait (27 décembre 2026)** : `CpuId::x86`, `SystemId::dos`, inspection des images
+   MZ+LE (`recompiler/src/system/dos/cartridge.cpp`), détection `.exe/.com`, cible
+   `desktop` ; `m0recomp --list-systems` affiche `dos cpu=x86 inspect=yes disasm=yes
+   codegen=desktop`. Le générateur (`recompiler/src/system/dos/generator.cpp`) embarque
+   le programme, copie le runtime `targets/dos/runtime` et produit `host/CMakeLists.txt`
+   + `dos_gen_host.c` avec `--interp`, `--steps/--frames`, `--ram-dump`, `--ppm` et la
+   déclaration de couverture `M0_COVERAGE` (format `# deepeel dos coverage v1`, lignes
+   `bank offset 21 1 1`). Le harnais interpréteur et `dos_host` donnent la même ligne
+   (`steps=650`, `run_hash=95b94a2b`, `state_hash=cb868ff0ea198e84`,
+   `audio_hash=cbf29ce484222325`, RAM et PPM identiques) sur la fixture de
+   `tests/dos_fixture.py` ; `dos_end_to_end` passe. Limites : seules les images LE
+   plates sont générées (MZ/COM réels restent à deepeel), et le décodeur x86 n'est
+   pas encore branché dans ce générateur avant l'étape 5.
 5. **Émetteur par régions** (modèle WonderSwan : découpage aux cibles de saut/appel/sortie,
    garde des octets d'origine, registres en variables C, drapeaux paresseux, RAM directe,
    budget d'événements/ports/IRQ) ; toute forme non traduite passe à l'interpréteur.

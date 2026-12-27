@@ -1,0 +1,174 @@
+/* Generated desktop harness for a DOS flat LE program.  The program is
+ * embedded by the generator (src/dos_cart.c); with DOS_GEN_NATIVE the
+ * translated regions run first, and anything they do not cover falls back to
+ * the shared dos_x86 interpreter.  --interp forces the interpreter oracle and
+ * --ram-dump/--ppm give the RAM and VGA mode 13h image.  M0_COVERAGE=... writes
+ * the interpreted instruction heads in deepeel's coverage v1 format. */
+#include "dos_hash.h"
+#include "dos_le.h"
+#include "dos_services.h"
+#include "dos_x86.h"
+#ifdef DOS_GEN_NATIVE
+#include "dos_gen.h"
+#endif
+#include "m0_partial_cov.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern const uint8_t dos_program[];
+extern const unsigned dos_program_size;
+extern const char dos_program_name[];
+
+#ifdef DOS_GEN_NATIVE
+extern int dos_gen_step(DosX86 *cpu, const DosX86Bus *bus, uint64_t limit, uint64_t *executed);
+static int dos_native = 1;
+#endif
+
+enum { RAM_SIZE = 16 << 20 };
+
+typedef struct {
+    uint8_t *ram;
+    uint32_t *source;
+    uint64_t audio_hash;
+    uint64_t audio_frames;
+} DosGenHost;
+
+static uint8_t read_ram(void *context, uint32_t linear) {
+    const DosGenHost *host = context;
+    return linear < RAM_SIZE ? host->ram[linear] : 0;
+}
+
+static void write_ram(void *context, uint32_t linear, uint8_t value) {
+    DosGenHost *host = context;
+    if (linear < RAM_SIZE) host->ram[linear] = value;
+}
+
+static void host_audio(void *context, const int16_t *samples, unsigned frames) {
+    DosGenHost *host = context;
+    host->audio_hash = dos_hash64(host->audio_hash, samples, (size_t)frames * 4u);
+    host->audio_frames += frames;
+}
+
+static void write_ppm(const char *path, const DosServices *services, const uint8_t *ram) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n320 200\n255\n");
+    for (unsigned y = 0; y < 200; ++y) {
+        for (unsigned x = 0; x < 320; ++x) {
+            uint8_t px[3] = {0, 0, 0};
+            if (services->video_mode == 0x13) {
+                unsigned index = ram[0xa0000u + y * 320u + x];
+                for (unsigned c = 0; c < 3; ++c)
+                    px[c] = (uint8_t)((services->dac[index][c] << 2) |
+                                      (services->dac[index][c] >> 4));
+            }
+            fwrite(px, 1, 3, f);
+        }
+    }
+    fclose(f);
+}
+
+int main(int argc, char **argv) {
+    uint64_t steps = 10000000ull;
+    uint64_t clock_limit = UINT64_MAX;
+    const char *ram_dump = NULL, *ppm_path = NULL;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc)
+            clock_limit = strtoull(argv[++i], NULL, 0) * (uint64_t)DOS_FRAME_STEPS;
+        else if (!strcmp(argv[i], "--ram-dump") && i + 1 < argc) ram_dump = argv[++i];
+        else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm_path = argv[++i];
+        else if (!strcmp(argv[i], "--interp")) {
+#ifdef DOS_GEN_NATIVE
+            dos_native = 0;
+#endif
+        } else {
+            fprintf(stderr, "usage: %s [--steps N] [--frames N] [--interp] "
+                            "[--ram-dump F] [--ppm F]\n", argv[0]);
+            return 2;
+        }
+    }
+    if (clock_limit < steps) steps = clock_limit;
+    uint8_t *ram = calloc(RAM_SIZE, 1);
+    uint32_t *source = malloc((size_t)RAM_SIZE * sizeof *source);
+    if (!ram || !source) return 2;
+    memset(source, 0xff, (size_t)RAM_SIZE * sizeof *source);
+    DosLeEntry entry;
+    const DosLeResult loaded = dos_le_load(dos_program, dos_program_size, ram, source, RAM_SIZE, &entry);
+    if (loaded != DOS_LE_OK) {
+        fprintf(stderr, "dos_gen_host: LE load failed (%d)\n", loaded);
+        free(ram);
+        free(source);
+        return 1;
+    }
+    DosX86 cpu;
+    DosServices services;
+    if (!dos_services_start(&services, &cpu, ram, RAM_SIZE, &entry, dos_program_name)) {
+        fprintf(stderr, "dos_gen_host: no room for the DOS startup environment\n");
+        free(ram);
+        free(source);
+        return 1;
+    }
+    DosGenHost host = { .ram = ram, .source = source,
+                        .audio_hash = UINT64_C(14695981039346656037) };
+    const DosX86Bus bus = {
+        .read = read_ram, .write = write_ram, .interrupt = dos_services_interrupt,
+        .direct = ram, .direct_size = RAM_SIZE, .audio = host_audio,
+        .port = dos_services_port, .clock = dos_services_clock,
+        .program_path = dos_program_name, .context = &host, .device = &services
+    };
+    static const char cov_header[] =
+        "# deepeel dos coverage v1: bank offset flags(1=exec,4=speculative,8=data,"
+        "16=suspect,32=start) hits run\n";
+    const int cov_report = m0_cov_on(cov_header);
+    uint64_t step = 0;
+    DosX86Result result = DOS_X86_OK;
+    while (step < steps && result == DOS_X86_OK) {
+#ifdef DOS_GEN_NATIVE
+        if (dos_native && !cpu.halted) {
+            uint64_t ran = 0;
+            if (dos_gen_step(&cpu, &bus, steps - step, &ran)) {
+                step += ran;
+                continue;
+            }
+        }
+#endif
+        if (cov_report) {
+            const uint32_t pc = cpu.seg[X86_CS].base + cpu.eip;
+            if (pc < RAM_SIZE && source[pc] != UINT32_MAX) {
+                const uint32_t off = source[pc];
+                if (m0_cov_fresh(((uint64_t)off << 1) | 1u))
+                    m0_cov_add(off, "%x %x 21 1 1", (unsigned)(off >> 14),
+                               (unsigned)(off & 0x3fffu));
+            }
+        }
+        result = dos_x86_execute(&cpu, &bus, NULL);
+        if (result != DOS_X86_OK) break;
+        ++step;
+    }
+    const uint32_t run_hash = dos_hash_u32_32(dos_image_hash(&services, ram, RAM_SIZE),
+                                              (uint32_t)host.audio_hash)
+                              ^ (uint32_t)(host.audio_hash >> 32);
+    printf("steps=%llu EIP=%08x opcode=%02x status=%d video=%02x run_hash=%08x "
+           "state_hash=%016llx audio_hash=%016llx\n",
+           (unsigned long long)step, cpu.eip, cpu.eip < RAM_SIZE ? ram[cpu.eip] : 0,
+           (int)result, services.video_mode, run_hash,
+           (unsigned long long)dos_state_hash(&cpu, ram, RAM_SIZE),
+           (unsigned long long)host.audio_hash);
+    if (ram_dump) {
+        FILE *f = fopen(ram_dump, "wb");
+        if (!f || fwrite(ram, 1, RAM_SIZE, f) != RAM_SIZE) {
+            if (f) fclose(f);
+            fprintf(stderr, "dos_gen_host: cannot write %s\n", ram_dump);
+            free(ram);
+            free(source);
+            return 1;
+        }
+        fclose(f);
+    }
+    if (ppm_path) write_ppm(ppm_path, &services, ram);
+    free(ram);
+    free(source);
+    return result != DOS_X86_OK && result != DOS_X86_HALTED;
+}

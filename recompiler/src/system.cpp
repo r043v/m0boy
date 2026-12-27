@@ -18,6 +18,7 @@ constexpr std::array cpu_table = {
     CpuDescriptor{CpuId::m68k, "m68k", false}, // bounded compiler decoder, no --disasm listing yet
     CpuDescriptor{CpuId::w65c816, "w65c816", false}, // SNES 5A22; every byte is a defined opcode
     CpuDescriptor{CpuId::v30mz, "v30mz", false},       // WonderSwan; the runtime decodes it
+    CpuDescriptor{CpuId::x86, "x86", true},           // DOS flat 32-bit; shared decoder
     CpuDescriptor{CpuId::tlcs900h, "tlcs900h", false}, // Neo Geo Pocket; the runtime decodes it
     CpuDescriptor{CpuId::sh2, "sh2", false},
     CpuDescriptor{CpuId::arm920t, "arm920t", false},
@@ -73,6 +74,7 @@ constexpr std::array gba_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array neogeo_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array ngp_targets = {TargetId::desktop, TargetId::pc};
 constexpr std::array ws_targets = {TargetId::desktop, TargetId::pc};
+constexpr std::array dos_targets = {TargetId::desktop};
 constexpr std::array<TargetId, 0> no_targets {};
 
 constexpr std::array system_table = {
@@ -121,6 +123,9 @@ constexpr std::array system_table = {
      * registers, the 224x144 frame and the line buffers. */
     SystemDescriptor{SystemId::wonderswan, "ws", CpuId::v30mz, 0xfff0,
                      65536, 65536, wonderswan::inspect, ws_targets},
+    /* DOS: flat 32-bit LE/DPMI programs; 16 MiB of RAM, runtime host only. */
+    SystemDescriptor{SystemId::dos, "dos", CpuId::x86, 0,
+                     16 * 1024 * 1024, 0, dos::inspect, dos_targets},
     SystemDescriptor{SystemId::saturn, "saturn", CpuId::sh2, 0x0000,
                      2 * 1024 * 1024, 5 * 1024 * 1024, saturn::inspect, saturn_targets},
     SystemDescriptor{SystemId::gp32, "gp32", CpuId::arm920t, 0,
@@ -243,6 +248,7 @@ std::optional<SystemId> detect_system(const std::filesystem::path& path) {
     if (ext == ".gba" || ext == ".agb") return SystemId::gba;
     if (ext == ".sfc" || ext == ".smc" || ext == ".swc") return SystemId::snes;
     if (ext == ".ws" || ext == ".wsc") return SystemId::wonderswan;
+    if (ext == ".exe" || ext == ".com") return SystemId::dos;
     if (ext == ".ngp" || ext == ".ngc" || ext == ".ngd") return SystemId::ngp;
     if (ext == ".rom") { // a MSX ROM starts with "AB"
         std::ifstream file(path, std::ios::binary);

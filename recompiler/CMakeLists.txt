@@ -48,6 +48,8 @@ add_library(m0boy_frontends STATIC
     src/system/wonderswan/cartridge.cpp
     src/system/wonderswan/generator.cpp
     src/system/wonderswan/emitter.cpp
+    src/system/dos/cartridge.cpp
+    src/system/dos/generator.cpp
     src/system/m0plus/firmware.cpp
     src/system/m0plus/generator.cpp
 )

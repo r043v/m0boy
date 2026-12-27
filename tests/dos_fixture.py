@@ -66,8 +66,8 @@ class Asm:
         return bytes(self.b)
 
 
-def assemble():
-    """Clean assembly (the function above was a construction sketch)."""
+def assemble(loop_count=100):
+    """Clean assembly of the synthetic program."""
     a = Asm(0x10000)
     DATA = 0x20000
     VIDEO = 0xA0000
@@ -82,13 +82,13 @@ def assemble():
 
     a.e(0xFC)                                        # cld
     a.e(0xB8, a.u32(0))                              # mov eax,0
-    a.e(0xB9, a.u32(100))                            # mov ecx,100
+    a.e(0xB9, a.u32(loop_count))                     # mov ecx,loop_count
     a.e(0xBE, a.u32(DATA))                           # mov esi,data
     a.label("loop")
     a.e(0x01, 0xC8)                                  # add eax,ecx
     a.e(0x89, 0x46, 0x04)                            # mov [esi+4],eax
     a.e(0x83, 0xE8, 0x03)                            # sub eax,3
-    a.e(0xFF, 0x04, 0x35, a.u32(DATA))               # inc dword [DATA] (SIB abs)
+    a.e(0xFF, 0x04, 0x25, a.u32(DATA))               # inc dword [DATA] (SIB abs, no index)
     a.e(0x49)                                        # dec ecx
     a.rel8(0x75, "loop")                             # jnz loop
 
@@ -127,7 +127,7 @@ def assemble():
     a.e(0xB8, a.u32(0x01020304))
     a.e(0x31, 0xD2)                                  # xor edx,edx
     a.e(0xC3)                                        # ret
-    return a.resolve(), a.labels
+    return a.resolve(), a.labels, a.starts
 
 
 def build_le(code, code_base=0x10000, data_base=0x20000, data_size=0x1000,
@@ -189,9 +189,17 @@ def build_le(code, code_base=0x10000, data_base=0x20000, data_size=0x1000,
     return bytes(out)
 
 
-def fixture():
-    code, _ = assemble()
+def fixture(loop_count=100):
+    code, _, _ = assemble(loop_count)
     return build_le(code)
+
+
+def fixture_with_starts(loop_count=100):
+    """The LE image and the file offsets of its instruction heads."""
+    code, _, starts = assemble(loop_count)
+    le = build_le(code)
+    file_starts = [0x300 + (s - 0x10000) for s in starts]
+    return le, sorted(set(file_starts))
 
 
 if __name__ == "__main__":

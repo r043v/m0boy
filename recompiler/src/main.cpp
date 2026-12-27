@@ -38,6 +38,7 @@ extern "C" {
 #include "m0boy/pce_generator.h"
 #include "m0boy/ngp_generator.h"
 #include "m0boy/ws_generator.h"
+#include "m0boy/dos_generator.h"
 #include "m0boy/snes_generator.h"
 #include "m0boy/megadrive_generator.h"
 #include "m0boy/vectrex_generator.h"
@@ -1457,6 +1458,37 @@ static int m0recomp_run(int argc, char* argv[]) {
                                         : "interpreter (no coverage to translate)") << "\n"
                   << "  instructions:       " << stats.compiled << " translated\n"
                   << "  regions:            " << stats.regions << " (" << stats.entries << " entries)\n";
+        return 0;
+    }
+    if (source.id == m0boy::SystemId::dos) {
+        if (!source.supports(*m0boy::parse_target(target))) {
+            return refuse_target(source, *m0boy::parse_target(target), target);
+        }
+        if (meta_thumb || g_meta_pack ||
+            g_meta_stream != -1 || !g_rom_profiles.empty() || g_meta_resident ||
+            specific_bank > 0 ||
+            meta_precise || meta_bpi_set) {
+            std::cerr << "Error: unsupported DOS option; use --target, --coverage and --interp\n";
+            return 1;
+        }
+        m0boy::dos::GenerateOptions options;
+        options.target = *m0boy::parse_target(target);
+        options.name = output_prefix.empty() ? sanitize_prefix(fs::path(rom_path).stem().string()) : output_prefix;
+        if (options.name.empty() || sanitize_prefix(options.name) != options.name) {
+            std::cerr << "Error: invalid DOS output prefix\n";
+            return 1;
+        }
+        options.output = output_dir.empty() ? fs::path(options.name + "_dos_" + target) : fs::path(output_dir);
+        options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
+        options.interpret = nes_interp;
+        options.coverage = coverage_paths;
+        std::string error;
+        m0boy::dos::GenerateStats stats;
+        if (!m0boy::dos::generate(rom_path, options, stats, error)) {
+            return fail(error);
+        }
+        std::cout << "Generated DOS project for " << target << ": " << options.output << "\n"
+                  << "  mode:               " << (options.interpret ? "interpreter (--interp)" : "interpreter or translated regions") << "\n";
         return 0;
     }
     if (source.id == m0boy::SystemId::wonderswan) {

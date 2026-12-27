@@ -150,6 +150,13 @@ if(BUILD_TESTS) # ctest entries below
     add_executable(dos_x86_test targets/dos/tests/dos_x86_test.c)
     target_link_libraries(dos_x86_test PRIVATE m0boy_dos_runtime)
     add_test(NAME dos_x86_test COMMAND dos_x86_test)
+    if(NOT Python3_EXECUTABLE)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    endif()
+    add_test(NAME dos_end_to_end
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_dos_e2e.py"
+                "$<TARGET_FILE:m0recomp>" "$<TARGET_FILE:dos_host>")
+    set_tests_properties(dos_end_to_end PROPERTIES TIMEOUT 300)
     add_executable(test_x86_decoder tests/test_x86_decoder.cpp)
     target_link_libraries(test_x86_decoder PRIVATE m0boy_cpu_x86)
     add_test(NAME x86_decoder COMMAND test_x86_decoder)
