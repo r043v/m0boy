@@ -125,11 +125,14 @@ L’include `recompiler/rom.h` (lecteur de cartouche GB), le namespace
 `m0recomp` utilise exactement la même CLI. `compile.sh` traite aussi les
 `.sg` ; le frontend Node reste limité au Game Boy.
 
-L’émetteur Z80 reprend la structure de l’émetteur Game Boy (régions,
-répartition, vivacité des drapeaux, cycles par lots, synchronisation aux
-têtes de boucle) sans la partager encore : une couche commune (instruction
-décodée, flux, cibles, cycles, drapeaux lus et écrits) est l’étape suivante
-pour unifier les deux. Le runtime `gbl` reste propre à la Game Boy.
+Le traducteur Z80 commun (`recompiler/src/cpu/z80/translate.cpp`) est l’unique
+traduction Z80 : la SG-1000, la Game Gear, la Master System et le MSX y
+branchent leur plateforme mémoire et leurs banques (`sg1000/emitter.cpp`), la
+Mega Drive son code en RAM (`ram_code.cpp`), la Neo Geo son ROM M/SM1
+(`neogeo/z80_emitter.cpp`) et la Neo Geo Pocket son RAM partagée
+(`ram_code.cpp`). L’interpréteur Z80 (`z80_ops.h`, `z80_fast.h`) reste le repli
+et l’oracle optionnel (`--interp`). Le runtime `gbl` reste propre à la Game
+Boy.
 
 ## Consoles de destination et matrice de capacités
 
@@ -317,8 +320,8 @@ affichées.
 ## Recompilation Z80
 
 Le code SG-1000 est recompilé, comme celui de la Game Boy : le générateur
-(`recompiler/src/system/sg1000/emitter.cpp`) reprend l’architecture de
-l’émetteur META.
+(`recompiler/src/system/sg1000/emitter.cpp` pour la plateforme) produit les
+régions par le traducteur Z80 commun (`recompiler/src/cpu/z80/translate.cpp`).
 
 - **Sélection** : les instructions jouées pendant le profilage (les plus
   exécutées d’abord), puis celles qu’elles atteignent statiquement (suites,

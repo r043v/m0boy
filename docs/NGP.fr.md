@@ -48,7 +48,10 @@ out/game_pc/build/game_pc --frames 300 --ppm shot.ppm
   tracés ; `ngp_trace_dma` (build `NGP_TRACE`) expose les copies pour le
   pont deepeel.
 - **T6W28 + Z80 son** (`ngp_psg.c`, `ngp_z80.c`) : le PSG du pocket et
-  le Z80 partagé avec le SG-1000.
+  le Z80 partagé avec le SG-1000. Le Z80 son est traduit par la plateforme
+  RAM du traducteur Z80 commun (`recompiler/src/cpu/z80/ram_code.cpp`) quand
+  la couverture contient ses instructions (`z80 ADRESSE OCTETS`) ; sinon il
+  reste interprété.
 - **BIOS synthétisé** (`ngp_bios.c`) : l'amorce n'exécute pas le code
   d'allumage réel ; le runtime écrit lui-même l'espace de travail que le
   BIOS aurait rempli — l'entrée de l'en-tête (0x1C, 24 bits), le
@@ -125,9 +128,24 @@ projet est purement interprété. Le modèle est la « machine fidèle » de
   une lecture d'état flash en cours, repasse à l'interpréteur.
 
 **Oracle** : `--interp` à la génération donne un projet sans code traduit ;
-`--interp` au lancement du harness désactive les régions dans le même
-binaire. `--meta-code-budget N` plafonne le nombre d'instructions
-traduites.
+`--interp` au lancement du harness désactive les régions TLCS et le Z80 son
+traduit dans le même binaire. `--meta-code-budget N` plafonne le nombre
+d'instructions traduites.
+
+### Le Z80 son traduit
+
+Le Z80 son vit dans les 4 Kio de RAM partagée (adresses Z80 0000-0FFF). Le
+harness l'enregistre avec `--coverage FILE` (une ligne `z80 ADRESSE OCTETS`
+par instruction exécutée) et le générateur produit `src/ngp_z80_gen.c` par
+`z80tr::emit_ram_code`, déjà partagé avec le son de la Mega Drive. Chaque
+région est gardée par une comparaison de ses octets, avec un cache par époque
+invalidé par les écritures de la RAM partagée du TLCS, du micro-DMA, du Z80 et
+des chargements d'état ; une écriture dans une instruction traduite rend la
+main au répartiteur, puis à l'interpréteur si les octets ne correspondent
+plus. L'arrêt à chaque instruction reste exact (`sync_each_instruction`) mais
+la vivacité des drapeaux reste paresseuse ; le compteur `R` n'est suivi que si
+la couverture contient `LD A,R`. Le TLCS et le Z80 son gardent leurs
+interpréteurs comme repli et comme oracle (`--interp`).
 
 ### Mesures
 
@@ -162,6 +180,26 @@ milliards d'instructions hôte au total, vidéo et Z80 compris :
 Le gain y est bien moindre que sur les programmes générés : la vidéo, le
 Z80 et les attentes sautées dominent, et une partie du code (copié en
 WRAM, ou absent de la couverture) reste interprétée.
+
+#### Z80 son
+
+Programme synthétique : le TLCS téléverse dans la RAM partagée `LD HL,0x0F00;
+INC A; ADD A,C; XOR B; LD (HL),A; ADC A,D; JP 0x0003`, active le Z80 puis
+s'arrête en `HALT` ; 60 trames, 554 001 instructions Z80 exécutées. Le coût
+fixe est retranché en mesurant la même cartouche qui écrit `AA` à `0xB9`
+(Z80 désactivé). Relevés `perf stat -e instructions:u`, médiane de 7 mesures,
+x86-64, GCC -O3, couverture `z80` seule (le TLCS reste interprété dans les
+deux cas) :
+
+| Z80 son | Calcul | Attente | Net | Par instruction invitée |
+| --- | ---: | ---: | ---: | ---: |
+| avant : interpréteur (`--interp`) | 83 631 197 | 41 670 419 | 41 960 778 | 75,7 |
+| après : traducteur commun | 48 563 471 | 41 670 010 | 6 893 461 | **12,4** (−83,6 %) |
+
+Quand le TLCS avance d'un pas à la fois (boucle `JR $` au lieu de `HALT`), le
+même calcul donne 61,0 → 60,0 instructions hôte par instruction invitée : le
+gain reste faible tant que chaque instruction Z80 paie une entrée de région.
+Les `run_hash` et les états sauvegardés sont identiques à l'interpréteur.
 
 ## État et limites
 

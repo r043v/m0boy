@@ -1,9 +1,11 @@
 # Neo Geo MVS
 
 Le runtime `m0boy_neogeo_runtime` utilise le 68000 commun
-(`docs/M68K.fr.md`) et le Z80 de SG-1000 via ses callbacks de bus et de ports.
-Le matériel avance sur une horloge de 12 MHz. Une trame compte 264 lignes de
-768 cycles et le Z80 avance à 4 MHz.
+(`docs/M68K.fr.md`) et, pour le Z80 son, le traducteur Z80 commun
+(`recompiler/src/cpu/z80/translate.cpp`) par la plateforme Neo Geo
+(`recompiler/src/system/neogeo/z80_emitter.cpp`). Le matériel avance sur une
+horloge de 12 MHz. Une trame compte 264 lignes de 768 cycles et le Z80 avance
+à 4 MHz.
 
 Le runtime charge ses régions via `NgRoms`. Le chargeur `ng_cart_load` est
 générique : les puces d'un set MVS sont reconnues par leur suffixe MAME
@@ -66,11 +68,36 @@ Les débuts d'instruction exécutés, naturels et forcés, de la couverture
 fusionnée `COV1` alimentent le générateur. Le 68000 est
 compilé par régions (`docs/M68K.fr.md`) ; un accès à un périphérique valide
 d'abord l'horloge, afin que le LSPC, les IRQ et les autres événements gardent
-leur cadence. Le générateur Z80
-spécialise les opérations du cœur partagé à partir des instructions
-décodées et de leurs opérandes constants. Le dispatch vérifie le mappage
-ROM actif. La RAM exécutable et les entrées absentes utilisent le repli
-interprété.
+leur cadence. Le Z80 son passe par le
+traducteur Z80 commun (`recompiler/src/cpu/z80/translate.cpp`) : la
+couverture donne les débuts d'instruction physiques de M et SM1 (ou des
+lignes `z80 ADRESSE OCTETS`), la plateforme Neo Geo encode en page le domaine
+M/SM1 et l'offset physique / 2 Kio, et le répartiteur recalcule la location
+depuis les banques vivantes (`m_bank[]`) avant chaque région. Les sauts dans
+une même fenêtre restent des `goto` ; ceux qui changent de fenêtre ou de
+domaine repassent par le répartiteur. Les instructions de port (qui changent
+les banques), `EI`, `HALT` et `RETI`/`RETN` restent à l'interpréteur, qui
+prend aussi les interruptions et sert d'oracle avec `--interp`. La RAM son et
+les entrées absentes utilisent le repli interprété. L'ancien émetteur par
+instruction et l'émetteur enchaîné ont été supprimés.
+
+### Mesures
+
+Programme synthétique : cartouche minimale 68000 (BIOS HLE `euro`), boucle du
+Z80 son dans M `DI; LD HL,0; INC A; ADD A,C; XOR B; LD (HL),A; ADC A,D; JP
+boucle`, 73 487 instructions invitées sur 5 trames avant le premier reset
+watchdog. Le coût fixe (68000, vidéo, audio) est retranché en mesurant la même
+cartouche dont le Z80 son ne fait que `JP $`. Relevés `perf stat -e
+instructions:u`, médiane de 7 mesures, x86-64, GCC :
+
+| Générateur Z80 | Calcul | Attente `JP $` | Net | Par instruction invitée |
+| --- | ---: | ---: | ---: | ---: |
+| avant : émetteur par instruction + chaîne | 661 086 452 | 646 559 656 | 14 526 796 | 197,7 |
+| après : traducteur commun (régions) | 655 777 404 | 646 988 899 | 8 788 505 | **119,6** (−39,5 %) |
+
+Les empreintes d'état avant et après sont identiques (`hash=eb9cbce5da11caff`
+à 5 trames). Ces nombres sont des relevés de l'outil sur une machine, pas une
+mesure matérielle.
 
 Pour Top Hunter NGM-046 et le BIOS MVS US v2 :
 
