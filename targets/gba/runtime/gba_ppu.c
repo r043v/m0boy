@@ -273,11 +273,23 @@ static void cover(Composition *restrict c, const uint16_t *restrict layer,
         c->from[0][x] = (uint16_t)((c->from[0][x] & hide[x]) | (bit & ~hide[x]));
 }
 
+static void advance_affine(GbaBus *g)
+{
+    for (unsigned bg = 0; bg < 2; ++bg) {
+        g->affine[bg][0] += s16(REG(0x22 + 16 * bg));
+        g->affine[bg][1] += s16(REG(0x26 + 16 * bg));
+    }
+}
+
 void gba_draw_line(GbaBus *g)
 {
     static const uint8_t shown[8] = {15, 7, 12, 4, 4, 4, 0, 0};
     uint16_t *line = g->pixels[g->vcount];
     unsigned mode = g->dispcnt & 7, enabled = (g->dispcnt >> 8) & 31;
+    if (g->skip_pixels) {
+        advance_affine(g);
+        return;
+    }
     if (g->dispcnt & 128) {
         for (unsigned x = 0; x < 240; ++x) line[x] = 0x7fff;
         enabled = 0;
@@ -297,10 +309,7 @@ void gba_draw_line(GbaBus *g)
                 else held = across;
             }
     }
-    for (unsigned bg = 0; bg < 2; ++bg) {
-        g->affine[bg][0] += s16(REG(0x22 + 16 * bg));
-        g->affine[bg][1] += s16(REG(0x26 + 16 * bg));
-    }
+    advance_affine(g);
     if (g->dispcnt & 128) return;
     unsigned sprites = 0;
     if (enabled & 16) {

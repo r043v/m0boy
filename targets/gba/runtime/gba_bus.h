@@ -86,6 +86,7 @@ typedef struct {
     uint8_t palette[1024], vram[0x18000], oam[1024];
     uint8_t save[0x20000];
     uint16_t pixels[160][240];
+    unsigned skip_pixels;     /* measurement mode: advance LCD state, no rendering */
 #ifdef GBA_TRACE
     /* Observation of the data transfers: `trace` hears the program and the C
        services after each one, `trace_dma` each unit moved by a channel. */

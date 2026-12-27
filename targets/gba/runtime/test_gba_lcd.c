@@ -113,6 +113,25 @@ int main(void)
     CHECK(gba_line_cycle(&g) == 1012 && gba_step(&g) == A4_TRAP);
 
     CHECK(gba_init(&g, bios, sizeof bios, cart, sizeof cart));
+    /* Affine reference points advance once per visible line, even in forced
+       blank, and the no-pixels measurement mode keeps that progression. */
+    CHECK(put(0, 2, 0x0080)); /* forced blank */
+    CHECK(put(0x22, 2, 5));
+    CHECK(put(0x26, 2, 0xfffd));
+    g.affine[0][0] = 100;
+    g.affine[0][1] = 200;
+    gba_draw_line(&g);
+    CHECK(g.affine[0][0] == 105 && g.affine[0][1] == 197);
+    g.skip_pixels = 1;
+    put(0x08, 2, 0x0100); /* BG2 visible, but pixels are skipped */
+    g.affine[0][0] = 100;
+    g.affine[0][1] = 200;
+    g.pixels[0][0] = 0x1234;
+    gba_draw_line(&g);
+    CHECK(g.affine[0][0] == 105 && g.affine[0][1] == 197);
+    CHECK(g.pixels[0][0] == 0x1234);
+    g.skip_pixels = 0;
+    CHECK(gba_init(&g, bios, sizeof bios, cart, sizeof cart));
     for (unsigned i = 0; i < 280897; ++i) gba_lcd_advance(&g, 1);
     CHECK(!g.vcount && gba_line_cycle(&g) == 1 && !g.pending && g.dispstat == 4);
     return 0;

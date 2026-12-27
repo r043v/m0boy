@@ -69,6 +69,16 @@ Halt reprend dans le code recompilé quand la carte le permet.
   faites l'une après l'autre sur le PC de développement.
 - L'introduction du vrai BIOS s'affiche correctement.
 
+## Mesure sans pixels
+
+Pour un profil ou une campagne qui ne consomme pas les images,
+`--no-pixels 1` laisse le compteur de lignes, les IRQ, les DMA et les
+horloges avancer normalement mais saute la composition des pixels. Les
+origines affines avancent tout de même une fois par ligne visible, y compris
+en blanc forcé. Le test `test_gba_lcd` vérifie ce cas et `test_gba_waits.py`
+compare les dates, pas, état et son avec et sans l'option ; ce mode ne
+valide évidemment aucune image.
+
 ## Temps
 
 Les durées suivent des bancs de tests écrits par des tiers dont les attendus
