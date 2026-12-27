@@ -196,6 +196,7 @@ bool generate(const fs::path &targets, const fs::path &cart, const std::vector<f
                   "    target_sources(neogeo_host PRIVATE" + vulkan_files + vulkan_headers + ")\n"
                   "    target_include_directories(neogeo_host PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/common/video ${CMAKE_CURRENT_SOURCE_DIR}/neogeo/video)\n"
                   "    target_compile_definitions(neogeo_host PRIVATE M0BOY_PC_VULKAN=1 NG_VIDEO_CAPTURE=1)\n"
+                  "    target_compile_definitions(m0boy_neogeo_runtime PUBLIC NG_VIDEO_CAPTURE=1)\n"
                   "    target_link_libraries(neogeo_host PRIVATE Vulkan::Vulkan)\nendif()\n");
         }
         ok = write_native(output / "native", rom, map, m_lines, sm1_lines, error);

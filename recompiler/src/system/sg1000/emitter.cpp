@@ -132,6 +132,7 @@ public:
     std::string mem_write(uint16_t a, const std::string& v) const override;
     bool polled_ram(uint16_t a) const override { return a >= 0xc000; }
     int direct_call(uint16_t a) const override { return opt_.msx ? msx_bios_direct(a) : -1; }
+    std::vector<Loc> vectors() const override { return { 0x0000u, 0x0038u, 0x0066u }; }
     std::string banner() const override;
     std::string lookup(const std::vector<z80tr::Entry>& entries) const override;
 

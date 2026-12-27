@@ -296,7 +296,18 @@ void Emitter::plan() {
         regions_.back().push_back(a);
         prev = &in;
     }
-    for (auto& reg : regions_) { Ins& f = ins_[reg.front()]; f.label = f.sw_case = true; }
+    /* A head nothing falls into (region start, or behind a jump or return) is
+     * entered from outside: without a dispatch case its code would be dead. */
+    for (auto& reg : regions_) {
+        const Ins* before = nullptr;
+        for (Loc a : reg) {
+            Ins& f = ins_[a];
+            if (!before || !before->falls() || before->next_dest.loc != f.loc) f.label = f.sw_case = true;
+            before = &f;
+        }
+    }
+    for (Loc v : p_.vectors())
+        if (Ins* t = find(v)) t->label = t->sw_case = true;
     for (Loc v : opt_.entries) /* pushed return addresses, jump tables */
         if (Ins* t = find(v)) t->label = t->sw_case = true;
     for (auto& [a, in] : ins_) {

@@ -784,10 +784,11 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
             const std::string all(std::istreambuf_iterator<char>{generated}, {});
             std::map<uint32_t, std::string> pages;
             const size_t first = all.find("  case 0x");
-            const size_t end = all.find("  default: break;", first);
-            if (first == std::string::npos || end == std::string::npos) {
+            const size_t end = all.find("  default: break;", first == std::string::npos ? 0 : first);
+            if (end == std::string::npos) {
                 error = "Cannot partition M0+ translation"; return false;
             }
+            /* No case at all (no coverage): an empty dispatcher, all interpreted. */
             for (size_t at = first; at < end;) {
                 const size_t next = all.find("  case 0x", at + 1);
                 const size_t stop = next == std::string::npos || next > end ? end : next;

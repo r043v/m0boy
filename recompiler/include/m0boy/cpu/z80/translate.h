@@ -103,6 +103,9 @@ public:
     /* ---- program layout ----------------------------------------------- */
     /// Before anything is decoded.
     virtual void begin(const std::vector<HotLoc> &) {}
+    /// Addresses the hardware enters (reset, interrupts): dispatch entries
+    /// when the profile holds them.  Nothing is decoded on their account.
+    virtual std::vector<Loc> vectors() const { return {}; }
     virtual std::string banner() const = 0;
     /// Statement(s) run on entry of a region made of these instructions
     /// (location, length): returns when the code is no longer there.
