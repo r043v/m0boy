@@ -1,4 +1,9 @@
 #include "neogeo_capture.h"
+#include "m0_bench.h"
+#ifdef M0BOY_BENCH_VULKAN
+#include "m0_vk.h"
+#include "neogeo_lspc_spirv.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,8 +15,9 @@ static uint32_t frames_run;
 static uint8_t rom_p[256], rom_bios[256], rom_m[256], rom_s[0x8000], rom_sfix[0x8000], rom_lo[0x10000], rom_c[0x8000];
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: neogeo_video_bench none|soft|capture [frames]\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: neogeo_video_bench none|soft|capture|vulkan [frames]\n"); return 2; }
     const char *how = argv[1];
+    const int gpu = !strcmp(how, "vulkan"), capturing = gpu || !strcmp(how, "capture");
     const unsigned frames = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 600;
     for (unsigned i = 0; i < sizeof rom_s; i++) { rom_s[i] = (uint8_t)(i * 37u + 5u); rom_sfix[i] = (uint8_t)(i * 29u + 3u); }
     for (unsigned i = 0; i < sizeof rom_lo; i++) rom_lo[i] = (uint8_t)(i * 13u + 7u);
@@ -34,8 +40,16 @@ int main(int argc, char **argv)
         s->vram[0x8400 + i] = (uint16_t)((i * 9u + 20u) << 7);
     }
     memset(ng_vram_dirty, 1, sizeof ng_vram_dirty); memset(ng_pal_dirty, 1, sizeof ng_pal_dirty);
-    if (strcmp(how, "none") && strcmp(how, "soft") && strcmp(how, "capture")) { fprintf(stderr, "unknown mode %s\n", how); return 2; }
+    if (strcmp(how, "none") && strcmp(how, "soft") && !capturing) { fprintf(stderr, "unknown mode %s\n", how); return 2; }
     uint32_t row[W];
+#ifdef M0BOY_BENCH_VULKAN
+    M0Vk *vk = NULL;
+    if (gpu && (!(vk = m0_vk_open(NULL)) || !m0_vk_compositor(vk, neogeo_lspc_spirv, sizeof neogeo_lspc_spirv, W, H,
+                                                              capture.memory_size, NG_CAPTURE_REG_WORDS))) return 77;
+#else
+    if (gpu) { fprintf(stderr, "built without Vulkan\n"); return 77; }
+#endif
+    const uint64_t start = m0_bench_thread_ns();
     for (unsigned f = 0; f < frames; f++) {
         for (unsigned i = 0; i < 8; i++) {
             const unsigned w = 0x10 + i * 32;
@@ -56,17 +70,26 @@ int main(int argc, char **argv)
             if (!strcmp(how, "soft")) {
                 ng_render_line(m, line, row);
                 checksum += row[0] + row[W / 2] + row[W - 1];
-            } else if (!strcmp(how, "capture")) {
+            } else if (capturing) {
                 neogeo_capture_line(&capture, m, line);
                 checksum += capture.used & 255u;
             }
         }
-        if (!strcmp(how, "capture")) {
+        if (capturing) {
             for (uint32_t i = 0; i < capture.patches; ++i) patched += capture.patch[i].size;
+#ifdef M0BOY_BENCH_VULKAN
+            if (vk) { if (!m0_vk_composite(vk, &capture)) return 1; }
+            else
+#endif
             m0_vc_reset(&capture);
         }
         frames_run++;
     }
+    const uint64_t spent = m0_bench_thread_ns() - start;
+#ifdef M0BOY_BENCH_VULKAN
+    if (vk) m0_vk_close(vk);
+#endif
+    printf("emulation thread: %.4f ms/frame\n", frames ? (double)spent / 1e6 / frames : 0.0);
     printf("%s: %u frames (%u run), %llu bytes of video memory per frame, check %llu\n", how, frames, frames_run,
            (unsigned long long)(patched / (frames ? frames : 1)), (unsigned long long)checksum);
     ng_destroy(m);

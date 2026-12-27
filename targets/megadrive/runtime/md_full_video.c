@@ -11,6 +11,12 @@
 #define MD_VIDEO_ASM 0
 #endif
 
+/* A 64-bit little-endian host paints eight pixels in one word; the 32-bit
+ * boards (and MD_VIDEO_SWAR=0) keep the per-pixel code. */
+#ifndef MD_VIDEO_SWAR
+#define MD_VIDEO_SWAR (!MD_VIDEO_ASM && UINTPTR_MAX > 0xffffffffu && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#endif
+
 #ifdef MD_VIDEO_CAPTURE
 uint8_t md_vram_dirty[65536 >> 8];
 #endif
@@ -25,10 +31,32 @@ static int16_t vs_word(const uint8_t *vs, unsigned a) {
     a %= 80u;
     return (int16_t)(vs[a] << 8 | vs[(a + 1u) % 80u]);
 }
+#if !MD_VIDEO_SWAR
 static unsigned pattern_pixel(const MdFull *m, unsigned tile, unsigned x, unsigned y) {
     unsigned a = ((tile & 0x7ffu) * 32u + y * 4u + (x >> 1)) & 0xffffu;
     return (x & 1u) ? m->vram[a] & 15u : m->vram[a] >> 4;
 }
+#endif
+#if MD_VIDEO_SWAR
+#define BYTES(v) ((uint64_t)(v) * 0x0101010101010101u)
+/* 0xff in every byte of v that is not zero; bytes below 128. */
+static inline uint64_t nonzero_bytes(uint64_t v) {
+    return (((v + BYTES(0x7f)) & BYTES(0x80)) >> 7) * 0xffu;
+}
+/* The eight pixels of the four pattern bytes at p, left pixel in the low
+ * byte, the palette added to the opaque ones; `flip`: right to left. */
+static inline uint64_t tile_pixels(const uint8_t *p, unsigned pal, int flip) {
+    uint32_t four;
+    memcpy(&four, p, sizeof four);
+    uint64_t w = four;
+    w = (w | w << 16) & 0x0000ffff0000ffffu;
+    w = (w | w << 8) & 0x00ff00ff00ff00ffu;
+    uint64_t v = ((w >> 4) & 0x000f000f000f000fu) | ((w << 8) & 0x0f000f000f000f00u);
+    v |= BYTES(pal) & nonzero_bytes(v);
+    return flip ? __builtin_bswap64(v) : v;
+}
+#endif
+
 /* Sprites of line y into idx/pri (0 = none), first in link order wins.
  * Per line at most 20 sprites and 320 pixels in H40 (16 and 256 in H32);
  * a sprite at x = 0 masks the later ones once a sprite with x != 0 is on the line. */
@@ -49,6 +77,32 @@ static void sprite_line(const MdFull *m, const uint16_t *reg, unsigned y, unsign
             if (++found > line_sprites) break;
             if (sx == 0u && shown) masked = 1;
             if (sx != 0u) shown = 1;
+#if MD_VIDEO_SWAR
+            /* cell by cell: widths and the line budget are multiples of 8; idx and
+             * pri have 8 spare bytes on both sides, pri is 0xff or 0 */
+            const unsigned row = tile & 0x1000u ? h - 1u - (unsigned)dy : (unsigned)dy;
+            for (unsigned dx = 0; dx < w && !masked; dx += 8) {
+                if ((pixels += 8) > width) break;
+                const int x = (int)sx - 128 + (int)dx;
+                if (x <= -8 || x >= (int)width) continue;
+                const unsigned cell = (tile & 0x0800u ? w - 8u - dx : dx) >> 3;
+                const unsigned pattern = (tile & 0x7ffu) + cell * (h >> 3) + (row >> 3);
+                uint64_t px = tile_pixels(m->vram + (((pattern & 0x7ffu) << 5) | ((row & 7u) << 2)),
+                                          (tile >> 9) & 0x30u, !!(tile & 0x0800u));
+                uint64_t under, under_pri;
+                memcpy(&under, idx + x, 8);
+                memcpy(&under_pri, pri + x, 8);
+                const uint64_t put = nonzero_bytes(px) & ~nonzero_bytes(under);
+                under |= px & put;
+                under_pri |= tile & 0x8000u ? put : 0;
+                memcpy(idx + x, &under, 8);
+                memcpy(pri + x, &under_pri, 8);
+#if defined(MD_PERF)
+                for (int i = 0; i < 8; ++i)
+                    if (x + i >= 0 && x + i < (int)width && (put >> (8 * i) & 1u)) MD_PERF_ADD(m, p_sprite_px);
+#endif
+            }
+#else
             for (unsigned dx = 0; dx < w && !masked; ++dx) {
                 if (++pixels > width) break;
                 const int x = (int)sx - 128 + (int)dx;
@@ -59,6 +113,7 @@ static void sprite_line(const MdFull *m, const uint16_t *reg, unsigned y, unsign
                 const unsigned nibble = pattern_pixel(m, pattern, col & 7u, row & 7u);
                 if (nibble) { idx[x] = (uint8_t)(((tile >> 9) & 0x30u) | nibble); pri[x] = !!(tile & 0x8000u); MD_PERF_ADD(m, p_sprite_px); }
             }
+#endif
             if (masked || pixels > width) break;
         }
         link = shape & 0x7fu;
@@ -66,6 +121,35 @@ static void sprite_line(const MdFull *m, const uint16_t *reg, unsigned y, unsign
     }
 }
 
+#if MD_VIDEO_SWAR
+/* Eight pixels of a plane from column px0 of pattern row py: the end of one
+ * tile and the start of the next.  *prio: 0xff under the high-priority ones. */
+static inline uint64_t plane_eight(const MdFull *m, unsigned base, unsigned pw, unsigned mask_x,
+                                   unsigned px0, unsigned py, uint64_t *prio) {
+    const unsigned line = base + (((py >> 3) * pw) << 1);
+    const unsigned skip = px0 & 7u;
+    MD_PERF_ADD(m, p_span);
+    const unsigned e = vram_word(m, line + ((px0 >> 3) << 1));
+    const unsigned row = e & 0x1000u ? 7u - (py & 7u) : py & 7u;
+    uint64_t v = tile_pixels(m->vram + (((e & 0x7ffu) << 5) | (row << 2)), (e >> 9) & 0x30u, !!(e & 0x0800u));
+    uint64_t pr = e & 0x8000u ? ~(uint64_t)0 : 0;
+    if (skip) {
+        MD_PERF_ADD(m, p_span);
+        const unsigned next = (px0 + 8u - skip) & mask_x;
+        const unsigned f = vram_word(m, line + ((next >> 3) << 1));
+        const unsigned r = f & 0x1000u ? 7u - (py & 7u) : py & 7u;
+        const uint64_t u = tile_pixels(m->vram + (((f & 0x7ffu) << 5) | (r << 2)), (f >> 9) & 0x30u,
+                                       !!(f & 0x0800u));
+        const unsigned cut = skip * 8u;
+        v = v >> cut | u << (64u - cut);
+        pr = pr >> cut | (f & 0x8000u ? ~(uint64_t)0 << (64u - cut) : 0);
+    }
+    *prio = pr;
+    return v;
+}
+#endif
+
+#if !MD_VIDEO_SWAR
 /* One run inside a tile column: `n` pixels of pattern row `row` of tile
  * `entry`, pattern columns from `col0` stepping in `dir` (1, or -1 when
  * the tile is H-flipped).  Writes the palette indices (0 = transparent)
@@ -143,6 +227,7 @@ static int entry_dir(unsigned entry) {
 static unsigned entry_col0(unsigned entry, unsigned px) {
     return entry & 0x0800u ? 7u - (px & 7u) : px & 7u;
 }
+#endif
 
 /* The line's palette indices, one per column.  Same layering as the pixel
  * reference this replaces (window over plane A where in_h or in_v holds,
@@ -156,9 +241,16 @@ static void render_indices(const MdFull *m, const uint16_t *reg, const uint8_t *
     const unsigned backdrop = reg[7] & 63u;
     if (!(reg[1] & 0x40u)) { memset(idx, (int)backdrop, 320); return; }
 
+#if MD_VIDEO_SWAR
+    uint8_t spr_row[8 + 320 + 8], spr_pri_row[8 + 320 + 8];
+    uint8_t *const spr = spr_row + 8, *const spr_pri = spr_pri_row + 8;
+    memset(spr_row, 0, sizeof spr_row);
+    memset(spr_pri_row, 0, sizeof spr_pri_row);
+#else
     uint8_t spr[320], spr_pri[320];
     memset(spr, 0, sizeof spr);
     memset(spr_pri, 0, sizeof spr_pri);
+#endif
     sprite_line(m, reg, y, width, spr, spr_pri);
 
     /* both planes: base, cell grid, H scroll of this line's row, and the
@@ -189,6 +281,32 @@ static void render_indices(const MdFull *m, const uint16_t *reg, const uint8_t *
     const unsigned wbase = (reg[3] & (width == 320u ? 0x3cu : 0x3eu)) << 10;
     const unsigned wcells = width == 320u ? 64u : 32u;
 
+#if MD_VIDEO_SWAR
+    for (unsigned x0 = 0; x0 < width; x0 += 8u) {
+        const unsigned band = x0 >> 4;
+        uint64_t a, b, ap, bp, s, sp;
+        b = plane_eight(m, base[1], pw[1], mask_x[1], (unsigned)(x0 - hs[1]) & mask_x[1],
+                        (y + (unsigned)(int16_t)vs_tab[1][band]) & mask_y[1], &bp);
+        if (window_line || (hreg & 0x80u ? x0 >= hx : x0 < hx))
+            a = plane_eight(m, wbase, wcells, ~0u, x0, y, &ap); /* x0 is a tile boundary: one tile */
+        else
+            a = plane_eight(m, base[0], pw[0], mask_x[0], (unsigned)(x0 - hs[0]) & mask_x[0],
+                            (y + (unsigned)(int16_t)vs_tab[0][band]) & mask_y[0], &ap);
+        memcpy(&s, spr + x0, 8);
+        memcpy(&sp, spr_pri + x0, 8);
+        const uint64_t na = nonzero_bytes(a), nb = nonzero_bytes(b), ns = nonzero_bytes(s);
+        /* back to front: B, A, sprites of low priority, then of high */
+        uint64_t v = BYTES(backdrop), put;
+        put = nb & ~bp; v = (v & ~put) | (b & put);
+        put = na & ~ap; v = (v & ~put) | (a & put);
+        put = ns & ~sp; v = (v & ~put) | (s & put);
+        put = nb & bp;  v = (v & ~put) | (b & put);
+        put = na & ap;  v = (v & ~put) | (a & put);
+        put = ns & sp;  v = (v & ~put) | (s & put);
+        memcpy(idx + x0, &v, 8);
+    }
+    if (width < 320u) memset(idx + width, (int)backdrop, 320u - width);
+#else
     for (unsigned x0 = 0; x0 < 320u; x0 += 8u) {
         uint8_t a[8] = {0}, b[8] = {0}, a_pri[8] = {0}, b_pri[8] = {0};
         const unsigned band = x0 >> 4;
@@ -238,6 +356,7 @@ static void render_indices(const MdFull *m, const uint16_t *reg, const uint8_t *
             idx[x] = (uint8_t)index;
         }
     }
+#endif
 }
 
 void md_full_line_ctx(const MdFull *m, MdLineCtx *c) {

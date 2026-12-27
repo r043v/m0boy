@@ -508,6 +508,17 @@ if(BUILD_TESTS)
     add_executable(ws_mapper_test targets/wonderswan/tests/ws_mapper_test.c)
     target_link_libraries(ws_mapper_test PRIVATE m0boy_ws_runtime)
     add_test(NAME wonderswan_mapper COMMAND ws_mapper_test)
+    # the word-at-a-time VDP renderer against the per-pixel one
+    add_library(md_video_scalar OBJECT targets/megadrive/runtime/md_full_video.c)
+    target_compile_definitions(md_video_scalar PRIVATE MD_VIDEO_SWAR=0
+        md_full_render_line=md_scalar_render_line md_full_render_line565=md_scalar_render_line565
+        md_full_render_line565_ctx=md_scalar_render_line565_ctx md_full_render=md_scalar_render
+        md_full_line_ctx=md_scalar_line_ctx)
+    target_include_directories(md_video_scalar PRIVATE $<TARGET_PROPERTY:m0boy_md_video,INCLUDE_DIRECTORIES>)
+    add_executable(md_render_test targets/megadrive/tests/md_render_test.c targets/megadrive/runtime/md_full_video.c
+        $<TARGET_OBJECTS:md_video_scalar>)
+    target_include_directories(md_render_test PRIVATE $<TARGET_PROPERTY:m0boy_md_video,INCLUDE_DIRECTORIES>)
+    add_test(NAME megadrive_render COMMAND md_render_test)
     if(TARGET m0boy_vk)
         # synthetic frames, software against Vulkan; skipped without a Vulkan device
         add_executable(ws_vulkan_test targets/wonderswan/tests/ws_vulkan_test.c)
@@ -558,6 +569,14 @@ if(BUILD_TESTS)
         target_link_libraries(ngp_vulkan_test PRIVATE m0boy_ngp_runtime_video m0boy_vk)
         add_test(NAME ngp_vulkan COMMAND ngp_vulkan_test)
         set_tests_properties(ngp_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_dependencies(md_video_bench m0boy_md_shaders)
+        target_compile_definitions(md_video_bench PRIVATE M0BOY_BENCH_VULKAN=1)
+        target_include_directories(md_video_bench PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(md_video_bench PRIVATE m0boy_vk)
+        add_dependencies(neogeo_video_bench m0boy_neogeo_shaders)
+        target_compile_definitions(neogeo_video_bench PRIVATE M0BOY_BENCH_VULKAN=1)
+        target_include_directories(neogeo_video_bench PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(neogeo_video_bench PRIVATE m0boy_vk)
         add_executable(md_vulkan_test targets/megadrive/tests/md_vulkan_test.c)
         add_dependencies(md_vulkan_test m0boy_md_shaders)
         target_include_directories(md_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")

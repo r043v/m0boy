@@ -1,4 +1,9 @@
 #include "md_capture.h"
+#include "m0_bench.h"
+#ifdef M0BOY_BENCH_VULKAN
+#include "m0_vk.h"
+#include "md_vdp_spirv.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,8 +26,9 @@ static void cram_sync(void)
 }
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: md_video_bench none|soft|capture [frames]\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: md_video_bench none|soft|capture|vulkan [frames]\n"); return 2; }
     const char *how = argv[1];
+    const int gpu = !strcmp(how, "vulkan"), capturing = gpu || !strcmp(how, "capture");
     const unsigned frames = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 600;
     memset(&m, 0, sizeof m);
     m.vdp_reg[1] = 0x40; m.vdp_reg[2] = 0x30; m.vdp_reg[3] = 0x30;
@@ -44,9 +50,17 @@ int main(int argc, char **argv)
     }
     memset(md_vram_dirty, 1, sizeof md_vram_dirty);
     if (!md_capture_init(&capture)) return 2;
-    if (strcmp(how, "none") != 0 && strcmp(how, "soft") != 0 && strcmp(how, "capture") != 0) {
+    if (strcmp(how, "none") != 0 && strcmp(how, "soft") != 0 && !capturing) {
         fprintf(stderr, "unknown mode %s\n", how); return 2;
     }
+#ifdef M0BOY_BENCH_VULKAN
+    M0Vk *vk = NULL;
+    if (gpu && (!(vk = m0_vk_open(NULL)) || !m0_vk_compositor(vk, md_vdp_spirv, sizeof md_vdp_spirv, W, H,
+                                                              MD_CAPTURE_MEMORY, MD_CAPTURE_REG_WORDS))) return 77;
+#else
+    if (gpu) { fprintf(stderr, "built without Vulkan\n"); return 77; }
+#endif
+    const uint64_t start = m0_bench_thread_ns();
     for (unsigned f = 0; f < frames; f++) {
         for (unsigned i = 0; i < 8; i++) {
             const unsigned a = (0x40u + i) * 32u;
@@ -61,19 +75,28 @@ int main(int argc, char **argv)
             if (!strcmp(how, "soft")) {
                 md_full_render_line(&m, y, row);
                 checksum += row[0] + row[W / 2] + row[W - 1];
-            } else if (!strcmp(how, "capture")) {
+            } else if (capturing) {
                 MdLineCtx ctx;
                 md_full_line_ctx(&m, &ctx);
                 md_capture_line(&capture, &m, y, &ctx);
                 checksum += capture.used & 255u;
             }
         }
-        if (!strcmp(how, "capture")) {
+        if (capturing) {
             for (uint32_t i = 0; i < capture.patches; ++i) patched += capture.patch[i].size;
+#ifdef M0BOY_BENCH_VULKAN
+            if (vk) { if (!m0_vk_composite(vk, &capture)) return 1; }
+            else
+#endif
             m0_vc_reset(&capture);
         }
         frames_run++;
     }
+    const uint64_t spent = m0_bench_thread_ns() - start;
+#ifdef M0BOY_BENCH_VULKAN
+    if (vk) m0_vk_close(vk);
+#endif
+    printf("emulation thread: %.4f ms/frame\n", frames ? (double)spent / 1e6 / frames : 0.0);
     printf("%s: %u frames (%u run), %llu bytes of video memory per frame, check %llu\n", how, frames, frames_run,
            (unsigned long long)(patched / (frames ? frames : 1)), (unsigned long long)checksum);
     return 0;
