@@ -1896,7 +1896,7 @@ int step_body(Saturn *s, int alternate, const int chained)
         if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = 9; e[2] = 9; e[3] = c->addr_err_pc; }
         else s->state.ev_lost++;
         push(s, c->sr);
-        push(s, c->addr_err_pc);   // the faulting instruction: the handler either repairs or resumes past it
+        push(s, c->pc);   // the instruction after the last one executed (SH7604 manual 4.3.2): RTE resumes past the fault
         c->addr_err_pending = 0;
         c->pending_load = 0;
         c->sr |= 0xf0u;
