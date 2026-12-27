@@ -152,6 +152,7 @@ typedef struct {
     uint16_t reg[24];
     uint8_t vsram[80];
     uint16_t cram[64];
+    uint16_t cram_raw[64];   /* the 12-bit CRAM words, for the GPU capture */
 } MdLineCtx;
 void md_full_line_ctx(const MdFull *m, MdLineCtx *c);
 void md_full_render_line565_ctx(const MdFull *m, const MdLineCtx *c, unsigned y, uint16_t *row);
@@ -189,4 +190,10 @@ unsigned md_full_audio_read(MdFull *m, int16_t *samples, unsigned max);
 #define MD_PERF_ADD(m, n) ((void)0)
 #endif
 uint32_t md_full_hash(const MdFull *m);
+#ifdef MD_VIDEO_CAPTURE
+/* A GPU compositor (../video/md_capture.h): every VRAM writer marks its
+ * 256-byte block; the capture clears the marks. */
+extern uint8_t md_vram_dirty[65536 >> 8];
+extern void (*md_video_capture_hook)(const MdFull *m, unsigned line, const MdLineCtx *ctx);
+#endif
 #endif

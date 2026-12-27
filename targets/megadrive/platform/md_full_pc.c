@@ -6,6 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef M0BOY_PC_VULKAN
+#include "m0_vk.h"
+#include "md_capture.h"
+#include "md_vdp_spirv.h"
+static M0VCapture md_capture;
+static int md_gpu_on, md_gpu_last;
+#endif
 
 enum { W = 320, H = 224 };
 typedef struct { unsigned frame, mask; } Event;
@@ -151,7 +158,7 @@ int main(int argc, char **argv) {
     unsigned limit = 0;
     int interp = 0;
     const char *ppm = NULL, *script = NULL, *coverage = NULL, *wav = NULL, *ym_path = NULL, *record_path = NULL;
-    const char *save_arg = NULL;
+    const char *save_arg = NULL, *video_arg = NULL;
 #ifdef MD_ROM_EXTERNAL
     const char *rom_arg = NULL;
 #endif
@@ -168,10 +175,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--rom") && i + 1 < argc) rom_arg = argv[++i];
         else if (argv[i][0] != '-' && !rom_arg) rom_arg = argv[i];
 #endif
+        else if (!strcmp(argv[i], "--video") && i + 1 < argc) video_arg = argv[++i];
         else if (!strcmp(argv[i], "--interp")) interp = 1;
         else if (m0xh_arg(&xh, argc, argv, &i)) { /* --explore, --random */ }
-        else { fprintf(stderr, "usage: md_pc [--frames N] [--input SCRIPT] [--ppm FILE] [--wav FILE] [--ym-log FILE] [--coverage FILE] [--explore FRAMES --random SEED] [--record-input FILE] [--save FILE] [--interp]\n"); return 2; }
+        else { fprintf(stderr, "usage: md_pc [--frames N] [--input SCRIPT] [--ppm FILE] [--wav FILE] [--ym-log FILE] [--coverage FILE] [--explore FRAMES --random SEED] [--record-input FILE] [--save FILE] [--interp] [--video sdl|vulkan]\n"); return 2; }
     }
+    if (!limit) { const char *e = getenv("M0_FRAMES"); if (e) limit = (unsigned)strtoul(e, NULL, 10); }
+    if (!ppm) ppm = getenv("M0_PPM");
     if (xh.total && !coverage) {
         fprintf(stderr, "--explore needs --coverage: the explorer's novelty is the trace (the run is the interpreter's)\n");
         return 2;
@@ -211,6 +221,7 @@ int main(int argc, char **argv) {
         m->ym_log_user = ym_file;
     }
     PcFrontend pc = {0};
+    pc.video = video_arg;
     SDL_AudioDeviceID audio_device = 0;
     FILE *wav_file = NULL;
     uint32_t wav_samples = 0;
@@ -219,17 +230,27 @@ int main(int argc, char **argv) {
         if (!wav_file) { perror(wav); return 1; }
         wav_header(wav_file, 0);
     }
-    if (!limit && !xh.total) {
+    if (!xh.total && (!limit || video_arg || getenv("M0BOY_VIDEO"))) {
         if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK | SDL_INIT_AUDIO)) {
             fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1;
         }
         if (!pc_frontend_open(&pc, "m0boy Mega Drive", W, H)) return 1;
-        SDL_AudioSpec wanted = {0};
-        wanted.freq = 44100; wanted.format = AUDIO_S16SYS; wanted.channels = 2; wanted.samples = 1024;
-        audio_device = SDL_OpenAudioDevice(NULL, 0, &wanted, NULL, 0);
-        if (audio_device) SDL_PauseAudioDevice(audio_device, 0);
-        else fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
+        if (!limit) {
+            SDL_AudioSpec wanted = {0};
+            wanted.freq = 44100; wanted.format = AUDIO_S16SYS; wanted.channels = 2; wanted.samples = 1024;
+            audio_device = SDL_OpenAudioDevice(NULL, 0, &wanted, NULL, 0);
+            if (audio_device) SDL_PauseAudioDevice(audio_device, 0);
+            else fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
+        }
     }
+#ifdef M0BOY_PC_VULKAN
+    if (!xh.total && pc.vk && md_capture_init(&md_capture) &&
+        m0_vk_compositor(pc.vk, md_vdp_spirv, sizeof md_vdp_spirv, W, H, MD_CAPTURE_MEMORY,
+                         MD_CAPTURE_REG_WORDS)) {
+        md_capture_attach(&md_capture);
+        md_gpu_on = 1;
+    }
+#endif
     unsigned scripted = 0;
     int running = 1;
     /* the live pad recorded "frame mask", the --input dialect itself, so a
@@ -296,6 +317,12 @@ int main(int argc, char **argv) {
 #else
         md_full_frame(m, !interp && !coverage);
 #endif
+#ifdef M0BOY_PC_VULKAN
+        if (md_gpu_on) {
+            if (pc_frontend_present_gpu(&pc, &md_capture, W, H)) md_gpu_last = 1;
+            else { m0_vc_invalidate(&md_capture); md_capture_detach(); md_gpu_on = 0; md_gpu_last = 0; }
+        }
+#endif
         /* the battery back every two seconds of play, and once at the end */
         if (m->sram_dirty && m->frames - sram_flushed >= 120u) {
             if (save_sram(save_name, m)) m->sram_dirty = 0;
@@ -308,6 +335,18 @@ int main(int argc, char **argv) {
         if (audio_device && SDL_GetQueuedAudioSize(audio_device) < 44100u * 4u * 15u / 100u)
             SDL_QueueAudio(audio_device, pcm, audio_frames * 2u * sizeof *pcm);
         if (!limit && !m->fault) {
+#ifdef M0BOY_PC_VULKAN
+            if (md_gpu_on) {
+                if (pc.fast) { deadline = SDL_GetTicks64(); continue; }
+                deadline += 16u;
+                frame_fraction += 2u;
+                if (frame_fraction >= 3u) { ++deadline; frame_fraction -= 3u; }
+                uint64_t now = SDL_GetTicks64();
+                if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
+                else if (now - deadline > 100u) { deadline = now; frame_fraction = 0; }
+                continue;
+            }
+#endif
             if (!pc_frontend_present(&pc, pixels, W, H, W)) { running = 0; break; }
             if (pc.fast) { /* Tab held: no waiting */
                 deadline = SDL_GetTicks64();
@@ -321,6 +360,11 @@ int main(int argc, char **argv) {
             else if (now - deadline > 100u) { deadline = now; frame_fraction = 0; }
         }
     }
+#ifdef M0BOY_PC_VULKAN
+    if (md_gpu_last && pc.vk) {
+        if (!m0_vk_read(pc.vk, pixels)) md_gpu_last = 0;
+    }
+#endif
     okay = (!ppm || write_ppm(ppm, pixels)) && (!coverage || save_coverage(coverage, m));
     if (m->sram_dirty) { /* the battery once more: everything the game wrote */
         if (save_sram(save_name, m)) m->sram_dirty = 0;

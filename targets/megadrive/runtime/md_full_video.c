@@ -11,6 +11,9 @@
 #define MD_VIDEO_ASM 0
 #endif
 
+#ifdef MD_VIDEO_CAPTURE
+uint8_t md_vram_dirty[65536 >> 8];
+#endif
 #if MD_VIDEO_ASM
 void md_span_run(uint8_t *dst, uint8_t *pri, const uint8_t *pat, unsigned pal, unsigned packed);
 #endif
@@ -241,6 +244,7 @@ void md_full_line_ctx(const MdFull *m, MdLineCtx *c) {
     memcpy(c->reg, m->vdp_reg, sizeof c->reg);
     memcpy(c->vsram, m->vsram, sizeof c->vsram);
     memcpy(c->cram, m->cram_565, sizeof c->cram);
+    memcpy(c->cram_raw, m->cram, sizeof c->cram_raw);
 }
 
 void md_full_render_line(const MdFull *m, unsigned y, uint32_t *row) {

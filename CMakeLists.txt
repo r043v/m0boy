@@ -140,6 +140,14 @@ target_include_directories(m0boy_ngp_runtime_video PUBLIC targets/ngp/runtime ta
 target_compile_definitions(m0boy_ngp_runtime_video PUBLIC NGP_VIDEO_CAPTURE=1)
 add_executable(ngp_video_bench EXCLUDE_FROM_ALL targets/ngp/tests/ngp_video_bench.c)
 target_link_libraries(ngp_video_bench PRIVATE m0boy_ngp_runtime_video)
+# The Mega Drive VDP line renderer with the GPU compositor's capture.
+add_library(m0boy_md_video STATIC EXCLUDE_FROM_ALL targets/megadrive/runtime/md_full_video.c
+    targets/megadrive/video/md_capture.c targets/common/video/m0_vcapture.c)
+target_include_directories(m0boy_md_video PUBLIC targets/megadrive/runtime targets/megadrive/video
+    targets/m68k/runtime targets/sg1000/runtime targets/common/video targets/common/runtime)
+target_compile_definitions(m0boy_md_video PUBLIC MD_VIDEO_CAPTURE=1)
+add_executable(md_video_bench EXCLUDE_FROM_ALL targets/megadrive/tests/md_video_bench.c)
+target_link_libraries(md_video_bench PRIVATE m0boy_md_video)
 # MSX: the SG-1000 runtime with its memory map, ports and BIOS replaced (SG_MSX).
 add_library(m0boy_msx_runtime STATIC targets/sg1000/runtime/sg1000.c targets/sg1000/runtime/tms9918.c
     targets/msx/runtime/msx.c targets/msx/runtime/msx_ay.c)
@@ -512,6 +520,12 @@ if(BUILD_TESTS)
         target_link_libraries(ngp_vulkan_test PRIVATE m0boy_ngp_runtime_video m0boy_vk)
         add_test(NAME ngp_vulkan COMMAND ngp_vulkan_test)
         set_tests_properties(ngp_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(md_vulkan_test targets/megadrive/tests/md_vulkan_test.c)
+        add_dependencies(md_vulkan_test m0boy_md_shaders)
+        target_include_directories(md_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(md_vulkan_test PRIVATE m0boy_md_video m0boy_vk)
+        add_test(NAME megadrive_vulkan COMMAND md_vulkan_test)
+        set_tests_properties(megadrive_vulkan PROPERTIES SKIP_RETURN_CODE 77)
         file(GLOB M0_GB_RUNTIME_SOURCES "${PROJECT_SOURCE_DIR}/targets/meta/runtime/gbl_*.c")
         add_library(m0boy_gb_runtime_video STATIC EXCLUDE_FROM_ALL ${M0_GB_RUNTIME_SOURCES}
             targets/meta/video/gb_capture.c targets/common/video/m0_vcapture.c)

@@ -2,6 +2,9 @@
 #include <stdlib.h>
 #include "md_full.h"
 #include "md_dbg.h"
+#ifdef MD_VIDEO_CAPTURE
+void (*md_video_capture_hook)(const MdFull *m, unsigned line, const MdLineCtx *ctx);
+#endif
 #ifdef MD_TRACE
 #include "md_trace.h"
 #endif
@@ -30,6 +33,9 @@ void md_full_cram_sync(MdFull *m) {
 
 void md_full_reset(MdFull *m) {
     memset(m, 0, sizeof *m);
+#ifdef MD_VIDEO_CAPTURE
+    memset(md_vram_dirty, 1, sizeof md_vram_dirty);
+#endif
     m->a[7] = rom32(0);
     m->pc = rom32(4);
     m->sr = 0x2700;
@@ -179,6 +185,10 @@ static void vdp_store(MdFull *m, uint16_t v) {
     case 1:
         m->vram[addr] = (uint8_t)(v >> 8);
         m->vram[(addr + 1u) & 0xffffu] = (uint8_t)v;
+#ifdef MD_VIDEO_CAPTURE
+        md_vram_dirty[addr >> 8] = 1;
+        md_vram_dirty[((addr + 1u) & 0xffffu) >> 8] = 1;
+#endif
         break;
     case 3:
         m->cram[(addr >> 1) & 63u] = v & 0x0eeeu;
@@ -219,7 +229,11 @@ static void vdp_dma(MdFull *m) {
     if (mode == 3u) {
         for (uint32_t i = 0; i < length; ++i) {
             const uint8_t v = m->vram[source++ & 0xffffu];
-            m->vram[m->vdp_addr++ & 0xffffu] = v;
+            const uint32_t dst = m->vdp_addr++ & 0xffffu;
+            m->vram[dst] = v;
+#ifdef MD_VIDEO_CAPTURE
+            md_vram_dirty[dst >> 8] = 1;
+#endif
         }
     } else {
         for (uint32_t i = 0; i < length && !m->fault; ++i) {
@@ -384,5 +398,10 @@ void md_full_state_io(MdFull *m, M0StateIo io, void *ctx, int load) {
 #undef H
     memset(&m->wait, 0, sizeof m->wait); /* a followed wait loop is found again */
     m0_state_struct(m, sizeof *m, host, sizeof host / sizeof *host, io, ctx);
-    if (load) md_full_cram_sync(m);
+    if (load) {
+        md_full_cram_sync(m);
+#ifdef MD_VIDEO_CAPTURE
+        memset(md_vram_dirty, 1, sizeof md_vram_dirty);
+#endif
+    }
 }

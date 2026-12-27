@@ -1,0 +1,177 @@
+#version 450
+// The Mega Drive VDP picture from a capture (md_capture.c): the software
+// renderer (../runtime/md_full_video.c, render_indices and CRAM) restated
+// per pixel.  It is the oracle: any difference is a bug.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint VRAM = 0x0000u;
+const uint VSRAM = 0x10000u;
+const uint CRAM = 0x10080u;
+
+const uint SCALE3[8] = uint[8](0u, 36u, 72u, 109u, 145u, 182u, 218u, 255u);
+
+uint line_at;
+
+uint byte_at(uint a)
+{
+    return (memory[a >> 2] >> ((a & 3u) * 8u)) & 255u;
+}
+uint vbyte(uint a) { return byte_at(VRAM + (a & 0xffffu)); }
+uint vram_word(uint a)
+{
+    return (vbyte(a) << 8) | vbyte(a + 1u);
+}
+uint vs_byte(uint a) { return byte_at(VSRAM + (a % 80u)); }
+int vs_word(uint a)
+{
+    a %= 80u;
+    const uint v = (vs_byte(a) << 8) | vs_byte(a + 1u);
+    return int(v) - ((v & 0x8000u) != 0u ? 0x10000 : 0);
+}
+uint cram_word(uint i)
+{
+    const uint off = CRAM + ((i & 63u) * 2u);
+    return byte_at(off) | (byte_at(off + 1u) << 8);
+}
+uint reg(uint r) { return regs[line_at + r] & 255u; }
+
+uint argb(uint idx)
+{
+    const uint c = cram_word(idx);
+    const uint r = SCALE3[(c & 14u) >> 1], g = SCALE3[(c >> 5) & 7u], b = SCALE3[(c >> 9) & 7u];
+    return 0xff000000u | (r << 16) | (g << 8) | b;
+}
+
+uint pattern_pixel(uint tile, uint x, uint y)
+{
+    const uint a = (((tile & 0x7ffu) * 32u + y * 4u + (x >> 1u)) & 0xffffu);
+    const uint b = vbyte(a);
+    return (x & 1u) != 0u ? (b & 15u) : (b >> 4);
+}
+
+void plane_pixel(uint p, uint x, uint y, out uint idx, out uint pri)
+{
+    const uint hbase = (reg(13) & 0x3fu) << 10;
+    const uint scroll_mode = reg(11) & 3u;
+    const uint hrow = scroll_mode == 3u ? y : scroll_mode == 2u ? (y & ~7u) : 0u;
+    const uint wcode = reg(16) & 3u, hcode = (reg(16) >> 4) & 3u;
+    const uint pw = wcode == 3u ? 128u : wcode == 1u ? 64u : 32u;
+    const uint height = hcode == 3u ? 128u : hcode == 1u ? 64u : 32u;
+    const uint base = p != 0u ? ((reg(4) & 7u) << 13) : ((reg(2) & 0x38u) << 10);
+    const uint mask_x = pw * 8u - 1u, mask_y = height * 8u - 1u;
+    const uint hw = vram_word(hbase + hrow * 4u + p * 2u);
+    const int hs = int(hw) - ((hw & 0x8000u) != 0u ? 0x10000 : 0);
+    const int vs = (reg(11) & 4u) != 0u ? vs_word((x >> 4) * 4u + p * 2u) : vs_word(p * 2u);
+    const uint px = uint(int(x) - hs) & mask_x;
+    const uint py = uint(int(y) + vs) & mask_y;
+    const uint e = vram_word(base + ((((py >> 3) * pw + (px >> 3)) << 1) & 0xffffu));
+    const uint row = (e & 0x1000u) != 0u ? 7u - (py & 7u) : (py & 7u);
+    const uint col = (e & 0x0800u) != 0u ? 7u - (px & 7u) : (px & 7u);
+    const uint b = vbyte((((e & 0x7ffu) << 5) | (row << 2) | (col >> 1)) & 0xffffu);
+    const uint nib = (col & 1u) != 0u ? (b & 15u) : (b >> 4);
+    idx = nib != 0u ? (((e >> 9) & 0x30u) | nib) : 0u;
+    pri = (e >> 15) & 1u;
+}
+
+uint window_pixel(uint x, uint y, out uint pri)
+{
+    const uint wbase = (reg(3) & ((reg(12) & 1u) != 0u ? 0x3cu : 0x3eu)) << 10;
+    const uint wcells = (reg(12) & 1u) != 0u ? 64u : 32u;
+    const uint x0 = x & ~7u;
+    const uint e = vram_word(wbase + ((((y >> 3) * wcells + (x0 >> 3)) << 1) & 0xffffu));
+    const uint row = (e & 0x1000u) != 0u ? 7u - (y & 7u) : (y & 7u);
+    const uint col = (e & 0x0800u) != 0u ? 7u - (x & 7u) : (x & 7u);
+    const uint b = vbyte((((e & 0x7ffu) << 5) | (row << 2) | (col >> 1)) & 0xffffu);
+    const uint nib = (col & 1u) != 0u ? (b & 15u) : (b >> 4);
+    pri = (e >> 15) & 1u;
+    return nib != 0u ? (((e >> 9) & 0x30u) | nib) : 0u;
+}
+
+bool sprite_pixel(uint x, uint y, uint width, out uint sidx, out uint spri)
+{
+    sidx = 0u;
+    spri = 0u;
+    const uint base = (reg(5) & (width == 320u ? 0x7eu : 0x7fu)) << 9;
+    const uint max_sprites = width == 320u ? 80u : 64u;
+    const uint line_sprites = width == 320u ? 20u : 16u;
+    uint link = 0u, found = 0u, pixels = 0u;
+    bool masked = false, shown = false;
+    for (uint i = 0u; i < max_sprites; ++i) {
+        const uint a = base + link * 8u;
+        const uint sy = vram_word(a) & 0x1ffu;
+        const uint shape = vram_word(a + 2u);
+        const uint tile = vram_word(a + 4u);
+        const uint sxpos = vram_word(a + 6u) & 0x1ffu;
+        const uint w = (((shape >> 10) & 3u) + 1u) * 8u;
+        const uint h = (((shape >> 8) & 3u) + 1u) * 8u;
+        const int dy = int(y) - int(sy) + 128;
+        if (dy >= 0 && uint(dy) < h) {
+            found++;
+            if (found > line_sprites) break;
+            if (sxpos == 0u && shown) masked = true;
+            if (sxpos != 0u) shown = true;
+            if (masked) break;
+            const int x0 = int(sxpos) - 128;
+            const int dx_target = int(x) - x0;
+            if (dx_target >= 0 && uint(dx_target) < w) {
+                if (pixels + uint(dx_target) + 1u <= width) {
+                    const uint dx = uint(dx_target);
+                    const uint col = (tile & 0x0800u) != 0u ? w - 1u - dx : dx;
+                    const uint row = (tile & 0x1000u) != 0u ? h - 1u - uint(dy) : uint(dy);
+                    const uint pattern = (tile & 0x7ffu) + (col >> 3) * (h >> 3) + (row >> 3);
+                    const uint nib = pattern_pixel(pattern, col & 7u, row & 7u);
+                    if (nib != 0u) {
+                        sidx = ((tile >> 9) & 0x30u) | nib;
+                        spri = (tile >> 15) & 1u;
+                        return true;
+                    }
+                }
+            }
+            pixels += w;
+            if (pixels > width) break;
+        }
+        link = shape & 0x7fu;
+        if (link == 0u) break;
+    }
+    return false;
+}
+
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = first + gl_GlobalInvocationID.y;
+    if (x >= width) return;
+    line_at = y * reg_words;
+    const uint bottom = (reg(12) & 1u) != 0u ? 320u : 256u;
+    const uint backdrop = reg(7) & 63u;
+    if (x >= bottom || (reg(1) & 0x40u) == 0u) {
+        picture[y * width + x] = argb(backdrop);
+        return;
+    }
+    uint b = 0u, bpri = 0u, a = 0u, apri = 0u;
+    plane_pixel(1u, x, y, b, bpri);
+    const uint hreg = reg(17), vreg = reg(18);
+    const uint hx = (hreg & 0x1fu) * 16u, vy = (vreg & 0x1fu) * 8u;
+    const bool window_line = (vreg & 0x80u) != 0u ? y >= vy : y < vy;
+    const uint x0 = x & ~7u;
+    if (window_line || ((hreg & 0x80u) != 0u ? x0 >= hx : x0 < hx))
+        a = window_pixel(x, y, apri);
+    else
+        plane_pixel(0u, x, y, a, apri);
+    uint s = 0u, spri = 0u;
+    const bool have_s = sprite_pixel(x, y, bottom, s, spri);
+    if (!have_s) s = 0u;
+    uint idx = backdrop;
+    if (b != 0u && bpri == 0u) idx = b;
+    if (a != 0u && apri == 0u) idx = a;
+    if (s != 0u && spri == 0u) idx = s;
+    if (b != 0u && bpri != 0u) idx = b;
+    if (a != 0u && apri != 0u) idx = a;
+    if (s != 0u && spri != 0u) idx = s;
+    picture[y * width + x] = argb(idx);
+}

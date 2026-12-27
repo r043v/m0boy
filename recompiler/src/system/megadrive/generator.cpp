@@ -165,6 +165,40 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     write(src / "md_rom.c", data.str());
     }
     if (pc) {
+        for (const char* name : { "m0_vk.c", "m0_vk.h", "m0_vk_swapchain.c", "m0_vk_swapchain.h",
+                                  "m0_vcapture.c", "m0_vcapture.h", "shaders/m0_present.vert",
+                                  "shaders/m0_present.frag" })
+            copy_template(o.targets_dir / "common" / "video" / name, src / fs::path(name).filename());
+        for (const char* name : { "md_capture.c", "md_capture.h", "md_vdp.comp" })
+            copy_template(o.targets_dir / "megadrive" / "video" / name, src / name);
+        copy_template(o.targets_dir / "consoles" / "pc" / "pc_vulkan.c", src / "pc_vulkan.c");
+        const std::vector<std::pair<std::string, std::string>> shaders = {
+            {"m0_present.vert", "m0_present_vert_spirv"},
+            {"m0_present.frag", "m0_present_frag_spirv"},
+            {"md_vdp.comp", "md_vdp_spirv"}};
+        const std::vector<std::string> vulkan_sources = {
+            "pc_vulkan.c", "m0_vk.c", "m0_vk_swapchain.c", "m0_vcapture.c", "md_capture.c"};
+        std::string vulkan_manifest = "needs vulkan glslang\n", vulkan_cmake, vulkan_headers, vulkan_files;
+        for (const auto& [file, var] : shaders) {
+            vulkan_manifest += "spirv src/" + file + " " + var + " " + var + ".h\n";
+            vulkan_cmake += "    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h\n"
+                            "        COMMAND ${GLSLANG} -V --target-env vulkan1.0 --vn " + var + " -o ${CMAKE_CURRENT_BINARY_DIR}/" + var +
+                            ".h ${CMAKE_CURRENT_SOURCE_DIR}/src/" + file + "\n"
+                            "        DEPENDS src/" + file + " VERBATIM)\n";
+            vulkan_headers += " ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h";
+        }
+        vulkan_manifest += "def M0BOY_PC_VULKAN=1 MD_VIDEO_CAPTURE=1\nlib vulkan\nsrc";
+        for (const auto& file : vulkan_sources) {
+            vulkan_manifest += " src/" + file;
+            vulkan_files += " src/" + file;
+        }
+        write(o.output / "m0_vulkan.cmake",
+              "find_package(Vulkan QUIET)\nfind_program(GLSLANG glslangValidator)\n"
+              "if(Vulkan_FOUND AND GLSLANG)\n" + vulkan_cmake +
+              "    target_sources(md_pc PRIVATE" + vulkan_files + vulkan_headers + ")\n"
+              "    target_include_directories(md_pc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})\n"
+              "    target_compile_definitions(md_pc PRIVATE M0BOY_PC_VULKAN=1 MD_VIDEO_CAPTURE=1)\n"
+              "    target_link_libraries(md_pc PRIVATE Vulkan::Vulkan)\nendif()\n");
         write(o.output / "CMakeLists.txt",
             "cmake_minimum_required(VERSION 3.20)\nproject(md_native C)\n"
             "set(CMAKE_C_STANDARD 11)\nfind_package(PkgConfig REQUIRED)\n"
@@ -173,7 +207,8 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
             "src/md_full_bus.c src/md_full_video.c src/md_full_audio.c src/md_ym2612.c src/md_full_z80.c src/z80.c " + std::string(external ? "src/md_rom_ext.c" : "src/md_rom.c") + ")\n"
             + std::string(external ? "target_compile_definitions(md_pc PRIVATE MD_ROM_EXTERNAL=1)\n" : "") +
             "target_compile_options(md_pc PRIVATE -O3)\n"
-            "target_link_libraries(md_pc PRIVATE PkgConfig::SDL2 m)\n");
+            "target_link_libraries(md_pc PRIVATE PkgConfig::SDL2 m)\n"
+            "include(\"${CMAKE_CURRENT_SOURCE_DIR}/m0_vulkan.cmake\" OPTIONAL)\n");
         {
             project::PcProgram prog; prog.exe = "md_pc";
             prog.sources = {"src/md_full_pc.c", "src/pc_frontend.c", "src/md_full_code.c", "src/md_full_cpu.c", "src/md_full_bus.c",
@@ -181,6 +216,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
             if (external) prog.defines = {"MD_ROM_EXTERNAL=1"};
             prog.includes = {}; prog.olevel = "3";
             project::write_manifest(o.output, {prog});
+            std::ofstream(o.output / "m0boy.build", std::ios::app) << vulkan_manifest << "\nend\n";
         }
     } else {
         /* The ESP32 console project: the family's shared core, the console's

@@ -178,6 +178,13 @@ void md_full_frame(MdFull *m, int native) {
             /* the frontend hook first (the ESP32 one captures the line's
              * registers for its second core), then the reference row */
             if (m->line_hook) m->line_hook(m->hook_user, m, line - VBLANK_LINES);
+#ifdef MD_VIDEO_CAPTURE
+            if (md_video_capture_hook) {
+                MdLineCtx ctx;
+                md_full_line_ctx(m, &ctx);
+                md_video_capture_hook(m, line - VBLANK_LINES, &ctx);
+            } else
+#endif
             if (m->screen) md_full_render_line(m, line - VBLANK_LINES, m->screen + (line - VBLANK_LINES) * 320u);
         }
         /* The horizontal counter counts active lines (and the first blank
