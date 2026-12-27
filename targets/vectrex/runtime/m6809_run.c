@@ -12,6 +12,20 @@
  * left to the reference, one instruction at a time.
  * tests/test_vectrex_core.c runs both cores in lockstep on random code. */
 #include "vectrex.h"
+#if __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h"
+#endif
+#ifdef M0_COV_AVAILABLE
+static void vx_report_interpreted(uint16_t pc) {
+  static const char header[] =
+      "# deepeel vectrex coverage v1: bank offset flags hits run\n";
+  if (!m0_cov_on(header)) return;
+  const unsigned off = pc;
+  m0_cov_add(off, "%x %x 21 1 1", off >> 14, off);
+}
+#else
+#define vx_report_interpreted(pc) ((void)0)
+#endif
 
 #define C 1u
 #define V 2u
@@ -31,7 +45,7 @@
     start = c->start;                                                          \
   } while (0)
 
-#define RD(addr_)                                                              \
+#define RDF(addr_)                                                             \
   ({                                                                           \
     const uint32_t a_ = (addr_);                                               \
     const uint8_t *const m_ = rmap[a_ >> 10];                                  \
@@ -43,6 +57,14 @@
       r_ = vx_read(v, (uint16_t)a_);                                           \
       RELOAD();                                                                \
     }                                                                          \
+    r_;                                                                        \
+  })
+#define RD(addr_)                                                              \
+  ({                                                                           \
+    const uint32_t a_ = (addr_);                                               \
+    uint32_t r_ = RDF(a_);                                                     \
+    if (vx_access_hook)                                                        \
+      vx_access_hook(vx_access_ctx, (uint16_t)a_, (uint8_t)r_, 0);             \
     r_;                                                                        \
   })
 #define WR(addr_, val_)                                                        \
@@ -57,6 +79,8 @@
       vx_write(v, (uint16_t)a_, (uint8_t)d_);                                  \
       RELOAD();                                                                \
     }                                                                          \
+    if (vx_access_hook)                                                        \
+      vx_access_hook(vx_access_ctx, (uint16_t)a_, (uint8_t)d_, 1);             \
   } while (0)
 #define RD16(addr_)                                                            \
   ({                                                                           \
@@ -75,7 +99,7 @@
   ({                                                                           \
     const uint32_t at_ = pc;                                                   \
     pc = (pc + 1u) & 0xffffu;                                                  \
-    RD(at_);                                                                   \
+    RDF(at_);                                                                  \
   })
 #define FETCH16()                                                              \
   ({                                                                           \
@@ -273,6 +297,7 @@ VX_LOOP_FN(Vectrex *v, uint32_t stop) {
   while ((int32_t)(cycles - stop) < 0) {
     start = cycles;
     COVER(pc);
+    vx_report_interpreted((uint16_t)pc);
     if (v->attention) {
       v->attention = (uint8_t)((v->via.ier & 0x7f) | c->waiting | v->fast_boot |
                                (c->illegal >= 1000));

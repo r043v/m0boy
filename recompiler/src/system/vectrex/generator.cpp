@@ -168,6 +168,7 @@ bool generate(const fs::path &cartridge, const GenerateOptions &o,
     for (const char *file : {"vectrex.h", "vectrex.c", "m6809.c", "m6809_run.c", "via.c", "psg.c", "vx_gen.h",
                              "via_asm.S", "vx_via_asm.h"})
       copy_template(tpl / "runtime" / file, src / file);
+    copy_template(o.targets_dir / "common/runtime/m0_partial_cov.h", src / "m0_partial_cov.h");
 
     /* the system ROM: built into a console firmware; on the PC, when one
      * is at hand, its code is compiled too (the host checks the ROM it
@@ -220,7 +221,7 @@ bool generate(const fs::path &cartridge, const GenerateOptions &o,
         /* --rom-external: no cartridge bytes in the project; the window loads it (m0_rom_ext.h) */
         write(src / "vx_rom_id.h", rom_id_header("VX", rom.data(), rom.size(), o.name));
         copy_template(o.targets_dir / "common/runtime/m0_rom_ext.h", src / "m0_rom_ext.h");
-        cart = "#include <stdint.h>\nconst unsigned vectrex_cart_size = " + std::to_string(rom.size()) +
+        cart = "#include <stdint.h>\nunsigned vectrex_cart_size = " + std::to_string(rom.size()) +
                ";\nconst uint8_t *vectrex_cart; /* set at start-up from the ROM file */\n";
       }
       write(src / "vx_cart.c", cart);

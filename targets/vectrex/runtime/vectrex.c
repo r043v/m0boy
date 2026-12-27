@@ -1,5 +1,7 @@
 #include "vectrex.h"
 #include <string.h>
+VX_TL VxAccessHook vx_access_hook;
+VX_TL void *vx_access_ctx;
 uint8_t vx_read(Vectrex *v, uint16_t addr) {
   if (addr < 0x8000)
     return addr < vectrex_cart_size ? vectrex_cart[addr] : 0xff;

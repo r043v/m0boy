@@ -75,6 +75,17 @@ typedef struct {
   uint8_t tone_level[3], noise_level, env_level, env_hold;
   int8_t env_dir;
 } AySynth;
+/* Optional host observer for the CPU's data reads and writes (deepeel's
+ * bus observers): not part of the saved state.  VX_TL lets a host keep one
+ * set per thread. */
+#ifndef VX_TL
+#define VX_TL
+#endif
+typedef void (*VxAccessHook)(void *context, uint16_t addr, uint8_t value,
+                             int write);
+extern VX_TL VxAccessHook vx_access_hook;
+extern VX_TL void *vx_access_ctx;
+
 typedef struct {
   M6809 cpu;
   VIA via;
@@ -96,11 +107,15 @@ typedef struct {
 } Vectrex;
 
 #ifdef M0_ROM_EXTERNAL /* PC build whose cartridge is loaded at run time (m0_rom_ext.h) */
-extern const uint8_t *vectrex_cart;
+#ifndef VX_CART_TL
+#define VX_CART_TL
+#endif
+extern VX_CART_TL const uint8_t *vectrex_cart;
+extern VX_CART_TL unsigned vectrex_cart_size;
 #else
 extern const uint8_t vectrex_cart[];
-#endif
 extern const unsigned vectrex_cart_size;
+#endif
 
 /* the frontend's: a stroke from (x0, y0) to (x1, y1) in beam coordinates,
  * brightness z (1..127), drawn during `cycles` CPU cycles */

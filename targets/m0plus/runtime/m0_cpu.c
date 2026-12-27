@@ -1,5 +1,41 @@
 #include "m0_cpu.h"
 #include <string.h>
+#if __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h"
+#endif
+#ifdef M0_COV_AVAILABLE
+#if __has_include("m0_native_compiled.h")
+#include "m0_native_compiled.h"
+#define M0_COV_HAS_COMPILED 1
+#endif
+#ifndef M0_COV_NAME
+#if defined(M0_FLASH_BASE) && (M0_FLASH_BASE == 0x4000u)
+#define M0_COV_NAME "meta"
+#else
+#define M0_COV_NAME "pokitto"
+#endif
+#endif
+#ifndef M0_COV_BASE
+#if defined(M0_FLASH_BASE)
+#define M0_COV_BASE M0_FLASH_BASE
+#else
+#define M0_COV_BASE 0u
+#endif
+#endif
+static void m0_cov_report(uint32_t pc) {
+    static const char header[] =
+        "# deepeel " M0_COV_NAME " coverage v1: bank offset flags hits run\n";
+#ifdef M0_COV_HAS_COMPILED
+    if (m0_native_compiled(pc)) return;
+#endif
+    if (!m0_cov_on(header)) return;
+    if (pc < (uint32_t)M0_COV_BASE) return;
+    const uint32_t off = pc - (uint32_t)M0_COV_BASE;
+    m0_cov_add(off, "%x %x 21 1 1", off >> 14, off);
+}
+#else
+#define m0_cov_report(pc) ((void)0)
+#endif
 
 static uint32_t rd(M0Cpu *m, uint32_t a, unsigned n) { return m->read(m->board, a, n); }
 static void wr(M0Cpu *m, uint32_t a, uint32_t v, unsigned n) { ++m->stores; m->write(m->board, a, v, n); }
@@ -102,6 +138,7 @@ void m0_cpu_reset(M0Cpu *m, void *board, M0Read read, M0Write write,
 void m0_cpu_step(M0Cpu *m) {
     if (m->fault) return;
     uint32_t pc = m->r[15];
+    m0_cov_report(pc);
     uint16_t op = (uint16_t)rd(m, pc, 2);
     uint16_t op2 = (op & 0xf800u) >= 0xe800u ? (uint16_t)rd(m, pc + 2, 2) : 0;
     m0_cpu_execute(m, pc, op, op2);

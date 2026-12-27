@@ -206,10 +206,10 @@ static int save_coverage(const char *path) {
   FILE *f = fopen(path, "w");
   if (!f)
     return 0;
-  fprintf(f, "# m0boy.vectrex.coverage v1: address, instructions started\n");
+  fprintf(f, "# deepeel vectrex coverage v1: bank offset flags hits run\n");
   for (unsigned pc = 0; pc < 65536; pc++)
     if (vx_coverage_hits[pc])
-      fprintf(f, "%04x %u\n", pc, vx_coverage_hits[pc]);
+      fprintf(f, "%x %x 33 %u 1\n", pc >> 14, pc, vx_coverage_hits[pc]);
   return fclose(f) == 0;
 }
 /* --explore frames (m0_explore.h through m0_explore_host.h): the

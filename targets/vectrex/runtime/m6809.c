@@ -10,7 +10,7 @@
 #define H 32
 #define F 64
 #define E 128
-static inline uint8_t rb(Vectrex *v, uint16_t a) {
+static inline uint8_t raw_read(Vectrex *v, uint16_t a) {
   if (a < 0x8000)
     return a < vectrex_cart_size ? vectrex_cart[a] : 0xff;
   if (a >= 0xe000)
@@ -19,12 +19,20 @@ static inline uint8_t rb(Vectrex *v, uint16_t a) {
     return v->ram[a & 1023];
   return vx_read(v, a);
 }
+static inline uint8_t rb(Vectrex *v, uint16_t a) {
+  uint8_t value = raw_read(v, a);
+  if (vx_access_hook)
+    vx_access_hook(vx_access_ctx, a, value, 0);
+  return value;
+}
 static inline void wb(Vectrex *v, uint16_t a, uint8_t x) {
   v->cpu.writes++;
   if ((a & 0xf800) == 0xc800)
     v->ram[a & 1023] = x;
   else
     vx_write(v, a, x);
+  if (vx_access_hook)
+    vx_access_hook(vx_access_ctx, a, x, 1);
 }
 static uint16_t rw(Vectrex *v, uint16_t a) {
   return (uint16_t)(rb(v, a) << 8 | rb(v, (uint16_t)(a + 1)));
@@ -33,7 +41,7 @@ static void ww(Vectrex *v, uint16_t a, uint16_t x) {
   wb(v, a, x >> 8);
   wb(v, (uint16_t)(a + 1), (uint8_t)x);
 }
-static inline uint8_t fetch(Vectrex *v) { return rb(v, v->cpu.pc++); }
+static inline uint8_t fetch(Vectrex *v) { return raw_read(v, v->cpu.pc++); }
 static uint16_t fetch16(Vectrex *v) {
   uint16_t a = fetch(v);
   return (uint16_t)(a << 8 | fetch(v));

@@ -26,6 +26,9 @@ typedef struct SDL_GameController SDL_GameController;
 typedef struct SDL_Joystick SDL_Joystick;
 #endif
 #include "aka.h"
+#if __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h"
+#endif
 #ifndef GM0_EMBEDDED
 #include <zlib.h>
 #endif
@@ -4600,6 +4603,29 @@ static void prof_write(void) {
     fclose(f);
 }
 
+#ifdef M0_COV_AVAILABLE
+#if __has_include("m0_native_compiled.h")
+#include "m0_native_compiled.h"
+#define GM0_COV_HAS_COMPILED 1
+#endif
+static void gm0_cov_report(int T, uint32_t pc) {
+    static const char h_meta[] =
+        "# deepeel meta coverage v1: bank offset flags hits run\n";
+    static const char h_pokitto[] =
+        "# deepeel pokitto coverage v1: bank offset flags hits run\n";
+#ifdef GM0_COV_HAS_COMPILED
+    if (m0_native_compiled(pc)) return;
+#endif
+    if (!m0_cov_on(T == TGT_POKITTO ? h_pokitto : h_meta)) return;
+    const uint32_t base = T == TGT_POKITTO ? 0u : 0x4000u;
+    if (pc < base) return;
+    const uint32_t off = pc - base;
+    m0_cov_add(off, "%x %x 21 1 1", off >> 14, off);
+}
+#else
+#define gm0_cov_report(T, pc) ((void)0)
+#endif
+
 /* le pas, instancié par cible (T) et par mode (D : traces TRACE_TAIL/
  * EMU_TRACE et profil EMU_PROF, hors de la boucle rapide) */
 static ALWAYS_INLINE void step_t(const int T, const int D) {
@@ -4641,6 +4667,7 @@ static ALWAYS_INLINE void step_t(const int T, const int D) {
     if (native_enabled < 0) native_enabled = getenv("M0_INTERP") == NULL;
     if (native_enabled && gm0_native_step(T, pc, op, &w, &cyc)) goto gm0_native_done;
 #endif
+    gm0_cov_report(T, pc);
     switch (op >> 8) {
     /* ---- décalages immédiats, add/sub 3 opérandes */
     case 0x00 ... 0x07: { /* LSLS imm */

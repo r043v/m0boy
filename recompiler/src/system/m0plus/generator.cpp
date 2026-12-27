@@ -449,8 +449,10 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
         fs::create_directories(source, ec);
         if (ec) { error = "Cannot create native source directory: " + ec.message(); return false; }
         const fs::path host = runtime_dir.parent_path() / "host/m0_native_host.c";
+        const fs::path partial = runtime_dir.parent_path().parent_path() / "common/runtime/m0_partial_cov.h";
         std::vector<fs::path> shared = {runtime_dir / "m0_cpu.h", runtime_dir / "m0_cpu.c",
-                                        runtime_dir / "m0_machine.h", runtime_dir / "m0_machine.c"};
+                                        runtime_dir / "m0_machine.h", runtime_dir / "m0_machine.c",
+                                        partial};
         if (system != SystemId::meta) shared.push_back(host);
         for (const fs::path& file : shared) {
             ec.clear();
@@ -484,6 +486,32 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
         const uint32_t base = system == SystemId::meta ? 0x4000u : 0u;
         const auto compiled = walk(bytes, base, coverage, error);
         if (!error.empty()) return false;
+        /* Host coverage reporting skips heads this build already translates
+         * (a boundary fallback must not be reported as a missing head). */
+        {
+            const size_t words = (bytes.size() + 1u) / 2u;
+            std::vector<uint8_t> bits((words + 7u) / 8u, 0);
+            for (uint32_t pc : compiled) {
+                if (pc < base) continue;
+                const size_t off = (pc - base) >> 1;
+                if (off < words) bits[off >> 3] |= (uint8_t)(1u << (off & 7u));
+            }
+            std::ofstream header(source / "m0_native_compiled.h");
+            header << "/* Generated: heads translated by this M0+ build. */\n"
+                      "#ifndef M0_NATIVE_COMPILED_H\n#define M0_NATIVE_COMPILED_H\n#include <stdint.h>\n"
+                      "#define M0_NATIVE_COMPILED_BASE 0x" << std::hex << base
+                   << "u\n#define M0_NATIVE_COMPILED_SIZE 0x" << bytes.size() << "u\n"
+                      "static const uint8_t m0_native_compiled_bits[] = {";
+            for (size_t i = 0; i < bits.size(); ++i)
+                header << (i ? "," : "") << "0x" << std::hex << unsigned(bits[i]);
+            header << "};\nstatic inline int m0_native_compiled(uint32_t pc) {\n"
+                      "    uint64_t off = (uint64_t)pc - M0_NATIVE_COMPILED_BASE;\n"
+                      "    if ((uint64_t)pc < M0_NATIVE_COMPILED_BASE || off >= M0_NATIVE_COMPILED_SIZE) return 0;\n"
+                      "    off >>= 1;\n"
+                      "    return (m0_native_compiled_bits[off >> 3] >> (off & 7u)) & 1u;\n}\n"
+                      "#endif\n";
+            if (!header) { error = "Cannot write M0+ compiled-head table"; return false; }
+        }
         size_t board_native = 0;
         {
             std::ofstream code, dispatch;
