@@ -1427,6 +1427,26 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
                 o << " if (budget <= 0) " << (far ? "{ k_ = " + hex(in.target >> 16, 2) + "; pc_ = " +
                                                        hex(in.target & 0xFFFF) + "; goto out; }"
                                                   : "{ pc_ = " + hex(in.target & 0xFFFF) + "; goto out; }");
+            if (opt_.port) {
+                const uint64_t tctx = ctx_with_k(in.ctx, in.target >> 16);
+                auto ti = ins_.find(Key{in.target, tctx});
+                auto bi = ins_.find(Key{in.next, in.ctx});
+                if (ti != ins_.end() && ti->second.label && bi != ins_.end() && bi->second.label &&
+                    ti->second.region != in.region) {
+                    const bool same_region = bi->second.region == in.region;
+                    o << "\n    /* direct long call to translated function */\n"
+                      << "    if (snes_gen_depth < M0_CALL_DEPTH) { SNES_SAVE(); machine.cpu.k = "
+                      << hex(in.target >> 16, 2) << "; machine.cpu.pc = " << hex(in.target & 0xFFFF)
+                      << "; snes_gen_depth++; budget = r_" << ti->second.region << "(budget, " << ti->second.local
+                      << "); snes_gen_depth--; if (budget > 0 && SNES_RESUMED(" << hex(ret) << ", " << hex64(in.ctx)
+                      << ")) { ";
+                    if (same_region)
+                        o << "SNES_RELOAD(); goto L_" << hex(in.next, 6) << "; } return budget; }\n";
+                    else
+                        o << "return budget; } return budget; }\n";
+                    return;
+                }
+            }
             o << " " << go(in, in.target) << "\n";
             return;
         }
