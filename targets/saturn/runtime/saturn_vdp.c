@@ -322,6 +322,9 @@ static inline void v1_ramp_step(V1Ramp *r)
     r->value += r->whole + (carry ? r->sign : 0);
 }
 
+/* Colour calculation modes 4, 6 and 7 shade (ST-013 p.95), then halve or blend as their low bits say; 5 is prohibited. */
+static inline int v1_shaded(unsigned pmod) { return (pmod & 4) && (pmod & 3) != 1; }
+
 static unsigned v1_gouraud(unsigned color, unsigned shade)
 {
     unsigned result = color & 0x8000;
@@ -509,7 +512,9 @@ static unsigned v1_row_run(const V1Row *r, unsigned long *drawn, unsigned kind)
     case (mesh) * 32 + (format) * 8 + 2: return v1_row(r, drawn, format, 0, 2, mesh); \
     case (mesh) * 32 + (format) * 8 + 3: return v1_row(r, drawn, format, 0, 3, mesh); \
     case (mesh) * 32 + (format) * 8 + 4: return v1_row(r, drawn, format, 1, 0, mesh); \
-    case (mesh) * 32 + (format) * 8 + 5: return v1_row(r, drawn, format, 0, V1_MSB_ON, mesh);
+    case (mesh) * 32 + (format) * 8 + 5: return v1_row(r, drawn, format, 0, V1_MSB_ON, mesh); \
+    case (mesh) * 32 + (format) * 8 + 6: return v1_row(r, drawn, format, 1, 2, mesh); \
+    case (mesh) * 32 + (format) * 8 + 7: return v1_row(r, drawn, format, 1, 3, mesh);
 #define V1_KIND(format) V1_BLENDS(format, 0) V1_BLENDS(format, 1)
     switch (kind) {
     V1_KIND(V1_NONE) V1_KIND(V1_NIBBLE) V1_KIND(V1_BYTE) V1_KIND(V1_WORD)
@@ -586,7 +591,7 @@ static void v1_shape(V1 *v, const int *p, unsigned corners, unsigned kind, unsig
     if (kind == SATURN_VDP1_TEXTURED && !(pmod & 0x80) && !v1_has_end_code(v->vram, src & VRAM_MASK, tw, th, pmod >> 3 & 7)) pmod |= 0x80;
     w[4] = ctrl | pmod << 16; w[5] = colr | kind << 16;
     w[6] = (src & VRAM_MASK) | (v->eos ? 0x80000000u : 0); w[7] = tw | th << 16;
-    if (kind != SATURN_VDP1_LINE && (pmod & 7) == 4)
+    if (kind != SATURN_VDP1_LINE && v1_shaded(pmod))
         for (unsigned i = 0; i < 4; i++) w[8 + i / 2] |= r16(v->vram, (grda + i * 2) & VRAM_MASK) << (i & 1) * 16;
     w[10] = (unsigned)v->sys_x | (unsigned)v->sys_y << 16;
     w[11] = (unsigned)v->usr_x0 | (unsigned)v->usr_y0 << 16; w[12] = (unsigned)v->usr_x1 | (unsigned)v->usr_y1 << 16;
@@ -624,10 +629,10 @@ static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigne
 {
     if (v->device) { v1_shape(v, p, 4, textured ? SATURN_VDP1_TEXTURED : SATURN_VDP1_PLAIN, ctrl, pmod, colr, src, tw, th, grda); return; }
     if (textured && (!tw || !th)) return;
-    int gouraud = (pmod & 7) == 4;
+    int gouraud = v1_shaded(pmod);
     unsigned shade[4];
+    if ((pmod & 7) == 4) v->cost += 4;                    // gouraud table read (vdp1_sprite.cpp); modes 6-7 not measured
     if (gouraud) {
-        v->cost += 4;                                     // gouraud table read (vdp1_sprite.cpp)
         for (unsigned i = 0; i < 4; i++) shade[i] = r16(v->vram, grda + i * 2);
     }
     if (!v->fb) gouraud = 0;                              // timing only: the shade costs nothing more
@@ -651,7 +656,7 @@ static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigne
     // Rows that v1_row can draw, when they lie inside the clip
     const unsigned mode = (pmod >> 3) & 7;
     const unsigned format = !textured ? V1_NONE : mode <= 1 ? V1_NIBBLE : mode <= 4 ? V1_BYTE : V1_WORD;
-    const unsigned kind = (pmod & 0x100 ? 32 : 0) + format * 8 + (pmod & 0x8000 ? 5 : gouraud ? 4 : pmod & 3);
+    const unsigned kind = (pmod & 0x100 ? 32 : 0) + format * 8 + (pmod & 0x8000 ? 5 : gouraud ? pmod & 7 : pmod & 3);
     if (v1_probe_n < 0) v1_probe_init();
     const int direct = v->fb && !v->bits8 && !(v->lace & 8u) && !v1_probe_n && (pmod & 0x600) != 0x600;   // the row runs write 16-bit words
     uint16_t lut[16];

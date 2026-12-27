@@ -591,3 +591,6 @@ manuel) et `saturn_vdp1_gpu_test` (mêmes pixels en Vulkan).
   s'applique. Sans effet particulier en 8 bits par point (le manuel l'interdit). Dans l'image agrandie dessinée par le
   GPU, un code de palette marqué est un point d'alpha 1/255 (mélange `MAX` sur le seul canal alpha), que
   `vdp2.comp`, `vdp1_native.comp` et la relecture CPU reconnaissent.
+- **Gouraud en modes 6 et 7** (p. 95) : la teinte est appliquée, puis la demi-luminance (6) ou la demi-transparence (7,
+  seulement sur un point de fond au bit 15 posé, sinon le point teinté est écrit tel quel). Seul le mode 4 teintait.
+  Le temps compté par commande n'a pas changé (la lecture de la table n'est facturée qu'en mode 4, faute de mesure).

@@ -29,6 +29,7 @@ int main(void)
         if (rnd(3)) pmod &= ~0x100u;
         if (rnd(2)) pmod &= ~0x400u;
         if (!rnd(3)) pmod = (pmod & ~7u) | 4u;
+        if (!rnd(6)) pmod |= 0x8000u;                                 /* MSB ON */
         const unsigned ctrl = (unsigned)rnd(64), colr = (unsigned)rnd(65536), src = (unsigned)rnd(0x8000) << 3,
                        tw = 8u * (unsigned)(1 + rnd(63)), th = 1u + (unsigned)rnd(255), grda = (unsigned)rnd(65536) << 3;
         const int textured = rnd(5) != 0;

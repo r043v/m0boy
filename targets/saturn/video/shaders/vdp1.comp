@@ -106,7 +106,7 @@ void main()
             uvec2 size = uvec2(((rawSize >> 8) & 63u) * 8u, rawSize & 255u);
             uint gradient = readWord(address + 28u) * 8u;
             uvec4 shade = uvec4(0);
-            if ((mode & 7u) == 4u) for (uint i = 0u; i < 4u; ++i) shade[i] = readWord(gradient + i * 2u);
+            if (shaded(mode)) for (uint i = 0u; i < 4u; ++i) shade[i] = readWord(gradient + i * 2u);
             ivec2 p[4];
             for (uint i = 0u; i < 4u; ++i)
                 p[i] = ivec2(readSigned(address + 12u + i * 4u), readSigned(address + 14u + i * 4u));

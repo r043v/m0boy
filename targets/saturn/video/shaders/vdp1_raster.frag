@@ -104,7 +104,7 @@ void main()
         oDot = vec4(0, 0, 0, 1.0 / 255.0);
         return;
     }
-    if ((mode & 7u) == 4u) {
+    if (shaded(mode)) {
         vec3 top = mix(parts(iShade.x), parts(iShade.x >> 16), place.x), low = mix(parts(iShade.y >> 16), parts(iShade.y), place.x);
         color = clamp(color + mix(top, low, place.y) - 16.0, 0.0, 31.0);
     }
@@ -114,7 +114,7 @@ void main()
         if (veil) oVeil = oDot;
         return;
     }
-    if ((mode & 7u) == 4u || (mode & 3u) == 2u) {
+    if (shaded(mode) || (mode & 3u) == 2u) {
         uvec3 c = uvec3(color + ((mode & 3u) == 2u ? 0.0 : 0.5));
         raw = c.r | c.g << 5 | c.b << 10;
     }

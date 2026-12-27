@@ -63,8 +63,8 @@ static unsigned build(void)
     for (unsigned i = 0; i < count; i++, at += 32) {
         static const uint8_t types[] = { 0, 1, 1, 2, 2, 2, 2, 4, 4, 5, 6, 8, 9, 10 };
         unsigned pmod = rnd(6) << 3 | rnd(4) << 6;
-        static const uint8_t blends[] = { 0, 0, 1, 2, 3, 4, 4 };
-        pmod |= blends[rnd(7)];
+        static const uint8_t blends[] = { 0, 0, 1, 2, 3, 4, 4, 6, 7 };
+        pmod |= blends[rnd(sizeof blends)];
         if (!rnd(4)) pmod |= 0x100;
         if (!rnd(3)) pmod |= 0x400 | rnd(2) << 9;
         if (!rnd(4)) pmod |= 0x800;

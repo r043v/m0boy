@@ -204,6 +204,9 @@ uint shadeRamp(uint a, uint b, int i, int length)
     return shade;
 }
 
+// Colour calculation modes 4, 6 and 7 shade (saturn_vdp.c v1_shaded).
+bool shaded(uint mode) { return (mode & 4u) != 0u && (mode & 3u) != 1u; }
+
 uint shadeColor(uint color, uint shade)
 {
     uint result = color & 0x8000u;
@@ -249,7 +252,7 @@ Row makeRow(Quad q, int i, uint ctrl, uint mode, uint height, uvec4 shade)
     r.left = edgePoint(q.a, q.d - q.a, sl);
     r.right = edgePoint(q.b, q.c - q.b, sr);
     r.gl = r.gr = 0u;
-    if ((mode & 7u) == 4u) {
+    if (shaded(mode)) {
         r.gl = shadeRamp(shade.x, shade.w, sl, q.lenL + 1);
         r.gr = shadeRamp(shade.y, shade.z, sr, q.lenR + 1);
     }
@@ -351,7 +354,7 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
     a = q.a; b = q.b; c = q.c; d = q.d;
     if (row < min(min(a.y, b.y), min(c.y, d.y)) ||
         row > max(max(a.y, b.y), max(c.y, d.y)) || row > systemClip.y) return;
-    bool gouraud = (mode & 7u) == 4u;
+    bool gouraud = shaded(mode);
     uint height = textured ? size.y : 0u;
     int rows = q.extent + 1;
     // When both edges move in the same Y direction, the bounds of the
