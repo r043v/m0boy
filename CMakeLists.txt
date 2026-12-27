@@ -266,7 +266,8 @@ if(BUILD_TESTS)
         add_custom_command(OUTPUT code/saturn_code_fixture.h code/rows.txt
             COMMAND ${CMAKE_COMMAND} -E make_directory code
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_code_fixture.py
-                code/saturn_code_fixture.h code/rows.txt)
+                code/saturn_code_fixture.h code/rows.txt
+                DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_code_fixture.py)
         add_custom_command(OUTPUT code/saturn_code.inc
             COMMAND saturn_emit_code code/rows.txt code/saturn_code.inc
             DEPENDS saturn_emit_code code/rows.txt
