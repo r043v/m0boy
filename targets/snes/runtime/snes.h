@@ -435,6 +435,8 @@ typedef struct {
     uint8_t auto_joypad_last_clock, auto_joypad_offset;
     snes_smp_t smp;
     snes_dsp_t dsp;
+    uint8_t dsp_idle;     /* no DSP register write since reset: the clock
+                           * updates only the state its idle chart touches */
     snes_dsp1_t dsp1;
     uint8_t dsp1_attached; /* the header declared a DSP-1 */
     snes_fx_t fx;

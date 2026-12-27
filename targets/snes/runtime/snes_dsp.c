@@ -445,8 +445,102 @@ static inline __attribute__((always_inline)) void dsp_tick(snes_dsp_t *d, const 
     }
 }
 
+/* Before any DSP register write, voices are silent, the envelope is at
+ * zero and every coefficient is zero.  The only state a clock updates is
+ * the echo read latch (the four bytes at the echo page, $0000-$0003),
+ * the published/ring writes at clocks 28-31 and the three rate counters.
+ * Reproduce exactly those transitions without running the eight voices and
+ * the echo FIR; once the first register write arrives, snes_dsp_write
+ * clears dsp_idle and the full chart takes over. */
+static inline void dsp_idle_tick(snes_dsp_t *d) {
+    const unsigned t = d->clock & 31u;
+    d->clock = (uint8_t)((t + 1) & 31u);
+    switch (t) {
+    case 1: case 4: case 7: case 10: case 13: case 16: case 19: case 22:
+        d->next_block = (uint16_t)(aram16(0x0002u));
+        d->adsr1 = d->regs[R_ADSR1];
+        d->pitch = d->regs[R_PITCHL];
+        break;
+    case 2: case 5: case 8: case 11: case 14: case 17: case 20: case 26:
+        d->header = aram(0x0000u);
+        d->data = aram(0x0001u);
+        break;
+    case 23:
+        d->history_at = (uint8_t)((d->history_at + 1) & 7);
+        d->echo_address = (uint16_t)(d->esa * 0x100u + d->echo_at);
+        {
+            const int s = (int16_t)aram16(d->echo_address);
+            d->history[0][d->history_at] = (int16_t)(s >> 1);
+        }
+        d->fir[0] = d->fir[1] = 0;
+        break;
+    case 24: {
+        const int s = (int16_t)aram16((uint16_t)(d->echo_address + 2u));
+        d->history[1][d->history_at] = (int16_t)(s >> 1);
+        break;
+    }
+    case 27:
+        d->out[0] = d->out[1] = 0;
+        d->echo_mix[0] = d->echo_mix[1] = 0;
+        break;
+    case 28:
+        d->ring[d->ring_w] = 0;
+        d->ring_w = (uint16_t)((d->ring_w + 1) & 8191);
+        d->ring[d->ring_w] = 0;
+        d->ring_w = (uint16_t)((d->ring_w + 1) & 8191);
+        d->mix[0] = d->mix[1] = 0;
+        d->pmon = (uint8_t)(d->regs[R_PMON] & 0xFEu);
+        break;
+    case 29:
+        d->non = d->regs[R_NON];
+        d->eon = d->regs[R_EON];
+        d->dir = d->regs[R_DIR];
+        d->echo_off = d->regs[R_FLG];
+        break;
+    case 30:
+        d->key_poll ^= 1;
+        if (d->key_poll) d->kon_written &= (uint8_t)~d->kon;
+        d->esa = d->regs[R_ESA];
+        if (!d->echo_at) d->echo_size = (uint16_t)((d->regs[R_EDL] & 15) * 0x800);
+        d->echo_at = (uint16_t)(d->echo_at + 4);
+        if (d->echo_at >= d->echo_size) d->echo_at = 0;
+        if (!(d->echo_off & 0x20)) {
+            const uint16_t s = (uint16_t)d->echo_mix[0];
+            echo_store(d->echo_address, (uint8_t)s);
+            echo_store((uint16_t)(d->echo_address + 1u), (uint8_t)(s >> 8));
+        }
+        d->echo_mix[0] = 0;
+        d->echo_off = d->regs[R_FLG];
+        break;
+    case 31:
+        if (d->key_poll) {
+            d->kon = d->kon_written;
+            d->koff = d->regs[R_KOFF];
+        }
+        d->count1 = d->count1 ? d->count1 - 1 : PERIOD1 - 1;
+        d->count3 = d->count3 ? d->count3 - 1 : PERIOD3 - 1;
+        d->count5 = d->count5 ? d->count5 - 1 : PERIOD5 - 1;
+        d->due = due1[d->count1] | due3[d->count3] | due5[d->count5];
+        if (d->due >> (d->regs[R_FLG] & 31) & 1u)
+            d->noise = (uint16_t)(d->noise >> 1 | ((d->noise ^ d->noise >> 1) & 1) << 14);
+        if (!(d->echo_off & 0x20)) {
+            const uint16_t s = (uint16_t)d->echo_mix[1];
+            echo_store((uint16_t)(d->echo_address + 2u), (uint8_t)s);
+            echo_store((uint16_t)(d->echo_address + 3u), (uint8_t)(s >> 8));
+        }
+        d->echo_mix[1] = 0;
+        break;
+    default: break;
+    }
+}
+
 void snes_dsp_clock(void) {
     snes_dsp_t *d = &machine.dsp;
+    if (machine.dsp_idle && d->regs[R_FLG] == 0xE0) {
+        dsp_idle_tick(d);
+        return;
+    }
+    machine.dsp_idle = 0;
 #define TICK(t) case (t): dsp_tick(d, (t)); break
 #define TICK8(t) TICK(t); TICK(t + 1); TICK(t + 2); TICK(t + 3); TICK(t + 4); TICK(t + 5); TICK(t + 6); TICK(t + 7)
     switch (d->clock & 31u) {
@@ -467,6 +561,7 @@ uint8_t snes_dsp_read(uint8_t at) { return machine.dsp.regs[at & 0x7F]; }
 void snes_dsp_write(uint8_t at, uint8_t v) {
     snes_dsp_t *d = &machine.dsp;
     if (at & 0x80) return; /* the upper half only mirrors reads */
+    machine.dsp_idle = 0;
     d->regs[at] = v;
     if (at == R_KON) d->kon_written = v;
     else if (at == R_ENDX) d->regs[R_ENDX] = d->endx = 0; /* any write clears it */
@@ -492,4 +587,5 @@ void snes_dsp_reset(void) {
     machine.dsp.count5 = 536;
     for (unsigned n = 0; n < 8; n++) machine.dsp.voice[n].offset = 1;
     snes_dsp_soft_reset();
+    machine.dsp_idle = 1;
 }
