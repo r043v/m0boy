@@ -1,10 +1,12 @@
 /*
- * Cases written from the hardware notes (Pan Docs), on a colour cartridge
- * with an MBC3, its battery RAM and its clock: the state the colour boot ROM
- * leaves, cartridge RAM next to the clock registers, and the serial port
- * with nothing plugged in.
+ * Cases written from the hardware notes (Pan Docs).  Built twice: on a
+ * colour cartridge with an MBC3, its battery RAM and its clock (the state
+ * the colour boot ROM leaves, cartridge RAM next to the clock registers,
+ * the serial port with nothing plugged in), and on a cartridge with RAM and
+ * no mapper.
  */
 #include "gbl.h"
+#include "gbl_cart.h"
 #include "gbl_internal.h"
 
 #include <stdio.h>
@@ -25,6 +27,21 @@ int gbl_platform_save_write(uint32_t sector, const uint8_t *src) { (void)sector;
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
 
+#if GBL_MBC == 0
+int main(void) {
+    static const uint8_t header[0x150] = {[0x147] = 0x09, [0x149] = 0x02};
+    unsigned mbc_type;
+    uint32_t eram;
+    CHECK(gbl_cart_shape(header, &mbc_type, &eram) && mbc_type == 0 && eram == 0x2000);
+    /* no enable register: the RAM answers from reset */
+    gbl_reset();
+    gbl_wr(0xA123, 0x5A);
+    CHECK(gbl_rd(0xA123) == 0x5A);
+    gbl_wr(0x0000, 0x00);
+    CHECK(gbl_rd(0xA123) == 0x5A);
+    return failures != 0;
+}
+#else
 static void run(uint32_t ticks) {
     gbr.cyc += ticks;
     gbl_sync();
@@ -72,3 +89,4 @@ int main(void) {
 
     return failures != 0;
 }
+#endif

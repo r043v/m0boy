@@ -2600,6 +2600,8 @@ void gbl_reset(void) {
     memset(&mbc, 0, sizeof(mbc));
 #if GBL_MBC == 5
     mbc.lo = 1; /* ROMB0 powers up on bank 1 */
+#elif GBL_MBC == 0 && GBL_ERAM_SIZE > 0
+    mbc.ram_enable = 1; /* RAM wired to the bus: nothing enables it */
 #endif
 #if GBL_ERAM_SIZE > 0
     eram_reset();
