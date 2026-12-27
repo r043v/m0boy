@@ -6,6 +6,7 @@
 #include "m0boy/rom_external.h"
 #include "m0boy/vectrex_generator.h"
 #include "m0boy/vectrex_emitter.h"
+#include "m0boy/deepeel_cov.h"
 #include "m0boy/console_project.h"
 #include <algorithm>
 #include <cctype>
@@ -114,8 +115,21 @@ std::vector<CoverageEntry> read_coverage(const std::vector<fs::path> &files) {
     if (!in)
       throw std::runtime_error("Cannot read coverage file: " + path.string());
     std::string line;
-    if (!std::getline(in, line) || line.rfind("# m0boy.vectrex.coverage", 0) != 0)
-      throw std::runtime_error("Not a Vectrex coverage file: " + path.string());
+    if (!std::getline(in, line))
+      throw std::runtime_error("Empty coverage file: " + path.string());
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (m0boy::deepeel::is_cov_header(line)) {
+      /* deepeel's one common coverage v1 format: index = cartridge/file offset */
+      in.clear(); in.seekg(0);
+      m0boy::deepeel::each_cov_head(in, [&](const m0boy::deepeel::CovLine& l) {
+        const uint32_t at = l.at();
+        if (at < 0x10000u)
+          out.push_back({uint16_t(at), (uint32_t)std::min<uint64_t>(l.hits, UINT32_MAX)});
+      });
+      continue;
+    }
+    if (line.rfind("# m0boy.vectrex.coverage", 0) != 0)
+      throw std::runtime_error("Not a Vectrex or deepeel coverage file: " + path.string());
     while (std::getline(in, line)) {
       unsigned pc = 0, hits = 0;
       if (sscanf(line.c_str(), "%x %u", &pc, &hits) == 2 && pc < 0x10000)
