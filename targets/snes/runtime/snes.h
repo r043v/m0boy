@@ -738,6 +738,33 @@ extern uint8_t snes_access_kind; /* the purpose of the next bus read */
 #define SNES_ACCESS(kind) ((void)0)
 #endif
 
+/* Inline cartridge-ROM read for the common plain-map fast path; falls back
+ * to the bus for traces, coprocessor overlays and other windows. */
+static inline uint8_t snes_bus_read_fast(uint32_t at) {
+    const snes_cpu_t *c = &machine.cpu;
+    if (__builtin_expect((at & 0x408000u) == 0x8000u, 1) &&
+        __builtin_expect(!(machine.sa1.active | machine.sa1_attached | machine.fx_attached |
+                           machine.dsp1_attached | machine.sdd1_attached |
+                           machine.spc7110_attached | machine.srtc_attached |
+                           machine.obc1_attached | machine.cx4_attached |
+                           machine.upd_attached | machine.st018_attached), 1)
+#ifdef SNES_TRACE
+        && (snes_quiet || snes_sinks.rom == NULL)
+#endif
+        ) {
+        const unsigned bank = at >> 16, off = at & 0xFFFF;
+        uint32_t fo;
+        if (c->exhirom)
+            fo = bank >= 0xC0 ? (uint32_t)(bank - 0xC0) * 0x10000u + off
+                              : 0x400000u + (uint32_t)(bank & 0x3F) * 0x10000u + off;
+        else if (c->hirom) fo = (uint32_t)(bank & 0x3F) * 0x10000u + off;
+        else fo = (uint32_t)(bank & 0x3F) * 0x8000u + (off & 0x7FFFu);
+        if (__builtin_expect(fo < c->rom_bytes, 1))
+            return machine.cpu.mdr = c->rom[fo];
+    }
+    return snes_bus_read(at);
+}
+
 /* the harness's trace hooks, for a build with -DSNES_TRACE */
 void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx);
 extern FILE *snes_apu_trace_fp;

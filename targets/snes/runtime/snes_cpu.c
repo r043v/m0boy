@@ -316,7 +316,7 @@ static inline uint8_t timed_read(snes_cpu_t *c, uint32_t at) {
     snes_virt_read_begin(c, at, 6u + snes_speed_extra(at));
     if (!c->vec_custom)
         c->slow += machine.s9x_idle_skip ? s9x_memory_speed(at) : snes_speed_extra(at);
-    const uint8_t v = snes_bus_read(at);
+    const uint8_t v = snes_bus_read_fast(at);
     snes_virt_read_end(c, 6u + snes_speed_extra(at));
     if (c == &machine.cpu) {
         snes_cur_bus_master += 6u;
@@ -366,7 +366,7 @@ static inline uint8_t fetch8(uint32_t at, int opcode) {
     (void)opcode;
     if (machine.sa1.active) { SNES_SA1_MARK_FETCH(); }
     else { SNES_ACCESS(opcode ? SNES_ROM_OPCODE : SNES_ROM_FETCH); }
-    return snes_bus_read(at);
+    return snes_bus_read_fast(at);
 }
 /* After MDMAEN the S-CPU gets one bus cycle. At an instruction
  * boundary, that cycle fetches the opcode without executing it. */

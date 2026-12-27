@@ -115,7 +115,7 @@ static inline uint8_t snes_gen_read(uint32_t at) {
     if (snes_gen_is_io(at)) return snes_gen_io_read(at);
     ++snes_gen_accesses;
     machine.cpu.slow += snes_speed_extra(at);
-    return snes_bus_read(at);
+    return snes_bus_read_fast(at);
 }
 static inline void snes_gen_write(uint32_t at, uint8_t v) {
     if (snes_gen_is_wram(at) && !machine.sa1.active && !snes_watch_file) {
