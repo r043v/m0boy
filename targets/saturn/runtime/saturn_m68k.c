@@ -305,9 +305,9 @@ void saturn_sound_render(Saturn *s)
         const uint8_t *sl = s->state.scsp + n * 0x20u;
         /* Direct/DAC path: slot register $16 DISDL[7:5] / DIPAN[4:0]. */
         if (sl[0x16] >> 5 && s->audio) mix_block(left, right, voice[n], 1, sl[0x16] >> 5, sl[0x16], count);
-        /* DSP input mixer: slot register $15 ISEL[3:0] / IMXL[6:4]. */
-        const unsigned imxl = (sl[0x15] >> 4) & 7u;
-        if (imxl) saturn_scsp_dsp_add_mix(mixs, sl[0x15] & 0x0fu, voice[n], imxl, count);
+        /* DSP input mixer: slot register $15 ISEL[6:3] / IMXL[2:0] (ST-077 figure 4.2). */
+        const unsigned imxl = sl[0x15] & 7u;
+        if (imxl) saturn_scsp_dsp_add_mix(mixs, (sl[0x15] >> 3) & 0x0fu, voice[n], imxl, count);
     }
     CHARGE(mix_ns);
     saturn_scsp_dsp_block(s, mixs, s->sound_due.cd, efreg, count);
