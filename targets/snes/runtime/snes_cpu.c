@@ -1628,6 +1628,82 @@ static int32_t snes_native_window(const snes_cpu_t *cpu, int32_t budget, unsigne
     return (int32_t)((room - (int64_t)margin) / 6);
 }
 
+/* One iteration of a BRA/JMP-to-itself wait loop that falls inside the
+ * interpreter margin before an event: same fetches, virtual bus cycles and
+ * event checks as the interpreter's path, without setting up its full
+ * opcode loop for a single instruction. */
+static void __attribute__((noinline)) snes_self_branch_step(snes_cpu_t *cpu, uint32_t until, uint32_t at,
+                                  uint8_t opcode, uint8_t o1, uint8_t o2) {
+    (void)at; (void)o1; (void)o2;
+    int32_t budget = (int32_t)(until - cpu->cycles);
+    if (!machine.s9x_idle_skip && snes_slice_phys_limit) {
+        const uint32_t cyc_now_ = until - (uint32_t)budget;
+        if (cyc_now_ + machine.dma_stolen >= snes_slice_phys_limit) {
+            snes_slice_done = 1;
+            return;
+        }
+    }
+    const uint32_t cyc_now = until - (uint32_t)budget;
+    const int64_t off = 6LL * ((int64_t)cyc_now + (int64_t)machine.dma_stolen -
+                               (int64_t)machine.line_start) +
+                        (int64_t)cpu->slow + (int64_t)machine.dma_frac -
+                        (int64_t)(snes_ppu_line_master(machine.scanline) % 6u);
+    snes_virt_hc = (int32_t)off;
+    if (!machine.virt_line_pending) snes_virt_line_cur = (int32_t)machine.scanline;
+    snes_virt_master = 6ULL * ((uint64_t)cyc_now + (uint64_t)machine.dma_total) +
+                       (uint64_t)cpu->slow + machine.dma_frac;
+    snes_virt_active = 1;
+    snes_virt_ops = 0;
+    snes_refresh_in_insn = 0;
+    const uint8_t k_ = cpu->k;
+    const uint16_t pc_ = cpu->pc;
+    const uint32_t a0 = (uint32_t)k_ << 16 | pc_;
+    snes_virt_read_begin(cpu, a0, 6u + snes_speed_extra(a0));
+    (void)fetch8(a0, 1);
+    snes_virt_read_end(cpu, 6u + snes_speed_extra(a0));
+    const unsigned len = opcode == 0x80 ? 2u : 3u;
+    snes_cur_fetch_master = fetch_length(opcode, cpu->p & SNES_P_M, cpu->p & SNES_P_X) * 6u;
+    snes_cur_bus_master = 0;
+    cpu->slow += snes_speed_extra(a0) * len;
+    budget -= snes_settle(cpu);
+    cpu->cycles = until - (uint32_t)budget;
+    unsigned left = 3;
+    if (opcode == 0x80) {
+        const uint32_t a1 = (uint32_t)k_ << 16 | (uint16_t)(pc_ + 1);
+        snes_virt_read_begin(cpu, a1, 6u + snes_speed_extra(a1));
+        const uint8_t offb = fetch8(a1, 0);
+        snes_virt_read_end(cpu, 6u + snes_speed_extra(a1));
+        const uint16_t target = (uint16_t)(pc_ + 2 + (int8_t)offb);
+        if (cpu->e) left = 3 + (((pc_ + 2) & 0xFF00u) != (target & 0xFF00u) ? 1 : 0);
+        cpu->pc = target;
+    } else {
+        const uint32_t a1 = (uint32_t)k_ << 16 | (uint16_t)(pc_ + 1);
+        snes_virt_read_begin(cpu, a1, 6u + snes_speed_extra(a1));
+        const uint8_t lo = fetch8(a1, 0);
+        snes_virt_read_end(cpu, 6u + snes_speed_extra(a1));
+        const uint32_t a2 = (uint32_t)k_ << 16 | (uint16_t)(pc_ + 2);
+        snes_virt_read_begin(cpu, a2, 6u + snes_speed_extra(a2));
+        const uint8_t hi = fetch8(a2, 0);
+        snes_virt_read_end(cpu, 6u + snes_speed_extra(a2));
+        cpu->pc = (uint16_t)(lo | hi << 8);
+    }
+    if (!machine.s9x_idle_skip && snes_virt_active) {
+        int internal_ = (int)left - snes_virt_ops;
+        while (internal_-- > 0) {
+            snes_hdma_bus_op(snes_virt_eff_hc(), 6u);
+            snes_virt_after_hdma();
+            snes_cur_last_op_master = 6u;
+            snes_virt_advance(6u);
+            snes_auto_joypad_sync(snes_virt_master, (unsigned)snes_cpu_virt_line(), snes_virt_eff_hc());
+        }
+    }
+    budget -= (int32_t)left;
+    cpu->cycles = until - (uint32_t)budget;
+    snes_refresh_in_insn = 0;
+    snes_virt_active = 0;
+    snes_slice_phys_limit = 0;
+}
+
 void snes_run(snes_cpu_t *cpu, uint32_t until) {
     /* the recompiled code has no wait-mark hook: the idle-skip profile
      * runs the interpreter */
@@ -1671,6 +1747,14 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
                         budget -= window - snes_spin(cpu, window, extra);
                         continue;
                     }
+                    const uint32_t limit = snes_slice_phys_limit;
+                    cpu->cycles = until - (uint32_t)budget;
+                    snes_self_branch_step(cpu, cpu->cycles + 1u, at, op, o1, o2);
+                    snes_slice_phys_limit = limit;
+                    cpu->until = until;
+                    budget = (int32_t)(until - cpu->cycles);
+                    if (machine.mdma_mask || snes_slice_done) break;
+                    continue;
                 }
             }
             if (!self) {
