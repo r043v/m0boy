@@ -120,7 +120,9 @@ std::vector<uint8_t> read_starts(const fs::path &path, const NgRoms &rom, std::s
     std::vector<uint8_t> starts(banks(rom.p.size) + banks(rom.bios.size) + banks(rom.m.size) + banks(rom.sm1.size));
     size_t found = 0;
     deepeel::each_cov_line(in, [&](const deepeel::CovLine &line) {
-        if ((line.flags & deepeel::kStart) && line.at() < starts.size()) starts[line.at()] = 1, ++found;
+        /* a static mark has no start bit: each of its bytes is offered */
+        const bool static_only = line.code() && !(line.flags & deepeel::kExecuted);
+        if (((line.flags & deepeel::kStart) || static_only) && line.at() < starts.size()) starts[line.at()] = 1, ++found;
     });
     if (!found) {
         error = "no instruction start in " + path.string();

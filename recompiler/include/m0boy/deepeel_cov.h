@@ -20,6 +20,9 @@ struct CovLine {
     uint32_t at() const { return bank * 0x4000u + (offset & 0x3FFF); } /* ROM offset */
     /* reached by the game itself: not forced, not data */
     bool played() const { return !(flags & (kSpeculative | kData)); }
+    /* a recompiler takes it: executed, or only reached by deepeel's static
+     * analysis (speculative), and not proven data */
+    bool code() const { return (flags & (kExecuted | kSpeculative)) && !(flags & kData); }
 };
 
 inline bool parse_cov_line(const std::string& text, CovLine& line) {
@@ -45,19 +48,27 @@ inline bool is_cov_header(const std::string& first) {
     return first.rfind("# deepeel ", 0) == 0 && first.find(" coverage v1") != std::string::npos;
 }
 
-/* the instruction heads the coverage holds, natural and forced: a speculative
- * mark (a static guess) and data are left out.  A coverage without start
- * marks yields every executed byte. */
+/* "# window UNIT MASK": the 8 KiB ROM unit UNIT was reached at the CPU
+ * addresses w * 8 KiB, one bit of MASK per w.  Written for the machines whose
+ * mapper an offset cannot tell. */
+inline bool parse_cov_window(const std::string& text, unsigned& unit, unsigned& mask) {
+    return std::sscanf(text.c_str(), "# window %x %x", &unit, &mask) == 2;
+}
+
+/* the instruction heads the coverage holds: executed (natural and forced)
+ * and static-only, data left out.  Where the coverage marks instruction
+ * starts, an executed byte must have one; a static mark carries none, so
+ * every byte of it is offered, as the Game Boy build takes them. */
 template <class F> void each_cov_head(std::istream& in, F&& take) {
     std::vector<CovLine> heads;
     bool starts = false;
     each_cov_line(in, [&](const CovLine& l) {
-        if (!(l.flags & kExecuted) || (l.flags & kData)) return;
+        if (!l.code()) return;
         starts = starts || (l.flags & kStart);
         heads.push_back(l);
     });
     for (const CovLine& l : heads)
-        if (!starts || (l.flags & kStart)) take(l);
+        if (!starts || (l.flags & kStart) || !(l.flags & kExecuted)) take(l);
 }
 
 } // namespace m0boy::deepeel

@@ -31,6 +31,21 @@ def fingerprint(output):
 INPUT = '20:64:5,30:16:10,40:8:20'  # START, button 1, right
 
 
+def as_deepeel(text, system):
+    """An m0boy profile as deepeel writes it: ROM offsets (bank, 4000-7FFF for
+    every switchable bank) and, apart, the CPU windows each 8 KiB unit ran at."""
+    windows, lines = {}, []
+    for loc, hits in re.findall(r'^([0-9a-f]{6}) (\d+)$', text, re.M):
+        page, pc = int(loc, 16) >> 16, int(loc, 16) & 0xffff
+        offset = pc & 0x3fff
+        unit = page * 2 + (offset >> 13)
+        windows[unit] = windows.get(unit, 0) | 1 << (pc >> 13)
+        lines.append('%02x %04x 21 %s' % (page, offset + (0x4000 if page else 0), hits))
+    return ('# deepeel %s coverage v1 (generic kernel): bank offset flags hits\n' % system
+            + ''.join('# window %x %02x\n' % item for item in sorted(windows.items()))
+            + '\n'.join(lines) + '\n')
+
+
 def exercise(args, root, system):
     root.mkdir()
     rom = root / ('synthetic.' + system)
@@ -57,6 +72,21 @@ def exercise(args, root, system):
     played = re.search(r'^# frames (\d+)$', text, re.M)  # the whole seeded play
     assert played and int(played.group(1)) == 1500 and '# read ' in text
     assert re.search(r'^[0-9a-f]{6} \d+$', text, re.M)
+    # deepeel's coverage is read as it is: the same instructions come out of
+    # it, at the same windows, and a static mark is compiled too.
+    deepeel = root / 'deepeel.cov'
+    deepeel.write_text(as_deepeel(text, system))
+    generated = []
+    for name, profile in (('own', explored), ('deepeel', deepeel)):
+        output = root / ('from-' + name)
+        log = run(args.recompiler, rom, '--target', 'desktop', '--coverage', profile, '--meta-precise',
+                  '--output-prefix', 'synthetic', '-o', output)
+        generated.append(int(re.search(r'instructions: +(\d+) compiled', log)[1]))
+    assert generated[1] >= generated[0] > 0, generated
+    host = root / 'from-deepeel/host/build'
+    run('cmake', '-G', 'Ninja', '-S', root / 'from-deepeel/host', '-B', host)
+    run('ninja', '-C', host)
+    assert fingerprint(run(host / 'synthetic_host', *common)) == fingerprint(baseline)
     for target in ('desktop', 'meta', 'pokitto'):
         # Precise build: the recompiled code reproduces the interpreter,
         # mapper included.

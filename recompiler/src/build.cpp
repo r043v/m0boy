@@ -6,7 +6,6 @@
 #include "driver.h"
 #include "m0boy/deepeel_cov.h"
 #include "m0boy/m0recomp.h"
-#include "m0_msx_layout.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -84,24 +83,9 @@ std::string detect_system(const fs::path& rom, const std::string& forced) {
     die("cannot tell which console " + rom.filename().string() + " is for");
 }
 
-// ---- deepeel coverage -> m0boy profile (sg1000/gg/sms/msx) ----------------------------------------------
-
 std::vector<uint8_t> read_file(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), {}};
-}
-
-// ROM indices (bank * 0x4000 + offset & 0x3FFF) inside a padding ramp: $FF x16+ or $00 x33+.
-std::set<uint64_t> ramp_bytes(const std::vector<uint8_t>& rom) {
-    std::set<uint64_t> out;
-    size_t i = 0, n = rom.size();
-    while (i < n) {
-        size_t j = i; uint8_t v = rom[i];
-        while (j < n && rom[j] == v) j++;
-        if ((v == 0xFF && j - i >= 16) || (v == 0x00 && j - i >= 33)) for (size_t k = i; k < j; k++) out.insert(k);
-        i = j;
-    }
-    return out;
 }
 
 /* How much suspect code a build takes, in percent of the proven code:
@@ -253,50 +237,6 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
             else m.left_out++;
         }
     return m;
-}
-
-std::string bridge_profile(const std::string& sys, const fs::path& cov, const fs::path& rom, const fs::path& dst) {
-    std::vector<uint8_t> image = read_file(rom);
-    if (image.size() % 0x4000 == 512) image.erase(image.begin(), image.begin() + 512);
-    std::set<uint64_t> ramps = ramp_bytes(image);
-    // deepeel names a byte by its 16 KiB bank and its offset; each generator wants its own location:
-    // page << 16 | pc under the Sega mappers, the CPU address on the flat SG-1000 and unmapped MSX
-    // boards.  A mapped MSX cartridge shows an 8 KiB unit through any of four windows, which a line
-    // cannot say: deepeel's map seeds it alone.
-    const bool flat = sys == "sg1000" || sys == "msx";
-    uint32_t base = 0;
-    unsigned bank_shift = 14;
-    bool mapped = false;
-    if (sys == "msx") {
-        const m0_msx_layout_t layout = m0_msx_layout(image.data(), image.size());
-        base = layout.base;
-        mapped = layout.mapper != M0_MSX_PLAIN;
-        if (mapped) bank_shift = 13;
-    }
-    std::vector<std::string> body;
-    std::vector<std::pair<uint64_t, uint32_t>> entries;
-    size_t n = 0, dropped = 0;
-    std::ifstream f(cov);
-    m0boy::deepeel::each_cov_line(f, [&](const m0boy::deepeel::CovLine& l) {
-        if (!(l.flags & m0boy::deepeel::kExecuted) || mapped) return;
-        if (ramps.count(l.at())) { dropped++; return; }
-        uint32_t loc = flat ? base + l.at() : l.bank << 16 | l.offset;
-        char buf[48]; snprintf(buf, sizeof buf, "%06x %llu", loc, (unsigned long long)l.hits);
-        body.push_back(buf);
-        if (l.hits >= 8) entries.push_back({l.hits, loc});
-        n++;
-    });
-    std::stable_sort(entries.begin(), entries.end(), [](auto& a, auto& b) { return a > b; });
-    std::ofstream o(dst);
-    o << "# m0boy." << sys << ".coverage.v2\n# bank-shift " << bank_shift << "\n# frames 600\n";
-    std::set<uint32_t> seen; size_t seeds = 0;
-    for (size_t i = 0; i < entries.size() && i < 5000; i++)
-        if (seen.insert(entries[i].second).second) {
-            char buf[32]; snprintf(buf, sizeof buf, "# entry %06x\n", entries[i].second);
-            o << buf; seeds++;
-        }
-    for (auto& l : body) o << l << "\n";
-    return std::to_string(n) + " executed pcs, " + std::to_string(seeds) + " entry seeds, " + std::to_string(dropped) + " padding-ramp heads dropped";
 }
 
 // ---- deepeel's map PNG: the embedded "deepeel_map" chunk (zTXt) ------------------------------------------
@@ -632,9 +572,8 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     // what the generators read; `cov` stays the explorer's own file
     const fs::path code = have ? capped_cov(cov, out / (name + ".build.cov")) : cov;
     if (have && (system == "sg1000" || system == "gg" || system == "sms" || system == "msx")) {
-        fs::path profile = out / (name + ".m0boy.cov");
-        say(profile.string() + ": " + bridge_profile(system, code, rom, profile));
-        gen.insert(gen.end(), {"--coverage", profile.string()});
+        // deepeel's lines as they are
+        gen.insert(gen.end(), {"--coverage", code.string()});
         std::string raw;
         if (!png.empty() && png_map(png, raw)) {
             fs::path mp = out / (name + ".map");

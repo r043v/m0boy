@@ -1,6 +1,7 @@
 /* SG-1000 project generation: the recompiled code (emitter.cpp), the
  * cartridge image, the runtime and, for META/Pokitto, the console drivers
  * shared with the Game Boy frontend. */
+#include "m0boy/deepeel_cov.h"
 #include "m0boy/rom_external.h"
 #include <cctype>
 #include "m0boy/sg1000_generator.h"
@@ -81,6 +82,39 @@ struct Profile {
     bool rated = false;
 };
 
+/* Where the console puts a byte of deepeel's coverage, which names it by its
+ * ROM offset.  Flat boards: at base + offset.  Paged ones: the location is
+ * page << 16 | pc and the "# window" lines say through which 8 KiB CPU
+ * windows the unit was reached. */
+struct RomMap {
+    bool paged = false;
+    unsigned base = 0;        ///< flat: CPU address of the ROM's first byte
+    unsigned bank_shift = 14; ///< paged: log2 of the page size
+    size_t rom_size = 0;
+};
+
+void locate(const RomMap& map, const std::map<unsigned, unsigned>& windows, uint32_t at, std::vector<Loc>& out) {
+    out.clear();
+    if (at >= map.rom_size) return;
+    if (!map.paged) {
+        if (map.base + at < 0x10000u) out.push_back(map.base + at);
+        return;
+    }
+    const uint32_t page = at >> map.bank_shift, unit = at >> 13, in_unit = at & 0x1fffu;
+    const auto seen = windows.find(unit);
+    if (seen != windows.end())
+        for (unsigned w = 0; w < 6; w++) { /* C000 and above is RAM */
+            if (!(seen->second >> w & 1) || (map.bank_shift == 14 && (w & 1) != (unit & 1))) continue;
+            out.push_back(page << 16 | (w * 0x2000u + in_unit));
+        }
+    if (!out.empty()) return;
+    /* a coverage written without windows: the usual slot of the page */
+    unsigned w;
+    if (map.bank_shift == 14) w = (page < 2 ? page : 2) * 2 + (unit & 1);
+    else w = map.base ? 2 + (unit & 3) : unit < 6 ? unit : 4 + (unit & 1); /* MSX : Korean 150-in-1 */
+    out.push_back(page << 16 | (w * 0x2000u + in_unit));
+}
+
 /* Hottest first, across files; "# cart-ram" when the profiled run wrote to
  * 8000-BFFF (enabled it, Game Gear); "# entry XXXX": a dynamic jump target.
  * Game Gear locations are page << 16 | pc.
@@ -91,9 +125,11 @@ struct Profile {
  * else by its share of the run's executions, averaged over the runs, so the
  * code of a long game session outranks the logos and menus that every run
  * repeats.  Otherwise the first occurrence wins. */
-Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sms, unsigned bank_shift, bool msx = false, bool banked_msx = false) {
+Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sms, const RomMap& map, bool msx = false, bool banked_msx = false) {
     Profile profile;
+    const unsigned bank_shift = map.bank_shift;
     std::set<Loc> seen;
+    std::set<Loc> guessed; /* deepeel's static-only marks: compiled, after all that played */
     std::map<Loc, double> score;
     bool counted = true, rated = true;
     const unsigned long limit = gamegear || banked_msx ? 0xffffff : 0xffff;
@@ -101,14 +137,48 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
     for (const auto& path : files) {
         std::ifstream file(path);
         std::string line;
-        if (!file || !std::getline(file, line) ||
-            (line != "# m0boy." + base + ".coverage.v1" && line != "# m0boy." + base + ".coverage.v2"))
-            throw std::runtime_error("Expected m0boy." + base + ".coverage.v[12]: " + path.string());
+        const bool open = file && std::getline(file, line);
+        const bool deepeel = open && m0boy::deepeel::is_cov_header(line);
+        if (!deepeel && (!open || (line != "# m0boy." + base + ".coverage.v1" && line != "# m0boy." + base + ".coverage.v2")))
+            throw std::runtime_error("Expected a deepeel coverage or m0boy." + base + ".coverage.v[12]: " + path.string());
         std::vector<std::pair<Loc, uint64_t>> run;
         std::vector<std::pair<uint32_t, uint32_t>> run_reads;
         uint64_t total = 0, frames = 0;
-        bool bank_format = bank_shift == 14;
-        while (std::getline(file, line)) {
+        bool bank_format = deepeel || bank_shift == 14;
+        if (deepeel) {
+            std::map<unsigned, unsigned> windows;
+            std::vector<m0boy::deepeel::CovLine> heads;
+            bool starts = false;
+            while (std::getline(file, line)) {
+                unsigned unit = 0, mask = 0;
+                m0boy::deepeel::CovLine l;
+                if (m0boy::deepeel::parse_cov_window(line, unit, mask)) windows[unit] |= mask;
+                else if (m0boy::deepeel::parse_cov_line(line, l) && l.code()) {
+                    starts = starts || (l.flags & m0boy::deepeel::kStart);
+                    heads.push_back(l);
+                }
+            }
+            std::vector<std::pair<uint64_t, Loc>> targets; /* the most played: entries of the dispatch */
+            std::vector<Loc> locs;
+            frames = 600; /* a nominal session, to rank its heat against the host profiles */
+            for (const auto& l : heads) {
+                const bool played = l.flags & m0boy::deepeel::kExecuted;
+                if (played && starts && !(l.flags & m0boy::deepeel::kStart)) continue;
+                locate(map, windows, l.at(), locs);
+                for (const Loc loc : locs) {
+                    if (!played) { guessed.insert(loc); continue; }
+                    uint32_t& sum = profile.hits[loc];
+                    sum = l.hits > 0xffffffffu - sum ? 0xffffffffu : sum + static_cast<uint32_t>(l.hits);
+                    total += l.hits;
+                    run.push_back({ loc, l.hits });
+                    if (l.hits >= 8) targets.push_back({ l.hits, loc });
+                    if (seen.insert(loc).second) profile.hot.push_back(loc);
+                }
+            }
+            std::sort(targets.begin(), targets.end(), std::greater<>());
+            if (targets.size() > 5000) targets.resize(5000);
+            for (const auto& target : targets) profile.entries.push_back(target.second);
+        } else while (std::getline(file, line)) {
             if (line.empty()) continue;
             if (line.rfind("# bank-shift ", 0) == 0) {
                 if (std::stoul(line.substr(13)) != bank_shift)
@@ -171,6 +241,12 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
         std::stable_sort(profile.hot.begin(), profile.hot.end(), [&](Loc a, Loc b) { return profile.rate[a] > profile.rate[b]; });
     } else if (counted && !score.empty())
         std::stable_sort(profile.hot.begin(), profile.hot.end(), [&](Loc a, Loc b) { return score[a] > score[b]; });
+    for (const Loc loc : guessed)
+        if (seen.insert(loc).second) {
+            profile.hot.push_back(loc);
+            profile.hits[loc] = 0;
+            profile.rate[loc] = 0;
+        }
     return profile;
 }
 
@@ -321,7 +397,8 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         const unsigned mapper = gg ? m0_sega_mapper(rom.data(), rom.size()) : 0;
         const unsigned bank_shift = mapper == M0_MAPPER_KOREAN150 ? 13 : 14;
         const bool msx_banked = msx && msx_layout.mapper != M0_MSX_PLAIN;
-        Profile profile = read_coverage(o.coverage, gg, o.mastersystem, msx_banked ? 13 : bank_shift, msx, msx_banked);
+        const RomMap map{ gg || msx_banked, msx ? msx_layout.base : 0u, msx_banked ? 13u : bank_shift, rom.size() };
+        Profile profile = read_coverage(o.coverage, gg, o.mastersystem, map, msx, msx_banked);
         if (!o.coverage_map.empty())
             read_coverage_map(o.coverage_map, gg, o.mastersystem, msx, msx_banked, mapper, bank_shift, msx ? msx_layout.base : 0x4000, profile);
         const auto& hot = profile.hot;

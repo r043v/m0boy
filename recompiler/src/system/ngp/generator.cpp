@@ -141,7 +141,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                 std::ifstream in(path);
                 if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
                 m0boy::deepeel::each_cov_line(in, [&](const m0boy::deepeel::CovLine& l) {
-                    if ((l.flags & m0boy::deepeel::kExecuted) && l.at() < rom_bytes) emit.executed[l.at()] = true;
+                    if (l.code() && l.at() < rom_bytes) emit.executed[l.at()] = true;
                 });
             }
             EmitStats es;
