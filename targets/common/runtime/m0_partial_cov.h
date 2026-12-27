@@ -6,9 +6,10 @@
  * writes FILE. The file keeps growing from run to run, each line appended as
  * soon as it is found.
  *
- * The lines are in the format the platform's own recompiler reads. Each is
- * followed by "# rom OFFSET" (hex, the instruction's place in the ROM image),
- * the same on every platform, which is what deepeel reads.
+ * The lines are deepeel's coverage v1 ("bank offset flags hits", with the
+ * optional @address and ~context tokens), the one format deepeel and m0recomp
+ * both read. Each is followed by "# rom OFFSET" (hex, the instruction's place
+ * in the ROM image), the same on every platform, which is what deepeel reads.
  *
  * A scout (a build deepeel explores with) writes no file: M0_SCOUT_FD=N sends
  * everything down that pipe as records of u32 tag, u32 length, bytes.
@@ -226,6 +227,24 @@ static void m0_cov_add(unsigned long rom, const char *format, ...) {
     char record[320]; /* a killed run keeps what it found: written at once */
     const int len = snprintf(record, sizeof record, "%s\n# rom %lx%s\n", line, rom, m0_cov_suspect ? " suspect" : "");
     if (len > 0 && (size_t)len < sizeof record) fwrite(record, 1, (size_t)len, m0_cov_file);
+}
+
+/* One line in deepeel's coverage v1: bank offset flags hits, then the
+ * optional @address and ~context tokens.  `addr_digits` / `ctx_digits`
+ * are the hexadecimal widths (0 omits the token).  The "# rom" line that
+ * m0_cov_add appends stays as the explorer's shared ROM-index metadata. */
+static void m0_cov_add_v1(unsigned long rom, unsigned flags, unsigned long long hits,
+                          unsigned long long addr, int addr_digits,
+                          unsigned long long ctx, int ctx_digits) {
+    char line[256];
+    int n = snprintf(line, sizeof line, "%02x %04x %x %llu",
+                     (unsigned)((rom >> 14) & 0xffu), (unsigned)(rom & 0x3fffu),
+                     flags, hits);
+    if (addr_digits > 0 && n > 0 && n < (int)sizeof line)
+        n += snprintf(line + n, sizeof line - (size_t)n, " @%0*llx", addr_digits, addr);
+    if (ctx_digits > 0 && n > 0 && n < (int)sizeof line)
+        snprintf(line + n, sizeof line - (size_t)n, " ~%0*llx", ctx_digits, ctx);
+    m0_cov_add(rom, "%s", line);
 }
 
 #endif

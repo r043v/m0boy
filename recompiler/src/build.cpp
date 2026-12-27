@@ -545,21 +545,53 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
 
     fs::path cov, png, rt;
     // m0boy runs no static analysis of its own: GB, NES and PCE compile what deepeel's coverage holds, nothing else.
-    const bool strict = system == "gameboy" || system == "nes" || system == "pce";
+    const bool strict = system == "gameboy" || system == "nes" || system == "pce" || system == "snes";
     const bool have = locate(ddir, name, cov, png, rt) ||
                       (!strict && locate(rom.parent_path(), name, cov, png, rt));
     if (strict && !have)
         die("missing deepeel coverage: " + (ddir / (name + ".cov")).string());
     if (have) say("coverage found: " + cov.string());
 
+    // PC Engine and SNES read deepeel's coverage v1 directly (context tokens
+    // included): the explorer's file, the runtime trace and the partial files
+    // of earlier binaries all go to the generator untouched, no merge pass.
+    const bool direct_v1 = system == "pce" || system == "snes";
+    std::vector<fs::path> v1_files;
+    if (direct_v1) {
+        std::set<fs::path> seen;
+        auto add_file = [&](const fs::path& path) {
+            std::error_code e;
+            if (!fs::is_regular_file(path, e)) return;
+            const fs::path canon = fs::weakly_canonical(path, e);
+            if (seen.insert(canon).second) v1_files.push_back(path);
+        };
+        auto add_dir = [&](const fs::path& dir) {
+            std::error_code e;
+            if (!fs::is_directory(dir, e)) return;
+            for (const auto& entry : fs::directory_iterator(dir, e)) {
+                const std::string file = entry.path().filename().string();
+                if (file.size() > 12 && file.compare(file.size() - 12, 12, ".partial.cov") == 0)
+                    add_file(entry.path());
+            }
+        };
+        add_file(ddir / (name + ".ctx.cov"));
+        add_file(ddir / (name + ".partial.cov"));
+        add_file(rom.parent_path() / (name + ".partial.cov"));
+        add_file(out / (name + ".partial.cov"));
+        add_dir(ddir);
+        add_dir(out / (name + "-" + target + "-release"));
+        add_dir(out / "project" / "build");
+    }
     // What earlier binaries of this game had to interpret, and what deepeel ran
     // with its context (<name>.ctx.cov, both written through m0_partial_cov.h),
     // gathered before their directories are replaced.
     const fs::path partial = out / (name + ".partial.cov");
-    const Merged discovered = merge_partial(
-        {partial, rom.parent_path() / (name + ".partial.cov"), ddir / (name + ".partial.cov"), ddir / (name + ".ctx.cov"),
-         out / (name + "-" + target + "-release"), out / "project" / "build"},
-        partial, have ? cov : fs::path());
+    Merged discovered;
+    if (!direct_v1)
+        discovered = merge_partial(
+            {partial, rom.parent_path() / (name + ".partial.cov"), ddir / (name + ".partial.cov"), ddir / (name + ".ctx.cov"),
+             out / (name + "-" + target + "-release"), out / "project" / "build"},
+            partial, have ? cov : fs::path());
 
     fs::path project = out / "project";
     std::error_code ec;
@@ -610,7 +642,11 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
     } else if (have && (system == "ngp" || system == "ws")) {
         // the executed bytes seed the TLCS-900H walk: deepeel's lines as they are
         gen.insert(gen.end(), {"--coverage", code.string()});
+    } else if (have && (system == "pce" || system == "snes")) {
+        // deepeel's v1 coverage and its context tokens, read directly
+        gen.insert(gen.end(), {"--coverage", code.string()});
     }
+    for (const fs::path& extra_cov : v1_files) gen.insert(gen.end(), {"--coverage", extra_cov.string()});
     if (discovered.proven + discovered.suspect) {
         say(partial.string() + ": " + std::to_string(discovered.proven) + " instructions with their context, " +
             std::to_string(discovered.suspect) + " suspect ones with them" +
@@ -742,7 +778,7 @@ extern "C" int m0recomp_inspect(const M0BuildRequest* rq, M0BuildInfo* info) {
     try {
         using namespace m0build;
         const Plan p = plan_of(*rq);
-        static const std::set<std::string> covered = {"gameboy", "nes", "pce", "megadrive", "sg1000", "gg", "sms", "msx", "ngp", "ws"};
+        static const std::set<std::string> covered = {"gameboy", "nes", "pce", "snes", "megadrive", "sg1000", "gg", "sms", "msx", "ngp", "ws"};
         fs::path cov, png, rt;
         snprintf(info->system, sizeof info->system, "%s", p.system.c_str());
         snprintf(info->name, sizeof info->name, "%s", p.name.c_str());

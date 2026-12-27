@@ -309,16 +309,20 @@ int main(int argc, char **argv) {
     if (coverage) {
         FILE *out = fopen(coverage, "w");
         if (!out) { fprintf(stderr, "cannot write %s\n", coverage); return 2; }
-        fprintf(out, "# m0boy PCE coverage: address, the MPR contexts it ran under"
-                     " (MPR0 first, up to %d), HuC6280 instructions started,"
-                     " d = reached by RTS/RTI/a jump through a pointer/an interrupt\n", PCE_CTX_MAX);
-        for (unsigned pc = 0; pc < 65536; pc++)
-            if (pc_hits[pc]) {
-                fprintf(out, "%04x", pc);
-                for (unsigned i = 0; i < pc_ctx_n[pc]; i++)
-                    fprintf(out, " %016llx", (unsigned long long)pc_ctx[pc][i]);
-                fprintf(out, " %u%s\n", (unsigned)pc_hits[pc], pc_dyn[pc] ? " d" : "");
+        fprintf(out, "# deepeel pce coverage v1 (m0boy host): bank offset flags hits @address ~MPR\n");
+        for (unsigned pc = 0; pc < 65536; pc++) {
+            if (!pc_hits[pc]) continue;
+            for (unsigned i = 0; i < pc_ctx_n[pc]; i++) {
+                const uint64_t ctx = pc_ctx[pc][i];
+                const unsigned page = (unsigned)(ctx >> (8 * (pc >> 13))) & 0xffu;
+                const uint32_t rom = page * 0x2000u + (pc & 0x1fffu);
+                if (rom >= rom_bytes) continue;
+                fprintf(out, "%02x %04x %x %u @%04x ~%016llx\n",
+                        (unsigned)((rom >> 14) & 0xffu), (unsigned)(rom & 0x3fffu),
+                        33u | (pc_dyn[pc] ? 2u : 0u), (unsigned)pc_hits[pc], pc,
+                        (unsigned long long)ctx);
             }
+        }
         fclose(out);
     }
     printf("frames=%u cycles=%u pc=%04x run_hash=%08x\n",

@@ -3,10 +3,12 @@
  * dropped, the rest padded to 8 KiB pages), the runtime with the
  * recompiled HuC6280 code (pce_gen.c, or the interpreter alone with
  * --nes-interp) and the desktop harness or the PC window. */
+#include "m0boy/deepeel_cov.h"
 #include "m0boy/pce_generator.h"
 #include "m0boy/pce_emitter.h"
 #include "m0boy/console_project.h"
 #include "m0boy/rom_external.h"
+#include <algorithm>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -49,65 +51,48 @@ std::string rom_data(const uint8_t* data, size_t n) {
     return out.str();
 }
 
-bool hex_digit(char c) {
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-}
-/* a coverage line's context: the MPR bytes packed MPR0 first, 16 hex digits */
-bool is_ctx(const std::string& t) {
-    if (t.size() != 16) return false;
-    for (char c : t)
-        if (!hex_digit(c)) return false;
-    return true;
-}
-
 } // namespace
 
-/* the harness's coverage files: "addr [ctx...] hits [d]" lines — the
- * contexts are the MPR bytes the address ran under.  Same-address lines
- * merge (hits summed, contexts kept, dynamic kept). */
-std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files) {
-    /* key: the address, then the context (the 64-bit MPR word needs its own
-     * field: folding the address into it made distinct pairs collide and
-     * dropped covered instances) */
+/* deepeel's coverage v1, read directly: a line names a ROM byte, and the
+ * "@address" and "~MPR" tokens carry the CPU address and the packed MPR
+ * context the instruction ran under.  Same-address instances merge (hits
+ * summed, contexts kept, dynamic kept). */
+std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files, size_t rom_bytes) {
     std::map<std::pair<uint16_t, std::pair<bool, uint64_t>>, CoverageEntry> sum;
     auto key_of = [&](uint16_t pc, bool ctxed, uint64_t ctx) {
         return std::make_pair(pc, std::make_pair(!ctxed, ctxed ? ctx : uint64_t(0)));
     };
+    auto add = [&](uint16_t pc, bool ctxed, uint64_t ctx, uint64_t hits, bool dynamic) {
+        auto& e = sum[key_of(pc, ctxed, ctx)];
+        e.pc = pc;
+        e.hits = uint32_t(std::min<uint64_t>(uint64_t(e.hits) + hits, 0xFFFFFFFFu));
+        e.dynamic = e.dynamic || dynamic;
+        if (ctxed && std::find(e.contexts.begin(), e.contexts.end(), ctx) == e.contexts.end())
+            e.contexts.push_back(ctx);
+    };
     for (const auto& path : files) {
         std::ifstream in(path);
         if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
-        std::string line;
-        while (std::getline(in, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            std::istringstream fields(line);
-            std::string addr;
-            unsigned long pc;
-            if (!(fields >> addr)) throw std::runtime_error("Bad coverage line in " + path.string() + ": " + line);
-            pc = std::stoul(addr, nullptr, 16);
-            std::vector<uint64_t> ctxs;
-            uint64_t hits = 0;
-            bool dynamic = false;
-            std::string tok;
-            while (fields >> tok) {
-                if (tok == "d") dynamic = true;
-                else if (is_ctx(tok)) ctxs.push_back(std::stoull(tok, nullptr, 16));
-                else hits += std::stoull(tok, nullptr, 10);
-            }
-            if (ctxs.empty()) { /* an older file's address without a context */
-                auto& e = sum[key_of(uint16_t(pc), false, 0)];
-                e.pc = uint16_t(pc);
-                e.hits = uint32_t(std::min<uint64_t>(uint64_t(e.hits) + hits, 0xFFFFFFFFu));
-                e.dynamic = e.dynamic || dynamic;
-            } else {
-                for (uint64_t ctx : ctxs) {
-                    auto& e = sum[key_of(uint16_t(pc), true, ctx)];
-                    e.pc = uint16_t(pc);
-                    e.hits = uint32_t(std::min<uint64_t>(uint64_t(e.hits) + hits, 0xFFFFFFFFu));
-                    e.dynamic = e.dynamic || dynamic;
-                    e.contexts.push_back(ctx);
+        std::string first;
+        if (!std::getline(in, first) || !m0boy::deepeel::is_cov_header(first))
+            throw std::runtime_error("Expected a deepeel coverage v1 file: " + path.string());
+        m0boy::deepeel::each_cov_head(in, [&](const m0boy::deepeel::CovLine& l) {
+            if (l.at() >= rom_bytes) return;
+            const uint64_t hits = l.hits ? l.hits : 1;
+            const bool dynamic = (l.flags & m0boy::deepeel::kEntered) != 0;
+            if (l.cpu.empty()) return;
+            for (size_t k = 0; k < l.cpu.size(); k++) {
+                if (l.cpu[k] > 0xFFFFu) continue;
+                const uint16_t pc = uint16_t(l.cpu[k]);
+                if (l.context.empty()) {
+                    add(pc, false, 0, hits, dynamic);
+                } else if (l.context.size() == l.cpu.size()) {
+                    add(pc, true, l.context[k], hits, dynamic);
+                } else {
+                    for (uint64_t ctx : l.context) add(pc, true, ctx, hits, dynamic);
                 }
             }
-        }
+        });
     }
     std::vector<CoverageEntry> out;
     for (const auto& [key, e] : sum) out.push_back(e);
@@ -228,7 +213,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             /* thousands of regions: one C file of tens of MB needs more RAM than the compiler has */
             emit.regions_per_file = 4000;
             EmitStats es;
-            write(src / "pce_gen.c", emit_code(rom, read_coverage(o.coverage), emit, es));
+            write(src / "pce_gen.c", emit_code(rom, read_coverage(o.coverage, rom.size()), emit, es));
             for (size_t k = 0; k < es.parts.size(); k++) {
                 write(src / ("pce_gen_" + std::to_string(k + 1) + ".c"), es.parts[k]);
                 gen_parts.push_back("pce_gen_" + std::to_string(k + 1) + ".c");

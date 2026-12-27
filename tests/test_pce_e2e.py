@@ -599,9 +599,11 @@ def recompiler(work):
     coverage = work / "exercise.cov"
     run(reference_host, *frames, "--coverage", coverage)
     text = coverage.read_text()
-    assert " d" in text, "no dynamic entry in the coverage file"
-    assert any(len(t) == 16 for line in text.splitlines() if not line.startswith("#")
-               for t in line.split()[1:] if t != "d"), "no MPR context in the coverage file"
+    assert text.startswith("# deepeel pce coverage v1"), "not a deepeel v1 coverage file"
+    rows = [line for line in text.splitlines() if line and not line.startswith("#")]
+    assert any(" @" in line and " ~" in line and " 2" in line for line in rows), "no address/context tokens"
+    assert all(len(t) == 16 for line in rows for t in line.split() if t.startswith("~")
+               for t in [t[1:]]), "bad MPR context token"
     host, budget_text = generate(rom, work / "profiled", "--meta-precise",
                                  "--coverage", coverage, "--meta-code-budget", "98304")
     assert int(re.search(r"(\d+) compiled", budget_text).group(1)) <= 4096

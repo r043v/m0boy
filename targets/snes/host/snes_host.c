@@ -411,16 +411,16 @@ int main(int argc, char **argv) {
     if (coverage) {
         FILE *out = fopen(coverage, "w");
         if (!out) { fprintf(stderr, "cannot write %s\n", coverage); return 2; }
-        fprintf(out, "# m0boy SNES coverage: K:PC address, the contexts it ran under"
-                     " (K, DBR, direct page, M/X/E flags; K lowest, up to %d),"
-                     " 65816 instructions started,"
-                     " d = reached by RTS/RTL/RTI/a jump through a pointer/an interrupt\n", SNES_CTX_MAX);
+        fprintf(out, "# deepeel snes coverage v1 (m0boy host): bank offset flags hits @address ~context\n");
         for (uint32_t i = 0; i < COV_SLOTS; i++) {
             if (!cov || !cov[i].pc || cov[i].pc > 0xFFFFFFu) continue;
-            fprintf(out, "%06x", cov[i].pc);
+            const int32_t rom = snes_rom_index(cov[i].pc);
+            if (rom < 0 || (uint32_t)rom >= rom_bytes) continue;
             for (unsigned c = 0; c < cov[i].ctx_n; c++)
-                fprintf(out, " %010llx", (unsigned long long)cov[i].ctx[c]);
-            fprintf(out, " %u%s\n", (unsigned)cov[i].hits, cov[i].dyn ? " d" : "");
+                fprintf(out, "%02x %04x %x %u @%06x ~%010llx\n",
+                        (unsigned)(((uint32_t)rom >> 14) & 0xffu), (unsigned)((uint32_t)rom & 0x3fffu),
+                        33u | (cov[i].dyn ? 2u : 0u), (unsigned)cov[i].hits, cov[i].pc,
+                        (unsigned long long)cov[i].ctx[c]);
         }
         fclose(out);
     }

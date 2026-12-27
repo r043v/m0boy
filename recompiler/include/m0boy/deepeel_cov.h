@@ -6,7 +6,7 @@
  * Optional tokens may end a line, after those fields, any number of times;
  * readers that do not know them ignore them:
  *   @ADDR  a CPU address (hex) the byte was reached at
- *   ~CTX   a context (hex) it was reached in: bank, MPR, flags
+ *   ~CTX   a context (hex, up to 64 bits) it was reached in: bank, MPR, flags
  */
 #pragma once
 #include <cstdint>
@@ -23,7 +23,8 @@ struct CovLine {
     unsigned bank = 0, offset = 0, flags = 0;
     uint64_t hits = 1; /* 1 when the line gives none */
     unsigned run = 1;  /* bytes a proven-data line stands for (compact form) */
-    std::vector<uint32_t> cpu, context; /* the @ and ~ tokens */
+    std::vector<uint32_t> cpu;     /* the @ tokens (up to 32-bit CPU addresses) */
+    std::vector<uint64_t> context; /* the ~ tokens (up to 64-bit contexts) */
     uint32_t at() const { return bank * 0x4000u + (offset & 0x3FFF); } /* ROM offset */
     /* reached by the game itself: not forced, not data */
     bool played() const { return !(flags & (kSpeculative | kData)); }
@@ -41,8 +42,11 @@ inline bool parse_cov_line(const std::string& text, CovLine& line) {
     line.hits = hits ? hits : 1;
     if (!line.run) line.run = 1;
     for (size_t i = text.find_first_of("@~"); i != std::string::npos; i = text.find_first_of("@~", i + 1)) {
-        unsigned value = 0;
-        if (std::sscanf(text.c_str() + i + 1, "%x", &value) == 1) (text[i] == '@' ? line.cpu : line.context).push_back(value);
+        unsigned long long value = 0;
+        if (std::sscanf(text.c_str() + i + 1, "%llx", &value) == 1) {
+            if (text[i] == '@') line.cpu.push_back(uint32_t(value));
+            else line.context.push_back(uint64_t(value));
+        }
     }
     return true;
 }

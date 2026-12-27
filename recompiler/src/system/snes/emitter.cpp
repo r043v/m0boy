@@ -457,171 +457,43 @@ bool Emitter::decode(uint32_t at, uint64_t ctx, Ins& in) const {
 }
 
 void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {
-    /* every reachable instance, the played ones first: the coverage's
-     * contexted addresses, then the reset vector and what it reaches */
+    /* Only what deepeel's coverage holds is translated: the played
+     * instances, by executions first, one per contexted address.  The
+     * recompiler does no static discovery of its own; each instruction's
+     * context comes from its ~ token and is checked here against the ROM. */
     std::vector<CoverageEntry> hot(coverage);
     std::stable_sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.hits > b.hits; });
-    std::deque<Seed> work;
     std::vector<Key> order;
-    auto visit = [&](uint32_t at, uint64_t ctx, bool a_known, uint16_t a_val, bool c_known, uint8_t c_val) {
-        const Key key{at, ctx};
-        if (ins_.count(key)) return;
-        Ins in;
-        if (!decode(at, ctx, in)) return;
-        ins_[key] = in;
-        order.push_back(key);
-        work.push_back({at, ctx, a_known, a_val, c_known, c_val});
-    };
     for (const auto& e : hot)
-        for (uint64_t ctx : e.contexts) visit(e.pc, ctx, false, 0, false, 0);
-    const uint64_t reset_ctx = 7ULL << 32; /* K, DBR, D at 0, E with its 8-bit widths */
-    {
-        const auto lo = rom_at(0x00FFFC);
-        const auto hi = rom_at(0x00FFFD);
-        if (lo && hi) {
-            const uint32_t pc24 = uint32_t(*lo | *hi << 8);
-            visit(pc24, reset_ctx, false, 0, false, 0);
+        for (uint64_t ctx : e.contexts) {
+            const Key key{e.pc, ctx};
+            Ins in;
+            if (ins_.count(key) || !decode(e.pc, ctx, in)) continue;
+            ins_[key] = in;
+            order.push_back(key);
+        }
+    for (auto& [key, in] : ins_) {
+        in.follow_ctx = key.ctx;
+        in.breaks = false;
+        const Op op = in.info.op;
+        if (op == Op::sep || op == Op::rep) {
+            unsigned flags = unsigned((key.ctx >> 32) & 0xFF);
+            const unsigned imm = in.o[0];
+            if (op == Op::sep)
+                flags |= ((imm & 0x20) ? 1u : 0u) | ((imm & 0x10) ? 2u : 0u);
+            else
+                flags &= ~(((imm & 0x20) ? 1u : 0u) | ((imm & 0x10) ? 2u : 0u));
+            if (ctx_e(key.ctx)) flags |= 0x03;
+            in.follow_ctx = (key.ctx & ~(0xFFULL << 32)) | (uint64_t)flags << 32;
+        } else if (op == Op::jml || op == Op::jsl ||
+                   (op == Op::jmp && (in.info.mode == Mode::indlp || in.info.mode == Mode::long_))) {
+            in.follow_ctx = ctx_with_k(key.ctx, in.o[2]);
+        } else if (op == Op::xce || op == Op::tcd || op == Op::plb || op == Op::pld ||
+                   op == Op::plp || op == Op::mvn || op == Op::mvp) {
+            in.breaks = true;
         }
     }
     const size_t covered = order.size();
-    auto drain = [&] {
-    while (!work.empty()) {
-        const Seed s = work.front();
-        work.pop_front();
-        Ins& in = ins_[Key{s.pc, s.ctx}];
-        in.tracked_a = s.a_known;
-        in.tracked_c = s.c_known;
-        uint64_t nctx = s.ctx;
-        bool na_known = false;
-        uint16_t nav = s.a_val;
-        bool nc_known = s.c_known;
-        uint8_t ncv = s.c_val;
-        bool brk = false;
-        const unsigned w16 = in.o[0] | in.o[1] << 8;
-        switch (in.info.op) {
-        case Op::lda:
-            if (in.info.mode == Mode::imm) {
-                if (ctx_m(s.ctx)) {
-                    if (s.a_known) { na_known = true; nav = (uint16_t)((s.a_val & 0xFF00u) | in.o[0]); }
-                } else {
-                    na_known = true;
-                    nav = (uint16_t)w16;
-                }
-            } else na_known = false;
-            break;
-        case Op::cmp: case Op::cpx: case Op::cpy: case Op::bit:
-        case Op::tax: case Op::tay: case Op::tsx: case Op::txs: case Op::tcs:
-        case Op::inx: case Op::dex: case Op::iny: case Op::dey:
-        case Op::ldx: case Op::ldy: case Op::sta: case Op::stx: case Op::sty: case Op::stz:
-        case Op::clc:
-            nc_known = true; ncv = 0; na_known = s.a_known;
-            break;
-        case Op::sec:
-            nc_known = true; ncv = 1; na_known = s.a_known;
-            break;
-        case Op::cli: case Op::sei: case Op::clv:
-        case Op::cld: case Op::sed: case Op::nop: case Op::wdm:
-        case Op::pha: case Op::php: case Op::phx: case Op::phy: case Op::phb:
-        case Op::phd: case Op::phk: case Op::pea: case Op::pei: case Op::per:
-        case Op::tsb: case Op::trb: case Op::asl: case Op::lsr: case Op::rol: case Op::ror:
-        case Op::inc: case Op::dec:
-            na_known = s.a_known;
-            break;
-        case Op::ora: case Op::and_: case Op::eor: case Op::adc: case Op::sbc:
-        case Op::pla: case Op::txa: case Op::tya: case Op::tsc:
-        case Op::ina: case Op::dea: case Op::xba:
-            na_known = false;
-            break;
-        case Op::tdc: /* A := D, and D is a context constant */
-            na_known = true;
-            nav = (uint16_t)ctx_d(s.ctx);
-            break;
-        case Op::mvn: case Op::mvp: /* the block move's done mark */
-            na_known = true;
-            nav = 0xFFFF;
-            brk = true; /* destination bank changes DBR; recheck the context */
-            break;
-        case Op::tcd:
-            if (s.a_known) {
-                nctx = ctx_with_d(nctx, s.a_val);
-                na_known = true;
-            } else brk = true;
-            break;
-        case Op::plb: case Op::pld:
-            brk = true;
-            break;
-        case Op::plp:
-            if (!(ctx_e(s.ctx) && s.c_known)) brk = true; /* the widths may change */
-            nc_known = false; /* the carry comes off the stack */
-            break;
-        case Op::xce:
-            if (s.c_known) {
-                const unsigned e_old = ctx_e(s.ctx) ? 1 : 0;
-                const unsigned e_new = s.c_val ? 1 : 0;
-                /* E' = the carry; entering the emulation forces M and X,
-                 * leaving it keeps the widths' last value */
-                const unsigned flags = e_new ? 0x07u
-                                             : (ctx_m(s.ctx) ? 1u : 0u) | (ctx_x(s.ctx) ? 2u : 0u);
-                nctx = (s.ctx & ~(0xFFULL << 32)) | (uint64_t)flags << 32;
-                nc_known = true;
-                ncv = (uint8_t)e_old;
-            } else {
-                brk = true;
-                nc_known = false;
-            }
-            break;
-        case Op::sep: {
-            const unsigned imm = in.o[0];
-            unsigned flags = unsigned((s.ctx >> 32) & 0xFF);
-            if (imm & 0x01) { nc_known = true; ncv = 1; }
-            /* P's M (0x20) and X (0x10) land on the context's bits 0 and 1 */
-            flags |= ((imm & 0x20) ? 1u : 0u) | ((imm & 0x10) ? 2u : 0u);
-            if (ctx_e(s.ctx)) flags |= 0x03;
-            nctx = (nctx & ~(0xFFULL << 32)) | (uint64_t)flags << 32;
-            break;
-        }
-        case Op::rep: {
-            const unsigned imm = in.o[0];
-            unsigned flags = unsigned((s.ctx >> 32) & 0xFF);
-            if (imm & 0x01) { nc_known = true; ncv = 0; }
-            flags &= ~(((imm & 0x20) ? 1u : 0u) | ((imm & 0x10) ? 2u : 0u));
-            if (ctx_e(s.ctx)) flags |= 0x03;
-            nctx = (nctx & ~(0xFFULL << 32)) | (uint64_t)flags << 32;
-            break;
-        }
-        case Op::jml: case Op::jmp:
-            if (in.info.mode == Mode::indlp || in.info.mode == Mode::long_)
-                nctx = ctx_with_k(nctx, in.o[2]);
-            break;
-        case Op::jsl:
-            nctx = ctx_with_k(nctx, in.o[2]);
-            break;
-        default:
-            break;
-        }
-        in.breaks = brk;
-        if (getenv("SNES_EMIT_DEBUG"))
-            fprintf(stderr, "walk %06X ctx=%012llX op=%d brk=%d falls=%d -> next=%06X nctx=%012llX\n",
-                    s.pc, (unsigned long long)s.ctx, (int)in.info.op, brk, in.falls, in.next, (unsigned long long)nctx);
-        uint64_t fctx = nctx;
-        /* a break hands the mapping question back to the dispatcher:
-         * what follows is visited under the context it was decoded
-         * with, and entered only where the machine still agrees */
-        if (brk) fctx = s.ctx;
-        in.follow_ctx = fctx;
-        if (in.falls) {
-            visit(in.next, fctx, brk ? false : na_known, nav, brk ? false : nc_known, ncv);
-        }
-        if (in.has_target) {
-            uint64_t tctx = nctx;
-            if (in.info.op == Op::jml || in.info.op == Op::jsl ||
-                (in.info.op == Op::jmp && in.info.mode == Mode::indlp))
-                tctx = ctx_with_k(nctx, in.o[2]);
-            visit(in.target, tctx, brk ? false : na_known, nav, brk ? false : nc_known, ncv);
-        }
-    }
-    };
-    drain();
     const size_t keep = opt_.max_instructions ? std::min(order.size(), opt_.max_instructions) : order.size();
     for (size_t i = keep; i < order.size(); i++) ins_.erase(order[i]); /* the budget's cut */
     /* the profile: exact contexts attach to their instance, context-less
@@ -1233,6 +1105,13 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         return;
     case Shape::flow:
         if (is_branch(op, m)) {
+            if (in.code == 0x80 && in.target == in.addr) {
+                /* BRA to itself: the interpreter's idle spin (snes_spin, 2
+                 * cycles per lap), left with pc on the branch */
+                o << "    budget = snes_spin(&machine.cpu, budget, snes_speed_extra(" << hex24(in.addr)
+                  << "u) * 2u); { pc_ = " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
+                return;
+            }
             static const char* cond[] = { "1", "!(p_ & SNES_P_N)", "(p_ & SNES_P_N)", "!(p_ & SNES_P_V)",
                                           "(p_ & SNES_P_V)", "!(p_ & SNES_P_C)", "(p_ & SNES_P_C)",
                                           "!(p_ & SNES_P_Z)", "(p_ & SNES_P_Z)" };

@@ -25,7 +25,7 @@
 #include "m0_partial_cov.h"
 #endif
 #ifdef M0_COV_AVAILABLE
-#define PCE_COV_HEADER "# m0boy PCE coverage: address, MPR context, executions, d = entry\n"
+#define PCE_COV_HEADER "# deepeel pce coverage v1: bank offset flags hits @address ~MPR\n"
 /* the instruction about to be interpreted, in pce_host's --coverage format;
  * `d`: not reached by falling from the previous one, so it needs an entry */
 static void pce_cov_report(const huc6280_t *cpu, uint16_t pc, int entry) {
@@ -41,7 +41,7 @@ static void pce_cov_report(const huc6280_t *cpu, uint16_t pc, int entry) {
     const unsigned long rom = (unsigned long)(b - cpu->rom) + (pc & 0x1FFFu);
 #endif
     if (!m0_cov_fresh(((cpu->mpr_key * 0x9E3779B97F4A7C15ull) ^ (uint64_t)pc << 1 ^ (unsigned)entry) >> 2)) return;
-    m0_cov_add(rom, "%04x %016llx 1%s", pc, (unsigned long long)cpu->mpr_key, entry ? " d" : "");
+    m0_cov_add_v1(rom, 1u | 32u | (entry ? 2u : 0u), 1, pc, 4, cpu->mpr_key, 16);
 }
 #ifdef PCE_TRACE
 static void pce_cov_trace(const huc6280_t *cpu, uint16_t pc) {
