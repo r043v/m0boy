@@ -1,5 +1,7 @@
 /* The front end's Vulkan backend (targets/common/video/m0_vk.h), chosen at run time: M0BOY_VIDEO=vulkan or a
  * program's --video vulkan.  Built only with M0BOY_PC_VULKAN. */
+/* Projects without the backend still copy this file with the rest of the front end: it must compile to nothing. */
+#ifdef M0BOY_PC_VULKAN
 #include "pc_frontend.h"
 #include "m0_vk.h"
 #include <SDL_vulkan.h>
@@ -72,3 +74,6 @@ void pc_vulkan_close(PcFrontend *pc)
     m0_vk_close(pc->vk);
     pc->vk = NULL;
 }
+#else
+typedef int pc_vulkan_not_built;
+#endif
