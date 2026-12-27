@@ -47,33 +47,52 @@ Vulkan ; aucun jeu ni BIOS réel n'a été utilisé.
 Résultat sur lavapipe (llvmpipe) : identique au pixel près ; aucun GPU
 matériel ni écran réel n'a été essayé.
 
-## Coût CPU
+## Coût CPU et décision
 
-Mesure du 27/12/2026, `perf stat -e instructions:u`, `neogeo_video_bench`
-(clang, Release), 600 trames. La scène générée affiche la couche fixe,
-32 sprites animés et une palette animée, avec tuiles modifiées à chaque
-trame. Le coût de la même scène avec des lignes jetées (`none`, sélection des
-sprites et écriture des listes comprises) est soustrait.
+Mesure du 27/12/2026, `neogeo_video_bench` (clang, Release), 600 trames,
+processeur x86-64 partagé, Vulkan sur lavapipe. La scène générée affiche la
+couche fixe et des sprites zoomés jusqu'à la limite de 96 par ligne, palette et
+tuiles animées.
 
-| Instructions CPU par trame | Valeur |
-| --- | ---: |
-| Rendu logiciel (LSPC et conversion ARGB) | 6 861 200 |
-| Capture (registres, blocs VRAM/palette, DAC, liste de sprites) | 230 900 |
-| Rapport | 29,7 |
+| Par trame | Instructions du processus | Temps du fil d'émulation |
+| --- | ---: | ---: |
+| Rendu logiciel (sélection des sprites comprise) | 7 181 000 | 0,61 ms |
+| Capture seule (pour Vulkan) | 417 000 | 0,031 ms |
+| Capture, envoi et commandes Vulkan | — | 0,11 à 0,15 ms |
+| Tout le processus sur lavapipe, avant | 1 706 000 000 | (410 ms en tout) |
+| Tout le processus sur lavapipe, après | 201 000 000 | (91 à 101 ms en tout) |
 
-Mémoire vidéo transmise : environ 37 574 octets par trame (VRAM, palette et
-ROM entières la première trame, puis blocs modifiés, DAC et listes de
-sprites).
+Le compositeur parcourait pour chaque pixel toute la liste de sprites de la
+ligne, ROM comprise. Il rejette désormais un sprite par sa colonne avant d'en
+lire autre chose, ne lit que la demi-rangée qui porte le pixel, et reçoit la
+longueur de la liste de la capture. Même image (`neogeo_vulkan`).
 
-Ce que ces chiffres ne comptent pas : le pilote Vulkan, la composition
-elle-même (sur lavapipe elle s'exécute sur le CPU), la présentation et le
-marquage des écritures.
+**Décision** : le compositeur Vulkan est gardé pour les machines avec GPU : le
+fil d'émulation passe d'environ 0,61 à 0,11-0,15 ms par trame. Il reste
+coûteux à composer : sur un périphérique logiciel il ne tient pas 60 images par
+seconde. Le rendu logiciel reste donc le défaut. Aucun GPU matériel n'a été
+mesuré.
 
 Reproduire :
 
 ```
 ninja -C build neogeo_video_bench
-perf stat -e instructions:u build/bin/neogeo_video_bench none 600
-perf stat -e instructions:u build/bin/neogeo_video_bench soft 600
-perf stat -e instructions:u build/bin/neogeo_video_bench capture 600
+for m in none soft capture vulkan; do perf stat -e instructions:u,task-clock build/bin/neogeo_video_bench $m 600; done
 ```
+
+Le mode `vulkan` demande une construction avec `-DBUILD_TESTS=ON`.
+
+## Rendu logiciel : essais sans gain
+
+Les sprites de pleine largeur sont déjà peints par mot. Deux essais sur les
+sprites rétrécis ont été retirés car ils coûtaient plus que la boucle par
+pixel sur ce banc : resserrer les colonnes gardées dans le mot puis peindre les
+huit (7,18 → 7,43 M instructions par trame), et ne parcourir que les bits du
+masque de zoom (7,18 → 7,69 M).
+
+## Cœur
+
+Sans dessin (`neogeo_host --frames 1800 --no-render`, portage natif de la
+cartouche synthétique de `test_ng_port.py`) : 0,60 M instructions et 0,05 ms
+par trame sans le son, 1,22 M et 0,09 ms avec. La cartouche passe l'essentiel
+de son temps en attente, sautée : ce n'est pas le coût d'un jeu.

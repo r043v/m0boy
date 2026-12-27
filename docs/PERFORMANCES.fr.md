@@ -36,6 +36,20 @@ de la dernière étape, avec des réglages de compilation qui ont pu changer ent
 | PC Engine | trois HuCard, 1800 trames | — | — | **−25 à −47 %**, puis −7 à −15 % | instructions enchaînées, attentes sautées ; deux autres cartes non remesurées |
 | Master System / Game Gear | 1800 trames | — | — | **−4 à −8 %** | boucles qui guettent un drapeau en RAM |
 
+## Rendu (bancs synthétiques, 2026-12-27)
+
+Instructions par trame des bancs vidéo, sans ROM ; même image.
+
+| Plateforme | Banc | Avant | Après | Gain | Ce qui a payé |
+|---|---|---:|---:|---:|---|
+| Mega Drive | `md_video_bench soft` | 9,13 M | 3,65 M | **−60 %** | plans, sprites et priorités par mots de huit pixels |
+| Neo Geo | `neogeo_video_bench vulkan`, lavapipe | 1 706 M | 201 M | **−88 %** | rejet des sprites par colonne dans le shader (CPU inchangé) |
+
+Le rendu logiciel Neo Geo (7,18 M) n'a pas été amélioré ; les essais et la
+décision Vulkan des deux consoles sont dans
+[Mega Drive](platform/megadrive/VULKAN.fr.md) et
+[Neo Geo](platform/neogeo/VULKAN.fr.md).
+
 ## Cible PC (fenêtre SDL2)
 
 | Banc | Avant | Après | Gain | Cause |

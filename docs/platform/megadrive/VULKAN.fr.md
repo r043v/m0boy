@@ -48,33 +48,52 @@ tuile rouge de `tests/test_megadrive_e2e.py`.
 Résultat sur lavapipe (llvmpipe) : identique au pixel près ; aucun GPU
 matériel ni écran réel n'a été essayé.
 
-## Coût CPU
+## Coût CPU et décision
 
-Mesure du 27/12/2026, `perf stat -e instructions:u`, `md_video_bench`
-(clang, Release), 600 trames. La scène générée affiche les deux plans, la
-fenêtre et 32 sprites, avec tuiles et défilement animés et palette modifiée
-en cours de trame. Le coût de la même scène avec des lignes jetées (`none`)
-est soustrait.
+Mesure du 27/12/2026, `md_video_bench` (clang, Release), 600 trames, processeur
+x86-64 partagé, Vulkan sur lavapipe. La scène générée affiche les deux plans, la
+fenêtre et 32 sprites, avec tuiles et défilement animés et palette modifiée en
+cours de trame.
 
-| Instructions CPU par trame | Valeur |
-| --- | ---: |
-| Rendu logiciel (VDP et conversion ARGB) | 9 113 100 |
-| Capture (instantané de ligne, registres, blocs VRAM, VSRAM, CRAM) | 168 900 |
-| Rapport | 54,0 |
+| Par trame | Instructions du processus | Temps du fil d'émulation |
+| --- | ---: | ---: |
+| Rendu logiciel avant (un pixel à la fois) | 9 134 000 | 0,64 ms |
+| Rendu logiciel (huit pixels par mot) | 3 654 000 | 0,32 à 0,33 ms |
+| Capture seule (pour Vulkan) | 78 000 | 0,006 ms |
+| Capture, envoi et commandes Vulkan | — | 0,023 à 0,06 ms |
 
-Mémoire vidéo transmise : environ 1 820 octets par trame (VRAM entière la
-première trame, puis uniquement les blocs modifiés, la VSRAM et la CRAM
-modifiées).
+Le temps du fil d'émulation (`CLOCK_THREAD_CPUTIME_ID`) laisse de côté la
+composition : sur lavapipe elle s'exécute sur d'autres fils (5,5 ms par trame
+pour tout le processus), sur un GPU elle quitte le CPU.
 
-Ce que ces chiffres ne comptent pas : le pilote Vulkan, la composition
-elle-même (sur lavapipe elle s'exécute sur le CPU), la présentation et le
-marquage des écritures.
+**Décision** : le compositeur Vulkan est gardé. Il retire au fil d'émulation
+de l'ordre de 0,3 ms par trame (80 à 93 %). Le rendu logiciel reste le défaut :
+avec 0,32 ms, soit 2 % du budget d'une trame, il convient partout, et il est
+plus sobre que la composition sur un périphérique Vulkan logiciel. Aucune
+résolution interne supérieure à celle de la console n'est proposée :
+l'agrandissement est fait à la présentation par les deux chemins.
+
+Aucun GPU matériel n'a été mesuré.
 
 Reproduire :
 
 ```
 ninja -C build md_video_bench
-perf stat -e instructions:u build/bin/md_video_bench none 600
-perf stat -e instructions:u build/bin/md_video_bench soft 600
-perf stat -e instructions:u build/bin/md_video_bench capture 600
+for m in none soft capture vulkan; do perf stat -e instructions:u,task-clock build/bin/md_video_bench $m 600; done
 ```
+
+Le mode `vulkan` demande une construction avec `-DBUILD_TESTS=ON`.
+
+## Rendu logiciel
+
+Sur un hôte 64 bits, plans et sprites sont peints huit pixels par mot et la
+composition des priorités se fait sur le mot (`MD_VIDEO_SWAR`). Les cartes
+32 bits gardent le code par pixel et le noyau Xtensa. Le test
+`megadrive_render` compare les deux sur 600 scènes aléatoires.
+
+## Cœur
+
+Sans dessin (`md_pc --frames 1800`, projets générés depuis des cartouches
+synthétiques, couverture de leur propre exécution) : 68000 aléatoire
+0,82 M instructions et 0,07 ms par trame ; pilote Z80 avec PSG et YM2612
+1,66 M et 0,14 ms. Le rendu reste le premier poste.
