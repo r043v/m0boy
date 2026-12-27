@@ -11,10 +11,10 @@
 
 // Draws the current frame as 0xFFRRGGBB pixels, row-major with a pitch of *w.  `argb` must hold
 // SATURN_VDP_MAX_W * SATURN_VDP_MAX_H entries.  Returns 0, or -1 when the display is off (frame filled with black).
-// Modelled: VDP2 back screen, NBG0-NBG3 (cell and bitmap modes, 16/256/2048/RGB555/RGB888 colours, 1- and 2-word
-// pattern names, flips, line scroll and pattern-name bank access), CRAM modes, priorities, VDP1 command list (sprites, polygons,
-// lines, clipping, local coordinates) as the sprite layer.  Not modelled: RBG0/RBG1, vertical cell scroll, full VRAM cycle timing, windows,
-// colour calculation, shadows, mosaic, interlace, 640/704-wide modes (drawn at half width), VDP1 8 bpp frame buffer.
+// Modelled: VDP2 back screen, NBG0-NBG3 and RBG0 (cell and bitmap modes, all colour formats, line and vertical cell
+// scroll, zoom), windows, priorities and special priority, colour calculation and its special functions, line colour
+// screen, shadows, mosaic, colour offset, and the VDP1 frame buffer as the sprite layer.  Not modelled: RBG1, rotation
+// coefficient tables, colour gradation, the external screen, VRAM cycle timing beyond access rights.
 int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h);
 
 // The VDP1 walks its command list over the bus clock, like Saturnus: each command costs its 16-cycle fetch plus
