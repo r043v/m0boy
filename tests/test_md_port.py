@@ -106,7 +106,7 @@ def build(cli, work, tag, rom, options):
                  "--output-prefix", "md", "-o", p, *options)
     b = work / (tag + "_build")
     run("cmake", "-G", "Ninja", "-S", p, "-B", b, "-DCMAKE_BUILD_TYPE=Release")
-    run("cmake", "--build", b)
+    run("cmake", "--build", b, "--parallel", "1")
     return p, b / "md_pc", report
 
 

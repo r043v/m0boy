@@ -124,7 +124,7 @@ def build(cli, work, tag, cart, cov, options, build_it=True):
         return p, None, rep
     b = work / (tag + "_build")
     run("cmake", "-G", "Ninja", "-S", p, "-B", b, "-DCMAKE_BUILD_TYPE=Release")
-    run("cmake", "--build", b)
+    run("cmake", "--build", b, "--parallel", "1")
     return p, b / "neogeo_host", rep
 
 
