@@ -86,7 +86,7 @@ struct Mem {
 
 enum class Op {
     slow,                   /* the interpreter runs it */
-    nop, move, alu, incdec, extz, exts, shift, bit, exchange,
+    nop, move, alu, incdec, extz, exts, shift, bit, exchange, carry, cpl, neg, setcc,
     push, pop, djnz, jump, call, ret,
     load, store, alu_rm, alu_mr, incdec_m, lea, bit_m, push_m, jump_m, call_m, ret_m
 };
@@ -242,6 +242,11 @@ private:
         }
         switch (f) {
             case 0x00: in.op = Op::nop; in.cycles = 2; return true;
+            case 0x10: case 0x11: case 0x12: case 0x13: /* RCF SCF CCF ZCF */
+                in.op = Op::carry;
+                in.kind = int(f & 3);
+                in.cycles = 2;
+                return true;
             case 0x09: case 0x0B:
                 in.op = Op::push;
                 in.has_imm = true;
@@ -290,6 +295,9 @@ private:
         }
         if (s == 0x04) { in.src = r; in.width = r.bits / 8; return done(Op::push, size == 2 ? 7 : 5); }
         if (s == 0x05) { in.width = r.bits / 8; return done(Op::pop, size == 2 ? 8 : 6); }
+        if (s == 0x06 && size < 2) return done(Op::cpl, 4);
+        if (s == 0x07 && size < 2) return done(Op::neg, 5);
+        if (s >= 0x70 && s <= 0x7F && size < 2) { in.cc = int(s & 15); return done(Op::setcc, 6); }
         if (s == 0x12) return done(Op::extz, 4);
         if (s == 0x13) return done(Op::exts, 5);
         if (s == 0x1C && size < 2) {
@@ -777,6 +785,30 @@ private:
                 line(in.dst.set("v_"));
                 finish(in);
                 break;
+            case Op::carry: {
+                flush_flags();
+                static const char* const set[4] = { "f &= ~0x07u;", "f = (f & ~0x12u) | 1u;", "f = (f & ~0x02u) ^ 1u;",
+                                                    "f = (f & ~0x03u) | (f & 0x40u ? 0u : 1u);" };
+                line(set[in.kind]);
+                finish(in);
+                break;
+            }
+            case Op::cpl:
+                flush_flags();
+                line(in.dst.set("(~" + in.dst.get() + " & " + hex(in.dst.mask()) + ")"));
+                line("f |= 0x12u;");
+                finish(in);
+                break;
+            case Op::neg:
+                alu(SUB, in.dst.bits, "0x0u", in.dst.get(), [&](const std::string& r) { line(in.dst.set(r)); });
+                finish(in);
+                break;
+            case Op::setcc: {
+                const std::string c = condition(in.cc);
+                line(in.dst.set("(" + c + " ? 1u : 0u)"));
+                finish(in);
+                break;
+            }
             case Op::bit: {
                 const uint32_t b = (1u << in.count) & in.dst.mask();
                 if (in.kind == 3) {
@@ -943,6 +975,23 @@ bool splits(const Insn& in) {
            in.op == Op::ret_m || in.op == Op::call || in.op == Op::call_m || in.op == Op::djnz;
 }
 
+/* a constant operand address the translated code never takes directly
+ * (ngp_gen_rt.h): the instruction is the interpreter's */
+bool device_operand(const Insn& in) {
+    switch (in.op) {
+        case Op::load: case Op::store: case Op::alu_rm: case Op::alu_mr: case Op::incdec_m:
+        case Op::bit_m: case Op::push_m: break;
+        default: return false;
+    }
+    if (in.mem.base >= 0 || in.mem.has_index) return false;
+    const uint32_t a = in.mem.disp & 0xFFFFFFu;
+    const bool reads = in.op != Op::store;
+    if (a >= 0x4000u && a < 0x8000u) return false;
+    if ((a >= 0x8200u && a < 0x8400u) || (a >= 0x8800u && a < 0x8900u) || (a >= 0x9000u && a < 0xC000u)) return false;
+    if (reads && (a == 0x8009u || (a >= 0x200000u && a < 0x400000u))) return false;
+    return true;
+}
+
 } // namespace
 
 std::string emit_code(const std::vector<uint8_t>& rom, const EmitOptions& options, EmitStats& stats) {
@@ -955,6 +1004,7 @@ std::string emit_code(const std::vector<uint8_t>& rom, const EmitOptions& option
         if (options.max_instructions && all.size() >= options.max_instructions) continue;
         const uint32_t at = uint32_t(off < 0x200000u ? 0x200000u + off : 0x800000u + off - 0x200000u);
         all.push_back(decoder.decode(at));
+        if (device_operand(all.back())) all.back().op = Op::slow;
         if (options.heads[off] & EmitOptions::entered) leaders.insert(at);
     }
 
@@ -963,10 +1013,13 @@ std::string emit_code(const std::vector<uint8_t>& rom, const EmitOptions& option
     int straight = 0;
     for (const Insn& in : all) {
         const bool cut = regions.empty() || regions.back().size() >= 96 ||
-                         in.addr - regions.back().back().addr > 64u;
+                         in.addr - regions.back().back().addr > 0x400u;
         if (cut) regions.emplace_back();
         /* an entry at least every eight instructions: an interrupt returns anywhere */
-        if (cut || splits(regions.back().back()) || regions.back().back().next != in.addr || ++straight >= 8)
+        const bool reads = (in.op == Op::jump || in.op == Op::jump_m || in.op == Op::call_m ||
+                            in.op == Op::ret_m || in.op == Op::setcc) && in.cc != 8 && in.cc != 0;
+        if (cut || splits(regions.back().back()) || regions.back().back().next != in.addr ||
+            (++straight >= 8 && !reads))
             leaders.insert(in.addr);
         if (leaders.count(in.addr)) straight = 0;
         regions.back().push_back(in);
@@ -1003,15 +1056,21 @@ std::string emit_code(const std::vector<uint8_t>& rom, const EmitOptions& option
     for (size_t i = 0; i < slots; i++)
         o << (i % 4 ? " " : "\n    ") << "{" << hex(slot[i].first) << ", " << slot[i].second << "},";
     o << "\n};\n\n"
+      << "static int entry_of(uint32_t pc) {\n"
+      << "    uint32_t h = (uint32_t)(pc * 0x9E3779B1u) >> " << (32 - bits) << ";\n"
+      << "    while (entry_slot[h].region >= 0 && entry_slot[h].pc != pc) h = (h + 1u) & " << (slots - 1) << "u;\n"
+      << "    return entry_slot[h].region;\n"
+      << "}\n\n"
+      << "/* code the regions do not hold costs a lookup and nothing else */\n"
       << "void ngp_gen_run(void) {\n"
+      << "    ngp_rt.steps = 0;\n"
+      << "    int region = entry_of(machine.cpu.pc);\n"
+      << "    if (region < 0) return;\n"
       << "    ngp_rt_begin();\n"
       << "    do {\n"
-      << "        const uint32_t pc = machine.cpu.pc;\n"
-      << "        uint32_t h = (uint32_t)(pc * 0x9E3779B1u) >> " << (32 - bits) << ";\n"
-      << "        while (entry_slot[h].region >= 0 && entry_slot[h].pc != pc) h = (h + 1u) & " << (slots - 1)
-      << "u;\n"
-      << "        if (entry_slot[h].region < 0 || !region_fn[entry_slot[h].region]()) break;\n"
-      << "    } while (!ngp_rt.stop && !ngp_rt.idle);\n"
+      << "        if (!region_fn[region]() || ngp_rt.stop || ngp_rt.idle) break;\n"
+      << "        region = entry_of(machine.cpu.pc);\n"
+      << "    } while (region >= 0);\n"
       << "    ngp_rt_end();\n"
       << "}\n";
     return o.str();

@@ -115,7 +115,7 @@ class Program:
             self.emit(0x15 if size == 0 else 0x48 + 16 * (size - 1) + r.choice((0, 1, 2, 3)))  # POP
         else:
             # ROM, the raster line and the pad latch: direct or through the interpreter
-            where = r.choice((0x200100, 0x8009, 0x8008, 0x6F82, 0x6F81, 0x9000, 0xA010, 0x0070))
+            where = r.choice((0x200100, 0x8009, 0x8008, 0x6F82, 0x6F81, 0x9000, 0xA010, 0x8200, 0x8800, 0x0070))
             self.emit(0xC2 + 16 * size, le(where, 3), 0x20 + R)
 
     def dst_op(self):
@@ -133,7 +133,7 @@ class Program:
         elif kind == 4:
             self.emit(self.mem_prefix(0, True), r.choice((0xB0, 0xB8, 0xC0, 0xC8)) + r.randrange(8))
         elif kind == 5:
-            where = r.choice((0x9000, 0x9800, 0xA030, 0x8032, 0x8033, 0x8118))
+            where = r.choice((0x9000, 0x9800, 0xA030, 0x8200, 0x8284, 0x8801, 0x8C02, 0x8032, 0x8033, 0x8118))
             self.emit(0xF2, le(where, 3), 0x41)             # LD (nn),A
         else:
             self.emit(self.mem_prefix(0, True), 0x14, le(0x5000, 2))  # LD (mem),(nn): interpreted

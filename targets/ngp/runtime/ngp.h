@@ -162,6 +162,7 @@ int32_t ngp_step(void);
 typedef struct {
     int32_t left, lim;          /* ticks before the next event, and at the last flush */
     uint32_t hard;              /* ticks to the next line or timer step */
+    uint32_t owed;              /* ticks the clocks and timers have yet to count */
     uint32_t steps;             /* instructions run by this call */
     uint8_t stop, idle;         /* leave ngp_gen_run; a wait loop is at pc */
 } ngp_rt_t;

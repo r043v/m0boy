@@ -599,15 +599,24 @@ static void set_limit(void) {
     ngp_rt.left = ngp_rt.lim = (int32_t)lim;
 }
 
-/* ticks on which only the counters and the sound Z80 move */
-static void flush(uint32_t ticks) {
-    if (!ticks) return;
-    machine.cyc += ticks;
-    machine.timer_hint += ticks;
-    machine.timer0_tick = machine.timer2_tick = 0;
-    for (unsigned t = 0; t < 4; t++) machine.timer_clock[t] += ticks;
+/* What the sound Z80 sees of `ticks` of machine time: its own debt and the
+ * sound chip's.  The clocks and timers it cannot read are owed. */
+static void sound_time(uint32_t ticks) {
+    ngp_rt.owed += ticks;
     machine.psg_runtime += (int32_t)ticks;
     ngp_z80_run(ticks);
+}
+
+/* ticks on which only the counters and the sound Z80 move */
+static void flush(uint32_t ticks) {
+    if (ticks) sound_time(ticks);
+    const uint32_t owed = ngp_rt.owed;
+    if (!owed) return;
+    ngp_rt.owed = 0;
+    machine.cyc += owed;
+    machine.timer_hint += owed;
+    machine.timer0_tick = machine.timer2_tick = 0;
+    for (unsigned t = 0; t < 4; t++) machine.timer_clock[t] += owed;
 }
 
 static void rebase(void) {
@@ -630,9 +639,11 @@ int ngp_rt_event(int32_t left, uint32_t ticks, uint32_t next) {
     const uint32_t acc = (uint32_t)(ngp_rt.lim - left);
     const uint32_t sp = machine.cpu.gpr[3];
     if (acc < ngp_rt.hard) {          /* only the sound Z80 is due */
-        flush(acc);
+        sound_time(acc);
         ngp_check_pending();
         ngp_rt.hard -= acc;
+        /* another source is left to take: at the next instruction */
+        if (irq_takeable()) ngp_rt.hard = 0;
         set_limit();
     } else {                          /* this instruction's own tick */
         flush(acc - ticks);

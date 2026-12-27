@@ -96,37 +96,47 @@ static inline uint32_t ngp_fl_shift(uint32_t *flags, uint32_t v, unsigned bits, 
 }
 
 /* ---- memory without a device model --------------------------------------------
- * Work RAM (but the joypad latch), the cartridge windows for reads, the
- * K2GE's plain memories (the two maps and the character RAM).  Anything else
- * leaves the instruction to the interpreter. */
+ * What a device model would only store or hand back, whenever it is accessed:
+ * work RAM, the cartridge window for reads, the K2GE's memories (palette,
+ * sprites, the two maps, the character RAM) and, for byte reads, the joypad
+ * latch ($6F82) and the raster line ($8009), which only move on an event.
+ * Anything else leaves the instruction to the interpreter. */
 static inline int ngp_ram_at(uint32_t a, unsigned w) { return a - 0x4000u <= 0x4000u - w; }
-static inline int ngp_vram_at(uint32_t a, unsigned w) { return a - 0x9000u <= 0x3000u - w; }
-static inline uint8_t *ngp_vram_ptr(uint32_t a) {
-    return a < 0xA000u ? &machine.gfx.scroll_vram[a - 0x9000u] : &machine.gfx.character_ram[a - 0xA000u];
+static inline int ngp_gfx_at(uint32_t a, unsigned w) {
+    return a - 0x9000u <= 0xA000u - 0x9000u - w || a - 0xA000u <= 0x2000u - w ||
+           a - 0x8200u <= 0x200u - w || a - 0x8800u <= 0x100u - w;
+}
+static inline uint8_t *ngp_gfx_ptr(uint32_t a) {
+    if (a >= 0xA000u) return &machine.gfx.character_ram[a - 0xA000u];
+    if (a >= 0x9000u) return &machine.gfx.scroll_vram[a - 0x9000u];
+    if (a >= 0x8800u) return &machine.gfx.sprite_vram[a - 0x8800u];
+    return &machine.gfx.palette_ram[a - 0x8200u];
 }
 
 static inline int ngp_can_read(uint32_t a, unsigned w) {
     a &= 0xFFFFFFu;
-    if (__builtin_expect(ngp_ram_at(a, w), 1)) return (uint32_t)(0x6F82u - a) >= w;
+    if (__builtin_expect(ngp_ram_at(a, w), 1)) return (uint32_t)(0x6F82u - a) >= w || w == 1;
     if (a - 0x200000u < 0x200000u) return a - 0x200000u + w <= machine.rom_size;
-    return ngp_vram_at(a, w) && (a >= 0xA000u || a + w <= 0xA000u);
+    return ngp_gfx_at(a, w) || (a == 0x8009u && w == 1);
 }
 static inline int ngp_can_write(uint32_t a, unsigned w) {
     a &= 0xFFFFFFu;
     if (__builtin_expect(ngp_ram_at(a, w), 1)) return 1;
-    return ngp_vram_at(a, w) && (a >= 0xA000u || a + w <= 0xA000u);
+    return ngp_gfx_at(a, w);
 }
 /* after ngp_can_read / ngp_can_write said yes */
 static inline const uint8_t *ngp_read_ptr(uint32_t a) {
     a &= 0xFFFFFFu;
-    if (__builtin_expect(a - 0x4000u < 0x4000u, 1)) return &machine.ram[a - 0x4000u];
+    if (__builtin_expect(a - 0x4000u < 0x4000u, 1))
+        return a == 0x6F82u ? &machine.buttons : &machine.ram[a - 0x4000u];
     if (a >= 0x200000u) return &machine.rom[a - 0x200000u];
-    return ngp_vram_ptr(a);
+    if (a == 0x8009u) return (const uint8_t *)&machine.gfx.raster_line; /* its low byte */
+    return ngp_gfx_ptr(a);
 }
 static inline uint8_t *ngp_write_ptr(uint32_t a) {
     a &= 0xFFFFFFu;
     if (__builtin_expect(a - 0x4000u < 0x4000u, 1)) return &machine.ram[a - 0x4000u];
-    return ngp_vram_ptr(a);
+    return ngp_gfx_ptr(a);
 }
 static inline uint32_t ngp_ld8(uint32_t a) { return *ngp_read_ptr(a); }
 static inline uint32_t ngp_ld16(uint32_t a) { uint16_t v; memcpy(&v, ngp_read_ptr(a), 2); return v; }
