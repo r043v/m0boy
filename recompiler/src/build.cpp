@@ -717,6 +717,10 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         }
         files = programs();
         if (result) snprintf(result->build_dir, sizeof result->build_dir, "%s", b.string().c_str());
+        if (rq.scout && !files.empty()) {   // nothing to deliver: the program stays where it was built
+            if (result) snprintf(result->program, sizeof result->program, "%s", fs::absolute(files.front()).string().c_str());
+            return;
+        }
     } else if (target != "pc") {
         for (auto& e : fs::recursive_directory_iterator(project)) {
             std::string fn = e.path().filename().string(), full = e.path().string();

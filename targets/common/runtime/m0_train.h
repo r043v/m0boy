@@ -7,6 +7,8 @@
  * exits after the last: the profile then covers the game as deep as the
  * exploration went.
  *
+ * With M0_SCOUT_PADS a film is replayed instead (m0_movie_pad).
+ *
  * A platform calls m0_train_frame() once a frame and, when it returns a file,
  * streams it into its state with m0_train_read, then restarts from there.
  * m0_train_pad is the buttons to hold: a=1 b=2 select=4 start=8 right=16
@@ -42,6 +44,35 @@ static unsigned char *m0_train_tail;
 static size_t m0_train_tail_bytes, m0_train_tail_room;
 static char *m0_scout_state;
 static size_t m0_scout_bytes;
+
+/* A film replayed by the built game: M0_SCOUT_PADS names a file of one byte of
+ * buttons (the m0_train_pad bits) per frame.  The buttons of the frame about to
+ * run, or -1 without a film; the program ends with the film's last frame. */
+static inline int m0_movie_pad(unsigned long frame) {
+    static unsigned char *pads;
+    static long count = -1;
+    if (count < 0) {
+        const char *path = getenv("M0_SCOUT_PADS");
+        count = 0;
+        if (path && *path) {
+            FILE *f = fopen(path, "rb");
+            const long n = f && !fseek(f, 0, SEEK_END) ? ftell(f) : -1;
+            if (n <= 0 || fseek(f, 0, SEEK_SET) || !(pads = (unsigned char *)malloc((size_t)n)) ||
+                fread(pads, 1, (size_t)n, f) != (size_t)n) {
+                fprintf(stderr, "scout: cannot read the film %s\n", path);
+                exit(2);
+            }
+            fclose(f);
+            count = n;
+        }
+    }
+    if (!count) return -1;
+    if (frame >= (unsigned long)count) {
+        fprintf(stderr, "scout: film played, %ld frames\n", count);
+        exit(0);
+    }
+    return pads[frame];
+}
 
 static inline void m0_train_read(void *data, uint32_t bytes, void *ctx) {
     /* a short file leaves the rest of the machine as it was */

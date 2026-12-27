@@ -81,7 +81,8 @@ static void pc_train(void) {
         free(state);
         m0_train_loaded(f); /* closes it */
     }
-    const uint8_t t = m0_train_pad;
+    const int film = m0_movie_pad(machine.frames);
+    const uint8_t t = film >= 0 ? (uint8_t)film : m0_train_pad;
     machine.buttons = (uint8_t)((t & 1 ? NGP_BTN_A : 0) | (t & 2 ? NGP_BTN_B : 0) |
         (t & 8 ? NGP_BTN_OPTION : 0) | (t & 16 ? NGP_BTN_RIGHT : 0) | (t & 32 ? NGP_BTN_LEFT : 0) |
         (t & 64 ? NGP_BTN_UP : 0) | (t & 128 ? NGP_BTN_DOWN : 0));
@@ -181,7 +182,7 @@ int main(int argc, char **argv) {
             (b & PC_A ? NGP_BTN_B : 0) | (b & PC_START ? NGP_BTN_OPTION : 0));
         machine.buttons |= (uint8_t)pc_input_keys(&script, machine.frames);
         if (record) pc_record_buttons(record, machine.frames, machine.buttons, ngp_pad_names, 7);
-        if (m0_training()) pc_train();
+        if (m0_training() || m0_movie_pad(machine.frames) >= 0) pc_train();
         ngp_run_frame();
         if (audio) {
             unsigned count = ngp_audio(pcm, sizeof pcm / sizeof pcm[0] / 2, AUDIO_RATE);

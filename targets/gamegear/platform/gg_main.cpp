@@ -437,6 +437,7 @@ static void frame(void *) {
         if ((train_state = m0_train_frame())) machine.stop = 1; /* loaded between two runs */
         pc_set_pad(m0_train_pad & ~4); /* SELECT held is the menu */
     }
+    if (const int film = m0_movie_pad(machine.frames); film >= 0) pc_set_pad((uint8_t)(film & ~4));
 #endif
     SG_PACE_FRAME(deadline, skip_video, skipped_run, GG_MAX_SKIP);
 }

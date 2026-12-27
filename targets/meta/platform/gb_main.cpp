@@ -743,6 +743,8 @@ extern "C" void gbl_platform_vblank(void) {
         }
     }
     if (m0_training()) pc_set_pad(m0_train_pad);
+    static unsigned long film_frame; /* `frames` restarts every second */
+    if (const int film = m0_movie_pad(++film_frame); film >= 0) pc_set_pad((uint8_t)film);
 #endif
     if (bus_free) poll_input(); /* else keep last frame's buttons */
 #if defined(GBL_TARGET_PC) && GBL_TARGET_PC

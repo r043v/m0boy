@@ -285,8 +285,9 @@ static void frame(void *) {
 #endif
 #if M0_TARGET_PC
     keys |= (uint8_t)pc_input_keys(&nes_script, machine.frames); /* the script's frame is this one */
-    if (m0_training()) {
-        const uint8_t t = m0_train_pad;
+    const int film = m0_movie_pad(machine.frames);
+    if (m0_training() || film >= 0) {
+        const uint8_t t = film >= 0 ? (uint8_t)film : m0_train_pad;
         keys |= ((t & 1) ? NES_A : 0) | ((t & 2) ? NES_B : 0) | ((t & 4) ? NES_SELECT : 0) |
                 ((t & 8) ? NES_START : 0) | ((t & 16) ? NES_RIGHT : 0) | ((t & 32) ? NES_LEFT : 0) |
                 ((t & 64) ? NES_UP : 0) | ((t & 128) ? NES_DOWN : 0);
@@ -358,6 +359,10 @@ int main() {
         fprintf(nes_record, "# NES input recording: <frame> <buttons>\n");
         atexit(nes_record_at_exit);
     }
+    if (const int film = m0_movie_pad(0); film >= 0) /* so does a film's */
+        machine.input = (uint8_t)(((film & 1) ? NES_A : 0) | ((film & 2) ? NES_B : 0) | ((film & 4) ? NES_SELECT : 0) |
+                                  ((film & 8) ? NES_START : 0) | ((film & 16) ? NES_RIGHT : 0) |
+                                  ((film & 32) ? NES_LEFT : 0) | ((film & 64) ? NES_UP : 0) | ((film & 128) ? NES_DOWN : 0));
     if (nes_script.count) { /* the first frame latches before the first pad read */
         machine.input = (uint8_t)pc_input_keys(&nes_script, 0);
         pc_record_buttons(nes_record, 0, machine.input, nes_pad_names, 8);
