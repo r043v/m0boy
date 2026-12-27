@@ -63,6 +63,19 @@ add_library(m0boy_ws_runtime STATIC targets/wonderswan/runtime/ws.c
     targets/wonderswan/runtime/ws_flash.c)
 target_include_directories(m0boy_ws_runtime PUBLIC targets/wonderswan/runtime)
 target_compile_definitions(m0boy_ws_runtime PUBLIC WS_ENABLE_BIZHAWK_TIMING=1)
+# The same runtime for a GPU compositor: its RAM writers mark what changed (targets/wonderswan/video).
+add_library(m0boy_ws_runtime_video STATIC EXCLUDE_FROM_ALL targets/wonderswan/runtime/ws.c
+    targets/wonderswan/runtime/ws_cpu.c targets/wonderswan/runtime/ws_video.c
+    targets/wonderswan/runtime/ws_eeprom.c targets/wonderswan/runtime/ws_uart.c
+    targets/wonderswan/runtime/ws_audio.c targets/wonderswan/runtime/ws_rtc.c
+    targets/wonderswan/runtime/ws_flash.c targets/wonderswan/video/ws_capture.c
+    targets/common/video/m0_vcapture.c)
+target_include_directories(m0boy_ws_runtime_video PUBLIC targets/wonderswan/runtime targets/wonderswan/video
+    targets/common/video)
+target_compile_definitions(m0boy_ws_runtime_video PUBLIC WS_ENABLE_BIZHAWK_TIMING=1 WS_VIDEO_CAPTURE=1)
+add_subdirectory(targets/common/video)
+add_executable(ws_video_bench EXCLUDE_FROM_ALL targets/wonderswan/tests/ws_video_bench.c)
+target_link_libraries(ws_video_bench PRIVATE m0boy_ws_runtime_video)
 add_executable(ws_host targets/wonderswan/host/ws_host.c)
 target_include_directories(ws_host PRIVATE targets/common/host targets/common/runtime)
 target_link_libraries(ws_host PRIVATE m0boy_ws_runtime)
@@ -368,6 +381,15 @@ if(BUILD_TESTS)
     add_executable(ws_mapper_test targets/wonderswan/tests/ws_mapper_test.c)
     target_link_libraries(ws_mapper_test PRIVATE m0boy_ws_runtime)
     add_test(NAME wonderswan_mapper COMMAND ws_mapper_test)
+    if(TARGET m0boy_vk)
+        # synthetic frames, software against Vulkan; skipped without a Vulkan device
+        add_executable(ws_vulkan_test targets/wonderswan/tests/ws_vulkan_test.c)
+        add_dependencies(ws_vulkan_test m0boy_ws_shaders)
+        target_include_directories(ws_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(ws_vulkan_test PRIVATE m0boy_ws_runtime_video m0boy_vk)
+        add_test(NAME wonderswan_vulkan COMMAND ws_vulkan_test)
+        set_tests_properties(wonderswan_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
     add_executable(ws_color_test targets/wonderswan/tests/ws_color_test.c)
     target_link_libraries(ws_color_test PRIVATE m0boy_ws_runtime)
     add_test(NAME wonderswan_color COMMAND ws_color_test)

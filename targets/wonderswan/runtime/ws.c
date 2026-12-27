@@ -89,6 +89,10 @@ bool ws_boot_with_bios(Ws *ws, WsRom rom, const uint8_t bios[WS_MONO_BIOS_SIZE])
     return ws_boot_model(ws, rom, false, bios);
 }
 
+#ifdef WS_VIDEO_CAPTURE
+uint8_t ws_video_dirty[WS_RAM_SIZE >> 8];
+#endif
+
 static unsigned ram_size(const Ws *ws)
 {
 #if WS_ENABLE_BIZHAWK_TIMING
@@ -203,9 +207,10 @@ void ws_write(Ws *ws, uint32_t address, uint8_t value)
     address &= 0xfffff;
     if (ws->memory_write_sink)
         ws->memory_write_sink(ws->memory_write_context, address, value);
-    if (address < ram_size(ws))
+    if (address < ram_size(ws)) {
         ws->ram[address] = value;
-    else if (address >= 0x10000 && address < 0x20000 && ws->rom_in_sram_window) {
+        WS_VIDEO_MARK(address);
+    } else if (address >= 0x10000 && address < 0x20000 && ws->rom_in_sram_window) {
         if (ws->flash.store)
             ws_flash_write(ws, ws_rom_offset(ws, address), value);
     } else if (address >= 0x10000 && address < 0x20000 && ws->sram_size) {
@@ -307,6 +312,8 @@ void ws_dma_run(Ws *ws, WsLineSink sink, void *context)
             uint8_t high = ws_read(ws, ws->dma_source + 1);
             ws->ram[ws->dma_target] = low;
             ws->ram[ws->dma_target + 1] = high;
+            WS_VIDEO_MARK(ws->dma_target);
+            WS_VIDEO_MARK(ws->dma_target + 1);
             ws->dma_source = (ws->dma_source + delta) & 0xfffff;
             ws->dma_target += delta;
             ws->dma_length -= 2;

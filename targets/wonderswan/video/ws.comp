@@ -1,0 +1,117 @@
+#version 450
+// The WonderSwan / WonderSwan Color picture from a capture (ws_capture.c): the software renderer
+// (../runtime/ws_video.c) restated per pixel.  It is the oracle: any difference is a bug here.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };   // RAM, then the sprite table
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };       // ports 0x00-0x3f, then the mode
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint SPRITES = 0x10000u;
+const uint SCREEN2 = 0x1000u, SPRITE = 0x2000u;
+
+uint line_at, mode;
+
+uint ram(uint a) { return (memory[a >> 2] >> ((a & 3u) * 8u)) & 255u; }
+uint port(uint p) { return (regs[line_at + (p >> 2)] >> ((p & 3u) * 8u)) & 255u; }
+
+uint darkness(uint shade) { return (port(0x1cu + (shade >> 1)) >> (4u * (shade & 1u))) & 15u; }
+
+uint tile_pixel(uint attr, uint row, uint col, bool sprite)
+{
+    row ^= (attr & 0x8000u) != 0u ? 7u : 0u;
+    const uint bit = (attr & 0x4000u) != 0u ? col : 7u - col;
+    const uint bank = mode != 0u && !sprite && (attr & 0x2000u) != 0u ? 1u : 0u;
+    if ((mode & 2u) != 0u) {
+        const uint tile = 0x4000u + bank * 0x4000u + (attr & 0x1ffu) * 32u + row * 4u;
+        if ((mode & 1u) != 0u) {
+            const uint x = 7u - bit;
+            return (ram(tile + (x >> 1)) >> ((x & 1u) != 0u ? 0u : 4u)) & 15u;
+        }
+        uint colour = 0u;
+        for (uint plane = 0u; plane < 4u; ++plane) colour |= ((ram(tile + plane) >> bit) & 1u) << plane;
+        return colour;
+    }
+    const uint tile = 0x2000u + bank * 0x2000u + (attr & 0x1ffu) * 16u + row * 2u;
+    return ((ram(tile) >> bit) & 1u) | (((ram(tile + 1u) >> bit) & 1u) << 1);
+}
+
+uint palette_pixel(uint palette, uint colour)
+{
+    if (mode != 0u) {
+        const uint a = 0xfe00u + (palette * 16u + colour) * 2u;
+        return ram(a) | ((ram(a + 1u) & 15u) << 8);
+    }
+    const uint packed = port(0x20u + palette * 2u + (colour >> 1));
+    return darkness((packed >> (4u * (colour & 1u))) & 7u);
+}
+
+bool clear(uint colour, uint palette) { return colour == 0u && ((mode & 2u) != 0u || (palette & 4u) != 0u); }
+
+void screen(uint s, uint x, uint line, inout uint pixel)
+{
+    const bool window = s != 0u && (port(0u) & 0x20u) != 0u;
+    const bool outside = (port(0u) & 0x10u) != 0u;
+    const bool within_y = line >= port(9u) && line <= port(0xbu);
+    if (window) {
+        const bool within_x = x >= port(8u) && x <= port(0xau);
+        if (!outside && (!within_y || !within_x)) return;
+        if (outside && within_y && within_x) return;
+    }
+    const uint map = ((port(7u) >> (s * 4u)) & (mode != 0u ? 15u : 7u)) << 11;
+    const uint y = (line + port(0x11u + s * 2u)) & 255u;
+    const uint sx = (x + port(0x10u + s * 2u)) & 255u;
+    const uint entry = map + ((y >> 3) * 32u + (sx >> 3)) * 2u;
+    const uint attr = ram(entry) | (ram(entry + 1u) << 8);
+    const uint palette = (attr >> 9) & 15u;
+    const uint colour = tile_pixel(attr, y & 7u, sx & 7u, false);
+    if (clear(colour, palette)) return;
+    pixel = palette_pixel(palette, colour) | (s != 0u ? SCREEN2 : 0u);
+}
+
+void sprites(uint x, uint line, inout uint pixel)
+{
+    uint index = port(5u) & 127u;
+    uint left = port(6u);
+    uint visible = 0u;
+    const bool within_y = line >= port(0xdu) && line <= port(0xfu);
+    for (; left != 0u && index < 128u && visible < 32u; --left, ++index) {
+        const uint entry = memory[(SPRITES >> 2) + index];   // attribute, y, x
+        const uint row = (line - ((entry >> 16) & 255u)) & 255u;
+        if (row >= 8u) continue;
+        ++visible;
+        const uint col = (x - (entry >> 24)) & 255u;
+        if (col >= 8u) continue;
+        const uint attr = entry & 0xffffu;
+        if ((port(0u) & 8u) != 0u) {
+            const bool inside = within_y && x >= port(0xcu) && x <= port(0xeu);
+            if (inside == ((attr & 0x1000u) != 0u)) continue;
+        }
+        const uint palette = 8u + ((attr >> 9) & 7u);
+        const uint colour = tile_pixel(attr, row, col, true);
+        if (clear(colour, palette)) continue;
+        // the first opaque sprite wins even when screen 2 hides it
+        if ((attr & 0x2000u) != 0u || (pixel & SCREEN2) == 0u) pixel = palette_pixel(palette, colour);
+        pixel |= SPRITE;
+        return;
+    }
+}
+
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x, line = first + gl_GlobalInvocationID.y;
+    if (x >= width) return;
+    line_at = line * reg_words;
+    mode = regs[line_at + 16u];
+    uint pixel = mode != 0u ? palette_pixel(port(1u) >> 4, port(1u) & 15u) : darkness(port(1u) & 7u);
+    if ((port(0x1au) & 1u) == 0u) {
+        if ((port(0u) & 1u) != 0u) screen(0u, x, line, pixel);
+        if ((port(0u) & 2u) != 0u) screen(1u, x, line, pixel);
+        if ((port(0u) & 4u) != 0u) sprites(x, line, pixel);
+    }
+    uvec3 c;
+    if (mode != 0u) c = uvec3((pixel >> 8) & 15u, (pixel >> 4) & 15u, pixel & 15u) * 17u;
+    else c = uvec3((15u - (pixel & 15u)) * 17u);
+    picture[line * width + x] = 0xff000000u | c.r << 16 | c.g << 8 | c.b;
+}

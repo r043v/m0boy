@@ -279,7 +279,7 @@ static int open_device(SaturnVulkan *v, uint32_t *family)
 #ifdef SATURN_VULKAN_PRESENT
     free(extensions);
     if (created == VK_SUCCESS && v->present.window &&
-        !SDL_Vulkan_CreateSurface(v->present.window, v->instance, &v->present.surface)) return 0;
+        !SDL_Vulkan_CreateSurface(v->present.window, v->instance, &v->present.chain.surface)) return 0;
 #endif
     if (created != VK_SUCCESS) return 0;
 
@@ -305,10 +305,10 @@ static int open_device(SaturnVulkan *v, uint32_t *family)
             for (uint32_t j = 0; j < families; ++j) {
                 if (!queues[j].queueCount || !(queues[j].queueFlags & VK_QUEUE_COMPUTE_BIT)) continue;
 #ifdef SATURN_VULKAN_PRESENT
-                if (v->present.surface) {
+                if (v->present.chain.surface) {
                     VkBool32 supported = VK_FALSE;
                     if (!(queues[j].queueFlags & VK_QUEUE_GRAPHICS_BIT) ||
-                        vkGetPhysicalDeviceSurfaceSupportKHR(devices[i], j, v->present.surface, &supported) != VK_SUCCESS ||
+                        vkGetPhysicalDeviceSurfaceSupportKHR(devices[i], j, v->present.chain.surface, &supported) != VK_SUCCESS ||
                         !supported) continue;
                 }
 #endif
@@ -338,7 +338,7 @@ static int open_device(SaturnVulkan *v, uint32_t *family)
     const char *enabled[2];
     uint32_t wanted_extensions = 0;
 #ifdef SATURN_VULKAN_PRESENT
-    if (v->present.surface) {
+    if (v->present.chain.surface) {
         enabled[wanted_extensions++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
         v->family = *family;
     }
@@ -841,7 +841,7 @@ int saturn_vulkan_window_closed(SaturnVulkan *v)
                 continue;
             switch (event.window.event) {
             case SDL_WINDOWEVENT_CLOSE: return 1;
-            case SDL_WINDOWEVENT_SIZE_CHANGED: v->present.rebuild = 1; break;
+            case SDL_WINDOWEVENT_SIZE_CHANGED: v->present.chain.rebuild = 1; break;
             case SDL_WINDOWEVENT_EXPOSED:
             case SDL_WINDOWEVENT_RESTORED:
                 v->present.refresh = 1;
@@ -1052,7 +1052,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     }
     int presenting = 0, window = 0;
 #ifdef SATURN_VULKAN_PRESENT
-    window = v->present.surface != VK_NULL_HANDLE;
+    window = v->present.chain.surface != VK_NULL_HANDLE;
 #endif
     const int display_on = (tvmd & 0x8000) != 0;
     // The enlarged picture exists where the VDP1 thread's device draws; what the bus wrote is brought in below.
@@ -1138,7 +1138,7 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
 #endif
 #ifdef SATURN_VULKAN_PRESENT
     if (window && (!v->present.source_valid || !v->present.displayed || v->present.display_on != display_on ||
-                   v->present.refresh || v->present.rebuild)) {
+                   v->present.refresh || v->present.chain.rebuild)) {
         pthread_mutex_lock(&v->submits);   // a resized window waits for the queue
         presenting = saturn_present_acquire(&v->present, v->physical, v->device, v->family);
         pthread_mutex_unlock(&v->submits);
@@ -1298,10 +1298,10 @@ static int render(SaturnVulkan *v, const Saturn *s, uint16_t *sprites,
     const VkPipelineStageFlags acquire_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     if (presenting) {
         submit.waitSemaphoreCount = 1;
-        submit.pWaitSemaphores = &v->present.acquired;
+        submit.pWaitSemaphores = &v->present.chain.acquired;
         submit.pWaitDstStageMask = &acquire_stage;
         submit.signalSemaphoreCount = 1;
-        submit.pSignalSemaphores = &v->present.ready[v->present.index];
+        submit.pSignalSemaphores = &v->present.chain.ready[v->present.chain.index];
     }
 #endif
     if (!queue_submit(v, &submit, v->fence)) return 0;

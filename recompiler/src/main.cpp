@@ -768,6 +768,9 @@ static int m0recomp_run(int argc, char* argv[]) {
             for (const char *name : {"consoles/pc/pc_frontend.h", "common/host/m0_native_code.h", "common/runtime/m0_partial_cov.h", "common/runtime/m0_train.h"})
                 fs::copy_file(project.parent_path() / name, output / "host" / fs::path(name).filename(),
                               fs::copy_options::overwrite_existing);
+            for (const char *name : {"common/video/m0_vk_swapchain.c", "common/video/m0_vk_swapchain.h"})   // shared with other consoles
+                fs::copy_file(project.parent_path() / name, output / "video" / fs::path(name).filename(),
+                              fs::copy_options::overwrite_existing);
             {   // CHD discs: the runtime CMake builds the vendored libchdr from <dependencies>/saturn/runtime/libchdr
                 const auto chd_src = project / "runtime/libchdr", chd_dst = output / "dependencies/saturn/runtime/libchdr";
                 fs::remove_all(chd_dst);
@@ -929,7 +932,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                     std::getline(in, options);
                     manifest << "spirv video/shaders/" << file << " saturn_" << name << "_spirv saturn_" << name << "_spirv.h" << options << "\n";
                 }
-                manifest << "def SATURN_HOST_VULKAN=1 SATURN_VULKAN_PRESENT\nlib vulkan\nsrc video/saturn_vulkan.c video/saturn_present.c\nend\n";
+                manifest << "def SATURN_HOST_VULKAN=1 SATURN_VULKAN_PRESENT\nlib vulkan\nsrc video/saturn_vulkan.c video/saturn_present.c video/m0_vk_swapchain.c\nend\n";
                 }
             }
         } catch (const fs::filesystem_error& e) {

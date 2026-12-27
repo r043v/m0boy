@@ -18,6 +18,15 @@ enum { WS_MONO_RAM_SIZE = 16 * 1024,
        WS_MAX_ROM_SIZE = 64 * 1024 * 1024,
        WS_WIDTH = 224, WS_HEIGHT = 144 };
 
+/* With WS_VIDEO_CAPTURE (a GPU compositor, ../video/ws_capture.h) every writer of the work RAM marks its
+ * 256-byte block here; the capture clears the marks. */
+#ifdef WS_VIDEO_CAPTURE
+extern uint8_t ws_video_dirty[WS_RAM_SIZE >> 8];
+#define WS_VIDEO_MARK(address) (ws_video_dirty[((address) & (WS_RAM_SIZE - 1)) >> 8] = 1)
+#else
+#define WS_VIDEO_MARK(address) ((void)0)
+#endif
+
 typedef struct {
     // The cartridge can be read from host memory or from a device cache.
     uint8_t (*read)(void *context, uint32_t offset);

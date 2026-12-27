@@ -3,29 +3,23 @@
 
 #include <SDL.h>
 #include <vulkan/vulkan.h>
+#if __has_include("m0_vk_swapchain.h")
+#include "m0_vk_swapchain.h"   /* a generated project: beside this file */
+#else
+#include "../../common/video/m0_vk_swapchain.h"
+#endif
 
 typedef struct {
     SDL_Window *window;
-    VkSurfaceKHR surface;
-    VkSwapchainKHR swapchain;
-    VkImage *images;
-    VkSemaphore *ready;
-    uint32_t count;
-    VkExtent2D extent;
-    VkSemaphore acquired;
-    /* the pass that draws the picture into the window */
-    VkRenderPass pass;
-    VkImageView *views;
-    VkFramebuffer *targets;
-    VkFormat format;
+    M0VkSwapchain chain;        /* surface, swapchain, pass (common/video) */
+    VkDevice device;
     VkDescriptorSetLayout bindings;
     VkDescriptorPool pool;
     VkDescriptorSet sets[2];    /* the machine's own picture, the enlarged one */
     VkDeviceSize first[2];      /* where each starts in its buffer */
     VkPipelineLayout layout;
     VkPipeline pipeline;
-    uint32_t index;
-    int rebuild, source_valid, refresh, displayed, display_on;
+    int source_valid, refresh, displayed, display_on;
     int mode;   /* PcDisplay */
     int edges;              /* SATURN_UPSCALE: enlarge along the edges */
     int crt;                /* SATURN_CRT: 1 scan lines, 2 a shadow mask too */

@@ -64,9 +64,10 @@ static inline uint16_t ws_gen_rd16(Ws *ws, uint32_t address)
 static inline void ws_gen_wr8(Ws *ws, uint32_t address, uint8_t value)
 {
     address &= 0xfffffu;
-    if (address < ws_gen_ram_size(ws))
+    if (address < ws_gen_ram_size(ws)) {
         ws->ram[address] = value;
-    else
+        WS_VIDEO_MARK(address);
+    } else
         ws_write(ws, address, value);
 }
 
