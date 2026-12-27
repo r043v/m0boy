@@ -130,6 +130,10 @@ typedef struct {
     unsigned meter_frames;
     uint32_t meter_emu;
     uint64_t meter_idle;      /* spent in pc_frontend_sleep since then */
+    /* Built with M0BOY_PC_VULKAN only: "vulkan" asks for the Vulkan backend (set before open; else M0BOY_VIDEO).
+     * SDL's renderer stays the default, and takes over when Vulkan is not there. */
+    const char *video;
+    struct M0Vk *vk;          /* the backend in use, NULL: SDL's renderer */
 } PcFrontend;
 
 /* SDL_Init must precede open. F10: PcDisplay, whole pixels at first. F8: none (default), pixel, DMG, LCD RGB,
@@ -166,5 +170,17 @@ void pc_frontend_count(PcFrontend *pc);
 /* The wait for the next frame's time: left out of the speed in the title. */
 void pc_frontend_sleep(PcFrontend *pc, uint32_t ms);
 void pc_frontend_close(PcFrontend *pc);
+
+#ifdef M0BOY_PC_VULKAN
+/* pc_vulkan.c: 1 with pc->vk and pc->window ready; 0 leaves the frontend as it was, for SDL's renderer. */
+int pc_vulkan_open(PcFrontend *pc, const char *title, int width, int height);
+/* Shows the picture the backend holds, width x height, placed and filtered as the front end is set. */
+void pc_vulkan_show(PcFrontend *pc, unsigned width, unsigned height);
+void pc_vulkan_close(PcFrontend *pc);
+/* A frame drawn by the console's compositor (m0_vk_compositor) instead of pc_frontend_present: draws the capture
+ * and shows it.  0: the GPU would not; the capture is invalidated. */
+struct M0VCapture;
+int pc_frontend_present_gpu(PcFrontend *pc, struct M0VCapture *capture, unsigned width, unsigned height);
+#endif
 
 #endif

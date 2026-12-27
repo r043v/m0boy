@@ -179,6 +179,32 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
         prog.strip = true;
         project::write_manifest(o.output, {prog});
 
+        // the optional Vulkan backend (--video vulkan): built in when the Vulkan headers and glslangValidator are there
+        const fs::path targets = o.meta_templates.parent_path();
+        for (const char* name : { "m0_vk.c", "m0_vk.h", "m0_vk_swapchain.c", "m0_vk_swapchain.h", "m0_vcapture.c",
+                                  "m0_vcapture.h", "shaders/m0_present.vert", "shaders/m0_present.frag" })
+            copy_template(targets / "common" / "video" / name, src / fs::path(name).filename());
+        for (const char* name : { "ws_capture.c", "ws_capture.h", "ws.comp" })
+            copy_template(tpl / "video" / name, src / name);
+        copy_template(targets / "consoles" / "pc" / "pc_vulkan.c", src / "pc_vulkan.c");
+        const std::vector<std::pair<std::string, std::string>> shaders = {
+            {"m0_present.vert", "m0_present_vert_spirv"}, {"m0_present.frag", "m0_present_frag_spirv"}, {"ws.comp", "ws_comp_spirv"}};
+        const std::vector<std::string> vulkan_sources = {"pc_vulkan.c", "m0_vk.c", "m0_vk_swapchain.c", "m0_vcapture.c", "ws_capture.c"};
+        std::string vulkan_manifest = "needs vulkan glslang\n", vulkan_cmake, vulkan_headers, vulkan_files;
+        for (const auto& [file, var] : shaders) {
+            vulkan_manifest += "spirv src/" + file + " " + var + " " + var + ".h\n";
+            vulkan_cmake += "    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h\n"
+                            "        COMMAND ${GLSLANG} -V --target-env vulkan1.0 --vn " + var + " -o ${CMAKE_CURRENT_BINARY_DIR}/" + var +
+                            ".h ${CMAKE_CURRENT_SOURCE_DIR}/src/" + file + "\n        DEPENDS src/" + file + " VERBATIM)\n";
+            vulkan_headers += " ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h";
+        }
+        vulkan_manifest += "def M0BOY_PC_VULKAN=1 WS_VIDEO_CAPTURE=1\nlib vulkan\nsrc";
+        for (const auto& file : vulkan_sources) {
+            vulkan_manifest += " src/" + file;
+            vulkan_files += " src/" + file;
+        }
+        std::ofstream(o.output / "m0boy.build", std::ios::app) << vulkan_manifest << "\nend\n";
+
         std::string sources, defs = "WS_ENABLE_BIZHAWK_TIMING=1";
         if (!native_source.empty()) defs += " WS_GEN_NATIVE=1";
         for (const auto& s : prog.sources) sources += " ${CMAKE_CURRENT_SOURCE_DIR}/" + s;
@@ -192,7 +218,13 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
               "target_compile_definitions(" + o.name + "_pc PRIVATE " + defs + ")\n"
               "target_compile_options(" + o.name + "_pc PRIVATE -O2 -w -ffunction-sections -fdata-sections)\n"
               "target_link_options(" + o.name + "_pc PRIVATE -Wl,--gc-sections -s)\n"
-              "target_link_libraries(" + o.name + "_pc PRIVATE PkgConfig::SDL2 m)\n");
+              "target_link_libraries(" + o.name + "_pc PRIVATE PkgConfig::SDL2 m)\n"
+              "find_package(Vulkan QUIET)\nfind_program(GLSLANG glslangValidator)\n"
+              "if(Vulkan_FOUND AND GLSLANG)\n" + vulkan_cmake +
+              "    target_sources(" + o.name + "_pc PRIVATE" + vulkan_files + vulkan_headers + ")\n"
+              "    target_include_directories(" + o.name + "_pc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})\n"
+              "    target_compile_definitions(" + o.name + "_pc PRIVATE M0BOY_PC_VULKAN=1 WS_VIDEO_CAPTURE=1)\n"
+              "    target_link_libraries(" + o.name + "_pc PRIVATE Vulkan::Vulkan)\nendif()\n");
         write(marker, target_name + "\n");
         write(o.output / "README.md",
               "# WonderSwan project: " + o.name + "\n\n"
@@ -200,7 +232,8 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
               (native_source.empty() ? std::string("interpreted") : std::string("translated code + interpreter")) +
               "); SDL2 supplies the window, the keyboard and the sound.\n\n"
               "Run: " + o.name + "_pc (arrows, X = B, Z = A, Enter = Start, Esc quits). "
-              "--frames N and --ppm shot.ppm provide a headless run; --input / --record-input play and record a script.\n");
+              "--frames N and --ppm shot.ppm provide a headless run; --input / --record-input play and record a script. "
+              "--video vulkan (or M0BOY_VIDEO=vulkan) draws with Vulkan when the build found it, else SDL's renderer.\n");
         return true;
         return true;
     } catch (const std::exception& e) {

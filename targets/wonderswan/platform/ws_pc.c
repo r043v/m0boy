@@ -12,6 +12,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef M0BOY_PC_VULKAN
+/* --video vulkan: the console's compositor draws from a capture instead of ws_render_line_rgb */
+#include "m0_vk.h"
+#include "ws_capture.h"
+#include "ws_comp_spirv.h"
+static M0VCapture video_capture;
+static int composed;        /* the picture is the GPU's */
+#endif
 
 #ifdef M0_ROM_EXTERNAL
 #include "m0_rom_ext.h"
@@ -58,6 +66,9 @@ static void pc_put(void *ctx, const void *data, uint32_t n) { fwrite(data, 1, n,
 
 static void pc_ws_state(PcBlockIo io, void *ctx, int load) {
     ws_state_io(&ws, io, ctx, load);
+#ifdef M0BOY_PC_VULKAN
+    if (load && composed) m0_vc_invalidate(&video_capture);     /* the RAM was written behind the marks */
+#endif
 }
 
 static void state_write(void *data, uint32_t bytes, void *ctx)
@@ -87,7 +98,7 @@ int main(int argc, char **argv) {
 #endif
     unsigned limit = 0;
     const char *ppm = NULL, *input_path = NULL, *record_path = NULL;
-    const char *ram_path = NULL, *state_path = NULL, *load_path = NULL;
+    const char *ram_path = NULL, *state_path = NULL, *load_path = NULL, *video = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) limit = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm = argv[++i];
@@ -96,11 +107,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ram-dump") && i + 1 < argc) ram_path = argv[++i];
         else if (!strcmp(argv[i], "--save-state") && i + 1 < argc) state_path = argv[++i];
         else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) load_path = argv[++i];
+        else if (!strcmp(argv[i], "--video") && i + 1 < argc) video = argv[++i];
         else if (!strcmp(argv[i], "--interp")) {
 #ifdef WS_GEN_NATIVE
             ws_native = 0;
 #endif
-        } else { fprintf(stderr, "usage: ws_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f] [--ram-dump f] [--save-state f] [--load-state f] [--interp]\n"); return 2; }
+        } else { fprintf(stderr, "usage: ws_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f] [--ram-dump f] [--save-state f] [--load-state f] [--video sdl|vulkan] [--interp]\n"); return 2; }
     }
     static const char *const names[7] = {"up", "down", "left", "right", "a", "b", "start"};
     static const unsigned bits[7] = {PC_UP, PC_DOWN, PC_LEFT, PC_RIGHT, PC_B, PC_A, PC_START};
@@ -142,6 +154,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     PcFrontend pc = {0};
+    pc.video = video;
     if (!pc_frontend_open(&pc, "m0boy WonderSwan", WS_WIDTH, WS_HEIGHT)) { SDL_Quit(); return 1; }
     SDL_AudioSpec want, have;
     memset(&want, 0, sizeof want);
@@ -150,6 +163,18 @@ int main(int argc, char **argv) {
     if (audio) { SDL_PauseAudioDevice(audio, 0); ws.audio.sink = audio_sink; }
 
     pc.nominal_hz = 3072000.0 / 40704.0; /* 75.47 Hz */
+    WsLineSink sink = capture_line;
+#ifdef M0BOY_PC_VULKAN
+    if (pc.vk && ws_capture_init(&video_capture) &&
+        m0_vk_compositor(pc.vk, ws_comp_spirv, sizeof ws_comp_spirv, WS_WIDTH, WS_HEIGHT, WS_CAPTURE_MEMORY,
+                         WS_CAPTURE_REG_WORDS)) {
+        composed = 1;
+        sink = ws_capture_line;
+    }
+    void *const sink_context = composed ? &video_capture : NULL;
+#else
+    void *const sink_context = NULL;
+#endif
     uint64_t deadline = SDL_GetTicks64();
     unsigned frame = 0;
     int running = 1, status = 0;
@@ -169,7 +194,7 @@ int main(int argc, char **argv) {
         ws_set_keys(&ws, (uint16_t)keys_of(held));
         const unsigned target = ws.frames + 1;
         while (ws.frames != target) {
-            const WsStep step = ws_step_with_video(&ws, capture_line, NULL);
+            const WsStep step = ws_step_with_video(&ws, sink, sink_context);
             if (step != WS_STEP_OK) {
                 fprintf(stderr, "stopped at %04X:%04X: %s\n", ws.cs, ws.ip,
                         step == WS_STEP_HALTED ? "halted" : "unsupported opcode");
@@ -182,6 +207,15 @@ int main(int argc, char **argv) {
             SDL_QueueAudio(audio, pcm, pcm_pairs * 4);
             pcm_pairs = 0;
         } else pcm_pairs = 0;
+#ifdef M0BOY_PC_VULKAN
+        if (composed) {
+            if (!pc_frontend_present_gpu(&pc, &video_capture, WS_WIDTH, WS_HEIGHT)) {
+                fprintf(stderr, "video: compositor failed, software rendering\n");
+                composed = 0;
+                sink = capture_line;
+            }
+        } else
+#endif
         if (!pc_frontend_present(&pc, pixels, WS_WIDTH, WS_HEIGHT, WS_WIDTH)) break;
         if (pc.fast || limit) { deadline = SDL_GetTicks64(); continue; }
         deadline += 13; /* 75.47 Hz */
@@ -189,6 +223,10 @@ int main(int argc, char **argv) {
         if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
         else if (now - deadline > 100u) deadline = now;
     }
+#ifdef M0BOY_PC_VULKAN
+    /* after the last frame only: the picture for --ppm and the run's fingerprint */
+    if (composed && !m0_vk_read(pc.vk, pixels)) status = 1;
+#endif
     if (ppm) {
         FILE *f = fopen(ppm, "wb");
         if (!f) status = 1;

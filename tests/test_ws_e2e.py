@@ -138,6 +138,10 @@ def main():
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         out = run(window, '--frames', 10, '--ppm', root / 'pc.ppm', env=env)
         assert f'state_hash={hash_mono}' in out, (out, hash_mono)
+        # --video vulkan: the same picture from the compute compositor, or the SDL renderer without a Vulkan device
+        gpu = run(window, '--video', 'vulkan', '--frames', 10, '--ppm', root / 'pc_vk.ppm', env=env)
+        assert gpu.splitlines()[-1] == out.splitlines()[-1], (gpu, out)
+        assert (root / 'pc_vk.ppm').read_bytes() == (root / 'pc.ppm').read_bytes(), 'Vulkan picture differs'
     print(f'ws e2e ok: mono={hash_mono} color={hash_color}' +
           (' pc-window ok' if have_sdl2 else ' (SDL2 absent: window skipped)'))
 

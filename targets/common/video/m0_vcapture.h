@@ -15,7 +15,7 @@
 
 typedef struct { uint32_t line, dst, src, size; } M0VcPatch;    /* memory[dst..] = data[src..] from `line` on */
 
-typedef struct {
+typedef struct M0VCapture {
     uint32_t lines, reg_words, memory_size;
     uint32_t *regs;             /* lines x reg_words */
     uint8_t *shadow;            /* what the compositor holds, for the regions that are compared */

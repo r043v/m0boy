@@ -1,4 +1,7 @@
 #include "pc_frontend.h"
+#ifdef M0BOY_PC_VULKAN
+#include "m0_vk.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,11 +25,15 @@ int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned
         fprintf(stderr, "SDL gamepad: %s\n", SDL_GetError());
         return 0;
     }
-    pc->window = pc_window_open(title,
-                                  (int)width * 3, (int)height * 3, SDL_WINDOW_RESIZABLE);
     snprintf(pc->title, sizeof pc->title, "%s", title);
-    pc->renderer = pc->window ? SDL_CreateRenderer(pc->window, -1, 0) : NULL;
-    if (!pc->renderer) {
+#ifdef M0BOY_PC_VULKAN
+    if (!pc_vulkan_open(pc, title, (int)width * 3, (int)height * 3))
+#endif
+    {
+        pc->window = pc_window_open(title, (int)width * 3, (int)height * 3, SDL_WINDOW_RESIZABLE);
+        pc->renderer = pc->window ? SDL_CreateRenderer(pc->window, -1, 0) : NULL;
+    }
+    if (!pc->renderer && !pc->vk) {
         fprintf(stderr, "SDL window: %s\n", SDL_GetError());
         pc_frontend_close(pc);
         return 0;
@@ -68,6 +75,10 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
         } else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F11) {
             SDL_SetWindowFullscreen(pc->window, SDL_GetWindowFlags(pc->window) & SDL_WINDOW_FULLSCREEN_DESKTOP ?
                                     0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+#ifdef M0BOY_PC_VULKAN
+        } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && pc->vk) {
+            m0_vk_resized(pc->vk);
+#endif
         } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_JOYDEVICEADDED)
             open_pad(pc, ev.jdevice.which);
         else if (ev.type == SDL_CONTROLLERDEVICEREMOVED && pc->pad && !SDL_GameControllerGetAttached(pc->pad)) {
@@ -146,6 +157,22 @@ void pc_frontend_states(PcFrontend *pc, const char *base, const char *id, PcStat
         fprintf(stderr, "m0boy: %s %s\n", pc_state_save(path, id, state_io) ? "saved" : "cannot save", path);
     if (commands & PC_CMD_LOAD)
         fprintf(stderr, "m0boy: %s %s\n", pc_state_load(path, id, state_io) ? "loaded" : "cannot load", path);
+}
+
+/* paused: the machine waits here, the window stays alive */
+static void compose(PcFrontend *pc);
+static int hold(PcFrontend *pc) {
+    if (pc->step) {
+        pc->step--;
+        return 1;
+    }
+    while (pc->paused && !pc->quit && !pc->commands) {
+        pc_frontend_poll(pc, pc->escape_quits);
+        compose(pc);
+        SDL_Delay(16);
+    }
+    pc->meter_start = 0; /* the pause is not slowness */
+    return 1;
 }
 
 /* The picture as the machine made it, before any filter. */
@@ -307,6 +334,12 @@ void pc_frontend_count(PcFrontend *pc) {
 }
 
 static void compose(PcFrontend *pc) {
+#ifdef M0BOY_PC_VULKAN
+    if (pc->vk) {
+        pc_vulkan_show(pc, pc->width, pc->height);
+        return;
+    }
+#endif
     int w = 0, h = 0;
     SDL_GetRendererOutputSize(pc->renderer, &w, &h);
     const int pw = (int)pc->texture_width, ph = (int)pc->texture_height;
@@ -318,13 +351,34 @@ static void compose(PcFrontend *pc) {
 
 int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat format,
                            unsigned width, unsigned height, unsigned stride) {
-    if (!pc->renderer || !width || !height) return 0;
+    if ((!pc->renderer && !pc->vk) || !width || !height) return 0;
     pc_frontend_count(pc);
     if (pc->shot_wanted) {
         pc->shot_wanted = 0;
         screenshot(pc, pixels, format, width, height, stride);
     }
     if (pc->headless) return 1;
+#ifdef M0BOY_PC_VULKAN
+    if (pc->vk) { /* the filters are the backend's */
+        if (format != PC_PIX_ARGB8888) {
+            const size_t count = (size_t)width * height;
+            if (count > pc->widened_pixels) {
+                uint32_t *buffer = realloc(pc->widened, count * sizeof *buffer);
+                if (!buffer) return 0;
+                pc->widened = buffer;
+                pc->widened_pixels = count;
+            }
+            pc_widen(pc->widened, pixels, format, width, height, stride);
+            pixels = pc->widened;
+            stride = width;
+        }
+        if (!m0_vk_upload(pc->vk, pixels, width, height, stride)) return 0;
+        pc->width = width;
+        pc->height = height;
+        compose(pc);
+        return hold(pc);
+    }
+#endif
     if (pc->filter != RAW && format != PC_PIX_ARGB8888) { /* the filters read ARGB */
         const size_t count = (size_t)width * height;
         if (count > pc->widened_pixels) {
@@ -370,25 +424,36 @@ int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat for
         SDL_UpdateTexture(pc->texture, NULL, pc->filtered, (int)(tw * sizeof *pc->filtered));
     }
     compose(pc);
-    /* paused: the machine waits here, the window stays alive */
-    if (pc->step) {
-        pc->step--;
-        return 1;
-    }
-    while (pc->paused && !pc->quit && !pc->commands) {
-        pc_frontend_poll(pc, pc->escape_quits);
-        compose(pc);
-        SDL_Delay(16);
-    }
-    pc->meter_start = 0; /* the pause is not slowness */
-    return 1;
+    return hold(pc);
 }
+
+#ifdef M0BOY_PC_VULKAN
+int pc_frontend_present_gpu(PcFrontend *pc, M0VCapture *capture, unsigned width, unsigned height) {
+    if (!pc->vk) return 0;
+    pc_frontend_count(pc);
+    if (!m0_vk_composite(pc->vk, capture)) return 0;
+    pc->width = width;
+    pc->height = height;
+    if (pc->shot_wanted) { /* the one time the picture is read back */
+        uint32_t *pixels = malloc((size_t)width * height * sizeof *pixels);
+        pc->shot_wanted = 0;
+        if (pixels && m0_vk_read(pc->vk, pixels)) screenshot(pc, pixels, PC_PIX_ARGB8888, width, height, width);
+        free(pixels);
+    }
+    if (pc->headless) return 1;
+    compose(pc);
+    return hold(pc);
+}
+#endif
 
 void pc_frontend_close(PcFrontend *pc) {
     if (pc->joystick) SDL_JoystickClose(pc->joystick);
     if (pc->pad) SDL_GameControllerClose(pc->pad);
     if (pc->texture) SDL_DestroyTexture(pc->texture);
     if (pc->renderer) SDL_DestroyRenderer(pc->renderer);
+#ifdef M0BOY_PC_VULKAN
+    pc_vulkan_close(pc);
+#endif
     if (pc->window) SDL_DestroyWindow(pc->window);
     free(pc->filtered);
     free(pc->widened);
