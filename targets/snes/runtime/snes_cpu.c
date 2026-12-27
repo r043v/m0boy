@@ -41,9 +41,17 @@ static void snes_cov_report(uint32_t at, uint64_t ctx, int entry) {
     m0_cov_add_v1((unsigned long)rom, 1u | 32u | (entry ? 2u : 0u), 1, at, 6, ctx, 10);
 }
 #ifdef SNES_TRACE
+#ifdef SNES_NATIVE
+int snes_gen_covers(uint32_t pc24, uint64_t ctx);
+#endif
 static void snes_cov_trace(uint32_t at, uint64_t ctx) {
     static __thread uint32_t last;
     if (!m0_cov_on(SNES_COV_HEADER)) return;
+#ifdef SNES_NATIVE
+    /* the interpreter also takes timing-edge steps of translated code:
+     * a covered instruction is not a miss */
+    if (snes_gen_covers(at, ctx)) { last = at; return; }
+#endif
     snes_cov_report(at, ctx, at - last - 1u > 3u);
     last = at;
 }
