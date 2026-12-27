@@ -1245,7 +1245,9 @@ static inline uint32_t ppu_next_event(void) {
     if (ly < 144 && stage == 1 && (s & 0x08)) return line_start + P.m0_start;
 #endif
     if (ly == 153 && !stage) return line_start + LY153_CMP;
-    if (GBL_PPU_BATCH == 1 || (s & 0x20)) return line_start + line_len(ly);
+    /* past this line's HBlank, the mode 0 source's next edge is on the next
+     * line: the event of its first stage, not the batch's end */
+    if (GBL_PPU_BATCH == 1 || (s & 0x20) || ((s & 0x08) && ly < 143)) return line_start + line_len(ly);
     /* Nothing observable happens inside a batch: the next line start that
      * matters is the batch end, VBlank, the LYC line, or the next frame. */
     uint32_t target = ly < 144 ? ((uint32_t)ly | (GBL_PPU_BATCH - 1u)) + 1u : 154u;

@@ -28,7 +28,7 @@ ARMv4T core, used both to execute and to recompile (see the
 | Chip | SAMD21, Cortex-M0+ @ 70 MHz | LPC11U68, Cortex-M0+ @ 72 MHz | ESP8266 @ 80/160 MHz |
 | Memory | 32 KiB RAM, 240 KiB flash for the game | 36 KiB RAM, 228 KiB flash | 80 KiB RAM, 4 MiB flash |
 | Screen | 160×128 | 220×176 | 128×128 |
-| Runtime version | 0.10.77 | 0.10.40 | 0.3.11 |
+| Runtime version | 0.10.78 | 0.10.40 | 0.3.11 |
 
 Newer targets on the shared ESP32 core (`targets/common/consoles/esp32/`,
 PlatformIO) and the PC window: Gamebuino AKA (ESP32-S3, 320×240), ODROID-GO

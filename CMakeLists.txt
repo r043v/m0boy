@@ -827,6 +827,11 @@ set(GBL_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/common")
                 --m0recomp "$<TARGET_FILE:m0recomp>")
     set_tests_properties(meta_cgb_e2e PROPERTIES TIMEOUT 600)
 
+    add_test(NAME meta_stat_e2e
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_meta_stat_e2e.py"
+                --m0recomp "$<TARGET_FILE:m0recomp>")
+    set_tests_properties(meta_stat_e2e PROPERTIES TIMEOUT 600)
+
     # ESPboy: raw/partly packed flash images, precise runtime parity, no SD.
     add_test(NAME meta_espboy_target
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_espboy_target.py"

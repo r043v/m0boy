@@ -1144,9 +1144,12 @@ void Generator::build() {
     }
 
     /* Flag liveness, per region: least fixed point from empty sets.  Exits to
-     * other regions or the interpreter keep every flag live. */
-    for (Ins& in : ins_) in.live_in = in.live_out = 0;
-    for (size_t r = 0; r < regions_.size(); r++) {
+     * other regions or the interpreter keep every flag live.  The precise mode
+     * keeps them all: a dead F still reaches memory through PUSH AF, in an
+     * interrupt handler at least, and stays below SP where the state hash of
+     * the interpreter sees it. */
+    for (Ins& in : ins_) in.live_in = in.live_out = opt_.precise ? FALL : 0;
+    for (size_t r = 0; !opt_.precise && r < regions_.size(); r++) {
         const std::vector<size_t>& reg = regions_[r];
         bool changed = true;
         while (changed) {

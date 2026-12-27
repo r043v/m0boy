@@ -486,7 +486,12 @@ gbl_update_evt:
 4:
 #if GBL_PPU_BATCH > 1
     lsls    r3, r1, #26
+    bmi     11f
+    lsls    r3, r1, #28             /* mode 0, past this line's HBlank */
     bpl     5f
+    cmp     r5, #143
+    bhs     5f
+11:
 #endif
     ldr     r3, .Le_line
     adds    r0, r0, r3              /* mode 2 interrupt: next line */

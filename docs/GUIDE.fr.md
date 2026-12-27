@@ -508,6 +508,15 @@ dernière seconde. Le firmware n'écrit rien sur le port USB.
   cartouche avec 8 Ko de RAM est très juste. Pas de sauvegarde sur la SD
   pour l'instant.
 
+## Comparer un build à `--interp` (Game Boy)
+
+Un build `--meta-precise` rend le `run_hash` et le `wram_hash` de `--interp`.
+Son `state_hash` peut différer sans que la machine diffère : le harnais y mêle
+`gbr.pc`, que le code compilé ne tient à jour qu'aux sorties de région, et le
+TIMA mémorisé, resynchronisé à la lecture seulement. Un build rapide élimine en
+outre les drapeaux morts : le F empilé par `PUSH AF` (dans un gestionnaire
+d'interruption au moins) peut différer sous SP, dans la WRAM non utilisée.
+
 ## Options de compilation
 
 Ajoute-les dans `build_flags` du `platformio.ini` généré, par exemple

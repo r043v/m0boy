@@ -29,7 +29,7 @@ même cœur ARMv4T, qui sert à l'exécution comme au code recompilé (voir les
 | Puce | SAMD21, Cortex-M0+ à 70 MHz | LPC11U68, Cortex-M0+ à 72 MHz | ESP8266 à 80/160 MHz |
 | Mémoire | 32 Kio de RAM, 240 Kio de flash pour le jeu | 36 Kio de RAM, 228 Kio de flash | 80 Kio de RAM, 4 Mio de flash |
 | Écran | 160×128 | 220×176 | 128×128 |
-| Version du runtime | 0.10.77 | 0.10.40 | 0.3.11 |
+| Version du runtime | 0.10.78 | 0.10.40 | 0.3.11 |
 
 Cibles plus récentes sur le cœur ESP32 commun (`targets/common/consoles/esp32/`,
 PlatformIO) et la fenêtre PC : Gamebuino AKA (ESP32-S3, 320×240), ODROID-GO
