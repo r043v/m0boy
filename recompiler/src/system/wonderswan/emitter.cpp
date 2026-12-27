@@ -131,6 +131,7 @@ private:
     std::vector<std::vector<uint32_t>> region_keys_;
     std::vector<std::pair<uint32_t, int>> entries_; /* off, region */
     std::set<uint32_t> seed_offsets_;
+    std::set<uint32_t> function_starts_;
     mutable unsigned temp_ = 0;
     bool port_ = false;
     std::string tmp() const { char b[16]; snprintf(b, sizeof b, "t%u_", temp_++); return b; }
@@ -594,6 +595,16 @@ void Emitter::plan() {
         if (!in.falls) continue;
         if (in.exits_region) mark(in.next);
     }
+    /* Port mode: a translated direct call target starts its own C function
+     * (one C function per game function where the call graph is known). */
+    function_starts_.clear();
+    if (port_) {
+        for (const auto& [off, in] : all_) {
+            (void)off;
+            if (!in.x.ext && in.x.op == 0xe8 && in.has_target)
+                function_starts_.insert(in.target_off);
+        }
+    }
     /* build regions: contiguous translated instructions, capped so the
      * generated C stays reasonable.  A region breaks where an instruction
      * exits the region or falls into an untranslatable hole. */
@@ -607,7 +618,8 @@ void Emitter::plan() {
     for (uint32_t off : keys) {
         Ins& in = ins_.at(off);
         bool joins = !region_keys_.empty() && region_keys_.back().size() < cap &&
-                     prev_joins && prev_end == off;
+                     prev_joins && prev_end == off &&
+                     !(port_ && function_starts_.count(off));
         if (!joins) {
             region_keys_.emplace_back();
             in.label = true;
@@ -1435,6 +1447,24 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         return;
     }
     if (op == 0xe8) {
+        if (port_ && in.has_target) {
+            auto hit = ins_.find(in.target_off);
+            if (hit != ins_.end() && hit->second.label) {
+                clock(o, clocks);
+                o << "    { /* direct call to translated function: */ uint16_t ret_ = "
+                     "(uint16_t)(ip_ + " << unsigned(x.len) << "u);\n";
+                o << "      ws_gen_push16(ws, &sp_, ss_, ret_);\n";
+                o << "      ws->reg[0] = ax_; ws->reg[1] = cx_; ws->reg[2] = dx_; ws->reg[3] = bx_;\n";
+                o << "      ws->reg[4] = sp_; ws->reg[5] = bp_; ws->reg[6] = si_; ws->reg[7] = di_;\n";
+                o << "      ws->cs = cs_; ws->ds = ds_; ws->es = es_; ws->ss = ss_; "
+                     "ws->flags = fl_;\n";
+                o << "      ws->ip = (uint16_t)(ret_ + (" << x.rel << "));\n";
+                o << "      r_" << hit->second.region << "(ws, budget_, " << hit->second.index
+                  << ", sink, context);\n";
+                o << "      return;\n    }\n";
+                return;
+            }
+        }
         clock(o, clocks);
         o << " { uint16_t ret_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
           << " ws_gen_push16(ws, &sp_, ss_, ret_); ip_ = (uint16_t)(ret_ + (" << x.rel << ")); }";
@@ -1505,6 +1535,22 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         const bool w = (op & 1) != 0;
         const bool is_out = (op & 2) != 0;
         const bool dx_port = (op & 8) != 0;
+        if (port_ && !dx_port) {
+            /* known constant port: dedicated native register access, DMA
+             * registers through ws_dma_read/ws_dma_write; no dispatcher exit */
+            const unsigned p = x.imm[0];
+            if (is_out) {
+                o << "    ws_gen_port_out_const(ws, " << p << "u, " << (w ? "true" : "false")
+                  << ", (uint32_t)" << reg_expr(0, w) << ");\n";
+            } else {
+                std::string v = tmp();
+                o << "    { uint32_t " << v << " = ws_gen_port_in_const(ws, " << p << "u, "
+                  << (w ? "true" : "false") << "); " << reg_store_stmt(0, w, v) << " }\n";
+            }
+            ip_next(o, in);
+            o << "\n";
+            return;
+        }
         if (!port_)
             o << "    if (cyc_) { ws_video_clock(ws, cyc_, sink, context); cyc_ = 0; }\n";
         std::string port = dx_port ? tmp() : tmp();
@@ -1564,6 +1610,12 @@ std::string Emitter::run(const EmitOptions& opt, EmitStats& stats) {
       << "#pragma GCC diagnostic ignored \"-Wunused-but-set-variable\"\n"
       << "#if defined(__arm__)\n#pragma GCC optimize(\"Os\")\n#endif\n\n"
       << "int ws_gen_next = -1;\nint ws_gen_status = 0;\n\n";
+    if (port_) {
+        for (size_t r = 0; r < region_keys_.size(); ++r)
+            o << "static void r_" << r << "(Ws *ws, int32_t budget, unsigned entry, "
+                 "WsLineSink sink, void *context);\n";
+        o << "\n";
+    }
     for (size_t r = 0; r < region_keys_.size(); ++r) emit_region(o, int(r));
     const size_t count = entries_.size();
     o << "\ntypedef void (*ws_region_fn)(Ws *ws, int32_t budget, unsigned entry, WsLineSink sink, void *context);\n"

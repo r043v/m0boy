@@ -9,14 +9,14 @@ static uint32_t bank_offset(const Ws *ws, unsigned bank)
     return ((bank & ws->rom_bank_mask) + banks - (ws->rom_bank_mask + 1u)) << 16;
 }
 
-static void map_linear(Ws *ws, uint8_t value)
+void ws_map_linear(Ws *ws, uint8_t value)
 {
     ws->rom_linear = value & (ws->mapper_2003 ? 63 : 15);
     for (unsigned window = 4; window < 16; ++window)
         ws->rom_window[window] = bank_offset(ws, ws->rom_linear * 16 + window);
 }
 
-static void map_bank(Ws *ws, unsigned window, unsigned bank)
+void ws_map_bank(Ws *ws, unsigned window, unsigned bank)
 {
     if (window == 1)
         ws->sram_bank = bank;
@@ -72,10 +72,10 @@ bool ws_boot_model(Ws *ws, WsRom rom, bool color, const uint8_t *bios)
         ws->reg[4] = 0x2000;
     ws->display[0x16] = 158;
     unsigned last_bank = ws->mapper_2003 ? 1023 : 255;
-    map_linear(ws, last_bank >> 4);
-    map_bank(ws, 1, 0);
-    map_bank(ws, 2, last_bank);
-    map_bank(ws, 3, last_bank);
+    ws_map_linear(ws, last_bank >> 4);
+    ws_map_bank(ws, 1, 0);
+    ws_map_bank(ws, 2, last_bank);
+    ws_map_bank(ws, 3, last_bank);
     return true;
 }
 
@@ -248,7 +248,7 @@ static unsigned mapper_port(const Ws *ws, unsigned port)
 }
 
 #if WS_ENABLE_COLOR
-static unsigned dma_read(const Ws *ws, unsigned port)
+uint8_t ws_dma_read(const Ws *ws, unsigned port)
 {
     if (!(ws->video_mode & 0x80))
         return 0xff;
@@ -263,7 +263,7 @@ static unsigned dma_read(const Ws *ws, unsigned port)
     return ws->dma_control;
 }
 
-static void dma_write(Ws *ws, unsigned port, unsigned value)
+void ws_dma_write(Ws *ws, unsigned port, uint8_t value)
 {
     if (!(ws->video_mode & 0x80))
         return;
@@ -346,7 +346,7 @@ static uint8_t in_ports(Ws *ws, uint16_t port)
 {
 #if WS_ENABLE_COLOR
     if (port >= 0x40 && port <= 0x48)
-        return dma_read(ws, port);
+        return ws_dma_read(ws, port);
     if ((port >= 0x4a && port <= 0x52) || (port >= 0x64 && port <= 0x6b))
         return ws_color_audio_read(ws, port);
 #endif
@@ -411,7 +411,7 @@ static void out_ports(Ws *ws, uint16_t port, uint8_t value)
 {
 #if WS_ENABLE_COLOR
     if (port >= 0x40 && port <= 0x48) {
-        dma_write(ws, port, value);
+        ws_dma_write(ws, port, value);
         return;
     }
     if ((port >= 0x4a && port <= 0x52) || (port >= 0x64 && port <= 0x6b)) {
@@ -474,23 +474,23 @@ static void out_ports(Ws *ws, uint16_t port, uint8_t value)
         break;
     case 0xb5: ws->key_select = value & 0x70; break;
     case 0xb7: ws->nmi_enabled = (value & 0x10) != 0; break;
-    case 0xc0: map_linear(ws, value); break;
-    case 0xc1: map_bank(ws, 1, (ws->sram_bank & 0x300) | value); break;
-    case 0xc2: map_bank(ws, 2, (ws->rom_bank[0] & 0x300) | value); break;
-    case 0xc3: map_bank(ws, 3, (ws->rom_bank[1] & 0x300) | value); break;
+    case 0xc0: ws_map_linear(ws, value); break;
+    case 0xc1: ws_map_bank(ws, 1, (ws->sram_bank & 0x300) | value); break;
+    case 0xc2: ws_map_bank(ws, 2, (ws->rom_bank[0] & 0x300) | value); break;
+    case 0xc3: ws_map_bank(ws, 3, (ws->rom_bank[1] & 0x300) | value); break;
     case 0xca: ws_rtc_write(ws, true, value); break;
     case 0xcb: ws_rtc_write(ws, false, value); break;
     case 0xcc: if (ws->mapper_2003) ws->gpo_direction = value & 15; break;
     case 0xcd: if (ws->mapper_2003) ws->gpo_data = value & 15; break;
     case 0xce: if (ws->mapper_2003) ws->rom_in_sram_window = value & 1; break;
     case 0xd1:
-        if (ws->mapper_2003) map_bank(ws, 1, ((value & 3) << 8) | (ws->sram_bank & 255));
+        if (ws->mapper_2003) ws_map_bank(ws, 1, ((value & 3) << 8) | (ws->sram_bank & 255));
         break;
     case 0xd3:
-        if (ws->mapper_2003) map_bank(ws, 2, ((value & 3) << 8) | (ws->rom_bank[0] & 255));
+        if (ws->mapper_2003) ws_map_bank(ws, 2, ((value & 3) << 8) | (ws->rom_bank[0] & 255));
         break;
     case 0xd5:
-        if (ws->mapper_2003) map_bank(ws, 3, ((value & 3) << 8) | (ws->rom_bank[1] & 255));
+        if (ws->mapper_2003) ws_map_bank(ws, 3, ((value & 3) << 8) | (ws->rom_bank[1] & 255));
         break;
     }
 }

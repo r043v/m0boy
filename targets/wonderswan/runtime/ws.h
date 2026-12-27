@@ -181,6 +181,14 @@ void ws_set_keys(Ws *ws, uint16_t keys);
 bool ws_can_wake(const Ws *ws);
 uint8_t ws_in(Ws *ws, uint16_t port);
 void ws_out(Ws *ws, uint16_t port, uint8_t value);
+/* Dedicated entry points for the port-mode native regions (constant ports
+ * and DMA); the generic switch above calls the same implementations. */
+void ws_map_linear(Ws *ws, uint8_t value);
+void ws_map_bank(Ws *ws, unsigned window, unsigned bank);
+#if WS_ENABLE_COLOR
+uint8_t ws_dma_read(const Ws *ws, unsigned port);
+void ws_dma_write(Ws *ws, unsigned port, uint8_t value);
+#endif
 // Receive a completed byte from a peer or frontend.
 void ws_uart_receive(Ws *ws, uint8_t value);
 void ws_uart_connect(Ws *ws, WsSerialSink send, void *context);

@@ -387,6 +387,197 @@ static inline void ws_gen_spin(int32_t *budget, uint32_t *cyc, uint32_t period)
 
 
 #ifdef WS_PORT
+
+#if defined(__GNUC__)
+#define WS_GEN_PORT_INLINE inline __attribute__((always_inline))
+#else
+#define WS_GEN_PORT_INLINE inline
+#endif
+
+/* Port mode: constant I/O ports become direct accesses to the known
+ * registers (display, timers, IRQ, mapper banks, audio/EEPROM/UART/RTC and
+ * the color DMA registers through ws_dma_read/ws_dma_write).  Dynamic DX
+ * ports keep the generic ws_in/ws_out path.  The compiler folds the
+ * constant port in these inline helpers; observers already force the
+ * interpreter in ws_native_run. */
+static WS_GEN_PORT_INLINE unsigned ws_gen_mapper_port(const Ws *ws, unsigned port)
+{
+    if (ws->mapper_2003 && port >= 0xcf && port <= 0xd4) {
+        if (port == 0xcf)
+            return 0xc0;
+        if (!(port & 1))
+            return 0xc1 + ((port - 0xd0) >> 1);
+    }
+    return port;
+}
+
+static WS_GEN_PORT_INLINE uint8_t ws_gen_port_in8(Ws *ws, unsigned port)
+{
+#if WS_ENABLE_COLOR
+    if (port >= 0x40 && port <= 0x48)
+        return ws_dma_read(ws, port);
+    if ((port >= 0x4a && port <= 0x52) || (port >= 0x64 && port <= 0x6b))
+        return ws_color_audio_read(ws, port);
+#endif
+    if (port >= 0x80 && port <= 0x9e)
+        return ws_audio_read(ws, port - 0x80);
+    if (port >= 0xba && port <= 0xbe)
+        return ws_eeprom_read(&ws->internal_eeprom, port - 0xba, true);
+    if (port >= 0xc4 && port <= 0xc8)
+        return ws_eeprom_read(&ws->cart_eeprom, port - 0xc4, false);
+    if (port == 2)
+        return ws->line_shown;
+    if (port == 0x18)
+        return 0xff;
+    if (port < sizeof(ws->display))
+        return ws->display[port];
+    if (port >= 0xa4 && port <= 0xab) {
+        const uint16_t *values = port < 0xa8 ? ws->timer_reload : ws->timer_count;
+        return (uint8_t)(values[(port >> 1) & 1] >> ((port & 1) * 8));
+    }
+    switch (ws_gen_mapper_port(ws, port)) {
+#if WS_ENABLE_COLOR
+    case 0x60: return (ws->system_control & 2) ? ws->video_mode : 0xff;
+#endif
+    case 0xa0: return ws->system_control;
+    case 0xa2: return ws->timer_control;
+    case 0xa3: return 0;
+    case 0xb0: {
+        unsigned source = 7;
+        while (source && !(ws->irq_pending & (1u << source)))
+            --source;
+        return (uint8_t)(ws->irq_base | source);
+    }
+    case 0xb1: return ws_uart_read(ws, false);
+    case 0xb3: return ws_uart_read(ws, true);
+    case 0xb2: return ws->irq_enable;
+    case 0xb4: return ws->irq_pending;
+    case 0xb5: {
+        unsigned value = ws->key_select;
+        for (unsigned row = 0; row < 3; ++row)
+            if (value & (0x10u << row))
+                value |= (ws->keys >> (8 - row * 4)) & 15;
+        return (uint8_t)value;
+    }
+    case 0xb7: return ws->nmi_enabled ? 0x10 : 0;
+    case 0xc0: return ws->mapper_2003 ? ws->rom_linear : (uint8_t)(0xf0 | ws->rom_linear);
+    case 0xc1: return (uint8_t)ws->sram_bank;
+    case 0xc2: return (uint8_t)ws->rom_bank[0];
+    case 0xc3: return (uint8_t)ws->rom_bank[1];
+    case 0xca: return ws_rtc_read(ws, true);
+    case 0xcb: return ws_rtc_read(ws, false);
+    case 0xcc: return ws->mapper_2003 ? ws->gpo_direction : 0xff;
+    case 0xcd: return ws->mapper_2003 ? (uint8_t)(ws->gpo_data & ws->gpo_direction) : 0xff;
+    case 0xce: return ws->mapper_2003 ? ws->rom_in_sram_window : 0xff;
+    case 0xd1: return ws->mapper_2003 ? (uint8_t)(ws->sram_bank >> 8) : 0xff;
+    case 0xd3: return ws->mapper_2003 ? (uint8_t)(ws->rom_bank[0] >> 8) : 0xff;
+    case 0xd5: return ws->mapper_2003 ? (uint8_t)(ws->rom_bank[1] >> 8) : 0xff;
+    default: return 0xff;
+    }
+}
+
+static WS_GEN_PORT_INLINE void ws_gen_port_out8(Ws *ws, unsigned port, uint8_t value)
+{
+#if WS_ENABLE_COLOR
+    if (port >= 0x40 && port <= 0x48) {
+        ws_dma_write(ws, port, value);
+        return;
+    }
+    if ((port >= 0x4a && port <= 0x52) || (port >= 0x64 && port <= 0x6b)) {
+        ws_color_audio_write(ws, port, value);
+        return;
+    }
+#endif
+    if (port >= 0x80 && port <= 0x9e) {
+        ws_audio_write(ws, port - 0x80, value);
+        return;
+    }
+    if (port >= 0xba && port <= 0xbe) {
+        ws_eeprom_write(&ws->internal_eeprom, port - 0xba, value, true);
+        return;
+    }
+    if (port >= 0xc4 && port <= 0xc8) {
+        ws_eeprom_write(&ws->cart_eeprom, port - 0xc4, value, false);
+        return;
+    }
+    if (port < sizeof(ws->display)) {
+        if (port == 0x18)
+            ws->line_override = true;
+        if (port != 2)
+            ws->display[port] = value;
+        return;
+    }
+    if (port >= 0xa4 && port <= 0xa7) {
+        unsigned timer = (port >> 1) & 1;
+        unsigned shift = (port & 1) * 8;
+        ws->timer_reload[timer] = (uint16_t)((ws->timer_reload[timer] & ~(255u << shift)) |
+                                             ((unsigned)value << shift));
+        if (port & 1)
+            ws->timer_count[timer] = ws->timer_reload[timer];
+        return;
+    }
+    switch (ws_gen_mapper_port(ws, port)) {
+#if WS_ENABLE_COLOR
+    case 0x60:
+        if (ws->system_control & 2)
+            ws->video_mode = value;
+        break;
+#endif
+    case 0xa0:
+        ws->system_control = (uint8_t)((ws->system_control & 0x83) | (value & 0x0d));
+        break;
+    case 0xa2: ws->timer_control = (uint8_t)(value & 15); break;
+    case 0xb0: ws->irq_base = (uint8_t)(value & 0xf8); break;
+    case 0xb1: ws_uart_write(ws, false, value); break;
+    case 0xb2:
+        ws->irq_enable = value;
+        ws_uart_refresh_irq(ws);
+        ws_rtc_refresh_irq(ws);
+        break;
+    case 0xb3: ws_uart_write(ws, true, value); break;
+    case 0xb6:
+        ws->irq_pending = (uint8_t)(ws->irq_pending & ~value);
+        ws_uart_refresh_irq(ws);
+        ws_rtc_refresh_irq(ws);
+        break;
+    case 0xb5: ws->key_select = (uint8_t)(value & 0x70); break;
+    case 0xb7: ws->nmi_enabled = (value & 0x10) != 0; break;
+    case 0xc0: ws_map_linear(ws, value); break;
+    case 0xc1: ws_map_bank(ws, 1, (ws->sram_bank & 0x300) | value); break;
+    case 0xc2: ws_map_bank(ws, 2, (ws->rom_bank[0] & 0x300) | value); break;
+    case 0xc3: ws_map_bank(ws, 3, (ws->rom_bank[1] & 0x300) | value); break;
+    case 0xca: ws_rtc_write(ws, true, value); break;
+    case 0xcb: ws_rtc_write(ws, false, value); break;
+    case 0xcc: if (ws->mapper_2003) ws->gpo_direction = (uint8_t)(value & 15); break;
+    case 0xcd: if (ws->mapper_2003) ws->gpo_data = (uint8_t)(value & 15); break;
+    case 0xce: if (ws->mapper_2003) ws->rom_in_sram_window = (value & 1) != 0; break;
+    case 0xd1:
+        if (ws->mapper_2003) ws_map_bank(ws, 1, ((value & 3) << 8) | (ws->sram_bank & 255));
+        break;
+    case 0xd3:
+        if (ws->mapper_2003) ws_map_bank(ws, 2, ((value & 3) << 8) | (ws->rom_bank[0] & 255));
+        break;
+    case 0xd5:
+        if (ws->mapper_2003) ws_map_bank(ws, 3, ((value & 3) << 8) | (ws->rom_bank[1] & 255));
+        break;
+    }
+}
+
+static WS_GEN_PORT_INLINE uint32_t ws_gen_port_in_const(Ws *ws, unsigned port, bool word)
+{
+    uint32_t value = ws_gen_port_in8(ws, port);
+    if (word)
+        value |= (uint32_t)ws_gen_port_in8(ws, (port + 1u) & 0xffffu) << 8;
+    return value;
+}
+
+static WS_GEN_PORT_INLINE void ws_gen_port_out_const(Ws *ws, unsigned port, bool word, uint32_t value)
+{
+    ws_gen_port_out8(ws, port, (uint8_t)value);
+    if (word)
+        ws_gen_port_out8(ws, (port + 1u) & 0xffffu, (uint8_t)(value >> 8));
+}
+
 /* true-port sync: time advances only at waits and device accesses; a
  * recognised wait spends the whole next hardware event at once. */
 static inline void ws_gen_port_wait(Ws *ws, WsLineSink sink, void *context)

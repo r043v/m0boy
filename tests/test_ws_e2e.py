@@ -120,6 +120,10 @@ def main():
                      '--ws-port', '--output-prefix', 'port', '-o', port_project)
     assert 'port regions' in out_report and 'waits skipped' in out_report, out_report
     assert (port_project / 'ws_waits.txt').exists()
+    port_gen = (port_project / 'src' / 'ws_gen.c').read_text()
+    assert 'ws_gen_port_out_const' in port_gen and 'ws_gen_port_in_const' in port_gen, \
+        'constant ports not resolved to native calls'
+    assert 'direct call to translated function' in port_gen, 'translated call not direct'
     phost = build_host(port_project, root / 'port_native_build')
     out_port = run(phost, '--frames', 10, '--ppm', root / 'port.ppm')
     assert summary(out_port)[1] == run_mono, (out_port, run_mono)
