@@ -2,6 +2,7 @@
  * renderer against the reference), HALT timing and PSG output. */
 #include "sg1000.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #define REQUIRE(v) do { if (!(v)) { fprintf(stderr, "line %d: %s\n", __LINE__, #v); return 1; } } while (0)
 
@@ -147,6 +148,13 @@ int main(void) {
     REQUIRE(machine.cpu.halted && machine.cyc == SG_FRAME_CYCLES && machine.cpu.r == ((SG_FRAME_CYCLES / 4) & 127));
     machine.cpu.nmi = 1; machine.next_evt = machine.cyc; machine.stop = 0;
     REQUIRE(!sg_event(1) && machine.cpu.pc == 1 && !machine.cpu.halted && machine.cyc == SG_FRAME_CYCLES + 11 + 14);
+
+    /* 50 Hz: a frame is 313 lines of 228 cycles */
+    setenv("SEGA_PAL", "1", 1);
+    sg1000_init(rom, sizeof rom, 0);
+    unsetenv("SEGA_PAL");
+    run_frames(1);
+    REQUIRE(SG_FRAME_CYCLES == 313 * 228 && machine.cyc == 313 * 228);
 
     /* PSG: samples follow CPU time; ~440 Hz; a mid-frame mute is not retroactive */
     sg1000_init(rom, sizeof rom, 0); sg1000_audio_rate(22050);

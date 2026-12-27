@@ -485,6 +485,7 @@ void gg_init_system(const uint8_t *rom, size_t size, uint8_t *cart_ram, int sms)
     m->lookup = lookup;
     m->coverage = coverage; m->entries = entries; m->coverage_size = coverage_size;
     m->sms = (uint8_t)!!sms;
+    m->pal50 = (uint8_t)(sms && getenv("SEGA_PAL") != NULL);
     m->rom = rom; /* rom_pages * 16 KiB readable bytes (callers pad) */
     m->rom_size = (uint32_t)size;
     m->rom_pages = (uint16_t)((size + 0x3fff) / 0x4000);
@@ -515,6 +516,7 @@ void gg_reset(void) {
     gg_t *m = &machine;
     z80_t keep = m->cpu;
     z80_reset(&m->cpu);
+    m->height = GG_ACTIVE;
     m->cpu.user = keep.user; m->cpu.read = keep.read; m->cpu.write = keep.write;
     m->cpu.in = keep.in; m->cpu.out = keep.out;
     m->cpu.sp = 0xdff0;

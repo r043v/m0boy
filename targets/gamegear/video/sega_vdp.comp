@@ -260,11 +260,13 @@ uint mode4_index(uint x, uint y, uint r0, uint r1, uint r2, uint r3, uint r4, ui
     if ((r0 & 0x20u) != 0u && x < 8u) return bd;
 
     // sms_bg_indices: full 256-pixel line, ticked every 8 lines.
-    const uint names = (r2 & 0x0eu) << 10;
+    const uint height = regs[line_at + 19];
+    const uint names = height == 192u ? (r2 & 0x0eu) << 10 : ((r2 & 0x0cu) << 10) + 0x700u;
     const uint hs = (y < 16u && (r0 & 0x40u) != 0u) ? 0u : r8;
     const uint first = (0u - hs) & 255u, fine = first & 7u, tx0 = first >> 3;
     uint row = y + vscroll;
-    if (row >= 224u) row -= 224u;
+    if (height != 192u) row &= 255u;
+    else if (row >= 224u) row -= 224u;
     const uint sum = x + fine;
     const uint k = sum >> 3;
     const int column = int(k) - (fine != 0u ? 1 : 0);
@@ -293,10 +295,9 @@ uint mode4_index(uint x, uint y, uint r0, uint r1, uint r2, uint r3, uint r4, ui
     int spr_x[8];
     uint spr_w[8];
     for (uint i = 0u; i < 64u; i++) {
-        if (vram(sat + i) == 0xd0u) break;
-        const int top = vram(sat + i) >= 0xe0u ? int(vram(sat + i)) - 255 : int(vram(sat + i)) + 1;
-        const int rowv = int(y) - top;
-        if (rowv < 0 || uint(rowv) >= span) continue;
+        if (vram(sat + i) == 0xd0u && height == 192u) break;
+        const uint rowv = (y - vram(sat + i) - 1u) & 255u;
+        if (rowv >= span) continue;
         if (spr_n == 8u) break;
         uint tile = base | vram(sat + 0x81u + 2u * i);
         const uint rr = uint(rowv) >> zoom;
@@ -343,7 +344,7 @@ void main()
     const uint r8 = reg(8);
     const uint vscroll = reg(16);
     const uint sat_base = regs[line_at + 17] & 0xffffu;
-    const uint y = sms ? capture_y : capture_y + 24u;
+    const uint y = capture_y + (regs[line_at + 19] - (sms ? 192u : 144u)) / 2u;
     const uint x = sms ? screen_x : screen_x + 48u;
 
     uint c565;

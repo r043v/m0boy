@@ -64,7 +64,7 @@ static void line(unsigned y)
 {
     memset(row, 0, sizeof row);
     gg_render_line(y, row + GG_ROW_PAD);
-    const unsigned line = GG_SMS ? y : y - GG_TOP;
+    const unsigned line = y - (machine.height - OUT_H) / 2u;
     for (unsigned x = 0; x < OUT_W; x++)
         expected[line * OUT_W + x] = argb565(row[GG_ROW_PAD + x]);
     gg_capture_line(&capture, &machine, y);
@@ -74,8 +74,8 @@ static void frame(M0Vk *vk, unsigned n, int mid_frame)
 {
     machine.render_at = 0x40000000u;
     machine.cyc = 0;
-    const unsigned first_y = GG_SMS ? 0 : GG_TOP;
-    const unsigned last_y = GG_SMS ? GG_ACTIVE : GG_TOP + GG_HEIGHT;
+    const unsigned first_y = (machine.height - OUT_H) / 2u;
+    const unsigned last_y = first_y + OUT_H;
     for (unsigned y = first_y; y < last_y; y++) {
         if (mid_frame && !rnd(11)) {
             unsigned count = 1 + rnd(16);
@@ -131,18 +131,20 @@ int main(int argc, char **argv)
         for (unsigned m = 0; m < 11; m++) {
             machine.render_at = 0x40000000u;
             machine.cyc = 0;
+            machine.height = 192; /* a new frame: the mode below sets it */
             if (m < 6) {
                 /* mode 4 with random scrolling, palette, sprite size/zoom */
                 for (unsigned r = 0; r < 11; r++) reg(r, mode4_regs[r]);
                 reg(0, (uint8_t)((mode4_regs[0] & 0x3e) | (rnd(2) ? 0x00 : 0x20) | (rnd(2) ? 0x40 : 0) | (rnd(2) ? 0x80 : 0)));
-                reg(1, (uint8_t)(0x40 | rnd(4)));
-                reg(2, 0x0e);
+                reg(1, (uint8_t)(0x40 | rnd(4) | (rnd(3) == 0 ? 0x10 : rnd(3) == 0 ? 0x08 : 0))); /* 192, 224, 240 */
+                reg(2, (uint8_t)(rnd(2) ? 0x0e : rnd(16)));
                 reg(5, 0xfb);
                 reg(6, 0xfb);
                 reg(7, (uint8_t)rnd(32));
                 reg(8, (uint8_t)rnd(256));
                 reg(9, (uint8_t)rnd(224));
-                machine.vscroll = (uint8_t)(rnd(224));
+                machine.vscroll = (uint8_t)(rnd(256));
+                if (machine.height == 192) machine.vscroll = (uint8_t)(rnd(224));
                 reg(10, (uint8_t)rnd(256));
             } else {
                 const unsigned tm = (m - 6) % 6;

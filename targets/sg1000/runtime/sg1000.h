@@ -56,7 +56,7 @@ extern "C" {
 
 #define SG_WIDTH 256
 #define SG_HEIGHT 192
-#define SG_LINES 262
+#define SG_LINES (machine.pal50 ? 313u : 262u) /* 50 Hz: SEGA_PAL=1 at init */
 #define SG_LINE_CYCLES 228
 #define SG_FRAME_CYCLES (SG_LINES * SG_LINE_CYCLES)
 #define SG_VBLANK_CYCLES (SG_HEIGHT * SG_LINE_CYCLES)
@@ -103,6 +103,7 @@ typedef struct {
     uint8_t vdp_latch, vdp_pending, vdp_buffer, vdp_status;
     uint8_t sprites_dirty;   /* sprite Y, terminator, size or table changed */
     uint8_t buttons[2], pause;
+    uint8_t pal50;           /* 313 lines at 50 Hz */
     /* SN76489 */
     uint16_t psg_tone[3];
     uint8_t psg_volume[4], psg_noise, psg_latch;

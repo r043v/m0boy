@@ -20,7 +20,7 @@ extern const size_t sg_rom_size;
 sg_fn sg_gen_lookup(uint16_t pc);
 #endif
 
-static uint16_t image[GG_ACTIVE][GG_WIDTH]; /* Game Gear: the first 144 rows */
+static uint16_t image[GG_MAX_ACTIVE][GG_WIDTH]; /* Game Gear: the first 144 rows */
 static uint16_t row_buffer[GG_ROW_STRIDE] __attribute__((aligned(4))), tmp_buffer[GG_ROW_STRIDE] __attribute__((aligned(4)));
 static uint8_t cart_ram[GG_CART_RAM_SIZE];
 static FILE *audio;

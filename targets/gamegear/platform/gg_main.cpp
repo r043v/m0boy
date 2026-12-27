@@ -169,7 +169,7 @@ static const char version[] __attribute__((used)) = "m0boy-gg-" M0_TARGET_NAME "
 #if M0_TARGET_PC
 /* The window is the VDP's own size (160x144 Game Gear, 256x192 in SMS
  * mode): no resampling, no border crop, the first window line on row 0. */
-static unsigned display_row(unsigned y) { return y - GG_WIN_TOP; }
+static unsigned display_row(unsigned y) { return y; } /* y: from norm_line */
 #define GG_PAIRS 0
 #define GG_PANEL_ROW0(row) (row)
 #elif M0_TARGET_ESP32
@@ -200,14 +200,27 @@ static unsigned display_row(unsigned y) { return gg_meta_display_row(y); }
 
 /* Which lines are drawn, and how (gg.h): every line on the Pokitto; on the
  * META the first of two lines sharing a row is kept, the second averaged in. */
+/* The panel plans are made for the 192-line picture (rows 24-167 of it on the Game Gear): the extended
+ * heights show their central part.  PC: the window row; negative or past the window: not shown. */
+static unsigned norm_line(unsigned y) {
+#if M0_TARGET_PC
+    const unsigned rows = GG_SMS ? GG_ACTIVE : GG_HEIGHT;
+    return y - (machine.height - rows) / 2u;
+#else
+    return y - (machine.height - GG_ACTIVE) / 2u;
+#endif
+}
 static int draw_line(void *, unsigned y) {
 #ifdef GG_BENCH_NOVIDEO
     return 0; /* the game and the VDP alone */
 #endif
     if (skip_video) return 0;
+    y = norm_line(y);
 #if M0_TARGET_PC
+    if (y >= (GG_SMS ? GG_ACTIVE : GG_HEIGHT)) return 0;
     return 1; /* every window line is its own row */
 #elif GG_SMS
+    if (y >= GG_ACTIVE) return 0;
     return gg_sms_line_shown(y);
 #elif M0_TARGET_ESP32
     return (0x3eu >> ((y - GG_TOP) % 6)) & 1; /* the line nearest each 6/5 row's centre */
@@ -228,12 +241,12 @@ static int draw_line(void *, unsigned y) {
 
 #if M0_TARGET_POKITTO && GG_SMS
 static void row(void *, unsigned y, uint16_t *pixels) {
-    const unsigned r = display_row(y), first = m0_row_of(r, 4, 5), last = m0_row_of(r + 1, 4, 5);
+    const unsigned r = display_row(norm_line(y)), first = m0_row_of(r, 4, 5), last = m0_row_of(r + 1, 4, 5);
     m0_rows_zoom(pixels, first + 13, last + 13); /* 150 rows centred */
 }
 #elif M0_TARGET_POKITTO
 static void row(void *, unsigned y, uint16_t *pixels) {
-    const unsigned line = y - GG_TOP, last = gg_pokitto_rows[line + 1]; /* 144 -> 176 */
+    const unsigned line = norm_line(y) - GG_TOP, last = gg_pokitto_rows[line + 1]; /* 144 -> 176 */
     m0_rows_zoom(pixels, gg_pokitto_rows[line], last);
 }
 #else
@@ -242,7 +255,7 @@ static void row(void *, unsigned y, uint16_t *pixels) {
     (void)y; (void)pixels;
     return;
 #endif
-    machine.row_out = line_buffers[m0_rows_send(&rows, pixels, GG_PANEL_ROW0(display_row(y)), 1)] + GG_ROW_PAD;
+    machine.row_out = line_buffers[m0_rows_send(&rows, pixels, GG_PANEL_ROW0(display_row(norm_line(y))), 1)] + GG_ROW_PAD;
 }
 #endif
 

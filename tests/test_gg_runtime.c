@@ -18,7 +18,7 @@ void gg_cart_trace(uint32_t offset, unsigned write) { (void)offset; (void)write;
 static void reference_counter(void) {
     while (machine.lc_line < GG_LINES &&
            (int32_t)(machine.cyc - (machine.frame_start + machine.lc_line * GG_LINE_CYCLES + GG_LINE_IRQ_AT)) >= 0) {
-        if (machine.lc_line <= GG_ACTIVE) {
+        if (machine.lc_line <= machine.height) {
             if (!machine.lc_count) { machine.lc_count = machine.vdp[10]; machine.line_irq = 1; }
             else machine.lc_count--;
         } else machine.lc_count = machine.vdp[10];
@@ -264,7 +264,71 @@ static int stereo(void) {
     return 0;
 }
 
+/* The extended Mode 4 heights and 50 Hz (msvdp 6, 7, 9-12). */
+static void set_height_mode(unsigned lines) {
+    vdp_register(0, 0x06);                                  /* M4, M2 */
+    vdp_register(1, lines == 224 ? 0x50 : lines == 240 ? 0x48 : 0x40);
+}
+static unsigned vcounter_at(unsigned line) {
+    machine.cyc = machine.frame_start + line * GG_LINE_CYCLES + 8;
+    return gg_vcounter();
+}
+static int extended_modes(void) {
+    static const struct { unsigned height, pal, last, jump; } v[] = {
+        { 192, 0, 0xda, 0xd5 }, { 224, 0, 0xea, 0xe5 }, { 192, 1, 0xf2, 0xba }, { 224, 1, 0x102, 0xca },
+        { 240, 1, 0x10a, 0xd2 },
+    };
+    for (unsigned i = 0; i < sizeof v / sizeof *v; i++) {
+        gg_init_system(rom, sizeof rom, 0, 1);
+        machine.pal50 = (uint8_t)v[i].pal;
+        set_height_mode(v[i].height);
+        REQUIRE(machine.height == v[i].height);
+        REQUIRE(vcounter_at(v[i].last) == (v[i].last & 255));
+        REQUIRE(vcounter_at(v[i].last + 1) == v[i].jump);
+        REQUIRE(GG_LINES == (v[i].pal ? 313u : 262u));
+        REQUIRE(vcounter_at(GG_LINES - 1) == 0xff);
+        /* the frame flag rises on line height + 1 */
+        machine.cyc = machine.frame_start + v[i].height * GG_LINE_CYCLES;
+        REQUIRE(!(gg_vdp_status_read() & 128));
+        machine.cyc = machine.frame_start + (v[i].height + 1) * GG_LINE_CYCLES;
+        sg_sync();
+        REQUIRE(gg_vdp_status_read() & 128);
+    }
+    /* 224 lines: the name table is at $0700 + bits 3-2 of R2, 32 rows that wrap at 256, and Y = $D0 is a
+     * sprite like another */
+    gg_init_system(rom, sizeof rom, 0, 1);
+    set_height_mode(224);
+    vdp_register(2, 0x02);                                  /* table $0700 (bit 1 ignored) */
+    vdp_register(5, 0x7f);                                  /* sprites at $3F00 */
+    vdp_register(6, 0x00);
+    for (unsigned i = 0; i < 0x4000; i++) vram_write(i, 0);
+    palette_byte(1, 0x03); palette_byte(17, 0x0c);
+    for (unsigned r = 0; r < 8; r++) vram_write(32 + 4 * r, 0xff);        /* tile 1: colour 1 */
+    vram_write(0x0700 + 29 * 64, 1);                        /* row 29, column 0 */
+    for (unsigned i = 0; i < 64; i++) vram_write(0x3f00 + i, 0xf0);
+    vram_write(0x3f00, 0xd0);                               /* sprite 0: lines 209-216 */
+    vram_write(0x3f01, 0x10);                               /* sprite 1: lines 17-24, after a "$D0" */
+    vram_write(0x3f80, 8); vram_write(0x3f81, 1);
+    vram_write(0x3f82, 100); vram_write(0x3f83, 1);
+    machine.vscroll = 8;
+    uint8_t px[256];
+    gg_render_indices(232 - 8 - 8, px); REQUIRE(px[0] == 0);              /* line 216: row 28 */
+    gg_render_indices(232 - 8, px); REQUIRE(px[0] == 1);                  /* line 224 reads row 29 */
+    machine.vscroll = 0;
+    gg_render_indices(210, px); REQUIRE(px[8] == 17);                     /* sprite 0 visible at Y = $D0 */
+    gg_render_indices(18, px); REQUIRE(px[100] == 17);                    /* and it ends nothing */
+    set_height_mode(192);
+    gg_render_indices(18, px); REQUIRE(px[100] != 17);                    /* 192 lines: $D0 ends the list */
+    /* the Game Gear window stays centred */
+    gg_init(rom, sizeof rom, 0);
+    REQUIRE(GG_WIN_TOP == 24);
+    set_height_mode(224);
+    REQUIRE(GG_WIN_TOP == 40 && GG_WIN_LINES == 144);
+    return 0;
+}
+
 int main(void) {
+    REQUIRE(!extended_modes());
     REQUIRE(!h_latch()); REQUIRE(!stereo());
     REQUIRE(!korean150()); REQUIRE(!tms_modes());
     REQUIRE(!counters()); REQUIRE(!rendering(0)); REQUIRE(!rendering(1)); REQUIRE(!ram_outx());

@@ -15,7 +15,7 @@ enum {
     GG_CAPTURE_VRAM = 0,
     GG_CAPTURE_CRAM = 0x4000,
     GG_CAPTURE_MEMORY = 0x4040,
-    GG_CAPTURE_REG_WORDS = 19              /* vdp 0..15, vscroll, sat_base, Master System flag */
+    GG_CAPTURE_REG_WORDS = 20              /* vdp 0..15, vscroll, sat_base, Master System flag */
 };
 
 int gg_capture_init(M0VCapture *capture, int sms);

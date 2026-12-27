@@ -490,6 +490,16 @@ Pour voir l'écran exact de la META sur PC :
 Le menu (HOME maintenu) affiche les images émulées et dessinées de la
 dernière seconde. Le firmware n'écrit rien sur le port USB.
 
+## Master System : 50 Hz et modes 224/240 lignes
+
+- Les modes étendus du VDP SMS2 / Game Gear (224 et 240 lignes) sont suivis :
+  table de noms 32×32, défilement vertical modulo 256, liste de sprites sans
+  terminateur $D0, interruption de trame et compteur V décalés. La fenêtre
+  garde sa taille et montre la partie centrale de l'image.
+- `SEGA_PAL=1` dans l'environnement, à l'initialisation, donne une Master
+  System (ou SG-1000 / MSX) à 50 Hz : 313 lignes, horloge 3,546893 MHz pour le
+  son. Aucun en-tête de cartouche n'annonce la région.
+
 ## Limites
 
 - Game Boy DMG uniquement. Les ROM réservées à la Game Boy Color sont

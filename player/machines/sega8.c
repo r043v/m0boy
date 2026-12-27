@@ -21,6 +21,8 @@ static void no_row(void *host, unsigned y, uint16_t *p) { (void)host; (void)y; (
 
 static int line(void *host, unsigned y) {
     (void)host;
+    top = GG_WIN_TOP; /* the extended heights (224, 240) move the window */
+    height = GG_WIN_LINES;
     if (y - top >= height) return 0;
     uint32_t *out = pixels + (y - top) * 256;
     if (machine.sms) {

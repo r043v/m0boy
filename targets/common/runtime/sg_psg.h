@@ -26,7 +26,8 @@ typedef sg1000_t sg_psg_t;
 
 #include "m0_divide.h"
 
-#define SG_CLOCK 3579545u
+/* the Z80's clock: 3.546893 MHz on a 50 Hz machine */
+#define SG_CLOCK (machine.pal50 ? 3546893u : 3579545u)
 static const uint8_t level[16] = { 30, 24, 19, 15, 12, 10, 8, 6, 5, 4, 3, 2, 2, 1, 1, 0 };
 
 void SG_PSG(audio_rate)(unsigned rate) {

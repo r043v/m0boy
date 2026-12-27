@@ -49,13 +49,17 @@ extern uint8_t gg_video_dirty[16384 >> 8];
 #define GG_VIDEO_MARK(address) ((void)0)
 #endif
 
-#define GG_LINES 262
+/* 313 lines at 50 Hz (a PAL Master System; SEGA_PAL=1 at init, no cartridge header says so) */
+#define GG_LINES (machine.pal50 ? 313u : 262u)
 #define GG_LINE_CYCLES 228
 #define GG_FRAME_CYCLES (GG_LINES * GG_LINE_CYCLES)
-#define GG_ACTIVE 192                 /* VDP lines with picture */
+/* VDP lines with picture: 192, or 224 / 240 in the extended Mode 4 of the Master System 2 and Game Gear VDP
+ * (msvdp 6): machine.height.  GG_ACTIVE is the basic height, GG_MAX_ACTIVE sizes buffers. */
+#define GG_ACTIVE 192
+#define GG_MAX_ACTIVE 240
 /* The frame interrupt is flagged at line 193 (V counter C1): C0 can be
  * polled for a whole line before it (games wait for it). */
-#define GG_VBLANK_CYCLES ((GG_ACTIVE + 1) * GG_LINE_CYCLES)
+#define GG_VBLANK_CYCLES ((machine.height + 1u) * GG_LINE_CYCLES)
 /* The line counter counts (and interrupts) near the end of each line, so a
  * line interrupt on line 192 comes before the frame interrupt. */
 #define GG_LINE_IRQ_AT 200
@@ -82,8 +86,9 @@ unsigned gg_line_irq_phase(void);
 #else
 #define GG_IS_SMS (machine.sms)
 #endif
-#define GG_WIN_TOP (GG_IS_SMS ? 0u : (unsigned)GG_TOP)
-#define GG_WIN_LINES (GG_IS_SMS ? (unsigned)GG_ACTIVE : (unsigned)GG_HEIGHT)
+/* the Game Gear's window stays centred in the extended heights */
+#define GG_WIN_TOP (GG_IS_SMS ? 0u : (unsigned)(machine.height - GG_HEIGHT) / 2u)
+#define GG_WIN_LINES (GG_IS_SMS ? (unsigned)machine.height : (unsigned)GG_HEIGHT)
 /* First source column shown: the Game Gear window's crop, or all of them at
  * the native 256. */
 #if GG_OUT_WIDTH == GG_WIDTH
@@ -224,6 +229,8 @@ typedef struct {
     uint8_t ram_ctl;         /* FFFC: bit 3 cartridge RAM at 8000-BFFF */
     uint8_t mapper;          /* M0_MAPPER_*; Korean: ram_ctl = mode, page2 = bank register */
     uint8_t sms;             /* Master System */
+    uint8_t height;          /* active lines of the frame: 192, 224 or 240 */
+    uint8_t pal50;           /* 313 lines at 50 Hz */
     uint8_t io_ctl;          /* Master System port 3F: TH directions and levels */
     uint8_t h_latch;         /* Master System H counter, taken at the last TH change */
     uint8_t *cart_ram;       /* GG_CART_RAM_SIZE, or NULL */
@@ -273,6 +280,22 @@ typedef struct {
 } gg_t;
 
 extern M0_TL gg_t machine;
+/* The height the mode bits select (msvdp 6): M4 and M2 with M1 alone (224) or M3 alone (240). */
+static inline unsigned gg_mode_height(const uint8_t *vdp) {
+    if ((vdp[0] & 6) != 6) return 192;
+    const unsigned m13 = vdp[1] & 0x18u;
+    return m13 == 0x10u ? 224u : m13 == 0x08u ? 240u : 192u;
+}
+/* Name table address and row of line y (msvdp 7, 9): the extended heights have a 32x32 table at $x700 and
+ * wrap the vertical scroll at 256; 192 lines, 32x28 wrapping at 224. */
+static inline unsigned gg_names(const gg_t *m) {
+    return m->height == 192 ? (m->vdp[2] & 0x0eu) << 10 : (((m->vdp[2] & 0x0cu) << 10) + 0x700u);
+}
+static inline unsigned gg_scrolled_row(const gg_t *m, unsigned y) {
+    unsigned row = y + m->vscroll;
+    if (m->height != 192) return row & 255u;
+    return row >= 224 ? row - 224 : row;
+}
 /* Host measurement: skip line rendering (device timing stays). */
 extern uint8_t gg_skip_render;
 #ifdef GG_VIDEO_CAPTURE

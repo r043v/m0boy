@@ -49,18 +49,15 @@ static void cram_colour(unsigned i) {
 
 /* Sprites covering each band of 8 lines (64 sprites: two words), kept up to
  * date on every Y write; terminator, size or table changes rebuild. */
-#define GG_BANDS (GG_ACTIVE / 8)
+#define GG_BANDS (GG_MAX_ACTIVE / 8)
 static M0_TL uint32_t band_mask[GG_BANDS][2];
 static M0_TL unsigned sat_end;
 
-static inline int sprite_top(unsigned sy) { return sy >= 0xe0 ? (int)sy - 255 : (int)sy + 1; }
 static inline unsigned sprite_span(void) {
     return ((machine.vdp[1] & 2) ? 16u : 8u) << (machine.vdp[1] & 1);
 }
-static void span_bits(unsigned sy, unsigned span, unsigned i, int set) {
-    const int top = sprite_top(sy);
-    int first = top < 0 ? 0 : top, last = top + (int)span;
-    if (last > GG_ACTIVE) last = GG_ACTIVE;
+static void span_range(int first, int last, unsigned i, int set) {
+    if (last > GG_MAX_ACTIVE) last = GG_MAX_ACTIVE;
     if (first >= last) return;
     const uint32_t bit = 1u << (i & 31);
     for (int b = first >> 3; b <= (last - 1) >> 3; b++) {
@@ -68,20 +65,28 @@ static void span_bits(unsigned sy, unsigned span, unsigned i, int set) {
         else band_mask[b][i >> 5] &= ~bit;
     }
 }
+/* A sprite covers lines Y+1 .. Y+span modulo 256. */
+static void span_bits(unsigned sy, unsigned span, unsigned i, int set) {
+    const int top = (int)sy + 1;
+    span_range(top, top + (int)span, i, set);
+    if (top + (int)span > 256) span_range(0, top + (int)span - 256, i, set);
+}
+/* Y = $D0 ends the list in the 192-line mode only (msvdp 10). */
+static inline int sat_ends(unsigned sy) { return sy == 0xd0 && machine.height == 192; }
 static void build_masks(void) {
     gg_t *m = &machine;
     memset(band_mask, 0, sizeof band_mask);
     const uint8_t *table = m->vram + m->sat_base;
     const unsigned span = sprite_span();
     unsigned i = 0;
-    for (; i < 64 && table[i] != 0xd0; i++) span_bits(table[i], span, i, 1);
+    for (; i < 64 && !sat_ends(table[i]); i++) span_bits(table[i], span, i, 1);
     sat_end = i;
     m->sprites_dirty = 0;
 }
 static void sprite_y(unsigned i, unsigned old, unsigned value) {
     gg_t *m = &machine;
     if (m->sprites_dirty || old == value) return;
-    if (old == 0xd0 || value == 0xd0) { m->sprites_dirty = 1; return; }
+    if (sat_ends(old) || sat_ends(value)) { m->sprites_dirty = 1; return; }
     if (i >= sat_end) return;
     const unsigned span = sprite_span();
     span_bits(old, span, i, 0);
@@ -115,7 +120,7 @@ static unsigned line_sprites(unsigned y, sprite_t *out) {
             const uint32_t low = bits & (0u - bits);
             bits ^= low;
             const unsigned i = w * 32 + bit_index(low);
-            const unsigned row = (unsigned)((int)y - sprite_top(sat[i]));
+            const unsigned row = (y - sat[i] - 1u) & 255u;
             if (row >= span) continue;
             if (n == 8) { m->vdp_status |= 64; return n; }
             unsigned tile = base | sat[0x81 + 2 * i], r = row >> zoom;
@@ -249,12 +254,11 @@ static M0_TL int render_c; /* the self test renders both ways */
 static int background(unsigned y, uint16_t *out, uint32_t *bg_prio, const sprite_t *spr, unsigned n) {
     gg_t *m = &machine;
     const uint8_t *vram = m->vram;
-    const unsigned names = (m->vdp[2] & 0x0eu) << 10;
+    const unsigned names = gg_names(m);
     const unsigned hs = (y < 16 && (m->vdp[0] & 0x40)) ? 0 : m->vdp[8];
     const unsigned first = (GG_WIN_LEFT - hs) & 255, fine = first & 7, tx0 = first >> 3;
     const unsigned slot0 = fine ? 5 : 6; /* VDP column of the first tile */
-    unsigned row = y + m->vscroll;
-    if (row >= 224) row -= 224;
+    const unsigned row = gg_scrolled_row(m, y);
     /* tiles from VDP column 24 on ignore the vertical scroll (R0 bit 7) */
     const unsigned locked = (m->vdp[0] & 0x80) ? 24 - slot0 : 21;
     gg_bg_args args = { vram, row & 7, m->pal, &gg_planes_tab[0][0], locked };
@@ -381,11 +385,10 @@ static void group_filter(const uint8_t *px, uint16_t *o) {
 static void sms_bg_indices(unsigned y, uint8_t *line, uint64_t tiles) {
     gg_t *m = &machine;
     const uint8_t *vram = m->vram;
-    const unsigned names = (m->vdp[2] & 0x0eu) << 10;
+    const unsigned names = gg_names(m);
     const unsigned hs = (y < 16 && (m->vdp[0] & 0x40)) ? 0 : m->vdp[8];
     const unsigned first = (0u - hs) & 255, fine = first & 7, tx0 = first >> 3;
-    unsigned row = y + m->vscroll;
-    if (row >= 224) row -= 224;
+    const unsigned row = gg_scrolled_row(m, y);
     for (unsigned k = 0; k < 33; k++, tiles >>= 1) {
         if (!(tiles & 1)) continue;
         uint8_t *o = line + 8 - fine + 8 * k;
@@ -421,11 +424,10 @@ uint32_t gg_sms_bg(uint16_t *out, const gg_sms_args *a);
 static uint32_t sms_bg_fast_c(unsigned y, uint16_t *out) {
     gg_t *m = &machine;
     const uint8_t *vram = m->vram;
-    const unsigned names = (m->vdp[2] & 0x0eu) << 10;
+    const unsigned names = gg_names(m);
     const unsigned hs = (y < 16 && (m->vdp[0] & 0x40)) ? 0 : m->vdp[8];
     const unsigned first = (0u - hs) & 255, fine = first & 7, tx0 = first >> 3, sh = 4 * fine;
-    unsigned row = y + m->vscroll;
-    if (row >= 224) row -= 224;
+    const unsigned row = gg_scrolled_row(m, y);
     const unsigned lock = (m->vdp[0] & 0x80) ? 24 + (fine ? 1 : 0) : 33; /* first tile with the vertical lock */
     uint32_t slow = 0, prev = 0, prev_pal = 0;
     for (unsigned k = 0; k < 33; k++) {
@@ -753,7 +755,7 @@ static void vdp_line(unsigned y) {
 uint8_t gg_skip_render;
 void gg_vdp_catchup(void) {
     gg_t *m = &machine;
-    while (m->render_line < GG_ACTIVE && (int32_t)(m->cyc - m->render_at) >= 0) {
+    while (m->render_line < m->height && (int32_t)(m->cyc - m->render_at) >= 0) {
         const unsigned y = m->render_line++;
         m->render_at += GG_LINE_CYCLES;
         if (!gg_skip_render) vdp_line(y);
@@ -775,7 +777,7 @@ void gg_line_counter_catchup(void) {
     unsigned end = (t < 77000u ? ((t >> 2) * 18397u) >> 20 : t / GG_LINE_CYCLES) + 1;
     if (end > GG_LINES) end = GG_LINES;
     if (end <= m->lc_line) return;
-    const unsigned active = end > GG_ACTIVE + 1 ? GG_ACTIVE + 1 : end;
+    const unsigned active = end > m->height + 1u ? m->height + 1u : end;
     if (active > m->lc_line) {
         unsigned n = active - m->lc_line;
         if (n <= m->lc_count) m->lc_count -= n;
@@ -786,19 +788,28 @@ void gg_line_counter_catchup(void) {
             m->lc_count = (uint8_t)(m->vdp[10] - (n < period ? n : n % period));
         }
     }
-    if (end > GG_ACTIVE + 1) m->lc_count = m->vdp[10];
+    if (end > m->height + 1u) m->lc_count = m->vdp[10];
     m->lc_line = (uint16_t)end;
 }
 
 uint32_t gg_vdp_next_event(void) {
     gg_t *m = &machine;
-    if (!(m->vdp[0] & 16) || m->line_irq || m->lc_line > GG_ACTIVE) return 0;
+    if (!(m->vdp[0] & 16) || m->line_irq || m->lc_line > m->height) return 0;
     const unsigned line = m->lc_line + m->lc_count;
-    if (line > GG_ACTIVE) return 0;
+    if (line > m->height) return 0;
     return m->frame_start + (uint32_t)line * GG_LINE_CYCLES + GG_LINE_IRQ_PHASE;
 }
 
+static void set_height(void) {
+    const unsigned h = gg_mode_height(machine.vdp);
+    if (h == machine.height) return;
+    machine.height = (uint8_t)h;
+    machine.sprites_dirty = 1;
+    machine.next_evt = machine.cyc; /* the frame interrupt moves */
+}
+
 void gg_vdp_frame_start(void) {
+    set_height();
     machine.vscroll = machine.vdp[9];
     machine.lc_line = 0;
 }
@@ -811,7 +822,13 @@ uint8_t gg_vcounter(void) {
     /* t / 228 for t < 77000 (a frame and a bit): multiply and shift */
     uint32_t line = t < 77000u ? ((t >> 2) * 18397u) >> 20 : t / GG_LINE_CYCLES;
     if (line >= GG_LINES) line = GG_LINES - 1;
-    return (uint8_t)(line <= 0xda ? line : line - 6);
+    /* msvdp 11: the last value before the V counter jumps back so that the frame ends at $FF */
+    if (m->pal50) {
+        const unsigned last = m->height == 192 ? 0xf2u : m->height == 224 ? 0x102u : 0x10au;
+        return (uint8_t)(line <= last ? line : line - (313 - 256));
+    }
+    const unsigned last = m->height == 192 ? 0xdau : m->height == 224 ? 0xeau : 0x105u; /* 240: rolls */
+    return (uint8_t)(line <= last ? line : line - (262 - 256));
 }
 
 /* An IN samples the bus in its last T-state: a status read issued by an
@@ -906,6 +923,7 @@ void gg_vdp_control_write(uint8_t v) {
             if (before != m->vdp_latch) m->sprites_dirty = 1;
         }
         if (r == 1 && ((before ^ m->vdp_latch) & 3)) m->sprites_dirty = 1;
+        if (r <= 1 && m->render_line < GG_ACTIVE) set_height(); /* later, at the next frame */
         if (r <= 1) {
             gg_irq_update();
             m->next_evt = m->cyc; /* interrupt enables: schedule again */
@@ -928,7 +946,7 @@ static void selftest_names(uint32_t *r, unsigned round) {
     uint16_t set[3];
     for (unsigned k = 0; k < 3; k++) { *r = *r * 1103515245u + 12345u; set[k] = (uint16_t)(*r >> 12); }
     set[1] = set[0] ^ 0x0800;
-    const unsigned names = (m->vdp[2] & 0x0eu) << 10;
+    const unsigned names = gg_names(m);
     unsigned pick = 0;
     for (unsigned i = 0; i < 32 * 28; i++) {
         *r = *r * 1103515245u + 12345u;
@@ -1027,11 +1045,10 @@ static uint32_t sms_bg_fast(unsigned y, uint16_t *out) {
     if (render_c) return sms_bg_fast_c(y, out);
 #endif
     gg_t *m = &machine;
-    const unsigned names = (m->vdp[2] & 0x0eu) << 10;
+    const unsigned names = gg_names(m);
     const unsigned hs = (y < 16 && (m->vdp[0] & 0x40)) ? 0 : m->vdp[8];
     const unsigned first = (0u - hs) & 255, fine = first & 7;
-    unsigned row = y + m->vscroll;
-    if (row >= 224) row -= 224;
+    const unsigned row = gg_scrolled_row(m, y);
     const uint8_t *const vram = m->vram;
     const unsigned lock = (m->vdp[0] & 0x80) ? 24u + (fine ? 1u : 0u) : 33u;
     const gg_sms_args a = { vram + names + (row >> 3) * 64, vram + names + (y >> 3) * 64,

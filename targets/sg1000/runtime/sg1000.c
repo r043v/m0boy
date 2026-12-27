@@ -16,6 +16,7 @@ static inline uint8_t sg_fetch(uint16_t a) { msx_in_fetch = 1; const uint8_t v =
 #define Z80_FAST_FETCH(a) sg1000_read((a))
 #endif
 #include "z80_fast.h"
+#include <stdlib.h>
 #include <string.h>
 #if SG_MSX
 #include "m0_msx_layout.h"
@@ -176,6 +177,7 @@ void sg1000_init(const uint8_t *rom, size_t size, uint8_t *cart_ram) {
     sg_fn (*lookup)(uint16_t) = m->lookup;
     memset(m, 0, sizeof *m);
     m->lookup = lookup;
+    m->pal50 = (uint8_t)(getenv("SEGA_PAL") != NULL);
     m->rom = rom;
     m->rom_size = (uint32_t)size;
     /* Power-of-two boards mirror ROM through the cartridge window; irregular
