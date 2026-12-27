@@ -360,9 +360,12 @@ bool PcePlatform::may_bus(const Ins& in) const {
         case Mode::abs: return win(in.ctx, uint16_t(in.o[0] | (in.o[1] << 8))) == Win::bus;
         case Mode::absx: case Mode::absy: {
             const unsigned w = in.o[0] | (in.o[1] << 8);
-            for (unsigned at = w; at <= w + 0xFFu && at <= 0xFFFFu; at += 0x2000u - (at & 0x1FFFu))
+            if (w > 0xFFFFu - 0xFFu) return true;
+            for (unsigned at = w; at <= w + 0xFFu;) {
                 if (win(in.ctx, uint16_t(at)) == Win::bus) return true;
-            return win(in.ctx, uint16_t(std::min(w + 0xFFu, 0xFFFFu))) == Win::bus;
+                at = (at | 0x1FFFu) + 1u;
+            }
+            return false;
         }
         case Mode::ind: case Mode::izx: case Mode::izy: return true;
         case Mode::tst_zp: case Mode::tst_zpx: return win(in.ctx, 0x2000) == Win::bus;
@@ -395,7 +398,16 @@ bool PcePlatform::may_bus(const Ins& in) const {
         case Mode::zp: case Mode::zpx: case Mode::zpy:
             return win(in.ctx, 0x2000) != Win::wram;
         case Mode::abs: return win(in.ctx, uint16_t(in.o[0] | (in.o[1] << 8))) != Win::wram;
-        default: return true; /* indexed and pointed stores may leave the window */
+        case Mode::absx: case Mode::absy: {
+            const unsigned w = in.o[0] | (in.o[1] << 8);
+            if (w > 0xFFFFu - 0xFFu) return true;
+            for (unsigned at = w; at <= w + 0xFFu;) {
+                if (win(in.ctx, uint16_t(at)) != Win::wram) return true;
+                at = (at | 0x1FFFu) + 1u;
+            }
+            return false;
+        }
+        default: return true; /* pointed stores may leave the window */
         }
     }
     case Shape::shift: case Shape::incdec: case Shape::tsbtrb: case Shape::rmbsmb: {
@@ -698,10 +710,10 @@ bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_z
             o << " " << leave;
         } else {
             o << " if (budget <= 0) " << leave;
-            const std::string code = pre + body;
-            if (in.info.shape == Shape::block || code.find("PCE_RD(") != std::string::npos ||
-                code.find("PCE_WR(") != std::string::npos || code.find("pce_bus_") != std::string::npos)
-                o << " if (PCE_IRQ_UP()) " << leave;
+            /* only an access that really leaves the WRAM/ROM window can
+             * move the interrupt line: a PCE_RD/PCE_WR through a window
+             * pointer never reaches the bus */
+            if (may_bus(in)) o << " if (PCE_IRQ_UP()) " << leave;
         }
     }
     if (op == Op::cli)
