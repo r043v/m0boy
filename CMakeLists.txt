@@ -156,6 +156,19 @@ target_include_directories(m0boy_snes_video PUBLIC targets/snes/runtime targets/
 target_compile_definitions(m0boy_snes_video PUBLIC SNES_VIDEO_CAPTURE=1)
 add_executable(snes_video_bench EXCLUDE_FROM_ALL targets/snes/tests/snes_video_bench.c)
 target_link_libraries(snes_video_bench PRIVATE m0boy_snes_video)
+# The Neo Geo runtime with the GPU compositor's line capture.
+add_library(m0boy_neogeo_video STATIC EXCLUDE_FROM_ALL targets/neogeo/runtime/neogeo.c
+    targets/neogeo/runtime/neogeo_audio.c targets/neogeo/runtime/neogeo_bios_hle.c
+    targets/neogeo/runtime/neogeo_m68k.c targets/megadrive/runtime/md_ym2612.c
+    targets/sg1000/runtime/z80.c targets/neogeo/video/neogeo_capture.c
+    targets/common/video/m0_vcapture.c)
+target_include_directories(m0boy_neogeo_video PUBLIC targets/neogeo/runtime targets/neogeo/video
+    targets/m68k/runtime targets/megadrive/runtime targets/sg1000/runtime
+    targets/common/video targets/common/runtime)
+target_link_libraries(m0boy_neogeo_video PUBLIC m)
+target_compile_definitions(m0boy_neogeo_video PUBLIC NG_VIDEO_CAPTURE=1)
+add_executable(neogeo_video_bench EXCLUDE_FROM_ALL targets/neogeo/tests/neogeo_video_bench.c)
+target_link_libraries(neogeo_video_bench PRIVATE m0boy_neogeo_video)
 # MSX: the SG-1000 runtime with its memory map, ports and BIOS replaced (SG_MSX).
 add_library(m0boy_msx_runtime STATIC targets/sg1000/runtime/sg1000.c targets/sg1000/runtime/tms9918.c
     targets/msx/runtime/msx.c targets/msx/runtime/msx_ay.c)
@@ -540,6 +553,12 @@ if(BUILD_TESTS)
         target_link_libraries(snes_vulkan_test PRIVATE m0boy_snes_video m0boy_vk)
         add_test(NAME snes_vulkan COMMAND snes_vulkan_test)
         set_tests_properties(snes_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(neogeo_vulkan_test targets/neogeo/tests/neogeo_vulkan_test.c)
+        add_dependencies(neogeo_vulkan_test m0boy_neogeo_shaders)
+        target_include_directories(neogeo_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(neogeo_vulkan_test PRIVATE m0boy_neogeo_video m0boy_vk)
+        add_test(NAME neogeo_vulkan COMMAND neogeo_vulkan_test)
+        set_tests_properties(neogeo_vulkan PROPERTIES SKIP_RETURN_CODE 77)
         file(GLOB M0_GB_RUNTIME_SOURCES "${PROJECT_SOURCE_DIR}/targets/meta/runtime/gbl_*.c")
         add_library(m0boy_gb_runtime_video STATIC EXCLUDE_FROM_ALL ${M0_GB_RUNTIME_SOURCES}
             targets/meta/video/gb_capture.c targets/common/video/m0_vcapture.c)

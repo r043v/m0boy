@@ -12,6 +12,15 @@
 #ifdef NEOGEO_HOST_SDL
 #include "pc_frontend.h"
 #endif
+#ifdef M0BOY_PC_VULKAN
+#include "m0_vk.h"
+#include "neogeo_capture.h"
+#include "neogeo_lspc_spirv.h"
+static M0VCapture ng_capture;
+static int ng_gpu_on, ng_gpu_last;
+static uint32_t ng_gpu_saved[NG_WIDTH * NG_HEIGHT];
+static int ng_gpu_saved_ok;
+#endif
 
 /* NG_RTC / --rtc: the Neo Geo RTC epoch (seconds since 1970).  Accepted forms:
  * "system" (host clock, interactive play), "YYYY-MM-DD[THH:MM:SS]" (the
@@ -572,9 +581,15 @@ static int write_picture(NgMachine *m, const char *path)
     uint32_t *pixels = malloc(NG_WIDTH * NG_HEIGHT * sizeof *pixels);
     FILE *f = pixels ? fopen(path, "wb") : NULL;
     if (!f) { free(pixels); return 0; }
+#ifdef M0BOY_PC_VULKAN
+    if (ng_gpu_saved_ok) memcpy(pixels, ng_gpu_saved, NG_WIDTH * NG_HEIGHT * sizeof *pixels);
+    else
+#endif
+    {
     const uint32_t *picture = ng_picture(m);
     if (picture) memcpy(pixels, picture, NG_WIDTH * NG_HEIGHT * sizeof *pixels);
     else ng_render(m, pixels);
+    }
     fprintf(f, "P6\n%d %d\n255\n", NG_WIDTH, NG_HEIGHT);
     for (unsigned i = 0; i < NG_WIDTH * NG_HEIGHT; ++i) {
         uint32_t p = pixels[i];
@@ -603,9 +618,10 @@ static void collect_pcm(void *user, int16_t left, int16_t right)
     frame->samples[frame->count++] = right;
 }
 
-static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
+static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace, const char *video_arg)
 {
     PcFrontend pc = {0};
+    pc.video = video_arg;
 #ifdef __linux__
     /* Prefer the kernel input mapping, including the 8BitDo D-input mode. */
     SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI, "0", SDL_HINT_DEFAULT);
@@ -618,6 +634,14 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
         SDL_Quit();
         return 0;
     }
+#ifdef M0BOY_PC_VULKAN
+    if (pc.vk && neogeo_capture_init(&ng_capture, m) &&
+        m0_vk_compositor(pc.vk, neogeo_lspc_spirv, sizeof neogeo_lspc_spirv, NG_WIDTH, NG_HEIGHT,
+                         ng_capture.memory_size, NG_CAPTURE_REG_WORDS)) {
+        neogeo_capture_attach(&ng_capture);
+        ng_gpu_on = 1;
+    }
+#endif
     SDL_AudioDeviceID device = 0;
     NgPcmFrame pcm = {0};
     int audio_started = 0;
@@ -667,8 +691,16 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
             }
         }
         ++*frame;
+#ifdef M0BOY_PC_VULKAN
+        if (ng_gpu_on) {
+            if (pc_frontend_present_gpu(&pc, &ng_capture, NG_WIDTH, NG_HEIGHT)) ng_gpu_last = 1;
+            else { m0_vc_invalidate(&ng_capture); neogeo_capture_detach(); ng_gpu_on = 0; ng_gpu_last = 0; }
+        } else
+#endif
+        {
         const uint32_t *picture = ng_picture(m);
         if (picture) ok = pc_frontend_present(&pc, picture, NG_WIDTH, NG_HEIGHT, NG_WIDTH);
+        }
         deadline += interval;
         uint64_t now = SDL_GetPerformanceCounter();
         if (now < deadline)
@@ -677,6 +709,9 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace)
             deadline = now;
     }
     ng_pcm(m, NULL, NULL);
+#ifdef M0BOY_PC_VULKAN
+    if (ng_gpu_last && pc.vk && m0_vk_read(pc.vk, ng_gpu_saved)) ng_gpu_saved_ok = 1;
+#endif
     if (device) SDL_CloseAudioDevice(device);
     pc_frontend_close(&pc);
     SDL_Quit();
@@ -688,7 +723,7 @@ int main(int argc, char **argv)
 {
     const char *bios_entry = NULL, *picture = NULL, *boot_profile = NULL;
     const char *bios_key = NULL, *freeze_path = NULL, *hle_variant = NULL;
-    const char *check_profile = NULL, *rtc_arg = NULL;
+    const char *check_profile = NULL, *rtc_arg = NULL, *video_arg = NULL;
     uint32_t rtc_epoch = NG_DEFAULT_RTC;
     int check_armed = 0;
     unsigned frames = 0, check_frames = 0, live_frames = 0;
@@ -702,6 +737,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--play")) interactive = 1;
         else if (!strcmp(argv[i], "--input-trace")) input_trace = 1;
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) picture = argv[++i];
+        else if (!strcmp(argv[i], "--video") && i + 1 < argc) video_arg = argv[++i];
         else if (!strcmp(argv[i], "--bios-freeze") && i + 1 < argc) freeze_path = argv[++i];
         else if (!strcmp(argv[i], "--check-profile") && i + 1 < argc) check_profile = argv[++i];
         else if (!strcmp(argv[i], "--rtc") && i + 1 < argc) rtc_arg = argv[++i];
@@ -736,6 +772,8 @@ int main(int argc, char **argv)
             frames = (unsigned)n;
         } else goto usage;
     }
+    if (!frames) { const char *e = getenv("M0_FRAMES"); if (e) frames = (unsigned)strtoul(e, NULL, 10); }
+    if (!picture) picture = getenv("M0_PPM");
     if (!rtc_arg) rtc_arg = getenv("NG_RTC");
     if (rtc_arg && !parse_rtc(rtc_arg, &rtc_epoch)) {
         fprintf(stderr, "neogeo_host: invalid --rtc value %s\n", rtc_arg);
@@ -881,11 +919,48 @@ int main(int argc, char **argv)
     WatchPc wp = {m, 0, 0};
     if (getenv("NG_WATCH_PC")) { wp.pc = (uint32_t)strtoul(getenv("NG_WATCH_PC"), NULL, 16); ng_observe(m, watch_pc_observe, &wp); }
     unsigned f = 0;
-    ng_scanout(m, interactive || picture);
+    int want_vulkan = 0;
+#ifdef M0BOY_PC_VULKAN
+    {
+        const char *ev = getenv("M0BOY_VIDEO");
+        want_vulkan = video_arg ? !strcmp(video_arg, "vulkan") : (ev && !strcmp(ev, "vulkan"));
+    }
+#endif
+    ng_scanout(m, interactive || picture || want_vulkan);
     int ok;
 #ifdef NEOGEO_HOST_SDL
-    if (interactive) ok = play(m, &f, frames, input_trace);
+    if (interactive) ok = play(m, &f, frames, input_trace, video_arg);
     else
+#endif
+#ifdef M0BOY_PC_VULKAN
+    if (!interactive && want_vulkan) {
+        PcFrontend pc = {0};
+        pc.video = video_arg;
+        ok = 1;
+        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER) == 0 &&
+            pc_frontend_open(&pc, "m0boy | Neo Geo MVS", NG_WIDTH, NG_HEIGHT)) {
+            if (pc.vk && neogeo_capture_init(&ng_capture, m) &&
+                m0_vk_compositor(pc.vk, neogeo_lspc_spirv, sizeof neogeo_lspc_spirv, NG_WIDTH, NG_HEIGHT,
+                                 ng_capture.memory_size, NG_CAPTURE_REG_WORDS)) {
+                neogeo_capture_attach(&ng_capture);
+                ng_gpu_on = 1;
+            }
+            while (f < frames && ng_frame(m)) {
+                ++f;
+                if (ng_gpu_on) {
+                    if (pc_frontend_present_gpu(&pc, &ng_capture, NG_WIDTH, NG_HEIGHT)) ng_gpu_last = 1;
+                    else { m0_vc_invalidate(&ng_capture); neogeo_capture_detach(); ng_gpu_on = 0; ng_gpu_last = 0; }
+                }
+            }
+            ok = f == frames;
+            if (ng_gpu_last && pc.vk && m0_vk_read(pc.vk, ng_gpu_saved)) ng_gpu_saved_ok = 1;
+            pc_frontend_close(&pc);
+        } else {
+            while (f < frames && ng_frame(m)) ++f;
+            ok = f == frames;
+        }
+        SDL_Quit();
+    } else
 #endif
     {
         while (f < frames && ng_frame(m)) ++f;
@@ -914,6 +989,6 @@ usage:
                     "  [--bios-key NAME] [--bios-hle[=VARIANT]] [--bios-freeze FILE] [--bios-check FRAMES]\n"
                     "  BIOS is optional with --bios-hle: the boot state is computed in C\n"
                     "  [--check-profile FILE] [--check-blob] [--check-armed] [--live-run FRAMES]\n"
-                    "  [--rtc ISO|SECONDS|system] [--play [--input-trace]] [--frames N] [--ppm FILE] [--interp]\n");
+                    "  [--rtc ISO|SECONDS|system] [--play [--input-trace]] [--frames N] [--ppm FILE] [--interp] [--video sdl|vulkan]\n");
     return 2;
 }

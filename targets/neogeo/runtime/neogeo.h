@@ -99,6 +99,9 @@ void ng_set_bios_hle_state(NgMachine *m, NgBiosHle *h);
 
 NgMachine *ng_create(const NgRoms *rom);
 void ng_destroy(NgMachine *m);
+const uint8_t *ng_dac_table(const NgMachine *m);
+void ng_render_line(NgMachine *m, unsigned line, uint32_t pixels[NG_WIDTH]);
+void ng_prepare_line_list(NgMachine *m, unsigned line);
 /* The loaded cartridge/BIOS regions (borrowed, not copied). */
 void ng_cart_roms(const NgMachine *m, NgRoms *out);
 void ng_pcm(NgMachine *m, NgPcm sink, void *user);
@@ -145,6 +148,13 @@ void ng_render(NgMachine *m, uint32_t pixels[NG_WIDTH * NG_HEIGHT]);
 /* Enable visible raster fetches and retain the last complete scanned frame. */
 void ng_scanout(NgMachine *m, int enabled);
 const uint32_t *ng_picture(const NgMachine *m);
+#ifdef NG_VIDEO_CAPTURE
+/* A GPU compositor (../video/neogeo_capture.h): every VRAM and palette
+ * writer marks its 256-byte block; the capture clears the marks. */
+extern uint8_t ng_vram_dirty[0x11000 / 256];
+extern uint8_t ng_pal_dirty[0x4000 / 256];
+extern void (*ng_video_capture_hook)(NgMachine *m, unsigned line);
+#endif
 uint16_t ng_peek16(const NgMachine *m, uint32_t address);
 /* uPD4990A calendar at the machine's current cycle, BCD packed: year<<40 |
  * (month<<4|weekday)<<32 | day<<24 | hour<<16 | minute<<8 | second. */

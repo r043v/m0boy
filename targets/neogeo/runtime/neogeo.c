@@ -7,6 +7,11 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#ifdef NG_VIDEO_CAPTURE
+uint8_t ng_vram_dirty[0x11000 / 256];
+uint8_t ng_pal_dirty[0x4000 / 256];
+void (*ng_video_capture_hook)(NgMachine *m, unsigned line);
+#endif
 #if __has_include("m0_partial_cov.h")
 #include "m0_partial_cov.h"
 #define NG_COV 1
@@ -327,6 +332,9 @@ static void video_reg_write(NgMachine *m, unsigned reg, uint16_t value)
         break;
     case 2:
         s->vram[s->vaddr] = value;
+#ifdef NG_VIDEO_CAPTURE
+        ng_vram_dirty[(s->vaddr * 2u) >> 8] = 1;
+#endif
         emit(m, NG_WRITE, NG_VIDEO, NG_VRAM, s->vaddr, 2u * s->vaddr, 2, value);
         s->vaddr = (uint16_t)((s->vaddr & 0x8000) | ((s->vaddr + s->vmod) & 0x7fff));
         if (s->vaddr & 0x8000) s->vaddr &= 0x87ff;
@@ -474,6 +482,10 @@ void ng68k_bus_write(M68kMachine *cpu, uint32_t a, unsigned n, uint32_t value)
         off = (a & 0x1fff) | ((s->sys & 0x80) ? 0x2000 : 0);
         uint16_t *p = &s->palette[off >> 13][(off & 0x1fff) >> 1];
         *p = n == 2 ? value : (a & 1) ? (*p & 0xff00) | byte : (*p & 0xff) | (byte << 8);
+#ifdef NG_VIDEO_CAPTURE
+        { const unsigned po = (((off >> 13) * 0x1000 + ((off & 0x1fff) >> 1)) * 2) & 0x3fff;
+          ng_pal_dirty[po >> 8] = 1; }
+#endif
     } else if (a >= 0x2ffff0 && a < 0x300000) {
         off = s->p_bank;
         s->p_bank = (1 + (value & 7)) * 0x100000;
@@ -854,6 +866,10 @@ void ng_reset(NgMachine *m)
     memset(s->ym_addr, 0, sizeof s->ym_addr);
     s->ym_at[0] = s->ym_at[1] = 0;
     s->irq = 1;
+#ifdef NG_VIDEO_CAPTURE
+    memset(ng_vram_dirty, 1, sizeof ng_vram_dirty);
+    memset(ng_pal_dirty, 1, sizeof ng_pal_dirty);
+#endif
     s->armed_read = 0;
     memset(s->irq_delay, 0, sizeof s->irq_delay);
     s->raster_at = 0;
@@ -1697,6 +1713,11 @@ static void video_boundary(NgMachine *m, unsigned line)
     if (m->scanout && line > FIRST_VISIBLE && line <= FIRST_VISIBLE + NG_HEIGHT) {
         unsigned y = line - 1 - FIRST_VISIBLE;
         if (!y) m->scanned = 0;
+#ifdef NG_VIDEO_CAPTURE
+        if (ng_video_capture_hook)
+            ng_video_capture_hook(m, line - 1);
+        else
+#endif
         scan_row(m, line - 1, s->vram + list_base(line - 1),
                  m->picture[s->frame & 1] + y * NG_WIDTH);
         ++m->scanned;
@@ -1723,6 +1744,26 @@ void ng_scanout(NgMachine *m, int enabled)
 const uint32_t *ng_picture(const NgMachine *m)
 {
     return m->picture_ready ? m->picture[(m->state.frame - 1) & 1] : NULL;
+}
+
+const uint8_t *ng_dac_table(const NgMachine *m) { return &m->dac[0][0]; }
+
+void ng_render_line(NgMachine *m, unsigned line, uint32_t pixels[NG_WIDTH])
+{
+    NgObserve observer = m->observe;
+    m->observe = NULL;
+    uint16_t list[LINE_SPRITES + 1];
+    select_sprites(m, line, list);
+    scan_row(m, line, list, pixels);
+    m->observe = observer;
+}
+
+void ng_prepare_line_list(NgMachine *m, unsigned line)
+{
+    uint16_t list[LINE_SPRITES + 1];
+    select_sprites(m, line, list);
+    unsigned base = list_base(line);
+    for (unsigned i = 0; i <= LINE_SPRITES; i++) m->state.vram[base + i] = list[i];
 }
 
 void ng_render(NgMachine *m, uint32_t pixels[NG_WIDTH * NG_HEIGHT])

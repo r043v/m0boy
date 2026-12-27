@@ -49,7 +49,8 @@ Portées à ce jour, avec un shader par famille de puces :
 - PC Engine (HuC6270/VCE) : [platform/pce/VULKAN.fr.md](platform/pce/VULKAN.fr.md) ;
 - Neo Geo Pocket (K2GE) : [platform/ngp/VULKAN.fr.md](platform/ngp/VULKAN.fr.md) ;
 - Mega Drive (VDP) : [platform/megadrive/VULKAN.fr.md](platform/megadrive/VULKAN.fr.md) ;
-- SNES (PPU) : [platform/snes/VULKAN.fr.md](platform/snes/VULKAN.fr.md).
+- SNES (PPU) : [platform/snes/VULKAN.fr.md](platform/snes/VULKAN.fr.md) ;
+- Neo Geo (LSPC) : [platform/neogeo/VULKAN.fr.md](platform/neogeo/VULKAN.fr.md).
 
 Les mesures de coût CPU de ces portages sont dans chaque note de plateforme ;
 elles ont été faites sous lavapipe uniquement. `m0_vcapture.c` n'a pas été

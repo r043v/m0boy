@@ -1,0 +1,157 @@
+#version 450
+// The Neo Geo LSPC picture from a capture (neogeo_capture.c): the software
+// renderer (../runtime/neogeo.c, scan_row/fixed_row/paint_sprites) restated
+// per pixel.  It is the oracle: any difference is a bug.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint PAL = 0x11000u;
+const uint DAC = 0x15000u;
+const uint LIST = 0x15100u;
+
+const uint ZOOM_MASK[16] = uint[16](
+    0x0080u, 0x0880u, 0x0888u, 0x2888u, 0x288au, 0x2a8au, 0x2aaau, 0xaaaau,
+    0xaaeau, 0xbaeau, 0xbaebu, 0xbbebu, 0xbbefu, 0xfbefu, 0xfbffu, 0xffffu);
+const uint FIX_OFF[4] = uint[4](16u, 24u, 0u, 8u);
+
+uint line_at;
+uint screen_y;
+
+uint byte_at(uint a) { return (memory[a >> 2] >> ((a & 3u) * 8u)) & 255u; }
+uint vram_word(uint i) { return byte_at(i * 2u) | (byte_at(i * 2u + 1u) << 8); }
+uint list_word(uint row, uint j) { return byte_at(LIST + row * 196u + j * 2u) | (byte_at(LIST + row * 196u + j * 2u + 1u) << 8); }
+uint rom_byte(uint off, uint size, uint idx)
+{
+    if (size == 0u) return 0u;
+    if (idx >= size) idx %= size;
+    return byte_at(off + idx);
+}
+uint reg(uint r) { return regs[line_at + r]; }
+uint popcount8(uint v)
+{
+    v = v - ((v >> 1) & 0x55u);
+    v = (v & 0x33u) + ((v >> 2) & 0x33u);
+    return (v + (v >> 4)) & 15u;
+}
+
+void main()
+{
+    const uint sx = gl_GlobalInvocationID.x;
+    const uint y = first + gl_GlobalInvocationID.y;
+    if (sx >= width) return;
+    line_at = y * reg_words;
+    screen_y = y;
+    const uint line = y + 16u;
+    const uint sys = reg(0) & 255u;
+    const uint vmode = reg(1) & 0xffffu;
+    const uint anim = reg(2) & 255u;
+    const uint s_off = reg(3), s_size = reg(4);
+    const uint sfix_off = reg(5), sfix_size = reg(6);
+    const uint lo_off = reg(7), lo_size = reg(8);
+    const uint c_off = reg(9), c_size = reg(10);
+    uint pen = 0xfffu;
+
+    if (lo_size != 0u && c_size != 0u) {
+        uint list[97];
+        for (uint i = 0u; i < 97u; i++) list[i] = list_word(y, i);
+        uint count = 96u;
+        while (count != 0u && list[count - 1u] == 0u) count--;
+        if (count < 96u) count++;
+        uint x = 0u, yv = 0u, h = 0u, width_s = 0u, zoom_y = 0u;
+        for (uint j = 0u; j < count; j++) {
+            const uint i = list[j] & 0x1ffu;
+            const uint vertical = vram_word(0x8200u + i);
+            const uint zoom = vram_word(0x8000u + i);
+            if ((vertical & 0x40u) != 0u) {
+                x = (x + width_s) & 511u;
+            } else {
+                x = vram_word(0x8400u + i) >> 7;
+                yv = (512u - (vertical >> 7)) & 511u;
+                h = vertical & 63u;
+                zoom_y = zoom & 255u;
+            }
+            width_s = ((zoom >> 8) & 15u) + 1u;
+            const uint dy = (line - yv) & 511u;
+            const bool visible = !(h == 32u) ? false : true; // placeholder, replaced below
+            if (!(h == 0u || h >= 32u || ((line - yv) & 511u) < h * 16u)) continue;
+            if (x >= 320u && x <= 496u) continue;
+            uint backwards = dy >> 8;
+            uint zy = (dy & 255u) ^ ((backwards != 0u) ? 255u : 0u);
+            if (h > 32u) {
+                const uint repeat = 2u * (zoom_y + 1u);
+                zy %= repeat;
+                if (zy > zoom_y) { zy = repeat - 1u - zy; backwards ^= 1u; }
+            }
+            const uint line_tile = rom_byte(lo_off, lo_size, zoom_y * 256u + zy);
+            const uint tile = (line_tile >> 4) ^ ((backwards != 0u) ? 31u : 0u);
+            uint py = (line_tile & 15u) ^ ((backwards != 0u) ? 15u : 0u);
+            const uint cell = i * 64u + tile * 2u;
+            const uint attr = vram_word(cell + 1u);
+            uint code = vram_word(cell) | ((attr & 0xf0u) << 12);
+            if ((vmode & 8u) == 0u) {
+                const uint mask = (attr & 8u) != 0u ? 7u : (attr & 4u) != 0u ? 3u : 0u;
+                code = (code & ~mask) | (anim & mask);
+            }
+            if ((attr & 2u) != 0u) py ^= 15u;
+            uint base = code * 128u + py * 4u;
+            if (base >= c_size) base %= c_size;
+            uint dst = x;
+            const uint mask_z = ZOOM_MASK[width_s - 1u];
+            for (uint hf = 0u; hf < 2u; hf++) {
+                uint src = base + (((hf ^ (attr & 1u)) != 0u) ? 0u : 64u);
+                if (src >= c_size) src %= c_size;
+                const uint p0 = rom_byte(c_off, c_size, src);
+                const uint p1 = rom_byte(c_off, c_size, src + 1u);
+                const uint p2 = rom_byte(c_off, c_size, src + 2u);
+                const uint p3 = rom_byte(c_off, c_size, src + 3u);
+                const uint hmask = (mask_z >> (8u - hf * 8u)) & 0xffu;
+                if ((p0 | p1 | p2 | p3) == 0u) {
+                    dst = (dst + popcount8(hmask)) & 511u;
+                    continue;
+                }
+                const uint pal = (attr >> 8) * 16u;
+                for (uint p = 0u; p < 8u; p++) {
+                    if ((hmask & (0x80u >> p)) == 0u) continue;
+                    const uint bit = (attr & 1u) != 0u ? (7u - p) : p;
+                    const uint pixel = ((p0 >> bit) & 1u) | (((p2 >> bit) & 1u) << 1) |
+                                       (((p1 >> bit) & 1u) << 2) | (((p3 >> bit) & 1u) << 3);
+                    if (pixel != 0u && dst == sx) pen = pal + pixel;
+                    dst = (dst + 1u) & 511u;
+                }
+            }
+        }
+    }
+
+    {
+        const bool cart = (sys & 0x20u) != 0u;
+        const uint foff = cart ? s_off : sfix_off;
+        const uint fsize = cart ? s_size : sfix_size;
+        if (fsize != 0u) {
+            const uint block = sx >> 3;
+            const uint word = vram_word(0x7000u + block * 32u + (line >> 3));
+            const uint addr = (word & 0xfffu) * 32u + (line & 7u);
+            const uint pal = (word >> 12) * 16u;
+            const uint j = sx & 7u;
+            const uint pix = rom_byte(foff, fsize, addr + FIX_OFF[j >> 1]);
+            const uint nib = (j & 1u) != 0u ? (pix >> 4) : (pix & 15u);
+            if (nib != 0u) pen = pal + nib;
+        }
+    }
+
+    const uint bank = (sys >> 7) & 1u;
+    const uint shadow = sys & 1u;
+    const uint pword = byte_at(PAL + bank * 0x2000u + pen * 2u) |
+                       (byte_at(PAL + bank * 0x2000u + pen * 2u + 1u) << 8);
+    const uint r = ((pword >> 7) & 30u) | ((pword >> 14) & 1u);
+    const uint g = ((pword >> 3) & 30u) | ((pword >> 13) & 1u);
+    const uint b = ((pword << 1) & 30u) | ((pword >> 12) & 1u);
+    const uint mode = (pword >> 15) | (shadow != 0u ? 2u : 0u);
+    const uint dr = byte_at(DAC + mode * 32u + r);
+    const uint dg = byte_at(DAC + mode * 32u + g);
+    const uint db = byte_at(DAC + mode * 32u + b);
+    picture[y * width + sx] = 0xff000000u | (dr << 16) | (dg << 8) | db;
+}

@@ -152,13 +152,43 @@ bool generate(const fs::path &targets, const fs::path &cart, const std::vector<f
         fs::remove_all(output / "native");
         fs::create_directories(output / "native");
         // the runtimes keep their places: they include each other by relative paths
-        for (const char *dir : {"neogeo/runtime", "neogeo/host", "megadrive/runtime", "m68k/runtime", "sg1000/runtime",
-                                "common/runtime", "consoles/pc"}) {
+        for (const char *dir : {"neogeo/runtime", "neogeo/host", "neogeo/video", "megadrive/runtime", "m68k/runtime",
+                                "sg1000/runtime", "common/runtime", "common/video", "consoles/pc"}) {
             fs::create_directories(output / dir);
             fs::copy(targets / dir, output / dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
         }
         fs::copy_file(targets / "neogeo/pc/CMakeLists.txt", output / "CMakeLists.txt",
                       fs::copy_options::overwrite_existing);
+        {
+            const std::vector<std::pair<std::string, std::string>> shaders = {
+                {"common/video/shaders/m0_present.vert", "m0_present_vert_spirv"},
+                {"common/video/shaders/m0_present.frag", "m0_present_frag_spirv"},
+                {"neogeo/video/neogeo_lspc.comp", "neogeo_lspc_spirv"}};
+            const std::vector<std::string> vulkan_sources = {
+                "consoles/pc/pc_vulkan.c", "common/video/m0_vk.c", "common/video/m0_vk_swapchain.c",
+                "common/video/m0_vcapture.c", "neogeo/video/neogeo_capture.c"};
+            std::string vulkan_manifest = "needs vulkan glslang\n", vulkan_cmake, vulkan_headers, vulkan_files;
+            for (const auto& [file, var] : shaders) {
+                vulkan_manifest += "spirv " + file + " " + var + " " + var + ".h\n";
+                vulkan_cmake += "    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h\n"
+                                "        COMMAND ${GLSLANG} -V --target-env vulkan1.0 --vn " + var + " -o ${CMAKE_CURRENT_BINARY_DIR}/" + var +
+                                ".h ${CMAKE_CURRENT_SOURCE_DIR}/" + file + "\n"
+                                "        DEPENDS " + file + " VERBATIM)\n";
+                vulkan_headers += " ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h";
+            }
+            vulkan_manifest += "def M0BOY_PC_VULKAN=1 NG_VIDEO_CAPTURE=1\nlib vulkan\nsrc";
+            for (const auto& file : vulkan_sources) {
+                vulkan_manifest += " " + file;
+                vulkan_files += " ${CMAKE_CURRENT_SOURCE_DIR}/" + file;
+            }
+            write_file(output / "m0_vulkan.cmake",
+                  "find_package(Vulkan QUIET)\nfind_program(GLSLANG glslangValidator)\n"
+                  "if(Vulkan_FOUND AND GLSLANG AND TARGET SDL2::SDL2)\n" + vulkan_cmake +
+                  "    target_sources(neogeo_host PRIVATE" + vulkan_files + vulkan_headers + ")\n"
+                  "    target_include_directories(neogeo_host PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/common/video ${CMAKE_CURRENT_SOURCE_DIR}/neogeo/video)\n"
+                  "    target_compile_definitions(neogeo_host PRIVATE M0BOY_PC_VULKAN=1 NG_VIDEO_CAPTURE=1)\n"
+                  "    target_link_libraries(neogeo_host PRIVATE Vulkan::Vulkan)\nendif()\n");
+        }
         ok = write_native(output / "native", rom, map, m_lines, sm1_lines, error);
         if (ok) {
             project::PcProgram host; host.exe = "neogeo_host"; host.includes = {"neogeo/runtime", "m68k/runtime", "megadrive/runtime", "sg1000/runtime", "common/runtime", "consoles/pc"};
@@ -169,6 +199,19 @@ bool generate(const fs::path &targets, const fs::path &cart, const std::vector<f
             host.defines = {"NG_NATIVE=1", "NEOGEO_HOST_SDL=1"};
             host.libs = {"archive", "z", "m"};
             project::write_manifest(output, {host});
+            const std::vector<std::pair<std::string, std::string>> shaders = {
+                {"common/video/shaders/m0_present.vert", "m0_present_vert_spirv"},
+                {"common/video/shaders/m0_present.frag", "m0_present_frag_spirv"},
+                {"neogeo/video/neogeo_lspc.comp", "neogeo_lspc_spirv"}};
+            const std::vector<std::string> vulkan_sources = {
+                "consoles/pc/pc_vulkan.c", "common/video/m0_vk.c", "common/video/m0_vk_swapchain.c",
+                "common/video/m0_vcapture.c", "neogeo/video/neogeo_capture.c"};
+            std::string vm = "needs vulkan glslang\n";
+            for (const auto& [file, var] : shaders)
+                vm += "spirv " + file + " " + var + " " + var + ".h\n";
+            vm += "def M0BOY_PC_VULKAN=1 NG_VIDEO_CAPTURE=1\nlib vulkan\nsrc";
+            for (const auto& file : vulkan_sources) vm += " " + file;
+            std::ofstream(output / "m0boy.build", std::ios::app) << vm << "\nend\n";
         }
     }
     ng_roms_free(&rom);
