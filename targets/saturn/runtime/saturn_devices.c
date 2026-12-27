@@ -320,6 +320,12 @@ static int dma_b_bus_source(uint32_t addr, unsigned width)
            range_contains(addr, width, 0x05f00000, 0x1000);               // CRAM
 }
 
+// The extension RAM cartridge on the A bus: the SCU DMA reads it, but never writes the A bus (ST-210 No. 1).
+static int dma_a_bus_source(uint32_t addr, unsigned width)
+{
+    return range_contains(addr, width, SATURN_CART_RAM_BASE, SATURN_CART_RAM_SIZE);
+}
+
 // SCU DMA bus time, in SH-2 clocks per 16-bit access (the figures of the reference's SCU model; VDP2 access-slot
 // contention is not included).  High work RAM (the C bus) itself is free.
 static unsigned dma_word_cost(uint32_t addr, int write)
@@ -364,7 +370,8 @@ static int dma_burst(Saturn *s, uint32_t src, uint32_t dst, uint32_t count, uint
         const unsigned remaining = count - off;
         const unsigned width = remaining < burst_width ? remaining : burst_width;
         const uint32_t from = (add & 0x100) ? src + off : src + (off & (4u - burst_width));
-        if ((!port && !in_wram(from, width) && !dma_b_bus_source(from, width)) || !dma_destination(dst, width)) return -1;
+        if ((!port && !in_wram(from, width) && !dma_b_bus_source(from, width) && !dma_a_bus_source(from, width)) ||
+            !dma_destination(dst, width)) return -1;
         uint8_t data[4];
         uint32_t seen = from;   // the address the observers see: a disc window address for CD data
         for (unsigned i = 0; i < width; i++) {
