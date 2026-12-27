@@ -32,6 +32,12 @@ ctest --test-dir build --output-on-failure
 
 ## Rules
 
+- **One window for every mode of every platform.** Recompiled, native port, interpreter, software or Vulkan: every PC
+  program opens the same window from the common front end. Display, scaling, filters, fullscreen, pads, save states,
+  snapshot (F5), input record and replay are written once there, never in one console's host. A console only provides
+  its picture, its sound, its state and its pad layout. Today most consoles still create their own window
+  (`SDL_CreateWindow` under `targets/*`): moving them to the common front end is required work, and no new host window
+  is accepted.
 - A precise build (`--meta-precise`) prints the same `run_hash` (and, where
   the harness has them, `image_hash`/`audio_hash`) as `--interp` for the same
   input, from the coverage and without it. Generated firmwares must still fit
