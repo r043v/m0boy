@@ -77,6 +77,7 @@ static void emit_event(NgMachine *m, NgEventKind kind, NgDevice device, NgDomain
 #define emit(m, ...) do { if ((m)->observe) emit_event((m), __VA_ARGS__); } while (0)
 
 int ng_native_off;
+int ng_skip_audio;
 
 NgDomain ng_main_rom(const NgMachine *m, uint32_t a, uint32_t *offset)
 {
@@ -1230,8 +1231,10 @@ static int tick(NgMachine *m)
         memset(s->video_writes, 0, sizeof s->video_writes);
         s->video_write_count = 0;
     }
-    if (!m->audio_lazy && s->cycle >= s->audio.next)
-        ng_ym_sample(s, sample_read, m, m->pcm, m->pcm_user);
+    if (!m->audio_lazy && s->cycle >= s->audio.next) {
+        if (ng_skip_audio) s->audio.next += 216;
+        else ng_ym_sample(s, sample_read, m, m->pcm, m->pcm_user);
+    }
     if (s->cycle >= s->watchdog_at) ng_reset(m);
     if (!m->sound.fault && s->zcycle * 3 < s->cycle) {
         sound_step(m);
@@ -1335,6 +1338,11 @@ static int sound_chain(NgMachine *m, uint64_t end)
  * reads the end flags, and at the end of the frame. */
 static void audio_catch_up(NgMachine *m, uint64_t upto)
 {
+    if (ng_skip_audio) {
+        if (m->state.audio.next <= upto)
+            m->state.audio.next += (upto - m->state.audio.next) / 216u * 216u + 216u;
+        return;
+    }
     while (m->state.audio.next <= upto)
         ng_ym_sample(&m->state, sample_read, m, m->pcm, m->pcm_user);
 }

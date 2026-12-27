@@ -167,5 +167,7 @@ typedef unsigned (*NgSampleRead)(void *user, NgAdpcm *channel, unsigned bank);
 void ng_ym_reset(NgAudioState *audio, uint64_t cycle);
 void ng_ym_write(NgState *s, unsigned bank, unsigned reg, uint8_t value);
 void ng_ym_sample(NgState *s, NgSampleRead read, void *user, NgPcm sink, void *sink_user);
+/* Measurement only: advance the sample clock without synthesizing (host --no-audio). */
+extern int ng_skip_audio;
 
 #endif

@@ -540,7 +540,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         } else if (arg == "--neogeo-port" || arg == "--ng-port") {
             neogeo_port = true;
         } else if (arg == "--port") {
-            gb_port = nes_port = sg_port = pce_port = ngp_port = snes_port = md_port = neogeo_port = true;
+            gb_port = nes_port = sg_port = pce_port = ngp_port = snes_port = md_port = neogeo_port = ws_port = true;
         } else if (arg == "--frame-hz") {
             if (at + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
             nes_frame_hz = std::strtoul(argv[++at], nullptr, 10);

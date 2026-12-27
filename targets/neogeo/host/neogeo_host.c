@@ -602,6 +602,30 @@ static int write_picture(NgMachine *m, const char *path)
     return ok;
 }
 
+typedef struct { FILE *file; uint32_t frames; } NgWavSink;
+static void wav_pcm(void *user, int16_t left, int16_t right)
+{
+    NgWavSink *sink = user;
+    if (sink->file) {
+        const int16_t pair[2] = {left, right};
+        if (fwrite(pair, sizeof pair[0], 2, sink->file) != 2) { /* keep counting */ }
+    }
+    ++sink->frames;
+}
+static void write_wav_header(FILE *f, uint32_t frames)
+{
+    const uint32_t bytes = frames * 4u, riff = bytes + 36u, rate = NG_PCM_RATE;
+    const uint8_t h[44] = {
+        'R','I','F','F', (uint8_t)riff, (uint8_t)(riff >> 8), (uint8_t)(riff >> 16), (uint8_t)(riff >> 24),
+        'W','A','V','E','f','m','t',' ', 16,0,0,0, 1,0, 2,0,
+        (uint8_t)rate, (uint8_t)(rate >> 8), (uint8_t)(rate >> 16), (uint8_t)(rate >> 24),
+        (uint8_t)(rate * 4u), (uint8_t)((rate * 4u) >> 8), (uint8_t)((rate * 4u) >> 16), (uint8_t)((rate * 4u) >> 24),
+        4,0, 16,0, 'd','a','t','a', (uint8_t)bytes, (uint8_t)(bytes >> 8), (uint8_t)(bytes >> 16), (uint8_t)(bytes >> 24)
+    };
+    fseek(f, 0, SEEK_SET);
+    fwrite(h, 1, sizeof h, f);
+}
+
 #ifdef NEOGEO_HOST_SDL
 enum { PCM_FRAME_SAMPLES = NG_FRAME_CYCLES / 216 + 2 };
 
@@ -723,11 +747,11 @@ int main(int argc, char **argv)
 {
     const char *bios_entry = NULL, *picture = NULL, *boot_profile = NULL;
     const char *bios_key = NULL, *freeze_path = NULL, *hle_variant = NULL;
-    const char *check_profile = NULL, *rtc_arg = NULL, *video_arg = NULL;
+    const char *check_profile = NULL, *rtc_arg = NULL, *video_arg = NULL, *wav_arg = NULL;
     uint32_t rtc_epoch = NG_DEFAULT_RTC;
     int check_armed = 0;
     unsigned frames = 0, check_frames = 0, live_frames = 0;
-    int interactive = 0, input_trace = 0, interp = 0;
+    int interactive = 0, input_trace = 0, interp = 0, norender = 0, noaudio = 0;
     if (argc < 2) goto usage;
     const char *bios_path = (argc > 2 && argv[2][0] != '-') ? argv[2] : NULL;
     for (int i = bios_path ? 3 : 2; i < argc; ++i) {
@@ -737,6 +761,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--play")) interactive = 1;
         else if (!strcmp(argv[i], "--input-trace")) input_trace = 1;
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) picture = argv[++i];
+        else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_arg = argv[++i];
+        else if (!strcmp(argv[i], "--no-render")) norender = 1;
+        else if (!strcmp(argv[i], "--no-audio")) noaudio = 1;
         else if (!strcmp(argv[i], "--video") && i + 1 < argc) video_arg = argv[++i];
         else if (!strcmp(argv[i], "--bios-freeze") && i + 1 < argc) freeze_path = argv[++i];
         else if (!strcmp(argv[i], "--check-profile") && i + 1 < argc) check_profile = argv[++i];
@@ -860,6 +887,7 @@ int main(int argc, char **argv)
         return ok ? 0 : 1;
     }
     ng_native_off = interp;
+    if (noaudio) ng_skip_audio = 1;
     NgMachine *m = ng_create(&rom);
     if (!m) { ng_roms_free(&rom); return 1; }
     if (freeze_path) {   /* boot the real BIOS, freeze at the game's first instruction */
@@ -926,7 +954,15 @@ int main(int argc, char **argv)
         want_vulkan = video_arg ? !strcmp(video_arg, "vulkan") : (ev && !strcmp(ev, "vulkan"));
     }
 #endif
-    ng_scanout(m, interactive || picture || want_vulkan);
+    ng_scanout(m, !norender && (interactive || picture || want_vulkan));
+    NgWavSink wav_sink = {NULL, 0};
+    if (wav_arg && !interactive) {
+        wav_sink.file = fopen(wav_arg, "wb+");
+        if (!wav_sink.file) { perror(wav_arg); ng_destroy(m); ng_roms_free(&rom); return 1; }
+        const uint8_t zeros[44] = {0};
+        fwrite(zeros, 1, sizeof zeros, wav_sink.file);
+        ng_pcm(m, wav_pcm, &wav_sink);
+    }
     int ok;
 #ifdef NEOGEO_HOST_SDL
     if (interactive) ok = play(m, &f, frames, input_trace, video_arg);
@@ -967,6 +1003,10 @@ int main(int argc, char **argv)
         ok = f == frames;
     }
     if (!ok && getenv("NG_PC_RING")) pc_ring_dump(&ring);
+    if (wav_sink.file) {
+        write_wav_header(wav_sink.file, wav_sink.frames);
+        if (fclose(wav_sink.file)) ok = 0;
+    }
     NgMainState c;
     ng_main_state(m, &c);
     const z80_t *z = ng_sound_state(m);
@@ -989,6 +1029,7 @@ usage:
                     "  [--bios-key NAME] [--bios-hle[=VARIANT]] [--bios-freeze FILE] [--bios-check FRAMES]\n"
                     "  BIOS is optional with --bios-hle: the boot state is computed in C\n"
                     "  [--check-profile FILE] [--check-blob] [--check-armed] [--live-run FRAMES]\n"
-                    "  [--rtc ISO|SECONDS|system] [--play [--input-trace]] [--frames N] [--ppm FILE] [--interp] [--video sdl|vulkan]\n");
+                    "  [--rtc ISO|SECONDS|system] [--play [--input-trace]] [--frames N] [--ppm FILE] [--wav FILE]\n"
+                    "  [--interp] [--no-render] [--no-audio] [--video sdl|vulkan]\n");
     return 2;
 }
