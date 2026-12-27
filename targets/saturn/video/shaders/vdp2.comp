@@ -1014,7 +1014,7 @@ Sprite fetchSprite(uvec2 p)
 #endif
         s.priority = spritePriorityRegister(0u);
         s.ratio = spriteRatio(0u);
-        s.msb = true;
+        s.msb = true;   // RGB colour data always passes the MSB condition
         return s;
     }
 
@@ -1028,7 +1028,6 @@ Sprite fetchSprite(uvec2 p)
     uint bits = dcBits[type];
     uint data = raw & ((1u << bits) - 1u);
     s.sd = type >= 2u && type < 8u && (raw & 0x8000u) != 0u;
-    s.msb = type < 8u && (raw & 0x8000u) != 0u;
     uint rest = raw & (type < 8u ? 0x7fffu : 255u);
     if (rest == 0u && !s.sd) return s;
     s.opaque = true;
@@ -1037,7 +1036,9 @@ Sprite fetchSprite(uvec2 p)
     uint ratioIndex = ccWidth[type] == 0u ? 0u : (raw >> ccShift[type]) & ((1u << ccWidth[type]) - 1u);
     s.priority = spritePriorityRegister(priorityIndex);
     s.ratio = spriteRatio(ratioIndex);
-    s.rgb = cramColor(data + (((R0E6() >> 4) & 7u) << 8));
+    uint index = data + (((R0E6() >> 4) & 7u) << 8);
+    s.rgb = cramColor(index);
+    s.msb = cramMsb(index);   // the MSB condition looks at the colour data, not at the sprite word
     return s;
 }
 
@@ -1068,7 +1069,7 @@ uint layerRatio(uint layer, Sprite sp)
 bool calcAllowed(uint layer, Sprite sp)
 {
     uint ccctl = R0EC();
-    if (layer == LAYER_BACK) return (ccctl & 0x8000u) != 0u;
+    if (layer == LAYER_BACK) return false;   // no enable bit of its own (bit 15 is BOKEN): never a top image
     if (layer == LAYER_LINE) return (ccctl & 0x20u) != 0u;
     if ((ccctl & (1u << calcBit(layer))) == 0u) return false;
     if (layer != LAYER_SPRITE) return true;

@@ -349,8 +349,8 @@ le GPU n'a pas le dessin entrelacé : avec ou sans cette option, les listes dess
   6,5 / 6,9 / 7,6 ms avant, 8,8 / 6,8 / 6,6 ms avec le filtre. L'écart se perd dans la dispersion.
 - **Test** : `saturn_vdp2_gpu` compose des scènes aléatoires (plans, cases, bitmaps, zooms, tables de lignes, rotation, fenêtres,
   décalages de couleur) avec le tracé logiciel et avec Vulkan : aucun pixel ne diffère. Il a fait corriger le tracé logiciel,
-  qui bornait le zoom à 3,99 et l'ignorait pour les fonds à cases. Le tracé logiciel reste plus simple que Vulkan :
-  ni mosaïque, ni mélange par taux, ni priorité spéciale, ni ombre. `saturn_vdp2_gpu_test N 1 hash` compare deux versions du shader.
+  qui bornait le zoom à 3,99 et l'ignorait pour les fonds à cases. Les effets du VDP2 que le tracé logiciel connaît sont
+  listés dans « Effets d'écran du VDP2 ». `saturn_vdp2_gpu_test N 1 hash` compare deux versions du shader.
 - Reste à faire : les sommets du VDP1 restent sur la grille de la console.
 
 Mesures (NiGHTS, fenêtre cachée de 640 × 480 sans limiteur, Radeon intégrée, observations de l'outil) :
@@ -363,6 +363,18 @@ Mesures (NiGHTS, fenêtre cachée de 640 × 480 sans limiteur, Radeon intégrée
 Sur 4 001 trames : ×4 fixe, 47,7 s avec ou sans la dernière passe, qui n'agit pas ici car l'image dépasse la fenêtre ;
 `auto`, 38,7 s (103 images par seconde), entre ×2 et ×4 dans les scènes de jeu. Prix de la passe en Vulkan logiciel, à ×1 :
 environ 1 ms par trame.
+
+## Effets d'écran du VDP2 (27 décembre 2026)
+
+`saturn_vdp2_effects` compose des scènes construites dont les couleurs attendues viennent du manuel VDP2 (ST-058-R2) ;
+`saturn_vdp2_gpu` vérifie ensuite que le logiciel et Vulkan donnent les mêmes points sur des scènes aléatoires. Le tracé
+logiciel a deux compositeurs compilés à part : le simple, et le général, pris seulement quand un registre demande un effet.
+
+- **Calcul de couleur** (chapitre 12) : par taux (image du dessus ou seconde image, `CCRTMD`) ou par addition, conditions des
+  sprites (`SPCTL`, `CCRS`), fenêtre de calcul, calcul étendu. La condition « bit de poids fort » d'un sprite regarde la
+  donnée couleur (mémoire couleur), pas le mot du sprite (le shader se trompait). L'écran du fond n'a pas de bit
+  d'activation : le bit 15 de `CCCTL` est celui de la gradation.
+- **Absent du tracé logiciel** : la gradation (`BOKEN`).
 
 ## Image large : `SATURN_WIDE` (23 décembre 2026)
 

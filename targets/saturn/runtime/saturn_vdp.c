@@ -1103,6 +1103,7 @@ typedef struct {
     unsigned cp_access;                       // the cycle pattern grants enough CP slots for this background's data
     unsigned prio, caos, transp_off;
     unsigned bm_w, bm_h, bm_addr, bm_pal;
+    unsigned bm_special;                      // DOT_PR / DOT_CC from the bitmap palette number register
 } Bg;
 
 static void bg_setup(const Saturn *s, Bg *b, int n)
@@ -1119,7 +1120,9 @@ static void bg_setup(const Saturn *s, Bg *b, int n)
         const unsigned bmsz = (cha >> (sh + 2)) & 3;
         b->bm_w = bmsz & 2 ? 1024 : 512; b->bm_h = bmsz & 1 ? 512 : 256;
         b->ncolors_mode = n == 0 ? (int)((cha >> 4) & 7) : (int)((cha >> 12) & 3);
-        b->bm_pal = (reg(s, 0x2c) >> (n * 8)) & 7;
+        const unsigned bmp = reg(s, 0x2c) >> (n * 8);
+        b->bm_pal = bmp & 7;
+        b->bm_special = (bmp & 0x20 ? 2u : 0u) | (bmp & 0x10 ? 4u : 0u);   // DOT_PR, DOT_CC
     } else {
         b->big_char = (chb >> ((n - 2) * 4)) & 1;
         b->ncolors_mode = (int)((chb >> ((n - 2) * 4 + 1)) & 1);
@@ -1228,8 +1231,21 @@ static void bg_line(const Saturn *s, const Bg *bg, unsigned y, unsigned *x, unsi
     if (control & 8) *step = (v2l(s, address) >> 8) & 0x7ff;
 }
 
-// Returns 0 for a transparent dot, otherwise 1 and the colour.
-static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32_t *out)
+// What the colour calculation needs to know about a dot, besides its colour: DOT_MSB is the most significant bit of
+// its colour data, DOT_PR and DOT_CC the special priority and colour calculation bits of its character or bitmap,
+// DOT_PALETTE a palette format, and bits 4-6 the dot colour code bits 3-1 compared with the special function code.
+enum { DOT_MSB = 1, DOT_PR = 2, DOT_CC = 4, DOT_PALETTE = 8, DOT_CODE = 16 };
+
+static unsigned cram_msb(const Saturn *s, unsigned idx)
+{
+    const unsigned mode = (reg(s, 0x0e) >> 12) & 3;
+    if (mode >= 2) return s->state.cram[(idx & 0x3ff) << 2] >> 7;
+    return s->state.cram[(idx & (mode ? 0x7ffu : 0x3ffu)) << 1] >> 7;
+}
+
+// Returns 0 for a transparent dot, otherwise 1 and the colour.  `attr` (may be NULL) receives the DOT_* bits.
+static inline __attribute__((always_inline)) int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y,
+                                                          uint32_t *out, unsigned *attr)
 {
     const uint8_t *vr = s->state.vdp2;
     unsigned code = 0, pal = 0;
@@ -1242,17 +1258,24 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
         pal = b->bm_pal << 8;  // BMPNA selects a 256-entry bank even at 4 bpp.
         if (!b->cp_access) {   // no CP slot: the bitmap reads come back as zero
             if (b->ncolors_mode >= 3 && !b->transp_off) return 0;
-            if (b->ncolors_mode >= 3) { *out = b->ncolors_mode == 3 ? rgb555(0) : 0xff000000u; return 1; }
+            if (b->ncolors_mode >= 3) {
+                if (attr) *attr = b->bm_special | DOT_MSB | 7 * DOT_CODE;
+                *out = b->ncolors_mode == 3 ? rgb555(0) : 0xff000000u; return 1;
+            }
         } else switch (b->ncolors_mode) {
         case 0: code = (vr[cell_addr] >> ((x & 1) ? 0 : 4)) & 15; break;
         case 1: code = vr[cell_addr]; break;
         case 2: code = r16(vr, cell_addr) & 0x7ff; break;
-        case 3: { const unsigned w = r16(vr, cell_addr); if (!(w & 0x8000) && !b->transp_off) return 0; *out = rgb555(w); return 1; }
+        case 3: { const unsigned w = r16(vr, cell_addr); if (!(w & 0x8000) && !b->transp_off) return 0; *out = rgb555(w);
+                  if (attr) *attr = b->bm_special | DOT_MSB | 7 * DOT_CODE; return 1; }
         default: { const uint8_t *p = vr + cell_addr; if (!(p[0] & 0x80) && !b->transp_off) return 0;
+                   if (attr) *attr = b->bm_special | DOT_MSB | 7 * DOT_CODE;
                    *out = 0xff000000u | ((uint32_t)p[3] << 16) | ((uint32_t)p[2] << 8) | p[1]; return 1; }
         }
         if (!code && !b->transp_off && b->ncolors_mode < 3) return 0;
-        *out = cram_color(s, ((b->ncolors_mode == 2 ? 0 : pal) + code) + (b->caos << 8));
+        const unsigned index = ((b->ncolors_mode == 2 ? 0 : pal) + code) + (b->caos << 8);
+        *out = cram_color(s, index);
+        if (attr) *attr = b->bm_special | DOT_PALETTE | cram_msb(s, index) | ((code >> 1) & 7) * DOT_CODE;
         return 1;
     }
     const unsigned charpx = b->big_char ? 16 : 8;
@@ -1272,13 +1295,14 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
     // the cell, as before.
     int pn_ok = b->cp_access;
     if (pn_ok && !(b->pattern_banks & (1u << (pn_addr >> 17)))) return 0;
-    unsigned charnum, vflip, hflip;
+    unsigned charnum, vflip, hflip, special = 0;
     if (b->one_word || b->repeat) {
         const unsigned w = b->repeat ? b->repeat_name : pn_ok ? r16(vr, pn_addr) : 0, sup_char = b->supp & 31, sup_pal = (b->supp >> 5) & 7;
         const unsigned base = b->no_flip ? w & 0xfff : w & 0x3ff;
         hflip = b->no_flip ? 0 : (w >> 10) & 1; vflip = b->no_flip ? 0 : (w >> 11) & 1;
         const unsigned upper = sup_char & (b->big_char
             ? (b->no_flip ? 0x10 : 0x1c) : (b->no_flip ? 0x1c : 0x1f));
+        special = (b->supp & 0x200 ? DOT_PR : 0) | (b->supp & 0x100 ? DOT_CC : 0);
         if (b->big_char) charnum = (base << 2) | (sup_char & 3) | (upper << 10);
         else             charnum = base | (upper << 10);
         charnum &= 0x7fff;
@@ -1288,6 +1312,7 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
         vflip = (w0 >> 15) & 1; hflip = (w0 >> 14) & 1;
         pal = b->ncolors_mode == 1 ? (w0 >> 4) & 7 : w0 & 0x7f;
         charnum = w1 & 0x7fff;
+        special = (w0 & 0x2000 ? DOT_PR : 0) | (w0 & 0x1000 ? DOT_CC : 0);
     }
     ix = qx % charpx; iy = qy % charpx;
     if (hflip) ix = charpx - 1 - ix;
@@ -1302,19 +1327,24 @@ static int bg_pixel(const Saturn *s, const Bg *b, unsigned x, unsigned y, uint32
     if (!b->cp_access && b->ncolors_mode >= 3) {
         if (!b->transp_off) return 0;
         *out = b->ncolors_mode == 3 ? rgb555(0) : 0xff000000u;
+        if (attr) *attr = special | DOT_MSB | 7 * DOT_CODE;
         return 1;
     }
     if (b->cp_access) switch (b->ncolors_mode) {
     case 0: code = (vr[(cell_addr + off) & VRAM_MASK] >> ((ix & 1) ? 0 : 4)) & 15; break;
     case 1: code = vr[(cell_addr + off) & VRAM_MASK]; break;
     case 2: code = r16(vr, (cell_addr + off) & VRAM_MASK) & 0x7ff; break;
-    case 3: { const unsigned w = r16(vr, (cell_addr + off) & VRAM_MASK); if (!(w & 0x8000) && !b->transp_off) return 0; *out = rgb555(w); return 1; }
+    case 3: { const unsigned w = r16(vr, (cell_addr + off) & VRAM_MASK); if (!(w & 0x8000) && !b->transp_off) return 0; *out = rgb555(w);
+              if (attr) *attr = special | DOT_MSB | 7 * DOT_CODE; return 1; }
     default: { const uint8_t *p = vr + ((cell_addr + off) & VRAM_MASK); if (!(p[0] & 0x80) && !b->transp_off) return 0;
+               if (attr) *attr = special | DOT_MSB | 7 * DOT_CODE;
                *out = 0xff000000u | ((uint32_t)p[3] << 16) | ((uint32_t)p[2] << 8) | p[1]; return 1; }
     }
     if (!code && !b->transp_off) return 0;
     const unsigned base = b->ncolors_mode == 0 ? pal << 4 : b->ncolors_mode == 1 ? pal << 8 : 0;
-    *out = cram_color(s, base + code + (b->caos << 8));
+    const unsigned index = base + code + (b->caos << 8);
+    *out = cram_color(s, index);
+    if (attr) *attr = special | DOT_PALETTE | cram_msb(s, index) | ((code >> 1) & 7) * DOT_CODE;
     return 1;
 }
 
@@ -1348,6 +1378,7 @@ static void rotation_setup(const Saturn *s, Rotation *r, unsigned sel)
     b->bm_h = ch & 4 ? 512 : 256;
     b->bm_addr = offset * 0x20000;
     b->bm_pal = reg(s, 0x2e) & 7;
+    b->bm_special = (reg(s, 0x2e) & 0x20 ? 2u : 0u) | (reg(s, 0x2e) & 0x10 ? 4u : 0u);
     b->one_word = pnc >> 15;
     b->no_flip = (pnc >> 14) & 1;
     b->supp = pnc & 0x3ff;
@@ -1382,7 +1413,8 @@ static void rotation_setup(const Saturn *s, Rotation *r, unsigned sel)
     }
 }
 
-static int rotation_pixel(const Saturn *s, const Rotation *r, unsigned x, unsigned y, uint32_t *color)
+static inline __attribute__((always_inline)) int rotation_pixel(const Saturn *s, const Rotation *r, unsigned x,
+                                                                unsigned y, uint32_t *color, unsigned *attr)
 {
     unsigned point[2];
     for (unsigned i = 0; i < 2; ++i) {
@@ -1401,7 +1433,7 @@ static int rotation_pixel(const Saturn *s, const Rotation *r, unsigned x, unsign
             b = &repeated;
         }
     }
-    return bg_pixel(s, b, point[0], point[1], color);
+    return bg_pixel(s, b, point[0], point[1], color, attr);
 }
 
 // ---------------------------------------------------------------- composition ------------------------------------
@@ -1464,16 +1496,168 @@ static void insert_screen(Screen stack[3], Screen next)
     }
 }
 
-static uint32_t add_screens(const Screen stack[3], unsigned control, int normal)
+// ---- the dot compositor ----
+// Two copies of it are compiled: the plain one, and the general one for colour calculation (ST-058 chapter 12).
+
+enum { SRC_RBG0 = 1u << 4, SRC_BACK = 1u << 5, SRC_SPRITE = 1u << 6, SRC_LAYERS = 0x7f,
+       SRC_CALC = 1u << 8 };   // this dot takes part in colour calculation
+
+typedef struct {
+    const Saturn *s;
+    const Bg *bg;
+    const Rotation *rot;
+    const unsigned *windows;
+    const uint8_t *vis;
+    const int (*offsets)[3];
+    uint64_t *hit_count, *src_count;
+    unsigned rbg, mode, rot_window, select_window, calc_window, sptype, sp_rgb_mode, sp_caos;
+    unsigned width, xs, ys, ccctl, offset_enable, offset_select;
+    int sprite8, extended, layer_dbg;
+} Frame;
+
+typedef struct {
+    unsigned y;
+    WindowSpan win0, win1;
+    unsigned x[4], base_y[4], step[4];
+    uint32_t back;
+    unsigned cell_y[4][SATURN_VDP_MAX_W / 8 + 2];
+} Line;
+
+// Colour calculation ratio of a scroll screen or of the back screen: the register value n stands for
+// (31-n)/32 of the top image and (n+1)/32 of the second one; returns the former, out of 32.
+static unsigned screen_ratio(const Saturn *s, unsigned source)
 {
-    const int extended = normal && (control & 0x400) && (control & stack[1].source);
+    const unsigned n = source == SRC_BACK ? reg(s, 0x10e) >> 8
+                     : source == SRC_RBG0 ? reg(s, 0x10c)
+                     : reg(s, 0x108 + (__builtin_ctz(source) / 2) * 2) >> ((__builtin_ctz(source) & 1) * 8);
+    return 31u - (n & 31u);
+}
+
+static uint32_t average(uint32_t a, uint32_t b)
+{
+    return ((a & 0xfefefe) >> 1) + ((b & 0xfefefe) >> 1) + (a & b & 0x010101) + 0xff000000u;
+}
+
+// The top image of the dot with what colour calculation makes of it (12.1).
+static uint32_t calculate(const Frame *f, const Screen stack[3], unsigned sprite_ratio)
+{
+    const unsigned ccctl = f->ccctl, top = stack[0].source & SRC_LAYERS, second = stack[1].source & SRC_LAYERS;
+    uint32_t under = stack[1].color;
+    if (f->extended) {   // the second image is itself mixed with the third
+        const int mixed = second == SRC_SPRITE ? (stack[1].source & SRC_CALC) != 0 : (ccctl & second & 0x1f) != 0;
+        if (mixed) under = average(under, stack[2].color);
+    }
     uint32_t color = 0xff000000u;
+    if (ccctl & 0x100) {   // add as is
+        for (unsigned shift = 0; shift < 24; shift += 8)
+            color |= clamp_channel((int)((under >> shift) & 255) + (int)((stack[0].color >> shift) & 255)) << shift;
+        return color;
+    }
+    const unsigned side = ccctl & 0x200 ? second : top;
+    const int ratio = (int)(side == SRC_SPRITE ? sprite_ratio : screen_ratio(f->s, side));
     for (unsigned shift = 0; shift < 24; shift += 8) {
-        unsigned under = (stack[1].color >> shift) & 255;
-        if (extended) under = (under + ((stack[2].color >> shift) & 255)) / 2;
-        color |= clamp_channel(under + ((stack[0].color >> shift) & 255)) << shift;
+        const int a = (int)((stack[0].color >> shift) & 255), b = (int)((under >> shift) & 255);
+        color |= (uint32_t)(b + (((a - b) * ratio) >> 5)) << shift;
     }
     return color;
+}
+
+static inline __attribute__((always_inline)) void compose_line(const Frame *f, const Line *l, uint32_t *out, const int general)
+{
+    const Saturn *s = f->s;
+    const Bg *bg = f->bg;
+    const Rotation *rot = f->rot;
+    const unsigned y = l->y, xs = f->xs, ys = f->ys, sptype = f->sptype, sp_rgb_mode = f->sp_rgb_mode, ccctl = f->ccctl;
+    const uint8_t *vis = f->vis;
+    const Screen back_screen = {l->back, 0, SRC_BACK};
+    for (unsigned x = 0; x < f->width; x++) {
+        const unsigned fo = ((y / ys) * 512u + x / xs) * 2u;
+        unsigned px;
+        if (f->sprite8) {   // the upper byte reads as ones, except where the sprite types take 8 bits
+            const unsigned dot = vis[(y / ys) * 1024u + (x & 1023u)];
+            px = !dot || sptype >= 8 ? dot : 0xff00u | dot;
+        } else
+            px = ((unsigned)vis[fo] << 8) | vis[fo + 1];
+        const unsigned inside = (x >= l->win0.left && x <= l->win0.right) |
+            ((x >= l->win1.left && x <= l->win1.right) << 2) |
+            ((!sp_rgb_mode && sptype >= 2 && sptype < 8 && (px & 0x8000)) << 4);
+        Screen stack[3] = {back_screen, back_screen, back_screen};
+        unsigned sprite_ratio = 0;
+        for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
+            if (!bg[n].on || !bg[n].prio || window_cut(f->windows[n], inside)) continue;
+            uint32_t c;
+            const unsigned bx = (l->x[n] + x * l->step[n]) >> 8;
+            // Cell boundaries follow the scrolled X (Mednafen uses the layer's cell index, the
+            // shader derives it from the 8.8 X), so a horizontal scroll that is not a multiple
+            // of 8 dots moves which VCS entry applies.
+            const unsigned cell = ((l->x[n] + x * l->step[n]) >> 11) - (l->x[n] >> 11);
+            const unsigned by = bg[n].vcs ? l->cell_y[n][cell] : l->base_y[n] >> 8;
+            unsigned attr;
+            if (bg_pixel(s, &bg[n], bx, by, &c, general ? &attr : NULL)) {
+                if (f->layer_dbg) f->hit_count[n]++;
+                unsigned source = 1u << n;
+                if (general && (ccctl & (1u << n))) source |= SRC_CALC;
+                insert_screen(stack, (Screen){c, bg[n].prio, source});
+            }
+        }
+        if (f->rbg && !window_cut(f->rot_window, inside)) {
+            const unsigned sel = f->mode == 1 || (f->mode == 3 && window_cut(f->select_window & ~0x20u, inside));
+            const unsigned priority = rot[sel].bg.prio;
+            uint32_t c;
+            unsigned attr;
+            if (priority && rotation_pixel(s, &rot[sel], x / xs, y, &c, general ? &attr : NULL)) {
+                if (f->layer_dbg) f->hit_count[4]++;
+                unsigned source = SRC_RBG0;
+                if (general && (ccctl & SRC_RBG0)) source |= SRC_CALC;
+                insert_screen(stack, (Screen){c, priority, source});
+            }
+        }
+        if (px && !window_cut(f->windows[4], inside)) {                 // sprite: wins ties against every background
+            unsigned prio = 0, data = px, ratio_index = 0, msb = 1;
+            uint32_t c = 0;
+            int opaque = 1;
+            if (sp_rgb_mode && (px & 0x8000)) {
+                c = rgb555(px); prio = reg(s, 0xf0) & 7;
+            } else {
+                // per sprite type: colour data width, then the priority and colour calculation ratio bits (9.1)
+                static const uint8_t data_bits[16] = {11, 11, 11, 11, 10, 11, 10, 9, 7, 6, 6, 6, 8, 8, 8, 8};
+                static const uint8_t pr_shift[16] = {14, 13, 14, 13, 13, 12, 12, 12, 7, 7, 6, 0, 7, 7, 6, 0};
+                static const uint8_t pr_mask[16] = {3, 7, 1, 3, 3, 7, 7, 7, 1, 1, 3, 0, 1, 1, 3, 0};
+                static const uint8_t cc_shift[16] = {11, 11, 11, 11, 10, 11, 10, 9, 0, 6, 0, 6, 0, 6, 0, 6};
+                static const uint8_t cc_mask[16] = {7, 3, 7, 3, 7, 1, 3, 7, 0, 1, 0, 3, 0, 1, 0, 3};
+                const unsigned raw = sptype >= 8 ? px & 0xff : px;
+                const unsigned pi = (raw >> pr_shift[sptype]) & pr_mask[sptype];
+                data = raw & ((1u << data_bits[sptype]) - 1u);
+                if (!data) opaque = 0;
+                prio = (reg(s, 0xf0 + (pi >> 1) * 2) >> ((pi & 1) * 8)) & 7;
+                c = cram_color(s, data + (f->sp_caos << 8));
+                if (general) {
+                    ratio_index = (raw >> cc_shift[sptype]) & cc_mask[sptype];
+                    msb = cram_msb(s, data + (f->sp_caos << 8));   // of the colour data, not of the sprite word
+                }
+            }
+            if (opaque && prio) {
+                unsigned source = SRC_SPRITE;
+                if (general) {
+                    // 9.2: calculation by the priority number against the condition number, or by the colour data MSB
+                    if (ccctl & 0x40) {
+                        const unsigned spctl = reg(s, 0xe0), limit = (spctl >> 8) & 7, how = (spctl >> 12) & 3;
+                        if (how == 0 ? prio <= limit : how == 1 ? prio == limit : how == 2 ? prio >= limit : msb) source |= SRC_CALC;
+                    }
+                    sprite_ratio = 31u - ((reg(s, 0x100 + (ratio_index >> 1) * 2) >> ((ratio_index & 1) * 8)) & 31u);
+                }
+                insert_screen(stack, (Screen){c, prio, source});
+            }
+        }
+        const unsigned source = stack[0].source & SRC_LAYERS;
+        if (f->layer_dbg) { for (unsigned b = 0; b < 7; ++b) if (source == (1u << b)) f->src_count[b]++; }
+        uint32_t col = stack[0].color;
+        if (general && (stack[0].source & SRC_CALC) && !window_cut(f->calc_window, inside))
+            col = calculate(f, stack, sprite_ratio);
+        if (f->offset_enable & source)
+            col = apply_color_offset(col, f->offsets[(f->offset_select & source) != 0]);
+        out[x] = col;
+    }
 }
 
 static uint8_t view_new[1u << 16];
@@ -1571,88 +1755,29 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
     const unsigned windows[] = {reg(s, 0xd0) & 255, reg(s, 0xd0) >> 8,
                                 reg(s, 0xd2) & 255, reg(s, 0xd2) >> 8, reg(s, 0xd4) >> 8};
     const int sprite8 = (s->state.vdp1_regs[1] & 3u) == 1u;   // one byte a dot, a dot of the picture each in hi-res
-    unsigned cell_y[4][SATURN_VDP_MAX_W / 8 + 2];
+    // The general compositor is only worth its cost when a register asks for it.
+    const int general = (ccctl & 0x7f) != 0;
+    const Frame frame = {
+        .s = s, .bg = bg, .rot = rot, .rbg = rbg, .mode = mode, .rot_window = rot_window, .select_window = select_window,
+        .windows = windows, .calc_window = calc_window, .vis = vis, .sprite8 = sprite8, .sptype = sptype,
+        .sp_rgb_mode = sp_rgb_mode, .sp_caos = sp_caos, .width = width, .xs = xs, .ys = ys, .ccctl = ccctl,
+        .extended = !(tvmd & 6) && (ccctl & 0x400), .offset_enable = offset_enable, .offset_select = offset_select,
+        .offsets = offsets, .layer_dbg = layer_dbg, .hit_count = hit_count, .src_count = src_count,
+    };
+    Line line;
     for (unsigned y = 0; y < height; y++) {
-        const WindowSpan win0 = window_span(s, 0, y, xs, ys), win1 = window_span(s, 1, y, xs, ys);
-        unsigned line_x[4], line_y[4], line_step[4];
+        line.win0 = window_span(s, 0, y, xs, ys);
+        line.win1 = window_span(s, 1, y, xs, ys);
         for (unsigned n = 0; n < 4; ++n) {
-            bg_line(s, &bg[n], y, &line_x[n], &line_y[n], &line_step[n]);
+            bg_line(s, &bg[n], y, &line.x[n], &line.base_y[n], &line.step[n]);
             if (bg[n].vcs)
                 for (unsigned c = 0; c < SATURN_VDP_MAX_W / 8 + 2; ++c)
-                    cell_y[n][c] = (line_y[n] + vcs_offset(s, &bg[n], c)) >> 8;
+                    line.cell_y[n][c] = (line.base_y[n] + vcs_offset(s, &bg[n], c)) >> 8;
         }
-        uint32_t back_col = rgb555(v2w(s, (back & 0x8000) ? back_addr + y * 2 : back_addr));
-        for (unsigned x = 0; x < width; x++) {
-            const unsigned fo = ((y / ys) * 512u + x / xs) * 2u;
-            unsigned px;
-            if (sprite8) {   // the upper byte reads as ones, except where the sprite types take 8 bits
-                const unsigned dot = vis[(y / ys) * 1024u + (x & 1023u)];
-                px = !dot || sptype >= 8 ? dot : 0xff00u | dot;
-            } else
-                px = ((unsigned)vis[fo] << 8) | vis[fo + 1];
-            const unsigned inside = (x >= win0.left && x <= win0.right) |
-                ((x >= win1.left && x <= win1.right) << 2) |
-                ((!sp_rgb_mode && sptype >= 2 && sptype < 8 && (px & 0x8000)) << 4);
-            const Screen back_screen = {back_col, 0, 1u << 5};
-            Screen stack[3] = {back_screen, back_screen, back_screen};
-            for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
-                if (!bg[n].on || !bg[n].prio || window_cut(windows[n], inside)) continue;
-                uint32_t c;
-                const unsigned bx = (line_x[n] + x * line_step[n]) >> 8;
-                // Cell boundaries follow the scrolled X (Mednafen uses the layer's cell index, the
-                // shader derives it from the 8.8 X), so a horizontal scroll that is not a multiple
-                // of 8 dots moves which VCS entry applies.
-                const unsigned cell = ((line_x[n] + x * line_step[n]) >> 11) - (line_x[n] >> 11);
-                const unsigned by = bg[n].vcs ? cell_y[n][cell] : line_y[n] >> 8;
-                if (bg_pixel(s, &bg[n], bx, by, &c)) {
-                    if (layer_dbg) hit_count[n]++;
-                    insert_screen(stack, (Screen){c, bg[n].prio, 1u << n});
-                }
-            }
-            if (rbg && !window_cut(rot_window, inside)) {
-                const unsigned sel = mode == 1 || (mode == 3 && window_cut(select_window & ~0x20u, inside));
-                const unsigned priority = rot[sel].bg.prio;
-                uint32_t c;
-                if (priority && rotation_pixel(s, &rot[sel], x / xs, y, &c)) {
-                    if (layer_dbg) hit_count[4]++;
-                    insert_screen(stack, (Screen){c, priority, 1u << 4});
-                }
-            }
-            if (px && !window_cut(windows[4], inside)) {                 // sprite: wins ties against every background
-                unsigned prio = 0, data = px;
-                uint32_t c = 0;
-                int opaque = 1;
-                if (sp_rgb_mode && (px & 0x8000)) {
-                    c = rgb555(px); prio = reg(s, 0xf0) & 7;
-                } else {
-                    unsigned pi = 0, mask = 0x7ff;
-                    switch (sptype) {
-                    case 0: pi = px >> 14; mask = 0x7ff; break;
-                    case 1: pi = px >> 13; mask = 0x7ff; break;
-                    case 2: pi = (px >> 14) & 1; mask = 0x7ff; break;
-                    case 3: pi = (px >> 13) & 3; mask = 0x7ff; break;
-                    case 4: pi = (px >> 13) & 3; mask = 0x3ff; break;
-                    case 5: pi = (px >> 12) & 7; mask = 0x7ff; break;
-                    case 6: pi = (px >> 12) & 7; mask = 0x3ff; break;
-                    case 7: pi = (px >> 12) & 7; mask = 0x1ff; break;
-                    default: pi = 0; mask = 0xff; break;
-                    }
-                    data = px & mask;
-                    if (!data) opaque = 0;
-                    prio = (reg(s, 0xf0 + (pi >> 1) * 2) >> ((pi & 1) * 8)) & 7;
-                    c = cram_color(s, data + (sp_caos << 8));
-                }
-                if (opaque && prio) insert_screen(stack, (Screen){c, prio, 1u << 6});
-            }
-            const unsigned source = stack[0].source;
-            if (layer_dbg) { for (unsigned b = 0; b < 7; ++b) if (source == (1u << b)) src_count[b]++; }
-            uint32_t col = stack[0].color;
-            if ((ccctl & 0x100) && (ccctl & source & 0x1f) && !window_cut(calc_window, inside))
-                col = add_screens(stack, ccctl, !(tvmd & 6));
-            if (offset_enable & source)
-                col = apply_color_offset(col, offsets[(offset_select & source) != 0]);
-            argb[y * width + x] = col;
-        }
+        line.back = rgb555(v2w(s, (back & 0x8000) ? back_addr + y * 2 : back_addr));
+        line.y = y;
+        if (general) compose_line(&frame, &line, argb + y * width, 1);
+        else         compose_line(&frame, &line, argb + y * width, 0);
     }
     if (layer_dbg)
         fprintf(stderr, "  hits nbg=%llu,%llu,%llu,%llu rbg=%llu src back=%llu n0=%llu n1=%llu n2=%llu n3=%llu rbg=%llu spr=%llu\n",

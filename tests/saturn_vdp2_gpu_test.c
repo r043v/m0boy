@@ -70,16 +70,28 @@ static void scene(void)
     if (!rnd(3)) for (unsigned at = 0x110; at < 0x120; at += 2) reg(at, rnd(512));
 }
 
+static unsigned regs_at(unsigned at) { return (unsigned)machine.state.vdp2_regs[at] << 8 | machine.state.vdp2_regs[at + 1]; }
+
 /* Only what the software renderer knows. */
 static void simplify(void)
 {
-    reg(0x22, 0); reg(0xe2, 0); reg(0xe8, 0); reg(0xea, 0); reg(0xec, 0); reg(0xee, 0);
-    reg(0xe0, 0x10);                                      /* type 0, the priority in bits 15-14 */
-    for (unsigned b = 0; b < 2; b++)                      /* no dot without colour data but with a priority, no shadow code */
+    reg(0x22, 0); reg(0xe2, 0); reg(0xe8, 0); reg(0xea, 0); reg(0xee, 0);
+    reg(0xec, regs_at(0xec) & 0x077f);                    /* no gradation */
+    /* no dot without colour data but with a priority, no shadow code; MSB shadow and sprite window left out */
+    const unsigned spctl = regs_at(0xe0) & ~0x10u;
+    reg(0xe0, spctl);
+    static const uint8_t bits[16] = { 11, 11, 11, 11, 10, 11, 10, 9, 7, 6, 6, 6, 8, 8, 8, 8 };
+    const unsigned type = spctl & 15u, mask = (1u << bits[type]) - 1u;
+    for (unsigned b = 0; b < 2; b++)
         for (unsigned at = 0; at < sizeof machine.state.framebuffer[b]; at += 2) {
             uint8_t *dot = machine.state.framebuffer[b] + at;
-            const unsigned data = (dot[0] & 7u) << 8 | dot[1];
-            if (!data || data == 0x7fe) dot[0] = dot[1] = 0;
+            const unsigned word = (unsigned)dot[0] << 8 | dot[1];
+            if ((spctl & 0x20u) && (word & 0x8000u)) {    /* RGB */
+                if (type >= 8 && !(word & 255u)) dot[0] = dot[1] = 0;
+                continue;
+            }
+            const unsigned data = word & mask;
+            if (!data || data == mask - 1u || (type >= 2 && type < 8 && (word & 0x8000u))) dot[0] = dot[1] = 0;
         }
 }
 
