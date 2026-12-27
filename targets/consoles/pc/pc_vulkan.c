@@ -37,7 +37,7 @@ int pc_vulkan_open(PcFrontend *pc, const char *title, int width, int height)
         config.extension_count = count;
         config.surface = surface;
         config.size = drawable;
-        config.pace = M0_VK_PRESENT_VSYNC;
+        config.pace = M0_VK_PRESENT_UNPACED;    /* as SDL's renderer here: the program paces itself */
     } else if (!(pc->window = pc_window_open(title, width, height, 0))) goto unavailable;
     pc->vk = m0_vk_open(&config);
     if (!pc->vk) goto unavailable;
