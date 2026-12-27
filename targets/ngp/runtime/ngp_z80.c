@@ -10,6 +10,7 @@
 #include "ngp.h"
 #include "z80.h"
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 static M0_TL z80_t z80_cpu;   /* one per machine instance, like `machine` */
@@ -45,6 +46,58 @@ static inline void z80_save(z80_t *z, uint16_t addr, uint8_t v) {
 #define Z80_FAST_FETCH(a) z80_load(c, (a))
 #include "z80_ops.h"
 #include "z80_fast.h"
+
+#ifdef NGP_Z80_NATIVE
+void z80_ram_run(z80_t *cpu, uint8_t *ram, uint64_t stop);
+#endif
+
+int ngp_z80_native_off;
+
+/* The sound Z80's executed instructions, for a project profile: the same
+ * "z80 ADDR BYTES" records the Mega Drive host writes. */
+enum { NGP_Z80_SEEN = 8192 };
+typedef struct { uint16_t pc; uint8_t length, bytes[4]; } NgpZ80Seen;
+static M0_TL NgpZ80Seen ngp_z80_seen[NGP_Z80_SEEN];
+static M0_TL int ngp_z80_profile_on;
+
+void ngp_z80_profile_enable(int on) {
+    ngp_z80_profile_on = on;
+    if (on) memset(ngp_z80_seen, 0, sizeof ngp_z80_seen);
+}
+
+static void ngp_z80_profile_note(void) {
+    const uint16_t pc = z80_cpu.pc;
+    if (pc > 0x0FFFu) return;
+    z80_decoded_t d;
+    if (!z80_decode(&z80_cpu, &d) || d.length > 4 || pc + d.length > 0x1000u) return;
+    uint32_t h = pc;
+    for (unsigned k = 0; k < d.length; k++)
+        h = (h ^ machine.ram[0x3000 + pc + k]) * 0x01000193u;
+    for (unsigned probe = 0; probe < 64; probe++) {
+        NgpZ80Seen *e = &ngp_z80_seen[(h + probe) % NGP_Z80_SEEN];
+        if (!e->length) {
+            e->pc = pc;
+            e->length = (uint8_t)d.length;
+            memcpy(e->bytes, machine.ram + 0x3000 + pc, d.length);
+            return;
+        }
+        if (e->pc == pc && e->length == d.length &&
+            !memcmp(e->bytes, machine.ram + 0x3000 + pc, d.length)) return;
+    }
+}
+
+int ngp_z80_profile_save(const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return 0;
+    for (unsigned i = 0; i < NGP_Z80_SEEN; i++) {
+        const NgpZ80Seen *e = &ngp_z80_seen[i];
+        if (!e->length) continue;
+        if (fprintf(f, "z80 %04x ", (unsigned)e->pc) < 0) { fclose(f); return 0; }
+        for (unsigned k = 0; k < e->length; k++) fprintf(f, "%02x", e->bytes[k]);
+        fputc('\n', f);
+    }
+    return fclose(f) == 0;
+}
 
 static uint8_t ngp_z80_in(void *u, uint16_t port) {
     (void)u; (void)port;
@@ -85,6 +138,24 @@ void ngp_z80_nmi(void) { z80_cpu.nmi = 1; }
 static __attribute__((noinline)) void z80_catch_up(void) {
     while (machine.z80_runtime > 0) {
         if (!machine.z80_enabled) { machine.z80_runtime = 0; return; }
+#ifdef NGP_Z80_NATIVE
+        /* Translated shared-RAM code up to the next point the main CPU owes
+         * it: the region runtime stops before the instruction after the
+         * budget, like the interpreter loop. */
+        if (!ngp_z80_native_off && !ngp_z80_profile_on &&
+            !(z80_cpu.nmi | z80_cpu.halted | z80_cpu.fault | z80_cpu.ei_delay) &&
+            !(z80_cpu.irq && z80_cpu.iff1)) {
+            const uint64_t before = z80_cpu.cycles;
+            const uint64_t stop = before + (uint64_t)((machine.z80_runtime + 1) / 2);
+            z80_ram_run(&z80_cpu, machine.ram + 0x3000, stop);
+            const unsigned spent = (unsigned)(z80_cpu.cycles - before);
+            if (spent) { machine.z80_runtime -= (int32_t)(spent << 1); continue; }
+        }
+#endif
+        if (ngp_z80_profile_on &&
+            !(z80_cpu.nmi | z80_cpu.halted | z80_cpu.fault |
+              (z80_cpu.irq && z80_cpu.iff1 && !z80_cpu.ei_delay)))
+            ngp_z80_profile_note();
         const unsigned t = z80_step_fast(&z80_cpu);
         if (!t) { z80_cpu.fault = 1; machine.z80_runtime = 0; return; }
         machine.z80_runtime -= (int32_t)(t << 1);

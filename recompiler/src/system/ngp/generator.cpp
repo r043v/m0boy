@@ -8,7 +8,10 @@
 #include "m0boy/rom_external.h"
 #include "m0boy/ngp_generator.h"
 #include "m0boy/ngp_emitter.h"
+#include "m0boy/cpu/z80/ram_code.h"
+#include <algorithm>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -114,6 +117,9 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
         copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80.h", src / "z80.h");
         copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80_ops.h", src / "z80_ops.h");
         copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80_fast.h", src / "z80_fast.h");
+        for (const char* name : { "z80_ram.h", "z80_region.h", "m0_idle.h" })
+            copy_template(o.meta_templates.parent_path() / "common" / "runtime" / name, src / name);
+        copy_template(tpl / "runtime" / "ngp_z80_ram.h", src / "ngp_z80_ram.h");
         /* the input scripts' reader (the harness's --input, the window's
          * --input / --record-input) */
         copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / "pc_input.h", src / "pc_input.h");
@@ -131,13 +137,15 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
          * everything else, so the hash holds whatever the walk missed */
         /* only what the deepeel coverage holds is translated; without one
          * the project runs the interpreter */
-        const bool native = !o.interpret && !o.coverage.empty();
-        std::string native_define;
-        if (native) {
+        const bool transcribe = !o.interpret && !o.coverage.empty();
+        std::string native_define, z80_define;
+        if (transcribe) {
             m0boy::ngp::EmitOptions emit;
             /* a translated instruction is ~60 bytes of host code */
             emit.max_instructions = o.code_budget_bytes ? o.code_budget_bytes / 60 : 0;
             emit.heads.resize(rom_bytes);
+            std::vector<z80tr::RamInstruction> sound;
+            std::set<std::string> sound_seen;
             for (const auto& path : o.coverage) {
                 std::ifstream in(path);
                 if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
@@ -146,6 +154,30 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                         emit.heads[l.at()] |= EmitOptions::head |
                             ((l.flags & m0boy::deepeel::kEntered) ? EmitOptions::entered : 0);
                 });
+                /* the sound Z80's records: "z80 ADDR BYTES" (the Mega Drive
+                 * profile's dialect), from the host's --coverage */
+                in.clear();
+                in.seekg(0);
+                std::string line;
+                while (std::getline(in, line)) {
+                    if (line.rfind("z80 ", 0) != 0) continue;
+                    std::istringstream fields(line.substr(4));
+                    std::string address, hex, token;
+                    if (!(fields >> address >> hex)) continue;
+                    while (fields >> token) hex += token;
+                    if (hex.empty() || (hex.size() & 1u)) continue;
+                    unsigned long pc = 0;
+                    try { pc = std::stoul(address, nullptr, 16); } catch (...) { continue; }
+                    if (pc > 0x0FFFu || (!sound_seen.insert(address + ":" + hex).second)) continue;
+                    std::vector<uint8_t> bytes;
+                    bool bad = false;
+                    for (size_t k = 0; k + 1 < hex.size(); k += 2) {
+                        try { bytes.push_back(static_cast<uint8_t>(std::stoul(hex.substr(k, 2), nullptr, 16))); }
+                        catch (...) { bad = true; break; }
+                    }
+                    if (bad || bytes.empty() || bytes.size() > 16 || pc + bytes.size() > 0x1000u) continue;
+                    sound.push_back({static_cast<uint16_t>(pc), std::move(bytes)});
+                }
             }
             EmitStats es;
             const std::vector<uint8_t> image(reinterpret_cast<const uint8_t*>(data.data()),
@@ -159,7 +191,22 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             stats.covered = es.reached;
             stats.regions = es.regions;
             stats.entries = es.entries;
+            if (!sound.empty()) {
+                z80tr::EmitStats zs;
+                const std::string zcode = z80tr::emit_ram_code(sound, 0x1000, "ngp_z80_ram.h", zs);
+                if (zs.compiled) {
+                    write(src / "ngp_z80_gen.c", zcode);
+                    z80_define = " NGP_Z80_NATIVE";
+                    sources += " ${SRC}/ngp_z80_gen.c";
+                }
+                stats.z80_compiled = zs.compiled;
+                stats.z80_regions = zs.regions;
+            }
         }
+        const std::string defines = native_define + z80_define;
+        const std::string translated_desc = native_define.empty() && z80_define.empty() ? " (interpreted)"
+            : " (TLCS-900H translated code" + std::string(z80_define.empty() ? "" : ", sound Z80 translated code") +
+              " + interpreter)";
 
         if (pc_window) {
             /* the SDL2 window: the shell next to src/, the cartridge embedded */
@@ -178,9 +225,10 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/ngp_gfx.c ${CMAKE_CURRENT_SOURCE_DIR}/src/ngp_psg.c "
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/ngp_z80.c ${CMAKE_CURRENT_SOURCE_DIR}/src/ngp_bios.c "
                   "${CMAKE_CURRENT_SOURCE_DIR}/src/z80.c ${CMAKE_CURRENT_SOURCE_DIR}/src/ngp_cart.c" +
-                  (native_define.empty() ? std::string() : " ${CMAKE_CURRENT_SOURCE_DIR}/src/ngp_gen.c") + ")\n"
+                  (native_define.empty() ? std::string() : " ${CMAKE_CURRENT_SOURCE_DIR}/src/ngp_gen.c") +
+                  (z80_define.empty() ? std::string() : " ${CMAKE_CURRENT_SOURCE_DIR}/src/ngp_z80_gen.c") + ")\n"
                   "target_include_directories(" + o.name + "_pc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)\n"
-                  "target_compile_definitions(" + o.name + "_pc PRIVATE NGP_EMBEDDED" + (ext_rom ? " M0_ROM_EXTERNAL=1" : "") + native_define + ")\n"
+                  "target_compile_definitions(" + o.name + "_pc PRIVATE NGP_EMBEDDED" + (ext_rom ? " M0_ROM_EXTERNAL=1" : "") + defines + ")\n"
                   "target_compile_options(" + o.name + "_pc PRIVATE -O2 -w -ffunction-sections -fdata-sections)\n"
                   "target_link_options(" + o.name + "_pc PRIVATE -Wl,--gc-sections -s)\n"
                   "target_link_libraries(" + o.name + "_pc PRIVATE PkgConfig::SDL2 m)\n");
@@ -189,9 +237,10 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                 prog.sources = {"src/ngp_pc.c", "src/pc_frontend.c", "src/ngp.c", "src/ngp_cpu.c", "src/ngp_gfx.c", "src/ngp_psg.c",
                                 "src/ngp_z80.c", "src/ngp_bios.c", "src/z80.c", "src/ngp_cart.c"};
                 if (!native_define.empty()) prog.sources.push_back("src/ngp_gen.c");
+                if (!z80_define.empty()) prog.sources.push_back("src/ngp_z80_gen.c");
                 prog.defines = {"NGP_EMBEDDED"};
                 if (ext_rom) prog.defines.push_back("M0_ROM_EXTERNAL=1");
-                { std::istringstream nd(native_define); for (std::string w; nd >> w;) prog.defines.push_back(w.rfind("-D", 0) == 0 ? w.substr(2) : w); }
+                { std::istringstream nd(defines); for (std::string w; nd >> w;) prog.defines.push_back(w.rfind("-D", 0) == 0 ? w.substr(2) : w); }
                 prog.flags = {"-w", "-ffunction-sections", "-fdata-sections"}; prog.olevel = "2";
                 prog.ldflags = {"-Wl,--gc-sections"}; prog.strip = true;
                 project::write_manifest(o.output, {prog});
@@ -200,7 +249,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             write(o.output / "README.md",
                   "# Neo Geo Pocket project: " + o.name + "\n\n"
                   "The cartridge on the TLCS-900H/K2GE runtime"
-                  + (native_define.empty() ? " (interpreted)" : " (TLCS-900H translated code + interpreter)")
+                  + translated_desc
                   + "; SDL2 supplies\nthe window, the keyboard and the sound.\n\n"
                   "Build: cmake -G Ninja -S . -B build && ninja -C build\n"
                   "Run: build/" + o.name + "_pc (arrows, X = A, Z = B, Enter = Option, Esc quits; "
@@ -225,14 +274,14 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                   "set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/../src)\n"
                   "add_executable(" + o.name + "_host ngp_host.c " + sources + ")\n"
                   "target_include_directories(" + o.name + "_host PRIVATE ${SRC})\n"
-                  "target_compile_definitions(" + o.name + "_host PRIVATE " + (ext_rom ? "M0_ROM_EXTERNAL" : "NGP_EMBEDDED") + native_define + ")\n"
+                  "target_compile_definitions(" + o.name + "_host PRIVATE " + (ext_rom ? "M0_ROM_EXTERNAL" : "NGP_EMBEDDED") + defines + ")\n"
                   "target_compile_options(" + o.name + "_host PRIVATE -w)\n"
                   "target_link_libraries(" + o.name + "_host PRIVATE m)\n");
             write(marker, target_name + "\n");
             write(o.output / "README.md",
                   "# Neo Geo Pocket project: " + o.name + "\n\n"
                   "The cartridge on the TLCS-900H/K2GE runtime"
-                  + (native_define.empty() ? " (interpreted)" : " (TLCS-900H translated code + interpreter)") + ".\n\n"
+                  + translated_desc + ".\n\n"
                   "Host: cmake -G Ninja -S host -B host/build && ninja -C host/build\n"
                   "Run: host/build/" + o.name + "_host --frames 300 [--ppm shot.ppm] [--wav out.wav] "
                   "[--input script.txt] [--save-state f] [--load-state f] [--gfx-dump]\n");

@@ -1457,7 +1457,8 @@ static int m0recomp_run(int argc, char* argv[]) {
                         : stats.entries ? "TLCS-900H regions from the coverage + interpreter for the rest"
                                         : "interpreter (no coverage to translate)") << "\n"
                   << "  instructions:       " << stats.compiled << " translated\n"
-                  << "  regions:            " << stats.regions << " (" << stats.entries << " entries)\n";
+                  << "  regions:            " << stats.regions << " (" << stats.entries << " entries)\n"
+                  << "  z80:                " << stats.z80_compiled << " translated in " << stats.z80_regions << " regions\n";
         return 0;
     }
     if (source.id == m0boy::SystemId::dos) {

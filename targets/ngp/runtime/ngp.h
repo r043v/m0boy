@@ -230,6 +230,9 @@ uint32_t ngp_code_l(unsigned r);
 void ngp_code_l_set(unsigned r, uint32_t v);
 void ngp_z80_reset(void);
 void ngp_z80_irq(void);
+extern int ngp_z80_native_off;   /* --interp also leaves the sound Z80 to the interpreter */
+void ngp_z80_profile_enable(int on);
+int ngp_z80_profile_save(const char *path);
 /* the Z80 registers' share of the machine state (ngp_z80_state_io) */
 enum { NGP_Z80_STATE_BYTES = 48 };
 void ngp_z80_state_io(uint8_t *data, int load);

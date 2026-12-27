@@ -158,7 +158,7 @@ int main(int argc, char **argv) {
     m0_romx_args(&argc, argv); /* --rom FILE, before the program's own parsing */
 #endif
     const char *rom_path = NULL, *shot = NULL, *wav_path = NULL;
-    const char *ram_out = NULL, *ram_in = NULL, *save_state = NULL, *load_state = NULL;
+    const char *ram_out = NULL, *ram_in = NULL, *save_state = NULL, *load_state = NULL, *coverage = NULL;
     int gfx_dump = 0;
     unsigned wav_rate = 44100;
     uint8_t *rom = NULL;
@@ -179,7 +179,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--save-state") && i + 1 < argc) save_state = argv[++i];
         else if (!strcmp(a, "--gfx-dump")) gfx_dump = 1;
         else if (!strcmp(a, "--load-state") && i + 1 < argc) load_state = argv[++i];
-        else if (!strcmp(a, "--interp")) ngp_native_off = 1; /* the oracle */
+        else if (!strcmp(a, "--interp")) { ngp_native_off = 1; ngp_z80_native_off = 1; } /* the oracle */
+        else if (!strcmp(a, "--coverage") && i + 1 < argc) coverage = argv[++i];
         else if (a[0] == '-') { fprintf(stderr, "unknown option %s\n", a); return 1; }
         else rom_path = a;
     }
@@ -193,7 +194,8 @@ int main(int argc, char **argv) {
             "  --input FILE      replay a button script (\"frame mask\" lines)\n"
             "  --random SEED     press random buttons\n"
             "  --ram-out/--ram-in FILE   the flash saves\n"
-            "  --save-state/--load-state FILE  the machine state\n");
+            "  --save-state/--load-state FILE  the machine state\n"
+            "  --coverage FILE   write the sound Z80's executed instructions\n");
         return 1;
     }
 #endif
@@ -252,6 +254,7 @@ int main(int argc, char **argv) {
     else if (ram_in) flash_load(ram_in);
     if (load_state) state_load(load_state);
     if (wav_path) wav_open(wav_path, wav_rate);
+    if (coverage) { ngp_z80_profile_enable(1); ngp_z80_native_off = 1; }
     if (trace_count) {
         for (unsigned f = 0; f < trace_at; f++) {
             machine.buttons = 0;
@@ -269,6 +272,7 @@ int main(int argc, char **argv) {
             ngp_tick((uint32_t)ngp_step());
             machine.executed++;
         }
+        if (coverage) ngp_z80_profile_save(coverage);
         return 0;
     }
     for (unsigned f = 0; f < frames; f++) {
@@ -283,6 +287,7 @@ int main(int argc, char **argv) {
         if (wav_path) wav_frame(wav_rate);
     }
     if (save_state) state_save(save_state);
+    if (coverage) ngp_z80_profile_save(coverage);
     if (gfx_dump) {
         const ngp_gfx_t *g = &machine.gfx;
         printf("gfx: ctl=%02x 2d=%02x period=%02x bgc=%02x mode=%02x pf=%02x win=[%02x %02x %02x %02x] "
