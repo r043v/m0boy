@@ -20,16 +20,18 @@ static int dbg(void) { static int f = -1; if (f < 0) f = getenv("DEEPEEL_SAT_SND
 static uint32_t reg16(const Saturn *s, unsigned r) { return (uint32_t)s->state.scsp[r] << 8 | s->state.scsp[r + 1]; }
 static void set16(Saturn *s, unsigned r, uint32_t v) { s->state.scsp[r] = (uint8_t)(v >> 8); s->state.scsp[r + 1] = (uint8_t)v; }
 
-/* KYONEX: every slot takes its KYONB. */
-static void scsp_key_execute(Saturn *s)
+/* KYONEX ($100000 + 32 n, bit 12): every slot takes its KYONB; the bit is write only, so it does not stay.  The
+ * main CPU writes the same registers. */
+void saturn_scsp_key_execute(Saturn *s, unsigned reg)
 {
+    saturn_sound_settle(s);
     for (unsigned n = 0; n < 32; n++) {
         if ((s->state.scsp[n * 0x20u] & 8u) != 0)
             saturn_scsp_sound_key_on(s, n);
         else
             saturn_scsp_sound_key_off(s, n);
     }
-    s->state.scsp[0] &= (uint8_t)~0x10u;
+    s->state.scsp[reg] &= (uint8_t)~0x10u;
 }
 
 uint32_t sat68k_bus_read(M68kCpu *m, uint32_t a, unsigned size)
@@ -87,7 +89,7 @@ void saturn_scsp_dma(Saturn *s)
         } else if (!dma_reg && reg < 0xee4u) {
             const uint32_t w = ctl & 0x4000u ? 0u : (uint32_t)ram[0] << 8 | ram[1];
             set16(s, reg, w);
-            if (reg < 0x400u && (reg & 0x1fu) == 0 && (w & 0x1000u)) scsp_key_execute(s);
+            if (reg < 0x400u && (reg & 0x1fu) == 0 && (w & 0x1000u)) saturn_scsp_key_execute(s, reg);
         }
     }
     set16(s, 0x416, ctl & ~0x1000u);
@@ -123,7 +125,7 @@ void sat68k_bus_write(M68kCpu *m, uint32_t a, unsigned size, uint32_t v)
                 if (r == 0x42du) s->state.scsp[r] |= (uint8_t)(b & 0x20u);
             } else {
                 s->state.scsp[r] = b;
-                if (r < 0x400u && (r & 0x1fu) == 0 && (b & 0x10u)) scsp_key_execute(s);
+                if (r < 0x400u && (r & 0x1fu) == 0 && (b & 0x10u)) saturn_scsp_key_execute(s, r);
             }
         }
     }

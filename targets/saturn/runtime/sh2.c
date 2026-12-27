@@ -1271,6 +1271,8 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         s->sh->onchip[0x80] = wdt_csr; s->sh->onchip[0x81] = wdt_cnt;
         saturn_wdt_write(s, value);
     }
+    if (physical - 0x05b00000u < 0x400u && !(physical & 0x1fu) && (value >> (8 * (width - 1)) & 0x10u))
+        saturn_scsp_key_execute(s, physical & 0x3ffu);   // KYONEX from the main CPU
     if (physical <= 0x05b00416u && physical + width > 0x05b00416u) saturn_scsp_dma(s);
     if (physical - 0xffffffe0u < 4u) {   // BCR1: bit 15 (MASTER) is the CPU's own pin, read-only; the BIOS writes the register on both CPUs and the slave must keep reading 1 (the game picks its per-CPU context from it)
         uint8_t *oc = s->sh->onchip;
