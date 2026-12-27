@@ -268,6 +268,41 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                 copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / name, src / name);
             copy_template(tpl / "host" / "snes_hash.h", src / "snes_hash.h");
             copy_template(tpl / "host" / "snes_firmware.h", src / "snes_firmware.h");
+            const auto targets = o.meta_templates.parent_path();
+            for (const char* name : { "m0_vk.c", "m0_vk.h", "m0_vk_swapchain.c", "m0_vk_swapchain.h",
+                                      "m0_vcapture.c", "m0_vcapture.h", "shaders/m0_present.vert",
+                                      "shaders/m0_present.frag" })
+                copy_template(targets / "common" / "video" / name, src / fs::path(name).filename());
+            for (const char* name : { "snes_capture.c", "snes_capture.h", "snes_ppu.comp" })
+                copy_template(targets / "snes" / "video" / name, src / name);
+            copy_template(targets / "consoles" / "pc" / "pc_vulkan.c", src / "pc_vulkan.c");
+            const std::vector<std::pair<std::string, std::string>> shaders = {
+                {"m0_present.vert", "m0_present_vert_spirv"},
+                {"m0_present.frag", "m0_present_frag_spirv"},
+                {"snes_ppu.comp", "snes_ppu_spirv"}};
+            const std::vector<std::string> vulkan_sources = {
+                "pc_vulkan.c", "m0_vk.c", "m0_vk_swapchain.c", "m0_vcapture.c", "snes_capture.c"};
+            std::string vulkan_manifest = "needs vulkan glslang\n", vulkan_cmake, vulkan_headers, vulkan_files;
+            for (const auto& [file, var] : shaders) {
+                vulkan_manifest += "spirv src/" + file + " " + var + " " + var + ".h\n";
+                vulkan_cmake += "    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h\n"
+                                "        COMMAND ${GLSLANG} -V --target-env vulkan1.0 --vn " + var + " -o ${CMAKE_CURRENT_BINARY_DIR}/" + var +
+                                ".h ${CMAKE_CURRENT_SOURCE_DIR}/src/" + file + "\n"
+                                "        DEPENDS src/" + file + " VERBATIM)\n";
+                vulkan_headers += " ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h";
+            }
+            vulkan_manifest += "def M0BOY_PC_VULKAN=1 SNES_VIDEO_CAPTURE=1\nlib vulkan\nsrc";
+            for (const auto& file : vulkan_sources) {
+                vulkan_manifest += " src/" + file;
+                vulkan_files += " src/" + file;
+            }
+            write(o.output / "m0_vulkan.cmake",
+                  "find_package(Vulkan QUIET)\nfind_program(GLSLANG glslangValidator)\n"
+                  "if(Vulkan_FOUND AND GLSLANG)\n" + vulkan_cmake +
+                  "    target_sources(" + o.name + "_pc PRIVATE" + vulkan_files + vulkan_headers + ")\n"
+                  "    target_include_directories(" + o.name + "_pc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})\n"
+                  "    target_compile_definitions(" + o.name + "_pc PRIVATE M0BOY_PC_VULKAN=1 SNES_VIDEO_CAPTURE=1)\n"
+                  "    target_link_libraries(" + o.name + "_pc PRIVATE Vulkan::Vulkan)\nendif()\n");
             write(o.output / "CMakeLists.txt",
                   "cmake_minimum_required(VERSION 3.20)\nproject(" + o.name + "_snes_pc C)\n"
                   "set(CMAKE_C_STANDARD 11)\n"
@@ -288,7 +323,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                   "target_compile_definitions(" + o.name + "_pc PRIVATE SNES_EMBEDDED" + (ext_rom ? " M0_ROM_EXTERNAL=1" : "") + ")\n"
                   "target_compile_options(" + o.name + "_pc PRIVATE -O2 -w -ffunction-sections -fdata-sections)\n"
                   "target_link_options(" + o.name + "_pc PRIVATE -Wl,--gc-sections -s)\n"
-                  "target_link_libraries(" + o.name + "_pc PRIVATE PkgConfig::SDL2 m)\n");
+                  "target_link_libraries(" + o.name + "_pc PRIVATE PkgConfig::SDL2 m)\n"
+                  "include(\"${CMAKE_CURRENT_SOURCE_DIR}/m0_vulkan.cmake\" OPTIONAL)\n");
             {
                 project::PcProgram prog; prog.exe = o.name + "_pc";
                 prog.sources = {"src/snes_pc.c", "src/pc_frontend.c", "src/snes.c", "src/snes_cpu.c", "src/snes_ppu.c", "src/snes_smp.c",
@@ -301,6 +337,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                 prog.flags = {"-w", "-ffunction-sections", "-fdata-sections"}; prog.olevel = "2";
                 prog.ldflags = {"-Wl,--gc-sections"}; prog.strip = true;
                 project::write_manifest(o.output, {prog});
+                std::ofstream(o.output / "m0boy.build", std::ios::app) << vulkan_manifest << "\nend\n";
             }
             write(marker, "pc\n");
             write(o.output / "README.md",

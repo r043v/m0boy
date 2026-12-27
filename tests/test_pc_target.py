@@ -236,6 +236,13 @@ def main():
             header, _, body = shot.read_bytes().partition(b'\n255\n')
             assert header == b'P6\n256 224', header  # the PPU's own screen
             assert body == bytes([255, 0, 0]) * (256 * 224), 'the red backdrop'
+            shot_vk = root / 'snes_vk.ppm'
+            result = subprocess.run([str(snes_exe), '--frames', '60', '--ppm', str(shot_vk), '--video', 'vulkan'],
+                                    env=test_env(), capture_output=True, text=True, timeout=120)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            assert shot.read_bytes() == shot_vk.read_bytes(), 'SNES Vulkan pixels differ from SDL'
+            assert 'Vulkan on' in (result.stderr + result.stdout)
+            check_without_vulkan(snes_project, 60, root, 'snes')
 
             # the window's fingerprint is the harness's: a scripted session
             # prints the same run_hash and the same audio bytes

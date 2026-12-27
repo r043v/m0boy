@@ -18,6 +18,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef M0BOY_PC_VULKAN
+#include "m0_vk.h"
+#include "snes_capture.h"
+#include "snes_ppu_spirv.h"
+static M0VCapture snes_capture;
+static int snes_gpu_on, snes_gpu_last;
+#endif
 
 #ifdef SNES_EMBEDDED
 #include "snes_config.h"
@@ -58,7 +65,7 @@ int main(int argc, char **argv) {
     if (!(snes_rom = m0_romx_load(SNES_ROM_EXPECT_SIZE, SNES_ROM_EXPECT_CRC32, SNES_ROM_NAME))) return 2;
 #endif
     unsigned limit = 0;
-    const char *ppm = NULL, *input_path = NULL, *record_path = NULL, *wav_path = NULL;
+    const char *ppm = NULL, *input_path = NULL, *record_path = NULL, *wav_path = NULL, *video_arg = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc)
             limit = (unsigned)strtoul(argv[++i], NULL, 10);
@@ -66,11 +73,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_path = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input_path = argv[++i];
         else if (!strcmp(argv[i], "--record-input") && i + 1 < argc) record_path = argv[++i];
+        else if (!strcmp(argv[i], "--video") && i + 1 < argc) video_arg = argv[++i];
         else {
-            fprintf(stderr, "usage: snes_pc [--frames N] [--ppm f] [--wav f] [--input f] [--record-input f]\n");
+            fprintf(stderr, "usage: snes_pc [--frames N] [--ppm f] [--wav f] [--input f] [--record-input f] [--video sdl|vulkan]\n");
             return 2;
         }
     }
+    if (!limit) { const char *e = getenv("M0_FRAMES"); if (e) limit = (unsigned)strtoul(e, NULL, 10); }
+    if (!ppm) ppm = getenv("M0_PPM");
     pc_input_t script = {0};
     if (input_path && !pc_input_load(&script, input_path, snes_pad_names, 12)) return 2;
     FILE *record = NULL;
@@ -84,6 +94,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     PcFrontend pc = {0};
+    pc.video = video_arg;
     if (!pc_frontend_open(&pc, "m0boy Super NES", 256, 224)) {
         SDL_Quit();
         return 1;
@@ -101,6 +112,14 @@ int main(int argc, char **argv) {
 
     snes_init(snes_rom, SNES_ROM_SIZE, SNES_MAP, SNES_SRAM_BYTES, SNES_DSP1, SNES_SA1, SNES_FX, SNES_SDD1);
     snes_firmware_load(0, argv[0]);
+#ifdef M0BOY_PC_VULKAN
+    if (pc.vk && snes_capture_init(&snes_capture) &&
+        m0_vk_compositor(pc.vk, snes_ppu_spirv, sizeof snes_ppu_spirv, 256, 224,
+                         SNES_CAPTURE_MEMORY, SNES_CAPTURE_REG_WORDS)) {
+        snes_capture_attach(&snes_capture);
+        snes_gpu_on = 1;
+    }
+#endif
 
     int running = 1;
     static int16_t pcm[4096];
@@ -136,6 +155,13 @@ int main(int argc, char **argv) {
             if (n < sizeof pcm / sizeof pcm[0]) pcm[n] = s;
         }
         if (audio && n) SDL_QueueAudio(audio, pcm, n * sizeof pcm[0]);
+#ifdef M0BOY_PC_VULKAN
+        if (snes_gpu_on) {
+            if (pc_frontend_present_gpu(&pc, &snes_capture, 256, 224)) snes_gpu_last = 1;
+            else { m0_vc_invalidate(&snes_capture); snes_capture_detach(); snes_gpu_on = 0; snes_gpu_last = 0; }
+        } else
+#endif
+        {
         /* the frame the lines displayed, native 256x224 */
         for (unsigned y = 0; y < 224; y++)
             for (unsigned x = 0; x < 256; x++) {
@@ -143,6 +169,7 @@ int main(int argc, char **argv) {
                 pixels[y * 256 + x] = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
             }
         if (!pc_frontend_present(&pc, pixels, 256, 224, 256)) { running = 0; break; }
+        }
         if (pc.fast) { /* Tab held: no waiting */
             deadline = SDL_GetTicks64();
             continue;
@@ -155,6 +182,16 @@ int main(int argc, char **argv) {
         else if (now - deadline > 100u) { deadline = now; frame_fraction = 0; }
     }
     int ok = 1;
+#ifdef M0BOY_PC_VULKAN
+    if (snes_gpu_last && pc.vk && m0_vk_read(pc.vk, pixels)) {
+        for (unsigned y = 0; y < 224; y++)
+            for (unsigned x = 0; x < 256; x++) {
+                const uint32_t p = pixels[y * 256 + x];
+                uint8_t *d = machine.screen + (y * 256u + x) * 3u;
+                d[0] = (uint8_t)(p >> 16); d[1] = (uint8_t)(p >> 8); d[2] = (uint8_t)p;
+            }
+    }
+#endif
     if (ppm) {
         FILE *file = fopen(ppm, "wb");
         ok = file != NULL;

@@ -12,6 +12,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef SNES_VIDEO_CAPTURE
+uint8_t snes_vram_dirty[65536 >> 8];
+uint8_t snes_cgram_dirty[512 >> 8];
+uint8_t snes_oam_dirty[512 >> 8];
+void (*snes_video_capture_hook)(const snes_t *m, unsigned y);
+#endif
 
 static uint16_t vword(unsigned a) {
     a &= 0xffff;
@@ -102,6 +108,9 @@ void snes_ppu_write(uint16_t at, uint8_t v) {
             machine.oam[oam_offset(a - 1)] = machine.oam_latch;
             machine.oam[oam_offset(a)] = v;
         }
+#ifdef SNES_VIDEO_CAPTURE
+        if (!(a & 0x200)) { snes_oam_dirty[oam_offset(a) >> 8] = 1; snes_oam_dirty[oam_offset(a - 1) >> 8] = 1; }
+#endif
         machine.oamaddr = (a + 1) & 0x3ff;
         break;
     }
@@ -128,10 +137,15 @@ void snes_ppu_write(uint16_t at, uint8_t v) {
         break;
     case 0x16: machine.vmaddr = (machine.vmaddr & 0xff00) | v; vram_prefetch(); break;
     case 0x17: machine.vmaddr = (machine.vmaddr & 0x00ff) | (unsigned)v << 8; vram_prefetch(); break;
-    case 0x18: case 0x19:
-        machine.vram[((vram_word() << 1) + (r & 1)) & 0xffff] = v;
+    case 0x18: case 0x19: {
+        const unsigned va_ = ((vram_word() << 1) + (r & 1)) & 0xffff;
+        machine.vram[va_] = v;
+#ifdef SNES_VIDEO_CAPTURE
+        snes_vram_dirty[va_ >> 8] = 1;
+#endif
         vram_inc(r & 1);
         break;
+    }
     case 0x21: machine.cgaddr = (unsigned)v << 1; break;
     case 0x32: /* COLDATA: the fixed color, one channel per bit set */
         if (v & 0x20) machine.fixed_color = (uint16_t)((machine.fixed_color & ~31u) | (v & 31));
@@ -143,6 +157,10 @@ void snes_ppu_write(uint16_t at, uint8_t v) {
         else {
             machine.cgram[(machine.cgaddr - 1) & 511] = machine.cg_latch;
             machine.cgram[machine.cgaddr & 511] = v & 0x7f;
+#ifdef SNES_VIDEO_CAPTURE
+            snes_cgram_dirty[((machine.cgaddr - 1) & 511) >> 8] = 1;
+            snes_cgram_dirty[(machine.cgaddr & 511) >> 8] = 1;
+#endif
         }
         machine.cgaddr = (machine.cgaddr + 1) & 511;
         break;

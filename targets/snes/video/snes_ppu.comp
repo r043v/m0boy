@@ -1,0 +1,401 @@
+#version 450
+// The SNES PPU picture from a capture (snes_capture.c): the software renderer
+// (../runtime/snes_ppu.c, render_indices/render_line) restated per pixel.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint CGRAM = 0x10000u;
+const uint OAM = 0x10200u;
+const uint OAMHI = 0x10400u;
+
+const uint MODE_BPP[8][4] = uint[8][4](
+    uint[4](2u,2u,2u,2u), uint[4](4u,4u,2u,0u), uint[4](4u,4u,0u,0u), uint[4](8u,4u,0u,0u),
+    uint[4](8u,2u,0u,0u), uint[4](4u,2u,0u,0u), uint[4](4u,0u,0u,0u), uint[4](0u,0u,0u,0u));
+const uint BG_LEVEL[4][4][2] = uint[4][4][2](
+    uint[4][2](uint[2](8u,11u),uint[2](7u,10u),uint[2](2u,5u),uint[2](1u,4u)),
+    uint[4][2](uint[2](7u,10u),uint[2](6u,9u),uint[2](2u,4u),uint[2](0u,0u)),
+    uint[4][2](uint[2](3u,7u),uint[2](1u,5u),uint[2](0u,0u),uint[2](0u,0u)),
+    uint[4][2](uint[2](3u,3u),uint[2](1u,5u),uint[2](0u,0u),uint[2](0u,0u)));
+const uint OBJ_LEVEL[4][4] = uint[4][4](
+    uint[4](3u,6u,9u,12u), uint[4](3u,5u,8u,11u), uint[4](2u,4u,6u,8u), uint[4](2u,4u,6u,7u));
+const uint OBJ_WIDTH[8][2] = uint[8][2](
+    uint[2](8u,16u),uint[2](8u,32u),uint[2](8u,64u),uint[2](16u,32u),
+    uint[2](16u,64u),uint[2](32u,64u),uint[2](16u,32u),uint[2](16u,32u));
+const uint OBJ_HEIGHT[8][2] = uint[8][2](
+    uint[2](8u,16u),uint[2](8u,32u),uint[2](8u,64u),uint[2](16u,32u),
+    uint[2](16u,64u),uint[2](32u,64u),uint[2](32u,64u),uint[2](32u,32u));
+
+uint line_at;
+uint screen_y;
+
+uint byte_at(uint a) { return (memory[a >> 2] >> ((a & 3u) * 8u)) & 255u; }
+uint vword(uint a)
+{
+    const uint x = a & 0xffffu;
+    return byte_at(x) | (byte_at((x + 1u) & 0xffffu) << 8);
+}
+uint cgram_byte(uint i) { return byte_at(CGRAM + (i & 511u)); }
+uint cg_color(uint index)
+{
+    const uint i = (index * 2u) & 511u;
+    return cgram_byte(i) | (cgram_byte((i + 1u) & 511u) << 8);
+}
+uint direct_color(uint index, uint palette)
+{
+    const uint red = ((index & 7u) << 2) | ((palette & 1u) << 1);
+    const uint green = (((index >> 3) & 7u) << 2) | (palette & 2u);
+    const uint blue = (((index >> 6) & 3u) << 3) | (palette & 4u);
+    return red | (green << 5) | (blue << 10);
+}
+uint oam_byte(uint i) { return byte_at(OAM + i); }
+uint oamhi_byte(uint i) { return byte_at(OAMHI + i); }
+uint reg(uint i) { return (regs[line_at + (i >> 2)] >> ((i & 3u) * 8u)) & 255u; }
+uint scroll(uint i) { return regs[line_at + 16u + i] & 0x1fffu; }
+uint m7b(uint i) { return (regs[line_at + 24u + (i >> 2)] >> ((i & 3u) * 8u)) & 255u; }
+uint argb(uint rgb555, uint bright)
+{
+    const uint r = ((rgb555 & 31u) * 255u * bright + 232u) / (31u * 15u);
+    const uint g = (((rgb555 >> 5) & 31u) * 255u * bright + 232u) / (31u * 15u);
+    const uint b = (((rgb555 >> 10) & 31u) * 255u * bright + 232u) / (31u * 15u);
+    return 0xff000000u | (r << 16) | (g << 8) | b;
+}
+
+int sext13(uint v) { const int x = int(v & 0x1fffu); return (x & 0x1000) != 0 ? x - 0x2000 : x; }
+int m7_clip(int n) { return (n & 0x2000) != 0 ? (n | ~0x3ff) : (n & 0x3ff); }
+int s16(uint v) { const int x = int(v & 0xffffu); return (x & 0x8000) != 0 ? x - 0x10000 : x; }
+int sar8(int v) { int q = v / 256; if (v < 0 && q * 256 != v) q--; return q; }
+
+uint priority_class(uint mode) { return mode == 0u ? 0u : mode == 1u ? 1u : mode == 7u ? 3u : 2u; }
+
+uint map_entry(uint bg, uint x, uint y, uint wshift, uint hshift)
+{
+    const uint sc = reg(7u + bg);
+    const uint tx = x >> wshift, ty = y >> hshift;
+    uint page = 0u;
+    if ((sc & 1u) != 0u) page = (tx >> 5) & 1u;
+    if ((sc & 2u) != 0u) page += ((ty >> 5) & 1u) << (sc & 1u);
+    return vword((sc & 0xfcu) * 0x200u + page * 0x800u + ((ty & 31u) * 32u + (tx & 31u)) * 2u);
+}
+
+void mode7_sample(uint bg, uint line, uint x, out uint color, out uint level)
+{
+    const uint sel = reg(0x1au);
+    const int a = s16(m7b(0u) | (m7b(1u) << 8));
+    const int b = s16(m7b(2u) | (m7b(3u) << 8));
+    const int c = s16(m7b(4u) | (m7b(5u) << 8));
+    const int d = s16(m7b(6u) | (m7b(7u) << 8));
+    const int cx = sext13(m7b(8u) | (m7b(9u) << 8));
+    const int cy = sext13(m7b(10u) | (m7b(11u) << 8));
+    const int h = m7_clip(sext13(regs[line_at + 27u]) - cx);
+    const int v = m7_clip(sext13(regs[line_at + 28u]) - cy);
+    const int yy = (sel & 2u) != 0u ? 255 - int(line) : int(line);
+    const bool s9x = regs[line_at + 30u] != 0u;
+    const int ox = s9x ? a * h + b * v + b * yy + cx * 256
+        : ((a * h) & ~63) + ((b * v) & ~63) + ((b * yy) & ~63) + cx * 256;
+    const int oy = s9x ? c * h + d * v + d * yy + cy * 256
+        : ((c * h) & ~63) + ((d * v) & ~63) + ((d * yy) & ~63) + cy * 256;
+    const uint msize = (reg(6u) & (1u << bg)) != 0u ? ((reg(6u) >> 4) + 1u) : 1u;
+    const uint over = sel >> 6;
+    const uint block = (uint(x) / msize) * msize;
+    const int sx = (sel & 1u) != 0u ? 255 - int(block) : int(block);
+    const int u = sar8(ox + a * sx);
+    const int w = sar8(oy + c * sx);
+    const bool outside = ((uint(u) | uint(w)) & ~0x3ffu) != 0u;
+    level = 0u;
+    color = 0u;
+    if (outside && over == 2u) return;
+    uint tile = 0u;
+    if (!(outside && over == 3u))
+        tile = byte_at(((uint(w) >> 3) & 127u) * 256u + ((uint(u) >> 3) & 127u) * 2u);
+    uint index = byte_at(tile * 128u + (uint(w) & 7u) * 16u + (uint(u) & 7u) * 2u + 1u);
+    uint high = 0u;
+    if (bg != 0u) { high = index >> 7; index &= 127u; }
+    if (index == 0u) return;
+    level = BG_LEVEL[3][bg][high];
+    color = (bg == 0u && (reg(0x30u) & 1u) != 0u) ? direct_color(index, 0u) : cg_color(index);
+}
+
+void sample_bg(uint mode, uint bg, uint line, uint width, uint at, out uint color, out uint level)
+{
+    color = 0u; level = 0u;
+    if (mode == 7u) { mode7_sample(bg, line, at, color, level); return; }
+    const uint bpp = MODE_BPP[mode][bg];
+    if (bpp == 0u) return;
+    const uint hires = width == 512u ? 1u : 0u;
+    const uint big = (reg(5u) >> (4u + bg)) & 1u;
+    const uint wshift = 3u + (big | hires);
+    const uint hshift = 3u + big;
+    const uint hscroll = scroll(bg * 2u) & 0x3ffu;
+    const uint vscroll = scroll(bg * 2u + 1u) & 0x3ffu;
+    const uint msize = (reg(6u) & (1u << bg)) != 0u ? ((reg(6u) >> 4) + 1u) : 1u;
+    const uint base = ((reg(0x0bu + bg / 2u) >> ((bg & 1u) * 4u)) & 15u) * 0x2000u;
+    const uint cls = priority_class(mode);
+    const bool opt = (mode == 2u || mode == 4u || mode == 6u) && bg < 2u;
+    const bool direct = bpp == 8u && (reg(0x30u) & 1u) != 0u;
+    const uint map_width = 1u << wshift, map_height = 1u << hshift;
+    const uint base_level = (mode == 1u && bg == 2u && (reg(5u) & 8u) != 0u) ? 12u : BG_LEVEL[cls][bg][1];
+    const uint column_x = at >> hires;
+    const uint sx = msize > 1u ? (column_x / msize) * msize : column_x;
+    const uint fine = (hires != 0u && msize == 1u) ? (at & 1u) : 0u;
+    uint hx = (sx << hires) + fine + (hscroll << hires);
+    uint vy = line + vscroll;
+    if (opt) {
+        const uint pos = sx + (hscroll & 7u);
+        if (pos >= 8u) {
+            const uint big3 = (reg(5u) >> 6) & 1u, shift3 = 3u + big3;
+            const uint ox = (pos - 8u) + (scroll(4u) & 0x3f8u);
+            const uint oy = scroll(5u) & 0x3ffu;
+            const uint first = map_entry(2u, ox, oy, shift3, shift3);
+            uint h = first, v = 0u;
+            if (mode == 4u) { if ((first & 0x8000u) != 0u) { v = first; h = 0u; } }
+            else v = map_entry(2u, ox, oy + 8u, shift3, shift3);
+            const uint valid = 0x2000u << bg;
+            if ((h & valid) != 0u) hx = (sx << hires) + fine + (((h & 0x3f8u) + (hscroll & 7u)) << hires);
+            if ((v & valid) != 0u) vy = line + (v & 0x3ffu);
+        }
+    }
+    const uint entry = map_entry(bg, hx, vy, wshift, hshift);
+    const bool flip = (entry & 0x4000u) != 0u;
+    const uint px = (hx & (map_width - 1u)) ^ (flip ? map_width - 1u : 0u);
+    const uint py = (vy & (map_height - 1u)) ^ ((entry & 0x8000u) != 0u ? map_height - 1u : 0u);
+    const uint tile = (entry + (px >> 3) + (py >> 3) * 16u) & 0x3ffu;
+    const uint row = base + tile * (bpp * 8u) + (py & 7u) * 2u;
+    const uint palette = (entry >> 10) & 7u;
+    const uint palette_start = (mode == 0u ? bg * 32u : 0u) + (palette << bpp);
+    const uint priority = (entry & 0x2000u) != 0u ? base_level : BG_LEVEL[cls][bg][0];
+    const uint p01 = vword(row);
+    const uint p23 = bpp >= 4u ? vword(row + 16u) : 0u;
+    const uint p45 = bpp == 8u ? vword(row + 32u) : 0u;
+    const uint p67 = bpp == 8u ? vword(row + 48u) : 0u;
+    if ((p01 | p23 | p45 | p67) == 0u) return;
+    const uint col = px & 7u;
+    const uint bit = 7u - col;
+    uint index = ((p01 >> bit) & 1u) | (((p01 >> (bit + 8u)) & 1u) << 1);
+    if (bpp >= 4u) index |= (((p23 >> bit) & 1u) << 2) | (((p23 >> (bit + 8u)) & 1u) << 3);
+    if (bpp == 8u) {
+        index |= (((p45 >> bit) & 1u) << 4) | (((p45 >> (bit + 8u)) & 1u) << 5);
+        index |= (((p67 >> bit) & 1u) << 6) | (((p67 >> (bit + 8u)) & 1u) << 7);
+    }
+    if (index == 0u) return;
+    level = priority;
+    color = bpp == 8u ? (direct ? direct_color(index, palette) : cg_color(index))
+                      : cg_color(palette_start + index);
+}
+
+bool in_window(uint layer, uint x)
+{
+    const uint sel = reg(0x23u + (layer >> 1)) >> ((layer & 1u) * 4u);
+    const uint en1 = (sel >> 1) & 1u, en2 = (sel >> 3) & 1u;
+    const bool one = ((x >= reg(0x26u) && x <= reg(0x27u)) ? 1u : 0u) != (sel & 1u);
+    const bool two = ((x >= reg(0x28u) && x <= reg(0x29u)) ? 1u : 0u) != ((sel >> 2) & 1u);
+    if (en2 == 0u) return en1 != 0u && one;
+    if (en1 == 0u) return two;
+    const uint mode = ((layer < 4u ? reg(0x2au) : reg(0x2bu)) >> ((layer & 3u) * 2u)) & 3u;
+    if (mode == 0u) return one || two;
+    if (mode == 1u) return one && two;
+    if (mode == 2u) return one != two;
+    return !(one != two);
+}
+
+void object_pixel(uint y, uint x, out uint ocolor, out uint olevel)
+{
+    ocolor = 0u; olevel = 0u;
+    const uint obsel = reg(1u);
+    const uint size_mode = obsel >> 5;
+    const uint interlace = (reg(0x33u) >> 1) & 1u;
+    const uint first = (reg(3u) & 0x80u) != 0u ? (reg(2u) >> 1) : 0u;
+    uint selected[32];
+    uint ns = 0u, slivers = 0u;
+    const uint heights0 = OBJ_HEIGHT[size_mode][0] >> interlace;
+    const uint heights1 = OBJ_HEIGHT[size_mode][1] >> interlace;
+    for (uint n = 0u; n < 128u; n++) {
+        const uint i = (first + n) & 127u;
+        const uint ob = i * 4u;
+        const uint high = (oamhi_byte(i / 4u) >> ((i & 3u) * 2u)) & 3u;
+        const uint height = (high >> 1) != 0u ? heights1 : heights0;
+        if (((y - oam_byte(ob + 1u)) & 255u) >= height) continue;
+        const int w = int(OBJ_WIDTH[size_mode][high >> 1]);
+        const int x0 = int(oam_byte(ob)) - ((high & 1u) != 0u ? 256 : 0);
+        if (x0 != -256 && x0 <= -w) continue;
+        if (ns == 32u) break;
+        selected[ns++] = i;
+    }
+    for (int n = int(ns) - 1; n >= 0; n--) {
+        const uint i = selected[n];
+        const uint ob = i * 4u;
+        const uint high = (oamhi_byte(i / 4u) >> ((i & 3u) * 2u)) & 3u;
+        const uint w = OBJ_WIDTH[size_mode][high >> 1], h = OBJ_HEIGHT[size_mode][high >> 1];
+        const uint o0 = oam_byte(ob), o1 = oam_byte(ob + 1u), o2 = oam_byte(ob + 2u), o3 = oam_byte(ob + 3u);
+        const int x0 = int(o0) - ((high & 1u) != 0u ? 256 : 0);
+        uint py = ((y - o1) & 255u) << interlace;
+        if ((o3 & 0x80u) != 0u)
+            py = h <= w ? h - 1u - py : py < w ? w - 1u - py : w * 3u - 1u - py;
+        uint base = (obsel & 7u) * 0x4000u;
+        if ((o3 & 1u) != 0u) base += (((obsel >> 3) & 3u) + 1u) * 0x2000u;
+        for (uint column = 0u; column < w; column += 8u) {
+            const int left = x0 + int(column);
+            if (x0 != -256 && (left <= -8 || left >= 256)) continue;
+            if (slivers == 34u) return;
+            slivers++;
+            if (int(x) < left || int(x) >= left + 8) continue;
+            const uint flipped = (o3 & 0x40u) != 0u ? w - 8u - column : column;
+            const uint tile = (((o2 + (py >> 3) * 16u) & 0xf0u) | ((o2 + (flipped >> 3)) & 15u));
+            const uint row = base + tile * 32u + (py & 7u) * 2u;
+            const uint lo = vword(row), hi = vword(row + 16u);
+            if ((lo | hi) == 0u) continue;
+            const uint p = uint(int(x) - left);
+            const uint bit = (o3 & 0x40u) != 0u ? p : 7u - p;
+            const uint c = ((lo >> bit) & 1u) | (((lo >> (bit + 8u)) & 1u) << 1) |
+                           (((hi >> bit) & 1u) << 2) | (((hi >> (bit + 8u)) & 1u) << 3);
+            if (c != 0u) {
+                ocolor = (128u + ((o3 >> 1) & 7u) * 16u + c) & 0xffu;
+                olevel = ((o3 >> 4) & 3u) + 1u;
+            }
+        }
+    }
+}
+
+uint present_mask(uint mode)
+{
+    const uint r33 = reg(0x33u);
+    const uint used = reg(0x2cu) | reg(0x2du);
+    uint mask = 0u;
+    for (uint bg = 0u; bg < 4u; bg++) {
+        bool exists = mode == 7u ? (bg == 0u || (bg == 1u && (r33 & 0x40u) != 0u))
+                                 : MODE_BPP[mode][bg] != 0u;
+        if (exists && (used & (1u << bg)) != 0u) mask |= 1u << bg;
+    }
+    return mask;
+}
+
+uint bg_line_for(uint mode, uint bg, uint y, uint hires_mode)
+{
+    uint line = y;
+    if ((reg(6u) & (1u << (mode == 7u ? 0u : bg))) != 0u)
+        line = y - y % ((reg(6u) >> 4) + 1u);
+    line++;
+    if (hires_mode != 0u && (reg(0x33u) & 1u) != 0u) line <<= 1;
+    return line;
+}
+
+void compose_screen(uint sub, uint step, uint first, uint present, uint cls,
+                    uint x, uint y, uint mode, uint hires_mode,
+                    uint obj_color, uint obj_level,
+                    out uint color, out uint layer)
+{
+    const uint enabled = reg(0x2cu + sub), masked = reg(0x2eu + sub);
+    color = cg_color(0u);
+    layer = 5u;
+    uint best = 0u;
+    const uint width_bg = hires_mode != 0u ? 512u : 256u;
+    const uint at = x * step + first;
+    for (uint bg = 0u; bg < 4u; bg++) {
+        if ((enabled & present & (1u << bg)) == 0u) continue;
+        uint c, l;
+        sample_bg(mode, bg, bg_line_for(mode, bg, y, hires_mode), width_bg, at, c, l);
+        if (l > best && (((masked & (1u << bg)) == 0u) || !in_window(bg, x))) {
+            best = l; color = c; layer = bg;
+        }
+    }
+    if (obj_level != 0u && (enabled & 0x10u) != 0u &&
+        (((masked & 0x10u) == 0u) || !in_window(4u, x)) &&
+        OBJ_LEVEL[cls][obj_level - 1u] > best) {
+        color = cg_color(obj_color);
+        layer = 4u;
+    }
+}
+
+bool in_region(uint choice, bool inside)
+{
+    return choice == 3u || (choice == 1u && !inside) || (choice == 2u && inside);
+}
+
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = first + gl_GlobalInvocationID.y;
+    if (x >= width) return;
+    line_at = y * reg_words;
+    screen_y = y;
+    const uint r0 = reg(0u), mode = reg(5u) & 7u, bright = r0 & 15u;
+    if ((r0 & 0x80u) != 0u) {
+        picture[y * width + x] = 0xff000000u;
+        return;
+    }
+    const uint hires_mode = (mode == 5u || mode == 6u) ? 1u : 0u;
+    const uint hires = (hires_mode != 0u || (reg(0x33u) & 8u) != 0u) ? 1u : 0u;
+    const uint cls = priority_class(mode);
+    const uint present = present_mask(mode);
+    uint obj_color, obj_level;
+    object_pixel(y, x, obj_color, obj_level);
+    const uint step = hires_mode != 0u ? 2u : 1u;
+    uint mcolor, mlayer;
+    compose_screen(0u, step, 0u, present, cls, x, y, mode, hires_mode, obj_color, obj_level, mcolor, mlayer);
+    const uint clip = reg(0x30u) >> 6, prevent = (reg(0x30u) >> 4) & 3u;
+    const uint from_sub = reg(0x30u) & 2u;
+    const uint math_on = (prevent != 3u && (reg(0x31u) & 0x3fu) != 0u) ? 1u : 0u;
+    const uint color_window = (clip == 1u || clip == 2u ||
+                               (math_on != 0u && (prevent == 1u || prevent == 2u))) ? 1u : 0u;
+    const uint need_sub = (hires != 0u || (math_on != 0u && from_sub != 0u)) ? 1u : 0u;
+    uint scolor = 0u, slayer = 5u;
+    if (need_sub != 0u)
+        compose_screen(1u, step, hires_mode != 0u ? 1u : 0u, present, cls, x, y, mode, hires_mode,
+                       obj_color, obj_level, scolor, slayer);
+    const bool inside = color_window != 0u && in_window(5u, x);
+    const bool clipped = in_region(clip, inside);
+    const bool apply_math = math_on != 0u && !in_region(prevent, inside);
+    const uint layers = reg(0x31u) & 0x3fu;
+    const uint fixed_color = regs[line_at + 29u];
+    const bool halve_on = (reg(0x31u) & 0x40u) != 0u;
+    uint m = clipped ? 0u : (mcolor & 0x7fffu);
+    bool selected = false;
+    if (mlayer < 4u) selected = ((layers >> mlayer) & 1u) != 0u;
+    else if (mlayer == 4u) selected = ((layers >> 4) & 1u) != 0u && obj_color >= 0xc0u;
+    else selected = ((layers >> 5) & 1u) != 0u;
+    const bool apply = selected && apply_math;
+    uint a;
+    if (from_sub != 0u) a = (slayer == 5u ? fixed_color : scolor) & 0x7fffu;
+    else a = fixed_color & 0x7fffu;
+    const bool full_backdrop = (from_sub != 0u) ? (slayer == 5u) : (mlayer == 5u);
+    const bool half_on = halve_on && !clipped && !full_backdrop;
+    const bool subtract = (reg(0x31u) & 0x80u) != 0u;
+    uint result;
+    {
+        const uint differ = m ^ a;
+        uint full, halved;
+        if (!subtract) {
+            const uint sum = (m + a) & 0xffffu;
+            const uint even = (sum - (differ & 0x0421u)) & 0xffffu;
+            const uint carry = even & 0x8420u;
+            full = (((sum - carry) & 0xffffu) | ((carry - (carry >> 5)) & 0xffffu)) & 0xffffu;
+            halved = even >> 1;
+        } else {
+            const uint diff = (m - a + 0x8420u) & 0xffffu;
+            const uint kept = ((diff - (differ & 0x8420u)) & 0xffffu) & 0x8420u;
+            full = ((diff - kept) & 0xffffu) & ((kept - (kept >> 5)) & 0xffffu);
+            halved = (full & 0x7bdeu) >> 1;
+        }
+        result = half_on ? halved : full;
+    }
+    const uint mixed = apply ? result : m;
+    if (hires == 0u) {
+        picture[y * width + x] = argb(mixed, bright);
+        return;
+    }
+    const uint sub_color = need_sub != 0u ? scolor : 0u;
+    uint r = 0u, g = 0u, b = 0u;
+    const uint ch[3] = uint[3]((mixed >> 0) & 31u, (mixed >> 5) & 31u, (mixed >> 10) & 31u);
+    const uint sc[3] = uint[3]((sub_color >> 0) & 31u, (sub_color >> 5) & 31u, (sub_color >> 10) & 31u);
+    uint out_ch[3];
+    for (uint k = 0u; k < 3u; k++) {
+        const uint i1 = (ch[k] * 255u * bright + 232u) / (31u * 15u);
+        const uint i2 = (sc[k] * 255u * bright + 232u) / (31u * 15u);
+        out_ch[k] = (i1 + i2) >> 1;
+    }
+    r = out_ch[0]; g = out_ch[1]; b = out_ch[2];
+    picture[y * width + x] = 0xff000000u | (r << 16) | (g << 8) | b;
+}

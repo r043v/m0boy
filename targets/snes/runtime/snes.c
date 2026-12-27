@@ -923,6 +923,11 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
     snes_cpu_t *c = &machine.cpu;
     watch_init();
     memset(&machine, 0, sizeof machine);
+#ifdef SNES_VIDEO_CAPTURE
+    memset(snes_vram_dirty, 1, sizeof snes_vram_dirty);
+    memset(snes_cgram_dirty, 1, sizeof snes_cgram_dirty);
+    memset(snes_oam_dirty, 1, sizeof snes_oam_dirty);
+#endif
     c->wram = machine.wram;
     c->rom = rom;
     c->rom_bytes = rom_bytes;
@@ -1419,8 +1424,16 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
             machine.cpu.irq_line = machine.timeup || machine.fx_irq || machine.sa1_cpu_irq;
             if (machine.v_irq_en && v_match && !machine.h_irq_en) irq_fire();
             unsigned top = machine.vblank_line == 240 ? 8 : 1;
-            if (line < machine.vblank_line && line >= top && line < top + 224)
+            if (line < machine.vblank_line && line >= top && line < top + 224) {
+#ifdef SNES_VIDEO_CAPTURE
+                if (snes_video_capture_hook) {
+                    /* sprite range/time flags stay on the CPU */
+                    snes_render_line(line - 1, NULL);
+                    snes_video_capture_hook(&machine, line - 1);
+                } else
+#endif
                 snes_render_line(line - 1, draw ? machine.screen + (line - top) * 256u * 3u : NULL);
+            }
             machine.h_match = machine.h_irq_en && (!machine.v_irq_en || v_match);
             uint32_t compare = h_compare_clock(start, end);
             if (machine.h_match && compare > end) machine.h_match = 0;
@@ -1658,5 +1671,12 @@ void snes_state_io(M0StateIo io, void *ctx, int load) {
         M0_HOST(snes_t, sa1.cpu.rom), M0_HOST(snes_t, sa1.cpu.wram),
     };
     m0_state_struct(&machine, sizeof machine, host, sizeof host / sizeof *host, io, ctx);
+#ifdef SNES_VIDEO_CAPTURE
+    if (load) {
+        memset(snes_vram_dirty, 1, sizeof snes_vram_dirty);
+        memset(snes_cgram_dirty, 1, sizeof snes_cgram_dirty);
+        memset(snes_oam_dirty, 1, sizeof snes_oam_dirty);
+    }
+#endif
     (void)load;
 }

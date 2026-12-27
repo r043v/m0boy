@@ -471,6 +471,14 @@ void snes_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx,
  * SRAM window stays open bus); dsp1 says the header declared a DSP-1 and
  * its window answers the protocol; fx says it declared a SuperFX */
 extern snes_t machine;
+#ifdef SNES_VIDEO_CAPTURE
+/* A GPU compositor (../video/snes_capture.h): every PPU memory writer marks
+ * its 256-byte block; the capture clears the marks. */
+extern uint8_t snes_vram_dirty[65536 >> 8];
+extern uint8_t snes_cgram_dirty[512 >> 8];
+extern uint8_t snes_oam_dirty[512 >> 8];
+extern void (*snes_video_capture_hook)(const snes_t *m, unsigned y);
+#endif
 extern int snes_quiet; /* a boundary trial run: no observer or trace side effects */
 
 /* DMA bus time is counted in master clocks and paid in CPU cycles of six,
