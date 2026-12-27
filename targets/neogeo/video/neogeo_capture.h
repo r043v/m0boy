@@ -16,7 +16,7 @@ enum {
     NG_CAPTURE_PALETTE = 0x11000,   /* two banks of 0x1000 16-bit words */
     NG_CAPTURE_DAC = 0x15000,       /* 4 x 32 bytes */
     NG_CAPTURE_LIST = 0x15100,      /* per-line active sprite lists, 196 bytes each */
-    NG_CAPTURE_REG_WORDS = 11       /* sys, vmode, anim, ROM offsets and sizes */
+    NG_CAPTURE_REG_WORDS = 12       /* sys, vmode, anim, ROM offsets and sizes, list length */
 };
 
 int neogeo_capture_init(M0VCapture *capture, const NgMachine *m);

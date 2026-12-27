@@ -67,7 +67,7 @@ int main(void)
                            capture.memory_size, NG_CAPTURE_REG_WORDS));
     NgState *s = ng_state(m);
     unsigned n = 0;
-    for (unsigned round = 0; round < 6; round++) {
+    for (unsigned round = 0; round < 12; round++) {
         s->sys = (uint8_t)rnd(256);
         s->vmode = (uint16_t)rnd(65536);
         s->anim = (uint8_t)rnd(256);

@@ -22,8 +22,9 @@ uint line_at;
 uint screen_y;
 
 uint byte_at(uint a) { return (memory[a >> 2] >> ((a & 3u) * 8u)) & 255u; }
-uint vram_word(uint i) { return byte_at(i * 2u) | (byte_at(i * 2u + 1u) << 8); }
-uint list_word(uint row, uint j) { return byte_at(LIST + row * 196u + j * 2u) | (byte_at(LIST + row * 196u + j * 2u + 1u) << 8); }
+// VRAM starts the video memory and each list is word aligned: one load per 16-bit word
+uint vram_word(uint i) { return (memory[i >> 1] >> ((i & 1u) * 16u)) & 0xffffu; }
+uint list_word(uint row, uint j) { return (memory[(LIST + row * 196u + j * 2u) >> 2] >> ((j & 1u) * 16u)) & 0xffffu; }
 uint rom_byte(uint off, uint size, uint idx)
 {
     if (size == 0u) return 0u;
@@ -56,14 +57,10 @@ void main()
     uint pen = 0xfffu;
 
     if (lo_size != 0u && c_size != 0u) {
-        uint list[97];
-        for (uint i = 0u; i < 97u; i++) list[i] = list_word(y, i);
-        uint count = 96u;
-        while (count != 0u && list[count - 1u] == 0u) count--;
-        if (count < 96u) count++;
+        const uint count = reg(11);   // sprites of this line's list, from the capture
         uint x = 0u, yv = 0u, h = 0u, width_s = 0u, zoom_y = 0u;
         for (uint j = 0u; j < count; j++) {
-            const uint i = list[j] & 0x1ffu;
+            const uint i = list_word(y, j) & 0x1ffu;
             const uint vertical = vram_word(0x8200u + i);
             const uint zoom = vram_word(0x8000u + i);
             if ((vertical & 0x40u) != 0u) {
@@ -75,9 +72,12 @@ void main()
                 zoom_y = zoom & 255u;
             }
             width_s = ((zoom >> 8) & 15u) + 1u;
+            // the zoom keeps as many columns as the sprite is wide: most sprites miss this pixel, and nothing
+            // else of theirs is read
+            uint off = (sx - x) & 511u;
+            if (off >= width_s) continue;
             const uint dy = (line - yv) & 511u;
-            const bool visible = !(h == 32u) ? false : true; // placeholder, replaced below
-            if (!(h == 0u || h >= 32u || ((line - yv) & 511u) < h * 16u)) continue;
+            if (!(h == 0u || h >= 32u || dy < h * 16u)) continue;
             if (x >= 320u && x <= 496u) continue;
             uint backwards = dy >> 8;
             uint zy = (dy & 255u) ^ ((backwards != 0u) ? 255u : 0u);
@@ -99,30 +99,26 @@ void main()
             if ((attr & 2u) != 0u) py ^= 15u;
             uint base = code * 128u + py * 4u;
             if (base >= c_size) base %= c_size;
-            uint dst = x;
             const uint mask_z = ZOOM_MASK[width_s - 1u];
-            for (uint hf = 0u; hf < 2u; hf++) {
-                uint src = base + (((hf ^ (attr & 1u)) != 0u) ? 0u : 64u);
-                if (src >= c_size) src %= c_size;
-                const uint p0 = rom_byte(c_off, c_size, src);
-                const uint p1 = rom_byte(c_off, c_size, src + 1u);
-                const uint p2 = rom_byte(c_off, c_size, src + 2u);
-                const uint p3 = rom_byte(c_off, c_size, src + 3u);
-                const uint hmask = (mask_z >> (8u - hf * 8u)) & 0xffu;
-                if ((p0 | p1 | p2 | p3) == 0u) {
-                    dst = (dst + popcount8(hmask)) & 511u;
-                    continue;
-                }
-                const uint pal = (attr >> 8) * 16u;
-                for (uint p = 0u; p < 8u; p++) {
-                    if ((hmask & (0x80u >> p)) == 0u) continue;
-                    const uint bit = (attr & 1u) != 0u ? (7u - p) : p;
-                    const uint pixel = ((p0 >> bit) & 1u) | (((p2 >> bit) & 1u) << 1) |
-                                       (((p1 >> bit) & 1u) << 2) | (((p3 >> bit) & 1u) << 3);
-                    if (pixel != 0u && dst == sx) pen = pal + pixel;
-                    dst = (dst + 1u) & 511u;
-                }
+            // the half that holds the column, then its off-th column kept
+            uint hf = 0u;
+            const uint left_count = popcount8(mask_z >> 8u);
+            if (off >= left_count) { hf = 1u; off -= left_count; }
+            const uint hmask = (mask_z >> (8u - hf * 8u)) & 0xffu;
+            uint p = 0u;
+            for (; p < 8u; p++) {
+                if ((hmask & (0x80u >> p)) == 0u) continue;
+                if (off == 0u) break;
+                off--;
             }
+            uint src = base + (((hf ^ (attr & 1u)) != 0u) ? 0u : 64u);
+            if (src >= c_size) src %= c_size;
+            const uint bit = (attr & 1u) != 0u ? (7u - p) : p;
+            const uint pixel = ((rom_byte(c_off, c_size, src) >> bit) & 1u) |
+                               (((rom_byte(c_off, c_size, src + 2u) >> bit) & 1u) << 1) |
+                               (((rom_byte(c_off, c_size, src + 1u) >> bit) & 1u) << 2) |
+                               (((rom_byte(c_off, c_size, src + 3u) >> bit) & 1u) << 3);
+            if (pixel != 0u) pen = (attr >> 8) * 16u + pixel;
         }
     }
 

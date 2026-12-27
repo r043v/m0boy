@@ -68,6 +68,10 @@ void neogeo_capture_line(M0VCapture *capture, NgMachine *m, unsigned line)
     if (row == 0)
         m0_vc_compare(capture, row, NG_CAPTURE_DAC, ng_dac_table(m), 128u);
     const unsigned lb = (line & 1u) ? 0x8680u : 0x8600u;
+    /* as paint_sprites bounds the list: one entry past the last non-zero one */
+    unsigned count = 96u;
+    while (count && !s->vram[lb + count - 1u]) --count;
+    regs[11] = count < 96u ? count + 1u : count;
     memcpy(listbuf, &s->vram[lb], 194u);
     listbuf[194] = 0; listbuf[195] = 0;
     m0_vc_compare(capture, row, NG_CAPTURE_LIST + row * 196u, listbuf, 196u);
