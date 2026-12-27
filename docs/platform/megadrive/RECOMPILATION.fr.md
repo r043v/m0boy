@@ -78,3 +78,19 @@ matérielle.
   la pile et le code non traduit gardent le passage par l'interpréteur.
 - La sauvegarde d'état et les mesures de cycles internes de l'hôte ne sont
   pas garanties identiques au bit près hors des fixtures.
+
+## Conformité du runtime (2026-12-27)
+
+Corrections de `md_full_bus.c` et `md_full_audio.c` d'après `genvdp`/`gen-hw`, épinglées par le test
+`megadrive_full_bus` (contre-vérification : `memscan/docs/audits/megadrive-conformite.fr.md`).
+
+- DMA fill : l'octet bas à l'adresse, puis l'octet haut « longueur » fois à l'adresse ^ 1.
+- DMA copy : l'adresse avance du registre 15.
+- Écriture VDP en mode lecture ignorée ; une écriture de registre efface le code ; un accès au data port
+  abandonne le demi-mot de commande en attente.
+- Écriture VRAM à adresse impaire : octets échangés. VSRAM au-delà de `$4F` ignorée.
+- Miroirs de la RAM 68000 de `$E00000` à `$FFFFFF`.
+- PSG : l'atténuation 15 est muette (les empreintes audio changent).
+
+Les deux films Gens utilisés (Sonic 1 2410M, Streets of Rage 1064M) donnent la même RAM et la même image
+avant et après, aux trames échantillonnées.

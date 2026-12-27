@@ -126,7 +126,7 @@ uint8_t md_full_read8(MdFull *m, uint32_t addr) {
     addr &= 0xffffffu;
     if (m->sram_enable && addr >= 0x200000u && addr < 0x210000u) return m->sram[addr & 0xffffu];
     if (addr < md_rom_size) return md_rom[addr];
-    if (addr >= 0xff0000u) return m->ram[addr & 0xffffu];
+    if (addr >= 0xe00000u) return m->ram[addr & 0xffffu]; /* work RAM and its mirrors */
     if (addr >= 0xa00000u && addr < 0xa10000u) { return md_full_sound_read(m, addr & 0xffffu); }
     if (addr >= 0xa10000u && addr <= 0xa1001fu) {
         switch (addr & 0x1eu) {
@@ -158,6 +158,7 @@ uint16_t md_full_read16(MdFull *m, uint32_t addr) {
     if (addr & 1u) { m->fault = 3; m->fault_pc = m->pc; m->slice_limit = 0; return 0xffff; }
     if (addr >= 0xc00000u && addr <= 0xc0001fu) {
         if ((addr & 0x1cu) == 4u) { m->vdp_pending = 0; return vdp_status(m); }
+        if ((addr & 0x1cu) == 0u) m->vdp_pending = 0;
         if ((addr & 0x1cu) == 8u || (addr & 0x1cu) == 12u) return (uint16_t)((((m->frame_cycles * 7u / (m->line_master ? m->line_master : 3420u)) + 224u) % 262u) << 8);   /* HV counter, $C00008-$C0000F mirrors */
         if ((addr & 0x1cu) >= 16u) return 0;   /* PSG/unused: read8 would recurse back here */
         if ((addr & 0x1cu) == 0u) {
@@ -182,12 +183,11 @@ uint32_t md_full_read32(MdFull *m, uint32_t addr) {
 static void vdp_store(MdFull *m, uint16_t v) {
     const unsigned addr = m->vdp_addr & 0xffffu;
     switch (m->vdp_code & 15u) {
-    case 1:
+    case 1: /* the other byte is at address ^ 1: an odd address swaps the word */
         m->vram[addr] = (uint8_t)(v >> 8);
-        m->vram[(addr + 1u) & 0xffffu] = (uint8_t)v;
+        m->vram[addr ^ 1u] = (uint8_t)v;
 #ifdef MD_VIDEO_CAPTURE
         md_vram_dirty[addr >> 8] = 1;
-        md_vram_dirty[((addr + 1u) & 0xffffu) >> 8] = 1;
 #endif
         break;
     case 3:
@@ -196,12 +196,37 @@ static void vdp_store(MdFull *m, uint16_t v) {
         cram_lut(m, (addr >> 1) & 63u);
         break;
     case 5:
-        m->vsram[addr % 80u] = (uint8_t)(v >> 8);
-        m->vsram[(addr + 1u) % 80u] = (uint8_t)v;
+        if ((addr & 0x7eu) < 80u) { /* 40 words; nothing behind $50-$7F */
+            m->vsram[addr & 0x7eu] = (uint8_t)(v >> 8);
+            m->vsram[(addr & 0x7eu) + 1u] = (uint8_t)v;
+        }
         break;
-    default: m->fault = 4; m->fault_pc = m->pc; m->slice_limit = 0; break;
+    default: break; /* a read or unknown code: the write is ignored */
     }
     m->vdp_addr = (m->vdp_addr + m->vdp_reg[15]) & 0xffffu;
+}
+
+/* A VRAM fill: the low byte at the address, then `count` times the high
+ * byte at address ^ 1, the address stepping by register 15.  CRAM and VSRAM
+ * targets take whole words. */
+static void vdp_fill(MdFull *m, uint16_t v, uint32_t count) {
+    if ((m->vdp_code & 15u) != 1u) {
+        while (count--) vdp_store(m, v);
+        return;
+    }
+    unsigned addr = m->vdp_addr & 0xffffu;
+    m->vram[addr] = (uint8_t)v;
+#ifdef MD_VIDEO_CAPTURE
+    md_vram_dirty[addr >> 8] = 1;
+#endif
+    while (count--) {
+        m->vram[addr ^ 1u] = (uint8_t)(v >> 8);
+#ifdef MD_VIDEO_CAPTURE
+        md_vram_dirty[addr >> 8] = 1;
+#endif
+        addr = (addr + m->vdp_reg[15]) & 0xffffu;
+    }
+    m->vdp_addr = addr;
 }
 
 /* Gens' Update_DMA: one call per line (and once when the DMA starts) removes that line's word budget from the counter and returns
@@ -229,7 +254,8 @@ static void vdp_dma(MdFull *m) {
     if (mode == 3u) {
         for (uint32_t i = 0; i < length; ++i) {
             const uint8_t v = m->vram[source++ & 0xffffu];
-            const uint32_t dst = m->vdp_addr++ & 0xffffu;
+            const uint32_t dst = m->vdp_addr & 0xffffu;
+            m->vdp_addr = (m->vdp_addr + m->vdp_reg[15]) & 0xffffu;
             m->vram[dst] = v;
 #ifdef MD_VIDEO_CAPTURE
             md_vram_dirty[dst >> 8] = 1;
@@ -297,6 +323,7 @@ static void vdp_control(MdFull *m, uint16_t v) {
     if (!m->vdp_pending && (v & 0xc000u) == 0x8000u) {
         unsigned reg = (v >> 8) & 31u;
         if (reg < 24u) m->vdp_reg[reg] = v & 255u;
+        m->vdp_code = 0; /* Golden Axe II, Sonic 3D: the data port is closed until the next command */
         if (reg <= 1u) m->slice_limit = 0;   /* interrupt enables: recheck */
         return;
     }
@@ -309,7 +336,7 @@ static void vdp_control(MdFull *m, uint16_t v) {
 
 void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
     addr &= 0xffffffu;
-    if (addr >= 0xff0000u) {
+    if (addr >= 0xe00000u) {
         m->ram[addr & 0xffffu] = v; return;
     }
     if (addr >= 0x200000u && addr < 0x210000u) {
@@ -355,7 +382,7 @@ void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
 void md_full_write16(MdFull *m, uint32_t addr, uint16_t v) {
     addr &= 0xffffffu;
     if (addr & 1u) { m->fault = 3; m->fault_pc = m->pc; m->slice_limit = 0; return; }
-    if (addr >= 0xff0000u) {
+    if (addr >= 0xe00000u) {
         m->ram[addr & 0xffffu] = v >> 8;
         m->ram[(addr + 1u) & 0xffffu] = (uint8_t)v;
         return;
@@ -363,12 +390,13 @@ void md_full_write16(MdFull *m, uint32_t addr, uint16_t v) {
     if (addr >= 0xc00000u && addr <= 0xc0001fu) {
         if ((addr & 0x1cu) == 4u) { vdp_control(m, v); return; }
         if ((addr & 0x1cu) == 0u) {
+            m->vdp_pending = 0;
             if (m->dma_fill) {
                 uint32_t count = m->vdp_reg[19] | m->vdp_reg[20] << 8;
                 if (!count) count = 65536;
                 m->dma_fill = 0;
                 if (m->gens_dma) { m->gdma_type = 2; m->gdma_rem = count; if (getenv("DP_MD_FILLLOG") && m->frames < (unsigned)atoi(getenv("DP_MD_FILLLOG"))) fprintf(stderr, "FILL f=%u line=%u fc=%u count=%u\n", (unsigned)m->frames, (unsigned)m->line, (unsigned)m->frame_cycles, (unsigned)count); }
-                while (count--) vdp_store(m, v);
+                vdp_fill(m, v, count);
             } else vdp_store(m, v);
             return;
         }

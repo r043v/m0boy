@@ -902,6 +902,15 @@ if(BUILD_TESTS)
     add_executable(test_megadrive_pad tests/test_megadrive_pad.c targets/megadrive/runtime/md.c)
     target_include_directories(test_megadrive_pad PRIVATE targets/megadrive/runtime)
     add_test(NAME megadrive_pad_bus COMMAND test_megadrive_pad)
+    add_executable(test_megadrive_full_bus tests/test_megadrive_full_bus.c
+        targets/megadrive/runtime/md_full_bus.c targets/megadrive/runtime/md_full_audio.c
+        targets/megadrive/runtime/md_full_video.c targets/megadrive/runtime/md_full_cpu.c
+        targets/megadrive/runtime/md_ym2612.c)
+    target_compile_definitions(test_megadrive_full_bus PRIVATE MD_ROM_EXTERNAL=1)
+    target_include_directories(test_megadrive_full_bus PRIVATE targets/megadrive/runtime
+        targets/m68k/runtime targets/common/runtime)
+    target_link_libraries(test_megadrive_full_bus PRIVATE m0boy_z80_runtime m)
+    add_test(NAME megadrive_full_bus COMMAND test_megadrive_full_bus)
     # the shared 68000 runtime on a machine that is not a Mega Drive
     add_executable(m68k_runtime_test tests/m68k_runtime_test.c)
     add_test(NAME m68k_runtime COMMAND m68k_runtime_test)

@@ -60,9 +60,9 @@ static void psg_tick(MdPsg *p) {
 }
 
 static int psg_output(const MdPsg *p) {
-    /* lround(1800 * 10^(-i/10)); fixed constants, no floating point. */
+    /* lround(1800 * 10^(-i/10)), attenuation 15 off; fixed constants. */
     static const int amp[16] = {
-        1800, 1430, 1136, 902, 717, 569, 452, 359, 285, 227, 180, 143, 114, 90, 72, 57,
+        1800, 1430, 1136, 902, 717, 569, 452, 359, 285, 227, 180, 143, 114, 90, 72, 0,
     };
     int mix = 0;
     for (unsigned ch = 0; ch < 3; ++ch) mix += p->high[ch] ? amp[p->volume[ch]] : -amp[p->volume[ch]];
