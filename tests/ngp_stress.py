@@ -260,10 +260,68 @@ def stress(seed, timers=False, z80=False, length=900):
     return bytes(rom)
 
 
+def bench(kind="loops", z80=False):
+    """The measuring program (host instructions per guest instruction):
+    "loops" copies, sums, calls and compares without end under the V-INT;
+    "idle" halts instead, for the cost of the video and the line ticks."""
+    p = Program(0)
+    rom = p.rom
+    rom[0x00:0x1C] = b"m0boy NGP bench".ljust(0x1C, b"\0")
+    rom[0x1C:0x20] = le(ENTRY, 4)
+    rom[0x23] = 0x10
+    rom[0x24:0x30] = b"M0BOYBENCH  "
+    handler, sub, zhandler = 0x200800, 0x200900, 0x200840
+    p.pc = handler
+    p.emit(0x38, 0xD2, le(0x4000, 3), 0x61, 0x58, 0x07)    # PUSH XWA; INCW; POP; RETI
+    p.pc = zhandler
+    p.emit(0xD2, le(0x4002, 3), 0x61, 0x07)
+    p.pc = sub
+    p.emit(0xD9, 0x80, 0xC9, 0xCC, 0x0F, 0xC9, 0xD8, 0x66, 0x02, 0xD9, 0x61, 0x0E)
+    p.pc = ENTRY
+
+    def store(addr, value):
+        p.emit(0xF2, le(addr, 3), 0x00, value)
+
+    def vector(slot, at):
+        p.emit(0xF2, le(0x6FB8 + 4 * slot, 3), 0x02, le(at & 0xFFFF, 2))
+        store(0x6FB8 + 4 * slot + 2, at >> 16)
+
+    p.emit(0x47, le(0x6C00, 4))
+    vector(5, handler)
+    store(0x8000, 0xC0)
+    store(0x8006, 0xC6)
+    if z80:
+        vector(6, zhandler)
+        store(0x71, 0x32)
+        for i, b in enumerate(bytes.fromhex("3A00083C320008E63F20F53200C0320040" "18ED")):
+            store(0x7000 + i, b)
+        store(0xB8, 0x55)
+        store(0xB9, 0x55)
+    p.emit(0x06, 0x02)                                      # EI 2
+    top = p.pc
+    if kind == "idle":
+        p.emit(0x05, 0x68, (top - (p.pc + 3)) & 0xFF)       # HALT; JR
+        return bytes(rom)
+    p.emit(0x44, le(0x5000, 4), 0x45, le(0x5200, 4))       # LD XIX, XIY
+    p.emit(0x31, le(64, 2))                                 # LD BC,#64
+    copy = p.pc
+    p.emit(0xC5, 0xF0, 0x21, 0xF5, 0xF4, 0x41)             # LD A,(XIX+); LD (XIY+),A
+    p.emit(0xC9, 0x82, 0xD9, 0x69)                          # ADD C?,A; DEC 1,BC
+    p.emit(0xD9, 0xD8, 0x6E, (copy - (p.pc + 4)) & 0xFF)    # CP BC,#0; JR NZ
+    p.emit(0x30, le(0x1234, 2), 0x21, 32)                   # LD WA,#; LD A,#32
+    alu = p.pc
+    p.emit(0xD8, 0x81, 0xD9, 0xD0, 0xEA, 0x88, 0xD8, 0xC8, le(3, 2), 0x1D, le(sub, 3))
+    p.emit(0x94, 0x22, 0xB4, 0x52)                          # LD DE,(XIX); LD (XIX),DE
+    p.emit(0xCB, 0x69, 0x6E, (alu - (p.pc + 4)) & 0xFF)     # DEC 1,C; JR NZ
+    p.emit(0x1B, le(top, 3))
+    return bytes(rom)
+
+
 def coverage(trace):
     """deepeel coverage lines from a host's --trace output"""
     pcs = sorted({int(line.split()[1], 16) for line in trace.splitlines() if line[:1].isdigit()})
-    return "".join(f"0 {pc - 0x200000:x} 21 1\n" for pc in pcs if 0x200000 <= pc < 0x400000)
+    offs = (pc - 0x200000 for pc in pcs if 0x200000 <= pc < 0x400000)
+    return "".join(f"{off >> 14:x} {off & 0x3FFF:x} 21 1\n" for off in offs)
 
 
 if __name__ == "__main__":
