@@ -461,7 +461,7 @@ void saturn_devices_reset(Saturn *s)
     const uint8_t vdp1_init[] = { 0x00, 0x03, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x58, 0xe0 };
     memcpy(s->state.vdp1_regs, vdp1_init, sizeof vdp1_init);
     vdp1_mode_status(s);
-    s->state.vdp1_regs[0x10] = 0x01;   // EDSR: before-frame end
+    s->state.vdp1_regs[0x11] = 0x01;   // EDSR: before-frame end (BEF, bit 0; the other bits read 0)
     saturn_cd_reset(s);
     saturn_scudsp_reset(s);
 }

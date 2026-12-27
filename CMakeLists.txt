@@ -424,6 +424,7 @@ if(BUILD_TESTS)
     add_test(NAME saturn_vdp1_manual_gouraud COMMAND saturn_vdp1_manual_test gouraud)
     add_test(NAME saturn_vdp1_manual_lines COMMAND saturn_vdp1_manual_test lines)
     add_test(NAME saturn_vdp1_manual_registers COMMAND saturn_vdp1_manual_test registers)
+    add_test(NAME saturn_vdp1_manual_edsr COMMAND saturn_vdp1_manual_test edsr)
     if(TARGET saturn_pack)
         # a made-up disc compressed, read back, played, damaged
         add_executable(saturn_pack_test tests/saturn_pack_test.c)

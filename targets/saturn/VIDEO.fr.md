@@ -601,3 +601,5 @@ manuel) et `saturn_vdp1_gpu_test` (mêmes pixels en Vulkan).
 - **`COPR` et `MODR`** (p. 54-58) : `COPR` reçoit l'adresse/8 de chaque commande lue et garde celle de la commande de
   fin (ou la dernière lue après un arrêt forcé par `ENDR`) ; `LOPR`, qui le recopie à l'échange des tampons, devient
   donc exact. `MODR` relit les registres en écriture seule, avec la version 1 du VDP1 en bits 15-12.
+- **`EDSR` à la mise sous tension** : le « before-frame end » était posé dans l'octet haut (`$0100`, bit inutilisé) au
+  lieu de `BEF` (`$0001`). Le manuel ne donne pas la valeur à la mise sous tension ; on garde l'intention d'origine.
