@@ -388,6 +388,15 @@ def main():
             for name in ("run_hash", "image_hash", "audio_hash"):
                 assert re.search(name + r"=(\w+)", swept_out).group(1) == \
                     re.search(name + r"=(\w+)", swept_ref).group(1), (pc_build.name, name)
+        # the same addresses as deepeel writes them: bank and offset in the ROM
+        theirs = work / "sweep-deepeel.cov"
+        pcs = [int(l, 16) for l in sweep_cov.read_text().splitlines() if l and l[0] != "#" and not l.startswith("z80")]
+        theirs.write_text("# deepeel md coverage v1 (test): bank offset flags hits\n" +
+                          "".join(f"{pc >> 14:x} {pc & 0x3FFF:x} 21 1\n" for pc in pcs))
+        deep_pc = work / "sweep_deepeel"
+        run(exe, sweep_rom, "--system", "megadrive", "--target", "pc", "--coverage", theirs, "-o", deep_pc)
+        assert (deep_pc / "src" / "md_full_code.c").read_text() == (swept_pc / "src" / "md_full_code.c").read_text(), \
+            "deepeel's coverage did not compile what the profile compiles"
         explore_locations = None
         for _ in range(2):
             ecov = work / "md_explore.cov"

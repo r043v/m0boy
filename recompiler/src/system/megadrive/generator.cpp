@@ -1,3 +1,4 @@
+#include "m0boy/deepeel_cov.h"
 #include "m0boy/megadrive_generator.h"
 #include "m0boy/console_project.h"
 #include "../../cpu/m68k/emitter.h"
@@ -93,6 +94,17 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         std::ifstream f(path);
         if (!f) throw std::runtime_error("Cannot read Mega Drive coverage: " + path.string());
         std::string line;
+        /* deepeel's coverage: the cartridge has no mapper here, so a ROM
+         * offset is the 68000 address */
+        if (std::getline(f, line) && m0boy::deepeel::is_cov_header(line)) {
+            m0boy::deepeel::each_cov_head(f, [&](const m0boy::deepeel::CovLine &l) {
+                const uint32_t pc = l.at();
+                if (!(pc & 1u) && pc + 1u < rom.size()) covered.insert(pc);
+            });
+            continue;
+        }
+        f.clear();
+        f.seekg(0);
         while (std::getline(f, line)) {
             if (line.empty() || line[0] == '#') continue;
             if (line.rfind("z80 ", 0) == 0) {
