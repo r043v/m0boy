@@ -388,6 +388,7 @@ private:
     void emit_region(std::ostream& o, int r);
     void emit_ins(std::ostream& o, const Ins& in);
     std::string go(const Ins& from, uint32_t to24) const;
+    bool port_tail(const Ins& from, uint32_t to24, std::string& out) const;
     std::string ea(const Ins& in, std::string& pre) const;
     std::string operand(const Ins& in, std::string& pre) const;
     std::string cross(const Ins& in, const char* base, const char* idx) const;
@@ -634,6 +635,18 @@ std::string Emitter::go(const Ins& from, uint32_t to24) const {
         return b;
     }
     return set + "ni = " + std::to_string(p->second.global) + "; goto chain; }";
+}
+
+/* Port mode: an unconditional transfer to a translated entry in another
+ * region becomes a C tail call (no dispatcher round trip). */
+bool Emitter::port_tail(const Ins& from, uint32_t to24, std::string& out) const {
+    if (!opt_.port) return false;
+    auto p = ins_.find(Key{to24, from.follow_ctx});
+    if (p == ins_.end() || !p->second.label || p->second.region == from.region) return false;
+    out = "SNES_SAVE(); machine.cpu.k = " + hex((to24 >> 16) & 0xFFu, 2) +
+          "; machine.cpu.pc = " + hex(to24 & 0xFFFFu) + "; return r_" +
+          std::to_string(p->second.region) + "(budget, " + std::to_string(p->second.local) + ");";
+    return true;
 }
 
 /* the operand's address as C, computed once into `pre`'s locals when the
@@ -1337,7 +1350,11 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             }
             o << "    if (" << cond[c] << ") { budget -= " << taken << ";";
             if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
-            o << " " << go(in, in.target) << " }\n";
+            std::string tail;
+            if (port_tail(in, in.target, tail))
+                o << " " << tail << " }\n";
+            else
+                o << " " << go(in, in.target) << " }\n";
             o << "    budget -= 2;";
             if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
             o << "\n";
@@ -1354,12 +1371,20 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             }
             o << "    budget -= 3;";
             if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
+            {
+                std::string tail;
+                if (port_tail(in, in.target, tail)) { o << "    { " << tail << " }\n"; return; }
+            }
             o << " " << go(in, in.target) << "\n";
             return;
         }
         if (op == Op::jmp && m == Mode::rell) { /* BRL */
             o << "    budget -= 4;";
             if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
+            {
+                std::string tail;
+                if (port_tail(in, in.target, tail)) { o << "    { " << tail << " }\n"; return; }
+            }
             o << " " << go(in, in.target) << "\n";
             return;
         }
@@ -1395,6 +1420,10 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
                 o << " if (budget <= 0) " << (far ? "{ k_ = " + hex(in.target >> 16, 2) + "; pc_ = " +
                                                        hex(in.target & 0xFFFF) + "; goto out; }"
                                                   : "{ pc_ = " + hex(in.target & 0xFFFF) + "; goto out; }");
+            {
+                std::string tail;
+                if (port_tail(in, in.target, tail)) { o << "    { " << tail << " }\n"; return; }
+            }
             o << " " << go(in, in.target) << "\n";
             return;
         }
