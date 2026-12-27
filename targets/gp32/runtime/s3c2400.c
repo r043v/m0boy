@@ -1616,6 +1616,15 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
 #endif
             result = instruction(s);
         --steps;
+#ifdef M0_ARM_PORT
+        /* HLE flip and palette waits spin on the same SWI until the next
+           display event. The port does not count per-instruction cycles, so
+           advance straight to that event instead of paying one SWI per clock. */
+        if (s->hle_waiting) {
+            s->granted_clocks = s->idle_budget = idle_clocks(s);
+            elapsed = s->idle_budget < (1u << 30) ? s->idle_budget + 1u : s->idle_budget;
+        }
+#endif
         spend(s, elapsed);
         s->hle_waiting = false;
         if (result == ARM920T_EXCEPTION) {

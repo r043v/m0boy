@@ -748,8 +748,10 @@ std::string fixed_expression(int mode, uint32_t pc, uint32_t word, const Constan
     return inner;
 }
 
-std::string gp32_function_definition(const ArmFunctionPlan& plan, int mode) {
-    static constexpr int RETURN = 0, CHANGED = 2, EXCEPTION = 3;
+std::string gp32_function_definition(const ArmFunctionPlan& plan, int mode,
+                                     const std::map<uint32_t, ArmFunctionPlan>& functions,
+                                     const std::map<uint32_t, ArmFunctionPlan>& thumb_functions) {
+    static constexpr int RETURN = 0, LEAVE = 1, CHANGED = 2, EXCEPTION = 3;
     const unsigned width = kWidth[mode];
     std::string out = fmt("int m0_gp32_func_%s_%08x(Arm920t *cpu, Arm920tAot *run)\n{\n", kMode[mode], plan.entry);
     std::string addresses, words;
@@ -775,9 +777,57 @@ std::string gp32_function_definition(const ArmFunctionPlan& plan, int mode) {
         return fmt("            armv4t_exception(cpu, A4_DATA_ABORT, 0x%08xu);\n"
                    "            return %d;\n", pc, EXCEPTION);
     };
+    if (plan.unbounded) {
+        sink.enter = [](uint32_t pc) {
+            return fmt("    if (run->left <= 2) {\n") +
+                   arm_function_store(fmt("0x%08xu", pc), "psr") +
+                   fmt("        return %d;\n    }\n", LEAVE);
+        };
+    }
+    sink.backedge = [](uint32_t pc, uint32_t target) {
+        (void)pc;
+        return fmt("        if (++run->port_spins >= 4096u) {\n"
+                   "            run->port_spins = 0;\n"
+                   "            run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;\n") +
+               arm_function_store(fmt("0x%08xu", target), "psr") +
+               fmt("            return %d;\n        }\n", LEAVE);
+    };
+    sink.leave_to = [](const std::string& lr_expr, const std::string& pc_expr) {
+        return fmt("            r[14] = %s;\n", lr_expr.c_str()) +
+               arm_function_store(pc_expr, "psr") + fmt("            return %d;\n", LEAVE);
+    };
+    sink.call = [&](uint32_t pc, uint32_t target, uint32_t return_pc, bool thumb_target) -> std::string {
+        (void)pc;
+        const auto& table = thumb_target ? thumb_functions : functions;
+        const auto found = table.find(target);
+        const uint32_t lr_value = thumb_target ? (return_pc | 1u) : return_pc;
+        const char* want_t = thumb_target ? "((cpu->cpsr & 32u) != 0)" : "((cpu->cpsr & 32u) == 0)";
+        const char* want_t_ok = thumb_target ? "(cpu->cpsr & A4_T)" : "!(cpu->cpsr & A4_T)";
+        std::string code = "        {\n";
+        code += fmt("            r[14] = 0x%08xu;\n", lr_value);
+        code += arm_function_store(fmt("0x%08xu", target), "psr");
+        if (found == table.end()) {
+            code += fmt("            return %d;\n        }\n", LEAVE);
+            return code;
+        }
+        const unsigned callee_max = found->second.max_steps;
+        code += fmt("            if ((%s) && !interrupted(cpu) && %s) {\n", 
+                    callee_max ? fmt("run->left > %uu", callee_max + 1u).c_str()
+                               : "run->left > 2u", want_t);
+        code += fmt("                int fr = m0_gp32_func_%s_%08x(cpu, run);\n",
+                    kMode[thumb_target ? THUMB : ARM], target);
+        code += fmt("                if (fr == %d && cpu->r[15] == 0x%08xu && %s) {\n", RETURN, return_pc, want_t_ok);
+        code += arm_function_load();
+        code += fmt("                } else if (fr == %d) {\n", CHANGED);
+        code += fmt("                    r[14] = 0x%08xu;\n", lr_value);
+        code += arm_function_store(fmt("0x%08xu", target), "psr");
+        code += fmt("                    return %d;\n                } else {\n                    return fr;\n                }\n",
+                    LEAVE);
+        code += fmt("            } else {\n                return %d;\n            }\n        }\n", LEAVE);
+        return code;
+    };
     out += mode == ARM ? emit_arm_function_body(plan, sink) : emit_thumb_function_body(plan, sink);
     out += fmt("    return %d;\n}\n\n", CHANGED);
-    (void)RETURN;
     return out;
 }
 
@@ -987,7 +1037,6 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
             if (functions.count(target) || !program.code[ARM].count(target)) continue;
             ArmFunctionPlan plan;
             if (!analyze_arm_function(program.code[ARM], target, plan)) continue;
-            definitions += gp32_function_definition(plan, ARM);
             functions.emplace(target, std::move(plan));
         }
         for (const auto& [pc, word] : program.code[THUMB]) {
@@ -1001,8 +1050,19 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
             if (thumb_functions.count(target) || !program.code[THUMB].count(target)) continue;
             ArmFunctionPlan plan;
             if (!analyze_thumb_function(program.code[THUMB], target, plan)) continue;
-            definitions += gp32_function_definition(plan, THUMB);
             thumb_functions.emplace(target, std::move(plan));
+        }
+        for (auto it = functions.begin(); it != functions.end();) {
+            const std::string def = gp32_function_definition(it->second, ARM, functions, thumb_functions);
+            if (def.empty()) { it = functions.erase(it); continue; }
+            definitions += def;
+            ++it;
+        }
+        for (auto it = thumb_functions.begin(); it != thumb_functions.end();) {
+            const std::string def = gp32_function_definition(it->second, THUMB, functions, thumb_functions);
+            if (def.empty()) { it = thumb_functions.erase(it); continue; }
+            definitions += def;
+            ++it;
         }
     }
     std::string prototypes;
@@ -1033,6 +1093,7 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
     out << waits.render(program.code);
     if (options.compact) out << kFOLDED;
     out << kHEADER << map_macros(program) << kMISSES;
+    if (options.port) out << prototypes;
     out << definitions;
     if (options.count) out << kCOUNTS;
     std::set<uint32_t> regions;

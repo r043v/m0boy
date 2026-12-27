@@ -167,7 +167,8 @@ static inline Arm920tStep gp32_call_func(int (*func)(Arm920t *, Arm920tAot *),
 {
     bool pending = cpu->waiting || (cpu->irq && !(cpu->cpsr & 128u)) ||
                    (cpu->fiq_line && !(cpu->cpsr & 64u));
-    if (run->left <= max_steps + 1u || pending || (((cpu->cpsr & 32u) != 0) != thumb)) {
+    if ((max_steps ? run->left <= max_steps + 1u : run->left <= 2u) || pending ||
+        (((cpu->cpsr & 32u) != 0) != thumb)) {
         cpu->r[14] = lr;
         cpu->r[15] = target;
         return ARM920T_INSTRUCTION;

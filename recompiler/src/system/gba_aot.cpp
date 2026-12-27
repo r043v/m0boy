@@ -461,9 +461,10 @@ std::string gba_function_guard(const ArmFunctionPlan& plan, unsigned width) {
     return checks.empty() ? "1" : checks;
 }
 
-std::string gba_function_definition(const ArmFunctionPlan& plan, const std::string& guard, int mode) {
+std::string gba_function_definition(const ArmFunctionPlan& plan, const std::string& guard, int mode,
+                                    const std::map<uint32_t, ArmFunctionPlan>& functions,
+                                    const std::map<uint32_t, ArmFunctionPlan>& thumb_functions) {
     if (guard.empty()) return {};
-    const unsigned width = kWidth[mode];
     std::string out = fmt("int m0_gba_func_%s_%08x(GbaBus *g, unsigned *steps)\n{\n", kMode[mode], plan.entry);
     out += "    Armv4tState *cpu = &g->cpu;\n";
     const char* expected_t = mode == ARM ? "(cpu->cpsr & A4_T)" : "!(cpu->cpsr & A4_T)";
@@ -481,6 +482,38 @@ std::string gba_function_definition(const ArmFunctionPlan& plan, const std::stri
                    write ? "A4_WRITE" : "0", value.c_str());
     };
     sink.trap = [](uint32_t) { return "            return M0_GBA_FUNC_EXCEPTION;\n"; };
+    sink.backedge = [](uint32_t pc, uint32_t target) {
+        return fmt("        gba_port_backedge(g, 0x%08xu);\n"
+                   "        if (g->attention && gba_wanted(g)) {\n", pc) +
+               arm_function_store(fmt("0x%08xu", target), "psr") + "            return 1;\n        }\n";
+    };
+    sink.leave_to = [](const std::string& lr_expr, const std::string& pc_expr) {
+        return fmt("            r[14] = %s;\n", lr_expr.c_str()) +
+               arm_function_store(pc_expr, "psr") + "            return 1;\n";
+    };
+    sink.call = [&](uint32_t pc, uint32_t target, uint32_t return_pc, bool thumb_target) -> std::string {
+        (void)pc;
+        const auto& table = thumb_target ? thumb_functions : functions;
+        const auto found = table.find(target);
+        const uint32_t lr_value = thumb_target ? (return_pc | 1u) : return_pc;
+        const char* want_t = thumb_target ? "(cpu->cpsr & A4_T)" : "!(cpu->cpsr & A4_T)";
+        std::string code = "        {\n";
+        code += fmt("            r[14] = 0x%08xu;\n", lr_value);
+        code += arm_function_store(fmt("0x%08xu", target), "psr");
+        if (found == table.end()) {
+            code += "            return 1;\n        }\n";
+            return code;
+        }
+        code += fmt("            int fr = m0_gba_func_%s_%08x(g, steps);\n", kMode[thumb_target ? THUMB : ARM], target);
+        code += fmt("            if (fr == %d && cpu->r[15] == 0x%08xu && %s) {\n", FUNC_RETURN,
+                    thumb_target ? return_pc : return_pc, want_t);
+        code += arm_function_load();
+        code += "            } else if (fr == " + std::to_string(FUNC_CHANGED) + ") {\n";
+        code += fmt("                r[14] = 0x%08xu;\n", lr_value);
+        code += arm_function_store(fmt("0x%08xu", target), "psr");
+        code += "                return 1;\n            } else {\n                return fr;\n            }\n        }\n";
+        return code;
+    };
     out += mode == ARM ? emit_arm_function_body(plan, sink) : emit_thumb_function_body(plan, sink);
     out += fmt("    return %d;\n}\n\n", FUNC_CHANGED);
     return out;
@@ -753,10 +786,6 @@ bool gba_recompile(const std::string& map_path, const std::string& image_path, c
                 continue;
             ArmFunctionPlan plan;
             if (!analyze_arm_function(code[ARM], target, plan)) continue;
-            const std::string guard = gba_function_guard(plan, 4);
-            const std::string definition = gba_function_definition(plan, guard, ARM);
-            if (definition.empty()) continue;
-            definitions += definition;
             functions.emplace(target, std::move(plan));
         }
         for (const auto& [pc, word] : code[THUMB]) {
@@ -770,10 +799,6 @@ bool gba_recompile(const std::string& map_path, const std::string& image_path, c
             if (thumb_functions.count(target) || !code[THUMB].count(target)) continue;
             ArmFunctionPlan plan;
             if (!analyze_thumb_function(code[THUMB], target, plan)) continue;
-            const std::string guard = gba_function_guard(plan, 2);
-            const std::string definition = gba_function_definition(plan, guard, THUMB);
-            if (definition.empty()) continue;
-            definitions += definition;
             thumb_functions.emplace(target, std::move(plan));
         }
     }
@@ -786,6 +811,18 @@ bool gba_recompile(const std::string& map_path, const std::string& image_path, c
         (void)plan;
         prototypes += fmt("int m0_gba_func_thumb_%08x(GbaBus *, unsigned *);\n", entry);
     }
+    if (options.port) {
+        for (const auto& [entry, plan] : functions) {
+            const std::string guard = gba_function_guard(plan, 4);
+            const std::string definition = gba_function_definition(plan, guard, ARM, functions, thumb_functions);
+            if (!definition.empty()) definitions += definition;
+        }
+        for (const auto& [entry, plan] : thumb_functions) {
+            const std::string guard = gba_function_guard(plan, 2);
+            const std::string definition = gba_function_definition(plan, guard, THUMB, functions, thumb_functions);
+            if (!definition.empty()) definitions += definition;
+        }
+    }
     const fs::path path(output);
     remove_parts(path);
     const auto write = [&](const fs::path& name, const std::string& text) {
@@ -795,7 +832,8 @@ bool gba_recompile(const std::string& map_path, const std::string& image_path, c
         if (!out) error = "cannot write " + name.string();
         return bool(out);
     };
-    std::string text = "/* Generated by m0recomp: do not edit. */\n#include \"gba_aot_code.h\"\n#include \"gba_aot.h\"\n\n" + definitions;
+    std::string text = "/* Generated by m0recomp: do not edit. */\n#include \"gba_aot_code.h\"\n#include \"gba_aot.h\"\n\n" +
+                       prototypes + definitions;
     for (size_t i = 0; i < parts.size(); ++i) {
         const auto name = path.parent_path() / (path.stem().string() + fmt(".part%03zu.c", i));
         if (!write(name, generate_part(waits, code, variants, parts[i], rom, options.port, functions, thumb_functions, prototypes))) return false;
