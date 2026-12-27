@@ -1253,7 +1253,10 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         } else if (target == FRC_LOW) {
             saturn_poke(s, FRC_HIGH, s->sh->onchip[FRT_TEMP]);
             saturn_poke(s, FRC_LOW, byte);
-        } else if (target - 0x05b0042eu < 2) {   // MCIRE: clear the corresponding MCIPD bits
+        } else if (target - 0x05b00420u < 2 || target - 0x05b0042cu < 2) {
+            /* SCIPD / MCIPD (ST-077 4.4): only bit 5, the manual request, can be written; the other bits are read-only */
+            if (target & 1u) saturn_poke(s, target, saturn_peek(s, target) | (byte & 0x20u));
+        } else if (target - 0x05b00422u < 2 || target - 0x05b0042eu < 2) {   // SCIRE / MCIRE: clear the pending bits
             const uint32_t pending = target - 2;
             saturn_poke(s, pending, saturn_peek(s, pending) & (uint8_t)~byte);
         } else if (target - 0x05b00418u < 6) {   // SCSP timers A, B and C
@@ -1268,6 +1271,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         s->sh->onchip[0x80] = wdt_csr; s->sh->onchip[0x81] = wdt_cnt;
         saturn_wdt_write(s, value);
     }
+    if (physical <= 0x05b00416u && physical + width > 0x05b00416u) saturn_scsp_dma(s);
     if (physical - 0xffffffe0u < 4u) {   // BCR1: bit 15 (MASTER) is the CPU's own pin, read-only; the BIOS writes the register on both CPUs and the slave must keep reading 1 (the game picks its per-CPU context from it)
         uint8_t *oc = s->sh->onchip;
         oc[0x1e2] = (uint8_t)((oc[0x1e2] & 0x7fu) | (s->state.in_slave ? 0x80u : 0u));

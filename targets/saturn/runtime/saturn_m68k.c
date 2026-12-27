@@ -20,6 +20,18 @@ static int dbg(void) { static int f = -1; if (f < 0) f = getenv("DEEPEEL_SAT_SND
 static uint32_t reg16(const Saturn *s, unsigned r) { return (uint32_t)s->state.scsp[r] << 8 | s->state.scsp[r + 1]; }
 static void set16(Saturn *s, unsigned r, uint32_t v) { s->state.scsp[r] = (uint8_t)(v >> 8); s->state.scsp[r + 1] = (uint8_t)v; }
 
+/* KYONEX: every slot takes its KYONB. */
+static void scsp_key_execute(Saturn *s)
+{
+    for (unsigned n = 0; n < 32; n++) {
+        if ((s->state.scsp[n * 0x20u] & 8u) != 0)
+            saturn_scsp_sound_key_on(s, n);
+        else
+            saturn_scsp_sound_key_off(s, n);
+    }
+    s->state.scsp[0] &= (uint8_t)~0x10u;
+}
+
 uint32_t sat68k_bus_read(M68kCpu *m, uint32_t a, unsigned size)
 {
     Saturn *s = m->user;
@@ -53,6 +65,36 @@ uint32_t sat68k_bus_read(M68kCpu *m, uint32_t a, unsigned size)
     return v;
 }
 
+/* SCSP internal DMA (ST-077 4.4, figure 4.66): words between the sound RAM and the registers ($100000-$100EE3), both
+ * addresses increasing.  DMEA[19:1] is in $412 and in the top bits of $414, DRGA[11:1] in $414, DGATE/DDIR/DEXE and
+ * DTLG[11:1] in $416.  DGATE writes zeroes; DDIR=1 goes from the registers to the memory.  DEXE clears itself and
+ * the end of transfer raises bit 4 of SCIPD and MCIPD.  The transfer is instantaneous; the DMA registers
+ * themselves are never touched by it. */
+void saturn_scsp_dma(Saturn *s)
+{
+    const uint32_t ctl = reg16(s, 0x416);
+    if (!(ctl & 0x1000u)) return;
+    saturn_sound_settle(s);
+    const uint32_t hi = reg16(s, 0x414);
+    uint32_t mem = (reg16(s, 0x412) & 0xfffeu) | (hi & 0xf000u) << 4;
+    uint32_t reg = hi & 0x0ffeu;
+    for (unsigned n = (ctl & 0x0ffeu) >> 1; n; n--, mem += 2, reg = (reg + 2) & 0xffeu) {
+        const int dma_reg = reg >= 0x412u && reg < 0x418u;
+        uint8_t *ram = s->state.sound + (mem & 0x7fffeu);
+        if (ctl & 0x2000u) {
+            const uint32_t w = ctl & 0x4000u || reg >= 0xee4u ? 0u : reg16(s, reg);
+            ram[0] = (uint8_t)(w >> 8); ram[1] = (uint8_t)w;
+        } else if (!dma_reg && reg < 0xee4u) {
+            const uint32_t w = ctl & 0x4000u ? 0u : (uint32_t)ram[0] << 8 | ram[1];
+            set16(s, reg, w);
+            if (reg < 0x400u && (reg & 0x1fu) == 0 && (w & 0x1000u)) scsp_key_execute(s);
+        }
+    }
+    set16(s, 0x416, ctl & ~0x1000u);
+    set16(s, 0x420, reg16(s, 0x420) | 0x10u);
+    set16(s, 0x42c, reg16(s, 0x42c) | 0x10u);
+}
+
 void sat68k_bus_write(M68kCpu *m, uint32_t a, unsigned size, uint32_t v)
 {
     Saturn *s = m->user;
@@ -81,18 +123,12 @@ void sat68k_bus_write(M68kCpu *m, uint32_t a, unsigned size, uint32_t v)
                 if (r == 0x42du) s->state.scsp[r] |= (uint8_t)(b & 0x20u);
             } else {
                 s->state.scsp[r] = b;
-                if (r < 0x400u && (r & 0x1fu) == 0 && (b & 0x10u)) {   // KYONEX: every slot takes its KYONB
-                    for (unsigned n = 0; n < 32; n++) {
-                        if ((s->state.scsp[n * 0x20u] & 8u) != 0)
-                            saturn_scsp_sound_key_on(s, n);
-                        else
-                            saturn_scsp_sound_key_off(s, n);
-                    }
-                    s->state.scsp[0] &= (uint8_t)~0x10u;
-                }
+                if (r < 0x400u && (r & 0x1fu) == 0 && (b & 0x10u)) scsp_key_execute(s);
             }
         }
     }
+    const uint32_t first = a & 0xffffffu;
+    if (first <= 0x100416u && first + size > 0x100416u) saturn_scsp_dma(s);   // the whole access is in: DTLG follows DEXE
 }
 
 static unsigned irq_level(const Saturn *s)
