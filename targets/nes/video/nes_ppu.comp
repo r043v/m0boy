@@ -1,0 +1,125 @@
+#version 450
+// The NES 2C02 picture from a capture (nes_capture.c): the software
+// reference renderer (../runtime/ppu.c, render_line) restated per pixel.
+// It is the oracle: any difference here is a bug.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint NT = 0x2000u;
+const uint PAL = 0x2800u;
+const uint OAM = 0x2820u;
+
+const uint COLORS[64] = uint[64](
+    0x7BEFu, 0x001Fu, 0x0017u, 0x4157u, 0x9010u, 0xA804u, 0xA880u, 0x88A0u,
+    0x5180u, 0x03C0u, 0x0340u, 0x02C0u, 0x020Bu, 0x0000u, 0x0000u, 0x0000u,
+    0xBDF7u, 0x03DFu, 0x02DFu, 0x6A3Fu, 0xD819u, 0xE00Bu, 0xF9C0u, 0xE2E2u,
+    0xABE0u, 0x05C0u, 0x0540u, 0x0548u, 0x0451u, 0x0000u, 0x0000u, 0x0000u,
+    0xFFDFu, 0x3DFFu, 0x6C5Fu, 0x9BDFu, 0xFBDFu, 0xFAD3u, 0xFBCBu, 0xFD08u,
+    0xFDC0u, 0xBFC3u, 0x5ECAu, 0x5FD3u, 0x075Bu, 0x7BCFu, 0x0000u, 0x0000u,
+    0xFFFFu, 0xA73Fu, 0xBDDFu, 0xDDDFu, 0xFDDFu, 0xFD38u, 0xF696u, 0xFF15u,
+    0xFECFu, 0xDFCFu, 0xBFD7u, 0xBFDBu, 0x07FFu, 0xFEDFu, 0x0000u, 0x0000u
+);
+
+uint line_at;
+
+uint byte_at(uint a)
+{
+    return (memory[a >> 2] >> ((a & 3u) * 8u)) & 255u;
+}
+uint chr(uint a) { return byte_at(a & 0x1fffu); }
+uint nt(uint a) { return byte_at(NT + (a & 0x7ffu)); }
+uint pal(uint i) { return byte_at(PAL + (i & 31u)) & 0x3fu; }
+uint oam(uint i) { return byte_at(OAM + i); }
+uint reg(uint r) { return regs[line_at + r]; }
+
+uint argb565(uint c)
+{
+    return 0xff000000u | ((c & 0xf800u) << 8) | ((c & 0x07e0u) << 5) | ((c & 0x001fu) << 3);
+}
+
+uint bg_pixel_index(uint screen_x, uint ctrl, uint mask, uint v, uint vm, uint fine_x)
+{
+    if ((mask & 0x08u) == 0u) return 0u;
+    if ((mask & 0x02u) == 0u && screen_x < 8u) return 0u;
+    const uint s = screen_x + fine_x;
+    const uint tile_i = s >> 3;
+    const uint bit = 7u - (s & 7u);
+    const uint coarse_x0 = v & 31u;
+    const uint cxsum = coarse_x0 + tile_i;
+    const uint coarse_x = cxsum & 31u;
+    uint table = (v & 0x0c00u) ^ (((cxsum >> 5) != 0u) ? 0x0400u : 0u);
+    const uint coarse_y = (v >> 5) & 31u;
+    const uint fine_y = (v >> 12) & 7u;
+    const uint at = 0x2000u | table | (coarse_y << 5) | coarse_x;
+    const uint tile_at = vm != 0u ? (at & 0x07ffu)
+                                  : ((at & 0x03ffu) | ((at & 0x0800u) >> 1));
+    const uint tile = nt(tile_at);
+    const uint aa = 0x2000u | table | 0x03c0u | ((coarse_y & 0x1cu) << 1) | ((coarse_x & 0x1cu) >> 2);
+    const uint attr_at = vm != 0u ? (aa & 0x07ffu)
+                                  : ((aa & 0x03ffu) | ((aa & 0x0800u) >> 1));
+    const uint attr = nt(attr_at);
+    const uint shift = (coarse_x & 2u) | ((coarse_y & 2u) << 1);
+    const uint palette = (attr >> shift) & 3u;
+    const uint page = (ctrl & 0x10u) != 0u ? 0x1000u : 0u;
+    const uint pattern = page + tile * 16u + fine_y;
+    const uint lo = chr(pattern), hi = chr(pattern + 8u);
+    const uint c = ((lo >> bit) & 1u) | (((hi >> bit) & 1u) << 1);
+    return c != 0u ? ((palette << 2) | c) : 0u;
+}
+
+uint pixel(uint x, uint line, uint ctrl, uint mask, uint fine_x, uint v, uint vm)
+{
+    const bool spr_on = (mask & 0x10u) != 0u;
+    uint bg_idx = bg_pixel_index(x, ctrl, mask, v, vm, fine_x);
+    uint result = bg_idx != 0u ? pal(bg_idx) : pal(0u);
+
+    if (!spr_on) return result;
+    const uint height = (ctrl & 0x20u) != 0u ? 16u : 8u;
+    uint found = 0u;
+    for (uint s = 0u; s < 64u; s++) {
+        const uint sy = oam(s * 4u) + 1u;
+        if (line < sy || line >= sy + height) continue;
+        found++;
+        if (found > 8u) break;
+        const uint row = line - sy;
+        const uint tile_num = oam(s * 4u + 1u);
+        const uint attr = oam(s * 4u + 2u);
+        const uint flip_v = (attr & 0x80u) != 0u ? height - 1u - row : row;
+        uint pattern;
+        if ((ctrl & 0x20u) != 0u)
+            pattern = ((tile_num & 1u) != 0u ? 0x1000u : 0u) + (tile_num & 0xfeu) * 16u +
+                      (flip_v & 7u) + ((flip_v & 8u) != 0u ? 16u : 0u);
+        else
+            pattern = tile_num * 16u + flip_v + ((ctrl & 0x08u) != 0u ? 0x1000u : 0u);
+        const uint lo = chr(pattern), hi = chr(pattern + 8u);
+        const bool behind = (attr & 0x20u) != 0u;
+        const uint px0 = oam(s * 4u + 3u);
+        for (uint bit = 0u; bit < 8u; bit++) {
+            const uint px = px0 + bit;
+            if (px >= 256u) break;
+            if (px != x) continue;
+            if ((mask & 0x04u) == 0u && px < 8u) continue;
+            const uint shift_bit = (attr & 0x40u) != 0u ? bit : 7u - bit;
+            const uint c = (((hi >> shift_bit) & 1u) << 1) | ((lo >> shift_bit) & 1u);
+            if (c == 0u) continue;
+            if (!behind || bg_idx == 0u)
+                result = pal(0x10u + ((attr & 3u) << 2) + c);
+        }
+    }
+    return result;
+}
+
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = first + gl_GlobalInvocationID.y;
+    if (x >= width) return;
+    line_at = y * reg_words;
+    const uint ctrl = reg(0), mask = reg(1), fine_x = reg(2), v = reg(3), vm = reg(4);
+    const uint p = pixel(x, y, ctrl, mask, fine_x, v, vm);
+    picture[y * width + x] = argb565(COLORS[p & 63u]);
+}

@@ -101,9 +101,8 @@ void nes_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, 
 uint32_t nes_state_frame(void);
 uint32_t nes_state_identity(void);
 
-#endif
-
-
 #ifdef __cplusplus
 }
+#endif
+
 #endif

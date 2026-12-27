@@ -291,9 +291,52 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                       "#define PC_COLS 256\n#define PC_ROWS 240\n#define M0_SCREEN_ROWS 240\n"
                       "#define NES_PPU_REFERENCE 1\n");
                 write(o.output / "CMakeLists.txt", replace(read(pc / "CMakeLists.txt.in"), "@NAME@", o.name));
-                // the same build without CMake (m0recomp's direct driver): every source of src/, the SD card protocol aside
-                project::PcProgram prog; prog.exe = o.name; prog.omit = {"m0_sd.c"}; prog.globs = {"src/*.c", "src/*.cpp"};
-                project::write_manifest(o.output, {prog});
+                /* the optional Vulkan compositor: copied always, compiled when the
+                 * build finds the Vulkan headers and glslangValidator */
+                {
+                    const fs::path targets = o.meta_templates.parent_path();
+                    for (const char* name : { "m0_vk.c", "m0_vk.h", "m0_vk_swapchain.c", "m0_vk_swapchain.h",
+                                              "m0_vcapture.c", "m0_vcapture.h", "shaders/m0_present.vert",
+                                              "shaders/m0_present.frag" })
+                        copy_template(targets / "common" / "video" / name, src / fs::path(name).filename());
+                    for (const char* name : { "nes_capture.c", "nes_capture.h", "nes_ppu.comp" })
+                        copy_template(targets / "nes" / "video" / name, src / name);
+                    copy_template(targets / "consoles" / "pc" / "pc_vulkan.c", src / "pc_vulkan.c");
+                    const std::vector<std::pair<std::string, std::string>> shaders = {
+                        {"m0_present.vert", "m0_present_vert_spirv"},
+                        {"m0_present.frag", "m0_present_frag_spirv"},
+                        {"nes_ppu.comp", "nes_ppu_spirv"}};
+                    const std::vector<std::string> vulkan_sources = {
+                        "pc_vulkan.c", "m0_vk.c", "m0_vk_swapchain.c", "m0_vcapture.c", "nes_capture.c"};
+                    std::string vulkan_manifest = "needs vulkan glslang\n", vulkan_cmake, vulkan_headers, vulkan_files;
+                    for (const auto& [file, var] : shaders) {
+                        vulkan_manifest += "spirv src/" + file + " " + var + " " + var + ".h\n";
+                        vulkan_cmake += "    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h\n"
+                                        "        COMMAND ${GLSLANG} -V --target-env vulkan1.0 --vn " + var + " -o ${CMAKE_CURRENT_BINARY_DIR}/" + var +
+                                        ".h ${CMAKE_CURRENT_SOURCE_DIR}/src/" + file + "\n"
+                                        "        DEPENDS src/" + file + " VERBATIM)\n";
+                        vulkan_headers += " ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h";
+                    }
+                    vulkan_manifest += "def M0BOY_PC_VULKAN=1 NES_VIDEO_CAPTURE=1\nlib vulkan\nsrc";
+                    for (const auto& file : vulkan_sources) {
+                        vulkan_manifest += " src/" + file;
+                        vulkan_files += " src/" + file;
+                    }
+                    write(o.output / "m0_vulkan.cmake",
+                          "find_package(Vulkan QUIET)\nfind_program(GLSLANG glslangValidator)\n"
+                          "if(Vulkan_FOUND AND GLSLANG)\n" + vulkan_cmake +
+                          "    target_sources(" + o.name + " PRIVATE" + vulkan_files + vulkan_headers + ")\n"
+                          "    target_include_directories(" + o.name + " PRIVATE ${CMAKE_CURRENT_BINARY_DIR})\n"
+                          "    target_compile_definitions(" + o.name + " PRIVATE M0BOY_PC_VULKAN=1 NES_VIDEO_CAPTURE=1)\n"
+                          "    target_link_libraries(" + o.name + " PRIVATE Vulkan::Vulkan)\nendif()\n");
+                    // the same build without CMake (m0recomp's direct driver): every source of src/, the SD card protocol aside
+                    project::PcProgram prog; prog.exe = o.name; prog.omit = {"m0_sd.c"};
+                    prog.globs = {"src/*.c", "src/*.cpp"};
+                    for (const auto& file : vulkan_sources)
+                        prog.omit.insert(prog.omit.begin(), file);
+                    project::write_manifest(o.output, {prog});
+                    std::ofstream(o.output / "m0boy.build", std::ios::app) << vulkan_manifest << "\nend\n";
+                }
             } else if (pokitto) {
                 copy_template(t.frontend() / "m0_sd.c", src / "m0_sd.c");
                 project::copy_pokitto_drivers(t, src, {"pokitto_lcd_asm.S", "pokitto_audio_asm.S", "pokitto_sd.c"});

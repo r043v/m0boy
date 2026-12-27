@@ -80,10 +80,20 @@ int nes_ppu_line(nes_ppu_t *ppu, unsigned line);
 void nes_ppu_set_rows(nes_ppu_t *ppu, unsigned rows);
 /* Rebuild derived renderer data after the machine memory is restored. */
 void nes_ppu_state_loaded(nes_ppu_t *ppu);
-
+#ifdef NES_VIDEO_CAPTURE
+/* A GPU compositor (../video/nes_capture.h): every nametable and CHR-RAM
+ * writer marks its 256-byte block; the capture clears the marks. */
+extern uint8_t nes_video_nt_dirty[2048 >> 8];
+extern uint8_t nes_chr_dirty[8192 >> 8];
+#define NES_VIDEO_NT_MARK(address) (nes_video_nt_dirty[((address) & 0x7ff) >> 8] = 1)
+#define NES_VIDEO_CHR_MARK(address) (nes_chr_dirty[((address) & 0x1fff) >> 8] = 1)
+/* Nonzero: the PC front end composites the frame; the callback captures the
+ * line and skips the CPU reference render (sprite 0 stays on the CPU). */
+extern void (*nes_video_capture_hook)(const nes_ppu_t *ppu, unsigned line);
 #endif
-
 
 #ifdef __cplusplus
 }
+#endif
+
 #endif

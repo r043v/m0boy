@@ -11,7 +11,7 @@ list(FILTER SOURCES EXCLUDE REGEX "m0_sd\\.c$")
 # The Vulkan backend is compiled only when the project's m0_vulkan.cmake finds
 # the headers and glslangValidator; its sources are added there (and these
 # files may still be present in src/ for projects built without it).
-list(FILTER SOURCES EXCLUDE REGEX "(^|/)(pc_vulkan|m0_vk|m0_vk_swapchain|m0_vcapture|ws_capture|sg_capture|gg_capture|gb_capture)\\.c$")
+list(FILTER SOURCES EXCLUDE REGEX "(^|/)(pc_vulkan|m0_vk|m0_vk_swapchain|m0_vcapture|ws_capture|sg_capture|gg_capture|gb_capture|nes_capture|pce_capture|ngp_capture|md_capture|snes_capture|neogeo_capture)\\.c$")
 add_executable(@NAME@ ${SOURCES})
 target_include_directories(@NAME@ PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 include("${CMAKE_CURRENT_SOURCE_DIR}/m0_vulkan.cmake" OPTIONAL)

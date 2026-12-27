@@ -206,6 +206,8 @@ def main():
                     check_vulkan(exe, 60, root, 'msx')
                     check_without_vulkan(project, 60, root, 'msx')
                 if system == 'nes':
+                    check_vulkan(exe, 60, root, 'nes')
+                    check_without_vulkan(project, 60, root, 'nes')
                     nes_exe = exe
             pico_exe = None
             if pico_project:

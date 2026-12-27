@@ -45,6 +45,12 @@
 #define SG_STALL_US (6u * SG_FRAME_US)
 #include "sg_frontend.h"
 #include "m0_rows.h"
+#if defined(M0BOY_PC_VULKAN) && M0_TARGET_PC
+#include "nes_capture.h"
+#include "nes_ppu_spirv.h"
+static M0VCapture nes_capture;
+static void nes_gpu_activate(int on) { if (on) nes_capture_attach(&nes_capture); else nes_capture_detach(); }
+#endif
 #if defined(NES_STATE_NAME83)
 #include "m0_state.h"
 #include "m0_sd.h"
@@ -301,7 +307,12 @@ static void frame(void *) {
 #include "m0_rom_ext.h"
 #include "nes_rom_id.h"
 #endif
+#if M0_TARGET_PC
+int main(int argc, char **argv) {
+    pc_hw_args(argc, argv);
+#else
 int main() {
+#endif
 #ifdef M0_ROM_EXTERNAL
     {
         const uint8_t *image = m0_romx_load(NES_ROM_EXPECT_SIZE, NES_ROM_EXPECT_CRC32, NES_ROM_NAME);
@@ -326,6 +337,13 @@ int main() {
 #endif
 #if M0_TARGET_POKITTO
     nes_ppu_set_rows(&machine.ppu, 176);
+#endif
+#if defined(M0BOY_PC_VULKAN) && M0_TARGET_PC
+    if (nes_capture_init(&nes_capture)) {
+        PcGpuConfig gpu = { &nes_capture, nes_ppu_spirv, sizeof nes_ppu_spirv, PC_COLS, PC_ROWS,
+                            NES_CAPTURE_MEMORY, NES_CAPTURE_REG_WORDS, nes_gpu_activate };
+        if (!pc_hw_gpu_start(&gpu)) nes_capture_detach();
+    }
 #endif
 #if defined(NES_STATE_NAME83)
     m0_state_init(nes_card_open(), SG_MENU_STATE_BUF());

@@ -2,6 +2,7 @@
 #define M0_TL   /* deepeel builds with -DM0_TL=__thread: one machine per worker thread */
 #endif
 #include <stdlib.h>
+#include <string.h>
 #include "ppu.h"
 #if __has_include("nes_config.h") /* a generated project's; the checkout has none */
 #include "nes_config.h"
@@ -45,6 +46,11 @@ static const uint16_t nes_colors[64] = {
 /* the panel tables' palette entries a palette RAM write makes stale, and
  * the count of nametable writes (the decoded tile row's key) */
 static M0_TL uint32_t pal_dirty = 0xFFFFFFFFu, nt_writes;
+#ifdef NES_VIDEO_CAPTURE
+uint8_t nes_video_nt_dirty[2048 >> 8];
+uint8_t nes_chr_dirty[8192 >> 8];
+void (*nes_video_capture_hook)(const nes_ppu_t *ppu, unsigned line);
+#endif
 
 /* NES_PPU_ASM: the panel renderer's loops in Thumb-1 (ppu_asm.S), the C
  * versions in this file being their reference (the host's) */
@@ -80,6 +86,10 @@ void nes_ppu_reset(nes_ppu_t *ppu) {
     ppu->oam_dirty = 1;
     pal_dirty = 0xFFFFFFFFu;
     nt_writes++; /* the nametables may have been cleared behind the PPU */
+#ifdef NES_VIDEO_CAPTURE
+    memset(nes_video_nt_dirty, 1, sizeof nes_video_nt_dirty);
+    memset(nes_chr_dirty, 1, sizeof nes_chr_dirty);
+#endif
     tables_init();
 }
 
@@ -168,12 +178,19 @@ void nes_ppu_write(nes_ppu_t *ppu, unsigned reg, uint8_t value) {
             if (pair_init) pair_write(ppu, idx);
 #endif
         } else if (at >= 0x2000) {
-            ppu->nametable[mirror(ppu, at)] = value;
+            const uint16_t m = mirror(ppu, at);
+            ppu->nametable[m] = value;
+#ifdef NES_VIDEO_CAPTURE
+            NES_VIDEO_NT_MARK(m);
+#endif
             nt_writes++; /* the panel renderer's tile row is stale */
         } else if (ppu->chr_writable) {
             /* CHR-RAM: the game uploads its patterns through $2007 (ROM
              * boards ignore the write) */
             ((uint8_t *)ppu->chr)[at & 0x1FFF] = value;
+#ifdef NES_VIDEO_CAPTURE
+            NES_VIDEO_CHR_MARK(at);
+#endif
         }
         ppu->v = (uint16_t)(ppu->v + ((ppu->ctrl & CTRL_INC) ? 32 : 1));
         break;
@@ -311,6 +328,10 @@ static M0_TL uint32_t tile_key = 0xFFFFFFFFu;
 void nes_ppu_state_loaded(nes_ppu_t *ppu) {
     pal_dirty = 0xFFFFFFFFu;
     nt_writes++;
+#ifdef NES_VIDEO_CAPTURE
+    memset(nes_video_nt_dirty, 1, sizeof nes_video_nt_dirty);
+    memset(nes_chr_dirty, 1, sizeof nes_chr_dirty);
+#endif
     tile_key = 0xFFFFFFFFu;
     ppu->oam_dirty = 1;
 #ifdef NES_PPU_REFERENCE
@@ -794,6 +815,18 @@ int nes_ppu_line(nes_ppu_t *ppu, unsigned line) {
     if (line >= 240) return 0;
     if (line == 0) panel_row = panel_open = 0;
     const unsigned on = ppu->mask & (MASK_BG | MASK_SPR);
+#ifdef NES_VIDEO_CAPTURE
+    if (nes_video_capture_hook) {
+        nes_video_capture_hook(ppu, line);
+        /* sprite 0 stays a CPU-side status flag: the GPU is never read back */
+        if ((on & (MASK_BG | MASK_SPR)) == (MASK_BG | MASK_SPR) &&
+            !(ppu->status & ST_SPRITE0) && ppu->chr && sprite0_on(ppu, line)) {
+            nes_ppu_bg(ppu, probe);
+            nes_ppu_hit(ppu, line, probe);
+        }
+    } else
+#endif
+    {
 #ifdef NES_PPU_REFERENCE
     const uint8_t reference = ppu->render_row ? reference_line(ppu, line) : 0;
     nes_ppu_panel_line(ppu, line, on);
@@ -804,6 +837,7 @@ int nes_ppu_line(nes_ppu_t *ppu, unsigned line) {
 #else
     nes_ppu_panel_line(ppu, line, on);
 #endif
+    }
     if (on) {
         /* fine y, then coarse y with its wraps */
         if ((ppu->v & 0x7000) != 0x7000) ppu->v = (uint16_t)(ppu->v + 0x1000);

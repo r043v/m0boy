@@ -111,6 +111,16 @@ target_link_libraries(m0boy_sg1000_runtime_video PUBLIC m0boy_z80_runtime)
 target_compile_definitions(m0boy_sg1000_runtime_video PUBLIC SG_VIDEO_CAPTURE=1 SG_OUT_WIDTH=256)
 add_executable(sg_video_bench EXCLUDE_FROM_ALL targets/sg1000/tests/sg_video_bench.c)
 target_link_libraries(sg_video_bench PRIVATE m0boy_sg1000_runtime_video)
+# The NES runtime with the GPU compositor's line capture (nametable and
+# CHR-RAM dirty marks, reference renderer kept as the oracle).
+add_library(m0boy_nes_runtime_video STATIC EXCLUDE_FROM_ALL targets/nes/runtime/nes.c
+    targets/nes/runtime/6502.c targets/nes/runtime/ppu.c targets/nes/runtime/apu.c
+    targets/nes/video/nes_capture.c targets/common/video/m0_vcapture.c)
+target_include_directories(m0boy_nes_runtime_video PUBLIC targets/nes/runtime targets/nes/video
+    targets/common/video targets/common/runtime)
+target_compile_definitions(m0boy_nes_runtime_video PUBLIC NES_VIDEO_CAPTURE=1 NES_PPU_REFERENCE=1)
+add_executable(nes_video_bench EXCLUDE_FROM_ALL targets/nes/tests/nes_video_bench.c)
+target_link_libraries(nes_video_bench PRIVATE m0boy_nes_runtime_video)
 # MSX: the SG-1000 runtime with its memory map, ports and BIOS replaced (SG_MSX).
 add_library(m0boy_msx_runtime STATIC targets/sg1000/runtime/sg1000.c targets/sg1000/runtime/tms9918.c
     targets/msx/runtime/msx.c targets/msx/runtime/msx_ay.c)
@@ -465,6 +475,12 @@ if(BUILD_TESTS)
         target_link_libraries(msx_vulkan_test PRIVATE m0boy_msx_runtime_video m0boy_vk)
         add_test(NAME msx_vulkan COMMAND msx_vulkan_test)
         set_tests_properties(msx_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(nes_vulkan_test targets/nes/tests/nes_vulkan_test.c)
+        add_dependencies(nes_vulkan_test m0boy_nes_shaders)
+        target_include_directories(nes_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(nes_vulkan_test PRIVATE m0boy_nes_runtime_video m0boy_vk)
+        add_test(NAME nes_vulkan COMMAND nes_vulkan_test)
+        set_tests_properties(nes_vulkan PROPERTIES SKIP_RETURN_CODE 77)
         file(GLOB M0_GB_RUNTIME_SOURCES "${PROJECT_SOURCE_DIR}/targets/meta/runtime/gbl_*.c")
         add_library(m0boy_gb_runtime_video STATIC EXCLUDE_FROM_ALL ${M0_GB_RUNTIME_SOURCES}
             targets/meta/video/gb_capture.c targets/common/video/m0_vcapture.c)
