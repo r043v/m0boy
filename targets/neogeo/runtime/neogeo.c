@@ -1149,7 +1149,8 @@ static inline int main_execute(NgMachine *m)
     uint32_t slice = 1;
     /* A longer slice needs nothing to happen between its instructions: no interrupt
      * to take or delayed, no deferred write, no loop being watched. */
-    if (m->sound_lazy && !s->irq && !s->video_write_count && !s->armed_read && !m->main.cpu.wait.length &&
+    /* a pending but masked interrupt does not shorten the slice: an SR write ends it (m68k_set_sr) */
+    if (m->sound_lazy && !ng_irq_ready(m) && !s->video_write_count && !s->armed_read && !m->main.cpu.wait.length &&
         !(s->irq_delay[0] | s->irq_delay[1] | s->irq_delay[2])) {
         uint64_t k = quiet_ticks(m);
         slice = (uint32_t)k + 1;
