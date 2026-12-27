@@ -14,6 +14,38 @@ enum { AOT_LEAVE, AOT_AGAIN, AOT_MISS };
 typedef unsigned (*GbaRegion)(GbaBus *);
 extern uint64_t gba_aot_steps;
 
+/* A fixed-address data access from generated code. With constant arguments
+   the compiler folds the region and width; fixed peripherals are called
+   directly, while ROM, saves and other dynamic cases return to the faithful
+   bus. */
+GBA_INLINE int gba_fixed_access(GbaBus *g, uint32_t address, unsigned size, unsigned flags, uint32_t *value)
+{
+#ifdef GBA_TRACE
+    if (GBA_RARE(g->trace)) return gba_memory(g, address, size, flags, value);
+#endif
+    uint32_t a = address & ~(size - 1u);
+    unsigned region = a >> 24;
+    if (region == 3) {
+        uint8_t *p = g->iwram + (a & 0x7fff);
+        g->sequential = 0;
+        gba_spend(g, 1);
+        if (flags & A4_WRITE) gba_store(p, size, *value);
+        else *value = gba_load(p, size);
+        return 1;
+    }
+    if (region == 2) {
+        uint8_t *p = g->ewram + (a & 0x3ffff);
+        g->sequential = 0;
+        gba_spend(g, size == 4 ? 6u : 3u);
+        if (flags & A4_WRITE) gba_store(p, size, *value);
+        else *value = gba_load(p, size);
+        return 1;
+    }
+    if (region == 4) return gba_io_access(g, a, size, flags, value);
+    if (region >= 5 && region <= 7) return gba_video_access(g, a, size, flags, value);
+    return gba_memory(g, address, size, flags, value);
+}
+
 GBA_SHARED int gba_wanted(GbaBus *g)
 {
     int line = gba_irq_line(g);

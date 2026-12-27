@@ -94,6 +94,131 @@ static inline Arm920tStep gp32_exit(Arm920t *cpu, Armv4tExit result)
     return ARM920T_EXCEPTION;
 }
 
+/* A fixed-address data access from generated code. Untranslated, unobserved
+   SDRAM and peripheral registers are reached directly; MMU, alignment,
+   observation, write-buffer or rejected accesses return to the faithful bus. */
+static inline bool gp32_direct_bus(Arm920t *cpu, uint32_t address, unsigned size, bool write, uint32_t *value)
+{
+    if ((size != 1 && size != 2 && size != 4) || (cpu->control & 1u) || cpu->write_count ||
+        M0_OBSERVER(cpu->config.access) || (address & (size - 1u)) != 0 || !cpu->config.bus)
+        return false;
+    const S3c2400Bus *bus = cpu->config.bus;
+    if (!M0_OBSERVER(bus->hooks.access) && bus->ram) {
+        uint32_t offset = address - S3C2400_SDRAM_BASE;
+        if (offset < S3C2400_BANK_SIZE && offset + size <= bus->ram_size) {
+            uint8_t *memory = GP32_RAM(bus->ram, offset);
+            if (write)
+                gp32_store(memory, endian(cpu, *value, size) & (UINT32_MAX >> (32 - 8 * size)), size);
+            else
+                *value = endian(cpu, gp32_load(memory, size), size);
+            return true;
+        }
+    }
+    if (address >= UINT32_C(0x14000000) && address <= UINT32_MAX - (size - 1u)) {
+        S3c2400Access access;
+        if (write)
+            access = s3c2400_bus_write(bus, S3C2400_STORE, address, size, endian(cpu, *value, size));
+        else
+            access = s3c2400_bus_read(bus, S3C2400_LOAD, address, size);
+        if (!access.accepted) return false;
+        if (!write) *value = endian(cpu, access.value, size);
+#ifdef M0_ARM_PORT
+        port_device_access(cpu, address);
+#endif
+        return true;
+    }
+    return false;
+}
+
+/* Fixed-address ARM/Thumb single transfer. Opcode is a compile-time constant,
+   so the decoder and the fallback collapse where direct access is possible. */
+static inline Arm920tStep gp32_fixed_arm(Arm920t *cpu, uint32_t address, uint32_t opcode, uint32_t pc)
+{
+    Armv4tArm t = armv4t_arm(opcode);
+    bool store = t.op == A4_STR || t.op == A4_STRB || t.op == A4_STRH;
+    bool load = t.op == A4_LDR || t.op == A4_LDRB || t.op == A4_LDRH ||
+                t.op == A4_LDRSB || t.op == A4_LDRSH;
+    unsigned size = (t.op == A4_LDR || t.op == A4_STR) ? 4 :
+                    (t.op == A4_LDRH || t.op == A4_STRH || t.op == A4_LDRSB || t.op == A4_LDRSH) ? 2 : 1;
+    bool sign = t.op == A4_LDRSB || t.op == A4_LDRSH;
+    if ((load || store) && t.rd < 15) {
+        uint32_t value = store ? cpu->r[t.rd] : 0;
+        if (gp32_direct_bus(cpu, address, size, store, &value)) {
+            if (load) cpu->r[t.rd] = armv4t_load_value(value, size, sign, address);
+            return ARM920T_INSTRUCTION;
+        }
+    }
+    Armv4tBus bus = gp32_cpu_bus(cpu);
+    return gp32_exit(cpu, armv4t_arm_memory(cpu, &bus, t, pc));
+}
+
+static inline Arm920tStep gp32_fixed_thumb(Arm920t *cpu, uint32_t address, uint32_t opcode, uint32_t pc)
+{
+    Armv4tThumb t = armv4t_thumb((uint16_t)opcode);
+    bool store = t.op == T4_STR || t.op == T4_STRB || t.op == T4_STRH;
+    bool load = t.op == T4_LDR || t.op == T4_LDRB || t.op == T4_LDRH ||
+                t.op == T4_LDRSB || t.op == T4_LDRSH;
+    unsigned size = (t.op == T4_LDR || t.op == T4_STR) ? 4 :
+                    (t.op == T4_LDRH || t.op == T4_STRH || t.op == T4_LDRSB || t.op == T4_LDRSH) ? 2 : 1;
+    bool sign = t.op == T4_LDRSB || t.op == T4_LDRSH;
+    if ((load || store) && t.rd < 15) {
+        uint32_t value = store ? cpu->r[t.rd] : 0;
+        if (gp32_direct_bus(cpu, address, size, store, &value)) {
+            if (load) cpu->r[t.rd] = armv4t_load_value(value, size, sign, address);
+            return ARM920T_INSTRUCTION;
+        }
+    }
+    Armv4tBus bus = gp32_cpu_bus(cpu);
+    return gp32_exit(cpu, armv4t_thumb_memory(cpu, &bus, t, pc));
+}
+
+/* The page dispatcher advances R15 before invoking a handler. The common
+   core takes the address of the current instruction and advances it itself. */
+static inline Arm920tStep gp32_arm(Arm920t *cpu, uint32_t word, uint32_t pc)
+{
+    Armv4tBus bus = gp32_cpu_bus(cpu);
+    cpu->r[15] = pc;
+    return gp32_exit(cpu, armv4t_run_arm(cpu, &bus, armv4t_arm(word)));
+}
+
+/* For words known to be of one class: the rest of the core is not even looked
+   at. The condition has been checked and R15 already advanced. */
+static inline Arm920tStep gp32_arm_data(Arm920t *cpu, uint32_t word, uint32_t pc)
+{
+    armv4t_data(cpu, armv4t_arm(word), pc);
+    return ARM920T_INSTRUCTION;
+}
+
+static inline Arm920tStep gp32_arm_memory(Arm920t *cpu, uint32_t word, uint32_t pc)
+{
+    Armv4tBus bus = gp32_cpu_bus(cpu);
+    return gp32_exit(cpu, armv4t_arm_memory(cpu, &bus, armv4t_arm(word), pc));
+}
+
+static inline Arm920tStep gp32_thumb(Arm920t *cpu, uint32_t word, uint32_t pc)
+{
+    Armv4tBus bus = gp32_cpu_bus(cpu);
+    cpu->r[15] = pc;
+    return gp32_exit(cpu, armv4t_run_thumb(cpu, &bus, armv4t_thumb((uint16_t)word)));
+}
+
+/* The page has already advanced R15. Keep the original PC for alignment and aborts. */
+static inline Arm920tStep gp32_thumb_word(Arm920t *cpu, uint32_t pc, Armv4tThumbOp op,
+                                          uint8_t rd, uint8_t rn, int32_t offset)
+{
+    Armv4tBus bus = gp32_cpu_bus(cpu);
+    Armv4tThumb t = {op, offset, 0, rd, rn, T4_NONE, 14};
+    return gp32_exit(cpu, armv4t_thumb_memory(cpu, &bus, t, pc));
+}
+
+#ifndef M0_GP32_AOT
+/* Exposed for runtime tests; generated code calls gp32_direct_bus directly. */
+bool arm920t_direct_access(Arm920t *cpu, uint32_t address, unsigned size, bool write, uint32_t *value)
+{
+    return gp32_direct_bus(cpu, address, size, write, value);
+}
+#endif
+
 static Arm920tStep gp32_prefetch_abort(Arm920t *cpu, uint32_t pc)
 {
     armv4t_exception(cpu, A4_PREFETCH_ABORT, pc);

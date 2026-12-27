@@ -142,6 +142,8 @@ void gba_irq_update(GbaBus *, uint32_t date);
 void gba_halt(GbaBus *, unsigned stop);
 uint32_t gba_io_read(GbaBus *, uint32_t, unsigned size);
 void gba_io_write(GbaBus *, uint32_t, unsigned size, uint32_t value);
+int gba_io_access(GbaBus *, uint32_t address, unsigned size, unsigned flags, uint32_t *value);
+int gba_video_access(GbaBus *, uint32_t address, unsigned size, unsigned flags, uint32_t *value);
 uint32_t gba_open_bus(GbaBus *);
 void gba_draw_line(GbaBus *); /* Pixels only, including CPU capture replay. */
 void gba_visible_hblank(GbaBus *);

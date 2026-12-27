@@ -90,6 +90,7 @@ typedef struct {
 void arm920t_reset(Arm920t *cpu, Arm920tConfig config, bool high_vectors);
 void arm920t_set_status(Arm920t *cpu, uint32_t cpsr);
 bool arm920t_data_byte(Arm920t *cpu, uint32_t address, bool load, uint8_t *byte);
+bool arm920t_direct_access(Arm920t *cpu, uint32_t address, unsigned size, bool write, uint32_t *value);
 Arm920tStep arm920t_step(Arm920t *cpu);
 
 /* Whether the emulation may divide. It does where the host divides fast (x86);

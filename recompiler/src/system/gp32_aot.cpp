@@ -33,6 +33,7 @@ using namespace armv4t;
 struct Program {
     Instructions code[2];
     std::set<uint32_t> executed;   // the exploration ran them
+    std::vector<uint8_t> image;
     uint32_t base = 0x0C000000;
     size_t size = 0;
     std::string digest;
@@ -91,6 +92,7 @@ bool load(const std::string& map_path, const std::string& image_path, Program& p
     if (!image_file) { error = "cannot read " + image_path; return false; }
     const std::vector<uint8_t> image((std::istreambuf_iterator<char>(image_file)), std::istreambuf_iterator<char>());
     const std::string digest = sha1_hex(image);
+    program.image = image;
     armv4t::CodeMap map;
     if (!map.read(map_path, error)) return false;
     if (map.has_image && (map.image_size != image.size() || map.digest != digest)) {
@@ -656,8 +658,97 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
     return {};
 }
 
+struct FixedMemory {
+    bool active = false;
+    unsigned size = 0;
+    int base_reg = -1, offset_reg = -1;
+    uint32_t address = 0, base_value = 0, offset_value = 0;
+};
+
+bool gp32_image_word(const Program& p, uint32_t address, uint32_t& value) {
+    if (address < p.base || address - p.base > p.image.size() || p.image.size() - (address - p.base) < 4)
+        return false;
+    const uint32_t offset = address - p.base;
+    value = uint32_t(p.image[offset]) | uint32_t(p.image[offset + 1]) << 8 |
+            uint32_t(p.image[offset + 2]) << 16 | uint32_t(p.image[offset + 3]) << 24;
+    return true;
+}
+
+FixedMemory fixed_memory_gp32(int mode, uint32_t pc, uint32_t word, const Constants& c, const Program& p) {
+    FixedMemory f;
+    uint32_t base = 0, offset = 0;
+    bool have_base = false, have_offset = false;
+    if (mode == ARM) {
+        const Armv4tArm t = armv4t_arm(word);
+        const bool load = t.op == A4_LDR || t.op == A4_LDRB || t.op == A4_LDRH || t.op == A4_LDRSB || t.op == A4_LDRSH;
+        const bool store = t.op == A4_STR || t.op == A4_STRB || t.op == A4_STRH;
+        if ((!load && !store) || t.rd >= 15 || !t.pre || t.writeback || t.user) return f;
+        f.size = (t.op == A4_LDR || t.op == A4_STR) ? 4 :
+                 (t.op == A4_LDRH || t.op == A4_STRH || t.op == A4_LDRSB || t.op == A4_LDRSH) ? 2 : 1;
+        if (t.rn == 15) { base = pc + 8; have_base = true; }
+        else if (c.get(t.rn, base)) { have_base = true; f.base_reg = t.rn; }
+        if (have_base) {
+            if (t.rm == A4_NONE) { offset = t.imm; have_offset = true; }
+            else if (t.rs == A4_NONE && t.shift != A4_RRX) {
+                uint32_t rm = 0;
+                if (t.rm == 15) { rm = pc + 8; have_offset = true; }
+                else if (c.get(t.rm, rm)) { have_offset = true; f.offset_reg = t.rm; }
+                if (have_offset) offset = armv4t_shift(rm, t.shift, t.amount, 0).value;
+            }
+        }
+        if (!have_base || !have_offset) return f;
+        f.address = t.up ? base + offset : base - offset;
+        f.base_value = base;
+        f.offset_value = offset;
+    } else {
+        const Armv4tThumb t = armv4t_thumb((uint16_t)word);
+        const bool load = t.op == T4_LDR || t.op == T4_LDRB || t.op == T4_LDRH || t.op == T4_LDRSB || t.op == T4_LDRSH;
+        const bool store = t.op == T4_STR || t.op == T4_STRB || t.op == T4_STRH;
+        if ((!load && !store) || t.rd >= 15) return f;
+        f.size = (t.op == T4_LDR || t.op == T4_STR) ? 4 :
+                 (t.op == T4_LDRH || t.op == T4_STRH || t.op == T4_LDRSB || t.op == T4_LDRSH) ? 2 : 1;
+        if (t.rn == 15) { base = (pc + 4) & ~3u; have_base = true; }
+        else if (c.get(t.rn, base)) { have_base = true; f.base_reg = t.rn; }
+        if (have_base) {
+            if (t.rm == T4_NONE) { offset = (uint32_t)t.imm; have_offset = true; }
+            else if (t.rm == 15) { offset = pc + 4; have_offset = true; }
+            else if (c.get(t.rm, offset)) { have_offset = true; f.offset_reg = t.rm; }
+        }
+        if (!have_base || !have_offset) return f;
+        f.address = base + offset;
+        f.base_value = base;
+        f.offset_value = offset;
+    }
+    if (f.address & (f.size - 1u)) return f;
+    bool supported = (f.address >= 0x0c000000u && f.address - 0x0c000000u < 0x02000000u) ||
+                     (f.address >= 0x14000000u && f.address <= 0x1fffffffu);
+    if (!supported) return f;
+    f.active = true;
+    return f;
+}
+
+std::string fixed_expression(int mode, uint32_t pc, uint32_t word, const Constants& c,
+                             const Program& p, const std::string& fallback) {
+    const FixedMemory f = fixed_memory_gp32(mode, pc, word, c, p);
+    if (!f.active) return {};
+    std::string guard;
+    if (f.base_reg >= 0)
+        guard = fmt("cpu->r[%u] == 0x%xu", unsigned(f.base_reg), f.base_value);
+    if (f.offset_reg >= 0) {
+        if (!guard.empty()) guard += " && ";
+        guard += fmt("cpu->r[%u] == 0x%xu", unsigned(f.offset_reg), f.offset_value);
+    }
+    const char* fn = mode == ARM ? "gp32_fixed_arm" : "gp32_fixed_thumb";
+    const std::string call = fmt("%s(cpu, 0x%08xu, 0x%xu, 0x%08xu)", fn, f.address, word, pc);
+    std::string inner = guard.empty() ? call : fmt("(%s) ? %s : %s", guard.c_str(), call.c_str(), fallback.c_str());
+    const unsigned cond = mode == ARM ? armv4t_arm(word).cond : armv4t_thumb((uint16_t)word).cond;
+    if (cond != 14)
+        inner = fmt("(armv4t_pass(%u, cpu->cpsr) ? %s : ARM920T_INSTRUCTION)", cond, inner.c_str());
+    return inner;
+}
+
 std::string generate_part(WaitReport& waits, const Instructions code[2], const PageList& pages, bool compact,
-                          const std::set<uint32_t>* hot, bool port) {
+                          const std::set<uint32_t>* hot, bool port, const Program& program) {
     std::string out;
     // One function per distinct opcode, shared by all of its addresses.
     for (int mode = ARM; mode <= THUMB; mode++) {
@@ -710,9 +801,11 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const P
         const bool runs = !compact;
         size_t run_end = 0;
         std::set<uint32_t> after;
+        Constants constants;
         for (size_t index = 0; index < addresses.size(); index++) {
             const uint32_t address = addresses[index];
             const uint32_t opcode = code[mode].at(address);
+            if (index == 0) constants.clear();
             const char* stop = leaves(mode, opcode) ? "true" : "false";
             if (follows.count(address)) out += fmt("        goto near_%08x;\n", address);
             out += fmt("    case 0x%08xu:\n", address);
@@ -746,11 +839,22 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const P
                     out += local_run(code[mode], mode, addresses, index, n, targets, port);
                     out += fmt("        EXECUTE(0x%08xu, %u, %s_%x(cpu, 0x%08xu), %s, %s);\n",
                                address, width, kMode[mode], opcode, address, stop, target.c_str());
-                } else
-                    out += fmt("        %s(0x%08xu, 0x%xu, %u, %s, %s_%x(cpu, 0x%08xu), %s, %s);\n",
-                               near.count(address) ? "NEXT" : "STEP", address, opcode, width, thumb, kMode[mode],
-                               opcode, address, stop, target.c_str());
+                } else {
+                    const std::string fallback = fmt("%s_%x(cpu, 0x%08xu)", kMode[mode], opcode, address);
+                    std::string handler = port ? fixed_expression(mode, address, opcode, constants, program, fallback)
+                                               : std::string{};
+                    if (handler.empty()) handler = fallback;
+                    out += fmt("        %s(0x%08xu, 0x%xu, %u, %s, %s, %s, %s);\n",
+                               near.count(address) ? "NEXT" : "STEP", address, opcode, width, thumb,
+                               handler.c_str(), stop, target.c_str());
+                }
             }
+            if (mode == ARM) track_arm(constants, address, opcode, [&](uint32_t at, unsigned width, uint32_t& v) {
+                return width == 4 && gp32_image_word(program, at, v);
+            });
+            else track_thumb(constants, address, opcode, [&](uint32_t at, unsigned width, uint32_t& v) {
+                return width == 4 && gp32_image_word(program, at, v);
+            });
             if (after.count(address)) out += fmt("    after_%08x: ;\n", address);
             if (index + 1 >= addresses.size() || addresses[index + 1] != address + width) out += "        goto jumped;\n";
         }
@@ -808,7 +912,7 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
         std::ofstream out(fmt("%s.part%03zu.c", stem.c_str(), index), std::ios::binary);
         if (!out) { error = "cannot write the parts of " + output; return false; }
         out << part_header(static_cast<unsigned>(index), options.count, selective, options.port)
-            << generate_part(waits, program.code, parts[index], options.compact, selective ? &hot : nullptr, options.port);
+            << generate_part(waits, program.code, parts[index], options.compact, selective ? &hot : nullptr, options.port, program);
         out.close();
         if (!out) { error = "cannot finish the parts of " + output; return false; }
     }

@@ -7,9 +7,11 @@
 #if __has_include("../../../../targets/common/runtime/armv4t_arm.h")
 #include "../../../../targets/common/runtime/armv4t_arm.h"
 #include "../../../../targets/common/runtime/armv4t_thumb.h"
+#include "../../../../targets/common/runtime/armv4t_alu.h"
 #else
 #include "armv4t_arm.h"
 #include "armv4t_thumb.h"
+#include "armv4t_alu.h"
 #endif
 
 namespace m0boy::armv4t {
@@ -262,5 +264,169 @@ inline std::string handler(bool thumb, uint32_t opcode, const std::string& prefi
     for (size_t pos = 0; (pos = body.find(token, pos)) != std::string::npos; pos += next.size())
         body.replace(pos, token.size(), next);
     return body;
+}
+
+// Straight-line constant hints for memory address specialization. Every use
+// is guarded by the actual base register, so an interrupt, an unusual entry
+// or a rewritten literal only makes the guard fail and keeps the generic path.
+struct Constants {
+    uint32_t value[16] = {};
+    unsigned known = 0;
+    bool get(unsigned r, uint32_t& v) const {
+        if (r >= 15 || !(known & (1u << r))) return false;
+        v = value[r];
+        return true;
+    }
+    void set(unsigned r, uint32_t v) {
+        if (r < 15) { value[r] = v; known |= 1u << r; }
+    }
+    void kill(unsigned r) { if (r < 15) known &= ~(1u << r); }
+    void clear() { known = 0; }
+};
+
+template <class Reader>
+void track_arm(Constants& c, uint32_t pc, uint32_t word, Reader read) {
+    Armv4tArm t = armv4t_arm(word);
+    const uint32_t visible = pc + (t.rs == A4_NONE ? 8u : 12u);
+    const auto source = [&](unsigned r, uint32_t& v) -> bool {
+        if (r == A4_NONE) { v = 0; return true; }
+        if (r == 15) { v = visible; return true; }
+        return c.get(r, v);
+    };
+    if (t.op <= A4_MVN) {
+        const bool writes = t.rd < 15;
+        if (t.cond != 14) { if (writes) c.kill(t.rd); return; }
+        bool ok = true;
+        uint32_t a = 0, b = 0;
+        if (t.op != A4_MOV && t.op != A4_MVN) ok = source(t.rn, a);
+        if (t.rm == A4_NONE) b = t.imm;
+        else if (ok) {
+            if (!source(t.rm, b)) ok = false;
+            else if (t.rs != A4_NONE) {
+                uint32_t amount = 0;
+                if (!source(t.rs, amount) || t.shift == A4_RRX) ok = false;
+                else b = armv4t_shift(b, t.shift, amount, 0).value;
+            } else if (t.shift == A4_RRX) ok = false;
+            else b = armv4t_shift(b, t.shift, t.amount, 0).value;
+        }
+        if (t.op == A4_ADC || t.op == A4_SBC || t.op == A4_RSC) ok = false;
+        if (ok) {
+            Armv4tResult r = armv4t_alu(t.op, a, (Armv4tShift){b, 0}, 0);
+            if (writes) c.set(t.rd, r.value);
+        } else if (writes) c.kill(t.rd);
+        return;
+    }
+    switch (t.op) {
+    case A4_LDR: case A4_LDRB: case A4_LDRH: case A4_LDRSB: case A4_LDRSH:
+        if (t.op == A4_LDR && t.rn == 15 && t.pre && t.rm == A4_NONE &&
+            !t.user && t.writeback == 0 && t.cond == 14) {
+            uint32_t address = t.up ? pc + 8 + t.imm : pc + 8 - t.imm;
+            uint32_t value;
+            if (read(address, 4, value)) { c.set(t.rd, value); return; }
+        }
+        if (!t.pre || t.writeback) c.kill(t.rn);
+        c.kill(t.rd);
+        return;
+    case A4_STR: case A4_STRB: case A4_STRH:
+        if (!t.pre || t.writeback) c.kill(t.rn);
+        return;
+    case A4_LDM:
+        if (t.writeback) c.kill(t.rn);
+        for (unsigned r = 0; r < 15; ++r)
+            if (t.list & (1u << r)) c.kill(r);
+        if (t.user || (t.list & 0x8000)) c.clear();
+        return;
+    case A4_STM:
+        if (t.writeback) c.kill(t.rn);
+        if (t.user) c.clear();
+        return;
+    case A4_SWP: case A4_SWPB:
+        c.kill(t.rd);
+        return;
+    case A4_MUL: case A4_MLA: case A4_UMULL: case A4_UMLAL: case A4_SMULL: case A4_SMLAL:
+    case A4_B: case A4_BL: case A4_BX: case A4_SWI: case A4_MRS: case A4_MSR:
+    case A4_MCR: case A4_MRC: case A4_CDP: case A4_STC: case A4_LDC: case A4_INVALID:
+    default:
+        c.clear();
+        return;
+    }
+}
+
+template <class Reader>
+void track_thumb(Constants& c, uint32_t pc, uint32_t word, Reader read) {
+    Armv4tThumb t = armv4t_thumb((uint16_t)word);
+    if (t.cond != 14) { c.clear(); return; }
+    const auto get = [&](unsigned r, uint32_t& v) -> bool {
+        if (r == 15) { v = pc + 4; return true; }
+        return c.get(r, v);
+    };
+    switch (t.op) {
+    case T4_MOV:
+        c.set(t.rd, t.imm);
+        return;
+    case T4_ADD: case T4_SUB: {
+        uint32_t a = 0, b = 0;
+        if (t.rm == T4_NONE) {
+            if (get(t.rn, a)) c.set(t.rd, t.op == T4_ADD ? a + t.imm : a - (uint32_t)t.imm);
+            else c.kill(t.rd);
+        } else if (get(t.rn, a) && get(t.rm, b)) c.set(t.rd, t.op == T4_ADD ? a + b : a - b);
+        else c.kill(t.rd);
+        return;
+    }
+    case T4_LDR:
+        if (t.rn == 15) {
+            uint32_t address = ((pc + 4) & ~3u) + (uint32_t)t.imm, value;
+            if (read(address, 4, value)) { c.set(t.rd, value); return; }
+        }
+        c.kill(t.rd);
+        return;
+    case T4_LDRB: case T4_LDRH: case T4_LDRSB: case T4_LDRSH:
+        c.kill(t.rd);
+        return;
+    case T4_STR: case T4_STRH: case T4_STRB: case T4_PUSH: case T4_STM:
+        return;
+    case T4_POP: case T4_LDM:
+        for (unsigned r = 0; r < 15; ++r)
+            if (t.list & (1u << r)) c.kill(r);
+        if (t.list & 0x8000) c.clear();
+        return;
+    case T4_ADDRESS: case T4_ADJUST_SP: {
+        uint32_t a = 0;
+        if (get(t.rn, a)) c.set(t.rd, a + (uint32_t)t.imm);
+        else c.kill(t.rd);
+        return;
+    }
+    case T4_MOV_HI: case T4_ADD_HI: case T4_CMP_HI: {
+        if (t.rd == 15) { c.clear(); return; }
+        if (t.op == T4_CMP_HI) return;
+        uint32_t a = 0, b = 0;
+        if (t.op == T4_MOV_HI) {
+            if (t.rm < 15 && c.get(t.rm, b)) c.set(t.rd, b);
+            else if (t.rm == 15) c.set(t.rd, pc + 4);
+            else c.kill(t.rd);
+        } else if (get(t.rn, a) && get(t.rm, b)) c.set(t.rd, a + b);
+        else c.kill(t.rd);
+        return;
+    }
+    case T4_LSL: case T4_LSR: case T4_ASR: {
+        uint32_t a = 0;
+        if (get(t.rn, a)) {
+            unsigned shift = t.op == T4_LSL ? A4_LSL : t.op == T4_LSR ? A4_LSR : A4_ASR;
+            c.set(t.rd, armv4t_shift(a, shift, (unsigned)t.imm, 0).value);
+        } else c.kill(t.rd);
+        return;
+    }
+    case T4_AND: case T4_EOR: case T4_LSL_REG: case T4_LSR_REG: case T4_ASR_REG:
+    case T4_ADC: case T4_SBC: case T4_ROR: case T4_NEG: case T4_ORR: case T4_MUL:
+    case T4_BIC: case T4_MVN:
+        c.kill(t.rd);
+        return;
+    case T4_TST: case T4_CMP_REG: case T4_CMN: case T4_CMP:
+        return;
+    case T4_BRANCH: case T4_SWI: case T4_BL_HIGH: case T4_BL_LOW: case T4_BX:
+    default:
+        c.clear();
+        return;
+    }
 }
 } // namespace m0boy::armv4t

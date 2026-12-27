@@ -1064,6 +1064,56 @@ static void test_run_stores(void)
     }
 }
 
+static void direct_write(S3c2400 *s, uint32_t address, uint32_t value)
+{
+    uint32_t data = value;
+    assert(arm920t_direct_access(&s->cpu, address, 4, true, &data));
+}
+
+static uint32_t direct_read(S3c2400 *s, uint32_t address, unsigned size)
+{
+    uint32_t data = 0;
+    assert(arm920t_direct_access(&s->cpu, address, size, false, &data));
+    return data;
+}
+
+/* Fixed-address accesses reach SDRAM and peripheral registers directly, and a
+   DMA started by a direct register write completes and raises its IRQ. */
+static void test_direct(void)
+{
+    S3c2400 *s = malloc(sizeof(*s));
+    assert(s && s3c2400_boot(s, bios, sizeof(bios), (Arm920tConfig){0},
+                             (S3c2400Hooks){0}, (S3c2400Video){0}));
+    uint32_t value = 0x11223344;
+    assert(arm920t_direct_access(&s->cpu, S3C2400_SDRAM_BASE + 0x200, 4, true, &value));
+    value = 0;
+    assert(arm920t_direct_access(&s->cpu, S3C2400_SDRAM_BASE + 0x200, 4, false, &value));
+    assert(value == 0x11223344);
+    value = 0xa55a;
+    assert(arm920t_direct_access(&s->cpu, S3C2400_SDRAM_BASE + 0x204, 2, true, &value));
+    assert(direct_read(s, S3C2400_SDRAM_BASE + 0x204, 2) == 0xa55a);
+    value = 0x7b;
+    assert(arm920t_direct_access(&s->cpu, S3C2400_SDRAM_BASE + 0x206, 1, true, &value));
+    assert(direct_read(s, S3C2400_SDRAM_BASE + 0x206, 1) == 0x7b);
+
+    uint32_t fb = S3C2400_SDRAM_BASE + GP32_RAM_SIZE - 8;
+    direct_write(s, 0x14600000, 4);
+    direct_write(s, 0x14600004, fb);
+    direct_write(s, 0x14600008, (1u << 28) | (1u << 26) | (1u << 22) | (2u << 20) | 2);
+    direct_write(s, 0x14400008, ~(1u << 17));
+    direct_write(s, 0x14600018, 3);
+    bool saw_copy = false;
+    for (unsigned i = 0; i < 2; ++i) {
+        s3c2400_step(s);
+        if (s3c2400_bus_peek(&s->bus, fb, 4).value) saw_copy = true;
+    }
+    assert(saw_copy && s->cpu.irq && s->irq[5] == 17);
+    direct_write(s, 0x14400000, 1u << 17);
+    direct_write(s, 0x14400010, 1u << 17);
+    assert(!s->cpu.irq && direct_read(s, 0x14600018, 4) == 0);
+    free(s);
+}
+
 int main(void)
 {
     test_executable();
@@ -1072,6 +1122,7 @@ int main(void)
     test_run();
     test_run_stores();
     test_audio_run();
+    test_direct();
     S3c2400 *s = malloc(sizeof(*s));
     Events events = {0};
     bool booted = s3c2400_boot(s, bios, sizeof(bios), (Arm920tConfig){0},
