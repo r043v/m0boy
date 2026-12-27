@@ -412,7 +412,7 @@ private:
     void const_write(std::ostringstream& o, uint16_t a, const std::string& v, bool& sync_after);
     void flush(std::ostringstream& o) {
         if (pend_) {
-            o << "    CY(" << pend_ << ");\n";
+            if (!opt_.port) o << "    CY(" << pend_ << ");\n";
             pend_ = 0;
         }
     }
@@ -469,7 +469,24 @@ public:
     }
     size_t spin_loops() const { return spin_loops_; }
     size_t counted_loops() const { return counted_loops_; }
+    std::string wait_report() const;
 };
+
+std::string Generator::wait_report() const {
+    std::ostringstream o;
+    o << "# Game Boy port waits: " << (spin_loops_ + counted_loops_) << " recognised ("
+      << spin_loops_ << " polling, " << counted_loops_ << " delay)\n";
+    o << "# bank offset kind period read_offset\n";
+    for (const Ins& in : ins_) {
+        if (!in.spin) continue;
+        char line[128];
+        std::snprintf(line, sizeof line, "%02x %04x %s %u %u\n", in.bank, in.addr,
+                      in.spin == 1 ? "poll" : in.spin == 2 ? "delay8" : "delay16",
+                      unsigned(in.spin_period), unsigned(in.spin_read_ofs));
+        o << line;
+    }
+    return o.str();
+}
 
 bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
     /* flags: 1 executed, 2 entered non-sequentially, 4 speculative (from
@@ -1080,6 +1097,17 @@ std::string Generator::region_name(int r) const {
 }
 
 void Generator::build() {
+    /* Port mode: every static CALL target starts its own C function, so a
+     * subroutine call is a direct C call and its RET a direct return. */
+    std::vector<bool> function_starts(ins_.size(), false);
+    if (opt_.port) {
+        for (const Ins& in : ins_) {
+            if (in.flow != Flow::Call && in.flow != Flow::CallCond) continue;
+            int bank_check;
+            if (Ins* t = resolve(in, in.target, bank_check))
+                function_starts[static_cast<size_t>(t - ins_.data())] = true;
+        }
+    }
     /* ins_ is sorted by key because coverage came from an ordered map. */
     std::vector<size_t>* cur = nullptr;
     const Ins* prev = nullptr;
@@ -1087,7 +1115,8 @@ void Generator::build() {
         Ins& in = ins_[i];
         bool split = cur == nullptr || prev->bank != in.bank ||
                      (prev->addr < 0x4000) != (in.addr < 0x4000) ||
-                     in.addr > prev->next() + 32;
+                     in.addr > prev->next() + 32 ||
+                     (opt_.port && function_starts[i]);
         if (!split && cur->size() >= opt_.max_region_instructions &&
             !(prev->falls() && prev->next() == in.addr))
             split = true;
@@ -1476,7 +1505,10 @@ void Generator::detect_spin_loops() {
 void Generator::emit_spin(std::ostringstream& o, const Ins& in) {
     const int period = in.spin_period;
     if (in.spin == 1) {
-        o << "    gbl_spin(" << period << ", " << in.spin_read_ofs << ", " << in.spin_kind << ");\n";
+        if (opt_.port)
+            o << "    if (gbl_gen_port_wait(" << hex(in.target, 4) << ")) return;\n";
+        else
+            o << "    gbl_spin(" << period << ", " << in.spin_read_ofs << ", " << in.spin_kind << ");\n";
         return;
     }
     /* Delay loop: count the skipped iterations off, then replay the last one
@@ -1498,7 +1530,8 @@ void Generator::emit_spin(std::ostringstream& o, const Ins& in) {
     }
     pend_ = saved;
     ei_pending_ = saved_ei;
-    o << "    { uint32_t k = gbl_spin_n(" << period << ", " << r << " - 1u);\n"
+    o << "    { uint32_t k = " << (opt_.port ? "gbl_gen_port_spin_n(" : "gbl_spin_n(")
+      << period << ", " << r << " - 1u);\n"
       << "    if (k) {\n    " << r << " = " << cast << "(" << r << " - k + 1u);\n";
     std::istringstream lines(replay.str());
     for (std::string line; std::getline(lines, line);)
@@ -1516,6 +1549,12 @@ std::string Generator::const_read(std::ostringstream& o, uint16_t a) {
     if (a < 0xFF00) return "gbl_rd(" + hex(a, 4) + ")";
     if (a == 0xFF00) return "gbl_joyp"; /* P1: no device to advance */
     if (a < 0xFF80) {
+        const uint8_t n = uint8_t(a & 0xFF);
+        if (opt_.port) {
+            if (n >= 0x10 && n < 0x40) return "gbl_apu_read(" + hex(n, 2) + ")";
+            if (n >= 0x40 && n < 0x4C) return "gbl_ppu_read(" + hex(n, 2) + ")";
+            return "gbl_gen_port_rd_const(" + hex(n, 2) + ")";
+        }
         flush(o);
         return "gbl_io_rd(" + hex(a & 0xFF, 2) + ")";
     }
@@ -1532,9 +1571,18 @@ void Generator::const_write(std::ostringstream& o, uint16_t a, const std::string
     } else if (a >= 0xE000 && a < 0xFE00) {
         o << "    gbl_wram[" << hex(a - 0xE000, 4) << "] = " << v << ";\n";
     } else if (a >= 0xFF00 && a < 0xFF80) {
-        flush(o);
-        o << "    gbl_io_wr(" << hex(a & 0xFF, 2) << ", " << v << ");\n";
         const uint8_t n = a & 0xFF;
+        if (opt_.port) {
+            if (n >= 0x10 && n < 0x40)
+                o << "    gbl_apu_write(" << hex(n, 2) << ", " << v << ");\n";
+            else if (n >= 0x40 && n < 0x4C)
+                o << "    gbl_ppu_write(" << hex(n, 2) << ", " << v << ");\n";
+            else
+                o << "    gbl_gen_port_wr_const(" << hex(n, 2) << ", " << v << ");\n";
+        } else {
+            flush(o);
+            o << "    gbl_io_wr(" << hex(a & 0xFF, 2) << ", " << v << ");\n";
+        }
         if (n == 0x0F || n == 0x40 || n == 0x41 || n == 0x45) sync_after = true;
     } else if (a >= 0xFF80 && a < 0xFFFF) {
         o << "    gbl_hram[" << hex(a - 0xFF80, 2) << "] = " << v << ";\n";
@@ -1557,11 +1605,11 @@ void Generator::emit_transfer(std::ostringstream& o, const Ins& from, uint16_t t
         /* one line for the taken branch's cycles and the label's entry
          * refund: on a branch whose extra equals the carry they cancel */
         const int net = extra - t->carry;
-        if (net) o << "    CY(" << net << ");\n";
+        if (net && !opt_.port) o << "    CY(" << net << ");\n";
         o << "    goto L_" << hex4(target) << ";\n";
         return;
     }
-    if (extra) o << "    CY(" << extra << ");\n";
+    if (extra && !opt_.port) o << "    CY(" << extra << ");\n";
     if (set_pc) o << "    gbr.pc = " << hex(target, 4) << ";\n";
     if (!t) {
         o << "    gbl_exec(); return;\n";
@@ -1581,8 +1629,10 @@ void Generator::emit_call(std::ostringstream& o, const Ins& in) {
     if (!t) {
         o << "    gbl_exec();\n";
     } else if (bank_check < 0) {
+        if (opt_.port) o << "    /* direct call to translated function */ ";
         o << "    " << region_name(t->region) << "();\n";
     } else {
+        if (opt_.port) o << "    /* direct call to translated function */\n";
         o << "    if (gbr.rom_bank == " << bank_check << ") " << region_name(t->region)
           << "(); else gbl_exec();\n";
     }
@@ -1734,10 +1784,10 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
         if (in.loop_head || opt_.precise) flush(o);
         in.carry = pend_;
         o << "L_" << hex4(in.addr) << ":\n";
-        if (in.loop_head && !opt_.precise) o << "    SYNC(" << hex(in.addr, 4) << ");\n";
+        if (in.loop_head && !opt_.precise && !opt_.port) o << "    SYNC(" << hex(in.addr, 4) << ");\n";
     }
     if (opt_.emit_comments && !replaying_) o << "    /* " << hex4(in.addr) << ": " << in.text << " */\n";
-    if (opt_.precise) {
+    if (opt_.precise && !opt_.port) {
         flush(o);
         if (!after_ei) o << "    SYNC(" << hex(in.addr, 4) << ");\n";
     }
@@ -1916,7 +1966,7 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
                 emit_ins(o, copy, m);
                 replaying_ = false;
                 flush(o);
-                o << "    SYNC(" << hex(m->addr, 4) << ");\n";
+                if (!opt_.port) o << "    SYNC(" << hex(m->addr, 4) << ");\n";
                 emit_transfer(o, in, m->addr, true);
                 return;
             }
@@ -1937,7 +1987,7 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
             o << "    if (" << cond_expr(op) << ") {\n";
             if (in.spin) {
                 /* gbl_spin reads gbr.cyc: the taken cycles stay before it */
-                o << "    CY(" << int(in.extra) << ");\n";
+                if (!opt_.port) o << "    CY(" << int(in.extra) << ");\n";
                 emit_spin(o, in);
                 emit_transfer(o, in, in.target, true);
             } else {
@@ -1956,7 +2006,8 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
             break;
         case 0xC4: case 0xCC: case 0xD4: case 0xDC:
             flush(o);
-            o << "    if (" << cond_expr(op) << ") {\n    CY(" << int(in.extra) << ");\n";
+            o << "    if (" << cond_expr(op) << ") {\n";
+            if (!opt_.port) o << "    CY(" << int(in.extra) << ");\n";
             emit_call(o, in);
             o << "    }\n";
             break;
@@ -1970,8 +2021,9 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
             return;
         case 0xC0: case 0xC8: case 0xD0: case 0xD8:
             flush(o);
-            o << "    if (" << cond_expr(op) << ") { CY(" << int(in.extra)
-              << "); gbr.pc = gbl_pop(); return; }\n";
+            o << "    if (" << cond_expr(op) << ") { ";
+            if (!opt_.port) o << "CY(" << int(in.extra) << "); ";
+            o << "gbr.pc = gbl_pop(); return; }\n";
             break;
         default:
             break;
@@ -1980,10 +2032,11 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
 
     /* Sequential continuation. */
     if (last_acc || cb_timed) pend_ += 4;
-    if (after_ei && !opt_.precise) sync_after = true;
+    if (after_ei && !opt_.precise && !opt_.port) sync_after = true;
     if (sync_after && !opt_.precise) {
         flush(o);
-        o << "    SYNC(" << hex(in.next(), 4) << ");\n";
+        if (!opt_.port) o << "    SYNC(" << hex(in.next(), 4) << ");\n";
+        else o << "    if (EVT() && gbl_event(" << hex(in.next(), 4) << ")) return; /* observable register write */\n";
     }
     if (!in.falls()) return;
     const bool adjacent = following && following->bank == in.bank && following->addr == in.next();
@@ -2007,13 +2060,13 @@ void Generator::emit_region(std::ostringstream& o, int r) {
         ei_pending_ = false;
         if (pass) {
             out << "\nvoid " << region_name(r) << "(void) {\n    ENTER();\n";
-            if (!opt_.precise) out << "    SYNC(gbr.pc);\n";
+            if (!opt_.precise && !opt_.port) out << "    SYNC(gbr.pc);\n";
             out << "    switch (gbr.pc) {\n";
             for (size_t idx : reg) {
                 const Ins& in = ins_[idx];
                 if (!in.sw_case) continue;
                 out << "    case " << hex(in.addr, 4) << ": ";
-                if (in.carry) out << "CY(" << -in.carry << "); ";
+                if (in.carry && !opt_.port) out << "CY(" << -in.carry << "); ";
                 out << "goto L_" << hex4(in.addr) << ";\n";
             }
             out << "    default: gbl_exec(); return;\n    }\n";
@@ -2053,7 +2106,9 @@ void Generator::emit_region(std::ostringstream& o, int r) {
 
 std::string Generator::emit_code() {
     std::ostringstream o;
-    o << "/* Generated by m0recomp --target meta. Do not edit. */\n"
+    o << "/* Generated by m0recomp --target meta" << (opt_.port ? " --gb-port" : "") << ". Do not edit."
+      << (opt_.port ? "\n * True port: direct C calls and returns, constant registers resolved, waits to events." : "")
+      << " */\n"
       << "#include \"gbl_gen.h\"\n\n"
       << "#if GBL_GEN_OPTIMIZE_SIZE && !defined(__clang__)\n#pragma GCC optimize(\"Os\")\n#endif\n"
       << "#pragma GCC diagnostic ignored \"-Wunused-label\"\n\n";
@@ -2455,6 +2510,7 @@ std::string Generator::emit_config(std::string& error) const {
        * cartridge stays DMG: gbl_options.h defaults GBL_CGB to 0 and the
        * firmware is byte-identical to a conversion without the flag. */
       << (opt_.cgb && h.is_cgb ? "#define GBL_CGB 1\n" : "")
+      << (opt_.port ? "#define GBL_PORT 1\n" : "")
       << (battery && eram || rtc ? "#define GBL_BATTERY 1\n" : "")
       << (rtc ? "#define GBL_RTC 1\n" : "")
       << "#define GBL_SAVE_BYTES " << save_bytes << "\n"
@@ -2845,6 +2901,12 @@ bool generate_meta_project(const ROM& rom, const MetaTargetOptions& options,
         !write_file(src / (options.name + "_gen.c"), gen.emit_code(), error) ||
         !write_file(src / (options.name + "_rom.c"), gen.emit_rom(), error))
         return false;
+    if (options.port) {
+        const std::string waits = gen.wait_report();
+        if (!write_file(out / "gb_waits.txt", waits, error) ||
+            !write_file(out / "port_waits.txt", waits, error))
+            return false;
+    }
     /* The host harness of a streaming project needs the whole ROM. */
     for (const auto& entry : fs::directory_iterator(out / "host", ec)) {
         const std::string fname = entry.path().filename().string();

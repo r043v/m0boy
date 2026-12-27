@@ -61,6 +61,7 @@ struct MetaTargetOptions {
     std::string compiler = "gcc"; ///< firmware C/C++ compiler: gcc or clang
     bool thumb = false;        ///< experimental register-IR / Thumb-1 lowering
     bool precise = false;      ///< poll interrupts before every instruction
+    bool port = false;         ///< true-port mode (--gb-port): direct calls, constant registers, waits to events
     size_t max_region_instructions = 256;
     /* Flash available for generated code; 0 = derive from the application
      * area (META 240 KiB, Pokitto 228 KiB) minus the runtime (~40 KiB) and

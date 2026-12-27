@@ -653,6 +653,9 @@ if(BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_ws_e2e.py"
                 "$<TARGET_FILE:m0recomp>")
     set_tests_properties(wonderswan_end_to_end PROPERTIES TIMEOUT 300)
+    add_test(NAME gb_port_end_to_end
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_gb_port.py"
+                "$<TARGET_FILE:m0recomp>" "${CMAKE_CURRENT_BINARY_DIR}/gb_port_e2e")
     add_test(NAME m0plus_native_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_m0plus_e2e.py"
                 "$<TARGET_FILE:m0recomp>")

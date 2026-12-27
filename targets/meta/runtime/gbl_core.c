@@ -2616,6 +2616,12 @@ void gbl_reset(void) {
     }
 #endif
 
+#ifdef GBL_PORT
+    /* True port: no instruction cycles run before the first hardware write,
+     * so start away from cycle zero (the PPU's LCD-enable anchor is
+     * line_start = cyc - 2 and must not wrap). */
+    gbr.cyc = 4096u;
+#endif
     gbl_apu_reset();
     gbl_ppu_reset();
     gbl_update_evt();

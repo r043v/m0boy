@@ -235,9 +235,10 @@ static int run_meta_target(const char* argv0, const std::string& rom_path,
                            const std::vector<fs::path>& coverage_paths, bool precise,
                            size_t bytes_per_instruction,
                            bool emit_comments, m0boy::TargetId target_id, bool thumb, const std::string& compiler,
-                           const std::vector<fs::path>& rtcode_files, bool all_entries) {
+                           const std::vector<fs::path>& rtcode_files, bool all_entries, bool port) {
     m0recomp::MetaTargetOptions options;
     options.all_entries = all_entries;
+    options.port = port;
     options.pokitto = target_id == m0boy::TargetId::pokitto;
     options.espboy = target_id == m0boy::TargetId::espboy;
     options.pc = target_id == m0boy::TargetId::pc;
@@ -337,6 +338,7 @@ static int run_meta_target(const char* argv0, const std::string& rom_path,
                       : std::string())
               << (!stats.pack_note.empty() ? "  --meta-pack:        not applied, " + stats.pack_note + "\n"
                                            : std::string())
+              << (options.port ? "  mode:               true port (direct calls, constant registers, waits to events)\n" : "")
               << (precise ? "  mode:               precise (interrupt poll per instruction)\n" : "")
               << (options.pc ? std::string("Build firmware:  cmake -B ") + (options.output_dir / "build").string() +
                                   " -S " + options.output_dir.string() + " && cmake --build " +
@@ -421,6 +423,8 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool meta_precise = false;
     bool nes_interp = false;
     bool ws_port = false;
+    bool gb_port = false, nes_port = false, sg_port = false;
+    (void)nes_port; (void)sg_port;
     unsigned nes_frame_hz = 0;
     bool scout_build = false;
     bool megadrive_rom_external = false;
@@ -519,6 +523,14 @@ static int m0recomp_run(int argc, char* argv[]) {
             nes_interp = true;
         } else if (arg == "--ws-port") {
             ws_port = true;
+        } else if (arg == "--gb-port" || arg == "--gameboy-port") {
+            gb_port = true;
+        } else if (arg == "--nes-port") {
+            nes_port = true;
+        } else if (arg == "--sms-port" || arg == "--gg-port" || arg == "--master-system-port") {
+            sg_port = true;
+        } else if (arg == "--port") {
+            gb_port = nes_port = sg_port = true;
         } else if (arg == "--frame-hz") {
             if (at + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
             nes_frame_hz = std::strtoul(argv[++at], nullptr, 10);
@@ -1536,7 +1548,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         return run_meta_target(argv[0], rom_path, output_dir, output_prefix, meta_dir,
                                coverage_paths, meta_precise, meta_bpi, emit_comments,
                                *m0boy::parse_target(target), meta_thumb, meta_compiler,
-                               g_rtcode, meta_all_entries);
+                               g_rtcode, meta_all_entries, gb_port);
     }
     return list_game_boy(rom_path, specific_bank, limit_instructions);
 } // m0recomp_main

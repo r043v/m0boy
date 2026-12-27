@@ -8,7 +8,7 @@
  *   gbl_host [--frames N] [--interp] [--input FILE] [--coverage FILE]
  *            [--dump-frame N FILE.ppm]... [--hash-every K] [--stack-kib N | --stack-bytes N]
  *            [--wav FILE.wav] [--mute MASK] [--wram-hash-bytes N] [--dump-wram FILE] [--dump-vram FILE]
- *            [--static-skip-check] [--max-seconds S] [--save FILE]
+ *            [--static-skip-check] [--no-render] [--max-seconds S] [--save FILE]
  *            [--trace FRAME COUNT (profile build)] [--agent]
  *            [--explore FRAMES [--random SEED] (profile build)]
  *
@@ -930,6 +930,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--coverage") && i + 1 < argc) coverage_path = argv[++i];
         else if (!strcmp(argv[i], "--wram-hash-bytes") && i + 1 < argc) wram_hash_bytes = (uint32_t)strtoul(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--static-skip-check")) static_check = 1;
+        else if (!strcmp(argv[i], "--no-render")) gbl_skip_render = 1;
         else if (!strcmp(argv[i], "--dump-wram") && i + 1 < argc) wram_dump_path = argv[++i];
         else if (!strcmp(argv[i], "--dump-vram") && i + 1 < argc) vram_dump_path = argv[++i];
         else if (!strcmp(argv[i], "--mute") && i + 1 < argc) gbl_apu_mute = (uint8_t)strtoul(argv[++i], 0, 0);

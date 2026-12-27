@@ -45,4 +45,55 @@
  * to pc (the enclosing gbl_exec loop then continues from gbr.pc). */
 #define SYNC(pc) do { if (EVT() && gbl_event(pc)) return; } while (0)
 
+#ifdef GBL_PORT
+/* True-port runtime helpers (generated projects with GBL_PORT,
+ * m0recomp --gb-port).  Time advances only at waits and observable device
+ * accesses; the faithful cycle model above stays the default and oracle. */
+#include "gbl_internal.h"
+
+/* A register read whose value depends on time synchronises the devices
+ * first; constant register addresses reach the peripheral directly. */
+static inline __attribute__((always_inline)) uint8_t gbl_gen_port_rd_const(uint8_t n) {
+    switch (n) {
+    case 0x00: return gbl_joyp;
+    case 0x02: return (uint8_t)(gbl_io[0x02] | 0x7E);
+    case 0x0F: gbl_sync(); return (uint8_t)(gbl_io[0x0F] | 0xE0);
+    case 0x04: return gbl_io_rd(n);
+    case 0x05: case 0x07: return gbl_io_rd(n);
+    default:
+        if (n >= 0x10 && n < 0x40) return gbl_apu_read(n);
+        if (n >= 0x40 && n < 0x4C) return gbl_ppu_read(n);
+        if (n == 0x03 || (n >= 0x08 && n < 0x0F) || (n >= 0x4C && n < 0x80)) return 0xFF;
+        return gbl_io[n];
+    }
+}
+
+/* Constant hardware register writes: audio, display and the remaining
+ * registers go straight to their native helpers/fields (no generic bus). */
+static inline __attribute__((always_inline)) void gbl_gen_port_wr_const(uint8_t n, uint8_t v) {
+    if (n >= 0x10 && n < 0x40) { gbl_apu_write(n, v); return; }
+    if (n >= 0x40 && n < 0x4C) { gbl_ppu_write(n, v); return; }
+    switch (n) {
+    case 0x00: gbl_io_wr(n, v); return;
+    case 0x0F: gbl_sync(); gbl_io[0x0F] = (uint8_t)(v & 0x1F); gbl_update_evt(); return;
+    default: gbl_io_wr(n, v); return;
+    }
+}
+
+/* A recognised wait loop advances to the next hardware event and lets the
+ * interpreter's interrupt entry run; nonzero when control left pc. */
+static inline int gbl_gen_port_wait(uint16_t pc) {
+    if ((int32_t)(gbr.next_evt - gbr.cyc) > 0) gbr.cyc = gbr.next_evt;
+    gbl_sync();
+    return gbl_event(pc);
+}
+
+/* Delay loops are unobservable computation: finish all remaining laps at
+ * once without counting host cycles. */
+static inline uint32_t gbl_gen_port_spin_n(uint32_t period, uint32_t max) {
+    (void)period;
+    return max;
+}
+#endif
+
 #endif

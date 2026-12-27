@@ -66,6 +66,10 @@ inline void print_usage(const char* program) {
                         only); CGB-only ROMs need it, DMG ROMs ignore it
   --meta-sync-cycles <n>  SG-1000/GG/SMS: also poll once n T-states ran since the last poll (default 40, 0: loop heads only)
   --nes-interp          NES, Vectrex: no recompiled code, the interpreter only (alias --interp)
+  --gb-port             Game Boy true-port mode: direct calls, constant registers, waits to events
+  --nes-port            NES true-port mode (same model; faithful build remains the default/oracle)
+  --sms-port            Master System true-port mode (also Game Gear projects)
+  --port                Apply the true-port mode to the source system
   --frame-hz <n>        NES: the build's display rate (60 default; the option menu switches 50/60 at run time)
   --rom-external        PC projects (all systems): do not embed the ROM; the executable loads it at run time (--rom FILE or next to it)
   --meta-all-entries    Every compiled instruction becomes a dispatch entry: a covered pc
