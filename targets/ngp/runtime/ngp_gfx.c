@@ -11,6 +11,13 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef NGP_VIDEO_CAPTURE
+uint8_t ngp_vram_dirty[8192 >> 8];
+uint8_t ngp_scroll_dirty[4096 >> 8];
+uint8_t ngp_pal_dirty[512 >> 8];
+uint8_t ngp_sprite_dirty[256 >> 8];
+void (*ngp_video_capture_hook)(const ngp_t *m, unsigned line, const uint32_t *view);
+#endif
 
 enum { ZDEPTH_BACKGROUND_SCROLL = 3, ZDEPTH_FOREGROUND_SCROLL = 5 };
 
@@ -253,6 +260,17 @@ int ngp_gfx_line(void) {
         delayed_settings();
         h_int = machine.gfx.control_int & 0x40;
     }
+#ifdef NGP_VIDEO_CAPTURE
+    if (r < NGP_SCREEN_H && ngp_video_capture_hook) {
+        const uint32_t vr[14] = {
+            view.winx, view.winy, view.winw, view.winh,
+            view.scroll1x, view.scroll1y, view.scroll2x, view.scroll2y,
+            view.spx, view.spy, view.plane_swap ? 1u : 0u,
+            view.bgc, view.oowc, view.negative ? 1u : 0u
+        };
+        ngp_video_capture_hook(&machine, r, vr);
+    } else
+#endif
     if (r < NGP_SCREEN_H) draw_scanline(r);
     machine.gfx.raster_line++;
     if (machine.gfx.raster_line == NGP_SCREEN_H) {
@@ -321,11 +339,35 @@ uint8_t ngp_gfx_read(uint32_t addr) {
 }
 
 void ngp_gfx_write(uint32_t addr, uint8_t v) {
-    if (addr >= 0x9000 && addr < 0xA000) { machine.gfx.scroll_vram[addr - 0x9000] = v; return; }
-    if (addr >= 0xA000 && addr < 0xC000) { machine.gfx.character_ram[addr - 0xA000] = v; return; }
-    if (addr >= 0x8800 && addr < 0x8900) { machine.gfx.sprite_vram[addr - 0x8800] = v; return; }
+    if (addr >= 0x9000 && addr < 0xA000) {
+        machine.gfx.scroll_vram[addr - 0x9000] = v;
+#ifdef NGP_VIDEO_CAPTURE
+        ngp_scroll_dirty[(addr - 0x9000) >> 8] = 1;
+#endif
+        return;
+    }
+    if (addr >= 0xA000 && addr < 0xC000) {
+        machine.gfx.character_ram[addr - 0xA000] = v;
+#ifdef NGP_VIDEO_CAPTURE
+        ngp_vram_dirty[(addr - 0xA000) >> 8] = 1;
+#endif
+        return;
+    }
+    if (addr >= 0x8800 && addr < 0x8900) {
+        machine.gfx.sprite_vram[addr - 0x8800] = v;
+#ifdef NGP_VIDEO_CAPTURE
+        ngp_sprite_dirty[0] = 1;
+#endif
+        return;
+    }
     if (addr >= 0x8C00 && addr < 0x8C40) { machine.gfx.sprite_pal[addr - 0x8C00] = v & 0x0F; return; }
-    if (addr >= 0x8200 && addr < 0x8400) { machine.gfx.palette_ram[addr - 0x8200] = v; return; }
+    if (addr >= 0x8200 && addr < 0x8400) {
+        machine.gfx.palette_ram[addr - 0x8200] = v;
+#ifdef NGP_VIDEO_CAPTURE
+        ngp_pal_dirty[(addr - 0x8200) >> 8] = 1;
+#endif
+        return;
+    }
     switch (addr) {
         case 0x8000:
             if (getenv("NGP_DEBUG") && (v & 0xC0) != machine.gfx.control_int)

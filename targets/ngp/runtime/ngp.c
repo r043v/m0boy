@@ -1030,6 +1030,12 @@ void ngp_reset(void) {
     }
     ngp_psg_reset();
     ngp_z80_reset();
+#ifdef NGP_VIDEO_CAPTURE
+    memset(ngp_vram_dirty, 1, sizeof ngp_vram_dirty);
+    memset(ngp_scroll_dirty, 1, sizeof ngp_scroll_dirty);
+    memset(ngp_pal_dirty, 1, sizeof ngp_pal_dirty);
+    memset(ngp_sprite_dirty, 1, sizeof ngp_sprite_dirty);
+#endif
 }
 
 /* ---- state --------------------------------------------------------------------- */
@@ -1084,5 +1090,13 @@ void ngp_state_io(void *data, uint32_t bytes, int load) {
     ngp_z80_state_io(p, load);   /* last: the Z80 registers, kept outside `machine` */
 #ifdef NGP_Z80_NATIVE
     if (load) z80_ram_invalidate();
+#endif
+#ifdef NGP_VIDEO_CAPTURE
+    if (load) {
+        memset(ngp_vram_dirty, 1, sizeof ngp_vram_dirty);
+        memset(ngp_scroll_dirty, 1, sizeof ngp_scroll_dirty);
+        memset(ngp_pal_dirty, 1, sizeof ngp_pal_dirty);
+        memset(ngp_sprite_dirty, 1, sizeof ngp_sprite_dirty);
+    }
 #endif
 }

@@ -148,6 +148,15 @@ struct ngp_t {
 #define M0_TL
 #endif
 extern M0_TL ngp_t machine;
+#ifdef NGP_VIDEO_CAPTURE
+/* A GPU compositor (../video/ngp_capture.h): every K2GE RAM writer marks
+ * its 256-byte block; the capture clears the marks. */
+extern uint8_t ngp_vram_dirty[8192 >> 8];
+extern uint8_t ngp_scroll_dirty[4096 >> 8];
+extern uint8_t ngp_pal_dirty[512 >> 8];
+extern uint8_t ngp_sprite_dirty[256 >> 8];
+extern void (*ngp_video_capture_hook)(const ngp_t *m, unsigned line, const uint32_t *view);
+#endif
 
 void ngp_reset(void);
 /* runs until the next V-INT moment (one frame); the picture lands in the

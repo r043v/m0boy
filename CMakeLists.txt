@@ -130,6 +130,16 @@ target_include_directories(m0boy_pce_runtime_video PUBLIC targets/pce/runtime ta
 target_compile_definitions(m0boy_pce_runtime_video PUBLIC PCE_VIDEO_CAPTURE=1)
 add_executable(pce_video_bench EXCLUDE_FROM_ALL targets/pce/tests/pce_video_bench.c)
 target_link_libraries(pce_video_bench PRIVATE m0boy_pce_runtime_video)
+# The Neo Geo Pocket runtime with the GPU compositor's line capture.
+add_library(m0boy_ngp_runtime_video STATIC EXCLUDE_FROM_ALL targets/ngp/runtime/ngp.c
+    targets/ngp/runtime/ngp_cpu.c targets/ngp/runtime/ngp_gfx.c targets/ngp/runtime/ngp_psg.c
+    targets/ngp/runtime/ngp_z80.c targets/ngp/runtime/ngp_bios.c targets/sg1000/runtime/z80.c
+    targets/ngp/video/ngp_capture.c targets/common/video/m0_vcapture.c)
+target_include_directories(m0boy_ngp_runtime_video PUBLIC targets/ngp/runtime targets/ngp/video
+    targets/sg1000/runtime targets/common/video targets/common/runtime)
+target_compile_definitions(m0boy_ngp_runtime_video PUBLIC NGP_VIDEO_CAPTURE=1)
+add_executable(ngp_video_bench EXCLUDE_FROM_ALL targets/ngp/tests/ngp_video_bench.c)
+target_link_libraries(ngp_video_bench PRIVATE m0boy_ngp_runtime_video)
 # MSX: the SG-1000 runtime with its memory map, ports and BIOS replaced (SG_MSX).
 add_library(m0boy_msx_runtime STATIC targets/sg1000/runtime/sg1000.c targets/sg1000/runtime/tms9918.c
     targets/msx/runtime/msx.c targets/msx/runtime/msx_ay.c)
@@ -496,6 +506,12 @@ if(BUILD_TESTS)
         target_link_libraries(pce_vulkan_test PRIVATE m0boy_pce_runtime_video m0boy_vk)
         add_test(NAME pce_vulkan COMMAND pce_vulkan_test)
         set_tests_properties(pce_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(ngp_vulkan_test targets/ngp/tests/ngp_vulkan_test.c)
+        add_dependencies(ngp_vulkan_test m0boy_ngp_shaders)
+        target_include_directories(ngp_vulkan_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/targets/common/video")
+        target_link_libraries(ngp_vulkan_test PRIVATE m0boy_ngp_runtime_video m0boy_vk)
+        add_test(NAME ngp_vulkan COMMAND ngp_vulkan_test)
+        set_tests_properties(ngp_vulkan PROPERTIES SKIP_RETURN_CODE 77)
         file(GLOB M0_GB_RUNTIME_SOURCES "${PROJECT_SOURCE_DIR}/targets/meta/runtime/gbl_*.c")
         add_library(m0boy_gb_runtime_video STATIC EXCLUDE_FROM_ALL ${M0_GB_RUNTIME_SOURCES}
             targets/meta/video/gb_capture.c targets/common/video/m0_vcapture.c)

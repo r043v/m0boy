@@ -1,0 +1,187 @@
+#version 450
+// The Neo Geo Pocket K2GE picture from a capture (ngp_capture.c): the
+// software renderer (../runtime/ngp_gfx.c, draw_scanline) restated per
+// pixel, colour and monochrome compatibility modes.  It is the oracle:
+// any difference is a bug here.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint CHAR = 0x0000u;
+const uint SCROLL = 0x2000u;
+const uint PAL = 0x3000u;
+const uint SPRITE = 0x3200u;
+const uint SPRPAL = 0x3300u;
+
+uint line_at;
+
+uint byte_at(uint a)
+{
+    return (memory[a >> 2] >> ((a & 3u) * 8u)) & 255u;
+}
+uint char_byte(uint a) { return byte_at(CHAR + (a & 0x1fffu)); }
+uint scroll_byte(uint a) { return byte_at(SCROLL + (a & 0xfffu)); }
+uint pal_byte(uint a) { return byte_at(PAL + (a & 0x1ffu)); }
+uint spr_byte(uint a) { return byte_at(SPRITE + (a & 0xffu)); }
+uint sprpal_byte(uint a) { return byte_at(SPRPAL + (a & 63u)); }
+uint reg(uint r) { return regs[line_at + r]; }
+
+uint argb565(uint c)
+{
+    // the NGP window expands RGB565 to 8 bits with *255/31 and *255/63
+    const uint r = ((c >> 11) & 31u) * 255u / 31u;
+    const uint g = ((c >> 5) & 63u) * 255u / 63u;
+    const uint b = (c & 31u) * 255u / 31u;
+    return 0xff000000u | (r << 16) | (g << 8) | b;
+}
+
+uint reverse16(uint v)
+{
+    v = (v >> 8) | ((v & 0xffu) << 8);
+    v = ((v >> 4) & 0x0f0fu) | ((v & 0x0f0fu) << 4);
+    v = ((v >> 2) & 0x3333u) | ((v & 0x3333u) << 2);
+    return ((v >> 1) & 0x5555u) | ((v & 0x5555u) << 1);
+}
+
+uint palette_entry(uint byte_offset, bool negative)
+{
+    const uint o = byte_offset & 0x1ffu;
+    uint c = pal_byte(o) | (pal_byte((o + 1u) & 0x1ffu) << 8);
+    if (negative) c = (~c) & 0xfffu;
+    const uint r = (c & 0xfu) * 17u;
+    const uint g = ((c >> 4) & 0xfu) * 17u;
+    const uint b = ((c >> 8) & 0xfu) * 17u;
+    return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+}
+
+uint lut_byte(uint w0, uint w1, uint i)
+{
+    return i < 4u ? ((w0 >> (8u * i)) & 255u) : ((w1 >> (8u * (i - 4u))) & 255u);
+}
+
+bool sample_pattern(uint tile, uint row, bool mirror, int xstart, int sx, int winx, int highmark, out uint val)
+{
+    val = 0u;
+    if (xstart >= 160) return false;
+    const uint base = (tile & 0x1ffu) * 16u + row * 2u;
+    uint index = char_byte(base) | (char_byte(base + 1u) << 8);
+    if (index == 0u) return false;
+    if (mirror) index = reverse16(index);
+    const int left = xstart > winx ? xstart : winx;
+    int right = xstart + 7;
+    if (right > highmark) right = highmark;
+    if (sx < left || sx > right) return false;
+    const int sh = 2 * (xstart + 7 - sx);
+    if (sh < 0 || sh > 14) return false;
+    val = (index >> uint(sh)) & 3u;
+    return val != 0u;
+}
+
+void main()
+{
+    const int sx = int(gl_GlobalInvocationID.x);
+    const uint y = first + gl_GlobalInvocationID.y;
+    if (sx >= int(width)) return;
+    line_at = y * reg_words;
+    const int winx = int(reg(0)), winy = int(reg(1));
+    const int winw = int(reg(2)), winh = int(reg(3));
+    const int s1x = int(reg(4)), s1y = int(reg(5));
+    const int s2x = int(reg(6)), s2y = int(reg(7));
+    const int spx = int(reg(8)), spy = int(reg(9));
+    const bool plane_swap = reg(10) != 0u;
+    const uint bgc = reg(11);
+    const uint oowc = reg(12) & 7u;
+    const bool negative = reg(13) != 0u;
+    const bool mono = reg(14) != 0u;
+    const int highmark = ((winw + winx < 160) ? (winw + winx) : 160) - 1;
+
+    const uint wcol = palette_entry(0x1f0u + oowc * 2u, negative);
+    const bool in_y = int(y) >= winy && int(y) < winy + winh;
+    const bool in_x = sx >= winx && sx < winx + winw && sx < 160;
+    if (!in_y || !in_x) {
+        picture[y * width + uint(sx)] = argb565(wcol);
+        return;
+    }
+    uint colour = (bgc & 0xc0u) == 0x80u ? palette_entry(0x1e0u + (bgc & 7u) * 2u, negative) : 0u;
+    int best_depth = 0;
+
+    // scroll planes: k=0 background depth 3, k=1 foreground depth 5
+    for (int k = 0; k < 2; k++) {
+        const uint plane = plane_swap ? (k == 0 ? 1u : 2u) : (k == 0 ? 2u : 1u);
+        const int depth = k == 0 ? 3 : 5;
+        const int sxs = plane == 1u ? s1x : s2x;
+        const int sys = plane == 1u ? s1y : s2y;
+        const uint line = uint(int(y) + sys);
+        uint row = line & 7u;
+        const uint mapbase = plane == 1u ? 0u : 0x800u;
+        const uint pos = (uint(sx) + uint(sxs)) & 255u;
+        const uint i = pos >> 3;
+        const uint off = pos & 7u;
+        const uint mapoff = mapbase + (((i + ((line >> 3) << 5)) & 0x3ffu) * 2u);
+        const uint data = scroll_byte(mapoff) | (scroll_byte(mapoff + 1u) << 8);
+        const uint tile = data & 0x1ffu;
+        if ((data & 0x4000u) != 0u) row = 7u - row;
+        int xr = (int(i * 8u) - sxs) & 255;
+        if (xr > 248) xr -= 256;
+        uint val;
+        if (sample_pattern(tile, row, (data & 0x8000u) != 0u, xr, sx, winx, highmark, val) &&
+            depth > best_depth) {
+            best_depth = depth;
+            if (mono) {
+                const uint pal_hi = data & 0x2000u;
+                const uint w0 = reg(plane == 1u ? 17u : 19u);
+                const uint w1 = reg(plane == 1u ? 18u : 20u);
+                const uint level = lut_byte(w0, w1, (pal_hi != 0u ? 3u : 0u) + val - 1u) & 7u;
+                colour = palette_entry((plane == 1u ? 0x1a0u : 0x1c0u) + level * 2u, negative);
+            } else {
+                const uint pal = (data >> 9) & 0xfu;
+                const uint pbase = plane == 1u ? 0x80u : 0x100u;
+                colour = palette_entry(pbase + pal * 8u + val * 2u, negative);
+            }
+        }
+    }
+
+    // sprites, 64 entries in order; the chain state advances even for
+    // priority-0 entries
+    int last_x = 0, last_y = 0;
+    for (uint spr = 0u; spr < 64u; spr++) {
+        const uint sp = SPRITE + spr * 4u;
+        const uint data = byte_at(sp) | (byte_at(sp + 1u) << 8);
+        const uint priority = (data >> 11) & 3u;
+        int x = int(byte_at(sp + 2u)), yv = int(byte_at(sp + 3u));
+        if ((data & 0x0400u) != 0u) x = last_x + x;
+        if ((data & 0x0200u) != 0u) yv = last_y + yv;
+        last_x = x;
+        last_y = yv;
+        if (priority == 0u) continue;
+        x += spx;
+        yv += spy;
+        if (x > 248 && x < 256) x -= 256; else x &= 0xff;
+        if (yv > 248 && yv < 256) yv -= 256; else yv &= 0xff;
+        if (int(y) >= yv && int(y) <= yv + 7) {
+            uint row = uint(int(y) - yv) & 7u;
+            if ((data & 0x4000u) != 0u) row = 7u - row;
+            int xr = x & 255;
+            if (xr > 248) xr -= 256;
+            uint val;
+            const int depth = int(priority << 1);
+            if (sample_pattern(data & 0x1ffu, row, (data & 0x8000u) != 0u, xr, sx, winx, highmark, val) &&
+                depth > best_depth) {
+                best_depth = depth;
+                if (mono) {
+                    const uint pal_hi = data & 0x2000u;
+                    const uint level = lut_byte(reg(15u), reg(16u),
+                                                (pal_hi != 0u ? 3u : 0u) + val - 1u) & 7u;
+                    colour = palette_entry(0x180u + level * 2u, negative);
+                } else {
+                    const uint pal = sprpal_byte(spr) & 0xfu;
+                    colour = palette_entry(pal * 8u + val * 2u, negative);
+                }
+            }
+        }
+    }
+    picture[y * width + uint(sx)] = argb565(colour);
+}

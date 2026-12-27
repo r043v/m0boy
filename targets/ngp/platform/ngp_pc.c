@@ -15,6 +15,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef M0BOY_PC_VULKAN
+#include "m0_vk.h"
+#include "ngp_capture.h"
+#include "ngp_k2ge_spirv.h"
+static M0VCapture ngp_capture;
+static int ngp_gpu_on, ngp_gpu_last;
+static uint32_t ngp_gpu_pixels[NGP_SCREEN_W * NGP_SCREEN_H];
+#endif
 
 #ifdef NGP_EMBEDDED
 #ifdef M0_ROM_EXTERNAL
@@ -86,6 +94,7 @@ int main(int argc, char **argv) {
 #endif
     unsigned limit = 0;
     const char *ppm = NULL, *input_path = NULL, *record_path = NULL, *ram_out = NULL, *ram_in = NULL;
+    const char *video_arg = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc)
             limit = (unsigned)strtoul(argv[++i], NULL, 10);
@@ -94,8 +103,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--record-input") && i + 1 < argc) record_path = argv[++i];
         else if (!strcmp(argv[i], "--ram-out") && i + 1 < argc) ram_out = argv[++i];
         else if (!strcmp(argv[i], "--ram-in") && i + 1 < argc) ram_in = argv[++i];
+        else if (!strcmp(argv[i], "--video") && i + 1 < argc) video_arg = argv[++i];
         else {
-            fprintf(stderr, "usage: ngp_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f]\n");
+            fprintf(stderr, "usage: ngp_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f] [--video sdl|vulkan]\n");
             return 2;
         }
     }
@@ -114,6 +124,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     PcFrontend pc = {0};
+    pc.video = video_arg;
     if (!pc_frontend_open(&pc, "m0boy Neo Geo Pocket", NGP_SCREEN_W, NGP_SCREEN_H)) {
         SDL_Quit();
         return 1;
@@ -142,6 +153,14 @@ int main(int argc, char **argv) {
         if (ram_in) pc_flash_load(ram_in);
         else pc_flash_load(default_flash);
     }
+#ifdef M0BOY_PC_VULKAN
+    if (pc.vk && ngp_capture_init(&ngp_capture) &&
+        m0_vk_compositor(pc.vk, ngp_k2ge_spirv, sizeof ngp_k2ge_spirv, NGP_SCREEN_W, NGP_SCREEN_H,
+                         NGP_CAPTURE_MEMORY, NGP_CAPTURE_REG_WORDS)) {
+        ngp_capture_attach(&ngp_capture);
+        ngp_gpu_on = 1;
+    }
+#endif
 
     int running = 1;
     static int16_t pcm[44100 / 50 * 4];
@@ -175,6 +194,16 @@ int main(int argc, char **argv) {
             SDL_QueueAudio(audio, pcm, count * 2 * sizeof pcm[0]);
         }
         /* a training shows one picture in 32: nobody watches it */
+#ifdef M0BOY_PC_VULKAN
+        if (ngp_gpu_on) {
+            if (!m0_training() || !(machine.frames & 31)) {
+                if (pc_frontend_present_gpu(&pc, &ngp_capture, NGP_SCREEN_W, NGP_SCREEN_H)) ngp_gpu_last = 1;
+                else { m0_vc_invalidate(&ngp_capture); ngp_gpu_last = 0; }
+            } else {
+                m0_vc_reset(&ngp_capture);
+            }
+        } else
+#endif
         if (!m0_training() || !(machine.frames & 31)) {
             const uint16_t *src = ngp_frame();
             for (unsigned i = 0; i < NGP_SCREEN_W * NGP_SCREEN_H; i++) {
@@ -200,6 +229,16 @@ int main(int argc, char **argv) {
         int ok = file != NULL;
         if (file) {
             fprintf(file, "P6\n%u %u\n255\n", NGP_SCREEN_W, NGP_SCREEN_H);
+#ifdef M0BOY_PC_VULKAN
+            if (ngp_gpu_last && pc.vk && m0_vk_read(pc.vk, ngp_gpu_pixels)) {
+                for (unsigned i = 0; i < NGP_SCREEN_W * NGP_SCREEN_H && ok; i++) {
+                    const uint32_t p = ngp_gpu_pixels[i];
+                    const uint8_t px[3] = {(uint8_t)(p >> 16), (uint8_t)(p >> 8), (uint8_t)p};
+                    ok = fwrite(px, 1, 3, file) == 3;
+                }
+            } else
+#endif
+            {
             const uint16_t *src = ngp_frame();
             for (unsigned i = 0; i < NGP_SCREEN_W * NGP_SCREEN_H && ok; i++) {
                 const uint16_t c = src[i];
@@ -208,6 +247,7 @@ int main(int argc, char **argv) {
                     (uint8_t)(((c >> 5) & 0x3F) * 255 / 63),
                     (uint8_t)((c & 0x1F) * 255 / 31)};
                 ok = fwrite(px, 1, 3, file) == 3;
+            }
             }
             ok &= fclose(file) == 0;
         }
@@ -220,6 +260,22 @@ int main(int argc, char **argv) {
         if (ram_out) { if (!pc_flash_write(ram_out)) return 1; }
         else if (!pc_flash_write(default_flash)) return 1;
     }
+#ifdef M0BOY_PC_VULKAN
+    if (ngp_gpu_last && pc.vk && m0_vk_read(pc.vk, ngp_gpu_pixels)) {
+        static uint16_t back[NGP_SCREEN_W * NGP_SCREEN_H];
+        for (unsigned i = 0; i < NGP_SCREEN_W * NGP_SCREEN_H; i++) {
+            const uint32_t p = ngp_gpu_pixels[i];
+            const unsigned r8 = (p >> 16) & 255u, g8 = (p >> 8) & 255u, b8 = p & 255u;
+            unsigned r5 = 0, g6 = 0, b5 = 0;
+            while (r5 < 31 && (r5 + 1) * 255u / 31u <= r8) r5++;
+            while (g6 < 63 && (g6 + 1) * 255u / 63u <= g8) g6++;
+            while (b5 < 31 && (b5 + 1) * 255u / 31u <= b8) b5++;
+            back[i] = (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+        }
+        printf("frames=%u pc=%06x run_hash=%08x\n", machine.frames, machine.cpu.pc,
+               ngp_run_hash(back));
+    } else
+#endif
     printf("frames=%u pc=%06x run_hash=%08x\n", machine.frames, machine.cpu.pc,
            ngp_run_hash(ngp_frame()));
     if (record) {
