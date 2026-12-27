@@ -46,9 +46,15 @@ def cartridge_files():
         put32(p, off, 0x200)
     p[0x200:0x210] = b"SYNTHETIC TEST  "
     pc = 0x122
+    heads = []  # the 68000 instruction addresses, for the coverage
+
+    def insn(at, *words):
+        heads.append(at)
+        put(p, at, *words)
 
     def emit(r, *words):
         nonlocal pc
+        heads.append(pc)
         put(r, pc, *words)
         pc += 2 * len(words)
 
@@ -75,17 +81,17 @@ def cartridge_files():
     emit(p, 0x6000, 0)
     p[bra + 2:bra + 4] = be16((mainloop - (bra + 2)) & 0xFFFF)
     h = 0x500
-    put(p, h, 0x33FC, 0x0001, 0x0010, 0x0002); h += 8       # set the VBlank flag
-    put(p, h, 0x5279, 0x0010, 0x0004); h += 6               # count frames
-    put(p, h, 0x33FC, 0x0000, 0x0030, 0x0000); h += 8       # feed the watchdog
-    put(p, h, 0x33FC, 0x0004, 0x003C, 0x000C); h += 8       # acknowledge IRQ4/VBlank
-    put(p, h, 0x4E73); h += 2
+    insn(h, 0x33FC, 0x0001, 0x0010, 0x0002); h += 8       # set the VBlank flag
+    insn(h, 0x5279, 0x0010, 0x0004); h += 6               # count frames
+    insn(h, 0x33FC, 0x0000, 0x0030, 0x0000); h += 8       # feed the watchdog
+    insn(h, 0x33FC, 0x0004, 0x003C, 0x000C); h += 8       # acknowledge IRQ4/VBlank
+    insn(h, 0x4E73); h += 2
     s = 0x600
-    put(p, s, 0xD280); s += 2              # ADD.L D0,D1
-    put(p, s, 0x5280); s += 2              # ADDQ.L #1,D0
-    put(p, s, 0x33C0, 0x0040, 0x1FFE); s += 6  # MOVE.W D0,$401FFE (palette)
-    put(p, s, 0x4E75); s += 2
-    put(p, 0x700, 0x4E73)                  # generic interrupt handler: RTE
+    insn(s, 0xD280); s += 2              # ADD.L D0,D1
+    insn(s, 0x5280); s += 2              # ADDQ.L #1,D0
+    insn(s, 0x33C0, 0x0040, 0x1FFE); s += 6  # MOVE.W D0,$401FFE (palette)
+    insn(s, 0x4E75); s += 2
+    insn(0x700, 0x4E73)                  # generic interrupt handler: RTE
     chip_p = bytes(p[j ^ 1] for j in range(len(p)))
 
     m = bytearray(0x8000)
@@ -96,12 +102,12 @@ def cartridge_files():
         "3e08d3043e0fd305"
         "18fe")
     m[0:len(z80)] = z80
-    return chip_p, bytes(m), wait
+    return chip_p, bytes(m), wait, heads
 
 
-def coverage_text():
-    lines = ["# deepeel neogeo coverage v1: bank offset flags hits @address ~context",
-             "00 0122 21 1 @000122 ~0", "00 0500 21 1 @000500 ~0", "00 0600 21 1 @000600 ~0"]
+def coverage_text(heads):
+    lines = ["# deepeel neogeo coverage v1: bank offset flags hits @address ~context"]
+    lines += [f"00 {at:04x} 21 1 @{at:06x} ~0" for at in heads]  # all in the first P bank
     mbase = 0x30000  # P(0x10000) + BIOS(0x20000) banks
     for off in list(range(0, 32, 2)) + [32]:
         idx = mbase + off
@@ -138,13 +144,13 @@ def state_line(out):
 def main():
     cli, root = sys.argv[1], Path(sys.argv[2])
     root.mkdir(parents=True, exist_ok=True)
-    chip_p, m, wait = cartridge_files()
+    chip_p, m, wait, heads = cartridge_files()
     cart = root / "cart.zip"
     with zipfile.ZipFile(cart, "w", zipfile.ZIP_STORED) as z:
         z.writestr("synth_p1.bin", chip_p)
         z.writestr("synth_m1.bin", m)
     cov = root / "seed.cov"
-    cov.write_text(coverage_text())
+    cov.write_text(coverage_text(heads))
     pf, hf, _ = build(cli, root, "faithful", cart, cov, [])
     pp, hp, _ = build(cli, root, "port", cart, cov, ["--neogeo-port"])
     assert (pf / "native" / "neogeo_config.h").exists() is False

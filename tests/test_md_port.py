@@ -122,8 +122,13 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     rom = root / "fixture.md"
     rom.write_bytes(fixture_rom())
-    pf, hf, _ = build(cli, root, "faithful", rom, [])
-    pp, hp, report = build(cli, root, "port", rom, ["--md-port"])
+    # nothing is translated without a coverage: an interpreter run records it
+    _, hs, _ = build(cli, root, "seed", rom, [])
+    cov = root / "fixture.cov"
+    run(hs, "--frames", "4", "--interp", "--coverage", cov)
+    covered = ["--coverage", cov]
+    pf, hf, _ = build(cli, root, "faithful", rom, covered)
+    pp, hp, report = build(cli, root, "port", rom, [*covered, "--md-port"])
     assert "true port" in report, report
     waits = (pp / "md_waits.txt").read_text()
     assert "test+bcc idle loop" in waits, waits
@@ -142,7 +147,7 @@ def main():
     for tag, opts in (("alias", ["--megadrive-port"]), ("portall", ["--port"])):
         p = root / tag
         rep = run(cli, rom, "--system", "megadrive", "--target", "pc",
-                  "--output-prefix", "md", "-o", p, *opts)
+                  "--output-prefix", "md", "-o", p, *covered, *opts)
         assert "true port" in rep and (p / "md_waits.txt").is_file(), rep
     print("md port ok")
 
