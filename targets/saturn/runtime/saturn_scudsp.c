@@ -352,6 +352,7 @@ static void dsp_dma(Saturn *s, uint32_t instr)
     } else {
         count = instr & 0xFFu;
     }
+    if (!count) count = 256;   // the word counter is 8 bits wide: it reaches zero again after 256 words
 
     if (direction) {
         uint32_t addr = (d->wao << 2) & 0x07FFFFFFu;
