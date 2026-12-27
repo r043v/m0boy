@@ -242,6 +242,7 @@ def main():
             assert result.returncode == 0, (result.stdout, result.stderr)
             assert shot.read_bytes() == shot_vk.read_bytes(), 'SNES Vulkan pixels differ from SDL'
             assert 'Vulkan on' in (result.stderr + result.stdout)
+            (root / 'snes.sdl.ppm').write_bytes(shot.read_bytes())
             check_without_vulkan(snes_project, 60, root, 'snes')
 
             # the window's fingerprint is the harness's: a scripted session
