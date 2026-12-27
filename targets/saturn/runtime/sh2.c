@@ -364,7 +364,7 @@ static inline int irq_possible(const Saturn *s)
     const uint8_t *chip = s->sh->onchip, *scu = s->state.scu + 0xa0;
     const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
     const uint32_t internal = 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI |
-                              1u << SATURN_IRQ_SLAVE_VBLANK | 1u << SATURN_IRQ_SLAVE_HBLANK;
+                              1u << SATURN_IRQ_SLAVE_VBLANK | 1u << SATURN_IRQ_SLAVE_HBLANK | 1u << SATURN_IRQ_DIVU;
     // EXT0 and the sprite draw end are masked by IMS bits 15 and 13, not by their own number
     const uint32_t seen = ((~ims | internal) & ~(1u << SATURN_IRQ_EXT0 | 1u << SATURN_IRQ_SPRITE)) |
                           (~ims & 0x8000u) << (SATURN_IRQ_EXT0 - 15) | (~ims & 0x2000u) << (SATURN_IRQ_SPRITE - 13);
@@ -1041,6 +1041,7 @@ static void divu_write(Saturn *s, uint32_t reg)
         if (dbg && (++total & 15) == 1) fprintf(stderr, "  regs r1=%08x r3=%08x r4=%08x r12=%08x r13=%08x r14=%08x\n", s->sh->cpu.r[1], s->sh->cpu.r[3], s->sh->cpu.r[4], s->sh->cpu.r[12], s->sh->cpu.r[13], s->sh->cpu.r[14]);
         if (dbg && (total & 15) == 1) fprintf(stderr, "divu overflow pc=%08x #%llu frame=%llu dvnt=%08x:%08x dvsr=%08x\n", s->sh->cpu.pc, total, (unsigned long long)s->state.frame, chip32(s, 0x10), chip32(s, 0x14), (uint32_t)divisor);
         chip32_set(s, 0x08, chip32(s, 0x08) | 1u);
+        if (ovie) s->sh->irq_pending |= 1u << SATURN_IRQ_DIVU;   // SH7604 10.2.3: OVFIE asks for the interrupt
     }
     // The divider runs alongside the CPU. Saturnus DIVU_S32_S32 starts from
     // MA_until, DIVU_S64_S32 from the post-fetch timestamp. Only a read waits.
@@ -1249,7 +1250,9 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
             if (bup_trace()) fprintf(stderr, "bup-w %08x w%u v%02x f%llu pc%08x\n", target, width, byte, (unsigned long long)s->state.frame, s->sh->cpu.pc);
             if (!(target & 1)) continue;   // internal backup RAM: only the odd byte of a word carries data (ss.cpp BackupRAM)
         }
-        if (target == FRC_HIGH) {
+        if (target == 0xfffffe11u) {   // FTCSR (SH7604 11.2.5): the flags can only be cleared, CCLRA is a plain bit
+            saturn_poke(s, target, (uint8_t)((saturn_peek(s, target) & byte & 0x8eu) | (byte & 0x01u)));
+        } else if (target == FRC_HIGH) {
             s->sh->onchip[FRT_TEMP] = byte;
         } else if (target == FRC_LOW) {
             saturn_poke(s, FRC_HIGH, s->sh->onchip[FRT_TEMP]);
@@ -1284,6 +1287,11 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
         const unsigned at = (oc[0x17] & 0x10) ? 0x3a : 0x38;
         oc[at] = oc[0x14] ^ 0xff; oc[at + 1] = oc[0x15] ^ 0xff;
     }
+    if (physical <= 0xfffffe17u && physical + width > 0xfffffe17u) {   // a TOCR write changes which OCR is read
+        uint8_t *oc = s->sh->onchip;
+        const unsigned at = (oc[0x17] & 0x10) ? 0x3a : 0x38;
+        oc[0x14] = oc[at] ^ 0xff; oc[0x15] = oc[at + 1] ^ 0xff;
+    }
     if (physical - 0x01000000u < 0x01000000u && (width != 1 || (physical & 1)))   // MINIT / SINIT
         saturn_ici(s, !((physical >> 23) & 1));   // $01000000 (MINIT) reaches the slave's FRT, $01800000 (SINIT) the master's: the game's master wakes its slave queue with a write at $21000000
     // A channel starts when its CHCR.DE goes up, or when DMAOR.DME enables an already armed one.
@@ -1292,6 +1300,7 @@ static void write_bus(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     if (width == 4 && physical - 0xffffff00u < 0x40u) {   // DIVU: registers 00-1F, mirrored at 20-3F
         const uint32_t reg = physical & 0x1fu;
         if (reg == 0x04 || reg == 0x14) divu_write(s, reg);
+        else if (reg == 0x08 && (chip32(s, 0x08) & 3u) != 3u) s->sh->irq_pending &= ~(1u << SATURN_IRQ_DIVU);
     }
     if (physical - SATURN_SCU < 0x100 || physical - SATURN_SMPC < 0x80 || physical - SATURN_CD_REGS < 0x8000 || physical - SATURN_VDP1_REGS < 0x20) saturn_mmio_write(s, addr, width, previous, value);
 }
@@ -1842,6 +1851,17 @@ static inline void charge_branch(Saturn *s, unsigned states, int waits)
     s->extra_cycles += cycles;
 }
 
+// An exception of the instruction stream, taken before the next instruction like a CPU address error (latch 1).
+static int sh2_fault(Saturn *s, uint8_t latch, uint32_t saved_pc)
+{
+    SaturnCpu *c = &s->sh->cpu;
+    static int told;
+    if (latch != 1 && !told++) fprintf(stderr, "saturn: illegal instruction exception %u at %08x\n", latch, (unsigned)c->pc);
+    c->addr_err_pending = latch;
+    c->addr_err_pc = saved_pc;
+    return 1;
+}
+
 static inline
 #if defined(__GNUC__)
 __attribute__((always_inline))
@@ -1900,14 +1920,16 @@ int step_body(Saturn *s, int alternate, const int chained)
     if (!batch && !s->state.in_slave && s->owed) saturn_flush(s);
     if (c->addr_err_pending) {   // CPU address error (vector 9): higher priority than any interrupt, like Saturnus
         if (s->state.slave_on) time_sync(s);   // logged at the exact bus clock
-        if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = 9; e[2] = 9; e[3] = c->addr_err_pc; }
+        if (s->state.ev_n < 64) { uint32_t *e = s->state.ev[s->state.ev_n++]; e[0] = (uint32_t)s->state.cycles; e[1] = 9; e[2] = c->addr_err_pending == 1 ? 9u : c->addr_err_pending; e[3] = c->addr_err_pc; }
         else s->state.ev_lost++;
+        // The same latch carries the two illegal instruction exceptions (vectors 4 and 6), which save their own address.
+        const unsigned vector = c->addr_err_pending == 1 ? 9u : c->addr_err_pending;
         push(s, c->sr);
-        push(s, c->pc);   // the instruction after the last one executed (SH7604 manual 4.3.2): RTE resumes past the fault
+        // Address error: the instruction after the last one executed (SH7604 manual 4.3.2), RTE resumes past the fault.
+        push(s, vector == 9u ? c->pc : c->addr_err_pc);
         c->addr_err_pending = 0;
-        c->pending_load = 0;
-        c->sr |= 0xf0u;
-        c->pc = read_bus(s, c->vbr + 9 * 4, 4);
+        c->pending_load = 0;   // I3-I0 are left as they are (4.1.2)
+        c->pc = read_bus(s, c->vbr + vector * 4, 4);
         if (batch) { s->owed = 5; s->last_cycles = 5; saturn_flush(s); } else { saturn_devices_tick(s, 5); s->deadline = 0; }
         return c->stop == SATURN_RUNNING;
     }
@@ -1951,6 +1973,8 @@ int step_body(Saturn *s, int alternate, const int chained)
             if (saturn_hle_dispatch(s, pc)) return 1;
         }
     }
+    // SH7604 manual 4.3.1: a fetch from an odd address or from the on-chip space is an address error.
+    if (((pc & 1u) || pc >= SATURN_ONCHIP_BASE) && !s->stop_on_fault) return sh2_fault(s, 1, pc);
     if (!fetch(s, pc, &op)) return 0;
 #ifdef SATURN_CODE_PROFILE
     { const uint8_t *sampled = work_ram(s, pc); if (sampled) code_sample(s, pc, sampled); }
@@ -2015,7 +2039,9 @@ execute:;
     // MAC.L ($0nmF) and MAC.W ($4nmF) cost one state plus their two reads in every profile.
     cycles += (opf >> OPF_EXTRA_SHIFT) & 7u;
     switch (i.kind) {
-    case SATURN_INVALID: c->stop = SATURN_ILLEGAL; return 0;
+    case SATURN_INVALID:   // general illegal instruction (4.5.4)
+        if (!s->stop_on_fault) return sh2_fault(s, 4, pc);
+        c->stop = SATURN_ILLEGAL; return 0;
     case SATURN_HALT:
         c->stop = SATURN_SLEEP;
         if (s->state.in_slave) return 0;   // the slave's catch-up loop ticks its timers while it sleeps
@@ -2098,7 +2124,10 @@ execute:;
 #ifdef SATURN_NATIVE_HEADER
         if (!s->interp_only && native_sequential(s, slot, next + 2)) goto complete;
 #endif
-        if (saturn_decode(slot).kind != SATURN_SEQ) {
+        const SaturnFlow kind = saturn_decode(slot).kind;
+        if (kind != SATURN_SEQ) {
+            // Illegal slot instruction (4.5.3): the jump destination is saved.
+            if (kind != SATURN_HALT && !s->stop_on_fault) return sh2_fault(s, 6, next);
             c->stop = SATURN_SLOT_ILLEGAL;
             return 0;
         }

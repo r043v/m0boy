@@ -289,7 +289,7 @@ static int dsp_word_cost(uint32_t addr)
 static int dsp_bus(uint32_t addr)
 {
     if (addr - 0x02000000u <= 0x038FFFFFu) return 0;
-    if (addr - 0x05A00000u <= 0x0051FFFFu) return 1;
+    if (addr - 0x05A00000u <= 0x005BFFFFu) return 1;   // up to the VDP2 registers
     if (addr >= 0x06000000u) return 2;
     return -1;
 }

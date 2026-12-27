@@ -232,6 +232,7 @@ unsigned saturn_irq_level(const Saturn *s, unsigned source)
     if (source == SATURN_IRQ_SPRITE) return 2;   // SCU draw end
     if (source == SATURN_IRQ_SLAVE_VBLANK) return 6;
     if (source == SATURN_IRQ_SLAVE_HBLANK) return 2;
+    if (source == SATURN_IRQ_DIVU) return s->sh->onchip[0xe2] >> 4;   // IPRA high byte: DIVU 15-12
     if (source >= SATURN_IRQ_FRT_ICI) return s->sh->onchip[0x60] & 15;   // IPRB high byte: FRT 11-8
     if (source == SATURN_IRQ_WDT) return (s->sh->onchip[0xe3] >> 4) & 15;   // IPRA low byte: WDT 7-4
     if (source > SATURN_IRQ_WDT) return s->sh->onchip[0xe2] & 15;   // IPRA high byte: DMAC 11-8
@@ -245,6 +246,7 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source)
     if (source == SATURN_IRQ_SPRITE) return 0x4du;
     if (source == SATURN_IRQ_SLAVE_VBLANK) return 0x43u;
     if (source == SATURN_IRQ_SLAVE_HBLANK) return 0x41u;
+    if (source == SATURN_IRQ_DIVU) return s->sh->onchip[0x10f] & 0x7f;   // VCRDIV $FFFFFF0C
     if (source == SATURN_IRQ_FRT_ICI) return s->sh->onchip[0x66] & 0x7f;   // VCRC: FICV
     if (source == SATURN_IRQ_FRT_OCI) return s->sh->onchip[0x67] & 0x7f;   // VCRC: FOCV
     if (source == SATURN_IRQ_FRT_OVI) return s->sh->onchip[0x68] & 0x7f;   // VCRD: FOVV
@@ -260,7 +262,8 @@ int saturn_irq_ready(const Saturn *s)
     const uint8_t *scu = s->state.scu + 0xa0;   // IMS, read straight from the register image (called for every instruction)
     const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
     uint32_t pending = s->sh->irq_pending & (~ims | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI |
-                                             1u << SATURN_IRQ_SLAVE_VBLANK | 1u << SATURN_IRQ_SLAVE_HBLANK);
+                                             1u << SATURN_IRQ_SLAVE_VBLANK | 1u << SATURN_IRQ_SLAVE_HBLANK |
+                                             1u << SATURN_IRQ_DIVU);
     if (ims & 0x8000u) pending &= ~(1u << SATURN_IRQ_EXT0);   // IMS bit 15 masks the A-bus (external) interrupts
     else pending |= s->sh->irq_pending & (1u << SATURN_IRQ_EXT0);
     if (ims & 0x2000u) pending &= ~(1u << SATURN_IRQ_SPRITE);   // IMS bit 13 masks the sprite draw end
@@ -273,7 +276,7 @@ int saturn_irq_ready(const Saturn *s)
         pending = (pending & ~SCU_SOURCES) | 1u << (s->state.scu_isource - 1u);
 #endif
     const unsigned mask = (s->sh->cpu.sr >> 4) & 15;
-    pending &= (2u << SATURN_IRQ_SLAVE_HBLANK) - 1u;
+    pending &= (2u << SATURN_IRQ_DIVU) - 1u;
     while (pending) {   // lowest source first, as the plain loop did; only the set bits are visited
         const unsigned i = (unsigned)__builtin_ctz(pending);
         if (saturn_irq_level(s, i) > mask) return (int)i;
@@ -430,7 +433,8 @@ static void dma(Saturn *s, unsigned channel)
     if (mode & DMA_INDIRECT) {
         // Indirect: the write-address register points at a table of {byte count, destination, source|end<<31}.
         uint32_t table = dst;
-        for (unsigned entry = 0; entry < 256; entry++, table += 12) {
+        // The table ends at its end code (SCU manual 2.1); the bound only stops a table that has none.
+        for (unsigned entry = 0; entry < 0x4000; entry++, table += 12) {
             if (!in_wram(table, 12)) goto unsupported;
             if (s->observe)
                 for (unsigned i = 0; i < 12; ++i)
@@ -487,6 +491,7 @@ void saturn_devices_reset(Saturn *s)
     uint8_t *oc = s->sh->onchip;
     oc[0x01] = 0xff; oc[0x03] = 0xff; oc[0x04] = 0x84;
     oc[0x10] = 0x01; oc[0x14] = 0xff; oc[0x15] = 0xff; oc[0x17] = 0xe0;
+    oc[0x80] = 0x18;   // WTCSR: bits 4-3 reserved, read as 1 (SH7604 12.2.2)
     oc[0x1e2] = 0x03; oc[0x1e3] = 0xf0;   // BCR1 $FFFFFFE0
     oc[0x1e6] = 0x00; oc[0x1e7] = 0xfc;   // BCR2 $FFFFFFE4
     oc[0x1ea] = 0xaa; oc[0x1eb] = 0xff;   // WCR  $FFFFFFE8
@@ -508,7 +513,7 @@ void saturn_wdt_write(Saturn *s, uint32_t value)
     uint8_t *csr = &s->sh->onchip[0x80], *cnt = &s->sh->onchip[0x81];
     const uint8_t lo = (uint8_t)value;
     value &= 0xffffu;   // a word store arrives sign-extended
-    if ((value >> 8) == 0xa5) { *csr = (uint8_t)((*csr & lo & 0x80) | (lo & 0x67)); if (!(*csr & 0x80)) s->sh->irq_pending &= ~(1u << SATURN_IRQ_WDT); }
+    if ((value >> 8) == 0xa5) { *csr = (uint8_t)((*csr & lo & 0x80) | (lo & 0x67) | 0x18); if (!(*csr & 0x80)) s->sh->irq_pending &= ~(1u << SATURN_IRQ_WDT); }
     else if ((value >> 8) == 0x5a) *cnt = lo;
 }
 
@@ -695,6 +700,7 @@ void saturn_smpc_service(Saturn *s)
     if (command == 0x19u || command == 0x1au)
         s->state.smpc_reset_disabled = command == 0x1au;
     if (command == 0x06u || command == 0x07u) saturn_snd_command(s, command == 0x06u);   // SNDON / SNDOFF: Saturnus applies them after the 92-clock dispatch
+    if (command == 0x18u) s->state.master_nmi_pending = 1;   // NMIREQ (ST-169 2.3)
     if (command == SMPC_INTBACK) {
         if (s->state.intback_status) {
             smpc_status(s, s->state.intback_ports & 8u);
@@ -1248,6 +1254,7 @@ static void smpc_command(Saturn *s, uint8_t command)
             p->onchip[0x1e2] = 0x83; p->onchip[0x1e3] = 0xf0;   // BCR1 $FFFFFFE0
             p->onchip[0x1e6] = 0x00; p->onchip[0x1e7] = 0xfc;   // BCR2
             p->onchip[0x1ea] = 0xaa; p->onchip[0x1eb] = 0xff;   // WCR
+            p->onchip[0x80] = 0x18;   // WTCSR: bits 4-3 reserved, read as 1 (SH7604 12.2.2)
             p->onchip[0x10] = 0x81;   // TIER: ICIE and OVIE, as the BIOS leaves them
             p->onchip[0x66] = 0x64; p->onchip[0x67] = 0x65;   // VCRC: FICV $64, FOCV $65
             s->state.slave_cycles = s->state.cycles;

@@ -158,6 +158,14 @@ typedef struct {
     unsigned delayed_hirq_cycles;          /* master cycles until delayed_hirq is raised */
 } SaturnCd;
 
+// CD block fields added since the exchange layout (SaturnStateDump) was frozen: kept at the end of SaturnState.
+typedef struct {
+    uint32_t play_start;                   /* ST-162 4.2: first frame of the play range, where a repeat returns */
+    uint8_t repeat_max, repeat_count;      /* play mode bits 3-0 (15: for ever) and repeats done, 14 at most */
+    uint8_t get_length;                    /* Set Sector Length, fetch side: 0..3 = 2048, 2336, 2340, 2352 bytes */
+    uint32_t xfer_index, xfer_base;        /* sector of the transfer under way and the position where it starts */
+} SaturnCdExtra;
+
 // The SCU's 32-bit DSP: 256 instruction words, four 64-word data RAM banks, the 48-bit accumulator
 // (AC) and product (P) registers, the four ring counters, and the external address registers.  The
 // executor lives in saturn_scudsp.c; the model follows Saturnus' scu.inc/scu_dsp_*.cpp.
@@ -266,6 +274,7 @@ typedef struct {
     uint8_t bios[0x40];   // BIOS stand-in: the `rts; nop` stub the system vectors point at (no BIOS image is shipped)
     uint64_t divide_until[2];    /* SH-2 DIVU result availability, in each CPU's clock domain */
     alignas(uint64_t) uint8_t cart_ram[SATURN_CART_RAM_SIZE];
+    SaturnCdExtra cdx;
 } SaturnState;
 
 /* The exchange layout of the state: the SaturnState of m0boy 8abee05, field for field.  State dumps on disk
@@ -478,6 +487,7 @@ typedef struct {
     uint8_t trace_valid;   // local to one linked WRAM loop, cleared on stores
     uint64_t wram_stamp;   // counts the work RAM stores of every writer: a recompiled run revalidates its bytes
     uint8_t no_park;      // tests: the slave's FTCSR poll is stepped, never computed
+    uint8_t stop_on_fault;   // exploration: an illegal instruction or an odd fetch stops the CPU instead of taking its exception
     struct {
         uint64_t entries, candidates, potential, executed, accepted;
         uint64_t budget, timing, deadline, slave, operands, changed;
@@ -612,7 +622,7 @@ int saturn_op_uses_bus(unsigned op);     // whether a sequential opcode may reac
 unsigned saturn_sh2_profile(void);
 unsigned saturn_sh2_extra_cycles(uint16_t op);
 unsigned saturn_sh2_branch_states(uint16_t op, int taken);
-enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19, SATURN_IRQ_SPRITE = 20, SATURN_IRQ_NMI = 21, SATURN_IRQ_SLAVE_VBLANK = 22, SATURN_IRQ_SLAVE_HBLANK = 23 };   /* 22, 23: IRL6 and IRL2 of the slave SH-2 */   /* 20: SCU sprite draw end (IST bit 13, vector $4D, level 2) */   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
+enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19, SATURN_IRQ_SPRITE = 20, SATURN_IRQ_NMI = 21, SATURN_IRQ_SLAVE_VBLANK = 22, SATURN_IRQ_SLAVE_HBLANK = 23, SATURN_IRQ_DIVU = 24 };   /* 22, 23: IRL6 and IRL2 of the slave SH-2 */   /* 20: SCU sprite draw end (IST bit 13, vector $4D, level 2) */   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
 /* Up to `max_steps` instructions, or until the frame counter reaches
