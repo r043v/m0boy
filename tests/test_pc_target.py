@@ -148,6 +148,17 @@ def main():
             assert (pico_project / 'src/pc_hw.c').is_file()
 
         # the SNES window project: the runtime, the SDL2 shell, the ROM as data
+        # the GBA window project: runtime, capture, shader and ROM as data
+        from gba_fixture import fixture as gba_fixture
+        gba = root / 'synthetic.gba'
+        gba.write_bytes(gba_fixture())
+        gba_project = root / 'gba_pc'
+        run([cli, str(gba), '--system', 'gba', '--target', 'pc', '-o', str(gba_project)])
+        assert (gba_project / 'gba/video/gba_capture.c').is_file()
+        assert (gba_project / 'gba/video/gba_ppu.comp').is_file()
+        assert (gba_project / 'consoles/pc/pc_vulkan.c').is_file()
+        assert (gba_project / 'm0_vulkan.cmake').is_file()
+
         from test_snes_e2e import build_rom as snes_rom
         snes = root / 'synthetic.sfc'
         snes.write_bytes(snes_rom())
@@ -227,6 +238,12 @@ def main():
                 native = host_ppm.read_bytes().split(b'\n255\n', 1)[1]
                 rgb565 = bytes((c & (252 if i % 3 == 1 else 248)) for i, c in enumerate(native))
                 assert crop == rgb565, 'PC PICO-8 frame 30 differs from the host harness'
+            gba_exe = build(gba_project)
+            firmware_run(gba_exe, 5, root / 'gba.ppm')
+            header = (root / 'gba.ppm').read_bytes().split(b'\n')[1]
+            assert header == b'240 160', header
+            check_vulkan(gba_exe, 5, root, 'gba')
+            check_without_vulkan(gba_project, 5, root, 'gba')
             snes_exe = build(snes_project)
             env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
             shot = root / 'snes.ppm'
@@ -373,7 +390,7 @@ def main():
                                                   capture_output=True, text=True).stdout)
             assert replayed == window_hash, (replayed, window_hash)
 
-            print('pc: GB, SG-1000, MSX, NES, PICO-8, Game Gear, SMS, PCE and SNES built and run head first')
+            print('pc: GB, SG-1000, MSX, NES, PICO-8, Game Gear, SMS, PCE, GBA and SNES built and run head first')
             print('pc: NES, PICO-8, PCE and SNES recorded sessions replay in their harnesses')
         else:
             print('pc: SDL2 absent, generation checks only')

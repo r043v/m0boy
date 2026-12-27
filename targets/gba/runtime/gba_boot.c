@@ -65,6 +65,43 @@ static int write_picture(const GbaBus *g, const char *path)
 
 static unsigned number(const uint8_t *p) { return p[0] | p[1] << 8; }
 
+static int readable(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+static int default_rom_path(const char *argv0, char *out, size_t size)
+{
+    const char *env = getenv("M0_GBA_ROM");
+    if (env && *env) {
+        snprintf(out, size, "%s", env);
+        return 1;
+    }
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", argv0 ? argv0 : "");
+    char *slash = strrchr(dir, '/');
+    char *back = strrchr(dir, '\\');
+    if (back && (!slash || back > slash)) slash = back;
+    if (slash) *slash = 0;
+    else snprintf(dir, sizeof dir, ".");
+    if (!*dir) snprintf(dir, sizeof dir, "/");
+    static const char *const from_exe[] = {"app/game.gba", "../app/game.gba", "../game.gba"};
+    for (unsigned i = 0; i < sizeof from_exe / sizeof from_exe[0]; ++i) {
+        snprintf(out, size, "%s/%s", dir, from_exe[i]);
+        if (readable(out)) return 1;
+    }
+    static const char *const from_cwd[] = {"app/game.gba", "game.gba"};
+    for (unsigned i = 0; i < sizeof from_cwd / sizeof from_cwd[0]; ++i) {
+        if (readable(from_cwd[i])) {
+            snprintf(out, size, "%s", from_cwd[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *bios_path = NULL, *input_path = NULL, *save_path = NULL, *picture = NULL;
@@ -72,32 +109,60 @@ int main(int argc, char **argv)
     const char *mgba_prefetch = NULL;
     const char *no_pixels = NULL;
     const char *eeprom_cycles = NULL; /* old emulators stored at once: 0 replays their movies */
+    const char *rom_path = NULL, *video_arg = NULL, *ppm_path = NULL;
     unsigned long frames = 600, every = 0;
-    int play = 0;
-    if (argc > 2 && !strcmp(argv[2], "--play")) { /* or for --frames N */
-        play = 1;
-        frames = 0;
+    int play = 0, frames_given = 0, bad = 0, argi = 1;
+    if (argc > 1 && argv[1][0] != '-') {
+        rom_path = argv[1];
+        argi = 2;
     }
-    for (int i = 2 + play; i + 1 < argc; i += 2) {
+    for (int i = argi; i < argc;) {
+        const char *opt = argv[i];
+        if (!strcmp(opt, "--play")) {
+            play = 1;
+            ++i;
+            continue;
+        }
+        if (i + 1 >= argc) { bad = 1; break; }
         const char *v = argv[i + 1];
-        if (!strcmp(argv[i], "--bios")) bios_path = v;
-        else if (!strcmp(argv[i], "--frames")) frames = strtoul(v, NULL, 10);
-        else if (!strcmp(argv[i], "--input")) input_path = v;
-        else if (!strcmp(argv[i], "--save")) save_path = v;
-        else if (!strcmp(argv[i], "--picture")) picture = v;
-        else if (!strcmp(argv[i], "--every")) every = strtoul(v, NULL, 10);
-        else if (!strcmp(argv[i], "--trace")) trace_path = v;
-        else if (!strcmp(argv[i], "--code")) code_path = v;
-        else if (!strcmp(argv[i], "--sound")) sound_path = v;
-        else if (!strcmp(argv[i], "--dump")) dump_path = v;
-        else if (!strcmp(argv[i], "--eeprom-cycles")) eeprom_cycles = v;
-        else if (!strcmp(argv[i], "--mgba-prefetch")) mgba_prefetch = v; /* 1 replays the movies of BizHawk */
-        else if (!strcmp(argv[i], "--no-pixels")) no_pixels = v;
-        else argc = 0;
+        if (!strcmp(opt, "--bios")) bios_path = v;
+        else if (!strcmp(opt, "--frames")) { frames = strtoul(v, NULL, 10); frames_given = 1; }
+        else if (!strcmp(opt, "--input")) input_path = v;
+        else if (!strcmp(opt, "--save")) save_path = v;
+        else if (!strcmp(opt, "--picture")) picture = v;
+        else if (!strcmp(opt, "--every")) every = strtoul(v, NULL, 10);
+        else if (!strcmp(opt, "--trace")) trace_path = v;
+        else if (!strcmp(opt, "--code")) code_path = v;
+        else if (!strcmp(opt, "--sound")) sound_path = v;
+        else if (!strcmp(opt, "--dump")) dump_path = v;
+        else if (!strcmp(opt, "--eeprom-cycles")) eeprom_cycles = v;
+        else if (!strcmp(opt, "--mgba-prefetch")) mgba_prefetch = v; /* 1 replays the movies of BizHawk */
+        else if (!strcmp(opt, "--no-pixels")) no_pixels = v;
+        else if (!strcmp(opt, "--video")) video_arg = v;
+        else if (!strcmp(opt, "--ppm")) ppm_path = v;
+        else { bad = 1; break; }
+        i += 2;
     }
-    if (argc < 2 || (argc & 1) != play) {
-        fprintf(stderr, "Usage: %s ROM [--play] [--frames N] [--input MASKS] [--save FILE] [--bios FILE]\n"
-                "  [--picture PREFIX [--every N]] [--trace FILE] [--sound FILE] [--dump FILE]\n  [--eeprom-cycles N] [--mgba-prefetch 1] [--no-pixels 1]"
+    char default_rom[4096];
+    if (!rom_path && !bad) {
+        if (default_rom_path(argv[0], default_rom, sizeof default_rom)) rom_path = default_rom;
+        else bad = 1;
+    }
+    if (play && !frames_given) frames = 0;
+#ifdef M0_GBA_SDL
+    if (!play && (getenv("M0_FRAMES") || getenv("M0_PPM") || getenv("M0BOY_VIDEO") ||
+                  video_arg || ppm_path))
+        play = 1;
+#endif
+    if (!frames_given) {
+        const char *e = getenv("M0_FRAMES");
+        if (e) frames = strtoul(e, NULL, 10);
+    }
+    if (!ppm_path) ppm_path = getenv("M0_PPM");
+    if (bad || !rom_path) {
+        fprintf(stderr, "Usage: %s [ROM] [--play] [--frames N] [--input MASKS] [--save FILE] [--bios FILE]\n"
+                "  [--picture PREFIX [--every N]] [--trace FILE] [--sound FILE] [--dump FILE]\n"
+                "  [--eeprom-cycles N] [--mgba-prefetch 1] [--no-pixels 1] [--video sdl|vulkan] [--ppm FILE]"
 #ifdef M0_GBA_AOT
                 " [--code MISSES]\n", argv[0]);
 #else
@@ -106,7 +171,7 @@ int main(int argc, char **argv)
         return 1;
     }
     size_t rom_size, bios_size = 0, input_size = 0, save_size = 0;
-    uint8_t *rom = read_file(argv[1], &rom_size);
+    uint8_t *rom = read_file(rom_path, &rom_size);
     uint8_t *bios = bios_path ? read_file(bios_path, &bios_size) : NULL;
     uint8_t *input = input_path ? read_file(input_path, &input_size) : NULL;
     GbaBus *g = malloc(sizeof *g);
@@ -117,9 +182,9 @@ int main(int argc, char **argv)
     }
     char beside[4096];
     if (play && !save_path) {
-        const char *dot = strrchr(argv[1], '.');
-        int stem = dot && !strpbrk(dot, "/\\") ? (int)(dot - argv[1]) : (int)strlen(argv[1]);
-        snprintf(beside, sizeof beside, "%.*s.sav", stem, argv[1]);
+        const char *dot = strrchr(rom_path, '.');
+        int stem = dot && !strpbrk(dot, "/\\") ? (int)(dot - rom_path) : (int)strlen(rom_path);
+        snprintf(beside, sizeof beside, "%.*s.sav", stem, rom_path);
         save_path = beside;
     }
     if (mgba_prefetch) g->prefetch_mgba = *mgba_prefetch == '1';
@@ -144,7 +209,7 @@ int main(int argc, char **argv)
     if (play) {
         char title[32];
         snprintf(title, sizeof title, "m0boy | %.12s", rom_size >= 0xac ? (char *)rom + 0xa0 : "GBA");
-        played = gba_play(g, title, save_path, frames, input, input_size);
+        played = gba_play(g, title, save_path, frames, input, input_size, video_arg, ppm_path);
         frames = 0;
     }
 #else
@@ -176,6 +241,10 @@ int main(int argc, char **argv)
             snprintf(path, sizeof path, "%s%05lu.ppm", picture, frame + 1);
             if (!write_picture(g, path)) fprintf(stderr, "%s: not written\n", path);
         }
+    }
+    if (!play && ppm_path && !write_picture(g, ppm_path)) {
+        fprintf(stderr, "%s: not written\n", ppm_path);
+        played = 0;
     }
     double seconds = (double)(clock() - begin) / CLOCKS_PER_SEC;
     const uint32_t scalars[] = {g->now, g->cpu.cpsr, g->ie, g->pending, g->ime, g->vcount,

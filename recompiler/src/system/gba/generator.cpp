@@ -68,6 +68,49 @@ bool generate(const fs::path& targets, const fs::path& rom, const std::vector<fs
                           fs::copy_options::overwrite_existing);
         copy_sources(targets / "consoles/pc", output / "consoles/pc", "pc_frontend");
         fs::copy_file(targets / "gba/pc/CMakeLists.txt", output / "CMakeLists.txt", overwrite);
+        std::string vulkan_manifest, vulkan_cmake;
+        if (window) {
+            fs::copy_file(targets / "consoles/pc/pc_vulkan.c", output / "consoles/pc/pc_vulkan.c", overwrite);
+            fs::create_directories(output / "video");
+            fs::create_directories(output / "gba/video");
+            for (const char* name : {"m0_vk.c", "m0_vk.h", "m0_vk_swapchain.c", "m0_vk_swapchain.h",
+                                     "m0_vcapture.c", "m0_vcapture.h", "shaders/m0_present.vert",
+                                     "shaders/m0_present.frag"})
+                fs::copy_file(targets / "common/video" / name,
+                              output / "video" / fs::path(name).filename(), overwrite);
+            for (const char* name : {"gba_capture.c", "gba_capture.h", "gba_ppu.comp"})
+                fs::copy_file(targets / "gba/video" / name, output / "gba/video" / name, overwrite);
+            const std::vector<std::pair<std::string, std::string>> shaders = {
+                {"video/m0_present.vert", "m0_present_vert_spirv"},
+                {"video/m0_present.frag", "m0_present_frag_spirv"},
+                {"gba/video/gba_ppu.comp", "gba_ppu_spirv"}};
+            const std::vector<std::string> vulkan_sources = {
+                "consoles/pc/pc_vulkan.c", "video/m0_vk.c", "video/m0_vk_swapchain.c",
+                "video/m0_vcapture.c", "gba/video/gba_capture.c"};
+            vulkan_manifest = "needs vulkan glslang\n";
+            std::string vulkan_headers, vulkan_files;
+            for (const auto& [file, var] : shaders) {
+                vulkan_manifest += "spirv " + file + " " + var + " " + var + ".h\n";
+                vulkan_cmake += "    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h\n"
+                                "        COMMAND ${GLSLANG} -V --target-env vulkan1.0 --vn " + var + " -o ${CMAKE_CURRENT_BINARY_DIR}/" + var +
+                                ".h ${CMAKE_CURRENT_SOURCE_DIR}/" + file + "\n"
+                                "        DEPENDS " + file + " VERBATIM)\n";
+                vulkan_headers += " ${CMAKE_CURRENT_BINARY_DIR}/" + var + ".h";
+            }
+            vulkan_manifest += "inc video gba/video\ndef M0BOY_PC_VULKAN=1 GBA_VIDEO_CAPTURE=1\nlib vulkan\nsrc";
+            for (const auto& file : vulkan_sources) {
+                vulkan_manifest += " " + file;
+                vulkan_files += " " + file;
+            }
+            vulkan_manifest += "\n";
+            std::ofstream cmake(output / "m0_vulkan.cmake");
+            cmake << "find_package(Vulkan QUIET)\nfind_program(GLSLANG glslangValidator)\n"
+                     "if(Vulkan_FOUND AND GLSLANG)\n" << vulkan_cmake <<
+                     "    target_sources(m0_gba PRIVATE" << vulkan_files << vulkan_headers << ")\n"
+                     "    target_include_directories(m0_gba PRIVATE video gba/video ${CMAKE_CURRENT_BINARY_DIR})\n"
+                     "    target_compile_definitions(m0_gba PRIVATE M0BOY_PC_VULKAN=1 GBA_VIDEO_CAPTURE=1)\n"
+                     "    target_link_libraries(m0_gba PRIVATE Vulkan::Vulkan)\nendif()\n";
+        }
         fs::create_directories(output / "app");
         fs::copy_file(rom, output / "app/game.gba", overwrite);
         fs::remove_all(output / "aot");
@@ -104,6 +147,10 @@ bool generate(const fs::path& targets, const fs::path& rom, const std::vector<fs
             p.globs = {"aot/*.c"};
         }
         project::write_manifest(output, {p});
+        if (window) {
+            std::ofstream manifest(output / "m0boy.build", std::ios::app);
+            manifest << vulkan_manifest << "end\n";
+        }
     } catch (const std::exception& e) {
         error = e.what();
         return false;
