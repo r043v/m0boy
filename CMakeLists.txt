@@ -91,6 +91,18 @@ if(TARGET SDL2::SDL2)
     add_executable(ws_play targets/wonderswan/host/ws_play.c)
     target_link_libraries(ws_play PRIVATE m0boy_ws_runtime SDL2::SDL2)
 endif()
+# The Vectrex PC host's raster, at its size and three times larger (targets/vectrex/tests).
+if(TARGET SDL2::SDL2 AND NOT MSVC)
+    foreach(scale 1 3)
+        add_executable(vectrex_video_bench_x${scale} EXCLUDE_FROM_ALL targets/vectrex/tests/vectrex_video_bench.c
+            targets/vectrex/runtime/vectrex.c targets/vectrex/runtime/m6809.c targets/vectrex/runtime/m6809_run.c
+            targets/vectrex/runtime/via.c targets/vectrex/runtime/psg.c targets/consoles/pc/pc_frontend.c)
+        target_compile_definitions(vectrex_video_bench_x${scale} PRIVATE VX_SCALE=${scale} VX_COVERAGE=1) # the host does not build without it
+        target_include_directories(vectrex_video_bench_x${scale} PRIVATE targets/vectrex/runtime
+            targets/consoles/pc targets/common/host targets/common/video)
+        target_link_libraries(vectrex_video_bench_x${scale} PRIVATE SDL2::SDL2 m)
+    endforeach()
+endif()
 add_library(m0boy_m0plus_runtime STATIC targets/m0plus/runtime/m0_cpu.c
     targets/m0plus/runtime/m0_machine.c)
 target_include_directories(m0boy_m0plus_runtime PUBLIC targets/m0plus/runtime)

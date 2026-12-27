@@ -1,7 +1,10 @@
 #include "vectrex.h"
 #include "pc_frontend.h"
-#define VX_W VX_GRID
-#define VX_H VX_GRID
+#ifndef VX_SCALE
+#define VX_SCALE 1 /* the video bench rasterises larger pictures */
+#endif
+#define VX_W (VX_GRID * VX_SCALE)
+#define VX_H (VX_GRID * VX_SCALE)
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,6 +96,13 @@ void vx_draw(Vectrex *v, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
       err += dx;
       y0 += sy;
     }
+  }
+}
+/* the phosphor's green, for the window */
+static void show(uint32_t *rgb) {
+  for (unsigned i = 0; i < VX_W * VX_H; ++i) {
+    uint8_t z = pixels[i];
+    rgb[i] = 0xff000000u | ((uint32_t)(z / 6) << 16) | ((uint32_t)z << 8) | (z / 5);
   }
 }
 static int load_bios(Vectrex *v, const char *path) {
@@ -506,10 +516,7 @@ int main(int argc, char **argv) {
     }
     if (!headless) {
       static uint32_t rgb[VX_W * VX_H];
-      for (unsigned i = 0; i < VX_W * VX_H; ++i) {
-        uint8_t z = pixels[i];
-        rgb[i] = 0xff000000u | ((uint32_t)(z / 6) << 16) | ((uint32_t)z << 8) | (z / 5);
-      }
+      show(rgb);
       pc_frontend_present(&pc, rgb, VX_W, VX_H, VX_W);
       Uint32 elapsed = SDL_GetTicks() - begin;
       if (elapsed < 20 && !pc.fast)
