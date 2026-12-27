@@ -286,6 +286,15 @@ SDL 2 repart de zéro à chaque bloc, ce qui faisait craquer le son
 ajuste le nombre de cycles FCLK par instruction, comme décrit plus haut. Le
 cœur utilise un cycle par instruction par défaut.
 
+Par défaut, les transferts DMA de l'audio lisent la mémoire au cycle de leur
+échéance, comme le pas à pas fidèle : une écriture du programme juste avant ou
+après se voit au même échantillon dans les deux modes. L'option CMake
+`M0_GP32_AUDIO_FED=ON` (désactivée par défaut) autorise les lectures
+différées pendant les plages sans événement ; elle accélère les cibles lentes
+au prix d'un échantillon d'écart possible quand une écriture croise une
+requête DMA. Le test `test_s3c2400` compare les deux modes sur un tampon
+réécrit en boucle.
+
 Le jeu commande le DAC audio par le bus L3. Le bit de coupure (mute) est
 appliqué. Le registre de volume est enregistré mais **n'est pas appliqué** :
 l'initialisation du son de Pinball Dreams y écrit en dur 0x3f, que la fiche de

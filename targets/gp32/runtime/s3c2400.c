@@ -1330,8 +1330,9 @@ static void peripheral_tick(S3c2400 *s)
         watchdog_tick(s);
 }
 
-/* Samples processed without an event, at most.  Above 1, a transfer may read
-   memory the program wrote after the transfer's clock: for slow targets only. */
+/* With M0_GP32_AUDIO_FED, samples processed without an event, at most.
+   Above 1, a transfer may read memory the program wrote after the transfer's
+   clock: for slow targets only, never with the faithful replay. */
 #ifndef M0_GP32_AUDIO_BATCH
 #define M0_GP32_AUDIO_BATCH 1u
 #endif
@@ -1340,15 +1341,22 @@ static void peripheral_tick(S3c2400 *s)
    channel 2, with nobody watching the accesses: the transfers and samples can
    then be done late, in the same order, as long as the count does not run out.
    A register access applies what is due first; only the memory a transfer reads
-   may by then hold what the program wrote after the transfer's clock. */
+   may by then hold what the program wrote after the transfer's clock.  That
+   changes a sample when a store races the DMA request, so it is off by default
+   and M0_GP32_AUDIO_FED enables the approximation for slow targets. */
 static inline bool audio_fed(const S3c2400 *s)
 {
+#ifdef M0_GP32_AUDIO_FED
     const S3c2400Dma *d = &s->dma[2];
     uint32_t control = d->regs[2], size = (control >> 20) & 3u;
     return !bus_observed(s) && !M0_OBSERVER(s->bus.hooks.copy) &&
            (control & (1u << 23)) && !((control >> 24) & 3u) && !(control & (3u << 26)) &&
            (size == 1 || size == 2) && (d->regs[1] & (1u << 29)) &&
            d->regs[5] == IIS + 16 && (d->regs[6] & 2u) && !d->active;
+#else
+    (void)s;
+    return false;
+#endif
 }
 
 /* The clocks of audio_tick() and of the transfers it requests. */

@@ -645,6 +645,65 @@ static void test_audio(S3c2400 *s, Events *events)
 
 }
 
+typedef struct {
+    int16_t left[32], right[32];
+    unsigned count;
+} AudioTrace;
+
+static void audio_trace(void *context, int16_t left, int16_t right, unsigned rate)
+{
+    AudioTrace *trace = context;
+    assert(rate == 468750);
+    if (trace->count < 32) {
+        trace->left[trace->count] = left;
+        trace->right[trace->count] = right;
+    }
+    ++trace->count;
+}
+
+/* A RAM store between two audio clocks must be seen at the same sample
+   boundary by s3c2400_run and by single steps. */
+static void test_audio_run(void)
+{
+    static const uint32_t program[] = {
+        0xe3a0440c, /* mov r4, #0x0c000000 */
+        0xe2844c01, /* add r4, r4, #0x100 */
+        0xe3a00000, /* mov r0, #0 */
+        0xe1c400b0, /* 1: strh r0, [r4] */
+        0xe2800001, /* add r0, r0, #1 */
+        0xeafffffc  /* b 1b */
+    };
+    AudioTrace trace[2] = {{0}, {0}};
+    S3c2400 *machine[2];
+    for (unsigned m = 0; m < 2; ++m) {
+        S3c2400 *s = machine[m] = malloc(sizeof(*s));
+        assert(s && s3c2400_boot(s, bios, sizeof(bios), (Arm920tConfig){0},
+                                 (S3c2400Hooks){0}, (S3c2400Video){0}));
+        s->audio = (S3c2400Audio){audio_trace, &trace[m]};
+        for (unsigned i = 0; i < sizeof(program) / 4; ++i)
+            write_register(s, S3C2400_SDRAM_BASE + 4 * i, program[i]);
+        write_register(s, S3C2400_SDRAM_BASE + 0x100, 0);
+        s->cpu.r[15] = S3C2400_SDRAM_BASE;
+        write_register(s, 0x15508004, 0x88);
+        write_register(s, 0x1550800c, 0xa00);
+        write_register(s, 0x14600040, (1u << 29) | S3C2400_SDRAM_BASE + 0x100);
+        write_register(s, 0x14600044, (1u << 29) | 0x15508010);
+        write_register(s, 0x14600048, (1u << 23) | (1u << 20) | 0x200);
+        write_register(s, 0x14600058, 2);
+        write_register(s, 0x15508000, 0x21);
+    }
+    for (unsigned i = 0; i < 4096; ++i)
+        s3c2400_step(machine[0]);
+    while (machine[1]->steps < 4096)
+        assert(s3c2400_run(machine[1], 4096 - machine[1]->steps) != S3C2400_STOP_EXCEPTION);
+    assert(trace[0].count > 5 && trace[0].count == trace[1].count);
+    assert(!memcmp(trace[0].left, trace[1].left, trace[0].count * sizeof(*trace[0].left)));
+    assert(!memcmp(trace[0].right, trace[1].right, trace[0].count * sizeof(*trace[0].right)));
+    assert(machine[0]->cycles == machine[1]->cycles && machine[0]->steps == machine[1]->steps);
+    free(machine[0]);
+    free(machine[1]);
+}
+
 static uint32_t hle_smc_call(S3c2400 *s, uint32_t table, unsigned entry, uint32_t arg)
 {
     s->cpu.r[15] = read_register(s, table + 4 * entry);
@@ -1012,6 +1071,7 @@ int main(void)
     test_rtc_tick();
     test_run();
     test_run_stores();
+    test_audio_run();
     S3c2400 *s = malloc(sizeof(*s));
     Events events = {0};
     bool booted = s3c2400_boot(s, bios, sizeof(bios), (Arm920tConfig){0},

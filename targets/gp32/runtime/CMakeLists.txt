@@ -104,6 +104,10 @@ add_library(m0_s3c2400 STATIC s3c2400.c gp32_smc.c gp32_exec.c gp32_hle.c)
 target_link_libraries(m0_s3c2400 PUBLIC m0_arm920t)
 # Every program of this build runs one machine.
 target_compile_definitions(m0_s3c2400 PRIVATE M0_GP32_ONE_MACHINE)
+option(M0_GP32_AUDIO_FED "Let audio DMA read RAM lazily during idle spans (approximate, faster on small hosts)" OFF)
+if(M0_GP32_AUDIO_FED)
+    target_compile_definitions(m0_s3c2400 PRIVATE M0_GP32_AUDIO_FED)
+endif()
 
 if(UNIX OR MINGW)
     if(WIN32)
