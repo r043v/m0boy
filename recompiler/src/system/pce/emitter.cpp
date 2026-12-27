@@ -1,31 +1,12 @@
-/* HuC6280 -> C for the PCE runtime.
- *
- * After the NES emitter's plan (regions, dispatcher, interpreter fallback),
- * with the PC Engine's bank windows folded in: an instruction instance is
- * an address under one MPR context (the eight page registers, packed).  The
- * walk starts at the vectors under the reset context (all MPR at $00, the
- * cartridge's page 0) and follows LDA #imm / TAM #mask pairs to the
- * contexts the boot really maps; coverage entries recorded with their own
- * context seed more.  A context change the walk cannot prove (TAM with an
- * unknown A, a bank table) leaves that path to the interpreter.
- *
- * Every exit returns to the dispatcher (Thumb-1 GCC never tail-calls): a
- * known target in another region leaves its entry as a hint the lookup
- * checks first; RTS, RTI and JMP through a pointer leave pc to be looked
- * up.  An entry is only entered when the machine's MPR bytes are still the
- * context's — the dispatcher checks them, so re-mapped windows fall back
- * to the interpreter instead of running the wrong bytes.
- *
- * The semantics are the interpreter's (huc6280.c), cycle for cycle: same
- * counts (mednafen's, the decimal and T-mode extras included), the same
- * bus accesses in the same order, ROM reads folded only where the context
- * makes them constants.  Precise mode checks the budget after every
- * instruction and leaves the region after any that may touch the I/O bus
- * or the interrupt controller, so the dispatcher samples the IRQ line
- * exactly where the interpreter does; the fast mode checks it only at
- * labels and at most every `check_cycles` cycles. */
+/* HuC6280 -> C for the PC Engine runtime, through the shared 6502-family
+ * translator (m0boy/cpu/m6502/translator.h): the PC Engine Platform supplies
+ * the MPR-windowed cartridge map, the packed-MPR context, the HuC6280
+ * extension table and cycle counts, bus-wait macros and the pce_gen.h
+ * state model; the shared core does selection, context planning, regions,
+ * liveness, file splitting and dispatch tables. */
 #include "m0boy/pce_emitter.h"
 #include "m0boy/call.h"
+#include "m0boy/cpu/m6502/translator.h"
 #include <algorithm>
 #include <cstdio>
 #include <map>
@@ -35,293 +16,112 @@
 namespace m0boy::pce {
 namespace {
 
-enum class Mode { imp, acc, imm, zp, zpx, zpy, abs, absx, absy, ind, izx, izy, rel,
-                  tst_zp, tst_zpx, tst_abs, tst_absx, block };
+using namespace m0boy::m6502tr;
 
-enum class Op {
-    none, lda, ldx, ldy, sta, stx, sty, stz, and_, ora, eor, adc, sbc, cmp, cpx, cpy, bit,
-    asl, lsr, rol, ror, inc, dec, ina, dea, inx, iny, dex, dey,
-    tsb, trb, tst, rmb, smb, tam, tma, st0, st1, st2,
-    bra, bpl, bmi, bvc, bvs, bcc, bcs, bne, beq, bbr, bbs,
-    jmp, jsr, bsr, rts, rti,
-    pha, php, phx, phy, pla, plp, plx, ply,
-    clc, sec, cli, sei, clv, cld, sed, set, nop,
-    tax, tay, txa, tya, tsx, txs, cla, clx, cly, sxy, sax, say, csl, csh,
-    tii, tdd, tin, tia, tai,
-};
-
-enum class Shape {
-    none, load, store, logic, arith, cmp, bit, shift, incdec, tsbtrb, tst, rmbsmb,
-    tam, tma, stv, block, imp, flow,
-};
-
-struct OpInfo {
-    Op op = Op::none;
-    Shape shape = Shape::none;
-    Mode mode = Mode::imp;
-    uint8_t cycles = 0;
-    uint8_t len = 1;
-};
-
-const std::vector<OpInfo>& table() {
-    static std::vector<OpInfo> t = [] {
-        std::vector<OpInfo> v(256);
-        auto set = [&](unsigned code, Op op, Shape shape, Mode mode, unsigned cycles, unsigned len) {
-            v[code] = { op, shape, mode, uint8_t(cycles), uint8_t(len) };
-        };
-        /* the eight-mode ALU groups of the 6280: imm zp zpx abs absx absy (zp) (zp,X) (zp),Y */
-        auto group = [&](Op op, Shape shape, const unsigned c[9]) {
-            static const unsigned code[9] = { 0, 1, 2, 3, 4, 5, 6, 7, 8 }; /* unused */
-            (void)code;
-            set(c[0], op, shape, Mode::imm, 2, 2);
-            set(c[1], op, shape, Mode::zp, 4, 2);
-            set(c[2], op, shape, Mode::zpx, 4, 2);
-            set(c[3], op, shape, Mode::abs, 5, 3);
-            set(c[4], op, shape, Mode::absx, 5, 3);
-            set(c[5], op, shape, Mode::absy, 5, 3);
-            set(c[6], op, shape, Mode::ind, 7, 2);
-            set(c[7], op, shape, Mode::izx, 7, 2);
-            set(c[8], op, shape, Mode::izy, 7, 2);
-        };
-        const unsigned lda[9] = { 0xA9, 0xA5, 0xB5, 0xAD, 0xBD, 0xB9, 0xB2, 0xA1, 0xB1 };
-        const unsigned sta[9] = { 0, 0x85, 0x95, 0x8D, 0x9D, 0x99, 0x92, 0x81, 0x91 };
-        const unsigned and_[9] = { 0x29, 0x25, 0x35, 0x2D, 0x3D, 0x39, 0x32, 0x21, 0x31 };
-        const unsigned ora[9] = { 0x09, 0x05, 0x15, 0x0D, 0x1D, 0x19, 0x12, 0x01, 0x11 };
-        const unsigned eor[9] = { 0x49, 0x45, 0x55, 0x4D, 0x5D, 0x59, 0x52, 0x41, 0x51 };
-        const unsigned adc[9] = { 0x69, 0x65, 0x75, 0x6D, 0x7D, 0x79, 0x72, 0x61, 0x71 };
-        const unsigned sbc[9] = { 0xE9, 0xE5, 0xF5, 0xED, 0xFD, 0xF9, 0xF2, 0xE1, 0xF1 };
-        const unsigned cmp_[9] = { 0xC9, 0xC5, 0xD5, 0xCD, 0xDD, 0xD9, 0xD2, 0xC1, 0xD1 };
-        group(Op::lda, Shape::load, lda);
-        group(Op::sta, Shape::store, sta);
-        group(Op::and_, Shape::logic, and_);
-        group(Op::ora, Shape::logic, ora);
-        group(Op::eor, Shape::logic, eor);
-        group(Op::adc, Shape::arith, adc);
-        group(Op::sbc, Shape::arith, sbc);
-        group(Op::cmp, Shape::cmp, cmp_);
-        set(0xE0, Op::cpx, Shape::cmp, Mode::imm, 2, 2);
-        set(0xE4, Op::cpx, Shape::cmp, Mode::zp, 4, 2);
-        set(0xEC, Op::cpx, Shape::cmp, Mode::abs, 5, 3);
-        set(0xC0, Op::cpy, Shape::cmp, Mode::imm, 2, 2);
-        set(0xC4, Op::cpy, Shape::cmp, Mode::zp, 4, 2);
-        set(0xCC, Op::cpy, Shape::cmp, Mode::abs, 5, 3);
-        set(0xA2, Op::ldx, Shape::load, Mode::imm, 2, 2);
-        set(0xA6, Op::ldx, Shape::load, Mode::zp, 4, 2);
-        set(0xB6, Op::ldx, Shape::load, Mode::zpy, 4, 2);
-        set(0xAE, Op::ldx, Shape::load, Mode::abs, 5, 3);
-        set(0xBE, Op::ldx, Shape::load, Mode::absy, 5, 3);
-        set(0xA0, Op::ldy, Shape::load, Mode::imm, 2, 2);
-        set(0xA4, Op::ldy, Shape::load, Mode::zp, 4, 2);
-        set(0xB4, Op::ldy, Shape::load, Mode::zpx, 4, 2);
-        set(0xAC, Op::ldy, Shape::load, Mode::abs, 5, 3);
-        set(0xBC, Op::ldy, Shape::load, Mode::absx, 5, 3);
-        set(0x86, Op::stx, Shape::store, Mode::zp, 4, 2);
-        set(0x96, Op::stx, Shape::store, Mode::zpy, 4, 2);
-        set(0x8E, Op::stx, Shape::store, Mode::abs, 5, 3);
-        set(0x84, Op::sty, Shape::store, Mode::zp, 4, 2);
-        set(0x94, Op::sty, Shape::store, Mode::zpx, 4, 2);
-        set(0x8C, Op::sty, Shape::store, Mode::abs, 5, 3);
-        set(0x64, Op::stz, Shape::store, Mode::zp, 4, 2);
-        set(0x74, Op::stz, Shape::store, Mode::zpx, 4, 2);
-        set(0x9C, Op::stz, Shape::store, Mode::abs, 5, 3);
-        set(0x9E, Op::stz, Shape::store, Mode::absx, 5, 3);
-        set(0x89, Op::bit, Shape::bit, Mode::imm, 2, 2);
-        set(0x24, Op::bit, Shape::bit, Mode::zp, 4, 2);
-        set(0x34, Op::bit, Shape::bit, Mode::zpx, 4, 2);
-        set(0x2C, Op::bit, Shape::bit, Mode::abs, 5, 3);
-        set(0x3C, Op::bit, Shape::bit, Mode::absx, 5, 3);
-        auto shift = [&](Op op, unsigned acc, unsigned zp, unsigned zpx, unsigned ab, unsigned abx) {
-            if (acc) set(acc, op, Shape::shift, Mode::acc, 2, 1);
-            set(zp, op, Shape::shift, Mode::zp, 6, 2);
-            set(zpx, op, Shape::shift, Mode::zpx, 6, 2);
-            set(ab, op, Shape::shift, Mode::abs, 7, 3);
-            set(abx, op, Shape::shift, Mode::absx, 7, 3);
-        };
-        shift(Op::asl, 0x0A, 0x06, 0x16, 0x0E, 0x1E);
-        shift(Op::lsr, 0x4A, 0x46, 0x56, 0x4E, 0x5E);
-        shift(Op::rol, 0x2A, 0x26, 0x36, 0x2E, 0x3E);
-        shift(Op::ror, 0x6A, 0x66, 0x76, 0x6E, 0x7E);
-        auto rmw = [&](Op op, unsigned zp, unsigned zpx, unsigned ab, unsigned abx) {
-            set(zp, op, Shape::incdec, Mode::zp, 6, 2);
-            set(zpx, op, Shape::incdec, Mode::zpx, 6, 2);
-            set(ab, op, Shape::incdec, Mode::abs, 7, 3);
-            set(abx, op, Shape::incdec, Mode::absx, 7, 3);
-        };
-        rmw(Op::inc, 0xE6, 0xF6, 0xEE, 0xFE);
-        rmw(Op::dec, 0xC6, 0xD6, 0xCE, 0xDE);
-        set(0x1A, Op::ina, Shape::imp, Mode::imp, 2, 1);
-        set(0x3A, Op::dea, Shape::imp, Mode::imp, 2, 1);
-        for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
-                 {0xE8, Op::inx}, {0xC8, Op::iny}, {0xCA, Op::dex}, {0x88, Op::dey}})
-            set(code, op, Shape::imp, Mode::imp, 2, 1);
-        /* RMB/SMB: $07.. $77 reset, $87.. $F7 set, bit in the high nibble */
-        for (unsigned i = 0; i < 8; i++) {
-            set(0x07 + i * 0x10, Op::rmb, Shape::rmbsmb, Mode::zp, 7, 2);
-            set(0x87 + i * 0x10, Op::smb, Shape::rmbsmb, Mode::zp, 7, 2);
-        }
-        set(0x04, Op::tsb, Shape::tsbtrb, Mode::zp, 6, 2);
-        set(0x0C, Op::tsb, Shape::tsbtrb, Mode::abs, 7, 3);
-        set(0x14, Op::trb, Shape::tsbtrb, Mode::zp, 6, 2);
-        set(0x1C, Op::trb, Shape::tsbtrb, Mode::abs, 7, 3);
-        /* TST #imm,zp(X) / #imm,abs(X): the memory operand follows the immediate */
-        set(0x83, Op::tst, Shape::tst, Mode::tst_zp, 7, 3);
-        set(0xA3, Op::tst, Shape::tst, Mode::tst_zpx, 7, 3);
-        set(0x93, Op::tst, Shape::tst, Mode::tst_abs, 8, 4);
-        set(0xB3, Op::tst, Shape::tst, Mode::tst_absx, 8, 4);
-        /* branches: taken +2 at emission */
-        for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
-                 {0x80, Op::bra}, {0x10, Op::bpl}, {0x30, Op::bmi}, {0x50, Op::bvc},
-                 {0x70, Op::bvs}, {0x90, Op::bcc}, {0xB0, Op::bcs}, {0xD0, Op::bne}, {0xF0, Op::beq}})
-            set(code, op, Shape::flow, Mode::rel, 2, 2);
-        /* BBR/BBS: zp byte, then relative; taken +2 at emission */
-        for (unsigned i = 0; i < 8; i++) {
-            set(0x0F + i * 0x10, Op::bbr, Shape::flow, Mode::rel, 6, 3);
-            set(0x8F + i * 0x10, Op::bbs, Shape::flow, Mode::rel, 6, 3);
-        }
-        set(0x4C, Op::jmp, Shape::flow, Mode::abs, 4, 3);
-        set(0x6C, Op::jmp, Shape::flow, Mode::ind, 7, 3);
-        set(0x7C, Op::jmp, Shape::flow, Mode::absx, 7, 3);
-        set(0x20, Op::jsr, Shape::flow, Mode::abs, 7, 3);
-        set(0x44, Op::bsr, Shape::flow, Mode::rel, 8, 2);
-        set(0x60, Op::rts, Shape::flow, Mode::imp, 7, 1);
-        set(0x40, Op::rti, Shape::flow, Mode::imp, 7, 1);
-        set(0x48, Op::pha, Shape::imp, Mode::imp, 3, 1);
-        set(0x08, Op::php, Shape::imp, Mode::imp, 3, 1);
-        set(0xDA, Op::phx, Shape::imp, Mode::imp, 3, 1);
-        set(0x5A, Op::phy, Shape::imp, Mode::imp, 3, 1);
-        set(0x68, Op::pla, Shape::imp, Mode::imp, 4, 1);
-        set(0x28, Op::plp, Shape::imp, Mode::imp, 4, 1);
-        set(0xFA, Op::plx, Shape::imp, Mode::imp, 4, 1);
-        set(0x7A, Op::ply, Shape::imp, Mode::imp, 4, 1);
-        for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
-                 {0x18, Op::clc}, {0x38, Op::sec}, {0x58, Op::cli}, {0x78, Op::sei},
-                 {0xB8, Op::clv}, {0xD8, Op::cld}, {0xF8, Op::sed}, {0xF4, Op::set},
-                 {0xEA, Op::nop}})
-            set(code, op, Shape::imp, Mode::imp, 2, 1);
-        for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
-                 {0xAA, Op::tax}, {0xA8, Op::tay}, {0xBA, Op::tsx}, {0x9A, Op::txs}})
-            set(code, op, Shape::imp, Mode::imp, 2, 1);
-        set(0x8A, Op::txa, Shape::imp, Mode::imp, 2, 1);
-        set(0x98, Op::tya, Shape::imp, Mode::imp, 2, 1);
-        for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
-                 {0x62, Op::cla}, {0x82, Op::clx}, {0xC2, Op::cly}})
-            set(code, op, Shape::imp, Mode::imp, 2, 1);
-        set(0x02, Op::sxy, Shape::imp, Mode::imp, 3, 1);
-        set(0x22, Op::sax, Shape::imp, Mode::imp, 3, 1);
-        set(0x42, Op::say, Shape::imp, Mode::imp, 3, 1);
-        for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
-                 {0x54, Op::csl}, {0xD4, Op::csh}})
-            set(code, op, Shape::imp, Mode::imp, 3, 1);
-        set(0x53, Op::tam, Shape::tam, Mode::imm, 5, 2);
-        set(0x43, Op::tma, Shape::tma, Mode::imm, 4, 2);
-        set(0x03, Op::st0, Shape::stv, Mode::imm, 4, 2);
-        set(0x13, Op::st1, Shape::stv, Mode::imm, 4, 2);
-        set(0x23, Op::st2, Shape::stv, Mode::imm, 4, 2);
-        /* the block moves: seven bytes, 17 cycles of fixed part */
-        for (auto [code, op] : std::initializer_list<std::pair<unsigned, Op>>{
-                 {0x73, Op::tii}, {0xC3, Op::tdd}, {0xD3, Op::tin}, {0xE3, Op::tia}, {0xF3, Op::tai}})
-            set(code, op, Shape::block, Mode::block, 17, 7);
-        return v;
-    }();
-    return t;
-}
-
-bool is_branch(Op op) { return op >= Op::bra && op <= Op::beq; }
-
-/* flag bits of the liveness sets: N|Z|C|V — the T/I/D bits stay out of
- * the model (their updates always run) */
-enum : uint8_t { FNZ_N = 1, FNZ_Z = 2, FNZ_C = 4, FNZ_V = 8, FNZ_ALL = 0xF };
-
-/* the flags an instruction writes */
-uint8_t flag_writes(Op op) {
-    switch (op) {
-    case Op::lda: case Op::ldx: case Op::ldy: case Op::ora: case Op::and_: case Op::eor:
-    case Op::ina: case Op::dea: case Op::inx: case Op::iny: case Op::dex: case Op::dey:
-    case Op::tax: case Op::tay: case Op::txa: case Op::tya: case Op::tsx: case Op::pla:
-    case Op::plx: case Op::ply:
-        return FNZ_N | FNZ_Z;
-    case Op::adc: case Op::sbc:
-        return FNZ_ALL;
-    case Op::cmp: case Op::cpx: case Op::cpy:
-    case Op::asl: case Op::lsr: case Op::rol: case Op::ror:
-        return FNZ_N | FNZ_Z | FNZ_C;
-    case Op::bit: case Op::tst: case Op::tsb: case Op::trb:
-        return FNZ_N | FNZ_Z | FNZ_V;
-    case Op::clc: case Op::sec:
-        return FNZ_C;
-    case Op::clv:
-        return FNZ_V;
-    case Op::plp: case Op::rti:
-        return FNZ_ALL;
-    default:
-        return 0;
-    }
-}
-
-/* the flags an instruction reads */
-uint8_t flag_reads(Op op) {
-    switch (op) {
-    case Op::bpl: case Op::bmi: return FNZ_N;
-    case Op::bvc: case Op::bvs: return FNZ_V;
-    case Op::bcc: case Op::bcs: return FNZ_C;
-    case Op::bne: case Op::beq: return FNZ_Z;
-    case Op::adc: case Op::sbc: case Op::rol: case Op::ror: return FNZ_C;
-    case Op::php: return FNZ_ALL;   /* PCE_PUSH joins P together */
-    default:
-        return 0;
-    }
-}
-
-std::string hex(unsigned v, int digits = 4) {
-    char b[16];
-    snprintf(b, sizeof b, "0x%0*X", digits, v);
-    return b;
-}
-
-std::string hex64(uint64_t v) {
-    char b[32];
-    snprintf(b, sizeof b, "0x%016llXULL", (unsigned long long)v);
-    return b;
-}
-
-/* one instruction instance: an address under one MPR context */
-struct Key {
-    uint16_t pc;
-    uint64_t ctx;
-    bool operator<(const Key& o) const { return pc != o.pc ? pc < o.pc : ctx < o.ctx; }
-};
-
-struct Ins {
-    uint16_t addr = 0;
-    uint64_t ctx = 0;
-    uint8_t code = 0;
-    uint8_t o[6] = {0};
-    OpInfo info;
-    unsigned len = 1;
-    uint16_t next = 0;
-    uint16_t target = 0;   /* branch, JMP abs, JSR, BSR */
-    bool has_target = false;
-    bool falls = true;
-    uint32_t hits = 0;
-    bool dynamic = false;
-    uint8_t live_out = 0xF; /* flags read after this instruction: N|Z|C|V */
-    bool label = false;    /* an entry: switch case, lookup key, budget check (fast) */
-    int region = -1;
-    unsigned local = 0;
-    unsigned global = 0;
-};
-
-class Emitter {
+class PcePlatform final : public Platform {
 public:
-    Emitter(const std::vector<uint8_t>& rom, const EmitOptions& o) : rom_(rom), opt_(o) {}
-    std::string run(const std::vector<CoverageEntry>& coverage, EmitStats& stats);
+    PcePlatform(const std::vector<uint8_t>& rom, const EmitOptions& o) : rom_(rom), opt_(o) {}
+    void prepare(const View& v) override { view_ = &v; }
+
+    bool huc6280() const override { return true; }
+    std::optional<uint8_t> byte_at(uint16_t at, uint64_t ctx) const override { return ctx_byte(ctx, at); }
+    std::vector<Key> roots() const override {
+        std::vector<Key> out;
+        const uint64_t reset_ctx = 0;
+        for (uint16_t v : { uint16_t(0xFFFE), uint16_t(0xFFFC), uint16_t(0xFFFA), uint16_t(0xFFF8), uint16_t(0xFFF6) }) {
+            const auto lo = ctx_byte(reset_ctx, v);
+            const auto hi = ctx_byte(reset_ctx, uint16_t(v + 1));
+            if (lo && hi) out.push_back(Key{uint16_t(*lo | *hi << 8), reset_ctx});
+        }
+        return out;
+    }
+    bool can_join(const Ins& back, const Key& key) const override {
+        return back.next == key.pc && back.ctx == key.ctx && back.info.op != Op::tam;
+    }
+    bool marks_after(const Ins& in) const override {
+        const Op op = in.info.op;
+        return op == Op::jsr || op == Op::bsr || op == Op::cli || op == Op::plp ||
+               op == Op::tam || op == Op::st0 || op == Op::st1 || op == Op::st2 ||
+               in.info.shape == Shape::block;
+    }
+    bool return_site_allowed(const Ins& call, const Ins&) const override {
+        return !poll_bytes(call.next, call.ctx);
+    }
+
+    std::string label(const Ins& in) const override { return "L_" + hex(in.addr, 4).substr(2); }
+    std::string file_prefix() const override {
+        std::ostringstream pre;
+        pre << "/* Generated by m0recomp --system pce" << (opt_.precise ? " --meta-precise" : "")
+            << ". Do not edit. */\n"
+            << "#define PCE_GEN_IMPL\n"
+            << "#include \"pce_gen.h\"\n"
+            << "#pragma GCC diagnostic ignored \"-Wunused-label\"\n"
+            << "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n"
+            << "#pragma GCC diagnostic ignored \"-Wunused-but-set-variable\"\n"
+            << "#ifdef PCE_GEN_O2\n"
+            << "#pragma GCC optimize(\"O2\") /* the HuCard left the app slot: the code fits */\n"
+            << "#elif defined(__arm__)\n"
+            << "#pragma GCC optimize(\"Os\") /* a fifth smaller than -O2 on Thumb-1 */\n"
+            << "#endif\n\n"
+            << m0::call_depth_define() << "\n";
+        return pre.str();
+    }
+    void emit_globals(std::ostream& o, bool split) const override {
+        o << "/* the next entry a region left for the dispatcher (checked against pc and MPR) */\n";
+        if (split) o << "int pce_gen_next = -1;\n";
+        else o << "static int pce_gen_next = -1;\n";
+        o << "/* host frames of guest calls under way */\n";
+        if (split) o << "unsigned pce_gen_depth;\n";
+        else o << "static unsigned pce_gen_depth;\n";
+    }
+    void emit_shared_externs(std::ostream& o) const override {
+        o << "extern int pce_gen_next;\nextern unsigned pce_gen_depth;\n";
+    }
+    std::string region_decl(int r, bool split) const override {
+        if (split) return "int32_t r_" + std::to_string(r) + "(int32_t budget, unsigned entry);\n";
+        return "static int32_t r_" + std::to_string(r) +
+               "(int32_t budget, unsigned entry) __attribute__((noinline));\n";
+    }
+    void emit_region_head(std::ostream& o, const View&, int r) const override {
+        o << "\n" << (opt_.regions_per_file ? "" : "static ") << "int32_t r_" << r
+          << "(int32_t budget, unsigned entry) {\n"
+          << "    PCE_LOAD();\n    uint16_t pc_;\n    int ni = -1;\n";
+    }
+    void emit_go(std::ostream& o, const Ins& from, uint16_t to, const View&) const override {
+        o << go(from, to);
+    }
+    void emit_return_switch(std::ostream& o, const View& view, int, const std::vector<Key>& keys) const override {
+        std::map<uint16_t, uint64_t> sites;
+        for (const Key& k : keys) {
+            const Ins& in = view.ins.at(k);
+            if (in.info.op != Op::jsr && in.info.op != Op::bsr) continue;
+            if (const Ins* back = view.return_site(in)) sites[back->addr] = k.ctx;
+        }
+        o << "ret:\n    if (budget > 0 && !PCE_IRQ_UP() && machine.cpu.mpr_key == " << hex64(keys.front().ctx)
+          << ") switch (pc_) {\n";
+        for (const auto& [at, ctx] : sites) {
+            (void)ctx;
+            o << "    case " << hex(at) << ": goto L_" << hex(at, 4).substr(2) << ";\n";
+        }
+        o << "    }\n";
+    }
+    void emit_region_tail(std::ostream& o, const View&, int, bool) const override {
+        o << "out:\n    pce_gen_next = ni; PCE_SAVE(); machine.cpu.pc = pc_; return budget;\n}\n";
+    }
+    std::string region_fn_type() const override { return "pce_region_fn"; }
+    std::string lookup_name() const override { return "pce_gen_lookup"; }
+    std::string lookup_params() const override { return "uint16_t pc, uint64_t mpr"; }
+    std::string lookup_ctx_setup() const override { return "    const uint64_t ctx = mpr;\n"; }
+    std::string ctx_type() const override { return "uint64_t"; }
+    std::string ctx_array() const override { return "entry_mpr"; }
+    std::string format_ctx(uint64_t v) const override { return hex64(v); }
+    std::string enter_name() const override { return "pce_gen_enter"; }
+    std::string next_var() const override { return "pce_gen_next"; }
 
 private:
     const std::vector<uint8_t>& rom_;
     EmitOptions opt_;
-    std::map<Key, Ins> ins_;
-    std::vector<std::vector<Key>> regions_;
-    std::vector<bool> returns_; /* the region has return sites of its own */
+    const View* view_ = nullptr;
 
     unsigned pages() const { return unsigned((rom_.size() + 0x1FFFu) / 0x2000u); }
     /* the byte at `at` under `ctx`, only where the window is cartridge ROM */
@@ -340,215 +140,31 @@ private:
         if (v >= 0xF8u && v <= 0xFBu) return Win::wram;
         return Win::bus;
     }
-    bool decode(uint16_t at, uint64_t ctx, Ins& in) const;
-    void select(const std::vector<CoverageEntry>& coverage, EmitStats& stats);
-    void plan();
-    void emit_region(std::ostream& o, int r);
-    bool emit_ins(std::ostream& o, const Ins& in, bool t_zero, bool tail);
-    std::string go(const Ins& from, uint16_t to) const;
+
     bool poll_head(const Ins& head) const;
     bool poll_bytes(uint16_t at, uint64_t ctx) const;
     std::string host_call_to(const Ins& jsr) const;
     const Ins* return_site(const Ins& jsr) const;
+    std::string go(const Ins& from, uint16_t to) const;
     int hint_of(const Ins& from, uint16_t to) const;
-    std::string operand(const Ins& in, std::string& pre) const;
     std::string ea(const Ins& in, std::string& pre) const;
+    std::string operand(const Ins& in, std::string& pre) const;
     bool may_bus(const Ins& in) const;
+    bool emit_ins(std::ostream& o, const Ins& in, const View& view, bool t_zero, bool tail) override;
 };
 
-bool Emitter::decode(uint16_t at, uint64_t ctx, Ins& in) const {
-    const auto op_b = ctx_byte(ctx, at);
-    if (!op_b) return false;
-    in = Ins{};
-    in.addr = at;
-    in.ctx = ctx;
-    in.code = *op_b;
-    in.info = table()[in.code];
-    if (in.info.shape == Shape::none) return false;
-    in.len = in.info.len;
-    if (unsigned(at) + in.len - 1 > 0xFFFFu) return false;
-    for (unsigned i = 1; i < in.len; i++) {
-        const auto b = ctx_byte(ctx, uint16_t(at + i));
-        if (!b) return false;
-        in.o[i - 1] = *b;
-    }
-    in.next = uint16_t(at + in.len);
-    const unsigned w = in.o[0] | (in.o[1] << 8);
-    const Op op = in.info.op;
-    if (is_branch(op)) {
-        in.target = uint16_t(in.next + int8_t(in.o[0]));
-        in.has_target = true;
-    } else if (op == Op::bbr || op == Op::bbs) {
-        in.target = uint16_t(in.next + int8_t(in.o[1]));
-        in.has_target = true;
-    } else if (op == Op::jmp && in.info.mode == Mode::abs) {
-        in.target = uint16_t(w);
-        in.has_target = true;
-        in.falls = false;
-    } else if (op == Op::jmp) {
-        in.falls = false; /* through a pointer: the dispatcher looks it up */
-    } else if (op == Op::jsr) {
-        in.target = uint16_t(w);
-        in.has_target = true; /* falls: the return site */
-    } else if (op == Op::bsr) {
-        in.target = uint16_t(in.next + int8_t(in.o[0]));
-        in.has_target = true;
-    } else if (op == Op::rts || op == Op::rti) {
-        in.falls = false;
-    }
-    return true;
-}
-
-void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {
-    /* the played instances, by executions first: one per contexted address */
-    std::vector<CoverageEntry> hot(coverage);
-    std::stable_sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.hits > b.hits; });
-    std::vector<Key> order;
-    for (const auto& e : hot)
-        for (uint64_t ctx : e.contexts) {
-            const Key key{e.pc, ctx};
-            Ins in;
-            if (ins_.count(key) || !decode(e.pc, ctx, in)) continue;
-            ins_[key] = in;
-            order.push_back(key);
-        }
-    const size_t covered = order.size();
-    const size_t keep = opt_.max_instructions ? std::min(order.size(), opt_.max_instructions) : order.size();
-    for (size_t i = keep; i < order.size(); i++) ins_.erase(order[i]);
-    /* the profile: exact contexts attach to their instance, context-less
-     * addresses rank and label every instance found there */
-    std::map<Key, const CoverageEntry*> exact;
-    std::map<uint16_t, std::vector<const CoverageEntry*>> loose;
-    for (const auto& e : hot) {
-        for (uint64_t ctx : e.contexts) exact[{e.pc, ctx}] = &e;
-        if (e.contexts.empty()) loose[e.pc].push_back(&e);
-    }
-    for (auto& [key, in] : ins_) {
-        uint32_t hits = 0;
-        bool dyn = false;
-        if (auto p = exact.find(key); p != exact.end()) {
-            hits = p->second->hits;
-            dyn = p->second->dynamic;
-        }
-        for (const CoverageEntry* e : loose[key.pc]) {
-            hits = std::max(hits, e->hits);
-            dyn = dyn || e->dynamic;
-        }
-        in.hits = hits;
-        in.dynamic = dyn;
-    }
-    stats.covered = std::min(covered, keep);
-    stats.compiled = ins_.size();
-}
-
-void Emitter::plan() {
-    /* entries: what a jump from elsewhere, the dispatcher or a return can
-     * land on.  Precise mode: every instruction (the slice may end after
-     * any of them). */
-    auto mark = [&](uint16_t at, uint64_t ctx) {
-        if (auto p = ins_.find(Key{at, ctx}); p != ins_.end()) p->second.label = true;
-    };
-    const uint64_t reset_ctx = 0;
-    for (uint16_t v : { uint16_t(0xFFFE), uint16_t(0xFFFC), uint16_t(0xFFFA), uint16_t(0xFFF8), uint16_t(0xFFF6) }) {
-        const auto lo = ctx_byte(reset_ctx, v);
-        const auto hi = ctx_byte(reset_ctx, uint16_t(v + 1));
-        if (lo && hi) mark(uint16_t(*lo | *hi << 8), reset_ctx);
-    }
-    for (auto& [key, in] : ins_) {
-        if (opt_.precise || in.dynamic) in.label = true;
-        if (in.has_target) mark(in.target, key.ctx);
-        const Op op = in.info.op;
-        /* the instruction after an exit resumes there: a return site, an
-         * IRQ window, a mapping switch, the end of a block move or a
-         * register write to the VDC */
-        if (op == Op::jsr || op == Op::bsr || op == Op::cli || op == Op::plp ||
-            op == Op::tam || op == Op::st0 || op == Op::st1 || op == Op::st2 ||
-            in.info.shape == Shape::block)
-            mark(in.next, key.ctx);
-    }
-    /* regions: runs of neighbouring instructions under one context — a
-     * TAM whose bank the walk could not prove ends its run (its exit
-     * hands the new mapping back to the dispatcher's check).  The runs
-     * are built context first, then pc: the map's (pc, ctx) order
-     * interleaves the instances of one span under its several contexts
-     * and shatters the regions down to ~1 instruction, one function
-     * call per executed instruction.  A run never spans two contexts:
-     * the dispatcher only enters an entry whose MPR bytes still match,
-     * and the joins below keep requiring back.ctx == key.ctx. */
-    const size_t cap = 256;
-    std::vector<Key> order;
-    order.reserve(ins_.size());
-    for (const auto& [key, in] : ins_) order.push_back(key);
-    std::sort(order.begin(), order.end(), [](const Key& a, const Key& b) {
-        return a.ctx != b.ctx ? a.ctx < b.ctx : a.pc < b.pc;
-    });
-    for (const Key& key : order) {
-        Ins& in = ins_.at(key);
-        const bool joins = !regions_.empty() && regions_.back().size() < cap &&
-                           [&] {
-                               const Ins& back = ins_.at(regions_.back().back());
-                               return back.next == key.pc && back.ctx == key.ctx &&
-                                      back.info.op != Op::tam;
-                           }();
-        if (!joins) {
-            regions_.emplace_back();
-            in.label = true;
-        }
-        in.region = int(regions_.size() - 1);
-        regions_.back().push_back(key);
-    }
-    if (!opt_.precise)
-        for (const auto& r : regions_) {
-            unsigned run = 0;
-            for (const Key& k : r) {
-                Ins& in = ins_.at(k);
-                if (in.label) run = 0;
-                if (run > opt_.check_cycles) { in.label = true; run = 0; }
-                run += in.info.cycles + 2;
-            }
-        }
-    for (const auto& r : regions_) {
-        unsigned local = 0;
-        for (const Key& k : r) {
-            Ins& in = ins_.at(k);
-            if (in.label) in.local = local++;
-        }
-    }
-    unsigned global = 0;
-    for (auto& [key, in] : ins_)
-        if (in.label) in.global = global++;
-    /* the fast mode can prune a dead flag write: walk every region
-     * backwards, keeping all flags live at labels (the budget check may
-     * leave) and at every exit; precise mode keeps the default 0xF */
-    if (!opt_.precise)
-        for (const auto& r : regions_) {
-            uint8_t live = FNZ_ALL;
-            for (size_t i = r.size(); i-- > 0;) {
-                Ins& in = ins_.at(r[i]);
-                const bool all_out = in.has_target || !in.falls || i + 1 == r.size() ||
-                                     ins_.at(r[i + 1]).label;
-                in.live_out = all_out ? FNZ_ALL : live;
-                live = (uint8_t)((in.live_out & ~flag_writes(in.info.op)) | flag_reads(in.info.op));
-                if (in.label) live = FNZ_ALL;
-            }
-        }
-}
-
-/* The wait loops the dispatcher runs at once (huc6280.c), so the branch back
- * goes through it: LDA zp / zp,X / abs or CMP zp / abs then BEQ or BNE onto
- * it, and BBRn / BBSn branching onto itself */
-bool Emitter::poll_head(const Ins& head) const {
+bool PcePlatform::poll_head(const Ins& head) const {
     if ((head.code & 0x0F) == 0x0F) return head.target == head.addr;
     if (head.code != 0xA5 && head.code != 0xB5 && head.code != 0xAD &&
         head.code != 0xC5 && head.code != 0xCD) return false;
-    auto b = ins_.find(Key{head.next, head.ctx});
-    if (b == ins_.end()) return false;
+    auto b = view_->ins.find(Key{head.next, head.ctx});
+    if (b == view_->ins.end()) return false;
     return (b->second.code == 0xF0 || b->second.code == 0xD0) && b->second.target == head.addr;
 }
 
 /* whether the dispatcher may run `at` as a wait loop (huc6280.c, the bytes it
  * matches), or cannot tell from here: such an address is left to it */
-bool Emitter::poll_bytes(uint16_t at, uint64_t ctx) const {
+bool PcePlatform::poll_bytes(uint16_t at, uint64_t ctx) const {
     if ((at & 0x1FFFu) >= 0x1FF8u) return true; /* its window wraps */
     const auto op = ctx_byte(ctx, at);
     if (!op) return true;
@@ -562,25 +178,17 @@ bool Emitter::poll_bytes(uint16_t at, uint64_t ctx) const {
 
 /* the entry after a JSR or BSR when an RTS may go there without the
  * dispatcher: in the same region, and no wait loop to run there */
-const Ins* Emitter::return_site(const Ins& jsr) const {
-    auto back = ins_.find(Key{jsr.next, jsr.ctx});
-    if (back == ins_.end() || !back->second.label || back->second.region != jsr.region ||
-        poll_bytes(jsr.next, jsr.ctx))
-        return nullptr;
-    return &back->second;
-}
+const Ins* PcePlatform::return_site(const Ins& jsr) const { return view_->return_site(jsr); }
 
 /* a JSR or BSR into another region as a host call (m0boy/call.h), when the
  * target is an entry and the return site one of return_site's; else "".  A
  * target in the region stays a goto, its RTS found by the region's own
  * return switch (emit_region). */
-std::string Emitter::host_call_to(const Ins& jsr) const {
-    auto to = ins_.find(Key{jsr.target, jsr.ctx});
-    if (to == ins_.end() || !to->second.label || to->second.region == jsr.region || !return_site(jsr) ||
+std::string PcePlatform::host_call_to(const Ins& jsr) const {
+    auto to = view_->ins.find(Key{jsr.target, jsr.ctx});
+    if (to == view_->ins.end() || !to->second.label || to->second.region == jsr.region || !return_site(jsr) ||
         poll_bytes(jsr.target, jsr.ctx)) /* the dispatcher runs a wait loop at once */
         return "";
-    char label[16];
-    snprintf(label, sizeof label, "L_%04X", jsr.next);
     m0::HostCall c;
     c.depth = "pce_gen_depth";
     c.pending = " && !PCE_IRQ_UP()";
@@ -588,16 +196,16 @@ std::string Emitter::host_call_to(const Ins& jsr) const {
     c.callee = "r_" + std::to_string(to->second.region) + "(budget, " + std::to_string(to->second.local) + ")";
     c.resumed = "PCE_RESUMED(" + hex(jsr.next) + ", " + hex64(jsr.ctx) + ")";
     c.reload = "PCE_RELOAD()";
-    c.resume = std::string("goto ") + label + ";";
+    c.resume = "goto L_" + hex(jsr.next, 4).substr(2) + ";";
     return m0::host_call(c);
 }
 
 /* where control goes to reach `to` in the from-instance's context.  Every
  * exit shares one epilogue (`out`), which stores `ni` into the dispatcher's
  * hint: a known entry lands as a hint, anything else leaves -1. */
-std::string Emitter::go(const Ins& from, uint16_t to) const {
-    auto p = ins_.find(Key{to, from.ctx});
-    if (p == ins_.end() || !p->second.label) return "{ pc_ = " + hex(to) + "; goto out; }";
+std::string PcePlatform::go(const Ins& from, uint16_t to) const {
+    auto p = view_->ins.find(Key{to, from.ctx});
+    if (p == view_->ins.end() || !p->second.label) return "{ pc_ = " + hex(to) + "; goto out; }";
     if (opt_.precise && poll_head(p->second))
         return "{ pc_ = " + hex(to) + "; ni = " + std::to_string(p->second.global) + "; goto out; }";
     if (p->second.region == from.region) {
@@ -617,14 +225,12 @@ std::string Emitter::go(const Ins& from, uint16_t to) const {
 
 /* the entry's global index when `to` is one, else -1: a budget end with a
  * hint saves the dispatcher's hash lookup on the next slice */
-int Emitter::hint_of(const Ins& from, uint16_t to) const {
-    auto p = ins_.find(Key{to, from.ctx});
-    return p != ins_.end() && p->second.label ? int(p->second.global) : -1;
+int PcePlatform::hint_of(const Ins& from, uint16_t to) const {
+    auto p = view_->ins.find(Key{to, from.ctx});
+    return p != view_->ins.end() && p->second.label ? int(p->second.global) : -1;
 }
 
-/* the operand's address as C, computed once into `pre`'s locals when the
- * addressing goes through the zero page */
-std::string Emitter::ea(const Ins& in, std::string& pre) const {
+std::string PcePlatform::ea(const Ins& in, std::string& pre) const {
     switch (in.info.mode) {
     case Mode::zp: return "(uint16_t)(0x2000u | " + hex(in.o[0], 2) + "u)";
     case Mode::zpx: return "PCE_ZP_AT((uint8_t)(" + hex(in.o[0], 2) + "u + x_))";
@@ -670,7 +276,7 @@ std::string Emitter::ea(const Ins& in, std::string& pre) const {
 
 /* the operand's value as C: immediates and ROM-backed windows are constants,
  * the rest goes through the bus windows as the interpreter sees them */
-std::string Emitter::operand(const Ins& in, std::string& pre) const {
+std::string PcePlatform::operand(const Ins& in, std::string& pre) const {
     switch (in.info.mode) {
     case Mode::imm: return hex(in.o[0], 2);
     case Mode::zp: {
@@ -724,7 +330,7 @@ std::string Emitter::operand(const Ins& in, std::string& pre) const {
 /* precise mode: true when the instruction's bus accesses may land on the
  * I/O page (the IRQ sources move there), so the region must leave and let
  * the dispatcher sample the line where the interpreter would */
-bool Emitter::may_bus(const Ins& in) const {
+bool PcePlatform::may_bus(const Ins& in) const {
     switch (in.info.shape) {
     case Shape::tam: case Shape::stv: case Shape::block: return true;
     case Shape::imp: {
@@ -812,7 +418,7 @@ bool Emitter::may_bus(const Ins& in) const {
     }
 }
 
-bool Emitter::emit_ins(std::ostream& o, const Ins& in, bool t_zero, bool tail) {
+bool PcePlatform::emit_ins(std::ostream& o, const Ins& in, const View&, bool t_zero, bool tail) {
     const Op op = in.info.op;
     const Mode m = in.info.mode;
     const std::string next = go(in, in.next);
@@ -1017,7 +623,7 @@ bool Emitter::emit_ins(std::ostream& o, const Ins& in, bool t_zero, bool tail) {
             return true;
         }
         if (op == Op::rts) {
-            const bool local = returns_[size_t(in.region)];
+            const bool local = view_->returns[size_t(in.region)];
             o << "    { const uint8_t lo8_ = PCE_POP(); const uint8_t hi8_ = PCE_POP(); "
               << "pc_ = (uint16_t)((uint16_t)(lo8_ | hi8_ << 8) + 1u); }" << t_clear
               << " budget -= 7; goto " << (local ? "ret" : "out") << ";\n";
@@ -1106,176 +712,34 @@ bool Emitter::emit_ins(std::ostream& o, const Ins& in, bool t_zero, bool tail) {
     return clears_t;
 }
 
-void Emitter::emit_region(std::ostream& o, int r) {
-    const auto& keys = regions_[size_t(r)];
-    o << "\n" << (opt_.regions_per_file ? "" : "static ") << "int32_t r_" << r << "(int32_t budget, unsigned entry) {\n"
-      << "    PCE_LOAD();\n    uint16_t pc_;\n    int ni = -1;\n    switch (entry) {\n";
-    for (const Key& k : keys) {
-        const Ins& in = ins_.at(k);
-        if (in.label) {
-            char b[16];
-            snprintf(b, sizeof b, "%04X", in.addr);
-            o << "    case " << in.local << ": goto L_" << b << ";\n";
-        }
-    }
-    o << "    default: __builtin_unreachable();\n    }\n";
-    /* T is whatever the entering flow left: only a fallthrough from an
-     * instruction that clears it knows it zero */
-    bool t_zero = false;
-    for (size_t i = 0; i < keys.size(); i++) {
-        const Ins& in = ins_.at(keys[i]);
-        if (in.label) {
-            char b[16];
-            snprintf(b, sizeof b, "%04X", in.addr);
-            o << "L_" << b << ":";
-            if (!opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.addr) << "; goto out; }";
-            o << "\n";
-            t_zero = false;
-        }
-        /* the region's last instruction falls into the next one's place */
-        const bool tail = i + 1 == keys.size() && in.falls && in.info.op != Op::jmp;
-        t_zero = emit_ins(o, in, t_zero, tail);
-        if (tail) o << "    " << go(in, in.next) << "\n";
-    }
-    /* every exit left the hint in ni: -1 where the target is no entry */
-    /* an RTS back to one of the region's own calls stays in it, under what
-     * the dispatcher would check before that entry */
-    if (returns_[size_t(r)]) {
-        std::map<uint16_t, uint64_t> sites;
-        for (const Key& k : keys) {
-            const Ins& in = ins_.at(k);
-            if (in.info.op != Op::jsr && in.info.op != Op::bsr) continue;
-            if (const Ins* back = return_site(in)) sites[back->addr] = k.ctx;
-        }
-        o << "ret:\n    if (budget > 0 && !PCE_IRQ_UP() && machine.cpu.mpr_key == " << hex64(keys.front().ctx)
-          << ") switch (pc_) {\n";
-        for (const auto& [at, ctx] : sites) {
-            char b[64];
-            snprintf(b, sizeof b, "    case 0x%04X: goto L_%04X;\n", at, at);
-            o << b;
-        }
-        o << "    }\n";
-    }
-    o << "out:\n    pce_gen_next = ni; PCE_SAVE(); machine.cpu.pc = pc_; return budget;\n}\n";
-}
-
-std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {
-    select(coverage, stats);
-    plan();
-    returns_.assign(regions_.size(), false);
-    for (const auto& [key, in] : ins_)
-        if ((in.info.op == Op::jsr || in.info.op == Op::bsr) && return_site(in)) returns_[size_t(in.region)] = true;
-    std::ostringstream o;
-    std::ostringstream pre;
-    pre << "/* Generated by m0recomp --system pce" << (opt_.precise ? " --meta-precise" : "")
-        << ". Do not edit. */\n"
-        << "#define PCE_GEN_IMPL\n"
-        << "#include \"pce_gen.h\"\n"
-        << "#pragma GCC diagnostic ignored \"-Wunused-label\"\n"
-        << "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n"
-        << "#pragma GCC diagnostic ignored \"-Wunused-but-set-variable\"\n"
-        << "#ifdef PCE_GEN_O2\n"
-        << "#pragma GCC optimize(\"O2\") /* the HuCard left the app slot: the code fits */\n"
-        << "#elif defined(__arm__)\n"
-        << "#pragma GCC optimize(\"Os\") /* a fifth smaller than -O2 on Thumb-1 */\n"
-        << "#endif\n\n"
-        << m0::call_depth_define() << "\n";
-    o << pre.str();
-    if (opt_.regions_per_file) {
-        /* the regions live in other files: one function each, called through region_fn */
-        o << "/* the next entry a region left for the dispatcher (checked against pc and MPR) */\n"
-          << "int pce_gen_next = -1;\n"
-          << "/* host frames of guest calls under way */\n"
-          << "unsigned pce_gen_depth;\n";
-        std::ostringstream decl;
-        for (size_t r = 0; r < regions_.size(); r++)
-            decl << "int32_t r_" << r << "(int32_t budget, unsigned entry);\n";
-        o << decl.str();
-        for (size_t first = 0; first < regions_.size(); first += opt_.regions_per_file) {
-            std::ostringstream part;
-            part << pre.str() << "extern int pce_gen_next;\nextern unsigned pce_gen_depth;\n" << decl.str();
-            const size_t last = std::min(regions_.size(), first + opt_.regions_per_file);
-            for (size_t r = first; r < last; r++) emit_region(part, int(r));
-            stats.parts.push_back(part.str());
-        }
-    } else {
-        o << "/* the next entry a region left for the dispatcher (checked against pc and MPR) */\n"
-          << "static int pce_gen_next = -1;\n"
-          << "/* host frames of guest calls under way */\n"
-          << "static unsigned pce_gen_depth;\n";
-        /* noinline: one function per region, called by the dispatcher or a guest call */
-        for (size_t r = 0; r < regions_.size(); r++)
-            o << "static int32_t r_" << r << "(int32_t budget, unsigned entry) __attribute__((noinline));\n";
-        for (size_t r = 0; r < regions_.size(); r++) emit_region(o, int(r));
-    }
-
-    std::vector<const Ins*> entries;
-    for (const auto& [key, in] : ins_)
-        if (in.label) entries.push_back(&in);
-    stats.regions = regions_.size();
-    stats.entries = entries.size();
-    const size_t count = std::max<size_t>(entries.size(), 1);
-    o << "\nstatic const pce_region_fn region_fn[" << std::max<size_t>(regions_.size(), 1) << "] = {";
-    for (size_t r = 0; r < regions_.size(); r++) o << (r % 8 ? " " : "\n    ") << "r_" << r << ",";
-    if (regions_.empty()) o << "0";
-    /* the region and slot indexes outgrow 16 bits on a big profile (one
-     * entry per address and MPR context): 0xFFFF stays the empty slot */
-    const bool wide = regions_.size() >= 0xFFFFu || entries.size() >= 0xFFFFu;
-    const char* idx_t = wide ? "uint32_t" : "uint16_t";
-    const uint32_t empty = wide ? 0xFFFFFFFFu : 0xFFFFu;
-    o << "\n};\nstatic const uint16_t entry_pc[" << count << "] = {";
-    for (size_t i = 0; i < entries.size(); i++) o << (i % 12 ? " " : "\n    ") << hex(entries[i]->addr) << ",";
-    if (entries.empty()) o << "0";
-    o << "\n};\nstatic const uint64_t entry_mpr[" << count << "] = {";
-    for (size_t i = 0; i < entries.size(); i++) o << (i % 4 ? " " : "\n    ") << hex64(entries[i]->ctx) << ",";
-    if (entries.empty()) o << "0";
-    o << "\n};\nstatic const " << idx_t << " entry_region[" << count << "] = {";
-    for (size_t i = 0; i < entries.size(); i++) o << (i % 16 ? " " : "\n    ") << entries[i]->region << ",";
-    if (entries.empty()) o << "0";
-    o << "\n};\nstatic const uint16_t entry_local[" << count << "] = {";
-    for (size_t i = 0; i < entries.size(); i++) o << (i % 16 ? " " : "\n    ") << entries[i]->local << ",";
-    if (entries.empty()) o << "0";
-    /* open addressing over (pc, MPR context), twice as many slots as
-     * entries: one multiply and usually one probe */
-    unsigned bits = 4;
-    while ((size_t(1) << bits) < entries.size() * 2) bits++;
-    const size_t slots = size_t(1) << bits;
-    auto slot_of = [&](uint16_t pc, uint64_t mpr) {
-        const uint64_t h64 = uint64_t(pc) * 0x9E3779B97F4A7C15ull + mpr * 0xFF51AFD7ED558CCDull;
-        return unsigned((uint32_t(h64) ^ uint32_t(h64 >> 32)) >> (32 - bits));
-    };
-    std::vector<uint32_t> slot(slots, empty);
-    for (size_t i = 0; i < entries.size(); i++) {
-        unsigned h = slot_of(entries[i]->addr, entries[i]->ctx);
-        while (slot[h] != empty) h = (h + 1) & (slots - 1);
-        slot[h] = uint32_t(i);
-    }
-    o << "\n};\nstatic const " << idx_t << " entry_slot[" << slots << "] = {";
-    for (size_t i = 0; i < slots; i++) o << (i % 12 ? " " : "\n    ") << hex(slot[i]) << ",";
-    o << "\n};\n\n"
-      << "int pce_gen_lookup(uint16_t pc, uint64_t mpr) {\n"
-      << "    const int hint = pce_gen_next;\n"
-      << "    if (hint >= 0 && entry_pc[hint] == pc && entry_mpr[hint] == mpr) return hint;\n"
-      << "    unsigned h = ((uint32_t)((uint64_t)pc * 0x9E3779B97F4A7C15ull + mpr * 0xFF51AFD7ED558CCDull) ^\n"
-      << "                  (uint32_t)((uint64_t)pc * 0x9E3779B97F4A7C15ull + mpr * 0xFF51AFD7ED558CCDull >> 32)) >> "
-      << (32 - bits) << ";\n"
-      << "    for (;;) {\n"
-      << "        const unsigned i = entry_slot[h];\n"
-      << "        if (i == " << (wide ? "0xFFFFFFFFu" : "0xFFFFu") << ") return -1;\n"
-      << "        if (entry_pc[i] == pc && entry_mpr[i] == mpr) return (int)i;\n"
-      << "        h = (h + 1u) & " << (slots - 1) << "u;\n"
-      << "    }\n}\n\n"
-      << "int32_t pce_gen_enter(int entry, int32_t budget) {\n"
-      << "    return region_fn[entry_region[entry]](budget, entry_local[entry]);\n}\n";
-    return o.str();
-}
 
 } // namespace
 
 std::string emit_code(const std::vector<uint8_t>& rom, const std::vector<CoverageEntry>& coverage,
                       const EmitOptions& options, EmitStats& stats) {
-    Emitter e(rom, options);
-    return e.run(coverage, stats);
+    PcePlatform platform(rom, options);
+    std::vector<ProfileEntry> profile;
+    for (const auto& e : coverage) {
+        if (e.contexts.empty()) {
+            profile.push_back(ProfileEntry{e.pc, 0, e.hits, e.dynamic, true});
+            continue;
+        }
+        for (uint64_t ctx : e.contexts)
+            profile.push_back(ProfileEntry{e.pc, ctx, e.hits, e.dynamic, false});
+    }
+    Options opt;
+    opt.precise = options.precise;
+    opt.max_instructions = options.max_instructions;
+    opt.check_cycles = options.check_cycles;
+    opt.regions_per_file = options.regions_per_file;
+    m0boy::m6502tr::EmitStats es;
+    std::string code = translate(platform, std::move(profile), opt, es);
+    stats.compiled = es.compiled;
+    stats.covered = es.covered;
+    stats.regions = es.regions;
+    stats.entries = es.entries;
+    stats.parts = std::move(es.parts);
+    return code;
 }
 
 } // namespace m0boy::pce
