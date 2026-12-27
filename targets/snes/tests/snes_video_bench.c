@@ -1,4 +1,9 @@
 #include "snes_capture.h"
+#include "m0_bench.h"
+#ifdef M0BOY_BENCH_VULKAN
+#include "m0_vk.h"
+#include "snes_ppu_spirv.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,8 +15,9 @@ static uint64_t patched, checksum;
 static uint32_t frames_run;
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: snes_video_bench none|soft|capture [frames]\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: snes_video_bench none|soft|capture|vulkan [frames]\n"); return 2; }
     const char *how = argv[1];
+    const int gpu = !strcmp(how, "vulkan"), capturing = gpu || !strcmp(how, "capture");
     const unsigned frames = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 600;
     memset(&machine, 0, sizeof machine);
     machine.ppu_regs[0] = 0x0f;
@@ -29,8 +35,16 @@ int main(int argc, char **argv)
     memset(snes_vram_dirty, 1, sizeof snes_vram_dirty); memset(snes_cgram_dirty, 1, sizeof snes_cgram_dirty);
     memset(snes_oam_dirty, 1, sizeof snes_oam_dirty);
     if (!snes_capture_init(&capture)) return 2;
-    if (strcmp(how, "none") && strcmp(how, "soft") && strcmp(how, "capture")) { fprintf(stderr, "unknown mode %s\n", how); return 2; }
+    if (strcmp(how, "none") && strcmp(how, "soft") && !capturing) { fprintf(stderr, "unknown mode %s\n", how); return 2; }
     unsigned char rowbuf[W * 3];
+#ifdef M0BOY_BENCH_VULKAN
+    M0Vk *vk = NULL;
+    if (gpu && (!(vk = m0_vk_open(NULL)) || !m0_vk_compositor(vk, snes_ppu_spirv, sizeof snes_ppu_spirv, W, H,
+                                                              SNES_CAPTURE_MEMORY, SNES_CAPTURE_REG_WORDS))) return 77;
+#else
+    if (gpu) { fprintf(stderr, "built without Vulkan\n"); return 77; }
+#endif
+    const uint64_t start = m0_bench_thread_ns();
     for (unsigned f = 0; f < frames; f++) {
         for (unsigned i = 0; i < 8; i++) {
             const unsigned a = (0x200u + i) * 32u;
@@ -47,17 +61,26 @@ int main(int argc, char **argv)
             if (!strcmp(how, "soft")) {
                 snes_render_line(y, rowbuf);
                 checksum += rowbuf[0] + rowbuf[W * 3 / 2] + rowbuf[W * 3 - 1];
-            } else if (!strcmp(how, "capture")) {
+            } else if (capturing) {
                 snes_capture_line(&capture, &machine, y);
                 checksum += capture.used & 255u;
             }
         }
-        if (!strcmp(how, "capture")) {
+        if (capturing) {
             for (uint32_t i = 0; i < capture.patches; ++i) patched += capture.patch[i].size;
+#ifdef M0BOY_BENCH_VULKAN
+            if (vk) { if (!m0_vk_composite(vk, &capture)) return 1; }
+            else
+#endif
             m0_vc_reset(&capture);
         }
         frames_run++;
     }
+    const uint64_t spent = m0_bench_thread_ns() - start;
+#ifdef M0BOY_BENCH_VULKAN
+    if (vk) m0_vk_close(vk);
+#endif
+    printf("emulation thread: %.4f ms/frame\n", frames ? (double)spent / 1e6 / frames : 0.0);
     printf("%s: %u frames (%u run), %llu bytes of video memory per frame, check %llu\n", how, frames, frames_run,
            (unsigned long long)(patched / (frames ? frames : 1)), (unsigned long long)checksum);
     return 0;
