@@ -125,9 +125,20 @@ opcodes `0f` (`dos_x86_test.c:18-20`, `:190-198`, `:219-226` ; `dos_x86.c:803-93
 2. **Tests du décodeur d'abord** : ajouter des cas table-driven couvrant le 16 bits actuel,
    puis `66/67`, ModRM/SIB 32 bits, imm32/rel32, `0f` et `9a/ea` 16:32, et la frontière
    des 64 Kio. Vérifier avant toute sémantique.
+   **Fait (27 décembre 2026)** : `tests/test_x86_decoder.cpp` (CTest `x86_decoder`) couvre
+   le V30MZ 16 bits existant et les formes plates : préfixes `66/67/64/65`, SIB avec/sans
+   base, déplacement 8/32 bits, immédiats 16/32 bits, `0f 8x` rel16/rel32, `0f b6/b7/be/bf`,
+   `0f af`, `0f ba`, `0f 9x`, `0f 20/22`, `0f 01`, `0f a0/a1/a8/a9`, `9a/ea` 16:16 et 16:32,
+   refus du `0f 0b`/`0f 1f` et de `66/67/64/65/0f` en mode V30MZ. Le décodeur en mode
+   plat ne coupe plus aux 64 Kio.
 3. **Étendre `x86.h`/`decoder.cpp`** : mode 16/32 explicite, préfixes manquants, champs
    32 bits, sous-ensemble `0f` du runtime, sans casser `wonderswan_end_to_end` ; petites
    étapes vérifiées par le test unitaire et le test WonderSwan.
+   **Fait (27 décembre 2026)** : `x86::Insn` porte `flat`, `operand32`/`address32`, les
+   préfixes `66/67`, le SIB et `0f` (`ext`, `ext_op`, `far_offset32`, `addr32`, `imm[8]`).
+   `decode(..., flat=false)` garde le comportement V30MZ ; `flat=true` active le 386 plat.
+   `m0boy_cpu_x86` est une bibliothèque à part ; `x86_decoder` et `dos_x86_test` passent,
+   `wonderswan_end_to_end` reste vert (229,83 s sur cette machine).
 4. **Enregistrer la source DOS** : `SystemId`/`CpuId`, inspection LE, `--system dos`,
    générateur lisant l'image LE et `deepeel_cov.h`, projet C avec `dos_x86` en repli et
    `--interp` comme oracle. Vérifier `--list-systems`, compilation du projet et hashes

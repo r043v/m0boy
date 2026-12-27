@@ -23,6 +23,9 @@ set_target_properties(m0boy_cpu_huc6280 PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(m0boy_cpu_m0plus STATIC src/cpu/m0plus/decoder.cpp)
 target_link_libraries(m0boy_cpu_m0plus PUBLIC m0boy_common)
 set_target_properties(m0boy_cpu_m0plus PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(m0boy_cpu_x86 STATIC src/cpu/x86/decoder.cpp)
+target_link_libraries(m0boy_cpu_x86 PUBLIC m0boy_common)
+set_target_properties(m0boy_cpu_x86 PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(m0boy_frontends STATIC
     src/system.cpp
@@ -45,11 +48,10 @@ add_library(m0boy_frontends STATIC
     src/system/wonderswan/cartridge.cpp
     src/system/wonderswan/generator.cpp
     src/system/wonderswan/emitter.cpp
-    src/cpu/x86/decoder.cpp
     src/system/m0plus/firmware.cpp
     src/system/m0plus/generator.cpp
 )
-target_link_libraries(m0boy_frontends PUBLIC m0boy_common PRIVATE m0boy_saturn_runtime m0boy_neogeo_rom)
+target_link_libraries(m0boy_frontends PUBLIC m0boy_common m0boy_cpu_x86 PRIVATE m0boy_saturn_runtime m0boy_neogeo_rom)
 set_target_properties(m0boy_frontends PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Game Boy emitter and the console front ends.
