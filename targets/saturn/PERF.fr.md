@@ -291,3 +291,17 @@ que sur les sauts (`saturn_port_cuts`).
 | binaire du 27/12 (ancien émetteur) | 7 730 | 53,9 G |
 
 Reste à expliquer : 4 à 7 % face à l'ancien binaire.
+
+## Recul du 27/12 après les corrections de fidélité
+
+Même partie et mêmes appuis, mêmes images aux trames 1500, 3000 et 4299.
+
+| NiGHTS porté | Machine seule (instructions) | Avec rendu logiciel |
+|---|---:|---:|
+| avant les corrections SCSP, VDP2 et SH-2 esclave (`08c4f84d`) | 57,69 G | 295,0 G |
+| après (`968b1d4d`) | 58,95 G (+2,2 %) | 304,4 G (+3,2 %) |
+| binaire de référence du 27/12 | 53,9 G | — |
+
+Le critère « pas plus coûteux que le binaire du 27/12 » n'est pas tenu : +9 %. La part de chaque correction n'est pas
+mesurée. Film NiGHTS : mêmes scènes aux mêmes trames ; le temps de jeu diffère sur les trames isolées 41909, 42959 et
+44561, rattrapées à la trame suivante (correction `ISEL`/`IMXL` du DSP son, conforme à ST-077, conservée).
