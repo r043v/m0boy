@@ -969,19 +969,23 @@ typedef struct {
 
 /* One background over a screen: it takes the dots where its level is above
  * what is there and no window masks it.  `step` and `first` pick the main or
- * sub half-dots of a hires line.  No branch on data: the compiler runs it
- * several dots at a time. */
-static inline void compose_bg(screen_t *restrict s, uint8_t *restrict best,
-                              const uint16_t *restrict color, const uint8_t *restrict level,
-                              const uint8_t *restrict mask, unsigned bg,
-                              unsigned step, unsigned first) {
+ * sub half-dots of a hires line.  Every load is unconditional and the choice
+ * is a mask, so that the compiler runs it several dots at a time (a
+ * conditional load of color[] kept the loop scalar). */
+static inline __attribute__((always_inline)) void
+compose_bg(screen_t *restrict s, uint8_t *restrict best,
+           const uint16_t *restrict color, const uint8_t *restrict level,
+           const uint8_t *restrict mask, unsigned bg,
+           unsigned step, unsigned first) {
     for (unsigned x = 0; x < 256; x++) {
         const unsigned at = x * step + first;
-        const uint8_t v = level[at];
-        const unsigned take = (v > best[x]) & !mask[x];
-        best[x] = take ? v : best[x];
-        s->layer[x] = take ? (uint8_t)bg : s->layer[x];
-        s->color[x] = take ? color[at] : s->color[x];
+        const uint8_t v = level[at], was = best[x], layer = s->layer[x];
+        const uint16_t c = color[at], old = s->color[x];
+        const uint8_t take = (uint8_t)-((v > was) & (mask[x] == 0));
+        const uint16_t take16 = (uint16_t)(int8_t)take;
+        best[x] = (uint8_t)((v & take) | (was & ~take));
+        s->layer[x] = (uint8_t)((bg & take) | (layer & ~take));
+        s->color[x] = (uint16_t)((c & take16) | (old & ~take16));
     }
 }
 
@@ -1010,11 +1014,16 @@ static void compose(screen_t *s, const line_t *l, unsigned sub, unsigned present
     }
     if (!objects || !(enabled & 0x10)) return;
     const uint8_t *mask = (masked & 0x10) ? l->window[4] : no_mask;
-    for (unsigned x = 0; x < 256; x++) {
-        const unsigned rank = l->obj_level[x];
-        if (rank && !mask[x] && obj_level[cls][rank - 1] > best[x]) {
-            s->color[x] = cg_color(l->obj_color[x]);
-            s->layer[x] = 4;
+    for (unsigned x = 0; x < 256; x += 8) {
+        uint64_t any; /* most of a line has no object dot: skip eight at once */
+        memcpy(&any, l->obj_level + x, 8);
+        if (!any) continue;
+        for (unsigned k = x; k < x + 8; k++) {
+            const unsigned rank = l->obj_level[k];
+            if (rank && !mask[k] && obj_level[cls][rank - 1] > best[k]) {
+                s->color[k] = cg_color(l->obj_color[k]);
+                s->layer[k] = 4;
+            }
         }
     }
 }
