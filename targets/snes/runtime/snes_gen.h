@@ -57,6 +57,17 @@ void snes_gen_io_write(uint32_t at, uint8_t v);
 void snes_gen_port_wait_note(void);
 static inline uint8_t snes_gen_port_rd(uint32_t at) { return snes_gen_io_read(at); }
 static inline void snes_gen_port_wr(uint32_t at, uint8_t v) { snes_gen_io_write(at, v); }
+static inline uint8_t snes_gen_port_rd_s(uint32_t at, uint32_t *slow) {
+    machine.cpu.slow = *slow;
+    const uint8_t v = snes_gen_io_read(at);
+    *slow = machine.cpu.slow;
+    return v;
+}
+static inline void snes_gen_port_wr_s(uint32_t at, uint8_t v, uint32_t *slow) {
+    machine.cpu.slow = *slow;
+    snes_gen_io_write(at, v);
+    *slow = machine.cpu.slow;
+}
 #endif
 
 #ifdef SNES_GEN_IMPL
@@ -69,12 +80,13 @@ static inline void snes_gen_port_wr(uint32_t at, uint8_t v) { snes_gen_io_write(
     uint16_t a_ = machine.cpu.a, x_ = machine.cpu.x, y_ = machine.cpu.y; \
     uint16_t s_ = machine.cpu.s, d_ = machine.cpu.d; \
     uint8_t k_ = machine.cpu.k, dbr_ = machine.cpu.dbr, p_ = machine.cpu.p, e_ = machine.cpu.e; \
-    uint16_t pc_ = machine.cpu.pc
+    uint16_t pc_ = machine.cpu.pc; \
+    uint32_t slow_ = machine.cpu.slow
 #define SNES_RELOAD() do { \
     a_ = machine.cpu.a; x_ = machine.cpu.x; y_ = machine.cpu.y; \
     s_ = machine.cpu.s; d_ = machine.cpu.d; k_ = machine.cpu.k; \
     dbr_ = machine.cpu.dbr; p_ = machine.cpu.p; e_ = machine.cpu.e; \
-    pc_ = machine.cpu.pc; } while (0)
+    pc_ = machine.cpu.pc; slow_ = machine.cpu.slow; } while (0)
 #define SNES_RESUMED(pc_, ctx_) (machine.cpu.pc == (pc_) && \
     machine.cpu.k == (uint8_t)((ctx_) & 0xFF) && machine.cpu.dbr == (uint8_t)((ctx_) >> 8 & 0xFF) && \
     machine.cpu.d == (uint16_t)((ctx_) >> 16 & 0xFFFF) && \
@@ -85,9 +97,10 @@ static inline void snes_gen_port_wr(uint32_t at, uint8_t v) { snes_gen_io_write(
     machine.cpu.a = a_; machine.cpu.x = x_; machine.cpu.y = y_; \
     machine.cpu.s = s_; machine.cpu.d = d_; machine.cpu.k = k_; \
     machine.cpu.dbr = dbr_; machine.cpu.p = p_; machine.cpu.e = e_; \
+    machine.cpu.slow = slow_; \
 } while (0)
 
-#define SNES_NOW() (machine.cpu.cycles = machine.cpu.until - (uint32_t)budget)
+#define SNES_NOW() (machine.cpu.slow = slow_, machine.cpu.cycles = machine.cpu.until - (uint32_t)budget)
 /* an interrupt line the dispatcher has to sample before the next
  * instruction (the masked IRQ included: the dispatcher decides) */
 #define SNES_LINE_UP() (machine.cpu.nmi_pending | machine.cpu.irq_line)
@@ -103,52 +116,68 @@ static inline uint32_t snes_gen_wram_index(uint32_t at) {
 static inline int snes_gen_is_io(uint32_t at) {
     return !(at & 0x400000u) && (at & 0xFFFFu) - 0x2000u < 0x4000u;
 }
-static inline uint8_t snes_gen_read(uint32_t at) {
+static inline uint8_t snes_gen_read(uint32_t at, uint32_t *slow) {
     if (snes_gen_is_wram(at) && !machine.sa1.active) {
         const uint8_t v = machine.wram[snes_gen_wram_index(at)];
-        machine.cpu.slow += 2u;
+        *slow += 2u;
         SNES_ACCESS(SNES_ROM_DATA);
         SNES_SINK(wram, at, v, 0);
         ++snes_gen_accesses;
         return machine.cpu.mdr = v;
     }
-    if (snes_gen_is_io(at)) return snes_gen_io_read(at);
+    if (snes_gen_is_io(at)) {
+        machine.cpu.slow = *slow;
+        const uint8_t v = snes_gen_io_read(at);
+        *slow = machine.cpu.slow;
+        return v;
+    }
     ++snes_gen_accesses;
-    machine.cpu.slow += snes_speed_extra(at);
+    *slow += snes_speed_extra(at);
+    machine.cpu.slow = *slow;
     return snes_bus_read_fast(at);
 }
-static inline void snes_gen_write(uint32_t at, uint8_t v) {
+static inline void snes_gen_write(uint32_t at, uint8_t v, uint32_t *slow) {
     if (snes_gen_is_wram(at) && !machine.sa1.active && !snes_watch_file) {
-        machine.cpu.slow += 2u;
+        *slow += 2u;
         machine.cpu.mdr = v;
         machine.wram[snes_gen_wram_index(at)] = v;
         SNES_SINK(wram, at, v, 1);
         ++snes_gen_accesses;
         return;
     }
-    if (snes_gen_is_io(at)) { snes_gen_io_write(at, v); return; }
+    if (snes_gen_is_io(at)) {
+        machine.cpu.slow = *slow;
+        snes_gen_io_write(at, v);
+        *slow = machine.cpu.slow;
+        return;
+    }
     ++snes_gen_accesses;
-    machine.cpu.slow += snes_speed_extra(at);
+    *slow += snes_speed_extra(at);
+    machine.cpu.slow = *slow;
     snes_bus_write(at, v);
 }
-#define SNES_RD(at) snes_gen_read((uint32_t)(at))
-#define SNES_WR(at, v) snes_gen_write((uint32_t)(at), (v))
+#define SNES_RD(at) snes_gen_read((uint32_t)(at), &slow_)
+#define SNES_WR(at, v) snes_gen_write((uint32_t)(at), (v), &slow_)
 /* LDA abs/long of RDNMI: sampled at the data cycle, as the interpreter's
  * direct_read; `fetches` is the instruction's length */
-static inline uint8_t snes_gen_rdnmi(uint32_t at, unsigned fetches) {
+static inline uint8_t snes_gen_rdnmi_s(uint32_t *slow, uint32_t at, unsigned fetches) {
     if (!machine.s9x_idle_skip && !machine.sa1.active)
         return snes_read_rdnmi_timed(fetches * 6u + 2u);
-    return snes_gen_read(at);
+    return snes_gen_read(at, slow);
 }
-static inline uint16_t snes_gen_rdnmi_word(uint32_t at, unsigned fetches) {
-    const unsigned low = snes_gen_rdnmi(at, fetches);
-    return (uint16_t)(low | snes_gen_read((at + 1u) & 0xFFFFFFu) << 8);
+static inline uint16_t snes_gen_rdnmi_word_s(uint32_t *slow, uint32_t at, unsigned fetches) {
+    const unsigned low = snes_gen_rdnmi_s(slow, at, fetches);
+    return (uint16_t)(low | snes_gen_read((at + 1u) & 0xFFFFFFu, slow) << 8);
 }
 /* an instruction's start: its n bytes at `at` charged, the owed cycles
- * taken */
-#define SNES_FETCH(at, n) do { machine.cpu.slow += snes_speed_extra(at) * (n); \
-    snes_gen_fetches = (n); snes_gen_accesses = 0; \
-    budget -= snes_settle(&machine.cpu); } while (0)
+ * taken; only I/O-capable instructions publish their bus position */
+#define SNES_FETCH_AT(at, n) do { slow_ += snes_speed_extra(at) * (n); \
+    const uint32_t owed_ = slow_ / 6u; slow_ -= owed_ * 6u; budget -= (int32_t)owed_; } while (0)
+#define SNES_FETCH(at, n) do { SNES_FETCH_AT(at, n); } while (0)
+#define SNES_FETCH_IO(at, n) do { snes_gen_fetches = (n); snes_gen_accesses = 0; \
+    SNES_FETCH_AT(at, n); } while (0)
+#define SNES_SPIN(b_, e_) (__extension__({ machine.cpu.slow = slow_; \
+    const int32_t spin_r_ = snes_spin(&machine.cpu, (b_), (e_)); slow_ = machine.cpu.slow; spin_r_; }))
 
 #define SNES_MF (p_ & SNES_P_M)
 #define SNES_XF (p_ & SNES_P_X)

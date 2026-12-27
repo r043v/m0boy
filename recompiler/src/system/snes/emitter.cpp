@@ -392,6 +392,7 @@ private:
     std::string operand(const Ins& in, std::string& pre) const;
     std::string cross(const Ins& in, const char* base, const char* idx) const;
     unsigned cycles(const Ins& in) const;
+    bool io_in_range(uint32_t lo, uint32_t hi) const;
     bool may_io(const Ins& in) const;
     unsigned slow_max(uint32_t at) const;
     unsigned range_slow(uint32_t lo, uint32_t hi) const;
@@ -734,10 +735,10 @@ std::string Emitter::operand(const Ins& in, std::string& pre) const {
             ? (uint32_t)ctx_dbr(in.ctx) << 16 | in.o[0] | in.o[1] << 8
             : (uint32_t)(in.o[0] | in.o[1] << 8 | in.o[2] << 16);
         if ((at & 0x40FFFFu) == 0x4210u)
-            return std::string(wide ? "snes_gen_rdnmi_word(" : "snes_gen_rdnmi(") + hex24(at) +
+            return std::string(wide ? "snes_gen_rdnmi_word_s(&slow_, " : "snes_gen_rdnmi_s(&slow_, ") + hex24(at) +
                    "u, " + std::to_string(in.info.len) + "u)";
         if (opt_.port && !wide && (at & 0x400000u) == 0 && (at & 0xFFFFu) >= 0x2000u && (at & 0xFFFFu) < 0x6000u)
-            return "snes_gen_port_rd(" + hex24(at) + "u)";
+            return "snes_gen_port_rd_s(" + hex24(at) + "u, &slow_)";
     }
     switch (in.info.mode) {
     case Mode::imm:
@@ -761,7 +762,7 @@ std::string Emitter::operand(const Ins& in, std::string& pre) const {
         const uint32_t at = in.o[0] | in.o[1] << 8 | in.o[2] << 16;
         if (const std::string f = fold(at); !f.empty()) return f;
         if (opt_.port && !wide && (at & 0x400000u) == 0 && (at & 0xFFFFu) >= 0x2000u && (at & 0xFFFFu) < 0x6000u)
-            return "snes_gen_port_rd(" + hex24(at) + "u)";
+            return "snes_gen_port_rd_s(" + hex24(at) + "u, &slow_)";
         return wide ? "SNES_RD24(" + hex24(at) + "u)" : "SNES_RD(" + hex24(at) + "u)";
     }
     case Mode::longx: {
@@ -801,82 +802,104 @@ unsigned Emitter::cycles(const Ins& in) const {
 /* precise mode: true when the instruction's accesses may land on the I/O
  * window or an indirect address, so the region leaves and the dispatcher
  * samples the lines where the interpreter would */
+/* Whether any address of the inclusive range [lo, hi] can land in the I/O
+ * page or a coprocessor register window that the dispatcher must sample. */
+bool Emitter::io_in_range(uint32_t lo, uint32_t hi) const {
+    if (hi > 0xFFFFFFu || lo > hi) return true;
+    for (unsigned b = lo >> 16; b <= (hi >> 16) && b <= 0xFF; b++) {
+        const uint32_t blo = b == (lo >> 16) ? lo : ((uint32_t)b << 16);
+        const uint32_t bhi = b == (hi >> 16) ? hi : (((uint32_t)b << 16) | 0xFFFFu);
+        const unsigned olo = blo & 0xFFFFu, ohi = bhi & 0xFFFFu;
+        if (b == 0x7E || b == 0x7F) continue;
+        const bool iobank = b <= 0x3F || (b >= 0x80 && b <= 0xBF);
+        if (iobank) {
+            if (olo < 0x6000u && ohi >= 0x2000u) return true;
+            if (opt_.superfx && ohi >= 0x6000u) return true;
+            if (opt_.sa1 && ((olo <= 0x23FFu && ohi >= 0x2200u) ||
+                             (olo <= 0x37FFu && ohi >= 0x3000u))) return true;
+        }
+        if (opt_.dsp1) {
+            if (((b >= 0x30 && b <= 0x3F) || (b >= 0xB0 && b <= 0xBF)) && ohi >= 0x8000u)
+                return true;
+            if ((b <= 0x0F || (b >= 0x80 && b <= 0x8F)) && olo < 0x8000u && ohi >= 0x6000u)
+                return true;
+        }
+    }
+    return false;
+}
+
+/* precise mode: true when the instruction's accesses may land on the I/O
+ * window or an indirect address, so the region leaves and the dispatcher
+ * samples the lines where the interpreter would */
 bool Emitter::may_io(const Ins& in) const {
-    /* A mapper with a dynamic window or a board-specific remap is kept out
-     * of recompiled regions; the interpreter/dispatcher handles every access. */
     if (opt_.mapper) return true;
-    /* the coprocessors' windows reach beyond the I/O page: the SuperFX's
-     * registers at $6000-$7FFF (bank $00 or $80+ for dp), the DSP-1's at
-     * $8000+ in the banks $30-$3F/$B0-$BF */
+    const Shape shape = in.info.shape;
+    const Mode m = in.info.mode;
+    const Op op = in.info.op;
     const unsigned dbr = ctx_dbr(in.ctx);
-    const bool fx_bank = dbr <= 0x3F || dbr >= 0x80;
-    const bool dsp_bank = (dbr >= 0x30 && dbr <= 0x3F) || (dbr >= 0xB0 && dbr <= 0xBF);
-    const auto copro = [&](unsigned off, bool indexed, unsigned hi_off) {
-        const unsigned hi = indexed ? hi_off : off;
-        if (opt_.superfx && fx_bank && off < 0x8000 && hi >= 0x6000) return true;
-        if (opt_.dsp1 && dsp_bank && off >= 0x8000) return true;
-        const bool sa1_bank = dbr <= 0x3F || dbr >= 0x80;
-        if (opt_.sa1 && sa1_bank &&
-            ((off >= 0x2200 && off < 0x2400) || (off >= 0x3000 && off < 0x3800) ||
-             (hi >= 0x2200 && hi < 0x2400) || (hi >= 0x3000 && hi < 0x3800)))
-            return true;
-        return false;
-    };
-    switch (in.info.shape) {
-    case Shape::stack: return true; /* the stack's window is S's, unknown here */
-    case Shape::block: case Shape::wai: case Shape::stp: return true;
+    switch (shape) {
+    case Shape::stack: case Shape::block: case Shape::wai: case Shape::stp:
+        return true;
     case Shape::flow: {
-        const Op op = in.info.op;
         if (op == Op::brk || op == Op::cop) return true;
-        if (op == Op::jmp && (in.info.mode == Mode::ind || in.info.mode == Mode::absx)) return true;
-        if (op == Op::jsr && in.info.mode == Mode::absx) return true;
+        if (op == Op::jmp && (m == Mode::ind || m == Mode::absx)) return true;
+        if (op == Op::jsr && m == Mode::absx) return true;
         return false;
     }
-    case Shape::load: case Shape::cmp: case Shape::bit:
-        switch (in.info.mode) {
-        case Mode::imm: return false;
-        case Mode::dp: {
-            const unsigned at = (ctx_d(in.ctx) + in.o[0]) & 0xFFFF;
-            return (at >= 0x2000 && at < 0x6000) || copro(at, false, 0);
+    case Shape::imp: case Shape::flag: case Shape::sep: case Shape::rep:
+    case Shape::xce: case Shape::xba:
+        return false;
+    case Shape::shift:
+        if (m == Mode::imp) return false;
+        /* fall through */
+    case Shape::load: case Shape::store: case Shape::logic: case Shape::arith:
+    case Shape::cmp: case Shape::bit: case Shape::incdec: case Shape::tsbtrb: {
+        if (m == Mode::imm) return false;
+        unsigned width;
+        if (shape == Shape::load || shape == Shape::store || shape == Shape::cmp) {
+            const Op wop = op;
+            if (wop == Op::ldx || wop == Op::ldy || wop == Op::stx || wop == Op::sty ||
+                wop == Op::cpx || wop == Op::cpy)
+                width = ctx_x(in.ctx) ? 1u : 2u;
+            else width = ctx_m(in.ctx) ? 1u : 2u;
+        } else {
+            width = ctx_m(in.ctx) ? 1u : 2u;
         }
-        case Mode::dpx: case Mode::dpy: return true;
-        case Mode::abs: {
-            const unsigned off = in.o[0] | in.o[1] << 8;
-            return (off >= 0x2000 && off < 0x6000) || copro(off, false, 0);
+        if (shape == Shape::shift || shape == Shape::incdec || shape == Shape::tsbtrb)
+            width = ctx_m(in.ctx) ? 1u : 2u;
+        const unsigned d = ctx_d(in.ctx);
+        const unsigned idx_max = ctx_x(in.ctx) ? 0xFFu : 0xFFFFu;
+        uint32_t base;
+        unsigned maxidx = 0;
+        switch (m) {
+        case Mode::dp:
+            base = (d + in.o[0]) & 0xFFFFu;
+            return io_in_range(base, base + width - 1u);
+        case Mode::dpx: case Mode::dpy:
+            base = (d + in.o[0]) & 0xFFFFu;
+            if ((uint32_t)(base + idx_max + width - 1u) > 0xFFFFu) return true;
+            return io_in_range(base, base + idx_max + width - 1u);
+        case Mode::abs:
+            base = (uint32_t)dbr << 16 | in.o[0] | in.o[1] << 8;
+            return io_in_range(base, base + width - 1u);
+        case Mode::absx: case Mode::absy:
+            base = (uint32_t)dbr << 16 | in.o[0] | in.o[1] << 8;
+            maxidx = idx_max; (void)maxidx;
+            if ((uint64_t)base + idx_max + width - 1u > 0xFFFFFFu) return true;
+            return io_in_range(base, base + idx_max + width - 1u);
+        case Mode::long_:
+            base = in.o[0] | in.o[1] << 8 | in.o[2] << 16;
+            return io_in_range(base, base + width - 1u);
+        case Mode::longx: case Mode::longy:
+            base = in.o[0] | in.o[1] << 8 | in.o[2] << 16;
+            if ((uint64_t)base + idx_max + width - 1u > 0xFFFFFFu) return true;
+            return io_in_range(base, base + idx_max + width - 1u);
+        default:
+            return true; /* indirect / stack-relative / pointed forms */
         }
-        case Mode::absx: case Mode::absy: {
-            const unsigned off = in.o[0] | in.o[1] << 8;
-            const unsigned lo = off, hi = std::min(off + 0xFFu, 0xFFFFu);
-            return (lo <= 0x5FFFu && hi >= 0x2000u) || copro(lo, true, hi);
-        }
-        default: return true; /* pointed and long forms reach anywhere */
-        }
-    case Shape::logic: case Shape::arith:
-        switch (in.info.mode) {
-        case Mode::imm: return false;
-        case Mode::dp: {
-            const unsigned at = (ctx_d(in.ctx) + in.o[0]) & 0xFFFF;
-            return (at >= 0x2000 && at < 0x6000) || copro(at, false, 0);
-        }
-        case Mode::abs: {
-            const unsigned off = in.o[0] | in.o[1] << 8;
-            return (off >= 0x2000 && off < 0x6000) || copro(off, false, 0);
-        }
-        default: return true;
-        }
-    case Shape::store: case Shape::shift: case Shape::incdec: case Shape::tsbtrb:
-        switch (in.info.mode) {
-        case Mode::dp: {
-            const unsigned at = (ctx_d(in.ctx) + in.o[0]) & 0xFFFF;
-            return (at >= 0x2000 && at < 0x6000) || copro(at, false, 0);
-        }
-        case Mode::abs: {
-            const unsigned off = in.o[0] | in.o[1] << 8;
-            return (off >= 0x2000 && off < 0x6000) || copro(off, false, 0);
-        }
-        default: return true;
-        }
-    default: return false;
+    }
+    default:
+        return false;
     }
 }
 
@@ -1061,6 +1084,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     std::string pre, body;
     unsigned cyc = cycles(in);
     std::string after;
+    const bool io = may_io(in);
     /* the fetch: the interpreter's bus reads update the MDR byte for byte
      * (the opcode, then the operands; BRK and COP never fetch their
      * signature byte).  The generated operands are constants, so the
@@ -1074,10 +1098,11 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
      * itself charges its laps at once */
     const unsigned bytes = op == Op::brk || op == Op::cop ? 2u : unsigned(in.len);
     const bool self_jump = op == Op::jmp && m == Mode::abs && in.target == in.addr;
-    if (!self_jump) o << "    SNES_FETCH(" << hex24(in.addr) << "u, " << bytes << "u);\n";
+    if (!self_jump) o << "    " << (io ? "SNES_FETCH_IO(" : "SNES_FETCH(")
+                      << hex24(in.addr) << "u, " << bytes << "u);\n";
     /* a register access syncs the APU and the coprocessors on the cycle the
      * instruction starts at, as the interpreter publishes it */
-    if (may_io(in)) o << "    SNES_NOW();\n";
+    if (io) o << "    SNES_NOW();\n";
     const bool absolute = m == Mode::abs || m == Mode::absx || m == Mode::absy;
     const std::string read_word = absolute ? "SNES_RD24" : "SNES_RDW";
     const std::string write_word = absolute ? "SNES_WR24" : "SNES_WRW";
@@ -1089,7 +1114,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         if (opt_.port && in.info.mode == Mode::abs) {
             const uint32_t w = uint32_t(ctx_dbr(in.ctx)) << 16 | (in.o[0] | in.o[1] << 8);
             if ((w & 0x400000u) == 0 && (w & 0xFFFFu) >= 0x2000u && (w & 0xFFFFu) < 0x6000u)
-                return "snes_gen_port_wr(" + hex24(w) + "u, (uint8_t)(" + value + "));";
+                return "snes_gen_port_wr_s(" + hex24(w) + "u, (uint8_t)(" + value + "), &slow_);";
         }
         const bool wide = (op == Op::sta || op == Op::stz) ? !mf : !xf;
         if (!wide) return "SNES_WR(" + at + ", (uint8_t)(" + value + "));";
@@ -1297,7 +1322,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             if (in.code == 0x80 && in.target == in.addr) {
                 /* BRA to itself: the interpreter's idle spin (snes_spin, 2
                  * cycles per lap), left with pc on the branch */
-                o << "    budget = snes_spin(&machine.cpu, budget, snes_speed_extra(" << hex24(in.addr)
+                o << "    budget = SNES_SPIN(budget, snes_speed_extra(" << hex24(in.addr)
                   << "u) * 2u); { pc_ = " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
                 return;
             }
@@ -1323,7 +1348,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
                 /* the idle loop the other runtimes spend at once
                  * (m0_idle.h): left with pc on it, as the interpreter;
                  * the MDR carries the fetch store's target high byte */
-                o << "    budget = snes_spin(&machine.cpu, budget, snes_speed_extra(" << hex24(in.addr)
+                o << "    budget = SNES_SPIN(budget, snes_speed_extra(" << hex24(in.addr)
                   << "u) * 3u); { pc_ = " << hex(in.addr & 0xFFFF) << "; goto out; }\n";
                 return;
             }
@@ -1464,11 +1489,11 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     if (in.info.pen & P_CROSS_X) o << " " << cross(in, hex(in.o[0] | in.o[1] << 8).c_str(), "x_");
     else if ((in.info.pen & P_CROSS_Y) && m != Mode::indy)
         o << " " << cross(in, hex(in.o[0] | in.o[1] << 8).c_str(), "y_");
-    if (may_io(in))
+    if (io)
         o << " if (machine.mdma_mask) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
     if (opt_.precise) {
         o << " if (budget <= 0) { pc_ = " << hex(in.next & 0xFFFF) << "; goto out; }";
-        if (may_io(in)) {
+        if (io) {
             /* the dispatcher has only the interrupt lines to look at: a
              * region that runs on into its next instruction leaves when one
              * is up, the others always */
