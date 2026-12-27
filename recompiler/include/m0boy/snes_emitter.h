@@ -31,12 +31,14 @@ struct EmitOptions {
     bool sdd1 = false;           /* an S-DD1 attached: the MMC remaps its ROM banks dynamically */
     bool mapper = false;         /* another cartridge coprocessor overlays the bus */
     bool precise = false;        /* the slice ends after the same instruction as the interpreter's */
+    bool port = false;           /* --snes-port: true-port mode */
     size_t max_instructions = 0; /* 0: every reachable instruction */
     unsigned check_cycles = 48;  /* fast mode: the most cycles between two budget checks */
 };
 
 struct EmitStats {
-    size_t compiled = 0, covered = 0, regions = 0, entries = 0;
+    size_t compiled = 0, covered = 0, regions = 0, entries = 0, waits = 0;
+    std::vector<std::string> wait_rows;
 };
 
 std::string emit_code(const std::vector<uint8_t>& rom, const std::vector<CoverageEntry>& coverage,

@@ -244,6 +244,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_path = argv[++i];
         else if (!strcmp(argv[i], "--firmware") && i + 1 < argc) firmware = argv[++i];
         else if (!strcmp(argv[i], "--interp")) interp = 1;
+        else if (!strcmp(argv[i], "--no-render")) snes_skip_render = 1;
         else if (!strcmp(argv[i], "--ppu")) dump_ppu = 1;
         else if (!strcmp(argv[i], "--vram") && i + 1 < argc) vram_out = argv[++i];
         else if (!strcmp(argv[i], "--wram") && i + 1 < argc) wram_dump = (unsigned)strtoul(argv[++i], 0, 16);

@@ -1122,7 +1122,9 @@ static void put_line(uint8_t *row, const uint16_t *color, unsigned bright) {
     memcpy(row, table[bright][color[255] & 0x7fff], 3);
 }
 
+uint8_t snes_skip_render;
 void snes_render_line(unsigned y, uint8_t *row) {
+    if (snes_skip_render) return;
     const uint8_t *r = machine.ppu_regs;
     const unsigned mode = r[5] & 7, bright = r[0] & 15;
     if (r[0] & 0x80) { /* forced blank */

@@ -18,13 +18,14 @@ struct GenerateOptions {
     std::string compiler;         /* the firmware compiler's path (compile.sh) */
     std::vector<std::filesystem::path> coverage; /* the harness's profile files (--coverage, repeatable) */
     bool precise = false;         /* --meta-precise: the slice ends on the interpreter's instruction */
+    bool port = false;            /* --snes-port: true-port mode */
     bool interpret = false;       /* --nes-interp: no recompiled code, the interpreter only */
     size_t code_budget_bytes = 0; /* the recompiled code's flash budget (0: all of it) */
     unsigned bytes_per_instruction = 0; /* the budget's cost estimate, default 24 */
 };
 
 struct GenerateStats {
-    size_t compiled = 0, covered = 0, regions = 0, entries = 0;
+    size_t compiled = 0, covered = 0, regions = 0, entries = 0, waits = 0;
 };
 
 bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,

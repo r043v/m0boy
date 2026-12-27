@@ -21,6 +21,11 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#if defined(__has_include)
+#if __has_include("snes_config.h")
+#include "snes_config.h"
+#endif
+#endif
 #include "snes.h"
 
 typedef int32_t (*snes_region_fn)(int32_t budget, unsigned entry);
@@ -41,6 +46,12 @@ extern unsigned snes_gen_fetches, snes_gen_accesses;
 uint8_t snes_gen_io_read(uint32_t at);
 void snes_gen_io_write(uint32_t at, uint8_t v);
 
+#ifdef SNES_PORT
+void snes_gen_port_wait_note(void);
+static inline uint8_t snes_gen_port_rd(uint32_t at) { return snes_gen_io_read(at); }
+static inline void snes_gen_port_wr(uint32_t at, uint8_t v) { snes_gen_io_write(at, v); }
+#endif
+
 #ifdef SNES_GEN_IMPL
 /* The generated code's state — the registers as locals, the flags and the
  * emulation bit among them (XCE moves e_, PLP the widths) — and the
@@ -52,6 +63,17 @@ void snes_gen_io_write(uint32_t at, uint8_t v);
     uint16_t s_ = machine.cpu.s, d_ = machine.cpu.d; \
     uint8_t k_ = machine.cpu.k, dbr_ = machine.cpu.dbr, p_ = machine.cpu.p, e_ = machine.cpu.e; \
     uint16_t pc_ = machine.cpu.pc
+#define SNES_RELOAD() do { \
+    a_ = machine.cpu.a; x_ = machine.cpu.x; y_ = machine.cpu.y; \
+    s_ = machine.cpu.s; d_ = machine.cpu.d; k_ = machine.cpu.k; \
+    dbr_ = machine.cpu.dbr; p_ = machine.cpu.p; e_ = machine.cpu.e; \
+    pc_ = machine.cpu.pc; } while (0)
+#define SNES_RESUMED(pc_, ctx_) (machine.cpu.pc == (pc_) && \
+    machine.cpu.k == (uint8_t)((ctx_) & 0xFF) && machine.cpu.dbr == (uint8_t)((ctx_) >> 8 & 0xFF) && \
+    machine.cpu.d == (uint16_t)((ctx_) >> 16 & 0xFFFF) && \
+    (machine.cpu.p & SNES_P_M) == (((ctx_) >> 32 & 1) ? 0 : SNES_P_M) && \
+    (machine.cpu.p & SNES_P_X) == (((ctx_) >> 32 & 2) ? 0 : SNES_P_X) && \
+    machine.cpu.e == (((ctx_) >> 32 & 4) ? 1 : 0))
 #define SNES_SAVE() do { \
     machine.cpu.a = a_; machine.cpu.x = x_; machine.cpu.y = y_; \
     machine.cpu.s = s_; machine.cpu.d = d_; machine.cpu.k = k_; \

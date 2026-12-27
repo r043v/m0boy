@@ -197,6 +197,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
               "#define SNES_SDD1 " + std::to_string(sdd1) + "\n";
         /* the recompiled code's dispatcher (snes_cpu.c) */
         if (!o.interpret) config += "#ifndef SNES_NATIVE\n#define SNES_NATIVE 1\n#endif\n";
+        if (o.port) config += "#ifndef SNES_PORT\n#define SNES_PORT 1\n#endif\n";
         write(src / "snes_config.h", config);
 
         for (const char* name :
@@ -219,6 +220,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             emit.hirom = map == 1;
             emit.exhirom = map == 2;
             emit.precise = o.precise;
+            emit.port = o.port;
             emit.superfx = fx != 0;
             emit.sa1 = sa1 != 0;
             emit.dsp1 = dsp1 != 0;
@@ -232,6 +234,14 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             stats.covered = es.covered;
             stats.regions = es.regions;
             stats.entries = es.entries;
+            stats.waits = es.waits;
+            if (o.port) {
+                std::ostringstream w;
+                w << "# SNES port waits: " << es.waits << " recognised\n";
+                for (const auto& row : es.wait_rows) w << row << "\n";
+                write(o.output / "snes_waits.txt", w.str());
+                write(o.output / "port_waits.txt", w.str());
+            }
         }
 
         /* the harness sits next to src/ in a generated project, not next to

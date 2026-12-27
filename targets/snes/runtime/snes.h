@@ -18,6 +18,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Host measurement: skip scanline rendering (device timing stays). */
+extern unsigned char snes_skip_render;
 
 #include "m0_idle.h"
 #include <stdint.h>
