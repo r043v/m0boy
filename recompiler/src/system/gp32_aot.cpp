@@ -470,17 +470,27 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
             unsigned span = poll_clocks(cpu, run, cpu->r[%u], &sample);
 )", unsigned(load.rn));
             if (!skip.empty()) {
-                // A proven invariant back edge is one scheduler request.
+                // A proven invariant back edge is one scheduler request. Only
+                // whole loops up to the next event are skipped; the remainder
+                // runs normally so events see the exact loop instruction.
                 out += fmt(R"(#ifdef M0_GP32_NATIVE_WAIT
             if (span && run->left >= %u) {
 )", n) + body + fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(branch.cond), local.status().c_str()) +
-                    local.spill(at + 4) + fmt(R"(                run->left -= %u;
-                if (repeat) {
-                    cpu->r[15] = 0x%08xu;
-                    run->wait_span = span;
+                    fmt(R"(                if (repeat && run->cost) {
+                    uint64_t lap = (uint64_t)run->cost * %u;
+                    uint64_t safe = ((uint64_t)*run->budget + 1) / lap;
+                    uint64_t laps = span == UINT32_MAX ? safe : (span + lap - 1) / lap;
+                    if (laps > safe) laps = safe;
+                    if (laps) {
+)", n) +
+                    local.spill(at + 4) + fmt(R"(                        run->left -= %u;
+                        cpu->r[15] = 0x%08xu;
+                        uint64_t advance = laps * lap;
+                        run->wait_span = advance > UINT32_MAX ? UINT32_MAX : (unsigned)advance;
+                        run->pc = 0x%08xu;
+                        return ARM920T_INSTRUCTION;
+                    }
                 }
-                run->pc = 0x%08xu;
-                return ARM920T_INSTRUCTION;
             }
 #else
 )", n - 1, pc, at);
