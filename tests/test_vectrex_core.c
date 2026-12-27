@@ -202,6 +202,18 @@ int main(void) {
     late |= frame[882 - 1 - i];
   }
   assert(early && !late);
+  /* T2 raises IFR5 as it passes zero; IER bit 7 sets or clears; IFR bit 7 is the enabled flags' OR */
+  via_write(v, 14, 0x7f);
+  via_write(v, 13, 0x7f);
+  via_write(v, 8, 10);
+  via_write(v, 9, 0);
+  via_tick(v, 10);
+  assert(!(v->via.ifr & 0x20));
+  via_tick(v, 1);
+  assert((v->via.ifr & 0x20) && !(via_read(v, 13) & 0x80));
+  via_write(v, 14, 0xa0);
+  assert(via_read(v, 13) & 0x80);
+  assert(via_read(v, 14) == 0xa0);
   free(v);
   lockstep();
 }
