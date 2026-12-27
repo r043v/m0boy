@@ -354,6 +354,22 @@ construit doit imprimer le run_hash et les cycles de son `--interp` —
 `python3 tools/snes_sweep.py roms/snes --frames 300`, le bilan va dans
 `logs/snes_sweep.txt`. Un répertoire sans ROM se déclare et sort à zéro.
 
+### Pourquoi le 65C816 reste hors du traducteur 6502 commun
+
+Le 65C816 du SNES n'est pas une troisième plateforme de
+`recompiler/src/cpu/m6502/translator.{h,cpp}` : la largeur de
+l'accumulateur et des index (drapeaux M/X) change la longueur des opérandes
+immédiats et les cycles par contexte, l'adressage est 24 bits (K:PC, DBR,
+page directe) avec un contexte qui porte aussi M/X/E, et ses instructions
+propres (PEA/PEI/PER, les blocs MVN/MVP, WAI/STP, XBA/XCE, les transferts
+16 bits, le MDR et les temps d'accès mémoire/MMIO) n'ont pas d'équivalent
+6502/HuC6280. Ne partager que la charpente des régions obligerait chaque
+opcode à interroger le contexte et les largeurs dans des rappels de
+plateforme, sans rien mettre en commun de la table, du décodage ni des
+cycles : l'émetteur SNES (`recompiler/src/system/snes/emitter.cpp`) reste
+donc autonome, documenté ici, tandis que la famille 6502 (NES 2A03 et PC
+Engine HuC6280) partage le traducteur commun.
+
 ### Coût à l'exécution
 
 Dans les régions, la WRAM (banques `$7E`/`$7F` et le miroir bas) est lue et

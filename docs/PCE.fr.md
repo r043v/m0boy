@@ -374,6 +374,43 @@ pixels rouges du logo) ; la ligne du fetch valait `rcr_count - 1` là où
 le cœur mednafen utilise `RCRCount` après incrément (tous les sprites
 décalés d'une ligne).
 
+### Traducteur commun 6502/HuC6280 et coût mesuré
+
+L'émetteur HuC6280 n'est plus séparé : il est une plateforme du traducteur
+commun de la famille 6502, `recompiler/src/cpu/m6502/translator.{h,cpp}`,
+comme `cpu/z80` ou `cpu/m68k`. Le cœur commun porte la table d'opcodes des
+deux dialectes (6502 NES et HuC6280 avec ses extensions 65C02/6280), la
+sélection depuis la couverture, le plan des régions par contexte, la
+vivacité N/Z/C/V, le découpage en fichiers et les tables de dispatch.
+`PcePlatform` (`recompiler/src/system/pce/emitter.cpp`) ne fournit que ce
+qui est propre à la machine : fenêtres MPR, contexte empaqueté, table
+étendue et comptes de cycles, reconnaissance des boucles d'attente, accès
+mémoire et macros de `pce_gen.h`. L'interpréteur reste l'oracle (`--interp`).
+
+Le mode précis donne les mêmes empreintes que l'interpréteur : le
+`run_hash` du projet d'exercice et celui du programme de calcul ci-dessous
+sont identiques, de même que le hash d'état du banc CPU entre l'interpréteur
+et le code traduit (`tests/test_pce_e2e.py`, `tests/6502_bench.py`).
+
+Mesure (`perf stat -e instructions:u`, x86-64, Release, programme
+synthétique `tests/6502_bench.py pce` : boucle de calcul avec chargements,
+stockages, ALU, RMW et accès indexés, sans boucle d'attente ; banc CPU sans
+rendu vidéo ni trame, 4 768 063 cycles invités, 1 135 978 instructions
+invitées ; le compteur d'instructions invitées vient de la somme des
+compteurs de couverture de l'interpréteur ; empreintes d'état identiques) :
+
+| PC Engine (HuC6280), instructions hôte par instruction invitée | Interpréteur | Natif précis |
+|---|---:|---:|
+| avant (émetteur HuC6280 séparé, `2f6eca35`) | 53,74 | 24,59 |
+| après (traducteur commun + échantillonnage IRQ restreint aux accès bus) | 53,94 | **21,31** |
+
+Le natif gagne 13,4 % par rapport à l'émetteur séparé ; l'écart de
+l'interpréteur (±0,4 %) est du bruit de compilation/LTO. Le gain vient de
+`may_bus()` : en mode précis, la ligne IRQ n'est plus échantillonnée après
+un `PCE_RD`/`PCE_WR` servi par un pointeur de fenêtre WRAM/ROM, car cet
+accès ne touche pas le bus. Ces chiffres sont des observations de l'outil
+sur cet hôte, pas une mesure matérielle.
+
 ## La cible AKA (ESP32-S3)
 
 `--target aka` ajoute la Gamebuino AKA : le frontend console

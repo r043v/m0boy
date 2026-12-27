@@ -89,6 +89,9 @@ lesquelles les firmwares Game Boy s’exécutent.
   des CPU, des consoles d’origine et de leurs capacités de génération.
 - `recompiler/include/m0boy/cpu/encoding.h` : codes de registres, champs
   `x/y/z/p/q`, lecture little-endian et calcul des branches relatives communs.
+- `recompiler/src/cpu/m6502/translator.{h,cpp}`, `include/m0boy/cpu/m6502/translator.h` :
+  traducteur commun de la famille 6502 (NES 6502 et PC Engine HuC6280),
+  paramétré par une `Platform` (carte mémoire, contextes, horloge, extensions).
 - `recompiler/src/cpu/z80/`, `include/m0boy/cpu/z80/` : désassemblage Z80,
   préfixes `CB/ED/DD/FD`, registres indexés, timings et métadonnées de contrôle
   de flux. La bibliothèque `m0boy_cpu_z80` ne dépend pas des cartouches.
@@ -442,6 +445,40 @@ Mesures (SMB, 400 images avec entrées, estimateur m0bench, estimations) :
 0,2 M ; le PPU (1,3 M) domine désormais. Dans gm0 (temps estimé), SMB en
 jeu passe d'environ 14 à 22 images/s, l'APU ayant été rendu en forme close
 (sortie identique, `--wav`).
+
+### Traducteur commun et coût mesuré
+
+L'émetteur 6502 de la NES est devenu une plateforme du traducteur commun
+`recompiler/src/cpu/m6502/translator.{h,cpp}` (partagé avec le HuC6280 de
+la PC Engine, voir `docs/PCE.fr.md`). `NesPlatform` dans
+`recompiler/src/system/nes/emitter.cpp` ne garde que la carte PRG banquée
+(NROM/UxROM), les contextes de banque, les comptes de cycles NES, les
+pénalités de franchissement de page et les corps C de `nes_gen.h` ; la
+table, la sélection, les régions, la vivacité et le dispatch sont communs.
+
+Empreintes : `tests/test_nes_e2e.py` (images et `run_hash` précis, profil
+statique puis couverture, NROM et UNROM) reste vert ; le banc de calcul
+`tests/6502_bench.py nes` donne le même hash d'état entre interpréteur et
+natif et le même `run_hash` dans le harnais complet précis.
+
+Mesure (`perf stat -e instructions:u`, x86-64, Release, programme
+synthétique en boucle de calcul avec chargements, stockages, ALU, RMW et
+accès indexés, sans boucle d'attente ; banc CPU sans vidéo ni trame,
+1 191 233 cycles invités, 352 352 instructions invitées, compteur invité
+issu de la somme de la couverture) :
+
+| NES (6502), instructions hôte par instruction invitée | Interpréteur | Natif précis |
+|---|---:|---:|
+| avant (émetteur NES séparé, `2f6eca35`) | 61,11 | 8,53 |
+| après (traducteur commun) | 61,11 | 8,53 |
+
+Le code généré pour la NES est équivalent (mêmes comptes, mêmes accès,
+même hash) : le passage au traducteur commun ne change pas son coût ; il
+supprime la duplication d'émetteur. Le mode par défaut (rapide) n'est pas
+celui de cette mesure : son contrôle du budget aux étiquettes seulement
+laisse son empreinte différer de l'interpréteur par construction, comme
+avant. Ces chiffres sont des observations de l'outil sur cet hôte, pas une
+mesure matérielle.
 
 ### Rendu NES sur le panneau
 
