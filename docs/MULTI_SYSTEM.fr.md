@@ -197,23 +197,16 @@ build/bin/sg1000_host jeu.sg --frames 300 --coverage output/jeu-sg.cov
 build/bin/m0recomp jeu.sg --target pokitto --coverage output/jeu-sg.cov -o output/jeu-pokitto
 build/bin/m0recomp jeu.gg --target pc \
   --coverage output/jeu-gg.cov \
-  --coverage-map output/jeu-gg.map \
   -o output/jeu-pc
 ```
 
-### Carte deepeel (--coverage-map) et code en RAM (--ram-image)
+### Couverture commune et code en RAM (--ram-image)
 
-`--coverage-map` lit la memory map physique de deepeel (« physical-bank
-offset-start offset-end class », 16 Ko par banque, `output/batch-z80/.../*.map`
-de memscan) : chaque plage `code-natural`, `code-forced` ou `code-static` sème
-la marche de reachabilité instruction par instruction, dans toutes les
-fenêtres où le mapper peut montrer la banque (Sega : 0000/4000/8000 ;
-Codemasters : les trois commutables ; Korean 150 et MSX bancaisé : unités de
-8 Ko ; MSX simple : la fenêtre unique). Le dispatch calculé vers une banque
-commutée que la marche seule ne prouve pas est alors compilé au lieu de rester
-à l'interpréteur. Sur *Cosmic Spacehead* (GG, dispatch calculé banques 8-15),
-la build `--target pc --meta-precise --coverage-map` passe le test
-différentiel (`run_hash` identique à `--interp`, 300 frames).
+`--coverage-map` est retiré : m0recomp ne fait aucune analyse statique. La
+couverture v1 de deepeel nomme déjà les fenêtres CPU par ses jetons `@` et les
+têtes d'instruction par le drapeau 32 (`kStart`), y compris celles de la
+clôture statique ; le générateur ne compile que ces têtes. Toute adresse hors
+de la couverture reste à l'interpréteur.
 
 `--ram-image` (paire avec `gg_host --ram-rom-out`) compile le code que le jeu
 écrit lui-même en C000-DFFF, d'après l'instantané d'une session. **Expérimental

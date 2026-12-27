@@ -4,8 +4,7 @@ m0boy recompiles the games of many old systems (Game Boy, Z80 consoles and
 MSX, NES, PICO-8, Vectrex, PC Engine, Mega Drive, Neo Geo and Pocket,
 WonderSwan, SNES, Saturn, GP32, GBA, M0+ firmwares) into small-handheld
 firmwares and PC programs. deepeel supplies the coverage that says what is
-code; the generator looks for none by itself, except the speculative
-code/data sweep of the SG-1000/GG/SMS generator. Start with `README.md`, then
+code; the generator looks for none by itself on any platform. Start with `README.md`, then
 `docs/GUIDE.fr.md` and the system's note in `docs/`. `--system` is the source
 console, `--target` the destination; which pair may generate comes from the
 capability matrix in `recompiler/src/system.cpp` (`m0recomp --list-systems`).

@@ -238,11 +238,11 @@ C chacune, avec le budget signé de l'interpréteur, et l'interpréteur en
 repli (`huc6280.c` sous `PCE_NATIVE`, `pce_native = 0` ou `--interp`).
 La spécificité PCE est le mapping : une instance d'instruction est une
 adresse **sous un contexte MPR** (les huit registres de page, empaquetés).
-La marche statique part des vecteurs sous le contexte du reset (tous les
-MPR à $00, la page 0 de la cartouche) et suit les paires `LDA #imm` /
-`TAM #mask` vers les contextes que le boot mapped réellement ; un TAM
-qu'elle ne peut pas prouver (A inconnu, une table de bancs) laisse ce
-chemin à l'interpréteur. Le dispatcher n'entre dans une entrée que si les
+Les têtes viennent de la couverture de deepeel (drapeau `kStart`), avec leurs
+jetons `@adresse` et `~MPR` ; m0recomp ne fait aucune marche statique. La
+clôture de deepeel suit les paires `LDA #imm` / `TAM #mask` vers les contextes
+que le boot mappe réellement ; un TAM non prouvé (A inconnu, table de bancs)
+laisse ce chemin à l'interpréteur. Le dispatcher n'entre dans une entrée que si les
 huit octets MPR de la machine sont encore ceux du contexte — une fenêtre
 remappée retombe dans l'interpréteur au lieu d'exécuter les mauvais
 octets. Les lectures ROM dont le contexte fait des constantes sont
@@ -330,16 +330,15 @@ La couverture du harness (`--coverage`) porte les contextes : le tracer
 enregistre, par adresse, les octets MPR sous lesquels elle a tourné
 (quatre au plus) et les atterrissages dynamiques (RTS, RTI, sauts par
 pointeur, interruptions — drapeau `d`) ; la fusion de `m0search.py`
-rassemble le tout par (adresse, contexte). Le générateur sème la marche
-avec ces paires et classe les instances par compte d'exécutions — ce que
-le jeu a prouvé joué sous un contexte que la marche statique ne voyait
-pas se compile au tour suivant. Règle : un projet `--meta-precise`
-imprime le `run_hash` de `--interp`, de la marche statique seule puis
-avec le profil (`tests/test_pce_e2e.py`, cartouche d'exercice : TAM entre
+rassemble le tout par (adresse, contexte). Le générateur ne lit que les têtes de cette couverture et classe les
+instances par compte d'exécutions — ce que le jeu a prouvé joué sous un
+contexte que la couverture statique ne voyait pas se compile au tour suivant.
+Règle : un projet `--meta-precise` imprime le `run_hash` de `--interp`, sans
+profil puis avec le profil (`tests/test_pce_e2e.py`, cartouche d'exercice : TAM entre
 pages, mode T, décimal, déplacements de blocs, BSR, BBR/BBS, TST,
 routine copiée en WRAM, interruption timer avec RTI, opcode non
-documenté).  **Raiden (USA)**, 768 Kio : le projet précis de la marche
-statique seule imprime le hash de l'interpréteur (`14af7372` à l'image
+documenté).  **Raiden (USA)**, 768 Kio : le projet précis sans profil (interpréteur seul)
+imprime le hash de l'interpréteur (`14af7372` à l'image
 300, la même valeur que l'interpréteur seul et que les binaires livrés),
 et le profilé le garde jusqu'à ~1 300 des 9 096 adresses du profil de
 jeu (le mode rapide est en plus ×30 sur 300 images du titre).  Le profil complet (~21 000 instructions jouées, ~71 000 instances sous
