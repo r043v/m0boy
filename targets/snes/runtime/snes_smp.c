@@ -1164,6 +1164,76 @@ static void smp_run_master_legacy(uint32_t master_clocks) {
     smp_run_ticks(s, ticks);
 }
 
+/* Advance the SPC timers and DSP by `n` cycles without executing any
+ * instruction (used when the program sits in a poll loop whose port value
+ * cannot change until the next CPU synchronisation). */
+static void smp_advance_ticks(snes_smp_t *s, uint32_t n) {
+    if (!n) return;
+    s->spc_cycles += n;
+    const uint32_t t64 = (uint32_t)s->tick64k + n;
+    s->tick64k = (uint8_t)(t64 & 15u);
+    if (s->control & 4) {
+        const uint32_t hits = t64 >> 4;
+        for (uint32_t i = 0; i < hits; i++) smp_tick64k();
+    }
+    const uint32_t t8 = (uint32_t)s->tick8k + n;
+    s->tick8k = (uint8_t)(t8 & 127u);
+    if (s->control & 3) {
+        const uint32_t hits = t8 >> 7;
+        for (uint32_t i = 0; i < hits; i++) smp_tick8k();
+    }
+    if (machine.dsp_idle && machine.dsp.regs[0x6C] == 0xE0 && !machine.s9x_idle_skip) {
+        machine.dsp_idle_pending += n;
+    } else {
+        uint32_t left = n;
+        while (left >= 32) { snes_dsp_sample(); left -= 32; }
+        while (left--) snes_dsp_clock();
+    }
+    s->dsp_acc = (uint8_t)((s->dsp_acc + n) & 31u);
+}
+
+static inline uint8_t smp_ipl_byte(uint16_t at) {
+    return snes_smp_ipl_rom[at - 0xFFC0u];
+}
+
+/* A tight CMP dp,#imm / BNE|BEQ-to-self polling loop over a comm port with
+ * an unchanged input value: skip whole iterations in one batch, leaving a
+ * few cycles for the normal path (and its port-yield point).  Returns the
+ * number of SPC cycles consumed. */
+static uint32_t smp_skip_port_poll(snes_smp_t *s, int64_t *debt, int64_t den) {
+    const uint16_t pc = s->pc;
+    if (!smp_in_ipl(s) || machine.s9x_idle_skip || s->pause2 ||
+        pc < 0xFFC0u || pc > 0xFFFAu) return 0;
+    if (s->psw & PSW_P) return 0;
+    const uint8_t op = smp_ipl_byte(pc);
+    if (op != 0x78) return 0;
+    const uint8_t imm = smp_ipl_byte((uint16_t)(pc + 1));
+    const uint8_t port = smp_ipl_byte((uint16_t)(pc + 2));
+    const uint8_t br = smp_ipl_byte((uint16_t)(pc + 3));
+    const uint8_t rel = smp_ipl_byte((uint16_t)(pc + 4));
+    if ((br != 0xD0 && br != 0xF0) || rel != 0xFB) return 0;
+    if (port < 0xF4 || port > 0xF7) return 0;
+    const uint8_t val = machine.smp.ports_in[port & 3];
+    const int taken = br == 0xD0 ? val != imm : val == imm;
+    if (!taken) return 0;
+    const unsigned c1 = smp_instruction_cycles(0x78);
+    const unsigned c2 = smp_instruction_cycles(br) + 2u;
+    const unsigned L = c1 + c2;
+    const int64_t iter = (int64_t)L * den;
+    const int64_t leave = 4 * den; /* above the CMP port-read yield point */
+    if (*debt <= leave + iter) return 0;
+    const int64_t k = (*debt - leave) / iter;
+    if (k <= 0) return 0;
+    *debt -= k * iter;
+    uint8_t psw = s->psw;
+    cmpv(val, imm, &psw);
+    s->psw = psw;
+    const uint64_t done = (uint64_t)k * L;
+    smp_advance_ticks(s, (uint32_t)done);
+    smp_stat_ops += (unsigned)(k * 2);
+    return (uint32_t)done;
+}
+
 /* Exact bsnes v085 SMP clock model for the non-Snes9x profiles: the SMP
  * clock is a debt of master-clock time converted to SPC cycles; port
  * reads/writes synchronize to the CPU mid-instruction, so a port write
@@ -1196,10 +1266,19 @@ static void smp_run_master(uint32_t master_clocks) {
     s->debt += (int64_t)ticks * (int64_t)den + frac_adjust;
     uint64_t done = 0;
     const int64_t den_half = (int64_t)(den / 2u);
+    const int tracing =
+#ifdef SNES_TRACE
+        snes_sinks.smp_timing != NULL ||
+#endif
+        snes_apu_trace_file() != NULL;
     while (!s->halted && !machine.smp_frozen && s->debt > 0) {
         const uint16_t pc = s->pc;
         const uint8_t op = smp_in_ipl(s)
             ? snes_smp_ipl_rom[pc - 0xFFC0] : s->ram[pc];
+        if (!tracing && op == 0x78 && s->debt > 11 * (int64_t)den) {
+            const uint32_t skipped = smp_skip_port_poll(s, &s->debt, (int64_t)den);
+            if (skipped) { done += skipped; smp_stat_ticks += skipped; continue; }
+        }
         const unsigned prev_pause2 = machine.smp.pause2;
         /* A port read/write only yields when the SPC clock reaches the
          * synchronisation point inside this instruction.  Its last bus
