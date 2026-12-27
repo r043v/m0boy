@@ -26,12 +26,15 @@
 #include "m0_partial_cov.h"
 #endif
 #ifdef M0_COV_AVAILABLE
+#include "snes_gen.h" /* snes_gen_covers */
 #define SNES_COV_HEADER "# deepeel snes coverage v1: bank offset flags hits @address ~context\n"
 /* the instruction about to be interpreted, in snes_host's --coverage format;
  * `d`: not reached by falling from the previous one, so it needs an entry */
 static void snes_cov_report(uint32_t at, uint64_t ctx, int entry) {
     const int32_t rom = snes_rom_index(at);
     if (rom < 0) return;
+    /* translated: interpreted only around a bus event */
+    if (snes_gen_covers(at, ctx)) return;
     if (!m0_cov_fresh(((ctx * 0x9E3779B97F4A7C15ull) ^ (uint64_t)at << 1 ^ (unsigned)entry) >> 2)) return;
     m0_cov_add_v1((unsigned long)rom, 1u | 32u | (entry ? 2u : 0u), 1, at, 6, ctx, 10);
 }
@@ -1672,7 +1675,7 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
             }
 #ifdef M0_COV_AVAILABLE
             const uint64_t cov_ctx = snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e);
-            if (report && !snes_gen_covers(at, cov_ctx)) {
+            if (report) {
                 snes_cov_report(at, cov_ctx, !cov_last || at - cov_last - 1u > 3u);
                 cov_last = at;
             }
