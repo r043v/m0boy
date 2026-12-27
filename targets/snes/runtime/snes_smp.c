@@ -1195,26 +1195,35 @@ static void smp_run_master(uint32_t master_clocks) {
         const uint8_t op = smp_in_ipl(s)
             ? snes_smp_ipl_rom[pc - 0xFFC0] : s->ram[pc];
         const unsigned prev_pause2 = machine.smp.pause2;
-        const uint64_t save_spc = s->spc_cycles;
-        const uint8_t save_t64 = s->tick64k, save_t8 = s->tick8k, save_da = s->dsp_acc;
-        const uint8_t save_ph[3] = { s->timer_phase[0], s->timer_phase[1], s->timer_phase[2] };
-        const uint8_t save_out[3] = { s->timer_out[0], s->timer_out[1], s->timer_out[2] };
-        snes_dsp_snapshot();
-        smp_yield_armed = 1;
-        if (setjmp(smp_yield_env)) {
-            smp_yield_armed = 0;
-            s->spc_cycles = save_spc;
-            s->tick64k = save_t64; s->tick8k = save_t8; s->dsp_acc = save_da;
-            for (unsigned ti = 0; ti < 3; ti++) { s->timer_phase[ti] = save_ph[ti]; s->timer_out[ti] = save_out[ti]; }
-            snes_dsp_restore();
-            /* Yielded at a port access: charge the elapsed half-cycles
-             * and retry the instruction on the next resume. */
-            const unsigned now2 = smp_pos2;
-            const unsigned delta2 = now2 - prev_pause2;
-            s->debt -= (int64_t)delta2 * den_half;
-            machine.smp.pause2 = now2;
-            break;
-        }
+        /* A port read/write only yields when the SPC clock reaches the
+         * synchronisation point inside this instruction.  Its last bus
+         * position is at most 2*cycles, so a debt larger than that and a
+         * non-special opcode page cannot yield: skip the DSP snapshot and
+         * setjmp and run it straight. */
+        const int plain = (pc & 0xFFF0u) != 0x00F0u || pc >= 0xFFC0;
+        const int snap = !plain || s->debt <= (int64_t)(smp_instruction_cycles(op) + 2u) * (int64_t)den;
+        if (snap) {
+            const uint64_t save_spc = s->spc_cycles;
+            const uint8_t save_t64 = s->tick64k, save_t8 = s->tick8k, save_da = s->dsp_acc;
+            const uint8_t save_ph[3] = { s->timer_phase[0], s->timer_phase[1], s->timer_phase[2] };
+            const uint8_t save_out[3] = { s->timer_out[0], s->timer_out[1], s->timer_out[2] };
+            snes_dsp_snapshot();
+            smp_yield_armed = 1;
+            if (setjmp(smp_yield_env)) {
+                smp_yield_armed = 0;
+                s->spc_cycles = save_spc;
+                s->tick64k = save_t64; s->tick8k = save_t8; s->dsp_acc = save_da;
+                for (unsigned ti = 0; ti < 3; ti++) { s->timer_phase[ti] = save_ph[ti]; s->timer_out[ti] = save_out[ti]; }
+                snes_dsp_restore();
+                /* Yielded at a port access: charge the elapsed half-cycles
+                 * and retry the instruction on the next resume. */
+                const unsigned now2 = smp_pos2;
+                const unsigned delta2 = now2 - prev_pause2;
+                s->debt -= (int64_t)delta2 * den_half;
+                machine.smp.pause2 = now2;
+                break;
+            }
+        } else smp_yield_armed = 0;
         smp_stat_ops++;
         SNES_SINK(smp_timing, op, (int32_t)(s->debt / (int64_t)den));
         const unsigned cyc = smp_step();
