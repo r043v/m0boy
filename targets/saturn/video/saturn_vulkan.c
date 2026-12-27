@@ -820,6 +820,15 @@ SaturnVulkan *saturn_vulkan_create_window(const char *title)
     return create_video(title);
 }
 
+static int snapshot_asked;
+
+int saturn_vulkan_snapshot_asked(void)
+{
+    const int asked = snapshot_asked;
+    snapshot_asked = 0;
+    return asked;
+}
+
 int saturn_vulkan_window_closed(SaturnVulkan *v)
 {
 #ifdef SATURN_VULKAN_PRESENT
@@ -828,7 +837,9 @@ int saturn_vulkan_window_closed(SaturnVulkan *v)
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) return 1;
             if (event.type == SDL_KEYDOWN && !event.key.repeat) {
-                if (event.key.keysym.sym == SDLK_F10) {
+                if (event.key.keysym.sym == SDLK_F5) {
+                    snapshot_asked = 1;
+                } else if (event.key.keysym.sym == SDLK_F10) {
                     v->present.mode = (v->present.mode + 1) % PC_DISPLAYS;
                     v->present.refresh = 1;
                     fprintf(stderr, "display: %s (F10)\n", pc_display_name((PcDisplay)v->present.mode));

@@ -120,6 +120,25 @@ static void capture_write_ppm(const char *path, const uint8_t *rgb, unsigned w, 
     fclose(o);
 }
 
+static void snapshot(const Saturn *s, const char *directory)
+{
+    const unsigned frame = (unsigned)s->state.frame;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/snap%u", directory, frame);
+    SDL_setenv("DEEPEEL_SATURN_CAPTURE_PREFIX", path, 1);
+    for (capture_n = 0, capture_i = 0; capture_n < 8; capture_n++) capture_list[capture_n] = frame + 1 + capture_n;
+    snprintf(path, sizeof path, "%s/snap%u.state", directory, frame);
+    FILE *o = fopen(path, "wb");
+    SaturnStateDump *dump = malloc(sizeof *dump);
+    if (o && dump) {
+        saturn_state_dump(s, dump);
+        fwrite(dump, 1, sizeof *dump, o);
+    }
+    free(dump);
+    if (o) fclose(o);
+    fprintf(stderr, "snapshot at frame %u (F5)\n", frame);
+}
+
 static void capture_frames(Player *p, uint64_t frame)
 {
     if (capture_i >= capture_n || (uint64_t)capture_list[capture_i] != frame) return;
@@ -339,6 +358,8 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
 #ifdef SATURN_DEVICE_PROFILE
     uint64_t last_wait = 0;
 #endif
+    // SATURN_RECORD=FILE: what the player presses, a --pads record a frame, to play the same game again
+    FILE *record = getenv("SATURN_RECORD") && !timeline_path ? fopen(getenv("SATURN_RECORD"), "wb") : NULL;
     while (!p.closed) {
 #ifdef SATURN_DEVICE_PROFILE
         memset(&s->device_stats, 0, sizeof s->device_stats);
@@ -349,9 +370,9 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
         uint8_t r[8] = {0};
         if (timeline) {
             if (fread(r, 1, sizeof r, timeline) == sizeof r) {
-                s->state.pad[0] = (uint16_t)(r[0] | r[1] << 8);
+                s->state.pad[0] = (uint16_t)((r[0] | r[1] << 8) & 0x7fff);
                 s->state.pad[1] = 0;
-                s->state.pad3d_enabled = 1;
+                s->state.pad3d_enabled = !(r[1] & 0x80);   // bit 15 of a record: the plain pad
                 memcpy(s->state.pad3d_axes, r + 2, 4);
                 ticks_stall(s, r);
             } else {
@@ -362,6 +383,16 @@ int saturn_window_play(Saturn *s, const char *title, int sound)
                 s->state.pad3d_enabled = 0;
             }
         }
+        if (record) {
+            uint8_t out[8] = {(uint8_t)s->state.pad[0], (uint8_t)((s->state.pad[0] >> 8 & 0x7f) | (s->state.pad3d_enabled ? 0 : 0x80))};
+            memcpy(out + 2, s->state.pad3d_axes, 4);
+            fwrite(out, 1, sizeof out, record);
+            fflush(record);
+        }
+#ifdef SATURN_HOST_VULKAN
+        // F5, with SATURN_SNAPSHOT=DIR: the state now, and the pictures of the next frames
+        if (p.video && saturn_vulkan_snapshot_asked() && getenv("SATURN_SNAPSHOT")) snapshot(s, getenv("SATURN_SNAPSHOT"));
+#endif
         const uint64_t step_started = audit || trace ? window_mono_ns() : 0;
         if (saturn_run(s, 4000000u, frame + 1) < 4000000u && s->state.frame == frame) {
             fprintf(stderr, "stopped: %s pc=%08x\n", saturn_stop_name(s->state.sh2[0].cpu.stop), (unsigned)s->state.sh2[0].cpu.pc);

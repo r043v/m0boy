@@ -12,6 +12,8 @@ uint64_t saturn_vulkan_wait_ns(const SaturnVulkan *video);
 SaturnVulkan *saturn_vulkan_create(void);
 SaturnVulkan *saturn_vulkan_create_window(const char *title);
 int saturn_vulkan_window_closed(SaturnVulkan *video);
+/* F5 was pressed since the last call. */
+int saturn_vulkan_snapshot_asked(void);
 void saturn_vulkan_window_title(SaturnVulkan *video, const char *title);
 void saturn_vulkan_close(SaturnVulkan *video);
 
