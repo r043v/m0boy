@@ -131,6 +131,7 @@ int ng_arm_read(NgMachine *m, uint32_t address, uint8_t value);
 void ng_poke(NgMachine *m, uint32_t address, uint8_t value);
 void ng_reset(NgMachine *m);
 /* One main CPU instruction, interrupt or idle period, plus elapsed peripheral cycles. */
+extern int ng_native_off; /* --interp: both CPUs run the reference interpreter */
 int ng_step(NgMachine *m);
 int ng_step_sound(NgMachine *m);
 int ng_frame(NgMachine *m);

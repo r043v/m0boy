@@ -64,6 +64,8 @@ static void emit_event(NgMachine *m, NgEventKind kind, NgDevice device, NgDomain
 /* The observer test is made at the call site: without an observer the arguments are never even computed. */
 #define emit(m, ...) do { if ((m)->observe) emit_event((m), __VA_ARGS__); } while (0)
 
+int ng_native_off;
+
 NgDomain ng_main_rom(const NgMachine *m, uint32_t a, uint32_t *offset)
 {
     if ((a < 0x80 && !(m->state.sys & 2)) || (a >= 0xc00000 && a < 0xd00000)) {
@@ -737,7 +739,7 @@ static void sound_step(NgMachine *m)
 #ifdef NG_NATIVE
         /* One translated instruction: the stop one cycle ahead ends the
          * region at the next instruction's sync. */
-        if (!m->observe && !(c->nmi | c->halted | c->ei_delay) && !(c->irq && c->iff1)) {
+        if (!m->observe && !ng_native_off && !(c->nmi | c->halted | c->ei_delay) && !(c->irq && c->iff1)) {
             const uint64_t before = c->cycles;
             ng_z80_sound_run(c, before + 1u);
             if (c->cycles != before) {
@@ -1242,7 +1244,7 @@ static int sound_chain(NgMachine *m, uint64_t end)
 {
     z80_t *c = &m->sound;
     NgState *s = &m->state;
-    if (c->nmi || c->halted || c->ei_delay || c->fault || m->observe) return 0;
+    if (ng_native_off || c->nmi || c->halted || c->ei_delay || c->fault || m->observe) return 0;
     uint64_t limit = end;
     for (unsigned i = 0; i < 2; ++i)
         if (s->ym_at[i] && s->ym_at[i] < limit) limit = s->ym_at[i];

@@ -692,7 +692,7 @@ int main(int argc, char **argv)
     uint32_t rtc_epoch = NG_DEFAULT_RTC;
     int check_armed = 0;
     unsigned frames = 0, check_frames = 0, live_frames = 0;
-    int interactive = 0, input_trace = 0;
+    int interactive = 0, input_trace = 0, interp = 0;
     if (argc < 2) goto usage;
     const char *bios_path = (argc > 2 && argv[2][0] != '-') ? argv[2] : NULL;
     for (int i = bios_path ? 3 : 2; i < argc; ++i) {
@@ -727,6 +727,7 @@ int main(int argc, char **argv)
         else if (!strncmp(argv[i], "--bios-hle", 10) && (!argv[i][10] || argv[i][10] == '=')) {
             hle_variant = argv[i][10] == '=' ? argv[i] + 11 : "";
         }
+        else if (!strcmp(argv[i], "--interp")) interp = 1;
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) {
             char *end;
             errno = 0;
@@ -820,6 +821,7 @@ int main(int argc, char **argv)
         ng_destroy(lm); ng_roms_free(&rom);
         return ok ? 0 : 1;
     }
+    ng_native_off = interp;
     NgMachine *m = ng_create(&rom);
     if (!m) { ng_roms_free(&rom); return 1; }
     if (freeze_path) {   /* boot the real BIOS, freeze at the game's first instruction */
@@ -912,6 +914,6 @@ usage:
                     "  [--bios-key NAME] [--bios-hle[=VARIANT]] [--bios-freeze FILE] [--bios-check FRAMES]\n"
                     "  BIOS is optional with --bios-hle: the boot state is computed in C\n"
                     "  [--check-profile FILE] [--check-blob] [--check-armed] [--live-run FRAMES]\n"
-                    "  [--rtc ISO|SECONDS|system] [--play [--input-trace]] [--frames N] [--ppm FILE]\n");
+                    "  [--rtc ISO|SECONDS|system] [--play [--input-trace]] [--frames N] [--ppm FILE] [--interp]\n");
     return 2;
 }

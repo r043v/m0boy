@@ -12,6 +12,7 @@
  * $200000 cannot change inside the slice: writing its register ends it. */
 static int run_native(NgMain *n)
 {
+    if (ng_native_off) return 0;
     M68kMachine *m = &n->cpu;
     const uint32_t first = m->instructions;
     const int bank = ng68k_bank(m->user) == 0x100000u;
