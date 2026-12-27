@@ -95,19 +95,6 @@ NgDomain ng_sound_rom(const NgMachine *m, uint16_t a, uint32_t *offset)
     return NG_M;
 }
 
-#ifdef NG_NATIVE
-static NgNativeSound native_sound_at(const NgMachine *m, NgDomain domain, uint16_t pc, uint32_t off)
-{
-    const NgNativeSound entry = ng_native_sound(domain, off);
-    if (!entry.run) return entry;
-    for (unsigned i = 1; i < entry.length; ++i) {
-        uint32_t next;
-        if (ng_sound_rom(m, (uint16_t)(pc + i), &next) != domain || next != off + i)
-            return (NgNativeSound){0};
-    }
-    return entry;
-}
-#endif
 
 static uint8_t rom_byte(NgRom rom, uint32_t off)
 {
@@ -695,6 +682,38 @@ static void sound_out(void *user, uint16_t a, uint8_t v)
     emit(m, NG_WRITE, NG_SOUND, NG_ZPORT, a, port, 1, v);
 }
 
+/* The bus the generated Z80 regions read and write: the fixed low window
+ * (M or SM1), the four banked M windows and the 2 KiB sound RAM. */
+_Thread_local NgSoundBus ng_sound_bus;
+
+void ng_z80_prepare_bus(const z80_t *cpu)
+{
+    NgMachine *m = (NgMachine *)cpu->user;
+    NgState *s = &m->state;
+    const int cart = (s->sys & 0x20) || !m->rom.sm1.size;
+    const NgRom low = cart ? m->rom.m : m->rom.sm1;
+    ng_sound_bus.low = low.bytes;
+    ng_sound_bus.low_size = low.size < 0x8000u ? low.size : 0x8000u;
+    ng_sound_bus.m = m->rom.m.bytes;
+    ng_sound_bus.m_size = m->rom.m.size;
+    ng_sound_bus.m_pow2 = (uint8_t)(m->rom.m.size && !(m->rom.m.size & (m->rom.m.size - 1u)));
+    ng_sound_bus.ram = s->zram;
+    static const uint8_t bits[4] = { 14, 13, 12, 11 };
+    static const uint8_t bank[4] = { 3, 2, 1, 0 };
+    for (unsigned i = 0; i < 4; ++i) ng_sound_bus.bank_base[i] = (uint32_t)s->m_bank[bank[i]] << bits[i];
+}
+
+uint32_t ng_z80_loc(const z80_t *cpu, uint16_t pc)
+{
+    const NgMachine *m = cpu->user;
+    if (pc >= 0xf800u) return 0xffffffffu;
+    uint32_t off = pc;
+    const NgDomain domain = ng_sound_rom(m, pc, &off);
+    if (domain == NG_M) return ((off >> 11) << 16) | pc;
+    if (domain == NG_SM1) return ((0x8000u | (off >> 11)) << 16) | pc;
+    return 0xffffffffu;
+}
+
 static void sound_step(NgMachine *m)
 {
     z80_t *c = &m->sound;
@@ -714,18 +733,23 @@ static void sound_step(NgMachine *m)
     unsigned cycles = z80_service(c);
     if (irq && cycles) emit(m, NG_IRQ, NG_SOUND, NG_ZPORT, c->pc, 0, 0, (uint32_t)irq);
     if (!cycles && !c->fault) {
-        uint16_t pc = c->pc;
-        uint32_t off = pc;
-        NgDomain domain = ng_sound_rom(m, pc, &off);
+        const uint16_t pc = c->pc;
 #ifdef NG_NATIVE
-        const NgNativeSound entry = native_sound_at(m, domain, pc, off);
-        if (entry.run) {
-            emit(m, NG_EXEC, NG_SOUND, domain, pc, off, entry.length, entry.opcode);
-            cycles = entry.run(c);
-            ++m->sound_native;
-        } else
+        /* One translated instruction: the stop one cycle ahead ends the
+         * region at the next instruction's sync. */
+        if (!m->observe && !(c->nmi | c->halted | c->ei_delay) && !(c->irq && c->iff1)) {
+            const uint64_t before = c->cycles;
+            ng_z80_sound_run(c, before + 1u);
+            if (c->cycles != before) {
+                cycles = (unsigned)(c->cycles - before);
+                ++m->sound_native;
+            }
+        }
+        if (!cycles)
 #endif
         {
+            uint32_t off = pc;
+            NgDomain domain = ng_sound_rom(m, pc, &off);
             z80_decoded_t local;
             const z80_decoded_t *dp = &local;
             /* The window below 0x8000 is ROM: without an observer an instruction is decoded once per address. */
@@ -747,8 +771,8 @@ static void sound_step(NgMachine *m)
             emit(m, NG_EXEC, NG_SOUND, domain, pc, off, d.length, d.opcode);
             cycles = z80_execute_decoded(c, &d);
             ++m->sound_interp;
+            z80_finish(c, cycles);
         }
-        z80_finish(c, cycles);
     }
     s->zcycle += cycles;
 }
@@ -1211,28 +1235,23 @@ int ng_step(NgMachine *m)
 }
 
 #ifdef NG_NATIVE
-_Thread_local NgSoundBus ng_sound_bus;
-
-/* The sound CPU from `zcycle` up to `end` or its next timer, in compiled code
- * that chains instructions: same states as sound_step one by one.  Returns 0
- * when sound_step has to run the next instruction (interrupt, port, banked
- * code). */
+/* The sound CPU from `zcycle` up to `end` or its next timer, in compiled
+ * regions: same states as sound_step one by one.  Returns 0 when sound_step
+ * has to run the next instruction (interrupt, port, banked code, RAM). */
 static int sound_chain(NgMachine *m, uint64_t end)
 {
     z80_t *c = &m->sound;
     NgState *s = &m->state;
-    if (c->nmi || c->halted || c->ei_delay || c->pc >= 0x8000) return 0;
+    if (c->nmi || c->halted || c->ei_delay || c->fault || m->observe) return 0;
     uint64_t limit = end;
     for (unsigned i = 0; i < 2; ++i)
         if (s->ym_at[i] && s->ym_at[i] < limit) limit = s->ym_at[i];
     if (s->zcycle * 3 >= limit || ((s->ym_status & 3) && c->iff1)) return 0;
     c->irq = !!(s->ym_status & 3);
-    const int cart = (s->sys & 0x20) || !m->rom.sm1.size;
-    const NgRom rom = cart ? m->rom.m : m->rom.sm1;
-    ng_sound_bus = (NgSoundBus){rom.bytes, rom.size < 0x8000 ? rom.size : 0x8000, s->zram};
     const uint64_t before = c->cycles, stop = before + ((limit + 2) / 3 - s->zcycle);
-    m->sound_native += cart ? ng_z80_chain_m(c, stop) : ng_z80_chain_sm1(c, stop);
+    ng_z80_sound_run(c, stop);
     s->zcycle += c->cycles - before;
+    if (c->cycles != before) ++m->sound_native;
     return c->cycles != before;
 }
 #endif

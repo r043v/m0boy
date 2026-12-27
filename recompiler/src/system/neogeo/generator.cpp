@@ -1,7 +1,7 @@
 #include "m0boy/console_project.h"
 #include "generator.h"
 #include "../../cpu/m68k/emitter.h"
-#include "../../z80_chain_emit.h"
+#include "z80_emitter.h"
 #include "m0boy/deepeel_cov.h"
 #include "m0boy/system.h"
 extern "C" {
@@ -32,98 +32,82 @@ std::optional<CartridgeInfo> inspect(const fs::path& path, std::string& error)
 }
 
 namespace {
-uint8_t read_rom(void *user, uint16_t address)
-{
-    const auto &rom = *static_cast<const NgRom *>(user);
-    return address < rom.size ? rom.bytes[address] : 0xff;
-}
-
-size_t banks(uint32_t size);
-
-size_t emit_sound(std::ostream &out, const std::vector<uint8_t> &coverage,
-                  const NgRoms &rom, size_t base)
-{
-    out << "#include \"neogeo_native.h\"\n"
-           "#define Z80_NATIVE_INLINE __attribute__((always_inline))\n"
-           "#include \"z80_ops.h\"\n";
-    std::map<std::array<unsigned, 8>, unsigned> functions;
-    std::ostringstream entries;
-    size_t count = 0;
-    for (const auto &[domain, region] : {std::pair{NG_M, rom.m}, std::pair{NG_SM1, rom.sm1}}) {
-        const char *name = domain == NG_M ? "NG_M" : "NG_SM1";
-        entries << "    case " << name << ":\n    switch (off) {\n";
-        for (size_t off = 0; off < region.size; ++off) {
-            if (!coverage[base + off]) continue;
-            NgRom view = {region.bytes + off, region.size - uint32_t(off)};
-            z80_t cpu{};
-            cpu.user = &view;
-            cpu.read = read_rom;
-            z80_decoded_t d;
-            if (!z80_decode(&cpu, &d) || d.length > view.size) continue;
-            const std::array<unsigned, 8> fields{d.immediate, d.length, d.opcode, d.index,
-                                                d.group, d.displacement, d.refresh, d.extra_cycles};
-            const auto [it, fresh] = functions.emplace(fields, functions.size());
-            const unsigned id = it->second;
-            if (fresh) {
-                out << "static unsigned z_" << id << "(z80_t *cpu) {\n"
-                       "    const z80_decoded_t d = {";
-                for (unsigned value : fields) out << value << ", ";
-                out << "};\n    return z80_execute(cpu, &d);\n}\n";
-            }
-            entries << "    case " << off << ": return (NgNativeSound){ z_" << id << ", "
-                    << d.length << ", " << unsigned(d.opcode) << " };\n";
-            ++count;
-        }
-        entries << "    default: break;\n    }\n    break;\n";
-        base += banks(region.size);
-    }
-    out << "NgNativeSound ng_native_sound(NgDomain domain, uint32_t off) {\n"
-           "    switch (domain) {\n" << entries.str()
-        << "    default: break;\n    }\n    return (NgNativeSound){0};\n}\n";
-    return count;
-}
-// The fixed window below $8000, once for the cartridge sound ROM and once for
-// the BIOS one: instructions chained up to the next deadline (z80_chain_emit.h).
-bool write_sound_chain(const std::string &path, const std::vector<uint8_t> &coverage,
-                       const NgRoms &rom, size_t base, size_t &count)
-{
-    const std::string preamble =
-        "#include \"neogeo_native.h\"\n"
-        "#define Z80_NATIVE_INLINE __attribute__((always_inline))\n"
-        "#define Z80_NATIVE_READ(c, a) ng_z80_read(c, a)\n"
-        "#define Z80_NATIVE_WRITE(c, a, v) ng_z80_write(c, a, v)\n"
-        "#include \"z80_ops.h\"\n"
-        "#include \"z80_chain.h\"\n";
-    unsigned file = 0;
-    for (const auto &[name, region] : {std::pair{"ng_z80_chain_m", rom.m}, std::pair{"ng_z80_chain_sm1", rom.sm1}}) {
-        const m0boy::z80chain::Rom window{region.bytes, std::min<size_t>(region.size, 0x8000)};
-        for (const std::string &text : m0boy::z80chain::emit(
-                 name, window, [&, at = base](size_t pc) { return coverage[at + pc] != 0; },
-                 preamble, count)) {
-            std::ofstream out(path + "-" + std::to_string(file++) + ".c");
-            out << text;
-            if (!out) return false;
-        }
-        base += banks(region.size);
-    }
-    return true;
-}
-
 /* deepeel indexes the ROM regions one after the other, each on a 16 KiB
  * boundary: P, BIOS, M, SM1, then the graphics and sample ROMs. */
 size_t banks(uint32_t size) { return (size_t(size) + 0x3fff) & ~size_t(0x3fff); }
 
-// Which bytes of the program ROMs start an instruction, from deepeel's .cov.
-std::vector<uint8_t> read_starts(const fs::path &path, const NgRoms &rom, std::string &error)
+// Which bytes of the program ROMs start an instruction, from deepeel's .cov;
+// the sound ROMs' starts are collected with their physical offsets for the
+// Z80 platform (m0boy/cpu/z80/translate.h).
+std::vector<uint8_t> read_starts(const fs::path &path, const NgRoms &rom,
+                                 std::vector<SoundCovLine> &m_lines,
+                                 std::vector<SoundCovLine> &sm1_lines,
+                                 std::string &error)
 {
     std::ifstream in(path);
     std::vector<uint8_t> starts(banks(rom.p.size) + banks(rom.bios.size) + banks(rom.m.size) + banks(rom.sm1.size));
+    const size_t mbase = banks(rom.p.size) + banks(rom.bios.size);
+    const size_t sm1base = mbase + banks(rom.m.size);
     size_t found = 0;
+    auto sound_line = [&](bool sm1, size_t at, const std::vector<uint32_t>& cpu, uint64_t hits) {
+        const size_t base = sm1 ? sm1base : mbase;
+        const size_t limit = sm1 ? banks(rom.sm1.size) : banks(rom.m.size);
+        if (at < base || at >= base + limit) return;
+        SoundCovLine l;
+        l.off = static_cast<uint32_t>(at - base);
+        l.cpu = cpu;
+        l.hits = hits;
+        (sm1 ? sm1_lines : m_lines).push_back(std::move(l));
+    };
     deepeel::each_cov_line(in, [&](const deepeel::CovLine &line) {
         /* a static mark has no start bit: each of its bytes is offered */
         const bool static_only = line.code() && !(line.flags & deepeel::kExecuted);
-        if (((line.flags & deepeel::kStart) || static_only) && line.at() < starts.size()) starts[line.at()] = 1, ++found;
+        const bool start = (line.flags & deepeel::kStart) || static_only;
+        if (start && line.at() < starts.size()) starts[line.at()] = 1, ++found;
+        if (start) {
+            sound_line(false, line.at(), line.cpu, line.hits);
+            sound_line(true, line.at(), line.cpu, line.hits);
+        }
     });
+    /* "z80 ADDR BYTES" records (the same dialect as the Mega Drive profile):
+     * match the bytes in the sound ROMs to recover their physical offset */
+    in.clear();
+    in.seekg(0);
+    auto matches = [](NgRom r, size_t off, const std::vector<uint8_t>& bytes) {
+        if (off >= r.size || bytes.empty()) return false;
+        for (size_t k = 0; k < bytes.size(); ++k) {
+            const size_t at = off + k;
+            const uint8_t want = at < r.size ? r.bytes[at] : 0xff;
+            if (want != bytes[k]) return false;
+        }
+        return true;
+    };
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("z80 ", 0) != 0) continue;
+        std::istringstream fields(line.substr(4));
+        std::string address, hex, token;
+        if (!(fields >> address >> hex)) continue;
+        while (fields >> token) hex += token;
+        if (hex.empty() || (hex.size() & 1u)) continue;
+        unsigned long pc = 0;
+        try { pc = std::stoul(address, nullptr, 16); } catch (...) { continue; }
+        if (pc > 0xffffu) continue;
+        std::vector<uint8_t> bytes;
+        bool bad = false;
+        for (size_t k = 0; k + 1 < hex.size(); k += 2) {
+            try { bytes.push_back(static_cast<uint8_t>(std::stoul(hex.substr(k, 2), nullptr, 16))); }
+            catch (...) { bad = true; break; }
+        }
+        if (bad || bytes.empty() || bytes.size() > 16) continue;
+        if (pc < 0x8000u) {
+            if (matches(rom.m, pc, bytes)) { m_lines.push_back({static_cast<uint32_t>(pc), {static_cast<uint32_t>(pc)}, 1}); ++found; }
+            if (matches(rom.sm1, pc, bytes)) { sm1_lines.push_back({static_cast<uint32_t>(pc), {static_cast<uint32_t>(pc)}, 1}); ++found; }
+        } else if (pc < 0xf800u && matches(rom.m, pc, bytes)) {
+            m_lines.push_back({static_cast<uint32_t>(pc), {static_cast<uint32_t>(pc)}, 1});
+            ++found;
+        }
+    }
     if (!found) {
         error = "no instruction start in " + path.string();
         starts.clear();
@@ -140,7 +124,8 @@ bool write_file(const fs::path &path, const std::string &text)
 }
 
 // The C of both CPUs into `dir`, with the sources.cmake the runtime includes.
-bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint8_t> &coverage, std::string &error)
+bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint8_t> &coverage,
+                  const std::vector<SoundCovLine> &m_lines, const std::vector<SoundCovLine> &sm1_lines, std::string &error)
 {
     // P-ROM: the first MiB at 0, the first bank at $200000 (the runtime only runs
     // it while that bank is mapped; the other banks stay interpreted).  Below $80
@@ -168,20 +153,17 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
         names.push_back("main.c-" + std::to_string(i) + ".c");
         ok &= write_file(dir / names.back(), chunks[i]);
     }
-    const size_t base = banks(rom.p.size) + banks(rom.bios.size);
-    std::ostringstream sound_code;
-    const size_t sound = emit_sound(sound_code, coverage, rom, base);
-    ok &= write_file(dir / "sound.c", sound_code.str());
-    size_t chained = 0;
-    ok &= write_sound_chain((dir / "sound.c").string(), coverage, rom, base, chained);
-    for (unsigned i = 0; fs::exists(dir / ("sound.c-" + std::to_string(i) + ".c")); ++i)
-        names.push_back("sound.c-" + std::to_string(i) + ".c");
+    Z80EmitStats z80_stats;
+    const std::string sound_code = emit_z80(
+        {rom.m.bytes, rom.m.size}, {rom.sm1.bytes, rom.sm1.size}, m_lines, sm1_lines, z80_stats);
+    ok &= write_file(dir / "sound.c", sound_code);
     std::string list = "set(NEOGEO_NATIVE_SOURCES\n";
     for (const auto &name : names) list += "    \"${CMAKE_CURRENT_LIST_DIR}/" + name + "\"\n";
     ok &= write_file(dir / "sources.cmake", list + ")\n");
     if (!ok) error = "cannot write " + dir.string();
     else std::cout << "68000=" << stats.compiled << '/' << starts.size() << " instructions/starts, " << stats.regions
-                   << " regions; Z80=" << sound << " starts, " << chained << " chained\n";
+                   << " regions; Z80=" << z80_stats.compiled << " instructions, " << z80_stats.regions
+                   << " regions\n";
     return ok;
 }
 } // namespace
@@ -195,7 +177,8 @@ bool generate(const fs::path &targets, const fs::path &cart, const fs::path &cov
         error = reason;
         return false;
     }
-    const std::vector<uint8_t> map = read_starts(coverage, rom, error);
+    std::vector<SoundCovLine> m_lines, sm1_lines;
+    const std::vector<uint8_t> map = read_starts(coverage, rom, m_lines, sm1_lines, error);
     bool ok = !map.empty();
     if (ok) {
         fs::remove_all(output / "native");
@@ -208,7 +191,7 @@ bool generate(const fs::path &targets, const fs::path &cart, const fs::path &cov
         }
         fs::copy_file(targets / "neogeo/pc/CMakeLists.txt", output / "CMakeLists.txt",
                       fs::copy_options::overwrite_existing);
-        ok = write_native(output / "native", rom, map, error);
+        ok = write_native(output / "native", rom, map, m_lines, sm1_lines, error);
         if (ok) {
             project::PcProgram host; host.exe = "neogeo_host"; host.includes = {"neogeo/runtime", "m68k/runtime", "megadrive/runtime", "sg1000/runtime", "common/runtime", "consoles/pc"};
             host.sources = {"neogeo/host/neogeo_host.c", "neogeo/runtime/neogeo.c", "neogeo/runtime/neogeo_audio.c", "neogeo/runtime/neogeo_bios_hle.c",
