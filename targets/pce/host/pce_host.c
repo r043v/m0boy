@@ -88,15 +88,15 @@ void pce_trace_wram_write(uint16_t at, uint8_t v) { (void)at; (void)v; }
  * in m0_explore_host.h), from the start or from snapshots that reached
  * code never seen.  The machine is one flat struct around stable pointers
  * (the bus's windows land in its own wram and the ROM's bytes), so a
- * snapshot is the struct itself. */
+ * snapshot is the struct and the frame loop's clocks. */
 static m0xh_t xh;
 static void snapshot_save(void *ctx, void *state) {
     (void)ctx;
-    memcpy(state, &machine, sizeof machine);
+    pce_snapshot_save(state);
 }
 static void snapshot_load(void *ctx, const void *state) {
     (void)ctx;
-    memcpy(&machine, state, sizeof machine);
+    pce_snapshot_load(state);
 }
 static unsigned explore_keys(unsigned k) {
     unsigned keys = 0;
@@ -115,7 +115,7 @@ static void explore_play(unsigned count) {
     for (unsigned f = 0; !xh.stop && (xh.on || f < count); f++) host_frame(f);
 }
 static void explore(void) {
-    const m0x_machine_t m = {0, sizeof(pce_t), snapshot_save, snapshot_load, 0};
+    const m0x_machine_t m = {0, pce_snapshot_size(), snapshot_save, snapshot_load, 0};
     if (!m0xh_run(&xh, &m, explore_locations, explore_play, 0)) return;
     machine.frames = xh.x.frames; /* the snapshots rewound it */
 }

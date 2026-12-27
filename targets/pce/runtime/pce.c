@@ -411,6 +411,26 @@ void pce_audio_render(uint8_t *buffer, unsigned n) {
     psg_render(&machine.psg, buffer, n, 11025u);
 }
 
+size_t pce_snapshot_size(void) {
+    return sizeof machine + sizeof master_carry + sizeof cpu_target + sizeof cpu_target_init;
+}
+
+void pce_snapshot_save(void *state) {
+    uint8_t *out = state;
+    memcpy(out, &machine, sizeof machine), out += sizeof machine;
+    memcpy(out, &master_carry, sizeof master_carry), out += sizeof master_carry;
+    memcpy(out, &cpu_target, sizeof cpu_target), out += sizeof cpu_target;
+    memcpy(out, &cpu_target_init, sizeof cpu_target_init);
+}
+
+void pce_snapshot_load(const void *state) {
+    const uint8_t *in = state;
+    memcpy(&machine, in, sizeof machine), in += sizeof machine;
+    memcpy(&master_carry, in, sizeof master_carry), in += sizeof master_carry;
+    memcpy(&cpu_target, in, sizeof cpu_target), in += sizeof cpu_target;
+    memcpy(&cpu_target_init, in, sizeof cpu_target_init);
+}
+
 #include "m0_state_io.h"
 
 void pce_state_io(M0StateIo io, void *ctx, int load) {

@@ -13,6 +13,7 @@
 extern "C" {
 #endif
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "huc6280.h"
@@ -86,6 +87,11 @@ extern void (*pce_video_capture_hook)(const pce_t *p, unsigned row);
 void pce_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
 void pce_init(const uint8_t *rom, uint32_t rom_bytes);
 void pce_reset(void);
+/* an in-process snapshot: the machine and the frame loop's clocks (host
+ * pointers included, so it does not outlive the run) */
+size_t pce_snapshot_size(void);
+void pce_snapshot_save(void *state);
+void pce_snapshot_load(const void *state);
 /* one frame (262 lines): emulation, then the row callback has drawn the
  * frame's lines (256 or 352 pixels wide).  Call once per frame. */
 void pce_frame(void);

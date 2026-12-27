@@ -232,12 +232,32 @@ static void test_384k_map(void) {
     }
 }
 
+/* a snapshot holds the frame loop's clocks: replaying from it gives the
+ * same cycle count, as a rewinding explorer needs */
+static void test_snapshot(void) {
+    memset(rom, 0, 0x2000);
+    rom[0] = 0x80; rom[1] = 0xFE; /* bra * */
+    rom[0x1FFE] = 0x00; rom[0x1FFF] = 0xE0;
+    pce_init(rom, 0x2000);
+    void *snapshot = malloc(pce_snapshot_size());
+    pce_frame();
+    pce_snapshot_save(snapshot);
+    const uint32_t before = machine.cpu.cycles;
+    pce_frame();
+    const uint32_t frame = machine.cpu.cycles - before;
+    for (unsigned i = 0; i < 9; i++) pce_frame();
+    pce_snapshot_load(snapshot);
+    pce_frame();
+    assert(machine.cpu.cycles - before == frame);
+    free(snapshot);
+}
+
 int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(void); } tests[] = {
         { "adc", test_adc_decimal }, { "jmp", test_jmp_indirect }, { "timer", test_timer_period },
         { "irq", test_irq_registers }, { "vce", test_vce_read }, { "rcr", test_raster_compare },
         { "byr", test_background_y }, { "noise", test_noise_frequency }, { "wave", test_waveform_write },
-        { "map", test_384k_map },
+        { "map", test_384k_map }, { "snapshot", test_snapshot },
     };
     for (unsigned i = 0; i < sizeof tests / sizeof *tests; i++) {
         if (argc > 1 && strcmp(argv[1], tests[i].name)) continue;
