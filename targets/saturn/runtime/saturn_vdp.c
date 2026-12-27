@@ -892,6 +892,7 @@ static int v1_command(V1 *v, const unsigned addr)
 }
 
 #include "saturn_vdp1_thread.h"
+#include "saturn_vdp1_order.h"
 #include "saturn_texdump.h"
 
 static void v1_load(const Saturn *s, V1 *v)
@@ -953,6 +954,7 @@ void saturn_vdp1_start(Saturn *s)
     }
     v1_probe_frame = st->frame; v1_probe_fb = st->vdp1_draw_fb;
     vdp_proc(s, SATURN_PROC_VDP1, SATURN_PROC_START, 0, 0, st->frame, 0, 0, 0, 0.0, 0.0);
+    saturn_vdp1_order(s);   // optional (SATURN_ORDER_HOLD): before the list is read or sent
     st->vdp1_drawing = 1;
     st->vdp1_gpu = 0;
     st->vdp1_cur = 0;

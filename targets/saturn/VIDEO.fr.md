@@ -547,3 +547,15 @@ tuiles de 16 ou 32 points (plus lentes).
 dessine plus ses modèles. NiGHTS : limites lues en `GBR+0x310` et `+0x314`, 19 lectures retouchées. À 100, le film complet
 est identique ; à 200, le jeu traite plus d'objets (+4,4 % de formes sur 8 000 trames) et son déroulement s'écarte du film
 dès la trame 442. Le moteur fournit `port_far()` ; les adresses sont à trouver jeu par jeu.
+
+## Ordre mémorisé des faces (`SATURN_ORDER_HOLD=1`)
+
+Le VDP1 n'a pas de tampon de profondeur : deux faces de profondeur voisine peuvent échanger leur ordre d'une image à
+l'autre, ce qui clignote (vu aussi dans Saturnus et Ymir : chaussure arrière, mèches et bouche sur l'écran « Dreams »
+de NiGHTS). L'option, désactivée par défaut, apparie les faces à celles de l'image précédente et garde, pour chaque
+paire qui se chevauche, l'ordre majoritaire des dernières images ; un vrai changement passe après trois images
+(`runtime/saturn_vdp1_order.h`). Elle réécrit la liste en VRAM : jamais dans une comparaison avec une référence.
+
+Mesuré sur 16 images de « Dreams » : les pixels en aller-retour baissent d'environ un quart, en logiciel (0,044 → 0,033 %
+de l'écran) comme en Vulkan (0,048 → 0,036 %), et la face saumon de la chaussure arrière disparaît. Le reste n'est pas
+résolu ; l'option n'a pas été essayée en niveau, et elle n'a pas de test propre.
