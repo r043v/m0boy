@@ -1676,7 +1676,14 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
             if (!self) {
                 const int entry = snes_gen_lookup(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e));
                 if (entry >= 0) {
-                    const int32_t window = snes_native_window(cpu, budget, snes_gen_margin(entry));
+                    int32_t window = snes_native_window(cpu, budget, snes_gen_margin(entry));
+                    if (window <= 0 && snes_gen_precise) {
+                        /* Too narrow for the worst instruction in the region,
+                         * but this instruction alone may still fit before the
+                         * event: a one-cycle budget runs exactly it. */
+                        if (snes_native_window(cpu, budget, snes_gen_entry_margin(entry)) > 0)
+                            window = 1;
+                    }
                     if (window > 0) {
                         /* SNES_NOW counts from `until`: the window's end */
                         cpu->until = until - (uint32_t)(budget - window);

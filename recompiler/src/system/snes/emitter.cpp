@@ -1488,7 +1488,8 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
       << "#pragma GCC optimize(\"Os\") /* a fifth smaller than -O2 on Thumb-1 */\n"
       << "#endif\n\n"
       << "/* the next entry a region left for the dispatcher (checked against pc and context) */\n"
-      << "static int snes_gen_next = -1;\n";
+      << "static int snes_gen_next = -1;\n"
+      << "const int snes_gen_precise = " << (opt_.precise ? 1 : 0) << ";\n";
     /* noinline: one function per region, called by the dispatcher only */
     for (size_t r = 0; r < regions_.size(); r++)
         o << "static int32_t r_" << r << "(int32_t budget, unsigned entry) __attribute__((noinline));\n";
@@ -1526,6 +1527,10 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
         o << (r % 12 ? " " : "\n    ") << margin << "u,";
     }
     if (regions_.empty()) o << "0";
+    o << "\n};\nstatic const uint32_t entry_margin[" << count << "] = {";
+    for (size_t i = 0; i < entries.size(); i++)
+        o << (i % 12 ? " " : "\n    ") << max_cost(*entries[i]) << "u,";
+    if (entries.empty()) o << "0";
     /* open addressing over (K:PC, context), twice as many slots as
      * entries: one multiply and usually one probe */
     unsigned bits = 4;
@@ -1559,7 +1564,9 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
       << "int32_t snes_gen_enter(int entry, int32_t budget) {\n"
       << "    return region_fn[entry_region[entry]](budget, entry_local[entry]);\n}\n\n"
       << "unsigned snes_gen_margin(int entry) {\n"
-      << "    return region_margin[entry_region[entry]];\n}\n";
+      << "    return region_margin[entry_region[entry]];\n}\n"
+      << "unsigned snes_gen_entry_margin(int entry) {\n"
+      << "    return entry_margin[entry];\n}\n";
     /* every translated instruction, entry or not: what the interpreter runs
      * of them around a bus event is not a miss.  Only the reporting reads it. */
     std::vector<std::pair<uint32_t, uint64_t>> covered;

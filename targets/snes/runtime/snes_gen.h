@@ -39,6 +39,10 @@ int32_t snes_gen_enter(int entry, int32_t budget);
 /* master clocks the dispatcher keeps clear of the next event before entering
  * the entry's region (the worst instruction in that region, generated) */
 unsigned snes_gen_margin(int entry);
+/* the same upper bound for just the instruction at `entry` */
+unsigned snes_gen_entry_margin(int entry);
+/* 1 when the generated code checks the budget after every instruction */
+extern const int snes_gen_precise;
 /* 0: everything through the interpreter (the reference) */
 extern int snes_native;
 /* The instruction in progress: its fetches and the bus accesses it made.
