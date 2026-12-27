@@ -183,11 +183,40 @@ static void special_functions(void)
     expect("calculation by colour MSB, set", 10, 10, 0xba3e00);
 }
 
+/* ST-058 7.1 and 11.3: the line colour screen is inserted as second image under the screens LNCLEN names. */
+static void line_colour_screen(void)
+{
+    /* one colour per line, table at VRAM 0x50000: line 10 takes colour 4 (grey), line 11 colour 3 (white) */
+    scene(); reg(0xec, 0x0001); reg(0x108, 15); reg(0xa8, 0x8002); reg(0xaa, 0x8000); color(3, 31, 31, 31);
+    w16(m.state.vdp2, 0x50000 + 20, 4); w16(m.state.vdp2, 0x50000 + 22, 3);
+    reg(0xe8, 0x0001); draw();
+    expect("line colour under NBG0", 10, 10, 0xbc4040);
+    expect("next line", 10, 11, 0xf87c7c);
+    reg(0xa8, 0x0002); reg(0xaa, 0x800a); draw();              /* single colour: the first entry, here 4 */
+    expect("single line colour", 10, 11, 0xbc4040);
+    reg(0xe8, 0x0002); draw();
+    expect("not named: the second screen", 10, 11, 0x7c7c00);
+    /* ratio of the second image: LCCCRT */
+    reg(0xe8, 0x0001); reg(0xec, 0x0201); reg(0x10e, 7); draw();
+    expect("line colour ratio", 10, 10, 0xda2020);
+    /* extended: without LCCCEN the line colour alone, with it half line colour, a quarter each of screens 2 and 3 */
+    reg(0x10e, 0); reg(0xec, 0x0401); reg(0x108, 15); draw();
+    expect("extended, line colour not mixed", 10, 10, 0xbc4040);
+    reg(0xec, 0x0423); draw();
+    expect("extended, four screens", 10, 10, 0x9c3f3f);
+    /* sprites: LNCLEN bit 5 */
+    reg(0xf0, 3); reg(0xec, 0x0040); reg(0xe0, 0x0700); reg(0x100, 15); reg(0xe8, 0x0020); color(3, 0, 0, 31);
+    w16(m.state.vdp2, 0x50000, 0); reg(0xa8, 0x0002); reg(0xaa, 0x8000); w16(m.state.vdp2, 0x50000, 4);
+    sprite(10, 10, 3); draw();
+    expect("line colour under a sprite", 10, 10, 0x4040bc);
+}
+
 int main(void)
 {
     color_calculation();
     shadows();
     special_functions();
+    line_colour_screen();
     printf("%u failures\n", failures);
     return failures != 0;
 }

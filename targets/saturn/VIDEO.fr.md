@@ -380,6 +380,7 @@ logiciel a deux compositeurs compilés à part : le simple, et le général, pri
   sprite cachée et un sprite de priorité 0 assombrissaient les fonds, comme une ombre coupée par la fenêtre.
 - **Priorité et calcul spéciaux** (11.2 et 12.3) : par écran, par caractère, par point (codes spéciaux A et B) et, pour le
   calcul, par le bit de poids fort de la couleur.
+- **Écran de ligne** (7.1 et 11.3) : couleur unique ou par ligne, `LNCLEN`, son taux (`LCCCRT`) et le calcul étendu.
 - **Absent du tracé logiciel** : la gradation (`BOKEN`).
 
 ## Image large : `SATURN_WIDE` (23 décembre 2026)

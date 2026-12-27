@@ -1519,7 +1519,7 @@ typedef struct {
     unsigned y;
     WindowSpan win0, win1;
     unsigned x[4], base_y[4], step[4];
-    uint32_t back;
+    uint32_t back, line_colour;                   // the back screen and the line colour screen of this line
     unsigned cell_y[4][SATURN_VDP_MAX_W / 8 + 2];
 } Line;
 
@@ -1539,14 +1539,18 @@ static uint32_t average(uint32_t a, uint32_t b)
 }
 
 // The top image of the dot with what colour calculation makes of it (12.1).
-static uint32_t calculate(const Frame *f, const Screen stack[3], unsigned sprite_ratio)
+static uint32_t calculate(const Frame *f, const Screen stack[3], uint32_t line_colour, unsigned sprite_ratio)
 {
     const unsigned ccctl = f->ccctl, top = stack[0].source & SRC_LAYERS, second = stack[1].source & SRC_LAYERS;
     uint32_t under = stack[1].color;
+    // 11.3: the line colour screen goes in as second image when LNCLEN names the top one (its bit 5 is the sprites).
+    const int line = (reg(f->s, 0xe8) & (top == SRC_SPRITE ? 0x20u : top & 0x1f)) != 0;
     if (f->extended) {   // the second image is itself mixed with the third
         const int mixed = second == SRC_SPRITE ? (stack[1].source & SRC_CALC) != 0 : (ccctl & second & 0x1f) != 0;
         if (mixed) under = average(under, stack[2].color);
-    }
+        if (line) under = ccctl & 0x20 ? average(under, line_colour) : line_colour;
+    } else if (line)
+        under = line_colour;
     uint32_t color = 0xff000000u;
     if (ccctl & 0x100) {   // add as is
         for (unsigned shift = 0; shift < 24; shift += 8)
@@ -1554,7 +1558,8 @@ static uint32_t calculate(const Frame *f, const Screen stack[3], unsigned sprite
         return color;
     }
     const unsigned side = ccctl & 0x200 ? second : top;
-    const int ratio = (int)(side == SRC_SPRITE ? sprite_ratio : screen_ratio(f->s, side));
+    const int ratio = (int)((ccctl & 0x200) && line ? 31u - (reg(f->s, 0x10e) & 31u)
+                            : side == SRC_SPRITE ? sprite_ratio : screen_ratio(f->s, side));
     for (unsigned shift = 0; shift < 24; shift += 8) {
         const int a = (int)((stack[0].color >> shift) & 255), b = (int)((under >> shift) & 255);
         color |= (uint32_t)(b + (((a - b) * ratio) >> 5)) << shift;
@@ -1688,7 +1693,7 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
         if (f->layer_dbg) { for (unsigned b = 0; b < 7; ++b) if (source == (1u << b)) f->src_count[b]++; }
         uint32_t col = stack[0].color;
         if (general && (stack[0].source & SRC_CALC) && !window_cut(f->calc_window, inside))
-            col = calculate(f, stack, sprite_ratio);
+            col = calculate(f, stack, l->line_colour, sprite_ratio);
         if (f->offset_enable & source)
             col = apply_color_offset(col, f->offsets[(f->offset_select & source) != 0]);
         if ((shade & source) && shade_priority && shade_priority >= stack[0].priority)
@@ -1812,6 +1817,10 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                     line.cell_y[n][c] = (line.base_y[n] + vcs_offset(s, &bg[n], c)) >> 8;
         }
         line.back = rgb555(v2w(s, (back & 0x8000) ? back_addr + y * 2 : back_addr));
+        if (general) {   // a colour RAM address, one for the picture or one a line (7.1)
+            const unsigned table = reg(s, 0xa8), at = (((table & 7) << 16) | reg(s, 0xaa)) * 2;
+            line.line_colour = cram_color(s, v2w(s, table & 0x8000 ? at + y * 2 : at) & 0x7ff);
+        }
         line.y = y;
         if (general) compose_line(&frame, &line, argb + y * width, 1);
         else         compose_line(&frame, &line, argb + y * width, 0);
