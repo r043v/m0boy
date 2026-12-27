@@ -48,33 +48,69 @@ PC Engine, le construit avec et sans en-têtes Vulkan et compare l'image
 Résultat sur lavapipe (llvmpipe) : identique au pixel près ; aucun GPU
 matériel ni écran réel n'a été essayé.
 
-## Coût CPU
+## Coût CPU et décision
 
-Mesure du 27/12/2026, `perf stat -e instructions:u`, `pce_video_bench`
-(clang, Release), 600 trames. La scène générée est un fond plein et 32
-sprites, avec tuiles et sprites animés, défilement et écritures en cours de
-trame. Le coût de la même scène avec des lignes jetées (`none`) est
-soustrait.
+Mesure du 27/12/2026, clang 23, Release `-march=x86-64-v3`, machine x86-64
+partagée, Vulkan sur lavapipe, 600 trames. La scène de `pce_video_bench` est
+un fond plein et 32 sprites, avec tuiles et sprites animés, défilement et
+écritures en cours de trame. Les instructions sont comptées par
+`perf stat -e instructions:u`, la même scène avec des lignes jetées (`none`)
+soustraite ; le temps est celui du fil d'émulation (médiane de cinq passes,
+scène comprise).
 
-| Instructions CPU par trame | Valeur |
-| --- | ---: |
-| Rendu logiciel (VDC et conversion VCE) | 1 162 500 |
-| Capture (registres, blocs VRAM/SAT, palette) | 193 000 |
-| Rapport | 6,0 |
+| Par trame | Instructions CPU | Temps du fil d'émulation |
+| --- | ---: | ---: |
+| Scène seule (`none`) | — | 0,012 ms |
+| Rendu logiciel (VDC et conversion VCE) | 1 163 000 | 0,096 ms |
+| Capture seule | 80 000 | 0,019 ms |
+| Capture, envoi et commandes Vulkan | — | 0,044 ms |
 
-Mémoire vidéo transmise : environ 878 octets par trame (VRAM entière la
-première trame, puis uniquement les blocs modifiés, la SAT et la palette
-modifiées).
+Tout le processus sur lavapipe : 91,6 G instructions et 22 s de CPU pour 600
+trames (37 ms par trame) : un périphérique logiciel ne tient pas 60 images par
+seconde. Mémoire vidéo transmise : environ 878 octets par trame.
 
-Ce que ces chiffres ne comptent pas : le pilote Vulkan, la composition
-elle-même (sur lavapipe elle s'exécute sur le CPU), la présentation et le
-marquage des écritures.
+**Décision** : le logiciel reste le défaut. Le compositeur épargne environ
+0,05 ms par trame au fil d'émulation, soit 0,3 % du budget de 16,7 ms, et ne
+rend possible aucun agrandissement. Il reste disponible et testé. Aucun GPU
+matériel n'a été mesuré.
 
-Reproduire :
+Identité à l'échelle 1 : la fenêtre logicielle montre les lignes RGB565 du VDC
+(`pc_widen`, `c << 3` par composante, épinglé par `test_pc_frontend`), la même
+expansion que le shader (`pce_vulkan`). Avant, la fenêtre SDL étalait chaque
+composante sur 0-255 (`c * 255 / 31`) : son blanc (255) différait de celui de
+Vulkan et des captures PPM (248).
+
+Reproduire (le mode `vulkan` demande `-DBUILD_TESTS=ON`) :
 
 ```
 ninja -C build pce_video_bench
-perf stat -e instructions:u build/bin/pce_video_bench none 600
-perf stat -e instructions:u build/bin/pce_video_bench soft 600
-perf stat -e instructions:u build/bin/pce_video_bench capture 600
+for m in none soft capture vulkan; do perf stat -e instructions:u,task-clock build/bin/pce_video_bench $m 600; done
 ```
+
+## Cœur et fenêtre
+
+HuCard synthétique de `test_pce_port.py`, hôte généré, 6 000 trames. Elle
+passe l'essentiel de son temps à lire l'état du VDC en attendant le VBlank
+(`pce_bus_read` et `vdc_read` font 54 % du recompilé) : ce n'est pas le coût
+d'un jeu.
+
+| Sans dessin (`--no-render`), par trame | Instructions | Temps |
+| --- | ---: | ---: |
+| Interpréteur | 2 683 000 | 0,250 ms |
+| Recompilé | 676 000 | 0,060 ms |
+| Portage natif (`--pce-port`) | 176 000 | 0,013 ms |
+
+Projet PC généré, même HuCard, `--frames 600 --video sdl` sous le pilote
+offscreen, processus entier : la conversion RGB565 → ARGB de la fenêtre
+(trois tables par point) retirée, 2,12 → 1,94 M instructions par trame
+(−8,5 %). Le temps CPU (420 à 560 ms par passe sur la machine chargée) ne
+permet pas de conclure.
+
+## Restes
+
+La conversion VCE → RGB565 de `pce_frame` (deux points par pas) est le premier
+poste restant de ce programme (16 %). La dérouler davantage ne change pas le
+nombre d'instructions par point ; un `vpgatherdd` le réduirait sans gain de
+temps attendu, les lectures de table restant une par point : non essayé. Dans
+`vdc_line`, la scène du banc a des tuiles aléatoires qui manquent le cache de
+lignes de tuiles, ce qu'un jeu fait peu.

@@ -135,15 +135,9 @@ int main(int argc, char **argv) {
     }
     if (!pc_frontend_open(&pc, "m0boy PC Engine CD", 256, 232)) goto done;
     pc.nominal_hz = 7159090.0 / (455.0 * 263.0); /* the HuC6270 frame */
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
-        SDL_AudioSpec want = {.freq = AUDIO_RATE, .format = AUDIO_S16SYS,
-                              .channels = 2, .samples = 512};
-        audio = SDL_OpenAudioDevice(NULL, 0, &want, NULL, 0);
-        if (audio) SDL_PauseAudioDevice(audio, 0);
-    }
+    audio = pc_audio_open(AUDIO_RATE);
 
     static uint32_t pixels[DP_PCE_MAX_WIDTH * DP_PCE_WATCH_LINES];
-    uint64_t start = SDL_GetTicks64();
     uint64_t carry = 0;
     while (!limit || dp_pce_frames() < limit) {
         pc_frontend_poll(&pc, 1);
@@ -168,13 +162,9 @@ int main(int argc, char **argv) {
             carry %= MASTER_RATE;
             int16_t pcm[2 * ((uint64_t)AUDIO_RATE * FRAME_CLOCKS / MASTER_RATE + 1)];
             dp_pce_audio_s16(pcm, samples, AUDIO_RATE);
-            if (SDL_GetQueuedAudioSize(audio) < 8192)
-                SDL_QueueAudio(audio, pcm, samples * 2 * sizeof *pcm);
+            pc_audio_queue(audio, pcm, samples * 2, AUDIO_RATE);
         }
-        uint64_t deadline = start + dp_pce_frames() * (1000ull * FRAME_CLOCKS) / MASTER_RATE;
-        uint64_t now = SDL_GetTicks64();
-        if (deadline > now) SDL_Delay(deadline - now);
-        else if (now - deadline > 100) start += now - deadline;
+        pc_frontend_pace(&pc);
     }
     result = bram_path && !save_bram(bram_path, initial_bram);
 done:

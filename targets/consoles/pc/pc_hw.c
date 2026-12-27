@@ -259,24 +259,20 @@ void m0_lcd_end_frame(void) {
 }
 
 /* ---- audio ---------------------------------------------------------------
- * Unsigned 8-bit PCM at 11025 Hz through SDL_QueueAudio, volume applied as
- * the samples join the queue (the ESPboy's ring in a queue's clothing). */
+ * The frontends render unsigned 8-bit mono at 11025 Hz; the common window's
+ * device takes 16-bit stereo, the volume applied on the way (the ESPboy's
+ * ring in a queue's clothing). */
 static SDL_AudioDeviceID audio;
 static uint8_t volume = 4;
 static uint32_t audio_frac;
 static int paused;
 void m0_audio_init(void) {
-    SDL_AudioSpec want = {0}, have;
-    want.freq = PC_AUDIO_RATE;
-    want.format = AUDIO_U8;
-    want.channels = 1;
-    want.samples = 512;
-    audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (audio) SDL_PauseAudioDevice(audio, 0);
+    audio = pc_audio_open(PC_AUDIO_RATE);
     PC_AUDIO_SET_RATE(PC_AUDIO_RATE);
 }
 void m0_audio_frame(void) {
     uint8_t samples[192];
+    int16_t pcm[2 * sizeof samples];
     if (scout) return;
     if (frontend.fast) SDL_ClearQueuedAudio(audio); /* else it piles up */
     unsigned n = m0_audio_frame_samples(PC_AUDIO_RATE, &audio_frac);
@@ -284,8 +280,8 @@ void m0_audio_frame(void) {
     PC_AUDIO_RENDER(samples, n);
     if (paused || !audio) return;
     for (unsigned i = 0; i < n; i++)
-        samples[i] = (uint8_t)(128 + ((int)samples[i] - 128) * volume / 8);
-    SDL_QueueAudio(audio, samples, n);
+        pcm[2 * i] = pcm[2 * i + 1] = (int16_t)(((int)samples[i] - 128) * volume * 32);
+    pc_audio_queue(audio, pcm, 2 * n, PC_AUDIO_RATE);
 }
 /* The frame pacing calls this until the next frame is due: sleep, or the
  * wait would burn a whole core reading the clock. */

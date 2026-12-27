@@ -1,4 +1,9 @@
 #include "pce_capture.h"
+#include "m0_bench.h"
+#ifdef M0BOY_BENCH_VULKAN
+#include "m0_vk.h"
+#include "pce_vdc_spirv.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,8 +22,9 @@ static void vram_write(vdc_t *v, unsigned addr, uint16_t value) {
 }
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: pce_video_bench none|soft|capture [frames]\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: pce_video_bench none|soft|capture|vulkan [frames]\n"); return 2; }
     const char *how = argv[1];
+    const int gpu = !strcmp(how, "vulkan"), capturing = gpu || !strcmp(how, "capture");
     const unsigned frames = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 600;
     static uint8_t rom[32768];
     pce_init(rom, sizeof rom);
@@ -37,10 +43,18 @@ int main(int argc, char **argv)
     }
     memset(pce_sat_dirty, 1, sizeof pce_sat_dirty);
     if (!pce_capture_init(&capture, H)) return 2;
-    if (!strcmp(how, "none") || !strcmp(how, "capture")) {
+    if (!strcmp(how, "none") || capturing) {
         pce_video_capture_hook = hooked_noop;
         pce_video_capture_active = 1;
     } else if (strcmp(how, "soft") != 0) { fprintf(stderr, "unknown mode %s\n", how); return 2; }
+#ifdef M0BOY_BENCH_VULKAN
+    M0Vk *vk = NULL;
+    if (gpu && (!(vk = m0_vk_open(NULL)) || !m0_vk_compositor(vk, pce_vdc_spirv, sizeof pce_vdc_spirv, W, H,
+                                                              PCE_CAPTURE_MEMORY, PCE_CAPTURE_REG_WORDS))) return 77;
+#else
+    if (gpu) { fprintf(stderr, "built without Vulkan\n"); return 77; }
+#endif
+    const uint64_t start = m0_bench_thread_ns();
     for (unsigned f = 0; f < frames; ++f) {
         vdc_t *v = &machine.vdc;
         vdc_reg(v, 0x09, 0x10); vdc_reg(v, 0x0B, 31); vdc_reg(v, 0x0D, H - 1);
@@ -65,15 +79,24 @@ int main(int argc, char **argv)
                 for (unsigned x = 0; x < W; x++) check[x] = machine.vce_final[v->linebuf[x] & 0x1FF];
                 checksum += check[0] + check[W / 2] + check[W - 1];
             } else checksum += capture.used & 255u;
-            if (!strcmp(how, "capture")) pce_capture_line(&capture, &machine, y);
+            if (capturing) pce_capture_line(&capture, &machine, y);
         }
-        if (!strcmp(how, "capture")) {
+        if (capturing) {
             for (uint32_t i = 0; i < capture.patches; ++i) patched += capture.patch[i].size;
+#ifdef M0BOY_BENCH_VULKAN
+            if (vk) { if (!m0_vk_composite(vk, &capture)) return 1; }
+            else
+#endif
             m0_vc_reset(&capture);
         }
         frames_run++;
     }
+    const uint64_t spent = m0_bench_thread_ns() - start;
+#ifdef M0BOY_BENCH_VULKAN
+    if (vk) m0_vk_close(vk);
+#endif
     pce_video_capture_hook = NULL; pce_video_capture_active = 0;
+    printf("emulation thread: %.4f ms/frame\n", frames ? (double)spent / 1e6 / frames : 0.0);
     printf("%s: %u frames (%u run), %llu bytes of video memory per frame, check %llu\n", how, frames, frames_run,
            (unsigned long long)(patched / (frames ? frames : 1)), (unsigned long long)checksum);
     return 0;

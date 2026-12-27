@@ -2,8 +2,13 @@
  * background tiles, 32 sprites, scrolling, animated tiles and sprites, and
  * mid-frame register writes.  Run under `perf stat -e instructions:u` in
  * each mode and subtract `none` (the same scene, lines thrown away):
- *   nes_video_bench none|soft|capture [frames] */
+ *   nes_video_bench none|soft|capture|vulkan [frames] */
 #include "nes_capture.h"
+#include "m0_bench.h"
+#ifdef M0BOY_BENCH_VULKAN
+#include "m0_vk.h"
+#include "nes_ppu_spirv.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,8 +42,9 @@ static void wr_nt(uint16_t a, uint8_t v)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: nes_video_bench none|soft|capture [frames]\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: nes_video_bench none|soft|capture|vulkan [frames]\n"); return 2; }
     const char *how = argv[1];
+    const int gpu = !strcmp(how, "vulkan"), capturing = gpu || !strcmp(how, "capture");
     const unsigned frames = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 600;
     static uint8_t prg[16384], chr[8192];
     prg[0x3ffc] = 0x00; prg[0x3ffd] = 0x80;
@@ -62,9 +68,17 @@ int main(int argc, char **argv)
     machine.ppu.v = 0x0000;
     machine.ppu.t = 0x0000;
     if (!strcmp(how, "none")) nes_video_capture_hook = hooked_noop;
-    else if (!strcmp(how, "capture")) nes_capture_attach(&capture);
+    else if (capturing) nes_capture_attach(&capture);
     else if (strcmp(how, "soft") != 0) { fprintf(stderr, "unknown mode %s\n", how); return 2; }
 
+#ifdef M0BOY_BENCH_VULKAN
+    M0Vk *vk = NULL;
+    if (gpu && (!(vk = m0_vk_open(NULL)) || !m0_vk_compositor(vk, nes_ppu_spirv, sizeof nes_ppu_spirv, 256, 240,
+                                                              NES_CAPTURE_MEMORY, NES_CAPTURE_REG_WORDS))) return 77;
+#else
+    if (gpu) { fprintf(stderr, "built without Vulkan\n"); return 77; }
+#endif
+    const uint64_t start = m0_bench_thread_ns();
     for (unsigned f = 0; f < frames; ++f) {
         for (unsigned i = 0; i < 8; ++i)
             for (unsigned b = 0; b < 16; ++b)
@@ -83,13 +97,22 @@ int main(int argc, char **argv)
             nes_ppu_line(&machine.ppu, y);
             checksum += capture.used & 255u;
         }
-        if (!strcmp(how, "capture")) {
+        if (capturing) {
             for (uint32_t i = 0; i < capture.patches; ++i) patched += capture.patch[i].size;
+#ifdef M0BOY_BENCH_VULKAN
+            if (vk) { if (!m0_vk_composite(vk, &capture)) return 1; }
+            else
+#endif
             m0_vc_reset(&capture);
         }
         frames_run++;
     }
-    if (!strcmp(how, "capture")) nes_capture_detach();
+    const uint64_t spent = m0_bench_thread_ns() - start;
+#ifdef M0BOY_BENCH_VULKAN
+    if (vk) m0_vk_close(vk);
+#endif
+    printf("emulation thread: %.4f ms/frame\n", frames ? (double)spent / 1e6 / frames : 0.0);
+    if (capturing) nes_capture_detach();
     else if (!strcmp(how, "none")) nes_video_capture_hook = NULL;
     printf("%s: %u frames (%u run), %llu bytes of video memory per frame, check %llu\n", how, frames, frames_run,
            (unsigned long long)(patched / (frames ? frames : 1)), (unsigned long long)checksum);

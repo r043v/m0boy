@@ -51,11 +51,12 @@ Le titre donne la vitesse réelle. `M0BOY_WINDOW=1280x720|full` et
 | Programme | Fenêtre commune | Reste à faire |
 | --- | --- | --- |
 | Saturn (`saturn_host`, logiciel et Vulkan) | oui | chargement d'état (F7) |
-| Firmwares PC de `pc_hw.c` (GB, NES, SG-1000…) | oui | son commun |
+| Firmwares PC de `pc_hw.c` (GB, NES, SG-1000…) | oui : touches, son | — |
 | GBA (`gba_play`) | oui | son commun |
 | Mega Drive (`md_full_pc`) | oui : touches, son, cadence, états | — |
 | Neo Geo (`neogeo_host`) | oui : touches, son, cadence | chargement d'état (F7) |
-| Neo Geo Pocket, PC Engine (et CD), SNES, Vectrex, WonderSwan (`ws_pc`) | oui | son commun |
+| PC Engine (`pce_pc`, `pce_cd_pc`) | oui : touches, son, cadence (états : HuCard seulement) | — |
+| Neo Geo Pocket, SNES, Vectrex, WonderSwan (`ws_pc`) | oui | son commun |
 | Lecteur (`player/`) | oui | son commun |
 | DOS (`dos_host.c`) | non | tout |
 | Cortex-M0+ (`m0_pc.c`, `gm0.c`) | non | tout |

@@ -50,6 +50,12 @@ décision Vulkan des deux consoles sont dans
 [Mega Drive](platform/megadrive/VULKAN.fr.md) et
 [Neo Geo](platform/neogeo/VULKAN.fr.md).
 
+NES (632 000 instructions par trame) et PC Engine (1,16 M) : rendu logiciel
+inchangé, et il reste le défaut face au compositeur Vulkan
+([NES](platform/nes/VULKAN.fr.md), [PC Engine](platform/pce/VULKAN.fr.md)).
+La fenêtre PC Engine ne reconvertit plus l'image en ARGB (processus entier :
+−8,5 % d'instructions).
+
 ## Cible PC (fenêtre SDL2)
 
 | Banc | Avant | Après | Gain | Cause |

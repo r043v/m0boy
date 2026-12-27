@@ -92,14 +92,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     /* the sound: the frame's samples queued as 16-bit signed PCM */
-    SDL_AudioSpec want, have;
-    memset(&want, 0, sizeof want);
-    want.freq = AUDIO_RATE;
-    want.format = AUDIO_S16SYS;
-    want.channels = 2;
-    want.samples = 512;
-    SDL_AudioDeviceID audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (audio) SDL_PauseAudioDevice(audio, 0);
+    SDL_AudioDeviceID audio = pc_audio_open(AUDIO_RATE);
 
     pce_init(pce_rom, PCE_ROM_SIZE);
     machine.row = on_row;
@@ -107,10 +100,7 @@ int main(int argc, char **argv) {
     int running = 1;
     unsigned carry = 0;
     static int16_t pcm[4096];
-    static uint32_t pixels[262 * 512];
     pc.nominal_hz = 7159090.0 / (455.0 * 263.0); /* the HuC6270 frame */
-    uint64_t deadline = SDL_GetTicks64();
-    unsigned frame_fraction = 0;
     while (running && (!limit || machine.frames < limit)) {
         pc_frontend_poll(&pc, 1);
         if (pc.quit) break;
@@ -134,7 +124,7 @@ int main(int argc, char **argv) {
             psg_render_stereo(&machine.psg, samples, count, AUDIO_RATE);
             for (unsigned i = 0; i < count * 2; i++)
                 pcm[i] = (int16_t)(((int)samples[i] - 128) * 256);
-            SDL_QueueAudio(audio, pcm, count * 2 * sizeof pcm[0]);
+            pc_audio_queue(audio, pcm, count * 2, AUDIO_RATE);
         }
         if (machine.have_frame) {
             const unsigned w = machine.vdc.active_width, h = machine.vdc.active_height;
@@ -159,38 +149,13 @@ int main(int argc, char **argv) {
                 else { m0_vc_invalidate(&pce_capture); gpu_last = 0; }
             } else
 #endif
-            {
-            /* the same 8-bit expansion as c * 255 / 31 and c * 255 / 63,
-             * read from tables instead of divided per pixel */
-            static uint32_t lut_r[32], lut_g[64], lut_b[32];
-            if (!lut_b[31]) {
-                for (unsigned i = 0; i < 32; i++) {
-                    lut_r[i] = 0xff000000u | (i * 255u / 31u) << 16;
-                    lut_b[i] = i * 255u / 31u;
-                }
-                for (unsigned i = 0; i < 64; i++) lut_g[i] = (i * 255u / 63u) << 8;
-            }
-            for (unsigned y = 0; y < h; y++) {
-                const uint16_t *src = rows[machine.first_active_line + y];
-                uint32_t *dst = pixels + y * 512;
-                for (unsigned x = 0; x < w; x++) {
-                    const uint16_t c = src[x];
-                    dst[x] = lut_r[c >> 11] | lut_g[(c >> 5) & 63u] | lut_b[c & 31u];
-                }
-            }
-            if (!pc_frontend_present(&pc, pixels, w, h, 512)) { running = 0; break; }
+            /* the VDC's own RGB565 rows: the front end widens them as the Vulkan compositor does */
+            if (!pc_frontend_present_as(&pc, rows[machine.first_active_line], PC_PIX_RGB565, w, h, 512)) {
+                running = 0;
+                break;
             }
         }
-        if (pc.fast) { /* Tab held: no waiting */
-            deadline = SDL_GetTicks64();
-            continue;
-        }
-        deadline += 16u;
-        frame_fraction += 2u;
-        if (frame_fraction >= 3u) { ++deadline; frame_fraction -= 3u; }
-        uint64_t now = SDL_GetTicks64();
-        if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
-        else if (now - deadline > 100u) { deadline = now; frame_fraction = 0; }
+        pc_frontend_pace(&pc);
     }
     const int saved = !ppm || (machine.have_frame && ({
         FILE *file = fopen(ppm, "wb");

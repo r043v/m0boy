@@ -46,33 +46,62 @@ en-têtes Vulkan et compare l'image `--video vulkan` à celle du renderer SDL.
 Résultat sur lavapipe (llvmpipe) : identique au pixel près ; aucun GPU
 matériel ni écran réel n'a été essayé.
 
-## Coût CPU
+## Coût CPU et décision
 
-Mesure du 27/12/2026, `perf stat -e instructions:u`, `nes_video_bench`
-(clang, Release), 600 trames. La scène générée affiche un fond plein et
-32 sprites, avec tuiles, carte et sprites animés et des écritures de
-défilement en cours de trame. Le coût de la même scène avec des lignes
-jetées (`none`) est soustrait.
+Mesure du 27/12/2026, clang 23, Release `-march=x86-64-v3`, machine x86-64
+partagée, Vulkan sur lavapipe, 600 trames. La scène de `nes_video_bench`
+affiche un fond plein et 32 sprites, avec tuiles, carte et sprites animés et
+des écritures de défilement en cours de trame. Les instructions sont comptées
+par `perf stat -e instructions:u`, la même scène avec des lignes jetées
+(`none`) soustraite ; le temps est celui du fil d'émulation (médiane de cinq
+passes, scène comprise).
 
-| Instructions CPU par trame | Valeur |
-| --- | ---: |
-| Rendu logiciel (renderer de référence et ses lignes) | 632 000 |
-| Capture (registres, blocs modifiés, palette, OAM) | 71 400 |
-| Rapport | 8,9 |
+| Par trame | Instructions CPU | Temps du fil d'émulation |
+| --- | ---: | ---: |
+| Scène seule (`none`) | — | 0,002 ms |
+| Rendu logiciel (renderer de référence) | 632 000 | 0,046 ms |
+| Capture seule | 58 500 | 0,007 ms |
+| Capture, envoi et commandes Vulkan | — | 0,019 ms |
 
-Mémoire vidéo transmise : environ 2 062 octets par trame (CHR entière la
-première trame, puis uniquement les blocs marqués, la palette et l'OAM
-modifiés).
+Tout le processus sur lavapipe : 29,2 G instructions et 8,4 s de CPU pour 600
+trames (14 ms par trame), la composition y étant faite par le processeur.
+Mémoire vidéo transmise : environ 2 062 octets par trame.
 
-Ce que ces chiffres ne comptent pas : le pilote Vulkan, la composition
-elle-même (sur lavapipe elle s'exécute sur le CPU), la présentation et le
-marquage des écritures.
+**Décision** : le logiciel reste le défaut. Le compositeur épargne environ
+0,03 ms par trame au fil d'émulation, soit 0,2 % du budget de 16,7 ms, et ne
+rend possible aucun agrandissement : l'image reste composée en 256×240 puis
+mise à l'échelle comme celle du processeur. Il reste disponible et testé.
+Aucun GPU matériel n'a été mesuré.
 
-Reproduire :
+Identité à l'échelle 1 : `nes_vulkan` attend `c << 3` par composante, la même
+expansion que `pc_widen` (RGB565), épinglée par `test_pc_frontend`.
+
+Reproduire (le mode `vulkan` demande `-DBUILD_TESTS=ON`) :
 
 ```
 ninja -C build nes_video_bench
-perf stat -e instructions:u build/bin/nes_video_bench none 600
-perf stat -e instructions:u build/bin/nes_video_bench soft 600
-perf stat -e instructions:u build/bin/nes_video_bench capture 600
+for m in none soft capture vulkan; do perf stat -e instructions:u,task-clock build/bin/nes_video_bench $m 600; done
 ```
+
+## Cœur et fenêtre
+
+Cartouche synthétique de `test_nes_port.py`, hôte généré, 6 000 trames. Elle
+passe l'essentiel de son temps à attendre le VBlank : ce n'est pas le coût
+d'un jeu.
+
+| Sans dessin (`--no-render`), par trame | Instructions | Temps |
+| --- | ---: | ---: |
+| Interpréteur | 795 000 | 0,138 ms |
+| Recompilé | 98 500 | 0,007 ms |
+| Portage natif (`--nes-port`) | 11 300 | 0,001 ms |
+
+Le rendu (0,05 ms) est le premier poste d'un programme recompilé.
+
+## Essai sans gain
+
+Sortir du parcours des 33 tuiles le choix de la table de noms et le test de la
+CHR ne gagne que 2 % (399 → 385 M instructions pour 600 trames, le compilateur
+le faisait déjà en partie) : retiré. Par mode, sur ce banc, le fond coûte
+environ 496 000 instructions par trame et les sprites 133 000. Aller plus loin
+demanderait de traiter plusieurs tuiles par vecteur dans le renderer qui sert
+d'oracle au rendu 160 colonnes et au compositeur, pour moins de 0,05 ms.
