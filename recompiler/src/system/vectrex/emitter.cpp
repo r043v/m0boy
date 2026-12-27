@@ -346,7 +346,7 @@ bool Emitter::decode(uint16_t at, Ins& in) const {
     }
     case K::daa: in.rd = fH | fC; in.wr = fN | fZ | fV; break;
     case K::orcc: case K::andcc: in.rd = ALL; break;
-    case K::sex: in.wr = fN | fZ | fV; break;
+    case K::sex: in.wr = fN | fZ; break;
     case K::exg: case K::tfr:
         if ((in.imm >> 4) == 10 || (in.imm & 15) == 10) in.rd = ALL;
         break;

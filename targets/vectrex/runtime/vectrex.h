@@ -104,6 +104,7 @@ typedef struct {
    * enabled VIA interrupt, a wait (SYNC, CWAI), the boot shortcut, the
    * illegal-opcode limit (m6809_run.c) */
   uint8_t attention;
+  uint8_t joy2_x, joy2_y; /* the second controller's pots */
 } Vectrex;
 
 #ifdef M0_ROM_EXTERNAL /* PC build whose cartridge is loaded at run time (m0_rom_ext.h) */
@@ -164,6 +165,8 @@ uint8_t via_read(Vectrex *, unsigned);
 void via_write(Vectrex *, unsigned, uint8_t);
 /* the AY's output at `rate` Hz, for the current registers */
 void ay_render(Vectrex *, int16_t *, unsigned, unsigned);
+/* one frame and its `count` samples, the PSG heard as it is written */
+void vx_frame_audio(Vectrex *, int16_t *out, unsigned count, unsigned rate);
 
 /* Clip the stroke to [0, w) x [0, h) (any scale): 0 when nothing is left. */
 static inline int vx_clip(int32_t *x0, int32_t *y0, int32_t *x1, int32_t *y1,

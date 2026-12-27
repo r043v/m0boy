@@ -54,6 +54,7 @@ void vx_reset(Vectrex *v) {
   v->via.sr_bits = 8;
   via_derive(v);
   v->joy_x = v->joy_y = 128;
+  v->joy2_x = v->joy2_y = 128;
   /* Fast path only for the standard Executive whose loop addresses below
      are known. Other BIOS revisions run their own complete boot path. */
   v->fast_boot = v->bios[0x101c] == 0xbd && v->bios[0x10da] == 0xb6;
@@ -93,6 +94,21 @@ void vx_end_frame(Vectrex *v) {
 void vx_frame(Vectrex *v) {
   v->via.segments = 0;
   vx_run_until(v, v->frame_end + VX_FRAME_CYCLES);
+  vx_end_frame(v);
+}
+
+/* A frame with its sound: the PSG is rendered every sixteenth of it, so a
+ * register written within the frame is heard from there on. */
+void vx_frame_audio(Vectrex *v, int16_t *out, unsigned count, unsigned rate) {
+  const uint32_t start = v->frame_end;
+  unsigned done = 0;
+  v->via.segments = 0;
+  for (unsigned k = 1; k <= 16; k++) {
+    vx_run_until(v, start + k * (VX_FRAME_CYCLES / 16));
+    const unsigned upto = count * k >> 4;
+    ay_render(v, out + done, upto - done, rate);
+    done = upto;
+  }
   vx_end_frame(v);
 }
 

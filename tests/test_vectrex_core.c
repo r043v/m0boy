@@ -159,6 +159,49 @@ int main(void) {
   assert(!(v->via.ifr & 0x04));
   via_tick(v, 32);
   assert(v->via.ifr & 0x04);
+  /* SEX leaves V alone (MC6809, Appendix A) */
+  bios[0x1120] = 0x1d;
+  v->cpu.b = 0x80;
+  v->cpu.cc = 0x02;
+  v->cpu.pc = 0xf120;
+  m6809_step(v);
+  assert(v->cpu.a == 0xff && (v->cpu.cc & 0x0e) == 0x0a);
+  /* the second controller's pots are the multiplexer's channels 2 and 3 */
+  v->joy_x = v->joy_y = 0;
+  v->joy2_x = 255;
+  v->joy2_y = 0;
+  via_write(v, 1, 0x00);
+  via_write(v, 11, 0x00);
+  via_write(v, 0, 0x05);
+  assert(via_read(v, 0) & 0x20);
+  via_write(v, 0, 0x07);
+  assert(!(via_read(v, 0) & 0x20));
+  v->joy2_y = 255;
+  assert(via_read(v, 0) & 0x20);
+  /* a PSG register written in the middle of a frame is heard from there */
+  static const uint8_t mute_at_half[] = {
+      0x8e, 0x07, 0x53, 0x30, 0x1f, 0x26, 0xfc, /* LDX #1875; LEAX -1,X; BNE */
+      0x86, 0x08, 0xb7, 0xd0, 0x01,             /* register 8 */
+      0x86, 0x19, 0xb7, 0xd0, 0x00,             /* latch the address */
+      0x86, 0x01, 0xb7, 0xd0, 0x00,
+      0x86, 0x00, 0xb7, 0xd0, 0x01,             /* amplitude 0 */
+      0x86, 0x11, 0xb7, 0xd0, 0x00,             /* write */
+      0x20, 0xfe};
+  memcpy(bios + 0x1200, mute_at_half, sizeof mute_at_half);
+  v->cpu.pc = 0xf200;
+  v->frame_end = v->cpu.cycles;
+  v->fast_boot = 0;
+  v->via.ay[0] = 32;
+  v->via.ay[7] = 0x3e;
+  v->via.ay[8] = 15;
+  int16_t frame[882];
+  vx_frame_audio(v, frame, 882, 44100);
+  int early = 0, late = 0;
+  for (unsigned i = 0; i < 300; i++) {
+    early |= frame[i];
+    late |= frame[882 - 1 - i];
+  }
+  assert(early && !late);
   free(v);
   lockstep();
 }

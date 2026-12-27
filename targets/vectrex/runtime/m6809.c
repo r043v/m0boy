@@ -689,7 +689,8 @@ void m6809_step(Vectrex *v) {
     break;
   case 0x1d:
     c->a = (c->b & 0x80) ? 0xff : 0;
-    nz16(c, d(c));
+    /* V is not affected */
+    c->cc = (c->cc & ~(N | Z)) | (c->a ? N : 0) | (d(c) ? 0 : Z);
     break;
   case 0x1e:
   case 0x1f: {

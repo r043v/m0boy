@@ -226,7 +226,8 @@ uint8_t via_read(Vectrex *v, unsigned reg) {
   switch (reg) {
   case 0: {
     /* the comparator: the pot selected by the mux against the DAC */
-    uint8_t pot = ((p->orb >> 1) & 3) == 0 ? v->joy_x : v->joy_y;
+    const unsigned mux = (p->orb >> 1) & 3;
+    const uint8_t pot = mux == 0 ? v->joy_x : mux == 1 ? v->joy_y : mux == 2 ? v->joy2_x : v->joy2_y;
     data = (p->orb & 0x9f) | 0x40 | (pot > p->xsh ? 0x20 : 0);
     if (p->acr & 0x80)
       data = (data & 0x7f) | (p->t1_armed ? 0 : 0x80);
@@ -414,7 +415,8 @@ _Static_assert(offsetof(VIA, ora) == 0 && offsetof(VIA, pen_x) == 36 && offsetof
                "via_asm.S, via_write's fields");
 _Static_assert(offsetof(M6809, cycles) == 16 && offsetof(M6809, pc) == 12 && offsetof(VIA, ier) == 7 &&
                    offsetof(Vectrex, joy_x) == 1753 && offsetof(Vectrex, joy_y) == 1754 &&
-                   offsetof(Vectrex, attention) == 1761,
+                   offsetof(Vectrex, attention) == 1761 && offsetof(Vectrex, joy2_x) == 1762 &&
+                   offsetof(Vectrex, joy2_y) == 1763,
                "via_asm.S, via_read's and vxg's fields");
 _Static_assert(offsetof(VIA, orb) == 1 && offsetof(VIA, acr) == 4 && offsetof(VIA, pcr) == 5 &&
                    offsetof(VIA, ifr) == 6 && offsetof(VIA, sr) == 8 && offsetof(VIA, t1) == 10 &&

@@ -166,37 +166,45 @@ static uint32_t ram_hash(const Vectrex *v) {
     h = (h ^ v->ram[i]) * 16777619u;
   return h;
 }
-static void input(Vectrex *v, uint16_t k) {
+/* the second controller's buttons sit 16 bits up */
+static void input(Vectrex *v, uint32_t k) {
   v->joy_x = k & PC_LEFT ? 0 : k & PC_RIGHT ? 255 : 128;
   v->joy_y = k & PC_UP ? 255 : k & PC_DOWN ? 0 : 128;
   v->buttons = (k & PC_A ? 1 : 0) | (k & PC_B ? 2 : 0) |
                (k & PC_C ? 4 : 0) | (k & PC_D ? 8 : 0);
+  const uint16_t k2 = (uint16_t)(k >> 16);
+  v->joy2_x = k2 & PC_LEFT ? 0 : k2 & PC_RIGHT ? 255 : 128;
+  v->joy2_y = k2 & PC_UP ? 255 : k2 & PC_DOWN ? 0 : 128;
+  v->buttons |= (uint8_t)((k2 & PC_A ? 0x10 : 0) | (k2 & PC_B ? 0x20 : 0) |
+                          (k2 & PC_C ? 0x40 : 0) | (k2 & PC_D ? 0x80 : 0));
   v->via.ay[14] = ~v->buttons;
 }
 /* a held-input script: "frame buttons" lines, buttons by name (none,
  * up down left right a b c d), held from that frame on — the shape the
  * Game Boy harness records and m0search.py generates and converts */
-static const char *const key_names[] = {"up", "down", "left", "right",
-                                        "a",  "b",    "c",    "d"};
-static const uint16_t key_bits[] = {PC_UP, PC_DOWN, PC_LEFT, PC_RIGHT,
-                                    PC_A, PC_B, PC_C, PC_D};
-static struct { unsigned frame; uint16_t keys; } *script;
-static unsigned script_n, script_pos, script_held;
+static const char *const key_names[] = {"up",  "down",  "left",  "right",  "a",  "b",  "c",  "d",
+                                        "up2", "down2", "left2", "right2", "a2", "b2", "c2", "d2"};
+static const uint32_t key_bits[] = {PC_UP, PC_DOWN, PC_LEFT, PC_RIGHT, PC_A, PC_B, PC_C, PC_D,
+                                    PC_UP << 16, PC_DOWN << 16, PC_LEFT << 16, PC_RIGHT << 16,
+                                    PC_A << 16, PC_B << 16, PC_C << 16, PC_D << 16};
+static struct { unsigned frame; uint32_t keys; } *script;
+static unsigned script_n, script_pos;
+static uint32_t script_held;
 static FILE *record_file;
-static uint16_t record_last;
-static unsigned script_keys(unsigned frame) {
+static uint32_t record_last;
+static uint32_t script_keys(unsigned frame) {
   while (script_pos < script_n && script[script_pos].frame <= frame)
     script_held = script[script_pos++].keys;
   return script_held;
 }
-static void record_keys(unsigned frame, uint16_t k) {
+static void record_keys(unsigned frame, uint32_t k) {
   if (!record_file || k == record_last)
     return;
   record_last = k;
   fprintf(record_file, "%u ", frame);
   if (!k)
     fputs("none", record_file);
-  for (unsigned i = 0, first = 1; i < 8; i++)
+  for (unsigned i = 0, first = 1; i < 16; i++)
     if (k & key_bits[i]) {
       fprintf(record_file, "%s%s", first ? "" : "+", key_names[i]);
       first = 0;
@@ -397,14 +405,14 @@ int main(int argc, char **argv) {
         continue;
       for (char *tok = strtok(buttons, "+"); tok; tok = strtok(0, "+")) {
         unsigned i = 0;
-        while (i < 8 && strcmp(tok, key_names[i]))
+        while (i < 16 && strcmp(tok, key_names[i]))
           i++;
-        if (i == 8 && strcmp(tok, "none")) {
+        if (i == 16 && strcmp(tok, "none")) {
           fprintf(stderr, "%s: unknown button '%s'\n", input_path, tok);
           fclose(in);
           return 2;
         }
-        if (i < 8)
+        if (i < 16)
           keys |= key_bits[i];
       }
       if (script_n == cap) {
@@ -487,15 +495,14 @@ int main(int argc, char **argv) {
       input(v, script_keys((unsigned)frame));
     }
     decay();
-    vx_frame(v);
-    frame++;
     audio_fraction += 44100u * VX_FRAME_CYCLES;
     unsigned sample_count = (unsigned)(audio_fraction / 1500000u);
     audio_fraction %= 1500000u;
     int16_t audio_samples[1024];
     if (sample_count > 1024)
       sample_count = 1024;
-    ay_render(v, audio_samples, sample_count, 44100);
+    vx_frame_audio(v, audio_samples, sample_count, 44100);
+    frame++;
     if (audio_device) { /* the common device is stereo */
       int16_t both[2 * 1024];
       for (unsigned i = 0; i < sample_count; i++)

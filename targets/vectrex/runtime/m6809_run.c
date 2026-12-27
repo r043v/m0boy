@@ -400,7 +400,7 @@ VX_LOOP_FN(Vectrex *v, uint32_t stop) {
         continue;
       case 0x1d:
         c->a = (c->b & 0x80u) ? 0xff : 0;
-        SETNZ16(D());
+        c->cc = (uint8_t)((c->cc & ~(N | Z)) | NZ16(D())); /* V stays */
         continue;
       }
       goto undo;

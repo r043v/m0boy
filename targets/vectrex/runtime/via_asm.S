@@ -58,6 +58,7 @@
 #define CPU_PC 12
 #define IER 7
 #define JOY_X 1753
+#define JOY2_X 1762
 #define JOY_Y 1754
 #define ATTENTION 1761
 
@@ -748,10 +749,13 @@ via_read:
 	/* the comparator: the pot the mux selects against the DAC */
 	ldrb	r0, [r4, #ORB]
 	movs	r1, #6
+	ands	r1, r0
+	lsrs	r1, r1, #1		@ the mux channel
 	ldr	r2, =JOY_X
-	tst	r0, r1
-	beq	.Lr_pot
-	adds	r2, r2, #1		@ JOY_Y
+	adds	r2, r2, r1		@ 0: JOY_X, 1: JOY_Y
+	cmp	r1, #2
+	blo	.Lr_pot
+	adds	r2, r2, #(JOY2_X - JOY_X - 2)	@ 2, 3: the second controller
 .Lr_pot:
 	ldrb	r2, [r6, r2]
 	movs	r1, #0x9f
