@@ -23,8 +23,8 @@ pio run -d output/vx_berzerk
 ./build/bin/m0recomp 'roms/vectrex/Berzerk (1982).vec' --target pc -o output/vx_pc
 cmake -G Ninja -S output/vx_pc -B output/vx_pc/build && ninja -C output/vx_pc/build
 output/vx_pc/build/vectrex_pc --bios 'roms/vectrex/Vectrex BIOS (1982).vec'
-# profil : l'interpréteur compte les instructions par adresse, puis le
-# projet recompilé les met en tête (et compile ce qu'elles atteignent)
+# profil : l'interpréteur compte les instructions par adresse au format v1,
+# puis le projet recompilé les met en tête (et compile ce qu'elles atteignent)
 output/vx_pc/build/vectrex_pc --bios 'roms/vectrex/Vectrex BIOS (1982).vec' \
     --interp --frames 3000 --coverage logs/berzerk.cov
 ./build/bin/m0recomp 'roms/vectrex/Berzerk (1982).vec' --target meta \
@@ -41,6 +41,13 @@ est placé en F000 ; un fichier de 8 Kio (la ROM complète avec Mine Storm)
 couvre E000-FFFF. Le BIOS et la cartouche ne vont que dans `output/` :
 jamais dans le dépôt ni dans une archive. `--full-boot` garde l'intro du
 BIOS sur la console (par défaut elle est raccourcie, comme sur PC).
+
+Pour observer la machine dans deepeel : `deepeel vectrex explore CART.vec
+--bios BIOS.vec --cov CART.cov`, puis `m0recomp CART.vec --target pc --bios
+BIOS.vec --coverage CART.cov -o projet`. Le runtime Vectrex expose des
+observateurs de lectures/écritures de données (`vx_access_hook`) au noyau
+d'exploration ; les prélèvements d'opcodes n'y passent pas. Le registre VIA
+est consultable par `deepeel regs vectrex`.
 
 ## Organisation
 
@@ -82,7 +89,10 @@ dans `m6809_run.c` sous `VX_NATIVE`.
 - Ce qui est compilé : ce qu'atteignent les vecteurs du BIOS, l'entrée de
   la cartouche (après son en-tête « g GCE », la musique et les lignes de
   titre), les cibles connues, les sites de retour et le profil de l'hôte
-  (`--coverage`). Sur la META, autant d'instructions que la flash en
+  (`--coverage`). La couverture lue et écrite est la v1 commune
+  (`# deepeel vectrex coverage v1`), qu'`m0recomp` lit directement ; un projet
+  recompilé avec `M0_COVERAGE=FICHIER` signale en v1 les têtes laissées à
+  l'interpréteur. Sur la META, autant d'instructions que la flash en
   tient (~46 octets l'une, mesuré entre 42 et 50), les jouées d'abord.
 - Les régions sont des suites d'instructions voisines (128 au plus), une
   fonction C chacune, un `switch` sur l'entrée en tête. Toute sortie revient
