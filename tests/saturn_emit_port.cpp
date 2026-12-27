@@ -11,42 +11,18 @@ int main(int argc, char **argv) {
         return 1;
     }
     saturn_port::Profile profile;
-    std::vector<saturn_sound::Program> sound;
-    const char* disc = nullptr;
-    std::vector<const char*> consoles;
     for (int i = 2; i < argc; i++) {
-        if (std::string(argv[i]) == "--disc" && i + 1 < argc) { disc = argv[++i]; continue; }
-        if (std::string(argv[i]) == "--bios" && i + 1 < argc) { consoles.push_back(argv[++i]); continue; }
         std::ifstream input(argv[i]);
         std::string error;
         saturn_port::read(input, profile, error);
         if (!error.empty()) { std::cerr << argv[i] << ": " << error << "\n"; return 1; }
-    }
-    if (disc) {
-        SaturnImage image{};
-        char error[256];
-        if (!saturn_image_open(&image, disc, 0, 0, error, sizeof error)) { std::cerr << error << "\n"; return 1; }
-        const auto disc_files = saturn_disc::read(image);
-        profile.disc = saturn_static::read_disc(disc_files);
-        sound = saturn_sound::read_disc(disc_files);
-        saturn_dsp::read_disc(disc_files, profile.dsp);
-        saturn_image_close(&image);
-    }
-    try {
-        for (const char* bios : consoles) profile.disc.push_back(saturn_static::read_bios(bios));
-    } catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 1; }
-    if (!profile.disc.empty()) {
-        saturn_static::explore(profile.disc, profile.rows);
-        saturn_port::add_written(profile);
-        for (const auto& f : profile.disc)
-            std::cerr << f.name << " at " << std::hex << f.base << std::dec << ": " << f.bytes.size() << " bytes, " << f.votes << " rows, " << f.pointers
-                      << " pointers, " << f.executed << " instructions executed, " << f.code.size() << " found\n";
     }
     std::vector<std::unique_ptr<std::ofstream>> files;
     const auto stats = saturn_port::emit(profile, [&](const std::string& name) -> std::ostream& {
         files.push_back(std::make_unique<std::ofstream>(std::string(argv[1]) + "/" + name));
         return *files.back();
     });
+    std::vector<saturn_sound::Program> sound;
     saturn_sound::add_rows(sound, profile.sound);
     files.push_back(std::make_unique<std::ofstream>(std::string(argv[1]) + "/port_sound.c"));
     const auto drivers = saturn_sound::emit(*files.back(), sound);

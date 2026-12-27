@@ -9,7 +9,6 @@
 // A `saturn-edits-v1` file among the profiles changes what some instructions of one game do in the port: a wider field
 // of view, for one.  Lines `pc opcode C code`, `@` is the instruction itself; `#` starts a comment.
 #include "saturn_code.h"
-#include "saturn_static.h"
 #include "saturn_dsp.h"
 #include <cstdlib>
 #include <array>
@@ -29,7 +28,6 @@ struct Profile {
     std::map<std::string, std::pair<unsigned, unsigned>> known;   // instruction: the files that had it, the last of them
     unsigned files = 0;
     std::set<uint32_t> entries;   // forced block heads
-    std::vector<saturn_static::File> disc;   // the code files of the disc, explored: one image each
     std::set<saturn_dsp::Program> dsp;   // `D` rows: programs of the effect DSP
     std::vector<Row> sound;       // `M` rows: instructions of the sound 68000, addresses in the sound RAM (saturn_sound.h)
     std::map<uint32_t, Edit> edits;
@@ -134,14 +132,11 @@ inline bool consistent(const Image& image, const Patches& patches, uint32_t pc, 
 // Two overlays without a common address can fall in one image and be tied by a branch that means nothing: such a
 // region is never whole in memory.  A build reports its instructions again, and an instruction a later file repeats
 // (`level` times) is translated once more, in images of its own.
-inline bool on_disc(const Profile& profile, const Patches& patches, const Row& row);
 inline std::vector<Image> images(const Profile& profile, const Patches& patches, unsigned level) {
-    // For a build that only explores (SATURN_PORT_AGAIN=1): a disc region the game no longer matches leaves such a row
-    // interpreted for ever.  A game build keeps one translation: the second one changes how NiGHTS plays its film.
-    static const bool translate_again = std::getenv("SATURN_PORT_AGAIN") != nullptr;
+    (void)patches;
     std::vector<Row> rows;
     for (size_t k = 0; k < profile.rows.size(); k++)
-        if (profile.again[k] == level && ((level && translate_again) || !on_disc(profile, patches, profile.rows[k]))) rows.push_back(profile.rows[k]);
+        if (profile.again[k] == level) rows.push_back(profile.rows[k]);
     std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.pc < b.pc; });
     std::vector<Image> out;
     size_t last = 0;   // the image of the previous row first: an overlay stays in one piece
@@ -170,37 +165,6 @@ inline std::vector<Image> images(const Profile& profile, const Patches& patches,
     return out;
 }
 
-// The code of a disc file, as an image.
-inline Image image_of(const saturn_static::File& f) {
-    Image out;
-    for (const auto& [pc, hits] : f.code) {
-        if (excluded(pc)) continue;
-        Insn& insn = out[pc];
-        insn.op = (uint16_t)f.word(pc);
-        insn.hits = hits;
-        for (uint32_t k = 0; k < 16 && pc - f.base + k < f.bytes.size(); k++) insn.code[k] = f.bytes[pc - f.base + k];
-    }
-    return out;
-}
-
-// Whether a disc file already has the instruction of a row, the ones the game writes over aside.
-inline bool on_disc(const Profile& profile, const Patches& patches, const Row& row) {
-    for (const auto& f : profile.disc) {
-        if (!f.code.count(row.pc)) continue;
-        bool same = true;
-        for (uint32_t k = 0; k < 4 && same; k++) {
-            const uint32_t pc = row.pc + 2 * k;
-            const unsigned op = word(row.code + 2 * k);
-            if (!f.holds(pc)) break;
-            if (f.word(pc) == op) continue;
-            const auto forms = patches.any.find(pc);
-            same = forms != patches.any.end() && forms->second.count((uint16_t)op) && forms->second.count((uint16_t)f.word(pc));
-        }
-        if (same) return true;
-    }
-    return false;
-}
-
 struct Block {
     uint32_t pc = 0, end = 0;        // end: past the last instruction (the slot included)
     std::vector<uint32_t> body;      // the sequential instructions
@@ -223,38 +187,15 @@ inline bool pc_relative(unsigned op) { return (op >> 12) == 9 || (op >> 12) == 1
 // Instructions after which an interrupt may become acceptable: LDC Rn,SR and LDC.L @Rn+,SR.
 inline bool writes_sr(unsigned op) { return (op & 0xf0ff) == 0x400e || (op & 0xf0ff) == 0x4007; }
 
-// What the programs of the disc write over themselves, as if a session had seen it run: rows of the other forms.
-inline void add_written(Profile& profile) {
-    for (const auto& f : profile.disc) for (const auto& [at, ops] : f.written) {
-        const uint32_t pc = at;
-        if (pc - f.base + 16 > f.bytes.size() || excluded(pc)) continue;
-        for (uint16_t op : ops) {
-            Row row{};
-            row.pc = pc;
-            row.hits = 1;
-            std::copy_n(&f.bytes[pc - f.base], 16, row.code);
-            row.code[0] = (uint8_t)(op >> 8);
-            row.code[1] = (uint8_t)op;
-            if (std::any_of(profile.rows.begin(), profile.rows.end(), [&](const Row& r) { return r.pc == pc && std::equal(r.code, r.code + 2, row.code); })) continue;
-            profile.rows.push_back(row);
-            profile.again.push_back(0);
-        }
-    }
-}
-
 inline Patches find_patches(const Profile& profile) {
     // Two files of the disc that look alike are two overlays: only words that no file has show that the game wrote them.
-    std::map<uint32_t, std::set<std::array<uint16_t, 8>>> seen, stored;
+    std::map<uint32_t, std::set<std::array<uint16_t, 8>>> seen;
     const auto add = [](auto& seen, uint32_t pc, const uint8_t* code) {
         std::array<uint16_t, 8> w;
         for (size_t k = 0; k < 8; k++) w[k] = (uint16_t)word(code + 2 * k);
         seen[pc].insert(w);
     };
     for (const Row& row : profile.rows) if (!excluded(row.pc)) add(seen, row.pc, row.code);
-    for (const auto& f : profile.disc) for (const auto& [pc, hits] : f.code) if (seen.count(pc) && pc - f.base + 16 <= f.bytes.size()) {
-        add(seen, pc, &f.bytes[pc - f.base]);
-        add(stored, pc, &f.bytes[pc - f.base]);
-    }
     const auto delayed = [&](uint32_t pc) {   // a delay slot belongs to its branch
         const auto it = seen.find(pc);
         if (it != seen.end()) for (const auto& w : it->second) if (saturn_decode(w[0]).delay) return true;
@@ -263,10 +204,8 @@ inline Patches find_patches(const Profile& profile) {
     Patches out;
     for (const auto& [pc, forms] : seen) {
         std::set<uint16_t> ops;
-        const auto& files = stored[pc];
         for (auto a = forms.begin(); a != forms.end(); ++a) for (auto b = std::next(a); b != forms.end(); ++b) {
             if ((*a)[0] == (*b)[0] || (ops.count((*a)[0]) && ops.count((*b)[0]))) continue;
-            if (files.count(*a) && files.count(*b)) continue;
             unsigned same = 0;
             for (size_t k = 1; k < 8; k++) same += (*a)[k] == (*b)[k];
             if (same >= 4) { ops.insert((*a)[0]); ops.insert((*b)[0]); }
@@ -984,7 +923,6 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
 }
 
 }  // namespace detail
-using detail::add_written;
 
 struct Stats { size_t images = 0, regions = 0, instructions = 0, entries = 0, parts = 0, patches = 0, explored = 0, edits = 0; detail::Waits waits; };
 
@@ -995,8 +933,6 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
     Stats stats;
     const Patches patches = find_patches(profile);
     std::vector<Image> all_images;
-    for (const auto& f : profile.disc) all_images.push_back(image_of(f));
-    for (const auto& image : all_images) for (const auto& [pc, insn] : image) stats.explored += insn.hits == 0;
     for (unsigned level = 0; level < profile.files; level++)
         for (Image& image : images(profile, patches, level)) all_images.push_back(std::move(image));
     stats.patches = patches.any.size() + patches.split.size();
@@ -1007,7 +943,6 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
     for (size_t i = 0; i < all_images.size(); i++) {
         std::set<uint32_t> forced = profile.entries;
         all_patches.push_back(patches_of(patches, all_images[i]));
-        if (i < profile.disc.size()) forced.insert(profile.disc[i].heads.begin(), profile.disc[i].heads.end());
         all_blocks.push_back(blocks(all_images[i], leaders(all_images[i], all_patches.back(), forced)));
         for (auto& r : regions(i, all_patches.back(), all_blocks.back(), profile.entries)) all.push_back(std::move(r));
     }

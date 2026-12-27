@@ -792,7 +792,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             // m0recomp runs no static search of the disc: without a profile there is no port code to emit.
             const auto port_dir = output / "port";
             fs::remove_all(port_dir);
-            {
+            if (!port_profile.rows.empty() || !port_profile.sound.empty() || !port_profile.dsp.empty() || !port_profile.edits.empty()) {
                 std::vector<saturn_sound::Program> sound;
                 fs::create_directories(port_dir);
                 std::vector<std::unique_ptr<std::ofstream>> files;
@@ -802,12 +802,16 @@ static int m0recomp_run(int argc, char* argv[]) {
                     return *files.back();
                 });
                 saturn_sound::add_rows(sound, port_profile.sound);
-                files.push_back(std::make_unique<std::ofstream>(port_dir / "port_sound.c"));
-                saturn_sound::emit(*files.back(), sound);
-                port_sources.push_back("port/port_sound.c");
-                files.push_back(std::make_unique<std::ofstream>(port_dir / "port_dsp.c"));
-                saturn_dsp::emit(*files.back(), port_profile.dsp);
-                port_sources.push_back("port/port_dsp.c");
+                if (!sound.empty()) {
+                    files.push_back(std::make_unique<std::ofstream>(port_dir / "port_sound.c"));
+                    saturn_sound::emit(*files.back(), sound);
+                    port_sources.push_back("port/port_sound.c");
+                }
+                if (!port_profile.dsp.empty()) {
+                    files.push_back(std::make_unique<std::ofstream>(port_dir / "port_dsp.c"));
+                    saturn_dsp::emit(*files.back(), port_profile.dsp);
+                    port_sources.push_back("port/port_dsp.c");
+                }
                 for (auto& file : files) {
                     file->close();
                     if (!*file) throw std::runtime_error("Cannot write the Saturn port code");

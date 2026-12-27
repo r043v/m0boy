@@ -202,7 +202,7 @@ int main(int argc, char **argv) {
     if (!m || !pixels) { free(m); free(pixels); free(events); return 1; }
     g_machine = m;
     md_full_reset(m);
-    char save_name[64];
+    char save_name[1024];
     if (save_arg) snprintf(save_name, sizeof save_name, "%s", save_arg);
     else default_save_name(save_name, sizeof save_name);
     load_sram(save_name, m);

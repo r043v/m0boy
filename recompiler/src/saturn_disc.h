@@ -1,6 +1,5 @@
 #pragma once
-// The files of a Saturn disc, read once for everything that looks for code in them: the SH-2 programs
-// (saturn_static.h), the sound drivers (saturn_sound.h) and the effect programs (saturn_dsp.h).
+// The files of a Saturn disc, read once for the sound drivers (saturn_sound.h) and the effect programs (saturn_dsp.h).
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
