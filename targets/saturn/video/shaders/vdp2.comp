@@ -1178,8 +1178,8 @@ void main()
     uint memoKnown = 0u, memoDrawn = 0u, memoCalc = 0u;   // the UNIT layers already looked up
     uvec2 memo[4];
     LayerPixel underTop, underSecond, underThird;
-    uint underLine = 0u, underLineLayer = LAYER_RBG0;
-    bool underLineValid = false;
+    uvec2 underLine = uvec2(0u);                                  // coefficient line colours of RBG0 and RBG1
+    bvec2 underLineValid = bvec2(false);
     uvec2 next = SPLIT ? first : part;
     [[dont_unroll]] do {
         uvec2 here = next;
@@ -1196,9 +1196,8 @@ void main()
             // Without a split the sprite goes in first: what it hides is not looked up.
             if ((!SPLIT || UNIT != 0u) && sp.opaque && !sp.shadow && !windowHit(windowControl(0u), p, true))
                 addLayer(LayerPixel(LAYER_SPRITE, sp.rgb, sp.priority, true), none);
-            bool rotLineValid = false;
-            uint rotLine = 0u;
-            uint rotLineLayer = LAYER_RBG0;
+            bvec2 rotLineValid = bvec2(false);
+            uvec2 rotLine = uvec2(0u);
             gRotRepeatChar = false;
             gRotSel = 0u;
 
@@ -1248,9 +1247,10 @@ void main()
                     gRotSel = sel;
                     gRotPos = uvec2(pos >> 10);
                     uint over = (R03A() >> (10u + sel * 4u)) & 3u;
-                    bool bitmap = (R02A() & 0x200u) != 0u;
+                    uint chara = gRbg1 ? R028() : R02A() >> 8u;   // RBG1 has the character settings of NBG0
+                    bool bitmap = (chara & 2u) != 0u;
                     if (over == 3u) limit = uvec2(512u);
-                    else if (bitmap) limit = uvec2(512u, (R02A() & 0x400u) != 0u ? 512u : 256u);
+                    else if (bitmap) limit = uvec2(512u, (chara & 4u) != 0u ? 512u : 256u);
                     else limit = uvec2(2048u << ((R03A() >> (8u + sel * 4u)) & 1u), 2048u << ((R03A() >> (9u + sel * 4u)) & 1u));
                     mixed = over == 0u || (gRotPos.x < limit.x && gRotPos.y < limit.y);
                     repeated = !mixed && over == 1u && !bitmap;
@@ -1283,11 +1283,9 @@ void main()
                 if (lineValid) {
                     uint table = reg(0xa8u);
                     uint address = (((table & 7u) << 16) | reg(0xaau)) * 2u + ((table & 0x8000u) != 0u ? line * 2u : 0u);
-                    if (!rotLineValid || layer > rotLineLayer) {
-                        rotLineLayer = layer;
-                        rotLine = cramColor((((vramWord(address) >> 7) & 15u) << 7) | lineData);
-                    }
-                    rotLineValid = true;
+                    uint which = n == 4u ? 0u : 1u;
+                    rotLine[which] = cramColor((((vramWord(address) >> 7) & 15u) << 7) | lineData);
+                    rotLineValid[which] = true;
                 }
             }
             gRbg1 = false;
@@ -1323,7 +1321,7 @@ void main()
 #endif
 
             underTop = gTop; underSecond = gSecond; underThird = gThird;
-            underLine = rotLine; underLineLayer = rotLineLayer; underLineValid = rotLineValid;
+            underLine = rotLine; underLineValid = rotLineValid;
             gSub = here;
         }
         gSpriteWindow = sp.sd;
@@ -1334,14 +1332,17 @@ void main()
             addLayer(LayerPixel(LAYER_SPRITE, sp.rgb, sp.priority, true), none);
         }
         uint top = gTop.layer, second = gSecond.layer;
-        uint lineShown = top == underLineLayer && underLineValid ? underLine : lineColor;
+        uint lineShown = top == LAYER_RBG0 && underLineValid.x ? underLine.x
+                         : top == LAYER_NBG0 && underLineValid.y ? underLine.y : lineColor;
         bool topCalc = calcAllowed(top, sp) && gTop.calc && !windowHit(R0D6() >> 8, p, true);
 
         ivec3 out0 = unpack(gTop.rgb);
         if (topCalc) {
-            uint gradScreen = (ccctl >> 12) & 7u;
+            // BOKN: 0 sprites, 1 RBG0, 2 NBG0 / RBG1, 4 NBG1, 5 NBG2, 6 NBG3 (3 and 7 invalid).
+            uint bokn = (ccctl >> 12) & 7u;
+            uint gradScreen = bokn < 3u ? bokn : bokn - 1u;   // the layer number
             bool gradation = normalTv && (ccctl & 0x8000u) != 0u && ((R00E() >> 12) & 3u) == 0u
-                             && gradScreen != 1u && gradScreen < 6u && !(gradScreen == 2u && (R020() & 0x20u) != 0u)
+                             && bokn != 1u && bokn != 3u && bokn < 7u && !(bokn == 2u && (R020() & 0x20u) != 0u)
                              && (top == gradScreen || second == gradScreen);
             // Colour gradation prevents the line colour screen insertion.
             bool lineScreen = !gradation && top != LAYER_BACK && ((R0E8() >> lineBit(top)) & 1u) != 0u;
