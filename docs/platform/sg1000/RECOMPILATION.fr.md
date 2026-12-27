@@ -1,4 +1,4 @@
-# Master System / Game Gear : recompilation fidèle et vrai portage (`--sms-port`)
+# Master System, Game Gear et SG-1000 : recompilation fidèle et vrai portage (`--sms-port`, `--gg-port`, `--sg1000-port`)
 
 La recompilation Z80 Sega par défaut reste la **machine fidèle** décrite par
 `RECOMPILATION-MODELE-SATURN.fr.md` (modèle fidèle commun) :
@@ -9,9 +9,10 @@ la référence.
 
 ## Mode portage natif
 
-L'option explicite `--sms-port` (alias `--gg-port`, `--master-system-port`, et
-`--port` pour tous les systèmes portés) écrit `SG_PORT=1` dans
-`src/sg_config.h` et produit un projet en **vrai portage** :
+L'option explicite `--sms-port` (alias `--master-system-port`), `--gg-port`
+pour la Game Gear et `--sg1000-port` pour la SG-1000 (toutes via `--port`)
+écrivent `SG_PORT=1` dans `src/sg_config.h` et produisent un projet en
+**vrai portage** :
 
 - **Appels et retours C directs** : chaque cible statique d'un `CALL` commence
   une fonction C distincte (découpage de région dédié) ; le `CALL` pousse
@@ -48,36 +49,40 @@ L'option explicite `--sms-port` (alias `--gg-port`, `--master-system-port`, et
 
 ## Vérification
 
-`ctest -R sms_port_end_to_end` construit la fixture synthétique
-`tests/sms_port_fixture.py` (aucune ROM) : initialisation VDP mode 4 (palette,
-tuiles, table des noms), PSG à sortie constante non silencieuse, attente du
-VBlank par scrutation du compteur V en deux phases (`$7E`), sous-programme de
-dessin (activation de l'affichage, défilement, entrée de carte) et boucle de
-calcul en registres.  Le projet portage, le projet fidèle et le portage lancé
-avec `--interp` donnent les mêmes image PPM et WAV sur 10 trames.  Le test
-vérifie le relevé des attentes, la résolution des ports constants, l'appel et
-le retour C directs, et l'absence de `CY(`, `ADV(`, `SYNC(`, `BSYNC(` et
-`SG_IDLE(` dans le C généré.
+`ctest -R 'sms_port_end_to_end|gg_port_end_to_end|sg1000_port_end_to_end'`
+construit les fixtures synthétiques (aucune ROM) :
+`tests/sms_port_fixture.py` pour Master System et Game Gear (initialisation
+VDP mode 4 — palette, tuiles, table des noms visible dans la fenêtre 160x144
+de la Game Gear —, PSG à sortie constante non silencieuse, attente du VBlank
+par scrutation du compteur V `$7E`, sous-programme de dessin et boucle de
+calcul en registres), et `tests/sg_port_fixture.py` pour la SG-1000
+(initialisation TMS9918A en mode graphique I, SN76489 constant, attente du
+VBlank par scrutation du statut `$BF` ou par `HALT`, sous-programme de
+dessin, calcul en registres).  Pour chaque système, le projet portage, le
+projet fidèle et le portage lancé avec `--interp` donnent les mêmes image PPM
+et WAV sur 10 trames.  Les tests vérifient le relevé des attentes, la
+résolution des ports constants, l'appel et le retour C directs, et l'absence
+de `CY(`, `ADV(`, `SYNC(`, `BSYNC(` et `SG_IDLE(` dans le C généré.
 
 ## Mesure d'instructions hôte
 
-Fixture `fixture(compute_iters=250, wait='halt')` : le VBlank est attendu par
-`HALT` (saut à l'évènement, coût constant dans les deux modèles), le
-gestionnaire d'interruption accuse réception du VDP, puis le programme appelle
-le dessin et exécute 250 tours d'une boucle arithmétique de 6 instructions
-(~1 540 instructions invitées par trame).  La mesure passe `--no-render`
-(le tracé de lignes de l'hôte est coupé, les écritures VDP du jeu restent
-exécutées) pour isoler le code traduit.  `perf stat -e instructions:u`,
-différence entre 60 et 10 trames divisée par 50, sur cette machine (GCC
-16.2.1, hôte x86_64) :
+Fixtures de mesure avec `compute_iters=250` et attente par `HALT` (le coût de
+l'attente est le même dans les deux modèles), qui calculent en registres,
+appellent le sous-programme de dessin et attendent le VBlank.  La mesure
+passe `--no-render` (le tracé de lignes de l'hôte est coupé, les écritures
+VDP/PSG du jeu restent exécutées) et aucun `--shot`/`--wav` n'est demandé,
+pour isoler le code traduit.  `perf stat -e instructions:u`, différence entre
+60 et 10 trames divisée par 50, sur cette machine (Clang 23.1.1, hôte
+x86_64) :
 
-| Construction | Instructions hôte / trame |
-|---|---:|
-| Fidèle par défaut | 13 181 |
-| Portage `--sms-port` | 11 999 (**−9,0 %**) |
+| Construction | Master System | Game Gear | SG-1000 |
+|---|---:|---:|---:|
+| Fidèle par défaut | 13 181 | 13 418 | 12 254 |
+| Portage (`--sms-port` / `--gg-port` / `--sg1000-port`) | 11 999 (**−9,0 %**) | 11 979 (**−10,7 %**) | 11 217 (**−8,5 %**) |
 
-Image et son des deux constructions sont identiques (WAV comparé octet par
-octet).  Ce sont des observations de l'outil, pas une mesure matérielle.
+Images et son des constructions fidèle et portage sont identiques octet pour
+octet sur les fixtures (WAV comparé octet par octet).  Ce sont des
+observations de l'outil, pas une mesure matérielle.
 
 ## Différences légitimes
 

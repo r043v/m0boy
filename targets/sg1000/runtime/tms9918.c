@@ -798,12 +798,13 @@ static void vdp_line(unsigned y) {
     prev_y = y;
 }
 
+uint8_t sg_skip_render;
 void sg1000_vdp_catchup(void) {
     sg1000_t *m = &machine;
     while (m->render_line < SG_HEIGHT && (int32_t)(m->cyc - m->render_at) >= 0) {
         unsigned y = m->render_line++;
         m->render_at += SG_LINE_CYCLES;
-        vdp_line(y);
+        if (!sg_skip_render) vdp_line(y);
     }
 }
 

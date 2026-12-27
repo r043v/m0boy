@@ -126,7 +126,7 @@ tile_loop:
     djnz tile_loop
     ld a,0x00
     out (0xbf),a
-    ld a,0x78
+    ld a,0x7b
     out (0xbf),a
     ld hl,names
     ld b,64
@@ -158,7 +158,7 @@ draw:
     out (0xbf),a
     ld a,0x00
     out (0xbf),a
-    ld a,0x78
+    ld a,0x7b
     out (0xbf),a
     ld a,b
     and 0x01

@@ -688,8 +688,20 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
             std::ostringstream w;
             w << "# " << system_name << " port waits: " << es.port_waits << " recognised\n";
             for (const auto& row : es.port_wait_rows) w << row << "\n";
-            write(o.output / "sms_waits.txt", w.str());
-            write(o.output / "port_waits.txt", w.str());
+            const std::string waits = w.str();
+            write(o.output / "port_waits.txt", waits);
+            if (msx) {
+                write(o.output / "msx_waits.txt", waits);
+                write(o.output / "sms_waits.txt", waits);
+            } else if (o.mastersystem) {
+                write(o.output / "sms_waits.txt", waits);
+            } else if (gg) {
+                write(o.output / "gg_waits.txt", waits);
+                write(o.output / "sms_waits.txt", waits);
+            } else {
+                write(o.output / "sg1000_waits.txt", waits);
+                write(o.output / "sms_waits.txt", waits);
+            }
         }
 
         const bool pow2 = rom_size && !(rom_size & (rom_size - 1));
@@ -799,6 +811,7 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
                << "#define SG_CART_RAM 0\n"
                << "#define SG_LOW_RAM " << (o.target == TargetId::desktop ? 0 : 1) << " /* no room for the colour-pair table */\n"
                << "#define SG_MIX_SLOTS 48 /* colour blends: a pool of rows filled on demand (renderer asm on the META, little RAM) */\n"
+               << (o.port ? "#define SG_PORT 1\n" : "")
                << "#define SG_PRECISE " << (o.precise ? 1 : 0) << "\n"
                << "#define SG_TRACK_R " << (track_r ? 1 : 0) << " /* the ROM reads the refresh counter (LD A,R), or the build is precise */\n"
                << "#define SG_ROM_READS_R " << (reads_r ? 1 : 0) << "\n"
@@ -809,6 +822,7 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
                << "#define SG_ROM_MASK " << (pow2 ? rom_size - 1 : 0) << "u\n"
                << "#define SG_CART_RAM " << (cart_ram ? 1 : 0) << "\n"
                << "#define SG_LOW_RAM " << (cart_ram ? 1 : 0) << "\n"
+               << (o.port ? "#define SG_PORT 1\n" : "")
                << "#define SG_PRECISE " << (o.precise ? 1 : 0) << "\n"
                << "#define SG_TRACK_R " << (track_r ? 1 : 0) << " /* the ROM reads the refresh counter (LD A,R), or the build is precise */\n"
                << "#define SG_ROM_READS_R " << (reads_r ? 1 : 0) << "\n"

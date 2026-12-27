@@ -526,7 +526,8 @@ static int m0recomp_run(int argc, char* argv[]) {
             gb_port = true;
         } else if (arg == "--nes-port") {
             nes_port = true;
-        } else if (arg == "--sms-port" || arg == "--gg-port" || arg == "--master-system-port") {
+        } else if (arg == "--sms-port" || arg == "--gg-port" || arg == "--master-system-port" ||
+                   arg == "--sg1000-port" || arg == "--msx-port") {
             sg_port = true;
         } else if (arg == "--port") {
             gb_port = nes_port = sg_port = true;

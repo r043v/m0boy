@@ -235,6 +235,9 @@ uint32_t sg_state_bytes(void);
 void sg_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, int load);
 uint32_t sg_state_frame(void);
 
+/* Host measurement: skip line rendering (device timing stays). */
+extern uint8_t sg_skip_render;
+
 /* Audio: unsigned 8-bit samples at rate, following emulated time */
 void sg1000_audio_rate(unsigned rate);
 void sg1000_audio_catchup(void);
