@@ -1276,7 +1276,7 @@ static uint32_t h_compare_clock(uint32_t start, uint32_t end) {
 }
 
 /* Each phase is part of the snapshot so exploration can stop between CPU instructions. */
-static void run_frame(int single_step, unsigned stop_scanline, int draw) {
+static void run_frame_impl(int single_step, unsigned stop_scanline, int draw) {
     int ran = 0;
     if (machine.wip_pending) {
         const uint32_t master_clocks = machine.wip_pending;
@@ -1654,6 +1654,11 @@ static void run_frame(int single_step, unsigned stop_scanline, int draw) {
             break;
         }
     }
+}
+
+static void run_frame(int single_step, unsigned stop_scanline, int draw) {
+    run_frame_impl(single_step, stop_scanline, draw);
+    snes_dsp_flush_idle();
 }
 
 void snes_frame(void) { run_frame(0, 0, 1); }

@@ -437,6 +437,7 @@ typedef struct {
     snes_dsp_t dsp;
     uint8_t dsp_idle;     /* no DSP register write since reset: the clock
                            * updates only the state its idle chart touches */
+    uint32_t dsp_idle_pending; /* idle DSP clocks deferred to a frame edge */
     snes_dsp1_t dsp1;
     uint8_t dsp1_attached; /* the header declared a DSP-1 */
     snes_fx_t fx;
@@ -624,6 +625,15 @@ void snes_dsp_soft_reset(void);
 uint8_t snes_dsp_read(uint8_t at);
 void snes_dsp_write(uint8_t at, uint8_t v);
 void snes_dsp_clock(void);
+void snes_dsp_flush_idle(void);
+/* One SPC-cycle DSP clock: while the DSP is untouched since reset the
+ * cycle is only counted and the idle chart catches up at the next access
+ * or frame edge. */
+static inline void snes_dsp_tick(void) {
+    if (machine.dsp_idle && machine.dsp.regs[0x6C] == 0xE0 && !machine.s9x_idle_skip)
+        machine.dsp_idle_pending++;
+    else snes_dsp_clock();
+}
 void snes_dsp_sample(void);
 void snes_dsp_snapshot(void);
 void snes_dsp_restore(void);

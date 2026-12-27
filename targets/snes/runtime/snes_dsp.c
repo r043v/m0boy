@@ -67,6 +67,8 @@ static inline unsigned aram16(unsigned at) { return aram(at) | (unsigned)aram(at
 static struct {
     uint8_t core[CORE_BYTES];
     uint16_t ring_w;
+    uint8_t idle;
+    uint32_t idle_pending;
     unsigned writes;
     struct { uint16_t at; uint8_t old; } echo[16];
 } undo;
@@ -74,6 +76,8 @@ static struct {
 void snes_dsp_snapshot(void) {
     memcpy(undo.core, &machine.dsp, CORE_BYTES);
     undo.ring_w = machine.dsp.ring_w;
+    undo.idle = machine.dsp_idle;
+    undo.idle_pending = machine.dsp_idle_pending;
     undo.writes = 0;
 }
 
@@ -84,6 +88,8 @@ void snes_dsp_restore(void) {
     }
     memcpy(&machine.dsp, undo.core, CORE_BYTES);
     machine.dsp.ring_w = undo.ring_w;
+    machine.dsp_idle = undo.idle;
+    machine.dsp_idle_pending = undo.idle_pending;
 }
 
 static void echo_store(unsigned at, uint8_t v) {
@@ -534,13 +540,96 @@ static inline void dsp_idle_tick(snes_dsp_t *d) {
     }
 }
 
+static void dsp_idle_advance(snes_dsp_t *d, uint32_t n) {
+    while (n) {
+        if (d->clock == 0 && n >= 32) {
+            const uint16_t next = aram16(0x0002u);
+            const int16_t h0 = (int16_t)((int16_t)aram16(0x0000u) >> 1);
+            const int16_t h1 = (int16_t)((int16_t)aram16(0x0002u) >> 1);
+            d->next_block = next;
+            d->adsr1 = d->regs[R_ADSR1];
+            d->pitch = d->regs[R_PITCHL];
+            d->header = aram(0x0000u);
+            d->data = aram(0x0001u);
+            d->history_at = (uint8_t)((d->history_at + 1) & 7);
+            d->echo_address = (uint16_t)(d->esa * 0x100u + d->echo_at);
+            d->history[0][d->history_at] = h0;
+            d->history[1][d->history_at] = h1;
+            d->fir[0] = d->fir[1] = 0;
+            d->out[0] = d->out[1] = 0;
+            d->echo_mix[0] = d->echo_mix[1] = 0;
+            d->ring_w = (uint16_t)((d->ring_w + 2) & 8191);
+            d->mix[0] = d->mix[1] = 0;
+            d->pmon = (uint8_t)(d->regs[R_PMON] & 0xFEu);
+            d->non = d->regs[R_NON];
+            d->eon = d->regs[R_EON];
+            d->dir = d->regs[R_DIR];
+            d->echo_off = d->regs[R_FLG];
+            d->key_poll ^= 1;
+            if (d->key_poll) d->kon_written &= (uint8_t)~d->kon;
+            d->esa = d->regs[R_ESA];
+            if (!d->echo_at) d->echo_size = (uint16_t)((d->regs[R_EDL] & 15) * 0x800);
+            d->echo_at = (uint16_t)(d->echo_at + 4);
+            if (d->echo_at >= d->echo_size) d->echo_at = 0;
+            if (!(d->echo_off & 0x20)) {
+                const uint16_t s = (uint16_t)d->echo_mix[0];
+                echo_store(d->echo_address, (uint8_t)s);
+                echo_store((uint16_t)(d->echo_address + 1u), (uint8_t)(s >> 8));
+            }
+            d->echo_mix[0] = 0;
+            d->echo_off = d->regs[R_FLG];
+            if (d->key_poll) {
+                d->kon = d->kon_written;
+                d->koff = d->regs[R_KOFF];
+            }
+            d->count1 = d->count1 ? d->count1 - 1 : PERIOD1 - 1;
+            d->count3 = d->count3 ? d->count3 - 1 : PERIOD3 - 1;
+            d->count5 = d->count5 ? d->count5 - 1 : PERIOD5 - 1;
+            d->due = due1[d->count1] | due3[d->count3] | due5[d->count5];
+            if (d->due >> (d->regs[R_FLG] & 31) & 1u)
+                d->noise = (uint16_t)(d->noise >> 1 | ((d->noise ^ d->noise >> 1) & 1) << 14);
+            if (!(d->echo_off & 0x20)) {
+                const uint16_t s = (uint16_t)d->echo_mix[1];
+                echo_store((uint16_t)(d->echo_address + 2u), (uint8_t)s);
+                echo_store((uint16_t)(d->echo_address + 3u), (uint8_t)(s >> 8));
+            }
+            d->echo_mix[1] = 0;
+            d->clock = 0;
+            n -= 32;
+        } else {
+            dsp_idle_tick(d);
+            n--;
+        }
+    }
+}
+
+void snes_dsp_flush_idle(void) {
+    snes_dsp_t *d = &machine.dsp;
+    if (!machine.dsp_idle_pending) return;
+    const uint32_t n = machine.dsp_idle_pending;
+    machine.dsp_idle_pending = 0;
+    if (machine.dsp_idle && d->regs[R_FLG] == 0xE0)
+        dsp_idle_advance(d, n);
+    else {
+        for (uint32_t i = 0; i < n; i++) snes_dsp_clock();
+    }
+}
+
 void snes_dsp_clock(void) {
     snes_dsp_t *d = &machine.dsp;
-    if (machine.dsp_idle && d->regs[R_FLG] == 0xE0) {
-        dsp_idle_tick(d);
-        return;
+    if (__builtin_expect(machine.dsp_idle, 0)) {
+        if (d->regs[R_FLG] == 0xE0) {
+            if (machine.dsp_idle_pending) {
+                const uint32_t n = machine.dsp_idle_pending;
+                machine.dsp_idle_pending = 0;
+                dsp_idle_advance(d, n);
+            }
+            dsp_idle_tick(d);
+            return;
+        }
+        if (machine.dsp_idle_pending) snes_dsp_flush_idle();
+        machine.dsp_idle = 0;
     }
-    machine.dsp_idle = 0;
 #define TICK(t) case (t): dsp_tick(d, (t)); break
 #define TICK8(t) TICK(t); TICK(t + 1); TICK(t + 2); TICK(t + 3); TICK(t + 4); TICK(t + 5); TICK(t + 6); TICK(t + 7)
     switch (d->clock & 31u) {
@@ -561,6 +650,7 @@ uint8_t snes_dsp_read(uint8_t at) { return machine.dsp.regs[at & 0x7F]; }
 void snes_dsp_write(uint8_t at, uint8_t v) {
     snes_dsp_t *d = &machine.dsp;
     if (at & 0x80) return; /* the upper half only mirrors reads */
+    if (machine.dsp_idle_pending) snes_dsp_flush_idle();
     machine.dsp_idle = 0;
     d->regs[at] = v;
     if (at == R_KON) d->kon_written = v;
@@ -588,4 +678,5 @@ void snes_dsp_reset(void) {
     for (unsigned n = 0; n < 8; n++) machine.dsp.voice[n].offset = 1;
     snes_dsp_soft_reset();
     machine.dsp_idle = 1;
+    machine.dsp_idle_pending = 0;
 }

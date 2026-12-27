@@ -82,7 +82,7 @@ static uint8_t smp_read_special(uint16_t at) {
         case 1: return machine.smp.control;
         case 2: return machine.smp.dsp_addr;
         case 3:
-            if (!machine.s9x_idle_skip) { snes_dsp_clock(); smp_dsp_early_ticks++; }
+            if (!machine.s9x_idle_skip) { snes_dsp_tick(); smp_dsp_early_ticks++; }
             return snes_dsp_read(machine.smp.dsp_addr);
         case 4: case 5: case 6: case 7:
             if (!machine.s9x_idle_skip) {
@@ -168,6 +168,8 @@ static void smp_control(uint8_t v) {
 }
 
 static void smp_write(uint16_t at, uint8_t v) {
+    if (machine.dsp_idle_pending && !machine.s9x_idle_skip && at <= 3)
+        snes_dsp_flush_idle();
     if (!machine.s9x_idle_skip && at >= 0xF4 && at <= 0xF7) {
         const unsigned den = machine.pal ? 21281370u : 21477272u;
         smp_port_yield_check(smp_pos2, den);
@@ -190,7 +192,7 @@ static void smp_write(uint16_t at, uint8_t v) {
         case 1: smp_control(v); return;
         case 2: machine.smp.dsp_addr = v; return;
         case 3:
-            if (!machine.s9x_idle_skip) { snes_dsp_clock(); smp_dsp_early_ticks++; }
+            if (!machine.s9x_idle_skip) { snes_dsp_tick(); smp_dsp_early_ticks++; }
             snes_dsp_write(machine.smp.dsp_addr, v);
             return;
         case 4: case 5: case 6: case 7:
@@ -886,7 +888,7 @@ static inline void smp_cycle_tick(void) {
     s->tick8k = (uint8_t)(s->tick8k + 1);
     while (s->tick8k >= 128) { s->tick8k -= 128; smp_tick8k(); }
     if (smp_dsp_early_ticks) smp_dsp_early_ticks--;
-    else snes_dsp_clock();
+    else snes_dsp_tick();
     s->dsp_acc = (s->dsp_acc + 1) & 31u;
 }
 
