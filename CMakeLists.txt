@@ -993,6 +993,12 @@ set(GBL_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/common")
     target_compile_definitions(test_meta_ppu_reference_pal32 PRIVATE GBL_PPU_PAL32=1 GBL_PPU_BATCH=1)
     add_test(NAME meta_ppu_pal32_matches_per_pixel_reference COMMAND test_meta_ppu_reference_pal32)
 
+    # boot state, cartridge RAM beside the MBC3 clock, serial port
+    add_executable(test_meta_hw_rules "${GBL_META_DIR}/tests/hw_rules.c" ${GBL_META_RUNTIME_SOURCES})
+    target_include_directories(test_meta_hw_rules PRIVATE "${GBL_META_DIR}/runtime" "${GBL_META_DIR}/tests/config_cgb_cart")
+    target_compile_definitions(test_meta_hw_rules PRIVATE GBL_CGB=1)
+    add_test(NAME meta_hardware_rules COMMAND test_meta_hw_rules)
+
     add_executable(test_meta_lcd_queue "${GBL_META_DIR}/tests/lcd_queue.c")
     target_include_directories(test_meta_lcd_queue PRIVATE "${GBL_CONSOLES_DIR}/meta")
     add_test(NAME meta_lcd_queue_is_fifo_and_lossless COMMAND test_meta_lcd_queue)

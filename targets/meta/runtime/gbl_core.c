@@ -1326,6 +1326,9 @@ _Static_assert(offsetof(gbl_timer_state_t, core_next) == GBL_T_CORE_NEXT, "core_
 #define tima_sync gbl_timer_state.tima_sync
 #define serial_done gbl_timer_state.serial_done
 #define serial_busy gbl_timer_state.serial_busy
+/* serial_done is the next bit edge of the transfer in progress */
+static uint8_t serial_bits;
+static uint16_t serial_period;
 const uint8_t gbl_tac_shift[4] = {10, 4, 6, 8};
 #define tac_shift gbl_tac_shift
 
@@ -1450,12 +1453,16 @@ void gbl_sync_serial(uint32_t now);
 static inline __attribute__((always_inline))
 #endif
 void gbl_sync_serial(uint32_t now) {
-    if (serial_busy && (int32_t)(now - serial_done) >= 0) {
-        serial_busy = 0;
+    while (serial_busy && (int32_t)(now - serial_done) >= 0) {
+        /* An unconnected input is high. Each clock shifts one bit, so SB
+         * reads during the transfer see the partial result. */
+        gbl_io[0x01] = (uint8_t)((gbl_io[0x01] << 1) | 1u);
+        if (++serial_bits == 8) {
+            serial_busy = 0;
+            gbl_io[0x02] &= 0x7Fu;
+            IF |= 0x08;
+        } else serial_done += serial_period;
         core_invalidate();
-        gbl_io[0x01] = 0xFF;
-        gbl_io[0x02] &= 0x7F;
-        IF |= 0x08;
     }
     gbl_update_evt();
 }
@@ -1590,7 +1597,13 @@ uint8_t gbl_io_rd_c(uint8_t n);
 uint8_t gbl_io_rd(uint8_t n) {
     switch (n) {
     case 0x00: return gbl_joyp;
-    case 0x02: return gbl_io[0x02] | 0x7E;
+    case 0x01: gbl_sync_serial(gbr.cyc); return gbl_io[0x01];
+    case 0x02:
+        gbl_sync_serial(gbr.cyc);
+#if GBL_CGB
+        if (gbl_cgb) return gbl_io[0x02] | 0x7C; /* bit 1: the fast clock */
+#endif
+        return gbl_io[0x02] | 0x7E;
     case 0x04: return (uint8_t)((gbr.cyc - div_base) >> 8);
     case 0x05: timer_sync(gbr.cyc); return TIMA;
     case 0x07: return TAC | 0xF8;
@@ -1666,14 +1679,20 @@ void gbl_io_wr_c(uint8_t n, uint8_t v);
 void gbl_io_wr(uint8_t n, uint8_t v) {
     switch (n) {
     case 0x00: gbl_io[0x00] = v & 0x30; joypad_update(); return;
+    case 0x01: gbl_sync_serial(gbr.cyc); gbl_io[0x01] = v; return;
     case 0x02:
+        gbl_sync_serial(gbr.cyc);
         gbl_io[0x02] = v;
-        if ((v & 0x81) == 0x81) {
-            serial_busy = 1;
-            core_invalidate();
-            serial_done = gbr.cyc + 8u * 512u;
-            gbl_update_evt();
-        }
+        serial_busy = (v & 0x81u) == 0x81u; /* clearing bit 7 stops it */
+        serial_bits = 0;
+#if GBL_CGB
+        serial_period = gbl_cgb && (v & 2u) ? 16u : 512u;
+#else
+        serial_period = 512u;
+#endif
+        if (serial_busy) serial_done = gbr.cyc + serial_period;
+        core_invalidate();
+        gbl_update_evt();
         return;
     case 0x04:
         timer_sync(gbr.cyc);
@@ -1995,8 +2014,8 @@ uint8_t gbl_rd_slow(uint16_t a) {
 #if GBL_RTC && GBL_MBC == 3 && !defined(ESP8266)
     if (a >= 0xA000 && a < 0xC000 && mbc.ram_enable) {
         uint8_t sel = RTC_SEL();
-        /* Registers, then 0D-0F open bus. */
-        return sel >= 8 && sel <= 0xC ? rtc.latched[sel - 8] : 0xFF;
+        /* Registers, then 0D-0F open bus; below 8 the RAM banks. */
+        if (sel >= 8) return sel <= 0xC ? rtc.latched[sel - 8] : 0xFF;
     }
 #endif
 #if GBL_MBC == 2
@@ -2120,8 +2139,10 @@ void gbl_wr_slow(uint16_t a, uint8_t v) {
 #if GBL_RTC && GBL_MBC == 3 && !defined(ESP8266)
     if (a >= 0xA000 && a < 0xC000 && mbc.ram_enable) {
         uint8_t sel = RTC_SEL();
-        if (sel >= 8 && sel <= 0xC) rtc_reg_write(sel - 8, v);
-        return; /* 0D-0F: ignored, like the real chip */
+        if (sel >= 8) {
+            if (sel <= 0xC) rtc_reg_write(sel - 8, v);
+            return; /* 0D-0F: ignored, like the real chip */
+        }
     }
 #endif
 #if GBL_MBC == 2
@@ -2606,6 +2627,8 @@ void gbl_reset(void) {
     div_base = (uint32_t)0 - 0xABCCu;
     tima_sync = 0;
     serial_busy = 0;
+    serial_bits = 0;
+    serial_period = 0;
     core_invalidate();
 
     map_pages();
@@ -2613,7 +2636,7 @@ void gbl_reset(void) {
     /* a cartridge with $143 bit 7 boots in colour mode: A=$11 (CGB) */
     if (gbl_rd(0x143) & 0x80) {
         gbl_cgb = 1;
-        gbr.a = 0x11; gbr.zr = 1; gbr.nf = 0; gbr.hf = 0; gbr.cf = 0;
+        gbr.a = 0x11; gbr.zr = 0; /* F=$80 */ gbr.nf = 0; gbr.hf = 0; gbr.cf = 0;
         gbr.bc = 0x0000; gbr.de = 0xFF56; gbr.hl = 0x000D;
     }
 #endif
@@ -2643,6 +2666,8 @@ static void state_mem(gbl_state_fn io, void *ctx, int load) {
     io(&gbl_ie, sizeof(gbl_ie), ctx);
     io(&mbc, sizeof(mbc), ctx);
     io(&gbl_timer_state, sizeof(gbl_timer_state), ctx);
+    io(&serial_bits, sizeof(serial_bits), ctx);
+    io(&serial_period, sizeof(serial_period), ctx);
     io(&buttons, sizeof(buttons), ctx);
     io(&gbl_frame, sizeof(gbl_frame), ctx);
 #if GBL_RTC && GBL_MBC == 3 && !defined(ESP8266)
