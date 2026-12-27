@@ -602,9 +602,10 @@ consommer).
 
 Le générateur ne cherche plus de code par lui-même dans la ROM : le code à
 compiler vient de la couverture de deepeel (`--coverage`). Une adresse hors de
-cette couverture reste jouable par l'interpréteur. Seule exception : sur
-SG-1000, Game Gear et Master System, le balayage statique des zones
-code/données reste actif par défaut (`--no-scan`, `--no-infer-data`).
+cette couverture reste jouable par l'interpréteur. L'analyse statique est dans
+deepeel : sa couverture marque ce qu'il n'a atteint que statiquement (drapeaux 4
+et 20), et tous les lecteurs le compilent. Sur les machines Sega et MSX, m0boy
+lit la couverture de deepeel directement, lignes `# window` comprises.
 
 `--meta-precise` synchronise avant chaque instruction et calcule tous les
 drapeaux : le code recompilé doit alors donner exactement le `run_hash` de

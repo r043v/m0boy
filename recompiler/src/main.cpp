@@ -403,11 +403,10 @@ static int m0recomp_run(int argc, char* argv[]) {
         }
     }
     std::string rom_path, output_dir, output_prefix; // what to read, where to write
-    bool disasm_only = false, aggressive_scan = true;
+    bool disasm_only = false;
     size_t limit_instructions = 0; // --limit, --disasm only
     int specific_bank = -1;        // --bank
     bool emit_comments = false;
-    bool infer_data_zones = true;
     std::string system_name = "auto";
     std::optional<m0boy::CpuId> requested_cpu;
     bool list_systems = false;
@@ -448,9 +447,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                  arg == "--limit" || arg == "--bank") continue; // trailing option without its value
         else if (arg == "-d" || arg == "--disasm") { disasm_only = true; }
         else if (arg == "--comments") { emit_comments = true; }
-        else if (arg == "--no-scan") { aggressive_scan = false; }
-        else if (arg == "--no-infer-data") { infer_data_zones = false;
-        } else if (arg == "--system" || arg == "--cpu") {
+        else if (arg == "--system" || arg == "--cpu") {
             if (at + 1 >= argc) {
                 std::cerr << "Error: " << arg << " requires a value\n";
                 return 1;
@@ -1277,8 +1274,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.fill_bytes = meta_fill;
         options.rom_plan = rom_plan;
         options.precise = meta_precise;
-        options.aggressive_scan = aggressive_scan;
-        options.infer_data_zones = infer_data_zones;
         if (g_meta_sync_cycles >= 0) options.sync_cycles = static_cast<unsigned>(g_meta_sync_cycles);
         options.compiler = meta_compiler;
         std::string error;
@@ -1287,9 +1282,8 @@ static int m0recomp_run(int argc, char* argv[]) {
             return fail(error);
         }
         std::cout << "Generated " << system_label << " project for " << target << ": " << options.output << "\n"
-                  << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played, "
-                  << stats.speculative << " reached statically, " << stats.swept << " swept)\n"
-                  << "  static sweep:       " << stats.data_zones << " data zone(s), " << stats.data_bytes << " ROM byte(s)\n"
+                  << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " from the coverage, "
+                  << stats.speculative << " reached from it)\n"
                   << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
                   << (stats.ramps ? "  padding ramps:      " + std::to_string(stats.ramps) + " played instruction(s) of 00/FF runs left to the interpreter\n" : std::string())
                   << (stats.cart_ram ? (gamegear ? (target == "desktop" ? "  cartridge RAM:      32 KiB, 16 KiB window at 8000-BFFF\n"

@@ -33,16 +33,13 @@ INPUT = '20:64:5,30:16:10,40:8:20'  # START, button 1, right
 
 def as_deepeel(text, system):
     """An m0boy profile as deepeel writes it: ROM offsets (bank, 4000-7FFF for
-    every switchable bank) and, apart, the CPU windows each 8 KiB unit ran at."""
-    windows, lines = {}, []
+    every switchable bank) and the CPU address each byte ran at (@)."""
+    lines = []
     for loc, hits in re.findall(r'^([0-9a-f]{6}) (\d+)$', text, re.M):
         page, pc = int(loc, 16) >> 16, int(loc, 16) & 0xffff
         offset = pc & 0x3fff
-        unit = page * 2 + (offset >> 13)
-        windows[unit] = windows.get(unit, 0) | 1 << (pc >> 13)
-        lines.append('%02x %04x 21 %s' % (page, offset + (0x4000 if page else 0), hits))
+        lines.append('%02x %04x 21 %s @%04x' % (page, offset + (0x4000 if page else 0), hits, pc))
     return ('# deepeel %s coverage v1 (generic kernel): bank offset flags hits\n' % system
-            + ''.join('# window %x %02x\n' % item for item in sorted(windows.items()))
             + '\n'.join(lines) + '\n')
 
 

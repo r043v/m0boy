@@ -1,7 +1,13 @@
 /* The one reader of deepeel's coverage, whatever the console: lines of
  * "bank offset flags hits [run]", bank/offset/flags/run in hexadecimal, hits
  * in decimal.  `hits` is the heat deepeel measured: how often the instruction
- * starting there ran. */
+ * starting there ran.
+ *
+ * Optional tokens may end a line, after those fields, any number of times;
+ * readers that do not know them ignore them:
+ *   @ADDR  a CPU address (hex) the byte was reached at
+ *   ~CTX   a context (hex) it was reached in: bank, MPR, flags
+ */
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -17,6 +23,7 @@ struct CovLine {
     unsigned bank = 0, offset = 0, flags = 0;
     uint64_t hits = 1; /* 1 when the line gives none */
     unsigned run = 1;  /* bytes a proven-data line stands for (compact form) */
+    std::vector<uint32_t> cpu, context; /* the @ and ~ tokens */
     uint32_t at() const { return bank * 0x4000u + (offset & 0x3FFF); } /* ROM offset */
     /* reached by the game itself: not forced, not data */
     bool played() const { return !(flags & (kSpeculative | kData)); }
@@ -33,6 +40,10 @@ inline bool parse_cov_line(const std::string& text, CovLine& line) {
     if (n < 3) return false;
     line.hits = hits ? hits : 1;
     if (!line.run) line.run = 1;
+    for (size_t i = text.find_first_of("@~"); i != std::string::npos; i = text.find_first_of("@~", i + 1)) {
+        unsigned value = 0;
+        if (std::sscanf(text.c_str() + i + 1, "%x", &value) == 1) (text[i] == '@' ? line.cpu : line.context).push_back(value);
+    }
     return true;
 }
 
@@ -46,13 +57,6 @@ template <class F> void each_cov_line(std::istream& in, F&& take) {
 /* the first line of a coverage deepeel wrote: "# deepeel <console> coverage v1 ..." */
 inline bool is_cov_header(const std::string& first) {
     return first.rfind("# deepeel ", 0) == 0 && first.find(" coverage v1") != std::string::npos;
-}
-
-/* "# window UNIT MASK": the 8 KiB ROM unit UNIT was reached at the CPU
- * addresses w * 8 KiB, one bit of MASK per w.  Written for the machines whose
- * mapper an offset cannot tell. */
-inline bool parse_cov_window(const std::string& text, unsigned& unit, unsigned& mask) {
-    return std::sscanf(text.c_str(), "# window %x %x", &unit, &mask) == 2;
 }
 
 /* the instruction heads the coverage holds: executed (natural and forced)

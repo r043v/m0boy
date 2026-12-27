@@ -88,8 +88,6 @@ inline void print_usage(const char* program) {
   --comments            Include the disassembly comments (default: off, they
                         more than double the size of the generated C)
   --bank <n>            --disasm: the bank to list
-  --no-scan             Disable speculative code seeding (enabled by default)
-  --no-infer-data       Disable the static code/data sweep (enabled by default)
   --version             Print the m0recomp version
   --meta-version        Print the Gamebuino META edition version (stamped into firmwares)
   --espboy-version      Print the ESPboy edition version

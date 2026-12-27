@@ -27,15 +27,10 @@ struct GenerateOptions {
     size_t bytes_per_instruction = 0; ///< flash per compiled instruction; 0: the default estimate
     size_t fill_bytes = 0;         ///< Game Gear: flash left by a measured build, spent on more ROM sectors
     std::filesystem::path rom_plan; ///< Game Gear: SD reads each ROM block saves (tools/profile m0romsim)
-    bool aggressive_scan = true;  ///< seed sweep-validated unreached courses
-    bool infer_data_zones = true;  ///< static code/data sweep of the ROM
 };
 
 struct GenerateStats {
     size_t covered = 0, compiled = 0, speculative = 0, regions = 0, entries = 0;
-    size_t swept = 0;          ///< instructions added by the speculative sweep
-    size_t data_zones = 0;     ///< inferred data zones (>= 512 bytes)
-    size_t data_bytes = 0;     ///< ROM bytes inside those zones
     size_t ramps = 0;          ///< profiled padding instructions left to the interpreter
     bool cart_ram = false;
     size_t streamed_pages = 0; ///< Game Gear pages left on the SD card

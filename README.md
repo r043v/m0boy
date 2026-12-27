@@ -95,9 +95,8 @@ user guide is [docs/GUIDE.fr.md](docs/GUIDE.fr.md).
 
 - **Coverage-guided compilation**: the code to compile is what deepeel's
   coverage holds (exploration, TAS replays, played sessions), most executed
-  first; m0boy looks for no code by itself, except the speculative code/data
-  sweep of the SG-1000, Game Gear and Master System generator (on by default,
-  `--no-scan --no-infer-data` to drop it). Play sessions are kept per ROM in
+  first; m0boy looks for no code by itself: static analysis is deepeel's, and its
+  coverage carries what it found. Play sessions are kept per ROM in
   one store shared by every target (`profiles/<system>/<game>/`).
 - **Faithful fallback**: the generated C keeps the source CPU's semantics;
   a precise build (`--meta-precise`) is **checked** identical to the

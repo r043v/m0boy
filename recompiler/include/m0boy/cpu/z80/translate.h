@@ -48,9 +48,6 @@ struct EmitStats {
     size_t covered = 0, compiled = 0, speculative = 0, regions = 0, entries = 0;
     size_t native = 0, generic = 0;
     size_t idle = 0;       ///< JR $, JP $ and flag-polling loops spent at once (SG_IDLE)
-    size_t swept = 0;      ///< instructions added by the speculative sweep
-    size_t data_zones = 0; ///< inferred data zones (>= 512 bytes)
-    size_t data_bytes = 0; ///< ROM bytes inside those zones
     size_t ramps = 0;      ///< profiled instructions left out: runs of 00 (NOP) or FF (RST 38) padding
     std::vector<uint32_t> locations; ///< every compiled instruction (Loc), ascending
 };
@@ -68,10 +65,6 @@ struct Entry {
     Loc loc;
     int region;
 };
-
-/// Adds one swept instruction: -1 nothing added (present, budget, not
-/// decodable), 0 added and control does not fall through, 1 added.
-using Seed = std::function<int(Loc)>;
 
 class Platform {
 public:
@@ -111,8 +104,6 @@ public:
     virtual std::vector<Loc> roots() const = 0;
     /// Static entry points of the reachability walk.
     virtual std::vector<Loc> seeds() const { return roots(); }
-    /// Adds instructions the walk did not reach.
-    virtual void sweep(const Seed &, const std::function<void()> & /*walk*/, EmitStats &) {}
     virtual std::string banner() const = 0;
     /// Statement(s) run on entry of a region made of these instructions
     /// (location, length): returns when the code is no longer there.

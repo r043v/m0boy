@@ -84,8 +84,8 @@ struct Profile {
 
 /* Where the console puts a byte of deepeel's coverage, which names it by its
  * ROM offset.  Flat boards: at base + offset.  Paged ones: the location is
- * page << 16 | pc and the "# window" lines say through which 8 KiB CPU
- * windows the unit was reached. */
+ * page << 16 | pc and the line's "@" tokens say at which CPU addresses the
+ * byte was reached. */
 struct RomMap {
     bool paged = false;
     unsigned base = 0;        ///< flat: CPU address of the ROM's first byte
@@ -93,26 +93,22 @@ struct RomMap {
     size_t rom_size = 0;
 };
 
-void locate(const RomMap& map, const std::map<unsigned, unsigned>& windows, uint32_t at, std::vector<Loc>& out) {
+void locate(const RomMap& map, const m0boy::deepeel::CovLine& line, std::vector<Loc>& out) {
     out.clear();
+    const uint32_t at = line.at();
     if (at >= map.rom_size) return;
     if (!map.paged) {
         if (map.base + at < 0x10000u) out.push_back(map.base + at);
         return;
     }
-    const uint32_t page = at >> map.bank_shift, unit = at >> 13, in_unit = at & 0x1fffu;
-    const auto seen = windows.find(unit);
-    if (seen != windows.end())
-        for (unsigned w = 0; w < 6; w++) { /* C000 and above is RAM */
-            if (!(seen->second >> w & 1) || (map.bank_shift == 14 && (w & 1) != (unit & 1))) continue;
-            out.push_back(page << 16 | (w * 0x2000u + in_unit));
-        }
+    const uint32_t page = at >> map.bank_shift, mask = (1u << map.bank_shift) - 1;
+    for (const uint32_t pc : line.cpu) /* C000 and above is RAM */
+        if (pc < 0xc000u && (pc & mask) == (at & mask)) out.push_back(page << 16 | pc);
     if (!out.empty()) return;
-    /* a coverage written without windows: the usual slot of the page */
-    unsigned w;
-    if (map.bank_shift == 14) w = (page < 2 ? page : 2) * 2 + (unit & 1);
-    else w = map.base ? 2 + (unit & 3) : unit < 6 ? unit : 4 + (unit & 1); /* MSX : Korean 150-in-1 */
-    out.push_back(page << 16 | (w * 0x2000u + in_unit));
+    /* no address (an older coverage, a speculative gap): the usual slot of the page */
+    const uint32_t slot = map.bank_shift == 14 ? (page < 2 ? page : 2)
+                          : map.base ? 2 + (page & 3) : page < 6 ? page : 4 + (page & 1); /* MSX : Korean 150-in-1 */
+    out.push_back(page << 16 | ((slot << map.bank_shift) + (at & mask)));
 }
 
 /* Hottest first, across files; "# cart-ram" when the profiled run wrote to
@@ -146,14 +142,11 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
         uint64_t total = 0, frames = 0;
         bool bank_format = deepeel || bank_shift == 14;
         if (deepeel) {
-            std::map<unsigned, unsigned> windows;
             std::vector<m0boy::deepeel::CovLine> heads;
             bool starts = false;
             while (std::getline(file, line)) {
-                unsigned unit = 0, mask = 0;
                 m0boy::deepeel::CovLine l;
-                if (m0boy::deepeel::parse_cov_window(line, unit, mask)) windows[unit] |= mask;
-                else if (m0boy::deepeel::parse_cov_line(line, l) && l.code()) {
+                if (m0boy::deepeel::parse_cov_line(line, l) && l.code()) {
                     starts = starts || (l.flags & m0boy::deepeel::kStart);
                     heads.push_back(l);
                 }
@@ -164,7 +157,7 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
             for (const auto& l : heads) {
                 const bool played = l.flags & m0boy::deepeel::kExecuted;
                 if (played && starts && !(l.flags & m0boy::deepeel::kStart)) continue;
-                locate(map, windows, l.at(), locs);
+                locate(map, l, locs);
                 for (const Loc loc : locs) {
                     if (!played) { guessed.insert(loc); continue; }
                     uint32_t& sum = profile.hits[loc];
@@ -433,7 +426,6 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         const auto src = o.output / "src";
 
         EmitOptions eo;
-        bool o_aggressive = o.aggressive_scan, o_infer = o.infer_data_zones;
         eo.precise = o.precise;
         eo.sync_cycles = o.sync_cycles;
         eo.cart_ram = cart_ram;
@@ -449,12 +441,8 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
                 eo.bank_shift = 13;
                 eo.msx_mapper = msx_layout.mapper;
                 eo.sync_stores = true; /* a store may reach a bank register: sync, then look the code up again */
-                o_aggressive = false;
-                o_infer = false;
             }
         }
-        eo.aggressive_scan = o_aggressive;
-        eo.infer_data_zones = o_infer;
         eo.ram = ram_image;
         eo.entries.assign(entries.begin(), entries.end());
         /* Codemasters boards: checksum and its complement at 7FE6/7FE8 */
@@ -766,9 +754,6 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         stats.covered = es.covered;
         stats.compiled = es.compiled;
         stats.speculative = es.speculative;
-        stats.swept = es.swept;
-        stats.data_zones = es.data_zones;
-        stats.data_bytes = es.data_bytes;
         stats.regions = es.regions;
         stats.entries = es.entries;
         stats.ramps = es.ramps;
@@ -1184,10 +1169,7 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         write(o.output / "README.md",
               "# " + system_name + " project: " + o.name + "\n\nRecompiled Z80 code (regions of C) with interpreter fallback.\n\n" +
               "Source: " + system_name + ". Destination: " + target + ". Compiled instructions: " + std::to_string(es.compiled) +
-              " (" + std::to_string(es.covered) + " played, " + std::to_string(es.swept) +
-              " from the speculative sweep), regions: " + std::to_string(es.regions) + ".\n" +
-              "Static sweep: " + std::to_string(es.data_zones) + " data zone(s), " +
-              std::to_string(es.data_bytes) + " ROM byte(s) never decoded as code.\n\n" +
+              " (" + std::to_string(es.covered) + " from the coverage), regions: " + std::to_string(es.regions) + ".\n\n" +
               "Host: cmake -G Ninja -S host -B host/build && ninja -C host/build\n" +
               "Run: host/build/" + o.name + "_host --frames 300 [--interp] [--shot image.ppm]\n\n" +
               (o.target == TargetId::pokitto ? "Firmware: cmake -G Ninja -S . -B build -DCMAKE_TOOLCHAIN_FILE=arm-toolchain.cmake && ninja -C build\n"

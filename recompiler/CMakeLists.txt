@@ -54,7 +54,6 @@ set_target_properties(m0boy_frontends PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Game Boy emitter and the console front ends.
 add_library(m0recomp_core STATIC
-    src/code_scan.cpp
     src/system/console_project.cpp
     src/system/gp32_aot.cpp
     src/system/gba_aot.cpp

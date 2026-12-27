@@ -29,8 +29,6 @@ struct EmitOptions : z80tr::Options {
     unsigned msx_ram = 0x2000; ///< msx: bytes of RAM at the top of the address space
     unsigned msx_init = 0;     ///< msx: INIT routine, a code entry
     unsigned msx_mapper = 0;   ///< msx: bank mapper (m0_msx_layout.h, 0: unbanked); with `banked`, 8 KiB units (bank_shift 13)
-    bool aggressive_scan = true;  ///< seed sweep-validated unreached courses (GB aggressive scan)
-    bool infer_data_zones = true; ///< static code/data sweep of the ROM before seeding
     /// 8 KiB snapshot of C000-DFFF from a played session: code the game wrote
     /// in RAM compiles at its own addresses (locations stay the plain pc).
     /// A later session that rewrites that code would diverge — check the

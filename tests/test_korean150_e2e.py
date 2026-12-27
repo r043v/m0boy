@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix='korean150_') as temporary:
     for target, precise in (('desktop', True), ('espboy', True), ('desktop', False)):
         project = root / (target + ('' if precise else '-fast'))
         run(a.recompiler, rom, '--target', target, '--coverage', cov, *(['--meta-precise'] if precise else []),
-            '--no-scan', '--no-infer-data', '--output-prefix', 'synthetic', '-o', project)
+            '--output-prefix', 'synthetic', '-o', project)
         config = (project / 'src/sg_config.h').read_text()
         assert '#define GG_MAPPER 2' in config and f'#define SG_PRECISE {int(precise)}' in config
         if target == 'espboy':

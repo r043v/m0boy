@@ -973,16 +973,6 @@ std::string Emitter::run(const std::vector<HotLoc>& hot, EmitStats& stats) {
         }
     };
     drain();
-    p_.sweep([&](Loc a) {
-        if (ins_.count(a) || ins_.size() >= opt_.max_instructions) return -1;
-        Ins in;
-        if (!decode(a, in)) return -1;
-        in.covered = false;
-        in.hits = 0;
-        ins_[a] = in;
-        work.push_back(a);
-        return in.flow == Flow::Ret || in.flow == Flow::Reti || in.flow == Flow::Jump || in.flow == Flow::JumpDyn ? 0 : 1;
-    }, drain, stats);
     stats.compiled = ins_.size();
     stats.speculative = stats.compiled - stats.covered;
     stats.locations.clear();

@@ -113,10 +113,9 @@ utilisateur complet est [docs/GUIDE.fr.md](docs/GUIDE.fr.md).
 
 - **Compilation guidée par la couverture** : le code à compiler est celui que
   porte la couverture de deepeel (exploration, TAS rejoués, parties jouées),
-  le plus exécuté d'abord ; m0boy ne cherche pas de code par lui-même, sauf
-  le balayage statique spéculatif code/données du générateur SG-1000, Game
-  Gear et Master System (actif par défaut, `--no-scan --no-infer-data` pour
-  s'en passer). Les sessions sont gardées par ROM dans un magasin partagé par
+  le plus exécuté d'abord ; m0boy ne cherche pas de code par lui-même :
+  l'analyse statique est celle de deepeel, et sa couverture porte ce qu'elle a
+  trouvé. Les sessions sont gardées par ROM dans un magasin partagé par
   toutes les cibles (`profiles/<système>/<jeu>/`).
 - **Repli fidèle** : le C généré garde la sémantique du CPU source ; un
   build précis (`--meta-precise`) est **vérifié** identique à
