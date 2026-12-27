@@ -79,8 +79,8 @@ uint64_t snes_ctx_key(const snes_cpu_t *cpu) {
     return snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e);
 }
 
-/* the cartridge's windows: LoROM banks repeat every $400000, HiROM every
- * $400000 as well, the mirrors of $40-$7D and $C0-$FF only in HiROM;
+/* the cartridge's windows: LoROM banks repeat every $800000 (A23 is not
+ * connected), HiROM every $400000;
  * ExHiROM: banks $C0-$FF at the file's start, $00-$3F/$80-$BF at $400000 */
 static uint32_t rom_offset(const snes_cpu_t *c, uint32_t at) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
@@ -88,7 +88,7 @@ static uint32_t rom_offset(const snes_cpu_t *c, uint32_t at) {
         return bank >= 0xC0 ? (uint32_t)(bank - 0xC0) * 0x10000u + off
                             : 0x400000u + (uint32_t)(bank & 0x3F) * 0x10000u + off;
     if (c->hirom) return (uint32_t)(bank & 0x3F) * 0x10000u + off;
-    return (uint32_t)(bank & 0x3F) * 0x8000u + (off & 0x7FFFu);
+    return snes_lorom_offset(at, c->rom_bytes);
 }
 
 enum {
@@ -520,14 +520,16 @@ static void io_write(uint16_t at, uint8_t v) {
     }
 }
 
-/* the SRAM window $6000-$7FFF: LoROM banks $00-$3F/$80-$BF, HiROM banks
- * $20-$3F/$A0-$BF ($20-$3F of the masked bank); the window mirrors the
- * cartridge's declared size */
+/* the SRAM window $6000-$7FFF: HiROM banks $20-$3F/$A0-$BF, and banks
+ * $00-$3F/$80-$BF on the S-DD1 boards (a plain LoROM leaves the area to
+ * the expansion port; the snes9x profile still maps it); the window mirrors the cartridge's declared size */
 static int sram_window(snes_cpu_t *c, uint32_t at) {
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     if (off < 0x6000 || off >= 0x8000) return 0;
     if (!(bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF))) return 0;
-    return !(c->hirom || c->exhirom) || (bank & 0x3F) >= 0x20;
+    if (!(c->hirom || c->exhirom)) /* the snes9x profile keeps its replays' map */
+        return machine.sdd1_attached || machine.s9x_idle_skip;
+    return (bank & 0x3F) >= 0x20;
 }
 
 /* LoROM cartridges put the SRAM at banks $70-$7D/$F0-$FF, offsets
@@ -540,16 +542,21 @@ static int sram_bank_window(snes_cpu_t *c, uint32_t at) {
     return (bank >= 0x70 && bank <= 0x7D) || (bank >= 0xF0 && !machine.sdd1_attached);
 }
 
-/* the DSP-1's register window: LoROM banks $30-$3F/$B0-$BF from $8000,
- * HiROM banks $00-$0F/$80-$8F at $6000-$7FFF; even byte DR, odd byte SR */
+/* the DSP-1's register window: LoROM banks $30-$3F/$B0-$BF, DR at
+ * $8000-$BFFF and SR at $C000-$FFFF; HiROM banks $00-$1F/$80-$9F, DR at
+ * $6000-$6FFF and SR at $7000-$7FFF */
 static int dsp1_window(snes_cpu_t *c, uint32_t at) {
     if (!machine.dsp1_attached) return 0;
     const unsigned bank = at >> 16, off = at & 0xFFFF;
     if (c->hirom)
         return off >= 0x6000 && off < 0x8000 &&
-               (bank <= 0x0F || (bank >= 0x80 && bank <= 0x8F));
+               (bank <= 0x1F || (bank >= 0x80 && bank <= 0x9F));
     return off >= 0x8000 &&
            ((bank >= 0x30 && bank <= 0x3F) || (bank >= 0xB0 && bank <= 0xBF));
+}
+
+static int dsp1_status(const snes_cpu_t *c, uint32_t at) {
+    return (at & 0xFFFFu) >= (c->hirom ? 0x7000u : 0xC000u);
 }
 
 /* the SuperFX's register window: banks $00-$3F/$80-$BF at $3000-$34FF
@@ -641,7 +648,7 @@ int32_t snes_rom_index(uint32_t at) {
         !c->hirom && !c->exhirom && !machine.sa1_attached &&
         !machine.fx_attached && !machine.dsp1_attached && !machine.sdd1_attached &&
         !any_new_mapper()) {
-        const uint32_t index = ((at & 0x3f0000u) >> 1) | (at & 0x7fffu);
+        const uint32_t index = snes_lorom_offset(at, c->rom_bytes);
         return index < c->rom_bytes ? (int32_t)index : -1;
     }
     return rom_index_mapped(at);
@@ -816,7 +823,7 @@ uint8_t snes_bus_read(uint32_t at) {
         else v = machine.fx_ram[fx_ram_index(at)];
         SNES_SINK(cart, fx_ram_index(at), 0);
     } else if (dsp1_window(c, at)) {
-        v = (off & 1) ? snes_dsp1_sr_read() : snes_dsp1_dr_read();
+        v = dsp1_status(c, at) ? snes_dsp1_sr_read() : snes_dsp1_dr_read();
         SNES_SINK(io, (uint16_t)off, v, 0);
     } else if (machine.sram_bytes && sram_window(c, at)) {
         v = machine.sram[(off - 0x6000u) & (machine.sram_bytes - 1)];
@@ -825,8 +832,7 @@ uint8_t snes_bus_read(uint32_t at) {
         v = machine.sram[off & (machine.sram_bytes - 1)];
         SNES_SINK(cart, off & (machine.sram_bytes - 1), 0);
     } else if ((bank >= 0x40 && bank <= 0x7D) || bank >= 0xC0) {
-        /* LoROM: those banks mirror $00-$3D (the offset maths already
-         * masks); HiROM/ExHiROM: $C0-$FF is the ROM's start, the mirrors
+        /* LoROM: the upper banks go on through the ROM; HiROM/ExHiROM: $C0-$FF is the ROM's start, the mirrors
          * wrap on the declared size */
         if (c->hirom || c->exhirom) {
             const uint32_t fo = rom_offset(c, at) % (c->rom_bytes ? c->rom_bytes : 1);
@@ -846,6 +852,8 @@ uint8_t snes_bus_read(uint32_t at) {
             v = fo < c->rom_bytes ? c->rom[fo] : c->mdr;
             if (fo < c->rom_bytes) TRACE_ROM(fo);
         }
+    } else if (off < 0x8000) {
+        v = c->mdr; /* nothing answers in the expansion area */
     } else { /* banks $00-$3F and $80-$BF from $8000: the cartridge */
         if (machine.fx_attached && (machine.fx.sfr & 0x20) && (machine.fx.scmr & 0x10))
             v = fx_bus_vector[at & 15];
@@ -901,7 +909,7 @@ void snes_bus_write(uint32_t at, uint8_t v) {
         machine.fx_ram[fi] = v; /* writes land even while the GSU runs */
         SNES_SINK(cart, fi, 1);
     } else if (dsp1_window(c, at)) {
-        if (!(off & 1)) snes_dsp1_dr_write(v); /* the status register is read-only */
+        if (!dsp1_status(c, at)) snes_dsp1_dr_write(v); /* SR is read-only */
         SNES_SINK(io, (uint16_t)off, v, 1);
     } else if (machine.sram_bytes && sram_window(c, at)) {
         machine.sram[(off - 0x6000u) & (machine.sram_bytes - 1)] = v;
@@ -926,6 +934,7 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
     memset(snes_cgram_dirty, 1, sizeof snes_cgram_dirty);
     memset(snes_oam_dirty, 1, sizeof snes_oam_dirty);
 #endif
+    machine.spc_ports_in_ram = 1; /* the console's; a replay profile may clear it */
     c->wram = machine.wram;
     c->rom = rom;
     c->rom_bytes = rom_bytes;
@@ -1089,6 +1098,7 @@ void snes_reset(void) {
     c->mdr = 0;
     c->slow = 0;
     machine.memsel = 0;
+    machine.wrio = 0xFF; /* the port's outputs are released at reset */
     machine.apu_at = c->cycles;
     machine.rtc_at = c->cycles;
     machine.dma_stolen = machine.dma_total = machine.dma_frac = 0;

@@ -252,7 +252,10 @@ static inline uint16_t snes_gen_rdnmi_word_s(uint32_t *slow, uint32_t at, unsign
         uint8_t sbc_lo_ = (uint8_t)((a_ & 0xF) - (sbc_m_ & 0xF) - ((p_ & 1) ^ 1)); \
         uint8_t sbc_hi_ = (uint8_t)((a_ >> 4) - (sbc_m_ >> 4) - ((sbc_lo_ >> 4) & 1)); \
         uint8_t sbc_res_ = (uint8_t)((sbc_hi_ << 4) | (sbc_lo_ & 0xF)); \
-        p_ &= (uint8_t)~(SNES_P_Z | SNES_P_N | SNES_P_C); \
+        /* V is the binary subtraction's, in decimal mode too */ \
+        const unsigned sbc_v_ = (a_ & 0xFF) - sbc_m_ - ((p_ & 1) ^ 1); \
+        p_ = (uint8_t)((p_ & ~(SNES_P_Z | SNES_P_N | SNES_P_C | SNES_P_V)) \
+            | (((a_ ^ sbc_v_) & (a_ ^ sbc_m_) & 0x80u) >> 1)); \
         if (sbc_lo_ & 0x10u) sbc_res_ -= 0x06; \
         if (sbc_hi_ & 0x10u) sbc_res_ -= 0x60; \
         a_ = (uint16_t)((a_ & 0xFF00u) | sbc_res_); \

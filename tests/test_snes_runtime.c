@@ -394,9 +394,13 @@ static void window_math_test(void) {
     snes_render(image);
     CHECK(image[0] == 255 && image[1] == 0 && image[2] == 0);
     CHECK(image[8 * 3] == 0 && image[8 * 3 + 1] == 0 && image[8 * 3 + 2] == 255);
-    snes_bus_write(0x2131, 0x60); /* the backdrop + half still adds the full fixed color */
+    snes_bus_write(0x2131, 0x60); /* the fixed color is no transparent addend: halved */
     snes_render(image);
-    CHECK(image[8 * 3] == 0 && image[8 * 3 + 1] == 0 && image[8 * 3 + 2] == 255);
+    CHECK(image[8 * 3] == 0 && image[8 * 3 + 2] == (15 * 255u * 15u + 232u) / (31u * 15u));
+    machine.s9x_idle_skip = 1; /* snes9x adds it whole on the backdrop */
+    snes_render(image);
+    CHECK(image[8 * 3 + 2] == 255);
+    machine.s9x_idle_skip = 0;
     snes_bus_write(0x2131, 0x01);
     snes_bus_write(0x2130, 0x02); /* the addend is the subscreen: where
                                    * it shows its backdrop, the fixed
@@ -609,12 +613,11 @@ static void apu_test(void) {
     CHECK(machine.smp.ports_out[0] == 0xaa && machine.smp.ports_out[1] == 0);
     snes_apu_run(18);
     CHECK(machine.smp.ports_out[1] == 0xbb);
-    /* snes9x routes the SPC700's port writes to the output ports only:
-     * the A-RAM keeps the reset template's bytes at $F4-$F7. */
-    CHECK(machine.smp.ram[0xf4] == 0 && machine.smp.ram[0xf5] == 0);
+    /* the SPC700's port writes reach the RAM below; the S-CPU's do not */
+    CHECK(machine.smp.ram[0xf4] == 0xaa && machine.smp.ram[0xf5] == 0xbb);
     snes_bus_write(0x2141, 0x01); snes_bus_write(0x2142, 0x00); snes_bus_write(0x2143, 0x02);
     snes_bus_write(0x2140, 0xcc); /* the upload command, the block at $0200 */
-    CHECK(machine.smp.ports_in[0] == 0xcc && machine.smp.ram[0xf4] == 0);
+    CHECK(machine.smp.ports_in[0] == 0xcc && machine.smp.ram[0xf4] == 0xaa);
     machine.s9x_idle_skip = 1;
     snes_bus_write(0x2141, 0x01);
     CHECK(machine.smp.ram[0xf5] == 0x01);
@@ -723,9 +726,9 @@ static void apu_test(void) {
 
     /* the timers: the period is the target (0 = 256): T0 at 8000/8 = 1000 Hz, T2 at 64000/8 */
     CHECK(machine.smp.ports_out[0] == 0x12);
-    /* the SPC700's port write stays out of the A-RAM (snes9x OutPorts policy),
-     * while its DSP register writes at $F2/$F3 still land there */
-    CHECK(machine.smp.ram[0xf4] != 0x12);
+    /* on the console the SPC700's writes to $F0-$FF reach the RAM below as
+     * well (the snes9x profile, which drops the ports, turns the flag off) */
+    CHECK(machine.smp.ram[0xf4] == 0x12);
     CHECK(machine.smp.ram[0xf2] == 0x4c && machine.smp.ram[0xf3] == 1);
     machine.smp.control = 0x07;
     machine.smp.ram[0xfa] = 8; machine.smp.ram[0xfc] = 8;
@@ -1220,8 +1223,8 @@ static void muldiv_test(void) {
     CHECK(snes_bus_read(0x4216) == 0x34 && snes_bus_read(0x4217) == 0x12);
 }
 
-/* the DSP-1: one command through the bus window (LoROM bank $30, the even
- * byte DR, the odd one SR), then the answers read back low byte first.
+/* the DSP-1: one command through the bus window (LoROM bank $30, DR below
+ * $C000, SR above), then the answers read back low byte first.
  * The math follows the published reverse-engineering; the checks here are
  * the exact ones (multiply, triangle, radius) and two structural ones
  * (the chip-detection command, the target of the screen centre). */
@@ -1276,12 +1279,10 @@ static void dsp1_test(void) {
     dsp1_cmd(0x06, in, 3, out, 3);
     CHECK(out[0] == 0 && out[1] == 0 && out[2] != 0);
 
-    /* an odd byte in the window is the status register: its two bytes
-     * alternate, zero then the register (DRC | RQM, the command done and
-     * the chip asking), and a write there is ignored */
-    CHECK(snes_bus_read(0x308001) == 0);
-    CHECK(snes_bus_read(0x308001) == 0x84);
-    snes_bus_write(0x308001, 0xff);
+    /* from $C000 the window is the status register (DRC | RQM, the command
+     * done and the chip asking), and a write there is ignored */
+    CHECK(snes_bus_read(0x30C000) == 0x84);
+    snes_bus_write(0x30C000, 0xff);
 }
 
 /* the SuperFX: a small GSU program through the register window — IWT,
@@ -1625,8 +1626,8 @@ static void sinks_test(void) {
     snes_sinks.dma = sink_dma;
     (void)snes_bus_read(0x808123);
     CHECK(seen_rom[SNES_ROM_DATA] == 1 && seen_offset == 0x123);
-    snes_bus_write(0x006001, 1);
-    (void)snes_bus_read(0x006001);
+    snes_bus_write(0x700001, 1);
+    (void)snes_bus_read(0x700001);
     CHECK(seen_cart[1] == 1 && seen_cart[0] == 1);
     uint8_t *d = machine.dma[0];
     d[0] = 0; d[1] = 0x22; d[2] = 0; d[3] = 0x80; d[4] = 0x80; d[5] = 4; d[6] = 0;
@@ -1948,6 +1949,72 @@ static void extra_mappers_test(void) {
     memset(cart, 0, sizeof cart);
 }
 
+/* Cases written from the hardware notes (Fullsnes, SNESdev wiki):
+ * LoROM bank decoding above 2 MiB, the $6000-$7FFF expansion area, the
+ * WRIO reset value, the DSP-1 data/status windows and SBC's V flag in
+ * decimal mode. */
+static uint8_t big_rom[0x300000];
+
+static void fidelity_test(void) {
+    /* LoROM drops only A23: bank $40 starts at 2 MiB, $C0 mirrors $40;
+     * a 3 MiB image repeats its last megabyte at 3 MiB (bank $60) */
+    big_rom[0x000000] = 0x11;
+    big_rom[0x200000] = 0x22;
+    big_rom[0x280000] = 0x33;
+    big_rom[0x008000] = 0x44;
+    snes_init(big_rom, sizeof big_rom, 0, 0, 0, 0, 0, 0);
+    CHECK(snes_bus_read(0x008000) == 0x11 && snes_bus_read(0x818000) == 0x44);
+    CHECK(snes_bus_read(0x408000) == 0x22);
+    CHECK(snes_bus_read(0xC08000) == 0x22);
+    CHECK(snes_bus_read(0x400000) == 0x22); /* lower half: the same 32 KiB */
+    CHECK(snes_bus_read(0x508000) == 0x33 && snes_bus_read(0x708000) == 0x33);
+    CHECK(snes_rom_index(0x408000) == 0x200000 && snes_rom_index(0xC08000) == 0x200000);
+    CHECK(snes_peek(0x408000) == 0x22);
+    /* a small image still repeats through the upper banks */
+    snes_init(big_rom, 0x100000, 0, 0, 0, 0, 0, 0);
+    CHECK(snes_bus_read(0x408000) == 0x11 && snes_bus_read(0xC18000) == 0x44);
+
+    /* LoROM leaves $6000-$7FFF to the expansion port: open bus, no SRAM
+     * and no ROM; HiROM without SRAM is open there too */
+    for (unsigned hirom = 0; hirom < 2; hirom++) {
+        snes_init(big_rom, sizeof big_rom, (int)hirom, hirom ? 0 : 8192, 0, 0, 0, 0);
+        machine.cpu.mdr = 0x5a;
+        CHECK(snes_bus_read(0x206000) == 0x5a);
+        snes_bus_write(0x206000, 0x99);
+        CHECK(machine.sram[0] == 0);
+    }
+
+    /* the programmable I/O port leaves reset at $FF: reading $2137
+     * latches the counters without the program touching $4201 */
+    snes_init(big_rom, sizeof big_rom, 0, 0, 0, 0, 0, 0);
+    CHECK(snes_bus_read(0x004213) == 0xff);
+
+    /* DSP-1: LoROM data below $C000 and status above it, both bytes of a
+     * region alike; HiROM data at $6000-$6FFF, status at $7000-$7FFF in
+     * banks $00-$1F; the status read is the register's upper byte */
+    snes_init(big_rom, 0x100000, 0, 0, 1, 0, 0, 0);
+    CHECK(snes_bus_read(0x30C000) == 0x84 && snes_bus_read(0x30C000) == 0x84);
+    CHECK(snes_bus_read(0x3FFFFF) == 0x84);
+    snes_bus_write(0x308001, 0x0f); /* an odd data address is still data */
+    CHECK(snes_bus_read(0x30C000) == 0x80); /* a command is open */
+    snes_init(big_rom, 0x100000, 1, 0, 1, 0, 0, 0);
+    CHECK(snes_bus_read(0x007000) == 0x84 && snes_bus_read(0x1F7FFF) == 0x84);
+    CHECK(snes_bus_read(0x9F7000) == 0x84);
+    snes_bus_write(0x106001, 0x0f);
+    CHECK(snes_bus_read(0x007001) == 0x80);
+
+    /* SBC in decimal mode sets V as the binary subtraction does */
+    static const uint8_t sbc_v[] = {0xf8, 0x38, 0xe9, 0x01, 0x38, 0xe9, 0x01};
+    memcpy(rom, sbc_v, sizeof sbc_v);
+    snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
+    machine.cpu.a = 0x80;
+    snes_run(&machine.cpu, 6);
+    CHECK((machine.cpu.a & 0xff) == 0x79 && (machine.cpu.p & SNES_P_V));
+    machine.cpu.a = 0x10;
+    snes_run(&machine.cpu, 10);
+    CHECK((machine.cpu.a & 0xff) == 0x09 && !(machine.cpu.p & SNES_P_V));
+}
+
 int main(void) {
     sinks_test();
     header_test();
@@ -1977,22 +2044,22 @@ int main(void) {
     spc_ipl_store_test();
     spc_ipl_compat_cycles_test();
     apu_test();
-    /* the SRAM window: mirrored through the $6000-$7FFF offsets of the
-     * LoROM banks, open bus when nothing is declared */
+    /* the LoROM SRAM: banks $70-$7D/$F0-$FF, mirrored on the declared
+     * size */
     snes_init(rom, sizeof rom, 0, 8192, 0, 0, 0, 0);
     CHECK(snes_bus_read(0x7f7000) == 0);
-    snes_bus_write(0x006001, 0x5a);
+    snes_bus_write(0x702001, 0x5a);
     CHECK(machine.sram[1] == 0x5a && machine.sram_dirty);
-    CHECK(snes_bus_read(0x806001) == 0x5a); /* the mirror of bank $80 */
+    CHECK(snes_bus_read(0xf00001) == 0x5a); /* the mirror of bank $F0 */
     machine.sram_dirty = 0;
     snes_bus_write(0x7e6001, 0x99); /* bank $7E is WRAM, never the SRAM */
     CHECK(!machine.sram_dirty && machine.wram[0x6001] == 0x99);
     snes_init(rom, sizeof rom, 0, 2048, 0, 0, 0, 0);
-    snes_bus_write(0x006801, 0x77);
+    snes_bus_write(0x700801, 0x77);
     CHECK(machine.sram[1] == 0x77);
-    CHECK(snes_bus_read(0x006001) == 0x77); /* the 2 KiB window mirrors */
+    CHECK(snes_bus_read(0x700001) == 0x77); /* the 2 KiB window mirrors */
     snes_init(rom, sizeof rom, 0, 0, 0, 0, 0, 0);
-    snes_bus_write(0x006001, 0x44);
+    snes_bus_write(0x700001, 0x44);
     CHECK(!machine.sram_dirty && machine.sram[1] == 0);
     /* HiROM: the SRAM at banks $20-$3F and their $A0-$BF mirrors */
     snes_init(rom, sizeof rom, 1, 8192, 0, 0, 0, 0);
@@ -2039,6 +2106,7 @@ int main(void) {
     frame_step_test();
     s9x_interrupt_dispatch_test();
     warm_reset_test();
+    fidelity_test();
     return 0;
 }
 

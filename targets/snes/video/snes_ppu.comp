@@ -360,7 +360,9 @@ void main()
     uint a;
     if (from_sub != 0u) a = (slayer == 5u ? fixed_color : scolor) & 0x7fffu;
     else a = fixed_color & 0x7fffu;
-    const bool full_backdrop = (from_sub != 0u) ? (slayer == 5u) : (mlayer == 5u);
+    /* regs[30]: the snes9x profile, which adds it whole on the main backdrop */
+    const bool full_backdrop = (from_sub != 0u) ? (slayer == 5u)
+                                                : (mlayer == 5u && regs[line_at + 30u] != 0u);
     const bool half_on = halve_on && !clipped && !full_backdrop;
     const bool subtract = (reg(0x31u) & 0x80u) != 0u;
     uint result;

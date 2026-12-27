@@ -593,7 +593,10 @@ static inline int snes_io_irq_opcode(unsigned op) {
         uint8_t sbc_lo_ = (uint8_t)((a_ & 0xF) - (sbc_m_ & 0xF) - ((p_ & 1) ^ 1)); \
         uint8_t sbc_hi_ = (uint8_t)((a_ >> 4) - (sbc_m_ >> 4) - ((sbc_lo_ >> 4) & 1)); \
         uint8_t sbc_res_ = (uint8_t)((sbc_hi_ << 4) | (sbc_lo_ & 0xF)); \
-        p_ &= (uint8_t)~(SNES_P_Z | SNES_P_N | SNES_P_C); \
+        /* V is the binary subtraction's, in decimal mode too */ \
+        const unsigned sbc_v_ = (a_ & 0xFF) - sbc_m_ - ((p_ & 1) ^ 1); \
+        p_ = (uint8_t)((p_ & ~(SNES_P_Z | SNES_P_N | SNES_P_C | SNES_P_V)) \
+            | (((a_ ^ sbc_v_) & (a_ ^ sbc_m_) & 0x80u) >> 1)); \
         if (sbc_lo_ & 0x10u) sbc_res_ -= 0x06; \
         if (sbc_hi_ & 0x10u) sbc_res_ -= 0x60; \
         a_ = (uint16_t)((a_ & 0xFF00u) | sbc_res_); \
@@ -1624,7 +1627,7 @@ static inline int rom_at(const snes_cpu_t *c, uint32_t at, uint8_t *out) {
     else if (c->hirom)
         fo = (uint32_t)(bank & 0x3F) * 0x10000u + off;
     else
-        fo = (uint32_t)(bank & 0x3F) * 0x8000u + (off & 0x7FFFu);
+        fo = snes_lorom_offset(at, c->rom_bytes);
     if (fo >= c->rom_bytes) return 0;
     *out = c->rom[fo];
     return 1;

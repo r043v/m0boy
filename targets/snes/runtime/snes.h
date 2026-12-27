@@ -212,7 +212,7 @@ typedef struct {
  * snes_dsp1.c) */
 typedef struct {
     uint8_t sr;          /* DRC / DRS / RQM */
-    uint8_t low_byte;    /* the status register alternates its bytes */
+    uint8_t low_byte;    /* unused, kept for the state's layout */
     uint16_t dr;         /* the data register's internal half-word */
     uint8_t major;       /* wait command / read data / write data */
     uint8_t command;
@@ -665,6 +665,28 @@ void snes_step_to_scanline_render(unsigned line, int draw);
 void snes_run_to_scanline(unsigned line, int draw);
 unsigned snes_instruction_length(uint8_t op, uint8_t p);
 int32_t snes_rom_index(uint32_t addr);
+
+/* an offset past the end of a smaller ROM, folded back as the address
+ * lines do it: the image splits into power-of-two pieces and the last
+ * ones repeat (3 MiB = 2 MiB, then 1 MiB twice) */
+static inline uint32_t snes_rom_mirror(uint32_t at, uint32_t size) {
+    uint32_t base = 0, mask = 1u << 23;
+    if (!size) return 0;
+    while (at >= size) {
+        while (!(at & mask)) mask >>= 1;
+        at -= mask;
+        if (size > mask) { size -= mask; base += mask; }
+        mask >>= 1;
+    }
+    return base + at;
+}
+
+/* LoROM leaves A23 unconnected: 32 KiB per bank, $40 starting at 2 MiB,
+ * the lower half of $40-$7D/$C0-$FF repeating the upper one */
+static inline uint32_t snes_lorom_offset(uint32_t at, uint32_t size) {
+    const uint32_t fo = ((at & 0x7F0000u) >> 1) | (at & 0x7FFFu);
+    return (at & 0x400000u) && fo >= size ? snes_rom_mirror(fo, size) : fo;
+}
 uint8_t snes_peek(uint32_t addr);
 /* Standard controller report: BYsS UDLR AXLR 0000, pressed bits set. */
 void snes_set_joypad(uint16_t buttons);

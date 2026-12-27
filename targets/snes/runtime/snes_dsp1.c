@@ -839,11 +839,8 @@ uint8_t snes_dsp1_dr_read(void) {
 }
 
 uint8_t snes_dsp1_sr_read(void) {
-    /* the status alternates a zero byte and the register byte: the games
-     * read it twice and take the second */
-    snes_dsp1_t *d = &machine.dsp1;
-    d->low_byte ^= 1;
-    return d->low_byte ? 0 : d->sr;
+    /* the CPU sees the upper byte of the 16-bit status: RQM, DRS, DRC */
+    return machine.dsp1.sr;
 }
 
 void snes_dsp1_dr_write(uint8_t v) {

@@ -1048,6 +1048,7 @@ math_dots(uint16_t *restrict out, const screen_t *restrict main_screen,
     const uint16_t halve = (r[0x31] & 0x40) ? 0xffff : 0, from_sub = (r[0x30] & 2) ? 0xffff : 0;
     const uint16_t clip0 = clips[0] ? 0xffff : 0, clip1 = clips[1] ? 0xffff : 0;
     const uint16_t math0 = maths[0] ? 0xffff : 0, math1 = maths[1] ? 0xffff : 0;
+    const uint16_t s9x_back = machine.s9x_idle_skip && !from_sub ? 0xffff : 0;
     uint16_t on[6];
     for (unsigned k = 0; k < 6; k++) on[k] = (layers >> k & 1) ? 0xffff : 0;
     for (unsigned x = 0; x < 256; x++) {
@@ -1065,12 +1066,12 @@ math_dots(uint16_t *restrict out, const screen_t *restrict main_screen,
         const uint16_t backdrop = (uint16_t)(from_sub & -(sub_screen->layer[x] == 5));
         const uint16_t take_sub = (uint16_t)(from_sub & ~backdrop);
         const uint16_t a = (uint16_t)(((sub_screen->color[x] & take_sub) | (fixed & ~take_sub)) & 0x7fff);
-        /* Snes9x ignores the half bit when the sub screen is in use and
-         * its backdrop stands for the fixed colour, and also on the main
-         * backdrop in fixed-colour mode (where S9xUpdateScreen's backdrop
-         * pass computes COLOR_ADD/SUB(back, FixedColour), not /2) */
+        /* no half where the sub screen is in use and transparent (its
+         * backdrop stands for the fixed colour).  Snes9x also adds it
+         * whole on the main backdrop in fixed-colour mode
+         * (S9xUpdateScreen's backdrop pass), the console halves there */
         const uint16_t full_backdrop = (uint16_t)(
-            backdrop | ((uint16_t)~from_sub & (uint16_t)-(layer == 5)));
+            backdrop | (s9x_back & (uint16_t)-(layer == 5)));
         const uint16_t half = (uint16_t)(halve & ~clipped & ~full_backdrop);
         /* color_math() on 16 bits */
         const uint16_t differ = (uint16_t)(m ^ a);
