@@ -841,11 +841,16 @@ static void cgb_tiles(uint16_t *out, uint8_t *info, int x, int end, uint32_t px,
     }
 }
 
+/* The 32 colours of a palette RAM in one loop the compiler runs several at a time. */
+static inline void cgb_palette(uint16_t *restrict rgb, const uint8_t *restrict pal) {
+    for (int i = 0; i < 32; i++) rgb[i] = cgb_rgb(pal, (uint32_t)i >> 2, (uint32_t)i & 3u);
+}
+
 static void draw_line_cgb(uint16_t *out, uint8_t lcdc, int window, uint32_t h, const uint8_t *sel, int n) {
     uint16_t rgb[32], line[8 + 160 + 8];
     uint8_t bg[8 + 160 + 8]; /* colour index, bit 2: BG over sprites */
     const uint8_t *vram = gbl_vram;
-    for (int i = 0; i < 32; i++) rgb[i] = cgb_rgb(gbl_cgb_pal[0], (uint32_t)i >> 2, (uint32_t)i & 3u);
+    cgb_palette(rgb, gbl_cgb_pal[0]);
     int wx0 = (int)WX - 7;
     int split = window && wx0 < 160 ? (wx0 > 0 ? wx0 : 0) : 160;
     if (split > 0)
@@ -866,7 +871,11 @@ static void draw_line_cgb(uint16_t *out, uint8_t lcdc, int window, uint32_t h, c
         while (j > 0 && s2[j - 1] > sel[k]) { s2[j] = s2[j - 1]; j--; }
         s2[j] = sel[k];
     }
-    uint8_t taken[160];
+    uint16_t obj_rgb[32];
+    cgb_palette(obj_rgb, gbl_cgb_pal[1]);
+    /* As for DMG: eight pixels at a time as bit masks (bit 7 = leftmost), one
+     * "taken" bit per screen pixel x + 8. */
+    uint8_t taken[24];
     memset(taken, 0, sizeof taken);
     for (int k = 0; k < n; k++) {
         const uint8_t *o = gbl_oam + s2[k] * 4;
@@ -874,23 +883,36 @@ static void draw_line_cgb(uint16_t *out, uint8_t lcdc, int window, uint32_t h, c
         if (attr & 0x40) row = h - 1 - row;
         if (h == 16) tile &= 0xFEu;
         const uint8_t *td = vram + ((attr & 8u) ? 0x2000u : 0u) + tile * 16u + row * 2u;
-        unsigned drawn = 0;
-        for (int i = 0; i < 8; i++) {
-            int x = (int)o[1] - 8 + i;
-            if (x < 0 || x >= 160 || taken[x]) continue;
-            uint32_t c = (attr & 0x20) ? (uint32_t)i : 7u - (uint32_t)i;
-            uint32_t ci = ((td[0] >> c) & 1u) | (((td[1] >> c) & 1u) << 1);
-            if (!ci) continue;
-            taken[x] = 1;
-            drawn++;
-            if ((lcdc & 1) && (bg[8 + x] & 3u) && ((attr & 0x80) || (bg[8 + x] & 4u))) continue;
-            out[x] = cgb_rgb(gbl_cgb_pal[1], attr & 7u, ci);
+        uint32_t lo = td[0], hi = td[1];
+        if (attr & 0x20) {
+            lo = reverse8[lo];
+            hi = reverse8[hi];
+        }
+        uint32_t draw = lo | hi;
+        int x = (int)o[1] - 8;
+        if (x >= 160) draw = 0;
+        else if (x < 0) draw &= 0xFFu >> -x;
+        else if (x > 152) draw &= (0xFFu << (x - 152)) & 0xFFu;
+        if (draw) {
+            uint32_t p = (uint32_t)(x + 8), b = p >> 3, sh = p & 7u;
+            draw &= ~((((uint32_t)taken[b] << 8 | taken[b + 1]) >> (8u - sh)) & 0xFFu);
+            uint32_t claim = draw << (8u - sh);
+            taken[b] |= (uint8_t)(claim >> 8);
+            taken[b + 1] |= (uint8_t)claim;
+        }
+        const uint16_t *pal = obj_rgb + (attr & 7u) * 4u;
+        for (uint32_t left = draw; left;) {
+            uint32_t c = 31u - (uint32_t)__builtin_clz(left); /* the leftmost pixel left: bit c */
+            left &= ~(1u << c);
+            int at = x + 7 - (int)c;
+            if ((lcdc & 1) && (bg[8 + at] & 3u) && ((attr & 0x80) || (bg[8 + at] & 4u))) continue;
+            out[at] = pal[((lo >> c) & 1u) | (((hi >> c) & 1u) << 1)];
         }
         {   /* GBL_SPRITE_LOG: a selected sprite that drew nothing (or lost the
              * BG priority fight on every column) — the invisible-sprite cases */
             static int8_t spr_log = -1;
             if (spr_log < 0) spr_log = getenv("GBL_SPRITE_LOG") && *getenv("GBL_SPRITE_LOG") == '1';
-            if (spr_log && !drawn)
+            if (spr_log && !draw)
                 fprintf(stderr, "spr f%u ly%u none: %u(x%u t%u b%u a%02x)\n", gbl_frame, ly,
                         s2[k], o[1], tile, (attr >> 3) & 1u, attr);
         }
