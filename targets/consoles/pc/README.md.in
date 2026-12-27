@@ -16,6 +16,9 @@ and streamed cartridges need the image.
   their axes/hat and buttons 0–4. Controllers can be connected while running.
 - Display: unfiltered pixels by default; F8 cycles pixel, DMG, LCD RGB,
   scanlines, grid and back to none. F10 changes scaling; F11 toggles fullscreen.
+- F5 saves a state, F6 picks the slot, F7 loads. With `M0BOY_SNAPSHOT=DIR`, F5
+  also keeps the state and the next 8 pictures there. `M0BOY_RECORD=FILE` keeps
+  what is pressed, `M0BOY_REPLAY=FILE` plays it again.
 
 Build and run:
 

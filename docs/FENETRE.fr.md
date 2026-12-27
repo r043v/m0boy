@@ -1,0 +1,69 @@
+# La fenêtre commune des programmes PC
+
+Règle (AGENTS.md) : une seule fenêtre pour tous les modes de toutes les
+plateformes (recompilé, port natif, interpréteur, logiciel ou Vulkan). Tout ce
+qui suit est écrit une fois dans `targets/consoles/pc/pc_frontend.c`. Une
+console ne fournit que son image, son son, son état et la disposition de sa
+manette.
+
+## Ce que la fenêtre commune fait
+
+| Touche | Effet |
+| --- | --- |
+| F5 | sauvegarde d'état (console qui en a) et instantané (voir ci-dessous) |
+| F6, F7 | choix de l'emplacement, chargement |
+| F8 | filtre (pas sur le rendu Vulkan propre à une console) |
+| F10 | mise à l'échelle : `fit`, `fill`, `crop`, `integer` |
+| F11 | plein écran |
+| F12 | capture d'écran `m0boy-NNN.bmp` |
+| P / Pause | pause (l'image reste affichée, y compris après redimensionnement) |
+| Tab (maintenu) | vitesse maximale, si la console cadence par la fenêtre |
+| Échap | quitte (selon la console) |
+
+Le titre donne la vitesse réelle. `M0BOY_WINDOW=1280x720|full` et
+`M0BOY_DISPLAY` fixent la fenêtre de départ.
+
+- **Instantané (F5)** : `M0BOY_SNAPSHOT=DOSSIER` reçoit `snapN.state` (si la
+  console a un état) et les 8 images suivantes en PPM. Une console sans état
+  rechargeable (Saturn) l'écrit dans le dossier courant à défaut de variable.
+  Saturn écrit pour chaque image la composition GPU (`-gpu`), l'agrandie
+  (`-xN`) et le rendu logiciel (`-sw`). L'ancien nom `SATURN_SNAPSHOT` reste
+  accepté.
+- **Enregistrement et rejeu** : `M0BOY_RECORD=FICHIER` garde un enregistrement
+  de taille fixe par trame, `M0BOY_REPLAY=FICHIER` le rejoue puis rend la main
+  au joueur. Saturn : 8 octets (format `--pads`, manette 3D) ; anciens noms
+  `SATURN_RECORD`, `SATURN_WINDOW_PADS`. Les consoles qui lisent
+  `pc_frontend_buttons` : 2 octets (bits `PC_UP`…).
+
+## Pour brancher une console
+
+- Image en mémoire : `pc_frontend_open`, puis `pc_frontend_present_as` à chaque
+  trame (tout le reste est automatique) ; `aspect` si les points ne sont pas
+  carrés.
+- Rendu GPU propre : `pc_frontend_window` (la fenêtre seule), `redraw`,
+  `pc_frontend_events`, `pc_frontend_count`, `pc_frontend_hold`.
+- Manette : une table `PcButton` et `pc_frontend_layout`.
+- Son : `pc_audio_open`, `pc_audio_queue`. États : `pc_frontend_states`.
+
+## Avancement par console
+
+| Programme | Fenêtre commune | Reste à faire |
+| --- | --- | --- |
+| Saturn (`saturn_host`, logiciel et Vulkan) | oui | chargement d'état (F7) |
+| Firmwares PC de `pc_hw.c` (GB, NES, SG-1000…) | oui | son commun |
+| GBA (`gba_play`) | oui | son commun |
+| Mega Drive (`md_full_pc`) | oui | son commun |
+| Neo Geo (`neogeo_host`) | oui | son commun |
+| Neo Geo Pocket, PC Engine (et CD), SNES, Vectrex, WonderSwan (`ws_pc`) | oui | son commun |
+| Lecteur (`player/`) | oui | son commun |
+| DOS (`dos_host.c`) | non | tout |
+| Cortex-M0+ (`m0_pc.c`, `gm0.c`) | non | tout |
+| Mega Drive ancien (`md_pc.c`) | non | tout |
+| Game Boy hôte (`gbl_host.c`) | non | tout |
+| SG-1000 (`sg_player.c`) | non | tout |
+| WonderSwan hôte (`ws_play.c`) | non | tout |
+| GP32 (`gp32_sdl.c`) | non | tout |
+
+« Oui » veut dire : ouverture et touches par la fenêtre commune. Les nouvelles
+fonctions (instantané, rejeu) n'ont été essayées en fenêtre que sur Saturn ;
+les autres programmes de cette liste les héritent sans essai propre.

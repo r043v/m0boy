@@ -766,7 +766,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                         fs::copy_file(entry.path(), output / folder / entry.path().filename(), fs::copy_options::overwrite_existing);
                 }
             }
-            for (const char *name : {"consoles/pc/pc_frontend.h", "common/host/m0_native_code.h", "common/runtime/m0_partial_cov.h", "common/runtime/m0_train.h"})
+            for (const char *name : {"consoles/pc/pc_frontend.c", "consoles/pc/pc_frontend.h", "common/host/m0_native_code.h", "common/runtime/m0_partial_cov.h", "common/runtime/m0_train.h"})
                 fs::copy_file(project.parent_path() / name, output / "host" / fs::path(name).filename(),
                               fs::copy_options::overwrite_existing);
             for (const char *name : {"common/video/m0_vk_swapchain.c", "common/video/m0_vk_swapchain.h"})   // shared with other consoles
@@ -860,7 +860,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 PcProgram host; host.exe = "saturn_host"; host.includes = {"runtime", "dependencies/m68k/runtime"};
                 host.sdl2 = !scout_build;
                 host.flags = {"-fno-semantic-interposition", "-fno-plt"};
-                host.sources = {"host/saturn_host.c", "host/saturn_window.c", "runtime/saturn_bus.c", "runtime/saturn_scout.c", "runtime/sh2.c", "runtime/saturn_image.c", "runtime/saturn_pack.c", "runtime/saturn_files.c", "runtime/saturn_uses.c",
+                host.sources = {"host/saturn_host.c", "host/saturn_window.c", "host/pc_frontend.c", "runtime/saturn_bus.c", "runtime/saturn_scout.c", "runtime/sh2.c", "runtime/saturn_image.c", "runtime/saturn_pack.c", "runtime/saturn_files.c", "runtime/saturn_uses.c",
                                 "runtime/saturn_replay.c", "runtime/saturn_devices.c", "runtime/saturn_scudsp.c", "runtime/saturn_cd.c", "runtime/saturn_vdp.c", "runtime/saturn_m68k.c",
                                 "runtime/saturn_hle_core.c", "runtime/saturn_hle_profile.c", "runtime/saturn_hle_mem.c",
                                 "runtime/saturn_hle_rom.c", "runtime/saturn_hle_sys.c", "runtime/saturn_hle_bup.c",
@@ -871,7 +871,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                 if (scout_build) {   // the explorer's binary (host/saturn_scout_host.c)
                     host.exe = "saturn_scout";
                     host.includes.push_back("host");
-                    host.sources.erase(host.sources.begin(), host.sources.begin() + 2);
+                    host.sources.erase(host.sources.begin(), host.sources.begin() + 3);
                     host.sources.insert(host.sources.begin(), "host/saturn_scout_host.c");
                     host.defines = {"SATURN_PORT_SCOUT=1"};
                 } else host.defines = {"SATURN_HOST_SDL=1"};

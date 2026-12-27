@@ -38,6 +38,7 @@ ctest --test-dir build --output-on-failure
   its picture, its sound, its state and its pad layout. Today most consoles still create their own window
   (`SDL_CreateWindow` under `targets/*`): moving them to the common front end is required work, and no new host window
   is accepted.
+  `docs/FENETRE.fr.md` says what the front end does and which consoles are moved.
 - A precise build (`--meta-precise`) prints the same `run_hash` (and, where
   the harness has them, `image_hash`/`audio_hash`) as `--interp` for the same
   input, from the coverage and without it. Generated firmwares must still fit

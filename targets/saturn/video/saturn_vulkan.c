@@ -759,29 +759,31 @@ static void follow_load(SaturnVulkan *v, uint64_t frame)
     saturn_vulkan_set_scale(v, next);
 }
 
-static SaturnVulkan *create_video(const char *title)
+static SaturnVulkan *create_video(struct SDL_Window *window)
 {
     SaturnVulkan *v = calloc(1, sizeof *v);
     if (!v) return NULL;
     pthread_mutex_init(&v->submits, NULL);
 #ifdef SATURN_VULKAN_PRESENT
-    if (title && !saturn_present_window(&v->present, title)) {
-        free(v);
-        return NULL;
-    }
+    v->present.window = window;
 #else
-    if (title) {
+    if (window) {
         free(v);
         return NULL;
     }
 #endif
+#ifdef SATURN_VULKAN_PRESENT
+    const char *title = window ? SDL_GetWindowTitle(window) : NULL;   // names the game's pipeline cache
+#else
+    const char *title = NULL;
+#endif
     uint32_t family;
-    v->scale = wanted_scale(title != NULL);
+    v->scale = wanted_scale(window != NULL);
     v->load.on = v->scale > 1 && wanted("SATURN_SCALE", "auto") && !strcmp(wanted("SATURN_SCALE", "auto"), "auto");
     v->load.patience = 3;
     saturn_vulkan_set_scale(v, v->load.on ? (v->scale + 1) / 2 : v->scale);
     for (unsigned i = 0; i < 2; i++) atomic_store(&v->load.of[i], atomic_load(&v->load.goal));
-    v->margin = wanted_margin(title != NULL);
+    v->margin = wanted_margin(window != NULL);
     v->smooth = wanted_smooth();
     v->filter = wanted_filter();
     v->rotation = wanted_rotation();
@@ -797,7 +799,7 @@ static SaturnVulkan *create_video(const char *title)
         const VkDescriptorBufferInfo pictures[2] = { { v->buffer, v->frame_offset, 0 }, { v->large, v->large_frame, 0 } };
         const char *edges = wanted("SATURN_UPSCALE", "1");
         v->present.edges = edges && *edges && strcmp(edges, "0");
-        if (!title || saturn_present_init(&v->present, v->device, pictures)) return v;
+        if (!window || saturn_present_init(&v->present, v->device, pictures)) return v;
 #else
         return v;
 #endif
@@ -811,68 +813,24 @@ SaturnVulkan *saturn_vulkan_create(void)
     return create_video(NULL);
 }
 
-SaturnVulkan *saturn_vulkan_create_window(const char *title)
+SaturnVulkan *saturn_vulkan_create_window(struct SDL_Window *window)
 {
 #ifdef _WIN32
     /* vulkan-1.dll comes with the graphics driver and is linked delayed: without it, the software renderer */
     if (!LoadLibraryA("vulkan-1.dll")) return NULL;
 #endif
-    return create_video(title);
+    return create_video(window);
 }
 
-static int snapshot_asked;
-
-int saturn_vulkan_snapshot_asked(void)
-{
-    const int asked = snapshot_asked;
-    snapshot_asked = 0;
-    return asked;
-}
-
-int saturn_vulkan_window_closed(SaturnVulkan *v)
+void saturn_vulkan_window_state(SaturnVulkan *v, int display, int resized, int exposed)
 {
 #ifdef SATURN_VULKAN_PRESENT
-    if (v && v->present.window) {
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) return 1;
-            if (event.type == SDL_KEYDOWN && !event.key.repeat) {
-                if (event.key.keysym.sym == SDLK_F5) {
-                    snapshot_asked = 1;
-                } else if (event.key.keysym.sym == SDLK_F10) {
-                    v->present.mode = (v->present.mode + 1) % PC_DISPLAYS;
-                    v->present.refresh = 1;
-                    fprintf(stderr, "display: %s (F10)\n", pc_display_name((PcDisplay)v->present.mode));
-                } else if (event.key.keysym.sym == SDLK_F11) {
-                    SDL_SetWindowFullscreen(v->present.window, SDL_GetWindowFlags(v->present.window) & SDL_WINDOW_FULLSCREEN_DESKTOP ?
-                                                               0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
-                }
-            }
-            if (event.type != SDL_WINDOWEVENT || event.window.windowID != SDL_GetWindowID(v->present.window))
-                continue;
-            switch (event.window.event) {
-            case SDL_WINDOWEVENT_CLOSE: return 1;
-            case SDL_WINDOWEVENT_SIZE_CHANGED: v->present.chain.rebuild = 1; break;
-            case SDL_WINDOWEVENT_EXPOSED:
-            case SDL_WINDOWEVENT_RESTORED:
-                v->present.refresh = 1;
-                break;
-            }
-        }
-    }
+    if (!v || !v->present.window) return;
+    if (v->present.mode != display || exposed) v->present.refresh = 1;
+    v->present.mode = display;
+    if (resized) v->present.chain.rebuild = 1;
 #else
-    (void)v;
-#endif
-    return 0;
-}
-
-void saturn_vulkan_window_title(SaturnVulkan *v, const char *title)
-{
-#ifdef SATURN_VULKAN_PRESENT
-    if (v && v->present.window) SDL_SetWindowTitle(v->present.window, title);
-#else
-    (void)v;
-    (void)title;
+    (void)v; (void)display; (void)resized; (void)exposed;
 #endif
 }
 

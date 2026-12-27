@@ -20,30 +20,55 @@ static void open_pad(PcFrontend *pc, int index) {
         pc->joystick = SDL_JoystickOpen(index);
 }
 
-int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned height) {
-    if (SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
-        fprintf(stderr, "SDL gamepad: %s\n", SDL_GetError());
-        return 0;
-    }
+/* what every window has, once it is there */
+static void window_ready(PcFrontend *pc, const char *title) {
     snprintf(pc->title, sizeof pc->title, "%s", title);
+    const char *video = SDL_GetCurrentVideoDriver();
+    pc->headless = video && !SDL_strcmp(video, "dummy");
+    for (int i = 0; i < SDL_NumJoysticks(); ++i) open_pad(pc, i);
+}
+
+static int init_pads(void) {
+    if (SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) == 0) return 1;
+    fprintf(stderr, "SDL gamepad: %s\n", SDL_GetError());
+    return 0;
+}
+
+int pc_frontend_window(PcFrontend *pc, const char *title, int width, int height, Uint32 flags) {
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0 || !init_pads()) return 0;
+    pc->window = pc_window_open(title, width, height, flags | SDL_WINDOW_RESIZABLE);
+    if (!pc->window) return 0;
+    window_ready(pc, title);
+    return 1;
+}
+
+void pc_frontend_drop_window(PcFrontend *pc) {
+    if (pc->texture) SDL_DestroyTexture(pc->texture);
+    if (pc->renderer) SDL_DestroyRenderer(pc->renderer);
+    if (pc->window) SDL_DestroyWindow(pc->window);
+    pc->texture = NULL;
+    pc->renderer = NULL;
+    pc->window = NULL;
+}
+
+int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned height) {
+    if (!init_pads()) return 0;
 #ifdef M0BOY_PC_VULKAN
-    if (!pc_vulkan_open(pc, title, (int)width * 3, (int)height * 3))
+    if (pc_vulkan_open(pc, title, (int)width * 3, (int)height * 3)) window_ready(pc, title);
+    else
 #endif
-    {
-        pc->window = pc_window_open(title, (int)width * 3, (int)height * 3, SDL_WINDOW_RESIZABLE);
-        pc->renderer = pc->window ? SDL_CreateRenderer(pc->window, -1, 0) : NULL;
-    }
-    if (!pc->renderer && !pc->vk) {
+    if (pc_frontend_window(pc, title, (int)width * 3, (int)height * 3, 0))
+        pc->renderer = SDL_CreateRenderer(pc->window, -1, 0);
+    if ((!pc->renderer && !pc->vk) || !pc_tape_open(&pc->tape, NULL, NULL)) {
         fprintf(stderr, "SDL window: %s\n", SDL_GetError());
         pc_frontend_close(pc);
         return 0;
     }
-    const char *video = SDL_GetCurrentVideoDriver();
-    pc->headless = video && !SDL_strcmp(video, "dummy");
     pc->display = pc_display_default(PC_DISPLAY_INTEGER);
-    for (int i = 0; i < SDL_NumJoysticks(); ++i) open_pad(pc, i);
     return 1;
 }
+
+static const char *snapshot_directory(void);
 
 void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
     SDL_Event ev;
@@ -56,6 +81,8 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
                  (ev.key.keysym.sym == SDLK_F5 || ev.key.keysym.sym == SDLK_F7)) {
             if (pc->takes_commands)
                 pc->commands |= ev.key.keysym.sym == SDLK_F5 ? PC_CMD_SAVE : PC_CMD_LOAD;
+            else if (ev.key.keysym.sym == SDLK_F5 && (pc->takes_snapshots || snapshot_directory()))
+                pc->snapshot_asked = 1;
             else fprintf(stderr, "no save states in this window yet\n");
         }
         else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F6) {
@@ -66,19 +93,23 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
         else if (ev.type == SDL_KEYUP &&
                  (ev.key.keysym.sym == SDLK_p || ev.key.keysym.sym == SDLK_PAUSE))
             pc->paused = !pc->paused;
-        else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F8) {
+        else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F8 && !pc->redraw) {
             pc->filter = (pc->filter + 1u) % FILTER_COUNT;
             fprintf(stderr, "filter: %s (F8)\n", filter_name[pc->filter]);
         } else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F10) {
             pc->display = (PcDisplay)((pc->display + 1) % PC_DISPLAYS);
             fprintf(stderr, "display: %s (F10)\n", pc_display_name(pc->display));
-        } else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F11) {
+        } else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F11 && pc->window) {
             SDL_SetWindowFullscreen(pc->window, SDL_GetWindowFlags(pc->window) & SDL_WINDOW_FULLSCREEN_DESKTOP ?
                                     0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+        } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+            pc->events |= PC_WINDOW_RESIZED;
 #ifdef M0BOY_PC_VULKAN
-        } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && pc->vk) {
-            m0_vk_resized(pc->vk);
+            if (pc->vk) m0_vk_resized(pc->vk);
 #endif
+        } else if (ev.type == SDL_WINDOWEVENT && (ev.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                                                 ev.window.event == SDL_WINDOWEVENT_RESTORED)) {
+            pc->events |= PC_WINDOW_EXPOSED;
         } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_JOYDEVICEADDED)
             open_pad(pc, ev.jdevice.which);
         else if (ev.type == SDL_CONTROLLERDEVICEREMOVED && pc->pad && !SDL_GameControllerGetAttached(pc->pad)) {
@@ -92,6 +123,130 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
         }
     }
     pc->fast = SDL_GetKeyboardState(NULL)[SDL_SCANCODE_TAB];
+}
+
+unsigned pc_frontend_events(PcFrontend *pc) {
+    const unsigned events = pc->events;
+    pc->events = 0;
+    return events;
+}
+
+int pc_tape_open(PcTape *tape, const char *alias_replay, const char *alias_record) {
+    const char *replay = getenv("M0BOY_REPLAY"), *record = getenv("M0BOY_RECORD");
+    if ((!replay || !*replay) && alias_replay) replay = getenv(alias_replay);
+    if ((!record || !*record) && alias_record) record = getenv(alias_record);
+    tape->replay = tape->record = NULL;
+    if (replay && *replay) {
+        if (!(tape->replay = fopen(replay, "rb"))) { perror(replay); return 0; }
+    } else if (record && *record && !(tape->record = fopen(record, "wb"))) perror(record);
+    return 1;
+}
+
+int pc_tape_replay(PcTape *tape, void *record, size_t size) {
+    if (!tape->replay) return 0;
+    if (fread(record, 1, size, tape->replay) == size) return 1;
+    fclose(tape->replay);
+    tape->replay = NULL;
+    fprintf(stderr, "replay ended\n");
+    return 0;
+}
+
+void pc_tape_record(PcTape *tape, const void *record, size_t size) {
+    if (!tape->record) return;
+    fwrite(record, 1, size, tape->record);
+    fflush(tape->record); /* a killed window keeps its session */
+}
+
+void pc_tape_close(PcTape *tape) {
+    if (tape->replay) fclose(tape->replay);
+    if (tape->record) fclose(tape->record);
+    tape->replay = tape->record = NULL;
+}
+
+SDL_AudioDeviceID pc_audio_open(unsigned rate) {
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return 0;
+    const SDL_AudioSpec format = { .freq = (int)rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 512 };
+    const SDL_AudioDeviceID device = SDL_OpenAudioDevice(NULL, 0, &format, NULL, 0);
+    if (device) SDL_PauseAudioDevice(device, 0);
+    return device;
+}
+
+void pc_audio_queue(SDL_AudioDeviceID device, const int16_t *samples, unsigned count, unsigned rate) {
+    if (device && count && SDL_GetQueuedAudioSize(device) < rate * 4 / 10)
+        SDL_QueueAudio(device, samples, count * sizeof *samples);
+}
+
+static const char *snapshot_directory(void) {
+    const char *directory = getenv("M0BOY_SNAPSHOT");
+    if (!directory || !*directory) directory = getenv("SATURN_SNAPSHOT"); /* its first name */
+    return directory && *directory ? directory : NULL;
+}
+
+int pc_frontend_snapshot_asked(PcFrontend *pc) {
+    const int asked = pc->snapshot_asked;
+    pc->takes_snapshots = 1;
+    pc->snapshot_asked = 0;
+    return asked;
+}
+
+const char *pc_frontend_snapshot_start(PcFrontend *pc, uint64_t frame, const void *state, size_t size) {
+    const char *directory = snapshot_directory();
+    snprintf(pc->snapshot_prefix, sizeof pc->snapshot_prefix, "%s/snap%llu", directory ? directory : ".",
+             (unsigned long long)frame);
+    if (state) {
+        char path[sizeof pc->snapshot_prefix + 8];
+        snprintf(path, sizeof path, "%s.state", pc->snapshot_prefix);
+        FILE *o = fopen(path, "wb");
+        if (!o || fwrite(state, 1, size, o) != size) perror(path);
+        if (o) fclose(o);
+    }
+    pc->snapshot_left = PC_SNAPSHOT_FRAMES;
+    fprintf(stderr, "snapshot: %s (F5)\n", pc->snapshot_prefix);
+    return pc->snapshot_prefix;
+}
+
+void pc_write_ppm(const char *path, const void *pixels, PcPixelFormat format,
+                  unsigned width, unsigned height, unsigned stride) {
+    uint32_t *row = malloc((size_t)width * sizeof *row);
+    FILE *o = row ? fopen(path, "wb") : NULL;
+    if (!o) { perror(path); free(row); return; }
+    fprintf(o, "P6\n%u %u\n255\n", width, height);
+    const size_t pitch = (size_t)stride * (format == PC_PIX_ARGB8888 ? 4u : 2u);
+    for (unsigned y = 0; y < height; ++y) {
+        pc_widen(row, (const uint8_t *)pixels + y * pitch, format, width, 1, stride);
+        for (unsigned x = 0; x < width; ++x) {
+            const uint8_t dot[3] = { (uint8_t)(row[x] >> 16), (uint8_t)(row[x] >> 8), (uint8_t)row[x] };
+            fwrite(dot, 1, 3, o);
+        }
+    }
+    fclose(o);
+    free(row);
+}
+
+/* a picture the front end shows: F12's and F5's copies of it */
+static void screenshot(PcFrontend *pc, const void *pixels, PcPixelFormat format,
+                       unsigned width, unsigned height, unsigned stride);
+static void keep_picture(PcFrontend *pc, const void *pixels, PcPixelFormat format,
+                         unsigned width, unsigned height, unsigned stride) {
+    if (pc->shot_wanted) pc_frontend_screenshot(pc, pixels, format, width, height, stride);
+    if (pc->takes_snapshots) return; /* the console's own */
+    if (pc->snapshot_asked) { /* no save state here: the pictures alone */
+        pc->snapshot_asked = 0;
+        pc_frontend_snapshot_start(pc, pc->frames, NULL, 0);
+    }
+    if (pc->snapshot_left) {
+        char path[sizeof pc->snapshot_prefix + 32];
+        pc->snapshot_left--;
+        snprintf(path, sizeof path, "%s-%llu.ppm", pc->snapshot_prefix, (unsigned long long)pc->frames);
+        pc_write_ppm(path, pixels, format, width, height, stride);
+    }
+}
+
+void pc_frontend_screenshot(PcFrontend *pc, const void *pixels, PcPixelFormat format,
+                            unsigned width, unsigned height, unsigned stride) {
+    if (!pc->shot_wanted) return;
+    pc->shot_wanted = 0;
+    screenshot(pc, pixels, format, width, height, stride);
 }
 
 unsigned pc_frontend_take_commands(PcFrontend *pc) {
@@ -153,8 +308,14 @@ void pc_frontend_states(PcFrontend *pc, const char *base, const char *id, PcStat
     if (!commands) return;
     char path[4096];
     snprintf(path, sizeof path, pc->slot ? "%s.state%u" : "%s.state", base, pc->slot);
-    if (commands & PC_CMD_SAVE)
+    if (commands & PC_CMD_SAVE) {
         fprintf(stderr, "m0boy: %s %s\n", pc_state_save(path, id, state_io) ? "saved" : "cannot save", path);
+        if (snapshot_directory()) { /* and F5 keeps a snapshot there */
+            pc_frontend_snapshot_start(pc, pc->frames, NULL, 0);
+            snprintf(path, sizeof path, "%s.state", pc->snapshot_prefix);
+            pc_state_save(path, id, state_io);
+        }
+    }
     if (commands & PC_CMD_LOAD)
         fprintf(stderr, "m0boy: %s %s\n", pc_state_load(path, id, state_io) ? "loaded" : "cannot load", path);
 }
@@ -166,7 +327,7 @@ static int hold(PcFrontend *pc) {
         pc->step--;
         return 1;
     }
-    while (pc->paused && !pc->quit && !pc->commands) {
+    while (pc->paused && !pc->quit && !pc->commands && !pc->snapshot_asked) {
         pc_frontend_poll(pc, pc->escape_quits);
         compose(pc);
         SDL_Delay(16);
@@ -174,6 +335,8 @@ static int hold(PcFrontend *pc) {
     pc->meter_start = 0; /* the pause is not slowness */
     return 1;
 }
+
+void pc_frontend_hold(PcFrontend *pc) { hold(pc); }
 
 /* The picture as the machine made it, before any filter. */
 static void screenshot(PcFrontend *pc, const void *pixels, PcPixelFormat format,
@@ -195,7 +358,7 @@ static void screenshot(PcFrontend *pc, const void *pixels, PcPixelFormat format,
     free(wide);
 }
 
-uint16_t pc_frontend_buttons(const PcFrontend *pc) {
+static uint16_t live_buttons(const PcFrontend *pc) {
     const Uint8 *k = SDL_GetKeyboardState(NULL);
     uint16_t b = (k[SDL_SCANCODE_UP] ? PC_UP : 0) |
         (k[SDL_SCANCODE_DOWN] ? PC_DOWN : 0) |
@@ -237,6 +400,51 @@ uint16_t pc_frontend_buttons(const PcFrontend *pc) {
             if (SDL_JoystickGetButton(pc->joystick, i)) b |= button_bits[i];
     }
     return b;
+}
+
+uint16_t pc_frontend_buttons(PcFrontend *pc) {
+    if (!pc->tape.replay && !pc->tape.record) return live_buttons(pc);
+    if (pc->tape_frame != pc->frames + 1u) {
+        uint16_t b;
+        pc->tape_frame = pc->frames + 1u;
+        if (!pc_tape_replay(&pc->tape, &b, sizeof b)) b = live_buttons(pc);
+        pc_tape_record(&pc->tape, &b, sizeof b);
+        pc->taped = b;
+    }
+    return pc->taped;
+}
+
+uint32_t pc_frontend_layout(const PcFrontend *pc, const PcButton *layout, unsigned count) {
+    const Uint8 *k = SDL_GetKeyboardState(NULL);
+    SDL_GameController *pad = pc->pad && SDL_GameControllerGetAttached(pc->pad) ? pc->pad : NULL;
+    SDL_Joystick *stick = !pad && pc->joystick && SDL_JoystickGetAttached(pc->joystick) ? pc->joystick : NULL;
+    int x = 0, y = 0;
+    Uint8 hat = 0;
+    if (pad) {
+        x = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
+        y = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+    } else if (stick) {
+        x = SDL_JoystickNumAxes(stick) ? SDL_JoystickGetAxis(stick, 0) : 0;
+        y = SDL_JoystickNumAxes(stick) > 1 ? SDL_JoystickGetAxis(stick, 1) : 0;
+        hat = SDL_JoystickNumHats(stick) ? SDL_JoystickGetHat(stick, 0) : 0;
+    }
+    uint32_t pressed = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const int button = layout[i].button;
+        int down = layout[i].key != SDL_SCANCODE_UNKNOWN && k[layout[i].key];
+        if (button == SDL_CONTROLLER_BUTTON_DPAD_UP) down |= y < -16000 || (hat & SDL_HAT_UP);
+        else if (button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) down |= y > 16000 || (hat & SDL_HAT_DOWN);
+        else if (button == SDL_CONTROLLER_BUTTON_DPAD_LEFT) down |= x < -16000 || (hat & SDL_HAT_LEFT);
+        else if (button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) down |= x > 16000 || (hat & SDL_HAT_RIGHT);
+        if (pad && button >= 0) {
+            if (button == PC_PAD_LEFT_TRIGGER) down |= SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000;
+            else if (button == PC_PAD_RIGHT_TRIGGER) down |= SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000;
+            else down |= SDL_GameControllerGetButton(pad, (SDL_GameControllerButton)button);
+        } else if (stick && button >= 0 && button < SDL_CONTROLLER_BUTTON_DPAD_UP && button < SDL_JoystickNumButtons(stick))
+            down |= SDL_JoystickGetButton(stick, button);
+        if (down) pressed |= layout[i].bit;
+    }
+    return pressed;
 }
 
 static uint32_t shade(uint32_t c, unsigned percent) {
@@ -306,6 +514,7 @@ void pc_frontend_sleep(PcFrontend *pc, uint32_t ms) {
 }
 
 void pc_frontend_count(PcFrontend *pc) {
+    pc->frames++;
     if (!pc->window) return;
     const uint64_t now = SDL_GetPerformanceCounter();
     if (!pc->meter_start) {
@@ -334,6 +543,10 @@ void pc_frontend_count(PcFrontend *pc) {
 }
 
 static void compose(PcFrontend *pc) {
+    if (pc->redraw) {
+        pc->redraw(pc->redraw_context);
+        return;
+    }
 #ifdef M0BOY_PC_VULKAN
     if (pc->vk) {
         pc_vulkan_show(pc, pc->width, pc->height);
@@ -343,7 +556,8 @@ static void compose(PcFrontend *pc) {
     int w = 0, h = 0;
     SDL_GetRendererOutputSize(pc->renderer, &w, &h);
     const int pw = (int)pc->texture_width, ph = (int)pc->texture_height;
-    const SDL_Rect place = pc_display_place(pc->display, w, h, pw, ph, (double)pw / ph);
+    const SDL_Rect place = pc_display_place(pc->display, w, h, pw, ph,
+                                            pc->aspect > 0 ? pc->aspect : (double)pw / ph);
     SDL_RenderClear(pc->renderer);
     SDL_RenderCopy(pc->renderer, pc->texture, NULL, &place);
     SDL_RenderPresent(pc->renderer);
@@ -351,12 +565,10 @@ static void compose(PcFrontend *pc) {
 
 int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat format,
                            unsigned width, unsigned height, unsigned stride) {
+    if (!pc->renderer && !pc->vk && pc->window) pc->renderer = SDL_CreateRenderer(pc->window, -1, 0);
     if ((!pc->renderer && !pc->vk) || !width || !height) return 0;
     pc_frontend_count(pc);
-    if (pc->shot_wanted) {
-        pc->shot_wanted = 0;
-        screenshot(pc, pixels, format, width, height, stride);
-    }
+    keep_picture(pc, pixels, format, width, height, stride);
     if (pc->headless) return 1;
 #ifdef M0BOY_PC_VULKAN
     if (pc->vk) { /* the filters are the backend's */
@@ -434,10 +646,10 @@ int pc_frontend_present_gpu(PcFrontend *pc, M0VCapture *capture, unsigned width,
     if (!m0_vk_composite(pc->vk, capture)) return 0;
     pc->width = width;
     pc->height = height;
-    if (pc->shot_wanted) { /* the one time the picture is read back */
+    if (pc->shot_wanted || pc->snapshot_asked || pc->snapshot_left) { /* the only times the picture is read back */
         uint32_t *pixels = malloc((size_t)width * height * sizeof *pixels);
-        pc->shot_wanted = 0;
-        if (pixels && m0_vk_read(pc->vk, pixels)) screenshot(pc, pixels, PC_PIX_ARGB8888, width, height, width);
+        if (pixels && m0_vk_read(pc->vk, pixels)) keep_picture(pc, pixels, PC_PIX_ARGB8888, width, height, width);
+        else pc->shot_wanted = 0;
         free(pixels);
     }
     if (pc->headless) return 1;
@@ -447,6 +659,7 @@ int pc_frontend_present_gpu(PcFrontend *pc, M0VCapture *capture, unsigned width,
 #endif
 
 void pc_frontend_close(PcFrontend *pc) {
+    pc_tape_close(&pc->tape);
     if (pc->joystick) SDL_JoystickClose(pc->joystick);
     if (pc->pad) SDL_GameControllerClose(pc->pad);
     if (pc->texture) SDL_DestroyTexture(pc->texture);

@@ -10,11 +10,11 @@ typedef struct SaturnVulkan SaturnVulkan;
 
 uint64_t saturn_vulkan_wait_ns(const SaturnVulkan *video);
 SaturnVulkan *saturn_vulkan_create(void);
-SaturnVulkan *saturn_vulkan_create_window(const char *title);
-int saturn_vulkan_window_closed(SaturnVulkan *video);
-/* F5 was pressed since the last call. */
-int saturn_vulkan_snapshot_asked(void);
-void saturn_vulkan_window_title(SaturnVulkan *video, const char *title);
+/* Presents into the window of the common front end (pc_frontend.h, SDL_WINDOW_VULKAN). */
+struct SDL_Window;
+SaturnVulkan *saturn_vulkan_create_window(struct SDL_Window *window);
+/* What the front end says of that window: its PcDisplay, and what happened to it. */
+void saturn_vulkan_window_state(SaturnVulkan *video, int display, int resized, int exposed);
 void saturn_vulkan_close(SaturnVulkan *video);
 
 // Pass a sprite buffer to read back the raw 512 x 256 VDP1 framebuffer.  `framebuffer` is the machine's

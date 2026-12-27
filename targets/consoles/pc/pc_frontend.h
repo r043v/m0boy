@@ -95,6 +95,22 @@ enum {
 };
 #define PC_SLOTS 10u
 
+/* The next pictures a snapshot (F5) keeps. */
+#define PC_SNAPSHOT_FRAMES 8u
+
+/* Input record and replay: M0BOY_RECORD=FILE keeps what is pressed, one fixed-size record a frame;
+ * M0BOY_REPLAY=FILE plays it again, then the player's own pad takes over. */
+typedef struct { FILE *replay, *record; } PcTape;
+
+/* What the window went through since the console last asked (pc_frontend_events). */
+enum { PC_WINDOW_RESIZED = 1u << 0, PC_WINDOW_EXPOSED = 1u << 1 };
+
+/* A console's pad: the key and the gamepad button (SDL_CONTROLLER_BUTTON_*, a trigger below, or -1) of each bit.
+ * The D-pad buttons answer to the left stick too. */
+#define PC_PAD_LEFT_TRIGGER 100
+#define PC_PAD_RIGHT_TRIGGER 101
+typedef struct { SDL_Scancode key; int button; uint32_t bit; } PcButton;
+
 typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -134,14 +150,61 @@ typedef struct {
      * SDL's renderer stays the default, and takes over when Vulkan is not there. */
     const char *video;
     struct M0Vk *vk;          /* the backend in use, NULL: SDL's renderer */
+    double aspect;            /* the picture's width for one of height, 0: its pixels are square */
+    /* A console that draws the window itself (its own GPU pipeline): how to show the last picture again. */
+    void (*redraw)(void *context);
+    void *redraw_context;
+    unsigned events;          /* PC_WINDOW_* not taken yet */
+    uint64_t frames;          /* emulated frames counted */
+    /* F5 */
+    int takes_snapshots;      /* the console takes them itself: pc_frontend_snapshot_asked */
+    int snapshot_asked;
+    unsigned snapshot_left;   /* pictures still to write after one */
+    char snapshot_prefix[1024];
+    /* pc_frontend_buttons recorded or replayed (M0BOY_RECORD, M0BOY_REPLAY) */
+    PcTape tape;
+    uint64_t tape_frame;      /* 1 + the frame `taped` is for, 0: none */
+    uint16_t taped;
 } PcFrontend;
+
+/* The window of every program, alone: a console with its own renderer draws into it; pc_frontend_open makes it
+ * and an SDL renderer or the common Vulkan backend.  SDL_Init need not precede.  0: no window. */
+int pc_frontend_window(PcFrontend *pc, const char *title, int width, int height, Uint32 flags);
+/* Gives the window back (a renderer that would not work), the pads stay. */
+void pc_frontend_drop_window(PcFrontend *pc);
+/* The PC_WINDOW_* bits, once. */
+unsigned pc_frontend_events(PcFrontend *pc);
+/* A console with its own renderer: after each picture it shows, waits here while the player pauses (P). */
+void pc_frontend_hold(PcFrontend *pc);
+/* The pad in the console's layout: keyboard and gamepad (or joystick). */
+uint32_t pc_frontend_layout(const PcFrontend *pc, const PcButton *layout, unsigned count);
+/* Sound: a 16-bit stereo device playing, 0: none.  A tenth of a second stays queued at most. */
+SDL_AudioDeviceID pc_audio_open(unsigned rate);
+void pc_audio_queue(SDL_AudioDeviceID device, const int16_t *samples, unsigned count, unsigned rate);
+/* Records and replays. alias_*: a console's older variable names, or NULL.  0: the file to replay cannot be read. */
+int pc_tape_open(PcTape *tape, const char *alias_replay, const char *alias_record);
+/* 1: record holds the next one; 0: nothing to replay (any more). */
+int pc_tape_replay(PcTape *tape, void *record, size_t size);
+void pc_tape_record(PcTape *tape, const void *record, size_t size);
+void pc_tape_close(PcTape *tape);
+/* Snapshots (F5): the state and the next PC_SNAPSHOT_FRAMES pictures in M0BOY_SNAPSHOT=DIR.  A console with save
+ * states gets them from pc_frontend_states; one without calls these.  asked: 1 once. */
+int pc_frontend_snapshot_asked(PcFrontend *pc);
+/* Writes DIR/snapFRAME.state (none if state is NULL) and arms the pictures; DIR is "." when not said.  Returns
+ * DIR/snapFRAME, what the picture names begin with. */
+const char *pc_frontend_snapshot_start(PcFrontend *pc, uint64_t frame, const void *state, size_t size);
+void pc_write_ppm(const char *path, const void *pixels, PcPixelFormat format,
+                  unsigned width, unsigned height, unsigned stride);
+/* What F12 asked, from a console with its own renderer: its picture, when shot_wanted. */
+void pc_frontend_screenshot(PcFrontend *pc, const void *pixels, PcPixelFormat format,
+                            unsigned width, unsigned height, unsigned stride);
 
 /* SDL_Init must precede open. F10: PcDisplay, whole pixels at first. F8: none (default), pixel, DMG, LCD RGB,
  * scanlines, grid. F11: fullscreen. The picture is never filtered by the
  * window (nearest neighbour). */
 int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned height);
 void pc_frontend_poll(PcFrontend *pc, int escape_quits);
-uint16_t pc_frontend_buttons(const PcFrontend *pc);
+uint16_t pc_frontend_buttons(PcFrontend *pc); /* PC_UP ...; recorded and replayed (PcTape) */
 /* stride is in pixels. */
 int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat format,
                            unsigned width, unsigned height, unsigned stride);

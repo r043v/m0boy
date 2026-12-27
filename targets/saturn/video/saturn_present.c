@@ -12,16 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-int saturn_present_window(SaturnPresent *p, const char *title)
-{
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return 0;
-    p->window = pc_window_open(title, 640, 480,
-                                 SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
-    p->mode = pc_display_default(PC_DISPLAY_FIT);
-    if (!p->window) SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    return p->window != NULL;
-}
-
 void saturn_present_close(SaturnPresent *p, VkInstance instance, VkDevice device)
 {
     if (device) {
@@ -31,10 +21,6 @@ void saturn_present_close(SaturnPresent *p, VkInstance instance, VkDevice device
         vkDestroyDescriptorSetLayout(device, p->bindings, NULL);
     }
     m0_vk_swapchain_destroy(&p->chain, instance, device);
-    if (p->window) {
-        SDL_DestroyWindow(p->window);
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    }
 }
 
 typedef struct { uint32_t size, first; int32_t at[2], to[2]; uint32_t filtering, crt, lines; } Place;
