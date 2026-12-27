@@ -1488,7 +1488,10 @@ static int m0recomp_run(int argc, char* argv[]) {
             return fail(error);
         }
         std::cout << "Generated DOS project for " << target << ": " << options.output << "\n"
-                  << "  mode:               " << (options.interpret ? "interpreter (--interp)" : "interpreter or translated regions") << "\n";
+                  << "  mode:               " << (options.interpret ? "interpreter (--interp)"
+                                             : stats.entries ? "x86 regions + interpreter fallback" : "interpreter (nothing translated)") << "\n"
+                  << "  instructions:       " << stats.compiled << " translated (" << stats.covered << " played bytes)\n"
+                  << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n";
         return 0;
     }
     if (source.id == m0boy::SystemId::wonderswan) {

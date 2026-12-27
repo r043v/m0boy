@@ -1,20 +1,29 @@
-/* DOS flat LE project generation.  The program is embedded in the generated
- * project, loaded by the same dos_le.c/dos_services.c runtime as deepeel and
- * dos_host, and executed with the shared x86 interpreter; the translated
- * regions are added by the emitter stage. */
+/* DOS flat LE project generation.  The generator loads the LE objects with
+ * the same rules as targets/dos/runtime/dos_le.c, maps deepeel's coverage
+ * (file offsets) back to the loaded guest addresses through the original
+ * m0boy/deepeel_cov.h reader, and emits guarded C regions with the shared
+ * x86 decoder.  The generated project embeds the LE program, runs the
+ * regions first and falls back to dos_x86_execute for everything else
+ * (--interp forces the interpreter oracle). */
 #include "m0boy/dos_generator.h"
+#include "m0boy/deepeel_cov.h"
+#include "m0boy/dos_emitter.h"
 #include "m0boy/console_project.h"
+#include <algorithm>
+#include <cstring>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
 namespace m0boy::dos {
 namespace fs = std::filesystem;
 namespace {
+
 std::string read(const fs::path& path) {
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Cannot read template: " + path.string());
-    return { std::istreambuf_iterator<char>(file), {} };
+    return {std::istreambuf_iterator<char>(file), {}};
 }
 void write(const fs::path& path, const std::string& data) {
     std::ofstream file(path);
@@ -33,6 +42,145 @@ std::string bytes_c(const uint8_t *data, size_t n) {
     }
     return out.str();
 }
+uint16_t u16(const uint8_t *p) { return (uint16_t)(p[0] | ((uint16_t)p[1] << 8)); }
+uint32_t u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+bool fits(size_t capacity, uint64_t offset, uint64_t length) {
+    return offset <= capacity && length <= capacity - offset;
+}
+
+struct LoadedLe {
+    std::vector<uint8_t> mem;            /* loaded guest linear memory */
+    uint32_t entry = 0;
+    std::vector<int32_t> file_to_guest;  /* original file offset -> guest linear, -1 */
+};
+
+bool load_le(const std::string& file, LoadedLe& out, std::string& error) {
+    const auto *bytes = reinterpret_cast<const uint8_t *>(file.data());
+    const size_t size = file.size();
+    if (size < 64 || bytes[0] != 'M' || bytes[1] != 'Z') {
+        error = "DOS program is not an MZ file";
+        return false;
+    }
+    const uint32_t header = u32(bytes + 60);
+    if (!fits(size, header, 0x84) || std::memcmp(bytes + header, "LE\0\0", 4) != 0) {
+        error = "DOS program is not a flat LE/DPMI image";
+        return false;
+    }
+    const uint8_t *h = bytes + header;
+    const uint32_t pages = u32(h + 0x14), page_size = u32(h + 0x28), tail = u32(h + 0x2c);
+    const uint32_t objects = u32(h + 0x44), code = u32(h + 0x18), stack = u32(h + 0x20);
+    const uint32_t ip = u32(h + 0x1c), sp = u32(h + 0x24), data = u32(h + 0x80);
+    const uint64_t obj = (uint64_t)header + u32(h + 0x40);
+    const uint64_t map = (uint64_t)header + u32(h + 0x48);
+    const uint64_t fixpages = (uint64_t)header + u32(h + 0x68);
+    const uint64_t records = (uint64_t)header + u32(h + 0x6c);
+    if (u16(h + 8) != 2 || u32(h + 0x74) || objects > 255) {
+        error = "unsupported LE header";
+        return false;
+    }
+    if (!pages || !page_size || tail > page_size || !code || !stack ||
+        code > objects || stack > objects || !fits(size, obj, 24ull * objects) ||
+        !fits(size, map, 4ull * pages) || !fits(size, fixpages, 4ull * (pages + 1ull))) {
+        error = "invalid LE tables";
+        return false;
+    }
+    const uint32_t fixsize = u32(bytes + fixpages + 4ull * pages);
+    if (records < fixpages + 4ull * (pages + 1ull) || !fits(size, records, fixsize) ||
+        records + fixsize > data) {
+        error = "invalid LE fixup tables";
+        return false;
+    }
+    const uint8_t *code_obj = bytes + obj + 24u * (code - 1);
+    const uint8_t *stack_obj = bytes + obj + 24u * (stack - 1);
+    if (ip >= u32(code_obj) || sp > u32(stack_obj)) {
+        error = "invalid LE entry or stack";
+        return false;
+    }
+    const uint64_t capacity = 16ull << 20;
+    uint32_t prior_end = 0, prior_page = 0;
+    for (unsigned i = 0; i < objects; ++i) {
+        const uint8_t *o = bytes + obj + 24u * i;
+        uint32_t len = u32(o), base = u32(o + 4);
+        uint32_t first = u32(o + 12), count = u32(o + 16);
+        if (!fits(capacity, base, len) || (uint64_t)base + len > UINT32_MAX) {
+            error = "LE object does not fit";
+            return false;
+        }
+        if (base < prior_end || (count && (!first || first <= prior_page ||
+            (uint64_t)first + count - 1 > pages || (uint64_t)(count - 1) * page_size >= len))) {
+            error = "unsupported LE object layout";
+            return false;
+        }
+        prior_end = base + len;
+        if (count) prior_page = first + count - 1;
+    }
+    out.mem.assign(prior_end, 0);
+    out.file_to_guest.assign(size, -1);
+    std::vector<int32_t> guest_to_file(prior_end, -1);
+    for (unsigned i = 0; i < objects; ++i) {
+        const uint8_t *o = bytes + obj + 24u * i;
+        uint32_t len = u32(o), base = u32(o + 4);
+        uint32_t first = u32(o + 12), count = u32(o + 16);
+        for (uint32_t j = 0; j < count; ++j) {
+            uint32_t page = first - 1 + j, offset = j * page_size;
+            const uint8_t *p = bytes + map + 4ull * page;
+            uint32_t disk = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+            if (p[3] || !disk || disk > pages) {
+                error = "unsupported LE page map";
+                return false;
+            }
+            uint32_t length = disk == pages && tail ? tail : page_size;
+            uint64_t src = data + (uint64_t)(disk - 1) * page_size;
+            if (!fits(size, src, length)) {
+                error = "LE page outside the file";
+                return false;
+            }
+            if (length > len - offset) length = len - offset;
+            std::memcpy(out.mem.data() + base + offset, bytes + src, length);
+            for (uint32_t k = 0; k < length; ++k) {
+                guest_to_file[base + offset + k] = (int32_t)(src + k);
+                out.file_to_guest[src + k] = (int32_t)(base + offset + k);
+            }
+            uint32_t begin = u32(bytes + fixpages + 4ull * page);
+            uint32_t end = u32(bytes + fixpages + 4ull * (page + 1));
+            if (begin > end || end > fixsize) {
+                error = "invalid LE fixup page range";
+                return false;
+            }
+            for (uint32_t at = begin; at < end;) {
+                const uint8_t *r = bytes + records + at;
+                if (end - at < 7) { error = "truncated LE fixup"; return false; }
+                if (r[0] != 7 || (r[1] != 0 && r[1] != 0x10)) {
+                    error = "unsupported LE fixup record";
+                    return false;
+                }
+                unsigned rbytes = r[1] ? 9 : 7;
+                if (end - at < rbytes || !r[4] || r[4] > objects) {
+                    error = "invalid LE fixup record";
+                    return false;
+                }
+                int32_t displacement = (int32_t)u16(r + 2);
+                if (displacement >= 0x8000) displacement -= 0x10000;
+                int64_t where = (int64_t)offset + displacement;
+                const uint8_t *target = bytes + obj + 24u * (r[4] - 1);
+                uint32_t dest = r[1] ? u32(r + 5) : u16(r + 5);
+                if (where < 0 || !fits(len, (uint64_t)where, 4) || dest > u32(target)) {
+                    error = "invalid LE relocation target";
+                    return false;
+                }
+                const uint32_t value = u32(target + 4) + dest;
+                for (unsigned k = 0; k < 4; ++k)
+                    out.mem[base + (uint32_t)where + k] = (uint8_t)(value >> (8 * k));
+                at += rbytes;
+            }
+        }
+    }
+    out.entry = u32(code_obj + 4) + ip;
+    return true;
+}
+
 } // namespace
 
 bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& stats, std::string& error) {
@@ -43,6 +191,8 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
         if (!in) { error = "Cannot read " + program.string(); return false; }
         const std::string data((std::istreambuf_iterator<char>(in)), {});
         const size_t size = data.size();
+        LoadedLe loaded;
+        if (!load_le(data, loaded, error)) return false;
         const auto tpl = o.meta_templates.parent_path() / "dos";
         if (!fs::is_regular_file(tpl / "runtime" / "dos_x86.c")) {
             error = "The DOS templates are missing at " + tpl.string();
@@ -77,16 +227,60 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
               bytes_c(reinterpret_cast<const uint8_t *>(data.data()), size) + "};\n"
               "const unsigned dos_program_size = sizeof dos_program;\n"
               "const char dos_program_name[] = \"" + program.filename().string() + "\";\n");
+
+        /* deepeel coverage: read through the one common reader; lines are
+         * file offsets, mapped to the loaded guest addresses. */
+        std::set<uint32_t> starts;
+        std::set<uint32_t> executed;
+        for (const auto& path : o.coverage) {
+            std::ifstream cov(path);
+            if (!cov) { error = "Cannot read coverage file: " + path.string(); return false; }
+            std::string head;
+            std::getline(cov, head);
+            if (!head.empty() && head.back() == '\r') head.pop_back();
+            if (!m0boy::deepeel::is_cov_header(head)) {
+                error = path.string() + ": not a deepeel coverage v1 file";
+                return false;
+            }
+            cov.clear();
+            cov.seekg(0);
+            m0boy::deepeel::each_cov_line(cov, [&](const m0boy::deepeel::CovLine& l) {
+                const uint32_t at = l.at();
+                if (at >= data.size()) return;
+                if (loaded.file_to_guest[at] < 0) return;
+                if (!l.played() || !(l.flags & m0boy::deepeel::kExecuted)) return;
+                executed.insert(at);
+                if (l.flags & m0boy::deepeel::kStart)
+                    starts.insert((uint32_t)loaded.file_to_guest[at]);
+            });
+        }
+        stats.covered = executed.size();
+
         std::string config = "#pragma once\n";
-        std::string defs = "";
-        if (!o.interpret && false) { /* native emitter stage follows */
-            config += "#ifndef DOS_GEN_NATIVE\n#define DOS_GEN_NATIVE 1\n#endif\n";
-            defs = " DOS_GEN_NATIVE=1";
+        std::string defs;
+        std::string native_source;
+        if (!o.interpret) {
+            EmitOptions emit;
+            emit.memory = loaded.mem;
+            emit.entry = loaded.entry;
+            emit.starts.assign(starts.begin(), starts.end());
+            EmitStats es;
+            const std::string code = emit_code(emit, es);
+            if (!code.empty()) {
+                write(src / "dos_gen.c", code);
+                config += "#ifndef DOS_GEN_NATIVE\n#define DOS_GEN_NATIVE 1\n#endif\n";
+                defs += " DOS_GEN_NATIVE=1";
+                native_source = "src/dos_gen.c";
+                stats.compiled = es.compiled;
+                stats.regions = es.regions;
+                stats.entries = es.entries;
+            }
         }
         write(src / "dos_config.h", config);
         copy_template(tpl / "host" / "dos_gen_host.c", o.output / "host" / "dos_gen_host.c");
         std::string sources = "${SRC}/dos_x86.c ${SRC}/dos_le.c ${SRC}/dos_services.c "
                               "${SRC}/dos_stk.c ${SRC}/dos_assets.c ${SRC}/dos_cart.c";
+        if (!native_source.empty()) sources += " ${SRC}/dos_gen.c";
         write(o.output / "host" / "CMakeLists.txt",
               "cmake_minimum_required(VERSION 3.20)\nproject(" + o.name + "_dos_host C)\n"
               "set(CMAKE_C_STANDARD 11)\n"
@@ -101,7 +295,8 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
         write(o.output / "README.md",
               "# DOS project: " + o.name + "\n\n"
               "The flat LE program on the shared x86 runtime (" +
-              (o.interpret ? std::string("interpreter, --interp") : std::string("interpreter")) +
+              (native_source.empty() ? std::string("interpreter, --interp")
+                                     : std::string("translated regions + interpreter fallback")) +
               ").\n\nHost: cmake -G Ninja -S host -B host/build && ninja -C host/build\n"
               "Run: host/build/" + o.name + "_host [--steps N] [--frames N] [--interp] "
               "[--ram-dump f] [--ppm f]\n");

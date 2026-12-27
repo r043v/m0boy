@@ -160,6 +160,34 @@ opcodes `0f` (`dos_x86_test.c:18-20`, `:190-198`, `:219-226` ; `dos_x86.c:803-93
    garde des octets d'origine, registres en variables C, drapeaux paresseux, RAM directe,
    budget d'événements/ports/IRQ) ; toute forme non traduite passe à l'interpréteur.
    Vérifier image/RAM/audio/hashes identiques et que `wonderswan_end_to_end` reste vert.
+   **Fait (27 décembre 2026)** : `recompiler/src/system/dos/emitter.cpp` (décodeur partagé
+   en mode plat) traduit les régions contiguës (128 instructions au plus) trouvées par le
+   parcours statique depuis l'entrée et les têtes de couverture deepeel lue par
+   `m0boy/deepeel_cov.h` (fichier → adresse invitée via le chargement LE du générateur).
+   Sous-ensemble traduit : ALU 8/32 bits (`00-3d`, `04/05`…, `80/81/83`, `a8/a9`, `test`),
+   `mov` (`88-8b`, `b0-bf`, `c6/c7`), `lea`, `inc/dec` (`40-4f`, `fe/ff` /0 /1), `push/pop`
+   (`50-5f`, `68/6a`), `jcc` (`70-7f`, `0f 80-8f`), `jmp/call/jmp rel` (`e8/e9/eb`), `ret`
+   (`c2/c3`), drapeaux `clc/stc/cmc/cld/std/cli/sti/nop`, `movzx/movsx` (`0f b6/b7/be/bf`).
+   Les registres et `eflags` restent dans les variables C de la région ; chaque entrée est
+   gardée par les octets de son instruction (`dos_gen_guard`) ; les accès mémoire passent
+   par la RAM directe du bus et les limites de segment (`dos_gen_mem_ok`), avec repli sur
+   l'interpréteur si l'octet gardé change ou si la région n'est pas en mode plat
+   (`cr0.PE`, `CS.default32`, `CS.base=0`, `SS.default32`). Le bus horloge est appelé avec
+   le compteur de ticks et l'EIP mis à jour ; pour `dos_services_clock` le garde de bloc
+   (`DOS_AUDIO_CHUNK_STEPS`) est appliqué dans `dos_gen_after` — observation identique,
+   testée par les empreintes.
+   Formes laissées à l'interpréteur (`dos_x86_execute`) : préfixes `66/67`, `rep`/chaînes,
+   `int`, ports `in/out`, x87, transferts lointains et indirects, `mul/div`, décalages,
+   `loop/jcxz`, tout opcode hors du sous-ensemble. Le option `--interp` du même binaire
+   reste l'oracle.
+   Vérification : `dos_end_to_end` (`tests/test_dos_e2e.py`) construit les projets
+   interpréteur, natives avec couverture et sans couverture, puis compare au harnais
+   `dos_host` : `steps=650 EIP=000100aa status=1 video=13 run_hash=95b94a2b
+   state_hash=cb868ff0ea198e84 audio_hash=cbf29ce484222325`, RAM et PPM mode 13h
+   identiques ; le même binaire natif avec `--interp` redonne les mêmes empreintes.
+   `wonderswan_end_to_end` reste vert. Limite mesurée : les attentes de l'interpréteur
+   `dos_x86_run` (boucles d'attente) ne sont pas encore sautées par les régions ; le
+   parcours généré utilise une instruction par pas hors région.
 6. **Boucle de couverture et mesure** : `M0_COVERAGE=1` signale les têtes interprétées au
    format deepeel ; recompiler avec la couverture cumulée et revérifier les hashes. Ne
    chiffrer les gains qu'ensuite (observations `perf`, jamais des mesures matérielles).

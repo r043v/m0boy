@@ -65,7 +65,47 @@ def main():
         sh = summary(out_h)
         assert si == sh, (out_i, out_h)
         assert (root / 'i.ram').read_bytes() == (root / 'h.ram').read_bytes(), 'RAM differs'
-    print('dos e2e ok: ' + ' '.join(si))
+        assert (root / 'i.ppm').read_bytes() == (root / 'h.ppm').read_bytes() \
+            if (root / 'h.ppm').exists() else True
+
+    # translated regions driven by deepeel coverage v1 (the starts are the
+    # fixture's own instruction heads; their file offsets are the coverage
+    # indices the generic kernel exports)
+    cov = root / 'dos.cov'
+    with cov.open('w') as f:
+        f.write('# deepeel dos coverage v1 (generic kernel): bank offset flags hits run\n')
+        for off in starts:
+            f.write(f'{off >> 14:x} {off:x} 21 1 1\n')
+    native_project = root / 'native'
+    report = run(cli, '--system', 'dos', program, '--target', 'desktop', '--coverage', cov,
+                 '--output-prefix', 'dosfix', '-o', native_project)
+    m = re.search(r'instructions:\s+(\d+) translated \((\d+) played bytes\)',
+                  report)
+    assert m and int(m.group(1)) > 20, report
+    assert 'regions:' in report and 'entries' in report, report
+    native_host = build_host(native_project, root / 'native_build')
+    out_n = run(native_host, '--steps', 100000, '--ram-dump', root / 'n.ram',
+                '--ppm', root / 'n.ppm')
+    sn = summary(out_n)
+    assert sn == si, (out_n, out_i)
+    assert (root / 'n.ram').read_bytes() == (root / 'i.ram').read_bytes(), 'native RAM differs'
+    assert (root / 'n.ppm').read_bytes() == (root / 'i.ppm').read_bytes(), 'native image differs'
+    # the same native binary forced back through the interpreter oracle
+    out_no = run(native_host, '--steps', 100000, '--interp',
+                 '--ram-dump', root / 'no.ram')
+    assert summary(out_no) == si, (out_no, out_i)
+    assert (root / 'no.ram').read_bytes() == (root / 'i.ram').read_bytes()
+
+    # without a profile the static walk from the entry still translates code
+    plain_project = root / 'plain'
+    report_plain = run(cli, '--system', 'dos', program, '--target', 'desktop',
+                       '--output-prefix', 'dosfix', '-o', plain_project)
+    assert int(re.search(r'instructions:\s+(\d+) translated', report_plain).group(1)) > 20, report_plain
+    plain_host = build_host(plain_project, root / 'plain_build')
+    out_p = run(plain_host, '--steps', 100000)
+    assert summary(out_p) == si, (out_p, out_i)
+    print('dos e2e ok: ' + ' '.join(si) +
+          f' translated={m.group(1)}')
 
 
 if __name__ == '__main__':

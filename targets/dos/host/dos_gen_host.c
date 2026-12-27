@@ -134,13 +134,14 @@ int main(int argc, char **argv) {
             }
         }
 #endif
-        if (cov_report) {
+        if (!cpu.halted && cov_report) {
             const uint32_t pc = cpu.seg[X86_CS].base + cpu.eip;
             if (pc < RAM_SIZE && source[pc] != UINT32_MAX) {
                 const uint32_t off = source[pc];
                 if (m0_cov_fresh(((uint64_t)off << 1) | 1u))
-                    m0_cov_add(off, "%x %x 21 1 1", (unsigned)(off >> 14),
-                               (unsigned)(off & 0x3fffu));
+                    /* the generic kernel's linear form: bank = index >> 14,
+                     * offset = the full physical index */
+                    m0_cov_add(off, "%x %x 21 1 1", (unsigned)(off >> 14), (unsigned)off);
             }
         }
         result = dos_x86_execute(&cpu, &bus, NULL);
