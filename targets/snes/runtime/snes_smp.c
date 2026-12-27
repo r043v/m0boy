@@ -883,10 +883,14 @@ static void smp_tick64k(void) {
 static inline void smp_cycle_tick(void) {
     snes_smp_t *s = &machine.smp;
     s->spc_cycles++;
-    s->tick64k = (uint8_t)(s->tick64k + 1);
-    while (s->tick64k >= 16) { s->tick64k -= 16; smp_tick64k(); }
-    s->tick8k = (uint8_t)(s->tick8k + 1);
-    while (s->tick8k >= 128) { s->tick8k -= 128; smp_tick8k(); }
+    if (++s->tick64k == 16) {
+        s->tick64k = 0;
+        if (s->control & 4) smp_tick64k();
+    }
+    if (++s->tick8k == 128) {
+        s->tick8k = 0;
+        if (s->control & 3) smp_tick8k();
+    }
     if (smp_dsp_early_ticks) smp_dsp_early_ticks--;
     else snes_dsp_tick();
     s->dsp_acc = (s->dsp_acc + 1) & 31u;
