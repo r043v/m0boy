@@ -962,7 +962,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
         readme << "# meta firmware on PC (recompiled, no emulator)\n\n"
                   "The Thumb code of `firmware.bin` is translated to C at generation "
                   "(`src/m0_native_page_*.c`, the same cycles and side effects as the "
-                  "fallback interpreter `m0_cpu.c`); code the walk did not reach "
+                  "fallback interpreter `m0_cpu.c`); code the coverage did not hold "
                   "(RAM code, unprofiled paths) runs in that interpreter. `samd21.c` is "
                   "the board: TC4/TC5, DMAC, SERCOM4 (ST7735 and pad), PORT, DAC, with "
                   "`m0_machine.c` for SysTick and the NVIC. Poll loops whose value only "

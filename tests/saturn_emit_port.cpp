@@ -7,7 +7,7 @@
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        std::cerr << "usage: saturn_emit_port OUT_DIR [--disc IMAGE] [--bios IMAGE] PROFILE...\n";
+        std::cerr << "usage: saturn_emit_port OUT_DIR PROFILE...\n";
         return 1;
     }
     saturn_port::Profile profile;

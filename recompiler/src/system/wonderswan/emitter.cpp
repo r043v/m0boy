@@ -144,7 +144,7 @@ private:
     }
     Ins make_ins(uint32_t off, const x86::Insn& x) const;
     void analyze(Ins& in) const;
-    void walk(const EmitOptions& opt, EmitStats& stats);
+    void select(const EmitOptions& opt, EmitStats& stats);
     void plan();
     void detect_wait_loops();
     void emit_region(std::ostream& o, int r);
@@ -524,9 +524,9 @@ void Emitter::analyze(Ins& in) const {
     }
 }
 
-/* ---- static walk and selection ----------------------------------------- */
+/* ---- selection of the coverage heads ----------------------------------- */
 
-void Emitter::walk(const EmitOptions& opt, EmitStats& stats) {
+void Emitter::select(const EmitOptions& opt, EmitStats& stats) {
     map_.build(rom_);
     /* The instruction heads come from deepeel's coverage only: no reset
      * seed, no flow expansion and no guessed entry from executed bytes. */
@@ -1559,7 +1559,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
 
 std::string Emitter::run(const EmitOptions& opt, EmitStats& stats) {
     port_ = opt.port;
-    walk(opt, stats);
+    select(opt, stats);
     plan();
     stats = {};
     stats.reached = all_.size();

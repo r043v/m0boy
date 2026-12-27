@@ -1,7 +1,6 @@
 #pragma once
 // The programs of the Saturn's sound 68000 as C (port_sound.c), next to the SH-2 port code (saturn_port.h).  A program
-// comes from the disc (a file with 68000 vectors, loaded at 0: SDDRVS.TSK and its kind) or, when a game brings another
-// one, from the `M` rows the finished binary writes for what it had to interpret.
+// comes from the `M` rows of the coverage profile (saturn_port::read) and only from them.
 #include "saturn_port.h"
 #include "cpu/m68k/emitter.h"
 #include <cstring>
@@ -9,20 +8,6 @@
 namespace saturn_sound {
 
 using Program = m0boy::m68k::RamProgram;
-
-inline std::vector<Program> read_disc(const std::vector<saturn_disc::File>& disc) {
-    std::vector<Program> out;
-    for (const saturn_disc::File& on : disc) {
-        if (on.kind != SATURN_FILE_M68K || on.bytes.size() < 0x400 || on.bytes.size() > 0x7fff0) continue;
-        Program p;
-        p.image = on.bytes;
-        if (std::any_of(out.begin(), out.end(), [&](const Program& o) { return o.image == p.image; })) continue;
-        /* The heads come from the profile's M rows (add_rows), never from
-         * the vector table scanned here: no static analysis in m0recomp. */
-        out.push_back(std::move(p));
-    }
-    return out;
-}
 
 // Gives each row to the program that has its words, or to one made of rows.
 inline void add_rows(std::vector<Program>& programs, const std::vector<saturn_code::Row>& rows) {

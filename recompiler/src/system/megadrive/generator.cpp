@@ -256,7 +256,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     }
     write(o.output / "README.md", pc ?
         "# Mega Drive native PC project: " + o.name + "\n\n"
-        "The ROM's 68000 code reached from the vectors and the coverage profile is "
+        "The ROM's 68000 instruction heads named by the coverage profile are "
         "recompiled to C in `src/md_full_code.c` (regions behind a dispatcher); code "
         "it does not reach runs on the in-tree 68000 interpreter. The VDP (line by line), "
         "RAM, Z80 sound CPU, PSG and YM2612 are implemented in this project. "

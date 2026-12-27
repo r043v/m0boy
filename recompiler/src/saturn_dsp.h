@@ -1,9 +1,7 @@
 #pragma once
 // The programs of the SCSP's effect DSP as C (port_dsp.c).  They are data the sound driver writes into the chip: they
-// come from the disc (the effect files of the Sega driver, alone or inside a sound bank, PRS or not) or from a row of
-// the profile (`D` and its 1 KiB, written by the finished binary for what it had to interpret).
+// come from rows of the profile (`D` and its 1 KiB, written by deepeel for the effects the disc holds).
 // Each kept step becomes a call of the runtime's own step (saturn_scsp_dsp_ops.h) with constant operands.
-#include "saturn_disc.h"
 #include "saturn_scsp_dsp_ops.h"
 #include <algorithm>
 #include <array>
@@ -25,16 +23,6 @@ inline bool parse(const std::string& line, Program& program) {
     return true;
 }
 
-inline void read_disc(const std::vector<saturn_disc::File>& disc, std::set<Program>& programs) {
-    for (const saturn_disc::File& on : disc) {
-        const auto& bytes = on.bytes;
-        for (size_t at = 0; (at = saturn_effect_find(bytes.data(), bytes.size(), at)) < bytes.size(); at += SATURN_EFFECT_SIZE) {
-            Program program;
-            std::copy_n(&bytes[at + SATURN_EFFECT_PROGRAM], program.size(), program.begin());
-            programs.insert(program);
-        }
-    }
-}
 
 inline unsigned emit(std::ostream& out, const std::set<Program>& programs) {
     out << "/* Written by m0recomp from the effect programs of the profiles. */\n#include \"saturn_scsp_dsp_ops.h\"\n";
