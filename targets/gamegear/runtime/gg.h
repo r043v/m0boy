@@ -40,6 +40,15 @@
 extern "C" {
 #endif
 
+#ifdef GG_VIDEO_CAPTURE
+/* A GPU compositor (../video/gg_capture.h): every VRAM writer marks its
+ * 256-byte block here; the capture clears the marks. */
+extern uint8_t gg_video_dirty[16384 >> 8];
+#define GG_VIDEO_MARK(address) (gg_video_dirty[((address) & 0x3fff) >> 8] = 1)
+#else
+#define GG_VIDEO_MARK(address) ((void)0)
+#endif
+
 #define GG_LINES 262
 #define GG_LINE_CYCLES 228
 #define GG_FRAME_CYCLES (GG_LINES * GG_LINE_CYCLES)
@@ -263,6 +272,11 @@ typedef struct {
 } gg_t;
 
 extern M0_TL gg_t machine;
+#ifdef GG_VIDEO_CAPTURE
+/* Nonzero: the PC front end composites the frame; the callback captures the
+ * line and the CPU pixel renderer is skipped. */
+extern void (*gg_video_capture_hook)(const gg_t *m, unsigned y);
+#endif
 extern M0_TL uintptr_t sg_stack_limit;
 
 void gg_init(const uint8_t *rom, size_t size, uint8_t *cart_ram);

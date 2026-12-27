@@ -687,6 +687,7 @@ void gg_render_line(unsigned y, uint16_t *out) {
                               * renderers, no box filter, no window crop */
     uint8_t px[256];
     if (!(machine.vdp[0] & 4)) {
+        if (!tms_ready) tms_palette();
         tms_sprite_t t[4];
         const unsigned n = (machine.vdp[1] & 0x40) ? tms_sprites(y, t) : 0;
         tms_indices(y, px, t, n, 0xffffffffu);
@@ -722,6 +723,12 @@ static void vdp_line(unsigned y) {
         n = line_sprites(y, spr);
         collisions(spr, n);
     }
+#ifdef GG_VIDEO_CAPTURE
+    if (gg_video_capture_hook) {
+        gg_video_capture_hook(m, y);
+        return;
+    }
+#endif
     if (y < GG_WIN_TOP || y >= GG_WIN_TOP + GG_WIN_LINES || !m->row || !m->row_out) return;
     const int draw = m->draw_line ? m->draw_line(m->platform, y) : 1;
     if (!draw) return;
@@ -866,6 +873,7 @@ void gg_vdp_data_write(uint8_t v) {
         const unsigned a = m->vdp_address, entry = (uint16_t)(a - m->sat_base);
         if (entry < 64) sprite_y(entry, m->vram[a], v);
         m->vram[a] = v;
+        GG_VIDEO_MARK(a);
     }
     m->vdp_buffer = v;
     m->vdp_address = (m->vdp_address + 1) & 0x3fff;
@@ -1069,6 +1077,9 @@ static void sms_render(unsigned y, uint16_t *out, const sprite_t *spr, unsigned 
  * derives from it (sprite masks, the Master System's palette). */
 void gg_vdp_restore(void) {
     machine.sprites_dirty = 1;
+#ifdef GG_VIDEO_CAPTURE
+    memset(gg_video_dirty, 0xff, sizeof gg_video_dirty);
+#endif
     for (unsigned i = 0; i < 32; i++) {
         if (GG_IS_SMS) cram_colour_sms(i);
         else cram_colour(i);

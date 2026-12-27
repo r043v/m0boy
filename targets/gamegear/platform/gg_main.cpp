@@ -38,6 +38,12 @@
 #endif
 #include "sg_frontend.h"
 #include "m0_rows.h"
+#if defined(M0BOY_PC_VULKAN) && M0_TARGET_PC
+#include "gg_capture.h"
+#include "sega_vdp_spirv.h"
+static M0VCapture gg_capture;
+static void gg_gpu_activate(int on) { if (on) gg_capture_attach(&gg_capture); else gg_capture_detach(); }
+#endif
 #if GG_CACHE_DYN
 #include "m0_stack_pool.h"
 /* The card cache's blocks after its fixed part and the C stack share the
@@ -427,6 +433,9 @@ int espboy_main() {
 #elif M0_TARGET_ESP32
 extern "C" int m0boy_console_main(void); /* the console file's setup() */
 int m0boy_console_main() {
+#elif M0_TARGET_PC
+int main(int argc, char **argv) {
+    pc_hw_args(argc, argv);
 #else
 int main() {
 #endif
@@ -435,6 +444,13 @@ int main() {
     if (!(sg_rom = m0_romx_load(SG_ROM_EXPECT_SIZE, SG_ROM_EXPECT_CRC32, SG_ROM_NAME))) return 2; /* the cartridge, from its file */
 #endif
     SG_PLATFORM_INIT();
+#if defined(M0BOY_PC_VULKAN) && M0_TARGET_PC
+    if (gg_capture_init(&gg_capture, GG_SMS)) {
+        PcGpuConfig gpu = { &gg_capture, sega_vdp_spirv, sizeof sega_vdp_spirv, PC_COLS, PC_ROWS,
+                            GG_CAPTURE_MEMORY, GG_CAPTURE_REG_WORDS, gg_gpu_activate };
+        if (!pc_hw_gpu_start(&gpu)) gg_capture_detach();
+    }
+#endif
 #if GG_CARD
     /* The game's files on the card (meta_card.h, the Game Boy's colours):
      * no card blue, ROM file missing red, fragmented orange, another ROM

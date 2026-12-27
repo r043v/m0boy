@@ -1,0 +1,358 @@
+#version 450
+// The Game Gear / Master System VDP picture from a capture (gg_capture.c):
+// the software renderer (../runtime/gg_vdp.c) restated per pixel.  SMS mode 4
+// and TMS9918 modes, the Game Gear's 160x144 window and the Master System's
+// whole 256x192 picture.  It is the oracle: any difference here is a bug.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };   // VRAM, then CRAM
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };       // VDP 0..15, vscroll, sat_base, sms
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint CRAM = 0x1000u;   // 0x4000 / 4
+
+uint line_at;
+
+uint byte_at(uint a)
+{
+    return (memory[a >> 2] >> ((a & 3u) * 8u)) & 255u;
+}
+uint vram(uint a) { return byte_at(a & 0x3fffu); }
+uint cram(uint i) { return byte_at(0x4000u + (i & 63u)); }
+uint reg(uint r) { return regs[line_at + r] & 255u; }
+
+uint argb(uint c)
+{
+    return 0xff000000u | ((c & 0xf800u) << 8) | ((c & 0x07e0u) << 5) | ((c & 0x001fu) << 3);
+}
+uint spread565(uint c) { return (c | (c << 16)) & 0x07e0f81fu; }
+uint fold565(uint s)
+{
+    s = ((s + 0x00802004u) >> 3) & 0x07e0f81fu;
+    return (s | (s >> 16)) & 0xffffu;
+}
+uint blend2(uint a, uint b)
+{
+    uint s = ((a + b) >> 1) & 0x07e0f81fu;
+    return (s | (s >> 16)) & 0xffffu;
+}
+
+const uint C5[4] = uint[4](0u, 10u, 21u, 31u);
+const uint C6[4] = uint[4](0u, 21u, 42u, 63u);
+const uint TMS_SMS[16] = uint[16](0x00u, 0x00u, 0x08u, 0x0cu, 0x10u, 0x30u, 0x01u, 0x3cu,
+                                  0x02u, 0x03u, 0x05u, 0x0fu, 0x04u, 0x33u, 0x15u, 0x3fu);
+
+uint sms_pal(uint i)
+{
+    const uint c = cram(i & 31u);
+    return (C5[c & 3u] << 11) | (C6[(c >> 2) & 3u] << 5) | C5[(c >> 4) & 3u];
+}
+uint gg_pal(uint i)
+{
+    const uint w = cram(2u * (i & 31u)) | (cram(2u * (i & 31u) + 1u) << 8);
+    const uint r = w & 15u, g = (w >> 4) & 15u, b = (w >> 8) & 15u;
+    return ((r << 1 | r >> 3) << 11) | ((g << 2 | g >> 2) << 5) | (b << 1 | b >> 3);
+}
+uint panel_pal(uint i, bool sms) { return sms ? sms_pal(i) : gg_pal(i); }
+
+uint tms_rgb(uint colour)
+{
+    const uint c = TMS_SMS[colour & 15u];
+    return (C5[c & 3u] << 11) | (C6[(c >> 2) & 3u] << 5) | C5[(c >> 4) & 3u];
+}
+uint tms_spal(uint colour) { return spread565(tms_rgb(colour)); }
+uint tms_solid(uint colour) { return fold565(8u * tms_spal(colour)); }
+
+// ---- TMS9918 modes shared by the SMS VDP ------------------------------------
+
+// Colour index 0..15 of screen pixel x on line y, before the fixed palette.
+// sprite_mask: the SMS VDP masks sprite tile addresses to 14 bits.
+uint tms_index(uint x, uint y, uint r0, uint r1, uint r2, uint r3, uint r4, uint r5, uint r6, uint r7,
+               bool sprite_mask)
+{
+    const uint backdrop = r7 & 15u;
+    if ((r1 & 0x40u) == 0u) return backdrop;
+
+    const bool text = (r1 & 0x10u) != 0u;
+    const bool multi = (r1 & 0x08u) != 0u;
+    const bool graphics2 = (r0 & 0x02u) != 0u;
+    const uint colourbase = r3 << 6;
+    uint colour = backdrop;
+
+    if (text) {
+        if (x >= 8u && x < 248u) {
+            const uint name = (r2 & 15u) << 10, pattern = (r4 & 7u) << 11;
+            const uint rowname = name + (y / 8u) * 40u;
+            const uint dest = x - 8u, tx = dest / 6u, col = dest % 6u;
+            const uint tile = vram((rowname + tx) & 0x3fffu);
+            const uint bits = vram((pattern + tile * 8u + (y & 7u)) & 0x3fffu);
+            const uint hi = r7 >> 4, lo = backdrop;
+            colour = ((bits >> (7u - col)) & 1u) != 0u ? hi : lo;
+        }
+    } else {
+        const uint name = (r2 & 15u) << 10, pattern = (r4 & 7u) << 11;
+        const uint rowname = name + (y / 8u) * 32u;
+        const uint tx = x / 8u, col = x % 8u;
+        const uint tile = vram((rowname + tx) & 0x3fffu);
+        if (multi) {
+            const uint colors = vram((pattern + tile * 8u + ((y & 31u) >> 2)) & 0x3fffu);
+            const uint hi = colors >> 4, lo = colors & 15u;
+            colour = col < 4u ? (hi != 0u ? hi : backdrop) : (lo != 0u ? lo : backdrop);
+        } else {
+            uint bits, colors;
+            uint offset = tile * 8u + (y & 7u);
+            if (graphics2) {
+                offset |= (y & 0xc0u) << 5;
+                const uint pmask = ((r4 & 3u) << 11) | 0x7ffu;
+                const uint cmask = ((r3 & 127u) << 6) | 63u;
+                bits = vram(((r4 & 4u) << 11) | (offset & pmask));
+                colors = vram(((r3 & 128u) << 6) | (offset & cmask));
+            } else {
+                bits = vram((pattern + offset) & 0x3fffu);
+                colors = vram((colourbase + (tile >> 3)) & 0x3fffu);
+            }
+            uint hi = colors >> 4, lo = colors & 15u;
+            if (hi == 0u) hi = backdrop;
+            if (lo == 0u) lo = backdrop;
+            colour = ((bits >> (7u - col)) & 1u) != 0u ? hi : lo;
+        }
+    }
+    if (text) return colour;
+
+    uint covering = 0u;
+    const uint base = (r6 & 7u) << 11;
+    const uint table = (r5 & 0x7fu) << 7;
+    const uint size = (r1 & 2u) != 0u ? 16u : 8u;
+    const uint shift = r1 & 1u;
+    const uint span = size << shift;
+    for (uint i = 0u; i < 32u && covering < 4u; i++) {
+        const uint addr = table + i * 4u;
+        const uint ey = vram(addr);
+        if (ey == 208u) break;
+        const int top = ey > 208u ? int(ey) - 255 : int(ey) + 1;
+        const int rowv = int(y) - top;
+        if (rowv < 0 || uint(rowv) >= span) continue;
+        covering++;
+        const uint attr = vram(addr + 3u);
+        const uint colournum = attr & 15u;
+        if (colournum == 0u) continue;
+        const uint ex = vram(addr + 1u);
+        const uint tile = size == 16u ? (vram(addr + 2u) & ~3u) : vram(addr + 2u);
+        const uint prow = uint(rowv) >> shift;
+        const uint a = base + tile * 8u + (prow & 7u) + (prow >= 8u ? 8u : 0u);
+        const uint bits = (vram(a) << 8) | (size == 16u ? vram(a + 16u) : 0u);
+        const int left = int(ex) - ((attr & 128u) != 0u ? 32 : 0);
+        for (uint b = 0u; b < size; b++) {
+            if (((bits >> (15u - b)) & 1u) == 0u) continue;
+            for (uint z = 0u; z <= shift; z++) {
+                const int sx = left + int((b << shift) + z);
+                if (sx == int(x)) return colournum;
+            }
+        }
+    }
+    return colour;
+}
+
+// Background of one TMS tile tx (bits, colours -> two palette indices) after
+// the backdrop replacement of tms_indices/tms_render.
+bool tms_tile_bytes(uint y, uint tx, uint r0, uint r2, uint r3, uint r4, uint r7, out uint bits, out uint hi, out uint lo)
+{
+    const uint backdrop = r7 & 15u;
+    const uint name = (r2 & 15u) << 10;
+    const uint rowname = name + (y / 8u) * 32u;
+    const uint tile = vram((rowname + tx) & 0x3fffu);
+    const bool graphics2 = (r0 & 0x02u) != 0u;
+    uint colors;
+    uint offset = tile * 8u + (y & 7u);
+    if (graphics2) {
+        offset |= (y & 0xc0u) << 5;
+        const uint pmask = ((r4 & 3u) << 11) | 0x7ffu;
+        const uint cmask = ((r3 & 127u) << 6) | 63u;
+        bits = vram(((r4 & 4u) << 11) | (offset & pmask));
+        colors = vram(((r3 & 128u) << 6) | (offset & cmask));
+    } else {
+        bits = vram((((r4 & 7u) << 11) + offset) & 0x3fffu);
+        colors = vram(((r3 << 6) + (tile >> 3)) & 0x3fffu);
+    }
+    hi = colors >> 4;
+    lo = colors & 15u;
+    if (hi == 0u) hi = backdrop;
+    if (lo == 0u) lo = backdrop;
+    return true;
+}
+
+uint box58_fast_pixel(const uint s[8], uint pos)
+{
+    const uint o0 = fold565(5u * s[0] + 3u * s[1]);
+    const uint o1 = fold565(3u * s[1] + 5u * s[2]);
+    const uint o2 = blend2(s[3], s[4]);
+    const uint o3 = fold565(5u * s[5] + 3u * s[6]);
+    const uint o4 = fold565(3u * s[6] + 5u * s[7]);
+    if (pos == 0u) return o0;
+    if (pos == 1u) return o1;
+    if (pos == 2u) return o2;
+    if (pos == 3u) return o3;
+    return o4;
+}
+
+// The Game Gear's TMS9918 picture is filtered 256 -> 160 by the fast box of
+// tms_render: untouched background tiles straight from their two colours,
+// touched tiles or text/multicolour through tms_indices.
+uint gg_tms_pixel(uint x, uint y, uint r0, uint r1, uint r2, uint r3, uint r4, uint r5, uint r6, uint r7)
+{
+    if ((r1 & 0x40u) == 0u) return tms_solid(r7 & 15u);
+    const uint tx = x / 5u, pos = x % 5u;
+    const bool slow = (r1 & 0x18u) != 0u;
+
+    // Sprites covering the line, for the touched-tile mask.
+    uint tiles = slow ? 0xffffffffu : 0u;
+    if (!slow) {
+        const uint base = (r6 & 7u) << 11;
+        const uint table = (r5 & 0x7fu) << 7;
+        const uint size = (r1 & 2u) != 0u ? 16u : 8u;
+        const uint shift = r1 & 1u;
+        const uint span = size << shift;
+        uint covering = 0u;
+        for (uint i = 0u; i < 32u && covering < 4u; i++) {
+            const uint addr = table + i * 4u;
+            const uint ey = vram(addr);
+            if (ey == 208u) break;
+            const int top = ey > 208u ? int(ey) - 255 : int(ey) + 1;
+            const int rowv = int(y) - top;
+            if (rowv < 0 || uint(rowv) >= span) continue;
+            covering++;
+            const uint attr = vram(addr + 3u);
+            if ((attr & 15u) == 0u) continue;
+            const uint ex = vram(addr + 1u);
+            const int x0 = int(ex) - ((attr & 128u) != 0u ? 32 : 0);
+            const int x1 = x0 + int(size << shift) - 1;
+            if (x1 < 0 || x0 > 255) continue;
+            const uint a = uint(x0 < 0 ? 0 : x0) >> 3;
+            const uint b = uint(x1 > 255 ? 255 : x1) >> 3;
+            tiles |= (0xffffffffu >> (31u - b)) & (0xffffffffu << a);
+        }
+    }
+
+    uint s[8];
+    if (!slow && ((tiles >> tx) & 1u) == 0u) {
+        uint bits, hi, lo;
+        tms_tile_bytes(y, tx, r0, r2, r3, r4, r7, bits, hi, lo);
+        const uint sp_hi = tms_spal(hi), sp_lo = tms_spal(lo);
+        for (uint i = 0u; i < 8u; i++) s[i] = ((bits >> (7u - i)) & 1u) != 0u ? sp_hi : sp_lo;
+    } else {
+        for (uint i = 0u; i < 8u; i++) {
+            const uint c = tms_index(8u * tx + i, y, r0, r1, r2, r3, r4, r5, r6, r7, true);
+            s[i] = tms_spal(c);
+        }
+    }
+    return box58_fast_pixel(s, pos);
+}
+
+// ---- Sega VDP mode 4 ---------------------------------------------------------
+
+// Palette index 0..31 of line pixel x in mode 4 (gg_render_indices).
+uint mode4_index(uint x, uint y, uint r0, uint r1, uint r2, uint r3, uint r4, uint r5,
+                 uint r6, uint r7, uint r8, uint vscroll, uint sat_base)
+{
+    const uint bd = 16u + (r7 & 15u);
+    if ((r1 & 0x40u) == 0u) return bd;
+    if ((r0 & 0x20u) != 0u && x < 8u) return bd;
+
+    // sms_bg_indices: full 256-pixel line, ticked every 8 lines.
+    const uint names = (r2 & 0x0eu) << 10;
+    const uint hs = (y < 16u && (r0 & 0x40u) != 0u) ? 0u : r8;
+    const uint first = (0u - hs) & 255u, fine = first & 7u, tx0 = first >> 3;
+    uint row = y + vscroll;
+    if (row >= 224u) row -= 224u;
+    const uint sum = x + fine;
+    const uint k = sum >> 3;
+    const int column = int(k) - (fine != 0u ? 1 : 0);
+    const uint r = ((r0 & 0x80u) != 0u && column >= 24) ? y : row;
+    const uint tx = (tx0 + k) & 31u;
+    const uint e = names + ((r >> 3) * 32u + tx) * 2u;
+    const uint entry = vram(e) | (vram(e + 1u) << 8);
+    const uint tr = (entry & 0x400u) != 0u ? 7u - (r & 7u) : (r & 7u);
+    const uint tile = entry & 0x1ffu;
+    const uint paddr = (tile * 32u + tr * 4u) & 0x3fffu;
+    const uint px = (x + fine) & 7u;
+    const uint bit = (entry & 0x200u) != 0u ? px : 7u - px;
+    uint c = 0u;
+    for (uint plane = 0u; plane < 4u; plane++)
+        c |= ((vram(paddr + plane) >> bit) & 1u) << plane;
+    uint colour = ((entry & 0x800u) != 0u ? 16u : 0u) + c;
+    const bool bg_prio = (entry & 0x1000u) != 0u && c != 0u;
+
+    // sprites (line_sprites): first eight in OAM order, then reverse draw.
+    const uint zoom = r1 & 1u, tall = r1 & 2u;
+    const uint span = (tall != 0u ? 16u : 8u) << zoom;
+    const uint base = (r6 & 4u) << 6;
+    const uint shift = (r0 & 8u) != 0u ? 8u : 0u;
+    const uint sat = sat_base;
+    uint spr_n = 0u;
+    int spr_x[8];
+    uint spr_w[8];
+    for (uint i = 0u; i < 64u; i++) {
+        if (vram(sat + i) == 0xd0u) break;
+        const int top = vram(sat + i) >= 0xe0u ? int(vram(sat + i)) - 255 : int(vram(sat + i)) + 1;
+        const int rowv = int(y) - top;
+        if (rowv < 0 || uint(rowv) >= span) continue;
+        if (spr_n == 8u) break;
+        uint tile = base | vram(sat + 0x81u + 2u * i);
+        const uint rr = uint(rowv) >> zoom;
+        if (tall != 0u) tile = (tile & ~1u) + (rr >> 3);
+        const uint pa = (tile * 32u + (rr & 7u) * 4u) & 0x3fffu;
+        uint wb = 0u;
+        for (uint plane = 0u; plane < 4u; plane++) {
+            const uint b = vram(pa + plane);
+            // row_fields: bit 7 is pixel 0, field k at bits 4k
+            for (uint j = 0u; j < 8u; j++)
+                wb |= ((b >> (7u - j)) & 1u) << (4u * j + plane);
+        }
+        spr_x[spr_n] = int(vram(sat + 0x80u + 2u * i)) - int(shift);
+        spr_w[spr_n] = wb;
+        spr_n++;
+    }
+    if (!bg_prio) {
+        for (uint kk = spr_n; kk-- > 0u;) {
+            const uint wb = spr_w[kk];
+            if (wb == 0u) continue;
+            for (uint i = 0u; i < 8u; i++) {
+                const uint sc = (wb >> (4u * i)) & 15u;
+                if (sc == 0u) continue;
+                for (uint z = 0u; z <= zoom; z++) {
+                    const int sx = spr_x[kk] + int((i << zoom) + z);
+                    if (sx < 0 || sx >= 256) continue;
+                    if (uint(sx) == x) colour = 16u + sc;
+                }
+            }
+        }
+    }
+    return colour & 31u;
+}
+
+void main()
+{
+    const uint screen_x = gl_GlobalInvocationID.x;
+    const uint capture_y = first + gl_GlobalInvocationID.y;
+    if (screen_x >= width) return;
+    line_at = capture_y * reg_words;
+    const bool sms = (reg(18) & 1u) != 0u;
+    const uint r0 = reg(0), r1 = reg(1), r2 = reg(2), r3 = reg(3);
+    const uint r4 = reg(4), r5 = reg(5), r6 = reg(6), r7 = reg(7);
+    const uint r8 = reg(8);
+    const uint vscroll = reg(16);
+    const uint sat_base = regs[line_at + 17] & 0xffffu;
+    const uint y = sms ? capture_y : capture_y + 24u;
+    const uint x = sms ? screen_x : screen_x + 48u;
+
+    uint c565;
+    if ((r0 & 4u) == 0u) {
+        if (sms) c565 = tms_solid(tms_index(x, y, r0, r1, r2, r3, r4, r5, r6, r7, true));
+        else c565 = gg_tms_pixel(screen_x, y, r0, r1, r2, r3, r4, r5, r6, r7);
+    } else {
+        const uint idx = mode4_index(x, y, r0, r1, r2, r3, r4, r5, r6, r7, r8, vscroll, sat_base);
+        c565 = panel_pal(idx, sms);
+    }
+    picture[capture_y * width + screen_x] = argb(c565);
+}

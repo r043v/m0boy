@@ -53,6 +53,10 @@ static inline void gg_native_write(z80_t *c, uint16_t a, uint8_t v) { (void)c; g
 #endif
 
 M0_TL gg_t machine;
+#ifdef GG_VIDEO_CAPTURE
+uint8_t gg_video_dirty[16384 >> 8];
+void (*gg_video_capture_hook)(const gg_t *m, unsigned y);
+#endif
 
 /* bench watch: log every work-RAM write to GG_WATCH_ADDR (hex) */
 M0_TL int gg_watch_addr = -1;
@@ -501,6 +505,9 @@ void gg_reset(void) {
     memset(m->ram, 0, sizeof m->ram);
     memset(m->vram, 0, sizeof m->vram);
     memset(m->cram, 0, sizeof m->cram);
+#ifdef GG_VIDEO_CAPTURE
+    memset(gg_video_dirty, 0xff, sizeof gg_video_dirty);
+#endif
     if (m->cart_ram) memset(m->cart_ram, 0, GG_CART_RAM_SIZE);
     m->ram_ctl = 0;
     if (GG_KOREAN150) { m->page2 = 0; korean150_remap(); }
