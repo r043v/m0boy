@@ -21,6 +21,9 @@ extern const uint8_t *ws_rom_data;
 extern const uint8_t ws_rom_data[];
 #endif
 extern const unsigned ws_rom_size;
+#ifdef WS_GEN_NATIVE
+extern int ws_native;
+#endif
 
 /* one video frame: 159 lines of 256 clocks at 3.072 MHz; one audio pair every 128 clocks */
 #define AUDIO_FRAME_PAIRS (WS_AUDIO_RATE * 40704 / 3072000)
@@ -93,7 +96,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ram-dump") && i + 1 < argc) ram_path = argv[++i];
         else if (!strcmp(argv[i], "--save-state") && i + 1 < argc) state_path = argv[++i];
         else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) load_path = argv[++i];
-        else { fprintf(stderr, "usage: ws_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f] [--ram-dump f] [--save-state f] [--load-state f]\n"); return 2; }
+        else if (!strcmp(argv[i], "--interp")) {
+#ifdef WS_GEN_NATIVE
+            ws_native = 0;
+#endif
+        } else { fprintf(stderr, "usage: ws_pc [--frames N] [--ppm shot.ppm] [--input f] [--record-input f] [--ram-dump f] [--save-state f] [--load-state f] [--interp]\n"); return 2; }
     }
     static const char *const names[7] = {"up", "down", "left", "right", "a", "b", "start"};
     static const unsigned bits[7] = {PC_UP, PC_DOWN, PC_LEFT, PC_RIGHT, PC_B, PC_A, PC_START};

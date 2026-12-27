@@ -384,6 +384,26 @@ static inline void ws_gen_spin(int32_t *budget, uint32_t *cyc, uint32_t period)
     *cyc += spent;
 }
 
+
+#ifdef WS_PORT
+/* true-port sync: time advances only at waits and device accesses; a
+ * recognised wait spends the whole next hardware event at once. */
+static inline void ws_gen_port_wait(Ws *ws, WsLineSink sink, void *context)
+{
+    unsigned limit = 256;
+#if WS_ENABLE_BIZHAWK_TIMING
+    if (ws->bizhawk_timing && ws->line_clock < 224)
+        limit = 224;
+#endif
+    unsigned until = limit > ws->line_clock ? limit - ws->line_clock : 1;
+    if (ws->uart_tx_clocks && ws->uart_tx_clocks < until)
+        until = ws->uart_tx_clocks;
+    if (ws->rtc.delay && ws->rtc.delay < until)
+        until = ws->rtc.delay;
+    ws_video_clock(ws, until ? until : 1, sink, context);
+}
+#endif
+
 #else
 /* no generated code in this build */
 #endif

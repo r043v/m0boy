@@ -132,6 +132,7 @@ private:
     std::vector<std::pair<uint32_t, int>> entries_; /* off, region */
     std::set<uint32_t> seed_offsets_;
     mutable unsigned temp_ = 0;
+    bool port_ = false;
     std::string tmp() const { char b[16]; snprintf(b, sizeof b, "t%u_", temp_++); return b; }
 
     bool inside_decoded(uint32_t off) const {
@@ -161,7 +162,7 @@ private:
     std::string moffs_addr(const Ins& in) const;
     bool default_ss(const x86::Insn& x) const;
     void clock(std::ostream& o, unsigned n) const {
-        if (n) o << " budget_ -= " << n << "; cyc_ += " << n << ";";
+        if (!port_ && n) o << " budget_ -= " << n << "; cyc_ += " << n << ";";
     }
     void ip_next(std::ostream& o, const Ins& in) const {
         o << " ip_ = (uint16_t)(ip_ + " << unsigned(in.x.len) << "u);";
@@ -335,8 +336,8 @@ Ins Emitter::make_ins(uint32_t off, const x86::Insn& x) const {
         }
     }
     /* privileged/control-side effects that end the region */
-    if (op == 0xe4 || op == 0xe5 || op == 0xe6 || op == 0xe7 ||
-        op == 0xec || op == 0xed || op == 0xee || op == 0xef)
+    if (!port_ && (op == 0xe4 || op == 0xe5 || op == 0xe6 || op == 0xe7 ||
+        op == 0xec || op == 0xed || op == 0xee || op == 0xef))
         in.exits_region = true;
     if (op == 0x9d || op == 0xfb || op == 0xcf || op == 0x17) in.exits_region = true;
     if (op == 0x8e && x.reg == 2) in.exits_region = true;
@@ -782,7 +783,7 @@ void Emitter::emit_region(std::ostream& o, int r) {
     for (size_t i = 0; i < n; ++i) {
         const Ins& in = ins_.at(keys[i]);
         if (in.label) o << "L_" << in.index << ":\n";
-        if (head[i]) {
+        if (head[i] && !port_) {
             o << "    if (budget_ < " << block_max[i]
               << ") { ws_gen_status = 1; ws_gen_next = -1; goto out; }\n";
         }
@@ -847,6 +848,9 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         std::string v = tmp();
         o << "    { uint16_t " << v << " = (uint16_t)(" << valueExpr << ");"
           << " ws_gen_push16(ws, &sp_, ss_, " << v << "); }\n";
+    };
+    auto clocks_line = [&](unsigned n) {
+        if (!port_ && n) o << " budget_ -= " << n << "; cyc_ += " << n << ";";
     };
     auto finish = [&](bool exit = false) {
         clock(o, clocks);
@@ -1356,19 +1360,24 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         const unsigned taken = in.clocks_taken, nottaken = in.clocks_not_taken;
         const bool local = in.has_target && target_label_local(in.target_off);
         o << "    if (" << cond << ") {\n";
-        if (taken) o << "        budget_ -= " << taken << "; cyc_ += " << taken << ";\n";
-        if (in.wait_skip) {
-            o << "        ws_gen_wait_skip(&budget_, &cyc_, " << in.wait_period << "u);\n";
+        if (!port_) {
+            if (taken) o << "        budget_ -= " << taken << "; cyc_ += " << taken << ";\n";
+            if (in.wait_skip)
+                o << "        ws_gen_wait_skip(&budget_, &cyc_, " << in.wait_period << "u);\n";
+        } else if (in.wait_skip) {
+            o << "        ws_gen_port_wait(ws, sink, context);\n";
         }
         o << "        ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
           << " ip_ = (uint16_t)(ip_ + (" << x.rel << "));";
-        if (local) {
+        if (port_ && in.wait_skip) {
+            o << " ws_gen_next = -1; goto out;\n";
+        } else if (local) {
             o << " goto " << target_label(ins_.at(in.target_off)) << ";\n";
         } else {
             o << " ws_gen_next = " << (in.has_target ? hint_for(in.target_off) : -1) << "; goto out;\n";
         }
         o << "    } else {\n";
-        if (nottaken) o << "        budget_ -= " << nottaken << "; cyc_ += " << nottaken << ";\n";
+        if (!port_ && nottaken) o << "        budget_ -= " << nottaken << "; cyc_ += " << nottaken << ";\n";
         o << "        ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);\n    }\n";
         return;
     }
@@ -1386,22 +1395,28 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         o << "    {\n";
         if (op != 0xe3) o << "        cx_ = (uint16_t)(cx_ - 1u);\n";
         o << "        if (" << cond << ") {\n";
-        if (in.clocks_taken) o << "            budget_ -= " << in.clocks_taken << "; cyc_ += " << in.clocks_taken << ";\n";
+        if (!port_ && in.clocks_taken) o << "            budget_ -= " << in.clocks_taken << "; cyc_ += " << in.clocks_taken << ";\n";
         o << "            ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
           << " ip_ = (uint16_t)(ip_ + (" << x.rel << "));";
         if (local) o << " goto " << target_label(ins_.at(in.target_off)) << ";\n";
         else o << " ws_gen_next = " << (in.has_target ? hint_for(in.target_off) : -1) << "; goto out;\n";
         o << "        } else {\n";
-        if (in.clocks_not_taken) o << "            budget_ -= " << in.clocks_not_taken << "; cyc_ += " << in.clocks_not_taken << ";\n";
+        if (!port_ && in.clocks_not_taken) o << "            budget_ -= " << in.clocks_not_taken << "; cyc_ += " << in.clocks_not_taken << ";\n";
         o << "            ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);\n        }\n    }\n";
         return;
     }
     if (op == 0xeb || op == 0xe9) {
         if (in.spin_self) {
-            o << "    ws_gen_spin(&budget_, &cyc_, " << in.clocks << "u);\n";
-            clock(o, 0); /* the spin helper already added the clocks */
-            o << "    ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
-              << " ip_ = (uint16_t)(ip_ + (" << x.rel << ")); ws_gen_next = -1; goto out;\n";
+            if (port_) {
+                o << "    ws_gen_port_wait(ws, sink, context);\n";
+                o << "    ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
+                  << " ip_ = (uint16_t)(ip_ + (" << x.rel << ")); ws_gen_next = -1; goto out;\n";
+            } else {
+                o << "    ws_gen_spin(&budget_, &cyc_, " << in.clocks << "u);\n";
+                clock(o, 0); /* the spin helper already added the clocks */
+                o << "    ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
+                  << " ip_ = (uint16_t)(ip_ + (" << x.rel << ")); ws_gen_next = -1; goto out;\n";
+            }
             return;
         }
         auto hit = ins_.find(in.target_off);
@@ -1490,7 +1505,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         const bool w = (op & 1) != 0;
         const bool is_out = (op & 2) != 0;
         const bool dx_port = (op & 8) != 0;
-        o << "    if (cyc_) { ws_video_clock(ws, cyc_, sink, context); cyc_ = 0; }\n";
+        if (!port_)
+            o << "    if (cyc_) { ws_video_clock(ws, cyc_, sink, context); cyc_ = 0; }\n";
         std::string port = dx_port ? tmp() : tmp();
         if (dx_port)
             o << "    { uint16_t " << port << " = dx_;\n";
@@ -1505,7 +1521,12 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
               << (w ? "true" : "false") << "); " << reg_store_stmt(0, w, v) << "\n";
         }
         o << "    }\n";
-        clock(o, clocks); ip_next(o, in); exit_now(-1);
+        if (port_) {
+            ip_next(o, in);
+            o << "\n";
+        } else {
+            clock(o, clocks); ip_next(o, in); exit_now(-1);
+        }
         return;
     }
     /* ---- byte/word strings without REP (REP stays interpreted) --------- */
@@ -1516,6 +1537,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
 }
 
 std::string Emitter::run(const EmitOptions& opt, EmitStats& stats) {
+    port_ = opt.port;
     walk(opt, stats);
     plan();
     stats = {};
@@ -1523,6 +1545,10 @@ std::string Emitter::run(const EmitOptions& opt, EmitStats& stats) {
     stats.compiled = ins_.size();
     stats.regions = region_keys_.size();
     stats.entries = entries_.size();
+    for (const auto& [off, in] : ins_) {
+        if (in.wait_skip) stats.waits++;
+        if (in.spin_self) stats.spins++;
+    }
     std::ostringstream o;
     o << "/* Generated by m0recomp --system ws (WonderSwan V30MZ). Do not edit.\n"
       << " *\n"

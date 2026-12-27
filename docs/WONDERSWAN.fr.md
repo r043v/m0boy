@@ -74,16 +74,24 @@ garde l'interpréteur complet comme repli et comme oracle (`--interp`).
   (`M0_COVERAGE=1`) signale les instructions interprétées dans le format
   `bank offset flags hits run` + `# rom OFFSET`.
 
-## Modèle fidèle et portage natif
+## Modèle fidèle et début du portage natif
 
-La première étape livrée est le **modèle fidèle** décrit ci-dessus : il
-conserve l'horloge, les évènements ligne par ligne et les interruptions de
-l'interpréteur au bit près. Les étapes du vrai portage
-(`docs/RECOMPILATION-PORTAGE.fr.md`) restent à faire séparément : fonctions C
-par fonction du jeu avec registres locaux aux frontières, suppression du
-comptage de cycles optionnelle, appels directs, et périphériques natifs.
-Le décodeur x86 séparé et les formules sans dépendance à la WonderSwan
-gardent cette porte ouverte, y compris pour la cible DOS.
+Le défaut reste le **modèle fidèle** décrit ci-dessus : il conserve l'horloge,
+les évènements ligne par ligne et les interruptions de l'interpréteur au bit
+près. L'option `--ws-port` produit un projet en mode portage :
+les régions traduites ne comptent plus les cycles (`budget_`/`cyc_` muets),
+les boucles d'attente reconnues deviennent un appel explicite
+`ws_gen_port_wait` qui avance jusqu'au prochain évènement et rend la main à
+l'aiguilleur pour prendre les interruptions, et les accès aux ports constants
+restent dans la région au lieu d'en sortir à chaque fois. Le relevé
+`ws_waits.txt` liste les attentes reconnues (2 sur la fixture : une boucle
+d'attente et un `JMP` sur lui-même). L'image de la fixture aux mêmes trames
+reste identique ; l'état interne (horloge, pile morte) n'est plus garanti
+identique, comme le prévoit le portage. Les étapes restantes de
+`docs/RECOMPILATION-PORTAGE.fr.md` (une fonction C par fonction du jeu,
+appels directs, appels natifs dédiés aux registres/DMA connus) restent à
+faire ; le décodeur x86 séparé et les formules sans dépendance à la
+WonderSwan gardent aussi cette porte ouverte pour la cible DOS.
 
 ## Vérification
 
@@ -96,7 +104,8 @@ gardent cette porte ouverte, y compris pour la cible DOS.
   `state_hash`, la même image PPM et le même vidage RAM ; le même binaire
   natif avec `--interp` aussi. La boucle d'attente doit réduire fortement le
   nombre d'étapes du harnais. La variante couleur est vérifiée de la même
-  façon, et la fenêtre SDL2 est lancée si SDL2 est présent.
+  façon, le mode `--ws-port` compare aussi son image, et la fenêtre SDL2 est
+  lancée si SDL2 est présent.
 - Les tests C existants (`wonderswan_cpu`, `_color`, `_mapper`, `_uart`,
   `_rtc`) passent inchangés.
 - Mesure hôte (fixture, écran sans harnais de ligne, 10 trames, compteur

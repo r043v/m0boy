@@ -419,6 +419,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool meta_thumb = false;
     bool meta_precise = false;
     bool nes_interp = false;
+    bool ws_port = false;
     unsigned nes_frame_hz = 0;
     bool scout_build = false;
     bool megadrive_rom_external = false;
@@ -518,6 +519,8 @@ static int m0recomp_run(int argc, char* argv[]) {
             g_cgb = true;
         } else if (arg == "--nes-interp" || arg == "--interp") {
             nes_interp = true;
+        } else if (arg == "--ws-port") {
+            ws_port = true;
         } else if (arg == "--frame-hz") {
             if (at + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
             nes_frame_hz = std::strtoul(argv[++at], nullptr, 10);
@@ -1479,6 +1482,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.output = output_dir.empty() ? fs::path(options.name + "_ws_" + target) : fs::path(output_dir);
         options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
         options.interpret = nes_interp;
+        options.port = ws_port;
         options.coverage = coverage_paths;
         std::string error;
         m0boy::wonderswan::GenerateStats stats;
@@ -1486,10 +1490,11 @@ static int m0recomp_run(int argc, char* argv[]) {
             return fail(error);
         }
         std::cout << "Generated WonderSwan project for " << target << ": " << options.output << "\n"
-                  << "  mode:               " << (options.interpret ? "interpreter (--interp)" : stats.entries ? "V30MZ translated regions + interpreter for the rest" : "interpreter (nothing translated)") << "\n"
+                  << "  mode:               " << (options.interpret ? "interpreter (--interp)" : options.port ? "V30MZ port regions (time at waits) + interpreter for the rest" : stats.entries ? "V30MZ translated regions + interpreter for the rest" : "interpreter (nothing translated)") << "\n"
                   << "  instructions:       " << stats.compiled << " translated\n"
                   << "  regions:            " << stats.regions << "\n"
-                  << "  entries:            " << stats.entries << "\n";
+                  << "  entries:            " << stats.entries << "\n"
+                  << (options.port ? "  waits skipped:      " + std::to_string(stats.waits) + "\n" : std::string());
         return 0;
     }
     /* SNES, phase 1: the 65C816's interpreter and recompiler on the

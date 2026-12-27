@@ -89,7 +89,7 @@ def one(cli, root, rom, starts, tag, color=False):
     run(host, '--frames', 5, '--save-state', state)
     out_load = run(host, '--frames', 5, '--load-state', state)
     assert summary(out_load)[1:3] == fn[1:3], (out_load, out_n)
-    return fn[2]
+    return fn[1], fn[2]
 
 
 def main():
@@ -109,8 +109,21 @@ def main():
         run(checkout, mono, root / 'ref.pgm', 10, '--ram-dump', root / 'ref.ram')
         # generated projects boot identically to the PC window (color model and
         # BizHawk start IO); the architecture is exercised above either way.
-    hash_mono = one(cli, root, mono, starts, 'mono')
-    hash_color = one(cli, root, color, cstarts, 'color', color=True)
+    run_mono, hash_mono = one(cli, root, mono, starts, 'mono')
+    run_color, hash_color = one(cli, root, color, cstarts, 'color', color=True)
+    # the optional true-port mode: recognised waits advance time explicitly,
+    # translated code carries no cycle accounting; the picture still matches
+    port_cov = root / 'port.cov'
+    port_cov.write_text(''.join(f'0 {off:x} 21 1 1\n' for off in sorted(set(starts))))
+    port_project = root / 'port_native'
+    out_report = run(cli, '--system', 'ws', mono, '--target', 'desktop', '--coverage', port_cov,
+                     '--ws-port', '--output-prefix', 'port', '-o', port_project)
+    assert 'port regions' in out_report and 'waits skipped' in out_report, out_report
+    assert (port_project / 'ws_waits.txt').exists()
+    phost = build_host(port_project, root / 'port_native_build')
+    out_port = run(phost, '--frames', 10, '--ppm', root / 'port.ppm')
+    assert summary(out_port)[1] == run_mono, (out_port, run_mono)
+    assert (root / 'port.ppm').read_bytes() == (root / 'mono_n.ppm').read_bytes(), 'port picture differs' 
     # optional SDL2 PC window, head first
     have_sdl2 = shutil.which('pkg-config') is None or \
         subprocess.run(['pkg-config', '--exists', 'sdl2']).returncode == 0

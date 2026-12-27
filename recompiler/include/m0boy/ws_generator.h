@@ -21,11 +21,12 @@ struct GenerateOptions {
     std::filesystem::path output;         /* project directory */
     std::filesystem::path meta_templates; /* targets/meta (siblings: consoles/, common/) */
     bool interpret = false;
+    bool port = false;                    /* --ws-port: true-port mode, time advances at waits */
     std::vector<std::filesystem::path> coverage; /* deepeel's "bank offset flags hits" lines */
 };
 
 struct GenerateStats {
-    size_t compiled = 0, covered = 0, regions = 0, entries = 0;
+    size_t compiled = 0, covered = 0, regions = 0, entries = 0, waits = 0;
 };
 
 bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,

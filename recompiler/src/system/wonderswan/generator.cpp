@@ -95,6 +95,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
         std::string config = "#pragma once\n";
         if (native_requested) {
             m0boy::wonderswan::EmitOptions emit;
+            emit.port = o.port;
             emit.executed.resize(rom_bytes);
             for (const auto& path : o.coverage) {
                 std::ifstream in(path);
@@ -112,9 +113,17 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             stats.covered = es.reached;
             stats.regions = es.regions;
             stats.entries = es.entries;
+            stats.waits = es.waits + es.spins;
             if (es.entries) {
                 config += "#ifndef WS_NATIVE\n#define WS_NATIVE 1\n#endif\n";
+                if (o.port) config += "#ifndef WS_PORT\n#define WS_PORT 1\n#endif\n";
                 native_source = "src/ws_gen.c";
+                if (o.port) {
+                    std::ostringstream w;
+                    w << "# WonderSwan port waits: " << (es.waits + es.spins) << " recognised ("
+                      << es.waits << " loops, " << es.spins << " spins)\n";
+                    write(o.output / "ws_waits.txt", w.str());
+                }
             }
         }
         write(src / "ws_config.h", config);
