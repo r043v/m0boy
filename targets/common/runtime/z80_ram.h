@@ -28,7 +28,11 @@ static struct {
     z80_t *cpu;
     uint8_t *ram;
     uint64_t next;
+    uint32_t epoch;
 } z80r;
+/* Main-CPU writes to the shared RAM bump the epoch: cached region guards
+ * recheck their bytes then. */
+void z80_ram_invalidate(void) { z80r.epoch++; }
 static uintptr_t sg_stack_limit;
 extern const uint8_t z80_ram_code[]; /* bit per RAM byte: translated */
 
@@ -36,6 +40,12 @@ extern const uint8_t z80_ram_code[]; /* bit per RAM byte: translated */
 #define Z80_CYC (z80r.cpu->cycles)
 #define Z80_NEXT z80r.next
 #define SG_PRECISE 1
+#ifndef Z80_RAM_TRACK_R
+#define Z80_RAM_TRACK_R 1
+#endif
+#ifndef SG_TRACK_R
+#define SG_TRACK_R Z80_RAM_TRACK_R
+#endif
 #define SG_IO_OUT(port, value) z80r.cpu->out(z80r.cpu->user, (port), (value))
 
 static inline __attribute__((always_inline)) uint8_t RD(uint16_t a) {
@@ -44,7 +54,10 @@ static inline __attribute__((always_inline)) uint8_t RD(uint16_t a) {
 /* Code written over stops the region at its next SYNC; the guards then tell. */
 static inline __attribute__((always_inline)) void WR(uint16_t a, uint8_t v) {
     if (a >= Z80_RAM_SIZE) { z80r.cpu->write(z80r.cpu->user, a, v); return; }
-    if (z80r.ram[a] != v && (z80_ram_code[a >> 3] >> (a & 7) & 1)) z80r.next = 0;
+    if (z80r.ram[a] != v && (z80_ram_code[a >> 3] >> (a & 7) & 1)) {
+        z80r.next = 0;
+        z80r.epoch++;
+    }
     z80r.ram[a] = v;
 }
 static int sg_event(uint16_t pc) { z80r.cpu->pc = pc; return 1; }
@@ -55,14 +68,31 @@ static inline void sg_exec(void) {} /* a CALL out of the translated code: back t
 
 /* Native code from cpu->pc until cpu->cycles reaches stop or nothing
  * translated applies.  The caller has checked that no interrupt is due. */
+#ifndef Z80_RAM_STACK_GUARD
+#define Z80_RAM_STACK_GUARD 1
+#endif
+#if Z80_RAM_STACK_GUARD
+#define Z80_RAM_STACK_INIT() (sg_stack_limit = SG_SP() - Z80_RAM_STACK)
+#else
+#define Z80_RAM_STACK_INIT() ((void)0)
+#endif
+#ifndef Z80_RAM_OWN_BIND
+#define Z80_RAM_OWN_BIND 0
+#endif
+#if !Z80_RAM_OWN_BIND
+#define Z80_RAM_BIND(cpu, ram) do { z80r.cpu = (cpu); z80r.ram = (ram); } while (0)
+#else
+void z80_ram_bind(z80_t *cpu, uint8_t *ram) { z80r.cpu = cpu; z80r.ram = ram; }
+#define Z80_RAM_BIND(cpu, ram) ((void)(cpu), (void)(ram))
+#endif
 #define Z80_RAM_DISPATCH \
     void z80_ram_run(z80_t *cpu, uint8_t *ram, uint64_t stop) { \
-        z80r.cpu = cpu; z80r.ram = ram; \
-        sg_stack_limit = SG_SP() - Z80_RAM_STACK; \
+        Z80_RAM_BIND(cpu, ram); \
+        Z80_RAM_STACK_INIT(); \
+        z80r.next = stop; \
         while (cpu->cycles < stop) { \
             const sg_fn f = sg_gen_lookup(cpu->pc); \
             if (!f) break; \
-            z80r.next = stop; \
             const uint64_t before = cpu->cycles; \
             f(); \
             if (cpu->cycles == before) break; \

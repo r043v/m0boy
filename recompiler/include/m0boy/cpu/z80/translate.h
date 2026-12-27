@@ -30,6 +30,10 @@ struct HotLoc {
 
 struct Options {
     bool precise = false;       ///< sync before every instruction (faithful, differential tests)
+    /// Without precise: still sync before every instruction, keeping the lazy
+    /// flag analysis of the fast mode (exact stops with less flag work).
+    bool sync_each_instruction = false;
+    bool stack_guard = true;    ///< ENTER() at region entry (nested-region unwind)
     /// Without precise: also sync before an instruction once this many
     /// T-states have run since the last sync on the straight path (0: loop
     /// heads only), which bounds how late an interrupt is taken.

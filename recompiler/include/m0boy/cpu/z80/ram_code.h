@@ -15,6 +15,7 @@ struct RamInstruction {
 /// The generated translation unit (`header` is included first); it defines
 /// z80_ram_run() of z80_ram.h.  RAM is at address 0, ram_size bytes.
 std::string emit_ram_code(const std::vector<RamInstruction> &executed, unsigned ram_size, const std::string &header,
-                          EmitStats &stats);
+                          EmitStats &stats, bool sync_each_instruction = false, bool cache_guards = false,
+                          bool stack_guard = true);
 
 } // namespace m0boy::z80tr

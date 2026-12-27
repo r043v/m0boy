@@ -141,9 +141,16 @@ static inline uint8_t *ngp_write_ptr(uint32_t a) {
 static inline uint32_t ngp_ld8(uint32_t a) { return *ngp_read_ptr(a); }
 static inline uint32_t ngp_ld16(uint32_t a) { uint16_t v; memcpy(&v, ngp_read_ptr(a), 2); return v; }
 static inline uint32_t ngp_ld32(uint32_t a) { uint32_t v; memcpy(&v, ngp_read_ptr(a), 4); return v; }
-static inline void ngp_st8(uint32_t a, uint32_t v) { *ngp_write_ptr(a) = (uint8_t)v; }
-static inline void ngp_st16(uint32_t a, uint32_t v) { const uint16_t h = (uint16_t)v; memcpy(ngp_write_ptr(a), &h, 2); }
-static inline void ngp_st32(uint32_t a, uint32_t v) { memcpy(ngp_write_ptr(a), &v, 4); }
+#ifdef NGP_Z80_NATIVE
+static inline void ngp_shared_touch(uint32_t a, unsigned w) {
+    if (a - 0x7000u < 0x1000u || a + w - 1u - 0x7000u < 0x1000u) z80_ram_invalidate();
+}
+#else
+#define ngp_shared_touch(a, w) ((void)(a), (void)(w))
+#endif
+static inline void ngp_st8(uint32_t a, uint32_t v) { *ngp_write_ptr(a) = (uint8_t)v; ngp_shared_touch(a, 1); }
+static inline void ngp_st16(uint32_t a, uint32_t v) { const uint16_t h = (uint16_t)v; memcpy(ngp_write_ptr(a), &h, 2); ngp_shared_touch(a, 2); }
+static inline void ngp_st32(uint32_t a, uint32_t v) { memcpy(ngp_write_ptr(a), &v, 4); ngp_shared_touch(a, 4); }
 
 /* ---- guest registers ----------------------------------------------------------- */
 #define NGP_REGS uint32_t r0, r1, r2, r3, r4, r5, r6, r7, f, *bank

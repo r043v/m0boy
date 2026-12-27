@@ -33,8 +33,8 @@ struct Page {
 
 class RamPlatform final : public Platform {
 public:
-    RamPlatform(const std::vector<RamInstruction> &executed, unsigned size, std::string header)
-        : size_(size), header_(std::move(header)) {
+    RamPlatform(const std::vector<RamInstruction> &executed, unsigned size, std::string header, bool cache_guards)
+        : size_(size), header_(std::move(header)), cache_guards_(cache_guards) {
         auto fresh = [&] { return Page{std::vector<uint8_t>(size_), std::vector<uint8_t>(size_), {}}; };
         /* One opcode seen with many operands at one address is a patched
          * operand: left to the interpreter, so that the code around it stays
@@ -126,6 +126,9 @@ public:
             for (unsigned a = from; a < to; a++) code_[a / 8] |= static_cast<uint8_t>(1u << (a & 7));
         }
         guards_.push_back(test);
+        if (cache_guards_)
+            return "    static _Thread_local uint32_t guard_epoch_ = ~0u;\n"
+                   "    if (guard_epoch_ != z80r.epoch) { if (" + test + ") return; guard_epoch_ = z80r.epoch; }\n";
         return "    if (" + test + ") return;\n";
     }
     /* The dispatch tries, at each address, the regions that hold it. */
@@ -142,19 +145,25 @@ public:
         o << "\n";
         for (size_t r = 0; r < guards_.size(); r++)
             if (needed_.count(static_cast<int>(r))) o << "static int g_" << r << "(void) { return !(" << guards_[r] << "); }\n";
-        o << "static sg_fn sg_gen_lookup(uint16_t pc) {\n    switch (pc) {\n";
-        for (size_t i = 0; i < sorted.size();) {
-            const uint16_t a = static_cast<uint16_t>(sorted[i].loc);
-            o << "    case " << hex(a) << ":";
-            if (i + 1 == sorted.size() || static_cast<uint16_t>(sorted[i + 1].loc) != a) { /* the region checks */
-                o << " return r_" << sorted[i++].region << ";\n";
-                continue;
+        if (guards_.size() == 1) {
+            /* the one region's switch tells whether pc is one of its entries;
+             * a pc outside it returns without progress, like a 0 lookup */
+            o << "static sg_fn sg_gen_lookup(uint16_t pc) { (void)pc; return r_0; }\n";
+        } else {
+            o << "static sg_fn sg_gen_lookup(uint16_t pc) {\n    switch (pc) {\n";
+            for (size_t i = 0; i < sorted.size();) {
+                const uint16_t a = static_cast<uint16_t>(sorted[i].loc);
+                o << "    case " << hex(a) << ":";
+                if (i + 1 == sorted.size() || static_cast<uint16_t>(sorted[i + 1].loc) != a) { /* the region checks */
+                    o << " return r_" << sorted[i++].region << ";\n";
+                    continue;
+                }
+                for (; i < sorted.size() && static_cast<uint16_t>(sorted[i].loc) == a; i++)
+                    o << " if (g_" << sorted[i].region << "()) return r_" << sorted[i].region << ";";
+                o << " return 0;\n";
             }
-            for (; i < sorted.size() && static_cast<uint16_t>(sorted[i].loc) == a; i++)
-                o << " if (g_" << sorted[i].region << "()) return r_" << sorted[i].region << ";";
-            o << " return 0;\n";
+            o << "    default: return 0;\n    }\n}\n";
         }
-        o << "    default: return 0;\n    }\n}\n";
         o << "const uint8_t z80_ram_code[" << code_.size() << "] = {";
         for (size_t i = 0; i < code_.size(); i++) o << (i % 16 ? " " : "\n    ") << unsigned(code_[i]) << ",";
         o << "\n};\nZ80_RAM_DISPATCH\n";
@@ -166,6 +175,7 @@ public:
 private:
     unsigned size_;
     std::string header_;
+    bool cache_guards_ = false;
     std::vector<Page> pages_;
     size_t page_ = 0;
     mutable std::vector<std::string> guards_;
@@ -175,11 +185,14 @@ private:
 } // namespace
 
 std::string emit_ram_code(const std::vector<RamInstruction> &executed, unsigned ram_size, const std::string &header,
-                          EmitStats &stats) {
-    RamPlatform platform(executed, ram_size, header);
+                          EmitStats &stats, bool sync_each_instruction, bool cache_guards, bool stack_guard) {
+    RamPlatform platform(executed, ram_size, header, cache_guards);
     platform.prepare();
     Options options;
-    options.precise = true;     /* the faithful machine: the interpreter's time, instruction by instruction */
+    /* the faithful machine: the interpreter's time, instruction by instruction */
+    options.precise = !sync_each_instruction;
+    options.sync_each_instruction = sync_each_instruction;
+    options.stack_guard = stack_guard;
     options.entry_all = true;   /* an event may stop anywhere: resume there */
     options.max_instructions = 60000;
     return translate(platform, platform.locations(), options, stats);

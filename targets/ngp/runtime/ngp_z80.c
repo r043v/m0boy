@@ -49,6 +49,7 @@ static inline void z80_save(z80_t *z, uint16_t addr, uint8_t v) {
 
 #ifdef NGP_Z80_NATIVE
 void z80_ram_run(z80_t *cpu, uint8_t *ram, uint64_t stop);
+void z80_ram_bind(z80_t *cpu, uint8_t *ram);
 #endif
 
 int ngp_z80_native_off;
@@ -117,6 +118,9 @@ void ngp_z80_reset(void) {
     z80_cpu.in = ngp_z80_in;
     z80_cpu.out = ngp_z80_out;
     z80_reset(&z80_cpu);
+#ifdef NGP_Z80_NATIVE
+    z80_ram_bind(&z80_cpu, machine.ram + 0x3000);
+#endif
 }
 
 /* the registers travel in the machine state: everything ahead of the host

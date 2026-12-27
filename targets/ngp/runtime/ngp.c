@@ -478,7 +478,13 @@ void ngp_write(uint32_t addr, uint8_t v) {
     uint32_t off;
     addr &= 0xFFFFFF;
     if (addr < 0x100) { io_write(addr, v); return; }
-    if (addr >= 0x4000 && addr < 0x8000) { machine.ram[addr - 0x4000] = v; return; }
+    if (addr >= 0x4000 && addr < 0x8000) {
+        machine.ram[addr - 0x4000] = v;
+#ifdef NGP_Z80_NATIVE
+        if (addr >= 0x7000) z80_ram_invalidate();
+#endif
+        return;
+    }
     if (addr >= 0x8000 && addr < 0xC000) { ngp_gfx_write(addr, v); return; }
     off = flash_offset(addr);
     if (off != 0xFFFFFFFFu) {
@@ -1076,4 +1082,7 @@ void ngp_state_io(void *data, uint32_t bytes, int load) {
         p += total;
     }
     ngp_z80_state_io(p, load);   /* last: the Z80 registers, kept outside `machine` */
+#ifdef NGP_Z80_NATIVE
+    if (load) z80_ram_invalidate();
+#endif
 }

@@ -192,8 +192,14 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             stats.regions = es.regions;
             stats.entries = es.entries;
             if (!sound.empty()) {
+                bool reads_r = false;
+                for (const auto& ins : sound)
+                    for (size_t k = 0; k + 1 < ins.bytes.size(); ++k)
+                        reads_r = reads_r || (ins.bytes[k] == 0xed && ins.bytes[k + 1] == 0x5f);
+                write(src / "ngp_z80_config.h", std::string("#pragma once\n") +
+                      "#define Z80_RAM_TRACK_R " + (reads_r ? "1\n" : "0\n"));
                 z80tr::EmitStats zs;
-                const std::string zcode = z80tr::emit_ram_code(sound, 0x1000, "ngp_z80_ram.h", zs);
+                const std::string zcode = z80tr::emit_ram_code(sound, 0x1000, "ngp_z80_ram.h", zs, true, true, false);
                 if (zs.compiled) {
                     write(src / "ngp_z80_gen.c", zcode);
                     z80_define = " NGP_Z80_NATIVE";

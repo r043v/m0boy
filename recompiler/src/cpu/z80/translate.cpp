@@ -719,10 +719,10 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
     if (in.label) {
         flush(o);
         o << lab(in.loc) << ":\n";
-        if (in.loop_head && !opt_.precise) o << "    SYNC(" << hex(in.addr) << ");\n";
+        if (in.loop_head && !opt_.precise && !opt_.sync_each_instruction) o << "    SYNC(" << hex(in.addr) << ");\n";
     }
-    if (in.sync_before && !(in.label && in.loop_head)) { flush(o); o << "    BSYNC(" << hex(in.addr) << ");\n"; }
-    if (opt_.precise) { flush(o); o << "    SYNC(" << hex(in.addr) << ");\n"; }
+    if (in.sync_before && !opt_.sync_each_instruction && !(in.label && in.loop_head)) { flush(o); o << "    BSYNC(" << hex(in.addr) << ");\n"; }
+    if (opt_.precise || opt_.sync_each_instruction) { flush(o); o << "    SYNC(" << hex(in.addr) << ");\n"; }
     const bool flags = (in.def & in.live_out) != 0;
     if (in.timed) flush(o);
     auto native_or_generic = [&]() {
@@ -908,8 +908,10 @@ void Emitter::emit_region(std::ostringstream& o, int r) {
     pend_cy_ = pend_rf_ = 0;
     std::vector<std::pair<Loc, unsigned>> bytes;
     for (Loc a : reg) bytes.emplace_back(a, ins_[a].d.length);
-    o << "\nvoid " << region_name(r) << "(void) {\n    ENTER();\n" << p_.region_guard(bytes);
-    if (!opt_.precise) o << "    SYNC(Z.pc);\n";
+    o << "\nvoid " << region_name(r) << "(void) {\n";
+    if (opt_.stack_guard) o << "    ENTER();\n";
+    o << p_.region_guard(bytes);
+    if (!opt_.precise && !opt_.sync_each_instruction) o << "    SYNC(Z.pc);\n";
     o << "    switch (Z.pc) {\n";
     for (Loc a : reg) if (ins_[a].sw_case) o << "    case " << hex(addr_of(a)) << ": goto " << lab(a) << ";\n";
     o << "    default: return;\n    }\n";
