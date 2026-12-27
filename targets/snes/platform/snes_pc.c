@@ -59,13 +59,36 @@ static const char *const snes_pad_names[12] = {
     "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r"
 };
 
+/* The battery: the header's SRAM bytes, as .srm files hold them.  SA-1
+ * BW-RAM and GSU RAM have their own arrays and are not written yet. */
+static void load_battery(const char *path) {
+    FILE *file = fopen(path, "rb");
+    if (!file) return; /* a new cartridge */
+    const size_t got = fread(machine.sram, 1, machine.sram_bytes, file);
+    fclose(file);
+    fprintf(stderr, "battery: %zu bytes from %s\n", got, path);
+}
+
+/* through a temporary file: an interrupted write keeps the previous one */
+static int save_battery(const char *path) {
+    char part[1040];
+    snprintf(part, sizeof part, "%s.part", path);
+    FILE *file = fopen(part, "wb");
+    int ok = file && fwrite(machine.sram, 1, machine.sram_bytes, file) == machine.sram_bytes;
+    if (file && fclose(file)) ok = 0;
+    if (ok && rename(part, path)) ok = 0;
+    if (!ok) fprintf(stderr, "%s: battery save failed\n", path);
+    else machine.sram_dirty = 0;
+    return ok;
+}
+
 int main(int argc, char **argv) {
 #ifdef M0_ROM_EXTERNAL
     m0_romx_args(&argc, argv);
     if (!(snes_rom = m0_romx_load(SNES_ROM_EXPECT_SIZE, SNES_ROM_EXPECT_CRC32, SNES_ROM_NAME))) return 2;
 #endif
     unsigned limit = 0;
-    const char *ppm = NULL, *input_path = NULL, *record_path = NULL, *wav_path = NULL, *video_arg = NULL;
+    const char *ppm = NULL, *input_path = NULL, *record_path = NULL, *wav_path = NULL, *video_arg = NULL, *save_path = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc)
             limit = (unsigned)strtoul(argv[++i], NULL, 10);
@@ -74,8 +97,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input_path = argv[++i];
         else if (!strcmp(argv[i], "--record-input") && i + 1 < argc) record_path = argv[++i];
         else if (!strcmp(argv[i], "--video") && i + 1 < argc) video_arg = argv[++i];
+        else if (!strcmp(argv[i], "--save") && i + 1 < argc) save_path = argv[++i];
         else {
-            fprintf(stderr, "usage: snes_pc [--frames N] [--ppm f] [--wav f] [--input f] [--record-input f] [--video sdl|vulkan]\n");
+            fprintf(stderr, "usage: snes_pc [--frames N] [--ppm f] [--wav f] [--input f] [--record-input f] [--video sdl|vulkan] [--save f]\n");
             return 2;
         }
     }
@@ -104,6 +128,16 @@ int main(int argc, char **argv) {
 
     snes_init(snes_rom, SNES_ROM_SIZE, SNES_MAP, SNES_SRAM_BYTES, SNES_DSP1, SNES_SA1, SNES_FX, SNES_SDD1);
     snes_firmware_load(0, argv[0]);
+    /* a played session keeps its battery beside the program; a bounded or
+     * scripted run starts blank unless --save names a file */
+    static char default_save[1024];
+    if (!save_path && !limit && !input_path) {
+        snprintf(default_save, sizeof default_save, "%s.srm", argv[0]);
+        save_path = default_save;
+    }
+    if (!machine.sram_bytes) save_path = NULL;
+    if (save_path) load_battery(save_path);
+    unsigned flushed = 0;
 #ifdef M0BOY_PC_VULKAN
     if (pc.vk && snes_capture_init(&snes_capture) &&
         m0_vk_compositor(pc.vk, snes_ppu_spirv, sizeof snes_ppu_spirv, 256, 224,
@@ -129,6 +163,11 @@ int main(int argc, char **argv) {
         snes_set_joypad(report);
         pc_record_buttons(record, machine.frames, keys, snes_pad_names, 12);
         snes_frame();
+        /* every two seconds of play, and once at the end */
+        if (save_path && machine.sram_dirty && machine.frames - flushed >= 120u) {
+            save_battery(save_path);
+            flushed = machine.frames;
+        }
         /* the ring's rendered samples of the frame: to the device and to
          * the captured buffer (for --wav and the audio_hash); the ring
          * holds interleaved slots, the harness drains the same way */
@@ -163,6 +202,7 @@ int main(int argc, char **argv) {
         pc_frontend_pace(&pc);
     }
     int ok = 1;
+    if (save_path && machine.sram_dirty) ok = save_battery(save_path);
 #ifdef M0BOY_PC_VULKAN
     if (snes_gpu_last && pc.vk && m0_vk_read(pc.vk, pixels)) {
         for (unsigned y = 0; y < 224; y++)

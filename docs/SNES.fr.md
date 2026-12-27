@@ -10,6 +10,11 @@ CPU, DMA et vidéo est approximatif et n'a pas été comparé à une SNES ; les
 per-diagnostiques ci-dessous ne sont ni un émulateur de référence ni une
 preuve de compatibilité.
 
+La fenêtre garde la sauvegarde cartouche (la SRAM de l'en-tête, au format
+`.srm`) à côté du programme, `--save f` choisit le fichier ; avec `--frames`
+ou `--input`, rien n'est lu ni écrit sans `--save`. La BW-RAM du SA-1 et la
+RAM du GSU ne sont pas encore écrites.
+
 ```sh
 cmake -G Ninja -B build . -DBUILD_TESTS=ON && ninja -C build
 build/bin/snes_host chemin/vers/cartouche.sfc --frames 120 --capture logs/snes.ppm --wav logs/snes.wav

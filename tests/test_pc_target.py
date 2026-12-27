@@ -161,7 +161,13 @@ def main():
 
         from test_snes_e2e import build_rom as snes_rom
         snes = root / 'synthetic.sfc'
-        snes.write_bytes(snes_rom())
+        # before the usual program, count the boots in the cartridge's battery
+        image = bytearray(snes_rom())
+        image[0:4] = bytes([0x5c, 0x00, 0x82, 0x80])  # JML $80:8200
+        image[0x200:0x20d] = bytes([0xaf, 0x00, 0x00, 0x70, 0x1a, 0x8f, 0x00, 0x00, 0x70,
+                                    0x5c, 0x10, 0x80, 0x80])
+        image[0x7fd8] = 1  # 2 KiB of battery RAM
+        snes.write_bytes(image)
         snes_project = root / 'snes_pc'
         run([cli, str(snes), '--system', 'snes', '--target', 'pc', '-o', str(snes_project)])
         assert (snes_project / 'src/snes_pc.c').is_file()
@@ -260,6 +266,14 @@ def main():
             assert shot.read_bytes() == shot_vk.read_bytes(), 'SNES Vulkan pixels differ from SDL'
             assert 'Vulkan on' in (result.stderr + result.stdout)
             (root / 'snes.sdl.ppm').write_bytes(shot.read_bytes())
+            battery = root / 'snes.srm'
+            battery.unlink(missing_ok=True)
+            for boot in (1, 2):
+                result = subprocess.run([str(snes_exe), '--frames', '5', '--save', str(battery)],
+                                        env=env, capture_output=True, text=True, timeout=120)
+                assert result.returncode == 0, (result.stdout, result.stderr)
+                saved = battery.read_bytes()
+                assert len(saved) == 2048 and saved[0] == boot, (boot, saved[:4])
             check_without_vulkan(snes_project, 60, root, 'snes')
 
             # the window's fingerprint is the harness's: a scripted session
