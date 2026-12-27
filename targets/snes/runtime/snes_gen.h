@@ -31,6 +31,13 @@ int snes_gen_lookup(uint32_t pc24, uint64_t ctx);
 int32_t snes_gen_enter(int entry, int32_t budget);
 /* 0: everything through the interpreter (the reference) */
 extern int snes_native;
+/* The instruction in progress: its fetches and the bus accesses it made.
+ * An access to the I/O window goes through the interpreter's own timed
+ * access, which places it at the same point of the line (the APU's ports,
+ * $4212 and the H/V counters depend on it). */
+extern unsigned snes_gen_fetches, snes_gen_accesses;
+uint8_t snes_gen_io_read(uint32_t at);
+void snes_gen_io_write(uint32_t at, uint8_t v);
 
 #ifdef SNES_GEN_IMPL
 /* The generated code's state — the registers as locals, the flags and the
@@ -62,14 +69,20 @@ static inline int snes_gen_is_wram(uint32_t at) {
 static inline uint32_t snes_gen_wram_index(uint32_t at) {
     return at & ((at & 0x400000u) ? 0x1FFFFu : 0x1FFFu);
 }
+static inline int snes_gen_is_io(uint32_t at) {
+    return !(at & 0x400000u) && (at & 0xFFFFu) - 0x2000u < 0x4000u;
+}
 static inline uint8_t snes_gen_read(uint32_t at) {
     if (snes_gen_is_wram(at) && !machine.sa1.active) {
         const uint8_t v = machine.wram[snes_gen_wram_index(at)];
         machine.cpu.slow += 2u;
         SNES_ACCESS(SNES_ROM_DATA);
         SNES_SINK(wram, at, v, 0);
+        ++snes_gen_accesses;
         return machine.cpu.mdr = v;
     }
+    if (snes_gen_is_io(at)) return snes_gen_io_read(at);
+    ++snes_gen_accesses;
     machine.cpu.slow += snes_speed_extra(at);
     return snes_bus_read(at);
 }
@@ -79,8 +92,11 @@ static inline void snes_gen_write(uint32_t at, uint8_t v) {
         machine.cpu.mdr = v;
         machine.wram[snes_gen_wram_index(at)] = v;
         SNES_SINK(wram, at, v, 1);
+        ++snes_gen_accesses;
         return;
     }
+    if (snes_gen_is_io(at)) { snes_gen_io_write(at, v); return; }
+    ++snes_gen_accesses;
     machine.cpu.slow += snes_speed_extra(at);
     snes_bus_write(at, v);
 }
@@ -100,6 +116,7 @@ static inline uint16_t snes_gen_rdnmi_word(uint32_t at, unsigned fetches) {
 /* an instruction's start: its n bytes at `at` charged, the owed cycles
  * taken */
 #define SNES_FETCH(at, n) do { machine.cpu.slow += snes_speed_extra(at) * (n); \
+    snes_gen_fetches = (n); snes_gen_accesses = 0; \
     budget -= snes_settle(&machine.cpu); } while (0)
 
 #define SNES_MF (p_ & SNES_P_M)

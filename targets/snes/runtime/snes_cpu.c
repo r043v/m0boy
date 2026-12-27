@@ -1539,6 +1539,36 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
 #include "snes_gen.h"
 
 int snes_native = 1;
+unsigned snes_gen_fetches, snes_gen_accesses;
+
+/* the virtual bus position of the running recompiled instruction, rebuilt
+ * as the interpreter keeps it */
+static void snes_gen_virt_begin(void) {
+    const uint32_t clocks = (snes_gen_fetches + snes_gen_accesses) * 6u;
+    const uint32_t cycles = machine.cpu.cycles;
+    snes_virt_hc = (int32_t)(6LL * ((int64_t)cycles + (int64_t)machine.dma_stolen - (int64_t)machine.line_start) +
+                             (int64_t)machine.cpu.slow + (int64_t)machine.dma_frac -
+                             (int64_t)(snes_ppu_line_master(machine.scanline) % 6u) + clocks);
+    if (!machine.virt_line_pending) snes_virt_line_cur = (int32_t)machine.scanline;
+    snes_virt_master = 6ULL * ((uint64_t)cycles + (uint64_t)machine.dma_total) +
+                       (uint64_t)machine.cpu.slow + machine.dma_frac + clocks;
+    snes_cur_fetch_master = snes_gen_fetches * 6u;
+    snes_cur_bus_master = snes_gen_accesses * 6u;
+    snes_virt_active = 1;
+}
+uint8_t snes_gen_io_read(uint32_t at) {
+    snes_gen_virt_begin();
+    const uint8_t v = direct_read(&machine.cpu, at, snes_gen_fetches);
+    snes_virt_active = 0;
+    ++snes_gen_accesses;
+    return v;
+}
+void snes_gen_io_write(uint32_t at, uint8_t v) {
+    snes_gen_virt_begin();
+    timed_write(&machine.cpu, at, v);
+    snes_virt_active = 0;
+    ++snes_gen_accesses;
+}
 
 
 /* BRA/JMP to themselves in a ROM window, a game waiting for its
@@ -1564,6 +1594,29 @@ static inline int rom_at(const snes_cpu_t *c, uint32_t at, uint8_t *out) {
     return 1;
 }
 
+/* The interpreter does per bus cycle what recompiled code does not: it
+ * charges the DRAM refresh where the line crosses it, starts the HDMA and
+ * wraps the frame's last line.  Recompiled code therefore runs only in the
+ * window before the next of these events and before the slice's end, short
+ * of them by more than one instruction's master clocks; what remains is
+ * interpreted.  Returns that window in CPU cycles (<= 0: interpret). */
+#define SNES_WINDOW_MARGIN 128
+
+static int32_t snes_native_window(const snes_cpu_t *cpu, int32_t budget) {
+    const uint32_t cycles = cpu->until - (uint32_t)budget;
+    const int64_t hc = 6LL * ((int64_t)cycles + (int64_t)machine.dma_stolen - (int64_t)machine.line_start) +
+                       (int64_t)cpu->slow + (int64_t)machine.dma_frac -
+                       (int64_t)(snes_ppu_line_master(machine.scanline) % 6u);
+    int64_t room = 6LL * budget - (int64_t)cpu->slow;
+#define SNES_EVENT(at_) do { const int64_t left_ = (int64_t)(at_) - hc; if (left_ < room) room = left_; } while (0)
+    if (!machine.dram_done) SNES_EVENT(538 - (int)(machine.dma_d & 7u));
+    if (!machine.hdma_triggered && machine.scanline < machine.vblank_line) SNES_EVENT(1104);
+    if (!machine.hdma_init_triggered && machine.scanline == 0) SNES_EVENT(12 + machine.dma_d);
+    if (machine.scanline + 1u >= snes_scanline_count()) SNES_EVENT(snes_scanline_length(machine.scanline));
+#undef SNES_EVENT
+    return (int32_t)((room - SNES_WINDOW_MARGIN) / 6);
+}
+
 void snes_run(snes_cpu_t *cpu, uint32_t until) {
     /* the recompiled code has no wait-mark hook: the idle-skip profile
      * runs the interpreter */
@@ -1576,75 +1629,63 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
 #endif
     while (budget > 0) {
         const int prefetched = machine.mdma_prefetched;
-        if (machine.cpu.halted) { /* STP: nothing but a reset wakes it */
-            budget = 0;
-            cpu->slow = 0;
-            break;
+        /* asleep (STP, WAI with no line up) or the S-SMP's fast-forward:
+         * the interpreter spends the whole slice its own way */
+        if (cpu->halted || machine.smp_idle ||
+            (cpu->waiting && !cpu->nmi_pending && !cpu->irq_line)) {
+            cpu->cycles = until - (uint32_t)budget;
+            snes_interp(cpu, until);
+            return;
         }
-        if (machine.cpu.waiting) {
-            if (!machine.cpu.nmi_pending && !machine.cpu.irq_line) { budget = 0; cpu->slow = 0; break; }
-            machine.cpu.waiting = 0;
-        }
-        if (!prefetched && machine.cpu.nmi_pending) {
-            if (!machine.s9x_idle_skip && machine.cpu.nmi_write_delay > 0) {
-                machine.cpu.nmi_write_delay--;
-                goto skip_nmi_dispatch;
+        const uint32_t at = (uint32_t)cpu->k << 16 | cpu->pc;
+        /* interrupts, DMA hand-over and pending HDMA are the interpreter's */
+        int32_t window = 0;
+        if (!prefetched && !cpu->waiting && !cpu->nmi_pending && !machine.hdma_pending &&
+            !machine.alt_poll_timings && !(cpu->irq_line && !(cpu->p & SNES_P_I)))
+            window = snes_native_window(cpu, budget);
+        if (window > 0) {
+            uint8_t op = 0xFF;
+            /* a branch or jump to itself: only these two opcodes need their
+             * operands read */
+            if (rom_at(cpu, at, &op) && (op == 0x80 || op == 0x4C)) {
+                uint8_t o1 = 0, o2 = 0;
+                rom_at(cpu, at + 1, &o1);
+                rom_at(cpu, at + 2, &o2);
+                if ((op == 0x80 && o1 == 0xFEu) ||
+                    (op == 0x4C && (uint16_t)(o1 | o2 << 8) == cpu->pc)) {
+                    cpu->mdr = op == 0x80 ? o1 : o2;
+                    budget -= window - snes_spin(cpu, window, snes_speed_extra(at) * (op == 0x80 ? 2u : 3u));
+                    continue;
+                }
             }
-            /* snes9x holds the dispatch for NMITriggerPoint main-loop
-             * iterations (cpuexec.cpp:127); the compat profile replays it */
-            if (machine.s9x_idle_skip && machine.cpu.nmi_delay > 0) {
-                machine.cpu.nmi_delay--;
-            } else {
-                machine.cpu.nmi_pending = 0;
-                machine.cpu.nmi_delay = 0;
-                snes_take_interrupt(cpu, cpu->e ? 0xFFFA : 0xFFEA);
-                budget -= cpu->e ? 7 : 8;
+            const int entry = snes_gen_lookup(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e));
+            if (entry >= 0) {
+                /* SNES_NOW counts from `until`: the window's end */
+                cpu->until = until - (uint32_t)(budget - window);
+                budget -= window - snes_gen_enter(entry, window);
+                cpu->until = until;
+#ifdef M0_COV_AVAILABLE
+                cov_last = 0;
+#endif
+                if (machine.mdma_mask) break;
                 continue;
             }
-        }
-        skip_nmi_dispatch:
-        if (!prefetched && machine.cpu.irq_line && !(cpu->p & SNES_P_I)) {
-            snes_take_interrupt(cpu, cpu->e ? 0xFFFE : 0xFFEE);
-            budget -= cpu->e ? 7 : 8;
-            continue;
-        }
-        uint8_t op = 0xFF;
-        const uint32_t at = (uint32_t)cpu->k << 16 | cpu->pc;
-        /* a branch or jump to itself: only these two opcodes need their
-         * operands read */
-        if (!prefetched && rom_at(cpu, at, &op) && (op == 0x80 || op == 0x4C)) {
-            uint8_t o1 = 0, o2 = 0;
-            rom_at(cpu, at + 1, &o1);
-            rom_at(cpu, at + 2, &o2);
-            if ((op == 0x80 && o1 == 0xFEu) ||
-                (op == 0x4C && (uint16_t)(o1 | o2 << 8) == cpu->pc)) {
-                cpu->mdr = op == 0x80 ? o1 : o2;
-                budget = snes_spin(cpu, budget, snes_speed_extra(at) * (op == 0x80 ? 2u : 3u));
-                break;
+#ifdef M0_COV_AVAILABLE
+            if (report) {
+                snes_cov_report(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e),
+                                !cov_last || at - cov_last - 1u > 3u);
+                cov_last = at;
             }
-        }
-        const int entry = prefetched ? -1 : snes_gen_lookup(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e));
-        if (entry >= 0) {
-            budget = snes_gen_enter(entry, budget);
-#ifdef M0_COV_AVAILABLE
-            cov_last = 0;
 #endif
-            if (machine.mdma_mask) break;
-            continue;
         }
-#ifdef M0_COV_AVAILABLE
-        if (report && !prefetched) {
-            snes_cov_report(at, snes_ctx_pack(cpu->k, cpu->dbr, cpu->d, cpu->p, cpu->e),
-                            !cov_last || at - cov_last - 1u > 3u);
-            cov_last = at;
-        }
-#endif
         /* one instruction: a budget of one cycle is spent by any of them */
+        const uint32_t limit = snes_slice_phys_limit;
         cpu->cycles = until - (uint32_t)budget;
         snes_interp(cpu, cpu->cycles + 1u);
+        snes_slice_phys_limit = limit;
         cpu->until = until;
         budget = (int32_t)(until - cpu->cycles);
-        if (machine.mdma_mask) break;
+        if (machine.mdma_mask || snes_slice_done) break;
     }
     cpu->cycles = until - (uint32_t)budget;
     snes_slice_phys_limit = 0;

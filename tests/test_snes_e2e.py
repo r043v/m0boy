@@ -75,6 +75,36 @@ def build_rom():
     return bytes(rom)
 
 
+def build_timing_rom():
+    """A counting loop under HDMA: what the interpreter does per bus cycle
+    (DRAM refresh, HDMA start, APU port and $4212 sampling) moves the count
+    that recompiled code leaves in WRAM, so it has to match to the cycle."""
+    rom = bytearray([0xea] * 0x8000)
+    code = bytes([
+        0x18, 0xfb, 0xe2, 0x30,        # native mode, 8-bit A/X/Y
+        0xa9, 0x0f, 0x8d, 0x00, 0x21,  # display on
+        0x9c, 0x00, 0x43,              # HDMA channel 0: one byte per line
+        0x9c, 0x01, 0x43,              # to $2100
+        0x9c, 0x02, 0x43,              # from $00:8100
+        0xa9, 0x81, 0x8d, 0x03, 0x43,
+        0x9c, 0x04, 0x43,
+        0xa9, 0x01, 0x8d, 0x0c, 0x42,  # enable
+        # loop at $801f
+        0xc2, 0x20, 0xe6, 0x10,        # 16-bit INC $10
+        0xe2, 0x20,
+        0xad, 0x12, 0x42, 0x65, 0x12, 0x85, 0x12,  # sum $4212
+        0xcd, 0x40, 0x21,              # CMP $2140: an APU port
+        0x65, 0x13, 0x85, 0x13,
+        0x80, 0xea,                    # BRA loop
+    ])
+    rom[0:len(code)] = code
+    assert rom[0x1f:0x21] == bytes([0xc2, 0x20])
+    rom[0x100:0x105] = bytes([0x20, 0x0f, 0x20, 0x07, 0x00])
+    rom[0x7fd5] = 0x20
+    rom[0x7ffc:0x7ffe] = bytes([0x00, 0x80])
+    return bytes(rom)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
@@ -271,6 +301,30 @@ def main():
         interp = run(soft_host, '--frames', '2', '--interp')
         if stable(native) != stable(interp) or 'pc=8108' not in native:
             raise AssertionError(f'COP/BRK native: {native}interpreter: {interp}')
+
+        # Recompiled code must see the interpreter's per-bus-cycle events (DRAM
+        # refresh, HDMA, I/O sampling) at the same cycle.
+        timing_image = root / 'timing.sfc'
+        timing_image.write_bytes(build_timing_rom())
+        timing_seed_dir = root / 'timing-seed'
+        run(sys.argv[1], '--system', 'snes', timing_image, '--target', 'desktop',
+            '--output-prefix', 'seed', '-o', timing_seed_dir, '--nes-interp')
+        run('cmake', '-G', 'Ninja', '-S', timing_seed_dir / 'host', '-B', root / 'timing-seed-build')
+        run('cmake', '--build', root / 'timing-seed-build')
+        timing_seed = root / 'timing-seed.cov'
+        run(root / 'timing-seed-build' / 'seed_host', '--frames', '30', '--interp', '--coverage', timing_seed)
+        timing_project = root / 'timing-project'
+        run(sys.argv[1], '--system', 'snes', timing_image, '--target', 'desktop',
+            '--output-prefix', 'timing', '-o', timing_project, '--meta-precise', '--coverage', timing_seed)
+        if '801f' not in (timing_project / 'src' / 'snes_gen.c').read_text().lower():
+            raise AssertionError('timing loop was not recompiled')
+        run('cmake', '-G', 'Ninja', '-S', timing_project / 'host', '-B', root / 'timing-build')
+        run('cmake', '--build', root / 'timing-build')
+        timing_host = root / 'timing-build' / 'timing_host'
+        native = run(timing_host, '--frames', '30')
+        interp = run(timing_host, '--frames', '30', '--interp')
+        if stable(native) != stable(interp):
+            raise AssertionError(f'timing native: {native}interpreter: {interp}')
 
 
 if __name__ == '__main__':

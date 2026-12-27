@@ -279,6 +279,16 @@ build/bin/m0recomp --system snes cart.sfc --target desktop -o projet --meta-prec
 `docs/MULTI_SYSTEM.fr.md`). Avec un budget (`--meta-code-budget`), les instances
 atteintes en dernier sont retirées d'abord.
 
+Le code recompilé ne s'exécute que dans la fenêtre qui précède le prochain
+évènement que l'interpréteur traite à chaque cycle de bus : rafraîchissement
+DRAM, déclenchement du HDMA, fin de la dernière ligne, fin de tranche (marge
+de 128 horloges maîtres). Les interruptions, le sommeil, le HDMA en attente et
+les accès suivant ces évènements sont interprétés ; les accès à la fenêtre
+d'entrées-sorties depuis une région passent par les accès chronométrés de
+l'interpréteur. Sans cela, le code recompilé perdait le rafraîchissement et le
+HDMA (divergence dès la première trame, constatée sur un vrai jeu) ;
+`snes_native_end_to_end` le vérifie par une boucle comptée sous HDMA.
+
 La couverture est celle du S-CPU (le SA-1, SPC700 et le GSU, jamais
 recompilés, n'y entrent pas) et chaque contexte est lu dans les registres au
 moment de l'instruction. Les profils produits avant cette lecture portaient le
