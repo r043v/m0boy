@@ -16,7 +16,10 @@ est la même). Le e2e (`tests/test_ngp_e2e.py`) tient deux cartouches
 synthétiques (mono et couleur, `tests/ngp_fixture.py`) : déterminisme du
 hash, compteur V-INT, image évolutive, palettes couleur, aller-retour
 d'état, hash identiques entre l'interpréteur du dépôt, le harness généré
-et la fenêtre PC.
+et la fenêtre PC. Il y ajoute des programmes aléatoires à graine fixe
+(`tests/ngp_stress.py`) couvrant les instructions spécialisées, avec et
+sans le timer H-INT, le timer son et le Z80 qui interrompent : hash
+identiques entre le code traduit, `--interp` et le harness du dépôt.
 
 ```bash
 build/bin/m0recomp --system ngp "game.ngc" --target pc -o out/game_pc
@@ -29,8 +32,8 @@ out/game_pc/build/game_pc --frames 300 --ppm shot.ppm
 
 - **TLCS-900H** (`targets/ngp/runtime/ngp_cpu.c`) : l'interpréteur est la
   référence et reste dans chaque projet ; l'émetteur TLCS-900H → C
-  (section plus bas) traduit ce que la marche statique prouve, tout le
-  reste reste interprété. L'espace d'adressage est plat sur 24
+  (section plus bas) traduit ce que la couverture deepeel contient, tout
+  le reste reste interprété. L'espace d'adressage est plat sur 24
   bits, avec les banques de registres XWA/XBC/XDE/XHL et les index
   XIX/XIY/XIZ/XSP ; les 16 conditions portent sur les drapeaux S/Z/V/C et
   DJNZ apporte sa propre condition. Le décodeur statique de deepeel
@@ -79,64 +82,96 @@ un fichier d'une autre cartouche est ignoré au chargement.
 `m0boy ROM.ngc` lance deepeel (intégré au build ou `DEEPEEL=` sur le
 chemin) quand aucune couverture ne se trouve à côté de la ROM
 (`<nom>.deepeel/`), et garde les sorties (`.cov`, carte PNG, `.rtcode`)
-à côté de la cartouche. Le profil ne pilote pas encore la génération :
-la marche de l'émetteur est purement statique (elle part de l'entrée de
-l'en-tête), la couverture deepeel servira à y ajouter ce que la marche
-ne voit pas (tables de sauts, code copié en WRAM).
+à côté de la cartouche. Cette couverture est la seule source de la
+traduction : aucune analyse statique n'ajoute de code.
 
 ## L'émetteur TLCS-900H → C
 
-Par défaut (`--interp` pour s'en passer), la génération produit
-`src/ngp_gen.c` : la marche statique part de l'entrée de l'en-tête et
-suit ce qu'elle prouve (JP/JR/JRL/CALL/CALR/DJNZ, `JP cc,(abs)` à
-adresse constante) ; chaque instruction prouvée devient une petite
-fonction C qui plie la lecture d'octets, l'adressage `(mem)` et le
-dispatch primaire en constantes, puis appelle le gestionnaire de
-l'interpréteur lui-même (`ngp_gen_exec` / `ngp_gen_exec1` dans
-`ngp_cpu.c`) — les mêmes expressions, cycle pour cycle. Le dispatcher
-(`ngp_step` sous `NGP_NATIVE`) entre une instruction traduite par appel,
-avec le pointeur d'entrée précédemment exécuté comme indice (un hachage
-par changement de flux, pas par instruction) ; là où la recherche
-échoue, l'interpréteur prend l'instruction. Comme les interruptions sont
-acceptées dans `ngp_tick`, entre deux `ngp_step`, le pas d'entrée reste
-l'instruction : les frontières de cycle — minuteries, points
-d'acceptation d'interruption, front de trame — tombent sur les mêmes
-ticks qu'en interprétation, et le `run_hash` est identique par
-construction (le e2e le vérifie sur les deux cartouches synthétiques).
+`m0recomp --system ngp ROM --coverage jeu.cov` produit `src/ngp_gen.c`.
+Seules les têtes d'instruction de la couverture sont traduites (les
+marques spéculatives et les données sont écartées) ; sans couverture, le
+projet est purement interprété. Le modèle est la « machine fidèle » de
+`docs/RECOMPILATION-MODELE-SATURN.fr.md` :
 
-Restent hors de portée de la marche (et donc à l'interpréteur, sans
-aucun effet de bord) : le code copié en WRAM, les tables de sauts
-lues en RAM, les opcodes non définis, SWI et les sorties de
-procédure (RET/RETI), les gestionnaires d'interruption installés par
-écriture dans la table de vecteurs $6FB8 — le gestionnaire V-INT d'une
-cartouche réelle n'est atteint que par ce chemin.
+- **Régions** : une fonction C par suite de code couvert (96 instructions
+  au plus). On y entre aux cibles de branchement, après un saut ou une
+  instruction interprétée, et au moins toutes les huit instructions.
+- **Registres** : la banque courante et XIX/XIY/XIZ/XSP vivent dans des
+  variables C ; ils ne sont rendus à la machine que lorsqu'elle les lit.
+- **Drapeaux** : les opérandes du dernier calcul sont gardés, et les
+  drapeaux calculés seulement à la lecture (branchement, sortie,
+  interprétation). Un saut après `CP` compare directement les opérandes.
+- **Temps** : un décompte jusqu'au prochain évènement (fin de ligne, pas
+  de timer, Z80 son à servir, interruption acceptable). Chaque
+  instruction le décrémente ; à zéro, son `ngp_tick` est joué réellement.
+  Les évènements tombent donc sur la même instruction qu'en
+  interprétation. Quand seul le Z80 est à servir, les horloges que lui ne
+  voit pas sont comptées plus tard.
+- **Mémoire** : RAM de travail, fenêtre cartouche 1 en lecture, palette,
+  sprites, cartes et tuiles du K2GE, et en lecture d'octet la manette
+  `$6F82` et la ligne `$8009` sont accédées directement. Tout autre accès
+  passe par l'interpréteur.
+- **Attentes** : un saut arrière fermant une boucle d'attente rend la main
+  à `ngp_run_frame`, qui la saute comme en interprétation.
+- **Repli** : une instruction non spécialisée est exécutée par
+  l'interpréteur (`ngp_step`), puis la région reprend. Restent ainsi
+  interprétés : MUL/DIV, les opérations de bloc (LDIR, CPIR), les
+  décalages en mémoire, LDC, les banques de registres nommées
+  explicitement, les E/S et les registres K2GE à effet.
+- **Garde** : une région dont un bloc de flash de 8 Kio a été réécrit, ou
+  une lecture d'état flash en cours, repasse à l'interpréteur.
 
-Options : `--interp` désactive la traduction (projet interprétant tout,
-même runtime) ; `--meta-code-budget N` plafonne le poids de `ngp_gen.c`
-(la marche s'arrête, le reste reste interprété).
+**Oracle** : `--interp` à la génération donne un projet sans code traduit ;
+`--interp` au lancement du harness désactive les régions dans le même
+binaire. `--meta-code-budget N` plafonne le nombre d'instructions
+traduites.
 
-Perf, honnêtement : sur la cartouche synthétique du e2e (boucle
-d'attente minuscule, ~260 instructions exécutées par trame), la version
-traduite mesure ~10 % plus lentement que l'interpréteur — l'entrée par
-instruction (appel indirect, état de décodage réinitialisé) coûte plus
-que la lecture+décodage en ligne qu'elle remplace sur un si petit
-programme. La limite est la contrepartie du contrat de hash : tant que
-l'acceptation d'interruption se produit entre deux instructions, il
-faut une entrée par instruction. L'étape suivante, comme le PCE l'a
-fait, est l'entrée par bloc de base qui rappelle l'horloge à
-l'intérieur du bloc — elle amortira ces appels.
+### Mesures
+
+Instructions de l'hôte (x86-64, `perf stat -e instructions:u`, GCC -O3)
+sur 600 trames des programmes générés de `tests/ngp_stress.py`, avec la
+couverture de leur propre trace. Le coût « net » retranche celui du même
+programme arrêté sur `HALT` (vidéo, lignes, Z80) et se divise par le
+nombre d'instructions exécutées par l'invité. « Avant » est l'ancien
+émetteur (une fonction par instruction). Les hash sont identiques.
+
+| Programme | Interpréteur | Avant | Régions |
+| --- | ---: | ---: | ---: |
+| boucles (copie, calcul, appels) | 269,8 | 247,1 | **25,7** |
+| boucles, Z80 son actif | 260,4 | 235,9 | **59,0** |
+| instructions aléatoires | 278,9 | 242,0 | **46,3** |
+| instructions aléatoires, Z80 et ses interruptions | 269,1 | 232,4 | **75,2** |
+
+Avec le Z80 actif, il est servi environ toutes les deux instructions de
+l'hôte principal pour garder l'entrelacement exact : c'est l'essentiel du
+surcoût.
+
+Sur un jeu réel (Metal Slug 2nd Mission, couverture deepeel partielle,
+19 279 instructions traduites), ce sont des observations de l'outil, en
+milliards d'instructions hôte au total, vidéo et Z80 compris :
+
+| Passe | Interpréteur | Avant | Régions |
+| --- | ---: | ---: | ---: |
+| 1800 trames sans entrée | 5,74 | 5,68 | **5,63** |
+| 3600 trames, manette aléatoire (graine 7) | 21,73 | 20,39 | **15,56** |
+| 6000 trames, manette aléatoire (graine 12345) | 19,63 | 19,15 | **17,26** |
+
+Le gain y est bien moindre que sur les programmes générés : la vidéo, le
+Z80 et les attentes sautées dominent, et une partie du code (copié en
+WRAM, ou absent de la couverture) reste interprétée.
 
 ## État et limites
 
-- Interpréteur + code traduit sur desktop et pc (étiquette **vérifié**
-  sur les cartouches synthétiques : hash identiques entre
-  l'interpréteur pur, le projet traduit et la fenêtre PC) ; la marche
-  est purement statique et part de l'entrée de l'en-tête — une
-  cartouche réelle dont le flux passe par des tables de sauts verra
-  l'essentiel de son code interprété (correct, pas encore accéléré).
+- Interpréteur + code traduit sur desktop et pc (**vérifié** : hash
+  identiques sur les cartouches synthétiques et les programmes
+  aléatoires, et sur les passes du jeu réel ci-dessus).
+- Le code exécuté hors cartouche (copié en WRAM) est interprété : la
+  couverture indexée par la ROM ne le désigne pas encore.
+- La fenêtre 2 (`$800000`) est traduite comme code, mais ses données sont
+  lues par l'interpréteur. La fenêtre PC n'a pas d'option `--interp` au
+  lancement.
 - Les surfaces matérielles suivent le même inventaire que la couverture
   deepeel (voir `docs/COUVERTURE.fr.md` §3.7 côté deepeel) : le port de
   communication (SIO) n'est pas modélisé, la RTC est lue statique.
-- Cibles : `desktop` et `pc` (les consoles attendent l'entrée par bloc
-  et l'apport deepeel — l'interpréteur TLCS-900H est trop lourd pour un
-  Cortex-M0+).
+- Cibles : `desktop` et `pc` (pas de console : la traduction n'a été
+  mesurée que sur x86-64).
