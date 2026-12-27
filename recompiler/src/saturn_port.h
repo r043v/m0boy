@@ -57,7 +57,8 @@ struct Profile {
 // Adds a profile file (its header line included) to `profile`.
 inline void read(std::istream& in, Profile& profile, std::string& error) {
     std::string line;
-    if (!std::getline(in, line)) { error = "empty profile"; return; }
+    // a file just created: nothing to add yet
+    if (!std::getline(in, line) || m0boy::deepeel::torn_cov_line(in, line)) return;
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line == edits_header) {
         while (std::getline(in, line)) {
@@ -81,7 +82,7 @@ inline void read(std::istream& in, Profile& profile, std::string& error) {
     size_t rows = 0;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty() || line[0] == '#') continue;
+        if (m0boy::deepeel::torn_cov_line(in, line) || line.empty() || line[0] == '#') continue;
         m0boy::deepeel::CovLine l;
         if (!m0boy::deepeel::parse_cov_line(line, l)) { error = "invalid line " + line; return; }
         const uint32_t pc = saturn_code::line_pc(l);
@@ -965,7 +966,11 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
         std::vector<std::pair<unsigned, int32_t>> counters;
         switch (i.kind) {
         case SATURN_CONDITIONAL: {
-            const std::string cond = (op & 0x0200) ? "!t" : "t";
+            std::string cond = (op & 0x0200) ? "!t" : "t";
+            // a side the build does not hold: a scout may force it, in a fork of itself
+            const bool taken_unheld = !all.count(target), fall_unheld = !all.count(b.end);
+            if (taken_unheld || fall_unheld)
+                cond = "P_FORK(" + hex(b.branch) + ", " + cond + ", " + (taken_unheld ? "1" : "0") + ", " + (fall_unheld ? "1" : "0") + ")";
             std::string taken = "P_COST(" + std::to_string(i.delay ? 1 : 2) + "); ";
             if (loops.waits.count({pc, target})) taken += "P_WAIT(); ";
             if (const auto d = loops.delays.find({pc, target}); d != loops.delays.end())

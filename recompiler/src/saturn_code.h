@@ -56,7 +56,7 @@ inline std::vector<Row> read_rows(std::istream& in, std::string& error) {
     for (unsigned number = 1; std::getline(in, line);) {
         ++number;
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty() || line[0] == '#') continue;
+        if (m0boy::deepeel::torn_cov_line(in, line) || line.empty() || line[0] == '#') continue;
         m0boy::deepeel::CovLine l;
         if (!m0boy::deepeel::parse_cov_line(line, l)) {
             error = "line " + std::to_string(number) + " is not deepeel coverage v1";

@@ -8,6 +8,7 @@
 #include <string.h>
 #ifndef _WIN32
 #include <sys/mman.h>
+#include <unistd.h>
 #else
 #include <io.h>
 #include <windows.h>
@@ -59,8 +60,12 @@ static uint32_t le32(const uint8_t *p)
 
 static int read_at(FILE *f, uint64_t file_size, uint64_t offset, void *out, size_t size)
 {
-    return offset <= file_size && size <= file_size - offset &&
-           fseek(f, (long)offset, SEEK_SET) == 0 && fread(out, 1, size, f) == size;
+    if (offset > file_size || size > file_size - offset) return 0;
+#ifndef _WIN32
+    return pread(fileno(f), out, size, (off_t)offset) == (ssize_t)size;   /* no shared position: a scout's forks read too */
+#else
+    return fseek(f, (long)offset, SEEK_SET) == 0 && fread(out, 1, size, f) == size;
+#endif
 }
 
 static int read_sectors(const SaturnImage *image, uint32_t lba, uint8_t *out, size_t bytes)

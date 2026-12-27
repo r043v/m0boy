@@ -109,6 +109,78 @@ static PortMiss *port_miss_at(uint32_t pc, const uint8_t *code)
         return m;
     }
 }
+#if defined(SATURN_PORT_SCOUT) && !defined(_WIN32)
+/* ---- the scout's forks -------------------------------------------------------------------------------------------
+ * fork() at the site keeps everything as it stands, the C frames of the port code included, and costs only the pages
+ * the child writes.  The parent waits: one child of a chain runs at a time, so their reports share the pipe.  Which
+ * sides were forced is shared by all of them.  A child ends after its frames (saturn_scout_host.c), or is killed. */
+#include <errno.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+enum { PORT_FORK_DEPTH = 4, PORT_FORK_SECS = 2, PORT_FORK_BITS = 22, PORT_FORK_NEW = 1024 };
+static unsigned port_fork_new;   /* instructions new to this branch */
+typedef struct { uint32_t forks, max, killed; uint8_t forced[1u << (PORT_FORK_BITS - 3)]; } PortForks;
+static PortForks *port_forks;
+int port_forking, port_fork_depth;
+
+static void port_fork_report(void)
+{
+    if (!port_fork_depth) fprintf(stderr, "scout: %u forks, %u killed\n", port_forks->forks, port_forks->killed);
+}
+
+void saturn_port_fork_start(unsigned max_forks)
+{
+    void *shared = mmap(NULL, sizeof *port_forks, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (shared == MAP_FAILED || !max_forks) return;
+    port_forks = shared;
+    port_forks->max = max_forks;
+    port_forking = 1;
+    atexit(port_fork_report);
+}
+
+uint32_t saturn_port_fork(uint32_t site, uint32_t taken)
+{
+    const uint32_t bit = (site * 2u + !taken) * 2654435761u >> (32 - PORT_FORK_BITS);
+    if (port_forks->forced[bit >> 3] & 1u << (bit & 7) || port_forks->forks >= port_forks->max || port_fork_depth >= PORT_FORK_DEPTH) return taken;
+    port_forks->forced[bit >> 3] |= (uint8_t)(1u << (bit & 7));
+    port_forks->forks++;
+    fflush(NULL);
+    /* the time of a branch is its own: a child killed while it waited for its own child would leave two writers */
+    const unsigned left = alarm(0);
+    const pid_t pid = fork();
+    if (pid < 0) { alarm(left); return taken; }
+    if (!pid) {
+        port_fork_depth++;
+        port_fork_new = 0;
+        const struct rlimit none = { 0, 0 };
+        setrlimit(RLIMIT_CORE, &none);   /* a forced path may well crash: that ends it, nothing to keep */
+        signal(SIGALRM, SIG_DFL);
+        alarm(PORT_FORK_SECS);
+        return !taken;
+    }
+    int status;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (WIFSIGNALED(status)) port_forks->killed++;
+    alarm(left);
+    return taken;
+}
+
+/* A child's time limit must not cut a record in two. */
+static void port_send_guard(int on)
+{
+    sigset_t alarm_only;
+    sigemptyset(&alarm_only);
+    sigaddset(&alarm_only, SIGALRM);
+    if (port_fork_depth) sigprocmask(on ? SIG_BLOCK : SIG_UNBLOCK, &alarm_only, NULL);
+}
+#define PORT_FORCED (port_fork_depth ? 0x04u : 0u)
+#else
+#define PORT_FORCED 0u
+#define port_send_guard(on) ((void)0)
+#endif
 #ifdef SATURN_PORT_SCOUT
 /* ---- the scout: what is met goes down the pipe of m0_partial_cov.h, no file is written --------------------------- */
 static void port_scout_row(uint32_t pc, const uint8_t *code, int sound, int entry)
@@ -117,11 +189,13 @@ static void port_scout_row(uint32_t pc, const uint8_t *code, int sound, int entr
     unsigned long long hi = 0, lo = 0;
     for (unsigned i = 0; i < 8; i++) hi = hi << 8 | code[i];
     for (unsigned i = 8; i < 16; i++) lo = lo << 8 | code[i];
-    const unsigned flags = 0x21u | (sound ? 0x40u : 0u) | (entry ? 2u : 0u);
+    const unsigned flags = 0x21u | PORT_FORCED | (sound ? 0x40u : 0u) | (entry ? 2u : 0u);
     const int n = snprintf(row, sizeof row, "%02x %04x %x 1 @%08x ~%016llx ~%016llx\n",
                            pc >> 14, pc & 0x3fffu, flags, pc, hi, lo);
     m0_cov_found++;
+    port_send_guard(1);
     m0_scout_send('C', row, (size_t)n, "", 0);
+    port_send_guard(0);
 }
 /* The first run of a block: its place, and the memory around it, by which deepeel finds the file it was loaded from. */
 void saturn_port_novel(const Saturn *s, uint32_t pc, uint32_t n)
@@ -132,7 +206,9 @@ void saturn_port_novel(const Saturn *s, uint32_t pc, uint32_t n)
     const uint32_t end = at + 2u * n + AROUND < SATURN_WRAM_SIZE ? at + 2u * n + AROUND : SATURN_WRAM_SIZE;
     const uint32_t head[3] = { pc, 2u * n, at - from };
     m0_cov_found++;
+    port_send_guard(1);
     m0_scout_send('N', head, sizeof head, s->state.wram + port_wram_offset(pc) - (at - from), end - from);
+    port_send_guard(0);
 }
 #endif
 
@@ -294,6 +370,10 @@ void saturn_port_sound_missed(uint32_t pc, const uint8_t *code)
     static uint32_t rows;   /* a driver may patch an operand without end */
     if (!port_miss || rows >= PORT_SOUND_MISSES) return;
     const uint32_t before = port_miss_used;
+#if defined(SATURN_PORT_SCOUT) && !defined(_WIN32)
+    /* a forced branch of the SH-2 says nothing of the sound CPU, which soon runs what it left there */
+    if (port_fork_depth) return;
+#endif
     PortMiss *m = port_miss_at(pc | PORT_MISS_SOUND, code);
     rows += port_miss_used - before;
 #ifdef SATURN_PORT_SCOUT
@@ -310,9 +390,18 @@ static void port_missed(const Saturn *s, uint32_t pc)
     if (port_slot_index(pc) == UINT32_MAX || (pc & 0xfffffu) > 0xffff0u) return;
     const uint8_t *code = port_code_at(s, pc, 16);
     if (!code) return;
+#if defined(SATURN_PORT_SCOUT) && !defined(_WIN32)
+    /* a forced branch that runs into what is not code ends there: nothing of it is told */
+    if (port_fork_depth && (pc < 0x00200000u || saturn_decode((uint16_t)(code[0] << 8 | code[1])).kind == SATURN_INVALID ||
+                            port_fork_new >= PORT_FORK_NEW))
+        _exit(0);
+#endif
     PortMiss *m = port_miss_at(pc, code);
     if (!m) return;
 #ifdef SATURN_PORT_SCOUT
+#ifndef _WIN32
+    if (!m->hits && port_fork_depth) port_fork_new++;
+#endif
     if (!m->hits || (entry && !m->entry)) port_scout_row(pc, code, 0, entry);
     if (!m->hits) saturn_port_novel(s, pc, 1);
 #endif

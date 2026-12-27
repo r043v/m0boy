@@ -33,6 +33,15 @@ struct CovLine {
     bool code() const { return (flags & (kExecuted | kSpeculative)) && !(flags & kData); }
 };
 
+/* A line a writer had not finished (no final newline) or a hole left in the
+ * file (NUL bytes): what a coverage read while it is written holds at its end.
+ * The reader says so and leaves it. */
+inline bool torn_cov_line(const std::istream& in, const std::string& text) {
+    const bool torn = in.eof() || text.find('\0') != std::string::npos;
+    if (torn) std::fprintf(stderr, "coverage: warning: an incomplete line is ignored (%zu bytes)\n", text.size());
+    return torn;
+}
+
 inline bool parse_cov_line(const std::string& text, CovLine& line) {
     if (text.empty() || text[0] == '#') return false;
     line = CovLine();

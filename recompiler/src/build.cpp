@@ -430,11 +430,12 @@ static void require_driver(const fs::path& project) {
         " (set M0BOY_CC, put a toolchain/ next to the executable, or a C compiler in the PATH)");
 }
 
-static void cmake_build(const fs::path& project, const fs::path& build_dir, unsigned jobs) {
+static void cmake_build(const fs::path& project, const fs::path& build_dir, unsigned jobs, bool lto = true) {
     // the compiler alone when the project carries a manifest; CMake otherwise (GP32, firmwares, Vulkan Saturn)
     if (direct_possible(project)) {
         DirectOptions dopt;
         dopt.jobs = jobs;
+        dopt.lto = lto;
         dopt.build_dir = build_dir;
         dopt.pgo_dir = build_dir / "pgo";
         direct_build(project, dopt);
@@ -488,6 +489,7 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
             if (!direct_possible(project)) require_driver(project);
             DirectOptions dopt;
             dopt.jobs = jobs;
+            dopt.lto = false;   // rebuilt often, beside a campaign: its link would take every core and much memory
             dopt.build_dir = build;
             const auto made = direct_build(project, dopt);
             if (result) {
@@ -629,6 +631,7 @@ static void build(const M0BuildRequest& rq, M0BuildResult* result) {
         DirectOptions dopt;
         dopt.jobs = jobs;
         dopt.build_dir = b;
+        dopt.lto = !rq.scout;   // a scout is rebuilt often: no link that takes every core
         dopt.pgo_dir = b / "pgo";
         if (direct && !pgo) direct_build(project, dopt);
         else if (!direct) {

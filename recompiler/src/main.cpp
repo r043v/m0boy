@@ -782,7 +782,7 @@ static int m0recomp_run(int argc, char* argv[]) {
                         fs::copy_file(entry.path(), output / folder / entry.path().filename(), fs::copy_options::overwrite_existing);
                 }
             }
-            for (const char *name : {"consoles/pc/pc_frontend.c", "consoles/pc/pc_frontend.h", "common/host/m0_native_code.h", "common/runtime/m0_partial_cov.h", "common/runtime/m0_train.h"})
+            for (const char *name : {"consoles/pc/pc_frontend.c", "consoles/pc/pc_frontend.h", "common/host/m0_native_code.h", "common/runtime/m0_partial_cov.h", "common/runtime/m0_train.h", "common/runtime/m0_desync.h"})
                 fs::copy_file(project.parent_path() / name, output / "host" / fs::path(name).filename(),
                               fs::copy_options::overwrite_existing);
             for (const char *name : {"common/video/m0_vk_swapchain.c", "common/video/m0_vk_swapchain.h"})   // shared with other consoles

@@ -44,6 +44,7 @@
 #include "pc_hw.h"
 #include <stdlib.h>
 #include "m0_train.h"
+#include "m0_desync.h"
 #elif M0_TARGET_ESP32
 #if __has_include("odroid_hw.h")
 #include "odroid_hw.h"
@@ -744,7 +745,13 @@ extern "C" void gbl_platform_vblank(void) {
     }
     if (m0_training()) pc_set_pad(m0_train_pad);
     static unsigned long film_frame; /* `frames` restarts every second */
-    if (const int film = m0_movie_pad(++film_frame); film >= 0) pc_set_pad((uint8_t)film);
+    if (const int film = m0_movie_pad(film_frame + 1); film >= 0) {
+        const m0_block blocks[] = {{"wram", gbl_wram, 0x2000}, {"vram", gbl_vram, 0x2000},
+                                   {"oam", gbl_oam, 0xA0}, {"hram", gbl_hram, 0x7F}};
+        m0_desync_frame((uint32_t)film_frame + 1, blocks, 4); /* the frame just run */
+        pc_set_pad((uint8_t)film);
+    }
+    film_frame++;
 #endif
     if (bus_free) poll_input(); /* else keep last frame's buttons */
 #if defined(GBL_TARGET_PC) && GBL_TARGET_PC

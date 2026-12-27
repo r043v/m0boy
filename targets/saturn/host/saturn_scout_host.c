@@ -1,11 +1,16 @@
 /* The scout of a Saturn game: the recompiled code without window, sound output, Vulkan nor saves, for an explorer that
  * wants the code it has not seen.  It plays states with a random pad as fast as it can and sends what it finds down
  * M0_SCOUT_FD (m0_partial_cov.h).  Environment: M0_SCOUT_ROM the disc, M0_SCOUT_BIOS a BIOS image (else the HLE),
- * M0_SCOUT_CART=1 the 4 MB cartridge, and M0_TRAIN_* / M0_SCOUT_SECS (m0_train.h). */
+ * M0_SCOUT_CART=1 the 4 MB cartridge, and M0_TRAIN_* / M0_SCOUT_SECS (m0_train.h).  M0_SCOUT_PADS names a film
+ * instead, 8 bytes per frame as saturn_host --pads takes it: it is played once, to its end; the SATURN_TICK_*
+ * variables give its pads by game time (saturn_ticks.h). */
 #include "saturn.h"
 #include "saturn_image.h"
 #include "saturn_vdp.h"
 #include "saturn_hle.h"
+#include "saturn_ticks.h"
+#include "saturn_desync.h"
+#include "saturn_port.h"
 #include "m0_train.h"
 
 enum { KEPT = 8, SENT = 16 };   /* states kept to start again from, states sent in a run */
@@ -43,6 +48,61 @@ static void format_backup(Saturn *s)   /* what the BIOS leaves in an empty inter
     for (unsigned i = 0; i < 64; i++) s->state.backup[i * 2 + 1] = (uint8_t)tag[i & 15];
 }
 
+/* The whole film, then the program ends: 0 when the last frame was played. */
+/* A fork of the scout (saturn_port_core.h) runs the rest of its frame and FORK_FRAMES more, and ends there: it
+ * sends what it met and nothing else (no picture, no state), and takes nothing the parent reads. */
+#if !defined(_WIN32) && !defined(SATURN_FAITHFUL)
+enum { FORK_FRAMES = 2 };
+static void fork_frame(int stopped)
+{
+    static unsigned frames;
+    if (port_fork_depth && (stopped || frames++ >= FORK_FRAMES)) _exit(0);
+}
+#define IN_FORK port_fork_depth
+#else
+#define fork_frame(stopped) ((void)0)
+#define IN_FORK 0
+#endif
+
+static int play_film(Saturn *s, const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    Ticks ticks;
+    if (!f) { perror(path); return 2; }
+    if (!ticks_open(&ticks, s)) { fprintf(stderr, "scout: SATURN_TICK_*: no time or scene address, or unreadable file\n"); return 2; }
+    SaturnDesync desync;
+    if (!saturn_desync_open(&desync)) { perror("scout: DEEPEEL_REF_PIPE"); return 2; }
+    uint8_t record[8], head[64];
+    uint32_t steps = 0;
+    unsigned long frames = 0;
+    unsigned drawing = 8, sent = 0;
+    int stopped = 0;
+    time_t shown = 0;
+    while (fread(record, 1, sizeof record, f) == sizeof record) {
+#ifndef SATURN_FAITHFUL
+        s->vdp1_blind = !drawing;
+#endif
+        if (!ticks_frame(&ticks, s, record, &steps)) { fork_frame(1); stopped = 1; break; }
+        fork_frame(0);
+        if (IN_FORK) continue;
+        if (!saturn_desync_frame(&desync, s, ticks.pads ? ticks.given + 1 : (uint32_t)s->state.frame)) { fprintf(stderr, "scout: the desync reader left\n"); break; }
+        const time_t now = time(NULL);
+        if (now != shown && !drawing) { shown = now; drawing = 8; }
+        else if (drawing && !--drawing) send_screen(s);
+        /* places of the film the explorer can fork from */
+        if (++frames % 4096 == 0 && sent < SENT) {
+            sent++;
+            const unsigned n = saturn_scout_head(s, head);
+            m0_scout_send('S', head, n, &s->state, sizeof s->state);
+        }
+    }
+    fclose(f);
+    saturn_desync_close(&desync);
+    ticks_close(&ticks);
+    fprintf(stderr, "scout: film %s, %lu frames\n", stopped ? "stopped by the machine" : "played", frames);
+    return stopped;
+}
+
 int main(int argc, char **argv)
 {
 #ifndef SATURN_FAITHFUL
@@ -76,6 +136,13 @@ int main(int argc, char **argv)
     if (!random_state) random_state = 1;
     m0_cov_on("# deepeel saturn coverage v1: bank offset flags hits @address ~context\n");
 
+#if !defined(_WIN32) && !defined(SATURN_FAITHFUL)
+    const char *forks = getenv("M0_FORKS");
+    if (forks && atoi(forks) > 0) saturn_port_fork_start((unsigned)atoi(forks));
+#endif
+    const char *film = getenv("M0_SCOUT_PADS");
+    if (film && *film) return play_film(s, film);
+
     static SaturnState *kept[KEPT];
     unsigned long seen = 0;
     unsigned used = 0, turn = 0, sent = 0;
@@ -85,7 +152,7 @@ int main(int argc, char **argv)
     if (!kept[0]) return 2;
     memcpy(kept[0], &s->state, sizeof s->state);
     for (;;) {
-        FILE *f = m0_train_frame();
+        FILE *f = IN_FORK ? NULL : m0_train_frame();
         int again = m0_train_over;
         m0_train_over = 0;
         if (f) {
@@ -98,6 +165,8 @@ int main(int argc, char **argv)
         s->vdp1_blind = !drawing;   /* one picture a second is sent: the others are not drawn */
 #endif
         if (!again) again = saturn_run(s, UINT32_MAX, s->state.frame + 1) != UINT32_MAX;   /* a dead end */
+        fork_frame(again);
+        if (IN_FORK) continue;
         if (again) saturn_scout_take(s, kept[random_next() % used]);
         const time_t now = time(NULL);
         if (now != shown && !drawing) { shown = now; drawing = 8; }

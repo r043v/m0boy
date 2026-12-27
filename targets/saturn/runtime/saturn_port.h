@@ -168,6 +168,19 @@ static inline uint32_t port_delay(Saturn *s, uint32_t n, int32_t cost)
 #define P_DELAY(r, cost) ((void)0)
 #endif
 
+/* A scout's forks: at a conditional one of whose sides the build does not hold, once per side, the scout forks
+ * itself and the child takes the side the parent does not (saturn_port_core.h).  Elsewhere the condition as it is. */
+#if defined(SATURN_PORT_SCOUT) && !defined(_WIN32)
+extern int port_forking;      /* armed */
+extern int port_fork_depth;   /* 0 in the scout itself, the number of forced branches in a child */
+uint32_t saturn_port_fork(uint32_t site, uint32_t taken);
+void saturn_port_fork_start(unsigned max_forks);
+#define P_FORK(site, c, taken_unheld, fall_unheld) \
+    (P_UNLIKELY(port_forking) && ((c) ? (fall_unheld) : (taken_unheld)) ? saturn_port_fork((site), (c) != 0) : (uint32_t)((c) != 0))
+#else
+#define P_FORK(site, c, taken_unheld, fall_unheld) (c)
+#endif
+
 /* SH-2 instructions run by the generated code (SATURN_PORT_COUNT builds, for the host/guest ratio). */
 #ifdef SATURN_PORT_COUNT
 extern uint64_t port_count;
