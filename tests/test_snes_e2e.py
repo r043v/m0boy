@@ -75,194 +75,203 @@ def build_rom():
     return bytes(rom)
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    root = pathlib.Path(tmp)
-    image = root / 'fixture.sfc'
-    image.write_bytes(build_rom())
-    program_bytes = len(_program)
-    # An interpreter-only project records the deepeel v1 coverage the
-    # recompiled project reads directly (no static recompiler walk).
-    seed_project = root / 'seed'
-    run(sys.argv[1], '--system', 'snes', image, '--target', 'desktop',
-        '--output-prefix', 'seed', '-o', seed_project, '--nes-interp')
-    run('cmake', '-G', 'Ninja', '-S', seed_project / 'host', '-B', root / 'seed-build')
-    run('cmake', '--build', root / 'seed-build')
-    seed_host = root / 'seed-build' / 'seed_host'
-    seed_cov = root / 'seed.cov'
-    run(seed_host, '--frames', '2', '--interp', '--coverage', seed_cov)
-    seed_text = seed_cov.read_text()
-    if not seed_text.startswith('# deepeel snes coverage v1') or '~' not in seed_text or '@' not in seed_text:
-        raise AssertionError('seed coverage is not deepeel v1 with tokens')
-    project = root / 'project'
-    report = run(sys.argv[1], '--system', 'snes', image, '--target', 'desktop',
-                 '--output-prefix', 'synth', '-o', project, '--meta-precise', '--coverage', seed_cov)
-    if 'instructions:' not in report:
-        raise AssertionError(report)
-    code = (project / 'src' / 'snes_gen.c').read_text()
-    if '808010' not in code.lower():
-        raise AssertionError('mirrored bank was not recompiled')
-    run('cmake', '-G', 'Ninja', '-S', project / 'host', '-B', root / 'build')
-    run('cmake', '--build', root / 'build')
-    host = root / 'build' / 'synth_host'
-    capture = root / 'screen.ppm'
-    native = run(host, '--frames', '2', '--capture', capture)
-    interp = run(host, '--frames', '2', '--interp')
-    if stable(native) != stable(interp) or 'k=80' not in native:
-        raise AssertionError(f'native: {native}interpreter: {interp}')
-    header = b'P6\n256 224\n255\n'
-    ppm = capture.read_bytes()
-    if ppm != header + bytes([255, 0, 0]) * (256 * 224):
-        raise AssertionError('unexpected backdrop capture')
-    script = root / 'input.txt'
-    script.write_text('0 b\n')
-    scripted = run(host, '--frames', '2', '--input', script)
-    scripted_interp = run(host, '--frames', '2', '--input', script, '--interp')
-    if stable(scripted) != stable(scripted_interp) or scripted == native:
-        raise AssertionError(f'input native: {scripted}interpreter: {scripted_interp}')
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        image = root / 'fixture.sfc'
+        image.write_bytes(build_rom())
+        program_bytes = len(_program)
+        # An interpreter-only project records the deepeel v1 coverage the
+        # recompiled project reads directly (no static recompiler walk).
+        seed_project = root / 'seed'
+        run(sys.argv[1], '--system', 'snes', image, '--target', 'desktop',
+            '--output-prefix', 'seed', '-o', seed_project, '--nes-interp')
+        run('cmake', '-G', 'Ninja', '-S', seed_project / 'host', '-B', root / 'seed-build')
+        run('cmake', '--build', root / 'seed-build')
+        seed_host = root / 'seed-build' / 'seed_host'
+        seed_cov = root / 'seed.cov'
+        run(seed_host, '--frames', '2', '--interp', '--coverage', seed_cov)
+        seed_text = seed_cov.read_text()
+        if not seed_text.startswith('# deepeel snes coverage v1') or '~' not in seed_text or '@' not in seed_text:
+            raise AssertionError('seed coverage is not deepeel v1 with tokens')
+        project = root / 'project'
+        report = run(sys.argv[1], '--system', 'snes', image, '--target', 'desktop',
+                     '--output-prefix', 'synth', '-o', project, '--meta-precise', '--coverage', seed_cov)
+        if 'instructions:' not in report:
+            raise AssertionError(report)
+        code = (project / 'src' / 'snes_gen.c').read_text()
+        if '808010' not in code.lower():
+            raise AssertionError('mirrored bank was not recompiled')
+        run('cmake', '-G', 'Ninja', '-S', project / 'host', '-B', root / 'build')
+        run('cmake', '--build', root / 'build')
+        host = root / 'build' / 'synth_host'
+        capture = root / 'screen.ppm'
+        native = run(host, '--frames', '2', '--capture', capture)
+        interp = run(host, '--frames', '2', '--interp')
+        if stable(native) != stable(interp) or 'k=80' not in native:
+            raise AssertionError(f'native: {native}interpreter: {interp}')
+        header = b'P6\n256 224\n255\n'
+        ppm = capture.read_bytes()
+        if ppm != header + bytes([255, 0, 0]) * (256 * 224):
+            raise AssertionError('unexpected backdrop capture')
+        script = root / 'input.txt'
+        script.write_text('0 b\n')
+        scripted = run(host, '--frames', '2', '--input', script)
+        scripted_interp = run(host, '--frames', '2', '--input', script, '--interp')
+        if stable(scripted) != stable(scripted_interp) or scripted == native:
+            raise AssertionError(f'input native: {scripted}interpreter: {scripted_interp}')
 
-    # The fast mode compiles what the precise mode leaves: the long forms and
-    # the open-bus read must stay identical to the interpreter there too.
-    fast_project = root / 'fast-project'
-    run(sys.argv[1], '--system', 'snes', image, '--target', 'desktop',
-        '--output-prefix', 'fast', '-o', fast_project, '--coverage', seed_cov)
-    fast_code = (fast_project / 'src' / 'snes_gen.c').read_text()
-    if 'rd24' not in fast_code.lower():
-        raise AssertionError('the long forms were not recompiled in the fast mode')
-    run('cmake', '-G', 'Ninja', '-S', fast_project / 'host', '-B', root / 'fast-build')
-    run('cmake', '--build', root / 'fast-build')
-    fast_host = root / 'fast-build' / 'fast_host'
-    fast_native = run(fast_host, '--frames', '2', '--capture', root / 'fast.ppm')
-    fast_interp = run(fast_host, '--frames', '2', '--interp')
-    if stable(fast_native) != stable(fast_interp):
-        raise AssertionError(f'fast native: {fast_native}interpreter: {fast_interp}')
-    if (root / 'fast.ppm').read_bytes() != header + bytes([255, 0, 0]) * (256 * 224):
-        raise AssertionError('unexpected fast-mode backdrop capture')
+        # The fast mode compiles what the precise mode leaves: the long forms and
+        # the open-bus read must stay identical to the interpreter there too.
+        fast_project = root / 'fast-project'
+        run(sys.argv[1], '--system', 'snes', image, '--target', 'desktop',
+            '--output-prefix', 'fast', '-o', fast_project, '--coverage', seed_cov)
+        fast_code = (fast_project / 'src' / 'snes_gen.c').read_text()
+        if 'rd24' not in fast_code.lower():
+            raise AssertionError('the long forms were not recompiled in the fast mode')
+        run('cmake', '-G', 'Ninja', '-S', fast_project / 'host', '-B', root / 'fast-build')
+        run('cmake', '--build', root / 'fast-build')
+        fast_host = root / 'fast-build' / 'fast_host'
+        fast_native = run(fast_host, '--frames', '2', '--capture', root / 'fast.ppm')
+        fast_interp = run(fast_host, '--frames', '2', '--interp')
+        if stable(fast_native) != stable(fast_interp):
+            raise AssertionError(f'fast native: {fast_native}interpreter: {fast_interp}')
+        if (root / 'fast.ppm').read_bytes() != header + bytes([255, 0, 0]) * (256 * 224):
+            raise AssertionError('unexpected fast-mode backdrop capture')
 
-    # The generated STP must leave the same bus and sleep state as the interpreter.
-    stop_rom = bytearray(build_rom())
-    stop_rom[0x10 + program_bytes + len(_tail) - 2] = 0xdb
-    image_path = root / 'stop.sfc'
-    image_path.write_bytes(stop_rom)
-    stop_project = root / 'stop-project'
-    run(sys.argv[1], '--system', 'snes', image_path, '--target', 'desktop',
-        '--output-prefix', 'stop', '-o', stop_project, '--meta-precise', '--coverage', seed_cov)
-    run('cmake', '-G', 'Ninja', '-S', stop_project / 'host', '-B', root / 'stop-build')
-    run('cmake', '--build', root / 'stop-build')
-    stop_host = root / 'stop-build' / 'stop_host'
-    native = run(stop_host, '--frames', '2')
-    interp = run(stop_host, '--frames', '2', '--interp')
-    if stable(native) != stable(interp):
-        raise AssertionError(f'STP native: {native}interpreter: {interp}')
+        # The generated STP must leave the same bus and sleep state as the interpreter.
+        stop_rom = bytearray(build_rom())
+        stop_rom[0x10 + program_bytes + len(_tail) - 2] = 0xdb
+        image_path = root / 'stop.sfc'
+        image_path.write_bytes(stop_rom)
+        stop_project = root / 'stop-project'
+        run(sys.argv[1], '--system', 'snes', image_path, '--target', 'desktop',
+            '--output-prefix', 'stop', '-o', stop_project, '--meta-precise', '--coverage', seed_cov)
+        run('cmake', '-G', 'Ninja', '-S', stop_project / 'host', '-B', root / 'stop-build')
+        run('cmake', '--build', root / 'stop-build')
+        stop_host = root / 'stop-build' / 'stop_host'
+        native = run(stop_host, '--frames', '2')
+        interp = run(stop_host, '--frames', '2', '--interp')
+        if stable(native) != stable(interp):
+            raise AssertionError(f'STP native: {native}interpreter: {interp}')
 
-    # The coverage records the context each instruction ran under, from the
-    # live registers: after PLB the tail runs with the data bank at $80.
-    profile = root / 'coverage.txt'
-    run(host, '--frames', '2', '--interp', '--coverage', profile)
-    profile_text = profile.read_text()
-    rows = [line for line in profile_text.splitlines() if line and not line.startswith('#')]
-    if not profile_text.startswith('# deepeel snes coverage v1') or \
-       not any('@80808e' in line and '~0100008080' in line for line in rows):
-        raise AssertionError('coverage context of $80:808E missing or not v1')
+        # The coverage records the context each instruction ran under, from the
+        # live registers: after PLB the tail runs with the data bank at $80.
+        profile = root / 'coverage.txt'
+        run(host, '--frames', '2', '--interp', '--coverage', profile)
+        profile_text = profile.read_text()
+        rows = [line for line in profile_text.splitlines() if line and not line.startswith('#')]
+        if not profile_text.startswith('# deepeel snes coverage v1') or \
+           not any('@80808e' in line and '~0100008080' in line for line in rows):
+            raise AssertionError('coverage context of $80:808E missing or not v1')
 
-    # The explorer plays the card in the generated host: same seed, same
-    # profile, with the tail's addresses in it.
-    explored = []
-    for name in ('explore-a.txt', 'explore-b.txt'):
-        run(host, '--explore', '600', '--random', '3', '--coverage', root / name)
-        explored.append((root / name).read_text())
-    if explored[0] != explored[1] or '\n80808e ' not in explored[0]:
-        raise AssertionError('exploration is not reproducible or missed the program')
+        # The explorer plays the card in the generated host: same seed, same
+        # profile, with the tail's addresses in it.
+        explored = []
+        for name in ('explore-a.txt', 'explore-b.txt'):
+            run(host, '--explore', '600', '--random', '3', '--coverage', root / name)
+            explored.append((root / name).read_text())
+        if explored[0] != explored[1] or ' @80808e ' not in explored[0]:
+            raise AssertionError('exploration is not reproducible or missed the program')
 
-    # The ROM trace changes nothing in the run, and records every frame, the
-    # instruction bytes and the data reads.
-    trace = root / 'trace.rt'
-    traced = run(host, '--frames', '2', '--rom-trace-out', trace)
-    plain = run(host, '--frames', '2', '--interp')
-    if traced != plain:
-        raise AssertionError(f'traced: {traced}interpreter: {plain}')
-    header, _, body = trace.read_bytes().partition(b'\n')
-    frames, kinds, value, shift = 0, set(), 0, 0
-    for byte in body:
-        value |= (byte & 0x7f) << shift
-        shift += 7
-        if byte & 0x80:
-            continue
-        if value:
-            kinds.add((value - 1) & 3)
-        else:
-            frames += 1
-        value, shift = 0, 0
-    if not header.startswith(b'm0boy.romtrace.v2 32768 ') or frames != 2 or not {0, 1} <= kinds:
-        raise AssertionError(f'ROM trace: {header} {frames} frames, token types {kinds}')
+        # The ROM trace changes nothing in the run, and records every frame, the
+        # instruction bytes and the data reads.
+        trace = root / 'trace.rt'
+        traced = run(host, '--frames', '2', '--rom-trace-out', trace)
+        plain = run(host, '--frames', '2', '--interp')
+        if traced != plain:
+            raise AssertionError(f'traced: {traced}interpreter: {plain}')
+        header, _, body = trace.read_bytes().partition(b'\n')
+        frames, kinds, value, shift = 0, set(), 0, 0
+        for byte in body:
+            value |= (byte & 0x7f) << shift
+            shift += 7
+            if byte & 0x80:
+                continue
+            if value:
+                kinds.add((value - 1) & 3)
+            else:
+                frames += 1
+            value, shift = 0, 0
+        if not header.startswith(b'm0boy.romtrace.v2 32768 ') or frames != 2 or not {0, 1} <= kinds:
+            raise AssertionError(f'ROM trace: {header} {frames} frames, token types {kinds}')
 
-    # The coverage file is the only extra source: a target the reset walk
-    # never reaches is compiled only when its context is in the profile,
-    # and a code budget cuts the instances beyond its limit.
-    swept_rom = bytearray(build_rom())
-    swept_rom[0x1000:0x1003] = bytes([0x20, 0x00, 0x91])      # JSR $9100
-    swept_rom[0x1100:0x1103] = bytes([0xa9, 0x01, 0x60])      # LDA #1, RTS
-    swept_image = root / 'swept.sfc'
-    swept_image.write_bytes(swept_rom)
-    extra_cov = root / 'extra.cov'
-    # K=$80, DBR=$00, D=$0000, M/X/E = 0/0/0 (the reset context after SEP/REP).
-    # ROM offset of $80:9100 on the 32 KiB LoROM is $1100.
-    extra_cov.write_text('# deepeel snes coverage v1 (test): bank offset flags hits @address ~context\n'
-                         '00 1100 23 1 @809100 ~0000000080\n')
-    swept_seed = root / 'swept-seed.cov'
-    seed_host_swept = root / 'swept-seed-build' / 'seed_host'
-    swept_seed_dir = root / 'swept-seed'
-    run(sys.argv[1], '--system', 'snes', swept_image, '--target', 'desktop',
-        '--output-prefix', 'seed', '-o', swept_seed_dir, '--nes-interp')
-    run('cmake', '-G', 'Ninja', '-S', swept_seed_dir / 'host', '-B', root / 'swept-seed-build')
-    run('cmake', '--build', root / 'swept-seed-build')
-    run(seed_host_swept, '--frames', '2', '--interp', '--coverage', swept_seed)
-    for name, extra in (('plain', []), ('profiled', ['--coverage', swept_seed, '--coverage', extra_cov]),
-                        ('cut', ['--coverage', swept_seed, '--coverage', extra_cov, '--meta-code-budget', '240'])):
-        out = root / f'{name}-project'
-        report = run(sys.argv[1], '--system', 'snes', swept_image, '--target', 'desktop',
-                     '--output-prefix', name, '-o', out, '--meta-precise', *extra)
-        generated = (out / 'src' / 'snes_gen.c').read_text().lower()
-        if ('0x809100' in generated) != (name != 'plain'):
-            raise AssertionError(f'{name}: coverage target in the code: {report}')
-        if name == 'cut' and ' compiled' not in report:
-            raise AssertionError(f'code budget: {report}')
-        if name == 'profiled':
-            run('cmake', '-G', 'Ninja', '-S', out / 'host', '-B', root / 'profiled-build')
-            run('cmake', '--build', root / 'profiled-build')
-            profiled_host = root / 'profiled-build' / 'profiled_host'
-            native = run(profiled_host, '--frames', '2')
-            plain = run(profiled_host, '--frames', '2', '--interp')
-            if stable(native) != stable(plain):
-                raise AssertionError(f'profiled native: {native}interpreter: {plain}')
+        # The coverage file is the only extra source: a target the reset walk
+        # never reaches is compiled only when its context is in the profile,
+        # and a code budget cuts the instances beyond its limit.
+        swept_rom = bytearray(build_rom())
+        swept_rom[0x1000:0x1003] = bytes([0x20, 0x00, 0x91])      # JSR $9100
+        swept_rom[0x1100:0x1103] = bytes([0xa9, 0x01, 0x60])      # LDA #1, RTS
+        swept_image = root / 'swept.sfc'
+        swept_image.write_bytes(swept_rom)
+        extra_cov = root / 'extra.cov'
+        # K=$80, DBR=$00, D=$0000, M/X/E = 0/0/0 (the reset context after SEP/REP).
+        # ROM offset of $80:9100 on the 32 KiB LoROM is $1100.  The budget keeps
+    # the hottest instances first, so this one must survive the cut.
+        extra_cov.write_text('# deepeel snes coverage v1 (test): bank offset flags hits @address ~context\n'
+                             '00 1100 23 100000 @809100 ~0000000080\n')
+        swept_seed = root / 'swept-seed.cov'
+        seed_host_swept = root / 'swept-seed-build' / 'seed_host'
+        swept_seed_dir = root / 'swept-seed'
+        run(sys.argv[1], '--system', 'snes', swept_image, '--target', 'desktop',
+            '--output-prefix', 'seed', '-o', swept_seed_dir, '--nes-interp')
+        run('cmake', '-G', 'Ninja', '-S', swept_seed_dir / 'host', '-B', root / 'swept-seed-build')
+        run('cmake', '--build', root / 'swept-seed-build')
+        run(seed_host_swept, '--frames', '2', '--interp', '--coverage', swept_seed)
+        for name, extra in (('plain', []), ('profiled', ['--coverage', swept_seed, '--coverage', extra_cov]),
+                            ('cut', ['--coverage', swept_seed, '--coverage', extra_cov, '--meta-code-budget', '240'])):
+            out = root / f'{name}-project'
+            report = run(sys.argv[1], '--system', 'snes', swept_image, '--target', 'desktop',
+                         '--output-prefix', name, '-o', out, '--meta-precise', *extra)
+            generated = (out / 'src' / 'snes_gen.c').read_text().lower()
+            if ('0x809100' in generated) != (name != 'plain'):
+                raise AssertionError(f'{name}: coverage target in the code: {report}')
+            count = int(re.search(r'instructions:\s+(\d+) compiled', report).group(1))
+            if name == 'profiled':
+                full_count = count
+            if name == 'cut' and count >= full_count:
+                raise AssertionError(f'code budget: {report}')
+            if name == 'profiled':
+                run('cmake', '-G', 'Ninja', '-S', out / 'host', '-B', root / 'profiled-build')
+                run('cmake', '--build', root / 'profiled-build')
+                profiled_host = root / 'profiled-build' / 'profiled_host'
+                native = run(profiled_host, '--frames', '2')
+                plain = run(profiled_host, '--frames', '2', '--interp')
+                if stable(native) != stable(plain):
+                    raise AssertionError(f'profiled native: {native}interpreter: {plain}')
 
-    # COP and BRK in the native mode take the native vectors in the recompiled
-    # code as in the interpreter.  The data bank goes back to 0 first: the
-    # generator entered the program with it, so the recompiled region runs.
-    soft_rom = bytearray(build_rom())
-    idle = 0x10 + program_bytes + len(_tail) - 2
-    soft_rom[idle:idle + 3] = bytes([0x4c, 0x00, 0x81])        # JMP $8100
-    soft_rom[0x100:0x10a] = bytes([0xa9, 0x00, 0x48, 0xab,    # LDA #0, PHA, PLB
-                                  0x02, 0x00, 0x00, 0x00,    # COP, BRK
-                                  0x80, 0xfe])
-    soft_rom[0x120:0x123] = bytes([0xe6, 0x30, 0x40])          # INC $30, RTI
-    soft_rom[0x128:0x12b] = bytes([0xe6, 0x31, 0x40])          # INC $31, RTI
-    soft_rom[0x7fe4:0x7fe8] = bytes([0x20, 0x81, 0x28, 0x81])  # native COP, BRK
-    image_path = root / 'soft.sfc'
-    image_path.write_bytes(soft_rom)
-    soft_seed_dir = root / 'soft-seed'
-    run(sys.argv[1], '--system', 'snes', image_path, '--target', 'desktop',
-        '--output-prefix', 'seed', '-o', soft_seed_dir, '--nes-interp')
-    run('cmake', '-G', 'Ninja', '-S', soft_seed_dir / 'host', '-B', root / 'soft-seed-build')
-    run('cmake', '--build', root / 'soft-seed-build')
-    soft_seed = root / 'soft-seed.cov'
-    run(root / 'soft-seed-build' / 'seed_host', '--frames', '2', '--interp', '--coverage', soft_seed)
-    soft_project = root / 'soft-project'
-    run(sys.argv[1], '--system', 'snes', image_path, '--target', 'desktop',
-        '--output-prefix', 'soft', '-o', soft_project, '--meta-precise', '--coverage', soft_seed)
-    run('cmake', '-G', 'Ninja', '-S', soft_project / 'host', '-B', root / 'soft-build')
-    run('cmake', '--build', root / 'soft-build')
-    soft_host = root / 'soft-build' / 'soft_host'
-    native = run(soft_host, '--frames', '2')
-    interp = run(soft_host, '--frames', '2', '--interp')
-    if stable(native) != stable(interp) or 'pc=8108' not in native:
-        raise AssertionError(f'COP/BRK native: {native}interpreter: {interp}')
+        # COP and BRK in the native mode take the native vectors in the recompiled
+        # code as in the interpreter.  The data bank goes back to 0 first: the
+        # generator entered the program with it, so the recompiled region runs.
+        soft_rom = bytearray(build_rom())
+        idle = 0x10 + program_bytes + len(_tail) - 2
+        soft_rom[idle:idle + 3] = bytes([0x4c, 0x00, 0x81])        # JMP $8100
+        soft_rom[0x100:0x10a] = bytes([0xa9, 0x00, 0x48, 0xab,    # LDA #0, PHA, PLB
+                                      0x02, 0x00, 0x00, 0x00,    # COP, BRK
+                                      0x80, 0xfe])
+        soft_rom[0x120:0x123] = bytes([0xe6, 0x30, 0x40])          # INC $30, RTI
+        soft_rom[0x128:0x12b] = bytes([0xe6, 0x31, 0x40])          # INC $31, RTI
+        soft_rom[0x7fe4:0x7fe8] = bytes([0x20, 0x81, 0x28, 0x81])  # native COP, BRK
+        image_path = root / 'soft.sfc'
+        image_path.write_bytes(soft_rom)
+        soft_seed_dir = root / 'soft-seed'
+        run(sys.argv[1], '--system', 'snes', image_path, '--target', 'desktop',
+            '--output-prefix', 'seed', '-o', soft_seed_dir, '--nes-interp')
+        run('cmake', '-G', 'Ninja', '-S', soft_seed_dir / 'host', '-B', root / 'soft-seed-build')
+        run('cmake', '--build', root / 'soft-seed-build')
+        soft_seed = root / 'soft-seed.cov'
+        run(root / 'soft-seed-build' / 'seed_host', '--frames', '2', '--interp', '--coverage', soft_seed)
+        soft_project = root / 'soft-project'
+        run(sys.argv[1], '--system', 'snes', image_path, '--target', 'desktop',
+            '--output-prefix', 'soft', '-o', soft_project, '--meta-precise', '--coverage', soft_seed)
+        run('cmake', '-G', 'Ninja', '-S', soft_project / 'host', '-B', root / 'soft-build')
+        run('cmake', '--build', root / 'soft-build')
+        soft_host = root / 'soft-build' / 'soft_host'
+        native = run(soft_host, '--frames', '2')
+        interp = run(soft_host, '--frames', '2', '--interp')
+        if stable(native) != stable(interp) or 'pc=8108' not in native:
+            raise AssertionError(f'COP/BRK native: {native}interpreter: {interp}')
+
+
+if __name__ == '__main__':
+    main()

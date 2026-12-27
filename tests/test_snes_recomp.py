@@ -161,14 +161,16 @@ def main():
         image = root / 'all.sfc'
         image.write_bytes(rom)
 
-        lines = ['# SNES total recompilation coverage']
+        # deepeel coverage v1: bank offset flags hits @address ~context; both
+        # mirrors ($00 and $80) name the same LoROM bytes
+        lines = ['# deepeel snes coverage v1 (test): bank offset flags hits @address ~context']
         for op in range(256):
             for k, dbr, d, m, x, e in CONTEXTS:
                 p = 0xCF | (0x20 if m else 0) | (0x10 if x else 0)
                 if e:
                     p |= 0x30
                 pc = (k << 16) | (0x9000 + op * 8)
-                lines.append(f'{pc:06x} {ctxpack(k, dbr, d, p, e):010x} 1')
+                lines.append(f'00 {0x1000 + op * 8:04x} 21 1 @{pc:06x} ~{ctxpack(k, dbr, d, p, e):010x}')
         coverage = root / 'coverage.txt'
         coverage.write_text('\n'.join(lines) + '\n')
 
