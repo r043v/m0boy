@@ -1,540 +1,1019 @@
-/* TLCS-900H -> C for the NGP runtime (targets/ngp/runtime/ngp_cpu.c).
+/* TLCS-900H -> C regions for the NGP runtime (targets/ngp/runtime).
  *
- * The NGP cartridge windows map the image flat (0x200000, and 0x800000 for
- * a 4 MiB cart's upper half), so a translated instruction knows its bytes:
- * one function per instruction, the fetch, the (mem) addressing and the
- * primary dispatch folded to constants, the instruction's effects left to
- * the interpreter's own handlers (ngp_gen_exec / ngp_gen_exec1 in
- * ngp_cpu.c) — the same expressions, cycle for cycle, which is what the
- * run_hash contract needs.  The walk starts at the header's entry and
- * follows what it can prove (jumps, calls, branches, DJNZ); WRAM-copied
- * code, jump tables and undefined opcodes stay with the interpreter (the
- * dispatcher's lookup misses and ngp_step runs them).
+ * Only what the deepeel coverage holds is translated.  The heads are grouped
+ * into regions, one C function each: the guest registers live in C locals,
+ * the flags are computed where something reads them (a branch, a spill),
+ * work RAM, the cartridge and the video memories are accessed directly, and
+ * machine time is a countdown to the next event (ngp_gen_rt.h).  An
+ * instruction that is not specialised, or an access that needs a device
+ * model, spills the registers and runs through the interpreter (ngp_rt_slow),
+ * so the generated code holds no second model of the hardware.  A backward
+ * jump to a wait loop returns to ngp_run_frame, which skips it.
  *
- * The dispatcher (ngp_step under NGP_NATIVE) enters one translated
- * instruction per call and ticks its cycles exactly where the interpreter
- * would, so the timers, the interrupt acceptance points and the frame
- * boundary land on the same ticks. */
+ * The expressions below are those of ngp_cpu.c, cycle for cycle: the
+ * interpreter is the oracle (--interp) and the run hashes must match. */
 #include "m0boy/ngp_emitter.h"
+#include <algorithm>
 #include <cstdio>
-#include <cstdlib>
-#include <deque>
 #include <map>
+#include <set>
 #include <sstream>
 #include <vector>
 
 namespace m0boy::ngp {
 namespace {
 
-std::string hex32(uint32_t v) {
+std::string hex(uint32_t v) {
     char b[16];
-    snprintf(b, sizeof b, "0x%08Xu", v);
+    snprintf(b, sizeof b, "0x%Xu", v);
     return b;
 }
-std::string hex8(uint32_t v) {
-    char b[8];
-    snprintf(b, sizeof b, "0x%02Xu", v);
-    return b;
+std::string num(long v) { return std::to_string(v); }
+
+/* a guest register or a part of one: locals r0..r7 */
+struct Loc {
+    int reg = 0, shift = 0, bits = 32;
+    uint32_t mask() const { return bits >= 32 ? 0xFFFFFFFFu : (1u << bits) - 1; }
+    std::string name() const { return "r" + num(reg); }
+    std::string get() const {
+        if (bits == 32) return name();
+        if (!shift) return "(" + name() + " & " + hex(mask()) + ")";
+        return "((" + name() + " >> " + num(shift) + ") & " + hex(mask()) + ")";
+    }
+    /* `value` already fits the width */
+    std::string set(const std::string& value) const {
+        if (bits == 32) return name() + " = " + value + ";";
+        return name() + " = (" + name() + " & " + hex(~(mask() << shift)) + ") | ((uint32_t)(" + value + ") << " +
+               num(shift) + ");";
+    }
+};
+/* the 8-bit registers W A B C D E H L, the words and longs XWA..XSP */
+Loc byte_reg(unsigned i) { return Loc{int(i >> 1), (i & 1) ? 0 : 8, 8}; }
+Loc sized_reg(unsigned i, int size) {
+    return size == 0 ? byte_reg(i) : Loc{int(i), 0, size == 1 ? 16 : 32};
+}
+/* a register code naming the current bank (0xE0) or the globals (0xF0); the
+ * explicit banks stay with the interpreter */
+bool code_reg(unsigned code, int size, Loc& out) {
+    if (code < 0xE0) return false;
+    out.reg = int((code >> 2) & 7);
+    out.bits = size == 0 ? 8 : size == 1 ? 16 : 32;
+    out.shift = size == 0 ? int(code & 3) * 8 : size == 1 ? int((code >> 1) & 1) * 16 : 0;
+    return true;
 }
 
-/* the groups of ngp_cpu.c: a single-byte form runs through ngp_gen_exec1,
- * a two-byte form through ngp_gen_exec with the group named by first */
-enum Group { single, src_g, dst_g, reg_g };
+struct Mem {
+    int base = -1;          /* register, -1: none */
+    bool has_index = false;
+    Loc index;              /* signed 8 or 16 bits */
+    uint32_t disp = 0;
+    int step = 0;           /* (r32-dec): negative, (r32-inc): positive */
+    int extra = 0;          /* cycles */
+    std::string address() const {
+        std::string s;
+        if (base >= 0) s = "r" + num(base);
+        if (step < 0) s += " - " + num(-step) + "u";
+        if (has_index) s += std::string(" + (uint32_t)") + (index.bits == 8 ? "(int8_t)" : "(int16_t)") + index.get();
+        if (s.empty()) return hex(disp);
+        if (disp) s += " + " + hex(disp);
+        return s;
+    }
+    std::string commit() const {
+        if (!step) return "";
+        return "r" + num(base) + (step < 0 ? std::string(" = a;") : " = a + " + num(step) + "u;");
+    }
+};
+
+enum class Op {
+    slow,                   /* the interpreter runs it */
+    nop, move, alu, incdec, extz, exts, shift, bit, exchange,
+    push, pop, djnz, jump, call, ret,
+    load, store, alu_rm, alu_mr, incdec_m, lea, bit_m, push_m, jump_m, call_m, ret_m
+};
+/* the ALU kinds, in the order of the immediate forms */
+enum { ADD, ADC, SUB, SBC, AND, XOR, OR, CP };
 
 struct Insn {
     uint32_t addr = 0, next = 0;
-    uint8_t first = 0, second = 0;
-    Group group = single;
-    int size = 0;            /* 0 byte, 1 word, 2 long (group forms) */
-    uint8_t rcode = 0, brc = 0;
-    uint32_t tail_pc = 0;    /* where the handler's tail fetches start (pc preset) */
-    std::string pre;         /* statements before the (mem) address (the r32 inc/dec) */
-    std::string mem_expr;    /* the (mem) address as C ("0" when none) */
-    int extra = 0;           /* the addressing's cycles_extra */
-    bool fall = false;       /* the walk follows the next instruction */
-    uint32_t fall_to = 0;
-    bool has_target = false; /* a target the walk can prove */
-    uint32_t target = 0;
+    Op op = Op::slow;
+    Loc dst, src;
+    bool has_imm = false;
+    uint32_t imm = 0;       /* the immediate, or the branch target */
+    int kind = 0;           /* ALU kind, shift kind, bit operation */
+    int count = 0;          /* INC/DEC step, shift count, bit number */
+    int cc = 8;
+    int width = 4;          /* access bytes */
+    int cycles = 0, taken = 0;
+    Mem mem;
 };
 
-class Emitter {
+class Decoder {
 public:
-    explicit Emitter(const std::vector<uint8_t>& rom) : rom_(rom) {}
-    std::map<uint32_t, Insn> run(const EmitOptions& opt, size_t& reached);
-
-private:
-    const std::vector<uint8_t>& rom_;
-
-    /* the image offset an address maps to (flash_offset in ngp.c) */
-    long off_of(uint32_t addr) const {
+    explicit Decoder(const std::vector<uint8_t>& rom) : rom_(rom) {}
+    static long offset(uint32_t addr) {
         if (addr >= 0x200000u && addr < 0x400000u) return long(addr - 0x200000u);
         if (addr >= 0x800000u && addr < 0xA00000u) return long(addr - 0x800000u + 0x200000u);
         return -1;
     }
-    bool byte_at(uint32_t addr, uint8_t& v) const {
-        const long off = off_of(addr);
-        if (off < 0 || size_t(off) >= rom_.size()) return false;
-        v = rom_[size_t(off)];
-        return true;
+    /* the instruction at `addr`; op == slow when the translator does not take it */
+    Insn decode(uint32_t addr) {
+        Insn in;
+        in.addr = addr;
+        pc_ = addr;
+        short_ = false;
+        if (!take(in) || short_) {
+            in = Insn{};
+            in.addr = in.next = addr;
+            return in;
+        }
+        in.next = pc_;
+        return in;
     }
-    /* the (reg)/(reg+d8) register of the 0x80-0xBF modes names the current
-     * bank's registers (reg_l in ngp_cpu.c); the long register-code that
-     * names the same cell through ngp_code_l */
-    static unsigned bank_code(unsigned r) { return r < 4 ? 0xE0u + 4u * r : 0xF0u + 4u * (r - 4u); }
-    bool decode(uint32_t addr, Insn& in) const;
+
+private:
+    const std::vector<uint8_t>& rom_;
+    uint32_t pc_ = 0;
+    bool short_ = false;
+
+    uint32_t byte() {
+        const long off = offset(pc_++);
+        if (off < 0 || size_t(off) >= rom_.size()) { short_ = true; return 0; }
+        return rom_[size_t(off)];
+    }
+    uint32_t bytes(int n) {
+        uint32_t v = 0;
+        for (int i = 0; i < n; i++) v |= byte() << (8 * i);
+        return v;
+    }
+    static uint32_t s8(uint32_t v) { return uint32_t(int32_t(int8_t(v))); }
+    static uint32_t s16(uint32_t v) { return uint32_t(int32_t(int16_t(v))); }
+
+    /* the (mem) operand, as decode_addr reads it */
+    bool address(unsigned f, Mem& m) {
+        if (f < 0xC0) {
+            m.base = int(f & 7);
+            if (f & 8) { m.disp = s8(byte()); m.extra = 2; }
+            return true;
+        }
+        Loc r;
+        switch (f & 7) {
+            case 0: m.disp = byte(); m.extra = 2; return true;
+            case 1: m.disp = bytes(2); m.extra = 2; return true;
+            case 2: m.disp = bytes(3); m.extra = 3; return true;
+            case 3: {
+                const uint32_t data = byte();
+                if (data == 0x03 || data == 0x07) {
+                    if (!code_reg(byte(), 2, r)) return false;
+                    m.base = r.reg;
+                    if (!code_reg(byte(), data == 0x03 ? 0 : 1, m.index)) return false;
+                    m.has_index = true;
+                    m.extra = 8;
+                } else if (data == 0x13) { /* PC relative */
+                    const uint32_t d = s16(bytes(2));
+                    m.disp = pc_ + d;
+                    m.extra = 8;
+                } else {
+                    if (!code_reg(data, 2, r)) return false;
+                    m.base = r.reg;
+                    if ((data & 3) == 1) m.disp = s16(bytes(2));
+                    m.extra = 5;
+                }
+                return true;
+            }
+            case 4: case 5: { /* (r32-dec), (r32-inc) */
+                const uint32_t data = byte();
+                if (!code_reg(data & 0xFC, 2, r)) return false;
+                m.base = r.reg;
+                const int step = (data & 3) == 3 ? 0 : 1 << (data & 3);
+                m.step = (f & 7) == 4 ? -step : step;
+                m.extra = 3;
+                return true;
+            }
+            default: return false;
+        }
+    }
+
+    bool take(Insn& in) {
+        const unsigned f = byte();
+        if (f < 0x80 || f >= 0xF6) return single(in, f);
+        if (f == 0xC6 || f == 0xD6 || f == 0xE6) return false;
+        const bool code = f == 0xC7 || f == 0xD7 || f == 0xE7;
+        if (code || (f >= 0xC8 && f < 0xF0 && (f & 8))) return reg_group(in, f, code);
+        const bool dst = (f >= 0xB0 && f < 0xC0) || f >= 0xF0;
+        if (!address(f, in.mem)) return false;
+        const unsigned s = byte();
+        return dst ? dst_group(in, s) : src_group(in, s, int((f >> 4) & 3));
+    }
+
+    bool single(Insn& in, unsigned f) {
+        const auto stack = [&](Op op, const Loc& r, int cycles) {
+            in.op = op;
+            if (op == Op::push) in.src = r; else in.dst = r;
+            in.width = r.bits / 8;
+            in.cycles = cycles;
+            return true;
+        };
+        const auto load_imm = [&](const Loc& r, int cycles) {
+            in.op = Op::move;
+            in.dst = r;
+            in.has_imm = true;
+            in.imm = bytes(r.bits / 8);
+            in.cycles = cycles;
+            return true;
+        };
+        const auto branch = [&](Op op, uint32_t target, int cycles, int taken) {
+            in.op = op;
+            in.imm = target;
+            in.cycles = cycles;
+            in.taken = taken;
+            return true;
+        };
+        if (f >= 0x20 && f <= 0x27) return load_imm(byte_reg(f & 7), 2);
+        if (f >= 0x28 && f <= 0x2F) return stack(Op::push, sized_reg(f & 7, 1), 3);
+        if (f >= 0x30 && f <= 0x37) return load_imm(sized_reg(f & 7, 1), 3);
+        if (f >= 0x38 && f <= 0x3F) return stack(Op::push, sized_reg(f & 7, 2), 5);
+        if (f >= 0x40 && f <= 0x47) return load_imm(sized_reg(f & 7, 2), 5);
+        if (f >= 0x48 && f <= 0x4F) return stack(Op::pop, sized_reg(f & 7, 1), 4);
+        if (f >= 0x58 && f <= 0x5F) return stack(Op::pop, sized_reg(f & 7, 2), 6);
+        if (f >= 0x60 && f <= 0x7F) {
+            const uint32_t d = f < 0x70 ? s8(byte()) : s16(bytes(2));
+            in.cc = int(f & 15);
+            return branch(Op::jump, pc_ + d, 4, 8);
+        }
+        switch (f) {
+            case 0x00: in.op = Op::nop; in.cycles = 2; return true;
+            case 0x09: case 0x0B:
+                in.op = Op::push;
+                in.has_imm = true;
+                in.width = f == 0x09 ? 1 : 2;
+                in.imm = bytes(in.width);
+                in.cycles = f == 0x09 ? 4 : 5;
+                return true;
+            case 0x0E: in.op = Op::ret; in.cycles = 9; return true;
+            case 0x14: return stack(Op::push, byte_reg(1), 3);
+            case 0x15: return stack(Op::pop, byte_reg(1), 4);
+            case 0x1A: { const uint32_t t = bytes(2); return branch(Op::jump, t, 7, 7); }
+            case 0x1B: { const uint32_t t = bytes(3); return branch(Op::jump, t, 7, 7); }
+            case 0x1C: { const uint32_t t = bytes(2); return branch(Op::call, t, 12, 12); }
+            case 0x1D: { const uint32_t t = bytes(3); return branch(Op::call, t, 12, 12); }
+            case 0x1E: { const uint32_t d = s16(bytes(2)); return branch(Op::call, pc_ + d, 12, 12); }
+            default: return false;
+        }
+    }
+
+    bool reg_group(Insn& in, unsigned f, bool code) {
+        const int size = int((f >> 4) & 3);
+        Loc r = sized_reg(f & 7, size);
+        int extra = 0;
+        if (code) {
+            if (!code_reg(byte(), size, r)) return false;
+            extra = 1;
+        }
+        const unsigned s = byte(), R = s & 7;
+        const Loc acc = sized_reg(R, size);
+        const auto done = [&](Op op, int cycles) {
+            in.op = op;
+            in.cycles = cycles + extra;
+            return true;
+        };
+        const auto alu = [&](int kind, const Loc& d, const Loc& src) {
+            in.kind = kind;
+            in.dst = d;
+            in.src = src;
+            return done(Op::alu, size == 2 ? 7 : 4);
+        };
+        in.dst = r;
+        if (s == 0x03) {
+            in.has_imm = true;
+            in.imm = bytes(r.bits / 8);
+            return done(Op::move, size == 2 ? 6 : 4);
+        }
+        if (s == 0x04) { in.src = r; in.width = r.bits / 8; return done(Op::push, size == 2 ? 7 : 5); }
+        if (s == 0x05) { in.width = r.bits / 8; return done(Op::pop, size == 2 ? 8 : 6); }
+        if (s == 0x12) return done(Op::extz, 4);
+        if (s == 0x13) return done(Op::exts, 5);
+        if (s == 0x1C && size < 2) {
+            const uint32_t d = s8(byte());
+            in.imm = pc_ + d;
+            in.taken = 11 + extra;
+            return done(Op::djnz, 7);
+        }
+        if (s >= 0x30 && s <= 0x33 && size < 2) {
+            in.kind = int(s - 0x30); /* RES SET CHG BIT */
+            in.count = int(byte() & 15);
+            return done(Op::bit, 4);
+        }
+        if (s >= 0x60 && s <= 0x6F) {
+            in.kind = (s & 8) != 0;
+            in.count = R ? int(R) : 8;
+            return done(Op::incdec, size < 2 ? 4 : in.kind ? 5 : 7);
+        }
+        if (s >= 0x80 && s <= 0x87) return alu(ADD, acc, r);
+        if (s >= 0x90 && s <= 0x97) return alu(ADC, acc, r);
+        if (s >= 0xA0 && s <= 0xA7) return alu(SUB, acc, r);
+        if (s >= 0xB0 && s <= 0xB7) return alu(SBC, acc, r);
+        if (s >= 0xC0 && s <= 0xC7) return alu(AND, acc, r);
+        if (s >= 0xD0 && s <= 0xD7) return alu(XOR, acc, r);
+        if (s >= 0xE0 && s <= 0xE7) return alu(OR, acc, r);
+        if (s >= 0xF0 && s <= 0xF7) return alu(CP, acc, r);
+        if (s >= 0x88 && s <= 0x8F) { in.dst = acc; in.src = r; return done(Op::move, 4); }
+        if (s >= 0x98 && s <= 0x9F) { in.src = acc; return done(Op::move, 4); }
+        if (s >= 0xA8 && s <= 0xAF) { in.has_imm = true; in.imm = R; return done(Op::move, 4); }
+        if (s >= 0xB8 && s <= 0xBF) { in.dst = acc; in.src = r; return done(Op::exchange, 5); }
+        if (s >= 0xC8 && s <= 0xCF) {
+            in.has_imm = true;
+            in.imm = bytes(r.bits / 8);
+            return alu(int(R), r, r);
+        }
+        if (s >= 0xD8 && s <= 0xDF && size < 2) {
+            in.has_imm = true;
+            in.imm = R;
+            in.kind = CP;
+            return done(Op::alu, 4);
+        }
+        if (s >= 0xE8 && s <= 0xEF) {
+            in.kind = int(R);
+            in.count = int(byte() & 15);
+            if (!in.count) in.count = 16;
+            return done(Op::shift, 6 + 2 * in.count);
+        }
+        return false;
+    }
+
+    bool src_group(Insn& in, unsigned s, int size) {
+        const unsigned R = s & 7;
+        const Loc acc = sized_reg(R, size);
+        const int extra = in.mem.extra;
+        in.width = size == 0 ? 1 : size == 1 ? 2 : 4;
+        const auto done = [&](Op op, int cycles) {
+            in.op = op;
+            in.cycles = cycles + extra;
+            return true;
+        };
+        if (s == 0x04) return done(Op::push_m, 7);
+        if (s >= 0x20 && s <= 0x27) { in.dst = acc; return done(Op::load, size == 2 ? 6 : 4); }
+        if (s >= 0x38 && s <= 0x3F && size < 2) {
+            in.kind = int(R);
+            in.has_imm = true;
+            in.imm = bytes(in.width);
+            return done(Op::alu_mr, in.kind == CP ? 6 : size == 0 ? 7 : 8);
+        }
+        if (s >= 0x60 && s <= 0x6F && size < 2) {
+            in.kind = (s & 8) != 0;
+            in.count = R ? int(R) : 8;
+            return done(Op::incdec_m, 6);
+        }
+        if (s < 0x80) return false;
+        static const int kinds[8] = { ADD, ADC, SUB, -1, AND, XOR, OR, CP };
+        const int kind = kinds[(s >> 4) - 8];
+        if (kind < 0) return false;
+        in.kind = kind;
+        if (s & 8) { /* (mem) op= R */
+            in.src = acc;
+            return done(Op::alu_mr, size == 2 ? 10 : 6);
+        }
+        in.dst = acc; /* R op= (mem) */
+        return done(Op::alu_rm, size == 2 ? 6 : 4);
+    }
+
+    bool dst_group(Insn& in, unsigned s) {
+        const unsigned R = s & 7;
+        const int extra = in.mem.extra;
+        const auto done = [&](Op op, int cycles) {
+            in.op = op;
+            in.cycles = cycles + extra;
+            return true;
+        };
+        if (s == 0x00 || s == 0x02) {
+            in.has_imm = true;
+            in.width = s ? 2 : 1;
+            in.imm = bytes(in.width);
+            return done(Op::store, s ? 6 : 5);
+        }
+        if (s >= 0x20 && s <= 0x27) { in.dst = sized_reg(R, 1); return done(Op::lea, 4); }
+        if (s >= 0x30 && s <= 0x37) { in.dst = sized_reg(R, 2); return done(Op::lea, 4); }
+        if (s >= 0x40 && s <= 0x67 && (s & 8) == 0) {
+            const int size = int((s >> 4) - 4);
+            in.src = sized_reg(R, size);
+            in.width = in.src.bits / 8;
+            return done(Op::store, size == 2 ? 6 : 4);
+        }
+        in.width = 1;
+        if (s >= 0xB0 && s <= 0xCF) {
+            in.kind = int((s - 0xB0) >> 3); /* RES SET CHG BIT */
+            in.count = int(R);
+            return done(Op::bit_m, 8);
+        }
+        if (s >= 0xD0) {
+            /* the stack pointer stepped by its own addressing mode: rare */
+            if (s >= 0xE0 && in.mem.step && in.mem.base == 7) return false;
+            in.cc = int(s & 15);
+            in.taken = (s < 0xE0 ? 9 : 12) + extra;
+            return done(s < 0xE0 ? Op::jump_m : s < 0xF0 ? Op::call_m : Op::ret_m, 6);
+        }
+        return false;
+    }
 };
 
-/* the seconds the handlers run (the others fault, the interpreter keeps
- * them: the walk stops) */
-bool src_second(uint8_t s) {
-    return (s >= 0x04 && s <= 0x07) || (s >= 0x10 && s <= 0x17) || s == 0x19 ||
-           (s >= 0x20 && s <= 0x37) || (s >= 0x38 && s <= 0x4F) || (s >= 0x50 && s <= 0x6F) ||
-           (s >= 0x78 && s <= 0xFF);
-}
-bool dst_second(uint8_t s) {
-    return s == 0x00 || s == 0x02 || s == 0x04 || s == 0x06 || s == 0x14 || s == 0x16 ||
-           (s >= 0x20 && s <= 0x2C) || (s >= 0x30 && s <= 0x37) || (s >= 0x40 && s <= 0x67) ||
-           s == 0x80 || s == 0x88 || s == 0x90 || s == 0x98 || s == 0xA0 ||
-           (s >= 0xA8 && s <= 0xFF);
-}
-bool reg_second(uint8_t s) {
-    return (s >= 0x03 && s <= 0x10) || s == 0x12 || s == 0x13 || s == 0x14 || s == 0x16 ||
-           s == 0x19 || s == 0x1C || (s >= 0x20 && s <= 0x24) || (s >= 0x28 && s <= 0x2C) ||
-           s == 0x2E || s == 0x2F || (s >= 0x30 && s <= 0x34) || (s >= 0x38 && s <= 0x3A) ||
-           (s >= 0x3C && s <= 0x3E) || (s >= 0x60 && s <= 0xFF);
-}
+/* ---- lazy flags -------------------------------------------------------------- */
 
-/* the operand bytes a handler fetches after the second byte (the walk's
- * length; the generated code leaves pc at the instruction's end and the
- * handler fetches them itself, the bytes being the same) */
-unsigned tail_bytes(Group g, uint8_t s, int size) {
-    if (g == src_g) {
-        if (s == 0x19) return 2;
-        if (s >= 0x38 && s <= 0x3F) return size == 0 ? 1u : 2u;
-        return 0;
-    }
-    if (g == dst_g) {
-        if (s == 0x00 || s == 0x14 || s == 0x16) return 1;
-        if (s == 0x02) return 2;
-        return 0;
-    }
-    /* reg_g */
-    switch (s) {
-        case 0x03: return size == 0 ? 1u : size == 1 ? 2u : 4u;
-        case 0x08: case 0x09: case 0x0A: case 0x0B: return size == 0 ? 1u : 2u;
-        case 0x0C: return 2;
-        case 0x1C: return 1;
-        case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
-        case 0x2E: case 0x2F:
-        case 0x30: case 0x31: case 0x32: case 0x33: case 0x34:
-        case 0xE8: case 0xE9: case 0xEA: case 0xEB: case 0xEC: case 0xED: case 0xEE: case 0xEF:
-            return 1;
-        case 0x38: case 0x39: case 0x3A: case 0x3C: case 0x3D: case 0x3E: return 2;
-        default: return 0;
-    }
-}
-
-bool Emitter::decode(uint32_t addr, Insn& in) const {
-    uint8_t f;
-    if (!byte_at(addr, f)) return false;
-    in = Insn{};
-    in.addr = addr;
-    in.first = f;
-    in.mem_expr = "0";
-    in.fall = true;
-    in.fall_to = 0;
-    uint32_t p = addr + 1; /* the walk's cursor: the second byte's position */
-
-    /* ---- single-byte forms ------------------------------------------------ */
-    if (f < 0x80 || f >= 0xF6) {
-        in.group = single;
-        unsigned len = 1;
-        switch (f) {
-            case 0x06: case 0x09: case 0x17:
-            case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
-            case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66: case 0x67:
-            case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D: case 0x6E: case 0x6F:
-                len = 2; break;
-            case 0x08: case 0x0A: case 0x0F: case 0x1A: case 0x1C: case 0x1E:
-            case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
-            case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
-            case 0x78: case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E: case 0x7F:
-                len = 3; break;
-            case 0x0B: case 0x1B: case 0x1D:
-                len = 4; break;
-            case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
-                len = 5; break;
-            case 0xF7:
-                len = 6; break;
-            default:
-                if (f >= 0x50 && f <= 0x57) return false; /* undefined: the interpreter keeps them */
-                len = 1; break;
-        }
-        /* the operand bytes as constants */
-        uint8_t o[4] = {0, 0, 0, 0};
-        for (unsigned i = 1; i < len; i++)
-            if (!byte_at(addr + i, o[i - 1])) return false;
-        in.next = addr + len;
-        in.fall_to = in.next; /* the early returns below keep it (run checks in.fall) */
-        const auto d8 = [](uint8_t v) { return int8_t(v); };
-        const auto d16 = [](uint8_t lo, uint8_t hi) { return int16_t(uint16_t(lo | (hi << 8))); };
-        switch (f) {
-            case 0x07: case 0x0E: case 0x0F: /* RETI, RET, RETD: the stack names the pc */
-                in.fall = false;
-                return true;
-            case 0x05: case 0x1F: /* HALT (the resume stays), the BIOS hook */
-                return true;
-            case 0x1A: /* JP nn16 */
-                in.fall = false;
-                in.has_target = true;
-                in.target = uint32_t(o[0] | (o[1] << 8));
-                return true;
-            case 0x1B: /* JP nn24 */
-                in.fall = false;
-                in.has_target = true;
-                in.target = uint32_t(o[0] | (o[1] << 8) | (o[2] << 16));
-                return true;
-            case 0x1C: /* CALL nn16 */
-                in.has_target = true;
-                in.target = uint32_t(o[0] | (o[1] << 8));
-                return true;
-            case 0x1D: /* CALL nn24 */
-                in.has_target = true;
-                in.target = uint32_t(o[0] | (o[1] << 8) | (o[2] << 16));
-                return true;
-            case 0x1E: /* CALR d16 */
-                in.has_target = true;
-                in.target = uint32_t(uint32_t(in.next) + uint32_t(d16(o[0], o[1])));
-                return true;
-            case 0xF8: case 0xF9: case 0xFA: case 0xFB:
-            case 0xFC: case 0xFD: case 0xFE: case 0xFF: /* SWI: the vector names the pc */
-                in.fall = false;
-                return true;
-            default:
-                if (f >= 0x60 && f <= 0x6F) { /* JR cc,d8 */
-                    in.has_target = true;
-                    in.target = uint32_t(uint32_t(in.next) + uint32_t(d8(o[0])));
-                    return true;
-                }
-                if (f >= 0x70 && f <= 0x7F) { /* JRL cc,d16 */
-                    in.has_target = true;
-                    in.target = uint32_t(uint32_t(in.next) + uint32_t(d16(o[0], o[1])));
-                    return true;
-                }
-                return true; /* everything else falls, no target */
+/* the last flag writer whose bits are not in f yet; its operands are fa/fb */
+struct Pending {
+    enum Kind { none, add, sub, logic, inc, dec, tested } kind = none;
+    int bits = 8;
+    uint32_t h = 0;
+    static unsigned mask_of(Kind k, int bits) {
+        switch (k) {
+            case add: case sub: return bits == 32 ? 0xC7u : 0xD7u;
+            case logic: return bits == 32 ? 0xD3u : 0xD7u;
+            case inc: case dec: return 0xD6u;
+            case tested: return 0x52u;
+            default: return 0;
         }
     }
-
-    /* ---- two-byte forms ---------------------------------------------------- */
-    if (f >= 0xC6 && f <= 0xE6 && (f & 7) == 6) return false; /* C6/D6/E6: undefined */
-    if (f < 0xB0) {
-        /* src, the (reg)/(reg+d8) modes: the (mem) bytes precede the op byte */
-        in.group = src_g;
-        in.size = (f >> 4) & 3;
-    } else if (f < 0xC0) {
-        in.group = dst_g; /* dst, the same two modes */
-    } else if (f == 0xC7 || f == 0xD7 || f == 0xE7) {
-        in.group = reg_g; /* the register-code operand byte */
-    } else if (f < 0xF0 && (f & 8)) {
-        in.group = reg_g; /* C8-CF/D8-DF/E8-EF: no (mem) bytes */
-    } else if (f < 0xF0) {
-        in.group = src_g; /* C0-C5/D0-D5/E0-E5, the explicit modes */
-    } else {
-        in.group = dst_g; /* F0-F5, the explicit modes */
+    unsigned mask() const { return mask_of(kind, bits); }
+    std::string materialise() const {
+        const std::string b = num(bits);
+        switch (kind) {
+            case add: return "f = ngp_fl_add(f, fa, fb, " + b + "); ";
+            case sub: return "f = ngp_fl_sub(f, fa, fb, " + b + "); ";
+            case logic: return "f = ngp_fl_logic(f, fa, " + b + ", " + hex(h) + "); ";
+            case inc: return "f = ngp_fl_inc(f, fa, fb, " + b + ", 0); ";
+            case dec: return "f = ngp_fl_inc(f, fa, fb, " + b + ", 1); ";
+            case tested: return "f = (f & ~0x52u) | (fa ? 0x10u : 0x50u); ";
+            default: return "";
+        }
     }
-    /* the operand size, as the interpreter's dispatch reads it (the dst group has none) */
-    if (in.group != dst_g) in.size = (f >> 4) & 3;
+};
 
-    /* the (mem) address: mode-dependent bytes before the second */
-    const unsigned mode = f & 7;
-    uint8_t o[4] = {0, 0, 0, 0};
-    if (f < 0xC0) { /* (reg) and (reg+d8) */
-        const unsigned r = f & 7;
-        char rc[8];
-        snprintf(rc, sizeof rc, "0x%02Xu", bank_code(r));
-        if (f & 8) {
-            if (!byte_at(addr + 1, o[0])) return false;
-            in.mem_expr = std::string("(ngp_code_l(") + rc + ") + (uint32_t)(int8_t)" + hex8(o[0]) + ")";
-            in.extra = 2;
-            p = addr + 2;
+/* a register-only instruction that overwrites all of `mask` and reads no flag:
+ * nothing needs those flags materialised on the way into it */
+bool kills(const Insn& in, unsigned mask) {
+    if (in.op != Op::alu || in.kind == ADC || in.kind == SBC) return false;
+    const Pending::Kind k = in.kind == ADD ? Pending::add
+                            : in.kind == SUB || in.kind == CP ? Pending::sub : Pending::logic;
+    return !(mask & ~Pending::mask_of(k, in.dst.bits));
+}
+
+bool ends_flow(const Insn& in) {
+    switch (in.op) {
+        case Op::slow: case Op::ret: return true;
+        case Op::jump: case Op::call: case Op::jump_m: case Op::call_m: case Op::ret_m: return in.cc == 8;
+        default: return false;
+    }
+}
+
+/* ---- one region ------------------------------------------------------------- */
+
+class Region {
+public:
+    Region(const std::vector<Insn>& ins, const std::set<uint32_t>& leaders, int index)
+        : ins_(ins), leaders_(leaders), index_(index) {
+        for (size_t i = 0; i < ins.size(); i++) at_[ins[i].addr] = i;
+    }
+
+    std::string emit() {
+        std::string body;
+        bool falls = false; /* the previous instruction runs into this one */
+        for (size_t i = 0; i < ins_.size(); i++) {
+            const Insn& in = ins_[i];
+            o_.str("");
+            if (falls && ins_[i - 1].next != in.addr) { /* a hole, or overlapping heads */
+                leave(ins_[i - 1].next);
+                falls = false;
+            }
+            if (leaders_.count(in.addr)) {
+                if (falls) {
+                    if (pending_.kind != Pending::none && !kills(in, pending_.mask()))
+                        line(pending_.materialise());
+                    count_block();
+                }
+                pending_ = Pending{};
+                done_ = 0;
+                o_ << "L_" << label(in.addr) << ":;\n";
+            }
+            line("{ /* " + hex(in.addr) + " */");
+            instruction(in);
+            line("}");
+            if (resume_.count(in.addr)) o_ << "R_" << label(in.addr) << ":;\n";
+            falls = !ends_flow(in);
+            body += o_.str();
+        }
+        o_.str("");
+        if (falls) leave(ins_.back().next);
+        body += o_.str();
+
+        const uint32_t from = uint32_t(Decoder::offset(ins_.front().addr)) / 0x2000u;
+        const uint32_t to = uint32_t(Decoder::offset(ins_.back().addr) + 7) / 0x2000u;
+        std::string guard;
+        for (uint32_t w = from / 32; w <= to / 32; w++) {
+            uint32_t mask = 0;
+            for (uint32_t b = from; b <= to; b++)
+                if (b / 32 == w) mask |= 1u << (b & 31);
+            guard += (guard.empty() ? "" : " | ") + std::string("(machine.flash_dirty[") + num(w) + "] & " +
+                     hex(mask) + ")";
+        }
+        const std::string cold = cold_.str();
+        const bool gone = (body + cold).find("goto gone;") != std::string::npos;
+        const bool dispatch = (body + cold).find("goto dispatch;") != std::string::npos;
+        std::ostringstream out;
+        out << "static int region_" << index_ << "(void) {\n"
+            << "    NGP_REGS;\n"
+            << "    uint32_t fa = 0, fb = 0, pc = machine.cpu.pc;\n"
+            << "    int32_t left = ngp_rt.left;\n";
+        for (const std::string& name : idle_) out << "    static int8_t " << name << " = -1;\n";
+        out << "    (void)fa; (void)fb;\n"
+            << "    if (" << guard << ") return 0; /* the flash was rewritten: not this code */\n"
+            << "    NGP_LOAD();\n"
+            << (dispatch ? "dispatch:\n" : "")
+            << "    switch (pc) {\n";
+        for (const Insn& in : ins_)
+            if (leaders_.count(in.addr))
+                out << "    case " << hex(in.addr) << ": goto L_" << label(in.addr) << ";\n";
+        out << "    default: goto out;\n    }\n"
+            << body << cold
+            << "out:\n"
+            << "    NGP_SPILL(pc);\n"
+            << "    ngp_rt.left = left;\n"
+            << (gone ? "gone:\n" : "")
+            << "    return 1;\n"
+            << "}\n";
+        return out.str();
+    }
+
+private:
+    const std::vector<Insn>& ins_;
+    const std::set<uint32_t>& leaders_;
+    int index_;
+    std::map<uint32_t, size_t> at_;
+    std::ostringstream o_, cold_;
+    Pending pending_;
+    int done_ = 0; /* instructions of the block run so far, not yet counted */
+    std::set<std::string> idle_;
+    std::set<uint32_t> resume_;
+    int slow_ = 0;
+
+    static std::string label(uint32_t addr) {
+        char b[16];
+        snprintf(b, sizeof b, "%06X", addr);
+        return b;
+    }
+    void line(const std::string& s) { o_ << "    " << s << "\n"; }
+
+    void count_block() {
+        if (done_) line("ngp_rt.steps += " + num(done_) + ";");
+        done_ = 0;
+    }
+    void flush_flags() {
+        if (pending_.kind != Pending::none) line(pending_.materialise());
+        pending_ = Pending{};
+    }
+    /* a new flag writer: keep the bits it leaves alone */
+    void writer(Pending::Kind kind, int bits, uint32_t h = 0) {
+        if (pending_.mask() & ~Pending::mask_of(kind, bits)) line(pending_.materialise());
+        pending_.kind = kind;
+        pending_.bits = bits;
+        pending_.h = h;
+    }
+
+    /* the instruction's time; `counted`: its step is already in the count */
+    std::string tick(int cycles, const std::string& next, bool counted) const {
+        std::string s = "if (__builtin_expect((left -= " + num(cycles) + ") <= 0, 0)) { " + pending_.materialise() +
+                        "NGP_SPILL(" + next + "); if (ngp_rt_event(left, " + num(cycles) + ", " + next + ")) { ";
+        if (!counted) s += "ngp_rt.steps += " + num(done_ + 1) + "; ";
+        return s + "goto gone; } left = ngp_rt.left; }";
+    }
+    void finish(const Insn& in) {
+        line(tick(in.cycles, hex(in.next), false));
+        done_++;
+    }
+
+    /* control goes to a known address after the tick */
+    void leave(uint32_t target) {
+        const auto it = at_.find(target);
+        if (it != at_.end() && leaders_.count(target)) {
+            if (pending_.kind != Pending::none && !kills(ins_[it->second], pending_.mask()))
+                line(pending_.materialise());
+            count_block();
+            line("goto L_" + label(target) + ";");
         } else {
-            in.mem_expr = std::string("ngp_code_l(") + rc + ")";
-            in.extra = 0;
-            p = addr + 1;
+            line(pending_.materialise());
+            count_block();
+            line("pc = " + hex(target) + "; goto out;");
         }
-    } else if (f == 0xC7 || f == 0xD7 || f == 0xE7) {
-        if (!byte_at(addr + 1, o[0])) return false;
-        in.brc = 1;
-        in.rcode = o[0];
-        in.extra = 1;
-        p = addr + 2;
-    } else if (in.group == reg_g) { /* C8-CF/D8-DF/E8-EF: the second follows */
-        p = addr + 1;
-    } else {
-        switch (mode) {
-            case 0:
-                if (!byte_at(addr + 1, o[0])) return false;
-                in.mem_expr = hex8(o[0]);
-                in.extra = 2;
-                p = addr + 2;
+    }
+    /* a taken branch from `in` to its static target; the block's state is kept
+     * for the path that does not take it */
+    void take_branch(const Insn& in, uint32_t target, int cycles) {
+        line("ngp_rt.steps += " + num(done_ + 1) + ";");
+        line(tick(cycles, hex(target), true));
+        const int saved = done_;
+        done_ = 0;
+        /* a backward jump of a few bytes may close a wait loop (ngp_run_frame) */
+        if (in.addr > target && in.addr - target <= 16) {
+            const std::string name = "idle_" + label(target);
+            idle_.insert(name);
+            line("if (ngp_rt_idle(" + hex(target) + ", &" + name + ")) { " + pending_.materialise() +
+                 "ngp_rt.idle = 1; pc = " + hex(target) + "; goto out; }");
+        }
+        leave(target);
+        done_ = saved;
+    }
+
+    /* the interpreter runs the instruction instead.  `resume`: it writes no
+     * flag, so the code after it may go on where it was */
+    std::string slow_path(const Insn& in, bool resume) {
+        const std::string name = "S_" + label(in.addr) + "_" + num(slow_++);
+        cold_ << name << ":\n    " << pending_.materialise() << "NGP_SPILL(" << hex(in.addr) << ");\n"
+              << "    if (ngp_rt_slow(left)) { ngp_rt.steps += " << done_ + 1 << "; goto gone; }\n"
+              << "    NGP_LOAD();\n    left = ngp_rt.left;\n    pc = machine.cpu.pc;\n";
+        if (resume) {
+            cold_ << "    if (pc == " << hex(in.next) << ") goto R_" << label(in.addr) << ";\n";
+            resume_.insert(in.addr);
+        }
+        cold_ << "    ngp_rt.steps += " << done_ + 1 << ";\n    goto dispatch;\n";
+        return name;
+    }
+
+    /* the (mem) address in `a`, the accesses checked, the register stepped */
+    void address(const Insn& in, bool read, bool write, const std::string& also = "") {
+        line("const uint32_t a = " + in.mem.address() + ";");
+        std::string bad;
+        const auto add = [&](const std::string& s) { bad += (bad.empty() ? "" : " || ") + s; };
+        if (read) add("!ngp_can_read(a, " + num(in.width) + ")");
+        if (write) add("!ngp_can_write(a, " + num(in.width) + ")");
+        if (!also.empty()) add(also);
+        const bool resume = in.op == Op::load || in.op == Op::store || in.op == Op::push_m;
+        if (!bad.empty()) line("if (" + bad + ") goto " + slow_path(in, resume) + ";");
+        if (!in.mem.commit().empty()) line(in.mem.commit());
+    }
+
+    static std::string sign(int bits) { return bits == 8 ? "(int8_t)" : bits == 16 ? "(int16_t)" : "(int32_t)"; }
+
+    /* the C condition of `cc`, from the pending operands where that is direct */
+    std::string condition(int cc) {
+        if (cc == 0) return "0";
+        if (cc == 8) return "1";
+        const int c = cc & 7;
+        std::string s;
+        const std::string t = sign(pending_.bits);
+        const std::string u = pending_.bits == 8 ? "(uint8_t)" : pending_.bits == 16 ? "(uint16_t)" : "(uint32_t)";
+        switch (pending_.kind) {
+            case Pending::sub:
+                if (c == 1) s = t + "fa < " + t + "fb";
+                else if (c == 2) s = t + "fa <= " + t + "fb";
+                else if (c == 3) s = "fa <= fb";
+                else if (c == 5) s = t + "(fa - fb) < 0";
+                else if (c == 6) s = "fa == fb";
+                else if (c == 7) s = "fa < fb";
                 break;
-            case 1:
-                if (!byte_at(addr + 1, o[0]) || !byte_at(addr + 2, o[1])) return false;
-                in.mem_expr = hex32(o[0] | (o[1] << 8));
-                in.extra = 2;
-                p = addr + 3;
+            case Pending::logic:
+                if (c == 3 || c == 6) s = "!fa";
+                else if (c == 5) s = t + "fa < 0";
+                else if (c == 7) s = "0";
                 break;
-            case 2:
-                if (!byte_at(addr + 1, o[0]) || !byte_at(addr + 2, o[1]) || !byte_at(addr + 3, o[2]))
-                    return false;
-                in.mem_expr = hex32(o[0] | (o[1] << 8) | (o[2] << 16));
-                in.extra = 3;
-                p = addr + 4;
+            case Pending::add: case Pending::inc:
+                if (c == 6) s = "!" + u + "(fa + fb)";
                 break;
-            case 3: { /* the indexed modes */
-                if (!byte_at(addr + 1, o[0])) return false;
-                const uint8_t data = o[0];
-                char rc[8], ic[8];
-                if (data == 0x03 || data == 0x07) {
-                    if (!byte_at(addr + 2, o[1]) || !byte_at(addr + 3, o[2])) return false;
-                    snprintf(rc, sizeof rc, "0x%02Xu", o[1] & 0xFCu);
-                    snprintf(ic, sizeof ic, "0x%02Xu", o[2]);
-                    in.mem_expr = data == 0x03
-                        ? std::string("(ngp_code_l(") + rc + ") + (uint32_t)(int8_t)ngp_code_b(" + ic + "))"
-                        : std::string("(ngp_code_l(") + rc + ") + (uint32_t)(int16_t)ngp_code_w(" + ic + "))";
-                    in.extra = 8;
-                    p = addr + 4;
-                } else if (data == 0x13) { /* undocumented: PC relative */
-                    if (!byte_at(addr + 2, o[1]) || !byte_at(addr + 3, o[2])) return false;
-                    in.mem_expr = hex32(uint32_t(addr + 4 + uint32_t(int16_t(uint16_t(o[1] | (o[2] << 8))))));
-                    in.extra = 8;
-                    p = addr + 4;
+            case Pending::dec:
+                if (c == 6) s = "!" + u + "(fa - fb)";
+                break;
+            case Pending::tested:
+                if (c == 6) s = "!fa";
+                break;
+            case Pending::none: break;
+        }
+        if (s.empty()) {
+            flush_flags();
+            static const char* flag[8] = {
+                "0", "(((f >> 7) ^ (f >> 2)) & 1)", "(((f >> 6) | ((f >> 7) ^ (f >> 2))) & 1)",
+                "(f & 0x41)", "(f & 4)", "(f & 0x80)", "(f & 0x40)", "(f & 1)"
+            };
+            s = flag[c];
+        }
+        return cc >= 8 ? "!(" + s + ")" : "(" + s + ")";
+    }
+
+    /* kind on (d, s) at `bits`; `store` receives the result's expression */
+    template <class Store> void alu(int kind, int bits, const std::string& d, const std::string& s, Store store) {
+        const std::string mask = hex(bits == 32 ? 0xFFFFFFFFu : (1u << bits) - 1);
+        const bool add = kind == ADD || kind == ADC;
+        if (kind == AND || kind == XOR || kind == OR) {
+            line("{ const uint32_t d_ = " + d + ", s_ = " + s + ";");
+            writer(Pending::logic, bits, kind == AND ? 0x10u : 0u);
+            line(std::string("fa = d_ ") + (kind == AND ? "&" : kind == XOR ? "^" : "|") + " s_; }");
+            store(std::string("fa"));
+            return;
+        }
+        if (kind == ADC || kind == SBC) {
+            flush_flags(); /* the carry is read; what the new flags keep is in f */
+            line("fa = " + d + "; fb = (" + s + " + (f & 1u)) & " + mask + ";");
+            pending_.kind = add ? Pending::add : Pending::sub;
+            pending_.bits = bits;
+        } else {
+            line("{ const uint32_t d_ = " + d + ", s_ = " + s + ";");
+            writer(add ? Pending::add : Pending::sub, bits);
+            line("fa = d_; fb = s_; }");
+        }
+        if (kind != CP) store("((fa " + std::string(add ? "+" : "-") + " fb) & " + mask + ")");
+    }
+
+    static std::string ld(int width, const std::string& a) { return "ngp_ld" + num(width * 8) + "(" + a + ")"; }
+    static std::string st(int width, const std::string& a, const std::string& v) {
+        return "ngp_st" + num(width * 8) + "(" + a + ", " + v + ");";
+    }
+
+    void instruction(const Insn& in) {
+        const std::string count = num(in.count);
+        switch (in.op) {
+            case Op::slow:
+                flush_flags();
+                line("NGP_SPILL(" + hex(in.addr) + ");");
+                line("ngp_rt.steps += " + num(done_ + 1) + ";");
+                line("if (ngp_rt_slow(left)) goto gone;");
+                line("NGP_LOAD();");
+                line("left = ngp_rt.left;");
+                line("pc = machine.cpu.pc;");
+                line("goto dispatch;");
+                done_ = 0;
+                break;
+            case Op::nop: finish(in); break;
+            case Op::move:
+                line(in.dst.set(in.has_imm ? hex(in.imm & in.dst.mask()) : in.src.get()));
+                finish(in);
+                break;
+            case Op::alu:
+                alu(in.kind, in.dst.bits, in.dst.get(), in.has_imm ? hex(in.imm & in.dst.mask()) : in.src.get(),
+                    [&](const std::string& r) { line(in.dst.set(r)); });
+                finish(in);
+                break;
+            case Op::incdec: {
+                const std::string op = in.kind ? " - " : " + ";
+                if (in.dst.bits == 8) {
+                    line("{ const uint32_t d_ = " + in.dst.get() + ";");
+                    writer(in.kind ? Pending::dec : Pending::inc, 8);
+                    line("fa = d_; fb = " + count + "u; }");
+                    line(in.dst.set("((fa" + op + "fb) & 0xFFu)"));
+                } else { /* words and longs change no flag */
+                    line(in.dst.set("((" + in.dst.get() + op + count + "u) & " + hex(in.dst.mask()) + ")"));
+                }
+                finish(in);
+                break;
+            }
+            case Op::extz:
+                if (in.dst.bits == 16) line(in.dst.set("(" + in.dst.get() + " & 0xFFu)"));
+                else if (in.dst.bits == 32) line(in.dst.set("(" + in.dst.get() + " & 0xFFFFu)"));
+                finish(in);
+                break;
+            case Op::exts:
+                if (in.dst.bits == 16) line(in.dst.set("(uint16_t)(int16_t)(int8_t)" + in.dst.get()));
+                else if (in.dst.bits == 32) line(in.dst.set("(uint32_t)(int32_t)(int16_t)" + in.dst.get()));
+                finish(in);
+                break;
+            case Op::shift:
+                flush_flags();
+                line("const uint32_t v_ = ngp_fl_shift(&f, " + in.dst.get() + ", " + num(in.dst.bits) + ", " +
+                     num(in.kind) + ", " + count + ");");
+                line(in.dst.set("v_"));
+                finish(in);
+                break;
+            case Op::bit: {
+                const uint32_t b = (1u << in.count) & in.dst.mask();
+                if (in.kind == 3) {
+                    line("{ const uint32_t t_ = " + in.dst.get() + " & " + hex(b) + ";");
+                    writer(Pending::tested, 8);
+                    line("fa = t_; }");
                 } else {
-                    snprintf(rc, sizeof rc, "0x%02Xu", data);
-                    if ((data & 3) == 1) { /* the only form with a displacement */
-                        if (!byte_at(addr + 2, o[1]) || !byte_at(addr + 3, o[2])) return false;
-                        in.mem_expr = std::string("(ngp_code_l(") + rc + ") + (uint32_t)(int16_t)" +
-                                      hex32(o[1] | (o[2] << 8)) + ")";
-                        p = addr + 4;
-                    } else {
-                        in.mem_expr = std::string("ngp_code_l(") + rc + ")";
-                        p = addr + 2;
-                    }
-                    in.extra = 5;
+                    const char* op = in.kind == 0 ? " & ~" : in.kind == 1 ? " | " : " ^ ";
+                    line(in.dst.set("((" + in.dst.get() + op + hex(b) + ") & " + hex(in.dst.mask()) + ")"));
+                }
+                finish(in);
+                break;
+            }
+            case Op::exchange:
+                line("const uint32_t t_ = " + in.dst.get() + ";");
+                line(in.dst.set(in.src.get()));
+                line(in.src.set("t_"));
+                finish(in);
+                break;
+            case Op::push:
+                line("const uint32_t v_ = " + (in.has_imm ? hex(in.imm) : in.src.get()) + ", a = r7 - " +
+                     num(in.width) + "u;");
+                line("if (!ngp_can_write(a, " + num(in.width) + ")) goto " + slow_path(in, true) + ";");
+                line("r7 = a;");
+                line(st(in.width, "a", "v_"));
+                finish(in);
+                break;
+            case Op::pop:
+                line("const uint32_t a = r7;");
+                line("if (!ngp_can_read(a, " + num(in.width) + ")) goto " + slow_path(in, true) + ";");
+                line("const uint32_t v_ = " + ld(in.width, "a") + ";");
+                line("r7 = a + " + num(in.width) + "u;");
+                line(in.dst.set("v_"));
+                finish(in);
+                break;
+            case Op::djnz:
+                line("const uint32_t v_ = (" + in.dst.get() + " - 1u) & " + hex(in.dst.mask()) + ";");
+                line(in.dst.set("v_"));
+                line("if (v_) {");
+                take_branch(in, in.imm, in.taken);
+                line("}");
+                finish(in);
+                break;
+            case Op::jump:
+                if (in.cc == 8) {
+                    take_branch(in, in.imm, in.taken);
+                } else {
+                    const std::string c = condition(in.cc);
+                    line("if (" + c + ") {");
+                    take_branch(in, in.imm, in.taken);
+                    line("}");
+                    finish(in);
                 }
                 break;
-            }
-            case 4: { /* (r32-dec) */
-                if (!byte_at(addr + 1, o[0])) return false;
-                const unsigned w = o[0] & 3;
-                char rc[8];
-                snprintf(rc, sizeof rc, "0x%02Xu", o[0] & 0xFCu);
-                if (w < 3)
-                    in.pre = std::string("ngp_code_l_set(") + rc + ", ngp_code_l(" + rc + ") - " +
-                             (w == 0 ? "1u" : w == 1 ? "2u" : "4u") + "); ";
-                in.mem_expr = std::string("ngp_code_l(") + rc + ")";
-                in.extra = 3;
-                p = addr + 2;
+            case Op::call:
+                line("const uint32_t a = r7 - 4u;");
+                line("if (!ngp_can_write(a, 4)) goto " + slow_path(in, false) + ";");
+                line("r7 = a;");
+                line(st(4, "a", hex(in.next)));
+                take_branch(in, in.imm, in.taken);
+                break;
+            case Op::ret:
+                line("const uint32_t a = r7;");
+                line("if (!ngp_can_read(a, 4)) goto " + slow_path(in, false) + ";");
+                line("r7 = a + 4u;");
+                line("pc = ngp_ld32(a);");
+                line("ngp_rt.steps += " + num(done_ + 1) + ";");
+                flush_flags();
+                line(tick(in.cycles, "pc", true));
+                line("goto dispatch;");
+                done_ = 0;
+                break;
+            case Op::load:
+                address(in, true, false);
+                line(in.dst.set(ld(in.width, "a")));
+                finish(in);
+                break;
+            case Op::store:
+                address(in, false, true);
+                line(st(in.width, "a", in.has_imm ? hex(in.imm) : in.src.get()));
+                finish(in);
+                break;
+            case Op::lea:
+                line("const uint32_t a = " + in.mem.address() + ";");
+                if (!in.mem.commit().empty()) line(in.mem.commit());
+                line(in.dst.set(in.dst.bits == 16 ? "(a & 0xFFFFu)" : "a"));
+                finish(in);
+                break;
+            case Op::push_m:
+                address(in, true, false, "!ngp_can_write(r7 - " + num(in.width) + "u, " + num(in.width) + ")");
+                line("const uint32_t v_ = " + ld(in.width, "a") + ";");
+                line("r7 -= " + num(in.width) + "u;");
+                line(st(in.width, "r7", "v_"));
+                finish(in);
+                break;
+            case Op::alu_rm:
+                address(in, true, false);
+                alu(in.kind, in.dst.bits, in.dst.get(), ld(in.width, "a"),
+                    [&](const std::string& r) { line(in.dst.set(r)); });
+                finish(in);
+                break;
+            case Op::alu_mr:
+                address(in, true, in.kind != CP);
+                alu(in.kind, in.width * 8, ld(in.width, "a"), in.has_imm ? hex(in.imm) : in.src.get(),
+                    [&](const std::string& r) { line(st(in.width, "a", r)); });
+                finish(in);
+                break;
+            case Op::incdec_m:
+                address(in, true, true);
+                line("{ const uint32_t d_ = " + ld(in.width, "a") + ";");
+                writer(in.kind ? Pending::dec : Pending::inc, in.width * 8);
+                line("fa = d_; fb = " + count + "u; }");
+                line(st(in.width, "a", std::string("fa ") + (in.kind ? "-" : "+") + " fb"));
+                finish(in);
+                break;
+            case Op::bit_m: {
+                address(in, true, in.kind != 3);
+                const uint32_t b = 1u << in.count;
+                if (in.kind == 3) {
+                    line("{ const uint32_t t_ = ngp_ld8(a) & " + hex(b) + ";");
+                    writer(Pending::tested, 8);
+                    line("fa = t_; }");
+                } else {
+                    const char* op = in.kind == 0 ? " & ~" : in.kind == 1 ? " | " : " ^ ";
+                    line(st(1, "a", "ngp_ld8(a)" + std::string(op) + hex(b)));
+                }
+                finish(in);
                 break;
             }
-            case 5: { /* (r32-inc): the address is the value before the step */
-                if (!byte_at(addr + 1, o[0])) return false;
-                const unsigned w = o[0] & 3;
-                char rc[8];
-                snprintf(rc, sizeof rc, "0x%02Xu", o[0] & 0xFCu);
-                if (w < 3)
-                    in.pre = std::string("const uint32_t m0_ = ngp_code_l(") + rc +
-                             "); ngp_code_l_set(" + rc + ", ngp_code_l(" + rc + ") + " +
-                             (w == 0 ? "1u" : w == 1 ? "2u" : "4u") + "); ";
-                in.mem_expr = w < 3 ? "m0_" : std::string("ngp_code_l(") + rc + ")";
-                in.extra = 3;
-                p = addr + 2;
+            case Op::jump_m: case Op::call_m: case Op::ret_m: {
+                const std::string c = condition(in.cc);
+                flush_flags();
+                line("const int c_ = " + c + ";");
+                const bool call = in.op == Op::call_m, ret = in.op == Op::ret_m;
+                address(in, false, false, call ? "(c_ && !ngp_can_write(r7 - 4u, 4))"
+                                               : ret ? "(c_ && !ngp_can_read(r7, 4))" : "");
+                line("(void)a;");
+                line("ngp_rt.steps += " + num(done_ + 1) + ";");
+                line("if (c_) {");
+                if (call) {
+                    line("r7 -= 4u;");
+                    line(st(4, "r7", hex(in.next)));
+                    line("pc = a;");
+                } else if (ret) {
+                    line("pc = ngp_ld32(r7);");
+                    line("r7 += 4u;");
+                } else {
+                    line("pc = a;");
+                }
+                line(tick(in.taken, "pc", true));
+                line("goto dispatch;");
+                line("}");
+                line(tick(in.cycles, hex(in.next), true));
+                done_ = 0; /* counted above: the next instruction starts a block */
                 break;
             }
-            case 6:
-                return false; /* unreachable (rejected above) */
-            case 7:
-                return false; /* unreachable (C7/D7/E7 handled above) */
         }
     }
+};
 
-    if (!byte_at(p, in.second)) return false;
-    const uint8_t s = in.second;
-    bool legal;
-    if (in.group == src_g) legal = src_second(s);
-    else if (in.group == dst_g) legal = dst_second(s);
-    else legal = reg_second(s);
-    if (!legal) return false;
-    in.next = p + 1 + tail_bytes(in.group, s, in.size);
-    in.tail_pc = p + 1; /* the handler fetches the tail bytes from pc onward */
-    if (in.next <= addr || in.next > addr + 8) return false;
-    { /* the tail bytes must exist (the handler fetches them at pc) */
-        for (uint32_t q = p + 1; q < in.next; q++) {
-            uint8_t t;
-            if (!byte_at(q, t)) return false;
-        }
-    }
-
-    /* the walk's flow */
-    if (in.group == reg_g && s == 0x1C) { /* DJNZ r,d */
-        uint8_t d;
-        if (!byte_at(in.next - 1, d)) return false;
-        in.has_target = true;
-        in.target = uint32_t(uint32_t(in.next) + uint32_t(int8_t(d)));
-    } else if (in.group == dst_g && s >= 0xD0 && s <= 0xDF) { /* JP cc,(mem) */
-        if (in.mem_expr.find('(') == std::string::npos && in.mem_expr != "0") {
-            in.has_target = true;
-            in.target = uint32_t(strtoul(in.mem_expr.c_str(), nullptr, 0));
-        }
-    } else if (in.group == dst_g && s >= 0xE0 && s <= 0xEF) { /* CALL cc,(mem) */
-        if (in.mem_expr.find('(') == std::string::npos && in.mem_expr != "0") {
-            in.has_target = true;
-            in.target = uint32_t(strtoul(in.mem_expr.c_str(), nullptr, 0));
-        }
-    }
-    in.fall_to = in.next;
-    return true;
-}
-
-std::map<uint32_t, Insn> Emitter::run(const EmitOptions& opt, size_t& reached) {
-    std::map<uint32_t, Insn> ins;
-    std::deque<uint32_t> queue;
-    /* the header's entry (LE24 at 0x1C of the image) seeds the walk */
-    if (rom_.size() >= 0x20) {
-        const uint32_t entry = uint32_t(rom_[0x1C]) | (uint32_t(rom_[0x1D]) << 8) |
-                               (uint32_t(rom_[0x1E]) << 16);
-        if (off_of(entry) >= 0) queue.push_back(entry);
-    }
-    reached = 0;
-    const auto walk = [&] {
-        while (!queue.empty()) {
-            const uint32_t at = queue.front();
-            queue.pop_front();
-            if (ins.count(at)) continue;
-            if (opt.max_instructions && ins.size() >= opt.max_instructions) break;
-            Insn in;
-            if (!decode(at, in)) continue;
-            ins[at] = in;
-            reached++;
-            if (in.fall) queue.push_back(in.fall_to);
-            if (in.has_target) queue.push_back(in.target);
-        }
-    };
-    walk();
-    /* a run of executed bytes begins on an instruction and its instructions follow
-     * one another: what the walk cannot prove (jump tables, calls through registers) */
-    for (size_t off = 0; off < opt.executed.size();) {
-        if (!opt.executed[off]) { off++; continue; }
-        const uint32_t at = uint32_t(off < 0x200000u ? 0x200000u + off : 0x800000u + off - 0x200000u);
-        queue.push_back(at);
-        walk();
-        const auto it = ins.find(at);
-        off += it == ins.end() ? 1u : it->second.next - at;
-    }
-    return ins;
+/* is the instruction after this one reached other than by running into it? */
+bool splits(const Insn& in) {
+    return in.op == Op::slow || in.op == Op::jump || in.op == Op::jump_m || in.op == Op::ret ||
+           in.op == Op::ret_m || in.op == Op::call || in.op == Op::call_m || in.op == Op::djnz;
 }
 
 } // namespace
 
 std::string emit_code(const std::vector<uint8_t>& rom, const EmitOptions& options, EmitStats& stats) {
-    Emitter e(rom);
-    size_t reached = 0;
-    const std::map<uint32_t, Insn> ins = e.run(options, reached);
-    stats.reached = reached;
-    stats.compiled = ins.size();
-    stats.regions = ins.size();
-    stats.entries = ins.size();
+    Decoder decoder(rom);
+    std::vector<Insn> all;
+    std::set<uint32_t> leaders;
+    for (size_t off = 0; off < options.heads.size() && off < rom.size(); off++) {
+        if (!options.heads[off]) continue;
+        stats.reached++;
+        if (options.max_instructions && all.size() >= options.max_instructions) continue;
+        const uint32_t at = uint32_t(off < 0x200000u ? 0x200000u + off : 0x800000u + off - 0x200000u);
+        all.push_back(decoder.decode(at));
+        if (options.heads[off] & EmitOptions::entered) leaders.insert(at);
+    }
+
+    /* regions: runs of covered code, cut at holes and at a size gcc likes */
+    std::vector<std::vector<Insn>> regions;
+    int straight = 0;
+    for (const Insn& in : all) {
+        const bool cut = regions.empty() || regions.back().size() >= 96 ||
+                         in.addr - regions.back().back().addr > 64u;
+        if (cut) regions.emplace_back();
+        /* an entry at least every eight instructions: an interrupt returns anywhere */
+        if (cut || splits(regions.back().back()) || regions.back().back().next != in.addr || ++straight >= 8)
+            leaders.insert(in.addr);
+        if (leaders.count(in.addr)) straight = 0;
+        regions.back().push_back(in);
+        if (in.op == Op::jump || in.op == Op::call || in.op == Op::djnz) leaders.insert(in.imm);
+        if (in.op == Op::slow) stats.interpreted++;
+    }
 
     std::ostringstream o;
-    o << "/* Generated by m0recomp --system ngp. Do not edit.\n"
-      << " *\n"
-      << " * One function per translated TLCS-900H instruction: the fetch, the\n"
-      << " * (mem) addressing and the primary dispatch are folded (the bytes are\n"
-      << " * these constants) and the instruction's effects are the interpreter's\n"
-      << " * own handler (ngp_cpu.c's ngp_gen_exec / ngp_gen_exec1), cycle for\n"
-      << " * cycle — the dispatcher (ngp_step under NGP_NATIVE) enters one per\n"
-      << " * call and ticks exactly where the interpreter would.  Code the walk\n"
-      << " * cannot prove (WRAM copies, jump tables, undefined opcodes) stays\n"
-      << " * with the interpreter: the lookup misses and ngp_step runs it. */\n"
-      << "#include \"ngp.h\"\n\n"
-      << "int ngp_gen_hint = -1; /* the next entry the flow names, -1: none */\n\n";
-
-    /* the entry index of each provable successor, for the hint the
-     * dispatcher follows (one hash search per basic block, not per
-     * instruction) */
-    std::map<uint32_t, int> index_of;
-    {
-        int i = 0;
-        for (const auto& [addr, in] : ins) index_of[addr] = i++;
+    o << "/* Generated by m0recomp --system ngp. Do not edit. */\n"
+      << "#include \"ngp_gen_rt.h\"\n\n";
+    std::vector<std::pair<uint32_t, int>> entries;
+    for (size_t r = 0; r < regions.size(); r++) {
+        o << Region(regions[r], leaders, int(r)).emit() << "\n";
+        for (const Insn& in : regions[r])
+            if (leaders.count(in.addr)) entries.emplace_back(in.addr, int(r));
     }
-    const auto hint_of = [&](const Insn& in) {
-        const auto it = in.fall ? index_of.find(in.fall_to) : index_of.find(in.target);
-        if (it == index_of.end()) return -1;
-        return it->second;
-    };
+    stats.compiled = all.size();
+    stats.regions = regions.size();
+    stats.entries = entries.size();
 
-    size_t ri = 0;
-    for (const auto& [addr, in] : ins) {
-        const int hint = hint_of(in);
-        o << "static int32_t r_" << ri++ << "(int32_t budget) { /* " << hex32(addr) << " */\n"
-          << "    (void)budget;\n";
-        if (in.group == single) {
-            o << "    machine.cpu.pc = " << hex32(addr + 1) << ";\n"
-              << "    ngp_gen_hint = " << hint << ";\n"
-              << "    return ngp_gen_exec1(" << hex8(in.first) << ");\n";
-        } else {
-            o << "    machine.cpu.pc = " << hex32(in.tail_pc) << ";\n"
-              << "    ngp_gen_hint = " << hint << ";\n"
-              << "    { " << in.pre << "const uint32_t mem_ = " << in.mem_expr << ";\n"
-              << "      return ngp_gen_exec(" << hex8(in.first) << ", " << hex8(in.second) << ", "
-              << in.size << ", " << hex8(in.rcode) << ", " << unsigned(in.brc) << ", mem_, "
-              << in.extra << ");\n"
-              << "    }\n";
-        }
-        o << "}\n";
-    }
-
-    std::vector<const std::pair<const uint32_t, Insn>*> order;
-    order.reserve(ins.size());
-    for (const auto& it : ins) order.push_back(&it);
-    const size_t count = ins.size();
-    o << "\ntypedef int32_t (*ngp_region_fn)(int32_t budget);\n"
-      << "static const ngp_region_fn region_fn[" << (count ? count : 1) << "] = {";
-    for (size_t i = 0; i < count; i++) o << (i % 8 ? " " : "\n    ") << "r_" << i << ",";
-    if (!count) o << "0";
-    o << "\n};\nstatic const uint32_t entry_pc[" << (count ? count : 1) << "] = {";
-    for (size_t i = 0; i < count; i++) o << (i % 8 ? " " : "\n    ") << hex32(order[i]->first) << ",";
-    if (!count) o << "0";
-    /* open addressing over pc, twice as many slots as entries */
     unsigned bits = 4;
-    while ((size_t(1) << bits) < count * 2) bits++;
+    while ((size_t(1) << bits) < entries.size() * 2) bits++;
     const size_t slots = size_t(1) << bits;
-    const uint32_t empty = 0xFFFFFFFFu;
-    std::vector<uint32_t> slot(slots, empty);
-    auto slot_of = [&](uint32_t pc) {
-        const uint64_t h = uint64_t(pc) * 0x9E3779B97F4A7C15ull;
-        return unsigned((uint32_t(h) ^ uint32_t(h >> 32)) >> (32 - bits));
-    };
-    for (size_t i = 0; i < count; i++) {
-        unsigned h = slot_of(order[i]->first);
-        while (slot[h] != empty) h = (h + 1) & (slots - 1);
-        slot[h] = uint32_t(i);
+    std::vector<std::pair<uint32_t, int>> slot(slots, {0, -1});
+    for (const auto& e : entries) {
+        unsigned h = uint32_t(e.first * 0x9E3779B1u) >> (32 - bits);
+        while (slot[h].second >= 0) h = (h + 1) & (slots - 1);
+        slot[h] = e;
     }
-    o << "\n};\nstatic const uint32_t entry_slot[" << slots << "] = {";
-    for (size_t i = 0; i < slots; i++) o << (i % 8 ? " " : "\n    ") << hex32(slot[i]) << ",";
+    o << "static int (*const region_fn[" << std::max<size_t>(regions.size(), 1) << "])(void) = {";
+    for (size_t r = 0; r < regions.size(); r++) o << (r % 8 ? " " : "\n    ") << "region_" << r << ",";
+    if (regions.empty()) o << "0";
+    o << "\n};\nstatic const struct { uint32_t pc; int32_t region; } entry_slot[" << slots << "] = {";
+    for (size_t i = 0; i < slots; i++)
+        o << (i % 4 ? " " : "\n    ") << "{" << hex(slot[i].first) << ", " << slot[i].second << "},";
     o << "\n};\n\n"
-      << "int ngp_gen_lookup(uint32_t pc, int hint) {\n"
-      << "    if (hint >= 0 && entry_pc[hint] == pc) return hint;\n"
-      << "    unsigned h = ((uint32_t)((uint64_t)pc * 0x9E3779B97F4A7C15ull) ^\n"
-      << "                  (uint32_t)((uint64_t)pc * 0x9E3779B97F4A7C15ull >> 32)) >> " << (32 - bits) << ";\n"
-      << "    for (;;) {\n"
-      << "        const uint32_t i = entry_slot[h];\n"
-      << "        if (i == 0xFFFFFFFFu) return -1;\n"
-      << "        if (entry_pc[i] == pc) return (int)i;\n"
-      << "        h = (h + 1u) & " << (slots - 1) << "u;\n"
-      << "    }\n}\n\n"
-      << "int32_t ngp_gen_enter(int entry) {\n"
-      << "    return region_fn[entry](0);\n}\n";
+      << "void ngp_gen_run(void) {\n"
+      << "    ngp_rt_begin();\n"
+      << "    do {\n"
+      << "        const uint32_t pc = machine.cpu.pc;\n"
+      << "        uint32_t h = (uint32_t)(pc * 0x9E3779B1u) >> " << (32 - bits) << ";\n"
+      << "        while (entry_slot[h].region >= 0 && entry_slot[h].pc != pc) h = (h + 1u) & " << (slots - 1)
+      << "u;\n"
+      << "        if (entry_slot[h].region < 0 || !region_fn[entry_slot[h].region]()) break;\n"
+      << "    } while (!ngp_rt.stop && !ngp_rt.idle);\n"
+      << "    ngp_rt_end();\n"
+      << "}\n";
     return o.str();
 }
 

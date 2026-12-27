@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ngp_fixture import fixture  # noqa: E402
+from ngp_stress import coverage, stress  # noqa: E402
 
 
 def run(*args):
@@ -91,11 +92,24 @@ def main():
     interp_hash = exercise(harness, mono, root, 'interp')
     exercise(harness, colour, root, 'interp_c', expect_colour=True)
 
+    def covered(rom):
+        """a coverage in deepeel's format, from the interpreter's own trace"""
+        out = rom.with_suffix(rom.suffix + '.cov')
+        out.write_text(coverage(run(harness, rom, '--frames', 0, '--trace', 120000)))
+        return out
+
+    def translated(text):
+        return int(re.search(r'instructions:\s+(\d+) translated', text).group(1))
+
+    # without a coverage nothing is translated
+    plain = run(cli, '--system', 'ngp', mono, '--target', 'desktop', '-o', root / 'project-plain')
+    assert translated(plain) == 0 and not (root / 'project-plain' / 'src' / 'ngp_gen.c').exists(), plain
+
     # the generated desktop project: the same run_hash
     project = root / 'project'
-    report = run(cli, '--system', 'ngp', mono, '--target', 'desktop',
+    report = run(cli, '--system', 'ngp', mono, '--target', 'desktop', '--coverage', covered(mono),
                  '--output-prefix', 'synth', '-o', project)
-    assert 'Generated Neo Geo Pocket project' in report, report
+    assert 'Generated Neo Geo Pocket project' in report and translated(report) > 50, report
     host = build_host(project, root / 'build')
     generated_hash = exercise(host, mono, root, 'gen')
     assert generated_hash == interp_hash, (generated_hash, interp_hash)
@@ -103,25 +117,27 @@ def main():
     # the colour cart as a generated project: palettes through the K2GE
     cproject = root / 'project-c'
     run(cli, '--system', 'ngp', colour, '--target', 'desktop',
-        '--output-prefix', 'synthc', '-o', cproject)
+        '--coverage', covered(colour), '--output-prefix', 'synthc', '-o', cproject)
     chost = build_host(cproject, root / 'build-c')
     exercise(chost, colour, root, 'gen_c', expect_colour=True)
 
-    # a coverage file seeds the translator with what ran, past what the static
-    # walk reaches: more code translated, the same run
-    coverage = root / 'rom.cov'
-    coverage.write_text(''.join(f'0 {offset:x} 1 1\n' for offset in range(0x100, 0x600)))
-    seeded = root / 'project-cov'
-    seeded_report = run(cli, '--system', 'ngp', mono, '--target', 'desktop', '--coverage', coverage,
-                        '--output-prefix', 'synthv', '-o', seeded)
-
-    def translated(text):
-        return int(re.search(r'instructions:\s+(\d+) translated', text).group(1))
-
-    assert translated(seeded_report) > translated(report), (report, seeded_report)
-    seeded_host = build_host(seeded, root / 'build-cov')
-    seeded_hash = exercise(seeded_host, mono, root, 'cov')
-    assert seeded_hash == interp_hash, (seeded_hash, interp_hash)
+    # random programs over every specialised instruction, with the H-INT and
+    # sound timers and the sound Z80 interrupting: the translated code and the
+    # interpreter (--interp, the oracle in the same binary) agree at each stop
+    for seed, timers, z80 in ((1, False, False), (2, True, False), (3, False, True), (4, True, True)):
+        name = f'stress{seed}'
+        rom = root / f'{name}.ngp'
+        rom.write_bytes(stress(seed, timers, z80))
+        sproject = root / name
+        sreport = run(cli, '--system', 'ngp', rom, '--target', 'desktop', '--coverage', covered(rom),
+                      '--output-prefix', name, '-o', sproject)
+        assert translated(sreport) > 1000, sreport
+        shost = build_host(sproject, root / f'build-{name}')
+        for frames in (1, 7, 60):
+            native = run(shost, rom, '--frames', frames).strip().splitlines()[-1]
+            oracle = run(shost, rom, '--frames', frames, '--interp').strip().splitlines()[-1]
+            reference = run(harness, rom, '--frames', frames).strip().splitlines()[-1]
+            assert native == oracle == reference, (name, frames, native, oracle, reference)
 
     # the flash saves: the host writes <program>.ngpflash next to itself and
     # the file round-trips (--ram-out then --ram-in, byte for byte)
@@ -137,7 +153,7 @@ def main():
         (host.parent / (host.name + '.ngpflash')).exists(), 'default flash file'
     # the cartridge loaded at run time (the project carries no ROM bytes)
     ext_project = root / 'project-ext'
-    run(cli, '--system', 'ngp', mono, '--target', 'desktop', '--rom-external',
+    run(cli, '--system', 'ngp', mono, '--target', 'desktop', '--rom-external', '--coverage', covered(mono),
         '--output-prefix', 'synthx', '-o', ext_project)
     assert 'M0_ROM_EXTERNAL' in (ext_project / 'host' / 'CMakeLists.txt').read_text()
     assert 'const uint8_t ngp_rom_data[]' not in (ext_project / 'src' / 'ngp_cart.c').read_text(), \
@@ -155,7 +171,7 @@ def main():
         subprocess.run(['pkg-config', '--exists', 'sdl2']).returncode == 0
     if have_sdl2:
         pc_project = root / 'pc-project'
-        run(cli, '--system', 'ngp', mono, '--target', 'pc',
+        run(cli, '--system', 'ngp', mono, '--target', 'pc', '--coverage', covered(mono),
             '--output-prefix', 'synth', '-o', pc_project)
         assert 'pkg_check_modules(SDL2' in (pc_project / 'CMakeLists.txt').read_text()
         run('cmake', '-G', 'Ninja', '-S', pc_project, '-B', root / 'pc-build')

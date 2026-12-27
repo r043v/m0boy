@@ -14,6 +14,7 @@
 #include <string.h>
 
 M0_TL ngp_t machine;
+int ngp_native_off;
 
 /* the reset values the modelled I/O page registers hold (the values the
  * BIOS's power-on code and the power-on state leave; unmodelled registers
@@ -526,6 +527,138 @@ int ngp_load_rom(const uint8_t *data, uint32_t bytes) {
     return 1;
 }
 
+/* ---- translated regions --------------------------------------------------------- */
+
+#if defined(NGP_NATIVE) && !defined(NGP_TRACE)
+M0_TL ngp_rt_t ngp_rt;
+
+/* would ngp_check_pending take something now? */
+static int irq_takeable(void) {
+    static const struct { uint8_t index, reg, nibble; } sources[] = {
+        { NGP_INT_VBLANK, 0x1, 0 }, { NGP_INT_Z80, 0x1, 1 },
+        { NGP_INT_TIMER0, 0x3, 0 }, { NGP_INT_TIMER1, 0x3, 1 },
+        { NGP_INT_TIMER2, 0x4, 0 }, { NGP_INT_TIMER3, 0x4, 1 },
+        { NGP_INT_RX0, 0x7, 0 },    { NGP_INT_TX0, 0x7, 1 },
+    };
+    uint64_t any[3];
+    memcpy(any, machine.int_pending, sizeof any);
+    if (!(any[0] | any[1] | any[2])) return 0;
+    const unsigned mask = (machine.cpu.sr >> 12) & 7;
+    if (mask == 1) return 0;
+    for (unsigned i = 0; i < sizeof sources / sizeof *sources; i++) {
+        const unsigned raw = (machine.int_prio[sources[i].reg] >> (sources[i].nibble * 4)) & 7;
+        if (machine.int_pending[sources[i].index] && raw && raw != 7 && mask <= raw) return 1;
+    }
+    return 0;
+}
+
+/* one timer: its threshold already reached, or the ticks to its next count */
+static void timer_due(unsigned t, uint32_t rate, uint32_t *due) {
+    if (machine.timer_threshold[t] && machine.timer_tick[t] >= machine.timer_threshold[t]) *due = 0;
+    else if (rate) {
+        const uint32_t clock = machine.timer_clock[t];
+        if (clock >= rate) *due = 0;
+        else if (rate - clock < *due) *due = rate - clock;
+    }
+}
+
+/* ticks until ngp_tick does more than count: the next line, the next timer
+ * step; 0: the next instruction must be ticked for real */
+static uint32_t hard_due(void) {
+    if (irq_takeable() || machine.timer_hint >= NGP_LINE_TICKS) return 0;
+    uint32_t due = NGP_LINE_TICKS - machine.timer_hint;
+    const unsigned trun = machine.trun;
+    if (trun & 0x01) {
+        static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T4_RATE, TIMER_T16_RATE };
+        if (!(machine.t01mod & 3) && machine.h_int) return 0;
+        timer_due(0, rate[machine.t01mod & 3], &due);
+    }
+    if (trun & 0x02) {
+        static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T16_RATE, TIMER_T256_RATE };
+        timer_due(1, rate[(machine.t01mod >> 2) & 3], &due);
+    }
+    if (trun & 0x04) {
+        static const uint32_t rate[4] = { 0, TIMER_T1_RATE / 2, TIMER_T4_RATE, TIMER_T16_RATE };
+        timer_due(2, rate[machine.t23mod & 3], &due);
+    }
+    if (trun & 0x08) {
+        static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T16_RATE, TIMER_T256_RATE };
+        timer_due(3, rate[(machine.t23mod >> 2) & 3], &due);
+    }
+    return due;
+}
+
+/* the countdown from the machine's present state */
+static void set_limit(void) {
+    uint32_t lim = ngp_rt.hard;
+    if (machine.z80_enabled) {   /* it runs as soon as it is owed a tick */
+        const int32_t z = 1 - machine.z80_runtime;
+        if (z < 0) lim = 0;
+        else if ((uint32_t)z < lim) lim = (uint32_t)z;
+    }
+    ngp_rt.left = ngp_rt.lim = (int32_t)lim;
+}
+
+/* ticks on which only the counters and the sound Z80 move */
+static void flush(uint32_t ticks) {
+    if (!ticks) return;
+    machine.cyc += ticks;
+    machine.timer_hint += ticks;
+    machine.timer0_tick = machine.timer2_tick = 0;
+    for (unsigned t = 0; t < 4; t++) machine.timer_clock[t] += ticks;
+    machine.psg_runtime += (int32_t)ticks;
+    ngp_z80_run(ticks);
+}
+
+static void rebase(void) {
+    ngp_rt.hard = hard_due();
+    set_limit();
+}
+
+void ngp_rt_begin(void) {
+    ngp_rt.steps = 0;
+    ngp_rt.stop = ngp_rt.idle = 0;
+    rebase();
+}
+
+void ngp_rt_end(void) {
+    flush((uint32_t)(ngp_rt.lim - ngp_rt.left));
+    ngp_rt.lim = ngp_rt.left;
+}
+
+int ngp_rt_event(int32_t left, uint32_t ticks, uint32_t next) {
+    const uint32_t acc = (uint32_t)(ngp_rt.lim - left);
+    const uint32_t sp = machine.cpu.gpr[3];
+    if (acc < ngp_rt.hard) {          /* only the sound Z80 is due */
+        flush(acc);
+        ngp_check_pending();
+        ngp_rt.hard -= acc;
+        set_limit();
+    } else {                          /* this instruction's own tick */
+        flush(acc - ticks);
+        ngp_tick(ticks);
+        rebase();
+    }
+    ngp_rt.stop |= machine.v_int | machine.cpu.halted;
+    return ngp_rt.stop || machine.cpu.pc != next || machine.cpu.gpr[3] != sp;
+}
+
+int ngp_rt_slow(int32_t left) {
+    flush((uint32_t)(ngp_rt.lim - left));
+    ngp_tick((uint32_t)ngp_step());
+    rebase();
+    ngp_rt.stop |= machine.v_int | machine.cpu.halted | machine.flash_status;
+    return ngp_rt.stop;
+}
+
+static int idle_candidate(uint32_t head);
+
+int ngp_rt_idle(uint32_t head, int8_t *cache) {
+    if (*cache < 0) *cache = (int8_t)idle_candidate(head);
+    return *cache;
+}
+#endif
+
 /* ---- idle loops ---------------------------------------------------------------- */
 
 /* While a wait is being skipped, the CPU state the current instruction left:
@@ -584,6 +717,13 @@ static int idle_scan(uint32_t head, idle_t *l) {
     }
     return 0;
 }
+
+#ifdef NGP_NATIVE
+static int idle_candidate(uint32_t head) {
+    idle_t l;
+    return head >= 0x200000 && idle_scan(head, &l);
+}
+#endif
 
 static void idle_read(const idle_t *l, uint32_t *v) {
     for (unsigned i = 0; i < l->watches; i++) {
@@ -677,6 +817,20 @@ unsigned ngp_run_frame(void) {
             machine.executed++;
             continue;
         }
+#if defined(NGP_NATIVE) && !defined(NGP_TRACE)
+        /* the translated regions first: they tick themselves */
+        if (!ngp_native_off && !machine.flash_status) {
+            ngp_gen_run();
+            if (ngp_rt.steps) {
+                machine.executed += ngp_rt.steps;
+                steps += ngp_rt.steps;
+                if (ngp_rt.idle && !machine.v_int && !machine.cpu.halted)
+                    idle_loop(machine.cpu.pc, &steps);
+                if (steps > 4000000u) { machine.cpu.fault = 2; break; }
+                continue;
+            }
+        }
+#endif
         const uint32_t from = machine.cpu.pc;
         ngp_tick((uint32_t)ngp_step());
         machine.executed++;

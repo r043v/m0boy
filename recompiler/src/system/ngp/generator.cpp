@@ -107,7 +107,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
          * the sound Z80 (the core shares the SG-1000 runtime's chip) and the
          * BIOS.  The hash header rides next to ngp.h so both mains see it. */
         for (const char* name : { "ngp.c", "ngp.h", "ngp_trace.h", "ngp_cpu.c", "ngp_gfx.c",
-                                  "ngp_psg.c", "ngp_z80.c", "ngp_bios.c" })
+                                  "ngp_psg.c", "ngp_z80.c", "ngp_bios.c", "ngp_gen_rt.h" })
             copy_template(tpl / "runtime" / name, src / name);
         copy_template(tpl / "host" / "ngp_hash.h", src / "ngp_hash.h");
         copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80.c", src / "z80.c");
@@ -129,19 +129,22 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
          * entry and folds what it proves (see emitter.cpp); the dispatcher
          * (ngp_step under NGP_NATIVE) falls back to the interpreter for
          * everything else, so the hash holds whatever the walk missed */
-        const bool native = !o.interpret;
+        /* only what the deepeel coverage holds is translated; without one
+         * the project runs the interpreter */
+        const bool native = !o.interpret && !o.coverage.empty();
         std::string native_define;
         if (native) {
             m0boy::ngp::EmitOptions emit;
-            /* a translated instruction is a small C function: ~40 bytes a
-             * piece at -O2 keeps the budget a flash-size estimate */
-            emit.max_instructions = o.code_budget_bytes ? o.code_budget_bytes / 40 : 0;
-            emit.executed.resize(rom_bytes);
+            /* a translated instruction is ~60 bytes of host code */
+            emit.max_instructions = o.code_budget_bytes ? o.code_budget_bytes / 60 : 0;
+            emit.heads.resize(rom_bytes);
             for (const auto& path : o.coverage) {
                 std::ifstream in(path);
                 if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
-                m0boy::deepeel::each_cov_line(in, [&](const m0boy::deepeel::CovLine& l) {
-                    if (l.code() && l.at() < rom_bytes) emit.executed[l.at()] = true;
+                m0boy::deepeel::each_cov_head(in, [&](const m0boy::deepeel::CovLine& l) {
+                    if (l.at() < rom_bytes)
+                        emit.heads[l.at()] |= EmitOptions::head |
+                            ((l.flags & m0boy::deepeel::kEntered) ? EmitOptions::entered : 0);
                 });
             }
             EmitStats es;

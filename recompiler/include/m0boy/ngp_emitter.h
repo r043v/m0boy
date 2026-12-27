@@ -1,4 +1,4 @@
-/* TLCS-900H -> C for the NGP runtime (targets/ngp/runtime, ngp_gen.c). */
+/* TLCS-900H -> C regions for the NGP runtime (targets/ngp/runtime, ngp_gen.c). */
 #pragma once
 
 #include <cstddef>
@@ -9,20 +9,20 @@
 namespace m0boy::ngp {
 
 struct EmitOptions {
-    size_t max_instructions = 0; /* 0: every instruction the walk reaches */
-    std::vector<bool> executed;  /* by cartridge offset: the bytes a run executed */
+    enum : uint8_t { head = 1, entered = 2 };
+    size_t max_instructions = 0; /* 0: every covered instruction */
+    std::vector<uint8_t> heads;  /* by cartridge offset: what the coverage holds */
 };
 
 struct EmitStats {
-    size_t compiled = 0;  /* instructions translated (one entry each) */
-    size_t regions = 0;   /* == compiled: one function per instruction */
-    size_t entries = 0;   /* == compiled: every translated pc is an entry */
-    size_t reached = 0;   /* instructions the walk decoded */
+    size_t compiled = 0;    /* covered instructions in the regions */
+    size_t interpreted = 0; /* of which left to the interpreter */
+    size_t regions = 0;     /* C functions */
+    size_t entries = 0;     /* addresses the dispatcher enters at */
+    size_t reached = 0;     /* instruction heads in the coverage */
 };
 
-/* the generated ngp_gen.c: one function per instruction (the fetch, the
- * addressing and the primary dispatch folded), the dispatcher tables and
- * the hash lookup */
+/* the generated ngp_gen.c: the regions, the entry table and ngp_gen_run */
 std::string emit_code(const std::vector<uint8_t>& rom, const EmitOptions& options, EmitStats& stats);
 
 } // namespace m0boy::ngp

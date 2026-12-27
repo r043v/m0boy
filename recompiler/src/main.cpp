@@ -1450,9 +1450,10 @@ static int m0recomp_run(int argc, char* argv[]) {
         }
         std::cout << "Generated Neo Geo Pocket project for " << target << ": " << options.output << "\n"
                   << "  mode:               " << (options.interpret ? "interpreter (--interp)"
-                        : stats.entries ? "TLCS-900H translated code + interpreter for the rest"
-                                        : "interpreter (nothing translated)") << "\n"
-                  << "  instructions:       " << stats.entries << " translated\n";
+                        : stats.entries ? "TLCS-900H regions from the coverage + interpreter for the rest"
+                                        : "interpreter (no coverage to translate)") << "\n"
+                  << "  instructions:       " << stats.compiled << " translated\n"
+                  << "  regions:            " << stats.regions << " (" << stats.entries << " entries)\n";
         return 0;
     }
     if (source.id == m0boy::SystemId::wonderswan) {

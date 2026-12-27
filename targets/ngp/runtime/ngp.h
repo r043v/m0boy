@@ -156,21 +156,27 @@ unsigned ngp_run_frame(void);
 /* the interpreter's one instruction; returns its cycles (the native code
  * calls ngp_tick with the same value after each region) */
 int32_t ngp_step(void);
-/* the recompiled code's one instruction (ngp_gen.c, under NGP_NATIVE):
- * the decode state handed in precomputed, the interpreter's own handlers
- * run; ngp_gen_exec takes a two-byte group form (the (mem) address and its
- * extra cycles folded), ngp_gen_exec1 a single-byte form.  The dispatcher
- * lives in ngp_step: ngp_gen_lookup names the translated entry at pc (the
- * hint checked first), ngp_gen_enter runs it. */
-int32_t ngp_gen_exec(uint8_t f, uint8_t s, int size, uint8_t rcode, uint8_t brc,
-                     uint32_t mem, int extra);
-int32_t ngp_gen_exec1(uint8_t f);
-int ngp_gen_lookup(uint32_t pc, int hint);
-int32_t ngp_gen_enter(int entry);
-/* the entry the executed instruction names as its successor (ngp_gen.c
- * seeds it before each handler run; -1: none) — the dispatcher's hint, so
- * sequential flow costs no hash search */
-extern int ngp_gen_hint;
+/* The translated regions (ngp_gen.c, under NGP_NATIVE).  ngp_gen_run plays
+ * regions from the current pc, ticking as the interpreter would, until a
+ * frame boundary, a wait loop or code it does not hold. */
+typedef struct {
+    int32_t left, lim;          /* ticks before the next event, and at the last flush */
+    uint32_t hard;              /* ticks to the next line or timer step */
+    uint32_t steps;             /* instructions run by this call */
+    uint8_t stop, idle;         /* leave ngp_gen_run; a wait loop is at pc */
+} ngp_rt_t;
+extern M0_TL ngp_rt_t ngp_rt;
+extern int ngp_native_off;      /* the faithful interpreter, as the oracle */
+void ngp_gen_run(void);
+void ngp_rt_begin(void);
+void ngp_rt_end(void);
+/* `left` reached zero on an instruction of `ticks`; 1: the region's registers
+ * are no longer the machine's (an interrupt), or the frame ended */
+int ngp_rt_event(int32_t left, uint32_t ticks, uint32_t next);
+/* the interpreter runs the instruction at pc; 1: leave ngp_gen_run */
+int ngp_rt_slow(int32_t left);
+/* is the loop at `head` one ngp_run_frame skips? */
+int ngp_rt_idle(uint32_t head, int8_t *cache);
 /* advance timers, video, the sound Z80 and interrupts by n CPU ticks */
 void ngp_tick(uint32_t ticks);
 /* the K2GE's line work: draws the line, raises H-INT/V-INT; returns 1 when
