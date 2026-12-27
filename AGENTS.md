@@ -63,6 +63,11 @@ ctest --test-dir build --output-on-failure
   measurements.
 - Bump `targets/meta/VERSION` or `targets/consoles/<console>/VERSION` when a
   change alters what that console's firmwares do.
+- Track every divergence (screen, state, sound, timing) with `deepeel desync`
+  against a reference. When manual reverse engineering was needed (side script,
+  reading dumps, comparing by eye), follow it with a change to desync so that it
+  reports that unhandled case by itself, generically (no per-ROM case), tried on
+  the case's capture and committed.
 
 ## GP32 — ARMv4T
 
