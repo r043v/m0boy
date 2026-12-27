@@ -18,7 +18,7 @@ Pokitto, avant et après).
   une ROM de 16 Kio est en 4000-7FFF, ou en 8000-BFFF si INIT s'y trouve, au-delà
   en 4000-BFFF. Au-delà de 32 Kio, un mapper (la ROM vue en unités de 8 Kio à
   travers quatre fenêtres 4000/6000/8000/A000) : **ASCII8**, **ASCII16**,
-  **Konami** et **Konami SCC** (sans le SCC). Le mapper est deviné par les
+  **Konami** et **Konami SCC**. Le mapper est deviné par les
   écritures `LD (nn),A` aux registres de banque (ASCII16 en cas d'égalité) ;
   `--msx-mapper plain|ascii8|ascii16|konami|konami-scc` (et `msx_host --mapper`)
   le force. Ces ROM sont recompilées comme la Game Gear (un emplacement est une
@@ -39,21 +39,30 @@ Pokitto, avant et après).
 - **Vidéo** : TMS9918A (ports 98/99), les rendus du runtime SG-1000 : Graphics I
   et II, texte, multicolore, sprites. Interruption de 60 Hz.
 - **Son** : AY-3-8910 (ports A0-A2), trois voix, bruit et enveloppe
-  (`msx_ay.c`). Pas de SCC, ni MSX-MUSIC.
+  (`msx_ay.c`), et SCC K051649 du mapper Konami SCC (cinq voix sur quatre
+  formes d'onde, registres 9800-98FF miroir 9890-989F, formes d'onde relues,
+  registre de déformation E0-FF : diviseurs 4/8 bits, relance de phase, protection
+  et rotation non reproduite). Pas de MSX-MUSIC.
 - **Entrées** : la croix et les deux boutons de la console valent le joystick 1
-  (registre 14 du PSG, `GTSTCK`, `GTTRIG`) et les touches du clavier lues par le
-  PPI/`SNSMAT` (curseurs et espace ; le bouton de pause vaut RETURN).
+  (registre 14 du PSG, `GTSTCK`, `GTTRIG`) ; la matrice clavier 11 x 8
+  (`msx_key`, `SNSMAT`, PPI A9/AA) alimente NEWKEY/OLDKEY et KEYBUF, avec la
+  table internationale (majuscules, ponctuation, CTRL, CAPS, curseurs, touches
+  spéciales) ; le bouton de pause vaut RETURN. L'hôte n'a pas encore de clavier
+  complet câblé sur `msx_key`.
 - **BIOS simulé** (`msx.c`) : le saut table de 0000 à 0165 renvoie vers des
   routines C par un `OUT (n),A ; RET` ; le gestionnaire d'interruption (0038)
   est du vrai Z80, il appelle les crochets H.KEYI et H.TIMI en RAM, range le
-  statut du VDP en STATFL et compte JIFFY. Routines : RDSLT, WRSLT, CALSLT (le
-  slot n'est pas commuté), ENASLT, CALLF, RSLREG, WSLREG, DCOMPR, DISSCR,
-  ENASCR, WRTVDP, RDVRM, WRTVRM, SETRD, SETWRT, FILVRM, LDIRMV, LDIRVM, RDVDP,
-  CHGMOD, CHGCLR, CLRSPR, INITXT, INIT32, INIGRP, INIMLT, SETTXT, SETT32,
-  SETGRP, SETMLT, CLS, GICINI, WRTPSG, RDPSG, GTSTCK, GTTRIG, GTPAD, GTPDL,
-  SNSMAT, CHSNS, CHGET. Les autres points d'entrée sont un `RET`. Les variables
-  système usuelles (RGnSAV, STATFL, FORCLR, BAKCLR, BDRCLR, SCRMOD, NAMBAS...,
-  JIFFY, RAMADn, crochets) sont initialisées comme après le démarrage du BIOS.
+  statut du VDP en STATFL et compte JIFFY. Routines : RDSLT, WRSLT, CALSLT (la
+  page de la cible prend le slot demandé jusqu'au retour par le stub 01C0h),
+  ENASLT, CALLF, RSLREG, WSLREG, DCOMPR, DISSCR, ENASCR, WRTVDP, RDVRM, WRTVRM,
+  SETRD, SETWRT, FILVRM, LDIRMV, LDIRVM, RDVDP, CHGMOD, CHGCLR, CLRSPR, INITXT,
+  INIT32, INIGRP, INIMLT, SETTXT, SETT32, SETGRP, SETMLT, CLS, GICINI, WRTPSG,
+  RDPSG, GTSTCK, GTTRIG, GTPAD, GTPDL, SNSMAT, CHSNS, CHGET (attend le tampon,
+  HALT jusqu'à l'interruption), CHPUT, POSIT, GRPPRT (écran 2), KILBUF. Les
+  autres points d'entrée sont un `RET`. Les variables système usuelles (RGnSAV,
+  STATFL, FORCLR, BAKCLR, BDRCLR, SCRMOD, NAMBAS..., JIFFY, RAMADn, crochets,
+  KEYBUF/GETPNT/PUTPNT, GRPACX/GRPACY, ATRBYT) sont initialisées comme après le
+  démarrage du BIOS.
 
 ## Interruption, vitesse et Gradius 2 (2026-10-23)
 
@@ -98,9 +107,10 @@ embarqué : il demande 64 Kio de RAM pour sa détection de mémoire.
 
 ## Ce qui manque
 
-Les modes graphiques n'ont pas de routine de texte (`GRPPRT`), et tout ce qui
-touche à la cassette, à l'imprimante, aux disques, au BASIC et au clavier
-complet (hors les touches ci-dessus) est absent. **MSX2 et plus** (VDP V9938 et
+`GRPPRT` n'est simulé qu'en écran 2 (pas en multicolore), la rotation des formes
+d'onde du SCC n'est pas reproduite, et tout ce qui
+touche à la cassette, à l'imprimante, aux disques, au BASIC, aux touches mortes
+et au pavé numérique est absent. **MSX2 et plus** (VDP V9938 et
 ses 128 Kio de VRAM, modes 4 à 8, RAM paginée, horloge) ne sont pas pris en
 charge : la VRAM de 128 Kio ne tient pas dans la SRAM de la META (32 Kio).
 `Aleste (1988)(Compile)` en est un : il écrit les registres R#14 et R#15 du
