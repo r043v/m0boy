@@ -46,6 +46,7 @@ static const uint16_t nes_colors[64] = {
 /* the panel tables' palette entries a palette RAM write makes stale, and
  * the count of nametable writes (the decoded tile row's key) */
 static M0_TL uint32_t pal_dirty = 0xFFFFFFFFu, nt_writes;
+uint8_t nes_skip_render;
 #ifdef NES_VIDEO_CAPTURE
 uint8_t nes_video_nt_dirty[2048 >> 8];
 uint8_t nes_chr_dirty[8192 >> 8];
@@ -813,6 +814,7 @@ int nes_ppu_line(nes_ppu_t *ppu, unsigned line) {
         return 0;
     }
     if (line >= 240) return 0;
+    if (nes_skip_render) return 0;
     if (line == 0) panel_row = panel_open = 0;
     const unsigned on = ppu->mask & (MASK_BG | MASK_SPR);
 #ifdef NES_VIDEO_CAPTURE

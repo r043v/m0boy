@@ -438,10 +438,11 @@ std::string translate(Platform& platform, std::vector<ProfileEntry> profile,
     std::sort(planned.begin(), planned.end(), [](const Key& a, const Key& b) {
         return a.ctx != b.ctx ? a.ctx < b.ctx : a.pc < b.pc;
     });
+    const std::set<Key> starts = platform.region_starts(ins);
     const size_t cap = 256;
     for (const Key& key : planned) {
         Ins& in = ins.at(key);
-        const bool joins = !regions.empty() && regions.back().size() < cap &&
+        const bool joins = !regions.empty() && regions.back().size() < cap && !starts.count(key) &&
                            platform.can_join(ins.at(regions.back().back()), key);
         if (!joins) {
             regions.emplace_back();
@@ -510,7 +511,7 @@ std::string translate(Platform& platform, std::vector<ProfileEntry> profile,
             const Ins& in = ins.at(keys[i]);
             if (in.label) {
                 o << platform.label(in) << ":";
-                if (!opt.precise) o << " if (budget <= 0) { pc_ = " << hex(in.addr) << "; goto out; }";
+                if (!opt.precise && opt.timed) o << " if (budget <= 0) { pc_ = " << hex(in.addr) << "; goto out; }";
                 o << "\n";
                 state = false;
             }

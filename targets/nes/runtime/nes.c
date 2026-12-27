@@ -8,6 +8,9 @@
 
 M0_TL nes_t machine; /* the CPU's bus lands here (one machine per firmware, as
                 * the Z80 runtime's own machine) */
+#if defined(NES_NATIVE)
+extern int nes_native;
+#endif
 
 /* Read by gm0 --record-input, which finds it by its tag in the firmware:
  * the frame counter and the buttons byte the host wrote (as in the SG-1000
@@ -217,6 +220,9 @@ void nes_frame(void) {
     nes->frames++;
     /* the strobe takes the pads' state once, at the frame's start */
     if (nes->strobe) { nes->shift[0] = nes->input; nes->shift[1] = nes->input2; }
+#if NES_PORT && defined(NES_NATIVE)
+    if (nes_native) { nes_port_frame(); return; }
+#endif
     nes->line = 0;
     nes->line_left = 0;
     nes_frame_rest();

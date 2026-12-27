@@ -103,6 +103,63 @@ static inline __attribute__((always_inline)) void nes_gen_wr(uint16_t at, uint8_
 #define NES_ROR(m_) (__extension__({ const uint8_t m__ = (m_); \
     const uint8_t r__ = (uint8_t)((m__ >> 1) | (c << 7)); c = (uint8_t)(m__ & 1u); NES_ZN(r__); r__; }))
 
+#if NES_PORT
+/* True-port helpers (generated projects with NES_PORT, m0recomp --nes-port):
+ * constant hardware registers and DMA go straight to the native PPU/APU/pad
+ * helpers; a recognised wait exits to the frame-event driver in 6502.c. */
+void nes_gen_port_wait_request(void);
+extern M0_TL int nes_port_wait_pending;
+
+static inline __attribute__((always_inline)) uint8_t nes_gen_port_ppu_rd(uint8_t reg) {
+    return nes_ppu_read(&machine.ppu, reg);
+}
+static inline __attribute__((always_inline)) void nes_gen_port_ppu_wr(uint8_t reg, uint8_t v) {
+    nes_ppu_write(&machine.ppu, reg, v);
+}
+static inline __attribute__((always_inline)) void nes_gen_port_oam_dma(uint8_t page) {
+    nes_t *n = &machine;
+    for (unsigned i = 0; i < 256; i++)
+        n->oam[(unsigned)((n->ppu.oam_addr + i) & 0xFF)] = nes_bus_read((uint16_t)((page << 8) | i));
+    n->ppu.oam_dirty = 1;
+}
+static inline __attribute__((always_inline)) uint8_t nes_gen_port_io_rd(uint16_t at) {
+    nes_t *n = &machine;
+    if (at == 0x4015u) return nes_apu_read(&n->apu);
+    if (at == 0x4016u || at == 0x4017u) {
+        const unsigned pad = at & 1u;
+        if (n->strobe) return (uint8_t)((pad ? n->input2 : n->input) & 1u);
+        const unsigned nib = pad * 4u;
+        if (((n->pad_reads >> nib) & 0xF) >= 8) return 1;
+        n->pad_reads += (uint8_t)(1u << nib);
+        const uint8_t bit = (uint8_t)(n->shift[pad] & 1u);
+        n->shift[pad] >>= 1;
+        return bit;
+    }
+    return 0;
+}
+static inline __attribute__((always_inline)) void nes_gen_port_io_wr(uint16_t at, uint8_t v) {
+    nes_t *n = &machine;
+    if (at == 0x4014u) { nes_gen_port_oam_dma(v); return; }
+    if (at == 0x4016u) {
+        if ((v & 1u) && !n->strobe) {
+            n->shift[0] = n->input;
+            n->shift[1] = n->input2;
+            n->pad_reads = 0;
+        }
+        n->strobe = (uint8_t)(v & 1u);
+        return;
+    }
+    if (at < 0x4018u) nes_apu_write(&n->apu, (unsigned)(at - 0x4000u), v);
+}
+static inline __attribute__((always_inline)) void nes_gen_port_bank_write(uint8_t v) {
+    nes6502_t *c = &machine.cpu;
+    if (!c->banked) return;
+    const unsigned banks = (unsigned)(machine.prg_size / 16384u);
+    c->bank = (uint8_t)(v & (banks - 1u));
+    c->bank_base = (uint32_t)c->bank * 16384u;
+}
+#endif
+
 #ifdef __cplusplus
 }
 #endif

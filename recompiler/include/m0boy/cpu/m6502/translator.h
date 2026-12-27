@@ -20,6 +20,7 @@
 #include <map>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -115,6 +116,7 @@ struct Options {
     size_t max_instructions = 0;
     unsigned check_cycles = 48;
     size_t regions_per_file = 0;
+    bool timed = true; /* false: the translated code carries no cycle budget check */
 };
 
 struct EmitStats {
@@ -158,6 +160,8 @@ public:
     /* ---- planning ----------------------------------------------------- */
     virtual bool can_join(const Ins& back, const Key& key) const;
     virtual bool marks_after(const Ins& /*in*/) const { return false; }
+    /* instructions that must each start a region (a C function of their own) */
+    virtual std::set<Key> region_starts(const std::map<Key, Ins>& /*ins*/) const { return {}; }
     virtual bool return_site_allowed(const Ins& /*call*/, const Ins& /*back*/) const { return true; }
     virtual unsigned cycle_weight(const Ins& in) const { return in.info.cycles + 2; }
     virtual void prepare(const View& /*view*/) {}

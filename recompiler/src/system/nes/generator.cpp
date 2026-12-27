@@ -184,6 +184,8 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
                << "#define NES_PANEL_SWAP " << (o.target == TargetId::meta ? 1 : 0) << "\n";
         if (o.frame_hz)
             config << "#ifndef NES_FRAME_HZ\n#define NES_FRAME_HZ " << o.frame_hz << "\n#endif\n";
+        if (o.port)
+            config << "#ifndef NES_PORT\n#define NES_PORT 1\n#endif\n";
         if (o.target != TargetId::desktop) {
             const std::string sd = state_base(o.name);
             config << "#define NES_STATE_NAME \"" << sd << ".ST8\"\n"
@@ -226,6 +228,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             EmitOptions emit;
             emit.prg_size = prg_size;
             emit.precise = o.precise;
+            emit.port = o.port;
             const unsigned bpi = o.bytes_per_instruction ? o.bytes_per_instruction : 24u;
             /* the META's 256 KiB less the bootloader's 16, the Pokitto's
              * 228 below its loader: the runtime and the drivers (66, the
@@ -247,6 +250,14 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             stats.covered = es.covered;
             stats.regions = es.regions;
             stats.entries = es.entries;
+            stats.waits = es.waits;
+            if (o.port) {
+                std::ostringstream w;
+                w << "# NES port waits: " << es.waits << " recognised\n";
+                for (const auto& row : es.wait_rows) w << row << "\n";
+                write(o.output / "nes_waits.txt", w.str());
+                write(o.output / "port_waits.txt", w.str());
+            }
         }
 
         /* the harness sits next to src/ in a generated project, not next to

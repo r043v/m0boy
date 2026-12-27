@@ -214,6 +214,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--skip") && i + 1 < argc) skip = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--rows") && i + 1 < argc) rows = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--interp")) interp = 1;
+        else if (!strcmp(argv[i], "--no-render")) nes_skip_render = 1;
         // axis 9: this host no longer discovers code on its own — deepeel
         // explores and the recompiler consumes its maps
         else if (!strcmp(argv[i], "--explore") && i + 1 < argc) {

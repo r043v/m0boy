@@ -424,7 +424,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool nes_interp = false;
     bool ws_port = false;
     bool gb_port = false, nes_port = false, sg_port = false;
-    (void)nes_port; (void)sg_port;
+    (void)sg_port;
     unsigned nes_frame_hz = 0;
     bool scout_build = false;
     bool megadrive_rom_external = false;
@@ -1289,6 +1289,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.coverage = coverage_paths;
         options.precise = meta_precise;
         options.interpret = nes_interp;
+        options.port = nes_port;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
         options.frame_hz = nes_frame_hz;
@@ -1303,7 +1304,9 @@ static int m0recomp_run(int argc, char* argv[]) {
         else
             std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played)\n"
                       << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
-                      << (meta_precise ? "  mode:               precise (budget checked after every instruction)\n" : "");
+                      << (meta_precise ? "  mode:               precise (budget checked after every instruction)\n" : "")
+                      << (options.port ? "  mode:               true port (direct calls, constant registers, waits to events)\n" : "")
+                      << (options.port ? "  waits skipped:      " + std::to_string(stats.waits) + "\n" : "");
         return 0;
     }
     if (source.id == m0boy::SystemId::vectrex) {

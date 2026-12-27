@@ -22,6 +22,10 @@ extern "C" {
 
 #include <stdint.h>
 
+/* Host measurement: skip line rendering (guest-visible PPU event timing
+ * stays).  Never set by the emulated machine itself. */
+extern uint8_t nes_skip_render;
+
 typedef struct {
     /* state the program reaches (the registers and the loopy pair) */
     uint8_t ctrl, mask, status, oam_addr;

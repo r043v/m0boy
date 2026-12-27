@@ -576,3 +576,83 @@ void nes6502_run(nes6502_t *cpu, uint32_t until) {
     cpu->cycles = until - (uint32_t)budget;
 }
 #endif
+
+#if NES_PORT
+M0_TL int nes_port_wait_pending;
+void nes_gen_port_wait_request(void) { nes_port_wait_pending = 1; }
+#endif
+
+#if NES_PORT && defined(NES_NATIVE)
+static void nes_port_step(nes_t *nes) {
+    nes6502_t *cpu = &nes->cpu;
+    const int entry = nes_native ? nes_gen_lookup(cpu->pc) : -1;
+    if (entry >= 0) {
+        (void)nes_gen_enter(entry, 0);
+        return;
+    }
+    nes6502_interp(cpu, cpu->cycles + 1u, 1);
+}
+
+/* Take one pending NMI/IRQ at the current instruction boundary and run its
+ * handler until RTI returns to the interrupted pc; the handler's PPU/APU
+ * writes are then visible to the next frame. */
+static void nes_port_take_pending(nes_t *nes) {
+    nes6502_t *cpu = &nes->cpu;
+    if (!cpu->nmi_edge && !(cpu->irq_line && !(cpu->p & NES_P_I))) return;
+    const uint16_t ret = cpu->pc;
+    const uint16_t vector = cpu->nmi_edge ? 0xFFFAu : 0xFFFEu;
+    cpu->nmi_edge = 0;
+    nes_push(cpu, (uint8_t)(ret >> 8));
+    nes_push(cpu, (uint8_t)ret);
+    nes_push(cpu, (uint8_t)(cpu->p | NES_P_U));
+    const uint8_t ret_s = (uint8_t)(cpu->s + 3u);
+    cpu->p |= NES_P_I;
+    cpu->pc = (uint16_t)(nes_rd(cpu, vector) | (nes_rd(cpu, (uint16_t)(vector + 1u)) << 8));
+    while (!(cpu->pc == ret && cpu->s == ret_s)) {
+        if (nes_port_wait_pending) { nes_port_wait_pending = 0; break; }
+        nes_port_step(nes);
+    }
+}
+
+void nes_port_frame(void) {
+    nes_t *nes = &machine;
+    nes->line = 0;
+    nes->line_left = 0;
+    /* Run the translated game until a recognised wait asks for the next
+     * frame event.  No per-instruction cycle budget is involved. */
+    for (;;) {
+        if (nes_port_wait_pending) { nes_port_wait_pending = 0; break; }
+        if (!nes_native) { nes6502_interp(&nes->cpu, nes->cpu.cycles + 1u, 0); continue; }
+        const int entry = nes_gen_lookup(nes->cpu.pc);
+        if (entry >= 0) { (void)nes_gen_enter(entry, 0); continue; }
+        nes6502_interp(&nes->cpu, nes->cpu.cycles + 1u, 1);
+    }
+    /* Render the visible frame from the state the game produced, raise
+     * VBlank at line 241 and run the NMI handler before closing the lines. */
+    int had_vblank = 0;
+    while (nes->line < 262) {
+        const unsigned line = nes->line;
+        if (!nes->line_left) {
+            nes->line_until += 113u;
+            nes->dots += 2u;
+            if (nes->dots >= 3u) { nes->dots -= 3u; nes->line_until++; }
+        }
+        nes->line_left = 0;
+        const uint32_t cpu_until = nes->line_until;
+        nes->cpu.cycles = cpu_until;
+        const int vblank = nes_ppu_line(&nes->ppu, line);
+        if (line == 241u) {
+            had_vblank = 1;
+            if (vblank) {
+                nes->cpu.nmi_edge = 1;
+                nes_port_take_pending(nes);
+            }
+        }
+        nes->line++;
+    }
+    /* The next frame's status read consumes the VBlank flag: keep it set
+     * across the port frame boundary (the faithful CPU observed it during
+     * the vblank window before the pre-render line cleared it). */
+    if (had_vblank) nes->ppu.status |= 0x80u;
+}
+#endif
