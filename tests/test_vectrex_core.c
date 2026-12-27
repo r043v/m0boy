@@ -150,6 +150,15 @@ int main(void) {
   assert(lo < 0 && hi > 0);
   /* period 32: 1.5 MHz / (16 x 32) = 2930 Hz, 68 flips in 512 samples */
   assert(flips >= 64 && flips <= 72);
+  /* mode 6 shifts again when SR is read, not only when written (R6522) */
+  via_write(v, 11, 0x18);
+  via_write(v, 10, 0x55);
+  via_tick(v, 32);
+  assert(v->via.ifr & 0x04);
+  (void)via_read(v, 10);
+  assert(!(v->via.ifr & 0x04));
+  via_tick(v, 32);
+  assert(v->via.ifr & 0x04);
   free(v);
   lockstep();
 }

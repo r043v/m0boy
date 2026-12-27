@@ -265,6 +265,9 @@ uint8_t via_read(Vectrex *v, unsigned reg) {
   case 10:
     data = p->sr;
     p->ifr &= ~0x04;
+    p->sr_bits = 0; /* a read restarts the shift, as a write does */
+    p->sr_wait = 2;
+    settle_calm(p);
     break;
   case 11:
     data = p->acr;
