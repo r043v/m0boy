@@ -137,6 +137,10 @@ quelle cartouche.
    exécute une trame `ng_frame()` pour atteindre la trame 280, cycle
    `56 770 562`, comme la référence réelle. `ng_bios_hle_offset()` renvoie donc
    280 : une trame de film F se planifie sur la trame machine F-280.
+   Ces chiffres datent d'avant le déplacement de la frontière de trame : le code
+   actuel finit à la trame 281 (cycle `56 954 900` sur Metal Slug), valeur que
+   rend `ng_bios_hle_offset()`. Toujours lire l'offset par cette fonction ;
+   l'écart n'a pas été remesuré contre le vrai BIOS.
 
 `ng_bios_hle_set_timeline()` permet aux outils de replacer explicitement cette
 frontière. `H_RETURN` force `$10FD81 = 0` avant de sauter à `$C112D2` : le
