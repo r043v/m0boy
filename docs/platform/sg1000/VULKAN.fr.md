@@ -74,3 +74,21 @@ perf stat -e instructions:u build/bin/sg_video_bench none 600
 perf stat -e instructions:u build/bin/sg_video_bench soft 600
 perf stat -e instructions:u build/bin/sg_video_bench capture 600
 ```
+
+## Temps du fil d'émulation et décision (27/12/2026)
+
+`sg_video_bench soft|capture|vulkan 1200` : temps CPU du seul fil d'émulation (`CLOCK_THREAD_CPUTIME_ID`, meilleur
+de trois passes, machine chargée par d'autres travaux) ; lavapipe compose sur d'autres fils, comme le ferait
+un GPU. Instructions du fil principal (`perf stat -i`), scène `none` comprise.
+
+| Par trame | Logiciel | Capture seule | Vulkan (capture et pilote) |
+| --- | ---: | ---: | ---: |
+| Temps CPU | 0,06 à 0,11 ms | 0,006 ms | 0,022 ms |
+| Instructions | 797 000 | — | 222 000 |
+
+**Décision** : Vulkan gagne environ 0,04 à 0,09 ms par trame, moins de 1 % d'une trame. Le backend reste proposé ; SDL
+reste le défaut (l'agrandissement de la texture est déjà fait par le GPU). Le rendu logiciel n'a pas été changé
+(environ 16 instructions par pixel).
+
+Identité à l'échelle 1 : le test compare désormais beaucoup plus de trames aléatoires, et le nombre de tours
+est son argument ; passage long du 27/12/2026 : 3000 trames, toutes identiques (lavapipe).

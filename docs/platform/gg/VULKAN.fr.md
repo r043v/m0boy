@@ -89,3 +89,22 @@ perf stat -e instructions:u build/bin/sms_video_bench none 600
 perf stat -e instructions:u build/bin/sms_video_bench soft 600
 perf stat -e instructions:u build/bin/sms_video_bench capture 600
 ```
+
+## Temps du fil d'émulation et décision (27/12/2026)
+
+`gg_video_bench` et `sms_video_bench soft|capture|vulkan 1200` : temps CPU du seul fil d'émulation (meilleur de
+trois passes, machine chargée) ; instructions du fil principal, scène comprise.
+
+| Par trame | Game Gear | Master System |
+| --- | ---: | ---: |
+| Logiciel | 0,013 ms, 206 000 instr. | 0,054 ms, 649 000 instr. |
+| Capture seule | 0,004 ms | 0,005 ms |
+| Vulkan (capture et pilote) | 0,016 à 0,021 ms, 280 000 instr. | 0,018 ms, 293 000 instr. |
+
+**Décision** : en Game Gear, Vulkan coûte **plus** de CPU que le rendu logiciel ; en Master System il gagne
+0,04 ms. Le logiciel reste le défaut des deux ; SDL agrandit déjà la texture sur le GPU.
+
+Essai retiré : décoder les huit pixels d'une tuile par mots de 32 bits dans `sms_bg_indices` augmente les
+instructions de 4 % (649 000 à 677 000), le compilateur vectorisant déjà la boucle d'origine.
+
+Identité à l'échelle 1 : passage long du 27/12/2026, 2200 trames aléatoires identiques par machine (lavapipe).

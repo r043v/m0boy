@@ -61,6 +61,13 @@ Game Boy Color de 429 000 à 370 000, Game Boy inchangé (223 000). Mesures et
 décisions Vulkan dans [SNES](platform/snes/VULKAN.fr.md) et
 [Game Boy](platform/gb/VULKAN.fr.md).
 
+WonderSwan : rendu logiciel de 2 947 000 à 1 529 000 instructions par trame (-49 %) ; Neo Geo Pocket de
+2 596 000 à 1 824 000 (-30 %). SG-1000, MSX, Master System (0,05 à 0,11 ms) et Game Gear (0,013 ms) inchangés.
+Vulkan reste une option sur ces machines (en Game Gear il coûte plus de CPU que le logiciel) et le Vectrex reste
+en logiciel. Mesures et décisions dans [WonderSwan](platform/ws/VULKAN.fr.md),
+[NGP](platform/ngp/VULKAN.fr.md), [SG-1000](platform/sg1000/VULKAN.fr.md), [MSX](platform/msx/VULKAN.fr.md),
+[Game Gear / Master System](platform/gg/VULKAN.fr.md) et [Vectrex](VECTREX.fr.md).
+
 ## Cible PC (fenêtre SDL2)
 
 | Banc | Avant | Après | Gain | Cause |

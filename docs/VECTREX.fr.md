@@ -253,3 +253,24 @@ Le jeu tournait donc à environ la moitié de sa vitesse ; le profil donnait
 - Pas d'imageur 3D, de crayon optique ni de banques (cartouches > 32 Kio).
 - Ni compatibilité de la collection, ni fidélité graphique, sonore ou
   temporelle ne sont établies.
+
+## Vidéo du PC : coût et décision (27/12/2026)
+
+`vectrex_video_bench_x1` et `_x3 [trames] [traits]` (rendu de l'hôte, traits générés), temps CPU par trame :
+
+| Taille, traits | Rémanence | Traits | Conversion ARGB |
+| --- | ---: | ---: | ---: |
+| 512 × 512, 100 | 0,012 ms | 0,017 ms | 0,073 ms |
+| 512 × 512, 500 | 0,012 ms | 0,11 ms | 0,073 ms |
+| 1536 × 1536, 100 | 0,11 ms | 0,05 ms | 0,69 ms |
+| 1536 × 1536, 500 | 0,11 ms | 0,30 ms | 0,74 ms |
+
+**Décision : rendu logiciel, pas de backend Vulkan pour la vitesse.** À 512 × 512 l'image coûte moins de 1 % de
+la trame de 20 ms, et le CPU tient encore un rendu trois fois plus grand (environ 1 ms). Non mesuré : l'envoi de
+la texture par SDL (1 Mo par trame, 9 Mo à 1536). Un rendu vectoriel natif sur GPU (traits lissés, halo) serait
+une nouvelle fonction d'image, pas un gain de CPU ; il n'est pas écrit.
+
+Cœur 6809 interprété, programme aléatoire de `tests/test_vectrex_e2e.py`, 600 trames : environ 0,11 ms par
+trame ; `m6809_run` en fait l'essentiel. Rien n'a été changé.
+
+La fenêtre, le son et la cadence passent par la fenêtre commune ([FENETRE.fr.md](FENETRE.fr.md)).

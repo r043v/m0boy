@@ -77,3 +77,29 @@ perf stat -e instructions:u build/bin/ngp_video_bench none 600
 perf stat -e instructions:u build/bin/ngp_video_bench soft 600
 perf stat -e instructions:u build/bin/ngp_video_bench capture 600
 ```
+
+## Temps du fil d'émulation et décision (27/12/2026)
+
+`ngp_video_bench soft|capture|vulkan 1200` : temps CPU du seul fil d'émulation (`CLOCK_THREAD_CPUTIME_ID`, meilleur
+de trois passes, machine chargée par d'autres travaux) ; lavapipe compose sur d'autres fils, comme le ferait
+un GPU. Instructions du fil principal (`perf stat -i`), scène `none` comprise.
+
+| Par trame | Logiciel | Capture seule | Vulkan (capture et pilote) |
+| --- | ---: | ---: | ---: |
+| Temps CPU | 0,18 ms | 0,009 ms | 0,020 ms |
+| Instructions | 1 824 000 | — | 231 000 |
+
+**Décision** : Vulkan gagne environ 0,16 ms par trame, soit 1 % d'une trame. Le backend reste proposé ; SDL reste
+le défaut (l'agrandissement de la texture est déjà fait par le GPU).
+
+Rendu logiciel : les trois couleurs d'une rangée viennent directement du groupe de palette converti une fois par
+ligne, et les plans ne visitent que les 21 tuiles visibles : 2 596 000 à 1 824 000 instructions par trame
+(-30 %, 0,25 à 0,18 ms), mêmes sommes de contrôle. Le tableau « Coût CPU » plus haut décrit l'ancien rendu.
+
+**Écart de fidélité constaté, non corrigé ici** : en mode monochrome, le bit de palette (bit 13 de l'attribut)
+choisit bien la moitié de la LUT, mais pas la palette de compatibilité (`pal_hi * 8` vaut 0x10000, effacé par le
+masque d'adresse de palette). Le rendu logiciel et le shader font de même ; à vérifier contre la documentation du
+K2GE avant de changer les deux.
+
+Identité à l'échelle 1 : le test compare désormais beaucoup plus de trames aléatoires, et le nombre de tours
+est son argument ; passage long du 27/12/2026 : 2000 trames, toutes identiques (lavapipe).

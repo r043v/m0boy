@@ -78,3 +78,25 @@ perf stat -e instructions:u bin/ws_video_bench none 1200
 perf stat -e instructions:u bin/ws_video_bench soft 1200
 perf stat -e instructions:u bin/ws_video_bench capture 1200     # ajouter "mono" pour le modèle mono
 ```
+
+## Temps du fil d'émulation et décision (27/12/2026)
+
+`ws_video_bench soft|capture|vulkan 1200` : temps CPU du seul fil d'émulation (`CLOCK_THREAD_CPUTIME_ID`, meilleur
+de trois passes, machine chargée par d'autres travaux) ; lavapipe compose sur d'autres fils, comme le ferait
+un GPU. Instructions du fil principal (`perf stat -i`), scène `none` comprise.
+
+| Par trame | Logiciel | Capture seule | Vulkan (capture et pilote) |
+| --- | ---: | ---: | ---: |
+| Temps CPU | 0,12 à 0,19 ms | 0,006 ms | 0,017 ms |
+| Instructions | 1 529 000 | — | 215 000 |
+
+**Décision** : Vulkan gagne environ 0,1 à 0,17 ms par trame, soit environ 1 % d'une trame de 13,25 ms. Le backend
+reste proposé (`--video vulkan`) ; SDL reste le défaut : il agrandit déjà la texture sur le GPU, l'agrandissement
+ne justifie donc pas de composer sur le GPU.
+
+Rendu logiciel : la rangée d'une tuile est décodée une fois (huit pixels) et le mode vidéo lu une fois par ligne :
+2 947 000 à 1 529 000 instructions par trame en couleur 4 bpp (-49 %), 3 779 000 à 3 130 000 en mono (-17 %,
+total du processus), mêmes sommes de contrôle.
+
+Identité à l'échelle 1 : le test compare désormais beaucoup plus de trames aléatoires, et le nombre de tours
+est son argument ; passage long du 27/12/2026 : 3001 trames, toutes identiques (lavapipe).

@@ -57,13 +57,13 @@ Le titre donne la vitesse réelle. `M0BOY_WINDOW=1280x720|full` et
 | Neo Geo (`neogeo_host`) | oui : touches, son, cadence | chargement d'état (F7) |
 | PC Engine (`pce_pc`, `pce_cd_pc`) | oui : touches, son, cadence (états : HuCard seulement) | — |
 | SNES (`snes_pc`) | oui : touches, son, cadence, états | — |
-| Neo Geo Pocket, Vectrex, WonderSwan (`ws_pc`) | oui | son commun |
+| Neo Geo Pocket, Vectrex, WonderSwan (`ws_pc`) | oui : touches, son, cadence, états | — |
 | Lecteur (`player/`) | oui | son commun |
 | DOS (`dos_host.c`) | non | tout |
 | Cortex-M0+ (`m0_pc.c`, `gm0.c`) | non | tout |
 | Game Boy hôte (`gbl_host.c`, `gbl_play`) | non (le projet PC Game Boy généré l'est) | tout ; demande que le générateur copie la fenêtre commune |
-| SG-1000 (`sg_player.c`) | non | tout |
-| WonderSwan hôte (`ws_play.c`) | non | tout |
+| SG-1000 (`sg_player.c`) | oui : touches, son, cadence | états |
+| WonderSwan hôte (`ws_play.c`, rejeu TAS) | oui : son, cadence | — |
 | GP32 (`gp32_sdl.c`) | non | tout |
 
 « Oui » veut dire : ouverture et touches par la fenêtre commune. Les nouvelles
