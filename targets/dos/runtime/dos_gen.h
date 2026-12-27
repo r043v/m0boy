@@ -5,6 +5,7 @@
  * dispatcher in the generated host.  The guest is the flat 32-bit 386 of
  * dos_x86.h; only the decoded subset is translated, everything else goes
  * back to dos_x86_execute. */
+#include <string.h>
 #include "dos_services.h"
 #include "dos_x86.h"
 
@@ -29,12 +30,25 @@ static DOS_GEN_INLINE void dos_gen_wr8(const DosX86Bus *bus, uint32_t linear, ui
 
 static DOS_GEN_INLINE uint32_t dos_gen_rd(const DosX86Bus *bus, uint32_t linear, unsigned width) {
     uint32_t value = 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    /* wholly in flat memory: one host access */
+    if (bus->direct && linear < bus->direct_size && bus->direct_size - linear >= width) {
+        memcpy(&value, bus->direct + linear, width);
+        return value;
+    }
+#endif
     for (unsigned i = 0; i < width; ++i)
         value |= (uint32_t)dos_gen_rd8(bus, linear + i) << (8 * i);
     return value;
 }
 
 static DOS_GEN_INLINE void dos_gen_wr(const DosX86Bus *bus, uint32_t linear, unsigned width, uint32_t value) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (bus->direct && linear < bus->direct_size && bus->direct_size - linear >= width) {
+        memcpy(bus->direct + linear, &value, width);
+        return;
+    }
+#endif
     for (unsigned i = 0; i < width; ++i)
         dos_gen_wr8(bus, linear + i, (uint8_t)(value >> (8 * i)));
 }
@@ -85,11 +99,15 @@ static DOS_GEN_INLINE uint32_t dos_gen_alu(uint32_t *eflags, unsigned op, unsign
     result &= mask;
     if (!result) flags |= 64u;
     if (result & sign) flags |= 128u;
+#if defined(__GNUC__)
+    if (!__builtin_parity(result & 255u)) flags |= 4u;
+#else
     unsigned parity = result & 255u;
     parity ^= parity >> 4;
     parity ^= parity >> 2;
     parity ^= parity >> 1;
     if (!(parity & 1u)) flags |= 4u;
+#endif
     *eflags = flags;
     return result;
 }
