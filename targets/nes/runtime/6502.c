@@ -1,8 +1,8 @@
 /* 6502 interpreter, after the repo's Z80 core's model: cycle counts per
  * the documented table (page-cross penalties where they apply), no decimal
  * mode (the 2A03 has none), NMI on the host's edge and IRQ level-sampled.
- * Illegal opcodes run as NOPs of their true length — no game in the
- * pipeline's scope relies on them. */
+ * The unofficial opcodes are run as the NMOS part runs them (the unstable
+ * ones only keep their length and cycles, a JAM stays on its byte). */
 #if __has_include("nes_config.h") /* a generated project's: NES_NATIVE */
 #ifndef M0_TL
 #define M0_TL   /* deepeel builds with -DM0_TL=__thread: one machine per worker thread */
@@ -448,7 +448,7 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
             { const uint8_t lo8 = pop(cpu), hi8 = pop(cpu);
               pc_ = (uint16_t)(lo8 | (hi8 << 8)); }
             COVER_DYNAMIC(pc_); left = 6; moved = 1; break; }
-        case 0x00: pc_++; INTERRUPT(cpu, 0xFFFE, 1); left = 7; moved = 1; break;
+        case 0x00: pc_ += 2; INTERRUPT(cpu, 0xFFFE, 1); left = 7; moved = 1; break;
         /* flags */
         case 0x18: P &= ~NES_P_C; pc_ += 1; left = 2; break;
         case 0x38: P |= NES_P_C; pc_ += 1; left = 2; break;
@@ -468,18 +468,78 @@ NES_INTERP_FN(nes6502_t *cpu, uint32_t until) {
         case 0x08: push(cpu, (uint8_t)(P | NES_P_B | NES_P_U)); pc_ += 1; left = 3; break;
         case 0x68: A = pop(cpu); set_zn(cpu, A); pc_ += 1; left = 4; break;
         case 0x28: P = (uint8_t)((pop(cpu) & ~NES_P_B) | NES_P_U); pc_ += 1; left = 4; break;
+        /* unofficial: the official pairs run together */
+        case 0x83: wr(cpu, A_IZX(), A & X); pc_ += 2; left = 6; break;
+        case 0x87: wr(cpu, A_ZP(), A & X); pc_ += 2; left = 3; break;
+        case 0x8F: wr(cpu, A_ABS(), A & X); pc_ += 3; left = 4; break;
+        case 0x97: wr(cpu, A_ZPY(), A & X); pc_ += 2; left = 4; break;
+        case 0xA3: A = X = rd(cpu, A_IZX()); set_zn(cpu, A); pc_ += 2; left = 6; break;
+        case 0xA7: A = X = rd(cpu, A_ZP()); set_zn(cpu, A); pc_ += 2; left = 3; break;
+        case 0xAF: A = X = rd(cpu, A_ABS()); set_zn(cpu, A); pc_ += 3; left = 4; break;
+        case 0xB3: { const uint16_t b = A_IZY(), t = (uint16_t)(b + Y);
+            A = X = rd(cpu, t); set_zn(cpu, A); pc_ += 2; left = 5 + CROSS(b, t); break; }
+        case 0xB7: A = X = rd(cpu, A_ZPY()); set_zn(cpu, A); pc_ += 2; left = 4; break;
+        case 0xBF: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
+            A = X = rd(cpu, t); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
+        case 0xAB: A = X = rd(cpu, (uint16_t)(pc_ + 1)); set_zn(cpu, A); pc_ += 2; left = 2; break;
+        case 0xBB: { const uint16_t b = A_ABS(), t = (uint16_t)(b + Y);
+            A = X = s_ = (uint8_t)(rd(cpu, t) & s_); set_zn(cpu, A); pc_ += 3; left = 4 + CROSS(b, t); break; }
+        case 0x0B: case 0x2B: /* ANC */
+            A &= rd(cpu, (uint16_t)(pc_ + 1)); set_zn(cpu, A);
+            P = (uint8_t)((P & ~NES_P_C) | (A >> 7)); pc_ += 2; left = 2; break;
+        case 0x4B: /* ALR */
+            A &= rd(cpu, (uint16_t)(pc_ + 1)); A = LSR(A); set_zn(cpu, A); pc_ += 2; left = 2; break;
+        case 0x6B: /* ARR: C from bit 6, V from bits 6 and 5 */
+            A &= rd(cpu, (uint16_t)(pc_ + 1));
+            A = (uint8_t)((A >> 1) | ((P & NES_P_C) << 7)); set_zn(cpu, A);
+            P = (uint8_t)((P & ~(NES_P_C | NES_P_V)) | ((A >> 6) & 1) | ((A ^ (A << 1)) & NES_P_V));
+            pc_ += 2; left = 2; break;
+        case 0xCB: { /* AXS: X = (A & X) - imm, carry as CMP */
+            const uint8_t ax = (uint8_t)(A & X), m = rd(cpu, (uint16_t)(pc_ + 1));
+            cmp(cpu, ax, m); X = (uint8_t)(ax - m); pc_ += 2; left = 2; break; }
+        case 0xEB: A = sbc(cpu, rd(cpu, (uint16_t)(pc_ + 1))); pc_ += 2; left = 2; break;
+        /* JAM: the part stops until a reset */
+        case 0x02: case 0x12: case 0x22: case 0x32: case 0x42: case 0x52:
+        case 0x62: case 0x72: case 0x92: case 0xB2: case 0xD2: case 0xF2:
+            left = 2; break;
         default:
-            /* illegal or NOP: honest length and cycles keep the sweep aligned */
+            if ((op & 3) == 3 && (op & 0xC0) != 0x80 && (op & 0x1F) != 0x0B) {
+                /* SLO, RLA, SRE, RRA, DCP, ISC: a read-modify-write, then the ALU */
+                uint16_t at;
+                switch (op & 0x1F) {
+                case 0x03: at = A_IZX(); pc_ += 2; left = 8; break;
+                case 0x07: at = A_ZP(); pc_ += 2; left = 5; break;
+                case 0x0F: at = A_ABS(); pc_ += 3; left = 6; break;
+                case 0x13: at = (uint16_t)(A_IZY() + Y); pc_ += 2; left = 8; break;
+                case 0x17: at = A_ZPX(); pc_ += 2; left = 6; break;
+                case 0x1B: at = (uint16_t)(A_ABS() + Y); pc_ += 3; left = 7; break;
+                default: at = (uint16_t)(A_ABS() + X); pc_ += 3; left = 7; break;
+                }
+                uint8_t r = rd(cpu, at);
+                switch (op >> 5) {
+                case 0: r = ASL(r); wr(cpu, at, r); A |= r; set_zn(cpu, A); break;
+                case 1: r = ROL(r); wr(cpu, at, r); A &= r; set_zn(cpu, A); break;
+                case 2: r = LSR(r); wr(cpu, at, r); A ^= r; set_zn(cpu, A); break;
+                case 3: r = ROR(r); wr(cpu, at, r); A = adc(cpu, r); break;
+                case 6: r--; wr(cpu, at, r); cmp(cpu, A, r); break;
+                default: r++; wr(cpu, at, r); A = sbc(cpu, r); break;
+                }
+                break;
+            }
+            /* NOPs, and the unstable stores by their length */
             if (op == 0x1A || op == 0x3A || op == 0x5A || op == 0x7A ||
                 op == 0xDA || op == 0xFA) { pc_ += 1; left = 2; }
             else if (op == 0x80 || op == 0x82 || op == 0x89 || op == 0xC2 ||
-                     op == 0xE2) { pc_ += 2; left = 2; }
+                     op == 0xE2 || op == 0x8B) { pc_ += 2; left = 2; }
             else if (op == 0x04 || op == 0x44 || op == 0x64) { pc_ += 2; left = 3; }
             else if (op == 0x14 || op == 0x34 || op == 0x54 || op == 0x74 ||
                      op == 0xD4 || op == 0xF4) { pc_ += 2; left = 4; }
             else if (op == 0x0C) { pc_ += 3; left = 4; }
             else if (op == 0x1C || op == 0x3C || op == 0x5C || op == 0x7C ||
-                     op == 0xDC || op == 0xFC) { pc_ += 3; left = 4; }
+                     op == 0xDC || op == 0xFC) {
+                const uint16_t b = A_ABS(); pc_ += 3; left = 4 + CROSS(b, (uint16_t)(b + X)); }
+            else if (op == 0x93) { pc_ += 2; left = 6; }
+            else if (op == 0x9B || op == 0x9C || op == 0x9E || op == 0x9F) { pc_ += 3; left = 5; }
             else { pc_ += 1; left = 2; }
             break;
         }

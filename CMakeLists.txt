@@ -257,6 +257,11 @@ if(BUILD_TESTS) # ctest entries below
     add_executable(dos_x86_test targets/dos/tests/dos_x86_test.c)
     target_link_libraries(dos_x86_test PRIVATE m0boy_dos_runtime)
     add_test(NAME dos_x86_test COMMAND dos_x86_test)
+    add_executable(nes_fidelity_test targets/nes/tests/nes_fidelity_test.c targets/nes/runtime/nes.c
+        targets/nes/runtime/6502.c targets/nes/runtime/ppu.c targets/nes/runtime/apu.c)
+    target_include_directories(nes_fidelity_test PRIVATE targets/nes/runtime targets/common/runtime)
+    target_compile_definitions(nes_fidelity_test PRIVATE NES_PPU_REFERENCE=1)
+    add_test(NAME nes_fidelity COMMAND nes_fidelity_test)
     if(NOT Python3_EXECUTABLE)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
     endif()

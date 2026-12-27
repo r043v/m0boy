@@ -107,3 +107,21 @@ profite davantage du traducteur commun, d'où −75,2 % au lieu de −34,1 %. Le
 deux mesures restent des observations d'outil sur la même fixture et la même
 méthode, pas des mesures matérielles ; l'ancien chiffre ne doit plus être cité
 comme celui du code actuel.
+
+## Conformité du runtime (2026-12-27)
+
+Écarts corrigés d'après la description matérielle du wiki NESdev, chacun contrôlé par
+`targets/nes/tests/nes_fidelity_test.c` (ctest `nes_fidelity`) :
+
+- priorité entre sprites : au même pixel, l'indice OAM le plus bas gagne, même placé derrière le fond
+  (rendus panneau, référence et Vulkan) ;
+- débordement de sprites (bit 5 de `$2002`, balayage diagonal compris), OAMADDR remis à 0 pendant le
+  rendu, lecture immédiate de la palette par `$2007`, bits hauts `$40` de `$4016/$4017` ;
+- `BRK` empile PC+2, opcodes non officiels exécutés (les instables n'ont que longueur et cycles, `JAM`
+  reste sur place) ;
+- APU : enveloppes (redémarrage, diviseur), compteur linéaire et séquence du triangle, période et mode
+  court du bruit, `$400F` sans effet sur la période, balayage et mise en sourdine, mixeur linéaire sans
+  écrêtage.
+
+Restent absents : DMC, `$4017` et IRQ de trame, synchronisation au dot (NMI immédiat, délai d'IRQ après
+`CLI`/`PLP`), PAL, gris et emphasis à l'image.

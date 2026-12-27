@@ -13,8 +13,8 @@ static const uint8_t duty_table[4][8] = {
     {0, 0, 0, 0, 1, 1, 1, 1}, {1, 1, 1, 1, 1, 1, 0, 0},
 };
 static const uint8_t triangle_steps[32] = {
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
 };
 static const uint16_t noise_period[16] = {
     4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068
@@ -25,22 +25,30 @@ static const uint8_t length_table[32] = {
 };
 
 #define NES_APU_CPU_HZ 1789773u
-/* 128 + mix * 120 / 42: the sum's 43 values, no division per sample */
-static const uint8_t mix_level[43] = {
-#define L(m) (uint8_t)(128 + (m) * 120 / 42)
-    L(0), L(1), L(2), L(3), L(4), L(5), L(6), L(7), L(8), L(9), L(10), L(11), L(12), L(13), L(14),
-    L(15), L(16), L(17), L(18), L(19), L(20), L(21), L(22), L(23), L(24), L(25), L(26), L(27), L(28),
-    L(29), L(30), L(31), L(32), L(33), L(34), L(35), L(36), L(37), L(38), L(39), L(40), L(41), L(42),
-#undef L
-};
+/* The linear approximation of the console's mixer (0.00752 per pulse step,
+ * 0.00851 per triangle step, 0.00494 per noise step), scaled so that all
+ * voices at full stay under 127 * 256: the sample is 128 + sum >> 8, with
+ * no table, clipping or division. */
+#define MIX_PULSE 572u
+#define MIX_TRIANGLE 647u
+#define MIX_NOISE 376u
 
 void nes_apu_reset(nes_apu_t *apu) {
     for (unsigned i = 0; i < 4; i++) {
         apu->timer[i] = apu->counter[i] = 0;
         apu->length[i] = apu->seq[i] = 0;
     }
-    apu->envelope[0] = apu->envelope[1] = 0;
-    apu->duty[0] = apu->duty[1] = 0;
+    for (unsigned i = 0; i < 2; i++) {
+        apu->duty[i] = apu->envelope[i] = apu->envelope_vol[i] = 0;
+        apu->envelope_const[i] = apu->envelope_halt[i] = 0;
+        apu->sweep_on[i] = apu->sweep_period[i] = apu->sweep_negate[i] = 0;
+        apu->sweep_shift[i] = apu->sweep_reload[i] = 0;
+    }
+    apu->envelope3 = apu->envelope3_vol = apu->envelope3_const = apu->envelope3_halt = 0;
+    for (unsigned i = 0; i < 4; i++) apu->env_count[i] = 0;
+    apu->env_start = apu->noise_short = 0;
+    apu->timer[3] = 3; /* noise period 4 */
+    apu->triangle_halt = apu->triangle_linear = apu->triangle_value = 0;
     apu->enable = 0;
     apu->lfsr = 1;
     apu->env_div = apu->len_div = apu->sweep_div[0] = apu->sweep_div[1] = 0;
@@ -65,8 +73,10 @@ void nes_apu_write(nes_apu_t *apu, unsigned reg, uint8_t value) {
             apu->envelope_halt[voice] = value & 0x20;
             apu->envelope_const[voice] = value & 0x10;
             apu->envelope_vol[voice] = value & 0x0F;
-        } else if (voice == 2) apu->triangle_halt = value & 0x80;
-        else {
+        } else if (voice == 2) {
+            apu->triangle_halt = value & 0x80;
+            apu->triangle_value = value & 0x7F;
+        } else {
             apu->envelope3_halt = value & 0x20;
             apu->envelope3_const = value & 0x10;
             apu->envelope3_vol = value & 0x0F;
@@ -82,17 +92,20 @@ void nes_apu_write(nes_apu_t *apu, unsigned reg, uint8_t value) {
         }
         break;
     case 2:
-        apu->timer[voice] = (uint16_t)((apu->timer[voice] & 0x0700) | value);
-        if (voice == 3) apu->timer[3] = noise_period[value & 0x0F];
+        if (voice == 3) { /* timer[3] is timer_run's reload: period - 1 */
+            apu->timer[3] = (uint16_t)(noise_period[value & 0x0F] - 1);
+            apu->noise_short = value & 0x80;
+        } else apu->timer[voice] = (uint16_t)((apu->timer[voice] & 0x0700) | value);
         break;
     case 3:
-        apu->timer[voice] = (uint16_t)((apu->timer[voice] & 0x00FF) | ((value & 7) << 8));
-        if (voice == 3) apu->timer[3] = noise_period[value & 0x0F];
-        if (apu->enable & (1u << voice)) {
-            apu->length[voice] = length_table[(value >> 3) & 0x1F];
+        if (voice != 3)
+            apu->timer[voice] = (uint16_t)((apu->timer[voice] & 0x00FF) | ((value & 7) << 8));
+        if (apu->enable & (1u << voice)) apu->length[voice] = length_table[(value >> 3) & 0x1F];
+        if (voice == 2) apu->triangle_reload = 1;
+        else {
+            apu->env_start |= (uint8_t)(1u << voice);
             if (voice < 2) apu->seq[voice] = 0;
         }
-        if (voice == 2) apu->triangle_reload = 1;
         break;
     }
 }
@@ -106,33 +119,53 @@ uint8_t nes_apu_read(nes_apu_t *apu) {
 
 /* the frame sequencer's clocks, voice by voice: 240 Hz envelopes, 120 Hz
  * lengths and sweeps */
+/* the envelope unit: a start flag, a divider of period V + 1 and the decay
+ * level; it runs whether or not the constant volume is selected */
+static void envelope_clock(nes_apu_t *apu, unsigned v, uint8_t *decay, unsigned period, unsigned loop) {
+    if (apu->env_start >> v & 1) {
+        apu->env_start &= (uint8_t)~(1u << v);
+        *decay = 15;
+        apu->env_count[v] = (uint8_t)period;
+    } else if (apu->env_count[v]) apu->env_count[v]--;
+    else {
+        apu->env_count[v] = (uint8_t)period;
+        if (*decay) (*decay)--;
+        else if (loop) *decay = 15;
+    }
+}
 static void pulse_envelope(nes_apu_t *apu, unsigned i) {
-    if (apu->envelope_const[i]) return;
-    if (apu->envelope[i]) apu->envelope[i]--;
-    else if (apu->envelope_halt[i]) apu->envelope[i] = 15;
+    envelope_clock(apu, i, &apu->envelope[i], apu->envelope_vol[i], apu->envelope_halt[i]);
 }
 static void noise_envelope(nes_apu_t *apu) {
-    if (apu->envelope3_const) return;
-    if (apu->envelope3) apu->envelope3--;
-    else if (apu->envelope3_halt) apu->envelope3 = 15;
+    envelope_clock(apu, 3, &apu->envelope3, apu->envelope3_vol, apu->envelope3_halt);
+}
+static void linear_clock(nes_apu_t *apu) {
+    if (apu->triangle_reload) apu->triangle_linear = apu->triangle_value;
+    else if (apu->triangle_linear) apu->triangle_linear--;
+    if (!apu->triangle_halt) apu->triangle_reload = 0;
 }
 static void length_clock(nes_apu_t *apu, unsigned i) {
-    const int halted = i < 2 ? apu->envelope_halt[i] : i == 2 ? apu->triangle_halt : 0;
+    const int halted = i < 2 ? apu->envelope_halt[i] : i == 2 ? apu->triangle_halt : apu->envelope3_halt;
     if (apu->length[i] && !halted) apu->length[i]--;
 }
+/* pulse 1 adds the ones' complement, pulse 2 the two's */
+static unsigned sweep_target(const nes_apu_t *apu, unsigned i) {
+    const unsigned t = apu->timer[i], delta = t >> apu->sweep_shift[i];
+    if (!apu->sweep_negate[i]) return t + delta;
+    const unsigned down = delta + !i;
+    return down > t ? 0 : t - down;
+}
+/* silenced by a short period or a target over $7FF, sweep enabled or not */
+static int pulse_muted(const nes_apu_t *apu, unsigned i) {
+    return apu->timer[i] < 8 || sweep_target(apu, i) > 0x7FF;
+}
 static void sweep_clock(nes_apu_t *apu, unsigned i) {
-    if (apu->sweep_reload[i]) { apu->sweep_reload[i] = 0; apu->sweep_div[i] = apu->sweep_period[i]; return; }
-    if (apu->sweep_div[i]) apu->sweep_div[i]--;
-    else {
+    if (!apu->sweep_div[i] && apu->sweep_on[i] && apu->sweep_shift[i] && !pulse_muted(apu, i))
+        apu->timer[i] = (uint16_t)sweep_target(apu, i);
+    if (!apu->sweep_div[i] || apu->sweep_reload[i]) {
+        apu->sweep_reload[i] = 0;
         apu->sweep_div[i] = apu->sweep_period[i];
-        if (apu->sweep_on[i] && apu->sweep_shift[i] && apu->timer[i] >= 8) {
-            const unsigned delta = apu->timer[i] >> apu->sweep_shift[i];
-            const unsigned target = apu->sweep_negate[i]
-                                        ? apu->timer[i] - delta - (i ? 1u : 0u)
-                                        : apu->timer[i] + delta;
-            if (target < 0x800) apu->timer[i] = (uint16_t)target;
-        }
-    }
+    } else apu->sweep_div[i]--;
 }
 
 /* Reciprocals of 1..32, rounded up, 18 fractional bits: with them a
@@ -186,6 +219,16 @@ static inline uint16_t lfsr_run(uint32_t r, unsigned k) {
     return (uint16_t)r;
 }
 
+/* the short sequence taps bit 6: its bits stay the original ones for 9 steps */
+static inline uint16_t lfsr_short(uint32_t r, unsigned k) {
+    for (; k >= 8; k -= 8) r = (r >> 8) | (((r ^ (r >> 6)) & 0xFFu) << 7);
+    if (k) r = (r >> k) | (((r ^ (r >> 6)) & ((1u << k) - 1)) << (15 - k));
+    return (uint16_t)r;
+}
+static inline uint16_t noise_run(const nes_apu_t *apu, uint32_t r, unsigned k) {
+    return apu->noise_short ? lfsr_short(r, k) : lfsr_run(r, k);
+}
+
 /* The render runs a chunk of samples at a time: first the CPU cycles each
  * sample spans and the frame-sequencer marks among them (a mark applies
  * after the steps of its cycle), then each voice over the whole chunk with
@@ -203,13 +246,13 @@ typedef struct {
     uint16_t cycles[APU_CHUNK]; /* each sample's */
     apu_mark mark[24];
     unsigned marks, n, total;
-    uint8_t mix[APU_CHUNK];
+    uint16_t mix[APU_CHUNK]; /* MIX_* units */
 } apu_chunk;
 
-static void pulse_levels(const nes_apu_t *apu, unsigned i, uint8_t *level) {
-    const unsigned on = apu->length[i] && apu->timer[i] >= 8;
+static void pulse_levels(const nes_apu_t *apu, unsigned i, uint16_t *level) {
+    const unsigned on = apu->length[i] && !pulse_muted(apu, i);
     const unsigned volume = !on ? 0 : apu->envelope_const[i] ? apu->envelope_vol[i] : apu->envelope[i];
-    for (unsigned k = 0; k < 8; k++) level[k] = (uint8_t)(duty_table[apu->duty[i]][k] * volume);
+    for (unsigned k = 0; k < 8; k++) level[k] = (uint16_t)(duty_table[apu->duty[i]][k] * volume * MIX_PULSE);
 }
 
 /* A voice that is silent at the chunk's start stays so through it (its
@@ -226,7 +269,7 @@ static void pulse_mark(nes_apu_t *apu, unsigned i, unsigned kind) {
  * for the eight steps. */
 static void pulse_pass(nes_apu_t *apu, unsigned i, apu_chunk *ch) {
     unsigned c = apu->counter[i], seq = apu->seq[i];
-    if (!apu->length[i] || apu->timer[i] < 8) {
+    if (!apu->length[i] || pulse_muted(apu, i)) {
         unsigned at = 0;
         for (const apu_mark *mk = ch->mark; mk != ch->mark + ch->marks; mk++) {
             seq += timer_run(&c, 2u * apu->timer[i] + 1u, mk->at - at);
@@ -238,7 +281,7 @@ static void pulse_pass(nes_apu_t *apu, unsigned i, apu_chunk *ch) {
         apu->seq[i] = (uint8_t)(seq & 7);
         return;
     }
-    uint8_t level[8];
+    uint16_t level[8];
     pulse_levels(apu, i, level);
     const apu_mark *mk = ch->mark, *const mk_end = ch->mark + ch->marks;
     for (unsigned s = 0; s < ch->n; s++) {
@@ -256,14 +299,12 @@ static void pulse_pass(nes_apu_t *apu, unsigned i, apu_chunk *ch) {
     apu->seq[i] = (uint8_t)(seq & 7);
 }
 
-/* the triangle steps while its length and linear counters let it: the
- * condition holds for a whole run (only the else branch changes it, and
- * only to keep it false) */
+/* the triangle steps while its length and linear counters are not zero:
+ * both only change at the marks */
 static inline unsigned triangle_run(nes_apu_t *apu, unsigned *c, unsigned seq, unsigned run) {
     const unsigned k = timer_run(c, apu->timer[2], run);
     if (k) {
-        if (apu->length[2] && (apu->triangle_linear || apu->triangle_reload)) seq += k;
-        else if (!apu->triangle_halt) apu->triangle_reload = 0;
+        if (apu->length[2] && apu->triangle_linear) seq += k;
     }
     return seq;
 }
@@ -276,6 +317,7 @@ static void triangle_pass(nes_apu_t *apu, apu_chunk *ch) {
         for (; mk != mk_end; mk++) {
             seq = triangle_run(apu, &c, seq, mk->at - at);
             at = mk->at;
+            if (mk->kind & 1) linear_clock(apu);
             if (mk->kind & 2) length_clock(apu, 2);
         }
         seq = triangle_run(apu, &c, seq, ch->total - at);
@@ -288,10 +330,11 @@ static void triangle_pass(nes_apu_t *apu, apu_chunk *ch) {
         for (; mk != mk_end && mk->sample == s; mk++) {
             seq = triangle_run(apu, &c, seq, mk->pre);
             run -= mk->pre;
+            if (mk->kind & 1) linear_clock(apu);
             if (mk->kind & 2) length_clock(apu, 2);
         }
         seq = triangle_run(apu, &c, seq, run) & 31;
-        if (apu->length[2]) ch->mix[s] += triangle_steps[seq] >> 1;
+        if (apu->length[2]) ch->mix[s] += (uint16_t)(triangle_steps[seq] * MIX_TRIANGLE);
     }
     apu->counter[2] = (uint16_t)c;
     apu->seq[2] = (uint8_t)seq;
@@ -303,12 +346,12 @@ static void noise_pass(nes_apu_t *apu, apu_chunk *ch) {
     if (!apu->length[3]) {
         unsigned at = 0;
         for (; mk != mk_end; mk++) {
-            if ((steps = timer_run(&c, apu->timer[3], mk->at - at))) lfsr = lfsr_run(lfsr, steps);
+            if ((steps = timer_run(&c, apu->timer[3], mk->at - at))) lfsr = noise_run(apu, lfsr, steps);
             at = mk->at;
             if (mk->kind & 1) noise_envelope(apu);
             if (mk->kind & 2) length_clock(apu, 3);
         }
-        if ((steps = timer_run(&c, apu->timer[3], ch->total - at))) lfsr = lfsr_run(lfsr, steps);
+        if ((steps = timer_run(&c, apu->timer[3], ch->total - at))) lfsr = noise_run(apu, lfsr, steps);
         apu->counter[3] = (uint16_t)c;
         apu->lfsr = (uint16_t)lfsr;
         return;
@@ -317,14 +360,14 @@ static void noise_pass(nes_apu_t *apu, apu_chunk *ch) {
     for (unsigned s = 0; s < ch->n; s++) {
         unsigned run = ch->cycles[s];
         for (; mk != mk_end && mk->sample == s; mk++) {
-            if ((steps = timer_run(&c, apu->timer[3], mk->pre))) lfsr = lfsr_run(lfsr, steps);
+            if ((steps = timer_run(&c, apu->timer[3], mk->pre))) lfsr = noise_run(apu, lfsr, steps);
             run -= mk->pre;
             if (mk->kind & 1) noise_envelope(apu);
             if (mk->kind & 2) length_clock(apu, 3);
             volume = !apu->length[3] ? 0 : apu->envelope3_const ? apu->envelope3_vol : apu->envelope3;
         }
-        if ((steps = timer_run(&c, apu->timer[3], run))) lfsr = lfsr_run(lfsr, steps);
-        if (!(lfsr & 1)) ch->mix[s] += volume;
+        if ((steps = timer_run(&c, apu->timer[3], run))) lfsr = noise_run(apu, lfsr, steps);
+        if (!(lfsr & 1)) ch->mix[s] += (uint16_t)(volume * MIX_NOISE);
     }
     apu->counter[3] = (uint16_t)c;
     apu->lfsr = (uint16_t)lfsr;
@@ -379,8 +422,7 @@ void nes_apu_render(nes_apu_t *apu, uint8_t *dst, unsigned n, unsigned rate) {
         pulse_pass(apu, 1, &ch);
         triangle_pass(apu, &ch);
         noise_pass(apu, &ch);
-        /* two pulses up to 15, the triangle up to 7, the noise up to 15 */
-        for (unsigned s = 0; s < ch.n; s++) dst[s] = mix_level[ch.mix[s] > 42 ? 42 : ch.mix[s]];
+        for (unsigned s = 0; s < ch.n; s++) dst[s] = (uint8_t)(128u + (ch.mix[s] >> 8));
         dst += ch.n;
         n -= ch.n;
     }

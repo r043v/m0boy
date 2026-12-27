@@ -80,7 +80,8 @@ uint pixel(uint x, uint line, uint ctrl, uint mask, uint fine_x, uint v, uint vm
     if (!spr_on) return result;
     const uint height = (ctrl & 0x20u) != 0u ? 16u : 8u;
     uint found = 0u;
-    for (uint s = 0u; s < 64u; s++) {
+    bool taken = false; // the lowest opaque index owns the pixel
+    for (uint s = 0u; s < 64u && !taken; s++) {
         const uint sy = oam(s * 4u) + 1u;
         if (line < sy || line >= sy + height) continue;
         found++;
@@ -106,6 +107,7 @@ uint pixel(uint x, uint line, uint ctrl, uint mask, uint fine_x, uint v, uint vm
             const uint shift_bit = (attr & 0x40u) != 0u ? bit : 7u - bit;
             const uint c = (((hi >> shift_bit) & 1u) << 1) | ((lo >> shift_bit) & 1u);
             if (c == 0u) continue;
+            taken = true;
             if (!behind || bg_idx == 0u)
                 result = pal(0x10u + ((attr & 3u) << 2) + c);
         }

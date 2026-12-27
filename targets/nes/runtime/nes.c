@@ -30,16 +30,18 @@ uint8_t nes_bus_read(uint16_t at) {
     if (at == 0x4015) return nes_apu_read(&nes->apu);
     if (at == 0x4016 || at == 0x4017) {
         const unsigned pad = at & 1;
-        if (nes->strobe) return (uint8_t)((pad ? nes->input2 : nes->input) & 1);
+        /* only D0 is driven: the upper bits keep the address's high byte
+         * the bus last carried ($40) */
+        if (nes->strobe) return (uint8_t)(0x40 | ((pad ? nes->input2 : nes->input) & 1));
         const unsigned nib = pad * 4;
         /* on the official controllers the ninth read onward reports 1 (the
          * shifter is empty, the inverter holds the line high) — the SMB
          * title timers key on that signature */
-        if (((nes->pad_reads >> nib) & 0xF) >= 8) return 1;
+        if (((nes->pad_reads >> nib) & 0xF) >= 8) return 0x41;
         nes->pad_reads += (uint8_t)(1u << nib);
         const uint8_t bit = (uint8_t)(nes->shift[pad] & 1);
         nes->shift[pad] >>= 1;
-        return bit;
+        return (uint8_t)(0x40 | bit);
     }
 #if !NES_NO_PRG_RAM
     if (at >= 0x6000 && at < 0x8000) return nes->wram[at & 0x1FFF];

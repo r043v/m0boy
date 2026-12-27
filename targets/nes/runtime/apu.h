@@ -25,6 +25,10 @@ typedef struct {
     uint8_t sweep_on[2], sweep_period[2], sweep_negate[2], sweep_shift[2], sweep_reload[2];
     uint8_t sweep_div[2];
     uint8_t triangle_halt, triangle_reload, triangle_linear;
+    uint8_t triangle_value;  /* $4008's reload value */
+    uint8_t noise_short;     /* $400E bit 7: the 93-step sequence */
+    uint8_t env_start;       /* bit v: voice v's envelope restarts */
+    uint8_t env_count[4];    /* the envelopes' dividers (slot 2 unused) */
     uint16_t lfsr;
     uint32_t env_div, len_div, sample_frac;
 } nes_apu_t;

@@ -42,6 +42,7 @@ static const uint16_t nes_colors[64] = {
 #define MASK_SPR_LEFT 0x04
 #define ST_VBLANK 0x80
 #define ST_SPRITE0 0x40
+#define ST_OVERFLOW 0x20
 
 /* the panel tables' palette entries a palette RAM write makes stale, and
  * the count of nametable writes (the decoded tile row's key) */
@@ -111,7 +112,7 @@ static uint8_t chr_at(const nes_ppu_t *ppu, unsigned at) {
 uint8_t nes_ppu_read(nes_ppu_t *ppu, unsigned reg) {
     switch (reg) {
     case 2: {
-        const uint8_t out = (uint8_t)((ppu->status & (ST_VBLANK | ST_SPRITE0 | 0x20)) |
+        const uint8_t out = (uint8_t)((ppu->status & (ST_VBLANK | ST_SPRITE0 | ST_OVERFLOW)) |
                                       (ppu->open_bus & 0x1F));
         ppu->status &= (uint8_t)~ST_VBLANK;
         ppu->w = 0;
@@ -120,8 +121,13 @@ uint8_t nes_ppu_read(nes_ppu_t *ppu, unsigned reg) {
     case 4: return ppu->oam[ppu->oam_addr];
     case 7: {
         const uint16_t at = ppu->v & 0x3FFF;
-        const uint8_t out = ppu->buffer;
+        uint8_t out = ppu->buffer;
         if ((at & 0x3F00) == 0x3F00) {
+            /* the palette answers at once (6 bits over the bus latch, grey
+             * applied); the buffer takes the nametable underneath */
+            uint8_t idx = at & 0x1F;
+            if ((idx & 0x13) == 0x10) idx &= 0x0F;
+            out = (uint8_t)((ppu->open_bus & 0xC0) | (ppu->palette[idx] & (ppu->mask & 1 ? 0x30 : 0x3F)));
             ppu->buffer = ppu->nametable[mirror(ppu, at & 0x2FFF)];
         } else if (at >= 0x2000) ppu->buffer = ppu->nametable[mirror(ppu, at)];
         else ppu->buffer = chr_at(ppu, at);
@@ -434,9 +440,9 @@ static int sprite0_on(const nes_ppu_t *ppu, unsigned line) {
     return line - (ppu->oam[0] + 1u) < height;
 }
 
-/* the first eight sprites of the line in OAM order; drawn from the last so
- * that the highest index that shows wins (a pixel a sprite took stays its),
- * a sprite behind the background showing only where it is transparent */
+/* the first eight sprites of the line in OAM order: at each pixel the
+ * opaque one of lowest index wins, then its priority bit puts it behind an
+ * opaque background (and it still hides the later sprites) */
 NES_LOOP static void nes_ppu_sprites(nes_ppu_t *ppu, unsigned line_y, uint8_t *line) {
     unsigned list[8], n = 0;
     for (unsigned w = 0; w < 2 && n < 8; w++) {
@@ -452,8 +458,9 @@ NES_LOOP static void nes_ppu_sprites(nes_ppu_t *ppu, unsigned line_y, uint8_t *l
     if (!n) return;
     if (list[0] == 0 && (ppu->mask & MASK_BG) && !(ppu->status & ST_SPRITE0)) nes_ppu_hit(ppu, line_y, line);
     const unsigned left = (ppu->mask & MASK_SPR_LEFT) ? 0 : 8;
-    while (n--) {
-        const uint8_t *oam = ppu->oam + list[n] * 4;
+    uint32_t taken[8] = {0}; /* pixels a hidden sprite claimed */
+    for (unsigned i = 0; i < n; i++) {
+        const uint8_t *oam = ppu->oam + list[i] * 4;
         const uint8_t *p = sprite_pattern(ppu, oam, line_y - (oam[0] + 1u));
         unsigned lo = p[0], hi = p[8];
         if (oam[2] & 0x40) { lo = flip8[lo]; hi = flip8[hi]; }
@@ -464,8 +471,11 @@ NES_LOOP static void nes_ppu_sprites(nes_ppu_t *ppu, unsigned line_y, uint8_t *l
             if (!c || px < left) continue;
             uint8_t *d = line + ROW_AT(s);
             const unsigned cur = *d;
-            if (cur & 32) continue;
-            if (behind && (cur & 6)) continue;
+            if ((cur & 32) || (taken[px >> 5] >> (px & 31) & 1)) continue;
+            if (behind && (cur & 6)) {
+                taken[px >> 5] |= 1u << (px & 31);
+                continue;
+            }
             *d = (uint8_t)(pal | c << 1);
         }
     }
@@ -744,6 +754,7 @@ static void render_line(nes_ppu_t *ppu, unsigned line) {
     if (spr_on) {
         const unsigned height = (ppu->ctrl & CTRL_SPR16) ? 16 : 8;
         unsigned found = 0;
+        uint32_t taken[8] = {0}; /* the lower index keeps its pixels */
 #ifdef __SSE2__
         for (uint64_t hits = m0_sprites_on_line(ppu->oam, 64, (int)line - 1, height); hits; hits &= hits - 1) {
             const unsigned sprite = (unsigned)__builtin_ctzll(hits);
@@ -755,7 +766,7 @@ static void render_line(nes_ppu_t *ppu, unsigned line) {
             const unsigned sy = oam[0] + 1; /* a sprite at y covers y+1.. */
             if (line < sy || line >= sy + height) continue;
 #endif
-            if (++found > 8) break; /* the over-the-limit drop, no overflow flag yet */
+            if (++found > 8) break; /* the over-the-limit drop */
             const uint8_t *p = ppu->chr ? sprite_pattern(ppu, oam, line - sy) : 0;
             const uint8_t lo = p ? p[0] : 0;
             const uint8_t hi = p ? p[8] : 0;
@@ -771,7 +782,8 @@ static void render_line(nes_ppu_t *ppu, unsigned line) {
                 if (!(ppu->mask & MASK_SPR_LEFT) && px < 8) continue;
                 const unsigned shift_bit = flip_h ? bit : 7 - bit;
                 const unsigned index = (((hi >> shift_bit) & 1) << 1) | ((lo >> shift_bit) & 1);
-                if (!index) continue;
+                if (!index || (taken[px >> 5] >> (px & 31) & 1)) continue;
+                taken[px >> 5] |= 1u << (px & 31);
                 const unsigned spx = px + ppu->x; /* the stream pixel behind it */
                 const uint8_t pack = bg_pack[spx >> 1];
                 const unsigned bg_index = (spx & 1) ? pack >> 4 : pack & 15;
@@ -798,6 +810,27 @@ static uint8_t reference_line(nes_ppu_t *ppu, unsigned line) {
 }
 #endif
 
+/* Sprite evaluation on `line`: past the eighth sprite in range the part
+ * steps both the sprite and the byte it reads as a Y, so bit 5 of $2002
+ * has false positives and negatives. */
+static void nes_ppu_overflow(nes_ppu_t *ppu, unsigned line) {
+    if (ppu->oam_dirty) nes_ppu_sprite_lines(ppu);
+    unsigned found = 0;
+    if (line + 1 < 240)
+        for (unsigned w = 0; w < 2; w++)
+            for (uint32_t m = spr_lines[line + 1][w]; m; m &= m - 1) found++;
+    if (found < 8) return;
+    const unsigned height = (ppu->ctrl & CTRL_SPR16) ? 16 : 8;
+    unsigned n = 0, m = 0;
+    for (found = 0; n < 64 && found < 8; n++)
+        if (line - ppu->oam[n * 4] < height) found++;
+    for (; n < 64; n++, m = (m + 1) & 3)
+        if (line - ppu->oam[n * 4 + m] < height) {
+            ppu->status |= ST_OVERFLOW;
+            return;
+        }
+}
+
 int nes_ppu_line(nes_ppu_t *ppu, unsigned line) {
     if (line == 241) {
         if (ppu->warmup) { ppu->warmup--; return 0; }
@@ -805,18 +838,28 @@ int nes_ppu_line(nes_ppu_t *ppu, unsigned line) {
         return (ppu->ctrl & CTRL_NMI) ? 1 : 0;
     }
     if (line == 261) {
-        ppu->status &= (uint8_t)~(ST_VBLANK | ST_SPRITE0);
+        ppu->status &= (uint8_t)~(ST_VBLANK | ST_SPRITE0 | ST_OVERFLOW);
         /* the pre-render line reloads v from t only while rendering is on:
          * with the screen off, v keeps whatever $2006 set, which is how
          * Super Mario Bros streams a column across the frame boundary */
-        if (ppu->mask & (MASK_BG | MASK_SPR)) ppu->v = ppu->t;
+        if (ppu->mask & (MASK_BG | MASK_SPR)) {
+            ppu->v = ppu->t;
+            ppu->oam_addr = 0;
+        }
         ppu->frame++;
         return 0;
     }
     if (line >= 240) return 0;
-    if (nes_skip_render) return 0;
     if (line == 0) panel_row = panel_open = 0;
     const unsigned on = ppu->mask & (MASK_BG | MASK_SPR);
+    if (on && !(ppu->status & ST_OVERFLOW)) nes_ppu_overflow(ppu, line);
+    if (nes_skip_render) {
+        /* sprite 0, v and OAMADDR are the program's: only the pixels go */
+        if (on == (MASK_BG | MASK_SPR) && !(ppu->status & ST_SPRITE0) && ppu->chr && sprite0_on(ppu, line)) {
+            nes_ppu_bg(ppu, probe);
+            nes_ppu_hit(ppu, line, probe);
+        }
+    } else
 #ifdef NES_VIDEO_CAPTURE
     if (nes_video_capture_hook) {
         nes_video_capture_hook(ppu, line);
@@ -841,6 +884,7 @@ int nes_ppu_line(nes_ppu_t *ppu, unsigned line) {
 #endif
     }
     if (on) {
+        ppu->oam_addr = 0;
         /* fine y, then coarse y with its wraps */
         if ((ppu->v & 0x7000) != 0x7000) ppu->v = (uint16_t)(ppu->v + 0x1000);
         else {
