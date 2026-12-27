@@ -991,7 +991,8 @@ Sprite fetchSprite(uvec2 p)
     if (woven) raw = wovenDot(p, sx);
     else {
         parts = uvec4(texelFetch(enlarged, ivec3(dot.x >> (sx >> 1u), dot.y >> (gYScale >> 1u), (screen.spriteWordOffset & 255u) + gVeil * (screen.spriteWordOffset >> 8)), 0) * 255.0 + 0.5);
-        raw = parts.a >= 64u ? 0x8000u | parts.r >> 3 | parts.g >> 3 << 5 | parts.b >> 3 << 10 : parts.r | parts.g << 8;
+        raw = parts.a >= 64u ? 0x8000u | parts.r >> 3 | parts.g >> 3 << 5 | parts.b >> 3 << 10
+                               : parts.r | parts.g << 8 | (parts.a != 0u ? 0x8000u : 0u);   // MSB ON (vdp1_raster.frag)
     }
 #else
     uint raw;

@@ -12,7 +12,8 @@ layout(push_constant) uniform Draw { uint pixels; uint view; uint layer; uint ve
 uint wordOf(vec4 dot_)
 {
     uvec4 parts = uvec4(dot_ * 255.0 + 0.5);
-    return parts.a >= 64u ? 0x8000u | parts.r >> 3 | (parts.g >> 3) << 5 | (parts.b >> 3) << 10 : parts.r | parts.g << 8;
+    return parts.a >= 64u ? 0x8000u | parts.r >> 3 | (parts.g >> 3) << 5 | (parts.b >> 3) << 10
+                          : parts.r | parts.g << 8 | (parts.a != 0u ? 0x8000u : 0u);   // MSB ON (vdp1_raster.frag)
 }
 
 void main()

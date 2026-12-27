@@ -580,3 +580,14 @@ paire qui se chevauche, l'ordre majoritaire des dernières images ; un vrai chan
 Mesuré sur 16 images de « Dreams » : les pixels en aller-retour baissent d'environ un quart, en logiciel (0,044 → 0,033 %
 de l'écran) comme en Vulkan (0,048 → 0,036 %), et la face saumon de la chaussure arrière disparaît. Le reste n'est pas
 résolu ; l'option n'a pas été essayée en niveau, et elle n'a pas de test propre.
+
+## VDP1 : écarts au manuel Sega corrigés (27 décembre 2026)
+
+Référence : *VDP1 User's Manual* (ST-013-R3). Tests : `tests/saturn_vdp1_manual_test.c` (logiciel, attendus tirés du
+manuel) et `saturn_vdp1_gpu_test` (mêmes pixels en Vulkan).
+
+- **MSB ON** (`MON`, bit 15 de `CMDPMOD`, p. 97) : la commande met le bit 15 du point déjà présent dans le tampon
+  d'image et n'écrit pas sa couleur ; les texels transparents et les codes de fin ne touchent rien ; la trame (mesh)
+  s'applique. Sans effet particulier en 8 bits par point (le manuel l'interdit). Dans l'image agrandie dessinée par le
+  GPU, un code de palette marqué est un point d'alpha 1/255 (mélange `MAX` sur le seul canal alpha), que
+  `vdp2.comp`, `vdp1_native.comp` et la relecture CPU reconnaissent.

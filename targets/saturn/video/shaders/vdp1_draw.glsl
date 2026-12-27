@@ -58,6 +58,11 @@ void plot(int x, int y, uint mode, uint color)
     if ((covered >> uint(x - tile) & 1u) != 0u) return;
     touched |= 1u << uint(x - tile);
     uint pix = color & 0xffffu;
+    // MSB ON: bit 15 of the dot already there, the part's colour is not written (saturn_vdp.c v1_plot).
+    if ((mode & 0x8000u) != 0u) {
+        scanline[x - tile] |= 0x8000u;
+        return;
+    }
     // PMOD bit 0 = half-background (read the destination), bit 1 = half-foreground.
     // Same 16-bit blend as Saturnus vdp1_common.h PlotPixel.
     if ((mode & 0x0001u) != 0u) {

@@ -69,6 +69,7 @@ static unsigned build(void)
         if (!rnd(3)) pmod |= 0x400 | rnd(2) << 9;
         if (!rnd(4)) pmod |= 0x800;
         if (!rnd(4)) pmod |= 0x1000;
+        if (!rnd(8)) pmod |= 0x8000;                      /* MSB ON */
         command(at, types[rnd(sizeof types)], pmod);
     }
     put(at, 0x8000);
@@ -167,14 +168,18 @@ static unsigned large_check(void)
         st->vdp1_regs[3] = 0; st->vdp1_regs[6] = (uint8_t)(fill >> 8); st->vdp1_regs[7] = (uint8_t)fill;
         st->vdp1_erase_rot8 = 0; st->vdp1_erase_ewlr = 0; st->vdp1_erase_ewrr = 64 << 9 | 255;
         saturn_vdp1_erase(&threaded, buffer);
-        const unsigned left = (unsigned)x & 0xffff, right = (unsigned)(x + (int)w) & 0xffff, color = 0x8000 | rnd(32768);
-        const unsigned list[3][14] = {
+        const unsigned left = (unsigned)x & 0xffff, right = (unsigned)(x + (int)w) & 0xffff, color = rnd(2) ? 0x8000 | rnd(32768) : rnd(32768);
+        /* MSB ON over the left part of the rectangle and some of what is beside it */
+        const int msb_x = x - 16;
+        const unsigned msb_left = (unsigned)msb_x & 0xffff, msb_right = (unsigned)(x + (int)w / 2) & 0xffff;
+        const unsigned list[4][14] = {
             { 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 511, 255 }, { 10 },
-            { 4, 0, 0xc0, color, 0, 0, left, y, right, y, right, y + h, left, y + h } };
-        for (unsigned c = 0; c < 3; c++) for (unsigned i = 0; i < 14; i++) put(c * 32 + i * 2, list[c][i]);
-        put(96, 0x8000);
-        memcpy(st->vdp1, soft.state.vdp1, 128);
-        saturn_vdp1_stored(&threaded, 0, 128);
+            { 4, 0, 0xc0, color, 0, 0, left, y, right, y, right, y + h, left, y + h },
+            { 4, 0, 0x80c0, 0, 0, 0, msb_left, y, msb_right, y, msb_right, y + h, msb_left, y + h } };
+        for (unsigned c = 0; c < 4; c++) for (unsigned i = 0; i < 14; i++) put(c * 32 + i * 2, list[c][i]);
+        put(128, 0x8000);
+        memcpy(st->vdp1, soft.state.vdp1, 160);
+        saturn_vdp1_stored(&threaded, 0, 160);
         saturn_vdp1_start(&threaded);
         while (st->vdp1_drawing) saturn_vdp1_walk(&threaded, 2000);
         if (n & 2) for (unsigned i = 0; i < 64; i++) saturn_poke(&threaded, 0x05c80000u + rnd(0x40000), (uint8_t)rnd(256));
@@ -187,7 +192,9 @@ static unsigned large_check(void)
         unsigned bad = 0;
         for (unsigned i = 0; i < 512 * 256 * scale * scale; i++) {
             const int px = (int)(i % (512 * scale) / scale) - margin, py = (int)(i / (512 * scale) / scale);
-            const unsigned beside = px >= x && px <= x + (int)w && py >= (int)y && py <= (int)(y + h) ? color : fill;
+            const int rows = py >= (int)y && py <= (int)(y + h);
+            unsigned beside = rows && px >= x && px <= x + (int)w ? color : fill;
+            if (rows && px >= msb_x && px <= x + (int)w / 2) beside |= 0x8000;
             const uint8_t side[2] = { (uint8_t)(beside >> 8), (uint8_t)beside };
             bad += memcmp(large + i * 2, px < 0 ? side : st->framebuffer[buffer] + (py * 512 + px) * 2, 2) != 0;
         }

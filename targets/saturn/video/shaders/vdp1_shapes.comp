@@ -69,7 +69,7 @@ void main()
     for (; end > first && covered != ALL; --end) {
         uint at = shapeAt(end - 1u);
         if (!touches(at)) continue;
-        if ((memory.words[at + 4u] >> 16 & 1u) != 0u) break;
+        if ((memory.words[at + 4u] >> 16 & 0x8001u) != 0u) break;
         touched = 0u;
         shape(at);
         covered |= touched;

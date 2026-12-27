@@ -5,6 +5,8 @@
 // so that the GPU's own blending makes the VDP1's: a colour (bit 15 set) as red, green, blue on 8 bits and an alpha of one
 // half; a palette code as its low byte, its high byte, 0 and an alpha of 0.  What is under a half transparent dot counts for
 // its alpha, and a shadow takes that much of it away: nothing over a palette code, as on the VDP1.
+// MSB ON only raises the alpha of a palette code to 1/255 (blend MAX, colours untouched): a reader of the picture takes it
+// for bit 15 of the code, and a dot that is a colour already keeps its own.
 layout(std430, binding = 4) readonly buffer Local { uint words[]; } memory;
 layout(push_constant) uniform Draw { uint shapes; uint stops; uint view; uint unused; } draw;
 
@@ -49,7 +51,8 @@ void main()
         bool inside = all(greaterThanEqual(dot_, iUser.xy)) && all(lessThanEqual(dot_, iUser.zw));
         if (inside == ((mode & 0x200u) != 0u)) discard;
     }
-    bool veil = (draw.view >> 17 & 1u) != 0u && (mode & 0x100u) != 0u && (mode & 3u) != 1u;
+    bool msbOn = (mode & 0x8000u) != 0u;
+    bool veil = !msbOn && (draw.view >> 17 & 1u) != 0u && (mode & 0x100u) != 0u && (mode & 3u) != 1u;
     if (!veil && (mode & 0x100u) != 0u && ((dot_.x ^ dot_.y) & 1) != 0) discard;
     oVeil = vec4(0);
     vec2 place = clamp(iSide == 0.0 ? iPlace : between(gl_FragCoord.xy / float(draw.view & 255u)), 0.0, 0.99999);
@@ -96,6 +99,10 @@ void main()
             }
         }
         if (!opaque) discard;
+    }
+    if (msbOn) {
+        oDot = vec4(0, 0, 0, 1.0 / 255.0);
+        return;
     }
     if ((mode & 7u) == 4u) {
         vec3 top = mix(parts(iShade.x), parts(iShade.x >> 16), place.x), low = mix(parts(iShade.y >> 16), parts(iShade.y), place.x);

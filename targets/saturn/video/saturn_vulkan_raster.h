@@ -9,7 +9,7 @@
 
 #ifdef SATURN_VULKAN_VDP1_TYPES
 
-enum { RASTER_OPAQUE, RASTER_HALF, RASTER_SHADOW, RASTER_VEIL, RASTER_BLENDS };
+enum { RASTER_OPAQUE, RASTER_HALF, RASTER_SHADOW, RASTER_MSB_ON, RASTER_VEIL, RASTER_BLENDS };
 /* SATURN_MESH=alpha: the dots of mesh shapes go to a second target, a layer per picture after the pictures; whatever is
  * drawn over them empties it, and vdp2.comp mixes what is left with what shows under it. */
 #define RASTER_LAYERS(v) (LARGE_PICTURES(v) << (v)->raster.veils)
@@ -163,6 +163,13 @@ static int raster_pipeline(SaturnVulkan *v, VkShaderModule vertex, VkShaderModul
         .colorWriteMask = 15,
     };
     VkPipelineColorBlendAttachmentState both[2] = { mix, { .colorWriteMask = 15 } };
+    if (blend == RASTER_MSB_ON) {   /* the alpha only, the larger one: a colour stays, a palette code gets its mark */
+        both[0] = (VkPipelineColorBlendAttachmentState){
+            .blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_ONE, .dstColorBlendFactor = VK_BLEND_FACTOR_ONE,
+            .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+            .alphaBlendOp = VK_BLEND_OP_MAX, .colorWriteMask = VK_COLOR_COMPONENT_A_BIT };
+        both[1].colorWriteMask = 0;
+    }
     if (blend == RASTER_VEIL) both[0] = (VkPipelineColorBlendAttachmentState){ 0 };   /* what is under stays */
     const VkPipelineColorBlendStateCreateInfo blending = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1u + (uint32_t)v->raster.veils, .pAttachments = both };
@@ -354,6 +361,7 @@ static uint32_t raster_lists(SaturnVulkan *v, uint8_t *bytes, VkDeviceSize from,
 static int raster_blend(const uint32_t w[SATURN_VDP1_SHAPE_WORDS], int veils)
 {
     const unsigned mode = w[4] >> 16 & 3;
+    if (w[4] >> 16 & 0x8000) return RASTER_MSB_ON;
     if (veils && w[4] >> 16 & 0x100 && mode != 1) return RASTER_VEIL;   /* a mesh shadow keeps its pattern */
     return mode == 1 ? RASTER_SHADOW : mode == 3 ? RASTER_HALF : RASTER_OPAQUE;
 }
@@ -411,7 +419,7 @@ static void raster_words(const uint8_t *dots, size_t count, uint8_t *words)
 {
     for (size_t i = 0; i < count; i++, dots += 4) {
         const unsigned word = dots[3] >= 64 ? 0x8000u | dots[0] >> 3 | (unsigned)(dots[1] >> 3) << 5 | (unsigned)(dots[2] >> 3) << 10
-                                            : dots[0] | (unsigned)dots[1] << 8;
+                                            : dots[0] | (unsigned)dots[1] << 8 | (dots[3] ? 0x8000u : 0);
         words[i * 2] = (uint8_t)(word >> 8);
         words[i * 2 + 1] = (uint8_t)word;
     }

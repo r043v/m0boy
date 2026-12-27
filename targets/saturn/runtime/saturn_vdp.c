@@ -210,11 +210,17 @@ static inline void v1_plot(V1 *v, int x, int y, unsigned pmod, uint16_t col)
         y >>= 1;
     }
     if (v->bits8) {   // the low byte of the colour; there is no colour calculation in this mode
+        // MSB ON is not to be used with 8 bits a pixel (ST-013): the colour is written as without it.
         v->fb[y * 1024 + x] = (uint8_t)col;
         v->drawn++;
         return;
     }
     uint8_t *p = &v->fb[(y * 512 + x) * 2];
+    if (pmod & 0x8000u) {   // MSB ON (ST-013 p.97): bit 15 of the dot already there; the part's colour is not written
+        p[0] |= 0x80;
+        v->drawn++;
+        return;
+    }
     uint16_t pix = col;
     // PMOD bit 0 = half-background (read the destination), bit 1 = half-foreground.
     // Same 16-bit blend as Saturnus vdp1_common.h PlotPixel.
@@ -425,9 +431,11 @@ typedef struct {
     const uint16_t *lut;               /* 16 colours: the colours of a 4-bit code */
 } V1Row;
 enum { V1_NONE, V1_NIBBLE, V1_BYTE, V1_WORD };
+enum { V1_MSB_ON = 4 };                /* v1_put: beside the four colour calculations of PMOD bits 0-1 */
 
 static inline __attribute__((always_inline)) void v1_put(uint8_t *p, unsigned pix, const unsigned blend)
 {
+    if (blend == V1_MSB_ON) { p[0] |= 0x80; return; }
     if (blend) {
         const unsigned bg = (unsigned)p[0] << 8 | p[1];
         if (blend == 2) pix = ((pix & 0x7bdeu) >> 1) | (pix & 0x8000u);
@@ -500,7 +508,8 @@ static unsigned v1_row_run(const V1Row *r, unsigned long *drawn, unsigned kind)
     case (mesh) * 32 + (format) * 8 + 1: return v1_row(r, drawn, format, 0, 1, mesh); \
     case (mesh) * 32 + (format) * 8 + 2: return v1_row(r, drawn, format, 0, 2, mesh); \
     case (mesh) * 32 + (format) * 8 + 3: return v1_row(r, drawn, format, 0, 3, mesh); \
-    case (mesh) * 32 + (format) * 8 + 4: return v1_row(r, drawn, format, 1, 0, mesh);
+    case (mesh) * 32 + (format) * 8 + 4: return v1_row(r, drawn, format, 1, 0, mesh); \
+    case (mesh) * 32 + (format) * 8 + 5: return v1_row(r, drawn, format, 0, V1_MSB_ON, mesh);
 #define V1_KIND(format) V1_BLENDS(format, 0) V1_BLENDS(format, 1)
     switch (kind) {
     V1_KIND(V1_NONE) V1_KIND(V1_NIBBLE) V1_KIND(V1_BYTE) V1_KIND(V1_WORD)
@@ -642,7 +651,7 @@ static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigne
     // Rows that v1_row can draw, when they lie inside the clip
     const unsigned mode = (pmod >> 3) & 7;
     const unsigned format = !textured ? V1_NONE : mode <= 1 ? V1_NIBBLE : mode <= 4 ? V1_BYTE : V1_WORD;
-    const unsigned kind = (pmod & 0x100 ? 32 : 0) + format * 8 + (gouraud ? 4 : pmod & 3);
+    const unsigned kind = (pmod & 0x100 ? 32 : 0) + format * 8 + (pmod & 0x8000 ? 5 : gouraud ? 4 : pmod & 3);
     if (v1_probe_n < 0) v1_probe_init();
     const int direct = v->fb && !v->bits8 && !(v->lace & 8u) && !v1_probe_n && (pmod & 0x600) != 0x600;   // the row runs write 16-bit words
     uint16_t lut[16];
