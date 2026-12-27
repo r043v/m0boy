@@ -61,10 +61,10 @@ static void vx_report_interpreted(uint16_t pc) {
   })
 #define RD(addr_)                                                              \
   ({                                                                           \
-    const uint32_t a_ = (addr_);                                               \
-    uint32_t r_ = RDF(a_);                                                     \
+    const uint32_t at_rd_ = (addr_);                                               \
+    uint32_t r_ = RDF(at_rd_);                                                     \
     if (vx_access_hook)                                                        \
-      vx_access_hook(vx_access_ctx, (uint16_t)a_, (uint8_t)r_, 0);             \
+      vx_access_hook(vx_access_ctx, (uint16_t)at_rd_, (uint8_t)r_, 0);             \
     r_;                                                                        \
   })
 #define WR(addr_, val_)                                                        \
