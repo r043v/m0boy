@@ -378,6 +378,8 @@ logiciel a deux compositeurs compilés à part : le simple, et le général, pri
   ombre transparente par le bit de poids fort (types 2 à 7, `TPSDSL`), `SDCTL`, après le calcul de couleur et le décalage.
   Le shader corrigé aussi : l'ombre venait avant le décalage, une ombre transparente dessinait la couleur 0, une ombre de
   sprite cachée et un sprite de priorité 0 assombrissaient les fonds, comme une ombre coupée par la fenêtre.
+- **Priorité et calcul spéciaux** (11.2 et 12.3) : par écran, par caractère, par point (codes spéciaux A et B) et, pour le
+  calcul, par le bit de poids fort de la couleur.
 - **Absent du tracé logiciel** : la gradation (`BOKEN`).
 
 ## Image large : `SATURN_WIDE` (23 décembre 2026)

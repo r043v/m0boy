@@ -1562,6 +1562,27 @@ static uint32_t calculate(const Frame *f, const Screen stack[3], unsigned sprite
     return color;
 }
 
+// Special priority (11.2) and special colour calculation (12.3) of one dot of the scroll screen n (4: RBG0):
+// returns its priority number and adds SRC_CALC to its source when it takes part in colour calculation.
+static unsigned special_dot(const Frame *f, unsigned n, unsigned attr, unsigned priority, unsigned *source)
+{
+    const Saturn *s = f->s;
+    const unsigned codes = reg(s, 0x26) >> (((reg(s, 0x24) >> n) & 1) * 8);
+    const int match = (codes >> (attr / DOT_CODE)) & 1;
+    switch ((reg(s, 0xea) >> (n * 2)) & 3) {
+    case 1: priority = (priority & 6) | !!(attr & DOT_PR); break;
+    case 2: priority = (priority & 6) | ((attr & DOT_PR) && (attr & DOT_PALETTE) && match); break;
+    default: break;
+    }
+    if (f->ccctl & (1u << n)) {
+        const unsigned how = (reg(s, 0xee) >> (n * 2)) & 3;
+        if (how == 0 || (how == 1 && (attr & DOT_CC)) || (how == 2 && (attr & DOT_CC) && match) ||
+            (how == 3 && (attr & DOT_MSB)))
+            *source |= SRC_CALC;
+    }
+    return priority;
+}
+
 static inline __attribute__((always_inline)) void compose_line(const Frame *f, const Line *l, uint32_t *out, const int general)
 {
     const Saturn *s = f->s;
@@ -1585,7 +1606,9 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
         unsigned sprite_ratio = 0;
         unsigned shade = 0, shade_priority = 0;       // the screens a sprite shadow halves, and its priority
         for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
-            if (!bg[n].on || !bg[n].prio || window_cut(f->windows[n], inside)) continue;
+            // the special priority function can raise a screen of priority 0
+            if (!bg[n].on || (!bg[n].prio && !(general && (reg(s, 0xea) >> (n * 2) & 3))) || window_cut(f->windows[n], inside))
+                continue;
             uint32_t c;
             const unsigned bx = (l->x[n] + x * l->step[n]) >> 8;
             // Cell boundaries follow the scrolled X (Mednafen uses the layer's cell index, the
@@ -1596,21 +1619,21 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
             unsigned attr;
             if (bg_pixel(s, &bg[n], bx, by, &c, general ? &attr : NULL)) {
                 if (f->layer_dbg) f->hit_count[n]++;
-                unsigned source = 1u << n;
-                if (general && (ccctl & (1u << n))) source |= SRC_CALC;
-                insert_screen(stack, (Screen){c, bg[n].prio, source});
+                unsigned source = 1u << n, priority = bg[n].prio;
+                if (general) priority = special_dot(f, (unsigned)n, attr, priority, &source);
+                if (!general || priority) insert_screen(stack, (Screen){c, priority, source});
             }
         }
         if (f->rbg && !window_cut(f->rot_window, inside)) {
             const unsigned sel = f->mode == 1 || (f->mode == 3 && window_cut(f->select_window & ~0x20u, inside));
-            const unsigned priority = rot[sel].bg.prio;
+            unsigned priority = rot[sel].bg.prio;
             uint32_t c;
             unsigned attr;
-            if (priority && rotation_pixel(s, &rot[sel], x / xs, y, &c, general ? &attr : NULL)) {
+            if ((priority || (general && (reg(s, 0xea) >> 8 & 3))) && rotation_pixel(s, &rot[sel], x / xs, y, &c, general ? &attr : NULL)) {
                 if (f->layer_dbg) f->hit_count[4]++;
                 unsigned source = SRC_RBG0;
-                if (general && (ccctl & SRC_RBG0)) source |= SRC_CALC;
-                insert_screen(stack, (Screen){c, priority, source});
+                if (general) priority = special_dot(f, 4, attr, priority, &source);
+                if (!general || priority) insert_screen(stack, (Screen){c, priority, source});
             }
         }
         if (px && !window_cut(f->windows[4], inside)) {                 // sprite: wins ties against every background
@@ -1770,7 +1793,7 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                                 reg(s, 0xd2) & 255, reg(s, 0xd2) >> 8, reg(s, 0xd4) >> 8};
     const int sprite8 = (s->state.vdp1_regs[1] & 3u) == 1u;   // one byte a dot, a dot of the picture each in hi-res
     // The general compositor is only worth its cost when a register asks for it.
-    const int general = (ccctl & 0x7f) != 0;
+    const int general = (ccctl & 0x7f) || (reg(s, 0xea) & 0x3ff);
     const Frame frame = {
         .s = s, .bg = bg, .rot = rot, .rbg = rbg, .mode = mode, .rot_window = rot_window, .select_window = select_window,
         .windows = windows, .calc_window = calc_window, .vis = vis, .sprite8 = sprite8, .sptype = sptype,

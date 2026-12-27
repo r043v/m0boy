@@ -134,10 +134,60 @@ static void shadows(void)
     expect("normal shadow with the bit set", 10, 10, 0x7c0000);
 }
 
+/* ST-058 11.2 and 12.3: the priority LSB and the calculation enable taken from the character, the dot or the colour. */
+static void special_functions(void)
+{
+    /* NBG0 priority 2 under NBG1 priority 3; bitmap special priority bit of NBG0 is BMPNA bit 5 */
+    scene(); reg(0xf8, 0x0302); reg(0xea, 0x0001); draw();
+    expect("per character, bit clear", 10, 10, GREEN);
+    reg(0x2c, 0x0020); draw();
+    expect("per character, bit set: 3 ties and NBG0 wins", 10, 10, RED);
+
+    scene(); reg(0xf8, 0x0100); reg(0xea, 0x0001); reg(0x2c, 0x0020); reg(0x20, 0x0001); draw();
+    expect("priority 0 raised to 1 is shown", 10, 10, RED);
+    reg(0x2c, 0); draw();
+    expect("priority 0 stays transparent", 10, 10, BLUE);
+
+    /* per dot: the colour 1 has the dot colour code 0 in bits 3-1, bit 0 of the special function code */
+    scene(); reg(0xf8, 0x0302); reg(0xea, 0x0002); reg(0x2c, 0x0020); reg(0x26, 0x0001); draw();
+    expect("per dot, code matched", 10, 10, RED);
+    reg(0x26, 0x0002); draw();
+    expect("per dot, code not matched", 10, 10, GREEN);
+    reg(0x26, 0x0100); reg(0x24, 0x0001); draw();
+    expect("per dot, code B", 10, 10, RED);
+
+    /* two-word pattern names: the special priority bit of each character (bit 13 of the first word) */
+    scene(); reg(0x28, 0x1210); reg(0xf8, 0x0302); reg(0xea, 0x0001); reg(0x40, 0x0000);
+    memset(m.state.vdp2, 0, 0x20000);
+    for (unsigned cell = 0; cell < 64 * 64; cell++) {          /* plane at 0, character 0x400 (VRAM 0x8000) */
+        w16(m.state.vdp2, cell * 4, cell & 1 ? 0x2000 : 0);
+        w16(m.state.vdp2, cell * 4 + 2, 0x400);
+    }
+    memset(m.state.vdp2 + 0x8000, 1, 64);
+    draw();
+    expect("character without the bit", 3, 3, GREEN);
+    expect("character with the bit", 11, 3, RED);
+
+    /* special colour calculation, NBG0 over NBG1 at ratio 7 */
+    scene(); reg(0xec, 0x0001); reg(0x108, 7); reg(0xee, 0x0001); draw();
+    expect("calculation per character, bit clear", 10, 10, RED);
+    reg(0x2c, 0x0010); draw();
+    expect("calculation per character, bit set", 10, 10, 0xba3e00);
+    reg(0xee, 0x0002); reg(0x26, 0x0002); draw();
+    expect("calculation per dot, code not matched", 10, 10, RED);
+    reg(0x26, 0x0001); draw();
+    expect("calculation per dot, code matched", 10, 10, 0xba3e00);
+    reg(0xee, 0x0003); draw();
+    expect("calculation by colour MSB, clear", 10, 10, RED);
+    w16(m.state.cram, 2, 0x8000 | 31); draw();
+    expect("calculation by colour MSB, set", 10, 10, 0xba3e00);
+}
+
 int main(void)
 {
     color_calculation();
     shadows();
+    special_functions();
     printf("%u failures\n", failures);
     return failures != 0;
 }

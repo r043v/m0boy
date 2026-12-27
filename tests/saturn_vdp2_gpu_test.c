@@ -76,7 +76,7 @@ static unsigned regs_at(unsigned at) { return (unsigned)machine.state.vdp2_regs[
 /* Only what the software renderer knows. */
 static void simplify(void)
 {
-    reg(0x22, 0); reg(0xe8, 0); reg(0xea, 0); reg(0xee, 0);
+    reg(0x22, 0); reg(0xe8, 0);
     reg(0xec, regs_at(0xec) & 0x077f);                    /* no gradation */
     /* no dot without colour data but with a priority or a ratio (transparent here, drawn by the shader) */
     unsigned spctl = regs_at(0xe0);
