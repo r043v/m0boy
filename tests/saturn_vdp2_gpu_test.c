@@ -1,7 +1,7 @@
 /* Random VDP2 scenes composed by the software renderer and by the Vulkan one: every pixel must agree.
- * The software one is the simpler of the two: it has no mosaic, no blending by ratio, no special priority or calculation, no
- * shadow and no 8-bit sprites, so the scenes do without them.  "hash" uses them all, for comparing two builds of the shader:
- * it prints one line per scene, with SATURN_SCALE=N for the enlarged picture too.
+ * The software one has no colour gradation and draws no sprite dot without colour data, so the scenes do without them.
+ * "hash" uses them all, for comparing two builds of the shader: it prints one line per scene, with SATURN_SCALE=N for
+ * the enlarged picture too.
  * usage: saturn_vdp2_gpu_test [SCENES [SEED [hash]]]
  * Exit 77 (skipped) without a usable Vulkan device. */
 #include "saturn_vulkan.h"
@@ -76,7 +76,6 @@ static unsigned regs_at(unsigned at) { return (unsigned)machine.state.vdp2_regs[
 /* Only what the software renderer knows. */
 static void simplify(void)
 {
-    reg(0x22, 0);
     reg(0xec, regs_at(0xec) & 0x077f);                    /* no gradation */
     /* no dot without colour data but with a priority or a ratio (transparent here, drawn by the shader) */
     unsigned spctl = regs_at(0xe0);

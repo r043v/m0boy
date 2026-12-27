@@ -524,7 +524,7 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
 {
     uint control = layer < 2u ? (R09A() >> (layer * 8u)) & 0x3eu : 0u;
     uvec2 origin = uvec2(scroll(layer, 0u), scroll(layer, 1u));
-    bool vcsOn = layer < 2u && ((R09A() >> (layer * 8u)) & 1u) != 0u;
+    bool vcsOn = layer < 2u && ((R09A() >> (layer * 8u)) & 1u) != 0u && (R022() & (1u << layer)) == 0u;   // not under a mosaic
     gInside = (vec2(gFine) + 0.5) / float(SCALE);
     if (layer >= 2u) return origin + p;
     // Keep SCX/Y in 11.8 until after zoom, even without a line table.
@@ -589,8 +589,10 @@ uvec2 mosaicPos(uint bit, uvec2 p)
     gSharp = (mz & (1u << bit)) != 0u;
     gFine = gSharp ? uvec2(0u) : gSub;
     if ((mz & (1u << bit)) == 0u) return p;
-    uint h = ((mz >> 8) & 15u) + 1u, v = ((mz >> 12) & 15u) + 1u;
-    return uvec2(p.x - (p.x + h * 256u) % h, p.y - p.y % v);   // the left margin too
+    // A rotating screen (RBG0, RBG1) takes the horizontal mosaic only; in double density the vertical size counts two lines.
+    uint h = ((mz >> 8) & 15u) + 1u, v = (((mz >> 12) & 15u) + 1u) * gYScale;
+    bool rotating = bit == 4u || (bit == 0u && gRbg1);
+    return uvec2(p.x - (p.x + h * 256u) % h, rotating ? p.y : p.y - p.y % v);   // the left margin too
 }
 
 // What the dots of one character cell (or of a whole bitmap) share.

@@ -211,12 +211,46 @@ static void line_colour_screen(void)
     expect("line colour under a sprite", 10, 10, 0x4040bc);
 }
 
+/* ST-058 4.11: every dot of a mosaic cell shows its upper left one. */
+static void mosaic(void)
+{
+    /* NBG0 alone: dot (x, y) takes colour 1, 2, 3 or 4 by the parity of x and y */
+    scene(); reg(0x20, 0x0001); color(3, 31, 31, 31);
+    for (unsigned y = 0; y < 256; y++)
+        for (unsigned x = 0; x < 512; x++) m.state.vdp2[y * 512 + x] = (uint8_t)(1 + (x & 1) + 2 * (y & 1));
+    reg(0x22, 0x1101); draw();                               /* 2 x 2 */
+    expect("mosaic, right of the cell", 1, 0, RED);
+    expect("mosaic, under", 0, 1, RED);
+    expect("mosaic, next cell", 2, 2, RED);
+    reg(0x22, 0x0201); draw();                               /* 3 across, 1 down */
+    expect("mosaic 3 wide, first cell", 2, 0, RED);
+    expect("mosaic 3 wide, second cell starts at 3", 4, 0, GREEN);
+    expect("mosaic 3 wide, rows kept", 4, 1, GREY);
+    reg(0x22, 0x1100); draw();
+    expect("size without the enable bit", 1, 0, GREEN);
+
+    /* NBG1 has its own enable bit */
+    reg(0x20, 0x0002); memcpy(m.state.vdp2 + 0x20000, m.state.vdp2, 0x20000); reg(0x22, 0x1102); draw();
+    expect("mosaic on NBG1", 1, 1, RED);
+
+    /* vertical cell scroll stops working under a mosaic */
+    scene(); reg(0x20, 0x0001);
+    for (unsigned y = 0; y < 256; y++) memset(m.state.vdp2 + y * 512, y < 8 ? 1 : 2, 512);
+    reg(0x9a, 0x0001); reg(0x9c, 0x0003); reg(0x9e, 0x0000);  /* table at 0x60000: 8 dots down, every cell */
+    for (unsigned c = 0; c < 64; c++) w16(m.state.vdp2, 0x60000 + c * 4, 8);
+    draw();
+    expect("vertical cell scroll", 0, 0, GREEN);
+    reg(0x22, 0x0001); draw();
+    expect("no vertical cell scroll under a mosaic", 0, 0, RED);
+}
+
 int main(void)
 {
     color_calculation();
     shadows();
     special_functions();
     line_colour_screen();
+    mosaic();
     printf("%u failures\n", failures);
     return failures != 0;
 }

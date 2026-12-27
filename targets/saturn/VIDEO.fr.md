@@ -381,6 +381,8 @@ logiciel a deux compositeurs compilés à part : le simple, et le général, pri
 - **Priorité et calcul spéciaux** (11.2 et 12.3) : par écran, par caractère, par point (codes spéciaux A et B) et, pour le
   calcul, par le bit de poids fort de la couleur.
 - **Écran de ligne** (7.1 et 11.3) : couleur unique ou par ligne, `LNCLEN`, son taux (`LCCCRT`) et le calcul étendu.
+- **Mosaïque** (4.11) : par écran, verticale et horizontale sur NBG0 à NBG3, horizontale seule sur les plans tournés, taille
+  verticale doublée en double entrelacement, sans défilement vertical par cellule. Le shader corrigé sur ces trois points.
 - **Absent du tracé logiciel** : la gradation (`BOKEN`).
 
 ## Image large : `SATURN_WIDE` (23 décembre 2026)

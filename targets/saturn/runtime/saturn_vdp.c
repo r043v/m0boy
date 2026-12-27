@@ -1510,6 +1510,8 @@ typedef struct {
     const uint8_t *vis;
     const int (*offsets)[3];
     uint64_t *hit_count, *src_count;
+    const uint16_t *mosaic_x;                     // the dot that stands for each column under a mosaic (4.11)
+    unsigned mosaic;                              // MZCTL bits 0-4: NBG0-3 and RBG0
     unsigned rbg, mode, rot_window, select_window, calc_window, sptype, sp_rgb_mode, sp_caos;
     unsigned width, xs, ys, ccctl, offset_enable, offset_select;
     int sprite8, extended, layer_dbg;
@@ -1615,11 +1617,12 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
             if (!bg[n].on || (!bg[n].prio && !(general && (reg(s, 0xea) >> (n * 2) & 3))) || window_cut(f->windows[n], inside))
                 continue;
             uint32_t c;
-            const unsigned bx = (l->x[n] + x * l->step[n]) >> 8;
+            const unsigned column = general && (f->mosaic >> n & 1) ? f->mosaic_x[x] : x;
+            const unsigned bx = (l->x[n] + column * l->step[n]) >> 8;
             // Cell boundaries follow the scrolled X (Mednafen uses the layer's cell index, the
             // shader derives it from the 8.8 X), so a horizontal scroll that is not a multiple
             // of 8 dots moves which VCS entry applies.
-            const unsigned cell = ((l->x[n] + x * l->step[n]) >> 11) - (l->x[n] >> 11);
+            const unsigned cell = ((l->x[n] + column * l->step[n]) >> 11) - (l->x[n] >> 11);
             const unsigned by = bg[n].vcs ? l->cell_y[n][cell] : l->base_y[n] >> 8;
             unsigned attr;
             if (bg_pixel(s, &bg[n], bx, by, &c, general ? &attr : NULL)) {
@@ -1634,7 +1637,8 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
             unsigned priority = rot[sel].bg.prio;
             uint32_t c;
             unsigned attr;
-            if ((priority || (general && (reg(s, 0xea) >> 8 & 3))) && rotation_pixel(s, &rot[sel], x / xs, y, &c, general ? &attr : NULL)) {
+            if ((priority || (general && (reg(s, 0xea) >> 8 & 3))) && rotation_pixel(s, &rot[sel], (general && (f->mosaic & 0x10) ? f->mosaic_x[x] : x) / xs, y, &c,
+                               general ? &attr : NULL)) {
                 if (f->layer_dbg) f->hit_count[4]++;
                 unsigned source = SRC_RBG0;
                 if (general) priority = special_dot(f, 4, attr, priority, &source);
@@ -1798,20 +1802,29 @@ int saturn_render(const Saturn *s, uint32_t *argb, unsigned *w, unsigned *h)
                                 reg(s, 0xd2) & 255, reg(s, 0xd2) >> 8, reg(s, 0xd4) >> 8};
     const int sprite8 = (s->state.vdp1_regs[1] & 3u) == 1u;   // one byte a dot, a dot of the picture each in hi-res
     // The general compositor is only worth its cost when a register asks for it.
-    const int general = (ccctl & 0x7f) || (reg(s, 0xea) & 0x3ff);
+    const unsigned mzctl = reg(s, 0x22), mosaic = mzctl & 0x1f;
+    const int general = (ccctl & 0x7f) || (reg(s, 0xea) & 0x3ff) || mosaic;
+    // a rotating screen takes the horizontal mosaic only; in double density the vertical size counts two lines a step
+    const unsigned mosaic_h = ((mzctl >> 8) & 15) + 1, mosaic_v = (((mzctl >> 12) & 15) + 1) * ys;
+    uint16_t mosaic_x[SATURN_VDP_MAX_W];
+    if (mosaic)
+        for (unsigned x = 0, first = 0; x < width; ++x) {
+            if (x - first == mosaic_h) first = x;
+            mosaic_x[x] = (uint16_t)first;
+        }
     const Frame frame = {
         .s = s, .bg = bg, .rot = rot, .rbg = rbg, .mode = mode, .rot_window = rot_window, .select_window = select_window,
         .windows = windows, .calc_window = calc_window, .vis = vis, .sprite8 = sprite8, .sptype = sptype,
         .sp_rgb_mode = sp_rgb_mode, .sp_caos = sp_caos, .width = width, .xs = xs, .ys = ys, .ccctl = ccctl,
         .extended = !(tvmd & 6) && (ccctl & 0x400), .offset_enable = offset_enable, .offset_select = offset_select,
-        .offsets = offsets, .layer_dbg = layer_dbg, .hit_count = hit_count, .src_count = src_count,
+        .mosaic_x = mosaic_x, .mosaic = mosaic, .offsets = offsets, .layer_dbg = layer_dbg, .hit_count = hit_count, .src_count = src_count,
     };
     Line line;
     for (unsigned y = 0; y < height; y++) {
         line.win0 = window_span(s, 0, y, xs, ys);
         line.win1 = window_span(s, 1, y, xs, ys);
         for (unsigned n = 0; n < 4; ++n) {
-            bg_line(s, &bg[n], y, &line.x[n], &line.base_y[n], &line.step[n]);
+            bg_line(s, &bg[n], mosaic >> n & 1 ? y - y % mosaic_v : y, &line.x[n], &line.base_y[n], &line.step[n]);
             if (bg[n].vcs)
                 for (unsigned c = 0; c < SATURN_VDP_MAX_W / 8 + 2; ++c)
                     line.cell_y[n][c] = (line.base_y[n] + vcs_offset(s, &bg[n], c)) >> 8;
