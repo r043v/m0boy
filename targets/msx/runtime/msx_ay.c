@@ -17,6 +17,11 @@
 /* AY-3-8910 DAC levels (0..1), scaled to +-40 per channel */
 static const uint8_t level[16] = { 0, 1, 1, 1, 2, 2, 3, 5, 7, 11, 14, 18, 23, 27, 34, 40 };
 
+/* The period the frequency divider uses: the deformation register keeps 4 or 8 of its 12 bits. */
+static unsigned scc_divider(const sg1000_t *m, unsigned period) {
+    return m->scc_deform & 1 ? period >> 8 : m->scc_deform & 2 ? period & 0xff : period;
+}
+
 void sg1000_audio_rate(unsigned rate) {
     sg1000_t *m = &machine;
     m->audio_rate = !rate ? 0 : rate > 48000 ? 48000 : rate < 1000 ? 1000 : rate;
@@ -24,7 +29,7 @@ void sg1000_audio_rate(unsigned rate) {
     m->audio_tick_int = m->audio_div ? AY_TICK_HZ / m->audio_div : 0;
     m->audio_tick_frac = m->audio_div ? AY_TICK_HZ % m->audio_div : 0;
     m->scc_k = m->audio_rate ? (uint32_t)(((uint64_t)3579545 << 16) / m->audio_rate) : 0; /* SCC wave steps per output sample, 16.16 */
-    for (unsigned c = 0; c < 5; c++) m->scc_inc[c] = (m->scc_k / ((unsigned)m->scc_period[c] + 1)) << 11;
+    for (unsigned c = 0; c < 5; c++) m->scc_inc[c] = (m->scc_k / (scc_divider(m, m->scc_period[c]) + 1)) << 11;
     m->audio_phase = m->audio_tick_phase = 0;
     m->audio_cyc = m->cyc;
     m->audio_head = m->audio_tail = 0;
@@ -217,9 +222,28 @@ void sg1000_audio_render(uint8_t *buffer, unsigned n) {
     }
 }
 
-/* K051649 registers (offset in 9800-98FF): waveforms, periods, volumes, enable */
+/* Reads at 9800-98FF: the waveforms (the fifth voice's at A0-DF); the rest is write-only. */
+uint8_t msx_scc_read(unsigned reg) {
+    const sg1000_t *m = &machine;
+    if (reg < 0x80) return (uint8_t)m->scc_wave[reg >> 5][reg & 31];
+    if (reg >= 0xa0 && reg < 0xe0) return (uint8_t)m->scc_wave[3][reg & 31];
+    return 0xff;
+}
+
+/* K051649 registers (offset in 9800-98FF): waveforms, periods, volumes, enable (mirrored at 90-9F), and the
+ * deformation register at E0-FF */
 void msx_scc_write(unsigned reg, uint8_t value) {
     sg1000_t *m = &machine;
+    if (reg >= 0xe0) {
+        sg1000_audio_catchup();
+        m->scc_deform = value;
+        for (unsigned c = 0; c < 5; c++) m->scc_inc[c] = (m->scc_k / (scc_divider(m, m->scc_period[c]) + 1)) << 11;
+        return;
+    }
+    if (reg >= 0x90 && reg < 0xa0) reg -= 0x10;
+    if (reg >= 0x90) return;
+    /* bits 6 and 7 (rotating waveforms) write-protect them; the rotation itself is not reproduced */
+    if (reg < 0x80 && (m->scc_deform & 0x40 || (m->scc_deform & 0x80 && reg >= 0x60))) return;
     /* A write that changes nothing audible need not split the current sample
      * block: the generator's state is the same at the next catch-up, which
      * then covers these cycles (only the write's own effect is deferred, and
@@ -235,10 +259,11 @@ void msx_scc_write(unsigned reg, uint8_t value) {
         const unsigned c = (reg - 0x80) >> 1;
         const uint16_t period = (uint16_t)((reg & 1) ? (m->scc_period[c] & 0xff) | (value & 15u) << 8
                                                     : (m->scc_period[c] & 0xf00) | value);
-        if (m->scc_period[c] == period) return;
+        if (m->scc_period[c] == period && !(m->scc_deform & 0x20)) return;
         if (!(m->scc_enable >> c & 1) || !m->scc_vol[c]) {
             m->scc_period[c] = period;
-            m->scc_inc[c] = (m->scc_k / ((unsigned)period + 1)) << 11;
+            if (m->scc_deform & 0x20) m->scc_phase[c] = 0; /* a period write restarts the waveform */
+            m->scc_inc[c] = (m->scc_k / (scc_divider(m, period) + 1)) << 11;
             return;
         }
     } else if (reg < 0x8f) {
@@ -251,7 +276,8 @@ void msx_scc_write(unsigned reg, uint8_t value) {
     if (reg < 0x8a) {
         const unsigned c = (reg - 0x80) >> 1;
         m->scc_period[c] = (uint16_t)((reg & 1) ? (m->scc_period[c] & 0xff) | (value & 15u) << 8 : (m->scc_period[c] & 0xf00) | value);
-        m->scc_inc[c] = (m->scc_k / ((unsigned)m->scc_period[c] + 1)) << 11;
+        if (m->scc_deform & 0x20) m->scc_phase[c] = 0;
+        m->scc_inc[c] = (m->scc_k / (scc_divider(m, m->scc_period[c]) + 1)) << 11;
         return;
     }
     if (reg < 0x8f) { m->scc_vol[reg - 0x8a] = value & 15; return; }

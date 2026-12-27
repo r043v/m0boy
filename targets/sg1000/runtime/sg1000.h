@@ -146,10 +146,12 @@ typedef struct {
     int8_t scc_wave[4][32];
     uint16_t scc_period[5];
     uint32_t scc_inc[5], scc_phase[5], scc_k;
-    uint8_t scc_vol[5], scc_enable, scc_on;
+    uint8_t scc_vol[5], scc_enable, scc_on, scc_deform;
     uint8_t click_used, click;  /* the key-click bit of the PPI (port C bit 7): a 1-bit speaker some games play samples on */
     uint32_t ay_lfsr;
     uint32_t msx_calls;           /* BIOS calls made (statistics) */
+    uint8_t keys[11];             /* keyboard matrix, bit set: key held (msx_key) */
+    uint8_t caps;
 #endif
 } sg1000_t;
 #ifdef SG_VIDEO_CAPTURE
@@ -179,6 +181,8 @@ static inline uint8_t sg1000_read(uint16_t a) {
 }
 void msx_mapper_write(uint16_t a, uint8_t v);
 void msx_scc_write(unsigned reg, uint8_t value); /* 9800-98FF while the SCC is on */
+uint8_t msx_scc_read(unsigned reg);
+void msx_key(unsigned row, unsigned bit, int down); /* a key of the 11 x 8 matrix (MSX TDB, SNSMAT) */
 static inline void sg1000_write(uint16_t a, uint8_t v) {
     uint8_t *w = machine.wr_win[a >> 13];
     if (w) w[a & 0x1fff] = v;

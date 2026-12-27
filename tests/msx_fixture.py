@@ -88,7 +88,7 @@ init:
     ld (0xe012),a
     ld a,0x8a              ; CALLF-less far call: CALSLT through IX
     ld ix,helper
-    ld iy,0
+    ld iy,0x0100           ; slot 1: the cartridge
     call 0x001c            ; CALSLT
     ld a,(0xf3e9)          ; the BIOS variables it leaves
     ld (0xe013),a

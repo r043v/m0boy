@@ -117,7 +117,8 @@ enum {
 #define X(name, address, id, direct) T_##name = id,
     M0_MSX_BIOS(X)
 #undef X
-    T_TICK = M0_MSX_BIOS_TICK
+    T_TICK = M0_MSX_BIOS_TICK,
+    T_SLOTRET = M0_MSX_BIOS_SLOTRET
 };
 #define ENTRY(address, id) [address] = 0xd3, [(address) + 1] = (id), [(address) + 2] = 0xc9
 
@@ -130,7 +131,10 @@ const uint8_t msx_bios[MSX_BIOS_BYTES] = {
 #define X(name, address, id, direct) ENTRY(address, id),
     M0_MSX_BIOS(X)
 #undef X
-    [0x1c] = 0xdd, [0x1d] = 0xe9,      /* CALSLT: JP (IX); the slot is not switched */
+    /* CHGET waits for a character: EI; test the buffer; HALT until the interrupt fills it */
+    [0x9f] = 0xc3, [0xa0] = 0xb0, [0xa1] = 0x01,
+    [0x1b0] = 0xfb, 0xd3, T_CHSNS, 0x20, 0x03, 0x76, 0x18, 0xf9, 0xd3, T_CHGET, 0xc9,
+    [0x1c0] = 0xd3, T_SLOTRET, 0xc9,   /* CALSLT / CALLF: the callee returns here */
     [0x38] = 0xc3, [0x39] = 0x70, [0x3a] = 0x01, /* KEYINT */
     /* KEYINT body, as the BIOS has it: every register saved (IX and IY too: games
      * run their logic in the H.TIMI hook, and keep object pointers in IX), H.KEYI, the
@@ -159,6 +163,7 @@ enum {
     RG0SAV = 0xf3df, STATFL = 0xf3e7, FORCLR = 0xf3e9, BAKCLR = 0xf3ea, BDRCLR = 0xf3eb,
     SCRMOD = 0xfcaf, JIFFY = 0xfc9e, EXPTBL = 0xfcc1, RAMAD0 = 0xf341, HIMEM = 0xfc4a,
     LINL40 = 0xf3ae, LINL32 = 0xf3af, LINLEN = 0xf3b0, GETPNT = 0xf3fa, PUTPNT = 0xf3f8, OLDKEY = 0xfbda, NEWKEY = 0xfbe5, CRTCNT = 0xf3b1, CLIKSW = 0xf3db, CSRY = 0xf3dc, CSRX = 0xf3dd, H_KEYI = 0xfd9a,
+    KEYBUF = 0xfbf0, BUFEND = 0xfc18, GRPACX = 0xfcb7, GRPACY = 0xfcb9, ATRBYT = 0xf3f2,
     NAMBAS = 0xf922, CGPBAS = 0xf924, PATBAS = 0xf926, ATRBAS = 0xf928
 };
 
@@ -187,7 +192,8 @@ void msx_remap(void) {
         if (slot == 1 && w >= 2 && w < 6 && (m->cart_mask >> w & 1)) {
             m->cart_vis |= (uint8_t)(1u << w);
 #if !SG_MSX_PACKED && !defined(SG_MSX_TRACE)
-            m->rd_win[w] = m->rom + (uint32_t)m->page[w] * M0_MSX_PAGE;
+            if (w == 4 && m->scc_on) m->rd_win[w] = 0; /* shared with the SCC: read the slow way */
+            else m->rd_win[w] = m->rom + (uint32_t)m->page[w] * M0_MSX_PAGE;
 #endif
         } else if (slot == 3 && w >= 8 - ram_windows) {
             m->rd_win[w] = m->wr_win[w] = m->ram + (w - (8 - ram_windows)) * 0x2000u;
@@ -205,14 +211,17 @@ void msx_mapper_write(uint16_t a, uint8_t v) {
     if (a < 0x4000 || a >= 0xc000 || !(m->cart_vis >> (a >> 13) & 1)) return;
     if (m->msx_mapper == M0_MSX_KONAMI_SCC) {
         if (m->scc_on && a >= 0x9800 && a < 0xa000) { msx_scc_write(a & 0xff, v); return; } /* the SCC replaces the ROM there */
-        if (a >= 0x9000 && a < 0x9800) m->scc_on = (v & 0x3f) == 0x3f; /* the bank register's value switches the sound chip on */
+        if (a >= 0x9000 && a < 0x9800 && m->scc_on != ((v & 0x3f) == 0x3f)) {
+            m->scc_on = (v & 0x3f) == 0x3f; /* the bank register's value switches the sound chip on */
+            msx_remap();
+        }
     }
     if (!m0_msx_bank_write(m->msx_mapper, a, v, m->rom_units, window)) return;
     for (unsigned w = 2; w < 6; w++) { /* only the windows that move: games write these registers often */
         if (window[w] < 0 || m->page[w] == window[w]) continue;
         m->page[w] = (uint16_t)window[w];
 #if !SG_MSX_PACKED && !defined(SG_MSX_TRACE)
-        if (m->cart_vis >> w & 1) m->rd_win[w] = m->rom + (uint32_t)window[w] * M0_MSX_PAGE;
+        if (m->cart_vis >> w & 1 && !(w == 4 && m->scc_on)) m->rd_win[w] = m->rom + (uint32_t)window[w] * M0_MSX_PAGE;
 #endif
     }
 }
@@ -226,7 +235,10 @@ static uint8_t bios_byte(uint16_t a) {
 }
 uint8_t msx_read_slow(uint16_t a) {
     if (a < 0x4000 && !(machine.ppi_a & 3)) return bios_byte(a);
-    if (machine.cart_vis >> (a >> 13) & 1) return cart_byte(a >> 13, a);
+    if (machine.cart_vis >> (a >> 13) & 1) {
+        if (machine.scc_on && a >= 0x9800 && a < 0xa000) return msx_scc_read(a & 0xff);
+        return cart_byte(a >> 13, a);
+    }
     return 0xff;
 }
 
@@ -421,7 +433,7 @@ static void put_char(uint8_t c) {
 /* Pad bits as sg1000_buttons: 1 up, 2 down, 4 left, 8 right, 16 button 1, 32 button 2. */
 static uint8_t key_row(unsigned row) {
     sg1000_t *m = &machine;
-    uint8_t v = 0xff;
+    uint8_t v = row < 11 ? (uint8_t)~m->keys[row] : 0xff;
     if (row == 7 && m->pause) v &= (uint8_t)~0x80;                 /* RETURN */
     if (row == 8) {
         const uint8_t b = m->buttons[0];
@@ -432,6 +444,84 @@ static uint8_t key_row(unsigned row) {
         if (b & 8) v &= (uint8_t)~0x80;                            /* RIGHT */
     }
     return v;
+}
+
+void msx_key(unsigned row, unsigned bit, int down) {
+    if (row >= 11 || bit >= 8) return;
+    if (down) machine.keys[row] |= (uint8_t)(1u << bit);
+    else machine.keys[row] &= (uint8_t)~(1u << bit);
+}
+
+/* The character of a key (international matrix): 0 for the keys that type nothing. */
+static uint8_t key_char(unsigned row, unsigned bit, int shift, int ctrl, int caps) {
+    static const char *const plain[3] = { "01234567", "89-=\\[];", "'`,./" };
+    static const char *const shifted[3] = { ")!@#$%^&", "*(_+|{}:", "\"~<>?" };
+    static const uint8_t control[2][8] = { { 0, 0, 27, 9, 0, 8, 24, 13 }, { 32, 11, 18, 127, 29, 30, 31, 28 } };
+    if (row == 7 || row == 8) return control[row - 7][bit];
+    if (row >= 6) return 0;
+    if (row < 2 || (row == 2 && bit < 5)) return (uint8_t)(shift ? shifted : plain)[row][bit];
+    if (row == 2 && bit == 5) return 0; /* the dead key */
+    const unsigned letter = row == 2 ? bit - 6 : 2 + (row - 3) * 8 + bit; /* A B | C-J | K-R | S-Z */
+    if (ctrl) return (uint8_t)(letter + 1);
+    return (uint8_t)((shift ^ caps ? 'A' : 'a') + letter);
+}
+
+/* The interrupt's key scan: keys that went down since the last one enter the buffer. */
+static void key_scan(void) {
+    sg1000_t *m = &machine;
+    const uint8_t row6 = rd(NEWKEY + 6);
+    for (unsigned r = 0; r < 9; r++) {
+        const uint8_t down = (uint8_t)(rd((uint16_t)(OLDKEY + r)) & ~rd((uint16_t)(NEWKEY + r)));
+        if (!down) continue;
+        for (unsigned b = 0; b < 8; b++) {
+            if (!(down >> b & 1)) continue;
+            if (r == 6 && b == 3) m->caps ^= 1;
+            const uint8_t c = key_char(r, b, !(row6 & 1), !(row6 & 2), m->caps);
+            const uint16_t put = rd16(PUTPNT), next = (uint16_t)(put + 1 >= BUFEND ? KEYBUF : put + 1);
+            if (!c || next == rd16(GETPNT)) continue;
+            wr(put, c);
+            wr16(PUTPNT, next);
+        }
+    }
+}
+
+/* GRPPRT in screen 2: the character's set pixels at the graphic cursor, in ATRBYT's colour. */
+static void graphic_char(uint8_t c) {
+    const unsigned x = rd16(GRPACX) & 511u, y = rd16(GRPACY) & 511u;
+    const uint8_t colour = rd(ATRBYT) & 15;
+    const uint16_t patterns = rd16(CGPBAS), colours = (uint16_t)(rd16(TABLES(2) + 2));
+    for (unsigned row = 0; row < 8 && y + row < 192; row++) {
+        const unsigned bits = (unsigned)msx_font[c * 8u + row] << 8 >> (x & 7);
+        for (unsigned half = 0; half < 2; half++) {
+            const uint8_t b = (uint8_t)(half ? bits : bits >> 8);
+            const unsigned column = (x >> 3) + half;
+            if (!b || column >= 32) continue;
+            const unsigned at = (y + row) / 8 * 256 + column * 8 + ((y + row) & 7);
+            vdp_address((uint16_t)(patterns + at), 0);
+            const uint8_t old = msx_vdp_in(0x98);
+            vdp_address((uint16_t)(patterns + at), 1);
+            vdp_put(old | b);
+            vdp_address((uint16_t)(colours + at), 0);
+            const uint8_t attribute = msx_vdp_in(0x98);
+            vdp_address((uint16_t)(colours + at), 1);
+            vdp_put((uint8_t)((attribute & 15) | colour << 4));
+        }
+    }
+    wr16(GRPACX, (uint16_t)(x + 8));
+}
+
+/* An inter-slot call: the target's page shows the slot until the callee returns. */
+static void far_call(unsigned slot, uint16_t target) {
+    sg1000_t *m = &machine;
+    const unsigned shift = (target >> 14) * 2u;
+    const uint8_t old = m->ppi_a;
+    Z.sp = (uint16_t)(Z.sp - 6);
+    wr16((uint16_t)(Z.sp + 4), old);
+    wr16((uint16_t)(Z.sp + 2), 0x1c0);
+    wr16(Z.sp, target);       /* the stub's RET goes there */
+    if (shift) m->ppi_a = (uint8_t)((old & ~(3u << shift)) | ((slot & 3u) << shift)); /* page 0 stays the BIOS */
+    msx_remap();
+    Z.iff1 = Z.iff2 = 0;
 }
 
 static unsigned stick_direction(uint8_t b) {
@@ -468,13 +558,21 @@ static void trap(unsigned id) {
         Z.iff1 = Z.iff2 = 0;
         break;
     }
-    case T_CALLF: { /* RST 30h; DB slot; DW address: the slot is not switched */
+    case T_CALLF: { /* RST 30h; DB slot; DW address */
         const uint16_t data = rd16(Z.sp), target = rd16((uint16_t)(data + 1));
-        wr16(Z.sp, (uint16_t)(data + 3));  /* where the callee returns to */
-        Z.sp = (uint16_t)(Z.sp - 2);
-        wr16(Z.sp, target);                /* the stub's RET goes there */
+        const uint8_t slot = rd(data);
+        wr16(Z.sp, (uint16_t)(data + 3));  /* where the caller goes on */
+        far_call(slot, target);
         break;
     }
+    case T_CALSLT: far_call(Z.iy >> 8, Z.ix); break;
+    case T_SLOTRET:
+        m->ppi_a = (uint8_t)rd16(Z.sp);
+        Z.sp = (uint16_t)(Z.sp + 2);
+        msx_remap();
+        break;
+    case T_KILBUF: wr16(GETPNT, rd16(PUTPNT)); break;
+    case T_GRPPRT: graphic_char(Z.a); break;
     case T_DCOMPR:
         Z.f = (uint8_t)((Z.hl == Z.de ? Z80_Z : 0) | (Z.hl < Z.de ? Z80_C : 0) | Z80_N);
         break;
@@ -544,10 +642,11 @@ static void trap(unsigned id) {
     case T_WSLREG: m->ppi_a = Z.a; msx_remap(); break;
     case T_RDVDP: Z.a = msx_vdp_in(0x99); break;
     case T_SNSMAT: Z.a = key_row(Z.a); break;
-    case T_CHSNS: Z.f = (uint8_t)((m->buttons[0] & 0x1f) || m->pause ? 0 : Z80_Z); break;
+    case T_CHSNS: Z.f = (uint8_t)((Z.f & Z80_C) | (rd16(GETPNT) != rd16(PUTPNT) ? 0 : Z80_Z)); break;
     case T_CHGET: {
-        const uint8_t b = m->buttons[0];
-        Z.a = m->pause ? 13 : b & 16 ? 32 : b & 1 ? 30 : b & 2 ? 31 : b & 4 ? 29 : b & 8 ? 28 : 0;
+        const uint16_t get = rd16(GETPNT);
+        Z.a = rd(get);
+        wr16(GETPNT, (uint16_t)(get + 1 >= BUFEND ? KEYBUF : get + 1));
         break;
     }
     case T_CHPUT: put_char(Z.a); break;
@@ -558,6 +657,7 @@ static void trap(unsigned id) {
             wr((uint16_t)(OLDKEY + r), rd((uint16_t)(NEWKEY + r)));
             wr((uint16_t)(NEWKEY + r), key_row(r));
         }
+        key_scan();
         break;
     default: break;
     }
@@ -647,7 +747,7 @@ void msx_boot(void) {
     for (unsigned r = 0; r < 14; r++) m->ay_reg[r] = r == 7 ? 0xb8 : 0;
     m->ay_reg[15] = 0x8f;
     m->ay_lfsr = 1;
-    m->scc_on = m->scc_enable = m->click_used = m->click = 0;
+    m->scc_on = m->scc_enable = m->scc_deform = m->click_used = m->click = 0;
     memset(m->scc_vol, 0, sizeof m->scc_vol);
     wr(RG0SAV + 1, 0xe0);
     booting = 1; /* the boot costs no emulated time */

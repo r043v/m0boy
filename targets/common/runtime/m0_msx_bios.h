@@ -12,8 +12,10 @@
     X(CHGMOD, 0x5f, 16, 1) X(CHGCLR, 0x62, 17, 1) X(CLRSPR, 0x69, 18, 1) X(INITXT, 0x6c, 19, 1) X(INIT32, 0x6f, 20, 1) \
     X(INIGRP, 0x72, 21, 1) X(INIMLT, 0x75, 22, 1) X(SETTXT, 0x78, 23, 1) X(SETT32, 0x7b, 24, 1) X(SETGRP, 0x7e, 25, 1) \
     X(SETMLT, 0x81, 26, 1) X(GICINI, 0x90, 27, 1) X(WRTPSG, 0x93, 28, 1) X(RDPSG, 0x96, 29, 1) X(CHSNS, 0x9c, 37, 1) \
-    X(CHGET, 0x9f, 38, 1) X(CHPUT, 0xa2, 40, 1) X(CLS, 0xc3, 30, 1) X(POSIT, 0xc6, 41, 1) X(GTSTCK, 0xd5, 31, 1) \
+    X(CHGET, 0x9f, 38, 0) X(CHPUT, 0xa2, 40, 1) X(CLS, 0xc3, 30, 1) X(POSIT, 0xc6, 41, 1) X(GTSTCK, 0xd5, 31, 1) \
     X(GTTRIG, 0xd8, 32, 1) X(GTPAD, 0xdb, 39, 1) X(GTPDL, 0xde, 39, 1) X(RSLREG, 0x138, 33, 1) X(WSLREG, 0x13b, 34, 0) \
-    X(RDVDP, 0x13e, 35, 1) X(SNSMAT, 0x141, 36, 1)
+    X(RDVDP, 0x13e, 35, 1) X(SNSMAT, 0x141, 36, 1) \
+    X(CALSLT, 0x1c, 43, 0) X(GRPPRT, 0x8d, 45, 1) X(KILBUF, 0x156, 46, 1)
 #define M0_MSX_BIOS_TICK 42 /* the interrupt handler's JIFFY count (no entry point) */
+#define M0_MSX_BIOS_SLOTRET 44 /* the way back from CALSLT / CALLF (no entry point) */
 #endif
