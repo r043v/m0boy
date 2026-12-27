@@ -34,9 +34,16 @@ static uint32_t scs_word(M0Machine *m, uint32_t address) {
     case 0xe000e180u: return m->nvic_enable;
     case 0xe000e200u: return m->nvic_pending;
     case 0xe000e280u: return m->nvic_pending;
-    case 0xe000ed04u:
-        return (m->systick_pending ? 1u << 26 : 0) |
-               (m->pendsv_pending ? 1u << 28 : 0) | m->cpu.exception;
+    case 0xe000ed00u: return 0x410cc601u;                               /* CPUID: Cortex-M0+ r0p1 */
+    case 0xe000ed04u: {
+        /* VECTPENDING: the pending, enabled exception, PRIMASK or not */
+        M0Machine as_taken = *m;
+        as_taken.cpu.primask = 0; as_taken.cpu.exception = 0; as_taken.cpu.fault = 0;
+        return (m->systick_pending ? 1u << 26 : 0) | (m->pendsv_pending ? 1u << 28 : 0) |
+               ((m->nvic_pending & m->nvic_enable) ? 1u << 22 : 0) |
+               (uint32_t)m0_machine_pending_exception(&as_taken) << 12 | m->cpu.exception;
+    }
+    case 0xe000ed1cu: return (uint32_t)m->svcall_priority << 24;
     case 0xe000ed08u: return m->cpu.vector_base;
     case 0xe000ed0cu: return 0xfa050000u;
     case 0xe000ed20u: return (uint32_t)m->pendsv_priority << 16 |
@@ -67,15 +74,18 @@ static void scs_write(M0Machine *m, uint32_t address, uint32_t value, uint32_t m
         if (value & (1u << 27)) m->pendsv_pending = 0;
         break;
     case 0xe000ed08u: m->cpu.vector_base = value & ~0x7fu; break;
+    case 0xe000ed1cu:
+        if (mask & 0xff000000u) m->svcall_priority = (uint8_t)(value >> 24) & 0xc0u;
+        break;
     case 0xe000ed20u:
-        m->pendsv_priority = (uint8_t)(value >> 16);
-        m->systick_priority = (uint8_t)(value >> 24);
+        if (mask & 0x00ff0000u) m->pendsv_priority = (uint8_t)(value >> 16) & 0xc0u;
+        if (mask & 0xff000000u) m->systick_priority = (uint8_t)(value >> 24) & 0xc0u;
         break;
     default:
         if (address >= 0xe000e400u && address < 0xe000e420u)
             for (unsigned i = 0; i < 4; ++i)
                 if (mask & (255u << (8 * i)))
-                    m->irq_priority[address - 0xe000e400u + i] = (uint8_t)(value >> (8 * i));
+                    m->irq_priority[address - 0xe000e400u + i] = (uint8_t)(value >> (8 * i)) & 0xc0u;
         break;
     }
 }
@@ -150,10 +160,11 @@ unsigned m0_machine_pending_exception_slow(const M0Machine *m) {
     /* nothing pending and enabled: no exception to choose (the common case) */
     if (!(m->systick_pending | m->pendsv_pending | (m->nvic_pending & m->nvic_enable))) return 0;
     unsigned selected = 0; uint8_t priority = 255;
-    if (m->systick_pending && m->systick_priority < priority)
-        selected = 15, priority = m->systick_priority;
+    /* equal priorities: the lower exception number wins */
     if (m->pendsv_pending && m->pendsv_priority < priority)
         selected = 14, priority = m->pendsv_priority;
+    if (m->systick_pending && m->systick_priority < priority)
+        selected = 15, priority = m->systick_priority;
     uint32_t ready = m->nvic_pending & m->nvic_enable;
     for (uint32_t bits = ready; bits; bits &= bits - 1) {
         unsigned irq = (unsigned)__builtin_ctz(bits);
@@ -165,6 +176,7 @@ unsigned m0_machine_pending_exception_slow(const M0Machine *m) {
     if (cpu->exception) {
         uint8_t active = cpu->exception == 15 ? m->systick_priority :
                          cpu->exception == 14 ? m->pendsv_priority :
+                         cpu->exception == 11 ? m->svcall_priority :
                          cpu->exception >= 16 ? m->irq_priority[cpu->exception - 16] : 0;
         if (priority >= active) return 0;
     }

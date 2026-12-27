@@ -29,7 +29,7 @@ struct M0Machine {
     uint32_t systick_ctrl, systick_load, systick_val;
     uint32_t nvic_enable, nvic_pending;
     uint32_t systick_pending, pendsv_pending;
-    uint8_t irq_priority[32], systick_priority, pendsv_priority;
+    uint8_t irq_priority[32], systick_priority, pendsv_priority, svcall_priority; /* bits 7:6 */
     uint64_t accounted_cycles;
     uint8_t bus_fault;
 };

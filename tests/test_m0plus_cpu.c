@@ -1,3 +1,5 @@
+/* the checks are asserts: kept in a release build */
+#undef NDEBUG
 #include "m0_cpu.h"
 #include "m0_machine.h"
 #include <assert.h>
@@ -130,6 +132,35 @@ int main(void) {
         assert(m0_machine_read(&machine, 0xe000e018, 4) == 995);
         m0_machine_tick(&machine, &machine.cpu, 0);
         assert(machine.systick_val == 995);
+    }
+    {
+        /* NVIC and SCB as ARMv6-M has them: two priority bits, byte writes keep their neighbours, PendSV (14)
+         * before SysTick (15) at equal priority, CPUID, and SVC under PRIMASK escalates to HardFault. */
+        static uint8_t image[128];
+        M0Machine machine;
+        image[1] = 0x01; image[3] = 0x20; image[4] = 9; image[5] = 0x40;
+        image[8] = 0x00; image[9] = 0xdf;                   /* svc 0 */
+        image[12] = 0x21; image[13] = 0x40;                 /* HardFault vector */
+        image[44] = 0x31; image[45] = 0x40;                 /* SVCall vector */
+        m0_machine_init(&machine, image, sizeof image, 0x4000, 0x20000000);
+        machine.cpu.r[13] = 0x20000100;
+        assert(m0_machine_read(&machine, 0xe000ed00, 4) == 0x410cc601u);
+        m0_machine_write(&machine, 0xe000e400, 0xffffffffu, 4);
+        assert(m0_machine_read(&machine, 0xe000e400, 4) == 0xc0c0c0c0u);
+        m0_machine_write(&machine, 0xe000ed20, 0xc0400000u, 4);
+        m0_machine_write(&machine, 0xe000ed23, 0x80, 1);    /* SysTick's byte only */
+        assert(m0_machine_read(&machine, 0xe000ed20, 4) == 0x80400000u);
+        m0_machine_write(&machine, 0xe000ed1f, 0xff, 1);    /* SHPR2: SVCall */
+        assert(m0_machine_read(&machine, 0xe000ed1c, 4) == 0xc0000000u);
+        m0_machine_write(&machine, 0xe000ed20, 0, 4);
+        m0_machine_write(&machine, 0xe000ed04, (1u << 28) | (1u << 26), 4);
+        assert(((m0_machine_read(&machine, 0xe000ed04, 4) >> 12) & 0x1ffu) == 14);   /* VECTPENDING */
+        assert(m0_machine_pending_exception(&machine) == 14);
+        machine.pendsv_pending = machine.systick_pending = 0;
+        machine.cpu.primask = 1;
+        machine.cpu.r[15] = 0x4008;
+        m0_cpu_step(&machine.cpu);
+        assert(!machine.cpu.fault && machine.cpu.exception == 3 && machine.cpu.r[15] == 0x4020);
     }
     puts("M0+ CPU basic bus/branch parity OK");
     return 0;

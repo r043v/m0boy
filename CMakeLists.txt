@@ -873,6 +873,11 @@ if(BUILD_TESTS)
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_profile_sessions.py"
                     "$<TARGET_FILE:sg1000_host>")
     endif()
+    if(TARGET SDL2::SDL2)
+        add_executable(test_gm0_scs tests/test_gm0_scs.c targets/m0plus/gm0/aka.c)
+        target_link_libraries(test_gm0_scs PRIVATE SDL2::SDL2 z m pthread)
+        add_test(NAME gm0_scs COMMAND test_gm0_scs)
+    endif()
     add_test(NAME nes_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_nes_e2e.py"
     )

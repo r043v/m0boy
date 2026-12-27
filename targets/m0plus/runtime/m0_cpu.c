@@ -308,7 +308,8 @@ void m0_cpu_execute(M0Cpu *m, uint32_t pc, uint16_t op, uint16_t op2) {
         }
         cycles = 1 + n;
     } else if ((op & 0xff00u) == 0xdf00u) {
-        m0_cpu_exception(m, 11); cycles = 0;
+        /* SVC that PRIMASK keeps from being taken escalates to HardFault */
+        m0_cpu_exception(m, m->primask ? 3 : 11); cycles = 0;
     } else if ((op & 0xf000u) == 0xd000u && ((op >> 8) & 15u) < 14u) {
         if (cond(m, (op >> 8) & 15u)) {
             branch_local(m, pc + 4u + (uint32_t)((int32_t)(int8_t)(op & 255u) * 2)); cycles = 2;

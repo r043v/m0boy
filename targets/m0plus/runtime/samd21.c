@@ -417,7 +417,7 @@ static uint32_t periph_read(Samd21 *b, uint32_t a, uint32_t m) {
     uint32_t r = a & 0x3fcu, base = a & ~0x3ffu;
     switch (base) {
     case 0x40000800u:                                       /* SYSCTRL */
-        if (r == 0x0c) return 0xd2u | (b->dpll_on ? (3u << 9) : 0u);
+        if (r == 0x0c) return 0xd2u | (b->dpll_on ? (3u << 15) : 0u);     /* DPLLLCKR, DPLLLCKF */
         if (r == 0x50) return b->dpll_on ? 3u : 0u;
         return 0;
     case 0x41004000u:                                       /* NVMCTRL */
@@ -468,9 +468,10 @@ static void periph_write(Samd21 *b, uint32_t a, uint32_t v, uint32_t m) {
         return;
     case 0x40000c00u:
         if (r == 0x04) {
-            uint32_t id = (v >> 8) & 15u, w = MERGE(b->gclk_gen[id], v, m);
+            /* GENCTRL: ID bits 3:0, SRC bits 12:8, GENEN bit 16 */
+            uint32_t id = v & 15u, w = MERGE(b->gclk_gen[id], v, m);
             b->gclk_gen[id] = w;
-            if (id == 6u) b->gclk6_pll = (w & (1u << 6)) != 0u && ((w >> 16) & 0x1fu) == 8u;
+            if (id == 6u) b->gclk6_pll = (w & (1u << 16)) != 0u && ((w >> 8) & 0x1fu) == 8u;
         }
         return;
     case 0x41004400u:

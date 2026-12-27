@@ -288,7 +288,8 @@ static unsigned SCR_W = 160, SCR_H = 128;
 /* 1 tick = 1 cycle CPU ; Pokitto : l'horloge configurée par le guest
  * (pk_core_hz : IRC 12 MHz ou sortie PLL telle que programmée) */
 static double emuTicksPerSec = 48000000.0;
-static uint32_t emuTicksPerMs = 48000u; /* 1 ms émulée = 48000 cycles */
+static uint32_t emuTicksPerMs = 48000u; /* période SysTick : SYST_RVR + 1, 1 ms à 48 MHz au départ */
+static uint32_t systickCsr = 7u;        /* ENABLE|TICKINT|CLKSOURCE : supposé armé tant que non écrit */
 static uint32_t emuTicksPerUs = 48u;
 /* Cache du NVMCTRL (datasheet 22.6.7, actif au reset : CTRLB.CACHEDIS=0) :
  * direct-mapped, 8 lignes de 64 bits.  Un défaut coûte l'état d'attente
@@ -3523,7 +3524,7 @@ static void nvic_return(void) {
 static uint32_t scs_read(uint32_t a) {
     switch (a) {
     case 0xe000e010u: { /* SYST_CSR : ENABLE|TICKINT|CLKSOURCE (+ COUNTFLAG) */
-        uint32_t v = 0x7u;
+        uint32_t v = systickCsr;
         if (sysTickCountFlag) { v |= 1u << 16; sysTickCountFlag = 0; }
         return v; }
     case 0xe000e014u: return emuTicksPerMs - 1u;                                        /* SYST_RVR */
@@ -3547,6 +3548,12 @@ static void scs_write(uint32_t a, uint32_t v, uint32_t m) {
     spiOnly = 0; /* SysTick : l'échéance absolue tcDeadline n'est plus valable */
     irq_work();
     switch (a) {
+    case 0xe000e010u: systickCsr = MERGE(systickCsr, v, m) & 7u; return;
+    case 0xe000e014u: { /* rechargement 0 : le compteur s'arrête (ARMv6-M B3.3.1) */
+        const uint32_t load = MERGE(emuTicksPerMs - 1u, v, m) & 0xffffffu;
+        if (load) emuTicksPerMs = load + 1u; else systickCsr &= ~1u;
+        sysTickBase = tickCount;
+        return; }
     case 0xe000e018u: sysTickBase = tickCount; return;          /* SYST_CVR : toute écriture le remet à 0 */
     case 0xe000e100u: nvicIser |= v; return;
     case 0xe000e180u: nvicIser &= ~v; return;
@@ -3673,7 +3680,7 @@ static uint32_t periph_read(uint32_t a, uint32_t m) {
     switch (APB_PERIPH(a)) {
     case P_SYSCTRL:
         if (r == 0x0c)                                      /* PCLKSR : tout prêt */
-            return 0b11010010u | (dpllOn ? (1u << 9) | (1u << 10) : 0u); /* DPLLLCKF/DPLLLCKR */
+            return 0b11010010u | (dpllOn ? (1u << 15) | (1u << 16) : 0u); /* DPLLLCKF/DPLLLCKR */
         if (r == 0x50) {                                    /* DPLLSTATUS : LOCK|CLKRDY */
             if (ENVFLAG("EMU_SYSCTRL_DEBUG")) fprintf(stderr, "[sysctrl] r050 -> %d\n", dpllOn);
             return dpllOn ? 3u : 0u;
@@ -4071,15 +4078,16 @@ static void periph_write(uint32_t a, uint32_t v, uint32_t m) {
          * générateur 6 (SERCOM4) est suivi : au-delà de 24 MHz l'écran le
          * fait venir du FDPLL96M. */
         if (r == 0x04) {
-            uint32_t id = (v >> 8) & 0xfu, w = MERGE(gclkGenCtrl[id], v, m);
+            /* GENCTRL : ID bits 3:0, SRC bits 12:8, GENEN bit 16 */
+            uint32_t id = v & 0xfu, w = MERGE(gclkGenCtrl[id], v, m);
             gclkGenCtrl[id] = w;
-            if (id == 6u) gclk6Pll = (w & (1u << 6)) != 0u && ((w >> 16) & 0x1fu) == 0x8u;
+            if (id == 6u) gclk6Pll = (w & (1u << 16)) != 0u && ((w >> 8) & 0x1fu) == 8u;
         }
         if (!dbg()) return;
         if (r == 0x00 && (m >> 16) && dbgTc4Cfg < 16) { fprintf(stderr, "[gclk] CLKCTRL <- %x\n", v >> 16); dbgTc4Cfg++; }
         if (r == 0x04 || r == 0x08)
             fprintf(stderr, "[gclk] %s <- %x%s\n", r == 0x04 ? "GENCTRL" : "GENDIV", v,
-                    r == 0x04 && ((v >> 8) & 0xfu) == 6u ? (gclk6Pll ? " (SERCOM4 sur FDPLL96M)" : " (SERCOM4 sur DFLL48M)") : "");
+                    r == 0x04 && (v & 0xfu) == 6u ? (gclk6Pll ? " (SERCOM4 sur FDPLL96M)" : " (SERCOM4 sur DFLL48M)") : "");
         return;
     case P_NVMCTRL:
         nvmctrl_write(r, v, m);
@@ -4249,8 +4257,9 @@ static void tc_process(uint32_t n) {
     if (emuTarget == TGT_META) {
         while (systick_elapsed() >= (int)emuTicksPerMs) { /* enroulement de CVR : SysTick en attente */
             sysTickBase += emuTicksPerMs;
-            sysTickPend = 1;
+            if (!(systickCsr & 1u)) continue;
             sysTickCountFlag = 1;
+            if (systickCsr & 2u) sysTickPend = 1;
             irq_work();
         }
     }
@@ -5558,7 +5567,7 @@ static void reset_core(void) {
     spiRxN = 0; spiLastDone = spiPrevDone = 0;
     dacData = 0;
     spiDmaCh = -1; spiBeatAcc = 0; spiBeatTicks = 20; spiBaud = 0;
-    dpllOn = 0; dpllLdr = 95; gclk6Pll = 0; memset(gclkGenCtrl, 0, sizeof gclkGenCtrl);
+    dpllOn = 0; dpllLdr = 95; gclk6Pll = 0; systickCsr = 7u; emuTicksPerMs = 48000u; memset(gclkGenCtrl, 0, sizeof gclkGenCtrl);
     memset(dmacIntFlag, 0, sizeof dmacIntFlag);
     timerFrom = spiFrom = timerDeadline = tickCount; spiOnly = 0;
     dacWrites = 0;
