@@ -67,7 +67,7 @@ int main(void)
     memset(&machine, 0, sizeof machine);
     machine.vram[0] = 0;
     unsigned n = 0;
-    for (unsigned round = 0; round < 8; round++) {
+    for (unsigned round = 0; round < 64; round++) {
         memset(&machine.ppu_regs, 0, sizeof machine.ppu_regs);
         machine.ppu_regs[0] = (uint8_t)((round == 3 ? 0x80 : 0) | rnd(16));
         machine.ppu_regs[1] = (uint8_t)rnd(256);

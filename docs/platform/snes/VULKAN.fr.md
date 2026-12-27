@@ -41,7 +41,7 @@ demande Vulkan.
 
 Le renderer logiciel (`targets/snes/runtime/snes_ppu.c`, `snes_render_line`)
 est l'oracle. Le test `snes_vulkan`
-(`targets/snes/tests/snes_vulkan_test.c`) compare pixel à pixel 8 trames
+(`targets/snes/tests/snes_vulkan_test.c`) compare pixel à pixel 64 trames
 synthétiques aléatoires (tous les modes, registres, VRAM, CGRAM, OAM,
 défilements, fenêtres, maths de couleur, pseudo-hires et écritures en cours
 d'image). Le projet PC généré a été vérifié avec et sans Vulkan sur la

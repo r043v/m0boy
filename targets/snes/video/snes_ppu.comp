@@ -334,7 +334,7 @@ void main()
     object_pixel(y, x, obj_color, obj_level);
     const uint step = hires_mode != 0u ? 2u : 1u;
     uint mcolor, mlayer;
-    compose_screen(0u, step, 0u, present, cls, x, y, mode, hires_mode, obj_color, obj_level, mcolor, mlayer);
+    compose_screen(0u, step, hires_mode, present, cls, x, y, mode, hires_mode, obj_color, obj_level, mcolor, mlayer);
     const uint clip = reg(0x30u) >> 6, prevent = (reg(0x30u) >> 4) & 3u;
     const uint from_sub = reg(0x30u) & 2u;
     const uint math_on = (prevent != 3u && (reg(0x31u) & 0x3fu) != 0u) ? 1u : 0u;
@@ -343,7 +343,7 @@ void main()
     const uint need_sub = (hires != 0u || (math_on != 0u && from_sub != 0u)) ? 1u : 0u;
     uint scolor = 0u, slayer = 5u;
     if (need_sub != 0u)
-        compose_screen(1u, step, hires_mode != 0u ? 1u : 0u, present, cls, x, y, mode, hires_mode,
+        compose_screen(1u, step, 0u, present, cls, x, y, mode, hires_mode,
                        obj_color, obj_level, scolor, slayer);
     const bool inside = color_window != 0u && in_window(5u, x);
     const bool clipped = in_region(clip, inside);
