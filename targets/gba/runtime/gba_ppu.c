@@ -432,7 +432,9 @@ static void cover(Composition *restrict c, const uint16_t *restrict layer,
 
 void gba_draw_line(GbaBus *g)
 {
+#ifdef GBA_VIDEO_CAPTURE
     gba_draw_line_calls++;
+#endif
     static const uint8_t shown[8] = {15, 7, 12, 4, 4, 4, 0, 0};
     uint16_t *line = g->pixels[g->vcount];
     unsigned mode = g->dispcnt & 7, enabled = (g->dispcnt >> 8) & 31;
