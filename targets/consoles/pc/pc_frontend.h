@@ -242,6 +242,8 @@ void pc_frontend_close(PcFrontend *pc);
 /* pc_vulkan.c: 1 with pc->vk and pc->window ready; 0 leaves the frontend as it was, for SDL's renderer. */
 int pc_vulkan_open(PcFrontend *pc, const char *title, int width, int height);
 /* Shows the picture the backend holds, width x height, placed and filtered as the front end is set. */
+struct M0VCapture;
+int pc_vulkan_frame(PcFrontend *pc, unsigned width, unsigned height, struct M0VCapture *capture);
 void pc_vulkan_show(PcFrontend *pc, unsigned width, unsigned height);
 void pc_vulkan_close(PcFrontend *pc);
 /* A frame drawn by the console's compositor (m0_vk_compositor) instead of pc_frontend_present: draws the capture

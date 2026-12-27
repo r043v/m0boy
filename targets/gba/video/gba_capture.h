@@ -46,6 +46,9 @@ enum {
 int gba_capture_init(M0VCapture *capture);
 void gba_capture_line(M0VCapture *capture, const GbaBus *g, unsigned y);
 void gba_capture_attach(M0VCapture *capture);
+void gba_capture_attach_bus(GbaBus *bus, M0VCapture *capture);
+/* Consume in order before the next LCD advance. */
+M0VCapture *gba_capture_take(void);
 void gba_capture_detach(void);
 
 #ifdef __cplusplus

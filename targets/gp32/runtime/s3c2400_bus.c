@@ -1,5 +1,10 @@
 #include "s3c2400_bus.h"
 
+#ifdef M0_ARM_PORT
+/* Current true-port scheduler slice (void * avoids exposing Arm920tAot here). */
+void *m0_arm_port_run;
+#endif
+
 #ifdef M0_GP32_RAM_PROFILE
 #include <inttypes.h>
 #include <stdio.h>

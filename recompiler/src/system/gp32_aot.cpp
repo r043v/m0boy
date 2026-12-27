@@ -33,6 +33,7 @@ using namespace armv4t;
 struct Program {
     Instructions code[2];
     std::set<uint32_t> executed;   // the exploration ran them
+    std::vector<uint8_t> image;
     uint32_t base = 0x0C000000;
     size_t size = 0;
     std::string digest;
@@ -91,6 +92,7 @@ bool load(const std::string& map_path, const std::string& image_path, Program& p
     if (!image_file) { error = "cannot read " + image_path; return false; }
     const std::vector<uint8_t> image((std::istreambuf_iterator<char>(image_file)), std::istreambuf_iterator<char>());
     const std::string digest = sha1_hex(image);
+    program.image = image;
     armv4t::CodeMap map;
     if (!map.read(map_path, error)) return false;
     if (map.has_image && (map.image_size != image.size() || map.digest != digest)) {
@@ -183,7 +185,51 @@ bool select_hot(const Gp32AotOptions& options, std::set<uint32_t>& hot, std::str
     return true;
 }
 
-unsigned compact_loop(std::ostream& out, bool profile, bool dispatch) {
+std::string port_tokens(std::string text, bool port) {
+    auto replace_all = [&](const char* token, const char* with) {
+        const size_t length = strlen(token);
+        for (size_t at; (at = text.find(token)) != std::string::npos;)
+            text.replace(at, length, with);
+    };
+    if (port) {
+        replace_all("@READY_BUDGET_TEST@", "");
+        replace_all("@READY_BUDGET_DEBIT@", "");
+        replace_all("@EXEC_BUDGET_STOP@", "");
+        replace_all("@EXEC_WAIT_STOP@", " || run->wait_span");
+        replace_all("@EXEC_BUDGET_DEBIT@", "");
+        replace_all("@EXEC_PORT_VALVE@",
+            "    if (__builtin_expect(++run->port_spins >= 4096u, 0)) { \\\n"
+            "        run->port_spins = 0; \\\n"
+            "        run->pc = (at); \\\n"
+            "        run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u; \\\n"
+            "        return ARM920T_INSTRUCTION; \\\n"
+            "    } \\\n");
+        replace_all("@COMPACT_BUDGET_STOP@", "");
+        replace_all("@COMPACT_WAIT_STOP@", " || run->wait_span");
+        replace_all("@COMPACT_BUDGET_DEBIT@", "");
+        replace_all("@COMPACT_PORT_VALVE@",
+            "        if (__builtin_expect(++run->port_spins >= 4096u, 0)) {\n"
+            "            run->port_spins = 0;\n"
+            "            run->pc = at;\n"
+            "            run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;\n"
+            "            return result;\n"
+            "        }\n");
+    } else {
+        replace_all("@READY_BUDGET_TEST@", " || *run->budget < count * run->cost");
+        replace_all("@READY_BUDGET_DEBIT@", "    *run->budget -= count * run->cost;\n");
+        replace_all("@EXEC_BUDGET_STOP@", " || run->cost > *run->budget");
+        replace_all("@EXEC_WAIT_STOP@", "");
+        replace_all("@EXEC_BUDGET_DEBIT@", "    *run->budget -= run->cost; \\\n");
+        replace_all("@EXEC_PORT_VALVE@", "");
+        replace_all("@COMPACT_BUDGET_STOP@", " || run->cost > *run->budget");
+        replace_all("@COMPACT_WAIT_STOP@", "");
+        replace_all("@COMPACT_BUDGET_DEBIT@", "        *run->budget -= run->cost;\n");
+        replace_all("@COMPACT_PORT_VALVE@", "");
+    }
+    return text;
+}
+
+unsigned compact_loop(std::ostream& out, bool profile, bool dispatch, bool port) {
     out << "typedef Arm920tStep (*Shape)(Arm920t *, uint32_t, uint32_t);\n";
     unsigned shapes = 0;
     for (int mode = ARM; mode <= THUMB; ++mode) {
@@ -226,7 +272,7 @@ unsigned compact_loop(std::ostream& out, bool profile, bool dispatch) {
         out << "\n};\n";
     }
     if (profile) out << kPROFILE;
-    std::string loop = kCOMPACT_LOOP;
+    std::string loop = port_tokens(kCOMPACT_LOOP, port);
     loop.replace(loop.find("@PROFILE@"), 9, profile ? "        count_page(at);\n" : "");
     loop.replace(loop.find("@DISPATCH@"), 10, dispatch ? R"(
         Page page = find(at, (cpu->cpsr & T) != 0);
@@ -242,13 +288,13 @@ unsigned compact_loop(std::ostream& out, bool profile, bool dispatch) {
     return shapes;
 }
 
-std::string part_header(unsigned index, bool count, bool selective) {
+std::string part_header(unsigned index, bool count, bool selective, bool port) {
     std::string text;
     for (const char* name : PUBLIC) text += fmt("#define %s m0_part%u_%s\n", name, index, name);
     text += kHEADER;
     text += count ? "void m0_gp32_count(uint32_t);\n#define COUNT(at) m0_gp32_count(at)\n"
                   : "#define COUNT(at) ((void)0)\n";
-    text += kPART_HEADER;
+    text += port_tokens(kPART_HEADER, port);
     if (selective) text += kCOLD;
     return text;
 }
@@ -275,7 +321,7 @@ size_t local_length(const Instructions& code, int mode, const std::vector<uint32
 // variables. The machine cannot tell it from the separate steps, which remain
 // for the cases run_ready() refuses.
 std::string local_run(const Instructions& code, int mode, const std::vector<uint32_t>& addresses,
-                      size_t first, size_t n, const std::map<uint32_t, std::string>& targets) {
+                      size_t first, size_t n, const std::map<uint32_t, std::string>& targets, bool port) {
     const unsigned width = kWidth[mode];
     const auto start = addresses[first], last = addresses[first + n - 1];
     std::string words;
@@ -286,7 +332,8 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
     // Re-enter the arithmetic directly until the scheduler needs control.
     uint32_t back;
     const bool loop = direct_target(mode, last, code.at(last), back) && back == start;
-    if (loop) out += fmt(R"(#ifdef M0_ARM_PORT_CLOCK
+    if (loop && port) out += fmt("        repeat_%08x: ;\n", start);
+    else if (loop) out += fmt(R"(#ifdef M0_ARM_PORT_CLOCK
             // run_ready charged the first lap. No memory or IRQ observation
             // is possible before the next scheduler boundary.
             const uint64_t lap_cost = (uint64_t)run->cost * %zu;
@@ -307,7 +354,20 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
             const auto label = targets.find(pc);
             out += fmt("            const bool taken = armv4t_pass(%u, %s);\n", cond, local.status().c_str());
             out += local.spill(last + width);
-            if (loop) {
+            if (loop && port) {
+                out += fmt(R"(            if (taken && run->left > %zu) {
+                run->left -= %zu;
+                cpu->r[15] = 0x%08xu;
+                if (++run->port_spins >= 4096u) {
+                    run->port_spins = 0;
+                    run->pc = 0x%08xu;
+                    run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;
+                    return ARM920T_INSTRUCTION;
+                }
+                goto repeat_%08x;
+            }
+)", n, n, start, start, start);
+            } else if (loop) {
                 out += fmt(R"(#ifdef M0_ARM_PORT_CLOCK
             if (taken && extra < limit) {
                 ++extra;
@@ -337,7 +397,7 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
 
 // A pair of guarded loads, e.g. a software timeout followed by an LCD
 // counter. Only skip whole laps whose two branches have proven outcomes.
-std::string paired_poll(const Instructions& code, uint32_t pc) {
+std::string paired_poll(const Instructions& code, uint32_t pc, bool port) {
     uint32_t words[6], target;
     std::string check;
     LocalAlu local;
@@ -385,6 +445,18 @@ std::string paired_poll(const Instructions& code, uint32_t pc) {
             unsigned other = poll_clocks(cpu, run, cpu->r[%u], &second);
             if (span > other) span = other;
 )", unsigned(armv4t_arm(words[0]).rn), unsigned(armv4t_arm(words[3]).rn));
+    if (port) {
+        return out + body + fmt(R"(            if (span && !pass2 && pass5 && run->left > 6) {
+)") + local.spill(pc) + fmt(R"(                run->left -= 5;
+                cpu->r[15] = 0x%08xu;
+                run->wait_span = span;
+                run->pc = 0x%08xu;
+                return ARM920T_INSTRUCTION;
+            }
+        }
+        }
+)", pc, pc + 20);
+    }
     return out + body + R"(            if (span && !pass2 && pass5) {
                 uint64_t clocks = span < *run->budget ? span : *run->budget;
 #ifdef M0_ARM_EVENT_WAIT
@@ -411,7 +483,7 @@ std::string paired_poll(const Instructions& code, uint32_t pc) {
 // Lower LDR [Rn], register operations and a back edge to a native loop.
 // A write to the base would invalidate the invariant port address.
 std::string poll_loop(WaitReport& waits, const Instructions& code, const std::vector<uint32_t>& addresses,
-                      size_t first, const std::set<uint32_t>* hot) {
+                      size_t first, const std::set<uint32_t>* hot, bool port) {
     const auto pc = addresses[first], word = code.at(pc);
     if ((word & 0xfff00fff) != 0xe5900000) return {};
     const auto load = armv4t_arm(word);
@@ -469,6 +541,53 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
             out += fmt(R"(            uint32_t sample;
             unsigned span = poll_clocks(cpu, run, cpu->r[%u], &sample);
 )", unsigned(load.rn));
+            if (port && !skip.empty()) {
+                // True-port clock: an invariant poll is one explicit hardware
+                // wait. No lap or cycle budget is charged here.
+                out += fmt(R"(            if (span && run->left >= %u) {
+)", n) + body + fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(branch.cond), local.status().c_str()) +
+                    fmt(R"(                if (repeat) {
+)") + local.spill(at + 4) + fmt(R"(                    run->left -= %u;
+                    cpu->r[15] = 0x%08xu;
+                    run->wait_span = span;
+                    run->pc = 0x%08xu;
+                    return ARM920T_INSTRUCTION;
+                }
+            }
+        }
+        }
+)", n - 1, pc, at);
+                return out;
+            }
+            if (port) {
+                // Iterated poll: execute the loop in C without fetching or
+                // counting instructions; a valve yields to the next event.
+                const uint32_t next = at + 4;
+                out += fmt(R"(            if (span && run->left > %u) {
+                unsigned port_laps = 0;
+                for (;;) {
+)", n) + body + fmt("                    bool repeat = armv4t_pass(%u, %s);\n", unsigned(branch.cond), local.status().c_str()) +
+                    local.spill(next) + fmt(R"(                    run->left -= %u;
+                    if (!repeat) { cpu->r[15] = 0x%08xu; goto jumped; }
+                    if (run->left <= %u || ++port_laps >= 4096u) {
+                        cpu->r[15] = 0x%08xu;
+                        run->pc = 0x%08xu;
+                        if (port_laps >= 4096u)
+                            run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;
+                        return ARM920T_INSTRUCTION;
+                    }
+                    if (!poll_clocks(cpu, run, cpu->r[%u], &sample)) {
+                        cpu->r[15] = 0x%08xu;
+                        goto jumped;
+                    }
+                    cpu->r[15] = 0x%08xu;
+                }
+            }
+        }
+        }
+)", n, next, n, pc, at, unsigned(load.rn), pc, pc);
+                return out;
+            }
             if (!skip.empty()) {
                 // A proven invariant back edge is one scheduler request. Only
                 // whole loops up to the next event are skipped; the remainder
@@ -539,8 +658,97 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
     return {};
 }
 
+struct FixedMemory {
+    bool active = false;
+    unsigned size = 0;
+    int base_reg = -1, offset_reg = -1;
+    uint32_t address = 0, base_value = 0, offset_value = 0;
+};
+
+bool gp32_image_word(const Program& p, uint32_t address, uint32_t& value) {
+    if (address < p.base || address - p.base > p.image.size() || p.image.size() - (address - p.base) < 4)
+        return false;
+    const uint32_t offset = address - p.base;
+    value = uint32_t(p.image[offset]) | uint32_t(p.image[offset + 1]) << 8 |
+            uint32_t(p.image[offset + 2]) << 16 | uint32_t(p.image[offset + 3]) << 24;
+    return true;
+}
+
+FixedMemory fixed_memory_gp32(int mode, uint32_t pc, uint32_t word, const Constants& c, const Program& p) {
+    FixedMemory f;
+    uint32_t base = 0, offset = 0;
+    bool have_base = false, have_offset = false;
+    if (mode == ARM) {
+        const Armv4tArm t = armv4t_arm(word);
+        const bool load = t.op == A4_LDR || t.op == A4_LDRB || t.op == A4_LDRH || t.op == A4_LDRSB || t.op == A4_LDRSH;
+        const bool store = t.op == A4_STR || t.op == A4_STRB || t.op == A4_STRH;
+        if ((!load && !store) || t.rd >= 15 || !t.pre || t.writeback || t.user) return f;
+        f.size = (t.op == A4_LDR || t.op == A4_STR) ? 4 :
+                 (t.op == A4_LDRH || t.op == A4_STRH || t.op == A4_LDRSB || t.op == A4_LDRSH) ? 2 : 1;
+        if (t.rn == 15) { base = pc + 8; have_base = true; }
+        else if (c.get(t.rn, base)) { have_base = true; f.base_reg = t.rn; }
+        if (have_base) {
+            if (t.rm == A4_NONE) { offset = t.imm; have_offset = true; }
+            else if (t.rs == A4_NONE && t.shift != A4_RRX) {
+                uint32_t rm = 0;
+                if (t.rm == 15) { rm = pc + 8; have_offset = true; }
+                else if (c.get(t.rm, rm)) { have_offset = true; f.offset_reg = t.rm; }
+                if (have_offset) offset = armv4t_shift(rm, t.shift, t.amount, 0).value;
+            }
+        }
+        if (!have_base || !have_offset) return f;
+        f.address = t.up ? base + offset : base - offset;
+        f.base_value = base;
+        f.offset_value = offset;
+    } else {
+        const Armv4tThumb t = armv4t_thumb((uint16_t)word);
+        const bool load = t.op == T4_LDR || t.op == T4_LDRB || t.op == T4_LDRH || t.op == T4_LDRSB || t.op == T4_LDRSH;
+        const bool store = t.op == T4_STR || t.op == T4_STRB || t.op == T4_STRH;
+        if ((!load && !store) || t.rd >= 15) return f;
+        f.size = (t.op == T4_LDR || t.op == T4_STR) ? 4 :
+                 (t.op == T4_LDRH || t.op == T4_STRH || t.op == T4_LDRSB || t.op == T4_LDRSH) ? 2 : 1;
+        if (t.rn == 15) { base = (pc + 4) & ~3u; have_base = true; }
+        else if (c.get(t.rn, base)) { have_base = true; f.base_reg = t.rn; }
+        if (have_base) {
+            if (t.rm == T4_NONE) { offset = (uint32_t)t.imm; have_offset = true; }
+            else if (t.rm == 15) { offset = pc + 4; have_offset = true; }
+            else if (c.get(t.rm, offset)) { have_offset = true; f.offset_reg = t.rm; }
+        }
+        if (!have_base || !have_offset) return f;
+        f.address = base + offset;
+        f.base_value = base;
+        f.offset_value = offset;
+    }
+    if (f.address & (f.size - 1u)) return f;
+    bool supported = (f.address >= 0x0c000000u && f.address - 0x0c000000u < 0x02000000u) ||
+                     (f.address >= 0x14000000u && f.address <= 0x1fffffffu);
+    if (!supported) return f;
+    f.active = true;
+    return f;
+}
+
+std::string fixed_expression(int mode, uint32_t pc, uint32_t word, const Constants& c,
+                             const Program& p, const std::string& fallback) {
+    const FixedMemory f = fixed_memory_gp32(mode, pc, word, c, p);
+    if (!f.active) return {};
+    std::string guard;
+    if (f.base_reg >= 0)
+        guard = fmt("cpu->r[%u] == 0x%xu", unsigned(f.base_reg), f.base_value);
+    if (f.offset_reg >= 0) {
+        if (!guard.empty()) guard += " && ";
+        guard += fmt("cpu->r[%u] == 0x%xu", unsigned(f.offset_reg), f.offset_value);
+    }
+    const char* fn = mode == ARM ? "gp32_fixed_arm" : "gp32_fixed_thumb";
+    const std::string call = fmt("%s(cpu, 0x%08xu, 0x%xu, 0x%08xu)", fn, f.address, word, pc);
+    std::string inner = guard.empty() ? call : fmt("(%s) ? %s : %s", guard.c_str(), call.c_str(), fallback.c_str());
+    const unsigned cond = mode == ARM ? armv4t_arm(word).cond : armv4t_thumb((uint16_t)word).cond;
+    if (cond != 14)
+        inner = fmt("(armv4t_pass(%u, cpu->cpsr) ? %s : ARM920T_INSTRUCTION)", cond, inner.c_str());
+    return inner;
+}
+
 std::string generate_part(WaitReport& waits, const Instructions code[2], const PageList& pages, bool compact,
-                          const std::set<uint32_t>* hot) {
+                          const std::set<uint32_t>* hot, bool port, const Program& program) {
     std::string out;
     // One function per distinct opcode, shared by all of its addresses.
     for (int mode = ARM; mode <= THUMB; mode++) {
@@ -593,9 +801,11 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const P
         const bool runs = !compact;
         size_t run_end = 0;
         std::set<uint32_t> after;
+        Constants constants;
         for (size_t index = 0; index < addresses.size(); index++) {
             const uint32_t address = addresses[index];
             const uint32_t opcode = code[mode].at(address);
+            if (index == 0) constants.clear();
             const char* stop = leaves(mode, opcode) ? "true" : "false";
             if (follows.count(address)) out += fmt("        goto near_%08x;\n", address);
             out += fmt("    case 0x%08xu:\n", address);
@@ -611,11 +821,11 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const P
                 const size_t n = runs && index >= run_end ? local_length(code[mode], mode, addresses, index, hot) : 0;
                 const char* fetch = near.count(address) ? "REFETCH" : "FETCH";
                 auto poll = runs && mode == ARM && near.count(address)
-                    ? poll_loop(waits, code[mode], addresses, index, hot) : std::string{};
+                    ? poll_loop(waits, code[mode], addresses, index, hot, port) : std::string{};
                 if (poll.empty() && runs && mode == ARM && near.count(address) &&
                     (opcode & 0xfff00fff) == 0xe5900000)
                 {
-                    poll = paired_poll(code[mode], address);
+                    poll = paired_poll(code[mode], address, port);
                     if (!poll.empty()) waits.sites[{ARM, address + 20}] = "paired";
                 }
                 if (!poll.empty()) {
@@ -626,14 +836,25 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const P
                     run_end = index + n;
                     after.insert(addresses[run_end - 1]);
                     out += fmt("        %s(0x%08xu, 0x%xu, %u, %s);\n", fetch, address, opcode, width, thumb);
-                    out += local_run(code[mode], mode, addresses, index, n, targets);
+                    out += local_run(code[mode], mode, addresses, index, n, targets, port);
                     out += fmt("        EXECUTE(0x%08xu, %u, %s_%x(cpu, 0x%08xu), %s, %s);\n",
                                address, width, kMode[mode], opcode, address, stop, target.c_str());
-                } else
-                    out += fmt("        %s(0x%08xu, 0x%xu, %u, %s, %s_%x(cpu, 0x%08xu), %s, %s);\n",
-                               near.count(address) ? "NEXT" : "STEP", address, opcode, width, thumb, kMode[mode],
-                               opcode, address, stop, target.c_str());
+                } else {
+                    const std::string fallback = fmt("%s_%x(cpu, 0x%08xu)", kMode[mode], opcode, address);
+                    std::string handler = port ? fixed_expression(mode, address, opcode, constants, program, fallback)
+                                               : std::string{};
+                    if (handler.empty()) handler = fallback;
+                    out += fmt("        %s(0x%08xu, 0x%xu, %u, %s, %s, %s, %s);\n",
+                               near.count(address) ? "NEXT" : "STEP", address, opcode, width, thumb,
+                               handler.c_str(), stop, target.c_str());
+                }
             }
+            if (mode == ARM) track_arm(constants, address, opcode, [&](uint32_t at, unsigned width, uint32_t& v) {
+                return width == 4 && gp32_image_word(program, at, v);
+            });
+            else track_thumb(constants, address, opcode, [&](uint32_t at, unsigned width, uint32_t& v) {
+                return width == 4 && gp32_image_word(program, at, v);
+            });
             if (after.count(address)) out += fmt("    after_%08x: ;\n", address);
             if (index + 1 >= addresses.size() || addresses[index + 1] != address + width) out += "        goto jumped;\n";
         }
@@ -690,8 +911,8 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
     for (size_t index = 0; index < parts.size(); index++) {
         std::ofstream out(fmt("%s.part%03zu.c", stem.c_str(), index), std::ios::binary);
         if (!out) { error = "cannot write the parts of " + output; return false; }
-        out << part_header(static_cast<unsigned>(index), options.count, selective)
-            << generate_part(waits, program.code, parts[index], options.compact, selective ? &hot : nullptr);
+        out << part_header(static_cast<unsigned>(index), options.count, selective, options.port)
+            << generate_part(waits, program.code, parts[index], options.compact, selective ? &hot : nullptr, options.port, program);
         out.close();
         if (!out) { error = "cannot finish the parts of " + output; return false; }
     }
@@ -721,7 +942,7 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
     if (!regions.empty()) out << "    default: return 0;\n    }\n}\n\n";
     stats.pages = static_cast<unsigned>(regions.size());
     if (options.compact)
-        stats.shapes = compact_loop(out, options.profile, !regions.empty());
+        stats.shapes = compact_loop(out, options.profile, !regions.empty(), options.port);
     else out << "Arm920tStep arm920t_aot_run(Arm920t *cpu, Arm920tAot *run)\n{\n    for (;;) {\n"
            "        Page page = find(cpu->r[15], (cpu->cpsr & T) != 0);\n        Arm920tStep result;\n"
            "        if (!page) {\n"

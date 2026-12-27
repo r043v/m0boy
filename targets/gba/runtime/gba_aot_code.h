@@ -14,6 +14,38 @@ enum { AOT_LEAVE, AOT_AGAIN, AOT_MISS };
 typedef unsigned (*GbaRegion)(GbaBus *);
 extern uint64_t gba_aot_steps;
 
+/* A fixed-address data access from generated code. With constant arguments
+   the compiler folds the region and width; fixed peripherals are called
+   directly, while ROM, saves and other dynamic cases return to the faithful
+   bus. */
+GBA_INLINE int gba_fixed_access(GbaBus *g, uint32_t address, unsigned size, unsigned flags, uint32_t *value)
+{
+#ifdef GBA_TRACE
+    if (GBA_RARE(g->trace)) return gba_memory(g, address, size, flags, value);
+#endif
+    uint32_t a = address & ~(size - 1u);
+    unsigned region = a >> 24;
+    if (region == 3) {
+        uint8_t *p = g->iwram + (a & 0x7fff);
+        g->sequential = 0;
+        gba_spend(g, 1);
+        if (flags & A4_WRITE) gba_store(p, size, *value);
+        else *value = gba_load(p, size);
+        return 1;
+    }
+    if (region == 2) {
+        uint8_t *p = g->ewram + (a & 0x3ffff);
+        g->sequential = 0;
+        gba_spend(g, size == 4 ? 6u : 3u);
+        if (flags & A4_WRITE) gba_store(p, size, *value);
+        else *value = gba_load(p, size);
+        return 1;
+    }
+    if (region == 4) return gba_io_access(g, a, size, flags, value);
+    if (region >= 5 && region <= 7) return gba_video_access(g, a, size, flags, value);
+    return gba_memory(g, address, size, flags, value);
+}
+
 GBA_SHARED int gba_wanted(GbaBus *g)
 {
     int line = gba_irq_line(g);
@@ -23,11 +55,64 @@ GBA_SHARED int gba_wanted(GbaBus *g)
 /* `next_fetch` always holds the address reached here: see gba_aot_run. */
 GBA_INLINE void gba_fetch_at(GbaBus *g, uint32_t pc, unsigned size)
 {
+#ifdef M0_ARM_PORT
+    /* True-port clock: fetch timing is not charged; time advances at waits
+       and at the machine accesses below. */
+    (void)size;
+    g->last_fetch = pc;
+    g->sequential = 1;
+#else
     unsigned cycles = gba_fetch_cycles(g, pc + 2 * size, size, g->sequential);
     g->last_fetch = pc;
     g->sequential = 1;
     gba_advance(g, cycles);
+#endif
 }
+
+#ifdef M0_ARM_PORT
+/* Advance directly to the next hardware event: the true-port wait primitive. */
+GBA_SHARED void gba_port_wait(GbaBus *g)
+{
+    uint32_t delta = g->next - g->now;
+    gba_advance(g, delta ? delta : 1u);
+}
+
+/* Read a polled value without charging the iteration to the clock. */
+GBA_INLINE int gba_port_sample(GbaBus *g, uint32_t port, unsigned size, uint32_t *sample)
+{
+    if (size != 1u && size != 2u && size != 4u) return 0;
+    if ((port & (size - 1u)) != 0u) return 0;
+    if ((port >> 24) == 3) {
+        if ((port & 0x7fff) + size > 0x8000u) return 0;
+        *sample = gba_load(g->iwram + (port & 0x7fff), size);
+        return 1;
+    }
+    if (port >= 0x04000000u && port < 0x04000400u) {
+        *sample = gba_io_read(g, port, size);
+        return 1;
+    }
+    return 0;
+}
+
+/* Safety valve for a loop that waits on software: after enough back edges
+   without time moving, let the next hardware event in. */
+GBA_SHARED void gba_port_backedge(GbaBus *g, uint32_t pc)
+{
+    (void)pc;
+    static const GbaBus *owner;
+    static uint32_t when, hits;
+    if (owner != g || when != g->now) {
+        owner = g;
+        when = g->now;
+        hits = 0;
+    }
+    if (++hits >= 4096u) {
+        hits = 0;
+        gba_port_wait(g);
+        when = g->now;
+    }
+}
+#endif
 
 /* Reserve a register-only span before the next device deadline. The emitter
    splits at Game Pak burst boundaries. Failed reservations change no state. */

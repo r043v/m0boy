@@ -33,6 +33,9 @@ int gba_init(GbaBus *g, const uint8_t *bios, size_t bios_size,
     memset(gba_palette_dirty, 1, sizeof gba_palette_dirty);
     memset(gba_oam_dirty, 1, sizeof gba_oam_dirty);
 #endif
+#if defined(GBA_PPU_ACTIVE_LIST) || defined(GBA_PPU_TILE_CACHE)
+    gba_ppu_reset();
+#endif
     g->keys = 1023;
     g->dispcnt = 0x80;
     g->dispstat = 4;
@@ -354,6 +357,9 @@ static void lcd_event(GbaBus *g, uint32_t date)
         if (++g->vcount == GBA_LINES) g->vcount = 0;
         if (g->vcount == 160) {
             g->dispstat |= 1;
+#ifdef GBA_VIDEO_CAPTURE
+            if (gba_video_end_hook) gba_video_end_hook(g);
+#endif
             ++g->frames;
             /* A long DMA holds the processor over several frames. */
             if (g->attention & GBA_VBLANK) ++g->frames_due;
@@ -385,7 +391,7 @@ static void lcd_event(GbaBus *g, uint32_t date)
         break;
     case LCD_HBLANK:
         g->dispstat |= 2;
-        if (g->vcount < 160) gba_draw_line(g);
+        if (g->vcount < 160) gba_visible_hblank(g);
         break;
     case LCD_HBLANK_DMA:
         dma_request(g, 2, date);
@@ -757,6 +763,80 @@ static unsigned vram_wait(const GbaBus *g, unsigned offset, unsigned halves)
     return x - start - halves;
 }
 
+/* A fixed-address peripheral access: the same timing and effects as the
+   corresponding region of gba_access(), without its region decode. */
+int gba_io_access(GbaBus *g, uint32_t address, unsigned size, unsigned flags, uint32_t *value)
+{
+    if (size != 1 && size != 2 && size != 4) return 0;
+    uint32_t a = address & ~(size - 1u);
+    unsigned write = flags & A4_WRITE;
+    g->sequential = 0;
+    if (!write) {
+        *value = gba_io_read(g, a, size);
+        gba_spend(g, 1);
+        return 1;
+    }
+    /* A register changes at the end of the cycle, after what the devices
+       do meanwhile. No channel takes the bus before this. */
+    g->now += g->credit ? gba_credit_spend(g, 1) : 1;
+    if (GBA_RARE((int32_t)(g->now - g->next) >= 0)) devices(g);
+    gba_io_write(g, a, size, *value);
+    gba_advance(g, 0);
+    return 1;
+}
+
+int gba_video_access(GbaBus *g, uint32_t address, unsigned size, unsigned flags, uint32_t *value)
+{
+    if (size != 1 && size != 2 && size != 4) return 0;
+    uint32_t a = address & ~(size - 1u);
+    unsigned write = flags & A4_WRITE, region = a >> 24;
+    if (region < 5 || region > 7) return 0;
+    g->sequential = 0;
+    unsigned offset = region == 6 ? vram_offset(a) : a & 1023;
+    uint8_t *base = region == 5 ? g->palette : region == 6 ? g->vram : g->oam;
+    if (write && size == 1 && !(region == 6 && vram_hole(g, a))) {
+        /* 16-bit memories double a byte, except the sprites which drop it. */
+        unsigned mode = g->dispcnt & 7;
+        unsigned obj = mode >= 3 && mode <= 5 ? 0x14000 : 0x10000;
+        if (region != 7 && offset < obj) {
+            base[offset & ~1u] = base[offset | 1u] = (uint8_t)*value;
+#ifdef GBA_VIDEO_CAPTURE
+            if (region == 5) gba_palette_dirty[offset >> 8] = 1;
+            else if (region == 6) gba_vram_dirty[offset >> 8] = 1;
+#endif
+#ifdef GBA_PPU_TILE_CACHE
+            if (region == 5) gba_ppu_palette_changed(offset, 1);
+            else if (region == 6) gba_ppu_vram_changed(offset, 1);
+#endif
+        }
+        gba_spend(g, 1 + (region == 6 ? vram_wait(g, offset, 1) : 0));
+        return 1;
+    }
+    if (GBA_RARE(region == 6 && vram_hole(g, a))) {
+        if (!write) *value = 0;
+        gba_spend(g, g->cost[6][size >> 2][0]);
+        return 1;
+    }
+    if (region == 6) gba_spend(g, vram_wait(g, offset, size == 4 ? 2 : 1));
+    gba_spend(g, g->cost[region][size >> 2][0]);
+    if (write) {
+        gba_store(base + offset, size, *value);
+#ifdef GBA_VIDEO_CAPTURE
+        if (region == 5) gba_palette_dirty[offset >> 8] = 1;
+        else if (region == 6) gba_vram_dirty[offset >> 8] = 1;
+        else if (region == 7) gba_oam_dirty[offset >> 8] = 1;
+#endif
+#ifdef GBA_PPU_TILE_CACHE
+        if (region == 5) gba_ppu_palette_changed(offset, size);
+        else if (region == 6) gba_ppu_vram_changed(offset, size);
+#endif
+#ifdef GBA_PPU_ACTIVE_LIST
+        if (region == 7) gba_ppu_oam_changed();
+#endif
+    } else *value = gba_load(base + offset, size);
+    return 1;
+}
+
 /* Nothing aborts on this bus: reads nobody answers return what is left on it. */
 int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, uint32_t *value)
 {
@@ -770,54 +850,11 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
     }
     g->sequential = 0;
     uint8_t *ram;
-#ifdef GBA_VIDEO_CAPTURE
-    unsigned video_offset = 0;
-#endif
     switch (region) {
     case 2: ram = g->ewram + (a & 0x3ffff); break;
     case 3: ram = g->iwram + (a & 0x7fff); break;
-    case 4:
-        if (!write) {
-            *value = gba_io_read(g, a, size);
-            gba_spend(g, 1);
-            return 1;
-        }
-        /* A register changes at the end of the cycle, after what the devices
-           do meanwhile. No channel takes the bus before this. */
-        g->now += g->credit ? gba_credit_spend(g, 1) : 1;
-        if (GBA_RARE((int32_t)(g->now - g->next) >= 0)) devices(g);
-        gba_io_write(g, a, size, *value);
-        gba_advance(g, 0);
-        return 1;
-    case 5: case 6: case 7: {
-        unsigned offset = region == 6 ? vram_offset(a) : a & 1023;
-        uint8_t *base = region == 5 ? g->palette : region == 6 ? g->vram : g->oam;
-        if (write && size == 1 && !(region == 6 && vram_hole(g, a))) {
-            /* 16-bit memories double a byte, except the sprites which drop it. */
-            unsigned mode = g->dispcnt & 7;
-            unsigned obj = mode >= 3 && mode <= 5 ? 0x14000 : 0x10000;
-            if (region != 7 && offset < obj) {
-                base[offset & ~1u] = base[offset | 1u] = (uint8_t)*value;
-#ifdef GBA_VIDEO_CAPTURE
-                if (region == 5) gba_palette_dirty[offset >> 8] = 1;
-                else if (region == 6) gba_vram_dirty[offset >> 8] = 1;
-#endif
-            }
-            gba_spend(g, 1 + (region == 6 ? vram_wait(g, offset, 1) : 0));
-            return 1;
-        }
-        if (GBA_RARE(region == 6 && vram_hole(g, a))) {
-            if (!write) *value = 0;
-            gba_spend(g, g->cost[6][size >> 2][0]);
-            return 1;
-        }
-        ram = base + offset;
-#ifdef GBA_VIDEO_CAPTURE
-        video_offset = offset;
-#endif
-        if (region == 6) gba_spend(g, vram_wait(g, offset, size == 4 ? 2 : 1));
-        break;
-    }
+    case 4: return gba_io_access(g, a, size, flags, value);
+    case 5: case 6: case 7: return gba_video_access(g, a, size, flags, value);
     case 8: case 9: case 10: case 11: case 12: case 13: {
         uint32_t offset = a & 0x1ffffff;
         prefetch_stop(g);
@@ -858,14 +895,8 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
         return 1;
     }
     gba_spend(g, g->cost[region][size >> 2][0]);
-    if (write) {
-        gba_store(ram, size, *value);
-#ifdef GBA_VIDEO_CAPTURE
-        if (region == 5) gba_palette_dirty[video_offset >> 8] = 1;
-        else if (region == 6) gba_vram_dirty[video_offset >> 8] = 1;
-        else if (region == 7) gba_oam_dirty[video_offset >> 8] = 1;
-#endif
-    } else *value = gba_load(ram, size);
+    if (write) gba_store(ram, size, *value);
+    else *value = gba_load(ram, size);
     return 1;
 }
 

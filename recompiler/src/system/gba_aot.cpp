@@ -32,13 +32,14 @@ const Memory* held_by(uint32_t address) {
 
 using Variants = std::map<uint32_t, std::set<uint32_t>>;
 
-bool load(const std::string& map_path, const std::string& image_path, Instructions code[2], Variants variants[2], size_t& rom_size,
-          std::string& error) {
+bool load(const std::string& map_path, const std::string& image_path, Instructions code[2], Variants variants[2],
+          std::vector<uint8_t>& rom, size_t& rom_size, std::string& error) {
     CodeMap map;
     if (!map.read(map_path, error)) return false;
     std::ifstream file(image_path, std::ios::binary);
     if (!file) { error = "cannot read " + image_path; return false; }
-    const std::vector<uint8_t> image((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    rom.assign((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const std::vector<uint8_t>& image = rom;
     if (map.has_image && map.image_size != image.size()) {
         error = image_path + " is not the image described by " + map_path;
         return false;
@@ -191,7 +192,7 @@ bool thumb_local(uint32_t word, Armv4tArm& op) {
 // A stable halfword read followed by register expressions and a back edge.
 // Commit only taken iterations. The exit and event-crossing iteration keep
 // their individual fetches, including a possible IRQ in the middle.
-std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc) {
+std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc, bool port) {
     const auto load = armv4t_thumb(static_cast<uint16_t>(code.at(pc)));
     if (load.op != T4_LDRH || load.rm != T4_NONE || load.rd == load.rn) return {};
     PollInputs inputs;
@@ -205,11 +206,51 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc)
         const auto t = armv4t_thumb(static_cast<uint16_t>(word));
         if (t.op == T4_BRANCH) {
             if (n < 3 || at + 4 + uint32_t(t.imm) != pc || t.cond >= 14) break;
+            const bool stable = inputs.invariant(local);
+            if (port) {
+                if (stable) {
+                    // No per-lap fetch or counter arithmetic: a stable wait
+                    // advances to the next device event, then falls through to
+                    // execute the poll once normally.
+                    std::string out = fmt(R"(        {
+            uint32_t sample;
+            if (!(g->attention && gba_wanted(g)) && gba_port_sample(g, cpu->r[%u] + %uu, 2, &sample)) {
+)", unsigned(load.rn), unsigned(load.imm));
+                    out += body;
+                    out += fmt("            if (armv4t_pass(%u, %s)) { gba_port_wait(g); steps += %u; }\n        }\n        }\n",
+                               unsigned(t.cond), local.status().c_str(), n);
+                    return out;
+                }
+                // Iterated poll: execute the loop in C without fetch timing;
+                // the safety valve yields to the next event after 4096 laps.
+                const uint32_t next = at + 2;
+                std::string out = "        {\n            uint32_t sample;\n";
+                out += fmt(R"(            for (unsigned port_laps = 0; ; ++port_laps) {
+                if ((g->attention && gba_wanted(g)) || !gba_port_sample(g, cpu->r[%u] + %uu, 2, &sample)) break;
+)", unsigned(load.rn), unsigned(load.imm));
+                out += body;
+                out += fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(t.cond), local.status().c_str());
+                out += local.spill(next);
+                out += fmt(R"(                steps += %u;
+                if (!repeat) goto jumped;
+                if (++port_laps >= 4096u) {
+                    cpu->r[15] = 0x%08xu;
+                    gba_port_wait(g);
+                    goto leave;
+                }
+                cpu->r[15] = 0x%08xu;
+                gba_port_backedge(g, 0x%08xu);
+                if (g->attention && gba_wanted(g)) { cpu->r[15] = 0x%08xu; goto leave; }
+            }
+            cpu->r[15] = 0x%08xu;
+        }
+)", n, pc, pc, pc, pc, pc);
+                return out;
+            }
             auto out = fmt(R"(        {
             uint32_t sample;
             unsigned cost = gba_poll_cost(g, 0x%08xu, cpu->r[%u] + %uu, %u, &sample);
 )", pc, unsigned(load.rn), unsigned(load.imm), n);
-            const bool stable = inputs.invariant(local);
             waits.sites[{THUMB, at}] = stable ? "stable" : "iterated";
             if (!stable) out += R"(#ifdef M0_ARM_PORT_CLOCK
             // The sample and fetch cost are stable until the event. Keep the
@@ -260,7 +301,149 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc)
     return {};
 }
 
-std::string generate_part(WaitReport& waits, const Instructions code[2], const Variants variants[2], const PageList& pages) {
+// ARM halfword/word/byte poll loop in the true-port clock: an invariant wait
+// advances to the next event; an iterated loop runs in C with a safety valve.
+std::string arm_poll(WaitReport& waits, const Instructions& code, uint32_t pc, bool port) {
+    const auto load = armv4t_arm(code.at(pc));
+    unsigned width;
+    if (load.op == A4_LDRH) width = 2;
+    else if (load.op == A4_LDR) width = 4;
+    else if (load.op == A4_LDRB) width = 1;
+    else return {};
+    if (!port || !load.pre || !load.up || load.writeback || load.user || load.rm != A4_NONE ||
+        load.rn >= 15 || load.rd >= 15 || load.rd == load.rn)
+        return {};
+    const uint32_t address = load.imm;
+    PollInputs inputs;
+    LocalAlu local;
+    local.regs[load.rd] = "sample";
+    std::string body;
+    for (unsigned n = 2; n <= 16; ++n) {
+        const auto at = pc + 4 * (n - 1);
+        if (!code.count(at) || ((at + 8) >> 24) != (pc >> 24)) break;
+        const auto word = code.at(at);
+        const auto t = armv4t_arm(word);
+        if (t.op == A4_B) {
+            if (n < 3 || t.cond >= 14 || at + 8 + t.imm != pc) break;
+            const bool stable = inputs.invariant(local);
+            std::string out;
+            if (stable) {
+                out = fmt(R"(        {
+            uint32_t sample;
+            if (!(g->attention && gba_wanted(g)) && gba_port_sample(g, cpu->r[%u] + %uu, %u, &sample)) {
+)", unsigned(load.rn), address, width);
+                out += body;
+                out += fmt("            if (armv4t_pass(%u, %s)) { gba_port_wait(g); steps += %u; }\n        }\n        }\n",
+                           unsigned(t.cond), local.status().c_str(), n);
+                return out;
+            }
+            const uint32_t next = at + 4;
+            out = "        {\n            uint32_t sample;\n";
+            out += fmt(R"(            for (unsigned port_laps = 0; ; ++port_laps) {
+                if ((g->attention && gba_wanted(g)) || !gba_port_sample(g, cpu->r[%u] + %uu, %u, &sample)) break;
+)", unsigned(load.rn), address, width);
+            out += body;
+            out += fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(t.cond), local.status().c_str());
+            out += local.spill(next);
+            out += fmt(R"(                steps += %u;
+                if (!repeat) goto jumped;
+                if (++port_laps >= 4096u) {
+                    cpu->r[15] = 0x%08xu;
+                    gba_port_wait(g);
+                    goto leave;
+                }
+                cpu->r[15] = 0x%08xu;
+                gba_port_backedge(g, 0x%08xu);
+                if (g->attention && gba_wanted(g)) { cpu->r[15] = 0x%08xu; goto leave; }
+            }
+            cpu->r[15] = 0x%08xu;
+        }
+)", n, pc, pc, pc, pc, pc);
+            return out;
+        }
+        Armv4tArm op;
+        if (!LocalAlu::decode(false, word, op) || op.rd == load.rn) break;
+        inputs.observe(local, op);
+        body += local.emit(op, at);
+    }
+    return {};
+}
+
+struct FixedMemory {
+    bool active = false;
+    bool load = false, sign = false;
+    unsigned size = 0, rd = 0;
+    int base_reg = -1, offset_reg = -1;
+    uint32_t address = 0, base_value = 0, offset_value = 0;
+};
+
+bool rom_word(const std::vector<uint8_t>& rom, uint32_t address, uint32_t& value) {
+    if (address < ROM || address - ROM > rom.size() || rom.size() - (address - ROM) < 4) return false;
+    const uint32_t offset = address - ROM;
+    value = uint32_t(rom[offset]) | uint32_t(rom[offset + 1]) << 8 |
+            uint32_t(rom[offset + 2]) << 16 | uint32_t(rom[offset + 3]) << 24;
+    return true;
+}
+
+FixedMemory fixed_memory(int mode, uint32_t pc, uint32_t word, const Constants& c,
+                         const std::vector<uint8_t>& rom) {
+    FixedMemory f;
+    uint32_t base = 0, offset = 0;
+    bool have_base = false, have_offset = false;
+    if (mode == ARM) {
+        const Armv4tArm t = armv4t_arm(word);
+        f.load = t.op == A4_LDR || t.op == A4_LDRB || t.op == A4_LDRH || t.op == A4_LDRSB || t.op == A4_LDRSH;
+        const bool store = t.op == A4_STR || t.op == A4_STRB || t.op == A4_STRH;
+        if ((!f.load && !store) || t.rd >= 15 || !t.pre || t.writeback || t.user) return f;
+        f.size = (t.op == A4_LDR || t.op == A4_STR) ? 4 :
+                 (t.op == A4_LDRH || t.op == A4_STRH || t.op == A4_LDRSB || t.op == A4_LDRSH) ? 2 : 1;
+        f.sign = t.op == A4_LDRSB || t.op == A4_LDRSH;
+        f.rd = t.rd;
+        if (t.rn == 15) { base = pc + 8; have_base = true; }
+        else if (c.get(t.rn, base)) { have_base = true; f.base_reg = t.rn; }
+        if (have_base) {
+            if (t.rm == A4_NONE) { offset = t.imm; have_offset = true; }
+            else if (t.rs == A4_NONE && t.shift != A4_RRX) {
+                uint32_t rm = 0;
+                if (t.rm == 15) { rm = pc + 8; have_offset = true; }
+                else if (c.get(t.rm, rm)) { have_offset = true; f.offset_reg = t.rm; }
+                if (have_offset) offset = armv4t_shift(rm, t.shift, t.amount, 0).value;
+            }
+        }
+        if (!have_base || !have_offset) return f;
+        f.address = t.up ? base + offset : base - offset;
+        f.base_value = base;
+        f.offset_value = offset;
+    } else {
+        const Armv4tThumb t = armv4t_thumb((uint16_t)word);
+        f.load = t.op == T4_LDR || t.op == T4_LDRB || t.op == T4_LDRH || t.op == T4_LDRSB || t.op == T4_LDRSH;
+        const bool store = t.op == T4_STR || t.op == T4_STRB || t.op == T4_STRH;
+        if ((!f.load && !store) || t.rd >= 15) return f;
+        f.size = (t.op == T4_LDR || t.op == T4_STR) ? 4 :
+                 (t.op == T4_LDRH || t.op == T4_STRH || t.op == T4_LDRSB || t.op == T4_LDRSH) ? 2 : 1;
+        f.sign = t.op == T4_LDRSB || t.op == T4_LDRSH;
+        f.rd = t.rd;
+        if (t.rn == 15) { base = (pc + 4) & ~3u; have_base = true; }
+        else if (c.get(t.rn, base)) { have_base = true; f.base_reg = t.rn; }
+        if (have_base) {
+            if (t.rm == T4_NONE) { offset = (uint32_t)t.imm; have_offset = true; }
+            else if (t.rm == 15) { offset = pc + 4; have_offset = true; }
+            else if (c.get(t.rm, offset)) { have_offset = true; f.offset_reg = t.rm; }
+        }
+        if (!have_base || !have_offset) return f;
+        f.address = base + offset;
+        f.base_value = base;
+        f.offset_value = offset;
+    }
+    if (f.address & (f.size - 1u)) return f;
+    const unsigned region = f.address >> 24;
+    if (region < 2 || region > 7) return f;
+    f.active = true;
+    return f;
+}
+
+std::string generate_part(WaitReport& waits, const Instructions code[2], const Variants variants[2], const PageList& pages,
+                          const std::vector<uint8_t>& rom, bool port) {
     std::string handlers[2], out;
     std::set<uint32_t> done[2];
     for (const auto& [key, addresses] : pages) {
@@ -290,13 +473,16 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const V
             return labels.count(pc) ? fmt("goto at_%08x;", pc) : fmt("GO(0x%08xu)", pc);
         };
         uint32_t resume = 0, fetched = 0;
+        Constants constants;
         for (uint32_t pc : addresses) {
+            if (pc == addresses.front()) constants.clear();
             out += fmt("    case 0x%08xu:\n", pc);
             if (labels.count(pc)) out += fmt("    at_%08x:\n", pc);
             // Emit register-only expressions together. Each original
             // entry stays reachable for IRQ boundaries and indirect jumps.
-            if (mode == THUMB && pc >= ROM && pc < 0x0e000000) out += thumb_poll(waits, code[mode], pc);
-            if (pc >= ROM && pc < 0x0e000000 && pc >= resume) {
+            if (mode == THUMB && pc >= ROM && pc < 0x0e000000) out += thumb_poll(waits, code[mode], pc, port);
+            if (mode == ARM && port && pc >= ROM && pc < 0x0e000000) out += arm_poll(waits, code[mode], pc, port);
+            if (!port && pc >= ROM && pc < 0x0e000000 && pc >= resume) {
                 LocalAlu local;
                 std::string body;
                 uint32_t end = pc;
@@ -337,17 +523,46 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const V
                 out += conditional ? fmt("        if (armv4t_pass(%u, cpu->cpsr)) {\n", s.condition) : "        {\n";
                 if (s.fixed) {
                     if (s.link) out += fmt("            cpu->r[14] = 0x%08xu;\n", pc + 4);
-                    out += fmt("            gba_refill_at(g, 0x%08xu, %u);\n            ", s.target, width) + go(s.target) + "\n";
+                    if (port) {
+                        if (s.target <= pc) out += fmt("            gba_port_backedge(g, 0x%08xu);\n", pc);
+                        out += "            " + go(s.target) + "\n";
+                    } else {
+                        out += fmt("            gba_refill_at(g, 0x%08xu, %u);\n            ", s.target, width) + go(s.target) + "\n";
+                    }
                 } else {
                     if (done[mode].insert(s.opcode).second)
                         handlers[mode] += fmt("static inline Armv4tExit %s_%x(Armv4tState *cpu, uint32_t pc)\n{\n",
                                               kMode[mode], s.opcode) +
                                           handler(mode == THUMB, s.opcode, "gba_", "A4_NEXT") + "}\n";
                     const bool computed = s.internal.size() > 1;
-                    if (computed) out += "            unsigned internal = " + s.internal + ";\n";
+                    const FixedMemory fixed = port ? fixed_memory(mode, pc, word, constants, rom) : FixedMemory{};
+                    if (fixed.active) {
+                        std::string guard;
+                        if (fixed.base_reg >= 0)
+                            guard = fmt("cpu->r[%u] == 0x%xu", unsigned(fixed.base_reg), fixed.base_value);
+                        if (fixed.offset_reg >= 0) {
+                            if (!guard.empty()) guard += " && ";
+                            guard += fmt("cpu->r[%u] == 0x%xu", unsigned(fixed.offset_reg), fixed.offset_value);
+                        }
+                        if (guard.empty()) guard = "1";
+                        out += fmt("            if (%s) {\n", guard.c_str());
+                        if (fixed.load) {
+                            out += "                uint32_t value = 0;\n";
+                            out += fmt("                gba_fixed_access(g, 0x%08xu, %u, 0, &value);\n", fixed.address, fixed.size);
+                            out += fmt("                cpu->r[%u] = armv4t_load_value(value, %u, %s, 0x%08xu);\n",
+                                       fixed.rd, fixed.size, fixed.sign ? "true" : "false", fixed.address);
+                        } else {
+                            out += fmt("                uint32_t value = cpu->r[%u];\n", fixed.rd);
+                            out += fmt("                gba_fixed_access(g, 0x%08xu, %u, A4_WRITE, &value);\n", fixed.address, fixed.size);
+                        }
+                        if (!port && !s.internal.empty()) out += fmt("                gba_idle(g, 0x%08xu, %s);\n", pc, computed ? "internal" : "1");
+                        out += "            } else {\n";
+                    }
+                    if (computed && !port) out += "            unsigned internal = " + s.internal + ";\n";
                     out += fmt("            %s_%x(cpu, 0x%08xu);\n", kMode[mode], s.opcode, pc);
-                    if (!s.internal.empty())
+                    if (!port && !s.internal.empty())
                         out += fmt("            gba_idle(g, 0x%08xu, %s);\n", pc, computed ? "internal" : "1");
+                    if (fixed.active) out += "            }\n";
                     if (s.dynamic) {
                         out += "            gba_refill(g);\n";
                         if (const auto call = calls.find(pc); call != calls.end())
@@ -376,6 +591,13 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const V
                 out += fmt("        CHECK(0x%08xu, %u, 0x%xu, g->%s + 0x%x)\n", pc, width, word, m->name, pc - m->base);
             }
             emit(word);
+            if (variants[mode].find(pc) != variants[mode].end()) constants.clear();
+            else if (mode == THUMB) track_thumb(constants, pc, word, [&](uint32_t at, unsigned width, uint32_t& v) {
+                return width == 4 && rom_word(rom, at, v);
+            });
+            else track_arm(constants, pc, word, [&](uint32_t at, unsigned width, uint32_t& v) {
+                return width == 4 && rom_word(rom, at, v);
+            });
         }
         out += fmt("    default: result = AOT_MISS; goto out;\n    }\njumped:\n"
                    "    if (cpu->r[15] - 0x%08xu < 0x%xu && %s(cpu->cpsr & A4_T)) goto entry;\n    goto out;\n"
@@ -419,12 +641,13 @@ void gba_aot_report(FILE *out, const GbaBus *g)
 } // namespace
 
 bool gba_recompile(const std::string& map_path, const std::string& image_path, const std::string& output,
-                   GbaAotStats& stats, std::string& error) {
+                   GbaAotStats& stats, std::string& error, const GbaAotOptions& options) {
     Instructions code[2];
     Variants variants[2];
+    std::vector<uint8_t> rom;
     size_t rom_size = 0;
     stats = {};
-    if (!load(map_path, image_path, code, variants, rom_size, error)) return false;
+    if (!load(map_path, image_path, code, variants, rom, rom_size, error)) return false;
     WaitReport waits;
     Owners owner;
     const auto parts = split_regions(code, owner);
@@ -440,7 +663,7 @@ bool gba_recompile(const std::string& map_path, const std::string& image_path, c
     std::string text = "/* Generated by m0recomp: do not edit. */\n#include \"gba_aot_code.h\"\n#include \"gba_aot.h\"\n\n";
     for (size_t i = 0; i < parts.size(); ++i) {
         const auto name = path.parent_path() / (path.stem().string() + fmt(".part%03zu.c", i));
-        if (!write(name, generate_part(waits, code, variants, parts[i]))) return false;
+        if (!write(name, generate_part(waits, code, variants, parts[i], rom, options.port))) return false;
         for (const auto& item : parts[i])
             text += fmt("unsigned region_%s_%08x(GbaBus *);\n", kMode[item.first.second], item.first.first * PAGE);
     }

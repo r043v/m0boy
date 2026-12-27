@@ -15,6 +15,8 @@
 
 typedef struct { uint32_t line, dst, src, size; } M0VcPatch;    /* memory[dst..] = data[src..] from `line` on */
 
+enum { M0_VC_UNFILTERED, M0_VC_SHADOW, M0_VC_OFFSETS };
+
 typedef struct M0VCapture {
     uint32_t lines, reg_words, memory_size;
     uint32_t *regs;             /* lines x reg_words */
@@ -24,6 +26,7 @@ typedef struct M0VCapture {
     uint8_t *data;
     uint32_t used, capacity;
     uint32_t first, end;        /* the captured lines: first <= line < end; end 0: none */
+    int filter_first_region; /* opt in after invalidation, until the next reset */
     int full;                   /* the next line carries every region whole */
     int failed;                 /* out of memory: draw this frame some other way */
 } M0VCapture;

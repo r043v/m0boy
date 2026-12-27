@@ -236,11 +236,10 @@ static inline bool run_ready(const Arm920t *cpu, Arm920tAot *run, const Near *ne
                              const void *words, size_t bytes, unsigned count)
 {
     if (!near->bytes || near->effects != cpu->effects ||
-        run->left <= count || *run->budget < count * run->cost ||
+        run->left <= count@READY_BUDGET_TEST@ ||
         memcmp(near->bytes + (at & 31), words, bytes)) return false;
     run->left -= count;
-    *run->budget -= count * run->cost;
-    return true;
+@READY_BUDGET_DEBIT@    return true;
 }
 
 /* Only reuse a translation already validated by a normal word load.
@@ -310,14 +309,12 @@ static NOINLINE Arm920tStep fetch_slow(Arm920t *cpu, Arm920tAot *run, uint32_t a
     COUNT(at); \
     Arm920tStep result_ = handler; \
     if (__builtin_expect((stop) || result_ != ARM920T_INSTRUCTION || \
-                         run->left <= 1 || \
-                         run->cost > *run->budget, 0)) { \
+                         run->left <= 1@EXEC_BUDGET_STOP@@EXEC_WAIT_STOP@, 0)) { \
         run->pc = (at); \
         return result_; \
     } \
-    --run->left; \
-    *run->budget -= run->cost; \
-    if (cpu->r[15] != (at) + (width)) goto target; \
+@EXEC_PORT_VALVE@    --run->left; \
+@EXEC_BUDGET_DEBIT@    if (cpu->r[15] != (at) + (width)) goto target; \
 } while (0)
 #define STEP(at, expected, width, is_thumb, handler, stop, target) do { \
     FETCH(at, expected, width, is_thumb); \
@@ -391,13 +388,12 @@ Arm920tStep arm920t_aot_run(Arm920t *cpu, Arm920tAot *run)
             stop = (opcode & 0xff00u) == 0xdf00u;
         }
         if (__builtin_expect(stop || result != ARM920T_INSTRUCTION ||
-                             run->left <= 1 || run->cost > *run->budget, 0)) {
+                             run->left <= 1@COMPACT_BUDGET_STOP@@COMPACT_WAIT_STOP@, 0)) {
             run->pc = at;
             return result;
         }
-        --run->left;
-        *run->budget -= run->cost;
-    }
+@COMPACT_PORT_VALVE@        --run->left;
+@COMPACT_BUDGET_DEBIT@    }
 }
 )GP32TPL";
 static const char* const kPROFILE = R"GP32TPL(

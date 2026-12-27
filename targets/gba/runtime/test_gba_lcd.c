@@ -1,5 +1,7 @@
 #include "gba_core.h"
 #include <stdio.h>
+#include <stddef.h>
+#include <string.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 static GbaBus g;
@@ -113,24 +115,47 @@ int main(void)
     CHECK(gba_line_cycle(&g) == 1012 && gba_step(&g) == A4_TRAP);
 
     CHECK(gba_init(&g, bios, sizeof bios, cart, sizeof cart));
-    /* Affine reference points advance once per visible line, even in forced
-       blank, and the no-pixels measurement mode keeps that progression. */
-    CHECK(put(0, 2, 0x0080)); /* forced blank */
-    CHECK(put(0x22, 2, 5));
-    CHECK(put(0x26, 2, 0xfffd));
-    g.affine[0][0] = 100;
-    g.affine[0][1] = 200;
-    gba_draw_line(&g);
-    CHECK(g.affine[0][0] == 105 && g.affine[0][1] == 197);
-    g.skip_pixels = 1;
-    put(0x08, 2, 0x0100); /* BG2 visible, but pixels are skipped */
-    g.affine[0][0] = 100;
-    g.affine[0][1] = 200;
-    g.pixels[0][0] = 0x1234;
-    gba_draw_line(&g);
-    CHECK(g.affine[0][0] == 105 && g.affine[0][1] == 197);
-    CHECK(g.pixels[0][0] == 0x1234);
-    g.skip_pixels = 0;
+    /* The DMA request follows the affine step and precedes the IRQ. */
+    g.dma[0].control = 0xa000;
+    g.dispstat |= 0x10;
+    g.io[0x22 / 2] = 5;
+    gba_lcd_advance(&g, 1006);
+    CHECK(!g.affine[0][0]);
+    gba_lcd_advance(&g, 1);
+    CHECK(g.affine[0][0] == 5 && !g.dma_waiting && !g.pending);
+    gba_lcd_advance(&g, 1);
+    CHECK(g.dma_waiting == 1 && g.dma[0].at == 1010 && !g.pending);
+    gba_lcd_advance(&g, 1);
+    CHECK(g.pending == 2 && g.affine[0][0] == 5);
+
+    static GbaBus skipped;
+    for (unsigned blank = 0; blank <= 1; ++blank) {
+        CHECK(gba_init(&g, bios, sizeof bios, cart, sizeof cart));
+        CHECK(put(0, 2, 0x0403 | (blank << 7)));
+        CHECK(put(4, 2, 0x10));
+        CHECK(put(0x22, 2, 256) && put(0x26, 2, 0xffff));
+        CHECK(put(0x32, 2, 0xfffd) && put(0x36, 2, 7));
+        CHECK(put(0x2c, 4, 200));
+        g.vram[0] = 42;
+        g.pixels[0][0] = 0x1234;
+        memcpy(&skipped, &g, sizeof g);
+        skipped.skip_pixels = 1;
+        for (unsigned y = 0; y < GBA_LINES; ++y) {
+            unsigned cycles = y * GBA_LINE + GBA_HBLANK - g.now;
+            gba_lcd_advance(&g, cycles);
+            gba_lcd_advance(&skipped, cycles);
+            int n = y < 160 ? (int)y + 1 : 0; /* Reload at VBlank. */
+            CHECK(g.affine[0][0] == 256 * n && g.affine[0][1] == 200 - n);
+            CHECK(g.affine[1][0] == -3 * n && g.affine[1][1] == 7 * n);
+            CHECK(gba_step(&g) == gba_step(&skipped));
+            gba_audio_sync(&g);
+            gba_audio_sync(&skipped);
+            /* All machine state precedes the framebuffer and skip flag. */
+            CHECK(!memcmp(&g, &skipped, offsetof(GbaBus, pixels)));
+        }
+        CHECK(g.pixels[0][0] == (blank ? 0x7fff : 42));
+        CHECK(skipped.pixels[0][0] == 0x1234);
+    }
     CHECK(gba_init(&g, bios, sizeof bios, cart, sizeof cart));
     for (unsigned i = 0; i < 280897; ++i) gba_lcd_advance(&g, 1);
     CHECK(!g.vcount && gba_line_cycle(&g) == 1 && !g.pending && g.dispstat == 4);

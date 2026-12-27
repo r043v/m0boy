@@ -2,6 +2,7 @@
 #include "gba_play.h"
 #include "pc_frontend.h"
 #include <stddef.h>
+#include <string.h>
 #ifdef M0BOY_PC_VULKAN
 #include "m0_vk.h"
 #include "gba_capture.h"
@@ -21,12 +22,15 @@ static void state_io(PcBlockIo io, void *context, int load)
     io(g + after, (uint32_t)(sizeof *machine - after), context);
 #ifdef M0BOY_PC_VULKAN
     if (load && gpu_on) {
+        gba_capture_detach();
         m0_vc_invalidate(&gba_capture);
         if (machine->vcount < 160) {
             /* A restore in the middle of a frame keeps the software renderer
                for the prefix; the next full frame goes back to the GPU. */
-            gba_capture_detach();
             gpu_rearm = 1;
+        } else {
+            gba_capture_attach(&gba_capture);
+            gpu_rearm = 0;
         }
     }
 #endif
@@ -88,12 +92,16 @@ int gba_play(GbaBus *g, const char *title, const char *save, unsigned long frame
     pc.nominal_hz = hz;
     pc.takes_commands = 1;
 #ifdef M0BOY_PC_VULKAN
+    const char *filter_option = getenv("M0_GBA_FILTER");
+    const int filter_mode = filter_option && *filter_option && strcmp(filter_option, "0") &&
+                            strcmp(filter_option, "off") ? M0_VC_SHADOW : 0;
     gpu_last = 0;
     gpu_rearm = 0;
     gpu_on = 0;
     if (pc.vk && gba_capture_init(&gba_capture) &&
         m0_vk_compositor(pc.vk, gba_ppu_spirv, sizeof gba_ppu_spirv, 240, 160,
                          GBA_CAPTURE_MEMORY, GBA_CAPTURE_REG_WORDS)) {
+        m0_vk_compositor_bgr555(pc.vk);
         gba_capture_attach(&gba_capture);
         gpu_on = 1;
     } else if (pc.vk) {
@@ -116,6 +124,9 @@ int gba_play(GbaBus *g, const char *title, const char *save, unsigned long frame
         unsigned keys = pressed(pc_frontend_buttons(&pc));
         if (frame < movie_size / 2) /* the keyboard takes over at the end */
             keys = (movie[2 * frame] | movie[2 * frame + 1] << 8) & 1023;
+#ifdef M0BOY_PC_VULKAN
+        if (gpu_on) gba_capture.filter_first_region = filter_mode;
+#endif
         gba_keys(g, keys);
         gba_run_frame(g);
         Uint32 queued = device ? SDL_GetQueuedAudioSize(device) / sizeof *g->audio.out : 0;
@@ -129,7 +140,8 @@ int gba_play(GbaBus *g, const char *title, const char *save, unsigned long frame
         int on_gpu = 0;
 #ifdef M0BOY_PC_VULKAN
         if (gpu_on && !gpu_rearm) {
-            if (pc_frontend_present_gpu(&pc, &gba_capture, 240, 160)) {
+            M0VCapture *ready = gba_capture_take();
+            if (ready && !ready->failed && pc_frontend_present_gpu(&pc, ready, 240, 160)) {
                 on_gpu = 1;
                 gpu_last = 1;
             } else {

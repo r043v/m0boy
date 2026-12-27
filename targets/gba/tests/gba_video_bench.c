@@ -14,6 +14,13 @@
 static GbaBus machine;
 static M0VCapture capture;
 static uint64_t patched, checksum;
+#ifdef GBA_PPU_ACTIVE_LIST
+void gba_ppu_oam_changed(void);
+#endif
+#ifdef GBA_PPU_TILE_CACHE
+void gba_ppu_vram_changed(uint32_t offset, unsigned size);
+void gba_ppu_palette_changed(uint32_t offset, unsigned size);
+#endif
 
 int main(int argc, char **argv)
 {
@@ -105,14 +112,23 @@ int main(int argc, char **argv)
         for (unsigned b = 0; b < 32; b++) {
             machine.vram[(tile + b) & 0xffffu] = (uint8_t)(f + b * 5);
             gba_vram_dirty[((tile + b) & 0xffffu) >> 8] = 1;
+#ifdef GBA_PPU_TILE_CACHE
+            gba_ppu_vram_changed((tile + b) & 0xffffu, 1);
+#endif
         }
         for (unsigned i = 0; i < 16; i++) {
             const unsigned p = (0x200u + (f & 7u) * 16u + i) * 2u;
             machine.palette[p] = (uint8_t)(f + i * 31);
             gba_palette_dirty[p >> 8] = 1;
+#ifdef GBA_PPU_TILE_CACHE
+            gba_ppu_palette_changed(p, 1);
+#endif
         }
         machine.oam[0] = (uint8_t)(f * 3);
         gba_oam_dirty[0] = 1;
+#ifdef GBA_PPU_ACTIVE_LIST
+        gba_ppu_oam_changed();
+#endif
         machine.io[0x10 / 2] = (uint16_t)(f & 511);
         machine.io[0x12 / 2] = (uint16_t)((f * 3) & 511);
         machine.io[0x18 / 2] = (uint16_t)((f * 2) & 511);
@@ -128,13 +144,16 @@ int main(int argc, char **argv)
                 const unsigned p = (1u + (f + y) % 255u) * 2u;
                 machine.palette[p] = (uint8_t)(f + y);
                 gba_palette_dirty[p >> 8] = 1;
+#ifdef GBA_PPU_TILE_CACHE
+                gba_ppu_palette_changed(p, 1);
+#endif
                 machine.io[0x12 / 2] = (uint16_t)((f * 3 + y) & 511);
             }
             if (!strcmp(how, "soft")) {
-                gba_draw_line(&machine);
+                gba_visible_hblank(&machine);
                 checksum += machine.pixels[y][0] + machine.pixels[y][120] + machine.pixels[y][239];
             } else if (!strcmp(how, "capture")) {
-                gba_draw_line(&machine);
+                gba_visible_hblank(&machine);
                 checksum += capture.patches;
             }
         }

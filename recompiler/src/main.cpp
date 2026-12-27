@@ -105,7 +105,7 @@ static void copy_gp32_runtime(const fs::path& gp32, const fs::path& output) {
  * the application and the map. */
 static bool write_gp32_native_project(const fs::path& gp32, const fs::path& application,
                                       const fs::path& map, const fs::path& output, bool window,
-                                      std::string& error) {
+                                      std::string& error, bool port = false) {
     std::string line;
     std::ifstream header(map);
     if (!std::getline(header, line) || line.rfind("# deepeel gp32 code v1", 0) != 0) {
@@ -127,6 +127,11 @@ static bool write_gp32_native_project(const fs::path& gp32, const fs::path& appl
         copy_gp32_runtime(gp32, output);
         for (const char* file : {"CMakeLists.txt", "build.sh", "run.sh"})
             fs::copy_file(gp32 / "native" / file, output / file, overwrite);
+        if (port) {
+            std::ofstream flag(output / "gp32_port.cmake");
+            flag << "set(M0_ARM_PORT ON CACHE BOOL \"\")\n";
+            if (!flag) { error = "cannot write gp32_port.cmake"; return false; }
+        }
         fs::copy_file(application, output / "app" / ("app" + extension), overwrite);
         fs::copy_file(map, output / "app/app.code", overwrite);
         fs::copy_file(image, output / "app/app.image.bin", overwrite);
@@ -142,8 +147,10 @@ static bool write_gp32_native_project(const fs::path& gp32, const fs::path& appl
         // compiler-only driver: the machine's sources, the recompiled parts, then the player.
         fs::create_directories(output / "aot");
         m0boy::Gp32AotStats aot;
+        m0boy::Gp32AotOptions aot_options;
+        aot_options.port = port;
         if (!m0boy::gp32_recompile((output / "app/app.code").string(), (output / "app/app.image.bin").string(),
-                                   (output / "aot/app_aot.c").string(), aot, error))
+                                   (output / "aot/app_aot.c").string(), aot, error, aot_options))
             return false;
         std::cout << "  GP32: " << aot.arm << " ARM and " << aot.thumb << " Thumb instructions recompiled in "
                   << aot.parts << " parts\n";
@@ -155,6 +162,7 @@ static bool write_gp32_native_project(const fs::path& gp32, const fs::path& appl
             p.cstd = "c11";
             p.includes = {"gp32/runtime"};
             p.defines = {"M0_GP32_AOT", "M0_GP32_PC_TOOLS=1"};
+            if (port) p.defines.push_back("M0_ARM_PORT");
             p.flags = {"-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
                        "-fno-ident", "-fno-stack-protector"};
             p.ldflags = {"-Wl,--gc-sections"};
@@ -423,6 +431,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool meta_precise = false;
     bool nes_interp = false;
     bool ws_port = false;
+    bool gba_port = false, gp32_port = false;
     bool gb_port = false, nes_port = false, sg_port = false, pce_port = false, ngp_port = false, snes_port = false, md_port = false, neogeo_port = false;
     unsigned nes_frame_hz = 0;
     bool scout_build = false;
@@ -522,6 +531,12 @@ static int m0recomp_run(int argc, char* argv[]) {
             nes_interp = true;
         } else if (arg == "--ws-port") {
             ws_port = true;
+        } else if (arg == "--gba-port") {
+            gba_port = true;
+        } else if (arg == "--gp32-port") {
+            gp32_port = true;
+        } else if (arg == "--arm-port") {
+            gba_port = gp32_port = true;
         } else if (arg == "--gb-port" || arg == "--gameboy-port") {
             gb_port = true;
         } else if (arg == "--nes-port") {
@@ -541,6 +556,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             neogeo_port = true;
         } else if (arg == "--port") {
             gb_port = nes_port = sg_port = pce_port = ngp_port = snes_port = md_port = neogeo_port = ws_port = true;
+            gba_port = gp32_port = true;
         } else if (arg == "--frame-hz") {
             if (at + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
             nes_frame_hz = std::strtoul(argv[++at], nullptr, 10);
@@ -945,10 +961,10 @@ static int m0recomp_run(int argc, char* argv[]) {
         const std::vector<fs::path> maps(coverage_paths.begin(), coverage_paths.end());
         if (!source.inspect(rom_path, error) ||
             !m0boy::gba::generate(resolve_meta_dir(argv[0], meta_dir).parent_path(), rom_path, maps, output,
-                                  target == "pc", error)) {
+                                  target == "pc", error, gba_port)) {
             return fail(error);
         }
-        std::cout << "GBA " << (maps.empty() ? "interpreted" : "native") << " project: " << output << "\n";
+        std::cout << "GBA " << (maps.empty() ? "interpreted" : gba_port ? "port" : "native") << " project: " << output << "\n";
         g_project_dir = output;
         return 0;
     }
@@ -974,10 +990,10 @@ static int m0recomp_run(int argc, char* argv[]) {
                 return 1;
             }
             if (!write_gp32_native_project(project, rom_path, coverage_paths.front(), output,
-                                           target == "pc", error)) {
+                                           target == "pc", error, gp32_port)) {
                 return fail(error);
             }
-            std::cout << "GP32 native project: " << output << "\n";
+            std::cout << "GP32 " << (gp32_port ? "port" : "native") << " project: " << output << "\n";
             return 0;
         }
         try {

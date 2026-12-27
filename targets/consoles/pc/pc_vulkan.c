@@ -56,9 +56,14 @@ unavailable:
 
 void pc_vulkan_show(PcFrontend *pc, unsigned width, unsigned height)
 {
+    pc_vulkan_frame(pc, width, height, NULL);
+}
+
+int pc_vulkan_frame(PcFrontend *pc, unsigned width, unsigned height, struct M0VCapture *capture)
+{
     uint32_t window_w = 0, window_h = 0;
     int w = 0, h = 0;
-    if (pc->headless || !width || !height) return;
+    if (pc->headless || !width || !height) return 0;
     SDL_Vulkan_GetDrawableSize(pc->window, &w, &h);
     window_w = w > 0 ? (uint32_t)w : 0;
     window_h = h > 0 ? (uint32_t)h : 0;
@@ -66,7 +71,7 @@ void pc_vulkan_show(PcFrontend *pc, unsigned width, unsigned height)
     const unsigned factor = pc->filter ? 3u : 1u;
     const SDL_Rect place = pc_display_place(pc->display, (int)window_w, (int)window_h, (int)(width * factor),
                                             (int)(height * factor), (double)width / height);
-    m0_vk_present(pc->vk, place.x, place.y, place.w, place.h, pc->filter);
+    return m0_vk_present_capture(pc->vk, place.x, place.y, place.w, place.h, pc->filter, capture);
 }
 
 void pc_vulkan_close(PcFrontend *pc)

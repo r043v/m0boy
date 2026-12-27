@@ -1,15 +1,86 @@
 /* Scanline renderer of the GBA: text, affine and bitmap backgrounds, sprites,
    windows, mosaic and colour effects. A line is drawn when its blank begins. */
 #include "gba_core.h"
+#ifdef GBA_PPU_SIMD
+#include <emmintrin.h>
+#endif
 
 enum { CLEAR = 0x8000, OBJ_SEMI = 4, OBJ_WINDOW = 8 };
 #define REG(a) (g->io[(a) / 2])
+
+static unsigned half(const uint8_t *p);
+
+#ifdef GBA_PPU_ACTIVE_LIST
+static uint32_t oam_generation = 1, oam_cached;
+static uint8_t active_count[160];
+static uint8_t active_sprite[160][128];
+void gba_ppu_oam_changed(void) { ++oam_generation; }
+static void rebuild_active_lists(const GbaBus *g)
+{
+    static const uint8_t heights[3][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}};
+    memset(active_count, 0, sizeof active_count);
+    for (unsigned n = 0; n < 128; ++n) {
+        const uint8_t *entry = g->oam + 8 * n;
+        unsigned a0 = half(entry), a1 = half(entry + 2);
+        unsigned affine = a0 & 0x100, kind = (a0 >> 10) & 3, shape = a0 >> 14;
+        if ((!affine && (a0 & 0x200)) || shape == 3 || kind == 3) continue;
+        unsigned height = heights[shape][a1 >> 14];
+        unsigned tall = affine && (a0 & 0x200) ? 2 * height : height;
+        unsigned first = a0 & 255;
+        for (unsigned k = 0; k < tall; ++k) {
+            unsigned y = (first + k) & 255;
+            if (y < 160) active_sprite[y][active_count[y]++] = (uint8_t)n;
+        }
+    }
+    oam_cached = oam_generation;
+}
+#endif
+
+#ifdef GBA_PPU_TILE_CACHE
+#define TILE_CACHE_N 1024
+typedef struct {
+    uint32_t key, vtag, ptag;
+    uint16_t color[8];
+    uint8_t valid;
+} TileCacheEntry;
+static TileCacheEntry tile_cache[TILE_CACHE_N];
+static uint32_t vram_version[256], palette_version[4];
+void gba_ppu_vram_changed(uint32_t offset, unsigned size)
+{
+    vram_version[offset >> 8]++;
+    if (((offset + size - 1) >> 8) != (offset >> 8)) vram_version[(offset + size - 1) >> 8]++;
+}
+void gba_ppu_palette_changed(uint32_t offset, unsigned size)
+{
+    palette_version[(offset >> 8) & 3]++;
+    unsigned last = (offset + size - 1) >> 8;
+    if ((last & 3) != ((offset >> 8) & 3)) palette_version[last & 3]++;
+}
+#endif
+
+#if defined(GBA_PPU_ACTIVE_LIST) || defined(GBA_PPU_TILE_CACHE)
+void gba_ppu_reset(void)
+{
+#ifdef GBA_PPU_ACTIVE_LIST
+    oam_generation = 1;
+    oam_cached = 0;
+    memset(active_count, 0, sizeof active_count);
+#endif
+#ifdef GBA_PPU_TILE_CACHE
+    memset(vram_version, 0, sizeof vram_version);
+    memset(palette_version, 0, sizeof palette_version);
+    memset(tile_cache, 0, sizeof tile_cache);
+#endif
+}
+#endif
 
 #ifdef GBA_VIDEO_CAPTURE
 uint8_t gba_vram_dirty[0x18000 >> 8];
 uint8_t gba_palette_dirty[1024 >> 8];
 uint8_t gba_oam_dirty[1024 >> 8];
+void (*gba_video_end_hook)(GbaBus *);
 void (*gba_video_capture_hook)(GbaBus *, unsigned y);
+unsigned long gba_draw_line_calls;
 #endif
 
 static unsigned half(const uint8_t *p) { return gba_load(p, 2); }
@@ -67,6 +138,37 @@ static void text_line(GbaBus *g, unsigned bg, uint16_t *out)
         if (tile >= 0x10000) continue;
         const uint8_t *data = g->vram + tile;
         int first = column < 0 ? -column : 0, last = column > 232 ? 240 - column : 8;
+#ifdef GBA_PPU_TILE_CACHE
+        const unsigned palette_at = deep ? 0 : ((entry >> 12) << 5);
+        uint32_t key = tile | (deep ? 0x10000u : 0) | (flip ? 0x20000u : 0) |
+                       (deep ? 0u : (uint32_t)(entry >> 12) << 18);
+        TileCacheEntry *slot = &tile_cache[(key * 2654435761u) & (TILE_CACHE_N - 1)];
+        uint32_t vtag = vram_version[tile >> 8];
+        uint32_t ptag = deep ? (palette_version[0] ^ palette_version[1] ^
+                                palette_version[2] ^ palette_version[3])
+                             : palette_version[(palette_at >> 8) & 3];
+        if (!(slot->valid && slot->key == key && slot->vtag == vtag && slot->ptag == ptag)) {
+            slot->key = key;
+            slot->vtag = vtag;
+            slot->ptag = ptag;
+            slot->valid = 1;
+            if (deep) {
+                for (unsigned i = 0; i < 8; ++i) {
+                    unsigned index = data[i ^ flip];
+                    slot->color[i] = index ? (uint16_t)(half(g->palette + 2 * index) & 0x7fff) : CLEAR;
+                }
+            } else {
+                uint32_t bits = gba_load(data, 4);
+                const uint8_t *colors = g->palette + palette_at;
+                for (unsigned i = 0; i < 8; ++i) {
+                    unsigned index = (bits >> (4 * (i ^ flip))) & 15;
+                    slot->color[i] = index ? (uint16_t)(half(colors + 2 * index) & 0x7fff) : CLEAR;
+                }
+            }
+        }
+        for (int i = first; i < last; ++i)
+            if (slot->color[(unsigned)i] != CLEAR) out[column + i] = slot->color[(unsigned)i];
+#else
         if (deep) {
             for (int i = first; i < last; ++i) {
                 unsigned index = data[(unsigned)i ^ flip];
@@ -81,6 +183,7 @@ static void text_line(GbaBus *g, unsigned bg, uint16_t *out)
                 if (index) out[column + i] = half(colors + 2 * index) & 0x7fff;
             }
         }
+#endif
     }
 }
 
@@ -135,7 +238,15 @@ static unsigned sprite_line(GbaBus *g, uint16_t *out, uint8_t *attribute, uint8_
     int budget = g->dispcnt & 32 ? 954 : 1210;
     unsigned bitmap = (g->dispcnt & 7) >= 3, linear = g->dispcnt & 64;
     unsigned mosaic = REG(0x4c), across = (mosaic >> 8) & 15;
+#ifdef GBA_PPU_ACTIVE_LIST
+    if (oam_cached != oam_generation) rebuild_active_lists(g);
+    const unsigned candidate_n = active_count[g->vcount];
+    const uint8_t *candidate = active_sprite[g->vcount];
+    for (unsigned ci = 0; ci < candidate_n && budget > 0; ++ci) {
+        unsigned n = candidate[ci];
+#else
     for (unsigned n = 0; n < 128 && budget > 0; ++n) {
+#endif
         const uint8_t *entry = g->oam + 8 * n;
         unsigned a0 = half(entry);
         unsigned line = (g->vcount - (a0 & 255)) & 255;
@@ -150,6 +261,10 @@ static unsigned sprite_line(GbaBus *g, uint16_t *out, uint8_t *attribute, uint8_
         budget -= affine ? 10 + 2 * (int)box : (int)box;
         int left = (int)((a1 & 511) ^ 256) - 256;
         if (left >= 240 || left + (int)box <= 0) continue;
+#ifdef GBA_TEST_OBJECTS
+        extern void gba_test_object(unsigned y, unsigned n);
+        gba_test_object(g->vcount, n);
+#endif
         if (a0 & 0x1000) {
             /* The box begins again on the first line of its mosaic block. */
             unsigned back = g->vcount - g->mosaic_line[1];
@@ -270,6 +385,40 @@ static void cover(Composition *restrict c, const uint16_t *restrict layer,
     uint16_t hide[240];
     for (unsigned x = 0; x < 240; ++x)
         hide[x] = (uint16_t)-(((layer[x] & CLEAR) != 0) | ((visible[x] & bit) == 0));
+#ifdef GBA_PPU_SIMD
+    const __m128i all = _mm_set1_epi16(-1), bitv = _mm_set1_epi16((short)bit);
+    for (unsigned x = 0; under && x < 240; x += 8) {
+        __m128i h = _mm_loadu_si128((const __m128i *)(const void *)(hide + x));
+        __m128i noth = _mm_xor_si128(h, all);
+        __m128i *c1 = (__m128i *)(void *)(c->color[1] + x);
+        __m128i *c0 = (__m128i *)(void *)(c->color[0] + x);
+        _mm_storeu_si128(c1, _mm_or_si128(_mm_and_si128(_mm_loadu_si128(c1), h),
+                                          _mm_and_si128(_mm_loadu_si128(c0), noth)));
+    }
+    for (unsigned x = 0; under && x < 240; x += 8) {
+        __m128i h = _mm_loadu_si128((const __m128i *)(const void *)(hide + x));
+        __m128i noth = _mm_xor_si128(h, all);
+        __m128i *f1 = (__m128i *)(void *)(c->from[1] + x);
+        __m128i *f0 = (__m128i *)(void *)(c->from[0] + x);
+        _mm_storeu_si128(f1, _mm_or_si128(_mm_and_si128(_mm_loadu_si128(f1), h),
+                                          _mm_and_si128(_mm_loadu_si128(f0), noth)));
+    }
+    for (unsigned x = 0; x < 240; x += 8) {
+        __m128i h = _mm_loadu_si128((const __m128i *)(const void *)(hide + x));
+        __m128i noth = _mm_xor_si128(h, all);
+        __m128i *c0 = (__m128i *)(void *)(c->color[0] + x);
+        __m128i l = _mm_loadu_si128((const __m128i *)(const void *)(layer + x));
+        _mm_storeu_si128(c0, _mm_or_si128(_mm_and_si128(_mm_loadu_si128(c0), h),
+                                          _mm_and_si128(l, noth)));
+    }
+    for (unsigned x = 0; x < 240; x += 8) {
+        __m128i h = _mm_loadu_si128((const __m128i *)(const void *)(hide + x));
+        __m128i noth = _mm_xor_si128(h, all);
+        __m128i *f0 = (__m128i *)(void *)(c->from[0] + x);
+        _mm_storeu_si128(f0, _mm_or_si128(_mm_and_si128(_mm_loadu_si128(f0), h),
+                                          _mm_and_si128(bitv, noth)));
+    }
+#else
     for (unsigned x = 0; under && x < 240; ++x)
         c->color[1][x] = (uint16_t)((c->color[1][x] & hide[x]) | (c->color[0][x] & ~hide[x]));
     for (unsigned x = 0; under && x < 240; ++x)
@@ -278,32 +427,17 @@ static void cover(Composition *restrict c, const uint16_t *restrict layer,
         c->color[0][x] = (uint16_t)((c->color[0][x] & hide[x]) | (layer[x] & ~hide[x]));
     for (unsigned x = 0; x < 240; ++x)
         c->from[0][x] = (uint16_t)((c->from[0][x] & hide[x]) | (bit & ~hide[x]));
-}
-
-static void advance_affine(GbaBus *g)
-{
-    for (unsigned bg = 0; bg < 2; ++bg) {
-        g->affine[bg][0] += s16(REG(0x22 + 16 * bg));
-        g->affine[bg][1] += s16(REG(0x26 + 16 * bg));
-    }
+#endif
 }
 
 void gba_draw_line(GbaBus *g)
 {
+#ifdef GBA_VIDEO_CAPTURE
+    gba_draw_line_calls++;
+#endif
     static const uint8_t shown[8] = {15, 7, 12, 4, 4, 4, 0, 0};
     uint16_t *line = g->pixels[g->vcount];
     unsigned mode = g->dispcnt & 7, enabled = (g->dispcnt >> 8) & 31;
-    if (g->skip_pixels) {
-        advance_affine(g);
-        return;
-    }
-#ifdef GBA_VIDEO_CAPTURE
-    if (gba_video_capture_hook) {
-        gba_video_capture_hook(g, g->vcount);
-        advance_affine(g);
-        return;
-    }
-#endif
     if (g->dispcnt & 128) {
         for (unsigned x = 0; x < 240; ++x) line[x] = 0x7fff;
         enabled = 0;
@@ -323,7 +457,7 @@ void gba_draw_line(GbaBus *g)
                 else held = across;
             }
     }
-    advance_affine(g);
+
     if (g->dispcnt & 128) return;
     unsigned sprites = 0;
     if (enabled & 16) {
@@ -396,4 +530,20 @@ void gba_draw_line(GbaBus *g)
             line[x] ^= swap;
             line[x + 1] ^= swap;
         }
+}
+
+void gba_visible_hblank(GbaBus *g)
+{
+    /* Both renderers consume the current origins before the LCD steps them. */
+    if (!g->skip_pixels) {
+#ifdef GBA_VIDEO_CAPTURE
+        if (gba_video_capture_hook) gba_video_capture_hook(g, g->vcount);
+        else
+#endif
+            gba_draw_line(g);
+    }
+    for (unsigned bg = 0; bg < 2; ++bg) {
+        g->affine[bg][0] += s16(REG(0x22 + 16 * bg));
+        g->affine[bg][1] += s16(REG(0x26 + 16 * bg));
+    }
 }

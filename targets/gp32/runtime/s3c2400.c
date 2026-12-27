@@ -3,6 +3,10 @@
 #include <stddef.h>
 #include <string.h>
 
+#ifdef M0_ARM_PORT
+extern void *m0_arm_port_run;
+#endif
+
 #define IRQ 0x14400000u
 #define DMA 0x14600000u
 #define LCD 0x14a00000u
@@ -1585,9 +1589,23 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
         unsigned elapsed = cost;
 #ifdef M0_GP32_AOT
         if (!observed && cost) {
+#ifdef M0_ARM_PORT
+            /* The port clock only advances on waits and accesses; make sure
+               the generated code sees a fresh next-event span. */
+            if (!s->idle_budget) {
+                apply_pending(s);
+                s->granted_clocks = s->idle_budget = idle_clocks(s);
+            }
+#endif
             Arm920tAot run = {.stable_read = stable_read, .left = steps, .budget = &s->idle_budget, .cost = cost,
                               .interpreted = &s->interpreted_steps, .pc = s->cpu.r[15]};
+#ifdef M0_ARM_PORT
+            m0_arm_port_run = &run;
+#endif
             result = arm920t_aot_run(&s->cpu, &run);
+#ifdef M0_ARM_PORT
+            m0_arm_port_run = NULL;
+#endif
             s->steps += steps - run.left;
             steps = run.left;
             /* Wake at the first device edge, even if the read stays stable. */

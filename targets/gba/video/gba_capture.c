@@ -1,12 +1,59 @@
 #include "gba_capture.h"
 
 #include <string.h>
+#include <stdlib.h>
 
 #if !defined(GBA_VIDEO_CAPTURE)
 #error "gba_capture needs the runtime built with GBA_VIDEO_CAPTURE=1"
 #endif
 
 static M0VCapture *active;
+static GbaBus *active_bus;
+/* DMA can cross several VBlanks before the host regains control. Rotate
+   buffers at the LCD boundary and reuse them after synchronous presentation. */
+typedef struct Frame {
+    M0VCapture image;
+    struct Frame *next;
+} Frame;
+static Frame *first, *last, *spare;
+static int exhausted;
+
+static void seal(GbaBus *bus)
+{
+    if (active_bus && bus != active_bus) return;
+    if (exhausted) return;
+    Frame *f = spare;
+    if (f) spare = f->next;
+    else {
+        f = malloc(sizeof *f);
+        if (!f || !gba_capture_init(&f->image)) {
+            free(f);
+            exhausted = active->failed = 1;
+            return;
+        }
+    }
+    M0VCapture next = f->image;
+    f->image = *active;
+    *active = next;
+    m0_vc_reset(active);
+    active->full = f->image.failed;
+    f->next = NULL;
+    if (last) last->next = f;
+    else first = f;
+    last = f;
+}
+
+M0VCapture *gba_capture_take(void)
+{
+    Frame *f = first;
+    if (!f) return NULL;
+    first = f->next;
+    if (!first) last = NULL;
+    f->next = spare;
+    spare = f;
+    return &f->image;
+}
+
 
 int gba_capture_init(M0VCapture *capture)
 {
@@ -47,17 +94,37 @@ void gba_capture_line(M0VCapture *capture, const GbaBus *g, unsigned y)
 
 static void runtime_line(GbaBus *g, unsigned y)
 {
-    if (active) gba_capture_line(active, g, y);
+    if (active && (!active_bus || g == active_bus)) gba_capture_line(active, g, y);
 }
 
 void gba_capture_attach(M0VCapture *capture)
 {
     active = capture;
+    active_bus = NULL;
+    gba_video_end_hook = seal;
+    gba_video_capture_hook = runtime_line;
+}
+
+void gba_capture_attach_bus(GbaBus *bus, M0VCapture *capture)
+{
+    active = capture;
+    active_bus = bus;
+    gba_video_end_hook = seal;
     gba_video_capture_hook = runtime_line;
 }
 
 void gba_capture_detach(void)
 {
+    active_bus = NULL;
+    gba_video_end_hook = NULL;
+    while (gba_capture_take()) {}
+    while (spare) {
+        Frame *f = spare;
+        spare = f->next;
+        m0_vc_close(&f->image);
+        free(f);
+    }
+    exhausted = 0;
     active = NULL;
     gba_video_capture_hook = NULL;
 }
