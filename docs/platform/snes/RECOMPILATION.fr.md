@@ -12,9 +12,14 @@ L'option explicite `--snes-port` (ou `--port`) écrit `SNES_PORT=1` dans
 
 - **Appels C directs** : un `JSR`/`JSL` absolu vers une cible traduite dans
   une autre région sauvegarde les registres locaux, appelle directement
-  `r_N()` et reprend au point de retour traduit si le contexte 65C816 et `pc`
-  correspondent ; sinon la main revient à l'aiguilleur.  `RTS`/`RTL` sortent
-  de la région par un retour C (`direct return`).
+  `r_N()` (avec le bon K pour un `JSL`) et reprend au point de retour traduit
+  si le contexte 65C816 et `pc` correspondent ; sinon la main revient à
+  l'aiguilleur.  `RTS`/`RTL` sortent de la région par un retour C (`direct
+  return`).
+- **Sauts et branches directs** : un `BRA`/branche prise, `JMP`, `BRL` ou
+  `JML` vers une entrée traduite d'une autre région sauvegarde l'état et
+  retourne directement le budget de la région cible (tail call C), sans
+  repasser par l'aiguilleur.
 - **Registres matériels constants résolus** : les accès constants à la
   fenêtre d'E/S `$2000-$5FFF` deviennent `snes_gen_port_rd` /
   `snes_gen_port_wr` (accès directs au PPU/APU/DMA natif) ; la WRAM et les
@@ -38,20 +43,90 @@ constants résolus et le marqueur de retour direct.
 
 ## Mesure d'instructions hôte
 
-La fixture de mesure est `build_timing_rom()` (`tests/test_snes_e2e.py`) :
-boucle de calcul/comptage sous HDMA, 10 trames contre 60 trames,
-`perf stat -e instructions:u` (Clang 23.1.1, hôte x86_64).  `--no-render`
-coupe le tracé des lignes mais le planificateur PPU/APU/DMA reste actif :
+Mesures `perf stat -e instructions:u` sur des fixtures synthétiques LoROM
+(aucune ROM ni BIOS), différence entre 10 et 60 trames divisée par 50
+(60 et 110 trames pour `audio`), avec `--no-render` : le tracé des lignes est
+coupé mais le planificateur PPU/APU/DMA et les accès mémoire restent actifs.
+Hôte x86_64, projets générés compilés par GCC 16.2.1 (`-O3`, LTO), `nice` et
+`TMPDIR` dans `tmp/`.  Ce sont des observations de l'outil, pas des mesures
+matérielles.
 
-| Construction | Instructions hôte / trame |
-|---|---:|
-| Fidèle par défaut | 10 642 542 |
-| Portage `--snes-port` | 10 642 548 (≈ 0 %) |
+Fixtures : `wait` boucle `BRA` sur elle-même, SPC dans l'attente IPL, aucune
+E/S ; `compute` boucle 16 bits de 25 instructions (arithmétique, page directe,
+WRAM longue, 12 657 instructions invitées par trame) ; `bus` table ROM
+indexée, pile, accès page directe/absolus/longs en WRAM ; `timing` la boucle
+de `build_timing_rom()` sous HDMA avec lectures de `$4212` et `$2140` ;
+`audio` charge un programme SPC par IPL qui arme huit voix BRR avec écho puis
+boucle.  `calls` et `callsfar` (tableau du portage) ajoutent des appels
+`JSR`/`RTS` et un `JSL`/`RTL` dans la banque miroir `$80`.
 
-Le runtime SNES (planificateur de lignes, HDMA et APU) domine cette fixture
-et le portage conserve volontairement le budget de cycles pour la fidélité
-des évènements de ligne ; le gain mesuré ici est donc nul à l'arrondi.  Ce
-sont des observations de l'outil, pas une mesure matérielle.
+### Machine fidèle (recompilation par défaut)
+
+| Fixture | Avant (instructions hôte / trame) | Après | Gain |
+|---|---:|---:|---:|
+| `wait` | 8 908 781 | 1 324 867 | **−85,1 %** |
+| `compute` | 9 158 496 | 2 692 362 | **−70,6 %** |
+| `bus` | 9 654 809 | 3 670 109 | **−62,0 %** |
+| `timing` | 10 637 381 | 4 974 599 | **−53,2 %** |
+| `audio` | 9 614 551 | 4 264 957 | **−55,6 %** |
+
+Les empreintes `run_hash`, `image_hash` et `audio_hash` de chaque fixture
+sont identiques avant et après, et égales entre le natif et `--interp` à
+chaque étape (par exemple `compute` : `run_hash=18246f20`,
+`image_hash=e5c51dc5`, `audio_hash=cd42db85` ; `audio` :
+`run_hash=70d03a1c`, `image_hash=e5c51dc5`, `audio_hash=5cba9361`).
+
+Ce qui a payé, dans l'ordre du profil :
+
+1. **Bornes d'évènements par région** : l'émetteur calcule la marge de
+   l'instruction la plus chère de chaque région (cycles, pénalité de page,
+   octets de fetch et accès de données selon leur plage d'adresses réelle :
+   WRAM/ROM/E/S, avec 2 cycles maîtres de marge) et le répartiteur ne
+   réserve plus que cela avant la prochaine échéance (rafraîchissement DRAM,
+   HDMA, fin de ligne).  Au bord, une instruction qui tient encore dans la
+   place restante s'exécute seule dans sa région (budget d'un cycle en mode
+   précis) ; une boucle d'attente sur elle-même utilise une marge d'un tour
+   et un petit assistant dédié pour le tour qui franchit l'échéance.
+2. **SPC700** : le snapshot DSP et `setjmp` sont sautés quand la dette de
+   clock dépasse la position de bus maximale de l'instruction ; les ticks de
+   timers tiennent en une comparaison par cycle ; la boucle d'attente IPL
+   `CMP $F4,#imm` / `BNE|BEQ` est avancée par lots entiers (timers et DSP
+   avancés en bloc), même dans un petit crédit, en laissant le point de
+   cession normal ; le DSP inactif depuis la remise à zéro est rattrapé en
+   échantillons entiers aux écritures ou en fin de trame ; le flux de trace
+   APU est testé en ligne.
+3. **Bus et régions** : le résidu `slow_` reste local à la région (synchro
+   seulement aux E/S, aux appels C et à la sortie), les accès WRAM et la
+   lecture ROM simple sont en ligne, `may_io` prouve l'absence d'E/S par
+   plage d'adresses pour ne publier position et `SNES_NOW()` que sur les
+   instructions concernées ; le bus virtuel élague les appels joystick/HDMA
+   et la longueur de ligne NTSC.
+4. **APU aux accès et aux échéances** : en mode fidèle l'APU n'est plus
+   rattrapé à chaque ligne ou phase ; seuls les accès aux ports `$2140-$217F`
+   et la fin de trame (ou l'arrêt sur ligne demandé) synchronisent le
+   S-SMP.
+5. **S-DSP actif** : interpolation à quatre prises en scalaires, décodage
+   BRR sans `switch` dans la boucle, chemin rapide du gain direct.
+
+### Portage natif `--snes-port`
+
+Comparaison sur les mêmes fixtures (ligne « portage avant » : même runtime
+partagé déjà optimisé, avec les seuls appels `JSR` directs et ports constants
+du portage d'origine ; « portage après » ajoute `JSL` direct et les tail calls
+de branches/`JMP`/`BRL`/`JML` entre régions) :
+
+| Fixture | Fidèle | Portage avant | Portage après | Écart après / fidèle |
+|---|---:|---:|---:|---:|
+| `timing` | 4 974 599 | 4 974 601 | 4 760 737 | **−4,3 %** |
+| `calls` (`JSR`/`RTS`) | 3 335 787 | 3 160 190 | 3 160 189 | **−5,3 %** |
+| `callsfar` (`JSR` + `JSL`) | 3 607 452 | 3 533 803 | 3 129 271 | **−13,3 %** |
+| `compute` (sans appel) | 2 692 362 | 2 692 363 | 2 692 363 | ≈ 0 % |
+
+Le portage garde exactement les mêmes `run_hash`, `image_hash` et
+`audio_hash` que le fidèle et `--interp` sur ces fixtures.  Le gain vient des
+appels C directs, des retours C, des tail calls entre régions et des accès
+constants aux ports ; une boucle sans appel ni E/S reste au coût du runtime
+commun.
 
 ## Différences légitimes
 
