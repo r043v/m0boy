@@ -460,14 +460,7 @@ int main(int argc, char **argv) {
   if (!headless) {
     if (!pc_frontend_open(&pc, "m0boy Vectrex", VX_W, VX_H)) return 1;
     pc.nominal_hz = 50.0; /* the 20 ms frame */
-    SDL_AudioSpec requested = {0}, obtained = {0};
-    requested.freq = 44100;
-    requested.format = AUDIO_S16SYS;
-    requested.channels = 1;
-    requested.samples = 1024;
-    audio_device = SDL_OpenAudioDevice(0, 0, &requested, &obtained, 0);
-    if (audio_device)
-      SDL_PauseAudioDevice(audio_device, 0);
+    audio_device = pc_audio_open(44100);
   }
   if (record_path && !headless) {
     record_file = fopen(record_path, "w");
@@ -482,7 +475,6 @@ int main(int argc, char **argv) {
     frame = (int)xh.x.frames; /* the snapshots rewound it */
   } else
   while (frames <= 0 || frame < stop_frame) {
-    Uint32 begin = SDL_GetTicks();
     if (!headless) {
       pc_frontend_poll(&pc, 1);
       if (pc.quit) break;
@@ -504,11 +496,11 @@ int main(int argc, char **argv) {
     if (sample_count > 1024)
       sample_count = 1024;
     ay_render(v, audio_samples, sample_count, 44100);
-    if (audio_device) {
-      if (SDL_GetQueuedAudioSize(audio_device) > 44100u * 2u)
-        SDL_ClearQueuedAudio(audio_device);
-      SDL_QueueAudio(audio_device, audio_samples,
-                     sample_count * sizeof(int16_t));
+    if (audio_device) { /* the common device is stereo */
+      int16_t both[2 * 1024];
+      for (unsigned i = 0; i < sample_count; i++)
+        both[2 * i] = both[2 * i + 1] = audio_samples[i];
+      pc_audio_queue(audio_device, both, sample_count * 2, 44100);
     }
     if (wav_file) {
       fwrite(audio_samples, sizeof(int16_t), sample_count, wav_file);
@@ -518,9 +510,7 @@ int main(int argc, char **argv) {
       static uint32_t rgb[VX_W * VX_H];
       show(rgb);
       pc_frontend_present(&pc, rgb, VX_W, VX_H, VX_W);
-      Uint32 elapsed = SDL_GetTicks() - begin;
-      if (elapsed < 20 && !pc.fast)
-        pc_frontend_sleep(&pc, 20 - elapsed);
+      pc_frontend_pace(&pc);
     }
   }
   if (save_state) {

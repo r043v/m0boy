@@ -131,14 +131,7 @@ int main(int argc, char **argv) {
         SDL_Quit();
         return 1;
     }
-    SDL_AudioSpec want, have;
-    memset(&want, 0, sizeof want);
-    want.freq = AUDIO_RATE;
-    want.format = AUDIO_S16SYS;
-    want.channels = 2;
-    want.samples = 1024;
-    SDL_AudioDeviceID audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (audio) SDL_PauseAudioDevice(audio, 0);
+    SDL_AudioDeviceID audio = pc_audio_open(AUDIO_RATE);
 
     {
         uint8_t *rom = malloc(ngp_rom_size);
@@ -177,7 +170,6 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < 64; i++) lut_g[i] = (i * 255u / 63u) << 8;
     }
     pc.nominal_hz = 6144000.0 / (515.0 * 198.0);
-    uint64_t deadline = SDL_GetTicks64();
     while (running && (!limit || machine.frames < limit)) {
         pc_frontend_poll(&pc, 1);
         if (pc.quit) break;
@@ -193,7 +185,7 @@ int main(int argc, char **argv) {
         ngp_run_frame();
         if (audio) {
             unsigned count = ngp_audio(pcm, sizeof pcm / sizeof pcm[0] / 2, AUDIO_RATE);
-            SDL_QueueAudio(audio, pcm, count * 2 * sizeof pcm[0]);
+            pc_audio_queue(audio, pcm, count * 2, AUDIO_RATE);
         }
         /* a training shows one picture in 32: nobody watches it */
 #ifdef M0BOY_PC_VULKAN
@@ -217,14 +209,7 @@ int main(int argc, char **argv) {
                 break;
             }
         }
-        if (m0_training() || pc.fast) { /* as fast as it goes */
-            deadline = SDL_GetTicks64();
-            continue;
-        }
-        deadline += 1000u / 60u; /* ~60.2 Hz: 198 lines of 515 ticks at 6.144 MHz */
-        uint64_t now = SDL_GetTicks64();
-        if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
-        else if (now - deadline > 100u) deadline = now;
+        if (!m0_training()) pc_frontend_pace(&pc);
     }
     const int saved = !ppm || ({
         FILE *file = fopen(ppm, "wb");

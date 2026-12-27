@@ -156,11 +156,8 @@ int main(int argc, char **argv) {
     PcFrontend pc = {0};
     pc.video = video;
     if (!pc_frontend_open(&pc, "m0boy WonderSwan", WS_WIDTH, WS_HEIGHT)) { SDL_Quit(); return 1; }
-    SDL_AudioSpec want, have;
-    memset(&want, 0, sizeof want);
-    want.freq = WS_AUDIO_RATE; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 512;
-    audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (audio) { SDL_PauseAudioDevice(audio, 0); ws.audio.sink = audio_sink; }
+    audio = pc_audio_open(WS_AUDIO_RATE);
+    if (audio) ws.audio.sink = audio_sink;
 
     pc.nominal_hz = 3072000.0 / 40704.0; /* 75.47 Hz */
     WsLineSink sink = capture_line;
@@ -175,7 +172,6 @@ int main(int argc, char **argv) {
 #else
     void *const sink_context = NULL;
 #endif
-    uint64_t deadline = SDL_GetTicks64();
     unsigned frame = 0;
     int running = 1, status = 0;
     while (running && (!limit || frame < limit)) {
@@ -203,10 +199,8 @@ int main(int argc, char **argv) {
             }
         }
         frame++;
-        if (audio && pcm_pairs) {
-            SDL_QueueAudio(audio, pcm, pcm_pairs * 4);
-            pcm_pairs = 0;
-        } else pcm_pairs = 0;
+        pc_audio_queue(audio, pcm, pcm_pairs * 2, WS_AUDIO_RATE);
+        pcm_pairs = 0;
 #ifdef M0BOY_PC_VULKAN
         if (composed) {
             if (!pc_frontend_present_gpu(&pc, &video_capture, WS_WIDTH, WS_HEIGHT)) {
@@ -217,11 +211,7 @@ int main(int argc, char **argv) {
         } else
 #endif
         if (!pc_frontend_present(&pc, pixels, WS_WIDTH, WS_HEIGHT, WS_WIDTH)) break;
-        if (pc.fast || limit) { deadline = SDL_GetTicks64(); continue; }
-        deadline += 13; /* 75.47 Hz */
-        const uint64_t now = SDL_GetTicks64();
-        if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
-        else if (now - deadline > 100u) deadline = now;
+        if (!limit) pc_frontend_pace(&pc);
     }
 #ifdef M0BOY_PC_VULKAN
     /* after the last frame only: the picture for --ppm and the run's fingerprint */
