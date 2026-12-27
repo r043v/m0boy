@@ -207,6 +207,7 @@ void ngp_write32(uint32_t addr, uint32_t v);
 
 void ngp_interrupt(unsigned index, uint8_t level);
 void ngp_set_int(unsigned index, int set);
+void ngp_swi(unsigned index);   /* SWI 3..6, vector table slots 0..3 */
 void ngp_check_pending(void);
 void ngp_idle_wake(void);   /* before the sound Z80 touches the main CPU */
 /* an IRQ source fired: a micro-DMA channel may name its vector, else it raises */
@@ -217,6 +218,7 @@ int ngp_load_rom(const uint8_t *data, uint32_t bytes);
 /* the flash writes as a save: the dirty-bit array then each dirty 8 KiB
  * block as (offset, bytes); io(false) writes, io(true) reads back */
 uint32_t ngp_flash_bytes(void);
+int ngp_flash_size_ok(uint32_t bytes);
 void ngp_flash_io(void *ctx,
                    void (*put)(void *ctx, const void *data, uint32_t n),
                    int (*get)(void *ctx, void *data, uint32_t n));

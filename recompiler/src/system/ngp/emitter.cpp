@@ -717,11 +717,12 @@ private:
             return;
         }
         if (kind == ADC || kind == SBC) {
-            flush_flags(); /* the carry is read; what the new flags keep is in f */
-            line("fa = " + d + "; fb = (" + s + " + (f & 1u)) & " + mask + ";");
-            pending_.kind = add ? Pending::add : Pending::sub;
-            pending_.bits = bits;
-        } else {
+            flush_flags(); /* the carry is read; the helper writes the new flags */
+            line("fa = ngp_fl_carry(&f, " + d + ", " + s + ", " + num(bits) + ", " + (add ? "0" : "1") + ");");
+            store(std::string("fa"));
+            return;
+        }
+        {
             line("{ const uint32_t d_ = " + d + ", s_ = " + s + ";");
             writer(add ? Pending::add : Pending::sub, bits);
             line("fa = d_; fb = s_; }");

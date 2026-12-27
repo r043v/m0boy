@@ -721,6 +721,11 @@ if(BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_recomp.py"
                 "$<TARGET_FILE:m0recomp>")
     set_tests_properties(snes_recompilation_total PROPERTIES TIMEOUT 300)
+    add_executable(ngp_fidelity_test targets/ngp/tests/ngp_fidelity_test.c targets/ngp/runtime/ngp.c
+        targets/ngp/runtime/ngp_cpu.c targets/ngp/runtime/ngp_gfx.c targets/ngp/runtime/ngp_psg.c
+        targets/ngp/runtime/ngp_z80.c targets/ngp/runtime/ngp_bios.c targets/sg1000/runtime/z80.c)
+    target_include_directories(ngp_fidelity_test PRIVATE targets/ngp/runtime targets/sg1000/runtime)
+    add_test(NAME ngp_fidelity_test COMMAND ngp_fidelity_test)
     add_test(NAME ngp_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_ngp_e2e.py"
                 "$<TARGET_FILE:m0recomp>")

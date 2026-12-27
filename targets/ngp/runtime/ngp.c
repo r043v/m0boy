@@ -46,6 +46,12 @@ uint32_t ngp_flash_bytes(void) {
     return bytes;
 }
 
+/* is this the size of a save ngp_flash_io wrote (any number of blocks)? */
+int ngp_flash_size_ok(uint32_t bytes) {
+    const uint32_t head = sizeof machine.flash_dirty, record = 8 + NGP_FLASH_BLOCK;
+    return bytes >= head && !((bytes - head) % record) && (bytes - head) / record <= NGP_FLASH_BLOCKS;
+}
+
 void ngp_flash_io(void *ctx,
                    void (*put)(void *ctx, const void *data, uint32_t n),
                    int (*get)(void *ctx, void *data, uint32_t n)) {
@@ -55,8 +61,12 @@ void ngp_flash_io(void *ctx,
         for (i = 0; i < NGP_FLASH_BLOCKS; i++)
             if ((machine.flash_dirty[i >> 5] & (1u << (i & 31))) && i * NGP_FLASH_BLOCK < machine.rom_size) {
                 uint32_t header[2];
-                get(ctx, header, sizeof header);
-                get(ctx, machine.rom + header[0], NGP_FLASH_BLOCK);
+                uint8_t block[NGP_FLASH_BLOCK];
+                if (!get(ctx, header, sizeof header) || header[1] != NGP_FLASH_BLOCK ||
+                    !get(ctx, block, NGP_FLASH_BLOCK) || header[0] >= machine.rom_size)
+                    return;   /* truncated or foreign: stop before writing out of the image */
+                const uint32_t left = machine.rom_size - header[0];
+                memcpy(machine.rom + header[0], block, left < NGP_FLASH_BLOCK ? left : NGP_FLASH_BLOCK);
             }
     } else {
         put(ctx, machine.flash_dirty, sizeof machine.flash_dirty);
@@ -72,14 +82,22 @@ void ngp_flash_io(void *ctx,
 /* ---- interrupt controller -------------------------------------------------- */
 
 uint32_t ngp_irq_count, ngp_vint_count;
+static void interrupt_frame(unsigned index);
 void ngp_interrupt(unsigned index, uint8_t level) {
     ngp_irq_count++;
     if (index == NGP_INT_VBLANK) ngp_vint_count++;
     /* the entry: PC pushed, SR pushed, the mask raised to the level, and
      * the vector taken from the RAM table (the BIOS chains every interrupt
      * through it); ~13 cycles per the TLCS-900H spec */
-    uint32_t sp = machine.cpu.gpr[3];
     machine.cyc += 13;
+    interrupt_frame(index);
+    machine.cpu.sr = (uint16_t)((machine.cpu.sr & 0x8FFF) | (((level < 7 ? level + 1 : 7) & 7) << 12));
+    machine.cpu.halted = 0;
+}
+
+/* PC and SR pushed, PC taken from the RAM table */
+static void interrupt_frame(unsigned index) {
+    uint32_t sp = machine.cpu.gpr[3];
     sp -= 4;
     machine.ram[(sp - 0x4000) & (NGP_RAM_BYTES - 1)] = (uint8_t)machine.cpu.pc;
     machine.ram[(sp - 0x4000 + 1) & (NGP_RAM_BYTES - 1)] = (uint8_t)(machine.cpu.pc >> 8);
@@ -89,13 +107,16 @@ void ngp_interrupt(unsigned index, uint8_t level) {
     machine.ram[(sp - 0x4000) & (NGP_RAM_BYTES - 1)] = (uint8_t)machine.cpu.sr;
     machine.ram[(sp - 0x4000 + 1) & (NGP_RAM_BYTES - 1)] = (uint8_t)(machine.cpu.sr >> 8);
     machine.cpu.gpr[3] = sp;
-    machine.cpu.sr = (uint16_t)((machine.cpu.sr & 0x8FFF) | (((level < 7 ? level + 1 : 7) & 7) << 12));
     {
         const uint32_t v = NGP_IRQ_TABLE - 0x4000 + index * 4;
         machine.cpu.pc = machine.ram[v] | ((uint32_t)machine.ram[v + 1] << 8) |
                          ((uint32_t)machine.ram[v + 2] << 16);
     }
-    machine.cpu.halted = 0;
+}
+
+/* SWI 3..6: not maskable, the interrupt mask is left alone */
+void ngp_swi(unsigned index) {
+    interrupt_frame(index);
 }
 
 void ngp_set_int(unsigned index, int set) {
@@ -103,26 +124,30 @@ void ngp_set_int(unsigned index, int set) {
     ngp_check_pending();
 }
 
-/* the sources in the datasheet's own priority order (ties: lowest index) */
+/* the sources in the datasheet's own priority order (ties: lowest index):
+ * the vector table slot, the priority register (0x70 + reg) and its nibble */
+static const struct { uint8_t index, reg, nibble; } sources[] = {
+    { NGP_INT_VBLANK, 0x1, 0 }, { NGP_INT_Z80, 0x1, 1 },
+    { NGP_INT_TIMER0, 0x3, 0 }, { NGP_INT_TIMER1, 0x3, 1 },
+    { NGP_INT_TIMER2, 0x4, 0 }, { NGP_INT_TIMER3, 0x4, 1 },
+    { NGP_INT_RX0, 0x7, 0 },    { NGP_INT_TX0, 0x7, 1 },
+    { NGP_INT_DMA0, 0x9, 0 },   { NGP_INT_DMA1, 0x9, 1 },
+    { NGP_INT_DMA2, 0xA, 0 },   { NGP_INT_DMA3, 0xA, 1 },
+};
+
 void ngp_check_pending(void) {
-    static const struct { uint8_t index, reg, nibble; } sources[] = {
-        { NGP_INT_VBLANK, 0x1, 0 }, { NGP_INT_Z80, 0x1, 1 },
-        { NGP_INT_TIMER0, 0x3, 0 }, { NGP_INT_TIMER1, 0x3, 1 },
-        { NGP_INT_TIMER2, 0x4, 0 }, { NGP_INT_TIMER3, 0x4, 1 },
-        { NGP_INT_RX0, 0x7, 0 },    { NGP_INT_TX0, 0x7, 1 },
-    };
     static M0_TL struct { uint64_t pending[3], prio; unsigned mask; } quiet;
     _Static_assert(sizeof machine.int_prio >= sizeof quiet.prio, "int_prio");
     uint8_t mask;
     unsigned i;
-    if (machine.cpu.halted) return;
+    /* HALT ends on an accepted interrupt, so a halted CPU still scans; a faulted one stays stopped */
+    if (machine.cpu.fault) return;
     {   /* nearly always nothing is pending: three words say so */
         uint64_t any[3];
         _Static_assert(sizeof machine.int_pending == sizeof any, "int_pending");
         memcpy(any, machine.int_pending, sizeof any);
         if (!(any[0] | any[1] | any[2])) return;
         mask = (uint8_t)((machine.cpu.sr >> 12) & 7);
-        if (mask == 1) return; /* DI */
         /* A source can stay pending, masked or disabled, for a whole game: when
          * the last scan found nothing to take and its inputs are unchanged,
          * neither will this one.  Compared by value, so any writer (a loaded
@@ -138,8 +163,8 @@ void ngp_check_pending(void) {
     }
     for (i = 0; i < sizeof sources / sizeof *sources; i++) {
         const uint8_t raw = (uint8_t)((machine.int_prio[sources[i].reg] >> (sources[i].nibble * 4)) & 7);
-        /* level 0 and 7 are disabled; the gate is the lineage's one
-         * (level >= mask, the mask stored as the level+1 of the last accept) */
+        /* levels 0 and 7 are disabled; a level is taken when it is at least
+         * the mask (SR IFF; DI is 7), which the entry raises to level+1 */
         if (machine.int_pending[sources[i].index] && raw && raw != 7 && mask <= raw) {
             machine.int_pending[sources[i].index] = 0;
             quiet.mask = 0xff;   /* something was taken: scan again */
@@ -154,7 +179,6 @@ void ngp_check_pending(void) {
 static void dma_update(unsigned channel) {
     const uint8_t mode = (uint8_t)((machine.dma_m[channel] & 0x1C) >> 2);
     const uint8_t size = (uint8_t)(machine.dma_m[channel] & 3);
-    if (!machine.dma_c[channel]) return;
 #ifdef NGP_TRACE
     const unsigned width = size == 0 ? 1u : size == 1 ? 2u : 4u;
     if (mode == 2 || mode == 3) ngp_trace_dma(machine.dma_s[channel], width);   /* the source walks: the bytes the hardware read */
@@ -191,8 +215,8 @@ static void dma_update(unsigned channel) {
     }
     machine.dma_c[channel]--;
     if (!machine.dma_c[channel]) {
-        ngp_interrupt(NGP_INT_DMA0 + channel, 7);
         machine.hdma_vector[channel] = 0;
+        ngp_set_int(NGP_INT_DMA0 + channel, 1);   /* at the level INTETC gives it */
     }
 }
 
@@ -209,10 +233,11 @@ void ngp_test_int_hdma(unsigned index, uint8_t vector) {
 
 /* ---- timers ----------------------------------------------------------------- */
 
-#define TIMER_T1_RATE  (8 * 32)
-#define TIMER_T4_RATE  (32 * 32)
-#define TIMER_T16_RATE (128 * 32)
-#define TIMER_T256_RATE (2048 * 32)
+/* CPU clocks (6.144 MHz) per count: phi T1 is 48 kHz, T4 12 kHz, T16 3 kHz, T256 187.5 Hz */
+#define TIMER_T1_RATE  128
+#define TIMER_T4_RATE  (4 * TIMER_T1_RATE)
+#define TIMER_T16_RATE (16 * TIMER_T1_RATE)
+#define TIMER_T256_RATE (256 * TIMER_T1_RATE)
 
 static __attribute__((noinline)) void timers_012(uint32_t ticks) {
     /* timer 0 */
@@ -268,7 +293,7 @@ static __attribute__((noinline)) void timers_012(uint32_t ticks) {
         switch (machine.t23mod & 3) {
             case 0: break;
             case 1:
-                while (machine.timer_clock[2] >= TIMER_T1_RATE / 2) { machine.timer_tick[2]++; machine.timer_clock[2] -= TIMER_T1_RATE / 2; }
+                while (machine.timer_clock[2] >= TIMER_T1_RATE) { machine.timer_tick[2]++; machine.timer_clock[2] -= TIMER_T1_RATE; }
                 break;
             case 2:
                 while (machine.timer_clock[2] >= TIMER_T4_RATE) { machine.timer_tick[2]++; machine.timer_clock[2] -= TIMER_T4_RATE; }
@@ -576,17 +601,10 @@ M0_TL ngp_rt_t ngp_rt;
 
 /* would ngp_check_pending take something now? */
 static int irq_takeable(void) {
-    static const struct { uint8_t index, reg, nibble; } sources[] = {
-        { NGP_INT_VBLANK, 0x1, 0 }, { NGP_INT_Z80, 0x1, 1 },
-        { NGP_INT_TIMER0, 0x3, 0 }, { NGP_INT_TIMER1, 0x3, 1 },
-        { NGP_INT_TIMER2, 0x4, 0 }, { NGP_INT_TIMER3, 0x4, 1 },
-        { NGP_INT_RX0, 0x7, 0 },    { NGP_INT_TX0, 0x7, 1 },
-    };
     uint64_t any[3];
     memcpy(any, machine.int_pending, sizeof any);
     if (!(any[0] | any[1] | any[2])) return 0;
     const unsigned mask = (machine.cpu.sr >> 12) & 7;
-    if (mask == 1) return 0;
     for (unsigned i = 0; i < sizeof sources / sizeof *sources; i++) {
         const unsigned raw = (machine.int_prio[sources[i].reg] >> (sources[i].nibble * 4)) & 7;
         if (machine.int_pending[sources[i].index] && raw && raw != 7 && mask <= raw) return 1;
@@ -620,7 +638,7 @@ static uint32_t hard_due(void) {
         timer_due(1, rate[(machine.t01mod >> 2) & 3], &due);
     }
     if (trun & 0x04) {
-        static const uint32_t rate[4] = { 0, TIMER_T1_RATE / 2, TIMER_T4_RATE, TIMER_T16_RATE };
+        static const uint32_t rate[4] = { 0, TIMER_T1_RATE, TIMER_T4_RATE, TIMER_T16_RATE };
         timer_due(2, rate[machine.t23mod & 3], &due);
     }
     if (trun & 0x08) {

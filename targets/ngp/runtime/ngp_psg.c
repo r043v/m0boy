@@ -68,8 +68,8 @@ void ngp_psg_write_right(uint8_t v) {
 uint8_t ngp_psg_read_left(void)  { return machine.latch_left; }
 uint8_t ngp_psg_read_right(void) { return machine.latch_right; }
 
-void ngp_dac_write_left(uint8_t v)  { machine.dac_left = v; }
-void ngp_dac_write_right(uint8_t v) { machine.dac_right = v; }
+void ngp_dac_write_left(uint8_t v)  { ngp_psg_sync(); machine.dac_left = v; }
+void ngp_dac_write_right(uint8_t v) { ngp_psg_sync(); machine.dac_right = v; }
 
 /* the noise LFSR's next shift */
 static uint16_t noise_feedback(uint16_t shifter, unsigned tap) {
@@ -89,13 +89,7 @@ static inline uint32_t until_fire(uint32_t acc, uint32_t period) {
     return acc < period ? period - acc : 1;
 }
 
-/* Run the ticks the machine's clock has accumulated: called before a register
- * changes, before the phases are read and at the frame's end, so the chip costs
- * its edges and not its ticks. */
-void ngp_psg_sync(void) {
-    if (machine.psg_runtime < 2) return;
-    const uint32_t ticks = (uint32_t)machine.psg_runtime >> 1;
-    machine.psg_runtime &= 1;
+static void advance(uint32_t ticks) {
     for (unsigned ch = 0; ch < 3; ch++) {
         const uint32_t period = machine.sq_period[ch];
         if (period <= 128) continue;
@@ -120,26 +114,67 @@ void ngp_psg_sync(void) {
     machine.noise_acc += left;
 }
 
-/* the read side: one stereo sample pair per frame, the instantaneous mix of
- * the phases, the noise and the two DACs */
-unsigned ngp_audio(int16_t *out, unsigned frames, unsigned rate) {
-    (void)rate;
-    ngp_psg_sync();
-    for (unsigned f = 0; f < frames; f++) {
-        int32_t psg = 0;
-        for (unsigned ch = 0; ch < 3; ch++) {
-            if (machine.sq_period[ch] > 128) {
-                psg += machine.sq_phase[ch] ? machine.sq_volume_left[ch] : -(int32_t)machine.sq_volume_left[ch];
-                psg += machine.sq_phase[ch] ? machine.sq_volume_right[ch] : -(int32_t)machine.sq_volume_right[ch];
-            }
-        }
-        psg += machine.noise_phase ? machine.sq_volume_left[3] : -(int32_t)machine.sq_volume_left[3];
-        psg += machine.noise_phase ? machine.sq_volume_right[3] : -(int32_t)machine.sq_volume_right[3];
-        const int32_t dac_l = machine.dac_left - 128, dac_r = machine.dac_right - 128;
-        const int32_t l = psg * 43 + dac_l * 115;
-        const int32_t r = psg * 43 + dac_r * 115;
-        out[f * 2] = (int16_t)(l < -32768 ? -32768 : l > 32767 ? 32767 : l);
-        out[f * 2 + 1] = (int16_t)(r < -32768 ? -32768 : r > 32767 ? 32767 : r);
+/* The samples not yet read: the host's, not the machine's (no state). */
+enum { CHIP_HZ = 3072000, FIFO = 4096 };
+static M0_TL struct { int16_t data[FIFO * 2]; unsigned count, rate; uint32_t phase; } out_fifo = { .rate = 44100 };
+
+/* the instantaneous mix of the phases, the noise and the two DACs */
+static void mix(int16_t *sample) {
+    int32_t l = 0, r = 0;
+    for (unsigned ch = 0; ch < 4; ch++) {
+        if (ch < 3 && machine.sq_period[ch] <= 128) continue;
+        const int up = ch < 3 ? machine.sq_phase[ch] : machine.noise_phase;
+        l += up ? machine.sq_volume_left[ch] : -(int32_t)machine.sq_volume_left[ch];
+        r += up ? machine.sq_volume_right[ch] : -(int32_t)machine.sq_volume_right[ch];
     }
+    l = l * 86 + (machine.dac_left - 128) * 115;
+    r = r * 86 + (machine.dac_right - 128) * 115;
+    sample[0] = (int16_t)(l < -32768 ? -32768 : l > 32767 ? 32767 : l);
+    sample[1] = (int16_t)(r < -32768 ? -32768 : r > 32767 ? 32767 : r);
+}
+
+/* Run the ticks the machine's clock has accumulated: called before a register
+ * changes, before the phases are read and at the frame's end, sampling the
+ * output on the way. */
+void ngp_psg_sync(void) {
+    if (machine.psg_runtime < 2) return;
+    uint32_t ticks = (uint32_t)machine.psg_runtime >> 1;
+    machine.psg_runtime &= 1;
+    while (ticks) {
+        const uint32_t due = (CHIP_HZ - out_fifo.phase + out_fifo.rate - 1) / out_fifo.rate;
+        const uint32_t step = ticks < due ? ticks : due;
+        advance(step);
+        ticks -= step;
+        out_fifo.phase += step * out_fifo.rate;
+        if (out_fifo.phase >= CHIP_HZ) {
+            out_fifo.phase -= CHIP_HZ;
+            if (out_fifo.count == FIFO) {   /* nobody listens: keep the latest half */
+                memmove(out_fifo.data, out_fifo.data + FIFO, FIFO * sizeof *out_fifo.data);
+                out_fifo.count = FIFO / 2;
+            }
+            mix(out_fifo.data + 2 * out_fifo.count++);
+        }
+    }
+}
+
+/* the read side: `frames` stereo pairs at `rate`; a short FIFO repeats its
+ * last level, and more than a buffer of backlog is dropped */
+unsigned ngp_audio(int16_t *out, unsigned frames, unsigned rate) {
+    if (rate && rate != out_fifo.rate) {
+        out_fifo.rate = rate;
+        out_fifo.count = 0;
+        out_fifo.phase = 0;
+    }
+    ngp_psg_sync();
+    const unsigned n = out_fifo.count < frames ? out_fifo.count : frames;
+    memcpy(out, out_fifo.data, n * 2 * sizeof *out);
+    for (unsigned f = n; f < frames; f++) {
+        if (f) memcpy(out + 2 * f, out + 2 * f - 2, 2 * sizeof *out);
+        else mix(out);
+    }
+    unsigned rest = out_fifo.count - n;
+    if (rest > frames) rest = frames;
+    memmove(out_fifo.data, out_fifo.data + 2 * (out_fifo.count - rest), rest * 2 * sizeof *out);
+    out_fifo.count = rest;
     return frames;
 }

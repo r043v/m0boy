@@ -56,7 +56,7 @@ static void pc_flash_load(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return;
     uint32_t bytes = 0;
-    if (fread(&bytes, 4, 1, f) == 1 && bytes == ngp_flash_bytes()) ngp_flash_io(f, NULL, pc_get);
+    if (fread(&bytes, 4, 1, f) == 1 && ngp_flash_size_ok(bytes)) ngp_flash_io(f, NULL, pc_get);
     fclose(f);
 }
 

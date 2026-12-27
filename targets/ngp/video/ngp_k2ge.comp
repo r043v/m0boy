@@ -135,7 +135,7 @@ void main()
                 const uint w0 = reg(plane == 1u ? 17u : 19u);
                 const uint w1 = reg(plane == 1u ? 18u : 20u);
                 const uint level = lut_byte(w0, w1, (pal_hi != 0u ? 3u : 0u) + val - 1u) & 7u;
-                colour = palette_entry((plane == 1u ? 0x1a0u : 0x1c0u) + level * 2u, negative);
+                colour = palette_entry((plane == 1u ? 0x1a0u : 0x1c0u) + (pal_hi != 0u ? 16u : 0u) + level * 2u, negative);
             } else {
                 const uint pal = (data >> 9) & 0xfu;
                 const uint pbase = plane == 1u ? 0x80u : 0x100u;
@@ -175,7 +175,7 @@ void main()
                     const uint pal_hi = data & 0x2000u;
                     const uint level = lut_byte(reg(15u), reg(16u),
                                                 (pal_hi != 0u ? 3u : 0u) + val - 1u) & 7u;
-                    colour = palette_entry(0x180u + level * 2u, negative);
+                    colour = palette_entry(0x180u + (pal_hi != 0u ? 16u : 0u) + level * 2u, negative);
                 } else {
                     const uint pal = sprpal_byte(spr) & 0xfu;
                     colour = palette_entry(pal * 8u + val * 2u, negative);

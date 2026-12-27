@@ -110,7 +110,7 @@ static void flash_load(const char *path) {
     if (!f) return;
     uint32_t bytes = 0;
     if (fread(&bytes, 4, 1, f) != 1) { fclose(f); return; }
-    if (bytes == ngp_flash_bytes()) ngp_flash_io(f, NULL, get_file);
+    if (ngp_flash_size_ok(bytes)) ngp_flash_io(f, NULL, get_file);
     fclose(f);
 }
 

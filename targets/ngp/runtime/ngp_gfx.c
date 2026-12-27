@@ -125,9 +125,9 @@ static void draw_pattern_mono(uint16_t *line, uint8_t screenx, uint16_t tile, ui
     const unsigned index = tile_row(&x, tile, row, mirror);
     if (!index) return;
     const uint8_t *levels = lut + (pal_hi ? 3 : 0);
-    /* pal_hi comes in as attribute bit 13 itself (0x2000), which the palette mask drops: only the LUT half
-     * changes.  The shader restates this; docs/platform/ngp/VULKAN.fr.md notes it. */
-    const unsigned at = compat_base + pal_hi * 8 * 2;
+    /* P.C (attribute bit 13) picks the LUT half and, a level being 3 bits, the half of the plane's
+     * 16 compat colours */
+    const unsigned at = compat_base + (pal_hi ? 8 * 2 : 0);
     const uint16_t color[4] = { 0, line_entry(at + (levels[0] & 7) * 2),
                                 line_entry(at + (levels[1] & 7) * 2), line_entry(at + (levels[2] & 7) * 2) };
     draw_row(line, x, index, color, depth);

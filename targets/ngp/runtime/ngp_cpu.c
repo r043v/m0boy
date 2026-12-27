@@ -319,10 +319,6 @@ static uint32_t add_l(uint32_t d, uint32_t s) {
     set_n(0); set_c(rc > 0xFFFFFFFFu);
     return r;
 }
-static uint8_t adc_b(uint8_t d, uint8_t s) { return add_b(d, (uint8_t)(s + GET_C)); }
-static uint16_t adc_w(uint16_t d, uint16_t s) { return add_w(d, (uint16_t)(s + GET_C)); }
-static uint32_t adc_l(uint32_t d, uint32_t s) { return add_l(d, s + GET_C); }
-
 static uint8_t sub_b(uint8_t d, uint8_t s) {
     const uint8_t half = (uint8_t)((d & 0xF) - (s & 0xF));
     const uint32_t rc = (uint32_t)d - s;
@@ -349,9 +345,24 @@ static uint32_t sub_l(uint32_t d, uint32_t s) {
     set_n(1); set_c(rc > 0xFFFFFFFFu);
     return r;
 }
-static uint8_t sbc_b(uint8_t d, uint8_t s) { return sub_b(d, (uint8_t)(s + GET_C)); }
-static uint16_t sbc_w(uint16_t d, uint16_t s) { return sub_w(d, (uint16_t)(s + GET_C)); }
-static uint32_t sbc_l(uint32_t d, uint32_t s) { return sub_l(d, s + GET_C); }
+/* ADC/SBC: the carry joins the sum at full width, so 0xFF + carry is not lost */
+static uint32_t carry_op(uint32_t d, uint32_t s, unsigned bits, int sub) {
+    const uint32_t mask = 0xFFFFFFFFu >> (32 - bits), top = 1u << (bits - 1), c = GET_C;
+    const uint64_t rc = sub ? (uint64_t)d - s - c : (uint64_t)d + s + c;
+    const uint32_t r = (uint32_t)rc & mask;
+    set_s((r & top) != 0); set_z(r == 0);
+    if (bits < 32)
+        set_h(sub ? (d & 0xF) < (s & 0xF) + c : (d & 0xF) + (s & 0xF) + c > 0xF);
+    set_v((((d ^ s) & top) != 0) == (sub != 0) && ((r ^ d) & top));
+    set_n(sub != 0); set_c(((rc >> bits) & 1) != 0);
+    return r;
+}
+static uint8_t adc_b(uint8_t d, uint8_t s) { return (uint8_t)carry_op(d, s, 8, 0); }
+static uint16_t adc_w(uint16_t d, uint16_t s) { return (uint16_t)carry_op(d, s, 16, 0); }
+static uint32_t adc_l(uint32_t d, uint32_t s) { return carry_op(d, s, 32, 0); }
+static uint8_t sbc_b(uint8_t d, uint8_t s) { return (uint8_t)carry_op(d, s, 8, 1); }
+static uint16_t sbc_w(uint16_t d, uint16_t s) { return (uint16_t)carry_op(d, s, 16, 1); }
+static uint32_t sbc_l(uint32_t d, uint32_t s) { return carry_op(d, s, 32, 1); }
 
 static void logic_flags(uint32_t r, int width) {
     set_s(width == 0 ? r & 0x80 : width == 1 ? (r & 0x8000) != 0 : r >> 31);
@@ -928,18 +939,15 @@ static void dst_ops(uint8_t op) {
 static void ldc_cr(uint8_t cr, int store) {
     /* LDC cr,r / LDC r,cr: the CPU's control registers are the micro-DMA
      * channels' S (0x00+4c), D (0x10+4c), C (0x20+2c) and M (0x22+4c) */
+    /* C at 0x20/24/28/2C, M at 0x22/26/2A/2E */
     if (store) {
-        if ((cr & 0xE7) == 0x22 && cr >= 0x22 && cr <= 0x2E && ((cr - 0x22) & 3) == 0)
-            machine.dma_m[(cr - 0x22) >> 2] = ngp_code_b(rCode);
-        else if ((cr & 0xE7) == 0x20 && cr >= 0x20 && cr <= 0x2C && ((cr - 0x20) & 3) == 0)
-            machine.dma_c[(cr - 0x20) >> 2] = (uint16_t)ngp_code_w(rCode);
+        if ((cr & 0xF3) == 0x22) machine.dma_m[(cr >> 2) & 3] = ngp_code_b(rCode);
+        else if ((cr & 0xF3) == 0x20) machine.dma_c[(cr >> 2) & 3] = (uint16_t)ngp_code_w(rCode);
         else if (cr < 0x10 && (cr & 3) == 0) machine.dma_s[cr >> 2] = ngp_code_l(rCode);
         else if (cr >= 0x10 && cr < 0x20 && (cr & 3) == 0) machine.dma_d[(cr - 0x10) >> 2] = ngp_code_l(rCode);
     } else {
-        if ((cr & 0xE7) == 0x22 && cr >= 0x22 && cr <= 0x2E && ((cr - 0x22) & 3) == 0)
-            ngp_code_b_set(rCode, machine.dma_m[(cr - 0x22) >> 2]);
-        else if ((cr & 0xE7) == 0x20 && cr >= 0x20 && cr <= 0x2C && ((cr - 0x20) & 3) == 0)
-            ngp_code_w_set(rCode, machine.dma_c[(cr - 0x20) >> 2]);
+        if ((cr & 0xF3) == 0x22) ngp_code_b_set(rCode, machine.dma_m[(cr >> 2) & 3]);
+        else if ((cr & 0xF3) == 0x20) ngp_code_w_set(rCode, machine.dma_c[(cr >> 2) & 3]);
         else if (cr < 0x10 && (cr & 3) == 0) ngp_code_l_set(rCode, machine.dma_s[cr >> 2]);
         else if (cr >= 0x10 && cr < 0x20 && (cr & 3) == 0) ngp_code_l_set(rCode, machine.dma_d[(cr - 0x10) >> 2]);
         else ngp_code_l_set(rCode, 0);
@@ -1088,7 +1096,7 @@ static void reg_ops(uint8_t op) {
             const uint32_t dst = ngp_code_l(rCode), r = dst + src;
             set_s(r >> 31); set_z(r == 0);
             set_v(((dst >> 31) == (src >> 31)) && ((r >> 31) != (dst >> 31)));
-            set_n(0); set_c(0);
+            reg_l_set(3, reg_l(3) - 2);
             ngp_code_l_set(rCode, r);
             cycles = 31;
             return;
@@ -1607,10 +1615,10 @@ static int32_t step_body(uint8_t f) {
                     push32(machine.cpu.pc);
                     machine.cpu.pc = ngp_read32(0xFFFE00 + ((ngp_code_b(0x31) & 0x1F) << 2));
                     break;
-                case 3: ngp_set_int(0, 1); break;
-                case 4: ngp_set_int(1, 1); break;
-                case 5: ngp_set_int(2, 1); break;
-                case 6: ngp_set_int(3, 1); break;
+                case 3: ngp_swi(0); break;
+                case 4: ngp_swi(1); break;
+                case 5: ngp_swi(2); break;
+                case 6: ngp_swi(3); break;
                 default: break;
             }
             break;

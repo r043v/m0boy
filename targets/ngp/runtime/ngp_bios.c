@@ -229,22 +229,20 @@ void ngp_bios_hle(void) {
             return;
         }
         case VECT_SYSFONTSET & 0xFFFF: {
-            /* expand the 1bpp font into 2bpp tiles at the character RAM:
-             * each glyph becomes 8 column words, a = the set-bit colour,
-             * b = the clear-bit colour (bits 4-5 and 0-1 of A3) */
+            /* 256 tiles at the front half of the character RAM, indexed by
+             * character code, one 2bpp word a row (left pixel on top): a =
+             * the set-bit colour (A3 bits 4-5), b = the clear-bit colour
+             * (bits 0-1); codes the font lacks are blank */
             const uint8_t b = BIOS_A3 & 3;
             const uint8_t a = (BIOS_A3 >> 4) & 3;
             uint32_t dst = 0xA000;
-            for (unsigned i = 0; i < 0x300; i++) { /* 96 glyphs of 8 rows */
-                uint8_t c = bios_font[i >> 3][i & 7];
-                for (unsigned j = 0; j < 8; j++, c <<= 1) {
-                    uint16_t data = ngp_read16(dst);
-                    data <<= 2;
-                    if (c & 0x80) data |= a;
-                    else data |= b;
-                    ngp_write16(dst, data);
-                    dst += 2;
-                }
+            for (unsigned i = 0; i < 256 * 8; i++, dst += 2) {
+                const unsigned code = i >> 3;
+                uint8_t c = code >= 0x20 && code < 0x80 ? bios_font[code - 0x20][i & 7] : 0;
+                uint16_t data = 0;
+                for (unsigned j = 0; j < 8; j++, c <<= 1)
+                    data = (uint16_t)((data << 2) | (c & 0x80 ? a : b));
+                ngp_write16(dst, data);
             }
             bios_ret();
             return;

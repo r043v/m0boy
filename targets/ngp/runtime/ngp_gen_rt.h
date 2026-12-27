@@ -77,6 +77,21 @@ static inline uint32_t ngp_fl_inc(uint32_t f, uint32_t d, uint32_t val, unsigned
 }
 
 /* the shifts by an immediate count (kind: RLC RRC RL RR SLA SRA SLL SRL) */
+/* ADC/SBC, the carry at full width (ngp_cpu.c, carry_op) */
+static inline uint32_t ngp_fl_carry(uint32_t *flags, uint32_t d, uint32_t s, unsigned bits, int sub) {
+    const uint32_t mask = 0xFFFFFFFFu >> (32 - bits), top = 1u << (bits - 1), c = *flags & 1;
+    const uint64_t rc = sub ? (uint64_t)d - s - c : (uint64_t)d + s + c;
+    const uint32_t r = (uint32_t)rc & mask;
+    uint32_t f = *flags & (bits < 32 ? ~0xD7u : ~0xC7u);
+    if (r & top) f |= 0x80;
+    if (!r) f |= 0x40;
+    if (bits < 32 && (sub ? (d & 0xF) < (s & 0xF) + c : (d & 0xF) + (s & 0xF) + c > 0xF)) f |= 0x10;
+    if ((((d ^ s) & top) != 0) == (sub != 0) && ((r ^ d) & top)) f |= 0x04;
+    if (sub) f |= 0x02;
+    f |= (uint32_t)(rc >> bits) & 1;
+    *flags = f;
+    return r;
+}
 static inline uint32_t ngp_fl_shift(uint32_t *flags, uint32_t v, unsigned bits, unsigned kind, unsigned count) {
     const uint32_t msb = ngp_fl_top(bits), mask = 0xFFFFFFFFu >> (32 - bits);
     uint32_t c = *flags & 1;
