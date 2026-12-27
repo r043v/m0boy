@@ -143,7 +143,8 @@ void gba_halt(GbaBus *, unsigned stop);
 uint32_t gba_io_read(GbaBus *, uint32_t, unsigned size);
 void gba_io_write(GbaBus *, uint32_t, unsigned size, uint32_t value);
 uint32_t gba_open_bus(GbaBus *);
-void gba_draw_line(GbaBus *);
+void gba_draw_line(GbaBus *); /* Pixels only, including CPU capture replay. */
+void gba_visible_hblank(GbaBus *);
 void gba_line_start(GbaBus *);
 void gba_audio_reset(GbaBus *);
 void gba_audio_sync(GbaBus *);
@@ -165,6 +166,18 @@ Armv4tExit gba_bios_step(GbaBus *);
 extern uint8_t gba_vram_dirty[0x18000 >> 8];
 extern uint8_t gba_palette_dirty[1024 >> 8];
 extern uint8_t gba_oam_dirty[1024 >> 8];
+extern void (*gba_video_end_hook)(GbaBus *);
 extern void (*gba_video_capture_hook)(GbaBus *, unsigned y);
+extern unsigned long gba_draw_line_calls;
+#endif
+#if defined(GBA_PPU_ACTIVE_LIST) || defined(GBA_PPU_TILE_CACHE)
+void gba_ppu_reset(void);
+#endif
+#ifdef GBA_PPU_ACTIVE_LIST
+void gba_ppu_oam_changed(void);
+#endif
+#ifdef GBA_PPU_TILE_CACHE
+void gba_ppu_vram_changed(uint32_t offset, unsigned size);
+void gba_ppu_palette_changed(uint32_t offset, unsigned size);
 #endif
 #endif

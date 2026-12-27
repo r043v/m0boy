@@ -126,7 +126,7 @@ static void frame(M0Vk *vk, unsigned n, unsigned mode, int full_memory, int mid)
             if (!rnd(11)) write_oam(rnd(1024), (uint8_t)rnd(256));
         }
         gba_capture_line(&capture, &machine, y);
-        gba_draw_line(&machine);
+        gba_visible_hblank(&machine);
         for (unsigned x = 0; x < W; x++)
             expected[y * W + x] = argb555(machine.pixels[y][x]);
     }
@@ -152,6 +152,7 @@ int main(int argc, char **argv)
     const unsigned rounds = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 24;
     M0Vk *vk = m0_vk_open(NULL);
     if (!vk) { fprintf(stderr, "no Vulkan device: skipped\n"); return 77; }
+    m0_vk_compositor_bgr555(vk);
     CHECK(m0_vk_compositor(vk, gba_ppu_spirv, sizeof gba_ppu_spirv, W, H,
                            GBA_CAPTURE_MEMORY, GBA_CAPTURE_REG_WORDS));
     CHECK(gba_capture_init(&capture));

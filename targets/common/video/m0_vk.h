@@ -34,19 +34,37 @@ int m0_vk_compositor(M0Vk *v, const uint32_t *spirv, size_t spirv_size, uint32_t
                      uint32_t memory_size, uint32_t reg_words);
 /* Draws the captured frame (does not wait for the GPU) and resets the capture.  0: not drawn; the capture is then
  * invalidated. */
+/* Offscreen benchmark only. Read both intervals after composite + read. */
+typedef struct {
+    double allocation, recording, submission, wait, copy, conversion, release;
+} M0VkReadTimes;
+
+unsigned m0_vk_dispatches(const M0Vk *v);
+M0VkReadTimes m0_vk_read_times_us(const M0Vk *v);
+void m0_vk_replay_barriers(M0Vk *v, int enabled);
+unsigned m0_vk_patch_barriers(const M0Vk *v);
+unsigned m0_vk_patch_copies(const M0Vk *v);
+void m0_vk_limit_dispatch_lines(M0Vk *v, unsigned lines);
+int m0_vk_enable_timing(M0Vk *v, int split);
+int m0_vk_finish_frame(M0Vk *v);
+int m0_vk_times_us(M0Vk *v, double *composition, double *copy, double phases[2]);
 int m0_vk_composite(M0Vk *v, M0VCapture *capture);
 
 /* The picture made by the CPU instead.  stride in words. */
 int m0_vk_upload(M0Vk *v, const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride);
 
+/* Set once before the first capture. Uploads and readbacks keep their XRGB interface. */
+void m0_vk_compositor_bgr555(M0Vk *v);
 /* Shows the current picture in the rectangle (window pixels, may go past the edges).  filter: the front end's
  * (0 none, 1 pixel, 2 DMG, 3 LCD RGB, 4 scanlines, 5 grid). */
+int m0_vk_present_capture(M0Vk *v, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t filter, M0VCapture *capture);
 int m0_vk_present(M0Vk *v, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t filter);
 /* The window's size in pixels, as the last present saw it. */
 void m0_vk_extent(const M0Vk *v, uint32_t *width, uint32_t *height);
 void m0_vk_resized(M0Vk *v);
 
 /* Reads the picture back (waits for the GPU): tests and screenshots only. */
+VkDeviceSize m0_vk_read_capacity(const M0Vk *v);
 int m0_vk_read(M0Vk *v, uint32_t *pixels);
 /* Tests: the last presented window image, as B8G8R8A8 words.  Needs image_usage TRANSFER_SRC. */
 int m0_vk_read_window(M0Vk *v, uint32_t *pixels, uint32_t capacity);

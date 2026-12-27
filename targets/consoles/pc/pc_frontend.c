@@ -655,6 +655,11 @@ int pc_frontend_present_as(PcFrontend *pc, const void *pixels, PcPixelFormat for
 int pc_frontend_present_gpu(PcFrontend *pc, M0VCapture *capture, unsigned width, unsigned height) {
     if (!pc->vk) return 0;
     pc_frontend_count(pc);
+    if (!pc->headless && !pc->shot_wanted) {
+        pc->width = width;
+        pc->height = height;
+        return pc_vulkan_frame(pc, width, height, capture) && hold(pc);
+    }
     if (!m0_vk_composite(pc->vk, capture)) return 0;
     pc->width = width;
     pc->height = height;

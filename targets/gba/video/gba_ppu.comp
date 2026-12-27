@@ -122,10 +122,19 @@ void sample_affine(uint bg, uint mode, uint x, out bool has, out uint color)
     uint xx = x;
     const uint across = regv(28u) & 15u;
     if ((ctrl & 64u) != 0u && across > 0u) xx = (xx / (across + 1u)) * (across + 1u);
+#ifdef GBA_MODE3_2X
+    // Each native row holds two contiguous 480-sample rows. Keep
+    // nine fractional bits until the texture lookup, including shear.
+    int hx = int(gl_GlobalInvocationID.x % 480u);
+    int hy = int(gl_GlobalInvocationID.x / 480u);
+    uint u = uint((2 * ox + hx * pa + hy * pb) >> 9);
+    uint v = uint((2 * oy + hx * pc + hy * pd) >> 9);
+#else
     const int px = ox + int(xx) * pa;
     const int py = oy + int(xx) * pc;
     uint u = uint(sar8(px));
     uint v = uint(sar8(py));
+#endif
     if (mode < 3u) {
         const uint size = 128u << (ctrl >> 14u);
         const uint row = (ctrl >> 14u) + 4u;
@@ -158,26 +167,20 @@ void sample_affine(uint bg, uint mode, uint x, out bool has, out uint color)
     }
 }
 
-void sprite_pixel(uint x, out uint scolor, out bool shave, out uint sprio,
-                  out bool ssemi, out bool swin, out uint sused)
+// One ordered list per workgroup. Offscreen objects still consume cycles.
+shared uint objects[128];
+shared uint object_count;
+void select_objects()
 {
-    scolor = 0u;
-    shave = false;
-    sprio = 0u;
-    ssemi = false;
-    swin = false;
-    sused = 0u;
+    object_count = 0u;
     const uint dispcnt = regv(0u);
+    if ((dispcnt & 0x1080u) != 0x1000u) return;
     int budget = (dispcnt & 32u) != 0u ? 954 : 1210;
-    const bool bitmap = (dispcnt & 7u) >= 3u;
-    const bool linear = (dispcnt & 64u) != 0u;
-    const uint across = (regv(28u) >> 8u) & 15u;
     for (uint n = 0u; n < 128u && budget > 0; n++) {
         const uint a0 = oam_half(8u * n);
         uint line = (yline - (a0 & 255u)) & 255u;
         if (line >= 64u && (a0 & 0x300u) != 0x300u) continue;
         const uint a1 = oam_half(8u * n + 2u);
-        const uint a2 = oam_half(8u * n + 4u);
         const uint affine = a0 & 0x100u;
         const uint kind = (a0 >> 10u) & 3u;
         const uint shape = a0 >> 14u;
@@ -191,6 +194,38 @@ void sprite_pixel(uint x, out uint scolor, out bool shave, out uint sprio,
         budget -= (affine != 0u) ? int(10u + 2u * box) : int(box);
         const int left = int((a1 & 511u) ^ 256u) - 256;
         if (left >= 240 || left + int(box) <= 0) continue;
+        objects[object_count++] = n;
+    }
+}
+
+void sprite_pixel(uint x, out uint scolor, out bool shave, out uint sprio,
+                  out bool ssemi, out bool swin, out uint sused)
+{
+    scolor = 0u;
+    shave = false;
+    sprio = 0u;
+    ssemi = false;
+    swin = false;
+    sused = 0u;
+    const uint dispcnt = regv(0u);
+    const bool bitmap = (dispcnt & 7u) >= 3u;
+    const bool linear = (dispcnt & 64u) != 0u;
+    const uint across = (regv(28u) >> 8u) & 15u;
+    for (uint slot = 0u; slot < object_count; ++slot) {
+        const uint n = objects[slot];
+        const uint a0 = oam_half(8u * n);
+        uint line = (yline - (a0 & 255u)) & 255u;
+        const uint a1 = oam_half(8u * n + 2u);
+        const uint a2 = oam_half(8u * n + 4u);
+        const uint affine = a0 & 0x100u;
+        const uint kind = (a0 >> 10u) & 3u;
+        const uint shape = a0 >> 14u;
+        const uint width = SPR_W[shape][a1 >> 14u];
+        const uint height = SPR_H[shape][a1 >> 14u];
+        const bool twice = (affine != 0u) && ((a0 & 0x200u) != 0u);
+        const uint box = twice ? 2u * width : width;
+        const uint tall = twice ? 2u * height : height;
+        const int left = int((a1 & 511u) ^ 256u) - 256;
         if ((a0 & 0x1000u) != 0u) {
             const uint back = yline - regv(27u);
             line = line > back ? line - back : 0u;
@@ -387,19 +422,32 @@ uint render_bgr(uint x)
     return linec;
 }
 
-uint argb555(uint c)
+uint output_pixel(uint c)
 {
-    return 0xff000000u | ((c & 31u) << 19u) | ((c & 0x3e0u) << 6u) |
-           (((c >> 10u) & 31u) << 3u);
+    return c & 0x7fffu;
 }
 
 void main()
 {
     const uint x = gl_GlobalInvocationID.x;
     const uint y = first + gl_GlobalInvocationID.y;
-    if (x >= width) return;
+
     line_at = y * reg_words;
     yline = y;
+    if (gl_LocalInvocationIndex == 0u) select_objects();
+    barrier();
+    if (x >= width) return;
+#ifdef GBA_RAW_BGR555
+    if (regv(39u) != 0u) {
+        picture[y * width + x] = x < object_count ? objects[x] + 1u : 0u;
+        return;
+    }
+#endif
+#ifdef GBA_MODE3_2X
+    // Mode 3 BG2 only, no windows, effects, objects or green swap.
+    picture[y * width + x] = render_bgr((x % 480u) / 2u);
+    return;
+#endif
     if ((regv(1u) & 1u) != 0u) {
         if ((x & 1u) != 0u) return;
         uint c0 = render_bgr(x);
@@ -407,9 +455,9 @@ void main()
         const uint sw = (c0 ^ c1) & 0x3e0u;
         c0 ^= sw;
         c1 ^= sw;
-        picture[y * width + x] = argb555(c0);
-        if (x + 1u < width) picture[y * width + x + 1u] = argb555(c1);
+        picture[y * width + x] = output_pixel(c0);
+        if (x + 1u < width) picture[y * width + x + 1u] = output_pixel(c1);
         return;
     }
-    picture[y * width + x] = argb555(render_bgr(x));
+    picture[y * width + x] = output_pixel(render_bgr(x));
 }

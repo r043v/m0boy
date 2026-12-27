@@ -33,6 +33,9 @@ int gba_init(GbaBus *g, const uint8_t *bios, size_t bios_size,
     memset(gba_palette_dirty, 1, sizeof gba_palette_dirty);
     memset(gba_oam_dirty, 1, sizeof gba_oam_dirty);
 #endif
+#if defined(GBA_PPU_ACTIVE_LIST) || defined(GBA_PPU_TILE_CACHE)
+    gba_ppu_reset();
+#endif
     g->keys = 1023;
     g->dispcnt = 0x80;
     g->dispstat = 4;
@@ -354,6 +357,9 @@ static void lcd_event(GbaBus *g, uint32_t date)
         if (++g->vcount == GBA_LINES) g->vcount = 0;
         if (g->vcount == 160) {
             g->dispstat |= 1;
+#ifdef GBA_VIDEO_CAPTURE
+            if (gba_video_end_hook) gba_video_end_hook(g);
+#endif
             ++g->frames;
             /* A long DMA holds the processor over several frames. */
             if (g->attention & GBA_VBLANK) ++g->frames_due;
@@ -385,7 +391,7 @@ static void lcd_event(GbaBus *g, uint32_t date)
         break;
     case LCD_HBLANK:
         g->dispstat |= 2;
-        if (g->vcount < 160) gba_draw_line(g);
+        if (g->vcount < 160) gba_visible_hblank(g);
         break;
     case LCD_HBLANK_DMA:
         dma_request(g, 2, date);
@@ -802,6 +808,10 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
                 if (region == 5) gba_palette_dirty[offset >> 8] = 1;
                 else if (region == 6) gba_vram_dirty[offset >> 8] = 1;
 #endif
+#ifdef GBA_PPU_TILE_CACHE
+                if (region == 5) gba_ppu_palette_changed(offset, 1);
+                else if (region == 6) gba_ppu_vram_changed(offset, 1);
+#endif
             }
             gba_spend(g, 1 + (region == 6 ? vram_wait(g, offset, 1) : 0));
             return 1;
@@ -864,6 +874,13 @@ int gba_access(void *context, uint32_t address, unsigned size, unsigned flags, u
         if (region == 5) gba_palette_dirty[video_offset >> 8] = 1;
         else if (region == 6) gba_vram_dirty[video_offset >> 8] = 1;
         else if (region == 7) gba_oam_dirty[video_offset >> 8] = 1;
+#endif
+#ifdef GBA_PPU_TILE_CACHE
+        if (region == 5) gba_ppu_palette_changed(video_offset, size);
+        else if (region == 6) gba_ppu_vram_changed(video_offset, size);
+#endif
+#ifdef GBA_PPU_ACTIVE_LIST
+        if (region == 7) gba_ppu_oam_changed();
 #endif
     } else *value = gba_load(ram, size);
     return 1;

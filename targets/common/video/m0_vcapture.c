@@ -29,6 +29,7 @@ void m0_vc_close(M0VCapture *c)
 void m0_vc_reset(M0VCapture *c)
 {
     c->patches = c->used = 0;
+    c->filter_first_region = 0;
     c->first = c->end = 0;
     c->failed = 0;
 }
@@ -80,6 +81,16 @@ void m0_vc_dirty(M0VCapture *c, uint32_t line, uint32_t dst, const uint8_t *src,
     const uint32_t blocks = size >> M0_VC_BLOCK_SHIFT;
     if (c->full) {
         memset(dirty, 0, blocks);
+        if (!dst && c->filter_first_region == M0_VC_OFFSETS) {
+            /* Reuse the first region's shadow for byte offsets, never pointers
+             * into data: appending a patch may move the entire buffer. */
+            for (uint32_t j = 0; j < blocks; ++j) {
+                uint32_t pos = c->used + j * M0_VC_BLOCK;
+                memcpy(c->shadow + j * sizeof pos, &pos, sizeof pos);
+            }
+        } else if (!dst && c->filter_first_region == M0_VC_SHADOW) {
+            memcpy(c->shadow, src, size);
+        }
         add_patch(c, line, dst, src, size);
         return;
     }
@@ -100,6 +111,21 @@ void m0_vc_dirty(M0VCapture *c, uint32_t line, uint32_t dst, const uint8_t *src,
         for (uint32_t j = i; j < i + n; ++j)
             if (dirty[j]) {
                 dirty[j] = 0;
+                if (c->filter_first_region && !dst) {
+                    unsigned offset = j * M0_VC_BLOCK;
+                    if (c->filter_first_region == M0_VC_OFFSETS) {
+                        uint32_t pos;
+                        uint8_t *slot = c->shadow + j * sizeof pos;
+                        memcpy(&pos, slot, sizeof pos);
+                        if (!memcmp(c->data + pos, src + offset, M0_VC_BLOCK)) continue;
+                        pos = c->used;
+                        add_patch(c, line, offset, src + offset, M0_VC_BLOCK);
+                        if (!c->failed) memcpy(slot, &pos, sizeof pos);
+                    } else {
+                        m0_vc_compare(c, line, offset, src + offset, M0_VC_BLOCK);
+                    }
+                    continue;
+                }
                 add_patch(c, line, dst + (j << M0_VC_BLOCK_SHIFT), src + (j << M0_VC_BLOCK_SHIFT), M0_VC_BLOCK);
             }
     }

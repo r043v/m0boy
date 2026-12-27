@@ -5,6 +5,7 @@ layout(set = 0, binding = 0, std430) readonly buffer Picture { uint pixel[]; };
 layout(push_constant) uniform Place {
     uint width, height, filtering;
     int x, y, w, h;
+    uint bgr555;
 };
 layout(location = 0) out vec4 colour;
 
@@ -23,6 +24,7 @@ void main()
     const uint fy = min(uint((2 * at.y + 1) * int(height * factor)) / uint(2 * h), height * factor - 1u);
     const uint px = fx / factor, py = fy / factor;
     uint c = pixel[py * width + px] & 0xffffffu;
+    if (bgr555 != 0u) c = ((c & 31u) << 19u) | ((c & 992u) << 6u) | ((c >> 10u & 31u) << 3u);
     if (filtering != 0u) {
         const uint i = fx - px * 3u, j = fy - py * 3u;
         uint body = c, edge = shade(c, 60u);
