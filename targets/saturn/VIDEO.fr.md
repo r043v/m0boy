@@ -594,3 +594,7 @@ manuel) et `saturn_vdp1_gpu_test` (mêmes pixels en Vulkan).
 - **Gouraud en modes 6 et 7** (p. 95) : la teinte est appliquée, puis la demi-luminance (6) ou la demi-transparence (7,
   seulement sur un point de fond au bit 15 posé, sinon le point teinté est écrit tel quel). Seul le mode 4 teintait.
   Le temps compté par commande n'a pas changé (la lecture de la table n'est facturée qu'en mode 4, faute de mesure).
+- **Gouraud des lignes et polylignes** (p. 64, p. 141) : la table donne une couleur par sommet (A et B pour une ligne,
+  A à D pour les quatre côtés d'une polyligne), interpolée le long de chaque segment, avec les mêmes rampes que les
+  quadrilatères. Le temps de lecture de la table n'est pas compté, faute de mesure. Le tracé des segments lui-même n'a
+  pas changé.

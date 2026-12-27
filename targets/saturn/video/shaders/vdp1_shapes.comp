@@ -46,7 +46,7 @@ void shape(uint at)
     setClips(memory.words[at + 10u], memory.words[at + 11u], memory.words[at + 12u]);
     ivec2 a = place(memory.words[at]), b = place(memory.words[at + 1u]);
     if (colorKind.y == 2u) {
-        line(a, b, ctrlMode.y, colorKind.x);
+        line(a, b, ctrlMode.y, colorKind.x, halves(memory.words[at + 8u]));
         return;
     }
     quadRows = draw.quads + memory.words[at + 15u] * uint(SCALE) * 4u;

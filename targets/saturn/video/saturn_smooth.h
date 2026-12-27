@@ -180,7 +180,7 @@ static inline void smooth_shapes(Smooth *m, uint32_t (*list)[SATURN_VDP1_SHAPE_W
         if (best < 0 || !smooth_same(s, b)) continue;
         m->found++;
         before->taken[best] = 1;
-        if ((list[i - start][4] >> 16 & 7u) == 4u) {    /* Gouraud: the shades half way too, component by component */
+        if ((list[i - start][4] >> 16 & 4u) && (list[i - start][4] >> 16 & 3u) != 1u) {    /* Gouraud: the shades half way too, component by component */
             uint32_t *w = list[i - start];
             w[8] = w[9] = 0;
             for (unsigned c = 0; c < 4; c++)

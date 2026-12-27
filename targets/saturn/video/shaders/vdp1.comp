@@ -140,9 +140,9 @@ void main()
                      ctrl, mode, palette, source, size, op != 4u, shade, draw.a);
                 break;
             case 5u: case 7u:
-                for (int i = 0; i < 4; ++i) line(p[i] + origin, p[(i + 1) & 3] + origin, mode, palette);
+                for (int i = 0; i < 4; ++i) line(p[i] + origin, p[(i + 1) & 3] + origin, mode, palette, uvec2(shade[i], shade[(i + 1) & 3]));
                 break;
-            case 6u: line(p[0] + origin, p[1] + origin, mode, palette); break;
+            case 6u: line(p[0] + origin, p[1] + origin, mode, palette, shade.xy); break;
             case 8u: case 11u: userClip = ivec4(p[0], p[2]) & ivec4(1023, 511, 1023, 511); break;
             case 9u: systemClip = p[2] & ivec2(1023, 511); break;
             case 10u: origin = bitfieldExtract(p[0], 0, 11); break;

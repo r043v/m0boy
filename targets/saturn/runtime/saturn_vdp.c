@@ -571,9 +571,10 @@ static unsigned v1_row_stepped(const uint8_t *m, unsigned format, unsigned base,
     return stepped;
 }
 
-// Hands a quad (or a line: two corners) to the device, in the layout of saturn_vdp.h.
+// Hands a quad (or a line: two corners) to the device, in the layout of saturn_vdp.h.  `shade`: the Gouraud colours of
+// the corners (of a line: of its two ends, then zeroes), NULL when the part is not shaded.
 static int v1_has_end_code(const uint8_t *vram, uint32_t src, unsigned tw, unsigned th, unsigned format);
-static void v1_shape(V1 *v, const int *p, unsigned corners, unsigned kind, unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, unsigned grda)
+static void v1_shape(V1 *v, const int *p, unsigned corners, unsigned kind, unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, const unsigned shade[4])
 {
     if (kind == SATURN_VDP1_TEXTURED && (!tw || !th)) return;
     uint32_t w[SATURN_VDP1_SHAPE_WORDS] = {0};
@@ -591,8 +592,8 @@ static void v1_shape(V1 *v, const int *p, unsigned corners, unsigned kind, unsig
     if (kind == SATURN_VDP1_TEXTURED && !(pmod & 0x80) && !v1_has_end_code(v->vram, src & VRAM_MASK, tw, th, pmod >> 3 & 7)) pmod |= 0x80;
     w[4] = ctrl | pmod << 16; w[5] = colr | kind << 16;
     w[6] = (src & VRAM_MASK) | (v->eos ? 0x80000000u : 0); w[7] = tw | th << 16;
-    if (kind != SATURN_VDP1_LINE && v1_shaded(pmod))
-        for (unsigned i = 0; i < 4; i++) w[8 + i / 2] |= r16(v->vram, (grda + i * 2) & VRAM_MASK) << (i & 1) * 16;
+    if (shade)
+        for (unsigned i = 0; i < 4; i++) w[8 + i / 2] |= shade[i] << (i & 1) * 16;
     w[10] = (unsigned)v->sys_x | (unsigned)v->sys_y << 16;
     w[11] = (unsigned)v->usr_x0 | (unsigned)v->usr_y0 << 16; w[12] = (unsigned)v->usr_x1 | (unsigned)v->usr_y1 << 16;
     w[13] = ((unsigned)x0 & 0xffff) | (unsigned)y0 << 16; w[14] = ((unsigned)x1 & 0xffff) | (unsigned)y1 << 16;
@@ -627,14 +628,12 @@ static unsigned v1_rows_stepped(const V1Edge walk[2], const int p[8], int extent
 
 static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigned colr, unsigned src, unsigned tw, unsigned th, int textured, unsigned grda)
 {
-    if (v->device) { v1_shape(v, p, 4, textured ? SATURN_VDP1_TEXTURED : SATURN_VDP1_PLAIN, ctrl, pmod, colr, src, tw, th, grda); return; }
-    if (textured && (!tw || !th)) return;
     int gouraud = v1_shaded(pmod);
     unsigned shade[4];
+    if (gouraud) for (unsigned i = 0; i < 4; i++) shade[i] = r16(v->vram, (grda + i * 2) & VRAM_MASK);
+    if (v->device) { v1_shape(v, p, 4, textured ? SATURN_VDP1_TEXTURED : SATURN_VDP1_PLAIN, ctrl, pmod, colr, src, tw, th, gouraud ? shade : NULL); return; }
+    if (textured && (!tw || !th)) return;
     if ((pmod & 7) == 4) v->cost += 4;                    // gouraud table read (vdp1_sprite.cpp); modes 6-7 not measured
-    if (gouraud) {
-        for (unsigned i = 0; i < 4; i++) shade[i] = r16(v->vram, grda + i * 2);
-    }
     if (!v->fb) gouraud = 0;                              // timing only: the shade costs nothing more
     if (((pmod >> 3) & 7) == 1) v->cost += 16;            // CLUT load
     const unsigned per_row = (pmod & 0x800) ? 8u : 12u;   // DrawLine: 4 for the pre-clip (not with PCD) + 8 setup
@@ -832,14 +831,43 @@ static void v1_quad(V1 *v, const int p[8], unsigned ctrl, unsigned pmod, unsigne
     }
 }
 
-static void v1_line(V1 *v, int x0, int y0, int x1, int y1, unsigned pmod, unsigned col)
+/* A line, or a side of a polyline.  `shade`: the Gouraud colours of its two ends (ST-013 p.141), NULL when not shaded.
+ * The time of the table read is not counted: not measured. */
+static void v1_line(V1 *v, int x0, int y0, int x1, int y1, unsigned pmod, unsigned col, const unsigned shade[2])
 {
-    if (v->device) { const int p[4] = {x0, y0, x1, y1}; v1_shape(v, p, 2, SATURN_VDP1_LINE, 6, pmod, col, 0, 0, 0, 0); return; }
+    if (v->device) {
+        const int p[4] = {x0, y0, x1, y1};
+        unsigned ends[4] = {0};
+        if (shade) { ends[0] = shade[0]; ends[1] = shade[1]; }
+        v1_shape(v, p, 2, SATURN_VDP1_LINE, 6, pmod, col, 0, 0, 0, shade ? ends : NULL);
+        return;
+    }
     const int n = imax(iabs(x1 - x0), iabs(y1 - y0));
     v->cost += 2 + 12 + (unsigned)(n + 1) * v1_pixel_cost(pmod);   // CMD_Line setup + DrawLine + stepped pixels
     if (!v->fb) return;
-    for (int i = 0; i <= n; i++)
-        v1_plot(v, n ? x0 + (x1 - x0) * i / n : x0, n ? y0 + (y1 - y0) * i / n : y0, pmod, (uint16_t)col);
+    V1Ramp light[3] = {{0}};
+    if (shade) for (unsigned k = 0; k < 3; k++) light[k] = v1_ramp_start((shade[0] >> 5 * k) & 31, (shade[1] >> 5 * k) & 31, n + 1);
+    for (int i = 0; i <= n; i++) {
+        unsigned dot = col;
+        if (shade) {
+            if (i) for (unsigned k = 0; k < 3; k++) v1_ramp_step(&light[k]);
+            dot = v1_gouraud(dot, (unsigned)(light[0].value | light[1].value << 5 | light[2].value << 10));
+        }
+        v1_plot(v, n ? x0 + (x1 - x0) * i / n : x0, n ? y0 + (y1 - y0) * i / n : y0, pmod, (uint16_t)dot);
+    }
+}
+
+/* Side `side` of a polyline (0: A to B ... 3: D to A), or the line A to B. */
+static void v1_side(V1 *v, const int p[8], unsigned side, unsigned pmod, unsigned col, unsigned grda)
+{
+    const unsigned to = (side + 1) & 3;
+    unsigned shade[2];
+    if (v1_shaded(pmod)) {
+        shade[0] = r16(v->vram, (grda + side * 2) & VRAM_MASK);
+        shade[1] = r16(v->vram, (grda + to * 2) & VRAM_MASK);
+    }
+    v1_line(v, p[side * 2] + v->loc_x, p[side * 2 + 1] + v->loc_y, p[to * 2] + v->loc_x, p[to * 2 + 1] + v->loc_y,
+            pmod, col, v1_shaded(pmod) ? shade : NULL);
 }
 
 // One command, the way Saturnus' Update executes it.  Returns 0 to continue, 1 for END, -1 for an
@@ -885,12 +913,10 @@ static int v1_command(V1 *v, const unsigned addr)
             v1_quad(v, q, ctrl, pmod, colr, src, tw, th, (ctrl & 0xf) != 4, grda);
             break;
         case 5: case 7:       // polyline
-            for (int i = 0; i < 4; i++)
-                v1_line(v, p[i * 2] + v->loc_x, p[i * 2 + 1] + v->loc_y, p[((i + 1) & 3) * 2] + v->loc_x,
-                        p[((i + 1) & 3) * 2 + 1] + v->loc_y, pmod, colr);
+            for (unsigned i = 0; i < 4; i++) v1_side(v, p, i, pmod, colr, grda);
             break;
         case 6:
-            v1_line(v, p[0] + v->loc_x, p[1] + v->loc_y, p[2] + v->loc_x, p[3] + v->loc_y, pmod, colr);
+            v1_side(v, p, 0, pmod, colr, grda);
             break;
         case 8: case 11:
             v->usr_x0 = p[0] & 1023; v->usr_y0 = p[1] & 511;

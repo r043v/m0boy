@@ -469,7 +469,8 @@ void quad(ivec2 a, ivec2 b, ivec2 c, ivec2 d, uint ctrl, uint mode, uint palette
     }
 }
 
-void line(ivec2 a, ivec2 b, uint mode, uint color)
+// `shade`: the Gouraud colours of the two ends.
+void line(ivec2 a, ivec2 b, uint mode, uint color, uvec2 shade)
 {
     // Enlarged: the dots of the VDP1's line, each a square.
     int dotRow = row / SCALE, firstDot = tile / SCALE, lastDot = (tile + TILE - 1) / SCALE;
@@ -484,7 +485,8 @@ void line(ivec2 a, ivec2 b, uint mode, uint color)
     for (int i = from; i <= to; ++i) {
         ivec2 p = n != 0 ? a + d * i / n : a;
         if (p.y != dotRow) continue;
-        for (int k = 0; k < SCALE; ++k) plot(p.x * SCALE + k, row, mode, color);
+        uint dot_ = shaded(mode) ? shadeColor(color, shadeRamp(shade.x, shade.y, i, n + 1)) : color;
+        for (int k = 0; k < SCALE; ++k) plot(p.x * SCALE + k, row, mode, dot_);
     }
 }
 #endif

@@ -422,6 +422,7 @@ if(BUILD_TESTS)
     target_link_libraries(saturn_vdp1_manual_test PRIVATE m0boy_saturn_runtime)
     add_test(NAME saturn_vdp1_manual_mon COMMAND saturn_vdp1_manual_test mon)
     add_test(NAME saturn_vdp1_manual_gouraud COMMAND saturn_vdp1_manual_test gouraud)
+    add_test(NAME saturn_vdp1_manual_lines COMMAND saturn_vdp1_manual_test lines)
     if(TARGET saturn_pack)
         # a made-up disc compressed, read back, played, damaged
         add_executable(saturn_pack_test tests/saturn_pack_test.c)

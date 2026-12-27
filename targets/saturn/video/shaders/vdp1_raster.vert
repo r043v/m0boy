@@ -57,6 +57,7 @@ void main()
     oUser = ivec4(userClip.xy * scale, userClip.zw * scale + scale - 1);
 
     if ((oShade.w & LINE) != 0u) {               // a band one dot thick
+        oShade.y = oShade.x << 16 | oShade.x >> 16;   // the ends' colours: the same on both sides of the band
         vec2 way = p[1] - p[0];
         bool flat_ = abs(way.x) >= abs(way.y);
         vec2 thick = flat_ ? vec2(0, 1) : vec2(1, 0);
