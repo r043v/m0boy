@@ -1,3 +1,4 @@
+#include "dos_hash.h"
 #include "dos_le.h"
 #include "dos_services.h"
 
@@ -14,10 +15,24 @@ enum { RAM_SIZE = 16 << 20 };
 
 typedef struct {
     uint8_t *ram;
+    uint64_t audio_hash;
+    uint64_t audio_frames;
 #ifdef DOS_HOST_SDL
     SDL_AudioDeviceID audio;
+    bool queue;
 #endif
 } DosHost;
+
+static void host_audio(void *context, const int16_t *samples, unsigned frames)
+{
+    DosHost *host = context;
+    host->audio_hash = dos_hash64(host->audio_hash, samples, (size_t)frames * 4u);
+    host->audio_frames += frames;
+#ifdef DOS_HOST_SDL
+    if (host->queue && host->audio && SDL_GetQueuedAudioSize(host->audio) < DOS_AUDIO_RATE * 4 / 8)
+        SDL_QueueAudio(host->audio, samples, frames * 4);
+#endif
+}
 
 static uint8_t read_ram(void *context, uint32_t linear) {
     return linear < RAM_SIZE ? ((const DosHost *)context)->ram[linear] : 0;
@@ -87,12 +102,6 @@ static void display_pace(DosDisplay *display) {
     }
 }
 
-static void queue_audio(void *context, const int16_t *samples, unsigned frames) {
-    DosHost *host = context;
-    if (!host->audio) return;
-    if (SDL_GetQueuedAudioSize(host->audio) < DOS_AUDIO_RATE * 4 / 8)
-        SDL_QueueAudio(host->audio, samples, frames * 4);
-}
 
 static void audio_open(DosHost *host) {
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
@@ -208,11 +217,21 @@ static bool display_frame(DosDisplay *display, DosServices *services, const uint
 #endif
 
 int main(int argc, char **argv) {
-    if (argc != 2 && argc != 3) {
-        fprintf(stderr, "usage: dos_host PROGRAM.EXE [STEPS|--video]\n");
+    if (argc < 2) {
+        fprintf(stderr, "usage: dos_host PROGRAM.EXE [STEPS|--video] [--ram-dump FILE]\n");
         return 2;
     }
-    bool video = argc == 3 && !strcmp(argv[2], "--video");
+    bool video = false;
+    const char *mode = NULL, *ram_dump = NULL;
+    for (int i = 2; i < argc; ++i) {
+        if (!strcmp(argv[i], "--video")) video = true;
+        else if (!strcmp(argv[i], "--ram-dump") && i + 1 < argc) ram_dump = argv[++i];
+        else if (!mode && !video) mode = argv[i];
+        else {
+            fprintf(stderr, "usage: dos_host PROGRAM.EXE [STEPS|--video] [--ram-dump FILE]\n");
+            return 2;
+        }
+    }
 #ifndef DOS_HOST_SDL
     if (video) {
         fprintf(stderr, "dos_host: SDL2 video is unavailable in this build\n");
@@ -220,9 +239,9 @@ int main(int argc, char **argv) {
     }
 #endif
     uint64_t steps = video ? UINT64_MAX : 0;
-    if (argc == 3 && !video) {
+    if (mode) {
         char *end;
-        steps = strtoul(argv[2], &end, 10);
+        steps = strtoul(mode, &end, 10);
         if (!steps || *end || steps > UINT32_MAX) return 2;
     }
     size_t size = 0;
@@ -246,13 +265,14 @@ int main(int argc, char **argv) {
         free(ram);
         return 1;
     }
-    DosHost host = { .ram = ram };
+    DosHost host = { .ram = ram, .audio_hash = UINT64_C(14695981039346656037) };
+#ifdef DOS_HOST_SDL
+    host.queue = video;
+#endif
     const DosX86Bus bus = {
         .read = read_ram, .write = write_ram, .interrupt = dos_services_interrupt,
         .direct = ram, .direct_size = RAM_SIZE,
-#ifdef DOS_HOST_SDL
-        .audio = video ? queue_audio : NULL,
-#endif
+        .audio = host_audio,
         .port = dos_services_port, .clock = dos_services_clock, .program_path = argv[1], .context = &host, .device = &services
     };
 #ifdef DOS_HOST_SDL
@@ -290,8 +310,24 @@ int main(int argc, char **argv) {
             display.keyboard_read = (display.keyboard_read + 1) % sizeof display.keyboard;
 #endif
     }
-    if (steps) printf("steps=%llu EIP=%08x opcode=%02x status=%d video=%02x\n",
-                      (unsigned long long)step, cpu.eip, read_ram(&host, cpu.eip), result, services.video_mode);
+    if (steps) {
+        const uint32_t run_hash = dos_hash_u32_32(dos_image_hash(&services, ram, RAM_SIZE), (uint32_t)host.audio_hash)
+                                  ^ (uint32_t)(host.audio_hash >> 32);
+        printf("steps=%llu EIP=%08x opcode=%02x status=%d video=%02x run_hash=%08x state_hash=%016llx audio_hash=%016llx\n",
+               (unsigned long long)step, cpu.eip, read_ram(&host, cpu.eip), result, services.video_mode,
+               run_hash, (unsigned long long)dos_state_hash(&cpu, ram, RAM_SIZE),
+               (unsigned long long)host.audio_hash);
+        if (ram_dump) {
+            FILE *f = fopen(ram_dump, "wb");
+            if (!f || fwrite(ram, 1, RAM_SIZE, f) != RAM_SIZE) {
+                if (f) fclose(f);
+                fprintf(stderr, "dos_host: cannot write %s\n", ram_dump);
+                free(ram);
+                return 1;
+            }
+            fclose(f);
+        }
+    }
     if (result != DOS_X86_OK && result != DOS_X86_HALTED)
         fprintf(stderr, "EAX=%08x EBX=%08x ECX=%08x EDX=%08x ESP=%08x\n",
                 cpu.reg[X86_EAX], cpu.reg[X86_EBX], cpu.reg[X86_ECX],

@@ -113,6 +113,15 @@ opcodes `0f` (`dos_x86_test.c:18-20`, `:190-198`, `:219-226` ; `dos_x86.c:803-93
 1. **Figer l'oracle** : ajouter au harnais DOS des empreintes déterministes
    (`run_hash`/`state_hash`, RAM, image, audio) sans changer le comportement ; conserver
    les références. Vérifier `ctest -R '^dos_x86_test$'` et la reproductibilité.
+   **Fait (27 décembre 2026)** : `dos_host` imprime `run_hash` (images VGA 13h + palette
+   + audio), `state_hash` (registres, x87, segments, RAM 16 Mio) et `audio_hash`, avec
+   `--ram-dump FICHIER` ; les formules sont dans `targets/dos/runtime/dos_hash.h`, partagées
+   avec les projets générés. `tests/dos_fixture.py` construit une image LE plate 32 bits
+   synthétique (13 056 octets, deux exécutions identiques : 650 pas,
+   `run_hash=95b94a2b`, `state_hash=0966678beb3761bc`, `audio_hash=cbf29ce484222325`,
+   arrêt `INT 21h`). Ces nombres sont des observations de l'outil sur une machine, pas une
+   mesure matérielle. Question ouverte : le harnais SDL ne transmet l'audio que par le
+   périphérique, l'empreinte couvre le rappel du mixeur dans les deux modes.
 2. **Tests du décodeur d'abord** : ajouter des cas table-driven couvrant le 16 bits actuel,
    puis `66/67`, ModRM/SIB 32 bits, imm32/rel32, `0f` et `9a/ea` 16:32, et la frontière
    des 64 Kio. Vérifier avant toute sémantique.
