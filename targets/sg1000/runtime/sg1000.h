@@ -67,6 +67,14 @@ extern "C" {
 #define SG_OUT_WIDTH 160
 #endif
 #define SG_CART_RAM_SIZE 8192
+#ifdef SG_VIDEO_CAPTURE
+/* A GPU compositor (../video/sg_capture.h): every VRAM writer marks its
+ * 256-byte block here; the capture clears the marks. */
+extern uint8_t sg_video_dirty[(16384) >> 8];
+#define SG_VIDEO_MARK(address) (sg_video_dirty[((address) & 0x3fff) >> 8] = 1)
+#else
+#define SG_VIDEO_MARK(address) ((void)0)
+#endif
 
 typedef void (*sg_fn)(void);
 
@@ -143,6 +151,11 @@ typedef struct {
     uint32_t msx_calls;           /* BIOS calls made (statistics) */
 #endif
 } sg1000_t;
+#ifdef SG_VIDEO_CAPTURE
+/* Nonzero: the PC front end composites the frame; the callback captures the
+ * line and the CPU pixel renderer is skipped. */
+extern void (*sg_video_capture_hook)(const sg1000_t *m, unsigned line);
+#endif
 
 extern M0_TL sg1000_t machine;
 extern const uint32_t sg1000_palette[16];

@@ -775,6 +775,12 @@ static void vdp_line(unsigned y) {
         collisions(spr, n);
         if (!(m->vdp_status & 64)) m->vdp_status = (uint8_t)((m->vdp_status & 0xe0) | 31);
     }
+#ifdef SG_VIDEO_CAPTURE
+    if (sg_video_capture_hook) {
+        sg_video_capture_hook(m, y);
+    } else
+#endif
+    {
     if (m->row && m->row_out) {
         int draw = m->draw_line ? m->draw_line(m->platform, y) : 1;
         if (draw == 2 && y) out_pair(y - 1, m->row_out, spr, n); /* this line and the one before */
@@ -785,6 +791,7 @@ static void vdp_line(unsigned y) {
         uint8_t px[SG_WIDTH];
         ref_line(y, px, spr, n);
         m->ref_row(m->platform, y, px);
+    }
     }
     for (unsigned i = 0; i < n; i++) prev_spr[i] = spr[i];
     prev_n = n;

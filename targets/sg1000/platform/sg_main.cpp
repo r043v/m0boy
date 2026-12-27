@@ -31,6 +31,12 @@
 #include "sg_frontend.h"
 #include "m0_scale.h" /* the vertical plan (m0_row_of) */
 #include "m0_rows.h"
+#if defined(M0BOY_PC_VULKAN) && M0_TARGET_PC
+#include "sg_capture.h"
+#include "sg_tms_spirv.h"
+static M0VCapture sg_capture;
+static void sg_gpu_activate(int on) { if (on) sg_capture_attach(&sg_capture); else sg_capture_detach(); }
+#endif
 #if defined(GG_STATE_NAME83)
 #include "m0_card.h"
 #endif
@@ -304,6 +310,9 @@ int espboy_main() {
 #elif M0_TARGET_ESP32
 extern "C" int m0boy_console_main(void); /* the console file's setup() */
 int m0boy_console_main() {
+#elif M0_TARGET_PC
+int main(int argc, char **argv) {
+    pc_hw_args(argc, argv);
 #else
 int main() {
 #endif
@@ -312,6 +321,13 @@ int main() {
     if (!(sg_rom = m0_romx_load(SG_ROM_EXPECT_SIZE, SG_ROM_EXPECT_CRC32, SG_ROM_NAME))) return 2; /* the cartridge, from its file */
 #endif
     SG_PLATFORM_INIT();
+#if defined(M0BOY_PC_VULKAN) && M0_TARGET_PC
+    if (sg_capture_init(&sg_capture)) {
+        PcGpuConfig gpu = { &sg_capture, sg_tms_spirv, sizeof sg_tms_spirv, PC_COLS, PC_ROWS,
+                            SG_CAPTURE_MEMORY, SG_CAPTURE_REG_WORDS, sg_gpu_activate };
+        if (!pc_hw_gpu_start(&gpu)) sg_capture_detach();
+    }
+#endif
 #if defined(GG_STATE_NAME83)
     m0_state_init(sg_card_open(), SG_MENU_STATE_BUF());
 #endif

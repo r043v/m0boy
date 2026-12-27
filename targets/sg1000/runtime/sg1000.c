@@ -22,6 +22,10 @@ static inline uint8_t sg_fetch(uint16_t a) { msx_in_fetch = 1; const uint8_t v =
 #endif
 
 M0_TL sg1000_t machine;
+#ifdef SG_VIDEO_CAPTURE
+uint8_t sg_video_dirty[16384 >> 8];
+void (*sg_video_capture_hook)(const sg1000_t *m, unsigned line);
+#endif
 
 #if SG_MSX
 /* Profiling location of a pc: banked cartridges count page << 16 | pc (the
@@ -92,6 +96,7 @@ static inline void vdp_data_write(uint8_t value) {
     const unsigned address = m->vdp_address, entry = (uint16_t)(address - m->sat_base);
     if (entry < 128 && !(entry & 3)) sg1000_sprite_y(entry >> 2, m->vram[address], value);
     m->vram[address] = value;
+    SG_VIDEO_MARK(address);
     m->vdp_buffer = value;
     m->vdp_address = (uint16_t)((address + 1) & 0x3fff);
 }
@@ -220,6 +225,9 @@ void sg1000_reset(void) {
     m->cpu.in = keep.in; m->cpu.out = keep.out;
     memset(m->ram, 0, sizeof m->ram);
     memset(m->vram, 0, sizeof m->vram);
+#ifdef SG_VIDEO_CAPTURE
+    memset(sg_video_dirty, 0xff, sizeof sg_video_dirty);
+#endif
     memset(m->vdp, 0, sizeof m->vdp);
     if (m->cart_ram) memset(m->cart_ram, 0, SG_CART_RAM_SIZE);
     m->cyc = m->frame_start = 0;
@@ -558,6 +566,9 @@ void sg_state_io(void (*io)(void *data, uint32_t bytes, void *ctx), void *ctx, i
     machine.cpu.out = out;
     machine.stop = 0; /* the saved run's end must not end this one */
     machine.sprites_dirty = 1; /* the renderer's caches follow the loaded VRAM */
+#ifdef SG_VIDEO_CAPTURE
+    memset(sg_video_dirty, 0xff, sizeof sg_video_dirty);
+#endif
 #if SG_MSX
     msx_state_loaded();
 #endif
