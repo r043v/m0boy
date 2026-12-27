@@ -27,12 +27,30 @@ void arm920t_set_status(Arm920t *cpu, uint32_t status)
     armv4t_status(cpu, status);
 }
 
+#ifdef M0_ARM_PORT
+/* True-port device access: 16 cycles per peripheral access are taken from
+   the next-event span; at the event boundary the generated code yields. */
+static inline void port_device_access(Arm920t *cpu, uint32_t physical)
+{
+    if (physical < 0x10000000u || physical >= 0x20000000u || !cpu->config.port_run) return;
+    Arm920tAot *run = cpu->config.port_run;
+    if (*run->budget <= 16u)
+        run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;
+    else
+        *run->budget -= 16u;
+}
+#endif
+
 static int gp32_access(void *context, uint32_t addr, unsigned size, unsigned flags, uint32_t *value)
 {
     Arm920t *cpu = context;
-    uint32_t physical;
-    return memory(cpu, flags & A4_WRITE ? S3C2400_STORE : S3C2400_LOAD, addr, size,
-                  !!(flags & A4_USER_ACCESS), !!(flags & A4_LOCK), value, &physical);
+    uint32_t physical = 0;
+    int ok = memory(cpu, flags & A4_WRITE ? S3C2400_STORE : S3C2400_LOAD, addr, size,
+                    !!(flags & A4_USER_ACCESS), !!(flags & A4_LOCK), value, &physical);
+#ifdef M0_ARM_PORT
+    if (ok) port_device_access(cpu, physical);
+#endif
+    return ok;
 }
 
 bool arm920t_data_byte(Arm920t *cpu, uint32_t address, bool load, uint8_t *byte)

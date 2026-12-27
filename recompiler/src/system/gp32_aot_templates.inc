@@ -309,7 +309,7 @@ static NOINLINE Arm920tStep fetch_slow(Arm920t *cpu, Arm920tAot *run, uint32_t a
     COUNT(at); \
     Arm920tStep result_ = handler; \
     if (__builtin_expect((stop) || result_ != ARM920T_INSTRUCTION || \
-                         run->left <= 1@EXEC_BUDGET_STOP@, 0)) { \
+                         run->left <= 1@EXEC_BUDGET_STOP@@EXEC_WAIT_STOP@, 0)) { \
         run->pc = (at); \
         return result_; \
     } \
@@ -388,7 +388,7 @@ Arm920tStep arm920t_aot_run(Arm920t *cpu, Arm920tAot *run)
             stop = (opcode & 0xff00u) == 0xdf00u;
         }
         if (__builtin_expect(stop || result != ARM920T_INSTRUCTION ||
-                             run->left <= 1@COMPACT_BUDGET_STOP@, 0)) {
+                             run->left <= 1@COMPACT_BUDGET_STOP@@COMPACT_WAIT_STOP@, 0)) {
             run->pc = at;
             return result;
         }

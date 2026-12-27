@@ -45,16 +45,18 @@ GBA_SHARED void gba_port_wait(GbaBus *g)
     gba_advance(g, delta ? delta : 1u);
 }
 
-/* Read a polled halfword without charging the iteration to the clock. */
-GBA_INLINE int gba_port_sample(GbaBus *g, uint32_t port, uint32_t *sample)
+/* Read a polled value without charging the iteration to the clock. */
+GBA_INLINE int gba_port_sample(GbaBus *g, uint32_t port, unsigned size, uint32_t *sample)
 {
-    if ((port & 1u) != 0u) return 0;
+    if (size != 1u && size != 2u && size != 4u) return 0;
+    if ((port & (size - 1u)) != 0u) return 0;
     if ((port >> 24) == 3) {
-        *sample = gba_load(g->iwram + (port & 0x7fff), 2);
+        if ((port & 0x7fff) + size > 0x8000u) return 0;
+        *sample = gba_load(g->iwram + (port & 0x7fff), size);
         return 1;
     }
     if (port >= 0x04000000u && port < 0x04000400u) {
-        *sample = gba_io_read(g, port, 2);
+        *sample = gba_io_read(g, port, size);
         return 1;
     }
     return 0;
@@ -64,12 +66,12 @@ GBA_INLINE int gba_port_sample(GbaBus *g, uint32_t port, uint32_t *sample)
    without time moving, let the next hardware event in. */
 GBA_SHARED void gba_port_backedge(GbaBus *g, uint32_t pc)
 {
+    (void)pc;
     static const GbaBus *owner;
-    static uint32_t when, where, hits;
-    if (owner != g || when != g->now || where != pc) {
+    static uint32_t when, hits;
+    if (owner != g || when != g->now) {
         owner = g;
         when = g->now;
-        where = pc;
         hits = 0;
     }
     if (++hits >= 4096u) {

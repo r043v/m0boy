@@ -193,6 +193,7 @@ std::string port_tokens(std::string text, bool port) {
         replace_all("@READY_BUDGET_TEST@", "");
         replace_all("@READY_BUDGET_DEBIT@", "");
         replace_all("@EXEC_BUDGET_STOP@", "");
+        replace_all("@EXEC_WAIT_STOP@", " || run->wait_span");
         replace_all("@EXEC_BUDGET_DEBIT@", "");
         replace_all("@EXEC_PORT_VALVE@",
             "    if (__builtin_expect(++run->port_spins >= 4096u, 0)) { \\\n"
@@ -202,6 +203,7 @@ std::string port_tokens(std::string text, bool port) {
             "        return ARM920T_INSTRUCTION; \\\n"
             "    } \\\n");
         replace_all("@COMPACT_BUDGET_STOP@", "");
+        replace_all("@COMPACT_WAIT_STOP@", " || run->wait_span");
         replace_all("@COMPACT_BUDGET_DEBIT@", "");
         replace_all("@COMPACT_PORT_VALVE@",
             "        if (__builtin_expect(++run->port_spins >= 4096u, 0)) {\n"
@@ -214,9 +216,11 @@ std::string port_tokens(std::string text, bool port) {
         replace_all("@READY_BUDGET_TEST@", " || *run->budget < count * run->cost");
         replace_all("@READY_BUDGET_DEBIT@", "    *run->budget -= count * run->cost;\n");
         replace_all("@EXEC_BUDGET_STOP@", " || run->cost > *run->budget");
+        replace_all("@EXEC_WAIT_STOP@", "");
         replace_all("@EXEC_BUDGET_DEBIT@", "    *run->budget -= run->cost; \\\n");
         replace_all("@EXEC_PORT_VALVE@", "");
         replace_all("@COMPACT_BUDGET_STOP@", " || run->cost > *run->budget");
+        replace_all("@COMPACT_WAIT_STOP@", "");
         replace_all("@COMPACT_BUDGET_DEBIT@", "        *run->budget -= run->cost;\n");
         replace_all("@COMPACT_PORT_VALVE@", "");
     }
@@ -391,7 +395,7 @@ std::string local_run(const Instructions& code, int mode, const std::vector<uint
 
 // A pair of guarded loads, e.g. a software timeout followed by an LCD
 // counter. Only skip whole laps whose two branches have proven outcomes.
-std::string paired_poll(const Instructions& code, uint32_t pc) {
+std::string paired_poll(const Instructions& code, uint32_t pc, bool port) {
     uint32_t words[6], target;
     std::string check;
     LocalAlu local;
@@ -439,6 +443,18 @@ std::string paired_poll(const Instructions& code, uint32_t pc) {
             unsigned other = poll_clocks(cpu, run, cpu->r[%u], &second);
             if (span > other) span = other;
 )", unsigned(armv4t_arm(words[0]).rn), unsigned(armv4t_arm(words[3]).rn));
+    if (port) {
+        return out + body + fmt(R"(            if (span && !pass2 && pass5 && run->left > 6) {
+)") + local.spill(pc) + fmt(R"(                run->left -= 5;
+                cpu->r[15] = 0x%08xu;
+                run->wait_span = span;
+                run->pc = 0x%08xu;
+                return ARM920T_INSTRUCTION;
+            }
+        }
+        }
+)", pc, pc + 20);
+    }
     return out + body + R"(            if (span && !pass2 && pass5) {
                 uint64_t clocks = span < *run->budget ? span : *run->budget;
 #ifdef M0_ARM_EVENT_WAIT
@@ -541,7 +557,35 @@ std::string poll_loop(WaitReport& waits, const Instructions& code, const std::ve
 )", n - 1, pc, at);
                 return out;
             }
-            if (port) return {};
+            if (port) {
+                // Iterated poll: execute the loop in C without fetching or
+                // counting instructions; a valve yields to the next event.
+                const uint32_t next = at + 4;
+                out += fmt(R"(            if (span && run->left > %u) {
+                unsigned port_laps = 0;
+                for (;;) {
+)", n) + body + fmt("                    bool repeat = armv4t_pass(%u, %s);\n", unsigned(branch.cond), local.status().c_str()) +
+                    local.spill(next) + fmt(R"(                    run->left -= %u;
+                    if (!repeat) { cpu->r[15] = 0x%08xu; goto jumped; }
+                    if (run->left <= %u || ++port_laps >= 4096u) {
+                        cpu->r[15] = 0x%08xu;
+                        run->pc = 0x%08xu;
+                        if (port_laps >= 4096u)
+                            run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;
+                        return ARM920T_INSTRUCTION;
+                    }
+                    if (!poll_clocks(cpu, run, cpu->r[%u], &sample)) {
+                        cpu->r[15] = 0x%08xu;
+                        goto jumped;
+                    }
+                    cpu->r[15] = 0x%08xu;
+                }
+            }
+        }
+        }
+)", n, next, n, pc, at, unsigned(load.rn), pc, pc);
+                return out;
+            }
             if (!skip.empty()) {
                 // A proven invariant back edge is one scheduler request. Only
                 // whole loops up to the next event are skipped; the remainder
@@ -685,10 +729,10 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const P
                 const char* fetch = near.count(address) ? "REFETCH" : "FETCH";
                 auto poll = runs && mode == ARM && near.count(address)
                     ? poll_loop(waits, code[mode], addresses, index, hot, port) : std::string{};
-                if (!port && poll.empty() && runs && mode == ARM && near.count(address) &&
+                if (poll.empty() && runs && mode == ARM && near.count(address) &&
                     (opcode & 0xfff00fff) == 0xe5900000)
                 {
-                    poll = paired_poll(code[mode], address);
+                    poll = paired_poll(code[mode], address, port);
                     if (!poll.empty()) waits.sites[{ARM, address + 20}] = "paired";
                 }
                 if (!poll.empty()) {

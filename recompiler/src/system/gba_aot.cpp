@@ -207,18 +207,43 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc,
             if (n < 3 || at + 4 + uint32_t(t.imm) != pc || t.cond >= 14) break;
             const bool stable = inputs.invariant(local);
             if (port) {
-                // The true-port clock: no per-lap fetch or counter arithmetic.
-                // A stable wait advances straight to the next device event and
-                // falls through to execute the poll once normally; an iterated
-                // poll after a sample keeps the ordinary translated path.
-                if (!stable) return {};
-                std::string out = fmt(R"(        {
+                if (stable) {
+                    // No per-lap fetch or counter arithmetic: a stable wait
+                    // advances to the next device event, then falls through to
+                    // execute the poll once normally.
+                    std::string out = fmt(R"(        {
             uint32_t sample;
-            if (gba_port_sample(g, cpu->r[%u] + %uu, &sample)) {
+            if (!(g->attention && gba_wanted(g)) && gba_port_sample(g, cpu->r[%u] + %uu, 2, &sample)) {
+)", unsigned(load.rn), unsigned(load.imm));
+                    out += body;
+                    out += fmt("            if (armv4t_pass(%u, %s)) { gba_port_wait(g); steps += %u; }\n        }\n        }\n",
+                               unsigned(t.cond), local.status().c_str(), n);
+                    return out;
+                }
+                // Iterated poll: execute the loop in C without fetch timing;
+                // the safety valve yields to the next event after 4096 laps.
+                const uint32_t next = at + 2;
+                std::string out = "        {\n            uint32_t sample;\n";
+                out += fmt(R"(            for (unsigned port_laps = 0; ; ++port_laps) {
+                if ((g->attention && gba_wanted(g)) || !gba_port_sample(g, cpu->r[%u] + %uu, 2, &sample)) break;
 )", unsigned(load.rn), unsigned(load.imm));
                 out += body;
-                out += fmt("            if (armv4t_pass(%u, %s)) { gba_port_wait(g); steps += %u; }\n        }\n        }\n",
-                           unsigned(t.cond), local.status().c_str(), n);
+                out += fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(t.cond), local.status().c_str());
+                out += local.spill(next);
+                out += fmt(R"(                steps += %u;
+                if (!repeat) goto jumped;
+                if (++port_laps >= 4096u) {
+                    cpu->r[15] = 0x%08xu;
+                    gba_port_wait(g);
+                    goto leave;
+                }
+                cpu->r[15] = 0x%08xu;
+                gba_port_backedge(g, 0x%08xu);
+                if (g->attention && gba_wanted(g)) { cpu->r[15] = 0x%08xu; goto leave; }
+            }
+            cpu->r[15] = 0x%08xu;
+        }
+)", n, pc, pc, pc, pc, pc);
                 return out;
             }
             auto out = fmt(R"(        {
@@ -275,6 +300,74 @@ std::string thumb_poll(WaitReport& waits, const Instructions& code, uint32_t pc,
     return {};
 }
 
+// ARM halfword/word/byte poll loop in the true-port clock: an invariant wait
+// advances to the next event; an iterated loop runs in C with a safety valve.
+std::string arm_poll(WaitReport& waits, const Instructions& code, uint32_t pc, bool port) {
+    const auto load = armv4t_arm(code.at(pc));
+    unsigned width;
+    if (load.op == A4_LDRH) width = 2;
+    else if (load.op == A4_LDR) width = 4;
+    else if (load.op == A4_LDRB) width = 1;
+    else return {};
+    if (!port || !load.pre || !load.up || load.writeback || load.user || load.rm != A4_NONE ||
+        load.rn >= 15 || load.rd >= 15 || load.rd == load.rn)
+        return {};
+    const uint32_t address = load.imm;
+    PollInputs inputs;
+    LocalAlu local;
+    local.regs[load.rd] = "sample";
+    std::string body;
+    for (unsigned n = 2; n <= 16; ++n) {
+        const auto at = pc + 4 * (n - 1);
+        if (!code.count(at) || ((at + 8) >> 24) != (pc >> 24)) break;
+        const auto word = code.at(at);
+        const auto t = armv4t_arm(word);
+        if (t.op == A4_B) {
+            if (n < 3 || t.cond >= 14 || at + 8 + t.imm != pc) break;
+            const bool stable = inputs.invariant(local);
+            std::string out;
+            if (stable) {
+                out = fmt(R"(        {
+            uint32_t sample;
+            if (!(g->attention && gba_wanted(g)) && gba_port_sample(g, cpu->r[%u] + %uu, %u, &sample)) {
+)", unsigned(load.rn), address, width);
+                out += body;
+                out += fmt("            if (armv4t_pass(%u, %s)) { gba_port_wait(g); steps += %u; }\n        }\n        }\n",
+                           unsigned(t.cond), local.status().c_str(), n);
+                return out;
+            }
+            const uint32_t next = at + 4;
+            out = "        {\n            uint32_t sample;\n";
+            out += fmt(R"(            for (unsigned port_laps = 0; ; ++port_laps) {
+                if ((g->attention && gba_wanted(g)) || !gba_port_sample(g, cpu->r[%u] + %uu, %u, &sample)) break;
+)", unsigned(load.rn), address, width);
+            out += body;
+            out += fmt("                bool repeat = armv4t_pass(%u, %s);\n", unsigned(t.cond), local.status().c_str());
+            out += local.spill(next);
+            out += fmt(R"(                steps += %u;
+                if (!repeat) goto jumped;
+                if (++port_laps >= 4096u) {
+                    cpu->r[15] = 0x%08xu;
+                    gba_port_wait(g);
+                    goto leave;
+                }
+                cpu->r[15] = 0x%08xu;
+                gba_port_backedge(g, 0x%08xu);
+                if (g->attention && gba_wanted(g)) { cpu->r[15] = 0x%08xu; goto leave; }
+            }
+            cpu->r[15] = 0x%08xu;
+        }
+)", n, pc, pc, pc, pc, pc);
+            return out;
+        }
+        Armv4tArm op;
+        if (!LocalAlu::decode(false, word, op) || op.rd == load.rn) break;
+        inputs.observe(local, op);
+        body += local.emit(op, at);
+    }
+    return {};
+}
+
 std::string generate_part(WaitReport& waits, const Instructions code[2], const Variants variants[2], const PageList& pages, bool port) {
     std::string handlers[2], out;
     std::set<uint32_t> done[2];
@@ -311,6 +404,7 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const V
             // Emit register-only expressions together. Each original
             // entry stays reachable for IRQ boundaries and indirect jumps.
             if (mode == THUMB && pc >= ROM && pc < 0x0e000000) out += thumb_poll(waits, code[mode], pc, port);
+            if (mode == ARM && port && pc >= ROM && pc < 0x0e000000) out += arm_poll(waits, code[mode], pc, port);
             if (!port && pc >= ROM && pc < 0x0e000000 && pc >= resume) {
                 LocalAlu local;
                 std::string body;
