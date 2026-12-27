@@ -51,8 +51,11 @@ uint32_t saturn_hle_default_vector_entry(SaturnBiosProfile profile, unsigned vec
 
 static void gen_vector_table(Saturn *s, uint32_t dest, const SaturnHleProfileDesc *p)
 {
-    for (unsigned v = 0; v < 128; v++)
-        put32(s, dest + v * 4u, saturn_hle_default_vector_entry(p->id, v));
+    for (unsigned v = 0; v < 128; v++) {
+        /* on the slave, vectors 65 and 67 are its own HBlank and VBlank requests, not the SCU's */
+        const int slave_blank = dest == HLE_SLAVE_VBR && (v == 65u || v == 67u);
+        put32(s, dest + v * 4u, slave_blank ? HLE_VECTOR_RTE : saturn_hle_default_vector_entry(p->id, v));
+    }
 }
 
 static void gen_stub(Saturn *s, uint32_t addr, uint16_t word)

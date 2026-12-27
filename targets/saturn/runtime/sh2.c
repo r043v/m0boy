@@ -363,7 +363,8 @@ static inline int irq_possible(const Saturn *s)
 {
     const uint8_t *chip = s->sh->onchip, *scu = s->state.scu + 0xa0;
     const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
-    const uint32_t internal = 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI;
+    const uint32_t internal = 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI |
+                              1u << SATURN_IRQ_SLAVE_VBLANK | 1u << SATURN_IRQ_SLAVE_HBLANK;
     // EXT0 and the sprite draw end are masked by IMS bits 15 and 13, not by their own number
     const uint32_t seen = ((~ims | internal) & ~(1u << SATURN_IRQ_EXT0 | 1u << SATURN_IRQ_SPRITE)) |
                           (~ims & 0x8000u) << (SATURN_IRQ_EXT0 - 15) | (~ims & 0x2000u) << (SATURN_IRQ_SPRITE - 13);

@@ -612,7 +612,7 @@ int saturn_op_uses_bus(unsigned op);     // whether a sequential opcode may reac
 unsigned saturn_sh2_profile(void);
 unsigned saturn_sh2_extra_cycles(uint16_t op);
 unsigned saturn_sh2_branch_states(uint16_t op, int taken);
-enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19, SATURN_IRQ_SPRITE = 20, SATURN_IRQ_NMI = 21 };   /* 20: SCU sprite draw end (IST bit 13, vector $4D, level 2) */   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
+enum { SATURN_IRQ_COUNT = 13, SATURN_IRQ_WDT = 13, SATURN_IRQ_DMAC0 = 14, SATURN_IRQ_DMAC1 = 15, SATURN_IRQ_FRT_ICI = 16, SATURN_IRQ_FRT_OCI = 17, SATURN_IRQ_FRT_OVI = 18, SATURN_IRQ_EXT0 = 19, SATURN_IRQ_SPRITE = 20, SATURN_IRQ_NMI = 21, SATURN_IRQ_SLAVE_VBLANK = 22, SATURN_IRQ_SLAVE_HBLANK = 23 };   /* 22, 23: IRL6 and IRL2 of the slave SH-2 */   /* 20: SCU sprite draw end (IST bit 13, vector $4D, level 2) */   /* 13: SH-2 watchdog interval interrupt (on-chip, not an SCU source) */
 int saturn_irq_ready(const Saturn *s);
 int saturn_step(Saturn *s);
 /* Up to `max_steps` instructions, or until the frame counter reaches

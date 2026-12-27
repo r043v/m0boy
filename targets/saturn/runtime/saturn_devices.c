@@ -185,6 +185,16 @@ static void scu_latch_update(Saturn *s)
 #define scu_latch_update(s) ((void)0)
 #endif
 
+/* The slave's own HBlank-in (IRL2, vector $41) and VBlank-in (IRL6, vector $43) requests, not gated by the SCU
+ * (Sega "Using Dual CPUs on the SEGA SATURN" 2.3).  They are levels held for the blank period; here each blank asks
+ * once, and only a slave whose SR mask lets it in (a request its mask holds off would stop its wait loops from being
+ * skipped for nothing). */
+static void slave_blank_irq(Saturn *s, unsigned source, unsigned level)
+{
+    SaturnSh2 *p = &s->state.sh2[1];
+    if (s->state.slave_on && !s->state.slave_wait && ((p->cpu.sr >> 4) & 15u) < level) p->irq_pending |= 1u << source;
+}
+
 static void raise_irq(Saturn *s, unsigned source)
 {
     s->sh->irq_pending |= 1u << source;
@@ -220,6 +230,8 @@ unsigned saturn_irq_level(const Saturn *s, unsigned source)
 {
     if (source == SATURN_IRQ_EXT0) return 7;   // SCU A-bus external interrupt 0
     if (source == SATURN_IRQ_SPRITE) return 2;   // SCU draw end
+    if (source == SATURN_IRQ_SLAVE_VBLANK) return 6;
+    if (source == SATURN_IRQ_SLAVE_HBLANK) return 2;
     if (source >= SATURN_IRQ_FRT_ICI) return s->sh->onchip[0x60] & 15;   // IPRB high byte: FRT 11-8
     if (source == SATURN_IRQ_WDT) return (s->sh->onchip[0xe3] >> 4) & 15;   // IPRA low byte: WDT 7-4
     if (source > SATURN_IRQ_WDT) return s->sh->onchip[0xe2] & 15;   // IPRA high byte: DMAC 11-8
@@ -231,6 +243,8 @@ unsigned saturn_irq_vector(const Saturn *s, unsigned source)
 {
     if (source == SATURN_IRQ_EXT0) return 0x50u;
     if (source == SATURN_IRQ_SPRITE) return 0x4du;
+    if (source == SATURN_IRQ_SLAVE_VBLANK) return 0x43u;
+    if (source == SATURN_IRQ_SLAVE_HBLANK) return 0x41u;
     if (source == SATURN_IRQ_FRT_ICI) return s->sh->onchip[0x66] & 0x7f;   // VCRC: FICV
     if (source == SATURN_IRQ_FRT_OCI) return s->sh->onchip[0x67] & 0x7f;   // VCRC: FOCV
     if (source == SATURN_IRQ_FRT_OVI) return s->sh->onchip[0x68] & 0x7f;   // VCRD: FOVV
@@ -245,7 +259,8 @@ int saturn_irq_ready(const Saturn *s)
     if (s->sh->irq_hold || (!s->sh->irq_pending && !s->state.scu_isource && !(s->sh->onchip[0x10] & s->sh->onchip[0x11] & 0x0e))) return -1;
     const uint8_t *scu = s->state.scu + 0xa0;   // IMS, read straight from the register image (called for every instruction)
     const uint32_t ims = (uint32_t)scu[0] << 24 | (uint32_t)scu[1] << 16 | (uint32_t)scu[2] << 8 | scu[3];
-    uint32_t pending = s->sh->irq_pending & (~ims | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI);
+    uint32_t pending = s->sh->irq_pending & (~ims | 7u << SATURN_IRQ_WDT | 1u << SATURN_IRQ_FRT_ICI |
+                                             1u << SATURN_IRQ_SLAVE_VBLANK | 1u << SATURN_IRQ_SLAVE_HBLANK);
     if (ims & 0x8000u) pending &= ~(1u << SATURN_IRQ_EXT0);   // IMS bit 15 masks the A-bus (external) interrupts
     else pending |= s->sh->irq_pending & (1u << SATURN_IRQ_EXT0);
     if (ims & 0x2000u) pending &= ~(1u << SATURN_IRQ_SPRITE);   // IMS bit 13 masks the sprite draw end
@@ -258,7 +273,7 @@ int saturn_irq_ready(const Saturn *s)
         pending = (pending & ~SCU_SOURCES) | 1u << (s->state.scu_isource - 1u);
 #endif
     const unsigned mask = (s->sh->cpu.sr >> 4) & 15;
-    pending &= (2u << SATURN_IRQ_SPRITE) - 1u;
+    pending &= (2u << SATURN_IRQ_SLAVE_HBLANK) - 1u;
     while (pending) {   // lowest source first, as the plain loop did; only the set bits are visited
         const unsigned i = (unsigned)__builtin_ctz(pending);
         if (saturn_irq_level(s, i) > mask) return (int)i;
@@ -816,6 +831,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         }
         raise_irq(s, 2);
         trigger(s, 2);
+        slave_blank_irq(s, SATURN_IRQ_SLAVE_HBLANK, 2);
     }
     // SCU timer 0 matches T0C, and timer 1 can be gated by the same match.
     // The timer 1 in-line position (T1S) is not modelled.
@@ -849,6 +865,7 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
                 s->view.count = 0; s->view.valid = !off; s->view.collecting = !off; }
             raise_irq(s, 0);
             trigger(s, 0);
+            slave_blank_irq(s, SATURN_IRQ_SLAVE_VBLANK, 6);
             saturn_cd_tick(s);
         }
     }
@@ -870,7 +887,10 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         const unsigned out_lines = !saturn_is_pal(s) ? 8u : vres_out == 0 ? 32u : vres_out == 1 ? 24u : 16u;
         const int64_t out = out_lines * line;
         const int64_t prev = (int64_t)old >= (int64_t)frame ? (int64_t)old - (int64_t)frame : (int64_t)old;
-        if (prev < out && (int64_t)now >= out) { raise_irq(s, 1); trigger(s, 1); }
+        if (prev < out && (int64_t)now >= out) {
+            raise_irq(s, 1); trigger(s, 1);
+            s->state.sh2[1].irq_pending &= ~(1u << SATURN_IRQ_SLAVE_VBLANK);   // the level ends with the blank
+        }
         if (prev < (out_lines + 1) * line && (int64_t)now >= (out_lines + 1) * line && s->state.vdp_vblank_seen) {
             s->state.vdp_vblank_seen = 0;
             vdp1_exchange(s);
