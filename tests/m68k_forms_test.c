@@ -94,6 +94,23 @@ static uint64_t run(unsigned k, int compiled) {
     return accesses;
 }
 
+static uint64_t state_fingerprint(const M68kMachine *m, const uint8_t *ram) {
+    uint64_t h = 14695981039346656037ull;
+    const uint8_t *p = (const uint8_t *)m->d, *q = (const uint8_t *)m->a;
+    for (size_t i = 0; i < sizeof m->d; i++) h = (h ^ p[i]) * 1099511628211ull;
+    for (size_t i = 0; i < sizeof m->a; i++) h = (h ^ q[i]) * 1099511628211ull;
+    const uint32_t tail[] = {m->pc, m->sr, m->usp, m->cycles, m->frame_cycles,
+                             m->stopped, m->fault
+#ifdef FORMS_NEOGEO
+                             , m->insn_cycles
+#endif
+    };
+    for (size_t i = 0; i < sizeof tail / sizeof tail[0]; i++)
+        for (unsigned k = 0; k < 4; k++) h = (h ^ ((tail[i] >> (8 * k)) & 0xffu)) * 1099511628211ull;
+    for (size_t i = 0; i < RAM; i++) h = (h ^ ram[i]) * 1099511628211ull;
+    return h;
+}
+
 int main(int argc, char **argv) {
     static uint32_t at[65536];
     unsigned rows = 0, bad = 0, runs = 0;
@@ -121,8 +138,9 @@ int main(int argc, char **argv) {
             const uint64_t seen[2] = {run(0, 0), run(1, 1)};
             const M68kMachine *a = CPU(0), *b = CPU(1);
             runs++;
+            const uint64_t hash[2] = {state_fingerprint(a, RAM_OF(0)), state_fingerprint(b, RAM_OF(1))};
             const int memory = memcmp(RAM_OF(0), RAM_OF(1), RAM) != 0, registers = memcmp(a->d, b->d, sizeof a->d) || memcmp(a->a, b->a, sizeof a->a);
-            if (!memory && !registers && seen[0] == seen[1] && a->pc == b->pc && a->sr == b->sr && a->usp == b->usp &&
+            if (hash[0] == hash[1] && !memory && !registers && seen[0] == seen[1] && a->pc == b->pc && a->sr == b->sr && a->usp == b->usp &&
                 a->cycles == b->cycles && a->frame_cycles == b->frame_cycles && a->stopped == b->stopped && a->fault == b->fault
 #ifdef FORMS_NEOGEO
                 && a->instructions == b->instructions

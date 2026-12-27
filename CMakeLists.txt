@@ -849,6 +849,7 @@ if(BUILD_TESTS)
         add_executable(m68k_forms_${machine}_test $<TARGET_OBJECTS:m68k_forms_${machine}>)
         add_test(NAME m68k_forms_${machine} COMMAND m68k_forms_${machine}_test forms/rom.bin forms/starts.txt)
     endforeach()
+    add_test(NAME neogeo_native_parity COMMAND m68k_forms_ng_test forms/rom.bin forms/starts.txt)
     add_dependencies(m68k_forms_ng m68k_forms_md)   # one writer for the two generated files
     add_executable(test_megadrive_vdp tests/test_megadrive_vdp.c targets/megadrive/runtime/md.c)
     target_include_directories(test_megadrive_vdp PRIVATE targets/megadrive/runtime)

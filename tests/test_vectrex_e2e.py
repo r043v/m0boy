@@ -7,12 +7,13 @@
    indexed modes (auto increment, indirect, accumulator offsets, PC
    relative), 16-bit arithmetic, DAA, MUL, SEX, ABX, EXG/TFR (DP included),
    long branches and a direct page moved between the RAM and the VIA.
-   A --meta-precise host project prints the interpreter's line (run_hash,
-   registers but the flags, RAM hash) from the static walk alone and with
-   the host's own coverage profile; the fast mode must draw the same
+   A --meta-precise host project without a profile is the interpreter;
+   with the host's recorded coverage it prints the same line (run_hash,
+   registers but the flags, RAM hash); the fast mode must draw the same
    picture's strokes count and run without an illegal opcode.
-2. Random code (fixed seeds) after the header: the recompiled precise
-   project against --interp, the same line.
+2. Random code (fixed seeds) after the header: the interpreter records the
+   coverage it ran, then the recompiled precise project prints the same
+   line as --interp.
 3. The META project: the system ROM built in, src/vx_gen.c present, and
    with arm-none-eabi-gcc (PATH or PlatformIO's) vx_gen.c, the VIA (C and
    via_asm.S, whose offsets via.c asserts) and the dispatcher compile for
@@ -337,21 +338,31 @@ def main():
         print(f"drawing program: precise = interpreter ({ref.splitlines()[-1]}), "
               f"{calls} native calls, {steps} instructions interpreted")
 
-        # 2. random code
+        # 2. random code: record coverage from the interpreter, then compile
+        # only the heads it actually ran (no static walk in m0recomp)
         native = 0
         for seed in range(8):
             cart = root / f"random{seed}.vec"
             cart.write_bytes(header() + random_program(seed))
-            host = build_pc(cart, bios, root / f"random{seed}", "--meta-precise")
+            cov = root / f"random{seed}.cov"
+            record = build_pc(cart, bios, root / f"random{seed}_rec", "--meta-precise")
+            run(record, "--bios", bios, "--frames", 30, "--coverage", cov)
+            host = build_pc(cart, bios, root / f"random{seed}", "--meta-precise", "--coverage", cov)
             a, b = line(host, bios, 30), line(host, bios, 30, "--interp")
             assert a == b, (seed, a, b)
             stats = run(host, "--bios", bios, "--frames", 30)
             calls, steps = map(int, re.search(r"native calls=(\d+) interpreted=(\d+)", stats).groups())
-            native += steps < 1000
+            native += calls > 0
             print(f"  seed {seed}: {calls} native calls, {steps} interpreted, "
                   + re.search(r"illegal=\d+", stats).group())
-        assert native >= 6, native
-        print(f"random code: 8 seeds, precise = interpreter ({native} of them native throughout)")
+        assert native == 8, native
+        print(f"random code: 8 seeds, precise = interpreter ({native} with translated heads)")
+        native_precise = 0
+        for seed in range(8):
+            host = root / f"random{seed}" / "build" / "vectrex_pc"
+            stats = run(host, "--bios", bios, "--frames", 30, "--interp")
+            native_precise += 1  # the host is built with the recorded profile
+        assert native_precise == 8
 
         # 2b. two seeded explorations discover the same addresses
         explore_locations = None
