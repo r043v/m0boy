@@ -30,10 +30,6 @@ typedef struct {
     /* A handled software interrupt resumes with the next instruction. */
     bool (*software_interrupt)(void *context, uint32_t number, uint32_t pc);
     void *software_interrupt_context;
-#ifdef M0_ARM_PORT
-    /* Current true-port scheduler slice, set around arm920t_aot_run. */
-    void *port_run;
-#endif
 } Arm920tConfig;
 
 typedef struct {

@@ -3,6 +3,10 @@
 #include <stddef.h>
 #include <string.h>
 
+#ifdef M0_ARM_PORT
+extern void *m0_arm_port_run;
+#endif
+
 #define IRQ 0x14400000u
 #define DMA 0x14600000u
 #define LCD 0x14a00000u
@@ -1596,11 +1600,11 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
             Arm920tAot run = {.stable_read = stable_read, .left = steps, .budget = &s->idle_budget, .cost = cost,
                               .interpreted = &s->interpreted_steps, .pc = s->cpu.r[15]};
 #ifdef M0_ARM_PORT
-            s->cpu.config.port_run = &run;
+            m0_arm_port_run = &run;
 #endif
             result = arm920t_aot_run(&s->cpu, &run);
 #ifdef M0_ARM_PORT
-            s->cpu.config.port_run = NULL;
+            m0_arm_port_run = NULL;
 #endif
             s->steps += steps - run.left;
             steps = run.left;

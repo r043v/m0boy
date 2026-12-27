@@ -28,12 +28,14 @@ void arm920t_set_status(Arm920t *cpu, uint32_t status)
 }
 
 #ifdef M0_ARM_PORT
+extern void *m0_arm_port_run;
 /* True-port device access: 16 cycles per peripheral access are taken from
    the next-event span; at the event boundary the generated code yields. */
 static inline void port_device_access(Arm920t *cpu, uint32_t physical)
 {
-    if (physical < 0x10000000u || physical >= 0x20000000u || !cpu->config.port_run) return;
-    Arm920tAot *run = cpu->config.port_run;
+    (void)cpu;
+    if (physical < 0x10000000u || physical >= 0x20000000u || !m0_arm_port_run) return;
+    Arm920tAot *run = m0_arm_port_run;
     if (*run->budget <= 16u)
         run->wait_span = *run->budget == UINT32_MAX ? UINT32_MAX : *run->budget + 1u;
     else
