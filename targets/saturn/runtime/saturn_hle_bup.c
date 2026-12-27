@@ -220,7 +220,11 @@ static int bup_storage(Saturn *s, unsigned function)
                 function, c->r[4], c->r[5], c->r[6], c->r[7], c->r[15], c->r[0]);
     if (function == 9) return bup_date_get(s);
     if (function == 10) return bup_date_set(s);
-    if (c->r[4] != 0) return 0;
+    if (c->r[4] != 0) {   /* cartridge and serial devices: none plugged in here */
+        if (!function) return 0;
+        c->r[0] = 1;   /* BUP_NON, "not connected": 8 would say the medium is broken (Sega Rally reports it) */
+        return 1;
+    }
 
     if (function == 2) { /* BUP_Format */
         for (unsigned i = 0; i < BUP_BLOCKS * BUP_BLOCK_SIZE; i++)
@@ -249,7 +253,7 @@ static int bup_hle_init(Saturn *s)
     saturn_bus_write(s, config, 2, 1);
     saturn_bus_write(s, config + 2, 2, 1);
     saturn_bus_write(s, config + 4, 2, 0);
-    saturn_bus_write(s, config + 6, 2, 1);
+    saturn_bus_write(s, config + 6, 2, 0);
     saturn_bus_write(s, config + 8, 2, 0);
     saturn_bus_write(s, config + 10, 2, 0);
     c->r[0] = 0;
