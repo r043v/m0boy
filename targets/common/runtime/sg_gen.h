@@ -48,6 +48,7 @@ static inline __attribute__((always_inline)) uint8_t RD(uint16_t a) {
 #if SG_CART_RAM
     if (!GG_KOREAN150 && a >= 0x8000 && (machine.ram_ctl & 8)) return gg_cart_byte(a);
 #endif
+    if (GG_CM_RAM_AT(a)) return gg_cart_byte(a);
     return gg_slot_read(a);
 }
 static inline __attribute__((always_inline)) void WR(uint16_t a, uint8_t v) { gg_write(a, v); }

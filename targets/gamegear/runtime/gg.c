@@ -335,7 +335,19 @@ void gg_mapper_write(uint16_t a, uint8_t v) {
         m->next_evt = m->cyc;
         return;
     }
-    if (GG_CODEMASTERS) { map_slot(a >> 14, v); return; } /* 0000, 4000, 8000 */
+    if (GG_CODEMASTERS) { /* slots 0-2 */
+        if (a >> 14 == 1) {
+            if ((m->ram_ctl ^ v) & GG_CM_RAM) {
+                m->ram_ctl ^= GG_CM_RAM;
+                if (v & GG_CM_RAM) m->cart_ram_used = 1;
+                m->remapped = 1;
+                m->next_evt = m->cyc;
+            }
+            v &= (uint8_t)~GG_CM_RAM;
+        }
+        map_slot(a >> 14, v);
+        return;
+    }
     if (a == 0xfffc) {
 #if GG_CART_ON_CARD
         if ((m->ram_ctl & 8) && !(v & 8)) gg_save_flush(); /* games disable the RAM after saving */
@@ -371,7 +383,14 @@ static uint8_t gg_hcounter(void) {
 /* Master System TH lines of port 3F: an input reads high, an output its level
  * (bit 0: port A, bit 1: port B) */
 static unsigned gg_th(unsigned c) {
-    return ((c & 2) ? 1 : (c >> 5) & 1) | ((c & 8) ? 2 : (c >> 6) & 2);
+    return ((c & 2) ? (machine.th_low & 1u) ^ 1u : (c >> 5) & 1) | ((c & 8) ? (machine.th_low & 2u) ^ 2u : (c >> 6) & 2);
+}
+
+/* A transition on a TH input latches the H counter, as one made through port 3F does (port3f.txt). */
+void gg_th_input(unsigned port, int low) {
+    const unsigned before = gg_th(machine.io_ctl), bit = 1u << (port & 1);
+    machine.th_low = (uint8_t)(low ? machine.th_low | bit : machine.th_low & ~bit);
+    if (gg_th(machine.io_ctl) != before) machine.h_latch = gg_hcounter();
 }
 
 uint8_t gg_in(uint8_t port) {
@@ -403,7 +422,7 @@ uint8_t gg_in(uint8_t port) {
     case 0xc0:
         if (GG_IS_SMS) { /* port DC: the pad is behind the TH mux — TH low shows only
                           * up/down on D0-D1 and left/right on D4-D5, never the triggers */
-            const unsigned c = m->io_ctl, tha = (c & 2) ? 1 : (c >> 5) & 1;
+            const unsigned tha = gg_th(m->io_ctl) & 1;
             const unsigned pad = m->buttons & 63;
             if (tha) return (uint8_t)~pad;
             return (uint8_t)~((pad & 3) | ((pad >> 2) & 0x30) | 0x0c);
@@ -411,7 +430,7 @@ uint8_t gg_in(uint8_t port) {
         return (uint8_t)~(m->buttons & 63);
     case 0xc1:
         if (GG_IS_SMS) { /* RESET up, TH A/B: outputs read back their level */
-            const unsigned c = m->io_ctl, tha = (c & 2) ? 1 : (c >> 5) & 1, thb = (c & 8) ? 1 : (c >> 7) & 1;
+            const unsigned th = gg_th(m->io_ctl), tha = th & 1, thb = th >> 1;
             return (uint8_t)(0x3f | tha << 6 | thb << 7);
         }
         return 0xff;
@@ -529,7 +548,7 @@ void gg_reset(void) {
     if (m->cart_ram) memset(m->cart_ram, 0, GG_CART_RAM_SIZE);
     m->ram_ctl = 0;
     if (GG_KOREAN150) { m->page2 = 0; korean150_remap(); }
-    else for (unsigned s = 0; s < 3; s++) map_slot(s, (uint8_t)s);
+    else for (unsigned s = 0; s < 3; s++) map_slot(s, (uint8_t)(GG_CODEMASTERS && s == 2 ? 0 : s));
     /* VDP registers as left by the boot ROM */
     static const uint8_t regs[11] = { 0x36, 0x80, 0xff, 0xff, 0xff, 0xff, 0xfb, 0x00, 0x00, 0x00, 0xff };
     memset(m->vdp, 0, sizeof m->vdp);
@@ -863,7 +882,7 @@ static __attribute__((noinline)) void interp_reported(unsigned n) {
     for (int entry = 1; n < 32; n++, entry = 0) {
         const uint16_t pc = machine.cpu.pc;
         /* in ROM: below $C000, unless cartridge RAM covers the last slot */
-        if (pc < 0xc000 && (GG_KOREAN150 || !(pc >= 0x8000 && (machine.ram_ctl & 8)))) {
+        if (pc < 0xc000 && (GG_KOREAN150 || !(pc >= 0x8000 && (machine.ram_ctl & 8))) && !GG_CM_RAM_AT(pc)) {
             const uint32_t loc = gg_location(pc);
             const uint32_t rom = pc < 0x400 && GG_FIXED_KIB ? pc
                 : ((uint32_t)machine.page[pc >> GG_BANK_SHIFT] << GG_BANK_SHIFT) + (pc & GG_BANK_MASK);

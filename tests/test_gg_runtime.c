@@ -327,7 +327,56 @@ static int extended_modes(void) {
     return 0;
 }
 
+/* The Codemasters mapper (fileformats.org SMS mapper): each register answers a write anywhere in its slot,
+ * pages 0, 1, 0 at the start, bit 7 of the slot 1 register shows 8 KiB of RAM at A000-BFFF (Ernie Els Golf). */
+static int codemasters(void) {
+    static uint8_t cm[0x20000], ram[GG_CART_RAM_SIZE];
+    for (unsigned i = 0; i < sizeof cm; i++) cm[i] = (uint8_t)(i >> 14);
+    cm[0x7fe6] = 0x34; cm[0x7fe7] = 0x12; cm[0x7fe8] = 0xcc; cm[0x7fe9] = 0xed; /* the board's checksum pair */
+    gg_init_system(cm, sizeof cm, ram, 1);
+    REQUIRE(machine.mapper == M0_MAPPER_CODEMASTERS);
+    gg_reset();
+    REQUIRE(gg_read(0x0000) == 0 && gg_read(0x4000) == 1 && gg_read(0x8000) == 0);
+    gg_write(0x1234, 3); REQUIRE(gg_read(0x0000) == 3);
+    gg_write(0x7fff, 4); REQUIRE(gg_read(0x4000) == 4);
+    gg_write(0xbfff, 5); REQUIRE(gg_read(0x8000) == 5 && gg_read(0xa000) == 5);
+    gg_write(0x4000, 0x86);                                  /* RAM in, slot 1 page 6 */
+    REQUIRE(gg_read(0x4000) == 6);
+    gg_write(0xa000, 0x5a); gg_write(0xbfff, 0xa5);
+    REQUIRE(gg_read(0xa000) == 0x5a && gg_read(0xbfff) == 0xa5 && gg_read(0x8000) == 5);
+    gg_write(0x8000, 7); REQUIRE(gg_read(0x8000) == 7 && gg_read(0xa000) == 0x5a);
+    gg_write(0x4000, 1); REQUIRE(gg_read(0xa000) == 7);
+    return 0;
+}
+
+/* A light gun drives TH: with the line as an input, the transition latches the H counter and port DD shows the
+ * level (port3f.txt); with TH as an output the gun has no effect. */
+static int light_gun(void) {
+    gg_init_system(rom, sizeof rom, 0, 1);
+    gg_out(0x3f, 0xff);
+    machine.cyc = machine.frame_start + 5 * GG_LINE_CYCLES + 40;
+    const uint8_t at40 = gg_in(0x7f);
+    REQUIRE(gg_in(0xdd) & 0x40);
+    gg_th_input(0, 1);
+    REQUIRE(!(gg_in(0xdd) & 0x40) && (gg_in(0xdd) & 0x80));
+    const uint8_t latched = gg_in(0x7f);
+    REQUIRE(latched != at40);
+    machine.cyc += 60;
+    gg_th_input(0, 1); /* no transition */
+    REQUIRE(gg_in(0x7f) == latched);
+    gg_th_input(0, 0);
+    REQUIRE(gg_in(0x7f) != latched);
+    gg_out(0x3f, 0xdd); /* TH A and B outputs, low */
+    const uint8_t held = gg_in(0x7f);
+    machine.cyc += 60;
+    gg_th_input(0, 1);
+    REQUIRE(gg_in(0x7f) == held);
+    return 0;
+}
+
 int main(void) {
+    REQUIRE(!light_gun());
+    REQUIRE(!codemasters());
     REQUIRE(!extended_modes());
     REQUIRE(!h_latch()); REQUIRE(!stereo());
     REQUIRE(!korean150()); REQUIRE(!tms_modes());

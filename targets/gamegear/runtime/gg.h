@@ -233,6 +233,7 @@ typedef struct {
     uint8_t pal50;           /* 313 lines at 50 Hz */
     uint8_t io_ctl;          /* Master System port 3F: TH directions and levels */
     uint8_t h_latch;         /* Master System H counter, taken at the last TH change */
+    uint8_t th_low;          /* TH inputs pulled low from outside (light gun), bit per port */
     uint8_t *cart_ram;       /* GG_CART_RAM_SIZE, or NULL */
     uint8_t ram[8192], vram[16384], cram[64];
     /* VDP */
@@ -387,11 +388,16 @@ void gg_trace_read(uint16_t a);
 #else
 #define gg_trace_read(a) ((void)0)
 #endif
+/* Codemasters boards with 8 KiB of RAM (Ernie Els Golf): bit 7 of the slot 1 register shows it at A000-BFFF
+ * (kept in ram_ctl, which the board has no other use for). */
+#define GG_CM_RAM 0x80u
+#define GG_CM_RAM_AT(a) (GG_CODEMASTERS && (a) >= 0xa000 && (machine.ram_ctl & GG_CM_RAM) && GG_HAS_CART_RAM)
 static inline uint8_t gg_read(uint16_t a) {
     if (a >= 0xc000) return machine.ram[a & 8191];
     gg_trace_read(a);
     if (a < 0x400 && GG_FIXED_KIB) return m0_load_u8(machine.rom + a);
     if (!GG_KOREAN150 && a >= 0x8000 && (machine.ram_ctl & 8) && GG_HAS_CART_RAM) return gg_cart_byte(a);
+    if (GG_CM_RAM_AT(a)) return gg_cart_byte(a);
     return gg_slot_read(a);
 }
 void gg_write_cart(uint16_t a, uint8_t v);
@@ -401,13 +407,17 @@ static inline void gg_write(uint16_t a, uint8_t v) {
             gg_watch_dump(a, v, machine.cpu.pc, machine.cyc, machine.frames);
         machine.ram[a & 8191] = v;
         if (GG_KOREAN150 ? a == 0xfff3 || a == 0xfffc : a >= 0xfffc && !GG_CODEMASTERS) gg_mapper_write(a, v);
-    } else if (GG_CODEMASTERS && !(a & 0x3fff)) gg_mapper_write(a, v);
+    } else if (GG_CODEMASTERS) { /* the registers answer a write anywhere in their slot */
+        if (GG_CM_RAM_AT(a)) gg_write_cart(a, v);
+        else gg_mapper_write(a, v);
+    }
     else if (!GG_KOREAN150 && a >= 0x8000 && (machine.ram_ctl & 8)) gg_write_cart(a, v);
 }
 static inline uint32_t gg_location(uint16_t pc) {
     return (pc < 0x400 && GG_FIXED_KIB) || pc >= 0xc000 ? pc : (uint32_t)machine.page[pc >> GG_BANK_SHIFT] << 16 | pc;
 }
 uint8_t gg_in(uint8_t port);
+void gg_th_input(unsigned port, int low); /* Master System: a device drives TH of port 0 or 1 */
 void gg_out(uint8_t port, uint8_t v);
 
 /* Engine (names shared with the SG-1000 runtime: sg_gen.h) */
