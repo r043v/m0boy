@@ -11,6 +11,7 @@
 /* A region returns AGAIN to look its next address up, or the reason why
    gba_step has to run an instruction. */
 enum { AOT_LEAVE, AOT_AGAIN, AOT_MISS };
+enum { M0_GBA_FUNC_RETURN = 0, M0_GBA_FUNC_LEAVE = 1, M0_GBA_FUNC_CHANGED = 2, M0_GBA_FUNC_EXCEPTION = 3 };
 typedef unsigned (*GbaRegion)(GbaBus *);
 extern uint64_t gba_aot_steps;
 

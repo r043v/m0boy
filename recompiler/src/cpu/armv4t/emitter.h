@@ -40,6 +40,8 @@ inline std::string source_reg(unsigned reg, unsigned bias) {
 // separately so a later write can kill a value or its NZCV before writeback.
 struct LocalAlu {
     std::string regs[15], flags;
+    std::string reg_base = "cpu->r";
+    std::string psr_base = "cpu->cpsr";
 
     static bool decode(bool thumb, uint32_t word, Armv4tArm& t) {
         if (!thumb) {
@@ -61,12 +63,14 @@ struct LocalAlu {
         return true;
     }
 
-    std::string status() const { return flags.empty() ? "cpu->cpsr" : flags + ".nzcv"; }
+    std::string status() const { return flags.empty() ? psr_base : flags + ".nzcv"; }
+
+    std::string reg(unsigned r) const { return reg_base + "[" + std::to_string(r) + "]"; }
 
     std::string source(unsigned reg, uint32_t visible) const {
         if (reg == A4_NONE) return "0u";
         if (reg == 15) return fmt("0x%xu", visible);
-        return regs[reg].empty() ? source_reg(reg, 0) : regs[reg];
+        return regs[reg].empty() ? this->reg(reg) : regs[reg];
     }
 
     std::string emit(const Armv4tArm& t, uint32_t pc) {
@@ -96,7 +100,7 @@ struct LocalAlu {
     std::string spill(uint32_t pc) const {
         std::string out;
         for (unsigned i = 0; i < 15; ++i)
-            if (!regs[i].empty()) out += fmt("            cpu->r[%u] = %s;\n", i, regs[i].c_str());
+            if (!regs[i].empty()) out += fmt("            %s = %s;\n", reg(i).c_str(), regs[i].c_str());
         if (!flags.empty()) out += "            armv4t_flags(cpu, " + flags + ");\n";
         return out + fmt("            cpu->r[15] = 0x%08xu;\n", pc);
     }

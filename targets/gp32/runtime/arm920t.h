@@ -7,6 +7,8 @@ typedef enum {
     ARM920T_INSTRUCTION, ARM920T_EXCEPTION, ARM920T_WAITING
 } Arm920tStep;
 
+enum { M0_GP32_FUNC_RETURN = 0, M0_GP32_FUNC_LEAVE = 1, M0_GP32_FUNC_CHANGED = 2, M0_GP32_FUNC_EXCEPTION = 3 };
+
 typedef struct {
     uint32_t pc, physical, opcode;
     bool thumb, executed;

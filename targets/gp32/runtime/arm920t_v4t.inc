@@ -130,6 +130,59 @@ static inline bool gp32_direct_bus(Arm920t *cpu, uint32_t address, unsigned size
     return false;
 }
 
+/* Local memory helper for formed leaf functions: direct bus when safe, exact
+   fallback otherwise. Returns false when the faithful path aborts. */
+static inline bool gp32_local_access(Arm920t *cpu, uint32_t address, unsigned size, bool write, uint32_t *value)
+{
+    if (gp32_direct_bus(cpu, address, size, write, value)) return true;
+    return gp32_access(cpu, address, size, write ? A4_WRITE : 0, value) != 0;
+}
+
+/* Check that the words of a formed function are still the compiled ones and
+   that no observer, translation or write buffer requires the faithful path. */
+static inline bool gp32_function_guard(const Arm920t *cpu, const uint32_t *addresses,
+                                       const uint32_t *words, unsigned count, unsigned width)
+{
+    if ((width != 2 && width != 4) || (cpu->control & 1u) || cpu->write_count ||
+        M0_OBSERVER(cpu->config.access) || M0_OBSERVER(cpu->config.trace) ||
+        M0_OBSERVER(cpu->config.predicate))
+        return false;
+    const S3c2400Bus *bus = cpu->config.bus;
+    if (!bus || !bus->ram) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t offset = addresses[i] - S3C2400_SDRAM_BASE;
+        if (offset >= S3C2400_BANK_SIZE || offset + width > bus->ram_size ||
+            offset + width > S3C2400_BANK_SIZE)
+            return false;
+        if (gp32_load(GP32_RAM(bus->ram, offset), width) != words[i]) return false;
+    }
+    return true;
+}
+
+/* Direct call to a formed leaf function with budget and observer guards. */
+static inline Arm920tStep gp32_call_func(int (*func)(Arm920t *, Arm920tAot *),
+                                         Arm920t *cpu, Arm920tAot *run,
+                                         uint32_t lr, uint32_t target, unsigned max_steps,
+                                         bool thumb)
+{
+    bool pending = cpu->waiting || (cpu->irq && !(cpu->cpsr & 128u)) ||
+                   (cpu->fiq_line && !(cpu->cpsr & 64u));
+    if (run->left <= max_steps + 1u || pending || (((cpu->cpsr & 32u) != 0) != thumb)) {
+        cpu->r[14] = lr;
+        cpu->r[15] = target;
+        return ARM920T_INSTRUCTION;
+    }
+    cpu->r[14] = lr;
+    int status = func(cpu, run);
+    if (status == M0_GP32_FUNC_RETURN) return ARM920T_INSTRUCTION;
+    if (status == M0_GP32_FUNC_EXCEPTION) return ARM920T_EXCEPTION;
+    if (status == M0_GP32_FUNC_CHANGED) {
+        cpu->r[14] = lr;
+        cpu->r[15] = target;
+    }
+    return ARM920T_INSTRUCTION;
+}
+
 /* Fixed-address ARM/Thumb single transfer. Opcode is a compile-time constant,
    so the decoder and the fallback collapse where direct access is possible. */
 static inline Arm920tStep gp32_fixed_arm(Arm920t *cpu, uint32_t address, uint32_t opcode, uint32_t pc)

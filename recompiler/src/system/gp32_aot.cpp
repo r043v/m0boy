@@ -5,6 +5,7 @@
 #include "m0boy/gp32_aot.h"
 #include "../cpu/armv4t/emitter.h"
 #include "../cpu/armv4t/regions.h"
+#include "../cpu/armv4t/functions.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -747,8 +748,43 @@ std::string fixed_expression(int mode, uint32_t pc, uint32_t word, const Constan
     return inner;
 }
 
+std::string gp32_function_definition(const ArmFunctionPlan& plan, int mode) {
+    static constexpr int RETURN = 0, CHANGED = 2, EXCEPTION = 3;
+    const unsigned width = kWidth[mode];
+    std::string out = fmt("int m0_gp32_func_%s_%08x(Arm920t *cpu, Arm920tAot *run)\n{\n", kMode[mode], plan.entry);
+    std::string addresses, words;
+    for (size_t i = 0; i < plan.addresses.size(); ++i) {
+        addresses += fmt("%s0x%08xu", i ? ", " : "", plan.addresses[i]);
+        words += fmt("%s0x%xu", i ? ", " : "", plan.words[i]);
+    }
+    const char* expected_t = mode == ARM ? "(cpu->cpsr & A4_T)" : "!(cpu->cpsr & A4_T)";
+    out += fmt("    if (%s || !gp32_function_guard(cpu, (const uint32_t[]){%s}, "
+               "(const uint32_t[]){%s}, %zu, %u)) return %d;\n",
+               expected_t, addresses.c_str(), words.c_str(), plan.addresses.size(), width, CHANGED);
+    out += "    uint32_t r[16];\n";
+    for (unsigned i = 0; i < 15; ++i) out += fmt("    r[%u] = cpu->r[%u];\n", i, i);
+    out += "    r[15] = 0;\n    uint32_t psr = cpu->cpsr;\n";
+    ArmFunctionSink sink;
+    sink.count_stmt = "--run->left;";
+    sink.leave_cond = "run->wait_span || interrupted(cpu)";
+    sink.access = [](const std::string& address, unsigned size, bool write, const std::string& value) {
+        return fmt("gp32_local_access(cpu, %s, %u, %s, &%s)", address.c_str(), size,
+                   write ? "true" : "false", value.c_str());
+    };
+    sink.trap = [](uint32_t pc) {
+        return fmt("            armv4t_exception(cpu, A4_DATA_ABORT, 0x%08xu);\n"
+                   "            return %d;\n", pc, EXCEPTION);
+    };
+    out += mode == ARM ? emit_arm_function_body(plan, sink) : emit_thumb_function_body(plan, sink);
+    out += fmt("    return %d;\n}\n\n", CHANGED);
+    (void)RETURN;
+    return out;
+}
+
 std::string generate_part(WaitReport& waits, const Instructions code[2], const PageList& pages, bool compact,
-                          const std::set<uint32_t>* hot, bool port, const Program& program) {
+                          const std::set<uint32_t>* hot, bool port, const Program& program,
+                          const std::map<uint32_t, ArmFunctionPlan>& functions,
+                          const std::map<uint32_t, ArmFunctionPlan>& thumb_functions) {
     std::string out;
     // One function per distinct opcode, shared by all of its addresses.
     for (int mode = ARM; mode <= THUMB; mode++) {
@@ -812,7 +848,32 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const P
             if (labels.count(address)) out += fmt("    at_%08x:\n", address);
             if (near.count(address)) out += fmt("        near.bytes = 0;\n    near_%08x:\n", address);
             const auto found = targets.find(address);
-            const auto target = found == targets.end() ? "jumped" : found->second;
+            std::string target = found == targets.end() ? "jumped" : found->second;
+            bool direct_call = false, thumb_call = false;
+            uint32_t call_target = 0;
+            if (port && mode == ARM) {
+                const Armv4tArm bt = armv4t_arm(opcode);
+                if (bt.op == A4_BL && bt.cond == 14) {
+                    call_target = address + 8 + bt.imm;
+                    if (functions.count(call_target)) {
+                        direct_call = true;
+                        target = "jumped";
+                    }
+                }
+            } else if (port && mode == THUMB) {
+                const Armv4tThumb low = armv4t_thumb(static_cast<uint16_t>(opcode));
+                if (low.op == T4_BL_LOW && code[THUMB].count(address - 2)) {
+                    const Armv4tThumb high = armv4t_thumb(static_cast<uint16_t>(code[THUMB].at(address - 2)));
+                    if (high.op == T4_BL_HIGH) {
+                        call_target = (address + 2 + uint32_t(high.imm) + uint32_t(low.imm)) & ~1u;
+                        if (thumb_functions.count(call_target)) {
+                            direct_call = true;
+                            thumb_call = true;
+                            target = "jumped";
+                        }
+                    }
+                }
+            }
             if (cold(address)) {
                 out += fmt("        COLD(0x%08xu, 0x%xu, %u, cold_%s_%x, %s, %s);\n",
                            address, opcode, width, kMode[mode], opcode, stop, target.c_str());
@@ -841,9 +902,20 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const P
                                address, width, kMode[mode], opcode, address, stop, target.c_str());
                 } else {
                     const std::string fallback = fmt("%s_%x(cpu, 0x%08xu)", kMode[mode], opcode, address);
-                    std::string handler = port ? fixed_expression(mode, address, opcode, constants, program, fallback)
-                                               : std::string{};
-                    if (handler.empty()) handler = fallback;
+                    std::string handler;
+                    if (direct_call && thumb_call) {
+                        handler = fmt("gp32_call_func(m0_gp32_func_thumb_%08x, cpu, run, 0x%08xu, 0x%08xu, %u, true)",
+                                      call_target, (address + 2) | 1u, call_target,
+                                      thumb_functions.at(call_target).max_steps);
+                    } else if (direct_call) {
+                        handler = fmt("gp32_call_func(m0_gp32_func_arm_%08x, cpu, run, 0x%08xu, 0x%08xu, %u, false)",
+                                      call_target, address + 4, call_target,
+                                      functions.at(call_target).max_steps);
+                    } else {
+                        handler = port ? fixed_expression(mode, address, opcode, constants, program, fallback)
+                                       : std::string{};
+                        if (handler.empty()) handler = fallback;
+                    }
                     out += fmt("        %s(0x%08xu, 0x%xu, %u, %s, %s, %s, %s);\n",
                                near.count(address) ? "NEXT" : "STEP", address, opcode, width, thumb,
                                handler.c_str(), stop, target.c_str());
@@ -905,6 +977,43 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
     WaitReport waits;
     Owners owner;
     const std::vector<PageList> parts = split_regions(program.code, owner);
+    std::map<uint32_t, ArmFunctionPlan> functions, thumb_functions;
+    std::string definitions;
+    if (options.port) {
+        for (const auto& [pc, word] : program.code[ARM]) {
+            const Armv4tArm t = armv4t_arm(word);
+            if (t.op != A4_BL) continue;
+            const uint32_t target = pc + 8 + t.imm;
+            if (functions.count(target) || !program.code[ARM].count(target)) continue;
+            ArmFunctionPlan plan;
+            if (!analyze_arm_function(program.code[ARM], target, plan)) continue;
+            definitions += gp32_function_definition(plan, ARM);
+            functions.emplace(target, std::move(plan));
+        }
+        for (const auto& [pc, word] : program.code[THUMB]) {
+            const Armv4tThumb high = armv4t_thumb(static_cast<uint16_t>(word));
+            if (high.op != T4_BL_HIGH) continue;
+            auto low_it = program.code[THUMB].find(pc + 2);
+            if (low_it == program.code[THUMB].end()) continue;
+            const Armv4tThumb low = armv4t_thumb(static_cast<uint16_t>(low_it->second));
+            if (low.op != T4_BL_LOW) continue;
+            const uint32_t target = (pc + 4 + uint32_t(high.imm) + uint32_t(low.imm)) & ~1u;
+            if (thumb_functions.count(target) || !program.code[THUMB].count(target)) continue;
+            ArmFunctionPlan plan;
+            if (!analyze_thumb_function(program.code[THUMB], target, plan)) continue;
+            definitions += gp32_function_definition(plan, THUMB);
+            thumb_functions.emplace(target, std::move(plan));
+        }
+    }
+    std::string prototypes;
+    for (const auto& [entry, plan] : functions) {
+        (void)plan;
+        prototypes += fmt("int m0_gp32_func_arm_%08x(Arm920t *, Arm920tAot *);\n", entry);
+    }
+    for (const auto& [entry, plan] : thumb_functions) {
+        (void)plan;
+        prototypes += fmt("int m0_gp32_func_thumb_%08x(Arm920t *, Arm920tAot *);\n", entry);
+    }
     const fs::path path(output);
     const std::string stem = (path.parent_path() / path.stem()).string();
     armv4t::remove_parts(path);
@@ -912,7 +1021,9 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
         std::ofstream out(fmt("%s.part%03zu.c", stem.c_str(), index), std::ios::binary);
         if (!out) { error = "cannot write the parts of " + output; return false; }
         out << part_header(static_cast<unsigned>(index), options.count, selective, options.port)
-            << generate_part(waits, program.code, parts[index], options.compact, selective ? &hot : nullptr, options.port, program);
+            << prototypes
+            << generate_part(waits, program.code, parts[index], options.compact, selective ? &hot : nullptr,
+                             options.port, program, functions, thumb_functions);
         out.close();
         if (!out) { error = "cannot finish the parts of " + output; return false; }
     }
@@ -922,6 +1033,7 @@ bool gp32_recompile(const std::string& map_path, const std::string& image_path, 
     out << waits.render(program.code);
     if (options.compact) out << kFOLDED;
     out << kHEADER << map_macros(program) << kMISSES;
+    out << definitions;
     if (options.count) out << kCOUNTS;
     std::set<uint32_t> regions;
     for (const auto& part : parts)

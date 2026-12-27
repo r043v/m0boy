@@ -5,6 +5,7 @@
 #include "m0boy/gba_aot.h"
 #include "../cpu/armv4t/emitter.h"
 #include "../cpu/armv4t/regions.h"
+#include "../cpu/armv4t/functions.h"
 
 #include <iterator>
 #include <set>
@@ -20,6 +21,7 @@ using namespace armv4t;
 // of, checked when they run: the two RAMs and the BIOS image of the user, if any.
 struct Memory { const char* name; uint32_t base, size; };
 const Memory kHeld[] = {{"iwram", 0x03000000, 0x8000}, {"ewram", 0x02000000, 0x40000}, {"bios", 0, 0x4000}};
+constexpr int FUNC_RETURN = 0, FUNC_LEAVE = 1, FUNC_CHANGED = 2, FUNC_EXCEPTION = 3;
 constexpr uint32_t ROM = 0x08000000;
 constexpr uint32_t BIOS = 0;
 constexpr uint32_t MULTIBOOT = 0x02000000;
@@ -442,8 +444,53 @@ FixedMemory fixed_memory(int mode, uint32_t pc, uint32_t word, const Constants& 
     return f;
 }
 
+std::string gba_function_guard(const ArmFunctionPlan& plan, unsigned width) {
+    std::string checks;
+    for (size_t i = 0; i < plan.addresses.size(); ++i) {
+        const Memory* m = held_by(plan.addresses[i]);
+        if (!m) {
+            const uint32_t pc = plan.addresses[i];
+            if (pc < ROM || pc >= 0x0e000000u) return {};
+            continue;
+        }
+        if (!checks.empty()) checks += " && ";
+        const std::string load = fmt("gba_load(g->%s + 0x%x, %u) == 0x%xu", m->name,
+                                     plan.addresses[i] - m->base, width, plan.words[i]);
+        checks += m->base == 0 ? fmt("(g->bios && %s)", load.c_str()) : load;
+    }
+    return checks.empty() ? "1" : checks;
+}
+
+std::string gba_function_definition(const ArmFunctionPlan& plan, const std::string& guard, int mode) {
+    if (guard.empty()) return {};
+    const unsigned width = kWidth[mode];
+    std::string out = fmt("int m0_gba_func_%s_%08x(GbaBus *g, unsigned *steps)\n{\n", kMode[mode], plan.entry);
+    out += "    Armv4tState *cpu = &g->cpu;\n";
+    const char* expected_t = mode == ARM ? "(cpu->cpsr & A4_T)" : "!(cpu->cpsr & A4_T)";
+    out += fmt("    if (%s || !(%s) || (g->attention && gba_wanted(g))) return %d;\n",
+               expected_t, guard.c_str(), FUNC_CHANGED);
+    out += "#ifdef GBA_TRACE\n    if (g->trace) return 2;\n#endif\n";
+    out += "    uint32_t r[16];\n";
+    for (unsigned i = 0; i < 15; ++i) out += fmt("    r[%u] = cpu->r[%u];\n", i, i);
+    out += "    r[15] = 0;\n    uint32_t psr = cpu->cpsr;\n";
+    ArmFunctionSink sink;
+    sink.count_stmt = "++*steps;";
+    sink.leave_cond = "g->attention && gba_wanted(g)";
+    sink.access = [](const std::string& address, unsigned size, bool write, const std::string& value) {
+        return fmt("gba_fixed_access(g, %s, %u, %s, &%s)", address.c_str(), size,
+                   write ? "A4_WRITE" : "0", value.c_str());
+    };
+    sink.trap = [](uint32_t) { return "            return M0_GBA_FUNC_EXCEPTION;\n"; };
+    out += mode == ARM ? emit_arm_function_body(plan, sink) : emit_thumb_function_body(plan, sink);
+    out += fmt("    return %d;\n}\n\n", FUNC_CHANGED);
+    return out;
+}
+
 std::string generate_part(WaitReport& waits, const Instructions code[2], const Variants variants[2], const PageList& pages,
-                          const std::vector<uint8_t>& rom, bool port) {
+                          const std::vector<uint8_t>& rom, bool port,
+                          const std::map<uint32_t, ArmFunctionPlan>& functions,
+                          const std::map<uint32_t, ArmFunctionPlan>& thumb_functions,
+                          const std::string& prototypes) {
     std::string handlers[2], out;
     std::set<uint32_t> done[2];
     for (const auto& [key, addresses] : pages) {
@@ -522,14 +569,55 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const V
                 const bool conditional = s.condition != 14;
                 out += conditional ? fmt("        if (armv4t_pass(%u, cpu->cpsr)) {\n", s.condition) : "        {\n";
                 if (s.fixed) {
-                    if (s.link) out += fmt("            cpu->r[14] = 0x%08xu;\n", pc + 4);
-                    if (port) {
-                        if (s.target <= pc) out += fmt("            gba_port_backedge(g, 0x%08xu);\n", pc);
-                        out += "            " + go(s.target) + "\n";
+                    const auto found = s.link && mode == ARM ? functions.find(s.target) : functions.end();
+                    if (port && found != functions.end()) {
+                        out += fmt("            cpu->r[14] = 0x%08xu;\n", pc + 4);
+                        out += fmt("            {\n                int fr = m0_gba_func_arm_%08x(g, &steps);\n", s.target);
+                        out += fmt("                if (fr == %d && cpu->r[15] == 0x%08xu && !(cpu->cpsr & A4_T)) {\n",
+                                   FUNC_RETURN, pc + 4);
+                        if (inside(pc + width)) out += "                    /* fall through */\n";
+                        else out += fmt("                    GO(0x%08xu)\n", pc + width);
+                        out += fmt("                } else if (fr == %d) {\n", FUNC_CHANGED);
+                        out += fmt("                    cpu->r[14] = 0x%08xu;\n", pc + 4);
+                        out += fmt("                    GO(0x%08xu)\n", s.target);
+                        out += "                } else {\n                    goto jumped;\n                }\n            }\n";
                     } else {
-                        out += fmt("            gba_refill_at(g, 0x%08xu, %u);\n            ", s.target, width) + go(s.target) + "\n";
+                        if (s.link) out += fmt("            cpu->r[14] = 0x%08xu;\n", pc + 4);
+                        if (port) {
+                            if (s.target <= pc) out += fmt("            gba_port_backedge(g, 0x%08xu);\n", pc);
+                            out += "            " + go(s.target) + "\n";
+                        } else {
+                            out += fmt("            gba_refill_at(g, 0x%08xu, %u);\n            ", s.target, width) + go(s.target) + "\n";
+                        }
                     }
                 } else {
+                    uint32_t thumb_call_target = 0;
+                    bool thumb_direct = false;
+                    if (port && mode == THUMB) {
+                        const Armv4tThumb low = armv4t_thumb(static_cast<uint16_t>(word));
+                        if (low.op == T4_BL_LOW && code[THUMB].count(pc - 2)) {
+                            const Armv4tThumb high = armv4t_thumb(static_cast<uint16_t>(code[THUMB].at(pc - 2)));
+                            if (high.op == T4_BL_HIGH) {
+                                const uint32_t target = (pc + 2 + uint32_t(high.imm) + uint32_t(low.imm)) & ~1u;
+                                if (thumb_functions.count(target)) {
+                                    thumb_direct = true;
+                                    thumb_call_target = target;
+                                }
+                            }
+                        }
+                    }
+                    if (thumb_direct) {
+                        out += fmt("            cpu->r[14] = 0x%08xu;\n", (pc + 2) | 1u);
+                        out += fmt("            {\n                int fr = m0_gba_func_thumb_%08x(g, &steps);\n", thumb_call_target);
+                        out += fmt("                if (fr == %d && cpu->r[15] == 0x%08xu && (cpu->cpsr & A4_T)) {\n",
+                                   FUNC_RETURN, pc + 2);
+                        if (inside(pc + width)) out += "                    /* fall through */\n";
+                        else out += fmt("                    GO(0x%08xu)\n", pc + width);
+                        out += fmt("                } else if (fr == %d) {\n", FUNC_CHANGED);
+                        out += fmt("                    cpu->r[14] = 0x%08xu;\n", (pc + 2) | 1u);
+                        out += fmt("                    GO(0x%08xu)\n", thumb_call_target);
+                        out += "                } else {\n                    goto jumped;\n                }\n            }\n";
+                    } else {
                     if (done[mode].insert(s.opcode).second)
                         handlers[mode] += fmt("static inline Armv4tExit %s_%x(Armv4tState *cpu, uint32_t pc)\n{\n",
                                               kMode[mode], s.opcode) +
@@ -569,6 +657,7 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const V
                             out += fmt("            if (cpu->r[15] == 0x%08xu) ", call->second) + go(call->second) + "\n";
                         out += "            goto jumped;\n";
                     }
+                    }
                 }
                 out += "        }\n";
                 if (!inside(pc + width) && (conditional || !(s.fixed || s.dynamic)))
@@ -605,7 +694,8 @@ std::string generate_part(WaitReport& waits, const Instructions code[2], const V
                    "    g->steps += steps;\n    gba_aot_steps += steps;\n    return result;\n}\n",
                    start, PAGE, mode == ARM ? "!" : "");
     }
-    return "/* Generated by m0recomp: do not edit. */\n#include \"gba_aot_code.h\"\n\n" + handlers[ARM] + handlers[THUMB] + out;
+    return "/* Generated by m0recomp: do not edit. */\n#include \"gba_aot_code.h\"\n\n" +
+           prototypes + handlers[ARM] + handlers[THUMB] + out;
 }
 
 const char* const kMAIN = R"GBATPL(
@@ -651,6 +741,51 @@ bool gba_recompile(const std::string& map_path, const std::string& image_path, c
     WaitReport waits;
     Owners owner;
     const auto parts = split_regions(code, owner);
+    std::map<uint32_t, ArmFunctionPlan> functions, thumb_functions;
+    std::string definitions;
+    if (options.port) {
+        for (const auto& [pc, word] : code[ARM]) {
+            const Armv4tArm t = armv4t_arm(word);
+            if (t.op != A4_BL) continue;
+            uint32_t target = 0;
+            if (!direct_target(ARM, pc, word, target) || functions.count(target) ||
+                !code[ARM].count(target))
+                continue;
+            ArmFunctionPlan plan;
+            if (!analyze_arm_function(code[ARM], target, plan)) continue;
+            const std::string guard = gba_function_guard(plan, 4);
+            const std::string definition = gba_function_definition(plan, guard, ARM);
+            if (definition.empty()) continue;
+            definitions += definition;
+            functions.emplace(target, std::move(plan));
+        }
+        for (const auto& [pc, word] : code[THUMB]) {
+            const Armv4tThumb high = armv4t_thumb(static_cast<uint16_t>(word));
+            if (high.op != T4_BL_HIGH) continue;
+            auto low_it = code[THUMB].find(pc + 2);
+            if (low_it == code[THUMB].end()) continue;
+            const Armv4tThumb low = armv4t_thumb(static_cast<uint16_t>(low_it->second));
+            if (low.op != T4_BL_LOW) continue;
+            const uint32_t target = (pc + 4 + uint32_t(high.imm) + uint32_t(low.imm)) & ~1u;
+            if (thumb_functions.count(target) || !code[THUMB].count(target)) continue;
+            ArmFunctionPlan plan;
+            if (!analyze_thumb_function(code[THUMB], target, plan)) continue;
+            const std::string guard = gba_function_guard(plan, 2);
+            const std::string definition = gba_function_definition(plan, guard, THUMB);
+            if (definition.empty()) continue;
+            definitions += definition;
+            thumb_functions.emplace(target, std::move(plan));
+        }
+    }
+    std::string prototypes;
+    for (const auto& [entry, plan] : functions) {
+        (void)plan;
+        prototypes += fmt("int m0_gba_func_arm_%08x(GbaBus *, unsigned *);\n", entry);
+    }
+    for (const auto& [entry, plan] : thumb_functions) {
+        (void)plan;
+        prototypes += fmt("int m0_gba_func_thumb_%08x(GbaBus *, unsigned *);\n", entry);
+    }
     const fs::path path(output);
     remove_parts(path);
     const auto write = [&](const fs::path& name, const std::string& text) {
@@ -660,10 +795,10 @@ bool gba_recompile(const std::string& map_path, const std::string& image_path, c
         if (!out) error = "cannot write " + name.string();
         return bool(out);
     };
-    std::string text = "/* Generated by m0recomp: do not edit. */\n#include \"gba_aot_code.h\"\n#include \"gba_aot.h\"\n\n";
+    std::string text = "/* Generated by m0recomp: do not edit. */\n#include \"gba_aot_code.h\"\n#include \"gba_aot.h\"\n\n" + definitions;
     for (size_t i = 0; i < parts.size(); ++i) {
         const auto name = path.parent_path() / (path.stem().string() + fmt(".part%03zu.c", i));
-        if (!write(name, generate_part(waits, code, variants, parts[i], rom, options.port))) return false;
+        if (!write(name, generate_part(waits, code, variants, parts[i], rom, options.port, functions, thumb_functions, prototypes))) return false;
         for (const auto& item : parts[i])
             text += fmt("unsigned region_%s_%08x(GbaBus *);\n", kMode[item.first.second], item.first.first * PAGE);
     }
