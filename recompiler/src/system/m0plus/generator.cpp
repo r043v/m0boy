@@ -603,7 +603,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                             spin = address.str();
                         }
                     }
-                    if (spin.empty() && to < pc && pc - to <= 40u) {
+                    if (spin.empty() && to >= base && to < pc && pc - to <= 40u) {
                         /* a short loop with no store of its own (calls aside) */
                         bool stores = false;
                         for (uint32_t at = to; at < pc; at += 2) {
