@@ -72,6 +72,8 @@ inline void print_usage(const char* program) {
   --pce-port            PC Engine true-port mode
   --ngp-port            Neo Geo Pocket true-port mode
   --snes-port           SNES true-port mode
+  --md-port             Mega Drive true-port mode (--megadrive-port)
+  --neogeo-port         Neo Geo true-port mode (--ng-port)
   --port                Apply the true-port mode to the source system
   --frame-hz <n>        NES: the build's display rate (60 default; the option menu switches 50/60 at run time)
   --rom-external        PC projects (all systems): do not embed the ROM; the executable loads it at run time (--rom FILE or next to it)

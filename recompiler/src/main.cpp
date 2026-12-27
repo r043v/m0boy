@@ -423,7 +423,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool meta_precise = false;
     bool nes_interp = false;
     bool ws_port = false;
-    bool gb_port = false, nes_port = false, sg_port = false, pce_port = false, ngp_port = false, snes_port = false;
+    bool gb_port = false, nes_port = false, sg_port = false, pce_port = false, ngp_port = false, snes_port = false, md_port = false, neogeo_port = false;
     unsigned nes_frame_hz = 0;
     bool scout_build = false;
     bool megadrive_rom_external = false;
@@ -535,8 +535,12 @@ static int m0recomp_run(int argc, char* argv[]) {
             ngp_port = true;
         } else if (arg == "--snes-port") {
             snes_port = true;
+        } else if (arg == "--md-port" || arg == "--megadrive-port") {
+            md_port = true;
+        } else if (arg == "--neogeo-port" || arg == "--ng-port") {
+            neogeo_port = true;
         } else if (arg == "--port") {
-            gb_port = nes_port = sg_port = pce_port = ngp_port = snes_port = true;
+            gb_port = nes_port = sg_port = pce_port = ngp_port = snes_port = md_port = neogeo_port = true;
         } else if (arg == "--frame-hz") {
             if (at + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
             nes_frame_hz = std::strtoul(argv[++at], nullptr, 10);
@@ -685,7 +689,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             ? fs::path("output") / (fs::path(rom_path).stem().string() + "_neogeo") : fs::path(output_dir);
         std::string error;
         if (!m0boy::neogeo::generate(resolve_meta_dir(argv[0], meta_dir).parent_path(), rom_path,
-                                     coverage_paths, output, error)) {
+                                     coverage_paths, output, error, neogeo_port)) {
             return fail(error);
         }
         std::cout << "Neo Geo project: " << output << "\n";
@@ -1162,6 +1166,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.compiler = meta_compiler;
         options.coverage = coverage_paths;
         options.rom_external = megadrive_rom_external;
+        options.port = md_port;
         std::string error;
         if (!m0boy::megadrive::generate(rom_path, options, error)) {
             return fail(error);
@@ -1175,7 +1180,8 @@ static int m0recomp_run(int argc, char* argv[]) {
                   << "\n  mode:               "
                   << (target == "pc" ? "covered 68000 opcodes emitted as C, in-tree fallback" :
                       native ? "instruction-precise native profile" : "unsupported")
-                  << (native && meta_precise ? " (--meta-precise)" : "") << "\n";
+                  << (native && meta_precise ? " (--meta-precise)" : "")
+                  << (md_port ? "\n  mode:               true port (direct calls, constant registers, waits to events)" : "") << "\n";
         return 0;
     }
     if (source.id == m0boy::SystemId::pico8) {

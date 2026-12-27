@@ -126,7 +126,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         }
     }
     m68k::EmitStats stats;
-    const std::string code = m68k::emit_m68k(rom, covered, stats);
+    const std::string code = m68k::emit_m68k(rom, covered, stats, o.port);
     write(src / "md_full_code.c", code);
     z80tr::EmitStats z80_stats;
     write(src / "md_full_z80.c", z80tr::emit_ram_code(sound, 0x2000, "z80_ram.h", z80_stats));
@@ -134,6 +134,14 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         std::printf("megadrive: %zu Z80 instructions in %zu regions\n", z80_stats.compiled, z80_stats.regions);
     std::printf("megadrive: %zu instructions in %zu regions, %zu idle loops\n",
                 stats.compiled, stats.regions, stats.idle_loops);
+    if (o.port) {
+        std::ostringstream w;
+        w << "# Mega Drive port waits: " << stats.waits << " recognised\n";
+        for (const auto &row : stats.wait_rows) w << row << "\n";
+        write(o.output / "md_waits.txt", w.str());
+        write(o.output / "port_waits.txt", w.str());
+        write(src / "md_config.h", "#pragma once\n#ifndef MD_PORT\n#define MD_PORT 1\n#endif\n");
+    }
     const bool external = pc && o.rom_external;
     if (external) {
         /* No cartridge bytes in the project: the executable loads the ROM at run time and checks it against this id. */

@@ -6,16 +6,18 @@
 #include <vector>
 
 namespace m0boy::m68k {
-struct EmitStats { size_t compiled = 0, regions = 0, entries = 0, idle_loops = 0; };
+struct EmitStats { size_t compiled = 0, regions = 0, entries = 0, idle_loops = 0, waits = 0;
+    std::vector<std::string> wait_rows; };
 /* 68000 -> C for the PC runtime (md_full_code.c): the instructions reached
  * from `seeds` (the coverage profile's instruction heads) through ROM, grouped into
  * regions behind md_full_step_native. */
-std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats);
+std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats,
+                      bool port = false);
 /* The Neo Geo's program: the same regions, spread over the files in `chunks`; the result holds `int ng68k_native(m)`,
  * which finds them by address.  `rom` is what the CPU sees from address 0, nothing below `first` is compiled, and the
  * caller checks that this ROM is still the one mapped at m->pc.  Counts instructions as the interpreter does. */
 std::string emit_m68k_banked(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, uint32_t first,
-                             EmitStats &stats, std::vector<std::string> &chunks);
+                             EmitStats &stats, std::vector<std::string> &chunks, bool port = false);
 /* A program that runs in RAM behind an external bus (the sound 68000 of the Saturn): the same regions as emit_m68k,
  * but every instruction first compares its own words with the memory, so a program loaded over it or an instruction
  * it patches goes to the interpreter.  `known` marks the bytes of `image` that are its code or data (empty: all).

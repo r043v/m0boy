@@ -40,6 +40,12 @@ const char *mask_c(unsigned size) { return size == 1 ? "0xffu" : size == 2 ? "0x
 const char *rd_c(unsigned size) { return size == 1 ? "m68k_rd8" : size == 2 ? "m68k_rd16" : "m68k_rd32"; }
 const char *wr_c(unsigned size) { return size == 1 ? "m68k_wr8" : size == 2 ? "m68k_wr16" : "m68k_wr32"; }
 const char *wr_cast(unsigned size) { return size == 1 ? "(uint8_t)" : size == 2 ? "(uint16_t)" : ""; }
+const char *port_bits(unsigned size) { return size == 1 ? "8" : size == 2 ? "16" : "32"; }
+/* Mega Drive hardware window served by the bus readers and writers (VDP, Z80, I/O). */
+bool md_port_addr(uint32_t a) {
+    a &= 0xffffffu;
+    return (a & 0xf00000u) == 0xa00000u || (a >= 0xc00000u && a < 0xc00020u);
+}
 
 /* An operand: mode/reg as encoded, with what its extension words hold. */
 struct Ea {
@@ -68,12 +74,14 @@ struct Form {
     bool exact = false;           /* the machine wants the instruction count, the last opcode and when an instruction started
                                      (M68K_INSN_CLOCK), and may correct an opcode's time (M68K_ADJUST) */
     bool fixed_bits = false;      /* BCHG/BCLR/BSET Dn at a constant time (M68K_FIXED_BIT_TIME) */
+    bool port = false;            /* true-port mode: direct C calls/returns, wait report */
+    bool direct_calls = true;     /* MD run(): direct C calls between regions */
     const char *hint = nullptr;   /* variable that receives the entry a region leaves for, for the dispatcher */
 };
 
 class Emitter {
 public:
-    Emitter(const std::vector<uint8_t> &rom, bool fold_reads = true) : rom_(rom), fold_reads_(fold_reads) {}
+    Emitter(const std::vector<uint8_t> &rom, bool fold_reads = true, bool port = false) : rom_(rom), fold_reads_(fold_reads), port_(port) {}
     std::string banked(const std::set<uint32_t> &seeds, uint32_t first, EmitStats &stats, std::vector<std::string> &chunks);
     std::string run(const std::set<uint32_t> &seeds, EmitStats &stats);
     std::string ram(const RamProgram &program, unsigned wait, EmitStats &stats);
@@ -82,6 +90,8 @@ private:
     const std::vector<bool> *known_ = nullptr;   /* ram(): the bytes the image really has */
     const std::vector<uint8_t> &rom_;
     const bool fold_reads_;
+    const bool port_;
+    bool md_io_ = false;                          /* Mega Drive: constant hardware access helpers */
     uint32_t first_ = 0;                         /* no code below this address */
     std::map<uint32_t, Ins> ins_;
     std::vector<std::vector<uint32_t>> regions_;
@@ -176,6 +186,11 @@ std::string Emitter::load(const Ea &e, unsigned size, std::string &pre, std::str
         pre += "const uint32_t " + v + " = " + hx(k) + "; ";
         return v;
     }
+    if (md_io_ && e.constant_addr() && md_port_addr(e.value)) {
+        pre += "const uint32_t " + v + " = md_gen_port_rd" + port_bits(size) + "(m, " +
+               hx(e.value & 0xffffffu) + ", M68K_CLOCK); ";
+        return v;
+    }
     pre += "const uint32_t " + v + " = " + rd_c(size) + "(m, " + a + "); ";
     return v;
 }
@@ -183,6 +198,9 @@ std::string Emitter::load(const Ea &e, unsigned size, std::string &pre, std::str
 std::string Emitter::store(const Ea &e, unsigned size, const std::string &value, const std::string &addr) {
     if (e.mode == 0) return "m68k_setd(m, " + std::to_string(e.reg) + ", " + value + ", " + std::to_string(size) + "); ";
     if (e.mode == 1) return "m->a[" + std::to_string(e.reg) + "] = m68k_sext(" + value + ", " + std::to_string(size) + "); ";
+    if (md_io_ && e.constant_addr() && md_port_addr(e.value))
+        return "md_gen_port_wr" + std::string(port_bits(size)) + "(m, " + hx(e.value & 0xffffffu) + ", " +
+               wr_cast(size) + "(" + value + "), M68K_CLOCK); ";
     return std::string(wr_c(size)) + "(m, " + addr + ", " + wr_cast(size) + "(" + value + ")); ";
 }
 
@@ -849,9 +867,21 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
             o << " if (!m68k_cc_sr(sr_, " << cc << ")) { const uint16_t v_ = (uint16_t)(m->d[" << dn << "] - 1u); m68k_setd(m, " << dn
               << ", v_, 2); if (v_ != 0xffffu) { fc_ += M68K_DBCC_LOOP; " << jump(in.target) << " } fc_ += M68K_DBCC_EXPIRED; }\n";
         } else if (in.has_target) {                  /* JMP/JSR to a constant */
+            if (form.port && form.direct_calls && in.falls && in.op == 0x4eb9u) {
+                const auto ti = ins_.find(in.target);
+                if (ti != ins_.end() && ti->second.region != int(r)) {
+                    o << "    m68k_push32(m, " << hx(in.next) << "); m->sr = sr_; M68K_FLUSH();\n"
+                      << "    /* direct call to translated function */\n"
+                      << "    r_" << ti->second.region << "(m, " << ti->second.local << ");\n"
+                      << "    sr_ = m->sr; fc_ = st_ = m->frame_cycles; lim_ = m->slice_limit; pc_ = m->pc;\n"
+                      << "    if (pc_ != " << hx(in.next) << ") goto out;\n";
+                    continue;
+                }
+            }
             o << " " << body << (flushes ? " M68K_FLUSH(); sr_ = m->sr;" : "") << " " << jump(in.target) << "\n";
             continue;
         } else {
+            if (form.port && in.op == 0x4e75u) o << "    /* direct return */\n";
             o << " " << body << "\n";
             if (flushes) o << "    M68K_FLUSH(); sr_ = m->sr;\n";
             if (!in.falls) continue;
@@ -883,13 +913,49 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     form.hint = "md_gen_next";
     form.idle = true;
     form.ram = 0xff0000u;
+    form.port = port_;
+    md_io_ = port_;
     select(seeds);
     plan();
+    if (port_) {
+        for (const auto &[a, in] : ins_) {
+            if (in.op == 0x60feu || (in.op == 0x6000u && in.has_target && in.target == a) ||
+                (in.op == 0x4ef9u && in.target == a)) {
+                stats.waits++;
+                char row[80];
+                std::snprintf(row, sizeof row, "%06x -> %06x self-loop", a, a);
+                stats.wait_rows.emplace_back(row);
+            } else if (const unsigned len = m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), 0xff0000u, a)) {
+                (void)len;
+                stats.waits++;
+                char row[80];
+                std::snprintf(row, sizeof row, "%06x -> %06x test+bcc idle loop", a, a);
+                stats.wait_rows.emplace_back(row);
+            }
+        }
+    }
     std::ostringstream o;
-    o << "/* Generated by m0recomp --system megadrive --target pc. Do not edit. */\n"
-         "#include \"md_m68k.h\"\n"
-         "#include \"m68k_native.h\"\n"
-         "#pragma GCC diagnostic ignored \"-Wunused-label\"\n"
+    o << "/* Generated by m0recomp --system megadrive --target pc" << (port_ ? " --md-port" : "") << ". Do not edit."
+      << (port_ ? "\n * True port: direct C calls and returns, constant registers resolved, waits to events." : "") << " */\n"
+         << (port_ ? "#include \"md_config.h\"\n" : "")
+         << "#include \"md_m68k.h\"\n"
+         << "#include \"m68k_native.h\"\n"
+         << (port_ ?
+            "/* Constant hardware accesses: flush around the bus, like the region accessors. */\n"
+            "static inline __attribute__((always_inline)) uint8_t md_gen_port_rd8(M68kMachine *m, uint32_t a, M68K_CLOCK_ARGS) {\n"
+            "    m68k_flush(m, M68K_CLOCK_PASS); const uint8_t v_ = md_full_read8(m, a); m68k_flush(m, M68K_CLOCK_PASS); return v_;\n}\n"
+            "static inline __attribute__((always_inline)) uint16_t md_gen_port_rd16(M68kMachine *m, uint32_t a, M68K_CLOCK_ARGS) {\n"
+            "    m68k_flush(m, M68K_CLOCK_PASS); const uint16_t v_ = md_full_read16(m, a); m68k_flush(m, M68K_CLOCK_PASS); return v_;\n}\n"
+            "static inline __attribute__((always_inline)) uint32_t md_gen_port_rd32(M68kMachine *m, uint32_t a, M68K_CLOCK_ARGS) {\n"
+            "    m68k_flush(m, M68K_CLOCK_PASS); const uint32_t v_ = md_full_read32(m, a); m68k_flush(m, M68K_CLOCK_PASS); return v_;\n}\n"
+            "static inline __attribute__((always_inline)) void md_gen_port_wr8(M68kMachine *m, uint32_t a, uint8_t v, M68K_CLOCK_ARGS) {\n"
+            "    m68k_flush(m, M68K_CLOCK_PASS); md_full_write8(m, a, v); m68k_flush(m, M68K_CLOCK_PASS);\n}\n"
+            "static inline __attribute__((always_inline)) void md_gen_port_wr16(M68kMachine *m, uint32_t a, uint16_t v, M68K_CLOCK_ARGS) {\n"
+            "    m68k_flush(m, M68K_CLOCK_PASS); md_full_write16(m, a, v); m68k_flush(m, M68K_CLOCK_PASS);\n}\n"
+            "static inline __attribute__((always_inline)) void md_gen_port_wr32(M68kMachine *m, uint32_t a, uint32_t v, M68K_CLOCK_ARGS) {\n"
+            "    m68k_flush(m, M68K_CLOCK_PASS); md_full_write32(m, a, v); m68k_flush(m, M68K_CLOCK_PASS);\n}\n"
+            : std::string())
+         << "#pragma GCC diagnostic ignored \"-Wunused-label\"\n"
          "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n\n"
          "static int md_gen_next = -1;   /* the entry a region left for the dispatcher */\n";
     for (size_t r = 0; r < regions_.size(); ++r)
@@ -963,6 +1029,18 @@ std::string Emitter::banked(const std::set<uint32_t> &seeds, uint32_t first, Emi
     plan();
     Form form;
     form.wait_loops = form.exact = form.fixed_bits = true;
+    form.port = port_;
+    form.direct_calls = false;
+    if (port_) {
+        for (const auto &[a, in] : ins_) {
+            if ((in.op == 0x60feu) || (in.op == 0x4ef9u && in.target == a)) {
+                stats.waits++;
+                char row[80];
+                std::snprintf(row, sizeof row, "%06x -> %06x self-loop", a, a);
+                stats.wait_rows.emplace_back(row);
+            }
+        }
+    }
     std::ostringstream chunk, o;
     size_t held = 0;
     const auto close = [&] {
@@ -1051,14 +1129,14 @@ std::string emit_m68k_ram(const RamProgram &program, unsigned read_wait, EmitSta
     return Emitter(program.image, false).ram(program, read_wait, stats);
 }
 
-std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats) {
-    Emitter e(rom);
+std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats, bool port) {
+    Emitter e(rom, true, port);
     return e.run(seeds, stats);
 }
 
 std::string emit_m68k_banked(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, uint32_t first,
-                             EmitStats &stats, std::vector<std::string> &chunks) {
-    return Emitter(rom, false).banked(seeds, first, stats, chunks);
+                             EmitStats &stats, std::vector<std::string> &chunks, bool port) {
+    return Emitter(rom, false, port).banked(seeds, first, stats, chunks);
 }
 
 } // namespace m0boy::m68k

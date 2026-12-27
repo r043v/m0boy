@@ -13,6 +13,7 @@ struct GenerateOptions {
     std::string compiler = "gcc";
     std::vector<std::filesystem::path> coverage;
     bool rom_external = false; /* --rom-external (PC): the ROM is not embedded; the executable loads it at run time */
+    bool port = false;         /* --md-port: true-port mode */
 };
 bool generate(const std::filesystem::path &rom, const GenerateOptions &, std::string &error);
 }

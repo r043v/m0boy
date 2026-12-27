@@ -8,5 +8,5 @@ namespace m0boy::neogeo {
  * `targets` plus the C compiled from deepeel's .cov. */
 bool generate(const std::filesystem::path& targets, const std::filesystem::path& cart,
               const std::vector<std::filesystem::path>& coverage,
-              const std::filesystem::path& output, std::string& error);
+              const std::filesystem::path& output, std::string& error, bool port = false);
 }

@@ -156,7 +156,7 @@ static int explore_again(void) { return !g_machine->fault; }
 static void quick_state(PcBlockIo io, void *ctx, int load) { md_full_state_io(g_machine, io, ctx, load); }
 int main(int argc, char **argv) {
     unsigned limit = 0;
-    int interp = 0;
+    int interp = 0, norender = 0;
     const char *ppm = NULL, *script = NULL, *coverage = NULL, *wav = NULL, *ym_path = NULL, *record_path = NULL;
     const char *save_arg = NULL, *video_arg = NULL;
 #ifdef MD_ROM_EXTERNAL
@@ -177,8 +177,9 @@ int main(int argc, char **argv) {
 #endif
         else if (!strcmp(argv[i], "--video") && i + 1 < argc) video_arg = argv[++i];
         else if (!strcmp(argv[i], "--interp")) interp = 1;
+        else if (!strcmp(argv[i], "--no-render")) norender = 1;
         else if (m0xh_arg(&xh, argc, argv, &i)) { /* --explore, --random */ }
-        else { fprintf(stderr, "usage: md_pc [--frames N] [--input SCRIPT] [--ppm FILE] [--wav FILE] [--ym-log FILE] [--coverage FILE] [--explore FRAMES --random SEED] [--record-input FILE] [--save FILE] [--interp] [--video sdl|vulkan]\n"); return 2; }
+        else { fprintf(stderr, "usage: md_pc [--frames N] [--input SCRIPT] [--ppm FILE] [--wav FILE] [--ym-log FILE] [--coverage FILE] [--explore FRAMES --random SEED] [--record-input FILE] [--save FILE] [--interp] [--no-render] [--video sdl|vulkan]\n"); return 2; }
     }
     if (!limit) { const char *e = getenv("M0_FRAMES"); if (e) limit = (unsigned)strtoul(e, NULL, 10); }
     if (!ppm) ppm = getenv("M0_PPM");
@@ -300,7 +301,7 @@ int main(int argc, char **argv) {
         m->pad = (uint8_t)(scripted | live);
         /* The VDP draws into pixels line by line; without a window only
          * the last frame is needed. */
-        m->screen = !limit || m->frames + 1u >= limit ? pixels : NULL;
+        m->screen = !norender && (!limit || m->frames + 1u >= limit) ? pixels : NULL;
 #if defined(MD_PERF)
         if (bench_render) m->screen = pixels;   /* bench what dry-run never pays */
 #endif

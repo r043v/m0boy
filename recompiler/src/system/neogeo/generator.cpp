@@ -102,7 +102,8 @@ bool write_file(const fs::path &path, const std::string &text)
 
 // The C of both CPUs into `dir`, with the sources.cmake the runtime includes.
 bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint8_t> &coverage,
-                  const std::vector<SoundCovLine> &m_lines, const std::vector<SoundCovLine> &sm1_lines, std::string &error)
+                  const std::vector<SoundCovLine> &m_lines, const std::vector<SoundCovLine> &sm1_lines, std::string &error,
+                  bool port)
 {
     // P-ROM: the first MiB at 0, the first bank at $200000 (the runtime only runs
     // it while that bank is mapped; the other banks stay interpreted).  Below $80
@@ -119,7 +120,7 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
 
     m68k::EmitStats stats;
     std::vector<std::string> chunks;
-    const std::string main_code = m68k::emit_m68k_banked(logical, starts, 0x80, stats, chunks);
+    const std::string main_code = m68k::emit_m68k_banked(logical, starts, 0x80, stats, chunks, port);
     if (!stats.compiled) {
         error = "the coverage holds no 68000 code";
         return false;
@@ -138,15 +139,25 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
     for (const auto &name : names) list += "    \"${CMAKE_CURRENT_LIST_DIR}/" + name + "\"\n";
     ok &= write_file(dir / "sources.cmake", list + ")\n");
     if (!ok) error = "cannot write " + dir.string();
-    else std::cout << "68000=" << stats.compiled << '/' << starts.size() << " instructions/starts, " << stats.regions
+    else {
+        if (port) {
+            std::ostringstream w;
+            w << "# Neo Geo port waits: " << stats.waits << " recognised\n";
+            for (const auto &row : stats.wait_rows) w << row << "\n";
+            write_file(dir.parent_path() / "neogeo_waits.txt", w.str());
+            write_file(dir.parent_path() / "port_waits.txt", w.str());
+            write_file(dir / "neogeo_config.h", "#pragma once\n#ifndef NG_PORT\n#define NG_PORT 1\n#endif\n");
+        }
+        std::cout << "68000=" << stats.compiled << '/' << starts.size() << " instructions/starts, " << stats.regions
                    << " regions; Z80=" << z80_stats.compiled << " instructions, " << z80_stats.regions
                    << " regions\n";
+    }
     return ok;
 }
 } // namespace
 
 bool generate(const fs::path &targets, const fs::path &cart, const std::vector<fs::path> &coverage,
-              const fs::path &output, std::string &error)
+              const fs::path &output, std::string &error, bool port)
 {
     NgRoms rom;
     char reason[256];
@@ -199,7 +210,7 @@ bool generate(const fs::path &targets, const fs::path &cart, const std::vector<f
                   "    target_compile_definitions(m0boy_neogeo_runtime PUBLIC NG_VIDEO_CAPTURE=1)\n"
                   "    target_link_libraries(neogeo_host PRIVATE Vulkan::Vulkan)\nendif()\n");
         }
-        ok = write_native(output / "native", rom, map, m_lines, sm1_lines, error);
+        ok = write_native(output / "native", rom, map, m_lines, sm1_lines, error, port);
         if (ok) {
             project::PcProgram host; host.exe = "neogeo_host"; host.includes = {"neogeo/runtime", "m68k/runtime", "megadrive/runtime", "sg1000/runtime", "common/runtime", "consoles/pc"};
             host.sources = {"neogeo/host/neogeo_host.c", "neogeo/runtime/neogeo.c", "neogeo/runtime/neogeo_audio.c", "neogeo/runtime/neogeo_bios_hle.c",
