@@ -43,7 +43,8 @@ Le titre donne la vitesse réelle. `M0BOY_WINDOW=1280x720|full` et
 - Rendu GPU propre : `pc_frontend_window` (la fenêtre seule), `redraw`,
   `pc_frontend_events`, `pc_frontend_count`, `pc_frontend_hold`.
 - Manette : une table `PcButton` et `pc_frontend_layout`.
-- Son : `pc_audio_open`, `pc_audio_queue`. États : `pc_frontend_states`.
+- Son : `pc_audio_open`, `pc_audio_queue`. Cadence par la fenêtre : `nominal_hz`
+  puis `pc_frontend_pace` après chaque image (Tab compris). États : `pc_frontend_states`.
 
 ## Avancement par console
 
@@ -52,13 +53,12 @@ Le titre donne la vitesse réelle. `M0BOY_WINDOW=1280x720|full` et
 | Saturn (`saturn_host`, logiciel et Vulkan) | oui | chargement d'état (F7) |
 | Firmwares PC de `pc_hw.c` (GB, NES, SG-1000…) | oui | son commun |
 | GBA (`gba_play`) | oui | son commun |
-| Mega Drive (`md_full_pc`) | oui | son commun |
-| Neo Geo (`neogeo_host`) | oui | son commun |
+| Mega Drive (`md_full_pc`) | oui : touches, son, cadence, états | — |
+| Neo Geo (`neogeo_host`) | oui : touches, son, cadence | chargement d'état (F7) |
 | Neo Geo Pocket, PC Engine (et CD), SNES, Vectrex, WonderSwan (`ws_pc`) | oui | son commun |
 | Lecteur (`player/`) | oui | son commun |
 | DOS (`dos_host.c`) | non | tout |
 | Cortex-M0+ (`m0_pc.c`, `gm0.c`) | non | tout |
-| Mega Drive ancien (`md_pc.c`) | non | tout |
 | Game Boy hôte (`gbl_host.c`) | non | tout |
 | SG-1000 (`sg_player.c`) | non | tout |
 | WonderSwan hôte (`ws_play.c`) | non | tout |

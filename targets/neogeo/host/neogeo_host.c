@@ -654,7 +654,7 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace, 
         fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return 0;
     }
-    if (!pc_frontend_open(&pc, "m0boy | Top Hunter (Neo Geo MVS)", NG_WIDTH, NG_HEIGHT)) {
+    if (!pc_frontend_open(&pc, "m0boy Neo Geo", NG_WIDTH, NG_HEIGHT)) {
         SDL_Quit();
         return 0;
     }
@@ -666,21 +666,13 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace, 
         ng_gpu_on = 1;
     }
 #endif
-    SDL_AudioDeviceID device = 0;
     NgPcmFrame pcm = {0};
-    int audio_started = 0;
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
-        SDL_AudioSpec format = {.freq = NG_PCM_RATE, .format = AUDIO_S16SYS,
-                               .channels = 2, .samples = 1024};
-        device = SDL_OpenAudioDevice(NULL, 0, &format, NULL, 0);
-    }
+    const SDL_AudioDeviceID device = pc_audio_open(NG_PCM_RATE);
     if (device) ng_pcm(m, collect_pcm, &pcm);
     else fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
     SDL_GameController *previous_pad = NULL;
     SDL_Joystick *previous_joystick = NULL;
     pc.nominal_hz = 12000000.0 / NG_FRAME_CYCLES;
-    uint64_t deadline = SDL_GetPerformanceCounter();
-    uint64_t interval = SDL_GetPerformanceFrequency() * NG_FRAME_CYCLES / 12000000;
     int ok = 1;
     while ((!limit || *frame < limit) && ok) {
         pc_frontend_poll(&pc, 1);
@@ -703,17 +695,7 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace, 
         in->starts = start;
         pcm.count = 0;
         if (!(ok = ng_frame(m))) break;
-        if (device && pcm.count) {
-            if (SDL_QueueAudio(device, pcm.samples, pcm.count * sizeof pcm.samples[0]) < 0) {
-                fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
-                ng_pcm(m, NULL, NULL);
-                SDL_CloseAudioDevice(device);
-                device = 0;
-            } else if (!audio_started && SDL_GetQueuedAudioSize(device) >= 4096 * 4) {
-                SDL_PauseAudioDevice(device, 0);
-                audio_started = 1;
-            }
-        }
+        pc_audio_queue(device, pcm.samples, pcm.count, NG_PCM_RATE);
         ++*frame;
 #ifdef M0BOY_PC_VULKAN
         if (ng_gpu_on) {
@@ -725,12 +707,7 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace, 
         const uint32_t *picture = ng_picture(m);
         if (picture) ok = pc_frontend_present(&pc, picture, NG_WIDTH, NG_HEIGHT, NG_WIDTH);
         }
-        deadline += interval;
-        uint64_t now = SDL_GetPerformanceCounter();
-        if (now < deadline)
-            pc_frontend_sleep(&pc, (Uint32)((deadline - now) * 1000 / SDL_GetPerformanceFrequency()));
-        else if (now - deadline > interval)
-            deadline = now;
+        pc_frontend_pace(&pc);
     }
     ng_pcm(m, NULL, NULL);
 #ifdef M0BOY_PC_VULKAN

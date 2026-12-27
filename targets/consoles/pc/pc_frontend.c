@@ -513,6 +513,18 @@ void pc_frontend_sleep(PcFrontend *pc, uint32_t ms) {
     pc->meter_idle += SDL_GetPerformanceCounter() - start;
 }
 
+void pc_frontend_pace(PcFrontend *pc) {
+    if (pc->fast || pc->nominal_hz <= 0) {
+        pc->pace_next = 0;
+        return;
+    }
+    const uint64_t second = SDL_GetPerformanceFrequency(), now = SDL_GetPerformanceCounter();
+    const uint64_t frame = (uint64_t)((double)second / pc->nominal_hz);
+    pc->pace_next = (pc->pace_next ? pc->pace_next : now) + frame;
+    if (pc->pace_next > now) pc_frontend_sleep(pc, (uint32_t)((pc->pace_next - now) * 1000u / second));
+    else if (now - pc->pace_next > 6u * frame) pc->pace_next = now;
+}
+
 void pc_frontend_count(PcFrontend *pc) {
     pc->frames++;
     if (!pc->window) return;

@@ -156,6 +156,7 @@ typedef struct {
     void *redraw_context;
     unsigned events;          /* PC_WINDOW_* not taken yet */
     uint64_t frames;          /* emulated frames counted */
+    uint64_t pace_next;       /* pc_frontend_pace: when the next frame is due, 0: now */
     /* F5 */
     int takes_snapshots;      /* the console takes them itself: pc_frontend_snapshot_asked */
     int snapshot_asked;
@@ -232,6 +233,9 @@ void pc_frontend_states(PcFrontend *pc, const char *base, const char *id, PcStat
 void pc_frontend_count(PcFrontend *pc);
 /* The wait for the next frame's time: left out of the speed in the title. */
 void pc_frontend_sleep(PcFrontend *pc, uint32_t ms);
+/* After a picture, for a machine paced by the window: waits for the next frame's time at nominal_hz.  No wait
+ * while Tab is held; a machine late by several frames starts over from now. */
+void pc_frontend_pace(PcFrontend *pc);
 void pc_frontend_close(PcFrontend *pc);
 
 #ifdef M0BOY_PC_VULKAN

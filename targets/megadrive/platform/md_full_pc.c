@@ -236,13 +236,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1;
         }
         if (!pc_frontend_open(&pc, "m0boy Mega Drive", W, H)) return 1;
-        if (!limit) {
-            SDL_AudioSpec wanted = {0};
-            wanted.freq = 44100; wanted.format = AUDIO_S16SYS; wanted.channels = 2; wanted.samples = 1024;
-            audio_device = SDL_OpenAudioDevice(NULL, 0, &wanted, NULL, 0);
-            if (audio_device) SDL_PauseAudioDevice(audio_device, 0);
-            else fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
-        }
+        if (!limit && !(audio_device = pc_audio_open(44100))) fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
     }
 #ifdef M0BOY_PC_VULKAN
     if (!xh.total && pc.vk && md_capture_init(&md_capture) &&
@@ -267,8 +261,6 @@ int main(int argc, char **argv) {
         }
     }
     pc.nominal_hz = 7670454.0 / (488.0 * 262.0); /* NTSC */
-    uint64_t deadline = SDL_GetTicks64();
-    unsigned frame_fraction = 0;
     unsigned sram_flushed = 0;
     int okay = 1;
     if (xh.total) {
@@ -332,33 +324,14 @@ int main(int argc, char **argv) {
         int16_t pcm[2 * 4096];
         const unsigned audio_frames = md_full_audio_read(m, pcm, 4096);
         if (wav_file) { fwrite(pcm, 2 * sizeof *pcm, audio_frames, wav_file); wav_samples += audio_frames; }
-        /* Keep at most about 0.15 s queued so sound follows the picture. */
-        if (audio_device && SDL_GetQueuedAudioSize(audio_device) < 44100u * 4u * 15u / 100u)
-            SDL_QueueAudio(audio_device, pcm, audio_frames * 2u * sizeof *pcm);
+        pc_audio_queue(audio_device, pcm, audio_frames * 2u, 44100);
         if (!limit && !m->fault) {
 #ifdef M0BOY_PC_VULKAN
-            if (md_gpu_on) {
-                if (pc.fast) { deadline = SDL_GetTicks64(); continue; }
-                deadline += 16u;
-                frame_fraction += 2u;
-                if (frame_fraction >= 3u) { ++deadline; frame_fraction -= 3u; }
-                uint64_t now = SDL_GetTicks64();
-                if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
-                else if (now - deadline > 100u) { deadline = now; frame_fraction = 0; }
-                continue;
-            }
+            /* the compositor has shown the picture already */
+            if (!md_gpu_on)
 #endif
             if (!pc_frontend_present(&pc, pixels, W, H, W)) { running = 0; break; }
-            if (pc.fast) { /* Tab held: no waiting */
-                deadline = SDL_GetTicks64();
-                continue;
-            }
-            deadline += 16u;
-            frame_fraction += 2u;
-            if (frame_fraction >= 3u) { ++deadline; frame_fraction -= 3u; }
-            uint64_t now = SDL_GetTicks64();
-            if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
-            else if (now - deadline > 100u) { deadline = now; frame_fraction = 0; }
+            pc_frontend_pace(&pc);
         }
     }
 #ifdef M0BOY_PC_VULKAN
