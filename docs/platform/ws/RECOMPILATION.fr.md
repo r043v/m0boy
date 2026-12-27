@@ -117,3 +117,19 @@ WonderSwan gardent aussi cette porte ouverte pour la cible DOS.
     soit 20,3 par pas invité (**−92,2 %**).
   Ces nombres sont des observations de l'outil sur une machine, pas une
   mesure matérielle.
+
+## Ce que mesurent ces chiffres (relevé du 27 décembre 2026)
+
+Le rapport de 259 à 20,3 instructions par pas vient de la fixture, qui finit sur `jmp $` : sur 10 trames,
+presque tous les pas sont cette attente, que la version native saute. Il ne mesure pas la traduction. Observations
+de l'outil, empreintes identiques à l'interpréteur dans les trois cas :
+
+| Programme | Natif | `--interp` | Rapport |
+|---|---:|---:|---:|
+| boucle de calcul sans attente, coût fixe retiré (instructions hôte par instruction invitée) | 41 | 301 | 7,4 |
+| Rockman & Forte, 1800 trames, total (milliards d'instructions hôte) | 9,9 | 12,2 | 1,24 |
+| le même, part processeur estimée par `perf record` | environ 0,8 | environ 2,5 | environ 3 |
+
+Sur le jeu, l'affichage fait environ 90 % du coût natif (`palette_pixel`, `tile_pixel`, `capture_line`) : c'est le
+levier suivant.
+

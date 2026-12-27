@@ -27,6 +27,7 @@ de la dernière étape, avec des réglages de compilation qui ont pu changer ent
 | NEOGEO Pocket, avec couverture | Metal Slug 2nd Mission, reprise de 109 snapshots, PGO | 80,0 | 71,4 | **−11 %** | le code exécuté pendant la couverture est traduit (36 529 instructions au lieu d'une poignée) ; cycles −9 % |
 | WonderSwan | un jeu, 1800 trames | 4,46 | 3,38 | **−24 %** | une copie du décodeur V30MZ par opcode |
 | WonderSwan (fixture CPU, 10 trames) | 106 734 pas invités, sans harnais de ligne | 27,65 M (259,0/pas) | 2,17 M (20,3/pas) | **−92 %** | régions V30MZ, drapeaux paresseux, budget aux têtes de boucle, attentes sautées |
+| WonderSwan (Rockman & Forte, 1800 trames) | total, affichage compris | 12,2 G | 9,9 G | **−19 %** | la ligne précédente mesure surtout l’attente sautée ; voir `platform/ws` |
 | MSX | Aleste, 1800 trames | 4,37 | 3,33 | **−24 %** | chemin rapide Z80 élargi |
 | NES | un jeu, 3600 trames | 7,44 | 6,18 | **−17 %** | rendu 8 pixels à la fois, sprites testés par 4 |
 | Vectrex | Gravitrex, 3000 trames | 3,16 | 2,68 | **−15 %** | rémanence traitée par 64 pixels |
