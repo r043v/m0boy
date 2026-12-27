@@ -191,8 +191,31 @@ int32_t snes_cpu_virt_hc(void) { return snes_virt_active ? (snes_virt_hc - (mach
 int32_t snes_cpu_virt_line(void) { return snes_virt_active ? (machine.virt_line_pending ? 0 : snes_virt_line_cur) : (int32_t)machine.scanline; }
 uint64_t snes_cpu_virt_master(void) { return snes_virt_active ? snes_virt_master : 0; }
 static inline int32_t snes_virt_eff_hc(void) { return snes_virt_hc - (machine.virt_line_pending ? snes_wrap_len : 0); }
+static inline unsigned snes_virt_line_len(unsigned line) {
+    if (__builtin_expect(!machine.pal && line != 240u, 1)) return 1364u;
+    return snes_scanline_length(line);
+}
+static inline void snes_virt_joypad(void) {
+    if (__builtin_expect(machine.alt_poll_timings, 0))
+        snes_virt_joypad();
+}
+/* snes_hdma_bus_op without the call when both trigger points of this line
+ * are already past and no HDMA transfer is pending. */
+static inline void snes_virt_hdma(int32_t hc, unsigned clk) {
+    if (!machine.s9x_idle_skip && !machine.hdma_pending) {
+        const int32_t vline = snes_virt_active
+            ? (machine.virt_line_pending ? 0 : (int32_t)snes_virt_line_cur)
+            : (int32_t)machine.scanline;
+        const int init_done = machine.hdma_init_triggered || vline != 0 ||
+                              hc < 12 + (int32_t)machine.dma_d;
+        const int trig_done = machine.hdma_triggered ||
+                              vline >= (int32_t)machine.vblank_line || hc < 1104;
+        if (init_done && trig_done) { snes_hdma_last_clocks = 0; return; }
+    }
+    snes_hdma_bus_op(hc, clk);
+}
 static inline void snes_virt_line_wrap(void) {
-    const unsigned oldlen = snes_scanline_length((unsigned)snes_virt_line_cur);
+    const unsigned oldlen = snes_virt_line_len((unsigned)snes_virt_line_cur);
     snes_wrap_len = (int32_t)oldlen;
     snes_virt_line_cur = 0;
     machine.dma_d = (uint8_t)((machine.dma_d + oldlen) & 7u);
@@ -213,7 +236,7 @@ static inline void snes_virt_refresh_check(void) {
     if (machine.dram_done || !snes_virt_active) return;
     const int32_t H = 538 - (int32_t)(machine.dma_d & 7u);
     const int32_t ehc = snes_virt_eff_hc();
-    const unsigned vlen = snes_scanline_length(machine.virt_line_pending ? 0u : (unsigned)snes_virt_line_cur);
+    const unsigned vlen = snes_virt_line_len(machine.virt_line_pending ? 0u : (unsigned)snes_virt_line_cur);
     if (ehc >= H && ehc < (int32_t)vlen) {
         machine.dram_done = 1;
         snes_virt_hc += 40;
@@ -226,7 +249,7 @@ static inline void snes_virt_advance(unsigned clk) {
     snes_virt_hc += (int32_t)clk;
     snes_virt_master += clk;
     const unsigned vline = (unsigned)snes_virt_line_cur;
-    const unsigned vlen = snes_scanline_length(vline);
+    const unsigned vlen = snes_virt_line_len(vline);
     if (!machine.virt_line_pending && snes_virt_hc >= (int32_t)vlen &&
         vline + 1u >= snes_scanline_count())
         snes_virt_line_wrap();
@@ -239,7 +262,7 @@ static inline void snes_virt_after_hdma(void) {
         snes_virt_hc += (int32_t)hc;
         snes_virt_master += hc;
         const unsigned vline = (unsigned)snes_virt_line_cur;
-        const unsigned vlen = snes_scanline_length(vline);
+        const unsigned vlen = snes_virt_line_len(vline);
         if (!machine.virt_line_pending && snes_virt_hc >= (int32_t)vlen &&
             vline + 1u >= snes_scanline_count())
             snes_virt_line_wrap();
@@ -249,40 +272,40 @@ static inline void snes_virt_after_hdma(void) {
 static inline void snes_virt_read_begin(snes_cpu_t *c, uint32_t at, unsigned clk) {
     (void)at;
     if (c == &machine.cpu && !machine.s9x_idle_skip && snes_virt_active) {
-        snes_hdma_bus_op(snes_virt_eff_hc(), clk);
+        snes_virt_hdma(snes_virt_eff_hc(), clk);
         snes_virt_after_hdma();
         snes_virt_ops++;
         snes_cur_last_op_master = clk;
         snes_virt_advance(clk - 4u);
-        snes_auto_joypad_sync(snes_virt_master, (unsigned)snes_cpu_virt_line(), snes_virt_eff_hc());
+        snes_virt_joypad();
     }
 }
 static inline void snes_virt_read_end(snes_cpu_t *c, unsigned clk) {
     (void)clk;
     if (c == &machine.cpu && !machine.s9x_idle_skip && snes_virt_active) {
         snes_virt_advance(4u);
-        snes_auto_joypad_sync(snes_virt_master, (unsigned)snes_cpu_virt_line(), snes_virt_eff_hc());
+        snes_virt_joypad();
     }
 }
 static inline void snes_virt_write(snes_cpu_t *c, uint32_t at, unsigned clk) {
     (void)at;
     if (c == &machine.cpu && !machine.s9x_idle_skip && snes_virt_active) {
-        snes_hdma_bus_op(snes_virt_eff_hc(), clk);
+        snes_virt_hdma(snes_virt_eff_hc(), clk);
         snes_virt_after_hdma();
         snes_virt_ops++;
         snes_cur_last_op_master = clk;
         snes_virt_advance(clk);
-        snes_auto_joypad_sync(snes_virt_master, (unsigned)snes_cpu_virt_line(), snes_virt_eff_hc());
+        snes_virt_joypad();
     }
 }
 static inline void virt_io(void) {
     if (!machine.s9x_idle_skip && snes_virt_active) {
-        snes_hdma_bus_op(snes_virt_eff_hc(), 6u);
+        snes_virt_hdma(snes_virt_eff_hc(), 6u);
         snes_virt_after_hdma();
         snes_virt_ops++;
         if (machine.s9x_idle_skip || 1) snes_cur_last_op_master = 6u;
         snes_virt_advance(6u);
-        snes_auto_joypad_sync(snes_virt_master, (unsigned)snes_cpu_virt_line(), snes_virt_eff_hc());
+        snes_virt_joypad();
     }
 }
 #define VIO() virt_io()
@@ -746,11 +769,11 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
                         snes_slice_done = 1;
                         break;
                     }
-                    snes_hdma_bus_op(snes_virt_eff_hc(), 6u);
+                    snes_virt_hdma(snes_virt_eff_hc(), 6u);
                     if (snes_virt_active && snes_hdma_last_clocks) { snes_virt_hc += (int32_t)snes_hdma_last_clocks; snes_virt_master += snes_hdma_last_clocks; snes_hdma_last_clocks = 0; }
                     snes_virt_hc += 6;
                     snes_virt_master += 6;
-                    snes_auto_joypad_sync(snes_virt_master, (unsigned)snes_cpu_virt_line(), snes_virt_eff_hc());
+                    snes_virt_joypad();
                     budget--;
                 }
                 if (!snes_slice_done) cpu->slow = 0;
@@ -776,11 +799,11 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
                             snes_slice_done = 1;
                             break;
                         }
-                        snes_hdma_bus_op(snes_virt_eff_hc(), 6u);
+                        snes_virt_hdma(snes_virt_eff_hc(), 6u);
                         if (snes_virt_active && snes_hdma_last_clocks) { snes_virt_hc += (int32_t)snes_hdma_last_clocks; snes_virt_master += snes_hdma_last_clocks; snes_hdma_last_clocks = 0; }
                         snes_virt_hc += 6;
                         snes_virt_master += 6;
-                        snes_auto_joypad_sync(snes_virt_master, (unsigned)snes_cpu_virt_line(), snes_virt_eff_hc());
+                        snes_virt_joypad();
                         budget--;
                     }
                     if (!snes_slice_done) cpu->slow = 0;
@@ -1484,11 +1507,11 @@ SNES_INTERP_FN(snes_cpu_t *cpu, uint32_t until) {
                 }
             }
             while (internal_-- > 0) {
-                snes_hdma_bus_op(snes_virt_eff_hc(), 6u);
+                snes_virt_hdma(snes_virt_eff_hc(), 6u);
                 snes_virt_after_hdma();
                 snes_cur_last_op_master = 6u;
                 snes_virt_advance(6u);
-                snes_auto_joypad_sync(snes_virt_master, (unsigned)snes_cpu_virt_line(), snes_virt_eff_hc());
+                snes_virt_joypad();
             }
         }
         if (machine.s9x_idle_skip && !cpu->vec_custom) {
@@ -1623,7 +1646,7 @@ static int32_t snes_native_window(const snes_cpu_t *cpu, int32_t budget, unsigne
     if (!machine.dram_done) SNES_EVENT(538 - (int)(machine.dma_d & 7u));
     if (!machine.hdma_triggered && machine.scanline < machine.vblank_line) SNES_EVENT(1104);
     if (!machine.hdma_init_triggered && machine.scanline == 0) SNES_EVENT(12 + machine.dma_d);
-    if (machine.scanline + 1u >= snes_scanline_count()) SNES_EVENT(snes_scanline_length(machine.scanline));
+    if (machine.scanline + 1u >= snes_scanline_count()) SNES_EVENT(snes_virt_line_len(machine.scanline));
 #undef SNES_EVENT
     return (int32_t)((room - (int64_t)margin) / 6);
 }
@@ -1690,11 +1713,11 @@ static void __attribute__((noinline)) snes_self_branch_step(snes_cpu_t *cpu, uin
     if (!machine.s9x_idle_skip && snes_virt_active) {
         int internal_ = (int)left - snes_virt_ops;
         while (internal_-- > 0) {
-            snes_hdma_bus_op(snes_virt_eff_hc(), 6u);
+            snes_virt_hdma(snes_virt_eff_hc(), 6u);
             snes_virt_after_hdma();
             snes_cur_last_op_master = 6u;
             snes_virt_advance(6u);
-            snes_auto_joypad_sync(snes_virt_master, (unsigned)snes_cpu_virt_line(), snes_virt_eff_hc());
+            snes_virt_joypad();
         }
     }
     budget -= (int32_t)left;
