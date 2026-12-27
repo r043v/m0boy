@@ -88,9 +88,56 @@ static void color_calculation(void)
     expect("extended, three screens", 10, 10, 0x7c3e3e);   /* red/2 + (green + blue)/4 */
 }
 
+/* ST-058 chapter 14: a shadow halves the brightness of the top image, after colour calculation and offset. */
+static void shadows(void)
+{
+    /* normal shadow (type 0): every data bit set but the lowest one; the dot itself is not drawn */
+    scene(); reg(0xf0, 3); sprite(10, 10, 0x07fe); draw();
+    expect("normal shadow, SDCTL off", 10, 10, RED);
+    reg(0xe2, 0x0001); draw();
+    expect("normal shadow on NBG0", 10, 10, 0x7c0000);
+    reg(0xf0, 1); draw();
+    expect("normal shadow under NBG0", 10, 10, RED);
+    scene(); reg(0x20, 0); reg(0xf0, 3); reg(0xe2, 0x0020); sprite(10, 10, 0x07fe); draw();
+    expect("normal shadow on the back screen", 10, 10, 0x00007c);
+    reg(0xf0, 0); draw();
+    expect("a sprite of priority 0 casts no shadow", 10, 10, BLUE);
+
+    /* the transparent process window of the sprites takes their shadow away */
+    scene(); reg(0xf0, 3); reg(0xe2, 0x0001); sprite(10, 10, 0x07fe); sprite(20, 10, 0x07fe);
+    reg(0xc0, 0); reg(0xc2, 0); reg(0xc4, 30); reg(0xc6, 223); reg(0xd4, 0x0200); draw();
+    expect("shadow cut by the sprite window", 10, 10, RED);
+    expect("shadow outside the sprite window", 20, 10, 0x7c0000);
+
+    /* colour offset first (chapter 13), then the shadow */
+    scene(); reg(0xf0, 3); reg(0xe2, 0x0001); reg(0x110, 0x0001); reg(0x116, 0x40); sprite(10, 10, 0x07fe); draw();
+    expect("shadow after colour offset", 10, 10, 0x7c2000);
+
+    /* types 8-F: 8 bit words; type 8 has its priority in bit 7 and 7 bits of data */
+    scene(); reg(0xe0, 8); reg(0xf0, 0x0300); reg(0xe2, 0x0001); sprite(10, 10, 0x00fe); draw();
+    expect("normal shadow of a type 8 sprite", 10, 10, 0x7c0000);
+
+    /* MSB shadow, types 2-7: a sprite with the bit set is shaded itself, whatever SDCTL says */
+    scene(); reg(0xe0, 2); reg(0xf0, 3); sprite(10, 10, 0x8004); draw();
+    expect("sprite shadow", 10, 10, 0x404040);
+    reg(0xf0, 1); reg(0xe2, 0x0101); draw();
+    expect("a sprite shadow under a background leaves it alone", 10, 10, RED);
+    /* only the bit: a transparent shadow, when TPSDSL asks for it */
+    scene(); reg(0xe0, 2); reg(0xf0, 3); reg(0xe2, 0x0001); sprite(10, 10, 0x8000); draw();
+    expect("transparent shadow disabled", 10, 10, RED);
+    reg(0xe2, 0x0101); draw();
+    expect("transparent shadow", 10, 10, 0x7c0000);
+    reg(0xe2, 0x0100); draw();
+    expect("transparent shadow, NBG0 not enabled", 10, 10, RED);
+    /* a normal shadow pattern wins over the bit (14.1) */
+    scene(); reg(0xe0, 2); reg(0xf0, 3); reg(0xe2, 0x0001); sprite(10, 10, 0x87fe); draw();
+    expect("normal shadow with the bit set", 10, 10, 0x7c0000);
+}
+
 int main(void)
 {
     color_calculation();
+    shadows();
     printf("%u failures\n", failures);
     return failures != 0;
 }

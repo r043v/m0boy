@@ -1583,6 +1583,7 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
             ((!sp_rgb_mode && sptype >= 2 && sptype < 8 && (px & 0x8000)) << 4);
         Screen stack[3] = {back_screen, back_screen, back_screen};
         unsigned sprite_ratio = 0;
+        unsigned shade = 0, shade_priority = 0;       // the screens a sprite shadow halves, and its priority
         for (int n = 3; n >= 0; n--) {               // NBG0 wins priority ties, so it is tested last with >=
             if (!bg[n].on || !bg[n].prio || window_cut(f->windows[n], inside)) continue;
             uint32_t c;
@@ -1629,6 +1630,16 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
                 const unsigned pi = (raw >> pr_shift[sptype]) & pr_mask[sptype];
                 data = raw & ((1u << data_bits[sptype]) - 1u);
                 if (!data) opaque = 0;
+                // Chapter 14.  SDCTL bits 0-5 are the source bits of the screens.  A normal shadow (all data bits
+                // but the lowest) and a transparent one (only the MSB, TPSDSL set) are not drawn and shade what is
+                // under them; a sprite with the MSB set shades itself.  A sprite window takes the MSB for itself.
+                if (data == (1u << data_bits[sptype]) - 2u) {
+                    opaque = 0;
+                    shade = reg(s, 0xe2) & 0x3f;
+                } else if (sptype >= 2 && sptype < 8 && (raw & 0x8000) && !f->sprite8 && !(reg(s, 0xe0) & 0x10)) {
+                    if (!(raw & 0x7fff)) shade = reg(s, 0xe2) & 0x100 ? reg(s, 0xe2) & 0x3f : 0;
+                    else if (data) shade = SRC_SPRITE;
+                }
                 prio = (reg(s, 0xf0 + (pi >> 1) * 2) >> ((pi & 1) * 8)) & 7;
                 c = cram_color(s, data + (f->sp_caos << 8));
                 if (general) {
@@ -1636,6 +1647,7 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
                     msb = cram_msb(s, data + (f->sp_caos << 8));   // of the colour data, not of the sprite word
                 }
             }
+            shade_priority = prio;
             if (opaque && prio) {
                 unsigned source = SRC_SPRITE;
                 if (general) {
@@ -1656,6 +1668,8 @@ static inline __attribute__((always_inline)) void compose_line(const Frame *f, c
             col = calculate(f, stack, sprite_ratio);
         if (f->offset_enable & source)
             col = apply_color_offset(col, f->offsets[(f->offset_select & source) != 0]);
+        if ((shade & source) && shade_priority && shade_priority >= stack[0].priority)
+            col = 0xff000000u | ((col >> 1) & 0x7f7f7f);
         out[x] = col;
     }
 }

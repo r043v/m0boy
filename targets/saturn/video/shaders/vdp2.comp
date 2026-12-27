@@ -947,7 +947,8 @@ struct Sprite {
     uint rgb;
     uint priority;
     uint ratio;     // colour calculation ratio, already 31 - CCRS
-    bool shadow;    // normal shadow pattern: darkens what is under it, not drawn itself
+    bool shadow;    // normal or transparent shadow: not drawn itself
+    bool darkens;   // ... and it halves the screens SDCTL names under it
     bool sd;        // MSB shadow / sprite window bit
     bool msb;       // MSB of the sprite word, for the "colour data MSB" calculation condition
 };
@@ -978,7 +979,7 @@ Sprite fetchSprite(uvec2 p)
 {
     Sprite s;
     s.opaque = false; s.rgb = 0u; s.priority = 0u; s.ratio = 31u;
-    s.shadow = false; s.sd = false; s.msb = false;
+    s.shadow = false; s.darkens = false; s.sd = false; s.msb = false;
     uint sx = gHires ? 2u : 1u;
     uvec2 dot = uvec2(p.x + gMargin, p.y) * SCALE + gSub;
     bool woven = screen.spriteWordOffset >> 31u != 0u;
@@ -1031,7 +1032,10 @@ Sprite fetchSprite(uvec2 p)
     uint rest = raw & (type < 8u ? 0x7fffu : 255u);
     if (rest == 0u && !s.sd) return s;
     s.opaque = true;
-    s.shadow = data == (1u << bits) - 2u;
+    bool normalShadow = data == (1u << bits) - 2u;
+    bool bare = s.sd && rest == 0u;   // only the MSB: a transparent shadow, or a dot of the sprite window
+    s.shadow = normalShadow || bare;
+    s.darkens = normalShadow || (bare && !spriteWindow && (R0E2() & 0x100u) != 0u);
     uint priorityIndex = prWidth[type] == 0u ? 0u : (raw >> prShift[type]) & ((1u << prWidth[type]) - 1u);
     uint ratioIndex = ccWidth[type] == 0u ? 0u : (raw >> ccShift[type]) & ((1u << ccWidth[type]) - 1u);
     s.priority = spritePriorityRegister(priorityIndex);
@@ -1090,7 +1094,7 @@ uint gradationDot(uint screen, uvec2 q)
 {
     if (screen == 0u) {
         Sprite s = fetchSprite(q);
-        return s.opaque ? s.rgb : 0u;
+        return s.opaque && !s.shadow ? s.rgb : 0u;
     }
     uint color, priority;
     bool calc;
@@ -1361,14 +1365,6 @@ void main()
             }
         }
 
-        // Sprite shadow: darkens the top layer when a shadow dot sits at or above its priority.
-        if (sp.priority >= gTop.priority && (sp.shadow || (sp.sd && (R0E0() & 16u) == 0u))) {
-            uint sdctl = R0E2();
-            bool enabled = top == LAYER_SPRITE ? sp.sd
-                         : top == LAYER_BACK ? (sdctl & 0x20u) != 0u
-                         : ((sdctl >> (top == LAYER_RBG0 ? 4u : top - LAYER_NBG0)) & 1u) != 0u;
-            if (enabled) out0 >>= 1;
-        }
 
 #ifdef RASTER
         // SATURN_MESH=alpha: the mesh dot left over this one, half of it, when its priority shows it.
@@ -1380,7 +1376,18 @@ void main()
         }
 #endif
 
-        frame.pixels[(uint(p.y) * SCALE + gSub.y) * width * SCALE + (p.x + gMargin) * SCALE + gSub.x] = colorOffset(pack(out0), 1u << offsetBit(top));
+        uint final_ = colorOffset(pack(out0), 1u << offsetBit(top));
+        // Sprite shadow (after colour calculation and offset): halves the top image when a shadow dot sits at or above
+        // its priority.  A shadow shades the screens SDCTL names; a sprite with its MSB set, only itself.
+        if (sp.priority != 0u && sp.priority >= gTop.priority && (sp.darkens || sp.sd)
+            && !windowHit(windowControl(0u), p, true)) {
+            uint sdctl = R0E2();
+            bool enabled = top == LAYER_SPRITE ? sp.sd && (R0E0() & 16u) == 0u
+                         : sp.darkens && (top == LAYER_BACK ? (sdctl & 0x20u) != 0u
+                                                            : ((sdctl >> (top == LAYER_RBG0 ? 4u : top - LAYER_NBG0)) & 1u) != 0u);
+            if (enabled) final_ = 0xff000000u | ((final_ >> 1) & 0x7f7f7fu);
+        }
+        frame.pixels[(uint(p.y) * SCALE + gSub.y) * width * SCALE + (p.x + gMargin) * SCALE + gSub.x] = final_;
         if (!SPLIT) break;
         if (++next.x == end.x) { next.x = first.x; ++next.y; }
     } while (next.y < end.y);

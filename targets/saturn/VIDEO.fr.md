@@ -374,6 +374,10 @@ logiciel a deux compositeurs compilés à part : le simple, et le général, pri
   sprites (`SPCTL`, `CCRS`), fenêtre de calcul, calcul étendu. La condition « bit de poids fort » d'un sprite regarde la
   donnée couleur (mémoire couleur), pas le mot du sprite (le shader se trompait). L'écran du fond n'a pas de bit
   d'activation : le bit 15 de `CCCTL` est celui de la gradation.
+- **Ombres** (chapitre 14) : ombre normale (tous types, donc la priorité des types 8 à F est lue), ombre de sprite et
+  ombre transparente par le bit de poids fort (types 2 à 7, `TPSDSL`), `SDCTL`, après le calcul de couleur et le décalage.
+  Le shader corrigé aussi : l'ombre venait avant le décalage, une ombre transparente dessinait la couleur 0, une ombre de
+  sprite cachée et un sprite de priorité 0 assombrissaient les fonds, comme une ombre coupée par la fenêtre.
 - **Absent du tracé logiciel** : la gradation (`BOKEN`).
 
 ## Image large : `SATURN_WIDE` (23 décembre 2026)

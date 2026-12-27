@@ -26,7 +26,8 @@ static void scene(void)
     for (unsigned i = 0; i < sizeof machine.state.cram; i++) machine.state.cram[i] = (uint8_t)rnd(256);
     for (unsigned b = 0; b < 2; b++)
         for (unsigned at = 0; at < sizeof machine.state.framebuffer[b];) {
-            const unsigned word = rnd(3) ? 0 : rnd(65536);
+            static const uint16_t shadows[] = { 0x07fe, 0x47fe, 0x87fe, 0xc7fe, 0x00fe, 0x007e, 0x8000 };
+            const unsigned word = rnd(3) ? 0 : rnd(8) ? rnd(65536) : shadows[rnd(7)];
             for (unsigned n = 1 + rnd(40); n && at < sizeof machine.state.framebuffer[b]; n--, at += 2) {
                 machine.state.framebuffer[b][at] = (uint8_t)(word >> 8);
                 machine.state.framebuffer[b][at + 1] = (uint8_t)word;
@@ -75,10 +76,11 @@ static unsigned regs_at(unsigned at) { return (unsigned)machine.state.vdp2_regs[
 /* Only what the software renderer knows. */
 static void simplify(void)
 {
-    reg(0x22, 0); reg(0xe2, 0); reg(0xe8, 0); reg(0xea, 0); reg(0xee, 0);
+    reg(0x22, 0); reg(0xe8, 0); reg(0xea, 0); reg(0xee, 0);
     reg(0xec, regs_at(0xec) & 0x077f);                    /* no gradation */
-    /* no dot without colour data but with a priority, no shadow code; MSB shadow and sprite window left out */
-    const unsigned spctl = regs_at(0xe0) & ~0x10u;
+    /* no dot without colour data but with a priority or a ratio (transparent here, drawn by the shader) */
+    unsigned spctl = regs_at(0xe0);
+    if (spctl & 0x20u) spctl &= ~0x10u;                   /* a sprite window wants palette data only (8.1) */
     reg(0xe0, spctl);
     static const uint8_t bits[16] = { 11, 11, 11, 11, 10, 11, 10, 9, 7, 6, 6, 6, 8, 8, 8, 8 };
     const unsigned type = spctl & 15u, mask = (1u << bits[type]) - 1u;
@@ -91,7 +93,7 @@ static void simplify(void)
                 continue;
             }
             const unsigned data = word & mask;
-            if (!data || data == mask - 1u || (type >= 2 && type < 8 && (word & 0x8000u))) dot[0] = dot[1] = 0;
+            if (!data && !(type >= 2 && type < 8 && word == 0x8000u)) dot[0] = dot[1] = 0;
         }
 }
 
