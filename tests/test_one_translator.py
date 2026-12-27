@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""One translator per processor (platform conventions, docs/CONVENTIONS in deepeel).
+
+For every processor: the file that turns its instructions into C is unique, and
+every platform with that processor goes through it.  The check is on the
+sources: the translator is defined once, and each platform's generator calls it.
+"""
+import pathlib
+import re
+import sys
+
+SRC = pathlib.Path(__file__).resolve().parent.parent / "recompiler" / "src"
+
+# processor: (translator file, its entry point, {platform generator: call})
+PROCESSORS = {
+    "sm83": ("codegen/meta_emitter.cpp", r"\bGenerator::emit_region\(",
+             {"main.cpp": r"\brun_meta_target\("}),
+    "z80": ("cpu/z80/translate.cpp", r"\bEmitter::emit_region\(",
+            {"system/sg1000/emitter.cpp": r"z80tr::translate\(",
+             "system/neogeo/z80_emitter.cpp": r"z80tr::translate\(",
+             "system/megadrive/generator.cpp": r"z80tr::emit_ram_code\(",
+             "system/ngp/generator.cpp": r"z80tr::emit_ram_code\("}),
+    "6502": ("cpu/m6502/translator.cpp", r"\bauto emit_region = ",
+             {"system/nes/emitter.cpp": r"m6502tr::",
+              "system/pce/emitter.cpp": r"m6502tr::"}),
+    "6809": ("system/vectrex/emitter.cpp", r"\bEmitter::emit_region\(", {}),
+    "68000": ("cpu/m68k/emitter.cpp", r"\bstd::string emit_m68k\(",
+              {"system/megadrive/generator.cpp": r"m68k::emit_m68k\(",
+               "system/neogeo/generator.cpp": r"m68k::emit_m68k_banked\(",
+               "saturn_sound.h": r"m68k::emit_m68k_ram\("}),
+    "65c816": ("system/snes/emitter.cpp", r"\bEmitter::emit_region\(", {}),
+    "tlcs900h": ("system/ngp/emitter.cpp", None, {}),
+    "v30mz": ("system/wonderswan/emitter.cpp", r"\bEmitter::emit_region\(", {}),
+    "x86-32": ("system/dos/emitter.cpp", None, {}),
+    "m0plus": ("system/m0plus/generator.cpp", None, {}),
+}
+
+
+def main():
+    texts = {p.relative_to(SRC).as_posix(): p.read_text(errors="replace")
+             for p in SRC.rglob("*") if p.suffix in (".cpp", ".h")}
+    errors = []
+    for cpu, (translator, entry, users) in PROCESSORS.items():
+        if translator not in texts:
+            errors.append(f"{cpu}: {translator} is missing")
+            continue
+        for user, call in users.items():
+            if not re.search(call, texts.get(user, "")):
+                errors.append(f"{cpu}: {user} does not call the shared translator ({call})")
+        if entry and not re.search(entry, texts[translator]):
+            errors.append(f"{cpu}: {translator} does not define {entry}")
+    # a second translator would need its own per-region or per-opcode emitter:
+    # the only files that define one are the translators above (Saturn's
+    # fidelity and port emitters share the SH-2 decoder, ARMv4T has its own)
+    known = {t for t, _, _ in PROCESSORS.values()} | {"saturn_port.h", "saturn_code.h"}
+    emitters = re.compile(r"\b(?:Emitter|Generator)::emit_region\(|\binline Emitted emit_region\(")
+    for name, text in texts.items():
+        if emitters.search(text) and name not in known and not name.startswith("cpu/armv4t/"):
+            errors.append(f"unlisted translator: {name}")
+    if errors:
+        print("\n".join(errors))
+        return 1
+    print(f"one translator per processor: {len(PROCESSORS)} processors checked")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

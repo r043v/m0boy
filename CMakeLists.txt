@@ -693,6 +693,8 @@ if(BUILD_TESTS)
     add_test(NAME m0plus_native_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_m0plus_e2e.py"
                 "$<TARGET_FILE:m0recomp>")
+    add_test(NAME one_translator_per_processor
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_one_translator.py")
     add_test(NAME compile_batch_source_systems
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_compile_batch.py")
     add_executable(test_z80_execution tests/test_z80_execution.cpp)
@@ -792,15 +794,18 @@ if(BUILD_TESTS)
         add_test(NAME nes_end_to_end
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_nes_e2e.py"
         )
-        set_tests_properties(nes_end_to_end PROPERTIES TIMEOUT 300)
+        set_tests_properties(nes_end_to_end PROPERTIES TIMEOUT 300
+            ENVIRONMENT "M0RECOMP=$<TARGET_FILE:m0recomp>")
         add_test(NAME pce_end_to_end
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_pce_e2e.py"
         )
-        set_tests_properties(pce_end_to_end PROPERTIES TIMEOUT 300)
+        set_tests_properties(pce_end_to_end PROPERTIES TIMEOUT 300
+            ENVIRONMENT "M0RECOMP=$<TARGET_FILE:m0recomp>")
         add_test(NAME vectrex_end_to_end
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_vectrex_e2e.py"
         )
-        set_tests_properties(vectrex_end_to_end PROPERTIES TIMEOUT 600)
+        set_tests_properties(vectrex_end_to_end PROPERTIES TIMEOUT 600
+            ENVIRONMENT "M0RECOMP=$<TARGET_FILE:m0recomp>")
         add_test(NAME pico8_native_end_to_end
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_pico8_e2e.py"
                     --recompiler "$<TARGET_FILE:m0recomp>")
