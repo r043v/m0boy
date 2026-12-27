@@ -39,12 +39,11 @@ size_t banks(uint32_t size) { return (size_t(size) + 0x3fff) & ~size_t(0x3fff); 
 // Which bytes of the program ROMs start an instruction, from deepeel's .cov;
 // the sound ROMs' starts are collected with their physical offsets for the
 // Z80 platform (m0boy/cpu/z80/translate.h).
-std::vector<uint8_t> read_starts(const fs::path &path, const NgRoms &rom,
+std::vector<uint8_t> read_starts(const std::vector<fs::path> &paths, const NgRoms &rom,
                                  std::vector<SoundCovLine> &m_lines,
                                  std::vector<SoundCovLine> &sm1_lines,
                                  std::string &error)
 {
-    std::ifstream in(path);
     std::vector<uint8_t> starts(banks(rom.p.size) + banks(rom.bios.size) + banks(rom.m.size) + banks(rom.sm1.size));
     const size_t mbase = banks(rom.p.size) + banks(rom.bios.size);
     const size_t sm1base = mbase + banks(rom.m.size);
@@ -59,57 +58,26 @@ std::vector<uint8_t> read_starts(const fs::path &path, const NgRoms &rom,
         l.hits = hits;
         (sm1 ? sm1_lines : m_lines).push_back(std::move(l));
     };
-    deepeel::each_cov_line(in, [&](const deepeel::CovLine &line) {
-        /* a static mark has no start bit: each of its bytes is offered */
-        const bool static_only = line.code() && !(line.flags & deepeel::kExecuted);
-        const bool start = (line.flags & deepeel::kStart) || static_only;
-        if (start && line.at() < starts.size()) starts[line.at()] = 1, ++found;
-        if (start) {
-            sound_line(false, line.at(), line.cpu, line.hits);
-            sound_line(true, line.at(), line.cpu, line.hits);
+    for (const fs::path &path : paths) {
+        std::ifstream in(path);
+        if (!in) {
+            error = "Cannot read coverage file: " + path.string();
+            starts.clear();
+            return starts;
         }
-    });
-    /* "z80 ADDR BYTES" records (the same dialect as the Mega Drive profile):
-     * match the bytes in the sound ROMs to recover their physical offset */
-    in.clear();
-    in.seekg(0);
-    auto matches = [](NgRom r, size_t off, const std::vector<uint8_t>& bytes) {
-        if (off >= r.size || bytes.empty()) return false;
-        for (size_t k = 0; k < bytes.size(); ++k) {
-            const size_t at = off + k;
-            const uint8_t want = at < r.size ? r.bytes[at] : 0xff;
-            if (want != bytes[k]) return false;
-        }
-        return true;
-    };
-    std::string line;
-    while (std::getline(in, line)) {
-        if (line.rfind("z80 ", 0) != 0) continue;
-        std::istringstream fields(line.substr(4));
-        std::string address, hex, token;
-        if (!(fields >> address >> hex)) continue;
-        while (fields >> token) hex += token;
-        if (hex.empty() || (hex.size() & 1u)) continue;
-        unsigned long pc = 0;
-        try { pc = std::stoul(address, nullptr, 16); } catch (...) { continue; }
-        if (pc > 0xffffu) continue;
-        std::vector<uint8_t> bytes;
-        bool bad = false;
-        for (size_t k = 0; k + 1 < hex.size(); k += 2) {
-            try { bytes.push_back(static_cast<uint8_t>(std::stoul(hex.substr(k, 2), nullptr, 16))); }
-            catch (...) { bad = true; break; }
-        }
-        if (bad || bytes.empty() || bytes.size() > 16) continue;
-        if (pc < 0x8000u) {
-            if (matches(rom.m, pc, bytes)) { m_lines.push_back({static_cast<uint32_t>(pc), {static_cast<uint32_t>(pc)}, 1}); ++found; }
-            if (matches(rom.sm1, pc, bytes)) { sm1_lines.push_back({static_cast<uint32_t>(pc), {static_cast<uint32_t>(pc)}, 1}); ++found; }
-        } else if (pc < 0xf800u && matches(rom.m, pc, bytes)) {
-            m_lines.push_back({static_cast<uint32_t>(pc), {static_cast<uint32_t>(pc)}, 1});
-            ++found;
-        }
+        deepeel::each_cov_line(in, [&](const deepeel::CovLine &line) {
+            /* a static mark has no start bit: each of its bytes is offered */
+            const bool static_only = line.code() && !(line.flags & deepeel::kExecuted);
+            const bool start = (line.flags & deepeel::kStart) || static_only;
+            if (start && line.at() < starts.size()) starts[line.at()] = 1, ++found;
+            if (start) {
+                sound_line(false, line.at(), line.cpu, line.hits);
+                sound_line(true, line.at(), line.cpu, line.hits);
+            }
+        });
     }
     if (!found) {
-        error = "no instruction start in " + path.string();
+        error = "no instruction start in " + paths.front().string();
         starts.clear();
     }
     return starts;
@@ -168,7 +136,7 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
 }
 } // namespace
 
-bool generate(const fs::path &targets, const fs::path &cart, const fs::path &coverage,
+bool generate(const fs::path &targets, const fs::path &cart, const std::vector<fs::path> &coverage,
               const fs::path &output, std::string &error)
 {
     NgRoms rom;

@@ -2,7 +2,7 @@
 // SH-2 to C for the port build (SATURN_PORT): the game's operations and memory accesses, nothing of the CPU's
 // micro-timing.  One C function per region, a set of basic blocks tied by direct branches: SH-2 registers are the
 // context's, branches are gotos, calls are C calls.  Time advances once per block (`left -= n`).
-// The input is a saturn-code-v1 profile (rows `hits pc bytes(16)`), optionally with `E pc` lines: addresses the
+// The input is deepeel Saturn coverage v1 (PC in @, 16 bytes in two ~ tokens), optionally with entry flags: addresses the
 // port had to enter through its interpreter.  Several rows may give the same address (overlays): the rows are
 // sorted into consistent images, and an address may then belong to several regions; the runtime picks the one
 // whose bytes are in memory (saturn_port_core.h).
@@ -56,26 +56,36 @@ inline void read(std::istream& in, Profile& profile, std::string& error) {
         return;
     }
     profile.files++;
-    if (line != saturn_code::header) { error = std::string("the first line is not ") + saturn_code::header; return; }
+    if (!saturn_code::is_profile_header(line)) { error = "the first line is not a deepeel Saturn coverage v1 header"; return; }
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
-        if (line[0] == 'E' && line.size() == 10) {
-            profile.entries.insert((uint32_t)std::strtoul(line.c_str() + 2, nullptr, 16));
-            continue;
-        }
-        if (line[0] == 'D') {
+        m0boy::deepeel::CovLine l;
+        if (!m0boy::deepeel::parse_cov_line(line, l)) { error = "invalid line " + line; return; }
+        const uint32_t pc = saturn_code::line_pc(l);
+        if (l.flags & saturn_code::kSaturnOpcode) continue;
+        if ((l.flags & m0boy::deepeel::kData) && (l.flags & saturn_code::kSaturnDsp)) {
+            if (l.context.size() != 128) { error = "invalid effect program line"; return; }
             saturn_dsp::Program program;
-            if (!saturn_dsp::parse(line, program)) { error = "invalid effect program " + line.substr(0, 40); return; }
+            for (unsigned w = 0; w < 128; w++)
+                for (unsigned k = 0; k < 8; k++) program[w * 8 + k] = (uint8_t)(l.context[w] >> (8u * (7u - k)));
             profile.dsp.insert(program);
             continue;
         }
+        if (l.flags & m0boy::deepeel::kEntered) {
+            profile.entries.insert(pc);
+            if (l.context.empty()) continue;
+        }
+        if (l.flags & m0boy::deepeel::kData) { error = "invalid data line " + line; return; }
+        if (l.context.empty()) { error = "invalid line " + line; return; }
         Row row;
-        if (line.size() == 50 && line[0] == 'M' && line[1] == ' ' && saturn_code::parse_row(line.substr(2), row)) {
+        row.pc = pc;
+        row.hits = l.hits;
+        if (!saturn_code::code_tokens(l, row.code)) { error = "invalid line " + line; return; }
+        if (l.flags & saturn_code::kSaturnSound) {
             profile.sound.push_back(row);
             continue;
         }
-        if (!saturn_code::parse_row(line, row)) { error = "invalid line " + line; return; }
         // the address and four words: what follows may be data
         std::string key(reinterpret_cast<const char*>(&row.pc), sizeof row.pc);
         key.append(reinterpret_cast<const char*>(row.code), 8);
@@ -1017,7 +1027,7 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
             filled = 0;
             part_first = id;
             code = &open("port_code_" + std::to_string(part) + ".c");
-            *code << "/* Written by m0recomp from a saturn-code-v1 profile. */\n#include \"saturn_port.h\"\n";
+            *code << "/* Written by m0recomp from a deepeel Saturn coverage v1 profile. */\n#include \"saturn_port.h\"\n";
         }
         const auto found = wait_loops(r, all_images[r.image], all_patches[r.image], all_blocks[r.image], waits, stats.waits);
         const Emitted e = emit_region(id, r, all_images[r.image], all_patches[r.image], all_blocks[r.image], profile.edits, edited, found);
@@ -1044,7 +1054,7 @@ inline Stats emit(const Profile& profile, const std::function<std::ostream&(cons
     if (code) *code << "PortFn *const port_part" << part << "[] = {" << table.str() << "};\n";
     std::stable_sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     std::ostream& out = open("port_table.c");
-    out << "/* Written by m0recomp from a saturn-code-v1 profile. */\n#include \"saturn_port.h\"\n";
+    out << "/* Written by m0recomp from a deepeel Saturn coverage v1 profile. */\n#include \"saturn_port.h\"\n";
     for (size_t k = 1; k <= part; k++) out << "extern PortFn *const port_part" << k << "[];\n";
     out << "PortFn *const *const port_parts[] = { 0,";
     for (size_t k = 1; k <= part; k++) out << " port_part" << k << ",";

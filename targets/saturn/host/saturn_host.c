@@ -33,13 +33,14 @@ static void sample_block(uint32_t pc, const uint8_t *code)
 
 static void save_blocks(void)
 {
-    fprintf(block_file, "saturn-blocks-v1\n");
+    fprintf(block_file, "# deepeel saturn coverage v1: bank offset flags hits @address ~context\n");
     for (unsigned i = 0; i < 65536; ++i) {
         BlockSample *b = &samples[i];
         if (!b->hits) continue;
-        fprintf(block_file, "%08x%08x", b->hits, b->pc);
-        for (unsigned j = 0; j < 16; ++j) fprintf(block_file, "%02x", b->code[j]);
-        fputc('\n', block_file);
+        unsigned long long hi = 0, lo = 0;
+        for (unsigned j = 0; j < 8; ++j) { hi = hi << 8 | b->code[j]; lo = lo << 8 | b->code[8 + j]; }
+        fprintf(block_file, "%02x %04x 21 %u @%08x ~%016llx ~%016llx\n",
+                b->pc >> 14, b->pc & 0x3fff, b->hits, b->pc, hi, lo);
     }
     if (dropped_samples) fprintf(stderr, "block profile: %llu samples dropped (collisions)\n", dropped_samples);
     fclose(block_file);
@@ -47,13 +48,27 @@ static void save_blocks(void)
 }
 
 static uint8_t seen[65536], saved[65536];
-static M0NativeCode code_profile = { NULL, "deepeel-saturn-sh2-v1", seen, 65536, 4 };
+static const char *code_profile_path;
 
 void saturn_code_flush(void)
 {
-    if (!code_profile.path || !memcmp(saved, seen, sizeof seen)) return;
-    if (m0_code_save(&code_profile)) memcpy(saved, seen, sizeof seen);
-    else fprintf(stderr, "Cannot merge code profile: %s\n", code_profile.path);
+    if (!code_profile_path || !memcmp(saved, seen, sizeof seen)) return;
+    char tmp[4120];
+    int n = snprintf(tmp, sizeof tmp, "%s.new", code_profile_path);
+    if (n < 0 || (size_t)n >= sizeof tmp) return;
+    FILE *f = fopen(tmp, "w");
+    if (!f) { fprintf(stderr, "Cannot merge code profile: %s\n", code_profile_path); return; }
+    fprintf(f, "# deepeel saturn coverage v1: bank offset flags hits @address ~context\n");
+    for (unsigned op = 0; op < 65536; op++)
+        if (seen[op]) fprintf(f, "00 %04x 121 1 @00000000\n", op);
+    int ok = !ferror(f) && fclose(f) == 0;
+#ifdef _WIN32
+    if (ok) ok = MoveFileExA(tmp, code_profile_path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    if (ok) ok = rename(tmp, code_profile_path) == 0;
+#endif
+    if (ok) memcpy(saved, seen, sizeof seen);
+    else { remove(tmp); fprintf(stderr, "Cannot merge code profile: %s\n", code_profile_path); }
 }
 #include "saturn_vdp.h"
 
@@ -327,17 +342,30 @@ int main(int argc, char **argv)
         s->block_sample = sample_block;
     }
     static char code_path[4096];
-    code_profile.path = getenv("M0_CODE");
-    if (!code_profile.path && window) {
+    code_profile_path = getenv("M0_CODE");
+    if (!code_profile_path && window) {
         int n = snprintf(code_path, sizeof code_path, "%s-found.code", base);
         if (n < 0 || (size_t)n >= sizeof code_path) return 2;
-        code_profile.path = code_path;
+        code_profile_path = code_path;
     }
-    if (code_profile.path && *code_profile.path) {
+    if (code_profile_path && *code_profile_path) {
+        FILE *prior = fopen(code_profile_path, "r");
+        if (prior) {
+            char line[64];
+            if (fgets(line, sizeof line, prior) && strstr(line, "coverage v1") && strstr(line, "saturn")) {
+                while (fgets(line, sizeof line, prior)) {
+                    unsigned bank, off, flags, hits;
+                    if (sscanf(line, "%x %x %x %u", &bank, &off, &flags, &hits) == 4 && (flags & 0x100u) && off < 65536u)
+                        seen[off] = 1;
+                }
+            }
+            fclose(prior);
+        }
+        memcpy(saved, seen, sizeof seen);
         s->code_seen = seen;
         atexit(saturn_code_flush);
-        fprintf(stderr, "Code profile: %s\n", code_profile.path);
-    } else code_profile.path = NULL;
+        fprintf(stderr, "Code profile: %s\n", code_profile_path);
+    } else code_profile_path = NULL;
 #ifdef SATURN_CODE_PROFILE
     // diagnostic build: every executed instruction of both SH-2, merged into one file for m0recomp
     const char *code_rows = getenv("SATURN_CODE_PROFILE");

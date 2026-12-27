@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "m0boy/deepeel_cov.h"
 
 extern "C" {
 #include "saturn.h"
@@ -17,45 +18,62 @@ extern "C" {
 
 namespace saturn_code {
 
-/* A saturn-code-v1 profile (the diagnostic build's SATURN_CODE_PROFILE=file, sh2.c code_profile_save):
- * one row per instruction PC executed by either SH-2: its hits, its address and the 16 bytes seen
- * there first.  An instruction's opcode is the first two bytes of its own row. */
+/* A Saturn profile is deepeel's common coverage v1.  Each instruction row
+ * carries its logical PC in @, its 16 live bytes in two ~ tokens (big-endian
+ * halves), and hits in the usual field.  A sound 68000 row has the sound bit;
+ * an entry-only line has kEntered and no code tokens. */
 struct Row {
     uint64_t hits = 0;
     uint32_t pc = 0;
     uint8_t code[16] = {};
 };
 
-inline constexpr const char* header = "saturn-code-v1";
+enum : unsigned { kSaturnSound = 0x40, kSaturnDsp = 0x80, kSaturnOpcode = 0x100 };
+inline constexpr const char* header = "# deepeel saturn coverage v1";
 
-// One profile line: 48 lowercase hex digits (hits, pc, 16 bytes).
-inline bool parse_row(const std::string& line, Row& row) {
-    if (line.size() != 48 || line.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
-    const auto hex = [&line](size_t at, size_t digits) {
-        uint64_t value = 0;
-        for (size_t i = 0; i < digits; i++) {
-            const char c = line[at + i];
-            value = value << 4 | (unsigned)(c <= '9' ? c - '0' : c - 'a' + 10);
-        }
-        return value;
-    };
-    row.hits = hex(0, 8);
-    row.pc = (uint32_t)hex(8, 8);
-    for (unsigned i = 0; i < 16; i++) row.code[i] = (uint8_t)hex(16 + 2 * i, 2);
+inline bool code_tokens(const m0boy::deepeel::CovLine& line, uint8_t code[16]) {
+    if (line.context.size() != 2) return false;
+    for (unsigned i = 0; i < 8; i++) code[i] = (uint8_t)(line.context[0] >> (8u * (7u - i)));
+    for (unsigned i = 0; i < 8; i++) code[8 + i] = (uint8_t)(line.context[1] >> (8u * (7u - i)));
     return true;
 }
 
-// The rows of a profile whose header line was read: blank lines ignored.  `error` stays empty on success.
+inline uint32_t line_pc(const m0boy::deepeel::CovLine& line) {
+    return !line.cpu.empty() ? line.cpu[0] : line.at();
+}
+
+inline bool is_profile_header(const std::string& line) {
+    std::string h = line;
+    if (!h.empty() && h.back() == '\r') h.pop_back();
+    return m0boy::deepeel::is_cov_header(h);
+}
+
+// The rows of a profile: 16 executed bytes and the logical PC.  Other v1
+// lines of the same file (sound 68000, DSP programs, entries) are skipped.
 inline std::vector<Row> read_rows(std::istream& in, std::string& error) {
     std::string line;
     std::vector<Row> rows;
     for (unsigned number = 1; std::getline(in, line);) {
         ++number;
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty() || line[0] == '#' || (line[0] == 'E' && line.size() == 10) || (line[0] == 'M' && line.size() == 50) || !line.compare(0, 2, "D ")) continue;   // an entry of the port code, the sound 68000, a program of the sound DSP (saturn_port.h)
+        if (line.empty() || line[0] == '#') continue;
+        m0boy::deepeel::CovLine l;
+        if (!m0boy::deepeel::parse_cov_line(line, l)) {
+            error = "line " + std::to_string(number) + " is not deepeel coverage v1";
+            return {};
+        }
+        if (l.flags & ((unsigned)m0boy::deepeel::kData | (unsigned)kSaturnDsp | (unsigned)kSaturnOpcode)) continue;
+        if (l.context.empty()) {
+            if (l.flags & m0boy::deepeel::kEntered) continue;
+            error = "line " + std::to_string(number) + " has no instruction bytes";
+            return {};
+        }
+        if (l.flags & kSaturnSound) continue;
         Row row;
-        if (!parse_row(line, row)) {
-            error = "line " + std::to_string(number) + " is not 48 lowercase hex digits";
+        row.pc = line_pc(l);
+        row.hits = l.hits;
+        if (!code_tokens(l, row.code)) {
+            error = "line " + std::to_string(number) + " has no 16 instruction bytes";
             return {};
         }
         rows.push_back(row);
@@ -64,12 +82,11 @@ inline std::vector<Row> read_rows(std::istream& in, std::string& error) {
     return rows;
 }
 
-// A whole profile: the header line, then the rows.  `error` stays empty on success.
+// A whole profile: the common v1 header, then the rows.
 inline std::vector<Row> parse(std::istream& in, std::string& error) {
     std::string line;
     if (!std::getline(in, line)) { error = "empty profile"; return {}; }
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line != header) { error = std::string("the first line is not ") + header; return {}; }
+    if (!is_profile_header(line)) { error = std::string("the first line is not a deepeel Saturn coverage v1 header"); return {}; }
     return read_rows(in, error);
 }
 
@@ -284,7 +301,7 @@ inline void emit(std::ostream& out, const std::vector<Row>& rows) {
 
     const size_t split = (runs.size() + detail::runs_per_part - 1) / detail::runs_per_part;
     const char* signature = "(Saturn *s, uint32_t max_steps, uint32_t *np, uint32_t *from, int defer, unsigned entry)";
-    out << "/* Written by m0recomp from a saturn-code-v1 profile. */\n"
+    out << "/* Written by m0recomp from a deepeel Saturn coverage v1 profile. */\n"
         << "#define SATURN_CODE_SPLIT " << split << "\n";
     for (size_t i = 0; i < runs.size(); i++) out << "extern unsigned code_" << i << signature << ";\n";
     for (size_t part = 0; part < split; part++) {

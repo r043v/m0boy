@@ -651,8 +651,8 @@ static int m0recomp_run(int argc, char* argv[]) {
         return 0;
     }
     if (source.id == m0boy::SystemId::neogeo) {
-        if (disasm_only || !coverage_map.empty() || coverage_paths.size() != 1) {
-            std::cerr << "Error: a Neo Geo project takes one deepeel .cov through --coverage\n";
+        if (disasm_only || !coverage_map.empty() || coverage_paths.empty()) {
+            std::cerr << "Error: a Neo Geo project takes deepeel .cov files through --coverage\n";
             return 1;
         }
         if (!source.supports(*m0boy::parse_target(target))) {
@@ -663,7 +663,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             ? fs::path("output") / (fs::path(rom_path).stem().string() + "_neogeo") : fs::path(output_dir);
         std::string error;
         if (!m0boy::neogeo::generate(resolve_meta_dir(argv[0], meta_dir).parent_path(), rom_path,
-                                     coverage_paths.front(), output, error)) {
+                                     coverage_paths, output, error)) {
             return fail(error);
         }
         std::cout << "Neo Geo project: " << output << "\n";
@@ -687,73 +687,47 @@ static int m0recomp_run(int argc, char* argv[]) {
             ? fs::path("output") / (fs::path(rom_path).stem().string() + "_saturn") : fs::path(output_dir);
         const fs::path project = resolve_meta_dir(argv[0], meta_dir).parent_path() / "saturn";
         std::bitset<65536> native_ops;
-        std::vector<std::string> block_rows;
         std::vector<saturn_code::Row> code_rows;
         saturn_port::Profile port_profile;   // the same rows, for the port build
         saturn_port::Stats port_stats;
         std::vector<std::string> port_sources;
         for (const auto& profile : coverage_paths) {
             std::ifstream input(profile);
+            if (!input) {
+                std::cerr << "Error: cannot read Saturn coverage " << profile << "\n";
+                return 1;
+            }
             std::string line;
             std::getline(input, line);
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            const bool blocks = line == "saturn-blocks-v1";
-            const bool code = line == saturn_code::header;
-            if (line == saturn_port::edits_header) {
-                std::string error;
-                input.clear();
-                input.seekg(0);
-                saturn_port::read(input, port_profile, error);
-                if (!error.empty()) {
-                    std::cerr << "Error: " << profile << ": " << error << "\n";
-                    return 1;
+            if (saturn_code::is_profile_header(line)) {
+                std::ifstream scan(profile);
+                std::string row_line;
+                while (std::getline(scan, row_line)) {
+                    m0boy::deepeel::CovLine l;
+                    if (!m0boy::deepeel::parse_cov_line(row_line, l) || !(l.flags & saturn_code::kSaturnOpcode)) continue;
+                    const unsigned op = l.at();
+                    if (op < 65536u && saturn_decode((uint16_t)op).kind == SATURN_SEQ) native_ops.set(op);
                 }
-                continue;
             }
-            if (!blocks && !code && line != "deepeel-saturn-sh2-v1") {
+            input.clear();
+            input.seekg(0);
+            std::string error;
+            saturn_port::read(input, port_profile, error);
+            if (!error.empty()) {
+                std::cerr << "Error: " << profile << ": " << error << "\n";
+                return 1;
+            }
+            if (line == saturn_port::edits_header) continue;
+            if (!saturn_code::is_profile_header(line)) {
                 std::cerr << "Error: invalid Saturn coverage header in " << profile << "\n";
                 return 1;
             }
-            if (code) {   // every executed instruction: the recompiled runs (saturn_code.inc)
-                std::string error;
-                const auto rows = saturn_code::read_rows(input, error);
-                if (!error.empty()) {
-                    std::cerr << "Error: " << profile << ": " << error << "\n";
-                    return 1;
-                }
-                code_rows.insert(code_rows.end(), rows.begin(), rows.end());
-                input.clear();
-                input.seekg(0);
-                saturn_port::read(input, port_profile, error);
-                if (!error.empty()) {
-                    std::cerr << "Error: " << profile << ": " << error << "\n";
-                    return 1;
-                }
-                continue;
-            }
-            unsigned line_number = 1;
-            while (std::getline(input, line)) {
-                ++line_number;
-                if (!line.empty() && line.back() == '\r') line.pop_back();
-                if (blocks) {
-                    if (line.size() != 48 || line.find_first_not_of("0123456789abcdef") != std::string::npos) {
-                        std::cerr << "Invalid Saturn block at " << profile << ":" << line_number << "\n";
-                        return 1;
-                    }
-                    block_rows.push_back(line);
-                    continue;
-                }
-                if (line.size() != 4 || line.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
-                    std::cerr << "Error: invalid SH-2 word at " << profile << ':' << line_number << "\n";
-                    return 1;
-                }
-                const auto op = static_cast<uint16_t>(std::stoul(line, nullptr, 16));
-                if (saturn_decode(op).kind == SATURN_SEQ) native_ops.set(op);
-            }
-            if (!input.eof() || input.bad()) {
-                std::cerr << "Error: reading Saturn coverage " << profile << "\n";
-                return 1;
-            }
+        }
+        code_rows = port_profile.rows;
+        for (const auto& row : code_rows) {
+            const auto op = (uint16_t)(row.code[0] << 8 | row.code[1]);
+            if (saturn_decode(op).kind == SATURN_SEQ) native_ops.set(op);
         }
         try {
             fs::create_directories(output);
@@ -802,22 +776,6 @@ static int m0recomp_run(int argc, char* argv[]) {
             } else {
                 fs::remove(pc_config);
             }
-            const auto blocks_file = output / "runtime/saturn_blocks.inc";
-            if (block_rows.empty()) fs::remove(blocks_file);
-            else {
-                unsigned limit = 0;
-                if (const char *value = std::getenv("SATURN_BLOCK_LIMIT")) {
-                    const std::string selection(value);
-                    if (selection == "8") limit = 8;
-                    else if (selection == "64") limit = 64;
-                    else if (selection == "32") limit = 32;
-                    else throw std::runtime_error("SATURN_BLOCK_LIMIT expects 8, 32 or 64");
-                }
-                std::ofstream out(blocks_file);
-                saturn_blocks::emit(out, block_rows, limit);
-                out.close();
-                if (!out) throw std::runtime_error("Cannot write Saturn blocks");
-            }
             const auto code_file = output / "runtime/saturn_code.inc";
             if (code_rows.empty()) fs::remove(code_file);
             else {
@@ -829,19 +787,23 @@ static int m0recomp_run(int argc, char* argv[]) {
             // The port build: the game's functions as C, one per region, from the profiles and the files of the disc
             const auto port_dir = output / "port";
             fs::remove_all(port_dir);
-            // Without any profile too: the first program of the disc says where it starts.  Only the older block profiles go without.
-            if (!code_rows.empty() || block_rows.empty()) {
-                SaturnImage image{};
-                char message[256];
-                if (!saturn_image_open(&image, rom_path.c_str(), 0, 0, message, sizeof message)) throw std::runtime_error(message);
-                const auto disc_files = saturn_disc::read(image);
-                port_profile.disc = saturn_static::read_disc(disc_files);
-                if (const char* bios = std::getenv("SATURN_BIOS")) port_profile.disc.push_back(saturn_static::read_bios(bios));
-                auto sound = saturn_sound::read_disc(disc_files);
-                saturn_dsp::read_disc(disc_files, port_profile.dsp);
-                saturn_image_close(&image);
-                saturn_static::explore(port_profile.disc, port_profile.rows);
-                saturn_port::add_written(port_profile);
+            // Without a profile the disc's first program and call graph are followed here; with profiles,
+            // deepeel has already supplied the rows and the generator does no static search.
+            {
+                std::vector<saturn_sound::Program> sound;
+                if (code_rows.empty()) {
+                    SaturnImage image{};
+                    char message[256];
+                    if (!saturn_image_open(&image, rom_path.c_str(), 0, 0, message, sizeof message)) throw std::runtime_error(message);
+                    const auto disc_files = saturn_disc::read(image);
+                    port_profile.disc = saturn_static::read_disc(disc_files);
+                    if (const char* bios = std::getenv("SATURN_BIOS")) port_profile.disc.push_back(saturn_static::read_bios(bios));
+                    sound = saturn_sound::read_disc(disc_files);
+                    saturn_dsp::read_disc(disc_files, port_profile.dsp);
+                    saturn_image_close(&image);
+                    saturn_static::explore(port_profile.disc, port_profile.rows);
+                    saturn_port::add_written(port_profile);
+                }
                 fs::create_directories(port_dir);
                 std::vector<std::unique_ptr<std::ofstream>> files;
                 port_stats = saturn_port::emit(port_profile, [&](const std::string& name) -> std::ostream& {

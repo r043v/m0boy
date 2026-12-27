@@ -49,35 +49,18 @@ std::set<uint32_t> walk(const std::vector<uint8_t>& bytes, uint32_t base,
         std::string first;
         if (!std::getline(file, first)) { error = "Empty M0+ coverage: " + path.string(); return {}; }
         if (!first.empty() && first.back() == '\r') first.pop_back();
-        if (m0boy::deepeel::is_cov_header(first)) {
-            /* deepeel v1: index is the firmware file offset; CPU address is base + index */
-            file.clear(); file.seekg(0);
-            bool bad = false;
-            m0boy::deepeel::each_cov_head(file, [&](const m0boy::deepeel::CovLine& l) {
-                const uint64_t idx = l.at();
-                if (idx > bytes.size()) return;
-                const uint64_t addr = uint64_t(base) + idx;
-                if (addr <= 0xffffffffu) enqueue(static_cast<uint32_t>(addr));
-            });
-            if (bad) { error = "Invalid M0+ coverage address in " + path.string(); return {}; }
-            continue;
+        if (!m0boy::deepeel::is_cov_header(first)) {
+            error = "Expected a deepeel m0plus coverage v1 file: " + path.string();
+            return {};
         }
+        /* deepeel v1: index is the firmware file offset; CPU address is base + index */
         file.clear(); file.seekg(0);
-        std::string line;
-        while (std::getline(file, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            std::istringstream row(line);
-            std::string address;
-            row >> address;
-            try {
-                size_t used = 0;
-                const auto parsed = std::stoull(address, &used, 16);
-                if (used != address.size() || parsed > 0xffffffffu) throw std::invalid_argument("address");
-                enqueue(static_cast<uint32_t>(parsed));
-            } catch (const std::exception&) {
-                error = "Invalid M0+ coverage address in " + path.string(); return {};
-            }
-        }
+        m0boy::deepeel::each_cov_head(file, [&](const m0boy::deepeel::CovLine& l) {
+            const uint64_t idx = l.at();
+            if (idx > bytes.size()) return;
+            const uint64_t addr = uint64_t(base) + idx;
+            if (addr <= 0xffffffffu) enqueue(static_cast<uint32_t>(addr));
+        });
     }
     std::vector<uint32_t> switches;     /* sites of `mov pc, rm`, jump tables to find */
     auto jump_tables = [&] {

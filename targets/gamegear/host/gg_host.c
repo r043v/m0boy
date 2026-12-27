@@ -372,23 +372,25 @@ int main(int argc, char **argv) {
         perror("audio"); if (coverage) fclose(coverage); free(loaded); return 1;
     }
     if (coverage) {
-        /* v2: every address line carries its execution count, so the
-         * recompiler ranks heat across sessions instead of file order */
-        fprintf(coverage, GG_IS_SMS ? "# m0boy.sms.coverage.v2\n" : "# m0boy.gg.coverage.v2\n");
+        /* deepeel's coverage v1: ROM page/offset, CPU address (@) and bank (~). */
+        fprintf(coverage, GG_IS_SMS ? "# deepeel sms coverage v1: bank offset flags hits @address ~context\n"
+                                    : "# deepeel gg coverage v1: bank offset flags hits @address ~context\n");
         fprintf(coverage, "# bank-shift %u\n", GG_BANK_SHIFT);
         if (machine.cart_ram_used) fprintf(coverage, "# cart-ram\n");
         fprintf(coverage, "# frames %u\n", machine.frames);
-        for (uint32_t loc = 0; loc < locations; loc++) /* dynamic jump targets: region entries */
-            if (entries[loc]) fprintf(coverage, "# entry %06x\n", loc);
 #ifdef GG_ROM_TRACE
         for (uint32_t sec = 0; sec < rom_sectors; sec++) /* data reads: sector, frames */
             if (read_frames[sec]) fprintf(coverage, "# read %04x %u\n", sec, read_frames[sec]);
 #endif
-        coverage_order = malloc(sizeof *coverage_order * locations);
-        if (!coverage_order || m0_coverage_dump(coverage, hits, coverage_order, locations, 6) < 0) {
-            fclose(coverage); free(loaded); return 1;
+        for (uint32_t loc = 0; loc < locations; loc++) {
+            if (!hits[loc]) continue;
+            const unsigned page = loc >> 16;
+            const unsigned pc = loc & 0xffffu;
+            const uint32_t rom_off = ((uint32_t)page << GG_BANK_SHIFT) + (pc & GG_BANK_MASK);
+            const unsigned flags = 1u | 32u | (entries[loc] ? 2u : 0u);
+            fprintf(coverage, "%02x %04x %x %u @%04x ~%06x\n", rom_off >> 14, rom_off & 0x3fffu,
+                    flags, (unsigned)hits[loc], pc, page);
         }
-        free(coverage_order);
         if (fclose(coverage)) { perror("coverage"); free(loaded); return 1; }
 #ifdef GG_ROM_TRACE
         if (rom_trace.f) {

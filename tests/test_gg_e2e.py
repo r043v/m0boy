@@ -34,13 +34,8 @@ INPUT = '20:64:5,30:16:10,40:8:20'  # START, button 1, right
 def as_deepeel(text, system):
     """An m0boy profile as deepeel writes it: ROM offsets (bank, 4000-7FFF for
     every switchable bank) and the CPU address each byte ran at (@)."""
-    lines = []
-    for loc, hits in re.findall(r'^([0-9a-f]{6}) (\d+)$', text, re.M):
-        page, pc = int(loc, 16) >> 16, int(loc, 16) & 0xffff
-        offset = pc & 0x3fff
-        lines.append('%02x %04x 21 %s @%04x' % (page, offset + (0x4000 if page else 0), hits, pc))
-    return ('# deepeel %s coverage v1 (generic kernel): bank offset flags hits\n' % system
-            + '\n'.join(lines) + '\n')
+    assert text.startswith('# deepeel ' + system + ' coverage v1')
+    return text
 
 
 def exercise(args, root, system):
@@ -52,8 +47,8 @@ def exercise(args, root, system):
     baseline = run(args.host, rom, *common, '--coverage', coverage,
                    '--shot', root / 'reference.ppm', '--wav', root / 'reference.wav')
     text = coverage.read_text()
-    assert text.startswith('# m0boy.' + system + '.coverage.v2\n') and '# read ' in text
-    assert re.search(r'^02[0-9a-f]{4} \d+$', text, re.M) and re.search(r'^03[0-9a-f]{4} \d+$', text, re.M)  # pages 2 and 3
+    assert text.startswith('# deepeel ' + system + ' coverage v1') and '# read ' in text
+    assert re.search(r'^02[0-9a-f]{4} [0-9a-f]+ \d+ @', text, re.M) and re.search(r'^03[0-9a-f]{4} [0-9a-f]+ \d+ @', text, re.M)  # pages 2 and 3
     # The retired explorer (deepeel explores): a long seeded play, whose
     # profile records the frames played
     explored = root / 'explored.cov'
@@ -68,7 +63,7 @@ def exercise(args, root, system):
     assert fingerprint(random2) != fingerprint(random3)
     played = re.search(r'^# frames (\d+)$', text, re.M)  # the whole seeded play
     assert played and int(played.group(1)) == 1500 and '# read ' in text
-    assert re.search(r'^[0-9a-f]{6} \d+$', text, re.M)
+    assert re.search(r'^[0-9a-f]{2} [0-9a-f]{4} [0-9a-f]+ \d+ @', text, re.M)
     # deepeel's coverage is read as it is: the same instructions come out of
     # it, at the same windows, and a static mark is compiled too.
     deepeel = root / 'deepeel.cov'
@@ -165,7 +160,7 @@ def exercise_pool(args, root, packed=False):
     common = ('--frames', 60, '--input', INPUT)
     baseline = run(args.host, rom, *common, '--coverage', coverage)
     text = coverage.read_text()
-    assert '# frames 60\n' in text and re.search(r'^02[0-9a-f]{4} \d+$', text, re.M)  # executions are counted
+    assert '# frames 60\n' in text and re.search(r'^02[0-9a-f]{4} [0-9a-f]+ \d+ @', text, re.M)  # executions are counted
     reads = [l for l in text.splitlines() if l.startswith('# read ')]
     assert reads
     # Page 3's sectors are not in the profile (they stay on the card); the others are hot.
@@ -174,7 +169,7 @@ def exercise_pool(args, root, packed=False):
         # Fill the flash choice with additional cold-sector candidates so
         # both raw and compressed flash paths survive the raw promotion pass.
         kept += ['# read %04x 1' % s for s in range(128, 640)]
-        kept += ['%06x 1' % (4 << 16 | pc) for pc in range(0x4000, 0x5000)]
+        kept += ['04 %04x 21 1 @%04x ~000004' % (pc & 0x3fff, pc) for pc in range(0x4000, 0x5000)]
     coverage.write_text('\n'.join(kept) + '\n')
     for target in ('pokitto', 'meta'):
         output = root / target

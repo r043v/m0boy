@@ -7,6 +7,13 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#if __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h"
+#define NG_COV 1
+#define NG_COV_HEADER "# deepeel neogeo coverage v1: bank offset flags hits @address ~context\n"
+#else
+#define NG_COV 0
+#endif
 
 #define SPRITES_N 381   /* sprites of the LSPC */
 #define SPRITES_PAD 384   /* the same, rounded up to whole vectors */
@@ -102,6 +109,54 @@ static uint8_t rom_byte(NgRom rom, uint32_t off)
 {
     return off < rom.size ? rom.bytes[off] : 0xff;
 }
+
+#if NG_COV
+/* The assembled-image base of each region, the same layout deepeel indexes:
+ * P, BIOS, M and SM1 one after the other, each on a 16 KiB boundary. */
+static uint32_t cov_banks(uint32_t size) { return (size + 0x3fffu) & ~0x3fffu; }
+static uint32_t cov_base(const NgMachine *m, NgDomain d)
+{
+    if (d == NG_P) return 0;
+    uint32_t base = cov_banks(m->rom.p.size);
+    if (d == NG_BIOS) return base;
+    base += cov_banks(m->rom.bios.size);
+    if (d == NG_M) return base;
+    base += cov_banks(m->rom.m.size);
+    if (d == NG_SM1) return base;
+    return UINT32_MAX;
+}
+
+void ng_cov_main(const NgMachine *m, uint32_t pc)
+{
+    if (!m0_cov_on(NG_COV_HEADER)) return;
+    pc &= 0xffffffu;
+    uint32_t off = 0;
+    const NgDomain d = ng_main_rom(m, pc, &off);
+    const uint32_t base = cov_base(m, d);
+    if (base == UINT32_MAX) return;
+    const uint32_t size = d == NG_P ? m->rom.p.size : d == NG_BIOS ? m->rom.bios.size : 0;
+    if (off >= size) return;
+    const uint32_t idx = base + off;
+    if (!m0_cov_fresh(((uint64_t)idx << 2) | 1u)) return;
+    m0_cov_add_v1_fields(idx, idx >> 14, idx & 0x3fffu, 1u | 32u, 1, pc, 6, 0, 1);
+}
+
+void ng_cov_sound(const NgMachine *m, uint16_t pc, NgDomain domain, uint32_t off)
+{
+    if (!m0_cov_on(NG_COV_HEADER)) return;
+    if (domain != NG_M && domain != NG_SM1) return;
+    const uint32_t base = cov_base(m, domain);
+    const uint32_t size = domain == NG_M ? m->rom.m.size : m->rom.sm1.size;
+    if (base == UINT32_MAX || off >= size) return;
+    const uint32_t idx = base + off;
+    const uint64_t key = ((uint64_t)idx << 16) ^ pc ^ 2u;
+    if (!m0_cov_fresh(key)) return;
+    m0_cov_add_v1_fields(idx, idx >> 14, idx & 0x3fffu, 1u | 32u, 1, pc, 4, 1, 1);
+}
+#else
+void ng_cov_main(const NgMachine *m, uint32_t pc) { (void)m; (void)pc; }
+void ng_cov_sound(const NgMachine *m, uint16_t pc, NgDomain domain, uint32_t off) { (void)m; (void)pc; (void)domain; (void)off; }
+#endif
 
 static unsigned rtc_level(uint64_t cycle, uint64_t origin, unsigned half_period, unsigned initial)
 {
@@ -770,6 +825,7 @@ static void sound_step(NgMachine *m)
             }
             const z80_decoded_t d = *dp;
             if (domain == NG_NONE) { domain = NG_ZRAM; off = pc & 0x7ff; }
+            ng_cov_sound(m, pc, domain, off);
             emit(m, NG_EXEC, NG_SOUND, domain, pc, off, d.length, d.opcode);
             cycles = z80_execute_decoded(c, &d);
             ++m->sound_interp;

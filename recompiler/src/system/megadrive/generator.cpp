@@ -87,43 +87,41 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     }
     std::set<uint32_t> covered;
     covered.insert(be32(rom, 4));
-    /* "z80 ADDR BYTES": instructions the sound Z80 ran from its RAM */
+    /* deepeel's coverage v1: the cartridge has no mapper here, so a ROM
+     * offset is the 68000 address; a RAM-coded Z80 instruction is a v1 line
+     * whose ~ token carries its bytes. */
     std::vector<z80tr::RamInstruction> sound;
-    std::set<std::string> sound_lines;
+    std::set<std::string> sound_seen;
     for (const auto &path : o.coverage) {
         std::ifstream f(path);
         if (!f) throw std::runtime_error("Cannot read Mega Drive coverage: " + path.string());
-        std::string line;
-        /* deepeel's coverage: the cartridge has no mapper here, so a ROM
-         * offset is the 68000 address */
-        if (std::getline(f, line) && m0boy::deepeel::is_cov_header(line)) {
-            m0boy::deepeel::each_cov_head(f, [&](const m0boy::deepeel::CovLine &l) {
-                const uint32_t pc = l.at();
-                if (!(pc & 1u) && pc + 1u < rom.size()) covered.insert(pc);
-            });
-            continue;
-        }
+        std::string first;
+        if (!std::getline(f, first) || !m0boy::deepeel::is_cov_header(first))
+            throw std::runtime_error("Expected a deepeel coverage v1 file: " + path.string());
         f.clear();
         f.seekg(0);
-        while (std::getline(f, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            if (line.rfind("z80 ", 0) == 0) {
-                if (!sound_lines.insert(line).second) continue;
-                unsigned address = 0;
-                char text[9] = {};
-                if (std::sscanf(line.c_str(), "z80 %4x %8s", &address, text) != 2 || address >= 0x2000u)
-                    throw std::runtime_error("Invalid Z80 record in " + path.string());
-                z80tr::RamInstruction in{static_cast<uint16_t>(address), {}};
-                for (const char *p = text; p[0] && p[1]; p += 2)
-                    in.bytes.push_back(static_cast<uint8_t>(std::stoul(std::string(p, 2), nullptr, 16)));
-                sound.push_back(std::move(in));
-                continue;
+        std::vector<m0boy::deepeel::CovLine> heads;
+        bool starts = false;
+        m0boy::deepeel::each_cov_line(f, [&](const m0boy::deepeel::CovLine &l) {
+            uint16_t ram_addr = 0;
+            std::vector<uint8_t> bytes;
+            if (m0boy::deepeel::ram_insn(l, ram_addr, bytes)) {
+                if (ram_addr >= 0x2000u || bytes.empty() || bytes.size() > 4 ||
+                    ram_addr + bytes.size() > 0x2000u) return;
+                std::string key = std::to_string(ram_addr) + ":";
+                for (uint8_t b : bytes) { char h[4]; snprintf(h, sizeof h, "%02x", b); key += h; }
+                if (!sound_seen.insert(key).second) return;
+                sound.push_back({ram_addr, std::move(bytes)});
+                return;
             }
-            size_t used = 0;
-            const uint32_t pc = static_cast<uint32_t>(std::stoul(line, &used, 16));
-            if (used != line.size() || (pc & 1u) || pc + 1u >= rom.size())
-                throw std::runtime_error("Invalid Mega Drive coverage PC in " + path.string());
-            covered.insert(pc);
+            if (!l.code()) return;
+            starts = starts || (l.flags & m0boy::deepeel::kStart);
+            heads.push_back(l);
+        });
+        for (const auto &l : heads) {
+            if (starts && !(l.flags & m0boy::deepeel::kStart) && (l.flags & m0boy::deepeel::kExecuted)) continue;
+            const uint32_t pc = l.at();
+            if (!(pc & 1u) && pc + 1u < rom.size()) covered.insert(pc);
         }
     }
     /* every exception vector into ROM, with the profile, seeds the walk */

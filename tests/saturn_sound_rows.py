@@ -1,5 +1,5 @@
 """Writes the `M` rows of saturn_sound_test: one instruction every 32 bytes, opcodes from the whole 68000 map."""
-print("saturn-code-v1")
+print("# deepeel saturn coverage v1: bank offset flags hits @address ~context")
 seen = set()
 at = 0x1000
 # MOVE An to (An)+ and -(An) with the same register first: the value is the one before
@@ -14,5 +14,8 @@ for i in range(65536 + len(same)):
         continue
     seen.add(form)
     words = (op, 0x0004, 0x1030 + (i & 0xe), 0x0004, 0x2340, 0x4e71, 0x4e71, 0x4e71)
-    print(f"M {1:08x}{at:08x}" + "".join(f"{w:04x}" for w in words))
+    raw = b"".join(w.to_bytes(2, "big") for w in words) + bytes(16)
+    hi = int.from_bytes(raw[:8], "big")
+    lo = int.from_bytes(raw[8:16], "big")
+    print("%02x %04x 61 1 @%08x ~%016x ~%016x" % (at >> 14, at & 0x3fff, at, hi, lo))
     at += 32

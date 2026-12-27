@@ -166,15 +166,15 @@ std::pair<size_t, size_t> count_field_v1(const std::string& line) {
 }
 
 /* Union of the partial coverage files named by `sources` (a file, or a
- * directory holding *.partial.cov) written to `dst`, one record per line: the
- * platform's own line, then its "# rom" line.  Every proven record, then the
- * suspect ones up to suspect_max(), those never read as data first.  A line
- * takes its heat from deepeel's coverage: the generators rank code by it. */
+ * directory holding *.partial.cov) written to `dst`, one record per line: a
+ * deepeel v1 line, then its metadata line ("# rom OFFSET" or "# ram ADDRESS").
+ * Every proven record, then the suspect ones up to suspect_max(), those never
+ * read as data first.  A line takes its heat from deepeel's coverage: the
+ * generators rank code by it. */
 struct Merged { size_t proven = 0, suspect = 0, left_out = 0; };
 Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, const fs::path& cov) {
-    /* every platform writes its recompiler's own format: the union of the
-     * lines, in first-seen order so that a format's header stays on top */
-    struct Record { std::string line, rom; bool proven, v1; unsigned long long count; };
+    /* the union of the lines, in first-seen order so the v1 header stays on top */
+    struct Record { std::string line, meta; bool proven, v1; unsigned long long count; };
     std::vector<std::string> headers;
     std::vector<Record> records;
     std::set<std::string> seen_headers;
@@ -183,10 +183,10 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
         std::ifstream f(file);
         std::string line, pending;
         bool file_v1 = false;
-        auto add = [&](const std::string& rom, bool proven) {
-            /* every record owns a "# rom" line: one without it was cut by a
-             * concurrent write, and the generators cannot parse it */
-            if (rom.empty()) { pending.clear(); return; }
+        auto add = [&](const std::string& meta, bool proven) {
+            /* every record owns a "# rom" or "# ram" line: one without it was
+             * cut by a concurrent write, and the generators cannot parse it */
+            if (meta.empty()) { pending.clear(); return; }
             /* the same instruction whatever its count */
             const auto [start, size] = file_v1 ? count_field_v1(pending) : count_field(pending);
             if (!size) { pending.clear(); return; }
@@ -194,7 +194,7 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
             std::string key = pending;
             key.replace(start, size, "1");
             const auto [at, fresh] = known.emplace(key, records.size());
-            if (fresh) records.push_back({key, rom, proven, file_v1, count});
+            if (fresh) records.push_back({key, meta, proven, file_v1, count});
             else {
                 Record& r = records[at->second];
                 r.proven |= proven;
@@ -202,9 +202,12 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
             }
             pending.clear();
         };
+        auto is_meta = [](const std::string& l) {
+            return l.rfind("# rom ", 0) == 0 || l.rfind("# ram ", 0) == 0;
+        };
         while (std::getline(f, line)) {
             if (line.empty()) continue;
-            if (line.rfind("# rom ", 0) == 0) {
+            if (is_meta(line)) {
                 if (!pending.empty()) {
                     const size_t mark = line.find(" suspect");
                     add(line.substr(0, mark), mark == std::string::npos);
@@ -234,7 +237,9 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
     std::ofstream out(dst);
     for (const std::string& line : headers) out << line << "\n";
     const Played played = played_offsets(cov);
-    auto offset = [](const Record& r) { return r.rom.empty() ? ~0ul : std::strtoul(r.rom.c_str() + 6, nullptr, 16); };
+    auto offset = [](const Record& r) {
+        return r.meta.rfind("# rom ", 0) == 0 ? std::strtoul(r.meta.c_str() + 6, nullptr, 16) : ~0ul;
+    };
     auto write = [&](const Record& r) {
         std::string line = r.line;
         const auto [start, size] = r.v1 ? count_field_v1(line) : count_field(line);
@@ -243,12 +248,12 @@ Merged merge_partial(const std::vector<fs::path>& sources, const fs::path& dst, 
         out << line << "\n";
     };
     for (const Record& r : records)
-        if (r.proven) { write(r); if (!r.rom.empty()) out << r.rom << "\n"; m.proven++; }
+        if (r.proven) { write(r); out << r.meta << "\n"; m.proven++; }
     const size_t room = m.proven * suspect_max() / 100;
     for (const bool as_data : {false, true})
         for (const Record& r : records) {
             if (r.proven || (played.data.count(offset(r)) != 0) != as_data) continue;
-            if (m.suspect < room) { write(r); out << r.rom << " suspect\n"; m.suspect++; }
+            if (m.suspect < room) { write(r); out << r.meta << " suspect\n"; m.suspect++; }
             else m.left_out++;
         }
     return m;

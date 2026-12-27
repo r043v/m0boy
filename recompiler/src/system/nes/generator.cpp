@@ -68,52 +68,29 @@ std::vector<CoverageEntry> read_coverage(const std::vector<fs::path>& files, con
         /* deepeel's coverage records PRG offsets: on NROM and UxROM the CPU
          * address follows from the offset (the last 16 KiB at $C000, the
          * other UxROM banks at $8000) */
-        if (std::getline(in, line) && m0boy::deepeel::is_cov_header(line)) {
-            m0boy::deepeel::each_cov_head(in, [&](const m0boy::deepeel::CovLine& l) {
-                const uint32_t at = l.at();
-                if (at >= prg_size) return;
-                uint16_t pc;
-                unsigned bank = 0xFF;
-                if (prg_size <= 32768u)
-                    pc = uint16_t(base + at);
-                else if (at >= prg_size - 16384u)
-                    pc = uint16_t(0xC000u + (at & 0x3FFF));
-                else {
-                    pc = uint16_t(0x8000u + (at & 0x3FFF));
-                    bank = at / 16384u;
-                }
-                auto& e = sum[(uint32_t(bank) << 16) | pc];
-                e.pc = pc;
-                e.bank = uint8_t(bank);
-                e.hits = uint32_t(std::min<uint64_t>(uint64_t(e.hits) + l.hits, 0xFFFFFFFFu));
-                e.dynamic = e.dynamic || (l.flags & m0boy::deepeel::kEntered) != 0;
-            });
-            continue;
-        }
-        in.clear();
-        in.seekg(0);
-        while (std::getline(in, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            std::istringstream fields(line);
-            std::string addr, flag;
-            uint64_t hits = 0;
-            if (!(fields >> addr >> hits)) throw std::runtime_error("Bad coverage line in " + path.string() + ": " + line);
-            fields >> flag;
-            unsigned long bank = 0xFF;
-            const size_t colon = addr.find(':');
-            if (colon != std::string::npos) {
-                bank = std::stoul(addr.substr(colon + 1), nullptr, 16);
-                addr.resize(colon);
+        if (!std::getline(in, line)) throw std::runtime_error("Empty coverage file: " + path.string());
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!m0boy::deepeel::is_cov_header(line))
+            throw std::runtime_error("Expected a deepeel coverage v1 file: " + path.string());
+        m0boy::deepeel::each_cov_head(in, [&](const m0boy::deepeel::CovLine& l) {
+            const uint32_t at = l.at();
+            if (at >= prg_size) return;
+            uint16_t pc;
+            unsigned bank = 0xFF;
+            if (prg_size <= 32768u)
+                pc = uint16_t(base + at);
+            else if (at >= prg_size - 16384u)
+                pc = uint16_t(0xC000u + (at & 0x3FFF));
+            else {
+                pc = uint16_t(0x8000u + (at & 0x3FFF));
+                bank = at / 16384u;
             }
-            const unsigned long pc = std::stoul(addr, nullptr, 16);
-            if (pc < 0x8000 || pc > 0xFFFF) continue;
-            const uint32_t k = (uint32_t(bank) << 16) | uint16_t(pc);
-            auto& e = sum[k];
-            e.pc = uint16_t(pc);
+            auto& e = sum[(uint32_t(bank) << 16) | pc];
+            e.pc = pc;
             e.bank = uint8_t(bank);
-            e.hits = uint32_t(std::min<uint64_t>(uint64_t(e.hits) + hits, 0xFFFFFFFFu));
-            e.dynamic = e.dynamic || flag == "d";
-        }
+            e.hits = uint32_t(std::min<uint64_t>(uint64_t(e.hits) + l.hits, 0xFFFFFFFFu));
+            e.dynamic = e.dynamic || (l.flags & m0boy::deepeel::kEntered) != 0;
+        });
     }
     std::vector<CoverageEntry> out;
     for (const auto& [k, e] : sum) out.push_back(e);

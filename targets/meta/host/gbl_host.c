@@ -138,11 +138,14 @@ static void write_coverage(void) {
     if (!coverage_path) return;
     FILE *f = fopen(coverage_path, "w");
     if (!f) { perror(coverage_path); return; }
-    fprintf(f, "# gbl coverage v1: bank addr flags(1=exec,2=entry) executions\n");
+    fprintf(f, "# deepeel gb coverage v1: bank offset flags hits @address ~context\n");
     for (int b = 0; b < GBL_ROM_BANKS; b++)
         for (int a = 0; a < 0x4000; a++)
-            if (coverage[b][a])
-                fprintf(f, "%02x %04x %x %x\n", b, b ? a + 0x4000 : a, coverage[b][a], hits[b][a]);
+            if (coverage[b][a]) {
+                const unsigned pc = b ? (unsigned)a + 0x4000u : (unsigned)a;
+                fprintf(f, "%02x %04x %x %x @%04x ~%02x\n", b, pc,
+                        (unsigned)coverage[b][a] | 0x20u, hits[b][a], pc, (unsigned)b);
+            }
     fclose(f);
 }
 #else

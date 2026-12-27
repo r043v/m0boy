@@ -127,108 +127,79 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
     std::set<Loc> seen;
     std::set<Loc> guessed; /* deepeel's static-only marks: compiled, after all that played */
     std::map<Loc, double> score;
-    bool counted = true, rated = true;
+    bool counted = true;
     const unsigned long limit = gamegear || banked_msx ? 0xffffff : 0xffff;
-    const std::string base = msx ? "msx" : sms ? "sms" : gamegear ? "gg" : "sg1000";
     for (const auto& path : files) {
         std::ifstream file(path);
+        if (!file) throw std::runtime_error("Cannot read coverage file: " + path.string());
         std::string line;
-        const bool open = file && std::getline(file, line);
-        const bool deepeel = open && m0boy::deepeel::is_cov_header(line);
-        if (!deepeel && (!open || (line != "# m0boy." + base + ".coverage.v1" && line != "# m0boy." + base + ".coverage.v2")))
-            throw std::runtime_error("Expected a deepeel coverage or m0boy." + base + ".coverage.v[12]: " + path.string());
+        if (!std::getline(file, line)) throw std::runtime_error("Empty coverage file: " + path.string());
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!m0boy::deepeel::is_cov_header(line))
+            throw std::runtime_error("Expected a deepeel coverage v1 file: " + path.string());
         std::vector<std::pair<Loc, uint64_t>> run;
         std::vector<std::pair<uint32_t, uint32_t>> run_reads;
         uint64_t total = 0, frames = 0;
-        bool bank_format = deepeel || bank_shift == 14;
-        if (deepeel) {
-            std::vector<m0boy::deepeel::CovLine> heads;
-            bool starts = false;
-            while (std::getline(file, line)) {
-                m0boy::deepeel::CovLine l;
-                if (m0boy::deepeel::parse_cov_line(line, l) && l.code()) {
-                    starts = starts || (l.flags & m0boy::deepeel::kStart);
-                    heads.push_back(l);
-                }
-            }
-            std::vector<std::pair<uint64_t, Loc>> targets; /* the most played: entries of the dispatch */
-            std::vector<Loc> locs;
-            frames = 600; /* a nominal session, to rank its heat against the host profiles */
-            for (const auto& l : heads) {
-                const bool played = l.flags & m0boy::deepeel::kExecuted;
-                if (played && starts && !(l.flags & m0boy::deepeel::kStart)) continue;
-                locate(map, l, locs);
-                for (const Loc loc : locs) {
-                    if (!played) { guessed.insert(loc); continue; }
-                    uint32_t& sum = profile.hits[loc];
-                    sum = l.hits > 0xffffffffu - sum ? 0xffffffffu : sum + static_cast<uint32_t>(l.hits);
-                    total += l.hits;
-                    run.push_back({ loc, l.hits });
-                    if (l.flags & m0boy::deepeel::kEntered) profile.entries.push_back(loc);
-                    if (l.hits >= 8) targets.push_back({ l.hits, loc });
-                    if (seen.insert(loc).second) profile.hot.push_back(loc);
-                }
-            }
-            std::sort(targets.begin(), targets.end(), std::greater<>());
-            if (targets.size() > 5000) targets.resize(5000);
-            for (const auto& target : targets) profile.entries.push_back(target.second);
-        } else while (std::getline(file, line)) {
+        bool have_frames = false;
+        std::vector<m0boy::deepeel::CovLine> heads;
+        bool starts = false;
+        while (std::getline(file, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty()) continue;
-            if (line.rfind("# bank-shift ", 0) == 0) {
-                if (std::stoul(line.substr(13)) != bank_shift)
-                    throw std::runtime_error("Coverage mapper differs: replay " + path.string());
-                bank_format = true;
+            if (line[0] == '#') {
+                if (line == "# cart-ram") profile.cart_ram = true;
+                else if (line.rfind("# entry ", 0) == 0) {
+                    size_t used = 0;
+                    const unsigned long value = std::stoul(line.substr(8), &used, 16);
+                    if (used != line.size() - 8 || value > limit) throw std::runtime_error("Invalid coverage entry");
+                    profile.entries.push_back(static_cast<Loc>(value));
+                } else if (line.rfind("# frames ", 0) == 0) {
+                    size_t used = 0;
+                    frames = std::stoull(line.substr(9), &used, 10);
+                    if (used != line.size() - 9) throw std::runtime_error("Invalid coverage frames");
+                    have_frames = true;
+                } else if (line.rfind("# read ", 0) == 0) {
+                    std::istringstream in(line.substr(7));
+                    uint32_t sector = 0, count = 0;
+                    if (in >> std::hex >> sector >> std::dec >> count) { profile.reads[sector] += count; run_reads.push_back({ sector, count }); }
+                }
                 continue;
             }
-            if (line == "# cart-ram") { profile.cart_ram = true; continue; }
-            if (line.rfind("# entry ", 0) == 0) { /* target of a RET or JP (HL) */
-                size_t used = 0;
-                const unsigned long value = std::stoul(line.substr(8), &used, 16);
-                if (used != line.size() - 8 || value > limit) throw std::runtime_error("Invalid coverage entry");
-                profile.entries.push_back(static_cast<Loc>(value));
-                continue;
-            }
-            if (line.rfind("# frames ", 0) == 0) { /* length of the run */
-                size_t used = 0;
-                frames = std::stoull(line.substr(9), &used, 10);
-                if (used != line.size() - 9) throw std::runtime_error("Invalid coverage frames");
-                continue;
-            }
-            if (line.rfind("# read ", 0) == 0) { /* ROM sector read as data: frames */
-                std::istringstream in(line.substr(7));
-                uint32_t sector = 0, count = 0;
-                if (in >> std::hex >> sector >> std::dec >> count) { profile.reads[sector] += count; run_reads.push_back({ sector, count }); }
-                continue;
-            }
-            if (line[0] == '#') continue;
-            size_t used = 0;
-            unsigned long value = std::stoul(line, &used, 16);
-            uint64_t count = 0;
-            if (used != line.size()) { /* " count" */
-                size_t used_count = 0;
-                if (line[used] != ' ') throw std::runtime_error("Invalid coverage address");
-                count = std::stoull(line.substr(used + 1), &used_count, 10);
-                if (used + 1 + used_count != line.size() || !count) throw std::runtime_error("Invalid coverage count");
-            }
-            if (value > limit) throw std::runtime_error("Invalid coverage address");
-            if (!count) counted = false;
-            uint32_t& sum = profile.hits[static_cast<Loc>(value)];
-            const uint64_t executions = count ? count : 1;
-            sum = executions > 0xffffffffu - sum ? 0xffffffffu : sum + static_cast<uint32_t>(executions);
-            total += count;
-            run.push_back({ static_cast<Loc>(value), count });
-            if (seen.insert(static_cast<Loc>(value)).second) profile.hot.push_back(static_cast<Loc>(value));
+            m0boy::deepeel::CovLine l;
+            if (!m0boy::deepeel::parse_cov_line(line, l) || !l.code()) continue;
+            starts = starts || (l.flags & m0boy::deepeel::kStart);
+            heads.push_back(l);
         }
         if (!file.eof()) throw std::runtime_error("Cannot read coverage");
-        if (!bank_format) throw std::runtime_error("Old coverage lacks the 8 KiB mapper: replay " + path.string());
-        if (!frames) rated = false;
+        if (!have_frames) frames = 600; /* a nominal session, to rank deepeel's heat against host profiles */
+        std::vector<std::pair<uint64_t, Loc>> targets; /* the most played: entries of the dispatch */
+        std::vector<Loc> locs;
+        for (const auto& l : heads) {
+            const bool played = l.flags & m0boy::deepeel::kExecuted;
+            if (played && starts && !(l.flags & m0boy::deepeel::kStart)) continue;
+            locate(map, l, locs);
+            for (const Loc loc : locs) {
+                if (!played) { guessed.insert(loc); continue; }
+                uint32_t& sum = profile.hits[loc];
+                sum = l.hits > 0xffffffffu - sum ? 0xffffffffu : sum + static_cast<uint32_t>(l.hits);
+                total += l.hits;
+                run.push_back({ loc, l.hits });
+                if (l.flags & m0boy::deepeel::kEntered) profile.entries.push_back(loc);
+                if (l.hits >= 8) targets.push_back({ l.hits, loc });
+                if (seen.insert(loc).second) profile.hot.push_back(loc);
+            }
+        }
+        std::sort(targets.begin(), targets.end(), std::greater<>());
+        if (targets.size() > 5000) targets.resize(5000);
+        for (const auto& target : targets) profile.entries.push_back(target.second);
+        if (!frames) counted = false;
         if (counted && total) for (const auto& [loc, count] : run) {
             score[loc] += static_cast<double>(count) / static_cast<double>(total);
             if (frames) profile.rate[loc] += static_cast<double>(count) / static_cast<double>(frames);
         }
         if (frames) for (const auto& [sector, count] : run_reads) profile.sector_rate[sector] += static_cast<double>(count) / static_cast<double>(frames);
     }
-    profile.rated = counted && rated && !files.empty();
+    profile.rated = counted && !files.empty();
     if (profile.rated) {
         for (auto& [loc, r] : profile.rate) r /= static_cast<double>(files.size());
         for (auto& [sector, r] : profile.sector_rate) r /= static_cast<double>(files.size());

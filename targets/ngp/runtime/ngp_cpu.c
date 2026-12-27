@@ -15,6 +15,20 @@
 #endif
 #include "ngp.h"
 #include "ngp_trace.h"
+#if __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h"
+#define NGP_COV_HEADER "# deepeel ngp coverage v1: bank offset flags hits @address ~context\n"
+static int ngp_cov_ready(void) { return m0_cov_on(NGP_COV_HEADER); }
+static void ngp_cov_report(uint32_t pc, uint32_t rom)
+{
+    if (!ngp_cov_ready()) return;
+    if (!m0_cov_fresh(((uint64_t)rom << 24) ^ pc)) return;
+    m0_cov_add_v1(rom, 1u | 32u, 1, pc, 6, 0, 1);
+}
+#else
+static int ngp_cov_ready(void) { return 0; }
+static void ngp_cov_report(uint32_t pc, uint32_t rom) { (void)pc; (void)rom; }
+#endif
 
 /* flags in sr */
 #define F_S 0x80
@@ -1609,6 +1623,16 @@ static int32_t step_body(uint8_t f) {
 }
 
 int32_t ngp_step(void) {
+    if (ngp_cov_ready()) {
+        const uint32_t pc = machine.cpu.pc;
+        if (pc >= 0x200000u && pc < 0x400000u) {
+            const uint32_t off = pc - 0x200000u;
+            if (off < machine.rom_size) ngp_cov_report(pc, off);
+        } else if (pc >= 0x800000u && pc < 0xA00000u) {
+            const uint32_t off = 0x200000u + (pc - 0x800000u);
+            if (off < machine.rom_size) ngp_cov_report(pc, off);
+        }
+    }
     brCode = 0;
     rCode = 0;
     cycles_extra = 0;

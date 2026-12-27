@@ -104,14 +104,14 @@ with tempfile.TemporaryDirectory(prefix='korean150_') as temporary:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     probe = root / 'probe.cov'
-    probe.write_text('# m0boy.sms.coverage.v2\n# bank-shift 13\n# frames 1\n800100 3\n')
+    probe.write_text('# deepeel sms coverage v1: bank offset flags hits @address ~context\n# bank-shift 13\n# frames 1\n40 0100 21 3 @0100 ~000080\n')
     assert module.parse_cov(probe, 'sms')[0] == {0x100100: 3}
-    assert re.search(r'^ff[a-f0-9]{4} ', cov.read_text(), re.M), 'last 8 KiB page covered'
+    assert re.search(r'~0000ff$', cov.read_text(), re.M), 'last 8 KiB page covered'
     old = root / 'old.cov'
     old.write_text(cov.read_text().replace('# bank-shift 13\n', ''))
     bad = subprocess.run([a.recompiler, str(rom), '--target', 'desktop', '--coverage', str(old),
                           '-o', str(root / 'old')], capture_output=True, text=True)
-    assert bad.returncode and '8 KiB mapper' in bad.stderr + bad.stdout
+    assert bad.returncode and 'deepeel coverage v1' in bad.stderr + bad.stdout
     # precise: a sync before every instruction; fast (the default): a sync after each store that may reach
     # a mapper register, nowhere else beyond the loop heads
     for target, precise in (('desktop', True), ('espboy', True), ('desktop', False)):

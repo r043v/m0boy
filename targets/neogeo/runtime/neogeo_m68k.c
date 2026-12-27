@@ -1,5 +1,6 @@
 /* The Neo Geo's 68000: the shared interpreter on the board's bus, and the run loop. */
 #include "neogeo_native.h"
+#include "neogeo.h"
 #if __has_include("m68k_interp.h")
 #include "m68k_interp.h"
 #else
@@ -60,7 +61,11 @@ void ng68k_run(NgMain *n, uint32_t cycles)
         } else if (m->stopped) m68k_spend(m, 1);
         else {
             m->slice_limit = cycles;
-            if (!run_native(n)) m68k_step_interp(m);
+            if (!run_native(n)) {
+                /* a wait loop the native code handed to the interpreter is not missing code */
+                if (!m->wait.length) ng_cov_main((const NgMachine *)m->user, m->pc);
+                m68k_step_interp(m);
+            }
         }
     } while (m->cycles == start && !m->fault);   /* a BIOS service may take no time */
 }

@@ -321,7 +321,8 @@ def coverage(trace):
     """deepeel coverage lines from a host's --trace output"""
     pcs = sorted({int(line.split()[1], 16) for line in trace.splitlines() if line[:1].isdigit()})
     offs = (pc - 0x200000 for pc in pcs if 0x200000 <= pc < 0x400000)
-    return "".join(f"{off >> 14:x} {off & 0x3FFF:x} 21 1\n" for off in offs)
+    return ("# deepeel ngp coverage v1: bank offset flags hits @address ~context\n"
+            + "".join(f"{off >> 14:x} {off & 0x3FFF:x} 21 1\n" for off in offs))
 
 
 if __name__ == "__main__":

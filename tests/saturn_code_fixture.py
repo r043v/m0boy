@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A synthetic SH-2 program and its saturn-code-v1 profile for saturn_code_test.
+"""A synthetic SH-2 program and its deepeel Saturn coverage v1 profile for saturn_code_test.
 
 usage: saturn_code_fixture.py HEADER ROWS [SEED]
 
@@ -66,12 +66,23 @@ def main():
             h.write('    ' + ','.join(str(i) for i in covered[i:i + 12]) + ',\n')
         h.write('};\n')
 
+    def row(pc, hits, raw, flags=0x21):
+        hi = int.from_bytes(raw[:8], 'big')
+        lo = int.from_bytes(raw[8:16], 'big')
+        return '%02x %04x %x %d @%08x ~%016x ~%016x\n' % (
+            pc >> 14, pc & 0x3fff, flags, hits, pc, hi, lo)
     with open(sys.argv[2], 'w') as r:
-        r.write('saturn-code-v1\n')
-        # what the player also notes in its .found.code: not SH-2 rows, skipped by this reader
-        r.write('E 06020000\nM ' + '0' * 48 + '\nD ' + '00a8' * 32 + '\n')
+        r.write('# deepeel saturn coverage v1: bank offset flags hits @address ~context\n')
+        # what the player also notes: entries, sound rows and DSP programs in the same v1 file
+        r.write('%02x %04x 2 1 @%08x\n' % (0x06020000 >> 14, 0x06020000 & 0x3fff, 0x06020000))
+        r.write(row(0x00001000, 1, bytes(16), 0x21 | 0x40))
+        dsp = bytes([0x00, 0xa8] * 32).ljust(0x400, b'\0')
+        line = '00 0000 88 1 @00000000'
+        for w in range(128):
+            line += ' ~%016x' % int.from_bytes(dsp[8 * w:8 * w + 8], 'big')
+        r.write(line + '\n')
         for i in covered:
-            r.write('%08x%08x%s\n' % (rnd.randrange(1, 1 << 24), BASE + 2 * i, code[2 * i:2 * i + 16].hex()))
+            r.write(row(BASE + 2 * i, rnd.randrange(1, 1 << 24), code[2 * i:2 * i + 16]))
     return 0
 
 

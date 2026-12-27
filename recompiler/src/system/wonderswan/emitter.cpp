@@ -562,8 +562,13 @@ void Emitter::walk(const EmitOptions& opt, EmitStats& stats) {
     std::sort(seeds.begin(), seeds.end());
     seeds.erase(std::unique(seeds.begin(), seeds.end()), seeds.end());
     for (uint32_t off : seeds) {
-        if (all_.count(off) || inside_decoded(off)) continue;
+        /* A played offset already decoded in another block still needs its
+         * own dispatch entry: the interpreter may resume there after a
+         * shadowed instruction or a hardware event.  Offsets inside an
+         * already decoded instruction stay out. */
+        if (inside_decoded(off) && !all_.count(off)) continue;
         seed_offsets_.insert(off);
+        if (all_.count(off)) continue;
         add(off);
         expand();
     }

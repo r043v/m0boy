@@ -305,26 +305,44 @@ int main(int argc, char **argv) {
         perror("audio"); if (coverage) fclose(coverage); free(loaded); return 1;
     }
     if (coverage) {
-        /* v2: every address line carries its execution count, so the
-         * recompiler ranks heat across sessions instead of file order */
+        /* deepeel's coverage v1: ROM packet/offset plus CPU address (@) and
+         * bank context (~); metadata comments keep the host's run data. */
 #if SG_MSX
-        const unsigned width = machine.msx_mapper ? 6 : 4;
-        fprintf(coverage, "# m0boy.msx.coverage.v2\n");
+        fprintf(coverage, "# deepeel msx coverage v1: bank offset flags hits @address ~context\n");
         if (machine.msx_mapper) fprintf(coverage, "# bank-shift 13\n# mapper %u\n", machine.msx_mapper);
         fprintf(coverage, "# frames %u\n", machine.frames);
 #ifdef SG_MSX_TRACE
         for (uint32_t sec = 0; sec < size / 512; sec++) /* ROM sectors read by the program: sector, frames */
             if (msx_trace_count[sec]) fprintf(coverage, "# read %04x %u\n", sec, msx_trace_count[sec]);
 #endif
-        for (uint32_t loc = 0; loc < machine.coverage_size; loc++) /* dynamic jump targets: region entries */
-            if (entries[loc]) fprintf(coverage, "# entry %0*x\n", (int)width, loc);
-        if (m0_coverage_dump(coverage, hits, coverage_order, machine.coverage_size, width) < 0) { fclose(coverage); free(loaded); return 1; }
+        for (uint32_t loc = 0; loc < machine.coverage_size; loc++) {
+            if (!hits[loc]) continue;
+            unsigned rom_off, pc, ctx;
+            if (machine.msx_mapper) {
+                const unsigned page = loc >> 16;
+                pc = loc & 0xffffu;
+                rom_off = page * 0x2000u + (pc & 0x1fffu);
+                ctx = page;
+            } else {
+                if (loc < 0x4000u) continue;
+                pc = loc;
+                rom_off = pc - 0x4000u;
+                ctx = 0;
+            }
+            const unsigned flags = 1u | 32u | (entries[loc] ? 2u : 0u);
+            fprintf(coverage, "%02x %04x %x %u @%04x ~%06x\n", rom_off >> 14, rom_off & 0x3fffu,
+                    flags, (unsigned)hits[loc], pc, ctx);
+        }
 #else
-        fprintf(coverage, "# m0boy.sg1000.coverage.v2\n");
+        fprintf(coverage, "# deepeel sg1000 coverage v1: bank offset flags hits @address ~context\n");
         if (machine.cart_ram_used) fprintf(coverage, "# cart-ram\n");
-        for (unsigned pc = 0; pc < 65536; pc++) /* dynamic jump targets: region entries */
-            if (entries[pc]) fprintf(coverage, "# entry %04x\n", pc);
-        if (m0_coverage_dump(coverage, hits, coverage_order, 65536, 4) < 0) { fclose(coverage); free(loaded); return 1; }
+        fprintf(coverage, "# frames %u\n", machine.frames);
+        for (unsigned pc = 0; pc < 65536; pc++) {
+            if (!hits[pc]) continue;
+            const unsigned flags = 1u | 32u | (entries[pc] ? 2u : 0u);
+            fprintf(coverage, "%02x %04x %x %u @%04x ~000000\n", pc >> 14, pc & 0x3fffu,
+                    flags, (unsigned)hits[pc], pc);
+        }
 #endif
         if (fclose(coverage)) { perror("coverage"); free(loaded); return 1; }
     }

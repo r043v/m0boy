@@ -127,6 +127,10 @@ void ng_set_rtc_epoch(NgMachine *m, uint32_t seconds);
 int ng_invert_condition(NgMachine *m, int condition);
 unsigned ng_irq_ready(const NgMachine *m);
 void ng_irq_delay(NgMachine *m, unsigned source, unsigned steps);
+/* Interpreter fallbacks reported in deepeel's coverage v1: the 68000 at
+ * `pc` and the sound Z80 at `pc` in its ROM domain (M or SM1 at `off`). */
+void ng_cov_main(const NgMachine *m, uint32_t pc);
+void ng_cov_sound(const NgMachine *m, uint16_t pc, NgDomain domain, uint32_t off);
 int ng_arm_read(NgMachine *m, uint32_t address, uint8_t value);
 void ng_poke(NgMachine *m, uint32_t address, uint8_t value);
 void ng_reset(NgMachine *m);

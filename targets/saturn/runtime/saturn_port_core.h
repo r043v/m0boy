@@ -84,7 +84,7 @@ static inline const uint8_t *port_code_at(const Saturn *s, uint32_t pc, uint32_t
 }
 
 /* ---- the interpreted addresses, for the next generation -----------------------------------------------------------
- * Code met here is code to translate: it goes to a saturn-code-v1 profile the emitter reads next to the others.  The
+ * Code met here is code to translate: it goes to a deepeel Saturn coverage v1 profile the emitter reads next to the others.  The
  * file adds up from one run to the next.  Nothing is written while everything met is translated. */
 typedef struct { uint32_t pc, hits, entry; uint8_t code[16]; } PortMiss;
 static PortMiss *port_miss;
@@ -113,11 +113,13 @@ static PortMiss *port_miss_at(uint32_t pc, const uint8_t *code)
 /* ---- the scout: what is met goes down the pipe of m0_partial_cov.h, no file is written --------------------------- */
 static void port_scout_row(uint32_t pc, const uint8_t *code, int sound, int entry)
 {
-    char row[80];
-    int n = snprintf(row, sizeof row, "%s%08x%08x", sound ? "M " : "", 1u, pc);
-    for (unsigned i = 0; i < 16; i++) n += snprintf(row + n, sizeof row - (size_t)n, "%02x", code[i]);
-    row[n++] = '\n';
-    if (entry) n += snprintf(row + n, sizeof row - (size_t)n, "E %08x\n", pc);
+    char row[160];
+    unsigned long long hi = 0, lo = 0;
+    for (unsigned i = 0; i < 8; i++) hi = hi << 8 | code[i];
+    for (unsigned i = 8; i < 16; i++) lo = lo << 8 | code[i];
+    const unsigned flags = 0x21u | (sound ? 0x40u : 0u) | (entry ? 2u : 0u);
+    const int n = snprintf(row, sizeof row, "%02x %04x %x 1 @%08x ~%016llx ~%016llx\n",
+                           pc >> 14, pc & 0x3fffu, flags, pc, hi, lo);
     m0_cov_found++;
     m0_scout_send('C', row, (size_t)n, "", 0);
 }
@@ -147,36 +149,43 @@ static void port_dsp_note(const uint8_t *code)
     if (port_dsp_used >= PORT_DSP_MISSES) return;
     memcpy(port_dsp_miss[port_dsp_used++], code, 0x400);
 #ifdef SATURN_PORT_SCOUT
-    char row[2 + 0x800 + 2] = "D ";
-    for (unsigned i = 0; i < 0x400; i++) snprintf(row + 2 + 2 * i, 3, "%02x", code[i]);
-    row[2 + 0x800] = '\n';
-    m0_cov_found++;
-    m0_scout_send('C', row, 2 + 0x800 + 1, "", 0);
+    char *row = malloc(4096);
+    if (row) {
+        int n = snprintf(row, 4096, "00 0000 88 1 @00000000");
+        for (unsigned w = 0; w < 128; w++) {
+            unsigned long long v = 0;
+            for (unsigned k = 0; k < 8; k++) v = v << 8 | code[8 * w + k];
+            n += snprintf(row + n, 4096 - (size_t)n, " ~%016llx", v);
+        }
+        row[n++] = '\n';
+        m0_cov_found++;
+        m0_scout_send('C', row, (size_t)n, "", 0);
+        free(row);
+    }
 #endif
-}
-static int port_dsp_parse(const char *line, uint8_t code[0x400])
-{
-    if (line[0] != 'D' || line[1] != ' ' || strspn(line + 2, "0123456789abcdef") != 0x800) return 0;
-    unsigned byte = 0;
-    for (unsigned i = 0; i < 0x400; i++) { sscanf(line + 2 + 2 * i, "%2x", &byte); code[i] = (uint8_t)byte; }
-    return 1;
 }
 void saturn_port_dsp_missed(const uint8_t *code) { if (port_miss) port_dsp_note(code); }
 
 static int port_miss_write(FILE *f, const void *unused)
 {
     (void)unused;
-    fprintf(f, "saturn-code-v1\n");
+    fprintf(f, "# deepeel saturn coverage v1: bank offset flags hits @address ~context\n");
     for (unsigned i = 0; i < PORT_MISSES; i++) if (port_miss[i].hits) {
         const int sound = port_miss[i].pc >> 31;
-        fprintf(f, "%s%08x%08x", sound ? "M " : "", port_miss[i].hits, port_miss[i].pc & ~PORT_MISS_SOUND);
-        for (unsigned j = 0; j < 16; j++) fprintf(f, "%02x", port_miss[i].code[j]);
-        fputc('\n', f);
-        if (port_miss[i].entry && !sound) fprintf(f, "E %08x\n", port_miss[i].pc);
+        const uint32_t pc = port_miss[i].pc & ~PORT_MISS_SOUND;
+        unsigned long long hi = 0, lo = 0;
+        for (unsigned j = 0; j < 8; j++) { hi = hi << 8 | port_miss[i].code[j]; lo = lo << 8 | port_miss[i].code[8 + j]; }
+        const unsigned flags = 0x21u | (sound ? 0x40u : 0u) | (port_miss[i].entry && !sound ? 2u : 0u);
+        fprintf(f, "%02x %04x %x %u @%08x ~%016llx ~%016llx\n",
+                pc >> 14, pc & 0x3fffu, flags, (unsigned)port_miss[i].hits, pc, hi, lo);
     }
     for (unsigned i = 0; i < port_dsp_used; i++) {
-        fputs("D ", f);
-        for (unsigned j = 0; j < 0x400; j++) fprintf(f, "%02x", port_dsp_miss[i][j]);
+        fputs("00 0000 88 1 @00000000", f);
+        for (unsigned w = 0; w < 128; w++) {
+            unsigned long long v = 0;
+            for (unsigned k = 0; k < 8; k++) v = v << 8 | port_dsp_miss[i][8 * w + k];
+            fprintf(f, " ~%016llx", v);
+        }
         fputc('\n', f);
     }
     return !ferror(f);
@@ -205,28 +214,45 @@ static int port_miss_held(uint32_t pc, const uint8_t *code, int entry)
 static void port_miss_load(void)
 {
     FILE *f = fopen(port_miss_path, "r");
-    char line[0x880];
+    char line[4096];
     uint8_t program[0x400];
     if (!f) return;
-    unsigned hits = 0, pc = 0, byte, entry_pc;
-    uint8_t code[16];
-    for (int more = 1; more;) {
-        more = fgets(line, sizeof line, f) != NULL;
-        const int entry = more && sscanf(line, "E %8x", &entry_pc) == 1 && entry_pc == pc;
-        if (hits && !port_miss_held(pc, code, entry)) {   /* the row before this line */
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+        unsigned bank = 0, off = 0, flags = 0; unsigned long long hits = 0;
+        int used = 0;
+        if (sscanf(line, "%x %x %x %llu%n", &bank, &off, &flags, &hits, &used) != 4) continue;
+        uint32_t pc = bank << 14 | (off & 0x3fffu);
+        const char *at = strchr(line, '@');
+        if (at && sscanf(at + 1, "%x", &pc) != 1) continue;
+        unsigned long long code_words[128];
+        unsigned count = 0;
+        for (const char *q = line; (q = strchr(q, '~')) != NULL; ) {
+            if (count < 128 && sscanf(q + 1, "%llx", &code_words[count]) == 1) count++;
+            q++;
+        }
+        if ((flags & 0x88u) == 0x88u) {   /* effect program */
+            if (count != 128) continue;
+            for (unsigned w = 0; w < 128; w++)
+                for (unsigned k = 0; k < 8; k++) program[8 * w + k] = (uint8_t)(code_words[w] >> (8u * (7u - k)));
+            port_dsp_note(program);
+            continue;
+        }
+        if (count != 2) continue;
+        uint8_t code[16];
+        for (unsigned j = 0; j < 8; j++) {
+            code[j] = (uint8_t)(code_words[0] >> (8u * (7u - j)));
+            code[8 + j] = (uint8_t)(code_words[1] >> (8u * (7u - j)));
+        }
+        const int sound = (flags & 0x40u) != 0;
+        if (sound) pc |= PORT_MISS_SOUND;
+        const int entry = (flags & 2u) != 0;
+        if (!port_miss_held(pc, code, entry)) {
             PortMiss *m = port_miss_at(pc, code);
             if (!m) break;
-            if (hits > m->hits) m->hits = hits;
+            if (hits > m->hits) m->hits = (uint32_t)hits;
             m->entry |= (uint32_t)entry;
         }
-        hits = 0;
-        if (more && port_dsp_parse(line, program)) { port_dsp_note(program); continue; }
-        const int sound = more && line[0] == 'M' && line[1] == ' ';
-        const char *row = line + 2 * sound;
-        if (!more || strspn(row, "0123456789abcdef") != 48) continue;
-        if (sscanf(row, "%8x%8x", &hits, &pc) != 2) { hits = 0; continue; }
-        if (sound) pc |= PORT_MISS_SOUND;
-        for (unsigned i = 0; i < 16; i++) { sscanf(row + 16 + 2 * i, "%2x", &byte); code[i] = (uint8_t)byte; }
     }
     fclose(f);
 }

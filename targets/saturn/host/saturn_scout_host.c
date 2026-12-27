@@ -74,7 +74,7 @@ int main(int argc, char **argv)
     }
     if (seed) random_state ^= (uint32_t)strtoul(seed, NULL, 10) * 2654435761u;
     if (!random_state) random_state = 1;
-    m0_cov_on("saturn-code-v1\n");
+    m0_cov_on("# deepeel saturn coverage v1: bank offset flags hits @address ~context\n");
 
     static SaturnState *kept[KEPT];
     unsigned long seen = 0;

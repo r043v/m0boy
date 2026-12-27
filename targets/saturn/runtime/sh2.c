@@ -283,9 +283,8 @@ static inline uint32_t code_slot_index(uint32_t pc)
 }
 
 #ifdef SATURN_CODE_PROFILE
-/* Diagnostic build (-DSATURN_CODE_PROFILE, SATURN_CODE_PROFILE=file in the host): one row per
- * executed instruction of either SH-2, `hits pc bytes(16)` in the saturn-code-v1 file that
- * m0recomp recompiles.  The table holds the 16 bytes seen first: a later overlay at the same
+/* Diagnostic build (-DSATURN_CODE_PROFILE, SATURN_CODE_PROFILE=file in the host): one v1 row per
+ * executed instruction of either SH-2, with the 16 bytes seen first: a later overlay at the same
  * address keeps the old row, and the generated guard then hands the address to the interpreter. */
 struct CodeSample { uint32_t hits; uint8_t code[16]; };
 static struct CodeSample *code_samples;
@@ -308,13 +307,16 @@ static void code_profile_save(void)
 {
     if (!code_file) return;
     fseek(code_file, 0, SEEK_SET);
-    fprintf(code_file, "saturn-code-v1\n");
+    fprintf(code_file, "# deepeel saturn coverage v1: bank offset flags hits @address ~context\n");
     for (uint32_t i = 0; i < SATURN_WRAM_SIZE; i++) {
         const struct CodeSample *b = &code_samples[i];
         if (!b->hits) continue;
-        fprintf(code_file, "%08x%08x", b->hits, i < (SATURN_WRAM_SIZE >> 1) ? SATURN_WRAM_H + 2u * i : SATURN_WRAM_L + 2u * (i - (SATURN_WRAM_SIZE >> 1)));
-        for (unsigned j = 0; j < 16; j++) fprintf(code_file, "%02x", b->code[j]);
-        fputc('\n', code_file);
+        const uint32_t pc = i < (SATURN_WRAM_SIZE >> 1) ? SATURN_WRAM_H + 2u * i : SATURN_WRAM_L + 2u * (i - (SATURN_WRAM_SIZE >> 1));
+        unsigned long long hi = 0, lo = 0;
+        for (unsigned j = 0; j < 8; j++) hi = hi << 8 | b->code[j];
+        for (unsigned j = 8; j < 16; j++) lo = lo << 8 | b->code[j];
+        fprintf(code_file, "%02x %04x 21 %u @%08x ~%016llx ~%016llx\n",
+                pc >> 14, pc & 0x3fffu, b->hits, pc, hi, lo);
     }
     fclose(code_file);
     free(code_samples);
@@ -326,15 +328,24 @@ void saturn_code_profile(const char *path)
     code_samples = calloc(SATURN_WRAM_SIZE, sizeof *code_samples);
     code_file = fopen(path, "r+");
     if (code_file) {   // merge the rows of the earlier runs
-        char line[128];
-        if (fgets(line, sizeof line, code_file) && !strncmp(line, "saturn-code-v1", 14)) {
+        char line[256];
+        if (fgets(line, sizeof line, code_file) && strstr(line, "coverage v1") && strstr(line, "saturn")) {
             while (fgets(line, sizeof line, code_file)) {
-                if (strlen(line) < 48) continue;
-                const uint32_t pc = strtoul(line + 8, NULL, 16), slot = code_slot_index(pc);
-                if (slot == UINT32_MAX || pc & 1u) continue;
-                struct CodeSample *b = &code_samples[slot];
-                if (!b->hits) for (unsigned j = 0; j < 16; j++) b->code[j] = (uint8_t)strtoul(line + 16 + 2 * j, NULL, 16);
-                b->hits += strtoul(line, NULL, 16);
+                unsigned bank, off, flags; unsigned long long hits, c0, c1; char *a, *b;
+                if (sscanf(line, "%x %x %x %llu", &bank, &off, &flags, &hits) != 4) continue;
+                if (flags & 0xc0u) continue;
+                a = strchr(line, '~'); if (!a || sscanf(a + 1, "%llx", &c0) != 1) continue;
+                b = strchr(a + 1, '~'); if (!b || sscanf(b + 1, "%llx", &c1) != 1) continue;
+                a = strchr(line, '@');
+                const uint32_t pc = a && sscanf(a + 1, "%x", &off) == 1 ? off : (bank << 14 | (off & 0x3fffu));
+                const uint32_t slot = code_slot_index(pc);
+                if (slot == UINT32_MAX || (pc & 1u)) continue;
+                struct CodeSample *s = &code_samples[slot];
+                if (!s->hits) {
+                    for (unsigned j = 0; j < 8; j++) { s->code[j] = (uint8_t)(c0 >> (8u * (7u - j))); s->code[8 + j] = (uint8_t)(c1 >> (8u * (7u - j))); }
+                }
+                const uint64_t sum = (uint64_t)s->hits + hits;
+                s->hits = sum > UINT32_MAX ? UINT32_MAX : (uint32_t)sum;
             }
         }
         if (!freopen(path, "w", code_file)) code_file = NULL;
@@ -1608,7 +1619,7 @@ static int fetch(Saturn *s, uint32_t pc, uint16_t *op)
     }
     *op = ((uint16_t)hi << 8) | lo;
     c->fault_opcode = *op;
-    if (s->observe_opcode) s->observe_opcode(s->user, *op);
+    if (s->observe_opcode) s->observe_opcode(s->user, pc, *op);
     observed(s, SATURN_FETCH, pc, hi);
     observed(s, SATURN_FETCH, pc + 1, lo);
     return 1;
@@ -3071,7 +3082,7 @@ static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
 
 #ifdef SATURN_CODE_HEADER
 /* ---- recompiled code -------------------------------------------------------- */
-/* Written by m0recomp from a saturn-code-v1 profile (recompiler/src/saturn_code.h): one function
+/* Written by m0recomp from a deepeel Saturn coverage v1 profile (recompiler/src/saturn_code.h): one function
  * per run of covered instructions.  Any covered PC is an entry: the function compares the live
  * bytes from that instruction to the end of the run, then jumps to it.  Every instruction is the
  * interpreter's own sequential() at a constant opcode, so its semantics and its timing are the

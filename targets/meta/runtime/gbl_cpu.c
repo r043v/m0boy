@@ -429,7 +429,7 @@ uint32_t gbl_interp_op(uint32_t op, uint32_t n16) {
 static uint16_t cov_next = 0xFFFF;
 #endif
 #include "m0_partial_cov.h"
-#define GB_COV_HEADER "# deepeel gameboy coverage v1: bank offset flags hits\n"
+#define GB_COV_HEADER "# deepeel gb coverage v1: bank offset flags hits @address ~context\n"
 
 /* Execute until a control transfer or an interrupt entry, then return to
  * the dispatcher so compiled code can take over as soon as possible. */
@@ -452,7 +452,8 @@ void gbl_interp_block(void) {
             const unsigned bank = pc < 0x4000 ? 0 : gbr.rom_bank;
             const unsigned long rom = bank * 0x4000ul + (pc & 0x3FFF);
             if (m0_cov_fresh((uint64_t)rom << 1 | (unsigned)entry))
-                m0_cov_add(rom, "%02x %04x %x 1", bank, pc, 1u | 32u | (entry ? 2u : 0u));
+                m0_cov_add_v1_fields(rom, bank, pc, 1u | 32u | (entry ? 2u : 0u), 1,
+                                     pc, 4, bank, 2);
             entry = 0;
         }
 #endif

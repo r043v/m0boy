@@ -117,7 +117,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
         copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80.h", src / "z80.h");
         copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80_ops.h", src / "z80_ops.h");
         copy_template(o.meta_templates.parent_path() / "sg1000" / "runtime" / "z80_fast.h", src / "z80_fast.h");
-        for (const char* name : { "z80_ram.h", "z80_region.h", "m0_idle.h" })
+        for (const char* name : { "z80_ram.h", "z80_region.h", "m0_idle.h", "m0_partial_cov.h" })
             copy_template(o.meta_templates.parent_path() / "common" / "runtime" / name, src / name);
         copy_template(tpl / "runtime" / "ngp_z80_ram.h", src / "ngp_z80_ram.h");
         /* the input scripts' reader (the harness's --input, the window's
@@ -149,34 +149,34 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             for (const auto& path : o.coverage) {
                 std::ifstream in(path);
                 if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
-                m0boy::deepeel::each_cov_head(in, [&](const m0boy::deepeel::CovLine& l) {
+                std::string first;
+                if (!std::getline(in, first) || !m0boy::deepeel::is_cov_header(first))
+                    throw std::runtime_error("Expected a deepeel coverage v1 file: " + path.string());
+                in.clear();
+                in.seekg(0);
+                std::vector<m0boy::deepeel::CovLine> heads;
+                bool starts = false;
+                m0boy::deepeel::each_cov_line(in, [&](const m0boy::deepeel::CovLine& l) {
+                    uint16_t ram_addr = 0;
+                    std::vector<uint8_t> bytes;
+                    if (m0boy::deepeel::ram_insn(l, ram_addr, bytes)) {
+                        if (ram_addr >= 0x1000u || bytes.empty() || bytes.size() > 4 ||
+                            ram_addr + bytes.size() > 0x1000u) return;
+                        std::string key = std::to_string(ram_addr) + ":";
+                        for (uint8_t b : bytes) { char h[4]; snprintf(h, sizeof h, "%02x", b); key += h; }
+                        if (!sound_seen.insert(key).second) return;
+                        sound.push_back({ram_addr, std::move(bytes)});
+                        return;
+                    }
+                    if (!l.code()) return;
+                    starts = starts || (l.flags & m0boy::deepeel::kStart);
+                    heads.push_back(l);
+                });
+                for (const auto& l : heads) {
+                    if (starts && !(l.flags & m0boy::deepeel::kStart) && (l.flags & m0boy::deepeel::kExecuted)) continue;
                     if (l.at() < rom_bytes)
                         emit.heads[l.at()] |= EmitOptions::head |
                             ((l.flags & m0boy::deepeel::kEntered) ? EmitOptions::entered : 0);
-                });
-                /* the sound Z80's records: "z80 ADDR BYTES" (the Mega Drive
-                 * profile's dialect), from the host's --coverage */
-                in.clear();
-                in.seekg(0);
-                std::string line;
-                while (std::getline(in, line)) {
-                    if (line.rfind("z80 ", 0) != 0) continue;
-                    std::istringstream fields(line.substr(4));
-                    std::string address, hex, token;
-                    if (!(fields >> address >> hex)) continue;
-                    while (fields >> token) hex += token;
-                    if (hex.empty() || (hex.size() & 1u)) continue;
-                    unsigned long pc = 0;
-                    try { pc = std::stoul(address, nullptr, 16); } catch (...) { continue; }
-                    if (pc > 0x0FFFu || (!sound_seen.insert(address + ":" + hex).second)) continue;
-                    std::vector<uint8_t> bytes;
-                    bool bad = false;
-                    for (size_t k = 0; k + 1 < hex.size(); k += 2) {
-                        try { bytes.push_back(static_cast<uint8_t>(std::stoul(hex.substr(k, 2), nullptr, 16))); }
-                        catch (...) { bad = true; break; }
-                    }
-                    if (bad || bytes.empty() || bytes.size() > 16 || pc + bytes.size() > 0x1000u) continue;
-                    sound.push_back({static_cast<uint16_t>(pc), std::move(bytes)});
                 }
             }
             EmitStats es;

@@ -351,20 +351,23 @@ int main(int argc, char **argv) {
     if (coverage) {
         FILE *out = fopen(coverage, "w");
         if (!out) { fprintf(stderr, "cannot write %s\n", coverage); return 2; }
-        fprintf(out, "# m0boy NES coverage: address[bank] executions [d = reached by RTS/RTI/JMP (ind)/interrupt]\n");
+        fprintf(out, "# deepeel nes coverage v1: bank offset flags hits @address ~context\n");
         const unsigned banks = machine.cpu.banked ? machine.cpu.bank_count : 0;
+        const unsigned reset = prg[prg_bytes - 4] | (prg[prg_bytes - 3] << 8);
+        const uint32_t base = prg_bytes == 16384u && reset < 0xC000u ? 0x8000u : 0x10000u - (prg_bytes < 32768u ? prg_bytes : 32768u);
         for (unsigned slot = 0; slot <= banks; slot++)
-            for (unsigned i = 0; i < 0x8000; i++)
-                if (nes_coverage_hits[slot * 0x8000u + i]) {
-                    if (slot < banks)
-                        fprintf(out, "%04X:%02X %u%s\n", 0x8000u + i, slot,
-                                (unsigned)nes_coverage_hits[slot * 0x8000u + i],
-                                nes_coverage_dynamic[slot * 0x8000u + i] ? " d" : "");
-                    else
-                        fprintf(out, "%04X %u%s\n", 0x8000u + i,
-                                (unsigned)nes_coverage_hits[slot * 0x8000u + i],
-                                nes_coverage_dynamic[slot * 0x8000u + i] ? " d" : "");
-                }
+            for (unsigned i = 0; i < 0x8000; i++) {
+                const uint32_t hits_n = nes_coverage_hits[slot * 0x8000u + i];
+                if (!hits_n) continue;
+                const uint32_t pc = 0x8000u + i;
+                uint32_t at;
+                if (!banks) at = (pc - base) & (prg_bytes - 1u);
+                else if (slot < banks) at = slot * 16384u + (pc - 0x8000u);
+                else at = prg_bytes - 16384u + (pc - 0xC000u);
+                const unsigned flags = 1u | 32u | (nes_coverage_dynamic[slot * 0x8000u + i] ? 2u : 0u);
+                fprintf(out, "%02x %04x %x %u @%04x ~%02x\n", at >> 14, at & 0x3fffu, flags,
+                        (unsigned)hits_n, (unsigned)pc, (at >> 14) & 0xffu);
+            }
         fclose(out);
     }
 #endif

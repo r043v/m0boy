@@ -43,8 +43,13 @@ static void write_profile(const char *prefix) {
     snprintf(path, sizeof path, "%s.cov", prefix);
     FILE *f = fopen(path, "w");
     if (f) {
+        fprintf(f, "# deepeel m0plus coverage v1: bank offset flags hits @address ~context\n");
         for (uint32_t i = 0; i < m0_rom_size / 2; ++i)
-            if (hits[i]) fprintf(f, "%x %u\n", 0x4000u + i * 2u, hits[i]);
+            if (hits[i]) {
+                const uint32_t idx = i * 2u;
+                fprintf(f, "%02x %04x 21 %u @%08x ~0\n", idx >> 14, idx & 0x3fffu,
+                        hits[i], 0x4000u + idx);
+            }
         fclose(f);
     }
     snprintf(path, sizeof path, "%s.mmio", prefix);

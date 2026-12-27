@@ -43,7 +43,7 @@ def build_host(project, build):
 
 def one(cli, root, rom, starts, tag, color=False):
     cov = root / f'{tag}.cov'
-    cov.write_text(''.join(f'0 {off:x} 21 1 1\n' for off in sorted(set(starts))))
+    cov.write_text('# deepeel ws coverage v1\n' + ''.join(f'0 {off:x} 21 1 1\n' for off in sorted(set(starts))))
     project = root / f'{tag}_native'
     report = run(cli, '--system', 'ws', rom, '--target', 'desktop', '--coverage', cov,
                  '--output-prefix', tag, '-o', project)
@@ -114,7 +114,7 @@ def main():
     # the optional true-port mode: recognised waits advance time explicitly,
     # translated code carries no cycle accounting; the picture still matches
     port_cov = root / 'port.cov'
-    port_cov.write_text(''.join(f'0 {off:x} 21 1 1\n' for off in sorted(set(starts))))
+    port_cov.write_text('# deepeel ws coverage v1\n' + ''.join(f'0 {off:x} 21 1 1\n' for off in sorted(set(starts))))
     port_project = root / 'port_native'
     out_report = run(cli, '--system', 'ws', mono, '--target', 'desktop', '--coverage', port_cov,
                      '--ws-port', '--output-prefix', 'port', '-o', port_project)

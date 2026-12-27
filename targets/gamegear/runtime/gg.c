@@ -850,7 +850,9 @@ static __attribute__((noinline)) void interp_reported(unsigned n) {
             const uint32_t rom = pc < 0x400 && GG_FIXED_KIB ? pc
                 : ((uint32_t)machine.page[pc >> GG_BANK_SHIFT] << GG_BANK_SHIFT) + (pc & GG_BANK_MASK);
             if (m0_cov_fresh((uint64_t)loc << 1 | (unsigned)entry))
-                m0_cov_add_v1(rom, 1u | 32u | (entry ? 2u : 0u), 1, pc, 4, 0, 0);
+                m0_cov_add_v1_fields(rom, (unsigned)(rom >> 14), (unsigned)(rom & 0x3fffu),
+                                     1u | 32u | (entry ? 2u : 0u), 1, pc, 4,
+                                     (unsigned long long)(loc >> 16), 6);
         }
         if (!interp_step()) break;
     }
@@ -862,8 +864,8 @@ void sg_interp_block(void) {
     if (machine.cpu.pc >= 0xc000)
         for (int r; n < 32 && (r = ram_outx()) != 0; n++) if (r < 0) return;
 #ifdef M0_COV_AVAILABLE
-    if (m0_cov_on(GG_IS_SMS ? "# deepeel sms coverage v1: bank offset flags hits @address\n"
-                            : "# deepeel gg coverage v1: bank offset flags hits @address\n")) {
+    if (m0_cov_on(GG_IS_SMS ? "# deepeel sms coverage v1: bank offset flags hits @address ~context\n"
+                            : "# deepeel gg coverage v1: bank offset flags hits @address ~context\n")) {
         interp_reported(n);
         return;
     }

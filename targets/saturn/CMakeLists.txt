@@ -55,7 +55,7 @@ endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/saturn_native_ops.inc" AND NOT SATURN_NATIVE_HEADER)
     set(SATURN_NATIVE_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/runtime/saturn_native_ops.inc")
 endif()
-# the recompiled runs m0recomp wrote from a saturn-code-v1 profile
+# the recompiled runs m0recomp wrote from a deepeel Saturn coverage v1 profile
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/saturn_code.inc" AND NOT SATURN_CODE_HEADER)
     set(SATURN_CODE_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/runtime/saturn_code.inc")
 endif()

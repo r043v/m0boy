@@ -39,7 +39,9 @@ def main():
         coverage = work / "z80.cov"
         _, host = build(args.recompiler, rom, work / "plain")
         run(host, "--frames", "200", "--coverage", coverage)
-        assert re.search(r"^z80 [0-9a-f]{4} [0-9a-f]+$", coverage.read_text(), re.M), "no Z80 profile"
+        text_cov = coverage.read_text()
+        assert text_cov.startswith("# deepeel md coverage v1"), "not a v1 profile"
+        assert re.search(r"^00 [0-9a-f]{4} [0-9a-f]+ \d+ @[0-9a-f]{4} ~[89a-f][0-9a-f]{15}$", text_cov, re.M), "no Z80 RAM profile"
         log, host = build(args.recompiler, rom, work / "native", "--coverage", coverage)
         assert "Z80 instructions" in log, log
         hashes = lambda text: re.findall(r"(?:run|image|audio)_hash=([a-f0-9]+)", text)

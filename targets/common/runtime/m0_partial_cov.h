@@ -206,6 +206,27 @@ static inline int m0_cov_on(const char *header) {
     return state;
 }
 
+/* One formatted coverage line (no newline), with the metadata comment that
+ * follows it: "# rom OFFSET" for a byte in the ROM image, "# ram ADDRESS"
+ * for an instruction run from RAM. Call after m0_cov_on, once per
+ * m0_cov_fresh key. */
+static void m0_cov_add_tagged(unsigned long value, const char *tag, const char *line) {
+    if (!m0_cov_fresh(m0_cov_line_key(line))) return;
+#if defined(__linux__) || defined(_WIN32)
+    m0_cov_found++;
+    if (m0_scout_fd() >= 0) {
+        char at[48];
+        const int n = snprintf(at, sizeof at, "\n# %s %lx\n", tag, value);
+        m0_scout_send('C', line, strlen(line), at, (size_t)n);
+        return;
+    }
+#endif
+    char record[320]; /* a killed run keeps what it found: written at once */
+    const int len = snprintf(record, sizeof record, "%s\n# %s %lx%s\n", line, tag, value,
+                             m0_cov_suspect ? " suspect" : "");
+    if (len > 0 && (size_t)len < sizeof record) fwrite(record, 1, (size_t)len, m0_cov_file);
+}
+
 /* One line in the platform's format (no newline), for the instruction at `rom`
  * in the ROM image. Call after m0_cov_on, once per m0_cov_fresh key. */
 static void m0_cov_add(unsigned long rom, const char *format, ...) {
@@ -214,19 +235,24 @@ static void m0_cov_add(unsigned long rom, const char *format, ...) {
     va_start(args, format);
     vsnprintf(line, sizeof line, format, args);
     va_end(args);
-    if (!m0_cov_fresh(m0_cov_line_key(line))) return;
-#if defined(__linux__) || defined(_WIN32)
-    m0_cov_found++;
-    if (m0_scout_fd() >= 0) {
-        char at[40];
-        const int n = snprintf(at, sizeof at, "\n# rom %lx\n", rom);
-        m0_scout_send('C', line, strlen(line), at, (size_t)n);
-        return;
-    }
-#endif
-    char record[320]; /* a killed run keeps what it found: written at once */
-    const int len = snprintf(record, sizeof record, "%s\n# rom %lx%s\n", line, rom, m0_cov_suspect ? " suspect" : "");
-    if (len > 0 && (size_t)len < sizeof record) fwrite(record, 1, (size_t)len, m0_cov_file);
+    m0_cov_add_tagged(rom, "rom", line);
+}
+
+/* One line in deepeel's coverage v1 with an explicit bank and offset: a
+ * switchable bank maps at its window ($4000 and above for the Game Boy),
+ * so callers that know the CPU view name both fields.  `rom_meta` stays
+ * the compact ROM index on the "# rom" line. */
+static void m0_cov_add_v1_fields(unsigned long rom_meta, unsigned bank, unsigned offset,
+                                 unsigned flags, unsigned long long hits,
+                                 unsigned long long addr, int addr_digits,
+                                 unsigned long long ctx, int ctx_digits) {
+    char line[256];
+    int n = snprintf(line, sizeof line, "%02x %04x %x %llu", bank, offset & 0xffffu, flags, hits);
+    if (addr_digits > 0 && n > 0 && n < (int)sizeof line)
+        n += snprintf(line + n, sizeof line - (size_t)n, " @%0*llx", addr_digits, addr);
+    if (ctx_digits > 0 && n > 0 && n < (int)sizeof line)
+        snprintf(line + n, sizeof line - (size_t)n, " ~%0*llx", ctx_digits, ctx);
+    m0_cov_add_tagged(rom_meta, "rom", line);
 }
 
 /* One line in deepeel's coverage v1: bank offset flags hits, then the
@@ -236,15 +262,23 @@ static void m0_cov_add(unsigned long rom, const char *format, ...) {
 static void m0_cov_add_v1(unsigned long rom, unsigned flags, unsigned long long hits,
                           unsigned long long addr, int addr_digits,
                           unsigned long long ctx, int ctx_digits) {
+    m0_cov_add_v1_fields(rom, (unsigned)(rom >> 14), (unsigned)(rom & 0x3fffu),
+                         flags, hits, addr, addr_digits, ctx, ctx_digits);
+}
+
+/* An instruction executed from RAM (the Z80 sound CPUs): a v1 line whose
+ * bank/offset and @ token carry the RAM address, and whose ~ token is the
+ * instruction's bytes with bit 63 set (length in bits 32-34, byte k in
+ * bits 8k..8k+7).  The "# ram" metadata keeps it out of the ROM map. */
+static void m0_cov_add_z80_v1(unsigned pc, unsigned flags,
+                              const unsigned char *bytes, unsigned len) {
+    if (len < 1 || len > 4) return;
+    uint64_t ctx = (1ull << 63) | ((uint64_t)(len & 7u) << 32);
+    for (unsigned k = 0; k < len; k++) ctx |= (uint64_t)bytes[k] << (8u * k);
     char line[256];
-    int n = snprintf(line, sizeof line, "%02x %04x %x %llu",
-                     (unsigned)((rom >> 14) & 0xffu), (unsigned)(rom & 0x3fffu),
-                     flags, hits);
-    if (addr_digits > 0 && n > 0 && n < (int)sizeof line)
-        n += snprintf(line + n, sizeof line - (size_t)n, " @%0*llx", addr_digits, addr);
-    if (ctx_digits > 0 && n > 0 && n < (int)sizeof line)
-        snprintf(line + n, sizeof line - (size_t)n, " ~%0*llx", ctx_digits, ctx);
-    m0_cov_add(rom, "%s", line);
+    snprintf(line, sizeof line, "00 %04x %x 1 @%04x ~%016llx",
+             (unsigned)(pc & 0xffffu), flags, (unsigned)(pc & 0xffffu), (unsigned long long)ctx);
+    m0_cov_add_tagged(pc, "ram", line);
 }
 
 #endif

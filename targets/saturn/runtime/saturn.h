@@ -466,7 +466,7 @@ typedef struct {
     void (*processing)(void *user, const SaturnProcEvent *event);
     void *processing_user;
     void (*audio)(void *user, int16_t left, int16_t right); // optional stereo PCM sink at the SCSP sample clock
-    void (*observe_opcode)(void *user, uint16_t opcode);
+    void (*observe_opcode)(void *user, uint32_t pc, uint16_t opcode);
     int interp_only;
     uint8_t bus_cache;
     unsigned extra_cycles;            // accumulated by the current instruction, added to its cost

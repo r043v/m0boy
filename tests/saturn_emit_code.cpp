@@ -1,4 +1,4 @@
-// Writes the recompiled code of a saturn-code-v1 profile (the saturn_code.inc of a Saturn
+// Writes the recompiled code of a deepeel Saturn coverage v1 profile (the saturn_code.inc of a Saturn
 // project) from the same emitter m0recomp uses, so the tests compile what the generator writes.
 #include "../recompiler/src/saturn_code.h"
 #include <fstream>

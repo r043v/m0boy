@@ -19,7 +19,7 @@ M0_TL NesTrace nes_trace;
 #include "m0_partial_cov.h"
 #endif
 #ifdef M0_COV_AVAILABLE
-#define NES_COV_HEADER "# deepeel nes coverage v1: bank offset flags hits @address\n"
+#define NES_COV_HEADER "# deepeel nes coverage v1: bank offset flags hits @address ~context\n"
 /* the instruction about to be interpreted, in nes_host's --coverage format;
  * `d`: not reached by falling from the previous one, so it needs an entry */
 static void nes_cov_report(const nes6502_t *cpu, uint16_t pc, int entry) {
@@ -27,7 +27,9 @@ static void nes_cov_report(const nes6502_t *cpu, uint16_t pc, int entry) {
     const unsigned long rom = (pc >= 0xC000u ? cpu->fixed_base : cpu->bank_base) + (pc & 0x3FFFu);
     if (!m0_cov_fresh((uint64_t)rom << 17 | (uint64_t)pc << 1 | (unsigned)entry)) return;
     (void)fixed;
-    m0_cov_add_v1(rom, 1u | 32u | (entry ? 2u : 0u), 1, pc, 4, 0, 0);
+    m0_cov_add_v1_fields(rom, (unsigned)(rom >> 14), (unsigned)(rom & 0x3fffu),
+                         1u | 32u | (entry ? 2u : 0u), 1, pc, 4,
+                         (rom >> 14) & 0xffu, 2);
 }
 #ifdef NES_TRACE
 static void nes_cov_trace(const nes6502_t *cpu, uint16_t pc) {

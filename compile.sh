@@ -985,7 +985,7 @@ build_sg_game() { # SG-1000 and Game Gear own their generator, profiles and buil
   for cov in "$store"/*.cov; do
     [ -f "$cov" ] || continue
     case "$(head -n1 "$cov")" in
-      "# m0boy.$sys.coverage.v1"|"# m0boy.$sys.coverage.v2") cov_args+=(--coverage "$cov") ;;
+      "# deepeel $sys coverage v1"*) cov_args+=(--coverage "$cov") ;;
     esac
   done
   # Firmware filling the flash: a first build measures the generated code

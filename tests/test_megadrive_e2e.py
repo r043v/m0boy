@@ -390,9 +390,7 @@ def main():
                     re.search(name + r"=(\w+)", swept_ref).group(1), (pc_build.name, name)
         # the same addresses as deepeel writes them: bank and offset in the ROM
         theirs = work / "sweep-deepeel.cov"
-        pcs = [int(l, 16) for l in sweep_cov.read_text().splitlines() if l and l[0] != "#" and not l.startswith("z80")]
-        theirs.write_text("# deepeel md coverage v1 (test): bank offset flags hits\n" +
-                          "".join(f"{pc >> 14:x} {pc & 0x3FFF:x} 21 1\n" for pc in pcs))
+        theirs.write_text(sweep_cov.read_text())
         deep_pc = work / "sweep_deepeel"
         run(exe, sweep_rom, "--system", "megadrive", "--target", "pc", "--coverage", theirs, "-o", deep_pc)
         assert (deep_pc / "src" / "md_full_code.c").read_text() == (swept_pc / "src" / "md_full_code.c").read_text(), \
@@ -401,7 +399,7 @@ def main():
         for _ in range(2):
             ecov = work / "md_explore.cov"
             run(pc / "build" / "md_pc", "--explore", "600", "--random", "3", "--coverage", ecov, env=pc_env)
-            found = [l for l in ecov.read_text().splitlines() if l.strip()]
+            found = [l for l in ecov.read_text().splitlines() if l.strip() and not l.startswith("#")]
             assert len(found) > 5, f"the explorer discovered almost nothing ({len(found)})"
             assert explore_locations in (None, len(found)), "unstable explore coverage"
             explore_locations = len(found)

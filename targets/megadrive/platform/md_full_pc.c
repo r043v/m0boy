@@ -86,14 +86,16 @@ static void ym_log(void *user, uint64_t sample, unsigned bank, uint8_t reg, uint
 static int save_coverage(const char *path, const MdFull *m) {
     FILE *f = fopen(path, "w");
     if (!f) { perror(path); return 0; }
+    fprintf(f, "# deepeel md coverage v1: bank offset flags hits @address ~context\n");
     for (uint32_t pc = 0; pc < md_rom_size; pc += 2)
-        if (m->coverage[pc >> 3] & (1u << (pc & 7u))) fprintf(f, "%06x\n", pc);
+        if (m->coverage[pc >> 3] & (1u << (pc & 7u)))
+            fprintf(f, "%02x %04x 21 1 @%06x ~0\n", (unsigned)(pc >> 14), (unsigned)(pc & 0x3FFFu), pc);
     for (uint32_t i = 0; m->z80_seen && i < MD_Z80_SEEN; i++) {
         const struct MdZ80Seen *e = &m->z80_seen[i];
-        if (!e->length) continue;
-        fprintf(f, "z80 %04x ", e->pc);
-        for (unsigned k = 0; k < e->length; k++) fprintf(f, "%02x", e->bytes[k]);
-        fputc('\n', f);
+        if (!e->length || e->length > 4) continue;
+        uint64_t ctx = 1ull << 63 | (uint64_t)(e->length & 7u) << 32;
+        for (unsigned k = 0; k < e->length; k++) ctx |= (uint64_t)e->bytes[k] << (8u * k);
+        fprintf(f, "00 %04x 21 1 @%04x ~%016llx\n", e->pc, e->pc, (unsigned long long)ctx);
     }
     return fclose(f) == 0;
 }

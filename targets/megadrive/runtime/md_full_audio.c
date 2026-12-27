@@ -12,6 +12,10 @@
 #define md_trace_sound_store(m, addr, value) ((void)0)
 #endif
 #include <string.h>
+#if !defined(MD_TRACE) && __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h"
+#define MD_Z80_COV 1
+#endif
 
 /* One clock for every sound part: the NTSC master clock. The 68000 and the
  * YM2612 run at master/7, the Z80 and the PSG at master/15. The YM2612 makes
@@ -257,6 +261,22 @@ static void z80_note(MdFull *m) {
     }
 }
 
+#ifdef MD_Z80_COV
+/* An instruction the sound Z80 interprets from its RAM, in deepeel's v1:
+ * the line names the RAM address and carries the instruction's bytes in ~. */
+static void z80_cov_report(MdFull *m) {
+    z80_t *z = &m->sound_cpu;
+    const uint16_t pc = z->pc;
+    if (pc >= 0x2000u || !m0_cov_on("# deepeel md coverage v1: bank offset flags hits @address ~context\n")) return;
+    z80_decoded_t d;
+    if (!z80_decode(z, &d) || d.length < 1 || d.length > 4 || pc + d.length > 0x2000u) return;
+    uint64_t h = 1469598103934665603ull ^ pc;
+    for (unsigned k = 0; k < d.length; k++) h = (h ^ m->zram[pc + k]) * 1099511628211ull;
+    if (!m0_cov_fresh(h | 1)) return;
+    m0_cov_add_z80_v1(pc, 1u | 32u, m->zram + pc, d.length);
+}
+#endif
+
 static void z80_run(MdFull *m, uint64_t until) {
     z80_t *z = &m->sound_cpu;
 #if defined(MD_PERF)
@@ -296,6 +316,9 @@ static void z80_run(MdFull *m, uint64_t until) {
                 }
             }
             if (__builtin_expect(m->z80_seen != NULL, 0)) z80_note(m);
+#ifdef MD_Z80_COV
+            z80_cov_report(m);
+#endif
             const uint16_t from = z->pc;
             at += z80_step_fast(z) * 15u;
             if (at >= FRAME_MASTER) at -= FRAME_MASTER;
@@ -319,6 +342,9 @@ static void z80_run(MdFull *m, uint64_t until) {
         { static int zt = -1; if (zt < 0) zt = getenv("DP_MD_ZTRACE") ? atoi(getenv("DP_MD_ZTRACE")) : 0;   /* diagnostic: Z80 instruction trace of one frame */
           if (zt && m->frames == (unsigned)zt) fprintf(stderr, "ZT %llu %04x hl=%04x de=%04x bc=%04x\n", (unsigned long long)(z->cycles - (uint64_t)m->frames * 59736u), (unsigned)z->pc, (unsigned)z->hl, (unsigned)z->de, (unsigned)z->bc); }
         if (__builtin_expect(m->z80_seen != NULL, 0)) z80_note(m);
+#ifdef MD_Z80_COV
+        z80_cov_report(m);
+#endif
         md_trace_z80_begin(m, z); { const unsigned spent = z80_step(z); md_trace_z80_end(m); at += spent * 15u; }
         if (taken) m->z80_int_latch = 0;
         if (gens) { const int32_t t = (int32_t)at + gens_post(z, &gs); at = (uint32_t)(t < 0 ? t + (int32_t)FRAME_MASTER : t); }

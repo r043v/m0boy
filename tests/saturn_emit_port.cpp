@@ -1,4 +1,4 @@
-// Writes the port code of saturn-code-v1 profiles into a directory (recompiler/src/saturn_port.h).
+// Writes the port code of deepeel Saturn coverage v1 profiles into a directory (recompiler/src/saturn_port.h).
 #include "../recompiler/src/saturn_port.h"
 #include "../recompiler/src/saturn_sound.h"
 #include <fstream>

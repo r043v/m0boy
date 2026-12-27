@@ -63,6 +63,21 @@ inline bool is_cov_header(const std::string& first) {
     return first.rfind("# deepeel ", 0) == 0 && first.find(" coverage v1") != std::string::npos;
 }
 
+/* An instruction run from RAM (the Z80 sound CPUs) travels in a v1 line
+ * whose ~ token carries its bytes, bit 63 set and the length in bits 32-34.
+ * The @ token carries the RAM address. */
+inline bool ram_insn(const CovLine& line, uint16_t& addr, std::vector<uint8_t>& bytes) {
+    if (line.context.size() != 1 || line.cpu.empty()) return false;
+    const uint64_t ctx = line.context[0];
+    if (!(ctx >> 63)) return false;
+    const unsigned len = (unsigned)((ctx >> 32) & 7u);
+    if (len < 1 || len > 4) return false;
+    addr = uint16_t(line.cpu[0]);
+    bytes.resize(len);
+    for (unsigned k = 0; k < len; k++) bytes[k] = uint8_t((ctx >> (8u * k)) & 0xffu);
+    return true;
+}
+
 /* the instruction heads the coverage holds: executed (natural and forced)
  * and static-only, data left out.  Where the coverage marks instruction
  * starts, an executed byte must have one; a static mark carries none, so

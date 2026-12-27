@@ -35,8 +35,8 @@ static __attribute__((noinline, cold)) int md_diag_trace(MdFull *m, uint32_t sta
 static inline void md_seen(MdFull *m, uint32_t pc) {
 #ifdef M0_COV_AVAILABLE
     /* the recompiler's --coverage format: one even PC per line */
-    if (pc < md_rom_size && !(pc & 1u) && m0_cov_on("# deepeel md coverage v1: bank offset flags hits @address\n") && m0_cov_fresh(pc))
-        m0_cov_add_v1(pc, 1u | 32u, 1, pc, 6, 0, 0);
+    if (pc < md_rom_size && !(pc & 1u) && m0_cov_on("# deepeel md coverage v1: bank offset flags hits @address ~context\n") && m0_cov_fresh(pc))
+        m0_cov_add_v1(pc, 1u | 32u, 1, pc, 6, 0, 1);
 #endif
     if (m->coverage && pc < m->coverage_bytes * 8u) {
         const uint8_t bit = (uint8_t)(1u << (pc & 7u));

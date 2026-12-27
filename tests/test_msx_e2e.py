@@ -51,7 +51,7 @@ def main():
         coverage = root / 'synthetic.cov'
         baseline = run(args.host, rom, *common, '--coverage', coverage,
                        '--shot', root / 'reference.ppm', '--wav', root / 'reference.wav')
-        assert coverage.read_text().startswith('# m0boy.msx.coverage.v2')
+        assert coverage.read_text().startswith('# deepeel msx coverage v1')
         wav = (root / 'reference.wav').read_bytes()[44:]
         assert len(set(wav)) > 1, 'the AY produced no sound'
         assert len(set((root / 'reference.ppm').read_bytes()[15:])) > 3, 'the screen is blank'

@@ -27,7 +27,7 @@ if name=='m0recomp':
  print('compiled: 1')
 elif name=='sg1000_host':
  if os.environ.get('FAIL_PROFILE')=='1':sys.exit(1)
- p=pathlib.Path(value('--coverage'));p.write_text('# m0boy.sg1000.coverage.v1\\n0000\\n')
+ p=pathlib.Path(value('--coverage'));p.write_text('# deepeel sg1000 coverage v1: bank offset flags hits @address ~context\\n00 0010 21 1 @0010 ~000000\\n')
 elif name in ('pio','ninja','make'):
  out=pathlib.Path(value('-d') if name=='pio' else value('-C'))
  if name=='ninja' and out.name=='build':out=out.parent
@@ -53,7 +53,7 @@ elif name=='nproc':print('4')
     import hashlib
     legacy = root / 'roms/sg/profiles' / hashlib.sha1(b'other synthetic').hexdigest() / 'sg1000'
     legacy.mkdir(parents=True)
-    (legacy / 'coverage-legacy.cov').write_text('# m0boy.sg1000.coverage.v2\n0010 5\n')
+    (legacy / 'coverage-legacy.cov').write_text('# deepeel sg1000 coverage v1: bank offset flags hits @address ~context\n00 0010 21 5 @0010 ~000000\n')
     env = dict(os.environ, PATH=str(commands)+':'+os.environ['PATH'], TARGET='both',
                ALL='1', AUTO='0', STATIC='0', PACK='0', NO_ICONS='1', JOBS='1', PLAY='0')
     def run(*args, **overrides):
@@ -85,7 +85,7 @@ elif name=='nproc':print('4')
     # A session added to the profile after the firmware makes the game due again.
     import time
     time.sleep(1.1)
-    (second/'coverage-20261022-120000.cov').write_text('# m0boy.sg1000.coverage.v2\n0020 1\n')
+    (second/'coverage-20261022-120000.cov').write_text('# deepeel sg1000 coverage v1: bank offset flags hits @address ~context\n00 0020 21 1 @0020 ~000000\n')
     rebuilt = run('roms/sg', TARGET='meta')
     assert 'Réussis : 1' in rebuilt and 'Déjà à jour : 1' in rebuilt, rebuilt
     (second/'coverage-20261022-120000.cov').unlink()
@@ -148,7 +148,7 @@ elif name=='nproc':print('4')
     stores=list((root/'profiles/sg').glob('*'))
     for store in stores:
         assert (store/'.auto-profile-config').read_text().strip()=='v2 120 2 4 12000'
-        (store/'coverage-manual.cov').write_text('# m0boy.sg1000.coverage.v1\n1234\n')
+        (store/'coverage-manual.cov').write_text('# deepeel sg1000 coverage v1: bank offset flags hits @address ~context\n00 1234 21 1 @1234 ~000000\n')
     def profile_calls():
         return [args for name,args in map(json.loads,(root/'calls.jsonl').read_text().splitlines())
                 if name=='sg1000_host']
@@ -181,7 +181,7 @@ elif name=='nproc':print('4')
     assert failed.returncode!=0, failed.stdout+failed.stderr
     for store in stores:
         assert (store/'.auto-profile-config').read_text().strip()=='v2 240 3 5 24000'
-        assert (store/'coverage-manual.cov').read_text()=='# m0boy.sg1000.coverage.v1\n1234\n'
+        assert (store/'coverage-manual.cov').read_text()=='# deepeel sg1000 coverage v1: bank offset flags hits @address ~context\n00 1234 21 1 @1234 ~000000\n'
     (stores[0]/'coverage-explore5.cov').unlink()
     (root/'calls.jsonl').write_text('')
     run('roms/sg', TARGET='pokitto', AUTO='1', AUTO_SECONDS='2', FORCE='1', SG_SEEDS='3', EXPLORERS='5',

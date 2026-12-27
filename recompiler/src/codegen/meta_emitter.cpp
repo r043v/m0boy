@@ -485,6 +485,15 @@ bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
          * hits from played sessions only) */
         std::string text;
         if (!m0boy::deepeel::coverage_text(path, text, error)) return false;
+        {
+            const size_t nl = text.find_first_of("\r\n");
+            std::string header = text.substr(0, nl);
+            if (!header.empty() && header.back() == '\r') header.pop_back();
+            if (!m0boy::deepeel::is_cov_header(header)) {
+                error = "Expected a deepeel coverage v1 file: " + path.string();
+                return false;
+            }
+        }
         std::istringstream in(text);
         std::string text_line;
         m0boy::deepeel::CovLine line;

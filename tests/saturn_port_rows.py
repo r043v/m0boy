@@ -29,18 +29,22 @@ if sys.argv[1:] == ["edits"]:   # an edit that changes nothing, and one for anot
     print("%08x %04x @ if (port_wide) r0 = 0;" % (0x06010000, ops[0]))
     print("%08x %04x r0 = 0x12345678;" % (0x06010020, ops[1] ^ 0x100))
     sys.exit()
-print("saturn-code-v1")
+def row(pc, raw):
+    hi = int.from_bytes(raw[:8], "big")
+    lo = int.from_bytes(raw[8:16], "big")
+    return "%02x %04x 21 1 @%08x ~%016x ~%016x" % (pc >> 14, pc & 0x3fff, pc, hi, lo)
+print("# deepeel saturn coverage v1: bank offset flags hits @address ~context")
 for i, op in enumerate(ops):
     code = [op, op, 0x000b, 0x0009, 0x1234, 0x8765, 0xfedc, 0x4321]
     raw = b"".join(w.to_bytes(2, "big") for w in code) + bytes(16)
     for k in range(4):
         # the work RAM; the BIOS, cached and not: its literals, and a sample of the rest
         for base in (0x06010000, 0x00010000, 0x20010000) if op >> 12 in (9, 13) or i % 6 == 0 else (0x06010000,):
-            print("%08x%08x%s" % (1, base + 32 * i + 2 * k, raw[2 * k:2 * k + 16].hex()))
+            print(row(base + 32 * i + 2 * k, raw[2 * k:2 * k + 16]))
 # instructions the game writes over: the same routine with another first opcode
 for i, forms in enumerate(((0x4621, 0x0009), (0xd201, 0x6233, 0x72ff))):
     for op in forms:
         code = [op, 0x7301, 0x000b, 0x0009, 0x1234, 0x8765, 0xfedc, 0x4321]
         raw = b"".join(w.to_bytes(2, "big") for w in code) + bytes(16)
         for k in range(4):
-            print("%08x%08x%s" % (1, 0x06010000 + 32 * (len(ops) + i) + 2 * k, raw[2 * k:2 * k + 16].hex()))
+            print(row(0x06010000 + 32 * (len(ops) + i) + 2 * k, raw[2 * k:2 * k + 16]))

@@ -12,6 +12,10 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#if __has_include("m0_partial_cov.h")
+#include "m0_partial_cov.h"
+#define NGP_Z80_COV 1
+#endif
 
 static M0_TL z80_t z80_cpu;   /* one per machine instance, like `machine` */
 
@@ -54,8 +58,8 @@ void z80_ram_bind(z80_t *cpu, uint8_t *ram);
 
 int ngp_z80_native_off;
 
-/* The sound Z80's executed instructions, for a project profile: the same
- * "z80 ADDR BYTES" records the Mega Drive host writes. */
+/* The sound Z80's executed instructions for a project profile, in the
+ * common v1 RAM-instruction encoding (~ carries the bytes). */
 enum { NGP_Z80_SEEN = 8192 };
 typedef struct { uint16_t pc; uint8_t length, bytes[4]; } NgpZ80Seen;
 static M0_TL NgpZ80Seen ngp_z80_seen[NGP_Z80_SEEN];
@@ -90,12 +94,14 @@ static void ngp_z80_profile_note(void) {
 int ngp_z80_profile_save(const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return 0;
+    fputs("# deepeel ngp coverage v1: bank offset flags hits @address ~context\n", f);
     for (unsigned i = 0; i < NGP_Z80_SEEN; i++) {
         const NgpZ80Seen *e = &ngp_z80_seen[i];
-        if (!e->length) continue;
-        if (fprintf(f, "z80 %04x ", (unsigned)e->pc) < 0) { fclose(f); return 0; }
-        for (unsigned k = 0; k < e->length; k++) fprintf(f, "%02x", e->bytes[k]);
-        fputc('\n', f);
+        if (!e->length || e->length > 4) continue;
+        uint64_t ctx = 1ull << 63 | (uint64_t)(e->length & 7u) << 32;
+        for (unsigned k = 0; k < e->length; k++) ctx |= (uint64_t)e->bytes[k] << (8u * k);
+        if (fprintf(f, "00 %04x 21 1 @%04x ~%016llx\n", (unsigned)e->pc, (unsigned)e->pc,
+                    (unsigned long long)ctx) < 0) { fclose(f); return 0; }
     }
     return fclose(f) == 0;
 }
@@ -160,6 +166,20 @@ static __attribute__((noinline)) void z80_catch_up(void) {
             !(z80_cpu.nmi | z80_cpu.halted | z80_cpu.fault |
               (z80_cpu.irq && z80_cpu.iff1 && !z80_cpu.ei_delay)))
             ngp_z80_profile_note();
+#ifdef NGP_Z80_COV
+        if (z80_cpu.pc < 0x1000u &&
+            m0_cov_on("# deepeel ngp coverage v1: bank offset flags hits @address ~context\n")) {
+            z80_decoded_t zd;
+            const uint16_t pc = z80_cpu.pc;
+            if (z80_decode(&z80_cpu, &zd) && zd.length >= 1 && zd.length <= 4 && pc + zd.length <= 0x1000u) {
+                uint64_t h = 1469598103934665603ull ^ pc;
+                for (unsigned k = 0; k < zd.length; k++)
+                    h = (h ^ machine.ram[0x3000 + pc + k]) * 1099511628211ull;
+                if (m0_cov_fresh(h | 1))
+                    m0_cov_add_z80_v1(pc, 1u | 32u, machine.ram + 0x3000 + pc, zd.length);
+            }
+        }
+#endif
         const unsigned t = z80_step_fast(&z80_cpu);
         if (!t) { z80_cpu.fault = 1; machine.z80_runtime = 0; return; }
         machine.z80_runtime -= (int32_t)(t << 1);

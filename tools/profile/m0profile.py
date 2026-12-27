@@ -206,9 +206,12 @@ def parse_cov(path, system):
     """{rom offset: executions}, data chunk reads {chunk: n}, frames or None."""
     code, reads, frames = {}, {}, None
     bank_shift = 14
+    deepeel = False
     with open(path, encoding='utf-8', errors='replace') as f:
         for line in f:
             if line.startswith('#'):
+                if line.startswith('# deepeel ') and ' coverage v1' in line:
+                    deepeel = True
                 parts = line.split()
                 if len(parts) == 3 and parts[1] == 'frames':
                     frames = int(parts[2])
@@ -222,7 +225,14 @@ def parse_cov(path, system):
             parts = line.split()
             if not parts:
                 continue
-            if system == 'gameboy':
+            if deepeel:
+                if len(parts) < 4:
+                    continue
+                bank, addr, flags, hits = int(parts[0], 16), int(parts[1], 16), int(parts[2], 16), int(parts[3])
+                if not (flags & 1):
+                    continue
+                off = (bank * BANK + (addr & 0x3fff)) if system == 'gameboy' else (bank * 0x4000 + (addr & 0x3fff))
+            elif system == 'gameboy':
                 if len(parts) < 3:
                     continue
                 bank, addr = int(parts[0], 16), int(parts[1], 16)

@@ -354,22 +354,8 @@ def same_time(native, interp):
 
 
 def deepeel_coverage(own, prg_size, out):
-    """the host's own coverage rewritten as deepeel's v1: PRG offsets"""
-    lines = ["# deepeel nes coverage v1 (test): bank offset flags hits"]
-    for line in own.read_text().splitlines():
-        if not line or line.startswith("#"):
-            continue
-        addr, hits = line.split()[:2]
-        pc, _, bank = addr.partition(":")
-        pc = int(pc, 16)
-        if bank and int(bank, 16) != 0xFF and pc < 0xC000:
-            at = int(bank, 16) * 16384 + (pc & 0x3FFF)
-        elif prg_size > 32768:
-            at = prg_size - 16384 + (pc & 0x3FFF)
-        else:
-            at = (pc - 0x8000) % prg_size
-        lines.append(f"{at // 16384:x} {at % 16384:x} 21 {hits}")
-    out.write_text("\n".join(lines) + "\n")
+    """the host's own coverage is already deepeel's v1"""
+    out.write_text(own.read_text())
 
 
 def recompiler(work):
@@ -393,7 +379,9 @@ def recompiler(work):
     assert run_hash(resumed) == native, "native NES state did not resume precisely"
     coverage = work / "exercise.cov"
     run(host, *frames, "--coverage", coverage)
-    assert " d" in coverage.read_text(), "no dynamic entry in the coverage file"
+    cov_text = coverage.read_text()
+    assert cov_text.startswith("# deepeel nes coverage v1"), cov_text[:80]
+    assert any(int(l.split()[2], 16) & 2 for l in cov_text.splitlines() if l and not l.startswith("#")), "no dynamic entry in the coverage file"
     host = project(rom, work / "profiled", "--meta-precise", "--coverage", coverage)
     native = run_hash(run(host, *frames))
     assert native == reference, f"precise with coverage {native} != interpreter {reference}"
@@ -592,9 +580,9 @@ def unrom(work):
     coverage = work / "unrom.cov"
     run(host, *frames, "--coverage", coverage)
     text = coverage.read_text()
-    for line in (":01 ", ":02 "):
-        assert line in text, f"no banked coverage line '{line}...' in the file"
-    assert " d" in text, "no dynamic entry in the coverage file"
+    for bank in ("01", "02"):
+        assert re.search(r"^" + bank + r" [0-9a-f]{4} [0-9a-f]+ \d+ @", text, re.M), f"no banked coverage line '{bank}...' in the file"
+    assert any(int(l.split()[2], 16) & 2 for l in text.splitlines() if l and not l.startswith("#")), "no dynamic entry in the coverage file"
 
     host = project(rom, work / "unrom-precise", "--meta-precise")
     native = run_hash(run(host, *frames))
