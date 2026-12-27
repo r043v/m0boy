@@ -483,6 +483,21 @@ typedef struct {
     uint32_t bus_halt;                // SCU DMA holds the CPU bus: clocks still to pass before the SH-2s resume
     uint8_t irq_lag;                  // instructions that still run before the end interrupt of such a transfer reaches the master
     uint64_t native_steps;
+    uint8_t native_stats;   // diagnostic counters below (SATURN_NATIVE_STATS)
+    struct {
+        uint64_t native_words[2];      // same count as native_steps, split by CPU
+        uint64_t native_region[2];     // instructions run in recompiled regions
+        uint64_t native_op[2];         // instructions run by native_sequential
+        uint64_t interpreted[2];       // instructions decoded by the generic interpreter
+        uint64_t region_calls[2];
+        uint64_t region_restarts[2];
+        uint64_t region_exits[2];
+        uint64_t region_stops[2];
+        uint64_t guard_misses[2];      // region guard rejected the live bytes (variant)
+        uint64_t fallback_no_region[2];
+        uint64_t fallback_variant[2];
+        uint64_t fallback_chain[2];    // one full step outside chain()/blk_run()
+    } run_stats;
     uint8_t *code_seen;   // optional host-owned table, indexed by SH-2 word
     uint8_t trace_valid;   // local to one linked WRAM loop, cleared on stores
     uint64_t wram_stamp;   // counts the work RAM stores of every writer: a recompiled run revalidates its bytes

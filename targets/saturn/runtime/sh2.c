@@ -1593,6 +1593,8 @@ hit:
     }
 #endif
     s->native_steps++;
+    if (s->native_stats) s->run_stats.native_words[s->state.in_slave]++;
+    if (s->native_stats) s->run_stats.native_op[s->state.in_slave]++;
     return 1;
 }
 #endif
@@ -2031,6 +2033,7 @@ execute:;
         goto complete;
     }
 #endif
+    if (s->native_stats) s->run_stats.interpreted[s->state.in_slave]++;
     const SaturnInsn i = saturn_decode(op);
     // Branch steps include their delay-slot instruction; the profiles differ in what the
     // branch itself owes (see docs/cpu/SH2.md).
@@ -2124,6 +2127,7 @@ execute:;
 #ifdef SATURN_NATIVE_HEADER
         if (!s->interp_only && native_sequential(s, slot, next + 2)) goto complete;
 #endif
+        if (s->native_stats) s->run_stats.interpreted[s->state.in_slave]++;
         const SaturnFlow kind = saturn_decode(slot).kind;
         if (kind != SATURN_SEQ) {
             // Illegal slot instruction (4.5.3): the jump destination is saved.
@@ -3101,6 +3105,7 @@ static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
         s->owed += elapsed;
         s->batched_steps += 5 * laps - 1;
         s->native_steps += 5 * laps;
+        if (s->native_stats) s->run_stats.native_words[s->state.in_slave] += 5 * laps;
         slave_catch_up(s);
         blk_ftcsr(s, c, pc - 2, 0x6020, from);
         ran += 5 * laps;
@@ -3185,6 +3190,7 @@ static inline unsigned trace_poll(Saturn *s, unsigned limit, uint32_t *from,
 
 #define GEN_COUNT(pc_, steps_) do { \
     c->fault_pc = 0; c->fault_opcode = 0; *from = (pc_); n++; s->batched_steps++; s->native_steps += (steps_); \
+    if (s->native_stats) { s->run_stats.native_words[s->state.in_slave] += (steps_); s->run_stats.native_region[s->state.in_slave] += (steps_); } \
 } while (0)
 
 /* A sequential instruction: step_body's execute section for opcode `op_`, whose flags the
@@ -3407,7 +3413,15 @@ int blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
     // The recompiled runs first: a run that stops short of a branch goes on at its new PC.
     if (!s->interp_only) for (uint16_t id = code_lookup(c->pc); n < max_steps && id; ) {
         const uint32_t ran = n;
+        if (s->native_stats) s->run_stats.region_calls[s->state.in_slave]++;
         const unsigned status = code_blocks[id - 1u].run(s, max_steps - n, &n, from, defer, (c->pc - code_blocks[id - 1u].pc) / 2u);
+        if (s->native_stats) {
+            const unsigned cpu = s->state.in_slave;
+            if (n == ran) { if (status == 1) s->run_stats.guard_misses[cpu]++; }
+            else if (status == 0) s->run_stats.region_exits[cpu]++;
+            else if (status == 1) s->run_stats.region_restarts[cpu]++;
+            else s->run_stats.region_stops[cpu]++;
+        }
         if (status == 2) { *done += n; return 0; }
         if (!status || n == ran) break;
         id = code_lookup(c->pc);
@@ -3434,6 +3448,7 @@ int blk_run(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
             c->fault_pc = c->fault_opcode = 0;
             s->batched_steps += n;
             s->native_steps += n;
+            if (s->native_stats) s->run_stats.native_words[s->state.in_slave] += n;
             s->owed += cost + wait;
             if (!defer) slave_catch_up(s);
         }
@@ -3722,8 +3737,17 @@ int chain(Saturn *s, uint32_t max_steps, uint32_t *done, uint32_t *from)
         if (!blk_ready) { blk_ready = 1; blk_table_init(); blk_on = getenv("DEEPEEL_SAT_NOBLOCK") == NULL; }
         if (blk_on) {   // the block first: whatever stops it runs as the chained step
             const uint32_t ran = n;
+            int had_region = 0;
+#ifdef SATURN_CODE_HEADER
+            had_region = !s->interp_only && code_lookup(pc) != 0;
+#endif
             if (!blk_run(s, max_steps - n, &n, from)) { ok = 0; break; }
             if (n != ran) goto stepped;
+            if (s->native_stats && !s->interp_only) {
+                const unsigned cpu = s->state.in_slave;
+                if (had_region) s->run_stats.fallback_variant[cpu]++;
+                else s->run_stats.fallback_no_region[cpu]++;
+            }
         }
         *from = pc;
         if (!step_body(s, 0, 1)) { ok = 0; break; }
@@ -3764,6 +3788,7 @@ uint32_t saturn_run(Saturn *s, uint32_t max_steps, uint64_t until_frame)
         uint32_t from = s->sh->cpu.pc, before = n;
         if (chainable(s) && !chain(s, max_steps - n, &n, &from)) break;
         if (n == before) {   /* something to look at first: one full step */
+            if (s->native_stats && !s->interp_only) s->run_stats.fallback_chain[s->state.in_slave]++;
             if (!saturn_step(s)) break;
             n++;
         }

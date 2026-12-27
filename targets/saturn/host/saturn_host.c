@@ -268,6 +268,7 @@ int main(int argc, char **argv)
         return 2;
     }
     s->interp_only = interp_only;
+    s->native_stats = getenv("SATURN_NATIVE_STATS") != NULL;
     // the mapped disc stays open for the whole run: the CD block reads its sectors from it
     uint32_t done = 0;
     // M0_PADS=file.pads: the pad timeline of a recorded run even without --pads (a window play, a measured run)
@@ -587,7 +588,20 @@ int main(int argc, char **argv)
         free(px);
     }
     report_traces(s);
-    if (getenv("SATURN_NATIVE_STATS")) fprintf(stderr, "native SH-2 words=%" PRIu64 "\n", s->native_steps);
+    if (s->native_stats) {
+        static const char *const names[2] = { "master", "slave" };
+        fprintf(stderr, "native SH-2 words=%" PRIu64 "\n", s->native_steps);
+        for (unsigned cpu = 0; cpu < 2; cpu++) {
+            fprintf(stderr, "run stats %s: native_words=%" PRIu64 " native_region=%" PRIu64 " native_op=%" PRIu64
+                    " interpreted=%" PRIu64 " region_calls=%" PRIu64 " restarts=%" PRIu64
+                    " exits=%" PRIu64 " stops=%" PRIu64 " guard_misses=%" PRIu64
+                    " fallback_no_region=%" PRIu64 " fallback_variant=%" PRIu64 " fallback_chain=%" PRIu64 "\n",
+                    names[cpu], s->run_stats.native_words[cpu], s->run_stats.native_region[cpu], s->run_stats.native_op[cpu],
+                    s->run_stats.interpreted[cpu], s->run_stats.region_calls[cpu], s->run_stats.region_restarts[cpu],
+                    s->run_stats.region_exits[cpu], s->run_stats.region_stops[cpu], s->run_stats.guard_misses[cpu],
+                    s->run_stats.fallback_no_region[cpu], s->run_stats.fallback_variant[cpu], s->run_stats.fallback_chain[cpu]);
+        }
+    }
     const int ok = c->stop == SATURN_RUNNING || c->stop == SATURN_SLEEP;
     saturn_vdp1_thread(s, 0);   // its thread still reads the machine
     free(s);
