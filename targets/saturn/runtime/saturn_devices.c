@@ -807,8 +807,8 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
                               (uint32_t)scu[0x9a] << 8 | scu[0x9b];
         for (uint32_t k = first_line; k <= last_line; k++) {
             const int t0 = k % saturn_frame_lines(s) == t0c;
-            if (t0) raise_irq(s, 3);
-            if ((t1md & 1u) && (!(t1md & 0x100u) || t0)) raise_irq(s, 4);
+            if (t0) { raise_irq(s, 3); trigger(s, 3); }   // DMA start factors 3 and 4: the timer signals
+            if ((t1md & 1u) && (!(t1md & 0x100u) || t0)) { raise_irq(s, 4); trigger(s, 4); }
         }
     }
     const uint32_t frame = saturn_frame_cycles(s);
