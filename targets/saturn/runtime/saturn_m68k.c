@@ -385,10 +385,11 @@ static void sound_sample(Saturn *s)
     saturn_sound_render(s);
 }
 
-// The 68K runs at 11.2896 MHz in both NTSC modes. Convert master cycles
-// (26.84659 MHz or 28.63636 MHz) to thousandths of a sound CPU cycle.
+// The 68K runs at 11.2896 MHz whatever the master clock: 26.874 or 28.636 MHz in NTSC, 26.6875 or 28.4375 MHz in
+// PAL (ST-169 table 1.1).  Millionths of a sound CPU cycle per master cycle.
 static unsigned sound_clock_ratio(const Saturn *s)
 {
+    if (saturn_is_pal(s)) return s->state.smpc_dot352 ? 396998u : 423029u;   // 11289600 / 28437500, / 26687500
     return s->state.smpc_dot352 ? 394240u : 420092u;   // 11289600 * divisor (61, 65) / 1746818182 in millionths, as Saturnus smpc.cpp
 }
 
