@@ -15,6 +15,9 @@
 gbl_cpu_t gbr;
 uint8_t gbl_wram[GBL_WRAM_SIZE];
 uint8_t gbl_vram[GBL_VRAM_SIZE];
+#ifdef GB_VIDEO_CAPTURE
+uint8_t gb_video_dirty[GBL_VRAM_SIZE >> 8];
+#endif
 #if GBL_CGB
 uint8_t gbl_cgb, gbl_vbk, gbl_svbk = 1, gbl_key1;
 uint8_t gbl_hdma_pend, gbl_hdma_active;
@@ -2037,6 +2040,7 @@ void gbl_vram_wr(uint16_t off, uint8_t v) {
     /* Lines already past mode 3 must be drawn with the old contents. */
     gbl_ppu_sync(gbr.cyc);
     gbl_vram[off] = v;
+    GB_VIDEO_MARK(off);
     gbl_ppu_vram_changed(off);
 }
 
@@ -2563,6 +2567,9 @@ void gbl_reset(void) {
 #endif
     memset(gbl_wram, 0, sizeof(gbl_wram));
     memset(gbl_vram, 0, sizeof(gbl_vram));
+#ifdef GB_VIDEO_CAPTURE
+    memset(gb_video_dirty, 0xff, sizeof gb_video_dirty);
+#endif
     memset(gbl_oam, 0, sizeof(gbl_oam));
     gbl_oam_dirty = 1;
     memset(gbl_hram, 0, sizeof(gbl_hram));
@@ -2691,6 +2698,9 @@ void gbl_state_io(gbl_state_fn io, void *ctx, int load) {
     gbl_ppu_state_io(io, ctx, load);
     gbl_apu_state_io(io, ctx, load);
     if (!load) return;
+#ifdef GB_VIDEO_CAPTURE
+    memset(gb_video_dirty, 0xff, sizeof gb_video_dirty);
+#endif
     map_pages();
 #if GBL_LOOKUP_CACHE
     for (int i = 0; i < GBL_LOOKUP_CACHE; i++) lookup_cache[i].pc = 0xFFFF;

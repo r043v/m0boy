@@ -38,6 +38,15 @@ uint8_t gbl_ppu_read(uint8_t n);
 void gbl_ppu_write(uint8_t n, uint8_t v);
 extern uint8_t gbl_oam_dirty;
 void gbl_ppu_content_changed(void);       /* OAM bytes changed */
+#ifdef GB_VIDEO_CAPTURE
+/* A GPU compositor (../video/gb_capture.h) marks the 256-byte VRAM blocks
+ * written by the CPU and hooks the PPU line renderer. */
+extern uint8_t gb_video_dirty[GBL_VRAM_SIZE >> 8];
+extern int (*gbl_video_capture_hook)(uint8_t ly, uint8_t lcdc, uint8_t win_line, uint8_t cgb);
+#define GB_VIDEO_MARK(off) (gb_video_dirty[(off) >> 8] = 1)
+#else
+#define GB_VIDEO_MARK(off) ((void)0)
+#endif
 void gbl_ppu_vram_changed(uint16_t off); /* VRAM byte at 0x8000 + off changed */
 /* OAM changed since the sprite index was built */
 

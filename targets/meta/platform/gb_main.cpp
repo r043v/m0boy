@@ -73,6 +73,12 @@
 #include "m0_state.h"
 #include "gbl_stream.h"
 #include "m0_fat.h"
+#if defined(M0BOY_PC_VULKAN) && defined(GBL_TARGET_PC) && GBL_TARGET_PC
+#include "gb_capture.h"
+#include "gb_ppu_spirv.h"
+static M0VCapture gb_capture;
+static void gb_gpu_activate(int on) { if (on) gb_capture_attach(&gb_capture); else gb_capture_detach(); }
+#endif
 
 extern "C" {
 #include "gbl.h"
@@ -842,7 +848,10 @@ int m0boy_console_main(void) {
 #ifdef _WIN32
 extern "C" int main(int, char **); /* -Dmain=SDL_main: libSDL2main calls SDL_main with C linkage */
 #endif
-int main(int, char **) {
+int main(int argc, char **argv) {
+#if M0_TARGET_PC
+    pc_hw_args(argc, argv);
+#endif
 #ifdef M0_ROM_EXTERNAL
     if (!(gbl_rom = m0_romx_load(GBL_ROM_EXPECT_SIZE, GBL_ROM_EXPECT_CRC32, GBL_ROM_NAME))) return 2; /* the cartridge, from its file */
 #endif
@@ -864,6 +873,13 @@ int main(int, char **) {
     pokitto_buttons_init();
 #endif
     m0_lcd_init();
+#if defined(M0BOY_PC_VULKAN) && defined(GBL_TARGET_PC) && GBL_TARGET_PC
+    if (gb_capture_init(&gb_capture)) {
+        PcGpuConfig gpu = { &gb_capture, gb_ppu_spirv, sizeof gb_ppu_spirv, PC_COLS, PC_ROWS,
+                            GB_CAPTURE_MEMORY, GB_CAPTURE_REG_WORDS, gb_gpu_activate };
+        if (!pc_hw_gpu_start(&gpu)) gb_capture_detach();
+    }
+#endif
     /* Like the Gamebuino library's SD.begin at boot: the loader relies on
      * the card being in SPI mode when HOME brings it back. */
     int card_ok = m0_sd_init();

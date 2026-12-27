@@ -1,0 +1,235 @@
+#version 450
+// The Game Boy DMG picture from a capture (gb_capture.c): the software PPU
+// (../../runtime/gbl_ppu.c, draw_line) restated per pixel.  It is the oracle:
+// any difference is a bug here.
+layout(local_size_x = 32) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Memory { uint memory[]; };   // VRAM, OAM, palette
+layout(set = 0, binding = 1, std430) readonly buffer Regs { uint regs[]; };       // per-line registers
+layout(set = 0, binding = 2, std430) writeonly buffer Picture { uint picture[]; };
+layout(push_constant) uniform Span { uint first, count, reg_words, width; };
+
+const uint OAM = 0x4000u;
+const uint PAL = 0x40A0u;
+
+uint line_at;
+
+uint byte_at(uint a)
+{
+    return (memory[a >> 2] >> ((a & 3u) * 8u)) & 255u;
+}
+uint half_at(uint a)
+{
+    const uint w = memory[a >> 2];
+    return (w >> ((a & 2u) * 8u)) & 0xffffu;
+}
+uint vram(uint a) { return byte_at(a & 0x3fffu); }
+uint reg(uint r) { return regs[line_at + r] & 255u; }
+uint oam(uint i) { return byte_at(OAM + i); }
+
+uint argb565(uint c)
+{
+    return 0xff000000u | ((c & 0xf800u) << 8) | ((c & 0x07e0u) << 5) | ((c & 0x001fu) << 3);
+}
+
+uint dmg_pixel(uint x, uint ly, uint lcdc, uint scy, uint scx, uint bgp, uint obp0, uint obp1,
+               uint wy, uint wx, uint win_line)
+{
+    const bool bg_on = (lcdc & 0x01u) != 0u;
+    const bool win = (lcdc & 0x21u) == 0x21u && ly >= wy && wx <= 166u;
+    const uint h = (lcdc & 0x04u) != 0u ? 16u : 8u;
+
+    uint bg_raw = 0u;
+    uint bg_shade = 0u;
+    if (bg_on) {
+        const int wx0 = int(wx) - 7;
+        const bool in_window = win && int(x) >= wx0;
+        uint px, py, mapbase;
+        if (in_window) {
+            px = uint(int(x) - wx0);
+            py = win_line;
+            mapbase = (lcdc & 0x40u) != 0u ? 0x1c00u : 0x1800u;
+        } else {
+            px = (x + scx) & 255u;
+            py = (ly + scy) & 255u;
+            mapbase = (lcdc & 0x08u) != 0u ? 0x1c00u : 0x1800u;
+        }
+        const uint tx = (px >> 3) & 31u, ty = (py >> 3) & 31u;
+        const uint tile = vram(mapbase + ty * 32u + tx);
+        uint addr;
+        if ((lcdc & 0x10u) != 0u) {
+            addr = tile * 16u;
+        } else {
+            addr = 0x800u + ((tile ^ 0x80u) << 4);
+        }
+        addr += (py & 7u) * 2u;
+        const uint lo = vram(addr), hi = vram(addr + 1u);
+        const uint bit = 7u - (px & 7u);
+        bg_raw = ((lo >> bit) & 1u) | (((hi >> bit) & 1u) << 1);
+        bg_shade = (bgp >> (2u * bg_raw)) & 3u;
+    }
+
+    // Sprite selection: first ten OAM entries covering the line, then
+    // priority by X (ties by OAM index).
+    int sel[10];
+    int n = 0;
+    if ((lcdc & 0x02u) != 0u) {
+        for (int i = 0; i < 40 && n < 10; i++) {
+            const int row = int(ly) + 16 - int(oam(uint(i) * 4u));
+            if (row >= 0 && uint(row) < h) sel[n++] = i;
+        }
+        for (int a = 1; a < n; a++) {
+            const int v = sel[a];
+            const int xv = int(oam(uint(v) * 4u + 1u));
+            int b = a;
+            while (b > 0) {
+                const int p = sel[b - 1];
+                const int xp = int(oam(uint(p) * 4u + 1u));
+                if (xp < xv || (xp == xv && p < v)) break;
+                sel[b] = sel[b - 1];
+                b--;
+            }
+            sel[b] = v;
+        }
+    }
+
+    uint sprite_colour = 0u;
+    uint sprite_attr = 0u;
+    bool have_sprite = false;
+    for (int k = 0; k < n; k++) {
+        const uint idx = uint(sel[k]);
+        const uint base = OAM + idx * 4u;
+        const uint oy = byte_at(base), ox = byte_at(base + 1u);
+        const uint tile = byte_at(base + 2u), attr = byte_at(base + 3u);
+        const int sx = int(ox) - 8;
+        if (int(x) < sx || int(x) >= sx + 8) continue;
+        const uint i = uint(int(x) - sx);
+        uint row = uint(int(ly) + 16 - int(oy));
+        if ((attr & 0x40u) != 0u) row = h - 1u - row;
+        const uint tid = h == 16u ? (tile & 0xfeu) : tile;
+        const uint td = tid * 16u + row * 2u;
+        uint lo = vram(td), hi = vram(td + 1u);
+        if ((attr & 0x20u) != 0u) {
+            uint rlo = 0u, rhi = 0u;
+            for (uint b = 0u; b < 8u; b++) {
+                rlo |= ((lo >> b) & 1u) << (7u - b);
+                rhi |= ((hi >> b) & 1u) << (7u - b);
+            }
+            lo = rlo; hi = rhi;
+        }
+        const uint bit = 7u - i;
+        const uint c = ((lo >> bit) & 1u) | (((hi >> bit) & 1u) << 1);
+        if (c == 0u) continue;
+        sprite_colour = c;
+        sprite_attr = attr;
+        have_sprite = true;
+        break;
+    }
+
+    uint shade = bg_shade;
+    if (have_sprite) {
+        if (!((sprite_attr & 0x80u) != 0u && bg_raw != 0u)) {
+            const uint obp = (sprite_attr & 0x10u) != 0u ? obp1 : obp0;
+            shade = (obp >> (2u * sprite_colour)) & 3u;
+        }
+    }
+    return half_at(PAL + shade * 2u);
+}
+
+
+// ---- Game Boy Color ---------------------------------------------------------
+
+uint cgb_rgb(uint base, uint pn, uint ci)
+{
+    const uint a = PAL + base + pn * 8u + ci * 2u;
+    const uint c = byte_at(a) | (byte_at(a + 1u) << 8);
+    const uint r = c & 31u, g = (c >> 5) & 31u, b = (c >> 10) & 31u;
+    return (r << 11) | ((g << 1 | g >> 4) << 5) | b;
+}
+
+// A background/window sample of the CGB renderer: RGB565 colour and info
+// (colour index 0..3, bit 2: the palette attribute's BG-over-OBJ priority).
+void cgb_sample(uint px, uint py, uint mapbase, uint lcdc, out uint c565, out uint info)
+{
+    const uint mo = mapbase + (py >> 3) * 32u + ((px >> 3) & 31u);
+    const uint idx = vram(mo);
+    const uint at = vram(0x2000u + mo);
+    const uint row = (at & 0x40u) != 0u ? 7u - (py & 7u) : py & 7u;
+    const uint tdata = (lcdc & 0x10u) != 0u ? 0u : 0x800u;
+    const uint txor = (lcdc & 0x10u) != 0u ? 0u : 0x80u;
+    const uint td = ((at & 8u) != 0u ? 0x2000u : 0u) + tdata + ((idx ^ txor) << 4) + row * 2u;
+    const uint lo = vram(td), hi = vram(td + 1u);
+    const uint i = px & 7u;
+    const uint bit = (at & 0x20u) != 0u ? i : 7u - i;
+    const uint ci = ((lo >> bit) & 1u) | (((hi >> bit) & 1u) << 1);
+    c565 = cgb_rgb(0u, at & 7u, ci);
+    info = ci | (((at >> 7) & 1u) << 2);
+}
+
+uint cgb_pixel(uint x, uint ly, uint lcdc, uint scy, uint scx, uint wy, uint wx, uint win_line)
+{
+    const bool win = (lcdc & 0x20u) == 0x20u && ly >= wy && wx <= 166u;
+    const int wx0 = int(wx) - 7;
+    const int split = win && wx0 < 160 ? (wx0 > 0 ? wx0 : 0) : 160;
+    const uint h = (lcdc & 0x04u) != 0u ? 16u : 8u;
+
+    uint c565 = 0u, info = 0u;
+    if (int(x) < split) {
+        cgb_sample(x + scx, (scy + ly) & 255u, (lcdc & 0x08u) != 0u ? 0x1c00u : 0x1800u, lcdc, c565, info);
+    } else {
+        cgb_sample(x - uint(wx0), win_line, (lcdc & 0x40u) != 0u ? 0x1c00u : 0x1800u, lcdc, c565, info);
+    }
+    uint colour = c565;
+
+    // Sprites: first ten Y candidates in OAM order, drawn in that order with
+    // the first opaque pixel claiming x.
+    uint sel[10];
+    uint n = 0u;
+    if ((lcdc & 0x02u) != 0u) {
+        for (uint i = 0u; i < 40u && n < 10u; i++) {
+            const int row = int(ly) + 16 - int(oam(i * 4u));
+            if (row >= 0 && uint(row) < h) sel[n++] = i;
+        }
+    }
+    bool taken = false;
+    for (uint k = 0u; k < n; k++) {
+        const uint idx = sel[k];
+        const uint base = OAM + idx * 4u;
+        const uint oy = byte_at(base), ox = byte_at(base + 1u);
+        const uint tile = byte_at(base + 2u), attr = byte_at(base + 3u);
+        const int sx = int(ox) - 8;
+        if (int(x) < sx || int(x) >= sx + 8) continue;
+        const uint i = uint(int(x) - sx);
+        const uint rowv = int(ly) + 16 - int(oy);
+        const uint row = (attr & 0x40u) != 0u ? h - 1u - rowv : rowv;
+        const uint tid = h == 16u ? (tile & 0xfeu) : tile;
+        const uint td = ((attr & 8u) != 0u ? 0x2000u : 0u) + tid * 16u + row * 2u;
+        const uint lo = vram(td), hi = vram(td + 1u);
+        const uint bit = (attr & 0x20u) != 0u ? i : 7u - i;
+        const uint ci = ((lo >> bit) & 1u) | (((hi >> bit) & 1u) << 1);
+        if (ci == 0u) continue;
+        if (taken) continue;
+        taken = true;
+        if ((lcdc & 0x01u) != 0u && (info & 3u) != 0u && ((attr & 0x80u) != 0u || (info & 4u) != 0u)) continue;
+        colour = cgb_rgb(64u, attr & 7u, ci);
+    }
+    return colour;
+}
+
+void main()
+{
+    const uint screen_x = gl_GlobalInvocationID.x;
+    const uint capture_y = first + gl_GlobalInvocationID.y;
+    if (screen_x >= width) return;
+    line_at = capture_y * reg_words;
+    const uint lcdc = reg(0), scy = reg(1), scx = reg(2), bgp = reg(3);
+    const uint obp0 = reg(4), obp1 = reg(5), wy = reg(6), wx = reg(7);
+    const uint ly = reg(8), win_line = reg(9);
+    if (reg(10) != 0u) {
+        const uint c565 = cgb_pixel(screen_x, ly, lcdc, scy, scx, wy, wx, win_line);
+        picture[capture_y * width + screen_x] = argb565(c565);
+    } else {
+        const uint c565 = dmg_pixel(screen_x, ly, lcdc, scy, scx, bgp, obp0, obp1, wy, wx, win_line);
+        picture[capture_y * width + screen_x] = argb565(c565);
+    }
+}

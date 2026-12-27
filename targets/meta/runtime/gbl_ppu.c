@@ -125,6 +125,9 @@ GBL_CHECK_OFS(gbl_cpu_t, next_evt, GBL_GBR_NEXT_EVT);
 #define ppu_moved P.moved
 
 uint8_t gbl_oam_dirty = 1;
+#ifdef GB_VIDEO_CAPTURE
+int (*gbl_video_capture_hook)(uint8_t line_no, uint8_t lcdc_, uint8_t win_, uint8_t cgb_);
+#endif
 /* Global for the assembly render_line (gbl_ppu_asm.S). */
 uint8_t gbl_ppu_oam_by_y[40];
 uint8_t gbl_ppu_y_sorted[41]; /* OAM Y in oam_by_y order, then a 0xFF sentinel */
@@ -914,6 +917,18 @@ __attribute__((noinline)) void render_line(void) {
     int window = (lcdc & 0x21) == 0x21 && ly >= WY && WX <= 166;
 #endif
     uint32_t h = (lcdc & 0x04) ? 16u : 8u;
+#ifdef GB_VIDEO_CAPTURE
+    if (gbl_video_capture_hook && !gbl_skip_render) {
+        uint8_t cgb = 0;
+#if GBL_CGB
+        cgb = gbl_cgb;
+#endif
+        if (gbl_video_capture_hook(ly, lcdc, win_line, cgb)) {
+            if (window) win_line++;
+            return;
+        }
+    }
+#endif
     uint8_t sel[10];
     int n = 0;
 
