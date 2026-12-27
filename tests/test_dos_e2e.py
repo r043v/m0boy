@@ -98,11 +98,13 @@ def main():
     assert summary(out_no) == si, (out_no, out_i)
     assert (root / 'no.ram').read_bytes() == (root / 'i.ram').read_bytes()
 
-    # without a profile the static walk from the entry still translates code
+    # without a profile m0recomp does no static analysis: the project is an
+    # interpreter and ends on the same fingerprints as the oracle.
     plain_project = root / 'plain'
     report_plain = run(cli, '--system', 'dos', program, '--target', 'desktop',
                        '--output-prefix', 'dosfix', '-o', plain_project)
-    assert int(re.search(r'instructions:\s+(\d+) translated', report_plain).group(1)) > 20, report_plain
+    assert int(re.search(r'instructions:\s+(\d+) translated', report_plain).group(1)) == 0, report_plain
+    assert not (plain_project / 'src/dos_gen.c').exists()
     plain_host = build_host(plain_project, root / 'plain_build')
     out_p = run(plain_host, '--steps', 100000)
     assert summary(out_p) == si, (out_p, out_i)

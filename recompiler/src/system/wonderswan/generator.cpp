@@ -96,15 +96,11 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
         if (native_requested) {
             m0boy::wonderswan::EmitOptions emit;
             emit.port = o.port;
-            emit.executed.resize(rom_bytes);
             for (const auto& path : o.coverage) {
                 std::ifstream in(path);
                 if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
-                m0boy::deepeel::each_cov_line(in, [&](const m0boy::deepeel::CovLine& l) {
-                    if (l.at() < rom_bytes) {
-                        if (l.flags & m0boy::deepeel::kExecuted) emit.executed[l.at()] = true;
-                        if (l.flags & m0boy::deepeel::kStart) emit.starts.push_back(l.at());
-                    }
+                m0boy::deepeel::each_cov_head(in, [&](const m0boy::deepeel::CovLine& l) {
+                    if (l.at() < rom_bytes) emit.starts.push_back(l.at());
                 });
             }
             m0boy::wonderswan::EmitStats es;

@@ -17,11 +17,8 @@ inline std::vector<Program> read_disc(const std::vector<saturn_disc::File>& disc
         Program p;
         p.image = on.bytes;
         if (std::any_of(out.begin(), out.end(), [&](const Program& o) { return o.image == p.image; })) continue;
-        for (unsigned v = 1; v < 64; v++) {
-            const uint8_t* b = &p.image[4 * v];
-            const uint32_t to = (uint32_t)b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3];
-            if (to >= 0x100 && !(to & 1) && to + 2 <= p.image.size()) p.seeds.insert(to);
-        }
+        /* The heads come from the profile's M rows (add_rows), never from
+         * the vector table scanned here: no static analysis in m0recomp. */
         out.push_back(std::move(p));
     }
     return out;

@@ -235,7 +235,6 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
          * file offsets, mapped to the loaded guest addresses. */
         std::set<uint32_t> starts;
         std::set<uint32_t> executed;
-        bool annotated = false;
         for (const auto& path : o.coverage) {
             std::ifstream cov(path);
             if (!cov) { error = "Cannot read coverage file: " + path.string(); return false; }
@@ -253,13 +252,11 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
                 if (at >= data.size()) return;
                 if (loaded.file_to_guest[at] < 0) return;
                 if (!l.code()) return;
-                if (!(l.flags & m0boy::deepeel::kStart)) annotated = true;
                 executed.insert(at);
-                /* The kernel marks instruction heads with kStart; files
-                 * written by older hosts may omit it.  Every code byte is
-                 * offered as a seed and the emitter skips the ones inside an
-                 * instruction it already decoded. */
-                starts.insert((uint32_t)loaded.file_to_guest[at]);
+                /* deepeel's kStart flag names the instruction heads; no
+                 * start is guessed from the other code bytes */
+                if (l.flags & m0boy::deepeel::kStart)
+                    starts.insert((uint32_t)loaded.file_to_guest[at]);
             });
         }
         stats.covered = executed.size();
@@ -270,15 +267,7 @@ bool generate(const fs::path& program, const GenerateOptions& o, GenerateStats& 
         if (!o.interpret) {
             EmitOptions emit;
             emit.memory = loaded.mem;
-            emit.entry = loaded.entry;
             emit.starts.assign(starts.begin(), starts.end());
-            emit.code_start = loaded.code_start;
-            emit.code_end = loaded.code_end;
-            /* deepeel coverage marks operands too (no kStart): it already
-             * holds the static closure's work, so the emitter never walks
-             * past it.  Older host reports list heads only and keep the
-             * bounded static fallback. */
-            emit.trust_starts = annotated;
             EmitStats es;
             const std::string code = emit_code(emit, es);
             if (!code.empty()) {

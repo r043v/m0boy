@@ -104,11 +104,8 @@ void locate(const RomMap& map, const m0boy::deepeel::CovLine& line, std::vector<
     const uint32_t page = at >> map.bank_shift, mask = (1u << map.bank_shift) - 1;
     for (const uint32_t pc : line.cpu) /* C000 and above is RAM */
         if (pc < 0xc000u && (pc & mask) == (at & mask)) out.push_back(page << 16 | pc);
-    if (!out.empty()) return;
-    /* no address (an older coverage, a speculative gap): the usual slot of the page */
-    const uint32_t slot = map.bank_shift == 14 ? (page < 2 ? page : 2)
-                          : map.base ? 2 + (page & 3) : page < 6 ? page : 4 + (page & 1); /* MSX : Korean 150-in-1 */
-    out.push_back(page << 16 | ((slot << map.bank_shift) + (at & mask)));
+    /* no @ token naming a CPU window: the line cannot be placed and is
+     * not guessed into a slot */
 }
 
 /* Hottest first, across files; "# cart-ram" when the profiled run wrote to
@@ -121,6 +118,22 @@ void locate(const RomMap& map, const m0boy::deepeel::CovLine& line, std::vector<
  * else by its share of the run's executions, averaged over the runs, so the
  * code of a long game session outranks the logos and menus that every run
  * repeats.  Otherwise the first occurrence wins. */
+bool coverage_has_starts(const std::vector<fs::path>& files) {
+    for (const auto& path : files) {
+        std::ifstream in(path);
+        if (!in) continue;
+        std::string line;
+        if (!std::getline(in, line)) continue;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!m0boy::deepeel::is_cov_header(line)) continue;
+        while (std::getline(in, line)) {
+            m0boy::deepeel::CovLine l;
+            if (m0boy::deepeel::parse_cov_line(line, l) && (l.flags & m0boy::deepeel::kStart)) return true;
+        }
+    }
+    return false;
+}
+
 Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sms, const RomMap& map, bool msx = false, bool banked_msx = false) {
     Profile profile;
     const unsigned bank_shift = map.bank_shift;
@@ -128,6 +141,7 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
     std::set<Loc> guessed; /* deepeel's static-only marks: compiled, after all that played */
     std::map<Loc, double> score;
     bool counted = true;
+    const bool starts = coverage_has_starts(files);
     const unsigned long limit = gamegear || banked_msx ? 0xffffff : 0xffff;
     for (const auto& path : files) {
         std::ifstream file(path);
@@ -142,7 +156,6 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
         uint64_t total = 0, frames = 0;
         bool have_frames = false;
         std::vector<m0boy::deepeel::CovLine> heads;
-        bool starts = false;
         while (std::getline(file, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty()) continue;
@@ -167,7 +180,7 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
             }
             m0boy::deepeel::CovLine l;
             if (!m0boy::deepeel::parse_cov_line(line, l) || !l.code()) continue;
-            starts = starts || (l.flags & m0boy::deepeel::kStart);
+            if (starts && !(l.flags & m0boy::deepeel::kStart)) continue;
             heads.push_back(l);
         }
         if (!file.eof()) throw std::runtime_error("Cannot read coverage");
@@ -176,7 +189,6 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
         std::vector<Loc> locs;
         for (const auto& l : heads) {
             const bool played = l.flags & m0boy::deepeel::kExecuted;
-            if (played && starts && !(l.flags & m0boy::deepeel::kStart)) continue;
             locate(map, l, locs);
             for (const Loc loc : locs) {
                 if (!played) { guessed.insert(loc); continue; }
@@ -213,64 +225,6 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
             profile.rate[loc] = 0;
         }
     return profile;
-}
-
-/* deepeel's memory map (scan_all digest, "physical-bank offset-start
- * offset-end class", 16 KiB banks): every observed or proven code range
- * seeds the walk instruction by instruction, through every window the
- * mapper can show the bank in — the reachability walk alone cannot prove
- * computed dispatch into a switched bank.  Accepted classes: code-natural
- * (observed executions), code-forced (boot, IRQ, copies) and code-static
- * (static pointer scan); data and inferred lines are ignored. */
-void read_coverage_map(const fs::path& path, bool gamegear, bool mastersystem, bool msx, bool banked_msx,
-                       unsigned mapper, unsigned bank_shift, unsigned msx_base, Profile& profile) {
-    std::ifstream file(path);
-    if (!file) throw std::runtime_error("Cannot read coverage map: " + path.string());
-    std::string line;
-    if (!std::getline(file, line) || line.rfind("# physical-bank", 0) != 0)
-        throw std::runtime_error("Expected deepeel's \"# physical-bank ...\" map: " + path.string());
-    const bool korean = gamegear && bank_shift == 13 && !msx; /* six 8 KiB windows, the unit is the Loc's page */
-    const bool sega_fixed = gamegear && !msx && mapper == M0_MAPPER_SEGA; /* slots 0-1 fixed to banks 0-1 */
-    /* Window bases through which each bank can execute (Codemasters: the
-     * three slots switch; Korean 150-in-1 and MSX banked: the 8 KiB unit
-     * shows in every slot; MSX plain: one window at rom_start). */
-    unsigned unit_shift = 0;
-    std::vector<uint32_t> bases;
-    if (msx) { unit_shift = banked_msx ? 13 : 0; bases = banked_msx ? std::vector<uint32_t>{0x4000, 0x6000, 0x8000, 0xA000}
-                                                   : std::vector<uint32_t>{0x4000}; }
-    else if (korean) { unit_shift = 13; bases = {0x0000, 0x2000, 0x4000, 0x6000, 0x8000, 0xA000}; }
-    else if (gamegear) { bases = sega_fixed ? std::vector<uint32_t>{} : std::vector<uint32_t>{0x0000, 0x4000, 0x8000}; }
-    else { bases = {0x0000}; } /* SG-1000: unbanked, the ROM at 0000 */
-    while (std::getline(file, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        std::istringstream in(line);
-        in >> std::hex;
-        unsigned bank = 0, lo = 0, hi = 0;
-        std::string klass;
-        if (!(in >> bank >> lo >> hi >> klass) || hi < lo || lo > 0x3fff) throw std::runtime_error("Invalid coverage map line: " + line);
-        if (klass != "code-natural" && klass != "code-forced" && klass != "code-static") continue;
-        for (unsigned off = lo; off <= hi; off++) {
-            const auto seed = [&](uint32_t page, uint32_t pc) {
-                const Loc loc = page << 16 | pc;
-                profile.entries.push_back(loc);
-                if (!profile.hits.count(loc)) profile.hot.push_back(loc);
-                profile.hits[loc] += 1;
-            };
-            if (msx && !banked_msx) { seed(0, msx_base + off); continue; }
-            if (!gamegear && !msx) { seed(0, off); continue; }
-            if (sega_fixed) { /* banks 0-1 through their fixed slot, the rest through 8000-BFFF */
-                const uint32_t base = bank < 2 ? bank * 0x4000 : 0x8000;
-                seed(bank, base + off);
-                continue;
-            }
-            if (unit_shift) { /* the 8 KiB unit is the page; every slot can show it */
-                const uint32_t unit = bank * (0x4000 >> unit_shift) + (off >> unit_shift);
-                for (uint32_t base : bases) seed(unit, base + (off & ((1u << unit_shift) - 1)));
-                continue;
-            }
-            for (uint32_t base : bases) seed(bank, base + off);
-        }
-    }
 }
 
 /* Flash for generated code: the application area, less the runtime and
@@ -364,8 +318,6 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         const bool msx_banked = msx && msx_layout.mapper != M0_MSX_PLAIN;
         const RomMap map{ gg || msx_banked, msx ? msx_layout.base : 0u, msx_banked ? 13u : bank_shift, rom.size() };
         Profile profile = read_coverage(o.coverage, gg, o.mastersystem, map, msx, msx_banked);
-        if (!o.coverage_map.empty())
-            read_coverage_map(o.coverage_map, gg, o.mastersystem, msx, msx_banked, mapper, bank_shift, msx ? msx_layout.base : 0x4000, profile);
         const auto& hot = profile.hot;
         const auto& entries = profile.entries;
         const auto& reads = profile.reads;

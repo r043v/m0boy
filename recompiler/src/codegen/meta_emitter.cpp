@@ -497,10 +497,16 @@ bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
         std::istringstream in(text);
         std::string text_line;
         m0boy::deepeel::CovLine line;
+        std::vector<m0boy::deepeel::CovLine> rows;
+        bool starts = false;
         while (std::getline(in, text_line)) {
             if (!m0boy::deepeel::parse_cov_line(text_line, line)) continue;
-            unsigned bank = line.bank;
-            const unsigned addr = line.offset, flags = line.flags, run = line.run;
+            starts = starts || (line.flags & m0boy::deepeel::kStart);
+            rows.push_back(line);
+        }
+        for (const auto& row : rows) {
+            unsigned bank = row.bank;
+            const unsigned addr = row.offset, flags = row.flags, run = row.run;
             if (addr < 0x4000) bank = 0;
             if (addr >= 0x8000 || bank >= rom_.bank_count()) continue;
             const uint32_t k = key(static_cast<uint16_t>(bank), static_cast<uint16_t>(addr));
@@ -511,12 +517,16 @@ bool Generator::load_coverage(MetaTargetStats& stats, std::string& error) {
                 for (unsigned a = addr; a < addr + run && a < end; a++)
                     data.insert(key(static_cast<uint16_t>(bank), static_cast<uint16_t>(a)));
             }
+            if (!row.code()) continue;
+            /* the coverage names the instruction heads: operands and static
+             * bytes without kStart are never turned into guessed heads */
+            if (starts && !(flags & m0boy::deepeel::kStart)) continue;
             cov[k] |= static_cast<uint8_t>(flags & 3);
             /* a proven-data line is not played code: no hit, no streaming
              * weight, no flash-ranking preference */
-            if (line.played()) {
+            if (row.played()) {
                 played.insert(k);
-                hits[k] += line.hits;
+                hits[k] += row.hits;
             }
         }
     }

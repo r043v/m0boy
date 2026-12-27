@@ -50,7 +50,7 @@ void explore(const M0BuildInfo& info, const fs::path& rom, unsigned jobs) {
         args = {rom.string(), "--out", info.coverage_dir, "--jobs", jobs_s};
     const fs::path deepeel = find_tool("deepeel", "DEEPEEL");
     if (deepeel.empty()) {
-        say("no coverage beside the ROM and no deepeel available (set DEEPEEL=/path): static walk only");
+        say("no coverage beside the ROM and no deepeel available (set DEEPEEL=/path): interpreter only");
         return;
     }
     say("no coverage beside the ROM: running deepeel");

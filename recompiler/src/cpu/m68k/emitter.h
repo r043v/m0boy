@@ -8,7 +8,7 @@
 namespace m0boy::m68k {
 struct EmitStats { size_t compiled = 0, regions = 0, entries = 0, idle_loops = 0; };
 /* 68000 -> C for the PC runtime (md_full_code.c): the instructions reached
- * from `seeds` (vectors and the coverage profile) through ROM, grouped into
+ * from `seeds` (the coverage profile's instruction heads) through ROM, grouped into
  * regions behind md_full_step_native. */
 std::string emit_m68k(const std::vector<uint8_t> &rom, const std::set<uint32_t> &seeds, EmitStats &stats);
 /* The Neo Geo's program: the same regions, spread over the files in `chunks`; the result holds `int ng68k_native(m)`,

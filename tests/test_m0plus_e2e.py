@@ -31,8 +31,13 @@ def main(recompiler: pathlib.Path) -> None:
             struct.pack_into("<" + "H" * len(ops), data, 8, *ops)
             firmware.write_bytes(data)
             coverage = root / f"{board}.cov"
-            coverage.write_text("# deepeel m0plus coverage v1: bank offset flags hits @address ~context\n"
-                                f"00 0022 21 12 @{flash + 34:08x} ~0\n")
+            # deepeel's coverage names every instruction head (kStart, flag 32);
+            # m0recomp walks nothing by itself and compiles exactly these heads.
+            rows = ["# deepeel m0plus coverage v1: bank offset flags hits @address ~context"]
+            for i in range(len(ops)):
+                off = 8 + 2 * i
+                rows.append(f"00 {off:04x} 21 1 @{flash + off:08x} ~0")
+            coverage.write_text("\n".join(rows) + "\n")
             project = root / f"{board}_pc"
             run(recompiler, firmware, "--system", board, "--target", "pc",
                 "--coverage", coverage, "-o", project)

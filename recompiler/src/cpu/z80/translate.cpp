@@ -1,9 +1,9 @@
 /* Z80 -> C, shared translator (m0boy/cpu/z80/translate.h).
  *
- * Same structure as the Game Boy META backend: instructions (played ones
- * first, then those reachable from them) are grouped by address into
- * regions, one C function each, with gotos inside and a switch on pc at
- * entry.  CALL becomes a C call followed by a check that the guest returned
+ * The instruction heads come only from deepeel's coverage (played and
+ * static marks alike); m0recomp discovers no code by itself.  They are
+ * grouped by address into regions, one C function each, with gotos inside
+ * and a switch on pc at entry.  CALL becomes a C call followed by a check that the guest returned
  * where expected (otherwise the C stack unwinds to a dispatch loop); every
  * other exit sets pc and returns or tail-calls the target region.  Flags are
  * computed only when a later instruction can read them; cycles and refresh
@@ -297,8 +297,6 @@ void Emitter::plan() {
         prev = &in;
     }
     for (auto& reg : regions_) { Ins& f = ins_[reg.front()]; f.label = f.sw_case = true; }
-    for (Loc v : p_.roots())
-        if (Ins* t = find(v)) t->label = t->sw_case = true;
     for (Loc v : opt_.entries) /* pushed return addresses, jump tables */
         if (Ins* t = find(v)) t->label = t->sw_case = true;
     for (auto& [a, in] : ins_) {
@@ -936,47 +934,24 @@ void Emitter::emit_region(std::ostringstream& o, int r) {
 std::string Emitter::run(const std::vector<HotLoc>& hot, EmitStats& stats) {
     stats_ = &stats;
     p_.begin(hot);
-    /* Played instructions first (hottest first), then what they reach. */
-    std::deque<Loc> work;
-    auto add = [&](Loc a, bool covered, uint32_t hits) {
+    /* Only the instruction heads the profile holds are decoded. */
+    auto add = [&](Loc a, uint32_t hits) {
         if (ins_.size() >= opt_.max_instructions || a == NOLOC || ins_.count(a)) return;
         Ins in;
         if (!decode(a, in)) return;
-        in.covered = covered;
+        in.covered = true;
         in.hits = hits;
         ins_[a] = in;
-        work.push_back(a);
     };
-    for (const HotLoc& h : hot) {
-        if (p_.is_padding_ramp(h.loc)) { stats.ramps++; continue; }
-        add(h.loc, true, h.hits);
-    }
+    for (const HotLoc& h : hot) add(h.loc, h.hits);
     /* Sites this hot expand the memory and stack helpers inline (sg_gen.h):
      * the body is the helper's, the call itself is the cost on a Cortex-M0+;
      * within a factor of the hottest execution count, flash permitting. */
     hot_threshold_ = hot.empty() ? 0xffffffffu :
         std::max_element(hot.begin(), hot.end(), [](const HotLoc& a, const HotLoc& b) { return a.hits < b.hits; })->hits / 64 + 1;
     stats.covered = ins_.size();
-    /* Static reach stops at padding: four equal bytes 00 (NOP) or FF (RST 38). */
-    auto padding = [&](Loc a) {
-        const uint8_t v = p_.byte_at(a);
-        if (v != 0x00 && v != 0xff) return false;
-        for (unsigned k = 1; k < 4; k++) if (p_.byte_at(a + k) != v) return false;
-        return true;
-    };
-    auto reach = [&](Loc a) { if (a != NOLOC && !ins_.count(a) && p_.in_code(a) && !padding(a)) add(a, false, 0); };
-    for (Loc v : p_.seeds()) reach(v);
-    auto drain = [&]() {
-        while (!work.empty()) {
-            Ins in = ins_[work.front()];
-            work.pop_front();
-            if (in.falls()) reach(in.next_dest.loc);
-            if (in.jumps() || in.calls()) reach(in.target_dest.loc);
-        }
-    };
-    drain();
     stats.compiled = ins_.size();
-    stats.speculative = stats.compiled - stats.covered;
+    stats.speculative = 0;
     stats.locations.clear();
     for (const auto& [a, in] : ins_) stats.locations.push_back(static_cast<uint32_t>(a));
     plan();

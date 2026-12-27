@@ -405,6 +405,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     }
     std::string rom_path, output_dir, output_prefix; // what to read, where to write
     bool disasm_only = false;
+    bool retired_coverage_map = false;
     size_t limit_instructions = 0; // --limit, --disasm only
     int specific_bank = -1;        // --bank
     bool emit_comments = false;
@@ -428,7 +429,6 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool meta_bpi_set = false;
     size_t meta_fill = 0;
     fs::path rom_plan;
-    fs::path coverage_map; /* --coverage-map FILE: deepeel's physical-bank map (SG-1000 family) */
     fs::path ram_image;    /* --ram-image FILE: a session's C000-DFFF snapshot, compiled in place */
     fs::path meta_dir;
     std::string msx_mapper_name;
@@ -485,7 +485,7 @@ static int m0recomp_run(int argc, char* argv[]) {
             }
         } else if (arg == "--coverage-map") {
             if (at + 1 < argc) {
-                coverage_map = argv[++at];
+                ++at; retired_coverage_map = true; /* retired: deepeel coverage v1 names the windows */
             }
         } else if (arg == "--ram-code") {
             if (at + 1 < argc) {
@@ -578,6 +578,10 @@ static int m0recomp_run(int argc, char* argv[]) {
         } else
             return std::cerr << "Unknown option: " << arg << "\n", 1;
     } // every argument consumed
+    if (retired_coverage_map) {
+        std::cerr << "Error: --coverage-map is retired; pass deepeel's coverage v1 with --coverage (its @ tokens name the CPU windows)\n";
+        return 1;
+    }
 
     if (list_systems) {
         for (const auto& system : m0boy::systems()) {
@@ -651,7 +655,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         return 0;
     }
     if (source.id == m0boy::SystemId::neogeo) {
-        if (disasm_only || !coverage_map.empty() || coverage_paths.empty()) {
+        if (disasm_only || coverage_paths.empty()) {
             std::cerr << "Error: a Neo Geo project takes deepeel .cov files through --coverage\n";
             return 1;
         }
@@ -671,7 +675,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         return 0;
     }
     if (source.id == m0boy::SystemId::saturn) {
-        if (disasm_only || !coverage_map.empty()) {
+        if (disasm_only) {
             std::cerr << "Error: Saturn project generation accepts SH-2 profiles through --coverage\n";
             return 1;
         }
@@ -784,26 +788,12 @@ static int m0recomp_run(int argc, char* argv[]) {
                 out.close();
                 if (!out) throw std::runtime_error("Cannot write Saturn recompiled code");
             }
-            // The port build: the game's functions as C, one per region, from the profiles and the files of the disc
+            // The port build: the game's functions as C, one per region, from deepeel's profile rows only.
+            // m0recomp runs no static search of the disc: without a profile there is no port code to emit.
             const auto port_dir = output / "port";
             fs::remove_all(port_dir);
-            // Without a profile the disc's first program and call graph are followed here; with profiles,
-            // deepeel has already supplied the rows and the generator does no static search.
             {
                 std::vector<saturn_sound::Program> sound;
-                if (code_rows.empty()) {
-                    SaturnImage image{};
-                    char message[256];
-                    if (!saturn_image_open(&image, rom_path.c_str(), 0, 0, message, sizeof message)) throw std::runtime_error(message);
-                    const auto disc_files = saturn_disc::read(image);
-                    port_profile.disc = saturn_static::read_disc(disc_files);
-                    if (const char* bios = std::getenv("SATURN_BIOS")) port_profile.disc.push_back(saturn_static::read_bios(bios));
-                    sound = saturn_sound::read_disc(disc_files);
-                    saturn_dsp::read_disc(disc_files, port_profile.dsp);
-                    saturn_image_close(&image);
-                    saturn_static::explore(port_profile.disc, port_profile.rows);
-                    saturn_port::add_written(port_profile);
-                }
                 fs::create_directories(port_dir);
                 std::vector<std::unique_ptr<std::ofstream>> files;
                 port_stats = saturn_port::emit(port_profile, [&](const std::string& name) -> std::ostream& {
@@ -913,7 +903,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         return 0;
     }
     if (source.id == m0boy::SystemId::gba) {
-        if (disasm_only || !coverage_map.empty()) {
+        if (disasm_only) {
             std::cerr << "Error: a GBA project takes its code maps through --coverage\n";
             return 1;
         }
@@ -1233,7 +1223,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.output = output_dir.empty() ? fs::path(options.name + (msx ? "_msx_" : mastersystem ? "_sms_" : gamegear ? "_gg_" : "_sg1000_") + target) : fs::path(output_dir);
         options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
         options.coverage = coverage_paths;
-        options.coverage_map = coverage_map;
         options.ram_image = ram_image;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;

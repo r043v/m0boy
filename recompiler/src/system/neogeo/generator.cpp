@@ -65,10 +65,19 @@ std::vector<uint8_t> read_starts(const std::vector<fs::path> &paths, const NgRom
             starts.clear();
             return starts;
         }
+        bool has_starts = false;
+        std::string row;
+        while (std::getline(in, row)) {
+            deepeel::CovLine probe;
+            if (deepeel::parse_cov_line(row, probe) && (probe.flags & deepeel::kStart)) { has_starts = true; break; }
+        }
+        in.clear(); in.seekg(0);
         deepeel::each_cov_line(in, [&](const deepeel::CovLine &line) {
-            /* a static mark has no start bit: each of its bytes is offered */
-            const bool static_only = line.code() && !(line.flags & deepeel::kExecuted);
-            const bool start = (line.flags & deepeel::kStart) || static_only;
+            if (!line.code()) return;
+            /* deepeel marks every instruction start, static marks included;
+             * only a legacy head-only profile without any kStart is taken
+             * line by line. */
+            const bool start = has_starts ? (line.flags & deepeel::kStart) != 0 : true;
             if (start && line.at() < starts.size()) starts[line.at()] = 1, ++found;
             if (start) {
                 sound_line(false, line.at(), line.cpu, line.hits);

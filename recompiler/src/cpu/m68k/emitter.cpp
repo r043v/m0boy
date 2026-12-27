@@ -1,8 +1,9 @@
 /* 68000 -> C, for every machine with a 68000.
  *
- * Instructions reached from the seeds are grouped by address into regions,
- * one C function each, with gotos inside and a switch on the entry at the
- * top (region()).  What differs between machines is in Form: the program in
+ * The instruction heads the coverage names (seeds) are grouped by address
+ * into regions, one C function each, with gotos inside and a switch on the
+ * entry at the top (region()).  No branch or fall-through is followed here
+ * to discover code: deepeel's coverage already lists every head.  What differs between machines is in Form: the program in
  * ROM behind a dispatcher (run(), the Mega Drive), in ROM behind a table by
  * address and over several files (banked(), the Neo Geo) or in RAM, each
  * instruction checking its words (ram(), the sound CPU of the Saturn).
@@ -623,17 +624,13 @@ bool Emitter::decode(uint32_t pc, Ins &in, std::string *code) {
 }
 
 void Emitter::select(const std::set<uint32_t> &seeds) {
-    std::deque<uint32_t> work(seeds.begin(), seeds.end());
-    std::set<uint32_t> seen;
-    while (!work.empty()) {
-        const uint32_t at = work.front();
-        work.pop_front();
-        if (!seen.insert(at).second) continue;
+    /* Decode only the heads the coverage gave: no recursive walk, no guessed
+     * fall-through or branch targets. */
+    for (uint32_t at : seeds) {
+        if (ins_.count(at)) continue;
         Ins in;
         if (!decode(at, in, nullptr)) continue;
         ins_[at] = in;
-        if (in.falls) work.push_back(in.next);
-        if (in.has_target) work.push_back(in.target);
     }
 }
 
@@ -1015,21 +1012,9 @@ std::string Emitter::banked(const std::set<uint32_t> &seeds, uint32_t first, Emi
 std::string Emitter::ram(const RamProgram &program, unsigned wait, EmitStats &stats) {
     const std::string &name = program.name;
     if (!program.known.empty()) known_ = &program.known;
-    /* What follows a return or a jump is most often the next function, or the case of a jump table: followed too.
-     * A wrong guess costs nothing but its size, it is never entered. */
-    std::set<uint32_t> seeds = program.seeds;
-    for (size_t before = 0;;) {
-        ins_.clear();
-        select(seeds);
-        if (ins_.size() == before) break;
-        before = ins_.size();
-        std::set<uint32_t> inside;
-        for (const auto &[a, in] : ins_) for (uint32_t k = a + 2; k < in.next; k += 2) inside.insert(k);
-        for (const auto &[a, in] : ins_) {
-            Ins next;
-            if (!in.falls && !ins_.count(in.next) && !inside.count(in.next) && decode(in.next, next, nullptr)) seeds.insert(in.next);
-        }
-    }
+    /* The program's heads are those deepeel's profile held (rows, or the
+     * bytes it observed running from RAM); nothing follows a return here. */
+    select(program.seeds);
     plan();
     std::ostringstream o;
     Form form;

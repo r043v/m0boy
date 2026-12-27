@@ -20,29 +20,12 @@ uint16_t half(const std::vector<uint8_t>& bytes, size_t at) {
 uint32_t word(const std::vector<uint8_t>& bytes, size_t at) {
     return uint32_t(half(bytes, at)) | uint32_t(half(bytes, at + 2)) << 16;
 }
-std::set<uint32_t> walk(const std::vector<uint8_t>& bytes, uint32_t base,
-                        const std::vector<fs::path>& coverage, std::string& error) {
+std::set<uint32_t> coverage_heads(const std::vector<uint8_t>& bytes, uint32_t base,
+                                  const std::vector<fs::path>& coverage, std::string& error) {
+    /* Only the instruction heads deepeel's coverage names are translated.
+     * No vector scan, pointer sweep, flow walk or jump-table discovery here:
+     * all of that belongs to deepeel. */
     std::set<uint32_t> found;
-    std::vector<uint32_t> todo;
-    auto enqueue = [&](uint32_t at) {
-        if (!(at & 1u) && at >= base && uint64_t(at) + 2 <= uint64_t(base) + bytes.size())
-            todo.push_back(at);
-    };
-    const size_t vectors = std::min<size_t>(48, bytes.size() / 4);
-    for (size_t i = 1; i < vectors; ++i) {
-        const uint32_t handler = word(bytes, i * 4);
-        if (handler & 1u) enqueue(handler & ~1u);
-    }
-    /* Functions only reached through pointers (callback and method tables): an
-     * odd word of the image aimed at a push {..., lr}.  A false positive costs
-     * code size only: the translation of constant bytes stays exact. */
-    for (size_t at = 0; at + 4 <= bytes.size(); at += 4) {
-        const uint32_t value = word(bytes, at);
-        const uint32_t target = value & ~1u;
-        if ((value & 1u) && target >= base && uint64_t(target) + 2 <= uint64_t(base) + bytes.size() &&
-            (half(bytes, target - base) & 0xff00u) == 0xb500u)
-            enqueue(target);
-    }
     for (const auto& path : coverage) {
         std::ifstream file(path);
         if (!file) { error = "Cannot read M0+ coverage: " + path.string(); return {}; }
@@ -53,72 +36,13 @@ std::set<uint32_t> walk(const std::vector<uint8_t>& bytes, uint32_t base,
             error = "Expected a deepeel m0plus coverage v1 file: " + path.string();
             return {};
         }
-        /* deepeel v1: index is the firmware file offset; CPU address is base + index */
         file.clear(); file.seekg(0);
         m0boy::deepeel::each_cov_head(file, [&](const m0boy::deepeel::CovLine& l) {
             const uint64_t idx = l.at();
-            if (idx > bytes.size()) return;
+            if (idx >= bytes.size()) return;
             const uint64_t addr = uint64_t(base) + idx;
-            if (addr <= 0xffffffffu) enqueue(static_cast<uint32_t>(addr));
+            if (!(addr & 1u) && addr <= 0xffffffffu) found.insert(static_cast<uint32_t>(addr));
         });
-    }
-    std::vector<uint32_t> switches;     /* sites of `mov pc, rm`, jump tables to find */
-    auto jump_tables = [&] {
-        /* a compiled switch: a run of at least three words, even addresses
-         * close to the `mov pc` that loads them */
-        auto near_switch = [&](size_t at) {
-            const uint32_t value = word(bytes, at);
-            if ((value & 1u) || value < base || uint64_t(value) + 2 > uint64_t(base) + bytes.size())
-                return false;
-            for (uint32_t site : switches)
-                if (value - site + 4096u < 8192u) return true;
-            return false;
-        };
-        size_t run = 0;
-        for (size_t at = 0; at + 4 <= bytes.size(); at += 4) {
-            run = near_switch(at) ? run + 1 : 0;
-            if (run < 3) continue;
-            for (size_t k = run == 3 ? 0 : 2; k < 3; ++k) {
-                const uint32_t value = word(bytes, at - (2 - k) * 4);
-                if (!found.count(value)) enqueue(value);
-            }
-        }
-        switches.clear();
-    };
-    while (!todo.empty() || !switches.empty()) {
-        if (todo.empty()) { jump_tables(); continue; }
-        const uint32_t pc = todo.back(); todo.pop_back();
-        if (!found.insert(pc).second) continue;
-        const size_t at = pc - base;
-        const uint16_t op = half(bytes, at);
-        const bool wide = (op & 0xf800u) >= 0xe800u;
-        if (wide && at + 3 >= bytes.size()) continue;
-        const uint32_t next = pc + (wide ? 4u : 2u);
-        if ((op & 0xf800u) == 0xe000u) {
-            const int32_t off = (int32_t)((op & 0x7ffu) << 21) >> 20;
-            enqueue(pc + 4u + uint32_t(off));
-            continue;
-        }
-        if ((op & 0xf000u) == 0xd000u && ((op >> 8) & 15u) < 14u) {
-            enqueue(pc + 4u + uint32_t(int32_t(int8_t(op)) * 2));
-        } else if ((op & 0xf500u) == 0xb100u) {
-            enqueue(pc + 4u + (((op >> 9) & 1u) << 6) + (((op >> 3) & 31u) << 1));
-        } else if ((op & 0xf800u) == 0xf000u && (half(bytes, at + 2) & 0xd000u) == 0xd000u) {
-            const uint16_t second = half(bytes, at + 2);
-            const uint32_t s = (op >> 10) & 1u;
-            const uint32_t i1 = !(((second >> 13) & 1u) ^ s);
-            const uint32_t i2 = !(((second >> 11) & 1u) ^ s);
-            const uint32_t imm = (s << 24) | (i1 << 23) | (i2 << 22) |
-                                 ((op & 0x3ffu) << 12) | ((second & 0x7ffu) << 1);
-            enqueue(pc + 4u + uint32_t(int32_t(imm << 7) >> 7));
-        }
-        if ((op & 0xff87u) == 0x4687u) switches.push_back(pc);
-        if ((op & 0xff80u) == 0x4700u || /* BX (BLX returns to the next instruction) */
-            ((op & 0xfe00u) == 0xbc00u && (op & 0x100u)) || /* POP PC */
-            ((op & 0xfc00u) == 0x4400u && ((op >> 8) & 3u) != 1u &&
-             ((op & 7u) | ((op >> 4) & 8u)) == 15u)) /* ADD/MOV PC */
-            continue;
-        enqueue(next);
     }
     return found;
 }
@@ -467,7 +391,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
         const std::vector<uint8_t> bytes(std::istreambuf_iterator<char>{binary}, {});
         if (bytes.empty()) { error = "Cannot read firmware for M0+ C translation"; return false; }
         const uint32_t base = system == SystemId::meta ? 0x4000u : 0u;
-        const auto compiled = walk(bytes, base, coverage, error);
+        const auto compiled = coverage_heads(bytes, base, coverage, error);
         if (!error.empty()) return false;
         /* Host coverage reporting skips heads this build already translates
          * (a boundary fallback must not be reported as a missing head). */

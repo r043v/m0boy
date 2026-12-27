@@ -85,11 +85,12 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         copy_template(tpl / "platform/md_esp32.cpp", src / "md_esp32.cpp");
         copy_template(tpl / "platform/md_audio.h", src / "md_audio.h");
     }
-    std::set<uint32_t> covered;
-    covered.insert(be32(rom, 4));
     /* deepeel's coverage v1: the cartridge has no mapper here, so a ROM
      * offset is the 68000 address; a RAM-coded Z80 instruction is a v1 line
-     * whose ~ token carries its bytes. */
+     * whose ~ token carries its bytes.  The emitter translates only the
+     * instruction starts the coverage names (kStart): no vector or walk
+     * seeding in m0recomp. */
+    std::set<uint32_t> covered;
     std::vector<z80tr::RamInstruction> sound;
     std::set<std::string> sound_seen;
     for (const auto &path : o.coverage) {
@@ -119,15 +120,10 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
             heads.push_back(l);
         });
         for (const auto &l : heads) {
-            if (starts && !(l.flags & m0boy::deepeel::kStart) && (l.flags & m0boy::deepeel::kExecuted)) continue;
+            if (starts && !(l.flags & m0boy::deepeel::kStart)) continue;
             const uint32_t pc = l.at();
             if (!(pc & 1u) && pc + 1u < rom.size()) covered.insert(pc);
         }
-    }
-    /* every exception vector into ROM, with the profile, seeds the walk */
-    for (uint32_t v = 2; v < 64 && v * 4 + 3 < rom.size(); ++v) {
-        const uint32_t to = be32(rom, v * 4);
-        if (to < rom.size() && !(to & 1u)) covered.insert(to);
     }
     m68k::EmitStats stats;
     const std::string code = m68k::emit_m68k(rom, covered, stats);
@@ -350,34 +346,33 @@ bool generate(const fs::path &rom_path, const GenerateOptions &o, std::string &e
         if (o.target == TargetId::pc || o.target == TargetId::aka) { generate_full_native(rom, o); return true; }
         if (o.target == TargetId::meta && be32(rom, 0) < 0xfff000u)
             throw std::runtime_error("Mega Drive META profile needs a stack in the upper 4 KiB of work RAM");
+        /* Instruction heads come only from deepeel's coverage (kStart); no
+         * reset-vector seed, branch walk or bounded fallback in m0recomp.
+         * Heads the compact profile does not implement fall back to the
+         * interpreter in the generated dispatcher. */
         std::map<uint32_t, Instruction> code;
-        std::map<uint32_t, uint32_t> byte_owner;
-        std::set<uint32_t> pending{be32(rom, 4)};
+        std::set<uint32_t> starts;
+        for (const auto &path : o.coverage) {
+            std::ifstream f(path);
+            if (!f) throw std::runtime_error("Cannot read Mega Drive coverage: " + path.string());
+            std::string first;
+            if (!std::getline(f, first) || !m0boy::deepeel::is_cov_header(first))
+                throw std::runtime_error("Expected a deepeel coverage v1 file: " + path.string());
+            f.clear(); f.seekg(0);
+            m0boy::deepeel::each_cov_head(f, [&](const m0boy::deepeel::CovLine &l) {
+                const uint32_t pc = l.at();
+                if (!(pc & 1u) && pc + 1u < rom.size()) starts.insert(pc);
+            });
+        }
         bool native_supported = true;
         std::string native_error;
-        try {
-        while (!pending.empty()) {
-            const uint32_t pc = *pending.begin(); pending.erase(pending.begin());
-            if (code.count(pc)) continue;
-            if (byte_owner.count(pc) && byte_owner.at(pc) != pc)
-                throw std::runtime_error("M68k branch enters the middle of an instruction at " + hex(pc));
-            if (code.size() >= 4096) throw std::runtime_error("M68k static walk exceeded 4096 instructions");
-            auto inst = decode(rom, pc);
-            for (uint32_t at = pc; at < inst.next; ++at) {
-                const auto [found, fresh] = byte_owner.emplace(at, pc);
-                if (!fresh && found->second != pc)
-                    throw std::runtime_error("Overlapping M68k instructions at " + hex(at));
+        for (uint32_t pc : starts) {
+            try {
+                code.emplace(pc, decode(rom, pc));
+            } catch (const std::exception &e) {
+                if (code.empty() && o.target != TargetId::pc) throw;
+                /* the dispatcher falls back to the interpreter for this pc */
             }
-            for (uint32_t e : inst.edges) {
-                if (e >= rom.size() || (e & 1u)) throw std::runtime_error("M68k control flow leaves ROM at " + hex(e));
-                if (!code.count(e)) pending.insert(e);
-            }
-            code.emplace(pc, std::move(inst));
-        }
-        } catch (const std::exception &e) {
-            if (o.target != TargetId::pc) throw;
-            native_supported = false;
-            native_error = e.what();
         }
         const fs::path marker = o.output / "megadrive-project.txt";
         if (fs::exists(o.output) && !fs::exists(marker) && !fs::is_empty(o.output))
@@ -393,13 +388,13 @@ bool generate(const fs::path &rom_path, const GenerateOptions &o, std::string &e
         copy_template(tpl / "runtime/md.h", src / "md.h");
         copy_template(tpl / "runtime/md.c", src / "md.c");
         std::ostringstream gen;
-        gen << "/* Recompiled 68000 ROM instructions; no runtime opcode decode. */\n#include \"md.h\"\n"
+        gen << "/* Recompiled 68000 ROM instructions from deepeel's coverage; heads not translated run in the interpreter. */\n#include \"md.h\"\n"
                "void md_run_native(Md *m, uint32_t steps) {\n"
                "  while (steps-- && !m->fault) {\n    switch (m->pc) {\n";
         for (const auto &[pc, i] : code)
             gen << "    case " << hex(pc) << ": m->pc = " << hex(i.next) << "; "
                 << i.body << " break;\n";
-        gen << "    default: m->fault = 2; break;\n    }\n    m->instructions++;\n  }\n}\n";
+        gen << "    default: md_run_interp(m, steps + 1u); return;\n    }\n    m->instructions++;\n  }\n}\n";
         write(src / "md_code.c", gen.str());
         std::ostringstream data;
         data << "#include <stdint.h>\nconst uint32_t md_rom_size = " << rom.size() << "u;\nconst uint8_t md_rom[] = {\n";

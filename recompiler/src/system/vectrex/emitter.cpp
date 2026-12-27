@@ -519,48 +519,23 @@ std::string Emitter::wr8(const Ins& in, const Addr& a, const std::string& value,
 }
 
 void Emitter::select(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {
+    /* The coverage names the instruction heads; the emitter discovers no
+     * flow of its own (no branch/fallthrough expansion, no guessed vectors
+     * or cartridge header entries). */
     std::vector<CoverageEntry> hot(coverage);
     std::stable_sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.hits > b.hits; });
     std::map<uint16_t, Ins> found;
     std::vector<uint16_t> order;
-    std::deque<uint16_t> work;
-    auto visit = [&](uint16_t at, std::deque<uint16_t>& sink) {
-        if (found.count(at)) return;
-        Ins in;
-        if (!decode(at, in)) return;
-        found[at] = in;
-        order.push_back(at);
-        sink.push_back(at);
-    };
-    auto drain = [&](std::deque<uint16_t>& queue) {
-        while (!queue.empty()) {
-            const Ins in = found[queue.front()];
-            queue.pop_front();
-            if (in.falls || in.call) visit(in.next, queue);
-            if (in.has_target) visit(in.target, queue);
-        }
-    };
     std::map<uint16_t, uint32_t> played;
     for (const auto& e : hot) played[e.pc] += e.hits;
-    for (const auto& e : hot) visit(e.pc, work);
-    const size_t covered = order.size();
-    if (!bios_.empty())
-        for (unsigned v = 0xFFF2; v < 0x10000; v += 2)
-            visit(uint16_t(byte(uint16_t(v)) << 8 | byte(uint16_t(v + 1))), work);
-    /* the cartridge's code follows its header: "g GCE", text up to 0x80,
-     * the music's pointer, then title lines (4 bytes, text, 0x80) up to 0 */
-    if (cart_.size() > 16 && cart_[0] == 'g') {
-        size_t i = 0;
-        while (i < cart_.size() && cart_[i] != 0x80) i++;
-        i += 3;
-        while (i < cart_.size() && cart_[i] != 0) {
-            i += 4;
-            while (i < cart_.size() && cart_[i] != 0x80) i++;
-            i++;
-        }
-        if (i + 1 < cart_.size()) visit(uint16_t(i + 1), work);
+    for (const auto& e : hot) {
+        if (found.count(e.pc)) continue;
+        Ins in;
+        if (!decode(e.pc, in)) continue;
+        found[e.pc] = in;
+        order.push_back(e.pc);
     }
-    drain(work);
+    const size_t covered = order.size();
     const size_t keep = opt_.max_instructions ? std::min(order.size(), opt_.max_instructions) : order.size();
     for (size_t i = 0; i < keep; i++) {
         Ins in = found[order[i]];
@@ -608,11 +583,9 @@ void Emitter::plan() {
         if (in.call) mark(in.next);
         if (in.falls) fallen.insert(in.next);
     }
-    /* what the run loop hands over: entries the static walk cannot see */
+    /* entries the run loop hands over (no static walk in this emitter) */
     for (auto& [a, in] : ins_)
         if (in.hits && !fallen.count(a)) in.label = true;
-    if (!bios_.empty())
-        for (unsigned v = 0xFFF2; v < 0x10000; v += 2) mark(uint16_t(byte(uint16_t(v)) << 8 | byte(uint16_t(v + 1))));
     const size_t cap = 128;
     for (auto& [a, in] : ins_) {
         const bool joins = !regions_.empty() && regions_.back().size() < cap &&

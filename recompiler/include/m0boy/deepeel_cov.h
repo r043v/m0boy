@@ -80,8 +80,9 @@ inline bool ram_insn(const CovLine& line, uint16_t& addr, std::vector<uint8_t>& 
 
 /* the instruction heads the coverage holds: executed (natural and forced)
  * and static-only, data left out.  Where the coverage marks instruction
- * starts, an executed byte must have one; a static mark carries none, so
- * every byte of it is offered, as the Game Boy build takes them. */
+ * starts, only lines carrying kStart are heads: the recompiler never guesses
+ * a head from every byte of a static mark.  A legacy report without any
+ * start mark is taken line by line (the old head-only format). */
 template <class F> void each_cov_head(std::istream& in, F&& take) {
     std::vector<CovLine> heads;
     bool starts = false;
@@ -91,7 +92,7 @@ template <class F> void each_cov_head(std::istream& in, F&& take) {
         heads.push_back(l);
     });
     for (const CovLine& l : heads)
-        if (!starts || (l.flags & kStart) || !(l.flags & kExecuted)) take(l);
+        if (!starts || (l.flags & kStart)) take(l);
 }
 
 } // namespace m0boy::deepeel

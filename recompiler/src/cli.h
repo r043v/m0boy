@@ -59,9 +59,6 @@ inline void print_usage(const char* program) {
   --rtcode <file>       deepeel's runtime-code archive (rtcode v1: `pc bytes hits
                         rom_index producer`): executed RAM-code runs, converted to the
                         same variants (--ram-code's format, without the bridge script)
-  --coverage-map <file> deepeel's memory map (.map): every code range seeds the
-                        SG-1000/GG/SMS/MSX walk (computed dispatch into a
-                        switched bank is compiled, not interpreted)
   --meta-compiler <gcc|clang>  Firmware compiler (default gcc)
   --meta-thumb          Experimental register-IR / Thumb-1 code generation
   --meta-precise        Poll interrupts before every instruction (differential tests)
@@ -122,7 +119,7 @@ inline bool write_text_file(const std::filesystem::path& path, const std::string
     return static_cast<bool>(file << content << std::flush);
 }
 
-/* --disasm: a linear sweep of one 16 KiB bank. */
+/* --disasm: diagnostic listing of one 16 KiB bank (not used by recompilation). */
 inline int list_game_boy(const std::string& path, int requested_bank, size_t limit) {
     std::cout << "Loading ROM: " << path << std::endl;
     const auto cartridge = m0recomp::ROM::load(path);

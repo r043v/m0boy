@@ -328,6 +328,7 @@ if(BUILD_TESTS)
         # the recompiled runs against the interpreter: a synthetic program and its profile written at
         # build time, the emitter of m0recomp, and sh2.c compiled again with the generated code
         add_executable(saturn_emit_code tests/saturn_emit_code.cpp)
+        target_include_directories(saturn_emit_code PRIVATE recompiler/include)
         target_link_libraries(saturn_emit_code PRIVATE m0boy_saturn_runtime)
         add_custom_command(OUTPUT code/saturn_code_fixture.h code/rows.txt
             COMMAND ${CMAKE_COMMAND} -E make_directory code
@@ -352,11 +353,11 @@ if(BUILD_TESTS)
         add_test(NAME saturn_code COMMAND saturn_code_test)
         # the port build (SATURN_PORT): every sequential opcode, its generated C against the port's interpreter
         add_executable(saturn_static_test tests/saturn_static_test.cpp)
-        target_include_directories(saturn_static_test PRIVATE recompiler/src)
+        target_include_directories(saturn_static_test PRIVATE recompiler/src recompiler/include)
         target_link_libraries(saturn_static_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_static COMMAND saturn_static_test)
         add_executable(saturn_emit_port tests/saturn_emit_port.cpp recompiler/src/cpu/m68k/emitter.cpp)
-        target_include_directories(saturn_emit_port PRIVATE recompiler/src targets/megadrive/runtime)
+        target_include_directories(saturn_emit_port PRIVATE recompiler/src recompiler/include targets/megadrive/runtime)
         target_link_libraries(saturn_emit_port PRIVATE m0boy_saturn_runtime)
         add_custom_command(OUTPUT port/port_table.c port/port_code_1.c
             DEPENDS saturn_emit_port tests/saturn_port_rows.py

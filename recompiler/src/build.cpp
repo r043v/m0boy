@@ -393,7 +393,7 @@ static void ship(const Plan& p, const fs::path& project, const std::vector<fs::p
         fs::copy_file(png, rel / png.filename(), fs::copy_options::overwrite_existing, ec);
     }
     std::ofstream(rel / "README.txt") << p.name << " - " << p.system << " recompiled for " << p.target << " by m0boy\n"
-        << "coverage: " << (!cov.empty() ? cov.filename().string() : std::string("none (static walk)")) << "\n"
+        << "coverage: " << (!cov.empty() ? cov.filename().string() : std::string("none (interpreter only)")) << "\n"
         << (command.empty() ? "Controls and options: the in-game menu; states and saves go beside the executable.\n"
 #ifdef _WIN32
                             : "Run: run.cmd\n")

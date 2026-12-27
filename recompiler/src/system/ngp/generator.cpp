@@ -173,7 +173,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
                     heads.push_back(l);
                 });
                 for (const auto& l : heads) {
-                    if (starts && !(l.flags & m0boy::deepeel::kStart) && (l.flags & m0boy::deepeel::kExecuted)) continue;
+                    if (starts && !(l.flags & m0boy::deepeel::kStart)) continue;
                     if (l.at() < rom_bytes)
                         emit.heads[l.at()] |= EmitOptions::head |
                             ((l.flags & m0boy::deepeel::kEntered) ? EmitOptions::entered : 0);

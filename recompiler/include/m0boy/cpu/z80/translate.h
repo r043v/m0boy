@@ -85,7 +85,6 @@ public:
     virtual bool fits(Loc loc, unsigned length) const = 0;
     /// False: left to the interpreter whatever its place (group 0 base, 1 CB, 2 ED).
     virtual bool translatable(unsigned /*group*/, unsigned /*opcode*/) const { return true; }
-    virtual bool is_padding_ramp(Loc) const { return false; }
 
     /* ---- memory map --------------------------------------------------- */
     /// Paged slot of an address, -1: the mapping does not move there.
@@ -104,10 +103,6 @@ public:
     /* ---- program layout ----------------------------------------------- */
     /// Before anything is decoded.
     virtual void begin(const std::vector<HotLoc> &) {}
-    /// Vectors the hardware enters (reset, interrupts).
-    virtual std::vector<Loc> roots() const = 0;
-    /// Static entry points of the reachability walk.
-    virtual std::vector<Loc> seeds() const { return roots(); }
     virtual std::string banner() const = 0;
     /// Statement(s) run on entry of a region made of these instructions
     /// (location, length): returns when the code is no longer there.
@@ -116,7 +111,7 @@ public:
     virtual std::string lookup(const std::vector<Entry> &entries) const = 0;
 };
 
-/// Translate what `hot` played (hottest first) and what is reachable from it.
+/// Translate the instruction heads the profile holds (hottest first); no code is discovered here.
 std::string translate(Platform &platform, const std::vector<HotLoc> &hot, const Options &options, EmitStats &stats);
 
 std::string hex(unsigned v, int w = 4);

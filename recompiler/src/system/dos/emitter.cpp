@@ -1,8 +1,8 @@
-/* DOS flat 32-bit x86 -> C regions.  Modeled after the WonderSwan emitter:
- * the static walk decodes from the entry and deepeel coverage heads, the
- * regions keep guest registers and flags in C locals, each entry is guarded
- * by its original instruction bytes, and everything not in the translated
- * subset goes back to dos_x86_execute. */
+/* DOS flat 32-bit x86 -> C regions.  The emitter decodes only the
+ * instruction heads deepeel's coverage names (no static walk, no bounded
+ * fallback, no guessed heads); the regions keep guest registers and flags in
+ * C locals, each entry is guarded by its original instruction bytes, and
+ * everything not in the translated subset goes back to dos_x86_execute. */
 #include "m0boy/dos_emitter.h"
 #include "m0boy/cpu/x86.h"
 #include <algorithm>
@@ -119,7 +119,7 @@ private:
 
     bool inside_decoded(uint32_t at) const;
     Ins make_ins(uint32_t at, const x86::Insn& x) const;
-    void walk(EmitStats& stats);
+    void select(EmitStats& stats);
     void plan();
     void detect_waits();
     int target_in_region(uint32_t target, int region) const;
@@ -362,53 +362,15 @@ Ins Emitter::make_ins(uint32_t at, const x86::Insn& x) const {
     return in;
 }
 
-void Emitter::walk(EmitStats& stats) {
-    std::deque<uint32_t> queue;
-    auto add = [&](uint32_t off) {
-        if (off < opt_.memory.size()) queue.push_back(off);
-    };
-    auto in_code = [&](uint32_t at) {
-        if (at >= opt_.memory.size()) return false;
-        if (!opt_.trust_starts && opt_.code_end && (at < opt_.code_start || at >= opt_.code_end))
-            return false;
-        return true;
-    };
-    auto padding = [&](uint32_t at) {
-        if (at + 8 > opt_.memory.size()) return true;
-        bool zeros = true, ones = true;
-        for (unsigned i = 0; i < 8; ++i) {
-            zeros = zeros && opt_.memory[at + i] == 0x00;
-            ones = ones && opt_.memory[at + i] == 0xff;
-        }
-        return zeros || ones;
-    };
-    if (!opt_.trust_starts) {
-        seed_offsets_.insert(opt_.entry);
-        add(opt_.entry);
-    }
+void Emitter::select(EmitStats& stats) {
     for (uint32_t s : opt_.starts) {
-        if (s < opt_.memory.size()) {
-            seed_offsets_.insert(s);
-            add(s);
-        }
+        if (s >= opt_.memory.size() || all_.count(s) || inside_decoded(s)) continue;
+        x86::Insn x;
+        if (!x86::decode(opt_.memory.data(), opt_.memory.size(), s, x, true) || !x.valid)
+            continue;
+        all_[s] = make_ins(s, x);
+        seed_offsets_.insert(s);
     }
-    auto expand = [&]() {
-        while (!queue.empty()) {
-            const uint32_t at = queue.front();
-            queue.pop_front();
-            if (!in_code(at) || all_.count(at) || inside_decoded(at)) continue;
-            x86::Insn x;
-            if (!x86::decode(opt_.memory.data(), opt_.memory.size(), at, x, true) || !x.valid)
-                continue;
-            Ins in = make_ins(at, x);
-            all_[at] = in;
-            if (!opt_.trust_starts) {
-                if (in.falls && in_code(in.next) && !padding(in.next)) queue.push_back(in.next);
-                if (in.has_target && in_code(in.target) && !padding(in.target)) queue.push_back(in.target);
-            }
-        }
-    };
-    expand();
     stats.reached = all_.size();
 }
 
@@ -517,7 +479,7 @@ void Emitter::emit_wait_skip(std::ostringstream& body, int id) const {
 }
 
 std::string Emitter::run(EmitStats& stats) {
-    walk(stats);
+    select(stats);
     plan();
     detect_waits();
     stats.compiled = ins_.size();

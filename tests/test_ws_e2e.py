@@ -42,22 +42,31 @@ def build_host(project, build):
 
 
 def one(cli, root, rom, starts, tag, color=False):
+    # The interpreter project first: it records its own missed heads in
+    # deepeel coverage v1 (flags 1|32 with the @ and ~ tokens).  m0recomp
+    # then translates exactly those heads; no head comes from a fixture list
+    # or from a static walk.
+    interp_project = root / f'{tag}_interp'
+    run(cli, '--system', 'ws', rom, '--target', 'desktop', '--interp',
+        '--output-prefix', tag + 'i', '-o', interp_project)
+    ihost = build_host(interp_project, root / f'{tag}_interp_build')
     cov = root / f'{tag}.cov'
-    cov.write_text('# deepeel ws coverage v1\n' + ''.join(f'0 {off:x} 21 1 1\n' for off in sorted(set(starts))))
+    if cov.exists():
+        cov.unlink()
+    env = dict(os.environ, M0_COVERAGE=str(cov))
+    run(ihost, '--frames', 10, env=env)
+    assert cov.exists() and cov.read_text().startswith('# deepeel ws coverage v1'), cov
+
     project = root / f'{tag}_native'
     report = run(cli, '--system', 'ws', rom, '--target', 'desktop', '--coverage', cov,
                  '--output-prefix', tag, '-o', project)
     assert 'translated' in report and 'interpreter' in report, report
     translated = int(re.search(r'instructions:\s+(\d+) translated', report).group(1))
-    assert translated > 600, report
+    assert translated > 300, report
     host = build_host(project, root / f'{tag}_native_build')
-    interp_project = root / f'{tag}_interp'
-    run(cli, '--system', 'ws', rom, '--target', 'desktop', '--interp',
-        '--output-prefix', tag + 'i', '-o', interp_project)
-    ihost = build_host(interp_project, root / f'{tag}_interp_build')
 
-    # without a profile too: the static walk from the reset footer still runs
-    # the same program through translated regions where it can prove it
+    # without a profile m0recomp runs no static analysis: the project is an
+    # interpreter and must end on the same fingerprints
     plain_project = root / f'{tag}_plain'
     run(cli, '--system', 'ws', rom, '--target', 'desktop', '--output-prefix', tag + 'p', '-o', plain_project)
     phost = build_host(plain_project, root / f'{tag}_plain_build')
@@ -113,8 +122,8 @@ def main():
     run_color, hash_color = one(cli, root, color, cstarts, 'color', color=True)
     # the optional true-port mode: recognised waits advance time explicitly,
     # translated code carries no cycle accounting; the picture still matches
-    port_cov = root / 'port.cov'
-    port_cov.write_text('# deepeel ws coverage v1\n' + ''.join(f'0 {off:x} 21 1 1\n' for off in sorted(set(starts))))
+    # the port build uses the interpreter coverage recorded by one(mono)
+    port_cov = root / 'mono.cov'
     port_project = root / 'port_native'
     out_report = run(cli, '--system', 'ws', mono, '--target', 'desktop', '--coverage', port_cov,
                      '--ws-port', '--output-prefix', 'port', '-o', port_project)

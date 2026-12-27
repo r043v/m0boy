@@ -120,30 +120,6 @@ public:
         if (a < 0x400 && opt_.fixed_kib) return a < rom_.size();
         return (static_cast<size_t>(page_of(l)) << opt_.bank_shift) < rom_.size();
     }
-    /* Inside a long run of FF (RST 38) or 00 (NOP) bytes of ROM: padding.
-     * An explorer that forks both sides of every branch walks into those
-     * ramps (one RST 38 after another, each a call and a return site); real
-     * code never runs sixteen RST 38 in a row, and 33 NOPs is a delay no
-     * game needs compiled.  The interpreter still runs them if they ever
-     * play.  Same thresholds as deepeel's coverage filter. */
-    bool is_padding_ramp(Loc l) const override {
-        const uint16_t a = addr_of(l);
-        if (a >= 0xc000 || !in_code(l)) return false;
-        const uint8_t v = byte_at(l);
-        if (v != 0x00 && v != 0xff) return false;
-        const unsigned need = v == 0xff ? 16 : 33;
-        const int s = paged_slot(a);
-        unsigned n = 1;
-        for (unsigned k = 1; k < need && n < need; k++, n++) {
-            const uint16_t b = static_cast<uint16_t>(a - k);
-            if (b > a || paged_slot(b) != s || byte_at((l & 0xffff0000u) | b) != v) break;
-        }
-        for (unsigned k = 1; k < need && n < need; k++, n++) {
-            const uint16_t b = static_cast<uint16_t>(a + k);
-            if (b < a || b >= 0xc000 || paged_slot(b) != s || byte_at((l & 0xffff0000u) | b) != v) break;
-        }
-        return n >= need;
-    }
     /* Constant reads that can be folded: unbanked ROM, or the fixed first KiB */
     bool rom_const(uint16_t a) const {
         if (opt_.msx && !opt_.banked) return a >= opt_.rom_start && a < rom_.size();
@@ -156,13 +132,6 @@ public:
     std::string mem_write(uint16_t a, const std::string& v) const override;
     bool polled_ram(uint16_t a) const override { return a >= 0xc000; }
     int direct_call(uint16_t a) const override { return opt_.msx ? msx_bios_direct(a) : -1; }
-    std::vector<Loc> roots() const override { return { 0x0000u, 0x0038u, 0x0066u }; }
-    std::vector<Loc> seeds() const override {
-        std::vector<Loc> v = roots();
-        if (opt_.msx && opt_.msx_init)
-            v.push_back(opt_.banked ? (Loc(m0_msx_initial_unit(opt_.msx_mapper, opt_.msx_init >> 13)) << 16) | opt_.msx_init : Loc(opt_.msx_init));
-        return v;
-    }
     std::string banner() const override;
     std::string lookup(const std::vector<z80tr::Entry>& entries) const override;
 
