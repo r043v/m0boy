@@ -142,6 +142,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
         if (transcribe) {
             m0boy::ngp::EmitOptions emit;
             /* a translated instruction is ~60 bytes of host code */
+            emit.port = o.port;
             emit.max_instructions = o.code_budget_bytes ? o.code_budget_bytes / 60 : 0;
             emit.heads.resize(rom_bytes);
             std::vector<z80tr::RamInstruction> sound;
@@ -191,6 +192,15 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             stats.covered = es.reached;
             stats.regions = es.regions;
             stats.entries = es.entries;
+            stats.waits = es.waits;
+            if (o.port) {
+                std::ostringstream w;
+                w << "# Neo Geo Pocket port waits: " << es.waits << " recognised\n";
+                for (const auto& row : es.wait_rows) w << row << "\n";
+                write(src / "ngp_config.h", std::string("#pragma once\n#ifndef NGP_PORT\n#define NGP_PORT 1\n#endif\n"));
+                write(o.output / "ngp_waits.txt", w.str());
+                write(o.output / "port_waits.txt", w.str());
+            }
             if (!sound.empty()) {
                 bool reads_r = false;
                 for (const auto& ins : sound)

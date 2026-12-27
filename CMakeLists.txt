@@ -674,6 +674,9 @@ if(BUILD_TESTS)
     add_test(NAME pce_port_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_pce_port.py"
                 "$<TARGET_FILE:m0recomp>" "${CMAKE_CURRENT_BINARY_DIR}/pce_port_e2e")
+    add_test(NAME ngp_port_end_to_end
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_ngp_port.py"
+                "$<TARGET_FILE:m0recomp>" "${CMAKE_CURRENT_BINARY_DIR}/ngp_port_e2e")
     add_test(NAME m0plus_native_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_m0plus_e2e.py"
                 "$<TARGET_FILE:m0recomp>")

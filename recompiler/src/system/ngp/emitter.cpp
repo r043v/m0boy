@@ -475,8 +475,9 @@ bool ends_flow(const Insn& in) {
 
 class Region {
 public:
-    Region(const std::vector<Insn>& ins, const std::set<uint32_t>& leaders, int index)
-        : ins_(ins), leaders_(leaders), index_(index) {
+    Region(const std::vector<Insn>& ins, const std::set<uint32_t>& leaders, int index,
+           bool port = false, const std::map<uint32_t, int>* region_of = nullptr)
+        : ins_(ins), leaders_(leaders), index_(index), port_(port), region_of_(region_of) {
         for (size_t i = 0; i < ins.size(); i++) at_[ins[i].addr] = i;
     }
 
@@ -553,6 +554,8 @@ private:
     const std::vector<Insn>& ins_;
     const std::set<uint32_t>& leaders_;
     int index_;
+    bool port_ = false;
+    const std::map<uint32_t, int>* region_of_ = nullptr;
     std::map<uint32_t, size_t> at_;
     std::ostringstream o_, cold_;
     Pending pending_;
@@ -648,8 +651,8 @@ private:
         line("const uint32_t a = " + in.mem.address() + ";");
         std::string bad;
         const auto add = [&](const std::string& s) { bad += (bad.empty() ? "" : " || ") + s; };
-        if (read) add("!ngp_can_read(a, " + num(in.width) + ")");
-        if (write) add("!ngp_can_write(a, " + num(in.width) + ")");
+        if (read && !port_) add("!ngp_can_read(a, " + num(in.width) + ")");
+        if (write && !port_) add("!ngp_can_write(a, " + num(in.width) + ")");
         if (!also.empty()) add(also);
         const bool resume = in.op == Op::load || in.op == Op::store || in.op == Op::push_m;
         if (!bad.empty()) line("if (" + bad + ") goto " + slow_path(in, resume) + ";");
@@ -726,9 +729,11 @@ private:
         if (kind != CP) store("((fa " + std::string(add ? "+" : "-") + " fb) & " + mask + ")");
     }
 
-    static std::string ld(int width, const std::string& a) { return "ngp_ld" + num(width * 8) + "(" + a + ")"; }
-    static std::string st(int width, const std::string& a, const std::string& v) {
-        return "ngp_st" + num(width * 8) + "(" + a + ", " + v + ");";
+    std::string ld(int width, const std::string& a) const {
+        return std::string(port_ ? "ngp_gen_ld" : "ngp_ld") + num(width * 8) + "(" + a + ")";
+    }
+    std::string st(int width, const std::string& a, const std::string& v) const {
+        return std::string(port_ ? "ngp_gen_st" : "ngp_st") + num(width * 8) + "(" + a + ", " + v + ");";
     }
 
     void instruction(const Insn& in) {
@@ -868,6 +873,26 @@ private:
                 line("if (!ngp_can_write(a, 4)) goto " + slow_path(in, false) + ";");
                 line("r7 = a;");
                 line(st(4, "a", hex(in.next)));
+                if (port_ && region_of_) {
+                    auto tr = region_of_->find(in.imm);
+                    if (tr != region_of_->end() && tr->second != index_) {
+                        line("ngp_rt.steps += " + num(done_ + 1) + ";");
+                        line(tick(in.taken, hex(in.imm), true));
+                        flush_flags();
+                        line("NGP_SPILL(" + hex(in.next) + ");");
+                        line("ngp_rt.left = left;");
+                        line("machine.cpu.pc = " + hex(in.imm) + ";");
+                        line("/* direct call to translated function */");
+                        line("{ int r_ = region_" + std::to_string(tr->second) + "();");
+                        line("  if (!r_) { pc = machine.cpu.pc; goto gone; } }");
+                        line("NGP_LOAD();");
+                        line("left = ngp_rt.left;");
+                        line("pc = machine.cpu.pc;");
+                        line("if (pc != " + hex(in.next) + ") goto out;");
+                        done_ = 0;
+                        break;
+                    }
+                }
                 take_branch(in, in.imm, in.taken);
                 break;
             case Op::ret:
@@ -878,7 +903,11 @@ private:
                 line("ngp_rt.steps += " + num(done_ + 1) + ";");
                 flush_flags();
                 line(tick(in.cycles, "pc", true));
-                line("goto dispatch;");
+                if (port_) {
+                    line("NGP_SPILL(pc); ngp_rt.left = left; return 1; /* direct return */");
+                } else {
+                    line("goto dispatch;");
+                }
                 done_ = 0;
                 break;
             case Op::load:
@@ -928,12 +957,12 @@ private:
                 address(in, true, in.kind != 3);
                 const uint32_t b = 1u << in.count;
                 if (in.kind == 3) {
-                    line("{ const uint32_t t_ = ngp_ld8(a) & " + hex(b) + ";");
+                    line("{ const uint32_t t_ = " + ld(1, "a") + " & " + hex(b) + ";");
                     writer(Pending::tested, 8);
                     line("fa = t_; }");
                 } else {
                     const char* op = in.kind == 0 ? " & ~" : in.kind == 1 ? " | " : " ^ ";
-                    line(st(1, "a", "ngp_ld8(a)" + std::string(op) + hex(b)));
+                    line(st(1, "a", ld(1, "a") + std::string(op) + hex(b)));
                 }
                 finish(in);
                 break;
@@ -1028,11 +1057,34 @@ std::string emit_code(const std::vector<uint8_t>& rom, const EmitOptions& option
     }
 
     std::ostringstream o;
-    o << "/* Generated by m0recomp --system ngp. Do not edit. */\n"
+    o << "/* Generated by m0recomp --system ngp" << (options.port ? " --ngp-port" : "") << ". Do not edit."
+      << (options.port ? "\n * True port: direct C calls and returns, constant ports resolved, waits to events." : "")
+      << " */\n"
       << "#include \"ngp_gen_rt.h\"\n\n";
+    std::map<uint32_t, int> region_of;
+    for (size_t r = 0; r < regions.size(); r++)
+        for (const Insn& in : regions[r]) region_of[in.addr] = int(r);
+    if (options.port) {
+        for (size_t r = 0; r < regions.size(); r++)
+            o << "static int region_" << r << "(void);\n";
+        o << "\n";
+        for (const Insn& in : all) {
+            if ((in.op == Op::jump || in.op == Op::djnz) && in.imm < in.addr && in.addr - in.imm <= 16) {
+                stats.waits++;
+                char row[96];
+                std::snprintf(row, sizeof row, "%06x -> %06x poll/idle loop", in.addr, in.imm);
+                stats.wait_rows.emplace_back(row);
+            } else if (in.op == Op::jump && in.cc == 8 && in.imm == in.addr) {
+                stats.waits++;
+                char row[96];
+                std::snprintf(row, sizeof row, "%06x -> %06x self-jump", in.addr, in.imm);
+                stats.wait_rows.emplace_back(row);
+            }
+        }
+    }
     std::vector<std::pair<uint32_t, int>> entries;
     for (size_t r = 0; r < regions.size(); r++) {
-        o << Region(regions[r], leaders, int(r)).emit() << "\n";
+        o << Region(regions[r], leaders, int(r), options.port, &region_of).emit() << "\n";
         for (const Insn& in : regions[r])
             if (leaders.count(in.addr)) entries.emplace_back(in.addr, int(r));
     }

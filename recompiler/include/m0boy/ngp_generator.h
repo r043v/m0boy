@@ -26,11 +26,13 @@ struct GenerateOptions {
     bool interpret = false;               /* --interp: no translated code, the interpreter only */
     size_t code_budget_bytes = 0;         /* --meta-code-budget: flash for ngp_gen.c (0: no cap) */
     std::vector<std::filesystem::path> coverage; /* --coverage: deepeel's "bank offset flags hits" lines */
+    bool port = false;                    /* --ngp-port: true-port mode */
 };
 
 struct GenerateStats {
     size_t compiled = 0, covered = 0, regions = 0, entries = 0;
     size_t z80_compiled = 0, z80_regions = 0;
+    size_t waits = 0;
 };
 
 bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,

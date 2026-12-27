@@ -180,6 +180,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--gfx-dump")) gfx_dump = 1;
         else if (!strcmp(a, "--load-state") && i + 1 < argc) load_state = argv[++i];
         else if (!strcmp(a, "--interp")) { ngp_native_off = 1; ngp_z80_native_off = 1; } /* the oracle */
+        else if (!strcmp(a, "--no-render")) ngp_skip_render = 1;
         else if (!strcmp(a, "--coverage") && i + 1 < argc) coverage = argv[++i];
         else if (a[0] == '-') { fprintf(stderr, "unknown option %s\n", a); return 1; }
         else rom_path = a;

@@ -253,6 +253,7 @@ static void delayed_settings(void) {
 
 /* the line work the tick loop calls once per 515 ticks: draws the line,
  * raises the H-INT (returned) and the V-INT at line 152 */
+uint8_t ngp_skip_render;
 int ngp_gfx_line(void) {
     int h_int = 0;
     const uint16_t r = machine.gfx.raster_line;
@@ -271,7 +272,7 @@ int ngp_gfx_line(void) {
         ngp_video_capture_hook(&machine, r, vr);
     } else
 #endif
-    if (r < NGP_SCREEN_H) draw_scanline(r);
+    if (r < NGP_SCREEN_H && !ngp_skip_render) draw_scanline(r);
     machine.gfx.raster_line++;
     if (machine.gfx.raster_line == NGP_SCREEN_H) {
         machine.gfx.blink = 1;

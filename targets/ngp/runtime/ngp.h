@@ -191,6 +191,8 @@ int ngp_rt_idle(uint32_t head, int8_t *cache);
 void ngp_tick(uint32_t ticks);
 /* the K2GE's line work: draws the line, raises H-INT/V-INT; returns 1 when
  * the frame boundary (line 152) was entered */
+/* Host measurement: skip scanline composition (device timing stays). */
+extern uint8_t ngp_skip_render;
 int ngp_gfx_line(void);
 uint8_t ngp_gfx_read(uint32_t addr);
 void ngp_gfx_write(uint32_t addr, uint8_t v);

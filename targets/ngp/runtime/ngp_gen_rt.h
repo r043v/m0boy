@@ -11,6 +11,11 @@
 #ifndef M0_NGP_GEN_RT_H
 #define M0_NGP_GEN_RT_H
 #include "ngp.h"
+#if defined(__has_include)
+#if __has_include("ngp_config.h")
+#include "ngp_config.h"
+#endif
+#endif
 #include <string.h>
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "the translated code assumes a little-endian host"
@@ -151,6 +156,20 @@ static inline void ngp_shared_touch(uint32_t a, unsigned w) {
 static inline void ngp_st8(uint32_t a, uint32_t v) { *ngp_write_ptr(a) = (uint8_t)v; ngp_shared_touch(a, 1); }
 static inline void ngp_st16(uint32_t a, uint32_t v) { const uint16_t h = (uint16_t)v; memcpy(ngp_write_ptr(a), &h, 2); ngp_shared_touch(a, 2); }
 static inline void ngp_st32(uint32_t a, uint32_t v) { memcpy(ngp_write_ptr(a), &v, 4); ngp_shared_touch(a, 4); }
+#ifdef NGP_PORT
+/* True-port constant device accesses: ordinary RAM/gfx memory stays direct,
+ * registers and K2GE/system IO go through the native read/write entries. */
+static inline uint32_t ngp_gen_ld8(uint32_t a) { return ngp_can_read(a, 1) ? ngp_ld8(a) : ngp_read(a); }
+static inline uint32_t ngp_gen_ld16(uint32_t a) { return ngp_can_read(a, 2) ? ngp_ld16(a) : (uint32_t)(ngp_read(a) | (ngp_read(a + 1u) << 8)); }
+static inline uint32_t ngp_gen_ld32(uint32_t a) {
+    if (ngp_can_read(a, 4)) return ngp_ld32(a);
+    return (uint32_t)ngp_read(a) | ((uint32_t)ngp_read(a + 1u) << 8) |
+           ((uint32_t)ngp_read(a + 2u) << 16) | ((uint32_t)ngp_read(a + 3u) << 24);
+}
+static inline void ngp_gen_st8(uint32_t a, uint32_t v) { if (ngp_can_write(a, 1)) ngp_st8(a, v); else ngp_write(a, (uint8_t)v); }
+static inline void ngp_gen_st16(uint32_t a, uint32_t v) { if (ngp_can_write(a, 2)) ngp_st16(a, v); else ngp_write16(a, (uint16_t)v); }
+static inline void ngp_gen_st32(uint32_t a, uint32_t v) { if (ngp_can_write(a, 4)) ngp_st32(a, v); else ngp_write32(a, v); }
+#endif
 
 /* ---- guest registers ----------------------------------------------------------- */
 #define NGP_REGS uint32_t r0, r1, r2, r3, r4, r5, r6, r7, f, *bank

@@ -423,7 +423,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool meta_precise = false;
     bool nes_interp = false;
     bool ws_port = false;
-    bool gb_port = false, nes_port = false, sg_port = false, pce_port = false;
+    bool gb_port = false, nes_port = false, sg_port = false, pce_port = false, ngp_port = false;
     unsigned nes_frame_hz = 0;
     bool scout_build = false;
     bool megadrive_rom_external = false;
@@ -531,8 +531,10 @@ static int m0recomp_run(int argc, char* argv[]) {
             sg_port = true;
         } else if (arg == "--pce-port") {
             pce_port = true;
+        } else if (arg == "--ngp-port") {
+            ngp_port = true;
         } else if (arg == "--port") {
-            gb_port = nes_port = sg_port = pce_port = true;
+            gb_port = nes_port = sg_port = pce_port = ngp_port = true;
         } else if (arg == "--frame-hz") {
             if (at + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
             nes_frame_hz = std::strtoul(argv[++at], nullptr, 10);
@@ -1423,6 +1425,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.output = output_dir.empty() ? fs::path(options.name + "_ngp_" + target) : fs::path(output_dir);
         options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
         options.interpret = nes_interp;
+        options.port = ngp_port;
         options.code_budget_bytes = g_meta_code_budget;
         options.coverage = coverage_paths;
         std::string error;
@@ -1436,7 +1439,9 @@ static int m0recomp_run(int argc, char* argv[]) {
                                         : "interpreter (no coverage to translate)") << "\n"
                   << "  instructions:       " << stats.compiled << " translated\n"
                   << "  regions:            " << stats.regions << " (" << stats.entries << " entries)\n"
-                  << "  z80:                " << stats.z80_compiled << " translated in " << stats.z80_regions << " regions\n";
+                  << "  z80:                " << stats.z80_compiled << " translated in " << stats.z80_regions << " regions\n"
+                  << (options.port ? "  mode:               true port (direct calls, constant ports, waits to events)\n"
+                                     "  waits skipped:      " + std::to_string(stats.waits) + "\n" : "");
         return 0;
     }
     if (source.id == m0boy::SystemId::dos) {
