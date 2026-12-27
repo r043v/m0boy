@@ -1158,4 +1158,19 @@ void saturn_port_test(Saturn *s, int interpreted)
         if (s->port.unknown) { s->port.unknown = 0; port_interp(s); port_enter(s, &s->sh->cpu); } }
     else for (unsigned i = 0; i < 3; i++) port_interp(s);
 }
+void saturn_port_test_reset(Saturn *s)
+{
+    if (!s->port.ready) port_init(s);
+    saturn_port_reset(s);
+}
+void saturn_port_test_step(Saturn *s, int interpreted)
+{
+    if (!s->port.ready) saturn_port_test_reset(s);
+    s->port.left = s->port.quota = 1000;
+    s->interp_only = interpreted;
+    if (!interpreted) {
+        if (!port_enter(s, &s->sh->cpu)) port_interp(s);
+        if (s->port.unknown) { s->port.unknown = 0; port_interp(s); }
+    } else port_interp(s);
+}
 #endif

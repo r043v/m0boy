@@ -211,5 +211,7 @@ static inline int32_t port_idle(Saturn *s, int32_t cost)
 #define P_IDLE(cost) port_idle(s, cost)
 
 void saturn_port_test(Saturn *s, int interpreted);   /* SATURN_PORT_TEST builds only */
+void saturn_port_test_reset(Saturn *s);
+void saturn_port_test_step(Saturn *s, int interpreted);
 
 #endif

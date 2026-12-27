@@ -723,6 +723,141 @@ inline bool idle_loop(const Image& image, const Block& b, std::vector<std::pair<
     return !moving;
 }
 
+// Constant register state for the wait-loop inventory: literal/immediate loads and adds only, conservative on writes.
+struct RegConst {
+    uint32_t value[16] = {};
+    uint8_t known[16] = {};
+};
+
+inline bool image_bytes(const Image& image, uint32_t addr, unsigned count, uint8_t* out) {
+    auto it = image.upper_bound(addr);
+    if (it == image.begin()) return false;
+    --it;
+    const uint32_t off = addr - it->first;
+    if (off + count > 16) return false;
+    for (unsigned i = 0; i < count; i++) out[i] = it->second.code[off + i];
+    return true;
+}
+
+inline void apply_const(RegConst& cs, uint32_t pc, unsigned op, const Image& image) {
+    const unsigned n = (op >> 8) & 15;
+    if ((op >> 12) == 14) {
+        cs.value[n] = (uint32_t)sext(op & 255, 8); cs.known[n] = 1;
+    } else if ((op >> 12) == 13) {
+        uint8_t b[4];
+        if (image_bytes(image, ((pc + 4u) & ~3u) + (op & 255u) * 4u, 4, b)) {
+            cs.value[n] = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+            cs.known[n] = 1;
+        } else cs.known[n] = 0;
+    } else if ((op >> 12) == 9) {
+        uint8_t b[2];
+        if (image_bytes(image, pc + 4u + (op & 255u) * 2u, 2, b)) {
+            cs.value[n] = (uint32_t)(int32_t)(int16_t)(b[0] << 8 | b[1]); cs.known[n] = 1;
+        } else cs.known[n] = 0;
+    } else if ((op >> 8) == 0xc7) {
+        cs.value[0] = ((pc + 4u) & ~3u) + (op & 255u) * 4u; cs.known[0] = 1;
+    } else if ((op >> 12) == 7) {
+        if (cs.known[n]) cs.value[n] += (uint32_t)sext(op & 255, 8); else cs.known[n] = 0;
+    } else {
+        const Use u = use(op);
+        for (unsigned r = 0; r < 16; r++) if ((u.writes >> r) & 1u) cs.known[r] = 0;
+    }
+}
+
+// Inventory category of a wait loop from the hardware word it polls and the bit mask it tests.
+inline std::string wait_kind(const Region& region, const Image& image, const std::map<uint32_t, Block>& all,
+                             const std::set<uint32_t>& body, uint32_t header) {
+    RegConst cs;
+    for (uint32_t pc : region.blocks) {
+        if (pc >= header) break;
+        const Block& b = all.at(pc);
+        for (uint32_t at : b.body) if (image.count(at)) apply_const(cs, at, image.at(at).op, image);
+        if (b.branch && image.count(b.branch)) {
+            const SaturnInsn bi = saturn_decode(image.at(b.branch).op);
+            if (bi.delay && image.count(b.branch + 2u)) apply_const(cs, b.branch + 2u, image.at(b.branch + 2u).op, image);
+        }
+    }
+    std::vector<std::pair<uint32_t, unsigned>> ops;
+    for (uint32_t pc : body) {
+        if (!all.count(pc)) continue;
+        const Block& b = all.at(pc);
+        for (uint32_t at : b.body) if (image.count(at)) ops.push_back({at, image.at(at).op});
+        if (b.branch && image.count(b.branch)) {
+            ops.push_back({b.branch, image.at(b.branch).op});
+            const SaturnInsn bi = saturn_decode(image.at(b.branch).op);
+            if (bi.delay && image.count(b.branch + 2u)) ops.push_back({b.branch + 2u, image.at(b.branch + 2u).op});
+        }
+    }
+    std::sort(ops.begin(), ops.end());
+    bool have_load = false, addr_known = false;
+    uint32_t load_addr = 0, test_mask = 0;
+    bool mask_known = false;
+    unsigned load_dest = 16;
+    for (const auto& [at, op] : ops) {
+        if (!have_load) {
+            if ((op & 0xf000u) == 0x6000u && (op & 15u) <= 2u) {          // MOV.x @Rm,Rn
+                const unsigned m = (op >> 4) & 15u, n = (op >> 8) & 15u;
+                if (cs.known[m]) { load_addr = cs.value[m]; addr_known = true; }
+                have_load = true; load_dest = n;
+            } else if ((op & 0xf000u) == 0x5000u) {                       // MOV.L @(disp,Rm),Rn
+                const unsigned m = (op >> 4) & 15u, n = (op >> 8) & 15u;
+                if (cs.known[m]) { load_addr = cs.value[m] + (op & 15u) * 4u; addr_known = true; }
+                have_load = true; load_dest = n;
+            } else if ((op & 0xf000u) == 0x0000u && ((op & 15u) == 12u || (op & 15u) == 13u || (op & 15u) == 14u)) {
+                const unsigned m = (op >> 4) & 15u, n = (op >> 8) & 15u;    // MOV.x @(R0,Rm),Rn
+                if (cs.known[m] && cs.known[0]) { load_addr = cs.value[m] + cs.value[0]; addr_known = true; }
+                have_load = true; load_dest = n;
+            }
+        }
+        if (have_load) {
+            if ((op & 0xff00u) == 0xc800u) { test_mask = op & 255u; mask_known = true; }   // TST #imm,R0
+            else if ((op & 0xf00fu) == 0x2008u) {                                          // TST Rm,Rn
+                const unsigned n = (op >> 8) & 15u, m = (op >> 4) & 15u;
+                const unsigned other = n == load_dest ? m : m == load_dest ? n : 16u;
+                if (other < 16 && cs.known[other]) { test_mask = cs.value[other]; mask_known = true; }
+            }
+        }
+        apply_const(cs, at, op, image);
+    }
+    if (!have_load || !addr_known) return "ambiguous";
+    uint32_t a = load_addr;
+    if ((a & 0xf0000000u) == 0x20000000u) a &= ~0x20000000u;
+    if (a == 0x05f80004u) {
+        if (mask_known && (test_mask & 0x08u) && !(test_mask & 0x04u)) return "vblank";
+        if (mask_known && (test_mask & 0x04u) && !(test_mask & 0x08u)) return "hblank";
+        return "ambiguous";
+    }
+    if (a == 0x05f80008u) return "hblank";
+    if (a == 0x05f8000au) return "vblank";
+    if (a == 0xfffffe11u) return "shared";
+    if (a >= 0xfffffe10u && a < 0xfffffe20u) return "timer";
+    if (a >= 0xfffffe80u && a < 0xfffffe90u) return "timer";
+    if (a >= 0x05890000u && a < 0x05890040u) return "cd";
+    if (a == 0x05818000u || a == 0x05898000u) return "cd";
+    if (a >= 0x05b00000u && a < 0x05b01000u) return "sound";
+    if (a >= 0x05d00000u && a < 0x05d00020u) return "drawing";
+    if (a >= 0x05fe0000u && a < 0x05fe0124u) {
+        const uint32_t off = a - 0x05fe0000u;
+        if (off == 0xa4u) {                            // SCU IST
+            if (!mask_known) return "ambiguous";
+            if (test_mask & 0x2000u) return "drawing";
+            if (test_mask & 0x0060u) return "sound";
+            if (test_mask & 0x1e00u) return "dma";
+            if (test_mask & 0x0006u) return "vblank";
+            if (test_mask & 0x0004u) return "hblank";
+            if (test_mask & 0x0018u) return "timer";
+            return "ambiguous";
+        }
+        if (off == 0x7cu || off == 0x08u || off == 0x28u || off == 0x48u || (off >= 0x20u && off < 0x60u && (off & 0x1fu) == 8u))
+            return "dma";
+        if (off >= 0x84u && off < 0x8cu) return "sound";
+        if (off >= 0x90u && off < 0xa0u) return "timer";
+        return "ambiguous";
+    }
+    if ((a >= 0x06000000u && a < 0x06100000u) || (a >= 0x00200000u && a < 0x00300000u)) return "shared";
+    return "ambiguous";
+}
+
 // A loop of a region (`body`, closed by a branch back to `header`) that only an outside event can end: it stores
 // nothing and carries no value from a lap to the next but counters nothing else reads.  nullptr when it is one,
 // else why not.
@@ -782,6 +917,7 @@ struct Loops {
     std::set<std::pair<uint32_t, uint32_t>> waits;   // (latch block, header) of the waits longer than one block
     std::map<std::pair<uint32_t, uint32_t>, std::pair<unsigned, unsigned>> delays;   // countdown: register, cost of a lap
     std::set<uint32_t> working;                      // headers of loops that store: work, seldom a wait
+    std::map<std::pair<uint32_t, uint32_t>, std::string> kinds;   // wait category for the inventory
 };
 
 // A loop that only counts a register down to zero (`dt Rn`, or `add #-1,Rn; tst Rn,Rn`, then `bf`): a delay, the one
@@ -825,7 +961,7 @@ inline Loops wait_loops(const Region& region, const Image& image, const Patches&
                 found.delays++;
                 out.delays[{latch, header}] = delay;
                 idle.insert(header);
-                report << "delay " << std::hex << header << '-' << b.end << std::dec << " hits=" << b.hits << '\n';
+                report << "delay " << std::hex << header << '-' << b.end << std::dec << " kind=timer hits=" << b.hits << '\n';
                 continue;
             }
             std::set<uint32_t> body{header};
@@ -842,12 +978,13 @@ inline Loops wait_loops(const Region& region, const Image& image, const Patches&
             if (stores) out.working.insert(header);
             else idle.insert(header);
             const bool single = body.size() == 1 && idle_loop(image, b, counters);
-            if (single) found.blocks++;
-            else if (!why) { found.loops++; out.waits.insert({latch, header}); }
-            else if (!stores && (loads || std::string(why) == "call")) found.unknown++;
+            const std::string kind = wait_kind(region, image, all, body, header);
+            if (single) { found.blocks++; out.kinds[{latch, header}] = kind; }
+            else if (!why) { found.loops++; out.waits.insert({latch, header}); out.kinds[{latch, header}] = kind; }
+            else if (!stores && (loads || std::string(why) == "call")) { found.unknown++; out.kinds[{latch, header}] = kind; }
             else continue;
             report << (single ? "block " : why ? "unrecognised " : "loop ") << std::hex << header << '-' << b.end << std::dec
-                   << " hits=" << b.hits << (single || !why ? "" : " (") << (single || !why ? "" : why) << (single || !why ? "" : ")") << " :";
+                   << " kind=" << kind << " hits=" << b.hits << (single || !why ? "" : " (") << (single || !why ? "" : why) << (single || !why ? "" : ")") << " :";
             for (uint32_t pc : body) for (uint32_t at = pc; at < all.at(pc).end; at += 2)
                 if (image.count(at)) report << ' ' << std::hex << image.at(at).op << std::dec;
             report << '\n';
@@ -972,14 +1109,18 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
             if (taken_unheld || fall_unheld)
                 cond = "P_FORK(" + hex(b.branch) + ", " + cond + ", " + (taken_unheld ? "1" : "0") + ", " + (fall_unheld ? "1" : "0") + ")";
             std::string taken = "P_COST(" + std::to_string(i.delay ? 1 : 2) + "); ";
-            if (loops.waits.count({pc, target})) taken += "P_WAIT(); ";
+            if (loops.waits.count({pc, target})) {
+                const auto kind = loops.kinds.find({pc, target});
+                taken += "P_WAIT(); /* " + (kind == loops.kinds.end() ? std::string("ambiguous") : kind->second) + " */ ";
+            }
             if (const auto d = loops.delays.find({pc, target}); d != loops.delays.end())
                 taken += "P_DELAY(r" + std::to_string(d->second.first) + ", " + std::to_string(d->second.second) + "); ";
             if (idle_loop(image, b, counters)) {   // laps to the end of the slice, at once
                 std::ostringstream lap;
+                const auto kind = loops.kinds.find({pc, target});
                 lap << "{ const int32_t laps = P_IDLE(" << n + (i.delay ? 1 : 2) << "); (void)laps; ";
                 for (const auto& [r, step] : counters) lap << "r" << r << " += (uint32_t)(" << step << " * laps); ";
-                lap << "} ";
+                lap << "} /* " << (kind == loops.kinds.end() ? std::string("ambiguous") : kind->second) << " */ ";
                 taken += lap.str();
             }
             if (slot && !(use(slot->op).writes & T)) out << "    " << after << "if (" << cond << ") { " << taken << go(target) << " }\n";
@@ -990,8 +1131,14 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
         }
         case SATURN_BRANCH:
             out << "    " << after;
-            if (loops.waits.count({pc, target})) out << "P_WAIT(); ";
-            if (idle_loop(image, b, counters) && counters.empty()) out << "(void)P_IDLE(" << n << "); ";
+            if (loops.waits.count({pc, target})) {
+                const auto kind = loops.kinds.find({pc, target});
+                out << "P_WAIT(); /* " << (kind == loops.kinds.end() ? std::string("ambiguous") : kind->second) << " */ ";
+            }
+            if (idle_loop(image, b, counters) && counters.empty()) {
+                const auto kind = loops.kinds.find({pc, target});
+                out << "(void)P_IDLE(" << n << "); /* " << (kind == loops.kinds.end() ? std::string("ambiguous") : kind->second) << " */ ";
+            }
             out << fall(target) << "\n";
             break;
         case SATURN_CALL:
