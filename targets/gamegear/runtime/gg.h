@@ -272,6 +272,8 @@ typedef struct {
 } gg_t;
 
 extern M0_TL gg_t machine;
+/* Host measurement: skip line rendering (device timing stays). */
+extern uint8_t gg_skip_render;
 #ifdef GG_VIDEO_CAPTURE
 /* Nonzero: the PC front end composites the frame; the callback captures the
  * line and the CPU pixel renderer is skipped. */

@@ -15,6 +15,7 @@ struct GenerateOptions {
     std::vector<std::filesystem::path> coverage;
     std::filesystem::path ram_image;   ///< 8 KiB snapshot of C000-DFFF from a played session (compiled in place)
     bool precise = false;          ///< sync before every instruction (differential tests)
+    bool port = false;             ///< --sms-port: true-port mode (direct calls, constant ports, waits to events)
     unsigned sync_cycles = 0;      ///< EmitOptions::sync_cycles (40: bounded interrupt latency)
     bool gamegear = false;         ///< Game Gear cartridge (Sega mapper, VDP mode 4)
     bool mastersystem = false;     ///< with gamegear: a Master System cartridge
@@ -29,7 +30,7 @@ struct GenerateOptions {
 };
 
 struct GenerateStats {
-    size_t covered = 0, compiled = 0, speculative = 0, regions = 0, entries = 0;
+    size_t covered = 0, compiled = 0, speculative = 0, regions = 0, entries = 0, waits = 0;
     size_t ramps = 0;          ///< profiled padding instructions left to the interpreter
     bool cart_ram = false;
     size_t streamed_pages = 0; ///< Game Gear pages left on the SD card

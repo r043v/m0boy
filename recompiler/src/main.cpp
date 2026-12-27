@@ -424,7 +424,6 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool nes_interp = false;
     bool ws_port = false;
     bool gb_port = false, nes_port = false, sg_port = false;
-    (void)sg_port;
     unsigned nes_frame_hz = 0;
     bool scout_build = false;
     bool megadrive_rom_external = false;
@@ -1245,6 +1244,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.fill_bytes = meta_fill;
         options.rom_plan = rom_plan;
         options.precise = meta_precise;
+        options.port = sg_port;
         if (g_meta_sync_cycles >= 0) options.sync_cycles = static_cast<unsigned>(g_meta_sync_cycles);
         options.compiler = meta_compiler;
         std::string error;
@@ -1267,7 +1267,9 @@ static int m0recomp_run(int argc, char* argv[]) {
                        std::to_string(stats.packed_sectors) + " LZSS, " + std::to_string(stats.pool_bytes) + " bytes" +
                        (stats.packed ? " (whole ROM in flash)\n" : " (SD fallback raw)\n") : std::string())
                   << (stats.pool_sectors && !rom_plan.empty() ? "  ROM plan:           " + rom_plan.string() + " (simulated card cache)\n" : std::string())
-                  << (meta_precise ? "  mode:               precise (sync per instruction)\n" : "");
+                  << (meta_precise ? "  mode:               precise (sync per instruction)\n" : "")
+                  << (options.port ? "  mode:               true port (direct calls, constant registers, waits to events)\n"
+                                   "  waits skipped:      " + std::to_string(stats.waits) + "\n" : "");
         return 0;
     }
     /* PC Engine follows the NES interpreter pipeline's plan; its console

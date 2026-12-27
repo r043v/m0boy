@@ -30,6 +30,7 @@ struct HotLoc {
 
 struct Options {
     bool precise = false;       ///< sync before every instruction (faithful, differential tests)
+    bool port = false;          ///< true-port mode: direct calls, constant ports, waits to events, no cycles
     /// Without precise: still sync before every instruction, keeping the lazy
     /// flag analysis of the fast mode (exact stops with less flag work).
     bool sync_each_instruction = false;
@@ -52,6 +53,8 @@ struct EmitStats {
     size_t covered = 0, compiled = 0, speculative = 0, regions = 0, entries = 0;
     size_t native = 0, generic = 0;
     size_t idle = 0;       ///< JR $, JP $ and flag-polling loops spent at once (SG_IDLE)
+    size_t port_waits = 0; ///< true-port waits recognised (polling loops, self-jumps)
+    std::vector<std::string> port_wait_rows;
     size_t ramps = 0;      ///< profiled instructions left out: runs of 00 (NOP) or FF (RST 38) padding
     std::vector<uint32_t> locations; ///< every compiled instruction (Loc), ascending
 };

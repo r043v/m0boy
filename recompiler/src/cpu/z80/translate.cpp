@@ -15,6 +15,7 @@
 #include <deque>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <sstream>
 
 namespace m0boy::z80tr {
@@ -43,6 +44,7 @@ struct Ins {
     bool label = false, sw_case = false, loop_head = false;
     bool sync_before = false;        ///< fast mode: a bounded sync (BSYNC) here
     bool sync_forced = false;        ///< ... where flags are live: they are kept
+    bool port_wait = false;          ///< branch closing an I/O/status polling loop (port)
     unsigned sync_run = 0;           ///< T-states since a sync on the forward jumps here
     uint8_t live_in = 0, live_out = 0;
     uint16_t next() const { return static_cast<uint16_t>(addr + d.length); }
@@ -190,8 +192,10 @@ private:
     void plan();
     void flush(std::ostringstream& o) {
         if (pend_cy_ || pend_rf_) {
-            if (pend_rf_) o << "    ADV(" << pend_cy_ << ", " << pend_rf_ << ");\n";
-            else o << "    CY(" << pend_cy_ << ");\n";
+            if (!opt_.port) {
+                if (pend_rf_) o << "    ADV(" << pend_cy_ << ", " << pend_rf_ << ");\n";
+                else o << "    CY(" << pend_cy_ << ");\n";
+            }
         }
         pend_cy_ = pend_rf_ = 0;
     }
@@ -210,6 +214,7 @@ private:
     void emit_ins(std::ostringstream& o, Ins& in, const Ins* following);
     bool emit_native(std::ostringstream& o, const Ins& in, bool flags);
     std::string poll_skip(const Ins& back);
+    void detect_port_waits();
     void emit_generic(std::ostringstream& o, const Ins& in);
     std::string reg8(unsigned r, const z80_decoded_t& d) const;
     std::string addr_hl(const z80_decoded_t& d) const;
@@ -277,6 +282,15 @@ bool Emitter::decode(Loc loc, Ins& in) {
 }
 
 void Emitter::plan() {
+    std::set<Loc> function_starts;
+    if (opt_.port) {
+        for (const auto& [a, in] : ins_) {
+            (void)a;
+            if ((in.flow == Flow::Call || in.flow == Flow::CallCond) &&
+                in.target_dest.loc != NOLOC && ins_.count(in.target_dest.loc))
+                function_starts.insert(in.target_dest.loc);
+        }
+    }
     /* Regions: runs of nearby instructions.  (Regions grown along the
      * control-flow graph instead were tried on Ristar: 72 k dispatch entries
      * instead of 39 k and 50 % more machine code, whatever the cap — a
@@ -286,7 +300,8 @@ void Emitter::plan() {
     for (auto& [a, in] : ins_) {
         /* banked: one slot (and page) per region */
         bool split = !prev || in.loc > prev->loc + prev->d.length + 32 ||
-                     (in.loc >> 16) != (prev->loc >> 16) || p_.slot_of(in.addr) != p_.slot_of(prev->addr);
+                     (in.loc >> 16) != (prev->loc >> 16) || p_.slot_of(in.addr) != p_.slot_of(prev->addr) ||
+                     (opt_.port && function_starts.count(in.loc) != 0);
         if (!split && regions_.back().size() >= opt_.max_region_instructions &&
             !(prev->falls() && prev->next_dest.loc == in.loc))
             split = true;
@@ -671,8 +686,16 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
         if (p == 3) { o << "    Z.sp = " << pair(2, d) << ";\n"; return true; }
         return false;
     case 3:
-        if (y == 2) { o << "    " << opt_.io_out << "(" << hex(d.immediate & 255, 2) << ", Z.a);\n"; return true; }
-        if (y == 3) { o << "    Z.a = " << opt_.io_in << "(" << hex(d.immediate & 255, 2) << ");\n"; return true; }
+        if (y == 2) {
+            if (opt_.port) o << "    sg_gen_port_out_const(" << hex(d.immediate & 255, 2) << ", Z.a);\n";
+            else o << "    " << opt_.io_out << "(" << hex(d.immediate & 255, 2) << ", Z.a);\n";
+            return true;
+        }
+        if (y == 3) {
+            if (opt_.port) o << "    Z.a = sg_gen_port_in_const(" << hex(d.immediate & 255, 2) << ");\n";
+            else o << "    Z.a = " << opt_.io_in << "(" << hex(d.immediate & 255, 2) << ");\n";
+            return true;
+        }
         if (y == 5) { o << "    { uint16_t t_ = Z.de; Z.de = Z.hl; Z.hl = t_; }\n"; return true; }
         if (y == 4) {
             const std::string hl = pair(2, d);
@@ -718,6 +741,8 @@ std::string Emitter::poll_skip(const Ins& back) {
         refresh += branch->d.refresh;
     } else return "";
     stats_->idle++;
+    if (opt_.port)
+        return "    if (Z.a == " + value + ") { if (sg_gen_port_wait(" + hex(back.target) + ")) return; }\n";
     return "    if (Z.a == " + value + ") SG_IDLE(" + std::to_string(cycles) + ", " + std::to_string(refresh) + ");\n";
 }
 
@@ -728,10 +753,10 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
     if (in.label) {
         flush(o);
         o << lab(in.loc) << ":\n";
-        if (in.loop_head && !opt_.precise && !opt_.sync_each_instruction) o << "    SYNC(" << hex(in.addr) << ");\n";
+        if (in.loop_head && !opt_.precise && !opt_.sync_each_instruction && !opt_.port) o << "    SYNC(" << hex(in.addr) << ");\n";
     }
-    if (in.sync_before && !opt_.sync_each_instruction && !(in.label && in.loop_head)) { flush(o); o << "    BSYNC(" << hex(in.addr) << ");\n"; }
-    if (opt_.precise || opt_.sync_each_instruction) { flush(o); o << "    SYNC(" << hex(in.addr) << ");\n"; }
+    if (in.sync_before && !opt_.sync_each_instruction && !opt_.port && !(in.label && in.loop_head)) { flush(o); o << "    BSYNC(" << hex(in.addr) << ");\n"; }
+    if ((opt_.precise || opt_.sync_each_instruction) && !opt_.port) { flush(o); o << "    SYNC(" << hex(in.addr) << ");\n"; }
     const bool flags = (in.def & in.live_out) != 0;
     if (in.timed) flush(o);
     auto native_or_generic = [&]() {
@@ -754,8 +779,12 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
              * (SG_IDLE, sg_gen.h); the last and the label's SYNC as when
              * spinning */
             flush(o);
-            o << "    SG_IDLE(" << unsigned(in.cycles) << ", " << unsigned(d.refresh) << ");\n";
-            stats_->idle++;
+            if (opt_.port) {
+                o << "    if (sg_gen_port_wait(" << hex(in.addr) << ")) return;\n";
+            } else {
+                o << "    SG_IDLE(" << unsigned(in.cycles) << ", " << unsigned(d.refresh) << ");\n";
+                stats_->idle++;
+            }
         }
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
@@ -767,7 +796,9 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         flush(o);
         if (in.flow == Flow::Djnz) o << "    if (--Z.b) {\n";
         else o << "    if (" << cond_expr(in.d.group == 0 && (d.opcode >> 6) == 0 ? ((d.opcode >> 3) & 7) - 4 : (d.opcode >> 3) & 7) << ") {\n";
-        o << "    CY(" << in.taken << ");\n";
+        if (!opt_.port) o << "    CY(" << in.taken << ");\n";
+        if (opt_.port && in.port_wait)
+            o << "        if (sg_gen_port_wait(" << hex(in.target) << ")) return;\n";
         o << poll_skip(in);
         transfer(o, in, in.target, in.target_dest);
         o << "    }\n";
@@ -782,32 +813,44 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
             /* a BIOS routine: what the interpreter would do through the stub (CALL, OUT (id),A, RET)
              * without the stack and the dispatch; the interrupt window between those three
              * instructions goes, so not in precise builds */
-            o << "    CY(" << in.taken << "); " << opt_.io_out << "(" << p_.direct_call(in.target) << ", Z.a); ADV(21, 2);\n";
+            if (!opt_.port) o << "    CY(" << in.taken << "); ";
+            o << opt_.io_out << "(" << p_.direct_call(in.target) << ", Z.a)";
+            if (!opt_.port) o << "; ADV(21, 2)";
+            o << ";\n";
             break;
         }
         if (in.flow == Flow::CallCond) o << "    if (" << cond_expr((d.opcode >> 3) & 7) << ") {\n";
-        o << "    CY(" << in.taken << "); " << push_stmt(hex(next)) << "; Z.pc = " << hex(in.target) << ";\n";
+        if (!opt_.port) o << "    CY(" << in.taken << "); ";
+        o << push_stmt(hex(next)) << "; Z.pc = " << hex(in.target) << ";\n";
+        if (opt_.port && t) o << "    /* direct call to translated function */\n";
         if (t && in.target_dest.guard_slot >= 0)
             o << "    if (" << guard(in.target_dest) << ") " << region_name(t->region) << "(); else sg_exec();\n";
         else o << "    " << (t ? region_name(t->region) + "()" : std::string("sg_exec()")) << ";\n";
         o << "    if (Z.pc != " << hex(next) << page_check(in) << " || SG_STOPPED()) return;\n";
-        if (in.flow == Flow::CallCond) o << "    } else CY(" << in.cycles << ");\n";
+        if (in.flow == Flow::CallCond) {
+            if (!opt_.port) o << "    } else CY(" << in.cycles << ");\n";
+            else o << "    }\n";
+        }
         break;
     }
     case Flow::Ret:
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
+        if (opt_.port) o << "    /* direct return */ ";
         o << "    Z.pc = " << pop_expr() << "; return;\n";
         return;
     case Flow::Reti:
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
+        if (opt_.port) o << "    /* direct return */ ";
         o << "    Z.pc = " << pop_expr() << "; Z.iff1 = Z.iff2; return;\n";
         return;
     case Flow::RetCond:
         pend_rf_ += d.refresh;
         flush(o);
-        o << "    if (" << cond_expr((d.opcode >> 3) & 7) << ") { CY(" << in.taken << "); Z.pc = " << pop_expr() << "; return; }\n";
+        o << "    if (" << cond_expr((d.opcode >> 3) & 7) << ") { ";
+        if (!opt_.port) o << "CY(" << in.taken << "); ";
+        o << "Z.pc = " << pop_expr() << "; return; }\n";
         pend_cy_ += in.cycles;
         break;
     case Flow::JumpDyn:
@@ -831,28 +874,40 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
             o << "    for (;;) {\n";
             if (z == 0) { /* flags (if read) as LDI's with BC 0: P/V clear, X/Y from A + value */
                 o << "        uint8_t v_ = " << rd_expr("Z.hl") << "; " << wr_stmt("Z.de", "v_") << "; Z.hl" << step << "; Z.de" << step << "; Z.bc--;\n"
-                  << "        if (!Z.bc) { ADV(16, " << unsigned(d.refresh) << ");"
-                  << (block_flags ? " { uint8_t n_ = (uint8_t)(Z.a + v_); Z.f = (uint8_t)((Z.f & 0xc1) | (n_ & 0x08) | ((n_ & 0x02) << 4)); }" : "")
+                  << "        if (!Z.bc) { ";
+                if (!opt_.port) o << "ADV(16, " << unsigned(d.refresh) << "); ";
+                o << (block_flags ? " { uint8_t n_ = (uint8_t)(Z.a + v_); Z.f = (uint8_t)((Z.f & 0xc1) | (n_ & 0x08) | ((n_ & 0x02) << 4)); }" : "")
                   << " break; }\n";
             } else {
                 /* flags (if read) as OUTI's with B 0 */
                 o << "        uint8_t v_ = " << rd_expr("Z.hl") << "; Z.b--; Z.hl" << step << "; " << opt_.io_out << "(Z.c, v_);\n"
-                  << "        if (!Z.b) { ADV(16, " << unsigned(d.refresh) << ");"
-                  << (block_flags ? " { unsigned s_ = v_ + Z.l; Z.f = (uint8_t)(0x40 | (v_ & 0x80 ? 2 : 0) | (s_ > 255 ? 0x11 : 0) | z80_parity(s_ & 7)); }" : "")
+                  << "        if (!Z.b) { ";
+                if (!opt_.port) o << "ADV(16, " << unsigned(d.refresh) << "); ";
+                o << (block_flags ? " { unsigned s_ = v_ + Z.l; Z.f = (uint8_t)(0x40 | (v_ & 0x80 ? 2 : 0) | (s_ > 255 ? 0x11 : 0) | z80_parity(s_ & 7)); }" : "")
                   << " break; }\n";
             }
-            o << "        ADV(21, " << unsigned(d.refresh) << ");\n"
-              << "        SYNC(" << hex(in.addr) << ");\n    }\n";
+            if (!opt_.port)
+                o << "        ADV(21, " << unsigned(d.refresh) << ");\n"
+                  << "        SYNC(" << hex(in.addr) << ");\n";
+            o << "    }\n";
             stats_->native++;
             break;
         }
         o << "    Z.pc = " << hex(in.addr) << ";\n";
-        o << "    { static const z80_decoded_t d_ = " << decoded(d) << "; CY(sg_op(&d_)); }\n";
+        if (opt_.port) o << "    { static const z80_decoded_t d_ = " << decoded(d) << "; (void)sg_op(&d_); }\n";
+        else o << "    { static const z80_decoded_t d_ = " << decoded(d) << "; CY(sg_op(&d_)); }\n";
         o << "    if (Z.pc == " << hex(in.addr) << ") goto " << lab(in.loc) << ";\n";
         stats_->generic++;
         break;
     }
     case Flow::Ei: {
+        if (opt_.port) {
+            o << "    Z.iff1 = Z.iff2 = 1; Z.ei_delay = 0;\n";
+            if (!following || following->loc != in.next_dest.loc || in.next_dest.guard_slot >= 0) {
+                transfer(o, in, next, in.next_dest);
+            }
+            return;
+        }
         /* The next instruction runs in the interpreter, which ends the EI
          * delay and forces a sync; the generated code resumes after it. */
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
@@ -899,7 +954,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
     }
     }
     /* A store that may have moved the windows: the sync takes the dispatcher back if so. */
-    if (in.stores && !opt_.precise && in.flow == Flow::Seq && !in.remap) { flush(o); o << "    SYNC(" << hex(next) << ");\n"; }
+    if (in.stores && !opt_.precise && !opt_.port && in.flow == Flow::Seq && !in.remap) { flush(o); o << "    SYNC(" << hex(next) << ");\n"; }
     /* Fall through to the next instruction, inline or by transfer. */
     if (in.remap) { /* the mapper may have moved this code: back to the dispatcher */
         flush(o);
@@ -920,7 +975,7 @@ void Emitter::emit_region(std::ostringstream& o, int r) {
     o << "\nvoid " << region_name(r) << "(void) {\n";
     if (opt_.stack_guard) o << "    ENTER();\n";
     o << p_.region_guard(bytes);
-    if (!opt_.precise && !opt_.sync_each_instruction) o << "    SYNC(Z.pc);\n";
+    if (!opt_.precise && !opt_.sync_each_instruction && !opt_.port) o << "    SYNC(Z.pc);\n";
     o << "    switch (Z.pc) {\n";
     for (Loc a : reg) if (ins_[a].sw_case) o << "    case " << hex(addr_of(a)) << ": goto " << lab(a) << ";\n";
     o << "    default: return;\n    }\n";
@@ -934,12 +989,55 @@ void Emitter::emit_region(std::ostringstream& o, int r) {
         if (!falls_in && !in.label) continue;
         /* an Ei/Ret/Jump... ends the straight line: the next one needs a label */
         emit_ins(body, in, following);
-        /* Flow::Ei inlines the instruction after it (EI;RET...): the run
-         * never falls into it */
-        falls_in = in.flow != Flow::Ei && in.falls();
+        /* Flow::Ei inlines the instruction after it in the faithful model;
+         * the port keeps the following instruction on the normal path. */
+        falls_in = in.falls() && (opt_.port || in.flow != Flow::Ei);
     }
     flush(body);
     o << body.str() << "}\n";
+}
+
+void Emitter::detect_port_waits() {
+    if (!opt_.port) return;
+    for (auto& [a, br] : ins_) {
+        if (br.flow != Flow::JumpCond && br.flow != Flow::Djnz) continue;
+        if (br.target_dest.loc == NOLOC || br.target_dest.loc >= br.loc) continue;
+        const Ins* body = find(br.target_dest.loc);
+        if (!body || body->region != br.region) continue;
+        bool ok = false;
+        const Ins* cur = body;
+        for (int n = 0; n < 32; n++) {
+            if (!cur) break;
+            if (cur->loc == br.loc) { ok = true; break; }
+            if (cur->flow != Flow::Seq || cur->stores || cur->remap) break;
+            const unsigned op = cur->d.opcode, x = op >> 6, y = (op >> 3) & 7, z = op & 7;
+            bool allowed = false;
+            if (cur->d.group == 0 && x == 3 && z == 3 && y == 3) allowed = true; /* IN A,(n) */
+            else if (cur->d.group == 0 && x == 3 && z == 6) allowed = true; /* ALU A,n (AND/OR/XOR/CP/ADD...) */
+            else if (cur->d.group == 0 && (op == 0x2F || op == 0x37 || op == 0x3F || op == 0x07 || op == 0x0F ||
+                                           op == 0x17 || op == 0x1F)) allowed = true; /* flag/rotate A */
+            else if (cur->d.group == 0 && op == 0x3A && p_.polled_ram(cur->d.immediate)) allowed = true;
+            if (!allowed) break;
+            cur = find(cur->next_dest.loc);
+        }
+        if (ok) {
+            br.port_wait = true;
+            stats_->port_waits++;
+            char row[80];
+            std::snprintf(row, sizeof row, "%04x -> %04x poll io/status", br.addr, br.target);
+            stats_->port_wait_rows.emplace_back(row);
+        }
+    }
+    /* self-jump waits are already catalogued by the emitter */
+    for (auto& [a, in] : ins_) {
+        (void)a;
+        if (in.flow == Flow::Jump && in.target == in.addr && in.loop_head) {
+            stats_->port_waits++;
+            char row[80];
+            std::snprintf(row, sizeof row, "%04x -> %04x self-jmp", in.addr, in.target);
+            stats_->port_wait_rows.emplace_back(row);
+        }
+    }
 }
 
 std::string Emitter::run(const std::vector<HotLoc>& hot, EmitStats& stats) {
@@ -966,8 +1064,10 @@ std::string Emitter::run(const std::vector<HotLoc>& hot, EmitStats& stats) {
     stats.locations.clear();
     for (const auto& [a, in] : ins_) stats.locations.push_back(static_cast<uint32_t>(a));
     plan();
+    detect_port_waits();
     std::ostringstream o;
     o << p_.banner();
+    if (opt_.port) o << "/* True port: direct C calls and returns, constant ports resolved, waits to events. */\n";
     /* noinline: regions call each other; inlining chains of them explodes
      * compile time and flash. */
     for (size_t r = 0; r < regions_.size(); r++)

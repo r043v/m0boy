@@ -351,6 +351,7 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
 
         EmitOptions eo;
         eo.precise = o.precise;
+        eo.port = o.port;
         eo.sync_cycles = o.sync_cycles;
         eo.cart_ram = cart_ram;
         eo.mastersystem = o.mastersystem;
@@ -682,6 +683,14 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         stats.entries = es.entries;
         stats.ramps = es.ramps;
         stats.cart_ram = cart_ram;
+        stats.waits = es.port_waits;
+        if (o.port) {
+            std::ostringstream w;
+            w << "# " << system_name << " port waits: " << es.port_waits << " recognised\n";
+            for (const auto& row : es.port_wait_rows) w << row << "\n";
+            write(o.output / "sms_waits.txt", w.str());
+            write(o.output / "port_waits.txt", w.str());
+        }
 
         const bool pow2 = rom_size && !(rom_size & (rom_size - 1));
         const bool reads_r = reads_refresh(rom), track_r = o.precise || reads_r;
@@ -700,6 +709,7 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
                << "#define SG_ROM_SIZE " << rom_size << "u\n"
                << "#define SG_CART_RAM " << (cart_ram ? 1 : 0) << "\n"
                << "#define SG_PRECISE " << (eo.precise ? 1 : 0) << "\n"
+               << (o.port ? "#define SG_PORT 1\n" : "")
                << "#define SG_TRACK_R " << (track_r ? 1 : 0) << " /* the ROM reads the refresh counter (LD A,R), or the build is precise */\n"
                << "#define SG_ROM_READS_R " << (reads_r ? 1 : 0) << "\n"
                << "#define GG_PANEL_SWAP " << (swap_panel ? 1 : 0) << " /* META SPI: high byte first */\n"

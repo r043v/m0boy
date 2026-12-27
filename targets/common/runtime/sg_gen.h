@@ -84,4 +84,84 @@ static inline __attribute__((always_inline)) void WR(uint16_t a, uint8_t v) {
 #include "z80_region.h"
 
 sg_fn sg_gen_lookup(uint16_t pc);
+
+#ifdef SG_PORT
+/* True-port helpers (generated projects with SG_PORT, m0recomp --sms-port):
+ * constant I/O ports reach the native VDP/PSG/pad registers directly, and a
+ * recognised wait advances to the next hardware event and services its
+ * interrupts.  The faithful cycle model above stays the default/oracle. */
+#if defined(__GNUC__)
+#define SG_GEN_PORT_INLINE static inline __attribute__((always_inline))
+#else
+#define SG_GEN_PORT_INLINE static inline
+#endif
+
+SG_GEN_PORT_INLINE uint8_t sg_gen_port_in_const(unsigned port)
+{
+#if SG_SYSTEM_GG
+    switch (port & 0xffu) {
+    case 0xbe: return gg_vdp_data_read();
+    case 0xbf: return gg_vdp_status_read();
+    case 0x7e: return gg_vcounter();
+    case 0x7f: {
+        const uint32_t t = machine.cyc - machine.frame_start;
+        const uint32_t line = t < 77000u ? ((t >> 2) * 18397u) >> 20 : t / GG_LINE_CYCLES;
+        return (uint8_t)(((t - line * GG_LINE_CYCLES) * 768u) >> 10);
+    }
+    case 0xdc:
+        if (GG_IS_SMS) {
+            const unsigned c = machine.io_ctl, tha = (c & 2) ? 1 : (c >> 5) & 1;
+            const unsigned pad = machine.buttons & 63;
+            if (tha) return (uint8_t)~pad;
+            return (uint8_t)~((pad & 3) | ((pad >> 2) & 0x30) | 0x0c);
+        }
+        return gg_in((uint8_t)port);
+    case 0xdd:
+        if (GG_IS_SMS) {
+            const unsigned c = machine.io_ctl, tha = (c & 2) ? 1 : (c >> 5) & 1, thb = (c & 8) ? 1 : (c >> 7) & 1;
+            return (uint8_t)(0x3f | tha << 6 | thb << 7);
+        }
+        return gg_in((uint8_t)port);
+    default: return gg_in((uint8_t)port);
+    }
+#else
+    return (uint8_t)sg1000_in((uint8_t)port);
+#endif
+}
+
+SG_GEN_PORT_INLINE void sg_gen_port_out_const(unsigned port, uint8_t value)
+{
+#if SG_SYSTEM_GG
+    if (!GG_IS_SMS && port <= 6u) {
+        if (port) machine.io[port] = value;
+        return;
+    }
+    if (GG_IS_SMS) {
+        if ((port & 0xc1u) == 0x01u) { machine.io_ctl = value; return; }
+        if (port < 0x40u) return;
+    }
+    switch (port & 0xc1u) {
+    case 0x40: case 0x41: gg_psg_write(value); return;
+    case 0x80: gg_vdp_data_write(value); return;
+    case 0x81: gg_vdp_control_write(value); return;
+    default: return;
+    }
+#else
+    sg1000_out((uint8_t)port, value);
+#endif
+}
+
+/* Wait: jump to the next hardware event and let the interrupt entry run;
+ * nonzero when control left pc. */
+static inline int sg_gen_port_wait(uint16_t pc)
+{
+    sg_sync();
+    if (machine.stop) return 1;
+    if ((int32_t)(Z80_NEXT - Z80_CYC) > 0) {
+        Z80_CYC = Z80_NEXT;
+        return sg_event(pc);
+    }
+    return 0;
+}
+#endif
 #endif

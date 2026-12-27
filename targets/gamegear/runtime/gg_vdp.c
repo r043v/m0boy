@@ -750,12 +750,13 @@ static void vdp_line(unsigned y) {
     if (draw != 3) m->row(m->platform, y, m->row_out);
 }
 
+uint8_t gg_skip_render;
 void gg_vdp_catchup(void) {
     gg_t *m = &machine;
     while (m->render_line < GG_ACTIVE && (int32_t)(m->cyc - m->render_at) >= 0) {
         const unsigned y = m->render_line++;
         m->render_at += GG_LINE_CYCLES;
-        vdp_line(y);
+        if (!gg_skip_render) vdp_line(y);
     }
 }
 
