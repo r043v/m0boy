@@ -7,16 +7,13 @@
 #include <stddef.h>
 
 /* Opt-in APU exchange trace (DEEPEEL_SNES_APU_TRACE=path), never on by default. */
-FILE *snes_apu_trace_file(void) {
-    if (snes_quiet) return NULL;
-    static FILE *f;
+FILE *snes_apu_trace_fp;
+static void snes_apu_trace_open(void) {
     static int tried;
-    if (!tried) {
-        tried = 1;
-        const char *p = getenv("DEEPEEL_SNES_APU_TRACE");
-        if (p) f = fopen(p, "a");
-    }
-    return f;
+    if (tried) return;
+    tried = 1;
+    const char *p = getenv("DEEPEEL_SNES_APU_TRACE");
+    if (p) snes_apu_trace_fp = fopen(p, "a");
 }
 
 /* Opt-in S-CPU per-instruction trace (DEEPEEL_SNES_CPU_TRACE=path). */
@@ -922,6 +919,7 @@ void snes_init(const uint8_t *rom, uint32_t rom_bytes, int map, uint32_t sram_by
                int sa1_attached, int fx_attached, int sdd1_attached) {
     snes_cpu_t *c = &machine.cpu;
     watch_init();
+    snes_apu_trace_open();
     memset(&machine, 0, sizeof machine);
 #ifdef SNES_VIDEO_CAPTURE
     memset(snes_vram_dirty, 1, sizeof snes_vram_dirty);

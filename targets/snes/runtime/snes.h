@@ -740,7 +740,11 @@ extern uint8_t snes_access_kind; /* the purpose of the next bus read */
 
 /* the harness's trace hooks, for a build with -DSNES_TRACE */
 void snes_trace_step(const snes_cpu_t *cpu, uint32_t pc24, uint64_t ctx);
-FILE *snes_apu_trace_file(void);
+extern FILE *snes_apu_trace_fp;
+static inline FILE *snes_apu_trace_file(void) {
+    if (__builtin_expect(snes_apu_trace_fp == NULL || snes_quiet, 1)) return NULL;
+    return snes_apu_trace_fp;
+}
 FILE *snes_cpu_trace_file(void);
 void snes_trace_dyn(const snes_cpu_t *cpu, uint32_t pc24);
 
