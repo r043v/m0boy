@@ -94,6 +94,45 @@ static inline uint32_t gbl_gen_port_spin_n(uint32_t period, uint32_t max) {
     (void)period;
     return max;
 }
+
+/* Region-local register cache (m0recomp --gb-port): a region keeps the CPU
+ * state in a local structure G for its whole body and commits it to gbr only
+ * around calls, waits and observable device accesses.  The helpers below wrap
+ * one such call, so the local cache never goes stale across it. */
+#define GBL_PORT_FLUSH() do { gbr = G; } while (0)
+#define GBL_PORT_RELOAD() do { G = gbr; } while (0)
+
+#define gbl_rd_port(a_) (__extension__({ GBL_PORT_FLUSH(); \
+    const uint8_t v_ = gbl_rd((uint16_t)(a_)); GBL_PORT_RELOAD(); v_; }))
+#define gbl_wr_port(a_, v_) do { GBL_PORT_FLUSH(); \
+    gbl_wr((uint16_t)(a_), (uint8_t)(v_)); GBL_PORT_RELOAD(); } while (0)
+#define gbl_port_vram_wr(o_, v_) do { GBL_PORT_FLUSH(); \
+    GBL_VRAM_WR((o_), (v_)); GBL_PORT_RELOAD(); } while (0)
+#define gbl_push_port(v_) do { GBL_PORT_FLUSH(); gbl_push((uint16_t)(v_)); GBL_PORT_RELOAD(); } while (0)
+#define gbl_pop_port() (__extension__({ GBL_PORT_FLUSH(); \
+    const uint16_t v_ = gbl_pop(); GBL_PORT_RELOAD(); v_; }))
+#define gbl_getf_port() (__extension__({ GBL_PORT_FLUSH(); \
+    const uint8_t v_ = gbl_getf(); GBL_PORT_RELOAD(); v_; }))
+#define gbl_setf_port(f_) do { GBL_PORT_FLUSH(); gbl_setf((uint8_t)(f_)); GBL_PORT_RELOAD(); } while (0)
+#define gbl_daa_port() do { GBL_PORT_FLUSH(); gbl_daa(); GBL_PORT_RELOAD(); } while (0)
+#define gbl_spofs_port(v_) (__extension__({ GBL_PORT_FLUSH(); \
+    const uint16_t v2_ = gbl_spofs((uint8_t)(v_)); GBL_PORT_RELOAD(); v2_; }))
+#define gbl_io_rd_port(n_) (__extension__({ GBL_PORT_FLUSH(); \
+    const uint8_t v_ = gbl_io_rd((uint8_t)(n_)); GBL_PORT_RELOAD(); v_; }))
+#define gbl_io_wr_port(n_, v_) do { GBL_PORT_FLUSH(); \
+    gbl_io_wr((uint8_t)(n_), (uint8_t)(v_)); GBL_PORT_RELOAD(); } while (0)
+#define gbl_apu_read_port(n_) (__extension__({ GBL_PORT_FLUSH(); \
+    const uint8_t v_ = gbl_apu_read((uint8_t)(n_)); GBL_PORT_RELOAD(); v_; }))
+#define gbl_apu_write_port(n_, v_) do { GBL_PORT_FLUSH(); \
+    gbl_apu_write((uint8_t)(n_), (uint8_t)(v_)); GBL_PORT_RELOAD(); } while (0)
+#define gbl_ppu_read_port(n_) (__extension__({ GBL_PORT_FLUSH(); \
+    const uint8_t v_ = gbl_ppu_read((uint8_t)(n_)); GBL_PORT_RELOAD(); v_; }))
+#define gbl_ppu_write_port(n_, v_) do { GBL_PORT_FLUSH(); \
+    gbl_ppu_write((uint8_t)(n_), (uint8_t)(v_)); GBL_PORT_RELOAD(); } while (0)
+#define gbl_gen_port_rd_const_port(n_) (__extension__({ GBL_PORT_FLUSH(); \
+    const uint8_t v_ = gbl_gen_port_rd_const((uint8_t)(n_)); GBL_PORT_RELOAD(); v_; }))
+#define gbl_gen_port_wr_const_port(n_, v_) do { GBL_PORT_FLUSH(); \
+    gbl_gen_port_wr_const((uint8_t)(n_), (uint8_t)(v_)); GBL_PORT_RELOAD(); } while (0)
 #endif
 
 #endif

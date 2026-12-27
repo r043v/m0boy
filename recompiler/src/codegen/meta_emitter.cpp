@@ -1506,7 +1506,8 @@ void Generator::emit_spin(std::ostringstream& o, const Ins& in) {
     const int period = in.spin_period;
     if (in.spin == 1) {
         if (opt_.port)
-            o << "    if (gbl_gen_port_wait(" << hex(in.target, 4) << ")) return;\n";
+            o << "    GBL_PORT_FLUSH(); if (gbl_gen_port_wait(" << hex(in.target, 4)
+              << ")) return; GBL_PORT_RELOAD();\n";
         else
             o << "    gbl_spin(" << period << ", " << in.spin_read_ofs << ", " << in.spin_kind << ");\n";
         return;
@@ -1610,6 +1611,19 @@ void Generator::emit_transfer(std::ostringstream& o, const Ins& from, uint16_t t
         return;
     }
     if (extra && !opt_.port) o << "    CY(" << extra << ");\n";
+    if (opt_.port) {
+        if (set_pc) o << "    G.pc = " << hex(target, 4) << ";\n";
+        o << "    GBL_PORT_FLUSH();\n";
+        if (!t) {
+            o << "    gbl_exec(); return;\n";
+        } else if (bank_check < 0) {
+            o << "    " << region_name(t->region) << "(); return;\n";
+        } else {
+            o << "    if (gbr.rom_bank == " << bank_check << ") { " << region_name(t->region)
+              << "(); return; }\n    gbl_exec(); return;\n";
+        }
+        return;
+    }
     if (set_pc) o << "    gbr.pc = " << hex(target, 4) << ";\n";
     if (!t) {
         o << "    gbl_exec(); return;\n";
@@ -1623,9 +1637,26 @@ void Generator::emit_transfer(std::ostringstream& o, const Ins& from, uint16_t t
 
 void Generator::emit_call(std::ostringstream& o, const Ins& in) {
     const uint16_t ret = in.next();
-    o << "    gbl_push(" << hex(ret, 4) << "); gbr.pc = " << hex(in.target, 4) << ";\n";
     int bank_check;
     Ins* t = resolve(in, in.target, bank_check);
+    if (opt_.port) {
+        o << "    G.pc = " << hex(in.target, 4) << "; GBL_PORT_FLUSH();\n"
+          << "    gbl_push(" << hex(ret, 4) << ");\n";
+        if (!t) {
+            o << "    gbl_exec();\n";
+        } else if (bank_check < 0) {
+            o << "    /* direct call to translated function */\n"
+              << "    " << region_name(t->region) << "();\n";
+        } else {
+            o << "    /* direct call to translated function */\n"
+              << "    if (gbr.rom_bank == " << bank_check << ") " << region_name(t->region)
+              << "(); else gbl_exec();\n";
+        }
+        o << "    GBL_PORT_RELOAD();\n"
+          << "    if (G.pc != " << hex(ret, 4) << ") return;\n";
+        return;
+    }
+    o << "    gbl_push(" << hex(ret, 4) << "); gbr.pc = " << hex(in.target, 4) << ";\n";
     if (!t) {
         o << "    gbl_exec();\n";
     } else if (bank_check < 0) {
@@ -1807,7 +1838,10 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
 
     if (in.flow == Flow::Bad) {
         flush(o);
-        o << "    gbr.pc = " << hex(in.addr, 4) << "; gbl_exec(); return;\n";
+        if (opt_.port)
+            o << "    G.pc = " << hex(in.addr, 4) << "; GBL_PORT_FLUSH(); gbl_exec(); return;\n";
+        else
+            o << "    gbr.pc = " << hex(in.addr, 4) << "; gbl_exec(); return;\n";
         return;
     }
 
@@ -1952,7 +1986,10 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
         case 0xF9: o << "    gbr.sp = gbr.hl;\n"; break;
         case 0xF3: o << "    gbr.ime = 0;\n"; break;
         case 0xFB:
-            o << "    gbr.ime = 1; gbl_update_evt();\n";
+            if (opt_.port)
+                o << "    G.ime = 1; GBL_PORT_FLUSH(); gbl_update_evt(); GBL_PORT_RELOAD();\n";
+            else
+                o << "    gbr.ime = 1; gbl_update_evt();\n";
             if (in.ei_dup) {
                 /* The next instruction runs before interrupts can be taken:
                  * emit it here, poll, and continue after it. */
@@ -1974,7 +2011,11 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
             break;
         case 0x76:
             flush(o);
-            o << "    if (gbl_halt(" << hex(in.next(), 4) << ")) return;\n";
+            if (opt_.port)
+                o << "    GBL_PORT_FLUSH(); if (gbl_halt(" << hex(in.next(), 4)
+                  << ")) return; GBL_PORT_RELOAD();\n";
+            else
+                o << "    if (gbl_halt(" << hex(in.next(), 4) << ")) return;\n";
             break;
         case 0x18: case 0xC3:
             flush(o);
@@ -1997,7 +2038,10 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
             break;
         case 0xE9:
             flush(o);
-            o << "    gbr.pc = gbr.hl; gbl_exec(); return;\n";
+            if (opt_.port)
+                o << "    G.pc = G.hl; GBL_PORT_FLUSH(); gbl_exec(); return;\n";
+            else
+                o << "    gbr.pc = gbr.hl; gbl_exec(); return;\n";
             return;
         case 0xCD:
         case 0xC7: case 0xCF: case 0xD7: case 0xDF: case 0xE7: case 0xEF: case 0xF7: case 0xFF:
@@ -2013,17 +2057,26 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
             break;
         case 0xC9:
             flush(o);
-            o << "    gbr.pc = gbl_pop(); return;\n";
+            if (opt_.port)
+                o << "    G.pc = gbl_pop_port(); GBL_PORT_FLUSH(); return;\n";
+            else
+                o << "    gbr.pc = gbl_pop(); return;\n";
             return;
         case 0xD9:
             flush(o);
-            o << "    RETI(); return;\n";
+            if (opt_.port)
+                o << "    GBL_PORT_FLUSH(); RETI(); return;\n";
+            else
+                o << "    RETI(); return;\n";
             return;
         case 0xC0: case 0xC8: case 0xD0: case 0xD8:
             flush(o);
             o << "    if (" << cond_expr(op) << ") { ";
             if (!opt_.port) o << "CY(" << int(in.extra) << "); ";
-            o << "gbr.pc = gbl_pop(); return; }\n";
+            if (opt_.port)
+                o << "G.pc = gbl_pop_port(); GBL_PORT_FLUSH(); return; }\n";
+            else
+                o << "gbr.pc = gbl_pop(); return; }\n";
             break;
         default:
             break;
@@ -2036,7 +2089,8 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
     if (sync_after && !opt_.precise) {
         flush(o);
         if (!opt_.port) o << "    SYNC(" << hex(in.next(), 4) << ");\n";
-        else o << "    if (EVT() && gbl_event(" << hex(in.next(), 4) << ")) return; /* observable register write */\n";
+        else o << "    GBL_PORT_FLUSH(); if (EVT() && gbl_event(" << hex(in.next(), 4)
+               << ")) return; GBL_PORT_RELOAD(); /* observable register write */\n";
     }
     if (!in.falls()) return;
     const bool adjacent = following && following->bank == in.bank && following->addr == in.next();
@@ -2044,6 +2098,46 @@ void Generator::emit_ins(std::ostringstream& o, Ins& in, const Ins* following,
         flush(o);
         emit_transfer(o, in, in.next(), true);
     }
+}
+
+/* True port: keep the CPU state in a local structure G for the region body
+ * and route the helpers that observe or change it through synced wrappers. */
+static std::string port_region_body(std::string s) {
+    size_t at = 0;
+    while ((at = s.find("gbr.", at)) != std::string::npos) {
+        s.replace(at, 4, "G.");
+        at += 2;
+    }
+    static const std::pair<const char*, const char*> renames[] = {
+        {"gbl_vram_wr_hook(", ""},
+    };
+    (void)renames;
+    static const char* const helpers[] = {
+        "gbl_rd(", "gbl_wr(", "gbl_push(", "gbl_pop(", "gbl_getf(", "gbl_setf(",
+        "gbl_daa(", "gbl_spofs(", "gbl_io_rd(", "gbl_io_wr(",
+        "gbl_apu_read(", "gbl_apu_write(", "gbl_ppu_read(", "gbl_ppu_write(",
+        "gbl_gen_port_rd_const(", "gbl_gen_port_wr_const(",
+    };
+    static const char* const portnames[] = {
+        "gbl_rd_port(", "gbl_wr_port(", "gbl_push_port(", "gbl_pop_port(", "gbl_getf_port(", "gbl_setf_port(",
+        "gbl_daa_port(", "gbl_spofs_port(", "gbl_io_rd_port(", "gbl_io_wr_port(",
+        "gbl_apu_read_port(", "gbl_apu_write_port(", "gbl_ppu_read_port(", "gbl_ppu_write_port(",
+        "gbl_gen_port_rd_const_port(", "gbl_gen_port_wr_const_port(",
+    };
+    for (size_t i = 0; i < sizeof helpers / sizeof helpers[0]; ++i) {
+        const std::string from = helpers[i], to = portnames[i];
+        size_t p = 0;
+        while ((p = s.find(from, p)) != std::string::npos) {
+            s.replace(p, from.size(), to);
+            p += to.size();
+        }
+    }
+    size_t p = 0;
+    while ((p = s.find("GBL_VRAM_WR(", p)) != std::string::npos) {
+        s.replace(p, 12, "gbl_port_vram_wr(");
+        p += 17;
+    }
+    return s;
 }
 
 void Generator::emit_region(std::ostringstream& o, int r) {
@@ -2059,6 +2153,48 @@ void Generator::emit_region(std::ostringstream& o, int r) {
         pend_ = 0;
         ei_pending_ = false;
         if (pass) {
+            if (opt_.port) {
+                scratch.str({});
+                scratch.clear();
+                std::ostringstream body;
+                body << "    switch (gbr.pc) {\n";
+                for (size_t idx : reg) {
+                    const Ins& in = ins_[idx];
+                    if (!in.sw_case) continue;
+                    body << "    case " << hex(in.addr, 4) << ": goto L_" << hex4(in.addr) << ";\n";
+                }
+                body << "    default: GBL_PORT_FLUSH(); gbl_exec(); return;\n    }\n";
+                for (size_t k = 0; k < reg.size(); k++) {
+                    const Ins* following = k + 1 < reg.size() ? &ins_[reg[k + 1]] : nullptr;
+                    RegisterIR ir;
+                    size_t end = k;
+                    if (opt_.thumb && !opt_.precise && !ei_pending_) {
+                        while (end < reg.size()) {
+                            const Ins& in = ins_[reg[end]];
+                            if ((end != k && (in.label || ins_[reg[end - 1]].next() != in.addr)) ||
+                                in.spin || in.spin_head || in.spin_read ||
+                                !ir.append(in.op, in.n8, in.n16)) break;
+                            ++end;
+                        }
+                    }
+                    if (end > k + 1) {
+                        const std::string code = ir.emit(), empty;
+                        ++register_blocks_;
+                        if (code.find("__asm__") != std::string::npos) ++thumb_blocks_;
+                        for (size_t j = k; j < end; ++j) {
+                            const Ins* next = j + 1 < reg.size() ? &ins_[reg[j + 1]] : nullptr;
+                            emit_ins(body, ins_[reg[j]], next, j + 1 == end ? &code : &empty);
+                        }
+                        k = end - 1;
+                    } else emit_ins(body, ins_[reg[k]], following);
+                }
+                flush(body);
+                out << "\nvoid " << region_name(r) << "(void) {\n    ENTER();\n"
+                    << "    switch (gbr.pc) { default: break; } /* entry state load */\n"
+                    << "    gbl_cpu_t G = gbr;\n"
+                    << port_region_body(body.str()) << "}\n";
+                continue;
+            }
             out << "\nvoid " << region_name(r) << "(void) {\n    ENTER();\n";
             if (!opt_.precise && !opt_.port) out << "    SYNC(gbr.pc);\n";
             out << "    switch (gbr.pc) {\n";

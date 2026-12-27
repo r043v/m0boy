@@ -152,18 +152,21 @@ def fixture(compute_iters: int = 48, wait: str = 'poll') -> tuple[bytes, list[in
     # or delay loop); its result feeds the next frame's scroll
     a.e(0x3E, 0x3D)              # ld a,$3D
     a.e(0x06, 0x5A)              # ld b,$5A
-    a.e(0x1E, compute_iters)     # ld e,iters
+    a.e(0x11, compute_iters & 0xFF, (compute_iters >> 8) & 0xFF)  # ld de,iters (16-bit)
     a.label('compute')
     a.e(0x80)                    # add a,b
     a.e(0xCB, 0x37)              # swap a
-    a.e(0x57)                    # ld d,a
-    a.e(0x7A)                    # ld a,d
+    a.e(0x4F)                    # ld c,a
+    a.e(0x79)                    # ld a,c
     a.e(0xEE, 0xA5)              # xor $A5
-    a.e(0x83)                    # add a,e
+    a.e(0x81)                    # add a,c
     a.e(0xCB, 0x2F)              # sra a
     a.e(0x47)                    # ld b,a
-    a.e(0x1D)                    # dec e
+    a.e(0x1B)                    # dec de
+    a.e(0x7A)                    # ld a,d
+    a.e(0xB3)                    # or e
     a.jr(0x20, 'compute')
+    a.e(0x78)                    # ld a,b: the computed byte
     a.e(0xEA, 0x00, 0xC1)        # ld ($C100),a (result depends on compute)
     if wait == 'halt':
         a.jp('frame_loop')

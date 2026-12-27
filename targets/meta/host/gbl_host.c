@@ -204,7 +204,10 @@ static void write_ppm(const char *path) {
     fclose(f);
 }
 
+static int skip_frame_hash; /* --no-frame-hash: measurement only (the pixels stay rendered) */
+
 static uint64_t frame_hash(void) {
+    if (skip_frame_hash) return 0;
     uint64_t h = 1469598103934665603ull;
     for (int y = 0; y < 144; y++)
         for (int x = 0; x < 160; x++) {
@@ -805,10 +808,11 @@ void gbl_platform_vblank(void) {
 #ifdef GBL_COVERAGE
     if (explore_on) { explore_vblank(); return; }
 #endif
-    uint64_t h = frame_hash();
-    run_hash ^= h;
-    run_hash *= 1099511628211ull;
-    {
+    uint64_t h = 0;
+    if (!skip_frame_hash) {
+        h = frame_hash();
+        run_hash ^= h;
+        run_hash *= 1099511628211ull;
         uint16_t regs[6] = {gbr.bc, gbr.de, gbr.hl, gbr.sp, gbr.pc,
                             (uint16_t)(gbr.a | gbl_getf() << 8)};
         uint32_t cyc = gbr.cyc;
@@ -931,6 +935,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--wram-hash-bytes") && i + 1 < argc) wram_hash_bytes = (uint32_t)strtoul(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--static-skip-check")) static_check = 1;
         else if (!strcmp(argv[i], "--no-render")) gbl_skip_render = 1;
+        else if (!strcmp(argv[i], "--no-frame-hash")) skip_frame_hash = 1;
         else if (!strcmp(argv[i], "--dump-wram") && i + 1 < argc) wram_dump_path = argv[++i];
         else if (!strcmp(argv[i], "--dump-vram") && i + 1 < argc) vram_dump_path = argv[++i];
         else if (!strcmp(argv[i], "--mute") && i + 1 < argc) gbl_apu_mute = (uint8_t)strtoul(argv[++i], 0, 0);
