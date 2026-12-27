@@ -99,16 +99,8 @@ int main(int argc, char **argv) {
         SDL_Quit();
         return 1;
     }
-    /* the sound: the ring's samples queued as 16-bit signed PCM at the
-     * DSP's own rate */
-    SDL_AudioSpec want, have;
-    memset(&want, 0, sizeof want);
-    want.freq = AUDIO_RATE;
-    want.format = AUDIO_S16SYS;
-    want.channels = 2;
-    want.samples = 1024;
-    SDL_AudioDeviceID audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (audio) SDL_PauseAudioDevice(audio, 0);
+    /* the sound: the ring's samples at the DSP's own rate */
+    const SDL_AudioDeviceID audio = pc_audio_open(AUDIO_RATE);
 
     snes_init(snes_rom, SNES_ROM_SIZE, SNES_MAP, SNES_SRAM_BYTES, SNES_DSP1, SNES_SA1, SNES_FX, SNES_SDD1);
     snes_firmware_load(0, argv[0]);
@@ -127,8 +119,6 @@ int main(int argc, char **argv) {
     int16_t *captured = 0;
     size_t captured_n = 0, captured_cap = 0;
     pc.nominal_hz = 60.0988; /* NTSC */
-    uint64_t deadline = SDL_GetTicks64();
-    unsigned frame_fraction = 0;
     while (running && (!limit || machine.frames < limit)) {
         pc_frontend_poll(&pc, 1);
         pc_frontend_states(&pc, argv[0], "snes", snes_state_io);
@@ -154,7 +144,7 @@ int main(int argc, char **argv) {
             captured[captured_n++] = s;
             if (n < sizeof pcm / sizeof pcm[0]) pcm[n] = s;
         }
-        if (audio && n) SDL_QueueAudio(audio, pcm, n * sizeof pcm[0]);
+        pc_audio_queue(audio, pcm, n < sizeof pcm / sizeof pcm[0] ? n : sizeof pcm / sizeof pcm[0], AUDIO_RATE);
 #ifdef M0BOY_PC_VULKAN
         if (snes_gpu_on) {
             if (pc_frontend_present_gpu(&pc, &snes_capture, 256, 224)) snes_gpu_last = 1;
@@ -170,16 +160,7 @@ int main(int argc, char **argv) {
             }
         if (!pc_frontend_present(&pc, pixels, 256, 224, 256)) { running = 0; break; }
         }
-        if (pc.fast) { /* Tab held: no waiting */
-            deadline = SDL_GetTicks64();
-            continue;
-        }
-        deadline += 16u;
-        frame_fraction += 2u;
-        if (frame_fraction >= 3u) { ++deadline; frame_fraction -= 3u; }
-        uint64_t now = SDL_GetTicks64();
-        if (deadline > now) pc_frontend_sleep(&pc, (uint32_t)(deadline - now));
-        else if (now - deadline > 100u) { deadline = now; frame_fraction = 0; }
+        pc_frontend_pace(&pc);
     }
     int ok = 1;
 #ifdef M0BOY_PC_VULKAN
