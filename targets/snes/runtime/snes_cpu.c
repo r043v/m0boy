@@ -1765,7 +1765,10 @@ void snes_run(snes_cpu_t *cpu, uint32_t until) {
                         /* Too narrow for the worst instruction in the region,
                          * but this instruction alone may still fit before the
                          * event: a one-cycle budget runs exactly it. */
-                        if (snes_native_window(cpu, budget, snes_gen_entry_margin(entry)) > 0)
+                        /* The generated margin carries 2 clocks of slack:
+                         * a window of one cycle is safe when the room clears
+                         * the entry margin minus the window function's 6. */
+                        if (snes_native_window(cpu, budget, snes_gen_entry_margin(entry) - 6u) > 0)
                             window = 1;
                     }
                     if (window > 0) {

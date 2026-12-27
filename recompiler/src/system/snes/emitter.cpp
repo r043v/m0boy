@@ -394,7 +394,9 @@ private:
     unsigned cycles(const Ins& in) const;
     bool may_io(const Ins& in) const;
     unsigned slow_max(uint32_t at) const;
+    unsigned range_slow(uint32_t lo, uint32_t hi) const;
     unsigned data_bytes(const Ins& in) const;
+    unsigned data_slow(const Ins& in) const;
     unsigned max_cycles(const Ins& in) const;
     unsigned max_cost(const Ins& in) const;
     unsigned width_a(const Ins& in) const { return ctx_m(in.ctx) ? 8 : 16; }
@@ -890,6 +892,22 @@ unsigned Emitter::slow_max(uint32_t at) const {
     return off - 0x4000u < 0x200u ? 6 : 0;
 }
 
+/* Slowest byte in an inclusive address range when every byte shares one
+ * speed class; 6 (the slowest bus timing) when the range straddles classes. */
+unsigned Emitter::range_slow(uint32_t lo, uint32_t hi) const {
+    if (lo > hi || hi > 0xFFFFFFu) return 6;
+    if (lo >= 0x7E0000u && hi <= 0x7FFFFFu) return 2;
+    if ((lo >> 16) != (hi >> 16)) return 6;
+    const unsigned bank = lo >> 16, a = lo & 0xFFFFu, b = hi & 0xFFFFu;
+    if (bank & 0x40) return 2;
+    if (a >= 0x8000u) return 2;
+    if (b < 0x2000u) return 2;
+    if (a >= 0x2000u && b < 0x4000u) return 0;
+    if (a >= 0x4200u && b < 0x6000u) return 0;
+    if (a >= 0x4000u && b < 0x4200u) return 6;
+    return 6;
+}
+
 /* Bytes of data the instruction's body reads or writes (not its fetches). */
 unsigned Emitter::data_bytes(const Ins& in) const {
     const Op op = in.info.op;
@@ -949,6 +967,54 @@ unsigned Emitter::data_bytes(const Ins& in) const {
     }
 }
 
+/* Slow bus clocks the instruction's data accesses add at most. */
+unsigned Emitter::data_slow(const Ins& in) const {
+    const Mode m = in.info.mode;
+    const Shape shape = in.info.shape;
+    const unsigned bytes = data_bytes(in);
+    if (!bytes || m == Mode::imm) return 0;
+    if (shape == Shape::stack || shape == Shape::flow || shape == Shape::block)
+        return bytes * 6u;
+    const unsigned d = ctx_d(in.ctx), dbr = ctx_dbr(in.ctx);
+    uint32_t base;
+    unsigned maxidx = 0;
+    bool indexed = false, dp = false;
+    switch (m) {
+    case Mode::dp:
+        base = (d + in.o[0]) & 0xFFFFu; dp = true; break;
+    case Mode::dpx: case Mode::dpy:
+        base = (d + in.o[0]) & 0xFFFFu; dp = true; indexed = true;
+        maxidx = ctx_x(in.ctx) ? 0xFFu : 0xFFFFu; break;
+    case Mode::abs:
+        base = (uint32_t)dbr << 16 | in.o[0] | in.o[1] << 8; break;
+    case Mode::absx: case Mode::absy:
+        base = (uint32_t)dbr << 16 | in.o[0] | in.o[1] << 8; indexed = true;
+        maxidx = ctx_x(in.ctx) ? 0xFFu : 0xFFFFu; break;
+    case Mode::long_:
+        base = in.o[0] | in.o[1] << 8 | in.o[2] << 16; break;
+    case Mode::longx: case Mode::longy:
+        base = in.o[0] | in.o[1] << 8 | in.o[2] << 16; indexed = true;
+        maxidx = ctx_x(in.ctx) ? 0xFFu : 0xFFFFu; break;
+    default:
+        return bytes * 6u;
+    }
+    const unsigned width = (shape == Shape::shift || shape == Shape::incdec ||
+                            shape == Shape::tsbtrb) ? bytes / 2u : bytes;
+    if (width == 0) return bytes * 6u;
+    if (!indexed) {
+        if (base + width - 1u > (dp ? 0xFFFFu : 0xFFFFFFu)) return bytes * 6u;
+        if (dp) {
+            const unsigned v = range_slow(base, base + width - 1u);
+            return v * bytes;
+        }
+        const unsigned a = slow_max(base), b = width > 1u ? slow_max(base + 1u) : a;
+        return (a > b ? a : b) * bytes;
+    }
+    const uint32_t hi = base + maxidx + width - 1u;
+    if (hi > (dp ? 0xFFFFu : 0xFFFFFFu)) return bytes * 6u;
+    return range_slow(base, hi) * bytes;
+}
+
 /* The cycles emit_ins charges this instance (its early-return forms have
  * their own counts, not the base table's). */
 unsigned Emitter::max_cycles(const Ins& in) const {
@@ -984,7 +1050,7 @@ unsigned Emitter::max_cost(const Ins& in) const {
     const unsigned fetched = (in.info.op == Op::brk || in.info.op == Op::cop ? 2u : in.len);
     const unsigned cross_cyc = (in.info.pen & (P_CROSS_X | P_CROSS_Y)) ? 1u : 0u;
     const unsigned cycles_m = max_cycles(in) + cross_cyc;
-    return 6u * cycles_m + fetched * slow_max(in.addr) + data_bytes(in) * 6u + 6u;
+    return 6u * cycles_m + fetched * slow_max(in.addr) + data_slow(in) + 2u;
 }
 
 void Emitter::emit_ins(std::ostream& o, const Ins& in) {
