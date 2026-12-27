@@ -139,28 +139,25 @@ gardent aussi cette porte ouverte pour la cible DOS.
   lancée si SDL2 est présent.
 - Les tests C existants (`wonderswan_cpu`, `_color`, `_mapper`, `_uart`,
   `_rtc`) passent inchangés.
-- Mesure hôte (fixture, écran sans harnais de ligne, 10 trames, compteur
-  d'instructions invitées de l'interpréteur = 106 734 pas) avec
-  `perf stat -e instructions:u` :
-  - avant (HEAD précédent, copie du décodeur par opcode) :
-    27 648 442 instructions, soit 259,0 par pas invité ;
-  - après (régions natives + attentes sautées) : 2 166 963 instructions,
-    soit 20,3 par pas invité (**−92,2 %**).
-  Ces nombres sont des observations de l'outil sur une machine, pas une
-  mesure matérielle.
+- Mesure hôte sur fixture synthétique dédiée avec le code courant (`memscan/tests/bench_platforms.py`,
+  `perf stat -e instructions:u`) : cartouche V30MZ synthétique (HLT VBlank + boucle de
+  9 instructions avec lecture/écriture RAM et CALL/RET), deux charges K=64/128, 20 trames,
+  coût fixe de trame et attente VBlank annulés par différence. Le relevé du 27 décembre 2026
+  donne **134,22** instructions hôte par instruction invitée pour le code traduit et
+  **287,24** pour l'interpréteur du même projet (observations d'outil, pas mesures
+  matérielles).
 
-## Ce que mesurent ces chiffres (relevé du 27 décembre 2026)
+## Ce que mesuraient les anciens chiffres (relevé du 27 décembre 2026)
 
-Le rapport de 259 à 20,3 instructions par pas vient de la fixture, qui finit sur `jmp $` : sur 10 trames,
-presque tous les pas sont cette attente, que la version native saute. Il ne mesure pas la traduction. Observations
-de l'outil, empreintes identiques à l'interpréteur dans les trois cas :
+L'ancien rapport de 259 à 20,3 instructions par pas (27 648 442 → 2 166 963 sur la fixture de
+10 trames, 106 734 pas) venait d'une fixture qui finit sur `jmp $` : sur 10 trames, presque
+tous les pas sont cette attente, que la version native saute. Il ne mesure pas la traduction
+et ne doit pas être présenté comme un coût par instruction traduite. L'ancien chiffre « boucle
+de calcul sans attente » (41 natif / 301 interpréteur) venait d'une autre fixture et est
+remplacé par la mesure ci-dessus.
 
-| Programme | Natif | `--interp` | Rapport |
-|---|---:|---:|---:|
-| boucle de calcul sans attente, coût fixe retiré (instructions hôte par instruction invitée) | 41 | 301 | 7,4 |
-| Rockman & Forte, 1800 trames, total (milliards d'instructions hôte) | 9,9 | 12,2 | 1,24 |
-| le même, part processeur estimée par `perf record` | environ 0,8 | environ 2,5 | environ 3 |
-
-Sur le jeu, l'affichage fait environ 90 % du coût natif (`palette_pixel`, `tile_pixel`, `capture_line`) : c'est le
-levier suivant.
-
+Les observations sur jeu restent des observations de jeu, pas des mesures de traduction :
+Rockman & Forte, 1800 trames, total 9,9 contre 12,2 milliards d'instructions hôte (rapport
+1,24), et part processeur estimée par `perf record` environ 0,8 contre 2,5 (rapport environ 3).
+Sur ce jeu, l'affichage fait environ 90 % du coût natif (`palette_pixel`, `tile_pixel`,
+`capture_line`) : c'est le levier suivant.

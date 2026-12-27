@@ -12,10 +12,9 @@ LE/DPMI plates, lit la couverture v1 commune (`m0boy/deepeel_cov.h`), embarque l
   (MZ/COM en mode réel restent le profil `dos`). La clôture statique est activée pour ce profil : elle part de
   l'entrée LE et marque les octets de code atteints, y compris les drapeaux statiques de la couverture v1 ; les
   appels `INT` ne sont pas suivis dans le désassemblage statique au-delà du service.
-- `m0recomp` lit directement cette couverture. Quand elle marque tous les octets de code (lignes sans `kStart`,
-  cas des sorties deepeel), l'émetteur s'arrête aux octets fournis : l'analyse statique reste dans deepeel. Un
-  ancien rapport qui ne liste que des têtes (`flags=21`, sans ligne d'opérande) garde un parcours statique
-  borné à l'objet de code LE et s'arrête sur les zones de remplissage.
+- `m0recomp` lit directement cette couverture v1. Seules les lignes portant `kStart` sont des têtes
+  d'instruction ; les lignes sans `kStart` ne fournissent plus de tête et l'ancien format ou l'ancien
+  repli statique borné sont refusés. L'analyse statique reste entièrement dans deepeel.
 - Le sous-ensemble traduit couvre les opérandes et adresses 16/32 bits (`66/67`), ModRM/SIB 32 bits, `MOV`
   `moffs`, chaînes `MOVS/STOS/LODS/CMPS/SCAS` avec `REP/REPE/REPNE`, `MUL/IMUL/DIV/IDIV` 8/16/32 bits,
   décalages/rotations, `IMUL` deux et trois opérandes, `TEST`, `NEG/NOT`, appels/sauts indirects `FF /2 /4`,
@@ -71,10 +70,10 @@ DOS (mode plat 32 bits).
   `kSuspect=16`, `kStart=32`. `hits`/`run` valent 1 par défaut ; `at()` donne
   `bank * 0x4000 + (offset & 0x3fff)` (`:16-22`) ; `played()` exclut spéculatif et données.
 - `each_cov_line` lit toutes les lignes valides (`:36-41`). `each_cov_head` garde le code
-  (`kExecuted` ou `kSpeculative`, jamais `kData`) et, dès qu'un `kStart` existe, seulement
-  les têtes (`:51-61`). Le générateur DOS utilise `each_cov_line` et `l.code()` pour
-  distinguer une couverture complète (octets d'opérandes sans `kStart`) d'un rapport de
-  têtes seules.
+  (`kExecuted` ou `kSpeculative`, jamais `kData`) et seulement les lignes portant `kStart` ;
+  une couverture sans `kStart` ne fournit aucune tête. Le générateur DOS utilise
+  `each_cov_line` avec `l.code()` pour la couverture exécutée et `l.flags & kStart` pour les
+  têtes ; il n'y a plus de distinction avec un ancien rapport sans `kStart`.
 - Exemples : WonderSwan remplit `executed`/`starts` avec `each_cov_line`
   (`wonderswan/generator.cpp:100-109`) ; Mega Drive et NES vérifient l'en-tête puis
   utilisent `each_cov_head` (`megadrive/generator.cpp:93-104`, `nes/generator.cpp:64-86`).
@@ -183,12 +182,15 @@ DOS (mode plat 32 bits).
    natif sans profil avec `M0_COVERAGE`, relit le fichier, régénère avec `--coverage` et
    compare empreintes et RAM : identiques, 11 lignes de repli / 43 instructions traduites
    sur la fixture de 100 itérations.
-   Mesure `perf stat -e instructions:u` sur la fixture `tests/dos_fixture.py` avec
-   `loop_count=1000000` (6 000 050 pas invités, arrêt `INT 21h`, boucle de calcul sans
-   attente, mêmes `run_hash`, `state_hash`, `audio_hash` pour les deux hôtes) :
-   - hôte généré `--interp` (oracle) : 2 123 926 695 instructions, soit 354,0 par pas ;
-   - hôte natif à régions (couverture produite par `deepeel dos explore-hle`) :
-     517 544 369 instructions, soit 86,3 par pas (**−75,6 %** contre l'oracle).
+   Mesure du 27 décembre 2026 avec le code courant, `perf stat -e instructions:u`, via
+   `memscan/tests/bench_platforms.py` sur la fixture `tests/dos_fixture.py` : deux charges
+   `loop_count=500000` et `1000000` (boucle de 6 instructions, arrêt `INT 21h`, sans attente),
+   différence des instructions hôte divisée par le delta de 3 000 000 d'instructions invitées,
+   même couverture `deepeel dos explore-hle` :
+   - hôte généré `--interp` (oracle) : **336,29** instructions par instruction invitée ;
+   - hôte natif à régions : **68,56** instructions par instruction invitée.
+   L'ancien relevé (86,3 / 354,0) divisait un total de 6 000 050 pas incluant le coût fixe de
+   démarrage par le nombre de pas ; sa méthode et ses totaux ne sont plus comparables.
    Ce sont des observations de l'outil sur cette machine, pas une mesure matérielle.
 
 ### Limites restantes
@@ -201,5 +203,5 @@ DOS (mode plat 32 bits).
   qui traverse une région ou un appel reste à l'interpréteur.
 - Les segments non plats ou un `CS.base` non nul repassent à l'interpréteur ; les accès
   mémoire gardent néanmoins le contrôle des limites de segment du modèle plat.
-- Le coût par pas natif (86,3 instructions hôte sur la fixture de calcul) reste mesuré sur
-  fixture synthétique ; aucune mesure sur programme DOS réel n'est avancée ici.
+- Le coût par instruction invitée (68,56 hôte pour le natif, 336,29 pour l'oracle) reste
+  mesuré sur fixture synthétique ; aucune mesure sur programme DOS réel n'est avancée ici.

@@ -378,7 +378,12 @@ reste passe par le bus. Le DSP déroule une fonction par horloge (32) et saute
 l'interpolation et le mixage des voix d'enveloppe ou de sortie nulle, à état
 identique. Sur les programmes d'essai de l'audit (600 trames, instructions
 x86) : calcul 4528 → 3255 M, soit environ 89 → 50 par instruction 65C816 ;
-attente 3827 → 2855 M ; empreintes inchangées.
+attente 3827 → 2855 M ; empreintes inchangées. Ces totaux d'hôte complet sur
+600 trames ne sont pas le banc synthétique CPU-only actuel : celui-ci donne
+80,16 instructions hôte par instruction invitée pour le code traduit et
+1006,04 pour l'interpréteur du même projet (2 000 000 cycles, boucle de
+10 instructions avec RAM et JSR/RTS, hash identique ; voir
+`memscan/docs/CONVENTIONS-PLATEFORMES.fr.md`).
 
 ## Ce qui a été vérifié
 

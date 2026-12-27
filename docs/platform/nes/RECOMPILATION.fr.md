@@ -92,3 +92,18 @@ et 10 trames divisée par 50, sur cette machine (GCC 16.2.1, hôte x86_64) :
 
 Images et son des deux constructions sont identiques (WAV comparé octet par
 octet).  Ce sont des observations de l'outil, pas une mesure matérielle.
+
+**Pourquoi l'écart avec l'ancien −34,1 %** : les deux mesures ne portent pas sur
+le même générateur. L'ancien relevé (61 886 instructions par trame pour le
+fidèle, 40 787 pour le portage, soit −34,1 %) avait été fait sur la branche
+`ds-port` au commit `a67f2104` : la NES avait alors son propre émetteur 6502,
+qui devenait une région par page/entrée et réémettait chaque opcode. Le commit
+`b9e35745` a porté la NES sur le traducteur de régions 6502/HuC6280 commun
+(`recompiler/src/cpu/m6502/translator.cpp`) ; la branche `ds-verif` contient ce
+travail et le portage actuel (`7c56fd97`), et le relevé ci-dessus est refait
+avec ce code. Entre les deux, le modèle fidèle lui-même passe de 61 886 à
+28 050 instructions par trame et le portage de 40 787 à 6 945 : le portage
+profite davantage du traducteur commun, d'où −75,2 % au lieu de −34,1 %. Les
+deux mesures restent des observations d'outil sur la même fixture et la même
+méthode, pas des mesures matérielles ; l'ancien chiffre ne doit plus être cité
+comme celui du code actuel.
