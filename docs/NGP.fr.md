@@ -70,8 +70,11 @@ $200000. `m0recomp --info` imprime `system=ngp`, le titre, la taille et
 
 ## Les sauvegardes
 
-La cartouche sauvegarde dans sa propre flash ; le runtime écrit les
-fenêtres flash dans sa copie et le harness/la fenêtre persiste le tout :
+La cartouche sauvegarde dans sa propre flash ; le runtime interprète les
+commandes de la puce (déverrouillage `AA`/`55`, remise à zéro `F0`, effacement
+d'un secteur de 8 Kio par `80` puis `30`, programme `A0`) au lieu de prendre
+chaque octet de commande pour une donnée. Il écrit les fenêtres flash dans sa
+copie et le harness/la fenêtre persiste le tout :
 fichier `<cartouche>.ngpflash` à côté de l'image passée en argument, sinon
 `<programme>.ngpflash` dans le répertoire courant ; `--ram-out`/`--ram-in`
 forcent le chemin. Le fichier porte le nombre d'octets attendus en tête,

@@ -483,14 +483,50 @@ void ngp_write(uint32_t addr, uint8_t v) {
     off = flash_offset(addr);
     if (off != 0xFFFFFFFFu) {
         if (!machine.flash_unlocked) {
-            if (off == 0x2AAA || off == 0x5555) { machine.flash_command = 1; return; }
-            if (off == 0x20000 || off == 0x30000) { machine.flash_status = 1; return; }
-            if (machine.flash_command) {
-                machine.flash_command = 0;
-                if (off < machine.rom_size) { machine.rom[off] = v; flash_mark(off); }
-                return;
+            /* the cartridge's parallel flash: the unlock sequence AA@5555,
+             * 55@2AAA selects a command (reset F0, erase 80 then AA/55 and
+             * 30 at the sector, program A0 then one data byte).  Every other
+             * write is a command cycle and must not land in the ROM image:
+             * treating 0x80 or 0x30 as data corrupted the sector the game was
+             * polling, so its erase loop never saw 0xFF. */
+            enum { FLASH_IDLE = 0, FLASH_UNLOCK1, FLASH_UNLOCK2,
+                   FLASH_ERASE_SETUP, FLASH_ERASE_UNLOCK1, FLASH_ERASE_UNLOCK2,
+                   FLASH_PROGRAM };
+            switch (machine.flash_command) {
+                case FLASH_UNLOCK1:
+                    machine.flash_command = (off == 0x2AAA && v == 0x55) ? FLASH_UNLOCK2 : FLASH_IDLE;
+                    return;
+                case FLASH_UNLOCK2:
+                    if (v == 0x80) machine.flash_command = FLASH_ERASE_SETUP;
+                    else if (v == 0xA0) machine.flash_command = FLASH_PROGRAM;
+                    else machine.flash_command = FLASH_IDLE; /* F0 reset, 90 id, ... */
+                    return;
+                case FLASH_ERASE_SETUP:
+                    machine.flash_command = (off == 0x5555 && v == 0xAA) ? FLASH_ERASE_UNLOCK1 : FLASH_IDLE;
+                    return;
+                case FLASH_ERASE_UNLOCK1:
+                    machine.flash_command = (off == 0x2AAA && v == 0x55) ? FLASH_ERASE_UNLOCK2 : FLASH_IDLE;
+                    return;
+                case FLASH_ERASE_UNLOCK2: {
+                    machine.flash_command = FLASH_IDLE;
+                    if (v == 0x30) {
+                        const uint32_t base = off & ~(uint32_t)(NGP_FLASH_BLOCK - 1);
+                        for (uint32_t i = 0; i < NGP_FLASH_BLOCK && base + i < machine.rom_size; i++) {
+                            machine.rom[base + i] = 0xFF;
+                            flash_mark(base + i);
+                        }
+                    }
+                    return;
+                }
+                case FLASH_PROGRAM:
+                    machine.flash_command = FLASH_IDLE;
+                    if (off < machine.rom_size) { machine.rom[off] = v; flash_mark(off); }
+                    return;
+                default:
+                    if (off == 0x5555 && v == 0xAA) { machine.flash_command = FLASH_UNLOCK1; return; }
+                    if (off == 0x20000 || off == 0x30000) { machine.flash_status = 1; return; }
+                    return; /* protected or stray command: ignored */
             }
-            return; /* protected: the write is ignored */
         }
         if (off < machine.rom_size) { machine.rom[off] = v; flash_mark(off); }
         return;
