@@ -273,3 +273,21 @@ Le travail comparé n'est pas identique : le jeu avance autrement dans le temps 
 logo, la cinématique et le titre s'affichent ; les images ne tombent pas aux mêmes trames et les sauvegardes et le son ne
 sont pas comparés. À 16 cycles par accès, les délais de garde du lecteur CD expiraient et la cinématique manquait : ce
 coût reste un réglage empirique. Restent les étapes 4 (fonctions C, registres en locales) et 5 (second SH-2 sur son fil).
+
+## Régions coupées aux entrées signalées (27/12/2026)
+
+La règle du 26/12 (pas de fusion à travers une adresse qu'un passage a signalée sans réponse) coupait aussi la suite
+d'instructions contiguë. Avec un relevé complet de NiGHTS, presque chaque adresse finit signalée : 41 000 régions sur
+51 600 ne tenaient qu'une instruction, et le répartiteur passait de 12 à 190 millions d'appels. La coupure ne porte plus
+que sur les sauts (`saturn_port_cuts`).
+
+4 300 trames d'une partie jouée, machine seule, instructions hôte, mêmes images aux trames 1500, 3000 et 4299 :
+
+| Règle | Régions | Instructions |
+|---|---|---|
+| coupure partout (26/12) | 51 663 | 75,1 G |
+| coupure sur les sauts seuls | 11 715 | 57,7 G |
+| aucune coupure | 7 812 | 56,6 G |
+| binaire du 27/12 (ancien émetteur) | 7 730 | 53,9 G |
+
+Reste à expliquer : 4 à 7 % face à l'ancien binaire.

@@ -370,6 +370,7 @@ if(BUILD_TESTS)
         target_link_options(saturn_port_test PRIVATE "-Wl,--allow-multiple-definition")
         target_link_libraries(saturn_port_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_port COMMAND saturn_port_test)
+        add_test(NAME saturn_port_cuts COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_port_cuts.py $<TARGET_FILE:saturn_emit_port>)
         # the bus fast paths against the byte path: as the port and as the interpreter
         add_executable(saturn_bus_port_test tests/saturn_bus_test.c port/port_table.c port/port_code_1.c ${saturn_port_runtime})
         target_compile_definitions(saturn_bus_port_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1)

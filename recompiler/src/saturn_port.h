@@ -425,7 +425,7 @@ inline std::vector<Region> regions(size_t image, const Patches& patches, const s
     // running: nothing is merged across an address a run reported as not answered.
     const auto across = [&](uint32_t a, uint32_t b) { const auto it = cuts.upper_bound(std::min(a, b)); return it != cuts.end() && *it <= std::max(a, b); };
     for (const auto& e : edges) {
-        if (across(e.second.first, e.second.second)) continue;
+        if (e.second.second != all.at(e.second.first).end && across(e.second.first, e.second.second)) continue;   // jumps only: a fall through stays whole
         const uint32_t a = root(e.second.first), b = root(e.second.second);
         if (a == b || size[a] + size[b] > max_region) continue;
         parent[std::max(a, b)] = std::min(a, b);
