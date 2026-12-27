@@ -2945,6 +2945,10 @@ bool generate_meta_project(const ROM& rom, const MetaTargetOptions& options,
     if (!ec)
         fs::copy_file(tpl.parent_path() / "common" / "host" / "m0_rom_trace.h", out / "host" / "m0_rom_trace.h",
                       fs::copy_options::overwrite_existing, ec);
+    /* The common PC window, for the @NAME@_play target. */
+    for (const char* name : {"pc_frontend.c", "pc_frontend.h"})
+        if (!ec)
+            fs::copy_file(consoles / "pc" / name, out / "host" / name, fs::copy_options::overwrite_existing, ec);
     if (ec) {
         error = "cannot copy host harness: " + ec.message();
         return false;

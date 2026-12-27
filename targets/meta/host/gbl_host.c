@@ -19,9 +19,9 @@
  * --save FILE keeps cartridge RAM in FILE (512-byte sectors, like the
  * META's .SAV file); without it the RAM starts erased and is not kept.
  *
- * Built with GBL_SDL (the <name>_play target) the harness opens a window:
- * arrows, X = A, Z = B, Enter = Start, Backspace/Right Shift = Select,
- * Escape quits and writes --coverage; --record-input saves the session in
+ * Built with GBL_SDL (the <name>_play target) the harness opens the common PC
+ * window (targets/consoles/pc): arrows, X = A, Z = B, Enter = Start,
+ * Backspace/Shift = Select or a gamepad; Escape quits and writes --coverage; --record-input saves the session in
  * the same input format for exact replays.
  *
  * --agent hands the buttons to another program (tools/ai-play): at a VBlank
@@ -533,36 +533,21 @@ static void finish(void) {
 }
 
 #ifdef GBL_SDL
-#include <SDL.h>
+#include "pc_frontend.h"
 
-static SDL_Window *sdl_win;
-static SDL_Renderer *sdl_ren;
-static SDL_Texture *sdl_tex;
+/* The window of every program (targets/consoles/pc): scaling, filters,
+ * full screen, screenshots, pad and pause come with it. */
+static PcFrontend pc;
 static SDL_AudioDeviceID sdl_audio;
 static uint32_t sdl_audio_frac;
-static uint64_t sdl_next;
 static FILE *record;
 static uint8_t record_last = 0xFF;
 static const char *record_path;
 
 static void sdl_init(void) {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
-        fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
-        exit(2);
-    }
-    sdl_win = SDL_CreateWindow("gbl", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                               160 * 4, 144 * 4, SDL_WINDOW_RESIZABLE);
-    sdl_ren = SDL_CreateRenderer(sdl_win, -1, SDL_RENDERER_ACCELERATED);
-    SDL_RenderSetLogicalSize(sdl_ren, 160, 144);
-    sdl_tex = SDL_CreateTexture(sdl_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 160, 144);
-    SDL_AudioSpec want = {0}, have;
-    want.freq = WAV_RATE;
-    want.format = AUDIO_U8;
-    want.channels = 1;
-    want.samples = 512;
-    sdl_audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (sdl_audio) SDL_PauseAudioDevice(sdl_audio, 0);
-    sdl_next = SDL_GetPerformanceCounter();
+    if (!pc_frontend_open(&pc, "gbl", 160, 144)) exit(2);
+    pc.nominal_hz = 4194304.0 / 70224.0;
+    sdl_audio = pc_audio_open(WAV_RATE);
     if (record_path) {
         record = fopen(record_path, "w");
         if (!record) { perror(record_path); exit(2); }
@@ -583,6 +568,7 @@ static void record_buttons(uint8_t b) {
 
 static void sdl_frame(void) {
     static const uint32_t shade[4] = {0xFFE0F8D0, 0xFF88C070, 0xFF346856, 0xFF081820};
+    static const uint16_t pad_bits[8] = {PC_A, PC_B, PC_SELECT, PC_START, PC_RIGHT, PC_LEFT, PC_UP, PC_DOWN};
     static uint32_t pix[144 * 160];
 #if GBL_CGB
     if (gbl_cgb) {
@@ -593,57 +579,40 @@ static void sdl_frame(void) {
                                  | (uint32_t)(((c >> 6 & 31u) << 3) | ((c >> 8) & 7u)) << 8
                                  | (uint32_t)(((c & 31u) << 3) | ((c >> 2) & 7u));
             }
-        SDL_UpdateTexture(sdl_tex, NULL, pix, 160 * 4);
-        SDL_RenderClear(sdl_ren);
-        SDL_RenderCopy(sdl_ren, sdl_tex, NULL, NULL);
-        SDL_RenderPresent(sdl_ren);
-        return;
-    }
+    } else
 #endif
     for (int y = 0; y < 144; y++)
         for (int x = 0; x < 160; x++) pix[y * 160 + x] = shade[frame_buf[y][x] & 3];
-    SDL_UpdateTexture(sdl_tex, NULL, pix, 160 * 4);
-    SDL_RenderClear(sdl_ren);
-    SDL_RenderCopy(sdl_ren, sdl_tex, NULL, NULL);
-    SDL_RenderPresent(sdl_ren);
+    pc_frontend_present(&pc, pix, 160, 144, 160);
 
     if (sdl_audio) {
-        uint8_t buf[512];
+        /* the APU gives unsigned 8-bit mono, the device takes 16-bit stereo */
+        uint8_t mono[512];
+        int16_t stereo[1024];
         sdl_audio_frac += WAV_RATE * 70224u;
         unsigned n = sdl_audio_frac / 4194304u;
         sdl_audio_frac %= 4194304u;
-        gbl_apu_render(buf, n);
-        SDL_QueueAudio(sdl_audio, buf, n);
+        gbl_apu_render(mono, n);
+        for (unsigned i = 0; i < n; i++)
+            stereo[2 * i] = stereo[2 * i + 1] = (int16_t)((mono[i] - 128) * 256);
+        pc_audio_queue(sdl_audio, stereo, 2 * n, WAV_RATE);
     }
 
-    SDL_Event e;
-    while (SDL_PollEvent(&e))
-        if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) {
-            if (record) fclose(record);
-            finish();
-        }
-    const Uint8 *k = SDL_GetKeyboardState(NULL);
+    pc_frontend_poll(&pc, 1);
+    if (pc.quit) {
+        if (record) fclose(record);
+        pc_frontend_close(&pc);
+        finish();
+    }
+    const uint16_t pressed = pc_frontend_buttons(&pc);
     uint8_t b = 0;
-    if (k[SDL_SCANCODE_X]) b |= 0x01;
-    if (k[SDL_SCANCODE_Z]) b |= 0x02;
-    if (k[SDL_SCANCODE_BACKSPACE] || k[SDL_SCANCODE_RSHIFT]) b |= 0x04;
-    if (k[SDL_SCANCODE_RETURN]) b |= 0x08;
-    if (k[SDL_SCANCODE_RIGHT]) b |= 0x10;
-    if (k[SDL_SCANCODE_LEFT]) b |= 0x20;
-    if (k[SDL_SCANCODE_UP]) b |= 0x40;
-    if (k[SDL_SCANCODE_DOWN]) b |= 0x80;
+    for (int i = 0; i < 8; i++)
+        if (pressed & pad_bits[i]) b |= (uint8_t)(1u << i);
     if (input_count == 0) {
         record_buttons(b);
         gbl_set_buttons(b);
     }
-
-    /* 59.73 Hz; audio queue depth keeps the two clocks from drifting apart. */
-    uint64_t freq = SDL_GetPerformanceFrequency();
-    sdl_next += freq * 70224u / 4194304u;
-    uint64_t now = SDL_GetPerformanceCounter();
-    if (sdl_audio && SDL_GetQueuedAudioSize(sdl_audio) > 4 * 400) sdl_next += freq / 1000u;
-    if (now < sdl_next) SDL_Delay((Uint32)((sdl_next - now) * 1000u / freq));
-    else if (now - sdl_next > freq / 4) sdl_next = now;
+    pc_frontend_pace(&pc);
 }
 #endif
 
