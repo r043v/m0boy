@@ -170,9 +170,9 @@ total      : 221 652 octets
 
 Pour mémoire, l'ancien état gelé (`neogeo_bios_boot.h`, ~354 809 lignes,
 32 blobs = 16 variantes × 2 cartouches, CRC `0x336859a4` Top Hunter et
-`0x3aba33bc` Metal Slug) ne couvrait que ces deux jeux. Le fichier demeure
-dans l'arbre comme archive historique mais n'est plus lu : la reconstruction
-C couvre toute cartouche dont l'en-tête est lisible.
+`0x3aba33bc` Metal Slug) ne couvrait que ces deux jeux. Le fichier et
+son générateur sont retirés le 27/12 (un état issu d'un vrai BIOS ne se distribue pas) : la reconstruction C couvre
+toute cartouche dont l'en-tête est lisible.
 
 ### 2.4 Services
 
@@ -581,8 +581,7 @@ arme les services HLE. Aucun état gelé, exact par construction.
   journal).
 - Ajouter `--bios-check-boot N` : deux machines depuis le reset, comparaison
   octet par octet à chaque trame. La comparaison actuelle part du hand-off.
-- ~~Supprimer `neogeo_bios_boot.h`~~ : le fichier n'est plus inclus ni lu ; le
-  retirer de la livraison quand la parité de campagne sera complète.
+- ~~Supprimer `neogeo_bios_boot.h`~~ : fait le 27/12.
 
 ### P3 — Validation
 
@@ -713,8 +712,6 @@ Capture équivalente en HLE (pour comparer la sortie de boot) :
   ~98,5 M événements bus) ; trace du hand-off extraite : `/tmp/ho2.txt`
   (trames 284–292).
 - BIOS désassemblé : `/tmp/ngbios/sp-s2.swap`, `/tmp/ngbios/mslug-p.bin`.
-- Blobs : `targets/neogeo/runtime/neogeo_bios_boot.h`.
-- Générateur : `tools/neogeo_bios_freeze.py`.
 
 ## 9. Questions ouvertes
 

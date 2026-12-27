@@ -22,3 +22,5 @@ node_modules/
 *.sg
 __pycache__/
 .zcode/
+# machine states frozen from a real BIOS are never committed
+targets/neogeo/runtime/neogeo_bios_boot.h
