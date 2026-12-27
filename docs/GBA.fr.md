@@ -69,6 +69,22 @@ Halt reprend dans le code recompilé quand la carte le permet.
   faites l'une après l'autre sur le PC de développement.
 - L'introduction du vrai BIOS s'affiche correctement.
 
+## Rendu Vulkan
+
+Le projet PC généré sait composer l'image avec le shader de calcul GBA
+(`targets/gba/video/gba_ppu.comp`) : `--video vulkan` (ou `M0BOY_VIDEO=vulkan`)
+le demande, SDL reste le défaut et sert de repli. Le détail, les vérifications
+et le coût CPU par trame sont dans
+[platform/gba/VULKAN.fr.md](platform/gba/VULKAN.fr.md).
+
+- [x] Capture par ligne (registres, origines affines, blocs VRAM/OAM/palette modifiés).
+- [x] Shader modes 0 à 5, tuiles, fonds, objets, fenêtres, effets et échange du vert.
+- [x] Rendu logiciel oracle et images identiques au pixel près sur fixtures synthétiques.
+- [x] `--video vulkan`, SDL par défaut et repli, projets générés avec et sans Vulkan.
+- [x] Coût processeur par trame mesuré.
+- [ ] Comparaison des blocs de 256 octets et de 1 Kio, file circulaire sans attente CPU,
+      mesures sur cartouches réelles et décision du défaut, HD affine.
+
 ## Mesure sans pixels
 
 Pour un profil ou une campagne qui ne consomme pas les images,

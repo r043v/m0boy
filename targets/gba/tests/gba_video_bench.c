@@ -135,7 +135,7 @@ int main(int argc, char **argv)
                 checksum += machine.pixels[y][0] + machine.pixels[y][120] + machine.pixels[y][239];
             } else if (!strcmp(how, "capture")) {
                 gba_draw_line(&machine);
-                checksum += capture.used & 255u;
+                checksum += capture.patches;
             }
         }
         if (!strcmp(how, "capture")) {

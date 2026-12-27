@@ -47,7 +47,8 @@ int main(void)
     CHECK(g.palette[0x122] == 0x5a && g.palette[0x123] == 0x5a);
     CHECK(gba_palette_dirty[1] == 1 && gba_palette_dirty[0] == 0 && gba_palette_dirty[2] == 0 &&
           gba_palette_dirty[3] == 0);
-    CHECK(!any_dirty() || gba_palette_dirty[1]);
+    for (unsigned i = 0; i < sizeof gba_vram_dirty; i++) CHECK(!gba_vram_dirty[i]);
+    for (unsigned i = 0; i < sizeof gba_oam_dirty; i++) CHECK(!gba_oam_dirty[i]);
 
     /* A byte to the background VRAM doubles into the pair and marks a block. */
     clear_dirty();

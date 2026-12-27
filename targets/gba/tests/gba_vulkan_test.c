@@ -146,8 +146,10 @@ static void frame(M0Vk *vk, unsigned n, unsigned mode, int full_memory, int mid)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc > 1) seed = (unsigned)strtoul(argv[1], NULL, 10);
+    const unsigned rounds = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 24;
     M0Vk *vk = m0_vk_open(NULL);
     if (!vk) { fprintf(stderr, "no Vulkan device: skipped\n"); return 77; }
     CHECK(m0_vk_compositor(vk, gba_ppu_spirv, sizeof gba_ppu_spirv, W, H,
@@ -155,8 +157,8 @@ int main(void)
     CHECK(gba_capture_init(&capture));
     memset(&machine, 0, sizeof machine);
     unsigned n = 0;
-    for (unsigned round = 0; round < 18; round++) {
-        const unsigned mode = round % 6 < 6 ? round % 6 : 0;
+    for (unsigned round = 0; round < rounds; round++) {
+        const unsigned mode = round % 6u;
         frame(vk, n++, mode, round < 6 || round % 4 == 0, round != 0);
     }
     printf("%s: %u GBA frames identical\n", m0_vk_device_name(vk), n);
