@@ -534,6 +534,10 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
         if (vcsOn) origin.y += verticalCellScroll(layer, origin.x, bitmap ? step.x : 256u, p.x);
         origin += p * step + gFine * step / SCALE;
         gInside = (vec2(origin & 255u) + vec2(step) / float(2u * SCALE)) / 256.0;
+        // The filter mixes texels next to each other on the screen only: not those a shrunk plane skips, nor
+        // rows a vertical cell scroll picks one by one.
+        if (step.x > 256u) gInside.x = 0.5;
+        if (step.y > 256u || vcsOn) gInside.y = 0.5;
         return origin >> 8u;
     }
 
@@ -563,6 +567,8 @@ uvec2 backgroundPosition(uint layer, bool bitmap, uvec2 p)
     origin.y = (origin.y << 8u) + (reg(0x76u + layer * 16u) >> 8u);
     origin += uvec2(p.x * stepX + gFine.x * stepX / SCALE, row);
     gInside = (vec2(origin & 255u) + vec2(stepX, stepY) / float(2u * SCALE)) / 256.0;
+    if (stepX > 256u) gInside.x = 0.5;
+    if (stepY > 256u || vcsOn || (control & 4u) != 0u) gInside.y = 0.5;   // nor the rows a line table picks
     return origin >> 8u;
 }
 
