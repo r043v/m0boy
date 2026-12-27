@@ -148,6 +148,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
               "#define PCE_ROM_SIZE " + std::to_string(rom_bytes) + "u\n";
         /* the recompiled code's dispatcher (huc6280.c) */
         if (!o.interpret) config += "#ifndef PCE_NATIVE\n#define PCE_NATIVE 1\n#endif\n";
+        if (o.port) config += "#ifndef PCE_PORT\n#define PCE_PORT 1\n#endif\n";
         if (console) {
             /* the HuCard rides in the flash's rom partition (0x380000,
              * 3 MiB, aka.csv.in) and the runtime maps it at boot — the
@@ -200,6 +201,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             EmitOptions emit;
             emit.rom_bytes = uint32_t(rom_bytes);
             emit.precise = o.precise;
+            emit.port = o.port;
             const unsigned bpi = o.bytes_per_instruction ? o.bytes_per_instruction : 24u;
             emit.max_instructions = o.code_budget_bytes ? o.code_budget_bytes / bpi : 0;
             /* The AKA's app slot (3000K, the official partitions.csv) holds the code alone since the
@@ -223,6 +225,14 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             stats.covered = es.covered;
             stats.regions = es.regions;
             stats.entries = es.entries;
+            stats.waits = es.waits;
+            if (o.port) {
+                std::ostringstream w;
+                w << "# PC Engine port waits: " << es.waits << " recognised\n";
+                for (const auto& row : es.wait_rows) w << row << "\n";
+                write(o.output / "pce_waits.txt", w.str());
+                write(o.output / "port_waits.txt", w.str());
+            }
         }
 
         if (console) {

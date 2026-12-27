@@ -423,7 +423,7 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool meta_precise = false;
     bool nes_interp = false;
     bool ws_port = false;
-    bool gb_port = false, nes_port = false, sg_port = false;
+    bool gb_port = false, nes_port = false, sg_port = false, pce_port = false;
     unsigned nes_frame_hz = 0;
     bool scout_build = false;
     bool megadrive_rom_external = false;
@@ -529,8 +529,10 @@ static int m0recomp_run(int argc, char* argv[]) {
         } else if (arg == "--sms-port" || arg == "--gg-port" || arg == "--master-system-port" ||
                    arg == "--sg1000-port" || arg == "--msx-port") {
             sg_port = true;
+        } else if (arg == "--pce-port") {
+            pce_port = true;
         } else if (arg == "--port") {
-            gb_port = nes_port = sg_port = true;
+            gb_port = nes_port = sg_port = pce_port = true;
         } else if (arg == "--frame-hz") {
             if (at + 1 >= argc) { std::cerr << "Error: --frame-hz needs a rate (25 to 120)\n"; return 1; }
             nes_frame_hz = std::strtoul(argv[++at], nullptr, 10);
@@ -1377,6 +1379,7 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.coverage = coverage_paths;
         options.precise = meta_precise;
         options.interpret = nes_interp;
+        options.port = pce_port;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
         std::string error;
@@ -1390,7 +1393,9 @@ static int m0recomp_run(int argc, char* argv[]) {
         else
             std::cout << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " played)\n"
                       << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
-                      << (meta_precise ? "  mode:               precise (budget checked after every instruction)\n" : "");
+                      << (meta_precise ? "  mode:               precise (budget checked after every instruction)\n" : "")
+                      << (options.port ? "  mode:               true port (direct calls, constant registers, waits to events)\n"
+                                         "  waits skipped:      " + std::to_string(stats.waits) + "\n" : "");
         return 0;
     }
     /* Neo Geo Pocket: the interpreter pipeline (the TLCS-900H -> C emitter

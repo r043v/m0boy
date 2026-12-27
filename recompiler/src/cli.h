@@ -69,6 +69,7 @@ inline void print_usage(const char* program) {
   --gb-port             Game Boy true-port mode: direct calls, constant registers, waits to events
   --nes-port            NES true-port mode (same model; faithful build remains the default/oracle)
   --sms-port            Master System true-port mode (also --gg-port / --sg1000-port / --msx-port)
+  --pce-port            PC Engine true-port mode
   --port                Apply the true-port mode to the source system
   --frame-hz <n>        NES: the build's display rate (60 default; the option menu switches 50/60 at run time)
   --rom-external        PC projects (all systems): do not embed the ROM; the executable loads it at run time (--rom FILE or next to it)

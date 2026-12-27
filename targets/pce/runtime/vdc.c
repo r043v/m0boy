@@ -3,6 +3,7 @@
 #define M0_TL   /* deepeel builds with -DM0_TL=__thread: one machine per worker thread */
 #endif
 #include "vdc.h"
+uint8_t pce_skip_render;
 #ifdef PCE_VIDEO_CAPTURE
 /* A GPU compositor (../video/pce_capture.h): every VRAM, SAT and palette
  * writer marks its 256-byte block; the capture clears the marks. */
@@ -647,7 +648,7 @@ void vdc_line(vdc_t *v, unsigned line) {
 
     /* the row: composed where the active area would start; the BYR latch
      * uses the line's count (0 on the first active line: the register) */
-    if (vdc_display_line(v)) {
+    if (!pce_skip_render && vdc_display_line(v)) {
         v->bg_y = v->rcr_count == 0 ? (int)v->byr : v->bg_y + 1;
 #ifdef PCE_VIDEO_CAPTURE
         if (pce_video_capture_active) {

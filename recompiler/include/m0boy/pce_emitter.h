@@ -25,6 +25,7 @@ struct CoverageEntry {
 struct EmitOptions {
     uint32_t rom_bytes = 0x8000; /* padded to the MPR's 8 KiB pages */
     bool precise = false;        /* the slice ends after the same instruction as the interpreter's */
+    bool port = false;           /* true-port mode: direct calls, constant ports, waits to events */
     size_t max_instructions = 0; /* 0: every reachable instruction */
     unsigned check_cycles = 48;  /* fast mode: the most cycles between two budget checks */
     size_t regions_per_file = 0; /* >0: the regions go to EmitStats::parts, that many per C file (one file of
@@ -32,7 +33,8 @@ struct EmitOptions {
 };
 
 struct EmitStats {
-    size_t compiled = 0, covered = 0, regions = 0, entries = 0;
+    size_t compiled = 0, covered = 0, regions = 0, entries = 0, waits = 0;
+    std::vector<std::string> wait_rows;
     std::vector<std::string> parts; /* pce_gen_1.c, pce_gen_2.c...: regions of a split build */
 };
 

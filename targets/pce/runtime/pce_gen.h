@@ -20,6 +20,11 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#if defined(__has_include)
+#if __has_include("pce_config.h")
+#include "pce_config.h"
+#endif
+#endif
 #include "pce.h"
 #include "m0_idle.h"
 
@@ -66,6 +71,20 @@ extern int pce_native;
 
 /* the bus accesses of compiled code see the cycle they happen at (the slice's end minus the budget left) and
  * pay the wait states the access asked for, as the interpreter does */
+#ifdef PCE_PORT
+#define PCE_BUS_SYNC() ((void)0)
+#define PCE_BUS_DONE() ((void)0)
+#define PCE_RD(at) (__extension__({ uint16_t rd_at_ = (at); \
+    const uint8_t *rd_b_ = rb_[rd_at_ >> 13]; \
+    rd_b_ ? rd_b_[rd_at_ & 0x1FFFu] : pce_bus_read(rd_at_); }))
+#define PCE_WR(at, v) do { uint16_t wr_at_ = (at); uint8_t *wr_b_ = wb_[wr_at_ >> 13]; \
+    if (wr_b_) wr_b_[wr_at_ & 0x1FFFu] = (v); else pce_bus_write(wr_at_, (uint8_t)(v)); } while (0)
+/* true-port wait request and direct constant-port helpers */
+void pce_gen_port_wait_request(void);
+extern int pce_port_wait_pending;
+static inline __attribute__((always_inline)) uint8_t pce_gen_port_rd(uint16_t at) { return pce_bus_read(at); }
+static inline __attribute__((always_inline)) void pce_gen_port_wr(uint16_t at, uint8_t v) { pce_bus_write(at, v); }
+#else
 #define PCE_BUS_SYNC() (machine.cpu.cycles = machine.cpu.gen_until - (uint32_t)budget)
 #define PCE_BUS_DONE() do { budget -= (int32_t)machine.cpu.steal; machine.cpu.steal = 0; } while (0)
 static inline uint8_t pce_bus_read_charged(int32_t *budget, uint16_t at) {
@@ -78,6 +97,7 @@ static inline uint8_t pce_bus_read_charged(int32_t *budget, uint16_t at) {
     rd_b_ ? rd_b_[rd_at_ & 0x1FFFu] : (PCE_BUS_SYNC(), pce_bus_read_charged(&budget, rd_at_)); }))
 #define PCE_WR(at, v) do { uint16_t wr_at_ = (at); uint8_t *wr_b_ = wb_[wr_at_ >> 13]; \
     if (wr_b_) wr_b_[wr_at_ & 0x1FFFu] = (v); else { const uint8_t wr_v_ = (v); PCE_BUS_SYNC(); pce_bus_write(wr_at_, wr_v_); PCE_BUS_DONE(); } } while (0)
+#endif
 /* an interrupt the CPU would take before its next instruction */
 #define PCE_IRQ_UP() ((machine.cpu.irq_low & machine.cpu.irq_mask) && !(p_ & PCE_P_I))
 #define PCE_PUSH(v_) do { PCE_WR((uint16_t)(0x2100u | s_), (v_)); s_--; } while (0)
@@ -107,8 +127,15 @@ static inline uint8_t pce_bus_read_charged(int32_t *budget, uint16_t at) {
  * result lands in the zero page at X and leaves the flags of the result.
  * The decimal paths clear only N|Z|C (V survives, as the interpreter's
  * own narrower clear keeps it); the mask's dead bits are not cleared. */
+#ifdef PCE_PORT
+#define PCE_BUDGET_ONE() ((void)0)
+#define PCE_BUDGET_TWO() ((void)0)
+#else
+#define PCE_BUDGET_ONE() (budget -= 1)
+#define PCE_BUDGET_TWO() (budget -= 2)
+#endif
 #define PCE_ADC_CORE(m_, lv_) do { const uint8_t adc_m_ = (m_); \
-    if (p_ & PCE_P_D) { budget -= 1; \
+    if (p_ & PCE_P_D) { PCE_BUDGET_ONE(); \
         unsigned adc_t_ = (a_ & 0x0F) + ((adc_m_) & 0x0F) + (p_ & 1); \
         if (adc_t_ >= 0x0A) adc_t_ += 0x06; \
         adc_t_ += (a_ & 0xF0) + ((adc_m_) & 0xF0); \
@@ -123,7 +150,7 @@ static inline uint8_t pce_bus_read_charged(int32_t *budget, uint16_t at) {
             | ((lv_) & PCE_P_NZ ? PCE_ZNOF((uint8_t)adc_l_) : 0)); \
         a_ = (uint8_t)adc_l_; } } while (0)
 #define PCE_SBC_CORE(m_, lv_) do { const uint8_t sbc_m_ = (m_); \
-    if (p_ & PCE_P_D) { budget -= 1; \
+    if (p_ & PCE_P_D) { PCE_BUDGET_ONE(); \
         uint8_t sbc_lo_ = (uint8_t)((a_ & 0xF) - ((sbc_m_) & 0xF) - ((p_ & 1) ^ 1)); \
         uint8_t sbc_hi_ = (uint8_t)((a_ >> 4) - ((sbc_m_) >> 4) - ((sbc_lo_ >> 4) & 1)); \
         uint8_t sbc_res_ = (uint8_t)((sbc_hi_ << 4) | (sbc_lo_ & 0xF)); \
@@ -142,13 +169,13 @@ static inline uint8_t pce_bus_read_charged(int32_t *budget, uint16_t at) {
 /* the operand is read first, whatever the mode */
 #define PCE_LOGIC(opname, get, lv_) do { const uint8_t m_ = (get); \
     if (p_ & PCE_P_T) { const uint8_t aback_ = a_; \
-        a_ = PCE_RD(PCE_ZP_AT(x_)); budget -= 2; a_ opname##= m_; \
+        a_ = PCE_RD(PCE_ZP_AT(x_)); PCE_BUDGET_TWO(); a_ opname##= m_; \
         if ((lv_) & PCE_P_NZ) PCE_ZN(a_); \
         PCE_WR(PCE_ZP_AT(x_), a_); a_ = aback_; \
     } else { a_ opname##= m_; if ((lv_) & PCE_P_NZ) PCE_ZN(a_); } } while (0)
 #define PCE_ARITH(core, get, lv_) do { const uint8_t m_ = (get); \
     if (p_ & PCE_P_T) { const uint8_t aback_ = a_; \
-        a_ = PCE_RD(PCE_ZP_AT(x_)); budget -= 2; core(m_, lv_); \
+        a_ = PCE_RD(PCE_ZP_AT(x_)); PCE_BUDGET_TWO(); core(m_, lv_); \
         PCE_WR(PCE_ZP_AT(x_), a_); a_ = aback_; \
     } else { core(m_, lv_); } } while (0)
 

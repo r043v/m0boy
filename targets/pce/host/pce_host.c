@@ -204,6 +204,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input_path = argv[++i];
         else if (!strcmp(argv[i], "--coverage") && i + 1 < argc) coverage = argv[++i];
         else if (!strcmp(argv[i], "--interp")) interp = 1;
+        else if (!strcmp(argv[i], "--no-render")) pce_skip_render = 1;
         else if (!strcmp(argv[i], "--state-hash")) state_hash = 1;
         else if (!strcmp(argv[i], "--dump-wram") && i + 2 < argc) {
             wram_dump_frame = (unsigned)atoi(argv[++i]);

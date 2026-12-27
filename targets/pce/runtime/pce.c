@@ -376,7 +376,7 @@ void pce_frame(void) {
             }
         } else
 #endif
-        if (p->row && line < 262) {
+        if (p->row && line < 262 && !pce_skip_render) {
             const unsigned width = p->vdc.row_width < 1024 ? p->vdc.row_width : 1024;
             if (p->row_raw) {
                 p->row(p->host, line, p->vdc.linebuf, width);

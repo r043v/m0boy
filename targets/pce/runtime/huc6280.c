@@ -692,6 +692,10 @@ PCE_INTERP_FN(huc6280_t *cpu, uint32_t until) {
 #include "pce_gen.h"
 
 M0_TL int pce_native = 1;
+#ifdef PCE_PORT
+M0_TL int pce_port_wait_pending;
+void pce_gen_port_wait_request(void) { pce_port_wait_pending = 1; }
+#endif
 
 /* the interpreter's push (its wr through the window tables) at the
  * dispatcher's reach */
@@ -705,6 +709,9 @@ static void disp_push(huc6280_t *cpu, uint8_t v) {
 
 void huc6280_run(huc6280_t *cpu, uint32_t until) {
     if (!pce_native) { huc6280_interp(cpu, until); return; }
+#ifdef PCE_PORT
+    if (pce_port_wait_pending) pce_port_wait_pending = 0;
+#endif
     int32_t budget = (int32_t)(until - cpu->cycles);
     while (budget > 0) {
         if (cpu->irq_low & cpu->irq_mask && !(cpu->p & PCE_P_I)) {

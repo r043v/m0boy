@@ -18,6 +18,7 @@ extern "C" {
 
 #include <stdint.h>
 
+extern uint8_t pce_skip_render;
 #define VDC_VRAM_WORDS 32768 /* 64 KiB, addressed as 16-bit words */
 
 /* status bits, cleared by the status read */
