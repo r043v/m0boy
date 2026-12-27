@@ -3,8 +3,13 @@
  * sprites, CRAM, eight animated tiles, sprite moves and a mid-frame scroll
  * change.  Run under `perf stat -e instructions:u` in each mode and subtract
  * `none` (the same scene, lines thrown away):
- *   gg_video_bench none|soft|capture [frames] */
+ *   gg_video_bench none|soft|capture|vulkan [frames] */
 #include "gg_capture.h"
+#include "m0_bench.h"
+#ifdef M0BOY_BENCH_VULKAN
+#include "m0_vk.h"
+#include "sega_vdp_spirv.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,8 +42,9 @@ static void cram_wr(unsigned i, uint8_t v) { machine.cram[i & 63] = v; }
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: gg_video_bench none|soft|capture [frames]\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: gg_video_bench none|soft|capture|vulkan [frames]\n"); return 2; }
     const char *how = argv[1];
+    const int gpu = !strcmp(how, "vulkan"), capturing = gpu || !strcmp(how, "capture");
     const unsigned frames = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 600;
     static uint8_t rom[0x4000];
     gg_init_system(rom, sizeof rom, NULL, GG_SMS);
@@ -70,12 +76,20 @@ int main(int argc, char **argv)
         machine.row_out = rowbuf + GG_ROW_PAD;
         machine.row_tmp = tmpbuf + GG_ROW_PAD;
         machine.draw_line = NULL;
-    } else if (!strcmp(how, "capture")) {
+    } else if (capturing) {
         gg_capture_attach(&capture);
     } else if (strcmp(how, "none") != 0) {
         fprintf(stderr, "unknown mode %s\n", how); return 2;
     }
 
+#ifdef M0BOY_BENCH_VULKAN
+    M0Vk *vk = NULL;
+    if (gpu && (!(vk = m0_vk_open(NULL)) || !m0_vk_compositor(vk, sega_vdp_spirv, sizeof sega_vdp_spirv, GG_SMS ? 256 : 160, GG_SMS ? GG_ACTIVE : GG_HEIGHT,
+                                                            GG_CAPTURE_MEMORY, GG_CAPTURE_REG_WORDS))) return 77;
+#else
+    if (gpu) { fprintf(stderr, "built without Vulkan\n"); return 77; }
+#endif
+    const uint64_t start = m0_bench_thread_ns();
     for (unsigned f = 0; f < frames; ++f) {
         machine.frame_start = f * GG_FRAME_CYCLES;
         machine.render_line = 0;
@@ -99,17 +113,26 @@ int main(int argc, char **argv)
             machine.cyc = machine.frame_start + y * GG_LINE_CYCLES;
             gg_vdp_catchup();
             if (!strcmp(how, "soft")) checksum += rowbuf[GG_ROW_PAD];
-            else if (!strcmp(how, "capture")) checksum += capture.used & 255u;
+            else if (capturing) checksum += capture.used & 255u;
         }
-        if (!strcmp(how, "capture")) {
+        if (capturing) {
             for (uint32_t i = 0; i < capture.patches; ++i) patched += capture.patch[i].size;
             if (capture.used && capture.used <= sizeof staging) memcpy(staging, capture.data, capture.used);
             checksum += staging[0];
+            #ifdef M0BOY_BENCH_VULKAN
+            if (vk) { if (!m0_vk_composite(vk, &capture)) return 1; }
+            else
+#endif
             m0_vc_reset(&capture);
         }
         checksum += pixels_checksum & 7u;
     }
-    if (!strcmp(how, "capture")) gg_capture_detach();
+    const uint64_t spent = m0_bench_thread_ns() - start;
+#ifdef M0BOY_BENCH_VULKAN
+    if (vk) m0_vk_close(vk);
+#endif
+    printf("emulation thread: %.4f ms/frame\n", frames ? (double)spent / 1e6 / frames : 0.0);
+    if (capturing) gg_capture_detach();
     printf("%s %s: %u frames, %llu bytes of video memory per frame, check %llu\n", how,
            GG_SMS ? "sms" : "gg", frames, (unsigned long long)(patched / (frames ? frames : 1)),
            (unsigned long long)checksum);

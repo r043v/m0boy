@@ -1,4 +1,9 @@
 #include "ngp_capture.h"
+#include "m0_bench.h"
+#ifdef M0BOY_BENCH_VULKAN
+#include "m0_vk.h"
+#include "ngp_k2ge_spirv.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,8 +21,9 @@ static void snap_view(void) {
 }
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: ngp_video_bench none|soft|capture [frames]\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: ngp_video_bench none|soft|capture|vulkan [frames]\n"); return 2; }
     const char *how = argv[1];
+    const int gpu = !strcmp(how, "vulkan"), capturing = gpu || !strcmp(how, "capture");
     const unsigned frames = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 600;
     static uint8_t rom[0x100], bios[NGP_BIOS_BYTES];
     rom[0x23] = 0x10;
@@ -34,13 +40,21 @@ int main(int argc, char **argv)
     memset(ngp_vram_dirty, 1, sizeof ngp_vram_dirty); memset(ngp_scroll_dirty, 1, sizeof ngp_scroll_dirty);
     memset(ngp_pal_dirty, 1, sizeof ngp_pal_dirty); memset(ngp_sprite_dirty, 1, sizeof ngp_sprite_dirty);
     if (!ngp_capture_init(&capture)) return 2;
-    if (!strcmp(how, "none") || !strcmp(how, "capture")) ngp_video_capture_hook = hooked_noop;
+    if (!strcmp(how, "none") || capturing) ngp_video_capture_hook = hooked_noop;
     else if (strcmp(how, "soft") != 0) { fprintf(stderr, "unknown mode %s\n", how); return 2; }
     ngp_gfx_write(0x8002, 0); ngp_gfx_write(0x8003, 0);
     ngp_gfx_write(0x8004, 0xA0); ngp_gfx_write(0x8005, 0xFF);
     ngp_gfx_write(0x8012, 0); ngp_gfx_write(0x8020, 0); ngp_gfx_write(0x8021, 0);
     ngp_gfx_write(0x8030, 0); ngp_gfx_write(0x8032, 0); ngp_gfx_write(0x8033, 0);
     ngp_gfx_write(0x8034, 0); ngp_gfx_write(0x8035, 0); ngp_gfx_write(0x8118, 0x80);
+#ifdef M0BOY_BENCH_VULKAN
+    M0Vk *vk = NULL;
+    if (gpu && (!(vk = m0_vk_open(NULL)) || !m0_vk_compositor(vk, ngp_k2ge_spirv, sizeof ngp_k2ge_spirv, NGP_SCREEN_W, NGP_SCREEN_H,
+                                                            NGP_CAPTURE_MEMORY, NGP_CAPTURE_REG_WORDS))) return 77;
+#else
+    if (gpu) { fprintf(stderr, "built without Vulkan\n"); return 77; }
+#endif
+    const uint64_t start = m0_bench_thread_ns();
     for (unsigned f = 0; f < frames; f++) {
         g->raster_line = 0;
         for (unsigned i = 0; i < 8; i++)
@@ -56,19 +70,28 @@ int main(int argc, char **argv)
         for (unsigned y = 0; y < NGP_SCREEN_H; y++) {
             if ((y & 31) == 0) ngp_gfx_write(0x8033, (uint8_t)(f + y));
             snap_view();
-            if (!strcmp(how, "capture")) ngp_capture_line(&capture, &machine, y, view);
+            if (capturing) ngp_capture_line(&capture, &machine, y, view);
             ngp_gfx_line();
             if (!strcmp(how, "soft")) {
                 const uint16_t *row = ngp_frame() + y * NGP_SCREEN_W;
                 checksum += row[0] + row[NGP_SCREEN_W / 2] + row[NGP_SCREEN_W - 1];
             } else checksum += capture.used & 255u;
         }
-        if (!strcmp(how, "capture")) {
+        if (capturing) {
             for (uint32_t i = 0; i < capture.patches; ++i) patched += capture.patch[i].size;
+            #ifdef M0BOY_BENCH_VULKAN
+            if (vk) { if (!m0_vk_composite(vk, &capture)) return 1; }
+            else
+#endif
             m0_vc_reset(&capture);
         }
         frames_run++;
     }
+    const uint64_t spent = m0_bench_thread_ns() - start;
+#ifdef M0BOY_BENCH_VULKAN
+    if (vk) m0_vk_close(vk);
+#endif
+    printf("emulation thread: %.4f ms/frame\n", frames ? (double)spent / 1e6 / frames : 0.0);
     ngp_video_capture_hook = NULL;
     printf("%s: %u frames (%u run), %llu bytes of video memory per frame, check %llu\n", how, frames, frames_run,
            (unsigned long long)(patched / (frames ? frames : 1)), (unsigned long long)checksum);
