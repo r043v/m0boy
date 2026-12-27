@@ -109,6 +109,8 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    if (!limit) { const char *e = getenv("M0_FRAMES"); if (e) limit = (unsigned)strtoul(e, NULL, 10); }
+    if (!ppm) ppm = getenv("M0_PPM");
     static const char *const ngp_pad_names[7] = {
         "up", "down", "left", "right", "a", "b", "option"};
     pc_input_t script = {0};

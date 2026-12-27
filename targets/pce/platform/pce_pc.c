@@ -71,6 +71,8 @@ int main(int argc, char **argv) {
     }
     static const char *const pce_pad_names[8] = {
         "i", "ii", "select", "run", "up", "right", "down", "left"};
+    if (!limit) { const char *e = getenv("M0_FRAMES"); if (e) limit = (unsigned)strtoul(e, NULL, 10); }
+    if (!ppm) ppm = getenv("M0_PPM");
     pc_input_t script = {0};
     if (input_path && !pc_input_load(&script, input_path, pce_pad_names, 8)) return 2;
     FILE *record = NULL;
