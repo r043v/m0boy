@@ -603,7 +603,10 @@ void Emitter::plan() {
         in.index = int(region_keys_.back().size());
         region_keys_.back().push_back(off);
         prev_end = in.next;
-        prev_joins = in.falls && !in.exits_region && !in.end_of_bank;
+        /* a near direct call keeps its return site in the region: the call
+         * itself then jumps to a callee of the region without the dispatcher */
+        const bool near_call = !port_ && !in.x.ext && in.x.op == 0xe8 && in.has_target;
+        prev_joins = in.falls && (!in.exits_region || near_call) && !in.end_of_bank;
     }
     entries_.clear();
     int global = 0;
@@ -1443,7 +1446,12 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         clock(o, clocks);
         o << " { uint16_t ret_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
           << " ws_gen_push16(ws, &sp_, ss_, ret_); ip_ = (uint16_t)(ret_ + (" << x.rel << ")); }";
-        exit_now(in.has_target ? hint_for(in.target_off) : -1);
+        auto callee = ins_.find(in.target_off);
+        if (!port_ && in.has_target && callee != ins_.end() && callee->second.label &&
+            callee->second.region == in.region)
+            o << " goto " << target_label(callee->second) << ";\n";
+        else
+            exit_now(in.has_target ? hint_for(in.target_off) : -1);
         return;
     }
     if (op == 0x9a) {
