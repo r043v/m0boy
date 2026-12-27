@@ -69,9 +69,10 @@ int main(void) {
     static uint32_t at[8192];
     if (!f) { perror("sound/rows.txt"); return 1; }
     while (fgets(line, sizeof line, f) && rows < 8192) {
-        unsigned pc, byte;
-        if (line[0] != 'M' || sscanf(line + 10, "%8x", &pc) != 1) continue;
-        for (unsigned i = 0; i < 16; i++) { sscanf(line + 18 + 2 * i, "%2x", &byte); start[pc + i] = (uint8_t)byte; }
+        unsigned pc;
+        unsigned long long code[2];   /* deepeel v1: @address, then the 16 bytes in two ~ tokens */
+        if (sscanf(line, "%*x %*x %*x %*u @%x ~%llx ~%llx", &pc, &code[0], &code[1]) != 3 || pc > RAM - 16) continue;
+        for (unsigned i = 0; i < 16; i++) start[pc + i] = (uint8_t)(code[i / 8] >> (8u * (7u - i % 8)));
         at[rows++] = pc;
     }
     fclose(f);

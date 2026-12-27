@@ -108,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='korean150_') as temporary:
     assert module.parse_cov(probe, 'sms')[0] == {0x100100: 3}
     assert re.search(r'~0000ff$', cov.read_text(), re.M), 'last 8 KiB page covered'
     old = root / 'old.cov'
-    old.write_text(cov.read_text().replace('# bank-shift 13\n', ''))
+    old.write_text('# m0boy.sms.coverage.v2\n# bank-shift 13\n# frames 1\n800100 3\n')
     bad = subprocess.run([a.recompiler, str(rom), '--target', 'desktop', '--coverage', str(old),
                           '-o', str(root / 'old')], capture_output=True, text=True)
     assert bad.returncode and 'deepeel coverage v1' in bad.stderr + bad.stdout
