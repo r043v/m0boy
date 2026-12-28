@@ -74,7 +74,11 @@ static size_t bus_offset(const Saturn *s, uint32_t addr)
     if (a < 0x08000000u) {
         const unsigned id = bus_page[a >> 16];
         const BusRegion *r = &bus_region[id];
-        if (a - r->base < r->size) return id != R_CART || s->cart_ram_enabled ? r->offset + (a - r->base) : 0;
+        if (a - r->base < r->size) {
+            if (id == R_CART && (!s->cart_ram_enabled || (s->cart_ram_enabled == SATURN_CART_RAM_8M && ((a - r->base) & 0x180000u))))
+                return 0;   // no cartridge, or between the two DRAMs of the 8 Mbit one
+            return r->offset + (a - r->base);
+        }
         if (a < sizeof(((SaturnStateDump *)0)->bios)) return offsetof(SaturnStateDump, bios) + a;
         if (a - SATURN_BIOS_VECTOR_DEFAULTS < sizeof(((SaturnStateDump *)0)->bios_default_vectors))
             return offsetof(SaturnStateDump, bios_default_vectors) + (a - SATURN_BIOS_VECTOR_DEFAULTS);
@@ -315,7 +319,7 @@ uint8_t saturn_peek(const Saturn *s, uint32_t addr)
     }
     const size_t offset = bus_offset(s, addr);
     bus_beam(s, offset);
-    if (s->cart_ram_enabled && saturn_physical(addr) == 0x04ffffffu) return 0x5c;
+    if (s->cart_ram_enabled && saturn_physical(addr) == 0x04ffffffu) return s->cart_ram_enabled == SATURN_CART_RAM_8M ? 0x5a : 0x5c;
     // A-bus CS0/CS1 with no cartridge: the slot reads $FF, including the cartridge ID byte at $04FFFFFF ($FF = none);
     // a game that reads 0 there believes a NetLink modem is plugged in and waits for it.
     if (!offset) { const uint32_t a = saturn_physical(addr); if (backup_cart() && a - 0x04000000u < 0x01000000u) return backup_read(a); return a - 0x02000000u < 0x03000000u || a - 0x05800000u < 0x00100000u ? 0xff : 0; }

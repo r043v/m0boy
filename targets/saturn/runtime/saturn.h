@@ -14,6 +14,10 @@
 #define SATURN_CART_ROM_SIZE 0x02000000u
 #define SATURN_CART_RAM_BASE 0x02400000u
 #define SATURN_CART_RAM_SIZE 0x400000u
+/* cart_ram_enabled (0: no extension RAM cartridge).  ST-TECH-47 3 and 5: the 32 Mbit one fills the window, ID $5C; the
+ * 8 Mbit one has 512 KiB at $22400000 (DRAM0) and 512 KiB at $22600000 (DRAM1), ID $5A. */
+#define SATURN_CART_RAM_32M 1
+#define SATURN_CART_RAM_8M 2
 #define SATURN_CART_DUMMY_BASE 0x05000000u
 #define SATURN_CART_DUMMY_SIZE 0x00800000u
 #define SATURN_VDP1 0x05c00000u

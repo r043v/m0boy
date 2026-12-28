@@ -228,7 +228,8 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--interp")) { interp_only = 1; i--; continue; }
         if (!strcmp(argv[i], "--window")) { window = 1; i--; continue; }
         if (!strcmp(argv[i], "--mute")) { sound = 0; i--; continue; }
-        if (!strcmp(argv[i], "--cart-ram-4m")) { cart_ram = 1; i--; continue; }
+        if (!strcmp(argv[i], "--cart-ram-4m")) { cart_ram = SATURN_CART_RAM_32M; i--; continue; }
+        if (!strcmp(argv[i], "--cart-ram-1m")) { cart_ram = SATURN_CART_RAM_8M; i--; continue; }   // a title that wants ID $5A
         if (i + 1 == argc) goto usage;
         if (!strcmp(argv[i], "--nvram")) { nvram = argv[i + 1]; continue; }
         if (!strcmp(argv[i], "--bios-hle")) {
@@ -639,6 +640,6 @@ int main(int argc, char **argv)
     free(s);
     return ok ? 0 : 1;
 usage:
-    fprintf(stderr, "usage: saturn_host [IMAGE] [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m] [--cart-rom F] [--disc F]... [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F] [--wav F]\n");
+    fprintf(stderr, "usage: saturn_host [IMAGE] [--bios F | --bios-hle jp-1.00|us-1.00a|eu-1.00|...|auto] [--nvram F] [--cart-ram-4m|--cart-ram-1m] [--cart-rom F] [--disc F]... [--mute] [--interp] [--window] [--display fit|fill|crop|integer] [--load ADDR] [--entry ADDR] [--steps N] [--pads F] [--wav F]\n");
     return 2;
 }

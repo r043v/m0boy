@@ -369,7 +369,7 @@ int saturn_hle_boot_mode(Saturn *s, const SaturnImage *image, SaturnBiosProfile 
         s->disc_sector = image->sector_size; s->disc_header = image->sector_header;
         s->disc_toc = image->toc.count ? &image->toc : NULL;
         if (s->disc && s->state.cdb.status == 7u) s->state.cdb.status = 1u;   /* the drive was reset before it had its disc */
-        if (image->cart_ram_enabled) s->cart_ram_enabled = 1;
+        if (image->cart_ram_enabled) s->cart_ram_enabled = image->cart_ram_enabled;
     }
     if (image->cart_rom) { s->cart_rom = image->cart_rom; s->cart_rom_size = image->cart_rom_size; }
     /* When raw disc data is present, HLE performs the BIOS's own load sequence. */
