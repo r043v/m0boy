@@ -349,6 +349,10 @@ bool generate(const fs::path &rom_path, const GenerateOptions &o, std::string &e
         if (!inspect(rom_path, inspect_error)) throw std::runtime_error(inspect_error);
         std::ifstream f(rom_path, std::ios::binary);
         const std::vector<uint8_t> rom{std::istreambuf_iterator<char>(f), {}};
+        /* The cartridge window is 4 MiB: a larger ROM is banked, and translating it as a flat image would run one
+         * bank's code for another's. */
+        if (rom.size() > 0x400000u)
+            throw std::runtime_error("Mega Drive ROM larger than 4 MiB: its bank mapper (SSF2) is not supported yet");
         if (o.target == TargetId::pc || o.target == TargetId::aka) { generate_full_native(rom, o); return true; }
         if (o.target == TargetId::meta && be32(rom, 0) < 0xfff000u)
             throw std::runtime_error("Mega Drive META profile needs a stack in the upper 4 KiB of work RAM");
