@@ -91,6 +91,11 @@ if(SATURN_PORT_DIR)
   endif()
 endif()
 
+option(SATURN_STATS "Run counters per CPU, printed with SATURN_NATIVE_STATS" OFF)
+if(SATURN_STATS)
+  target_compile_definitions(m0boy_saturn_runtime PUBLIC SATURN_STATS=1)
+endif()
+
 # Movie compatibility: 0 (default) keeps the hardware SH-2 timing; 1 Saturnus,
 # 2 Ymir and 3 Yabause select that emulator's per-operation costs.  The host
 # sets DP_SAT_COMPAT; nothing in the runtime selects a profile on its own.

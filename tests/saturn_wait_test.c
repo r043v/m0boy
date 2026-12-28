@@ -7,9 +7,10 @@
 #define BASE 0x06020000u
 #define STRIDE 0x40u
 #define END_PC 0x06020400u
-enum { F_VBLANK, F_HBLANK, F_TIMER, F_DRAWING, F_DMA, F_CD, F_SOUND, F_SHARED, F_AMBIGUOUS, F_COMPUTE, F_COUNT };
+enum { F_VBLANK, F_HBLANK, F_TIMER, F_DRAWING, F_DMA, F_CD, F_SOUND, F_SHARED, F_AMBIGUOUS, F_COMPUTE,
+       F_SCU_VBLANK, F_SCU_HBLANK, F_COUNT };
 static const char *const WAIT_KINDS[F_COUNT] = {
-    "vblank", "hblank", "timer", "drawing", "dma", "cd", "sound", "shared", "ambiguous", ""
+    "vblank", "hblank", "timer", "drawing", "dma", "cd", "sound", "shared", "ambiguous", "", "vblank", "hblank"
 };
 static const uint32_t WAIT_ADDRS[8] = {
     0x05F80004u, 0x05F80004u, 0xFFFFFE12u, 0x05D00004u,
@@ -100,8 +101,8 @@ static int check_inventory(const char *path) {
         }
     }
     fclose(f);
-    for (unsigned i = 0; i < F_AMBIGUOUS + 1; i++)
-        if (!seen[i]) { fprintf(stderr, "missing pilot wait %s in %s\n", WAIT_KINDS[i], path); return 1; }
+    for (unsigned i = 0; i < F_COUNT; i++)
+        if (i != F_COMPUTE && !seen[i]) { fprintf(stderr, "missing pilot wait %s in %s\n", WAIT_KINDS[i], path); return 1; }
     return 0;
 }
 

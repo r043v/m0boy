@@ -439,6 +439,12 @@ typedef struct {
 
 typedef struct SaturnHle SaturnHle;
 
+#ifdef SATURN_STATS
+#define SATURN_COUNTING(s) ((s)->native_stats)
+#else
+#define SATURN_COUNTING(s) 0   // no test per instruction in a normal build
+#endif
+
 typedef struct {
     SaturnState state;
     /* Internal service-level BIOS HLE, owned by the runtime (not part of the saved machine state). */
@@ -483,7 +489,7 @@ typedef struct {
     uint32_t bus_halt;                // SCU DMA holds the CPU bus: clocks still to pass before the SH-2s resume
     uint8_t irq_lag;                  // instructions that still run before the end interrupt of such a transfer reaches the master
     uint64_t native_steps;
-    uint8_t native_stats;   // diagnostic counters below (SATURN_NATIVE_STATS)
+    uint8_t native_stats;   // diagnostic counters below (SATURN_NATIVE_STATS, built with -DSATURN_STATS=ON)
     struct {
         uint64_t native_words[2];      // same count as native_steps, split by CPU
         uint64_t native_region[2];     // instructions run in recompiled regions

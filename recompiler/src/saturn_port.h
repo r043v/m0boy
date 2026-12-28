@@ -843,7 +843,7 @@ inline std::string wait_kind(const Region& region, const Image& image, const std
             if (test_mask & 0x2000u) return "drawing";
             if (test_mask & 0x0060u) return "sound";
             if (test_mask & 0x1e00u) return "dma";
-            if (test_mask & 0x0006u) return "vblank";
+            if (test_mask & 0x0003u) return "vblank";   // V-Blank-IN, V-Blank-OUT
             if (test_mask & 0x0004u) return "hblank";
             if (test_mask & 0x0018u) return "timer";
             return "ambiguous";

@@ -22,6 +22,7 @@ WAITS = [
 ]
 AMBIGUOUS = 8
 COMPUTE = 9
+SCU_WAITS = [(10, 0x05FE00A4, 0x01), (11, 0x05FE00A4, 0x04)]  # SCU IST: V-Blank-IN, H-Blank-IN
 
 
 def wait_function(base, address, mask):
@@ -75,6 +76,8 @@ def main():
         functions.append((BASE + index * STRIDE, wait_function(BASE + index * STRIDE, address, mask), 16))
     functions.append((BASE + AMBIGUOUS * STRIDE, ambiguous_function(BASE + AMBIGUOUS * STRIDE), 16))
     functions.append((BASE + COMPUTE * STRIDE, compute_function(BASE + COMPUTE * STRIDE), 16))
+    for index, address, mask in SCU_WAITS:
+        functions.append((BASE + index * STRIDE, wait_function(BASE + index * STRIDE, address, mask), 16))
     lines = ["# deepeel saturn coverage v1: bank offset flags hits @address ~context"]
     for base, code, length in functions:
         memory = bytearray(base + STRIDE + 32)
