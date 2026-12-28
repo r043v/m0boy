@@ -43,7 +43,7 @@ static int one(int slave, int pipe, unsigned pad)
         s->state.slave_wait = 0;
         s->state.sh2[1].cpu.pc = HANDLER + 0x100;
         s->state.sh2[1].cpu.stop = SATURN_RUNNING;
-        s->state.sh2[1].cpu.sr = 0;
+        s->state.sh2[1].cpu.sr = 0xf0;   // it takes HBlank-in and VBlank-in, and has no vector table here
     }
     s->state.sh2[0].irq_pipe = (uint8_t)pipe;
     saturn_run(s, 2000, ~0ull);
