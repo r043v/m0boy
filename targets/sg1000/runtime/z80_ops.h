@@ -138,6 +138,7 @@ static inline Z80_NATIVE_INLINE unsigned z80_execute(z80_t *c,const z80_decoded_
         else if(z==4||z==5||z==7)fop=1;
     } else if(x==2)fop=1;
     else if(x==3&&z==6)fop=1;
+    const int li_op=(d->group==2&&x==1&&z==7&&(y==2||y==3));
     c->pc=(uint16_t)(c->pc+d->length);
     c->r=(c->r&128)|((c->r+d->refresh)&127);
     if(d->group==1) {
@@ -262,6 +263,7 @@ static inline Z80_NATIVE_INLINE unsigned z80_execute(z80_t *c,const z80_decoded_
     case 7:z80_push(c,c->pc);c->pc=(uint16_t)(y*8);c->wz=c->pc;cycles=11;break;
     }
     c->q=fop?1:0;
+    c->li=li_op?1:0;
     return cycles+d->extra_cycles;
 }
 #endif

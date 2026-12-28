@@ -106,5 +106,15 @@ int main(){try{
     code({0x3E,0x00,0xFE,0x28,0xDD,0x37});z80_step(&c);z80_step(&c);
     check(c.q==1&&(c.f&0x28)==0x28,"CP setup");
     z80_step(&c);check((c.f&0x28)==0x28,"prefixed SCF must see Q=0");
-    std::cout<<"Z80 arithmetic, prefixes, timing, interrupts, bus, MEMPTR and Q: ok\n";
+    /* LD A,I / LD A,R interrupted: P/V is cleared when the IRQ is accepted. */
+    code({0xED,0x57,0x00});c.i=0x5A;c.iff1=c.iff2=1;c.ei_delay=1;c.irq=1;c.im=1;
+    check(z80_step(&c)==9&&c.a==0x5A&&(c.f&Z80_PV)&&c.li==1,"LD A,I setup");
+    check(z80_step(&c)==13&&c.pc==0x38&&!(c.f&Z80_PV)&&c.li==0,"LD A,I interrupted PV");
+    code({0xED,0x5F,0x00});c.iff1=c.iff2=1;c.ei_delay=1;c.irq=1;c.im=1;
+    check(z80_step(&c)==9&&(c.f&Z80_PV)&&c.li==1,"LD A,R setup");
+    check(z80_step(&c)==13&&c.pc==0x38&&!(c.f&Z80_PV)&&c.li==0,"LD A,R interrupted PV");
+    /* Without an accepted interrupt, P/V keeps IFF2. */
+    code({0xED,0x57,0x00});c.i=0x5A;c.iff1=c.iff2=1;c.irq=0;z80_step(&c);
+    check((c.f&Z80_PV)&&c.li==1,"LD A,I PV without interrupt");
+    std::cout<<"Z80 arithmetic, prefixes, timing, interrupts, bus, MEMPTR, Q and LD A,I/R: ok\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

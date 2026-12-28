@@ -30,6 +30,7 @@ typedef struct {
     uint8_t r7; /* bit 7 of R as LD R,A set it: R's low seven bits are what counts, so generated code may add to r without masking */
     uint16_t wz; /* MEMPTR: the high byte's bits 3 and 5 are BIT n,(HL)'s X/Y flags */
     uint8_t q; /* previous instruction computed flags: SCF/CCF X/Y leak (Zilog Q) */
+    uint8_t li; /* last instruction was LD A,I/R: a maskable interrupt clears its P/V */
     uint64_t cycles;
     void *user;
     z80_read_fn read,in;

@@ -100,6 +100,7 @@ static inline int z80_fast_index(z80_t *c, int *jumped, unsigned prefix) {
     if (length) c->pc = (uint16_t)(c->pc + length);
     c->r = (uint8_t)((c->r & 128) | ((c->r + 1) & 127)); /* the prefix's own refresh; the caller adds the opcode's */
     c->q = fop ? 1 : 0;
+    c->li = 0;
     return cycles;
 }
 
@@ -127,10 +128,12 @@ static inline int z80_fast_cb(z80_t *c) {
         c->f = (uint8_t)((c->f & Z80_C) | Z80_H | (xy & (Z80_Y | Z80_X)) |
                          ((v & (1u << y)) ? ((y == 7) ? Z80_S : 0) : (Z80_Z | Z80_PV)));
         c->q = 1;
+        c->li = 0;
         return z == 6 ? 12 : 8;
     }
     zf_set(c, z, x == 0 ? z80_rotate(c, v, y) : x == 2 ? (uint8_t)(v & ~(1u << y)) : (uint8_t)(v | (1u << y)));
     c->q = x == 0 ? 1 : 0;
+    c->li = 0;
     return z == 6 ? 15 : 8;
 }
 
@@ -146,6 +149,7 @@ static inline int z80_fast_ed(z80_t *c) {
         c->wz = (uint16_t)(nn + 1);
         if (q) *z80_pair(c, p, 0) = z80_word(c, nn); else z80_store_word(c, nn, *z80_pair(c, p, 0));
         c->q = 0;
+        c->li = 0;
         return 20;
     }
     c->pc = (uint16_t)(c->pc + 2);
@@ -156,12 +160,14 @@ static inline int z80_fast_ed(z80_t *c) {
         if (y != 6) zf_set(c, y, v);
         c->f = (uint8_t)((c->f & 1) | z80_szp(v));
         c->q = 1;
+        c->li = 0;
         return 12;
     }
     if (z == 1) {
         c->wz = (uint16_t)(c->bc + 1);
         c->out(c->user, c->bc, y == 6 ? 0 : zf_get(c, y));
         c->q = 0;
+        c->li = 0;
         return 12;
     }
     const uint16_t a = c->hl, b = *z80_pair(c, p, 0);
@@ -174,6 +180,7 @@ static inline int z80_fast_ed(z80_t *c) {
                      ((((q ? ~(a ^ b) : (a ^ b)) & (a ^ r)) & 0x8000) ? Z80_PV : 0));
     c->hl = r;
     c->q = 1;
+    c->li = 0;
     return 15;
 }
 
@@ -187,7 +194,7 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
     const unsigned x = op >> 6, y = (op >> 3) & 7, z = op & 7;
     const int fop = x == 2 || (x == 3 && z == 6) ||
         (x == 0 && ((z == 1 && (y & 1)) || z == 4 || z == 5 || (z == 7 && Z80_FAST_WIDE)));
-#define ZFO_RET(v) do { c->q = fop ? 1 : 0; return (v); } while (0)
+#define ZFO_RET(v) do { c->q = fop ? 1 : 0; c->li = 0; return (v); } while (0)
     if (x == 1 && op != 0x76) { /* LD r,r': both sides in registers, or HL */
         if (z == 6) zf_set(c, y, z80_rd(c, c->hl));
         else if (y == 6) z80_wr(c, c->hl, zf_get(c, z));

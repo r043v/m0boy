@@ -669,6 +669,8 @@ static int irq_enter(void) {
         c->wz = 0x66;
         cycles = 11;
     } else if (c->irq && c->iff1 && !c->ei_delay) {
+        if (c->li) c->f &= (uint8_t)~Z80_PV;
+        c->li = 0;
         if (nmi_trace) fprintf(stderr, "irq taken at pc=%04x frame=%u st=%02x line_irq=%d (frame_ie=%d line_ie=%d)\n",
                                c->pc, m->frames, m->vdp_status, m->line_irq,
                                m->vdp[1] & 32, m->vdp[0] & 16);

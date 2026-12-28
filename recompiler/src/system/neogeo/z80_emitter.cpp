@@ -132,6 +132,14 @@ public:
         };
         return has_scf(m_.bytes, m_.size) || has_scf(sm1_.bytes, sm1_.size);
     }
+    bool may_interrupt_li() const override {
+        auto has_li = [](const uint8_t* p, size_t n) {
+            for (size_t i = 0; i + 1 < n; i++)
+                if (p[i] == 0xed && (p[i + 1] == 0x57 || p[i + 1] == 0x5f)) return true;
+            return false;
+        };
+        return has_li(m_.bytes, m_.size) || has_li(sm1_.bytes, sm1_.size);
+    }
     bool translatable(unsigned group, unsigned op) const override {
         if (group == 0) return op != 0x76 && op != 0xfb && op != 0xd3 && op != 0xdb;
         if (group != 2) return true;

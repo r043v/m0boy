@@ -102,6 +102,7 @@ public:
         if (x == 1) return z != 0 && z != 1 && z != 5;
         return !(x == 2 && y >= 4 && (z == 2 || z == 3));
     }
+    bool may_interrupt_li() const override { return true; }
     Dest resolve(Loc from, uint16_t a) const override {
         Dest d;
         for (Loc loc : {static_cast<Loc>((from & 0xffff0000u) | a), static_cast<Loc>(a)})

@@ -206,11 +206,15 @@ private:
     EmitStats* stats_ = nullptr;
     bool track_wz_ = false;     ///< some BIT n,(HL) can read MEMPTR: keep Z.wz
     bool track_q_ = false;      ///< some SCF/CCF can read Q: keep Z.q
+    bool track_li_ = false;     ///< some LD A,I/R: clear Z.li after other instructions
     std::string wz_line(const std::string &expr) const {
         return track_wz_ ? "    Z.wz = (uint16_t)(" + expr + ");\n" : "";
     }
     void emit_q(std::ostringstream& o, const z80_decoded_t& d) const {
         if (track_q_) o << "    Z.q = " << (computes_flags(d) ? 1 : 0) << ";\n";
+    }
+    void emit_li0(std::ostringstream& o) const {
+        if (track_li_) o << "    Z.li = 0;\n";
     }
 
     static uint16_t addr_of(Loc l) { return static_cast<uint16_t>(l); }
@@ -827,7 +831,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
     const bool flags = (in.def & in.live_out) != 0;
     if (in.timed) { flush(o); rflush(o); }
     auto native_or_generic = [&]() {
-        if (emit_native(o, in, flags)) { pend_rf_ += d.refresh; stats_->native++; emit_q(o, d); }
+        if (emit_native(o, in, flags)) { pend_rf_ += d.refresh; stats_->native++; emit_q(o, d); emit_li0(o); }
         else emit_generic(o, in); /* adds its own refresh */
         pend_cy_ += in.cycles;
     };
@@ -848,6 +852,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
              * spinning */
             flush(o);
             if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
             if (track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
             if (opt_.port) {
                 o << "    if (sg_gen_port_wait(" << hex(in.addr) << ")) return;\n";
@@ -859,6 +864,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
         if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
         if (!(in.target == in.addr && in.loop_head) && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
         o << poll_skip(in);
         transfer(o, in, in.target, in.target_dest);
@@ -868,6 +874,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         pend_rf_ += d.refresh;
         flush(o);
         if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
         if (jpcc && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
         if (in.flow == Flow::Djnz) o << "    if (--Z.b) {\n";
         else o << "    if (" << cond_expr(in.d.group == 0 && (d.opcode >> 6) == 0 ? ((d.opcode >> 3) & 7) - 4 : (d.opcode >> 3) & 7) << ") {\n";
@@ -885,6 +892,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         pend_rf_ += d.refresh;
         flush(o);
         if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
         const Ins* t = find(in.target_dest.loc);
         if (!opt_.precise && in.flow == Flow::Call && p_.direct_call(in.target) >= 0) {
             /* a BIOS routine: what the interpreter would do through the stub (CALL, OUT (id),A, RET)
@@ -919,6 +927,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         flush(o);
         rflush(o);
         if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
         if (opt_.port) o << "    /* direct return */ ";
         o << "    { uint16_t t_ = " << pop_expr() << "; Z.pc = t_;";
         if (track_wz_) o << " Z.wz = t_;";
@@ -929,6 +938,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         flush(o);
         rflush(o);
         if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
         if (opt_.port) o << "    /* direct return */ ";
         o << "    { uint16_t t_ = " << pop_expr() << "; Z.pc = t_;";
         if (track_wz_) o << " Z.wz = t_;";
@@ -938,6 +948,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         pend_rf_ += d.refresh;
         flush(o);
         if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
         o << "    if (" << cond_expr((d.opcode >> 3) & 7) << ") { ";
         if (!opt_.port) o << "CY(" << in.taken << "); ";
         if (opt_.defer_refresh) o << "SG_R_FLUSH(); ";
@@ -951,12 +962,14 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         flush(o);
         rflush(o);
         if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
         o << "    Z.pc = " << pair(2, d) << "; return;\n";
         return;
     case Flow::Halt:
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
         if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
         if (opt_.defer_refresh) o << "    SG_R_FLUSH();\n";
         o << "    Z.halted = 1; Z.pc = " << hex(next) << "; sg_halt(); if (sg_event(" << hex(next) << ")) return;\n";
         break;
@@ -970,6 +983,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
             const char* step = (y & 1) ? "--" : "++";
             o << "    for (;;) {\n";
             if (track_q_) o << "        Z.q = 1;\n";
+            emit_li0(o);
             if (z == 0) { /* flags (if read) as LDI's with BC 0: P/V clear, X/Y from A + value */
                 o << "        uint8_t v_ = " << rd_expr("Z.hl") << "; " << wr_stmt("Z.de", "v_") << "; Z.hl" << step << "; Z.de" << step << "; Z.bc--;\n"
                   << "        if (!Z.bc) { ";
@@ -1005,6 +1019,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
     case Flow::Ei: {
         if (opt_.port) {
             if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
             o << "    Z.iff1 = Z.iff2 = 1; Z.ei_delay = 0;\n";
             if (!following || following->loc != in.next_dest.loc || in.next_dest.guard_slot >= 0) {
                 transfer(o, in, next, in.next_dest);
@@ -1016,6 +1031,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
         if (track_q_) o << "    Z.q = 0;\n";
+        emit_li0(o);
         o << "    Z.iff1 = Z.iff2 = 1; Z.ei_delay = 1;\n";
         const Ins* n = in.next_dest.guard_slot < 0 ? find(in.next_dest.loc) : nullptr;
         if (!n) { rflush(o); o << "    Z.pc = " << hex(next) << "; return;\n"; return; }
@@ -1043,7 +1059,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
              * EI / NOP / DI window costs no interpreter step). */
             if (opt_.precise) o << "    SYNC(" << hex(next) << ");\n";
             if (n->timed) { flush(o); rflush(o); }
-            if (emit_native(o, *n, (n->def & n->live_out) != 0)) { pend_rf_ += n->d.refresh; stats_->native++; emit_q(o, n->d); }
+            if (emit_native(o, *n, (n->def & n->live_out) != 0)) { pend_rf_ += n->d.refresh; stats_->native++; emit_q(o, n->d); emit_li0(o); }
             else emit_generic(o, *n);
             pend_cy_ += n->cycles;
             flush(o);
@@ -1152,6 +1168,7 @@ std::string Emitter::run(const std::vector<HotLoc>& hot, EmitStats& stats) {
     p_.begin(hot);
     track_wz_ = p_.may_read_wz();
     track_q_ = p_.may_read_q();
+    track_li_ = p_.may_interrupt_li();
     /* Only the instruction heads the profile holds are decoded. */
     auto add = [&](Loc a, uint32_t hits) {
         if (ins_.size() >= opt_.max_instructions || a == NOLOC || ins_.count(a)) return;

@@ -97,6 +97,8 @@ public:
     virtual bool may_read_wz() const { return true; }
     /// True when the program holds an SCF/CCF whose X/Y can depend on Q.
     virtual bool may_read_q() const { return true; }
+    /// True when the program holds LD A,I or LD A,R (interrupt P/V case).
+    virtual bool may_interrupt_li() const { return true; }
 
     /* ---- memory map --------------------------------------------------- */
     /// Paged slot of an address, -1: the mapping does not move there.

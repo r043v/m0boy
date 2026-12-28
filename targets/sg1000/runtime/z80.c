@@ -79,14 +79,16 @@ int z80_decode(const z80_t *c,z80_decoded_t *d) {
 void z80_finish(z80_t *c,unsigned cycles) {c->cycles+=cycles;if(c->ei_delay)c->ei_delay--;}
 unsigned z80_service(z80_t *c) {
     unsigned cycles=0;
-    if(c->nmi){c->nmi=0;c->halted=0;c->iff2=c->iff1;c->iff1=0;z80_push(c,c->pc);c->pc=0x66;c->wz=0x66;cycles=11;}
+    if(c->nmi){c->nmi=0;c->li=0;c->halted=0;c->iff2=c->iff1;c->iff1=0;z80_push(c,c->pc);c->pc=0x66;c->wz=0x66;cycles=11;}
     else if(c->irq&&c->iff1&&!c->ei_delay){c->halted=0;c->iff1=c->iff2=0;
+        if(c->li)c->f&=~Z80_PV;
+        c->li=0;
         if(c->im==0&&(c->irq_vector&0xc7)!=0xc7){c->fault=1;return 0;}
         z80_push(c,c->pc);
         c->pc=c->im==2?z80_word(c,(uint16_t)((c->i<<8)|c->irq_vector)):c->im==0?(c->irq_vector&0x38):0x38;
         c->wz=c->pc;
         cycles=c->im==2?19:13;
-    } else if(c->halted){cycles=4;c->q=0;}
+    } else if(c->halted){cycles=4;c->q=0;c->li=0;}
     if(cycles){c->r=(c->r&128)|((c->r+1)&127);z80_finish(c,cycles);}
     return cycles;
 }

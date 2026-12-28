@@ -306,6 +306,7 @@ static int irq_enter(void) {
     unsigned cycles;
     if (c->nmi) {
         c->nmi = 0;
+        c->li = 0;
         c->iff2 = c->iff1; c->iff1 = 0;
         z80_push(c, c->pc);
         if (m->entries && m->irq_depth < 8) m->irq_sp[m->irq_depth++] = c->sp;
@@ -313,6 +314,8 @@ static int irq_enter(void) {
         c->wz = 0x66;
         cycles = 11;
     } else if (c->irq && c->iff1 && !c->ei_delay) {
+        if (c->li) c->f &= (uint8_t)~Z80_PV;
+        c->li = 0;
         c->iff1 = c->iff2 = 0;
         if (c->im == 0 && (c->irq_vector & 0xc7) != 0xc7) { c->fault = 1; m->stop = 1; return 0; }
         z80_push(c, c->pc);
