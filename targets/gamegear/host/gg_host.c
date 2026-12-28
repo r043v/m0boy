@@ -414,7 +414,7 @@ int main(int argc, char **argv) {
             }
         if (fclose(f)) { free(loaded); return 1; }
     }
-    if (ram_out_path) { /* the session's C000-DFFF image: m0recomp --ram-image compiles it */
+    if (ram_out_path) { /* the session's C000-DFFF RAM image, for verification */
         FILE *rf = fopen(ram_out_path, "wb");
         if (!rf || fwrite(machine.ram, 1, sizeof machine.ram, rf) != sizeof machine.ram || fclose(rf)) {
             perror(ram_out_path); free(loaded); return 1;

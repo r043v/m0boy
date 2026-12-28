@@ -26,6 +26,8 @@ struct SoundCovLine {
 struct Z80EmitStats {
     size_t compiled = 0, covered = 0, speculative = 0, regions = 0, entries = 0;
     size_t native = 0, generic = 0;
+    size_t ram_compiled = 0, ram_regions = 0, ram_patched = 0;
+    size_t ram_variant_omissions = 0, ram_page_omissions = 0;
 };
 
 /* the generated sound.c: the regions, the lookup and ng_z80_sound_run */

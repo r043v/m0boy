@@ -147,9 +147,18 @@ void ng_cov_main(const NgMachine *m, uint32_t pc)
     m0_cov_add_v1_fields(idx, idx >> 14, idx & 0x3fffu, 1u | 32u, 1, pc, 6, 0, 1);
 }
 
-void ng_cov_sound(const NgMachine *m, uint16_t pc, NgDomain domain, uint32_t off)
+void ng_cov_sound(const NgMachine *m, uint16_t pc, NgDomain domain, uint32_t off, const z80_decoded_t *d)
 {
     if (!m0_cov_on(NG_COV_HEADER)) return;
+    if (domain == NG_ZRAM) {
+        if (!d || d->length < 1 || d->length > 4 || off + d->length > 0x800u) return;
+        const uint8_t *bytes = m->state.zram + off;
+        uint64_t h = 1469598103934665603ull ^ pc;
+        for (unsigned k = 0; k < d->length; k++) h = (h ^ bytes[k]) * 1099511628211ull;
+        if (!m0_cov_fresh(h | 1)) return;
+        m0_cov_add_z80_v1(pc, 1u | 32u, bytes, d->length);
+        return;
+    }
     if (domain != NG_M && domain != NG_SM1) return;
     const uint32_t base = cov_base(m, domain);
     const uint32_t size = domain == NG_M ? m->rom.m.size : m->rom.sm1.size;
@@ -161,7 +170,7 @@ void ng_cov_sound(const NgMachine *m, uint16_t pc, NgDomain domain, uint32_t off
 }
 #else
 void ng_cov_main(const NgMachine *m, uint32_t pc) { (void)m; (void)pc; }
-void ng_cov_sound(const NgMachine *m, uint16_t pc, NgDomain domain, uint32_t off) { (void)m; (void)pc; (void)domain; (void)off; }
+void ng_cov_sound(const NgMachine *m, uint16_t pc, NgDomain domain, uint32_t off, const z80_decoded_t *d) { (void)m; (void)pc; (void)domain; (void)off; (void)d; }
 #endif
 
 static unsigned rtc_level(uint64_t cycle, uint64_t origin, unsigned half_period, unsigned initial)
@@ -799,6 +808,10 @@ uint32_t ng_z80_loc(const z80_t *cpu, uint16_t pc)
     return 0xffffffffu;
 }
 
+#ifdef NG_NATIVE
+void z80_ram_run(z80_t *cpu, uint8_t *ram, uint64_t stop);
+#endif
+
 static void sound_step(NgMachine *m)
 {
     z80_t *c = &m->sound;
@@ -824,7 +837,8 @@ static void sound_step(NgMachine *m)
          * region at the next instruction's sync. */
         if (!m->observe && !ng_native_off && !(c->nmi | c->halted | c->ei_delay) && !(c->irq && c->iff1)) {
             const uint64_t before = c->cycles;
-            ng_z80_sound_run(c, before + 1u);
+            if (pc >= 0xf800u) z80_ram_run(c, m->state.zram, before + 1u);
+            else ng_z80_sound_run(c, before + 1u);
             if (c->cycles != before) {
                 cycles = (unsigned)(c->cycles - before);
                 ++m->sound_native;
@@ -853,7 +867,7 @@ static void sound_step(NgMachine *m)
             }
             const z80_decoded_t d = *dp;
             if (domain == NG_NONE) { domain = NG_ZRAM; off = pc & 0x7ff; }
-            ng_cov_sound(m, pc, domain, off);
+            ng_cov_sound(m, pc, domain, off, &d);
             emit(m, NG_EXEC, NG_SOUND, domain, pc, off, d.length, d.opcode);
             cycles = z80_execute_decoded(c, &d);
             ++m->sound_interp;
@@ -1367,7 +1381,8 @@ static int sound_chain(NgMachine *m, uint64_t end)
     if (s->zcycle * 3 >= limit || ((s->ym_status & 3) && c->iff1)) return 0;
     c->irq = !!(s->ym_status & 3);
     const uint64_t before = c->cycles, stop = before + ((limit + 2) / 3 - s->zcycle);
-    ng_z80_sound_run(c, stop);
+    if (c->pc >= 0xf800u) z80_ram_run(c, s->zram, stop);
+    else ng_z80_sound_run(c, stop);
     s->zcycle += c->cycles - before;
     if (c->cycles != before) ++m->sound_native;
     return c->cycles != before;

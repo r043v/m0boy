@@ -23,7 +23,7 @@ namespace {
 
 constexpr uint8_t FC = 1, FN = 2, FPV = 4, FX = 8, FH = 16, FY = 32, FZ = 64, FS = 128, FALL = 0xff;
 
-enum class Flow { Seq, Jump, JumpCond, Djnz, Call, CallCond, Ret, RetCond, Reti, JumpDyn, Halt, Repeat, Ei, Bad };
+enum class Flow { Seq, Jump, JumpCond, Djnz, Call, CallCond, Ret, RetCond, Reti, JumpDyn, Halt, Repeat, Ei, Dynamic, Bad };
 
 struct Ins {
     uint16_t addr = 0;
@@ -232,7 +232,7 @@ private:
         }
         pend_cy_ = pend_rf_ = 0;
     }
-    std::string region_name(int r) const { return "r_" + std::to_string(r); }
+    std::string region_name(int r) const { return opt_.region_prefix + std::to_string(r); }
     std::string guard(const Dest& d) const {
         return "machine.page[" + std::to_string(d.guard_slot) + "] == " + std::to_string(d.guard_page);
     }
@@ -269,6 +269,14 @@ bool Emitter::decode(Loc loc, Ins& in) {
     in.loc = loc;
     if (!z80_decode(&c, &in.d)) return false;
     if (!p_.fits(loc, in.d.length) || !p_.translatable(in.d.group, in.d.opcode)) return false;
+    if (p_.dynamic_operand(loc)) {
+        /* Patched operands: the guard keeps the opcode byte only and the
+         * runtime decodes and executes the live bytes at this address. */
+        in.flow = Flow::Dynamic;
+        in.use = FALL;
+        in.def = 0;
+        return true;
+    }
     const z80_decoded_t& d = in.d;
     const unsigned op = d.opcode, x = op >> 6, y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
     flag_info(d, in.use, in.def, in.timed);
@@ -339,6 +347,7 @@ void Emitter::plan() {
         /* banked: one slot (and page) per region */
         bool split = !prev || in.loc > prev->loc + prev->d.length + 32 ||
                      (in.loc >> 16) != (prev->loc >> 16) || p_.slot_of(in.addr) != p_.slot_of(prev->addr) ||
+                     in.flow == Flow::Dynamic || prev->flow == Flow::Dynamic ||
                      (opt_.port && function_starts.count(in.loc) != 0);
         if (!split && regions_.back().size() >= opt_.max_region_instructions &&
             !(prev->falls() && prev->next_dest.loc == in.loc))
@@ -411,7 +420,8 @@ void Emitter::plan() {
                         Ins* t = find(in.target_dest.loc);
                         out |= t ? t->live_in : FALL;
                     }
-                    if (in.flow == Flow::Ret || in.flow == Flow::RetCond || in.flow == Flow::Reti || in.flow == Flow::JumpDyn)
+                    if (in.flow == Flow::Ret || in.flow == Flow::RetCond || in.flow == Flow::Reti ||
+                        in.flow == Flow::JumpDyn || in.flow == Flow::Dynamic)
                         out = FALL;
                     /* a forced sync may take an interrupt that pushes AF */
                     const uint8_t live_in = in.sync_forced ? FALL : static_cast<uint8_t>(in.use | (out & ~in.def));
@@ -845,6 +855,12 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
     case Flow::Seq:
         native_or_generic();
         break;
+    case Flow::Dynamic:
+        flush(o);
+        rflush(o);
+        o << "    { unsigned cy_ = sg_ram_op(" << hex(in.addr) << "); if (Z.fault) return; CY(cy_); return; }\n";
+        stats_->native++;
+        return;
     case Flow::Bad:
         flush(o);
         rflush(o);
@@ -1112,7 +1128,13 @@ void Emitter::emit_region(std::ostringstream& o, int r) {
     o << "\nvoid " << region_name(r) << "(void) {\n";
     if (opt_.defer_refresh) o << "    uint8_t sg_rf_ = 0;\n";
     if (opt_.stack_guard) o << "    ENTER();\n";
-    o << p_.region_guard(bytes);
+    {
+        std::vector<std::pair<Loc, unsigned>> guarded;
+        guarded.reserve(bytes.size());
+        for (const auto &b : bytes)
+            guarded.emplace_back(b.first, p_.guarded_bytes(b.first, b.second));
+        o << p_.region_guard(guarded);
+    }
     if (!opt_.precise && !opt_.sync_each_instruction && !opt_.port) o << "    SYNC(Z.pc);\n";
     o << "    switch (Z.pc) {\n";
     for (Loc a : reg) if (ins_[a].sw_case) o << "    case " << hex(addr_of(a)) << ": goto " << lab(a) << ";\n";
@@ -1235,7 +1257,8 @@ std::string Platform::mem_write(uint16_t a, const std::string& v) const { return
 /* Open-addressing table over the entry keys: one multiply, usually one probe
  * and no RAM (the lookup used to keep a direct-mapped cache in front of a
  * binary search).  Twice as many slots as entries, a power of two. */
-std::string hash_tables(const std::vector<Entry>& entries, bool wide, unsigned& bits) {
+std::string hash_tables(const std::vector<Entry>& entries, bool wide, unsigned& bits,
+                        const std::string& region_prefix) {
     std::ostringstream o;
     const char* key = wide ? "uint32_t" : "uint16_t";
     /* SG_ENTRY_ATTR (sg_gen.h): flash on the ESP8266, which reads it by

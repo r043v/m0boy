@@ -13,7 +13,6 @@ struct GenerateOptions {
     std::string sd_name; ///< 8.3 base of NAME.BIN, NAME.GG/.SMS, NAME.SAV; empty: derived from name
     TargetId target;
     std::vector<std::filesystem::path> coverage;
-    std::filesystem::path ram_image;   ///< 8 KiB snapshot of C000-DFFF from a played session (compiled in place)
     bool precise = false;          ///< sync before every instruction (differential tests)
     bool port = false;             ///< --sms-port: true-port mode (direct calls, constant ports, waits to events)
     unsigned sync_cycles = 0;      ///< EmitOptions::sync_cycles (40: bounded interrupt latency)
@@ -32,6 +31,8 @@ struct GenerateOptions {
 struct GenerateStats {
     size_t covered = 0, compiled = 0, speculative = 0, regions = 0, entries = 0, waits = 0;
     size_t ramps = 0;          ///< profiled padding instructions left to the interpreter
+    size_t z80_ram_compiled = 0, z80_ram_regions = 0;
+    size_t z80_ram_variant_omissions = 0, z80_ram_page_omissions = 0, z80_ram_patched = 0;
     bool cart_ram = false;
     size_t streamed_pages = 0; ///< Game Gear pages left on the SD card
     size_t pool_sectors = 0;   ///< Game Gear sectors of those pages kept in flash

@@ -440,7 +440,6 @@ static int m0recomp_run(int argc, char* argv[]) {
     bool meta_bpi_set = false;
     size_t meta_fill = 0;
     fs::path rom_plan;
-    fs::path ram_image;    /* --ram-image FILE: a session's C000-DFFF snapshot, compiled in place */
     fs::path meta_dir;
     std::string msx_mapper_name;
     bool msx_pack = false;
@@ -505,10 +504,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         } else if (arg == "--rtcode") {
             if (at + 1 < argc) {
                 g_rtcode.emplace_back(argv[++at]);
-            }
-        } else if (arg == "--ram-image") {
-            if (at + 1 < argc) {
-                ram_image = argv[++at];
             }
         } else if (arg == "--meta-compiler") {
             if (at + 1 >= argc) {
@@ -1265,7 +1260,6 @@ static int m0recomp_run(int argc, char* argv[]) {
         options.output = output_dir.empty() ? fs::path(options.name + (msx ? "_msx_" : mastersystem ? "_sms_" : gamegear ? "_gg_" : "_sg1000_") + target) : fs::path(output_dir);
         options.meta_templates = resolve_meta_dir(argv[0], meta_dir);
         options.coverage = coverage_paths;
-        options.ram_image = ram_image;
         options.code_budget_bytes = g_meta_code_budget;
         if (meta_bpi_set) options.bytes_per_instruction = meta_bpi;
         options.fill_bytes = meta_fill;
@@ -1283,6 +1277,9 @@ static int m0recomp_run(int argc, char* argv[]) {
                   << "  instructions:       " << stats.compiled << " compiled (" << stats.covered << " from the coverage, "
                   << stats.speculative << " reached from it)\n"
                   << "  regions:            " << stats.regions << ", " << stats.entries << " entries\n"
+                  << "  z80 RAM:            " << stats.z80_ram_compiled << " compiled in " << stats.z80_ram_regions
+                  << " regions; patched " << stats.z80_ram_patched << ", omitted variants "
+                  << stats.z80_ram_variant_omissions << ", omitted pages " << stats.z80_ram_page_omissions << "\n"
                   << (stats.ramps ? "  padding ramps:      " + std::to_string(stats.ramps) + " played instruction(s) of 00/FF runs left to the interpreter\n" : std::string())
                   << (stats.cart_ram ? (gamegear ? (target == "desktop" ? "  cartridge RAM:      32 KiB, 16 KiB window at 8000-BFFF\n"
                                                                             : target == "espboy" ? "  cartridge RAM:      8 KiB in RAM, saved in flash\n"

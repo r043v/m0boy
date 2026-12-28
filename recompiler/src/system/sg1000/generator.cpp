@@ -2,6 +2,7 @@
  * cartridge image, the runtime and, for META/Pokitto, the console drivers
  * shared with the Game Boy frontend. */
 #include "m0boy/deepeel_cov.h"
+#include "m0boy/cpu/z80/ram_code.h"
 #include "m0boy/rom_external.h"
 #include <cctype>
 #include "m0boy/sg1000_generator.h"
@@ -78,6 +79,7 @@ struct Profile {
     std::map<uint32_t, double> sector_rate; ///< fraction of the frames reading each ROM sector as data
     std::vector<Loc> entries;
     std::map<uint32_t, uint32_t> reads;   ///< frames reading each ROM sector, summed over the runs
+    std::vector<z80tr::RamInstruction> ram; ///< executed instructions in work RAM, from v1 ~ tokens
     bool cart_ram = false;
     bool rated = false;
 };
@@ -118,10 +120,12 @@ void locate(const RomMap& map, const m0boy::deepeel::CovLine& line, std::vector<
  * else by its share of the run's executions, averaged over the runs, so the
  * code of a long game session outranks the logos and menus that every run
  * repeats.  Otherwise the first occurrence wins. */
-Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sms, const RomMap& map, bool msx = false, bool banked_msx = false) {
+Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sms, const RomMap& map, bool msx = false, bool banked_msx = false,
+                      unsigned ram_base = 0, unsigned ram_size = 0) {
     Profile profile;
     const unsigned bank_shift = map.bank_shift;
     std::set<Loc> seen;
+    std::set<std::string> ram_seen;
     std::set<Loc> guessed; /* deepeel's static-only marks: compiled, after all that played */
     std::map<Loc, double> score;
     bool counted = true;
@@ -162,7 +166,19 @@ Profile read_coverage(const std::vector<fs::path>& files, bool gamegear, bool sm
                 continue;
             }
             m0boy::deepeel::CovLine l;
-            if (!m0boy::deepeel::parse_cov_line(line, l) || !l.code()) continue;
+            if (!m0boy::deepeel::parse_cov_line(line, l)) continue;
+            uint16_t ram_addr = 0;
+            std::vector<uint8_t> ram_bytes;
+            if (m0boy::deepeel::ram_insn(l, ram_addr, ram_bytes)) {
+                if (ram_size && ram_addr >= ram_base && ram_addr - ram_base + ram_bytes.size() <= ram_size) {
+                    std::string key = std::to_string(ram_addr) + ":";
+                    for (uint8_t b : ram_bytes) { char h[4]; snprintf(h, sizeof h, "%02x", b); key += h; }
+                    if (ram_seen.insert(key).second)
+                        profile.ram.push_back({ram_addr, std::move(ram_bytes)});
+                }
+                continue;
+            }
+            if (!l.code()) continue;
             if (!(l.flags & m0boy::deepeel::kStart)) continue;
             heads.push_back(l);
         }
@@ -277,15 +293,6 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         }
         rom.resize(m0_msx_padded(rom.size()), 0xff);
     }
-    std::vector<uint8_t> ram_image;
-    if (!o.ram_image.empty()) {
-        if (!gg) { error = "--ram-image needs a Game Gear or Master System cartridge"; return false; }
-        std::ifstream file(o.ram_image, std::ios::binary);
-        if (!file) { error = "Cannot read RAM image: " + o.ram_image.string(); return false; }
-        ram_image.assign(std::istreambuf_iterator<char>(file), {});
-        if (ram_image.size() > 0x2000) { error = "RAM image must hold at most 8 KiB (C000-DFFF)"; return false; }
-        ram_image.resize(0x2000, 0xff);
-    }
     const std::string system_name = msx ? "MSX" : o.mastersystem ? "Master System" : gg ? "Game Gear" : "SG-1000";
     try {
         const auto shared = o.meta_templates.parent_path() / "sg1000";
@@ -300,7 +307,13 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         const unsigned bank_shift = mapper == M0_MAPPER_KOREAN150 ? 13 : 14;
         const bool msx_banked = msx && msx_layout.mapper != M0_MSX_PLAIN;
         const RomMap map{ gg || msx_banked, msx ? msx_layout.base : 0u, msx_banked ? 13u : bank_shift, rom.size() };
-        Profile profile = read_coverage(o.coverage, gg, o.mastersystem, map, msx, msx_banked);
+        /* MSX RAM: the PC build holds the whole 64 KiB, the machine deepeel explores, so its snapshots
+         * load as they are; 16 KiB at C000 on the desktop oracle; the consoles' SRAM holds the top 8 KiB */
+        const unsigned msx_ram = o.target == TargetId::pc ? 65536 : o.target == TargetId::desktop ? 16384 : 8192;
+        const unsigned ram_base = msx ? 0x10000u - msx_ram : 0xC000u;
+        const unsigned ram_size = msx ? msx_ram : 0x4000u;
+        const unsigned ram_phys = msx ? msx_ram : gg ? 8192u : 1024u;
+        Profile profile = read_coverage(o.coverage, gg, o.mastersystem, map, msx, msx_banked, ram_base, ram_size);
         const auto& hot = profile.hot;
         const auto& entries = profile.entries;
         const auto& reads = profile.reads;
@@ -310,9 +323,6 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         const bool cart_on_card = gg && cart_ram && o.target != TargetId::desktop && o.target != TargetId::espboy &&
                                   o.target != TargetId::pc && o.target != TargetId::odroid && o.target != TargetId::aka;
         if (!gg) cart_ram = cart_ram && rom_size <= 0x8000 && !msx; /* 40/48 KiB boards: ROM at 8000 */
-        /* MSX RAM: the PC build holds the whole 64 KiB, the machine deepeel explores, so its snapshots
-         * load as they are; 16 KiB at C000 on the desktop oracle; the consoles' SRAM holds the top 8 KiB */
-        const unsigned msx_ram = o.target == TargetId::pc ? 65536 : o.target == TargetId::desktop ? 16384 : 8192;
 
         // compile.sh writes its log into the project directory before generation.
         auto foreign = [&] {
@@ -351,7 +361,6 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
                 eo.sync_stores = true; /* a store may reach a bank register: sync, then look the code up again */
             }
         }
-        eo.ram = ram_image;
         eo.entries.assign(entries.begin(), entries.end());
         /* Codemasters boards: checksum and its complement at 7FE6/7FE8 */
         if (gg) {
@@ -652,6 +661,16 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
             emit_image.insert(emit_image.end(), rom.begin(), rom.end());
         }
         write(src / "sg_gen.c", emit_code(msx && !msx_banked ? std::span<const uint8_t>(emit_image) : std::span<const uint8_t>(rom), hot_counts, eo, es));
+        z80tr::EmitStats zs;
+        {
+            z80tr::RamLayout layout;
+            layout.base = static_cast<uint16_t>(ram_base);
+            layout.size = ram_size;
+            layout.phys_size = ram_phys;
+            write(src / "sg_z80_ram.c", z80tr::emit_ram_code(profile.ram, layout, "sg_z80_ram.h", zs,
+                                                             false, false, true,
+                                                             "z80_ram_out", "z80_ram_in", msx ? 1u : 0u));
+        }
         { /* the instructions the firmware runs natively: their fetches never
            * reach the ROM (tools/profile traces the others, --rom-trace-skip) */
             std::ostringstream list;
@@ -667,6 +686,11 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         stats.ramps = es.ramps;
         stats.cart_ram = cart_ram;
         stats.waits = es.port_waits;
+        stats.z80_ram_compiled = zs.compiled;
+        stats.z80_ram_regions = zs.regions;
+        stats.z80_ram_variant_omissions = zs.ram_variant_omissions;
+        stats.z80_ram_page_omissions = zs.ram_page_omissions;
+        stats.z80_ram_patched = zs.ram_patched;
         if (o.port) {
             std::ostringstream w;
             w << "# " << system_name << " port waits: " << es.port_waits << " recognised\n";
@@ -712,8 +736,7 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
                << "#define SG_ROM_STREAM " << (streamed ? 1 : 0) << "\n"
                << "#define GG_MAPPER " << mapper << " /* 0 Sega, 1 Codemasters, 2 Korean 150-in-1 */\n"
                << "#define GG_CART_SD " << (cart_on_card ? 1 : 0) << " /* cartridge RAM in the save file */\n"
-               << "#define GG_SMS " << (o.mastersystem ? 1 : 0) << " /* Master System */\n"
-               << "#define SG_RAM_ROM " << (ram_image.empty() ? 0 : 1) << " /* the C000-DFFF snapshot compiles (--ram-image) */\n";
+               << "#define GG_SMS " << (o.mastersystem ? 1 : 0) << " /* Master System */\n";
         /* The game's files on the card share the .BIN's 8.3 base; the
          * firmware looks for them in the folder of its own .BIN. */
         if (!esp) config << "#define GG_BIN_NAME83 \"" << name83(sd, "BIN") << "\"\n";
@@ -819,6 +842,11 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
             write(src / "sg_rom_id.h", rom_id_header("SG", rom.data(), rom.size(), o.name));
             copy_template(o.meta_templates.parent_path() / "common/runtime/m0_rom_ext.h", src / "m0_rom_ext.h");
         }
+        config << "#define SG_Z80_RAM_HOOKS 1\n"
+               << "#define SG_Z80_RAM_BASE " << ram_base << "u\n"
+               << "#define SG_Z80_RAM_SIZE " << ram_size << "u\n"
+               << "#define SG_Z80_RAM_PHYS_SIZE " << ram_phys << "u\n"
+               << "#define SG_Z80_RAM_NATIVE 1\n";
         write(src / "sg_config.h", config.str());
         std::ostringstream data;
         data << "#include <stdint.h>\n#include <stddef.h>\n"
@@ -914,7 +942,7 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         /* the Z80 engine both consoles run (the memory map differs, see
          * sg_gen.h), and the PSG sample generation sg_audio.c / gg_psg.c
          * include (sg_psg.h) */
-        for (const char* name : { "sg_gen.h", "z80_region.h", "sg_psg.h", "m0_divide.h", "m0_scale.h", "m0_idle.h", "m0_pal16.h", "m0_partial_cov.h", "m0_train.h" })
+        for (const char* name : { "sg_gen.h", "sg_z80_ram.h", "z80_region.h", "sg_psg.h", "m0_divide.h", "m0_scale.h", "m0_idle.h", "m0_pal16.h", "m0_partial_cov.h", "m0_train.h" })
             copy_template(common_dir / "runtime" / name, src / name);
         if (gg) copy_template(common_dir / "runtime/m0_sega_mapper.h", src / "m0_sega_mapper.h");
         copy_template(common_dir / "runtime/m0_rom_codec.h", src / "m0_rom_codec.h");
@@ -939,7 +967,7 @@ bool generate(const fs::path& path, const GenerateOptions& o, GenerateStats& sta
         const std::string core_sources = gg ? "${SRC}/z80.c ${SRC}/gg.c ${SRC}/gg_psg.c ${SRC}/gg_vdp.c"
                                             : msx ? "${SRC}/z80.c ${SRC}/sg1000.c ${SRC}/msx.c ${SRC}/msx_ay.c ${SRC}/tms9918.c"
                                             : "${SRC}/z80.c ${SRC}/sg1000.c ${SRC}/sg_audio.c ${SRC}/tms9918.c";
-        const std::string generated_sources = "${SRC}/sg_gen.c ${SRC}/sg_rom.c";
+        const std::string generated_sources = "${SRC}/sg_gen.c ${SRC}/sg_z80_ram.c ${SRC}/sg_rom.c";
         const std::string render_asm = gg ? "gg_render_asm.S" : "sg_render_asm.S";
         const std::string firmware_sources = core_sources + " " + generated_sources + " ${SRC}/" + main_cpp +
                                               " ${SRC}/" + render_asm + (gg ? " ${SRC}/m0_rom_lzss.S ${SRC}/m0_copy.S" : msx_packed ? " ${SRC}/m0_rom_lzss.S" : "") +

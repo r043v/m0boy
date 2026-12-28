@@ -737,6 +737,10 @@ M0_TL uint32_t sg_exec_refused;
 M0_TL uintptr_t sg_pool_sp;
 #endif
 
+#if defined(SG_Z80_RAM_NATIVE) && SG_Z80_RAM_NATIVE
+int sg_z80_ram_run(void);
+#endif
+
 static void dispatch_one(int compiled) {
     gg_t *m = &machine;
     if (m->cpu.halted) {
@@ -749,8 +753,13 @@ static void dispatch_one(int compiled) {
         return;
     }
     sg_fn fn = compiled && m->lookup ? m->lookup(m->cpu.pc) : 0;
-    if (fn) { m->compiled++; fn(); }
-    else sg_interp_block();
+    if (fn) { m->compiled++; fn(); return; }
+#if defined(SG_Z80_RAM_NATIVE) && SG_Z80_RAM_NATIVE
+    if (compiled && m->lookup &&
+        (uint32_t)(uint16_t)(m->cpu.pc - SG_Z80_RAM_BASE) < SG_Z80_RAM_SIZE &&
+        sg_z80_ram_run()) { m->compiled++; return; }
+#endif
+    sg_interp_block();
 }
 
 void sg_exec(void) {
@@ -885,11 +894,32 @@ static int ram_outx(void) {
 
 #include "m0_partial_cov.h"
 #ifdef M0_COV_AVAILABLE
+static uint8_t cov_ram_read(void *u, uint16_t a) {
+    (void)u;
+    return machine.ram[a & 8191u];
+}
 /* the interpreter's block, each ROM instruction reported in gg_host's
  * --coverage format; its first one is where compiled code was missing */
 static __attribute__((noinline)) void interp_reported(unsigned n) {
     for (int entry = 1; n < 32; n++, entry = 0) {
         const uint16_t pc = machine.cpu.pc;
+        if (pc >= 0xc000) {
+            z80_t t = machine.cpu;
+            z80_decoded_t d;
+            t.user = 0; t.read = cov_ram_read;
+            if (z80_decode(&t, &d) && d.length >= 1 && d.length <= 4) {
+                uint8_t bytes[4];
+                uint64_t h = 1469598103934665603ull ^ pc;
+                for (unsigned k = 0; k < d.length; k++) {
+                    bytes[k] = cov_ram_read(0, (uint16_t)(pc + k));
+                    h = (h ^ bytes[k]) * 1099511628211ull;
+                }
+                if (m0_cov_fresh(h | 1))
+                    m0_cov_add_z80_v1(pc, 1u | 32u | (entry ? 2u : 0u), bytes, d.length);
+            }
+            if (!interp_step()) break;
+            continue;
+        }
         /* in ROM: below $C000, unless cartridge RAM covers the last slot */
         if (pc < 0xc000 && (GG_KOREAN150 || !(pc >= 0x8000 && (machine.ram_ctl & 8))) && !GG_CM_RAM_AT(pc)) {
             const uint32_t loc = gg_location(pc);
@@ -906,16 +936,16 @@ static __attribute__((noinline)) void interp_reported(unsigned n) {
 #endif
 
 void sg_interp_block(void) {
-    unsigned n = 0;
-    if (machine.cpu.pc >= 0xc000)
-        for (int r; n < 32 && (r = ram_outx()) != 0; n++) if (r < 0) return;
 #ifdef M0_COV_AVAILABLE
     if (m0_cov_on(GG_IS_SMS ? "# deepeel sms coverage v1: bank offset flags hits @address ~context\n"
                             : "# deepeel gg coverage v1: bank offset flags hits @address ~context\n")) {
-        interp_reported(n);
+        interp_reported(0);
         return;
     }
 #endif
+    unsigned n = 0;
+    if (machine.cpu.pc >= 0xc000)
+        for (int r; n < 32 && (r = ram_outx()) != 0; n++) if (r < 0) return;
     if (n < 32) (void)interp_run(32 - n);
 }
 

@@ -206,7 +206,7 @@ build/bin/m0recomp jeu.gg --target pc \
   -o output/jeu-pc
 ```
 
-### Couverture commune et code en RAM (--ram-image)
+### Couverture commune et code en RAM
 
 `--coverage-map` est retiré : m0recomp ne fait aucune analyse statique. La
 couverture v1 de deepeel nomme déjà les fenêtres CPU par ses jetons `@` et les
@@ -214,14 +214,19 @@ têtes d'instruction par le drapeau 32 (`kStart`), y compris celles de la
 clôture statique ; le générateur ne compile que ces têtes. Toute adresse hors
 de la couverture reste à l'interpréteur.
 
-`--ram-image` (paire avec `gg_host --ram-rom-out`) compile le code que le jeu
-écrit lui-même en C000-DFFF, d'après l'instantané d'une session. **Expérimental
-et non validé** : sur Cosmic Spacehead le différentiel précis diverge (frame 6,
-+6 T-states) — les données que le code RAM lit changent entre l'instantané et
-l'exécution, et le timing mesuré au moment de la génération ne correspond plus.
-À n'utiliser qu'avec une vérification `--meta-precise` vs `--interp` sur la
-session visée ; hors de cette vérification, le repli interpréteur reste le
-comportement sûr.
+Le code exécuté en RAM est compilé depuis les lignes v1 que le runtime exporte
+quand l'interpréteur doit encore l'exécuter : le jeton `~` porte les octets de
+l'instruction (bit 63 et longueur), le jeton `@` son adresse. `emit_ram_code`
+(`ram_code.cpp`) produit des régions gardées par comparaison des octets vivants
+et bornées à un budget de pages ; `sg_z80_ram.c` sert SG-1000, Master System,
+Game Gear et MSX (`sg1000.c`/`gg.c`), `sound_ram.c` la Neo Geo, `md_full_z80.c`
+la Mega Drive (miroir 2000-3FFF compris) et `ngp_z80_gen.c` la Neo Geo Pocket.
+Un opcode vu avec au moins trois opérandes patchées à la même adresse est
+confié à une exécution dynamique qui relit les octets courants en RAM ; les
+compteurs `patched`, `omitted variants` et `omitted pages` sont imprimés à la
+génération. L'ancien instantané `--ram-image` est retiré : une réécriture de
+code hors session observée reste couverte par les gardes et par l'interpréteur
+de repli, qui réexporte la ligne manquante.
 cmake -G Ninja -S output/jeu-pokitto/host -B output/jeu-pokitto/host/build
 ninja -C output/jeu-pokitto/host/build
 cmake -G Ninja -S output/jeu-pokitto -B output/jeu-pokitto/build -DCMAKE_TOOLCHAIN_FILE=arm-toolchain.cmake

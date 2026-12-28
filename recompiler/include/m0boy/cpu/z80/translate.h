@@ -51,6 +51,7 @@ struct Options {
     size_t max_region_instructions = 200;
     std::vector<Loc> entries; ///< dynamic jump targets seen by profiling
     bool entry_all = false;   ///< every instruction is an entry of the dispatch
+    std::string region_prefix = "r_"; ///< generated region function prefix (RAM code uses its own)
 };
 
 struct EmitStats {
@@ -60,6 +61,9 @@ struct EmitStats {
     size_t port_waits = 0; ///< true-port waits recognised (polling loops, self-jumps)
     std::vector<std::string> port_wait_rows;
     size_t ramps = 0;      ///< profiled instructions left out: runs of 00 (NOP) or FF (RST 38) padding
+    size_t ram_variant_omissions = 0; ///< RAM instruction variants not statically compiled (>2 patches at one address)
+    size_t ram_page_omissions = 0;    ///< RAM instructions left out after the 16 page limit
+    size_t ram_patched = 0;           ///< RAM addresses whose patched operands are decoded at run time
     std::vector<uint32_t> locations; ///< every compiled instruction (Loc), ascending
 };
 
@@ -90,6 +94,10 @@ public:
     virtual uint8_t byte_at(Loc loc) const = 0;
     /// The instruction of `length` bytes at loc may be compiled.
     virtual bool fits(Loc loc, unsigned length) const = 0;
+    /// True for a RAM instruction whose operand bytes must be read at run time.
+    virtual bool dynamic_operand(Loc) const { return false; }
+    /// Bytes whose match guards the region: shorter for a dynamic instruction.
+    virtual unsigned guarded_bytes(Loc, unsigned length) const { return length; }
     /// False: left to the interpreter whatever its place (group 0 base, 1 CB, 2 ED).
     virtual bool translatable(unsigned /*group*/, unsigned /*opcode*/) const { return true; }
     /// True when the program holds a BIT n,(HL) that can expose MEMPTR (WZ);
@@ -136,6 +144,7 @@ std::string translate(Platform &platform, const std::vector<HotLoc> &hot, const 
 std::string hex(unsigned v, int w = 4);
 /// Open-addressing hash lookup over (key, region) pairs: tables and the
 /// search loop of `fn sg_gen_lookup(uint16_t pc)`.
-std::string hash_tables(const std::vector<Entry> &entries, bool wide_keys, unsigned &bits);
+std::string hash_tables(const std::vector<Entry> &entries, bool wide_keys, unsigned &bits,
+                        const std::string &region_prefix = "r_");
 
 } // namespace m0boy::z80tr

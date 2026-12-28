@@ -374,6 +374,9 @@ void sg_halt(void) {
 /* Nested loops need this much C stack: regions they call must pass their
  * entry guard, or no progress is made. */
 #define SG_EXEC_HEADROOM 768u
+#if defined(SG_Z80_RAM_NATIVE) && SG_Z80_RAM_NATIVE
+int sg_z80_ram_run(void);
+#endif
 
 static void dispatch_one(int compiled) {
     sg1000_t *m = &machine;
@@ -387,8 +390,16 @@ static void dispatch_one(int compiled) {
         return;
     }
     sg_fn fn = compiled && m->lookup ? m->lookup(m->cpu.pc) : 0;
-    if (fn) { m->compiled++; fn(); }
-    else sg_interp_block();
+    if (fn) { m->compiled++; fn(); return; }
+#if defined(SG_Z80_RAM_NATIVE) && SG_Z80_RAM_NATIVE
+    if (compiled && m->lookup &&
+        (uint32_t)(uint16_t)(m->cpu.pc - SG_Z80_RAM_BASE) < SG_Z80_RAM_SIZE
+#if SG_MSX
+        && m->wr_win[m->cpu.pc >> 13] != 0
+#endif
+        && sg_z80_ram_run()) { m->compiled++; return; }
+#endif
+    sg_interp_block();
 }
 
 void sg_exec(void) {
@@ -494,11 +505,52 @@ static void interp_one(void) { (void)interp_run(1); }
 
 #include "m0_partial_cov.h"
 #ifdef M0_COV_AVAILABLE
+
+#if defined(M0_COV_AVAILABLE)
+static uint8_t cov_ram_read(void *u, uint16_t a) {
+    sg1000_t *m = (sg1000_t *)u;
+#if SG_MSX
+    const unsigned w = a >> 13;
+    const uint8_t *p = m->rd_win[w];
+    if (p >= m->ram && p < m->ram + sizeof m->ram) return p[a & 0x1fff];
+    return 0xff;
+#else
+    return m->ram[a & (sizeof m->ram - 1)];
+#endif
+}
+static int cov_ram_mapped(const sg1000_t *m, uint16_t pc) {
+#if SG_MSX
+    const unsigned w = pc >> 13;
+    const uint8_t *p = m->rd_win[w];
+    return p >= m->ram && p < m->ram + sizeof m->ram;
+#else
+    (void)m; return pc >= 0xc000;
+#endif
+}
+#endif
+
 /* the interpreter's block, each cartridge instruction reported in sg_host's
  * --coverage format; its first one is where compiled code was missing */
 static __attribute__((noinline)) void interp_reported(void) {
     for (int n = 0, entry = 1; n < 32; n++, entry = 0) {
         const uint16_t pc = machine.cpu.pc;
+        if (cov_ram_mapped(&machine, pc)) {
+            z80_t t = machine.cpu;
+            z80_decoded_t d;
+            t.user = &machine; t.read = cov_ram_read;
+            if (z80_decode(&t, &d) && d.length >= 1 && d.length <= 4) {
+                uint8_t bytes[4];
+                uint64_t h = 1469598103934665603ull ^ pc;
+                for (unsigned k = 0; k < d.length; k++) {
+                    bytes[k] = cov_ram_read(&machine, (uint16_t)(pc + k));
+                    h = (h ^ bytes[k]) * 1099511628211ull;
+                }
+                if (m0_cov_fresh(h | 1))
+                    m0_cov_add_z80_v1(pc, 1u | 32u | (entry ? 2u : 0u), bytes, d.length);
+            }
+            if (!interp_step()) break;
+            continue;
+        }
 #if SG_MSX
         const uint32_t loc = msx_location(pc);
         const int in_rom = loc != ~0u && pc >= 0x4000 && pc < 0xc000;

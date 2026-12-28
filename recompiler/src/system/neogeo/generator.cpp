@@ -1,6 +1,7 @@
 #include "m0boy/console_project.h"
 #include "generator.h"
 #include "../../cpu/m68k/emitter.h"
+#include "m0boy/cpu/z80/ram_code.h"
 #include "z80_emitter.h"
 #include "m0boy/deepeel_cov.h"
 #include "m0boy/system.h"
@@ -8,6 +9,7 @@ extern "C" {
 #include "neogeo_rom.h"
 }
 #include <algorithm>
+#include <cstdio>
 #include <array>
 #include <fstream>
 #include <iostream>
@@ -42,6 +44,7 @@ size_t banks(uint32_t size) { return (size_t(size) + 0x3fff) & ~size_t(0x3fff); 
 std::vector<uint8_t> read_starts(const std::vector<fs::path> &paths, const NgRoms &rom,
                                  std::vector<SoundCovLine> &m_lines,
                                  std::vector<SoundCovLine> &sm1_lines,
+                                 std::vector<z80tr::RamInstruction> &ram_lines,
                                  std::string &error)
 {
     std::vector<uint8_t> starts(banks(rom.p.size) + banks(rom.bios.size) + banks(rom.m.size) + banks(rom.sm1.size));
@@ -58,6 +61,7 @@ std::vector<uint8_t> read_starts(const std::vector<fs::path> &paths, const NgRom
         l.hits = hits;
         (sm1 ? sm1_lines : m_lines).push_back(std::move(l));
     };
+    std::set<std::string> ram_seen;
     for (const fs::path &path : paths) {
         std::ifstream in(path);
         if (!in) {
@@ -66,6 +70,17 @@ std::vector<uint8_t> read_starts(const std::vector<fs::path> &paths, const NgRom
             return starts;
         }
         deepeel::each_cov_line(in, [&](const deepeel::CovLine &line) {
+            uint16_t ram_addr = 0;
+            std::vector<uint8_t> ram_bytes;
+            if (deepeel::ram_insn(line, ram_addr, ram_bytes)) {
+                if (ram_addr < 0xf800u || ram_bytes.empty() || ram_bytes.size() > 4 ||
+                    ram_addr + ram_bytes.size() > 0x10000u) return;
+                std::string key = std::to_string(ram_addr) + ":";
+                for (uint8_t b : ram_bytes) { char h[4]; snprintf(h, sizeof h, "%02x", b); key += h; }
+                if (ram_seen.insert(key).second)
+                    ram_lines.push_back({ram_addr, std::move(ram_bytes)});
+                return;
+            }
             if (!line.code() || !(line.flags & deepeel::kStart)) return;
             /* deepeel marks every instruction start, static marks included */
             if (line.at() < starts.size()) starts[line.at()] = 1, ++found;
@@ -90,7 +105,8 @@ bool write_file(const fs::path &path, const std::string &text)
 
 // The C of both CPUs into `dir`, with the sources.cmake the runtime includes.
 bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint8_t> &coverage,
-                  const std::vector<SoundCovLine> &m_lines, const std::vector<SoundCovLine> &sm1_lines, std::string &error,
+                  const std::vector<SoundCovLine> &m_lines, const std::vector<SoundCovLine> &sm1_lines,
+                  const std::vector<z80tr::RamInstruction> &ram_lines, std::string &error,
                   bool port)
 {
     // P-ROM: the first MiB at 0, then every bank of the $200000 window the coverage
@@ -124,7 +140,7 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
         error = "the coverage holds no 68000 code";
         return false;
     }
-    std::vector<std::string> names{"main.c", "sound.c"};
+    std::vector<std::string> names{"main.c", "sound.c", "sound_ram.c"};
     bool ok = write_file(dir / "main.c", main_code);
     for (size_t i = 0; i < chunks.size(); ++i) {
         names.push_back("main.c-" + std::to_string(i) + ".c");
@@ -134,6 +150,17 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
     const std::string sound_code = emit_z80(
         {rom.m.bytes, rom.m.size}, {rom.sm1.bytes, rom.sm1.size}, m_lines, sm1_lines, z80_stats);
     ok &= write_file(dir / "sound.c", sound_code);
+    z80tr::EmitStats ram_stats;
+    z80tr::RamLayout ram_layout;
+    ram_layout.base = 0xf800; ram_layout.size = 0x800; ram_layout.phys_size = 0x800;
+    const std::string sound_ram_code = z80tr::emit_ram_code(
+        ram_lines, ram_layout, "neogeo_z80_ram.h", ram_stats, false, false, true, "ng_z80_out", "ng_z80_in");
+    ok &= write_file(dir / "sound_ram.c", sound_ram_code);
+    z80_stats.ram_compiled = ram_stats.compiled;
+    z80_stats.ram_regions = ram_stats.regions;
+    z80_stats.ram_patched = ram_stats.ram_patched;
+    z80_stats.ram_variant_omissions = ram_stats.ram_variant_omissions;
+    z80_stats.ram_page_omissions = ram_stats.ram_page_omissions;
     std::string list = "set(NEOGEO_NATIVE_SOURCES\n";
     for (const auto &name : names) list += "    \"${CMAKE_CURRENT_LIST_DIR}/" + name + "\"\n";
     ok &= write_file(dir / "sources.cmake", list + ")\n");
@@ -148,8 +175,10 @@ bool write_native(const fs::path &dir, const NgRoms &rom, const std::vector<uint
             write_file(dir / "neogeo_config.h", "#pragma once\n#ifndef NG_PORT\n#define NG_PORT 1\n#endif\n");
         }
         std::cout << "68000=" << stats.compiled << '/' << heads << " instructions/starts, " << stats.regions
-                   << " regions, " << banks.size() << " window bank(s); Z80=" << z80_stats.compiled << " instructions, " << z80_stats.regions
-                   << " regions\n";
+                  << " regions, " << banks.size() << " window bank(s); Z80=" << z80_stats.compiled << " instructions, " << z80_stats.regions
+                  << " regions; Z80-RAM=" << z80_stats.ram_compiled << " instructions, " << z80_stats.ram_regions
+                  << " regions, patched " << z80_stats.ram_patched << ", omitted variants "
+                  << z80_stats.ram_variant_omissions << ", omitted pages " << z80_stats.ram_page_omissions << "\n";
     }
     return ok;
 }
@@ -165,7 +194,8 @@ bool generate(const fs::path &targets, const fs::path &cart, const std::vector<f
         return false;
     }
     std::vector<SoundCovLine> m_lines, sm1_lines;
-    const std::vector<uint8_t> map = read_starts(coverage, rom, m_lines, sm1_lines, error);
+    std::vector<z80tr::RamInstruction> ram_lines;
+    const std::vector<uint8_t> map = read_starts(coverage, rom, m_lines, sm1_lines, ram_lines, error);
     bool ok = !map.empty();
     if (ok) {
         fs::remove_all(output / "native");
@@ -209,7 +239,7 @@ bool generate(const fs::path &targets, const fs::path &cart, const std::vector<f
                   "    target_compile_definitions(m0boy_neogeo_runtime PUBLIC NG_VIDEO_CAPTURE=1)\n"
                   "    target_link_libraries(neogeo_host PRIVATE Vulkan::Vulkan)\nendif()\n");
         }
-        ok = write_native(output / "native", rom, map, m_lines, sm1_lines, error, port);
+        ok = write_native(output / "native", rom, map, m_lines, sm1_lines, ram_lines, error, port);
         if (ok) {
             project::PcProgram host; host.exe = "neogeo_host"; host.includes = {"neogeo/runtime", "m68k/runtime", "megadrive/runtime", "sg1000/runtime", "common/runtime", "consoles/pc"};
             host.sources = {"neogeo/host/neogeo_host.c", "neogeo/runtime/neogeo.c", "neogeo/runtime/neogeo_audio.c", "neogeo/runtime/neogeo_bios_hle.c",

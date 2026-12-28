@@ -625,7 +625,7 @@ class Program:
             c.label("idle")
             c.emit(0x18, 0xFE)                        # JR idle
         else:
-            if self.ram_copy and s["kind"] in ("md", "ngp"):
+            if self.ram_copy and s["kind"] in ("md", "ngp", "neogeo"):
                 src, dst, code = self.ram_copy
                 c.emit(0x21, *imm16(src)); c.emit(0x11, *imm16(dst))
                 c.emit(0x01, *imm16(len(code))); c.emit(0xED, 0xB0)
@@ -723,6 +723,12 @@ def sega_coverage(program: Program, drop=None):
             continue
         rows.append(f"{bank:02x} {off_field:04x} 21 1 @{pc:04x} ~{ctx:06x}")
         rows.append(f"# entry {loc:x}")
+    for pc, data in program.ram_copy_starts:
+        b = bytes(data)
+        ctx = (1 << 63) | ((len(b) & 7) << 32)
+        for k, v in enumerate(b):
+            ctx |= v << (8 * k)
+        rows.append(f"00 {pc & 0xffff:04x} 21 1 @{pc & 0xffff:04x} ~{ctx:016x}")
     return rows
 
 
@@ -845,7 +851,9 @@ def filter_miss(target, src: Path, dst: Path, meta=None):
             if l and not l.startswith("#"):
                 meta_line = lines[i + 1] if i + 1 < len(lines) else ""
                 mm = re.match(r"# rom ([0-9a-fA-F]+)", meta_line)
-                if mm and mbase <= int(mm.group(1), 16) < mbase + 0x10000:
+                cm = re.search(r"~([0-9a-fA-F]+)", l)
+                is_ram = bool(cm and ((int(cm.group(1), 16) >> 63) & 1))
+                if is_ram or (mm and mbase <= int(mm.group(1), 16) < mbase + 0x10000):
                     kept.append(l); n += 1
             i += 1
         dst.write_text("\n".join(kept) + ("\n" if kept else ""))
@@ -980,8 +988,10 @@ def check_target(cli, target, seed, work, cov_return=True):
     work.mkdir(parents=True)
     spec = SPECS[target]
     frames = spec["frames"]
-    strict = Program(target, seed, strict=True, features=(
-        {"bank"} if target in ("sms", "gg") else set()))
+    strict_features = {"ram_copy", "ram_src"}
+    if target in ("sms", "gg"):
+        strict_features.add("bank")
+    strict = Program(target, seed, strict=True, features=strict_features)
     strict.build()
     prog = Program(target, seed, strict=False)
     prog.build()
@@ -995,11 +1005,13 @@ def check_target(cli, target, seed, work, cov_return=True):
         thin_cov = write_cov(work / "thin.cov", header, thin_rows(full_rows, seed))
         rom_path.write_bytes(bytes(prog.image))
         # precise full
-        exe_p, _, _ = build_project(cli, system, spec["target"], rom_path, work / "full_precise",
+        exe_p, report_p, _ = build_project(cli, system, spec["target"], rom_path, work / "full_precise",
                                     [full_cov], ["--meta-precise"])
+        assert re.search(r"z80 RAM:\s+[1-9]\d* compiled", report_p), report_p
         # fast full
-        exe_f, _, _ = build_project(cli, system, spec["target"], rom_path, work / "full_fast",
+        exe_f, report_f, _ = build_project(cli, system, spec["target"], rom_path, work / "full_fast",
                                     [full_cov], [])
+        assert re.search(r"z80 RAM:\s+[1-9]\d* compiled", report_f), report_f
         out_i = run_host(target, exe_p, rom_path, frames, interp=True)
         si = summary(target, out_i)
         for tag, exe in (("precise", exe_p), ("fast", exe_f)):
@@ -1022,8 +1034,9 @@ def check_target(cli, target, seed, work, cov_return=True):
             n1 = len(cov_lines(miss1))
             assert n1 > 0, f"{target}: thinned build reported no miss ({miss1})"
             merged = [full_cov, miss1]
-            exe_r, _, _ = build_project(cli, system, spec["target"], rom_path,
+            exe_r, report_r, _ = build_project(cli, system, spec["target"], rom_path,
                                         work / "regen", merged, ["--meta-precise"])
+            assert re.search(r"z80 RAM:\s+[1-9]\d* compiled", report_r), report_r
             miss2 = work / "miss2.cov"
             out_r = run_host(target, exe_r, rom_path, frames, miss=miss2)
             n2 = len(cov_lines(miss2))
@@ -1111,6 +1124,12 @@ def check_target(cli, target, seed, work, cov_return=True):
                 for pc, off, data in code.starts:
                     idx = mbase + off
                     rows.append(f"{idx >> 14:02x} {idx & 0x3fff:04x} 21 1 @{pc:04x} ~0")
+            for pc, data in program.ram_copy_starts:
+                b = bytes(data)
+                ctx = (1 << 63) | ((len(b) & 7) << 32)
+                for k, v in enumerate(b):
+                    ctx |= v << (8 * k)
+                rows.append(f"00 {pc & 0xffff:04x} 21 1 @{pc & 0xffff:04x} ~{ctx:016x}")
             return rows
         # full program differential
         cart_f = work / "full.zip"
@@ -1119,6 +1138,7 @@ def check_target(cli, target, seed, work, cov_return=True):
         exe_full, report_full, _ = build_project(cli, "neogeo", "desktop", cart_f,
                                                  work / "full", [full_f], [])
         assert "Z80=" in report_full, report_full
+        assert re.search(r"Z80-RAM=[1-9]\d*", report_full), report_full
         out_i = run_host(target, exe_full, cart_f, frames, interp=True)
         out_n = run_host(target, exe_full, cart_f, frames)
         if summary(target, out_n) != summary(target, out_i):
@@ -1147,7 +1167,8 @@ def check_target(cli, target, seed, work, cov_return=True):
             assert n1 > 0, "neogeo: thinned build reported no Z80 miss"
             merged = work / "merged.cov"
             merged.write_text(thin.read_text() + f1.read_text())
-            exe_r, _, _ = build_project(cli, "neogeo", "desktop", cart, work / "regen", [merged], [])
+            exe_r, report_r, _ = build_project(cli, "neogeo", "desktop", cart, work / "regen", [merged], [])
+            assert re.search(r"Z80-RAM=[1-9]\d*", report_r), report_r
             miss2 = work / "miss2.cov"
             out_r = run_host(target, exe_r, cart, frames, miss=miss2)
             f2 = work / "miss2.z80.cov"

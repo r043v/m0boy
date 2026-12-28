@@ -258,18 +258,19 @@ static inline void z80_save(z80_t *z, uint16_t addr, uint8_t value) {
 static void z80_note(MdFull *m) {
     z80_t *z = &m->sound_cpu;
     z80_decoded_t d;
-    if (z->pc >= 0x2000u || !z80_decode(z, &d) || d.length > 4 || z->pc + d.length > 0x2000u) return;
+    const uint16_t base = z->pc & 0x1fffu;
+    if (z->pc >= 0x4000u || !z80_decode(z, &d) || d.length > 4 || base + d.length > 0x2000u) return;
     uint32_t h = z->pc;
-    for (unsigned k = 0; k < d.length; k++) h = (h ^ m->zram[z->pc + k]) * 0x01000193u;
+    for (unsigned k = 0; k < d.length; k++) h = (h ^ m->zram[base + k]) * 0x01000193u;
     for (unsigned probe = 0; probe < 64; probe++) {
         struct MdZ80Seen *e = &m->z80_seen[(h + probe) % MD_Z80_SEEN];
         if (!e->length) {
             e->pc = z->pc;
             e->length = (uint8_t)d.length;
-            memcpy(e->bytes, m->zram + z->pc, d.length);
+            memcpy(e->bytes, m->zram + base, d.length);
             return;
         }
-        if (e->pc == z->pc && e->length == d.length && !memcmp(e->bytes, m->zram + z->pc, d.length)) return;
+        if (e->pc == z->pc && e->length == d.length && !memcmp(e->bytes, m->zram + base, d.length)) return;
     }
 }
 
@@ -279,13 +280,14 @@ static void z80_note(MdFull *m) {
 static void z80_cov_report(MdFull *m) {
     z80_t *z = &m->sound_cpu;
     const uint16_t pc = z->pc;
-    if (pc >= 0x2000u || !m0_cov_on("# deepeel md coverage v1: bank offset flags hits @address ~context\n")) return;
+    const uint16_t base = pc & 0x1fffu;
+    if (pc >= 0x4000u || !m0_cov_on("# deepeel md coverage v1: bank offset flags hits @address ~context\n")) return;
     z80_decoded_t d;
-    if (!z80_decode(z, &d) || d.length < 1 || d.length > 4 || pc + d.length > 0x2000u) return;
+    if (!z80_decode(z, &d) || d.length < 1 || d.length > 4 || base + d.length > 0x2000u) return;
     uint64_t h = 1469598103934665603ull ^ pc;
-    for (unsigned k = 0; k < d.length; k++) h = (h ^ m->zram[pc + k]) * 1099511628211ull;
+    for (unsigned k = 0; k < d.length; k++) h = (h ^ m->zram[base + k]) * 1099511628211ull;
     if (!m0_cov_fresh(h | 1)) return;
-    m0_cov_add_z80_v1(pc, 1u | 32u, m->zram + pc, d.length);
+    m0_cov_add_z80_v1(pc, 1u | 32u, m->zram + base, d.length);
 }
 #endif
 

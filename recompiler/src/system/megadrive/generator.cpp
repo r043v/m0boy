@@ -75,6 +75,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         copy_template(o.targets_dir / "sg1000/runtime" / n, src / n);
     for (const char *n : {"z80_ram.h", "z80_region.h", "m0_idle.h"})
         copy_template(o.targets_dir / "common/runtime" / n, src / n);
+    copy_template(tpl / "runtime" / "md_z80_ram.h", src / "md_z80_ram.h");
     if (pc) {
         copy_template(tpl / "platform/md_full_pc.c", src / "md_full_pc.c");
         /* the harness's --explore player */
@@ -109,12 +110,15 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
             uint16_t ram_addr = 0;
             std::vector<uint8_t> bytes;
             if (m0boy::deepeel::ram_insn(l, ram_addr, bytes)) {
-                if (ram_addr >= 0x2000u || bytes.empty() || bytes.size() > 4 ||
-                    ram_addr + bytes.size() > 0x2000u) return;
-                std::string key = std::to_string(ram_addr) + ":";
-                for (uint8_t b : bytes) { char h[4]; snprintf(h, sizeof h, "%02x", b); key += h; }
-                if (!sound_seen.insert(key).second) return;
-                sound.push_back({ram_addr, std::move(bytes)});
+                if (ram_addr >= 0x4000u || bytes.empty() || bytes.size() > 4 ||
+                    ram_addr + bytes.size() > 0x4000u ||
+                    (ram_addr & 0x1fffu) + bytes.size() > 0x2000u) return;
+                for (const uint16_t at : {ram_addr, static_cast<uint16_t>(ram_addr ^ 0x2000u)}) {
+                    std::string key = std::to_string(at) + ":";
+                    for (uint8_t b : bytes) { char h[4]; snprintf(h, sizeof h, "%02x", b); key += h; }
+                    if (!sound_seen.insert(key).second) continue;
+                    sound.push_back({at, bytes});
+                }
                 return;
             }
             if (!l.code()) return;
@@ -130,9 +134,13 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     const std::string code = m68k::emit_m68k(rom, covered, stats, o.port);
     write(src / "md_full_code.c", code);
     z80tr::EmitStats z80_stats;
-    write(src / "md_full_z80.c", z80tr::emit_ram_code(sound, 0x2000, "z80_ram.h", z80_stats));
-    if (z80_stats.compiled)
-        std::printf("megadrive: %zu Z80 instructions in %zu regions\n", z80_stats.compiled, z80_stats.regions);
+    z80tr::RamLayout zlayout;
+    zlayout.base = 0; zlayout.size = 0x4000; zlayout.phys_size = 0x2000;
+    write(src / "md_full_z80.c", z80tr::emit_ram_code(sound, zlayout, "md_z80_ram.h", z80_stats));
+    if (z80_stats.compiled || z80_stats.ram_page_omissions || z80_stats.ram_variant_omissions)
+        std::printf("megadrive: %zu Z80 instructions in %zu regions; patched %zu, omitted variants %zu, omitted pages %zu\n",
+                    z80_stats.compiled, z80_stats.regions, z80_stats.ram_patched,
+                    z80_stats.ram_variant_omissions, z80_stats.ram_page_omissions);
     std::printf("megadrive: %zu instructions in %zu regions, %zu idle loops\n",
                 stats.compiled, stats.regions, stats.idle_loops);
     if (o.port) {
