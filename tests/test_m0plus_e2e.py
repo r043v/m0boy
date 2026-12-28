@@ -198,10 +198,15 @@ def main(recompiler: pathlib.Path) -> None:
             (project / "firmware.bin").unlink()
             env = os.environ.copy()
             env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
-            result = subprocess.run([str(project / "build" / "m0_firmware_pc"),
+            result = subprocess.run([str(project / "build" / "m0_gm0_viewer"),
                                      "--target", board, str(card), "--frames", "2"],
                                     env=env, text=True, capture_output=True, check=True)
             assert "firmware.bin" in result.stdout + result.stderr, result.stdout + result.stderr
+            # the common window: same hashes as the headless program
+            window = project / "build" / "m0_firmware_pc"
+            shown = subprocess.check_output([str(window), "--frames", "2", "--window"], env=env, text=True)
+            hidden = run(exe, "--frames", 2)
+            assert re.findall(r"\w+_hash=\w+", shown) == re.findall(r"\w+_hash=\w+", hidden), (shown, hidden)
         pokitto_board(recompiler, root)
 
 

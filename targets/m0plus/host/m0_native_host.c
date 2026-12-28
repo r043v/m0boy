@@ -1,12 +1,22 @@
-/* Headless host of a recompiled Pokitto firmware: the translated Thumb code,
- * the CPU and the LPC11U68 board (lpc11u68.c).  The board has no screen,
- * sound or SD card yet: this program prints a state hash.
+/* PC host of a recompiled Pokitto firmware: the translated Thumb code, the
+ * CPU and the LPC11U68 board (lpc11u68.c).
  *
- *   m0_native_pc [--interp] [--steps N] [--input FILE]
+ *   m0_firmware_pc [--frames N] [--window] [--interp] [--input FILE]
+ *                  [--sd card.img] [--eeprom FILE] [--flash FILE]
+ *                  [--ppm FILE] [--wav FILE] [--rate HZ]
+ *   m0_native_pc   the same without a window (--frames or --steps required)
  *
- * FILE holds "frame mask" lines (mask in hex, LPC_BTN_*): the pad from that
- * 1/60 s of emulated time on. */
+ * The window is the one every m0boy program opens.  A frame is 1/60 s of
+ * emulated time.  --steps N runs N instructions instead of frames.  FILE of
+ * --input holds "frame mask" lines (mask in hex, LPC_BTN_*): the pad from
+ * that frame on.  --sd (or a bare file name) puts a raw card image in the
+ * slot, written in place; --eeprom and --flash keep what the firmware writes
+ * there.  The last line is a hash of the state, the pictures and the sound. */
 #include "lpc11u68.h"
+#include "m0_host_files.h"
+#ifndef M0_NO_SDL
+#include "m0_window.h"
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +27,8 @@ extern const uint32_t m0_rom_size;
 extern uint32_t m0_native_run(M0Cpu *, uint32_t);
 
 static Lpc11u68 board, final_state;
+static uint16_t pixels[LPC11U68_LCD_W * LPC11U68_LCD_H];
+static uint8_t flash[LPC11U68_FLASH_BYTES];
 
 static uint32_t hash_bytes(uint32_t h, const void *data, size_t size) {
     const uint8_t *p = data;
@@ -25,34 +37,106 @@ static uint32_t hash_bytes(uint32_t h, const void *data, size_t size) {
 }
 #define HASH(field) (hash = hash_bytes(hash, &final_state.field, sizeof final_state.field))
 
+static int usage(const char *name) {
+    fprintf(stderr, "usage: %s [--frames N | --steps N] [--window] [--interp] [--input FILE] [--sd card.img]\n"
+                    "       [--eeprom FILE] [--flash FILE] [--ppm FILE] [--wav FILE] [--rate HZ]\n", name);
+    return 2;
+}
+
 int main(int argc, char **argv) {
-    uint32_t steps = 1000;
-    int interpret = 0;
-    FILE *input = 0;
+    uint64_t steps = 0, frames = 0;
+    int interpret = 0, keep_window = 0;
+    unsigned rate = 22050;
+    FILE *input = 0, *wf = 0, *image_file = 0;
+    const char *card = 0, *eeprom_path = 0, *flash_path = 0, *ppm = 0;
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--interp") == 0) interpret = 1;
-        else if (strcmp(argv[i], "--steps") == 0 && i + 1 < argc)
-            steps = (uint32_t)strtoul(argv[++i], 0, 0);
-        else if (strcmp(argv[i], "--input") == 0 && i + 1 < argc) {
-            input = fopen(argv[++i], "r");
-            if (!input) { perror(argv[i]); return 2; }
-        } else { fprintf(stderr, "usage: %s [--interp] [--steps N] [--input FILE]\n", argv[0]); return 2; }
+        const int more = i + 1 < argc;
+        if (!strcmp(argv[i], "--interp")) interpret = 1;
+        else if (!strcmp(argv[i], "--window")) keep_window = 1;
+        else if (!strcmp(argv[i], "--steps") && more) steps = strtoull(argv[++i], 0, 0);
+        else if (!strcmp(argv[i], "--frames") && more) frames = strtoull(argv[++i], 0, 0);
+        else if (!strcmp(argv[i], "--sd") && more) card = argv[++i];
+        else if (!strcmp(argv[i], "--eeprom") && more) eeprom_path = argv[++i];
+        else if (!strcmp(argv[i], "--flash") && more) flash_path = argv[++i];
+        else if (!strcmp(argv[i], "--ppm") && more) ppm = argv[++i];
+        else if (!strcmp(argv[i], "--rate") && more) rate = (unsigned)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--wav") && more) {
+            if (!(wf = fopen(argv[++i], "wb"))) { perror(argv[i]); return 2; }
+        } else if (!strcmp(argv[i], "--input") && more) {
+            if (!(input = fopen(argv[++i], "r"))) { perror(argv[i]); return 2; }
+        } else if (argv[i][0] != '-') card = argv[i];
+        else return usage(argv[0]);
     }
+    const int window = keep_window || (!steps && !frames);
+    if (!rate || rate > 96000) return usage(argv[0]);
     if (lpc11u68_init(&board, m0_rom, m0_rom_size)) { fputs("cannot start the board\n", stderr); return 1; }
+    lpc11u68_screen(&board, pixels);
+    memset(flash, 0xff, sizeof flash);
+    memcpy(flash, m0_rom, m0_rom_size);
+    const uint32_t firmware_id = hash_bytes(0x811c9dc5u, m0_rom, m0_rom_size);
+    if (flash_path && m0_save_load(flash_path, firmware_id, flash, sizeof flash) < 0) {
+        fprintf(stderr, "%s is not the save of this firmware\n", flash_path); return 1;
+    }
+    lpc11u68_flash(&board, flash, sizeof flash);
+    if (eeprom_path && m0_save_load(eeprom_path, firmware_id, board.eeprom, sizeof board.eeprom) < 0) {
+        fprintf(stderr, "%s is not the EEPROM of this firmware\n", eeprom_path); return 1;
+    }
+    if (card) {
+        uint32_t sectors = 0;
+        int (*write)(void *, uint32_t, const uint8_t *) = 0;
+        if (!(image_file = m0_card_open(card, &sectors, &write))) {
+            fprintf(stderr, "cannot open the card image %s\n", card); return 1;
+        }
+        lpc11u68_sd(&board, m0_card_read, write, image_file, sectors);
+    }
+#ifdef M0_NO_SDL
+    if (window) { fputs("built without SDL: give --frames N or --steps N\n", stderr); return 2; }
+#else
+    static M0Window shown_in;
+    if (window && !m0_window_open(&shown_in, "Pokitto", LPC11U68_LCD_W, LPC11U68_LCD_H, 60.0, rate)) return 1;
+#endif
     unsigned long long at = 0;
     unsigned mask = 0;
     int scripted = input && fscanf(input, "%llu %x", &at, &mask) == 2;
-    uint32_t done = 0, native = 0;
-    while (done < steps && !board.m.cpu.fault) {
-        while (scripted && at <= board.frames) {
-            lpc11u68_buttons(&board, (uint8_t)mask);
+    uint8_t held = 0;
+    uint64_t done = 0, native = 0;
+    uint32_t image = 0x811c9dc5u, sound = 0x811c9dc5u, phase = 0;
+    while (!board.m.cpu.fault && (!steps || done < steps) && (!frames || board.frames < frames)) {
+        const uint64_t frame = board.frames;
+        while (scripted && at <= frame) {
+            held = (uint8_t)mask;
             scripted = fscanf(input, "%llu %x", &at, &mask) == 2;
         }
-        const uint32_t ran = interpret ? 0 : m0_native_run(&board.m.cpu, steps - done);
-        if (ran) { native += ran; done += ran; }
-        else { m0_cpu_step(&board.m.cpu); ++done; }
+        uint8_t pressed = held;
+#ifndef M0_NO_SDL
+        if (window) {
+            const int pad = m0_window_input(&shown_in, held, frame);
+            if (pad < 0) break;
+            pressed = (uint8_t)pad;
+        }
+#endif
+        lpc11u68_buttons(&board, pressed);
+        lpc11u68_audio_frame(&board);
+        while (board.frames == frame && !board.m.cpu.fault && (!steps || done < steps)) {
+            const uint64_t left = steps ? steps - done : UINT32_MAX;
+            const uint32_t ran = interpret ? 0 : m0_native_run(&board.m.cpu, left > UINT32_MAX ? UINT32_MAX : (uint32_t)left);
+            if (ran) { native += ran; done += ran; }
+            else { m0_cpu_step(&board.m.cpu); ++done; }
+        }
+        if (board.frames == frame) break;       /* the step budget ran out */
+        phase += rate;
+        unsigned n = phase / 60u;
+        phase %= 60u;
+        static uint8_t samples[2048];
+        if (n > sizeof samples) n = sizeof samples;
+        lpc11u68_audio(&board, rate, samples, n);
+        sound = hash_bytes(sound, samples, n);
+        if (wf) fwrite(samples, 1, n, wf);
+        image = hash_bytes(image, pixels, sizeof pixels);
+#ifndef M0_NO_SDL
+        if (window) m0_window_show(&shown_in, pixels, LPC11U68_LCD_W, LPC11U68_LCD_H, samples, n);
+#endif
     }
-    if (input) fclose(input);
     m0_machine_sync(&board.m);
     memcpy(&final_state, &board, sizeof board);
     lpc11u68_detach(&final_state);
@@ -65,9 +149,34 @@ int main(int argc, char **argv) {
         HASH(ct32[i].ir); HASH(ct32[i].tcr); HASH(ct32[i].tc); HASH(ct32[i].pc);
         HASH(ssp[i].rx);
     }
+    HASH(dma_inta); HASH(dma_intb); HASH(eeprom); HASH(flash_writes); HASH(lcd_pixels);
     HASH(frames); HASH(frame_phase);
-    printf("run_hash=%08x steps=%u native=%u pc=%08x fault=%u bus_fault=%u frames=%llu\n",
-           hash, done, native, board.m.cpu.r[15], board.m.cpu.fault,
-           board.m.bus_fault, (unsigned long long)board.frames);
+    hash = hash_bytes(hash, flash, sizeof flash);
+    if (ppm) {
+        FILE *f = fopen(ppm, "wb");
+        if (f) {
+            fprintf(f, "P6\n%d %d\n255\n", LPC11U68_LCD_W, LPC11U68_LCD_H);
+            for (unsigned i = 0; i < LPC11U68_LCD_W * LPC11U68_LCD_H; ++i) {
+                const uint16_t c = pixels[i];
+                fputc(((c >> 11) & 31u) << 3, f); fputc(((c >> 5) & 63u) << 2, f); fputc((c & 31u) << 3, f);
+            }
+            fclose(f);
+        }
+    }
+    if (flash_path && board.flash_writes && !m0_save_store(flash_path, firmware_id, flash, sizeof flash))
+        fprintf(stderr, "cannot write %s\n", flash_path);
+    if (eeprom_path && board.eeprom_writes &&
+        !m0_save_store(eeprom_path, firmware_id, board.eeprom, sizeof board.eeprom))
+        fprintf(stderr, "cannot write %s\n", eeprom_path);
+    if (input) fclose(input);
+    if (wf) fclose(wf);
+    if (image_file) fclose(image_file);
+    printf("run_hash=%08x steps=%llu native=%llu pc=%08x fault=%u bus_fault=%u frames=%llu "
+           "image_hash=%08x audio_hash=%08x\n",
+           hash, (unsigned long long)done, (unsigned long long)native, board.m.cpu.r[15], board.m.cpu.fault,
+           board.m.bus_fault, (unsigned long long)board.frames, image, sound);
+#ifndef M0_NO_SDL
+    if (window) m0_window_close(&shown_in);
+#endif
     return board.m.cpu.fault ? 1 : 0;
 }

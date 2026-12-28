@@ -103,12 +103,15 @@ static uint32_t spi_byte_thirds(const Samd21 *b) { return spi_byte_time(b, 48u);
 static uint8_t pad_byte_24(uint8_t v) {
     return (uint8_t)(((v >> 1) & 0x3fu) | (v & 1u) << 6 | (v & 0x80u));
 }
-/* one byte on the bus: the panel, then the pad (PB03 or PA25 low).  The SD
- * card is not modelled yet and reads as an absent device. */
+static void dma_beat(Samd21 *b, unsigned ch);
+/* one byte on the bus: the panel (CS PB22), then whichever drives MISO, the
+ * SD card (PA27 low) or the pad (PB03 or PA25 low) */
 static void sercom4_put(Samd21 *b, uint8_t v, int from_dma) {
     b->ser_data = 0x80;
     st7735(b, v);
-    if (!(b->pb_out & (1u << 3)) || !(b->pa_out & (1u << 25))) {
+    if (!(b->pa_out & (1u << 27))) {
+        b->ser_data = m0_sdcard_xfer(&b->sd, v);
+    } else if (!(b->pb_out & (1u << 3)) || !(b->pa_out & (1u << 25))) {
         int fast = sercom4_hz(b) / (2u * ((b->spi_baud & 255u) + 1u)) > 12000000u;
         b->ser_data = fast ? pad_byte_24(b->buttons) : b->buttons;
     }
@@ -118,6 +121,9 @@ static void sercom4_put(Samd21 *b, uint8_t v, int from_dma) {
     b->spi_prev = b->spi_last;
     b->spi_last = done;
     if (b->rx_n < 2) { b->rx[b->rx_n].d = b->ser_data; b->rx[b->rx_n].done = done; ++b->rx_n; }
+    /* a channel triggered by SERCOM4 RX takes the byte at once */
+    for (unsigned c = 0; c < SAMD21_DMA_CHANNELS; ++c)
+        if (b->dma_on[c] && b->dma_trig[c] == TRIG_SERCOM4_RX) { dma_beat(b, c); break; }
 }
 
 /* ----------------------------------------------------------------- DMAC */
@@ -262,7 +268,8 @@ static int tc_live(const struct Samd21Tc *t) { return t->enabled && t->top > 0; 
 static uint32_t spi_fast_pixels(Samd21 *b, unsigned ch, uint32_t due) {
     uint16_t ctrl = b->dma_ctrl[ch];
     if (((ctrl >> 8) & 3u) != 0 || !(ctrl & (1u << 10)) || (ctrl & (1u << 11)) || b->dma_dst[ch] != SERCOM4_DATA) return 0;
-    if ((b->pb_out & ((1u << 22) | (1u << 23) | (1u << 3))) != ((1u << 23) | (1u << 3)) || !(b->pa_out & (1u << 25))) return 0;
+    if ((b->pb_out & ((1u << 22) | (1u << 23) | (1u << 3))) != ((1u << 23) | (1u << 3)) ||
+        (b->pa_out & ((1u << 25) | (1u << 27))) != ((1u << 25) | (1u << 27))) return 0;
     if (b->lcd_cmd != 0x2c || b->lcd_colmod != 5 || b->dma_cnt[ch] <= b->dma_idx[ch] + 1u) return 0;
     uint32_t left = b->dma_cnt[ch] - b->dma_idx[ch] - 1u, n = due < left ? due : left;
     uint32_t src = b->dma_src[ch] - (uint32_t)(b->dma_cnt[ch] - b->dma_idx[ch]), o = src - b->m.ram_base;
@@ -413,6 +420,44 @@ static void dmac_write(Samd21 *b, uint32_t r, uint32_t v, uint32_t m) {
     }
 }
 
+/* NVMCTRL */
+
+/* SAM D21 datasheet (DS40001882) chapter 22: rows of four 64-byte pages,
+ * erased to ones; a page write can only clear bits. */
+static void nvm_write_page(Samd21 *b) {
+    const uint32_t a = (b->nvm_addr << 1) & ~63u, off = a - b->m.flash_base;
+    if (b->flash_rw && a >= b->m.flash_base && off + 64u <= b->m.flash_size) {
+        for (unsigned i = 0; i < 64; ++i) b->flash_rw[off + i] &= b->page_buffer[i];
+        m0_flash_changed(&b->m, off, 64);
+        ++b->flash_writes;
+    }
+    memset(b->page_buffer, 0xff, sizeof b->page_buffer);
+}
+static void nvm_command(Samd21 *b, uint32_t v) {
+    if (((v >> 8) & 0xffu) != 0xa5u) return;                /* CMDEX key */
+    switch (v & 0x7fu) {
+    case 0x02: {                                            /* ER: erase row */
+        const uint32_t a = (b->nvm_addr << 1) & ~255u, off = a - b->m.flash_base;
+        if (b->flash_rw && a >= b->m.flash_base && off + 256u <= b->m.flash_size) {
+            memset(b->flash_rw + off, 0xff, 256);
+            m0_flash_changed(&b->m, off, 256);
+            ++b->flash_writes;
+        }
+        break;
+    }
+    case 0x04: nvm_write_page(b); break;                    /* WP */
+    case 0x44: memset(b->page_buffer, 0xff, sizeof b->page_buffer); break; /* PBC */
+    }
+}
+/* A bus write in the flash loads the page buffer (16 and 32 bits only). */
+static void flash_store(Samd21 *b, uint32_t a, uint32_t v, unsigned width) {
+    if (width == 1) { b->m.bus_fault = b->m.cpu.fault = 1; return; }
+    for (unsigned i = 0; i < width; ++i) b->page_buffer[(a + i) & 63u] = (uint8_t)(v >> (8 * i));
+    b->nvm_addr = a >> 1;
+    /* CTRLB.MANW clear: the last word of a page writes it */
+    if (!(b->nvm_ctrlb & 0x80u) && (a & 63u) + width == 64u) nvm_write_page(b);
+}
+
 static uint32_t periph_read(Samd21 *b, uint32_t a, uint32_t m) {
     uint32_t r = a & 0x3fcu, base = a & ~0x3ffu;
     switch (base) {
@@ -422,8 +467,10 @@ static uint32_t periph_read(Samd21 *b, uint32_t a, uint32_t m) {
         return 0;
     case 0x41004000u:                                       /* NVMCTRL */
         switch (r) {
+        case 0x04: return b->nvm_ctrlb;
         case 0x08: return 3u << 16 | 0x40000u / 64u;
-        case 0x14: return 1;
+        case 0x14: return 1;                                /* READY: writes take no time here */
+        case 0x1c: return b->nvm_addr;
         }
         return 0;
     case 0x41004400u:                                       /* PORT */
@@ -474,6 +521,11 @@ static void periph_write(Samd21 *b, uint32_t a, uint32_t v, uint32_t m) {
             if (id == 6u) b->gclk6_pll = (w & (1u << 16)) != 0u && ((w >> 8) & 0x1fu) == 8u;
         }
         return;
+    case 0x41004000u:                                       /* NVMCTRL */
+        if (r == 0x00 && (m & 0xffffu) == 0xffffu) nvm_command(b, v);
+        else if (r == 0x04) b->nvm_ctrlb = MERGE(b->nvm_ctrlb, v, m);
+        else if (r == 0x1c) b->nvm_addr = MERGE(b->nvm_addr, v, m) & 0x3fffffu;
+        return;
     case 0x41004400u:
         if (r < 0x100 && (r & 0x7fu) < 0x24u) port_write(b, r >> 7, r & 0x7cu, v, m);
         return;
@@ -518,11 +570,7 @@ static void periph_write(Samd21 *b, uint32_t a, uint32_t v, uint32_t m) {
             b->dac = (uint16_t)MERGE(b->dac, v, m & 0xffffu);
             int s = ((int)(b->dac & 0x3ffu) - 512) * 64;
             s = s > 32767 ? 32767 : s < -32768 ? -32768 : s;
-            if (b->lev_n < sizeof b->lev / sizeof b->lev[0]) {
-                b->lev[b->lev_n].t = (uint32_t)(b->m.cpu.cycles - b->audio_base);
-                b->lev[b->lev_n++].v = (int16_t)s;
-            }
-            b->lev_cur = (int16_t)s;
+            m0_dac_level(&b->audio, b->m.cpu.cycles, (int16_t)s);
         }
         return;
     }
@@ -536,7 +584,7 @@ static int reg_known(uint32_t a, int write) {
     switch (base) {
     case 0x40000800u: return write ? (r == 0x44 || r == 0x48) : (r == 0x0c || r == 0x50);
     case 0x40000c00u: return write ? r == 0x04 : r == 0x00;    /* GENCTRL; STATUS reads 0: not busy */
-    case 0x41004000u: return write ? 0 : (r == 0x08 || r == 0x14);
+    case 0x41004000u: return r == 0x00 || r == 0x04 || r == 0x1c || (!write && (r == 0x08 || r == 0x14));
     case 0x41004400u: return r < 0x100 && (r & 0x7fu) < 0x24u;
     case 0x41004800u: return 1;
     case 0x42001800u: return r == 0x00 || r == 0x04 || r == 0x0c || r == 0x18 || r == 0x28 || (!write && r == 0x1c);
@@ -647,7 +695,8 @@ static void board_write(void *ctx, uint32_t a, uint32_t v, unsigned width) {
         port_write(b, (a >> 7) & 1u, a & 0x7cu, v << (8 * (a & 3u)), LANES(width, a));
         return;
     }
-    if ((a & 0xfcff0000u) != 0x40000000u) return;           /* flash is read-only here */
+    if (a >= b->m.flash_base && a < 0x40000u) { flash_store(b, a, v, width); return; }
+    if ((a & 0xfcff0000u) != 0x40000000u) return;
     sync(b);
     periph_write(b, a, v << (8 * (a & 3u)), LANES(width, a));
     sync(b);
@@ -679,6 +728,8 @@ int samd21_init(Samd21 *b, const uint8_t *flash, size_t flash_size, uint32_t fla
     b->spi_beat_thirds = 20;
     b->adc_prng = 0x2545F491u;
     b->ser_data = 0x80;
+    b->nvm_ctrlb = 0x80;                    /* MANW set at reset */
+    memset(b->page_buffer, 0xff, sizeof b->page_buffer);
     b->next_event = ~(uint64_t)0;
     line_cache = 0;
     memset(b->m.ram, 0xff, sizeof b->m.ram);
@@ -686,18 +737,22 @@ int samd21_init(Samd21 *b, const uint8_t *flash, size_t flash_size, uint32_t fla
     return 0;
 }
 void samd21_buttons(Samd21 *b, uint8_t pressed) { b->buttons = (uint8_t)~pressed; }
-void samd21_sd(Samd21 *b, Samd21SdRead r, Samd21SdWrite w) { b->sd_read = r; b->sd_write = w; }
+void samd21_sd(Samd21 *b, M0SdRead r, M0SdWrite w, void *context, uint32_t sectors) {
+    m0_sdcard_insert(&b->sd, r, w, context, sectors);
+}
+void samd21_flash(Samd21 *b, uint8_t *image, size_t size) {
+    if (size > SAMD21_FLASH_BYTES) size = SAMD21_FLASH_BYTES;
+    m0_flash_compare(&b->m, image, size);
+    b->flash_rw = image;
+    b->m.flash = image;
+    b->m.flash_size = size;
+    b->m.cpu.code = image;
+    b->m.cpu.code_size = (uint32_t)size;
+}
 
 void samd21_frame(Samd21 *b, int (*native_step)(M0Cpu *)) {
     M0Cpu *cpu = &b->m.cpu;
-    {   /* the cursor stays where the last frame left it, in this frame's time */
-        uint64_t span = (b->m.cpu.cycles - b->audio_base) << 8;
-        b->audio_t = b->audio_t > span ? b->audio_t - span : 0;
-        b->audio_cur = b->lev_cur;                                /* the level held at the frame's end */
-    }
-    b->lev_n = 0;
-    b->audio_k = 0;
-    b->audio_base = b->m.cpu.cycles;
+    m0_dac_frame(&b->audio, b->m.cpu.cycles);
     uint64_t end = b->frame_end;
     while (b->m.cpu.cycles < end && !cpu->fault) {
         if (b->step_hook) {
@@ -712,23 +767,10 @@ void samd21_frame(Samd21 *b, int (*native_step)(M0Cpu *)) {
     b->frame_end += FRAME_CYCLES + (b->frac >= 100u ? (b->frac -= 100u, 1u) : 0u);
 }
 
-void samd21_audio_rate(Samd21 *b, unsigned hz) {
-    b->audio_step = hz ? (uint32_t)(((uint64_t)SAMD21_CPU_HZ << 8) / hz) : 0;   /* cycles per sample, 24.8 */
-}
-/* Samples of the frame just run, in as many calls as the caller wants: the
- * cursor walks the frame's DAC writes (zero-order hold) and carries over. */
+void samd21_audio_rate(Samd21 *b, unsigned hz) { m0_dac_rate(&b->audio, SAMD21_CPU_HZ, hz); }
 void samd21_audio(Samd21 *b, uint8_t *out, unsigned n) {
-    if (!b->audio_step) samd21_audio_rate(b, 11025);
-    unsigned k = b->audio_k;
-    int16_t cur = b->audio_cur;
-    for (unsigned i = 0; i < n; ++i) {
-        uint32_t t = (uint32_t)(b->audio_t >> 8);
-        while (k < b->lev_n && b->lev[k].t <= t) cur = b->lev[k++].v;
-        b->audio_t += b->audio_step;
-        b->audio_hp += ((int)cur - b->audio_hp) >> 10;           /* AC coupling */
-        out[i] = (uint8_t)(((int)cur - b->audio_hp) / 256 + 128);
-    }
-    b->audio_k = k; b->audio_cur = cur;
+    if (!b->audio.step) samd21_audio_rate(b, 11025);
+    m0_dac_read(&b->audio, out, n);
 }
 
 uint32_t samd21_room(const Samd21 *b) {

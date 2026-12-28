@@ -3,6 +3,10 @@
  *
  *   m0_firmware_pc [--frames N] [--window] [--ppm f] [--wav f] [--input f]
  *                  [--random SEED] [--profile prefix] [--interp] [--rate hz]
+ *                  [--sd card.img] [--flash save.bin]
+ *
+ * --sd (or a bare file name) puts a raw card image in the slot, written in
+ * place.  --flash keeps what the firmware writes in its own flash (saves).
  *
  * The window is the one every m0boy program opens (pc_frontend.c): display
  * modes, filters, full screen, pads, screenshots, snapshots, M0BOY_RECORD and
@@ -13,11 +17,12 @@
  * (register accesses, UNMODELLED where the board has no model) and
  * <prefix>.hot (cycles per instruction, the poll loops first). */
 #include "samd21.h"
+#include "m0_host_files.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #ifndef M0_NO_SDL
-#include "pc_frontend.h"
+#include "m0_window.h"
 #endif
 
 extern const uint8_t m0_rom[];
@@ -70,15 +75,6 @@ static void write_profile(const char *prefix) {
         fclose(f);
     }
 }
-#ifndef M0_NO_SDL
-/* arrows, J = A, K = B, U = menu, I = home; on a pad the A and B buttons, start and back */
-static const PcButton keys[] = {
-    {SDL_SCANCODE_DOWN, SDL_CONTROLLER_BUTTON_DPAD_DOWN, 1}, {SDL_SCANCODE_LEFT, SDL_CONTROLLER_BUTTON_DPAD_LEFT, 2},
-    {SDL_SCANCODE_RIGHT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, 4}, {SDL_SCANCODE_UP, SDL_CONTROLLER_BUTTON_DPAD_UP, 8},
-    {SDL_SCANCODE_J, SDL_CONTROLLER_BUTTON_B, 16}, {SDL_SCANCODE_K, SDL_CONTROLLER_BUTTON_A, 32},
-    {SDL_SCANCODE_U, SDL_CONTROLLER_BUTTON_START, 64}, {SDL_SCANCODE_I, SDL_CONTROLLER_BUTTON_BACK, 128}
-};
-#endif
 /* a script line "frame mask" (hex): the pad from that frame on */
 static uint8_t scripted(const char *path, int frame, uint8_t held) {
     static FILE *f; static int loaded, at = -1; static unsigned mask;
@@ -94,6 +90,7 @@ int main(int argc, char **argv) {
     int frames = -1, interp = 0, window = 0, keep_window = 0;
     const char *ppm = 0, *wav = 0, *input = 0, *profile = 0;
     unsigned seed = 0, rate = 22050;
+    const char *card = 0, *save = 0;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--window")) keep_window = 1;
@@ -104,12 +101,30 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--profile") && i + 1 < argc) profile = argv[++i];
         else if (!strcmp(argv[i], "--rate") && i + 1 < argc) rate = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--interp")) interp = 1;
-        else if (argv[i][0] != '-') { /* a card image: not modelled yet */ }
+        else if (!strcmp(argv[i], "--sd") && i + 1 < argc) card = argv[++i];
+        else if (!strcmp(argv[i], "--flash") && i + 1 < argc) save = argv[++i];
+        else if (argv[i][0] != '-') card = argv[i];
         else { fprintf(stderr, "usage: %s [--frames N] [--window] [--ppm f] [--wav f] [--input f] [--random SEED] "
-                               "[--profile prefix] [--interp]\n", argv[0]); return 2; }
+                               "[--profile prefix] [--interp] [--sd card.img] [--flash save.bin]\n", argv[0]); return 2; }
     }
     window = frames < 0 || keep_window;
     if (samd21_init(&board, m0_rom, m0_rom_size, 0x4000u, pixels)) { fputs("cannot start the board\n", stderr); return 1; }
+    static uint8_t flash[SAMD21_FLASH_BYTES];
+    memset(flash, 0xff, sizeof flash);
+    memcpy(flash, m0_rom, m0_rom_size < sizeof flash ? m0_rom_size : sizeof flash);
+    const uint32_t firmware_id = fnv(0x811c9dc5u, m0_rom, m0_rom_size);
+    if (save && m0_save_load(save, firmware_id, flash, sizeof flash) < 0) {
+        fprintf(stderr, "%s is not the save of this firmware\n", save); return 1;
+    }
+    samd21_flash(&board, flash, sizeof flash);
+    FILE *image_file = 0;
+    if (card) {
+        uint32_t sectors = 0;
+        int (*write)(void *, uint32_t, const uint8_t *) = 0;
+        image_file = m0_card_open(card, &sectors, &write);
+        if (!image_file) { fprintf(stderr, "cannot open the card image %s\n", card); return 1; }
+        samd21_sd(&board, m0_card_read, write, image_file, sectors);
+    }
     if (profile) {
         hits = calloc(m0_rom_size / 2, 4); spent = calloc(m0_rom_size / 2, 4);
         samd21_profile_start(&board);
@@ -118,13 +133,8 @@ int main(int argc, char **argv) {
 #ifdef M0_NO_SDL
     if (window) { fputs("built without SDL: give --frames N\n", stderr); return 2; }
 #else
-    static PcFrontend pc;
-    SDL_AudioDeviceID dev = 0;
-    if (window) {
-        if (!pc_frontend_open(&pc, "META", SAMD21_W, SAMD21_H)) return 1;
-        pc.nominal_hz = 59.7275;
-        dev = pc_audio_open(rate);
-    }
+    static M0Window shown_in;
+    if (window && !m0_window_open(&shown_in, "META", SAMD21_W, SAMD21_H, 59.7275, rate)) return 1;
 #endif
     samd21_audio_rate(&board, rate);
     FILE *wf = wav ? fopen(wav, "wb") : 0;
@@ -141,14 +151,9 @@ int main(int argc, char **argv) {
         if (seed) pressed |= random_held;
 #ifndef M0_NO_SDL
         if (window) {
-            pc_frontend_poll(&pc, 1);
-            if (pc.quit) break;
-            if (pc_frontend_snapshot_asked(&pc)) pc_frontend_snapshot_start(&pc, (uint64_t)frame, NULL, 0);
-            uint16_t taped = pressed; /* what a script or --random already holds */
-            if (!pc_tape_replay(&pc.tape, &taped, sizeof taped))
-                taped = (uint16_t)(pressed | pc_frontend_layout(&pc, keys, sizeof keys / sizeof *keys));
-            pc_tape_record(&pc.tape, &taped, sizeof taped);
-            pressed = (uint8_t)taped;
+            const int pad = m0_window_input(&shown_in, pressed, (uint64_t)frame);
+            if (pad < 0) break;
+            pressed = (uint8_t)pad;
         }
 #endif
         samd21_buttons(&board, pressed);
@@ -166,17 +171,15 @@ int main(int argc, char **argv) {
 #ifndef M0_NO_SDL
         if (window) {
             static uint16_t shown[SAMD21_W * SAMD21_H];
-            static int16_t stereo[2 * sizeof samples];
             for (unsigned i = 0; i < SAMD21_W * SAMD21_H; ++i) shown[i] = rgb565(pixels[i]);
-            for (unsigned i = 0; i < n; ++i)
-                stereo[2 * i] = stereo[2 * i + 1] = (int16_t)((samples[i] - 128) * 256);
-            pc_audio_queue(dev, stereo, 2 * n, rate);
-            pc_frontend_present_as(&pc, shown, PC_PIX_RGB565, SAMD21_W, SAMD21_H, SAMD21_W);
-            pc_frontend_pace(&pc);
+            m0_window_show(&shown_in, shown, SAMD21_W, SAMD21_H, samples, n);
         }
 #endif
     }
     if (wf) fclose(wf);
+    if (image_file) fclose(image_file);
+    if (save && board.flash_writes && !m0_save_store(save, firmware_id, flash, sizeof flash))
+        fprintf(stderr, "cannot write %s\n", save);
     if (ppm) {
         FILE *f = fopen(ppm, "wb");
         if (f) {
@@ -196,9 +199,7 @@ int main(int argc, char **argv) {
            (unsigned long long)board.idle_skipped, board.m.cpu.r[15], board.m.cpu.fault);
 #ifndef M0_NO_SDL
     if (window) {
-        if (dev) SDL_CloseAudioDevice(dev);
-        pc_frontend_close(&pc);
-        SDL_Quit();
+        m0_window_close(&shown_in);
     }
 #endif
     return board.m.cpu.fault ? 1 : 0;

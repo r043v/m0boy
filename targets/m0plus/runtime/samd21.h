@@ -1,6 +1,8 @@
 #ifndef M0BOY_SAMD21_H
 #define M0BOY_SAMD21_H
+#include "m0_dac.h"
 #include "m0_machine.h"
+#include "m0_sdcard.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -11,7 +13,8 @@ extern "C" {
 
 /* Gamebuino META board around the recompiled Cortex-M0+ (SAMD21G18):
  * SysTick/NVIC (m0_machine), TC4/TC5, DMAC, SERCOM4 (ST7735 + buttons + SD
- * card), PORT (APB and IOBUS), DAC, ADC, SYSCTRL/GCLK, NVMCTRL.  Peripherals
+ * card, m0_sdcard.c), PORT (APB and IOBUS), DAC, ADC, SYSCTRL/GCLK, NVMCTRL
+ * (row erase and page writes, with samd21_flash).  Peripherals
  * are lazy: their state is brought up to the CPU's cycle count when the
  * guest touches a register or when the next event falls due.  The surface
  * is the one the guest profile reports (m0plus-profile.txt). */
@@ -19,8 +22,8 @@ enum { SAMD21_W = 160, SAMD21_H = 128, SAMD21_DMA_CHANNELS = 12 };
 enum { SAMD21_CPU_HZ = 48000000u };
 
 typedef struct Samd21 Samd21;
-typedef int (*Samd21SdRead)(uint32_t sector, uint8_t *out512);
-typedef int (*Samd21SdWrite)(uint32_t sector, const uint8_t *in512);
+/* the flash from 0x4000, where the firmware is, to its end */
+enum { SAMD21_FLASH_BYTES = 0x40000 - 0x4000 };
 
 struct Samd21Tc {
     uint8_t enabled, intEn, intFlag;
@@ -61,20 +64,14 @@ struct Samd21 {
     int lcd_xs, lcd_xe, lcd_ys, lcd_ye, lcd_x, lcd_y, lcd_arg, lcd_cmd, lcd_tmp;
     uint8_t lcd_bgr, lcd_colmod, lcd_pix[3];
     uint16_t *pix;
-    /* DAC audio: level changes of the frame being run */
-    uint16_t dac;
-    struct { uint32_t t; int16_t v; } lev[4096]; unsigned lev_n; int16_t lev_cur;
-    uint64_t audio_base;                /* cycle count of the frame's start */
-    uint64_t audio_t;                   /* read cursor in this frame, cycles x 256 */
-    uint32_t audio_step; unsigned audio_k; int16_t audio_cur;
-    int audio_hp;                       /* one-pole high-pass state */
+    uint16_t dac;                       /* DAC DATA */
+    M0Dac audio;
     uint32_t adc_prng;
-    /* SD card (SPI mode) */
-    Samd21SdRead sd_read; Samd21SdWrite sd_write;
-    uint8_t sd_out[1100]; int sd_len, sd_pos;
-    uint8_t sd_cmd[6]; int sd_cmd_n;
-    uint8_t sd_wbuf[515]; int sd_wn, sd_writing; uint32_t sd_wlba;
-    int sd_multi; uint32_t sd_lba; int sd_init;
+    M0SdCard sd;                        /* chip select PA27 */
+    /* NVMCTRL; flash_rw NULL: the flash cannot be written */
+    uint8_t *flash_rw;
+    uint8_t page_buffer[64];
+    uint32_t nvm_addr, nvm_ctrlb, flash_writes;
     /* profile: per-instruction hook (interpreter run) and the MMIO table */
     void (*step_hook)(void *ctx, uint32_t pc, uint32_t cycles);
     void *hook_ctx;
@@ -106,7 +103,12 @@ void samd21_idle(Samd21 *, uint32_t loop_pc, uint32_t polled_address);
 int samd21_init(Samd21 *, const uint8_t *flash, size_t flash_size, uint32_t flash_base,
                 uint16_t *pixels);
 void samd21_buttons(Samd21 *, uint8_t pressed);   /* bit set = pressed, lib order */
-void samd21_sd(Samd21 *, Samd21SdRead, Samd21SdWrite);
+/* A card in the slot; write NULL: read only. */
+void samd21_sd(Samd21 *, M0SdRead, M0SdWrite, void *context, uint32_t sectors);
+/* Makes the flash writable: `image` (borrowed) holds it from flash_base on,
+ * the firmware first and 0xFF or saved data after it.  Pages that differ from
+ * the image given to samd21_init are kept away from translated code. */
+void samd21_flash(Samd21 *, uint8_t *image, size_t size);
 /* Run the CPU one video frame (59.7275 Hz); native regions first, the
  * Thumb fallback otherwise. */
 void samd21_frame(Samd21 *, int (*native_step)(M0Cpu *));
