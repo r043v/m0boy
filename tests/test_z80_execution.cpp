@@ -137,5 +137,12 @@ int main(){try{
     z80_reset(&c);c.pc=0x2800;c.sp=0xf000;c.hl=0x3000;c.bc=0x0210;c.f=0;
     check(z80_step(&c)==21&&c.pc==0x2800&&c.b==1,"INIR repeat setup");
     check(c.f==0x2E,"INIR interrupted flags");
-    std::cout<<"Z80 arithmetic, prefixes, timing, interrupts, bus, MEMPTR, Q, LD A,I/R and blocks: ok\n";
+    /* IM 0 executes the opcode supplied on the data bus (not only RST). */
+    code({0x00});c.im=0;c.irq_vector=0x00;c.irq=1;c.iff1=c.iff2=1;c.pc=0x1234;c.sp=0xF000;
+    check(z80_step(&c)==6&&c.pc==0x1234&&!c.fault&&!c.iff1&&!c.iff2,"IM0 NOP");
+    code({0x00});bus.memory[0x1234]=0x42;c.im=0;c.irq_vector=0x3E;c.irq=1;c.iff1=c.iff2=1;c.pc=0x1234;c.sp=0xF000;c.a=0;
+    check(z80_step(&c)==9&&c.a==0x42&&c.pc==0x1235&&!c.fault,"IM0 LD A,n");
+    code({0x00});c.im=0;c.irq_vector=0xCF;c.irq=1;c.iff1=c.iff2=1;c.pc=0x1234;c.sp=0xF000;
+    check(z80_step(&c)==13&&c.pc==0x08&&bus.memory[0xEFFE]==0x34&&bus.memory[0xEFFF]==0x12&&!c.fault,"IM0 RST 08");
+    std::cout<<"Z80 arithmetic, prefixes, timing, interrupts, bus, MEMPTR, Q, LD A,I/R, blocks and IM0: ok\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

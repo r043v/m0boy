@@ -1,6 +1,13 @@
 #ifndef M0_Z80_OPS_H
 #define M0_Z80_OPS_H
 #include "z80.h"
+#ifndef Z80_MSX_WAIT
+#if defined(SG_MSX) && SG_MSX
+#define Z80_MSX_WAIT 1
+#else
+#define Z80_MSX_WAIT 0
+#endif
+#endif
 /* Shared by the reference interpreter and constant-specialized native code.
  * Every flag below has Z80 semantics, independent of the Game Boy runtime. */
 /* S/Z/X/Y/PV by value: one flash table lookup instead of the parity XOR
@@ -289,6 +296,6 @@ static inline Z80_NATIVE_INLINE unsigned z80_execute(z80_t *c,const z80_decoded_
     }
     c->q=fop?1:0;
     c->li=li_op?1:0;
-    return cycles+d->extra_cycles;
+    return cycles+d->extra_cycles+(Z80_MSX_WAIT?d->refresh:0);
 }
 #endif

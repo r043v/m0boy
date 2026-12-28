@@ -303,6 +303,7 @@ bool Emitter::decode(Loc loc, Ins& in) {
     /* PUSH, CALL, RST and EX (SP),HL write the stack, which does not alias the mapper registers */
     const bool stack_write = d.group == 0 && ((x == 3 && (z == 5 || z == 7)) || op == 0xe3);
     in.stores = opt_.sync_stores && sb_.wrote && !stack_write;
+    const unsigned wait = d.refresh * p_.m1_wait();
     switch (in.flow) {
     case Flow::JumpCond: case Flow::CallCond: case Flow::RetCond: case Flow::Djnz: {
         const bool a_taken = a.pc != next, b_taken = b.pc != next;
@@ -314,6 +315,7 @@ bool Emitter::decode(Loc loc, Ins& in) {
     case Flow::Repeat: in.cycles = 16; in.taken = 21; break;
     default: in.cycles = in.taken = a.cycles; break;
     }
+    in.cycles += wait; in.taken += wait;
     return true;
 }
 
@@ -367,9 +369,13 @@ void Emitter::plan() {
                 const bool adjacent = n->region == in.region && n->order == in.order + 1;
                 if (!adjacent) { n->label = true; if (n->region != in.region) n->sw_case = true; }
                 /* resumption points: after a call returns, after HALT, after
-                 * the instruction that follows EI, after a mapper write */
-                if (in.calls() || in.flow == Flow::Halt || in.remap) n->label = n->sw_case = true;
-                if (in.flow == Flow::Ei) if (Ins* m = find(n->next_dest.loc)) m->label = m->sw_case = true;
+                 * the instruction that follows EI, after a mapper write, and
+                 * after an EI or a repeating block (NMI can resume there) */
+                if (in.calls() || in.flow == Flow::Halt || in.flow == Flow::Repeat || in.remap) n->label = n->sw_case = true;
+                if (in.flow == Flow::Ei) {
+                    n->label = n->sw_case = true;
+                    if (Ins* m = find(n->next_dest.loc)) m->label = m->sw_case = true;
+                }
             }
         }
         if (in.flow == Flow::Repeat) in.label = in.sw_case = in.loop_head = true;
@@ -900,7 +906,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
              * instructions goes, so not in precise builds */
             if (!opt_.port) o << "    CY(" << in.taken << "); ";
             o << opt_.io_out << "(" << p_.direct_call(in.target) << ", Z.a)";
-            if (!opt_.port) o << "; ADV(21, 2)";
+            if (!opt_.port) o << "; ADV(" << (21 + 2 * p_.m1_wait()) << ", 2)";
             o << ";\n";
             if (track_wz_) o << "    Z.wz = " << hex(next) << ";\n";
             break;
@@ -981,6 +987,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (!opt_.precise && (z == 0 || z == 3)) {
             const char* step = (y & 1) ? "--" : "++";
             const unsigned xy = (static_cast<unsigned>(in.addr) >> 8) & 0x28u;
+            const unsigned rw = d.refresh * p_.m1_wait();
             o << "    for (;;) {\n";
             if (track_q_) o << "        Z.q = 1;\n";
             emit_li0(o);
@@ -988,7 +995,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
                 o << "        uint8_t v_ = " << rd_expr("Z.hl") << "; " << wr_stmt("Z.de", "v_") << "; Z.hl" << step << "; Z.de" << step << "; Z.bc--;\n"
                   << "        { uint8_t n_ = (uint8_t)(Z.a + v_); Z.f = (uint8_t)((Z.f & 0xc1) | (n_ & 0x08) | ((n_ & 0x02) << 4)); }\n"
                   << "        if (!Z.bc) { ";
-                if (!opt_.port) o << "ADV(16, " << unsigned(d.refresh) << "); ";
+                if (!opt_.port) o << "ADV(" << (16u + rw) << ", " << unsigned(d.refresh) << "); ";
                 o << "break; }\n"
                   << "        Z.f = (uint8_t)(((Z.f | 0x04) & (uint8_t)~0x28) | " << hex(xy) << ");\n";
                 if (track_wz_) o << "        Z.wz = " << hex(static_cast<uint16_t>(in.addr + 1)) << ";\n";
@@ -998,7 +1005,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
                 o << " " << opt_.io_out << "(Z.c, v_);\n"
                   << "        { unsigned s_ = v_ + Z.l; Z.f = (uint8_t)(z80_sz(Z.b) | (v_ & 0x80 ? 2 : 0) | (s_ > 255 ? 0x11 : 0) | z80_parity((s_ & 7) ^ Z.b)); }\n"
                   << "        if (!Z.b) { ";
-                if (!opt_.port) o << "ADV(16, " << unsigned(d.refresh) << "); ";
+                if (!opt_.port) o << "ADV(" << (16u + rw) << ", " << unsigned(d.refresh) << "); ";
                 o << "break; }\n"
                   << "        { uint8_t pf_ = Z.f & 4;\n"
                   << "          if (Z.f & 1) {\n"
@@ -1008,9 +1015,10 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
                   << "          Z.f = (uint8_t)((Z.f & (uint8_t)~(uint8_t)(0x28 | 0x04)) | " << hex(xy) << " | pf_); }\n";
             }
             if (!opt_.port)
-                o << "        ADV(21, " << unsigned(d.refresh) << ");\n"
+                o << "        ADV(" << (21u + rw) << ", " << unsigned(d.refresh) << ");\n"
                   << "        SYNC(" << hex(in.addr) << ");\n";
             o << "    }\n";
+            if (!opt_.port) o << "    SYNC(" << hex(in.next()) << ");\n";
             stats_->native++;
             break;
         }
@@ -1045,7 +1053,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (n->flow == Flow::Jump || n->flow == Flow::Ret || n->flow == Flow::Reti) {
             /* EI; JP/JR/RET/RETI: the delay ends with the transfer (the idle
              * loop EI / JP $-1 and the handler end EI / RETI) */
-            if (opt_.precise) o << "    SYNC(" << hex(next) << ");\n";
+            o << "    SYNC(" << hex(next) << ");\n";
             pend_cy_ += n->cycles; pend_rf_ += n->d.refresh;
             flush(o);
             o << "    EI_DONE();\n";
@@ -1062,8 +1070,9 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (n->flow == Flow::Seq) {
             /* EI; N; ...: N inline, then the delay ends and a sync takes a
              * pending interrupt before the instruction after N (the usual
-             * EI / NOP / DI window costs no interpreter step). */
-            if (opt_.precise) o << "    SYNC(" << hex(next) << ");\n";
+             * EI / NOP / DI window costs no interpreter step).  A sync right
+             * after EI lets an NMI in before N (maskable IRQ still waits). */
+            o << "    SYNC(" << hex(next) << ");\n";
             if (n->timed) { flush(o); rflush(o); }
             if (emit_native(o, *n, (n->def & n->live_out) != 0)) { pend_rf_ += n->d.refresh; stats_->native++; emit_q(o, n->d); emit_li0(o); }
             else emit_generic(o, *n);

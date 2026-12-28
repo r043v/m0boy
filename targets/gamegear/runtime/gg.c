@@ -675,13 +675,18 @@ static int irq_enter(void) {
                                c->pc, m->frames, m->vdp_status, m->line_irq,
                                m->vdp[1] & 32, m->vdp[0] & 16);
         c->iff1 = c->iff2 = 0;
-        if (c->im == 0 && (c->irq_vector & 0xc7) != 0xc7) { c->fault = 1; m->stop = 1; return 0; }
-        z80_push(c, c->pc);
-        if (m->entries && m->irq_depth < 8) m->irq_sp[m->irq_depth++] = c->sp;
-        c->pc = c->im == 2 ? z80_word(c, (uint16_t)((c->i << 8) | c->irq_vector))
-              : c->im == 0 ? (uint16_t)(c->irq_vector & 0x38) : 0x38;
-        c->wz = c->pc;
-        cycles = c->im == 2 ? 19 : 13;
+        if (c->im == 0) {
+            const uint16_t sp0 = c->sp;
+            cycles = z80_im0(c, (uint8_t)c->irq_vector);
+            if (c->fault) { m->stop = 1; return 0; }
+            if (m->entries && c->sp != sp0 && m->irq_depth < 8) m->irq_sp[m->irq_depth++] = c->sp;
+        } else {
+            z80_push(c, c->pc);
+            if (m->entries && m->irq_depth < 8) m->irq_sp[m->irq_depth++] = c->sp;
+            c->pc = c->im == 2 ? z80_word(c, (uint16_t)((c->i << 8) | c->irq_vector)) : 0x38;
+            c->wz = c->pc;
+            cycles = c->im == 2 ? 19 : 13;
+        }
     } else return 0;
     c->halted = 0;
     c->r = (uint8_t)((c->r & 128) | ((c->r + 1) & 127));

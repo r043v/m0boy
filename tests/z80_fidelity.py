@@ -142,7 +142,9 @@ def build_fixture(target):
     # --- EI delayed with an interrupt pending ---------------------------
     # DI loop of about 49.4k T-states: crosses the VBlank deadline (43 776)
     # and stays short of the frame end (59 736).
-    c.emit(0x01, *imm16(1900))
+    # MSX adds one wait state per M1 cycle: a shorter delay still crosses the
+    # VBlank deadline (43 776) and leaves the frame-1 deadline inside the wait loops.
+    c.emit(0x01, *imm16(1500 if target == "msx" else 1900))
     c.label("delay")
     c.emit(0x0B)                         # DEC BC
     c.emit(0x78)                         # LD A,B
@@ -265,7 +267,7 @@ def build_fixture(target):
 
     # --- exact one-instruction wait until just before VBlank frame 2 ------
     # (DJNZ $ leaves flags alone; frame deadlines fall inside these loops)
-    for n in range(17):
+    for n in range(16 if target == "msx" else 17):
         c.emit(0x06, 0x00)                       # LD B,0 (256 laps)
         c.label(f"wait{n}")
         c.djnz(f"wait{n}")

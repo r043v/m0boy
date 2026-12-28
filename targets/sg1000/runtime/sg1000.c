@@ -312,18 +312,24 @@ static int irq_enter(void) {
         if (m->entries && m->irq_depth < 8) m->irq_sp[m->irq_depth++] = c->sp;
         c->pc = 0x66;
         c->wz = 0x66;
-        cycles = 11;
+        cycles = 11 + (SG_MSX ? 1 : 0);
     } else if (c->irq && c->iff1 && !c->ei_delay) {
         if (c->li) c->f &= (uint8_t)~Z80_PV;
         c->li = 0;
         c->iff1 = c->iff2 = 0;
-        if (c->im == 0 && (c->irq_vector & 0xc7) != 0xc7) { c->fault = 1; m->stop = 1; return 0; }
-        z80_push(c, c->pc);
-        if (m->entries && m->irq_depth < 8) m->irq_sp[m->irq_depth++] = c->sp;
-        c->pc = c->im == 2 ? z80_word(c, (uint16_t)((c->i << 8) | c->irq_vector))
-              : c->im == 0 ? (uint16_t)(c->irq_vector & 0x38) : 0x38;
-        c->wz = c->pc;
-        cycles = c->im == 2 ? 19 : 13;
+        if (c->im == 0) {
+            const uint16_t sp0 = c->sp;
+            cycles = z80_im0(c, (uint8_t)c->irq_vector);
+            if (c->fault) { m->stop = 1; return 0; }
+            if (m->entries && c->sp != sp0 && m->irq_depth < 8) m->irq_sp[m->irq_depth++] = c->sp;
+            if (SG_MSX) cycles++;
+        } else {
+            z80_push(c, c->pc);
+            if (m->entries && m->irq_depth < 8) m->irq_sp[m->irq_depth++] = c->sp;
+            c->pc = c->im == 2 ? z80_word(c, (uint16_t)((c->i << 8) | c->irq_vector)) : 0x38;
+            c->wz = c->pc;
+            cycles = (c->im == 2 ? 19 : 13) + (SG_MSX ? 1 : 0);
+        }
     } else return 0;
     c->halted = 0;
     c->r = (uint8_t)((c->r & 128) | ((c->r + 1) & 127));
@@ -352,8 +358,13 @@ void sg_halt(void) {
     for (;;) {
         sg_sync();
         if (m->stop || c->nmi || (c->irq && c->iff1 && !c->ei_delay)) return;
+#if SG_MSX
+        uint32_t ticks = (m->next_evt - m->cyc + 4) / 5;
+        m->cyc += ticks * 5;
+#else
         uint32_t ticks = (m->next_evt - m->cyc + 3) / 4;
         m->cyc += ticks * 4;
+#endif
         c->r = (uint8_t)((c->r & 128) | ((c->r + ticks) & 127));
     }
 }

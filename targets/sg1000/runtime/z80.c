@@ -77,17 +77,56 @@ int z80_decode(const z80_t *c,z80_decoded_t *d) {
     return 1;
 }
 void z80_finish(z80_t *c,unsigned cycles) {c->cycles+=cycles;if(c->ei_delay)c->ei_delay--;}
+/* IM 0: the interrupting device supplies the opcode on the data bus.  A
+ * prefixed/multi-byte opcode fetches its operands at PC (the opaque M1 does
+ * not advance PC); the extra two T-states of the acknowledge cycle are
+ * added to the instruction's own timing. */
+typedef struct { z80_t *cpu; uint8_t opcode; unsigned reads; } Z80Im0Bus;
+static uint8_t im0_read(void *u, uint16_t a) {
+    Z80Im0Bus *b = (Z80Im0Bus *)u;
+    if (b->reads++ == 0) return b->opcode;
+    return b->cpu->read(b->cpu->user, a);
+}
+static void im0_write(void *u, uint16_t a, uint8_t v) {
+    Z80Im0Bus *b = (Z80Im0Bus *)u;
+    b->cpu->write(b->cpu->user, a, v);
+}
+static uint8_t im0_in(void *u, uint16_t a) {
+    Z80Im0Bus *b = (Z80Im0Bus *)u;
+    return b->cpu->in(b->cpu->user, a);
+}
+static void im0_out(void *u, uint16_t a, uint8_t v) {
+    Z80Im0Bus *b = (Z80Im0Bus *)u;
+    b->cpu->out(b->cpu->user, a, v);
+}
+unsigned z80_im0(z80_t *c, uint8_t opcode) {
+    Z80Im0Bus bus = { c, opcode, 0 };
+    z80_t tmp = *c;
+    tmp.user = &bus; tmp.read = im0_read; tmp.write = im0_write; tmp.in = im0_in; tmp.out = im0_out;
+    tmp.pc = (uint16_t)(c->pc - 1);
+    z80_decoded_t d;
+    if (!z80_decode(&tmp, &d)) { c->fault = 1; return 0; }
+    const unsigned cycles = z80_execute(&tmp, &d);
+    const uint8_t old_r = c->r;
+    void *user = c->user;
+    z80_read_fn rd = c->read, in = c->in;
+    z80_write_fn wr = c->write, out = c->out;
+    *c = tmp;
+    c->user = user; c->read = rd; c->write = wr; c->in = in; c->out = out;
+    c->r = old_r; /* z80_service / irq_enter count the M1 refresh once */
+    return cycles + 2;
+}
 unsigned z80_service(z80_t *c) {
     unsigned cycles=0;
     if(c->nmi){c->nmi=0;c->li=0;c->halted=0;c->iff2=c->iff1;c->iff1=0;z80_push(c,c->pc);c->pc=0x66;c->wz=0x66;cycles=11;}
     else if(c->irq&&c->iff1&&!c->ei_delay){c->halted=0;c->iff1=c->iff2=0;
         if(c->li)c->f&=~Z80_PV;
         c->li=0;
-        if(c->im==0&&(c->irq_vector&0xc7)!=0xc7){c->fault=1;return 0;}
-        z80_push(c,c->pc);
-        c->pc=c->im==2?z80_word(c,(uint16_t)((c->i<<8)|c->irq_vector)):c->im==0?(c->irq_vector&0x38):0x38;
-        c->wz=c->pc;
-        cycles=c->im==2?19:13;
+        if(c->im==0){cycles=z80_im0(c,c->irq_vector);if(c->fault)return 0;}
+        else{z80_push(c,c->pc);
+            c->pc=c->im==2?z80_word(c,(uint16_t)((c->i<<8)|c->irq_vector)):0x38;
+            c->wz=c->pc;
+            cycles=c->im==2?19:13;}
     } else if(c->halted){cycles=4;c->q=0;c->li=0;}
     if(cycles){c->r=(c->r&128)|((c->r+1)&127);z80_finish(c,cycles);}
     return cycles;
