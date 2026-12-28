@@ -455,6 +455,7 @@ typedef struct {
     SaturnHle *hle;
     SaturnSh2 *sh;   /* the SH-2 that executes: &state.sh2[0] (master) or &state.sh2[1] (slave); state.in_slave says which.
                       Not part of a copy of the machine: saturn_select() again after one, as after a state load. */
+    uint8_t system_reset_pending;   /* SYSRES reached its completion time; reset at the end of the current device tick */
 
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
     // Optional whole-access probe (one call per CPU/DMA bus access, with the value read or written, the pc and the CPU): hardware tracing.

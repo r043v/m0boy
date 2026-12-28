@@ -1,6 +1,7 @@
 #include "saturn_devices.h"
 #include "saturn_nvram.h"
 #include "saturn_hle_internal.h"
+#include "saturn_image.h"
 
 #include <stdint.h>
 #include <stddef.h>
@@ -136,6 +137,7 @@ static uint64_t byte_hash(size_t offset, uint8_t value)
 void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
 {
     const uint8_t *bios = s->bios; const size_t bios_size = s->bios_size;   // the images outlive a reset
+    SaturnHle *hle = s->hle;
     const uint8_t *disc = s->disc; const size_t disc_size = s->disc_size;
     const unsigned disc_sector = s->disc_sector, disc_header = s->disc_header;
     const SaturnToc *disc_toc = s->disc_toc;
@@ -147,6 +149,8 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
         memset(&s->observe, 0, sizeof *s - offsetof(Saturn, observe));
     }
     s->cart_ram_enabled = cart_ram_enabled;
+    s->hle = hle;
+    s->system_reset_pending = 0;
     s->bios = bios; s->bios_size = bios_size;
     s->disc_toc = disc_toc;
     s->disc = disc; s->disc_size = disc_size; s->disc_sector = disc_sector; s->disc_header = disc_header;
@@ -181,6 +185,53 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
         saturn_hle_reset_state(s);
         if (!bios && s->hle) saturn_hle_sound_boot_state(s, s->hle);
     }
+}
+
+// SYSRES (ST-169 2.3 command $0D): the entire system resets, the master restarts at the power-on vector and the
+// console boots again.  Only the 256 Kbit battery-backed memory survives; host time, beam, input and logs stay,
+// as on a console whose reset does not stop the outside world.  The cartridge RAM and all other memories clear.
+void saturn_system_reset(Saturn *s)
+{
+    SaturnHle *hle = s->hle;
+    const SaturnImage *image = hle && hle->active && !s->bios ? hle->image : NULL;
+    const SaturnBiosProfile profile = hle && hle->profile ? hle->profile->id : SATURN_BIOS_DEFAULT;
+    Saturn *was = malloc(sizeof *was);
+    if (!was) return;
+    if (s->owed) saturn_flush(s);
+    saturn_vdp1_own(s, 0); saturn_vdp1_own(s, 1);
+    *was = *s;
+    SaturnImage plain;
+    if (image) { plain = *image; saturn_boot(s, &plain); }
+    else saturn_reset(s, 0, 0);
+    memcpy(&s->observe, &was->observe, sizeof *s - offsetof(Saturn, observe));
+    memset(&s->cdda, 0, sizeof s->cdda);
+    memset(&s->sound_due, 0, sizeof s->sound_due);
+    memset(&s->linec, 0, sizeof s->linec);
+    s->bus_halt = 0; s->extra_cycles = 0; s->irq_lag = 0;
+    s->owed = 0; s->deadline = 0; s->last_cycles = 0;
+    s->view.collecting = s->view.valid = 0; s->view.count = 0;
+    for (unsigned i = 0; i < sizeof s->state.backup; i++) saturn_poke(s, 0x00180000u + i, was->state.backup[i]);
+    memcpy(s->state.smem, was->state.smem, sizeof s->state.smem);
+    memcpy(s->state.smpc_rtc, was->state.smpc_rtc, sizeof s->state.smpc_rtc);
+    s->state.smpc_time_set = was->state.smpc_time_set;
+    s->state.smpc_rtc_next = was->state.smpc_rtc_next;
+    memcpy(s->state.pad, was->state.pad, sizeof s->state.pad);
+    s->state.pad3d_enabled = was->state.pad3d_enabled;
+    memcpy(s->state.pad3d_axes, was->state.pad3d_axes, sizeof s->state.pad3d_axes);
+    s->state.cycles = was->state.cycles;
+    s->state.frame = was->state.frame;
+    s->state.video_phase = was->state.video_phase;
+    s->state.slave_cycles = was->state.cycles;
+    memcpy(s->state.irqlog_total, was->state.irqlog_total, sizeof s->state.irqlog_total);
+    memcpy(s->state.irqlog, was->state.irqlog, sizeof s->state.irqlog);
+    s->state.dmalog_total = was->state.dmalog_total;
+    memcpy(s->state.dmalog, was->state.dmalog, sizeof s->state.dmalog);
+    if (hle && hle->active && !s->bios) {
+        if (image) saturn_hle_boot_mode(s, image, profile, SATURN_HLE_BOOT_DIRECT);
+        else saturn_hle_seed(s, NULL);
+    }
+    s->wram_stamp++;
+    free(was);
 }
 
 int saturn_load(Saturn *s, uint32_t addr, const uint8_t *image, size_t size)

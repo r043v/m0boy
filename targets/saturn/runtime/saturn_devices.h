@@ -12,6 +12,7 @@ static inline int saturn_smpc_clock_change(unsigned command)
 }
 
 void saturn_devices_reset(Saturn *s);
+void saturn_system_reset(Saturn *s);   /* SYSRES: entire system reset, battery memories kept (ST-169 2.3) */
 /* Video clock of the current TVMD mode: 1708 cycles per line in 320/352-dot mode, 1820 in 640/704-dot mode. */
 unsigned saturn_line_cycles(const Saturn *s);
 unsigned saturn_frame_cycles(const Saturn *s);   /* 263 lines NTSC, 313 PAL */
