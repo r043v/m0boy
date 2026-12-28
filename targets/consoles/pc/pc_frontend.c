@@ -21,6 +21,35 @@ static void open_pad(PcFrontend *pc, int index) {
 }
 
 /* what every window has, once it is there */
+/* "30 FPS  X137" in the top left corner: frames a second and how many times
+ * faster than the real machine this one could run. 3x5 glyphs, one row an octal digit. */
+static void draw_osd(PcFrontend *pc, int height) {
+    static const struct { char c; unsigned short rows; } glyphs[] = {
+        {'0', 075557}, {'1', 026227}, {'2', 071747}, {'3', 071717}, {'4', 055711},
+        {'5', 074717}, {'6', 074757}, {'7', 071111}, {'8', 075757}, {'9', 075717},
+        {'F', 074644}, {'P', 075744}, {'S', 034216}, {'X', 055255}, {'.', 000002},
+    };
+    if (pc->osd_off || pc->osd_fps <= 0) return;
+    char text[48];
+    if (pc->osd_speed > 0) snprintf(text, sizeof text, "%.0f FPS  X%.*f", pc->osd_fps, pc->osd_speed < 10 ? 1 : 0, pc->osd_speed);
+    else snprintf(text, sizeof text, "%.0f FPS", pc->osd_fps);
+    const int dot = height >= 720 ? height / 240 : 2;
+    const SDL_Rect back = { 0, 0, ((int)strlen(text) * 4 + 1) * dot, 7 * dot };
+    SDL_SetRenderDrawColor(pc->renderer, 0, 0, 0, 255);
+    SDL_RenderFillRect(pc->renderer, &back);
+    SDL_SetRenderDrawColor(pc->renderer, 255, 255, 255, 255);
+    for (int i = 0; text[i]; i++)
+        for (unsigned g = 0; g < sizeof glyphs / sizeof *glyphs; g++) {
+            if (glyphs[g].c != text[i]) continue;
+            for (int bit = 0; bit < 15; bit++) {
+                if (!(glyphs[g].rows >> (14 - bit) & 1)) continue;
+                const SDL_Rect r = { (i * 4 + 1 + bit % 3) * dot, (1 + bit / 3) * dot, dot, dot };
+                SDL_RenderFillRect(pc->renderer, &r);
+            }
+        }
+    SDL_SetRenderDrawColor(pc->renderer, 0, 0, 0, 255);
+}
+
 static void window_ready(PcFrontend *pc, const char *title) {
     snprintf(pc->title, sizeof pc->title, "%s", title);
     const char *video = SDL_GetCurrentVideoDriver();
@@ -85,6 +114,8 @@ void pc_frontend_poll(PcFrontend *pc, int escape_quits) {
                 pc->snapshot_asked = 1;
             else fprintf(stderr, "no save states in this window yet\n");
         }
+        else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F3)
+            pc->osd_off = !pc->osd_off;
         else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F9 && pc->takes_lid)
             pc->lid_asked = 1;
         else if (ev.type == SDL_KEYUP && ev.key.keysym.sym == SDLK_F6) {
@@ -329,6 +360,7 @@ static int hold(PcFrontend *pc) {
         pc->step--;
         return 1;
     }
+    if (!pc->paused) return 1; /* the meter runs on */
     while (pc->paused && !pc->quit && !pc->commands && !pc->snapshot_asked) {
         pc_frontend_poll(pc, pc->escape_quits);
         compose(pc);
@@ -549,6 +581,8 @@ void pc_frontend_count(PcFrontend *pc) {
     else if (pc->emu_us) x = (double)(uint32_t)(pc->emu_us() - pc->meter_emu) / 1e6 / busy;
     char title[160];
     pc_speed_title(title, sizeof title, pc->title, fps, x);
+    pc->osd_fps = fps;
+    pc->osd_speed = x;
     SDL_SetWindowTitle(pc->window, title);
     pc->meter_start = now;
     pc->meter_frames = 0;
@@ -574,6 +608,7 @@ static void compose(PcFrontend *pc) {
                                             pc->aspect > 0 ? pc->aspect : (double)pw / ph);
     SDL_RenderClear(pc->renderer);
     SDL_RenderCopy(pc->renderer, pc->texture, NULL, &place);
+    draw_osd(pc, h);
     SDL_RenderPresent(pc->renderer);
 }
 

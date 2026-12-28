@@ -148,6 +148,8 @@ typedef struct {
     unsigned meter_frames;
     uint32_t meter_emu;
     uint64_t meter_idle;      /* spent in pc_frontend_sleep since then */
+    double osd_fps, osd_speed; /* the last meter reading, drawn over the picture */
+    int osd_off;               /* F3 */
     /* Built with M0BOY_PC_VULKAN only: "vulkan" asks for the Vulkan backend (set before open; else M0BOY_VIDEO).
      * SDL's renderer stays the default, and takes over when Vulkan is not there. */
     const char *video;
