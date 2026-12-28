@@ -193,6 +193,35 @@ DOS (mode plat 32 bits).
    démarrage par le nombre de pas ; sa méthode et ses totaux ne sont plus comparables.
    Ce sont des observations de l'outil sur cette machine, pas une mesure matérielle.
 
+### 28 décembre 2026 : drapeaux paresseux, ticks locaux et segments plats
+
+Le profil `perf` de `bench_dos` montrait trois coûts par instruction : la lecture/écriture de
+`cpu->ticks`, les contrôles de segment et de RAM directe à chaque accès, et le calcul complet
+des drapeaux à chaque opération arithmétique.
+
+- `ticks_` reste dans un registre local de la région et n'est écrit dans `cpu->ticks` qu'à la
+  sortie, avant un service, un port ou l'horloge ;
+- `flat0_`…`flat5_` sont résolus une fois par région (`dos_gen_seg_flat`) et recalculés après
+  un chargement de segment ; un accès à un segment plat évite `dos_gen_mem_ok` et l'addition
+  de base, tout en gardant le contrôle de borne pour un offset proche de 4 Gio ;
+- `DosGenLazy` garde les drapeaux arithmétiques en attente (un emplacement CF et un
+  emplacement pour PF/AF/ZF/SF/OF) ; `dos_gen_lazy_need` les matérialise aux sauts
+  conditionnels, aux helpers qui les lisent et à la sortie de région (donc exactement au
+  budget `--steps` près), tandis que `INC`/`DEC` préservent CF et que `AND`/`OR`/`XOR`
+  préservent AF comme l'interpréteur.
+
+| Mesure `bench_dos` | Avant | Après |
+|---|---:|---:|
+| Sans LTO (nos builds) | 38,53 | **22,29** |
+| Script `bench_platforms.py` (LTO par défaut) | 36,24 | **19,29** |
+| Interpréteur du même projet (sans LTO / script) | 355,63 / 337,13 | 355,63 / 337,13 |
+
+Reculs/trade-offs : le code généré est plus gros (descripteur de drapeaux et test de borne par
+accès), sans régression mesurée sur le banc ni sur `dos_x86_test`. Nouveau test
+`tests/test_dos_random.py` : 6 graines de code x86 plat aléatoire, 9 budgets de pas dont des
+arrêts en pleine boucle, empreintes `run_hash`/`state_hash`/`audio_hash` et RAM de 16 Mio
+identiques à `--interp`.
+
 ### Limites restantes
 
 - Seules les images LE/DPMI plates sont recompilées ; MZ/COM réels restent à l'hôte
@@ -203,5 +232,6 @@ DOS (mode plat 32 bits).
   qui traverse une région ou un appel reste à l'interpréteur.
 - Les segments non plats ou un `CS.base` non nul repassent à l'interpréteur ; les accès
   mémoire gardent néanmoins le contrôle des limites de segment du modèle plat.
-- Le coût par instruction invitée (68,56 hôte pour le natif, 336,29 pour l'oracle) reste
-  mesuré sur fixture synthétique ; aucune mesure sur programme DOS réel n'est avancée ici.
+- Le coût par instruction invitée (19,29 hôte pour le natif, 337,13 pour l'oracle avec le
+  LTO du script ; 22,29 / 355,63 sans LTO) reste mesuré sur fixture synthétique ; aucune
+  mesure sur programme DOS réel n'est avancée ici.

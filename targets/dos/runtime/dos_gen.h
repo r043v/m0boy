@@ -254,15 +254,176 @@ static DOS_GEN_INLINE int dos_gen_div(unsigned width, uint32_t eax, uint32_t edx
  * (the clock sees the incremented tick count and the new EIP).  The DOS
  * services' clock and ports only read ticks and memory; registers stay in
  * the region's locals until it exits. */
-static DOS_GEN_INLINE void dos_gen_after(DosX86 *cpu, const DosX86Bus *bus, uint32_t eip)
+/* Lazy arithmetic flags for the generated x86 regions.  The interpreter's
+ * eflags are materialized on demand (a conditional branch, a helper that
+ * reads them, or the end of the region/budget), so a loop that overwrites
+ * its flags several times computes only the ones that are actually read.
+ * CF has its own slot: INC/DEC overwrite every other arithmetic flag but
+ * preserve CF, and AND/OR/XOR preserve AF. */
+typedef struct {
+    uint8_t kind;   /* 1 arithmetic (op 0/1/2/3/7), 2 logical result in a */
+    uint8_t op;
+    uint8_t width;
+    uint8_t carry;  /* incoming CF for ADC/SBB */
+    uint32_t a, b;
+} DosGenLazy;
+
+enum {
+    DOS_GEN_LAZY_CF = 1u, DOS_GEN_LAZY_PF = 4u, DOS_GEN_LAZY_AF = 16u,
+    DOS_GEN_LAZY_ZF = 64u, DOS_GEN_LAZY_SF = 128u, DOS_GEN_LAZY_OF = 2048u,
+    DOS_GEN_LAZY_OTH = DOS_GEN_LAZY_PF | DOS_GEN_LAZY_AF | DOS_GEN_LAZY_ZF |
+                       DOS_GEN_LAZY_SF | DOS_GEN_LAZY_OF,
+    DOS_GEN_LAZY_ALL = DOS_GEN_LAZY_CF | DOS_GEN_LAZY_OTH
+};
+
+static DOS_GEN_INLINE void dos_gen_lazy_eval(const DosGenLazy *d, unsigned mask, uint32_t *eflags)
 {
-    const uint32_t ticks = ++cpu->ticks;
+    uint32_t f = *eflags;
+    const unsigned width = d->width;
+    const uint32_t m = width == 4 ? 0xffffffffu : width == 2 ? 0xffffu : 0xffu;
+    const uint32_t sign = (m >> 1) + 1u;
+    if (d->kind == 1) {
+        const unsigned op = d->op;
+        const uint32_t a = d->a & m, b = d->b & m;
+        /* DOS ALU group codes: 0 ADD, 1 OR, 2 ADC, 3 SBB, 4 AND, 5 SUB, 6 XOR, 7 CMP. */
+        const int subtract = op == 3 || op == 5 || op == 7;
+        const uint64_t rhs = (uint64_t)b + ((op == 2 || op == 3) ? d->carry : 0u);
+        uint32_t r = subtract ? (uint32_t)(a - rhs) : (uint32_t)(a + rhs);
+        r &= m;
+        if (mask & DOS_GEN_LAZY_CF) {
+            f &= ~1u;
+            if (subtract ? a < rhs : (uint64_t)a + rhs > m) f |= 1u;
+        }
+        if (mask & DOS_GEN_LAZY_PF) {
+            f &= ~4u;
+#if defined(__GNUC__)
+            if (!__builtin_parity(r & 255u)) f |= 4u;
+#else
+            unsigned parity = r & 255u;
+            parity ^= parity >> 4; parity ^= parity >> 2; parity ^= parity >> 1;
+            if (!(parity & 1u)) f |= 4u;
+#endif
+        }
+        if (mask & DOS_GEN_LAZY_AF) {
+            f &= ~16u;
+            if ((a ^ b ^ r) & 16u) f |= 16u;
+        }
+        if (mask & DOS_GEN_LAZY_ZF) { f &= ~64u; if (!r) f |= 64u; }
+        if (mask & DOS_GEN_LAZY_SF) { f &= ~128u; if (r & sign) f |= 128u; }
+        if (mask & DOS_GEN_LAZY_OF) {
+            f &= ~2048u;
+            const uint32_t overflow = (a ^ r) & (subtract ? (a ^ b) : ~(a ^ b));
+            if (overflow & sign) f |= 2048u;
+        }
+    } else {
+        const uint32_t r = d->a;
+        if (mask & DOS_GEN_LAZY_PF) {
+            f &= ~4u;
+#if defined(__GNUC__)
+            if (!__builtin_parity(r & 255u)) f |= 4u;
+#else
+            unsigned parity = r & 255u;
+            parity ^= parity >> 4; parity ^= parity >> 2; parity ^= parity >> 1;
+            if (!(parity & 1u)) f |= 4u;
+#endif
+        }
+        if (mask & DOS_GEN_LAZY_ZF) { f &= ~64u; if (!r) f |= 64u; }
+        if (mask & DOS_GEN_LAZY_SF) { f &= ~128u; if (r & sign) f |= 128u; }
+    }
+    *eflags = f;
+}
+
+static DOS_GEN_INLINE void dos_gen_lazy_need(uint32_t *eflags, unsigned need,
+    DosGenLazy *cf, uint16_t *cf_mask, DosGenLazy *oth, uint16_t *oth_mask)
+{
+    if ((need & DOS_GEN_LAZY_CF) && *cf_mask) {
+        dos_gen_lazy_eval(cf, DOS_GEN_LAZY_CF, eflags);
+        *cf_mask = 0;
+    }
+    const unsigned om = need & DOS_GEN_LAZY_OTH;
+    if (om && *oth_mask) {
+        const unsigned take = om & *oth_mask;
+        if (take) {
+            dos_gen_lazy_eval(oth, take, eflags);
+            *oth_mask = (uint16_t)(*oth_mask & ~take);
+        }
+    }
+}
+
+static DOS_GEN_INLINE void dos_gen_lazy_flush(uint32_t *eflags,
+    DosGenLazy *cf, uint16_t *cf_mask, DosGenLazy *oth, uint16_t *oth_mask)
+{
+    dos_gen_lazy_need(eflags, DOS_GEN_LAZY_ALL, cf, cf_mask, oth, oth_mask);
+}
+
+static DOS_GEN_INLINE uint32_t dos_gen_lazy_alu(uint32_t *eflags, unsigned op, unsigned width,
+    uint32_t a, uint32_t b,
+    DosGenLazy *cf, uint16_t *cf_mask, DosGenLazy *oth, uint16_t *oth_mask)
+{
+    const uint32_t m = width == 4 ? 0xffffffffu : width == 2 ? 0xffffu : 0xffu;
+    uint8_t carry = 0;
+    if (op == 2 || op == 3) {
+        if (*cf_mask) {
+            dos_gen_lazy_eval(cf, DOS_GEN_LAZY_CF, eflags);
+            *cf_mask = 0;
+        }
+        carry = (uint8_t)(*eflags & 1u);
+    }
+    if (op == 1 || op == 4 || op == 6) {
+        const uint32_t am = a & m, bm = b & m;
+        const uint32_t r = (op == 4 ? am & bm : op == 6 ? am ^ bm : am | bm) & m;
+        if (*oth_mask & DOS_GEN_LAZY_AF)
+            dos_gen_lazy_eval(oth, DOS_GEN_LAZY_AF, eflags);
+        *oth_mask = 0;
+        *cf_mask = 0;
+        *eflags &= ~(DOS_GEN_LAZY_CF | DOS_GEN_LAZY_OF);
+        *oth = (DosGenLazy){ .kind = 2, .width = (uint8_t)width, .a = r };
+        *oth_mask = DOS_GEN_LAZY_PF | DOS_GEN_LAZY_ZF | DOS_GEN_LAZY_SF;
+        return r;
+    }
+    const int subtract = op == 3 || op == 5 || op == 7;
+    const uint64_t rhs = (uint64_t)(b & m) + carry;
+    const uint32_t r = (subtract ? (uint32_t)((a & m) - rhs) : (uint32_t)((a & m) + rhs)) & m;
+    const DosGenLazy d = { .kind = 1, .op = (uint8_t)op, .width = (uint8_t)width,
+                           .carry = carry, .a = a, .b = b };
+    *cf = d; *cf_mask = DOS_GEN_LAZY_CF;
+    *oth = d; *oth_mask = DOS_GEN_LAZY_OTH;
+    return r;
+}
+
+static DOS_GEN_INLINE uint32_t dos_gen_lazy_incdec(unsigned dec, unsigned width, uint32_t a,
+    DosGenLazy *oth, uint16_t *oth_mask)
+{
+    const uint32_t m = width == 4 ? 0xffffffffu : width == 2 ? 0xffffu : 0xffu;
+    const uint32_t r = (dec ? a - 1u : a + 1u) & m;
+    *oth = (DosGenLazy){ .kind = 1, .op = (uint8_t)(dec ? 5 : 0), .width = (uint8_t)width,
+                         .carry = 0, .a = a, .b = 1 };
+    *oth_mask = DOS_GEN_LAZY_OTH;   /* CF is preserved: its slot is left alone */
+    (void)r;
+    return r;
+}
+
+static DOS_GEN_INLINE void dos_gen_after(DosX86 *cpu, const DosX86Bus *bus, uint32_t eip,
+                                         uint32_t ticks)
+{
     /* dos_services_clock returns at once outside its chunk boundary; keeping
-     * the same guard here is exact for the DOS runtime's clock. */
+     * the same guard here is exact for the DOS runtime's clock.  The region
+     * keeps the tick counter in a local register and writes it on exit. */
     if ((ticks & (DOS_AUDIO_CHUNK_STEPS - 1u)) == 0 && bus->clock) {
+        cpu->ticks = ticks;
         cpu->eip = eip;
         bus->clock(bus, cpu);
     }
+}
+
+/* Flat-32-bit segment: every offset/width of the access is inside the limit
+ * with base 0, so the generated regions can skip the per-access segment
+ * check (an offset near 4 GiB still takes the checked path). */
+static DOS_GEN_INLINE int dos_gen_seg_flat(const DosX86 *cpu, unsigned seg)
+{
+    const DosX86Segment *s = &cpu->seg[seg];
+    return s->base == 0 && s->limit == 0xffffffffu &&
+           (!(cpu->cr0 & 1u) || (s->selector & 0xfffcu) != 0);
 }
 
 /* INT imm8 as the interpreter commits it: the services work on a copy, which

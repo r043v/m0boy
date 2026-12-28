@@ -42,6 +42,10 @@ struct Options {
     /// Without precise: a sync right after each store that may reach a mapper
     /// register (any write but the stack's).
     bool sync_stores = false;
+    /// Precise regions may keep the refresh counter in a local accumulator
+    /// (SG_R_FLUSH, Neo Geo): ADV no longer masks and stores Z.r every
+    /// instruction, only before a read of R, an event or a return.
+    bool defer_refresh = false;
     std::string io_out = "sg1000_out", io_in = "sg1000_in";
     size_t max_instructions = 6000; ///< flash budget, in instructions
     size_t max_region_instructions = 200;

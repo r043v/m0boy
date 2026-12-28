@@ -79,6 +79,31 @@ synthèse YM2610 (coût fixe identique dans les deux modes) sont coupés pour
 isoler le coût du CPU.  Ce sont des observations de l'outil, pas une mesure
 matérielle.
 
+## Coût du Z80 son (28 décembre 2026)
+
+Sur `bench_neogeo` (boucle Z80 de 6 instructions dans le M-ROM, 5 trames, `perf stat -e
+instructions:u`), le Z80 recompilé s'arrête sur les évènements de cycles au milieu d'une
+région. `options.entry_all = true` dans `recompiler/src/system/neogeo/z80_emitter.cpp` fait de
+chaque instruction une entrée du `switch` et de `ng_z80_lookup` : la reprise reste traduite
+au lieu de retomber dans l'interpréteur (3 176 instructions interprétées sur 5 trames avant).
+Le compteur de rafraîchissement `R` est accumulé dans le local `sg_rf_` des régions précises
+et replié dans `Z.r` par `SG_R_FLUSH` avant un évènement, une lecture de R, un helper générique
+ou un retour (`neogeo_z80.h`, `ADV`/`SYNC` redéfinis).
+
+| Mesure | Avant | Après |
+|---|---:|---:|
+| Sans LTO (nos builds) | 42,49 | **21,24** |
+| Script `bench_platforms.py` (LTO par défaut) | 40,08 | **21,19** |
+| Interpréteur du même projet (sans LTO / script) | 124,05 / 104,84 | 124,05 / 104,84 |
+
+Le coût du seul code traduit sur la boucle (micro-banc) passe de 24,07 à 21,74 instructions
+hôte par instruction, après une hausse transitoire à 26,4 due aux étiquettes et entrées de
+reprise. Recul : le `switch` et la table de hachage grossissent avec le nombre d'instructions
+du son (coût mémoire/flash non mesuré sur ROM réelle). `neogeo_host` imprime `state_hash`
+(état carte, 68000 et Z80) ; il est identique à `--interp` (`463c4c3a43fb8c30` sur la
+cartouche du banc à 5 trames). Tests : `neogeo_z80_random` (code Z80 aléatoire, couverture
+complète et amincie, 4 graines, trames 5 et 11), `cov_loop_neogeo`, `ng_port_end_to_end`.
+
 ## Différences légitimes
 
 - Les compteurs internes de régions/instructions interprétées peuvent différer

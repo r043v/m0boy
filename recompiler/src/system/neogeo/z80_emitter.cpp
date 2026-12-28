@@ -230,6 +230,11 @@ std::string emit_z80(RomView m, RomView sm1, const std::vector<SoundCovLine>& m_
     for (const z80tr::HotLoc& h : hot_locations(platform, true, sm1_lines)) hot.push_back(h);
     z80tr::Options options;
     options.precise = true; /* same instruction boundaries and time as the interpreter */
+    /* Every instruction is a possible resume point: a region stops at the
+     * sync before any instruction when the budget ends, and the next run
+     * enters there. */
+    options.entry_all = true;
+    options.defer_refresh = true;
     options.max_instructions = 60000;
     options.io_out = "ng_z80_out";
     options.io_in = "ng_z80_in";

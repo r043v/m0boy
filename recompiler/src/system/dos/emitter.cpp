@@ -208,9 +208,15 @@ private:
         const std::string off = tmp(), lin = tmp();
         const int seg = x.seg >= 0 ? x.seg : default_segment(x);
         pre << "    uint32_t " << off << " = " << offset_expr(x) << ";\n";
-        pre << "    if (!dos_gen_mem_ok(cpu, " << seg << "u, " << off << ", " << width
-            << "u)) goto out;\n";
-        pre << "    uint32_t " << lin << " = cpu->seg[" << seg << "u].base + " << off << ";\n";
+        pre << "    uint32_t " << lin << ";\n";
+        if (width == 1) {
+            pre << "    if (flat" << seg << "_ && " << off << " <= 0xffffffffu) " << lin << " = " << off << ";\n";
+        } else {
+            const uint32_t top = 0xffffffffu - (width - 1u);
+            pre << "    if (flat" << seg << "_ && " << off << " <= " << hex32(top) << ") " << lin << " = " << off << ";\n";
+        }
+        pre << "    else { if (!dos_gen_mem_ok(cpu, " << seg << "u, " << off << ", " << width
+            << "u)) goto out; " << lin << " = cpu->seg[" << seg << "u].base + " << off << "; }\n";
         out.lin = lin;
         return out;
     }
@@ -248,20 +254,37 @@ private:
         }
         body << "    }\n";
     }
+    static const char* lazy_flush() {
+        return "dos_gen_lazy_flush(&fl_, &lf_cf_, &lf_cf_mask_, &lf_oth_, &lf_oth_mask_);";
+    }
+    static std::string lazy_need(unsigned mask) {
+        return "dos_gen_lazy_need(&fl_, " + std::to_string(mask) +
+               "u, &lf_cf_, &lf_cf_mask_, &lf_oth_, &lf_oth_mask_);";
+    }
+    static const char* lazy_alu_args() {
+        return ", &lf_cf_, &lf_cf_mask_, &lf_oth_, &lf_oth_mask_";
+    }
     static const char* spill() {
-        return "cpu->reg[0] = eax_; cpu->reg[1] = ecx_; cpu->reg[2] = edx_; cpu->reg[3] = ebx_; "
+        return "dos_gen_lazy_flush(&fl_, &lf_cf_, &lf_cf_mask_, &lf_oth_, &lf_oth_mask_); "
+               "cpu->reg[0] = eax_; cpu->reg[1] = ecx_; cpu->reg[2] = edx_; cpu->reg[3] = ebx_; "
                "cpu->reg[4] = esp_; cpu->reg[5] = ebp_; cpu->reg[6] = esi_; cpu->reg[7] = edi_; "
-               "cpu->eflags = fl_; cpu->repeated = false;";
+               "cpu->eflags = fl_; cpu->ticks = ticks_; cpu->repeated = false;";
     }
     static const char* reload() {
         return "eax_ = cpu->reg[0]; ecx_ = cpu->reg[1]; edx_ = cpu->reg[2]; ebx_ = cpu->reg[3]; "
                "esp_ = cpu->reg[4]; ebp_ = cpu->reg[5]; esi_ = cpu->reg[6]; edi_ = cpu->reg[7]; "
-               "fl_ = cpu->eflags; ip_ = cpu->eip;";
+               "fl_ = cpu->eflags; ip_ = cpu->eip; ticks_ = cpu->ticks;"
+               " lf_cf_mask_ = 0; lf_oth_mask_ = 0;"
+               " flat0_ = dos_gen_seg_flat(cpu, 0u); flat1_ = dos_gen_seg_flat(cpu, 1u);"
+               " flat2_ = dos_gen_seg_flat(cpu, 2u); flat3_ = dos_gen_seg_flat(cpu, 3u);"
+               " flat4_ = dos_gen_seg_flat(cpu, 4u); flat5_ = dos_gen_seg_flat(cpu, 5u);";
     }
     /* A refused selector leaves the CPU at this instruction, for the interpreter to report. */
     static void emit_load_segment(std::ostringstream& body, unsigned seg, const std::string& selector) {
+        body << "    cpu->ticks = ticks_;\n";
         body << "    if (dos_x86_load_segment(cpu, bus, " << seg << "u, (uint16_t)(" << selector
              << ")) != DOS_X86_OK) { --n_; goto out; }\n";
+        body << "    flat" << seg << "_ = dos_gen_seg_flat(cpu, " << seg << "u);\n";
     }
     void emit_ins(std::ostringstream& pre, std::ostringstream& body, const Ins& in,
                   int region, size_t i, const std::vector<uint32_t>& keys) const;
@@ -484,6 +507,7 @@ int Emitter::target_in_region(uint32_t target, int region) const {
 void Emitter::emit_wait_skip(std::ostringstream& body, int id) const {
     if (id < 0 || id >= int(waits_.size())) return;
     const std::string w = "wl" + std::to_string(id);
+    body << "    " << lazy_flush() << "\n";
     body << "    if (" << w << ".valid && " << w << ".r[0] == eax_ && " << w << ".r[1] == ecx_ && "
          << w << ".r[2] == edx_ && " << w << ".r[3] == ebx_ && " << w << ".r[4] == esp_ && "
          << w << ".r[5] == ebp_ && " << w << ".r[6] == esi_ && " << w << ".r[7] == edi_ && "
@@ -495,7 +519,7 @@ void Emitter::emit_wait_skip(std::ostringstream& body, int id) const {
     body << "            uint64_t laps_ = (DOS_AUDIO_CHUNK_STEPS - 1u - (cpu->ticks & (DOS_AUDIO_CHUNK_STEPS - 1u))) / (uint32_t)used_;\n";
     body << "            const uint64_t room_ = limit_ > n_ ? (limit_ - n_) / used_ : 0u;\n";
     body << "            if (laps_ > room_) laps_ = room_;\n";
-    body << "            if (laps_) { cpu->ticks += (uint32_t)(laps_ * used_); n_ += laps_ * used_; }\n";
+    body << "            if (laps_) { ticks_ += (uint32_t)(laps_ * used_); n_ += laps_ * used_; }\n";
     body << "        }\n    }\n";
 }
 
@@ -520,9 +544,14 @@ std::string Emitter::run(EmitStats& stats) {
              "ebx_ = cpu->reg[3];\n";
         o << "    uint32_t esp_ = cpu->reg[4], ebp_ = cpu->reg[5], esi_ = cpu->reg[6], "
              "edi_ = cpu->reg[7];\n";
-        o << "    uint32_t fl_ = cpu->eflags, ip_ = cpu->eip;\n";
+        o << "    uint32_t fl_ = cpu->eflags, ip_ = cpu->eip, ticks_ = cpu->ticks;\n";
+        o << "    DosGenLazy lf_cf_ = {0}, lf_oth_ = {0};\n";
+        o << "    uint16_t lf_cf_mask_ = 0, lf_oth_mask_ = 0;\n";
         o << "    uint64_t n_ = 0;\n";
         o << "    int repeated_ = cpu->repeated;\n";
+        o << "    int flat0_ = dos_gen_seg_flat(cpu, 0u), flat1_ = dos_gen_seg_flat(cpu, 1u);\n";
+        o << "    int flat2_ = dos_gen_seg_flat(cpu, 2u), flat3_ = dos_gen_seg_flat(cpu, 3u);\n";
+        o << "    int flat4_ = dos_gen_seg_flat(cpu, 4u), flat5_ = dos_gen_seg_flat(cpu, 5u);\n";
         o << "    (void)limit_; (void)executed;\n";
         for (size_t id = 0; id < waits_.size(); ++id) {
             if (waits_[id].region != int(r)) continue;
@@ -544,12 +573,13 @@ std::string Emitter::run(EmitStats& stats) {
             o << "    if (n_ >= limit_) goto out;\n";
             auto wh = wait_heads_.find({int(r), in.index});
             if (wh != wait_heads_.end()) {
+                o << "    " << lazy_flush() << "\n";
                 for (int id : wh->second) {
                     o << "    wl" << id << ".r[0] = eax_; wl" << id << ".r[1] = ecx_; wl" << id
                       << ".r[2] = edx_; wl" << id << ".r[3] = ebx_; wl" << id << ".r[4] = esp_; wl"
                       << id << ".r[5] = ebp_; wl" << id << ".r[6] = esi_; wl" << id
                       << ".r[7] = edi_; wl" << id << ".fl = fl_; wl" << id
-                      << ".ticks = cpu->ticks; wl" << id << ".n = n_; wl" << id << ".valid = 1;\n";
+                      << ".ticks = ticks_; wl" << id << ".n = n_; wl" << id << ".valid = 1;\n";
                 }
             }
             o << pre.str();
@@ -558,9 +588,10 @@ std::string Emitter::run(EmitStats& stats) {
             o << body.str();
         }
         o << "out:\n";
+        o << "    " << lazy_flush() << "\n";
         o << "    cpu->reg[0] = eax_; cpu->reg[1] = ecx_; cpu->reg[2] = edx_; cpu->reg[3] = ebx_;\n";
         o << "    cpu->reg[4] = esp_; cpu->reg[5] = ebp_; cpu->reg[6] = esi_; cpu->reg[7] = edi_;\n";
-        o << "    cpu->eflags = fl_; cpu->eip = ip_; cpu->repeated = repeated_ != 0;\n";
+        o << "    cpu->eflags = fl_; cpu->eip = ip_; cpu->ticks = ticks_; cpu->repeated = repeated_ != 0;\n";
         o << "    *executed = n_;\n";
         o << "    return n_ != 0;\n}\n\n";
     }
@@ -625,7 +656,7 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
     const unsigned ow = x.operand32 ? 4u : 2u;
     auto finish_seq = [&]() {
         body << "    ip_ = " << hex32(in.next) << ";\n";
-        body << "    dos_gen_after(cpu, bus, ip_);\n";
+        body << "    ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         if (!seq_inside) body << "    goto out;\n";
     };
     /* a new SS may leave the flat 32-bit model the dispatcher checks */
@@ -637,17 +668,29 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
         if (mask16) target &= 0xffffu;
         const std::string c = tmp();
+        unsigned mask;
+        switch (code) {
+        case 0: case 1: mask = 2048u; break;
+        case 2: case 3: mask = 1u; break;
+        case 4: case 5: mask = 64u; break;
+        case 6: case 7: mask = 1u | 64u; break;
+        case 8: case 9: mask = 128u; break;
+        case 10: case 11: mask = 4u; break;
+        case 12: case 13: mask = 128u | 2048u; break;
+        default: mask = 64u | 128u | 2048u; break;
+        }
+        body << "    " << lazy_need(mask) << "\n";
         body << "    { int " << c << " = dos_gen_cond(fl_, " << code << "u);\n";
         body << "      if (" << c << ") {\n";
         const int ti = target_in_region(target, region);
         body << "        ip_ = " << hex32(target) << ";\n";
-        body << "        dos_gen_after(cpu, bus, ip_);\n";
+        body << "        ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         if (in.wait_branch >= 0) emit_wait_skip(body, in.wait_branch);
         if (ti >= 0) body << "        goto L_" << ti << ";\n";
         else body << "        goto out;\n";
         body << "      } else {\n";
         body << "        ip_ = " << hex32(in.next) << ";\n";
-        body << "        dos_gen_after(cpu, bus, ip_);\n";
+        body << "        ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         if (!seq_inside) body << "        goto out;\n";
         body << "      }\n    }\n";
     };
@@ -688,9 +731,9 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         if (dest) {
             if (compare) {
                 const std::string cr = tmp();
-                body << "        { uint32_t " << cr << " = dos_gen_alu(&fl_, 7u, " << size << "u, "
-                     << val << ", dos_gen_rd(bus, " << lind << ", " << size << "u)); (void)"
-                     << cr << "; }\n";
+                body << "        { uint32_t " << cr << " = dos_gen_lazy_alu(&fl_, 7u, " << size << "u, "
+                     << val << ", dos_gen_rd(bus, " << lind << ", " << size << "u)"
+                     << lazy_alu_args() << "); (void)" << cr << "; }\n";
             } else {
                 body << "        dos_gen_wr(bus, " << lind << ", " << size << "u, " << val << ");\n";
             }
@@ -705,9 +748,10 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
             std::string more = rc + " != 0u";
             if (compare) {
                 more += std::string(" && (((fl_ & 64u) != 0) == ") + (x.rep == 0xf3 ? "1" : "0") + ")";
+                body << "        " << lazy_need(64u) << "\n";
             }
             body << "        if (" << more << ") { ip_ = " << hex32(in.addr)
-                 << "; repeated_ = 1; dos_gen_after(cpu, bus, ip_); goto out; }\n";
+                 << "; repeated_ = 1; ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_); goto out; }\n";
         }
         body << "    }\n";
         finish_seq();
@@ -729,6 +773,7 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         } else if (op == 0xaf) {
             Rm rm = prepare_rm(in, ow, pre);
             const std::string a = reg_expr(x.reg, ow), v = tmp();
+            body << "    " << lazy_flush() << "\n";
             body << "    { uint32_t " << v << " = dos_gen_imul_r(&fl_, " << ow << "u, " << a
                  << ", " << rm_read(in, rm, ow) << ");\n";
             body << "      " << reg_store(x.reg, ow, v) << "\n    }\n";
@@ -742,17 +787,17 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         if (op & 2) {
             Rm rm = prepare_rm(in, width, pre);
             const std::string v = tmp();
-            body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, " << operation << "u, "
+            body << "    { uint32_t " << v << " = dos_gen_lazy_alu(&fl_, " << operation << "u, "
                  << width << "u, " << reg_expr(x.reg, width) << ", " << rm_read(in, rm, width)
-                 << ");\n";
+                 << lazy_alu_args() << ");\n";
             if (operation != 7) body << "      " << reg_store(x.reg, width, v) << "\n";
             body << "    }\n";
         } else {
             Rm rm = prepare_rm(in, width, pre);
             const std::string v = tmp();
-            body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, " << operation << "u, "
+            body << "    { uint32_t " << v << " = dos_gen_lazy_alu(&fl_, " << operation << "u, "
                  << width << "u, " << rm_read(in, rm, width) << ", "
-                 << reg_expr(x.reg, width) << ");\n";
+                 << reg_expr(x.reg, width) << lazy_alu_args() << ");\n";
             if (operation != 7) body << "      " << rm_write(in, rm, width, v) << "\n";
             body << "    }\n";
         }
@@ -764,8 +809,8 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         if (width == 1) imm &= 0xffu;
         else if (width == 2) imm &= 0xffffu;
         const std::string v = tmp();
-        body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, " << operation << "u, "
-             << width << "u, " << reg_expr(0, width) << ", " << hex32(imm) << ");\n";
+        body << "    { uint32_t " << v << " = dos_gen_lazy_alu(&fl_, " << operation << "u, "
+             << width << "u, " << reg_expr(0, width) << ", " << hex32(imm) << lazy_alu_args() << ");\n";
         if (op != 0xa8 && op != 0xa9 && operation != 7)
             body << "      " << reg_store(0, width, v) << "\n";
         body << "    }\n";
@@ -788,11 +833,9 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
     } else if (op >= 0x40 && op <= 0x4f) {
         const int r = op & 7;
         const bool dec = (op & 8) != 0;
-        const std::string v = tmp(), oldcf = tmp();
-        body << "    { uint32_t " << oldcf << " = fl_ & 1u;\n";
-        body << "      uint32_t " << v << " = dos_gen_alu(&fl_, " << (dec ? 5 : 0) << "u, " << ow
-             << "u, " << reg_expr(r, ow) << ", 1u);\n";
-        body << "      fl_ = (fl_ & ~1u) | " << oldcf << ";\n";
+        const std::string v = tmp();
+        body << "    { uint32_t " << v << " = dos_gen_lazy_incdec(" << (dec ? 1 : 0) << "u, " << ow
+             << "u, " << reg_expr(r, ow) << ", &lf_oth_, &lf_oth_mask_);\n";
         body << "      " << reg_store(r, ow, v) << "\n    }\n";
         finish_seq();
     } else if (op >= 0x50 && op <= 0x57) {
@@ -814,6 +857,7 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         else if (size == 2) raw &= 0xffffu;
         const uint32_t rhs = sx(raw, size);
         const std::string v = tmp();
+        body << "    " << lazy_flush() << "\n";
         body << "    { uint32_t " << v << " = dos_gen_imul_r(&fl_, " << ow << "u, "
              << rm_read(in, rm, ow) << ", " << hex32(rhs) << ");\n";
         body << "      " << reg_store(x.reg, ow, v) << "\n    }\n";
@@ -829,8 +873,8 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         else if (width == 2) imm &= 0xffffu;
         Rm rm = prepare_rm(in, width, pre);
         const std::string v = tmp();
-        body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, " << operation << "u, "
-             << width << "u, " << rm_read(in, rm, width) << ", " << hex32(imm) << ");\n";
+        body << "    { uint32_t " << v << " = dos_gen_lazy_alu(&fl_, " << operation << "u, "
+             << width << "u, " << rm_read(in, rm, width) << ", " << hex32(imm) << lazy_alu_args() << ");\n";
         if (operation != 7) body << "      " << rm_write(in, rm, width, v) << "\n";
         body << "    }\n";
         finish_seq();
@@ -838,8 +882,8 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         const unsigned width = (op & 1) ? ow : 1u;
         Rm rm = prepare_rm(in, width, pre);
         const std::string v = tmp();
-        body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, 4u, " << width << "u, "
-             << rm_read(in, rm, width) << ", " << reg_expr(x.reg, width) << ");\n";
+        body << "    { uint32_t " << v << " = dos_gen_lazy_alu(&fl_, 4u, " << width << "u, "
+             << rm_read(in, rm, width) << ", " << reg_expr(x.reg, width) << lazy_alu_args() << ");\n";
         body << "      (void)" << v << ";\n    }\n";
         finish_seq();
     } else if (op == 0x86 || op == 0x87) {
@@ -927,6 +971,7 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         else cnt = "1";
         Rm rm = prepare_rm(in, width, pre);
         const std::string c = tmp(), r = tmp();
+        body << "    " << lazy_flush() << "\n";
         body << "    { unsigned " << c << " = (unsigned)(" << cnt << ") & 31u;\n";
         body << "      if (" << c << ") {\n";
         body << "        uint32_t " << r << " = dos_gen_shift(&fl_, " << operation << "u, "
@@ -942,7 +987,7 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         body << "    { uint32_t " << v << " = dos_gen_rd(bus, " << lin << ", " << ow << "u);\n";
         body << "      esp_ = esp_ + " << ow << "u + " << hex32(adjust) << ";\n";
         body << "      ip_ = " << (ow == 4 ? v : "(" + v + " & 0xffffu)") << ";\n";
-        body << "      dos_gen_after(cpu, bus, ip_);\n";
+        body << "      ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         body << "      goto out;\n    }\n";
     } else if (op == 0xc6 || op == 0xc7) {
         const unsigned width = (op & 1) ? ow : 1u;
@@ -959,19 +1004,20 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
         if (ow == 2) target &= 0xffffu;
         body << "    ip_ = " << hex32(target) << ";\n";
-        body << "    dos_gen_after(cpu, bus, ip_);\n";
+        body << "    ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         body << "    goto out;\n";
     } else if (op == 0xe9 || op == 0xeb) {
         uint32_t target = (uint32_t)((int64_t)in.next + (int64_t)x.rel);
         if (op == 0xe9 && ow == 2) target &= 0xffffu;
         const int ti = target_in_region(target, region);
         body << "    ip_ = " << hex32(target) << ";\n";
-        body << "    dos_gen_after(cpu, bus, ip_);\n";
+        body << "    ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
         if (in.wait_branch >= 0) emit_wait_skip(body, in.wait_branch);
         if (ti >= 0) body << "    goto L_" << ti << ";\n";
         else body << "    goto out;\n";
     } else if (op == 0xf5 || op == 0xf8 || op == 0xf9 || op == 0xfa ||
                op == 0xfb || op == 0xfc || op == 0xfd) {
+        if (op <= 0xf9) body << "    " << lazy_flush() << "\n";
         switch (op) {
         case 0xf5: body << "    fl_ ^= 1u;\n"; break;
         case 0xf8: body << "    fl_ &= ~1u;\n"; break;
@@ -991,8 +1037,8 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
                                  width == 2 ? (x.imm_val & 0xffffu) : x.imm_val;
             Rm rm = prepare_rm(in, width, pre);
             const std::string v = tmp();
-            body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, 4u, " << width << "u, "
-                 << rm_read(in, rm, width) << ", " << hex32(imm) << ");\n";
+            body << "    { uint32_t " << v << " = dos_gen_lazy_alu(&fl_, 4u, " << width << "u, "
+                 << rm_read(in, rm, width) << ", " << hex32(imm) << lazy_alu_args() << ");\n";
             body << "      (void)" << v << ";\n    }\n";
             finish_seq();
         } else if (group == 2 || group == 3) {
@@ -1004,14 +1050,15 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
                      << ")) & " << hex32(mask) << ";\n";
                 body << "      " << rm_write(in, rm, width, v) << "\n    }\n";
             } else {
-                body << "    { uint32_t " << v << " = dos_gen_alu(&fl_, 5u, " << width
-                     << "u, 0u, " << rm_read(in, rm, width) << ");\n";
+                body << "    { uint32_t " << v << " = dos_gen_lazy_alu(&fl_, 5u, " << width
+                     << "u, 0u, " << rm_read(in, rm, width) << lazy_alu_args() << ");\n";
                 body << "      " << rm_write(in, rm, width, v) << "\n    }\n";
             }
             finish_seq();
         } else if (group == 4 || group == 5) {
             Rm rm = prepare_rm(in, width, pre);
             const std::string lo = tmp(), hi = tmp();
+            body << "    " << lazy_flush() << "\n";
             body << "    { uint32_t " << lo << ", " << hi << ";\n";
             body << "      dos_gen_mul(&fl_, " << width << "u, " << reg_expr(0, width) << ", "
                  << rm_read(in, rm, width) << ", " << (group == 5 ? 1 : 0) << ", &" << lo << ", &" << hi << ");\n";
@@ -1044,11 +1091,10 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
         const unsigned group = x.reg & 7;
         if (group <= 1) {
             Rm rm = prepare_rm(in, width, pre);
-            const std::string v = tmp(), oldcf = tmp();
-            body << "    { uint32_t " << oldcf << " = fl_ & 1u;\n";
-            body << "      uint32_t " << v << " = dos_gen_alu(&fl_, " << (group ? 5 : 0)
-                 << "u, " << width << "u, " << rm_read(in, rm, width) << ", 1u);\n";
-            body << "      fl_ = (fl_ & ~1u) | " << oldcf << ";\n";
+            const std::string v = tmp();
+            body << "    { uint32_t " << v << " = dos_gen_lazy_incdec(" << (group ? 1 : 0) << "u, "
+                 << width << "u, " << rm_read(in, rm, width)
+                 << ", &lf_oth_, &lf_oth_mask_);\n";
             body << "      " << rm_write(in, rm, width, v) << "\n    }\n";
             finish_seq();
         } else if (op == 0xff && (group == 2 || group == 4)) {
@@ -1062,7 +1108,7 @@ void Emitter::emit_ins(std::ostringstream& pre, std::ostringstream& body, const 
             }
             if (width == 2) body << "      " << val << " &= 0xffffu;\n";
             body << "      ip_ = " << val << ";\n";
-            body << "      dos_gen_after(cpu, bus, ip_);\n";
+            body << "      ++ticks_; dos_gen_after(cpu, bus, ip_, ticks_);\n";
             body << "      goto out;\n    }\n";
         } else if (op == 0xff && group == 6) {
             Rm rm = prepare_rm(in, width, pre);

@@ -97,7 +97,13 @@ instructions:u`, médiane de 7 mesures, x86-64, GCC :
 
 Les empreintes d'état avant et après sont identiques (`hash=eb9cbce5da11caff`
 à 5 trames). Ces nombres sont des relevés de l'outil sur une machine, pas une
-mesure matérielle.
+mesure matérielle. Le 28 décembre, l'émetteur Neo Geo marque chaque instruction
+comme entrée de reprise et compte R en local dans les régions précises :
+`bench_neogeo` passe de 40,08 à 21,19 instructions hôte par instruction invitée
+avec le script (42,49 → 21,24 sans LTO ; interpréteur inchangé) ; `neogeo_host`
+imprime désormais `state_hash`, identique à `--interp` et comparé par
+`neogeo_z80_random` et `cov_loop_neogeo`. Détail dans
+`docs/platform/neogeo/RECOMPILATION.fr.md`.
 
 Pour Top Hunter NGM-046 et le BIOS MVS US v2 :
 

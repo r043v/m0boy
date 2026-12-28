@@ -209,6 +209,9 @@ private:
         if (s < 0) return "";
         return " || machine.page[" + std::to_string(s) + "] != " + std::to_string(page_of(in.loc));
     }
+    void rflush(std::ostringstream& o) const {
+        if (opt_.defer_refresh) o << "    SG_R_FLUSH();\n";
+    }
     void transfer(std::ostringstream& o, const Ins& from, uint16_t target, const Dest& dest);
     void emit_region(std::ostringstream& o, int r);
     void emit_ins(std::ostringstream& o, Ins& in, const Ins* following);
@@ -449,6 +452,7 @@ std::string Emitter::decoded(const z80_decoded_t& d) {
 void Emitter::transfer(std::ostringstream& o, const Ins& from, uint16_t target, const Dest& dest) {
     const Ins* t = find(dest.loc);
     if (t && t->region == from.region && dest.guard_slot < 0) { o << "    goto " << lab(dest.loc) << ";\n"; return; }
+    rflush(o);
     o << "    Z.pc = " << hex(target) << ";";
     if (t) { /* a jump, not a call: the target region replaces this frame (SG_TAIL, sg_gen.h) */
         if (dest.guard_slot >= 0) o << " if (" << guard(dest) << ")";
@@ -459,6 +463,7 @@ void Emitter::transfer(std::ostringstream& o, const Ins& from, uint16_t target, 
 
 void Emitter::emit_generic(std::ostringstream& o, const Ins& in) {
     const z80_decoded_t& d = in.d;
+    rflush(o);
     o << "    { static const z80_decoded_t d_ = " << decoded(d) << "; (void)sg_op(&d_); }\n";
     stats_->generic++;
 }
@@ -758,7 +763,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
     if (in.sync_before && !opt_.sync_each_instruction && !opt_.port && !(in.label && in.loop_head)) { flush(o); o << "    BSYNC(" << hex(in.addr) << ");\n"; }
     if ((opt_.precise || opt_.sync_each_instruction) && !opt_.port) { flush(o); o << "    SYNC(" << hex(in.addr) << ");\n"; }
     const bool flags = (in.def & in.live_out) != 0;
-    if (in.timed) flush(o);
+    if (in.timed) { flush(o); rflush(o); }
     auto native_or_generic = [&]() {
         if (emit_native(o, in, flags)) { pend_rf_ += d.refresh; stats_->native++; }
         else emit_generic(o, in); /* adds its own refresh */
@@ -770,6 +775,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         break;
     case Flow::Bad:
         flush(o);
+        rflush(o);
         o << "    Z.pc = " << hex(in.addr) << "; return;\n";
         return;
     case Flow::Jump:
@@ -822,10 +828,12 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         if (in.flow == Flow::CallCond) o << "    if (" << cond_expr((d.opcode >> 3) & 7) << ") {\n";
         if (!opt_.port) o << "    CY(" << in.taken << "); ";
         o << push_stmt(hex(next)) << "; Z.pc = " << hex(in.target) << ";\n";
+        rflush(o);
         if (opt_.port && t) o << "    /* direct call to translated function */\n";
         if (t && in.target_dest.guard_slot >= 0)
             o << "    if (" << guard(in.target_dest) << ") " << region_name(t->region) << "(); else sg_exec();\n";
         else o << "    " << (t ? region_name(t->region) + "()" : std::string("sg_exec()")) << ";\n";
+        if (opt_.defer_refresh) o << "    SG_R_FLUSH();\n";
         o << "    if (Z.pc != " << hex(next) << page_check(in) << " || SG_STOPPED()) return;\n";
         if (in.flow == Flow::CallCond) {
             if (!opt_.port) o << "    } else CY(" << in.cycles << ");\n";
@@ -836,12 +844,14 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
     case Flow::Ret:
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
+        rflush(o);
         if (opt_.port) o << "    /* direct return */ ";
         o << "    Z.pc = " << pop_expr() << "; return;\n";
         return;
     case Flow::Reti:
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
+        rflush(o);
         if (opt_.port) o << "    /* direct return */ ";
         o << "    Z.pc = " << pop_expr() << "; Z.iff1 = Z.iff2; return;\n";
         return;
@@ -850,17 +860,20 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         flush(o);
         o << "    if (" << cond_expr((d.opcode >> 3) & 7) << ") { ";
         if (!opt_.port) o << "CY(" << in.taken << "); ";
+        if (opt_.defer_refresh) o << "SG_R_FLUSH(); ";
         o << "Z.pc = " << pop_expr() << "; return; }\n";
         pend_cy_ += in.cycles;
         break;
     case Flow::JumpDyn:
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
+        rflush(o);
         o << "    Z.pc = " << pair(2, d) << "; return;\n";
         return;
     case Flow::Halt:
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
+        if (opt_.defer_refresh) o << "    SG_R_FLUSH();\n";
         o << "    Z.halted = 1; Z.pc = " << hex(next) << "; sg_halt(); if (sg_event(" << hex(next) << ")) return;\n";
         break;
     case Flow::Repeat: {
@@ -893,6 +906,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
             stats_->native++;
             break;
         }
+        rflush(o);
         o << "    Z.pc = " << hex(in.addr) << ";\n";
         if (opt_.port) o << "    { static const z80_decoded_t d_ = " << decoded(d) << "; (void)sg_op(&d_); }\n";
         else o << "    { static const z80_decoded_t d_ = " << decoded(d) << "; CY(sg_op(&d_)); }\n";
@@ -914,7 +928,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         flush(o);
         o << "    Z.iff1 = Z.iff2 = 1; Z.ei_delay = 1;\n";
         const Ins* n = in.next_dest.guard_slot < 0 ? find(in.next_dest.loc) : nullptr;
-        if (!n) { o << "    Z.pc = " << hex(next) << "; return;\n"; return; }
+        if (!n) { rflush(o); o << "    Z.pc = " << hex(next) << "; return;\n"; return; }
         const uint16_t after = n->next();
         if (n->flow == Flow::Jump || n->flow == Flow::Ret || n->flow == Flow::Reti) {
             /* EI; JP/JR/RET/RETI: the delay ends with the transfer (the idle
@@ -927,6 +941,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
                 if (!opt_.precise) o << "    SYNC(" << hex(n->target) << ");\n";
                 transfer(o, in, n->target, n->target_dest);
             } else {
+                rflush(o);
                 o << "    Z.pc = " << pop_expr() << ";" << (n->flow == Flow::Reti ? " Z.iff1 = Z.iff2;" : "") << " return;\n";
             }
             stats_->native++;
@@ -937,7 +952,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
              * pending interrupt before the instruction after N (the usual
              * EI / NOP / DI window costs no interpreter step). */
             if (opt_.precise) o << "    SYNC(" << hex(next) << ");\n";
-            if (n->timed) flush(o);
+            if (n->timed) { flush(o); rflush(o); }
             if (emit_native(o, *n, (n->def & n->live_out) != 0)) { pend_rf_ += n->d.refresh; stats_->native++; }
             else emit_generic(o, *n);
             pend_cy_ += n->cycles;
@@ -958,6 +973,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
     /* Fall through to the next instruction, inline or by transfer. */
     if (in.remap) { /* the mapper may have moved this code: back to the dispatcher */
         flush(o);
+        rflush(o);
         o << "    Z.pc = " << hex(next) << "; return;\n";
         return;
     }
@@ -973,6 +989,7 @@ void Emitter::emit_region(std::ostringstream& o, int r) {
     std::vector<std::pair<Loc, unsigned>> bytes;
     for (Loc a : reg) bytes.emplace_back(a, ins_[a].d.length);
     o << "\nvoid " << region_name(r) << "(void) {\n";
+    if (opt_.defer_refresh) o << "    uint8_t sg_rf_ = 0;\n";
     if (opt_.stack_guard) o << "    ENTER();\n";
     o << p_.region_guard(bytes);
     if (!opt_.precise && !opt_.sync_each_instruction && !opt_.port) o << "    SYNC(Z.pc);\n";

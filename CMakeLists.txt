@@ -898,6 +898,14 @@ if(BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_m0plus_random.py"
                 "$<TARGET_FILE:m0recomp>")
     set_tests_properties(m0plus_random PROPERTIES TIMEOUT 600)
+    add_test(NAME dos_random
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_dos_random.py"
+                "$<TARGET_FILE:m0recomp>")
+    set_tests_properties(dos_random PROPERTIES TIMEOUT 600)
+    add_test(NAME neogeo_z80_random
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_neogeo_z80_random.py"
+                "$<TARGET_FILE:m0recomp>")
+    set_tests_properties(neogeo_z80_random PROPERTIES TIMEOUT 600)
     add_test(NAME one_translator_per_processor
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_one_translator.py")
     add_test(NAME compile_batch_source_systems
