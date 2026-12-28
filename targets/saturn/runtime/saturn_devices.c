@@ -564,7 +564,9 @@ void saturn_devices_reset(Saturn *s)
     oc[0x1ea] = 0xaa; oc[0x1eb] = 0xff;   // WCR  $FFFFFFE8
     // VDP1 state after video init: 16-bit colour (TVMR TVM 0; TVM 3 is rotation 8 in ST-013 table 4.2, so the
     // normal 16bpp mode is seeded for the default drawing path), manual frame change (FBCR.FCM — no automatic
-    // exchange at VBlank), drawing ready to run (PTMR), erase window over the full screen (EWRR).
+    // exchange at VBlank), drawing ready to run (PTMR), erase window over the full screen (EWRR).  Measured with
+    // the real US 1.00a BIOS on NiGHTS: TVMR is written 0x0000 before the game entry and reads 0x00 at the IP
+    // entry 0x06002e00 (frame 680), so the seed also matches the BIOS hand-off.
     const uint8_t vdp1_init[] = { 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x58, 0xe0 };
     memcpy(s->state.vdp1_regs, vdp1_init, sizeof vdp1_init);
     vdp1_mode_status(s);
