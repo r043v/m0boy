@@ -61,8 +61,8 @@ int n_atan2(Val *base, int nargs, Clo *cl) {
 int n_sqrt(Val *base, int nargs, Clo *cl) {
     (void)cl;
     int64_t root = 0, x = (int64_t)NUM(0, 0) << 16;
-    if (x > 0)
-        for (int64_t a = (int64_t)1 << 46; a; a >>= 2, root >>= 1)
+    if (x > 0) /* from the highest even bit of x: the higher ones only shift a zero root */
+        for (int64_t a = (int64_t)1 << ((63 - __builtin_clzll((uint64_t)x)) & ~1); a; a >>= 2, root >>= 1)
             if (x >= a + root) { x -= a + root; root += a << 1; }
     RET_NUM((int32_t)root);
 }

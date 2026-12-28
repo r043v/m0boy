@@ -124,6 +124,18 @@ int p8_gfx_pget(int x, int y) {
 
 void p8_gfx_pset(int x, int y, int col) { pset_world(x, y, draw_color(col)); }
 
+/* one row, x0 <= x1 inside the screen */
+static inline void fill_row(uint8_t *row, int x0, int x1, unsigned c, uint8_t pair) {
+    int x = x0;
+    if (x & 1) { row[x >> 1] = (uint8_t)((row[x >> 1] & 0x0f) | (c << 4)); x++; } /* odd first pixel */
+    if (x <= x1) {
+        const int pairs = (x1 - x + 1) >> 1;
+        fill_pair_run(&row[x >> 1], (unsigned)pairs, pair);
+        x += pairs * 2;
+    }
+    if (x <= x1) row[x >> 1] = (uint8_t)((row[x >> 1] & 0xf0) | c); /* the last one, even */
+}
+
 void p8_gfx_rectfill(int x0, int y0, int x1, int y1, int col) {
     const unsigned c = draw_color(col);
     x0 -= p8g.cam_x; x1 -= p8g.cam_x;
@@ -143,21 +155,20 @@ void p8_gfx_rectfill(int x0, int y0, int x1, int y1, int col) {
         fill_pairs(&p8_screen[y0 * 64], (unsigned)(y1 - y0 + 1) * 64, pair);
         return;
     }
-    for (int y = y0; y <= y1; y++) {
-        uint8_t *row = &p8_screen[y * 64];
-        int x = x0;
-        if (x & 1) { row[x >> 1] = (uint8_t)((row[x >> 1] & 0x0f) | (c << 4)); x++; } /* odd first pixel */
-        if (x <= x1) {
-            const int pairs = (x1 - x + 1) >> 1;
-            fill_pair_run(&row[x >> 1], (unsigned)pairs, pair);
-            x += pairs * 2;
-        }
-        if (x <= x1) row[x >> 1] = (uint8_t)((row[x >> 1] & 0xf0) | c); /* the last one, even */
-    }
+    for (int y = y0; y <= y1; y++) fill_row(&p8_screen[y * 64], x0, x1, c, pair);
 }
 
 static void hline(int x0, int x1, int y, unsigned c) {
-    for (int x = x0; x <= x1; x++) pset_world(x, y, c);
+    if (p8g.fillp) {
+        for (int x = x0; x <= x1; x++) pset_world(x, y, c);
+        return;
+    }
+    x0 -= p8g.cam_x; x1 -= p8g.cam_x; y -= p8g.cam_y;
+    if (y < p8g.clip_y0 || y >= p8g.clip_y1) return;
+    if (x0 < p8g.clip_x0) x0 = p8g.clip_x0;
+    if (x1 >= p8g.clip_x1) x1 = p8g.clip_x1 - 1;
+    c &= 15;
+    if (x0 <= x1) fill_row(&p8_screen[y * 64], x0, x1, c, (uint8_t)(c | c << 4));
 }
 static void vline(int x, int y0, int y1, unsigned c) {
     for (int y = y0; y <= y1; y++) pset_world(x, y, c);
