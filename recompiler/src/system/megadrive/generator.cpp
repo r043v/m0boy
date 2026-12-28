@@ -48,7 +48,8 @@ uint32_t be32(const std::vector<uint8_t> &rom, uint32_t at) {
 }
 void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions &o) {
     const bool pc = o.target == TargetId::pc;
-    const std::string marker_name = pc ? "pc\n" : "aka\n";
+    const bool desktop = o.target == TargetId::desktop;
+    const std::string marker_name = desktop ? "desktop\n" : pc ? "pc\n" : "aka\n";
     const fs::path marker = o.output / "megadrive-project.txt";
     if (fs::exists(o.output) && !fs::exists(marker) && !fs::is_empty(o.output))
         throw std::runtime_error("Output directory is not a Mega Drive project");
@@ -83,6 +84,9 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         copy_template(o.targets_dir / "common/host" / "m0_explore_host.h", src / "m0_explore_host.h");
         for (const char *n : {"pc_frontend.c", "pc_frontend.h"})
             copy_template(o.targets_dir / "consoles/pc" / n, src / n);
+    } else if (desktop) {
+        /* headless harness, same full runtime and shared 68000 regions */
+        copy_template(tpl / "host" / "md_host_full.c", src / "md_host.c");
     } else {
         copy_template(tpl / "platform/md_esp32.cpp", src / "md_esp32.cpp");
         copy_template(tpl / "platform/md_audio.h", src / "md_audio.h");
@@ -231,6 +235,20 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
             project::write_manifest(o.output, {prog});
             std::ofstream(o.output / "m0boy.build", std::ios::app) << vulkan_manifest << "\nend\n";
         }
+    } else if (desktop) {
+        write(o.output / "CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.20)\nproject(md_native C)\n"
+            "set(CMAKE_C_STANDARD 11)\n"
+            "add_executable(md_host src/md_host.c src/md_full_code.c src/md_full_cpu.c src/md_full_bus.c "
+            "src/md_full_video.c src/md_full_audio.c src/md_ym2612.c src/md_full_z80.c src/z80.c src/md_rom.c)\n"
+            "target_compile_options(md_host PRIVATE -O2)\n"
+            "target_link_libraries(md_host PRIVATE m)\n");
+        project::PcProgram prog; prog.exe = "md_host";
+        prog.sources = {"src/md_host.c", "src/md_full_code.c", "src/md_full_cpu.c", "src/md_full_bus.c",
+                        "src/md_full_video.c", "src/md_full_audio.c", "src/md_ym2612.c", "src/md_full_z80.c",
+                        "src/z80.c", "src/md_rom.c"};
+        prog.includes = {}; prog.sdl2 = false; prog.olevel = "2"; prog.lto = false;
+        project::write_manifest(o.output, {prog});
     } else {
         /* The ESP32 console project: the family's shared core, the console's
          * own drivers, the frontend and PlatformIO's files (every *.in of
@@ -271,7 +289,14 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
                   replace(replace(read(entry.path()), "@NAME@", o.name), "-Os", "-O3"));
         }
     }
-    write(o.output / "README.md", pc ?
+    write(o.output / "README.md", desktop ?
+        "# Mega Drive desktop runtime project: " + o.name + "\n\n"
+        "The ROM's 68000 instruction heads named by the coverage profile are recompiled to C in "
+        "`src/md_full_code.c` (regions behind a dispatcher); uncovered code runs on the in-tree "
+        "68000 interpreter. This headless harness uses the same full runtime as md_pc without SDL.\n\n"
+        "Build: `cmake -G Ninja -S . -B build && ninja -C build`.\n"
+        "Run: `build/md_host --frames 60` (`--interp` as oracle, `--ppm FILE` for the last frame).\n"
+        : pc ?
         "# Mega Drive native PC project: " + o.name + "\n\n"
         "The ROM's 68000 instruction heads named by the coverage profile are "
         "recompiled to C in `src/md_full_code.c` (regions behind a dispatcher); code "
@@ -363,9 +388,12 @@ bool generate(const fs::path &rom_path, const GenerateOptions &o, std::string &e
         /* Past the 4 MiB cartridge space the ROM is banked (SSF2): the runtime of the PC and AKA profiles maps it, the
          * compact one does not; 64 banks of 512 KiB is what the registers name. */
         if (rom.size() > 0x2000000u) throw std::runtime_error("Mega Drive ROM larger than the SSF2 mapper's 32 MiB");
-        if (rom.size() > 0x400000u && o.target != TargetId::pc && o.target != TargetId::aka)
+        if (rom.size() > 0x400000u && o.target != TargetId::pc && o.target != TargetId::aka && o.target != TargetId::desktop)
             throw std::runtime_error("Mega Drive ROM larger than 4 MiB: the compact profile has no bank mapper; use --target pc");
-        if (o.target == TargetId::pc || o.target == TargetId::aka) { generate_full_native(rom, o); return true; }
+        if (o.target == TargetId::pc || o.target == TargetId::aka || o.target == TargetId::desktop) {
+            generate_full_native(rom, o);
+            return true;
+        }
         if (o.target == TargetId::meta && be32(rom, 0) < 0xfff000u)
             throw std::runtime_error("Mega Drive META profile needs a stack in the upper 4 KiB of work RAM");
         /* Instruction heads come only from deepeel's coverage (kStart); no
