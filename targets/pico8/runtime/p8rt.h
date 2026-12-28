@@ -223,6 +223,7 @@ void p8_set_p(const Val *t, const Val *k, const Val *v);
 const char *p8_tryset_p(const Val *t, const Val *k, const Val *v);
 void p8_arith_p(int op, Val *d, const Val *a, const Val *b);
 void p8_unm_p(Val *d, const Val *v);
+void p8_peek_p(Val *d, const Val *address, int size);
 void p8_len_p(Val *d, const Val *v);
 void p8_concat_p(Val *d, const Val *first, int count);
 void p8_newtab_p(Val *d, unsigned narr, unsigned nhash);

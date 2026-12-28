@@ -619,8 +619,187 @@ int n_dset(Val *base, int nargs, Clo *cl) {
     RET_NUM((fix32_t)v);
 }
 
+/* ------------------------------------------------------------ PICO-8 memory
+ * The map as peek and poke see it: cartridge data, user RAM, cartdata, draw
+ * state, screen. Compiled in only for the cartridges that use it (p8c). The
+ * other hardware registers are plain bytes with no effect. */
+#ifdef P8_USES_MEM
+static uint8_t mem_ram[0x6000 - 0x4300];
+#if UINTPTR_MAX > 0xffffffffu
+static uint8_t mem_high[0x8000];
+#endif
+
+static int mem_word(int value, unsigned byte) { return (uint16_t)value >> (8 * byte) & 255; }
+static void mem_set_word(int16_t *word, unsigned byte, uint8_t v) {
+    *word = (int16_t)(byte ? (*word & 0x00ff) | v << 8 : (*word & 0xff00) | v);
+}
+
+static uint8_t mem_peek(unsigned a) {
+    a &= 0xffffu;
+    if (a < P8_CART_BYTES) return p8_rom_u8(&p8_cart[a]);
+    if (a >= 0x6000 && a < 0x8000) return p8_screen[a - 0x6000];
+    if (a >= 0x8000) {
+#if UINTPTR_MAX > 0xffffffffu
+        return mem_high[a - 0x8000];
+#else
+        return 0;
+#endif
+    }
+    if (a >= 0x5e00 && a < 0x5f00) return cartdata.bytes[a - 0x5e00];
+    if (a >= 0x5f00 && a < 0x5f10) return p8g.pal_draw[a - 0x5f00];
+    if (a >= 0x5f10 && a < 0x5f20) return p8g.pal_screen[a - 0x5f10];
+    switch (a) {
+    case 0x5f20: return (uint8_t)p8g.clip_x0;
+    case 0x5f21: return (uint8_t)p8g.clip_y0;
+    case 0x5f22: return (uint8_t)p8g.clip_x1;
+    case 0x5f23: return (uint8_t)p8g.clip_y1;
+    case 0x5f25: return p8g.pen;
+    case 0x5f26: return (uint8_t)p8g.cur_x;
+    case 0x5f27: return (uint8_t)p8g.cur_y;
+    case 0x5f28: case 0x5f29: return (uint8_t)mem_word(p8g.cam_x, a & 1);
+    case 0x5f2a: case 0x5f2b: return (uint8_t)mem_word(p8g.cam_y, a & 1);
+    case 0x5f31: case 0x5f32: return (uint8_t)mem_word(p8g.fillp, (a - 0x5f31) & 1);
+    case 0x5f33: return p8g.fillp_clear;
+    }
+    return mem_ram[a - 0x4300];
+}
+
+static void mem_poke(unsigned a, uint8_t v) {
+    a &= 0xffffu;
+    if (a < P8_CART_BYTES) {
+#ifdef P8_CART_WRITABLE
+        p8_cart[a] = v;
+#endif
+        return;
+    }
+    if (a >= 0x6000 && a < 0x8000) { p8_screen[a - 0x6000] = v; return; }
+    if (a >= 0x8000) {
+#if UINTPTR_MAX > 0xffffffffu
+        mem_high[a - 0x8000] = v;
+#endif
+        return;
+    }
+    if (a >= 0x5e00 && a < 0x5f00) {
+        cartdata.bytes[a - 0x5e00] = v;
+        if (cartdata.open) p8_cartdata_save(cartdata.id, cartdata.bytes);
+        return;
+    }
+    if (a >= 0x5f00 && a < 0x5f20) {
+        if (a < 0x5f10) p8g.pal_draw[a - 0x5f00] = v & 0x1f;
+        else p8g.pal_screen[a - 0x5f10] = v & 0x8f;
+        p8_gfx_pal_changed();
+        return;
+    }
+    switch (a) {
+    case 0x5f20: p8g.clip_x0 = v > 128 ? 128 : v; return;
+    case 0x5f21: p8g.clip_y0 = v > 128 ? 128 : v; return;
+    case 0x5f22: p8g.clip_x1 = v > 128 ? 128 : v; return;
+    case 0x5f23: p8g.clip_y1 = v > 128 ? 128 : v; return;
+    case 0x5f25: p8g.pen = v; return;
+    case 0x5f26: p8g.cur_x = v; return;
+    case 0x5f27: p8g.cur_y = v; return;
+    case 0x5f28: case 0x5f29: mem_set_word(&p8g.cam_x, a & 1, v); return;
+    case 0x5f2a: case 0x5f2b: mem_set_word(&p8g.cam_y, a & 1, v); return;
+    case 0x5f31: p8g.fillp = (uint16_t)((p8g.fillp & 0xff00) | v); return;
+    case 0x5f32: p8g.fillp = (uint16_t)((p8g.fillp & 0x00ff) | v << 8); return;
+    case 0x5f33: p8g.fillp_clear = v & 1; return;
+    }
+    mem_ram[a - 0x4300] = v;
+}
+
+/* an address or a length: the integer part */
+static unsigned mem_arg(const Val *base, int nargs, int i, int def) {
+    return (unsigned)p8_arg_int(base, nargs, i, def) & 0xffffu;
+}
+
+/* the value of 1, 2 (signed) or 4 bytes, little endian */
+static fix32_t mem_read(unsigned a, unsigned size) {
+    uint32_t v = 0;
+    for (unsigned k = size; k--;) v = v << 8 | mem_peek(a + k);
+    if (size == 1) return fix32_from_int((int)v);
+    if (size == 2) return fix32_from_int((int16_t)v);
+    return (fix32_t)v;
+}
+
+static void mem_write(unsigned a, unsigned size, fix32_t value) {
+    const uint32_t v = size == 4 ? (uint32_t)value : (uint32_t)value >> 16;
+    for (unsigned k = 0; k < size; k++) mem_poke(a + k, (uint8_t)(v >> (8 * k)));
+}
+
+static int mem_peek_n(Val *base, int nargs, unsigned size) {
+    const unsigned a = mem_arg(base, nargs, 0, 0);
+    int n = p8_arg_int(base, nargs, 1, 1);
+    if (n > 16) p8_error("too many values to peek", "");
+    for (int i = 0; i < n; i++) base[i] = V_NUM(mem_read(a + (unsigned)i * size, size));
+    return n < 0 ? 0 : n;
+}
+
+static int mem_poke_n(const Val *base, int nargs, unsigned size) {
+    const unsigned a = mem_arg(base, nargs, 0, 0);
+    for (int i = 1; i < nargs; i++) mem_write(a + (unsigned)(i - 1) * size, size, p8_arg_num(base, nargs, i, 0));
+    return 0;
+}
+
+int n_peek(Val *base, int nargs, Clo *cl) { (void)cl; return mem_peek_n(base, nargs, 1); }
+int n_peek2(Val *base, int nargs, Clo *cl) { (void)cl; return mem_peek_n(base, nargs, 2); }
+int n_peek4(Val *base, int nargs, Clo *cl) { (void)cl; return mem_peek_n(base, nargs, 4); }
+int n_poke(Val *base, int nargs, Clo *cl) { (void)cl; return mem_poke_n(base, nargs, 1); }
+int n_poke2(Val *base, int nargs, Clo *cl) { (void)cl; return mem_poke_n(base, nargs, 2); }
+int n_poke4(Val *base, int nargs, Clo *cl) { (void)cl; return mem_poke_n(base, nargs, 4); }
+
+/* the @ % $ operators */
+void p8_peek_p(Val *d, const Val *address, int size) {
+    *d = V_NUM(mem_read(mem_arg(address, 1, 0, 0), (unsigned)size));
+}
+
+int n_memcpy(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    const unsigned to = mem_arg(base, nargs, 0, 0), from = mem_arg(base, nargs, 1, 0), n = mem_arg(base, nargs, 2, 0);
+    if (to <= from) for (unsigned i = 0; i < n; i++) mem_poke(to + i, mem_peek(from + i));
+    else for (unsigned i = n; i--;) mem_poke(to + i, mem_peek(from + i));
+    return 0;
+}
+
+int n_memset(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    const unsigned to = mem_arg(base, nargs, 0, 0), v = mem_arg(base, nargs, 1, 0), n = mem_arg(base, nargs, 2, 0);
+    for (unsigned i = 0; i < n; i++) mem_poke(to + i, (uint8_t)v);
+    return 0;
+}
+
+#ifdef P8_CART_RELOAD
+/* reload(dest, source, length): from the cartridge as it was built */
+int n_reload(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    const unsigned to = mem_arg(base, nargs, 0, 0), from = mem_arg(base, nargs, 1, 0);
+    const unsigned n = mem_arg(base, nargs, 2, (int)P8_CART_BYTES);
+    for (unsigned i = 0; i < n && from + i < P8_CART_BYTES; i++) mem_poke(to + i, p8_rom_u8(&p8_cart_rom[from + i]));
+    return 0;
+}
+#endif
+#else
+/* unreachable: p8c sets P8_USES_MEM for a cartridge that names these */
+int n_peek(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; p8_error("not built in", "peek"); }
+int n_peek2(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; p8_error("not built in", "peek2"); }
+int n_peek4(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; p8_error("not built in", "peek4"); }
+int n_poke(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; p8_error("not built in", "poke"); }
+int n_poke2(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; p8_error("not built in", "poke2"); }
+int n_poke4(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; p8_error("not built in", "poke4"); }
+int n_memcpy(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; p8_error("not built in", "memcpy"); }
+int n_memset(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; p8_error("not built in", "memset"); }
+#endif
+#if !defined(P8_CART_RELOAD)
+int n_reload(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; p8_error("not built in", "reload"); }
+#endif
+
 void p8_lib_state_io(p8_state_fn io, void *ctx) {
     io(&rng_hi, sizeof rng_hi, ctx);
     io(&rng_lo, sizeof rng_lo, ctx);
     io(&cartdata, sizeof cartdata, ctx);
+#ifdef P8_USES_MEM
+    io(mem_ram, sizeof mem_ram, ctx);
+#if UINTPTR_MAX > 0xffffffffu
+    io(mem_high, sizeof mem_high, ctx);
+#endif
+#endif
 }

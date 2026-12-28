@@ -39,6 +39,9 @@ extern uint8_t p8_cart[P8_CART_BYTES];
 #else
 extern const uint8_t p8_cart[P8_CART_BYTES];
 #endif
+#ifdef P8_CART_RELOAD
+extern const uint8_t p8_cart_rom[P8_CART_BYTES];
+#endif
 void p8_gfx_sset(int x, int y, int colour);
 void p8_gfx_mset(int celx, int cely, int tile);
 void p8_gfx_fset(int n, int bit, int value); /* bit < 0: the whole byte */

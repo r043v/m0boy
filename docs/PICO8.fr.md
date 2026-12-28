@@ -136,8 +136,11 @@ change de mode d'affichage.
   (environ 17 Kio), ce qui ne tient pas sur les plus petites consoles.
 - `fillp` : motif et transparence sur les formes ; ni les sprites ni la
   palette secondaire.
+- `peek`, `poke`, `memcpy`, `memset`, `reload`, `@ % $` : données de
+  cartouche, RAM, cartdata, état de dessin et écran. Les registres matériels
+  sans équivalent sont de simples octets.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
-  `peek`/`poke`/`memcpy`/`memset`/`reload`/`cstore`, `tline`, `rrect`,
+  `cstore`, `tline`, `rrect`,
   `split`, `load`/`run`, `_G`
   et accès dynamique aux globales. Le compilateur signale les globales lues
   sans être définies.
