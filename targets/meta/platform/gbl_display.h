@@ -31,10 +31,10 @@ enum {
     META_MODE_COUNT
 };
 
-/* The menu's palettes: Vert (DMG) first and by default; when m0recomp
- * found the game in the Game Boy Color boot ROM's compatibility table it
- * emits GBL_PALETTE_GBC (the four 0xRRGGBB the boot ROM would have
- * loaded, through gbl_config.h) and that palette comes second.  The 16
+/* The menu's palettes: Vert (DMG) first and by default; m0recomp emits
+ * GBL_PALETTE_GBC (the four 0xRRGGBB the Game Boy Color boot ROM would have
+ * loaded for this cartridge, known title or not, through gbl_config.h) and
+ * that palette comes second.  The 16
  * generic boot-ROM palettes follow in the table (not in the menu): a
  * direction held at power-on, plus A and/or B, picks one
  * (gbl_palette_boot) — they are stored as the boot ROM's colour

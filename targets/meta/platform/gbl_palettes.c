@@ -2,11 +2,11 @@
  * The option menu's palettes, shared by the consoles' display pipelines
  * (meta_display.h).
  *
- * Vert (the DMG green) is palette 0 and the default.  When m0recomp found
- * the title in the Game Boy Color boot ROM's compatibility table it
- * carries that palette in gbl_config.h (GBL_PALETTE_GBC, resolved at
- * conversion time — the boot ROM's own colouring, four colours) and it
- * comes second in the menu.  The boot ROM's 12 generic palettes (the ones
+ * Vert (the DMG green) is palette 0 and the default.  m0recomp carries in
+ * gbl_config.h the palette a Game Boy Color would give the cartridge
+ * (GBL_PALETTE_GBC, resolved at conversion time, four colours: the title's
+ * own, or the console's default for a title it does not know) and it comes
+ * second in the menu.  The boot ROM's 12 generic palettes (the ones
  * its key combinations select at power-on) are resolved from the emitted
  * base table and triplets for the direction held at power-on
  * (gbl_palette_boot); the triplets keep OBJ0 and OBJ1 for the day

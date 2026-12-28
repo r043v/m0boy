@@ -2456,16 +2456,15 @@ static std::string cgb_rgb(uint16_t bgr) {
     return buf;
 }
 
-/* The game's colours (the BG palette, lightest first), or "" when the boot
- * ROM gives it the common ones (no Nintendo licensee, or a title it does not
- * know). */
+/* The game's colours (the BG palette, lightest first).  A title the boot ROM
+ * does not know (no Nintendo licensee, or a sum it has no entry for) gets
+ * combination 0, the colour console's default. */
 static std::string cgb_game_palette(const ROM& rom, const ROMHeader& h, unsigned* combo_out) {
     const bool nintendo = h.old_licensee_code == 0x01 ||
                           (h.old_licensee_code == 0x33 && h.new_licensee_code == "01");
     uint8_t title[16];
     for (unsigned i = 0; i < 16; i++) title[i] = rom.read_banked(0, (uint16_t)(0x134u + i));
     const unsigned combo = gbl_cgb_boot_combo(title, nintendo, 0);
-    if (!combo) return {};
     const uint16_t* bg = gbl_cgb_boot_colors[gbl_cgb_boot_combos[combo][2]];
     *combo_out = combo;
     return cgb_rgb(bg[0]) + ", " + cgb_rgb(bg[1]) + ", " + cgb_rgb(bg[2]) + ", " + cgb_rgb(bg[3]);
@@ -2597,7 +2596,7 @@ std::string Generator::emit_config(std::string& error) const {
       /* The CGB boot ROM picks a game's palette from the 8-bit sum of the
        * 16 raw title bytes (spaces and zeros included, GBL_TITLE drops
        * them); the resolution runs here, so the firmware only embeds the
-       * one palette when the boot ROM knows this title. */
+       * one palette of this title. */
       << "#define GBL_TITLE_CKSUM " << [&] {
              unsigned s = 0;
              for (unsigned i = 0; i < 16; i++)
@@ -2607,7 +2606,6 @@ std::string Generator::emit_config(std::string& error) const {
       << [&] {
              unsigned combo = 0;
              const std::string pal = cgb_game_palette(rom_, h, &combo);
-             if (pal.empty()) return std::string();
              return "/* GBC boot ROM palette for this title (combination " + std::to_string(combo) + "). */\n"
                     "#define GBL_PALETTE_GBC " + pal + "\n";
          }()

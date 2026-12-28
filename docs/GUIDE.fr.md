@@ -41,8 +41,10 @@ exécute le reste.
 - Palettes du boot ROM Game Boy Color : comme sur une GBC, maintenir une
   direction (+ A ou B) au démarrage choisit l'une des 12 palettes
   génériques. Maintenir HOME (META) ou C (Pokitto) avec une direction en
-  change pendant la partie. Quand le titre du jeu est reconnu, sa palette
-  GBC est proposée dans le menu Palette (le Vert reste le défaut).
+  change pendant la partie. Le menu Palette propose aussi « GBC », la palette
+  qu'une GBC donne à la cartouche : celle de son titre, ou sa palette par
+  défaut (vert et bleu) pour un titre qu'elle ne connaît pas (le Vert reste le
+  défaut).
 - Le menu d'options coupe le son.
 - Pokitto : 48 MHz par défaut, la fréquence nominale de la console (72 MHz
   reste dans le menu Processeur) ; le tempo du son est corrigé, et la
@@ -86,7 +88,7 @@ exécute le reste.
 
 - Menu d'options : HOME maintenu une demi-seconde (le jeu est en pause).
   Reprendre, Redémarrer, sauvegardes d'état, Volume, Écran (mode
-  d'affichage), Palette (Vert, Gris, Pocket, Ambre, Bleu), Images (saut
+  d'affichage), Palette (Vert, GBC, Gris, Pocket, Ambre, Bleu), Images (saut
   d'images automatique, aucun, 1 sur 2/3/4), Vitesse (normale ou sans
   limite), Processeur (48 MHz, ou 72 MHz surcadencé : à essayer), Quitter
   vers le loader. Les choix ne sont pas gardés à l'extinction.
@@ -454,7 +456,7 @@ gauche/droite (ou A) change la valeur, B ou HOME referme.
 | Sauver l'etat / Charger l'etat | sauve ou recharge l'état de l'emplacement choisi |
 | Volume | 0 à 8 (4 par défaut) |
 | Ecran | mode d'affichage (ci-dessous) |
-| Palette | Vert, Gris, Pocket, Ambre, Bleu (SMOOTH reste en vert) |
+| Palette | Vert, GBC, Gris, Pocket, Ambre, Bleu (SMOOTH reste en vert) |
 | Images | saut d'images : Auto (n'affiche pas les images en retard), Aucun, 1 sur 2, 1 sur 3, 1 sur 4 |
 | Vitesse | Normale, ou Rapide (sans limite d'images par seconde) |
 | Processeur | 70 MHz (par défaut sur la META, surcadencé : hors spécification du SAMD21, mesuré stable sur une console) ou 48 MHz ; la Pokitto : 72 |

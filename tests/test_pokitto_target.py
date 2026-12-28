@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -71,6 +72,22 @@ def check_files(out: Path, pokitto: bool) -> None:
         raise SystemExit("project files: expected %s, found %s" % (sorted(project), sorted(names)))
 
 
+def check_unknown_title_palette(out: Path) -> None:
+    """The synthetic ROM is unknown to the colour boot ROM: its "GBC" palette is
+    the console's default (white, green, blue, black), and grey stays selectable
+    at power-on (Left + B)."""
+    config = (out / "src" / "gbl_config.h").read_text()
+    want = "#define GBL_PALETTE_GBC 0xFFFFFFu, 0x7BFF31u, 0x0062C5u, 0x000000u\n"
+    if want not in config:
+        raise SystemExit("unknown title: expected %r in gbl_config.h" % want)
+    base = re.search(r"#define GBL_GBC_BASE (.*)", config).group(1)
+    base = [[int(c, 16) for c in re.findall(r"0x([0-9A-F]{6})u", p)] for p in re.findall(r"\{([^}]*)\}", base)]
+    combos = re.findall(r"\{(\d+),(\d+),(\d+)\}", re.search(r"#define GBL_GBC_COMBOS (.*)", config).group(1))
+    left_b = base[int(combos[2 * 4 + 1][2])]  # (none, A, B) x (right, left, up, down)
+    if any(c >> 16 != (c >> 8 & 0xFF) or c >> 16 != (c & 0xFF) for c in left_b):
+        raise SystemExit("Left + B at power-on is not grey: %s" % left_b)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--m0recomp", required=True)
@@ -86,6 +103,7 @@ def main() -> int:
 
         generate(args.m0recomp, rom, out, "pokitto")
         check_files(out, pokitto=True)
+        check_unknown_title_palette(out)
         generate(args.m0recomp, rom, out, "meta")
         check_files(out, pokitto=False)
         generate(args.m0recomp, rom, out, "pokitto")
