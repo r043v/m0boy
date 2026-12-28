@@ -138,6 +138,7 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
 {
     const uint8_t *bios = s->bios; const size_t bios_size = s->bios_size;   // the images outlive a reset
     SaturnHle *hle = s->hle;
+    const SaturnSmpcPort smpc_port0 = s->smpc_port[0], smpc_port1 = s->smpc_port[1];
     const uint8_t *disc = s->disc; const size_t disc_size = s->disc_size;
     const unsigned disc_sector = s->disc_sector, disc_header = s->disc_header;
     const SaturnToc *disc_toc = s->disc_toc;
@@ -151,6 +152,8 @@ void saturn_reset(Saturn *s, uint32_t pc, uint32_t sp)
     s->cart_ram_enabled = cart_ram_enabled;
     s->hle = hle;
     s->system_reset_pending = 0;
+    s->smpc_port[0] = smpc_port0; s->smpc_port[1] = smpc_port1;
+    memset(s->smpc_port_latch, 0, sizeof s->smpc_port_latch);
     s->bios = bios; s->bios_size = bios_size;
     s->disc_toc = disc_toc;
     s->disc = disc; s->disc_size = disc_size; s->disc_sector = disc_sector; s->disc_header = disc_header;

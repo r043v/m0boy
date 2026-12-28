@@ -449,6 +449,28 @@ typedef struct SaturnHle SaturnHle;
 #define SATURN_COUNTING(s) 0   // no test per instruction in a normal build
 #endif
 
+// SMPC control-mode peripheral attachments (ST-169 3.3): one direct device per port or a SEGA Tap (4)
+// / SATURN 6P Multitap (6).  The layout is host configuration outside the saved state; a slot kind of 0
+// on a direct port keeps the legacy state.pad/state.pad3d path.
+enum {
+    SATURN_SMPC_SLOT_NONE = 0,
+    SATURN_SMPC_SLOT_PAD = 1,
+    SATURN_SMPC_SLOT_MOUSE = 2,
+    SATURN_SMPC_SLOT_ANALOG = 3,
+    SATURN_SMPC_TAP_SEGA = 4,
+    SATURN_SMPC_TAP_6P = 6,
+};
+typedef struct {
+    uint8_t kind;       // SATURN_SMPC_SLOT_*
+    uint16_t buttons;   // pad: state.pad layout; mouse: bit0 Left,1 Right,2 Middle,3 Start (1 = pushed)
+    int16_t dx, dy;     // mouse movement in dots
+    uint8_t axes[4];    // analog pad X Y R L
+} SaturnSmpcSlot;
+typedef struct {
+    uint8_t multitap;   // 0 direct, SATURN_SMPC_TAP_SEGA (4 connectors) or SATURN_SMPC_TAP_6P (6)
+    SaturnSmpcSlot slot[6];
+} SaturnSmpcPort;
+
 typedef struct {
     SaturnState state;
     /* Internal service-level BIOS HLE, owned by the runtime (not part of the saved machine state). */
@@ -456,6 +478,7 @@ typedef struct {
     SaturnSh2 *sh;   /* the SH-2 that executes: &state.sh2[0] (master) or &state.sh2[1] (slave); state.in_slave says which.
                       Not part of a copy of the machine: saturn_select() again after one, as after a state load. */
     uint8_t system_reset_pending;   /* SYSRES reached its completion time; reset at the end of the current device tick */
+    SaturnSmpcPort smpc_port[2], smpc_port_latch[2];   /* host attachments and their INTBACK sample (ST-169 3.3) */
 
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
     // Optional whole-access probe (one call per CPU/DMA bus access, with the value read or written, the pc and the CPU): hardware tracing.

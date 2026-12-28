@@ -735,6 +735,7 @@ static void intback_sample(Saturn *s)
     s->state.intback_latch[1] = s->state.pad[1];
     s->state.intback_latch3d = s->state.pad3d_enabled;
     memcpy(s->state.intback_latch_axes, s->state.pad3d_axes, sizeof s->state.intback_latch_axes);
+    memcpy(s->smpc_port_latch, s->smpc_port, sizeof s->smpc_port_latch);
 }
 
 // The time-optimised read (IREG1 bit 1 clear) scans the ports late in the frame, just before VBlank-IN.
@@ -1140,6 +1141,55 @@ static int port_enabled(const Saturn *s, unsigned port)
     return !(s->state.intback_ports & (0x20u << (port * 2)));
 }
 
+static void smpc_pad_bytes(unsigned b, uint8_t out[2])
+{
+    out[0] = (uint8_t)~((b & 8 ? 0x80 : 0) | (b & 4 ? 0x40 : 0) | (b & 2 ? 0x20 : 0) | (b & 1 ? 0x10 : 0) |
+                        (b & 0x80 ? 8 : 0) | (b & 0x10 ? 4 : 0) | (b & 0x40 ? 2 : 0) | (b & 0x20 ? 1 : 0));   // R L D U Start A C B, active low
+    out[1] = (uint8_t)~((b & 0x1000 ? 0x80 : 0) | (b & 0x100 ? 0x40 : 0) | (b & 0x200 ? 0x20 : 0) | (b & 0x400 ? 0x10 : 0) | (b & 0x800 ? 8 : 0));
+}
+
+// ST-169 table 3.16: SATURN mouse ID 0xE3, then 1st data (overflows, signs, buttons 1 = pushed),
+// 2nd data |Xd| and 3rd data |Yd|, with values above 255 clamped and flagged.
+static void smpc_mouse_bytes(const SaturnSmpcSlot *m, uint8_t out[3])
+{
+    const int dx = m->dx, dy = m->dy;
+    const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    const unsigned xover = ax > 255, yover = ay > 255;
+    out[0] = (uint8_t)((yover ? 0x80 : 0) | (xover ? 0x40 : 0) | (dy < 0 ? 0x20 : 0) | (dx < 0 ? 0x10 : 0) | (m->buttons & 0x0f));
+    out[1] = (uint8_t)(ax > 255 ? 255 : ax);
+    out[2] = (uint8_t)(ay > 255 ? 255 : ay);
+}
+
+static void smpc_slot_data(const SaturnSmpcSlot *sc, uint8_t *o, unsigned *n)
+{
+#define OREG(v) (o[2 * (*n)++] = (uint8_t)(v))
+    switch (sc->kind) {
+    case SATURN_SMPC_SLOT_PAD: {
+        uint8_t d[2];
+        smpc_pad_bytes(sc->buttons, d);
+        OREG(0x02); OREG(d[0]); OREG(d[1]);
+        break;
+    }
+    case SATURN_SMPC_SLOT_MOUSE: {
+        uint8_t d[3];
+        smpc_mouse_bytes(sc, d);
+        OREG(0xe3); OREG(d[0]); OREG(d[1]); OREG(d[2]);
+        break;
+    }
+    case SATURN_SMPC_SLOT_ANALOG: {
+        uint8_t d[2];
+        smpc_pad_bytes(sc->buttons, d);
+        OREG(0x16); OREG(d[0]); OREG(d[1]);
+        for (unsigned i = 0; i < 4; i++) OREG(sc->axes[i]);
+        break;
+    }
+    default:
+        OREG(0xff);   // tap connector with no peripheral (ST-169 figure 3.19)
+        break;
+    }
+#undef OREG
+}
+
 static void smpc_peripherals(Saturn *s)
 {
     uint8_t *o = &s->state.smpc[0x21];                  // OREG0.., one per odd byte
@@ -1147,15 +1197,30 @@ static void smpc_peripherals(Saturn *s)
 #define OREG(v) (o[2 * n++] = (uint8_t)(v))
     for (unsigned port = 0; port < 2; port++) {
         if (!port_enabled(s, port)) continue;
-        const int analog = !port && s->state.intback_latch3d;
-        const unsigned b = s->state.intback_latch[port];
-        if (port == 0 || (b & 0x8000u)) {              // Digital pad: ID 0x02, two bytes, no multitap
-            OREG(0xf1); OREG(analog ? 0x16 : 0x02);
-            OREG(~((b & 8 ? 0x80 : 0) | (b & 4 ? 0x40 : 0) | (b & 2 ? 0x20 : 0) | (b & 1 ? 0x10 : 0) |
-                   (b & 0x80 ? 8 : 0) | (b & 0x10 ? 4 : 0) | (b & 0x40 ? 2 : 0) | (b & 0x20 ? 1 : 0)));   // R L D U Start A C B, active low
-            OREG(~((b & 0x1000 ? 0x80 : 0) | (b & 0x100 ? 0x40 : 0) | (b & 0x200 ? 0x20 : 0) | (b & 0x400 ? 0x10 : 0) | (b & 0x800 ? 8 : 0)));   // R X Y Z L, bits 2..0 read 1
-            if (analog)
-                for (unsigned i = 0; i < 4; i++) OREG(s->state.intback_latch_axes[i]);
+        const SaturnSmpcPort *pc = &s->smpc_port_latch[port];
+        if (pc->multitap == SATURN_SMPC_TAP_SEGA || pc->multitap == SATURN_SMPC_TAP_6P) {
+            // ST-169 tables 3.7, 3.17, 3.21: port status = multitap ID << 4 | connectors, then a peripheral
+            // data table per connector (0xFF when unconnected).
+            const unsigned connectors = pc->multitap;
+            OREG((pc->multitap == SATURN_SMPC_TAP_6P ? 0x10u : 0x00u) | connectors);
+            for (unsigned slot = 0; slot < connectors; slot++) smpc_slot_data(&pc->slot[slot], o, &n);
+            continue;
+        }
+        const SaturnSmpcSlot *sc = &pc->slot[0];
+        const int analog = (!port && s->state.intback_latch3d) || (sc->kind == SATURN_SMPC_SLOT_ANALOG && (port == 0 || (s->state.intback_latch[port] & 0x8000u)));
+        const unsigned b = sc->kind == SATURN_SMPC_SLOT_PAD || sc->kind == SATURN_SMPC_SLOT_ANALOG ? sc->buttons : s->state.intback_latch[port];
+        if (sc->kind == SATURN_SMPC_SLOT_MOUSE) {
+            uint8_t d[3];
+            smpc_mouse_bytes(sc, d);
+            OREG(0xf1); OREG(0xe3); OREG(d[0]); OREG(d[1]); OREG(d[2]);
+        } else if (port == 0 || sc->kind == SATURN_SMPC_SLOT_PAD || sc->kind == SATURN_SMPC_SLOT_ANALOG || (b & 0x8000u)) {
+            uint8_t d[2];
+            smpc_pad_bytes(b, d);
+            OREG(0xf1); OREG(analog ? 0x16 : 0x02); OREG(d[0]); OREG(d[1]);
+            if (analog) {
+                const uint8_t *axes = sc->kind == SATURN_SMPC_SLOT_ANALOG ? sc->axes : s->state.intback_latch_axes;
+                for (unsigned i = 0; i < 4; i++) OREG(axes[i]);
+            }
         } else OREG(0xf0);                              // port 2: nothing connected
     }
 #undef OREG
@@ -1220,7 +1285,9 @@ static void intback_schedule(Saturn *s, int status, int command)
             clocks += 2 * 50 + 26;
             if (!port && s->state.pad3d_enabled)
                 clocks += 14 * 50 + 16 * 21;  // ID + six data bytes in, plus port header out
-            else if (!port || (s->state.pad[port] & 0x8000u))
+            else if (s->smpc_port_latch[port].multitap == SATURN_SMPC_TAP_SEGA || s->smpc_port_latch[port].multitap == SATURN_SMPC_TAP_6P)
+                clocks += s->smpc_port_latch[port].multitap * (2 * 50 + 30 + 8 * 21);
+            else if (!port || (s->state.pad[port] & 0x8000u) || s->smpc_port_latch[port].slot[0].kind != SATURN_SMPC_SLOT_NONE)
                 clocks += 2 * 50 + 30 + 8 * 21;
         }
     }
