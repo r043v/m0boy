@@ -619,7 +619,18 @@ int n_music(Val *base, int nargs, Clo *cl) {
     RET_INT(previous);
 }
 
-int n_stat(Val *base, int nargs, Clo *cl) { (void)cl; RET_INT(p8_audio_stat(INT(0, 0))); }
+int n_stat(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    const int n = INT(0, 0);
+    switch (n) {
+    case 0: /* KiB of heap in use: this runtime's, not PICO-8's figure */
+        RET_NUM((fix32_t)(((uint64_t)(p8_heap_total_bytes() - p8_heap_free_bytes()) << 16) / 1024));
+    case 7: case 8: RET_INT((int)p8_fps);
+    case 4: case 6: base[0] = str_val("", 0); return 1; /* clipboard, run parameter */
+    case 1: case 2: case 3: case 9: RET_INT(n == 9 ? 1 : 0); /* CPU use unmeasured, one display */
+    }
+    RET_INT(p8_audio_stat(n));
+}
 
 /* cartdata: 64 fixed-point numbers, kept in RAM unless the platform stores them */
 static struct { uint8_t open; char id[65]; uint8_t bytes[P8_CARTDATA_BYTES]; } cartdata;
