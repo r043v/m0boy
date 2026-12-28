@@ -178,7 +178,7 @@ int main(int argc, char **argv) {
 #ifdef M0_ROM_EXTERNAL
     m0_romx_args(&argc, argv);
 #endif
-    const char *rom_path = 0, *shot = 0, *cov_path = 0, *wav_path = 0, *vram_path = 0;
+    const char *rom_path = 0, *shot = 0, *cov_path = 0, *wav_path = 0, *vram_path = 0, *ram_out_path = 0;
     int interp = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--interp")) interp = 1;
@@ -187,6 +187,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_path = argv[++i];
         else if (!strcmp(argv[i], "--dump-vram") && i + 1 < argc) vram_path = argv[++i]; /* the 16 KiB of VRAM at the end, to compare with another emulator */
+        else if (!strcmp(argv[i], "--ram-out") && i + 1 < argc) ram_out_path = argv[++i]; /* the work RAM image */
         else if (!strcmp(argv[i], "--coverage") && i + 1 < argc) cov_path = argv[++i];
 #if SG_MSX
         else if (!strcmp(argv[i], "--peek") && i + 1 < argc && peeks < 64) peek_at[peeks++] = (uint16_t)strtoul(argv[++i], 0, 0);
@@ -365,6 +366,10 @@ int main(int argc, char **argv) {
     if (vram_path) {
         FILE *v = fopen(vram_path, "wb");
         if (!v || fwrite(machine.vram, 1, sizeof machine.vram, v) != sizeof machine.vram || fclose(v)) { perror(vram_path); free(loaded); return 1; }
+    }
+    if (ram_out_path) {
+        FILE *rf = fopen(ram_out_path, "wb");
+        if (!rf || fwrite(machine.ram, 1, sizeof machine.ram, rf) != sizeof machine.ram || fclose(rf)) { perror(ram_out_path); free(loaded); return 1; }
     }
     printf("frames=%u cycles=%u pc=%04x compiled=%u interpreted=%u out_mismatch=%u run_hash=%08x\n",
            machine.frames, machine.cyc, machine.cpu.pc, machine.compiled, machine.interpreted, out_mismatch, run_hash());

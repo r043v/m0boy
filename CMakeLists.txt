@@ -923,6 +923,28 @@ if(BUILD_TESTS)
     add_executable(test_z80_fast tests/test_z80_fast.c)
     target_link_libraries(test_z80_fast PRIVATE m0boy_z80_runtime)
     add_test(NAME z80_fast_path_against_reference COMMAND test_z80_fast)
+    add_executable(test_z80_corpus tests/test_z80_corpus.cpp)
+    target_link_libraries(test_z80_corpus PRIVATE m0boy_z80_runtime)
+    add_test(NAME z80_reference_corpus
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_z80_reference.py"
+                "$<TARGET_FILE:test_z80_corpus>")
+    set_tests_properties(z80_reference_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1800)
+    foreach(z80_target sg1000 sms gg msx neogeo megadrive ngp)
+        add_test(NAME z80_diff_${z80_target}
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/z80_diff.py"
+                    "$<TARGET_FILE:m0recomp>" ${z80_target} --seed 1
+                    --work "${CMAKE_CURRENT_BINARY_DIR}/z80_diff_${z80_target}")
+        set_tests_properties(z80_diff_${z80_target} PROPERTIES TIMEOUT 1800 LABELS conformance
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+    endforeach()
+    foreach(z80_target sg1000 sms gg msx)
+        add_test(NAME z80_fidelity_${z80_target}
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/z80_fidelity.py"
+                    --work "${CMAKE_CURRENT_BINARY_DIR}/z80_fidelity_${z80_target}"
+                    "$<TARGET_FILE:m0recomp>" ${z80_target})
+        set_tests_properties(z80_fidelity_${z80_target} PROPERTIES TIMEOUT 1800 LABELS conformance
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+    endforeach()
     add_executable(test_sg1000_runtime tests/test_sg1000_runtime.c)
     target_link_libraries(test_sg1000_runtime PRIVATE m0boy_sg1000_runtime)
     add_test(NAME sg1000_runtime_devices COMMAND test_sg1000_runtime)
