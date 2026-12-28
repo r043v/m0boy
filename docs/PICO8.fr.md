@@ -115,13 +115,15 @@ la fixture synthétique a été générée, compilée et lancée sans fenêtre d
   la métatable ou `nil`. Si le champ local vaut `nil`, la lecture suit les tables
   de repli indiquées par `__index` (100 consultations au maximum). La valeur
   `false` reste prioritaire. Une fonction `__index`
-  reçoit la table et la clé, et son premier résultat est retenu (elle ne doit pas
-  suspendre de coroutine). Une écriture sur une clé
+  reçoit la table et la clé, et son premier résultat est retenu. `yield`,
+  `flip` et `error` y sont possibles. Une écriture sur une clé
   absente suit `__newindex` : une fonction reçoit la table, la clé et la
   valeur, une table reçoit l’écriture à la place (100 consultations au
   maximum, puis `loop in settable`). Une clé présente est écrite directement.
-  Les autres métaméthodes et la protection par `__metatable` restent à
-  traiter.
+  Les opérateurs `__add`, `__sub`, `__mul`, `__div`, `__mod`, `__pow`, `__unm`,
+  `__eq`, `__lt`, `__le`, `__len`, `__concat` et `__call` sont pris en charge,
+  sans suspension, avec `rawget`, `rawset`, `rawlen` et `rawequal`. La
+  protection par `__metatable` reste à traiter.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
   `peek`/`poke`/`memcpy`/`memset`/`reload`/`cstore`, `mset`/`sset`/`fset` (les
   données de la cartouche sont en flash), `fillp`, `tline`, `rrect`,

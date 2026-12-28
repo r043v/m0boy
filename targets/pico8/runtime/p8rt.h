@@ -212,6 +212,9 @@ fix32_t p8_tonumber_slow(Val v, int *ok);
  * slot of its own in the large generated functions, and the stack is small). */
 extern const Val p8_k_nil, p8_k_true, p8_k_false;
 int p8_fail_access(const char *message);
+/* returned by the access functions when a metamethod suspended */
+extern const char p8_suspended[];
+const char *p8_meta_resume_p(Val *d, int nargs);
 /* Generated reads, and the writes of a cartridge that resumes, return NULL on
  * success or a static error message. */
 const char *p8_get_p(Val *d, const Val *t, const Val *k);

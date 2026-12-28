@@ -652,18 +652,35 @@ static Val raw_get_str(const Tab *t, const Str *k) {
 }
 
 /* A function-valued metamethod: called above the running frame, where the
- * collector sees it and its arguments; the first result is kept.  It must not
- * yield. */
-static Val meta_call(Val fn, const Val *args, int nargs) {
+ * collector sees it and its arguments; the first result is kept.  Returns 0 when
+ * it suspended (yield, flip, caught error): the function and its frames then stay
+ * on the stack, and p8_meta_resume_p calls it again from the access site. */
+const char p8_suspended[] = "attempt to yield across a metamethod";
+
+static int meta_call(Val fn, const Val *args, int nargs, Val *result) {
     Val *const f = p8_top;
     if (f + 1 + nargs > STACK_END) p8_error("stack overflow", "");
     f[0] = fn;
     for (int i = 0; i < nargs; ++i) f[1 + i] = args[i];
     p8_top = f + 1 + nargs;
-    const Val result = p8_call(f, nargs) ? f[0] : V_NIL;
+    const int n = p8_call(f, nargs);
+    if (n < 0) return 0;
+    *result = n ? f[0] : V_NIL;
     p8_top = f;
-    return result;
+    return 1;
 }
+
+/* The suspended function sits at the end of the resumed frame. */
+const char *p8_meta_resume_p(Val *d, int nargs) {
+    Val *const f = p8_top;
+    const int n = p8_call(f, nargs);
+    if (n < 0) return p8_suspended;
+    if (d) *d = n ? f[0] : V_NIL;
+    p8_top = f;
+    return NULL;
+}
+
+static void raw_set(Val tv, Val k, Val v);
 
 static Val raw_get(const Tab *t, Val k) {
     int32_t i = 0;
@@ -681,6 +698,56 @@ static Val meta_field(const Tab *meta, const char *name) {
     return raw_get_str(meta, &key);
 }
 
+static Val meta_of(Val v, const char *name) {
+    const Tab *meta = v.t == P8_TAB ? p8_tab_meta(v.u.t) : NULL;
+    return meta ? meta_field(meta, name) : V_NIL;
+}
+
+/* Operator metamethods cannot suspend: only accesses are resume points. */
+static Val meta_result(Val fn, Val a, Val b) {
+    const Val args[] = {a, b};
+    Val result;
+    if (!meta_call(fn, args, 2, &result)) p8_error(p8_suspended, "");
+    return result;
+}
+
+/* the metamethod of the first operand, else of the second */
+static int meta_op(const char *name, Val a, Val b, Val *out) {
+    Val fn = meta_of(a, name);
+    if (fn.t == P8_NIL) fn = meta_of(b, name);
+    if (fn.t == P8_NIL) return 0;
+    *out = meta_result(fn, a, b);
+    return 1;
+}
+
+int n_rawget(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs < 2 || base[0].t != P8_TAB) p8_error("bad argument to rawget", "");
+    base[0] = raw_get(base[0].u.t, base[1]);
+    return 1;
+}
+
+int n_rawset(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs < 3 || base[0].t != P8_TAB) p8_error("bad argument to rawset", "");
+    raw_set(base[0], base[1], base[2]);
+    return 1;
+}
+
+int n_rawlen(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (!nargs || (base[0].t != P8_TAB && base[0].t != P8_STR)) p8_error("bad argument to rawlen", "");
+    base[0] = V_NUM(fix32_from_int(base[0].t == P8_TAB ? p8_tab_len(base[0].u.t) : (int32_t)base[0].u.s->len));
+    return 1;
+}
+
+int n_rawequal(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs < 2) p8_error("bad argument to rawequal", "");
+    base[0] = V_BOOL(p8_eq(base[0], base[1]));
+    return 1;
+}
+
 /* Both walks match femto8's MAXTAGLOOP without consuming the C stack. */
 static const char *table_get(Val *out, Val tv, Val k) {
     for (int depth = 0; depth < 100; ++depth) {
@@ -693,8 +760,7 @@ static const char *table_get(Val *out, Val tv, Val k) {
         if (next.t == P8_NIL) { *out = V_NIL; return NULL; }
         if (next.t == P8_FUN || next.t == P8_CFN) {
             const Val args[] = {tv, k};
-            *out = meta_call(next, args, 2);
-            return NULL;
+            return meta_call(next, args, 2, out) ? NULL : p8_suspended;
         }
         tv = next;
     }
@@ -727,8 +793,8 @@ static const char *table_set(Val tv, Val k, Val v) {
             const Val next = meta_field(meta, "__newindex");
             if (next.t == P8_FUN || next.t == P8_CFN) {
                 const Val args[] = {tv, k, v};
-                meta_call(next, args, 3);
-                return NULL;
+                Val ignored;
+                return meta_call(next, args, 3, &ignored) ? NULL : p8_suspended;
             }
             if (next.t != P8_NIL) { tv = next; continue; }
         }
@@ -804,7 +870,19 @@ int p8_call(Val *fn, int nargs) {
     switch (fn->t) {
     case P8_FUN: P8_COUNT_SITE(indirect_lua); n = fn->u.c->fn(fn + 1, nargs, (Clo *)fn->u.c); break;
     case P8_CFN: P8_COUNT_SITE(indirect_native); n = fn->u.f(fn + 1, nargs, 0); break;
-    default: p8_error("attempt to call a", p8_typename(*fn));
+    default: {
+        const Val handler = meta_of(*fn, "__call");
+        if (handler.t != P8_FUN && handler.t != P8_CFN) p8_error("attempt to call a", p8_typename(*fn));
+        if (fn + nargs + 2 > STACK_END) p8_error("stack overflow", "");
+        memmove(fn + 1, fn, (size_t)(nargs + 1) * sizeof *fn);
+        *fn = handler;
+        Val *const top = p8_top;
+        if (p8_top < fn + nargs + 2) p8_top = fn + nargs + 2;
+        n = p8_call(fn, nargs + 1);
+        if (n < 0) p8_error(p8_suspended, "");
+        p8_top = top;
+        return n;
+    }
     }
     for (int i = 0; i < n; i++) fn[i] = fn[i + 1];
     return n;
@@ -860,7 +938,14 @@ fix32_t p8_tonumber_slow(Val v, int *ok) {
 Val p8_arith(int op, Val a, Val b) {
     int ok_a, ok_b;
     fix32_t x = p8_tonumber_slow(a, &ok_a), y = p8_tonumber_slow(b, &ok_b);
-    if (!ok_a || !ok_b) p8_error("attempt to perform arithmetic on a", p8_typename(ok_a ? b : a));
+    if (!ok_a || !ok_b) {
+        static const char *const events[] = { [P8_OP_ADD] = "__add", [P8_OP_SUB] = "__sub", [P8_OP_MUL] = "__mul",
+                                              [P8_OP_DIV] = "__div", [P8_OP_MOD] = "__mod", [P8_OP_POW] = "__pow" };
+        Val result;
+        if (op >= 0 && (unsigned)op < sizeof events / sizeof *events && events[op] && meta_op(events[op], a, b, &result))
+            return result;
+        p8_error("attempt to perform arithmetic on a", p8_typename(ok_a ? b : a));
+    }
     switch (op) {
     case P8_OP_ADD: return V_NUM(fix32_add(x, y));
     case P8_OP_SUB: return V_NUM(fix32_sub(x, y));
@@ -886,7 +971,11 @@ Val p8_arith(int op, Val a, Val b) {
 Val p8_unm(Val v) {
     int ok;
     fix32_t x = p8_tonumber_slow(v, &ok);
-    if (!ok) p8_error("attempt to perform arithmetic on a", p8_typename(v));
+    if (!ok) {
+        Val result;
+        if (meta_op("__unm", v, v, &result)) return result;
+        p8_error("attempt to perform arithmetic on a", p8_typename(v));
+    }
     return V_NUM(fix32_neg(x));
 }
 
@@ -901,18 +990,27 @@ static int str_cmp(const Str *a, const Str *b) {
 int p8_lt(Val a, Val b) {
     if (a.t == P8_NUM && b.t == P8_NUM) return a.u.n < b.u.n;
     if (a.t == P8_STR && b.t == P8_STR) return str_cmp(a.u.s, b.u.s) < 0;
+    Val result;
+    if (meta_op("__lt", a, b, &result)) return P8_TRUTHY(result);
     p8_error("attempt to compare", a.t == b.t ? p8_typename(a) : "two different types");
 }
 
 int p8_le(Val a, Val b) {
     if (a.t == P8_NUM && b.t == P8_NUM) return a.u.n <= b.u.n;
     if (a.t == P8_STR && b.t == P8_STR) return str_cmp(a.u.s, b.u.s) <= 0;
+    Val result;
+    if (meta_op("__le", a, b, &result)) return P8_TRUTHY(result);
+    if (meta_op("__lt", b, a, &result)) return !P8_TRUTHY(result);
     p8_error("attempt to compare", a.t == b.t ? p8_typename(a) : "two different types");
 }
 
 Val p8_len(Val v) {
     if (v.t == P8_STR) return V_NUM(fix32_from_int((int32_t)v.u.s->len));
-    if (v.t == P8_TAB) return V_NUM(fix32_from_int(p8_tab_len(v.u.t)));
+    if (v.t == P8_TAB) {
+        const Val fn = meta_of(v, "__len");
+        if (fn.t != P8_NIL) return meta_result(fn, v, v);
+        return V_NUM(fix32_from_int(p8_tab_len(v.u.t)));
+    }
     p8_error("attempt to get length of a", p8_typename(v));
 }
 
@@ -940,7 +1038,29 @@ int p8_fix_to_str(char *out, fix32_t n) {
     return (int)(p - out);
 }
 
+static Val concat_raw(const Val *first, int count);
+
+/* With a table among the operands, fold from the right like Lua, the pair
+ * kept on the stack so that the collector sees it. */
 Val p8_concat(const Val *first, int count) {
+    int table = 0;
+    for (int i = 0; i < count; i++) table |= first[i].t == P8_TAB;
+    if (!table) return concat_raw(first, count);
+    Val acc = first[count - 1];
+    for (int i = count - 2; i >= 0; i--) {
+        Val result;
+        if (meta_op("__concat", first[i], acc, &result)) { acc = result; continue; }
+        Val *const pair = p8_top;
+        if (pair + 2 > STACK_END) p8_error("stack overflow", "");
+        pair[0] = first[i]; pair[1] = acc;
+        p8_top = pair + 2;
+        acc = concat_raw(pair, 2);
+        p8_top = pair;
+    }
+    return acc;
+}
+
+static Val concat_raw(const Val *first, int count) {
     char numbuf[12];
     size_t total = 0;
     for (int i = 0; i < count; i++) {
@@ -991,7 +1111,15 @@ void p8_unm_p(Val *d, const Val *v) { *d = p8_unm(*v); }
 void p8_len_p(Val *d, const Val *v) { *d = p8_len(*v); }
 void p8_concat_p(Val *d, const Val *first, int count) { *d = p8_concat(first, count); }
 void p8_newtab_p(Val *d, unsigned narr, unsigned nhash) { *d = V_TAB(p8_tab_new(narr, nhash)); }
-int p8_eq_p(const Val *a, const Val *b) { return p8_eq(*a, *b); }
+/* __eq only between two tables that share the same function */
+int p8_eq_p(const Val *a, const Val *b) {
+    if (p8_eq(*a, *b)) return 1;
+    if (a->t != P8_TAB || b->t != P8_TAB) return 0;
+    const Val fn = meta_of(*a, "__eq");
+    if (fn.t == P8_NIL || !p8_eq(fn, meta_of(*b, "__eq"))) return 0;
+    const Val result = meta_result(fn, *a, *b);
+    return P8_TRUTHY(result);
+}
 int p8_lt_p(const Val *a, const Val *b) { return p8_lt(*a, *b); }
 int p8_le_p(const Val *a, const Val *b) { return p8_le(*a, *b); }
 

@@ -186,25 +186,36 @@ static void emit_sites(void) {
 static int resumable;
 
 /* A failed access unwinds like error(), with no resume point of its own. */
-static void emit_get(const Proto *p, int dst, int src, int key, int upvalue) {
+/* A metamethod can suspend: the access site is then a resume point, entered at
+ * meta<pc> without repeating the lookup. */
+static void emit_access_end(int pc) {
+    E("); if (err_) { ");
+    if (resumable)
+        E("if (err_ == p8_suspended) { resume[slot].pc = %d; resume[slot].top = top; P8_LEAVE(); return -1; } ", pc + 1);
+    E("P8_LEAVE(); return p8_fail_access(err_); } }\n");
+}
+
+static void emit_get(const Proto *p, int pc, int dst, int src, int key, int upvalue) {
     int literal = rk_is_str(p, key);
-    E("{ const char *err_ = %s(&R[%d], ", literal ? "p8_gets_p" : "p8_get_p", dst);
+    E("{ const char *err_; ");
+    if (resumable) E("if (0) { meta%d: err_ = p8_meta_resume_p(&R[%d], 2); } else ", pc, dst);
+    E("err_ = %s(&R[%d], ", literal ? "p8_gets_p" : "p8_get_p", dst);
     if (upvalue) E("cl->up[%d]->v, ", up_index(p, src));
     else E("&R[%d], ", src);
     if (literal) emit_str_key(p, key);
     else emit_rk(p, key);
-    E("); if (err_) { P8_LEAVE(); return p8_fail_access(err_); } }\n");
+    emit_access_end(pc);
 }
 
 /* Only a coroutine can survive a failed write: other cartridges keep the
  * plain call. */
-static void emit_set(const Proto *p, int dst, int key, int val, int upvalue) {
-    if (resumable) E("{ const char *err_ = p8_tryset_p(");
+static void emit_set(const Proto *p, int pc, int dst, int key, int val, int upvalue) {
+    if (resumable) E("{ const char *err_; if (0) { meta%d: err_ = p8_meta_resume_p(0, 3); } else err_ = p8_tryset_p(", pc);
     else E("p8_set_p(");
     if (upvalue) E("cl->up[%d]->v, ", up_index(p, dst));
     else E("&R[%d], ", dst);
     emit_rk(p, key); E(", "); emit_rk(p, val);
-    if (resumable) E("); if (err_) { P8_LEAVE(); return p8_fail_access(err_); } }\n");
+    if (resumable) emit_access_end(pc);
     else E(");\n");
 }
 
@@ -247,6 +258,11 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             OpCode op = GET_OPCODE(p->code[pc]);
             if (op == OP_CALL || op == OP_TAILCALL || op == OP_TFORCALL)
                 E("        case %d: goto resume%d;\n", pc + 1, pc);
+            const Instruction at = p->code[pc];
+            if (op == OP_GETTABLE || op == OP_SETTABLE || op == OP_SELF ||
+                (op == OP_GETTABUP && !is_env_upvalue(p, GETARG_B(at))) ||
+                (op == OP_SETTABUP && !is_env_upvalue(p, GETARG_A(at))))
+                E("        case %d: goto meta%d;\n", pc + 1, pc);
         }
         E("        default: p8_error(\"invalid resume point\", \"\"); } }\n");
     }
@@ -275,24 +291,24 @@ static void emit_proto(const Proto *p, int id, int first_site) {
             if (g >= 0 && globals[g].native >= 0 && !globals[g].set) E("R[%d].u.f = %s; R[%d].t = P8_CFN;\n", a, native_fns[globals[g].native], a);
             else if (g >= 0 && globals[g].constant >= 0 && !globals[g].set) E("R[%d].u.n = (fix32_t)0x%xu; R[%d].t = P8_NUM;\n", a, const_globals[globals[g].constant].raw, a);
             else if (g >= 0) E("R[%d] = G%d;\n", a, g);
-            else emit_get(p, a, b, c, 1);
+            else emit_get(p, pc, a, b, c, 1);
             break;
         }
         case OP_GETTABLE:
-            emit_get(p, a, b, c, 0);
+            emit_get(p, pc, a, b, c, 0);
             break;
         case OP_SETTABUP: {
             const int g = global_of(p, a, b, 1);
             if (g >= 0) { E("G%d = *", g); emit_rk(p, c); E(";\n"); }
-            else emit_set(p, a, b, c, 1);
+            else emit_set(p, pc, a, b, c, 1);
             break;
         }
         case OP_SETUPVAL: E("*cl->up[%d]->v = R[%d];\n", up_index(p, b), a); break;
-        case OP_SETTABLE: emit_set(p, a, b, c, 0); break;
+        case OP_SETTABLE: emit_set(p, pc, a, b, c, 0); break;
         case OP_NEWTABLE: E("p8_newtab_p(&R[%d], %d, %d);\n", a, luaO_fb2int(b), luaO_fb2int(c)); break;
         case OP_SELF:
             E("R[%d] = R[%d]; ", a + 1, b);
-            emit_get(p, a, a + 1, c, 0);
+            emit_get(p, pc, a, a + 1, c, 0);
             break;
         case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
             E("%s(&R[%d], ", ARITH_FN[op - OP_ADD], a); emit_rk(p, b); E(", "); emit_rk(p, c); E(");\n");
