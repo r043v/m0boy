@@ -451,6 +451,27 @@ if(BUILD_TESTS)
         add_test(NAME saturn_fn COMMAND saturn_fn_test
             ${CMAKE_CURRENT_BINARY_DIR}/fn/port_code_1.c ${CMAKE_CURRENT_BINARY_DIR}/fn/port_waits.txt
             ${CMAKE_CURRENT_BINARY_DIR}/fn/pilot.bin)
+        # R6: slave SH-2 on its thread, publication order, sound 68000 task and samples under host load
+        add_custom_command(OUTPUT r6/rows.txt r6/pilot.bin
+            COMMAND ${CMAKE_COMMAND} -E make_directory r6
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_r6_rows.py r6/rows.txt r6/pilot.bin
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_r6_rows.py)
+        add_custom_command(OUTPUT r6/port_table.c r6/port_code_1.c r6/port_waits.txt r6/port_sound.c r6/port_dsp.c
+            COMMAND saturn_emit_port r6 r6/rows.txt
+            DEPENDS saturn_emit_port r6/rows.txt)
+        set(saturn_r6_runtime ${saturn_port_runtime})
+        list(APPEND saturn_r6_runtime ${CMAKE_CURRENT_SOURCE_DIR}/targets/saturn/runtime/saturn_m68k.c)
+        add_executable(saturn_r6_test tests/saturn_r6_test.c r6/port_table.c r6/port_code_1.c r6/port_sound.c r6/port_dsp.c
+            ${saturn_r6_runtime})
+        target_include_directories(saturn_r6_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/targets/saturn/runtime ${CMAKE_CURRENT_SOURCE_DIR}/targets/m68k/runtime)
+        target_compile_definitions(saturn_r6_test PRIVATE
+            SATURN_PORT=1 SATURN_PORT_TEST=1 SATURN_NATIVE_SYNC=1 SATURN_SLAVE_THREAD=1)
+        target_link_options(saturn_r6_test PRIVATE "-Wl,--allow-multiple-definition")
+        target_link_libraries(saturn_r6_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_r6 COMMAND saturn_r6_test
+            ${CMAKE_CURRENT_BINARY_DIR}/r6/port_code_1.c ${CMAKE_CURRENT_BINARY_DIR}/r6/port_waits.txt
+            ${CMAKE_CURRENT_BINARY_DIR}/r6/port_sound.c ${CMAKE_CURRENT_BINARY_DIR}/r6/pilot.bin)
         # the bus fast paths against the byte path: as the port and as the interpreter
         add_executable(saturn_bus_port_test tests/saturn_bus_test.c port/port_table.c port/port_code_1.c ${saturn_port_runtime})
         target_compile_definitions(saturn_bus_port_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1)

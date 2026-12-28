@@ -50,6 +50,11 @@ void port_call(Saturn *s, SaturnCpu *c, uint32_t ret);
 /* A resolved direct call: 1 when the target region and entry are the ones in memory, activating the region if needed. */
 P_SLOW int port_region_ready(Saturn *s, uint32_t pc, uint32_t region, uint32_t entry);
 extern uint64_t port_direct_calls, port_dispatcher_calls;
+#ifdef SATURN_SLAVE_THREAD
+#include <stdint.h>
+extern uint64_t port_slave_thread_jobs;
+extern uintptr_t port_slave_thread_id;
+#endif
 
 /* port.map: the host address of guest address 0 of each megabyte, 0 when it is not plain memory. */
 #define PORT_READ(name, type, swap) \

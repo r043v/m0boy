@@ -5,6 +5,9 @@
  * is the time run since.  The master's goes to `port.owed` and reaches the devices at the end of the slice, or at an
  * access to a device register.  Generated code tests the budget at loop heads and after calls only. */
 #include "saturn_port.h"
+#ifdef SATURN_SLAVE_THREAD
+#include <pthread.h>
+#endif
 #include "saturn_nvram.h"
 #include "saturn_scsp_dsp_ops.h"
 #ifdef SATURN_PORT_SCOUT
@@ -1025,7 +1028,77 @@ static int port_slave_wait(Saturn *s)
 }
 
 /* The slave up to `target`, from the master's side: also in the middle of one of its regions. */
+static void port_slave_body(Saturn *s, uint64_t target);
+#ifdef SATURN_SLAVE_THREAD
+uint64_t port_slave_thread_jobs;
+uintptr_t port_slave_thread_id;
+static struct {
+    pthread_t tid;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    Saturn *s;
+    uint64_t target;
+    int have_job, done, running;
+} port_thread = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
+
+static void *port_slave_worker(void *arg)
+{
+    (void)arg;
+    port_slave_thread_id = (uintptr_t)pthread_self();
+    for (;;) {
+        pthread_mutex_lock(&port_thread.mu);
+        while (!port_thread.have_job && port_thread.running) pthread_cond_wait(&port_thread.cv, &port_thread.mu);
+        if (!port_thread.have_job && !port_thread.running) { pthread_mutex_unlock(&port_thread.mu); return NULL; }
+        Saturn *s = port_thread.s;
+        const uint64_t target = port_thread.target;
+        port_thread.have_job = 0;
+        pthread_mutex_unlock(&port_thread.mu);
+        port_slave_body(s, target);
+        pthread_mutex_lock(&port_thread.mu);
+        port_thread.done = 1;
+        pthread_cond_broadcast(&port_thread.cv);
+        pthread_mutex_unlock(&port_thread.mu);
+    }
+}
+static void port_thread_start(Saturn *s)
+{
+    pthread_mutex_lock(&port_thread.mu);
+    port_thread.s = s;
+    port_thread.have_job = port_thread.done = 0;
+    port_thread.running = 1;
+    pthread_mutex_unlock(&port_thread.mu);
+    port_slave_thread_id = 0;
+    pthread_create(&port_thread.tid, NULL, port_slave_worker, NULL);
+}
+static void port_thread_stop(void)
+{
+    pthread_mutex_lock(&port_thread.mu);
+    port_thread.running = 0;
+    port_thread.have_job = 0;
+    pthread_cond_broadcast(&port_thread.cv);
+    pthread_mutex_unlock(&port_thread.mu);
+    pthread_join(port_thread.tid, NULL);
+}
+#endif
 static void port_slave(Saturn *s, uint64_t target)
+{
+#ifdef SATURN_SLAVE_THREAD
+    if (port_thread.running) {
+        pthread_mutex_lock(&port_thread.mu);
+        port_thread.s = s;
+        port_thread.target = target;
+        port_thread.have_job = 1;
+        port_thread.done = 0;
+        port_slave_thread_jobs++;
+        pthread_cond_signal(&port_thread.cv);
+        while (!port_thread.done) pthread_cond_wait(&port_thread.cv, &port_thread.mu);
+        pthread_mutex_unlock(&port_thread.mu);
+        return;
+    }
+#endif
+    port_slave_body(s, target);
+}
+static void port_slave_body(Saturn *s, uint64_t target)
 {
     if (s->state.in_slave || s->state.slave_cycles >= target) return;
     if (s->state.slave_wait || s->state.sh2[1].cpu.stop > SATURN_SLEEP) { saturn_slave_idle(s, target); s->port.slave_idle = 1; return; }
@@ -1144,6 +1217,9 @@ static uint32_t port_run(Saturn *s, uint32_t max, uint64_t until)
     if (!s->port.ready) port_init(s);
     s->bus_cache = 0;
     if (s->owed) saturn_flush(s);
+#ifdef SATURN_SLAVE_THREAD
+    port_thread_start(s);
+#endif
     while (s->state.frame < until) {
         const uint64_t end = port_now(s) + port_slice(s);
         port_n.slices++;
@@ -1154,7 +1230,13 @@ static uint32_t port_run(Saturn *s, uint32_t max, uint64_t until)
             s->port.idle = s->port.kick = 0;
             port_exec(s);
             port_account(s);
-            if (s->state.sh2[0].cpu.stop > SATURN_SLEEP) { port_tick(s); saturn_beam_sync(s); return 0; }
+            if (s->state.sh2[0].cpu.stop > SATURN_SLEEP) {
+                port_tick(s); saturn_beam_sync(s);
+#ifdef SATURN_SLAVE_THREAD
+                port_thread_stop();
+#endif
+                return 0;
+            }
             if (s->bus_halt) {   /* a transfer of the SCU holds the bus: both SH-2s wait */
                 port_tick(s);
                 uint32_t halt = s->bus_halt;
@@ -1174,6 +1256,9 @@ static uint32_t port_run(Saturn *s, uint32_t max, uint64_t until)
         port_tick(s);
     }
     saturn_beam_sync(s);
+#ifdef SATURN_SLAVE_THREAD
+    port_thread_stop();
+#endif
     static uint64_t look;
     if (port_miss && s->state.frame - look >= PORT_MISS_FRAMES) { look = s->state.frame; port_miss_save(); }
     return max;
