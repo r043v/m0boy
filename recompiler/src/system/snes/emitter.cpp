@@ -1111,7 +1111,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
      * signature included), as the interpreter charges them; a jump to
      * itself charges its laps at once */
     const unsigned bytes = op == Op::brk || op == Op::cop ? 2u : unsigned(in.len);
-    const bool self_jump = op == Op::jmp && m == Mode::abs && in.target == in.addr;
+    const bool self_jump = (op == Op::jmp && m == Mode::abs && in.target == in.addr) ||
+                           (in.code == 0x80 && in.target == in.addr);
     if (!self_jump) o << "    " << (io ? "SNES_FETCH_IO(" : "SNES_FETCH(")
                       << hex24(in.addr) << "u, " << bytes << "u);\n";
     /* a register access syncs the APU and the coprocessors on the cycle the
@@ -1599,9 +1600,27 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
     select(coverage, stats);
     plan();
     region_margin_.assign(regions_.size(), 0);
-    for (size_t r = 0; r < regions_.size(); r++)
-        for (const Key& k : regions_[r])
-            region_margin_[r] = std::max(region_margin_[r], max_cost(ins_.at(k)));
+    for (size_t r = 0; r < regions_.size(); r++) {
+        if (opt_.precise) {
+            /* precise mode checks the budget after every instruction */
+            for (const Key& k : regions_[r])
+                region_margin_[r] = std::max(region_margin_[r], max_cost(ins_.at(k)));
+        } else {
+            /* fast mode checks the budget only at labels: the window margin
+             * must cover the whole straight-line segment between two checks
+             * so the region cannot cross a bus event before returning */
+            unsigned segment = 0;
+            for (const Key& k : regions_[r]) {
+                const Ins& in = ins_.at(k);
+                if (in.label) {
+                    region_margin_[r] = std::max(region_margin_[r], segment);
+                    segment = 0;
+                }
+                segment += max_cost(in);
+            }
+            region_margin_[r] = std::max(region_margin_[r], segment);
+        }
+    }
     if (opt_.port) {
         for (const auto& [key, in] : ins_) {
             (void)key;

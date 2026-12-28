@@ -656,6 +656,9 @@ void snes_reset(void);
  * that spends it, as the budget goes negative) */
 void snes_run(snes_cpu_t *cpu, uint32_t until);
 int snes_run_counted(snes_cpu_t *cpu, uint32_t until, int limit);
+/* `--sync-log` hook (desync syncpoints): pc24, CPU cycles and the sub-cycle
+ * master-clock residue at each observable instruction or region boundary */
+extern void (*snes_sync_trace)(uint32_t pc24, uint32_t cycles, uint32_t slow);
 /* one frame of emulation (the harness calls it once per frame) */
 void snes_frame(void);
 void snes_step(void);

@@ -277,6 +277,11 @@ if(BUILD_TESTS) # ctest entries below
     target_include_directories(nes_fidelity_test PRIVATE targets/nes/runtime targets/common/runtime)
     target_compile_definitions(nes_fidelity_test PRIVATE NES_PPU_REFERENCE=1)
     add_test(NAME nes_fidelity COMMAND nes_fidelity_test)
+    add_executable(test_nes_port_io tests/test_nes_port_io.c targets/nes/runtime/nes.c
+        targets/nes/runtime/6502.c targets/nes/runtime/ppu.c targets/nes/runtime/apu.c)
+    target_include_directories(test_nes_port_io PRIVATE targets/nes/runtime targets/common/runtime)
+    target_compile_definitions(test_nes_port_io PRIVATE NES_PORT=1 M0_NO_INPUT_PROBE=1 "M0_TL=")
+    add_test(NAME nes_port_io COMMAND test_nes_port_io)
     if(NOT Python3_EXECUTABLE)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
     endif()
@@ -857,7 +862,13 @@ if(BUILD_TESTS)
     add_test(NAME snes_recompilation_total
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_recomp.py"
                 "$<TARGET_FILE:m0recomp>")
-    set_tests_properties(snes_recompilation_total PROPERTIES TIMEOUT 300)
+    add_test(NAME snes_deadline
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_deadline.py"
+                "$<TARGET_FILE:m0recomp>")
+    add_test(NAME snes_audio
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_snes_audio.py"
+                "$<TARGET_FILE:m0recomp>")
+    set_tests_properties(snes_recompilation_total snes_deadline snes_audio PROPERTIES TIMEOUT 300)
     add_executable(ngp_fidelity_test targets/ngp/tests/ngp_fidelity_test.c targets/ngp/runtime/ngp.c
         targets/ngp/runtime/ngp_cpu.c targets/ngp/runtime/ngp_gfx.c targets/ngp/runtime/ngp_psg.c
         targets/ngp/runtime/ngp_z80.c targets/ngp/runtime/ngp_bios.c targets/sg1000/runtime/z80.c)

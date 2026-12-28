@@ -138,7 +138,7 @@ def main():
         capture = root / 'screen.ppm'
         native = run(host, '--frames', '2', '--capture', capture)
         interp = run(host, '--frames', '2', '--interp')
-        if stable(native) != stable(interp) or 'k=80' not in native:
+        if native != interp or 'k=80' not in native:
             raise AssertionError(f'native: {native}interpreter: {interp}')
         header = b'P6\n256 224\n255\n'
         ppm = capture.read_bytes()
@@ -148,7 +148,7 @@ def main():
         script.write_text('0 b\n')
         scripted = run(host, '--frames', '2', '--input', script)
         scripted_interp = run(host, '--frames', '2', '--input', script, '--interp')
-        if stable(scripted) != stable(scripted_interp) or scripted == native:
+        if scripted != scripted_interp or scripted == native:
             raise AssertionError(f'input native: {scripted}interpreter: {scripted_interp}')
 
         # The fast mode compiles what the precise mode leaves: the long forms and
@@ -164,7 +164,7 @@ def main():
         fast_host = root / 'fast-build' / 'fast_host'
         fast_native = run(fast_host, '--frames', '2', '--capture', root / 'fast.ppm')
         fast_interp = run(fast_host, '--frames', '2', '--interp')
-        if stable(fast_native) != stable(fast_interp):
+        if fast_native != fast_interp:
             raise AssertionError(f'fast native: {fast_native}interpreter: {fast_interp}')
         if (root / 'fast.ppm').read_bytes() != header + bytes([255, 0, 0]) * (256 * 224):
             raise AssertionError('unexpected fast-mode backdrop capture')
@@ -182,7 +182,7 @@ def main():
         stop_host = root / 'stop-build' / 'stop_host'
         native = run(stop_host, '--frames', '2')
         interp = run(stop_host, '--frames', '2', '--interp')
-        if stable(native) != stable(interp):
+        if native != interp:
             raise AssertionError(f'STP native: {native}interpreter: {interp}')
 
         # The coverage records the context each instruction ran under, from the
@@ -267,7 +267,7 @@ def main():
                 profiled_host = root / 'profiled-build' / 'profiled_host'
                 native = run(profiled_host, '--frames', '2')
                 plain = run(profiled_host, '--frames', '2', '--interp')
-                if stable(native) != stable(plain):
+                if native != plain:
                     raise AssertionError(f'profiled native: {native}interpreter: {plain}')
 
         # COP and BRK in the native mode take the native vectors in the recompiled
@@ -299,7 +299,7 @@ def main():
         soft_host = root / 'soft-build' / 'soft_host'
         native = run(soft_host, '--frames', '2')
         interp = run(soft_host, '--frames', '2', '--interp')
-        if stable(native) != stable(interp) or 'pc=8108' not in native:
+        if native != interp or 'pc=8108' not in native:
             raise AssertionError(f'COP/BRK native: {native}interpreter: {interp}')
 
         # Recompiled code must see the interpreter's per-bus-cycle events (DRAM
@@ -313,18 +313,21 @@ def main():
         run('cmake', '--build', root / 'timing-seed-build')
         timing_seed = root / 'timing-seed.cov'
         run(root / 'timing-seed-build' / 'seed_host', '--frames', '30', '--interp', '--coverage', timing_seed)
-        timing_project = root / 'timing-project'
-        run(sys.argv[1], '--system', 'snes', timing_image, '--target', 'desktop',
-            '--output-prefix', 'timing', '-o', timing_project, '--meta-precise', '--coverage', timing_seed)
-        if '801f' not in (timing_project / 'src' / 'snes_gen.c').read_text().lower():
-            raise AssertionError('timing loop was not recompiled')
-        run('cmake', '-G', 'Ninja', '-S', timing_project / 'host', '-B', root / 'timing-build')
-        run('cmake', '--build', root / 'timing-build')
-        timing_host = root / 'timing-build' / 'timing_host'
-        native = run(timing_host, '--frames', '30')
-        interp = run(timing_host, '--frames', '30', '--interp')
-        if stable(native) != stable(interp):
-            raise AssertionError(f'timing native: {native}interpreter: {interp}')
+        for timing_mode, timing_extra in (('precise', ['--meta-precise']), ('fast', [])):
+            timing_project = root / f'timing-{timing_mode}'
+            run(sys.argv[1], '--system', 'snes', timing_image, '--target', 'desktop',
+                '--output-prefix', f'timing_{timing_mode}', '-o', timing_project,
+                '--coverage', timing_seed, *timing_extra)
+            if '801f' not in (timing_project / 'src' / 'snes_gen.c').read_text().lower():
+                raise AssertionError(f'timing loop was not recompiled ({timing_mode})')
+            timing_build = root / f'timing-{timing_mode}-build'
+            run('cmake', '-G', 'Ninja', '-S', timing_project / 'host', '-B', timing_build)
+            run('cmake', '--build', timing_build)
+            timing_host = timing_build / f'timing_{timing_mode}_host'
+            native = run(timing_host, '--frames', '30')
+            interp = run(timing_host, '--frames', '30', '--interp')
+            if native != interp:
+                raise AssertionError(f'timing {timing_mode} native: {native}interpreter: {interp}')
 
 
 if __name__ == '__main__':

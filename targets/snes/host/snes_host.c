@@ -31,6 +31,23 @@ extern const uint8_t snes_rom[];
 extern int snes_native;
 #endif
 
+/* --sync-log: `sp <clock> <pc>` lines for `desync syncpoints`.  Consecutive
+ * identical points are collapsed. */
+static FILE *sync_log;
+static uint64_t sync_last_clock;
+static uint32_t sync_last_pc;
+static int sync_have_last;
+static void snes_sync_log(uint32_t pc24, uint32_t cycles, uint32_t slow)
+{
+    if (!sync_log) return;
+    const uint64_t clock = 6ULL * cycles + slow;
+    if (sync_have_last && clock == sync_last_clock && pc24 == sync_last_pc) return;
+    sync_last_clock = clock;
+    sync_last_pc = pc24;
+    sync_have_last = 1;
+    fprintf(sync_log, "sp %llu %06x\n", (unsigned long long)clock, pc24);
+}
+
 /* the 65816 interpreter calls these every instruction when the build
  * defines SNES_TRACE (the generated host projects do); --coverage dumps
  * them.  The context bytes of the instruction (up to four an address) and
@@ -228,7 +245,7 @@ static void explore_play(unsigned count) {
 
 
 int main(int argc, char **argv) {
-    const char *rom_path = 0, *input_path = 0, *input2_path = 0, *coverage = 0, *capture = 0, *wav_path = 0;
+    const char *rom_path = 0, *input_path = 0, *input2_path = 0, *coverage = 0, *capture = 0, *wav_path = 0, *sync_path = 0;
     const char *firmware = 0;
     const char *sa1_trace_path = 0;
     unsigned frames = 60;
@@ -249,6 +266,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--vram") && i + 1 < argc) vram_out = argv[++i];
         else if (!strcmp(argv[i], "--wram") && i + 1 < argc) wram_dump = (unsigned)strtoul(argv[++i], 0, 16);
         else if (!strcmp(argv[i], "--rom-trace-out") && i + 1 < argc) rom_trace_path = argv[++i];
+        else if (!strcmp(argv[i], "--sync-log") && i + 1 < argc) sync_path = argv[++i];
         else if (m0xh_arg(&xh, argc, argv, &i)) { /* --explore, --random */ }
         else rom_path = argv[i];
     }
@@ -273,7 +291,7 @@ int main(int argc, char **argv) {
         hirom = SNES_MAP;
         sram_bytes = SNES_SRAM_BYTES;
 #else
-        fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--input2 f] [--coverage f] [--explore frames --random seed] [--rom-trace-out f] [--sa1-trace-out f] [--firmware f] [--interp]\n");
+        fprintf(stderr, "usage: snes_host rom.sfc [--frames n] [--input f] [--input2 f] [--coverage f] [--explore frames --random seed] [--rom-trace-out f] [--sa1-trace-out f] [--sync-log f] [--firmware f] [--interp]\n");
         return 2;
 #endif
     } else {
@@ -326,6 +344,11 @@ int main(int argc, char **argv) {
     static const char *const names[12] = {
         "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r"
     };
+    if (sync_path) {
+        sync_log = fopen(sync_path, "w");
+        if (!sync_log) { fprintf(stderr, "cannot write %s\n", sync_path); return 2; }
+        snes_sync_trace = snes_sync_log;
+    }
     pc_input_t script = {0};
     if (input_path && !pc_input_load(&script, input_path, names, 12)) return 2;
     pc_input_t script2 = {0}; /* the second port's pad, plugged by --input2 */
@@ -427,6 +450,10 @@ int main(int argc, char **argv) {
     }
     if (sa1_trace && fclose(sa1_trace)) {
         fprintf(stderr, "cannot write %s\n", sa1_trace_path);
+        return 2;
+    }
+    if (sync_log && fclose(sync_log)) {
+        fprintf(stderr, "cannot write %s\n", sync_path);
         return 2;
     }
     printf("frames=%u cycles=%u k=%02x pc=%04x run_hash=%08x image_hash=%08x audio_hash=%08x sram_dirty=%u\n",

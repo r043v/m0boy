@@ -127,13 +127,15 @@ static inline __attribute__((always_inline)) uint8_t nes_gen_port_io_rd(uint16_t
     if (at == 0x4015u) return nes_apu_read(&n->apu);
     if (at == 0x4016u || at == 0x4017u) {
         const unsigned pad = at & 1u;
-        if (n->strobe) return (uint8_t)((pad ? n->input2 : n->input) & 1u);
+        /* only D0 is driven: the upper bits keep the address's high byte
+         * the bus last carried ($40), as nes_bus_read does */
+        if (n->strobe) return (uint8_t)(0x40 | ((pad ? n->input2 : n->input) & 1u));
         const unsigned nib = pad * 4u;
-        if (((n->pad_reads >> nib) & 0xF) >= 8) return 1;
+        if (((n->pad_reads >> nib) & 0xF) >= 8) return 0x41;
         n->pad_reads += (uint8_t)(1u << nib);
         const uint8_t bit = (uint8_t)(n->shift[pad] & 1u);
         n->shift[pad] >>= 1;
-        return bit;
+        return (uint8_t)(0x40 | bit);
     }
     return 0;
 }
