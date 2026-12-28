@@ -119,6 +119,8 @@ struct Ins {
     uint16_t live_out = WS_ARITH;
 };
 
+constexpr const char* kUntranslated = "untranslated opcode";
+
 class Emitter {
 public:
     explicit Emitter(const std::vector<uint8_t>& rom) : rom_(rom) {}
@@ -134,6 +136,7 @@ private:
     std::set<uint32_t> function_starts_;
     mutable unsigned temp_ = 0;
     bool port_ = false;
+    bool returns_ = false;   /* the region being emitted returns locally */
     std::string tmp() const { char b[16]; snprintf(b, sizeof b, "t%u_", temp_++); return b; }
 
     bool inside_decoded(uint32_t off) const {
@@ -148,6 +151,7 @@ private:
     void plan();
     void detect_wait_loops();
     void emit_region(std::ostream& o, int r);
+    void emit_return_switch(std::ostream& o, int r, const std::vector<size_t>& sites);
     void emit_ins(std::ostream& o, const Ins& in);
     void emit_flags_update(std::ostream& o, const Ins& in, uint16_t need,
                            const std::string& call);
@@ -449,6 +453,10 @@ void Emitter::analyze(Ins& in) const {
         } else {
             fw = WS_ARITH;
         }
+        /* a zero count (CL, or a zero immediate) writes no flag: what was
+         * live before stays live */
+        if (op == 0xd2 || op == 0xd3 || ((op == 0xc0 || op == 0xc1) && !(x.imm[0] & 31u)))
+            fr |= fw;
         break;
     }
     case 0xf6: case 0xf7: {
@@ -593,8 +601,8 @@ void Emitter::plan() {
     for (uint32_t off : keys) {
         Ins& in = ins_.at(off);
         bool joins = !region_keys_.empty() && region_keys_.back().size() < cap &&
-                     prev_joins && prev_end == off &&
-                     !(port_ && function_starts_.count(off));
+                     (port_ ? prev_joins && prev_end == off && !function_starts_.count(off)
+                            : (off >> 16) == (region_keys_.back().front() >> 16));
         if (!joins) {
             region_keys_.emplace_back();
             in.label = true;
@@ -639,7 +647,7 @@ void Emitter::detect_wait_loops() {
                 const Ins& b = ins_.at(keys[(size_t)i]);
                 const x86::Insn& bx = b.x;
                 const uint8_t bop = bx.op;
-                if (!b.falls || b.has_target || b.exits_region || b.end_of_bank) { ok = false; break; }
+                if (!b.falls || b.has_target || b.exits_region || b.end_of_bank || keys[(size_t)i + 1] != b.next) { ok = false; break; }
                 bool allowed = false;
                 /* a read of the hardware or a fixed memory cell: idempotent
                  * between two hardware events */
@@ -700,7 +708,17 @@ void Emitter::emit_region(std::ostream& o, int r) {
     /* block heads and their worst-case cycle lengths: the budget check sits
      * at every head/loop entry, and guarantees that no instruction of the
      * block crosses the next hardware event */
-    std::vector<bool> head(n, false);
+    /* A coverage names every executed instruction as an entry.  Only the
+     * targets of the region's own gotos and the points after a transfer or
+     * an exit start a block; the dispatcher reaches the other entries through
+     * a stub that checks the rest of their block. */
+    std::vector<bool> head(n, false), join(n, false);
+    for (size_t i = 0; i < n; ++i) {
+        const Ins& in = ins_.at(keys[i]);
+        if (!in.has_target) continue;
+        auto hit = ins_.find(in.target_off);
+        if (hit != ins_.end() && hit->second.region == r) join[size_t(hit->second.index)] = true;
+    }
     head[0] = true;
     for (size_t i = 1; i < n; ++i) {
         const Ins& in = ins_.at(keys[i]);
@@ -709,7 +727,7 @@ void Emitter::emit_region(std::ostream& o, int r) {
         bool control = prev.exits_region || !prev.falls || prev.has_target ||
                        (pop >= 0x70 && pop <= 0x7f) || (pop >= 0xe0 && pop <= 0xe3) ||
                        (pop == 0xff && (prev.x.reg >= 2 && prev.x.reg <= 5));
-        if (in.label || control) head[i] = true;
+        if (join[i] || control || prev.next != keys[i]) head[i] = true;
     }
     /* split long straight runs so a near-event fallback interprets only a
      * few instructions */
@@ -727,17 +745,10 @@ void Emitter::emit_region(std::ostream& o, int r) {
             start = end;
         }
     }
-    std::vector<unsigned> block_max(n, 0);
-    for (size_t i = 0; i < n; ++i) {
-        if (!head[i]) continue;
-        unsigned sum = 0;
-        size_t j = i;
-        do {
-            sum += ins_.at(keys[j]).clocks;
-            ++j;
-        } while (j < n && !head[j]);
-        block_max[i] = sum;
-    }
+    /* rest[i]: worst-case cycles from instruction i to the end of its block */
+    std::vector<unsigned> rest(n, 0);
+    for (size_t i = n; i-- > 0;)
+        rest[i] = ins_.at(keys[i]).clocks + (i + 1 < n && !head[i + 1] ? rest[i + 1] : 0u);
     /* flags liveness per block: every exit (the budget check at the next
      * head, a transfer, an I/O exit) leaves all flags live */
     for (size_t start = 0; start < n; ) {
@@ -746,10 +757,31 @@ void Emitter::emit_region(std::ostream& o, int r) {
         uint16_t live = WS_ARITH;
         for (size_t k = end; k-- > start; ) {
             Ins& in = ins_.at(keys[k]);
+            std::ostringstream probe;
+            emit_ins(probe, in);
+            if (probe.str().find(kUntranslated) != std::string::npos) in.flag_reads = WS_ARITH;
             in.live_out = live;
             live = (uint16_t)(in.flag_reads | (live & (uint16_t)~in.flag_writes));
         }
         start = end;
+    }
+
+    /* the return sites of the region's calls, by cartridge offset */
+    std::vector<size_t> sites;
+    returns_ = false;
+    bool returns = false;
+    if (!port_) {
+        for (size_t i = 0; i + 1 < n; ++i) {
+            const Ins& in = ins_.at(keys[i]);
+            const bool call = (!in.x.ext && in.x.op == 0xe8) || (in.x.op == 0xff && in.x.reg == 2);
+            if (call && keys[i + 1] == in.next && ins_.at(keys[i + 1]).label) sites.push_back(i + 1);
+        }
+        if (!sites.empty())
+            for (size_t i = 0; i < n; ++i) {
+                const uint8_t op = ins_.at(keys[i]).x.op;
+                if (op == 0xc2 || op == 0xc3) returns = true;
+            }
+        returns_ = returns;
     }
 
     o << "\nstatic void r_" << r << "(Ws *ws, int32_t budget, unsigned entry, "
@@ -761,24 +793,35 @@ void Emitter::emit_region(std::ostream& o, int r) {
       << "    uint16_t fl_ = ws->flags;\n"
       << "    int32_t budget_ = budget;\n"
       << "    uint32_t cyc_ = 0;\n"
+      << (returns ? "    uint16_t ret_from_ = 0; uint32_t ret_off_ = 0;\n" : "")
       << "    (void)cx_; (void)dx_; (void)bx_; (void)bp_; (void)si_; (void)di_;\n"
       << "    (void)cs_; (void)ip_; (void)ds_; (void)es_; (void)ss_; (void)fl_;\n"
       << "    (void)cyc_; (void)budget_;\n"
       << "    switch (entry) {\n";
     for (size_t i = 0; i < n; ++i) {
         const Ins& in = ins_.at(keys[i]);
-        if (in.label) o << "    case " << in.index << ": goto L_" << in.index << ";\n";
+        if (in.label) o << "    case " << in.index << (head[i] || port_ ? ": goto L_" : ": goto E_") << in.index << ";\n";
     }
     o << "    default: return;\n    }\n";
+    if (!port_)
+        for (size_t i = 0; i < n; ++i) {
+            const Ins& in = ins_.at(keys[i]);
+            if (in.label && !head[i])
+                o << "E_" << in.index << ":\n    if (budget_ < " << rest[i]
+                  << ") { ws_gen_status = 1; ws_gen_next = -1; goto out; }\n    goto L_" << in.index << ";\n";
+        }
     for (size_t i = 0; i < n; ++i) {
         const Ins& in = ins_.at(keys[i]);
-        if (in.label) o << "L_" << in.index << ":\n";
+        if (in.label || join[i]) o << "L_" << in.index << ":\n";
         if (head[i] && !port_) {
-            o << "    if (budget_ < " << block_max[i]
+            o << "    if (budget_ < " << rest[i]
               << ") { ws_gen_status = 1; ws_gen_next = -1; goto out; }\n";
         }
         emit_ins(o, in);
+        if (in.falls && (i + 1 >= n || keys[i + 1] != in.next))   /* INTO falls on one side */
+            o << "    ws_gen_next = -1; goto out;\n";
     }
+    if (returns) emit_return_switch(o, r, sites);
     o << "out:\n"
       << "    if (cyc_) { ws_video_clock(ws, cyc_, sink, context); cyc_ = 0; }\n"
       << "    ws->reg[0] = ax_; ws->reg[1] = cx_; ws->reg[2] = dx_; ws->reg[3] = bx_;\n"
@@ -786,6 +829,18 @@ void Emitter::emit_region(std::ostream& o, int r) {
       << "    ws->cs = cs_; ws->ip = ip_; ws->ds = ds_; ws->es = es_; ws->ss = ss_;\n"
       << "    ws->flags = fl_;\n"
       << "}\n";
+}
+
+/* A near return: the same code segment, so inside one linear window the new IP
+ * moves the cartridge offset by as much as it moves itself.  A return to one of
+ * the region's call sites stays in C; anything else leaves to the dispatcher. */
+void Emitter::emit_return_switch(std::ostream& o, int r, const std::vector<size_t>& sites) {
+    const auto& keys = region_keys_[size_t(r)];
+    o << "ret:\n"
+      << "    if (((((uint32_t)cs_ << 4) + ip_) ^ (((uint32_t)cs_ << 4) + ret_from_)) & 0xF0000u) { ws_gen_next = -1; goto out; }\n"
+      << "    switch (ret_off_ + (uint32_t)((int32_t)ip_ - (int32_t)ret_from_)) {\n";
+    for (size_t i : sites) o << "    case " << hex32(keys[i]) << ": goto L_" << i << ";\n";
+    o << "    default: ws_gen_next = -1; goto out;\n    }\n";
 }
 
 void Emitter::emit_ins(std::ostream& o, const Ins& in) {
@@ -1470,6 +1525,8 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         const bool immediate = (op & 1) == 0;
         uint16_t discard = immediate ? (uint16_t)(x.imm_val & 0xffffu) : 0;
         std::string v = tmp();
+        const bool local = !far && returns_;
+        if (local) o << "    ret_from_ = ip_; ret_off_ = " << hex32(in.off) << ";\n";
         o << "    { uint16_t " << v << " = ws_gen_pop16(ws, &sp_, ss_); ip_ = " << v << ";";
         if (far) {
             std::string s = tmp();
@@ -1478,6 +1535,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         if (discard) o << " sp_ = (uint16_t)(sp_ + " << discard << "u);";
         o << " }\n";
         clock(o, clocks);
+        if (local) { o << " goto ret;\n"; return; }
         exit_now(-1);
         return;
     }
@@ -1560,7 +1618,7 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
     }
     /* ---- byte/word strings without REP (REP stays interpreted) --------- */
     /* (all string opcodes are marked untranslatable in make_ins) */
-    o << "    /* untranslated opcode 0x" << std::hex << (unsigned)op << std::dec
+    o << "    /* " << kUntranslated << " 0x" << std::hex << (unsigned)op << std::dec
       << " reached the emitter: leave to the interpreter */\n";
     o << "    ws_gen_next = -1; goto out;\n";
 }
