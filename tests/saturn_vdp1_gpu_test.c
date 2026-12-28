@@ -5,6 +5,7 @@
  * usage: saturn_vdp1_gpu_test [LISTS [SEED]]; exit 77 (skipped) without a usable Vulkan device. */
 #include "saturn_vulkan.h"
 #include "saturn_vdp.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -206,6 +207,96 @@ static unsigned large_check(void)
     return wrong;
 }
 
+/* Seams of the enlarged picture: a mesh of distorted quads that share their edges, as a road or a hill does, on a
+ * contrasted background.  Inside the outer quad (a dot in from its sides) no dot may be left to the background; beyond a dot
+ * outside it nothing may be drawn.  Returns the number of such dots over every scale.  Some other meshes (seeds) still
+ * leave a dot open at a concave quad, whose outline the vertex shader takes for a convex one: not handled. */
+static double side_of(const double *a, const double *b, double x, double y)
+{
+    const double dx = b[0] - a[0], dy = b[1] - a[1];
+    return (dx * (y - a[1]) - dy * (x - a[0])) / sqrt(dx * dx + dy * dy);   /* > 0: on the right of a->b, y down */
+}
+
+static unsigned seam_check(void)
+{
+    const unsigned most = saturn_vulkan_scale(second);
+    if (most == 1) return 0;
+    uint8_t *large = malloc((size_t)most * most * 0x40000);
+    if (!large) return 1;
+    const int margin = (int)saturn_vulkan_margin(second);
+    unsigned holes = 0, spills = 0, inside = 0;
+    seed = 7;   /* the same meshes whatever ran before */
+    for (unsigned n = 0; n < 200; n++) {
+        SaturnState *st = &threaded.state;
+        const unsigned buffer = n & 1, fill = 0x1234, across = 3 + rnd(6), down = 3 + rnd(4);
+        saturn_vulkan_set_scale(second, 2 + rnd(most - 1));
+        /* a leaning strip cut into cells whose inner corners are moved: every quad leans its own way; small cells and
+         * strong leans, as far road and hills have */
+        const double left = 100 + rnd(60), top = 20 + rnd(40), cw = 3 + rnd(14), ch = 3 + rnd(12);
+        const double lean = ((int)rnd(41) - 20) / 10.0;
+        double grid[8][10][2];
+        for (unsigned r = 0; r <= down; r++) for (unsigned k = 0; k <= across; k++) {
+            const int inner = k && k < across && r && r < down;
+            grid[r][k][1] = top + ch * r + (inner ? (int)rnd((unsigned)(ch * 0.7) + 1) - (int)(ch * 0.35) : 0);
+            grid[r][k][0] = left + cw * k + lean * (grid[r][k][1] - top) + (inner ? (int)rnd((unsigned)(cw * 0.7) + 1) - (int)(cw * 0.35) : 0);
+        }
+        double c[4][2];
+        const unsigned corner[4][2] = { { 0, 0 }, { 0, across }, { down, across }, { down, 0 } };
+        for (unsigned k = 0; k < 4; k++) { c[k][0] = grid[corner[k][0]][corner[k][1]][0]; c[k][1] = grid[corner[k][0]][corner[k][1]][1]; }
+        st->vdp1_draw_fb = (uint8_t)buffer;
+        st->vdp1_regs[3] = 0; st->vdp1_regs[6] = fill >> 8; st->vdp1_regs[7] = fill & 255;
+        st->vdp1_erase_rot8 = 0; st->vdp1_erase_ewlr = 0; st->vdp1_erase_ewrr = 64 << 9 | 255;
+        saturn_vdp1_erase(&threaded, buffer);
+        unsigned list[50][14] = { { 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 511, 255 }, { 10 } };
+        const unsigned quads = across * down;
+        for (unsigned q = 0; q < quads; q++) {
+            const unsigned r = q / across, k = q % across;
+            const double *v[4] = { grid[r][k], grid[r][k + 1], grid[r + 1][k + 1], grid[r + 1][k] };
+            unsigned *e = list[2 + q];
+            /* distorted sprites: 8x8 RGB texels, all opaque (end codes off), one colour a quad */
+            e[0] = 2; e[2] = 0xe8; e[4] = (0x20000 + q * 128) / 8; e[5] = 1 << 8 | 8;
+            for (unsigned t = 0; t < 64; t++) put(0x20000 + q * 128 + t * 2, 0x8000 | (q * 600 + 0x3000));
+            for (unsigned m = 0; m < 4; m++) { e[6 + 2 * m] = (unsigned)lrint(v[m][0]); e[7 + 2 * m] = (unsigned)lrint(v[m][1]); }
+        }
+        const unsigned entries = 2 + quads;
+        for (unsigned k = 0; k < entries; k++) for (unsigned i = 0; i < 14; i++) put(k * 32 + i * 2, list[k][i]);
+        put(entries * 32, 0x8000);
+        const unsigned bytes = (entries + 1) * 32;
+        memcpy(st->vdp1, soft.state.vdp1, bytes);
+        saturn_vdp1_stored(&threaded, 0, bytes);
+        memcpy(st->vdp1 + 0x20000, soft.state.vdp1 + 0x20000, quads * 128);
+        saturn_vdp1_stored(&threaded, 0x20000, quads * 128);
+        saturn_vdp1_start(&threaded);
+        while (st->vdp1_drawing) saturn_vdp1_walk(&threaded, 2000);
+        st->vdp1_draw_fb = (uint8_t)(buffer ^ 1);
+        saturn_vdp1_wait(&threaded, buffer);
+        st->vdp2_regs[0] = 0x80;
+        unsigned width, height;
+        if (!saturn_vulkan_enlarged(second, &threaded, NULL, large, &width, &height)) { printf("no enlarged picture\n"); holes++; break; }
+        const unsigned scale = width / (320 + 2 * (unsigned)margin);
+        unsigned open = 0, beyond = 0;
+        for (unsigned i = 0; i < 512 * 256 * scale * scale; i++) {
+            /* the middle of the enlarged dot, in machine dots (whose own middle is at its coordinates) */
+            const double x = (i % (512 * scale) + 0.5) / scale - 0.5 - margin, y = (i / (512 * scale) + 0.5) / scale - 0.5;
+            if (x < 0 || x >= 320) continue;
+            double depth = 1e9;
+            for (unsigned k = 0; k < 4; k++) { const double d = side_of(c[k], c[(k + 1) & 3], x, y); if (d < depth) depth = d; }
+            const int background = large[i * 2] == fill >> 8 && large[i * 2 + 1] == (fill & 255);
+            if (depth > 1) {
+                inside++;
+                open += background;
+            }
+            else if (depth < -2) beyond += !background;
+        }
+        holes += open;
+        spills += beyond;
+        if (open || beyond) printf("seams %u (%u quads, x%u): %u dots left open, %u drawn outside\n", n, quads, scale, open, beyond);
+    }
+    free(large);
+    printf("seams: %u dots inside, %u left open, %u drawn outside\n", inside, holes, spills);
+    return holes + spills;
+}
+
 int main(int argc, char **argv)
 {
     const unsigned lists = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 0) : 300;
@@ -239,7 +330,7 @@ int main(int argc, char **argv)
         if (bad_frames++ < 20) printf("frame %u: %u pixels differ, first in buffer %u at %u,%u\n", n, diff, at >> 17, at % 512, (at >> 9) & 255);
         memcpy(soft.state.framebuffer, threaded.state.framebuffer, sizeof soft.state.framebuffer);   /* the next frames on their own */
     }
-    const unsigned wrong = large_check();
+    const unsigned wrong = large_check() + seam_check();
     saturn_vulkan_detach_vdp1(second, &threaded);
     saturn_vulkan_close(second);
     printf("%u threaded frames, %u differ\n", lists, bad_frames);
