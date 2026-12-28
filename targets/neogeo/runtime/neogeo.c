@@ -1070,6 +1070,22 @@ void ng_save(const NgMachine *m, NgSnapshot *out)
     memcpy(out->sound, &m->sound, sizeof out->sound);
 }
 
+uint64_t ng_state_hash(const NgMachine *m)
+{
+    NgSnapshot snap;
+    ng_save(m, &snap);
+    uint64_t h = 0xcbf29ce484222325ull;
+    const uint8_t *parts[] = {(const uint8_t *)&snap.board, (const uint8_t *)&snap.main,
+                              snap.sound};
+    const size_t sizes[] = {sizeof snap.board, sizeof snap.main, sizeof snap.sound};
+    for (unsigned p = 0; p < 3; ++p)
+        for (size_t i = 0; i < sizes[p]; ++i) {
+            h ^= parts[p][i];
+            h *= 0x100000001b3ull;
+        }
+    return h;
+}
+
 void ng_load(NgMachine *m, const NgSnapshot *in)
 {
     const NgMainState *cpu = &in->main;

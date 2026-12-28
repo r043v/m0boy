@@ -118,6 +118,8 @@ int ng_invert_sound_condition(NgMachine *m, int condition);
 void ng_seed_sound(NgMachine *m, uint8_t a, uint16_t sp);
 void ng_save(const NgMachine *m, NgSnapshot *out);
 void ng_load(NgMachine *m, const NgSnapshot *in);
+/* FNV-1a over the board, main CPU and sound CPU state. */
+uint64_t ng_state_hash(const NgMachine *m);
 void ng_set_pc(NgMachine *m, uint32_t pc);
 void ng_bios_hle_set_a7(NgMachine *m, uint32_t a7);
 void ng_bios_hle_set_a5(NgMachine *m, uint32_t a5);

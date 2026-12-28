@@ -93,3 +93,8 @@ matérielle.
   compilation.
 - La sauvegarde d'état et les mesures de cycles internes de l'hôte ne sont
   pas garanties identiques au bit près hors des fixtures.
+
+
+L'hôte `neogeo_host` imprime un `state_hash` (FNV-1a de l'état de la carte, du 68000 et du Z80
+son) sur sa ligne d'état. `tests/test_ng_port.py` et `cov_loop_neogeo` le comparent à
+`--interp`, avec l'image et le son.

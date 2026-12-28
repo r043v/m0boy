@@ -141,6 +141,13 @@ def state_line(out):
     return m.groups()
 
 
+def state_hash(out):
+    m = re.search(r"state_hash=([0-9a-f]{16})", out)
+    if not m:
+        raise AssertionError(out)
+    return m.group(1)
+
+
 def main():
     cli, root = sys.argv[1], Path(sys.argv[2])
     root.mkdir(parents=True, exist_ok=True)
@@ -167,6 +174,7 @@ def main():
     out_p = run(hp, cart, "--frames", "4", "--ppm", root / "port.ppm", "--wav", root / "port.wav")
     out_i = run(hp, cart, "--frames", "4", "--interp", "--ppm", root / "interp.ppm", "--wav", root / "interp.wav")
     assert state_line(out_f) == state_line(out_p) == state_line(out_i), (out_f, out_p, out_i)
+    assert state_hash(out_f) == state_hash(out_p) == state_hash(out_i), (out_f, out_p, out_i)
     for name in ("ppm", "wav"):
         assert (root / f"faithful.{name}").read_bytes() == (root / f"port.{name}").read_bytes()
         assert (root / f"faithful.{name}").read_bytes() == (root / f"interp.{name}").read_bytes()
