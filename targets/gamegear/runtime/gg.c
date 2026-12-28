@@ -882,7 +882,11 @@ static int ram_outx(void) {
     c->r = (uint8_t)((c->r & 128) | ((c->r + 2) & 127));
     const uint8_t v = gg_native_read(c, c->hl);
     c->b--;
-    c->hl = (uint16_t)(c->hl + (op & 8 ? -1 : 1));
+    const uint16_t delta = (uint16_t)(op & 8 ? -1 : 1);
+    c->hl = (uint16_t)(c->hl + delta);
+    c->wz = (uint16_t)(c->bc + delta);
+    c->q = 1;
+    c->li = 0;
     gg_out(c->c, v);
     const unsigned s = v + c->l;
     c->f = (uint8_t)(z80_sz(c->b) | (v & 128 ? Z80_N : 0) | (s > 255 ? Z80_H | Z80_C : 0) | z80_parity((uint8_t)((s & 7) ^ c->b)));
