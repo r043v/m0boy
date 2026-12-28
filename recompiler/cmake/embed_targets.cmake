@@ -3,10 +3,27 @@
 # of) into a C++ array, so a program linked with libm0recomp needs no checkout.
 file(GLOB_RECURSE files RELATIVE "${ROOT}" "${ROOT}/targets/*")
 list(FILTER files EXCLUDE REGEX "__pycache__")
-list(APPEND files "recompiler/src/cpu/armv4t/emitter.h" "recompiler/src/cpu/armv4t/regions.h"
-    "recompiler/src/system/gp32_aot.cpp"
-    "recompiler/src/system/gp32_aot_templates.inc"
-    "recompiler/include/m0boy/gp32_aot.h")
+include("${CMAKE_CURRENT_LIST_DIR}/gp32_sources.cmake")
+# A source a listed one includes must be listed too, or the written project
+# does not build.
+foreach(source IN LISTS M0BOY_GP32_SOURCES)
+  get_filename_component(dir "${ROOT}/${source}" DIRECTORY)
+  file(STRINGS "${ROOT}/${source}" includes REGEX "^[ \t]*#[ \t]*include[ \t]+\"")
+  foreach(line IN LISTS includes)
+    string(REGEX REPLACE "^[^\"]*\"([^\"]+)\".*$" "\\1" name "${line}")
+    foreach(base "${dir}" "${ROOT}/recompiler/include")
+      get_filename_component(path "${base}/${name}" ABSOLUTE)
+      if(EXISTS "${path}")
+        file(RELATIVE_PATH path "${ROOT}" "${path}")
+        if(NOT path MATCHES "^targets/" AND NOT path IN_LIST M0BOY_GP32_SOURCES)
+          message(FATAL_ERROR "${source} includes ${path}: add it to recompiler/cmake/gp32_sources.cmake")
+        endif()
+        break()
+      endif()
+    endforeach()
+  endforeach()
+endforeach()
+list(APPEND files ${M0BOY_GP32_SOURCES})
 list(SORT files)
 set(list "${OUT}.files")
 list(JOIN files "\n" names)

@@ -127,10 +127,16 @@ set_property(TARGET m0recomp_core PROPERTY POSITION_INDEPENDENT_CODE ON) # also 
 set(_targets_cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_targets_data.cpp")
 file(GLOB_RECURSE _target_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../targets/*")
 list(FILTER _target_files EXCLUDE REGEX "__pycache__")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/gp32_sources.cmake")
+list(TRANSFORM M0BOY_GP32_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../" OUTPUT_VARIABLE _gp32_files)
+list(JOIN M0BOY_GP32_SOURCES "\",\n    \"" _gp32_names)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/m0boy_gp32_sources.h"
+     CONTENT "static const char *const M0BOY_GP32_SOURCES[] = {\n    \"@_gp32_names@\"};\n" @ONLY)
 add_custom_command(OUTPUT "${_targets_cpp}"
   COMMAND ${CMAKE_COMMAND} "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.." "-DOUT=${_targets_cpp}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_targets.cmake"
-  DEPENDS src/cpu/armv4t/emitter.h src/cpu/armv4t/regions.h src/system/gp32_aot.cpp src/system/gp32_aot_templates.inc include/m0boy/gp32_aot.h ${_target_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_targets.cmake"
+  DEPENDS ${_gp32_files} ${_target_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_targets.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/gp32_sources.cmake"
   VERBATIM)
 add_library(m0recomp_lib STATIC src/main.cpp src/embedded_targets.cpp src/proc.cpp "${_targets_cpp}")
 # cmake/optimise.cmake (LTO, PGO) and the one-command PGO build travel with every generated host project

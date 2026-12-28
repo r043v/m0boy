@@ -17,9 +17,10 @@ set(app "${CMAKE_CURRENT_SOURCE_DIR}/app")
 set(aot "${CMAKE_CURRENT_BINARY_DIR}/aot/app_aot.c")
 # Replace app/app.code and app/app.image.bin (a longer exploration) and
 # configure again to recompile.
+file(GLOB emitter_headers CONFIGURE_DEPENDS "${gen}/src/cpu/armv4t/*.h")
 set(inputs "${app}/app.code" "${app}/app.image.bin"
     "${driver}" "${gen}/src/system/gp32_aot.cpp" "${gen}/src/system/gp32_aot_templates.inc"
-    "${gen}/src/cpu/armv4t/emitter.h" "${gen}/src/cpu/armv4t/regions.h" "${gen}/include/m0boy/gp32_aot.h"
+    ${emitter_headers} "${gen}/include/m0boy/gp32_aot.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/common/runtime/armv4t_arm.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/common/runtime/armv4t_thumb.h")
 set(stale FALSE)

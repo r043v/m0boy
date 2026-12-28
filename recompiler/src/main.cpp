@@ -28,6 +28,7 @@ extern "C" {
 #include "m0boy/system.h"
 #include "m0boy/m0plus_generator.h"
 #include "m0boy_optimise_cmake.h"
+#include "m0boy_gp32_sources.h"
 #include "system/neogeo/generator.h"
 #include "embedded_targets.h"
 #include "m0boy/sg1000.h"
@@ -75,9 +76,7 @@ static fs::path resolve_meta_dir(const char* argv0, const fs::path& explicit_dir
 
 static void copy_gp32_runtime(const fs::path& gp32, const fs::path& output) {
     const auto overwrite = fs::copy_options::overwrite_existing;
-    for (const char *name : {"recompiler/src/cpu/armv4t/emitter.h", "recompiler/src/cpu/armv4t/regions.h",
-                             "recompiler/src/system/gp32_aot.cpp",
-                             "recompiler/src/system/gp32_aot_templates.inc", "recompiler/include/m0boy/gp32_aot.h"}) {
+    for (const char *name : M0BOY_GP32_SOURCES) {
         fs::create_directories((output / name).parent_path());
         fs::copy_file(gp32.parent_path().parent_path() / name, output / name, overwrite);
     }
