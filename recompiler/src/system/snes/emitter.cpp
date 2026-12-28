@@ -348,6 +348,7 @@ private:
     EmitOptions opt_;
     std::map<Key, Ins> ins_;
     std::vector<std::vector<Key>> regions_;
+    std::vector<unsigned> region_margin_;
 
     /* the cartridge's window: the same decode as the runtime's bus, a
      * byte only where the file backs the address */
@@ -1432,18 +1433,21 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
             /* the pushes update the open-bus MDR, the low return byte last */
             o << "    SNES_PUSH16(" << hex(ret) << "u); budget -= 6;";
             if (opt_.precise) o << " if (budget <= 0) { pc_ = " << hex(in.target & 0xFFFF) << "; goto out; }";
-            if (opt_.port) {
-                auto ti = ins_.find(Key{in.target, in.ctx});
-                auto bi = ins_.find(Key{in.next, in.ctx});
-                if (ti != ins_.end() && ti->second.label && bi != ins_.end() && bi->second.label &&
-                    ti->second.region != in.region) {
-                    o << "\n    /* direct call to translated function */\n"
-                      << "    if (snes_gen_depth < M0_CALL_DEPTH) { SNES_SAVE(); machine.cpu.pc = " << hex(in.target & 0xFFFF)
-                      << "; snes_gen_depth++; budget = r_" << ti->second.region << "(budget, " << ti->second.local
-                      << "); snes_gen_depth--; if (budget > 0 && SNES_RESUMED(" << hex(ret) << ", " << hex64(in.ctx)
-                      << ")) { SNES_RELOAD(); goto L_" << hex(in.next, 6) << "; } return budget; }\n";
-                    return;
-                }
+            auto ti = ins_.find(Key{in.target, in.ctx});
+            auto bi = ins_.find(Key{in.next, in.ctx});
+            if (ti != ins_.end() && ti->second.label && ti->second.region != in.region &&
+                region_margin_[ti->second.region] <= region_margin_[in.region]) {
+                const bool local = bi != ins_.end() && bi->second.label && bi->second.region == in.region;
+                o << "\n    /* direct call to translated function */\n"
+                  << "    if (snes_gen_depth < M0_CALL_DEPTH) { SNES_SAVE(); machine.cpu.pc = " << hex(in.target & 0xFFFF)
+                  << "; snes_gen_depth++; budget = r_" << ti->second.region << "(budget, " << ti->second.local
+                  << "); snes_gen_depth--; if (budget > 0 && SNES_RESUMED(" << hex(in.next & 0xFFFF) << ", "
+                  << hex64(in.ctx) << ")) { ";
+                if (local) o << "SNES_RELOAD(); goto L_" << hex(in.next, 6) << "; ";
+                else o << "return budget; ";
+                o << "} return budget; }\n";
+                o << "    " << go(in, in.target) << "\n";
+                return;
             }
             o << " " << go(in, in.target) << "\n";
             return;
@@ -1456,25 +1460,24 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
                 o << " if (budget <= 0) " << (far ? "{ k_ = " + hex(in.target >> 16, 2) + "; pc_ = " +
                                                        hex(in.target & 0xFFFF) + "; goto out; }"
                                                   : "{ pc_ = " + hex(in.target & 0xFFFF) + "; goto out; }");
-            if (opt_.port) {
-                const uint64_t tctx = ctx_with_k(in.ctx, in.target >> 16);
-                auto ti = ins_.find(Key{in.target, tctx});
-                auto bi = ins_.find(Key{in.next, in.ctx});
-                if (ti != ins_.end() && ti->second.label && bi != ins_.end() && bi->second.label &&
-                    ti->second.region != in.region) {
-                    const bool same_region = bi->second.region == in.region;
-                    o << "\n    /* direct long call to translated function */\n"
-                      << "    if (snes_gen_depth < M0_CALL_DEPTH) { SNES_SAVE(); machine.cpu.k = "
-                      << hex(in.target >> 16, 2) << "; machine.cpu.pc = " << hex(in.target & 0xFFFF)
-                      << "; snes_gen_depth++; budget = r_" << ti->second.region << "(budget, " << ti->second.local
-                      << "); snes_gen_depth--; if (budget > 0 && SNES_RESUMED(" << hex(ret) << ", " << hex64(in.ctx)
-                      << ")) { ";
-                    if (same_region)
-                        o << "SNES_RELOAD(); goto L_" << hex(in.next, 6) << "; } return budget; }\n";
-                    else
-                        o << "return budget; } return budget; }\n";
-                    return;
-                }
+            const uint64_t tctx = ctx_with_k(in.ctx, in.target >> 16);
+            auto ti = ins_.find(Key{in.target, tctx});
+            auto bi = ins_.find(Key{in.next, in.ctx});
+            if (ti != ins_.end() && ti->second.label && ti->second.region != in.region &&
+                region_margin_[ti->second.region] <= region_margin_[in.region]) {
+                const bool local = bi != ins_.end() && bi->second.label && bi->second.region == in.region;
+                o << "\n    /* direct long call to translated function */\n"
+                  << "    if (snes_gen_depth < M0_CALL_DEPTH) { SNES_SAVE(); machine.cpu.k = "
+                  << hex(in.target >> 16, 2) << "; machine.cpu.pc = " << hex(in.target & 0xFFFF)
+                  << "; snes_gen_depth++; budget = r_" << ti->second.region << "(budget, " << ti->second.local
+                  << "); snes_gen_depth--; if (budget > 0 && SNES_RESUMED(" << hex(in.next & 0xFFFF) << ", "
+                  << hex64(in.ctx) << ")) { ";
+                if (local)
+                    o << "SNES_RELOAD(); goto L_" << hex(in.next, 6) << "; } return budget; }\n";
+                else
+                    o << "return budget; } return budget; }\n";
+                o << "    " << go(in, in.target) << "\n";
+                return;
             }
             o << " " << go(in, in.target) << "\n";
             return;
@@ -1595,6 +1598,10 @@ void Emitter::emit_region(std::ostream& o, int r) {
 std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& stats) {
     select(coverage, stats);
     plan();
+    region_margin_.assign(regions_.size(), 0);
+    for (size_t r = 0; r < regions_.size(); r++)
+        for (const Key& k : regions_[r])
+            region_margin_[r] = std::max(region_margin_[r], max_cost(ins_.at(k)));
     if (opt_.port) {
         for (const auto& [key, in] : ins_) {
             (void)key;
@@ -1623,7 +1630,7 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
       << "#pragma GCC diagnostic ignored \"-Wunused-label\"\n"
       << "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n"
       << "#pragma GCC diagnostic ignored \"-Wunused-but-set-variable\"\n"
-      << (opt_.port ? "static unsigned snes_gen_depth;\n" : "")
+      << "static unsigned snes_gen_depth;\n"
       << "#if defined(__arm__) && !defined(SNES_GEN_O2)\n"
       << "#pragma GCC optimize(\"Os\") /* a fifth smaller than -O2 on Thumb-1 */\n"
       << "#endif\n\n"
@@ -1661,11 +1668,8 @@ std::string Emitter::run(const std::vector<CoverageEntry>& coverage, EmitStats& 
     for (size_t i = 0; i < entries.size(); i++) o << (i % 16 ? " " : "\n    ") << entries[i]->local << ",";
     if (entries.empty()) o << "0";
     o << "\n};\nstatic const uint32_t region_margin[" << std::max<size_t>(regions_.size(), 1) << "] = {";
-    for (size_t r = 0; r < regions_.size(); r++) {
-        unsigned margin = 0;
-        for (const Key& k : regions_[r]) margin = std::max(margin, max_cost(ins_.at(k)));
-        o << (r % 12 ? " " : "\n    ") << margin << "u,";
-    }
+    for (size_t r = 0; r < regions_.size(); r++)
+        o << (r % 12 ? " " : "\n    ") << region_margin_[r] << "u,";
     if (regions_.empty()) o << "0";
     o << "\n};\nstatic const uint32_t entry_margin[" << count << "] = {";
     for (size_t i = 0; i < entries.size(); i++)

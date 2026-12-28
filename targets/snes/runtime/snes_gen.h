@@ -171,8 +171,16 @@ static inline uint16_t snes_gen_rdnmi_word_s(uint32_t *slow, uint32_t at, unsign
 }
 /* an instruction's start: its n bytes at `at` charged, the owed cycles
  * taken; only I/O-capable instructions publish their bus position */
+/* slow_ stays below 128 before a settle: a remainder under 6 plus at most
+ * eight byte accesses at 6 master clocks, then one fetch of up to 24.  The
+ * table packs the quotient in bits 7:3 and the remainder in bits 2:0; the
+ * fallback keeps the general case exact. */
+static const uint8_t snes_div6_tab[128] = {
+0,1,2,3,4,5,8,9,10,11,12,13,16,17,18,19,20,21,24,25,26,27,28,29,32,33,34,35,36,37,40,41,42,43,44,45,48,49,50,51,52,53,56,57,58,59,60,61,64,65,66,67,68,69,72,73,74,75,76,77,80,81,82,83,84,85,88,89,90,91,92,93,96,97,98,99,100,101,104,105,106,107,108,109,112,113,114,115,116,117,120,121,122,123,124,125,128,129,130,131,132,133,136,137,138,139,140,141,144,145,146,147,148,149,152,153,154,155,156,157,160,161,162,163,164,165,168,169 };
 #define SNES_FETCH_AT(at, n) do { slow_ += snes_speed_extra(at) * (n); \
-    const uint32_t owed_ = slow_ / 6u; slow_ -= owed_ * 6u; budget -= (int32_t)owed_; } while (0)
+    if (__builtin_expect(slow_ < 128u, 1)) { const unsigned t_ = snes_div6_tab[slow_]; \
+        slow_ = t_ & 7u; budget -= (int32_t)(t_ >> 3); } \
+    else { const uint32_t owed_ = slow_ / 6u; slow_ -= owed_ * 6u; budget -= (int32_t)owed_; } } while (0)
 #define SNES_FETCH(at, n) do { SNES_FETCH_AT(at, n); } while (0)
 #define SNES_FETCH_IO(at, n) do { snes_gen_fetches = (n); snes_gen_accesses = 0; \
     SNES_FETCH_AT(at, n); } while (0)
