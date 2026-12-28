@@ -41,10 +41,13 @@ def run(cmd, timeout=600):
 
 
 def parse(out):
-    m = re.search(r"run_hash ([0-9a-f]+)", out)
-    if not m:
-        raise SystemExit("missing run_hash:\n" + out)
-    return m.group(1)
+    vals = {}
+    for key in ("run_hash", "state_hash"):
+        m = re.search(key + r" ([0-9a-f]+)", out)
+        if not m:
+            raise SystemExit("missing %s:\n%s" % (key, out))
+        vals[key] = m.group(1)
+    return vals
 
 
 def make_rom() -> bytes:
@@ -191,7 +194,7 @@ def main():
                        "--dump-wram", str(tmp / f"wram_{mode}.bin")])
             hashes[mode] = parse(out)
         if hashes["precise"] != hashes["interp"] or hashes["fast"] != hashes["interp"]:
-            failures.append(f"run_hash mismatch interp/precise/fast: {hashes}")
+            failures.append(f"fingerprints mismatch interp/precise/fast: {hashes}")
 
         data = (tmp / "wram_interp.bin").read_bytes()
         got = data[0x700:0x70B]

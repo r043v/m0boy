@@ -417,6 +417,7 @@ def main() -> int:
             raise SystemExit("synthetic program did not finish cleanly in the interpreter")
 
         results = {}
+        oracles = {}
         for mode, extra in (("fast", []), ("thumb", ["--meta-thumb"]),
                             ("precise", ["--meta-precise"]),
                             ("thumb_precise", ["--meta-thumb", "--meta-precise"])):
@@ -444,6 +445,7 @@ def main() -> int:
                                 "--wram-hash-bytes", str(RESULT_BYTES)]))
             if interp["run_hash"] != ref["run_hash"]:
                 raise SystemExit("%s: interpreter run differs from profile run" % mode)
+            oracles[mode] = interp
 
         plain_text = run([args.m0recomp, str(rom), "--target", "meta", "--coverage", str(cov),
                           "-o", str(tmp / "plain")] + common)
@@ -569,6 +571,14 @@ def main() -> int:
         m = re.search(r"static_skip skipped (\d+) stale (\d+) stale_run_max (\d+)", static_out)
 
         failures = []
+        # Fast builds drop dead flag computations, so only the precise builds
+        # promise the interpreter's full state; compare their state_hash too.
+        for mode in ("precise", "thumb_precise"):
+            if oracles[mode]["state_hash"] != ref["state_hash"]:
+                failures.append("%s: --interp state_hash differs from profile run" % mode)
+            if results[mode]["state_hash"] != oracles[mode]["state_hash"]:
+                failures.append("%s: native state_hash differs from --interp (%s != %s)" % (
+                    mode, results[mode]["state_hash"], oracles[mode]["state_hash"]))
         for name, ok in state_runs.items():
             if not ok:
                 failures.append("save state not restored exactly (%s)" % name)

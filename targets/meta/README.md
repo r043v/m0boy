@@ -1467,8 +1467,10 @@ ctest --test-dir build -R meta --output-on-failure
   file read through `meta_fat.c` to be byte-identical, and a missing file or
   too many pieces to be reported.
 
-The host prints `state_hash`, a hash of the registers, cycle counter, WRAM,
-HRAM and IO at every VBlank, next to `run_hash`, which covers the pictures.
+The host prints `state_hash`, a hash of the registers (without PC, undefined
+mid-instruction at a frame callback), cycle counter, WRAM, HRAM and IO at every
+VBlank, after materialising the lazy TIMA at the current cycle; `run_hash`
+covers the pictures.
 
 The assembly cannot run on the host. Build the estimator image with
 `--cflag=-DBENCH_PIXEL_HASH` (optionally with `--cflag=-DGBL_PPU_ASM=0`):

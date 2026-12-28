@@ -522,12 +522,13 @@ dernière seconde. Le firmware n'écrit rien sur le port USB.
 
 ## Comparer un build à `--interp` (Game Boy)
 
-Un build `--meta-precise` rend le `run_hash` et le `wram_hash` de `--interp`.
-Son `state_hash` peut différer sans que la machine diffère : le harnais y mêle
-`gbr.pc`, que le code compilé ne tient à jour qu'aux sorties de région, et le
-TIMA mémorisé, resynchronisé à la lecture seulement. Un build rapide élimine en
+Un build `--meta-precise` rend le `run_hash`, le `wram_hash` et le `state_hash`
+de `--interp`. Le `state_hash` du harnais resynchronise le TIMA paresseux à
+`gbr.cyc` avant de hacher l'état et n'inclut pas `gbr.pc`, qui peut tomber au
+milieu d'une instruction lors du rappel d'image. Un build rapide élimine en
 outre les drapeaux morts : le F empilé par `PUSH AF` (dans un gestionnaire
-d'interruption au moins) peut différer sous SP, dans la WRAM non utilisée.
+d'interruption au moins) peut différer sous SP, dans la WRAM non utilisée, et
+son `state_hash` n'est donc pas comparable à celui de `--interp`.
 
 ## Options de compilation
 

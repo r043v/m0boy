@@ -75,8 +75,10 @@ static uint8_t static_skip_next;
 static uint16_t displayed[144][160];
 static uint32_t static_skipped, static_stale, static_stale_run, static_stale_max;
 static uint64_t run_hash = 1469598103934665603ull;
-/* Machine state at every VBlank entry: CPU registers, cycle counter, WRAM,
- * HRAM and IO.  Equal between two builds means identical timing too. */
+/* Machine state at every VBlank entry: CPU registers (PC is omitted: a
+ * frame callback may land mid-instruction, where the PC is not well defined),
+ * cycle counter, WRAM, HRAM and IO.  Equal between two builds means identical
+ * timing too. */
 static uint64_t state_hash = 1469598103934665603ull;
 
 static void state_mix(const void *p, size_t n) {
@@ -779,10 +781,11 @@ void gbl_platform_vblank(void) {
 #endif
     uint64_t h = 0;
     if (!skip_frame_hash) {
+        (void)gbl_io_rd(0x05); /* TIMA is lazy: materialize it at gbr.cyc */
         h = frame_hash();
         run_hash ^= h;
         run_hash *= 1099511628211ull;
-        uint16_t regs[6] = {gbr.bc, gbr.de, gbr.hl, gbr.sp, gbr.pc,
+        uint16_t regs[5] = {gbr.bc, gbr.de, gbr.hl, gbr.sp,
                             (uint16_t)(gbr.a | gbl_getf() << 8)};
         uint32_t cyc = gbr.cyc;
         state_mix(regs, sizeof(regs));
