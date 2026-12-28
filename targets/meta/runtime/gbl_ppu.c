@@ -114,6 +114,14 @@ GBL_CHECK_OFS(gbl_ppu_state_t, dev_next, GBL_P_DEV_NEXT);
 GBL_CHECK_OFS(gbl_cpu_t, ime, GBL_GBR_IME);
 GBL_CHECK_OFS(gbl_cpu_t, cyc, GBL_GBR_CYC);
 GBL_CHECK_OFS(gbl_cpu_t, next_evt, GBL_GBR_NEXT_EVT);
+void gbl_ppu_state_describe(gbl_field_fn fn, void *ctx) {
+#define F(m) fn("ppu." #m, &gbl_ppu_state.m, sizeof gbl_ppu_state.m, ctx)
+    F(line_start); F(off_start); F(next_stage_off); F(ly); F(stage); F(mode); F(stat_line); F(win_line);
+    F(lcd_on); F(moved); F(stat_modes); F(lyc_line); F(spr_ly); F(spr_lo); F(spr_hi); F(spr_h);
+    F(evt_dirty); F(dev_next); F(m0_start);
+#undef F
+}
+
 #define line_start P.line_start
 #define off_start P.off_start
 #define next_stage_off P.next_stage_off

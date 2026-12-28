@@ -433,6 +433,11 @@ void gbl_setf(uint8_t f);
 typedef void (*gbl_state_fn)(void *data, uint32_t bytes, void *ctx);
 void gbl_state_io(gbl_state_fn io, void *ctx, int load);
 uint32_t gbl_state_bytes(void);
+/* The names of what gbl_state_io streams: one call per field, with its address
+ * and size, so a comparison can name a differing byte.  The order is free; a
+ * byte of a streamed chunk that no field covers is structure padding. */
+typedef void (*gbl_field_fn)(const char *name, const void *p, uint32_t bytes, void *ctx);
+void gbl_state_describe(gbl_field_fn fn, void *ctx);
 /* Load a gambatte "newstate" serialization (BizHawk's Core.bin member of a
  * savestate-anchored BK2, after zstd and the int32 length prefix): parses the
  * unframed SyncState stream of the recording library's layout and applies it

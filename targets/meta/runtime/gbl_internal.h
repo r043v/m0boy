@@ -73,6 +73,10 @@ typedef struct {
 } gbl_interp_ctx_t;
 extern gbl_interp_ctx_t gbl_interp_ctx;
 
+/* The names of what each module streams (gbl_state_describe). */
+void gbl_ppu_state_describe(gbl_field_fn fn, void *ctx);
+void gbl_apu_state_describe(gbl_field_fn fn, void *ctx);
+
 /* Save states: each module streams its state through io (gbl_state_io). */
 void gbl_ppu_state_io(gbl_state_fn io, void *ctx, int load);
 void gbl_apu_state_io(gbl_state_fn io, void *ctx, int load);

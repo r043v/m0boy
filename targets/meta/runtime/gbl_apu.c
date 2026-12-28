@@ -279,6 +279,18 @@ void gbl_apu_render(uint8_t *out, unsigned n) {
 }
 
 /* Save states (gbl_state_io of gbl_core.c); the registers are in gbl_io. */
+void gbl_apu_state_describe(gbl_field_fn fn, void *ctx) {
+#define F(n, v) fn(n, &(v), sizeof(v), ctx)
+#define CH(i) F("apu.ch" #i ".on", ch[i].on); F("apu.ch" #i ".dac", ch[i].dac); F("apu.ch" #i ".vol", ch[i].vol); \
+    F("apu.ch" #i ".env_timer", ch[i].env_timer); F("apu.ch" #i ".length", ch[i].length); \
+    F("apu.ch" #i ".freq", ch[i].freq); F("apu.ch" #i ".phase", ch[i].phase); F("apu.ch" #i ".inc", ch[i].inc)
+    CH(0); CH(1); CH(2); CH(3);
+    F("apu.sweep_timer", sweep_timer); F("apu.sweep_on", sweep_on); F("apu.sweep_shadow", sweep_shadow);
+    F("apu.lfsr", lfsr); F("apu.seq_acc", seq_acc); F("apu.seq_step", seq_step);
+#undef CH
+#undef F
+}
+
 void gbl_apu_state_io(gbl_state_fn io, void *ctx, int load) {
     (void)load;
     io(ch, sizeof(ch), ctx);

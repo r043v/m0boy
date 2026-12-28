@@ -24,6 +24,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_meta_target_e2e import NINTENDO_LOGO  # noqa: E402
+
 
 def run(cmd, timeout=600):
     try:
@@ -149,6 +152,7 @@ def make_rom() -> bytes:
     emit(0xFB, 0x76, 0x18, 0xFD)          # ei / halt / jr -1: park
 
     rom[0x0150:0x0150 + len(code)] = code
+    rom[0x104:0x134] = NINTENDO_LOGO      # the boot program locks without it
     rom[0x134:0x144] = b"GBL CGB E2E     "  # 16 raw title bytes
     rom[0x143] = 0xC0   # CGB only
     rom[0x147] = 0x00   # ROM only

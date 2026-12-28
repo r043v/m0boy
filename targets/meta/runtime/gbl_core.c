@@ -1323,6 +1323,11 @@ _Static_assert(offsetof(gbl_timer_state_t, serial_busy) == GBL_T_SERIAL_BUSY, "s
 _Static_assert(offsetof(gbl_timer_state_t, core_has_next) == GBL_T_CORE_HAS_NEXT, "core_has_next");
 _Static_assert(offsetof(gbl_timer_state_t, core_dirty) == GBL_T_CORE_DIRTY, "core_dirty");
 _Static_assert(offsetof(gbl_timer_state_t, core_next) == GBL_T_CORE_NEXT, "core_next");
+static void timer_describe(gbl_field_fn fn, void *ctx) {
+#define F(m) fn("timer." #m, &gbl_timer_state.m, sizeof gbl_timer_state.m, ctx)
+    F(div_base); F(tima_sync); F(serial_done); F(serial_busy); F(core_has_next); F(core_dirty); F(core_next); F(tima_irq_at); F(tima_irq_pending);
+#undef F
+}
 #define div_base gbl_timer_state.div_base
 #define tima_sync gbl_timer_state.tima_sync
 #define serial_done gbl_timer_state.serial_done
@@ -2762,6 +2767,36 @@ void gbl_state_io(gbl_state_fn io, void *ctx, int load) {
     joypad_update();
     core_invalidate();
     gbl_update_evt();
+}
+
+void gbl_state_describe(gbl_field_fn fn, void *ctx) {
+#define F(n, v) fn(n, &(v), sizeof(v), ctx)
+    F("cpu.bc", gbr.bc); F("cpu.de", gbr.de); F("cpu.hl", gbr.hl); F("cpu.sp", gbr.sp); F("cpu.pc", gbr.pc);
+    F("cpu.a", gbr.a); F("cpu.z", gbr.zr); F("cpu.c", gbr.cf); F("cpu.h", gbr.hf); F("cpu.n", gbr.nf);
+    F("cpu.ime", gbr.ime); F("cpu.rom_bank", gbr.rom_bank); F("cpu.cyc", gbr.cyc); F("cpu.next_evt", gbr.next_evt);
+    F("wram", gbl_wram); F("vram", gbl_vram); F("oam", gbl_oam); F("hram", gbl_hram); F("io", gbl_io);
+    F("ie", gbl_ie);
+    F("mbc.ram_enable", mbc.ram_enable); F("mbc.lo", mbc.lo); F("mbc.hi", mbc.hi); F("mbc.mode", mbc.mode);
+    timer_describe(fn, ctx);
+    F("serial.bits", serial_bits); F("serial.period", serial_period); F("buttons", buttons); F("frame", gbl_frame);
+#if GBL_RTC && GBL_MBC == 3 && !defined(ESP8266)
+    F("rtc", rtc);
+#endif
+#if GBL_CGB
+    F("cgb", gbl_cgb); F("vbk", gbl_vbk); F("svbk", gbl_svbk); F("key1", gbl_key1);
+    fn("hdma.active", &gbl_hdma_active, 1, ctx); F("hdma.src", hdma_src); F("hdma.dst", hdma_dst);
+    fn("hdma.len", &hdma_len, 1, ctx);
+    F("cgb_pal", gbl_cgb_pal); F("cgb_ps", gbl_cgb_ps); F("dshift", gbl_dshift);
+    F("oamdma.src", cgb_dma_src); F("oamdma.next_src", cgb_dma_next_src); F("oamdma.start_at", cgb_dma_start_at);
+    F("oamdma.restart_at", cgb_dma_restart_at); F("oamdma.pos", cgb_dma_pos);
+    F("oamdma.running", cgb_dma_running); F("oamdma.restart", cgb_dma_restart);
+#endif
+#if GBL_ERAM_SIZE > 0 && !GBL_ERAM_ON_SD
+    F("eram", gbl_eram);
+#endif
+#undef F
+    gbl_ppu_state_describe(fn, ctx);
+    gbl_apu_state_describe(fn, ctx);
 }
 
 static void count_bytes(void *data, uint32_t bytes, void *ctx) {

@@ -1205,6 +1205,8 @@ set(GBL_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/common")
     target_compile_definitions(cgb_boot_palettes PRIVATE GBL_CGB=1 M0_ROM_EXTERNAL)
     add_test(NAME cgb_boot_palettes COMMAND cgb_boot_palettes "${M0BOY_CGB_BOOT}" --check)
     set_tests_properties(cgb_boot_palettes PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME cgb_boot_hle COMMAND cgb_boot_palettes "${M0BOY_CGB_BOOT}" --hle)
+    set_tests_properties(cgb_boot_hle PROPERTIES SKIP_RETURN_CODE 77)
 
     # boot state, cartridge RAM beside the MBC3 clock, serial port
     add_executable(test_meta_hw_rules "${GBL_META_DIR}/tests/hw_rules.c" ${GBL_META_RUNTIME_SOURCES})
