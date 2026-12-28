@@ -97,7 +97,12 @@ static int save_coverage(const char *path, const MdFull *m) {
     fprintf(f, "# deepeel md coverage v1: bank offset flags hits @address ~context\n");
     for (uint32_t pc = 0; pc < md_rom_size; pc += 2)
         if (m->coverage[pc >> 3] & (1u << (pc & 7u)))
-            fprintf(f, "%02x %04x 21 1 @%06x ~0\n", (unsigned)(pc >> 14), (unsigned)(pc & 0x3FFFu), pc);
+        {
+            /* the map is by ROM offset: it is the CPU address too up to the end of the cartridge space */
+            fprintf(f, "%02x %04x 21 1", (unsigned)(pc >> 14), (unsigned)(pc & 0x3FFFu));
+            if (pc < MD_CART_SPACE) fprintf(f, " @%06x", pc);
+            fprintf(f, " ~0\n");
+        }
     for (uint32_t i = 0; m->z80_seen && i < MD_Z80_SEEN; i++) {
         const struct MdZ80Seen *e = &m->z80_seen[i];
         if (!e->length || e->length > 4) continue;

@@ -85,8 +85,10 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
         copy_template(tpl / "platform/md_esp32.cpp", src / "md_esp32.cpp");
         copy_template(tpl / "platform/md_audio.h", src / "md_audio.h");
     }
-    /* deepeel's coverage v1: the cartridge has no mapper here, so a ROM
-     * offset is the 68000 address; a RAM-coded Z80 instruction is a v1 line
+    /* deepeel's coverage v1: up to 4 MiB a ROM offset is the 68000 address.
+     * A larger ROM is banked (SSF2): the translation is the view the reset
+     * shows, where both are equal, and the other banks stay interpreted.  A
+     * RAM-coded Z80 instruction is a v1 line
      * whose ~ token carries its bytes.  The emitter translates only the
      * instruction starts the coverage names (kStart): no vector or walk
      * seeding in m0recomp. */
@@ -349,10 +351,11 @@ bool generate(const fs::path &rom_path, const GenerateOptions &o, std::string &e
         if (!inspect(rom_path, inspect_error)) throw std::runtime_error(inspect_error);
         std::ifstream f(rom_path, std::ios::binary);
         const std::vector<uint8_t> rom{std::istreambuf_iterator<char>(f), {}};
-        /* The cartridge window is 4 MiB: a larger ROM is banked, and translating it as a flat image would run one
-         * bank's code for another's. */
-        if (rom.size() > 0x400000u)
-            throw std::runtime_error("Mega Drive ROM larger than 4 MiB: its bank mapper (SSF2) is not supported yet");
+        /* Past the 4 MiB cartridge space the ROM is banked (SSF2): the runtime of the PC and AKA profiles maps it, the
+         * compact one does not; 64 banks of 512 KiB is what the registers name. */
+        if (rom.size() > 0x2000000u) throw std::runtime_error("Mega Drive ROM larger than the SSF2 mapper's 32 MiB");
+        if (rom.size() > 0x400000u && o.target != TargetId::pc && o.target != TargetId::aka)
+            throw std::runtime_error("Mega Drive ROM larger than 4 MiB: the compact profile has no bank mapper; use --target pc");
         if (o.target == TargetId::pc || o.target == TargetId::aka) { generate_full_native(rom, o); return true; }
         if (o.target == TargetId::meta && be32(rom, 0) < 0xfff000u)
             throw std::runtime_error("Mega Drive META profile needs a stack in the upper 4 KiB of work RAM");

@@ -36,6 +36,7 @@ void md_full_reset(MdFull *m) {
     memset(md_vram_dirty, 1, sizeof md_vram_dirty);
 #endif
     m->mul_fixed = md_version_reg() == 0xc0u ? MD_PAL : 0;
+    for (unsigned i = 0; i < 8; ++i) m->ssf_bank[i] = (uint8_t)i;
     m->a[7] = rom32(0);
     m->pc = rom32(4);
     m->sr = 0x2700;
@@ -154,7 +155,8 @@ static uint8_t md_version_reg(void) {
 static uint16_t open_bus(MdFull *m) {
     const uint32_t pc = m->pc & 0xfffffeu;
     if (pc >= 0xe00000u) return (uint16_t)(m->ram[pc & 0xffffu] << 8);
-    if (pc + 1u < md_rom_size) return (uint16_t)(md_rom[pc] << 8);
+    const uint32_t at = md_rom_at(m, pc);
+    if (at < md_rom_size && at + 1u < md_rom_size) return (uint16_t)(md_rom[at] << 8);
     m->fault = 1; m->fault_pc = m->pc; m->slice_limit = 0;
     return 0xffff;
 }
@@ -168,7 +170,7 @@ uint8_t md_full_read8(MdFull *m, uint32_t addr) {
     addr &= 0xffffffu;
     if (addr >= 0xc00000u && addr < 0xe00000u) addr = vdp_mirror(addr);
     if (m->sram_enable && addr >= 0x200000u && addr < 0x210000u) return m->sram[addr & 0xffffu];
-    if (addr < md_rom_size) return md_rom[addr];
+    { const uint32_t at = md_rom_at(m, addr); if (at < md_rom_size) return md_rom[at]; }
     if (addr >= 0xe00000u) return m->ram[addr & 0xffffu]; /* work RAM and its mirrors */
     if (addr >= 0xa00000u && addr < 0xa10000u) { return md_full_sound_read(m, addr & 0x7fffu); } /* $A08000 mirrors */
     if (addr >= 0xa10000u && addr <= 0xa1001fu) {
@@ -395,6 +397,12 @@ void md_full_write8(MdFull *m, uint32_t addr, uint8_t v) {
     }
     if (addr >= 0xa13000u && addr < 0xa14000u) {
         if (addr == 0xa130f1u) { m->sram_enable = v & 1u; m->sram_protect = (v >> 1) & 1u; }
+        else if (md_rom_mapped() && (addr & 1u) && addr >= 0xa130f3u && addr <= 0xa130ffu) {
+            const unsigned window = (addr - 0xa130f1u) >> 1;
+            const uint8_t bank = v & 0x3fu;
+            /* the code behind the window changed: a compiled region leaves after this instruction */
+            if (m->ssf_bank[window] != bank) { m->ssf_bank[window] = bank; m->slice_limit = 0; }
+        }
         return;
     }
     if (addr >= 0xa00000u && addr < 0xa10000u) { md_full_sound_write(m, addr & 0x7fffu, v); return; }

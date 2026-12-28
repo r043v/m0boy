@@ -96,6 +96,11 @@ private:
     const bool port_;
     bool md_io_ = false;                          /* Mega Drive: constant hardware access helpers */
     bool ng_io_ = false;                          /* Neo Geo: constant hardware access helpers */
+    /* Banked cartridges: addresses from switched_ on are windows of 1 << window_shift_ bytes that may show another
+     * bank than the translated one.  Code only counts on the window it is in: the dispatcher checked that one. */
+    uint32_t switched_ = UINT32_MAX;
+    unsigned window_shift_ = 31;
+    bool same_view(uint32_t from, uint32_t to) const { return to < switched_ || (to >> window_shift_) == (from >> window_shift_); }
     uint32_t first_ = 0;                         /* no code below this address */
     std::map<uint32_t, Ins> ins_;
     std::vector<std::vector<uint32_t>> regions_;
@@ -184,7 +189,8 @@ std::string Emitter::load(const Ea &e, unsigned size, std::string &pre, std::str
     if (addr) *addr = a;
     const std::string v = fresh("v");
     /* constant ROM words fold (m68k_rd* would read the same bytes) */
-    if (fold_reads_ && e.constant_addr() && (size == 1 || !(e.value & 1u)) && (e.value & 0xffffffu) + size <= rom_.size()) {
+    if (fold_reads_ && e.constant_addr() && (size == 1 || !(e.value & 1u)) && (e.value & 0xffffffu) + size <= rom_.size() &&
+        (e.value & 0xffffffu) + size <= switched_) {   /* a bank window shows what is selected, not the image */
         const uint32_t at = e.value & 0xffffffu;
         const uint32_t k = size == 1 ? rom_[at] : size == 2 ? w16(at) : w32(at);
         pre += "const uint32_t " + v + " = " + hx(k) + "; ";
@@ -651,7 +657,10 @@ void Emitter::select(const std::set<uint32_t> &seeds) {
     for (uint32_t at : seeds) {
         if (ins_.count(at)) continue;
         Ins in;
+        if (switched_ != UINT32_MAX && window_shift_ == 19 && at >= 0x400000u) continue;   /* past the cartridge space */
         if (!decode(at, in, nullptr)) continue;
+        /* an instruction over two windows could read its end from another bank */
+        if (at >= switched_ - 8u && !same_view(at, in.next - 1u)) continue;
         ins_[at] = in;
     }
 }
@@ -661,7 +670,8 @@ void Emitter::plan() {
      * entry, since the slice may end after any of them */
     const size_t cap = 256;
     for (auto &[a, in] : ins_) {
-        const bool joins = !regions_.empty() && regions_.back().size() < cap && ins_.at(regions_.back().back()).next == a;
+        const bool joins = !regions_.empty() && regions_.back().size() < cap && ins_.at(regions_.back().back()).next == a &&
+                           (window_shift_ == 31 || (a >> window_shift_) == (regions_.back().back() >> window_shift_));
         if (!joins) regions_.emplace_back();
         in.region = int(regions_.size() - 1);
         in.local = unsigned(regions_.back().size());
@@ -831,7 +841,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
     const auto straight = [&](size_t i) {
         const Ins &in = ins_.at(addrs[i]);
         return !clocked[i] && in.falls && !in.has_target && (in.op >> 12) != 6 && i + 1 < addrs.size() && in.next == addrs[i + 1] &&
-               !(form.idle && m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), form.ram, in.addr));
+               !(form.idle && in.addr < switched_ && m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), form.ram, in.addr));
     };
     for (size_t i = 0; i < addrs.size(); ++i) {
         if (!straight(i)) continue;
@@ -873,7 +883,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
         } else if (in.has_target) {                  /* JMP/JSR to a constant */
             if (form.port && form.direct_calls && in.falls && in.op == 0x4eb9u) {
                 const auto ti = ins_.find(in.target);
-                if (ti != ins_.end() && ti->second.region != int(r)) {
+                if (ti != ins_.end() && ti->second.region != int(r) && same_view(in.addr, in.target)) {
                     o << "    m68k_push32(m, " << hx(in.next) << "); m->sr = sr_; M68K_FLUSH();\n"
                       << "    /* direct call to translated function */\n"
                       << "    " << form.region_fn << ti->second.region << "(m, " << ti->second.local << ");\n"
@@ -898,7 +908,7 @@ void Emitter::region(std::ostream &o, size_t r, const Form &form, EmitStats &sta
             continue;
         }
         o << "    if (M68K_OVER) " << leave(in.next) << "\n";
-        if (const unsigned len = form.idle ? m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), form.ram, in.addr) : 0) {
+        if (const unsigned len = form.idle && in.addr < switched_ ? m68k_idle_loop(rom_.data(), uint32_t(rom_.size()), form.ram, in.addr) : 0) {
             const uint16_t bop = w16(in.addr + len);
             o << "    if (m68k_cc_sr(sr_, " << ((bop >> 8) & 15u) << ")) { M68K_FLUSH(); m->sr = sr_; m68k_idle(m, " << m68k_cycles(in.op) << "u, 10u, "
               << hx(in.addr) << ", " << hx(in.addr + len) << "); " << done << " }\n";
@@ -920,6 +930,10 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
     form.ram = 0xff0000u;
     form.port = port_;
     md_io_ = port_;
+    /* A ROM past the 4 MiB cartridge space is banked in 512 KiB windows (SSF2): translated code is the view the reset
+     * shows, offset == address, checked by the dispatcher. */
+    const bool mapped = rom_.size() > 0x400000u;
+    if (mapped) switched_ = 0x80000u, window_shift_ = 19;
     select(seeds);
     plan();
     if (port_) {
@@ -1014,7 +1028,7 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
          "void m68k_step_native(M68kMachine *m) {\n"
          "    const int e = lookup(m->pc);\n"
          "    md_gen_next = -1;\n"
-         "    if (e < 0) { m68k_step_interp(m); return; }\n"
+         "    if (e < 0" << (mapped ? " || !md_rom_identity(m, m->pc)" : "") << ") { m68k_step_interp(m); return; }\n"
          "    ++m->native_hits;\n"
          "    region_fn[entry_region[e]](m, entry_local[e]);\n"
          "}\n";
@@ -1025,6 +1039,8 @@ std::string Emitter::run(const std::set<uint32_t> &seeds, EmitStats &stats) {
  * mapped at m->pc is for the caller to know. */
 std::string Emitter::banked(const std::set<uint32_t> &seeds, uint32_t first, EmitStats &stats, std::vector<std::string> &chunks) {
     first_ = first;
+    switched_ = 0x200000u;      /* the P ROM bank window */
+    window_shift_ = 20;
     select(seeds);
     plan();
     Form form;

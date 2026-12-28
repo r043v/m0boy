@@ -32,21 +32,25 @@ typedef MdFull M68kMachine;
 static inline int m68k_direct_rd8(MdFull *m, uint32_t a, uint8_t *v) {
     if (a >= 0xff0000u) { *v = m->ram[a & 0xffffu]; return 1; }
     if (MD_IN_SRAM(m, a)) { *v = m->sram[a & 0xffffu]; return 1; }
-    if (a < md_rom_size) { *v = md_rom[a]; return 1; }
+    { const uint32_t at = md_rom_at(m, a); if (at < md_rom_size) { *v = md_rom[at]; return 1; } }
     return 0;
 }
 static inline int m68k_direct_rd16(MdFull *m, uint32_t a, uint16_t *v) {
     if (a & 1u) return 0;
     if (a >= 0xff0000u) { const uint8_t *p = m->ram + (a & 0xffffu); *v = (uint16_t)(p[0] << 8 | p[1]); return 1; }
     if (MD_IN_SRAM(m, a)) { const uint8_t *p = m->sram + (a & 0xffffu); *v = (uint16_t)(p[0] << 8 | p[1]); return 1; }
-    if (a + 1u < md_rom_size) { const uint8_t *p = md_rom + a; *v = (uint16_t)(p[0] << 8 | p[1]); return 1; }
+    const uint32_t at = md_rom_at(m, a);   /* an even word never straddles two windows */
+    if (at < md_rom_size && at + 1u < md_rom_size) { const uint8_t *p = md_rom + at; *v = (uint16_t)(p[0] << 8 | p[1]); return 1; }
     return 0;
 }
 static inline int m68k_direct_rd32(MdFull *m, uint32_t a, uint32_t *v) {
     const uint8_t *p;
     if (a & 1u) return 0;
     if (a >= 0xff0000u && a < 0xfffffeu) p = m->ram + (a & 0xffffu);
-    else if (a + 3u < md_rom_size && !m->sram_enable) p = md_rom + a;
+    else if (__builtin_expect(!md_rom_mapped(), 1) && a + 3u < md_rom_size && !m->sram_enable) p = md_rom + a;
+    else if (md_rom_mapped() && !m->sram_enable && a + 3u < MD_CART_SPACE
+             && (a & ((1u << MD_WINDOW_SHIFT) - 1u)) <= (1u << MD_WINDOW_SHIFT) - 4u && md_rom_at(m, a) + 3u < md_rom_size)
+        p = md_rom + md_rom_at(m, a);   /* a long over two windows goes word by word */
     else return 0;
     *v = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
     return 1;

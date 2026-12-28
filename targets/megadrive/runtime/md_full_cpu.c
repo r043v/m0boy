@@ -35,13 +35,16 @@ static __attribute__((noinline, cold)) int md_diag_trace(MdFull *m, uint32_t sta
 static inline void md_seen(MdFull *m, uint32_t pc) {
 #ifdef M0_COV_AVAILABLE
     /* the recompiler's --coverage format: one even PC per line */
-    if (pc < md_rom_size && !(pc & 1u) && m0_cov_on("# deepeel md coverage v1: bank offset flags hits @address ~context\n") && m0_cov_fresh(pc))
-        m0_cov_add_v1(pc, 1u | 32u, 1, pc, 6, 0, 1);
+    const uint32_t at = md_rom_at(m, pc);   /* the ROM offset: what a coverage line names */
+    if (at < md_rom_size && !(pc & 1u) && m0_cov_on("# deepeel md coverage v1: bank offset flags hits @address ~context\n") && m0_cov_fresh(at))
+        m0_cov_add_v1(at, 1u | 32u, 1, pc, 6, 0, 1);
 #endif
-    if (m->coverage && pc < m->coverage_bytes * 8u) {
-        const uint8_t bit = (uint8_t)(1u << (pc & 7u));
-        if (!(m->coverage[pc >> 3] & bit)) {
-            m->coverage[pc >> 3] |= bit;
+    const uint32_t off = md_rom_at(m, pc);   /* the map is by ROM offset (RAM code: past the ROM, by address) */
+    const uint32_t key = off == UINT32_MAX ? pc : off;
+    if (m->coverage && key < m->coverage_bytes * 8u) {
+        const uint8_t bit = (uint8_t)(1u << (key & 7u));
+        if (!(m->coverage[key >> 3] & bit)) {
+            m->coverage[key >> 3] |= bit;
             m->coverage_locations++; /* the explorer's novelty */
         }
     }
@@ -49,6 +52,8 @@ static inline void md_seen(MdFull *m, uint32_t pc) {
 #define M68K_SEEN md_seen
 #define M68K_ROM md_rom
 #define M68K_ROM_SIZE md_rom_size
+/* idle loops are found by reading the ROM flat: with a mapper only window 0 is flat (the recompiler does the same) */
+#define M68K_ROM_FLAT(pc) (!md_rom_mapped() || (pc) < 1u << MD_WINDOW_SHIFT)
 #define M68K_IDLE_RAM 0xff0000u
 #if __has_include("m68k_interp.h")   /* a generated project: every file in one directory */
 #include "m68k_interp.h"

@@ -30,7 +30,7 @@ static uint32_t crc32_of(const uint8_t *d, size_t n) {
 static uint8_t *read_file(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb"); if (!f) return NULL;
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > (16L << 20)) { fclose(f); return NULL; }
+    if (sz <= 0 || sz > (32L << 20)) { fclose(f); return NULL; }
     uint8_t *b = malloc((size_t)sz);
     if (!b || fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); fclose(f); return NULL; }
     fclose(f); *n = (size_t)sz; return b;

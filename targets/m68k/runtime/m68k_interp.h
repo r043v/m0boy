@@ -493,10 +493,13 @@ void m68k_step_interp(M68kMachine *m) {
     if (m->wait_ram && !m->wait.length && (op & 0xf000u) == 0x6000u && m->pc <= pc && pc - m->pc < 48u)
         m68k_wait_branch(m, pc);
 #ifdef M68K_ROM
+#ifndef M68K_ROM_FLAT   /* 0 where M68K_ROM[pc] is not what the CPU fetches at pc (a banked cartridge) */
+#define M68K_ROM_FLAT(pc) 1
+#endif
     /* An idle loop's test just ran: spend the rest of the spin at once, as
      * the recompiled loop does (m68k_idle_loop). */
     if (((op & 0xff00u) == 0x4a00u || (op & 0xff00u) == 0x0800u || (op & 0xff00u) == 0x0c00u) &&
-        pc < M68K_ROM_SIZE && m->frame_cycles < m->slice_limit) {
+        pc < M68K_ROM_SIZE && M68K_ROM_FLAT(pc) && m->frame_cycles < m->slice_limit) {
         static int no_idle = -1;
         if (no_idle < 0) no_idle = getenv("MD_NO_IDLE") != NULL;   /* diagnostic: step idle loops instruction by instruction */
         const unsigned len = no_idle ? 0u : m68k_idle_loop(M68K_ROM, M68K_ROM_SIZE, M68K_IDLE_RAM, pc);

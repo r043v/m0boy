@@ -393,7 +393,8 @@ static uint8_t zread(void *user, uint16_t addr) {
     MdFull *m = (MdFull *)user;
     if (addr >= 0x8000u) {
         const uint32_t a = (m->z80_bank | (addr & 0x7fffu)) & 0xffffffu;
-        if (a < md_rom_size) { md_trace_z80_rom_read(m, a); return md_rom[a]; }
+        const uint32_t at = md_rom_at(m, a);
+        if (at < md_rom_size) { md_trace_z80_rom_read(m, a); return md_rom[at]; }
         if (a >= 0xff0000u) return m->ram[a & 0xffffu];
         return 0xff;
     }

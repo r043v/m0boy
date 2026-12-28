@@ -57,6 +57,9 @@ typedef struct MdFull {
      * bit 1 of that write protects it.  Volatile across a reset;
      * sram_dirty: written since the frontend last stored it. */
     uint8_t sram[65536], sram_enable, sram_protect, sram_dirty;
+    /* SSF2 mapper (md_rom_mapped()): the 512 KiB ROM bank each of the eight windows of the cartridge space shows,
+     * written at $A130F3-$A130FF for windows 1-7; window 0 is always bank 0.  Unused below 4 MiB. */
+    uint8_t ssf_bank[8];
     uint8_t zram[8192];
     uint32_t z80_bank;
     z80_t sound_cpu;
@@ -141,6 +144,23 @@ int md_rom_load(const char *path);
 extern const uint8_t md_rom[];
 extern const uint32_t md_rom_size;
 #endif
+/* ---- Cartridge space ($000000-$3FFFFF) ----
+ * Up to 4 MiB the ROM appears as it is.  A larger one is banked (SSF2 mapper): the CPU address and the ROM offset
+ * differ, and everything that reads or names ROM goes through md_rom_at(). */
+#define MD_CART_SPACE 0x400000u
+#define MD_WINDOW_SHIFT 19u                                  /* 512 KiB windows */
+static inline int md_rom_mapped(void) { return md_rom_size > MD_CART_SPACE; }
+/* Where CPU address `a` reads in the ROM; md_rom_size or more: nothing there. */
+static inline uint32_t md_rom_at(const MdFull *m, uint32_t a) {
+    if (__builtin_expect(!md_rom_mapped(), 1)) return a;
+    if (a >= MD_CART_SPACE) return UINT32_MAX;
+    return (uint32_t)m->ssf_bank[a >> MD_WINDOW_SHIFT] << MD_WINDOW_SHIFT | (a & ((1u << MD_WINDOW_SHIFT) - 1u));
+}
+/* The window of `a` shows the bank the reset shows: the only view translated code is made for. */
+static inline int md_rom_identity(const MdFull *m, uint32_t a) {
+    return !md_rom_mapped() || a >= MD_CART_SPACE || m->ssf_bank[a >> MD_WINDOW_SHIFT] == a >> MD_WINDOW_SHIFT;
+}
+
 void md_full_reset(MdFull *m);
 /* Rebuilds the CRAM palette LUTs (after an external state load). */
 void md_full_cram_sync(MdFull *m);
