@@ -129,7 +129,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, std::string& 
               "add_executable(" + o.name + "_host p8_host.c ${SRC}/p8rt.c ${SRC}/p8gfx.c ${SRC}/p8lib.c ${SRC}/p8main.c ${SRC}/p8_audio.c\n"
               "    ${SRC}/p8_gen.c ${SRC}/p8_cart.c)\n"
               "target_include_directories(" + o.name + "_host PRIVATE ${SRC})\n"
-              "target_compile_definitions(" + o.name + "_host PRIVATE P8_HEAP_BYTES=65536)\n"
+              "target_compile_definitions(" + o.name + "_host PRIVATE P8_HEAP_BYTES=2097152)\n"
               "target_compile_options(" + o.name + "_host PRIVATE -w)\ntarget_link_libraries(" + o.name + "_host PRIVATE m)\n"
               "# --save-state / --load-state: the heap holds absolute pointers, so every run at the same addresses\n"
               "if(CMAKE_SYSTEM_NAME STREQUAL \"Linux\")\n"

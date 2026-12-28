@@ -129,8 +129,10 @@ la fixture synthétique a été générée, compilée et lancée sans fenêtre d
   (`--cartdata DIR`) ; les consoles les gardent en RAM.
 - `mset`, `sset`, `fset` : les données de la cartouche passent alors en RAM
   (environ 17 Kio), ce qui ne tient pas sur les plus petites consoles.
+- `fillp` : motif et transparence sur les formes ; ni les sprites ni la
+  palette secondaire.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
-  `peek`/`poke`/`memcpy`/`memset`/`reload`/`cstore`, `fillp`, `tline`, `rrect`,
+  `peek`/`poke`/`memcpy`/`memset`/`reload`/`cstore`, `tline`, `rrect`,
   `split`, `load`/`run`, `_G`
   et accès dynamique aux globales. Le compilateur signale les globales lues
   sans être définies.

@@ -22,6 +22,8 @@ typedef struct P8Gfx {
     uint8_t pal_draw[16];   /* low nibble: colour; 0x10: transparent */
     uint8_t pal_screen[16]; /* applied when the frame is displayed */
     uint8_t pal_simple;     /* the draw palette is the default one: colour 0 transparent, the others as they are */
+    uint16_t fillp;         /* 4x4 pattern of the shapes, bit 15 top left */
+    uint8_t fillp_clear;    /* pattern pixels are left alone */
 } P8Gfx;
 
 extern P8Gfx p8g;

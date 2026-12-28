@@ -91,13 +91,24 @@ static inline void put(int x, int y, unsigned col) { /* screen coordinates, colo
 static inline void pset_world(int x, int y, unsigned col) { /* camera and clip */
     x -= p8g.cam_x;
     y -= p8g.cam_y;
-    if (x >= p8g.clip_x0 && x < p8g.clip_x1 && y >= p8g.clip_y0 && y < p8g.clip_y1) put(x, y, col & 15);
+    if (x < p8g.clip_x0 || x >= p8g.clip_x1 || y < p8g.clip_y0 || y >= p8g.clip_y1) return;
+    if (p8g.fillp) { /* pattern bits take the second colour, the high nibble */
+        if (p8g.fillp >> (((3 - y) & 3) * 4 + ((3 - x) & 3)) & 1) {
+            if (p8g.fillp_clear) return;
+            col >>= 4;
+        }
+    }
+    put(x, y, col & 15);
 }
 
-static inline unsigned draw_color(int col) { return p8g.pal_draw[col & 15] & 15u; }
+/* the colour in the low nibble, the pattern's second colour in the high one */
+static inline unsigned draw_color(int col) {
+    const unsigned c = p8g.pal_draw[col & 15] & 15u;
+    return p8g.fillp ? c | (unsigned)(p8g.pal_draw[col >> 4 & 15] & 15u) << 4 : c;
+}
 
 void p8_gfx_cls(int color) {
-    const unsigned c = draw_color(color);
+    const unsigned c = p8g.pal_draw[color & 15] & 15u;
     fill_pairs(p8_screen, sizeof p8_screen, (uint8_t)(c | (c << 4)));
     p8g.clip_x0 = 0; p8g.clip_y0 = 0; p8g.clip_x1 = P8_W; p8g.clip_y1 = P8_H;
     p8g.cur_x = 0; p8g.cur_y = 0;
@@ -122,6 +133,11 @@ void p8_gfx_rectfill(int x0, int y0, int x1, int y1, int col) {
     if (x1 >= p8g.clip_x1) x1 = p8g.clip_x1 - 1;
     if (y1 >= p8g.clip_y1) y1 = p8g.clip_y1 - 1;
     if (x0 > x1 || y0 > y1) return;
+    if (p8g.fillp) {
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++) pset_world(x + p8g.cam_x, y + p8g.cam_y, c);
+        return;
+    }
     const uint8_t pair = (uint8_t)(c | (c << 4));
     if (x0 == 0 && x1 == P8_W - 1) { /* whole rows: one fill */
         fill_pairs(&p8_screen[y0 * 64], (unsigned)(y1 - y0 + 1) * 64, pair);

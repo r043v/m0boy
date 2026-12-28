@@ -37,18 +37,30 @@ uint32_t p8_gc_count;
 typedef struct Hdr { uintptr_t w; } Hdr;
 #define UNIT (sizeof(uintptr_t))
 #define HEAP_UNITS (P8_HEAP_BYTES / UNIT)
-#define H_UNITS(h) ((uint32_t)((h)->w & 0x3fffu))
-#define H_KIND(h) ((unsigned)(((h)->w >> 14) & 7u))
-#define H_FLAGS(h) ((unsigned)(((h)->w >> 17) & 3u))
-#define H_OWNER(h) ((uint32_t)(((h)->w >> 19) & 0x1fffu))
+/* 64-bit hosts have room for PICO-8's 2 MiB; 32-bit targets keep the narrow fields */
+#if UINTPTR_MAX > 0xffffffffu
+#define H_UNITS_BITS 24
+#define H_OWNER_BITS 24
+#else
+#define H_UNITS_BITS 14
+#define H_OWNER_BITS 13
+#endif
+#define H_UNITS_MAX ((1u << H_UNITS_BITS) - 1)
+#define H_OWNER_MAX ((1u << H_OWNER_BITS) - 1)
+#define H_UNITS(h) ((uint32_t)((h)->w & H_UNITS_MAX))
+#define H_KIND(h) ((unsigned)(((h)->w >> H_UNITS_BITS) & 7u))
+#define H_FLAGS(h) ((unsigned)(((h)->w >> (H_UNITS_BITS + 3)) & 3u))
+#define H_OWNER(h) ((uint32_t)(((h)->w >> (H_UNITS_BITS + 5)) & H_OWNER_MAX))
 #define H_SET(h, units, kind, flags, owner) \
-    ((h)->w = (uintptr_t)(units) | ((uintptr_t)(kind) << 14) | ((uintptr_t)(flags) << 17) | ((uintptr_t)(owner) << 19))
-#define H_ADD_FLAG(h, f) ((h)->w |= (uintptr_t)(f) << 17)
+    ((h)->w = (uintptr_t)(units) | ((uintptr_t)(kind) << H_UNITS_BITS) | \
+              ((uintptr_t)(flags) << (H_UNITS_BITS + 3)) | ((uintptr_t)(owner) << (H_UNITS_BITS + 5)))
+#define H_ADD_FLAG(h, f) ((h)->w |= (uintptr_t)(f) << (H_UNITS_BITS + 3))
 
 #define MAXOF(a, b) ((a) > (b) ? (a) : (b))
 #define CLO_BYTES(nup) (offsetof(Clo, up) + (nup) * sizeof(UpV *))
 #define IMM_BYTES MAXOF(MAXOF(sizeof(Tab), sizeof(Str)), MAXOF(sizeof(UpV), CLO_BYTES(2)))
 
+_Static_assert(HEAP_UNITS <= (UINTPTR_MAX > 0xffffffffu ? 0xffffffu : 0x1fffu), "heap too large for the block headers");
 static uintptr_t heap[HEAP_UNITS] __attribute__((aligned(8)));
 static uint32_t buf_hi, imm_lo; /* buffers: [0, buf_hi); the rest: [imm_lo, HEAP_UNITS) */
 /* the free blocks of the second region, highest first (the first word of each
@@ -301,7 +313,7 @@ Tab *p8_tab_meta(const Tab *t) {
 void p8_tab_set_meta(Tab *t, Tab *meta) {
     Hdr *h = hdr_of(t);
     uint32_t unit = meta ? unit_of(meta) : 0;
-    if (unit > 0x1fffu) p8_error("metatable outside heap index range", "");
+    if (unit > H_OWNER_MAX) p8_error("metatable outside heap index range", "");
     H_SET(h, H_UNITS(h), K_TAB, H_FLAGS(h), unit);
 }
 
@@ -830,7 +842,7 @@ int p8_tab_next(const Tab *t, Val k, Val *key, Val *val) {
 /* -------------------------------------------------------------- closures */
 Clo *p8_clo_new(P8Fn fn, uint32_t nup) {
     Clo *c = alloc_imm(CLO_BYTES(nup), K_CLO);
-    hdr_of(c)->w |= (uintptr_t)nup << 19; /* the header keeps the count */
+    hdr_of(c)->w |= (uintptr_t)nup << (H_UNITS_BITS + 5); /* the header keeps the count */
     c->fn = fn;
     return c;
 }

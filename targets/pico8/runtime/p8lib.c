@@ -276,6 +276,16 @@ int n_nop(Val *base, int nargs, Clo *cl) { (void)base; (void)nargs; (void)cl; re
 
 int n_cls(Val *base, int nargs, Clo *cl) { (void)cl; p8_gfx_cls(nargs == 1 ? INT(0, 0) : 0); return 0; }
 
+/* fillp([pattern]): the integer part is the pattern, .5 makes its pixels
+ * transparent; the sprite and secondary palette flags are not supported */
+int n_fillp(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    const uint32_t v = (uint32_t)NUM(0, 0);
+    p8g.fillp = (uint16_t)(v >> 16);
+    p8g.fillp_clear = (uint8_t)(v >> 15 & 1);
+    return 0;
+}
+
 int n_color(Val *base, int nargs, Clo *cl) {
     (void)cl;
     const int prev = p8g.pen;
