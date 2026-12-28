@@ -1,7 +1,24 @@
 #include "md.h"
+#include "m0_desync.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The compact profile's frame for `deepeel desync ingest` (m0_desync.h). */
+static void trace_frame(const Md *m) {
+    if (!m0_desync_on()) return;
+    uint8_t cpu[18 * 4], *p = cpu;
+    for (unsigned i = 0; i < 8; i++) p = m0_desync_le(p, m->d[i], 4);
+    for (unsigned i = 0; i < 8; i++) p = m0_desync_le(p, m->a[i], 4);
+    p = m0_desync_le(p, m->pc, 4); p = m0_desync_le(p, m->z, 1); m0_desync_le(p, m->fault, 3);
+    const m0_block blocks[] = {
+        {"wram", m->ram, sizeof m->ram},
+#ifdef MD_FULL_VDP
+        {"vram", m->vram, sizeof m->vram},
+#endif
+        {"cram", m->cram, sizeof m->cram}, {"vdp_regs", m->vdp_reg, sizeof m->vdp_reg}, {"cpu", cpu, sizeof cpu}};
+    m0_desync_frame(m->frames, blocks, sizeof blocks / sizeof *blocks);
+}
 
 int main(int argc, char **argv) {
     unsigned frames = 60;
@@ -20,6 +37,7 @@ int main(int argc, char **argv) {
         if (interp) md_run_interp(m, 4096);
         else md_run_native(m, 4096);
         m->frames++;
+        trace_frame(m);
     }
     if (ppm && !m->fault) {
         FILE *out = fopen(ppm, "wb");

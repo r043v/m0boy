@@ -1,5 +1,6 @@
 #include "neogeo_rom.h"
 #include "neogeo_bios_hle.h"
+#include "m0_desync.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -626,6 +627,37 @@ static void write_wav_header(FILE *f, uint32_t frames)
     fwrite(h, 1, sizeof h, f);
 }
 
+/* One frame, then its state for `deepeel desync ingest` (m0_desync.h) under
+ * the domain names and layouts of deepeel's Neo Geo machine. */
+static int host_frame(NgMachine *m)
+{
+    if (!ng_frame(m)) return 0;
+    if (!m0_desync_on()) return 1;
+    static uint32_t frame;
+    const NgState *s = ng_state(m);
+    const z80_t *z = ng_sound_state(m);
+    NgMainState c;
+    ng_main_state(m, &c);
+    uint8_t regs[M0_DESYNC_M68K], sound[M0_DESYNC_Z80], board[22], clocks[52], *p;
+    M0_DESYNC_M68K_REGS(regs, &c, c.opcode);
+    M0_DESYNC_Z80_REGS(sound, z);
+    p = m0_desync_le(board, s->p_bank, 4);
+    for (unsigned i = 0; i < 4; i++) *p++ = s->m_bank[i];
+    *p++ = s->sys; *p++ = s->sound_command; *p++ = s->sound_reply; *p++ = s->sound_pending; *p++ = s->nmi_enable;
+    *p++ = s->armed_read; p = m0_desync_le(p, s->armed_addr, 4); *p++ = s->armed_value;
+    for (unsigned i = 0; i < 3; i++) *p++ = s->irq_delay[i];
+    p = m0_desync_le(clocks, s->cycle, 8); p = m0_desync_le(p, s->frame, 8); p = m0_desync_le(p, s->zcycle, 8);
+    p = m0_desync_le(p, z->cycles, 8); p = m0_desync_le(p, s->watchdog_at, 8);
+    p = m0_desync_le(p, c.cycles, 4); p = m0_desync_le(p, c.instructions, 4); m0_desync_le(p, s->main_pending, 4);
+    const m0_block blocks[] = {
+        {"wram", s->wram, sizeof s->wram}, {"sram", s->sram, sizeof s->sram}, {"zram", s->zram, sizeof s->zram},
+        {"vram", s->vram, sizeof s->vram}, {"palette", s->palette, sizeof s->palette},
+        {"m68k_regs", regs, sizeof regs}, {"z80_regs", sound, sizeof sound}, {"board", board, sizeof board},
+        {"clocks", clocks, sizeof clocks}};
+    m0_desync_frame(++frame, blocks, sizeof blocks / sizeof *blocks);
+    return 1;
+}
+
 #ifdef NEOGEO_HOST_SDL
 enum { PCM_FRAME_SAMPLES = NG_FRAME_CYCLES / 216 + 2 };
 
@@ -694,7 +726,7 @@ static int play(NgMachine *m, unsigned *frame, unsigned limit, int input_trace, 
         in->coins = coin;
         in->starts = start;
         pcm.count = 0;
-        if (!(ok = ng_frame(m))) break;
+        if (!(ok = host_frame(m))) break;
         pc_audio_queue(device, pcm.samples, pcm.count, NG_PCM_RATE);
         ++*frame;
 #ifdef M0BOY_PC_VULKAN
@@ -958,7 +990,7 @@ int main(int argc, char **argv)
                 neogeo_capture_attach(&ng_capture);
                 ng_gpu_on = 1;
             }
-            while (f < frames && ng_frame(m)) {
+            while (f < frames && host_frame(m)) {
                 ++f;
                 if (ng_gpu_on) {
                     if (pc_frontend_present_gpu(&pc, &ng_capture, NG_WIDTH, NG_HEIGHT)) ng_gpu_last = 1;
@@ -969,14 +1001,14 @@ int main(int argc, char **argv)
             if (ng_gpu_last && pc.vk && m0_vk_read(pc.vk, ng_gpu_saved)) ng_gpu_saved_ok = 1;
             pc_frontend_close(&pc);
         } else {
-            while (f < frames && ng_frame(m)) ++f;
+            while (f < frames && host_frame(m)) ++f;
             ok = f == frames;
         }
         SDL_Quit();
     } else
 #endif
     {
-        while (f < frames && ng_frame(m)) ++f;
+        while (f < frames && host_frame(m)) ++f;
         ok = f == frames;
     }
     if (!ok && getenv("NG_PC_RING")) pc_ring_dump(&ring);

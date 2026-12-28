@@ -68,6 +68,7 @@ void generate_full_native(const std::vector<uint8_t> &rom, const GenerateOptions
     copy_template(o.targets_dir / "common/runtime/m0_divide.h", src / "m0_divide.h");
     copy_template(o.targets_dir / "common/runtime/m0_state_io.h", src / "m0_state_io.h");
     copy_template(o.targets_dir / "common/runtime/m0_partial_cov.h", src / "m0_partial_cov.h");
+    copy_template(o.targets_dir / "common/runtime/m0_desync.h", src / "m0_desync.h");
     if (o.target == TargetId::aka)
         copy_template(tpl / "runtime/md_video_asm.S", src / "md_video_asm.S");
     for (const char *n : {"z80.h", "z80.c", "z80_ops.h", "z80_fast.h"})
@@ -419,7 +420,10 @@ bool generate(const fs::path &rom_path, const GenerateOptions &o, std::string &e
         write(src / "md_rom.c", data.str());
         }
         if (o.target == TargetId::desktop) {
-            if (native_supported) copy_template(tpl / "host/md_host.c", src / "md_host.c");
+            if (native_supported) {
+                copy_template(tpl / "host/md_host.c", src / "md_host.c");
+                copy_template(o.targets_dir / "common/runtime/m0_desync.h", src / "m0_desync.h");
+            }
             std::string cmake = "cmake_minimum_required(VERSION 3.20)\nproject(md_profile C)\n"
                                 "set(CMAKE_C_STANDARD 11)\n";
             if (native_supported)

@@ -1,6 +1,7 @@
 #include "md_full.h"
 #include "pc_frontend.h"
 #include "m0_explore_host.h"
+#include "m0_desync.h"
 #include <SDL.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -111,6 +112,26 @@ static int save_coverage(const char *path, const MdFull *m) {
         fprintf(f, "00 %04x 21 1 @%04x ~%016llx\n", e->pc, e->pc, (unsigned long long)ctx);
     }
     return fclose(f) == 0;
+}
+/* The frame just run, for `deepeel desync ingest` (m0_desync.h): deepeel's
+ * Mega Drive domains, then the processors, the board and the clocks. */
+static void trace_frame(const MdFull *m) {
+    if (!m0_desync_on()) return;
+    uint8_t regs[M0_DESYNC_M68K], sound[M0_DESYNC_Z80], board[18], clocks[24], *p;
+    M0_DESYNC_M68K_REGS(regs, m, 0);
+    M0_DESYNC_Z80_REGS(sound, &m->sound_cpu);
+    memcpy(board, m->ssf_bank, 8);
+    p = m0_desync_le(board + 8, m->z80_bank, 4);
+    *p++ = m->sram_enable; *p++ = m->sram_protect; *p++ = m->z80_bus; *p++ = m->z80_reset;
+    *p++ = m->irq_pending; *p = m->hint_pending;
+    p = m0_desync_le(clocks, m->cycles, 4); p = m0_desync_le(p, m->frame_cycles, 4);
+    p = m0_desync_le(p, m->sound_cpu.cycles, 8); m0_desync_le(p, m->audio_time, 8);
+    const m0_block blocks[] = {
+        {"wram", m->ram, sizeof m->ram}, {"vram", m->vram, sizeof m->vram}, {"vsram", m->vsram, sizeof m->vsram},
+        {"cram", m->cram, sizeof m->cram}, {"zram", m->zram, sizeof m->zram}, {"sram", m->sram, sizeof m->sram},
+        {"vdp_regs", m->vdp_reg, sizeof m->vdp_reg}, {"m68k_regs", regs, sizeof regs},
+        {"z80_regs", sound, sizeof sound}, {"board", board, sizeof board}, {"clocks", clocks, sizeof clocks}};
+    m0_desync_frame(m->frames, blocks, sizeof blocks / sizeof *blocks);
 }
 /* --explore frames (m0_explore.h through m0_explore_host.h): the
  * coverage-guided player, from the start or from snapshots that reached
@@ -317,6 +338,7 @@ int main(int argc, char **argv) {
 #else
         md_full_frame(m, !interp && !coverage);
 #endif
+        trace_frame(m);
 #ifdef M0BOY_PC_VULKAN
         if (md_gpu_on) {
             if (pc_frontend_present_gpu(&pc, &md_capture, W, H)) md_gpu_last = 1;
