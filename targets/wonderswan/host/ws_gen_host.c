@@ -7,6 +7,7 @@
 #include "ws.h"
 #include "ws_bizhawk_boot.h"
 #include "m0_state_io.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,134 @@ static void capture_line(void *context, const Ws *ws, unsigned line)
             ((uint32_t)(row[x] & 15u) * 17u);
 }
 
+#ifdef WS_INSTRUMENT
+/* --trace: one DRP1 frame record per video frame (deepeel `desync ingest`),
+ * with the work RAM, the picture, the frame's sound samples and the ordered
+ * interrupts and port writes, so that two modes are compared by desync. */
+enum { TRACE_BLOCK = 16384 };
+static uint8_t trace_audio[TRACE_BLOCK], trace_events[TRACE_BLOCK];
+static uint32_t audio_fill, events_fill, trace_lost;
+static uint32_t audio_hash = 2166136261u;
+
+static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+
+static void append(uint8_t *block, uint32_t *fill, const uint8_t *data, unsigned n)
+{
+    if (*fill + n > TRACE_BLOCK) { ++trace_lost; return; }
+    memcpy(block + *fill, data, n);
+    *fill += n;
+}
+
+static void capture_audio(void *context, uint8_t speaker, int16_t left, int16_t right)
+{
+    (void)context;
+    const uint8_t s[6] = {speaker, 0, (uint8_t)left, (uint8_t)((uint16_t)left >> 8),
+                          (uint8_t)right, (uint8_t)((uint16_t)right >> 8)};
+    for (unsigned i = 0; i < sizeof s; ++i) audio_hash = (audio_hash ^ s[i]) * 16777619u;
+    append(trace_audio, &audio_fill, s, sizeof s);
+}
+
+/* desync's event records: clock, kind | argument << 16, pc, value.  The clock
+ * and the pc stay zero: the true port keeps neither, and the order is what
+ * the two sides must share. */
+static void capture_event(unsigned kind, unsigned a, unsigned b)
+{
+    uint8_t e[16] = {0};
+    put32(e + 4, (kind == WS_TRACE_IRQ ? 1u : 4u) | (uint32_t)a << 16);
+    put32(e + 12, b);
+    append(trace_events, &events_fill, e, sizeof e);
+}
+
+static void trace_block(FILE *f, const char *name, const void *data, uint32_t bytes)
+{
+    uint8_t head[4];
+    fputc((int)strlen(name), f);
+    fputs(name, f);
+    put32(head, bytes);
+    fwrite(head, 1, 4, f);
+    fwrite(data, 1, bytes, f);
+}
+
+/* The bytes state_hash covers (ws_state_io), with a `.map` sidecar naming the
+ * fields so that desync reports "state +off (field)". */
+static uint8_t trace_state[sizeof(Ws) + 1u];
+static uint32_t state_fill;
+
+static void collect_state(void *data, uint32_t bytes, void *ctx)
+{
+    (void)ctx;
+    if (state_fill + bytes <= sizeof(Ws)) {
+        memcpy(trace_state + state_fill, data, bytes);
+        state_fill += bytes;
+    }
+}
+
+static int write_state_map(const char *path)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return 0;
+#define F(member) fprintf(f, "state\t%u\t%u\t%s\n", (unsigned)offsetof(Ws, member), (unsigned)sizeof(((Ws *)0)->member), #member)
+    F(system_control);
+#if WS_ENABLE_COLOR
+    F(video_mode); F(dma_control); F(dma_source); F(dma_target); F(dma_length);
+    F(audio.dma_source); F(audio.dma_length); F(audio.dma_clocks); F(audio.dma_control); F(audio.pcm_output);
+#endif
+    F(flash); F(rtc); F(audio.sweep_clock); F(audio.pending); F(audio.due); F(audio.phase); F(audio.noise);
+    F(audio.index); F(audio.io); F(audio.sample_clock); F(uart_tx_clocks); F(internal_eeprom); F(cart_eeprom);
+    F(internal_nv); F(cart_nv); F(sram_bank); F(ram); F(display); F(sprites); F(line); F(line_clock); F(line_shown);
+    F(line_override); F(frames); F(keys); F(key_select); F(rom_linear); F(rom_bank); F(rom_window);
+    F(reg); F(cs); F(ip); F(ds); F(es); F(ss); F(flags); F(timer_reload); F(timer_count); F(timer_control);
+    F(irq_base); F(irq_enable); F(irq_pending); F(halted); F(irq_shadow); F(stack_shadow); F(nmi_enabled);
+    F(nmi_pending); F(low_battery);
+#undef F
+    return !fclose(f);
+}
+
+static void trace_frame(FILE *f, Ws *ws, unsigned frame)
+{
+    uint8_t regs[28], head[10];
+    const uint16_t values[14] = {ws->reg[0], ws->reg[1], ws->reg[2], ws->reg[3], ws->reg[4], ws->reg[5],
+                                 ws->reg[6], ws->reg[7], ws->cs, ws->ip, ws->ds, ws->es, ws->ss, ws->flags};
+    for (unsigned i = 0; i < 14; ++i) { regs[2 * i] = (uint8_t)values[i]; regs[2 * i + 1] = (uint8_t)(values[i] >> 8); }
+    const struct { const char *name; const void *data; uint32_t bytes; } blocks[] = {
+        {"wram", ws->ram, sizeof ws->ram}, {"screen", pixels, sizeof pixels}, {"audio", trace_audio, audio_fill},
+        {"events", trace_events, events_fill}, {"regs", regs, sizeof regs}, {"state", trace_state, sizeof(Ws)},
+    };
+    state_fill = 0;
+    ws_state_io(ws, collect_state, NULL, 0);
+    uint32_t size = 2;
+    for (unsigned i = 0; i < 6; ++i) size += 5 + (uint32_t)strlen(blocks[i].name) + blocks[i].bytes;
+    put32(head, frame);
+    put32(head + 4, size);
+    head[8] = 6;
+    head[9] = 0;
+    fwrite(head, 1, sizeof head, f);
+    for (unsigned i = 0; i < 6; ++i) trace_block(f, blocks[i].name, blocks[i].data, blocks[i].bytes);
+    audio_fill = events_fill = 0;
+}
+
+/* --sync-log: `sp <clock> <linear pc>` lines for `desync syncpoints`. */
+static FILE *sync_log;
+
+static void log_sync(const void *machine)
+{
+    const Ws *ws = machine;
+    fprintf(sync_log, "sp %llu %05x\n", (unsigned long long)ws_stats.clocks, (unsigned)ws_address(ws->cs, ws->ip));
+}
+
+static void print_stats(void)
+{
+    static const char *const why[WS_WHY_COUNT] = {"off", "no_entry", "event", "shadow", "trap", "pending", "observer"};
+    unsigned regions = 0;
+    for (unsigned i = 0; i < sizeof ws_stats.region_seen; ++i)
+        for (unsigned b = 0; b < 8; ++b) regions += (ws_stats.region_seen[i] >> b) & 1;
+    printf("stats regions_entered=%u entries=%llu waits=%llu interpreted:", regions,
+           (unsigned long long)ws_stats.entered, (unsigned long long)ws_stats.waits);
+    for (unsigned i = 0; i < WS_WHY_COUNT; ++i) printf(" %s=%llu", why[i], (unsigned long long)ws_stats.interpreted[i]);
+    printf("\n");
+}
+#endif
+
 static void state_write(void *data, uint32_t bytes, void *ctx) { fwrite(data, 1, bytes, (FILE *)ctx); }
 static void state_read(void *data, uint32_t bytes, void *ctx)
 {
@@ -62,6 +191,11 @@ int main(int argc, char **argv)
     unsigned limit = 60, done = 0;
     const char *ppm_path = NULL, *ram_path = NULL, *save_path = NULL, *load_path = NULL;
     const char *input_path = NULL;
+#ifdef WS_INSTRUMENT
+    const char *trace_path = NULL, *sync_path = NULL;
+    int stats = 0, trace_lines = 0; /* a record per scanline instead of per frame */
+    unsigned records = 0;
+#endif
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) limit = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm_path = argv[++i];
@@ -69,12 +203,18 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--save-state") && i + 1 < argc) save_path = argv[++i];
         else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) load_path = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input_path = argv[++i];
+#ifdef WS_INSTRUMENT
+        else if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace_path = argv[++i];
+        else if (!strcmp(argv[i], "--trace-lines")) trace_lines = 1;
+        else if (!strcmp(argv[i], "--sync-log") && i + 1 < argc) sync_path = argv[++i];
+        else if (!strcmp(argv[i], "--stats")) stats = 1;
+#endif
         else if (!strcmp(argv[i], "--interp")) {
 #ifdef WS_GEN_NATIVE
             ws_native = 0;
 #endif
         } else {
-            fprintf(stderr, "usage: %s [--frames N] [--ppm f] [--ram-dump f] [--save-state f] [--load-state f] [--input f] [--interp]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--frames N] [--ppm f] [--ram-dump f] [--save-state f] [--load-state f] [--input f] [--interp] [--trace f.drp] [--trace-lines] [--sync-log f] [--stats]\n", argv[0]);
             return 2;
         }
     }
@@ -100,6 +240,22 @@ int main(int argc, char **argv)
         if (!sram || !ws_attach_sram(&ws, sram, ws.cart_sram_size)) return 2;
     }
     unsigned input_frame = 0;
+#ifdef WS_INSTRUMENT
+    FILE *trace = NULL;
+    if (sync_path) {
+        if (!(sync_log = fopen(sync_path, "w"))) { perror(sync_path); return 2; }
+        ws_sync_trace = log_sync;
+    }
+    if (trace_path) {
+        if (!(trace = fopen(trace_path, "wb"))) { perror(trace_path); return 2; }
+        fwrite("DRP1", 1, 4, trace);
+        char map[4096];
+        snprintf(map, sizeof map, "%s.fields", trace_path);
+        if (!write_state_map(map)) { perror(map); return 2; }
+        ws.audio.sink = capture_audio;
+        ws_event_trace = capture_event;
+    }
+#endif
     WsStep result = WS_STEP_OK;
     uint64_t steps = 0;
     while (result == WS_STEP_OK && done < limit) {
@@ -113,11 +269,31 @@ int main(int argc, char **argv)
         }
         const unsigned target = ws.frames + 1;
         while (ws.frames != target && result == WS_STEP_OK) {
+#ifdef WS_INSTRUMENT
+            const unsigned line = ws.line;
+#endif
             result = ws_step_with_video(&ws, capture_line, NULL);
             ++steps;
+#ifdef WS_INSTRUMENT
+            if (trace && trace_lines && ws.line != line) trace_frame(trace, &ws, ++records);
+#endif
         }
         ++done;
+#ifdef WS_INSTRUMENT
+        if (trace && !trace_lines) trace_frame(trace, &ws, done);
+#endif
     }
+#ifdef WS_INSTRUMENT
+    if (trace) {
+        if (ferror(trace) || fclose(trace) || trace_lost) {
+            fprintf(stderr, "trace: write error or %u events/samples lost\n", trace_lost);
+            return 2;
+        }
+        printf("audio_hash=%08x\n", audio_hash);
+    }
+    if (sync_log && fclose(sync_log)) { perror(sync_path); return 2; }
+    if (stats) print_stats();
+#endif
     if (input) fclose(input);
     uint32_t hash = 2166136261u;
     for (unsigned i = 0; i < WS_WIDTH * WS_HEIGHT; ++i) hash = (hash ^ pixels[i]) * 16777619u;

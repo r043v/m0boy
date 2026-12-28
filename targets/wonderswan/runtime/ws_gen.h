@@ -21,6 +21,7 @@ enum {
 extern int ws_gen_next;
 extern int ws_gen_status;
 int ws_gen_lookup(Ws *ws, uint32_t rom_offset, int hint);
+unsigned ws_gen_region(int entry);
 void ws_gen_enter(Ws *ws, int entry, int32_t budget, WsLineSink sink, void *context);
 
 static inline uint32_t ws_gen_addr(uint16_t seg, uint16_t off)
@@ -251,6 +252,7 @@ static inline uint16_t ws_gen_pop16(Ws *ws, uint16_t *sp, uint16_t ss)
 static inline void ws_gen_interrupt(Ws *ws, uint16_t *sp, uint16_t ss, uint16_t *cs,
                                     uint16_t *ip, uint16_t *fl, unsigned vector)
 {
+    WS_TRACE(WS_TRACE_IRQ, vector, 0);
     ws_gen_push16(ws, sp, ss, (uint16_t)(*fl | WS_FLAGS_FIXED));
     ws_gen_push16(ws, sp, ss, *cs);
     ws_gen_push16(ws, sp, ss, *ip);
@@ -370,6 +372,7 @@ static inline void ws_gen_wait_skip(int32_t *budget, uint32_t *cyc, uint32_t per
     uint32_t laps = (uint32_t)(*budget - 1) / period;
     if (!laps) return;
     uint32_t spent = laps * period;
+    WS_STAT(ws_stats.waits++);
     *budget -= (int32_t)spent;
     *cyc += spent;
 }
@@ -381,6 +384,7 @@ static inline void ws_gen_spin(int32_t *budget, uint32_t *cyc, uint32_t period)
     if (*budget <= 0) return;
     uint32_t laps = ((uint32_t)*budget + period - 1u) / period;
     uint32_t spent = laps * period;
+    WS_STAT(ws_stats.waits++);
     *budget -= (int32_t)spent;
     *cyc += spent;
 }
@@ -478,6 +482,7 @@ static WS_GEN_PORT_INLINE uint8_t ws_gen_port_in8(Ws *ws, unsigned port)
 
 static WS_GEN_PORT_INLINE void ws_gen_port_out8(Ws *ws, unsigned port, uint8_t value)
 {
+    WS_TRACE(WS_TRACE_OUT, port, value);
 #if WS_ENABLE_COLOR
     if (port >= 0x40 && port <= 0x48) {
         ws_dma_write(ws, port, value);
@@ -592,6 +597,7 @@ static inline void ws_gen_port_wait(Ws *ws, WsLineSink sink, void *context)
         until = ws->uart_tx_clocks;
     if (ws->rtc.delay && ws->rtc.delay < until)
         until = ws->rtc.delay;
+    WS_STAT(ws_stats.waits++);
     ws_video_clock(ws, until ? until : 1, sink, context);
 }
 #endif

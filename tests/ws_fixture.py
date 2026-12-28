@@ -52,7 +52,10 @@ class Asm:
                 self.b[pos:pos+2] = struct.pack('<H', v)
 
 
-def fixture(color=False):
+def fixture(color=False, av=False):
+    """av: a PSG channel whose pitch the VBlank handler changes and, in
+    color, a general DMA per VBlank, so that sound and color paths are
+    compared too."""
     a = Asm()
     STORE = 0x3000
     # ---------------- boot / init ----------------
@@ -88,6 +91,17 @@ def fixture(color=False):
         a.e(0xC6, 0x06, a.w(0x2020 + i * 2 + 1), 0x55)
     for col in range(16):
         a.e(0xC7, 0x06, a.w(0x0800 + col * 2), a.w(1 + (col % 3)))
+    if av:
+        # wave table at 0x3800, channel 1 on the speaker and the headphones
+        for i in range(16):
+            a.e(0xC6, 0x06, a.w(0x3800 + i), (i * 0x21) & 0xFF)
+        for port, value in ((0x8F, 0x3800 >> 6), (0x80, 0x00), (0x81, 0x06), (0x88, 0xFF),
+                            (0x91, 0x0F), (0x90, 0x01)):
+            a.e(0xB0, value, 0xE6, port)
+        if color:
+            a.e(0xB0, 0x80, 0xE6, 0x60)          # color, the fixture's 2bpp tiles
+            for i, rgb in enumerate((0x0FFF, 0x0F00, 0x00F0, 0x000F)):
+                a.e(0xC7, 0x06, a.w(0xFE00 + 2 * i), a.w(rgb))
     # clear counters
     for addr in (0x3600, 0x3602, 0x3604, 0x3606):
         a.e(0xC7, 0x06, a.w(addr), a.w(0))
@@ -473,6 +487,17 @@ def fixture(color=False):
     a.label('irq_ip')
     a.e(0xFF, 0x06, a.w(0x3600))    # inc word [3600]
     a.e(0xFF, 0x06, a.w(0x0800))    # inc word [0800] (tile index changes picture)
+    if av:
+        a.e(0x50)                   # push ax
+        a.e(0xA0, a.w(0x3600))      # mov al,[3600]
+        a.e(0xE6, 0x80)             # out 0x80,al: pitch follows the frame count
+        if color:
+            # general DMA: 32 bytes of the cartridge into work RAM
+            a.e(0xC7, 0x06, a.w(0xFE04), a.w(0x00F0))
+            for port, value in ((0x40, 0x00), (0x41, 0x20), (0x42, 0x0F), (0x44, 0x00), (0x45, 0x39),
+                                (0x46, 0x20), (0x47, 0x00), (0x48, 0x80)):
+                a.e(0xB0, value, 0xE6, port)
+        a.e(0x58)                   # pop ax
     a.e(0xB0, 0x40, 0xE6, 0xB6)     # acknowledge VBlank IRQ (bit 6)
     a.e(0xCF)                       # iret
     a.pad_to(0x2100)

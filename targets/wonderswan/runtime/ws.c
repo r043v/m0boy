@@ -34,7 +34,12 @@ bool ws_boot_model(Ws *ws, WsRom rom, bool color, const uint8_t *bios)
         return false;
 
     memset(ws, 0, sizeof(*ws));
-    ws->rom = rom;
+    /* member by member: the state (and its hash) includes the padding bytes,
+     * which a structure copy would fill from the caller's stack */
+    ws->rom.read = rom.read;
+    ws->rom.context = rom.context;
+    ws->rom.size = rom.size;
+    ws->rom.data = rom.data;
     ws->boot_rom = bios;
     // Cartridge authentication is supplied by the frontend.
     ws->system_control = (bios ? 0x84 : 0x85) | (color ? 2 : 0);
@@ -47,11 +52,9 @@ bool ws_boot_model(Ws *ws, WsRom rom, bool color, const uint8_t *bios)
     ws->rtc.status = 0xc0;
     ws->rtc.data = 0xff;
     ws->audio.io[0x1e] = 3;
-    ws->internal_eeprom = (WsEeprom){
-        .data = ws->internal_nv,
-        .size = color ? WS_COLOR_EEPROM_SIZE : WS_MONO_EEPROM_SIZE,
-        .write_protected = !bios
-    };
+    ws->internal_eeprom.data = ws->internal_nv;
+    ws->internal_eeprom.size = color ? WS_COLOR_EEPROM_SIZE : WS_MONO_EEPROM_SIZE;
+    ws->internal_eeprom.write_protected = !bios;
     ws->cart_eeprom.data = ws->cart_nv;
     memset(ws->cart_nv, 0xff, sizeof(ws->cart_nv));
     // The save-device code is the fifth byte from the end of the ROM.
@@ -336,8 +339,15 @@ uint8_t ws_in(Ws *ws, uint16_t port)
     return value;
 }
 
+#ifdef WS_INSTRUMENT
+void (*ws_event_trace)(unsigned kind, unsigned a, unsigned b);
+WsStats ws_stats;
+void (*ws_sync_trace)(const void *ws);
+#endif
+
 void ws_out(Ws *ws, uint16_t port, uint8_t value)
 {
+    WS_TRACE(WS_TRACE_OUT, port, value);
     if (ws->io_sink)
         ws->io_sink(ws->io_context, port, value, 1);
     out_ports(ws, port, value);

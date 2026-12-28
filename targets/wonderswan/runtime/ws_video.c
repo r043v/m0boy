@@ -473,6 +473,7 @@ static void video_events(Ws *ws, unsigned clocks, WsLineSink sink, void *context
 
 void ws_video_clock(Ws *ws, unsigned clocks, WsLineSink sink, void *context)
 {
+    WS_STAT(ws_stats.clocks += clocks);
     // Most instructions end inside a line, with nothing but the audio to count.
     unsigned end = ws->line_clock + clocks;
     unsigned limit = 256;

@@ -6,7 +6,10 @@ bool ws_attach_flash(Ws *ws, WsFlashStore store, void *context)
 {
     if (!store || !ws->mapper_2003 || ws->rom.size != WS_FLASH_SIZE)
         return false;
-    ws->flash = (WsFlash){.store = store, .context = context};
+    ws->flash.store = store;            /* member by member: padding is hashed state */
+    ws->flash.context = context;
+    ws->flash.phase = 0;
+    ws->flash.identify = ws->flash.fast = ws->flash.exit_fast = false;
     return true;
 }
 

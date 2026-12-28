@@ -113,6 +113,7 @@ struct Ins {
     uint16_t clocks_taken = 0, clocks_not_taken = 0;
     bool wait_skip = false;
     uint16_t wait_period = 0;
+    int wait_head = -1; /* region index of the wait loop's first instruction */
     bool spin_self = false;
     int region = -1, index = -1, entry = -1;
     bool label = false;
@@ -697,6 +698,7 @@ void Emitter::detect_wait_loops() {
             if (!ok) continue;
             period += br.clocks_taken;
             br.wait_skip = true;
+            br.wait_head = hi;
             br.wait_period = (uint16_t)period;
         }
     }
@@ -796,8 +798,15 @@ void Emitter::emit_region(std::ostream& o, int r) {
       << (returns ? "    uint16_t ret_from_ = 0; uint32_t ret_off_ = 0;\n" : "")
       << "    (void)cx_; (void)dx_; (void)bx_; (void)bp_; (void)si_; (void)di_;\n"
       << "    (void)cs_; (void)ip_; (void)ds_; (void)es_; (void)ss_; (void)fl_;\n"
-      << "    (void)cyc_; (void)budget_;\n"
-      << "    switch (entry) {\n";
+      << "    (void)cyc_; (void)budget_;\n";
+    /* a wait may only skip laps after its body ran here: an interrupt between
+     * the body's read and the branch (then resumed at the branch) leaves a
+     * stale condition */
+    for (size_t i = 0; i < n; ++i) {
+        const Ins& in = ins_.at(keys[i]);
+        if (in.wait_skip) o << "    int lap_" << in.index << "_ = 0;\n";
+    }
+    o << "    switch (entry) {\n";
     for (size_t i = 0; i < n; ++i) {
         const Ins& in = ins_.at(keys[i]);
         if (in.label) o << "    case " << in.index << (head[i] || port_ ? ": goto L_" : ": goto E_") << in.index << ";\n";
@@ -813,6 +822,10 @@ void Emitter::emit_region(std::ostream& o, int r) {
     for (size_t i = 0; i < n; ++i) {
         const Ins& in = ins_.at(keys[i]);
         if (in.label || join[i]) o << "L_" << in.index << ":\n";
+        for (size_t k = i; k < n; ++k) {
+            const Ins& br = ins_.at(keys[k]);
+            if (br.wait_skip && br.wait_head == int(i)) o << "    lap_" << br.index << "_ = 1;\n";
+        }
         if (head[i] && !port_) {
             o << "    if (budget_ < " << rest[i]
               << ") { ws_gen_status = 1; ws_gen_next = -1; goto out; }\n";
@@ -1404,24 +1417,29 @@ void Emitter::emit_ins(std::ostream& o, const Ins& in) {
         const std::string cond = cond_expr(op & 15);
         const unsigned taken = in.clocks_taken, nottaken = in.clocks_not_taken;
         const bool local = in.has_target && target_label_local(in.target_off);
+        const std::string fresh = in.wait_skip ? "lap_" + std::to_string(in.index) + "_" : std::string();
         o << "    if (" << cond << ") {\n";
         if (!port_) {
             if (taken) o << "        budget_ -= " << taken << "; cyc_ += " << taken << ";\n";
             if (in.wait_skip)
-                o << "        ws_gen_wait_skip(&budget_, &cyc_, " << in.wait_period << "u);\n";
+                o << "        if (" << fresh << ") ws_gen_wait_skip(&budget_, &cyc_, " << in.wait_period << "u);\n"
+                  << "        " << fresh << " = 0;\n";
         } else if (in.wait_skip) {
-            o << "        ws_gen_port_wait(ws, sink, context);\n";
+            o << "        if (" << fresh << ") ws_gen_port_wait(ws, sink, context);\n";
         }
         o << "        ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);"
           << " ip_ = (uint16_t)(ip_ + (" << x.rel << "));";
         if (port_ && in.wait_skip) {
-            o << " ws_gen_next = -1; goto out;\n";
-        } else if (local) {
+            /* served: leave for the dispatcher (interrupts); stale: run the body again */
+            o << " if (" << fresh << ") { " << fresh << " = 0; ws_gen_next = -1; goto out; }\n       ";
+        }
+        if (local) {
             o << " goto " << target_label(ins_.at(in.target_off)) << ";\n";
         } else {
             o << " ws_gen_next = " << (in.has_target ? hint_for(in.target_off) : -1) << "; goto out;\n";
         }
         o << "    } else {\n";
+        if (in.wait_skip) o << "        " << fresh << " = 0;\n";
         if (!port_ && nottaken) o << "        budget_ -= " << nottaken << "; cyc_ += " << nottaken << ";\n";
         o << "        ip_ = (uint16_t)(ip_ + " << unsigned(x.len) << "u);\n    }\n";
         return;
@@ -1716,6 +1734,7 @@ std::string Emitter::run(const EmitOptions& opt, EmitStats& stats) {
       << "        if (entry_off[i] == off) return (w & entry_mask[i]) == entry_word[i] ? (int)i : -1;\n"
       << "        h = (h + 1u) & " << (slots - 1) << "u;\n"
       << "    }\n}\n\n"
+      << "unsigned ws_gen_region(int entry) { return entry_region[entry]; }\n\n"
       << "void ws_gen_enter(Ws *ws, int entry, int32_t budget, WsLineSink sink, void *context) {\n"
       << "    region_fn[entry_region[entry]](ws, budget, entry_local[entry], sink, context);\n"
       << "}\n";

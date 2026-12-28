@@ -19,8 +19,24 @@ static void load(Ws *ws, const uint8_t *code, unsigned size)
     memcpy(ws->ram + ws->ip, code, size);
 }
 
+/* The state hash covers the machine's padding bytes: it must not depend on
+ * what the caller's memory held (two hosts would disagree on equal states). */
+static uint64_t __attribute__((noinline)) boot_hash(int poison)
+{
+    static Ws ws;
+    WsRom cart;
+    memset(&cart, poison, sizeof cart);
+    cart.read = rom;
+    cart.context = 0;
+    cart.size = 65536;
+    cart.data = 0;
+    CHECK(ws_boot(&ws, cart));
+    return ws_state_hash(&ws);
+}
+
 int main(void)
 {
+    CHECK(boot_hash(0) == boot_hash(0xaa));
     Ws ws;
     uint8_t bios[4096] = {[4096 - 16] = 0x90};
     CHECK(ws_boot_with_bios(&ws, (WsRom){rom, NULL, 65536}, bios));

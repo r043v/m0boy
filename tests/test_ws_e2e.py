@@ -120,6 +120,13 @@ def main():
         # BizHawk start IO); the architecture is exercised above either way.
     run_mono, hash_mono = one(cli, root, mono, starts, 'mono')
     run_color, hash_color = one(cli, root, color, cstarts, 'color', color=True)
+    # with a VBlank handler that changes the sound: the interrupt lands inside
+    # the wait loop, whose skip must not trust the condition read before it
+    for tag, is_color in (('avmono', False), ('avcolor', True)):
+        rom_av, av_starts, _ = fixture(color=is_color, av=True)
+        cart = root / (tag + ('.wsc' if is_color else '.ws'))
+        cart.write_bytes(rom_av)
+        one(cli, root, cart, av_starts, tag, color=is_color)
     # the optional true-port mode: recognised waits advance time explicitly,
     # translated code carries no cycle accounting; the picture still matches
     # the port build uses the interpreter coverage recorded by one(mono)

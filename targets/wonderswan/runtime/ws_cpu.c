@@ -447,6 +447,7 @@ static WS_INLINE unsigned pop(Ws *ws)
 
 static void interrupt(Ws *ws, unsigned vector)
 {
+    WS_TRACE(WS_TRACE_IRQ, vector, 0);
 
     push(ws, ws->flags | FLAGS_FIXED);
     push(ws, ws->cs);
@@ -1083,6 +1084,8 @@ static WsStep ws_interp_step(Ws *ws, WsLineSink sink, void *context)
     }
 
     ws_cov_report(ws);
+    WS_STAT(ws_stats.interpreted[ws_stats.why]++);
+    WS_SYNC(ws);
     if (ws->instruction_sink) {
         uint32_t pc = ws_address(ws->cs, ws->ip);
         ws->instruction_sink(ws->instruction_context, pc, ws_rom_offset(ws, pc));
@@ -1200,6 +1203,11 @@ static WsStep ws_native_run(Ws *ws, WsLineSink sink, void *context, bool one_ste
                        ws->memory_write_sink || ws->io_sink;
         if (special) {
             ws_gen_next = -1;
+            WS_STAT(ws_stats.why = !ws_native ? WS_WHY_OFF :
+                    ws->irq_shadow || ws->stack_shadow ? WS_WHY_SHADOW :
+                    (ws->flags & TF) ? WS_WHY_TRAP :
+                    ws->instruction_sink || ws->memory_read_sink || ws->memory_write_sink || ws->io_sink ?
+                        WS_WHY_OBSERVER : WS_WHY_PENDING);
             WsStep st = ws_interp_step(ws, sink, context);
             if (st != WS_STEP_OK || one_step) return st;
             if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
@@ -1215,6 +1223,13 @@ static WsStep ws_native_run(Ws *ws, WsLineSink sink, void *context, bool one_ste
         if (entry >= 0) {
             const int32_t budget = (int32_t)ws_native_until_event(ws);
             ws_gen_status = 0;
+            WS_STAT({
+                const unsigned region = ws_gen_region(entry);
+                ws_stats.entered++;
+                if (region < sizeof ws_stats.region_seen * 8u)
+                    ws_stats.region_seen[region >> 3] |= (uint8_t)(1u << (region & 7));
+            });
+            WS_SYNC(ws);
             ws_gen_enter(ws, entry, budget, sink, context);
             const int status = ws_gen_status;
 #if WS_ENABLE_COLOR
@@ -1226,12 +1241,14 @@ static WsStep ws_native_run(Ws *ws, WsLineSink sink, void *context, bool one_ste
                 /* the next block could cross the event: one interpreter
                  * instruction advances the clock exactly as far as the
                  * interpreter would */
+                WS_STAT(ws_stats.why = WS_WHY_EVENT);
                 WsStep st = ws_interp_step(ws, sink, context);
                 if (st != WS_STEP_OK) return st;
                 if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
             }
             continue;
         }
+        WS_STAT(ws_stats.why = WS_WHY_NO_ENTRY);
         WsStep st = ws_interp_step(ws, sink, context);
         if (st != WS_STEP_OK) return st;
         if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;

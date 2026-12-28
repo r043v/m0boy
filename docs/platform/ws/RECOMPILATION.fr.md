@@ -197,3 +197,22 @@ aléatoires, empreintes des deux jeux).
 La décision sur Vulkan ([VULKAN.fr.md](VULKAN.fr.md)) ne change pas : le logiciel reste le défaut, et l'écart qui le
 séparait de la capture seule se réduit encore. Observations de l'outil sur un x86-64-v3 (projets générés, options par
 défaut ; bancs compilés par clang sans LTO), pas des mesures de matériel.
+
+## Preuve de bout en bout et deux correctifs (28 décembre 2026)
+
+**Saut d'attente faux (fidèle et portage).** Une interruption prise entre la lecture d'une boucle d'attente et son
+branchement rend la main au natif sur le branchement, avec les anciens drapeaux : il sautait alors des tours sans avoir
+relu la cellule. Le saut n'est plus fait que si le corps de la boucle vient d'être exécuté dans la même région. Sur la
+fixture sonore, le natif « fidèle » divergeait de l'interpréteur à la trame 3 (un coup d'horloge), sans effet sur
+l'image ni la RAM. `test_ws_e2e.py` rejoue désormais les variantes sonores mono et couleur.
+
+**`state_hash` non reproductible d'un hôte à l'autre.** L'empreinte couvre les octets de bourrage de `Ws` ;
+`ws_boot_model` et `ws_attach_flash` recopiaient des structures entières, donc le contenu de la pile de l'appelant.
+Les champs sont affectés un à un (`ws_cpu_test` vérifie deux empreintes avec une pile empoisonnée).
+
+**Instrumentation du banc de bureau** (`WS_INSTRUMENT`, absente des jeux) : `--trace f.drp` (une capture par trame,
+ou par ligne avec `--trace-lines` : RAM, image, son, interruptions et écritures de ports, registres, état nommé champ
+par champ dans `f.drp.fields`), à passer à `deepeel desync ingest` ; `--sync-log f` (horloge et PC à chaque point
+observable) pour `deepeel desync syncpoints interp.sync natif.sync` ; `--stats` (régions entrées, attentes, pas
+interprétés par motif).
+

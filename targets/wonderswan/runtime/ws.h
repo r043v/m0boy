@@ -27,6 +27,35 @@ extern uint8_t ws_video_dirty[WS_RAM_SIZE >> 8];
 #define WS_VIDEO_MARK(address) ((void)0)
 #endif
 
+/* Measures for the desktop harness only (WS_INSTRUMENT): the ordered stream of
+ * interrupts taken and port writes, and why instructions were interpreted.
+ * Nothing here is part of the machine state. */
+#ifdef WS_INSTRUMENT
+enum { WS_TRACE_IRQ = 1, WS_TRACE_OUT = 2 };
+extern void (*ws_event_trace)(unsigned kind, unsigned a, unsigned b);
+enum { WS_WHY_OFF, WS_WHY_NO_ENTRY, WS_WHY_EVENT, WS_WHY_SHADOW, WS_WHY_TRAP, WS_WHY_PENDING,
+       WS_WHY_OBSERVER, WS_WHY_COUNT };
+typedef struct {
+    uint64_t interpreted[WS_WHY_COUNT]; /* guest instructions, by reason */
+    uint64_t entered;                   /* translated region entries */
+    uint64_t waits;                     /* wait loops skipped (port: waits served) */
+    uint64_t clocks;                    /* video clocks run since the start */
+    int why;                            /* reason of the next interpreted instruction */
+    uint8_t region_seen[1 << 13];       /* one bit per region entered */
+} WsStats;
+extern WsStats ws_stats;
+/* Called where the guest state is observable: before each interpreted
+ * instruction and each translated region entry (desync syncpoints). */
+extern void (*ws_sync_trace)(const void *ws);
+#define WS_SYNC(ws) do { if (ws_sync_trace) ws_sync_trace(ws); } while (0)
+#define WS_TRACE(kind, a, b) do { if (ws_event_trace) ws_event_trace((kind), (a), (b)); } while (0)
+#define WS_STAT(statement) do { statement; } while (0)
+#else
+#define WS_TRACE(kind, a, b) ((void)0)
+#define WS_STAT(statement) ((void)0)
+#define WS_SYNC(ws) ((void)0)
+#endif
+
 typedef struct {
     // The cartridge can be read from host memory or from a device cache.
     uint8_t (*read)(void *context, uint32_t offset);

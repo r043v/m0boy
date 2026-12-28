@@ -132,7 +132,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             std::string sources = "${SRC}/ws.c ${SRC}/ws_cpu.c ${SRC}/ws_video.c ${SRC}/ws_audio.c "
                                   "${SRC}/ws_eeprom.c ${SRC}/ws_flash.c ${SRC}/ws_rtc.c ${SRC}/ws_uart.c ${SRC}/ws_cart.c";
             if (!native_source.empty()) sources += " ${SRC}/ws_gen.c";
-            std::string defs = "WS_ENABLE_BIZHAWK_TIMING=1";
+            std::string defs = "WS_ENABLE_BIZHAWK_TIMING=1 WS_INSTRUMENT=1";
             if (!native_source.empty()) defs += " WS_GEN_NATIVE=1";
             if (ext_rom) defs += " M0_ROM_EXTERNAL=1";
             write(o.output / "host" / "CMakeLists.txt",
