@@ -16,7 +16,25 @@
 extern "C" {
 #endif
 
-enum { P8_NIL = 0, P8_BOOL, P8_NUM, P8_STR, P8_TAB, P8_FUN, P8_CFN };
+enum { K_FREE = 0, K_STR, K_TAB, K_CLO, K_UPV, K_VALS, K_NODES, K_CHARS };
+
+#ifdef P8_PROFILE_SITES
+typedef struct { unsigned long long count, bytes; } P8AllocationStats;
+typedef struct {
+    unsigned long long lookups, collisions;
+    unsigned long long gc_periodic, gc_pressure, gc_stress;
+    unsigned long long direct_lua, indirect_lua, direct_native, indirect_native;
+    P8AllocationStats allocations[K_CHARS]; /* indexed by kind - K_STR */
+} P8SiteStats;
+extern P8SiteStats p8_total, p8_outside, *p8_current_site;
+#define P8_COUNT_SITE(field) do { ++p8_total.field; ++p8_current_site->field; } while (0)
+#else
+#define P8_COUNT_SITE(field) ((void)0)
+#endif
+
+enum { P8_NIL = 0, P8_BOOL, P8_NUM, P8_STR, P8_TAB, P8_FUN, P8_CFN, P8_THREAD };
+/* Private to snapshot arrays. Never exposed to Lua or packed into hash nodes. */
+#define P8_SAVED_UPVAL (P8_THREAD + 1)
 
 struct Clo;
 struct Str;
@@ -82,6 +100,9 @@ typedef struct Tab {
 #define V_BOOL(x) ((Val){{.b = (x) ? 1 : 0}, P8_BOOL})
 #define V_NUM(x) ((Val){{.n = (x)}, P8_NUM})
 #define V_STR(p) ((Val){{.s = (p)}, P8_STR})
+#define V_THREAD(p) ((Val){{.t = (p)}, P8_THREAD})
+typedef struct { int pc, top; } P8Resume;
+extern P8Resume resume[];
 #define V_TAB(p) ((Val){{.t = (p)}, P8_TAB})
 #define V_FUN(p) ((Val){{.c = (p)}, P8_FUN})
 #define V_CFN(p) ((Val){{.f = (p)}, P8_CFN})
@@ -143,6 +164,9 @@ const Str *p8_str_new(const char *s, size_t len);
 const Str *p8_str_sub(const Str *src, size_t offset, size_t len);
 uint32_t p8_str_hash(const char *s, size_t len);
 Tab *p8_tab_new(unsigned narr, unsigned nhash);
+#define P8_HAS_METATABLE 1
+Tab *p8_tab_meta(const Tab *t);
+void p8_tab_set_meta(Tab *t, Tab *meta);
 Val p8_get(Val t, Val k);
 Val p8_get_str(Val t, const Str *k);
 void p8_set(Val t, Val k, Val v);
@@ -187,8 +211,10 @@ fix32_t p8_tonumber_slow(Val v, int *ok);
  * values passed or returned by value (the compiler gives each of those a stack
  * slot of its own in the large generated functions, and the stack is small). */
 extern const Val p8_k_nil, p8_k_true, p8_k_false;
-void p8_get_p(Val *d, const Val *t, const Val *k);
-void p8_gets_p(Val *d, const Val *t, const Str *k);
+int p8_fail_read(const char *message);
+/* Generated reads return NULL on success or a static error message. */
+const char *p8_get_p(Val *d, const Val *t, const Val *k);
+const char *p8_gets_p(Val *d, const Val *t, const Str *k);
 void p8_set_p(const Val *t, const Val *k, const Val *v);
 void p8_arith_p(int op, Val *d, const Val *a, const Val *b);
 void p8_unm_p(Val *d, const Val *v);

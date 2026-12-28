@@ -29,7 +29,6 @@ uint32_t p8_gc_count;
  *     of them are one size (IMM_BYTES), so the holes are reused as they are.
  * Every block starts with a header (one unit) giving its size, so the
  * sweeper can walk the regions. */
-enum { K_FREE = 0, K_STR, K_TAB, K_CLO, K_UPV, K_VALS, K_NODES, K_CHARS };
 #define F_MARK 1u
 #define F_SCAN 2u
 
@@ -130,17 +129,33 @@ static void *alloc_buf_try(const void *owner, uint32_t need, int kind) {
     return payload;
 }
 
+#ifdef P8_PROFILE_SITES
+static void record_allocation(int kind, size_t bytes) {
+    P8AllocationStats *total = &p8_total.allocations[kind - K_STR];
+    P8AllocationStats *site = &p8_current_site->allocations[kind - K_STR];
+    ++total->count;
+    total->bytes += bytes;
+    ++site->count;
+    site->bytes += bytes;
+}
+#else
+#define record_allocation(kind, bytes) ((void)0)
+#endif
+
 static void *alloc_buf(const void *owner, size_t bytes, int kind) {
 #ifdef P8_GC_STRESS
+    P8_COUNT_SITE(gc_stress);
     p8_gc();
 #endif
     const uint32_t need = (uint32_t)((bytes + UNIT - 1) / UNIT) + 1;
     void *p = alloc_buf_try(owner, need, kind);
     if (!p) {
+        P8_COUNT_SITE(gc_pressure);
         p8_gc();
         p = alloc_buf_try(owner, need, kind);
         if (!p) out_of_memory(need);
     }
+    record_allocation(kind, bytes);
     return p;
 }
 
@@ -176,12 +191,14 @@ static void *alloc_imm_try(uint32_t need) {
 
 static void *alloc_imm(size_t bytes, int kind) {
 #ifdef P8_GC_STRESS
+    P8_COUNT_SITE(gc_stress);
     p8_gc();
 #endif
-    if (bytes < IMM_BYTES) bytes = IMM_BYTES;
-    const uint32_t need = (uint32_t)((bytes + UNIT - 1) / UNIT) + 1;
+    const size_t padded = bytes < IMM_BYTES ? IMM_BYTES : bytes;
+    const uint32_t need = (uint32_t)((padded + UNIT - 1) / UNIT) + 1;
     Hdr *h = alloc_imm_try(need);
     if (!h) {
+        P8_COUNT_SITE(gc_pressure);
         p8_gc();
         h = alloc_imm_try(need);
         if (!h) out_of_memory(need);
@@ -189,6 +206,7 @@ static void *alloc_imm(size_t bytes, int kind) {
     H_SET(h, H_UNITS(h), kind, 0, 0);
     void *payload = h + 1;
     memset(payload, 0, (size_t)(H_UNITS(h) - 1) * UNIT);
+    record_allocation(kind, bytes);
     return payload;
 }
 
@@ -256,8 +274,9 @@ static void mark_block(const void *payload) {
 static void mark_vu(unsigned type, VU u) {
     switch (type) {
     case P8_STR: mark_block(u.s); break;
-    case P8_TAB: mark_block(u.t); break;
+    case P8_THREAD: case P8_TAB: mark_block(u.t); break;
     case P8_FUN: mark_block(u.c); break;
+    case P8_SAVED_UPVAL: mark_block(u.uv); break;
     default: break;
     }
 }
@@ -272,6 +291,20 @@ static inline void node_set_val(Node *n, Val v) { n->val = v.u; n->meta = (n->me
 static inline void node_set_key(Node *n, Val k) { n->key = k.u; n->meta = (n->meta & ~(7u << 3)) | (k.t << 3); }
 static inline void node_set_next(Node *n, int off) { n->meta = (n->meta & 0xffffu) | ((uint32_t)(uint16_t)off << 16); }
 
+/* Tables never move. Reuse the header owner field for the metatable's
+ * payload unit, just as buffers use it for their owning table. */
+Tab *p8_tab_meta(const Tab *t) {
+    uint32_t unit = H_OWNER(hdr_of(t));
+    return unit ? (Tab *)&heap[unit] : NULL;
+}
+
+void p8_tab_set_meta(Tab *t, Tab *meta) {
+    Hdr *h = hdr_of(t);
+    uint32_t unit = meta ? unit_of(meta) : 0;
+    if (unit > 0x1fffu) p8_error("metatable outside heap index range", "");
+    H_SET(h, H_UNITS(h), K_TAB, H_FLAGS(h), unit);
+}
+
 static void scan_block(Hdr *h) {
     H_ADD_FLAG(h, F_SCAN);
     void *payload = h + 1;
@@ -280,6 +313,7 @@ static void scan_block(Hdr *h) {
         Tab *t = payload;
         mark_block(t->arr);
         mark_block(t->node);
+        mark_block(p8_tab_meta(t));
         break;
     }
     case K_CLO: {
@@ -479,13 +513,20 @@ static int key_eq(Val a, Val b) {
 static inline uint32_t node_index(uint32_t hash, uint32_t count) { return (((hash ^ (hash >> 16)) & 0xffffu) * count) >> 16; }
 static inline Node *main_position(const Tab *t, Val k) { return &t->node[node_index(key_hash(k), t->hcap)]; }
 
+#ifdef P8_PROFILE_SITES
+P8SiteStats p8_total, p8_outside;
+P8SiteStats *p8_current_site = &p8_outside;
+#endif
+
 static Node *hash_find(const Tab *t, Val k) {
+    P8_COUNT_SITE(lookups);
     if (!t->hcap) return 0;
     Node *n = main_position(t, k);
     for (;;) {
         if (node_kt(n) == k.t && key_eq(node_key(n), k)) return n;
         const int next = node_next(n);
         if (!next) return 0;
+        P8_COUNT_SITE(collisions);
         n += next;
     }
 }
@@ -597,28 +638,65 @@ static void set_int(Tab *t, Val root_t, int32_t i, Val v) {
 void p8_tab_seti(Tab *t, int32_t i, Val v) { set_int(t, V_TAB(t), i, v); }
 int32_t p8_tab_len(const Tab *t) { return t->asize; }
 
-Val p8_get(Val tv, Val k) {
-    if (tv.t != P8_TAB) p8_error("attempt to index a", p8_typename(tv));
-    const Tab *t = tv.u.t;
-    int32_t i;
-    if (int_key(k, &i)) return p8_tab_geti(t, i);
-    if (k.t == P8_NIL) return V_NIL;
-    Node *n = hash_find(t, k);
-    return n ? node_val(n) : V_NIL;
-}
-
-Val p8_get_str(Val tv, const Str *k) {
-    if (tv.t != P8_TAB) p8_error("attempt to index a", p8_typename(tv));
-    const Tab *t = tv.u.t;
+static Val raw_get_str(const Tab *t, const Str *k) {
+    P8_COUNT_SITE(lookups);
     if (!t->hcap) return V_NIL;
     const Node *n = &t->node[node_index(k->hash, t->hcap)];
     for (;;) {
         if (node_kt(n) == P8_STR && str_eq(n->key.s, k)) return node_val(n);
         const int next = node_next(n);
         if (!next) return V_NIL;
+        P8_COUNT_SITE(collisions);
         n += next;
     }
 }
+
+/* A function-valued __index: called above the running frame, where the
+ * collector sees it and its arguments; one result is kept.  It must not yield. */
+static Val index_call(Val fn, Val table, Val k) {
+    Val *const f = p8_top;
+    if (f + 3 > STACK_END) p8_error("stack overflow", "");
+    f[0] = fn; f[1] = table; f[2] = k;
+    p8_top = f + 3;
+    const Val result = p8_call(f, 2) ? f[0] : V_NIL;
+    p8_top = f;
+    return result;
+}
+
+/* Read __index directly from the metatable, never through its own fallback.
+ * Match femto8's MAXTAGLOOP without consuming the C stack. */
+static const char *table_get(Val *out, Val tv, Val k) {
+    int32_t i = 0;
+    const int integer = int_key(k, &i);
+    for (int depth = 0; depth < 100; ++depth) {
+        if (tv.t != P8_TAB) p8_error("attempt to index a", p8_typename(tv));
+        const Tab *t = tv.u.t;
+        Val value = V_NIL;
+        if (integer) value = p8_tab_geti(t, i);
+        else if (k.t == P8_STR) value = raw_get_str(t, k.u.s);
+        else if (k.t != P8_NIL) {
+            Node *n = hash_find(t, k);
+            if (n) value = node_val(n);
+        }
+        if (value.t != P8_NIL) { *out = value; return NULL; }
+        const Tab *meta = p8_tab_meta(t);
+        if (!meta) { *out = V_NIL; return NULL; }
+        const Str index_key = {"__index", p8_str_hash("__index", 7), 7};
+        const Val next = raw_get_str(meta, &index_key);
+        if (next.t == P8_NIL) { *out = V_NIL; return NULL; }
+        if (next.t == P8_FUN || next.t == P8_CFN) { *out = index_call(next, tv, k); return NULL; }
+        tv = next;
+    }
+    return "loop in gettable";
+}
+
+Val p8_get(Val tv, Val k) {
+    Val result;
+    const char *error = table_get(&result, tv, k);
+    if (error) p8_error(error, "");
+    return result;
+}
+Val p8_get_str(Val tv, const Str *k) { return p8_get(tv, V_STR(k)); }
 
 void p8_set(Val tv, Val k, Val v) {
     if (tv.t != P8_TAB) p8_error("attempt to index a", p8_typename(tv));
@@ -681,15 +759,15 @@ void p8_upval_close(Val *level) {
 
 /* ------------------------------------------------------------ operations */
 const char *p8_typename(Val v) {
-    static const char *const names[] = { "nil value", "boolean value", "number value", "string value", "table value", "function value", "function value" };
+    static const char *const names[] = { "nil value", "boolean value", "number value", "string value", "table value", "function value", "function value", "thread value" };
     return names[v.t];
 }
 
 int p8_call(Val *fn, int nargs) {
     int n;
     switch (fn->t) {
-    case P8_FUN: n = fn->u.c->fn(fn + 1, nargs, (Clo *)fn->u.c); break;
-    case P8_CFN: n = fn->u.f(fn + 1, nargs, 0); break;
+    case P8_FUN: P8_COUNT_SITE(indirect_lua); n = fn->u.c->fn(fn + 1, nargs, (Clo *)fn->u.c); break;
+    case P8_CFN: P8_COUNT_SITE(indirect_native); n = fn->u.f(fn + 1, nargs, 0); break;
     default: p8_error("attempt to call a", p8_typename(*fn));
     }
     for (int i = 0; i < n; i++) fn[i] = fn[i + 1];
@@ -868,8 +946,8 @@ const Val p8_k_nil = { { 0 }, P8_NIL };
 const Val p8_k_true = { { .b = 1 }, P8_BOOL };
 const Val p8_k_false = { { .b = 0 }, P8_BOOL };
 
-void p8_get_p(Val *d, const Val *t, const Val *k) { *d = p8_get(*t, *k); }
-void p8_gets_p(Val *d, const Val *t, const Str *k) { *d = p8_get_str(*t, k); }
+const char *p8_get_p(Val *d, const Val *t, const Val *k) { return table_get(d, *t, *k); }
+const char *p8_gets_p(Val *d, const Val *t, const Str *k) { return table_get(d, *t, V_STR(k)); }
 void p8_set_p(const Val *t, const Val *k, const Val *v) { p8_set(*t, *k, *v); }
 void p8_arith_p(int op, Val *d, const Val *a, const Val *b) { *d = p8_arith(op, *a, *b); }
 void p8_unm_p(Val *d, const Val *v) { *d = p8_unm(*v); }

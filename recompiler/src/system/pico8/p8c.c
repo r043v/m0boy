@@ -46,6 +46,11 @@ static const struct { const char *name; uint32_t raw; } const_globals[] = {
 
 /* ------------------------------------------------------------- registries */
 typedef struct { char *name; size_t len; int set, get, native, constant; } Global;
+
+static int has_global_slot(const Global *g) {
+    return g->set || (g->native < 0 && g->constant < 0);
+}
+
 static Global globals[512];
 static int n_globals;
 static int global_id(const char *name, size_t len, int is_set) {
@@ -158,7 +163,45 @@ static const char *const ARITH_FN[] = { "p8_add_p", "p8_sub_p", "p8_mul_p", "p8_
 
 static void emit_str_key(const Proto *p, int rk) { E("&S%d", str_id(svalue(&p->k[INDEXK(rk)]), tsvalue(&p->k[INDEXK(rk)])->len)); }
 
-static void emit_proto(const Proto *p, int id) {
+static void emit_sites(void) {
+    E("#ifdef P8_PROFILE_SITES\n"
+      "const struct P8Site { const char *function, *opcode; int proto, pc, line; } p8_sites[] = {\n");
+    for (int id = 0; id < n_protos; id++) {
+        const Proto *p = protos[id];
+        for (int pc = 0; pc < p->sizecode; pc++) {
+            int line = p->lineinfo && pc < p->sizelineinfo ? p->lineinfo[pc] : 0;
+            E("    { \"f%d\", \"%s\", %d, %d, %d },\n", id,
+              luaP_opnames[GET_OPCODE(p->code[pc])], id, pc, line);
+        }
+    }
+    E("};\nunsigned long long p8_hits[sizeof p8_sites / sizeof *p8_sites];\n"
+      "P8SiteStats p8_site_stats[sizeof p8_sites / sizeof *p8_sites];\n"
+      "#define P8_ENTER() P8SiteStats *const caller_site = p8_current_site\n"
+      "#define P8_HIT(i) (p8_current_site = &p8_site_stats[i], ++p8_hits[i])\n"
+      "#define P8_LEAVE() (p8_current_site = caller_site)\n"
+      "#else\n#define P8_ENTER() ((void)0)\n#define P8_HIT(i) ((void)0)\n"
+      "#define P8_LEAVE() ((void)0)\n#endif\n");
+}
+
+static int resumable;
+
+/* A failed read unwinds like error(), with no resume point of its own. */
+static void emit_get(const Proto *p, int dst, int src, int key, int upvalue) {
+    int literal = rk_is_str(p, key);
+    E("{ const char *err_ = %s(&R[%d], ", literal ? "p8_gets_p" : "p8_get_p", dst);
+    if (upvalue) E("cl->up[%d]->v, ", up_index(p, src));
+    else E("&R[%d], ", src);
+    if (literal) emit_str_key(p, key);
+    else emit_rk(p, key);
+    E("); if (err_) { P8_LEAVE(); return p8_fail_read(err_); } }\n");
+}
+
+static void emit_suspend(int pc) {
+    if (resumable)
+        E(" if (n_ < 0) { resume[slot].pc = %d; resume[slot].top = top; P8_LEAVE(); return -1; }", pc + 1);
+}
+
+static void emit_proto(const Proto *p, int id, int first_site) {
     const int n = p->sizecode;
     unsigned char *target = calloc((size_t)n + 2, 1);
     int has_closure_upvals = 0;
@@ -180,9 +223,21 @@ static void emit_proto(const Proto *p, int id) {
     const int vararg = p->is_vararg != 0;
     const int maxstack = p->maxstacksize;
     E("static int f%d(Val *base, int nargs, Clo *cl) {\n", id);
+    E("    P8_ENTER();\n");
     E("    Val *R = %s; Val *const old_top = p8_top; int top = 0; (void)cl; (void)top;\n", vararg ? "base + nargs" : "base");
     if (vararg) E("    const int nvar = nargs > %d ? nargs - %d : 0; (void)nvar;\n", p->numparams, p->numparams);
     E("    if (R + %d > p8_stack + P8_STACK_VALS) p8_error(\"stack overflow\", \"\");\n", maxstack);
+    if (resumable) {
+        E("    const int slot = base - p8_stack;\n");
+        E("    if (resume[slot].pc) { top = resume[slot].top; p8_top = R + %d;\n", maxstack);
+        E("        int pc = resume[slot].pc; resume[slot].pc = 0; switch (pc) {\n");
+        for (int pc = 0; pc < n; ++pc) {
+            OpCode op = GET_OPCODE(p->code[pc]);
+            if (op == OP_CALL || op == OP_TAILCALL || op == OP_TFORCALL)
+                E("        case %d: goto resume%d;\n", pc + 1, pc);
+        }
+        E("        default: p8_error(\"invalid resume point\", \"\"); } }\n");
+    }
     if (vararg) E("    for (int i = 0; i < %d; i++) R[i] = i < %d && i < nargs ? base[i] : V_NIL;\n", maxstack, p->numparams);
     else E("    for (int i = nargs; i < %d; i++) R[i] = V_NIL;\n", maxstack);
     E("    p8_top = R + %d; P8_TRACK_STACK(p8_top);\n", maxstack);
@@ -191,7 +246,8 @@ static void emit_proto(const Proto *p, int id) {
         const int a = GETARG_A(i), b = GETARG_B(i), c = GETARG_C(i), bx = GETARG_Bx(i), sbx = GETARG_sBx(i);
         const OpCode op = GET_OPCODE(i);
         if (target[pc]) E("L%d:;\n", pc);
-        E("    /* %d %s %d %d %d */ ", pc, luaP_opnames[op], a, b, c);
+        E("    P8_HIT(%d); ", first_site + pc);
+        E("/* %d %s %d %d %d */ ", pc, luaP_opnames[op], a, b, c);
         switch (op) {
         case OP_MOVE: E("R[%d] = R[%d];\n", a, b); break;
         case OP_LOADK: E("R[%d] = ", a); emit_k(p, bx); E(";\n"); break;
@@ -207,12 +263,11 @@ static void emit_proto(const Proto *p, int id) {
             if (g >= 0 && globals[g].native >= 0 && !globals[g].set) E("R[%d].u.f = %s; R[%d].t = P8_CFN;\n", a, native_fns[globals[g].native], a);
             else if (g >= 0 && globals[g].constant >= 0 && !globals[g].set) E("R[%d].u.n = (fix32_t)0x%xu; R[%d].t = P8_NUM;\n", a, const_globals[globals[g].constant].raw, a);
             else if (g >= 0) E("R[%d] = G%d;\n", a, g);
-            else { E("p8_get_p(&R[%d], cl->up[%d]->v, ", a, up_index(p, b)); emit_rk(p, c); E(");\n"); }
+            else emit_get(p, a, b, c, 1);
             break;
         }
         case OP_GETTABLE:
-            if (rk_is_str(p, c)) { E("p8_gets_p(&R[%d], &R[%d], ", a, b); emit_str_key(p, c); E(");\n"); }
-            else { E("p8_get_p(&R[%d], &R[%d], ", a, b); emit_rk(p, c); E(");\n"); }
+            emit_get(p, a, b, c, 0);
             break;
         case OP_SETTABUP: {
             const int g = global_of(p, a, b, 1);
@@ -225,8 +280,7 @@ static void emit_proto(const Proto *p, int id) {
         case OP_NEWTABLE: E("p8_newtab_p(&R[%d], %d, %d);\n", a, luaO_fb2int(b), luaO_fb2int(c)); break;
         case OP_SELF:
             E("R[%d] = R[%d]; ", a + 1, b);
-            if (rk_is_str(p, c)) { E("p8_gets_p(&R[%d], &R[%d], ", a, a + 1); emit_str_key(p, c); E(");\n"); }
-            else { E("p8_get_p(&R[%d], &R[%d], ", a, a + 1); emit_rk(p, c); E(");\n"); }
+            emit_get(p, a, a + 1, c, 0);
             break;
         case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
             E("%s(&R[%d], ", ARITH_FN[op - OP_ADD], a); emit_rk(p, b); E(", "); emit_rk(p, c); E(");\n");
@@ -259,9 +313,11 @@ static void emit_proto(const Proto *p, int id) {
         case OP_TEST: E("if (P8_TRUTHY(R[%d]) != %d) goto L%d;\n", a, c, pc + 2); break;
         case OP_TESTSET: E("if (P8_TRUTHY(R[%d]) != %d) goto L%d; else R[%d] = R[%d];\n", b, c, pc + 2, a, b); break;
         case OP_CALL:
+            if (resumable) E("resume%d: ", pc);
             E("{ int n_ = p8_call(&R[%d], ", a);
             if (b) E("%d", b - 1); else E("top - %d", a + 1);
             E(");");
+            emit_suspend(pc);
             if (c == 0) E(" top = %d + n_;", a);
             else if (c > 1) E(" for (int i_ = n_; i_ < %d; i_++) R[%d + i_] = V_NIL;", c - 1, a);
             /* c == 1: the results are dropped, and p8_call returns n_ >= 0 */
@@ -269,15 +325,18 @@ static void emit_proto(const Proto *p, int id) {
             break;
         case OP_TAILCALL:
             if (has_closure_upvals) E("p8_upval_close(R); ");
+            if (resumable) E("resume%d: ", pc);
             E("{ int n_ = p8_call(&R[%d], ", a);
             if (b) E("%d", b - 1); else E("top - %d", a + 1);
-            E("); for (int i_ = 0; i_ < n_; i_++) base[i_] = R[%d + i_]; p8_top = old_top; return n_; }\n", a);
+            E(");");
+            emit_suspend(pc);
+            E(" for (int i_ = 0; i_ < n_; i_++) base[i_] = R[%d + i_]; p8_top = old_top; P8_LEAVE(); return n_; }\n", a);
             break;
         case OP_RETURN:
             if (has_closure_upvals) E("p8_upval_close(R); ");
             E("{ int n_ = ");
             if (b) E("%d", b - 1); else E("top - %d", a);
-            E("; for (int i_ = 0; i_ < n_; i_++) base[i_] = R[%d + i_]; p8_top = old_top; return n_; }\n", a);
+            E("; for (int i_ = 0; i_ < n_; i_++) base[i_] = R[%d + i_]; p8_top = old_top; P8_LEAVE(); return n_; }\n", a);
             break;
         case OP_FORPREP: E("p8_forprep(&R[%d]); goto L%d;\n", a, pc + 1 + sbx); break;
         case OP_FORLOOP:
@@ -287,7 +346,10 @@ static void emit_proto(const Proto *p, int id) {
             break;
         case OP_TFORCALL:
             E("R[%d] = R[%d]; R[%d] = R[%d]; R[%d] = R[%d];\n", a + 5, a + 2, a + 4, a + 1, a + 3, a);
-            E("    { int n_ = p8_call(&R[%d], 2); for (int i_ = n_; i_ < %d; i_++) R[%d + i_] = V_NIL; }\n", a + 3, c, a + 3);
+            if (resumable) E("resume%d: ", pc);
+            E("    { int n_ = p8_call(&R[%d], 2);", a + 3);
+            emit_suspend(pc);
+            E(" for (int i_ = n_; i_ < %d; i_++) R[%d + i_] = V_NIL; }\n", c, a + 3);
             break;
         case OP_TFORLOOP: E("if (R[%d].t != P8_NIL) { R[%d] = R[%d]; goto L%d; }\n", a + 1, a, a + 1, pc + 1 + sbx); break;
         case OP_SETLIST: {
@@ -380,8 +442,7 @@ static void build_source(const char *cart_lua, char *dest, size_t size) {
             if (need[i]) continue;
             int native = 0;
             for (size_t k = 0; k < N_NATIVES; k++) native |= !strcmp(native_names[k], name[i]);
-            /* coroutines and varargs helpers are not supported */
-            if (native || !strcmp(name[i], "cocreate") || !strcmp(name[i], "coresume") || !strcmp(name[i], "costatus") || !strcmp(name[i], "yield") || !strcmp(name[i], "pack")) continue;
+            if (native || !strcmp(name[i], "pack")) continue;
             int used = word_at(cart_lua, name[i], strlen(name[i]));
             for (int j = 0; j < n && !used; j++) {
                 if (!need[j]) continue;
@@ -425,12 +486,13 @@ int p8c_main(int argc, char **argv) {
 
     /* discover the globals and strings first: they are numbered by use */
     out = fopen("/dev/null", "w");
-    for (int i = 0; i < n_protos; i++) emit_proto(protos[i], i);
+    for (int i = 0; i < n_protos; i++) emit_proto(protos[i], i, 0);
     fclose(out);
 
     int warnings = 0;
     for (int i = 0; i < n_globals; i++) {
         const Global *g = &globals[i];
+        if (g->get && (!strcmp(g->name, "flip") || !strcmp(g->name, "coresume"))) resumable = 1;
         if (g->get && !g->set && g->native < 0 && g->constant < 0) {
             fprintf(stderr, "warning: global '%s' is read but never defined (calling it stops the cartridge)\n", g->name);
             warnings++;
@@ -471,7 +533,7 @@ int p8c_main(int argc, char **argv) {
     /* a global the cartridge never assigns and that is one of ours is a constant in the code */
     for (int i = 0; i < n_globals; i++) {
         const Global *g = &globals[i];
-        if ((g->native >= 0 || g->constant >= 0) && !g->set) continue;
+        if (!has_global_slot(g)) continue;
         if (g->native >= 0) E("static Val G%d = {{ .f = %s }, P8_CFN}; /* %s */\n", i, native_fns[g->native], g->name);
         else if (g->constant >= 0) E("static Val G%d = {{ .n = (fix32_t)0x%xu }, P8_NUM}; /* glyph */\n", i, const_globals[g->constant].raw);
         else E("static Val G%d; /* %s */\n", i, g->name);
@@ -479,19 +541,33 @@ int p8c_main(int argc, char **argv) {
     E("\nvoid p8_gen_mark_roots(void (*mark)(const Val *v)) {\n");
     for (int i = 0; i < n_globals; i++) {
         const Global *g = &globals[i];
-        if ((g->native >= 0 || g->constant >= 0) && !g->set) continue;
-        if (g->native < 0 && g->constant < 0) E("    mark(&G%d);\n", i);
+        if (!has_global_slot(g)) continue;
+        E("    mark(&G%d);\n", i);
     }
     E("}\n\n");
     /* every global the cartridge can change, natives it reassigns included: save states */
     E("void p8_gen_state_globals(void (*visit)(Val *v)) {\n");
     for (int i = 0; i < n_globals; i++) {
         const Global *g = &globals[i];
-        if ((g->native >= 0 || g->constant >= 0) && !g->set) continue;
+        if (!has_global_slot(g)) continue;
         E("    visit(&G%d);\n", i);
     }
     E("}\n\n");
-    for (int i = 0; i < n_protos; i++) emit_proto(protos[i], i);
+    if (resumable) {
+        /* Rebuild C calls from the still-live Val stack, never save C pointers to locals. */
+        E("P8Resume resume[P8_STACK_VALS + 1];\n");
+        E("void p8_gen_reset_resume(void) { memset(resume, 0, sizeof resume); }\n");
+        E("void p8_gen_save_resume(p8_state_fn io, void *ctx) { io(resume, sizeof resume, ctx); io(p8_stack, sizeof p8_stack, ctx); io(&p8_top, sizeof p8_top, ctx); }\n");
+    } else {
+        E("P8Resume resume[1];\n");
+        E("void p8_gen_reset_resume(void) {}\nvoid p8_gen_save_resume(p8_state_fn io, void *ctx) { (void)io; (void)ctx; }\n");
+    }
+    emit_sites();
+    int first_site = 0;
+    for (int i = 0; i < n_protos; i++) {
+        emit_proto(protos[i], i, first_site);
+        first_site += protos[i]->sizecode;
+    }
     const char *cbs[] = { "_init", "_update", "_update60", "_draw" };
     E("static Val nil_cb;\n");
     for (int k = 0; k < 4; k++) {
@@ -500,7 +576,7 @@ int p8c_main(int argc, char **argv) {
         if (found >= 0) E("Val *const p8_cb%s = &G%d;\n", cbs[k], found);
         else E("Val *const p8_cb%s = &nil_cb;\n", cbs[k]);
     }
-    E("\n/* runs the cartridge's main chunk: defines the globals and the callbacks */\nvoid p8_gen_run_main(void) { f0(p8_stack, 0, 0); }\n");
+    E("\n/* runs the cartridge's main chunk: defines the globals and the callbacks */\nvoid p8_gen_run_main(void) { P8_COUNT_SITE(direct_lua); f0(p8_stack, 0, 0); }\n");
     fclose(out);
 
     snprintf(file, sizeof file, "%s/p8_cart.c", outdir);

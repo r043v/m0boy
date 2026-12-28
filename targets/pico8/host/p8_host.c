@@ -123,6 +123,7 @@ int main(int argc, char **argv) {
             wav_samples += n;
         }
         if (f % (getenv("P8_GC_EVERY") ? 1u : 10u) == (getenv("P8_GC_EVERY") ? 0u : 9u)) { /* live data after a full collection, the most the cartridge has needed so far */
+            P8_COUNT_SITE(gc_periodic);
             p8_gc();
             const size_t live = p8_heap_total_bytes() - p8_heap_free_bytes();
             if (live > peak_live) { peak_live = live; peak_frame = f; p8_heap_stats(peak_stats); }

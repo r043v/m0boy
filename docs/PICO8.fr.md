@@ -110,10 +110,18 @@ la fixture synthétique a été générée, compilée et lancée sans fenêtre d
   en jeu sur 1 544 libres pour Celeste Practice Mod) et le reste de la RAM limitent
   sa taille. `-DP8_GEN_SIZE` rend environ 22 Kio de flash et 128 octets de
   pile au prix d'un code Lua plus lent.
+- **Métatables** Après régénération, `setmetatable(t, m)` installe ou remplace
+  la métatable et renvoie `t`. Passer `nil` la retire. `getmetatable(t)` renvoie
+  la métatable ou `nil`. Si le champ local vaut `nil`, la lecture suit les tables
+  de repli indiquées par `__index` (100 consultations au maximum). La valeur
+  `false` reste prioritaire. Une fonction `__index`
+  reçoit la table et la clé, et son premier résultat est retenu (elle ne doit pas
+  suspendre de coroutine). Les autres métaméthodes
+  et la protection par `__metatable` restent à traiter.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
   `peek`/`poke`/`memcpy`/`memset`/`reload`/`cstore`, `mset`/`sset`/`fset` (les
   données de la cartouche sont en flash), `fillp`, `tline`, `rrect`,
-  `cartdata`/`dget`/`dset`, `split`, métatables, coroutines, `load`/`run`, `_G`
+  `cartdata`/`dget`/`dset`, `split`, `load`/`run`, `_G`
   et accès dynamique aux globales. Le compilateur signale les globales lues
   sans être définies.
 - Texte : `print` dessine les caractères de base (4 ou 8 pixels de large) et
@@ -177,3 +185,90 @@ SG-1000, PICO-8) restait bloqué sur son premier transfert d'écran. gm0 le
 modélise maintenant (un bit par canal dont un drapeau activé est levé).
 Ses captures de la META montrent le rouge et le bleu échangés avec le
 `META_LCD_BGR` de m0boy ; le même firmware Game Boy ou SG-1000 est touché.
+
+## Profil des instructions Lua
+
+Compiler p8_gen.c avec `-DP8_PROFILE_SITES` pour activer la table
+`p8_sites` et les compteurs cumulés `p8_hits` de même indice. Chaque entrée
+donne la fonction C, l’opcode, le numéro de prototype et le PC à partir de
+zéro, puis la ligne du Lua compilé (1 à N, 0 si inconnue). Le compteur mesure
+les passages dans le C émis, y compris les marqueurs EXTRAARG atteints par
+enchaînement. Il reste cumulé après restauration. Sans cette option, la
+table et les compteurs sont exclus du binaire.
+
+Avec la même option dans le runtime et le code généré, `p8_site_stats[i]`
+compte les entrées dans hash_find et p8_get_str (même sans capacité)
+et les liens de collision effectivement suivis. Les accès directs au tableau
+et les déplacements internes de réinsertion sont exclus. Une primitive
+hérite du site appelant. Au retour de chaque fonction Lua, le site précédent
+est rétabli. `p8_outside` regroupe le travail hors appel Lua et `p8_total`
+cumule les deux catégories.
+
+Les champs `direct_lua`, `indirect_lua`, `direct_native` et `indirect_native`
+comptent les appels de la cartouche et de ses callbacks avant optimisation
+par le compilateur C. L’entrée f0 est directe. Le dispatch de p8_call est
+indirect, vers une fermeture Lua ou une primitive. Aucun appel direct de
+primitive n’est encore émis. Les appels internes entre auxiliaires C sont
+exclus. Une instruction CALL est attribuée au site de l’appelant.
+
+Pour chaque catégorie de K_STR à K_CHARS, `allocations[kind - K_STR]`
+donne le nombre de blocs obtenus et la somme des octets demandés avant
+minimum de taille, alignement et en-tête. Une nouvelle tentative après GC
+ne compte qu’une fois en cas de succès. Un redimensionnement compte tout
+le nouveau tampon. Ces cumuls ne mesurent pas la mémoire vivante.
+
+### Globales et ramasse-miettes
+
+Le ramasse-miettes parcourt les mêmes globales que la sauvegarde. Si la
+cartouche remplace une primitive comme `t` ou une constante par une table,
+cette globale garde la table en vie. Régénérer les projets avec le nouveau
+`p8c` pour bénéficier de la correction.
+
+### Profil des collectes
+
+Avec `P8_PROFILE_SITES`, le pilote hôte compte les collectes périodiques
+dans `gc_periodic`. Les allocateurs comptent les collectes après un premier
+échec dans `gc_pressure` et celles imposées avant allocation par
+`P8_GC_STRESS` dans `gc_stress`. Chaque collecte est imputée au site actif
+ou au pilote hors site. Les compteurs de profil couvrent le processus et
+ne sont pas restaurés avec la sauvegarde.
+
+### Présentation explicite avec flip() — 28 décembre 2026
+
+Régénérer le projet avec m0recomp. Un appel à `flip()` présente une image au
+pilote commun, y compris dans une boucle au chargement ou dans une fonction
+imbriquée. La trame suivante reprend après cet appel. La fin de `_draw`
+reste une présentation implicite. Une boucle sans présentation ni retour
+peut toujours bloquer le pilote.
+
+Les cartouches qui lisent `flip` conservent les points de reprise et la pile
+de valeurs dans les états. Le format a changé, utiliser des sauvegardes du
+même binaire. Les compteurs d’appels C incluent la reconstruction des appels
+suspendus. Cette reprise concerne le fil principal. Le cycle simple des coroutines est décrit ci-dessous.
+
+Contrôle sur hôte Linux depuis deepeel avec `python3 -B tests/pico8_desync.py`.
+Les scénarios de boucle et de callbacks concordent sur 600 trames avec la
+référence femto8 sans fenêtre. Aucun essai physique sur console.
+
+### Coroutines
+
+Après régénération, `cocreate` accepte une fonction Lua. `coresume` lui passe
+les arguments initiaux et renvoie le succès puis les résultats à la fin.
+Comme dans femto8, `yield` ignore ses arguments et les valeurs de reprise.
+Une coroutine peut en reprendre une autre. Pendant cet appel, `costatus`
+indique `normal` pour le parent et `running` pour l’enfant. Après un `yield`,
+le fil qui cède devient `suspended` et le parent redevient `running`. La suspension conserve les
+registres dans le tas et consomme trois Val par emplacement sauvegardé.
+Après la fin, `coresume` renvoie `false` et `"cannot resume dead coroutine"`.
+La coroutine reste dans l’état `dead`.
+Dans une coroutine, `flip()` présente une image. À la trame suivante, le fil
+continue après `flip()` dans le même appel à `coresume`.
+Pendant un `yield`, une fermeture peut modifier une variable locale du fil
+suspendu. À la reprise, le fil retrouve cette valeur. La fermeture conserve
+l’accès à la variable après la fin du fil.
+Dans une coroutine, `error(message, 0)` termine le fil
+et `coresume` renvoie `false` et le message sans préfixe de localisation.
+Après régénération, un cycle de lecture par `__index` dans une coroutine
+fait aussi échouer `coresume` avec `false` et `loop in gettable`, sans préfixe
+de localisation. Hors coroutine, cette erreur reste fatale. Les autres niveaux,
+le niveau implicite et les autres erreurs du moteur restent fatals.

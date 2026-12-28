@@ -107,9 +107,25 @@ int n_time(Val *base, int nargs, Clo *cl) {
 }
 
 /* ----------------------------------------------------------- types, text */
+int n_getmetatable(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (!nargs) p8_error("missing argument to getmetatable", "");
+    Tab *meta = base[0].t == P8_TAB ? p8_tab_meta(base[0].u.t) : NULL;
+    base[0] = meta ? V_TAB(meta) : V_NIL;
+    return 1;
+}
+
+int n_setmetatable(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (nargs < 2 || base[0].t != P8_TAB || (base[1].t != P8_TAB && base[1].t != P8_NIL))
+        p8_error("bad arguments to setmetatable", "");
+    p8_tab_set_meta(base[0].u.t, base[1].t == P8_TAB ? base[1].u.t : NULL);
+    return 1;
+}
+
 int n_type(Val *base, int nargs, Clo *cl) {
     (void)cl;
-    static const char *const names[] = { "nil", "boolean", "number", "string", "table", "function", "function" };
+    static const char *const names[] = { "nil", "boolean", "number", "string", "table", "function", "function", "thread" };
     if (!nargs) p8_error("bad argument to type", "");
     const char *s = names[base[0].t];
     base[0] = V_STR(p8_str_new(s, strlen(s)));
