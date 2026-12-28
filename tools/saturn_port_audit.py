@@ -17,8 +17,8 @@ WORDS = {"if", "switch", "while", "for", "return", "sizeof", "defined"}
 INTERPRETER = re.compile(r"port_exec|port_interp|port_run|sh2_(step|run|exec)")
 
 def region_bodies(text):
-    """(name, body) of each region: `static void fN(...)`, `{` alone, up to a `}` alone."""
-    for m in re.finditer(r"^static void (f\d+)\(Saturn \*s, SaturnCpu \*c, unsigned entry\)\n\{\n(.*?)^\}\n", text, re.M | re.S):
+    """(name, body) of each region: `void fN(...)`, static or not, `{` alone, up to a `}` alone."""
+    for m in re.finditer(r"^(?:static )?void (f\d+)\(Saturn \*s, SaturnCpu \*c, unsigned entry\)\n\{\n(.*?)^\}\n", text, re.M | re.S):
         yield m.group(1), m.group(2)
 
 def main():
