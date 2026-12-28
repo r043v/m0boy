@@ -188,7 +188,7 @@ def exercise_pool(args, root, packed=False):
         (root / (target + '_stub.c')).write_text('#define ROM_FILE "%s"\n' % rom + STUB)
         exe = root / (target + '_host')
         run(shutil.which('cc') or 'cc', '-O1', '-DSG_GENERATED=1', '-I', src, '-o', exe, output / 'host/gg_host.c',
-            *(src / n for n in ('z80.c', 'gg.c', 'gg_psg.c', 'gg_vdp.c', 'sg_gen.c', 'sg_rom.c')),
+            *(src / n for n in ('z80.c', 'gg.c', 'gg_psg.c', 'gg_vdp.c', 'sg_gen.c', 'sg_z80_ram.c', 'sg_rom.c')),
             root / (target + '_stub.c'), '-lm')
         native = run(exe, *common)
         interpreted = run(exe, *common, '--interp')

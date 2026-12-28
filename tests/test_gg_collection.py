@@ -61,7 +61,7 @@ def cartridge(rom, args):
             cmake = project / 'host/CMakeLists.txt'
             cmake.write_text('cmake_minimum_required(VERSION 3.20)\nproject(collection C)\n'
                              'set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/../src)\n'
-                             'add_executable(cartridge_host gg_host.c ${SRC}/sg_gen.c ${SRC}/sg_rom.c)\n'
+                             'add_executable(cartridge_host gg_host.c ${SRC}/sg_gen.c ${SRC}/sg_z80_ram.c ${SRC}/sg_rom.c)\n'
                              'target_include_directories(cartridge_host PRIVATE ${SRC})\n'
                              'target_compile_definitions(cartridge_host PRIVATE SG_GENERATED=1 GG_ROM_TRACE=1)\n'
                              f'target_link_libraries(cartridge_host PRIVATE "{args.runtime_libs}/libm0boy_gg_runtime.a" "{args.runtime_libs}/libm0boy_z80_runtime.a")\n')
