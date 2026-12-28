@@ -29,6 +29,8 @@ struct GenerateStats {
     size_t compiled = 0, covered = 0, regions = 0, entries = 0, waits = 0;
 };
 
+bool is_cd_image(const uint8_t* data, size_t size);
+
 bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
               GenerateStats& stats, std::string& error);
 

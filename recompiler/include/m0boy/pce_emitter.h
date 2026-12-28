@@ -30,6 +30,9 @@ struct EmitOptions {
     unsigned check_cycles = 48;  /* fast mode: the most cycles between two budget checks */
     size_t regions_per_file = 0; /* >0: the regions go to EmitStats::parts, that many per C file (one file of
                                     tens of MB is more than the compiler's memory) */
+    /* PC Engine CD: per 2 KiB CD-RAM chunk, the disc offset whose bytes the
+     * IPL loaded there, -1 when empty.  Empty vector: a HuCard. */
+    std::vector<int32_t> cd_source;
 };
 
 struct EmitStats {

@@ -52,6 +52,9 @@ typedef struct {
     uint8_t *wram;
     const uint8_t *rom;
     uint32_t rom_bytes;
+#ifdef PCE_CD
+    uint8_t *cd_ram;      /* MPR pages $68-$87 (256 KiB), NULL without CD */
+#endif
     uint8_t io_latch;     /* the I/O data bus's last value (open bus) */
 } huc6280_t;
 
@@ -73,6 +76,10 @@ void huc6280_map(huc6280_t *cpu);
 /* pce.c's bus: the hardware page and the unmapped windows */
 uint8_t pce_bus_read(uint16_t at);
 void pce_bus_write(uint16_t at, uint8_t v);
+#ifdef PCE_CD
+/* disc offset of the byte at CPU address `at` in CD RAM, -1 if not from disc */
+int32_t pce_cd_source(uint16_t at);
+#endif
 
 #ifdef __cplusplus
 }

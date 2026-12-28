@@ -232,7 +232,7 @@ std::optional<SystemId> detect_system(const std::filesystem::path& path) {
     if (ext == ".p8") return SystemId::pico8;
     if (ext == ".mx1" || ext == ".msx") return SystemId::msx;
     if (ext == ".nes") return SystemId::nes;
-    if (ext == ".pce") return SystemId::pce;
+    if (ext == ".pce" || ext == ".pcecd") return SystemId::pce;
     if (ext == ".vec") return SystemId::vectrex;
     if (ext == ".md" || ext == ".gen") return SystemId::megadrive;
     if ((ext == ".iso" || ext == ".bin" || ext == ".mdf") && saturn::has_header(path)) return SystemId::saturn;

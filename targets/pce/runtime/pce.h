@@ -16,6 +16,11 @@ extern "C" {
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(__has_include)
+#if __has_include("pce_config.h")
+#include "pce_config.h"
+#endif
+#endif
 #include "huc6280.h"
 #include "vdc.h"
 #include "psg.h"
@@ -62,6 +67,12 @@ typedef struct {
     unsigned active_width, active_height, first_active_line;
     uint8_t have_frame;
     uint16_t rowbuf[1024];
+#ifdef PCE_CD
+    /* PC Engine CD RAM: MPR pages $68-$87 (256 KiB) and, per 2 KiB chunk,
+     * the disc offset whose bytes were loaded there (-1 when not from disc) */
+    uint8_t cd_ram[0x40000];
+    int32_t cd_source[0x40000 / 2048];
+#endif
     /* row_raw: the row callback takes the VDC's linebuf (9-bit palette
      * indices) instead of the rowbuf's RGB565 — the two-core frontends
      * apply the VCE on the render core */

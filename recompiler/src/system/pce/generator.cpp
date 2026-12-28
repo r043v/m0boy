@@ -9,6 +9,7 @@
 #include "m0boy/console_project.h"
 #include "m0boy/rom_external.h"
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -110,20 +111,56 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             throw std::runtime_error("PC Engine templates missing next to targets/meta");
 
         /* the HuCard: the 128-byte header some collections carry, then
-         * the image, padded to the MPR's 8 KiB pages */
+         * the image, padded to the MPR's 8 KiB pages.  A PC Engine CD
+         * data track keeps its sectors unchanged and boots via the IPL. */
         std::ifstream file(cartridge, std::ios::binary);
         if (!file) throw std::runtime_error("Cannot read " + cartridge.string());
         file.seekg(0, std::ios::end);
         const size_t file_bytes = size_t(file.tellg());
-        const size_t header = file_bytes % 0x20000 == 128 ? 128 : 0;
+        std::vector<uint8_t> raw(file_bytes);
+        file.seekg(0);
+        file.read(reinterpret_cast<char*>(raw.data()), std::streamsize(file_bytes));
+        if (size_t(file.gcount()) != file_bytes)
+            throw std::runtime_error("Truncated image: " + cartridge.string());
+        const bool cd = is_cd_image(raw.data(), raw.size());
+        const size_t header = !cd && file_bytes % 0x20000 == 128 ? 128 : 0;
         const size_t image_bytes = file_bytes - header;
         if (image_bytes < 0x2000) throw std::runtime_error("PC Engine image too small: " + cartridge.string());
-        const size_t rom_bytes = (image_bytes + 0x1FFFu) & ~size_t(0x1FFFu);
+        const size_t rom_bytes = cd ? image_bytes : (image_bytes + 0x1FFFu) & ~size_t(0x1FFFu);
         std::vector<uint8_t> rom(rom_bytes, 0xFF);
-        file.seekg(std::streamoff(header));
-        file.read(reinterpret_cast<char*>(rom.data()), std::streamsize(image_bytes));
-        if (size_t(file.gcount()) != image_bytes)
-            throw std::runtime_error("Truncated image: " + cartridge.string());
+        std::copy(raw.begin() + std::streamoff(header), raw.end(), rom.begin());
+        std::vector<int32_t> cd_source;
+        bool cd_boot_ok = false;
+        if (cd) {
+            if (o.target == TargetId::aka)
+                throw std::runtime_error("PC Engine CD projects target the desktop harness or the PC window");
+            if (g_rom_external)
+                throw std::runtime_error("PC Engine CD images cannot use --rom-external");
+            size_t disc = rom.size();
+            if (disc % 2048 == 16 && !std::memcmp(rom.data() + disc - 16, "DPPCECD1", 8)) disc -= 16;
+            const uint8_t* ipl = rom.data() + 2048;
+            const unsigned sector = (unsigned)ipl[0] << 16 | (unsigned)ipl[1] << 8 | ipl[2];
+            const unsigned count = ipl[3];
+            const unsigned addr = (unsigned)ipl[4] | (unsigned)ipl[5] << 8;
+            const unsigned entry = (unsigned)ipl[6] | (unsigned)ipl[7] << 8;
+            bool valid = count && sector + count <= disc / 2048u && addr >= 0x4000u && !(addr & 0x7FFu) &&
+                         addr + count * 2048u <= 0xE000u && entry >= addr && entry < addr + count * 2048u;
+            for (unsigned i = 0; valid && i < 5; i++) valid = ipl[8 + i] <= 7;
+            if (!valid) throw std::runtime_error("Invalid PC Engine CD IPL in " + cartridge.string());
+            cd_source.assign(0x40000u / 2048u, -1);
+            uint8_t mpr[8] = {0xFF, 0xF8, 0, 0, 0, 0, 0, 0};
+            for (unsigned i = 0; i < 5; i++) mpr[2 + i] = uint8_t(0x80u + ipl[8 + i]);
+            for (unsigned i = 0; i < count; i++) {
+                const unsigned dest = addr + i * 2048u;
+                const unsigned page = mpr[dest >> 13];
+                if (page < 0x68u || page > 0x87u) { valid = false; break; }
+                const uint32_t off = (page - 0x68u) * 0x2000u + (dest & 0x1FFFu);
+                cd_source[off >> 11] = int32_t((sector + i) * 2048u);
+            }
+            if (!valid) throw std::runtime_error("Invalid PC Engine CD load map in " + cartridge.string());
+            cd_boot_ok = true;
+        }
+        (void)cd_boot_ok;
 
         const auto marker = o.output / "pce-project.txt";
         if (fs::exists(o.output) && !fs::exists(marker) && !fs::is_empty(o.output)) {
@@ -146,6 +183,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
 
         std::string config = "#pragma once\n"
               "#define PCE_ROM_SIZE " + std::to_string(rom_bytes) + "u\n";
+        if (cd) config += "#define PCE_CD 1\n";
         /* the recompiled code's dispatcher (huc6280.c) */
         if (!o.interpret) config += "#ifndef PCE_NATIVE\n#define PCE_NATIVE 1\n#endif\n";
         if (o.port) config += "#ifndef PCE_PORT\n#define PCE_PORT 1\n#endif\n";
@@ -172,9 +210,12 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             write(src / "pce_cart.c", "#include <stdint.h>\nconst uint8_t *pce_rom; /* set at start-up from the ROM file */\n");
         } else {
             write(src / "pce_cart.c",
-                  "/* The HuCard, generated by m0recomp (padded to the MPR's pages). */\n"
-                  "#include <stdint.h>\n\n"
-                  "const uint8_t pce_rom[] = {\n" + rom_data(rom.data(), rom_bytes) + "};\n");
+                  cd ? "/* The PC Engine CD data track, generated by m0recomp. */\n"
+                       "#include <stdint.h>\n\n"
+                       "const uint8_t pce_rom[] = {\n" + rom_data(rom.data(), rom_bytes) + "};\n"
+                     : "/* The HuCard, generated by m0recomp (padded to the MPR's pages). */\n"
+                       "#include <stdint.h>\n\n"
+                       "const uint8_t pce_rom[] = {\n" + rom_data(rom.data(), rom_bytes) + "};\n");
         }
         write(src / "pce_config.h", config);
 
@@ -214,6 +255,7 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
             }
             /* thousands of regions: one C file of tens of MB needs more RAM than the compiler has */
             emit.regions_per_file = 4000;
+            emit.cd_source = cd_source;
             EmitStats es;
             write(src / "pce_gen.c", emit_code(rom, read_coverage(o.coverage, rom.size()), emit, es));
             for (size_t k = 0; k < es.parts.size(); k++) {
@@ -394,11 +436,15 @@ bool generate(const fs::path& cartridge, const GenerateOptions& o, GenerateStats
         write(marker, "desktop\n");
         write(o.output / "README.md",
               "# PC Engine project: " + o.name + "\n\n" +
-              (native ? std::string("The HuCard's HuC6280 code recompiled to C (src/pce_gen.c) on the HuC6280/VDC\n"
-                                    "runtime, the interpreter for the rest.  A profile: host/build/" + o.name +
-                                    "_host --interp --coverage cov.txt\n"
-                                    "(then m0recomp --system pce ... --coverage cov.txt).\n\n")
-                      : std::string("The HuCard interpreted on the HuC6280/VDC runtime.\n\n")) +
+              (native ? std::string(cd ? "The CD track's IPL-loaded HuC6280 code recompiled to C (src/pce_gen.c) on the HuC6280/VDC\n"
+                                         "runtime, the interpreter for the rest."
+                                       : "The HuCard's HuC6280 code recompiled to C (src/pce_gen.c) on the HuC6280/VDC\n"
+                                         "runtime, the interpreter for the rest.") +
+                                "  A profile: host/build/" + o.name +
+                                "_host --interp --coverage cov.txt\n"
+                                "(then m0recomp --system pce ... --coverage cov.txt).\n\n"
+                      : std::string(cd ? "The CD track interpreted on the HuC6280/VDC runtime.\n\n"
+                                       : "The HuCard interpreted on the HuC6280/VDC runtime.\n\n")) +
               "Host: cmake -G Ninja -S host -B host/build && ninja -C host/build\n"
               "Run: host/build/" + o.name + "_host --frames 300 [--ppm shot.ppm] [--input script.txt] [--interp] [--coverage f]\n");
         return true;

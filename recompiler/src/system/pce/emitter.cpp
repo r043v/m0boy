@@ -162,9 +162,19 @@ private:
         if (v < pages()) return v;
         return std::nullopt;
     }
-    /* the byte at `at` under `ctx`, only where the window is cartridge ROM */
+    /* the byte at `at` under `ctx`, only where the window is cartridge ROM
+     * or IPL-loaded CD RAM */
     std::optional<uint8_t> ctx_byte(uint64_t ctx, uint16_t at) const {
-        const auto page = rom_page(unsigned((ctx >> (8 * (at >> 13))) & 0xFFu));
+        const unsigned v = unsigned((ctx >> (8 * (at >> 13))) & 0xFFu);
+        if (cd_win(v)) {
+            const uint32_t off = (v - 0x68u) * 0x2000u + (at & 0x1FFFu);
+            const int32_t base = opt_.cd_source[off >> 11];
+            if (base < 0) return std::nullopt;
+            const uint64_t source = uint64_t(base) + (off & 0x7FFu);
+            if (source >= rom_.size()) return std::nullopt;
+            return rom_[size_t(source)];
+        }
+        const auto page = rom_page(v);
         if (!page) return std::nullopt;
         const uint32_t off = uint32_t(*page) * 0x2000u + (at & 0x1FFFu);
         if (off >= rom_.size()) return std::nullopt;
@@ -173,8 +183,12 @@ private:
     /* the window of `at` under `ctx`: 0 ROM, 1 WRAM ($F8-$FB above the ROM's
      * pages, as huc6280_map decodes them), 2 the hardware page or open bus */
     enum class Win { rom, wram, bus };
+    bool cd_win(unsigned v) const {
+        return !opt_.cd_source.empty() && v >= 0x68u && v <= 0x87u;
+    }
     Win win(uint64_t ctx, uint16_t at) const {
         const unsigned v = unsigned((ctx >> (8 * (at >> 13))) & 0xFFu);
+        if (cd_win(v)) return Win::wram; /* CD RAM: a plain fast window */
         if (rom_page(v)) return Win::rom;
         if (v >= 0xF8u && v <= 0xFBu) return Win::wram;
         return Win::bus;

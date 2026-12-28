@@ -258,12 +258,91 @@ void pce_bus_write(uint16_t at, uint8_t v) {
     }
 }
 
+#ifdef PCE_CD
+/* A PC Engine CD data track, the same recognition the deepeel bridge uses:
+ * 2048-byte sectors, "PC Engine CD-ROM SYSTEM" at sector 1 + 32, an
+ * optional 16-byte "DPPCECD1" tail carrying the LBA and track number. */
+static int pce_cd_image(const uint8_t *data, uint32_t size) {
+    if (!data) return 0;
+    uint32_t bytes = size;
+    if (bytes % 2048u == 16u && !memcmp(data + bytes - 16u, "DPPCECD1", 8))
+        bytes -= 16u;
+    return bytes >= 3u * 2048u && bytes % 2048u == 0 &&
+           !memcmp(data + 2048u + 32u, "PC Engine CD-ROM SYSTEM", 23);
+}
+
+int32_t pce_cd_source(uint16_t at) {
+    const pce_t *p = &machine;
+    const unsigned page = p->cpu.mpr[at >> 13];
+    if (!p->cpu.cd_ram || page < 0x68u || page > 0x87u) return -1;
+    const uint32_t off = (page - 0x68u) * 0x2000u + (at & 0x1FFFu);
+    const int32_t source = p->cd_source[off >> 11];
+    return source < 0 ? -1 : source + (int32_t)(off & 0x7FFu);
+}
+
+static void pce_cd_vdc_reg(pce_t *p, unsigned reg, unsigned value) {
+    vdc_write(&p->vdc, 0, reg);
+    vdc_write(&p->vdc, 2, value);
+    vdc_write(&p->vdc, 3, value >> 8);
+    p->wram[0xF7] = (uint8_t)reg;
+}
+
+/* Boot the IPL: load its sectors into CD RAM and enter the cart's program
+ * with the system card's MPR map.  No System Card call runs in this harness. */
+static void pce_cd_boot(pce_t *p, const uint8_t *rom, uint32_t bytes) {
+    if (bytes % 2048u == 16u && !memcmp(rom + bytes - 16u, "DPPCECD1", 8)) bytes -= 16u;
+    const uint8_t *ipl = rom + 2048u;
+    const unsigned sector = (unsigned)ipl[0] << 16 | (unsigned)ipl[1] << 8 | ipl[2];
+    const unsigned count = ipl[3];
+    const unsigned addr = (unsigned)ipl[4] | (unsigned)ipl[5] << 8;
+    const unsigned entry = (unsigned)ipl[6] | (unsigned)ipl[7] << 8;
+    if (!count || sector + count > bytes / 2048u || addr < 0x4000u || (addr & 0x7FFu) ||
+        addr + count * 2048u > 0xE000u || entry < addr || entry >= addr + count * 2048u)
+        return;
+    for (unsigned i = 0; i < 5; i++)
+        if (ipl[8 + i] > 7) return;
+    memset(p->cd_ram, 0, sizeof p->cd_ram);
+    for (unsigned i = 0; i < sizeof p->cd_source / sizeof p->cd_source[0]; i++)
+        p->cd_source[i] = -1;
+    for (unsigned i = 0; i < 5; i++) p->cpu.mpr[2 + i] = (uint8_t)(0x80u + ipl[8 + i]);
+    p->cpu.mpr[0] = 0xFF;
+    p->cpu.mpr[1] = 0xF8;
+    p->cpu.mpr[7] = 0;
+    p->cpu.s = 0xFF;
+    p->cpu.pc = (uint16_t)entry;
+    for (unsigned i = 0; i < count; i++) {
+        const unsigned dest = addr + i * 2048u;
+        const unsigned page = p->cpu.mpr[dest >> 13];
+        if (page < 0x68u || page > 0x87u) return;
+        const unsigned off = (page - 0x68u) * 0x2000u + (dest & 0x1FFFu);
+        const unsigned source = (sector + i) * 2048u;
+        if (source + 2048u > bytes) return;
+        memcpy(p->cd_ram + off, rom + source, 2048u);
+        p->cd_source[off >> 11] = (int32_t)source;
+    }
+    pce_cd_vdc_reg(p, 10, 0x0202);
+    pce_cd_vdc_reg(p, 11, 0x041F);
+    pce_cd_vdc_reg(p, 12, 0x0F02);
+    pce_cd_vdc_reg(p, 13, 223);
+    pce_cd_vdc_reg(p, 14, 3);
+    pce_cd_vdc_reg(p, 5, 8);
+    p->wram[0xF3] = 8;
+    huc6280_map(&p->cpu);
+}
+#endif
+
 void pce_init(const uint8_t *rom, uint32_t rom_bytes) {
     pce_t *p = &machine;
     for (unsigned i = 0; i < sizeof p->wram; i++) p->wram[i] = 0;
     p->cpu.wram = p->wram;
     p->cpu.rom = rom;
     p->cpu.rom_bytes = rom_bytes;
+#ifdef PCE_CD
+    p->cpu.cd_ram = p->cd_ram;
+    memset(p->cd_ram, 0, sizeof p->cd_ram);
+    for (unsigned i = 0; i < sizeof p->cd_source / sizeof p->cd_source[0]; i++)
+        p->cd_source[i] = -1;
+#endif
     memset(p->vce_colors, 0, sizeof p->vce_colors);
     for (unsigned i = 0; i < 512; i++) vce_fix_lut(i);
     p->vce_cr = 0;
@@ -303,6 +382,10 @@ void pce_reset(void) {
     memset(pce_vram_dirty, 1, sizeof pce_vram_dirty);
     memset(pce_sat_dirty, 1, sizeof pce_sat_dirty);
     memset(pce_pal_dirty, 1, sizeof pce_pal_dirty);
+#endif
+#ifdef PCE_CD
+    if (pce_cd_image(p->cpu.rom, p->cpu.rom_bytes))
+        pce_cd_boot(p, p->cpu.rom, p->cpu.rom_bytes);
 #endif
     update_irq();
 }
@@ -437,6 +520,9 @@ void pce_state_io(M0StateIo io, void *ctx, int load) {
     static const M0HostField host[] = {
         M0_HOST(pce_t, row), M0_HOST(pce_t, host), M0_HOST(pce_t, cpu.wram), M0_HOST(pce_t, cpu.rom),
         M0_HOST(pce_t, cpu.rbase), M0_HOST(pce_t, cpu.wbase),
+#ifdef PCE_CD
+        M0_HOST(pce_t, cpu.cd_ram),
+#endif
     };
     m0_state_struct(&machine, sizeof machine, host, sizeof host / sizeof *host, io, ctx);
     /* the frame loop's own clocks */

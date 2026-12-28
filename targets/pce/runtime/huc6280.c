@@ -29,6 +29,17 @@
 /* the instruction about to be interpreted, in pce_host's --coverage format;
  * `d`: not reached by falling from the previous one, so it needs an entry */
 static void pce_cov_report(const huc6280_t *cpu, uint16_t pc, int entry) {
+#ifdef PCE_CD
+    /* code loaded from disc into CD RAM: report its source offset */
+    const unsigned cd_page = cpu->mpr[pc >> 13];
+    if (cd_page >= 0x68u && cd_page <= 0x87u) {
+        const int32_t source = pce_cd_source(pc);
+        if (source < 0) return;
+        if (!m0_cov_fresh((cpu->mpr_key * 0x9E3779B97F4A7C15ull) ^ (uint64_t)pc << 1 ^ (unsigned)entry)) return;
+        m0_cov_add_v1((unsigned long)source, 1u | 32u | (entry ? 2u : 0u), 1, pc, 4, cpu->mpr_key, 16);
+        return;
+    }
+#endif
 #ifdef PCE_TRACE
     /* the explorer reads the cartridge through its own bridge: the page says
      * where the instruction is (HuCard pages are below $80) */
@@ -41,7 +52,7 @@ static void pce_cov_report(const huc6280_t *cpu, uint16_t pc, int entry) {
     if (!b || b < cpu->rom || b >= cpu->rom + cpu->rom_bytes) return;
     const unsigned long rom = (unsigned long)(b - cpu->rom) + (pc & 0x1FFFu);
 #endif
-    if (!m0_cov_fresh(((cpu->mpr_key * 0x9E3779B97F4A7C15ull) ^ (uint64_t)pc << 1 ^ (unsigned)entry) >> 2)) return;
+    if (!m0_cov_fresh((cpu->mpr_key * 0x9E3779B97F4A7C15ull) ^ (uint64_t)pc << 1 ^ (unsigned)entry)) return;
     m0_cov_add_v1(rom, 1u | 32u | (entry ? 2u : 0u), 1, pc, 4, cpu->mpr_key, 16);
 }
 #ifdef PCE_TRACE
@@ -221,6 +232,11 @@ void huc6280_map(huc6280_t *cpu) {
         if (page < pages) {
             cpu->rbase[i] = cpu->rom + (uint32_t)page * 0x2000u;
             cpu->wbase[i] = 0;
+#ifdef PCE_CD
+        } else if (cpu->cd_ram && v >= 0x68u && v <= 0x87u) { /* disc RAM */
+            cpu->rbase[i] = cpu->cd_ram + (uint32_t)(v - 0x68u) * 0x2000u;
+            cpu->wbase[i] = cpu->cd_ram + (uint32_t)(v - 0x68u) * 0x2000u;
+#endif
         } else if (v >= 0xF8 && v <= 0xFB) { /* the WRAM mirrors on four pages */
             cpu->rbase[i] = cpu->wram;
             cpu->wbase[i] = cpu->wram;

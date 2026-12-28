@@ -84,3 +84,29 @@ matérielle.
   VBlank.  C'est une propriété du modèle sans comptage de cycles, pas du
   périphérique PSG lui-même.
 - La sauvegarde d'état n'est pas garantie identique au bit près.
+
+## PC Engine CD
+
+Un disque `.pcecd` (piste de données, en-tête IPL à `PC Engine CD-ROM SYSTEM`)
+est reconnu par `m0recomp` et généré comme un projet PC Engine avec
+`PCE_CD`.  Le runtime m0boy porte le démarrage IPL : il copie les secteurs
+décrits par l'en-tête dans la RAM CD (`$68-$87`, 256 Kio, fenêtres MPR
+comme dans le pont deepeel), initialise les registres VDC du système et
+entre à l'adresse indiquée avec les MPR du système (`$FF`, `$F8`, `$80+`)
+et `S=$FF`.  Aucun appel à la System Card n'est émulé dans ce runtime.
+
+L'émetteur lit les octets du code dans la source de la piste (table par
+bloc de 2 Kio établie depuis l'IPL) et marque les fenêtres CD RAM en accès
+rapide, sans repli sur le bus.  Le harnais `--coverage` (et les manques
+`M0_COVERAGE`) sortent les offsets de la piste, les adresses CPU et les
+contextes MPR, comme pour une HuCard.  `tests/test_pce_cd_e2e.py`
+(`pce_cd_end_to_end`) génère un disque synthétique de quatre secteurs (aucun
+BIOS, aucun jeu) dont le programme configure VDC/VCE/PSG, lit une table en
+RAM CD, écrit en RAM CD et en WRAM et dessine par sous-programme à chaque
+VBlank ; le projet précis donne le même `run_hash`, la même image PPM et le
+même WAV que `--interp`.
+
+Limite : la System Card HLE, le SCSI, l'ADPCM et la CDDA restent dans le
+pont deepeel (`pce_cd_pc`) ; seules les zones chargées par l'IPL sont
+recompilées, un jeu CD réel qui appelle le BIOS pilote ou charge d'autres
+secteurs reste hors de ce chemin.

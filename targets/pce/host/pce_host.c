@@ -143,6 +143,9 @@ static uint32_t state_fingerprint(void) {
     h = fnv(machine.vdc.vram, sizeof machine.vdc.vram, h);
     h = fnv(machine.vdc.sat, sizeof machine.vdc.sat, h);
     h = fnv(machine.vce_colors, sizeof machine.vce_colors, h);
+#ifdef PCE_CD
+    h = fnv(machine.cd_ram, sizeof machine.cd_ram, h);
+#endif
     if (machine.have_frame) {
         for (unsigned y = 0; y < machine.vdc.active_height; y++)
             h = fnv(frame[machine.first_active_line + y],
@@ -316,8 +319,18 @@ int main(int argc, char **argv) {
             for (unsigned i = 0; i < pc_ctx_n[pc]; i++) {
                 const uint64_t ctx = pc_ctx[pc][i];
                 const unsigned page = (unsigned)(ctx >> (8 * (pc >> 13))) & 0xffu;
-                const uint32_t rom = huc6280_rom_page(rom_bytes, page) * 0x2000u + (pc & 0x1fffu);
-                if (rom >= rom_bytes) continue;
+                uint32_t rom;
+#ifdef PCE_CD
+                if (page >= 0x68u && page <= 0x87u) {
+                    const int32_t source = pce_cd_source((uint16_t)pc);
+                    if (source < 0) continue;
+                    rom = (uint32_t)source;
+                } else
+#endif
+                {
+                    rom = huc6280_rom_page(rom_bytes, page) * 0x2000u + (pc & 0x1fffu);
+                    if (rom >= rom_bytes) continue;
+                }
                 fprintf(out, "%02x %04x %x %u @%04x ~%016llx\n",
                         (unsigned)((rom >> 14) & 0xffu), (unsigned)(rom & 0x3fffu),
                         33u | (pc_dyn[pc] ? 2u : 0u), (unsigned)pc_hits[pc], pc,
