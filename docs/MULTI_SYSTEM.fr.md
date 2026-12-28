@@ -58,10 +58,16 @@ cycles diffère donc légèrement de gm0 : Lapinou, 300 images, 241 094 733 cont
 241 095 159 cycles ; l'image est identique hors compteur de fps, et les valeurs
 écrites dans le DAC sont identiques à 99,99 %).
 
-`--system pokitto --target pc` garde l'ancien chemin : une copie intégrée du
-modèle de [gm0](https://github.com/r043v/gm0), remise sous MIT par son auteur
-pour m0boy (`targets/m0plus/gm0/LICENSE` conserve les notices tierces MIT),
-avec `run.py` et `m0_native_pc` (harnais CPU : flash, SRAM, SysTick, NVIC).
+`--system pokitto --target pc` génère les mêmes chaînes Thumb-1 par pages pour le
+harnais `m0_native_pc` (flash, SRAM, SysTick, NVIC), sur le bus générique
+`M0Machine` avec `m0_machine_room` (`targets/m0plus/runtime/m0_machine_native.c`)
+et un budget d'instructions exact par appel (`m0_native_run`, enveloppé par
+`m0_native_step` pour une instruction) ; les accès lents et les boucles d'attente
+sont ceux de `m0_machine_native.c`. Le projet garde par ailleurs une copie
+intégrée du modèle de [gm0](https://github.com/r043v/gm0), remise sous MIT par son
+auteur pour m0boy (`targets/m0plus/gm0/LICENSE` conserve les notices tierces
+MIT), avec `run.py`, `m0_firmware_pc` et `m0_board_test` pour le firmware et ses
+périphériques.
 
 `--system meta --target aka` écrit le projet PlatformIO du même runtime
 (`targets/m0plus/platform/m0_aka_native.cpp` : la carte, l'écran par le pilote

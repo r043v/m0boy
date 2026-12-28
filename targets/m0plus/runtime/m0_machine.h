@@ -39,6 +39,9 @@ void m0_machine_init(M0Machine *, const uint8_t *flash, size_t flash_size,
 uint32_t m0_machine_read(void *machine, uint32_t address, unsigned width);
 void m0_machine_write(void *machine, uint32_t address, uint32_t value, unsigned width);
 void m0_machine_tick(void *machine, M0Cpu *cpu, uint32_t cycles);
+/* Cycles translated code may run before a machine event can happen (a wrapped
+ * SysTick or a pending exception); 0 when the interpreter must step. */
+uint32_t m0_machine_room(const M0Machine *);
 unsigned m0_machine_pending_exception_slow(const M0Machine *);
 /* The exception the next tick would take (0: none). */
 static inline unsigned m0_machine_pending_exception(const M0Machine *m) {

@@ -130,10 +130,11 @@ bool write_blocks(const fs::path& path,
 }
 
 
-/* Standalone translation (META): one C function per 1 KiB of flash.  Inside
- * it every translated instruction has a label, direct branches inside the
- * page are gotos, and cycles are summed per chain.  See m0_native_glue.h for
- * where the machine is consulted. */
+/* Standalone translation (META and the Pokitto CPU harness): one C function
+ * per 1 KiB of flash.  Inside it every translated instruction has a label,
+ * direct branches inside the page are gotos, and cycles are summed per chain.
+ * See m0_native_glue.h for where the machine is consulted; the generic
+ * M0Machine mode adds an exact instruction budget per m0_native_run call. */
 struct Entry { uint32_t pc; uint16_t op; unsigned size; std::string body; };
 
 static std::string strip_dialect(const std::string& in) {
@@ -154,13 +155,31 @@ static unsigned max_cycles(const std::string& body) {
     static const std::regex number("cyc = (0x[0-9a-f]+|[0-9]+)u?;");
     for (std::sregex_iterator it(body.begin(), body.end(), number), end; it != end; ++it)
         most = std::max<unsigned>(most, unsigned(std::stoul((*it)[1], nullptr, 0)));
-    if (body.find("BRANCH(") != std::string::npos) most = std::max(most, 2u);
+    if (body.find("BRANCH(") != std::string::npos || body.find("BRANCH_LOCAL(") != std::string::npos)
+        most = std::max(most, 2u);
     return most;
+}
+
+struct BranchInfo { int kind; uint32_t target; };  /* 0 none, 1 direct, 2 checked, 3 local */
+static BranchInfo branch_info(const Entry& e) {
+    static const std::regex direct("BRANCH\\(0x([0-9a-f]+)u\\)");
+    std::smatch m;
+    const bool local = e.body.find("BRANCH_LOCAL(") != std::string::npos;
+    size_t count = 0;
+    for (size_t at = e.body.find("BRANCH("); at != std::string::npos; at = e.body.find("BRANCH(", at + 1)) ++count;
+    if (local) return {3, 0};
+    if (count == 1 && std::regex_search(e.body, m, direct))
+        return {1, uint32_t(std::stoul(m[1], nullptr, 16))};
+    return count ? BranchInfo{2, 0} : BranchInfo{0, 0};
+}
+static bool terminates(const Entry& e) {
+    return e.body.find("BRANCH(") != std::string::npos || e.body.find("BRANCH_LOCAL(") != std::string::npos;
 }
 
 bool write_native_pages(const fs::path& source,
                         const std::map<uint32_t, std::pair<uint16_t, std::string>>& bodies,
-                        uint32_t base, const std::vector<uint8_t>& rom, std::string& error) {
+                        uint32_t base, const std::vector<uint8_t>& rom, std::string& error,
+                        bool generic) {
     const size_t rom_size = rom.size();
     /* a load from a constant flash address (a literal pool word) is the constant */
     auto fold_literals = [&](std::string text) {
@@ -186,14 +205,10 @@ bool write_native_pages(const fs::path& source,
     for (const auto& [pc, e] : bodies)
         entries[pc] = {pc, e.first, (e.first & 0xf800u) >= 0xe800u ? 4u : 2u, fold_literals(strip_dialect(e.second))};
     auto branch_of = [](const Entry& e, uint32_t* target) {
-        static const std::regex direct("BRANCH\\(0x([0-9a-f]+)u\\)");
-        std::smatch m;
-        size_t count = 0;
-        for (size_t at = e.body.find("BRANCH("); at != std::string::npos; at = e.body.find("BRANCH(", at + 1)) ++count;
-        if (count == 1 && std::regex_search(e.body, m, direct)) { *target = uint32_t(std::stoul(m[1], nullptr, 16)); return 1; }
-        return count ? 2 : 0;                       /* 1: direct, 2: computed */
+        const BranchInfo info = branch_info(e);
+        if (info.kind == 1 && target) *target = info.target;
+        return info.kind;
     };
-    auto terminates = [](const Entry& e) { return e.body.find("BRANCH(") != std::string::npos; };
     auto unconditional = [&](const Entry& e) { return terminates(e) && e.body.rfind("if (", 0) != 0; };
     auto reaches_machine = [](const Entry& e) {
         for (const char* word : {"LD", "ST", "ldm_t", "stm_t", "irq_work", "primask", "idle_spin"})
@@ -241,73 +256,160 @@ bool write_native_pages(const fs::path& source,
     for (const auto& [pc, e] : entries) pages[pc >> 10].push_back(&e);
     std::map<uint32_t, std::ostringstream> files;              /* 4 KiB per file */
     std::ostringstream dispatch, header;
-    dispatch << "#include \"m0_native_glue.h\"\n#include \"m0_native_pages.h\"\n#include \"samd21.h\"\n"
-                "/* Flash is read-only here: translated code never re-reads its opcodes.\n"
-                " * A page returns 0 (nothing run), 1 (run, the clock has been ticked: a\n"
-                " * machine access or an exception return) or 2 (run, cycles on the\n"
-                " * clock, nothing else can have happened inside `room`): the next page\n"
-                " * is entered at once, and the machine ticks once when the chain stops. */\n"
-                "int m0_native_step(M0Cpu *m) {\n"
-                "  uint32_t room = samd21_room((const Samd21 *)m->board);\n"
-                "  if (!room) return 0;\n"
-                "  const uint64_t start = m->cycles;\n  int ran = 0;\n"
-                "  for (;;) {\n"
-                "    uint32_t pc = m->r[15], used = (uint32_t)(m->cycles - start);\n"
-                "    if (pc - M0_FLASH_BASE >= " << rom_size << "u || used >= room) break;\n"
-                "    const uint32_t left = room - used;\n    int r;\n"
-                "    switch (pc >> 10) {\n";
+    if (generic) {
+        dispatch << "#include \"m0_native_glue.h\"\n#include \"m0_native_pages.h\"\n"
+                    "/* Flash is read-only here: translated code never re-reads its opcodes.\n"
+                    " * A page returns 0 (nothing run), 1 (run and clock ticked: machine\n"
+                    " * access or exception return), 2 (run, cycles on the clock), or 3\n"
+                    " * (instruction budget exhausted, cycles on the clock). */\n"
+                    "uint32_t m0_native_run(M0Cpu *m, uint32_t budget) {\n"
+                    "  if (!budget || m->fault) return 0;\n"
+                    "  uint32_t room = m0_machine_room((const M0Machine *)m->board);\n"
+                    "  if (!room) return 0;\n"
+                    "  const uint64_t start = m->cycles;\n"
+                    "  uint32_t steps = budget, ran = 0;\n"
+                    "  for (;;) {\n"
+                    "    if (!steps) break;\n"
+                    "    uint32_t pc = m->r[15];\n"
+                    "    if (pc - M0_FLASH_BASE >= " << rom_size << "u || m->fault) break;\n"
+                    "    uint32_t used = (uint32_t)(m->cycles - start);\n"
+                    "    if (used >= room) break;\n"
+                    "    uint32_t left = room - used, before = steps;\n"
+                    "    int r;\n"
+                    "    switch (pc >> 10) {\n";
+    } else {
+        dispatch << "#include \"m0_native_glue.h\"\n#include \"m0_native_pages.h\"\n#include \"samd21.h\"\n"
+                    "/* Flash is read-only here: translated code never re-reads its opcodes.\n"
+                    " * A page returns 0 (nothing run), 1 (run, the clock has been ticked: a\n"
+                    " * machine access or an exception return) or 2 (run, cycles on the\n"
+                    " * clock, nothing else can have happened inside `room`): the next page\n"
+                    " * is entered at once, and the machine ticks once when the chain stops. */\n"
+                    "int m0_native_step(M0Cpu *m) {\n"
+                    "  uint32_t room = samd21_room((const Samd21 *)m->board);\n"
+                    "  if (!room) return 0;\n"
+                    "  const uint64_t start = m->cycles;\n  int ran = 0;\n"
+                    "  for (;;) {\n"
+                    "    uint32_t pc = m->r[15], used = (uint32_t)(m->cycles - start);\n"
+                    "    if (pc - M0_FLASH_BASE >= " << rom_size << "u || used >= room) break;\n"
+                    "    const uint32_t left = room - used;\n    int r;\n"
+                    "    switch (pc >> 10) {\n";
+    }
     for (const auto& [page, list] : pages) {
         std::ostringstream& out = files[(page << 10) >> 12];
         if (out.tellp() == 0) out << "#include \"m0_native_glue.h\"\n#include \"m0_native_pages.h\"\n";
         std::ostringstream name;
         name << "m0_page_" << std::hex << page;
-        header << "int " << name.str() << "(M0Cpu *m, uint32_t pc, uint32_t room);\n";
-        dispatch << "    case 0x" << std::hex << page << "u: r = " << name.str() << "(m, pc, left); break;\n";
-        out << "int " << name.str() << "(M0Cpu *m, uint32_t pc, uint32_t room) {\n"
-               "uint32_t c = 0; int hw = 0; (void)hw;\nswitch (pc) {\n";
-        for (const Entry* e : list)
-            out << "case 0x" << std::hex << e->pc << "u: if (room < " << std::dec << bound[e->pc]
-                << "u) return 0; goto i_" << std::hex << e->pc << ";\n";
-        out << "default: return 0;\n}\n";
+        if (generic) {
+            header << "int " << name.str() << "(M0Cpu *m, uint32_t pc, uint32_t room, uint32_t *steps);\n";
+            dispatch << "    case 0x" << std::hex << page << "u: r = " << name.str() << "(m, pc, left, &steps); break;\n";
+            out << "int " << name.str() << "(M0Cpu *m, uint32_t pc, uint32_t room, uint32_t *steps) {\n"
+                   "uint32_t c = 0, left = *steps; int hw = 0; (void)hw;\nswitch (pc) {\n";
+            for (const Entry* e : list)
+                out << "case 0x" << std::hex << e->pc << "u: if (room < " << std::dec << bound[e->pc]
+                    << "u) return 0; goto i_" << std::hex << e->pc << ";\n";
+            out << "default: return 0;\n}\n";
+        } else {
+            header << "int " << name.str() << "(M0Cpu *m, uint32_t pc, uint32_t room);\n";
+            dispatch << "    case 0x" << std::hex << page << "u: r = " << name.str() << "(m, pc, left); break;\n";
+            out << "int " << name.str() << "(M0Cpu *m, uint32_t pc, uint32_t room) {\n"
+                   "uint32_t c = 0; int hw = 0; (void)hw;\nswitch (pc) {\n";
+            for (const Entry* e : list)
+                out << "case 0x" << std::hex << e->pc << "u: if (room < " << std::dec << bound[e->pc]
+                    << "u) return 0; goto i_" << std::hex << e->pc << ";\n";
+            out << "default: return 0;\n}\n";
+        }
         std::set<uint32_t> here;
         for (const Entry* e : list) here.insert(e->pc);
         for (size_t i = 0; i < list.size(); ++i) {
             const Entry& e = *list[i];
             const uint32_t next = e.pc + e.size;
+            const BranchInfo info = branch_info(e);
             std::ostringstream line;
             line << std::hex;
             if (leaders.count(e.pc))
                 line << "L_" << e.pc << ": if ((int32_t)(room - c) < " << std::dec << bound[e.pc] << std::hex
-                     << ") { m->r[15] = 0x" << e.pc << "u; goto out; }\n";
-            line << "i_" << e.pc << ": { uint32_t cyc = 1; int br = 0; uint32_t bt = 0; (void)bt; (void)br;\n"
-                 << e.body << "\nc += cyc;\n";
-            uint32_t target = 0;
-            const int kind = branch_of(e, &target);
-            if (kind) {
-                line << "if (br) { ";
-                if (kind == 1 && here.count(target))
-                    line << "if (hw) { m->r[15] = 0x" << target << "u; goto out; } goto L_" << target << ";";
-                else if (kind == 1) line << "m->r[15] = 0x" << target << "u; goto out;";
-                else line << "m0_native_branch(m, bt); hw = bt >= 0xfffffff0u; goto out;";
-                line << " }\n";
+                     << ") { m->r[15] = 0x" << e.pc << "u; goto out_norm; }\n";
+            if (!generic) {
+                line << "i_" << e.pc << ": { uint32_t cyc = 1; int br = 0; uint32_t bt = 0; (void)bt; (void)br;\n"
+                     << e.body << "\nc += cyc;\n";
+                if (info.kind) {
+                    line << "if (br) { ";
+                    if (info.kind == 3) line << "m->r[15] = bt & ~1u; goto out_norm;";
+                    else if (info.kind == 1 && here.count(info.target))
+                        line << "if (hw) { m->r[15] = 0x" << info.target << "u; goto out_hw; } goto L_" << info.target << ";";
+                    else if (info.kind == 1) line << "m->r[15] = 0x" << info.target << "u; goto out_norm;";
+                    else line << "if (bt >= 0xfffffff0u) { m->cycles += c; c = 0; } m->r[15] = 0x" << next
+                              << "u; m0_native_branch(m, bt); if (m->fault || bt >= 0xfffffff0u) hw = 1; goto out_norm;";
+                    line << " }\n";
+                }
+                if (reaches_machine(e)) line << "if (hw) { m->r[15] = 0x" << next << "u; goto out_hw; }\n";
+                line << "}\n";
+                const bool flows = !unconditional(e);
+                const bool adjacent = i + 1 < list.size() && list[i + 1]->pc == next;
+                if (flows && !adjacent) line << "m->r[15] = 0x" << next << "u; goto out_norm;\n";
+                out << line.str();
+                continue;
             }
-            if (reaches_machine(e)) line << "if (hw) { m->r[15] = 0x" << next << "u; goto out; }\n";
-            line << "}\n";
-            const bool flows = !unconditional(e);
+            /* generic machine: bounded chain, per-instruction budget, exact PC/fault state */
+            line << "i_" << e.pc << ": {\n"
+                 << "m->r[15] = 0x" << next << "u;\n"
+                 << "--left;\n"
+                 << "uint32_t cyc = 1; int br = 0; uint32_t bt = 0; int blocal = 0; (void)bt; (void)br; (void)blocal;\n"
+                 << e.body << "\n";
+            if (info.kind == 1) {
+                line << "if (br) m->r[15] = 0x" << info.target << "u;\n";
+            } else if (info.kind == 2) {
+                line << "if (br) {\n"
+                     << "  if (bt >= 0xfffffff0u) { m->cycles += c; c = 0; }\n"
+                     << "  m->r[15] = 0x" << next << "u;\n"
+                     << "  m0_native_branch(m, bt);\n"
+                     << "  if (m->fault || bt >= 0xfffffff0u) hw = 1;\n"
+                     << "}\n";
+            } else if (info.kind == 3) {
+                line << "if (br) m->r[15] = bt & ~1u;\n";
+            }
+            line << "c += cyc;\n"
+                 << "if (hw) goto out_hw;\n"
+                 << "if (left == 0) goto out_budget;\n";
+            if (info.kind == 1) {
+                if (here.count(info.target)) line << "if (br) goto L_" << info.target << ";\n";
+                else line << "if (br) goto out_norm;\n";
+            } else if (info.kind == 2 || info.kind == 3) {
+                line << "if (br) goto out_norm;\n";
+            }
             const bool adjacent = i + 1 < list.size() && list[i + 1]->pc == next;
-            if (flows && !adjacent) line << "m->r[15] = 0x" << next << "u; goto out;\n";
+            if (!adjacent) line << "goto out_norm;\n";
+            line << "}\n";
             out << line.str();
         }
-        out << "out: if (hw) { m0_native_finish(m, c); return 1; }\nm->cycles += c; return 2;\n}\n";
+        if (generic)
+            out << "out_hw: *steps = left; m0_native_finish(m, c); return 1;\n"
+                   "out_budget: *steps = 0; m->cycles += c; return 3;\n"
+                   "out_norm: *steps = left; m->cycles += c; return 2;\n}\n";
+        else
+            out << "out_hw: if (hw) { m0_native_finish(m, c); return 1; }\n"
+                   "out_norm: m->cycles += c; return 2;\n}\n";
     }
     for (auto& [file, text] : files) {
         std::ofstream unit(source / ("m0_native_page_" + [&] { std::ostringstream n; n << std::hex << (file << 12); return n.str(); }() + ".c"));
         unit << text.str();
         if (!unit) { error = "Cannot write M0+ native page"; return false; }
     }
-    dispatch << "    default: r = 0; break;\n    }\n"
-                "    if (!r) break;\n    ran = 1;\n    if (r == 1) return 1;\n  }\n"
-                "  if (ran && m->event) m->event(m->board, m, 0);\n  return ran;\n}\n";
+    if (generic) {
+        dispatch << "    default: r = 0; break;\n    }\n"
+                    "    if (!r) break;\n"
+                    "    ran += before - steps;\n"
+                    "    if (r == 1) return ran;\n"
+                    "    if (r == 3) { if (m->event) m->event(m->board, m, 0); return ran; }\n"
+                    "  }\n"
+                    "  if (ran && m->event) m->event(m->board, m, 0);\n"
+                    "  return ran;\n}\n"
+                    "int m0_native_step(M0Cpu *m) { return m0_native_run(m, 1) != 0; }\n";
+    } else {
+        dispatch << "    default: r = 0; break;\n    }\n"
+                    "    if (!r) break;\n    ran = 1;\n    if (r == 1) return 1;\n  }\n"
+                    "  if (ran && m->event) m->event(m->board, m, 0);\n  return ran;\n}\n";
+    }
     std::ofstream(source / "m0_native.c") << dispatch.str();
     std::ofstream(source / "m0_native_pages.h") << header.str();
     (void)base;
@@ -360,7 +462,11 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
         std::vector<fs::path> shared = {runtime_dir / "m0_cpu.h", runtime_dir / "m0_cpu.c",
                                         runtime_dir / "m0_machine.h", runtime_dir / "m0_machine.c",
                                         partial};
-        if (system != SystemId::meta) shared.push_back(host);
+        if (system != SystemId::meta) {
+            shared.push_back(host);
+            shared.push_back(runtime_dir / "m0_machine_native.c");
+            shared.push_back(runtime_dir / "m0_native_glue.h");
+        }
         for (const fs::path& file : shared) {
             ec.clear();
             fs::copy_file(file, source / file.filename(), fs::copy_options::overwrite_existing, ec);
@@ -495,18 +601,24 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                 } else if ((op & 0xff00u) >= 0x4400u && (op & 0xff00u) <= 0x4600u) {
                     const unsigned dst = (op & 7u) | ((op >> 4) & 8u), src = (op >> 3) & 15u;
                     const unsigned kind = (op >> 8) & 3u;
-                    body << std::dec;
-                    if (kind == 1) body << "addSetCond(regs[" << dst << "], ~regs[" << src << "], 1);";
+                    const std::string pcval = "0x" + [&] { std::ostringstream o; o << std::hex << (pc + 4u); return o.str(); }() + "u";
+                    auto operand = [&](unsigned r) {
+                        return r == 15 ? pcval : "regs[" + std::to_string(r) + "]";
+                    };
+                    if (kind == 1) body << "addSetCond(" << operand(dst) << ", ~" << operand(src) << ", 1);";
                     else {
-                        body << "{ uint32_t v = " << (kind == 0 ? "regs[" + std::to_string(dst) + "] + " : "")
-                             << "regs[" << src << "]; ";
-                        if (dst == 15) body << "BRANCH(v);"; else body << "regs[" << dst << "] = v;";
+                        body << "{ uint32_t v = ";
+                        if (kind == 0) body << operand(dst) << " + ";
+                        body << operand(src) << "; ";
+                        if (dst == 15) body << "BRANCH_LOCAL(v);"; else body << "regs[" << std::to_string(dst) << "] = v;";
                         body << " }";
                     }
-                    body << std::hex;
                 } else if ((op & 0xff00u) == 0x4700u) {
                     const unsigned src = (op >> 3) & 15u;
-                    body << std::dec << "{ uint32_t to = regs[" << src << "]; " << std::hex;
+                    const std::string srcval = src == 15
+                        ? "0x" + [&] { std::ostringstream o; o << std::hex << (pc + 4u); return o.str(); }() + "u"
+                        : "regs[" + std::to_string(src) + "]";
+                    body << "{ uint32_t to = " << srcval << "; ";
                     if (op & 0x80u) body << "if (T == TGT_POKITTO) { pk_blx(op); stepTicks = 0; cyc = 2; } else { regs[14] = 0x"
                                              << ((pc + 2u) | 1u) << "u; BRANCH(to); }";
                     else body << "BRANCH(to);";
@@ -551,15 +663,14 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                     body << "regs[" << dst << "] = " << cast[kind] << "regs[" << src << "];";
                 } else if ((op & 0xff00u) == 0xba00u) {
                     const unsigned dst = op & 7u, src = (op >> 3) & 7u, kind = (op >> 6) & 3u;
+                    if (kind == 2) continue;
                     if (kind == 0) body << "regs[" << dst << "] = __builtin_bswap32(regs[" << src << "]);";
                     else if (kind == 1) body << "{ uint32_t v = regs[" << src << "]; regs[" << dst << "] = ((v & 0xff00ff00u) >> 8) | ((v & 0x00ff00ffu) << 8); }";
-                    else if (kind == 3) body << "{ uint32_t v = regs[" << src << "]; regs[" << dst << "] = (uint32_t)(int32_t)(int16_t)(uint16_t)(((v & 255u) << 8) | ((v >> 8) & 255u)); }";
-                    else body << "regs[" << dst << "] = regs[" << src << "];";
+                    else body << "{ uint32_t v = regs[" << src << "]; regs[" << dst << "] = (uint32_t)(int32_t)(int16_t)(uint16_t)(((v & 255u) << 8) | ((v >> 8) & 255u)); }";
                 } else if ((op & 0xff00u) == 0xb600u) {
-                    if ((op & 0xffefu) == 0xb662u) {
-                        body << "primask = " << !!(op & 0x10u) << "; ";
-                        if (!(op & 0x10u)) body << "irq_work();";
-                    } else body << ";";
+                    if ((op & 0xffefu) != 0xb662u) continue;
+                    body << "primask = " << !!(op & 0x10u) << "; ";
+                    if (!(op & 0x10u)) body << "irq_work();";
                 }
                 else if ((op & 0xfe00u) == 0xb400u) {
                     const unsigned list = (op & 0xffu) | ((op & 0x100u) << 6);
@@ -632,30 +743,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                     body << "if ((uint32_t)flash[pc + 2u] + ((uint32_t)flash[pc + 3u] << 8) != 0x"
                          << op2 << "u) break; regs[14] = 0x" << ((pc + 4u) | 1u)
                          << "u; BRANCH(0x" << to << "u); cyc = 3;";
-                } else if ((op & 0xf800u) == 0xf000u && pc - base + 3u < bytes.size()) {
-                    const uint16_t op2 = half(bytes, pc - base + 2u);
-                    const unsigned sysm = op2 & 255u, reg = (op2 >> 8) & 15u;
-                    body << "if ((uint32_t)flash[pc + 2u] + ((uint32_t)flash[pc + 3u] << 8) != 0x"
-                         << op2 << "u) break; cyc = 4; regs[15] = 0x" << pc + 6u << "u; ";
-                    if (op == 0xf3efu && (op2 & 0xf000u) == 0x8000u) {
-                        body << "{ uint32_t v = 0, apsr = (uint32_t)fN << 31 | (uint32_t)fZ << 30 | (uint32_t)fC << 29 | (uint32_t)fV << 28; "
-                                "uint32_t ipsr = T == TGT_META ? (uint32_t)exc_active() : 0; ";
-                        if (sysm <= 3) body << "v = apsr " << (sysm & 1u ? "| ipsr" : "") << "; ";
-                        else if (sysm >= 5 && sysm <= 7 && (sysm & 1u)) body << "v = ipsr " << (sysm == 7 ? "| apsr" : "") << "; ";
-                        else if (sysm == 8 || sysm == 9) body << "v = regs[13]; ";
-                        else if (sysm == 16) body << "v = (uint32_t)primask; ";
-                        body << "regs[" << std::dec << reg << std::hex << "] = v; }";
-                    } else if ((op & 0xfff0u) == 0xf380u && (op2 & 0xff00u) == 0x8800u) {
-                        body << "{ uint32_t v = regs[" << std::dec << (op & 15u) << std::hex << "]; ";
-                        if (sysm <= 3) body << "fN = v >> 31; fZ = (v >> 30) & 1u; fC = (v >> 29) & 1u; fV = (v >> 28) & 1u; ";
-                        else if (sysm == 8 || sysm == 9) body << "regs[13] = v & ~3u; ";
-                        else if (sysm == 16) body << "primask = v & 1u; irq_work(); ";
-                        body << "}";
-                    }
-                } else if ((op & 0xf800u) == 0xe800u || (op & 0xf800u) == 0xf800u)
-                    body << "regs[15] = 0x" << pc + 6u << "u;";
-                else if ((op & 0xff00u) == 0xbf00u || (op & 0xff00u) == 0xbe00u ||
-                         (op & 0xfe00u) == 0xde00u || (op & 0xf000u) == 0xb000u) body << ";";
+                } else if ((op & 0xff00u) == 0xbf00u || (op & 0xff00u) == 0xbe00u) body << ";";
                 else continue;
                 bodies[pc] = {op, body.str()};
                 std::ostringstream entry;
@@ -674,7 +762,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                          << "(T, pc, op, waits, cycles);\n";
             }
             if (system != SystemId::meta && (!code || !dispatch)) { error = "Cannot write gm0 native entries"; return false; }
-            if (system == SystemId::meta && !write_native_pages(source, bodies, base, bytes, error))
+            if (!write_native_pages(source, bodies, base, bytes, error, system != SystemId::meta))
                 return false;
         }
         {
@@ -693,134 +781,6 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
             bundle << "#include <stdint.h>\nextern const uint8_t m0_rom[" << bytes.size()
                    << "];\n#define gm0_bundle_data m0_rom\n#define gm0_bundle_name \"firmware.bin\"\n";
             if (!bundle) { error = "Cannot write embedded firmware declaration"; return false; }
-        }
-        if (system != SystemId::meta) {
-            std::ofstream code(source / "m0_native.c");
-            code << "#include \"m0_cpu.h\"\n"
-                    "/* Fixed flash addresses dispatch to constant Thumb opcodes. "
-                    "RAM code and modified flash fall back to m0_cpu_step. */\n"
-                    "int m0_native_step(M0Cpu *m) {\n"
-                    "  if (m->fault) return 0;\n"
-                    "  switch (m->r[15]) {\n";
-            for (uint32_t pc : compiled) {
-                const size_t i = pc - base;
-                const uint16_t op = uint16_t(bytes[i]) | uint16_t(bytes[i + 1]) << 8;
-                const bool wide = (op & 0xf800u) >= 0xe800u && i + 3 < bytes.size();
-                const uint16_t op2 = wide ? uint16_t(bytes[i + 2]) | uint16_t(bytes[i + 3]) << 8 : 0;
-                code << "  case 0x" << std::hex << pc << "u:\n"
-                     << "    if (m0_native_code(m, 0x" << pc << "u, 2) != 0x" << op << "u";
-                if (wide) code << " || m0_native_code(m, 0x" << pc + 2 << "u, 2) != 0x" << op2 << "u";
-                code << ") break;\n";
-                if ((op & 0xf800u) == 0x2000u) { // MOVS Rd, #imm8
-                    const unsigned imm = op & 255u, dst = (op >> 8) & 7u;
-                    code << "    m->r[15] = 0x" << pc + 2 << "u; m->r[" << dst
-                         << "] = 0x" << imm << "u; m->n = 0; m->z = " << (imm == 0 ? 1 : 0)
-                         << "; m0_native_finish(m, 1); return 1;\n";
-                } else if ((op & 0xe000u) == 0x2000u) { // CMP/ADD/SUB immediate
-                    const unsigned dst = (op >> 8) & 7u, imm = op & 255u;
-                    const unsigned kind = (op >> 11) & 3u;
-                    code << "    m->r[15] = 0x" << pc + 2 << "u; ";
-                    if (kind == 1) code << "(void)m0_native_sub(m, m->r[" << dst << "], 0x" << imm << "u); ";
-                    else code << "m->r[" << dst << "] = m0_native_" << (kind == 2 ? "add" : "sub")
-                              << "(m, m->r[" << dst << "], " << (kind == 2 ? "0x" : "0x") << imm
-                              << "u" << (kind == 2 ? ", 0" : "") << "); ";
-                    code << "m0_native_finish(m, 1); return 1;\n";
-                } else if ((op & 0xf800u) == 0x1800u) { // ADD/SUB low registers or imm3
-                    const unsigned dst = op & 7u, lhs = (op >> 3) & 7u, rhs = (op >> 6) & 7u;
-                    code << "    m->r[15] = 0x" << pc + 2 << "u; m->r[" << dst
-                         << "] = m0_native_" << (op & 0x200u ? "sub" : "add") << "(m, m->r["
-                         << lhs << "], " << (op & 0x400u ? "0x" : "m->r[") << rhs
-                         << (op & 0x400u ? "u" : "]") << (op & 0x200u ? "" : ", 0")
-                         << "); m0_native_finish(m, 1); return 1;\n";
-                } else if ((op & 0xf800u) == 0x4800u) { // literal load
-                    const unsigned dst = (op >> 8) & 7u;
-                    const uint32_t address = ((pc + 4u) & ~3u) + ((op & 255u) << 2);
-                    code << "    m->r[15] = 0x" << pc + 2 << "u; m->r[" << dst
-                         << "] = m0_native_code(m, 0x" << address
-                         << "u, 4); m0_native_finish(m, 2); return 1;\n";
-                } else if ((op & 0xe000u) == 0x6000u || (op & 0xf000u) == 0x8000u) {
-                    const unsigned dst = op & 7u, src = (op >> 3) & 7u;
-                    const unsigned width = (op & 0xf000u) == 0x8000u ? 2u : (op & 0x1000u ? 1u : 4u);
-                    const unsigned offset = ((op >> 6) & 31u) * width;
-                    code << "    m->r[15] = 0x" << pc + 2 << "u; ";
-                    if (op & 0x0800u) code << "m->r[" << dst << "] = m->read(m->board, m->r["
-                                           << src << "] + 0x" << offset << "u, " << width << "); ";
-                    else code << "m->write(m->board, m->r[" << src << "] + 0x" << offset
-                              << "u, m->r[" << dst << "], " << width << "); ";
-                    code << "m0_native_finish(m, 2); return 1;\n";
-                } else if ((op & 0xf000u) == 0x9000u) { // SP-relative load/store
-                    const unsigned dst = (op >> 8) & 7u, offset = (op & 255u) << 2;
-                    code << "    m->r[15] = 0x" << pc + 2 << "u; ";
-                    if (op & 0x0800u) code << "m->r[" << dst << "] = m->read(m->board, m->r[13] + 0x"
-                                           << offset << "u, 4); ";
-                    else code << "m->write(m->board, m->r[13] + 0x" << offset << "u, m->r["
-                              << dst << "], 4); ";
-                    code << "m0_native_finish(m, 2); return 1;\n";
-                } else if ((op & 0xf000u) == 0xd000u && ((op >> 8) & 15u) < 14u) {
-                    const uint32_t target = pc + 4u + uint32_t(int32_t(int8_t(op)) * 2);
-                    code << "    if (m0_native_cond(m, " << std::dec << ((op >> 8) & 15u) << std::hex << ")) { m->r[15] = 0x"
-                         << target << "u; m0_native_finish(m, 2); } else { m->r[15] = 0x"
-                         << pc + 2 << "u; m0_native_finish(m, 1); } return 1;\n";
-                } else if ((op & 0xf800u) == 0xe000u) {
-                    const int32_t offset = (int32_t)((op & 0x7ffu) << 21) >> 20;
-                    code << "    m->r[15] = 0x" << pc + 4u + uint32_t(offset)
-                         << "u; m0_native_finish(m, 2); return 1;\n";
-                } else if (op == 0xbf00u) { // NOP
-                    code << "    m->r[15] = 0x" << pc + 2
-                         << "u; m0_native_finish(m, 1); return 1;\n";
-                } else {
-                    code << "    m0_cpu_execute(m, 0x" << pc << "u, 0x" << op
-                         << "u, 0x" << op2 << "u); return 1;\n";
-                }
-            }
-            code << "  default: break;\n  }\n  return 0;\n}\n";
-            if (!code) { error = "Cannot write M0+ C translation"; return false; }
-        }
-        /* Keep each C translation unit bounded. A large ROM with a long
-         * straight-line walk otherwise gives GCC one enormous switch and
-         * minutes of compilation even for a 64 KiB synthetic image. */
-        if (system != SystemId::meta) {
-            std::ifstream generated(source / "m0_native.c");
-            const std::string all(std::istreambuf_iterator<char>{generated}, {});
-            std::map<uint32_t, std::string> pages;
-            const size_t first = all.find("  case 0x");
-            const size_t end = all.find("  default: break;", first == std::string::npos ? 0 : first);
-            if (end == std::string::npos) {
-                error = "Cannot partition M0+ translation"; return false;
-            }
-            /* No case at all (no coverage): an empty dispatcher, all interpreted. */
-            for (size_t at = first; at < end;) {
-                const size_t next = all.find("  case 0x", at + 1);
-                const size_t stop = next == std::string::npos || next > end ? end : next;
-                const uint32_t pc = static_cast<uint32_t>(std::stoul(all.substr(at + 9), nullptr, 16));
-                pages[pc & ~0xfffu] += all.substr(at, stop - at);
-                at = stop;
-            }
-            for (const auto& entry : fs::directory_iterator(source)) {
-                const auto name = entry.path().filename().string();
-                if (name.starts_with("m0_native_page_") && entry.path().extension() == ".c")
-                    fs::remove(entry.path(), ec);
-            }
-            std::ofstream dispatch(source / "m0_native.c");
-            dispatch << "#include \"m0_cpu.h\"\n";
-            for (const auto& [page, body] : pages) {
-                std::ostringstream symbol;
-                symbol << "m0_native_page_" << std::hex << page;
-                std::ofstream unit(source / (symbol.str() + ".c"));
-                unit << "#include \"m0_cpu.h\"\nint " << symbol.str()
-                     << "(M0Cpu *m) {\n  switch (m->r[15]) {\n" << body
-                     << "  default: break;\n  }\n  return 0;\n}\n";
-                if (!unit) { error = "Cannot write M0+ native page"; return false; }
-                dispatch << "int " << symbol.str() << "(M0Cpu *m);\n";
-            }
-            dispatch << "int m0_native_step(M0Cpu *m) {\n  if (m->fault) return 0;\n"
-                        "  switch (m->r[15] & ~0xfffu) {\n";
-            for (const auto& [page, body] : pages) {
-                dispatch << "  case 0x" << std::hex << page << "u: return m0_native_page_"
-                         << page << "(m);\n";
-            }
-            dispatch << "  default: return 0;\n  }\n}\n";
-            if (!dispatch) { error = "Cannot write M0+ native dispatcher"; return false; }
         }
         {
             std::ofstream status(output / "native-status.txt");
@@ -905,7 +865,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                      "set(CMAKE_C_STANDARD 11)\n"
                      "file(GLOB M0_PAGES CONFIGURE_DEPENDS src/m0_native_page_*.c)\n"
                      "add_executable(m0_native_pc src/m0_native_host.c src/m0_native.c ${M0_PAGES} "
-                     "src/m0_rom.c src/m0_cpu.c src/m0_machine.c)\n"
+                     "src/m0_rom.c src/m0_cpu.c src/m0_machine.c src/m0_machine_native.c)\n"
                      "set_property(GLOBAL PROPERTY JOB_POOLS m0_compile=4)\n"
                      "set_property(TARGET m0_native_pc PROPERTY JOB_POOL_COMPILE m0_compile)\n"
                      "target_compile_options(m0_native_pc PRIVATE -O2)\n"
@@ -928,7 +888,8 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                      "endif()\n";
             if (!cmake) { error = "Cannot write M0+ native build"; return false; }
             project::PcProgram host; host.exe = "m0_native_pc"; host.olevel = "2";
-            host.sources = {"src/m0_native_host.c", "src/m0_native.c", "src/m0_rom.c", "src/m0_cpu.c", "src/m0_machine.c"};
+            host.sources = {"src/m0_native_host.c", "src/m0_native.c", "src/m0_rom.c", "src/m0_cpu.c",
+                            "src/m0_machine.c", "src/m0_machine_native.c"};
             host.globs = {"src/m0_native_page_*.c"}; host.sdl2 = false;
             host.defines = {std::string("M0_FLASH_BASE=") + (system == SystemId::meta ? "0x4000u" : "0u"),
                             std::string("M0_RAM_BASE=") + (system == SystemId::meta ? "0x20000000u" : "0x10000000u")};

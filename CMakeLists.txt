@@ -894,6 +894,10 @@ if(BUILD_TESTS)
     add_test(NAME m0plus_native_end_to_end
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_m0plus_e2e.py"
                 "$<TARGET_FILE:m0recomp>")
+    add_test(NAME m0plus_random
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_m0plus_random.py"
+                "$<TARGET_FILE:m0recomp>")
+    set_tests_properties(m0plus_random PROPERTIES TIMEOUT 600)
     add_test(NAME one_translator_per_processor
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/test_one_translator.py")
     add_test(NAME compile_batch_source_systems

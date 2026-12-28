@@ -4534,6 +4534,7 @@ static void step_debug(uint32_t pc, uint32_t op) {
 }
 
 #define BRANCH(t) do { regs[15] = ((t) & ~1u) + 2u; cyc = 2; } while (0)
+#define BRANCH_LOCAL(t) BRANCH(t)
 
 #ifdef GM0_NATIVE_TRANSLATION
 /* Keep the generated dispatcher out of the target-specialised interpreter:

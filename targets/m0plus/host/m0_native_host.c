@@ -6,7 +6,7 @@
 
 extern const uint8_t m0_rom[];
 extern const uint32_t m0_rom_size;
-extern int m0_native_step(M0Cpu *);
+extern uint32_t m0_native_run(M0Cpu *, uint32_t);
 #ifndef M0_FLASH_BASE
 #error "M0_FLASH_BASE missing"
 #endif
@@ -30,9 +30,15 @@ int main(int argc, char **argv) {
     }
     m0_machine_init(&machine, m0_rom, m0_rom_size, M0_FLASH_BASE, M0_RAM_BASE);
     uint32_t done = 0, native = 0;
-    for (; done < steps && !machine.cpu.fault; ++done) {
-        if (!interpret && m0_native_step(&machine.cpu)) ++native;
-        else m0_cpu_step(&machine.cpu);
+    while (done < steps && !machine.cpu.fault) {
+        if (interpret) {
+            m0_cpu_step(&machine.cpu);
+            ++done;
+        } else {
+            const uint32_t ran = m0_native_run(&machine.cpu, steps - done);
+            if (ran) { native += ran; done += ran; }
+            else { m0_cpu_step(&machine.cpu); ++done; }
+        }
     }
     uint32_t hash = 0x811c9dc5u;
     for (unsigned i = 0; i < 16; ++i) hash = hash_word(hash, machine.cpu.r[i]);

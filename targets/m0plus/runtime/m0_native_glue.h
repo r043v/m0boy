@@ -36,6 +36,7 @@ extern const uint8_t m0_rom[];
 #define setNZ(r) m0_native_nz(m, (r))
 #define addSetCond(a, b, k) m0_native_add(m, (a), (b), (unsigned)(k))
 #define BRANCH(t) do { cyc = 2; br = 1; bt = (t); } while (0)
+#define BRANCH_LOCAL(t) do { cyc = 2; br = 1; bt = (t); blocal = 1; } while (0)
 #define LD32(a) m0_ld(m, (a), 4, &c, &hw)
 #define LD16(a) m0_ld(m, (a), 2, &c, &hw)
 #define LD8(a) m0_ld(m, (a), 1, &c, &hw)
@@ -79,7 +80,8 @@ static inline void m0_ldm(M0Cpu *m, uint32_t a, uint32_t list, uint32_t *c, int 
     for (; list; list &= list - 1, a += 4) m->r[__builtin_ctz(list)] = m0_ld(m, a, 4, c, hw);
 }
 static inline void m0_native_branch(M0Cpu *m, uint32_t t) {
-    if (t >= 0xfffffff0u) m0_cpu_exc_return(m, t);
+    if (t == 0xfffffff1u || t == 0xfffffff9u) m0_cpu_exc_return(m, t);
+    else if (!(t & 1u)) m->fault = 1;
     else m->r[15] = t & ~1u;
 }
 /* a poll loop (load, compare, branch back) whose value only an event can
