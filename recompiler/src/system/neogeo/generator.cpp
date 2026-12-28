@@ -69,6 +69,14 @@ std::vector<uint8_t> read_starts(const std::vector<fs::path> &paths, const NgRom
             starts.clear();
             return starts;
         }
+        std::string first;
+        if (!std::getline(in, first) || !deepeel::is_cov_header(first)) {
+            error = "Expected a deepeel coverage v1 file: " + path.string();
+            starts.clear();
+            return starts;
+        }
+        in.clear();
+        in.seekg(0);
         deepeel::each_cov_line(in, [&](const deepeel::CovLine &line) {
             uint16_t ram_addr = 0;
             std::vector<uint8_t> ram_bytes;

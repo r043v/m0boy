@@ -99,6 +99,11 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
             for (const auto& path : o.coverage) {
                 std::ifstream in(path);
                 if (!in) throw std::runtime_error("Cannot read coverage file: " + path.string());
+                std::string first;
+                if (!std::getline(in, first) || !m0boy::deepeel::is_cov_header(first))
+                    throw std::runtime_error("Expected a deepeel coverage v1 file: " + path.string());
+                in.clear();
+                in.seekg(0);
                 m0boy::deepeel::each_cov_head(in, [&](const m0boy::deepeel::CovLine& l) {
                     if (l.at() < rom_bytes) emit.starts.push_back(l.at());
                 });
