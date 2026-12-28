@@ -479,6 +479,10 @@ typedef struct {
                       Not part of a copy of the machine: saturn_select() again after one, as after a state load. */
     uint8_t system_reset_pending;   /* SYSRES reached its completion time; reset at the end of the current device tick */
     SaturnSmpcPort smpc_port[2], smpc_port_latch[2];   /* host attachments and their INTBACK sample (ST-169 3.3) */
+    /* SCU timers and SCSP request edge (ST-097 2.2, ST-210 30/31): outside the frozen state layout. */
+    uint16_t scu_timer0_count, scu_timer1_value;
+    uint32_t scu_timer1_cycles;
+    uint8_t scu_timer0_line, sound_req;
 
     void (*observe)(void *user, SaturnAccess access, uint32_t addr, uint8_t value);
     // Optional whole-access probe (one call per CPU/DMA bus access, with the value read or written, the pc and the CPU): hardware tracing.

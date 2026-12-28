@@ -829,6 +829,55 @@ static inline uint32_t line_of(Saturn *s, uint32_t phase, uint32_t lc, uint32_t 
     return idx;
 }
 
+// SCU timer 1 mode register (ST-097 3.4): bit 8 = T1MD (0 each line, 1 only on Timer 0 lines), bit 0 = TENB.
+static uint32_t scu_t1md(const Saturn *s)
+{
+    const uint8_t *scu = s->state.scu;
+    return (uint32_t)scu[0x98] << 24 | (uint32_t)scu[0x99] << 16 | (uint32_t)scu[0x9a] << 8 | scu[0x9b];
+}
+
+// Timer 1 counts down at about 7 MHz (one count every four master clocks; ST-097 2.2, ST-210 No. 31).
+static void scu_timer1_advance(Saturn *s, unsigned cycles)
+{
+    if (!(scu_t1md(s) & 1u)) { s->scu_timer1_value = 0; s->scu_timer1_cycles = 0; return; }
+    if (!s->scu_timer1_value) { s->scu_timer1_cycles = 0; return; }
+    s->scu_timer1_cycles += cycles;
+    while (s->scu_timer1_value && s->scu_timer1_cycles >= 4u) {
+        s->scu_timer1_cycles -= 4u;
+        if (--s->scu_timer1_value == 0) {
+            const uint32_t md = scu_t1md(s);
+            if (!(md & 0x100u) || s->scu_timer0_line) { raise_irq(s, 4); trigger(s, 4); }
+        }
+    }
+    if (!s->scu_timer1_value) s->scu_timer1_cycles = 0;
+}
+
+// One H-Blank-IN edge at a line boundary: Timer 0 is cleared by V-Blank-OUT and incremented by H-Blank-IN (ST-097
+// 2.2/figure 2.12, ST-210 No. 30); Timer 1 reloads T1S at H-Blank when stopped (ST-210 No. 31).  line is the
+// 1-based boundary in the frame; out_lines is the V-Blank-OUT position.
+static void scu_timer_line(Saturn *s, uint32_t line, uint32_t frame_lines, uint32_t out_lines)
+{
+    const uint8_t *scu = s->state.scu;
+    const uint32_t t0c = ((uint32_t)scu[0x92] << 8 | scu[0x93]) & 0x3ffu;
+    const uint32_t k = line % frame_lines;
+    int t0 = 0;
+    if (k == out_lines) {
+        s->scu_timer0_count = 0;
+        if (t0c == 0) { t0 = 1; raise_irq(s, 3); trigger(s, 3); }
+    }
+    s->scu_timer0_count = (uint16_t)((s->scu_timer0_count + 1u) & 0x3ffu);
+    if (t0c && s->scu_timer0_count == t0c) { t0 = 1; raise_irq(s, 3); trigger(s, 3); }
+    s->scu_timer0_line = (uint8_t)t0;
+    if (scu_t1md(s) & 1u) {
+        if (!s->scu_timer1_value) {
+            uint32_t load = ((uint32_t)(scu[0x96] & 1u) << 8) | scu[0x97];
+            if (!load) load = 512;
+            s->scu_timer1_value = (uint16_t)load;
+            s->scu_timer1_cycles = 0;
+        }
+    } else { s->scu_timer1_value = 0; s->scu_timer1_cycles = 0; }
+}
+
 void saturn_devices_tick(Saturn *s, unsigned cycles)
 {
     uint8_t *oc = s->sh->onchip;
@@ -868,12 +917,18 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
     // The sound CPU: with the 68000 running (SNDON) it executes the driver; without it, the driver's command byte at sound RAM
     // +$700 is acknowledged here (HLE of the BIOS driver).
     if (s->state.snd.on) {
-        if (saturn_snd_tick(s, cycles)) raise_irq(s, 6);
+        const int req = saturn_snd_tick(s, cycles);
+        if (req && !s->sound_req) trigger(s, 5);   // SCU DMA start factor 5: rising edge of Sound Request
+        s->sound_req = (uint8_t)(req != 0);
+        if (req) raise_irq(s, 6);
         if (s->hle && saturn_hle_active(s)) saturn_hle_sound_mix(s);
     }
-    else if (!(s->hle && saturn_hle_active(s))) {
-        if (s->state.sound[0x700] == 0x08) saturn_sound_load_directory(s, s->state.sound[0x702]);
-        if (s->state.sound[0x700]) s->state.sound[0x700] = 0;
+    else {
+        s->sound_req = 0;
+        if (!(s->hle && saturn_hle_active(s))) {
+            if (s->state.sound[0x700] == 0x08) saturn_sound_load_directory(s, s->state.sound[0x702]);
+            if (s->state.sound[0x700]) s->state.sound[0x700] = 0;
+        }
     }
     const uint32_t old = s->state.video_phase;
     uint32_t now = old + cycles;
@@ -887,40 +942,41 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
 #ifdef SATURN_PORT
     // HBlank, the timers, VBlank and the frame all sit on line edges.
     if (first_line > last_line && now < saturn_frame_cycles(s)) {
+        scu_timer1_advance(s, now - old);
         s->state.video_phase = now;
         s->port.beam_stale = 1;
         return;
     }
 #endif
-#if SATURN_HBLANK_EVERY_LINE
+    const uint32_t frame_lines = saturn_frame_lines(s);
+    const unsigned vres_out = (s->state.vdp2_regs[1] >> 4) & 3u;
+    const unsigned out_lines = !saturn_is_pal(s) ? 8u : vres_out == 0 ? 32u : vres_out == 1 ? 24u : 16u;
+    uint32_t elapsed = 0;
     for (uint32_t line = first_line; line <= last_line; line++) {
-#else
-    for (uint32_t line = first_line; line <= last_line && line <= active_lines(s); line++) {
-#endif
+        const int64_t at64 = (int64_t)line * (int64_t)lcyc - (int64_t)old;
+        const uint32_t at = at64 > (int64_t)cycles ? cycles : at64 < (int64_t)elapsed ? elapsed : (uint32_t)at64;
+        scu_timer1_advance(s, at - elapsed);
+        elapsed = at;
+        scu_timer_line(s, line, frame_lines, out_lines);
         // Preserve raster effects before HBlank DMA or the timer handler
         // changes the rotation map and parameter table for later lines.
-        if (line <= 256) {
-            uint8_t *row = s->view.lines[line - 1];
-            memcpy(row, s->state.vdp2_regs, sizeof s->view.lines[0]);
-            memset(row + 4, 0, 8);  // live status and counters are not display inputs
-        }
-        raise_irq(s, 2);
-        trigger(s, 2);
-        slave_blank_irq(s, SATURN_IRQ_SLAVE_HBLANK, 2);
-    }
-    // SCU timer 0 matches T0C, and timer 1 can be gated by the same match.
-    // The timer 1 in-line position (T1S) is not modelled.
-    if (first_line <= last_line) {
-        const uint8_t *scu = s->state.scu;
-        const uint32_t t0c = ((uint32_t)scu[0x92] << 8 | scu[0x93]) & 0x3ff;
-        const uint32_t t1md = (uint32_t)scu[0x98] << 24 | (uint32_t)scu[0x99] << 16 |
-                              (uint32_t)scu[0x9a] << 8 | scu[0x9b];
-        for (uint32_t k = first_line; k <= last_line; k++) {
-            const int t0 = k % saturn_frame_lines(s) == t0c;
-            if (t0) { raise_irq(s, 3); trigger(s, 3); }   // DMA start factors 3 and 4: the timer signals
-            if ((t1md & 1u) && (!(t1md & 0x100u) || t0)) { raise_irq(s, 4); trigger(s, 4); }
+#if SATURN_HBLANK_EVERY_LINE
+        const int hblank = 1;
+#else
+        const int hblank = line <= active_lines(s);
+#endif
+        if (hblank) {
+            if (line <= 256) {
+                uint8_t *row = s->view.lines[line - 1];
+                memcpy(row, s->state.vdp2_regs, sizeof s->view.lines[0]);
+                memset(row + 4, 0, 8);  // live status and counters are not display inputs
+            }
+            raise_irq(s, 2);
+            trigger(s, 2);
+            slave_blank_irq(s, SATURN_IRQ_SLAVE_HBLANK, 2);
         }
     }
+    if (elapsed < cycles) scu_timer1_advance(s, cycles - elapsed);
     const uint32_t frame = saturn_frame_cycles(s);
     const uint32_t vcnt = now >= frame ? last_line - saturn_frame_lines(s) : last_line;   // the frame is a whole number of lines
 #ifndef SATURN_PORT
@@ -958,8 +1014,6 @@ void saturn_devices_tick(Saturn *s, unsigned cycles)
         // start follow on the next horizontal sync (~16 285), not at the frame wrap.
         const int64_t line = saturn_line_cycles(s);
         // VBlank OUT: the top border length (NTSC 8 lines; PAL 32/24/16 by vertical resolution, Saturnus VTimings).
-        const unsigned vres_out = (s->state.vdp2_regs[1] >> 4) & 3u;
-        const unsigned out_lines = !saturn_is_pal(s) ? 8u : vres_out == 0 ? 32u : vres_out == 1 ? 24u : 16u;
         const int64_t out = out_lines * line;
         const int64_t prev = (int64_t)old >= (int64_t)frame ? (int64_t)old - (int64_t)frame : (int64_t)old;
         if (prev < out && (int64_t)now >= out) {
