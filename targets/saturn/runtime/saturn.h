@@ -552,6 +552,9 @@ typedef struct {
         uintptr_t map[4096];           // by guest megabyte: host address of guest address 0, 0 when not plain memory
         uint8_t code[2u * SATURN_WRAM_SIZE >> 5];   // by 32 bytes of work RAM: translated code is there
         struct { uint64_t due; uint8_t source, live; } dma_end[8];   // SCU DMA ends programmed by NATIVE_SYNC
+        uint64_t fallbacks, fb_variant, fb_noregion, fb_unknown, fb_call;
+        uint32_t fallback_pc;
+        uint8_t strict, strict_failed;
     } port;
 #endif
     struct { uint32_t lc, start, idx; } linec;   // video line containing the last tick's phase (a cache, rebuilt by division after a state load)
@@ -562,6 +565,7 @@ void saturn_port_dsp_missed(const uint8_t *code);   // a program of the effect D
 void saturn_port_wide(int dots);   // what the game shows on each side of its screen, where it has edits for it (games/*.edits)
 void saturn_port_reset(Saturn *s);   // the state was replaced as a whole
 void saturn_port_coverage(const char *path);   // the profile the interpreted addresses are added to
+void saturn_port_flush_misses(void);           // write the missing-instruction rows now
 #ifdef SATURN_NATIVE_SYNC
 void saturn_dma_end_schedule(Saturn *s, unsigned source, uint64_t cycles);
 uint64_t saturn_dma_end_next(const Saturn *s);

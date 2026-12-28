@@ -472,6 +472,35 @@ if(BUILD_TESTS)
         add_test(NAME saturn_r6 COMMAND saturn_r6_test
             ${CMAKE_CURRENT_BINARY_DIR}/r6/port_code_1.c ${CMAKE_CURRENT_BINARY_DIR}/r6/port_waits.txt
             ${CMAKE_CURRENT_BINARY_DIR}/r6/port_sound.c ${CMAKE_CURRENT_BINARY_DIR}/r6/pilot.bin)
+        # R7: two contents at one PC, unknown indirect target, strict fallback and miss rows
+        add_custom_command(OUTPUT r7/rows.txt r7/pilot.bin
+            COMMAND ${CMAKE_COMMAND} -E make_directory r7
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_r7_rows.py r7/rows.txt r7/pilot.bin
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_r7_rows.py)
+        add_custom_command(OUTPUT r7/port_table.c r7/port_code_1.c r7/port_waits.txt
+            COMMAND saturn_emit_port r7 r7/rows.txt
+            DEPENDS saturn_emit_port r7/rows.txt)
+        add_executable(saturn_r7_test tests/saturn_r7_test.c r7/port_table.c r7/port_code_1.c ${saturn_port_runtime})
+        target_compile_definitions(saturn_r7_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1 SATURN_NATIVE_SYNC=1)
+        target_link_options(saturn_r7_test PRIVATE "-Wl,--allow-multiple-definition")
+        target_link_libraries(saturn_r7_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_r7 COMMAND saturn_r7_test
+            ${CMAKE_CURRENT_BINARY_DIR}/r7/port_code_1.c ${CMAKE_CURRENT_BINARY_DIR}/r7/pilot.bin
+            ${CMAKE_CURRENT_BINARY_DIR}/r7/miss.txt)
+        add_custom_command(OUTPUT r7_replay/port_table.c r7_replay/port_code_1.c r7_replay/port_waits.txt
+            r7_replay/port_sound.c r7_replay/port_dsp.c
+            COMMAND ${CMAKE_COMMAND} -E make_directory r7_replay
+            COMMAND $<TARGET_FILE:saturn_r7_test> ${CMAKE_CURRENT_BINARY_DIR}/r7/port_code_1.c
+                ${CMAKE_CURRENT_BINARY_DIR}/r7/pilot.bin ${CMAKE_CURRENT_BINARY_DIR}/r7_replay/miss.txt
+            COMMAND saturn_emit_port r7_replay r7/rows.txt r7_replay/miss.txt
+            DEPENDS saturn_r7_test saturn_emit_port r7/rows.txt r7/pilot.bin)
+        add_executable(saturn_r7_replay_test tests/saturn_r7_replay_test.c r7_replay/port_table.c r7_replay/port_code_1.c
+            ${saturn_port_runtime})
+        target_compile_definitions(saturn_r7_replay_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1 SATURN_NATIVE_SYNC=1)
+        target_link_options(saturn_r7_replay_test PRIVATE "-Wl,--allow-multiple-definition")
+        target_link_libraries(saturn_r7_replay_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_r7_replay COMMAND saturn_r7_replay_test
+            ${CMAKE_CURRENT_BINARY_DIR}/r7_replay/port_code_1.c ${CMAKE_CURRENT_BINARY_DIR}/r7/pilot.bin)
         # the bus fast paths against the byte path: as the port and as the interpreter
         add_executable(saturn_bus_port_test tests/saturn_bus_test.c port/port_table.c port/port_code_1.c ${saturn_port_runtime})
         target_compile_definitions(saturn_bus_port_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1)

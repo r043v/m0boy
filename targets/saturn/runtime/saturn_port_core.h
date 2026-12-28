@@ -344,6 +344,7 @@ static void port_miss_save(void)
     port_miss_saved = port_miss_used;
     port_dsp_saved = port_dsp_used;
 }
+void saturn_port_flush_misses(void) { port_miss_save(); }
 static void port_miss_end(void)
 {
     port_miss_save();
@@ -566,7 +567,45 @@ static inline int port_enter(Saturn *s, SaturnCpu *c)
     return 1;
 }
 
-uint64_t port_direct_calls, port_dispatcher_calls;
+uint64_t port_direct_calls, port_dispatcher_calls, port_indirect_calls;
+
+/* Diagnostic/strict validation of any fallback from translated code to the interpreter or the call dispatcher. */
+void port_note_fallback(Saturn *s, unsigned reason, uint32_t pc)
+{
+    s->port.fallbacks++;
+    if (reason == 1) s->port.fb_variant++;
+    else if (reason == 2) s->port.fb_noregion++;
+    else if (reason == 3) s->port.fb_unknown++;
+    else if (reason == 4) s->port.fb_call++;
+    s->port.fallback_pc = pc;
+    if (s->port.strict) {
+        if (!s->port.strict_failed) fprintf(stderr, "port strict: fallback reason %u at %08x\n", reason, pc);
+        s->port.strict_failed = 1;
+    }
+}
+static int port_has_entry(uint32_t pc)
+{
+    uint32_t lo = 0, hi = port_entry_count;
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2;
+        if (port_entries[mid].pc < pc) lo = mid + 1; else hi = mid;
+    }
+    return lo < port_entry_count && port_entries[lo].pc == pc;
+}
+PortFn *port_resolve_fn(Saturn *s, uint32_t pc, unsigned *entry)
+{
+    const uint32_t at = port_slot_index(pc);
+    if (at == UINT32_MAX) return NULL;
+    uint32_t slot = port_t.slot[at];
+    if (!slot) slot = port_find(s, pc);
+    if (!slot || slot == PORT_NONE) return NULL;
+    slot--;
+    const uint32_t id = slot >> PORT_ENTRY_BITS;
+    if (id >= port_region_count) return NULL;
+    *entry = slot & ((1u << PORT_ENTRY_BITS) - 1u);
+    const PortRegion *r = &port_regions[id];
+    return port_parts[r->part][r->index];
+}
 
 /* A resolved call in generated code goes straight to the callee C function when the same region and entry are the
  * ones in memory.  The check also activates a region that is present but not entered yet. */
@@ -859,7 +898,7 @@ static void port_interp(Saturn *s)
             }
         }
     }
-    if (port_miss) port_missed(s, pc);   /* a service of the HLE is not code to translate */
+    if (port_miss && !s->interp_only) port_missed(s, pc);   /* the oracle run is not new code */
     uint16_t op, slot = 0;
     if (!fetch(s, pc, &op)) { port_break(s); return; }
     const SaturnInsn i = saturn_decode(op);
@@ -942,8 +981,15 @@ static void port_exec(Saturn *s)
         /* loops whose back edge leaves a region */
         if (P_UNLIKELY(--port_spin < 0)) { port_valve(s, c->pc); break; }
 #endif
-        if (s->interp_only || !port_enter(s, c)) port_interp(s);
-        else if (P_UNLIKELY(s->port.unknown)) { s->port.unknown = 0; port_interp(s); }   /* a form the profile does not have */
+        if (s->interp_only) port_interp(s);
+        else if (!port_enter(s, c)) {
+            port_note_fallback(s, port_has_entry(c->pc) ? 1u : 2u, c->pc);
+            port_interp(s);
+        } else if (P_UNLIKELY(s->port.unknown)) {
+            s->port.unknown = 0;
+            port_note_fallback(s, 3u, c->pc);   /* a form the profile does not have */
+            port_interp(s);
+        }
     }
 }
 
@@ -1190,6 +1236,7 @@ static void port_init(Saturn *s)
         if (percent >= 100 && percent <= 1000) s->vdp1_pace = (unsigned)percent;
     }
     saturn_port_coverage(NULL);
+    { const char *strict = getenv("SATURN_PORT_STRICT"); s->port.strict = strict && *strict && *strict != '0'; }
     if (getenv("SATURN_PORT_STATS")) atexit(port_report);
     s->port.ready = 1;
 }
@@ -1209,6 +1256,9 @@ void saturn_port_reset(Saturn *s)
     s->port.owed = 0;
     s->port.left = s->port.quota = 0;
     memset(s->port.dma_end, 0, sizeof s->port.dma_end);
+    s->port.fallbacks = s->port.fb_variant = s->port.fb_noregion = s->port.fb_unknown = s->port.fb_call = 0;
+    s->port.fallback_pc = 0;
+    s->port.strict_failed = 0;
 }
 
 /* saturn_run of the port: up to the frame `until`.  Returns `max` then, less when the master stopped for good. */

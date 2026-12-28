@@ -49,7 +49,9 @@ P_SLOW void port_code_store(Saturn *s, uint32_t offset, unsigned width);
 void port_call(Saturn *s, SaturnCpu *c, uint32_t ret);
 /* A resolved direct call: 1 when the target region and entry are the ones in memory, activating the region if needed. */
 P_SLOW int port_region_ready(Saturn *s, uint32_t pc, uint32_t region, uint32_t entry);
-extern uint64_t port_direct_calls, port_dispatcher_calls;
+P_SLOW PortFn *port_resolve_fn(Saturn *s, uint32_t pc, unsigned *entry);
+void port_note_fallback(Saturn *s, unsigned reason, uint32_t pc);
+extern uint64_t port_direct_calls, port_dispatcher_calls, port_indirect_calls;
 #ifdef SATURN_SLAVE_THREAD
 #include <stdint.h>
 extern uint64_t port_slave_thread_jobs;

@@ -1243,12 +1243,13 @@ inline Emitted emit_region(size_t id, const Region& region, const Image& image, 
             if (ft != fn_targets.end()) {
                 const size_t tid = ft->second.first, tentry = ft->second.second;
                 out << "if (P_LIKELY(port_region_ready(s, to, " << tid << "u, " << tentry << "u))) { port_direct_calls++; SAVE c->pc = to; f"
-                    << tid << "(s, c, " << tentry << "u); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD } else { SAVE c->pc = to; port_call(s, c, "
+                    << tid << "(s, c, " << tentry << "u); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD } else { port_note_fallback(s, 4u, to); SAVE c->pc = to; port_call(s, c, "
                     << hex(b.end) << "); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD } }\n    " << fall(b.end) << "\n";
                 e.direct_calls++;
             } else {
-                out << "SAVE c->pc = to; port_call(s, c, " << hex(b.end) << "); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD }\n    "
-                    << fall(b.end) << "\n";
+                out << "{ unsigned call_entry = 0; PortFn *fn = port_resolve_fn(s, to, &call_entry); if (P_LIKELY(fn != NULL)) { port_indirect_calls++; SAVE c->pc = to; fn(s, c, call_entry); if (c->pc != "
+                    << hex(b.end) << " || P_LEFT < 0) return; LOAD } else { port_note_fallback(s, 4u, to); SAVE c->pc = to; port_call(s, c, "
+                    << hex(b.end) << "); if (c->pc != " << hex(b.end) << " || P_LEFT < 0) return; LOAD } } }\n    " << fall(b.end) << "\n";
             }
             break;
         }
