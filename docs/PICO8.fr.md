@@ -19,8 +19,9 @@ la fixture synthétique a été générée, compilée et lancée sans fenêtre d
 `.ST8`, comme les autres projets PC à carte virtuelle.
 La fenêtre porte le titre de la cartouche (sa première ligne de commentaire),
 la vitesse par rapport au temps réel et les images par seconde. Les deux
-chiffres sont aussi affichés en haut à gauche de l'image (`F3` les masque ;
-rendu SDL seulement, pas Vulkan).
+chiffres sont affichables en haut à gauche de l'image avec `F3` (rendu SDL
+seulement, pas Vulkan). L'image remplit la fenêtre sans se déformer ; `F10`
+change de mode d'affichage.
 
 - **Front-end sur le PC** : le lecteur de cartouches (`.p8`, `.p8.png`) et le
   compilateur Lua de [femto8](https://github.com/benbaker76/femto8) (Lua 5.2

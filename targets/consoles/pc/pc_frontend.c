@@ -93,7 +93,8 @@ int pc_frontend_open(PcFrontend *pc, const char *title, unsigned width, unsigned
         pc_frontend_close(pc);
         return 0;
     }
-    pc->display = pc_display_default(PC_DISPLAY_INTEGER);
+    pc->display = pc_display_default(PC_DISPLAY_FIT);
+    pc->osd_off = 1; /* F3 shows the figures */
     return 1;
 }
 
