@@ -1213,6 +1213,12 @@ static WsStep ws_native_run(Ws *ws, WsLineSink sink, void *context, bool one_ste
             if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
             continue;
         }
+        if (ws_gen_port && --ws_gen_fuel < 0) {
+            ws_gen_fuel = WS_GEN_FUEL;
+            ws_gen_port_wait(ws, sink, context);
+            if (ws->line != mark_line || ws->frames != mark_frames) return WS_STEP_OK;
+            continue;
+        }
         const uint32_t linear = ws_address(ws->cs, ws->ip);
         const uint32_t off = ws_rom_offset(ws, linear);
         int entry = -1;

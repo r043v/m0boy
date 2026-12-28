@@ -79,34 +79,38 @@ garde l'interpréteur complet comme repli et comme oracle (`--interp`).
 
 ## Mode `--ws-port`
 
-Le défaut reste le **modèle fidèle** décrit ci-dessus. L'option `--ws-port`
-garde **le même modèle de temps** (cycles, évènements, interruptions, attentes
-sautées, mêmes régions) et change seulement les accès aux ports constants
-(`E4-E7`) : le code généré appelle `ws_gen_port_in_const` /
-`ws_gen_port_out_const` (en ligne), qui vont directement au registre ou à la
-fonction du périphérique, et la région **continue** après un port qui ne peut
-pas changer ce que l'aiguilleur vérifie entre deux régions (affichage, son,
-réglage des DMA et des timers, plus en lecture IRQ, clavier et bancs). Les
-autres ports (IRQ, bancs en écriture, départ de DMA, UART, RTC, EEPROM) et les
-ports `DX` sortent comme en fidèle. Une boucle d'attente peut donc aussi
-scruter un port dont la valeur ne change qu'aux évènements (compteur de ligne,
-timers).
+Le défaut reste le **modèle fidèle** décrit ci-dessus, qui est aussi la
+référence exacte. `--ws-port` est le [portage](../../RECOMPILATION-PORTAGE.fr.md) :
+il vise la vitesse et un résultat juste à l'oreille et à l'œil, pas au cycle.
 
-**Pourquoi.** Le portage du 27 décembre ne comptait aucun cycle : le temps
-n'avançait qu'aux attentes. Une écriture sonore y prenait effet à un autre
-instant que sur la machine, et les appels C directs entre fonctions rendaient
-chaque `RET` à l'aiguilleur. L'instant d'une écriture dépend de toutes les
-instructions précédentes, interruptions comprises : un comptage limité aux
-écritures sonores n'est pas possible. La traduction « une fonction C par
-fonction du jeu » et le temps avançant aux seules attentes sont donc retirés.
+- **Aucun cycle compté.** Ni échéances aux têtes de bloc ni temps versé : le
+  compilateur élimine les décomptes. Le temps avance d'une ligne (ou jusqu'au
+  prochain évènement UART/RTC) à chaque attente reconnue, `JMP` sur soi
+  compris ; les interruptions du jeu (HBlank, VBlank, timers) sont alors
+  servies. La voix logicielle, le DMA sonore et les tables d'onde sont donc
+  cadencés ligne par ligne par les évènements de la machine.
+- **Filet.** Une boucle qu'aucune attente ne reconnaît dépense une unité par
+  retour en arrière, et chaque entrée de région aussi ; toutes les
+  `WS_GEN_FUEL` (4096) unités, une ligne passe. Le jeu ne peut pas se bloquer.
+- **Raccourcis.** Ports constants en accès directs (la région continue après
+  un port sans effet sur l'aiguilleur), `REP MOVS` et `REP STOS` en boucles C,
+  mêmes régions et retours locaux de `CALL` que le fidèle.
 
-| `bench_platforms.py`, instructions hôte par instruction invitée | avant | après |
-|---|---:|---:|
-| `ws` (fidèle) | 44,50 | 47,32 |
-| `ws_port` | 75,78 | 47,32 |
+**Ce que le portage ne rend pas.** L'instant d'une écriture à l'intérieur
+d'une ligne ; les trames en retard du jeu d'origine (le calcul ne prend pas de
+temps) ; l'amorçage, instantané, qui décale la phase des voix ; une boucle de
+délai calibrée en instructions (un son échantillonné cadencé ainsi, sans
+timer, serait faux : garder le fidèle) ; deux écrivains d'une même voix dont
+l'ordre dépend du cycle (DMA sonore et IRQ sur la voix 2 : le spectre du
+haut-parleur de la fixture couleur tombe à 0,78 de similarité).
 
-Le banc n'a presque pas d'entrées-sorties, d'où l'égalité. Les 6 % du fidèle
-sont le prix du test sur chaque écriture en RAM.
+| `bench_platforms.py`, instructions hôte par instruction invitée | avant le 28 décembre | portage au cycle | portage actuel |
+|---|---:|---:|---:|
+| `ws` (fidèle) | 44,50 | 47,32 | 47,30 |
+| `ws_port` | 75,78 | 47,32 | 26,44 |
+
+Le banc n'a presque pas d'entrées-sorties ni d'attentes : il mesure le code
+traduit seul.
 
 **Écritures en RAM lues par le son.** Une région versait ses cycles à sa
 sortie : une table d'onde ou un tampon de DMA sonore réécrit par le programme
@@ -128,8 +132,9 @@ gardent aussi cette porte ouverte pour la cible DOS.
   `state_hash`, la même image PPM et le même vidage RAM ; le même binaire
   natif avec `--interp` aussi. La boucle d'attente doit réduire fortement le
   nombre d'étapes du harnais. La variante couleur est vérifiée de la même
-  façon, le mode `--ws-port` doit donner les mêmes empreintes, la même image
-  et la même RAM, et la fenêtre SDL2 est lancée si SDL2 est présent.
+  façon, le mode `--ws-port` doit donner la même image (et la même RAM sur la
+  fixture qui finit en attente), et la fenêtre SDL2 est lancée si SDL2 est présent. Son son est jugé par
+  `deepeel desync audible` dans la preuve `ws_recomp_proof` de deepeel.
 - La variante sonore de la fixture (`fixture(av=True)`) joue une voix
   logicielle au timer HBlank, réécrit des tables d'onde en cours de lecture
   et, en couleur, utilise le DMA sonore et l'Hyper Voice.

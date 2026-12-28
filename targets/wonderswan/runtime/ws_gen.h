@@ -20,6 +20,12 @@ enum {
 /* the runtime's generated-code interface (ws_gen.c) */
 extern int ws_gen_next;
 extern int ws_gen_status;
+/* True port (--ws-port): no clock is counted.  Time passes a line at a time, at
+ * the recognised waits and, for any other loop, once per WS_GEN_FUEL ways back
+ * or region entries. */
+enum { WS_GEN_FUEL = 4096 };
+extern const int ws_gen_port;
+extern int32_t ws_gen_fuel;
 int ws_gen_lookup(Ws *ws, uint32_t rom_offset, int hint);
 unsigned ws_gen_region(int entry);
 void ws_gen_enter(Ws *ws, int entry, int32_t budget, WsLineSink sink, void *context);
@@ -62,11 +68,32 @@ static inline uint16_t ws_gen_rd16(Ws *ws, uint32_t address)
     return (uint16_t)(lo | (hi << 8));
 }
 
+/* Run to the next hardware event: the end of the line, a UART or RTC timer. */
+static inline void ws_gen_port_wait(Ws *ws, WsLineSink sink, void *context)
+{
+    unsigned limit = 256;
+#if WS_ENABLE_BIZHAWK_TIMING
+    if (ws->bizhawk_timing && ws->line_clock < 224)
+        limit = 224;
+#endif
+    unsigned until = limit > ws->line_clock ? limit - ws->line_clock : 1;
+    if (ws->uart_tx_clocks && ws->uart_tx_clocks < until)
+        until = ws->uart_tx_clocks;
+    if (ws->rtc.delay && ws->rtc.delay < until)
+        until = ws->rtc.delay;
+    WS_STAT(ws_stats.waits++);
+    ws_video_clock(ws, until ? until : 1, sink, context);
+}
+
 /* The sound hardware reads work RAM as its clock runs: the wave tables and
  * the sound DMA source.  The generated code holds the clocks of its region, so
  * a write there first spends them, as the interpreter would have. */
 static inline int ws_gen_sound_reads(const Ws *ws, uint32_t address, unsigned bytes)
 {
+#ifdef WS_PORT
+    (void)ws; (void)address; (void)bytes;
+    return 0;
+#endif
     if (address - ((uint32_t)ws->audio.io[0x0f] << 6) + (bytes - 1u) < 63u + bytes)
         return 1;
 #if WS_ENABLE_COLOR
@@ -632,8 +659,13 @@ static WS_GEN_PORT_INLINE void ws_gen_port_out_const(Ws *ws, unsigned port, bool
 #endif
 
 /* the generated regions' own clocks */
+#ifdef WS_PORT
+/* the port counts nothing: budget_ is never read and the compiler drops it */
+#define WS_GEN_SPEND() ((void)0)
+#else
 #define WS_GEN_SPEND() \
     do { if (mark_ != budget_) { ws_video_clock(ws, (uint32_t)(mark_ - budget_), sink, context); mark_ = budget_; } } while (0)
+#endif
 #define ws_gen_wr8(ws, a, v) ws_gen_wr8_at((ws), (a), (v), &mark_, budget_, sink, context)
 #define ws_gen_wr16(ws, a, v) ws_gen_wr16_at((ws), (a), (v), &mark_, budget_, sink, context)
 #define ws_gen_push16(ws, sp, ss, v) ws_gen_push16_at((ws), (sp), (ss), (v), &mark_, budget_, sink, context)

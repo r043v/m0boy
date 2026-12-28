@@ -6,7 +6,13 @@ shifts and rotates whose count may be zero, decimal adjusts, conditional skips,
 LAHF/PUSHF stores, near calls, return addresses changed on the stack), with the
 VBlank interrupt on.  The interpreter records the coverage; the recompiled
 project, built from the whole coverage and from a thinned one (entries missing,
-holes in the regions) and in port mode, must end on the same state and RAM.
+holes in the regions), must end on the same state and RAM.
+
+The port counts no clock, so it is compared on cartridges that stop: the same
+random code runs once, then waits for the third frame through a loop no wait is
+recognised in (a call in its body: the port's fuel is what lets time pass),
+fills a block with REP STOSW and copies it with REP MOVSB, and halts in a jump
+to itself.  The work RAM must match outside the stack and the frame counter.
 No ROM data."""
 import os
 import random
@@ -31,7 +37,7 @@ ALL_PRODUCERS, ALL_CONSUMERS = tuple(range(9)), tuple(range(5))
 ALL_FLOW = ('consume', 'call', 'ret')
 
 
-def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_FLOW):
+def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_FLOW, finite=False):
     """The restrictions reduce a failing cartridge to the guilty instruction group."""
     rnd = random.Random(seed)
     a = Asm()
@@ -138,7 +144,19 @@ def cartridge(seed, producers=ALL_PRODUCERS, consumers=ALL_CONSUMERS, flow=ALL_F
     a.rel8(0x74, done)
     a.rel16(0xE9, 'loop')
     a.label(done)
-    a.rel16(0xE9, 'main')
+    if finite:
+        a.label('wait')                         # a call in the body: no wait is recognised
+        a.rel16(0xE8, 'idle')
+        a.e(0x83, 0x3E, word(0x3600), 3)        # cmp word [3600], 3
+        a.rel8(0x72, 'wait')                    # jb
+        a.e(0xB8, word(0xA55A), 0xBF, word(0x3300), 0xB9, word(64), 0xF3, 0xAB)     # rep stosw
+        a.e(0xBE, word(0x3300), 0xBF, word(0x3400), 0xB9, word(127), 0xF3, 0xA4)    # rep movsb
+        a.label('end')
+        a.rel16(0xE9, 'end')
+        a.label('idle')
+        a.e(0xC3)
+    else:
+        a.rel16(0xE9, 'main')
     for name in subs:
         a.label(name)
         for _ in range(rnd.randrange(1, 6)):
@@ -209,11 +227,35 @@ def one(cli, root, seed, frames):
     want = summary(run(oracle, '--frames', frames, '--ram-dump', root / 'want.ram'))
     thin = root / f's{seed}.thin.cov'
     thinned(cov, thin, seed)
-    for tag, profile, extra in (('full', cov, ()), ('thin', thin, ()), ('port', cov, ('--ws-port',))):
+    for tag, profile, extra in (('full', cov, ()), ('thin', thin, ())):
         host = build_host(cli, root, rom, f's{seed}_{tag}', ('--coverage', profile, *extra))
         got = summary(run(host, '--frames', frames, '--ram-dump', root / 'got.ram'))
         assert got == want, f'seed {seed} {tag}: native {got}, interpreter {want}'
         assert (root / 'got.ram').read_bytes() == (root / 'want.ram').read_bytes(), f'seed {seed} {tag}: RAM'
+    port(cli, root, seed, frames)
+
+
+def outside_stack(path):
+    ram = bytearray(path.read_bytes())
+    ram[0x1C00:0x1F00] = bytes(0x300)           # what interrupts leave below SP
+    ram[0x3600:0x3602] = bytes(2)               # frames gone by
+    return bytes(ram)
+
+
+def port(cli, root, seed, frames):
+    rom = root / f'p{seed}.ws'
+    rom.write_bytes(cartridge(seed, finite=True))
+    oracle = build_host(cli, root, rom, f'p{seed}_interp', ('--interp',))
+    cov = root / f'p{seed}.cov'
+    cov.unlink(missing_ok=True)
+    run(oracle, '--frames', frames, env=dict(os.environ, M0_COVERAGE=str(cov)))
+    run(oracle, '--frames', frames, '--ram-dump', root / 'want.ram')
+    assert (root / 'want.ram').read_bytes()[0x3400:0x3404] == b'\x5a\xa5\x5a\xa5', f'seed {seed}: never reached the end'
+    host = build_host(cli, root, rom, f'p{seed}_port', ('--coverage', cov, '--ws-port'))
+    code = (root / f'p{seed}_port' / 'src' / 'ws_gen.c').read_text()
+    assert 'while (cx_) { ws_gen_wr16' in code and 'while (cx_) { ws_gen_wr8' in code, 'block copies not shunted'
+    run(host, '--frames', frames, '--ram-dump', root / 'got.ram')
+    assert outside_stack(root / 'got.ram') == outside_stack(root / 'want.ram'), f'seed {seed} port: RAM'
 
 
 def main():
