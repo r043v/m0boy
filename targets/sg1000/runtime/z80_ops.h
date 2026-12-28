@@ -118,6 +118,30 @@ static inline void z80_daa(z80_t *c) {
     c->a=(uint8_t)(old+((c->f&Z80_N)?-adjust:adjust));
     c->f=(c->f&Z80_N)|carry|((old^c->a)&Z80_H)|z80_szp(c->a);
 }
+/* An interrupt accepted between iterations of a repeating block instruction
+ * sees the flag changes of the extra 5 T-states (Banks, Undocumented Z80
+ * Flags 2018). */
+static inline void z80_block_interrupted(z80_t *c, uint16_t ipc) {
+    c->f = (uint8_t)((c->f & ~(Z80_X | Z80_Y)) | ((ipc >> 8) & 0x28));
+}
+static inline void z80_io_block_interrupted(z80_t *c, uint16_t ipc, uint8_t data) {
+    uint8_t pf = c->f & Z80_PV;
+    if (c->f & Z80_C) {
+        if (data & 0x80) {
+            if (z80_parity((uint8_t)((c->b - 1) & 7))) pf ^= Z80_PV;
+            pf ^= Z80_PV;
+            c->f = (uint8_t)((c->f & ~Z80_H) | ((c->b & 0x0f) == 0 ? Z80_H : 0));
+        } else {
+            if (z80_parity((uint8_t)((c->b + 1) & 7))) pf ^= Z80_PV;
+            pf ^= Z80_PV;
+            c->f = (uint8_t)((c->f & ~Z80_H) | ((c->b & 0x0f) == 0x0f ? Z80_H : 0));
+        }
+    } else {
+        if (z80_parity((uint8_t)(c->b & 7))) pf ^= Z80_PV;
+        pf ^= Z80_PV;
+    }
+    c->f = (uint8_t)((c->f & ~(Z80_X | Z80_Y | Z80_PV)) | ((ipc >> 8) & 0x28) | pf);
+}
 #ifndef Z80_NATIVE_INLINE
 #define Z80_NATIVE_INLINE
 #endif
@@ -191,12 +215,12 @@ static inline Z80_NATIVE_INLINE unsigned z80_execute(z80_t *c,const z80_decoded_
             if(z==0){value=z80_rd(c,c->hl);z80_wr(c,c->de,value);c->hl+=delta;c->de+=delta;c->bc--;
                 uint8_t sum=(uint8_t)(c->a+value);
                 c->f=(c->f&(Z80_S|Z80_Z|Z80_C))|(c->bc?Z80_PV:0)|(sum&Z80_X)|((sum&2)<<4);repeat=c->bc!=0;
-                if(y>=6&&repeat)c->wz=(uint16_t)(ipc+1);
+                if(y>=6&&repeat){c->wz=(uint16_t)(ipc+1);z80_block_interrupted(c,ipc);}
             } else if(z==1){value=z80_rd(c,c->hl);uint8_t old_c=c->f&1,r=z80_add8(c,c->a,value,0,1);
                 c->hl+=delta;c->bc--;uint8_t adjust=(uint8_t)(r-((c->f&Z80_H)?1:0));
                 c->f=(c->f&(Z80_S|Z80_Z|Z80_H|Z80_N))|old_c|(c->bc?Z80_PV:0)|
                     (adjust&Z80_X)|((adjust&2)<<4);repeat=c->bc&&r;
-                if(y>=6&&repeat)c->wz=(uint16_t)(ipc+1);else c->wz=(uint16_t)(c->wz+delta);
+                if(y>=6&&repeat){c->wz=(uint16_t)(ipc+1);z80_block_interrupted(c,ipc);}else c->wz=(uint16_t)(c->wz+delta);
             } else {
                 unsigned sum;uint16_t old_bc=c->bc;
                 if(z==2){value=c->in(c->user,c->bc);z80_wr(c,c->hl,value);c->b--;c->hl+=delta;
@@ -206,6 +230,7 @@ static inline Z80_NATIVE_INLINE unsigned z80_execute(z80_t *c,const z80_decoded_
                     c->wz=(uint16_t)(c->bc+delta);}
                 c->f=z80_sz(c->b)|(value&128?Z80_N:0)|(sum>255?(Z80_H|Z80_C):0)|z80_parity((sum&7)^c->b);
                 repeat=c->b!=0;
+                if(y>=6&&repeat)z80_io_block_interrupted(c,ipc,value);
             }
             cycles=16;if(y>=6&&repeat){c->pc-=2;cycles=21;}
         }

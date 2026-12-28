@@ -116,5 +116,26 @@ int main(){try{
     /* Without an accepted interrupt, P/V keeps IFF2. */
     code({0xED,0x57,0x00});c.i=0x5A;c.iff1=c.iff2=1;c.irq=0;z80_step(&c);
     check((c.f&Z80_PV)&&c.li==1,"LD A,I PV without interrupt");
-    std::cout<<"Z80 arithmetic, prefixes, timing, interrupts, bus, MEMPTR, Q and LD A,I/R: ok\n";
+    /* Interrupted repeating blocks: extra 5 T-state flag effects. */
+    bus.memory.fill(0);bus.memory[0x2800]=0xED;bus.memory[0x2801]=0xB0;
+    z80_reset(&c);c.pc=0x2800;c.sp=0xf000;c.hl=0x3000;c.de=0x4000;c.bc=2;c.a=0;c.f=0;
+    check(z80_step(&c)==21&&c.pc==0x2800&&c.bc==1,"LDIR repeat setup");
+    check((c.f&0x28)==0x28&&(c.f&Z80_PV)&&!(c.f&(Z80_N|Z80_H)),"LDIR interrupted X/Y/PV");
+    bus.memory[0x2800]=0xED;bus.memory[0x2801]=0xB0;
+    z80_reset(&c);c.pc=0x2800;c.sp=0xf000;c.hl=0x3000;c.de=0x4000;c.bc=1;c.a=0;c.f=0;
+    check(z80_step(&c)==16&&c.pc==0x2802&&c.bc==0,"LDIR final setup");
+    check((c.f&0x28)==0x00&&!(c.f&Z80_PV),"LDIR final flags not interrupted");
+    bus.memory[0x2800]=0xED;bus.memory[0x2801]=0xB1;bus.memory[0x3000]=0x01;bus.memory[0x3001]=0x01;
+    z80_reset(&c);c.pc=0x2800;c.sp=0xf000;c.hl=0x3000;c.bc=2;c.a=0;c.f=0;
+    check(z80_step(&c)==21&&c.pc==0x2800&&c.bc==1,"CPIR repeat setup");
+    check((c.f&0x28)==0x28&&(c.f&Z80_PV),"CPIR interrupted X/Y/PV");
+    bus.memory[0x2800]=0xED;bus.memory[0x2801]=0xB3;bus.memory[0x3000]=0x00;
+    z80_reset(&c);c.pc=0x2800;c.sp=0xf000;c.hl=0x3000;c.bc=0x0210;c.f=0;
+    check(z80_step(&c)==21&&c.pc==0x2800&&c.b==1&&c.l==1,"OTIR repeat setup");
+    check(c.f==0x28,"OTIR interrupted flags");
+    bus.memory[0x2800]=0xED;bus.memory[0x2801]=0xB2;
+    z80_reset(&c);c.pc=0x2800;c.sp=0xf000;c.hl=0x3000;c.bc=0x0210;c.f=0;
+    check(z80_step(&c)==21&&c.pc==0x2800&&c.b==1,"INIR repeat setup");
+    check(c.f==0x2E,"INIR interrupted flags");
+    std::cout<<"Z80 arithmetic, prefixes, timing, interrupts, bus, MEMPTR, Q, LD A,I/R and blocks: ok\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

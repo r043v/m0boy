@@ -978,28 +978,34 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
          * (their flags unread), still interruptible between iterations. */
         flush(o);
         const unsigned op = d.opcode, y = (op >> 3) & 7, z = op & 7;
-        const bool block_flags = (in.def & in.live_out) != 0;
         if (!opt_.precise && (z == 0 || z == 3)) {
             const char* step = (y & 1) ? "--" : "++";
+            const unsigned xy = (static_cast<unsigned>(in.addr) >> 8) & 0x28u;
             o << "    for (;;) {\n";
             if (track_q_) o << "        Z.q = 1;\n";
             emit_li0(o);
-            if (z == 0) { /* flags (if read) as LDI's with BC 0: P/V clear, X/Y from A + value */
+            if (z == 0) { /* LDI flags every iteration; interrupted repeat: PC.13/11 in X/Y */
                 o << "        uint8_t v_ = " << rd_expr("Z.hl") << "; " << wr_stmt("Z.de", "v_") << "; Z.hl" << step << "; Z.de" << step << "; Z.bc--;\n"
+                  << "        { uint8_t n_ = (uint8_t)(Z.a + v_); Z.f = (uint8_t)((Z.f & 0xc1) | (n_ & 0x08) | ((n_ & 0x02) << 4)); }\n"
                   << "        if (!Z.bc) { ";
                 if (!opt_.port) o << "ADV(16, " << unsigned(d.refresh) << "); ";
-                o << (block_flags ? " { uint8_t n_ = (uint8_t)(Z.a + v_); Z.f = (uint8_t)((Z.f & 0xc1) | (n_ & 0x08) | ((n_ & 0x02) << 4)); }" : "")
-                  << " break; }\n";
+                o << "break; }\n"
+                  << "        Z.f = (uint8_t)(((Z.f | 0x04) & (uint8_t)~0x28) | " << hex(xy) << ");\n";
                 if (track_wz_) o << "        Z.wz = " << hex(static_cast<uint16_t>(in.addr + 1)) << ";\n";
-            } else {
-                /* flags (if read) as OUTI's with B 0 */
+            } else { /* OUTI flags every iteration; interrupted repeat: Banks' H/P/V fix */
                 o << "        uint8_t v_ = " << rd_expr("Z.hl") << "; Z.b--; Z.hl" << step << ";";
                 if (track_wz_) o << " Z.wz = (uint16_t)(Z.bc " << (y & 1 ? "- 1" : "+ 1") << ");";
                 o << " " << opt_.io_out << "(Z.c, v_);\n"
+                  << "        { unsigned s_ = v_ + Z.l; Z.f = (uint8_t)(z80_sz(Z.b) | (v_ & 0x80 ? 2 : 0) | (s_ > 255 ? 0x11 : 0) | z80_parity((s_ & 7) ^ Z.b)); }\n"
                   << "        if (!Z.b) { ";
                 if (!opt_.port) o << "ADV(16, " << unsigned(d.refresh) << "); ";
-                o << (block_flags ? " { unsigned s_ = v_ + Z.l; Z.f = (uint8_t)(0x40 | (v_ & 0x80 ? 2 : 0) | (s_ > 255 ? 0x11 : 0) | z80_parity((s_ & 7) ^ Z.b)); }" : "")
-                  << " break; }\n";
+                o << "break; }\n"
+                  << "        { uint8_t pf_ = Z.f & 4;\n"
+                  << "          if (Z.f & 1) {\n"
+                  << "            if (v_ & 0x80) { if (z80_parity((uint8_t)((Z.b - 1) & 7))) pf_ ^= 4; pf_ ^= 4; Z.f = (uint8_t)((Z.f & (uint8_t)~0x10) | ((Z.b & 0x0f) == 0 ? 0x10 : 0)); }\n"
+                  << "            else { if (z80_parity((uint8_t)((Z.b + 1) & 7))) pf_ ^= 4; pf_ ^= 4; Z.f = (uint8_t)((Z.f & (uint8_t)~0x10) | ((Z.b & 0x0f) == 0x0f ? 0x10 : 0)); }\n"
+                  << "          } else { if (z80_parity((uint8_t)(Z.b & 7))) pf_ ^= 4; pf_ ^= 4; }\n"
+                  << "          Z.f = (uint8_t)((Z.f & (uint8_t)~(uint8_t)(0x28 | 0x04)) | " << hex(xy) << " | pf_); }\n";
             }
             if (!opt_.port)
                 o << "        ADV(21, " << unsigned(d.refresh) << ");\n"
