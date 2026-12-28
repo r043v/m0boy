@@ -43,6 +43,9 @@
  * Gear) — never from defaults of our own. */
 #define PC_AUDIO_RATE 11025u
 
+/* the window's name: a generated project may define its own */
+__attribute__((weak)) const char m0_pc_title[] = "m0boy";
+
 static PcFrontend frontend;
 static uint16_t frame_pixels[PC_ROWS * PC_COLS]; /* RGB565, as the machine sends it */
 static uint32_t lcd_seq;
@@ -178,7 +181,7 @@ int pc_hw_gpu_start(const PcGpuConfig *config) {
 void m0_lcd_init(void) {
     SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS);
     frontend.video = video_choice;
-    if (!pc_frontend_open(&frontend, "m0boy", PC_COLS, PC_ROWS)) exit(1);
+    if (!pc_frontend_open(&frontend, m0_pc_title, PC_COLS, PC_ROWS)) exit(1);
     frontend.emu_us = m0_micros; /* the machine paces itself on it: its advance against the real clock is the speed */
     const char *frames = frames_arg ? NULL : getenv("M0_FRAMES");
     if (frames_arg) frames_left = frames_limit = frames_arg;

@@ -83,7 +83,6 @@ static uint32_t deadline;
 #if !M0_TARGET_POKITTO
 static unsigned menu_was_down;
 #endif
-static unsigned audio_phase;
 static const char version[] __attribute__((used)) = "m0boy-pico8-" M0_TARGET_NAME " " GBL_GEN_VERSION;
 
 #if defined(P8_STATE_SLOTS)
@@ -429,8 +428,9 @@ int main() {
         stack_check();
 #endif
         draw_screen();
-        /* the audio driver counts 30 Hz frames */
-        if (p8_fps == 30 || (audio_phase ^= 1)) m0_audio_frame();
+        /* a driver call makes the samples of one 1/60 s frame (59.7 Hz) */
+        m0_audio_frame();
+        if (p8_fps == 30) m0_audio_frame();
         m0_lcd_end_frame();
 #ifdef P8_STOP_AFTER_US /* debug: stop at a time and show the frame count (gm0 profiling) */
         if (m0_micros() > P8_STOP_AFTER_US) p8_error("stopped", "");

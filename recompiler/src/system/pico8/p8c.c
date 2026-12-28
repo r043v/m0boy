@@ -617,6 +617,23 @@ int p8c_main(int argc, char **argv) {
     E(cart_writable ? "uint8_t p8_cart[P8_CART_BYTES] = {" : "const uint8_t p8_cart[P8_CART_BYTES] P8_ROM = {");
     for (int i = 0; i < CART_BYTES; i++) E("%s%u,", i % 32 ? "" : "\n", cart[i]);
     E("\n};\n");
+    /* the window title: the cartridge's first comment line, else the file name */
+    const char *title = cart_lua + strspn(cart_lua, " \t\r\n");
+    size_t length = 0;
+    if (!strncmp(title, "--", 2) && title[2] != '[') {
+        title += 2 + strspn(title + 2, " \t-~");
+        length = strcspn(title, "\r\n");
+    }
+    if (!length) {
+        const char *slash = strrchr(path, '/');
+        title = slash ? slash + 1 : path;
+        length = strcspn(title, ".");
+    }
+    while (length && strchr(" \t-~", title[length - 1])) length--;
+    E("const char m0_pc_title[] = \"");
+    for (size_t i = 0; i < length && i < 63; i++)
+        if (title[i] >= ' ' && title[i] < 127 && title[i] != '"' && title[i] != '\\' && title[i] != '?') E("%c", title[i]);
+    E("\";\n");
     fclose(out);
     snprintf(file, sizeof file, "%s/p8_gen_config.h", outdir);
     out = fopen(file, "w");
