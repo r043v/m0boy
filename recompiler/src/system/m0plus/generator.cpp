@@ -897,11 +897,13 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                   << "add_executable(m0_native_pc src/m0_native_host.c)\n"
                      "target_compile_definitions(m0_native_pc PRIVATE M0_NO_SDL)\n"
                      "target_link_libraries(m0_native_pc PRIVATE m0_core)\n"
+                     "  target_compile_options(m0_native_pc PRIVATE -O2)\n"
                      "find_package(SDL2 QUIET)\n"
                      "if(SDL2_FOUND)\n"
                      "  add_executable(m0_firmware_pc src/m0_native_host.c src/pc_frontend.c)\n"
                      "  if(WIN32)\n    target_link_libraries(m0_firmware_pc PRIVATE SDL2::SDL2main)\n  endif()\n"
                      "  target_link_libraries(m0_firmware_pc PRIVATE m0_core SDL2::SDL2 m)\n"
+                     "  target_compile_options(m0_firmware_pc PRIVATE -O2)\n"
                      "endif()\n";
             if (viewer)
                 cmake << "find_package(ZLIB QUIET)\n"

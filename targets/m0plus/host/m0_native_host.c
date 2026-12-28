@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
     int scripted = input && fscanf(input, "%llu %x", &at, &mask) == 2;
     uint8_t held = 0;
     uint64_t done = 0, native = 0;
-    uint32_t image = 0x811c9dc5u, sound = 0x811c9dc5u, phase = 0;
+    uint32_t image = 0x811c9dc5u, sound = 0x811c9dc5u, phase = 0, drawn = 0;
     while (!board.m.cpu.fault && (!steps || done < steps) && (!frames || board.frames < frames)) {
         const uint64_t frame = board.frames;
         while (scripted && at <= frame) {
@@ -132,7 +132,10 @@ int main(int argc, char **argv) {
         lpc11u68_audio(&board, rate, samples, n);
         sound = hash_bytes(sound, samples, n);
         if (wf) fwrite(samples, 1, n, wf);
-        image = hash_bytes(image, pixels, sizeof pixels);
+        if (board.lcd_pixels != drawn) {        /* only the pictures that changed */
+            drawn = board.lcd_pixels;
+            image = hash_bytes(image, pixels, sizeof pixels);
+        }
 #ifndef M0_NO_SDL
         if (window) m0_window_show(&shown_in, pixels, LPC11U68_LCD_W, LPC11U68_LCD_H, samples, n);
 #endif
