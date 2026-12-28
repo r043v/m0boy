@@ -305,7 +305,7 @@
     .endif
     movs    r0, #1
     strb    r0, [r4, #GBL_P_MODE]
-    bl      gbl_platform_vblank
+    bl      gbl_ppu_vblank
 .Lvbl_\q:                          /* LY 144-153 */
     cmp     r7, r8
     blo     .Lxv_\q

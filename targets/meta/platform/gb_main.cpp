@@ -35,6 +35,7 @@
  */
 #include "m0_target.h"
 
+#include <stdio.h>
 #include <string.h>
 #if M0_TARGET_ESPBOY
 #include "espboy_hw.h"
@@ -1009,6 +1010,9 @@ int main(int argc, char **argv) {
     gbl_stream_invalidate(); /* the menu's blocks, when it left by longjmp */
 #endif
     if (resumed != 2) gbl_reset(); /* 2: a state was loaded */
+#if defined(GBL_TARGET_PC) && GBL_TARGET_PC
+    if (gbl_boot_locked) fprintf(stderr, "boot: logo or header checksum refused, the console stays locked\n");
+#endif
     gbl_skip_render = 0;
     pace_reset();
     stat_start_ms = millis();

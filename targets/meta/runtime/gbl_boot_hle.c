@@ -135,7 +135,7 @@ static void push(Boot *b, uint16_t pc, uint16_t v, uint32_t cost) {
  * the same cycle, the byte from the machine's cartridge. */
 static uint8_t cart(Boot *b, uint16_t pc, uint16_t a, uint32_t cost) {
     if (!b->frozen) at(b, b->cyc + cost - 4u);
-    uint8_t v = gbl_load_u8(gbl_rom + a);
+    uint8_t v = gbl_rd(a);
     ins(b, pc, cost);
     return v;
 }
@@ -852,4 +852,36 @@ int gbl_boot_hle(int variant, const GblBootInput *in, GblBootInfo *out) {
     if (b.trace) fclose(b.trace);
 #endif
     return rc;
+}
+
+/* The console's own boot, for gbl_reset(): the DMG program for a DMG
+ * cartridge.  A CGB cartridge needs the CGB Rev 1 program with its animation,
+ * which is not written yet: it starts from the post-boot registers
+ * (gbl_skip_boot).  Calls the variant directly: the others are dropped from a
+ * firmware by the section garbage collection. */
+void gbl_boot_reset(void) {
+#if GBL_CGB
+    if (gbl_cgb) {
+        gbl_skip_boot();
+        return;
+    }
+#endif
+    Boot b;
+    memset(&b, 0, sizeof b);
+    b.cyc = gbr.cyc;
+    /* silent: no platform hook, no picture, and the boot's frames are not
+     * counted (a host's frame 0 is the cartridge's first) */
+    const uint32_t frame = gbl_frame;
+    const uint8_t skip = gbl_skip_render;
+    gbl_booting = 1;
+    gbl_skip_render = 1;
+    gbl_boot_locked = boot_dmg(&b, 0, 0) != 0;
+    gbl_skip_render = skip;
+    gbl_booting = 0;
+    gbl_frame = frame;
+    if (gbl_boot_locked) {
+        gbl_ie = 0;
+        gbr.ime = 0;
+    }
+    gbl_update_evt();
 }

@@ -186,6 +186,8 @@ def make_rom(seed: int) -> bytes:
     a.b(0xAF, 0x21, 0x00, 0xC0, 0x0E, 0x00)  # clear C000-C0FF: xor a / ld hl / ld c,0
     a.label("clr")
     a.b(0x22, 0x0D, 0x20, 0xFC)      # ld (hl+),a / dec c / jr nz
+    # map rows 0-15 are screen lines 0-127: start writing once the beam is past
+    a.b(0xF0, 0x44, 0xFE, 0x80, 0x20, 0xFA)  # ldh a,(LY) / cp 128 / jr nz
     a.b(0x21, 0x00, 0x98, 0x0E, 0x00)  # map: tile 1 on every other entry
     a.label("map")
     a.b(0x3E, 0x01, 0x22, 0x23, 0x0D, 0x20, 0xF9)
@@ -200,6 +202,8 @@ def make_rom(seed: int) -> bytes:
     # HRAM routine at FFA0 (above the random LDH range): the OAM-DMA style
     # wait DEC A / JR NZ,-3 / RET, which only the interpreter runs.
     a.b(0x21, 0xA0, 0xFF, 0x36, 0x3D, 0x2C, 0x36, 0x20, 0x2C, 0x36, 0xFD, 0x2C, 0x36, 0xC9)
+    # drop the boot's pending VBlank: the handler writes VRAM
+    a.b(0xAF, 0xE0, 0x0F)              # IF = 0
     a.b(0xFB)                        # ei
     a.label("outer")
     # Wait loops the generator fast-forwards (see detect_spin_loops); each

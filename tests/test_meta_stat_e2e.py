@@ -14,6 +14,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from gb_port_fixture import NINTENDO_LOGO
+
 
 def run(cmd):
     return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT, timeout=600)
@@ -35,6 +37,7 @@ def make_rom() -> bytes:
                   0xAF, 0xE0, 0x0F,           # IF = 0
                   0xFB, 0x18, 0xFE])          # ei / park
     rom[0x150:0x150 + len(code)] = code
+    rom[0x104:0x134] = NINTENDO_LOGO  # the boot program refuses a cartridge without it
     rom[0x134:0x140] = b"GBL STAT E2E"
     rom[0x14D] = (-sum(rom[0x134:0x14D]) - 25) & 0xFF
     return bytes(rom)

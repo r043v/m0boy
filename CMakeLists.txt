@@ -1166,6 +1166,17 @@ set(GBL_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/common")
     target_compile_definitions(test_meta_ppu_reference_pal32 PRIVATE GBL_PPU_PAL32=1 GBL_PPU_BATCH=1)
     add_test(NAME meta_ppu_pal32_matches_per_pixel_reference COMMAND test_meta_ppu_reference_pal32)
 
+    # The CGB boot ROM's palettes: gbl_cgb_palettes.h against a run of the real
+    # boot ROM (M0BOY_CGB_BOOT, never in the repository; skipped without it).
+    # The same program with --sweep writes the tables.
+    set(M0BOY_CGB_BOOT "${PROJECT_SOURCE_DIR}/roms/cgb/[BIOS] Nintendo Game Boy Color Boot ROM (World) (Rev 1).gbc"
+        CACHE FILEPATH "Game Boy Color boot ROM for the palette test")
+    add_executable(cgb_boot_palettes "${GBL_META_DIR}/tools/cgb_boot_palettes.c" ${GBL_META_RUNTIME_SOURCES})
+    target_include_directories(cgb_boot_palettes PRIVATE "${GBL_META_DIR}/runtime" "${GBL_META_DIR}/tests/config_cgb_palettes")
+    target_compile_definitions(cgb_boot_palettes PRIVATE GBL_CGB=1 M0_ROM_EXTERNAL)
+    add_test(NAME cgb_boot_palettes COMMAND cgb_boot_palettes "${M0BOY_CGB_BOOT}" --check)
+    set_tests_properties(cgb_boot_palettes PROPERTIES SKIP_RETURN_CODE 77)
+
     # boot state, cartridge RAM beside the MBC3 clock, serial port
     add_executable(test_meta_hw_rules "${GBL_META_DIR}/tests/hw_rules.c" ${GBL_META_RUNTIME_SOURCES})
     target_include_directories(test_meta_hw_rules PRIVATE "${GBL_META_DIR}/runtime" "${GBL_META_DIR}/tests/config_cgb_cart")

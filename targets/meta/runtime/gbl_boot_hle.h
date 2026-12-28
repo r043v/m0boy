@@ -34,7 +34,7 @@ typedef struct {
     uint32_t polls;      /* device polls the boot waited on */
 } GblBootInfo;
 
-/* Run the program of boot ROM `variant` on a machine at power-on (gbl_reset done,
+/* Run the program of boot ROM `variant` on a machine at power-on (gbl_power_on done,
  * the cartridge in gbl_rom), up to the cartridge's first instruction.
  * The ROM is the machine's (gbl_rom): the boot reads its header.
  * 0 = hand-off reached, 1 = locked (logo or checksum failure: the machine is

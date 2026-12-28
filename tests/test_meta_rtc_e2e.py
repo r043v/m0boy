@@ -24,6 +24,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from gb_port_fixture import NINTENDO_LOGO
+
 
 def run(cmd, timeout=600):
     try:
@@ -119,6 +121,7 @@ def make_rom(writer: bool, ram_code: int) -> bytes:
     if writer:
         rom[0x0250:0x0255] = bytes([10, 20, 3, 0, 0])
 
+    rom[0x104:0x134] = NINTENDO_LOGO  # the boot program refuses a cartridge without it
     rom[0x134:0x144] = b"GBL RTC E2E     "  # 16 raw title bytes
     rom[0x147] = 0x10   # MBC3 + timer + RAM + battery
     rom[0x148] = 0x01   # 64 KiB

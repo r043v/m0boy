@@ -63,6 +63,7 @@ const uint8_t *gbl_rmap[16];
 uint8_t *gbl_wmap[16];
 
 uint8_t gbl_interp_only;
+uint8_t gbl_boot_locked;
 uint32_t gbl_frame;
 uint32_t gbl_interp_instrs;
 uintptr_t gbl_stack_limit;
@@ -2536,6 +2537,9 @@ void gbl_run(void) {
         gbr.cyc = (gbr.cyc & ~3u) + 4u;
         gbl_sync();
     }
+    /* A refused cartridge: IE=0, so the wait never ends; devices and frames
+     * go on, as on the console. */
+    while (gbl_boot_locked) gbl_halt_wait();
     for (;;) {
         gbl_fn fn = (gbl_interp_only || !room) ? 0 : gbl_lookup(gbr.pc);
         if (fn) fn(); else gbl_interp_block();
@@ -2572,7 +2576,7 @@ static void map_pages(void) {
     map_eram();
 }
 
-void gbl_reset(void) {
+void gbl_power_on(void) {
     __asm__ volatile("" : : "r"(&gbl_input_probe));
     memset(&gbr, 0, sizeof(gbr));
 #if GBL_OAM_DMA_BUS
@@ -2617,16 +2621,11 @@ void gbl_reset(void) {
     stream_reset();
 #endif
 
-    /* DMG register state after the boot ROM. */
-    gbr.a = 0x01; gbr.zr = 0; gbr.nf = 0; gbr.hf = 1; gbr.cf = 1;
-    gbr.bc = 0x0013; gbr.de = 0x00D8; gbr.hl = 0x014D;
-    gbr.sp = 0xFFFE; gbr.pc = 0x0100;
+    gbl_boot_locked = 0;
     gbl_ie = 0;
     gbl_io[0x00] = 0x30;
     joypad_update();
-    IF = 0x01;
     TAC = 0; TIMA = 0; TMA = 0;
-    div_base = (uint32_t)0 - 0xABCCu;
     tima_sync = 0;
     serial_busy = 0;
     serial_bits = 0;
@@ -2635,12 +2634,8 @@ void gbl_reset(void) {
 
     map_pages();
 #if GBL_CGB
-    /* a cartridge with $143 bit 7 boots in colour mode: A=$11 (CGB) */
-    if (gbl_rd(0x143) & 0x80) {
-        gbl_cgb = 1;
-        gbr.a = 0x11; gbr.zr = 0; /* F=$80 */ gbr.nf = 0; gbr.hf = 0; gbr.cf = 0;
-        gbr.bc = 0x0000; gbr.de = 0xFF56; gbr.hl = 0x000D;
-    }
+    /* a cartridge with $143 bit 7 runs in colour mode */
+    if (gbl_rd(0x143) & 0x80) gbl_cgb = 1;
 #endif
 
 #ifdef GBL_PORT
@@ -2649,9 +2644,33 @@ void gbl_reset(void) {
      * line_start = cyc - 2 and must not wrap). */
     gbr.cyc = 4096u;
 #endif
+    /* The divider phase at power-on: chosen so that the DMG boot program,
+     * whose duration no valid cartridge changes (23 524 216 cycles), hands off
+     * with the hardware's DIV word $ABCC. */
+    div_base = gbr.cyc - 0xB854u;
     gbl_apu_reset();
     gbl_ppu_reset();
     gbl_update_evt();
+}
+
+void gbl_skip_boot(void) {
+    gbr.a = 0x01; gbr.zr = 0; gbr.nf = 0; gbr.hf = 1; gbr.cf = 1;
+    gbr.bc = 0x0013; gbr.de = 0x00D8; gbr.hl = 0x014D;
+    gbr.sp = 0xFFFE; gbr.pc = 0x0100;
+    IF = 0x01;
+    div_base = (uint32_t)0 - 0xABCCu;
+#if GBL_CGB
+    if (gbl_cgb) { /* A=$11 (CGB), F=$80 */
+        gbr.a = 0x11; gbr.zr = 0; gbr.nf = 0; gbr.hf = 0; gbr.cf = 0;
+        gbr.bc = 0x0000; gbr.de = 0xFF56; gbr.hl = 0x000D;
+    }
+#endif
+    gbl_update_evt();
+}
+
+void gbl_reset(void) {
+    gbl_power_on();
+    gbl_boot_reset();
 }
 
 /* ---- save states ------------------------------------------------------------ */

@@ -41,24 +41,22 @@ const char *const gbl_palette_names[META_PALETTE_COUNT] = {"Vert", "Gris", "Pock
 #endif
 
 #ifdef GBL_GBC_BASE
-/* The boot ROM's 30 base palettes and the 12 key combinations as
- * (OBJ0, OBJ1, BG) base indices, emitted by m0recomp. */
-static const uint32_t gbc_base[30][4] = {GBL_GBC_BASE};
+/* The boot ROM's colours and its 12 key combinations as (OBJ0, OBJ1, BG)
+ * palette indices, emitted by m0recomp. */
+static const uint32_t gbc_base[][4] = {GBL_GBC_BASE};
 static const uint8_t gbc_combos[12][3] = {GBL_GBC_COMBOS};
 #endif
 
 const uint32_t *gbl_palette_boot(uint8_t buttons) {
 #ifdef GBL_GBC_BASE
-    /* The boot ROM's rule: the first pressed direction in Right, Left,
-     * Up, Down order, +4 with A and +8 with B; nothing without one. */
-    unsigned dir = buttons & M0_MB_RIGHT ? 1
-                 : buttons & M0_MB_LEFT  ? 2
-                 : buttons & M0_MB_UP    ? 3
-                 : buttons & M0_MB_DOWN  ? 4
-                                           : 0;
-    if (!dir) return 0;
-    const uint8_t *combo = gbc_combos[dir - 1 + (buttons & M0_MB_A ? 4 : 0) +
-                                       (buttons & M0_MB_B ? 8 : 0)];
+    /* The boot ROM's rule (gbl_cgb_palettes.h): exactly one direction, alone
+     * or with A or with B; any other set held does nothing. */
+    const unsigned dir = buttons & (M0_MB_RIGHT | M0_MB_LEFT | M0_MB_UP | M0_MB_DOWN);
+    const unsigned mod = buttons & (M0_MB_A | M0_MB_B); /* menu and home are the console's */
+    if (mod == (M0_MB_A | M0_MB_B)) return 0;
+    const unsigned d = dir == M0_MB_RIGHT ? 1 : dir == M0_MB_LEFT ? 2 : dir == M0_MB_UP ? 3 : dir == M0_MB_DOWN ? 4 : 0;
+    if (!d) return 0;
+    const uint8_t *combo = gbc_combos[d - 1 + (mod == M0_MB_A ? 4 : mod == M0_MB_B ? 8 : 0)];
     return gbc_base[combo[2]]; /* the BG third; OBJ0/OBJ1 wait for sprite palettes */
 #else
     (void)buttons;

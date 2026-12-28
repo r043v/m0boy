@@ -62,7 +62,7 @@ foreach(shape IN LISTS M0BOY_GB_SHAPES)
   set(cfg ${CMAKE_CURRENT_BINARY_DIR}/gb${v})
   m0boy_gb_config(${cfg}/gbl_config.h ${mbc} ${eram} 1)
   m0boy_player_machine(gb${v} DESCRIPTORS gb${v} ADAPTER machines/gb.c
-    SOURCES ${M0_GB}/gbl_core.c ${M0_GB}/gbl_cpu.c ${M0_GB}/gbl_ppu.c ${M0_GB}/gbl_apu.c
+    SOURCES ${M0_GB}/gbl_core.c ${M0_GB}/gbl_cpu.c ${M0_GB}/gbl_ppu.c ${M0_GB}/gbl_apu.c ${M0_GB}/gbl_boot_hle.c
     INCLUDES ${cfg} ${M0_GB} ${PROJECT_SOURCE_DIR}/targets/common/runtime
     DEFINES M0_GB_NAME=m0_machine_gb${v} M0_ROM_EXTERNAL M0_NO_INPUT_PROBE)
   string(APPEND gb_declarations "extern const M0Machine m0_machine_gb${v};\n")

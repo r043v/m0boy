@@ -8,6 +8,12 @@
 #include "gbl_options.h"
 
 void gbl_ppu_reset(void);
+/* Set while gbl_reset() runs the boot program: the platform hears nothing. */
+extern uint8_t gbl_booting;
+/* The boot program of gbl_reset() (gbl_boot_hle.c). */
+void gbl_boot_reset(void);
+/* The frame flip: gbl_platform_vblank() unless booting. */
+void gbl_ppu_vblank(void);
 /* Advance the PPU to cycle now: inline check of the next transition, the
  * work itself in gbl_ppu_advance. */
 extern uint32_t gbl_ppu_due;

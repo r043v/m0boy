@@ -64,6 +64,7 @@ static inline uint32_t lines_span(uint8_t from, uint32_t to) { return (to - from
 #define FRAME_CYCLES PS(70224u)
 
 uint8_t gbl_skip_render;
+uint8_t gbl_booting;
 uint16_t gbl_lcd_palette[4] = {0, 1, 2, 3};
 
 /* PPU timing state in one structure: Thumb-1 reaches every field from one
@@ -1105,6 +1106,10 @@ static void update_due(void) {
 }
 
 /* LCD off: a virtual frame clock (the assembly version jumps here too). */
+void gbl_ppu_vblank(void) {
+    if (!gbl_booting) gbl_platform_vblank();
+}
+
 #if GBL_TIMING_ASM
 void gbl_ppu_advance_off(uint32_t now);
 #else
@@ -1116,7 +1121,7 @@ void gbl_ppu_advance_off(uint32_t now) {
         ppu_moved = 1;
         P.evt_dirty = 1;
         gbl_frame++;
-        gbl_platform_vblank();
+        gbl_ppu_vblank();
     }
     update_due();
 }
@@ -1251,7 +1256,7 @@ void gbl_ppu_advance(uint32_t now) {
             IF |= 0x01;
             stat_update();
             gbl_frame++;
-            gbl_platform_vblank();
+            gbl_ppu_vblank();
         } else {
             if (ly < 144) mode = 2;
             stat_update();

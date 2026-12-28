@@ -955,6 +955,7 @@ int main(int argc, char **argv) {
     char base;
     gbl_stack_limit = (uintptr_t)&base - (uintptr_t)stack_bytes;
     gbl_reset();
+    if (gbl_boot_locked) fprintf(stderr, "boot: logo or header checksum refused, the console stays locked\n");
     gbl_apu_set_rate(WAV_RATE);
 #ifdef GBL_COVERAGE
     if (explore_frames) explore_begin();

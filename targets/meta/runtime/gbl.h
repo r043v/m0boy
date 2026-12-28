@@ -121,7 +121,21 @@ extern const uint8_t gbl_rom[];
 extern const uint32_t gbl_rom_size;
 
 /* ---- lifecycle ---------------------------------------------------------- */
+/* Power-on followed by the console's boot program (gbl_boot_hle.h), run as
+ * native code: no boot ROM file anywhere.  The boot is silent (no platform
+ * callback, no picture) and costs no frame of gbl_frame.  A cartridge whose
+ * console variant is not written yet (CGB cartridges: gbl_boot_reset) starts
+ * from gbl_skip_boot() instead. */
 void gbl_reset(void);
+/* The machine before any boot program: what gbl_boot_hle() and a real boot
+ * ROM (deepeel's reference run) start from. */
+void gbl_power_on(void);
+/* After gbl_power_on(): the CPU and I/O as an emulator that runs no boot ROM
+ * leaves them, for films recorded that way.  No console does this. */
+void gbl_skip_boot(void);
+/* The boot program refused the cartridge (logo or header checksum): the
+ * console is locked, gbl_run() executes nothing of the cartridge. */
+extern uint8_t gbl_boot_locked;
 void gbl_run(void);                 /* never returns */
 
 /* ---- platform hooks (implemented by the host / Meta frontend) ---------- */
