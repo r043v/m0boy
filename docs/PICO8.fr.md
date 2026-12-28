@@ -139,10 +139,12 @@ change de mode d'affichage.
 - `peek`, `poke`, `memcpy`, `memset`, `reload`, `@ % $` : données de
   cartouche, RAM, cartdata, état de dessin et écran. Les registres matériels
   sans équivalent sont de simples octets.
+- `_ENV` comme valeur, locale ou paramètre, et noms de globales calculés : la
+  cartouche passe alors à des globales en table, plus lentes et plus
+  gourmandes en RAM.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
   `cstore`, `tline`, `rrect`,
-  `load`/`run`, `_G`
-  et accès dynamique aux globales. Le compilateur signale les globales lues
+  `load`/`run`. Le compilateur signale les globales lues
   sans être définies.
 - Texte : `print` dessine les caractères de base (4 ou 8 pixels de large) et
   `\n` ; pas de codes de contrôle P8SCII ni de polices personnalisées.

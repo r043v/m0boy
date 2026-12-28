@@ -174,6 +174,7 @@ int n_flip(Val *base, int nargs, Clo *cl) {
 }
 
 static void call_cb(Val *cb) {
+    if (!suspended) p8_gen_callbacks();
     if (!suspended && cb->t == P8_NIL) return;
     p8_top = p8_stack;
     if (!suspended) p8_stack[0] = *cb;
@@ -185,6 +186,7 @@ static void run_until_present(int startup) {
         p8_top = p8_stack;
         p8_gen_run_main();
         if (suspended) return;
+        p8_gen_callbacks();
         if (p8_cb_update60->t != P8_NIL) p8_fps = 60;
         phase = INIT;
     }

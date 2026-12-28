@@ -111,7 +111,12 @@ static void collect(const Proto *p) {
     for (int i = 0; i < p->sizep; i++) collect(p->p[i]);
 }
 
+/* Set when the cartridge handles _ENV itself: the globals then live in a table
+ * and _ENV is an upvalue like any other. Otherwise they are C variables. */
+static int env_table;
+
 static int is_env_upvalue(const Proto *p, int idx) {
+    if (env_table) return 0;
     const TString *name = p->upvalues[idx].name;
     return name && !strcmp(getstr(name), "_ENV");
 }
@@ -494,6 +499,40 @@ static void build_source(const char *cart_lua, char *dest, size_t size) {
     snprintf(dest + len, size - len, "%s", cart_lua);
 }
 
+static int is_env_name(const TString *name) { return name && !strcmp(getstr(name), "_ENV"); }
+
+/* _ENV read or written as a value, a computed global name, or a local _ENV */
+static int needs_env_table(void) {
+    for (int f = 0; f < n_protos; f++) {
+        const Proto *p = protos[f];
+        for (int v = 0; v < p->sizelocvars; v++) if (is_env_name(p->locvars[v].varname)) return 1;
+        for (int pc = 0; pc < p->sizecode; pc++) {
+            const Instruction i = p->code[pc];
+            const OpCode op = GET_OPCODE(i);
+            int upv = -1, key = 0;
+            if (op == OP_GETUPVAL || op == OP_SETUPVAL) {
+                if (is_env_name(p->upvalues[GETARG_B(i)].name)) return 1;
+                continue;
+            }
+            if (op == OP_GETTABUP) { upv = GETARG_B(i); key = GETARG_C(i); }
+            if (op == OP_SETTABUP) { upv = GETARG_A(i); key = GETARG_B(i); }
+            if (upv >= 0 && is_env_name(p->upvalues[upv].name) && (!ISK(key) || !ttisstring(&p->k[INDEXK(key)]))) return 1;
+        }
+    }
+    return 0;
+}
+
+/* what a name the cartridge can reach asks of the runtime */
+static void note_name(const char *name) {
+    if (!strcmp(name, "flip") || !strcmp(name, "coresume")) resumable = 1;
+    if (!strcmp(name, "mset") || !strcmp(name, "sset") || !strcmp(name, "fset")) cart_writable = 1;
+    if (!strncmp(name, "peek", 4) || !strncmp(name, "poke", 4) || !strncmp(name, "mem", 3) || !strcmp(name, "reload")) {
+        uses_mem = 1;
+        if (strncmp(name, "peek", 4)) cart_writable = 1;
+        if (!strcmp(name, "reload")) uses_reload = 1;
+    }
+}
+
 int p8c_main(int argc, char **argv) {
     const char *path = 0, *outdir = 0;
     int info = 0, dump_lua = 0;
@@ -517,6 +556,11 @@ int p8c_main(int argc, char **argv) {
     }
     const Proto *main_proto = clLvalue(L->top - 1)->p;
     collect(main_proto);
+    env_table = needs_env_table();
+    if (env_table) /* any name can be reached: go by the strings the cartridge holds */
+        for (int f = 0; f < n_protos; f++)
+            for (int k = 0; k < protos[f]->sizek; k++)
+                if (ttisstring(&protos[f]->k[k])) note_name(svalue(&protos[f]->k[k]));
 
     /* discover the globals and strings first: they are numbered by use */
     out = fopen("/dev/null", "w");
@@ -526,15 +570,9 @@ int p8c_main(int argc, char **argv) {
     int warnings = 0;
     for (int i = 0; i < n_globals; i++) {
         const Global *g = &globals[i];
-        if (g->get && (!strcmp(g->name, "flip") || !strcmp(g->name, "coresume"))) resumable = 1;
-        if (g->get && !g->set && (!strcmp(g->name, "mset") || !strcmp(g->name, "sset") || !strcmp(g->name, "fset")))
-            cart_writable = 1;
-        if (g->get && !g->set && (!strncmp(g->name, "peek", 4) || !strncmp(g->name, "poke", 4) ||
-                                  !strncmp(g->name, "mem", 3) || !strcmp(g->name, "reload"))) {
-            uses_mem = 1;
-            if (g->name[1] != 'e' || g->name[0] == 'm') cart_writable = 1; /* all but peek */
-            if (!strcmp(g->name, "reload")) uses_reload = 1;
-        }
+        if (g->get && !strcmp(g->name, "flip")) resumable = 1;
+        if (g->get && !strcmp(g->name, "coresume")) resumable = 1;
+        if (g->get && !g->set) note_name(g->name);
         if (g->get && !g->set && g->native < 0 && g->constant < 0) {
             fprintf(stderr, "warning: global '%s' is read but never defined (calling it stops the cartridge)\n", g->name);
             warnings++;
@@ -580,7 +618,9 @@ int p8c_main(int argc, char **argv) {
         else if (g->constant >= 0) E("static Val G%d = {{ .n = (fix32_t)0x%xu }, P8_NUM}; /* glyph */\n", i, const_globals[g->constant].raw);
         else E("static Val G%d; /* %s */\n", i, g->name);
     }
+    if (env_table) E("static Val env_value, main_value;\n");
     E("\nvoid p8_gen_mark_roots(void (*mark)(const Val *v)) {\n");
+    if (env_table) E("    mark(&env_value);\n    mark(&main_value);\n");
     for (int i = 0; i < n_globals; i++) {
         const Global *g = &globals[i];
         if (!has_global_slot(g)) continue;
@@ -589,6 +629,7 @@ int p8c_main(int argc, char **argv) {
     E("}\n\n");
     /* every global the cartridge can change, natives it reassigns included: save states */
     E("void p8_gen_state_globals(void (*visit)(Val *v)) {\n");
+    if (env_table) E("    visit(&env_value);\n    visit(&main_value);\n");
     for (int i = 0; i < n_globals; i++) {
         const Global *g = &globals[i];
         if (!has_global_slot(g)) continue;
@@ -598,11 +639,11 @@ int p8c_main(int argc, char **argv) {
     if (resumable) {
         /* Rebuild C calls from the still-live Val stack, never save C pointers to locals. */
         E("P8Resume resume[P8_STACK_VALS + 1];\n");
-        E("void p8_gen_reset_resume(void) { memset(resume, 0, sizeof resume); }\n");
+        E("void p8_gen_reset_resume(void) { memset(resume, 0, sizeof resume); %s}\n", env_table ? "env_value = main_value = p8_k_nil; " : "");
         E("void p8_gen_save_resume(p8_state_fn io, void *ctx) { io(resume, sizeof resume, ctx); io(p8_stack, sizeof p8_stack, ctx); io(&p8_top, sizeof p8_top, ctx); }\n");
     } else {
         E("P8Resume resume[1];\n");
-        E("void p8_gen_reset_resume(void) {}\nvoid p8_gen_save_resume(p8_state_fn io, void *ctx) { (void)io; (void)ctx; }\n");
+        E("void p8_gen_reset_resume(void) { %s}\nvoid p8_gen_save_resume(p8_state_fn io, void *ctx) { (void)io; (void)ctx; }\n", env_table ? "env_value = main_value = p8_k_nil; " : "");
     }
     emit_sites();
     int first_site = 0;
@@ -611,6 +652,28 @@ int p8c_main(int argc, char **argv) {
         first_site += protos[i]->sizecode;
     }
     const char *cbs[] = { "_init", "_update", "_update60", "_draw" };
+    if (env_table) {
+        const int n_natives = (int)(sizeof native_names / sizeof *native_names);
+        const int n_glyphs = (int)(sizeof const_globals / sizeof *const_globals);
+        for (int i = 0; i < n_natives + n_glyphs + 4; i++) {
+            const char *name = i < n_natives ? native_names[i] : i < n_natives + n_glyphs ? const_globals[i - n_natives].name : cbs[i - n_natives - n_glyphs];
+            E("static const char NT%d[] = ", i); c_string(out, name, strlen(name)); E(";\n");
+            E("static const Str N%d = { NT%d, 0x%xu, %zu };\n", i, i, p8c_hash(name, strlen(name)), strlen(name));
+        }
+        E("static Val callbacks[4];\n");
+        for (int k = 0; k < 4; k++) E("Val *const p8_cb%s = &callbacks[%d];\n", cbs[k], k);
+        E("\nvoid p8_gen_callbacks(void) {\n    if (env_value.t != P8_TAB) return;\n");
+        for (int k = 0; k < 4; k++) E("    callbacks[%d] = p8_get_str(env_value, &N%d);\n", k, n_natives + n_glyphs + k);
+        E("}\n\n/* runs the cartridge's main chunk: defines the globals and the callbacks */\n");
+        E("void p8_gen_run_main(void) {\n    P8_COUNT_SITE(direct_lua);\n    if (main_value.t == P8_NIL) {\n");
+        E("        p8_stack[0] = V_TAB(p8_tab_new(0, %d));\n        p8_top = p8_stack + 1;\n", n_natives + n_glyphs + 16);
+        for (int i = 0; i < n_natives; i++) E("        p8_set(p8_stack[0], V_STR(&N%d), V_CFN(%s));\n", i, native_fns[i]);
+        for (int i = 0; i < n_glyphs; i++) E("        p8_set(p8_stack[0], V_STR(&N%d), V_NUM((fix32_t)0x%xu));\n", n_natives + i, const_globals[i].raw);
+        E("        env_value = p8_stack[0];\n        Clo *c = p8_clo_new(f0, 1);\n        p8_stack[1] = V_FUN(c);\n        p8_top = p8_stack + 2;\n");
+        E("        c->up[0] = p8_upval_find(&p8_stack[0]);\n        p8_upval_close(&p8_stack[0]);\n        main_value = p8_stack[1];\n    }\n");
+        E("    p8_top = p8_stack;\n    f0(p8_stack, 0, (Clo *)main_value.u.c);\n}\n");
+    } else {
+        E("void p8_gen_callbacks(void) {}\n");
     E("static Val nil_cb;\n");
     for (int k = 0; k < 4; k++) {
         int found = -1;
@@ -619,6 +682,7 @@ int p8c_main(int argc, char **argv) {
         else E("Val *const p8_cb%s = &nil_cb;\n", cbs[k]);
     }
     E("\n/* runs the cartridge's main chunk: defines the globals and the callbacks */\nvoid p8_gen_run_main(void) { P8_COUNT_SITE(direct_lua); f0(p8_stack, 0, 0); }\n");
+    }
     fclose(out);
 
     snprintf(file, sizeof file, "%s/p8_cart.c", outdir);

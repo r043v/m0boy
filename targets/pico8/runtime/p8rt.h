@@ -139,6 +139,7 @@ extern uint32_t p8_gc_count;
 
 /* The generated code's own roots (its globals): called by the collector. */
 void p8_gen_mark_roots(void (*mark)(const Val *v));
+void p8_gen_callbacks(void); /* a cartridge with a globals table: read _init, _update, _draw again */
 /* Every global the cartridge can change (save states). */
 void p8_gen_state_globals(void (*visit)(Val *v));
 /* Save states: each part of the runtime streams its state (the heap holds
