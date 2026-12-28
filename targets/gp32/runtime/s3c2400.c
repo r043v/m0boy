@@ -116,10 +116,20 @@ static void irq_update(S3c2400 *s)
     s->cpu.fiq_line = (pending & s->irq[1]) != 0;
 }
 
+void (*s3c2400_irq_observer)(const S3c2400 *, uint64_t, unsigned, S3c2400IrqEvent);
+
+static inline void irq_observe(const S3c2400 *s, unsigned source, S3c2400IrqEvent event)
+{
+    if (__builtin_expect(s3c2400_irq_observer != NULL, 0))
+        s3c2400_irq_observer(s, s->cycles + (s->granted_clocks - s->idle_budget), source, event);
+}
+
 void s3c2400_set_irq(S3c2400 *s, unsigned source)
 {
-    if (source < 32)
+    if (source < 32) {
+        irq_observe(s, source, s->irq[0] & (1u << source) ? S3C2400_IRQ_MERGE : S3C2400_IRQ_RAISE);
         s->irq[0] |= 1u << source;
+    }
     irq_update(s);
 }
 
@@ -1536,10 +1546,13 @@ static inline void spend(S3c2400 *s, unsigned cost)
 static inline Arm920tStep completed(S3c2400 *s, Arm920tStep result)
 {
     if (result == ARM920T_EXCEPTION &&
-        (s->cpu.r[15] == 0x18 || s->cpu.r[15] == 0xffff0018u) && s->irq_handler) {
-        s3c2400_sync(s);
-        if (s->irq_handler(s, s->irq[5]))
-            result = ARM920T_INSTRUCTION;
+        (s->cpu.r[15] == 0x18 || s->cpu.r[15] == 0xffff0018u)) {
+        irq_observe(s, s->irq[5], S3C2400_IRQ_SERVE);
+        if (s->irq_handler) {
+            s3c2400_sync(s);
+            if (s->irq_handler(s, s->irq[5]))
+                result = ARM920T_INSTRUCTION;
+        }
     }
     ++s->steps;
     return result;
@@ -1588,7 +1601,15 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
         Arm920tStep result;
         unsigned elapsed = cost;
 #ifdef M0_GP32_AOT
-        if (!observed && cost) {
+        bool translated = !observed && cost;
+#ifdef M0_ARM_PORT
+        /* Interrupt handlers last: requests raised meanwhile merge, and the
+           handler sees it.  The port clock counts nothing, so IRQ and FIQ
+           modes take the faithful step, one clock budget per instruction. */
+        if ((s->cpu.cpsr & 0x1fu) == 0x12u || (s->cpu.cpsr & 0x1fu) == 0x11u)
+            translated = false;
+#endif
+        if (translated) {
 #ifdef M0_ARM_PORT
             /* The port clock only advances on waits and accesses; make sure
                the generated code sees a fresh next-event span. */
@@ -1614,7 +1635,13 @@ GP32_HOT S3c2400Stop s3c2400_run(S3c2400 *s, uint64_t steps)
             result = completed(s, result);
         } else
 #endif
+        {
+#if defined(M0_GP32_AOT) && defined(M0_ARM_PORT)
+            if (!observed && cost)
+                ++s->interpreted_steps; /* a handler's step */
+#endif
             result = instruction(s);
+        }
         --steps;
 #ifdef M0_ARM_PORT
         /* HLE flip and palette waits spin on the same SWI until the next

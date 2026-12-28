@@ -149,6 +149,12 @@ if(BUILD_TESTS OR (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND BUILD_
     target_link_libraries(test_s3c2400_bus PRIVATE m0_s3c2400_bus)
     add_test(NAME s3c2400_bus COMMAND test_s3c2400_bus)
 
+    # The port's run loop, with a stub for the generated application.
+    add_executable(test_s3c2400_port test_s3c2400_port.c s3c2400.c gp32_smc.c gp32_exec.c gp32_hle.c arm920t.c
+        s3c2400_bus.c)
+    target_compile_definitions(test_s3c2400_port PRIVATE M0_GP32_AOT M0_ARM_PORT)
+    add_test(NAME s3c2400_port COMMAND test_s3c2400_port)
+
     add_executable(test_armv4t_exec test_armv4t_exec.c)
     add_test(NAME armv4t_exec COMMAND test_armv4t_exec)
 

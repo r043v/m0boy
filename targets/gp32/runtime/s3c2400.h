@@ -135,6 +135,13 @@ struct S3c2400 {
     } late;
 };
 
+/* Optional interrupt observer for divergence tools, not part of the machine
+   state: a source raised, raised again while still pending (the two expiries
+   merge into one request), and an IRQ exception entered.  `cycle` includes the
+   clocks granted but not yet applied. */
+typedef enum { S3C2400_IRQ_RAISE, S3C2400_IRQ_MERGE, S3C2400_IRQ_SERVE } S3c2400IrqEvent;
+extern void (*s3c2400_irq_observer)(const S3c2400 *soc, uint64_t cycle,
+                                    unsigned source, S3c2400IrqEvent event);
 /* A calendar time, in plain binary: year 0-99, weekday 1-7. */
 typedef struct {
     unsigned year, month, day, weekday, hour, minute, second;
