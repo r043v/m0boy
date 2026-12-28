@@ -205,6 +205,46 @@ static void raise_irq(Saturn *s, unsigned source)
     scu_latch_update(s);
 }
 
+#ifdef SATURN_NATIVE_SYNC
+/* Under the true port a compatible DMA copies its block at once; its end interrupt arrives when the transfer
+ * would have finished, so the code between the start and the end still sees the "running" state. */
+void saturn_dma_end_schedule(Saturn *s, unsigned source, uint64_t cycles)
+{
+    const uint64_t due = s->state.cycles + s->port.owed + cycles;
+    unsigned slot = 8;
+    for (unsigned i = 0; i < 8; i++) if (!s->port.dma_end[i].live) { slot = i; break; }
+    if (slot == 8) {   /* queue full: fire now rather than lose the event */
+        raise_irq(s, source);
+        return;
+    }
+    s->port.dma_end[slot].due = due;
+    s->port.dma_end[slot].source = (uint8_t)source;
+    s->port.dma_end[slot].live = 1;
+    s->port.quiet = 0;
+}
+
+uint64_t saturn_dma_end_next(const Saturn *s)
+{
+    uint64_t next = UINT64_MAX;
+    for (unsigned i = 0; i < 8; i++)
+        if (s->port.dma_end[i].live && s->port.dma_end[i].due < next) next = s->port.dma_end[i].due;
+    return next;
+}
+
+void saturn_dma_end_process(Saturn *s, uint64_t now)
+{
+    for (int pass = 0; pass < 8; pass++) {
+        int found = -1;
+        for (unsigned i = 0; i < 8; i++)
+            if (s->port.dma_end[i].live && s->port.dma_end[i].due <= now) { found = (int)i; break; }
+        if (found < 0) break;
+        const unsigned source = s->port.dma_end[found].source;
+        s->port.dma_end[found].live = 0;
+        raise_irq(s, source);
+    }
+}
+#endif
+
 // SCU source 5: the DSP finished with ENDI.  A status read drops the line again.
 void saturn_scu_dsp_irq(Saturn *s) { raise_irq(s, 5); }
 void saturn_scu_dsp_clear_irq(Saturn *s)
@@ -358,12 +398,18 @@ static unsigned dma_word_cost(uint32_t addr, int write)
     return addr - 0x02000000u < 0x03000000u ? 1 : 0;                     // A-bus CS0 / CS1
 }
 
+static uint64_t dma_cycles(uint32_t src, uint32_t dst, uint32_t count)
+{
+    return (uint64_t)((count + 1u) / 2u) * (dma_word_cost(src, 0) + dma_word_cost(dst, 1));
+}
+
 // A transfer from or to high work RAM stops both SH-2s until it ends (A-bus <-> B-bus transfers do not).
 static void dma_halt(Saturn *s, uint32_t src, uint32_t dst, uint32_t count)
 {
     if (src - SATURN_WRAM_H >= SATURN_WRAM_SIZE && dst - SATURN_WRAM_H >= SATURN_WRAM_SIZE) return;
 #ifdef SATURN_NATIVE_SYNC
-    return;   // the true port copies at once: no machine time, the end interrupt at the next point of synchronisation
+    (void)s; (void)src; (void)dst; (void)count;
+    return;   // the true port copies at once; dma() programs the end interrupt
 #endif
     s->bus_halt += (count + 1u) / 2u * (dma_word_cost(src, 0) + dma_word_cost(dst, 1));
     // The transfer is done at once here, but on the machine the CPU goes on from its cache until it needs the bus:
@@ -433,6 +479,9 @@ static void dma(Saturn *s, unsigned channel)
         if (dd) fprintf(stderr, "dma ch=%u frame=%llu src=%08x dst=%08x count=%u mode=%08x pc=%08x\n",
                         channel, (unsigned long long)s->state.frame, src, dst, count, mode, s->sh->cpu.pc);
     }
+#ifdef SATURN_NATIVE_SYNC
+    uint64_t dma_time = 0;
+#endif
     if (mode & DMA_INDIRECT) {
         // Indirect: the write-address register points at a table of {byte count, destination, source|end<<31}.
         uint32_t table = dst;
@@ -444,13 +493,21 @@ static void dma(Saturn *s, unsigned channel)
                     s->observe(s->user, SATURN_DEVICE_READ, table + i, saturn_peek(s, table + i));
             const uint32_t n = peek32(s, table) & 0xfffffu, d = saturn_physical(peek32(s, table + 4));
             const uint32_t r = peek32(s, table + 8);
-            dmalog_add(s, r & 0x7fffffffu, d, n ? n : 0x100000u, add);
-            if (dma_burst(s, saturn_physical(r & 0x7fffffffu), d, n ? n : 0x100000u, add, NULL) < 0) goto unsupported;
+            const uint32_t bytes = n ? n : 0x100000u;
+            dmalog_add(s, r & 0x7fffffffu, d, bytes, add);
+            if (dma_burst(s, saturn_physical(r & 0x7fffffffu), d, bytes, add, NULL) < 0) goto unsupported;
+#ifdef SATURN_NATIVE_SYNC
+            dma_time += dma_cycles(saturn_physical(r & 0x7fffffffu), d, bytes);
+#endif
             if (r & 0x80000000u) { table += 12; break; }
         }
         // DxWUP (bit 8): the table pointer stays past the last entry (SCU manual 2.1, indirect mode).
         if (mode & 0x100u) poke32(s, base + 4, peek32(s, base + 4) + (table - dst));
+#ifdef SATURN_NATIVE_SYNC
+        saturn_dma_end_schedule(s, 11 - channel, dma_time);
+#else
         raise_irq(s, 11 - channel);
+#endif
         return;
     }
     dmalog_add(s, src, dst, count, add);
@@ -459,7 +516,11 @@ static void dma(Saturn *s, unsigned channel)
     // DxRUP (bit 16) and DxWUP (bit 8): the next start goes on from the addresses reached (SCU manual 2.1, 3.2).
     if (mode & 0x10000u) poke32(s, base, peek32(s, base) + (end[0] - src));
     if (mode & 0x100u) poke32(s, base + 4, peek32(s, base + 4) + (end[1] - dst));
+#ifdef SATURN_NATIVE_SYNC
+    saturn_dma_end_schedule(s, 11 - channel, dma_cycles(src, dst, count));
+#else
     raise_irq(s, 11 - channel);
+#endif
     return;
 unsupported:
     s->state.dma_unsupported++;

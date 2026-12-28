@@ -551,6 +551,7 @@ typedef struct {
         uint32_t cd_ahead;                            // of `owed` and the running slice, what the CD block has already seen
         uintptr_t map[4096];           // by guest megabyte: host address of guest address 0, 0 when not plain memory
         uint8_t code[2u * SATURN_WRAM_SIZE >> 5];   // by 32 bytes of work RAM: translated code is there
+        struct { uint64_t due; uint8_t source, live; } dma_end[8];   // SCU DMA ends programmed by NATIVE_SYNC
     } port;
 #endif
     struct { uint32_t lc, start, idx; } linec;   // video line containing the last tick's phase (a cache, rebuilt by division after a state load)
@@ -561,6 +562,11 @@ void saturn_port_dsp_missed(const uint8_t *code);   // a program of the effect D
 void saturn_port_wide(int dots);   // what the game shows on each side of its screen, where it has edits for it (games/*.edits)
 void saturn_port_reset(Saturn *s);   // the state was replaced as a whole
 void saturn_port_coverage(const char *path);   // the profile the interpreted addresses are added to
+#ifdef SATURN_NATIVE_SYNC
+void saturn_dma_end_schedule(Saturn *s, unsigned source, uint64_t cycles);
+uint64_t saturn_dma_end_next(const Saturn *s);
+void saturn_dma_end_process(Saturn *s, uint64_t now);
+#endif
 #endif
 
 /* VDP1 drawing on a second thread (saturn_vdp.h): before touching a frame buffer, and after a store in the VDP1 memory. */

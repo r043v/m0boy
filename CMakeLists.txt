@@ -421,6 +421,21 @@ if(BUILD_TESTS)
         target_link_libraries(saturn_sync_test PRIVATE m0boy_saturn_runtime)
         add_test(NAME saturn_sync COMMAND saturn_sync_test
             ${CMAKE_CURRENT_BINARY_DIR}/sync/port_code_1.c ${CMAKE_CURRENT_BINARY_DIR}/sync/port_waits.txt)
+        # R4: known device accesses as direct calls, direct DMA copy and programmed end IRQ
+        add_custom_command(OUTPUT dev/rows.txt dev/pilot.bin
+            COMMAND ${CMAKE_COMMAND} -E make_directory dev
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_dev_rows.py dev/rows.txt dev/pilot.bin
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/saturn_dev_rows.py)
+        add_custom_command(OUTPUT dev/port_table.c dev/port_code_1.c dev/port_waits.txt
+            COMMAND saturn_emit_port dev dev/rows.txt
+            DEPENDS saturn_emit_port dev/rows.txt)
+        add_executable(saturn_dev_test tests/saturn_dev_test.c dev/port_table.c dev/port_code_1.c ${saturn_port_runtime})
+        target_compile_definitions(saturn_dev_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1 SATURN_NATIVE_SYNC=1)
+        target_link_options(saturn_dev_test PRIVATE "-Wl,--allow-multiple-definition")
+        target_link_libraries(saturn_dev_test PRIVATE m0boy_saturn_runtime)
+        add_test(NAME saturn_dev COMMAND saturn_dev_test
+            ${CMAKE_CURRENT_BINARY_DIR}/dev/port_code_1.c ${CMAKE_CURRENT_BINARY_DIR}/dev/port_waits.txt
+            ${CMAKE_CURRENT_BINARY_DIR}/dev/pilot.bin)
         # the bus fast paths against the byte path: as the port and as the interpreter
         add_executable(saturn_bus_port_test tests/saturn_bus_test.c port/port_table.c port/port_code_1.c ${saturn_port_runtime})
         target_compile_definitions(saturn_bus_port_test PRIVATE SATURN_PORT=1 SATURN_PORT_TEST=1)

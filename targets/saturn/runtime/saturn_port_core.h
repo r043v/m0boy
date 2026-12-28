@@ -626,6 +626,9 @@ static void port_tick(Saturn *s)   /* the master is selected */
     const uint32_t owed = s->port.owed;
     s->port.owed = 0;
     if (owed) saturn_devices_tick(s, owed);
+#ifdef SATURN_NATIVE_SYNC
+    saturn_dma_end_process(s, s->state.cycles);
+#endif
 }
 
 /* The master's time the devices have not seen, the running slice included. */
@@ -799,6 +802,9 @@ void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value)
     if (P_LIKELY(scratch != NULL)) port_put(scratch, width, value);
     else port_write_device(s, addr, width, value);
 }
+
+uint32_t port_read_dev(Saturn *s, uint32_t addr, unsigned width) { return port_read_device(s, addr, width); }
+void port_write_dev(Saturn *s, uint32_t addr, unsigned width, uint32_t value) { port_write_device(s, addr, width, value); }
 
 /* ---- the interpreter: what no region covers ---------------------------------------------------------------------- */
 /* What the generated code charges for a sequential instruction (cost() in recompiler/src/saturn_port.h): code found
@@ -1037,6 +1043,14 @@ static uint32_t port_slice(const Saturn *s)
         const uint64_t c = s->state.smpc_done > s->state.cycles ? s->state.smpc_done - s->state.cycles : 1;
         if (c < d) d = (uint32_t)c;
     }
+#ifdef SATURN_NATIVE_SYNC
+    const uint64_t dma = saturn_dma_end_next(s);
+    if (dma != UINT64_MAX) {
+        const uint64_t now = port_now(s);
+        const uint64_t c = dma > now ? dma - now : 1;
+        if (c < d) d = (uint32_t)c;
+    }
+#endif
     return d < PORT_MIN_SLICE ? PORT_MIN_SLICE : d;
 }
 
@@ -1105,6 +1119,7 @@ void saturn_port_reset(Saturn *s)
     s->port.cd_ahead = 0;
     s->port.owed = 0;
     s->port.left = s->port.quota = 0;
+    memset(s->port.dma_end, 0, sizeof s->port.dma_end);
 }
 
 /* saturn_run of the port: up to the frame `until`.  Returns `max` then, less when the master stopped for good. */

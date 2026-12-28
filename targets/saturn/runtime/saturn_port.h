@@ -41,6 +41,9 @@ static inline uint32_t port_far(uint32_t distance)
 #define P_SLOW __attribute__((noinline))
 P_SLOW uint32_t port_read_slow(Saturn *s, uint32_t addr, unsigned width);
 P_SLOW void port_write_slow(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
+/* A device register address known at translation time: the generated code calls the device path directly. */
+P_SLOW uint32_t port_read_dev(Saturn *s, uint32_t addr, unsigned width);
+P_SLOW void port_write_dev(Saturn *s, uint32_t addr, unsigned width, uint32_t value);
 P_SLOW void port_code_store(Saturn *s, uint32_t offset, unsigned width);
 /* A guest call whose return address is `ret`: comes back with it in PC, or with the dispatcher left to go on. */
 void port_call(Saturn *s, SaturnCpu *c, uint32_t ret);
@@ -80,6 +83,42 @@ PORT_WRITE(port_wl, uint32_t, __builtin_bswap32)
 #define P_WB(a, v) port_wb(s, a, v)
 #define P_WW(a, v) port_ww(s, a, v)
 #define P_WL(a, v) port_wl(s, a, v)
+
+/* Known device addresses (literal-loaded registers of SCU, SMPC, CD, sound and VDP): going straight to the device
+ * path skips the work RAM map.  A register whose value no longer matches falls back to the general access. */
+static inline uint32_t port_rb_known(Saturn *s, uint32_t a, uint32_t known)
+{
+    return P_LIKELY(a == known) ? port_read_dev(s, known, 1) : port_rb(s, a);
+}
+static inline uint32_t port_rw_known(Saturn *s, uint32_t a, uint32_t known)
+{
+    return P_LIKELY(a == known) ? port_read_dev(s, known, 2) : port_rw(s, a);
+}
+static inline uint32_t port_rl_known(Saturn *s, uint32_t a, uint32_t known)
+{
+    return P_LIKELY(a == known) ? port_read_dev(s, known, 4) : port_rl(s, a);
+}
+static inline void port_wb_known(Saturn *s, uint32_t a, uint32_t known, uint32_t value)
+{
+    if (P_LIKELY(a == known)) port_write_dev(s, known, 1, value);
+    else port_wb(s, a, value);
+}
+static inline void port_ww_known(Saturn *s, uint32_t a, uint32_t known, uint32_t value)
+{
+    if (P_LIKELY(a == known)) port_write_dev(s, known, 2, value);
+    else port_ww(s, a, value);
+}
+static inline void port_wl_known(Saturn *s, uint32_t a, uint32_t known, uint32_t value)
+{
+    if (P_LIKELY(a == known)) port_write_dev(s, known, 4, value);
+    else port_wl(s, a, value);
+}
+#define P_RB_DEV(a, k) ((uint32_t)(int32_t)(int8_t)port_rb_known(s, a, k))
+#define P_RW_DEV(a, k) ((uint32_t)(int32_t)(int16_t)port_rw_known(s, a, k))
+#define P_RL_DEV(a, k) port_rl_known(s, a, k)
+#define P_WB_DEV(a, k, v) port_wb_known(s, a, k, v)
+#define P_WW_DEV(a, k, v) port_ww_known(s, a, k, v)
+#define P_WL_DEV(a, k, v) port_wl_known(s, a, k, v)
 
 /* A PC-relative operand: the region is in the work RAM, so is its literal. */
 static inline uint32_t port_literal(const Saturn *s, uint32_t a, unsigned width)

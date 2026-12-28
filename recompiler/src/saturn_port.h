@@ -545,8 +545,9 @@ inline std::string hex(uint32_t value) {
     return out.str();
 }
 
-// The C statement of a sequential opcode at `pc`.
-inline std::string statement(unsigned op, uint32_t pc) {
+// The C statement of a sequential opcode at `pc`.  `dev` is a device address known at translation time: its
+// memory access goes straight to the device path (`P_*_DEV`) instead of the work RAM map.
+inline std::string statement(unsigned op, uint32_t pc, bool has_dev = false, uint32_t dev = 0) {
     const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15, imm = op & 255;
     const std::string N = "r" + std::to_string(n), M = "r" + std::to_string(m);
     const std::string S = std::to_string(sext(imm, 8));
@@ -554,8 +555,13 @@ inline std::string statement(unsigned op, uint32_t pc) {
     const char* const store[3] = {"P_WB", "P_WW", "P_WL"};
     const char* const special[3] = {"mach", "macl", "pr"};
     const auto plus = [](const std::string& reg, unsigned offset) { return offset ? reg + " + " + std::to_string(offset) + "u" : reg; };
-    const auto call = [](const char* f, const std::string& a) { return std::string(f) + "(" + a + ")"; };
-    const auto put = [](const char* f, const std::string& a, const std::string& v) { return std::string(f) + "(" + a + ", " + v + ");"; };
+    const auto call = [&](const char* f, const std::string& a) {
+        return has_dev ? std::string(f) + "_DEV(" + a + ", " + hex(dev) + ")" : std::string(f) + "(" + a + ")";
+    };
+    const auto put = [&](const char* f, const std::string& a, const std::string& v) {
+        return has_dev ? std::string(f) + "_DEV(" + a + ", " + hex(dev) + ", " + v + ");"
+                       : std::string(f) + "(" + a + ", " + v + ");";
+    };
     switch (op >> 12) {
     case 0:
         switch (low) {
@@ -762,6 +768,67 @@ inline void apply_const(RegConst& cs, uint32_t pc, unsigned op, const Image& ima
         const Use u = use(op);
         for (unsigned r = 0; r < 16; r++) if ((u.writes >> r) & 1u) cs.known[r] = 0;
     }
+}
+
+// A device address known at translation time: SCU, SMPC, CD, sound and VDP registers (and their memories).
+inline bool known_device(uint32_t a)
+{
+    return (a - 0x00100000u < 0x80u) ||                                      // SMPC
+           (a - 0x05818000u < 4u) || (a - 0x05890000u < 0x40u) ||             // CD data and registers
+           (a - 0x05898000u < 4u) ||
+           (a - 0x05a00000u < 0x80000u) || (a - 0x05b00000u < 0x1000u) ||     // sound RAM and SCSP
+           (a - 0x05c00000u < 0x80000u) || (a - 0x05c80000u < 0x40000u) ||    // VDP1 VRAM and framebuffer
+           (a - 0x05d00000u < 0x20u) || (a - 0x05e00000u < 0x80000u) ||       // VDP1 registers and VDP2 VRAM
+           (a - 0x05f00000u < 0x1000u) || (a - 0x05f80000u < 0x200u) ||       // CRAM and VDP2 registers
+           (a - 0x05fe0000u < 0x124u);                                        // SCU (timer, DMA, DSP, IST/IMS)
+}
+
+// The address of a load/store whose base register has a known constant value, when it lands on such a device.
+inline bool device_access(unsigned op, const RegConst& cs, uint32_t& addr)
+{
+    const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15;
+    const auto at = [&](unsigned r, int32_t off) {
+        if (!cs.known[r]) return false;
+        const uint32_t a = cs.value[r] + (uint32_t)off;
+        if (!known_device(a)) return false;
+        addr = a;
+        return true;
+    };
+    switch (op >> 12) {
+    case 0:
+        if (low >= 4 && low <= 6) return cs.known[n] && cs.known[0] && at(n, (int32_t)cs.value[0]);       // Rm,@(R0,Rn)
+        if (low >= 12 && low <= 14) return cs.known[m] && cs.known[0] && at(m, (int32_t)cs.value[0]);    // @(R0,Rm),Rn
+        return false;
+    case 1: return at(n, low * 4);                                         // MOV.L Rm,@(disp,Rn)
+    case 2:
+        if (low <= 2) return at(n, 0);                                     // MOV.x Rm,@Rn
+        if (low >= 4 && low <= 6) return at(n, -(int32_t)(1u << (low - 4))); // MOV.x Rm,@-Rn
+        return false;
+    case 5: return at(m, low * 4);                                         // MOV.L @(disp,Rm),Rn
+    case 6:
+        if (low <= 2 || (low >= 4 && low <= 6)) return at(m, 0);           // MOV.x @Rm,Rn / @Rm+,Rn
+        return false;
+    case 8:
+        if (n < 2) return at(m, (int32_t)low << n);                        // MOV.x R0,@(disp,Rn)
+        if (n >= 4 && n <= 6) return at(m, (int32_t)low << (n - 4));       // MOV.x @(disp,Rm),R0
+        return false;
+    default: return false;
+    }
+}
+
+// Constant propagation extended with MOV Rm,Rn and the base updates of predecrement stores and postincrement loads.
+inline void apply_device_const(RegConst& cs, uint32_t pc, unsigned op, const Image& image)
+{
+    const unsigned n = (op >> 8) & 15, m = (op >> 4) & 15, low = op & 15;
+    const bool pre = (op >> 12) == 2 && low >= 4 && low <= 6;
+    const bool post = (op >> 12) == 6 && low >= 4 && low <= 6 && n != m;
+    const bool old_n = cs.known[n], old_m = cs.known[m];
+    const uint32_t val_n = cs.value[n], val_m = cs.value[m];
+    const bool copy = (op >> 12) == 6 && low == 3;
+    apply_const(cs, pc, op, image);
+    if (copy && old_m) { cs.value[n] = val_m; cs.known[n] = 1; }
+    if (pre && old_n) { cs.value[n] = val_n - (uint32_t)(1u << (low - 4)); cs.known[n] = 1; }
+    if (post && old_m) { cs.value[m] = val_m + (uint32_t)(1u << (low - 4)); cs.known[m] = 1; }
 }
 
 // Inventory category of a wait loop from the hardware word it polls and the bit mask it tests.
@@ -995,9 +1062,10 @@ inline Loops wait_loops(const Region& region, const Image& image, const Patches&
 }
 
 // The same with the edits of the game (`done`: the addresses that had one).  An edit only touches the registers of its instruction.
-inline std::string edited(const std::map<uint32_t, Edit>& edits, std::set<uint32_t>& done, unsigned op, uint32_t pc) {
+inline std::string edited(const std::map<uint32_t, Edit>& edits, std::set<uint32_t>& done, unsigned op, uint32_t pc,
+                          bool has_dev = false, uint32_t dev = 0) {
     const auto it = edits.find(pc);
-    std::string text = statement(op, pc);
+    std::string text = statement(op, pc, has_dev, dev);
     if (it == edits.end() || it->second.op != op) return text;
     done.insert(pc);
     std::string out;
@@ -1007,7 +1075,27 @@ inline std::string edited(const std::map<uint32_t, Edit>& edits, std::set<uint32
 
 inline Emitted emit_region(size_t id, const Region& region, const Image& image, const Patches& patches, const std::map<uint32_t, Block>& all,
                            const std::map<uint32_t, Edit>& edits, std::set<uint32_t>& done, const Loops& loops) {
-    const auto statement = [&](unsigned op, uint32_t pc) { return edited(edits, done, op, pc); };
+    std::map<uint32_t, uint32_t> device;
+    for (uint32_t bpc : region.blocks) {
+        const Block& b = all.at(bpc);
+        RegConst cs;
+        const auto step = [&](uint32_t at) {
+            if (!image.count(at)) return;
+            const unsigned op = image.at(at).op;
+            uint32_t addr;
+            if (device_access(op, cs, addr)) device[at] = addr;
+            apply_device_const(cs, at, op, image);
+        };
+        for (uint32_t at : b.body) step(at);
+        if (b.branch) {
+            const SaturnInsn bi = saturn_decode(image.at(b.branch).op);
+            if (bi.delay) step(b.branch + 2u);
+        }
+    }
+    const auto statement = [&](unsigned op, uint32_t pc) {
+        const auto it = device.find(pc);
+        return it == device.end() ? edited(edits, done, op, pc) : edited(edits, done, op, pc, true, it->second);
+    };
     Emitted e;
     std::ostringstream out;
     const std::set<uint32_t> inside(region.blocks.begin(), region.blocks.end());
