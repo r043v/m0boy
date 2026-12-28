@@ -256,6 +256,11 @@ static inline int p8_arg_int(const Val *base, int nargs, int i, int def) { retur
 /* number to text, as tostr() prints it */
 int p8_fix_to_str(char *out, fix32_t n);
 
+/* cartdata storage: weak no-ops keep it in RAM */
+#define P8_CARTDATA_BYTES 256
+int p8_cartdata_load(const char *id, uint8_t *bytes); /* 1: data was stored */
+void p8_cartdata_save(const char *id, const uint8_t *bytes);
+
 #ifdef __cplusplus
 }
 #endif

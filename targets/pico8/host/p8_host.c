@@ -69,6 +69,31 @@ static char *script_file(const char *path) {
     return text;
 }
 
+/* --cartdata DIR: one file per cartdata name */
+static const char *cartdata_dir;
+
+static FILE *cartdata_file(const char *id, const char *mode) {
+    char path[512];
+    if (!cartdata_dir || snprintf(path, sizeof path, "%s/%s.p8d", cartdata_dir, id) >= (int)sizeof path) return 0;
+    return fopen(path, mode);
+}
+
+int p8_cartdata_load(const char *id, uint8_t *bytes) {
+    FILE *f = cartdata_file(id, "rb");
+    if (!f) return 0;
+    const int whole = fread(bytes, 1, P8_CARTDATA_BYTES, f) == P8_CARTDATA_BYTES;
+    if (!whole) memset(bytes, 0, P8_CARTDATA_BYTES);
+    fclose(f);
+    return whole;
+}
+
+void p8_cartdata_save(const char *id, const uint8_t *bytes) {
+    FILE *f = cartdata_file(id, "wb");
+    if (!f) return;
+    if (fwrite(bytes, 1, P8_CARTDATA_BYTES, f) != P8_CARTDATA_BYTES) fprintf(stderr, "cartdata %s: short write\n", id);
+    fclose(f);
+}
+
 int main(int argc, char **argv) {
     unsigned frames = 60, held = 0;
     const char *shot = 0, *script = 0, *every = 0, *wav_path = 0, *save_state = 0, *load_state = 0;
@@ -77,6 +102,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = (unsigned)strtoul(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
+        else if (!strcmp(argv[i], "--cartdata") && i + 1 < argc) cartdata_dir = argv[++i];
         else if (!strcmp(argv[i], "--shots") && i + 1 < argc) every = argv[++i]; /* prefix: written every 30 frames */
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_path = argv[++i];
         else if (!strcmp(argv[i], "--buttons") && i + 1 < argc) held = (unsigned)strtoul(argv[++i], 0, 0);

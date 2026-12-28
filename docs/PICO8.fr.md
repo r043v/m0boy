@@ -124,6 +124,9 @@ la fixture synthétique a été générée, compilée et lancée sans fenêtre d
   `__eq`, `__lt`, `__le`, `__len`, `__concat` et `__call` sont pris en charge,
   sans suspension, avec `rawget`, `rawset`, `rawlen` et `rawequal`. La
   protection par `__metatable` reste à traiter.
+- `cartdata`, `dget`, `dset` : 64 nombres. `cartdata` renvoie `true` si des
+  données existaient (manuel PICO-8). Seul l'hôte de test les écrit sur disque
+  (`--cartdata DIR`) ; les consoles les gardent en RAM.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
   `peek`/`poke`/`memcpy`/`memset`/`reload`/`cstore`, `mset`/`sset`/`fset` (les
   données de la cartouche sont en flash), `fillp`, `tline`, `rrect`,

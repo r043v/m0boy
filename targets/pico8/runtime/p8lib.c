@@ -552,7 +552,53 @@ int n_music(Val *base, int nargs, Clo *cl) {
 
 int n_stat(Val *base, int nargs, Clo *cl) { (void)cl; RET_INT(p8_audio_stat(INT(0, 0))); }
 
+/* cartdata: 64 fixed-point numbers, kept in RAM unless the platform stores them */
+static struct { uint8_t open; char id[65]; uint8_t bytes[P8_CARTDATA_BYTES]; } cartdata;
+
+__attribute__((weak)) int p8_cartdata_load(const char *id, uint8_t *bytes) { (void)id; (void)bytes; return 0; }
+__attribute__((weak)) void p8_cartdata_save(const char *id, const uint8_t *bytes) { (void)id; (void)bytes; }
+
+int n_cartdata(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (!nargs || base[0].t != P8_STR) p8_error("cartdata needs a name", "");
+    const Str *s = base[0].u.s;
+    if (cartdata.open) RET_BOOL(0);
+    if (!s->len || s->len > 64) p8_error("bad cartdata name", "");
+    for (uint32_t i = 0; i < s->len; i++) {
+        const char c = s->s[i];
+        if (!(c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+            p8_error("bad cartdata name", "");
+    }
+    memcpy(cartdata.id, s->s, s->len);
+    cartdata.id[s->len] = 0;
+    memset(cartdata.bytes, 0, sizeof cartdata.bytes);
+    cartdata.open = 1;
+    /* the manual: true when stored data was loaded (femto8 says true on any first open) */
+    RET_BOOL(p8_cartdata_load(cartdata.id, cartdata.bytes));
+}
+
+int n_dget(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    const int i = INT(0, 0);
+    uint32_t v = 0;
+    if (i >= 0 && i < P8_CARTDATA_BYTES / 4)
+        for (int k = 3; k >= 0; k--) v = v << 8 | cartdata.bytes[4 * i + k];
+    RET_NUM((fix32_t)v);
+}
+
+int n_dset(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    const int i = INT(0, 0);
+    const uint32_t v = (uint32_t)NUM(1, 0);
+    if (i >= 0 && i < P8_CARTDATA_BYTES / 4) {
+        for (int k = 0; k < 4; k++) cartdata.bytes[4 * i + k] = (uint8_t)(v >> (8 * k));
+        if (cartdata.open) p8_cartdata_save(cartdata.id, cartdata.bytes);
+    }
+    RET_NUM((fix32_t)v);
+}
+
 void p8_lib_state_io(p8_state_fn io, void *ctx) {
     io(&rng_hi, sizeof rng_hi, ctx);
     io(&rng_lo, sizeof rng_lo, ctx);
+    io(&cartdata, sizeof cartdata, ctx);
 }
