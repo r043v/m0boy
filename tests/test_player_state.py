@@ -6,6 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from gb_port_fixture import NINTENDO_LOGO
+
 PLAYER = sys.argv[1]
 ENV = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
 
@@ -19,11 +21,15 @@ def blank_roms():
     gb = bytearray(0x8000)
     gb[0x100:0x104] = bytes((0x00, 0xC3, 0x50, 0x01))  # nop; jp $0150
     gb[0x150:0x152] = bytes((0x18, 0xFE))              # jr $
+    locked = bytes(gb)              # no logo: the boot program refuses it, frames go on
+    gb[0x104:0x134] = NINTENDO_LOGO
+    gb[0x14D] = (-sum(gb[0x134:0x14D]) - 25) & 0xFF    # header checksum
     nes = bytearray(16 + 0x4000 + 0x2000)
     nes[:6] = b"NES\x1a\x01\x01"
     nes[16:19] = bytes((0x4C, 0x00, 0x80))             # jmp $8000
     nes[16 + 0x3FFC:16 + 0x3FFE] = bytes((0x00, 0x80))
-    return {"a.gb": gb, "b.nes": nes, "c.gg": bytes(0x8000), "d.sms": bytes(0x8000), "e.sg": bytes(0x8000)}
+    return {"a.gb": gb, "b.nes": nes, "c.gg": bytes(0x8000), "d.sms": bytes(0x8000), "e.sg": bytes(0x8000),
+            "f.gb": locked}
 
 
 with tempfile.TemporaryDirectory() as tmp:

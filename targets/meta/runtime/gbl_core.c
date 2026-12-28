@@ -2542,9 +2542,17 @@ void gbl_run(void) {
         gbr.cyc = (gbr.cyc & ~3u) + 4u;
         gbl_sync();
     }
-    /* A refused cartridge: IE=0, so the wait never ends; devices and frames
-     * go on, as on the console. */
-    while (gbl_boot_locked) gbl_halt_wait();
+    /* A refused cartridge: IE=0, so the CPU never wakes; devices and frames
+     * go on, as on the console.  Not gbl_halt_wait, which only returns on an
+     * interrupt: the frontend's safe point has to be served between events. */
+    while (gbl_boot_locked) {
+        gbr.cyc = gbr.next_evt;
+        gbl_sync();
+        if (gbl_safe_request) {
+            gbl_safe_request = 0;
+            gbl_platform_safe_point();
+        }
+    }
     for (;;) {
         gbl_fn fn = (gbl_interp_only || !room) ? 0 : gbl_lookup(gbr.pc);
         if (fn) fn(); else gbl_interp_block();
