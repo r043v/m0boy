@@ -48,12 +48,14 @@ static inline int z80_fast_index(z80_t *c, int *jumped, unsigned prefix) {
         } else if (z == 1 && q) { /* ADD IX,rr */
             const uint16_t a = *ix, b = p == 2 ? *ix : *z80_pair(c, p, 0);
             const uint32_t v = (uint32_t)a + b;
+            c->wz = (uint16_t)(a + 1);
             *ix = (uint16_t)v;
             c->f = (uint8_t)((c->f & (Z80_S | Z80_Z | Z80_PV)) | ((v >> 8) & (Z80_Y | Z80_X)) |
                              (((a ^ b ^ v) & 0x1000) ? Z80_H : 0) | (v >> 16));
             length = 2; cycles = 15;
         } else if (z == 2 && (y == 4 || y == 5)) { /* LD (nn),IX / LD IX,(nn) */
             const uint16_t a = (uint16_t)(Z80_FAST_FETCH(pc1) | (Z80_FAST_FETCH((uint16_t)(pc1 + 1)) << 8));
+            c->wz = (uint16_t)(a + 1);
             if (q) *ix = z80_word(c, a); else z80_store_word(c, a, *ix);
             length = 4; cycles = 20;
         } else if (z == 3 && p == 2) { /* INC/DEC IX */
@@ -61,24 +63,32 @@ static inline int z80_fast_index(z80_t *c, int *jumped, unsigned prefix) {
             length = 2; cycles = 10;
         } else if ((z == 4 || z == 5) && y == 6) { /* INC/DEC (IX+d) */
             const uint16_t a = (uint16_t)(*ix + (int8_t)Z80_FAST_FETCH(pc1));
+            c->wz = a;
             z80_wr(c, a, z80_incdec(c, z80_rd(c, a), z == 5));
             length = 3; cycles = 23;
         } else if (z == 6 && y == 6) { /* LD (IX+d),n */
             const uint16_t a = (uint16_t)(*ix + (int8_t)Z80_FAST_FETCH(pc1));
+            c->wz = a;
             z80_wr(c, a, Z80_FAST_FETCH((uint16_t)(pc1 + 1)));
             length = 4; cycles = 19;
         } else return -1;
     } else if (x == 1) {
         if (op == 0x76) return -1;
         if (z == 6 && y != 6) { /* LD r,(IX+d) */
-            zf_set(c, y, z80_rd(c, (uint16_t)(*ix + (int8_t)Z80_FAST_FETCH(pc1))));
+            const uint16_t a = (uint16_t)(*ix + (int8_t)Z80_FAST_FETCH(pc1));
+            c->wz = a;
+            zf_set(c, y, z80_rd(c, a));
             length = 3; cycles = 19;
         } else if (y == 6 && z != 6) { /* LD (IX+d),r */
-            z80_wr(c, (uint16_t)(*ix + (int8_t)Z80_FAST_FETCH(pc1)), zf_get(c, z));
+            const uint16_t a = (uint16_t)(*ix + (int8_t)Z80_FAST_FETCH(pc1));
+            c->wz = a;
+            z80_wr(c, a, zf_get(c, z));
             length = 3; cycles = 19;
         } else return -1;
     } else if (x == 2 && z == 6) { /* ALU A,(IX+d) */
-        z80_alu(c, y, z80_rd(c, (uint16_t)(*ix + (int8_t)Z80_FAST_FETCH(pc1))));
+        const uint16_t a = (uint16_t)(*ix + (int8_t)Z80_FAST_FETCH(pc1));
+        c->wz = a;
+        z80_alu(c, y, z80_rd(c, a));
         length = 3; cycles = 19;
     } else if (x == 3) {
         if (op == 0xe5) { z80_push(c, *ix); length = 2; cycles = 15; }          /* PUSH IX */
@@ -111,7 +121,8 @@ static inline int z80_fast_cb(z80_t *c) {
     zf_refresh(c);
     const uint8_t v = zf_get(c, z);
     if (x == 1) {
-        c->f = (uint8_t)((c->f & Z80_C) | Z80_H | (v & (Z80_Y | Z80_X)) |
+        const uint8_t xy = z == 6 ? (uint8_t)(c->wz >> 8) : v;
+        c->f = (uint8_t)((c->f & Z80_C) | Z80_H | (xy & (Z80_Y | Z80_X)) |
                          ((v & (1u << y)) ? ((y == 7) ? Z80_S : 0) : (Z80_Z | Z80_PV)));
         return z == 6 ? 12 : 8;
     }
@@ -128,6 +139,7 @@ static inline int z80_fast_ed(z80_t *c) {
         const uint16_t nn = (uint16_t)(Z80_FAST_FETCH((uint16_t)(c->pc + 2)) | (Z80_FAST_FETCH((uint16_t)(c->pc + 3)) << 8));
         c->pc = (uint16_t)(c->pc + 4);
         zf_refresh(c);
+        c->wz = (uint16_t)(nn + 1);
         if (q) *z80_pair(c, p, 0) = z80_word(c, nn); else z80_store_word(c, nn, *z80_pair(c, p, 0));
         return 20;
     }
@@ -135,15 +147,18 @@ static inline int z80_fast_ed(z80_t *c) {
     zf_refresh(c);
     if (z == 0) {
         const uint8_t v = c->in(c->user, c->bc);
+        c->wz = (uint16_t)(c->bc + 1);
         if (y != 6) zf_set(c, y, v);
         c->f = (uint8_t)((c->f & 1) | z80_szp(v));
         return 12;
     }
     if (z == 1) {
+        c->wz = (uint16_t)(c->bc + 1);
         c->out(c->user, c->bc, y == 6 ? 0 : zf_get(c, y));
         return 12;
     }
     const uint16_t a = c->hl, b = *z80_pair(c, p, 0);
+    c->wz = (uint16_t)(a + 1);
     const unsigned carry = c->f & 1;
     const uint32_t value = q ? (uint32_t)a + b + carry : (uint32_t)a - b - carry;
     const uint16_t r = (uint16_t)value;
@@ -192,6 +207,7 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
             if (y & 1) {
                 const uint16_t a = c->hl, b = *p;
                 const uint32_t v = (uint32_t)a + b;
+                c->wz = (uint16_t)(a + 1);
                 c->hl = (uint16_t)v;
                 c->f = (uint8_t)((c->f & (Z80_S | Z80_Z | Z80_PV)) | ((v >> 8) & (Z80_Y | Z80_X)) |
                                  (((a ^ b ^ v) & 0x1000) ? Z80_H : 0) | (v >> 16));
@@ -205,13 +221,15 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
         }
         if (z == 2 && y < 4) { /* LD A,(BC/DE) / LD (BC/DE),A */
             const uint16_t a = (y & 2) ? c->de : c->bc;
-            if (y & 1) c->a = z80_rd(c, a); else z80_wr(c, a, c->a);
+            if (y & 1) { c->a = z80_rd(c, a); c->wz = (uint16_t)(a + 1); }
+            else { c->wz = (uint16_t)((c->a << 8) | ((a + 1) & 0xff)); z80_wr(c, a, c->a); }
             c->pc = (uint16_t)(c->pc + 1);
             return 7;
         }
         if (z == 2 && (y == 4 || y == 5)) { /* LD (nn),HL / LD HL,(nn) */
             const uint16_t a = (uint16_t)(Z80_FAST_FETCH((uint16_t)(c->pc + 1)) |
                                           (Z80_FAST_FETCH((uint16_t)(c->pc + 2)) << 8));
+            c->wz = (uint16_t)(a + 1);
             if (y & 1) c->hl = z80_word(c, a); else z80_store_word(c, a, c->hl);
             c->pc = (uint16_t)(c->pc + 3);
             return 16;
@@ -232,7 +250,8 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
         if (z == 2 && y >= 6) { /* LD A,(nn) / LD (nn),A */
             const uint16_t a = (uint16_t)(Z80_FAST_FETCH((uint16_t)(c->pc + 1)) |
                                           (Z80_FAST_FETCH((uint16_t)(c->pc + 2)) << 8));
-            if (y & 1) c->a = z80_rd(c, a); else z80_wr(c, a, c->a);
+            if (y & 1) { c->a = z80_rd(c, a); c->wz = (uint16_t)(a + 1); }
+            else { c->wz = (uint16_t)((c->a << 8) | ((a + 1) & 0xff)); z80_wr(c, a, c->a); }
             c->pc = (uint16_t)(c->pc + 3);
             return 13;
         }
@@ -246,6 +265,7 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
             if (y == 0) { c->pc = (uint16_t)(c->pc + 1); return 4; }
             if (y == 3 || z80_condition(c, y - 4)) {
                 c->pc = (uint16_t)(c->pc + 2 + (int8_t)Z80_FAST_FETCH((uint16_t)(c->pc + 1)));
+                c->wz = c->pc;
                 *jumped = 1;
                 return 12;
             }
@@ -257,6 +277,7 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
             c->pc = (uint16_t)(c->pc + 2);
             if (--c->b) {
                 c->pc = (uint16_t)(c->pc + disp);
+                c->wz = c->pc;
                 *jumped = 1;
                 return 13;
             }
@@ -281,7 +302,7 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
         const unsigned p = y >> 1, q = y & 1;
         switch (z) {
         case 0: /* RET cc */
-            if (z80_condition(c, y)) { c->pc = z80_pop(c); *jumped = 1; return 11; }
+            if (z80_condition(c, y)) { c->pc = z80_pop(c); c->wz = c->pc; *jumped = 1; return 11; }
             c->pc = (uint16_t)(c->pc + 1);
             return 5;
         case 1:
@@ -292,7 +313,7 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
                 c->pc = (uint16_t)(c->pc + 1);
                 return 10;
             }
-            if (p == 0) { c->pc = z80_pop(c); *jumped = 1; return 10; } /* RET */
+            if (p == 0) { c->pc = z80_pop(c); c->wz = c->pc; *jumped = 1; return 10; } /* RET */
             if (p == 1) { /* EXX */
                 uint16_t v = c->bc; c->bc = c->bc2; c->bc2 = v;
                 v = c->de; c->de = c->de2; c->de2 = v;
@@ -306,12 +327,14 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
             return 6;
         case 2: { /* JP cc,nn */
             const uint16_t nn = (uint16_t)(Z80_FAST_FETCH((uint16_t)(c->pc + 1)) | (Z80_FAST_FETCH((uint16_t)(c->pc + 2)) << 8));
+            c->wz = nn;
             if (z80_condition(c, y)) { c->pc = nn; *jumped = 1; } else c->pc = (uint16_t)(c->pc + 3);
             return 10;
         }
         case 3:
             if (y == 0) { /* JP nn */
                 c->pc = (uint16_t)(Z80_FAST_FETCH((uint16_t)(c->pc + 1)) | (Z80_FAST_FETCH((uint16_t)(c->pc + 2)) << 8));
+                c->wz = c->pc;
                 *jumped = 1;
                 return 10;
             }
@@ -320,15 +343,18 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
                 const uint16_t v = z80_word(c, c->sp);
                 z80_store_word(c, c->sp, c->hl);
                 c->hl = v;
+                c->wz = v;
                 c->pc = (uint16_t)(c->pc + 1);
                 return 19;
             }
             if (!Z80_FAST_WIDE) return -1;
             if (y == 1) return z80_fast_cb(c);
             if (y == 2 || y == 3) { /* OUT (n),A / IN A,(n) */
-                const uint16_t port = (uint16_t)((c->a << 8) | Z80_FAST_FETCH((uint16_t)(c->pc + 1)));
+                const uint16_t n = Z80_FAST_FETCH((uint16_t)(c->pc + 1));
+                const uint16_t port = (uint16_t)((c->a << 8) | n);
                 c->pc = (uint16_t)(c->pc + 2);
-                if (y == 2) c->out(c->user, port, c->a); else c->a = c->in(c->user, port);
+                if (y == 2) { c->wz = (uint16_t)((c->a << 8) | ((n + 1) & 0xff)); c->out(c->user, port, c->a); }
+                else { c->wz = (uint16_t)(port + 1); c->a = c->in(c->user, port); }
                 return 11;
             }
             c->iff1 = c->iff2 = (y == 7); /* DI, EI */
@@ -338,6 +364,7 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
         case 4: { /* CALL cc,nn */
             const uint16_t nn = (uint16_t)(Z80_FAST_FETCH((uint16_t)(c->pc + 1)) | (Z80_FAST_FETCH((uint16_t)(c->pc + 2)) << 8));
             c->pc = (uint16_t)(c->pc + 3);
+            c->wz = nn;
             if (z80_condition(c, y)) { z80_push(c, c->pc); c->pc = nn; *jumped = 1; return 17; }
             return 10;
         }
@@ -349,6 +376,7 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
             }
             if (p == 0) { /* CALL nn */
                 const uint16_t nn = (uint16_t)(Z80_FAST_FETCH((uint16_t)(c->pc + 1)) | (Z80_FAST_FETCH((uint16_t)(c->pc + 2)) << 8));
+                c->wz = nn;
                 z80_push(c, (uint16_t)(c->pc + 3));
                 c->pc = nn;
                 *jumped = 1;
@@ -362,6 +390,7 @@ static inline __attribute__((always_inline)) int z80_fast_op(z80_t *c, int *jump
         default: /* RST */
             z80_push(c, (uint16_t)(c->pc + 1));
             c->pc = (uint16_t)(y * 8);
+            c->wz = c->pc;
             *jumped = 1;
             return 11;
         }

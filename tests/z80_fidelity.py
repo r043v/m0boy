@@ -217,6 +217,16 @@ def build_fixture(target):
     c.emit(0xFD, 0xCB, 0x03, 0x06)       # RLC (IY+3) -> 02
     log_const(0xB0)
 
+    # --- MEMPTR: BIT 0,(HL) takes X/Y from WZ set by LD A,(2800) / $2801 ---
+    c.emit(0x21, 0x00, 0xC1)             # LD HL,C100
+    c.emit(0x36, 0x00)                   # LD (HL),0 (no X/Y bits in operand)
+    c.emit(0x3A, 0x00, 0x28)             # LD A,(2800): WZ = 2801 (high 28)
+    c.emit(0xCB, 0x46)                   # BIT 0,(HL)
+    c.emit(0xF5); c.emit(0xC1)           # PUSH AF; POP BC
+    c.emit(0x79)                         # LD A,C
+    c.emit(0xE6, 0x28)                   # AND 28: X/Y from WZ
+    c.call("log_ev")                     # logs 0x28
+
     # --- HALT and PSG around the wait ------------------------------------
     if target == "msx":
         # AY: channel A volume 15 before HALT, 0 after
@@ -475,6 +485,7 @@ def check_target(cli, target, work):
     # DD/FD-CB values
     assert ram[0x123] == 0x4A and ram[0x124] == 0x02, (target, ram[0x123], ram[0x124])
     assert has(0xB0)
+    assert has(0x28), (target, "MEMPTR BIT (HL) X/Y", log)
     # interrupted repeat: an IRQ with the repeat flag (bit 1 set), data copied
     assert 0x83 in log, (target, "no repeat VBlank IRQ in log", log)
     assert ram[0x200] == pattern(0) and ram[0x2FF] == pattern(255), target

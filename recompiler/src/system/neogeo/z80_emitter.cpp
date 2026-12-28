@@ -117,6 +117,14 @@ public:
     }
     /* the run loop watches port writes (which move the banks), EI, HALT and
      * RETI/RETN; everything else is the translator's */
+    bool may_read_wz() const override {
+        auto has_bit_hl = [](const uint8_t* p, size_t n) {
+            for (size_t i = 0; i + 1 < n; i++)
+                if (p[i] == 0xcb && (p[i + 1] & 0xc7) == 0x46) return true;
+            return false;
+        };
+        return has_bit_hl(m_.bytes, m_.size) || has_bit_hl(sm1_.bytes, sm1_.size);
+    }
     bool translatable(unsigned group, unsigned op) const override {
         if (group == 0) return op != 0x76 && op != 0xfb && op != 0xd3 && op != 0xdb;
         if (group != 2) return true;

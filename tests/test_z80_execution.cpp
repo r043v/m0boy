@@ -68,5 +68,20 @@ int main(){try{
     code({0xff});c.pc=0xffff;bus.memory[0xffff]=0x18;bus.memory[0]=0xfe;
     check(z80_step(&c)==12&&c.pc==0xffff,"Relative PC wrap failed");
     bus.memory.fill(0xdd);z80_reset(&c);check(!z80_step(&c)&&c.fault,"Prefix-only memory should fault");
-    std::cout<<"Z80 arithmetic, prefixes, timing, interrupts and bus: ok\n";
+    /* MEMPTR (WZ): BIT n,(HL) takes X/Y from the high byte of the last WZ. */
+    auto bit_xy=[&](std::initializer_list<uint8_t> pre,uint16_t hl,uint8_t value,uint8_t expect_xy){
+        code(pre);c.hl=hl;const size_t npre=pre.size();
+        while(c.pc<npre)z80_step(&c);
+        bus.memory[hl]=value;c.f=0;
+        const uint16_t at=c.pc;
+        bus.memory[at]=0xcb;bus.memory[at+1]=0x46; /* BIT 0,(HL) */
+        check(z80_step(&c)==12&&(c.f&0x28)==expect_xy,"BIT n,(HL) X/Y not from WZ");
+    };
+    bit_xy({0x3A,0x00,0x28},0x8000,0x00,0x28);       /* LD A,($2800): WZ=$2801 */
+    bit_xy({0x3A,0x00,0x10},0x8000,0x00,0x00);       /* LD A,($1000): WZ=$1001 */
+    bit_xy({0x3E,0xAB,0x32,0x34,0x12},0x8000,0x00,0x28); /* LD ($1234),A: WZ=$AB35 */
+    bit_xy({0x21,0x00,0x20,0x01,0x34,0x12,0x09},0x8000,0x00,0x20); /* ADD HL,BC: WZ=$2001, high=$20 */
+    bit_xy({0xDD,0x21,0x00,0x28,0xDD,0x7E,0x00},0x8000,0x00,0x28); /* LD A,(IX+0): WZ=$2800 */
+    bit_xy({0x3A,0x00,0x10},0x8000,0x28,0x00);       /* operand X/Y bits do not leak into BIT (HL) */
+    std::cout<<"Z80 arithmetic, prefixes, timing, interrupts, bus and MEMPTR: ok\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

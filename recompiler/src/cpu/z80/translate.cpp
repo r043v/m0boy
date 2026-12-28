@@ -183,6 +183,10 @@ private:
     std::string push_stmt(const std::string& v) const { return std::string(hot_site() ? "PUSH(" : "sg_push(") + v + ")"; }
     std::string pop_expr() const { return hot_site() ? "POP()" : "sg_pop()"; }
     EmitStats* stats_ = nullptr;
+    bool track_wz_ = false;     ///< some BIT n,(HL) can read MEMPTR: keep Z.wz
+    std::string wz_line(const std::string &expr) const {
+        return track_wz_ ? "    Z.wz = (uint16_t)(" + expr + ");\n" : "";
+    }
 
     static uint16_t addr_of(Loc l) { return static_cast<uint16_t>(l); }
     static unsigned page_of(Loc l) { return l >> 16; }
@@ -481,16 +485,18 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
         if (d.index && z != 6) return false; /* undocumented register copy */
         const unsigned r = d.index ? 6 : z;
         const std::string v = reg8(r, d);
-        if (x == 1) { /* BIT: X/Y from the address high byte when indexed */
+        if (x == 1) { /* BIT: X/Y from the address high byte when indexed, from WZ for (HL) */
             if (!flags) { o << "    /* BIT: flags unused */\n"; return true; }
             const std::string mask = hex(1u << y, 2);
             if (d.index) {
                 /* the indexed address feeds both the read and F5/F3: once */
-                o << "    { uint16_t a_ = " << addr_hl(d) << "; uint8_t v_ = " << rd_expr("a_")
-                  << "; Z.f = (uint8_t)((Z.f & 1) | 0x10 | ((a_ >> 8) & 0x28) | ((v_ & "
+                o << "    { uint16_t a_ = " << addr_hl(d) << "; uint8_t v_ = " << rd_expr("a_") << ";";
+                if (track_wz_) o << " Z.wz = a_;";
+                o << " Z.f = (uint8_t)((Z.f & 1) | 0x10 | ((a_ >> 8) & 0x28) | ((v_ & "
                   << mask << ") ? " << (y == 7 ? "0x80" : "0") << " : 0x44)); }\n";
             } else {
-                o << "    { uint8_t v_ = " << v << "; Z.f = (uint8_t)((Z.f & 1) | 0x10 | (v_ & 0x28) | ((v_ & "
+                const std::string xy = z == 6 ? std::string("(uint8_t)(Z.wz >> 8)") : std::string("v_");
+                o << "    { uint8_t v_ = " << v << "; Z.f = (uint8_t)((Z.f & 1) | 0x10 | (" << xy << " & 0x28) | ((v_ & "
                   << mask << ") ? " << (y == 7 ? "0x80" : "0") << " : 0x44)); }\n";
             }
             return true;
@@ -508,13 +514,19 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
             }
             auto sub = [&](const std::string& val) { std::string e = expr; size_t pos;
                 while ((pos = e.find("V_")) != std::string::npos) e.replace(pos, 2, val); return e; };
-            if (r == 6) o << "    { uint16_t a_ = " << addr_hl(d) << "; uint8_t m_ = " << rd_expr("a_") << "; " << wr_stmt("a_", sub("m_")) << "; }\n";
+            if (r == 6) {
+                o << "    { uint16_t a_ = " << addr_hl(d) << ";";
+                if (d.index && track_wz_) o << " Z.wz = a_;";
+                o << " uint8_t m_ = " << rd_expr("a_") << "; " << wr_stmt("a_", sub("m_")) << "; }\n";
+            }
             else o << "    { uint8_t m_ = " << v << "; " << v << " = " << sub("m_") << "; }\n";
             return true;
         }
         const std::string mask = hex(1u << y, 2);
         if (r == 6) {
-            o << "    { uint16_t a_ = " << addr_hl(d) << "; " << wr_stmt("a_", "(uint8_t)(" + rd_expr("a_") + " " + (x == 2 ? std::string("& ~") : std::string("| ")) + mask + ")") << "; }\n";
+            o << "    { uint16_t a_ = " << addr_hl(d) << ";";
+            if (d.index && track_wz_) o << " Z.wz = a_;";
+            o << " " << wr_stmt("a_", "(uint8_t)(" + rd_expr("a_") + " " + (x == 2 ? std::string("& ~") : std::string("| ")) + mask + ")") << "; }\n";
         } else {
             o << "    " << reg8(r, d) << (x == 2 ? " &= (uint8_t)~" : " |= ") << mask << ";\n";
         }
@@ -522,25 +534,28 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
     }
     if (d.group == 2) {
         if (x == 1 && z == 4) { o << (flags ? "    sg_neg();\n" : "    Z.a = (uint8_t)-Z.a;\n"); return true; }
-        if (x == 1 && z == 2) { o << "    sg_hl16(" << q << ", " << pair(p, d) << ");\n"; return true; }
+        if (x == 1 && z == 2) { o << wz_line("Z.hl + 1") << "    sg_hl16(" << q << ", " << pair(p, d) << ");\n"; return true; }
         if (x == 1 && z == 1) { /* OUT (C),r: port C (OUT (C),0 for y 6) */
-            o << "    " << opt_.io_out << "(Z.c, " << (y == 6 ? std::string("0") : reg8(y, d)) << ");\n";
+            o << wz_line("Z.bc + 1") << "    " << opt_.io_out << "(Z.c, " << (y == 6 ? std::string("0") : reg8(y, d)) << ");\n";
             return true;
         }
         if (x == 1 && z == 0) { /* IN r,(C) (IN F,(C) for y 6: flags only) */
-            o << "    { uint8_t v_ = " << opt_.io_in << "(Z.c);" << (y == 6 ? "" : " " + reg8(y, d) + " = v_;")
+            o << wz_line("Z.bc + 1")
+              << "    { uint8_t v_ = " << opt_.io_in << "(Z.c);" << (y == 6 ? "" : " " + reg8(y, d) + " = v_;")
               << (flags ? " Z.f = (uint8_t)((Z.f & 1) | z80_szp(v_));" : "") << " }\n";
             return true;
         }
         if (x == 1 && z == 3) { /* LD (nn),rr / LD rr,(nn) */
             const uint16_t nn = d.immediate, n1 = static_cast<uint16_t>(nn + 1);
             const std::string rr = pair(p, d);
+            o << wz_line(hex(static_cast<uint16_t>(nn + 1)));
             if (!q) o << "    " << p_.mem_write(nn, "(uint8_t)" + rr) << " " << p_.mem_write(n1, "(uint8_t)(" + rr + " >> 8)") << "\n";
             else o << "    " << rr << " = (uint16_t)(" << p_.mem_read(nn) << " | (" << p_.mem_read(n1) << " << 8));\n";
             return true;
         }
         if (x == 2 && (y == 4 || y == 5) && z == 3) { /* OUTI / OUTD: unrolled VRAM uploads */
             o << (y == 4 ? "    sg_outi();\n" : "    sg_outd();\n");
+            o << wz_line(std::string("Z.bc + ") + (y == 4 ? "1" : "-1"));
             return true;
         }
         if (x == 2 && (y == 4 || y == 5) && z == 0 && !flags) { /* LDI / LDD */
@@ -554,14 +569,18 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
         const bool plain = y == 6 || z == 6;
         if (!ok(y, plain) || !ok(z, plain)) return false;
         if (y == z) return true;
+        if (d.index && (y == 6 || z == 6)) o << wz_line(addr_hl(d));
         if (y == 6) o << "    " << wr_stmt(addr_hl(d), reg8(z, d)) << ";\n";
         else o << "    " << reg8(y, d) << " = " << reg8(z, d) << ";\n";
         return true;
     }
     if (x == 2 || (x == 3 && z == 6)) {
         std::string v;
-        if (x == 2) { if (!ok(z, z == 6)) return false; v = reg8(z, d); }
-        else v = hex(d.immediate & 255, 2);
+        if (x == 2) {
+            if (!ok(z, z == 6)) return false;
+            if (z == 6 && d.index) o << wz_line(addr_hl(d));
+            v = reg8(z, d);
+        } else v = hex(d.immediate & 255, 2);
         static const char* alu[8] = { "sg_add", "sg_adc", "sg_sub", "sg_sbc", "sg_and", "sg_xor", "sg_or", "sg_cp" };
         if (flags && !(need & ~(SZXY | FC))) { /* only S/Z/X/Y and carry read: inline */
             switch (y) {
@@ -615,6 +634,7 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
         {
             const std::string hl = pair(2, d), rr = pair(p, d);
             const uint8_t need = in.def & in.live_out;
+            o << wz_line(hl + " + 1");
             if (!need) o << "    " << hl << " = (uint16_t)(" << hl << " + " << rr << ");\n";
             else if (!(need & ~FC)) /* only the carry is read */
                 o << "    { uint32_t v_ = (uint32_t)" << hl << " + " << rr << "; Z.f = (uint8_t)((Z.f & ~1) | (v_ >> 16)); " << hl << " = (uint16_t)v_; }\n";
@@ -627,14 +647,16 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
         const uint16_t nn = d.immediate;
         if (p < 2) {
             const std::string a = p ? "Z.de" : "Z.bc";
-            if (q) o << "    Z.a = sg_rd(" << a << ");\n"; else o << "    sg_wr(" << a << ", Z.a);\n";
+            if (q) o << wz_line(a + " + 1") << "    Z.a = sg_rd(" << a << ");\n";
+            else o << wz_line("(Z.a << 8) | ((" + std::string(p ? "Z.e" : "Z.c") + " + 1) & 0xff)") << "    sg_wr(" << a << ", Z.a);\n";
         } else if (p == 2) {
             const uint16_t n1 = static_cast<uint16_t>(nn + 1);
+            o << wz_line(hex(static_cast<uint16_t>(nn + 1)));
             if (!q) o << "    " << p_.mem_write(nn, "(uint8_t)" + pair(2, d)) << " " << p_.mem_write(n1, "(uint8_t)(" + pair(2, d) + " >> 8)") << "\n";
             else o << "    " << pair(2, d) << " = (uint16_t)(" << p_.mem_read(nn) << " | (" << p_.mem_read(n1) << " << 8));\n";
         } else {
-            if (!q) o << "    " << p_.mem_write(nn, "Z.a") << "\n";
-            else o << "    Z.a = " << p_.mem_read(nn) << ";\n";
+            if (!q) o << wz_line("(Z.a << 8) | ((" + hex(nn) + " + 1) & 0xff)") << "    " << p_.mem_write(nn, "Z.a") << "\n";
+            else o << wz_line(hex(static_cast<uint16_t>(nn + 1))) << "    Z.a = " << p_.mem_read(nn) << ";\n";
         }
         return true;
     }
@@ -644,6 +666,7 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
         const bool dec = z == 5;
         const bool sz = flags && !(need & ~SZXY); /* only S/Z/X/Y read: inline */
         if (y == 6) {
+            if (d.index) o << wz_line(addr_hl(d));
             o << "    { uint16_t a_ = " << addr_hl(d) << "; ";
             if (sz) o << "uint8_t v_ = (uint8_t)(sg_rd(a_) " << (dec ? "- 1" : "+ 1") << "); sg_wr(a_, v_); Z.f = (uint8_t)((Z.f & ~0xe8) | z80_sz(v_)); }\n";
             else if (flags) o << "sg_wr(a_, " << (dec ? "sg_dec" : "sg_inc") << "(sg_rd(a_))); }\n";
@@ -670,8 +693,10 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
         return true;
     case 6:
         if (!ok(y, false)) return false;
-        if (y == 6) o << "    " << wr_stmt(addr_hl(d), hex(d.immediate & 255, 2)) << ";\n";
-        else o << "    " << reg8(y, d) << " = " << hex(d.immediate & 255, 2) << ";\n";
+        if (y == 6) {
+            if (d.index) o << wz_line(addr_hl(d));
+            o << "    " << wr_stmt(addr_hl(d), hex(d.immediate & 255, 2)) << ";\n";
+        } else o << "    " << reg8(y, d) << " = " << hex(d.immediate & 255, 2) << ";\n";
         return true;
     default: return false;
     }
@@ -692,11 +717,13 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
         return false;
     case 3:
         if (y == 2) {
+            o << wz_line("(Z.a << 8) | ((" + hex(d.immediate & 255, 2) + " + 1) & 0xff)");
             if (opt_.port) o << "    sg_gen_port_out_const(" << hex(d.immediate & 255, 2) << ", Z.a);\n";
             else o << "    " << opt_.io_out << "(" << hex(d.immediate & 255, 2) << ", Z.a);\n";
             return true;
         }
         if (y == 3) {
+            o << wz_line("((Z.a << 8) | " + hex(d.immediate & 255, 2) + ") + 1");
             if (opt_.port) o << "    Z.a = sg_gen_port_in_const(" << hex(d.immediate & 255, 2) << ");\n";
             else o << "    Z.a = " << opt_.io_in << "(" << hex(d.immediate & 255, 2) << ");\n";
             return true;
@@ -704,7 +731,9 @@ bool Emitter::emit_native(std::ostringstream& o, const Ins& in, bool flags) {
         if (y == 5) { o << "    { uint16_t t_ = Z.de; Z.de = Z.hl; Z.hl = t_; }\n"; return true; }
         if (y == 4) {
             const std::string hl = pair(2, d);
-            o << "    { uint16_t t_ = sg_rd16(Z.sp); sg_wr16(Z.sp, " << hl << "); " << hl << " = t_; }\n";
+            o << "    { uint16_t t_ = sg_rd16(Z.sp); sg_wr16(Z.sp, " << hl << "); " << hl << " = t_;";
+            if (track_wz_) o << " Z.wz = t_;";
+            o << " }\n";
             return true;
         }
         if (y == 6) { o << "    Z.iff1 = Z.iff2 = 0; Z.ei_delay = 0;\n"; return true; }
@@ -785,6 +814,7 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
              * (SG_IDLE, sg_gen.h); the last and the label's SYNC as when
              * spinning */
             flush(o);
+            if (track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
             if (opt_.port) {
                 o << "    if (sg_gen_port_wait(" << hex(in.addr) << ")) return;\n";
             } else {
@@ -794,14 +824,18 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         }
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
+        if (!(in.target == in.addr && in.loop_head) && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
         o << poll_skip(in);
         transfer(o, in, in.target, in.target_dest);
         return;
     case Flow::JumpCond: case Flow::Djnz: {
+        const bool jpcc = in.flow == Flow::JumpCond && d.group == 0 && (d.opcode >> 6) == 3 && (d.opcode & 7) == 2;
         pend_rf_ += d.refresh;
         flush(o);
+        if (jpcc && track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
         if (in.flow == Flow::Djnz) o << "    if (--Z.b) {\n";
         else o << "    if (" << cond_expr(in.d.group == 0 && (d.opcode >> 6) == 0 ? ((d.opcode >> 3) & 7) - 4 : (d.opcode >> 3) & 7) << ") {\n";
+        if (!jpcc && track_wz_) o << "        Z.wz = " << hex(in.target) << ";\n";
         if (!opt_.port) o << "    CY(" << in.taken << ");\n";
         if (opt_.port && in.port_wait)
             o << "        if (sg_gen_port_wait(" << hex(in.target) << ")) return;\n";
@@ -823,8 +857,10 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
             o << opt_.io_out << "(" << p_.direct_call(in.target) << ", Z.a)";
             if (!opt_.port) o << "; ADV(21, 2)";
             o << ";\n";
+            if (track_wz_) o << "    Z.wz = " << hex(next) << ";\n";
             break;
         }
+        if (track_wz_) o << "    Z.wz = " << hex(in.target) << ";\n";
         if (in.flow == Flow::CallCond) o << "    if (" << cond_expr((d.opcode >> 3) & 7) << ") {\n";
         if (!opt_.port) o << "    CY(" << in.taken << "); ";
         o << push_stmt(hex(next)) << "; Z.pc = " << hex(in.target) << ";\n";
@@ -846,14 +882,18 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         flush(o);
         rflush(o);
         if (opt_.port) o << "    /* direct return */ ";
-        o << "    Z.pc = " << pop_expr() << "; return;\n";
+        o << "    { uint16_t t_ = " << pop_expr() << "; Z.pc = t_;";
+        if (track_wz_) o << " Z.wz = t_;";
+        o << " return; }\n";
         return;
     case Flow::Reti:
         pend_cy_ += in.cycles; pend_rf_ += d.refresh;
         flush(o);
         rflush(o);
         if (opt_.port) o << "    /* direct return */ ";
-        o << "    Z.pc = " << pop_expr() << "; Z.iff1 = Z.iff2; return;\n";
+        o << "    { uint16_t t_ = " << pop_expr() << "; Z.pc = t_;";
+        if (track_wz_) o << " Z.wz = t_;";
+        o << " Z.iff1 = Z.iff2; return; }\n";
         return;
     case Flow::RetCond:
         pend_rf_ += d.refresh;
@@ -861,7 +901,9 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
         o << "    if (" << cond_expr((d.opcode >> 3) & 7) << ") { ";
         if (!opt_.port) o << "CY(" << in.taken << "); ";
         if (opt_.defer_refresh) o << "SG_R_FLUSH(); ";
-        o << "Z.pc = " << pop_expr() << "; return; }\n";
+        o << "uint16_t t_ = " << pop_expr() << "; Z.pc = t_;";
+        if (track_wz_) o << " Z.wz = t_;";
+        o << " return; }\n";
         pend_cy_ += in.cycles;
         break;
     case Flow::JumpDyn:
@@ -891,12 +933,15 @@ void Emitter::emit_ins(std::ostringstream& o, Ins& in, const Ins* following) {
                 if (!opt_.port) o << "ADV(16, " << unsigned(d.refresh) << "); ";
                 o << (block_flags ? " { uint8_t n_ = (uint8_t)(Z.a + v_); Z.f = (uint8_t)((Z.f & 0xc1) | (n_ & 0x08) | ((n_ & 0x02) << 4)); }" : "")
                   << " break; }\n";
+                if (track_wz_) o << "        Z.wz = " << hex(static_cast<uint16_t>(in.addr + 1)) << ";\n";
             } else {
                 /* flags (if read) as OUTI's with B 0 */
-                o << "        uint8_t v_ = " << rd_expr("Z.hl") << "; Z.b--; Z.hl" << step << "; " << opt_.io_out << "(Z.c, v_);\n"
+                o << "        uint8_t v_ = " << rd_expr("Z.hl") << "; Z.b--; Z.hl" << step << ";";
+                if (track_wz_) o << " Z.wz = (uint16_t)(Z.bc " << (y & 1 ? "- 1" : "+ 1") << ");";
+                o << " " << opt_.io_out << "(Z.c, v_);\n"
                   << "        if (!Z.b) { ";
                 if (!opt_.port) o << "ADV(16, " << unsigned(d.refresh) << "); ";
-                o << (block_flags ? " { unsigned s_ = v_ + Z.l; Z.f = (uint8_t)(0x40 | (v_ & 0x80 ? 2 : 0) | (s_ > 255 ? 0x11 : 0) | z80_parity(s_ & 7)); }" : "")
+                o << (block_flags ? " { unsigned s_ = v_ + Z.l; Z.f = (uint8_t)(0x40 | (v_ & 0x80 ? 2 : 0) | (s_ > 255 ? 0x11 : 0) | z80_parity((s_ & 7) ^ Z.b)); }" : "")
                   << " break; }\n";
             }
             if (!opt_.port)
@@ -1060,6 +1105,7 @@ void Emitter::detect_port_waits() {
 std::string Emitter::run(const std::vector<HotLoc>& hot, EmitStats& stats) {
     stats_ = &stats;
     p_.begin(hot);
+    track_wz_ = p_.may_read_wz();
     /* Only the instruction heads the profile holds are decoded. */
     auto add = [&](Loc a, uint32_t hits) {
         if (ins_.size() >= opt_.max_instructions || a == NOLOC || ins_.count(a)) return;

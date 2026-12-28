@@ -68,7 +68,7 @@ int main(void) {
                 memcpy(mem, keep, sizeof mem);
                 checked++;
                 if (memcmp(&a.bc, &b.bc, 6) || a.a != b.a || a.f != b.f || a.bc2 != b.bc2 || a.de2 != b.de2 || a.hl2 != b.hl2 || a.af2 != b.af2 ||
-                    a.ix != b.ix || a.iy != b.iy || a.sp != b.sp || a.pc != b.pc || a.r != b.r || a.iff1 != b.iff1 || a.iff2 != b.iff2 || a.ei_delay != b.ei_delay || fast_io != io_log ||
+                    a.ix != b.ix || a.iy != b.iy || a.sp != b.sp || a.pc != b.pc || a.r != b.r || a.wz != b.wz || a.iff1 != b.iff1 || a.iff2 != b.iff2 || a.ei_delay != b.ei_delay || fast_io != io_log ||
                     (unsigned)fast != cycles || (!!jumped != reference_jumped && !(jumped && a.pc == b.pc)) || memcmp(mem, ref_mem, sizeof mem)) {
                     if (failures++ < 20)
                         printf("MISMATCH prefix %u op %02x: cycles %d/%u pc %04x/%04x f %02x/%02x a %02x/%02x r %02x/%02x jumped %d/%d\n",

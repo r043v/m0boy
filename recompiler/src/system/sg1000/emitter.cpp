@@ -131,6 +131,15 @@ public:
     std::string mem_read(uint16_t a) const override;
     std::string mem_write(uint16_t a, const std::string& v) const override;
     bool polled_ram(uint16_t a) const override { return a >= 0xc000; }
+    bool may_read_wz() const override {
+        auto has_bit_hl = [](const uint8_t* p, size_t n) {
+            for (size_t i = 0; i + 1 < n; i++)
+                if (p[i] == 0xcb && (p[i + 1] & 0xc7) == 0x46) return true;
+            return false;
+        };
+        if (has_bit_hl(rom_.data(), rom_.size())) return true;
+        return opt_.ram.size() && has_bit_hl(opt_.ram.data(), opt_.ram.size());
+    }
     int direct_call(uint16_t a) const override { return opt_.msx ? msx_bios_direct(a) : -1; }
     std::vector<Loc> vectors() const override { return { 0x0000u, 0x0038u, 0x0066u }; }
     std::string banner() const override;

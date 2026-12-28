@@ -87,6 +87,12 @@ public:
         return p < pages_.size() && a < size_ ? pages_[p].image[a] : 0;
     }
     bool fits(Loc loc, unsigned length) const override { return static_cast<uint16_t>(loc) + length <= size_; }
+    bool may_read_wz() const override {
+        for (const Page& p : pages_)
+            for (unsigned a = 0; a + 1 < size_; a++)
+                if (p.image[a] == 0xcb && (p.image[a + 1] & 0xc7) == 0x46) return true;
+        return false;
+    }
     /* HALT, EI, the ports and RETI/RETN change what the run loop watches */
     bool translatable(unsigned group, unsigned op) const override {
         if (group == 0) return op != 0x76 && op != 0xfb && op != 0xd3 && op != 0xdb;

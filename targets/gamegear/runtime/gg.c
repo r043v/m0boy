@@ -666,6 +666,7 @@ static int irq_enter(void) {
         z80_push(c, c->pc);
         if (m->entries && m->irq_depth < 8) m->irq_sp[m->irq_depth++] = c->sp;
         c->pc = 0x66;
+        c->wz = 0x66;
         cycles = 11;
     } else if (c->irq && c->iff1 && !c->ei_delay) {
         if (nmi_trace) fprintf(stderr, "irq taken at pc=%04x frame=%u st=%02x line_irq=%d (frame_ie=%d line_ie=%d)\n",
@@ -677,6 +678,7 @@ static int irq_enter(void) {
         if (m->entries && m->irq_depth < 8) m->irq_sp[m->irq_depth++] = c->sp;
         c->pc = c->im == 2 ? z80_word(c, (uint16_t)((c->i << 8) | c->irq_vector))
               : c->im == 0 ? (uint16_t)(c->irq_vector & 0x38) : 0x38;
+        c->wz = c->pc;
         cycles = c->im == 2 ? 19 : 13;
     } else return 0;
     c->halted = 0;

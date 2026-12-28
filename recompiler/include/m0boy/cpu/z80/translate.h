@@ -92,6 +92,9 @@ public:
     virtual bool fits(Loc loc, unsigned length) const = 0;
     /// False: left to the interpreter whatever its place (group 0 base, 1 CB, 2 ED).
     virtual bool translatable(unsigned /*group*/, unsigned /*opcode*/) const { return true; }
+    /// True when the program holds a BIT n,(HL) that can expose MEMPTR (WZ);
+    /// otherwise the generated code need not maintain WZ at all.
+    virtual bool may_read_wz() const { return true; }
 
     /* ---- memory map --------------------------------------------------- */
     /// Paged slot of an address, -1: the mapping does not move there.
