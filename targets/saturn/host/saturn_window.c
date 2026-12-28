@@ -85,15 +85,11 @@ static void capture_write_ppm(const char *path, const uint32_t *pixels, unsigned
 }
 
 #ifdef SATURN_HOST_VULKAN
-// the 320 x 224 the GPU composes, as ARGB
-static const uint32_t *vulkan_picture(Player *p)
+// the picture the GPU composes, at the size the game shows (320 x 224 up to 352 x 256 and above), as ARGB
+static const uint32_t *vulkan_picture(Player *p, unsigned *width, unsigned *height)
 {
-    static uint8_t rgb[SATURN_VULKAN_CAPTURE_BYTES];
-    static uint32_t dots[320 * 224];
-    if (!saturn_vulkan_capture(p->video, p->saturn, rgb)) return NULL;
-    for (unsigned i = 0; i < 320 * 224; i++)
-        dots[i] = (uint32_t)rgb[i * 3] << 16 | (uint32_t)rgb[i * 3 + 1] << 8 | rgb[i * 3 + 2];
-    return dots;
+    static uint32_t dots[SATURN_VDP_MAX_W * SATURN_VDP_MAX_H];
+    return saturn_vulkan_render(p->video, p->saturn, NULL, dots, width, height) ? dots : NULL;
 }
 #endif
 
@@ -116,11 +112,12 @@ static void capture_frames(Player *p, uint64_t frame)
     if (!prefix) return;
 #ifdef SATURN_HOST_VULKAN
     if (p->video) {
-        const uint32_t *dots = vulkan_picture(p);
+        unsigned gw, gh;
+        const uint32_t *dots = vulkan_picture(p, &gw, &gh);
         if (dots) {
             char path[1024];
             snprintf(path, sizeof path, "%s-gpu%u.ppm", prefix, (unsigned)frame);
-            capture_write_ppm(path, dots, 320, 224);
+            capture_write_ppm(path, dots, gw, gh);
         } else fprintf(stderr, "capture: vulkan frame %u failed\n", (unsigned)frame);
         const size_t scale = saturn_vulkan_scale(p->video);
         const size_t margin = saturn_vulkan_margin(p->video);
@@ -229,8 +226,9 @@ static int present(Player *p, const char *title)
         if (render(p)) {
             pc_frontend_count(&p->pc);
             if (p->pc.shot_wanted) {
-                const uint32_t *dots = vulkan_picture(p);
-                if (dots) pc_frontend_screenshot(&p->pc, dots, PC_PIX_ARGB8888, 320, 224, 320);
+                unsigned sw, sh;
+                const uint32_t *dots = vulkan_picture(p, &sw, &sh);
+                if (dots) pc_frontend_screenshot(&p->pc, dots, PC_PIX_ARGB8888, sw, sh, sw);
                 else p->pc.shot_wanted = 0;
             }
             pc_frontend_hold(&p->pc);
