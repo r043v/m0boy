@@ -5,6 +5,14 @@ The author relicensed these components for m0boy under the MIT License on
 2026-10-27. This permission does not change the license of the separate gm0
 repository or any copy obtained from it.
 
+On 2026-12-28 the author also agreed that code taken from the gm0 repository
+(published there under CC BY-NC-SA 4.0) is released in m0boy under the MIT
+License.  Scope: what m0boy actually takes.  On that date this is the copy in
+this directory; nothing newer than it has been taken from the gm0 repository.
+Anything taken later is to be listed here (file, gm0 commit).  The gm0
+repository keeps its own license, and the third-party notices below stay with
+the code they cover.
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
