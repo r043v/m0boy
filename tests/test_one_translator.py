@@ -59,32 +59,18 @@ def main():
         if emitters.search(text) and name not in known and not name.startswith("cpu/armv4t/"):
             errors.append(f"unlisted translator: {name}")
     # A local instruction decoder in a platform file is a second translator
-    # even when it does not define emit_region (the compact Mega Drive subset
-    # did this with its own 68000 Instruction decode()).
+    # even when it does not define emit_region (the old compact Mega Drive
+    # subset did this with its own 68000 Instruction decode()).
     local_decoder = re.compile(
         r"(?m)^[ \t]*(?:static\s+)?(?:Instruction|Insn|Ins|bool)\s+"
         r"(?:[A-Za-z_]\w*::)?decode\w*\s*\([^;{}]*\)\s*(?:const\s*)?\{")
     m68k_ref = re.compile(r"\b(?:m68k|68k|68000)\b", re.I)
-    # Explicit dated exception (2026-12-28, manque 12 of the conformance
-    # survey): the compact Mega Drive profile still carries its own subset
-    # 68000 decoder in system/megadrive/generator.cpp. Remove this exception
-    # once that generator routes every target through cpu/m68k/emitter.cpp.
-    dated_exceptions = {"system/megadrive/generator.cpp": "2026-12-28 (manque 12)"}
-    found_exceptions = set()
     translator_files = {t for t, _, _ in PROCESSORS.values()}
     for name, text in texts.items():
         if name in translator_files:
             continue
         if local_decoder.search(text) and m68k_ref.search(text):
-            if name in dated_exceptions:
-                found_exceptions.add(name)
-                print(f"known second 68000 decoder in {name}: "
-                      f"dated exception {dated_exceptions[name]}")
-                continue
             errors.append(f"68000: local opcode decoder in {name} (shared translator is cpu/m68k/emitter.cpp)")
-    for name, stamp in dated_exceptions.items():
-        if name not in found_exceptions:
-            errors.append(f"stale dated exception for {name} ({stamp}): remove it")
     if errors:
         print("\n".join(errors))
         return 1
