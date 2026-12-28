@@ -160,6 +160,7 @@ bool generate(const std::filesystem::path& cartridge, const GenerateOptions& o,
         for (const char* name : { "pc_frontend.c", "pc_frontend.h", "pc_input.h" })
             copy_template(o.meta_templates.parent_path() / "consoles" / "pc" / name, src / name);
         copy_template(o.meta_templates.parent_path() / "common" / "host" / "m0_host_util.h", src / "m0_host_util.h");
+        copy_template(o.meta_templates.parent_path() / "common" / "runtime" / "m0_train.h", src / "m0_train.h");
 
         project::PcProgram prog;
         prog.exe = o.name + "_pc";

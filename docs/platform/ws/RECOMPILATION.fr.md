@@ -212,3 +212,10 @@ par champ dans `f.drp.fields`), à passer à `deepeel desync ingest` ; `--sync-l
 observable) pour `deepeel desync syncpoints interp.sync natif.sync` ; `--stats` (régions entrées, attentes, pas
 interprétés par motif).
 
+
+## Éclaireur (`deepeel scout-run`)
+
+Sous `M0_SCOUT_FD` / `M0_TRAIN_STATES` (`m0_train.h`), le programme PC ne crée pas de fenêtre : il reprend les
+instantanés de l'exploration avec des boutons aléatoires (`select` porte la croix sur le pavé X), rend le code
+interprété et des états (la structure machine seule, sans SRAM) et ne touche pas au fichier `.sram`. `--load-state`
+accepte aussi un instantané sans SRAM.

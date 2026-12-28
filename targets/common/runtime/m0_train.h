@@ -108,7 +108,10 @@ static inline FILE *m0_scout_due(void) {
     static unsigned long seen;
     static time_t last;
     if (m0_scout_fd() < 0 || m0_train_frames % 64 || m0_cov_found == seen) return NULL;
-    if (!m0_train_tail_bytes || time(NULL) == last) return NULL; /* one a second */
+#ifndef M0_TRAIN_NO_TAIL /* the explorer's snapshots of this console are the machine state alone */
+    if (!m0_train_tail_bytes) return NULL;
+#endif
+    if (time(NULL) == last) return NULL; /* one a second */
     seen = m0_cov_found;
     last = time(NULL);
 #ifdef _WIN32

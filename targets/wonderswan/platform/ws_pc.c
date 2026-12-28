@@ -2,9 +2,14 @@
  * is embedded in the project (ws_rom_data), SDL2 supplies the window and the
  * sound.  Keyboard: arrows = Y pad, X = A, Z = B, Enter = Start, Esc quits.
  * --frames N and --ppm shot.ppm give a headless run; --input plays a script
- * ("<frame> <buttons>"), --record-input records one. */
+ * ("<frame> <buttons>"), --record-input records one.  Under `deepeel
+ * scout-run` (m0_train.h) there is no window: the explorer's snapshots are
+ * played with random buttons, the code still interpreted goes down the pipe
+ * with the states where it was found. */
 #include "ws.h"
 #include "ws_bizhawk_boot.h"
+#define M0_TRAIN_NO_TAIL 1
+#include "m0_train.h"
 #include "pc_frontend.h"
 #include "pc_input.h"
 #include <SDL.h>
@@ -78,9 +83,80 @@ static void state_write(void *data, uint32_t bytes, void *ctx)
 
 static void state_read(void *data, uint32_t bytes, void *ctx)
 {
-    if (fread(data, 1, bytes, (FILE *)ctx) != bytes) {
+    const size_t got = fread(data, 1, bytes, (FILE *)ctx);
+    /* deepeel's snapshots end after the machine structure: the save RAM stays */
+    if (data == ws.sram && !got && feof((FILE *)ctx))
+        return;
+    if (got != bytes) {
         fprintf(stderr, "short state file\n");
         exit(2);
+    }
+}
+
+static void boot(uint8_t *sram) {
+    ws_boot_model(&ws, (WsRom){read_rom, NULL, ws_rom_size, ws_rom_data}, true, NULL);
+    ws.bizhawk_timing = true;
+    ws.line = WS_HEIGHT + 1;
+    ws_boot_bizhawk(&ws);
+    if (sram) ws_attach_sram(&ws, sram, ws.cart_sram_size);
+}
+
+/* A scout's saved state is what the explorer's own snapshots hold: the machine
+ * structure, without the save RAM ws_state_io streams after it. */
+typedef struct { FILE *file; uint32_t left; } StructOnly;
+static void struct_write(void *data, uint32_t bytes, void *ctx) {
+    StructOnly *out = ctx;
+    if (bytes > out->left) return;
+    m0_train_write(data, bytes, out->file);
+    out->left -= bytes;
+}
+
+/* The explorer's live tile: the picture, twice a second at most. */
+static void scout_screen(void) {
+    static time_t last;
+    static uint32_t count;
+    const time_t now = time(NULL);
+    if (now == last) return;
+    last = now;
+    const struct { uint32_t size[2], frame[2], total; } head = {{WS_WIDTH, WS_HEIGHT}, {++count, 0}, 0};
+    m0_scout_send('F', &head, sizeof head, pixels, sizeof pixels);
+}
+
+/* The buttons of m0_train.h on the WonderSwan: select moves the directions
+ * from the Y pad to the X pad. */
+static unsigned scout_keys(unsigned t) {
+    const unsigned dirs = (t & 64 ? 0x0100u : 0) | (t & 16 ? 0x0200u : 0) | (t & 128 ? 0x0400u : 0) |
+                          (t & 32 ? 0x0800u : 0);
+    return (t & 4 ? dirs >> 4 : dirs) | (t & 1 ? 0x0004u : 0) | (t & 2 ? 0x0008u : 0) | (t & 8 ? 0x0002u : 0);
+}
+
+/* The next of the explorer's snapshots and buttons, frame after frame, until
+ * m0_train_frame ends the program.  Only one frame in 64 is drawn. */
+static int scout(uint8_t *sram) {
+    for (;;) {
+        FILE *f = m0_train_frame();
+        if (f) {
+            ws_state_io(&ws, m0_train_read, f, 1);
+            m0_train_loaded(f); /* closes it */
+        } else if (m0_train_over) {
+            m0_train_over = 0;
+            boot(sram); /* no snapshot to start over from */
+        }
+        ws_set_keys(&ws, (uint16_t)scout_keys(m0_train_pad));
+        const int drawn = !(m0_train_frames & 63);
+        const unsigned target = ws.frames + 1;
+        while (ws.frames != target)
+            if (ws_step_with_video(&ws, drawn ? capture_line : NULL, NULL) != WS_STEP_OK) {
+                boot(sram); /* a path that stops the machine: play from the boot */
+                break;
+            }
+        if (drawn && m0_scout_fd() >= 0) scout_screen();
+        FILE *out = m0_scout_due();
+        if (out) {
+            StructOnly state = {out, sizeof ws};
+            ws_state_io(&ws, struct_write, &state, 0);
+            m0_scout_saved(out);
+        }
     }
 }
 
@@ -140,9 +216,10 @@ int main(int argc, char **argv) {
     {
         const char *b = strrchr(argv[0], '/');
         snprintf(save, sizeof save, "%s.sram", b ? b + 1 : argv[0]);
-        FILE *f = sram ? fopen(save, "rb") : NULL;
+        FILE *f = sram && !m0_training() ? fopen(save, "rb") : NULL;
         if (f) { if (fread(sram, 1, ws.cart_sram_size, f)) {} fclose(f); }
     }
+    if (m0_training()) return scout(sram); /* no window, and the save file is left alone */
     if (load_path) {
         FILE *f = fopen(load_path, "rb");
         if (!f) { perror(load_path); return 2; }
