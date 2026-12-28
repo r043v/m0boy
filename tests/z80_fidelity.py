@@ -227,6 +227,21 @@ def build_fixture(target):
     c.emit(0xE6, 0x28)                   # AND 28: X/Y from WZ
     c.call("log_ev")                     # logs 0x28
 
+    # --- Zilog Q: SCF/CCF X/Y depend on whether the previous instruction
+    # computed flags; results stored at C150..C152 (0 or 0x28).
+    for at, tail in ((0xC150, [0x37]),            # LD A,0; CP 28; SCF -> 0
+                     (0xC151, [0x00, 0x37]),       # NOP resets Q -> 0x28
+                     (0xC152, [0x00, 0x3F])):      # CCF after NOP -> 0x28
+        c.emit(0x3E, 0x00); c.emit(0xFE, 0x28)      # LD A,0; CP 28 (F X/Y=28, Q=1)
+        for b in tail: c.emit(b)
+        c.emit(0xF5); c.emit(0xC1)                  # PUSH AF; POP BC (C=F, Q reset)
+        c.emit(0x79); c.emit(0xE6, 0x28)            # LD A,C; AND 28
+        c.emit(0x32, at & 0xFF, at >> 8)            # LD (C1xx),A
+    # POP AF is not a flag-computing instruction: F=28, A=0 then SCF -> 28.
+    c.emit(0x21, 0x28, 0x00); c.emit(0xE5); c.emit(0xF1)  # LD HL,0028; PUSH HL; POP AF
+    c.emit(0x37); c.emit(0xF5); c.emit(0xC1)
+    c.emit(0x79); c.emit(0xE6, 0x28); c.emit(0x32, 0x53, 0xC1)
+
     # --- HALT and PSG around the wait ------------------------------------
     if target == "msx":
         # AY: channel A volume 15 before HALT, 0 after
@@ -486,6 +501,8 @@ def check_target(cli, target, work):
     assert ram[0x123] == 0x4A and ram[0x124] == 0x02, (target, ram[0x123], ram[0x124])
     assert has(0xB0)
     assert has(0x28), (target, "MEMPTR BIT (HL) X/Y", log)
+    assert ram[0x150] == 0x00 and ram[0x151] == 0x28 and ram[0x152] == 0x28 and ram[0x153] == 0x28, (
+        target, "SCF/CCF Q flags", ram[0x150:0x154])
     # interrupted repeat: an IRQ with the repeat flag (bit 1 set), data copied
     assert 0x83 in log, (target, "no repeat VBlank IRQ in log", log)
     assert ram[0x200] == pattern(0) and ram[0x2FF] == pattern(255), target

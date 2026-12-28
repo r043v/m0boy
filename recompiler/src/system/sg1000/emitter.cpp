@@ -140,6 +140,14 @@ public:
         if (has_bit_hl(rom_.data(), rom_.size())) return true;
         return opt_.ram.size() && has_bit_hl(opt_.ram.data(), opt_.ram.size());
     }
+    bool may_read_q() const override {
+        auto has_scf = [](const uint8_t* p, size_t n) {
+            for (size_t i = 0; i < n; i++) if (p[i] == 0x37 || p[i] == 0x3f) return true;
+            return false;
+        };
+        if (has_scf(rom_.data(), rom_.size())) return true;
+        return opt_.ram.size() && has_scf(opt_.ram.data(), opt_.ram.size());
+    }
     int direct_call(uint16_t a) const override { return opt_.msx ? msx_bios_direct(a) : -1; }
     std::vector<Loc> vectors() const override { return { 0x0000u, 0x0038u, 0x0066u }; }
     std::string banner() const override;

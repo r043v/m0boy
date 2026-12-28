@@ -95,6 +95,8 @@ public:
     /// True when the program holds a BIT n,(HL) that can expose MEMPTR (WZ);
     /// otherwise the generated code need not maintain WZ at all.
     virtual bool may_read_wz() const { return true; }
+    /// True when the program holds an SCF/CCF whose X/Y can depend on Q.
+    virtual bool may_read_q() const { return true; }
 
     /* ---- memory map --------------------------------------------------- */
     /// Paged slot of an address, -1: the mapping does not move there.

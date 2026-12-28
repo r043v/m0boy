@@ -125,6 +125,19 @@ static inline Z80_NATIVE_INLINE unsigned z80_execute(z80_t *c,const z80_decoded_
     unsigned op=d->opcode,x=op>>6,y=(op>>3)&7,z=op&7,p=y>>1,q=y&1;
     unsigned cycles=4;uint16_t nn=d->immediate;
     const uint16_t ipc=c->pc;
+    const unsigned prev_q=d->index?0u:c->q;
+    int fop=0;
+    if(d->group==1) fop=(x!=2&&x!=3);
+    else if(d->group==2) {
+        if(x==1) {
+            if(z==0||z==2||z==4)fop=1;
+            else if(z==7)fop=(y>=2&&y<=5);
+        } else if(x==2&&y>=4&&z<=3)fop=1;
+    } else if(x==0) {
+        if(z==1)fop=q!=0;
+        else if(z==4||z==5||z==7)fop=1;
+    } else if(x==2)fop=1;
+    else if(x==3&&z==6)fop=1;
     c->pc=(uint16_t)(c->pc+d->length);
     c->r=(c->r&128)|((c->r+d->refresh)&127);
     if(d->group==1) {
@@ -217,8 +230,8 @@ static inline Z80_NATIVE_INLINE unsigned z80_execute(z80_t *c,const z80_decoded_
         if(y<4){uint8_t saved=c->f; c->a=z80_rotate(c,c->a,y);c->f=(saved&(Z80_S|Z80_Z|Z80_PV))|(c->a&(Z80_Y|Z80_X))|(c->f&1);}
         else if(y==4)z80_daa(c);
         else if(y==5){c->a=~c->a;c->f=(c->f&(Z80_S|Z80_Z|Z80_PV|Z80_C))|Z80_H|Z80_N|(c->a&(Z80_Y|Z80_X));}
-        else if(y==6)c->f=(c->f&(Z80_S|Z80_Z|Z80_PV))|Z80_C|(c->a&(Z80_Y|Z80_X));
-        else{unsigned carry=c->f&1;c->f=(c->f&(Z80_S|Z80_Z|Z80_PV))|(carry?Z80_H:Z80_C)|(c->a&(Z80_Y|Z80_X));}
+        else if(y==6){uint8_t xy=prev_q?(c->a&(Z80_Y|Z80_X)):((c->f|c->a)&(Z80_Y|Z80_X));c->f=(c->f&(Z80_S|Z80_Z|Z80_PV))|Z80_C|xy;}
+        else{unsigned carry=c->f&1;uint8_t xy=prev_q?(c->a&(Z80_Y|Z80_X)):((c->f|c->a)&(Z80_Y|Z80_X));c->f=(c->f&(Z80_S|Z80_Z|Z80_PV))|(carry?Z80_H:Z80_C)|xy;}
         break;
     } else if(x==1) {
         if(op==0x76)c->halted=1;
@@ -248,6 +261,7 @@ static inline Z80_NATIVE_INLINE unsigned z80_execute(z80_t *c,const z80_decoded_
     case 6:z80_alu(c,y,(uint8_t)nn);cycles=7;break;
     case 7:z80_push(c,c->pc);c->pc=(uint16_t)(y*8);c->wz=c->pc;cycles=11;break;
     }
+    c->q=fop?1:0;
     return cycles+d->extra_cycles;
 }
 #endif

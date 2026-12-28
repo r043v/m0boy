@@ -93,6 +93,7 @@ public:
                 if (p.image[a] == 0xcb && (p.image[a + 1] & 0xc7) == 0x46) return true;
         return false;
     }
+    bool may_read_q() const override { return true; }
     /* HALT, EI, the ports and RETI/RETN change what the run loop watches */
     bool translatable(unsigned group, unsigned op) const override {
         if (group == 0) return op != 0x76 && op != 0xfb && op != 0xd3 && op != 0xdb;

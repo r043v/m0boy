@@ -86,7 +86,7 @@ unsigned z80_service(z80_t *c) {
         c->pc=c->im==2?z80_word(c,(uint16_t)((c->i<<8)|c->irq_vector)):c->im==0?(c->irq_vector&0x38):0x38;
         c->wz=c->pc;
         cycles=c->im==2?19:13;
-    } else if(c->halted)cycles=4;
+    } else if(c->halted){cycles=4;c->q=0;}
     if(cycles){c->r=(c->r&128)|((c->r+1)&127);z80_finish(c,cycles);}
     return cycles;
 }

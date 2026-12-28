@@ -125,6 +125,13 @@ public:
         };
         return has_bit_hl(m_.bytes, m_.size) || has_bit_hl(sm1_.bytes, sm1_.size);
     }
+    bool may_read_q() const override {
+        auto has_scf = [](const uint8_t* p, size_t n) {
+            for (size_t i = 0; i < n; i++) if (p[i] == 0x37 || p[i] == 0x3f) return true;
+            return false;
+        };
+        return has_scf(m_.bytes, m_.size) || has_scf(sm1_.bytes, sm1_.size);
+    }
     bool translatable(unsigned group, unsigned op) const override {
         if (group == 0) return op != 0x76 && op != 0xfb && op != 0xd3 && op != 0xdb;
         if (group != 2) return true;

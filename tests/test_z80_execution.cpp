@@ -83,5 +83,28 @@ int main(){try{
     bit_xy({0x21,0x00,0x20,0x01,0x34,0x12,0x09},0x8000,0x00,0x20); /* ADD HL,BC: WZ=$2001, high=$20 */
     bit_xy({0xDD,0x21,0x00,0x28,0xDD,0x7E,0x00},0x8000,0x00,0x28); /* LD A,(IX+0): WZ=$2800 */
     bit_xy({0x3A,0x00,0x10},0x8000,0x28,0x00);       /* operand X/Y bits do not leak into BIT (HL) */
-    std::cout<<"Z80 arithmetic, prefixes, timing, interrupts, bus and MEMPTR: ok\n";
+    /* Zilog Q: SCF/CCF X/Y from A only after an instruction that computed
+     * flags; from F|A after one that did not (LD, NOP, POP AF, EX AF,AF'). */
+    auto scf_xy=[&](std::initializer_list<uint8_t> bytes,bool use_ccf,uint8_t expect){
+        code(bytes);
+        while(c.pc<bytes.size())z80_step(&c);
+        check((c.f&0x28)==expect,use_ccf?"CCF Q X/Y mismatch":"SCF Q X/Y mismatch");
+    };
+    scf_xy({0x3E,0x00,0xFE,0x28,0x37},false,0x00);   /* LD A,0; CP 28 (Q=1); SCF -> A=0 */
+    scf_xy({0x3E,0x00,0xFE,0x28,0x00,0x37},false,0x28); /* NOP resets Q -> F|A */
+    scf_xy({0x3E,0x00,0xFE,0x28,0x3F},true,0x00);    /* CCF after flag op */
+    scf_xy({0x3E,0x00,0xFE,0x28,0x00,0x3F},true,0x28);
+    /* POP AF loads F without computing flags: Q=0. */
+    code({0x21,0x28,0x00,0xE5,0xF1,0x37});c.sp=0xF000;
+    z80_step(&c);z80_step(&c);z80_step(&c);/* LD HL,0028; PUSH HL; POP AF (A=0,F=28) */
+    check(c.a==0x00&&c.f==0x28&&c.q==0,"POP AF must not set Q");
+    z80_step(&c);check((c.f&0x28)==0x28,"SCF after POP AF should use F|A");
+    /* EX AF,AF' also does not compute flags. */
+    code({0x08,0x37});c.af2=0x0028;c.a=0;c.f=0;z80_step(&c);z80_step(&c);
+    check((c.f&0x28)==0x28,"SCF after EX AF,AF' should use F|A");
+    /* A DD/FD prefix clears Q for the instruction it prefixes. */
+    code({0x3E,0x00,0xFE,0x28,0xDD,0x37});z80_step(&c);z80_step(&c);
+    check(c.q==1&&(c.f&0x28)==0x28,"CP setup");
+    z80_step(&c);check((c.f&0x28)==0x28,"prefixed SCF must see Q=0");
+    std::cout<<"Z80 arithmetic, prefixes, timing, interrupts, bus, MEMPTR and Q: ok\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

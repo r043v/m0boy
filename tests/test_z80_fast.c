@@ -42,7 +42,7 @@ int main(void) {
                 a.pc = pc; a.sp = (uint16_t)(0x8000 + (rnd() & 0xff));
                 a.bc = (uint16_t)rnd(); a.de = (uint16_t)rnd(); a.hl = (uint16_t)rnd(); a.ix = (uint16_t)rnd(); a.iy = (uint16_t)rnd();
                 a.a = (uint8_t)rnd(); a.f = (uint8_t)rnd(); a.bc2 = (uint16_t)rnd(); a.de2 = (uint16_t)rnd(); a.hl2 = (uint16_t)rnd(); a.af2 = (uint16_t)rnd();
-                a.r = (uint8_t)rnd(); a.i = (uint8_t)rnd();
+                a.r = (uint8_t)rnd(); a.i = (uint8_t)rnd(); a.q = (uint8_t)(rnd() & 1);
                 a.user = mem; a.read = rd; a.write = wr; a.in = io_in; a.out = io_out;
                 z80_t b = a;
                 b.user = ref_mem; /* the reference runs on its own copy of memory */
@@ -68,7 +68,7 @@ int main(void) {
                 memcpy(mem, keep, sizeof mem);
                 checked++;
                 if (memcmp(&a.bc, &b.bc, 6) || a.a != b.a || a.f != b.f || a.bc2 != b.bc2 || a.de2 != b.de2 || a.hl2 != b.hl2 || a.af2 != b.af2 ||
-                    a.ix != b.ix || a.iy != b.iy || a.sp != b.sp || a.pc != b.pc || a.r != b.r || a.wz != b.wz || a.iff1 != b.iff1 || a.iff2 != b.iff2 || a.ei_delay != b.ei_delay || fast_io != io_log ||
+                    a.ix != b.ix || a.iy != b.iy || a.sp != b.sp || a.pc != b.pc || a.r != b.r || a.wz != b.wz || a.q != b.q || a.iff1 != b.iff1 || a.iff2 != b.iff2 || a.ei_delay != b.ei_delay || fast_io != io_log ||
                     (unsigned)fast != cycles || (!!jumped != reference_jumped && !(jumped && a.pc == b.pc)) || memcmp(mem, ref_mem, sizeof mem)) {
                     if (failures++ < 20)
                         printf("MISMATCH prefix %u op %02x: cycles %d/%u pc %04x/%04x f %02x/%02x a %02x/%02x r %02x/%02x jumped %d/%d\n",
