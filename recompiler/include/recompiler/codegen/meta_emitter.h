@@ -53,9 +53,9 @@ struct MetaTargetOptions {
     /* deepeel's runtime-code archive (rtcode v1, `--rtcode FILE` of memscan:
      * one line per distinct instruction run executed from RAM, `pc bytes
      * hits rom_index producer`).  Converted to the same variants as
-     * --ram-code: contiguous runs merge, the entries are the instruction
-     * starts each run's own byte walk yields.  VRAM runs are refused: the
-     * dispatch only compares WRAM/HRAM. */
+     * --ram-code: contiguous runs merge, and each line's pc is the sole
+     * instruction start (no byte walk in m0recomp).  VRAM runs are refused:
+     * the dispatch only compares WRAM/HRAM. */
     std::vector<std::filesystem::path> rtcode_files;
     bool emit_comments = true;
     std::string compiler = "gcc"; ///< firmware C/C++ compiler: gcc or clang

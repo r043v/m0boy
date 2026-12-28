@@ -261,8 +261,9 @@ code RAM naturel : aucune variante.
 exporte (`explore --rtcode FICHIER`, rtcode v1 : une ligne `pc octets hits
 rom_index producteur` par run d'instructions distinct exécuté depuis la RAM ;
 `rom_index`/`producteur` à -1 sans rattachement ROM). Les runs contigus fusionnent
-en une variante ; les entrées sont les départs d'instruction de la marche d'octets
-de chaque run (son `pc` d'abord — il a été observé comme entré), pas chaque octet.
+en une variante ; chaque ligne nomme un seul départ d'instruction : m0recomp prend
+son `pc` comme seule tête et ne parcourt pas ses octets pour en inventer d'autres
+(test `gb_rtcode_heads`).
 Les runs VRAM sont refusés (comptés dans `rtcode_skipped`) : le dispatch ne
 comparait que WRAM/HRAM. `--ram-code` reste accepté ; deepeel ne produit plus ce
 format, l'archive rtcode est son produit.

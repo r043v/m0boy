@@ -725,16 +725,16 @@ bool Generator::load_ram_code(MetaTargetStats& stats, std::string& error) {
 /* --rtcode: deepeel's runtime-code archive, rtcode v1 lines
  * `pc bytes hits rom_index producer` (rom_index/producer are -1 when the
  * run attaches to no ROM source / no producer).  One line per distinct
- * instruction run deepeel observed executing from RAM.  A line's bytes are
- * whole instructions, so the entries are the instruction starts its own
- * walk yields (the line's pc first — it was observed as entered); operand
- * bytes are not entries.  Contiguous lines merge into one variant.  The
- * dispatch gates at run time on the exact bytes, so an unmatched variant
- * costs one compare.  Only WRAM ($C000-$DFFF) and HRAM ($FF80-$FFFE) are
- * accepted — those are the RAM the dispatch can compare with the variant's
- * bytes; a VRAM run is a transfer artifact, not code.  A malformed or
- * out-of-range line counts in stats.rtcode_skipped, never silently
- * compiled. */
+ * instruction run deepeel observed executing from RAM, and its pc is the
+ * instruction start deepeel names: m0recomp takes that pc as the only head
+ * and never walks the line's bytes to invent further starts (translation
+ * decodes the named head, nothing more).  Contiguous lines merge into one
+ * variant.  The dispatch gates at run time on the exact bytes, so an
+ * unmatched variant costs one compare.  Only WRAM ($C000-$DFFF) and HRAM
+ * ($FF80-$FFFE) are accepted — those are the RAM the dispatch can compare
+ * with the variant's bytes; a VRAM run is a transfer artifact, not code.
+ * A malformed or out-of-range line counts in stats.rtcode_skipped, never
+ * silently compiled. */
 bool Generator::load_rtcode(MetaTargetStats& stats, std::string& error) {
     struct Run {
         unsigned addr = 0;
@@ -779,12 +779,8 @@ bool Generator::load_rtcode(MetaTargetStats& stats, std::string& error) {
             run.addr = addr;
             run.bytes = std::move(bytes);
             run.hits = static_cast<uint64_t>(hits);
-            for (unsigned o = 0; o < run.bytes.size();) {
-                run.starts.push_back(static_cast<uint16_t>(addr + o));
-                unsigned len = op_length(run.bytes[o]);
-                if (!len) len = 1;
-                o += len;
-            }
+            /* deepeel's line is one instruction start: no static byte walk here */
+            run.starts.push_back(static_cast<uint16_t>(addr));
             runs.push_back(std::move(run));
         }
     }
