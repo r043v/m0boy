@@ -1,5 +1,15 @@
 #include "ws.h"
+#include <stdint.h>
 #include <string.h>
+
+/* A PC composes a tile row eight dots at once (byte shuffles look the palette up); the dot by dot code below
+ * stays for clipped rows, windows and the small targets.  Both give the same pixels. */
+#if WS_ENABLE_COLOR && defined(__SSSE3__) && !defined(WS_NO_SIMD)
+#include <tmmintrin.h>
+#define WS_ROW_SIMD 1
+#else
+#define WS_ROW_SIMD 0
+#endif
 
 #if WS_ENABLE_COLOR
 typedef uint16_t Pixel;
@@ -37,6 +47,14 @@ static inline uint32_t spread4(unsigned nibble)
     return table[nibble & 15];
 }
 
+#if UINTPTR_MAX > UINT32_MAX
+/* The eight bits of a plane byte into eight bytes, bit 7 in the lowest: one multiplication. */
+static inline uint64_t spread8(unsigned byte)
+{
+    return (byte * UINT64_C(0x8040201008040201)) >> 7 & UINT64_C(0x0101010101010101);
+}
+#endif
+
 static inline uint32_t reverse_bytes(uint32_t v)
 {
     return v >> 24 | (v >> 8 & 0xff00) | (v << 8 & 0xff0000) | v << 24;
@@ -56,14 +74,27 @@ static inline void tile_row(const Ws *ws, unsigned vm, unsigned attr, unsigned r
             b = (uint32_t)(tile[2] >> 4) | (uint32_t)(tile[2] & 15) << 8 |
                 (uint32_t)(tile[3] >> 4) << 16 | (uint32_t)(tile[3] & 15) << 24;
         } else {
+#if UINTPTR_MAX > UINT32_MAX
+            const uint64_t dots = spread8(tile[0]) | spread8(tile[1]) << 1 |
+                                  spread8(tile[2]) << 2 | spread8(tile[3]) << 3;
+            a = (uint32_t)dots;
+            b = (uint32_t)(dots >> 32);
+#else
             a = spread4(tile[0] >> 4) | spread4(tile[1] >> 4) << 1 |
                 spread4(tile[2] >> 4) << 2 | spread4(tile[3] >> 4) << 3;
             b = spread4(tile[0]) | spread4(tile[1]) << 1 | spread4(tile[2]) << 2 | spread4(tile[3]) << 3;
+#endif
         }
     } else {
         const uint8_t *tile = ws->ram + 0x2000 + bank * 0x2000 + (attr & 0x1ff) * 16 + row * 2;
+#if UINTPTR_MAX > UINT32_MAX
+        const uint64_t dots = spread8(tile[0]) | spread8(tile[1]) << 1;
+        a = (uint32_t)dots;
+        b = (uint32_t)(dots >> 32);
+#else
         a = spread4(tile[0] >> 4) | spread4(tile[1] >> 4) << 1;
         b = spread4(tile[0]) | spread4(tile[1]) << 1;
+#endif
     }
     if (attr & 0x4000) {                                                        /* mirrored */
         *left = reverse_bytes(b);
@@ -93,8 +124,54 @@ static inline Pixel palette_pixel(const Ws *ws, unsigned vm, unsigned palette, u
     return palette_darkness(ws, palette, color);
 }
 
+#if WS_ROW_SIMD
+/* The low and high bytes of one palette's sixteen (colour) or four (mono) pixel values. */
+typedef struct { __m128i lo, hi; } Palette;
+
+static void mono_palettes(const Ws *ws, Palette palettes[16])
+{
+    for (unsigned p = 0; p < 16; ++p) {
+        uint32_t shades = 0;
+        for (unsigned color = 0; color < 4; ++color)
+            shades |= (uint32_t)palette_darkness(ws, p, color) << (8 * color);
+        palettes[p].lo = _mm_cvtsi32_si128((int)shades);
+        palettes[p].hi = _mm_setzero_si128();
+    }
+}
+
+static inline Palette row_palette(const Ws *ws, unsigned vm, const Palette *mono, unsigned palette)
+{
+    if (!vm)
+        return mono[palette];
+    const __m128i split = _mm_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15);
+    const uint8_t *entries = ws->ram + 0xfe00 + palette * 32;
+    const __m128i a = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)entries), split);
+    const __m128i b = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(entries + 16)), split);
+    return (Palette){ _mm_unpacklo_epi64(a, b), _mm_and_si128(_mm_unpackhi_epi64(a, b), _mm_set1_epi8(15)) };
+}
+
+static inline __m128i row_colours(Palette palette, __m128i index)
+{
+    return _mm_unpacklo_epi8(_mm_shuffle_epi8(palette.lo, index), _mm_shuffle_epi8(palette.hi, index));
+}
+
+/* all ones in the dots of colour 0 */
+static inline __m128i row_blank(__m128i index)
+{
+    const __m128i zero = _mm_cmpeq_epi8(index, _mm_setzero_si128());
+    return _mm_unpacklo_epi8(zero, zero);
+}
+
+static inline __m128i row_select(__m128i keep, __m128i old, __m128i drawn)
+{
+    return _mm_or_si128(_mm_and_si128(keep, old), _mm_andnot_si128(keep, drawn));
+}
+#else
+typedef struct { char none; } Palette;
+#endif
+
 static void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsigned line,
-                        Pixel pixels[WS_WIDTH])
+                        const Palette *mono, Pixel pixels[WS_WIDTH])
 {
     const uint8_t *io = ws->display;
     unsigned map = ((io[7] >> (screen * 4)) & (vm ? 15 : 7)) << 11;
@@ -134,6 +211,20 @@ static void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsigned lin
             x += count;
             continue;
         }
+#if WS_ROW_SIMD
+        if (count == 8 && (hole_first > hole_last || x + 7 < hole_first || x > hole_last)) {
+            const __m128i index = _mm_set_epi32(0, 0, (int)half[1], (int)half[0]);
+            __m128i drawn = _mm_or_si128(row_colours(row_palette(ws, vm, mono, palette), index),
+                                         _mm_set1_epi16((short)flag));
+            if (clear)
+                drawn = row_select(row_blank(index), _mm_loadu_si128((const __m128i *)(pixels + x)), drawn);
+            _mm_storeu_si128((__m128i *)(pixels + x), drawn);
+            x += 8;
+            continue;
+        }
+#else
+        (void)mono;
+#endif
         for (; count; --count, ++col, ++x) {
             if (x >= hole_first && x <= hole_last)
                 continue;
@@ -145,7 +236,7 @@ static void draw_screen(const Ws *ws, unsigned vm, unsigned screen, unsigned lin
     }
 }
 
-static void draw_sprites(const Ws *ws, unsigned vm, unsigned line, Pixel pixels[WS_WIDTH])
+static void draw_sprites(const Ws *ws, unsigned vm, unsigned line, const Palette *mono, Pixel pixels[WS_WIDTH])
 {
     const uint8_t *io = ws->display;
     const uint8_t *table = ws->sprites;
@@ -170,6 +261,26 @@ static void draw_sprites(const Ws *ws, unsigned vm, unsigned line, Pixel pixels[
         tile_row(ws, vm, attr, row, true, &half[0], &half[1]);
         if (clear && !(half[0] | half[1]))
             continue;
+#if WS_ROW_SIMD
+        if (entry[3] <= WS_WIDTH - 8 && !(io[0] & 8)) {
+            const __m128i index = _mm_set_epi32(0, 0, (int)half[1], (int)half[0]);
+            const __m128i old = _mm_loadu_si128((const __m128i *)(pixels + entry[3]));
+            const __m128i under = _mm_and_si128(old, _mm_set1_epi16(SCREEN2_PIXEL));
+            /* kept: a dot a sprite already owns, Screen 2 above this one, colour 0 */
+            __m128i keep = _mm_cmpeq_epi16(_mm_and_si128(old, _mm_set1_epi16(SPRITE_PIXEL)),
+                                           _mm_set1_epi16(SPRITE_PIXEL));
+            if (!(attr & 0x2000))
+                keep = _mm_or_si128(keep, _mm_cmpeq_epi16(under, _mm_set1_epi16(SCREEN2_PIXEL)));
+            if (clear)
+                keep = _mm_or_si128(keep, row_blank(index));
+            const __m128i drawn = _mm_or_si128(_mm_or_si128(row_colours(row_palette(ws, vm, mono, palette), index), under),
+                                               _mm_set1_epi16(SPRITE_PIXEL));
+            _mm_storeu_si128((__m128i *)(pixels + entry[3]), row_select(keep, old, drawn));
+            continue;
+        }
+#else
+        (void)mono;
+#endif
         for (unsigned col = 0; col < 8; ++col) {
             unsigned x = (entry[3] + col) & 255;
             if (x >= WS_WIDTH || (pixels[x] & SPRITE_PIXEL))
@@ -203,12 +314,20 @@ static void render(const Ws *ws, unsigned line, Pixel pixels[WS_WIDTH])
 #else
     memset(pixels, darkness(ws, ws->display[1] & 7), WS_WIDTH);
 #endif
-    if (line < WS_HEIGHT && !(ws->display[0x1a] & 1)) {
+    if (line < WS_HEIGHT && !(ws->display[0x1a] & 1) && (ws->display[0] & 7)) {
+        const Palette *mono = NULL;
+#if WS_ROW_SIMD
+        Palette palettes[16];
+        if (!vm) {
+            mono_palettes(ws, palettes);
+            mono = palettes;
+        }
+#endif
         for (unsigned screen = 0; screen < 2; ++screen)
             if (ws->display[0] & (1u << screen))
-                draw_screen(ws, vm, screen, line, pixels);
+                draw_screen(ws, vm, screen, line, mono, pixels);
         if (ws->display[0] & 4)
-            draw_sprites(ws, vm, line, pixels);
+            draw_sprites(ws, vm, line, mono, pixels);
     }
 }
 
