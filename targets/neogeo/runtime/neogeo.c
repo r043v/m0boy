@@ -1074,6 +1074,15 @@ uint64_t ng_state_hash(const NgMachine *m)
 {
     NgSnapshot snap;
     ng_save(m, &snap);
+    /* WZ, Q and LI are internal latches whose updates the generator skips
+     * when the ROM has no instruction that can observe them (BIT n,(HL),
+     * SCF/CCF, LD A,I/R); normalise them out of the hash so the hash still
+     * compares the architectural Z80 state. */
+    const uint16_t zero16 = 0;
+    const uint8_t zero8 = 0;
+    memcpy(snap.sound + offsetof(z80_t, wz), &zero16, sizeof zero16);
+    memcpy(snap.sound + offsetof(z80_t, q), &zero8, sizeof zero8);
+    memcpy(snap.sound + offsetof(z80_t, li), &zero8, sizeof zero8);
     uint64_t h = 0xcbf29ce484222325ull;
     const uint8_t *parts[] = {(const uint8_t *)&snap.board, (const uint8_t *)&snap.main,
                               snap.sound};
