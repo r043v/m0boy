@@ -141,7 +141,7 @@ change de mode d'affichage.
   sans équivalent sont de simples octets.
 - **Non pris en charge** (la cartouche est compilée, l'appel arrête le jeu) :
   `cstore`, `tline`, `rrect`,
-  `split`, `load`/`run`, `_G`
+  `load`/`run`, `_G`
   et accès dynamique aux globales. Le compilateur signale les globales lues
   sans être définies.
 - Texte : `print` dessine les caractères de base (4 ou 8 pixels de large) et

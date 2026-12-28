@@ -157,6 +157,53 @@ int n_tonum(Val *base, int nargs, Clo *cl) {
     RET_NUM(n);
 }
 
+/* split(string, [separator or chunk size], [convert numbers]) */
+int n_split(Val *base, int nargs, Clo *cl) {
+    (void)cl;
+    if (!nargs || base[0].t == P8_NIL) return 0;
+    if (base[0].t != P8_STR && base[0].t != P8_NUM) p8_error("bad argument to split", "");
+    if (base + 3 > p8_stack + P8_STACK_VALS) p8_error("stack overflow", "");
+    uint32_t size = 0;
+    char needle = ',';
+    if (nargs > 1 && base[1].t == P8_NUM) {
+        const int n = fix32_to_int(base[1].u.n);
+        size = n > 0 ? (uint32_t)n : 1;
+    } else if (nargs > 1 && base[1].t == P8_STR) needle = base[1].u.s->len ? base[1].u.s->s[0] : 0;
+    const int convert = nargs < 3 || P8_TRUTHY(base[2]);
+    if (base[0].t == P8_NUM) {
+        char buf[16];
+        const int len = p8_fix_to_str(buf, base[0].u.n);
+        base[0] = str_val(buf, (size_t)len);
+    }
+    /* the string, the table and the field stay below the collector's top */
+    Val *const top = p8_top;
+    if (p8_top < base + 3) p8_top = base + 3;
+    base[1] = base[2] = p8_k_false;
+    base[1] = V_TAB(p8_tab_new(0, 0));
+    const Str *const source = base[0].u.s;
+    const uint32_t end = source->len + (!size && needle);
+    int32_t count = 0;
+    for (uint32_t at = 0; at < end;) {
+        uint32_t next = at + (size ? size : 1);
+        if (!size && needle) {
+            const char *hit = at < source->len ? memchr(source->s + at, needle, source->len - at) : 0;
+            next = hit ? (uint32_t)(hit - source->s) : source->len;
+        }
+        if (next > source->len) next = source->len;
+        base[2] = V_STR(p8_str_sub(source, at, next - at));
+        if (convert) {
+            int ok;
+            const fix32_t n = p8_tonumber_slow(base[2], &ok);
+            if (ok) base[2] = V_NUM(n);
+        }
+        p8_tab_seti(base[1].u.t, ++count, base[2]);
+        at = next + (!size && needle);
+    }
+    base[0] = base[1];
+    p8_top = top;
+    return 1;
+}
+
 int n_chr(Val *base, int nargs, Clo *cl) {
     (void)cl;
     char buf[32];
