@@ -13,6 +13,8 @@ typedef struct M0Machine M0Machine;
 typedef uint32_t (*M0PeripheralRead)(void *, uint32_t, unsigned);
 typedef void (*M0PeripheralWrite)(void *, uint32_t, uint32_t, unsigned);
 typedef void (*M0PeripheralTick)(void *, uint32_t);
+/* Cycles, from the CPU clock, before the board has an event of its own. */
+typedef uint32_t (*M0PeripheralRoom)(void *);
 
 /* Common flash/SRAM/SysTick/NVIC bus. A SAMD21 or LPC11U68 adapter supplies
  * the remaining memory-mapped registers and display/card/audio devices. */
@@ -26,6 +28,8 @@ struct M0Machine {
     M0PeripheralRead peripheral_read;
     M0PeripheralWrite peripheral_write;
     M0PeripheralTick peripheral_tick;
+    M0PeripheralRoom peripheral_room; /* NULL with a tick: no translated code */
+    uint32_t ram_size;                 /* bytes of ram[] the board has */
     uint32_t systick_ctrl, systick_load, systick_val;
     uint32_t nvic_enable, nvic_pending;
     uint32_t systick_pending, pendsv_pending;
@@ -49,6 +53,9 @@ static inline unsigned m0_machine_pending_exception(const M0Machine *m) {
     return m0_machine_pending_exception_slow(m);
 }
 void m0_machine_irq(M0Machine *, unsigned irq);
+/* Brings the board and SysTick up to the CPU clock without taking an
+ * exception: a board calls it before reading or changing what its tick moves. */
+void m0_machine_sync(M0Machine *);
 
 #ifdef __cplusplus
 }

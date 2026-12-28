@@ -462,7 +462,14 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
         std::vector<fs::path> shared = {runtime_dir / "m0_cpu.h", runtime_dir / "m0_cpu.c",
                                         runtime_dir / "m0_machine.h", runtime_dir / "m0_machine.c",
                                         partial};
+        /* The Pokitto screen, sound and SD card exist only in the gm0 board
+         * emulator: its sources go along as a separate viewer when this m0boy
+         * has them.  The recompiled host does not depend on them. */
+        const fs::path gm0 = runtime_dir.parent_path() / "gm0";
+        const bool viewer = system == SystemId::pokitto && fs::exists(gm0 / "gm0.c");
         if (system != SystemId::meta) {
+            shared.push_back(runtime_dir / "lpc11u68.h");
+            shared.push_back(runtime_dir / "lpc11u68.c");
             shared.push_back(host);
             shared.push_back(runtime_dir / "m0_machine_native.c");
             shared.push_back(runtime_dir / "m0_native_glue.h");
@@ -481,8 +488,15 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                 fs::copy_file(file, source / file.filename(), fs::copy_options::overwrite_existing, ec);
                 if (ec) { error = "Cannot copy M0+ board " + file.string() + ": " + ec.message(); return false; }
             }
-        } else {
-            const fs::path gm0 = runtime_dir.parent_path() / "gm0";
+            /* the PC program opens the window every m0boy program opens */
+            const fs::path frontend = runtime_dir.parent_path().parent_path() / "consoles/pc";
+            for (const char* name : {"pc_frontend.c", "pc_frontend.h"}) {
+                if (aka) break;
+                ec.clear();
+                fs::copy_file(frontend / name, source / name, fs::copy_options::overwrite_existing, ec);
+                if (ec) { error = "Cannot copy the PC window " + std::string(name) + ": " + ec.message(); return false; }
+            }
+        } else if (viewer) {
         for (const char* name : {"gm0.c", "aka.c", "aka.h", "esp8266.h",
                                  "esp8266_xt.h", "esp8266_rom_syms.h"}) {
             ec.clear();
@@ -528,7 +542,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
         size_t board_native = 0;
         {
             std::ofstream code, dispatch;
-            if (system != SystemId::meta) {
+            if (viewer) {
                 code.open(source / "gm0_native.inc");
                 dispatch.open(source / "gm0_native_dispatch.inc");
             }
@@ -761,7 +775,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                 dispatch << "case 0x" << std::hex << page << "u: return gm0_page_" << page
                          << "(T, pc, op, waits, cycles);\n";
             }
-            if (system != SystemId::meta && (!code || !dispatch)) { error = "Cannot write gm0 native entries"; return false; }
+            if (viewer && (!code || !dispatch)) { error = "Cannot write gm0 native entries"; return false; }
             if (!write_native_pages(source, bodies, base, bytes, error, system != SystemId::meta))
                 return false;
         }
@@ -776,7 +790,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
             rom << "\n};\n";
             if (!rom) { error = "Cannot write embedded M0+ firmware"; return false; }
         }
-        if (system != SystemId::meta) {
+        if (viewer) {
             std::ofstream bundle(source / "gm0_bundle.h");
             bundle << "#include <stdint.h>\nextern const uint8_t m0_rom[" << bytes.size()
                    << "];\n#define gm0_bundle_data m0_rom\n#define gm0_bundle_name \"firmware.bin\"\n";
@@ -846,7 +860,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                      "target_link_libraries(m0_headless PRIVATE m0_core m)\n"
                      "find_package(SDL2 QUIET)\n"
                      "if(SDL2_FOUND)\n"
-                     "  add_executable(m0_firmware_pc src/m0_pc.c)\n"
+                     "  add_executable(m0_firmware_pc src/m0_pc.c src/pc_frontend.c)\n"
                      "  if(WIN32)\n    target_link_libraries(m0_firmware_pc PRIVATE SDL2::SDL2main)\n  endif()\n"
                      "  target_link_libraries(m0_firmware_pc PRIVATE m0_core SDL2::SDL2 m)\n"
                      "endif()\n";
@@ -857,7 +871,7 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
             core.defines = {"M0_FLASH_BASE=0x4000u"}; core.olevel = "2";
             project::PcProgram headless = core, firmware = core;
             headless.exe = "m0_headless"; headless.sources.push_back("src/m0_pc.c"); headless.defines.push_back("M0_NO_SDL"); headless.sdl2 = false;
-            firmware.exe = "m0_firmware_pc"; firmware.sources.push_back("src/m0_pc.c");
+            firmware.exe = "m0_firmware_pc"; firmware.sources.push_back("src/m0_pc.c"); firmware.sources.push_back("src/pc_frontend.c");
             project::write_manifest(output, {headless, firmware});
         } else {
             std::ofstream cmake(output / "CMakeLists.txt");
@@ -865,14 +879,15 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                      "set(CMAKE_C_STANDARD 11)\n"
                      "file(GLOB M0_PAGES CONFIGURE_DEPENDS src/m0_native_page_*.c)\n"
                      "add_executable(m0_native_pc src/m0_native_host.c src/m0_native.c ${M0_PAGES} "
-                     "src/m0_rom.c src/m0_cpu.c src/m0_machine.c src/m0_machine_native.c)\n"
+                     "src/m0_rom.c src/m0_cpu.c src/m0_machine.c src/m0_machine_native.c src/lpc11u68.c)\n"
                      "set_property(GLOBAL PROPERTY JOB_POOLS m0_compile=4)\n"
                      "set_property(TARGET m0_native_pc PROPERTY JOB_POOL_COMPILE m0_compile)\n"
                      "target_compile_options(m0_native_pc PRIVATE -O2)\n"
                      "target_compile_definitions(m0_native_pc PRIVATE M0_FLASH_BASE="
-                  << (system == SystemId::meta ? "0x4000u" : "0u") << " M0_RAM_BASE="
-                  << (system == SystemId::meta ? "0x20000000u" : "0x10000000u") << ")\n"
-                     "find_package(SDL2 QUIET)\nfind_package(ZLIB QUIET)\n"
+                  << (system == SystemId::meta ? "0x4000u" : "0u")
+                  << (system == SystemId::pokitto ? " M0_RAM_BYTES=0x8000u" : "") << ")\n";
+            if (viewer)
+                cmake << "find_package(SDL2 QUIET)\nfind_package(ZLIB QUIET)\n"
                      "if(SDL2_FOUND AND ZLIB_FOUND)\n"
                      "  add_executable(m0_firmware_pc src/gm0.c src/aka.c src/m0_rom.c)\n"
                      "  target_compile_options(m0_firmware_pc PRIVATE -O2)\n"
@@ -889,14 +904,16 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
             if (!cmake) { error = "Cannot write M0+ native build"; return false; }
             project::PcProgram host; host.exe = "m0_native_pc"; host.olevel = "2";
             host.sources = {"src/m0_native_host.c", "src/m0_native.c", "src/m0_rom.c", "src/m0_cpu.c",
-                            "src/m0_machine.c", "src/m0_machine_native.c"};
+                            "src/m0_machine.c", "src/m0_machine_native.c", "src/lpc11u68.c"};
             host.globs = {"src/m0_native_page_*.c"}; host.sdl2 = false;
             host.defines = {std::string("M0_FLASH_BASE=") + (system == SystemId::meta ? "0x4000u" : "0u"),
-                            std::string("M0_RAM_BASE=") + (system == SystemId::meta ? "0x20000000u" : "0x10000000u")};
+};
+            if (system == SystemId::pokitto) host.defines.push_back("M0_RAM_BYTES=0x8000u");
             project::PcProgram firmware; firmware.exe = "m0_firmware_pc"; firmware.olevel = "2";
             firmware.sources = {"src/gm0.c", "src/aka.c", "src/m0_rom.c"};
             firmware.defines = {"GM0_NATIVE_TRANSLATION", "GM0_EMBEDDED_GAME"}; firmware.libs = {"z", "m"};
-            project::write_manifest(output, {host, firmware});
+            if (viewer) project::write_manifest(output, {host, firmware});
+            else project::write_manifest(output, {host});
         }
     }
     {
@@ -931,7 +948,8 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                   "an event changes (load, compare, branch back) are spent up to the next "
                   "event.\n\n"
                   "```sh\ncmake -G Ninja -S . -B build && ninja -C build\n"
-                  "build/m0_firmware_pc                  # window (SDL2): arrows, J=A K=B U=menu I=home\n"
+                  "build/m0_firmware_pc                  # common m0boy window: arrows, J=A K=B U=menu I=home, pads;\n"
+                  "                                      # F5 snapshot, F8 filter, F10 scale, F11 full screen, F12\n"
                   "build/m0_headless --frames 600 --ppm out.ppm --wav out.wav\n```\n\n"
                   "Headless runs print `run_hash`, `image_hash` and `audio_hash`; "
                   "`--interp` runs the interpreter only and must print the same line.\n\n"
@@ -941,51 +959,60 @@ bool generate(const fs::path& firmware, SystemId system, const fs::path& output,
                   "`.cov` is the executed code (what a regeneration translates), `.mmio` the "
                   "register accesses (`UNMODELLED-READ`: a register the board answers 0 for "
                   "without a model), `.hot` the instructions that spend the most cycles. "
-                  "Not modelled yet: the SD card (it reads as absent), flash writes, "
-                  "Pokitto.\n";
+                  "Not modelled yet: the SD card (it reads as absent), flash writes.\n";
         if (!readme) { error = "Cannot write PC README"; return false; }
     } else {
-    {
+        const bool viewer = !runtime_dir.empty() && fs::exists(output / "src" / "gm0.c") &&
+                            fs::exists(runtime_dir.parent_path() / "gm0" / "gm0.c");
+        {
             std::ofstream launcher(output / "run.py");
-            launcher << "#!/usr/bin/env python3\n"
-                        "\"\"\"Run the embedded firmware in the integrated gm0 board emulator.\"\"\"\n"
-                        "import os\nimport shutil\nimport subprocess\nimport sys\n"
-                        "from pathlib import Path\n\n"
-                        "root = Path(__file__).resolve().parent\n"
-                        "local = root / 'build' / 'm0_firmware_pc'\n"
-                        "gm0 = os.environ.get('GM0') or (str(local) if local.is_file() else shutil.which('gm0'))\n"
-                        "if not gm0:\n"
-                        "    sys.exit('build this project with CMake/Ninja (SDL2 and zlib required), or set GM0=/path/to/gm0')\n"
-                        "args = [gm0]\n"
-                        "if Path(gm0).resolve() != local.resolve():\n"
-                        "    args.append(str(root / 'firmware.bin'))\n"
-                        "sys.exit(subprocess.call([*args, "
-                     << "'--target', '" << board << "', *sys.argv[1:]], cwd=root))\n";
+            if (viewer)
+                launcher << "#!/usr/bin/env python3\n"
+                            "\"\"\"Run the embedded firmware in the integrated gm0 board emulator.\"\"\"\n"
+                            "import os\nimport shutil\nimport subprocess\nimport sys\n"
+                            "from pathlib import Path\n\n"
+                            "root = Path(__file__).resolve().parent\n"
+                            "local = root / 'build' / 'm0_firmware_pc'\n"
+                            "gm0 = os.environ.get('GM0') or (str(local) if local.is_file() else shutil.which('gm0'))\n"
+                            "if not gm0:\n"
+                            "    sys.exit('build this project with CMake/Ninja (SDL2 and zlib required), or set GM0=/path/to/gm0')\n"
+                            "args = [gm0]\n"
+                            "if Path(gm0).resolve() != local.resolve():\n"
+                            "    args.append(str(root / 'firmware.bin'))\n"
+                            "sys.exit(subprocess.call([*args, "
+                         << "'--target', '" << board << "', *sys.argv[1:]], cwd=root))\n";
+            else
+                launcher << "#!/usr/bin/env python3\n"
+                            "\"\"\"Run the recompiled firmware (headless).\"\"\"\n"
+                            "import subprocess\nimport sys\nfrom pathlib import Path\n\n"
+                            "root = Path(__file__).resolve().parent\n"
+                            "exe = root / 'build' / 'm0_native_pc'\n"
+                            "if not exe.is_file():\n"
+                            "    sys.exit('build this project first: cmake -G Ninja -S . -B build && ninja -C build')\n"
+                            "sys.exit(subprocess.call([str(exe), *sys.argv[1:]], cwd=root))\n";
             if (!launcher) { error = "Cannot write PC launcher"; return false; }
         }
-        {
-            std::ofstream readme(output / "README.md");
-            readme << "# " << board << " firmware on PC\n\n"
-                      "This project contains the supplied firmware image and an integrated "
-                      "gm0 board emulator (MIT, with third-party notices in `GM0-LICENSE`). "
-                      "Build it with CMake/Ninja, SDL2 and zlib, then run:\n\n"
-                      "```sh\ncmake -G Ninja -S . -B build && ninja -C build\n"
-                      "python3 run.py [card.img or card/] "
-                      "[gm0 options]\n```\n\n"
-                      "The PC executable embeds the firmware, and can run independently of "
-                      "`firmware.bin` or `run.py`; pass `--target " << board << "` when "
-                      "running it directly. gm0 supplies the Cortex-M0+ machine, " << board
-                   << " peripherals, display, input and SD card. The raw `.bin` has no "
-                      "card contents; pass an image or folder when the application needs one. "
-                      "For Pokitto loader `.pop` files, extract the firmware `.bin` first.\n\n"
-                      "The board emulator executes generated C for selected Thumb instructions "
-                      "and interprets the rest. Set `M0_INTERP=1` to use the interpreter only. "
-                      "The separate `m0_native_pc` program builds with CMake/Ninja and "
-                      "compares fixed-address C dispatch with the Thumb fallback "
-                      "(`--interp --steps N`). It models the CPU, SRAM and NVIC only; "
-                      "a real firmware requiring board peripherals runs through `run.py`.\n";
-            if (!readme) { error = "Cannot write PC README"; return false; }
-        }
+        std::ofstream readme(output / "README.md");
+        readme << "# " << board << " firmware on PC\n\n"
+                  "`m0_native_pc` is the recompiled program: the translated Thumb code "
+                  "(`src/m0_native_page_*.c`), the fallback interpreter `m0_cpu.c` and the "
+                  "LPC11U68 board `lpc11u68.c` (SRAM banks, GPIO and pad, CT32B timers, PLL, "
+                  "SSP without a device, SysTick, NVIC). It has **no screen, sound, SD card or "
+                  "EEPROM** yet and prints a state hash:\n\n"
+                  "```sh\ncmake -G Ninja -S . -B build && ninja -C build\n"
+                  "build/m0_native_pc --steps 100000            # --interp must print the same line\n"
+                  "build/m0_native_pc --input pad.txt           # \"frame mask\" lines, mask in hex\n```\n\n";
+        if (viewer)
+            readme << "## Screen, sound and SD card: the gm0 viewer\n\n"
+                      "Until the common board has them, `run.py` starts `m0_firmware_pc`, the "
+                      "integrated gm0 board emulator (MIT, third-party notices in `GM0-LICENSE`; "
+                      "SDL2 and zlib required). It is a separate machine model, not a reference "
+                      "for the recompiled program:\n\n"
+                      "```sh\npython3 run.py [card.img or card/] [gm0 options]\n```\n\n"
+                      "Pass `--target " << board << "` when running it directly. The raw `.bin` has "
+                      "no card contents; for Pokitto loader `.pop` files, extract the firmware "
+                      "`.bin` first. `M0_INTERP=1` makes it interpret everything.\n";
+        if (!readme) { error = "Cannot write PC README"; return false; }
     }
     error.clear();
     return true;

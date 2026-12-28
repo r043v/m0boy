@@ -6,10 +6,15 @@
 
 uint32_t m0_machine_room(const M0Machine *m) {
     if (m->cpu.fault || m0_machine_pending_exception(m)) return 0;
-    /* a board callback may change state on any tick: let the interpreter step */
-    if (m->peripheral_tick) return 0;
+    /* a board callback may change state on any tick: unless the board says when,
+     * let the interpreter step */
+    if (m->peripheral_tick && !m->peripheral_room) return 0;
     const uint64_t now = m->cpu.cycles;
     uint64_t limit = UINT64_MAX;
+    if (m->peripheral_room) {
+        const uint32_t board = m->peripheral_room(m->peripheral);
+        if (board < 0x7fffffffu) limit = now + board;
+    }
     if (m->systick_ctrl & 1u) {
         const uint64_t st = m->accounted_cycles +
                             (m->systick_val ? m->systick_val : (uint64_t)m->systick_load + 1u);

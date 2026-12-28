@@ -60,7 +60,9 @@ Le titre donne la vitesse réelle. `M0BOY_WINDOW=1280x720|full` et
 | Neo Geo Pocket, Vectrex, WonderSwan (`ws_pc`) | oui : touches, son, cadence, états | — |
 | Lecteur (`player/`) | oui | son commun |
 | DOS (`dos_host.c`) | non | tout |
-| Cortex-M0+ (`m0_pc.c`, `gm0.c`) | non | tout |
+| Cortex-M0+ META (`m0_pc.c`) | oui : touches, son, cadence | états |
+| Cortex-M0+ Pokitto (`m0_native_pc`) | non : pas d'écran sur la carte commune | écran, son |
+| Visionneuse Pokitto gm0 (`m0_firmware_pc`) | non | gardée jusqu'au remplacement de gm0 |
 | Game Boy hôte (`gbl_host.c`, `gbl_play`) | oui : touches, son, cadence | états |
 | SG-1000 (`sg_player.c`) | oui : touches, son, cadence | états |
 | WonderSwan hôte (`ws_play.c`, rejeu TAS) | oui : son, cadence | — |

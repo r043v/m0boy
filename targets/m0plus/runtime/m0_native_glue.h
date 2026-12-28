@@ -60,17 +60,23 @@ static inline uint32_t m0_bswap32(uint32_t x) {
 uint32_t m0_native_ld_slow(M0Cpu *m, uint32_t a, unsigned n, uint32_t *c, int *hw);
 void m0_native_st_slow(M0Cpu *m, uint32_t a, uint32_t v, unsigned n, uint32_t *c, int *hw);
 
+/* The board's SRAM size, a constant so that the RAM test stays an immediate:
+ * the whole array unless the program states a smaller one (the Pokitto's). */
+#ifndef M0_RAM_BYTES
+#define M0_RAM_BYTES sizeof(((M0Machine *)0)->ram)
+#endif
+
 static inline uint32_t m0_ld(M0Cpu *m, uint32_t a, unsigned n, uint32_t *c, int *hw) {
     M0Machine *b = (M0Machine *)m->board;
     uint32_t o = a - b->ram_base, v = 0;
-    if (__builtin_expect(o <= M0_MACHINE_RAM_BYTES - n, 1)) { memcpy(&v, b->ram + o, n); return v; }
+    if (__builtin_expect(o <= M0_RAM_BYTES - n, 1)) { memcpy(&v, b->ram + o, n); return v; }
     return m0_native_ld_slow(m, a, n, c, hw);
 }
 static inline void m0_st(M0Cpu *m, uint32_t a, uint32_t v, unsigned n, uint32_t *c, int *hw) {
     M0Machine *b = (M0Machine *)m->board;
     uint32_t o = a - b->ram_base;
     ++m->stores;
-    if (__builtin_expect(o <= M0_MACHINE_RAM_BYTES - n, 1)) { memcpy(b->ram + o, &v, n); return; }
+    if (__builtin_expect(o <= M0_RAM_BYTES - n, 1)) { memcpy(b->ram + o, &v, n); return; }
     m0_native_st_slow(m, a, v, n, c, hw);
 }
 static inline void m0_stm(M0Cpu *m, uint32_t a, uint32_t list, uint32_t *c, int *hw) {

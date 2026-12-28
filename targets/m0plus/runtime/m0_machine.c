@@ -113,7 +113,7 @@ uint32_t m0_machine_read(void *context, uint32_t address, unsigned width) {
     if (width != 1 && width != 2 && width != 4) { m->bus_fault = m->cpu.fault = 1; return 0; }
     if (address >= m->flash_base && (uint64_t)address + width <= (uint64_t)m->flash_base + m->flash_size)
         return load_le(m->flash + address - m->flash_base, width);
-    if (address >= m->ram_base && (uint64_t)address + width <= (uint64_t)m->ram_base + sizeof m->ram)
+    if (address >= m->ram_base && (uint64_t)address + width <= (uint64_t)m->ram_base + m->ram_size)
         return load_le(m->ram + address - m->ram_base, width);
     if (address >= 0xe000e000u && address < 0xe0010000u) {
         unsigned shift = (address & 3u) * 8u;
@@ -134,7 +134,7 @@ uint32_t m0_machine_read(void *context, uint32_t address, unsigned width) {
 void m0_machine_write(void *context, uint32_t address, uint32_t value, unsigned width) {
     M0Machine *m = context;
     if (width != 1 && width != 2 && width != 4) { m->bus_fault = m->cpu.fault = 1; return; }
-    if (address >= m->ram_base && (uint64_t)address + width <= (uint64_t)m->ram_base + sizeof m->ram) {
+    if (address >= m->ram_base && (uint64_t)address + width <= (uint64_t)m->ram_base + m->ram_size) {
         store_le(m->ram + address - m->ram_base, value, width);
         return;
     }
@@ -149,6 +149,7 @@ void m0_machine_write(void *context, uint32_t address, uint32_t value, unsigned 
     m->bus_fault = 1;
     m->cpu.fault = 1;
 }
+void m0_machine_sync(M0Machine *m) { account(m, &m->cpu); }
 void m0_machine_irq(M0Machine *m, unsigned irq) {
     if (irq < 32) m->nvic_pending |= 1u << irq;
 }
@@ -201,6 +202,7 @@ void m0_machine_init(M0Machine *m, const uint8_t *flash, size_t flash_size,
     memset(m, 0, sizeof *m);
     m->flash = flash; m->flash_size = flash_size;
     m->flash_base = flash_base; m->ram_base = ram_base;
+    m->ram_size = sizeof m->ram;
     memset(m->ram, 0, sizeof m->ram);
     m0_cpu_reset(&m->cpu, m, m0_machine_read, m0_machine_write,
                  m0_machine_tick, flash_base);

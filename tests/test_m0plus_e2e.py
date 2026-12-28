@@ -4,6 +4,7 @@ from __future__ import annotations
 import pathlib
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -12,6 +13,100 @@ import tempfile
 
 def run(*args: object) -> str:
     return subprocess.check_output([str(arg) for arg in args], text=True)
+
+
+def peripheral_firmware() -> tuple[bytes, list[int]]:
+    """A Pokitto loop on the board: CT32B0 interrupts, the three SRAM banks,
+    GPIO outputs and the pad.  Returns the image and its instruction offsets."""
+    image = bytearray(0x200)
+    code: list[int] = []
+    literals: list[tuple[int, int, int]] = []
+
+    def op(value: int) -> None:
+        code.append(len(image))
+        image.extend(struct.pack("<H", value))
+
+    def load(register: int, value: int) -> None:  # ldr register, =value
+        literals.append((len(image), register, value))
+        op(0)
+
+    def store(rt: int, rn: int, at: int = 0) -> None:
+        op(0x6000 | (at // 4) << 6 | rn << 3 | rt)
+
+    def read(rt: int, rn: int, at: int = 0) -> None:
+        op(0x6800 | (at // 4) << 6 | rn << 3 | rt)
+
+    reset = len(image)
+    load(0, 0x40014000)                       # CT32B0
+    op(0x2100 | 200); store(1, 0, 0x1C)       # MR1 = 200
+    op(0x2100 | 3 << 3); store(1, 0, 0x14)    # MR1I, MR1R
+    load(2, 0xE000E100); load(1, 1 << 18); store(1, 2)
+    op(0x2100 | 1); store(1, 0, 4)            # CEN
+    load(3, 0xA0002000)                       # GPIO DIR0
+    op(0x2100 | 15); store(1, 3, 8)           # DIR2
+    load(4, 0x40044060)                       # IOCON PIO1_9: pull-down
+    op(0x2100 | 0x88); store(1, 4, 36)
+    load(4, 0x20000000); load(6, 0x20004000); load(7, 0x10000000)
+    op(0x2500)                                # movs r5, #0
+    loop = len(image)
+    read(1, 7); store(1, 4, 4); store(1, 6, 8)    # the handler's count to SRAM1, USB SRAM
+    load(2, 0xA0002104); read(1, 2)               # PIN1
+    op(0x1800 | 1 << 6 | 5 << 3 | 5); store(5, 7, 4)
+    load(2, 0xA0002308); op(0x2100 | 5); store(1, 2)   # NOT2
+    op(0xE000 | ((loop - (len(image) + 4)) // 2) & 0x7FF)
+    handler = len(image)
+    load(0, 0x40014000); op(0x2102); store(1, 0)  # IR = MR1INT
+    load(0, 0x10000000); read(1, 0); op(0x3101); store(1, 0)
+    op(0x4770)                                    # bx lr
+    if len(image) & 2:
+        image.extend(b"\0\0")
+    for at, register, value in literals:
+        offset = (len(image) - ((at + 4) & ~3)) // 4
+        struct.pack_into("<H", image, at, 0x4800 | register << 8 | offset)
+        image.extend(struct.pack("<I", value))
+    struct.pack_into("<II", image, 0, 0x10008000, reset | 1)
+    struct.pack_into("<I", image, 4 * (16 + 18), handler | 1)
+    return bytes(image), code
+
+
+def pokitto_board(recompiler: pathlib.Path, root: pathlib.Path) -> None:
+    """The recompiled host on the common board, generated from a runtime tree
+    without the gm0 sources: nothing of them may be needed or produced."""
+    targets = pathlib.Path(__file__).resolve().parents[1] / "targets"
+    bare = root / "bare"
+    for name in ("meta", "common", "m0plus", "consoles/pc"):
+        shutil.copytree(targets / name, bare / name, ignore=shutil.ignore_patterns("gm0"))
+    firmware = root / "board.bin"
+    image, code = peripheral_firmware()
+    firmware.write_bytes(image)
+    coverage = root / "board.cov"
+    coverage.write_text("".join(["# deepeel pokitto coverage v1: bank offset flags hits @address ~context\n"] +
+                                [f"00 {off:04x} 21 1 @{off:08x} ~0\n" for off in code]))
+    project = root / "board_pc"
+    run(recompiler, firmware, "--system", "pokitto", "--target", "pc", "--meta-dir", bare / "meta",
+        "--coverage", coverage, "-o", project)
+    for path in project.rglob("*"):
+        assert "gm0" not in path.name.lower(), path
+        if path.is_file() and path.suffix not in (".bin",):
+            assert "gm0" not in path.read_text(errors="replace").lower(), path
+    run("cmake", "-G", "Ninja", "-S", project, "-B", project / "build")
+    run("ninja", "-C", project / "build")
+    pad = root / "pad.txt"
+    pad.write_text("0 0\n2 10\n4 0\n")           # A from frame 2 to 4
+    exe = project / "build" / "m0_native_pc"
+
+    def state(*args: object) -> tuple[str, int]:
+        line = run(exe, "--steps", 600000, *args)
+        assert "fault=0 bus_fault=0" in line, line
+        assert int(re.search(r"frames=(\d+)", line).group(1)) >= 5, line
+        return (re.search(r"run_hash=([0-9a-f]+)", line).group(1),
+                int(re.search(r"native=(\d+)", line).group(1)))
+
+    for extra in ((), ("--input", pad)):
+        native, interpreted = state(*extra), state("--interp", *extra)
+        assert native[0] == interpreted[0], (native, interpreted)
+        assert native[1] > 400000 and interpreted[1] == 0, (native, interpreted)
+    assert state()[0] != state("--input", pad)[0], "the pad did not reach the firmware"
 
 
 def main(recompiler: pathlib.Path) -> None:
@@ -55,6 +150,13 @@ def main(recompiler: pathlib.Path) -> None:
                 interp = run(exe, "--frames", 3, "--interp")
                 assert "fault=0" in native, native
                 assert re.sub(r"idle_skipped=\d+ ", "", native) == re.sub(r"idle_skipped=\d+ ", "", interp), (native, interp)
+                window = project / "build" / "m0_firmware_pc"
+                if window.is_file():  # SDL2: the common m0boy window, same hashes
+                    env = os.environ.copy()
+                    env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+                    shown = subprocess.check_output([str(window), "--frames", "3", "--window"],
+                                                    env=env, text=True)
+                    assert re.findall(r"\w+_hash=\w+", shown) == re.findall(r"\w+_hash=\w+", native), (shown, native)
                 # the standard profile: coverage a regeneration reads back
                 run(exe, "--frames", 3, "--random", 1, "--profile", project / "p")
                 assert (project / "p.cov").read_text().strip(), "empty coverage"
@@ -100,6 +202,7 @@ def main(recompiler: pathlib.Path) -> None:
                                      "--target", board, str(card), "--frames", "2"],
                                     env=env, text=True, capture_output=True, check=True)
             assert "firmware.bin" in result.stdout + result.stderr, result.stdout + result.stderr
+        pokitto_board(recompiler, root)
 
 
 if __name__ == "__main__":

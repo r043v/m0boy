@@ -1,10 +1,13 @@
 /* Desktop frontend of a recompiled META firmware: the translated Thumb code
  * (m0_native.c), the CPU (m0_cpu.c) and the SAMD21 board (samd21.c).
  *
- *   m0_firmware_pc [--frames N] [--ppm f] [--wav f] [--input f] [--random SEED]
- *                  [--profile prefix] [--interp] [--rate hz]
+ *   m0_firmware_pc [--frames N] [--window] [--ppm f] [--wav f] [--input f]
+ *                  [--random SEED] [--profile prefix] [--interp] [--rate hz]
  *
- * With --frames the run is headless and prints run_hash/image_hash/audio_hash
+ * The window is the one every m0boy program opens (pc_frontend.c): display
+ * modes, filters, full screen, pads, screenshots, snapshots, M0BOY_RECORD and
+ * M0BOY_REPLAY (2 bytes a frame, the META's button bits).  --window keeps it
+ * with --frames.  With --frames the run is headless and prints run_hash/image_hash/audio_hash
  * (the same line whatever the SDL driver).  --profile writes <prefix>.cov
  * (executed instructions, the coverage a regeneration reads), <prefix>.mmio
  * (register accesses, UNMODELLED where the board has no model) and
@@ -14,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef M0_NO_SDL
-#include <SDL.h>
+#include "pc_frontend.h"
 #endif
 
 extern const uint8_t m0_rom[];
@@ -67,6 +70,15 @@ static void write_profile(const char *prefix) {
         fclose(f);
     }
 }
+#ifndef M0_NO_SDL
+/* arrows, J = A, K = B, U = menu, I = home; on a pad the A and B buttons, start and back */
+static const PcButton keys[] = {
+    {SDL_SCANCODE_DOWN, SDL_CONTROLLER_BUTTON_DPAD_DOWN, 1}, {SDL_SCANCODE_LEFT, SDL_CONTROLLER_BUTTON_DPAD_LEFT, 2},
+    {SDL_SCANCODE_RIGHT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, 4}, {SDL_SCANCODE_UP, SDL_CONTROLLER_BUTTON_DPAD_UP, 8},
+    {SDL_SCANCODE_J, SDL_CONTROLLER_BUTTON_B, 16}, {SDL_SCANCODE_K, SDL_CONTROLLER_BUTTON_A, 32},
+    {SDL_SCANCODE_U, SDL_CONTROLLER_BUTTON_START, 64}, {SDL_SCANCODE_I, SDL_CONTROLLER_BUTTON_BACK, 128}
+};
+#endif
 /* a script line "frame mask" (hex): the pad from that frame on */
 static uint8_t scripted(const char *path, int frame, uint8_t held) {
     static FILE *f; static int loaded, at = -1; static unsigned mask;
@@ -79,11 +91,12 @@ static uint8_t scripted(const char *path, int frame, uint8_t held) {
 }
 
 int main(int argc, char **argv) {
-    int frames = -1, interp = 0, window = 1;
+    int frames = -1, interp = 0, window = 0, keep_window = 0;
     const char *ppm = 0, *wav = 0, *input = 0, *profile = 0;
     unsigned seed = 0, rate = 22050;
     for (int i = 1; i < argc; ++i) {
-        if (!strcmp(argv[i], "--frames") && i + 1 < argc) { frames = atoi(argv[++i]); window = 0; }
+        if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--window")) keep_window = 1;
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm = argv[++i];
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) input = argv[++i];
@@ -92,27 +105,25 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--rate") && i + 1 < argc) rate = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--interp")) interp = 1;
         else if (argv[i][0] != '-') { /* a card image: not modelled yet */ }
-        else { fprintf(stderr, "usage: %s [--frames N] [--ppm f] [--wav f] [--input f] [--random SEED] "
+        else { fprintf(stderr, "usage: %s [--frames N] [--window] [--ppm f] [--wav f] [--input f] [--random SEED] "
                                "[--profile prefix] [--interp]\n", argv[0]); return 2; }
     }
+    window = frames < 0 || keep_window;
     if (samd21_init(&board, m0_rom, m0_rom_size, 0x4000u, pixels)) { fputs("cannot start the board\n", stderr); return 1; }
     if (profile) {
         hits = calloc(m0_rom_size / 2, 4); spent = calloc(m0_rom_size / 2, 4);
         samd21_profile_start(&board);
         board.step_hook = on_step;
     }
-#ifndef M0_NO_SDL
-    SDL_Window *win = 0; SDL_Renderer *ren = 0; SDL_Texture *tex = 0; SDL_AudioDeviceID dev = 0;
+#ifdef M0_NO_SDL
+    if (window) { fputs("built without SDL: give --frames N\n", stderr); return 2; }
+#else
+    static PcFrontend pc;
+    SDL_AudioDeviceID dev = 0;
     if (window) {
-        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS) < 0) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
-        win = SDL_CreateWindow("META", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SAMD21_W * 4, SAMD21_H * 4, SDL_WINDOW_RESIZABLE);
-        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC);
-        SDL_RenderSetLogicalSize(ren, SAMD21_W, SAMD21_H);
-        tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, SAMD21_W, SAMD21_H);
-        SDL_AudioSpec want = {0}, got;
-        want.freq = (int)rate; want.format = AUDIO_U8; want.channels = 1; want.samples = 512;
-        dev = SDL_OpenAudioDevice(0, 0, &want, &got, 0);
-        if (dev) { rate = (unsigned)got.freq; SDL_PauseAudioDevice(dev, 0); }
+        if (!pc_frontend_open(&pc, "META", SAMD21_W, SAMD21_H)) return 1;
+        pc.nominal_hz = 59.7275;
+        dev = pc_audio_open(rate);
     }
 #endif
     samd21_audio_rate(&board, rate);
@@ -130,23 +141,14 @@ int main(int argc, char **argv) {
         if (seed) pressed |= random_held;
 #ifndef M0_NO_SDL
         if (window) {
-            SDL_Event e;
-            while (SDL_PollEvent(&e)) {
-                if (e.type == SDL_QUIT) { frames = frame; break; }
-                if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
-                    uint8_t bit = 0;
-                    switch (e.key.keysym.sym) {
-                    case SDLK_DOWN: bit = 1; break; case SDLK_LEFT: bit = 2; break;
-                    case SDLK_RIGHT: bit = 4; break; case SDLK_UP: bit = 8; break;
-                    case SDLK_j: bit = 16; break; case SDLK_k: bit = 32; break;
-                    case SDLK_u: bit = 64; break; case SDLK_i: bit = 128; break;
-                    case SDLK_ESCAPE: frames = frame; break;
-                    }
-                    if (e.type == SDL_KEYDOWN) held |= bit; else held &= (uint8_t)~bit;
-                }
-            }
-            if (frames == frame) break;
-            pressed = held;
+            pc_frontend_poll(&pc, 1);
+            if (pc.quit) break;
+            if (pc_frontend_snapshot_asked(&pc)) pc_frontend_snapshot_start(&pc, (uint64_t)frame, NULL, 0);
+            uint16_t taped = pressed; /* what a script or --random already holds */
+            if (!pc_tape_replay(&pc.tape, &taped, sizeof taped))
+                taped = (uint16_t)(pressed | pc_frontend_layout(&pc, keys, sizeof keys / sizeof *keys));
+            pc_tape_record(&pc.tape, &taped, sizeof taped);
+            pressed = (uint8_t)taped;
         }
 #endif
         samd21_buttons(&board, pressed);
@@ -160,17 +162,17 @@ int main(int argc, char **argv) {
         total_samples += n;
         audio = fnv(audio, samples, n);
         if (wf) fwrite(samples, 1, n, wf);
-        if (frames >= 0 && !window) image = fnv(image, pixels, sizeof pixels);
+        if (frames >= 0) image = fnv(image, pixels, sizeof pixels);
 #ifndef M0_NO_SDL
         if (window) {
-            uint16_t shown[SAMD21_W * SAMD21_H];
+            static uint16_t shown[SAMD21_W * SAMD21_H];
+            static int16_t stereo[2 * sizeof samples];
             for (unsigned i = 0; i < SAMD21_W * SAMD21_H; ++i) shown[i] = rgb565(pixels[i]);
-            SDL_UpdateTexture(tex, 0, shown, SAMD21_W * 2);
-            SDL_RenderClear(ren); SDL_RenderCopy(ren, tex, 0, 0); SDL_RenderPresent(ren);
-            if (dev) {
-                while (SDL_GetQueuedAudioSize(dev) > rate / 8) SDL_Delay(1);
-                SDL_QueueAudio(dev, samples, n);
-            }
+            for (unsigned i = 0; i < n; ++i)
+                stereo[2 * i] = stereo[2 * i + 1] = (int16_t)((samples[i] - 128) * 256);
+            pc_audio_queue(dev, stereo, 2 * n, rate);
+            pc_frontend_present_as(&pc, shown, PC_PIX_RGB565, SAMD21_W, SAMD21_H, SAMD21_W);
+            pc_frontend_pace(&pc);
         }
 #endif
     }
@@ -193,7 +195,11 @@ int main(int argc, char **argv) {
            run, image, audio, (unsigned long long)board.m.cpu.cycles, total_samples,
            (unsigned long long)board.idle_skipped, board.m.cpu.r[15], board.m.cpu.fault);
 #ifndef M0_NO_SDL
-    if (window) SDL_Quit();
+    if (window) {
+        if (dev) SDL_CloseAudioDevice(dev);
+        pc_frontend_close(&pc);
+        SDL_Quit();
+    }
 #endif
     return board.m.cpu.fault ? 1 : 0;
 }
